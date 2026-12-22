@@ -11,6 +11,7 @@
 lab_groups="bgp:control,policy,soft,bgp-features,mcast-bgp,bgp-security,bgp-af forwarding:fib,forwarding,ipv6 evpn:evpn,vrf-red vrf:vrf-red,vrf-blue ospf:ospf,ospf-area,ospf6 igp:isis,ospf,ospf-area,ospf6,stability multicast:mcast-bgp,pim"
 lab_begin verify "$@"
 lab_require go-router frr-bgp frr-ospf frr-isis frr-evpn
+[ -n "$_lab_list" ] || { stall_start frr-bgp; frr_race_check frr-bgp 10.91.1.2; }
 vt() { local c=$1; shift; docker exec "$c" vtysh -c "$*"; }
 
 # What to collect when a check of a section fails: only what bears on it.
@@ -288,12 +289,13 @@ wait_for 30 "FRR-ISIS: redistribute bgp metric 500 (500 + link 10)" sh -c 'docke
 check "IS-IS adjacency stays Up through the redistribute change" sh -c 'docker exec frr-isis vtysh -c "show isis neighbor" | grep -q "go-router.*Up"'
 docker exec go-router bgprouter cli -c "configure terminal" -c "router isis" -c "redistribute bgp" -c "end" >/dev/null 2>&1
 wait_for 30 "FRR-ISIS: back to metric 20 without the option" sh -c 'docker exec frr-isis vtysh -c "show ip route 192.168.1.0/24" | grep -q "metric 20"'
+export GSHUT_PREF=$(docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -om1 "localpref [0-9]*")
 docker exec go-router bgprouter cli -c "configure terminal" -c "router bgp 65001" -c "bgp graceful-shutdown" -c "end" >/dev/null 2>&1
 wait_for 20 "FRR: bgp graceful-shutdown marks our routes (GRACEFUL_SHUTDOWN community)" sh -c 'docker exec frr-bgp vtysh -c "show ip bgp 172.16.0.0/24" | grep -q "graceful-shutdown"'
 check "go-router: graceful-shutdown sets local preference 0 on eBGP routes in" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -q "localpref 0"'
 docker exec go-router bgprouter cli -c "configure terminal" -c "router bgp 65001" -c "no bgp graceful-shutdown" -c "end" >/dev/null 2>&1
 wait_for 20 "FRR: community gone after no bgp graceful-shutdown" sh -c '! docker exec frr-bgp vtysh -c "show ip bgp 172.16.0.0/24" | grep -q "graceful-shutdown"'
-wait_for 20 "go-router: local preference back after no bgp graceful-shutdown" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -q "localpref 175"'
+wait_for 20 "go-router: local preference back after no bgp graceful-shutdown ($GSHUT_PREF)" sh -c 'case $GSHUT_PREF in ""|"localpref 0") exit 1 ;; esac; docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -qE "$GSHUT_PREF([^0-9]|$)"'
 
 fi
 

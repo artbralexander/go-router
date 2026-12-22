@@ -73,7 +73,8 @@ _lab_meta() {
 # the exit status and the first lines of what it printed, and stores all of it with
 # the diagnostics of the section under $LAB_OUT/failures/.
 _lab_cap=$(mktemp 2>/dev/null || echo /tmp/lab-cap.$$)
-trap 'rm -f "$_lab_cap"' EXIT
+trap 'rm -f "$_lab_cap"; stall_stop' EXIT
+. "$(dirname "${BASH_SOURCE[0]}")/watch.sh"
 _run() { "$@" >"$_lab_cap" 2>&1 </dev/null; }
 _cmdline() { local a s=; for a in "$@"; do case $a in *[!A-Za-z0-9_./:=@%+,-]*|'') s="$s '${a//\'/\'\\\'\'}'" ;; *) s="$s $a" ;; esac; done; printf '%s' "${s# }"; }
 ok() { echo "  PASS  $1${2:+ ($2)}"; pass=$((pass+1)); _lab_result PASS "$1" "${3:-0}"; }
@@ -91,6 +92,7 @@ _lab_failed() { # name rc elapsed waited cmd...
     echo "        actual:   exit status $rc after ${el}s; output:"
     if [ -s "$_lab_cap" ]; then redact < "$_lab_cap" | head -n 12 | sed 's/^/          | /'; else echo "          | (none)"; fi
   }
+  stall_report
   [ -n "${LAB_OUT:-}" ] || return 0
   _lab_nfail=$((_lab_nfail+1))
   local d; d=$LAB_OUT/failures/$(printf '%03d' $_lab_nfail)-$(_slug "$name")
@@ -102,6 +104,7 @@ _lab_failed() { # name rc elapsed waited cmd...
     echo "expected: exit status 0${waited:+ within ${waited}s}"
     echo "actual: exit status $rc"
     echo "elapsed: ${el}s"
+    [ -z "$_stall_c" ] || { echo "machine stalls in the section before it:"; stalls | sed 's/^/  /'; }
     echo "reproduce: ${LAB_REPRO:-bash $0}${LAB_SECTION:+ --section $LAB_SECTION}"
     echo "---- output ----"; redact < "$_lab_cap"
   } > "$d/check.txt"
@@ -192,6 +195,7 @@ section() {
   _lab_wanted "$1" || return 1
   LAB_SECTION=$1
   echo "== $2 =="
+  stall_mark
   return 0
 }
 lab_usage() {
@@ -247,6 +251,7 @@ lab_end() {
   done
   echo
   if [ "$skipped" -gt 0 ]; then echo "passed: $pass  failed: $fail  skipped: $skipped"; else echo "passed: $pass  failed: $fail"; fi
+  stall_end
   [ "$fail" -gt 0 ] && [ -n "${LAB_OUT:-}" ] && echo "failure details: $LAB_OUT"
   printf '{"suite":%s,"status":"SUMMARY","passed":%d,"failed":%d,"skipped":%d,"seconds":%d,"commit":%s}\n' \
     "$(_json "$LAB_SUITE")" $pass $fail $skipped $((SECONDS-LAB_T0)) "$(_json "$(lab_commit)")" >> "$LAB_OUT/results.jsonl"

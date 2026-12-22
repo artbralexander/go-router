@@ -6,9 +6,10 @@
 # Run it from the repo root on a fresh lab: `docker compose up -d --build --force-recreate`.
 export MSYS_NO_PATHCONV=1
 pass=0; fail=0
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+. "$(dirname "$0")/watch.sh"
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"; stall_stop' EXIT
 ok() { echo "  PASS  $1"; pass=$((pass+1)); }
-no() { echo "  FAIL  $1"; fail=$((fail+1)); }
+no() { echo "  FAIL  $1"; fail=$((fail+1)); stall_report; }
 check() { # name, command...
   local name=$1; shift
   if "$@" >/dev/null 2>&1; then ok "$name"; else no "$name"; fi
@@ -136,6 +137,8 @@ goroutines() { cli -c "show processes" | grep -oE 'Goroutines: [0-9]+' | grep -o
 fds() { docker exec go-router sh -c 'ls /proc/$(pidof bgprouter)/fd | wc -l'; }
 running() { cli -c "show running-config"; }
 
+stall_start frr-bgp
+frr_race_check frr-bgp 10.91.1.2
 echo "== converged and forwarding =="
 wait_for 90 "BGP sessions Established"  sh -c '[ "$(docker exec go-router bgprouter cli -c "show bgp summary" | grep -cE "^10\.91\.(1|4)\.3 .*[0-9]+:[0-9]+:[0-9]+ +[0-9]")" -ge 2 ]'
 wait_for 90 "OSPF adjacencies Full"     sh -c '[ "$(docker exec frr-ospf vtysh -c "show ip ospf neighbor" | grep -c "10.255.0.1.*Full")" = 2 ]'
@@ -150,7 +153,7 @@ sleep 15
 # ---- 1: changes that must not disturb anything ------------------------------------
 echo "== changes that must disturb nothing =="
 startcfg=$(running)
-before=$(snapshot); pim1=$(pim_uptime); mark=$(logmark); t0=$SECONDS
+stall_mark; before=$(snapshot); pim1=$(pim_uptime); mark=$(logmark); t0=$SECONDS
 monitor_start; traffic_start
 
 change "hostname" "hostname pe-reconfig"
@@ -271,7 +274,7 @@ scoped() { # name, before, after, lines that may change...
   same "$name" "$b" "$a"
 }
 
-before=$(snapshot); monitor_start; traffic_start
+stall_mark; before=$(snapshot); monitor_start; traffic_start
 change "password on one BGP neighbor" "router bgp 65001" "neighbor 10.91.4.3 password scoped"
 sleep 3
 change "password removed again" "router bgp 65001" "no neighbor 10.91.4.3 password"
@@ -283,7 +286,7 @@ after=$(snapshot)
 check "the changed session was reset" sh -c '[ "$1" != "$2" ]' _ "$(line 'bgp frr-evpn' "$before")" "$(line 'bgp frr-evpn' "$after")"
 scoped "nothing else was reset" "$before" "$after" "bgp frr-evpn"
 
-before=$(snapshot); traffic_start
+stall_mark; before=$(snapshot); traffic_start
 change "OSPF interface made passive" "router ospf 1" "passive-interface 10.91.6.2"
 sleep 3
 change "OSPF interface active again" "router ospf 1" "no passive-interface 10.91.6.2"
@@ -292,7 +295,7 @@ traffic_stop $flows
 after=$(snapshot)
 scoped "only the area 1 adjacency was reset" "$before" "$after" "ospf area 1"
 
-before=$(snapshot); traffic_start
+stall_mark; before=$(snapshot); traffic_start
 change "IS-IS LAN circuit made point-to-point" "interface 10.91.5.2" "isis network point-to-point"
 sleep 3
 change "IS-IS LAN circuit restored" "interface 10.91.5.2" "isis network broadcast"
@@ -301,7 +304,7 @@ traffic_stop ospf-to-bgp evpn-l2 vrf-red
 after=$(snapshot)
 scoped "only the LAN circuit was reset" "$before" "$after" "isis lan"
 
-before=$(snapshot); traffic_start
+stall_mark; before=$(snapshot); traffic_start
 change "VNI added (EVPN instance restart)" "l2vpn evpn" "vni 10200" "route-target both 65000:10200"
 sleep 5
 change "VNI removed" "l2vpn evpn" "no vni 10200"
@@ -314,7 +317,7 @@ wait_for 60 "EVPN L2 forwards again" docker exec go-router ip netns exec host1 p
 # ---- 3: refused and failed changes ------------------------------------------------
 echo "== refused and failed changes =="
 sleep 5
-before=$(snapshot); cfg=$(running); traffic_start
+stall_mark; before=$(snapshot); cfg=$(running); traffic_start
 out=$(conf "ip route 10.0.0.0 255.0.0.0 2001:db8::1"); check "invalid static route refused" test -n "$out"
 out=$(conf "ip http server 127.0.0.1:179"); rc=$?  # BGP already listens there
 check "a listener that cannot start is refused" test $rc -ne 0
@@ -347,7 +350,7 @@ round() {
 }
 round; sleep 5
 g1=$(goroutines); f1=$(fds); l1=$(docker exec go-router ip -o link | wc -l); cfg=$(running)
-before=$(snapshot); traffic_start
+stall_mark; before=$(snapshot); traffic_start
 for i in $(seq 1 20); do round; done
 traffic_stop $flows
 sleep 10
@@ -365,4 +368,5 @@ check "router logged no other errors or panics" sh -c '! docker logs go-router 2
 
 echo
 echo "passed: $pass  failed: $fail"
+stall_end
 [ $fail -eq 0 ]

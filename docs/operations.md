@@ -343,7 +343,19 @@ diagnostics of each suite. The exit status tells three things apart:
 - **Several worktrees, one CPU.** Heavy runs wait for one of the machine's slots
   ([lab/slot.sh](../lab/slot.sh), a quarter of the CPUs; `LAB_SLOTS` changes it, 0 turns it
   off), because too many labs at once fail timing checks that have nothing wrong with
-  them. `bash lab/slot.sh CMD...` does the same for any command.
+  them. `bash lab/slot.sh CMD...` does the same for any command, first come, first served;
+  `LAB_WEIGHT=N` takes N slots for a lab that others must not starve. `lab/test.sh
+  reconfig` takes four.
+- **Machine stalls.** When the host gives a lab no CPU for a second, BFD (3 x 300 ms) takes
+  every session down, and checks fail that have nothing wrong with them. `lab/verify.sh` and
+  `lab/reconfig.sh` run a watcher that only sleeps ([lab/watch.sh](../lab/watch.sh)) and print
+  the stalls over 350 ms (`STALL_MS`) of the same section below each failure, then
+  `RERUN NEEDED: N of M failures came after a machine stall`. Such a failure still counts, and
+  the run still exits with 1: run it again. A failure without a stall is about the code.
+- **The FRR 10.2.1 startup race.** Now and then bgpd starts with its neighbor `Idle` for
+  ever, no entry for it in `show bgp nexthop` and nothing in `show bfd peers`. Both scripts
+  recognise exactly that state on `frr-bgp` when it lasts 20 seconds, say so, and recreate
+  that one container, once. Any other reason for a missing session fails as before.
 
 | Variable | Used by | Meaning |
 |---|---|---|

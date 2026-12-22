@@ -103,6 +103,8 @@ done
 # Heavy runs of all worktrees share the CPU: one of the machine's slots per run (lab/slot.sh).
 if [ -z "${LAB_INNER:-}${LAB_SLOT_HELD:-}" ] && [ ! -f /.dockerenv ]; then
   case "${want[*]:-}" in "" | list | unlock | quick | cli) [ -z "$tier" ] || [ "$tier" = 1 ] || queue=1 ;; *) queue=1 ;; esac
+  # a stall of a second fails the live-change lab: it takes four slots, so less runs beside it
+  case " ${want[*]:-} " in *" reconfig"*) export LAB_WEIGHT=${LAB_WEIGHT:-4} ;; esac
   [ -n "${queue:-}" ] && exec bash "$root/lab/slot.sh" bash "$root/lab/test.sh" "${args[@]}"
 fi
 [ -n "$tier" ] && for s in $(echo "$suites" | awk -F'|' -v t="$tier" 'NF>1 && $2<=t && $3!="manual" {print $1}'); do want+=("$s"); done
@@ -233,6 +235,7 @@ s_quick() {
     if grep -qU $'\r' "$f"; then echo "  FAIL  $f has CRLF line endings"; rc=1; fi
   done
   [ $rc -eq 0 ] && echo "  PASS  shell scripts parse and have LF line endings"
+  bash lab/watch-test.sh || rc=1
   gotest "$d" -count=1 -run "${2:-IOS|CLI|Config|Diff|Sweep|Scenario|Stateful|Reconcile|Docs|Operator}" || rc=1
   # every benchmark once, so that none rots between the runs that measure them
   if go test -run '^$' -bench . -benchtime 1x . > "$d/bench-smoke.log" 2>&1; then echo "  PASS  benchmarks run"; else echo "  FAIL  benchmarks run"; tail -n 20 "$d/bench-smoke.log" | sed 's/^/          | /'; rc=1; fi
@@ -464,6 +467,7 @@ for w in "${want[@]}"; do
     np=$(grep -cE '^ *PASS( |:)' "$log"); nf=$(grep -cE '^ *FAIL( |:)' "$log"); ns=$(grep -cE '^ *SKIP( |:)' "$log")
     el=$((SECONDS-t0))
     printf '%s\n' "--> $w: $st  (passed $np, failed $nf, skipped $ns, ${el}s)$([ "$st" != PASS ] && [ "$st" != SKIP ] && echo "  details: $d")"
+    note=$(grep -hm1 '^RERUN NEEDED' "$log") && echo "    $note"
     printf '{"suite":"%s","scenario":"%s","iteration":%d,"status":"%s","passed":%d,"failed":%d,"skipped":%d,"seconds":%d,"exit":%d,"dir":"%s"}\n' \
       "$s" "$sc" "$it" "$st" "$np" "$nf" "$ns" "$el" "$rc" "${d#"$root"/}" >> "$summary"
     case $st in FAIL|TIMEOUT) worst=1 ;; ERROR) [ $worst -eq 0 ] && worst=2 ;; esac
