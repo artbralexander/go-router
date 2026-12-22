@@ -702,6 +702,13 @@ that root's key as its trust anchor. dig checks the AD bit, the DNSSEC records f
 clients, SERVFAIL and the extended error for bogus answers, CD, a negative trust anchor
 added live, DNS64 with DO, and `test ip dns dnssec`.
 
+`bash lab/dnsblock/verify.sh` (same preparation, about three minutes, also `bash lab/test.sh
+network:dnsblock`) checks [DNS blocklists](dns.md#blocklists) with dig and a list server of
+its own, whose name the router resolves through its own forwarder: DNS while the list
+server is down, the formats, each kind of answer, aliases, allow lists, filters for a group
+of clients and a VRF, pauses, documents that must be refused, a restart without the server,
+and a million names, with the router's memory.
+
 ## GRE tunnels
 
 Linux needs GRE support, iproute2 and network administration privileges.
@@ -1203,6 +1210,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | An address list is `stale` | The last good list stays in use, however old. `refused: only N entries instead of M` (or `the list is empty`): look at the document; if it is right, `address-list refresh NAME force` takes it. The log says `address list: fetch failed` once per kind of failure. |
 | A host is blocked and you do not know why | `show address-list lookup ADDRESS` names the list and the range. Leave it out with `exclude PREFIX`, or permit it in an entry before the deny. |
 | `the list holds addresses of this router` or `private or special addresses` in the log | The feed would block your own networks if a deny uses it: add `exclude connected` and `exclude private`. |
+| A site does not work with DNS blocklists | `show ip dns blocklist lookup NAME` names the list and the entry. If it says `in no blocklist`, the name may be an alias of a listed one: look up the names in the answer to `dig @127.0.0.1 NAME` on the router. Add the name to a list of `allow`; `dns blocklist pause 5` shows whether the lists are the cause. |
+| A DNS blocklist blocks nothing | `show ip dns blocklist`: `never loaded` blocks nothing (`show ip dns blocklist NAME` has the reason), and `Used by` must name a filter. `show ip dns filter`: a pause, a filter with a lower `order` that takes these clients, or no queries at all because the clients ask another DNS server. A name in a `hosts` list does not cover the names below it (`match subdomains`). |
+| A DNS blocklist is refused with `are no entries` | The document is an error page or in a format the router does not read (dnsmasq, Unbound, RPZ), or `format` does not fit. The first such line is in the message. |
 | `address list: cannot save a copy` | `/var/lib/bgprouter/lists` is not writable or the disk is full: the list is in use, but a restart would begin without it. |
 | `address list: the nftables sets were not updated` | The kernel refused the change (`err`), usually for lack of memory. The previous members filter on; the router tries again every minute and logs `written after an earlier failure`. |
 | `nft list ruleset` hangs or uses much memory | The sets of address lists print every element. Use `nft -t list ruleset`; `show firewall` does. |

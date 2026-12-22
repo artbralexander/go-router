@@ -679,6 +679,14 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show ip dns dnssec` | DNSSEC validation: on or off, trust anchors, negative trust anchors, views not validated, zone cache size, answers by state (secure, insecure, indeterminate, bogus) and lookups ([dns.md](dns.md#dnssec)) |
 | `show ip dns dnssec trust-anchors` | Each trust anchor (zone, DS or DNSKEY, key tag, algorithm, digest, built-in or configured) and the negative trust anchors |
 | `show ip dns dnssec statistics` | The validator's counters: `secure`, `insecure`, `indeterminate`, `bogus`, `bogus from cache`, `lookups` (DS and DNSKEY), `lookup failures`, `retries` (another upstream asked after a bogus answer) |
+| `show ip dns blocklist` | DNS blocklists: state (as `show address-list`), format, names in use, queries blocked, last success, next fetch, the filters that use it, and running pauses ([dns.md](dns.md#blocklists)) |
+| `show ip dns blocklist WORD` | One list in detail: skipped lines, warnings, the last error, exceptions |
+| `show ip dns blocklist lookup WORD` | Which lists hold a name, by which entry, and what each filter does with it |
+| `show ip dns blocklist top` | The 20 names blocked most often |
+| `show ip dns blocklist top <1-4096>` | The same for another number of names |
+| `show ip dns filter` | DNS filters: clients, lists, answer, pause, and the queries seen, blocked, and let through by an allow list |
+| `show ip dns filter WORD` | One filter |
+| `clear dns blocklist` | Zero the counters of the blocklists and filters, and the top names |
 | `test ip dns dnssec NAME [TYPE]` | Validate a name from scratch (no caches) through the upstreams of the default view and print the state, the reason, the extended DNS error, the answer and every step of the chain of trust. `TYPE` is a mnemonic (`AAAA`, `MX`) or `TYPEnnn`; default `A`. Exec mode, local socket only |
 | `show dhcp binding` | DHCP address bindings (as `show ip dhcp binding`) |
 | `show dhcp binding A.B.C.D`, `show dhcp pool`, `show dhcp pool WORD`, `show dhcp conflict`, `show dhcp server statistics`, `show dhcp relay` | The same as the `show ip dhcp` forms |
@@ -701,6 +709,9 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 | `clear nat66 translation *` | Delete every translated IPv6 connection |
 | `clear object-group WORD [ADDRESS]` | Remove every learned address, or one, from a dynamic object group; `POST /api/object-groups/clear?name=WORD[&address=A]` |
 | `address-list refresh [WORD [force]]` | Fetch one address list, or all, now. `force` fetches it whole and accepts it however small it is; `POST /api/address-lists/refresh?name=WORD[&force=true]` |
+| `dns blocklist refresh [WORD [force]]` | Fetch one DNS blocklist, or all, now. `force` accepts it however small it is |
+| `dns blocklist pause <1-1440> [filter WORD]` | Let every name through for some minutes, in every filter or in one |
+| `dns blocklist resume [filter WORD]` | End a pause |
 | `clear conntrack FILTERS` | Delete the connections the `show conntrack` filters select, translated or not |
 | `clear conntrack all` | Empty the connection table |
 | `clear conntrack sync` | Drop the conntrack synchronisation cache and request the peer's whole table ([ha.md](ha.md)); `POST /api/conntrack/sync/clear` |
@@ -930,6 +941,11 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dns/cache/clear` | POST: empty the DNS cache, or one name with `?name=`; returns the number of entries dropped |
 | `/api/dns/hosts` | Local DNS names with type, data, source and scope, or 404 when unconfigured |
 | `/api/ddns` | Dynamic DNS status per interface, or 404 when unconfigured |
+| `/api/dns/blocklists` | `lists` (as `/api/address-lists`, with `format`, `names`, `exceptions`, `blocked`), `filters` (`queries`, `blocked`, `allowed`, `paused_seconds`), `blocked`, and `top` (`?top=N` names, default 20); 404 when the forwarder is unconfigured |
+| `/api/dns/blocklists/lookup` | What the lists and filters say about `name` |
+| `/api/dns/blocklists/refresh` | POST: fetch `name` (all without it) now; `force=true` accepts a list however small |
+| `/api/dns/blocklists/pause` | POST: `minutes` (0-1440, 0 ends the pause), `filter` (all without it) |
+| `/api/dns/blocklists/clear` | POST: zero the counters |
 | `/api/dns/dnssec` | DNSSEC validation status: `validate`, `trust_anchors`, `negative_trust_anchors`, `insecure_views`, `zone_cache`, `stats`; 404 when the forwarder is unconfigured |
 | `/api/dns/dnssec/test` | `GET ?name=N&type=T&vrf=V`: validate a name from scratch and return `state`, `reason`, `ede`, `rcode`, `answer` and `trace`. Local socket only (it sends queries upstream); 400 when validation is off |
 | `/api/ra` | Router advertisement status, or 404 when unconfigured; `managed` and `other` are the M and O flags |
