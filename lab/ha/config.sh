@@ -15,6 +15,7 @@ ok() { echo "  PASS $1"; pass=$((pass + 1)); }
 diagnose() {
 	for r in r1 r2; do
 		echo "    -- $r"; rcli $r "show redundancy config-sync" 2>&1 | head -14 | sed 's/^/    | /'
+		up $r || tail -3 /tmp/$r.log | cut -c1-300 | sed 's/^/    ! /'
 		grep 'config sync' /tmp/$r.log | tail -4 | cut -c1-300 | sed 's/^/    | /'
 	done
 }
@@ -68,6 +69,7 @@ hostname r$i
 router-id 10.1.0.$i
 api socket /run/r$i.sock
 ip routing
+ip http server 127.0.0.1:8080
 $vrfdef
 interface eth0
  ip address 10.1.0.$i 255.255.255.0
@@ -130,7 +132,7 @@ ns r1 tcpdump -i sync -s0 -U -w /tmp/sync.pcap tcp port 3781 >/dev/null 2>&1 &
 dump=$!
 start r1
 start r2
-wait_for 20 "r1 is VRRP master" is r1 1 MASTER
+wait_for 20 "r1 is VRRP master" is r1 1 MASTER || { echo "stopped: r1 does not run"; exit 1; }
 wait_for 25 "both routers in sync" in_sync
 check "r2 has the NAT pool, the access list and the user" sh -c "$(command -v ip) netns exec r2 bgprouter cli -a /run/r2.sock -c 'show running-config' | grep -c 'ip nat pool PUB\|access-list 1 permit\|username alice' | grep -q 3"
 check "r2's interfaces have their NAT sides" run_has r2 ' ip nat outside'
@@ -201,19 +203,19 @@ wait_for 10 "r1 is master again" is r1 1 MASTER
 wait_for 15 "in sync" in_sync
 
 echo "== split: both master, both changed =="
-cut() {
+cable() {
 	for d in l-r2 w-r2; do
 		tc qdisc $1 dev $d clsact
 		[ "$1" = add ] && tc filter add dev $d egress protocol ip u32 match ip protocol 112 0xff action drop
 	done
 }
 ip -n r1 link set sync down
-cut add
+cable add
 wait_for 10 "r2 is master as well" is r2 1 MASTER
 rconf r1 "access-list 1 permit 10.31.0.0 0.0.0.255" >/dev/null
 rconf r2 "access-list 1 permit 10.32.0.0 0.0.0.255" "route-map ONLYR2 permit 10" >/dev/null
 wait_for 20 "r1 reports the peer down" sync_state r1 PEER-DOWN
-cut del
+cable del
 ip -n r1 link set sync up
 wait_for 10 "r2 is backup again" is r2 1 BACKUP
 wait_for 30 "the conflict is reported" sync_state r1 CONFLICT
