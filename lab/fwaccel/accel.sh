@@ -255,7 +255,7 @@ cfg firewall "no acceleration flowtable"
 for b in nft flowtable xdp; do
   echo "== backend $b: revoking a permit stops a running connection =="
   backend $b
-  inns lan $PROBE pull 10.2.0.2:9100 -t 9s -i 500ms > /tmp/pull.$b 2>/dev/null &
+  inns lan $PROBE pull 10.2.0.2:9100 -t 120s -i 500ms > /tmp/pull.$b 2>/dev/null &
   pull=$!
   sleep 3
   if [ $b = flowtable ] && [ "$FLOWTABLE" = yes ]; then
@@ -264,12 +264,16 @@ for b in nft flowtable xdp; do
   cfg "ip access-list extended WAN-IN" "deny udp any any eq 6000"   # unrelated
   t1=$($PROBE now)
   sleep 2
+  t1b=$($PROBE now)
   cfg "ip access-list extended WAN-IN" "no permit tcp any eq 9100 any"
   t2=$($PROBE now)
-  wait $pull
-  check "an unrelated change kept it flowing" sh -c "awk -v a=$t1 -v b=$t2 '\$1>a+500 && \$1<b {n++; if (\$2>0) ok++} END {exit !(n>0 && ok==n)}' /tmp/pull.$b"
-  awk -v a=$t1 -v b=$t2 '$1>a+500 && $1<b && $2==0 {z++} END {if (z) print "        empty intervals after the change:", z}' /tmp/pull.$b
+  # measured from the change, not from the start: on a busy machine the changes take seconds
+  sleep 5
+  pkill -f "pull 10[.]2[.]0[.]2:9100"; wait $pull 2>/dev/null
+  check "an unrelated change kept it flowing" sh -c "awk -v a=$t1 -v b=$t1b '\$1>a+500 && \$1<b {n++; if (\$2>0) ok++} END {exit !(n>0 && ok==n)}' /tmp/pull.$b"
+  awk -v a=$t1 -v b=$t1b '$1>a+500 && $1<b && $2==0 {z++} END {if (z) print "        empty intervals after the change:", z}' /tmp/pull.$b
   check "after revocation nothing more arrives" sh -c "awk -v b=$t2 '\$1>b+1500 {n++; if (\$2>0) bad++} END {exit !(n>0 && bad==0)}' /tmp/pull.$b"
+  awk -v a=$t1 -v b=$t2 '$1>a {t=t " " $1-b ":" $2} END {print "        ms from the revocation:bytes" t}' /tmp/pull.$b
   cfg "ip access-list extended WAN-IN" "no deny udp any any eq 6000" "permit tcp any eq 9100 any"
   sleep 1
 done

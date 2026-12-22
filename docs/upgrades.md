@@ -364,3 +364,18 @@ that one was withdrawn no default was left until the next redial.
   as documented; before, the kernel only had one there with `ppp default-route`.
 - Changing the route targets of a VRF without `rd` or `vni` no longer restarts the VRF, and a
   VRF that is rebuilt redials only the PPPoE sessions that use it, not all of them.
+
+### Secrets that contain an interface name
+
+**Fixed after 0.3.0.** Password hashes, keys and passwords are no longer changed when they
+contain something like `Po9`, `Lo5` or `Vlan7` between two punctuation characters (`.`, `/`,
+`+`, `=`, `$`). The router took it for an interface name and wrote it in its own spelling
+(`...8.Po9/g...` became `...8.po9/g...`), so that the password no longer worked after a save or
+a reload. Few secrets are affected, but which ones is chance. Nothing else changes: interface
+names are still accepted in every spelling, as words of their own.
+
+- A secret that an older release changed cannot be recovered: if a login or key fails, enter
+  it again. With `service interface-naming cisco`, long names saved inside a secret
+  (`Port-channel3`, `GigabitEthernet0/0/1`) are turned back when the configuration is loaded.
+- A password that is nothing but an interface name (`Vlan10`) is still stored in the router's
+  spelling (`vlan10`), as before. Do not use one.
