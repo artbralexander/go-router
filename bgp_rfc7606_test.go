@@ -237,7 +237,7 @@ func TestBGPTreatAsWithdraw(t *testing.T) {
 		if hasBest(b, p) {
 			t.Errorf("%s is still in the table", p)
 		}
-		if _, ok := se.adjIn[prefixNLRI(p)]; ok {
+		if _, ok := se.adjIn[pathKey{n: prefixNLRI(p)}]; ok {
 			t.Errorf("%s is still in the Adj-RIB-In", p)
 		}
 	}

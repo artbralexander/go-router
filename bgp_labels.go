@@ -499,16 +499,9 @@ func (b *BGP) rtRefresh() {
 		}
 		s.rtDropped = 0
 		if s.adjIn != nil {
-			var ns []nlri
-			for n := range s.adjIn {
-				if isVPN(n.Fam) {
-					ns = append(ns, n)
-				}
-			}
-			sort.Slice(ns, func(i, j int) bool { return nlriLess(ns[i], ns[j]) })
-			for _, n := range ns {
-				e := s.adjIn[n]
-				b.importPath(s, n, e.id, e.attrs, e.extra)
+			for _, k := range sortedPathKeys(s.adjIn, func(n nlri) bool { return isVPN(n.Fam) }) {
+				e := s.adjIn[k]
+				b.importPath(s, k.n, e.id, e.attrs, e.extra)
 			}
 			continue
 		}

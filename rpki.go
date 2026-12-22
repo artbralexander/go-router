@@ -229,10 +229,7 @@ func (b *BGP) runRTR(ctx context.Context, addr string) {
 	}
 }
 
-type rovKey struct {
-	n  nlri
-	id uint32
-}
+type rovKey = pathKey
 
 func (b *BGP) rov(n nlri, a *pathAttrs) string {
 	if !rpkiConfigured(b.cfg) || n.Fam != famIPv4 && n.Fam != famIPv6 {
