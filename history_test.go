@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -353,6 +354,55 @@ func TestHistoryReader(t *testing.T) {
 	now, bytes = now.Add(10*time.Second), 5
 	if s, _ = k.read(); find(s, "rx-bps", "eth0") != nil || find(s, "rx-bps", "eth1") == nil {
 		t.Fatal("a counter that went back gives a value")
+	}
+}
+
+// The counters of a VPP port are VPP's, not those of its mirror in the kernel.
+func TestHistoryReaderVPP(t *testing.T) {
+	k := newHistReader(histTestRouter(t, "router-id 1.1.1.1\nhistory\n"))
+	now, hang := time.Unix(histT0, 0), make(chan struct{})
+	k.now = func() time.Time { return now }
+	k.netdev = func() ([]byte, error) { return fmt.Appendf(nil, netDevText, 1), nil }
+	c, stuck := vppIfCounters{RxBytes: 1000, Drops: 3}, false
+	var mu sync.Mutex
+	set := func(f func()) { mu.Lock(); defer mu.Unlock(); f() }
+	k.vppRead = func() (v map[string]vppIfCounters, at time.Time) {
+		wait := false
+		set(func() { v, at, wait = map[string]vppIfCounters{"eth0": c}, now, stuck })
+		if wait {
+			<-hang
+		}
+		return v, at
+	}
+	step := func(limit time.Duration) float64 {
+		set(func() { now = now.Add(10 * time.Second) })
+		k.readVPP(limit)
+		s, _ := k.read()
+		for _, x := range s {
+			if x.Key.Metric == "rx-bps" && x.Key.Object == "eth0" {
+				return x.Value
+			}
+		}
+		return -1
+	}
+	step(time.Minute)
+	if set(func() { c.RxBytes = 11000 }); step(time.Minute) != 8000 {
+		t.Fatal("not VPP's rate")
+	}
+	if set(func() { c.RxBytes = 50 }); step(time.Minute) != -1 {
+		t.Fatal("a restart of VPP gives a value")
+	}
+	// VPP hangs: the other interfaces go on, and there is only one request outstanding
+	set(func() { stuck = true })
+	if step(time.Millisecond) != -1 || step(time.Millisecond) != -1 || k.vppWait == nil {
+		t.Fatal("a value without an answer")
+	}
+	close(hang)
+	set(func() { stuck = false })
+	step(time.Minute)
+	step(time.Minute)
+	if step(time.Minute) < 0 {
+		t.Fatal("not recorded again")
 	}
 }
 

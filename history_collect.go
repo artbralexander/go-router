@@ -156,16 +156,46 @@ type histReader struct {
 	sensAt  time.Time
 	pools   map[[2]string]int // of the configuration poolCfg: a pool without leases counts 0
 	poolCfg *Config
+
+	vppRead func() (map[string]vppIfCounters, time.Time) // replaced in tests
+	vppWait chan vppReading                              // of a reading that VPP has not answered yet
+	vpp     vppReading
+}
+
+type vppReading struct {
+	val map[string]vppIfCounters
+	at  time.Time
+}
+
+// readVPP asks VPP for its counters. It runs without the router's state lock and waits for
+// a limited time: a VPP that hangs must hold up neither a configuration change nor the
+// recording of everything else.
+func (k *histReader) readVPP(limit time.Duration) {
+	if k.vppWait == nil {
+		ch := make(chan vppReading, 1)
+		k.vppWait = ch
+		go func() {
+			val, at := k.vppRead()
+			ch <- vppReading{val, at}
+		}()
+	}
+	select {
+	case k.vpp = <-k.vppWait:
+		k.vppWait = nil
+	case <-time.After(limit): // the last reading stands: its time tells that it is no new one
+	}
 }
 
 const histSensorEvery = 30 * time.Second // some sensors sit behind slow buses
 
 func newHistReader(r *Router) *histReader {
 	return &histReader{r: r, now: time.Now, states: map[string]*histState{},
-		netdev: func() ([]byte, error) { return os.ReadFile(filepath.Join(procRoot, "net/dev")) }}
+		netdev:  func() ([]byte, error) { return os.ReadFile(filepath.Join(procRoot, "net/dev")) },
+		vppRead: func() (map[string]vppIfCounters, time.Time) { return r.vppPortCountersAt(time.Second) }}
 }
 
-// read returns the values since the last call and the changes of state it finds.
+// read returns the values since the last call and the changes of state it finds. readVPP
+// comes before it.
 func (k *histReader) read() (out []histSample, events []histEvent) {
 	c := k.r.config()
 	if c == nil || c.History == nil {
@@ -394,8 +424,8 @@ func (k *histReader) interfaces(c *Config, now time.Time, out *[]histSample, cha
 		return
 	}
 	cur := parseNetDev(b, now)
-	vpp, at := k.r.vppPortCountersAt(time.Second)
-	for name, v := range vpp {
+	at := k.vpp.at
+	for name, v := range k.vpp.val {
 		if _, ok := cur[name]; ok {
 			cur[name] = histCounters{at: at, src: "vpp", rxB: v.RxBytes, rxP: v.RxPackets, txB: v.TxBytes, txP: v.TxPackets,
 				errs: v.RxErrors + v.TxErrors, drop: v.Drops}

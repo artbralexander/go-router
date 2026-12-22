@@ -129,6 +129,7 @@ func (e *histEngine) run(ctx context.Context, r *Router) error {
 			return nil
 		case <-time.After(wait):
 		}
+		rd.readVPP(3 * time.Second)
 		// a configuration change replaces what is read; it rarely takes long
 		locked := false
 		for i := 0; i < 20 && !locked; i++ {
