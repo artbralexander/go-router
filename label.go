@@ -196,21 +196,18 @@ func (m *MainRIB) transport(a netip.Addr, depth int) []PathNH {
 // transportIGP is the label switched path to a through the IGP (or a
 // connected network) and LDP.
 func (m *MainRIB) transportIGP(a netip.Addr) []PathNH {
-	rs := m.resolveHop(a, 0)
+	rs := m.resolve(a, nil, true)
 	switch {
 	case !rs.ok:
 		return nil
 	case rs.direct:
-		r, ok := m.lookupIGP(a)
-		if !ok {
-			return nil
-		}
-		return []PathNH{{Addr: a, Ifindex: r.Ifindex}}
+		return []PathNH{{Addr: a, Ifindex: rs.ifindex}}
 	}
 	var out []PathNH
-	for _, p := range rs.paths {
+	for _, x := range rs.hops {
+		p := x.PathNH
 		if m.labeler != nil {
-			v, ok := m.labeler(rs.fec, p.Addr.Unmap())
+			v, ok := m.labeler(x.fec, p.Addr.Unmap())
 			if !ok {
 				continue
 			}
@@ -242,6 +239,8 @@ func (m *MainRIB) ConnectedIfindex(a netip.Addr) (int, bool) {
 // ForwardingRoute is a selected route with its next hops resolved to neighbors.
 type ForwardingRoute struct {
 	Route
+	// Paths have labels only where a static route resolves over a BGP route: the
+	// ones that lead to the BGP next hop.
 	Paths []PathNH
 }
 
@@ -265,15 +264,23 @@ func (m *MainRIB) ForwardingRoutes() []ForwardingRoute {
 					fr.Paths = appendPath(fr.Paths, PathNH{Addr: h.Addr.Unmap(), Ifindex: h.Ifindex})
 					continue
 				}
-				switch rs := m.resolveHop(h.Addr, 0); {
+				switch rs := m.resolvePath(r, h); {
 				case !rs.ok:
 				case rs.direct:
-					if c, ok := m.lookupIGP(h.Addr); ok {
-						fr.Paths = appendPath(fr.Paths, PathNH{Addr: h.Addr.Unmap(), Ifindex: c.Ifindex})
-					}
+					fr.Paths = appendPath(fr.Paths, PathNH{Addr: h.Addr.Unmap(), Ifindex: rs.ifindex})
 				default:
-					for _, x := range rs.paths {
-						fr.Paths = appendPath(fr.Paths, PathNH{Addr: x.Addr.Unmap(), Ifindex: x.Ifindex})
+					for _, x := range rs.hops {
+						p := PathNH{Addr: x.Addr.Unmap(), Ifindex: x.Ifindex}
+						if x.bgp {
+							// a static route over a BGP route: the labels toward the BGP
+							// next hop, as the RIB pushes them
+							via, ok := m.labelHop(x)
+							if !ok {
+								continue
+							}
+							p.Labels = via.Labels
+						}
+						fr.Paths = appendPath(fr.Paths, p)
 					}
 				}
 			}

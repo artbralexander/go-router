@@ -125,11 +125,17 @@ for dm in zebra bgpd; do
   ip netns exec vtep /usr/lib/frr/$dm -d -N vtep -i /run/vtep/$dm.pid --vty_socket /run/vtep -z /run/vtep/zserv.api -f /run/vtep/frr.conf 2>/dev/null
 done
 # configured live, as for the peer (FRR 8.4 drops some file settings)
+# 198.18.7.0/24 is announced with a next hop that only the BGP route 203.0.113.0/24 covers
 i=0; until vtysh --vty_socket /run/vtep -c "configure terminal" \
+  -c "ip prefix-list REC permit 198.18.7.0/24" -c "ip prefix-list COV permit 203.0.113.0/24" \
+  -c "route-map REC permit 10" -c "match ip address prefix-list REC" -c "set ip next-hop 203.0.113.1" -c "exit" \
+  -c "route-map REC permit 20" -c "match ip address prefix-list COV" -c "exit" \
   -c "vrf red" -c "vni 5000" -c "exit-vrf" \
   -c "router bgp 65004" -c "bgp router-id 10.91.6.10" -c "no bgp ebgp-requires-policy" \
   -c "neighbor 10.91.6.1 remote-as 65001" -c "neighbor 10.91.6.1 timers 3 9" \
-  -c "address-family ipv4 unicast" -c "no neighbor 10.91.6.1 activate" -c "exit-address-family" \
+  -c "no bgp network import-check" \
+  -c "address-family ipv4 unicast" -c "neighbor 10.91.6.1 activate" -c "neighbor 10.91.6.1 route-map REC out" \
+  -c "network 203.0.113.0/24" -c "network 198.18.7.0/24" -c "exit-address-family" \
   -c "address-family l2vpn evpn" -c "neighbor 10.91.6.1 activate" -c "advertise-all-vni" \
   -c "vni 10100" -c "route-target import 65000:10100" -c "route-target export 65000:10100" -c "exit-vni" -c "exit-address-family" \
   -c "router bgp 65004 vrf red" -c "bgp router-id 10.91.6.10" -c "no bgp ebgp-requires-policy" \
@@ -265,6 +271,9 @@ router bgp 65001
  bgp router-id 10.255.0.1
  neighbor 10.91.6.10 remote-as 65004
  neighbor 10.91.6.10 timers 3 9
+ address-family ipv4 unicast
+  neighbor 10.91.6.10 activate
+ exit-address-family
  address-family l2vpn evpn
   neighbor 10.91.6.10 activate
  exit-address-family
@@ -279,6 +288,8 @@ l2vpn evpn
   member interface vpp7
 !
 ip route vrf red 10.97.0.0 255.255.255.0 10.94.0.10
+! resolved in the main table through a BGP route
+ip route vrf red 198.18.8.0 255.255.255.0 203.0.113.1 nexthop-vrf default
 ipv6 route vrf red 2001:db8:97::/64 2001:db8:94::10
 ! route leaking: host4's subnet (VRF red) into the main table, host1's into red
 ip route 10.94.0.0 255.255.255.0 vpp4 nexthop-vrf red
@@ -374,6 +385,16 @@ for round in 1 2 3; do
   check "round $round: host1 reaches host4 once its neighbour is resolved again" relearn
 done
 check "VPP did not restart" [ "$(pidof vpp)" = "$pid" ]
+
+echo "== Next hops reached through BGP routes =="
+ip netns exec vtep sh -c 'ip addr add 198.18.7.1/32 dev lo; ip route add 10.91.1.0/24 via 10.91.6.1'
+wait_for 60 "BGP route over a BGP route in VPP, fully resolved" sh -c "$V show ip fib 198.18.7.0/24 | grep -q '10.91.6.10 host-veth6'"
+wait_for 10 "nexthop-vrf default over a BGP route in VPP's table 1001" sh -c "$V show ip fib table 1001 198.18.8.0/24 | grep -q '10.91.6.10 host-veth6'"
+check "host1 reaches 198.18.7.1 through it" ip netns exec host1 ping -c 5 -i 0.1 -W 2 198.18.7.1
+$FV -c "configure terminal" -c "router bgp 65004" -c "address-family ipv4 unicast" -c "no network 203.0.113.0/24" >/dev/null 2>&1
+wait_for 30 "both leave VPP with the covering route" sh -c "! $V show ip fib 198.18.7.0/24 | grep -q 10.91.6.10 && ! $V show ip fib table 1001 198.18.8.0/24 | grep -q 10.91.6.10"
+$FV -c "configure terminal" -c "router bgp 65004" -c "address-family ipv4 unicast" -c "network 203.0.113.0/24" >/dev/null 2>&1
+wait_for 30 "and return with it" sh -c "$V show ip fib 198.18.7.0/24 | grep -q '10.91.6.10 host-veth6' && $V show ip fib table 1001 198.18.8.0/24 | grep -q '10.91.6.10 host-veth6'"
 
 echo "== Kernel fallback =="
 check "a kernel interface's subnet is in VPP, handed to the kernel" sh -c "$V show ip fib 10.95.0.0/24 | grep -q 169.254.255.254"

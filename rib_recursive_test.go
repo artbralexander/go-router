@@ -54,13 +54,17 @@ func TestRIBDirectNextHopUnchanged(t *testing.T) {
 	}
 }
 
-func TestRIBRecursiveIgnoresBGP(t *testing.T) {
+// A route resolves through a BGP route, but not through one learned default route.
+func TestRIBRecursiveOverBGP(t *testing.T) {
 	m, f := recRIB()
-	// a BGP route covering the next hop must not make another BGP route resolvable
-	m.Set(&Route{Prefix: pfx("10.255.0.0/16"), NextHop: ip("10.100.5.11"), Proto: "bgp", Distance: distEBGP})
+	m.Set(&Route{Prefix: pfx("0.0.0.0/0"), NextHop: ip("10.100.5.11"), Proto: "bgp", Distance: distEBGP})
 	m.Set(&Route{Prefix: pfx("100.3.0.0/16"), NextHop: ip("10.255.0.5"), Proto: "bgp", Distance: distIBGP})
 	if _, ok := f.routes[pfx("100.3.0.0/16")]; ok {
-		t.Fatal("BGP route resolved through a BGP route")
+		t.Fatal("resolved through a BGP default route")
+	}
+	m.Set(&Route{Prefix: pfx("10.255.0.0/16"), NextHop: ip("10.100.5.11"), Proto: "bgp", Distance: distEBGP})
+	if got := f.routes[pfx("100.3.0.0/16")]; got.NextHop != ip("10.100.5.11") || got.Ifindex != 3 {
+		t.Fatalf("not resolved through the BGP route: %+v", got)
 	}
 }
 
