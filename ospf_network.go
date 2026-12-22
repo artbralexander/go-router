@@ -2,7 +2,9 @@ package main
 
 // OSPFv2 "network PREFIX WILDCARD area AREA" (protocols area): OSPF runs on every
 // interface with an IPv4 address inside a network statement, as on IOS, and
-// follows addresses that come and go. An interface configured explicitly
+// follows addresses that come and go. The secondary addresses of such an interface
+// are advertised when a network statement of the same area covers them (secondaries).
+// An interface configured explicitly
 // ("ip ospf 1 area" or "passive-interface") keeps its own settings; when it
 // names no area, the matching network statement supplies it.
 
@@ -54,6 +56,17 @@ func scanIPv4() []ifAddr {
 	return out
 }
 
+func parseNetworks(ns []OSPFNetwork) (nets []netip.Prefix, areas []string) {
+	for _, n := range ns {
+		p, err := netip.ParsePrefix(n.Prefix)
+		if err != nil {
+			continue
+		}
+		nets, areas = append(nets, p.Masked()), append(areas, n.Area)
+	}
+	return nets, areas
+}
+
 // networkFor returns the area of the most specific network statement covering a.
 func networkFor(nets []netip.Prefix, areas []string, a netip.Addr) (string, bool) {
 	best := -1
@@ -69,7 +82,8 @@ func networkFor(nets []netip.Prefix, areas []string, a netip.Addr) (string, bool
 }
 
 // expandNetworks returns cfg with the interfaces its network statements match
-// added (one address per interface: the lowest that matches), and the area of
+// added (one address per interface: the primary if it matches, as on IOS, else the
+// first secondary that does, which IOS would not run OSPF on), and the area of
 // matching explicit interfaces that name none filled in. It returns cfg itself
 // when there are no network statements.
 func expandNetworks(cfg *OSPFConfig, addrs []ifAddr) *OSPFConfig {
@@ -81,21 +95,9 @@ func expandNetworks(cfg *OSPFConfig, addrs []ifAddr) *OSPFConfig {
 		out.Interfaces = slices.DeleteFunc(slices.Clone(cfg.Interfaces), func(ic OSPFIfaceConf) bool { return ic.Inactive })
 		return &out
 	}
-	var nets []netip.Prefix
-	var areas []string
-	for _, n := range cfg.Networks {
-		p, err := netip.ParsePrefix(n.Prefix)
-		if err != nil {
-			continue
-		}
-		nets, areas = append(nets, p.Masked()), append(areas, n.Area)
-	}
-	slices.SortFunc(addrs, func(x, y ifAddr) int {
-		if c := strings.Compare(x.Name, y.Name); c != 0 {
-			return c
-		}
-		return x.Prefix.Addr().Compare(y.Prefix.Addr())
-	})
+	nets, areas := parseNetworks(cfg.Networks)
+	// by name; the addresses of one interface keep the kernel's order, primary first
+	slices.SortStableFunc(addrs, func(x, y ifAddr) int { return strings.Compare(x.Name, y.Name) })
 	out := *cfg
 	out.Interfaces = slices.Clone(cfg.Interfaces)
 	explicit := map[string]bool{}
@@ -122,11 +124,51 @@ func expandNetworks(cfg *OSPFConfig, addrs []ifAddr) *OSPFConfig {
 			continue
 		}
 		if area, ok := networkFor(nets, areas, a.Prefix.Addr()); ok {
-			explicit[a.Name] = true // the lowest matching address only
+			explicit[a.Name] = true // the first matching address only
 			out.Interfaces = append(out.Interfaces, OSPFIfaceConf{Name: a.Name, Address: a.Prefix.Addr().String(), Area: area})
 		}
 	}
 	return &out
+}
+
+// secondaries lists the networks of i's secondary addresses that OSPF advertises, as IOS
+// does: all of them when the interface was given its area itself ("ip ospf 1 area"), and
+// those that a network statement of the same area covers when a network statement
+// enabled it. An unnumbered link advertises no network at all. Caller holds o.mu.
+func (o *OSPF) secondaries(i *ospfIface) []netip.Prefix {
+	if i.virt != nil || i.unnum || len(i.ifc.Secondary) == 0 {
+		return nil
+	}
+	nets, areas := o.networkStatements()
+	if !o.byNetwork(i, nets, areas) {
+		return i.ifc.secondaryNets()
+	}
+	return slices.DeleteFunc(i.ifc.secondaryNets(), func(p netip.Prefix) bool {
+		return !slices.ContainsFunc(i.ifc.Secondary, func(s netip.Prefix) bool {
+			area, ok := networkFor(nets, areas, s.Addr())
+			return s.Masked() == p && ok && area == u32ToAddr(i.area).String()
+		})
+	})
+}
+
+func (o *OSPF) networkStatements() (nets []netip.Prefix, areas []string) {
+	if o.qol.user == nil {
+		return nil, nil
+	}
+	return parseNetworks(o.qol.user.Networks)
+}
+
+// byNetwork reports whether a network statement enabled OSPF on i.
+func (o *OSPF) byNetwork(i *ospfIface, nets []netip.Prefix, areas []string) bool {
+	if _, ok := networkFor(nets, areas, i.ifc.Addr); !ok {
+		return false
+	}
+	for _, ic := range o.qol.user.Interfaces {
+		if (ic.Name == i.ifc.Name || ic.Name == "" && ic.Address == i.ifc.Addr.String()) && ic.Area != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // parseOSPFNetwork reads "A.B.C.D WILDCARD" or "A.B.C.D/M".

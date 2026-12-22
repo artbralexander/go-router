@@ -656,7 +656,20 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - `network PREFIX WILDCARD area A` statements ([ospf_network.go](../ospf_network.go))
   are expanded into interfaces from a scan of the kernel's IPv4 addresses every 2
   seconds; the expanded set is applied with the same in-place reconfiguration as a
-  configuration change.
+  configuration change. The primary address decides, as on IOS; if only a secondary matches,
+  OSPF runs from that secondary (IOS would not run at all).
+- **Secondary addresses.** Hellos, adjacencies, network LSAs and the transit link use the
+  interface's primary address only. The network of every secondary address is a stub
+  network in the router LSA with the interface's cost (a loopback's /32: metric 0), and an
+  ABR summarises it. With `ip ospf N area A` all secondaries are advertised; on an
+  interface that a `network` statement enabled, those that a statement of the same area
+  covers, as on IOS. A change is picked up within 2 seconds and re-originates the router
+  LSA; no adjacency is touched. `redistribute connected` leaves out what OSPF advertises
+  itself, and still exports an uncovered secondary. Not advertised: a host address inside
+  another subnet of the same link (a VRRP virtual address), and anything on an unnumbered
+  link. IOS's `secondaries none` does not exist here: use `network` statements to
+  leave a secondary out. FRR lab for OSPFv2, OSPFv3 and IS-IS:
+  `bash lab/igpsecondary/verify.sh`.
 - `max-metric router-lsa` (RFC 6987) sets the metric of transit, point-to-point and
   virtual links in our router LSAs to 65535 (stub links keep theirs), permanently or for
   `on-startup` seconds after the process starts; OSPFv3 does the same to all its router
@@ -692,6 +705,8 @@ OSPFv3 (RFC 5340) is in [ospf6.go](../ospf6.go) (neighbors, DR election, floodin
   same link-local address on several interfaces (`fe80::1` set by hand on each) is fine,
   because next hops carry the interface index. An interface without even a link-local
   address (IPv6 disabled on it) is retried every 2 seconds until it has one.
+- **Every global address** of an interface is advertised. One added or removed while OSPFv3
+  runs is picked up within 2 seconds, without touching the adjacency.
 - **LSAs:** router, network, link (link-local scope), intra-area-prefix, inter-area-prefix,
   inter-area-router and AS-external, each flooded in its own scope (link, area or AS).
   DR and BDR are router IDs, and the DR's network LSA is identified by its interface ID.
@@ -761,6 +776,10 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
   domain authentication. Multipath, narrow metrics, SHA authentication and leaking are
   covered by in-process tests (`isis_test.go`, two or more speakers over an in-memory
   network) only.
+- **Addresses:** the networks of all IPv4 (primary and secondary) and IPv6 addresses of a
+  circuit's interface are advertised with its metric (a loopback's with 0), and follow
+  changes within 2 seconds without resetting the adjacency. An unnumbered link advertises
+  no secondaries.
 - Redistributed prefixes are carried at the redistribution level with metric 10, or the
   `metric N` of their `redistribute` line; a `route-map` there filters them and can set the
   metric ([isis_redist.go](../isis_redist.go)).

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -68,10 +69,11 @@ type ospfLab struct {
 	t    *testing.T
 	ctx  context.Context
 	segs map[string]*ospfSeg
-	down map[string]bool // interfaces that "disappeared"
-	mtus map[string]int  // interface MTUs changed after start (setMTU)
-	wg   sync.WaitGroup  // running routers; cleanup waits for them before restoring the timer globals
-	prep func(*OSPF)     // runs before a router starts (igp_gr_test.go)
+	down map[string]bool           // interfaces that "disappeared"
+	mtus map[string]int            // interface MTUs changed after start (setMTU)
+	secs map[string][]netip.Prefix // secondary addresses (setSecondary)
+	wg   sync.WaitGroup            // running routers; cleanup waits for them before restoring the timer globals
+	prep func(*OSPF)               // runs before a router starts (igp_gr_test.go)
 }
 
 func (l *ospfLab) setDown(iface string, v bool) {
@@ -94,6 +96,19 @@ func (l *ospfLab) setMTU(iface string, mtu int) {
 	l.mtus[iface] = mtu
 }
 
+// setSecondary gives an interface these secondary addresses, as the kernel would show them.
+func (l *ospfLab) setSecondary(iface string, addrs ...string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.secs == nil {
+		l.secs = map[string][]netip.Prefix{}
+	}
+	l.secs[iface] = nil
+	for _, a := range addrs {
+		l.secs[iface] = append(l.secs[iface], netip.MustParsePrefix(a))
+	}
+}
+
 // current is a fresh copy of an interface as a lookup in the kernel returns it.
 func (l *ospfLab) current(i *ifaceInfo) *ifaceInfo {
 	l.mu.Lock()
@@ -102,6 +117,7 @@ func (l *ospfLab) current(i *ifaceInfo) *ifaceInfo {
 	if m, ok := l.mtus[i.Name]; ok {
 		c.MTU = m
 	}
+	c.Secondary = slices.Clone(l.secs[i.Name])
 	return &c
 }
 

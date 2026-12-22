@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // ifaceInfo describes a local IPv4 interface used by an IGP.
@@ -20,6 +21,8 @@ type ifaceInfo struct {
 	Loop   bool
 	Addr6  []netip.Prefix // global IPv6 addresses (with prefix length)
 	LL     netip.Addr     // IPv6 link-local address
+
+	Secondary []netip.Prefix // the other IPv4 addresses (address/length), see secondaryNets
 }
 
 // resolveIface finds an interface by name or by one of its IPv4 addresses.
@@ -75,10 +78,49 @@ func resolveIface(name, addr string) (*ifaceInfo, error) {
 				Loop:   ifc.Flags&net.FlagLoopback != 0 || isLoopback(ifc.Name),
 			}
 			info.Addr6, info.LL = ipv6Addrs(addrs)
+			info.Secondary = otherIPv4(addrs, ip)
 			return info, nil
 		}
 	}
 	return nil, fmt.Errorf("no IPv4 interface matching name=%q address=%q", name, addr)
+}
+
+// otherIPv4 lists the IPv4 addresses of an interface except used, link-local and
+// 127.0.0.0/8 ones, in a stable order.
+func otherIPv4(addrs []net.Addr, used netip.Addr) []netip.Prefix {
+	var out []netip.Prefix
+	for _, a := range addrs {
+		p, err := netip.ParsePrefix(a.String())
+		if err != nil || !p.Addr().Is4() || p.Addr() == used || p.Addr().IsLinkLocalUnicast() || p.Addr().IsLoopback() {
+			continue
+		}
+		out = append(out, p)
+	}
+	slices.SortFunc(out, func(a, b netip.Prefix) int {
+		if c := a.Addr().Compare(b.Addr()); c != 0 {
+			return c
+		}
+		return a.Bits() - b.Bits()
+	})
+	return out
+}
+
+// secondaryNets are the networks of the secondary addresses, which an IGP advertises
+// next to the primary's. A host address inside another attached subnet of the same link
+// (a VRRP virtual address) adds nothing and is left out; on a loopback every address counts.
+func (i *ifaceInfo) secondaryNets() []netip.Prefix {
+	var out []netip.Prefix
+	for _, s := range i.Secondary {
+		p := s.Masked()
+		inside := func(q netip.Prefix) bool {
+			return !i.Loop && q.Bits() < p.Bits() && q.Contains(p.Addr())
+		}
+		if p == i.Prefix || slices.Contains(out, p) || inside(i.Prefix) || slices.ContainsFunc(i.Secondary, func(o netip.Prefix) bool { return inside(o.Masked()) }) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // ifaceMaster returns the master device of an interface (a bridge or a VRF), or "".

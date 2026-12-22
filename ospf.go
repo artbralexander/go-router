@@ -263,6 +263,13 @@ func (o *OSPF) watchIfaces() {
 				o.log.Info("interface MTU changed", "if", i.ifc.Name, "from", i.ifc.MTU, "to", info.MTU)
 				i.ifc.MTU = info.MTU
 			}
+			// a secondary address only changes what is advertised: the adjacencies stay
+			if !slices.Equal(info.Secondary, i.ifc.Secondary) {
+				o.log.Info("secondary addresses changed", "if", i.ifc.Name, "addresses", info.Secondary)
+				i.ifc.Secondary = info.Secondary
+				o.dirty = true
+				o.updateRedist()
+			}
 			continue
 		}
 		o.log.Warn("interface changed or gone", "if", i.ifc.Name, "err", err)
@@ -1278,6 +1285,9 @@ func (o *OSPF) updateRedist() {
 	// never re-export prefixes that are attached to OSPF interfaces
 	for _, i := range o.ifaces {
 		delete(set, i.ifc.Prefix)
+		for _, p := range o.secondaries(i) {
+			delete(set, p)
+		}
 	}
 	for p := range set {
 		if !p.Addr().Is4() {
@@ -1296,6 +1306,15 @@ func (o *OSPF) updateRedist() {
 func (o *OSPF) areaLinks(a *ospfArea, want map[lsaKey][]byte) []routerLink {
 	var links []routerLink
 	for _, i := range a.ifaces {
+		// the subnets of the secondary addresses are stub networks whatever the primary's
+		// link type is: hellos, and so transit networks, use the primary address only
+		for _, p := range o.secondaries(i) {
+			l := routerLink{ID: addrToU32(p.Addr()), Data: addrToU32(maskOf(p.Bits())), Type: linkStub, Metric: i.cost}
+			if i.ifc.Loop && p.Bits() == 32 {
+				l.Metric = 0 // as the primary address of a loopback
+			}
+			links = append(links, l)
+		}
 		net, mask := addrToU32(i.ifc.Prefix.Addr()), addrToU32(maskOf(i.ifc.Bits))
 		stub := routerLink{ID: net, Data: mask, Type: linkStub, Metric: i.cost}
 		switch {

@@ -158,3 +158,21 @@ denied every IPv4 route.
   per-family meaning, as on IOS and FRR: a `prefix-list` under `address-family ipv4
   unicast` no longer filters IPv6 routes. If you relied on one line filtering every family,
   move it under `router bgp`.
+
+### Secondary addresses in OSPF and IS-IS
+
+**Changed after 0.3.0.** OSPFv2 and IS-IS now advertise the networks of an interface's
+secondary IPv4 addresses, as IOS does; before, only the primary's was. OSPFv3 and IS-IS
+also pick up addresses added while they run.
+
+- Nothing is translated at load time. After the upgrade neighbors learn additional prefixes
+  if an OSPF or IS-IS interface has secondaries. A secondary that was exported by
+  `redistribute connected` becomes an intra-area OSPF route instead of an external one.
+- To keep a secondary out of OSPF, enable the interface with a `network` statement that
+  covers the primary only, instead of `ip ospf 1 area` on the interface. IS-IS has no such
+  filter per address.
+- **Which address a `network` statement picks.** When several addresses of one interface
+  match, OSPF now runs from the primary; before, from the numerically lowest. An interface
+  whose lowest matching address is a secondary changes its hello source at the upgrade:
+  check that the neighbors have an address in the primary's subnet, or cover only the
+  secondary with the `network` statement. If only a secondary matches, nothing changes.

@@ -168,6 +168,7 @@ interface br10100
 !
 interface vpp1
  ip address 10.91.1.1/24
+ ip address 10.91.11.1/24 secondary
  ipv6 address 2001:db8:91:1::1/64
  ip ospf 1 area 0
  ipv6 ospf 1 area 0
@@ -270,6 +271,7 @@ check "IPv6 VRF port in VPP table 1001" sh -c "$V show ip6 fib table 1001 | grep
 echo "== Control plane through the mirrors =="
 wait_for 90 "OSPF adjacency with FRR (punted to Linux)" sh -c 'bgprouter cli -c "show ip ospf neighbor" | grep -qi full'
 wait_for 90 "OSPF route in the kernel" sh -c 'ip route show 10.99.0.1 | grep -q "via 10.91.2.10 dev vpp2"'
+wait_for 30 "FRR learned the network of vpp1's secondary address over OSPF" sh -c 'ip netns exec peer ip route show 10.91.11.0/24 | grep -q "via 10.91.2.1"'
 wait_for 30 "bgprouter wrote the OSPF route to VPP" sh -c "$V show ip fib 10.99.0.1/32 | grep -q '10.91.2.10 host-veth2'"
 wait_for 30 "VRF static route in VPP table 1001" sh -c "$V show ip fib table 1001 10.97.0.0/24 | grep -q '10.94.0.10 host-veth4'"
 wait_for 90 "OSPFv3 adjacency with FRR (ff02::5 punted to Linux)" sh -c 'bgprouter cli -c "show ipv6 ospf neighbor" | grep -qi full'

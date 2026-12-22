@@ -271,6 +271,13 @@ func (o *OSPF6) watchIfaces() {
 				o.log.Info("interface MTU changed", "if", i.ifc.Name, "from", i.ifc.MTU, "to", info.MTU)
 				i.ifc.MTU = info.MTU
 			}
+			// a global address only changes what is advertised: the adjacencies stay
+			if !slices.Equal(info.Addr6, i.ifc.Addr6) {
+				o.log.Info("addresses changed", "if", i.ifc.Name, "addresses", info.Addr6)
+				i.ifc.Addr6 = info.Addr6
+				o.dirty = true
+				o.updateRedist()
+			}
 			continue
 		}
 		o.log.Warn("interface changed or gone", "if", i.ifc.Name, "err", err)

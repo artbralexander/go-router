@@ -1868,9 +1868,11 @@ ipv6 router ospf 1
 - **`network PREFIX WILDCARD area AREA`** runs OSPF on every interface with an IPv4
   address inside the prefix, as on IOS (VyOS: `protocols ospf area N network`). The
   most specific statement decides the area. The router rescans the interfaces every 2
-  seconds, so an address added later joins and a removed one leaves. One address per
-  interface is used (the lowest that matches); interfaces that belong to a VRF are not
-  matched. An interface configured with `ip ospf 1 area` or `passive-interface` keeps
+  seconds, so an address added later joins and a removed one leaves. OSPF runs on one
+  address per interface: the primary if it matches, else the first secondary that does.
+  Secondary addresses are advertised as stub networks when a statement of the same area
+  covers them (with `ip ospf 1 area` on the interface, always). Interfaces that belong to
+  a VRF are not matched. An interface configured with `ip ospf 1 area` or `passive-interface` keeps
   its own settings; if it names no area, the matching network statement supplies it.
 - **`passive-interface default`** makes every OSPF interface passive: its network is
   advertised but no hellos are sent. `no passive-interface NAME` (an interface name)
