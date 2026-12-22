@@ -197,7 +197,7 @@ nothing below 20 ms is seen). The time is the longest silence of any flow:
 | Event at the second VTEP | Two bgprouter VTEPs | That VTEP is FRR 10.2.1 |
 |---|---|---|
 | Server link fails | 180 ms | 180 ms |
-| Server link returns | 100 ms | 2.5 s: FRR asks for traffic before LACP has agreed |
+| Server link returns | below 20 ms | 2.5 s: FRR asks for traffic before LACP has agreed |
 | Uplink fails | 80 ms | 5.1 s: FRR sets the bond's links to protodown, which a veth pair does not show to its other end, so LACP times out. A real cable goes down |
 | Uplink returns | below 20 ms | 4.3 s: FRR gives the server its link back before BGP has converged |
 | Power fails | 80 ms | 80 ms |
