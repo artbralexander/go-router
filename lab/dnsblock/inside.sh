@@ -197,8 +197,9 @@ t0=$SECONDS
 ( while [ ! -f /tmp/stop ]; do nsx lan1 dig +time=1 +tries=1 +short @192.168.10.1 www.example.net || echo LOST; sleep 0.05; done >/tmp/during ) &
 wait_for 120 "the list is in use" has BIG "List in use: 1000000 entries"
 echo "    fetched and read after $((SECONDS-t0)) s; router memory $(awk '/VmRSS/{print int($2/1024)}' /proc/$rpid/status) MB, peak $(awk '/VmHWM/{print int($2/1024)}' /proc/$rpid/status) MB"
-touch /tmp/stop; sleep 1.5
 check "names are blocked" nx $adult t999999-$(( (999999*7919)%100003 )).track4999.example.org
+wait_for 30 "the copy is on disk" grep -q "blocklist updated.*name=BIG" /tmp/router.log
+touch /tmp/stop; sleep 1.5
 refuse "no query was lost meanwhile" grep -q "LOST\|timed out" /tmp/during
 nsx lan1 dig -f /tmp/names @192.168.10.1 +short >/dev/null # into the cache
 t0=${EPOCHREALTIME/./}; nsx lan1 dig -f /tmp/names @192.168.10.1 +short >/tmp/big.out; t1=${EPOCHREALTIME/./}

@@ -809,6 +809,11 @@ func (e *listEngine) fetch(ctx context.Context, s *listState) {
 		e.mu.Unlock()
 		return
 	}
+	// in use first, then in the status, then on disk: a large copy takes seconds to write.
+	// e.use keeps configure away meanwhile
+	e.mu.Unlock()
+	j.apply(j.Name, c)
+	e.mu.Lock()
 	before := s.content.Entries
 	s.meta = listMeta{URL: listHash([]byte(j.Src.URL)), ETag: doc.ETag, LastModified: doc.LastModified, Fetched: now, Sum: sum}
 	s.etag, s.modified = doc.ETag, doc.LastModified
@@ -821,8 +826,6 @@ func (e *listEngine) fetch(ctx context.Context, s *listState) {
 	if err := writeListFile(e.kind, j.Name, meta, doc.Body); err != nil {
 		slog.Warn(e.what+": cannot save a copy; a restart would start without the list", "name", j.Name, "err", err)
 	}
-	doc.Body = nil
-	j.apply(j.Name, c)
 	slog.Info(e.what+" updated", "name", j.Name, "entries", c.Entries, "before", before, "skipped", c.Skipped)
 	if newWarn {
 		for _, w := range c.Warnings {
