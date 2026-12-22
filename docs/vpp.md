@@ -410,6 +410,10 @@ control plane is pppd in Linux:
 - Neither handles the IPv6 control traffic (ND, RA, DHCPv6 prefix delegation) that the
   router's PPPoE IPv6 support needs.
 
+The client's default route (`ppp default-route`) is a RIB route, so VPP knows it: traffic
+from VPP's other ports to the Internet goes through the door to the kernel and out of the
+session.
+
 The PPPoE server's users, `ip local pool`, authentication, timeouts and session limits
 work the same under VPP: they are pppd and pppoe-server settings on that kernel-mode
 port. [PKI](pki.md) trustpoints are control plane only (the web UI's HTTPS and TLS

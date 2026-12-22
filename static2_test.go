@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -288,4 +289,33 @@ func TestShowStaticRoutes(t *testing.T) {
 	wantLines(t, cliRun(t, cc, out, "show ip route"), "S>* 10.66.0.0/16", "is directly connected, Null0")
 	wantLines(t, cliRun(t, cc, out, "show ip route 0.0.0.0/0"), "Tag 5, name isp")
 	wantLines(t, cliRun(t, cc, out, "show ip static route vrf nope"), "not found")
+}
+
+// TestStaticNextHopVRFOfTheHost: older releases loaded a nexthop-vrf the configuration does
+// not define (a VRF the operating system created) and one that names the route's own
+// table next to an interface. The router must still boot with them.
+func TestStaticNextHopVRFOfTheHost(t *testing.T) {
+	c, err := loadConfig("lab/parity/hub.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.IndexFunc(c.StaticRoutes, func(sr StaticRoute) bool { return sr.NextHopVRF == "overlay" }); i < 0 || c.StaticRoutes[i].Interface != "wg1" {
+		t.Errorf("static routes %+v", c.StaticRoutes)
+	}
+	for _, line := range []string{
+		"ip route 10.1.0.0/16 eth1 nexthop-vrf host",
+		"ip route 10.1.0.0/16 eth1 10.0.0.1 nexthop-vrf host",
+		"ip route 10.1.0.0/16 eth1 nexthop-vrf default",
+		"vrf definition red\n!\nip route vrf red 10.1.0.0/16 eth1 nexthop-vrf red",
+	} {
+		c, err := parseIOS("router-id 192.0.2.1\n" + line + "\n")
+		if err != nil {
+			t.Errorf("%q: %v", line, err)
+			continue
+		}
+		out := renderIOS(c)
+		if again, err := parseIOS(out); err != nil || renderIOS(again) != out {
+			t.Errorf("%q does not survive a save: %v\n%s", line, err, out)
+		}
+	}
 }

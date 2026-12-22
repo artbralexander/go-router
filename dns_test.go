@@ -196,6 +196,25 @@ func testDNS(t *testing.T, upstream ...netip.AddrPort) (*DNSServer, *fakeClock) 
 	return testDNSCfg(t, &DNSConfig{Hosts: map[string]string{"nas": "10.50.0.5", "printer.lan": "fd00::9", "www.example.com": "10.0.0.80"}}, upstream...)
 }
 
+// TestDNSNewLeaseCountsAtOnce: a client that was looked up just before it got its lease, or
+// in the same second as another name, is found right after it.
+func TestDNSNewLeaseCountsAtOnce(t *testing.T) {
+	d, _ := testDNS(t)
+	leases := map[string][]netip.Addr{}
+	d.leases = func() map[string][]netip.Addr { return leases }
+	ask := func() dnsAnswer {
+		return decodeAnswer(t, d.Resolve(context.Background(), dnsQuery(1, "tablet.lan", dnsTypeA), lanClient))
+	}
+	if a := ask(); a.rcode != rcodeNXDomain {
+		t.Fatalf("before the lease: rcode %d", a.rcode)
+	}
+	leases = map[string][]netip.Addr{"tablet": {netip.MustParseAddr("10.50.0.120")}}
+	(&dhcpPool{}).touch() // the clock stands still
+	if a := ask(); a.rcode != 0 || len(a.answers) != 1 || a.answers[0] != "10.50.0.120" {
+		t.Fatalf("after the lease: rcode %d %v", a.rcode, a.answers)
+	}
+}
+
 func TestDNSLocalNames(t *testing.T) {
 	d, _ := testDNS(t)
 	ctx := context.Background()

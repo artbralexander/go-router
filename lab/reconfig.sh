@@ -138,7 +138,7 @@ fds() { docker exec go-router sh -c 'ls /proc/$(pidof bgprouter)/fd | wc -l'; }
 running() { cli -c "show running-config"; }
 
 stall_start frr-bgp
-frr_race_check frr-bgp 10.91.1.2
+frr_race_check frr-bgp 10.91.1.2 || { stall_stop; exit 2; }
 echo "== converged and forwarding =="
 wait_for 90 "BGP sessions Established"  sh -c '[ "$(docker exec go-router bgprouter cli -c "show bgp summary" | grep -cE "^10\.91\.(1|4)\.3 .*[0-9]+:[0-9]+:[0-9]+ +[0-9]")" -ge 2 ]'
 wait_for 90 "OSPF adjacencies Full"     sh -c '[ "$(docker exec frr-ospf vtysh -c "show ip ospf neighbor" | grep -c "10.255.0.1.*Full")" = 2 ]'

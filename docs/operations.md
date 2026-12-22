@@ -357,7 +357,9 @@ diagnostics of each suite. The exit status tells three things apart:
 - **The FRR 10.2.1 startup race.** Now and then bgpd starts with its neighbor `Idle` for
   ever, no entry for it in `show bgp nexthop` and nothing in `show bfd peers`. Both scripts
   recognise exactly that state on `frr-bgp` when it lasts 20 seconds, say so, and recreate
-  that one container, once. Any other reason for a missing session fails as before.
+  that one container, once. If the new one loses the race too, they stop with status 2: such a
+  run says nothing about the code, so start it again. Any other reason for a missing session
+  fails as before.
 
 | Variable | Used by | Meaning |
 |---|---|---|
@@ -569,6 +571,20 @@ with PPP and VRF support.
 
 ```sh
 docker run --rm --network none --privileged -v "$PWD/lab:/checks:ro" --entrypoint sh vrf-access-test /checks/vrf-access.sh
+```
+
+### PPPoE default route lab
+
+`lab/pppoe-default.sh` runs in the same image in the same way (about 3 minutes). Two PPPoE
+clients, one in a VRF and one in the global table, dial a concentrator in a network
+namespace. It checks that a static default leaked into the VRF by route target does not
+displace the session's default (IPv4 and IPv6, with pings) or redial the session, that the
+leaked one takes over when the session is lost and gives way after the redial, floating and
+preferred static defaults, a multi-WAN uplink over the session, `no ppp default-route`, a
+default route something else installed, and `no fib-install`.
+
+```sh
+docker run --rm --network none --privileged -v "$PWD/lab:/checks:ro" --entrypoint sh vrf-access-test /checks/pppoe-default.sh
 ```
 
 ## AAA lab
@@ -1349,6 +1365,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | OSPF adjacency on a `key-chain` interface does not come up | `show key chain NAME`: a key must be `(sending)` and the neighbour's key id must be `[valid now]` for accepting on both routers; ids, strings and algorithms must match. `show ip ospf interface` says `no key valid for sending` when every send lifetime has ended (the interface then sends nothing). Lifetimes are UTC. The debug log names the reason a packet was dropped (`no key N valid for accepting`, `bad digest`, `authentication length`). |
 | A redistributed route is missing from OSPF or BGP | The `redistribute ... route-map` denied it: check `match source-protocol` (the RIB protocol: `connected`, `static`, `ospf`, ...) and `match tag`. A route that matches no entry is denied. |
 | A route leaked from another VRF is not advertised to the VRF's BGP neighbours | Only routes in the source VRF's BGP table go to the importing VRF's BGP: the source must learn them by BGP or originate them (`redistribute`, `network` in `address-family ipv4 vrf SOURCE`). The importing VRF needs a BGP address family. |
+| The Internet is unreachable, or leaves through the wrong VRF, after a `route-target import` | The other VRF's default route was leaked too: `show ip route vrf NAME` marks the selected default `V>*` with `(vrf SOURCE)`. Deny it with an [import map](vrf-vpn.md#local-route-leaking), or give the VRF a default of its own with a distance below 200. |
+| `PPPoE default route not installed` in the log | The kernel has a default route the router did not install (`ip route show default`, add `vrf NAME` for a VRF): from the system's network scripts or DHCP client. Remove it there; the session's default follows within a second. |
 | PPPoE session stays at 1492 with `mtu 1500` | The concentrator does not offer RFC 4638. The source interface must really be 1508 (`show interfaces`), including the parent of a VLAN. |
 | IPv6 prefix has a mapped BGP next hop but traffic stalls | Compare `show bgp ipv6 unicast`, `ip -6 route`, `ip neigh` and `ip -6 neigh` on the egress link. Check IPv4 reachability, ARP and IPv6 forwarding at the peer. Allow a five-second scan after ARP resolves. Check logs for `mapped gateway neighbor dump failed` or `mapped gateway neighbor update failed` and check for a conflicting permanent entry. |
 | `cannot open session socket, retrying every second` from BFD | The session's source address or device is not there now; the message names both. For a neighbor in a VRF check that the `update-source` interface is in the same VRF (`show vrf`) and has the address. The router keeps trying, repeats the message at most every five minutes, and logs `session socket open again` when it works. |

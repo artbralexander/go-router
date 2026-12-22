@@ -109,10 +109,19 @@ func (r *Router) identity(c *Config, name string) string {
 	if err != nil {
 		return err.Error()
 	}
+	if localTargetsOnly(&v) {
+		p.importRT, p.exportRT = nil, nil
+	}
 	b, _ := json.Marshal([]any{p.table, p.label, p.rd.String(), p.vpn, p.evpnRD.String(), rtStrings(p.exportRT),
 		rtStrings(p.evpnExportRT), fmt.Sprint(p.importRT), fmt.Sprint(p.evpnImportRT), v.VNI, c.routerID, asn})
 	return string(b)
 }
+
+// localTargetsOnly: the VRF has no RD, VNI or WireGuard mesh, so its route targets only
+// say what VRFs of this router leak to each other (the vrf-leak unit) and which VPN
+// routes it imports. They change in place: restarting the VRF would drop its routes and
+// redial its PPPoE sessions.
+func localTargetsOnly(v *VRFConfig) bool { return v.RD == "" && v.VNI == 0 && v.WG == nil }
 
 func (r *Router) vrfUnit(name string) *unit {
 	uname := "vrf " + name
@@ -141,8 +150,18 @@ func (r *Router) vrfUnit(name string) *unit {
 		}
 		i := slices.IndexFunc(c.VRFs, func(v VRFConfig) bool { return v.Name == name })
 		vc := c.VRFs[i]
+		p := v.p
+		if localTargetsOnly(&vc) {
+			np, err := vc.params(r.st.slot(name, i), 0, c.routerID)
+			if err != nil {
+				return err
+			}
+			p = np
+			r.vrfs.global.rtcVRF(p.importRT, 1)
+			r.vrfs.global.rtcVRF(v.p.importRT, -1)
+		}
 		r.vrfs.mu.Lock()
-		v.cfg = &vc
+		v.cfg, v.p = &vc, p
 		r.vrfs.mu.Unlock()
 		r.vrfStaticBFD(r.st.vrfStatic[name], c)
 		r.st.vrfStatic[name].set(vc.StaticRoutes)

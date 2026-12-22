@@ -213,7 +213,7 @@ func cliTree() *cliNode {
 			param(pfx, "Exact prefix").do(func(c *cliCtx, a []string) error { return c.showRouteDetail(fam, a[0]) }),
 			kw("summary", "Summary of all routes").do(func(c *cliCtx, _ []string) error { return c.showRouteSummary(fam) }),
 		}
-		for _, p := range []string{"connected", "static", "bgp", "ospf", "isis", "dhcp"} {
+		for _, p := range []string{"connected", "static", "bgp", "ospf", "isis", "dhcp", "pppoe"} {
 			p := p
 			proto := p
 			if fam == "ipv6" && p == "ospf" {
