@@ -97,12 +97,15 @@ func leakRoute(src *MainRIB, r Route) *Route {
 		return out
 	}
 	var paths []PathNH
+	out.via = append([]ribKey{{src.name, r.Prefix}}, r.via...)
 	for _, p := range r.paths() {
 		if p.Ifindex != 0 {
 			paths = append(paths, PathNH{Addr: p.Addr, Ifindex: p.Ifindex, Weight: p.Weight})
 			continue
 		}
-		for _, g := range src.Gateways(p.Addr) {
+		gws, via := src.Gateways(p.Addr, ribKey{})
+		out.via = append(out.via, via...)
+		for _, g := range gws {
 			g.Weight = p.Weight
 			paths = append(paths, g)
 		}
@@ -112,7 +115,7 @@ func leakRoute(src *MainRIB, r Route) *Route {
 	}
 	paths = slices.CompactFunc(paths, func(a, b PathNH) bool { return a.Addr == b.Addr && a.Ifindex == b.Ifindex })
 	// the gateway is on a subnet of the other table: onlink, as nexthop-vrf statics
-	out.NextHop, out.Ifindex, out.Weight, out.Onlink = paths[0].Addr, paths[0].Ifindex, paths[0].Weight, true
+	out.NextHop, out.Ifindex, out.Labels, out.Weight, out.Onlink = paths[0].Addr, paths[0].Ifindex, paths[0].Labels, paths[0].Weight, true
 	out.Alt = paths[1:]
 	if len(out.Alt) == 0 {
 		out.Alt, out.Weight = nil, 0
