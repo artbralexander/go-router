@@ -60,6 +60,8 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"conntrack sync":       {cts[:len(cts)-ctsMACLen][len(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate})):]},
 		"nhrp":                 {nhrpFuzzFix(mustHex("000108000000000000ff0040000000000100010004040000000000010000001cc0000201ac100001ac100002"))},
 		"tunnel encap":         {mustAttr(t, testSite())},
+		"upgrade package":      {signedPackage(t, "2.0", 5, nil, 1)},
+		"upgrade key":          {[]byte(testPubPEM(1)), []byte(upgradeKeyText(testPub(1)))},
 	}
 }
 

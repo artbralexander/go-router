@@ -100,27 +100,9 @@ upper case or shortened; `dir cdrom:` shows what the router sees.
 
 ## Security
 
-- **Packages are signed, and `install` takes only signed ones.** The manifest lists every
-  file of the package with its size and SHA-256, and carries an Ed25519 signature over
-  it. The router accepts a package only when the signature is valid and made with a key
-  it trusts: the public keys in `/etc/bgprouter/upgrade-keys/`, one PEM file each.
-  Anything else is refused before a slot is touched:
-  - `the package is not signed`: an image from before signing, or one assembled by hand;
-  - `signed with key ID, which this router does not trust`: built with another key;
-  - `the signature does not match`: changed after it was signed.
-- **Where the trust comes from:** every image carries the public key of the key its
-  build signed packages with, so a router installs what the same builder makes. The
-  private key is `vm/keys/upgrade.pem` on the build machine (see [Build](vm.md#build)).
-  Back it up: if it is lost, routers built with it accept a package from a new key only
-  after that key's public half is copied into `upgrade-keys/` on each of them (as root
-  from the Linux shell). The directory is carried over by upgrades, so a key added by
-  hand stays trusted; delete its file to stop trusting it.
-- `http://` is fine: the signature, not the transport, makes a package trustworthy. A
-  download can still be replaced by an older signed package; `show boot` and the
-  `Installing version ...` line say which version you get.
-- `verify flash:NAME` reports whether the package is installable and which key signed
-  it. A router running a version from before signing installs signed packages as before
-  (it ignores the signature); the check applies from the first signed version on.
+- An image replaces the whole system, so install only images you built or trust. The
+  checks in the package catch damage, **not** tampering: images are not signed. Prefer
+  `https://`, or compare the SHA-256 with `verify`.
 - The commands are served only to the CLI on the router itself, not by the web UI or to
   remote API clients. Every CLI user, including SSH users, can use them.
 

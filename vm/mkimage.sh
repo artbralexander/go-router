@@ -1,15 +1,16 @@
 #!/bin/sh
 # Runs inside a privileged alpine container (see vm/build.sh).
-# Inputs: /in/bgprouter (static binary), /in/config.json, /in/bgprouter.initd, /in/iso
+# Inputs: /in/bgprouter (static binary), /in/config.json, /in/bgprouter.initd, /in/iso,
+# /in/upgrade-keys (public keys the image accepts upgrades from; never a private one)
 # Outputs: /out/bgprouter.raw, bgprouter.vhdx, bgprouter.qcow2, the upgrade package
-# bgprouter.upg with its bgprouter.upg.sha256, and the installer bgprouter.iso
+# bgprouter.upg (unsigned, see vm/sign.sh) and the installer bgprouter.iso, both with a
+# .sha256 file
 #
 # Disk: a boot partition, which is also the router's flash:, and two system slots of
 # the same size, so that an upgrade never writes the running system. The layout and
 # boot menu come from the router binary (bootdisk.go), as for installed disks.
 set -eu
 VERSION=${VERSION:-unknown}
-KEY=${KEY:?the upgrade signing key, see vm/build.sh}
 BOOT_MB=${BOOT_MB:-512}
 SLOT_MB=${SLOT_MB:-640}
 R=/rootfs
@@ -29,11 +30,14 @@ install -m 0755 /in/routershell $R/usr/local/bin/routershell
 install -m 0755 /in/bgprouter.initd $R/etc/init.d/bgprouter
 mkdir -p $R/etc/bgprouter $R/var/lib/bgprouter
 cp /in/config.json $R/etc/bgprouter/config.json
-# the image trusts the key its upgrade package is signed with (upgrade_sign.go)
-mkdir -p $R/etc/bgprouter/upgrade-keys
-openssl pkey -in "$KEY" -pubout -out /tmp/upgrade.pub
-KEY_ID=$(openssl pkey -pubin -in /tmp/upgrade.pub -outform DER | tail -c 32 | sha256sum | cut -c1-16)
-cp /tmp/upgrade.pub $R/etc/bgprouter/upgrade-keys/$KEY_ID.pem
+# what "install" checks images against: trusted keys, and the age of this image
+mkdir -p $R/usr/share/bgprouter/upgrade-keys
+/in/bgprouter system check-keys /in/upgrade-keys
+for f in /in/upgrade-keys/*.pem /in/upgrade-keys/revoked; do
+  [ ! -f "$f" ] || install -m 0644 "$f" $R/usr/share/bgprouter/upgrade-keys/
+done
+BUILT=$(date +%s)
+echo "$BUILT" > $R/usr/share/bgprouter/built
 
 echo bgprouter > $R/etc/hostname
 # Loopback only: addresses come from the router configuration, never from the OS.
@@ -139,16 +143,8 @@ tar -C $R -czf /tmp/pkg/rootfs.tar.gz .
 member() {
   printf '"%s":{"size":%s,"sha256":"%s"}' "$1" "$(stat -c %s /tmp/pkg/$1)" "$(sha256sum /tmp/pkg/$1 | cut -d' ' -f1)"
 }
-# the signature covers this text form of the manifest (signedMessage in upgrade_sign.go)
-{
-  printf 'bgprouter upgrade package\nformat 1\nproduct bgprouter\nversion %s\nfeatures uuid-root\n' "$VERSION"
-  for f in initramfs rootfs.tar.gz vmlinuz; do
-    printf 'file %s %s %s\n' "$f" "$(stat -c %s /tmp/pkg/$f)" "$(sha256sum /tmp/pkg/$f | cut -d' ' -f1)"
-  done
-} > /tmp/pkg.msg
-openssl pkeyutl -sign -inkey "$KEY" -rawin -in /tmp/pkg.msg -out /tmp/pkg.sig
-printf '{"format":1,"product":"bgprouter","version":"%s","features":["uuid-root"],"files":{%s,%s,%s},"key":"%s","signature":"%s"}\n' \
-  "$VERSION" "$(member vmlinuz)" "$(member initramfs)" "$(member rootfs.tar.gz)" "$KEY_ID" "$(base64 -w0 /tmp/pkg.sig)" > /tmp/pkg/manifest.json
+printf '{"format":1,"product":"bgprouter","version":"%s","built":%s,"features":["uuid-root"],"files":{%s,%s,%s}}\n' \
+  "$VERSION" "$BUILT" "$(member vmlinuz)" "$(member initramfs)" "$(member rootfs.tar.gz)" > /tmp/pkg/manifest.json
 tar -C /tmp/pkg -cf /out/bgprouter.upg manifest.json vmlinuz initramfs rootfs.tar.gz
 (cd /out && sha256sum bgprouter.upg > bgprouter.upg.sha256)
 
@@ -201,4 +197,5 @@ xorriso -as mkisofs -quiet -o /out/bgprouter.iso -V BGPROUTER -J -r \
   -isohybrid-mbr /usr/share/syslinux/isohdpfx.bin \
   -c isolinux/boot.cat -b isolinux/isolinux.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
   -eltorito-alt-boot -e boot/grub/efi.img -no-emul-boot -isohybrid-gpt-basdat $ISO
+(cd /out && sha256sum bgprouter.iso > bgprouter.iso.sha256)
 ls -l /out

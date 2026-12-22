@@ -9,7 +9,8 @@
 .vscode/
 vm/out/
 vm/stage/
-# the private key that signs upgrade packages: keep it, never commit it
+# private keys belong outside the repository (docs/upgrades.md); should one end up here, it
+# must not be committed or copied into a lab
 vm/keys/
 lab/fwaccel/probe.bin
 /lab/pki/pkitool

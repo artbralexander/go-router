@@ -10,13 +10,7 @@ bash vm/build.sh        # Git Bash, needs Docker
 ```
 
 The script takes the binary from the `bgplab-gorouter` image (building it if absent) and
-assembles the images in a privileged Alpine container.
-
-The upgrade package is signed with the Ed25519 private key `vm/keys/upgrade.pem`
-(`UPGRADE_KEY=FILE` names another). The first build creates it and says so; keep it and
-use it for every later build, because each image trusts the key it was built with and
-[installs only packages signed with it](upgrades.md#security). The file is not in git.
-`lab/install/vm.sh` needs the same key to sign its test packages. The disk is an MBR disk with three
+assembles the images in a privileged Alpine container. The disk is an MBR disk with three
 partitions: a 512 MiB FAT32 boot partition, which is also the router's `flash:`, and two
 640 MiB ext4 system slots for [upgrades](upgrades.md). The initramfs has drivers for
 SATA/AHCI, NVMe, USB storage, eMMC, virtio and Hyper-V. Output, in `vm/out/`:

@@ -38,7 +38,7 @@ func testPackage(t *testing.T, version string, damage bool) []byte {
 		}
 		_, _ = w.Write(b)
 	}
-	mj, _ := json.Marshal(signTestManifest(m))
+	mj, _ := json.Marshal(m)
 	add("manifest.json", mj)
 	for _, n := range packageMembers {
 		add(n, files[n])
@@ -111,7 +111,7 @@ func (s *testSystem) write(t *testing.T, p, content string) {
 func TestUpgradeRefusedWithoutSlots(t *testing.T) {
 	s := newTestSystem(t)
 	s.write(t, s.cmdline, "root=/dev/sda2 quiet")
-	if err := s.install(context.Background(), "flash:x", io.Discard); err != errNoSlots {
+	if err := s.install(context.Background(), "flash:x", installOptions{}, io.Discard); err != errNoSlots {
 		t.Fatal(err)
 	}
 	for dev, want := range map[string]bootSlot{"/dev/sda2": {"a", "/dev/sda"}, "/dev/nvme0n1p3": {"b", "/dev/nvme0n1"}} {
@@ -196,7 +196,7 @@ func TestUpgradeInstall(t *testing.T) {
 	s := newTestSystem(t)
 	s.write(t, filepath.Join(s.flash(), "new.upg"), string(testPackage(t, "2.0", false)))
 	var out bytes.Buffer
-	if err := s.install(context.Background(), "flash:new.upg", &out); err != nil {
+	if err := s.install(context.Background(), "flash:new.upg", installOptions{}, &out); err != nil {
 		t.Fatal(err, out.String())
 	}
 	all := strings.Join(s.cmds, "\n")
@@ -220,7 +220,7 @@ func TestUpgradeInstall(t *testing.T) {
 
 	// A pending one-shot boot must not point to a half-written slot.
 	s.cmds = nil
-	if err := s.install(context.Background(), "flash:new.upg", io.Discard); err == nil || len(s.cmds) != 0 {
+	if err := s.install(context.Background(), "flash:new.upg", installOptions{}, io.Discard); err == nil || len(s.cmds) != 0 {
 		t.Fatal("replaced pending image", err, s.cmds)
 	}
 	if st, _ := s.status(); st.Next != "b" || st.Versions["b"] != "2.0" {
@@ -231,7 +231,7 @@ func TestUpgradeInstall(t *testing.T) {
 	s = newTestSystem(t)
 	s.write(t, filepath.Join(s.flash(), "new.upg"), string(testPackage(t, "2.0", false)))
 	s.fail = "tar"
-	if err := s.install(context.Background(), "flash:new.upg", io.Discard); err == nil {
+	if err := s.install(context.Background(), "flash:new.upg", installOptions{}, io.Discard); err == nil {
 		t.Fatal("tar failure ignored")
 	}
 	if st, _ := s.status(); st.Next != "" || st.Versions["b"] != "" {
@@ -250,7 +250,7 @@ func TestUpgradeProtectsFallback(t *testing.T) {
 	s.write(t, trial, "b boot-0")
 	check := func() {
 		t.Helper()
-		if err := s.install(context.Background(), "flash:new.upg", io.Discard); err == nil {
+		if err := s.install(context.Background(), "flash:new.upg", installOptions{}, io.Discard); err == nil {
 			t.Fatal("allowed install over fallback")
 		}
 		if _, err := s.bootPrevious(); err == nil || len(s.cmds) != 0 || s.slotVersion("a") != "1.0" {

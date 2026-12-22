@@ -1,0 +1,4 @@
+# This directory goes into every image: NAME.pem are the public keys whose signatures the
+# image accepts on upgrade packages, this file lists the IDs of keys it must refuse, one per
+# line. Public keys only; the private key stays outside the repository.
+# See docs/upgrades.md, "Signed images".

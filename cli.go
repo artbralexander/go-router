@@ -275,6 +275,8 @@ func cliTree() *cliNode {
 		kw("show", "Show running system information",
 			kw("version", "System hardware and software status").do(func(c *cliCtx, _ []string) error { return c.showVersion() }),
 			kw("boot", "System image slots").do(func(c *cliCtx, _ []string) error { return c.showBoot() }),
+			kw("software", "System software",
+				kw("authenticity", "Keys that sign system images").do(func(c *cliCtx, _ []string) error { return c.showAuthenticity() })),
 			kw("running-config", "Current operating configuration",
 				kw("interface", "Show interface configuration",
 					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showRunningInterface(a[0]) })),

@@ -86,6 +86,32 @@ func (c *cliCtx) showBoot() error {
 	return nil
 }
 
+// showAuthenticity is "show software authenticity".
+func (c *cliCtx) showAuthenticity() error {
+	var s AuthenticityStatus
+	if err := c.get("/api/system/authenticity", &s); err != nil {
+		return err
+	}
+	if s.Built > 0 {
+		fmt.Fprintf(c.out, "Running image built %s\n", builtText(s.Built))
+	}
+	if s.Required {
+		fmt.Fprintln(c.out, "Images must be signed with a trusted key")
+	} else {
+		fmt.Fprintln(c.out, "No upgrade key is trusted: images are installed without checking who made them")
+	}
+	if s.Problem != "" {
+		fmt.Fprintf(c.out, "%% Some keys could not be read: %s\n", s.Problem)
+	}
+	if len(s.Keys) > 0 {
+		fmt.Fprintf(c.out, "\n%-18s%-10s%-10s%s\n", "Key ID", "State", "Source", "Public key")
+	}
+	for _, k := range s.Keys {
+		fmt.Fprintln(c.out, strings.TrimSpace(fmt.Sprintf("%-18s%-10s%-10s%s", k.ID, k.State, k.Source, k.Key)))
+	}
+	return nil
+}
+
 // ask reads one answer; a script that ends here answers nothing.
 func (c *cliCtx) ask(prompt string) (string, bool) {
 	if c.readLine == nil {
@@ -141,7 +167,31 @@ func systemCommands() []*cliNode {
 		}
 		return c.systemPost("/api/system/verify", q)
 	}
+	inst := func(unverified, older bool) func(*cliCtx, []string) error {
+		return func(c *cliCtx, a []string) error {
+			q := url.Values{"source": {a[0]}}
+			if unverified {
+				q.Set("unverified", "1")
+			}
+			if older {
+				q.Set("older", "1")
+			}
+			return c.systemPost("/api/system/install", q)
+		}
+	}
+	key := func(action, arg string) func(*cliCtx, []string) error {
+		return func(c *cliCtx, a []string) error {
+			return c.systemPost("/api/system/authenticity", url.Values{"action": {action}, arg: {a[0]}})
+		}
+	}
+	const unverified, older = "Install even without a signature by a trusted key", "Install even if it is older than the running image"
 	return []*cliNode{
+		kw("software", "Software authenticity",
+			kw("authenticity", "Keys that sign system images",
+				kw("key", "Trusted upgrade keys",
+					kw("add", "Trust a public key", param("WORD", "Base64 line of the public key's PEM file").do(key("add", "key"))),
+					kw("revoke", "Refuse a key from now on", param("WORD", "Key ID").do(key("revoke", "id"))),
+					kw("delete", "Forget a key added on this router", param("WORD", "Key ID").do(key("delete", "id")))))),
 		kw("dir", "List files", dir("flash:"), dir("usb:"), dir("cdrom:")).
 			do(func(c *cliCtx, _ []string) error { return c.dirFiles("flash:") }),
 		kw("verify", "Check a system image",
@@ -150,9 +200,10 @@ func systemCommands() []*cliNode {
 			kw("previous", "Go back to the version that ran before").do(func(c *cliCtx, _ []string) error {
 				return c.systemPost("/api/system/boot-previous", nil)
 			}),
-			param("WORD", "flash:NAME, usb:NAME, cdrom:NAME, http(s)://... or a path").do(func(c *cliCtx, a []string) error {
-				return c.systemPost("/api/system/install", url.Values{"source": {a[0]}})
-			})),
+			param("WORD", "flash:NAME, usb:NAME, cdrom:NAME, http(s)://... or a path",
+				kw("unverified", unverified, kw("older", older).do(inst(true, true))).do(inst(true, false)),
+				kw("older", older, kw("unverified", unverified).do(inst(true, true))).do(inst(false, true)),
+			).do(inst(false, false))),
 		kw("delete", "Delete a file from flash:",
 			param("WORD", "flash:NAME").do(func(c *cliCtx, a []string) error {
 				return c.systemPost("/api/system/delete", url.Values{"name": {a[0]}})

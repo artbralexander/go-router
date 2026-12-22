@@ -259,7 +259,7 @@ func installPackage(t *testing.T, version string, features []string) []byte {
 		sum := sha256.Sum256(b)
 		m.Files[n] = packageFile{Size: int64(len(b)), SHA256: hex.EncodeToString(sum[:])}
 	}
-	mj, _ := json.Marshal(signTestManifest(m))
+	mj, _ := json.Marshal(m)
 	add("manifest.json", mj)
 	for _, n := range packageMembers {
 		add(n, files[n])
@@ -559,7 +559,7 @@ func TestUpgradeOnInstalledDisk(t *testing.T) {
 
 	// an image from before the installer could not boot from this disk
 	s.write(t, filepath.Join(s.flash(), "old.upg"), string(testPackage(t, "1.0", false)))
-	if err := s.install(context.Background(), "flash:old.upg", io.Discard); err == nil || !strings.Contains(err.Error(), "older than the installer") {
+	if err := s.install(context.Background(), "flash:old.upg", installOptions{}, io.Discard); err == nil || !strings.Contains(err.Error(), "older than the installer") {
 		t.Fatal(err)
 	}
 	if len(s.cmds) != 0 {
@@ -569,7 +569,7 @@ func TestUpgradeOnInstalledDisk(t *testing.T) {
 	s.write(t, filepath.Join(s.flash(), "new.upg"), string(installPackage(t, "4.0", []string{featureUUIDRoot})))
 	s.run = wrapTar(s)
 	s.write(t, s.efi+"/x", "") // booted by UEFI
-	if err := s.install(context.Background(), "flash:new.upg", io.Discard); err != nil {
+	if err := s.install(context.Background(), "flash:new.upg", installOptions{}, io.Discard); err != nil {
 		t.Fatal(err, s.cmds)
 	}
 	all := strings.Join(s.cmds, "\n")
