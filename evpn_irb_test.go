@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -831,5 +832,33 @@ func TestVRFEVPNHostRoutes(t *testing.T) {
 	want("off", irbHost, "")
 	if len(r.m.rmacRef) != 0 {
 		t.Errorf("router MACs left: %v", r.m.rmacRef)
+	}
+}
+
+// The example of docs/evpn-irb.md and the lab's routers have everything in effect.
+func TestEVPNGatewayExamples(t *testing.T) {
+	doc, err := os.ReadFile("docs/evpn-irb.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, example, _ := strings.Cut(string(doc), "```\n")
+	example, _, _ = strings.Cut(example, "```")
+	texts := map[string]string{"documentation": "router-id 10.0.0.1\n" + strings.Replace(example, "router bgp 65001\n", "router bgp 65001\n neighbor 10.0.0.100 remote-as 65100\n", 1) + "end\n"}
+	for _, f := range []string{"v1", "v2"} {
+		b, err := os.ReadFile("lab/evpnirb/" + f + ".conf")
+		if err != nil {
+			t.Fatal(err)
+		}
+		texts[f] = string(b)
+	}
+	for name, text := range texts {
+		c, err := parseIOS(text)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if p := planIRB(c); len(p.Idle) != 0 || !p.VNIs[10100].Gateway || p.VNIs[10100].L3VNI != 5000 {
+			t.Errorf("%s: %+v", name, p)
+		}
 	}
 }

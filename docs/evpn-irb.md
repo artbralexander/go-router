@@ -18,8 +18,6 @@ fabric forwarding anycast-gateway-mac 0200.5e00.0001     ! the same MAC on every
 vrf definition red
  vni 5000                                 ! L3VNI: routing between VTEPs
  route-target both 65000:5000
- address-family ipv4
- address-family ipv6
 !
 interface br10100
  vrf forwarding red
@@ -30,7 +28,7 @@ interface br10100
 router bgp 65001
  address-family l2vpn evpn
   neighbor 10.0.0.100 activate
- address-family ipv4 unicast vrf red
+ address-family ipv4 vrf red
   redistribute connected                  ! type 5 routes for the subnets
 !
 l2vpn evpn
