@@ -769,6 +769,7 @@ func (r *Router) units(old, target *Config) []*unit {
 		add(u)
 	}
 	add(r.vrfLeakUnit(vrfUnits)) // routing: local leaking between VRFs (vrfleak.go)
+	add(r.vrfOwnUnit(vrfUnits))  // routing: the router's own addresses in other VRFs (vrf_own.go)
 
 	add(r.meshUnit())
 	add(r.ospfUnit())
