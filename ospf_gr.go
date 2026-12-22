@@ -27,6 +27,9 @@ import (
 
 // grBegin picks up a restart found at startup. Caller holds mu.
 func (o *OSPF) grBegin() {
+	if o.vrf != "" { // the boot marker is the default instance's (igp_vrf.go)
+		return
+	}
 	o.gr.begin(igpGRTakeBoot("ospf"), o.log)
 }
 
