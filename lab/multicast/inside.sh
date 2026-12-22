@@ -1,0 +1,370 @@
+#!/bin/bash
+# The scenarios of lab/multicast (see verify.sh). A scenario builds its network of
+# namespaces, runs its checks and removes everything. A router's kind is "go" or "frr".
+set -u
+pass=0 fail=0
+ok() { pass=$((pass + 1)); echo "  PASS  $1"; }
+bad() { fail=$((fail + 1)); echo "  FAIL  $1"; [ -z "${2:-}" ] || echo "        $2"; }
+check() { local n=$1; shift; if "$@" >/dev/null 2>&1; then ok "$n"; else bad "$n"; fi; }
+wait_for() {
+	local t=$1 n=$2 i; shift 2
+	for ((i = 0; i < t; i++)); do "$@" >/dev/null 2>&1 && { ok "$n (${i}s)"; return 0; }; sleep 1; done
+	bad "$n"; return 1
+}
+section() { echo "== $* =="; }
+
+# ---- the network
+nodes=() lans=()
+declare -A kind lines extra routes started
+node() { # NAME
+	ip netns add "$1"; nodes+=("$1")
+	ip -n "$1" link set lo up
+	ip netns exec "$1" sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0 net.ipv6.conf.all.forwarding=1 net.ipv4.igmp_max_memberships=200
+}
+host() { node "$1"; ip netns exec "$1" sysctl -qw net.ipv4.ip_forward=0 net.ipv6.conf.all.forwarding=0; }
+lan() { # NAME: a bridge that floods, so that a sniffer anywhere on it sees everything
+	ip link add "br-$1" type bridge mcast_snooping 0; ip link set "br-$1" up; lans+=("br-$1")
+}
+port() { # NODE IF LAN ADDR...
+	local n=$1 i=$2 l=$3 a; shift 3
+	ip link add "p-$n-$i" type veth peer name "$i" netns "$n"
+	ip link set "p-$n-$i" master "br-$l" up
+	for a in "$@"; do ip -n "$n" addr add "$a" dev "$i" nodad; done
+	ip -n "$n" link set "$i" up
+}
+teardown() {
+	local n
+	for n in "${nodes[@]}"; do
+		ip netns pids "$n" | xargs -r kill -9 2>/dev/null
+		ip netns del "$n"
+	done
+	for n in "${lans[@]}"; do ip link del "$n"; done
+	nodes=() lans=() kind=() lines=() extra=() routes=() started=()
+	rm -rf /tmp/rx-* /run/bgp-* /etc/frr/r* /var/run/frr/r*
+	sleep 1
+}
+
+# ---- routers. lines[NODE.IF] adds interface lines, extra[NODE] global ones, both in the
+# router's own syntax; routes[NODE] is "PREFIX NEXTHOP;..."
+router() { # NODE KIND IF...
+	local n=$1 k=$2 i r; shift 2
+	kind[$n]=$k
+	mkdir -p "/run/bgp-$n" "/etc/frr/$n" "/var/run/frr/$n"
+	if [ "$k" = go ]; then
+		{
+			echo "router-id ${rid[$n]}"
+			echo "api socket /run/bgp-$n/api.sock"
+			echo "ip routing"; echo "ip multicast-routing"
+			while read -r r; do [ -z "$r" ] || echo "ip route $r"; done <<<"${routes[$n]//;/$'\n'}"
+			echo "${extra[$n]:-}"
+			for i in "$@"; do printf 'interface %s\n ip pim sparse-mode\n ip pim query-interval 5\n%s\n' "$i" "${lines[$n.$i]:-}"; done
+			echo end
+		} >"/tmp/$n.cfg"
+		ip netns exec "$n" bgprouter -config "/tmp/$n.cfg" >"/tmp/$n.log" 2>&1 &
+	else
+		{
+			while read -r r; do [ -z "$r" ] || echo "ip route $r"; done <<<"${routes[$n]//;/$'\n'}"
+			for i in "$@"; do printf 'interface %s\n ip pim\n ip pim hello 5\n ip igmp\n%s\nexit\n' "$i" "${lines[$n.$i]:-}"; done
+			echo "router pim"; echo "${extra[$n]:-}"; echo exit
+		} >"/etc/frr/$n/frr.conf"
+		touch "/etc/frr/$n/vtysh.conf"; chown -R frr:frr "/etc/frr/$n" "/var/run/frr/$n"
+		for r in mgmtd zebra staticd pimd; do
+			ip netns exec "$n" "/usr/lib/frr/$r" -d -N "$n" --log "file:/tmp/$n.log" >/dev/null 2>&1
+		done
+		for ((i = 0; i < 20; i++)); do [ -S "/var/run/frr/$n/pimd.vty" ] && [ -S "/var/run/frr/$n/staticd.vty" ] && break; sleep 0.5; done
+		vtysh -N "$n" -b >"/tmp/$n.load" 2>&1
+	fi
+}
+declare -A rid=([r1]=10.255.0.1 [r2]=10.255.0.2 [r3]=10.255.0.3 [r4]=10.255.0.4)
+G() { local n=$1; shift; BGPROUTER_API=/run/bgp-$n/api.sock bgprouter cli -c "$*"; } # show command on a go router
+F() { local n=$1; shift; vtysh -N "$n" -c "$*" 2>/dev/null; }
+sh_() { local n=$1; shift; if [ "${kind[$n]}" = go ]; then G "$n" "$@"; else F "$n" "$@"; fi; }
+has() { local n=$1 re=$2; shift 2; sh_ "$n" "$@" | grep -Eq -- "$re"; } # NODE REGEX COMMAND
+nbrs() { [ "$(sh_ "$1" show ip pim neighbor | grep -cE '10\.[0-9]+\.[0-9]+\.[0-9]+')" = "$2" ]; }
+stop() { ip netns pids "$1" | xargs -r kill "-$2" 2>/dev/null; }
+
+# ---- streams
+send() { ip netns exec "$1" python3 /mc.py send "$3" "$2" "${4:-s}" "${5:-20}" & tx=$!; } # NODE IF GROUP [LABEL]
+join() { ip netns exec "$1" python3 /mc.py recv "/tmp/rx-$1-$3${5:-}" "$3" "$2" ${4:-} & rx=$!; } # NODE IF GROUP [SOURCE [TAG]]
+leave() { kill "$1" 2>/dev/null; wait "$1" 2>/dev/null; }
+got() { wc -l <"/tmp/rx-$1" 2>/dev/null || echo 0; }
+more() { local a; a=$(got "$1"); sleep 1; [ "$(got "$1")" -gt $((a + 10)) ]; } # packets arrive now
+wire() { ip netns exec "$1" python3 /mc.py wire "$2" "$3" "${4:-4}"; } # NODE IF GROUP [SECONDS]
+val() { sed -E "s/.*$2=([0-9]+).*/\1/" <<<"$1"; }
+once() { # NAME NODE IF GROUP: the link carries the stream, each packet once
+	local o; o=$(wire "$2" "$3" "$4" 5)
+	if [ "$(val "$o" packets)" -ge 80 ] && [ "$(val "$o" dup)" = 0 ] && [ "$(val "$o" lost)" = 0 ]; then ok "$1 ($o)"; else bad "$1" "$o"; fi
+}
+never() { local o; o=$(wire "$2" "$3" "$4" 4); if [ "$(val "$o" packets)" = 0 ]; then ok "$1"; else bad "$1" "$o"; fi; }
+quiet() { [ "$(val "$(wire "$1" "$2" "$3" 2)" packets)" = 0 ]; }
+
+# A source LAN on r1, a receiver LAN on r3, r2 between them, and a direct link r1-r3 that the
+# unicast routes use: r2 is only passed on the way to an RP.
+#   hs -- src(10.1.0) -- r1 --- l13 --- r3 -- rcv(10.3.0) -- hr
+#                          \-l12- r2 -l23-/
+triangle() {
+	local l
+	for l in src l12 l23 l13 rcv; do lan $l; done
+	host hs; host hr; node r1; node r2; node r3
+	port hs eth0 src 10.1.0.100/24; ip -n hs route add default via 10.1.0.1
+	port hr eth0 rcv 10.3.0.100/24; ip -n hr route add default via 10.3.0.3
+	port r1 src src 10.1.0.1/24; port r1 l12 l12 10.12.0.1/24; port r1 l13 l13 10.13.0.1/24
+	port r2 l12 l12 10.12.0.2/24; port r2 l23 l23 10.23.0.2/24
+	port r3 l23 l23 10.23.0.3/24; port r3 l13 l13 10.13.0.3/24; port r3 rcv rcv 10.3.0.3/24
+	for l in 1 2 3; do ip -n r$l addr add 10.255.0.$l/32 dev lo; done
+	routes[r1]="10.3.0.0/24 10.13.0.3;10.23.0.0/24 10.12.0.2;10.255.0.2/32 10.12.0.2;10.255.0.3/32 10.13.0.3"
+	routes[r2]="10.1.0.0/24 10.12.0.1;10.3.0.0/24 10.23.0.3;10.13.0.0/24 10.12.0.1;10.255.0.1/32 10.12.0.1;10.255.0.3/32 10.23.0.3"
+	routes[r3]="10.1.0.0/24 10.13.0.1;10.12.0.0/24 10.23.0.2;10.255.0.1/32 10.13.0.1;10.255.0.2/32 10.23.0.2"
+}
+tri_start() { # KIND KIND KIND
+	router r1 "$1" src l12 l13 lo; router r2 "$2" l12 l23 lo; router r3 "$3" l23 l13 rcv lo
+	local n; for n in r1 r2 r3; do wait_for 40 "$n (${kind[$n]}) has two neighbors" nbrs $n 2; done
+}
+static_rp() { # KIND... : r2 is the RP
+	local i=1 k
+	for k in "$@"; do
+		if [ "$k" = go ]; then extra[r$i]="ip pim rp-address 10.255.0.2"; else extra[r$i]=" rp 10.255.0.2"; fi
+		i=$((i + 1))
+	done
+}
+
+s_rp() {
+	local combo g
+	for combo in "go frr go" "frr go frr" "go go frr" "frr frr go"; do
+		set -- $combo
+		section "static RP: first hop $1, RP $2, last hop $3"
+		triangle; static_rp "$@"; tri_start "$@"
+		g=239.1.1.1
+		[ "$combo" = "frr go frr" ] && ip netns exec hr sysctl -qw net.ipv4.conf.all.force_igmp_version=2
+		join hr eth0 $g; local r=$rx
+		wait_for 30 "the shared tree reaches the RP" has r2 "\*.*$g" show ip mroute
+		send hs eth0 $g; local s=$tx
+		wait_for 30 "the stream arrives" more hr-$g
+		wait_for 30 "it left the path over the RP" quiet r2 l23 $g
+		once "each packet once on the receiver's LAN" hr eth0 $g
+		check "$3: (S,G) on the shortest path" has r3 "10.1.0.100.*$g" show ip mroute
+		leave $r
+		wait_for 30 "the last receiver left: the stream stops on the link" quiet r3 l13 $g
+		join hr eth0 $g; r=$rx
+		wait_for 20 "a late receiver gets the running stream" more hr-$g
+		leave $r; leave $s
+		g=232.1.1.1
+		ip netns exec hr sysctl -qw net.ipv4.conf.all.force_igmp_version=0
+		send hs eth0 $g; s=$tx
+		join hr eth0 $g 10.1.0.100; r=$rx
+		wait_for 30 "SSM: the stream arrives" more hr-$g
+		once "SSM: each packet once" hr eth0 $g
+		leave $r; leave $s
+		# the receiver is there before the source, and the first packets come through the RP
+		g=239.1.1.9
+		join hr eth0 $g; r=$rx; sleep 3
+		send hs eth0 $g; s=$tx; sleep 8; leave $s
+		local o; o=$(python3 /mc.py report /tmp/rx-hr-$g)
+		if [ "$(val "$o" packets)" -ge 120 ] && [ "$(val "$o" dup)" -le 5 ] && [ "$(val "$o" lost)" -le 20 ]; then
+			ok "register and switchover lose and repeat little ($o)"
+		else bad "register and switchover lose and repeat little" "$o"; fi
+		leave $r
+		teardown
+	done
+}
+
+bsr_lines() { # NODE KIND BSR-PRIORITY(- for none) RP(1: candidate)
+	if [ "$2" = go ]; then
+		[ "$3" = - ] || extra[$1]+="ip pim bsr-candidate lo 30 $3"$'\n'
+		[ "$4" = 0 ] || extra[$1]+="ip pim rp-candidate lo group-list 239.0.0.0/8 priority 10"$'\n'
+	else
+		[ "$3" = - ] || extra[$1]+=" bsr candidate-bsr priority $3 source address ${rid[$1]}"$'\n'
+		[ "$4" = 0 ] || extra[$1]+=" bsr candidate-rp priority 10 source address ${rid[$1]}"$'\n'" bsr candidate-rp group 239.0.0.0/8"$'\n'
+	fi
+}
+is_bsr() { has "$1" "BSR address.*$2|$2" show ip pim $([ "${kind[$1]}" = go ] && echo bsr-router || echo bsr); } # NODE ADDRESS
+rp_known() { has "$1" "$2" show ip pim $([ "${kind[$1]}" = go ] && echo "rp mapping" || echo rp-info); }
+s_bsr() {
+	local combo n
+	for combo in "go frr go" "frr go frr"; do
+		set -- $combo
+		section "bootstrap router: r1 $1 (priority 100), r2 $2 (priority 200), candidate RPs r2 and r3 ($3)"
+		triangle
+		bsr_lines r1 "$1" 100 0; bsr_lines r2 "$2" 200 1; bsr_lines r3 "$3" - 1
+		tri_start "$@"
+		for n in r1 r2 r3; do wait_for 200 "$n (${kind[$n]}): the BSR is r2" is_bsr $n 10.255.0.2; done
+		for n in r1 r2 r3; do wait_for 130 "$n (${kind[$n]}): knows r2 or r3 as RP" rp_known $n "10\.255\.0\.[23]"; done
+		# one group per hash bucket: if the routers chose differently, some would not arrive
+		local pids=() gs=() i
+		for i in 0 4 8 12 16 20 24 28; do
+			gs+=(239.5.5.$i); join hr eth0 239.5.5.$i; pids+=($rx); send hs eth0 239.5.5.$i s 15; pids+=($tx)
+		done
+		for i in "${gs[@]}"; do wait_for 60 "$i arrives" more hr-$i; done
+		local goes=r1; [ "$1" = go ] || goes=r2
+		echo "        $(for i in "${gs[@]}"; do G $goes show ip pim rp-hash $i | sed -nE 's/^RP ([^ ]+).*group (.*)/\2->\1/p'; done | tr '\n' ' ')"
+		stop r2 9
+		for n in r1 r3; do wait_for 220 "r2 died: $n (${kind[$n]}) has r1 as the BSR" is_bsr $n 10.255.0.1; done
+		for n in r1 r3; do wait_for 220 "$n: r2 is gone as RP, r3 is there" sh -c "$(declare -f G F sh_ has rp_known); $(declare -p kind); rp_known $n 10.255.0.3 && ! rp_known $n 10.255.0.2"; done
+		for i in "${gs[@]}"; do wait_for 60 "$i arrives with the new RP-set" more hr-$i; done
+		for i in "${pids[@]}"; do leave $i; done
+		join hr eth0 239.5.6.7; n=$rx; send hs eth0 239.5.6.7
+		wait_for 30 "a new group works after the failover" more hr-239.5.6.7
+		leave $n; leave $tx
+		teardown
+	done
+}
+
+s_autorp() {
+	section "Auto-RP: RP r1 (frr), mapping agent r2 (go), listeners r3 (go)"
+	triangle
+	extra[r1]=" autorp discovery"$'\n'" autorp announce 10.255.0.1 239.0.0.0/8"$'\n'" autorp announce scope 16 interval 10"
+	extra[r2]="ip pim send-rp-discovery lo scope 16 interval 10"
+	extra[r3]="ip pim autorp listener"
+	tri_start frr go go
+	wait_for 90 "r2 heard FRR's announcement" rp_known r2 10.255.0.1
+	wait_for 90 "r3 has the mapping" rp_known r3 10.255.0.1
+	wait_for 90 "FRR took over the mapping agent's message" rp_known r1 10.255.0.1
+	stream_ok 239.1.1.1
+	teardown
+	section "Auto-RP: RP and mapping agent r2 (go), listener r3 (frr) and r1 (go)"
+	triangle
+	extra[r1]="ip pim autorp listener"
+	extra[r2]="ip pim send-rp-announce lo scope 16 group-list 239.0.0.0/8 interval 10"$'\n'"ip pim send-rp-discovery lo scope 16 interval 10"
+	extra[r3]=" autorp discovery"
+	tri_start go go frr
+	wait_for 90 "FRR learned the RP" rp_known r3 10.255.0.2
+	wait_for 60 "r1 learned the RP" rp_known r1 10.255.0.2
+	stream_ok 239.1.1.1
+	teardown
+}
+stream_ok() { # GROUP
+	join hr eth0 "$1"; local r=$rx; send hs eth0 "$1"; local s=$tx
+	wait_for 40 "a stream runs with that RP" more "hr-$1"
+	leave $r; leave $s
+}
+
+s_anycast() {
+	section "anycast RP: r2 and r3 (go) share 10.9.9.9; the source's router r1 and the receiver's r4 are frr"
+	local l n
+	for l in src l12 l23 l34 rcv; do lan $l; done
+	host hs; host hr; for n in r1 r2 r3 r4; do node $n; done
+	port hs eth0 src 10.1.0.100/24; port hr eth0 rcv 10.3.0.100/24
+	port r1 src src 10.1.0.1/24; port r1 l12 l12 10.12.0.1/24
+	port r2 l12 l12 10.12.0.2/24; port r2 l23 l23 10.23.0.2/24
+	port r3 l23 l23 10.23.0.3/24; port r3 l34 l34 10.34.0.3/24
+	port r4 l34 l34 10.34.0.4/24; port r4 rcv rcv 10.3.0.4/24
+	for n in 2 3; do ip -n r$n addr add 10.255.0.$n/32 dev lo; ip -n r$n addr add 10.9.9.9/32 dev lo; done
+	routes[r1]="0.0.0.0/0 10.12.0.2"; routes[r4]="0.0.0.0/0 10.34.0.3"
+	routes[r2]="10.1.0.0/24 10.12.0.1;10.3.0.0/24 10.23.0.3;10.34.0.0/24 10.23.0.3;10.255.0.3/32 10.23.0.3"
+	routes[r3]="10.1.0.0/24 10.23.0.2;10.12.0.0/24 10.23.0.2;10.3.0.0/24 10.34.0.4;10.255.0.2/32 10.23.0.2"
+	for n in r1 r4; do extra[$n]=" rp 10.9.9.9"; done
+	for n in r2 r3; do extra[$n]="ip pim rp-address 10.9.9.9"$'\n'"ip pim anycast-rp 10.9.9.9 10.255.0.2"$'\n'"ip pim anycast-rp 10.9.9.9 10.255.0.3"; done
+	router r1 frr src l12; router r2 go l12 l23 lo; router r3 go l23 l34 lo; router r4 frr l34 rcv
+	wait_for 40 "neighbors" nbrs r2 2; wait_for 40 "neighbors" nbrs r3 2
+	join hr eth0 239.1.1.1; local r=$rx
+	wait_for 30 "the join stays at r3" has r3 "\*, 239.1.1.1" show ip mroute
+	send hs eth0 239.1.1.1; local s=$tx
+	wait_for 30 "the source registered with r2, the receiver at r3 gets the stream" more hr-239.1.1.1
+	once "each packet once" hr eth0 239.1.1.1
+	leave $r; leave $s
+	teardown
+}
+
+# Two routers from the source LAN to a LAN with two more routers, whose routes to the source
+# differ: both upstream routers are asked for the stream.
+s_assert() {
+	local combo n g
+	for combo in "go frr go frr" "frr go go frr" "go go frr frr"; do
+		set -- $combo
+		section "assert on a shared LAN: upstream r1 $1 and r2 $2, downstream r3 $3 (through r1) and r4 $4 (through r2)"
+		lan src; lan mid; lan rcv3; lan rcv4
+		host hs; host h3; host h4; host spy; for n in r1 r2 r3 r4; do node $n; done
+		port hs eth0 src 10.1.0.100/24; port h3 eth0 rcv3 10.3.0.100/24; port h4 eth0 rcv4 10.4.0.100/24; port spy eth0 mid
+		port r1 src src 10.1.0.1/24; port r1 mid mid 10.2.0.1/24
+		port r2 src src 10.1.0.2/24; port r2 mid mid 10.2.0.2/24
+		port r3 mid mid 10.2.0.3/24; port r3 rcv rcv3 10.3.0.3/24
+		port r4 mid mid 10.2.0.4/24; port r4 rcv rcv4 10.4.0.4/24
+		ip -n r1 addr add 10.255.0.1/32 dev lo
+		routes[r1]=""; routes[r2]="10.255.0.1/32 10.2.0.1"
+		routes[r3]="10.1.0.0/24 10.2.0.1;10.255.0.1/32 10.2.0.1"; routes[r4]="10.1.0.0/24 10.2.0.2;10.255.0.1/32 10.2.0.1"
+		n=1; for k in "$@"; do if [ "$k" = go ]; then extra[r$n]="ip pim rp-address 10.255.0.1"; else extra[r$n]=" rp 10.255.0.1"; fi; n=$((n + 1)); done
+		router r1 "$1" src mid lo; router r2 "$2" src mid; router r3 "$3" mid rcv; router r4 "$4" mid rcv
+		wait_for 40 "r3 has three neighbors" nbrs r3 3; wait_for 40 "r4 has three neighbors" nbrs r4 3
+		for g in 232.1.1.1 239.1.1.1; do
+			src=; [ $g = 239.1.1.1 ] || src=10.1.0.100
+			join h3 eth0 $g $src; local a=$rx; join h4 eth0 $g $src; local b=$rx
+			sleep 3; send hs eth0 $g; local s=$tx
+			wait_for 30 "$g: both receivers get the stream" sh -c "$(declare -f got more); more h3-$g && more h4-$g"
+			sleep 5
+			once "$g: the shared LAN carries one copy" spy eth0 $g
+			once "$g: r3's receiver" h3 eth0 $g
+			once "$g: r4's receiver" h4 eth0 $g
+			[ $g = 232.1.1.1 ] && for n in r1 r2; do [ "${kind[$n]}" = go ] && echo "        $n: $(G $n show ip pim assert | grep $g)"; done
+			if [ $g = 232.1.1.1 ]; then leave $a; leave $b; leave $s; fi
+		done
+		# the winner (r2: equal routes, higher address) goes away
+		stop r2 15; sleep 1; ip -n r2 link set mid down
+		wait_for 60 "the winner died: r3's receiver still gets the stream" more h3-239.1.1.1
+		sleep 5
+		once "one copy on the shared LAN, from the other router" spy eth0 239.1.1.1
+		leave $a; leave $b; leave $s
+		teardown
+	done
+}
+
+# One go router with the default table and vrf red. Both have the same addresses, groups and
+# neighbors; the labels in the packets tell the streams apart.
+s_vrf() {
+	section "vrf red and the default table with the same addresses: r1 (go) between hosts and frr"
+	local t n
+	node r1
+	for t in d r; do
+		lan src$t; lan mid$t; lan rcv$t
+		host hs$t; host hr$t
+		port hs$t eth0 src$t 10.1.0.100/24; port hr$t eth0 rcv$t 10.3.0.100/24
+	done
+	node r2; node r3
+	port r1 srcd srcd 10.1.0.1/24; port r1 midd midd 10.12.0.1/24
+	port r1 srcr srcr; port r1 midr midr # their VRF and addresses come from the configuration
+	n=r2; for t in d r; do
+		port $n mid mid$t 10.12.0.2/24; port $n rcv rcv$t 10.3.0.2/24
+		ip -n $n addr add 10.255.0.2/32 dev lo
+		routes[$n]="10.1.0.0/24 10.12.0.1"; extra[$n]=" rp 10.255.0.2 239.1.0.0/16"$'\n'" rp 10.12.0.1 239.2.0.0/16"
+		n=r3
+	done
+	rid[r3]=10.255.0.3
+	routes[r1]="10.3.0.0/24 10.12.0.2;10.255.0.2/32 10.12.0.2;vrf red 10.3.0.0/24 10.12.0.2;vrf red 10.255.0.2/32 10.12.0.2"
+	extra[r1]="vrf definition red
+exit
+ip multicast-routing vrf red
+ip pim rp-address 10.255.0.2 239.1.0.0/16
+ip pim rp-address 10.12.0.1 239.2.0.0/16
+ip pim vrf red rp-address 10.255.0.2 239.1.0.0/16
+ip pim vrf red rp-address 10.12.0.1 239.2.0.0/16"
+	lines[r1.srcr]=" vrf forwarding red"$'\n'" ip address 10.1.0.1 255.255.255.0"
+	lines[r1.midr]=" vrf forwarding red"$'\n'" ip address 10.12.0.1 255.255.255.0"
+	router r1 go srcd midd srcr midr; router r2 frr mid rcv lo; router r3 frr mid rcv lo
+	wait_for 40 "the default instance has its neighbor" sh -c 'BGPROUTER_API=/run/bgp-r1/api.sock bgprouter cli -c "show ip pim neighbor" | grep -q "10.12.0.2.*midd"'
+	wait_for 40 "vrf red has its neighbor" sh -c 'BGPROUTER_API=/run/bgp-r1/api.sock bgprouter cli -c "show ip pim vrf red neighbor" | grep -q "10.12.0.2.*midr"'
+	local g pids=()
+	for g in 239.1.1.1 239.2.1.1; do
+		for t in d r; do join hr$t eth0 $g; pids+=($rx); done; sleep 2
+		send hsd eth0 $g default; pids+=($tx); send hsr eth0 $g red; pids+=($tx)
+		for t in d r; do
+			local want=default; [ $t = r ] && want=red
+			wait_for 30 "$g: the stream arrives in table $want" more hr$t-$g
+			once "$g: each packet once in $want" hr$t eth0 $g
+			local o; o=$(python3 /mc.py report /tmp/rx-hr$t-$g)
+			if grep -q "from=10.1.0.100:$want$" <<<"$o"; then ok "$g: only the stream of $want ($o)"; else bad "$g: only the stream of $want" "$o"; fi
+		done
+	done
+	# and the other way: frr registers with the RP in the VRF (r1), which decapsulates there
+	g=239.2.2.2
+	join hsr eth0 $g; pids+=($rx); join hsd eth0 $g; pids+=($rx); sleep 2
+	send hrr eth0 $g back; pids+=($tx)
+	wait_for 30 "a source behind frr registers with the RP in vrf red" more hsr-$g
+	check "and nothing of it is in the default table" test "$(got hsd-$g)" = 0
+	check "the kernel has the VRF's own multicast table" sh -c 'ip -n r1 mroute show table all | grep -q "(10.1.0.100,239.1.1.1)"'
+	for g in "${pids[@]}"; do leave $g; done
+	teardown
+}
+
+[ $# -gt 0 ] || set -- rp bsr autorp anycast assert vrf
+for x in "$@"; do "s_$x"; done
+echo "passed: $pass  failed: $fail"
+[ $fail = 0 ]
