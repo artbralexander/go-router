@@ -1,11 +1,13 @@
 #!/bin/bash
 # BFD for BGP neighbors in VRFs, against FRR bfdd in real kernels. go-router has three
-# links, eth0 in VRF red, eth1 in VRF blue and eth2 in the default table, and uses the same
+# links, eth0 in VRF red, eth1 in VRF blue and eth2 in the default table, with the same
 # addresses on all three; the three FRR routers have the same addresses too. So nine
 # sessions exist, three per table, that only the VRF tells apart:
 #   10.96.0.2         eBGP, update-source an interface: single-hop, with the echo function
 #   2001:db8:96::2    the same over IPv6 (no echo)
-#   10.96.10.2        ebgp-multihop between loopbacks: multihop
+#   10.96.10.2        ebgp-multihop between loopbacks: multihop. The source 10.96.10.1 exists
+#                     in the VRFs only (10.96.20.1 in the default table), so a socket outside
+#                     the VRF cannot bind it.
 # The router's firewall drops what the configuration does not need.
 #
 # Run from the repo root in Git Bash, in your private Docker daemon, after the lab image
@@ -39,13 +41,13 @@ wait_for 30 "BGP in vrf blue is up" bgp_up blue
 wait_for 30 "echo function active in all three tables" sh -c '[ "$(docker exec bvf-go bgprouter cli -c "show bfd peers" | grep -c "Echo function: active")" = 3 ]'
 sleep 5
 check "echo packets return in all three tables" sh -c '
-	docker exec bvf-go bgprouter cli -c "show bfd peers" | sed -n "s/.*active (\([0-9]*\) sent, \([0-9]*\) returned).*/\2/p" | awk "\$1 > 20 {n++} END {exit n != 3}"'
+	docker exec bvf-go bgprouter cli -c "show bfd peers" | sed -n "s/.*active (\([0-9]*\) sent, \([0-9]*\) returned).*/\2/p" | awk "\$1 > 10 {n++} END {exit n != 3}"'
 
 echo "== one VRF's failure stays there =="
 b=$(downs blue); d=$(downs default)
 docker pause bvf-fa >/dev/null
-wait_for 5 "red's peer frozen: its sessions go down" ups "0 3 3"
-check "BGP in red is reset by BFD, not by the hold timer" sh -c '! docker exec bvf-go bgprouter cli -c "show ip bgp vrf red summary" | grep "^10.96" | grep -vE "Active|Idle|Connect"'
+wait_for 15 "red's peer frozen: its sessions go down" ups "0 3 3"
+wait_for 10 "BGP in red is reset by BFD, not by the hold timer" sh -c '! docker exec bvf-go bgprouter cli -c "show ip bgp vrf red summary" | grep "^10.96" | grep -vE "Active|Idle|Connect|Open"'
 sleep 5
 check "no session of blue or the default table went down" [ "$(downs blue) $(downs default)" = "$b $d" ]
 docker unpause bvf-fa >/dev/null

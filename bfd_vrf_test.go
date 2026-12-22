@@ -325,6 +325,8 @@ func TestNeedBFDForVRFNeighborAndGroup(t *testing.T) {
 	for _, body := range []string{
 		" address-family ipv4 vrf red\n  neighbor 192.0.2.2 remote-as 65001\n  neighbor 192.0.2.2 bfd\n  neighbor 192.0.2.2 activate\n",
 		" neighbor G peer-group\n neighbor G bfd\n neighbor 192.0.2.2 remote-as 65001\n neighbor 192.0.2.2 peer-group G\n",
+		" neighbor G peer-group\n neighbor G remote-as 65001\n neighbor G bfd\n bgp listen range 192.0.2.0/24 peer-group G\n",
+		"!\ninterface eth1\n vrf forwarding red\n ip ospf 2 area 0\n ip ospf bfd\n!\nrouter ospf 2 vrf red\n",
 	} {
 		c, err := parseIOS("router-id 1.1.1.1\nvrf definition red\n rd 65000:1\n!\nrouter bgp 65000\n" + body)
 		if err != nil {

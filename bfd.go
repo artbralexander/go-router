@@ -797,6 +797,11 @@ func needBFD(c *Config) bool {
 				return true
 			}
 		}
+		for _, lr := range c.BGP.ListenRanges { // neighbors that will be created on demand
+			if c.BGP.effective(NeighborConfig{PeerGroup: lr.PeerGroup}).BFD {
+				return true
+			}
+		}
 		for _, v := range c.VRFs {
 			if v.BGP != nil && slices.ContainsFunc(v.BGP.Neighbors, func(n NeighborConfig) bool { return n.BFD }) {
 				return true

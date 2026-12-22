@@ -146,11 +146,12 @@ i=0; until vtysh --vty_socket /run/peer -c "configure terminal" -c "interface et
 ip netns exec host4 ip addr add 10.97.5.1/32 dev lo
 mkdir -p /run/h4 && chown frr:frr /run/h4
 printf 'hostname host4\nrouter ospf\n ospf router-id 10.94.0.10\n network 10.94.0.0/24 area 0\n network 10.97.5.1/32 area 0\n' >/run/h4/frr.conf && chown frr:frr /run/h4/frr.conf
-for dm in zebra ospfd; do
+for dm in zebra ospfd bfdd; do
   ip netns exec host4 /usr/lib/frr/$dm -d -N h4 -i /run/h4/$dm.pid --vty_socket /run/h4 -z /run/h4/zserv.api -f /run/h4/frr.conf 2>/dev/null
 done
 i=0; until vtysh --vty_socket /run/h4 -c "configure terminal" -c "interface eth0" -c "ip ospf network point-to-point" \
-  -c "ip ospf hello-interval 2" -c "ip ospf dead-interval 8" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
+  -c "ip ospf hello-interval 2" -c "ip ospf dead-interval 8" -c "ip ospf bfd" \
+  -c "bfd" -c "peer 10.94.0.1 multihop local-address 10.97.0.1" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
 
 cat >/tmp/r.cfg <<CFG
 hostname vpplab
@@ -203,6 +204,7 @@ interface vpp4
  ip ospf network point-to-point
  ip ospf hello-interval 2
  ip ospf dead-interval 8
+ ip ospf bfd
 !
 interface vpp5.100
  encapsulation dot1q 100
@@ -231,6 +233,9 @@ interface wg0
   allowed-ips 10.201.0.0/24
   endpoint 10.91.2.10 port 51820
   persistent-keepalive 5
+!
+bfd
+ peer 10.97.0.1 multihop local-address 10.94.0.1 vrf red
 !
 router ospf 1
 !
@@ -340,6 +345,8 @@ check "vpp5 is cross-connected to its mirror in VPP" sh -c "$V show mode host-ve
 check "host1 reaches host6 on VLAN 100 of the kernel-mode port" ip netns exec host1 ping -c 5 -i 0.1 -W 2 10.96.0.10
 check "the router answers pings to its addresses (VPP answers ICMP echo)" ip netns exec host1 ping -c 2 -W 2 10.91.1.1
 wait_for 60 "BFD with FRR over a VPP port (UDP 3784 punted)" sh -c 'bgprouter cli -c "show bfd peers brief" | grep "10.91.2.10" | grep -qi up'
+wait_for 60 "BFD in VRF red over a VPP port: single-hop (OSPF)" sh -c 'bgprouter cli -c "show bfd peers brief" | awk "\$3 == \"10.94.0.10\" && \$4 == \"up\" && \$5 == \"red\" {f = 1} END {exit !f}"'
+wait_for 60 "BFD in VRF red over a VPP port: multihop" sh -c 'bgprouter cli -c "show bfd peers brief" | awk "\$3 == \"10.97.0.1\" && \$4 == \"up\" && \$5 == \"red\" {f = 1} END {exit !f}"'
 echo "== Tunnels in VPP =="
 check "the GRE tunnel is VPP's (key 42)" sh -c "$V show gre tunnel | grep -q 'dst 10.91.2.10'"
 check "its mirror Tunnel1 is a TUN in Linux" sh -c 'ip -d link show Tunnel1 | grep -q tun'
