@@ -1,0 +1,183 @@
+package main
+
+import (
+	"encoding/binary"
+	"net"
+	"net/netip"
+	"testing"
+	"time"
+)
+
+// isisRig is a level-2 router 0000.0000.0001 with a point-to-point circuit (ifindex 1)
+// and an adjacency to 0000.0000.0002.
+func isisRig(t *testing.T, style string, metric int) (*ISIS, *isisCircuit) {
+	t.Helper()
+	cfg := isisCfg("r1", "0000.0000.0001", "", ISISIfaceConf{Name: "eth0", Metric: metric})
+	cfg.NET, cfg.MetricStyle = "49.0001.0000.0000.0001.00", style
+	s, err := newISIS(&cfg, ip("10.255.0.1"), newMainRIB(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.log = discardLogger()
+	c := s.newCircuit(cfg.Interfaces[0], &ifaceInfo{Name: "eth0", Index: 1, MTU: 1500, Addr: ip("10.0.12.1"), Prefix: pfx("10.0.12.0/24"), Bits: 24}, 1)
+	c.adjs = []*isisAdj{{sys: sysID{0, 0, 0, 0, 0, 2}, mask: 2, state: adjUp, ipv4: []netip.Addr{ip("10.0.12.2")}}}
+	s.circuits = append(s.circuits, c)
+	return s, c
+}
+
+func peerLSP(s *ISIS, tlvs ...[]byte) {
+	var body []byte
+	for _, t := range tlvs {
+		body = append(body, t...)
+	}
+	id := lspID{0, 0, 0, 0, 0, 2}
+	s.lv[2].lsdb[id] = s.makeLSP(s.lv[2], id, 1, 1200, 3, body)
+}
+
+func TestISISNarrowMetricAbove63(t *testing.T) {
+	for _, style := range []string{"narrow", "transition", "wide"} {
+		s, _ := isisRig(t, style, 100)
+		s.originate(s.lv[2])
+		peerLSP(s, appendTLV(nil, tlvExtISReach, []byte{0, 0, 0, 0, 0, 1, 0, 0, 0, 10, 0}),
+			appendTLV(nil, tlvExtIPReach, appendIPReach(nil, pfx("192.0.2.0/24"), 5, false)))
+		s.spf(s.lv[2])
+		want := uint32(68)
+		if style == "wide" {
+			want = 105
+		}
+		if r := s.lv[2].routes[pfx("192.0.2.0/24")]; r == nil || r.Metric != want || r.NextHop != ip("10.0.12.2") {
+			t.Errorf("%s: %+v, want metric %d", style, r, want)
+		}
+	}
+}
+
+func TestISISMetricLimitsAndDownBit(t *testing.T) {
+	s, _ := isisRig(t, "wide", 10)
+	s.originate(s.lv[2])
+	back := appendTLV(nil, tlvExtISReach, []byte{0, 0, 0, 0, 0, 1, 0, 0, 0, 10, 0})
+	old := func(p string, metric byte) []byte {
+		a := pfx(p).Addr().As4()
+		return append([]byte{metric, 0x80, 0x80, 0x80, a[0], a[1], a[2], a[3]}, net.CIDRMask(24, 32)...)
+	}
+	peerLSP(s, back, appendTLV(nil, tlvExtIPReach, appendIPReach(appendIPReach(nil, pfx("192.0.2.0/24"), 0xfe000001, false), pfx("203.0.113.0/24"), 0xfe000000, false)),
+		appendTLV(nil, tlvIPIntReach, old("198.51.100.0/24", 0x80|7)))
+	s.spf(s.lv[2])
+	rt := s.lv[2].routes
+	if rt[pfx("192.0.2.0/24")] != nil {
+		t.Error("a prefix above the maximum path metric must not be used")
+	}
+	if r := rt[pfx("203.0.113.0/24")]; r == nil || r.Metric != isisMaxPathMetric {
+		t.Errorf("the metric must saturate: %+v", r)
+	}
+	if r := rt[pfx("198.51.100.0/24")]; r == nil || r.Metric != 17 || !s.lv[2].down[pfx("198.51.100.0/24")] {
+		t.Errorf("up/down bit of a narrow prefix: %+v, down %v", r, s.lv[2].down)
+	}
+	if _, ok := s.lv[2].leakUp[pfx("198.51.100.0/24")]; ok {
+		t.Error("a prefix with the down bit must not go back up")
+	}
+	// a link at the maximum metric is not used
+	s, _ = isisRig(t, "wide", 0xffffff)
+	s.originate(s.lv[2])
+	peerLSP(s, back, appendTLV(nil, tlvExtIPReach, appendIPReach(nil, pfx("192.0.2.0/24"), 5, false)))
+	s.spf(s.lv[2])
+	if r := s.lv[2].routes[pfx("192.0.2.0/24")]; r != nil {
+		t.Errorf("link metric 16777215: %+v", r)
+	}
+}
+
+// A neighbor without the three-way handshake (RFC 5303) is up as soon as it is heard.
+func TestISISNeighborWithoutThreeWayHandshake(t *testing.T) {
+	s, c := isisRig(t, "wide", 10)
+	c.adjs = nil
+	hello := func() []byte {
+		b := append(isisHeader(isisP2PHello, 20), 2, 0, 0, 0, 0, 0, 2)
+		b = binary.BigEndian.AppendUint16(b, 30)
+		b = append(b, 0, 0, 1)
+		b = appendTLV(b, tlvAreaAddr, []byte{3, 0x49, 0, 1})
+		b = appendTLV(b, tlvIPIfAddr, []byte{10, 0, 12, 2})
+		binary.BigEndian.PutUint16(b[17:], uint16(len(b)))
+		return b
+	}
+	s.recvP2PHello(c, hello(), nil)
+	if len(c.adjs) != 1 || c.adjs[0].state != adjUp {
+		t.Fatalf("%+v", c.adjs)
+	}
+	s.recvP2PHello(c, hello(), nil)
+	if c.adjs[0].state != adjUp {
+		t.Error("the next hello must keep it up")
+	}
+}
+
+type captureConn struct{ pdus [][]byte }
+
+func (c *captureConn) Send(_ net.HardwareAddr, b []byte) error {
+	c.pdus = append(c.pdus, append([]byte(nil), b...))
+	return nil
+}
+func (c *captureConn) Recv([]byte) ([]byte, net.HardwareAddr, error) { select {} }
+func (c *captureConn) Close() error                                  { return nil }
+
+func TestISISCSNPRangesAndSize(t *testing.T) {
+	for _, mtu := range []int{1500, 1400, 576} {
+		s, c := isisRig(t, "wide", 10)
+		cc := &captureConn{}
+		c.conn, c.ifc.MTU, c.lan, c.id = cc, mtu, true, 5
+		s.lv[2].auth = &ISISAuth{Type: "hmac-sha-256", Key: "k", KeyID: 1}
+		const lsps = 250
+		for i := range lsps {
+			id := lspID{0, 0, 0, 1, 0, byte(i)}
+			s.lv[2].lsdb[id] = &isisLSP{id: id, seq: 1, life: 1200, at: time.Now()}
+		}
+		s.sendCSNP(c, 2)
+		var next lspID
+		n := 0
+		for i, b := range cc.pdus {
+			if len(b) > mtu-3 {
+				t.Errorf("mtu %d: CSNP of %d bytes", mtu, len(b))
+			}
+			if b[16] != 0 {
+				t.Errorf("source circuit ID %d, want 0", b[16])
+			}
+			if lspID(b[17:25]) != next {
+				t.Errorf("mtu %d: CSNP %d starts at %x, want %x", mtu, i, b[17:25], next)
+			}
+			next = lspID(b[25:33]).next()
+			for _, v := range parseTLVs(b[33:]) {
+				if v.t == tlvLSPEntries {
+					n += len(v.v) / 16
+				}
+			}
+		}
+		if next != (lspID{}) || n != lsps {
+			t.Errorf("mtu %d: %d entries, range ends before the last ID: %x", mtu, n, next)
+		}
+	}
+}
+
+// The refresh follows the age of each LSP, not the time of the last origination pass.
+func TestISISRefreshAfterUnchangedOriginations(t *testing.T) {
+	s, _ := isisRig(t, "wide", 10)
+	lv := s.lv[2]
+	s.originate(lv)
+	id := lspID{0, 0, 0, 0, 0, 1}
+	lv.lsdb[id].at = time.Now().Add(-s.lspRefresh() + time.Second)
+	s.originate(lv) // nothing changed: the LSP keeps its age
+	if lv.lsdb[id].seq != 1 {
+		t.Fatalf("sequence %d", lv.lsdb[id].seq)
+	}
+	s.refreshDue(lv, time.Now())
+	if lv.dirty {
+		t.Error("too early")
+	}
+	s.refreshDue(lv, time.Now().Add(2*time.Second))
+	if !lv.dirty {
+		t.Error("the LSP would expire")
+	}
+}
+
+func TestISISEqualCostThroughLAN(t *testing.T) {
+	a, b := isisNode{0, 0, 0, 0, 0, 1}, isisNode{0, 0, 0, 0, 0, 9, 3}
+	if !nodeBefore(b, a) || nodeBefore(a, b) || !nodeBefore(a, isisNode{0, 0, 0, 0, 0, 2}) {
+		t.Error("pseudonodes come first at equal distance")
+	}
+}

@@ -43,6 +43,9 @@ func (s *ISIS) parseNodes(lv *isisLevel) map[isisNode]*isisNodeInfo {
 			}
 		}
 		addPfx := func(p netip.Prefix, m uint32, down bool) {
+			if m > isisMaxPathMetric {
+				return
+			}
 			if old, ok := ni.prefixes[p]; !ok || m < old.metric {
 				ni.prefixes[p] = reachInfo{m, down}
 			}
@@ -75,7 +78,7 @@ func (s *ISIS) parseNodes(lv *isisLevel) map[isisNode]*isisNodeInfo {
 						continue // non-contiguous mask
 					}
 					p := netip.PrefixFrom(netip.AddrFrom4([4]byte(v[4:8])), ones).Masked()
-					addPfx(p, uint32(v[0]&0x3f), false)
+					addPfx(p, uint32(v[0]&0x3f), v[0]&0x80 != 0)
 				}
 			case tlvExtIPReach:
 				for v := t.v; len(v) >= 5; {
@@ -203,7 +206,7 @@ func (s *ISIS) spf(lv *isisLevel) {
 		var u isisNode
 		var uv *isisVertex
 		for n, v := range tree {
-			if !v.done && (uv == nil || v.dist < uv.dist || (v.dist == uv.dist && lessNode(n, u))) {
+			if !v.done && (uv == nil || v.dist < uv.dist || (v.dist == uv.dist && nodeBefore(n, u))) {
 				u, uv = n, v
 			}
 		}
@@ -217,13 +220,13 @@ func (s *ISIS) spf(lv *isisLevel) {
 		}
 		for nb, m := range ni.nbrs {
 			nn := nodes[nb]
-			if nn == nil {
+			if nn == nil || m == isisMaxLinkMetric {
 				continue
 			}
 			if _, back := nn.nbrs[u]; !back {
 				continue // two-way check
 			}
-			d := uv.dist + m
+			d := isisPathMetric(uv.dist, m)
 			w := tree[nb]
 			if w != nil && (w.done || d > w.dist) {
 				continue
@@ -233,7 +236,7 @@ func (s *ISIS) spf(lv *isisLevel) {
 			case u == root && nb[6] == 0:
 				// point-to-point neighbor: every circuit at the cheapest cost
 				for _, c := range s.circuits {
-					if c.lan || !c.hasLevel(lv.n) || c.metric != m {
+					if c.lan || !c.hasLevel(lv.n) || s.linkMetric(c) != m {
 						continue
 					}
 					for _, a := range c.upAdjs(lv.n) {
@@ -293,7 +296,7 @@ func (s *ISIS) spf(lv *isisLevel) {
 			if len(paths) == 0 {
 				continue
 			}
-			cost := v.dist + ri.metric
+			cost := isisPathMetric(v.dist, ri.metric)
 			o := cands[p]
 			switch {
 			case o == nil || (o.ri.down && !ri.down) || (o.ri.down == ri.down && cost < o.ri.metric):

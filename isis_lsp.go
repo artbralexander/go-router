@@ -163,12 +163,8 @@ func (s *ISIS) recordLSP(l *isisLSP) {
 
 // ---------------------------------------------------------------- SNPs
 
-func snpSource(s *ISIS, c *isisCircuit) []byte {
-	src := append([]byte(nil), s.sys[:]...)
-	if c.lan {
-		return append(src, c.id)
-	}
-	return append(src, 0)
+func snpSource(s *ISIS) []byte {
+	return append(append([]byte(nil), s.sys[:]...), 0) // the circuit ID is zero (ISO 10589 9.10)
 }
 
 // recvSNP processes CSNPs and PSNPs.
@@ -267,23 +263,19 @@ func (s *ISIS) sendCSNP(c *isisCircuit, level int) {
 		return
 	}
 	ids := s.sortedIDs(lv)
-	perPDU := 90 // 15 entries per TLV, 6 TLVs
-	if lv.auth != nil {
-		perPDU = 60
-	}
+	perPDU := c.snpEntries(33, lv.auth) // isis_interop.go
+	var next lspID
 	for i := 0; i == 0 || i < len(ids); i += perPDU {
 		chunk := ids[i:min(i+perPDU, len(ids))]
-		start := lspID{}
+		start := next // the ranges leave no gap, or an LSP in it would never be asked for
 		end := lspID{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
-		if i > 0 {
-			start = chunk[0]
-		}
 		if i+perPDU < len(ids) {
 			end = chunk[len(chunk)-1]
+			next = end.next()
 		}
 		b := isisHeader(uint8(23+level), 33)
 		b = append(b, 0, 0)
-		b = append(b, snpSource(s, c)...)
+		b = append(b, snpSource(s)...)
 		b = append(b, start[:]...)
 		b = append(b, end[:]...)
 		b = appendAuth(b, lv.auth)
@@ -312,16 +304,13 @@ func (s *ISIS) sendPSNP(c *isisCircuit, level int) {
 	sort.Slice(ids, func(a, b int) bool { return bytes.Compare(ids[a][:], ids[b][:]) < 0 })
 	cl.ssn = map[lspID]bool{}
 	cl.req = map[lspID]bool{}
-	per := 90
-	if lv.auth != nil {
-		per = 60
-	}
+	per := c.snpEntries(17, lv.auth)
 	for len(ids) > 0 {
 		chunk := ids[:min(per, len(ids))]
 		ids = ids[len(chunk):]
 		b := isisHeader(uint8(25+level), 17)
 		b = append(b, 0, 0)
-		b = append(b, snpSource(s, c)...)
+		b = append(b, snpSource(s)...)
 		b = appendAuth(b, lv.auth)
 		b = append(b, s.entryTLVs(lv, chunk)...)
 		binary.BigEndian.PutUint16(b[8:], uint16(len(b)))

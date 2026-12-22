@@ -233,9 +233,8 @@ func (s *ISIS) recvP2PHello(c *isisCircuit, b []byte, mac net.HardwareAddr) {
 	old := a.state
 	rState := h.rState
 	if !h.has3way {
-		rState = adjUp // RFC 5303 legacy neighbor: treat as two-way capable
-	}
-	if h.rNbr != nil && *h.rNbr != s.sys {
+		a.state = adjUp // no three-way handshake: hearing the neighbor is enough (RFC 5303 3.2)
+	} else if h.rNbr != nil && *h.rNbr != s.sys {
 		a.state = adjDown
 	} else {
 		switch {
