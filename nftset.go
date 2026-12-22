@@ -19,7 +19,8 @@ package main
 //     is written from nothing: then the sets are filled right after the load.
 //   - Elements are written with netlink messages (nftset_msg.go), and only the difference
 //     to what the set holds. listSets remembers that, by the handle of the set.
-//   - Everything that lists tables asks nft for terse output while such sets exist.
+//   - Everything that lists tables asks nft for terse output while such sets exist, and
+//     no script given to nft has commands that make it read all sets (nftset_script.go).
 //
 // A set belongs to a table; a group used by the firewall, NAT and policy routing has one
 // in each.
@@ -283,7 +284,7 @@ func (k *listSetKeeper) load(script string) error {
 
 	kept, prepared, created, err := k.prepare(script, want)
 	if err == nil {
-		if err = k.b.run(prepared); err == nil {
+		if err = k.b.run(inlineElements(prepared)); err == nil {
 			k.fill(script, want, kept)
 			return nil
 		}
@@ -294,7 +295,7 @@ func (k *listSetKeeper) load(script string) error {
 	}
 	// from nothing: the configured members are in the text, the lists follow at once
 	full := expandListSets(script, func(m *listSetMembers, v6 bool) string { return m.elements(v6, false) })
-	if err2 := k.b.run(full); err2 != nil {
+	if err2 := k.b.run(inlineElements(full)); err2 != nil {
 		return err2
 	}
 	slog.Warn("nftables: the address list sets could not be kept while the ruleset was replaced; they were empty for a moment", "err", err)
@@ -578,6 +579,12 @@ func listSetsChanged(list string) {
 func (k *listSetKeeper) loadRuleset(script string) error {
 	if strings.Contains(script, listSetMark) {
 		return k.load(script)
+	}
+	if k.active() {
+		if ops, ok := elementOps(script, k.b.json); ok {
+			return k.b.apply(ops)
+		}
+		script = inlineElements(script)
 	}
 	err := k.b.run(script)
 	if err == nil {

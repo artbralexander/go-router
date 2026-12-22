@@ -138,7 +138,9 @@ func addAddrListGrammar(g map[string]*cliNode) {
 		b.addrListCur().Format = f
 		return f.validate()
 	}
-	col := func(help string, next ...*cliNode) *cliNode { return param(fmt.Sprintf("<1-%d>", csvMaxColumn), help, next...) }
+	col := func(help string, next ...*cliNode) *cliNode {
+		return param(fmt.Sprintf("<1-%d>", csvMaxColumn), help, next...)
+	}
 	delim := func() *cliNode {
 		n := kw("delimiter", "What separates the columns (default comma)")
 		for _, d := range []string{"comma", "semicolon", "tab", "pipe"} {

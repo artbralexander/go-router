@@ -624,6 +624,10 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show object-group` | Object groups as configured, with the member count after nested groups are expanded, and the current addresses of each `fqdn` member ([firewall.md](firewall.md#object-groups)); `GET /api/object-groups`. `GET /api/object-groups/fqdn`: each DNS name with its groups, addresses, TTL, last answer, seconds to the next lookup, lookups and failures |
 | `show object-group WORD` | One object group |
 | `show object-group WORD` (dynamic group) | The addresses `add-to-group` entries put in a dynamic group, with the seconds left of their timeout ([firewall.md](firewall.md#dynamic-groups-filled-by-rules)); `GET /api/object-groups/dynamic?name=WORD` |
+| `show address-list` | Address lists fetched from URLs: state (`ok`, `stale`: the last fetch failed and the old list is in use, `never loaded`: matches nothing, `fetching`, `no url`), entries, merged ranges, last success, next fetch, object groups ([firewall.md](firewall.md#address-lists-from-urls)); `GET /api/address-lists` |
+| `show address-list WORD` | One list in detail: warnings, lines that are no entries, the last error |
+| `show address-list lookup A.B.C.D` | Which lists hold an IPv4 address, and in which range; `GET /api/address-lists/lookup?address=A` |
+| `show address-list lookup X:X::X` | The same for an IPv6 address |
 | `show access-lists` | Every access list with its entries, sequence numbers and per-entry packet and byte counters, and where it is applied ([firewall.md](firewall.md#counters-and-show-commands)); `GET /api/firewall/access-lists` |
 | `show access-lists WORD` | One access list; MAC lists (`mac access-list extended`) appear as "Extended MAC access list", and an IP list bound to a layer 2 port counts the bridged frames too |
 | `show ip access-lists` | The IPv4 access lists (standard and extended) |
@@ -695,6 +699,7 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 | `clear ip nat statistics` | Reset the per-statement counters of `show ip nat statistics` |
 | `clear nat66 translation *` | Delete every translated IPv6 connection |
 | `clear object-group WORD [ADDRESS]` | Remove every learned address, or one, from a dynamic object group; `POST /api/object-groups/clear?name=WORD[&address=A]` |
+| `address-list refresh [WORD [force]]` | Fetch one address list, or all, now. `force` fetches it whole and accepts it however small it is; `POST /api/address-lists/refresh?name=WORD[&force=true]` |
 | `clear conntrack FILTERS` | Delete the connections the `show conntrack` filters select, translated or not |
 | `clear conntrack all` | Empty the connection table |
 | `clear conntrack sync` | Drop the conntrack synchronisation cache and request the peer's whole table ([ha.md](ha.md)); `POST /api/conntrack/sync/clear` |
@@ -939,6 +944,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/conntrack` | Connection table entries. Filters: `family`, `proto`, `address`, `source`, `destination`, `port`, `sport`, `dport`, `zone`, `nat` (`nat`, `snat`, `dnat`), `inside-local`, `inside-global`, `outside`, `vrf` (the zone of a VRF's NAT statements; `default`: zone 0); an unknown filter is an error. Entries carry `zone` and `reply_zone` (directional zones) and `vrf` |
 | `/api/conntrack/statistics` | Table size and limit, counts by protocol and TCP state, connection tracking settings |
 | `/api/conntrack/exclude` | The conntrack exclusion lists: `list`, `ipv6`, `entries` (`entry`, `notrack`, `packets`) |
+| `/api/address-lists` | Address lists fetched from URLs: `state`, `entries`, `ipv4_ranges`, `ipv6_ranges`, `last_success`, `next_in_seconds`, `error`, `warnings`, `groups` |
+| `/api/address-lists/lookup` | The lists that hold `address`: `list`, `range` |
+| `/api/address-lists/refresh` | POST: fetch `name` (all without it) now; `force=true` accepts a list however small. Answers `{"fetching": N}` |
 | `/api/object-groups/dynamic` | Dynamic object groups and their learned `members` (`address`, `timeout`, `expires`); `?name=` selects one |
 | `/api/object-groups/clear` | POST: `name` (a dynamic group), `address` optional; answers `{"cleared": N}` |
 | `/api/conntrack/clear` | POST: delete the entries the filters select; without a filter it needs `all=1`. Answers `{"deleted": N}` |

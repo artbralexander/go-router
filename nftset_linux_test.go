@@ -198,8 +198,27 @@ ip nat inside source list NATLIST interface eth1 overload
 		!strings.Contains(string(out), "ip saddr @og4_G") {
 		t.Errorf("%v\n%s", err, out)
 	}
-	set(append(testSpans(t, false, "0.0.0.0/8"), addrLists.get("T1").v4[1:]...))
+	// element commands for other sets do not make nft read the large ones
 	start := time.Now()
+	for _, s := range []string{"delete element inet bgprouter og4_SEEN { 192.0.2.77 }\n", "flush set inet bgprouter og4_SEEN\nadd element inet bgprouter og4_SEEN { 192.0.2.78 }\n",
+		"table ip bgpr_t2 {\n  map m {\n    type ipv4_addr : ipv4_addr;\n  }\n  set s {\n    type ipv4_addr;\n    flags interval;\n    auto-merge;\n    elements = { 10.0.0.0/25, 10.0.0.128/25 }\n  }\n}\nadd element ip bgpr_t2 m { 10.0.0.1 : 192.0.2.1 }\n",
+		"add element ip bgpr_t2 m { 10.0.0.2 : 192.0.2.2 }\nflush set ip bgpr_t2 s\nadd element ip bgpr_t2 s { 10.0.1.0/24, 10.0.0.0/24 }\n", "delete element ip bgpr_t2 m { 10.0.0.1 }\n"} {
+		if err := runNft(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	took := time.Since(start)
+	t.Logf("%-32s %s", "five element commands", took.Round(time.Millisecond))
+	if took > 5*time.Second {
+		t.Error("nft read the large sets")
+	}
+	out, _ := exec.Command("nft", "list", "table", "ip", "bgpr_t2").Output()
+	if got := strings.Join(strings.Fields(string(out)), " "); !strings.Contains(got, "elements = { 10.0.0.2 : 192.0.2.2 }") || !strings.Contains(got, "elements = { 10.0.0.0/23 }") {
+		t.Errorf("%s", got)
+	}
+	_ = runNft("delete table ip bgpr_t2\n")
+	set(append(testSpans(t, false, "0.0.0.0/8"), addrLists.get("T1").v4[1:]...))
+	start = time.Now()
 	listSetsChanged("T1")
 	t.Logf("%-32s %s", "one range changed", time.Since(start).Round(time.Millisecond))
 	for _, tb := range tables {

@@ -3249,6 +3249,8 @@ object-group service WEB
 object-group network PARTNERS         ! extension (ASA): DNS names, resolved by the router
  fqdn api.partner.example
  fqdn v4 vpn.partner.example          ! v4 or v6: one family only
+object-group network BLOCKED          ! extension: a list fetched from a URL, see below
+ address-list DROP
 object-group mac PRINTERS             ! extension
  0011.2233.4455
 object-group interface INSIDE         ! extension
@@ -3267,6 +3269,42 @@ entry one of `{"address"}`, `{"range": "A-B"}`, `{"group"}`,
 `{"fqdn", "fqdn_family"}` ([firewall.md](firewall.md#dns-names-in-network-groups)). A
 `dynamic` group has no entries; an access-list entry fills it with `add_to_group` and
 `add_to_group_timeout` ([firewall.md](firewall.md#dynamic-groups-filled-by-rules)).
+
+#### Address lists
+
+`address-list NAME` fetches addresses from a URL for `address-list NAME` members of network
+groups. [firewall.md](firewall.md#address-lists-from-urls) describes the formats, the safety
+rules, what an empty list means and how to block countries.
+
+```
+address-list DROP
+ description known bad networks
+ url https://lists.example.com/drop.txt
+ format text                          ! default: one address, prefix or range per line
+ refresh 3600                         ! seconds, 300-2592000, default 21600
+ max-size 64                          ! megabytes, 1-256, default 32
+ max-entries 1000000                  ! 1-2000000, default 500000
+ shrink-limit 50                      ! percent of the entries in use a new list must have; 0: any
+ exclude private                      ! private, loopback, multicast and other special addresses
+ exclude connected                    ! the networks on the router's interfaces
+ exclude 198.51.100.0/24
+ authentication bearer TOKEN          ! or: basic USER PASSWORD | header NAME VALUE | query NAME VALUE
+ trustpoint FEEDS                     ! CA certificates that verify the server; default: the system's
+ vrf mgmt
+ source-interface Loopback0
+address-list COUNTRY-BB
+ url https://geo.example.com/countries.csv
+ format csv column 1 to 2 where 3 BB delimiter semicolon   ! comma (default), semicolon, tab, pipe
+address-list CLOUD
+ url https://cloud.example.com/ranges.json
+ format json prefixes.ipv4Prefix prefixes.ipv6Prefix
+```
+
+JSON: a top-level `address_lists` list of `{"name", "description", "url", "refresh",
+"max_size", "max_entries", "shrink_limit", "exclude", "trustpoint", "vrf",
+"source_interface"}`, with `"auth": {"type", "name", "secret"}` and `"format": {"type",
+"column", "end_column", "where_column", "where_value", "delimiter", "paths"}`; an object
+group entry `{"address_list": "DROP"}`.
 
 ### Zone-based firewall
 

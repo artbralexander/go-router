@@ -22,6 +22,7 @@ const (
 	nftaElemListElements = 3
 	nftaListElem         = 1
 	nftaElemKey          = 1
+	nftaElemData         = 2
 	nftaElemFlags        = 3
 	nftaDataValue        = 1
 	nftElemIntervalEnd   = 1
@@ -38,41 +39,60 @@ const (
 var nftFamilies = map[string]byte{"inet": 1, "ip": 2, "ip6": 10, "bridge": 7}
 
 // nftSetOp changes one set: it empties it first (Flush), then removes Del and adds
-// Add. Ranges are merged ones, without overlaps.
+// Add. Ranges are merged ones, without overlaps. DelKeys and AddKeys are for sets that
+// hold no ranges, and for maps.
 type nftSetOp struct {
 	Family, Table, Set string
 	V6                 bool
 	Flush              bool
 	Del, Add           []ipSpan
+	DelKeys, AddKeys   []nftKV
 }
 
-// nftElem appends one element: the first address of a range, or the address after it
-// with the "interval end" flag. That is how the kernel stores a range.
-func nftElem(b []byte, k ip128, v6, end bool) []byte {
-	klen := 4
-	if v6 {
-		klen = 16
-	}
-	l := 4 + 4 + 4 + klen
-	if end {
-		l += 8
-	}
+// nftElem appends one element. A range is stored as two: its first address, and the
+// address after it with the "interval end" flag. data is what a map gives for the key.
+func nftElem(b, key, data []byte, end bool) []byte {
+	pad := func(n int) int { return (n + 3) &^ 3 }
 	put := func(n int, typ uint16) {
 		b = binary.NativeEndian.AppendUint16(b, uint16(n))
 		b = binary.NativeEndian.AppendUint16(b, typ)
+	}
+	value := func(typ uint16, v []byte) {
+		put(8+pad(len(v)), typ|nlaNested)
+		put(4+len(v), nftaDataValue)
+		b = append(b, v...)
+		for n := len(v); n < pad(len(v)); n++ {
+			b = append(b, 0)
+		}
+	}
+	l := 4 + 8 + pad(len(key))
+	if data != nil {
+		l += 8 + pad(len(data))
+	}
+	if end {
+		l += 8
 	}
 	put(l, nftaListElem|nlaNested)
 	if end {
 		put(8, nftaElemFlags)
 		b = binary.BigEndian.AppendUint32(b, nftElemIntervalEnd)
 	}
-	put(8+klen, nftaElemKey|nlaNested)
-	put(4+klen, nftaDataValue)
-	if v6 {
-		b = binary.BigEndian.AppendUint64(b, k.hi)
-		return binary.BigEndian.AppendUint64(b, k.lo)
+	value(nftaElemKey, key)
+	if data != nil {
+		value(nftaElemData, data)
 	}
-	return binary.BigEndian.AppendUint32(b, uint32(k.lo))
+	return b
+}
+
+// nftAddrKey writes an address into buf and returns the part it takes.
+func nftAddrKey(buf *[16]byte, k ip128, v6 bool) []byte {
+	if v6 {
+		binary.BigEndian.PutUint64(buf[:], k.hi)
+		binary.BigEndian.PutUint64(buf[8:], k.lo)
+		return buf[:]
+	}
+	binary.BigEndian.PutUint32(buf[:], uint32(k.lo))
+	return buf[:4]
 }
 
 // nftSetBatch encodes the changes as one batch. The last message before the end asks
@@ -116,16 +136,13 @@ func nftSetBatch(ops []nftSetOp) ([]byte, uint32, error) {
 		if o.Flush {
 			end(head(nftMsgDelSetElem, 0))
 		}
-		write := func(typ, flags uint16, ss []ipSpan) {
-			for i := 0; i < len(ss); {
+		write := func(typ, flags uint16, n int, elem func(i int)) {
+			for i := 0; i < n; {
 				at := head(typ, flags)
 				list := len(b)
 				b = append(b, 0, 0, 0, 0)
-				for i < len(ss) && len(b)-list < nftElemsMax {
-					b = nftElem(b, ss[i].lo, o.V6, false)
-					if ss[i].hi != ipLast(o.V6) {
-						b = nftElem(b, ss[i].hi.next(), o.V6, true)
-					}
+				for i < n && len(b)-list < nftElemsMax {
+					elem(i)
 					i++
 				}
 				binary.NativeEndian.PutUint16(b[list:], uint16(len(b)-list))
@@ -133,8 +150,19 @@ func nftSetBatch(ops []nftSetOp) ([]byte, uint32, error) {
 				end(at)
 			}
 		}
-		write(nftMsgDelSetElem, 0, o.Del)
-		write(nftMsgNewSetElem, nlmCreate, o.Add)
+		var buf [16]byte
+		span := func(ss []ipSpan) func(int) {
+			return func(i int) {
+				b = nftElem(b, nftAddrKey(&buf, ss[i].lo, o.V6), nil, false)
+				if ss[i].hi != ipLast(o.V6) {
+					b = nftElem(b, nftAddrKey(&buf, ss[i].hi.next(), o.V6), nil, true)
+				}
+			}
+		}
+		write(nftMsgDelSetElem, 0, len(o.Del), span(o.Del))
+		write(nftMsgDelSetElem, 0, len(o.DelKeys), func(i int) { b = nftElem(b, o.DelKeys[i].Key, nil, false) })
+		write(nftMsgNewSetElem, nlmCreate, len(o.Add), span(o.Add))
+		write(nftMsgNewSetElem, nlmCreate, len(o.AddKeys), func(i int) { b = nftElem(b, o.AddKeys[i].Key, o.AddKeys[i].Data, false) })
 	}
 	if last < 0 {
 		return nil, 0, nil

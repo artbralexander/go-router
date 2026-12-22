@@ -424,7 +424,7 @@ func (f *fqdnResolver) run(ctx context.Context) error {
 
 // nftListSets is replaced by tests: the kernel's sets as "family table name".
 var nftListSets = func() ([]string, error) {
-	out, err := exec.Command("nft", "-j", "list", "sets").Output()
+	out, err := exec.Command("nft", nftListArgs("-j", "list", "sets")...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("nft list sets: %w", err)
 	}
