@@ -162,7 +162,8 @@ Each `configure terminal` registers a session with the router for as long as it 
   the holder is told.
 
 The web UI and the API do not send a base hash unless they choose to (`X-Config-Base`), so
-they replace the whole configuration as before.
+they replace the whole configuration as before. `POST /api/config/merge` changes only the
+lines it is given ([automation.md](automation.md)).
 
 ## Saving, backups, import and export
 
@@ -299,8 +300,6 @@ version had: its slot kept its own copy.
   session, not when the session starts.
 - Remote backups are uploads only: `configure replace` reads local files and revisions,
   not URLs, and old copies on the server are never pruned (`maximum` is local).
-- `copy FILE running-config` (merge) is available in the CLI; over HTTP only whole
-  configurations can be posted.
 
 ## Testing it
 

@@ -622,6 +622,12 @@ docker compose build gorouter
 bash lab/cfgmgmt/verify.sh            # in your private daemon
 ```
 
+## Automation lab
+
+`bash lab/test.sh management:automation` runs a real ansible-core (Alpine's package) in a network
+namespace against a router in the same container, over SSH and over HTTPS, with the collection
+in [ansible/](../ansible/); see [automation.md](automation.md#testing-it). About 5 minutes.
+
 ## QA scenarios
 
 `lab/scenarios/` checks whole-router behaviour with real packets, as an operator would

@@ -510,6 +510,17 @@ off until configured. Differences for a router that uses neither:
 - **The Only to Customer attribute (35)** is known now: it is shown and passed on without the
   Partial flag being added. A malformed one makes the route withdrawn, as RFC 9234 requires; before it was passed on unread.
 
+### Configuration API
+
+**Changed after 0.3.0.** Saved configurations are not concerned; clients of the HTTP API are:
+
+- `?confirm=` with anything but a positive number is refused with 400. Before, it was
+  ignored: the change stayed, and was saved.
+- A posted configuration that has a user's password in plain text keeps the stored hash when it is the
+  same password, so posting it again changes nothing. Before, every post made a new hash.
+- `POST /api/config`, `/replace` and `/rollback` answer more fields (`changed`, `diff`, `saved`).
+- `copy FILE running-config` no longer complains about `exit-address-family` and the like.
+
 ### nexthop-vrf with a VRF of the operating system
 
 **Fixed after 0.3.0.** A static route with an interface and `nexthop-vrf NAME` loads again when

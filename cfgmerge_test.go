@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -307,5 +309,59 @@ func TestMergeLinesExits(t *testing.T) {
 		if got := strings.Join(mergeLines(strings.Split(c[0], "\n")), "|"); got != c[1] {
 			t.Errorf("%q:\n got %s\nwant %s", c[0], got, c[1])
 		}
+	}
+}
+
+// Entries with a number can be merged again. One without a number is appended every time,
+// as when it is typed (docs/automation.md warns).
+func TestMergeAccessListEntries(t *testing.T) {
+	e := newE2ERig(t, mergeBase)
+	for _, lines := range []string{
+		"ip access-list extended A\n 10 permit tcp any any eq 22\n 20 deny ip any any\n",
+		"ip prefix-list P seq 5 permit 192.0.2.0/24\n",
+		"route-map M permit 10\n set local-preference 200\n",
+	} {
+		if code, a := e.post(t, "/api/config/merge", lines); code != 200 || !a.Changed {
+			t.Fatalf("%q: %d %+v", lines, code, a)
+		}
+		if _, a := e.post(t, "/api/config/merge", lines); a.Changed || !a.OK {
+			t.Errorf("%q again: %+v", lines, a)
+		}
+	}
+}
+
+// With AAA command authorization, a merge over SSH may hold only lines the user may type.
+func TestCLIAPIMergeIsAuthorizedByLine(t *testing.T) {
+	var asked []string
+	merged := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/aaa/command", func(w http.ResponseWriter, req *http.Request) {
+		var q aaaCommandReq
+		_ = json.NewDecoder(req.Body).Decode(&q)
+		asked = append(asked, q.Line)
+		_ = json.NewEncoder(w).Encode(AAACommandResult{Permitted: !strings.HasPrefix(q.Line, "username")})
+	})
+	mux.HandleFunc("/api/config/merge", func(w http.ResponseWriter, _ *http.Request) { merged++; _, _ = io.WriteString(w, `{"ok":true}`) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	id := "s"
+	cliAAA.id.Store(&id)
+	cliAAA.check.Store(true)
+	defer func() { cliAAA.id.Store(nil); cliAAA.check.Store(false) }()
+	run := func(body string) error {
+		c := &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: io.Discard, body: strings.NewReader(body)}
+		return c.apiRequest(http.MethodPost, "/api/config/merge")
+	}
+	if err := run("hostname a\nusername x secret y\n"); err == nil || merged != 0 {
+		t.Errorf("a denied line was merged (%v)", err)
+	}
+	if err := run("username x secret y?\n"); err == nil || merged != 0 {
+		t.Errorf("a denied line that ends in a question mark was merged (%v)", err)
+	}
+	if err := run("hostname a\n"); err != nil || merged != 1 {
+		t.Errorf("%v, merged %d", err, merged)
+	}
+	if !slices.Contains(asked, "username x secret y?") {
+		t.Errorf("asked %q", asked)
 	}
 }

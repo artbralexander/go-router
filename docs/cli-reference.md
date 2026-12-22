@@ -865,6 +865,7 @@ The archive, rollback, confirmed changes, locks, copying and erasing; see
 | `clear configuration lock` | Take the lock from the session that holds it |
 | `archive config` | Copy the running configuration to the remote archive `path` now (redacted unless `include-secrets`); prints the file name |
 | `erase startup-config`, `write erase` | Make the startup configuration the factory default (asks; the old one stays in the archive) |
+| `api get PATH`, `api post PATH` | One request to the HTTP API, for tools over SSH; the body comes from standard input, the answer is JSON. Reaches what a web login reaches ([automation.md](automation.md)) |
 | `more system:running-config` | The running configuration with its secrets |
 
 ## HTTP API
@@ -1015,6 +1016,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/wgmesh/paths` | WireGuard tunnel paths, handshakes, probes |
 | `/api/wgmesh/sites` | Every known mesh site, certificate expiry, stale, direct neighbor |
 | `/api/config` | `GET` the running configuration as JSON, secrets hidden; `POST` a new one (validated, applied part by part, rolled back on failure; the answer lists the `changes`, the new `hash` and the `revision`). `?plan=1` lists them without applying anything; `?save=0` applies without saving; `?comment=TEXT` describes it in the history; `?confirm=SECONDS` puts it on trial (not saved). A hidden secret (`********`) posted back is replaced with the running one. 423 while another session holds the lock, 409 while someone else's change is on trial |
+| `/api/config/merge` | `POST` configuration lines as typed, `no` included: applied together or not at all. `?check=1` changes nothing, `?save=1` saves, `confirm=SECONDS`, `comment=`. Answers `changed`, `diff`, `changes`, `notes`, `hash`, `saved`, `revision`, `trial`, `refused`; refused `lines` with a 400. See [automation.md](automation.md#changing-the-configuration) |
+| `/api/openapi.json` | The OpenAPI 3.0 description of all endpoints |
 | `/api/config/ios` | The running configuration as IOS text, secrets hidden (`?secrets=1` on the local socket shows them). The `X-Config-Hash` header identifies it; send it back as `X-Config-Base` with a `POST /api/config` and a change made against an older configuration is refused with 409 and `"conflict": true` |
 | `/api/config/raw` | The running configuration as JSON, secrets hidden; what the web UI edits |
 | `/api/config/startup` | The startup configuration as IOS text, secrets hidden; a file that does not load comes back as it is, with the reason in `X-Config-Error` |
@@ -1028,6 +1031,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/config/replace` | `POST ?source=startup\|ID\|PATH`, or the configuration in the body (import): replace the running configuration; `confirm=SECONDS` keeps it on trial |
 | `/api/config/confirm` | `POST`: keep a change on trial |
 | `/api/config/revert` | `POST`: roll a change on trial back now; `?timer=SECONDS` restarts its timer instead |
+| `check=1` on `/api/config`, `/api/config/replace`, `/api/config/rollback` | What the `POST` would change, without changing it; the answer has the fields of `/api/config/merge` |
 | `/api/config/lock` | The sessions, the lock holder and a trial |
 | `/api/config/lock/clear` | `POST`: `clear configuration lock` |
 | `/api/config/session` | `POST`, local socket only, `?lock=1`: a configuration session that lasts as long as the request is open |
