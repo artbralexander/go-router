@@ -273,6 +273,7 @@ never "a shut loopback does not answer" h ping -c1 -W1 10.255.1.1
 never "a shut loopback does not answer over IPv6" h ping -c1 -W1 2001:db8:ff:1::1
 conf "interface Loopback1" "no shutdown" >/dev/null
 wait_for 5 "the loopback answers again" h ping -c1 -W1 10.255.1.1
+wait_for 5 "the loopback answers again over IPv6" h ping -c1 -W1 2001:db8:ff:1::1
 h ip route add 192.168.50.1/32 via 10.2.0.1 2>/dev/null || h ip route replace 192.168.50.1/32 via 10.2.0.1
 h ip route replace 10.255.1.1/32 via 10.2.0.1
 conf "interface eth1" "shutdown" >/dev/null
@@ -281,6 +282,19 @@ check "a loopback still does, through another port" h ping -c1 -W1 10.255.1.1
 conf "interface eth1" "no shutdown" >/dev/null
 wait_for 5 "both come back with the port" h ping -c1 -W1 192.168.50.1
 like_boot "at the end"
+
+echo "== link-local addresses the kernel does not make (addr_gen_mode none)"
+# as on a system where a network manager makes them: each link cycle loses them
+sysctl -qw net.ipv6.conf.eth1.addr_gen_mode=1
+ip -6 addr flush dev eth1 scope link
+ip -6 addr add fe80::77/64 dev eth1
+sleep 2
+into red | feed >/dev/null
+wait_for 5 "a link-local address set by hand survives joining a VRF" sh -c 'ip -6 addr show dev eth1 | grep -v tentative | grep -q "fe80::77/64"'
+into none | feed >/dev/null
+wait_for 5 "and leaving it" sh -c 'ip -6 addr show dev eth1 | grep -v tentative | grep -q "fe80::77/64"'
+ip -6 addr flush dev eth1 scope link
+wait_for 10 "an interface with IPv6 but no link-local address gets one" has_ll eth1
 
 check "no panic" sh -c '! grep -q "^panic" /tmp/main/log'
 kill $pid; wait $pid 2>/dev/null

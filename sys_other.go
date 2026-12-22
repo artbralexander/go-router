@@ -53,6 +53,8 @@ func addrReplace(string, netip.Prefix, uint32, uint32) error { return errNotLinu
 
 func addrDelete(string, netip.Prefix) error { return errNotLinux }
 
+func localRoutesDelete(int, []netip.Prefix, []uint32) error { return nil }
+
 func listenUDP6Device(string, int) (net.PacketConn, error) { return nil, errNotLinux }
 
 func bindToDevice(string) func(network, address string, c syscall.RawConn) error { return nil }

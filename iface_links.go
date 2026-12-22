@@ -17,6 +17,16 @@ import (
 // device had before the router changed it and puts that back when the setting goes,
 // unless the device was recreated in between, and it re-applies the settings every few
 // seconds for devices that appear late or are recreated.
+//
+// It also looks after two things about addresses that depend on the link's state:
+//
+//   - Linux goes on answering for the addresses of an interface that is down, on every
+//     other interface. A shut interface's addresses stay configured, but the "local"
+//     routes that make them the router's own are removed; the kernel adds them again
+//     when the link comes up;
+//   - an interface with IPv6 needs a link-local address (neighbor discovery and router
+//     advertisements use it). The kernel removes it whenever the link goes down, and
+//     makes no new one if a network manager turned that off (addr_gen_mode none).
 
 type linkWant struct {
 	Down   bool   `json:",omitempty"`
@@ -47,6 +57,35 @@ type linkInfo struct {
 	mac   string
 }
 
+// quietLinks are the interfaces whose addresses must not answer while they are down: the
+// shut ones and the subinterfaces of a shut port, each with the tables their "local"
+// routes can be in.
+func quietLinks(c *Config, table func(vrf string) uint32) map[string][]uint32 {
+	const local = 255 // RT_TABLE_LOCAL
+	out := map[string][]uint32{}
+	for _, ic := range c.Interfaces {
+		parent, _, sub := subInterface(ic.Name)
+		if !ic.Shutdown && !(sub && c.ifaceShutdown(parent)) {
+			continue
+		}
+		out[ic.Name] = []uint32{local}
+		if ic.VRF != "" {
+			out[ic.Name] = append(out[ic.Name], table(ic.VRF))
+		}
+	}
+	return out
+}
+
+// ipv6Links are the interfaces configured with an IPv6 address.
+func ipv6Links(c *Config) (out []string) {
+	for _, ic := range c.Interfaces {
+		if slices.ContainsFunc(ic.Addresses, func(a string) bool { return strings.Contains(a, ":") }) {
+			out = append(out, ic.Name)
+		}
+	}
+	return out
+}
+
 // linkOps is the kernel side of the keeper; tests replace it.
 type linkOps interface {
 	get(name string) (linkInfo, bool)
@@ -54,6 +93,11 @@ type linkOps interface {
 	setMAC(name, mac string) error
 	getEth(name string) (ethSettings, error)
 	setEth(name string, s ethSettings) error
+	// silence removes the "local" routes of a device's addresses from tables
+	silence(name string, tables []uint32) error
+	// linkLocal gives a device that is up its link-local address if it has none and
+	// the kernel does not make one
+	linkLocal(name string) error
 }
 
 type savedMAC struct {
@@ -70,7 +114,9 @@ type linkKeeper struct {
 	mu     sync.Mutex
 	ops    linkOps
 	want   map[string]linkWant
-	down   map[string]int // devices this keeper took down, by ifindex
+	quiet  map[string][]uint32 // quietLinks
+	ipv6   []string            // ipv6Links
+	down   map[string]int      // devices this keeper took down, by ifindex
 	mac    map[string]savedMAC
 	eth    map[string]savedEth
 	failed map[string]string // last error per device and setting, logged once
@@ -84,9 +130,9 @@ func newLinkKeeper(ops linkOps) *linkKeeper {
 
 var kernelLinks = newLinkKeeper(kernelLinkOps{})
 
-func (k *linkKeeper) set(want map[string]linkWant) {
+func (k *linkKeeper) set(want map[string]linkWant, quiet map[string][]uint32, ipv6 []string) {
 	k.mu.Lock()
-	k.want = want
+	k.want, k.quiet, k.ipv6 = want, quiet, ipv6
 	k.mu.Unlock()
 }
 
@@ -199,6 +245,25 @@ func (k *linkKeeper) apply() {
 			}
 		}
 	}
+	// ---- addresses that follow the link's state
+	for _, name := range slices.Sorted(maps.Keys(k.quiet)) {
+		if cur, ok := k.ops.get(name); ok && !cur.up {
+			if err := k.ops.silence(name, k.quiet[name]); err != nil {
+				k.fail(name, "addresses of a shut interface", err)
+			} else {
+				k.ok(name, "addresses of a shut interface")
+			}
+		}
+	}
+	for _, name := range k.ipv6 {
+		if cur, ok := k.ops.get(name); ok && cur.up {
+			if err := k.ops.linkLocal(name); err != nil {
+				k.fail(name, "link-local address", err)
+			} else {
+				k.ok(name, "link-local address")
+			}
+		}
+	}
 }
 
 func (k *linkKeeper) applyEth(name string, cur linkInfo, w linkWant) {
@@ -243,7 +308,7 @@ func (k *linkKeeper) watch(ctx context.Context) {
 
 // startLinks is the "links" unit's start and update.
 func (r *Router) startLinks(c *Config) error {
-	kernelLinks.set(wantLinks(c))
+	kernelLinks.set(wantLinks(c), quietLinks(c, func(vrf string) uint32 { return r.vrfTable(c, vrf) }), ipv6Links(c))
 	kernelLinks.apply()
 	r.syncVPPIfaces(c) // a VPP port's admin state
 	// The unit only stops with the router: the devices keep their settings then, as
@@ -280,6 +345,30 @@ func (kernelLinkOps) setMAC(name, mac string) error {
 func (kernelLinkOps) getEth(name string) (ethSettings, error) { return ethtoolGet(name) }
 
 func (kernelLinkOps) setEth(name string, s ethSettings) error { return ethtoolSet(name, s) }
+
+func (kernelLinkOps) silence(name string, tables []uint32) error {
+	i, err := net.InterfaceByName(name)
+	if err != nil {
+		return err
+	}
+	return localRoutesDelete(i.Index, kernelMember{}.addrs(name), tables)
+}
+
+func (kernelLinkOps) linkLocal(name string) error {
+	i, err := net.InterfaceByName(name)
+	if err != nil {
+		return err
+	}
+	ll, ok := eui64LinkLocal(i.HardwareAddr)
+	if !ok || !noAddrGen(name) || len(linkLocalAddrs(name)) > 0 {
+		return nil
+	}
+	if v, err := readSysctl("net/ipv6/conf/" + name + "/disable_ipv6"); err != nil || v != "0" {
+		return nil
+	}
+	slog.Info("interface has no link-local address and the kernel makes none: adding it", "interface", name, "address", ll)
+	return addrReplace(name, ll, 0, 0)
+}
 
 func ipCmd(args ...string) error {
 	out, err := execRunner(append([]string{"ip"}, args...)...)

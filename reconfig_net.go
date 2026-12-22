@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/netip"
-	"runtime"
 	"slices"
 	"time"
 )
@@ -39,8 +38,8 @@ func staleAddresses(had, now appliedIface) []string {
 	return slices.DeleteFunc(slices.Clone(had.Addrs), func(a string) bool { return slices.Contains(now.Addrs, a) })
 }
 
-// applyIfaces adds and removes exactly the addresses and VRF memberships that differ
-// from what was applied before.
+// applyIfaces adds and removes the addresses that differ from what was applied before, and
+// makes the VRF memberships in the kernel those of the configuration.
 func (r *Router) applyIfaces(c *Config) error {
 	want := r.wantIfaces(c)
 	dp, err := r.vrfDPIfNeeded(want)
@@ -57,38 +56,35 @@ func (r *Router) applyIfaces(c *Config) error {
 				slog.Debug("remove interface address", "if", name, "addr", a, "err", err)
 			}
 		}
-		if had.VRF != "" && now.VRF == "" && dp != nil {
-			if err := dp.Enslave(name, 0); err != nil {
-				slog.Debug("leave vrf", "if", name, "vrf", had.VRF, "err", err)
-			}
+		// one that is no longer configured at all; those that are, are looked at below
+		if c.ifaceByName(name) == nil && had.VRF != "" && r.ownsVRF(had.VRF) && r.st.member.master(name) == had.VRF {
+			r.leaveVRF(name, had.VRF, nil)
 		}
 		if _, ok := want[name]; !ok {
 			delete(r.st.ifaces, name)
 		}
 	}
+	// whatever the kernel has, not only what was applied before: vrf_member.go
+	for _, ic := range c.Interfaces {
+		if m := r.strayMember(c, ic); m != "" {
+			r.leaveVRF(ic.Name, m, want[ic.Name].Addrs)
+		}
+	}
+	r.keepIPv6(want)
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		w := want[name]
 		if w.VRF != "" {
 			w.VRFIdx = r.st.vrfIdx[w.VRF]
 			// joining a VRF moves the addresses, so it comes before they are set
 			// (a recreated device has left the VRF even though nothing here changed)
-			if had := r.st.ifaces[name]; had.VRF != w.VRF || had.VRFIdx != w.VRFIdx || runtime.GOOS == "linux" && ifaceMaster(name) != w.VRF {
-				if err := dp.Enslave(name, w.VRFIdx); err != nil {
+			if had := r.st.ifaces[name]; had.VRF != w.VRF || had.VRFIdx != w.VRFIdx || r.st.member.exists(name) && r.st.member.master(name) != w.VRF {
+				if err := r.moveMember(dp, name, w.VRFIdx, w.Addrs, !c.ifaceShutdown(name)); err != nil {
 					return fmtVRFIface(w.VRF, name, err)
 				}
 			}
 		}
 		for _, a := range w.Addrs {
 			p := netip.MustParsePrefix(a)
-			if p.Addr().Is6() && runtime.GOOS == "linux" {
-				// Linux flushes IPv6 addresses when the link goes down and does not
-				// give them back when it comes up (IPv4 addresses stay): without this
-				// a cable pulled and plugged back leaves the interface without them
-				// until the next reload
-				if err := writeSysctl("net/ipv6/conf/"+name+"/keep_addr_on_down", "1"); err != nil {
-					slog.Debug("keep IPv6 addresses on link down", "if", name, "err", err)
-				}
-			}
 			if err := addrReplace(name, p, 0, 0); err != nil {
 				slog.Warn("interface address", "if", name, "addr", a, "err", err)
 			}
@@ -131,11 +127,9 @@ func (r *Router) applyIfaces(c *Config) error {
 }
 
 func (r *Router) vrfDPIfNeeded(want map[string]appliedIface) (vrfDataplane, error) {
-	for _, m := range []map[string]appliedIface{want, r.st.ifaces} {
-		for _, i := range m {
-			if i.VRF != "" {
-				return r.vrfDP()
-			}
+	for _, i := range want {
+		if i.VRF != "" {
+			return r.vrfDP()
 		}
 	}
 	return nil, nil

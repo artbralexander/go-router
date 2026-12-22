@@ -54,12 +54,20 @@ func (f *fakeLinks) setEth(name string, s ethSettings) error {
 	f.eth[name] = s
 	return nil
 }
+func (f *fakeLinks) silence(name string, tables []uint32) error {
+	f.log = append(f.log, fmt.Sprintf("%s silent in %v", name, tables))
+	return nil
+}
+func (f *fakeLinks) linkLocal(name string) error {
+	f.log = append(f.log, name+" link-local")
+	return nil
+}
 func (f *fakeLinks) take() []string { l := f.log; f.log = nil; return l }
 
 func TestLinkKeeper(t *testing.T) {
 	f := newFakeLinks()
 	k := newLinkKeeper(f)
-	k.set(map[string]linkWant{"eth1": {Down: true, MAC: "02:00:00:00:00:01", Speed: 100, Duplex: "full"}, "eth9": {Down: true}})
+	k.set(map[string]linkWant{"eth1": {Down: true, MAC: "02:00:00:00:00:01", Speed: 100, Duplex: "full"}, "eth9": {Down: true}}, nil, nil)
 	k.apply()
 	want := []string{"eth1 mac 02:00:00:00:00:01", "eth1 eth speed=100 duplex=1 autoneg=0", "eth1 up=false"}
 	if got := f.take(); !reflect.DeepEqual(got, want) {
@@ -82,7 +90,7 @@ func TestLinkKeeper(t *testing.T) {
 		t.Errorf("late device %q", got)
 	}
 	// removing everything restores what was there
-	k.set(nil)
+	k.set(nil, nil, nil)
 	k.apply()
 	got := f.take()
 	for _, w := range []string{"eth1 up=true", "eth9 up=true", "eth1 mac 52:54:00:00:00:01", "eth1 eth speed=1000 duplex=1 autoneg=1"} {
@@ -91,11 +99,11 @@ func TestLinkKeeper(t *testing.T) {
 		}
 	}
 	// a device recreated meanwhile keeps its own defaults
-	k.set(map[string]linkWant{"eth2": {Down: true, MAC: "02:00:00:00:00:02"}})
+	k.set(map[string]linkWant{"eth2": {Down: true, MAC: "02:00:00:00:00:02"}}, nil, nil)
 	k.apply()
 	f.take()
 	f.links["eth2"] = &linkInfo{index: 30, up: true, mac: "52:54:00:00:00:99"}
-	k.set(nil)
+	k.set(nil, nil, nil)
 	k.apply()
 	if got := f.take(); len(got) != 0 {
 		t.Errorf("recreated device was touched: %q", got)
@@ -106,14 +114,14 @@ func TestLinkKeeperEthErrors(t *testing.T) {
 	f := newFakeLinks()
 	k := newLinkKeeper(f)
 	// duplex alone on a link that is down: the speed is unknown
-	k.set(map[string]linkWant{"eth2": {Duplex: "full"}})
+	k.set(map[string]linkWant{"eth2": {Duplex: "full"}}, nil, nil)
 	k.apply()
 	if n := k.note("eth2"); !strings.Contains(n, "speed unknown") {
 		t.Errorf("note %q", n)
 	}
 	// a driver that refuses
 	f.ethErr = errors.New("operation not supported")
-	k.set(map[string]linkWant{"eth1": {Speed: 10}})
+	k.set(map[string]linkWant{"eth1": {Speed: 10}}, nil, nil)
 	k.apply()
 	if n := k.note("eth1"); !strings.Contains(n, "not supported") {
 		t.Errorf("note %q", n)
@@ -124,7 +132,7 @@ func TestLinkKeeperEthErrors(t *testing.T) {
 		t.Errorf("note after success %q", n)
 	}
 	// "no negotiation auto" keeps speed and duplex
-	k.set(map[string]linkWant{"eth1": {NoNeg: true}})
+	k.set(map[string]linkWant{"eth1": {NoNeg: true}}, nil, nil)
 	f.eth["eth1"] = ethSettings{Speed: 1000, Duplex: ethDuplexFull, Autoneg: 1}
 	f.take()
 	k.apply()
