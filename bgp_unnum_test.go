@@ -696,3 +696,49 @@ func TestBFDDuplicateLinkLocal(t *testing.T) {
 		}
 	}
 }
+
+// ---------------------------------------------------------------- VPP and firewall
+
+func TestVPPInterfaceNeighbor(t *testing.T) {
+	c := parseOK(t, "router-id 192.0.2.1\ndataplane vpp\n port eth1 af-packet veth1\n port eth2 af-packet veth2\n!\nrouter bgp 65001\n neighbor eth1 interface remote-as external\n")
+	w := vppIfWants(c, func(string) uint32 { return 0 })
+	if !w["eth1"].IP4 || w["eth2"].IP4 || w["eth1"].Kernel != "" {
+		t.Fatalf("%+v", w)
+	}
+	d, f, _ := vppRig(t)
+	if err := d.connect(f); err != nil {
+		t.Fatal(err)
+	}
+	d.setIfaces(w)
+	tee := &vppTeeFIB{inner: orderFIB{&[]string{}}, dp: d}
+	_ = tee.Replace(&Route{Prefix: pfx("198.51.100.0/24"), NextHop: ip("fe80::2"), Ifindex: 5, Proto: "bgp", Alt: []PathNH{{Addr: ip("fe80::2"), Ifindex: 6}}})
+	d.sync()
+	if !f.ip4On[1] || f.ip4On[2] {
+		t.Errorf("IPv4 on the ports: %v", f.ip4On)
+	}
+	r := f.route(0, "198.51.100.0/24")
+	if r == nil || len(r.Paths) != 2 || r.Paths[0].NextHop != ip("fe80::2") || r.Paths[0].SwIfIndex == r.Paths[1].SwIfIndex {
+		t.Errorf("IPv4 route over both links: %+v", r)
+	}
+	w["eth1"] = vppIfWant{MTU: 1500}
+	d.setIfaces(w)
+	d.sync()
+	if f.ip4On[1] {
+		t.Error("IPv4 left on after the neighbor went")
+	}
+}
+
+func TestFirewallAllowsInterfaceNeighbor(t *testing.T) {
+	c := parseOK(t, strings.Replace(unnumConfig, "neighbor eth3 activate", "neighbor eth3 bfd\n  neighbor eth3 activate", 1))
+	rules := strings.Join(controlPlaneRules(c), "\n")
+	for _, want := range []string{
+		`iifname { "eth1" } ip6 saddr fe80::/10 ip6 daddr fe80::/10 tcp dport 179`,
+		`iifname { "eth1" } ip6 saddr fe80::/10 ip6 daddr fe80::/10 udp dport { 3784, 3785 }`,
+		`iifname { "eth2" } ip6 saddr fe80::/10 ip6 daddr fe80::/10 tcp dport 179`,
+		`iifname { "eth3", "red" } ip6 saddr fe80::/10 ip6 daddr fe80::/10 udp dport { 3784, 3785 }`,
+	} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("missing %s in\n%s", want, rules)
+		}
+	}
+}

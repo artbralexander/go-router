@@ -121,6 +121,33 @@ func (c *Config) checkInterfaceNeighbors(vrf string, ns []NeighborConfig) error 
 	return nil
 }
 
+// interfaceNeighbors lists the interfaces with a BGP neighbor, in every VRF.
+func (c *Config) interfaceNeighbors() (names []string) {
+	if c.BGP == nil {
+		return nil
+	}
+	ns := slices.Clone(c.BGP.Neighbors)
+	for _, v := range c.VRFs {
+		if v.BGP != nil {
+			ns = append(ns, v.BGP.Neighbors...)
+		}
+	}
+	for _, n := range ns {
+		if n.Interface {
+			names = append(names, n.Address)
+		}
+	}
+	return names
+}
+
+// vppInterfaceNeighbors is interfaceNeighbors when VPP needs to know.
+func (c *Config) vppInterfaceNeighbors() []string {
+	if c.VPP == nil {
+		return nil
+	}
+	return c.interfaceNeighbors()
+}
+
 // unnumberedSettings drops what a peer group or template may bring that has no meaning
 // for an interface neighbor, and turns on what it needs.
 func unnumberedSettings(n NeighborConfig) NeighborConfig {

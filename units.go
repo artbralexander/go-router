@@ -487,7 +487,8 @@ func (r *Router) units(old, target *Config) []*unit {
 				M map[string]int
 				S map[string]bool
 				P map[string]string
-			}{c.kernelMTUs(), c.selfManaged(), vppPortModes(c)}
+				N []string // ports that take IPv4 without an address (bgp_unnum.go)
+			}{c.kernelMTUs(), c.selfManaged(), vppPortModes(c), c.vppInterfaceNeighbors()}
 		},
 		start: func(c *Config) error {
 			if runtime.GOOS != "linux" {
