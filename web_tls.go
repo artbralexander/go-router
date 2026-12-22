@@ -92,11 +92,12 @@ func certFingerprint(c tls.Certificate) string {
 	return hex.EncodeToString(s[:])
 }
 
-// webListen opens the web UI's listener: HTTPS with secure-server, else plain HTTP.
-func webListen(c *Config) (net.Listener, error) {
+// webListen opens a web UI listener, HTTPS with secure-server, else plain HTTP. dev is
+// the VRF device it is bound to ("ip http vrf NAME", svc_vrf.go), "" for none.
+func webListen(c *Config, dev string) (net.Listener, error) {
 	var lc net.ListenConfig
-	if c.Web.VRF != "" { // system area: "ip http vrf NAME" serves in the management VRF
-		lc.Control = bindToDevice(c.Web.VRF)
+	if dev != "" {
+		lc.Control = bindToDevice(dev)
 	}
 	l, err := lc.Listen(context.Background(), "tcp", c.Web.Listen)
 	if err != nil || !c.Web.TLS {

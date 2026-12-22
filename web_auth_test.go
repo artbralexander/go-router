@@ -110,7 +110,7 @@ func TestWebHTTPS(t *testing.T) {
 	if !c.Web.TLS || !strings.Contains(renderIOS(c), "ip http server 127.0.0.1:0\nip http secure-server\n") {
 		t.Fatalf("not rendered:\n%s", renderIOS(c))
 	}
-	ln, err := webListen(c)
+	ln, err := webListen(c, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestWebHTTPS(t *testing.T) {
 	}
 	// the certificate is kept: a second start serves the same one
 	first := pem
-	ln2, err := webListen(c)
+	ln2, err := webListen(c, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestWebHTTPS(t *testing.T) {
 	}
 	// one that does not load is reported, not overwritten
 	os.WriteFile(filepath.Join(webTLSDir, "web.crt"), []byte("junk"), 0o644)
-	if _, err := webListen(c); err == nil {
+	if _, err := webListen(c, ""); err == nil {
 		t.Fatal("a broken certificate was accepted")
 	}
 	if b, _ := os.ReadFile(filepath.Join(webTLSDir, "web.crt")); string(b) != "junk" {

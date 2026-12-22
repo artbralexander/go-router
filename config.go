@@ -543,6 +543,7 @@ type WebConfig struct {
 	AccessClass  string    `json:"access_class,omitempty"`      // ip http access-class ACL
 	AccessClass6 string    `json:"ipv6_access_class,omitempty"` // ip http access-class ipv6 ACL
 	VRF          string    `json:"vrf,omitempty"`               // ip http vrf NAME: listen in that VRF
+	VRFs         []string  `json:"vrfs,omitempty"`              // several VRFs, or "default" (svc_vrf.go)
 	TrustPoint   string    `json:"trustpoint,omitempty"`        // ip http secure-trustpoint NAME (pki.go)
 }
 

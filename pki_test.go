@@ -391,7 +391,7 @@ func TestPKIWebAndSyslogTLS(t *testing.T) {
 	}
 	// the web UI serves WEB's certificate, verified by ROOT
 	c.Web = &WebConfig{Listen: "127.0.0.1:0", TLS: true, TrustPoint: "WEB"}
-	ln, err := webListen(c)
+	ln, err := webListen(c, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -416,7 +416,7 @@ func TestPKIWebAndSyslogTLS(t *testing.T) {
 	c.PKI.TrustPoints = append(c.PKI.TrustPoints, TrustPoint{Name: "EMPTY"})
 	setPKIState(c, keys)
 	c.Web.TrustPoint = "EMPTY"
-	if _, err := webListen(c); err == nil || !strings.Contains(err.Error(), "no certificate") {
+	if _, err := webListen(c, ""); err == nil || !strings.Contains(err.Error(), "no certificate") {
 		t.Errorf("empty trustpoint: %v", err)
 	}
 	if _, err := pkiRoots("EMPTY"); err == nil {

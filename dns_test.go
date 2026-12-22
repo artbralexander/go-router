@@ -328,7 +328,7 @@ func TestDNSOverTCP(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	defer ln.Close()
-	go d.serveTCP(ctx, ln, "", "")
+	go d.serveTCP(ctx, ln, "", "", false)
 	c, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -469,7 +469,7 @@ func TestDNSBusyStillAnswersLocally(t *testing.T) {
 	defer pc.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go d.serveUDP(ctx, pc, "", "")
+	go d.serveUDP(ctx, pc, "", "", false)
 	c, err := net.Dial("udp", pc.LocalAddr().String())
 	if err != nil {
 		t.Fatal(err)

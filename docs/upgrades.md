@@ -221,3 +221,35 @@ denied every IPv4 route.
 replaces the primary only, as on IOS. Before, the first secondary was lost as well. Saved
 configurations list the primary first and load as before. In a hand-written file whose
 `secondary` lines come before the primary, the first secondary is no longer dropped.
+
+### Services in several VRFs
+
+`ip ssh server vrf`, `ip http vrf` and `snmp-server vrf` can now be repeated, with `default`
+for the global table; `ip dns server vrf`, `ntp vrf` and `tftp-server vrf` are new.
+
+- **Saved configurations need no conversion.** They hold at most one VRF per service, which
+  means what it did, and no line still means everywhere. A single VRF is still saved in the
+  JSON field `vrf`; an older release refuses the new field `vrfs`, so remove the extra lines
+  before a downgrade.
+- **Changed at the CLI:** a second `... vrf B` line adds B instead of replacing A. To move a
+  service, also enter `no ... vrf A`.
+- A VRF name that is not configured is a warning now, not an error.
+
+### DNS: one address in several VRFs, and views for VRF clients
+
+**Fixed after 0.3.0.** With one address in the global table and in VRFs, only one copy got a
+listener, and UDP queries that arrived in a VRF were answered into the global table.
+Now every copy has its own listener.
+
+- **Unchanged:** a client in a VRF that reaches a listener of the global table, because its
+  own table has none for that address, still counts as a client of the global table, so the
+  same views and hosts serve it. Its answers now leave in its VRF, from the address asked.
+- **This can change which view answers** where the configuration listens on the address in
+  the VRF as well (`ip dns listen` for the address or for both interfaces). The VRF's
+  listener failed to start before (`dns listener ... address already in use` in the log)
+  and the global one answered, reliably only over TCP. Now the VRF's own listener does,
+  and its clients count as clients of the VRF, which skips view-list entries for views of
+  the global table, as on IOS. Add `restrict source vrf any` (or the VRF) to such entries;
+  `show dns` and the log name them.
+- Nothing is translated at load time: whether an entry should serve other VRFs cannot be
+  told from the old configuration, and doing it unasked could show internal names to guests.

@@ -362,10 +362,7 @@ func aaaCheckServer(what, name, addr, key string, seen map[string]bool) error {
 	return nil
 }
 
-// validateAAA checks the AAA area: the aaa settings and the management VRF of sshd.
+// validateAAA checks the AAA area: the aaa settings.
 func validateAAA(c *Config) error {
-	if s := c.SSH; s != nil && s.VRF != "" && !slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.Name == s.VRF }) {
-		return fmt.Errorf("ip ssh server vrf %s: no such vrf", s.VRF)
-	}
 	return c.AAA.validate(c)
 }

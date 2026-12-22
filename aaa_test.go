@@ -563,8 +563,8 @@ func TestAAAValidation(t *testing.T) {
 	}
 	c := base()
 	c.SSH = &SSHConfig{VRF: "mgmt"}
-	if err := validateAAA(c); err == nil {
-		t.Error("ip ssh server vrf with an unknown vrf accepted")
+	if err := validateAAA(c); err != nil {
+		t.Errorf("ip ssh server vrf with a vrf that does not exist yet is a warning, not an error: %v", err)
 	}
 }
 

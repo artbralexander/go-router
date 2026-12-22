@@ -42,6 +42,7 @@ type Router struct {
 	pppoe   []*pppoeWorker
 	lldp    *LLDP
 	tftp    atomic.Pointer[tftpServer] // services: read-only TFTP server (tftp.go)
+	webBind atomic.Pointer[vrfBinder]  // the web UI's sockets (svc_vrf.go)
 	rstp    *RSTP
 	evpn    *EVPN
 	ldp     *LDP
@@ -791,8 +792,12 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, st)
 	})
+	mux.HandleFunc("/api/http-server", func(w http.ResponseWriter, _ *http.Request) { js(w, r.httpServerStatus()) })
 	mux.HandleFunc("/api/ssh", func(w http.ResponseWriter, _ *http.Request) {
-		js(w, sshStatus(r.config().SSH, sshRunning()))
+		c := r.config().SSH
+		st := sshStatus(c, sshRunning())
+		st.Listeners = sshListenState(c, st.Running, vrfDeviceIndex, svcCanBind)
+		js(w, st)
 	})
 	mux.HandleFunc("/api/pim", func(w http.ResponseWriter, _ *http.Request) {
 		if r.pim == nil {

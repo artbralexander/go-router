@@ -265,6 +265,10 @@ func (a *allowList) protocols() {
 	// the DNS forwarder: on the interfaces and addresses it listens on (dns_listen.go)
 	if c.DNS != nil {
 		addrs, ifaces := dnsListenScope(c)
+		in := []string{a.notWAN()}
+		if b := c.DNS.bind(); len(b) > 0 {
+			in = a.boundMatches(b)
+		}
 		// the listeners are bound to their interface (dns_listen.go), so a query
 		// arriving on another interface finds no socket
 		if m := a.ifaces(ifaces); m != "" {
@@ -275,11 +279,15 @@ func (a *allowList) protocols() {
 			if ad.Is6() {
 				fam = "ip6"
 			}
-			a.add("dns server", "%s%s daddr %s meta l4proto { tcp, udp } th dport 53", a.notWAN(), fam, ad)
+			for _, m := range in {
+				a.add("dns server", "%s%s daddr %s meta l4proto { tcp, udp } th dport 53", m, fam, ad)
+			}
 		}
 	}
 	if c.TFTPServer != nil && len(c.TFTPServer.Files) > 0 {
-		a.add("tftp server", "%sudp dport 69", a.notWAN())
+		for _, in := range a.boundMatches(c.TFTPServer.bind()) {
+			a.add("tftp server", "%sudp dport 69", in)
+		}
 	}
 	if c.EVPN != nil || slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.VNI != 0 }) {
 		a.add("vxlan", "%sudp dport 4789", a.notWAN())

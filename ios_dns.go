@@ -155,7 +155,11 @@ func addDNSGrammar(g map[string]*cliNode) {
 			kw("access-group", "Access list of client addresses", param("WORD", "Standard or IPv6 access list").set(func(b *iosB, t []string) error {
 				b.dnsViewEntry().SourceACL = t[3]
 				return nil
-			}))),
+			})),
+			// "any" is a value, not a keyword: as one, a VRF called "a" would abbreviate it
+			svcVRFNode("Clients of these VRFs (or \"any\") instead of the view's own (repeat for more)", func(b *iosB, v string) {
+				b.dnsViewEntry().SourceVRFs = appendUnique(b.dnsViewEntry().SourceVRFs, v)
+			})),
 		kw("name-group", "Restrict by the name asked for", param("<1-500>", "DNS name list").set(func(b *iosB, t []string) error {
 			b.dnsViewEntry().NameGroup = atoi(t[2])
 			return nil
@@ -339,7 +343,11 @@ func dnsNode() *cliNode {
 			kw("access-group", "Clients allowed to use the forwarder (default: connected LAN subnets)",
 				param("WORD", "Standard or IPv6 access list").set(set("ip dns server access-group", func(d *DNSConfig, t []string) { d.AccessGroup = t[4] }))),
 			kw("view-group", "View list for every query (unless the interface has its own)",
-				param("WORD", "View list name").set(set("ip dns server view-group", func(d *DNSConfig, t []string) { d.ViewGroup = t[4] })))).
+				param("WORD", "View list name").set(set("ip dns server view-group", func(d *DNSConfig, t []string) { d.ViewGroup = t[4] }))),
+			svcVRFNode("Answer only in this VRF (repeat for more)", func(b *iosB, v string) {
+				d := b.dnsUse("ip dns server vrf")
+				d.VRFs = appendUnique(d.VRFs, v)
+			})).
 			set(func(b *iosB, _ []string) error { b.dns().on = true; return nil }).many(),
 		kw("listen", "Address to answer on",
 			kw("interface", "Answer on every address of an interface",
@@ -542,6 +550,9 @@ func renderDNS(w func(int, string, ...any), sep func(), c *Config) {
 	if d.ViewGroup != "" {
 		w(0, "ip dns server view-group %s", d.ViewGroup)
 	}
+	for _, v := range d.VRFs {
+		w(0, "ip dns server vrf %s", v)
+	}
 	for _, l := range d.Listen {
 		w(0, "ip dns listen %s", l)
 	}
@@ -668,6 +679,9 @@ func renderDNS(w func(int, string, ...any), sep func(), c *Config) {
 			}
 			if e.SourceACL != "" {
 				w(2, "restrict source access-group %s", e.SourceACL)
+			}
+			for _, v := range e.SourceVRFs {
+				w(2, "restrict source vrf %s", v)
 			}
 			if e.NameGroup != 0 {
 				w(2, "restrict name-group %d", e.NameGroup)
