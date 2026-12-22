@@ -26,6 +26,7 @@ type unitState struct {
 	ifaces    map[string]appliedIface
 	static    *staticState
 	vrfStatic map[string]*staticLinks
+	vrfOwn    *ownSync     // the router's own addresses in other VRFs (vrf_own.go)
 	prevDHCP  *DHCPServer  // leases survive a restart of the DHCP server
 	prevDH6   []dh6Binding // DHCP area: DHCPv6 bindings survive a restart of the server
 	pppoe     map[string][]*pppoeWorker

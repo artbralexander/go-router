@@ -34,6 +34,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -177,6 +178,7 @@ func ownGuard(want map[string]map[netip.Prefix]*Route, vrfs []string) string {
 // wanted go before the guard changes, and new ones come after it: none is ever there
 // without its guard, and none is used if the guard cannot be loaded.
 type ownSync struct {
+	mu     sync.Mutex
 	guard  bool
 	vrfs   []string
 	load   func(script string) error
@@ -240,41 +242,76 @@ func vrfOwnSpec(c *Config) any {
 	return s
 }
 
-// vrfOwnUnit follows the tables while there are VRFs.
+// configure takes over a changed configuration.
+func (s *ownSync) configure(spec ownSpec) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.guard && !spec.Firewall {
+		if err := s.load(ownClear); err != nil {
+			slog.Debug("vrf: guard of the router's own addresses not removed", "err", err)
+		}
+		s.loaded = ""
+	}
+	s.guard, s.vrfs = spec.Firewall, spec.VRFs
+}
+
+// sync works out the routes from the interfaces and tables as they are now.
+func (s *ownSync) sync(ribOf func(string) *MainRIB) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	addrs, ports := kernelOwnAddrs(func(n string) bool { return slices.Contains(s.vrfs, n) })
+	want := map[string]map[netip.Prefix]*Route{}
+	for _, x := range append([]string{""}, s.vrfs...) {
+		if m := ribOf(x); m != nil {
+			want[x] = ownRoutes(x, m, addrs, ports, linkIndex)
+		}
+	}
+	s.apply(want, ribOf)
+}
+
+// stop takes the routes back, then their guard.
+func (s *ownSync) stop(ribOf func(string) *MainRIB) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.replace(nil, ribOf)
+	if s.guard {
+		_ = s.load(ownClear)
+	}
+}
+
+// vrfOwnUnit follows the tables while there are VRFs. It changes in place: adding a VRF
+// must not take the other VRFs' routes away.
 func (r *Router) vrfOwnUnit(deps []string) *unit {
-	return &unit{name: "vrf-own-addresses", class: classResource, deps: deps, spec: vrfOwnSpec,
+	return &unit{name: "vrf-own-addresses", class: classResource, deps: deps, resync: true, spec: vrfOwnSpec,
 		start: func(c *Config) error {
-			spec := vrfOwnSpec(c).(ownSpec)
-			isVRF := func(n string) bool { return slices.Contains(spec.VRFs, n) }
-			s := &ownSync{guard: spec.Firewall, vrfs: spec.VRFs, load: runNft}
+			s := &ownSync{load: runNft}
+			s.configure(vrfOwnSpec(c).(ownSpec))
+			if _, err := exec.LookPath("nft"); err == nil && !s.guard {
+				_ = s.load(ownClear) // left behind by a run that was killed
+			}
+			r.st.vrfOwn = s
+			r.onStop("vrf-own-addresses", func() { s.stop(r.ribOf); r.st.vrfOwn = nil })
 			r.launch("vrf-own-addresses", "vrf-own-addresses", func(ctx context.Context) error {
 				t := time.NewTicker(ownEvery)
 				defer t.Stop()
-				if _, err := exec.LookPath("nft"); err == nil && !s.guard {
-					_ = s.load(ownClear) // left behind by a run that was killed
-				}
 				for {
-					addrs, ports := kernelOwnAddrs(isVRF)
-					want := map[string]map[netip.Prefix]*Route{}
-					for _, x := range append([]string{""}, spec.VRFs...) {
-						if m := r.ribOf(x); m != nil {
-							want[x] = ownRoutes(x, m, addrs, ports, linkIndex)
-						}
-					}
-					s.apply(want, r.ribOf)
+					s.sync(r.ribOf)
 					select {
 					case <-ctx.Done():
-						// the routes first, then their guard
-						s.guard = false
-						s.apply(nil, r.ribOf)
-						if spec.Firewall {
-							_ = s.load(ownClear)
-						}
 						return nil
 					case <-t.C:
 					}
 				}
 			})
+			return nil
+		},
+		update: func(_, c *Config) error {
+			s := r.st.vrfOwn
+			if s == nil {
+				return fmt.Errorf("the routes to the router's own addresses are not running")
+			}
+			s.configure(vrfOwnSpec(c).(ownSpec))
+			s.sync(r.ribOf)
 			return nil
 		}}
 }

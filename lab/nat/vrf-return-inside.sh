@@ -185,6 +185,9 @@ check "zones: the router itself" until_ok 10 self4
 check "zones: the router itself, IPv6" until_ok 10 self6
 check "zones: refused from outside" no in4
 check "zones: refused from outside, IPv6" no in6
+check "another VRF comes and goes" cfg -c "vrf definition OTHER" -c exit -c "no vrf definition OTHER"
+check "without taking the routes away" no grep "disrupts.*vrf-own-addresses" /tmp/router.log
+check "the router itself, still" self4
 check "the routes go with the return route" cfg -c "no $RET eth1.50 nexthop-vrf INSIDE" -c "no ipv6 route vrf WAN 2001:db8:1::/64 eth1.50 nexthop-vrf INSIDE"
 check "no route is left behind" until_ok 10 no sh -c 'ip route show vrf WAN | grep 192.0.2; ip -6 route show vrf WAN | grep 2001:db8:1:'
 kill $pid; wait $pid

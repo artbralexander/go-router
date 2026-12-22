@@ -187,3 +187,42 @@ func TestOwnSpec(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 }
+
+// Another VRF or a firewall that comes or goes changes the unit in place: a restart
+// would take every VRF's routes away for a moment, and be logged as a disruption.
+func TestOwnUnitChangesInPlace(t *testing.T) {
+	r := &Router{}
+	u := r.vrfOwnUnit([]string{"vrf WAN"})
+	if u.update == nil || !u.resync || u.restart != nil {
+		t.Error("a change restarts the unit")
+	}
+
+	ribs := map[string]*MainRIB{"": newMainRIB(nil), "INSIDE": newMainRIB(nil), "WAN": newMainRIB(nil)}
+	ribOf := func(v string) *MainRIB { return ribs[v] }
+	var got []string
+	s := &ownSync{load: func(n string) error { got = append(got, n); return nil }}
+	want := map[string]map[netip.Prefix]*Route{"WAN": {pfx("192.0.2.1/32"): {Prefix: pfx("192.0.2.1/32"), Ifindex: 50}}}
+	s.configure(ownSpec{VRFs: []string{"INSIDE", "WAN"}})
+	s.apply(want, ribOf)
+	if len(got) != 0 {
+		t.Errorf("no firewall: %q", got)
+	}
+	s.configure(ownSpec{VRFs: []string{"INSIDE", "WAN", "NEW"}, Firewall: true})
+	s.apply(want, ribOf)
+	if len(got) != 1 || !strings.Contains(got[0], "192.0.2.1 goto answers") {
+		t.Errorf("firewall added: %q", got)
+	}
+	s.configure(ownSpec{VRFs: []string{"INSIDE", "WAN"}})
+	if len(got) != 2 || got[1] != ownClear {
+		t.Errorf("firewall removed: %q", got)
+	}
+	s.configure(ownSpec{VRFs: []string{"INSIDE", "WAN"}, Firewall: true})
+	s.apply(want, ribOf)
+	if len(got) != 3 || !strings.Contains(got[2], "192.0.2.1 goto answers") {
+		t.Errorf("firewall again: %q", got)
+	}
+	s.stop(ribOf)
+	if len(ribs["WAN"].byProto[ownProto]) != 0 || len(got) != 4 || got[3] != ownClear {
+		t.Errorf("stopped: %v %q", ribs["WAN"].byProto[ownProto], got)
+	}
+}
