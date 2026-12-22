@@ -11,5 +11,6 @@ vm/out/
 vm/stage/
 lab/fwaccel/probe.bin
 /lab/pki/pkitool
+/lab/addrlist/listd
 # test results and failure diagnostics (lab/test.sh, lab/lib.sh)
 lab/out/

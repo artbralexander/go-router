@@ -39,6 +39,15 @@ var techKernel = [][]string{
 	{"dmesg"},
 }
 
+// techArgs leaves the elements of the sets out of "nft list ruleset" when address lists
+// make them too large (nftset.go).
+func techArgs(argv []string) []string {
+	if argv[0] == "nft" {
+		return append([]string{"nft"}, nftListArgs(argv[1:]...)...)
+	}
+	return argv
+}
+
 // techSource is what the archive collects; tests replace parts of it.
 type techSource struct {
 	host   string
@@ -112,7 +121,7 @@ func writeTechArchive(ctx context.Context, src techSource, path string) (int64, 
 			return 0, ctx.Err()
 		}
 		name := techFileRE.ReplaceAllString(strings.Join(argv, "_"), "")
-		if err := add("kernel/"+name+".txt", "# "+strings.Join(argv, " ")+"\n"+src.run(ctx, argv)); err != nil {
+		if err := add("kernel/"+name+".txt", "# "+strings.Join(argv, " ")+"\n"+src.run(ctx, techArgs(argv))); err != nil {
 			return 0, err
 		}
 	}

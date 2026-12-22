@@ -100,6 +100,8 @@ type Config struct {
 	PortSecurity []PortSecurityConf `json:"port_security,omitempty"`
 	// monitoring: sFlow agent (sflow.go)
 	SFlow *SFlowConfig `json:"sflow,omitempty"`
+	// firewall: address lists fetched from a URL (addrlist.go)
+	AddressLists []AddressList `json:"address_lists,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -809,6 +811,9 @@ func (c *Config) validateServices() error {
 		if err := sr.check(); err != nil {
 			return fmt.Errorf("static_routes[%d]: %w", i, err)
 		}
+	}
+	if err := validateAddressLists(c); err != nil { // firewall: address lists (addrlist.go)
+		return err
 	}
 	if err := bindObjectGroups(c); err != nil { // firewall: object groups
 		return err

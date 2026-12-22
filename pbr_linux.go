@@ -73,7 +73,7 @@ func (pbrKernel) ClearTable(v6 bool, table uint32) error {
 }
 
 func (pbrKernel) Counters() (map[string][2]uint64, error) {
-	out, err := exec.Command("nft", "list", "table", "inet", pbrNftTable).CombinedOutput()
+	out, err := exec.Command("nft", nftListArgs("list", "table", "inet", pbrNftTable)...).CombinedOutput()
 	if err != nil {
 		if strings.Contains(string(out), "No such file") {
 			return map[string][2]uint64{}, nil

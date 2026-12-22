@@ -770,8 +770,12 @@ func fwEmpty(f *FirewallConfig) bool {
 	return true
 }
 
-// applyFirewall loads the ruleset with nft(8).
-func applyFirewall(script string) error {
+// applyFirewall loads the ruleset with nft(8), and with the sets of address lists that it
+// names (nftset.go).
+func applyFirewall(script string) error { return listSets.loadRuleset(script) }
+
+// nftRun runs nft(8) on a script.
+func nftRun(script string) error {
 	cmd := exec.Command("nft", "-f", "-")
 	cmd.Stdin = strings.NewReader(script)
 	out, err := cmd.CombinedOutput()
@@ -782,14 +786,14 @@ func applyFirewall(script string) error {
 }
 
 func firewallStatus() (string, error) {
-	out, err := exec.Command("nft", "list", "table", "inet", "bgprouter").CombinedOutput()
+	out, err := exec.Command("nft", nftListArgs("list", "table", "inet", "bgprouter")...).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("nft: %s", strings.TrimSpace(string(out)))
 	}
 	for _, t := range []string{"bgprouter_nat", "bgprouter_rpf"} {
 		for _, family := range []string{"ip", "ip6"} {
 			// the NAT and reverse-path tables only exist when used
-			if more, err := exec.Command("nft", "list", "table", family, t).Output(); err == nil {
+			if more, err := exec.Command("nft", nftListArgs("list", "table", family, t)...).Output(); err == nil {
 				out = append(out, more...)
 			}
 		}

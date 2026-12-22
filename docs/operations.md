@@ -805,6 +805,18 @@ MSYS_NO_PATHCONV=1 docker run --rm --privileged -v "$(pwd -W)/lab:/lab:ro" \
 removes primary and secondary addresses on a loopback and a LAN port and compares the
 kernel's addresses and their order, with `promote_secondaries` off and on.
 
+## Address list lab
+
+`bash lab/addrlist/verify.sh` (in your private Docker daemon, after `docker compose build`;
+about two minutes, also `bash lab/test.sh containers:addrlist`) runs the router with a list server of
+its own in a VRF and clients on both sides, and contacts nothing outside. It checks
+[address lists](firewall.md#address-lists-from-urls): a list that never arrived, text, CSV and JSON
+lists in access lists and NAT, refresh in place without packet loss, a running connection
+that is stopped, documents that must be refused (error, cut transfer, error page, shrunk, empty), a
+restart with the server down, HTTPS with a trustpoint, a key header, and 300000 entries. The checks of the
+nftables sets alone need root: `TestNFTSetKernel`, `TestNFTSetKernelLarge` and
+`TestListSetsKernel` in `nftset_linux_test.go`.
+
 ## Interfaces lab
 
 `bash lab/bfdvrf/verify.sh` (in your private Docker daemon, after `docker compose build`)
@@ -1187,6 +1199,13 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A host is not blocked although an `add-to-group` entry matched it | `show object-group NAME` lists the learned addresses; the group must be `object-group dynamic` and the blocking entry must come before the permit that lets the host through. Learned addresses are lost on a router restart (not on a configuration change). A full set (65535 addresses) takes no more. `nft list set inet bgprouter og4_NAME` shows the kernel's view. |
 | Traffic stopped being translated, or the firewall drops replies, after `ip conntrack exclude` | Untracked packets are never translated and are never replies: `show conntrack exclude` shows which entry matched them. Narrow the list or permit both directions explicitly. |
 | An `fqdn` member of an object group matches nothing | `show object-group` shows `(not resolved yet)` or `(lookup failed: ...)`: the router cannot resolve the name. With `ip dns server` it asks its own forwarder (check `show ip dns statistics`), otherwise `/etc/resolv.conf`. The log has `fqdn lookup failed; keeping the previous addresses`. `nft list set inet bgprouter og4_NAME` shows what the kernel matches. |
+| An address list is `never loaded` | `show address-list NAME` has the last error. `cannot resolve`: the router's own DNS, in the list's `vrf`. A certificate error: the server's CA is not one of the system's, use `trustpoint`. `HTTP 401`/`403`: `authentication`. `... are no entries`: set `format`. Until a list arrives it matches nothing: a deny denies nobody, a permit permits nobody. |
+| An address list is `stale` | The last good list stays in use, however old. `refused: only N entries instead of M` (or `the list is empty`): look at the document; if it is right, `address-list refresh NAME force` takes it. The log says `address list: fetch failed` once per kind of failure. |
+| A host is blocked and you do not know why | `show address-list lookup ADDRESS` names the list and the range. Leave it out with `exclude PREFIX`, or permit it in an entry before the deny. |
+| `the list holds addresses of this router` or `private or special addresses` in the log | The feed would block your own networks if a deny uses it: add `exclude connected` and `exclude private`. |
+| `address list: cannot save a copy` | `/var/lib/bgprouter/lists` is not writable or the disk is full: the list is in use, but a restart would begin without it. |
+| `address list: the nftables sets were not updated` | The kernel refused the change (`err`), usually for lack of memory. The previous members filter on; the router tries again every minute and logs `written after an earlier failure`. |
+| `nft list ruleset` hangs or uses much memory | The sets of address lists print every element. Use `nft -t list ruleset`; `show firewall` does. |
 | `fqdn addresses changed` in the log | A refresh brought other addresses; the sets were rewritten in place. Frequent changes come from round-robin DNS with short TTLs. |
 | Active FTP (or SIP, PPTP) through NAT fails: the control connection works, the data connection does not | Configure the helper: `ip nat service ftp` (off by default). `show conntrack helpers` must count the control connection and, while a transfer starts, list an expectation. A firewall load error naming `ct helper` means the kernel lacks the helper module. If the `NAT` column says `no (nf_nat_ftp not loaded)` (log: `conntrack helper: the kernel cannot rewrite addresses`), load the module (`modprobe nf_nat_ftp`) or use passive FTP. |
 | The log says `firewall rule never decides` | An access-list entry or zone class is covered by an earlier one (`kind=shadowed`: other action, probably a misordered list; `redundant`: same action). `show firewall shadowed` lists them; move or delete the rule. The firewall still loads. |

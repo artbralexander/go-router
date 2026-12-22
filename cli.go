@@ -451,6 +451,7 @@ func cliTree() *cliNode {
 			).do(func(c *cliCtx, _ []string) error { return c.showRouteMap("") }),
 			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode(), fwExplainNode(), fwShadowedNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
 			objectGroupShowNode(), // firewall (cli_fw.go)
+			addrListShowNode(),    // firewall: address lists (cli_addrlist.go)
 			kw("tftp-server", "TFTP server files and statistics").do(func(c *cliCtx, _ []string) error { return c.showTFTP() }), // tftp.go
 			// sysctl.go
 			kw("sysctl", "Configured kernel parameters and their values").do(func(c *cliCtx, _ []string) error { return c.showSysctl() }),
@@ -521,7 +522,7 @@ func cliTree() *cliNode {
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
-	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...))) // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
+	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...).with(addrListExecNode()))) // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
 }
 
 var errExit = errors.New("exit")

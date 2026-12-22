@@ -198,6 +198,7 @@ sure:
 | UDP from port 67 to port 68 (IPv4) | The DHCP client receives these on a raw socket, which sees them before nftables. |
 | An entry with `log`, if it denies | The drop must be logged, and XDP cannot write to the kernel log. |
 | An entry with `established` | TCP flags in combination with a first match are left to nftables. |
+| An entry with an object group | Its members change without a reload ([address lists from URLs](firewall.md#address-lists-from-urls), DNS names); nftables looks them up in a set. |
 | A family with no inbound list | Nothing for XDP to enforce. |
 | Lists longer than 16384 entries per family | The interface is left to nftables. |
 
@@ -363,6 +364,8 @@ policy again. Together with the offload chain after the filter chain, that gives
   not: the reload empties the flowtable, the next packet takes the normal path, the new
   policy drops it, and a dropped packet never reaches `ft_offload`.
 - A connection is offloaded again only by a packet that the new policy accepts.
+- When an [address list](firewall.md#address-lists-from-urls) in use changes while the
+  flowtable is on, the router loads the ruleset again for the same reason.
 - A reply never offloads a connection, so a policy that now denies the original
   direction cannot be bypassed by traffic in the other one.
 

@@ -189,7 +189,9 @@ func (s *fqdnStore) forget(keep []string) {
 	}
 }
 
-func (g *ogNetwork) dynamic() bool { return g != nil && len(g.FQDNs) > 0 }
+// dynamic tells whether some members are only known at run time: DNS names or address
+// lists (addrlist.go).
+func (g *ogNetwork) dynamic() bool { return g != nil && len(g.FQDNs)+len(g.Lists) > 0 }
 
 // fqdnAddrs are the group's resolved addresses of a family.
 func (g *ogNetwork) fqdnAddrs(v6 bool) []netip.Addr {
@@ -422,7 +424,7 @@ func (f *fqdnResolver) run(ctx context.Context) error {
 
 // nftListSets is replaced by tests: the kernel's sets as "family table name".
 var nftListSets = func() ([]string, error) {
-	out, err := exec.Command("nft", "-j", "list", "sets").Output()
+	out, err := exec.Command("nft", nftListArgs("-j", "list", "sets")...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("nft list sets: %w", err)
 	}
@@ -456,7 +458,7 @@ func fqdnSetScript(groups *ogSet, sets []string) string {
 		}
 		for _, name := range groups.Names() {
 			g, err := groups.Network(name)
-			if err != nil || !g.dynamic() {
+			if err != nil || len(g.FQDNs) == 0 || len(g.Lists) > 0 { // with lists: nftset.go
 				continue
 			}
 			v6 := false
@@ -479,6 +481,9 @@ func fqdnSetScript(groups *ogSet, sets []string) string {
 func fqdnPushSets(groups *ogSet) error {
 	if groups == nil {
 		return nil
+	}
+	if _, err := listSets.update(func(s *kernelListSet) bool { return len(s.members.FQDNs) > 0 }); err != nil {
+		slog.Warn("fqdn: updating the sets with address lists failed", "err", err)
 	}
 	fwMu.Lock() // not while the firewall loads its ruleset
 	defer fwMu.Unlock()
