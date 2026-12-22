@@ -252,7 +252,10 @@ message; it runs on the times it is given, so its tests simulate a day in millis
 `callhome_send.go` delivers, each destination on its own, so that a silent one delays no
 other. Alerts are independent of the event manager's applets and of SNMP traps, which read
 the same sources. On VPP the messages leave through the kernel's sockets like all
-management traffic ([vpp.md](vpp.md)).
+management traffic ([vpp.md](vpp.md)); a crash of VPP itself is reported once it forwards
+again. The link state of a VPP port is that of its Linux mirror: the `interface` group
+depends on VPP passing a lost carrier on to it, which the lab, with virtual ports, does not
+check. Lost sessions, adjacencies and uplinks over such a port are reported in any case.
 
 ## Flow export
 
