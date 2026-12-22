@@ -14,6 +14,9 @@ conf() { { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo en
 # up ROUTER NEIGHBOR: FRR's view of its session with the router
 up() { docker exec "$1" vtysh -c "show bgp neighbors $2" | grep -q "BGP state = Established"; }
 from() { docker exec "$1" vtysh -c "show bgp neighbors $2" | grep -q "Foreign host: $3,"; }
+# nbr NEIGHBOR: one line with the router's own view of it, without blanks
+nbr() { docker exec ps-go bgprouter api /api/bgp/neighbors | tr -d " \n" | sed "s/{\"address\"/\n&/g" | grep "\"address\":\"$1\""; }
+export -f nbr
 docker compose up -d --force-recreate >/dev/null 2>&1
 
 echo "== a group with an IPv6 update-source and an IPv4 neighbor =="
@@ -25,9 +28,9 @@ wait_for 60 "ps-fb: dynamic neighbor through the listen range" up ps-fb 10.97.1.
 
 echo "== family changes on the group =="
 conf "router bgp 65000" "address-family ipv4 unicast" "no neighbor G activate" >/dev/null
-wait_for 20 "IPv4 removed from the group: the sessions are up with IPv6 unicast only" sh -c 'docker exec ps-go bgprouter api /api/bgp/neighbors | tr "{" "\n" | grep "\"10.97.1.3\"" | grep -q Established && ! docker exec ps-fa vtysh -c "show ip route 192.0.2.0/24" | grep -q "Known via"'
+wait_for 20 "IPv4 removed from the group: the sessions are up with IPv6 unicast only" bash -c 'nbr 10.97.1.3 | grep -q Established && nbr 10.97.1.3 | grep -vq "\"families\":\[\"ipv4" && ! docker exec ps-fa vtysh -c "show ip route 192.0.2.0/24" | grep -q "Known via"'
 conf "router bgp 65000" "address-family ipv6 unicast" "no neighbor G activate" >/dev/null
-wait_for 20 "no family left: Idle, with the reason" sh -c 'docker exec ps-go bgprouter api /api/bgp/neighbors | tr "{" "\n" | grep "\"10.97.1.3\"" | grep -q "not active in any address family"'
+wait_for 20 "no family left: Idle, with the reason" bash -c 'nbr 10.97.1.3 | grep Idle | grep -q "notactiveinanyaddressfamily"'
 conf "router bgp 65000" "address-family ipv4 unicast" "neighbor G activate" "exit" "address-family ipv6 unicast" "neighbor G activate" >/dev/null
 wait_for 20 "families back: IPv4 session up" up ps-fa 10.97.1.2
 wait_for 20 "families back: IPv6 session up" up ps-fa 2001:db8:97::2
@@ -47,7 +50,7 @@ wait_for 30 "and the IPv6 one" up ps-fa 2001:db8:97::2
 echo "== an interface as update-source =="
 conf "router bgp 65000" "neighbor G update-source eth0" >/dev/null
 wait_for 30 "IPv4 neighbor: from eth0's IPv4 address" from ps-fa 10.97.1.2 10.97.1.2
-wait_for 30 "both sessions up" sh -c 'docker exec ps-go bgprouter api /api/bgp/neighbors | tr "{" "\n" | grep Established | grep -c "10.97.1.3\|2001:db8:97::3" | grep -qx 2'
+wait_for 30 "both sessions up" bash -c 'nbr 10.97.1.3 | grep -q Established && nbr 2001:db8:97::3 | grep -q Established'
 conf "router bgp 65000" "neighbor G update-source 10.97.1.2" >/dev/null
 wait_for 30 "an IPv4 source in the group: the IPv6 neighbor is up" up ps-fa 2001:db8:97::2
 wait_for 30 "the IPv4 neighbor too" up ps-fa 10.97.1.2
