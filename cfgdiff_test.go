@@ -876,7 +876,8 @@ func goesWith(line, sibling string) bool {
 	return strings.HasPrefix(line, "vrf forwarding ") && (strings.HasPrefix(sibling, "ip address ") || strings.HasPrefix(sibling, "ipv6 address "))
 }
 
-// wholeNeighbor: "no neighbor A.B.C.D remote-as N" removes the neighbor, as on IOS:
+// wholeNeighbor: "no neighbor A.B.C.D remote-as N" (or "no neighbor eth0 interface ...")
+// removes the neighbor, as on IOS:
 // every line about it, in the address families too. It returns the words those lines
 // start with.
 func wholeNeighbor(line string) []string {
@@ -885,6 +886,9 @@ func wholeNeighbor(line string) []string {
 		if _, err := netip.ParseAddr(f[1]); err == nil {
 			return f[:2]
 		}
+	}
+	if len(f) >= 3 && f[0] == "neighbor" && f[2] == "interface" { // unnumbered
+		return f[:2]
 	}
 	return nil
 }
