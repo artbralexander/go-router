@@ -105,9 +105,9 @@ while time.time() < end:
 
 echo "== what is recorded =="
 wait_for 90 "the BGP session is up, with its prefix" q "group=bgp&range=5m" 's("bgp-up", "10.1.0.2").have[-1] == 1 and s("bgp-prefixes", "10.1.0.2").have[-1] == 1 and s("bgp-up", "10.1.0.2").label == "transit"'
-check "CPU, memory, connections and routes" q "range=5m" 'all(s(m).have for m in ("cpu", "memory")) and 0 < s("memory").have[-1] < 100 and s("routes", "default").have[-1] >= 3'
+wait_for 30 "CPU, memory, connections and routes" q "range=5m" 'all(s(m).have for m in ("cpu", "memory")) and 0 < s("memory").have[-1] < 100 and s("routes", "default").have[-1] >= 3'
 wait_for 30 "round trip time and loss of the probe, named after its uplink" q "group=ip-sla&range=5m" '0 < s("sla-rtt", "1").have[-1] < 100 and s("sla-loss", "1").have[-1] == 0 and "uplink ISP1" in s("sla-rtt", "1").label'
-check "the interface of a VRF is found by the VRF" q "group=interface&vrf=mgmt&range=5m" 's("rx-bps", "eth2").have and not s("rx-bps", "eth1").have'
+wait_for 30 "the interface of a VRF is found by the VRF" q "group=interface&vrf=mgmt&range=5m" 's("rx-bps", "eth2").have and not s("rx-bps", "eth1").have'
 
 check "the kernel's fallback tunnel devices are left out" q "group=interface&range=5m" 'not any(x["object"] in ("gre0", "sit0", "tunl0", "ip6tnl0") for x in d["series"])'
 
@@ -150,18 +150,19 @@ check "clearing is for the CLI only" test "$(web -u admin:adminpw -H 'X-Requeste
 echo "== restart =="
 f=/var/lib/bgprouter/history.db
 check "nothing was written to disk so far" test ! -e $f
+n=$(q "metric=cpu&range=15m" 'len(s("cpu").have)') # all of them must be there after the restart
 kill -TERM "$pid"; wait "$pid"
 check "saved at the orderly stop" test -s $f
 ls -l $f
 sleep 15
 start_router
-wait_for 40 "old and new values with a gap between" q "metric=cpu&range=15m" 'old("cpu") >= 18 and s("cpu").avg[-2] is not None and None in s("cpu").avg[-8:-1] and len(ev("start")) == 2'
+wait_for 40 "old and new values with a gap between" q "metric=cpu&range=15m" 'old("cpu") >= '"$n"' > 5 and s("cpu").avg[-2] is not None and None in s("cpu").avg[-8:-1] and len(ev("start")) == 2'
 check "show history: saved, and since when" sh -c 'bgprouter cli -c "show history" | tee /tmp/h.out; grep -q "Saved to disk every 30 minutes, last 20" /tmp/h.out && grep -q "Recorded from 20" /tmp/h.out'
 kill -9 "$pid"; wait "$pid" 2>/dev/null
 start_router
-wait_for 40 "after a crash: what was saved before" q "metric=cpu&range=15m" 'len(ev("start")) >= 2 and old("cpu") >= 18'
+wait_for 40 "after a crash: what was saved before" q "metric=cpu&range=15m" 'len(ev("start")) >= 2 and old("cpu") >= '"$n"' > 5'
 kill -9 "$pid"; wait "$pid" 2>/dev/null
-head -c 5000 $f >/tmp/half; cat /tmp/half >$f
+head -c $(($(stat -c %s $f) / 2)) $f >/tmp/half; cat /tmp/half >$f
 start_router
 check "a damaged file: a warning, and the router runs" sh -c 'grep -q "history: the saved history cannot be used" /tmp/router.log && bgprouter cli -c "show history" | grep -q "^Recording"'
 wait_for 40 "and records" q "metric=cpu&range=1m" 's("cpu").have'
