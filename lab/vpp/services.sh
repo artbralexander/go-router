@@ -190,6 +190,27 @@ out=$(cfg "interface vpp1" "vrrp 10 address-family ipv4" "no shutdown")
 wait_for 10 "r1 preempts back" bash -c '[ "$(state r1)" = MASTER ]'
 wait_for 10 "the virtual address moves back to r1's MAC" bash -c "ip netns exec host1 ping -c 1 -W 1 192.168.10.254 && [ \"\$(vipmac)\" = $mac1 ]"
 
+echo "== HSRP on a VPP port =="
+standby() { if [ "$1" = r1 ]; then cli "show standby brief"; else r2cli "show standby brief"; fi | awk '$2 == 11 {print $5}'; }
+hmac() { ip netns exec host1 ip neigh show 192.168.10.253 | awk '{print $5}'; }
+export -f standby hmac
+out=$(cfg "interface vpp1" "standby version 2" "standby delay minimum 0 reload 0" "standby 11 ip 192.168.10.253" "standby 11 timers msec 300 msec 1000" "standby 11 priority 150" "standby 11 preempt")
+check "HSRP group added live" applied "$out"
+printf 'configure terminal\ninterface eth0\nstandby version 2\nstandby delay minimum 0 reload 0\nstandby 11 ip 192.168.10.253\nstandby 11 timers msec 300 msec 1000\nend\n' | nsx r2 bgprouter cli -a /run/r2.sock >/dev/null 2>&1
+check "vpp1: kernel, HSRP" bash -c 'mode vpp1 | grep -q "HSRP"'
+wait_for 20 "r1 is active" bash -c '[ "$(standby r1)" = Active ]'
+wait_for 20 "r2 is standby" bash -c '[ "$(standby r2)" = Standby ]'
+nsx host1 ip route replace default via 192.168.10.253
+check "host1 reaches the Internet server through the HSRP gateway" nsx host1 ping -c 2 -W 2 198.51.100.10
+check "it has the virtual MAC 0000.0c9f.f00b" bash -c '[ "$(hmac)" = 00:00:0c:9f:f0:0b ]'
+out=$(cfg "interface vpp1" "no standby 11" "no standby version" "no standby delay")
+check "group removed live" applied "$out"
+wait_for 5 "r2 takes over" bash -c '[ "$(standby r2)" = Active ]'
+check "host1 still pings the virtual address" nsx host1 ping -c 1 -W 1 192.168.10.253
+check "r1 has no classifier left" no bash -c 'tc filter show dev vpp1 ingress | grep -q bgprouter_vmac'
+check "vpp1: no HSRP reason left" no bash -c 'mode vpp1 | grep -q HSRP'
+nsx host1 ip route replace default via 192.168.10.254
+
 echo "== DHCP relay on a VPP port =="
 cat >/tmp/udhcpc.sh <<'EOF'
 #!/bin/sh
