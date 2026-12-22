@@ -24,7 +24,8 @@ type BGP struct {
 	bmp         *bmpStream
 	flowChanged chan struct{}
 	roas        roaTable
-	rpki        *rpkiMgr // caches (bgp_rpki_multi.go); set by Run
+	aspas       aspaTable // ASPA records in use (aspa.go); guarded by mu like roas
+	rpki        *rpkiMgr  // caches (bgp_rpki_multi.go); set by Run
 	mdns        atomic.Pointer[mdnsRelay]
 	lis         bgpListener // this instance's listening socket (bgp_listen.go)
 
@@ -899,6 +900,8 @@ var bgpMaxQueue = 256 << 20
 type session struct {
 	bmp            *bmpPeer
 	rovIn          map[rovKey]rovRoute
+	leaks          map[pathKey]adjInRoute // refused as route leaks by the OTC attribute (bgp_role.go)
+	leakLog        time.Time
 	bfdFailed      atomic.Bool
 	extNH          bool // IPv4 routes may carry IPv6 next hops (RFC 8950)
 	mdns           bool
@@ -1085,6 +1088,7 @@ func (s *session) run() error {
 		b.grOpen(open, s.peer.families)
 		b.llgrOpen(open, s.peer.families) // bgp_llgr.go
 	}
+	open.Roles = roleCapability(s.peer.role()) // bgp_role.go
 	sentOpen := encodeOpen(open)
 	if err := s.write(sentOpen); err != nil {
 		return err
@@ -1115,6 +1119,9 @@ func (s *session) run() error {
 	}
 	if !openASOK(b.cfg, s.peer.cfg.RemoteAS, o.ASN) || s.peer.localAS != 0 && o.ASN == s.peer.localAS {
 		return s.fail(notif(2, 2)) // Bad Peer AS
+	}
+	if err := s.checkRole(o); err != nil { // bgp_role.go
+		return s.fail(err)
 	}
 	if s.peer.cfg.RemoteAS == 0 {
 		s.peer.learnedAS.Store(o.ASN)

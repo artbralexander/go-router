@@ -287,6 +287,7 @@ func addProtocolGrammar(g map[string]*cliNode) {
 			return nil
 		})).key(2))
 	}
+	match.children = append(match.children, matchValidationNodes(rm)...) // aspa.go
 	match.children = append(match.children,
 		kw("source-protocol", "Match the protocol a route comes from", protos...),
 		kw("tag", "Match tag of route",
@@ -325,6 +326,12 @@ func protoRouteMapLines(e RouteMapEntry) []string {
 	var out []string
 	if e.Match.SourceProtocol != "" {
 		out = append(out, "match source-protocol "+e.Match.SourceProtocol)
+	}
+	if e.Match.RPKI != "" {
+		out = append(out, "match rpki "+e.Match.RPKI)
+	}
+	if e.Match.ASPA != "" {
+		out = append(out, "match aspa "+e.Match.ASPA)
 	}
 	if e.Match.Tag != nil {
 		out = append(out, fmt.Sprintf("match tag %d", *e.Match.Tag))

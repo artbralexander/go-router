@@ -710,6 +710,7 @@ func (r *Router) apiHandler() http.Handler {
 			js(w, st)
 		}
 	})
+	registerASPAAPI(mux, bgpFor, js)                                                     // aspa.go
 	mux.HandleFunc("/api/bgp/rpki", func(w http.ResponseWriter, req *http.Request) { // bgp_rpki_multi.go
 		if b := bgpFor(w, req); b != nil {
 			js(w, b.RPKIStatus())
