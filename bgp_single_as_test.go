@@ -92,7 +92,7 @@ func TestVRFFaceAS(t *testing.T) {
 	b := &BGP{cfg: bc, vrf: "cust", mrib: newMainRIB(&fakeFIB{routes: map[netip.Prefix]Route{}}),
 		dests: map[nlri]*bgpDest{}, sessions: map[*session]struct{}{}, pol: c.policy, log: discardLogger()}
 	fams := map[afiSafi]bool{famIPv4: true}
-	sUp := &session{peer: &Peer{addr: ip("192.0.2.2"), cfg: up}, local4: ip("192.0.2.1"), families: fams, adjOut: map[nlri]struct{}{}}
+	sUp := &session{peer: &Peer{addr: ip("192.0.2.2"), cfg: up, localAS: bc.effectiveLocalAS(up)}, local4: ip("192.0.2.1"), families: fams, adjOut: map[nlri]struct{}{}}
 	sSite := &session{peer: &Peer{addr: ip("10.1.0.2"), cfg: site}, local4: ip("10.1.0.1"), families: fams, adjOut: map[nlri]struct{}{}}
 
 	// a site's route leaves the VRF as AS 64999 alone: no 203873, no 65101

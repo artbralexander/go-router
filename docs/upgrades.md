@@ -127,3 +127,15 @@ hop, as on IOS and FRR. Up to 0.3.0 it rewrote reflected routes as well.
   `show bgp ipv4 unicast` on a client. After the upgrade, routes from other clients show
   their originating client as the next hop; the client needs a route to it (IGP or static).
 - Changing `next-hop-self` no longer resets the session; the routes are sent again.
+
+### local-as
+
+**Changed after 0.3.0.** With `neighbor X local-as N`, the OPEN now carries N, not the `router bgp` AS,
+and a neighbor whose `remote-as` differs from N is external, even when it equals the
+`router bgp` AS; routes whose AS path contains N are loops (subject to `allowas-in`).
+Before, only the AS path was rewritten, so a neighbor configured with `remote-as N`
+never came up. A neighbor that worked only because it was configured with our real AS
+must now be configured with `remote-as N`. A `local-as` that cannot make the session
+external (our AS, the neighbor's AS, `remote-as internal`, confederation peers,
+route-reflector clients) is ignored with a warning instead of being refused. See
+[routing](routing.md#local-as).

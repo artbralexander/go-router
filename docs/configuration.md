@@ -988,7 +988,7 @@ router bgp 65001
  neighbor 10.91.1.3 allowas-in [N]
  neighbor 10.91.1.3 as-override
  neighbor 10.91.1.3 remove-private-as [all [replace-as]]
- neighbor 10.91.1.3 local-as N [no-prepend [replace-as]]
+ neighbor 10.91.1.3 local-as N [no-prepend [replace-as]]   ! appear as AS N: in the OPEN and the AS path
  neighbor 10.91.1.3 default-originate [route-map NAME]   ! both families; in an address-family, that one only
  neighbor 2001:db8::3 capability extended-nexthop   ! IPv4 routes with IPv6 next hops (RFC 8950)
  neighbor 10.91.1.3 advertise-map ADV (exist-map|non-exist-map) COND   ! conditional advertisement
@@ -1057,7 +1057,20 @@ coresw(config)#
 To change the AS, remove the instance first with `no router bgp 203873` (in the same session
 or an earlier one), then enter `router bgp 6500`. A configuration file or paste with two
 `router bgp` blocks with different AS numbers is refused with the same message. To present
-another AS to some neighbors, use `neighbor X local-as N` instead.
+another AS to some neighbors, use `neighbor X local-as N` instead:
+
+```
+router bgp 64500
+ neighbor 192.0.2.2 remote-as 64500
+ neighbor 192.0.2.2 local-as 65005 no-prepend replace-as
+```
+
+The neighbor sees AS 65005 in the OPEN and in the AS path (`replace-as` leaves 64500 out),
+and the session is external although the neighbor is in AS 64500; configure it with
+`remote-as 65005`. `no-prepend` keeps 65005 out of the paths learned from it. A `local-as`
+equal to the BGP AS or the neighbor's `remote-as`, or set on an internal, confederation or
+route-reflector-client neighbor, is ignored with a warning. See
+[routing](routing.md#local-as).
 
 `neighbor X shutdown` closes the session with a Cease, Administrative Shutdown (subcode 2).
 `neighbor X shutdown message TEXT` also shuts the neighbor down and sends TEXT, up to 255

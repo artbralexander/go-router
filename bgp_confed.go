@@ -51,9 +51,13 @@ func (c *BGPConfig) validateConfed() error {
 	return nil
 }
 
-// localAS is the AS number announced in OPEN to a peer of the given kind.
-func (b *BGP) openAS(confed, ibgp bool) uint32 {
-	if b.cfg.ConfedID != 0 && !confed && !ibgp {
+// openAS is the AS number announced in the OPEN to a peer: its local-as when one is in
+// effect, else the confederation identifier outside the confederation, else our AS.
+func (b *BGP) openAS(p *Peer) uint32 {
+	if p.localAS != 0 {
+		return p.localAS
+	}
+	if b.cfg.ConfedID != 0 && !p.confed && !p.ibgp {
 		return b.cfg.ConfedID
 	}
 	return b.cfg.ASN

@@ -1145,7 +1145,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					n.LocalAS = asnArg(t[3])
 					return nil
 				})).with(kw("no-prepend", "Do not prepend local-as to updates from ebgp peers",
-					kw("replace-as", "Do not prepend local-as to updates from ibgp peers").set(nb(func(n *NeighborConfig, t []string) error {
+					kw("replace-as", "Replace the real AS with the local-as in updates to this neighbor").set(nb(func(n *NeighborConfig, t []string) error {
 						n.LocalAS, n.LocalASNoPrepend, n.LocalASReplace = asnArg(t[3]), true, true
 						return nil
 					}))).set(nb(func(n *NeighborConfig, t []string) error {

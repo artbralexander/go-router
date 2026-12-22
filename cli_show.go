@@ -381,7 +381,17 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 		if n.Type == "ibgp" {
 			link = "internal"
 		}
-		fmt.Fprintf(c.out, "BGP neighbor is %s, remote AS %d, local AS %d, %s link\n", n.Address, n.RemoteAS, sys.ASN, link)
+		local := strconv.FormatUint(uint64(sys.ASN), 10)
+		if n.LocalAS != 0 { // "local-as": the AS this neighbor sees
+			local = strconv.FormatUint(uint64(n.LocalAS), 10)
+			if n.LocalASNoPrepend {
+				local += " no-prepend"
+			}
+			if n.LocalASReplace {
+				local += " replace-as"
+			}
+		}
+		fmt.Fprintf(c.out, "BGP neighbor is %s, remote AS %d, local AS %s, %s link\n", n.Address, n.RemoteAS, local, link)
 		if n.Description != "" {
 			fmt.Fprintf(c.out, " Description: %s\n", n.Description)
 		}
