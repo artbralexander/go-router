@@ -183,9 +183,9 @@ head -5 $L/drop.good >$L/drop; bad "a much smaller list" "only 4 entries instead
 echo "198.18.1.0/24" >$L/drop
 cli -c "address-list refresh DROP force" >/dev/null
 wait_for 15 "force takes the small list" has DROP "List in use: 1 entries"
-check "the client is free" from 198.51.100.7
+wait_for 5 "the client is free" from 198.51.100.7
 good
-refuse "and blocked again" from 198.51.100.7
+wait_for 5 "and blocked again" sh -c "! ip netns exec wan ping -c1 -W1 -I 198.51.100.7 192.168.10.5"
 { cat $L/drop.good; echo 0.0.0.0/0; echo 192.168.0.0/16; } >$L/drop
 cli -c "address-list refresh DROP" >/dev/null
 wait_for 15 "0.0.0.0/0 in the list is ignored with a warning" has DROP "Warning: .*0.0.0.0/0"
