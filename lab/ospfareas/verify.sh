@@ -25,7 +25,8 @@ has() { frr "$1" "show ip route $2" | grep 'Known via "ospf"'; }              # 
 gone() { ! has "$1" "$2"; }
 # whether a packet from fc for an address inside go-router's summary that nothing covers is sent on to fa
 loops() { docker exec oaa-fc traceroute -n -w1 -q1 -m5 -s 10.86.100.4 192.0.2.100 2>&1 | grep -E "10.86.(1|4).3"; }
-alive() { frr "$1" "show ip ospf neighbor json" | grep -o '"upTimeInMsec":[0-9]*' | cut -d: -f2 | sort -n | head -1; }
+alive() { frr "$1" "show ip ospf neighbor json" | grep -o '"upTimeInMsec":[0-9]*' | cut -d: -f2 | sort -n | head -1; }                       # its youngest adjacency, ms
+oldest() { frr "$1" "show ip ospf neighbor json" | tr -d ' \n' | grep -o '"upTimeInMsec":[0-9]*' | cut -d: -f2 | sort -n | tail -1; }
 FN
 . "$fn"
 export BASH_ENV=$fn
@@ -178,13 +179,13 @@ docker exec oaa-fd pkill -CONT ospfd
 wait_for 60 "Full afterwards" bash -c 'frr fd "show ip ospf neighbor" | grep -q "10.86.0.2 .*Full" && go "show ip ospf neighbor eth2" | grep -q "10.86.0.5 .*FULL"'
 
 echo "== clear =="
-b=$(alive fd)
+b=$(oldest fd)
 go "clear ip ospf neighbor 10.86.0.5" >/dev/null
-wait_for 60 "clear ip ospf neighbor: a new adjacency with fd" bash -c "n=\$(alive fd); frr fd 'show ip ospf neighbor' | grep -q '10.86.0.2 .*Full' && [ \"\$n\" -lt $b ]"
+wait_for 60 "clear ip ospf neighbor: a new adjacency with fd" bash -c "n=\$(oldest fd); frr fd 'show ip ospf neighbor' | grep -q '10.86.0.2 .*Full' && [ \"\$n\" -lt $b ]"
 wait_for 60 "FRR fa has fd's networks again (precondition)" bash -c 'has fa 10.86.30.0/24'
-b=$(alive fc)
+b=$(oldest fc)
 go "clear ip ospf process" >/dev/null
-wait_for 60 "clear ip ospf process: FRR fc Full again, newer than before" bash -c "n=\$(alive fc); frr fc 'show ip ospf neighbor' | grep -q '10.86.0.2 .*Full' && [ \"\$n\" -lt $b ]"
+wait_for 60 "clear ip ospf process: FRR fc Full again, newer than before" bash -c "n=\$(oldest fc); frr fc 'show ip ospf neighbor' | grep -q '10.86.0.2 .*Full' && [ \"\$n\" -lt $b ]"
 wait_for 60 "FRR fa has every route again" bash -c 'has fa 198.51.100.0/24 && has fa 10.86.100.5/32 && has fa 10.86.30.0/24 && has fa 192.0.2.0/26'
 wait_for 30 "and traffic flows" docker exec oaa-fa ping -c1 -W1 -I 10.86.100.3 10.86.30.129
 
