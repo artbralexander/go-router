@@ -654,6 +654,15 @@ wait_for 90 "host7 reaches host8 through the kernel's VXLAN device" sh -c 'ip li
 printf 'configure terminal\ninterface po1\nno evpn ethernet-segment 1\nexit\nno l2vpn evpn ethernet-segment 1\nend\n' | bgprouter cli >/dev/null
 wait_for 90 "without the segment EVPN is back in VPP" sh -c 'bgprouter cli -c "show dataplane" | grep -q "^EVPN: VPP" && ip netns exec host7 ping -c 2 -W 2 10.150.0.8'
 
+echo "== An anycast gateway moves EVPN to the kernel =="
+printf 'configure terminal\nfabric forwarding anycast-gateway-mac 0200.5e00.0001\ninterface br10100\nfabric forwarding mode anycast-gateway\nend\n' | bgprouter cli >/dev/null
+wait_for 60 "show dataplane names the reason" sh -c 'bgprouter cli -c "show dataplane" | grep "^EVPN: kernel" | grep -q "anycast gateways"'
+wait_for 90 "host7 reaches host8 through the kernel's VXLAN device" sh -c 'ip link show vxlan10100 && ip netns exec host7 ping -c 2 -W 2 10.150.0.8'
+wait_for 30 "host7 reaches the gateway, which has the fabric's MAC" sh -c 'ip netns exec host7 ip neigh flush all; ip netns exec host7 ping -c 2 -W 2 10.150.0.1 && ip netns exec host7 ip neigh show 10.150.0.1 | grep 02:00:5e:00:00:01'
+wait_for 30 "FRR has host7 with its address" sh -c "$FV -c 'show evpn arp-cache vni 10100' | grep '10.150.0.7 .*remote.*10.91.6.1'"
+printf 'configure terminal\ninterface br10100\nno fabric forwarding mode anycast-gateway\nend\n' | bgprouter cli >/dev/null
+wait_for 90 "without it EVPN is back in VPP" sh -c 'bgprouter cli -c "show dataplane" | grep -q "^EVPN: VPP" && ip netns exec host7 ping -c 2 -W 2 10.150.0.8 && ip netns exec host7 ping -c 2 -W 2 10.150.0.1'
+
 # HOLD=1 keeps the lab up after the checks, for debugging:
 # docker run -d --privileged --network none -e HOLD=1 bgplab-vpp, then docker exec
 if [ -n "$HOLD" ]; then sleep infinity; fi
