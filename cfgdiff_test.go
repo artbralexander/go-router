@@ -262,6 +262,9 @@ func newModelRig(t *testing.T, initial string, ports ...string) *modelRig {
 		ports = portsOf(initial)
 	}
 	e := newE2ERigPorts(t, initial, ports...)
+	cm := cfgMgr(e.path) // thousands of revisions nobody reads: not on the disk
+	cm.memArchive = true
+	cm.arch.setDir("")
 	m := newUnitModel(e.r)
 	if _, err := e.r.rec.apply(nil, canonicalConfig(e.r.cfg)); err != nil {
 		t.Fatal(err)

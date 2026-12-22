@@ -102,7 +102,8 @@ type bootReport struct {
 }
 
 type cfgManager struct {
-	path string
+	memArchive bool // keep revisions in memory although there is a file (tests)
+	path       string
 	// mu makes a change one step: the checks, the apply and the record.
 	mu   sync.Mutex
 	arch *archive
@@ -144,7 +145,7 @@ func cfgMgr(path string) *cfgManager {
 }
 
 func (cm *cfgManager) defaultArchiveDir() string {
-	if cm.path == "" {
+	if cm.path == "" || cm.memArchive {
 		return ""
 	}
 	return filepath.Join(filepath.Dir(cm.path), "archive")
