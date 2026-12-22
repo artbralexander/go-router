@@ -549,6 +549,12 @@ bash lab/firewall/vm.sh                                            # in your pri
 
 ## IGP-in-VRF lab
 
+`bash lab/multicast/verify.sh [rp|bsr|autorp|anycast|assert|vrf]` (about 30 minutes for all,
+the BSR scenario waits for real timeouts) runs multicast routing with numbered streams against
+FRR's pimd, each router, host and link a namespace in one container: a static RP on either
+implementation, SSM, a bootstrap router that dies, Auto-RP, anycast RP, asserts with exactly
+one copy on the shared LAN, and a VRF with the same addresses and groups as the default table.
+
 `bash lab/igpvrf/verify.sh` (about 3 minutes, in your private Docker daemon after the lab
 image is built) runs go-router between two FRR routers: `core` in the default table and
 `ce` in VRF `red`, with OSPF, OSPFv3 and IS-IS on both links and the same loopbacks on

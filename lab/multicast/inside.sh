@@ -29,15 +29,18 @@ port() { # NODE IF LAN ADDR...
 	local n=$1 i=$2 l=$3 a; shift 3
 	ip link add "p-$n-$i" type veth peer name "$i" netns "$n"
 	ip link set "p-$n-$i" master "br-$l" up
-	for a in "$@"; do ip -n "$n" addr add "$a" dev "$i" nodad; done
+	for a in "$@"; do ip -n "$n" addr add "$a" dev "$i"; done
 	ip -n "$n" link set "$i" up
 }
 teardown() {
 	local n
 	for n in "${nodes[@]}"; do
 		ip netns pids "$n" | xargs -r kill -9 2>/dev/null
-		ip netns del "$n"
 	done
+	wait 2>/dev/null
+	# the ports first: a namespace that dies takes them along later, not at once
+	for n in $(ip -o link show type veth | sed -nE 's/^[0-9]+: (p-[^@]+)@.*/\1/p'); do ip link del "$n"; done
+	for n in "${nodes[@]}"; do ip netns del "$n"; done
 	for n in "${lans[@]}"; do ip link del "$n"; done
 	nodes=() lans=() kind=() lines=() extra=() routes=() started=()
 	rm -rf /tmp/rx-* /run/bgp-* /etc/frr/r* /var/run/frr/r*
@@ -199,7 +202,7 @@ s_bsr() {
 		echo "        $(for i in "${gs[@]}"; do G $goes show ip pim rp-hash $i | sed -nE 's/^RP ([^ ]+).*group (.*)/\2->\1/p'; done | tr '\n' ' ')"
 		stop r2 9
 		for n in r1 r3; do wait_for 220 "r2 died: $n (${kind[$n]}) has r1 as the BSR" is_bsr $n 10.255.0.1; done
-		for n in r1 r3; do wait_for 220 "$n: r2 is gone as RP, r3 is there" sh -c "$(declare -f G F sh_ has rp_known); $(declare -p kind); rp_known $n 10.255.0.3 && ! rp_known $n 10.255.0.2"; done
+		for n in r1 r3; do wait_for 220 "$n: r2 is gone as RP, r3 is there" bash -c "$(declare -f G F sh_ has rp_known); $(declare -p kind); rp_known $n 10.255.0.3 && ! rp_known $n 10.255.0.2"; done
 		for i in "${gs[@]}"; do wait_for 60 "$i arrives with the new RP-set" more hr-$i; done
 		for i in "${pids[@]}"; do leave $i; done
 		join hr eth0 239.5.6.7; n=$rx; send hs eth0 239.5.6.7
@@ -289,7 +292,7 @@ s_assert() {
 			src=; [ $g = 239.1.1.1 ] || src=10.1.0.100
 			join h3 eth0 $g $src; local a=$rx; join h4 eth0 $g $src; local b=$rx
 			sleep 3; send hs eth0 $g; local s=$tx
-			wait_for 30 "$g: both receivers get the stream" sh -c "$(declare -f got more); more h3-$g && more h4-$g"
+			wait_for 30 "$g: both receivers get the stream" bash -c "$(declare -f got more); more h3-$g && more h4-$g"
 			sleep 5
 			once "$g: the shared LAN carries one copy" spy eth0 $g
 			once "$g: r3's receiver" h3 eth0 $g
