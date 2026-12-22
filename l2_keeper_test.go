@@ -28,6 +28,27 @@ type l2KDev struct {
 	vlans                       map[int]vlanFlags
 	link                        string // the last "bridge link set"
 	fdb                         []string
+	bond                        map[string]any // a bond's settings as "ip -j -d link" prints them
+}
+
+// bondJSON turns the options of "ip link add ... type bond" into what "ip -j -d link
+// show" of iproute2 6 prints, where some have another name.
+func bondJSON(opts []string) map[string]any {
+	out := map[string]any{"ad_actor_sys_prio": 65535}
+	for i := 0; i+1 < len(opts); i += 2 {
+		key, val := opts[i], any(opts[i+1])
+		if n, err := strconv.Atoi(opts[i+1]); err == nil {
+			val = n
+		}
+		switch key {
+		case "lacp_rate":
+			key = "ad_lacp_rate"
+		case "arp_ip_target":
+			val = strings.Split(opts[i+1], ",")
+		}
+		out[key] = val
+	}
+	return out
 }
 
 func newL2Kernel(names ...string) *l2Kernel {
@@ -78,8 +99,12 @@ func (k *l2Kernel) run(a ...string) ([]byte, error) {
 	case "ip -j -d link show":
 		var out []map[string]any
 		for n, d := range k.devs {
+			data := map[string]any{"id": d.id}
+			if d.bond != nil {
+				data = d.bond
+			}
 			out = append(out, map[string]any{"ifname": n, "master": d.master, "ifalias": d.alias, "link": d.parent,
-				"linkinfo": map[string]any{"info_kind": d.kind, "info_data": map[string]any{"id": d.id}}})
+				"linkinfo": map[string]any{"info_kind": d.kind, "info_data": data}})
 		}
 		b, err := json.Marshal(out)
 		return b, err
@@ -124,6 +149,9 @@ func (k *l2Kernel) run(a ...string) ([]byte, error) {
 			d := k.add(name)
 			d.kind, d.parent = after("type"), parent
 			d.id, _ = strconv.Atoi(after("id"))
+			if d.kind == "bond" {
+				d.bond = bondJSON(a[slices.Index(a, "bond")+1:])
+			}
 			return nil, nil
 		}
 	}
@@ -144,6 +172,10 @@ func (k *l2Kernel) run(a ...string) ([]byte, error) {
 			d.master = ""
 		case "master":
 			d.master = a[5]
+		case "type":
+			if a[5] == "bond" {
+				maps.Copy(d.bond, bondJSON(a[6:]))
+			}
 		}
 	case strings.HasPrefix(cmd, "bridge vlan add"), strings.HasPrefix(cmd, "bridge vlan del"):
 		if d.master == "" && a[len(a)-1] != "self" {
@@ -371,5 +403,63 @@ func TestL2Drift(t *testing.T) {
 	}
 	if why := r.l2Drift(&Config{}); why != "" {
 		t.Errorf("no layer 2 configuration: %q", why)
+	}
+}
+
+// A port-channel is made again only when a setting needs it, not with every change, and
+// then its members, its VLANs and the subinterfaces on it come back with it.
+func TestL2PortChannelAcrossChanges(t *testing.T) {
+	const base = "router-id 1.1.1.1\nvlan 10\nvlan 20\nbridge 3 protocol ieee\nport-channel 1 lacp rate %s\nport-channel 2 mode active-backup\nport-channel 2 primary eth3\n" +
+		"port-channel 2 link-monitor arp 200\nport-channel 2 arp-target 10.0.0.1\n" +
+		"interface eth1\n channel-group 1 mode active\ninterface eth2\n channel-group 1 mode active\ninterface eth3\n channel-group 2 mode on\n" +
+		"interface po1\n switchport mode trunk\n switchport trunk allowed vlan 10,20\ninterface po2.70\n encapsulation dot1q 70\n bridge-group 3\ninterface po2.80\n encapsulation dot1q 80\n"
+	conf := func(s string) *Config {
+		t.Helper()
+		c, err := parseIOS(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	state := func(k *l2Kernel, index bool) map[string]l2KDev {
+		out := map[string]l2KDev{}
+		for n, d := range k.devs {
+			v := *d
+			if !index {
+				v.index = 0
+			}
+			v.vlans = maps.Clone(d.vlans)
+			out[n] = v
+		}
+		return out
+	}
+	apply := func(k *l2Kernel, s string) {
+		t.Helper()
+		if err := applyL2With(conf(s), k.run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fresh := func(s string) map[string]l2KDev {
+		k := newL2Kernel("eth1", "eth2", "eth3")
+		apply(k, s)
+		return state(k, false)
+	}
+	fast := fmt.Sprintf(base, "fast")
+	k := newL2Kernel("eth1", "eth2", "eth3")
+	apply(k, fast)
+	was := state(k, true)
+	if was["po1"].master != "sw0" || len(was["po1"].vlans) != 2 || was["eth1"].master != "po1" {
+		t.Fatalf("the rig: %+v", was)
+	}
+	apply(k, fast+"interface po2.80\n description other\n")
+	if now := state(k, true); !reflect.DeepEqual(now, was) {
+		t.Errorf("an unrelated change:\nnow %+v\nwas %+v", now, was)
+	}
+	// the LACP rate and a removed primary need new bonds
+	for _, s := range []string{fmt.Sprintf(base, "slow"), strings.Replace(fast, "port-channel 2 primary eth3\n", "", 1)} {
+		apply(k, s)
+		if now, want := state(k, false), fresh(s); !reflect.DeepEqual(now, want) {
+			t.Errorf("after the change:\nnow  %+v\nwant %+v", now, want)
+		}
 	}
 }

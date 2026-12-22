@@ -193,11 +193,17 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 		}
 	}
 	// dropped notes a deleted device and the VLAN devices on it, which the kernel
-	// deletes with it
+	// deletes with it, and with them their VLANs and their place in a bridge: a device
+	// made again under the same name is set up from nothing
 	removed := map[string]bool{}
 	var dropped func(dev string)
 	dropped = func(dev string) {
 		removed[dev] = true
+		delete(st.PortVLANs, dev)
+		if lk, ok := st.Links[dev]; ok {
+			lk.Master = ""
+			st.Links[dev] = lk
+		}
 		for n, lk := range st.Links {
 			if lk.Parent == dev && lk.Kind == "vlan" && !removed[n] {
 				dropped(n)
@@ -275,7 +281,14 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			sysPrio != 0 && lk.SysPrio != sysPrio || sysPrio == 0 && lk.SysPrio != 0 && lk.SysPrio != 65535 ||
 			lk.Primary != "" && ch.Primary == "") {
 			run("ip", "link", "del", dev)
+			dropped(dev)
 			delete(st.Links, dev)
+			for n, m := range st.Links { // its members are free, and join the new one below
+				if m.Master == dev {
+					m.Master = ""
+					st.Links[n] = m
+				}
+			}
 		}
 		mon := []string{"miimon", strconv.Itoa(ch.miimon())}
 		if ch.ARPInterval != 0 {

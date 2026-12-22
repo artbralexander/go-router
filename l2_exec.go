@@ -124,7 +124,7 @@ func parseIPLinks(b []byte) (map[string]l2Link, error) {
 			Kind string `json:"info_kind"`
 			Data struct {
 				Mode     string   `json:"mode"`
-				LACPRate string   `json:"lacp_rate"`
+				LACPRate string   `json:"ad_lacp_rate"`
 				Hash     string   `json:"xmit_hash_policy"`
 				VLANID   int      `json:"id"`
 				Protocol string   `json:"protocol"`
