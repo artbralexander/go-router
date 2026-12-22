@@ -25,7 +25,7 @@ if [ "${CONFIG:-1}" = 1 ]; then
 	# "an older version": this source without one command
 	docker run --rm -v "$PWD/../..":/src:ro -v "$PWD":/out -e CGO_ENABLED=0 golang:1.24-alpine sh -c '
 		mkdir /w && cp /src/go.mod /src/*.go /w && cp -r /src/webui /w && cd /w && rm -f *_test.go &&
-		sed -i "s/kw(\"hairpin\"/kw(\"hairpin-unknown\"/" ios_nat.go && go build -ldflags "-X main.version=0.2.9-lab" -o /out/bgprouter-old .' || exit 1
+		sed -i "s/kw(\"hairpin\"/kw(\"unknown-hairpin\"/" ios_nat.go && go build -ldflags "-X main.version=0.2.9-lab" -o /out/bgprouter-old .' || exit 1
 	for v in "" hasync; do
 		echo "== configuration sync, link in ${v:-the global table} =="
 		o=$(docker run -i --rm --network none --privileged -v "$PWD":/lab -e SYNCVRF=$v --entrypoint sh "$image" -s < config.sh 2>&1 | tee /dev/stderr)

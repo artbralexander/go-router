@@ -15,7 +15,7 @@ ok() { echo "  PASS $1"; pass=$((pass + 1)); }
 diagnose() {
 	for r in r1 r2; do
 		echo "    -- $r"; rcli $r "show redundancy config-sync" 2>&1 | head -14 | sed 's/^/    | /'
-		up $r || tail -3 /tmp/$r.log | cut -c1-300 | sed 's/^/    ! /'
+		up $r >/dev/null 2>&1 || tail -3 /tmp/$r.log | cut -c1-300 | sed 's/^/    ! /'
 		grep 'config sync' /tmp/$r.log | tail -4 | cut -c1-300 | sed 's/^/    | /'
 	done
 }
@@ -40,6 +40,17 @@ not() { ! "$@"; }
 FLOW=/lab/flow
 
 mkdir -p /run/bgprouter
+nft=$(command -v nft); mv "$nft" "$nft.real"
+cat >"$nft" <<EOF
+#!/bin/sh
+if [ "\$1" = -f ] && [ -e /tmp/refuse ] && [ "\$(ip netns identify)" = r2 ]; then
+	t=\$(mktemp); cat >\$t
+	if grep -q 10.66.0.0 \$t; then rm -f \$t; echo "Error: refused for the lab" >&2; exit 1; fi
+	$nft.real -f - <\$t; rc=\$?; rm -f \$t; exit \$rc
+fi
+exec $nft.real "\$@"
+EOF
+chmod +x "$nft"
 for b in lanbr wanbr; do ip link add $b type bridge; ip link set $b up; done
 for n in h srv r1 r2; do ip netns add $n; ip -n $n link set lo up; done
 for n in h r1 r2; do
@@ -235,19 +246,19 @@ check "r1's version is gone" not run_has r1 '10.31.0.0'
 wait_for 15 "in sync" in_sync
 
 echo "== a change r2 cannot apply =="
-ns r2 $FLOW listen -tcp 10.1.0.2:53 >/dev/null 2>&1 &
-blocker=$!
-sleep 0.5
+# r2's kernel refuses rulesets with 10.66.0.0 while /tmp/refuse exists
+touch /tmp/refuse
 before=$(rcli r2 "show running-config")
-rconf r1 "ip dns server" "ip name-server 203.0.113.100" >/dev/null
+rconf r1 "access-list 1 permit 10.66.0.0 0.0.0.255" >/dev/null
 wait_for 25 "r1 says that the peer refused it" sync_state r1 REFUSED
 rcli r1 "show redundancy config-sync" | sed -n 2p | cut -c1-250
+check "with the kernel's reason" says r1 'refused for the lab'
 check "r2 runs what it ran before" test "$before" = "$(rcli r2 "show running-config")"
-check "r1 keeps the change" run_has r1 '^ip dns server'
-kill $blocker 2>/dev/null
+check "its kernel has the old rules" sh -c "ip netns exec r2 nft list ruleset | grep -q 10.32.0.0 && ! ip netns exec r2 nft list ruleset | grep -q 10.66.0.0"
+check "r1 keeps the change" run_has r1 '10.66.0.0'
+rm -f /tmp/refuse
 rcli r1 "redundancy config-sync push" | sed 's/^/    /'
-wait_for 20 "a push copies it once the cause is gone" run_has r2 '^ip dns server'
-rconf r1 "no ip name-server 203.0.113.100" "no ip dns server" >/dev/null
+wait_for 20 "a push copies it once the cause is gone" run_has r2 '10.66.0.0'
 wait_for 20 "in sync" in_sync
 
 echo "== r2 runs an older version =="

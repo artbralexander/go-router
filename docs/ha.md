@@ -444,7 +444,7 @@ routers, with the link in the global table and in a VRF: the first copy to an em
 link's traffic captured and searched for clear text, a change on the master with a
 connection through the pair and one to the backup itself, `write memory`, confirmed commits
 (confirmed and rolled back), a failover and a change on the new master, a split with a
-conflict (diff, refused push, dry run, pull), a change that does not start on the peer, a
+conflict (diff, refused push, dry run, pull), a change that the peer's kernel refuses, a
 peer built without one command, the peer killed at different points of a sync, another key, and
 removal. `VRFS=none` runs only this part, `CONFIG=0` leaves it out.
 
