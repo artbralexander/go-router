@@ -644,3 +644,12 @@ func TestRIPNoRouterRemovesInterfaceLines(t *testing.T) {
 		t.Errorf("left: %s", renderIOS(c))
 	}
 }
+
+// TestRIPChangeLeavesTheVRFAlone: RIP in a VRF is a unit of its own.
+func TestRIPChangeLeavesTheVRFAlone(t *testing.T) {
+	base := "router-id 1.1.1.1\nvrf definition red\n!\nrouter rip\n address-family ipv4 vrf red\n  network 10.0.0.0\n"
+	a, b := mustIOS(t, base), mustIOS(t, base+"  distance 99\n")
+	if x, y := (&Router{}).vrfSpecOf(a, "red"), (&Router{}).vrfSpecOf(b, "red"); !jsonEqual(x, y) {
+		t.Errorf("the VRF unit sees a RIP setting:\n%s\n%s", marshal(x), marshal(y))
+	}
+}

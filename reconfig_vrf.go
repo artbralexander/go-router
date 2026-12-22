@@ -77,6 +77,7 @@ func (r *Router) vrfSpecOf(c *Config, name string) *vrfSpec {
 	}
 	s := &vrfSpec{V: c.VRFs[i], ID: c.routerID, Pol: c.Policy}
 	s.V.OSPF, s.V.OSPF6, s.V.ISIS = nil, nil, nil // their own units (igp_vrf.go)
+	s.V.RIP, s.V.RIPng = nil, nil                 // rip_config.go
 	if c.BGP != nil {
 		s.ASN, s.BGP = c.BGP.ASN, c.vrfBGPConfig(&c.VRFs[i])
 	}
