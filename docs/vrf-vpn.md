@@ -104,6 +104,17 @@ A best path in the VRF can be learned from a CE, or come from a `network` or
    carries the EVPN RD and route targets, label = VNI, encapsulation VXLAN, the router-MAC
    extended community, and the VTEP as next hop.
 
+`show bgp vpnv4 unicast all neighbors X advertised-routes` (and `vpnv6`) lists what a
+neighbor was sent, with label and route targets. A new route of a VRF is sent at once, but
+a PE that imports none of its route targets drops it on receipt, without telling us; it
+asks for the routes again (route refresh) when its own import list changes. Changing the
+VRF's route targets here withdraws its routes and sends them with the new targets, which
+is why a route may appear at the neighbor only then.
+
+When a VRF is removed or restarted, every route it exported is withdrawn, from a record of
+what was exported: the VRF's BGP table may already have lost a route whose withdrawal the
+leaker had not processed.
+
 Paths that were themselves imported into the VRF are never exported again: there is no
 transit between PEs. A path a VRF learned from an eBGP neighbor in the VRF is exported
 like a local one, which is what an inter-AS option A ASBR relies on; see
