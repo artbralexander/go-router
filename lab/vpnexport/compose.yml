@@ -22,6 +22,9 @@ services:
   pe:
     <<: *frr
     container_name: ve-pe
+    # FRR imports only into a VRF that exists in the kernel
+    entrypoint: ["sh", "-c", "ip link add red type vrf table 10; ip link set red up; exec /sbin/tini -- /usr/lib/frr/docker-start"]
+    command: []
     volumes: ["./daemons:/etc/frr/daemons", "./pe.conf:/etc/frr/frr.conf", "../vtysh.conf:/etc/frr/vtysh.conf"]
     networks: {n1: {ipv4_address: "10.95.1.4", ipv6_address: "2001:db8:95:1::4"}}
   rtc:
