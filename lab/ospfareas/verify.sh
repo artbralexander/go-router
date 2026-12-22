@@ -179,7 +179,8 @@ docker exec oaa-fd pkill -CONT ospfd
 wait_for 60 "Full afterwards" bash -c 'frr fd "show ip ospf neighbor" | grep -q "10.86.0.2 .*Full" && go "show ip ospf neighbor eth2" | grep -q "10.86.0.5 .*FULL"'
 
 echo "== clear =="
-b=$(oldest fd)
+# fd formed its adjacency again a moment ago: let it age, so that a newer one can be told apart
+for _ in $(seq 40); do b=$(oldest fd); [ "${b:-0}" -gt 30000 ] && break; sleep 2; done
 go "clear ip ospf neighbor 10.86.0.5" >/dev/null
 wait_for 60 "clear ip ospf neighbor: a new adjacency with fd" bash -c "n=\$(oldest fd); frr fd 'show ip ospf neighbor' | grep -q '10.86.0.2 .*Full' && [ \"\$n\" -lt $b ]"
 wait_for 60 "FRR fa has fd's networks again (precondition)" bash -c 'has fa 10.86.30.0/24'
