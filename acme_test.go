@@ -977,3 +977,29 @@ func TestShowACME(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// A certificate of six days that renews itself is not an alert until the renewal is overdue.
+func TestACMECallHomeAlert(t *testing.T) {
+	g := newACMERig(t, " subject-alt-name gw.example.net\n")
+	g.f.life = 6 * 24 * time.Hour
+	if err := g.m.enroll("WEB", true); err != nil {
+		t.Fatal(err)
+	}
+	g.cfg.CallHome = &CallHomeConfig{}
+	bad := func(at time.Duration) bool {
+		for _, c := range chCertConds(g.cfg, g.clk.Add(at)) {
+			if c.Object == "WEB" {
+				return c.Bad
+			}
+		}
+		t.Fatal("no condition for the certificate")
+		return false
+	}
+	if bad(0) || bad(4*24*time.Hour) || !bad(5*24*time.Hour+time.Hour) || !bad(7*24*time.Hour) {
+		t.Error(bad(0), bad(4*24*time.Hour), bad(5*24*time.Hour+time.Hour), bad(7*24*time.Hour))
+	}
+	g.cfg.trustPoint("WEB").AutoEnroll = 0
+	if !bad(0) {
+		t.Error("without auto-enroll it is one at once")
+	}
+}
