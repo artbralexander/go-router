@@ -150,7 +150,11 @@ from the `linux` shell:
 | `show ipv6 dhcp statistics` | DHCPv6 server counters: messages received directly and from relay agents, relayed replies, malformed messages, relayed requests no pool serves (`no-pool`), prefixes delegated, released, declined, expired, withdrawn by a configuration change, cleared, and requests refused because the local pool was exhausted (`pd-no-prefix`) |
 | `show ipv6 dhcp relay binding` | Prefixes delegated through this router's DHCPv6 relay agent and routed by it: prefix, next hop (the requesting router), interface, VRF, expiry |
 | `show ipv6 local pool` | IPv6 local pools: prefix, assigned length, free and delegated prefixes |
-| `show ipv6 interface brief` | Brief summary of IPv6 status and configuration |
+| `show ipv6 interface` | IPv6 interface status and configuration, IOS layout, for every interface that has an IPv6 address: line/protocol state, VRF (`VPN Routing/Forwarding`), link-local and global unicast addresses with their subnet, joined multicast groups, IPv6 MTU, ND DAD attempts, reachable time and retransmit interval (kernel values), and the router advertisements the router sends there (interval, lifetime, preference, M/O flags, prefixes, DNS servers) or that it sends none ([interfaces.md](interfaces.md#ipv6-interface-status)) |
+| `show ipv6 interface brief` | Every interface as `NAME [status/protocol]` followed by its IPv6 addresses (link-local first), or `unassigned` |
+| `show ipv6 interface brief vrf WORD` | Only the interfaces in this VRF |
+| `show ipv6 interface vrf WORD` | Only the interfaces in this VRF |
+| `show ipv6 interface WORD` | One interface (Linux or Cisco name); says `IPv6 is not enabled` without an IPv6 address, `IPv6 is disabled` when the kernel has `disable_ipv6` set |
 | `show ipv6 neighbors` | IPv6 neighbor table of the default VRF, with `(router)` for routers; `show ipv6 neighbors vrf NAME` for a VRF |
 | `show ipv6 neighbors WORD` | Only this interface |
 | `show ipv6 prefix-list` | Build a prefix list |
@@ -782,7 +786,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/diag/tech-support` | `POST {"file": PATH}` or `{}`: write the support archive, returns its path and size; local socket |
 | `/api/processes` | Components with `state`, `restarts` and `last_error`, `recovered_panics`, `goroutines`, and on Linux `open_fds` and `rss_bytes` (the daemon's descriptors and resident set size) |
 | `/api/system` | `hostname`, `router_id`, `version`, `go_version`, `uptime`, `asn` and the `protocols` that are running, `interface_naming`; `reloading`, and `config_error` when the last applied change failed to start; `degraded` lists components that are not working |
-| `/api/interfaces` | Interfaces, addresses, counters, and whether each is physical |
+| `/api/interfaces` | Interfaces, addresses, counters, and whether each is physical; `vrf` (from `vrf forwarding`) and `ipv6` (the kernel's `disabled`, `dad_transmits`, `reachable_ms`, `retrans_ms`, `forwarding`, `accept_ra`, `mtu6` and the joined multicast `groups`; absent off Linux) |
 | `/api/interfaces/clear-counters` | `POST [?interface=IF]`: `clear counters` |
 | `/api/neighbors` | `?family=ipv4\|ipv6[&interface=IF][&vrf=NAME]`: the ARP or ND table of one routing table |
 | `/api/l2/snooping` | Snooping state per bridge and the learned groups (`show ip igmp snooping`) |
@@ -857,7 +861,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ddns` | Dynamic DNS status per interface, or 404 when unconfigured |
 | `/api/dns/dnssec` | DNSSEC validation status: `validate`, `trust_anchors`, `negative_trust_anchors`, `insecure_views`, `zone_cache`, `stats`; 404 when the forwarder is unconfigured |
 | `/api/dns/dnssec/test` | `GET ?name=N&type=T&vrf=V`: validate a name from scratch and return `state`, `reason`, `ede`, `rcode`, `answer` and `trace`. Local socket only (it sends queries upstream); 400 when validation is off |
-| `/api/ra` | Router advertisement status, or 404 when unconfigured |
+| `/api/ra` | Router advertisement status, or 404 when unconfigured; `managed` and `other` are the M and O flags |
 | `/api/firewall` | Firewall, NAT and port-forward state |
 | `/api/redundancy` | HA summary: `vrrp` (as `/api/vrrp`), `sync_groups` (`name`, `state`, `members`), `conntrack_sync` (as below), `vrrp_delays`, `boot_time`, `transitions` (`time`, `interface`, `id`, `family`, `vrf`, `from`, `to`, `reason`) |
 | `/api/conntrack/sync` | Conntrack synchronisation: `interface`, `vrf`, `transport`, `port`, `group`, `error`, `node`, `master`, `peer_state`, `peer_node`, `peer_address`, `peer_master`, `peer_last_heard`, `synced`, `cache_entries`, `split_brain`, `resync_interval`, `last_bulk_received`, `last_bulk_sent`, `statistics`, `last_commit` (`at`, `entries`, `created`, `updated`, `failed`, `duration_ms`, `error`); 404 when not configured |

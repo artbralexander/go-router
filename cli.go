@@ -384,9 +384,13 @@ func cliTree() *cliNode {
 			kw("ipv6", "IPv6 information",
 				dhcp6ShowNode(),     // DHCP area: bindings, statistics, relay (cli_dhcp6pd.go)
 				localPoolShowNode(), // DHCP area: ipv6 local pool
-				kw("interface", "IPv6 interface status and configuration",
-					kw("brief", "Brief summary of IPv6 status and configuration").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
-				),
+				kw("interface", "IPv6 interface status and configuration", // iface_ipv6.go
+					kw("brief", "Brief summary of IPv6 status and configuration",
+						kw("vrf", "Interfaces in one VRF", param("WORD", "VRF name").do(func(c *cliCtx, a []string) error { return c.showIPv6InterfaceBrief(a[0]) })),
+					).do(func(c *cliCtx, _ []string) error { return c.showIPv6InterfaceBrief("") }),
+					kw("vrf", "Interfaces in one VRF", param("WORD", "VRF name").do(func(c *cliCtx, a []string) error { return c.showIPv6Interface("", a[0]) })),
+					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showIPv6Interface(a[0], "") }),
+				).do(func(c *cliCtx, _ []string) error { return c.showIPv6Interface("", "") }),
 				kw("neighbors", "IPv6 neighbor table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-6", "neighbor", "show") }),
 				prefixList(true),
 				aclShowNode("access-list", "ipv6"), // firewall (cli_fw.go)
@@ -1020,6 +1024,9 @@ type ifaceView struct {
 	Flaps          int    `json:"flaps,omitempty"`            // link down events seen
 	LinkChanged    bool   `json:"link_changed,omitempty"`     // a link change was seen since the router started
 	LastChangeSecs int64  `json:"last_change_secs,omitempty"` // since then
+	// show ipv6 interface (iface_ipv6.go): the VRF from the configuration, the kernel's IPv6 state
+	VRF  string     `json:"vrf,omitempty"`
+	IPv6 *ifaceIPv6 `json:"ipv6,omitempty"`
 }
 
 func (c *cliCtx) showInterfaces() error {

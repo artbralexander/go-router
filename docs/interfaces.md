@@ -116,6 +116,28 @@ interface eth2
   interface cannot also have its own IPv4 address. Changing the loopback's address
   changes the borrowed address too.
 
+### IPv6 interface status
+
+```
+show ipv6 interface [IF | vrf NAME]
+show ipv6 interface brief [vrf NAME]
+```
+
+`show ipv6 interface` prints, in the IOS layout, every interface that has an IPv6
+address (or one interface, by its Linux or Cisco name): line and protocol state, the VRF,
+the link-local address and each global address with its subnet, the multicast groups the
+kernel has joined, and the IPv6 MTU. The ND lines are the kernel's own values for the
+interface (DAD attempts, `base_reachable_time_ms`, `retrans_time_ms`); the router
+advertisement lines come from the RA daemon (`ipv6 nd ra` on the interface, see
+[dhcp.md](dhcp.md#router-advertisements)): interval, lifetime, default router preference, the M and O flags and
+the advertised prefixes and DNS servers. An interface where the router sends no RAs says
+`ND router advertisements are not sent`. `IPv6 is disabled` means the kernel has
+`net.ipv6.conf.IF.disable_ipv6` set; `IPv6 is not enabled` means the interface has no
+IPv6 address, not even a link-local one (a device that is down, or `addr_gen_mode`
+none). `brief` lists every interface as `NAME [status/protocol]` with its IPv6 addresses
+below, `unassigned` when it has none. The view is read from the kernel, which on the VPP
+dataplane holds the linux-cp mirrors of the VPP ports with the same addresses.
+
 ## Subinterfaces and QinQ
 
 ```

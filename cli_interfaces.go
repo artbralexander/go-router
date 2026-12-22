@@ -30,6 +30,15 @@ func (r *Router) interfaceViews() ([]ifaceView, error) {
 		}
 	}
 	out := slices.DeleteFunc(all, func(v ifaceView) bool { return hidden[v.Name] || isL2VPNDevice(v.Name) })
+	vrfs := map[string]string{}
+	for _, ic := range r.config().Interfaces {
+		if ic.VRF != "" {
+			vrfs[ic.Name] = ic.VRF
+		}
+	}
+	for i := range out {
+		out[i].VRF = vrfs[out[i].Name]
+	}
 	ifStats.decorate(out) // cleared counters, rates, link history (iface_stats.go)
 	return out, nil
 }
@@ -48,6 +57,7 @@ func (r *Router) allInterfaceViews() ([]ifaceView, error) {
 			veth, _ = parseIPLinks(data)
 		}
 	}
+	groups := readIGMP6() // joined IPv6 multicast groups, by device (iface_ipv6.go)
 	out := make([]ifaceView, 0, len(ifs))
 	for _, i := range ifs {
 		v := ifaceView{Name: i.Name, Index: i.Index, Up: i.Flags&net.FlagUp != 0, MTU: i.MTU, MAC: i.HardwareAddr.String()}
@@ -57,6 +67,7 @@ func (r *Router) allInterfaceViews() ([]ifaceView, error) {
 		v.Physical = i.Flags&net.FlagLoopback == 0 && (deviceErr == nil || virtualPort)
 		fillIfaceCounters(&v)
 		fillLinkDetails(&v)
+		v.IPv6 = readIfaceIPv6(i.Name, groups[i.Name])
 		if loopbackRE.MatchString(i.Name) {
 			v.MAC = "" // the dummy device has one, a loopback does not
 		}
