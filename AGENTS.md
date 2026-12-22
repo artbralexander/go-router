@@ -211,6 +211,8 @@ others before you finish.
     in an `init` in its `_test.go` file; it never changes and restores them per test.
   - The CLI end-to-end rig (`newE2ERig`) applies a reload before it answers, so tests do
     not sleep waiting for one. Do not add fixed sleeps to it.
+    Tests that use it (`newModelRig` too) do not call `t.Parallel()`: the routers share
+    package state, and one test then sees the configuration of another.
 - **Run a subset** with `-run`, which takes a regex over test names. Areas use common
   prefixes:
 
