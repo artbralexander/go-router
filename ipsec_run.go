@@ -219,14 +219,15 @@ func (r *Router) ipsecGuard(names []string) {
 		slog.Error("ipsec: guard routes not installed: until its routes are back, traffic of the tunnels may follow other routes, unencrypted", "err", err)
 		return
 	}
-	ipsecGuardsAt.Store(time.Now().UnixNano())
+	now := time.Now()
+	ipsecGuardsAt.Store(&now)
 }
 
-// ipsecGuardsAt is when guards were last installed or found, 0 without any.
-var ipsecGuardsAt atomic.Int64
+// ipsecGuardsAt is when guards were last installed or found, nil without any.
+var ipsecGuardsAt atomic.Pointer[time.Time] // with its monotonic reading: NTP may step the clock
 
 func ipsecLiftGuards() {
-	ipsecGuardsAt.Store(0)
+	ipsecGuardsAt.Store(nil)
 	list, err := ipsecGuardsLeft()
 	if err == nil {
 		err = ipsecSetGuards(list, false)
@@ -241,7 +242,7 @@ func ipsecLiftGuards() {
 // ipsecStartup removes what an earlier run left and this configuration does not use.
 func ipsecStartup(c *Config) {
 	ipsecKept.Store(nil)
-	ipsecGuardsAt.Store(0)
+	ipsecGuardsAt.Store(nil)
 	want := ipsecTunnels(c)
 	if !xfrmInUse() && len(want) == 0 {
 		return
@@ -265,7 +266,8 @@ func ipsecStartup(c *Config) {
 	if len(want) == 0 {
 		ipsecLiftGuards()
 	} else {
-		ipsecGuardsAt.Store(time.Now().UnixNano())
+		now := time.Now()
+		ipsecGuardsAt.Store(&now)
 	}
 }
 
@@ -537,7 +539,7 @@ func (x *ipsecRunner) loop(ctx context.Context) error {
 			}
 			next = now.Add(ipsecMTUCheck)
 			x.syncMTU()
-			if at := ipsecGuardsAt.Load(); at != 0 && now.UnixNano()-at > int64(ipsecGuardTime) {
+			if at := ipsecGuardsAt.Load(); at != nil && time.Since(*at) > ipsecGuardTime {
 				ipsecLiftGuards()
 			}
 		}
