@@ -71,10 +71,12 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| PIM assert, state refresh, DR priority: check and complete | `ip pim` | wave 1 |
-| Bootstrap router and Auto-RP, anycast RP | `ip pim bsr-candidate`, `rp-candidate` | wave 1 |
-| Multicast in VRFs | `ip multicast-routing vrf` | wave 1 |
-| IPv6 multicast routing: PIM6 and MLD | `ipv6 multicast-routing` | wave 1 |
+| PIM assert, prunes and override, IGMPv3 state table, live interfaces (state refresh belongs to dense mode, see below) | `ip pim` | testing |
+| Bootstrap router, Auto-RP, anycast RP (RFC 4610, NX-OS syntax: IOS XE uses MSDP) | `ip pim bsr-candidate`, `rp-candidate`, `send-rp-announce`, `send-rp-discovery`, `autorp listener`, `anycast-rp` | testing |
+| Multicast in VRFs | `ip multicast-routing vrf`, `ip pim vrf` | testing |
+| IPv6 multicast routing: PIM6 and MLD | `ipv6 multicast-routing` | building |
+| Static multicast routes, Register filter, static and joined groups, group limits | `ip mroute`, `ip pim accept-register`, `ip igmp static-group`, `join-group`, `limit` | wave 2 |
+| Dense mode with state refresh | `ip pim dense-mode` | no: obsolete |
 | MSDP | `ip msdp peer` | wave 2 |
 | Bidirectional PIM, IGMP proxy | `ip pim bidir-enable` | wave 2 |
 | Multicast VPN (MVPN), EVPN multicast | `mdt`, `address-family ipv4 mvpn` | wave 3 |
