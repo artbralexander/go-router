@@ -8,8 +8,8 @@ import (
 	"unsafe"
 )
 
-func setTCPAO(fd int, peer netip.Addr, k *TCPAOConfig, v6, remove bool) error {
-	data, e := tcpAOKey(peer, k, v6, remove)
+func setTCPAO(fd int, peer netip.Prefix, k *TCPAOConfig, v6, remove bool) error {
+	data, e := tcpAOPrefix(peer, k, v6, remove)
 	if e != nil {
 		return e
 	}
@@ -22,23 +22,6 @@ func setTCPAO(fd int, peer netip.Addr, k *TCPAOConfig, v6, remove bool) error {
 		return fmt.Errorf("TCP-AO key: %w", err)
 	}
 	return nil
-}
-
-func listenerAO(ln net.Listener, peer netip.Addr, k *TCPAOConfig, remove bool) error {
-	l, ok := ln.(*net.TCPListener)
-	if !ok {
-		return fmt.Errorf("TCP-AO requires a TCP listener")
-	}
-	rc, e := l.SyscallConn()
-	if e != nil {
-		return e
-	}
-	v6 := l.Addr().(*net.TCPAddr).IP.To4() == nil
-	var err error
-	if e := rc.Control(func(fd uintptr) { err = setTCPAO(int(fd), peer, k, v6, remove) }); e != nil {
-		return e
-	}
-	return err
 }
 
 // Check the established child, including connections queued before an AO

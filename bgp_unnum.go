@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -343,26 +344,22 @@ func (*kernelND) Open(ifname string, index int) (ndConn, error) { return openNDS
 
 // ---------------------------------------------------------------- the neighbor
 
-var (
-	errNoRouterYet = errors.New("waiting for a router advertisement from the neighbor")
-	errKeyWait     = errors.New("the key for incoming connections is not in place")
-)
+var errNoRouterYet = errors.New("waiting for a router advertisement from the neighbor")
 
 // ifNeighbor is the discovery side of an interface neighbor.
 type ifNeighbor struct {
 	name string
 	nd   ndBackend
 
-	mu        sync.Mutex
-	tab       raTable
-	link      ndLink
-	present   bool
-	sockErr   string // why router discovery does not run
-	raOther   bool   // the interface has its own "ipv6 nd" advertisements
-	warned    string
-	warnedKey netip.Addr
-	keyed     netip.Addr // listener key installed for this address
-	keyedAt   time.Time
+	mu      sync.Mutex
+	tab     raTable
+	link    ndLink
+	present bool
+	sockErr string // why router discovery does not run
+	raOther bool   // the interface has its own "ipv6 nd" advertisements
+	warned  string
+
+	lis bgpListener // with a key: its own socket (syncListener)
 
 	conn   ndConn
 	sent   int
@@ -437,11 +434,13 @@ func (p *Peer) discover(ctx context.Context) {
 		n.mu.Lock()
 		n.closeConn()
 		n.mu.Unlock()
+		n.lis.close("")
 	}()
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	for {
 		p.discoverStep(time.Now())
+		p.syncListener(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -654,7 +653,6 @@ func (p *Peer) admit(ra netip.Addr, now time.Time) error {
 		learned = true
 	}
 	a, _, err := n.remoteLocked()
-	keyed, at := n.keyed, n.keyedAt
 	n.mu.Unlock()
 	if learned {
 		p.kickNow()
@@ -664,13 +662,6 @@ func (p *Peer) admit(ra netip.Addr, now time.Time) error {
 		return err
 	case a != ra:
 		return fmt.Errorf("the router on %s is %s, not %s", n.name, a, ra)
-	}
-	if p.cfg.Password != "" || p.cfg.TCPAO != nil {
-		// The kernel checks signatures only while the listener has the key. A connection
-		// made before that may be waiting unsigned: refuse for a moment after.
-		if keyed != ra || now.Sub(at) < time.Second {
-			return errKeyWait
-		}
 	}
 	// the neighbor changed its address while the old session still waits for its hold time
 	p.mu.Lock()
@@ -703,114 +694,56 @@ func zoneIface(zone string) string {
 	return zone
 }
 
-// ---------------------------------------------------------------- listener keys
+// ---------------------------------------------------------------- the listener
 
-// listenerKeys is the TCP MD5 and TCP-AO keys the listener holds for interface neighbors.
-// The kernel selects a key by address alone (and VRF), so two links whose neighbors use
-// one link-local address share it. When their keys differ the first one stays, and the
-// other neighbor's incoming connections are refused: the session this router opens,
-// which has its own socket and key, still works.
-type listenerKeys struct {
-	mu   sync.Mutex
-	held map[netip.Addr]*heldKey
-}
+// linkLocals is what the key of an interface neighbor applies to: whoever is on the link.
+var linkLocals = netip.MustParsePrefix("fe80::/10")
 
-type heldKey struct {
-	password string
-	ao       *TCPAOConfig
-	users    map[*Peer]bool
-}
-
-func (k *listenerKeys) acquire(ln net.Listener, a netip.Addr, p *Peer) error {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if h := k.held[a]; h != nil {
-		if h.password != p.cfg.Password || !jsonEqual(h.ao, p.cfg.TCPAO) {
-			return errors.New("another interface neighbor with the same link-local address has a different key")
-		}
-		h.users[p] = true
-		return nil
+// syncListener keeps the listening socket of an interface neighbor with a key: on the
+// interface's own link-local address, so that neighbors with one address on two links can
+// have different keys. Without a key the default instance's socket takes the connections.
+func (p *Peer) syncListener(ctx context.Context) {
+	k := neighborKey(&p.cfg)
+	if !k.isSet() {
+		return
 	}
-	var err error
-	if p.cfg.TCPAO != nil {
-		err = listenerAO(ln, a, p.cfg.TCPAO, false)
-	} else {
-		err = listenerMD5(ln, a, p.cfg.Password)
+	n, via := p.unnum, p.bgp.acceptor()
+	n.mu.Lock()
+	link, ok := n.link, n.present && n.link.Up && len(n.link.LL) > 0
+	n.mu.Unlock()
+	l := &n.lis
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	listen, up := via.listenPort()
+	if !ok || !up {
+		l.closeLocked("")
+		return
 	}
+	_, port, err := net.SplitHostPort(listen)
 	if err != nil {
-		return err
+		port = "179"
 	}
-	if k.held == nil {
-		k.held = map[netip.Addr]*heldKey{}
+	addr := net.JoinHostPort(link.LL[0].WithZone(strconv.Itoa(link.Index)).String(), port)
+	if l.ln != nil && l.addr == addr && l.failed[linkLocals] == "" {
+		return
 	}
-	k.held[a] = &heldKey{p.cfg.Password, p.cfg.TCPAO, map[*Peer]bool{p: true}}
-	return nil
+	was := l.err
+	if err := l.open(ctx, &via.socks, addr, "", link.Index, map[netip.Prefix]lnKey{linkLocals: k}, p.bgp.log); err != nil {
+		// often an address still being checked for duplicates: tried again next second
+		if l.err != was && !errors.Is(err, syscall.EADDRNOTAVAIL) {
+			p.bgp.log.Warn("incoming connections of the interface neighbor are refused", "peer", p.name(), "err", err)
+		}
+		return
+	}
+	go p.bgp.serve(ctx, l, l.ln, func(net.Conn, netip.Addr) (*BGP, *Peer) { return nil, p })
 }
 
-func (k *listenerKeys) release(ln net.Listener, a netip.Addr, p *Peer) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	h := k.held[a]
-	if h == nil || !h.users[p] {
-		return
-	}
-	if delete(h.users, p); len(h.users) > 0 {
-		return
-	}
-	delete(k.held, a)
-	if ln == nil {
-		return
-	}
-	if h.ao != nil {
-		_ = listenerAO(ln, a, h.ao, true)
-	} else {
-		_ = listenerMD5(ln, a, "")
-	}
-}
-
-// acceptor is the instance whose listener takes this one's connections.
+// acceptor is the default instance, whose listening address the others use.
 func (b *BGP) acceptor() *BGP {
 	if b.listenVia != nil {
 		return b.listenVia
 	}
 	return b
-}
-
-// syncKey keeps the listener's key at the neighbor's current address (zero: none).
-func (p *Peer) syncKey(a netip.Addr) {
-	if p.cfg.Password == "" && p.cfg.TCPAO == nil {
-		return
-	}
-	n, via := p.unnum, p.bgp.acceptor()
-	via.pmu.RLock()
-	ln := via.ln
-	via.pmu.RUnlock()
-	n.mu.Lock()
-	have := n.keyed
-	n.mu.Unlock()
-	if have == a || ln == nil && a.IsValid() {
-		return
-	}
-	if have.IsValid() {
-		via.lnKeys.release(ln, have, p)
-	}
-	got := netip.Addr{}
-	if a.IsValid() {
-		if err := via.lnKeys.acquire(ln, a, p); err != nil {
-			n.mu.Lock()
-			repeated := n.warnedKey == a
-			n.warnedKey = a
-			n.mu.Unlock()
-			if !repeated {
-				p.bgp.log.Warn("no key for incoming connections of the interface neighbor: only this router opens the session", "peer", p.name(), "address", a, "err", err)
-			}
-		} else {
-			got = a
-		}
-	}
-	n.mu.Lock()
-	n.keyed, n.keyedAt = got, time.Now()
-	n.mu.Unlock()
 }
 
 // ---------------------------------------------------------------- next hops
@@ -854,14 +787,13 @@ func (b *BGP) setLinkState(index int, up bool) {
 
 // UnnumberedStatus is what the neighbor status adds for an interface neighbor.
 type UnnumberedStatus struct {
-	Address   string   `json:"address,omitempty"`          // the neighbor's link-local address
-	Local     string   `json:"local,omitempty"`            // ours, of the session
-	Routers   []string `json:"routers,omitempty"`          // routers heard on the link
-	Problem   string   `json:"problem,omitempty"`          // why no session can start
-	OwnRA     bool     `json:"own_ra,omitempty"`           // we advertise with router lifetime 0
-	SilentRA  bool     `json:"configured_ra,omitempty"`    // the interface's own "ipv6 nd" does
-	ExtendNH  bool     `json:"extended_nexthop,omitempty"` // negotiated
-	NoKeyedIn bool     `json:"no_incoming_key,omitempty"`  // see listenerKeys
+	Address  string   `json:"address,omitempty"`          // the neighbor's link-local address
+	Local    string   `json:"local,omitempty"`            // ours, of the session
+	Routers  []string `json:"routers,omitempty"`          // routers heard on the link
+	Problem  string   `json:"problem,omitempty"`          // why no session can start
+	OwnRA    bool     `json:"own_ra,omitempty"`           // we advertise with router lifetime 0
+	SilentRA bool     `json:"configured_ra,omitempty"`    // the interface's own "ipv6 nd" does
+	ExtendNH bool     `json:"extended_nexthop,omitempty"` // negotiated
 }
 
 // unnumStatus is nil for a neighbor with an address. Caller holds p.mu.
@@ -887,7 +819,6 @@ func (p *Peer) unnumStatus() *UnnumberedStatus {
 		st.Routers = append(st.Routers, r.String())
 	}
 	st.OwnRA, st.SilentRA = !n.raOther, n.raOther
-	st.NoKeyedIn = a.IsValid() && (p.cfg.Password != "" || p.cfg.TCPAO != nil) && n.keyed != a
 	return st
 }
 
@@ -965,7 +896,6 @@ func (p *Peer) unnumTarget(bfd *unnumBFD, idle bool) (netip.Addr, string, bool) 
 		}
 		return p.addr, p.unnum.name, false
 	}
-	p.syncKey(a)
 	bfd.watch(p, a)
 	return a.WithZone(strconv.Itoa(link.Index)), p.unnum.name, true
 }

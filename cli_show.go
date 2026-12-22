@@ -423,6 +423,9 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 				fmt.Fprintf(c.out, "      %s: %s negotiated\n", famTitle[k], n.AddPath[k])
 			}
 		}
+		if n.InboundRefused != "" { // bgp_listen.go
+			fmt.Fprintf(c.out, "  Incoming connections are refused: %s\n", n.InboundRefused)
+		}
 		c.showUnnumbered(n.Unnumbered) // cli_unnum.go
 		c.showNeighborTemplates(n)     // bgp_template.go
 		c.showNeighborGR(n.GR)         // cli_bgpgr.go

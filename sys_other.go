@@ -91,10 +91,26 @@ func bgpDialControl(_ string, _ netip.Addr, _ string, _ int, _ int, ao ...*TCPAO
 	}
 	return nil
 }
-func listenerAO(net.Listener, netip.Addr, *TCPAOConfig, bool) error { return errNotLinux }
-func checkAOConn(net.Conn, *TCPAOConfig) error                      { return errNotLinux }
-func listenerMD5(net.Listener, netip.Addr, string) error            { return errNotLinux }
-func connTTLs(net.Conn, int, int) error                             { return nil }
+func checkAOConn(net.Conn, *TCPAOConfig) error { return errNotLinux }
+func checkMD5Conn(net.Conn, string) error      { return errNotLinux }
+func connTTLs(net.Conn, int, int) error        { return nil }
+func connDevice(net.Conn) string               { return "" }
+func deviceIndex(string) int                   { return 0 }
+func setReusePort(net.Listener, bool) error    { return nil }
+
+func listenerKeySetter(net.Listener) keySetter {
+	return func(netip.Prefix, lnKey, bool) error { return errNotLinux }
+}
+
+func listenBGP(ctx context.Context, addr, device string, _ bool, keys func(keySetter)) (net.Listener, error) {
+	if device != "" {
+		return nil, errNotLinux
+	}
+	if keys != nil {
+		keys(listenerKeySetter(nil))
+	}
+	return net.Listen("tcp", addr)
+}
 
 func openPIMSocket(*ifaceInfo) (pktConn, error)  { return nil, errNotLinux }
 func openIGMPSocket(*ifaceInfo) (pktConn, error) { return nil, errNotLinux }

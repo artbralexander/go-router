@@ -4,12 +4,17 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"syscall"
 	"testing"
 	"time"
 )
+
+func listenerAO(ln net.Listener, peer netip.Addr, k *TCPAOConfig, remove bool) error {
+	return listenerKeySetter(ln)(hostPrefix(peer), lnKey{AO: *k}, remove)
+}
 
 func TestTCPAOLive(t *testing.T) {
 	if os.Getenv("AO_KERNEL") == "" {
