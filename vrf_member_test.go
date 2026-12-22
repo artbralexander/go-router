@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"net"
 	"net/netip"
 	"reflect"
@@ -18,6 +19,7 @@ type fakeMember struct {
 	address map[string][]netip.Prefix
 	ll      map[string][]netip.Prefix
 	downIfs map[string]bool
+	keep    map[string]string
 	names   map[int]string // VRF devices
 	log     []string
 	fail    bool
@@ -29,7 +31,10 @@ func (f *fakeMember) master(n string) string                { return f.masters[n
 func (f *fakeMember) addrs(n string) []netip.Prefix         { return slices.Clone(f.address[n]) }
 func (f *fakeMember) lostLinkLocal(n string) []netip.Prefix { return f.ll[n] }
 func (f *fakeMember) addAddr(n string, p netip.Prefix) error {
-	f.log = append(f.log, n+" add "+p.String())
+	if !slices.Contains(f.address[n], p) { // setting one again changes nothing
+		f.log = append(f.log, n+" add "+p.String())
+		f.address[n] = append(f.address[n], p)
+	}
 	return nil
 }
 func (f *fakeMember) delAddr(n string, p netip.Prefix) error {
@@ -37,9 +42,16 @@ func (f *fakeMember) delAddr(n string, p netip.Prefix) error {
 	f.address[n] = slices.DeleteFunc(f.address[n], func(q netip.Prefix) bool { return p == q })
 	return nil
 }
+func (f *fakeMember) keepAddr(n string) (string, error) {
+	if v, ok := f.keep[n]; ok {
+		return v, nil
+	}
+	return "0", nil
+}
+func (f *fakeMember) setKeepAddr(n, v string) error { f.keep[n] = v; return nil }
 func (f *fakeMember) Enslave(n string, idx int, up bool) error {
 	if f.fail {
-		return errNotLinux
+		return errors.New("refused")
 	}
 	f.masters[n] = f.names[idx]
 	s := n + " into [" + f.names[idx] + "]"
@@ -52,6 +64,10 @@ func (f *fakeMember) Enslave(n string, idx int, up bool) error {
 func (f *fakeMember) take() []string { l := f.log; f.log = nil; return l }
 
 func memberRouter(f *fakeMember) *Router {
+	f.keep = map[string]string{}
+	if f.address == nil {
+		f.address = map[string][]netip.Prefix{}
+	}
 	r := &Router{st: newUnitState(), vrfdp: f, mrib: newMainRIB(nil)}
 	r.st.member = f
 	for idx, n := range f.names {
@@ -120,12 +136,17 @@ func TestMembershipFollowsTheKernel(t *testing.T) {
 	}
 	// nothing was applied before by this process: the kernel's state decides. The IPv4
 	// address of a link that is up moves with it.
-	want := []string{"eth1 del 2001:db8:1::1/64", "eth1 into []", "eth1 add fe80::77/64", "eth2 into []"}
+	want := []string{"eth1 del 2001:db8:1::1/64", "eth1 into []", "eth1 add fe80::77/64", "eth2 into []",
+		"eth1 add 2001:db8:1::1/64", "eth3 add 198.51.100.1/24", "wg0 add 10.0.0.1/24"}
 	if got := f.take(); !reflect.DeepEqual(got, want) {
 		t.Errorf("did %q, want %q", got, want)
 	}
 	if why := r.ifaceDrift(c); why != "" {
 		t.Errorf("drift after repair: %q", why)
+	}
+
+	if f.keep["eth1"] != "1" || f.keep["eth3"] != "" {
+		t.Errorf("keep_addr_on_down %v, want it on eth1 only", f.keep)
 	}
 
 	// attach, move and rollback
@@ -139,7 +160,7 @@ func TestMembershipFollowsTheKernel(t *testing.T) {
 		if err := r.applyIfaces(step.c); err != nil {
 			t.Fatal(err)
 		}
-		if got := f.take(); !slices.Contains(got, step.want) || len(got) != 2 {
+		if got := f.take(); !slices.Contains(got, step.want) || len(got) != 3 {
 			t.Errorf("did %q, want %q", got, step.want)
 		}
 		if err := r.applyIfaces(step.c); err != nil || len(f.take()) != 0 {
@@ -173,6 +194,9 @@ func TestMembershipFollowsTheKernel(t *testing.T) {
 	if f.masters["eth1"] != "" {
 		t.Error("an unconfigured interface stayed in the VRF")
 	}
+	if f.keep["eth1"] != "0" {
+		t.Error("keep_addr_on_down was not put back")
+	}
 	if f.masters["eth9"] != "red" {
 		t.Error("an interface that was never configured was taken out")
 	}
@@ -188,7 +212,7 @@ func TestMembershipOfAShutInterface(t *testing.T) {
 	if err := r.applyIfaces(c); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := f.take(), []string{"eth1 del 192.0.2.1/24", "eth1 into [red]"}; !reflect.DeepEqual(got, want) {
+	if got, want := f.take(), []string{"eth1 del 192.0.2.1/24", "eth1 into [red]", "eth1 add 192.0.2.1/24"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("did %q, want %q", got, want)
 	}
 }

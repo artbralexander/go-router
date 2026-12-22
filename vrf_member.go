@@ -30,6 +30,9 @@ type memberOps interface {
 	lostLinkLocal(name string) []netip.Prefix
 	addAddr(name string, p netip.Prefix) error
 	delAddr(name string, p netip.Prefix) error
+	// keepAddr is keep_addr_on_down, an error when the device has no IPv6
+	keepAddr(name string) (string, error)
+	setKeepAddr(name, val string) error
 }
 
 // ownsVRF reports whether dev is a VRF device this router runs.
@@ -127,16 +130,12 @@ func (r *Router) leaveVRF(name, vrf string, addrs []string) bool {
 // keepIPv6 sets keep_addr_on_down while an interface has IPv6 addresses, and puts the
 // original value back afterwards.
 func (r *Router) keepIPv6(want map[string]appliedIface) {
-	if runtime.GOOS != "linux" {
-		return
-	}
-	key := func(name string) string { return "net/ipv6/conf/" + name + "/keep_addr_on_down" }
 	has6 := func(w appliedIface) bool {
 		return slices.ContainsFunc(w.Addrs, func(a string) bool { return strings.Contains(a, ":") })
 	}
 	for _, name := range slices.Sorted(maps.Keys(r.st.keepAddr)) {
 		if !has6(want[name]) {
-			_ = writeSysctl(key(name), r.st.keepAddr[name]) // fails when the device is gone
+			_ = r.st.member.setKeepAddr(name, r.st.keepAddr[name]) // fails when the device is gone
 			delete(r.st.keepAddr, name)
 		}
 	}
@@ -147,12 +146,12 @@ func (r *Router) keepIPv6(want map[string]appliedIface) {
 		// Linux flushes IPv6 addresses when the link goes down and does not give them
 		// back when it comes up (IPv4 addresses stay): without this a cable pulled and
 		// plugged back leaves the interface without them until the next reload
-		old, err := readSysctl(key(name))
+		old, err := r.st.member.keepAddr(name)
 		if err == nil && old != "1" {
 			if _, saved := r.st.keepAddr[name]; !saved {
 				r.st.keepAddr[name] = old
 			}
-			err = writeSysctl(key(name), "1")
+			err = r.st.member.setKeepAddr(name, "1")
 		}
 		if err != nil {
 			slog.Debug("keep IPv6 addresses on link down", "if", name, "err", err)
@@ -250,3 +249,11 @@ func (kernelMember) lostLinkLocal(name string) []netip.Prefix {
 
 func (kernelMember) addAddr(name string, p netip.Prefix) error { return addrReplace(name, p, 0, 0) }
 func (kernelMember) delAddr(name string, p netip.Prefix) error { return addrDelete(name, p) }
+
+func (kernelMember) keepAddr(name string) (string, error) {
+	return readSysctl("net/ipv6/conf/" + name + "/keep_addr_on_down")
+}
+
+func (kernelMember) setKeepAddr(name, val string) error {
+	return writeSysctl("net/ipv6/conf/"+name+"/keep_addr_on_down", val)
+}

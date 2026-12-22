@@ -52,7 +52,7 @@ func (r *Router) applyIfaces(c *Config) error {
 		// The kernel keeps an address until somebody deletes it, and keeps IPv4 addresses
 		// when a link joins a VRF.
 		for _, a := range staleAddresses(had, now) {
-			if err := addrDelete(name, netip.MustParsePrefix(a)); err != nil {
+			if err := r.st.member.delAddr(name, netip.MustParsePrefix(a)); err != nil {
 				slog.Debug("remove interface address", "if", name, "addr", a, "err", err)
 			}
 		}
@@ -85,8 +85,7 @@ func (r *Router) applyIfaces(c *Config) error {
 			}
 		}
 		for _, a := range w.Addrs {
-			p := netip.MustParsePrefix(a)
-			if err := addrReplace(name, p, 0, 0); err != nil {
+			if err := r.st.member.addAddr(name, netip.MustParsePrefix(a)); err != nil {
 				slog.Warn("interface address", "if", name, "addr", a, "err", err)
 			}
 		}
