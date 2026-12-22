@@ -748,7 +748,10 @@ it is removed within about two seconds of the link going down. `show ip route` p
 `directly connected, IFNAME`.
 
 `nexthop-vrf NAME` with an interface installs the route only while the interface is in
-that VRF (`default` means no VRF), and logs a warning otherwise. With a next hop alone, the
+that VRF (`default` means no VRF), and logs a warning otherwise. The interface may also be
+the VRF's own device (`ip route vrf WAN 192.0.2.0 255.255.255.0 INSIDE nexthop-vrf INSIDE`):
+the packet is then looked up again in that VRF's table, and the zone firewall sees that
+device, not the port, as the output interface. With a next hop alone, the
 next hop is looked up in that VRF's table: the route is installed through the gateway and
 interface found there, and follows that table's changes. It may be reached there through BGP
 ([how](routing.md#next-hop-resolution)). If that table has no way to it the line is not used

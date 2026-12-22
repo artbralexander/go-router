@@ -28,6 +28,7 @@ type unitState struct {
 	keepAddr  map[string]string // keep_addr_on_down before the router set it
 	static    *staticState
 	vrfStatic map[string]*staticLinks
+	vrfOwn    *ownSync     // the router's own addresses in other VRFs (vrf_own.go)
 	prevDHCP  *DHCPServer  // leases survive a restart of the DHCP server
 	prevDH6   []dh6Binding // DHCP area: DHCPv6 bindings survive a restart of the server
 	pppoe     map[string][]*pppoeWorker
@@ -773,6 +774,7 @@ func (r *Router) units(old, target *Config) []*unit {
 		add(u)
 	}
 	add(r.vrfLeakUnit(vrfUnits)) // routing: local leaking between VRFs (vrfleak.go)
+	add(r.vrfOwnUnit(vrfUnits))  // routing: the router's own addresses in other VRFs (vrf_own.go)
 
 	add(r.meshUnit())
 	add(r.ospfUnit())
@@ -830,6 +832,9 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			return nil
 		}})
+
+	// NAT area: logs statements whose answers have no way back (nat_check.go)
+	add(&unit{name: "nat-check", class: classResource, spec: natCheckSpec, start: r.startNATCheck})
 
 	// NAT area: checksum-neutral NPTv6 (npt.go), eBPF on the nat66 outside interfaces
 	add(&unit{name: "nptv6", class: classResource, spec: nptUnitSpec,

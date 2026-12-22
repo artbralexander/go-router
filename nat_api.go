@@ -168,6 +168,7 @@ type NATStatistics struct {
 	Pools        []NATPoolStats      `json:"pools"`
 	Conntrack    int                 `json:"conntrack_entries"`
 	ConntrackMax int                 `json:"conntrack_max"`
+	Warnings     []string            `json:"warnings,omitempty"` // statements that cannot work (nat_check.go)
 	Error        string              `json:"error,omitempty"`
 }
 
@@ -537,6 +538,7 @@ func (r *Router) apiNATStatistics(w http.ResponseWriter, _ *http.Request) {
 	}
 	st := natStatistics(r.config(), counters, es)
 	st.Conntrack, st.ConntrackMax = ctLimitsFn()
+	st.Warnings = natProblems(r.config(), r.ribOf, linkIndex)
 	st.Error = strings.Join(msgs, "; ")
 	apiJSON(w, st)
 }

@@ -318,13 +318,82 @@ ip nat inside source static 192.168.1.20 203.0.113.20 vrf red
   VRF itself.
 - Static translations work in both directions. Their outside interface must be in the global
   table, and `ip nat hairpin` does not apply to them.
-- Statements without `vrf` keep their behaviour: they translate the global table's inside
-  interfaces, and also inside interfaces of a VRF whose outside interface is in the same
-  VRF. A VRF's own statements come first.
+- Statements without `vrf` keep their behaviour: they translate every inside interface that
+  leaves through the outside interface, whatever table each is in, but they do not route the
+  answers. When the two are in different tables, the outside interface's table needs a route
+  to the inside subnet ([below](#an-uplink-in-a-vrf-of-its-own)). A VRF's own statements come
+  first.
 - The VRF's table id must be 1-65535 (the default, 1001 and up, is): it is also the
   conntrack zone.
 
-How it works: connection tracking keys connections by their addresses and ports, so the same
+### An uplink in a VRF of its own
+
+The uplink may be in a VRF too, for example a PPPoE session in VRF `WAN` with the hosts in
+VRF `INSIDE`. The way out is a default route in `INSIDE`. The answers need a way back, and
+there are two:
+
+```
+vrf definition INSIDE
+vrf definition WAN
+!
+interface eth1.50
+ encapsulation dot1q 50
+ vrf forwarding INSIDE
+ ip address 192.0.2.1 255.255.255.0
+ ip nat inside
+interface pppoe0
+ source interface eth0
+ ppp default-route
+ vrf forwarding WAN
+ ip nat outside
+!
+ip route vrf INSIDE 0.0.0.0 0.0.0.0 pppoe0 nexthop-vrf WAN
+access-list 1 permit 192.0.2.0 0.0.0.255
+!
+! either: name the VRF of the hosts (not the uplink's); the router routes the answers
+ip nat inside source list 1 interface pppoe0 vrf INSIDE overload
+!
+! or: a statement without vrf, and a route back in the uplink's VRF
+ip nat inside source list 1 interface pppoe0 overload
+ip route vrf WAN 192.0.2.0 255.255.255.0 eth1.50 nexthop-vrf INSIDE
+```
+
+Prefer the first form: it needs no route in `WAN`, so other hosts there get no path to the
+inside subnet, and several VRFs may use the same addresses. Port forwards (static
+translations) with `vrf` need the outside interface in the global table; with an uplink in a
+VRF, use the second form for them. The return route may also name the VRF device,
+`... 192.0.2.0 255.255.255.0 INSIDE nexthop-vrf INSIDE`: the packet is then looked up again
+in the table of `INSIDE`, which covers several interfaces with one line. (Releases before
+this was fixed did not install that form; the log said `static route not installed`.) Do
+not use it with the zone firewall: the firewall then sees the device `INSIDE` as the output
+interface, not the port and its zone. Leaking the subnet into `WAN` by route target
+([vrf-vpn.md](vrf-vpn.md#local-route-leaking)) works like the route through the interface.
+
+None of these opens the inside to the uplink: `ip nat outside`, the zone firewall and
+`input-policy` still drop connections from there.
+
+The router's own connections from VRF `INSIDE` (a ping with source 192.0.2.1, for example)
+need a way back to 192.0.2.1 itself, not to a host on the port. With a return route or a
+leaked one, the router adds it: see
+[The router's own addresses](vrf-vpn.md#the-routers-own-addresses). To translate them, use a
+[`nat source rule`](#vyos-style-source-rules-nat-source-rule); `ip nat inside source`
+translates what arrives on an `ip nat inside` interface.
+
+**Without a way back** the hosts get no answers although everything looks right: `show ip
+nat translations` lists their connections. The answer arrives on the uplink, gets the
+inside address back, is looked up in the uplink's table and follows its default route out
+of the uplink again. The router finds this: `show ip nat statistics` ends with a
+`Warning:` line that names the subnet, the interfaces and the missing route, and the log has
+the same text once (`nat: ... answers cannot reach ...`), 10 to 20 seconds after it begins. It
+also warns about a statement whose `vrf` has no `ip nat inside` interface, usually because
+it names the uplink's VRF; such a statement translates nothing. Only certain failures are
+reported. Nothing is said about route-map statements, static translations, `nat source
+rule` blocks, an uplink with `ip policy route-map`, or lists that test a source object
+group.
+
+### How it works
+
+Connection tracking keys connections by their addresses and ports, so the same
 host and port in two VRFs would be one connection. Each VRF with statements has a conntrack
 zone, its table id, set before tracking (chain `zones` of `ip bgprouter_nat`, prerouting at
 priority raw):
@@ -579,7 +648,8 @@ connections must take the new translation.
   dropped except port forwards (`ct status dnat`). Your `rule forward` lines come first.
 - **Firewall acceleration:** offloaded connections keep their translation; the flowtable
   applies it ([firewall-acceleration.md](firewall-acceleration.md)).
-- **VRFs:** inside and outside interfaces may be in a VRF (both in the same one): the
+- **VRFs:** inside and outside interfaces may be in a VRF, the same one or two different
+  ones ([above](#an-uplink-in-a-vrf-of-its-own)): the
   forward chain marks connections from inside interfaces in a VRF, because past routing the
   kernel names the VRF device as the input interface. Inside hosts of VRFs behind a global
   uplink, with overlapping addresses, need `vrf NAME` on the statements
@@ -613,6 +683,8 @@ translation of addresses inside ICMPv6 error messages by NPTv6.
 | New connections fail under load; the kernel logs `table full` | `show conntrack statistics`: raise `ip nat translation max-entries` or shorten the timeouts. |
 | A timeout is shown as *not applied* | The kernel refused it: in a container `/proc/sys` is read-only, and `nf_conntrack_max` is writable only in the host's network namespace. |
 | A VRF's hosts are not translated | The VRF needs a route to the outside interface (`show ip route vrf NAME`); `show ip nat statistics` must count for its statement. |
+| Hosts are translated (`show ip nat translations` lists them) but get no answers, and the uplink is in another VRF | `show ip nat statistics` ends with a `Warning:` when the uplink's table has no route to the hosts. Name the hosts' VRF on the statement (`vrf INSIDE`), or add `ip route vrf WAN SUBNET MASK IF nexthop-vrf INSIDE`; `show ip static route vrf WAN` says why such a route is not used. `monitor capture` on the uplink shows the answer coming in and going out again. See [above](#an-uplink-in-a-vrf-of-its-own). |
+| `Warning: ... translates nothing: there is no ip nat inside interface in vrf NAME` | `vrf` on a statement is the VRF of the inside hosts, not the uplink's. |
 | A VRF's hosts send, but the answers do not arrive | `ip rule show pref 990` must list the VRF's table; the log says `nat: vrf translation rule not installed` when the kernel refused it. `show conntrack vrf NAME detail` shows the zones. |
 | A VRF's static translation does not answer from the outside | Its outside interface must be in the global table, and the global table must route the outside host through an `ip nat outside` interface. |
 | `vrf NAME is not configured` | The statement names a VRF without `vrf definition NAME`. |
@@ -630,3 +702,12 @@ translation into each, `show`/`clear ... vrf`), a TCP connection
 that keeps running through firewall, NAT and interface changes with the same conntrack
 entry, the show and clear commands, the timeouts and their restoration, a pool without
 `overload` (binding, exhaustion with nothing leaking, release by clear, reload), and removal.
+
+`bash lab/nat/vrf-return.sh` has the inside hosts and the uplink in two VRFs, with the uplink
+a veth and then a real PPPoE session: ICMP, TCP and UDP with the return route through the
+interface and through the VRF device, with the zone firewall and `input-policy drop`, and with
+`vrf` on the statement; the failure without a return route and its warnings; and that the
+outside never opens a connection to the inside. The router's own traffic from the inside VRF
+is checked with a static, a leaked and a device return route, in IPv4 (translated) and IPv6,
+with zones, and against new connections from outside. `SCRIPT=nat/vrf-return-inside.sh bash
+lab/qos-vm.sh` runs the same in the VM image, with its kernel.

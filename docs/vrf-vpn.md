@@ -259,6 +259,38 @@ own BGP routes. Two tables may have static routes into each other; a route is ne
 through one that itself leads back to it, so they stop working together when the last real
 route below them goes.
 
+A static `nexthop-vrf` route carries one direction only. Traffic from VRF A through an
+uplink in VRF B needs a route in B back to A's subnet, also when it is translated: the
+answer is looked up in B with the inside address already restored. NAT with `vrf A` on the
+statement routes its answers itself. See
+[An uplink in a VRF of its own](nat.md#an-uplink-in-a-vrf-of-its-own). The interface of such
+a route is a port of the other VRF, or the other VRF's device
+(`ip route vrf B 192.0.2.0 255.255.255.0 A nexthop-vrf A`), which looks the packet up again
+in A's table. Prefer the port when zones are in use: behind the device, the zone firewall
+and forward rules see the device A as the output interface, not the port.
+
+### The router's own addresses
+
+A leaked or `nexthop-vrf` route covers the router's own address on that port too, and that
+address is local in A's table only. Sent out of the port like the rest of the subnet, the
+packet would never arrive: the router would ask for itself with ARP. So for each address of
+A that B routes out of a port of A, the router adds a host route through A's device
+to B's table: protocol `local`, `L` in `show ip route vrf B`. This is how traffic the router
+itself sends from A through an uplink in B (a ping with `source`, DNS, NTP, BGP) gets its
+answers, with NAT and without. The routes follow the addresses and the routes they stand
+on within about two seconds, are not leaked or redistributed, and an address that B has
+itself, or a more specific route in B to somewhere else, takes precedence. On VPP they are
+forwarded by the kernel, like everything that ends in the router.
+
+With a firewall configured (any `firewall`, zone or NAT setting), **only answers may take
+these routes**: new connections from B to the router's address in A are dropped in the
+table `inet bgprouter_own`, which counts them. Otherwise they would pass the input rules
+meant for the hosts on A's port, because after the second lookup the kernel names that
+port as the input interface. If nftables refuses the table, the routes are not installed
+and the log says so. Without a firewall, B reaches the address like any other in the
+subnet. Services bound to a VRF are then reachable from B through it: do not leak the
+subnet, or use an access class, where that is not wanted.
+
 `show vrf leaks [VRF]` lists each direction (route targets, maps) and every leaked
 route with its source VRF, next hop, metric, tag and, for routes B's BGP got, the AS
 path. `show ip route vrf B` writes `(vrf A)` after a leaked route's interface,

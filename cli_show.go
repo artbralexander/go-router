@@ -22,7 +22,8 @@ import (
 
 var routeCodes = map[string]string{
 	"connected": "C", "static": "S", "bgp": "B", "ospf": "O", "ospf6": "O", "isis": "i", "dhcp": "D", "kernel": "K",
-	"leak": "V", // routing: leaked from another VRF on this router (vrfleak.go)
+	"leak":   "V", // routing: leaked from another VRF on this router (vrfleak.go)
+	ownProto: "L", // this router's address in another VRF (vrf_own.go)
 
 	"dhcp6-pd": "D", // DHCP area: a delegated prefix (dhcp6_route.go)
 	"nhrp":     "H", // tunnels area: an NHRP shortcut (nhrp.go)
@@ -30,6 +31,7 @@ var routeCodes = map[string]string{
 
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
        B - BGP, O - OSPF, i - IS-IS, V - leaked from a VRF,
+       L - this router's own address in another VRF,
        > - selected route, * - FIB route, r - rejected route
 `
 
@@ -177,7 +179,11 @@ func (c *cliCtx) showRoutes(fam, proto string) error {
 	gw := "Gateway of last resort is not set"
 	for _, e := range es {
 		if e.Prefix.Bits() == 0 && e.Selected {
-			gw = fmt.Sprintf("Gateway of last resort is %s to network %s", e.NextHop, e.Prefix)
+			via := e.NextHop.String()
+			if !e.NextHop.IsValid() { // out of an interface
+				via = orDash(e.Iface)
+			}
+			gw = fmt.Sprintf("Gateway of last resort is %s to network %s", via, e.Prefix)
 		}
 	}
 	fmt.Fprintln(c.out, gw)
@@ -235,8 +241,12 @@ func (c *cliCtx) showRouteDetail(fam, arg string) error {
 		}
 		if e.Type != "" {
 			fmt.Fprintf(c.out, "  %s directly connected, %s\n\n", fib, staticDiscard[e.Type])
-		} else if e.Proto == "connected" || e.Proto == "static" && !e.NextHop.IsValid() {
-			fmt.Fprintf(c.out, "  %s directly connected, %s\n\n", fib, orDash(e.Iface))
+		} else if e.Proto == "connected" || !e.NextHop.IsValid() && e.Iface != "" {
+			leak := ""
+			if e.LeakFrom != "" {
+				leak = " (vrf " + e.LeakFrom + ")"
+			}
+			fmt.Fprintf(c.out, "  %s directly connected, %s%s\n\n", fib, orDash(e.Iface), leak)
 		} else {
 			fmt.Fprintf(c.out, "  %s %s, via %s\n\n", fib, e.NextHop, orDash(e.Iface))
 		}
