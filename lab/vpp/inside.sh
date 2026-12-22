@@ -352,13 +352,28 @@ check "IPv6: VPP forwarded the VRF pings (host-veth4 tx +3)" [ $(( $(txc host-ve
 check "IPv6 VRFs are apart: host1 cannot reach host3" no ip netns exec host1 ping -6 -c 1 -W 1 2001:db8:93::10
 
 echo "== Route leaking (static nexthop-vrf) =="
-check "leaked route in VPP's main table, out of a VRF port" sh -c "$V show ip fib 10.94.0.0/24 | grep -q host-veth4"
-check "leaked route in VPP's table 1001, out of a main-table port" sh -c "$V show ip fib table 1001 10.91.1.0/24 | grep -q host-veth1"
+check "leaked subnet in VPP's main table: a lookup in table 1001" sh -c "$V show ip fib 10.94.0.0/24 | grep -A3 deag | grep -q 'fib-index:1'"
+check "leaked subnet in VPP's table 1001: a lookup in the main table" sh -c "$V show ip fib table 1001 10.91.1.0/24 | grep -A3 deag | grep -q 'fib-index:0'"
 before=$(txc host-veth4)
 check "host1 (main) reaches host4 (VRF red)" ip netns exec host1 ping -c 10 -i 0.05 -W 2 10.94.0.10
 check "VPP forwarded the leaked traffic (host-veth4 tx +$(( $(txc host-veth4) - before )), at least 10)" [ $(( $(txc host-veth4) - before )) -ge 10 ]
 check "IPv6: host1 (main) reaches host4 (VRF red)" ip netns exec host1 ping -6 -c 3 -W 2 2001:db8:94::10
 check "only the leaked subnets: host1 still cannot reach host3" no ip netns exec host1 ping -c 1 -W 1 10.93.0.10
+
+# the leaked route goes and comes back while VPP has forgotten the neighbour behind it
+# and other routes still use that neighbour. As an attached path this left the
+# neighbour unresolved in the main table for good, and removing the route could
+# crash VPP.
+pid=$(pidof vpp)
+leak() { bgprouter cli -c "configure terminal" -c "$1 ip route 10.94.0.0 255.255.255.0 vpp4 nexthop-vrf red" -c "end"; }
+unresolve() { $V set ip neighbor del host-veth4 10.94.0.10 "$(ip netns exec host4 cat /sys/class/net/eth0/address)"; }
+relearn() { ip netns exec host3 ping -c 3 -i 0.3 -W 1 10.97.0.1; ip netns exec host1 ping -c 5 -i 0.2 -W 1 10.94.0.10; }
+for round in 1 2 3; do
+  leak no >/dev/null 2>&1; unresolve >/dev/null 2>&1; leak "" >/dev/null 2>&1
+  wait_for 10 "round $round: leaked route written again" sh -c "$V show ip fib 10.94.0.0/24 | grep -q '10.94.0.0/24'"
+  check "round $round: host1 reaches host4 once its neighbour is resolved again" relearn
+done
+check "VPP did not restart" [ "$(pidof vpp)" = "$pid" ]
 
 echo "== Kernel fallback =="
 check "a kernel interface's subnet is in VPP, handed to the kernel" sh -c "$V show ip fib 10.95.0.0/24 | grep -q 169.254.255.254"
