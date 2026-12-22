@@ -15,8 +15,9 @@ in place.
 
 ## Interoperability problems fixed
 
-Found while making this comparison, and fixed together with it. `lab/igpinterop` checks
-those marked with a star against FRR; the others have unit tests only.
+Found while making this comparison, and fixed together with it or later. `lab/igpinterop` checks
+those marked with a star against FRR, and the lab is named where it is another; the others
+have unit tests only.
 
 | Protocol | Before | Now |
 |---|---|---|
@@ -27,6 +28,9 @@ those marked with a star against FRR; the others have unit tests only.
 | OSPFv2, OSPFv3 | A summary held back by the minimum LSA interval waited for the next SPF | Sent when the interval has passed |
 | OSPFv2 *, OSPFv3 * | A forwarding address on a connected network lost the route (v2) or was ignored (v3); an unreachable one sent traffic to the ASBR | RFC 2328 16.4: the route follows the forwarding address, and is not used when that is unreachable |
 | OSPFv2 * | Prefixes with the same network address and different lengths fought over one link state ID | Distinct IDs (RFC 2328 appendix E) that stay with their prefix |
+| OSPFv2 (`lab/ospfareas`) | A new external or summary took over the link state ID of an LSA with another mask; FRR kept the old route until its next SPF | The ID stays with its prefix, a new one avoids those in use |
+| OSPFv2 (`lab/ospfareas`) | FRR lists its grace LSA on a virtual link; the database exchange started over without end | Acknowledged and ignored |
+| OSPFv2, OSPFv3 | A database exchange that kept failing was repeated without a pause | Once per retransmission interval after five failures |
 | OSPFv2, OSPFv3 | An unreachable ABR with a higher router ID stopped NSSA translation until its LSA expired | Only reachable ABRs count, and one that always translates (Nt) is honoured |
 | OSPFv3 | An LSA type this router does not know kept the adjacency from forming | Stored and flooded by its U-bit and scope (RFC 5340 4.5.2) |
 | OSPFv3 | The R-bit and V6-bit were ignored, so an FRR `stub-router` was used as transit | RFC 5340 4.8.1 |
