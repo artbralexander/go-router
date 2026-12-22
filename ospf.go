@@ -1156,6 +1156,7 @@ func (o *OSPF) recvLSU(n *ospfNbr, b []byte) {
 				// someone has a newer copy of our LSA: reoriginate (or flush) ours
 				o.dirty = true
 				delete(o.lastOrig, l.lsaKey)
+				o.thr.wantSummaries(time.Now())
 			}
 		case cmp == 0:
 			if _, ok := n.rxmt[l.lsaKey]; ok {

@@ -1149,6 +1149,7 @@ func (o *OSPF6) recvLSU(n *ospf6Nbr, b []byte) {
 			}
 			if l.Adv == o.rid {
 				o.dirty = true // a newer copy of our own LSA: reoriginate or flush it
+				o.thr.wantSummaries(time.Now())
 				delete(o.lastOrig, l.lsa6Key)
 			}
 		case cmp == 0:
