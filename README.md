@@ -15,6 +15,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/interfaces.md](docs/interfaces.md) | Interface settings: shutdown, MAC address, speed/duplex, unnumbered, QinQ, proxy ARP/ND, static ARP/ND, counters and link monitoring |
 | [docs/layer2.md](docs/layer2.md) | VLANs, trunks, bridging, spanning tree, port-channels, LLDP |
 | [docs/routing.md](docs/routing.md) | RIB and distances; BGP best path, advertisement, communities and policy; OSPF; IS-IS |
+| [docs/igp-parity.md](docs/igp-parity.md) | OSPF, OSPFv3 and IS-IS feature by feature next to FRR: what is there, what is missing |
 | [docs/vrf-vpn.md](docs/vrf-vpn.md) | VRFs, MPLS VPNv4/VPNv6, EVPN type-5 and symmetric IRB |
 | [docs/policy-routing.md](docs/policy-routing.md) | IP SLA probes, track objects and policy-based routing |
 | [docs/multi-wan.md](docs/multi-wan.md) | Several Internet uplinks: health checks, failover, weighted balancing, connection persistence, per-uplink NAT |

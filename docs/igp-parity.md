@@ -1,0 +1,161 @@
+# OSPF, OSPFv3 and IS-IS compared with FRR
+
+What the three IGPs do next to FRR's `ospfd`, `ospf6d` and `isisd`. The reference is
+**FRR 10.7.1** (its user manual and, where the manual is silent, its behaviour as read from
+the source); the labs run against FRR 10.2.1. Commands follow Cisco IOS where IOS has one.
+
+Status: **yes**; **partial**, with what is missing; **no**; **not planned**, with the
+reason. The order in which gaps are closed: wrong or non-interoperable behaviour, commonly
+used features, convergence (loop-free alternates), then segment routing and traffic
+engineering. How the protocols work is in [routing.md](routing.md); every command is in
+[configuration.md](configuration.md).
+
+All three run in the default table and in VRFs, on both dataplanes, and take most changes
+in place.
+
+## Interoperability problems fixed
+
+Found while making this comparison, and fixed together with it. `lab/igpinterop` checks
+those marked with a star against FRR; the others have unit tests only.
+
+| Protocol | Before | Now |
+|---|---|---|
+| OSPFv2 * | No adjacency with a router that has type 10 or 11 opaque LSAs (traffic engineering, router information, segment routing) | They are stored, synchronized and flooded (RFC 5250), to O-bit neighbors only |
+| OSPFv2, OSPFv3 | An ABR never refreshed its summaries and translated externals: they expired after an hour and came back | Refreshed every 30 minutes |
+| OSPFv2, OSPFv3 | A summary held back by the minimum LSA interval waited for the next SPF | Sent when the interval has passed |
+| OSPFv2 *, OSPFv3 * | A forwarding address on a connected network lost the route (v2) or was ignored (v3); an unreachable one sent traffic to the ASBR | RFC 2328 16.4: the route follows the forwarding address, and is not used when that is unreachable |
+| OSPFv2 * | Prefixes with the same network address and different lengths fought over one link state ID | Distinct IDs, always the same for the same set (RFC 2328 appendix E) |
+| OSPFv2, OSPFv3 | An unreachable ABR with a higher router ID stopped NSSA translation until its LSA expired | Only reachable ABRs count, and one that always translates (Nt) is honoured |
+| OSPFv3 | An LSA type this router does not know kept the adjacency from forming | Stored and flooded by its U-bit and scope (RFC 5340 4.5.2) |
+| OSPFv3 | The R-bit and V6-bit were ignored, so an FRR `stub-router` was used as transit | RFC 5340 4.8.1 |
+| OSPFv3 | Only the first of several router LSAs of a router was read | All are |
+| OSPFv3 * | An ABR did not pass on ASBRs it knew from the backbone: externals were missing two areas away | It originates the inter-area-router LSA |
+| OSPFv3 * | Type 7 LSAs had no forwarding address, so an FRR ABR did not translate them | A global address of this router in the area |
+| OSPFv2 *, OSPFv3 * | Route tags were not taken from received externals (nor sent, OSPFv3), and translation dropped them | Sent, received, kept in translation, visible to route-maps (`match tag`) |
+| IS-IS | This router's own LSP could expire when other changes kept resetting the refresh timer | The age of each LSP counts |
+| IS-IS * | No adjacency with a neighbor without the three-way handshake | Up when heard, as RFC 5303 says |
+| IS-IS * | With narrow metrics, a point-to-point link metric above 63 gave no routes at all | The capped metric is used |
+| IS-IS | The up/down bit of narrow prefixes was ignored; metrics above the RFC 5305 limits were used | Honoured; such links and prefixes are not used |
+| IS-IS | CSNP ranges left gaps, and CSNPs and PSNPs did not fit links with an MTU below 1500 | Contiguous ranges, sized to the circuit |
+
+## OSPFv2
+
+| Feature | FRR | bgprouter | Status |
+|---|---|---|---|
+| Instances, VRFs | `router ospf [N] [vrf NAME]` | `router ospf N [vrf NAME]` | yes (one instance per table) |
+| Router ID | `ospf router-id A.B.C.D` | `router-id A.B.C.D` | yes |
+| Interface activation | `ip ospf area A`, `network P area A` | `ip ospf N area A`, `network P WILDCARD area A` | yes |
+| Network types | `ip ospf network ...` | the same: broadcast, point-to-point, point-to-multipoint [non-broadcast], non-broadcast | partial: no `point-to-point dmvpn`, no `delay-reflood` |
+| NBMA neighbors | `neighbor A [poll-interval] [priority]` | the same | yes |
+| Unnumbered links | /32 on the interface | `ip unnumbered`, /32 | yes |
+| Hello, dead interval | `ip ospf hello-interval`, `dead-interval` | the same | partial: no `dead-interval minimal hello-multiplier`, no `dead-timer-reset` |
+| Retransmit interval and window | `ip ospf retransmit-interval`, `retransmit-window` | fixed 5 s | no |
+| Transmit delay | `ip ospf transmit-delay` | fixed 1 s | no |
+| Cost, reference bandwidth, priority, MTU check | `ip ospf cost`, `auto-cost`, `priority`, `mtu-ignore` | the same | yes |
+| Passive interfaces | `ip ospf passive`, `passive-interface default` | `passive-interface IF`, `passive-interface default` | yes |
+| DSCP of packets | `ip ospf dscp` (default CS6) | not set | no |
+| Prefix suppression, neighbor filter | `ip ospf prefix-suppression`, `neighbor-filter` | - | no |
+| Authentication per interface | simple, MD5, `key-chain` | the same | partial: one `message-digest-key` per interface (use a key chain to roll keys), no `authentication null` |
+| Authentication per area | `area A authentication [message-digest]` | - | no |
+| Stub, totally stubby, NSSA, totally NSSA | `area A stub\|nssa [no-summary]` | the same | yes |
+| NSSA options | `translate-*`, `suppress-fa`, `default-information-originate metric`, `nssa range` | `default-information-originate` | partial: the options are missing |
+| Default cost | `area A default-cost N` | the same | yes |
+| Area ranges | `area A range P [cost\|not-advertise\|substitute]` | `cost`, `not-advertise` | partial: no `substitute`; no discard route |
+| Summarising externals | `summary-address P [tag\|no-advertise]`, `aggregation timer` | - | no |
+| Inter-area filters | `filter-list prefix`, `export-list`, `import-list` | `filter-list prefix` | partial: no access-list forms |
+| Virtual links | `area A virtual-link R` with timers and authentication | `area A virtual-link R` | partial: no timers or authentication per link |
+| ABR types | `ospf abr-type cisco\|ibm\|shortcut\|standard` | behaves as `cisco` | no |
+| RFC 1583 preference | `ospf rfc1583compatibility` | RFC 2328 rules | no |
+| Redistribution | `redistribute P [metric] [metric-type] [route-map]` | the same | partial: no `table N`, no `default-metric`, no `distribute-list out` (use a route-map) |
+| Default route | `default-information originate [always] [metric] [metric-type] [route-map]` | the same | yes |
+| Forwarding address in own type 5 LSAs | set when the next hop is on an OSPF network | always 0.0.0.0 | partial: traffic may take one extra hop through this router |
+| Distances | `distance N`, `distance ospf ...` | the same | yes |
+| Multipath | `maximum-paths N` | up to 8, fixed | partial |
+| SPF and LSA throttling | `timers throttle spf\|lsa`, `timers lsa min-arrival` | the same, `timers lsa arrival` | yes |
+| Stub router | `max-metric router-lsa [on-startup\|on-shutdown]` | permanent, `on-startup` | partial: no `on-shutdown` |
+| Graceful restart | `graceful-restart`, `prepare`, `hello-delay` | `graceful-restart`; planned stops prepare themselves | yes |
+| Graceful restart helper | `helper enable [R]`, `strict-lsa-checking`, `supported-grace-time`, `planned-only` | on by default, `disable`, `strict-lsa-checking` | partial: not per neighbor, no limits |
+| BFD | `ip ospf bfd [profile]` | `ip ospf bfd` | partial: no profile per interface |
+| LDP synchronization | `mpls ldp-sync` | `mpls ldp sync` | yes |
+| Opaque LSAs | `capability opaque` | stored and flooded; only the grace LSA is originated | partial |
+| Traffic engineering, router information, PCE | `mpls-te`, `router-info`, `pce` | - | no |
+| Segment routing (MPLS) | `segment-routing ...` | - | no |
+| Fast reroute | `fast-reroute ti-lfa [node-protection]` | - | no |
+| Restarting neighbors by hand | `clear ip ospf process\|neighbor` | - | no |
+| Logging adjacency changes | `log-adjacency-changes [detail]` | always logged | yes |
+| Show: process, neighbors, interfaces, database, routes | `show ip ospf ...` | the same | partial: no neighbor detail, no LSA contents or database filters, no `border-routers`; JSON through `/api/ospf` |
+| Debugging | `debug ospf packet\|nsm\|lsa\|...` | `debug ip ospf` | partial: one topic |
+| Socket buffers, `write-multiplier`, `proactive-arp`, `socket-per-interface` | yes | - | not planned: they tune how ospfd is built |
+| Client API (`ospfclient`) | yes | - | not planned: specific to FRR; bgprouter has its HTTP API |
+
+## OSPFv3
+
+| Feature | FRR | bgprouter | Status |
+|---|---|---|---|
+| Instances, VRFs | `router ospf6 [vrf NAME]` | `ipv6 router ospf N [vrf NAME]` | yes |
+| Interface activation | `ipv6 ospf6 area A` | `ipv6 ospf N area A` | yes |
+| Instance ID | `ipv6 ospf6 instance-id` | one per process (JSON `instance_id`) | partial: not per interface |
+| Network types | broadcast, point-to-point, point-to-multipoint | broadcast, point-to-point | partial: no point-to-multipoint and none of its options |
+| Configured neighbors | `ipv6 ospf6 neighbor X` | - | no |
+| Hello, dead interval, cost, priority, MTU check, reference bandwidth | `ipv6 ospf6 ...` | `ipv6 ospf ...` | yes |
+| Retransmit interval, transmit delay, `ifmtu` | yes | - | no |
+| Prefixes to advertise | `advertise-prefix-list` | - | no |
+| Authentication trailer | HMAC-SHA, MD5, `keychain` | HMAC-SHA-1/256/384/512 | partial: no key chain, no MD5 |
+| Stub, NSSA and totally stubby areas | yes | the same | partial: no metric or type for the NSSA default, no `nssa range` |
+| Area ranges | `area A range P [cost\|not-advertise]` | the same | partial: no discard route |
+| Summarising externals | `summary-address` | - | no |
+| Inter-area filters | `filter-list`, `export-list`, `import-list` | - | no |
+| Virtual links | not implemented | - | no (IOS has them) |
+| Redistribution, default route | yes | the same | partial: no `table N` |
+| Route tags | yes | yes | yes |
+| Distances, throttling | yes | the same | yes |
+| Multipath | `maximum-paths N` | up to 8, fixed | partial |
+| Stub router | `stub-router administrative` (R-bit) | `max-metric router-lsa`; the R-bit of others is honoured | partial: cannot clear its own R-bit |
+| Graceful restart, helper | as OSPFv2 | as OSPFv2 | partial, as OSPFv2 |
+| BFD | `ipv6 ospf6 bfd [profile]` | `ipv6 ospf bfd` | partial: no profile per interface |
+| Clearing | `clear ipv6 ospf6 process\|interface` | - | no |
+| Show | `show ipv6 ospf6 ...` | `show ipv6 ospf ...` | partial: no neighbor detail, LSA contents, SPF tree, border routers or route types; JSON through `/api/ospf6` |
+
+## IS-IS
+
+| Feature | FRR | bgprouter | Status |
+|---|---|---|---|
+| Instances, VRFs | `router isis TAG [vrf NAME]` | `router isis [TAG] [vrf NAME]` | yes (one instance per table) |
+| NET | several `net` lines | one | partial: no area migration with several NETs |
+| Levels | `is-type`, `isis circuit-type` | the same | yes |
+| Address families on a circuit | `ip router isis`, `ipv6 router isis` | `ip router isis` carries both | partial: needs an IPv4 address, no IPv6-only circuit |
+| Multi-topology (RFC 5120) | `topology ipv6-unicast ...` | single topology | no: with an FRR router that uses it, IPv6 routes are missing |
+| Metric styles | `metric-style` | the same | yes |
+| Circuit settings | metric, hello, multiplier, CSNP, priority, **per level** | the same, for both levels | partial: not per level, no `psnp-interval`, no metric 0 |
+| Three-way handshake | `no isis three-way-handshake` | always sent; not required of the neighbor | partial: cannot be turned off |
+| Passive circuits | `isis passive` | `passive-interface` | yes |
+| Hello padding | `isis hello padding [during-adjacency-formation]` | on, or `isis hello-padding disable` | partial: no `during-adjacency-formation` |
+| Authentication | clear, MD5, `authenticate snp ...` | clear, HMAC-MD5, HMAC-SHA (RFC 5310) | partial: SNPs always authenticated, no key chain |
+| Overload bit | `set-overload-bit [on-startup S]` | the same | yes |
+| Attached bit | `attached-bit receive ignore\|send` | `set-attached-bit`, `ignore-attached-bit` | yes |
+| LSP and SPF timers | per level | for both levels | partial: not per level |
+| SPF back-off (RFC 8405), prefix priority | `spf-delay-ietf`, `spf prefix-priority` | - | no |
+| Default route | `default-information originate ipv4\|ipv6 LEVEL [always] [metric] [route-map]` | `default-information originate` | partial: both families, always, metric 0 |
+| Redistribution | per family and level, metric, route-map | per level, metric, route-map | partial: not per family, no `table N` |
+| Route leaking | not implemented | `redistribute isis level-2 into level-1 [route-map]` | yes |
+| Summaries | not implemented | - | no (IOS has `summary-address`) |
+| Distance | not implemented for a whole instance | - | no (IOS has `distance`) |
+| Multipath | as built (no command) | `maximum-paths N`, default 8 | yes |
+| Purge originator (RFC 6232), `log-pdu-drops`, `advertise-high-metrics` | yes | - | no |
+| BFD | `isis bfd [profile]` | `isis bfd` | partial: no profile per circuit |
+| LDP synchronization | `mpls ldp-sync` | - | no |
+| Graceful restart (RFC 8706) | not implemented | - | no |
+| Fast reroute | LFA, remote LFA, TI-LFA | - | no |
+| Traffic engineering | `mpls-te` | - | no |
+| Segment routing, SRv6, Flex-Algo | yes | - | no |
+| Clearing | `clear isis neighbor` | - | no |
+| Show | `show isis ...` | the same | partial: no database of one LSP, no `vrf all`; JSON through `/api/isis` |
+| Debugging | 14 topics | `debug isis` | partial: one topic |
+
+## Differences that stay
+
+- **Commands.** `ip ospf N area A` and `ipv6 ospf`, not `ospf6`, as on IOS.
+- **An NSSA ABR always injects a type 7 default** (type 3 with `no-summary`). IOS and FRR do
+  so only with `default-information-originate`; existing configurations rely on it.
+- **Discard routes.** IOS and FRR install a Null0 route for an area range; bgprouter does not
+  yet. Add a static `Null0` route for the range if a more specific route may be missing.

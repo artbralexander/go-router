@@ -626,7 +626,8 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   ABR (`default-cost`). With `no-summary` (totally stubby) the default is all there is.
   The E bit in hellos must match, or no adjacency forms.
 - **NSSA** areas carry type 7 LSAs. An ASBR in the NSSA originates them with a forwarding
-  address; the NSSA ABR with the highest router id translates them into type 5 LSAs for
+  address; the reachable NSSA ABR with the highest router id translates them, unless
+  another one sets the Nt bit (always translates), into type 5 LSAs for
   the rest of the AS and sets its E bit. An NSSA ABR floods a type 7 default into the
   area (a type 3 default for `no-summary`).
 - **Route selection** follows RFC 2328 16.4: intra-area, inter-area, type 1 external,
@@ -634,9 +635,19 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - **Authentication:** simple password and MD5 (RFC 2328 appendix D), with a monotonic
   cryptographic sequence number against replays.
 - Redistributed routes are originated as type-5 external LSAs (type 7 in an NSSA).
-  Received E1 and E2 externals are both handled. Each `redistribute` line can set the
+  Received E1 and E2 externals are both handled, and their route tag is on the route.
+  An external with a forwarding address follows the route to that address; on a connected
+  network the address itself is the next hop. When the address is unreachable the LSA is
+  not used (RFC 2328 16.4). Each `redistribute` line can set the
   metric (default 20), the type (default E2) and a route-map that filters routes and
   sets metric, type and the LSA's route tag ([igp_policy.go](../igp_policy.go)).
+- **Link state IDs.** Prefixes with the same network address and different lengths
+  (10.0.0.0/8 and 10.0.0.0/16) get distinct IDs: the longest keeps the address, the others
+  set host bits (RFC 2328 appendix E, [ospf_lsid.go](../ospf_lsid.go)).
+- **Opaque LSAs** (RFC 5250, [ospf_opaque.go](../ospf_opaque.go)) of type 9, 10 and 11
+  are stored and flooded, to neighbors that set the O-bit, whatever they contain: this
+  router sits between traffic engineering or segment routing routers without taking part.
+  It originates and reads only the grace LSA.
 - `default-information originate` adds a type 5 default, conditional on a default in the
   RIB unless `always`; it takes the same metric, type and route-map options.
 - **Unnumbered links.** An interface whose only IPv4 address is a /32 and that is not a
@@ -675,7 +686,8 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   chain with HMAC-SHA-1/256/384/512 (RFC 5709) or MD5 keys, selected by lifetime
   ([ospf_keychain.go](../ospf_keychain.go), [keychain.go](../keychain.go)). FRR lab:
   `bash lab/ospfauth/verify.sh` (also checks SPF/LSA throttling).
-- Not implemented: demand circuits, opaque LSAs other than the grace LSA (TE).
+- Not implemented: demand circuits, traffic engineering, segment routing, loop-free
+  alternates. [igp-parity.md](igp-parity.md) compares every feature with FRR.
 
 ## OSPFv3
 
@@ -703,7 +715,13 @@ OSPFv3 (RFC 5340) is in [ospf6.go](../ospf6.go) (neighbors, DR election, floodin
   from or listed for a stub area; the ABR originates a default inter-area prefix (`::/0`,
   cost 1 or the default cost), and with `no-summary` (totally stubby) nothing else, no
   inter-area routers either. Verified against FRR with `bash lab/ospf6stub/verify.sh`.
-  NSSA and virtual links are not implemented.
+  Virtual links are not implemented.
+- **LSA types this router does not know** are stored and flooded in the scope their type
+  names when their U-bit is set, else only on the link (RFC 5340 section 4.5.2), so a
+  neighbor with extensions forms an adjacency ([ospf6_interop.go](../ospf6_interop.go)).
+- **Router bits:** a router with the R-bit clear (FRR `stub-router administrative`) is
+  reached but not used as transit, one with the V6-bit clear is left out. All router LSAs
+  of a router with several are read.
 - **Authentication:** the RFC 7166 authentication trailer with HMAC-SHA-1, -256, -384 or
   -512 (`ipv6 ospf authentication key-id N hash-algo ALG key SECRET`). Hello and database
   description packets carry the AT-bit; the digest covers the packet, the trailer and the
@@ -713,8 +731,12 @@ OSPFv3 (RFC 5340) is in [ospf6.go](../ospf6.go) (neighbors, DR election, floodin
   (the checksum field is zero, as FRR sends it). The implementation reproduces a Hello
   captured from FRR byte for byte (`TestOSPF6AuthFRRVector`) and interoperates with ospf6d
   (`bash lab/ospf6auth/verify.sh`). IPsec authentication is not implemented.
-- **Redistribution:** IPv6 routes are originated as type-2 external AS-external LSAs;
-  the router sets the E flag in its router LSA.
+- **Redistribution:** IPv6 routes are originated as AS-external LSAs, type 2 by default,
+  with their route tag; the router sets the E flag in its router LSA. An ABR announces
+  the ASBRs of its area and of the backbone into its other areas. Forwarding addresses and
+  tags of received externals work as in OSPFv2. A type 7 LSA carries a global address of
+  the router in the area as forwarding address, a loopback's first; without one it is not
+  translated.
 - **Routes:** intra > inter > E1 > E2, equal-cost multipath (up to 8). Routes enter the
   RIB with protocol `ospf6` (distance 110) and show as `O` in `show ipv6 route`.
 - **Instances:** one instance ID per process (`instance_id`, default 0).
@@ -737,12 +759,15 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
   chooses the levels a redistributed protocol enters; without it, Level 2 if the router
   runs it, else Level 1. A Level-1 route beats a Level-2 route to the same
   prefix unless it was leaked down.
-- **Circuits:** point-to-point (RFC 5303 three-way handshake, the default) and
+- **Circuits:** point-to-point (RFC 5303 three-way handshake, the default; a neighbor
+  that does not do it is up as soon as it is heard) and
   `isis network broadcast` with DIS election by priority then MAC, pseudonode LSPs,
   periodic CSNPs from the DIS and one-shot flooding repaired by CSNP/PSNP. The DIS sends
   hellos three times as often.
 - **Metrics:** wide (TLV 22/135), narrow (TLV 2/128, metric capped at 63) or transition
-  (both); both styles are always parsed. IPv6 uses TLV 236/232.
+  (both); both styles are always parsed. IPv6 uses TLV 236/232. A link with metric
+  16777215 and a prefix with a metric above 0xFE000000 are not used (RFC 5305). The
+  up/down bit is honoured in both styles.
 - **LSPs:** fragmentation across `lsp-mtu`, per-fragment sequence numbers, purge of
   fragments and pseudonodes that are no longer generated, regeneration after a neighbor
   returns one of our LSPs with a higher sequence number. Overload bit (`set-overload-bit`,
