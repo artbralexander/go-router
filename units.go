@@ -182,6 +182,18 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		}})
 
+	// whether sockets outside VRFs get what arrives in a VRF (l3mdev.go); before
+	// everything that listens
+	same(&unit{name: "l3mdev-accept", class: classResource,
+		spec: func(c *Config) any { return l3mdevNeeds(c) },
+		start: func(c *Config) error {
+			if r.l3mdevSaved == nil {
+				r.l3mdevSaved = map[string]string{}
+			}
+			l3mdevApply(l3mdevNeeds(c), r.l3mdevSaved, readSysctl, writeSysctl)
+			return nil
+		}})
+
 	// VPP forwards for its ports, which Linux sees as TAP mirrors: it starts
 	// before everything that configures interfaces, and a restart of it (any
 	// change to "dataplane vpp") rebuilds the mirrors, so those units follow it.
@@ -457,10 +469,6 @@ func (r *Router) units(old, target *Config) []*unit {
 			var tables []uint32
 			for _, v := range wgUnderlayVRFs(c) {
 				tables = append(tables, r.vrfTable(c, v))
-			}
-			// the unbound WireGuard sockets receive what arrives in a VRF
-			if err := writeSysctl("net/ipv4/udp_l3mdev_accept", "1"); err != nil {
-				slog.Warn("sysctl", "key", "net/ipv4/udp_l3mdev_accept", "err", err)
 			}
 			delete(r.st.stops, "wg-underlay")
 			r.onStop("wg-underlay", func() {
@@ -830,6 +838,9 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	// ---- services
 
+	// firewall area: address lists from URLs; before the firewall, which uses the saved
+	// copies (addrlist.go)
+	add(r.addrListUnit())
 	// firewall area: DNS names in network object groups (fw_fqdn.go)
 	add(&unit{name: "fqdn-groups", class: classResource, spec: fqdnSpec, start: r.startFQDN,
 		update: func(_, c *Config) error { return updateFQDN(c) }})
@@ -1203,6 +1214,9 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			return nil
 		}})
 
+	// DNS blocklists from URLs; before the forwarder, which starts with the saved copies
+	// (dns_block.go)
+	add(r.blocklistUnit())
 	// DNS forwarder and dynamic DNS client (dns_unit.go)
 	add(&unit{name: "dns", class: classResource, deps: append(dnsVRFDeps(old), dnsVRFDeps(target)...), resync: true,
 		spec:   dnsSpec,
@@ -1297,8 +1311,11 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.eemUnit()) // monitoring: event manager applets (eem_unit.go)
 	// layer 2: port security (portsec.go)
 	add(r.portSecUnit())
+	// layer 2: LAN guard (languard.go)
+	add(r.lanGuardUnit())
 	// monitoring: sFlow agent (sflow_unit.go)
 	add(r.sflowUnit(old, target))
+	add(r.callHomeUnit()) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
 
 	// AAA area: the engine the web UI and the CLI sessions ask (aaa_session.go)
 	aaaUnit := &unit{name: "aaa", class: classUpdate, spec: aaaSpec,

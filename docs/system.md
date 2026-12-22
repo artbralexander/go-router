@@ -226,7 +226,11 @@ tftp-server vrf voice
 | TFTP server | `tftp-server vrf NAME\|default` | a `tftp-server PATH` line |
 
 - **Without a line nothing changes:** the service answers in the global table and in every
-  VRF (the router runs with `net.ipv4.tcp_l3mdev_accept=1` and `udp_l3mdev_accept=1`). The
+  VRF while the router runs with `net.ipv4.tcp_l3mdev_accept=1` and `udp_l3mdev_accept=1`.
+  It turns them on when something needs them (BGP or BFD together with VRFs, a
+  `nexthop-vrf` route, WireGuard over a VRF, a service in several VRFs) and restores the
+  previous values when nothing does any more; the service then answers only outside the
+  VRFs. After a restart of the daemon alone, the values it finds count as the previous ones. The
   DNS forwarder then follows its listen addresses ([dns.md](dns.md#where-it-listens-and-who-may-ask)).
 - **With lines, only there,** over IPv4 and IPv6. `vrf default` alone means the global table
   and no VRF. `no ... vrf NAME` takes one VRF away; removing the last line returns the

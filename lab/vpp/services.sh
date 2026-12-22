@@ -281,8 +281,19 @@ wait_for 30 "vpp4 goes to the kernel, show dataplane names the access group" bas
 mode vpp4 | sed 's/^/    /'
 check "the ISP still reaches srv:8080 (permitted)" nsx isp nc -z -w 2 192.168.20.5 8080
 check "the ISP no longer reaches srv:8081 (denied)" no nsx isp nc -z -w 2 192.168.20.5 8081
-out=$(cfg "interface vpp2" "no ip access-group WAN-IN in" "exit" "no ip access-list extended WAN-IN")
+# an address list from a URL (docs/firewall.md): a local web server gives the ISP's own address
+printf 'HTTP/1.0 200 OK\r\nContent-Length: 17\r\n\r\n198.51.100.0/24 \n' >/tmp/feed.http
+nsx srv socat -T2 TCP4-LISTEN:8099,fork,reuseaddr SYSTEM:'head -c 10 >/dev/null; cat /tmp/feed.http; sleep 0.3' >/dev/null 2>&1 & lpid=$!
+check "before: 198.51.100.10 reaches srv:8080" nsx isp nc -z -w 2 -s 198.51.100.10 192.168.20.5 8080
+out=$(cfg "address-list FEED" "url http://192.168.20.5:8099/feed" "exit" "object-group network BLOCKED" "address-list FEED" "exit" \
+  "ip access-list extended WAN-IN" "5 deny ip object-group BLOCKED any")
+check "accepted" applied "$out"
+wait_for 60 "the address list is loaded" bash -c 'bgprouter cli -c "show address-list" | grep -qE "^FEED +ok"'
+check "198.51.100.10, in the list, no longer reaches srv:8080" no nsx isp nc -z -w 2 -s 198.51.100.10 192.168.20.5 8080
+check "203.0.113.1 still does" nsx isp nc -z -w 2 -s 203.0.113.1 192.168.20.5 8080
+out=$(cfg "interface vpp2" "no ip access-group WAN-IN in" "exit" "no ip access-list extended WAN-IN" "no object-group network BLOCKED" "no address-list FEED")
 check "removed" applied "$out"
+kill $lpid
 wait_for 30 "vpp4 is forwarded by VPP again" vppmode vpp4
 check "the ISP reaches srv:8081 again" nsx isp nc -z -w 2 192.168.20.5 8081
 # what Linux sends through a mirror must still leave: leaving kernel mode used to
@@ -317,6 +328,32 @@ out=$(cfg "wan uplink A" "interface vpp2" "ip next-hop 203.0.113.1")
 echo "$out" | grep '^%' | head -2 | sed 's/^/    cli: /'
 check "refused with a message naming VPP" bash -c "echo \"\$0\" | grep '^%' | grep -qi vpp" "$out"
 check "the running configuration has no uplink" no bash -c 'cli "show running-config" | grep -q "^wan uplink"'
+
+echo "== Configuration synchronisation with a router on the kernel dataplane (live) =="
+r2cfg() { local a=(-c "configure terminal") l; for l in "$@"; do a+=(-c "$l"); done; ip netns exec r2 bgprouter cli -a /run/r2.sock "${a[@]}" -c end 2>&1; }
+insync() { cli "show redundancy config-sync" | grep -q "sync: IN-SYNC" && r2cli "show redundancy config-sync" | grep -q "sync: IN-SYNC"; }
+export -f insync
+# r2 has no SSH server, so it cannot take the SSH user
+out=$(cfg "redundancy" "config sync exclude users" "config sync interface vpp1 peer 192.168.10.2" "config sync key vpp-lab-key-0123456789")
+check "r1 (VPP): accepted" applied "$out"
+out=$(r2cfg "redundancy" "config sync interface eth0 peer 192.168.10.1" "config sync key vpp-lab-key-0123456789")
+check "r2 (kernel): accepted" applied "$out"
+wait_for 40 "both in sync: r2 had none of the shared sections" insync
+check "r2 has r1's access list" bash -c 'r2cli "show running-config" | grep -q "access-list 20 permit.* 10.9.0.2"'
+check "the port of the link is a kernel port" bash -c 'mode vpp1 | grep -qi kernel'
+out=$(cfg "ip prefix-list SYNCED seq 5 permit 192.0.2.0/24")
+check "a change on r1" applied "$out"
+wait_for 20 "arrives at r2" bash -c 'r2cli "show running-config" | grep -q "prefix-list SYNCED seq 5"'
+out=$(r2cfg "ip prefix-list SYNCED seq 10 permit 198.51.100.0/24")
+check "a change on r2, the VRRP backup" applied "$(echo "$out" | grep -v "Warning: this router is not the source\|synchronised sections are not copied")"
+wait_for 20 "is reported, not copied" bash -c 'cli "show redundancy config-sync" | grep -qi "not the source\|changed-there\|changed on"'
+check "r1 is unchanged" no bash -c 'cli "show running-config" | grep -q "prefix-list SYNCED seq 10"'
+cli "redundancy config-sync pull section policy force" | sed 's/^/    /'
+wait_for 20 "pull: r1 (VPP) has it" bash -c 'cli "show running-config" | grep -q "prefix-list SYNCED seq 10"'
+for p in vpp2 vpp4 vpp5 vpp6; do check "$p: still forwarded by VPP" vppmode $p; done
+cli "show redundancy config-sync" | sed 's/^/    /' | head -40
+out=$(cfg "no ip prefix-list SYNCED" "redundancy" "no config sync exclude users" "no config sync interface" "no config sync key")
+check "removed" applied "$out"
 
 echo "== Daemon =="
 check "the daemon never restarted (same PID through every change)" same_daemon

@@ -94,7 +94,8 @@ func mapIfaceText(text string, f func(string) string) string {
 			head, tail = l[:j], l[j:]
 		} else if strings.HasPrefix(strings.TrimSpace(l), "description ") || strings.HasPrefix(l, "hostname ") ||
 			strings.HasPrefix(l, "banner ") ||
-			strings.HasPrefix(strings.TrimSpace(l), "public-key ") {
+			strings.HasPrefix(strings.TrimSpace(l), "public-key ") ||
+			isCallHomeText(strings.TrimSpace(l)) { // URLs, tokens and templates (ios_callhome.go)
 			continue
 		}
 		lines[i] = mapIfaceWords(joinLoopback(head), f) + tail

@@ -155,6 +155,7 @@ func (c *cliCtx) configureAs(source string) error {
 	s.typedFrom = s.good
 	if source != "merge" { // a merge applies as one paste, whatever the commit mode
 		fmt.Fprintln(c.out, "Enter configuration commands, one per line.  End with CNTL/Z.")
+		c.cfgSyncNote(text) // HA (cli_cfgsync.go)
 		s.startCommitMode()
 	}
 	c.candidate = s
@@ -481,6 +482,11 @@ func (s *cfgSession) resolve(line string, partial bool) (*cliNode, []string, err
 			}
 		}
 		if err == nil {
+			if t := ospfSpelling(s.modes[depth], canon); !slices.Equal(t, canon) { // ospf_cli.go
+				if n2, c2, _, err := parseCanon(g, strings.Join(t, " "), partial); err == nil {
+					n, canon = n2, c2
+				}
+			}
 			s.stack = s.stack[:depth]
 			s.modes = s.modes[:depth+1]
 			return n, canon, nil
@@ -580,6 +586,12 @@ func (s *cfgSession) set(line string) {
 			s.report(line, err)
 			return
 		}
+	}
+	if ok, _, err := s.guardListEdit(canon, false); ok { // ios_languard.go
+		if err != nil {
+			s.report(line, err)
+		}
+		return
 	}
 	if ok, err := s.aclResequenceEdit(canon); ok { // acl_reseq.go
 		if err != nil {
@@ -698,6 +710,14 @@ func (s *cfgSession) negate(line string) {
 			return
 		}
 	}
+	if ok, removed, err := s.guardListEdit(canon, true); ok { // ios_languard.go
+		if err != nil {
+			s.report("no "+line, err)
+		} else if removed == 0 {
+			fmt.Fprintf(s.c.out, "%% Nothing to remove: \"%s\" is not configured here\n", text)
+		}
+		return
+	}
 	if n.neg && n.apply != nil {
 		// "no ip routing" is itself a setting
 		var keep []*cfgLine
@@ -732,6 +752,9 @@ func (s *cfgSession) negate(line string) {
 		if l := s.sameBlock(*list, text); l != nil {
 			text, canon = l.text, strings.Fields(l.text)
 		}
+	}
+	if negateAreaOptions(s.mode(), canon, *list) { // ospf_cli.go
+		return
 	}
 	var keep []*cfgLine
 	removed, leftVRF := 0, ""

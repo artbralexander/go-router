@@ -547,9 +547,9 @@ func (id ikeID) String() string {
 		a, _ := netip.AddrFromSlice([]byte(id.Data))
 		return a.String()
 	case ikeIDFQDN, ikeIDEmail:
-		return printable(id.Data)
+		return ikePrintable(id.Data)
 	case ikeIDKeyID:
-		return "key-id " + printable(id.Data)
+		return "key-id " + ikePrintable(id.Data)
 	case ikeIDDN:
 		return "dn " + ikeDNText([]byte(id.Data))
 	case 0:
@@ -558,8 +558,8 @@ func (id ikeID) String() string {
 	return fmt.Sprintf("type %d", id.Type)
 }
 
-// printable keeps what a peer sent from writing control characters into logs.
-func printable(s string) string {
+// ikePrintable keeps what a peer sent from writing control characters into logs.
+func ikePrintable(s string) string {
 	b := []byte(s)
 	if len(b) > 128 {
 		b = b[:128]

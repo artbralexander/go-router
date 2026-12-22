@@ -70,7 +70,11 @@ type metricsInput struct {
 	Res        *SystemResources
 	SNMP       *SNMPStatus
 	Flow       *FlowStatus
-	Uptime     time.Duration
+	// AddressLists are the lists fetched from URLs
+	AddressLists []AddressListStatus
+	// DNSBlock are the DNS blocklists and filters, nil without the forwarder
+	DNSBlock *DNSBlockStatus
+	Uptime   time.Duration
 }
 
 func renderMetrics(in metricsInput) string {
@@ -172,6 +176,34 @@ func renderMetrics(in metricsInput) string {
 		p.m("bgprouter_snmp_traps_sent_total", "counter", "Notifications sent", float64(c.OutTraps))
 		p.m("bgprouter_snmp_trap_errors_total", "counter", "Notifications that could not be sent", float64(c.TrapErrors))
 	}
+	for _, l := range in.AddressLists {
+		p.m("bgprouter_address_list_entries", "gauge", "Entries of the address list in use", float64(l.Entries), "list", l.Name)
+		p.m("bgprouter_address_list_ranges", "gauge", "Ranges in use after merging and exclusions", float64(l.Ranges4), "list", l.Name, "family", "ipv4")
+		p.m("bgprouter_address_list_ranges", "gauge", "Ranges in use after merging and exclusions", float64(l.Ranges6), "list", l.Name, "family", "ipv6")
+		if at, err := time.Parse(time.RFC3339, l.LastOK); err == nil {
+			p.m("bgprouter_address_list_last_success_timestamp_seconds", "gauge", "When the server last gave or confirmed the list", float64(at.Unix()), "list", l.Name)
+		}
+		p.m("bgprouter_address_list_failures_total", "counter", "Fetches that failed or were refused", float64(l.Failures), "list", l.Name)
+	}
+	if b := in.DNSBlock; b != nil {
+		for _, l := range b.Lists {
+			p.m("bgprouter_dns_blocklist_names", "gauge", "Names of the DNS blocklist in use", float64(l.Names), "list", l.Name)
+			p.m("bgprouter_dns_blocklist_blocked_total", "counter", "Queries blocked because of the list", float64(l.Blocked), "list", l.Name)
+			if at, err := time.Parse(time.RFC3339, l.LastOK); err == nil {
+				p.m("bgprouter_dns_blocklist_last_success_timestamp_seconds", "gauge", "When the server last gave or confirmed the list", float64(at.Unix()), "list", l.Name)
+			}
+			p.m("bgprouter_dns_blocklist_failures_total", "counter", "Fetches that failed or were refused", float64(l.Failures), "list", l.Name)
+		}
+		for _, f := range b.Filters {
+			p.m("bgprouter_dns_filter_queries_total", "counter", "Queries the DNS filter looked at", float64(f.Queries), "filter", f.Name)
+			p.m("bgprouter_dns_filter_blocked_total", "counter", "Queries the DNS filter blocked", float64(f.Blocked), "filter", f.Name)
+			paused := 0.0
+			if f.PausedFor > 0 {
+				paused = 1
+			}
+			p.m("bgprouter_dns_filter_paused", "gauge", "1 while the DNS filter is paused", paused, "filter", f.Name)
+		}
+	}
 	if f := in.Flow; f != nil {
 		p.m("bgprouter_flow_tracked_connections", "gauge", "Connections the flow exporter follows", float64(f.Tracked))
 		p.m("bgprouter_flow_lost_events_total", "counter", "Connections that ended without an event (socket overflow)", float64(f.Lost))
@@ -236,6 +268,11 @@ func (r *Router) metricsInput() metricsInput {
 				in.DHCPLeases[l.Pool]++
 			}
 		}
+	}
+	in.AddressLists = addressListStatus(c)
+	if d := r.dnsServer(); d != nil {
+		b := blockStatus(c, d, 0)
+		in.DNSBlock = &b
 	}
 	res := systemResources(0)
 	in.Res = &res

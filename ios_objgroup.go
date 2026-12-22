@@ -143,6 +143,11 @@ func addObjGroupGrammar(g map[string]*cliNode) {
 			param("A.B.C.D", "First address", param("A.B.C.D", "Last address").set(rng).many()),
 			param("X:X::X", "First address", param("X:X::X", "Last address").set(rng).many())),
 		fqdnGrammar(),
+		kw("address-list", "The addresses of a list fetched from a URL",
+			param("WORD", "Address list name").set(func(b *iosB, t []string) error {
+				b.addObjEntry(ObjEntry{List: t[1]})
+				return nil
+			}).many()),
 	)
 
 	// ---- service

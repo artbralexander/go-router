@@ -440,22 +440,15 @@ func (x *ipsecRunner) configure(c *Config) error {
 	}
 	x.mu.Lock()
 	x.conns, x.fixed, x.info = conns, map[string]int{}, map[string][2]string{}
-	x.vrfs = nil
+	x.vrfs = ikeVRFs(c)
 	for _, ic := range c.Interfaces {
 		if ic.GRE != nil && isIPsecMode(ic.GRE.Mode) {
 			x.fixed[ic.Name] = ipsecFixedMTU(ic)
 			x.info[ic.Name] = [2]string{ic.GRE.Protection, ic.VRF}
-			x.vrfs = appendUnique(x.vrfs, orStr(ic.GRE.VRF, svcVRFDefault))
 		}
 	}
 	vrfs := x.vrfs
 	x.mu.Unlock()
-	if len(vrfs) > 1 && vrfs.global() {
-		// one socket serves every table (svc_vrf.go)
-		if err := writeSysctl("net/ipv4/udp_l3mdev_accept", "1"); err != nil {
-			slog.Warn("sysctl", "key", "net/ipv4/udp_l3mdev_accept", "err", err)
-		}
-	}
 	if x.binder != nil {
 		x.binder.set(vrfs)
 	}
@@ -789,4 +782,14 @@ func (r *Router) registerIPsecAPI(mux *http.ServeMux) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]bool{"cleared": true})
 	})
+}
+
+// ikeVRFs are the front-door VRFs of the protected tunnels: where IKE listens.
+func ikeVRFs(c *Config) (vrfs svcVRFs) {
+	for _, ic := range c.Interfaces {
+		if ic.GRE != nil && isIPsecMode(ic.GRE.Mode) {
+			vrfs = appendUnique(vrfs, orStr(ic.GRE.VRF, svcVRFDefault))
+		}
+	}
+	return vrfs
 }

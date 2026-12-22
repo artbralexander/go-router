@@ -19,6 +19,7 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 |---|---|
 | `show version` | System hardware and software status |
 | `show boot` | System image slots, the running and default one, and the last failed upgrade (VM image; see [upgrades.md](upgrades.md)) |
+| `show software authenticity` | The keys whose signatures `install` accepts, where they come from, revoked ones, and when the running image was built ([upgrades.md](upgrades.md#signed-images)) |
 | `show running-config` | Current operating configuration |
 | `show running-config interface WORD` | Interface name |
 | `show processes` | Router components (one per protocol or service), their state, restarts and last error, and how many bad inputs were recovered from, how many goroutines run, the daemon's open file descriptors and resident memory (Linux; what a leak shows first, see [lifecycle soak](operations.md#lifecycle-soak)) ([operations.md](operations.md#failure-handling)) |
@@ -102,6 +103,25 @@ from the `linux` shell:
 | `show port-security interface WORD` | One port: status (secure-up, secure-down, secure-shutdown), mode, maximum, addresses, last violating source, violation count |
 | `show port-security address` | The secure MAC addresses, configured or learned, per port |
 | `clear port-security all\|dynamic [interface WORD]` | Forget learned secure addresses and bring err-disabled ports back up |
+| `show ip dhcp snooping` | DHCP snooping: VLANs, checks, ports with trust and rate limit ([lan-guard.md](lan-guard.md)) |
+| `show ip dhcp snooping binding` | Learned IPv4 bindings: address, MAC, lease, VLAN, port |
+| `show ip dhcp snooping binding interface WORD` | Those of one port |
+| `show ip dhcp snooping statistics` | Refused and accepted DHCP messages per port and reason |
+| `show ip source binding` | IPv4 bindings, static ones included |
+| `show ip source binding interface WORD` | Those of one port |
+| `show ip arp inspection` | ARP inspection: extra checks, access lists, ports with trust and rate limit |
+| `show ip arp inspection statistics` | Refused and accepted ARP packets per port and reason |
+| `show ip verify source` | IP source guard: the addresses each port may send from, or why it is inactive |
+| `show ip verify source interface WORD` | One port |
+| `show ipv6 neighbors binding` | IPv6 bindings: from neighbor discovery, DHCPv6 and the configuration |
+| `show ipv6 neighbors binding interface WORD` | Those of one port |
+| `show first-hop-security` | Every guard per port and VLAN, enforcing or monitoring, with refused frames |
+| `show first-hop-security violations` | Refused frames by host: last seen, port, MAC, address, reason |
+| `show first-hop-security statistics` | Refused frames per port and reason |
+| `show first-hop-security policies` | IPv6 RA guard, DHCPv6 guard, ND inspection and source guard policies and where they apply |
+| `clear ip dhcp snooping binding *\|A.B.C.D\|interface WORD` | Forget learned IPv4 bindings; the hosts need a new DHCP exchange |
+| `clear ipv6 neighbors binding *\|X:X::X\|interface WORD` | Forget learned IPv6 bindings |
+| `clear first-hop-security counters` | Reset the counters and the list of violations |
 | `show lldp` | LLDP information |
 | `show lldp neighbors` | LLDP neighbor information |
 | `show lldp neighbors detail` | Show detailed information |
@@ -205,6 +225,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show vrrp interface WORD brief` | The same, one line per group |
 | `show vrrp vrf NAME [brief\|detail]` | The groups in a VRF |
 | `show redundancy` | HA summary ([ha.md](ha.md)): per VRRP group state, since when, sync group and flags (split brain); sync groups as a whole; VRRP delays; conntrack sync role, peer, cache and last commit; the last 32 state changes; `GET /api/redundancy` |
+| `show redundancy config-sync` | Configuration synchronisation ([ha.md](ha.md#configuration-synchronisation)): state and reason, source, link, peer and its version, last sync, each section (synchronised or why not, state, saved on both), last events; `GET /api/redundancy/config-sync` |
+| `show redundancy config-sync diff` | What differs between the routers in the synchronised sections: `-` only here, `+` only on the peer; `GET /api/redundancy/config-sync/diff` |
+| `show redundancy config-sync diff SECTION` | The same for one section (`?section=`) |
 | `show conntrack sync` | Conntrack synchronisation: link, transport, port, this node's role, the peer (node, address, role, last heard), whether a whole table arrived, cache size, last bulk transfers, split brain, last commit, counters; `GET /api/conntrack/sync` |
 | `show conntrack sync statistics` | The counters: messages and entries both ways, send errors, authentication failures, malformed, stale, duplicates or replays, lost messages, bulk requests and transfers, kernel event overflows, peer restarts, split brains, commits, local events not synchronised |
 | `show conntrack sync cache` | The peer's connections this router would commit at a takeover, with zone, VRF and mark; `GET /api/conntrack/sync/cache` |
@@ -464,6 +487,22 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show key chain WORD` | One key chain |
 | `show ip ospf neighbor` | Neighbor list; on `non-broadcast` and `point-to-multipoint non-broadcast` interfaces a configured neighbor not heard from is listed as `Down` with router ID 0.0.0.0 |
 | `show ip ospf interface` | Interface information (`Internet Address` is the interface's address and prefix length; an unnumbered link prints `Interface is unnumbered, using address A, Interface ID N`, with `/api/ospf` fields `unnumbered` and `ifindex`; `Network Type BROADCAST`, `POINT-TO-POINT`, `POINT-TO-MULTIPOINT`, `POINT-TO-MULTIPOINT NON-BROADCAST` or `NON-BROADCAST`; no DR on the point-to-point types); with authentication, a line naming it (`Cryptographic authentication enabled, key chain K, sending with key id 1 (hmac-sha-256)`); with `mpls ldp sync` on an LDP interface, `LDP-IGP sync achieved`, `LDP-IGP sync not achieved: maximum metric`, `... holddown expired: normal metric` or `LDP-IGP sync disabled on this interface` (`/api/ospf` field `ldp_sync`) |
+| `show ip ospf neighbor IFNAME`, `show ip ospf neighbor IFNAME detail` | The neighbors on one interface |
+| `show ip ospf neighbor detail`, `show ip ospf neighbor A.B.C.D` | All neighbors, or one (router ID or address), with area, DR and BDR, options, number of state changes, time in the state, retransmission and request lists |
+| `show ip ospf interface IFNAME` | One interface |
+| `show ip ospf interface brief` | One line per interface: area, address, cost, state, neighbors full/all |
+| `show ip ospf border-routers` | Routes to area border and AS boundary routers: cost, next hops, role, area |
+| `show ip ospf summary-address` | Every `summary-address` and `area A nssa range`: whether it is advertised, how many own and translated externals it covers, its metric |
+| `show ip ospf virtual-links` | Virtual links: state, transit area, interface, cost, timers, authentication |
+| `show ip ospf database router`, `show ip ospf database router A.B.C.D`, `show ip ospf database router adv-router A.B.C.D`, `show ip ospf database router self-originate`, `show ip ospf database router A.B.C.D adv-router A.B.C.D`, `show ip ospf database router A.B.C.D self-originate` | Router LSAs with flags and links: all, one link state ID, those of one advertising router, or this router's own |
+| `show ip ospf database network`, `show ip ospf database network A.B.C.D`, `show ip ospf database network adv-router A.B.C.D`, `show ip ospf database network self-originate`, `show ip ospf database network A.B.C.D adv-router A.B.C.D`, `show ip ospf database network A.B.C.D self-originate` | Network LSAs: attached routers |
+| `show ip ospf database summary`, `show ip ospf database summary A.B.C.D`, `show ip ospf database summary adv-router A.B.C.D`, `show ip ospf database summary self-originate`, `show ip ospf database summary A.B.C.D adv-router A.B.C.D`, `show ip ospf database summary A.B.C.D self-originate` | Type 3 summaries |
+| `show ip ospf database asbr-summary`, `show ip ospf database asbr-summary A.B.C.D`, `show ip ospf database asbr-summary adv-router A.B.C.D`, `show ip ospf database asbr-summary self-originate`, `show ip ospf database asbr-summary A.B.C.D adv-router A.B.C.D`, `show ip ospf database asbr-summary A.B.C.D self-originate` | Type 4 summaries |
+| `show ip ospf database external`, `show ip ospf database external A.B.C.D`, `show ip ospf database external adv-router A.B.C.D`, `show ip ospf database external self-originate`, `show ip ospf database external A.B.C.D adv-router A.B.C.D`, `show ip ospf database external A.B.C.D self-originate` | Type 5 externals: metric, type, forwarding address, tag |
+| `show ip ospf database nssa-external`, `show ip ospf database nssa-external A.B.C.D`, `show ip ospf database nssa-external adv-router A.B.C.D`, `show ip ospf database nssa-external self-originate`, `show ip ospf database nssa-external A.B.C.D adv-router A.B.C.D`, `show ip ospf database nssa-external A.B.C.D self-originate` | Type 7 externals of NSSAs |
+| `show ip ospf database opaque-link`, `show ip ospf database opaque-link A.B.C.D`, `show ip ospf database opaque-link adv-router A.B.C.D`, `show ip ospf database opaque-link self-originate`, `show ip ospf database opaque-link A.B.C.D adv-router A.B.C.D`, `show ip ospf database opaque-link A.B.C.D self-originate` | Type 9 opaque LSAs, data in hexadecimal |
+| `show ip ospf database opaque-area`, `show ip ospf database opaque-area A.B.C.D`, `show ip ospf database opaque-area adv-router A.B.C.D`, `show ip ospf database opaque-area self-originate`, `show ip ospf database opaque-area A.B.C.D adv-router A.B.C.D`, `show ip ospf database opaque-area A.B.C.D self-originate` | Type 10 opaque LSAs |
+| `show ip ospf database opaque-as`, `show ip ospf database opaque-as A.B.C.D`, `show ip ospf database opaque-as adv-router A.B.C.D`, `show ip ospf database opaque-as self-originate`, `show ip ospf database opaque-as A.B.C.D adv-router A.B.C.D`, `show ip ospf database opaque-as A.B.C.D self-originate` | Type 11 opaque LSAs |
 | `show ip ospf database` | Database summary, one table per LSA type and area; opaque LSAs (types 9, 10 and 11) of other routers are listed too |
 | `show ip ospf route` | OSPF routing table |
 | `show ipv6 ospf` | OSPFv3 information, including graceful restart |
@@ -471,8 +510,10 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ipv6 ospf interface` | Interface information |
 | `show ipv6 ospf database` | Database summary |
 | `show ipv6 ospf route` | OSPFv3 routing table |
-| `show ip ospf vrf WORD` | The OSPF instance of a VRF; `neighbor`, `interface`, `database` and `route` follow as above (`% ospf not configured in vrf WORD` without one) |
-| `show ipv6 ospf vrf WORD` | The OSPFv3 instance of a VRF, with the same subcommands |
+| `show ip ospf vrf WORD` | The OSPF instance of a VRF; everything that follows `show ip ospf` above can follow (`% ospf not configured in vrf WORD` without one) |
+| `show ipv6 ospf vrf WORD` | The OSPFv3 instance of a VRF, with the subcommands of `show ipv6 ospf` |
+| `clear ip ospf [vrf WORD] process` | Starts the OSPF process over: it withdraws its LSAs, drops every neighbor and its database, and the adjacencies form again. OSPF routes are gone meanwhile |
+| `clear ip ospf [vrf WORD] neighbor [A.B.C.D]` | Drops all neighbors, or one (router ID or address); the adjacency forms again from the next hello |
 
 `show ip ospf` and `show ipv6 ospf` add `Originating a default route` while
 `default-information originate` advertises one, and both add `Originating
@@ -632,6 +673,10 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show object-group` | Object groups as configured, with the member count after nested groups are expanded, and the current addresses of each `fqdn` member ([firewall.md](firewall.md#object-groups)); `GET /api/object-groups`. `GET /api/object-groups/fqdn`: each DNS name with its groups, addresses, TTL, last answer, seconds to the next lookup, lookups and failures |
 | `show object-group WORD` | One object group |
 | `show object-group WORD` (dynamic group) | The addresses `add-to-group` entries put in a dynamic group, with the seconds left of their timeout ([firewall.md](firewall.md#dynamic-groups-filled-by-rules)); `GET /api/object-groups/dynamic?name=WORD` |
+| `show address-list` | Address lists fetched from URLs: state (`ok`, `stale`: the last fetch failed and the old list is in use, `never loaded`: matches nothing, `fetching`, `no url`), entries, merged ranges, last success, next fetch, object groups ([firewall.md](firewall.md#address-lists-from-urls)); `GET /api/address-lists` |
+| `show address-list WORD` | One list in detail: warnings, lines that are no entries, the last error |
+| `show address-list lookup A.B.C.D` | Which lists hold an IPv4 address, and in which range; `GET /api/address-lists/lookup?address=A` |
+| `show address-list lookup X:X::X` | The same for an IPv6 address |
 | `show access-lists` | Every access list with its entries, sequence numbers and per-entry packet and byte counters, and where it is applied ([firewall.md](firewall.md#counters-and-show-commands)); `GET /api/firewall/access-lists` |
 | `show access-lists WORD` | One access list; MAC lists (`mac access-list extended`) appear as "Extended MAC access list", and an IP list bound to a layer 2 port counts the bridged frames too |
 | `show ip access-lists` | The IPv4 access lists (standard and extended) |
@@ -682,6 +727,14 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show ip dns dnssec` | DNSSEC validation: on or off, trust anchors, negative trust anchors, views not validated, zone cache size, answers by state (secure, insecure, indeterminate, bogus) and lookups ([dns.md](dns.md#dnssec)) |
 | `show ip dns dnssec trust-anchors` | Each trust anchor (zone, DS or DNSKEY, key tag, algorithm, digest, built-in or configured) and the negative trust anchors |
 | `show ip dns dnssec statistics` | The validator's counters: `secure`, `insecure`, `indeterminate`, `bogus`, `bogus from cache`, `lookups` (DS and DNSKEY), `lookup failures`, `retries` (another upstream asked after a bogus answer) |
+| `show ip dns blocklist` | DNS blocklists: state (as `show address-list`), format, names in use, queries blocked, last success, next fetch, the filters that use it, and running pauses ([dns.md](dns.md#blocklists)) |
+| `show ip dns blocklist WORD` | One list in detail: skipped lines, warnings, the last error, exceptions |
+| `show ip dns blocklist lookup WORD` | Which lists hold a name, by which entry, and what each filter does with it |
+| `show ip dns blocklist top` | The 20 names blocked most often |
+| `show ip dns blocklist top <1-4096>` | The same for another number of names |
+| `show ip dns filter` | DNS filters: clients, lists, answer, pause, and the queries seen, blocked, and let through by an allow list |
+| `show ip dns filter WORD` | One filter |
+| `clear dns blocklist` | Zero the counters of the blocklists and filters, and the top names |
 | `test ip dns dnssec NAME [TYPE]` | Validate a name from scratch (no caches) through the upstreams of the default view and print the state, the reason, the extended DNS error, the answer and every step of the chain of trust. `TYPE` is a mnemonic (`AAAA`, `MX`) or `TYPEnnn`; default `A`. Exec mode, local socket only |
 | `show dhcp binding` | DHCP address bindings (as `show ip dhcp binding`) |
 | `show dhcp binding A.B.C.D`, `show dhcp pool`, `show dhcp pool WORD`, `show dhcp conflict`, `show dhcp server statistics`, `show dhcp relay` | The same as the `show ip dhcp` forms |
@@ -703,8 +756,15 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 | `clear ip nat statistics` | Reset the per-statement counters of `show ip nat statistics` |
 | `clear nat66 translation *` | Delete every translated IPv6 connection |
 | `clear object-group WORD [ADDRESS]` | Remove every learned address, or one, from a dynamic object group; `POST /api/object-groups/clear?name=WORD[&address=A]` |
+| `address-list refresh [WORD [force]]` | Fetch one address list, or all, now. `force` fetches it whole and accepts it however small it is; `POST /api/address-lists/refresh?name=WORD[&force=true]` |
+| `dns blocklist refresh [WORD [force]]` | Fetch one DNS blocklist, or all, now. `force` accepts it however small it is |
+| `dns blocklist pause <1-1440> [filter WORD]` | Let every name through for some minutes, in every filter or in one |
+| `dns blocklist resume [filter WORD]` | End a pause |
 | `clear conntrack FILTERS` | Delete the connections the `show conntrack` filters select, translated or not |
 | `clear conntrack all` | Empty the connection table |
+| `redundancy config-sync push [section NAME] [dry-run\|force]` | Copy this router's shared configuration to the HA peer now; `POST /api/redundancy/config-sync/push` |
+| `redundancy config-sync pull [section NAME] [dry-run\|force]` | Copy the peer's to this router; `POST /api/redundancy/config-sync/pull` |
+| `clear redundancy config-sync` | Forget what was synchronised and compare the routers from scratch; `POST /api/redundancy/config-sync/clear` |
 | `clear conntrack sync` | Drop the conntrack synchronisation cache and request the peer's whole table ([ha.md](ha.md)); `POST /api/conntrack/sync/clear` |
 | `clear conntrack sync statistics` | Reset the synchronisation counters (`?what=statistics`) |
 
@@ -734,6 +794,15 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 | `show flow exporter statistics` | The same |
 | `show sflow` | sFlow agent: collector and VRF, agent address, sampling rate, poll interval, datagrams, flow and counter samples, send errors, and per data source its ifIndex and samples ([monitoring.md](monitoring.md#sflow)) |
 | `show flow interface` | Interfaces with a flow monitor and its direction |
+| `show call-home` | Alerts by webhook and e-mail ([monitoring.md](monitoring.md#alerts)): hold time, group delay, rate limit, sender, mail servers; per profile its alert groups, what is missing, and per destination messages and alerts sent, queued, failed, given up, dropped, the last error and next attempt |
+| `show call-home alerts` | Active alerts: since when, `reported`, `recovering` or `pending`, severity, group, object, count, text |
+| `show call-home history` | The last 200 alerts, and the last 200 messages with attempts and result, newest first |
+
+| Command | Does |
+|---|---|
+| `call-home test [profile NAME] [message TEXT]` | Sends a test message to all active profiles, or one (also an inactive one), at once, and prints each destination's answer |
+| `clear call-home alerts` | Stops waiting for lost neighbors and interfaces that will not come back |
+| `clear call-home queue` | Drops the alerts that wait for delivery |
 
 ## Diagnostics
 
@@ -868,6 +937,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
 | `/api/lldp` | LLDP neighbors |
 | `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
+| `/api/lan-guard` | DHCP snooping, ARP inspection, source guard and IPv6 guards: `ports` (guards, `active`, `monitor`, `counters` by reason), `bindings`, `violations`, `config`, `error`; POST `/api/lan-guard/clear?what=bindings\|counters[&family=4\|6][&address=A][&interface=IF]` (local socket only) is the clear commands |
 | `/api/routes` | Routing table (all protocols) |
 | `/api/rib` | The RIB with candidates per protocol. `unresolved` marks a candidate that cannot be selected because its next hop is unreachable. |
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
@@ -891,6 +961,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/bgp/dampened` | Dampened and flapping paths (404 when dampening is off) |
 | `/api/bgp/clear` | `POST` `?neighbor=ADDR` (hard reset) with optional `&mode=soft|in|out`: refresh or re-send routes without dropping the session |
 | `/api/ospf` | OSPFv2 neighbors, interfaces, database, routes; `?vrf=NAME` for a VRF's instance (404 `ospf not configured in vrf NAME` without one) |
+| `/api/ospf/database` | LSAs with their contents: `?type=router` (the keywords of `show ip ospf database`), `&id=`, `&adv=`, `&self=1`, `&vrf=` |
+| `/api/ospf/border-routers` | Routes to border routers, `?vrf=` |
+| `/api/ospf/clear` | `POST ?what=process` or `?what=neighbor[&neighbor=A.B.C.D]`, `&vrf=`: `clear ip ospf` |
 | `/api/ospf6` | OSPFv3 state; `?vrf=NAME` as for `/api/ospf` |
 | `/api/isis` | IS-IS adjacencies, database, topology; `?vrf=NAME` as for `/api/ospf` |
 | `/api/bfd` | BFD sessions and counters |
@@ -934,11 +1007,22 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dns/cache/clear` | POST: empty the DNS cache, or one name with `?name=`; returns the number of entries dropped |
 | `/api/dns/hosts` | Local DNS names with type, data, source and scope, or 404 when unconfigured |
 | `/api/ddns` | Dynamic DNS status per interface, or 404 when unconfigured |
+| `/api/dns/blocklists` | `lists` (as `/api/address-lists`, with `format`, `names`, `exceptions`, `blocked`), `filters` (`queries`, `blocked`, `allowed`, `paused_seconds`), `blocked`, and `top` (`?top=N` names, default 20); 404 when the forwarder is unconfigured |
+| `/api/dns/blocklists/lookup` | What the lists and filters say about `name` |
+| `/api/dns/blocklists/refresh` | POST: fetch `name` (all without it) now; `force=true` accepts a list however small |
+| `/api/dns/blocklists/pause` | POST: `minutes` (0-1440, 0 ends the pause), `filter` (all without it) |
+| `/api/dns/blocklists/clear` | POST: zero the counters |
 | `/api/dns/dnssec` | DNSSEC validation status: `validate`, `trust_anchors`, `negative_trust_anchors`, `insecure_views`, `zone_cache`, `stats`; 404 when the forwarder is unconfigured |
 | `/api/dns/dnssec/test` | `GET ?name=N&type=T&vrf=V`: validate a name from scratch and return `state`, `reason`, `ede`, `rcode`, `answer` and `trace`. Local socket only (it sends queries upstream); 400 when validation is off |
 | `/api/ra` | Router advertisement status, or 404 when unconfigured; `managed` and `other` are the M and O flags |
 | `/api/firewall` | Firewall, NAT and port-forward state |
 | `/api/redundancy` | HA summary: `vrrp` (as `/api/vrrp`), `sync_groups` (`name`, `state`, `members`), `conntrack_sync` (as below), `vrrp_delays`, `boot_time`, `transitions` (`time`, `interface`, `id`, `family`, `vrf`, `from`, `to`, `reason`) |
+| `/api/redundancy/config-sync` | Configuration synchronisation: `state` (`in-sync`, `pending`, `held`, `waiting`, `conflict`, `refused`, `manual`, `peer-down`, `incomplete`), `detail`, `interface`, `vrf`, `peer`, `port`, `source`, `is_source`, `peer_up`, `peer_host`, `peer_version`, `peer_error`, `last_sync`, `sections[]` (`name`, `synchronised`, `why`, `status`, `saved`, `peer_saved`, `items`), `auth_failures`, `events[]`; 404 when unconfigured |
+| `/api/redundancy/config-sync/diff` | `GET ?section=NAME`: `diff`, the differing lines, secrets hidden (asks the peer) |
+| `/api/redundancy/config-sync/push` | `POST ?section=NAME&force=1&dry-run=1`: copy to the peer; answers `items`, `diff`, `changes`, `revision`, `saved`. 409 when it would overwrite something without `force`, when a confirmed commit is on trial, or when the receiver refused it (`kind`, `error`); 502 when the peer does not answer |
+| `/api/redundancy/config-sync/pull` | `POST`, the same options: copy from the peer |
+| `/api/redundancy/config-sync/clear` | `POST`: forget the history |
+| `/v1/` (TCP 3781 on the sync link, not on the API) | What the two routers of an HA pair say to each other: `state`, `apply`, `get`, `save`. TLS with the shared key on both ends, only for the configured peer ([ha.md](ha.md#security-1)) |
 | `/api/conntrack/sync` | Conntrack synchronisation: `interface`, `vrf`, `transport`, `port`, `group`, `error`, `node`, `master`, `peer_state`, `peer_node`, `peer_address`, `peer_master`, `peer_last_heard`, `synced`, `cache_entries`, `split_brain`, `resync_interval`, `last_bulk_received`, `last_bulk_sent`, `statistics`, `last_commit` (`at`, `entries`, `created`, `updated`, `failed`, `duration_ms`, `error`); 404 when not configured |
 | `/api/conntrack/sync/cache` | The synchronisation cache, as `/api/conntrack` entries |
 | `/api/conntrack/sync/clear` | POST: drop the cache and request a bulk transfer; `?what=statistics` resets the counters |
@@ -949,12 +1033,16 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/conntrack` | Connection table entries. Filters: `family`, `proto`, `address`, `source`, `destination`, `port`, `sport`, `dport`, `zone`, `nat` (`nat`, `snat`, `dnat`), `inside-local`, `inside-global`, `outside`, `vrf` (the zone of a VRF's NAT statements; `default`: zone 0); an unknown filter is an error. Entries carry `zone` and `reply_zone` (directional zones) and `vrf` |
 | `/api/conntrack/statistics` | Table size and limit, counts by protocol and TCP state, connection tracking settings |
 | `/api/conntrack/exclude` | The conntrack exclusion lists: `list`, `ipv6`, `entries` (`entry`, `notrack`, `packets`) |
+| `/api/address-lists` | Address lists fetched from URLs: `state`, `entries`, `ipv4_ranges`, `ipv6_ranges`, `last_success`, `next_in_seconds`, `error`, `warnings`, `groups` |
+| `/api/address-lists/lookup` | The lists that hold `address`: `list`, `range` |
+| `/api/address-lists/refresh` | POST: fetch `name` (all without it) now; `force=true` accepts a list however small. Answers `{"fetching": N}` |
 | `/api/object-groups/dynamic` | Dynamic object groups and their learned `members` (`address`, `timeout`, `expires`); `?name=` selects one |
 | `/api/object-groups/clear` | POST: `name` (a dynamic group), `address` optional; answers `{"cleared": N}` |
 | `/api/conntrack/clear` | POST: delete the entries the filters select; without a filter it needs `all=1`. Answers `{"deleted": N}` |
 | `/api/nat64` | NAT64 per VRF: device, prefix, fast path, bindings and counters (an empty list when nothing translates) |
 | `/api/system/boot`, `/api/system/dir` | System slots and files, for `show boot` and `dir`. These and the `/api/system/...` actions below exist only on the local API socket |
-| `/api/system/copy`, `/api/system/verify`, `/api/system/install`, `/api/system/boot-previous`, `/api/system/delete`, `/api/system/reload` | POST: the `copy`, `verify`, `install`, `install previous`, `delete` and `reload` commands; progress as text, a failure as a last line starting `%ERROR` |
+| `/api/system/copy`, `/api/system/verify`, `/api/system/install`, `/api/system/boot-previous`, `/api/system/delete`, `/api/system/reload` | POST: the `copy`, `verify`, `install`, `install previous`, `delete` and `reload` commands; progress as text, a failure as a last line starting `%ERROR`. `install` takes `source`, `unverified=1` and `older=1` |
+| `/api/system/authenticity` | Local socket. `GET`: `required`, `built`, `keys[]` (`id`, `source`, `state`, `key`), `problem`. `POST ?action=add&key=BASE64`, `?action=revoke&id=ID`, `?action=delete&id=ID`: the `install key` commands |
 | `/api/http-server` | Web UI status: listen address, `tls`, access classes and `listeners`, the state per VRF (`show ip http server status`) |
 | `/api/ssh` | SSH server status; `listeners` gives the state per VRF |
 | `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle |
@@ -991,6 +1079,10 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/tftp-server` | TFTP server files, listening address or start error, and counters (`show tftp-server`) |
 | `/api/snmp` | SNMP agent status and counters (`show snmp`), with `informs` (`sent`, `acknowledged`, `failed`, `retries`, `dropped`, `pending`) once one was sent; 404 when no community or user is configured |
 | `/api/sflow` | `show sflow`: `running`, `collector`, `vrf`, `port`, `agent_ip`, `sampling_rate`, `poll_interval`, `max_header`, `datagrams`, `flow_samples`, `counter_samples`, `send_errors`, `error`, `data_sources` (`interface`, `ifindex`, `samples`, `error`) |
+| `/api/call-home` | `show call-home`: settings, `profiles` (with `problems`), `receivers` (counters, `queued`, `last_error`, `next_try`), `active` alerts; `configured` false without `call-home` |
+| `/api/call-home/history` | `alerts` and `deliveries`, oldest first, at most 200 of each |
+| `POST /api/call-home/test?profile=&message=` | Send a test message; answers with a list of `profile`, `type`, `destination`, `ok`, `error`, `milliseconds` (local socket only) |
+| `POST /api/call-home/clear?what=alerts\|queue` | Forget lost objects, or drop waiting alerts; answers `cleared` (local socket only) |
 | `/api/flow` | `?cache=N`: flow monitors, exporters and up to N followed connections (`show flow`); 404 without `ip flow monitor` |
 | `/api/metrics` | Prometheus text exposition; 404 without `ip http metrics`. Also served as `/metrics` on the web listener |
 | `/api/system/resources` | `?top=N`: uptime, load, CPU, the N busiest processes, memory, file systems, sensors, platform |

@@ -46,6 +46,7 @@ the ISO's live system; see [Install on hardware](vm.md#install-on-hardware).
 `bash vm/build.sh` writes `vm/out/bgprouter.upg` and `bgprouter.upg.sha256` next to the
 disk images. Choose the version name with `VERSION=... bash vm/build.sh`. GitHub builds and
 tests one for every change on `main`, too: see [releases.md](releases.md).
+The package is not signed yet: see [Signed images](#signed-images).
 
 ## Upgrade
 
@@ -76,9 +77,11 @@ router# reload
 |---|---|
 | `dir flash:` (or `dir`), `dir usb:`, `dir cdrom:` | List files. |
 | `copy SOURCE flash:[NAME]` | Copy an image into `flash:`. It is kept only if it is complete and undamaged. |
-| `verify flash:NAME [SHA256]` | Check an image, and compare its SHA-256 if you give one. |
+| `verify flash:NAME [SHA256]` | Check an image and its signature, and compare its SHA-256 if you give one. |
 | `delete flash:NAME` | Remove a file. |
 | `install SOURCE` | Write an image to the other slot and boot it once at the next reload. |
+| `install SOURCE unverified`, `install SOURCE older` | Install an image without a trusted signature, or one older than the running image ([details](#signed-images)). |
+| `show software authenticity`, `install key add\|revoke\|delete` | The keys whose signatures the router accepts. |
 | `install previous` | Go back to the version in the other slot, the same way. |
 | `show boot` | Which version is in each slot, which runs, and why the last upgrade failed. |
 | `reload` | Restart. It offers to save a changed configuration and asks for confirmation. |
@@ -99,13 +102,167 @@ Set-VMDvdDrive -VMName bgprouter -Path C:\images\upgrade.iso
 then `install cdrom:bgprouter.upg`. An ISO made without long-name support shows names in
 upper case or shortened; `dir cdrom:` shows what the router sees.
 
-## Security
+## Signed images
 
-- An image replaces the whole system, so install only images you built or trust. The
-  checks in the package catch damage, **not** tampering: images are not signed. Prefer
-  `https://`, or compare the SHA-256 with `verify`.
-- The commands are served only to the CLI on the router itself, not by the web UI or to
-  remote API clients. Every CLI user, including SSH users, can use them.
+An image replaces the whole system, so the router has to know who made it. The checksums in
+a package only catch damage. A **signature** by a key the router trusts proves the origin,
+whatever way the file came: `http://`, a USB stick or somebody's laptop.
+
+**The check is on as soon as the router knows an upgrade key**, from its image or added in
+the CLI. Until then it installs images as earlier releases did and prints a note that nobody
+has checked who made them. With a key, `install` does this before it writes anything to the
+other slot:
+
+| The image | Result |
+|---|---|
+| signed with a trusted key | installed |
+| not signed, or signed with a key this router does not know | refused; `install SOURCE unverified` installs it anyway |
+| signed with a trusted key, but built before the running image | refused; `install SOURCE older` installs it anyway |
+| changed after signing, or signed with a revoked key | refused, no override |
+| damaged or cut short | refused, no override |
+
+Both overrides can be given together, count for one command, and are logged as warnings.
+`install previous` needs none: it boots a system that is already on the disk. `verify
+flash:NAME` tells whether `install` would accept an image, and why not.
+
+The build time in the signature decides what is older, not the version name. It protects
+against somebody offering an old, genuinely signed image with a known hole as the newest one.
+Images from before signing have no build time, so nothing is older than a running one.
+If a build machine's clock was ahead, later images look older: use `older` once.
+
+### Keys on the router
+
+```
+router# show software authenticity
+Running image built 2026-12-20 14:05 UTC
+Images must be signed with a trusted key
+
+Key ID            State     Source    Public key
+0123456789abcdef  trusted   image     MCowBQYDK2VwAyEA...
+
+router# install key add MCowBQYDK2VwAyEA...    ! the base64 line of the PEM file
+router# install key revoke 0123456789abcdef
+router# install key delete 0123456789abcdef
+```
+
+- **From the image:** every image carries the public keys that were in `vm/upgrade-keys/` when
+  it was built (on the router in `/usr/share/bgprouter/upgrade-keys/`). An upgrade replaces
+  them all, so a key left out of the next image is no longer trusted once that image runs.
+- **Added by the operator:** `install key add` keeps the key in `/etc/bgprouter/upgrade-trust.json`,
+  which goes along with upgrades and with `install previous`. `install key delete` forgets such a key.
+- **Revoked:** `install key revoke` refuses a key for good, wherever it comes from, later images
+  included. Only `install key add` with the same key takes it back. An image can revoke too, with a
+  line in `vm/upgrade-keys/revoked`; that beats keys added by hand.
+- Revoking the last key does **not** switch the check off: everything is refused then, except
+  with `unverified`. Deleting the last one added by hand does, if the image has none.
+- A key file that cannot be read does not switch it off either; `show software authenticity`
+  names the problem.
+
+These commands need privilege level 15 and exist only in the CLI on the router, not in the
+web UI. A user with root rights on the router can change the files as well: signatures
+protect the way to the router, not against its administrators, and the boot loader does not
+check the installed system at boot.
+
+### Set up signing
+
+Do this once, on a machine you trust. **Keep the private key out of the repository** and
+back it up. Nothing in the build creates a key or needs one.
+
+```sh
+mkdir -p ~/bgprouter-signing && chmod 700 ~/bgprouter-signing
+# asks for a passphrase twice; leave out -aes256 for a key without one
+openssl genpkey -algorithm ed25519 -aes256 -out ~/bgprouter-signing/upgrade-2027.pem
+# the public key: this file belongs in the repository
+openssl pkey -in ~/bgprouter-signing/upgrade-2027.pem -pubout -out vm/upgrade-keys/upgrade-2027.pem
+git add vm/upgrade-keys/upgrade-2027.pem && git commit -m "Trust the 2027 upgrade key"
+```
+
+Then for every build:
+
+```sh
+bash vm/build.sh                                         # says that the package is not signed
+bash vm/sign.sh ~/bgprouter-signing/upgrade-2027.pem     # signs vm/out/bgprouter.upg
+```
+
+`vm/sign.sh` asks for the passphrase and rewrites `bgprouter.upg` and its `.sha256`. Run it on
+the machine that has the key, after copying `vm/out/` back if the build ran somewhere else.
+The key never enters a container, an image or an argument list. It needs Go and OpenSSL 3
+(Git for Windows has it). If the passphrase prompt does not appear in Git Bash's own window,
+start it as `winpty bash vm/sign.sh ...` or use another terminal.
+
+The first image with a key reaches the routers like any earlier one: they do not check
+signatures yet. Compare its SHA-256 for that step (`verify flash:NAME SHA256`). From then
+on they do. To switch a router on without a new image, use `install key add` there.
+
+### Replace a key
+
+- **Planned rotation.** Create the new key and add its public half to `vm/upgrade-keys/`, next to
+  the old one. Sign with **both** keys for a while (run `vm/sign.sh` once with each): routers
+  that know either one accept the image, also those that skipped versions. When all routers
+  run an image that carries the new key, remove the old file and sign with the new key only.
+- **Leaked key.** On each router: `install key add` the new key, then `install key revoke` the old ID. Do it
+  by hand and soon: whoever has the old key can sign images as well as you can. In the
+  repository, delete the old public key, add its ID to `vm/upgrade-keys/revoked` and
+  the new public key, and build an image signed with the new key. If a router may have installed a foreign
+  image, [reinstall it](vm.md#install-on-hardware).
+- **Lost key.** Nobody else can use it, but you cannot sign either. `install key add` the new key on
+  each router, or install the first image with the new key with `unverified`, after comparing its
+  SHA-256. Remove the old public key from the repository.
+
+### The installer ISO
+
+The ISO is where trust starts: it brings the checking program as well as the package, so it
+cannot vouch for itself, and `bgprouter system install` does not ask for a signature. Check
+the ISO before you write it to a stick, against `bgprouter.iso.sha256` from the build. To pass
+an ISO on, sign that file and check it with the public key:
+
+```sh
+cd vm/out
+openssl pkeyutl -sign -rawin -inkey ~/bgprouter-signing/upgrade-2027.pem -in bgprouter.iso.sha256 -out bgprouter.iso.sig
+openssl pkeyutl -verify -rawin -pubin -inkey ../upgrade-keys/upgrade-2027.pem -in bgprouter.iso.sha256 -sigfile bgprouter.iso.sig
+sha256sum -c bgprouter.iso.sha256
+```
+
+An installed router trusts the keys of the image on the ISO, and those added in the live system.
+
+### Package format
+
+A package is a tar of `manifest.json`, `vmlinuz`, `initramfs` and `rootfs.tar.gz`. The manifest names
+the size and SHA-256 of the others, the version and the build time (`built`, Unix seconds).
+`signatures` is a list of `{"key": ID, "sig": base64}`, at most eight. The ID is the first 16 hex
+digits of the SHA-256 of the 32-byte public key. Each signature is Ed25519 over this text, with
+features and files sorted and a line feed after every line:
+
+```
+bgprouter upgrade package
+format 1
+product bgprouter
+version 0.4.0-abc1234-202612201405
+built 1766239500
+feature uuid-root
+file initramfs SIZE SHA256
+file rootfs.tar.gz SIZE SHA256
+file vmlinuz SIZE SHA256
+```
+
+The text, and not the JSON, is signed so that the signature can sit inside the manifest.
+It has to: releases from before signing refuse packages with an additional file, but ignore
+manifest fields they do not know, so they install signed images. The package is read through
+the same open file for the check and for the installation, and every member is hashed again as
+it is unpacked; if anything differs from what was checked, the slot stays empty and is never booted.
+
+### Who can use the commands
+
+The upgrade commands are served only to the CLI on the router itself, not by the web UI or to
+remote API clients. Every CLI user of privilege level 15, including SSH users, can use them.
+
+## Behaviour changes of the upgrade itself
+
+**Changed after 0.3.0.** `install` checks signatures once the router trusts an upgrade key
+([Signed images](#signed-images)). An image built without keys installs images as before, with
+a note in the output. Older releases install signed images, and `install previous` goes back to
+them. A `kron` or event manager job that runs `install` needs a signed image, or the
+word `unverified`, on a router with a key.
 
 ## Configuration behaviour changes
 
@@ -336,6 +493,21 @@ now follow the RFCs, IOS and FRR:
   routes that stayed inside the NSSA may appear outside. Filter them with a `route-map`
   on the `redistribute` line if that is not wanted.
 - **IS-IS** links with metric 16777215 and prefixes above 0xFE000000 are not used.
+- **OSPF authentication lines.** Several `ip ospf message-digest-key` lines on an interface are
+  all kept now, and the last one signs; before, only the last one counted, for sending
+  and receiving, so an adjacency that formed still forms. While the neighbor uses another
+  key, packets go out once per key. An `authentication-key` next to a
+  `message-digest-key` no longer replaces the MD5 key.
+- **`ip ospf authentication null`** is saved as a line now, since it overrides
+  `area A authentication`. Without that command it means what it did: no authentication.
+- **`no area A stub no-summary`** and `no area A nssa OPTION`, typed in configuration mode,
+  remove the option and keep the area a stub or NSSA, as on IOS; before, the whole line went.
+  Saved configurations are not affected.
+
+The rest of the OSPF area options is new and changes nothing by itself: an existing
+`area range` gets no discard route, and an NSSA keeps the default route its border router
+injects ([configuration.md](configuration.md#ospf-areas-summaries-and-timers) has the
+differences from IOS and FRR).
 
 ### nexthop-vrf with a VRF of the operating system
 

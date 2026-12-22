@@ -26,8 +26,9 @@ type Router struct {
 	gr *grRestart // BGP graceful restart, restarting side (bgp_grrestart.go)
 	// fwdSaved: the kernel forwarding values from before the router turned
 	// forwarding on, restored when it is turned off (the "forwarding" unit).
-	fwdSaved  map[string]string
-	inventory func() ([]ifaceView, error) // optional inventory provider
+	fwdSaved    map[string]string
+	l3mdevSaved map[string]string           // l3mdev.go
+	inventory   func() ([]ifaceView, error) // optional inventory provider
 
 	started time.Time
 	cfg     *Config
@@ -400,6 +401,9 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		// labels; the mpls-forwarding unit attaches a new one if configured
 		mplsAccelCleanup(nil)
 	}
+	if cfg.LANGuard == nil {
+		guardCleanupStale() // languard_linux.go
+	}
 	if runtime.GOOS == "linux" {
 		ipsecStartup(cfg) // SAs, tunnels and guard routes of an earlier run (ipsec_run.go)
 		if err := cleanGRE(execRunner); err != nil {
@@ -739,13 +743,16 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, p.Status())
 	})
+	r.registerOSPFShowAPI(mux) // ospf_show.go
 	r.registerWireGuard(mux)
 	r.registerTunnels(mux)   // tunnels area: tunnel interfaces, TCP MSS clamping (cli_tunnel.go)
 	r.registerNHRP(mux)      // tunnels area: NHRP / DMVPN (nhrp_run.go)
 	r.registerSystemAPI(mux) // system area: clock, NTP, logging, resources, reload schedule (system_unit.go)
+	registerLANGuardAPI(mux) // layer 2: DHCP snooping, ARP inspection, IPv6 first hop security (languard.go)
 	registerPortSecAPI(mux)  // layer 2: port security (portsec.go)
 	registerSFlowAPI(mux)    // monitoring: sFlow agent (sflow_unit.go)
 	registerEEMAPI(mux)      // monitoring: event manager applets (eem_unit.go)
+	registerCallHomeAPI(mux) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
 	r.registerQoSAPI(mux)    // QoS area: policy-maps and their counters (cli_qos.go)
 	// monitoring: snmp, flow, metrics (mon_unit.go)
 	r.registerMonitoringAPI(mux)
@@ -777,6 +784,7 @@ func (r *Router) apiHandler() http.Handler {
 	mux.HandleFunc("/api/dns/cache/clear", r.handleDNSCacheClear)
 	mux.HandleFunc("/api/dns/hosts", r.handleDNSHosts)
 	mux.HandleFunc("/api/ddns", r.handleDDNS)
+	r.dnsBlockAPI(mux)                                                                               // blocklists and filters (dns_block.go)
 	mux.HandleFunc("/api/dns/dnssec", r.handleDNSSEC)                                                // dns_dnssec_api.go
 	mux.Handle("/api/dns/dnssec/test", unlockedAPI{localOnly(http.HandlerFunc(r.handleDNSSECTest))}) // local socket only: it sends queries, and waits for the answers
 	// NAT and connection tracking (nat_api.go)

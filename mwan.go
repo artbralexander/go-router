@@ -153,6 +153,9 @@ func validateHA(c *Config) error {
 	if err := validateCTSync(c); err != nil {
 		return err
 	}
+	if err := validateCfgSync(c); err != nil { // HA: configuration sync (cfgsync.go)
+		return err
+	}
 	return validateMWAN(c)
 }
 

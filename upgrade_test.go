@@ -111,7 +111,7 @@ func (s *testSystem) write(t *testing.T, p, content string) {
 func TestUpgradeRefusedWithoutSlots(t *testing.T) {
 	s := newTestSystem(t)
 	s.write(t, s.cmdline, "root=/dev/sda2 quiet")
-	if err := s.install(context.Background(), "flash:x", io.Discard); err != errNoSlots {
+	if err := s.install(context.Background(), "flash:x", installOptions{}, io.Discard); err != errNoSlots {
 		t.Fatal(err)
 	}
 	for dev, want := range map[string]bootSlot{"/dev/sda2": {"a", "/dev/sda"}, "/dev/nvme0n1p3": {"b", "/dev/nvme0n1"}} {
@@ -196,7 +196,7 @@ func TestUpgradeInstall(t *testing.T) {
 	s := newTestSystem(t)
 	s.write(t, filepath.Join(s.flash(), "new.upg"), string(testPackage(t, "2.0", false)))
 	var out bytes.Buffer
-	if err := s.install(context.Background(), "flash:new.upg", &out); err != nil {
+	if err := s.install(context.Background(), "flash:new.upg", installOptions{}, &out); err != nil {
 		t.Fatal(err, out.String())
 	}
 	all := strings.Join(s.cmds, "\n")
@@ -220,7 +220,7 @@ func TestUpgradeInstall(t *testing.T) {
 
 	// A pending one-shot boot must not point to a half-written slot.
 	s.cmds = nil
-	if err := s.install(context.Background(), "flash:new.upg", io.Discard); err == nil || len(s.cmds) != 0 {
+	if err := s.install(context.Background(), "flash:new.upg", installOptions{}, io.Discard); err == nil || len(s.cmds) != 0 {
 		t.Fatal("replaced pending image", err, s.cmds)
 	}
 	if st, _ := s.status(); st.Next != "b" || st.Versions["b"] != "2.0" {
@@ -231,7 +231,7 @@ func TestUpgradeInstall(t *testing.T) {
 	s = newTestSystem(t)
 	s.write(t, filepath.Join(s.flash(), "new.upg"), string(testPackage(t, "2.0", false)))
 	s.fail = "tar"
-	if err := s.install(context.Background(), "flash:new.upg", io.Discard); err == nil {
+	if err := s.install(context.Background(), "flash:new.upg", installOptions{}, io.Discard); err == nil {
 		t.Fatal("tar failure ignored")
 	}
 	if st, _ := s.status(); st.Next != "" || st.Versions["b"] != "" {
@@ -250,7 +250,7 @@ func TestUpgradeProtectsFallback(t *testing.T) {
 	s.write(t, trial, "b boot-0")
 	check := func() {
 		t.Helper()
-		if err := s.install(context.Background(), "flash:new.upg", io.Discard); err == nil {
+		if err := s.install(context.Background(), "flash:new.upg", installOptions{}, io.Discard); err == nil {
 			t.Fatal("allowed install over fallback")
 		}
 		if _, err := s.bootPrevious(); err == nil || len(s.cmds) != 0 || s.slotVersion("a") != "1.0" {
@@ -424,6 +424,8 @@ func TestCLISystemCommands(t *testing.T) {
 		switch {
 		case r.URL.Path == "/api/system/boot":
 			_ = json.NewEncoder(w).Encode(BootStatus{Slot: "a", Default: "a", Next: "b", Versions: map[string]string{"a": "1.0", "b": "2.0"}})
+		case r.URL.Path == "/api/system/authenticity" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(AuthenticityStatus{Required: true, Keys: []AuthenticKey{{ID: "0123456789abcdef", Source: "image", State: "revoked"}}})
 		case r.Method == http.MethodPost:
 			posted = append(posted, r.URL.Path+" "+r.URL.Query().Encode())
 			if r.URL.Query().Get("name") == "gone" {
@@ -447,18 +449,27 @@ func TestCLISystemCommands(t *testing.T) {
 	}
 	root := cliTree()
 	for _, line := range []string{"show boot", "install http://192.0.2.1/eth1/new.upg", "copy usb:eth0.upg flash:",
-		"copy /tmp/eth1.upg flash:x.upg", "install previous", "delete flash:old.upg"} {
+		"copy /tmp/eth1.upg flash:x.upg", "install previous", "delete flash:old.upg",
+		"install flash:x.upg unverified", "install flash:x.upg older", "install flash:x.upg older unverified",
+		"install key add MCow/+Aa=", "install key revoke 0123456789abcdef", "install key delete 0123456789abcdef", "show software authenticity"} {
 		if err := c.exec(root, line); err != nil {
 			t.Fatal(line, err, out.String())
 		}
 	}
-	wantLines(t, out.String(), "Slot a: 1.0  [running, default]", "Slot b: 2.0  [boots once at the next reload]")
+	wantLines(t, out.String(), "Slot a: 1.0  [running, default]", "Slot b: 2.0  [boots once at the next reload]",
+		"Images must be signed with a trusted key", "0123456789abcdef  revoked   image")
 	want := []string{
 		"/api/system/install source=http%3A%2F%2F192.0.2.1%2Feth1%2Fnew.upg",
 		"/api/system/copy name=&source=usb%3Aeth0.upg",
 		"/api/system/copy name=x.upg&source=%2Ftmp%2Feth1.upg",
 		"/api/system/boot-previous ",
 		"/api/system/delete name=flash%3Aold.upg",
+		"/api/system/install source=flash%3Ax.upg&unverified=1",
+		"/api/system/install older=1&source=flash%3Ax.upg",
+		"/api/system/install older=1&source=flash%3Ax.upg&unverified=1",
+		"/api/system/authenticity action=add&key=MCow%2F%2BAa%3D",
+		"/api/system/authenticity action=revoke&id=0123456789abcdef",
+		"/api/system/authenticity action=delete&id=0123456789abcdef",
 	}
 	if !slices.Equal(posted, want) {
 		t.Errorf("posted %q", posted)

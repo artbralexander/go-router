@@ -92,6 +92,7 @@ All kernel access goes through rtnetlink, written by hand:
 - the AF_MPLS label table.
 
 The firewall is the one exception: it pipes an nftables script to `nft -f -`.
+The large sets of [address lists](firewall.md#address-lists-from-urls) are written over netlink, though.
 
 On non-Linux systems, [sys_other.go](../sys_other.go) stubs out the kernel side, so the
 code builds and the unit tests run on Windows and macOS. Only Linux is supported as a

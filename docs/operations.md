@@ -158,7 +158,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | IGPs | `show ip ospf [vrf NAME] [neighbor \| interface \| database \| route]`, `show isis [vrf NAME] neighbors \| database \| route` |
 | EVPN | `show evpn vni`, `show evpn mac [vni all]` |
 | Services | `show ip dhcp binding`, `show ip dhcp pool`, `show ip dhcp server statistics`, `show ip dhcp relay`, `show ipv6 ra`, `show wan`, `show dns`, `show dns cache`, `show hosts`, `show ip ddns update`, `show firewall` |
-| Layer 2 | `show vlan [brief]`, `show spanning-tree`, `show mac address-table`, `show etherchannel [summary]`, `show lldp neighbors [detail]`, `show port-security` |
+| Layer 2 | `show vlan [brief]`, `show spanning-tree`, `show mac address-table`, `show etherchannel [summary]`, `show lldp neighbors [detail]`, `show port-security`, `show first-hop-security`, `show ip dhcp snooping binding` |
 | BFD | `show bfd peers [brief \| counters]` |
 | MPLS | `show mpls ldp neighbor \| discovery \| bindings`, `show mpls forwarding-table`, `show mpls interfaces`, `show mpls label range`, `show mpls forwarding backend \| statistics`, `show mpls acceleration [errors]` |
 | Multicast | `show ip pim neighbor \| interface \| rp mapping`, `show ip mroute`, `show ip igmp groups \| interface` |
@@ -326,6 +326,12 @@ bash lab/test.sh --repeat 5 --seed 7 stateful
 bash lab/test.sh --tier 3               # every suite up to that tier
 ```
 
+On Windows the unit tests run in a Linux container, through
+[lab/gotest.sh](../lab/gotest.sh) (`bash lab/gotest.sh ARGS` is `go test ARGS`). `go test` on
+Windows itself makes a new program for every run, and Windows asks for permission each time
+one listens on the network. The container keeps its build cache in the Docker volume
+`bgprouter-gocache`.
+
 Results are in `lab/out/run-TIME/`: `summary.txt`, `summary.json`, and the log and failure
 diagnostics of each suite. The exit status tells three things apart:
 
@@ -419,6 +425,14 @@ requires the router's client certificate, key files at 0600 and no key in the
 configuration. `lab/pppoe-server.sh` runs two bgprouter containers (the PPPoE client is
 the subscriber): users from the configuration, a pool, PAP and CHAP, the per-MAC limit,
 `show pppoe server sessions` and `clear pppoe session`.
+
+## Alerts lab
+
+`bash lab/alerts/verify.sh` (in the private daemon, or `bash lab/test.sh containers:alerts`)
+runs a router with an FRR neighbor, a webhook receiver and Postfix as the mail server
+(STARTTLS, TLS and authentication, certificates of a lab CA), all without a way out: links
+and sessions really fail, the way to the receivers is cut and restored, and what arrived is
+compared with what happened.
 
 `lab/mtu.sh` checks interface MTUs against a real kernel and pppd: a 1500-byte PPPoE
 session over a 1508-byte port, subinterfaces, tunnels, SVIs, and removal of `mtu`. Run it
@@ -552,6 +566,16 @@ implementation, with three FRR routers in four areas: opaque LSAs in FRR's datab
 forwarding addresses, prefixes that share a network address, route tags, an ASBR two areas
 away, type 7 LSAs of a VRF instance that FRR translates (withdrawn and announced again), and IS-IS with narrow metrics and a
 neighbor without the three-way handshake. `KEEP=1` leaves the lab up.
+
+## OSPF areas lab
+
+`bash lab/ospfareas/verify.sh` (about 5 minutes, in your private Docker daemon after the lab
+image is built) puts go-router as area border router between FRR routers in the backbone, an
+NSSA and a normal area, and checks in FRR's databases and routes, and with traffic:
+`summary-address` and its discard route, area range options, the NSSA options and ranges,
+area authentication, MD5 key changes and fast hellos without losing an adjacency, a
+virtual link with its own timers and key, `maximum-paths`, the helper options, `show` and
+`clear`. `KEEP=1` leaves the lab up.
 
 ## VRF access lab
 
@@ -702,6 +726,13 @@ that root's key as its trust anchor. dig checks the AD bit, the DNSSEC records f
 clients, SERVFAIL and the extended error for bogus answers, CD, a negative trust anchor
 added live, DNS64 with DO, and `test ip dns dnssec`.
 
+`bash lab/dnsblock/verify.sh` (same preparation, about three minutes, also `bash lab/test.sh
+network:dnsblock`) checks [DNS blocklists](dns.md#blocklists) with dig and a list server of
+its own, whose name the router resolves through its own forwarder: DNS while the list
+server is down, the formats, each kind of answer, aliases, allow lists, filters for a group
+of clients and a VRF, pauses, documents that must be refused, a restart without the server,
+and a million names, with the router's memory.
+
 ## GRE tunnels
 
 Linux needs GRE support, iproute2 and network administration privileges.
@@ -786,6 +817,15 @@ MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-a
   --entrypoint sh bgplab-gorouter -s < lab/qos.sh
 ```
 
+### LAN guard lab
+
+`bash lab/languard/verify.sh` (or `bash lab/test.sh containers:languard`) puts a switch with
+real DHCP clients, a static host and an attacker into one container: rogue DHCP server, ARP
+spoofing, address theft, rogue RAs (extension headers, fragments, SNAP, VLAN tags) and a DHCP
+flood, first in monitoring mode, where every attack must arrive, then enforced. It also
+checks renewal, moving to another port, trunks, bridge groups, and a crash and an orderly
+restart. `bash lab/languard/vm.sh` (`lab/test.sh languard-vm`) runs it in the VM image.
+
 ## Loopback interfaces
 
 `interface LoopbackN` is a dummy device with the alias `bgprouter:loopback`
@@ -804,6 +844,18 @@ MSYS_NO_PATHCONV=1 docker run --rm --privileged -v "$(pwd -W)/lab:/lab:ro" \
 `lab/secondary-addr.sh` runs in the same way (under a minute). It changes, promotes and
 removes primary and secondary addresses on a loopback and a LAN port and compares the
 kernel's addresses and their order, with `promote_secondaries` off and on.
+
+## Address list lab
+
+`bash lab/addrlist/verify.sh` (in your private Docker daemon, after `docker compose build`;
+about two minutes, also `bash lab/test.sh containers:addrlist`) runs the router with a list server of
+its own in a VRF and clients on both sides, and contacts nothing outside. It checks
+[address lists](firewall.md#address-lists-from-urls): a list that never arrived, text, CSV and JSON
+lists in access lists and NAT, refresh in place without packet loss, a running connection
+that is stopped, documents that must be refused (error, cut transfer, error page, shrunk, empty), a
+restart with the server down, HTTPS with a trustpoint, a key header, and 300000 entries. The checks of the
+nftables sets alone need root: `TestNFTSetKernel`, `TestNFTSetKernelLarge` and
+`TestListSetsKernel` in `nftset_linux_test.go`.
 
 ## Interfaces lab
 
@@ -1108,7 +1160,7 @@ Docker daemon: one privileged container with network namespaces, no compose proj
 |---|---|
 | `bash lab/mwan/verify.sh` | Two DHCP uplinks (ISPs are bgprouter DHCP servers), probes bound to each uplink, failover order, a long-lived connection and its mark, 3:1 weighted balancing, per-source hashing, an upstream failure with the link up, flushing, recovery, a link failure, IPv6, DHCPv6-PD from both ISPs (source routing past BCP 38 filters, deprecation of the failed uplink's LAN prefix on the host, recovery), a DHCP gateway change, clean removal. 89 checks, about 5 minutes |
 | `bash lab/vrrp/verify.sh` | Two routers and a host, in the global table and again in VRF `blue`: election, master loss with gratuitous ARP, preempt delay, tracked uplink failure, live priority change, sync group fault, virtual MAC, removal |
-| `bash lab/ha/verify.sh` | Conntrack synchronisation ([ha.md](ha.md#lab)): two NAT/zone-firewall routers in a VRRP pair, long-lived TCP and UDP flows (lab/ha/flow.go) through a planned and an unexpected failover (`kill -9` and links down), same NAT binding, zones still drop unsolicited traffic, a flow started on the new master, the dead router's return and bulk transfer, split brain; global table and LAN in VRF `red`. About 2 minutes |
+| `bash lab/ha/verify.sh` | Conntrack synchronisation ([ha.md](ha.md#lab)): two NAT/zone-firewall routers in a VRRP pair, long-lived TCP and UDP flows (lab/ha/flow.go) through a planned and an unexpected failover (`kill -9` and links down), same NAT binding, zones still drop unsolicited traffic, a flow started on the new master, the dead router's return and bulk transfer, split brain; global table and LAN in VRF `red`. Then configuration synchronisation ([ha.md](ha.md#configuration-synchronisation), lab/ha/config.sh): copy, connections undisturbed, confirmed commits, failover, conflict after a split, refused change, older peer, kills during a sync, wrong key; link in the global table and in a VRF. About 10 minutes; `bash lab/test.sh ha`, or `ha:config` for the second part |
 
 Log lines:
 
@@ -1126,6 +1178,10 @@ Log lines:
 | `conntrack sync: peer up`, `peer restarted`, `peer down` at WARN | The HA peer appeared, restarted (a bulk transfer follows) or went silent for three seconds |
 | `conntrack sync: split brain: the peer is VRRP master too` at WARN | Both routers master for two seconds, seen over the sync link |
 | `conntrack sync: backup: shortened the timeouts of this router's connections` | Mastership lost: its own connections expire after `purge-timeout` unless traffic refreshes them |
+| `config sync: copied to the peer` (`sections`, `peer_revision`, `saved`), `config sync: took over the peer's configuration` (`from`, `user`, `sections`, `revision`) | The shared configuration of an HA pair was copied ([ha.md](ha.md#configuration-synchronisation)) |
+| `config sync: needs attention` at WARN (`state`, `detail`) | A conflict, or the peer refused a change: nothing is copied for these sections until it is solved |
+| `config sync: a change from the peer was refused` at ERROR | The receiver's side of a refusal; its configuration is unchanged |
+| `config sync: a connection from the peer address failed to authenticate` at WARN | The routers have different `config sync key`s (logged once a minute) |
 
 ## Troubleshooting
 
@@ -1206,6 +1262,16 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A host is not blocked although an `add-to-group` entry matched it | `show object-group NAME` lists the learned addresses; the group must be `object-group dynamic` and the blocking entry must come before the permit that lets the host through. Learned addresses are lost on a router restart (not on a configuration change). A full set (65535 addresses) takes no more. `nft list set inet bgprouter og4_NAME` shows the kernel's view. |
 | Traffic stopped being translated, or the firewall drops replies, after `ip conntrack exclude` | Untracked packets are never translated and are never replies: `show conntrack exclude` shows which entry matched them. Narrow the list or permit both directions explicitly. |
 | An `fqdn` member of an object group matches nothing | `show object-group` shows `(not resolved yet)` or `(lookup failed: ...)`: the router cannot resolve the name. With `ip dns server` it asks its own forwarder (check `show ip dns statistics`), otherwise `/etc/resolv.conf`. The log has `fqdn lookup failed; keeping the previous addresses`. `nft list set inet bgprouter og4_NAME` shows what the kernel matches. |
+| An address list is `never loaded` | `show address-list NAME` has the last error. `cannot resolve`: the router's own DNS, in the list's `vrf`. A certificate error: the server's CA is not one of the system's, use `trustpoint`. `HTTP 401`/`403`: `authentication`. `... are no entries`: set `format`. Until a list arrives it matches nothing: a deny denies nobody, a permit permits nobody. |
+| An address list is `stale` | The last good list stays in use, however old. `refused: only N entries instead of M` (or `the list is empty`): look at the document; if it is right, `address-list refresh NAME force` takes it. The log says `address list: fetch failed` once per kind of failure. |
+| A host is blocked and you do not know why | `show address-list lookup ADDRESS` names the list and the range. Leave it out with `exclude PREFIX`, or permit it in an entry before the deny. |
+| `the list holds addresses of this router` or `private or special addresses` in the log | The feed would block your own networks if a deny uses it: add `exclude connected` and `exclude private`. |
+| A site does not work with DNS blocklists | `show ip dns blocklist lookup NAME` names the list and the entry. If it says `in no blocklist`, the name may be an alias of a listed one: look up the names in the answer to `dig @127.0.0.1 NAME` on the router. Add the name to a list of `allow`; `dns blocklist pause 5` shows whether the lists are the cause. |
+| A DNS blocklist blocks nothing | `show ip dns blocklist`: `never loaded` blocks nothing (`show ip dns blocklist NAME` has the reason), and `Used by` must name a filter. `show ip dns filter`: a pause, a filter with a lower `order` that takes these clients, or no queries at all because the clients ask another DNS server. A name in a `hosts` list does not cover the names below it (`match subdomains`). |
+| A DNS blocklist is refused with `are no entries` | The document is an error page or in a format the router does not read (dnsmasq, Unbound, RPZ), or `format` does not fit. The first such line is in the message. |
+| `address list: cannot save a copy` | `/var/lib/bgprouter/lists` is not writable or the disk is full: the list is in use, but a restart would begin without it. |
+| `address list: the nftables sets were not updated` | The kernel refused the change (`err`), usually for lack of memory. The previous members filter on; the router tries again every minute and logs `written after an earlier failure`. |
+| `nft list ruleset` hangs or uses much memory | The sets of address lists print every element. Use `nft -t list ruleset`; `show firewall` does. |
 | `fqdn addresses changed` in the log | A refresh brought other addresses; the sets were rewritten in place. Frequent changes come from round-robin DNS with short TTLs. |
 | Active FTP (or SIP, PPTP) through NAT fails: the control connection works, the data connection does not | Configure the helper: `ip nat service ftp` (off by default). `show conntrack helpers` must count the control connection and, while a transfer starts, list an expectation. A firewall load error naming `ct helper` means the kernel lacks the helper module. If the `NAT` column says `no (nf_nat_ftp not loaded)` (log: `conntrack helper: the kernel cannot rewrite addresses`), load the module (`modprobe nf_nat_ftp`) or use passive FTP. |
 | The log says `firewall rule never decides` | An access-list entry or zone class is covered by an earlier one (`kind=shadowed`: other action, probably a misordered list; `redundant`: same action). `show firewall shadowed` lists them; move or delete the rule. The firewall still loads. |
@@ -1230,6 +1296,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Both VRRP routers are master | They do not hear each other's advertisements: `show vrrp` counts them; check firewalls, the group number and family, and that 224.0.0.18 / ff02::12 pass the switch. See [vrrp.md](vrrp.md#troubleshooting). `show redundancy` flags a split brain that VRRP or the conntrack sync link noticed |
 | NAT or firewall connections break at a VRRP failover | Without `redundancy` / `conntrack sync` that is expected. With it: `show conntrack sync` on both (peer up, `Synchronised: yes`, `Last commit` without failures), the NAT address must be a VRRP address (`ip nat pool` of it), and both routers need the same NAT, zones and VRF table ids. See [ha.md](ha.md#troubleshooting) |
 | `show conntrack sync` says the peer is unknown or down | Key, port or peer address differ, or the clocks are more than five minutes apart: the statistics count authentication failures and stale messages |
+| A change on one router of an HA pair does not arrive at the other | `show redundancy config-sync` names the reason: `CONFLICT` (both were changed: `diff`, then `push` or `pull`), `REFUSED` (the peer cannot read, validate or start it), `HELD` (a confirmed commit waits), `PEER-DOWN`, or the section says `no:` and why. See [ha.md](ha.md#troubleshooting) |
 | The web UI answers `the web UI needs a password` | The configuration has `ip http server` but no `username NAME secret PASSWORD` (allowed on loopback in older versions). Add the user. |
 | The web UI answers `429 too many failed logins` | Five wrong passwords from that address within a minute. Wait a minute; if it was not you, the log names the address. |
 | The browser warns about the web UI's certificate | It is self-signed. Compare its SHA-256 fingerprint with the one in the log line `web UI serves HTTPS`, or install a certificate from your CA in `/var/lib/bgprouter/web.crt` and `web.key`. |
@@ -1290,6 +1357,10 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | WireGuard or the mesh over `wireguard vrf` / mesh `vrf` does not handshake | `show wireguard` (or `show wireguard mesh paths`) must show the underlay's fwmark, not `0x0`. `ip rule show pref 970` and `ip -6 rule show pref 970` must list `lookup TABLE` for the VRF; the log says `wireguard: underlay rule not installed` when the kernel refused it. `ip route get ENDPOINT mark 0x1000XXXX` must leave through the uplink, so the VRF needs a route to the endpoint. `sysctl net.ipv4.udp_l3mdev_accept` must be 1 for the answers to arrive. |
 | `WireGuard interface left out` in the log | The named key is missing or unreadable. `show crypto key wireguard`; the key file must be mode 0600. |
 | `show boot` says the last upgrade failed | The new version did not come up healthy and the router returned to the old one. `/var/log/bgprouter.log` of the failed boot is in that slot: `mount /dev/sda2` or `sda3` from the Linux shell. Often the new version rejects the configuration. |
+| `install` says `the image is not signed`, or `signed with key ..., which this router does not trust` | The router has an upgrade key, and the image was not signed (`vm/sign.sh`) or was signed with another key. `show software authenticity` lists the trusted ones. Add the key with `install key add`, or use `install SOURCE unverified` if you know the image. See [upgrades.md](upgrades.md#signed-images). |
+| `install` says the image was built before the running one | It is an older image. Use `install SOURCE older` if you mean it; `install previous` goes back to the other slot. |
+| `install` says `the signature by key ... does not match` | The image or its manifest was changed after signing. Do not use it; fetch it again from the source. |
+| Log says `installing an image without a trusted signature, as told` or `upgrade key changed` | Somebody used an override of `install`, or changed the trusted keys. If it was not you, check the logins. |
 | `install` or `copy` says the system has no second slot | The VM was installed from an image without upgrade support; reinstall it once. See [upgrades.md](upgrades.md). |
 | `dir usb:` finds nothing | The stick or DVD is not visible to the VM (Hyper-V generation 1 has no USB pass-through; use a DVD ISO), or its file system is not FAT, exFAT, ISO 9660 or ext4. |
 | DHCP binds but traffic uses the wrong table | Check `ip link show master transit` and `ip route show vrf transit`. Startup fails if a configured VRF member cannot be attached. Check the interface name and creation order. |
@@ -1420,10 +1491,24 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `sflow: cannot sample interface=IF` (WARN), `show sflow` shows `% ...` next to a data source | The interface does not exist (yet) or the packet socket failed. The agent opens its sockets when it starts: after adding the interface, change the `sflow` configuration (or remove and add the `data-source` line) to restart it. |
 | The collector receives no sFlow, `show sflow` counts send errors | No route to the collector in its table (`sflow collector-ip A vrf V`: the VRF), or a firewall drops UDP 6343. `ping vrf V A` from the router. |
 | sFlow sample counts look low or high | The rate is 1 in N of the packets the data source *receives*; traffic leaving through it is not sampled. Collectors scale by the sampling rate in each sample. |
+| `call-home: delivery failed, trying again` (WARN, once per message, with `err`) | A webhook or mail server cannot be reached or did not accept the message. `call-home test` repeats it now and prints the answer; `show call-home` has the last error and the next attempt. `x509: certificate signed by unknown authority`: a private CA needs `trustpoint`. `no such host`, `unreachable`: is the way out in a VRF (`vrf NAME` under `call-home`)? |
+| `call-home: destination reachable again` (INFO) | The waiting alerts were delivered, with their original times |
+| `call-home: destination refuses the message, dropped` (WARN) | Five refusals in a row (HTTP 4xx, SMTP 5xx): a deleted webhook, a wrong token, a `body` the service does not understand, wrong mail credentials. Correct it and check with `call-home test` |
+| `call-home: a recipient was refused, the others got the message` (WARN) | One e-mail address of the profile is wrong |
+| No alert came | `show call-home`: a `%` line names what the profile lacks. `show call-home alerts`: `pending` waits for `hold-time`; an object that was never up is not missed. `show call-home history`: was the alert made and the severity of the subscription too high for it? |
+| Too many alerts | `exclude GROUP OBJECT` for ports and neighbors that come and go; a longer `hold-time`; `severity warnings` leaves out changes and starts |
 | `port-security violation, port err-disabled interface=IF address=MAC` (WARN) | A port with `violation shutdown` saw one source address too many and was taken down. `show port-security interface IF` names the address; remove the extra device, then `clear port-security all interface IF`. |
 | `port-security violation interface=IF address=MAC frames=N` (WARN) | `violation restrict`: frames from addresses beyond the maximum are dropped and counted. Raise `switchport port-security maximum` if the addresses are legitimate (a phone with a PC behind it needs 2). |
 | `port security not enforced` (WARN), `show port-security` starts with `% Port security is not enforced` | The table `bridge bgprouter_portsec` could not be loaded; usually the kernel has no nftables bridge family (`CONFIG_NF_TABLES_BRIDGE`, missing in Docker Desktop's WSL2 kernel). Frames are not limited. |
 | A device behind a secure port stops working after another was plugged in | The learned addresses do not age: the first ones stay until the link drops or `clear port-security dynamic interface IF`. |
+| `lan guard: frame dropped reason="..." interface=IF mac=MAC address=A frames=N` (WARN) | A guard of [lan-guard.md](lan-guard.md) refused frames of that host. An attack, or a legitimate host the guard does not know: see the next rows. Once a minute per host and reason. |
+| A host with a fixed address lost its connection after `ip arp inspection` or `ip verify source` was turned on | It has no binding. `show first-hop-security violations` lists it: add `ip source binding`, or trust the port. Use `first-hop-security monitor vlan N` to find such hosts before anything is dropped. |
+| No client gets an address after `ip dhcp snooping vlan N` | The port toward the DHCP server (or the switch in front of it) is not trusted: `DHCP server message on an untrusted port` in `show ip dhcp snooping statistics`. Add `ip dhcp snooping trust` there. Clients behind another switch or relay that adds option 82 need `ip dhcp snooping information option allow-untrusted`. |
+| A host that moved to another port has no IPv4 | `ip verify source` binds the address to the port: the host needs a DHCP exchange there (reconnect it, or renew), a static binding needs the new interface. |
+| IPv6 stopped for a device after its network card was replaced | ND inspection keeps its address for the old MAC address while the old port has a link, up to 24 hours: `clear ipv6 neighbors binding X:X::X`. |
+| `lan guard not enforced` (WARN), show commands start with `% Not (fully) enforced` | The kernel refused the eBPF program, a map or its attachment; the text says which. Frames are not checked. |
+| `lan guard: the port holds as many IPv6 addresses as it may` (WARN) | A host uses very many addresses (or floods claims). Raise `limit address-count` in an `ipv6 nd inspection policy` if it is legitimate, such as a hypervisor. |
+| `lan guard: a host claims an address of this router` (WARN) | A host answers for the router's own IPv6 address: an attack or a duplicate address. The claim is refused under ND inspection. |
 | `kron: occurrence failed` (WARN, with the last line of output) | A scheduled command reported an error or ran over 5 minutes. `show kron schedule detail` has the output; run the commands by hand with `bgprouter cli -c "..."` to see them. |
 | `CLI session refused: session-limit reached` (WARN) | `line vty` / `session-limit` is reached: `show users`, `clear line vty N`. root (console, API socket) is never refused. |
 | `web UI: too many failed logins, source blocked` (WARN) | A source passed `login block-for`'s attempts (or 5 a minute). `show login` lists blocked addresses and how long they wait. |
@@ -1612,6 +1697,21 @@ point-to-multipoint non-broadcast, all changed live; BGP sessions from peer temp
 without a reset, and a session template change); and LLGR in both directions: a paused FRR
 router's routes become `llgr-stale` here, stay in the kernel and reach the other FRR router
 with the community, and FRR keeps ours as `llgr-stale` when this router is paused.
+
+### OSPF areas, summaries and keys
+
+| Symptom | Check | Action |
+|---|---|---|
+| `summary-address` is configured but the specific routes are still advertised | `show ip ospf summary-address`: `inactive`? | It covers only externals this router originates or translates. Intra-area routes need `area A range`, on a border router. |
+| Traffic for part of a summary is dropped here | `show ip route ADDRESS` shows the `Null0` route of the summary | No component covers the address: that is what the discard route is for. `no discard-route external` turns it off, at the risk of a loop. |
+| Nobody translates an NSSA's externals | `show ip ospf database external` on a backbone router; `translate type7 never` on the border router with the highest router ID | The others still leave the translation to it: configure `translate type7 always` on one of them. |
+| An NSSA has a default route nobody asked for | `show ip ospf database nssa-external 0.0.0.0` names the border router | bgprouter injects one by default: `area A nssa no-default-information`. |
+| Adjacency lost after a key change | `show ip ospf interface` on both ends; `debug ip ospf` names the unknown key ID | Add the new key on every router of the link before removing the old one. |
+| Neighbor missing after `dead-interval minimal` | the same command on the neighbor (`hello timer mismatch` in the debug log) | Every router on the link needs the minimal dead interval. |
+
+A neighbor that never gets past `EXSTART` or `EXCHANGE`: the log names the cause (`db exchange
+restart ... reason=...`, `dbd mtu mismatch`), at most once per retransmission interval after five
+failures.
 
 ### LDP session protection
 

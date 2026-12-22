@@ -285,6 +285,9 @@ is the arrangement to prefer: with a front-door VRF the Internet's default route
 table of its own, and traffic of the inside cannot take it, whatever happens to the
 tunnel's routes.
 
+In an [HA pair](ha.md#configuration-synchronisation), nothing under `crypto` is copied to the
+other router, keys least of all: configure IPsec on both.
+
 ## When it is not up
 
 Without SAs the tunnel interface **stays up and drops** what is routed into it; the sender

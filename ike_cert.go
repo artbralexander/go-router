@@ -358,5 +358,5 @@ func ikeDNText(der []byte) string {
 	if rest, err := asn1.Unmarshal(der, &seq); err != nil || len(rest) != 0 {
 		return "(not readable)"
 	}
-	return printable(strings.TrimSpace(seq.String()))
+	return ikePrintable(strings.TrimSpace(seq.String()))
 }
