@@ -44,7 +44,8 @@ The installer itself is the shell command `bgprouter system install`, which runs
 the ISO's live system; see [Install on hardware](vm.md#install-on-hardware).
 
 `bash vm/build.sh` writes `vm/out/bgprouter.upg` and `bgprouter.upg.sha256` next to the
-disk images. Choose the version name with `VERSION=... bash vm/build.sh`.
+disk images. Choose the version name with `VERSION=... bash vm/build.sh`. GitHub builds and
+tests one for every change on `main`, too: see [releases.md](releases.md).
 
 ## Upgrade
 
