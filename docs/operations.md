@@ -707,7 +707,13 @@ for the other): an iBGP session over IPv6 carrying IPv4 and IPv6 unicast, two pa
 prefix, upstream churn, and no reset or update loop allowed while it watches. `MODE`
 (`both`, `dyn`, `addpath`, `none`), `GOADDPATH=0`, `ROUTES`, `ROUTES6` and `WATCH`
 (seconds, default 300) vary it. Its last section shows FRR's misleading reset reason
-(below). Run it in your private Docker daemon after `docker compose build gorouter`.
+(below). `lab/frr-flap/loopback.sh` runs the same session between loopbacks with BFD
+on both sides (multihop) and checks that a blip of the route to the peer's loopback
+shorter than BFD's detection time resets nothing, that a route deleted from the kernel
+by hand is written again, and that each 10-second loss of the route takes the session
+down once and it comes back (`FLAPS`, `WATCH`). Run both in your private Docker daemon
+after `docker compose build gorouter`; on a loaded machine a BFD or hold timer expiry can
+be the load, not a bug.
 
 **FRR's "No AFI/SAFI activated for peer".** `show bgp neighbors` on FRR shows this as
 the last reset whenever bgprouter opened the TCP connection of the current session: FRR
