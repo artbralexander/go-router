@@ -110,7 +110,7 @@ func TestSSHDConfig(t *testing.T) {
 func TestWriteSSHFiles(t *testing.T) {
 	root := t.TempDir()
 	c := &SSHConfig{Users: []SSHUser{{Name: "admin", Secret: "$6$x$y"}, {Name: "ops", Keys: []string{testEd25519, testEd25519 + "2"}}}}
-	if err := writeSSHFiles(root, c); err != nil {
+	if err := writeSSHFiles(root, c, sshdConfig(c)); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(filepath.Join(root, "etc/ssh/authorized_keys/ops"))
@@ -125,7 +125,7 @@ func TestWriteSSHFiles(t *testing.T) {
 	}
 	// a removed user's file disappears
 	c.Users = c.Users[:1]
-	if err := writeSSHFiles(root, c); err != nil {
+	if err := writeSSHFiles(root, c, sshdConfig(c)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "etc/ssh/authorized_keys/ops")); err == nil {

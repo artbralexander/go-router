@@ -1,16 +1,20 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha512"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 )
 
 // SSHConfig enables the system SSH server (OpenSSH's sshd) and the accounts that may
@@ -25,8 +29,10 @@ type SSHConfig struct {
 	Timeout    int       `json:"timeout,omitempty"` // seconds allowed for login (default 120)
 	Users      []SSHUser `json:"users,omitempty"`
 	// VRF is "ip ssh server vrf NAME" (AAA area, management VRF): sshd listens only in
-	// this VRF (OpenSSH's "ListenAddress ... rdomain", SO_BINDTODEVICE on the VRF device)
-	VRF string `json:"vrf,omitempty"`
+	// this VRF (OpenSSH's "ListenAddress ... rdomain", SO_BINDTODEVICE on the VRF device).
+	// VRFs holds several, or "default" for the global table (svc_vrf.go).
+	VRF  string   `json:"vrf,omitempty"`
+	VRFs []string `json:"vrfs,omitempty"`
 
 	// LoginBanner is derived from "banner login" (system area), not configured here:
 	// sshd shows /etc/issue before the password prompt.
@@ -62,15 +68,6 @@ var sshKeyTypes = map[string]bool{
 
 func (c *SSHConfig) port() int { return orInt(c.Port, 22) }
 
-// sshVRFDeps: sshd's sockets are bound to the VRF device, so a new device needs a new
-// sshd (AAA area: management VRF).
-func sshVRFDeps(c *Config) []string {
-	if c == nil || c.SSH == nil || c.SSH.VRF == "" {
-		return nil
-	}
-	return []string{"vrf-device " + c.SSH.VRF}
-}
-
 // checkSSHKey validates one authorized_keys public key line (type, base64, optional comment).
 func checkSSHKey(k string) error {
 	f := strings.Fields(k)
@@ -97,8 +94,8 @@ func (c *SSHConfig) validate() error {
 	if c.Timeout < 0 || c.Timeout > 600 {
 		return fmt.Errorf("time-out must be 1-600 seconds")
 	}
-	if c.VRF != "" && validIfname(c.VRF) != nil {
-		return fmt.Errorf("vrf %q is not a valid name", c.VRF)
+	if err := settleSvcVRFs("ip ssh server", &c.VRF, &c.VRFs); err != nil {
+		return err
 	}
 	for _, l := range c.Listen {
 		if _, err := netip.ParseAddr(l); err != nil {
@@ -150,22 +147,177 @@ func (c *SSHConfig) validate() error {
 	return nil
 }
 
-// sshdConfig renders /etc/ssh/sshd_config.
+// sshListener is one ListenAddress of sshd; vrf is empty for a socket bound to none.
+type sshListener struct{ addr, vrf string }
+
+// sshListeners are the ListenAddress lines for the VRFs chosen: one set per VRF, or
+// unbound ones when the global table is among them (svc_vrf.go says why). VRFs that do
+// not exist and listen addresses that are in none of the tables are left out until they
+// appear; sshd would log an error for them and never look again. sig changes when
+// sshd must be started again.
+func sshListeners(c *SSHConfig, index func(vrf string) int, canBind func(vrf, addr string) bool) (ls []sshListener, sig string) {
+	b := c.bind()
+	if len(b) == 0 {
+		for _, l := range c.Listen {
+			ls = append(ls, sshListener{addr: l})
+		}
+		return ls, ""
+	}
+	var devs []string // the VRFs that exist
+	var idx []string
+	for _, v := range b.named() {
+		if i := index(v); i != 0 {
+			devs = append(devs, v)
+			idx = append(idx, fmt.Sprintf("%s=%d", v, i))
+		}
+	}
+	addrs := c.Listen
+	if len(addrs) == 0 {
+		addrs = []string{"0.0.0.0", "::"}
+	}
+	bound := false
+	for _, a := range addrs {
+		if b.global() && (len(c.Listen) == 0 || canBind("", a)) {
+			ls = append(ls, sshListener{addr: a}) // also takes the packets of the VRFs
+			continue
+		}
+		for _, v := range devs {
+			if len(c.Listen) == 0 || canBind(v, a) {
+				ls = append(ls, sshListener{a, v})
+				bound = true
+			}
+		}
+	}
+	if bound { // a VRF device created anew needs new sockets
+		sig = strings.Join(idx, " ")
+	}
+	return ls, sig
+}
+
+// sshListenHost is the address of a listen address, which may have a port of its own.
+func sshListenHost(l string) string {
+	if _, err := netip.ParseAddr(l); err == nil {
+		return l
+	}
+	if h, _, err := net.SplitHostPort(l); err == nil {
+		return h
+	}
+	return l
+}
+
+// svcCanBind reports whether an address belongs to a VRF ("": the global table) and is
+// ready for use, by binding a socket to it.
+func svcCanBind(vrf, addr string) bool {
+	h := sshListenHost(addr)
+	if _, err := netip.ParseAddr(h); err != nil {
+		return true // a name: sshd resolves it
+	}
+	lc := net.ListenConfig{}
+	if vrf != "" {
+		lc.Control = bindToDevice(vrf)
+	}
+	c, err := lc.ListenPacket(context.Background(), "udp", net.JoinHostPort(h, "0"))
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+// sshListenState is where sshd answers, for "show ip ssh".
+func sshListenState(c *SSHConfig, running bool, index func(string) int, canBind func(vrf, addr string) bool) []SvcListener {
+	if c == nil {
+		return nil
+	}
+	up := "listening"
+	if !running {
+		up = "sshd is not running"
+	}
+	b := c.bind()
+	if len(b) == 0 {
+		return []SvcListener{{VRF: "all", State: up}}
+	}
+	var out []SvcListener
+	for _, v := range b {
+		l := SvcListener{VRF: v, State: up}
+		dev := v
+		if v == svcVRFDefault {
+			dev = ""
+		}
+		switch {
+		case dev != "" && index(dev) == 0:
+			l.State = svcNoVRF
+		case len(c.Listen) > 0 && !slices.ContainsFunc(c.Listen, func(a string) bool { return canBind(dev, a) }):
+			l.State = "waiting: none of the listen addresses is in this table"
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// startSSH configures sshd, and keeps its listeners in step with VRFs and addresses
+// that appear, vanish or are created anew. Sessions survive a new sshd: only the
+// listening process is replaced.
+func (r *Router) startSSH(c *SSHConfig) {
+	if err := applySSH(c); err != nil {
+		slog.Warn("ssh server not configured", "proto", "ssh", "err", err)
+	}
+	if c == nil || len(c.Users) == 0 || len(c.bind()) == 0 || len(c.bind().named()) == 0 && len(c.Listen) == 0 || r.super == nil || r.ctx == nil {
+		return
+	}
+	last := sshPlan(c)
+	r.launch("ssh", "ssh-listeners", func(ctx context.Context) error {
+		t := time.NewTicker(2 * time.Second)
+		defer t.Stop()
+		tried := time.Now()
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-t.C:
+			}
+			now := sshPlan(c)
+			if now == last && (now == "" || sshRunning() || time.Since(tried) < 30*time.Second) {
+				continue
+			}
+			last, tried = now, time.Now()
+			if err := applySSHListen(c); err != nil {
+				slog.Warn("ssh server not restarted", "proto", "ssh", "err", err)
+			}
+		}
+	})
+}
+
+// sshPlan is what startSSH watches: "" when there is nowhere to listen.
+func sshPlan(c *SSHConfig) string {
+	ls, sig := sshListeners(c, vrfDeviceIndex, svcCanBind)
+	if len(ls) == 0 {
+		return ""
+	}
+	return fmt.Sprint(ls, sig)
+}
+
+// sshdConfig is sshd_config with every configured VRF in place.
 func sshdConfig(c *SSHConfig) string {
+	ls, _ := sshListeners(c, func(string) int { return 1 }, func(string, string) bool { return true })
+	return sshdConfigFor(c, ls, "")
+}
+
+// sshdConfigFor renders /etc/ssh/sshd_config.
+func sshdConfigFor(c *SSHConfig, ls []sshListener, sig string) string {
 	var sb strings.Builder
 	w := func(f string, a ...any) { fmt.Fprintf(&sb, f+"\n", a...) }
 	w("# managed by bgprouter - changes are overwritten")
 	w("Port %d", c.port())
-	rdomain := ""
-	if c.VRF != "" {
-		rdomain = " rdomain " + c.VRF
-		if len(c.Listen) == 0 {
-			w("ListenAddress 0.0.0.0%s", rdomain)
-			w("ListenAddress ::%s", rdomain)
-		}
+	if sig != "" {
+		w("# vrf devices: %s", sig)
 	}
-	for _, l := range c.Listen {
-		w("ListenAddress %s%s", l, rdomain)
+	for _, l := range ls {
+		if l.vrf != "" {
+			w("ListenAddress %s rdomain %s", l.addr, l.vrf)
+		} else {
+			w("ListenAddress %s", l.addr)
+		}
 	}
 	var names []string
 	for _, u := range c.Users {
@@ -197,7 +349,7 @@ func sshdConfig(c *SSHConfig) string {
 
 // writeSSHFiles writes sshd_config and the per-user authorized_keys files under root
 // (normally "/"), and removes authorized_keys files of users that are gone.
-func writeSSHFiles(root string, c *SSHConfig) error {
+func writeSSHFiles(root string, c *SSHConfig, text string) error {
 	dir := filepath.Join(root, "etc", "ssh")
 	keys := filepath.Join(dir, "authorized_keys")
 	if err := os.MkdirAll(keys, 0o755); err != nil {
@@ -222,7 +374,7 @@ func writeSSHFiles(root string, c *SSHConfig) error {
 			}
 		}
 	}
-	return os.WriteFile(filepath.Join(dir, "sshd_config"), []byte(sshdConfig(c)), 0o644)
+	return os.WriteFile(filepath.Join(dir, "sshd_config"), []byte(text), 0o644)
 }
 
 // ---------------------------------------------------------------- SHA-512 crypt
@@ -333,6 +485,8 @@ type SSHStatus struct {
 	Timeout    int      `json:"timeout"`
 	NoPassword bool     `json:"no_password"`
 	Users      []string `json:"users,omitempty"`
+	// Listeners are the VRFs it answers in, filled in by the daemon.
+	Listeners []SvcListener `json:"listeners,omitempty"`
 }
 
 func sshStatus(c *SSHConfig, running bool) SSHStatus {

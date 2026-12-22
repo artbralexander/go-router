@@ -386,6 +386,51 @@ func ciscoTop() []*cliNode {
 
 var _ = time.Second
 
+// HTTPServerStatus is what "show ip http server status" prints.
+type HTTPServerStatus struct {
+	Enabled      bool          `json:"enabled"`
+	Listen       string        `json:"listen,omitempty"`
+	TLS          bool          `json:"tls"`
+	TrustPoint   string        `json:"trustpoint,omitempty"`
+	AccessClass  string        `json:"access_class,omitempty"`
+	AccessClass6 string        `json:"ipv6_access_class,omitempty"`
+	Listeners    []SvcListener `json:"listeners,omitempty"`
+}
+
+func (r *Router) httpServerStatus() HTTPServerStatus {
+	w := r.config().Web
+	if w == nil {
+		return HTTPServerStatus{}
+	}
+	st := HTTPServerStatus{Enabled: true, Listen: w.Listen, TLS: w.TLS, TrustPoint: w.TrustPoint, AccessClass: w.AccessClass, AccessClass6: w.AccessClass6}
+	if b := r.webBind.Load(); b != nil {
+		st.Listeners = b.listeners(w.bind())
+	}
+	return st
+}
+
+func (c *cliCtx) showIPHTTP() error {
+	var st HTTPServerStatus
+	if err := c.get("/api/http-server", &st); err != nil {
+		return err
+	}
+	if !st.Enabled {
+		fmt.Fprintln(c.out, "HTTP server status: Disabled")
+		return nil
+	}
+	fmt.Fprintf(c.out, "HTTP server status: Enabled\nHTTP server address: %s\n", st.Listen)
+	if st.TLS {
+		fmt.Fprintf(c.out, "HTTP secure server: Enabled, trustpoint %s\n", orStr(st.TrustPoint, "none (self-signed certificate)"))
+	} else {
+		fmt.Fprintln(c.out, "HTTP secure server: Disabled")
+	}
+	fmt.Fprintf(c.out, "HTTP server access class: %s, IPv6 %s\n", orStr(st.AccessClass, "none"), orStr(st.AccessClass6, "none"))
+	if len(st.Listeners) > 0 {
+		fmt.Fprintf(c.out, "Answering in: %s\n", svcListenText(st.Listeners))
+	}
+	return nil
+}
+
 func (c *cliCtx) showIPSSH() error {
 	var st SSHStatus
 	if err := c.get("/api/ssh", &st); err != nil {
@@ -408,6 +453,9 @@ func writeSSHStatus(c *cliCtx, st SSHStatus) {
 	fmt.Fprintf(c.out, "Port: %d\n", st.Port)
 	if len(st.Listen) > 0 {
 		fmt.Fprintf(c.out, "Listening on: %s\n", strings.Join(st.Listen, ", "))
+	}
+	if len(st.Listeners) > 0 {
+		fmt.Fprintf(c.out, "Answering in: %s\n", svcListenText(st.Listeners))
 	}
 	auth := "password, public-key"
 	if st.NoPassword {

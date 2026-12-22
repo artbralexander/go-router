@@ -51,6 +51,7 @@ func ciscoRig(t *testing.T) (*cliCtx, *strings.Builder) {
 	cfg.ISIS = &ISISConfig{NET: "49.0001.0000.0000.0001.00"}
 	cfg.StaticRoutes = []StaticRoute{{}, {}}
 	js("/api/config", cfg)
+	js("/api/http-server", HTTPServerStatus{Enabled: true, Listen: "0.0.0.0:8080", Listeners: []SvcListener{{VRF: "A", State: "listening"}}})
 	js("/api/ssh", sshStatus(&SSHConfig{Port: 2222, Users: []SSHUser{{Name: "admin"}}}, true))
 	mux.HandleFunc("/api/logs", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode([]string{"time=2026-12-11T10:00:00Z level=INFO msg=\"session established\" peer=10.0.0.2", "time=2026-12-11T10:00:05Z level=WARN msg=\"bfd down\""})
@@ -265,6 +266,7 @@ func TestShowRunningInterfaceByAddressLabel(t *testing.T) {
 func TestCLIShowIPSSH(t *testing.T) {
 	c, out := ciscoRig(t)
 	wantLines(t, cliRun(t, c, out, "show ip ssh"), "SSH Enabled - version 2.0", "Port: 2222", "Users: admin")
+	wantLines(t, cliRun(t, c, out, "show ip http server status"), "HTTP server status: Enabled", "Answering in: A")
 }
 
 func TestCLIConfigureSSH(t *testing.T) {

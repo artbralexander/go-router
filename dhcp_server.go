@@ -88,14 +88,14 @@ type DHCPLeaseStatus struct {
 
 // dhcpEnv is what the server needs from the rest of the configuration.
 type dhcpEnv struct {
-	routerDNS bool                // hand out the router's address when a pool names no DNS server
-	vrfOf     func(string) string // the VRF of an interface
-	addrs     map[string][]string // configured addresses of every interface (network pools)
+	routerDNS func(iface string) bool // hand out the router's address when a pool names no DNS server
+	vrfOf     func(string) string     // the VRF of an interface
+	addrs     map[string][]string     // configured addresses of every interface (network pools)
 	resolve   func(name, addr string) (*ifaceInfo, error)
 }
 
 func dhcpEnvFrom(c *Config) dhcpEnv {
-	e := dhcpEnv{routerDNS: c.DNS != nil, vrfOf: c.interfaceVRF, addrs: map[string][]string{}, resolve: resolveIface}
+	e := dhcpEnv{routerDNS: func(n string) bool { return dnsServesVRF(c, n) }, vrfOf: c.interfaceVRF, addrs: map[string][]string{}, resolve: resolveIface}
 	for _, ic := range c.Interfaces {
 		e.addrs[ic.Name] = ic.Addresses
 	}
@@ -154,7 +154,7 @@ func newDHCPServer(cfg *DHCPConfig, env dhcpEnv) (*DHCPServer, error) {
 			if err != nil {
 				return nil, err
 			}
-			if env.routerDNS && len(p.dns) == 0 {
+			if len(p.dns) == 0 && env.routerDNS != nil && env.routerDNS(info.Name) {
 				p.dns = []netip.Addr{info.Addr}
 			}
 			d.pools = append(d.pools, p)
@@ -166,6 +166,7 @@ func newDHCPServer(cfg *DHCPConfig, env dhcpEnv) (*DHCPServer, error) {
 		if err != nil {
 			return nil, err
 		}
+		var serving []string
 		for _, name := range sortedKeys(env.addrs) {
 			if env.vrfOf(name) != c.VRF {
 				continue
@@ -176,12 +177,13 @@ func newDHCPServer(cfg *DHCPConfig, env dhcpEnv) (*DHCPServer, error) {
 						p.serverIP = a.Addr()
 					}
 					d.serve(name, c.VRF, dhcpLink{p, a.Addr()})
+					serving = append(serving, name)
 					break
 				}
 			}
 		}
 		if p.serverIP.IsValid() {
-			if env.routerDNS && len(p.dns) == 0 {
+			if len(p.dns) == 0 && env.routerDNS != nil && len(serving) > 0 && env.routerDNS(serving[0]) {
 				p.dns = []netip.Addr{p.serverIP}
 			}
 			d.pools = append(d.pools, p)
@@ -247,9 +249,24 @@ func dhcpSocketKeys(c *DHCPConfig) []string {
 	return out
 }
 
+// dhcpNoRouterDNS names the pools' interfaces in VRFs the DNS forwarder does not answer
+// in (ip dns server vrf): the router is not handed out as DNS server there.
+func dhcpNoRouterDNS(c *Config) []string {
+	if c.DNS == nil || len(c.DNS.VRFs) == 0 {
+		return nil
+	}
+	var out []string
+	for _, n := range sortedKeys(dhcpVRFs(c)) {
+		if !dnsServesVRF(c, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // dhcpRestartReason says why the dhcp unit must restart rather than reconfigure.
 func dhcpRestartReason(old, c *Config) string {
-	if old.DHCP == nil || c.DHCP == nil || old.DHCP.LeasesFile != c.DHCP.LeasesFile || (old.DNS != nil) != (c.DNS != nil) ||
+	if old.DHCP == nil || c.DHCP == nil || old.DHCP.LeasesFile != c.DHCP.LeasesFile || !slices.Equal(dhcpNoRouterDNS(old), dhcpNoRouterDNS(c)) || (old.DNS != nil) != (c.DNS != nil) ||
 		!reflect.DeepEqual(dhcpServedAddrs(old), dhcpServedAddrs(c)) || !reflect.DeepEqual(dhcpVRFs(old), dhcpVRFs(c)) ||
 		!slices.Equal(dhcpSocketKeys(old.DHCP), dhcpSocketKeys(c.DHCP)) {
 		return "pools on other interfaces or networks, the lease file or DNS changed"

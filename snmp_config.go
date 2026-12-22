@@ -22,6 +22,7 @@ type SNMPConfig struct {
 	Contact     string          `json:"contact,omitempty"`
 	EngineID    string          `json:"engine_id,omitempty"`   // hex; empty: generated once and kept
 	VRF         string          `json:"vrf,omitempty"`         // the agent listens in this VRF
+	VRFs        []string        `json:"vrfs,omitempty"`        // several VRFs, or "default" (svc_vrf.go)
 	Traps       []string        `json:"traps,omitempty"`       // enabled notifications (snmpTrapKinds)
 	TrapSource  string          `json:"trap_source,omitempty"` // interface whose address traps come from
 	// snmp-server inform retries N timeout SECONDS (snmp_inform.go); 0: 3 and 15
@@ -78,7 +79,7 @@ func snmpLevelRank(s string) int {
 
 func (s *SNMPConfig) empty() bool {
 	return s == nil || len(s.Communities) == 0 && len(s.Users) == 0 && len(s.Groups) == 0 && len(s.Hosts) == 0 &&
-		s.Location == "" && s.Contact == "" && s.EngineID == "" && s.VRF == "" && len(s.Traps) == 0 && s.TrapSource == ""
+		s.Location == "" && s.Contact == "" && s.EngineID == "" && len(s.bind()) == 0 && len(s.Traps) == 0 && s.TrapSource == ""
 }
 
 // enabled reports whether the agent runs: some manager can ask it something.
@@ -138,7 +139,7 @@ func (c *Config) validateSNMP() error {
 		}
 		return nil
 	}
-	if err := vrfOK(s.VRF); err != nil {
+	if err := settleSvcVRFs("snmp-server", &s.VRF, &s.VRFs); err != nil {
 		return err
 	}
 	if len(s.Location) > 255 || len(s.Contact) > 255 {

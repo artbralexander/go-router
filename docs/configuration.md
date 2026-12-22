@@ -145,6 +145,7 @@ ntp authentication-key 1 sha256 KEY    ! md5 | sha1 | sha256
 ntp trusted-key 1
 ntp authenticate                       ! only authenticated servers
 ntp access-group serve-only 10         ! serve time to the clients ACL 10 permits
+ntp vrf mgmt                           ! ... only in this VRF; repeatable, "default" is the global table
 ntp master 8                           ! serve time even when not synchronised
 no ntp update-clock                    ! measure only, never change the clock
 logging console warnings               ! emergencies alerts critical errors warnings notifications informational debugging
@@ -160,7 +161,7 @@ logging persistent url /var/log/bgprouter size 10485760 filesize 1048576
 username viewer privilege 1 secret PASSWORD   ! web UI user, read only below 15
 username ops ssh privilege 1           ! CLI privilege of an SSH user
 ip http access-class 10                ! web UI: standard ACL; ip http access-class ipv6 NAME
-ip http vrf mgmt                       ! web UI in a management VRF
+ip http vrf mgmt                       ! web UI only in this VRF; repeatable, or "default"
 line vty 0 4
  access-class 10 in                    ! SSH logins; ipv6 access-class NAME in
  exec-timeout 10 0                     ! minutes seconds; 0 = never
@@ -215,7 +216,7 @@ snmp-server user carol OPS v3 auth sha-256 carolpass1 priv aes 128 carolpriv1   
 snmp-server engineID local 80001f8804626770726f75746572   ! optional
 snmp-server location Rack 4
 snmp-server contact noc@example.net
-snmp-server vrf mgmt                            ! answer in a VRF (optional)
+snmp-server vrf mgmt                            ! answer only in this VRF; repeatable, or "default"
 snmp-server enable traps snmp linkdown linkup coldstart authentication
 snmp-server enable traps bgp
 snmp-server enable traps vrrp                   ! VRRPv3-MIB vrrpv3NewMaster
@@ -3300,7 +3301,10 @@ it. Example:
 access-list 20 permit 192.168.1.0 0.0.0.255
 tftp-server /var/lib/bgprouter/tftp/pxelinux.0
 tftp-server /var/lib/bgprouter/tftp/spa525.cfg alias spa525g2.cfg 20
+tftp-server vrf voice
 ```
+
+`tftp-server vrf NAME|default` (repeatable) limits the server to the VRFs named.
 
 ### Kernel parameters
 
@@ -3322,6 +3326,7 @@ sysctl net.ipv4.ip_local_port_range 32768 60999
 ip dns server
 ip dns server access-group NAME            ! clients allowed (standard ACL / IPv6 ACL); default: LAN subnets
 ip dns server view-group LIST              ! split DNS for all clients
+ip dns server vrf NAME                     ! answer only in this VRF; repeatable, "default" is the global table
 ip dns listen 192.168.1.1 [port 53]        ! replaces the default listeners
 ip dns listen interface eth2               ! all addresses of an interface, in its VRF
 ip dns cache-size 2000
@@ -3368,6 +3373,7 @@ ip dns view-list split
  view corp 10
   restrict name-group 1
   restrict source access-group staff
+  restrict source vrf red                  ! clients of this VRF, "default" or "any"; repeatable. Default: the view's VRF
  view default 20
 !
 interface eth3
@@ -3562,7 +3568,24 @@ the group `bgprouter`, which is what lets their CLI use the daemon's API socket.
 existing `username NAME secret PASSWORD` (no `ssh`) is the web UI login and is unchanged.
 
 `ip ssh server vrf NAME` runs sshd only in a VRF (the management VRF): it listens on that
-VRF's interfaces and no others ([aaa.md](aaa.md#management-vrf-for-ssh)).
+VRF's interfaces and no others ([aaa.md](aaa.md#management-vrf-for-ssh)). Repeat it for more
+VRFs; `ip ssh server vrf default` is the global table.
+
+### Services in VRFs
+
+`ip ssh server vrf`, `ip dns server vrf`, `ntp vrf`, `ip http vrf`, `snmp-server vrf` and
+`tftp-server vrf` each take a VRF name or `default` and can be repeated. Without one, a
+service answers everywhere. JSON: a single VRF is the field `vrf` of `ssh`, `web`, `snmp` and
+`tftp_server`, as in older releases; several, or `default`, are the list `vrfs` (always
+the list for `dns` and `system.ntp`). A VRF that does not exist yet is a warning, not an
+error. The guide is [system.md](system.md#services-in-vrfs).
+
+```
+ip ssh server vrf mgmt
+ip ssh server vrf default
+ip dns server vrf guest
+ntp vrf guest
+```
 
 ## AAA: RADIUS and TACACS+
 

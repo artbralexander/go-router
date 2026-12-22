@@ -484,7 +484,6 @@ func TestSystemValidationRejects(t *testing.T) {
 		"line vty 0 4\n access-class 77 in\n",
 		"username bob privilege 16 secret x\n",
 		"ip http access-class 88\n",
-		"ip http vrf nosuch\n",
 	}
 	for _, b := range bad {
 		if _, err := parseIOS("hostname r1\n" + b + "end\n"); err == nil {

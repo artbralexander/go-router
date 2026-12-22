@@ -34,6 +34,7 @@ import (
 
 type cliNode struct {
 	interfaceArg bool // complete this parameter from the daemon inventory
+	vrfArg       bool // complete this parameter with the VRF names
 	newIface     bool // ...and offer the types of interface that can be created
 
 	word     string // literal keyword, or a parameter placeholder like "A.B.C.D" / "WORD"
@@ -348,6 +349,7 @@ func cliTree() *cliNode {
 					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showIPInterface(a[0]) }),
 				).do(func(c *cliCtx, _ []string) error { return c.showIPInterface("") }),
 				ipVRFShowNode(), // cli_consistency.go
+				kw("http", "Web UI", kw("server", "HTTP server", kw("status", "Address, security and the VRFs it answers in").do(func(c *cliCtx, _ []string) error { return c.showIPHTTP() }))),
 				kw("ssh", "Information on SSH").do(func(c *cliCtx, _ []string) error { return c.showIPSSH() }),
 				kw("protocols", "IP routing protocol process parameters and statistics").do(func(c *cliCtx, _ []string) error { return c.showIPProtocols() }),
 				ipSLAShowNode(), staticShowNode("ipv4"), pbrShowNode(false), // routing area (cli_track.go, cli_static.go)
@@ -795,7 +797,9 @@ func (c *cliCtx) attachEditor(ed *lineEditor, root *cliNode) {
 		return root
 	}
 	ed.help = func(line string) []string { return help(cur(), line) }
-	ed.complete = func(line string) (string, []string) { return completeWithInterfaces(cur(), line, c.interfaceNames) }
+	ed.complete = func(line string) (string, []string) {
+		return completeWithInterfaces(cur(), line, c.interfaceNames, c.vrfNames)
+	}
 	ed.ctrlZ = func() string {
 		if c.cur != nil {
 			return "end"
@@ -812,7 +816,7 @@ func (c *cliCtx) attachEditor(ed *lineEditor, root *cliNode) {
 func complete(root *cliNode, line string) (string, []string) {
 	return completeWithInterfaces(root, line, nil)
 }
-func completeWithInterfaces(root *cliNode, line string, names func() []string) (string, []string) {
+func completeWithInterfaces(root *cliNode, line string, names func() []string, vrfs ...func() []string) (string, []string) {
 	base, partial := line, ""
 	if line != "" && !strings.HasSuffix(line, " ") {
 		toks := tokenize(line)
@@ -846,6 +850,13 @@ func completeWithInterfaces(root *cliNode, line string, names func() []string) (
 	if interfaces && names != nil {
 		for _, name := range names() {
 			if interfacePrefix(name, lp) {
+				cands = append(cands, name)
+			}
+		}
+	}
+	if len(vrfs) > 0 && slices.ContainsFunc(n.children, func(ch *cliNode) bool { return ch.vrfArg }) {
+		for _, name := range vrfs[0]() {
+			if strings.HasPrefix(name, partial) {
 				cands = append(cands, name)
 			}
 		}

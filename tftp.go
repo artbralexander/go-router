@@ -9,8 +9,9 @@ package main
 // absolute file path). Clients ask for the alias, or without one for the path
 // or its base name. ACCESS-LIST, a standard (or extended) IPv4 or IPv6 access
 // list, limits the clients: denied ones get "access violation". The server
-// listens on UDP port 69 of every address (IPv4 and IPv6) in the default VRF,
-// answers read requests in octet and netascii mode, with the blksize (RFC 2348),
+// listens on UDP port 69 of every address (IPv4 and IPv6), only in the VRFs that
+// "tftp-server vrf NAME" lines name when there are any (svc_vrf.go), answers read
+// requests in octet and netascii mode, with the blksize (RFC 2348),
 // tsize and timeout (RFC 2349) options and block number roll-over for files
 // larger than 32 MiB at 512-byte blocks. Write requests are refused. VyOS:
 // "service tftp-server". Nothing listens until a file is configured.
@@ -39,6 +40,8 @@ import (
 // TFTPServerConfig is the published files.
 type TFTPServerConfig struct {
 	Files []TFTPFile `json:"files"`
+	VRF   string     `json:"vrf,omitempty"`  // tftp-server vrf NAME: answer only in this VRF
+	VRFs  []string   `json:"vrfs,omitempty"` // several VRFs, or "default" (svc_vrf.go)
 }
 
 // TFTPFile is one "tftp-server PATH [alias NAME] [ACL]".
@@ -62,6 +65,9 @@ var (
 func (t *TFTPServerConfig) validate(c *Config) error {
 	if t == nil {
 		return nil
+	}
+	if err := settleSvcVRFs("tftp-server", &t.VRF, &t.VRFs); err != nil {
+		return err
 	}
 	names := map[string]bool{}
 	for _, f := range t.Files {
@@ -140,6 +146,12 @@ func tftpGrammar() *cliNode {
 	}
 	acl := func() *cliNode { return param("WORD", "Access list of the clients allowed").set(set).key(2) }
 	return kw("tftp-server", "Publish a file with the TFTP server",
+		svcVRFNode("Answer only in this VRF (repeat for more)", func(b *iosB, v string) {
+			if b.c.TFTPServer == nil {
+				b.c.TFTPServer = &TFTPServerConfig{}
+			}
+			b.c.TFTPServer.VRFs = appendUnique(b.c.TFTPServer.VRFs, v)
+		}),
 		param("PATH", "Absolute path of the file",
 			kw("alias", "Name clients ask for",
 				param("WORD", "File alias", acl()).set(set).key(2)),
@@ -149,6 +161,9 @@ func tftpGrammar() *cliNode {
 func renderTFTP(c *Config, w func(int, string, ...any), sep func()) {
 	if c.TFTPServer == nil {
 		return
+	}
+	for _, v := range c.TFTPServer.bind() {
+		w(0, "tftp-server vrf %s", v)
 	}
 	for _, f := range c.TFTPServer.Files {
 		s := "tftp-server " + f.Path
@@ -160,7 +175,7 @@ func renderTFTP(c *Config, w func(int, string, ...any), sep func()) {
 		}
 		w(0, "%s", s)
 	}
-	if len(c.TFTPServer.Files) > 0 {
+	if len(c.TFTPServer.Files)+len(c.TFTPServer.bind()) > 0 {
 		sep()
 	}
 }
@@ -169,67 +184,91 @@ func renderTFTP(c *Config, w func(int, string, ...any), sep func()) {
 
 // TFTPStats is "show tftp-server".
 type TFTPStats struct {
-	Files    []TFTPFile `json:"files"`
-	Listen   string     `json:"listen,omitempty"`
-	Error    string     `json:"error,omitempty"`
-	Requests uint64     `json:"requests"`
-	Served   uint64     `json:"served"`
-	Denied   uint64     `json:"denied"`
-	NotFound uint64     `json:"not_found"`
-	Failed   uint64     `json:"failed"`
-	Bytes    uint64     `json:"bytes"`
-	Active   int64      `json:"active"`
+	Files     []TFTPFile    `json:"files"`
+	Listen    string        `json:"listen,omitempty"`
+	Error     string        `json:"error,omitempty"`
+	Listeners []SvcListener `json:"listeners,omitempty"`
+	Requests  uint64        `json:"requests"`
+	Served    uint64        `json:"served"`
+	Denied    uint64        `json:"denied"`
+	NotFound  uint64        `json:"not_found"`
+	Failed    uint64        `json:"failed"`
+	Bytes     uint64        `json:"bytes"`
+	Active    int64         `json:"active"`
 }
 
 type tftpServer struct {
-	c    *Config
-	conn net.PacketConn
-	addr string // listen address; tests use 127.0.0.1:0
+	conf atomic.Pointer[Config]
+	bind *vrfBinder
+	conn net.PacketConn // the socket opened last
+	addr string         // listen address; tests use 127.0.0.1:0
 	mu   sync.Mutex
-	err  string
+	ctx  context.Context // of Run: transfers end with it
 	st   struct{ requests, served, denied, notFound, failed, bytes atomic.Uint64 }
 	act  atomic.Int64
 }
 
-func newTFTPServer(c *Config, addr string) *tftpServer { return &tftpServer{c: c, addr: addr} }
+func newTFTPServer(c *Config, addr string) *tftpServer {
+	s := &tftpServer{addr: addr, ctx: context.Background()}
+	s.conf.Store(c)
+	s.bind = newVRFBinder("tftp", c.TFTPServer.bind(), udpOpener(func(dev string) ([]net.PacketConn, error) {
+		conns, err := listenSvc(dev, addr)
+		if err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		s.conn = conns[0]
+		s.mu.Unlock()
+		slog.Info("tftp server listening", "address", conns[0].LocalAddr(), "vrf", dev, "files", len(s.conf.Load().TFTPServer.Files))
+		return conns, nil
+	}, s.receive))
+	return s
+}
+
+// reconfigure takes new files, access lists and VRFs; transfers go on.
+func (s *tftpServer) reconfigure(c *Config) {
+	s.conf.Store(c)
+	s.bind.set(c.TFTPServer.bind())
+}
 
 func (s *tftpServer) stats() TFTPStats {
+	t := s.conf.Load().TFTPServer
+	out := TFTPStats{Files: t.Files, Listeners: s.bind.listeners(t.bind()), Requests: s.st.requests.Load(), Served: s.st.served.Load(),
+		Denied: s.st.denied.Load(), NotFound: s.st.notFound.Load(), Failed: s.st.failed.Load(), Bytes: s.st.bytes.Load(), Active: s.act.Load()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := TFTPStats{Files: s.c.TFTPServer.Files, Error: s.err, Requests: s.st.requests.Load(), Served: s.st.served.Load(),
-		Denied: s.st.denied.Load(), NotFound: s.st.notFound.Load(), Failed: s.st.failed.Load(), Bytes: s.st.bytes.Load(), Active: s.act.Load()}
 	if s.conn != nil {
 		out.Listen = s.conn.LocalAddr().String()
+		if strings.HasPrefix(s.addr, ":") {
+			out.Listen = "UDP port " + s.addr[1:]
+		}
 	}
 	return out
 }
 
 // Run serves until ctx ends.
 func (s *tftpServer) Run(ctx context.Context) error {
-	conn, err := net.ListenPacket("udp", s.addr)
-	if err != nil {
-		s.mu.Lock()
-		s.err = err.Error()
-		s.mu.Unlock()
+	s.mu.Lock()
+	s.ctx = ctx
+	s.mu.Unlock()
+	defer s.bind.closeAll()
+	s.bind.set(s.conf.Load().TFTPServer.bind())
+	if err := s.bind.sync(); err != nil {
 		return fmt.Errorf("tftp server: %w", err)
 	}
+	return s.bind.run(ctx)
+}
+
+// receive starts a transfer for each request on a socket until it is closed.
+func (s *tftpServer) receive(conn net.PacketConn) error {
 	s.mu.Lock()
-	s.conn, s.err = conn, ""
+	ctx := s.ctx
 	s.mu.Unlock()
-	go func() { <-ctx.Done(); conn.Close() }()
-	slog.Info("tftp server listening", "address", conn.LocalAddr(), "files", len(s.c.TFTPServer.Files))
 	buf := make([]byte, 1500)
 	for {
 		n, from, err := conn.ReadFrom(buf)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return fmt.Errorf("tftp server: %w", err)
-		}
-		ua, ok := from.(*net.UDPAddr)
-		if !ok {
-			continue
+			return err
 		}
 		req := slices.Clone(buf[:n])
 		s.st.requests.Add(1)
@@ -241,7 +280,7 @@ func (s *tftpServer) Run(ctx context.Context) error {
 		s.act.Add(1)
 		go func() {
 			defer s.act.Add(-1)
-			s.serve(ctx, conn, ua, req)
+			s.serve(ctx, conn, from, req)
 		}()
 	}
 }
@@ -293,12 +332,13 @@ func parseTFTPRequest(b []byte) (r tftpRequest, err error) {
 
 // lookup finds the file a client asks for; denied is set when the access list refuses it.
 func (s *tftpServer) lookup(name string, client netip.Addr) (f TFTPFile, found, denied bool) {
-	for _, x := range s.c.TFTPServer.Files {
+	c := s.conf.Load()
+	for _, x := range c.TFTPServer.Files {
 		if !slices.Contains(x.names(), name) {
 			continue
 		}
 		if x.ACL != "" {
-			prog, _ := lookupACL(s.c.Firewall, x.ACL, client.Is6())
+			prog, _ := lookupACL(c.Firewall, x.ACL, client.Is6())
 			if prog == nil {
 				return x, true, true
 			}
@@ -330,21 +370,25 @@ func netascii(b []byte) []byte {
 	return out.Bytes()
 }
 
-func (s *tftpServer) serve(ctx context.Context, main net.PacketConn, client *net.UDPAddr, b []byte) {
+func (s *tftpServer) serve(ctx context.Context, main net.PacketConn, from net.Addr, b []byte) {
+	client, ok := udpSource(from)
+	if !ok {
+		return
+	}
 	req, err := parseTFTPRequest(b)
 	if err != nil {
 		s.st.failed.Add(1)
-		tftpSendError(main, client, 4, err.Error())
+		tftpSendError(main, from, 4, err.Error())
 		return
 	}
 	if req.op == tftpWRQ {
 		s.st.denied.Add(1)
-		tftpSendError(main, client, 2, "this server is read-only")
+		tftpSendError(main, from, 2, "this server is read-only")
 		return
 	}
 	if req.op != tftpRRQ || (req.mode != "octet" && req.mode != "netascii") {
 		s.st.failed.Add(1)
-		tftpSendError(main, client, 4, "only read requests in octet or netascii mode")
+		tftpSendError(main, from, 4, "only read requests in octet or netascii mode")
 		return
 	}
 	ca, _ := netip.AddrFromSlice(client.IP)
@@ -352,25 +396,25 @@ func (s *tftpServer) serve(ctx context.Context, main net.PacketConn, client *net
 	switch {
 	case !found:
 		s.st.notFound.Add(1)
-		tftpSendError(main, client, 1, "file not found")
+		tftpSendError(main, from, 1, "file not found")
 		return
 	case denied:
 		s.st.denied.Add(1)
 		slog.Debug("tftp: client denied by the access list", "client", client, "file", req.file)
-		tftpSendError(main, client, 2, "access violation")
+		tftpSendError(main, from, 2, "access violation")
 		return
 	}
 	data, err := os.ReadFile(f.Path)
 	if err != nil {
 		s.st.notFound.Add(1)
 		slog.Warn("tftp: cannot read a published file", "path", f.Path, "err", err)
-		tftpSendError(main, client, 1, "file not found")
+		tftpSendError(main, from, 1, "file not found")
 		return
 	}
 	if req.mode == "netascii" {
 		data = netascii(data)
 	}
-	conn, err := net.DialUDP("udp", nil, client) // a new port for the transfer (TID)
+	conn, err := svcReplyDialer(from).Dial("udp", client.String()) // a new port for the transfer (TID)
 	if err != nil {
 		s.st.failed.Add(1)
 		return
@@ -477,7 +521,10 @@ func (c *cliCtx) printTFTP(st TFTPStats) {
 	if st.Error != "" {
 		fmt.Fprintf(c.out, "TFTP server not running: %s\n", st.Error)
 	} else {
-		fmt.Fprintf(c.out, "TFTP server listening on %s, %d transfers active\n", st.Listen, st.Active)
+		fmt.Fprintf(c.out, "TFTP server listening on %s, %d transfers active\n", orStr(st.Listen, "no socket"), st.Active)
+	}
+	if len(st.Listeners) > 0 {
+		fmt.Fprintf(c.out, "Answering in: %s\n", svcListenText(st.Listeners))
 	}
 	t := c.tab()
 	fmt.Fprintln(t, "File\tAlias\tAccess list")

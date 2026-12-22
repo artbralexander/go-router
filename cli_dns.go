@@ -46,6 +46,9 @@ func (c *cliCtx) showDNS() error {
 		fmt.Fprintf(c.out, ", search list %s", strings.Join(s.Search, " "))
 	}
 	fmt.Fprintf(c.out, "\nClients: %s\n", s.Access)
+	if len(s.VRFs) > 0 {
+		fmt.Fprintf(c.out, "VRFs: only %s\n", strings.Join(s.VRFs, ", "))
+	}
 	var opts []string
 	if s.Rebind {
 		opts = append(opts, "rebinding protection")
@@ -73,6 +76,9 @@ func (c *cliCtx) showDNS() error {
 		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", l.Address, dashIfEmpty(l.Interface), dashIfEmpty(l.VRF), l.State)
 	}
 	w.Flush()
+	for _, m := range s.Warnings {
+		fmt.Fprintf(c.out, "%% Warning: %s\n", m)
+	}
 	fmt.Fprintln(c.out, "\nViews:")
 	w = c.tab()
 	for _, v := range s.Views {

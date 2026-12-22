@@ -322,6 +322,9 @@ func (c *cliCtx) showNTPStatus() error {
 			fmt.Fprintf(c.out, ", master stratum %d", st.Master)
 		}
 		fmt.Fprintln(c.out)
+		if len(st.Listeners) > 0 {
+			fmt.Fprintf(c.out, "answering in: %s\n", svcListenText(st.Listeners))
+		}
 	case st.ServeError != "":
 		fmt.Fprintf(c.out, "serving time failed: %s\n", st.ServeError)
 	}

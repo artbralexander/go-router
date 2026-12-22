@@ -93,6 +93,10 @@ How the client works:
   clock is synchronised; a kernel built with `CONFIG_RTC_SYSTOHC` then also keeps the
   hardware clock in step.
 
+**Where it serves.** `ntp vrf NAME|default` (repeatable) limits the NTP server to the VRFs
+named; see [Services in VRFs](#services-in-vrfs). It does not affect the client, whose
+servers take `vrf NAME` themselves.
+
 Show commands: `show ntp associations [detail]` and `show ntp status`. The JSON is at
 `GET /api/ntp`.
 
@@ -188,13 +192,73 @@ ip http vrf mgmt
   for the web UI, again in the server, which answers `403 access from this address is not
   permitted`. Loopback is always allowed, so the router cannot lock itself out locally.
   `nft list table inet bgprouter_mgmt` shows the rules with counters.
-- `ip http vrf NAME` binds the web UI to a VRF (a management VRF): it then only answers on
-  that VRF's interfaces. NTP servers and syslog hosts take `vrf NAME` too. sshd cannot be
-  bound to a VRF yet: restrict it with `ip ssh listen-address` and `access-class`.
+- `ip http vrf NAME` and `ip ssh server vrf NAME` choose the VRFs the web UI and SSH answer
+  in; see [Services in VRFs](#services-in-vrfs).
 - `exec-timeout MINUTES [SECONDS]` logs a CLI session out after that long without input;
   `exec-timeout 0` (the default) never does. `line vty` applies to SSH sessions (the
   CLI sees `SSH_CONNECTION`), `line console 0` to the others. The CLI restores the
   terminal and prints `% Session idle timeout expired`.
+
+## Services in VRFs
+
+SSH, the DNS forwarder, the NTP server, the web UI, the SNMP agent and the TFTP server can
+each be bound to the VRFs you choose. Every line names one VRF, or `default` for the global
+table, and lines add up:
+
+```
+ip ssh server vrf mgmt            ! SSH only in VRF mgmt
+ip http vrf mgmt
+snmp-server vrf mgmt
+ip dns server vrf default         ! DNS for the global table and VRF guest
+ip dns server vrf guest
+ntp access-group serve-only 10
+ntp vrf default                   ! time for the global table only
+tftp-server vrf voice
+```
+
+| Service | Command | Also needs |
+|---|---|---|
+| SSH | `ip ssh server vrf NAME\|default` | (the line enables `ip ssh server`) |
+| DNS forwarder | `ip dns server vrf NAME\|default` | `ip dns server` |
+| NTP server | `ntp vrf NAME\|default` | `ntp access-group serve-only ACL` |
+| Web UI | `ip http vrf NAME\|default` | `ip http server` |
+| SNMP agent | `snmp-server vrf NAME\|default` | a community or user |
+| TFTP server | `tftp-server vrf NAME\|default` | a `tftp-server PATH` line |
+
+- **Without a line nothing changes:** the service answers in the global table and in every
+  VRF (the router runs with `net.ipv4.tcp_l3mdev_accept=1` and `udp_l3mdev_accept=1`). The
+  DNS forwarder then follows its listen addresses ([dns.md](dns.md#where-it-listens-and-who-may-ask)).
+- **With lines, only there,** over IPv4 and IPv6. `vrf default` alone means the global table
+  and no VRF. `no ... vrf NAME` takes one VRF away; removing the last line returns the
+  service to every VRF. No VRF can be called `default`.
+- Everything else still applies in each VRF: access classes, the DNS client ACL and views,
+  NTP authentication and access group, `ip ssh listen-address` and the web listen address.
+  The accept rules the router adds under `input-policy drop` cover the chosen VRFs only.
+- **Changes are made in place.** Adding or removing a VRF does not touch the service's
+  sockets in the others. For SSH, only the listening `sshd` process is replaced:
+  established sessions stay, also those in a VRF that was just removed.
+- **A VRF that does not exist is not an error.** The CLI and the log warn, the service waits,
+  and it answers there within a few seconds of the VRF appearing. The same goes for a VRF
+  that is deleted and created again. If *all* the VRFs of `ip ssh server vrf` are missing,
+  nobody can log in over SSH; the warning says so. Add `ip ssh server vrf default` until the
+  VRF works, or keep a console.
+- Show commands say where each service answers: `show ip ssh`, `show dns`, `show ntp status`,
+  `show ip http server status`, `show snmp`, `show tftp-server` (for example `Answering in: mgmt, lab (waiting: no such VRF)`).
+- **Listen addresses:** `ip ssh listen-address A` is used in each chosen VRF that has A. The
+  web UI has a single listen address: with `ip http vrf default` it must be `0.0.0.0`, `[::]`
+  or an address of the global table; with VRFs only, one that every chosen VRF has.
+
+How it works: with VRFs only, there is one socket per VRF, bound to the VRF device. A socket
+cannot be bound to "no VRF", and next to per-VRF listeners an unbound one on the same port is
+refused, so with `default` the service has one unbound socket, and the nftables table
+`inet bgprouter_svcvrf` drops packets for its port that arrive in a VRF that was not chosen.
+The rules match every VRF device, so a VRF created later is closed from its first packet.
+Replies leave from the address that was asked, in the VRF the question came from. On
+`dataplane vpp` these are router-local sockets behind the mirror interfaces, and work the
+same way.
+
+Lab: `bash lab/svcvrf/verify.sh` (a client in the global table and in each VRF, every
+service, IPv4 and IPv6, live changes).
 
 ## Logging
 

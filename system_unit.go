@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -25,9 +24,10 @@ import (
 
 // systemRuntime is what the system units keep (Router.sys).
 type systemRuntime struct {
-	mu      sync.Mutex
-	ntp     *ntpEngine
-	webAuth atomic.Pointer[webAuth]
+	mu        sync.Mutex
+	ntp       *ntpEngine
+	ntpServer atomic.Pointer[ntpServer]
+	webAuth   atomic.Pointer[webAuth]
 }
 
 // sshPrivileges are the SSH users' levels for the local API socket (mgmt.go), set
@@ -163,7 +163,15 @@ func (r *Router) systemUnits(old, target *Config, add func(*unit) *unit) {
 		start:  func(c *Config) error { return r.startResolver(c) },
 		update: func(_, c *Config) error { r.stopUnit("resolver"); return r.startResolver(c) }})
 	ntp := add(&unit{name: "ntp", class: classResource, deps: append(vrfDeps(old), vrfDeps(target)...),
-		spec: func(c *Config) any { return sys(c).NTP },
+		spec: func(c *Config) any {
+			n := sys(c).NTP
+			if n == nil {
+				return nil
+			}
+			x := *n
+			x.ServeACL, x.VRFs = "", nil // the server's, below
+			return &x
+		},
 		start: func(c *Config) error {
 			return r.startNTP(c, newNTPEngine(c.System.NTP, newKernelClock()))
 		}})
@@ -178,6 +186,57 @@ func (r *Router) systemUnits(old, target *Config, add func(*unit) *unit) {
 			e.setConfig(c.System.NTP) // servers that stay keep their samples
 		}
 		return r.startNTP(c, e)
+	}
+	// the server has its own sockets: changing the client side does not close them
+	srv := add(&unit{name: "ntp-server", class: classResource, deps: []string{"ntp", "service-vrfs"},
+		spec: func(c *Config) any {
+			n := sys(c).NTP
+			if n == nil || n.ServeACL == "" {
+				return nil
+			}
+			var lists []any // their entries decide who is served
+			if c.Firewall != nil {
+				for _, l := range c.Firewall.AccessLists {
+					if l.Name == n.ServeACL {
+						lists = append(lists, l)
+					}
+				}
+				for _, l := range c.Firewall.IPv6AccessLists {
+					if l.Name == n.ServeACL {
+						lists = append(lists, l)
+					}
+				}
+			}
+			return struct {
+				ACL   string
+				VRFs  []string
+				Lists []any
+			}{n.ServeACL, n.VRFs, lists}
+		},
+		start: func(c *Config) error {
+			if r.super == nil || r.ctx == nil {
+				return nil
+			}
+			s := newNTPServer(r.ntpEngine, c.System.NTP.bind(), ntpPermit(c))
+			r.sys.ntpServer.Store(s)
+			r.onStop("ntp-server", func() { r.sys.ntpServer.Store(nil) })
+			err := s.bind.sync()
+			r.onStop("ntp-server", s.bind.closeAll)
+			if err != nil {
+				if err = r.optional("ntp-server", fmt.Errorf("ntp server: %w", err)); err != nil {
+					return err
+				}
+			}
+			r.launch("ntp-server", "ntp-server", s.run)
+			return nil
+		}})
+	srv.update = func(_, c *Config) error {
+		s := r.sys.ntpServer.Load()
+		if s == nil {
+			return srv.start(c)
+		}
+		s.set(c.System.NTP.bind(), ntpPermit(c))
+		return nil
 	}
 	same(&unit{name: "logging", class: classUpdate, deps: append(vrfDeps(old), vrfDeps(target)...),
 		spec: func(c *Config) any {
@@ -332,8 +391,7 @@ func (r *Router) wanDNS() []netip.Addr {
 
 // ---------------------------------------------------------------- NTP
 
-func (r *Router) startNTP(c *Config, e *ntpEngine) error {
-	n := c.System.NTP
+func (r *Router) startNTP(_ *Config, e *ntpEngine) error {
 	r.sys.mu.Lock()
 	r.sys.ntp = e
 	r.sys.mu.Unlock()
@@ -346,29 +404,19 @@ func (r *Router) startNTP(c *Config, e *ntpEngine) error {
 		return nil
 	}
 	r.launch("ntp", "ntp", e.run)
-	if n.ServeACL != "" {
-		v4, _ := compileMgmtACL(c, n.ServeACL, false)
-		v6, _ := compileMgmtACL(c, n.ServeACL, true)
-		permit := func(a netip.Addr) bool {
-			if a.Is4() || a.Is4In6() {
-				return v4 != nil && v4.permits(a)
-			}
-			return v6 != nil && v6.permits(a)
-		}
-		conn, err := net.ListenPacket("udp", ":123")
-		e.mu.Lock()
-		e.serving, e.serveErr = err == nil, ""
-		if err != nil {
-			e.serveErr = err.Error()
-		}
-		e.mu.Unlock()
-		if err != nil {
-			return r.optional("ntp", fmt.Errorf("ntp server: %w", err))
-		}
-		r.onStop("ntp", func() { conn.Close() })
-		r.launch("ntp", "ntp-server", func(ctx context.Context) error { return e.serveLoop(ctx, conn, permit) })
-	}
 	return nil
+}
+
+// ntpPermit is "ntp access-group serve-only" as a function.
+func ntpPermit(c *Config) func(netip.Addr) bool {
+	v4, _ := compileMgmtACL(c, c.System.NTP.ServeACL, false)
+	v6, _ := compileMgmtACL(c, c.System.NTP.ServeACL, true)
+	return func(a netip.Addr) bool {
+		if a.Is4() || a.Is4In6() {
+			return v4 != nil && v4.permits(a)
+		}
+		return v6 != nil && v6.permits(a)
+	}
 }
 
 func (r *Router) ntpEngine() *ntpEngine {
@@ -449,7 +497,11 @@ func (r *Router) registerSystemAPI(mux *http.ServeMux) {
 			http.Error(w, "ntp is not configured", http.StatusNotFound)
 			return
 		}
-		js(w, e.status())
+		st := e.status()
+		if s := r.sys.ntpServer.Load(); s != nil {
+			s.fill(&st)
+		}
+		js(w, st)
 	})
 	mux.HandleFunc("GET /api/logging", func(w http.ResponseWriter, _ *http.Request) { js(w, logs.status()) })
 	mux.HandleFunc("POST /api/logs/clear", func(w http.ResponseWriter, req *http.Request) {
@@ -542,5 +594,7 @@ func (a *allowList) system() {
 	if a.c.System == nil || a.c.System.NTP == nil || a.c.System.NTP.ServeACL == "" {
 		return
 	}
-	a.add("ntp server", "%sudp dport 123", a.notWAN())
+	for _, in := range a.boundMatches(a.c.System.NTP.bind()) {
+		a.add("ntp server", "%sudp dport 123", in)
+	}
 }
