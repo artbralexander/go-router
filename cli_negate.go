@@ -11,6 +11,12 @@ import (
 // the "no" a silent no-op. Removing a routing process also takes its interface
 // statements with it, as IOS does.
 func (s *cfgSession) negateCascade(canon []string) {
+	if n := len(s.stack); n > 0 && len(canon) >= 3 && strings.HasPrefix(s.stack[n-1].text, "interface ") &&
+		canon[0] == "ip" && canon[1] == "router" && canon[2] == "isis" {
+		// "isis metric 20" on its own runs IS-IS on the interface
+		s.stack[n-1].children = slices.DeleteFunc(s.stack[n-1].children, func(c *cfgLine) bool { return strings.HasPrefix(c.text, "isis ") })
+		return
+	}
 	if s.mode() != modeGlobal || len(canon) < 2 {
 		return
 	}

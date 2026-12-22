@@ -42,6 +42,8 @@ In `configure terminal`:
   Removing some settings takes with it the lines that would otherwise bring it back:
   - `no router ospf N` (the last OSPF process) removes every interface `ip ospf ...`
     line, as IOS does; `no ipv6 router ospf N` likewise removes `ipv6 ospf ...` lines.
+  - `no ip router isis` on an interface removes its `isis ...` lines, which would keep
+    IS-IS running there.
   - `no zone security Z` removes `zone-member security Z` from the interfaces.
   - `no lldp run` removes `lldp timer` and `lldp holdtime`; `no spanning-tree mode`
     removes the other global `spanning-tree` lines. Both would turn the feature back on.

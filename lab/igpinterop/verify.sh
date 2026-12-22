@@ -23,12 +23,23 @@ frr() { docker exec "iio-$1" vtysh -c "$2"; }
 FN
 export BASH_ENV=/tmp/iio-fn.sh
 docker compose up -d --force-recreate >/dev/null 2>&1
+sleep 3
+for c in go fa fc fd host; do
+	[ "$(docker inspect -f '{{.State.Running}}' iio-$c 2>/dev/null)" = true ] || { echo "iio-$c is not running:"; docker logs iio-$c 2>&1 | tail -5; exit 2; }
+done
 
 echo "== OSPFv2 with opaque LSAs in FRR's database =="
-wait_for 90 "FRR fa originates opaque LSAs (precondition)" bash -c 'frr fa "show ip ospf database" | grep -q "Area-Local Opaque"'
-wait_for 60 "go-router: fa Full" bash -c 'go "show ip ospf neighbor" | grep -qi "10.87.0.3 .*full"'
-wait_for 30 "FRR fa: go-router Full" bash -c 'frr fa "show ip ospf neighbor" | grep -q "10.87.0.2 .*Full"'
+wait_for 90 "go-router: fa Full" bash -c 'go "show ip ospf neighbor" | grep -qi "10.87.0.3 .*full"'
+wait_for 60 "FRR fa originates opaque LSAs (precondition)" bash -c 'frr fa "show ip ospf database" | grep -A9 "Area-Local Opaque-LSA (Area 0.0.0.0)" | grep -q "10.87.0.3"'
 wait_for 30 "go-router's database shows fa's type 10 LSAs" bash -c 'go "show ip ospf database" | grep -A9 "Type-10 Area-Local Opaque" | grep -q "10.87.0.3"'
+# FRR makes them only once it has an opaque-capable neighbor, so the first database
+# exchange carried none: form the adjacency again
+frr() { docker exec "iio-$1" vtysh -c "$2"; }
+frr fa "clear ip ospf neighbor" >/dev/null 2>&1
+sleep 3
+check "FRR fa still has opaque LSAs (precondition)" bash -c 'frr fa "show ip ospf database" | grep -A9 "Area-Local Opaque-LSA (Area 0.0.0.0)" | grep -q "10.87.0.3"'
+wait_for 60 "FRR fa: go-router Full again, with opaque LSAs in the database exchange" bash -c 'frr fa "show ip ospf neighbor" | grep -q "10.87.0.2 .*Full"'
+wait_for 30 "go-router: fa Full again" bash -c 'go "show ip ospf neighbor" | grep -qi "10.87.0.3 .*full"'
 wait_for 60 "FRR fc: Full with go-router in area 1" bash -c 'frr fc "show ip ospf neighbor" | grep -q "10.87.0.2 .*Full"'
 
 echo "== forwarding addresses =="

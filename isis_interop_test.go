@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"io"
 	"net"
 	"net/netip"
 	"testing"
@@ -179,5 +180,19 @@ func TestISISEqualCostThroughLAN(t *testing.T) {
 	a, b := isisNode{0, 0, 0, 0, 0, 1}, isisNode{0, 0, 0, 0, 0, 9, 3}
 	if !nodeBefore(b, a) || nodeBefore(a, b) || !nodeBefore(a, isisNode{0, 0, 0, 0, 0, 2}) {
 		t.Error("pseudonodes come first at equal distance")
+	}
+}
+
+func TestISISNoIPRouterISISStopsIt(t *testing.T) {
+	text := "router-id 192.0.2.1\ninterface eth0\n ip address 192.0.2.1 255.255.255.0\n ip router isis\n isis metric 20\n isis priority 5\ninterface eth1\n ip address 198.51.100.1 255.255.255.0\n ip router isis\n isis metric 30\nrouter isis\n net 49.0001.0000.0000.0001.00\n"
+	s := &cfgSession{c: &cliCtx{out: io.Discard}, exec: cliTree(), tree: parseCfgTree(text), modes: []string{modeGlobal, modeIf}}
+	s.stack = []*cfgLine{s.tree[1]}
+	s.negate("ip router isis")
+	c, err := parseIOS(renderCfgTree(s.tree))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.ISIS.Interfaces) != 1 || c.ISIS.Interfaces[0].Name != "eth1" || c.ISIS.Interfaces[0].Metric != 30 {
+		t.Errorf("IS-IS interfaces: %+v, want eth1 only", c.ISIS.Interfaces)
 	}
 }

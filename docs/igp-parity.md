@@ -36,6 +36,7 @@ those marked with a star against FRR; the others have unit tests only.
 | IS-IS * | No adjacency with a neighbor without the three-way handshake | Up when heard, as RFC 5303 says |
 | IS-IS * | With narrow metrics, a point-to-point link metric above 63 gave no routes at all | The capped metric is used |
 | IS-IS | The up/down bit of narrow prefixes was ignored; metrics above the RFC 5305 limits were used | Honoured; such links and prefixes are not used |
+| IS-IS | `no ip router isis` did nothing on an interface with another `isis ...` line | Stops IS-IS there and removes those lines |
 | IS-IS | CSNP ranges left gaps, and CSNPs and PSNPs did not fit links with an MTU below 1500 | Contiguous ranges, sized to the circuit |
 
 ## OSPFv2
