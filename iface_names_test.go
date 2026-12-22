@@ -96,3 +96,52 @@ func TestSubInterface(t *testing.T) {
 		}
 	}
 }
+
+// TestIfaceNamesInsideSecrets: password hashes and keys can contain what looks like an
+// interface name between two punctuation characters. They must be the same after a save.
+func TestIfaceNamesInsideSecrets(t *testing.T) {
+	for _, secret := range []string{
+		"$6$ETlGqqGFSHnvETlG$z1c2zXmyVehRgcHapxfUVRCaqH5.9hw5PajnfFD74fZWT/Z6POQ9vm19ao8.Po9/gEwVsRnx0IUqHRXSQONRQ0",
+		"$6$abc$x.po9/y", "$6$abc$x/Lo5.y", "$6$abc$x.lo5", "$6$abc$x.VLAN7/y", "$6$abc$x.vlan7/y", "$6$Gi0/0/1.x", "$6$abc$x/eth3.y",
+	} {
+		for _, naming := range []string{"", "service interface-naming cisco\n"} {
+			c, err := parseIOS("router-id 192.0.2.1\n" + naming + "ip ssh server\nusername ops ssh secret " + secret + "\n")
+			if err != nil {
+				t.Fatalf("%q: %v", secret, err)
+			}
+			if got := c.SSH.Users[0].Secret; got != secret {
+				t.Errorf("%q loaded as %q", secret, got)
+			}
+			again, err := parseIOS(renderIOS(c))
+			if err != nil {
+				t.Fatalf("%q: %v", secret, err)
+			}
+			if got := again.SSH.Users[0].Secret; got != secret {
+				t.Errorf("%q is %q after a save", secret, got)
+			}
+		}
+	}
+	for _, pw := range []string{"Po9/a", "a/PO12", "x.Lo5", "k+vlan7/=="} {
+		c, err := parseIOS("router-id 192.0.2.1\nservice interface-naming cisco\nrouter bgp 65001\n neighbor 192.0.2.2 remote-as 65002\n neighbor 192.0.2.2 password " + pw + "\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := parseIOS(renderIOS(c))
+		if err != nil || c.BGP.Neighbors[0].Password != pw || again.BGP.Neighbors[0].Password != pw {
+			t.Errorf("BGP password %q: %v, loaded as %q", pw, err, c.BGP.Neighbors[0].Password)
+		}
+	}
+	// saved by an older release with Cisco names: the hash had "/po3." and "/eth1."
+	c, err := parseIOS("router-id 192.0.2.1\nservice interface-naming cisco\nip ssh server\nusername ops ssh secret $6$abc$x/Port-channel3.y/GigabitEthernet0/0/1.z\n")
+	if err != nil || c.SSH.Users[0].Secret != "$6$abc$x/po3.y/eth1.z" {
+		t.Errorf("older save: %v %+v", err, c.SSH)
+	}
+}
+
+func TestIfaceNamesBetweenSeparators(t *testing.T) {
+	in := "neighbor fe80::1%eth1 remote-as 65001\nshow x eth0,eth1.5,vlan10\nset \"eth2\"\n"
+	want := "neighbor fe80::1%GigabitEthernet0/0/1 remote-as 65001\nshow x GigabitEthernet0/0/0,GigabitEthernet0/0/1.5,Vlan10\nset \"GigabitEthernet0/0/2\"\n"
+	if got := ifaceTextToCisco(in); got != want || ifaceTextToLinux(got) != in {
+		t.Errorf("got %q", got)
+	}
+}

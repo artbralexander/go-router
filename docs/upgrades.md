@@ -335,3 +335,47 @@ now follow the RFCs, IOS and FRR:
   routes that stayed inside the NSSA may appear outside. Filter them with a `route-map`
   on the `redistribute` line if that is not wanted.
 - **IS-IS** links with metric 16777215 and prefixes above 0xFE000000 are not used.
+
+### nexthop-vrf with a VRF of the operating system
+
+**Fixed after 0.3.0.** A static route with an interface and `nexthop-vrf NAME` loads again when
+the configuration does not define the VRF `NAME`, because something else on the host created
+it. Builds since December 18, 2026 refused such a configuration at startup (`nexthop-vrf NAME
+is not defined`). Without an interface the VRF must still be defined.
+
+### PPPoE default route
+
+**Changed after 0.3.0.** The default routes of `ppp default-route` are now candidates in the
+routing table (protocol `pppoe`, distance 19), written to the kernel by the router. Before,
+pppd installed them without the routing table knowing: any other default route the router had
+(leaked from a VRF, DHCP, OSPF, BGP, a floating static) displaced the session's, and when
+that one was withdrawn no default was left until the next redial.
+
+- Nothing is translated; `ppp default-route` and the JSON field `default_route` are unchanged.
+- **Check before upgrading** if the table has another default route next to the session's: the
+  session now wins over eBGP, OSPF, IS-IS, iBGP, DHCP, leaked routes and static routes with a
+  distance above 19. To prefer such a default over the session, replace `ppp default-route` by
+  `ip route 0.0.0.0 0.0.0.0 pppoe0 250` (and `ipv6 route ::/0 pppoe0 250`), or give the static
+  route a distance below 19. While the session's default is selected, a static or BGP default
+  behind it is not redistributed, as for any route that is not selected.
+- The router advertises nothing new: the route is not redistributed or leaked, and does not
+  trigger `default-information originate`. See [home-router.md](home-router.md#pppoe).
+- A multi-WAN uplink with `ip next-hop interface` now gets its default route in the main table,
+  as documented; before, the kernel only had one there with `ppp default-route`.
+- Changing the route targets of a VRF without `rd` or `vni` no longer restarts the VRF, and a
+  VRF that is rebuilt redials only the PPPoE sessions that use it, not all of them.
+
+### Secrets that contain an interface name
+
+**Fixed after 0.3.0.** Password hashes, keys and passwords are no longer changed when they
+contain something like `Po9`, `Lo5` or `Vlan7` between two punctuation characters (`.`, `/`,
+`+`, `=`, `$`). The router took it for an interface name and wrote it in its own spelling
+(`...8.Po9/g...` became `...8.po9/g...`), so that the password no longer worked after a save or
+a reload. Few secrets are affected, but which ones is chance. Nothing else changes: interface
+names are still accepted in every spelling, as words of their own.
+
+- A secret that an older release changed cannot be recovered: if a login or key fails, enter
+  it again. With `service interface-naming cisco`, long names saved inside a secret
+  (`Port-channel3`, `GigabitEthernet0/0/1`) are turned back when the configuration is loaded.
+- A password that is nothing but an interface name (`Vlan10`) is still stored in the router's
+  spelling (`vlan10`), as before. Do not use one.
