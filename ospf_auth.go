@@ -12,11 +12,16 @@ import (
 
 // OSPFAuth is the authentication of one OSPFv2 interface (RFC 2328 appendix D).
 type OSPFAuth struct {
-	Type  string `json:"type"`             // simple | md5 | key-chain
+	Type  string `json:"type"`             // simple | md5 | key-chain | null (none, whatever the area says)
 	Key   string `json:"key"`              // up to 8 bytes (simple) or 16 bytes (md5)
 	KeyID int    `json:"key_id,omitempty"` // md5 key identifier, 0-255
 	// KeyChain names the "key chain" of type key-chain (RFC 5709, ospf_keychain.go).
 	KeyChain string `json:"key_chain,omitempty"`
+	// MoreKeys are further MD5 keys, oldest first. The last one signs, every one is
+	// accepted (ospf_ifopts.go).
+	MoreKeys []OSPFMD5Key `json:"more_keys,omitempty"`
+
+	digest bool // Key came from message-digest-key (while parsing IOS text)
 }
 
 func (a *OSPFAuth) validate(where string) error {
@@ -34,6 +39,17 @@ func (a *OSPFAuth) validate(where string) error {
 		}
 		if a.KeyID < 0 || a.KeyID > 255 {
 			return fmt.Errorf("%s: md5 key id must be 0-255", where)
+		}
+		ids := map[int]bool{a.KeyID: true}
+		for _, k := range a.MoreKeys {
+			if k.Key == "" || len(k.Key) > 16 || k.KeyID < 0 || k.KeyID > 255 || ids[k.KeyID] {
+				return fmt.Errorf("%s: md5 key %d: keys have 1-16 characters and distinct ids 0-255", where, k.KeyID)
+			}
+			ids[k.KeyID] = true
+		}
+	case "null":
+		if a.Key != "" {
+			return fmt.Errorf("%s: null authentication has no key", where)
 		}
 	case "key-chain": // ospf_keychain.go
 		if a.KeyChain == "" || a.Key != "" {
@@ -89,9 +105,10 @@ func sealOSPF(pkt []byte, a *OSPFAuth, seq uint32) []byte {
 		}
 		binary.BigEndian.PutUint16(pkt[12:], 0) // no checksum with cryptographic authentication
 		binary.BigEndian.PutUint16(pkt[14:], 2)
-		pkt[16], pkt[17], pkt[18], pkt[19] = 0, 0, byte(a.KeyID), 16
+		k := a.sendKey()
+		pkt[16], pkt[17], pkt[18], pkt[19] = 0, 0, byte(k.KeyID), 16
 		binary.BigEndian.PutUint32(pkt[20:], seq)
-		sum := md5.Sum(append(append([]byte(nil), pkt...), padKey(a.Key, 16)...))
+		sum := md5.Sum(append(append([]byte(nil), pkt...), padKey(k.Key, 16)...))
 		pkt = append(pkt, sum[:]...)
 	}
 	return pkt
@@ -128,10 +145,11 @@ func openOSPF(pkt []byte, a *OSPFAuth, last map[uint32]uint32) (_ []byte, err er
 			if alen != 16 || n < 24 || len(pkt) < n+alen {
 				return nil, errors.New("bad md5 authentication length")
 			}
-			if int(pkt[18]) != a.KeyID {
+			k, ok := a.md5Key(int(pkt[18]))
+			if !ok {
 				return nil, fmt.Errorf("unknown md5 key id %d", pkt[18])
 			}
-			sum := md5.Sum(append(append([]byte(nil), pkt[:n]...), padKey(a.Key, 16)...))
+			sum := md5.Sum(append(append([]byte(nil), pkt[:n]...), padKey(k.Key, 16)...))
 			if subtle.ConstantTimeCompare(sum[:], pkt[n:n+16]) != 1 {
 				return nil, errors.New("bad md5 digest")
 			}

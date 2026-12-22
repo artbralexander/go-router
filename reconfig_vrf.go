@@ -41,14 +41,6 @@ func (r *Router) startVRFs(c *Config) error {
 		return err
 	}
 	m := newVRFs(r.bgp, c.policy, dp, vtep)
-	if r.bgp != nil {
-		// let the default instance's listener accept sessions arriving in VRFs
-		for _, k := range []string{"net/ipv4/tcp_l3mdev_accept", "net/ipv4/udp_l3mdev_accept"} {
-			if err := writeSysctl(k, "1"); err != nil {
-				m.log.Warn("sysctl", "key", k, "err", err)
-			}
-		}
-	}
 	if !r.mplsOn.Load() {
 		for _, v := range c.VRFs {
 			if v.RD != "" {
