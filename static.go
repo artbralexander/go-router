@@ -613,12 +613,7 @@ func vrfStaticBFD(c *Config) bool {
 
 // vrfStaticBFD gives a VRF's static route manager the BFD engine. Its sessions
 // send from sockets bound to the VRF device; the engine's one listener is in no VRF,
-// so it needs udp_l3mdev_accept to receive the answers (bfd_vrf.go).
+// so it needs udp_l3mdev_accept to receive the answers (bfd_vrf.go, l3mdev.go).
 func (r *Router) vrfStaticBFD(s *staticLinks, c *Config) {
 	s.bfd = func() *BFD { r.ensureBFD(c); return r.bfd }
-	if vrfStaticBFD(c) {
-		if err := writeSysctl("net/ipv4/udp_l3mdev_accept", "1"); err != nil {
-			slog.Warn("sysctl", "key", "net/ipv4/udp_l3mdev_accept", "err", err)
-		}
-	}
 }

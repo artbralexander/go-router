@@ -163,14 +163,6 @@ func (r *Router) applyStatic(c *Config) {
 		r.st.static = s
 	}
 	s.links.bfd = func() *BFD { r.ensureBFD(c); return r.bfd }
-	if leaksToVRF(c.StaticRoutes) {
-		// sessions to a peer behind an interface in another VRF arrive there
-		for _, k := range []string{"net/ipv4/tcp_l3mdev_accept", "net/ipv4/udp_l3mdev_accept"} {
-			if err := writeSysctl(k, "1"); err != nil {
-				slog.Warn("sysctl", "key", k, "err", err)
-			}
-		}
-	}
 	s.links.set(c.StaticRoutes)
 }
 

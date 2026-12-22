@@ -26,8 +26,9 @@ type Router struct {
 	gr *grRestart // BGP graceful restart, restarting side (bgp_grrestart.go)
 	// fwdSaved: the kernel forwarding values from before the router turned
 	// forwarding on, restored when it is turned off (the "forwarding" unit).
-	fwdSaved  map[string]string
-	inventory func() ([]ifaceView, error) // optional inventory provider
+	fwdSaved    map[string]string
+	l3mdevSaved map[string]string           // l3mdev.go
+	inventory   func() ([]ifaceView, error) // optional inventory provider
 
 	started time.Time
 	cfg     *Config
