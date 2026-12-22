@@ -16,11 +16,13 @@ for x in "$@"; do
 	i=${x#*=}
 	ip link set "tmp$i" name "$i"
 	ip -4 addr flush dev "$i"
+	ip -6 addr flush dev "$i" scope global
 	[ "$kind" = frr ] && ip link set "$i" address 02:00:00:00:00:99
-	echo 0 >"/proc/sys/net/ipv6/conf/$i/disable_ipv6" # Docker sets it on IPv4-only networks
+	echo 0 >"/proc/sys/net/ipv6/conf/$i/disable_ipv6" # in case Docker set it
 	ip link set "$i" up
 done
 ip route flush default 2>/dev/null || true
+ip -6 route flush default 2>/dev/null || true
 case $kind in
 go) exec bgprouter -config /etc/bgprouter/config.cfg ;;
 host) exec sleep infinity ;;

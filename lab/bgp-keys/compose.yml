@@ -41,9 +41,11 @@ services:
     command: ["frr", "nd=eth0", "ne=eth1"]
     volumes: ["./setup.sh:/setup.sh:ro", "./daemons:/etc/frr/daemons", "../vtysh.conf:/etc/frr/vtysh.conf", "./unnum.conf:/frr.conf:ro"]
     networks: {nd: {ipv4_address: "10.89.4.3"}, ne: {ipv4_address: "10.89.5.3"}}
+# enable_ipv6: Docker drops IPv6 between containers on the other networks as soon as it has
+# made one with IPv6 (the main lab's). setup.sh removes the addresses
 networks:
-  na: {ipam: {config: [{subnet: "10.89.1.0/24"}]}}
-  nb: {ipam: {config: [{subnet: "10.89.2.0/24"}]}}
-  nc: {ipam: {config: [{subnet: "10.89.3.0/24"}]}}
-  nd: {ipam: {config: [{subnet: "10.89.4.0/24"}]}}
-  ne: {ipam: {config: [{subnet: "10.89.5.0/24"}]}}
+  na: {enable_ipv6: true, ipam: {config: [{subnet: "10.89.1.0/24"}, {subnet: "2001:db8:89:1::/64"}]}}
+  nb: {enable_ipv6: true, ipam: {config: [{subnet: "10.89.2.0/24"}, {subnet: "2001:db8:89:2::/64"}]}}
+  nc: {enable_ipv6: true, ipam: {config: [{subnet: "10.89.3.0/24"}, {subnet: "2001:db8:89:3::/64"}]}}
+  nd: {enable_ipv6: true, ipam: {config: [{subnet: "10.89.4.0/24"}, {subnet: "2001:db8:89:4::/64"}]}}
+  ne: {enable_ipv6: true, ipam: {config: [{subnet: "10.89.5.0/24"}, {subnet: "2001:db8:89:5::/64"}]}}
