@@ -217,6 +217,8 @@ a VNI, `evpn_host_routes` on a VRF.
 
 ## Compared with FRR and NX-OS
 
+FRR 10.2.1 and NX-OS 10; `-` where we have not checked.
+
 | Feature | bgprouter | FRR | NX-OS |
 |---|---|---|---|
 | Distributed anycast gateway | yes | yes, address and MAC set in Linux | yes |
@@ -226,17 +228,17 @@ a VNI, `evpn_host_routes` on a VRF.
 | Addresses advertised without a line | no | yes | yes, with an SVI |
 | ARP and ND suppression | `suppress-arp` | bridge port flag in Linux | `suppress-arp` |
 | Host moves, sequence numbers | MAC and address | MAC and address | MAC and address |
-| Duplicate detection | MAC and address, 5 in 180 s, frozen 180 s, fixed values | the same with `dup-addr-detection` to tune it and an endless freeze | the same, tunable |
+| Duplicate detection | MAC and address, 5 in 180 s, frozen 180 s, fixed values | tunable (`dup-addr-detection`), only logs unless `freeze` is set | tunable |
 | Clear duplicates | yes | yes | yes |
 | Sticky (static) MACs of others | obeyed | obeyed | obeyed |
 | Own sticky MACs | no: a static bridge entry is not advertised as sticky | yes | yes |
-| Own SVI address (`advertise-svi-ip`) | yes | yes | no |
-| Default gateway community | `default-gateway advertise` | `advertise-default-gw` | no |
+| Own SVI address | `advertise-svi-ip` | `advertise-svi-ip` | - |
+| Default gateway community | `default-gateway advertise` (the form of IOS XE) | `advertise-default-gw` | - |
 | RD and RT per VNI | yes | yes | yes |
 | Primary address for type 5 (`advertise-pip`) | not needed: no VTEP address is shared between routers here | yes | yes, for vPC |
 | Host routes on several VTEPs of a segment | equal cost, automatic | equal cost, with next hop groups | equal cost |
 | BUM traffic | ingress replication | ingress replication, or PIM | both |
-| IPv6 underlay | no | yes | yes, on some models |
+| IPv6 underlay | no | - | yes, on some models |
 | Type 5 with a gateway address (RFC 9136 overlay index) | sent as 0, ignored on receipt | yes (`enable-resolve-overlay-index`) | yes, with some releases |
 | Type 6, 7, 8 (IGMP proxy) | no | no | yes, on some models |
 | VLAN-aware bundle service | no | no | no |
