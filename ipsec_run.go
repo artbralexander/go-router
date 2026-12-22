@@ -230,8 +230,8 @@ var ipsecGuardsAt atomic.Pointer[time.Time] // with its monotonic reading: NTP m
 func ipsecLiftGuards() {
 	ipsecGuardsAt.Store(nil)
 	list, err := ipsecGuardsLeft()
-	if keep := ipsecShut.Load(); keep != nil {
-		list = slices.DeleteFunc(list, func(g ipsecGuard) bool { return slices.Contains(*keep, g) })
+	if keep := ipsecGuarded.Load(); keep != nil {
+		list = slices.DeleteFunc(list, func(g ipsecGuard) bool { return slices.Contains(keep.Shut, g) })
 	}
 	if err == nil {
 		err = ipsecSetGuards(list, false)
@@ -243,8 +243,17 @@ func ipsecLiftGuards() {
 	}
 }
 
-// ipsecShut are the guards of tunnels that are configured and shut down.
-var ipsecShut atomic.Pointer[[]ipsecGuard]
+// ipsecGuarded are the guards of the running configuration. They are not in the unit,
+// which is made anew for every change.
+var ipsecGuarded atomic.Pointer[ipsecGuardSets]
+
+// ipsecWriteGuards writes the guards of shut tunnels to the kernel; tests replace it.
+var ipsecWriteGuards = func(list []ipsecGuard, add bool) error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	return ipsecSetGuards(list, add)
+}
 
 // ipsecShutGuards lists them: a tunnel's own networks and the static routes through it,
 // which the kernel forgets when the interface goes down. Routes learned from a routing
@@ -322,15 +331,12 @@ func (r *Router) ipsecGuardUnit() *unit {
 	list := func(c *Config) ipsecGuardSets {
 		return ipsecGuardsOf(c, func(vrf string) uint32 { return r.vrfTable(c, vrf) })
 	}
-	var was ipsecGuardSets
 	apply := func(now ipsecGuardSets) {
-		old := was
-		was = now
-		ipsecShut.Store(&now.Shut)
-		if runtime.GOOS != "linux" {
-			return
+		var old ipsecGuardSets
+		if p := ipsecGuarded.Swap(&now); p != nil {
+			old = *p
 		}
-		if err := ipsecSetGuards(now.Shut, true); err != nil {
+		if err := ipsecWriteGuards(now.Shut, true); err != nil {
 			slog.Error("ipsec: guard routes of a shut tunnel not installed: its traffic may follow other routes, unencrypted", "err", err)
 		}
 		atOnce, later := old.gone(now)
@@ -338,7 +344,7 @@ func (r *Router) ipsecGuardUnit() *unit {
 			at := time.Now()
 			ipsecGuardsAt.Store(&at)
 		}
-		if err := ipsecSetGuards(atOnce, false); err != nil {
+		if err := ipsecWriteGuards(atOnce, false); err != nil {
 			slog.Warn("ipsec: guard routes not removed", "err", err)
 		}
 	}
@@ -354,8 +360,7 @@ func (r *Router) ipsecGuardUnit() *unit {
 				if ipsecKept.Load() == nil { // else the router stops for a restart
 					apply(ipsecGuardSets{})
 				}
-				was = ipsecGuardSets{}
-				ipsecShut.Store(nil)
+				ipsecGuarded.Store(nil)
 			})
 			apply(list(c))
 			return nil

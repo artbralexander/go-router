@@ -315,8 +315,19 @@ if want nat; then
 fi
 
 if want rekey; then
-  loss() { # SECONDS NAME: pings every 20 ms, none may be lost
-    o=$(ns host1 ping -i 0.02 -w $1 10.2.0.1 | grep -v ' bytes from '); echo "$o" | grep -q ' 0% packet loss' && ok "$2: $(echo "$o" | grep -o '^[0-9]* packets.*loss')" || bad "$2" "$o"; }
+  outerr() { ns $1 awk '/XfrmOut(NoStates|StateInvalid)/{n += $2} END{print n + 0}' /proc/net/xfrm_stat; }
+  # pings every 20 ms: bgprouter may lose none. strongSwan deletes its old outbound SA at
+  # once, which can lose a packet (docs/ipsec.md, Design); its kernel counts those exactly.
+  loss() { # SECONDS NAME
+    a1=$(outerr r1) a2=$(outerr ss)
+    o=$(ns host1 ping -i 0.02 -w $1 10.2.0.1 | grep -v ' bytes from ')
+    a1=$(($(outerr r1) - a1)) a2=$(($(outerr ss) - a2))
+    lost=$(echo "$o" | awk '/packets transmitted/{print $1 - $4}')
+    if [ $a1 = 0 ] && [ "${lost:-none}" = 0 ]; then ok "$2: $(echo "$o" | grep -o '^[0-9]* packets.*loss')"
+    elif [ $a1 = 0 ] && [ "${lost:-none}" = $a2 ]; then ok "$2: none lost by bgprouter, $a2 by strongSwan's kernel"
+    else bad "$2" "$o
+dropped for want of an SA: r1 $a1, strongSwan $a2"; fi
+  }
   # with room before strongSwan's hard expiry, which would delete the SA instead
   SSX="rekey_time = 9s
     over_time = 60s" SSC="rekey_time = 5s
@@ -374,6 +385,8 @@ if want change; then
   printf 'no router bgp 65001\n' | conf r1 >/dev/null
   # a default route is there all the time: these must not take it (the recording tells)
   pinging -i 0.02 10.2.0.1; pinging -i 0.02 2001:db8:2::1; pinging -i 0.02 10.0.0.2
+  # the kernel limits its answers to one host (in two places), and these pings use them up
+  sysctl -qw net.ipv4.route.error_cost=0; ns r1 sysctl -qw net.ipv4.icmp_ratelimit=0
   printf 'interface Tunnel1\nshutdown\n' | conf r1 >/dev/null
   check "shut down, its destinations are refused" sh -c "ip netns exec host1 ping -c2 -W1 10.2.0.1 | grep -qi unreachable"
   wait_for 5 "shutdown deletes the SAs, at the peer too" sh -c "[ -z \"\$(ip -n r1 xfrm state)\" ] && ! swanctl --list-sas | grep -q ESTABLISHED"
@@ -381,7 +394,7 @@ if want change; then
   wait_for 15 "no shutdown brings it back" ping1 10.2.0.1
   quiet # removing a tunnel gives up its protection (docs/ipsec.md)
   printf 'no interface Tunnel1\n' | conf r1 >/dev/null
-  check "no interface Tunnel1 leaves nothing in the kernel" sh -c "[ -z \"\$(ip -n r1 xfrm state; ip -n r1 xfrm policy; ip -n r1 link show type xfrm; ip -n r1 route show proto 171)\" ]"
+  check "no interface Tunnel1 leaves nothing in the kernel" sh -c "ip -n r1 xfrm state | grep ^src; ip -n r1 xfrm policy; ip -n r1 link show type xfrm; ip -n r1 route show proto 171; [ -z \"\$(ip -n r1 xfrm state; ip -n r1 xfrm policy; ip -n r1 link show type xfrm; ip -n r1 route show proto 171)\" ]"
 fi
 
 if want cert; then

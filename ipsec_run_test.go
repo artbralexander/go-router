@@ -544,3 +544,48 @@ func TestIPsecGuardsGone(t *testing.T) {
 		}
 	}
 }
+
+// The same through the unit, which the router makes anew for every change: shut, no
+// shutdown, a route more, the tunnel removed.
+func TestIPsecGuardUnit(t *testing.T) {
+	kernel := map[netip.Prefix]bool{}
+	write := ipsecWriteGuards
+	ipsecWriteGuards = func(list []ipsecGuard, add bool) error {
+		for _, g := range list {
+			if delete(kernel, g.Prefix); add {
+				kernel[g.Prefix] = true
+			}
+		}
+		return nil
+	}
+	defer func() { ipsecWriteGuards = write; ipsecGuarded.Store(nil); ipsecGuardsAt.Store(nil) }()
+	cfg := func(shut bool, routes ...string) *Config {
+		c := &Config{Interfaces: []InterfaceConf{{Name: "Tunnel1", Shutdown: shut, Addresses: []string{"10.0.0.1/30"}, GRE: &GREConfig{Mode: "ipsec-ipv4"}}}}
+		for _, p := range routes {
+			c.StaticRoutes = append(c.StaticRoutes, StaticRoute{Prefix: p, Interface: "Tunnel1"})
+		}
+		return c
+	}
+	r := &Router{st: &unitState{stops: map[string]func(){}}}
+	step := func(name string, c *Config, want int, timer bool) {
+		t.Helper()
+		ipsecGuardsAt.Store(nil)
+		if err := r.ipsecGuardUnit().update(nil, c); err != nil {
+			t.Fatal(err)
+		}
+		if len(kernel) != want || (ipsecGuardsAt.Load() != nil) != timer {
+			t.Errorf("%s: guards %v, timer %v", name, kernel, ipsecGuardsAt.Load() != nil)
+		}
+	}
+	if err := r.ipsecGuardUnit().start(cfg(false, "10.2.0.0/16")); err != nil || len(kernel) != 0 {
+		t.Fatal(err, kernel)
+	}
+	step("another route", cfg(false, "10.2.0.0/16", "10.99.0.0/16"), 0, false)
+	step("shutdown", cfg(true, "10.2.0.0/16", "10.99.0.0/16"), 3, false)
+	step("one route less", cfg(true, "10.99.0.0/16"), 2, false)
+	step("no shutdown", cfg(false, "10.99.0.0/16"), 2, true) // until the timer
+	r.st.stops["ipsec-guards"]()                             // no interface Tunnel1
+	if len(kernel) != 0 {
+		t.Errorf("left after the tunnel's removal: %v", kernel)
+	}
+}
