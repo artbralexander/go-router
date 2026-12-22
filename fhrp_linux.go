@@ -70,6 +70,8 @@ func fhrpSocket(dev *net.Interface, filter []syscall.SockFilter, multicast ...ne
 	return fd, nil
 }
 
+const packetMRUnicast = 3 // PACKET_MR_UNICAST, which package syscall lacks
+
 // packetMember adds or drops a MAC address of the device's receive filter.
 func packetMember(fd, ifindex, op, kind int, mac net.HardwareAddr) error {
 	var mr [16]byte
@@ -154,7 +156,7 @@ func (l *fhrpLink) release() error {
 		}
 	}
 	if l.taken {
-		_ = packetMember(l.tx, l.parent.Index, syscall.PACKET_DROP_MEMBERSHIP, syscall.PACKET_MR_UNICAST, l.mac)
+		_ = packetMember(l.tx, l.parent.Index, syscall.PACKET_DROP_MEMBERSHIP, packetMRUnicast, l.mac)
 		l.taken = false
 	}
 	if l.vmac != 0 {
@@ -200,7 +202,7 @@ func (l *fhrpLink) claim() error {
 			return err
 		}
 		l.taken = true
-		if err := packetMember(l.tx, l.parent.Index, syscall.PACKET_ADD_MEMBERSHIP, syscall.PACKET_MR_UNICAST, l.mac); err != nil {
+		if err := packetMember(l.tx, l.parent.Index, syscall.PACKET_ADD_MEMBERSHIP, packetMRUnicast, l.mac); err != nil {
 			return fmt.Errorf("%s does not take a second MAC address: %w", l.parent.Name, err)
 		}
 	}

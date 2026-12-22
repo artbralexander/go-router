@@ -180,9 +180,9 @@ func overlapsVRF6(c *Config, iface string, vips []netip.Addr) bool {
 }
 
 // ip4Packet wraps body in an IPv4 header.
-func ip4Packet(src, dst netip.Addr, ttl, proto byte, body []byte) []byte {
+func ip4Packet(src, dst netip.Addr, tos, ttl, proto byte, body []byte) []byte {
 	pkt := make([]byte, 20, 20+len(body))
-	pkt[0], pkt[8], pkt[9] = 0x45, ttl, proto
+	pkt[0], pkt[1], pkt[8], pkt[9] = 0x45, tos, ttl, proto
 	copy(pkt[12:], src.AsSlice())
 	copy(pkt[16:], dst.AsSlice())
 	pkt = append(pkt, body...)

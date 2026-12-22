@@ -29,7 +29,7 @@ func vmacProgram(mac []byte, vips []netip.Addr) *bpfAsm {
 	load := func(off int32, buf int16, n int32) {
 		a.movX(r1, r6)
 		a.movK(r2, off)
-		a.movX(r3, r10)
+		a.movX(r3, rFP)
 		a.addK(r3, int32(buf))
 		a.movK(r4, n)
 		a.call(fnSkbLoadBytes)
@@ -47,14 +47,14 @@ func vmacProgram(mac []byte, vips []netip.Addr) *bpfAsm {
 	a.jK(bpfJNE, r2, 0, "next")
 	load(0, -16, 14)
 	a.jK(bpfJNE, r0, 0, "next")
-	a.ldx(bpfH, r7, r10, -4) // EtherType
+	a.ldx(bpfH, r7, rFP, -4) // EtherType
 
 	a.jK(bpfJNE, r7, half([]byte{0x08, 0x06}), "not-arp")
 	load(14, -48, 28)
 	a.jK(bpfJNE, r0, 0, "mac")
-	a.ldx(bpfH, r2, r10, -48+6) // operation: request
+	a.ldx(bpfH, r2, rFP, -48+6) // operation: request
 	a.jK(bpfJNE, r2, half([]byte{0, 1}), "mac")
-	a.ldx(bpfW, r2, r10, -48+24) // target address
+	a.ldx(bpfW, r2, rFP, -48+24) // target address
 	for _, v := range vips {
 		if v.Is4() {
 			a.mov32K(r3, word(v.AsSlice()))
@@ -67,11 +67,11 @@ func vmacProgram(mac []byte, vips []netip.Addr) *bpfAsm {
 	a.jK(bpfJNE, r7, half([]byte{0x86, 0xdd}), "mac")
 	load(20, -48, 1) // next header: ICMPv6
 	a.jK(bpfJNE, r0, 0, "mac")
-	a.ldx(bpfB, r2, r10, -48)
+	a.ldx(bpfB, r2, rFP, -48)
 	a.jK(bpfJNE, r2, 58, "mac")
 	load(54, -48, 24)
 	a.jK(bpfJNE, r0, 0, "mac")
-	a.ldx(bpfB, r2, r10, -48)
+	a.ldx(bpfB, r2, rFP, -48)
 	a.jK(bpfJNE, r2, 135, "mac") // neighbour solicitation
 	for _, v := range vips {
 		if !v.Is6() {
@@ -79,7 +79,7 @@ func vmacProgram(mac []byte, vips []netip.Addr) *bpfAsm {
 		}
 		no, b := a.unique("vip"), v.AsSlice()
 		for i := 0; i < 16; i += 4 {
-			a.ldx(bpfW, r2, r10, int16(-48+8+i))
+			a.ldx(bpfW, r2, rFP, int16(-48+8+i))
 			jne32(b[i:], no)
 		}
 		a.ja("drop")
@@ -87,9 +87,9 @@ func vmacProgram(mac []byte, vips []netip.Addr) *bpfAsm {
 	}
 
 	a.label("mac")
-	a.ldx(bpfW, r2, r10, -16)
+	a.ldx(bpfW, r2, rFP, -16)
 	jne32(mac, "next")
-	a.ldx(bpfH, r2, r10, -12)
+	a.ldx(bpfH, r2, rFP, -12)
 	a.jK(bpfJNE, r2, half(mac[4:]), "next")
 	a.movX(r1, r6)
 	a.movK(r2, 0) // PACKET_HOST

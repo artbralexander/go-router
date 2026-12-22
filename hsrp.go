@@ -30,9 +30,9 @@ type HSRPGroup struct {
 	// Family is ipv4 ("standby N ip") or ipv6 ("standby N ipv6"); "" while the group has
 	// no address line: it does not run.
 	Family string `json:"family,omitempty"`
-	// Addresses are the virtual addresses. ipv4: Address is the primary, empty when it
-	// is learned from the active router. ipv6: Address is the link-local one, empty for
-	// the one derived from the virtual MAC ("autoconfig").
+	// Address is the primary virtual IPv4 address, empty when it is learned from the
+	// active router; for ipv6 the link-local one, empty for the one derived from the
+	// virtual MAC ("autoconfig").
 	Address     string      `json:"address,omitempty"`
 	Secondary   []string    `json:"secondary,omitempty"` // further IPv4 addresses, or global IPv6 ones
 	Priority    *int        `json:"priority,omitempty"`  // 0-255, default 100
@@ -595,7 +595,7 @@ func hsrpPacket(src netip.Addr, v2 bool, payload []byte) []byte {
 		sum = 0xffff
 	}
 	binary.BigEndian.PutUint16(b[6:], sum)
-	return ip4Packet(src, dst, 1, 17, b)
+	return ip4Packet(src, dst, 0xc0, 1, 17, b) // precedence internetwork control, as IOS
 }
 
 // hsrpPayload checks an IP packet and returns its sender and UDP payload. The UDP

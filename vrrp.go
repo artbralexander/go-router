@@ -297,7 +297,7 @@ func vrrpBody(id, prio int, interval time.Duration, addrs []netip.Addr) []byte {
 func advert4(src netip.Addr, id, prio int, interval time.Duration, addrs []netip.Addr) []byte {
 	body := vrrpBody(id, prio, interval, addrs)
 	binary.BigEndian.PutUint16(body[6:], pseudoChecksum4(src, vrrp4Group, 112, body))
-	return ip4Packet(src, vrrp4Group, 255, 112, body)
+	return ip4Packet(src, vrrp4Group, 0, 255, 112, body)
 }
 
 func pseudoChecksum4(src, dst netip.Addr, proto byte, body []byte) uint16 {

@@ -21,7 +21,7 @@ func advert4v2(src netip.Addr, id, prio int, interval time.Duration, addrs []net
 	}
 	b = append(b, make([]byte, 8)...)
 	binary.BigEndian.PutUint16(b[6:], ipChecksum(b))
-	return ip4Packet(src, vrrp4Group, 255, 112, b)
+	return ip4Packet(src, vrrp4Group, 0, 255, 112, b)
 }
 
 // decodeVRRP4v2 parses a VRRPv2 packet (from the IP header) for group id. Only

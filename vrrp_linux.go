@@ -2,11 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
 	"log/slog"
 	"net"
-	"net/netip"
 	"strings"
 	"syscall"
 	"time"
