@@ -70,10 +70,15 @@ func (d *linuxEVPNDataplane) StartMH(ports []string) error {
 			continue
 		}
 		if id := parseAttrs(m.Data[8:])[nhaID]; len(id) == 4 {
-			_ = d.nl.request(rtmDelNexthop, 0, rtattr(nhmsg(0), nhaID, id))
+			_ = d.delNexthop(binary.NativeEndian.Uint32(id))
 		}
 	}
 	return nil
+}
+
+// delNexthop removes a next hop or a group. The kernel wants an empty header here.
+func (d *linuxEVPNDataplane) delNexthop(id uint32) error {
+	return d.nl.request(rtmDelNexthop, 0, rtattr(make([]byte, 8), nhaID, nlU32(id)))
 }
 
 func (d *linuxEVPNDataplane) StopMH() {
@@ -87,7 +92,7 @@ func (d *linuxEVPNDataplane) StopMH() {
 		}
 	}
 	for a, id := range d.mh.nexthops {
-		_ = d.nl.request(rtmDelNexthop, 0, rtattr(nhmsg(0), nhaID, nlU32(id)))
+		_ = d.delNexthop(id)
 		delete(d.mh.nexthops, a)
 	}
 	d.mh = newLinuxMH()
@@ -183,7 +188,7 @@ func (d *linuxEVPNDataplane) SetGroup(id uint32, vteps []netip.Addr) error {
 
 func (d *linuxEVPNDataplane) DelGroup(id uint32) error {
 	delete(d.mh.groups, id)
-	err := d.nl.request(rtmDelNexthop, 0, rtattr(nhmsg(0), nhaID, nlU32(id)))
+	err := d.delNexthop(id)
 	d.dropNexthops()
 	return err
 }
@@ -198,7 +203,7 @@ func (d *linuxEVPNDataplane) dropNexthops() {
 	}
 	for a, id := range d.mh.nexthops {
 		if !used[a] {
-			_ = d.nl.request(rtmDelNexthop, 0, rtattr(nhmsg(0), nhaID, nlU32(id)))
+			_ = d.delNexthop(id)
 			delete(d.mh.nexthops, a)
 		}
 	}

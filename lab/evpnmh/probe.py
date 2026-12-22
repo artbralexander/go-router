@@ -4,16 +4,26 @@
   probe.py send IFACE DSTMAC TAG COUNT PPS
       COUNT Ethernet frames (IPv4/UDP inside, a new source port each, so that a bond
       and VXLAN spread them) with a tag and a number
-  probe.py count IFACE[,IFACE...] SECONDS TAG...
+  probe.py count IFACE[,IFACE...] TAG...
       what arrives on the wire of the interfaces: per tag "TAG got=N dup=N"
   probe.py flows DSTIP PORT FLOWS PPS SECONDS
       UDP flows at PPS packets a second each, numbered
-  probe.py sink PORT SECONDS
+  probe.py sink PORT
       per flow and in total: received, lost, duplicated, reordered, longest gap
+
+count and sink print "ready" when they listen and the result on SIGTERM.
 """
-import collections, fcntl, os, select, signal, socket, struct, sys, time
+import collections, select, signal, socket, struct, sys, time
 
 MAGIC = b"EVMH"
+
+
+stop = False
+
+
+def stopped(*_):
+    global stop
+    stop = True
 
 
 def mac(s):
@@ -47,9 +57,11 @@ def send(iface, dst, tag, count, pps):
     pace(count, pps, one)
 
 
-def count(ifaces, seconds, tags):
+def count(ifaces, tags):
     socks = []
     for i in ifaces.split(","):
+        if i not in [n for _, n in socket.if_nameindex()]:
+            continue  # the cable to a VTEP that is gone
         s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
         s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
         s.bind((i, 0))
@@ -58,10 +70,12 @@ def count(ifaces, seconds, tags):
         socks.append(s)
     print("ready", flush=True)
     seen = {t: collections.Counter() for t in tags}
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
+    while not stop:
         for s in select.select(socks, [], [], 0.2)[0]:
-            b, addr = s.recvfrom(2048)
+            try:
+                b, addr = s.recvfrom(2048)
+            except OSError:  # the interface is down
+                continue
             if addr[2] == socket.PACKET_OUTGOING or b[42:46] != MAGIC:
                 continue
             t = b[46:54].decode().strip()
@@ -76,7 +90,7 @@ def flows(dst, port, n, pps, seconds):
     ss = []
     for i in range(n):
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.bind(("", 30000 + i))
+        s.bind(("", 20000 + port % 100 * 100 + i))
         ss.append(s)
 
     def one(k):
@@ -89,15 +103,14 @@ def flows(dst, port, n, pps, seconds):
     pace(n * pps * seconds, n * pps, one)
 
 
-def sink(port, seconds):
+def sink(port):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
     s.bind(("", port))
     s.settimeout(0.2)
     print("ready", flush=True)
     got, last, order, pps = collections.defaultdict(collections.Counter), {}, 0, 1
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
+    while not stop:
         try:
             b = s.recv(2048)
         except socket.timeout:
@@ -124,13 +137,14 @@ def sink(port, seconds):
 
 
 a = sys.argv[1:]
+signal.signal(signal.SIGTERM, stopped)
 if a[0] == "send":
     send(a[1], a[2], a[3], int(a[4]), float(a[5]))
 elif a[0] == "count":
-    count(a[1], float(a[2]), a[3:])
+    count(a[1], a[2:])
 elif a[0] == "flows":
     flows(a[1], int(a[2]), int(a[3]), int(a[4]), int(a[5]))
 elif a[0] == "sink":
-    sink(int(a[1]), float(a[2]))
+    sink(int(a[1]))
 else:
     sys.exit(__doc__)

@@ -97,7 +97,16 @@ func TestEVPNMHKernel(t *testing.T) {
 	must(d.AddSegmentMAC(v, "mhk0", m2))
 	macs, err := d.LocalFDB(v)
 	must(err)
-	if len(macs) != 1 || macs[0].MAC.String() != m2.String() || !macs[0].Ext || macs[0].Port != "mhk0" {
+	// more than once: the kernel adds it for each VLAN of the port too. And the peer's own
+	found := false
+	for _, l := range macs {
+		if l.MAC.String() == m2.String() {
+			found = l.Ext && l.Port == "mhk0"
+		} else if l.Ext {
+			t.Errorf("not written: %+v", l)
+		}
+	}
+	if !found {
 		t.Errorf("local table %+v", macs)
 	}
 	must(d.SetKnown("mhk0", m2, true))

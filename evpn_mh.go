@@ -84,6 +84,8 @@ type mhSeg struct {
 	mhSegPlan
 	up      bool
 	since   time.Time
+	carrier time.Time // since when the port has one
+	fresh   bool      // the LACP state is of this carrier, not of the one before
 	waitEnd time.Time // no election before
 	sent    map[nlri]string
 	df      map[uint32]mhDF
@@ -126,6 +128,7 @@ type evpnMH struct {
 }
 
 const (
+	mhLACPWait  = 2 * time.Second
 	mhGroupBase = 0x5e000000
 	mhMarkBase  = 0x5e00 // packet marks 0x5e01-0x5eff: the VTEP a VXLAN packet came from
 	mhMaxPeers  = 255
@@ -435,9 +438,20 @@ func (m *evpnMH) links() (next time.Duration) {
 	m.holdLinks(why)
 	for _, s := range m.segs {
 		up := m.hold == "" && m.linkUp(s.Port)
-		if up && s.LACP && !m.lacpUp(s.Members) {
-			up = false
-			at(now.Add(200 * time.Millisecond)) // the kernel does not tell
+		if !up {
+			s.carrier, s.fresh = time.Time{}, false
+		} else if s.carrier.IsZero() {
+			s.carrier = now
+		}
+		if up && s.LACP {
+			// The kernel does not tell of LACP changes. After the return of a link it shows
+			// the old state for some 100 ms, and a negotiation takes 2 s: believe "ready"
+			// only after "not ready", or after that time.
+			ready := m.lacpUp(s.Members)
+			s.fresh = s.fresh || !ready || now.Sub(s.carrier) >= mhLACPWait
+			if up = ready && s.fresh; !up {
+				at(now.Add(200 * time.Millisecond))
+			}
 		}
 		switch {
 		case up && !s.up:

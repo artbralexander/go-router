@@ -821,6 +821,32 @@ func TestEVPNMHElectionWaitAndModulo(t *testing.T) {
 	}
 }
 
+// The kernel shows the LACP state of before for a moment when a link returns.
+func TestEVPNMHStaleLACP(t *testing.T) {
+	seg := prefSeg(1)
+	seg.LACP = true
+	r := newMHRig(t, []string{vA, vB}, map[string]mhSegPlan{vA: seg})
+	a := r.nodes[vA].e.mh
+	ready := true
+	a.lacpUp = func([]string) bool { return ready }
+	step := func(d time.Duration, want bool, what string) {
+		t.Helper()
+		r.clock = r.clock.Add(d)
+		a.run()
+		if a.segs[0].up != want {
+			t.Errorf("%s: up %v", what, a.segs[0].up)
+		}
+	}
+	step(3*time.Second, true, "negotiated long ago")
+	r.link(vA, "po1", false)
+	r.link(vA, "po1", true)
+	step(200*time.Millisecond, false, "the state of before")
+	ready = false
+	step(200*time.Millisecond, false, "negotiating")
+	ready = true
+	step(200*time.Millisecond, true, "negotiated")
+}
+
 func TestEVPNMHUplinkTracking(t *testing.T) {
 	reset := func() {
 		mhLinks.Lock()

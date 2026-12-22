@@ -33,8 +33,9 @@ has() { local n=$1 re=$2; shift 2; cli "$n" "$*" | grep -qE -- "$re"; }
 hasnt() { local out; out=$(cli "$1" "$3") || return 1; ! grep -qE -- "$2" <<<"$out"; }
 vty() { local n=$1 re=$2; shift 2; x "$n" vtysh -c "$*" | grep -qE -- "$re"; }
 pid() { docker inspect -f '{{.State.Pid}}' "emh-$1"; }
-wire() { # NODE IF NODE IF: a cable
-  docker exec emh-wire ip link add name "$2" netns "$(pid "$1")" mtu 1600 type veth peer name "$4" netns "$(pid "$3")" mtu 1600 || echo "wire $* failed"
+wire() { # NODE IF NODE IF: a cable (made under another name: the daemon has an eth0 too)
+  docker exec emh-wire sh -c "ip link add mhw0 netns $(pid "$1") mtu 1600 type veth peer name mhw1 netns $(pid "$3") mtu 1600 &&
+    nsenter -t $(pid "$1") -n ip link set mhw0 name $2 && nsenter -t $(pid "$3") -n ip link set mhw1 name $4" || echo "wire $* failed"
 }
 go_() { # NAME LAST-INTERFACE
   docker run -d --name "emh-$1" --hostname "$1" --network none --privileged ${BIN:+-v "$BIN:/usr/local/bin/bgprouter:ro"} \
@@ -85,15 +86,19 @@ diag() {
 # ---- measuring --------------------------------------------------------------------
 tmp=$(mktemp -d)
 wire_of() { if [ "$1" = srv ]; then echo s-a,s-b; else echo eth0; fi; }
+# ready FILE...: the counters have started; finish: have them print what they counted
+finish() { local h; sleep 1; for h in srv sa h1 h2; do x $h pkill -TERM -f 'probe.py (count|sink)'; done; wait; }
+ready() { local f i; for f; do for i in $(seq 100); do grep -q ready "$f" && break; sleep 0.1; done; done; }
 # bum NAME FROM DSTMAC [HOSTS]: 300 flooded frames; every host but the sender gets each
 # one exactly once, the sender none
 bum() {
   local name=$1 from=$2 dst=$3 h bad= out dev=eth0 c; tag=T$((RANDOM % 1000))
   [ "$from" = srv ] && dev=bond0
-  for h in srv sa h1 h2; do x $h python3 /probe.py count "$(wire_of $h)" 4 $tag > "$tmp/$h" 2>&1 & done
-  sleep 1
+  rm -f "$tmp"/*
+  for h in srv sa h1 h2; do : > "$tmp/$h"; x $h python3 /probe.py count "$(wire_of $h)" $tag > "$tmp/$h" 2>&1 & done
+  ready "$tmp"/*
   x "$from" python3 /probe.py send $dev "$dst" $tag 300 200
-  wait
+  finish
   out=
   for h in srv sa h1 h2; do
     c=$(grep "^$tag" "$tmp/$h"); out="$out $h: ${c#* };"
@@ -115,19 +120,24 @@ bums() { # LABEL [no unknown unicast]
 # event NAME LIMIT-MS SECONDS COMMAND...: flows between the server and everyone else
 # while COMMAND runs; no flow may be without packets for longer than the limit, and none
 # may arrive twice
-pairs="h1:srv:9101:21 srv:h1:9102:10 h2:srv:9103:22 srv:h2:9104:10 sa:srv:9105:11 srv:sa:9106:10"
+pairs="h1:srv:9101 srv:h1:9102 h2:srv:9103 srv:h2:9104 sa:srv:9105 srv:sa:9106"
 addr() { case $1 in srv) echo 192.168.100.10 ;; sa) echo 192.168.100.11 ;; h1) echo 192.168.100.21 ;; h2) echo 192.168.100.22 ;; esac; }
 event() {
   local name=$1 limit=$2 secs=$3 p a b port bad= r; shift 3
-  for p in ${PAIRS:-$pairs}; do IFS=: read -r a b port _ <<<"$p"; x "$b" python3 /probe.py sink "$port" $((secs + 4)) > "$tmp/$port" 2>&1 & done
-  sleep 1
-  for p in ${PAIRS:-$pairs}; do IFS=: read -r a b port _ <<<"$p"; x "$a" python3 /probe.py flows "$(addr "$b")" "$port" 16 50 "$secs" & done
+  rm -f "$tmp"/*
+  for p in $pairs; do IFS=: read -r a b port <<<"$p"; : > "$tmp/$port"; x "$b" python3 /probe.py sink "$port" > "$tmp/$port" 2>&1 & done
+  ready "$tmp"/*
+  local senders=()
+  for p in $pairs; do IFS=: read -r a b port <<<"$p"; x "$a" python3 /probe.py flows "$(addr "$b")" "$port" 16 50 "$secs" & senders+=($!); done
   sleep 3
   "$@"
-  wait
-  for p in ${PAIRS:-$pairs}; do
-    IFS=: read -r a b port _ <<<"$p"; r=$(grep flows= "$tmp/$port")
+  wait "${senders[@]}"
+  finish
+  for p in $pairs; do
+    IFS=: read -r a b port <<<"$p"; r=$(grep flows= "$tmp/$port")
     measure "$name, $a to $b" "$(sed -E 's/.*lost=([0-9]+) dup=([0-9]+) .*longest_gap_ms=([0-9]+)/\3 ms, \1 lost, \2 twice/' <<<"$r")" "of $((16 * 50 * secs))"
+    # every packet is accounted for, so a dead counter cannot pass
+    [[ "$r" =~ received=([0-9]+)\ lost=([0-9]+) ]] && [ $((BASH_REMATCH[1] + BASH_REMATCH[2])) = $((16 * 50 * secs)) ] || bad="$bad $a>$b(packets missing: $r)"
     [[ "$r" =~ flows=16\  ]] && [[ "$r" =~ dup=0\  ]] && [[ "$r" =~ longest_gap_ms=([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -le "$limit" ] || bad="$bad $a>$b($r)"
   done
   if [ -z "$bad" ]; then ok "$name: no flow silent for more than $limit ms, no packet twice"
@@ -146,6 +156,11 @@ bundled() { [ "$(sh_ srv 'cat /sys/class/net/s-[ab]/bonding_slave/ad_partner_ope
 warm() { local h; for h in 11 21 22; do x srv ping -c1 -W1 192.168.100.$h >/dev/null; done; }
 pings() { local h; for h in 11 21 22; do x srv ping -c2 -i0.2 -W1 192.168.100.$h || return 1; done; }
 
+# both cables at once, then the machine: its daemon has no time to say goodbye
+power_off() {
+  sh_ core 'ip link set eth2 down' & sh_ srv 'ip link set s-b down' &
+  sleep 1; docker rm -f -v emh-vb >/dev/null
+}
 run_mix() {
   local both="both VTEPs"
   up
@@ -194,7 +209,7 @@ run_mix() {
 
   echo "-- a whole VTEP"
   wait_for 30 "r1: both VTEPs" has r1 "10.0.0.1, 10.0.0.2" "show evpn l2-nh"
-  event "vb is killed" 1500 8 sh -c 'docker rm -f -v emh-vb >/dev/null'
+  event "vb loses its power" 1500 8 power_off
   bum "one VTEP: broadcast from the server" srv $BC
   event "vb returns" 500 30 start_vb
   wait_for 60 "both links bundled again" bundled 2
