@@ -82,6 +82,12 @@ func TestLANGuardKernelLargeLists(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("needs root")
 	}
+	// root without privileges (the image build, a plain container): no eBPF
+	fd, err := bpfMapNew(bpfMapArray, 4, 4, 1)
+	if err != nil {
+		t.Skipf("no eBPF maps here: %v", err)
+	}
+	syscall.Close(fd)
 	be, err := openGuardBackend()
 	if err != nil {
 		t.Skip(err)
