@@ -777,3 +777,29 @@ router bgp 65001
 		t.Errorf("the neighbor must stay in both families:\n%s", got)
 	}
 }
+
+// A next hop (a loopback) that is reached through an unnumbered BGP route: the route
+// leaves over the same links, and stops when they are gone.
+func TestUnnumberedCarriesNextHops(t *testing.T) {
+	b, s1, s2, fib := unnumRIB(t)
+	for _, c := range [][3]string{{"192.0.2.2/32", "192.0.2.2", "203.0.113.0/24"}, {"2001:db8::2/128", "2001:db8::2", "2001:db8:5::/48"}} {
+		n := prefixNLRI(pfx(c[0]))
+		b.addPath(s1, n, viaPeer(""), nil)
+		b.addPath(s2, n, viaPeer(""), nil)
+		b.mrib.Set(&Route{Prefix: pfx(c[2]), Proto: "static", Distance: 1, NextHop: ip(c[1])})
+		r := fib.routes[pfx(c[2])]
+		if r.NextHop != ip("fe80::2") || r.Ifindex != 5 || len(r.Alt) != 1 || r.Alt[0].Addr != ip("fe80::2") || r.Alt[0].Ifindex != 6 {
+			t.Fatalf("%s: want both links: %+v", c[2], r)
+		}
+		b.setLinkState(5, false)
+		if r := fib.routes[pfx(c[2])]; r.Ifindex != 6 || len(r.Alt) != 0 {
+			t.Fatalf("%s: link down: %+v", c[2], r)
+		}
+		b.setLinkState(6, false)
+		if r, ok := fib.routes[pfx(c[2])]; ok {
+			t.Fatalf("%s: both links down: %+v", c[2], r)
+		}
+		b.setLinkState(5, true)
+		b.setLinkState(6, true)
+	}
+}
