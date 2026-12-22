@@ -83,9 +83,9 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| HSRP versions 1 and 2, IPv4 and IPv6 ([hsrp.md](hsrp.md)) | `standby` | merging; checked against captures of real routers, not against a live Cisco |
+| HSRP versions 1 and 2, IPv4 and IPv6 ([hsrp.md](hsrp.md)) | `standby` | testing; checked against captures of real routers, not against a live Cisco |
 | GLBP | `glbp` | no: Cisco never published the packet format. The public source, Wireshark's `packet-glbp.c`, says of itself "This dissector has been written without specs, so much of it is guesswork". A protocol built on that could not be called GLBP; for load sharing use two HSRP or VRRP groups with half of the hosts on each |
-| VRRPv2 for IPv4 ([vrrp.md](vrrp.md#version-2)) | `fhrp version vrrp v2` | merging; tested against FRR |
+| VRRPv2 for IPv4 ([vrrp.md](vrrp.md#version-2)) | `fhrp version vrrp v2` | testing; lab against FRR |
 
 ## Switching
 
