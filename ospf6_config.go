@@ -7,7 +7,10 @@ import (
 
 // OSPF6Config configures OSPFv3 (RFC 5340): one instance, interface based.
 type OSPF6Config struct {
-	InstanceID int `json:"instance_id,omitempty"`
+	// Process and RouterID: as in OSPFConfig, for an instance in a VRF.
+	Process    int    `json:"process,omitempty"`
+	RouterID   string `json:"router_id,omitempty"`
+	InstanceID int    `json:"instance_id,omitempty"`
 	// GRHelperDisable turns off graceful restart helper mode (RFC 5187), on by default.
 	GRHelperDisable bool             `json:"graceful_restart_helper_disable,omitempty"`
 	Area            string           `json:"area"` // default area for interfaces that name none
