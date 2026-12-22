@@ -94,6 +94,8 @@ func TestLDPIGPSyncLab(t *testing.T) {
 	r1 := l.router("r1", "1.1.1.1", OSPFConfig{LDPSync: true}, labIf{seg: "s12", addr: "10.0.12.1/24", cost: 10})
 	r2 := l.router("r2", "2.2.2.2", OSPFConfig{}, labIf{seg: "s12", addr: "10.0.12.2/24", cost: 10})
 	eventually(t, 30*time.Second, "max metric while LDP is down", func() bool { return linkMetric(r1, linkP2P) == ospfMaxLinkMetric })
+	// r2 reaches Full, and with it advertises the link, a moment after r1 or before it
+	eventually(t, 10*time.Second, "r2 advertises the link", func() bool { return linkMetric(r2, linkP2P) != 0 })
 	if m := linkMetric(r2, linkP2P); m != 10 {
 		t.Fatal("r2 has no LDP sync but metric", m)
 	}
