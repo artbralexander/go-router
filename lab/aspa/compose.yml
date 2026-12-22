@@ -1,0 +1,52 @@
+name: aspalab
+x-frr: &frr
+  image: quay.io/frrouting/frr:10.2.1
+  privileged: true
+x-cache: &cache
+  image: alpine:3.21
+  init: true
+services:
+  go:
+    image: bgplab-gorouter
+    container_name: aspa-go
+    cap_add: [NET_ADMIN, NET_RAW, SYS_ADMIN]
+    entrypoint: ["bgprouter","-config","/etc/bgprouter/config.cfg"]
+    volumes: ["./go.cfg:/etc/bgprouter/config.cfg:ro"]
+    networks: {n1: {ipv4_address: "10.85.1.2", ipv6_address: "2001:db8:85::2"}}
+  prov:
+    <<: *frr
+    container_name: aspa-prov
+    volumes: ["./daemons:/etc/frr/daemons","./prov.conf:/etc/frr/frr.conf","../vtysh.conf:/etc/frr/vtysh.conf"]
+    networks: {n1: {ipv4_address: "10.85.1.10", ipv6_address: "2001:db8:85::10"}}
+  cust:
+    <<: *frr
+    container_name: aspa-cust
+    volumes: ["./daemons:/etc/frr/daemons","./cust.conf:/etc/frr/frr.conf","../vtysh.conf:/etc/frr/vtysh.conf"]
+    networks: {n1: {ipv4_address: "10.85.1.20", ipv6_address: "2001:db8:85::20"}}
+  peer:
+    <<: *frr
+    container_name: aspa-peer
+    volumes: ["./daemons:/etc/frr/daemons","./peer.conf:/etc/frr/frr.conf","../vtysh.conf:/etc/frr/vtysh.conf"]
+    networks: {n1: {ipv4_address: "10.85.1.30", ipv6_address: "2001:db8:85::30"}}
+  cache2: # RTR version 2
+    <<: *cache
+    container_name: aspa-cache2
+    command: ["/lab/rtrd","-records","/lab/work/records2"]
+    volumes: [".:/lab"]
+    networks: {n1: {ipv4_address: "10.85.1.40"}}
+  cache1: # RTR version 1 at most
+    <<: *cache
+    container_name: aspa-cache1
+    command: ["/lab/rtrd","-records","/lab/work/records1","-max-version","1"]
+    volumes: [".:/lab"]
+    networks: {n1: {ipv4_address: "10.85.1.41"}}
+  cache0: # RTR version 0, and closes on anything newer
+    <<: *cache
+    container_name: aspa-cache0
+    command: ["/lab/rtrd","-records","/lab/work/records1","-max-version","0","-silent"]
+    volumes: [".:/lab"]
+    networks: {n1: {ipv4_address: "10.85.1.42"}}
+networks:
+  n1:
+    enable_ipv6: true
+    ipam: {config: [{subnet: "10.85.1.0/24"},{subnet: "2001:db8:85::/64"}]}
