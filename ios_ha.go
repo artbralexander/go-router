@@ -111,11 +111,11 @@ func redundancyGrammar(g map[string]*cliNode) {
 			param("X:X::X/M", "IPv6 prefix").set(set(ctsIgnore)).many().key(4)),
 	)
 	g[modeGlobal].children = append(g[modeGlobal].children,
-		kw("redundancy", "High availability: conntrack synchronisation (extension)").enter(modeRedundancy).set(func(b *iosB, _ []string) error {
+		kw("redundancy", "High availability: conntrack and configuration synchronisation (extension)").enter(modeRedundancy).set(func(b *iosB, _ []string) error {
 			b.redundancy()
 			return nil
 		}))
-	g[modeRedundancy] = kw("", "", kw("conntrack", "Connection tracking", sync))
+	g[modeRedundancy] = kw("", "", kw("conntrack", "Connection tracking", sync), cfgSyncGrammar()) // cfgSyncGrammar: ios_cfgsync.go
 
 	delay := func(b *iosB, t []string) error {
 		d := VRRPDelay{Interface: b.iface}
@@ -160,11 +160,18 @@ func ctsIgnore(s *CTSyncConfig, v string) error {
 
 // renderRedundancy writes the redundancy block.
 func renderRedundancy(c *Config, w func(depth int, f string, a ...any), sep func()) {
-	if c.Redundancy == nil || c.Redundancy.ConntrackSync == nil {
+	if c.Redundancy == nil || c.Redundancy.ConntrackSync == nil && c.Redundancy.ConfigSync == nil {
 		return
 	}
-	s := c.Redundancy.ConntrackSync
 	w(0, "redundancy")
+	if cs := c.Redundancy.ConfigSync; cs != nil {
+		renderCfgSync(cs, w) // ios_cfgsync.go
+	}
+	s := c.Redundancy.ConntrackSync
+	if s == nil {
+		sep()
+		return
+	}
 	line := "conntrack sync interface " + s.Interface
 	if s.Peer != "" {
 		line += " peer " + s.Peer

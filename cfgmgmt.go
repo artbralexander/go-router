@@ -119,6 +119,9 @@ type cfgManager struct {
 
 	router atomic.Pointer[Router]
 	backup *backupper // remote copies (cfgmgmt_backup.go)
+	// what HA configuration synchronisation remembers (cfgsync_store.go)
+	syncOnce sync.Once
+	syncSt   *csStore
 }
 
 var cfgManagers sync.Map // configuration file -> *cfgManager
@@ -305,6 +308,10 @@ func (cm *cfgManager) change(r *Router, cfg *Config, body []byte, m changeMeta) 
 		out.Revision = l.ID
 	}
 	slog.Info("configuration changed", "source", m.Source, "user", m.User, "revision", out.Revision, "saved", m.Save, "comment", m.Comment)
+	if newText != oldText {
+		callHome.note(chPoint{Group: "configuration", Object: "running-config", Severity: sevNotice,
+			Text: fmt.Sprintf("The configuration was changed by %s from %s, revision %d", orStr(m.User, "unknown"), orStr(m.Source, "the API"), out.Revision)})
+	}
 	if m.Confirm > 0 {
 		out.Trial = cm.arm(cfgTrialFrom(old, checkpoint, out.Revision, m))
 	} else {
@@ -314,6 +321,7 @@ func (cm *cfgManager) change(r *Router, cfg *Config, body []byte, m changeMeta) 
 		}
 		cm.stateMu.Unlock()
 	}
+	cm.noteSync(r) // HA: config sync (cfgsync_unit.go)
 	return out, nil
 }
 
@@ -433,6 +441,7 @@ func (r *Router) writeMemory(m changeMeta) (revision, error) {
 	cm.configure(r.config())
 	cm.router.Store(r)
 	go cm.backup.run("write-memory", true)
+	defer cm.noteSync(r) // HA: config sync (cfgsync_unit.go)
 	if l, ok := cm.arch.latest(); ok && l.Hash == configHash(text) {
 		if err := cm.arch.markSaved(l.ID); err != nil {
 			slog.Warn("configuration archive: cannot mark the saved revision", "err", err)
@@ -538,6 +547,8 @@ func (cm *cfgManager) revert(t *cfgTrial, why string) error {
 	cm.stateMu.Unlock()
 	cm.clearMarker()
 	slog.Warn("configuration rolled back", "to_revision", t.Checkpoint, "reason", why)
+	callHome.note(chPoint{Group: "configuration", Object: "rollback", Severity: sevWarning,
+		Text: fmt.Sprintf("The configuration was rolled back to revision %d: %s", t.Checkpoint, chClip(why))})
 	return nil
 }
 
@@ -555,6 +566,9 @@ func (cm *cfgManager) confirm(user string) (*cfgTrial, error) {
 	}
 	cm.clearMarker()
 	slog.Info("confirmed commit confirmed", "revision", t.Revision, "by", user)
+	if r := cm.router.Load(); r != nil {
+		cm.noteSync(r) // HA: config sync copies it now (cfgsync_unit.go)
+	}
 	return t, nil
 }
 
@@ -714,6 +728,7 @@ func (cm *cfgManager) started(r *Router, source string) {
 	cm.router.Store(r)
 	c := r.config()
 	cm.configure(c)
+	cm.noteSync(r) // HA: config sync (cfgsync_unit.go)
 	text := runningText(c)
 	if l, ok := cm.arch.latest(); ok && l.Hash == configHash(text) {
 		return

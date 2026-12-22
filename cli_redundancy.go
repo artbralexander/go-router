@@ -11,7 +11,7 @@ import (
 
 // redundancyShowNode is "show redundancy".
 func redundancyShowNode() *cliNode {
-	return kw("redundancy", "High availability summary: VRRP, sync groups, conntrack sync, last transitions").
+	return kw("redundancy", "High availability summary: VRRP, sync groups, conntrack and configuration sync, last transitions", cfgSyncShowNode()).
 		do(func(c *cliCtx, _ []string) error { return c.showRedundancy() })
 }
 
@@ -215,6 +215,13 @@ func (c *cliCtx) showRedundancy() error {
 		if lc := y.LastCommit; lc != nil {
 			fmt.Fprintf(c.out, "  Last commit %s: %d created, %d already present, %d failed\n", haAgo(lc.At), lc.Created, lc.Updated, lc.Failed)
 		}
+	}
+	if y := s.ConfigSync; y != nil {
+		fmt.Fprintf(c.out, "Configuration sync on %s with %s: %s", y.Interface, y.Peer, strings.ToUpper(y.State))
+		if y.Detail != "" {
+			fmt.Fprintf(c.out, " (%s)", y.Detail)
+		}
+		fmt.Fprintln(c.out)
 	}
 	if len(s.Transitions) > 0 {
 		fmt.Fprintln(c.out, "Last transitions:")

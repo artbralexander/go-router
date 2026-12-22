@@ -293,6 +293,49 @@ only with a `collector-ip` and at least one `data-source`. JSON: `sflow` (`colle
 `port`, `sampling_rate`, `poll_interval`, `no_counter_poll`, `max_header`, `max_datagram`,
 `agent_ip`, `data_sources`).
 
+### Alerts by webhook and e-mail
+
+`call-home` sends a message when something goes wrong and when it is over
+([monitoring.md](monitoring.md#alerts) explains every line, the alert groups and body
+examples for chat services). Off without a profile that has a destination and a subscription.
+
+```
+call-home
+ sender from router@example.com                 ! default router@HOSTNAME
+ sender reply-to noc@example.com
+ mail-server mail.example.com priority 1 username router password S3cret   ! STARTTLS, port 587
+ mail-server 192.0.2.25 priority 2 port 2525 secure none                   ! also: secure tls (465)
+ vrf mgmt                                       ! connect from this VRF
+ source-interface eth1
+ trustpoint LAB                                 ! also trust this trustpoint's CA
+ rate-limit 60                                  ! messages an hour per destination (1-3600)
+ hold-time 30                                   ! seconds a problem lasts before it is reported (0-3600)
+ group-delay 10                                 ! seconds alerts wait for others (0-3600)
+ threshold disk 90                              ! percent; also: memory 90
+ threshold temperature 85                       ! degrees C; default: the sensor's own limit
+ threshold certificate 30                       ! days before expiry
+ exclude interface eth3                         ! GROUP OBJECT, with * and ?
+ profile CHAT
+  destination address http https://hooks.example.com/services/T000/XXXX
+  destination http-header Authorization Bearer TOKEN
+  destination token KEY                         ! $token in the body
+  content-type application/json                 ! the default
+  body {"text":"$text"}                         ! default: the router's own JSON document
+  subscribe-to-alert-group all severity warnings
+  subscribe-to-alert-group syslog severity warnings pattern "fib install failed"
+ profile NOC
+  no active                                     ! keep it, but send nothing
+  destination address email noc@example.com     ! repeatable
+  subscribe-to-alert-group bgp
+```
+
+Lines may come in any order; what a profile still lacks (a mail server, a VRF or trustpoint
+that does not exist, a body that is not JSON) is shown by `show call-home` and does not
+refuse the configuration. The mail password, the path of the URL, header values and the
+token are secrets and print as `********`. JSON: `call_home` (`sender_from`, `sender_reply_to`,
+`mail_servers`, `vrf`, `source_interface`, `trustpoint`, `rate_limit`, `hold_time`,
+`group_delay`, `threshold_*`, `excludes`, `profiles`).
+
 SNMPv3 passwords and the community of a trap host are secrets: `show running-config` prints
 them as `********`. A `snmp-server community` line is shown as written, as on IOS, because its
 string is also the entry's name: `no snmp-server community NAME` must be able to name it. Restrict
@@ -967,6 +1010,25 @@ The configuration needs VRRP groups, and a `group` that some VRRP group names as
 interface's own address. JSON: `redundancy` with `conntrack_sync` (`interface`, `peer`,
 `group`, `key`, `port`, `resync_interval`, `purge_timeout`, `mark_mask`, `ignore`) and
 `vrrp_delays[]` (`interface`, `minimum`, `reload`).
+
+## Configuration synchronisation (HA pairs)
+
+The shared parts of the configuration are copied from the VRRP master (or a fixed source) to
+the other router. Sections, conflicts and security: [ha.md](ha.md#configuration-synchronisation).
+
+```
+redundancy
+ config sync interface sync peer 10.255.0.2      ! required; the interface's VRF is used
+ config sync key 8f0c2be1d7a94c3e5b6d            ! required, 16-128 characters, same on both
+ config sync port 3781                           ! TCP, default
+ config sync source vrrp-master group LAN        ! default: the master of any VRRP group; or: local, peer
+ config sync include static-routes               ! a section that is not synchronised by default
+ config sync exclude users                       ! a section that is
+ config sync manual                              ! copy only with "redundancy config-sync push|pull"
+```
+
+JSON: `redundancy.config_sync` (`interface`, `peer`, `key`, `port`, `source` (`local`,
+`peer`, or unset for the VRRP master), `group`, `include`, `exclude`, `manual`).
 
 ## Administrative distances
 
@@ -1682,10 +1744,18 @@ router ospf 1
  passive-interface IF|ADDRESS
  redistribute connected|static|bgp|isis|dhcp
  area 0.0.0.1 stub [no-summary]
- area 2 nssa [no-summary] [default-information-originate]
+ area 2 nssa [no-summary] [no-redistribution] [no-default-information]
+        [default-information-originate [metric N] [metric-type 1|2]]
+ area 2 nssa translate type7 always|never|suppress-fa
+ area 2 nssa range 203.0.113.0/24 [not-advertise | cost N]
  area 0.0.0.1 default-cost N
- area 0.0.0.1 range 10.9.0.0/16 [not-advertise | cost N]
+ area 0.0.0.1 range 10.9.0.0 255.255.0.0 [advertise | not-advertise | cost N] [substitute A.B.C.D/M]
+ area 0.0.0.1 authentication [message-digest]
  area 0.0.0.1 filter-list prefix NAME in|out
+ summary-address 198.51.100.0 255.255.255.0 [not-advertise | tag N]
+ discard-route internal [DISTANCE]
+ no discard-route external
+ maximum-paths 8                    ! 1-32, also under ipv6 router ospf
 !
 interface eth2
  ip ospf 1 area 0.0.0.0              ! each interface names its area
@@ -1694,9 +1764,12 @@ interface eth2
  ip ospf network point-to-point     ! default: broadcast; also point-to-multipoint [non-broadcast], non-broadcast
  ip ospf hello-interval 5            ! per interface; the dead interval defaults to 4 hellos
  ip ospf dead-interval 20
- ip ospf authentication [message-digest]
+ ip ospf dead-interval minimal hello-multiplier N   ! 1 s dead interval, N (3-20) hellos a second
+ ip ospf retransmit-interval S                  ! default 5
+ ip ospf transmit-delay S                       ! default 1
+ ip ospf authentication [message-digest | null]
  ip ospf authentication-key PASSWORD            ! simple, up to 8 characters
- ip ospf message-digest-key ID md5 KEY          ! MD5, up to 16 characters
+ ip ospf message-digest-key ID md5 KEY          ! MD5, up to 16 characters; several to change keys
  ip ospf authentication key-chain NAME          ! HMAC-SHA (RFC 5709) or MD5 keys from a key chain
  ip ospf mtu-ignore                             ! form the adjacency across an MTU mismatch
 ```
@@ -1713,6 +1786,101 @@ Use it only where the MTUs differ on purpose, such as a router on 9000 facing a 
 whose routed interface runs at 1500. The check exists because the two ends then disagree
 on the largest packet: an LSA update bigger than the smaller MTU is lost, and the
 adjacency can stall in Loading. Setting the same `mtu` on both ends is the better fix.
+
+### OSPF areas, summaries and timers
+
+```
+router ospf 1
+ area 1 range 10.1.0.0 255.255.0.0            ! area 1's routes leave it as one
+ area 1 authentication message-digest         ! every interface of area 1
+ area 2 nssa no-default-information
+ area 2 nssa range 203.0.113.0/24             ! one type 5 LSA for the NSSA's externals
+ summary-address 198.51.100.0 255.255.255.0   ! one external for the redistributed routes
+ redistribute static
+!
+interface eth1
+ ip ospf 1 area 1
+ ip ospf message-digest-key 1 md5 OLDKEY
+ ip ospf message-digest-key 2 md5 NEWKEY
+```
+
+Every command here works in `router ospf N vrf NAME` too and changes in place: only the
+type of an area (normal, stub, NSSA) restarts the instance.
+
+In configuration mode `area 1` and `area 0.0.0.1`, and a mask and a length, name the same
+thing, whichever `show running-config` prints. `no area A nssa OPTION` (and `no area A stub
+no-summary`) removes the option and keeps the area's type; `no area A nssa` makes it a normal
+area.
+
+**`area A range P`** (an address with a mask, or `P/LENGTH`) announces the intra-area routes
+of area A that lie inside P to the other areas as one route, with the highest cost of its
+components or `cost N`. `not-advertise` announces nothing for them. `substitute Q` (as in
+FRR) announces Q instead of P. The most specific range that contains a route takes it.
+
+**`summary-address P`** does the same for the externals this router announces: redistributed
+routes, and type 7 LSAs it translates. The summary is of type 2 if one of its components
+is, with their highest type 2 metric, else of type 1 with the highest metric. `tag N` sets its
+route tag, `not-advertise` (or FRR's `no-advertise`) suppresses the components. The default
+route is never part of a summary. It disappears with its last component. IOS's `nssa-only`
+does not exist.
+
+**Discard routes.** Traffic for an address that a summary covers but no component does comes
+to this router; without a route for it, it would follow a less specific route, perhaps back
+to where it came from. So each summary-address and `nssa range` in use installs a `Null0`
+route with distance 254, as IOS does (`discard-route external N` sets the distance,
+`no discard-route external` turns it off). **For `area range` this is off by default,
+unlike IOS and FRR**, so that existing routers do not change: turn it on with
+`discard-route internal [DISTANCE]` (110 without one). A real route for the same prefix wins.
+
+**NSSA options** on the border router:
+
+- A border router injects a type 7 default route into an NSSA, with the metric of
+  `default-cost` and type 1. **IOS and FRR do so only with
+  `default-information-originate`.** `no-default-information` turns it off;
+  `default-information-originate metric N metric-type 1|2` sets its metric and type. With
+  `no-summary` the default is a type 3 summary, as on IOS, and always there.
+- `no-redistribution` keeps this router's own externals out of the area; the rest of the
+  network still gets them.
+- `translate type7 always` translates type 7 LSAs even if another border router has the
+  higher router ID, `never` does not translate. The others do not learn of `never`: if this
+  router has the highest router ID, configure `always` on another one, or nobody translates.
+  `translate type7 suppress-fa` leaves the forwarding address out, so that traffic goes
+  through this router.
+- `nssa range P` (FRR; RFC 3101) announces the translated LSAs inside P as one, whose metric is
+  the highest type 2 metric plus one (type 1: the highest), or `cost N`. A range is tried before
+  `summary-address`.
+
+**Authentication.** `area A authentication [message-digest]` sets the type for the
+interfaces of the area that have no authentication of their own; the keys stay on the
+interfaces. An interface with a key uses it even if the area says nothing (IOS would need
+`ip ospf authentication` as well). `ip ospf authentication null` turns authentication off on
+an interface whatever its area says. An area's virtual links belong to the backbone and take
+the backbone's.
+
+**Changing an MD5 key** without losing the adjacency, as on IOS: add the new key next to the
+old one on every router of the link, then remove the old one everywhere. The key configured
+last signs and all are accepted. Until every neighbor has used the newest key, each packet is
+sent once per key; `show ip ospf interface` names the key. With other algorithms and
+lifetimes use a [key chain](#key-chains-and-ospf-hmac-sha-authentication).
+
+**Timers.** `dead-interval minimal hello-multiplier N` detects a lost neighbor within one
+second with N hellos a second. Every router on the link needs the minimal dead interval; the
+multipliers may differ. It costs CPU per interface: [BFD](#bfd) is faster and cheaper where the
+neighbor has it. `retransmit-interval` is how long an update waits for its acknowledgement
+before it is sent again; `transmit-delay` is what each LSA ages on its way out, for slow links.
+
+**`maximum-paths N`** (OSPFv2 and OSPFv3) limits the equal-cost paths of a route. The default
+stays 8.
+
+JSON, under `ospf`: `summary_addresses` (`prefix`, `not_advertise`, `tag`), `discard_route`
+(`internal`, `internal_distance`, `no_external`, `external_distance`), `maximum_paths`;
+under `areas[]`: `authentication` (`simple`, `md5`), `ranges[].substitute`, `nssa_options`
+(`translate`, `suppress_fa`, `no_redistribution`, `no_default`, `default_metric`,
+`default_metric_type`, `ranges`), `virtual_link_options`; under `interfaces[]`:
+`hello_multiplier`, `retransmit_interval`, `transmit_delay`, and `auth.more_keys` (`key_id`,
+`key`) for further MD5 keys.
+
+FRR lab: `bash lab/ospfareas/verify.sh`.
 
 ### OSPF over unnumbered links
 
@@ -2178,6 +2346,11 @@ object (`algorithm`, `key_id`, `key`) on the `ospf6.interfaces` entry.
 ```
 router ospf 1
  area 0.0.0.1 virtual-link 10.9.0.2
+ area 0.0.0.1 virtual-link 10.9.0.2 hello-interval 5 dead-interval 20
+ area 0.0.0.1 virtual-link 10.9.0.2 retransmit-interval 5 transmit-delay 2
+ area 0.0.0.1 virtual-link 10.9.0.2 authentication [message-digest | null]
+ area 0.0.0.1 virtual-link 10.9.0.2 authentication-key PASSWORD
+ area 0.0.0.1 virtual-link 10.9.0.2 message-digest-key ID md5 KEY
 ```
 
 Joins this router to the backbone through transit area 0.0.0.1 and the area border router
@@ -2186,8 +2359,16 @@ an ABR. The link is an unnumbered backbone interface of cost equal to the distan
 end inside the transit area. All its packets are unicast across the transit area, routes
 through it leave by the transit area's next hops, and it goes down when the far end becomes
 unreachable there. The transit area must be a normal area (not the backbone, stub or NSSA).
-There is no per-link authentication or timers: it uses the backbone's. JSON:
-`virtual_links` on an entry of `ospf.areas`. Verified against FRR in `lab/ospfvl`.
+
+The options may stand on one line or several; a key ends its line. Without them the link has
+the timers of `router ospf` and the authentication of area 0 (`area 0 authentication`). Both
+ends need the same hello and dead intervals and keys. Several MD5 keys work as on an
+interface. Links and options change in place, and only the virtual link's own adjacency can
+drop. `show ip ospf virtual-links` shows the state. A [key
+chain](#key-chains-and-ospf-hmac-sha-authentication) is not supported here. JSON:
+`virtual_links` (router IDs) and `virtual_link_options` (by router ID: `hello_interval`,
+`dead_interval`, `retransmit_interval`, `transmit_delay`, `auth`) on an entry of
+`ospf.areas`. Verified against FRR in `lab/ospfvl` and `lab/ospfareas`.
 
 ## OSPF graceful restart
 
@@ -2197,6 +2378,9 @@ router ospf 1
  nsf ietf restart-interval 60        ! ... announcing a 60 s grace period (1-1800)
  nsf ietf helper strict-lsa-checking ! as a helper, give up on a topology change
  graceful-restart helper disable     ! do not help restarting neighbors (helping is on by default)
+ graceful-restart helper enable 192.0.2.7        ! except this router (with "helper disable")
+ graceful-restart helper planned-only            ! help only announced software restarts and upgrades
+ graceful-restart helper supported-grace-time S  ! do not help longer grace periods (10-1800)
 !
 ipv6 router ospf 1
  graceful-restart restart-interval 60 ! OSPFv3 (RFC 5187), IOS XE spelling
@@ -2207,7 +2391,8 @@ Both modes accept every spelling: IOS XE's `nsf ietf [restart-interval N]` (OSPF
 `graceful-restart [restart-interval N]` (OSPFv3), and FRR's `graceful-restart [grace-period
 N]`. They render as shown above. JSON: `ospf.graceful_restart` and `ospf6.graceful_restart`,
 with `restart`, `grace_period` (seconds, 0 = 120) and `helper_strict_lsa_checking`;
-`graceful_restart_helper_disable` stays where it was. Nothing changes until `nsf ietf` or
+`helper_for`, `helper_planned_only` and `helper_supported_grace_time` are the other helper
+options; `graceful_restart_helper_disable` stays where it was. Nothing changes until `nsf ietf` or
 `graceful-restart` is configured, and changing these lines does not reset adjacencies.
 
 **Restarting side.** With `nsf ietf`, a planned stop of the daemon (`rc-service bgprouter
@@ -2241,7 +2426,10 @@ router LSA and keeps the routes for the grace period although the neighbor goes 
 it helps, the neighbor's hellos change neither its state nor the segment's DR (RFC 3623 3.2).
 Helper mode ends when the Grace-LSA is flushed or its period runs out, and, with
 `strict-lsa-checking` (off by default, as on IOS; FRR has it on), as soon as an LSA that would
-be flooded to the restarting neighbor changes. `show ip ospf neighbor` JSON carries
+be flooded to the restarting neighbor changes. `helper planned-only` helps only restarts whose
+grace LSA says software restart or upgrade, `helper supported-grace-time S` only those that
+ask for at most S seconds, and `helper enable A.B.C.D` (FRR) helps one router while
+`helper disable` turns helping off for the others. `show ip ospf neighbor` JSON carries
 `graceful_restart_helper`. Verified against FRR in `lab/ospfgr` (FRR `capability opaque` and
 `graceful-restart prepare ip ospf`) and `lab/gr/igp.sh` (both directions, with ping loss).
 
@@ -3412,6 +3600,25 @@ ip dns hosts-file /etc/hosts.lan
 ip dns dnssec validate                     ! DNSSEC validation, off by default (dns.md#dnssec)
 ip dns dnssec trust-anchor corp.example ds 12345 13 2 9A3F...   ! or: dnskey 257 3 13 BASE64KEY
 ip dns dnssec negative-trust-anchor broken.example   ! not validated (RFC 7646)
+ip dns blocklist ADS                       ! names to block or allow (dns.md#blocklists)
+ url https://lists.example.com/ads.txt     ! and the other fetch settings of address-list
+ format hosts                              ! domains, hosts, adblock; default: found out
+ match subdomains                          ! or exact; default: what the format says
+ max-entries 3000000                       ! default 2000000
+ip dns blocklist GOOD
+ domain shop.example.com                   ! the name and everything below it
+ host www.example.net                      ! the name alone
+ip dns filter HOME                         ! who is filtered, and how
+ order 10                                  ! default 100, lowest first
+ restrict source access-group staff        ! default: every client
+ restrict source vrf red
+ restrict view corp
+ block ADS
+ allow GOOD                                ! wins over every block line
+ answer address 192.168.1.1 fd00::1        ! or null, or nxdomain (default)
+ ttl 300                                   ! default 60
+ router-lookups                            ! the router's own lookups too
+ logging
 ip domain name home                        ! local domain, default lan
 ip domain list corp.example                ! search list for single-label names
 ip domain timeout 2                        ! seconds per attempt

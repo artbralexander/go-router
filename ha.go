@@ -20,6 +20,8 @@ type haRuntime struct {
 	vrrp  *vrrpManager
 
 	ctsync *ctSync // conntrack synchronisation (ctsync_unit.go)
+
+	cfgsync *cfgSync // configuration synchronisation (cfgsync_unit.go)
 }
 
 func (r *Router) haState() *haRuntime {
@@ -336,7 +338,8 @@ func (r *Router) haUnits(old, target *Config, add func(*unit) *unit) {
 			return nil
 		}})
 
-	r.ctSyncUnit(old, target, add, vrfDep) // conntrack synchronisation (ctsync_unit.go)
+	r.ctSyncUnit(old, target, add, vrfDep)  // conntrack synchronisation (ctsync_unit.go)
+	r.cfgSyncUnit(old, target, add, vrfDep) // configuration synchronisation (cfgsync_unit.go)
 }
 
 // mwanDHCPHooks hands the default routes of the DHCP clients the uplinks use to multi-WAN.

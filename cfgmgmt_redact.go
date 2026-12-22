@@ -35,6 +35,8 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^mpls ldp neighbor \S+ password (.+)$`),
 	regexp.MustCompile(`^ip ospf authentication-key (.+)$`),
 	regexp.MustCompile(`^ip ospf message-digest-key \d+ md5 (.+)$`),
+	regexp.MustCompile(`^area \S+ virtual-link \S+ (?:.* )?authentication-key (\S+)$`),
+	regexp.MustCompile(`^area \S+ virtual-link \S+ (?:.* )?message-digest-key \d+ md5 (\S+)$`),
 	regexp.MustCompile(`^ipv6 ospf authentication key-id \d+ hash-algo \S+ key (\S+)$`),
 	regexp.MustCompile(`^(?:area-password|domain-password|isis password) \S+ (\S+)(?: key-id \d+)?$`),
 	regexp.MustCompile(`^key \S+ hmac-\S+ (\S+)$`), // ip ddns update method: TSIG
@@ -47,6 +49,7 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^snmp-server user \S+ \S+ v3 auth (?:md5|sha|sha-224|sha-256|sha-384|sha-512) (\S+)(?: priv aes 128 (\S+))?$`),
 	regexp.MustCompile(`^snmp-server host \S+ (?:vrf \S+ )?(?:traps|informs) version 2c (\S+)(?: udp-port \d+)?$`),
 	regexp.MustCompile(`^conntrack sync key (\S+)$`),                                                 // HA (ctsync.go)
+	regexp.MustCompile(`^config sync key (\S+)$`),                                                    // HA (cfgsync.go)
 	regexp.MustCompile(`^ip nhrp authentication (\S+)$`),                                             // tunnels (nhrp.go)
 	regexp.MustCompile(`^path [a-z]+://[^/@:\s]*:([^/@\s]+)@\S*(?: vrf \S+)?(?: include-secrets)?$`), // archive remote backup (cfgmgmt_backup.go)
 	regexp.MustCompile(`^key-string (.+)$`),                                                          // protocols area: key chain (keychain.go)
@@ -55,6 +58,11 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^authentication bearer (\S+)$`),                                              // lists from URLs (listfetch.go)
 	regexp.MustCompile(`^authentication (?:basic|header|query) \S+ (.+)$`),
 	regexp.MustCompile(`^ppp chap password (?:0 )?(\S+)$`), // PPPoE client secret (pppoe_server.go)
+	// alerts (callhome.go): the path of a webhook usually is its credential
+	regexp.MustCompile(`^mail-server \S+ .*\bpassword (\S+)$`),
+	regexp.MustCompile(`^destination address http [a-z]+://[^/\s]+/(\S+)$`),
+	regexp.MustCompile(`^destination http-header \S+ (.+)$`),
+	regexp.MustCompile(`^destination token (\S+)$`),
 }
 
 // secretFields are the same secrets in the model, by struct type and field.
@@ -64,6 +72,7 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(LDPNeighbor{}):    {"Password"},
 	reflect.TypeOf(TCPAOConfig{}):    {"Key"},
 	reflect.TypeOf(OSPFAuth{}):       {"Key"},
+	reflect.TypeOf(OSPFMD5Key{}):     {"Key"},
 	reflect.TypeOf(OSPF6Auth{}):      {"Key"},
 	reflect.TypeOf(ISISAuth{}):       {"Key"},
 	reflect.TypeOf(DDNSUpdate{}):     {"Secret"},
@@ -72,6 +81,7 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(SNMPUser{}):       {"AuthPass", "PrivPass"}, // monitoring
 	reflect.TypeOf(SNMPHost{}):       {"Community"},            // monitoring
 	reflect.TypeOf(CTSyncConfig{}):   {"Key"},                  // HA (ctsync.go)
+	reflect.TypeOf(CfgSyncConfig{}):  {"Key"},                  // HA (cfgsync.go)
 	reflect.TypeOf(NHRPConfig{}):     {"Auth"},                 // tunnels (nhrp.go)
 	reflect.TypeOf(RadiusServer{}):   {"Key"},                  // AAA area
 	reflect.TypeOf(TacacsServer{}):   {"Key"},                  // AAA area
@@ -80,6 +90,9 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(ListAuth{}):       {"Secret"},               // lists from URLs (listfetch.go)
 	reflect.TypeOf(PPPUser{}):        {"Password"},             // PPPoE server users (pppoe_server.go)
 	reflect.TypeOf(PPPoEConfig{}):    {"Password"},             // PPPoE client secret (pppoe_server.go)
+	reflect.TypeOf(CHMailServer{}):   {"Password"},             // alerts (callhome.go)
+	reflect.TypeOf(CHHTTP{}):         {"Path", "Token"},        // alerts: a webhook's path is its credential
+	reflect.TypeOf(CHHeader{}):       {"Value"},                // alerts
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.

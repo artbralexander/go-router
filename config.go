@@ -104,6 +104,8 @@ type Config struct {
 	SFlow *SFlowConfig `json:"sflow,omitempty"`
 	// firewall: address lists fetched from a URL (addrlist.go)
 	AddressLists []AddressList `json:"address_lists,omitempty"`
+	// monitoring: alerts by webhook and e-mail (callhome.go)
+	CallHome *CallHomeConfig `json:"call_home,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -363,10 +365,12 @@ type OSPFConfig struct {
 	LDPSync bool `json:"mpls_ldp_sync,omitempty"`
 
 	IGPOptions                    // protocols area: redistribute options, default-information, passive default, distance (igp_policy.go)
-	MaxMetric  *OSPFMaxMetric     `json:"max_metric,omitempty"`       // protocols area (igp_policy.go)
-	Networks   []OSPFNetwork      `json:"networks,omitempty"`         // protocols area (ospf_network.go)
-	Neighbors  []OSPFNeighborConf `json:"neighbors,omitempty"`        // non-broadcast networks (ospf_p2mp.go)
-	GR         *OSPFGRConfig      `json:"graceful_restart,omitempty"` // restarting side (igp_gr.go)
+	MaxMetric  *OSPFMaxMetric     `json:"max_metric,omitempty"`        // protocols area (igp_policy.go)
+	Networks   []OSPFNetwork      `json:"networks,omitempty"`          // protocols area (ospf_network.go)
+	Neighbors  []OSPFNeighborConf `json:"neighbors,omitempty"`         // non-broadcast networks (ospf_p2mp.go)
+	GR         *OSPFGRConfig      `json:"graceful_restart,omitempty"`  // restarting side (igp_gr.go)
+	Summaries  []OSPFSummaryAddr  `json:"summary_addresses,omitempty"` // summary-address (ospf_summary.go)
+	Discard    *OSPFDiscard       `json:"discard_route,omitempty"`     // discard-route (ospf_summary.go)
 }
 
 type OSPFIfaceConf struct {
@@ -391,6 +395,12 @@ type OSPFIfaceConf struct {
 	// Inactive: settings only ("ip ospf cost" without "ip ospf 1 area"); OSPF does
 	// not run on the interface unless a network statement covers it (ospf_network.go).
 	Inactive bool `json:"inactive,omitempty"`
+	// HelloMultiplier ("ip ospf dead-interval minimal hello-multiplier N") sends N hellos a
+	// second with a dead interval of one second; it replaces both intervals.
+	HelloMultiplier int `json:"hello_multiplier,omitempty"`
+	// RetransmitInterval and TransmitDelay are seconds; 0 means 5 and 1 (ospf_ifopts.go).
+	RetransmitInterval int `json:"retransmit_interval,omitempty"`
+	TransmitDelay      int `json:"transmit_delay,omitempty"`
 }
 
 // ISISAuth is an IS-IS authentication key: cleartext (RFC 1195), HMAC-MD5
@@ -852,6 +862,9 @@ func (c *Config) validateServices() error {
 	if err := c.SFlow.validate(c); err != nil { // monitoring: sFlow (sflow.go)
 		return err
 	}
+	if err := c.CallHome.validate(); err != nil { // monitoring: alerts (callhome.go)
+		return err
+	}
 	if err := c.TFTPServer.validate(c); err != nil {
 		return err
 	}
@@ -1117,6 +1130,9 @@ func validateOSPFBase(o *OSPFConfig) error {
 		}
 		if oi.HelloInterval < 0 || oi.HelloInterval > 65535 || oi.DeadInterval < 0 || (oi.DeadInterval > 0 && oi.DeadInterval <= oi.HelloInterval && oi.HelloInterval > 0) {
 			return fmt.Errorf("ospf interface %s: dead interval must exceed the hello interval", oi.Name)
+		}
+		if err := oi.validateTimers(); err != nil { // ospf_ifopts.go
+			return err
 		}
 		if o.Interfaces[i].Network == "broadcast" {
 			o.Interfaces[i].Network = "" // the default; one canonical form for JSON and IOS

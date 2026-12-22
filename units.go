@@ -1188,6 +1188,9 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			return nil
 		}})
 
+	// DNS blocklists from URLs; before the forwarder, which starts with the saved copies
+	// (dns_block.go)
+	add(r.blocklistUnit())
 	// DNS forwarder and dynamic DNS client (dns_unit.go)
 	add(&unit{name: "dns", class: classResource, deps: append(dnsVRFDeps(old), dnsVRFDeps(target)...), resync: true,
 		spec:   dnsSpec,
@@ -1285,6 +1288,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.lanGuardUnit())
 	// monitoring: sFlow agent (sflow_unit.go)
 	add(r.sflowUnit(old, target))
+	add(r.callHomeUnit()) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
 
 	// AAA area: the engine the web UI and the CLI sessions ask (aaa_session.go)
 	aaaUnit := &unit{name: "aaa", class: classUpdate, spec: aaaSpec,

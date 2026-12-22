@@ -159,6 +159,7 @@ type RedundancyStatus struct {
 	Delays      []VRRPDelay      `json:"vrrp_delays,omitempty"`
 	BootTime    time.Time        `json:"boot_time"`
 	Transitions []VRRPTransition `json:"transitions"`
+	ConfigSync  *CfgSyncBrief    `json:"config_sync,omitempty"` // cfgsync_unit.go
 }
 
 // SyncGroupState is a VRRP sync group as a whole.
@@ -201,6 +202,9 @@ func (r *Router) redundancyStatus() RedundancyStatus {
 	}
 	if s := r.ctSyncStatus(); s != nil {
 		st.Sync = s
+	}
+	if cs := r.cfgSyncStatus(); cs != nil {
+		st.ConfigSync = &CfgSyncBrief{State: cs.State, Detail: cs.Detail, Interface: cs.Interface, Peer: cs.Peer}
 	}
 	return st
 }
@@ -280,5 +284,8 @@ func (a *allowList) conntrackSync() {
 func haVPPModes(c *Config, set func(name, why string)) {
 	if c.Redundancy != nil && c.Redundancy.ConntrackSync != nil {
 		set(c.Redundancy.ConntrackSync.Interface, "conntrack sync")
+	}
+	if s := cfgSyncOf(c); s != nil && s.Interface != "" {
+		set(s.Interface, "config sync") // the TCP sockets are the kernel's (cfgsync_net.go)
 	}
 }
