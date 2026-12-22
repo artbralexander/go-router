@@ -285,6 +285,7 @@ func (p *PIM) anycastRegister(rp, src netip.Addr, m *pimRegisterMsg) bool {
 	data := m.encode()
 	for _, a := range peers {
 		p.sendUni(own, a, data)
+		p.regTx++
 	}
 	return false
 }

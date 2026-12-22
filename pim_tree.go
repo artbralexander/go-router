@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"net/netip"
+	"slices"
 	"sort"
 	"time"
 )
@@ -1076,7 +1077,11 @@ func (p *PIM) recvRegister(src, dst netip.Addr, m *pimRegisterMsg) {
 	}
 	p.regRx++
 	rp, ok := p.rpFor(g)
-	if !ok || !p.isLocal(rp) || dst != rp {
+	if ok && dst != rp { // a copy from another anycast RP comes to our own address
+		peers, own := p.anycastPeers(rp)
+		ok = dst == own && slices.Contains(peers, src)
+	}
+	if !ok || !p.isLocal(rp) {
 		p.sendStop(dst, src, g, s) // not the RP: tell the first-hop router to stop
 		return
 	}
