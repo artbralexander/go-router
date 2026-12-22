@@ -1459,10 +1459,11 @@ func buildIOSGrammar() map[string]*cliNode {
 		return activate(b, t)
 	}
 	// IOS sets these per address family; here they apply to the neighbor in every
-	// family (and are written under router bgp)
+	// family (and are written under router bgp). route-map, prefix-list and
+	// filter-list are per family: addBGPPolicyGrammar adds them (bgp_afpolicy.go).
 	for _, ch := range neighborCmds() {
 		switch ch.word {
-		case "next-hop-self", "next-hop-unchanged", "route-map", "prefix-list", "filter-list", "soft-reconfiguration", "route-reflector-client", "allowas-in", "as-override":
+		case "next-hop-self", "next-hop-unchanged", "route-reflector-client", "allowas-in", "as-override":
 			meshAF = append(meshAF, ch)
 		}
 	}
@@ -2874,10 +2875,12 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			for _, name := range groups {
 				meshLines(name, bg.PeerGroups[name])
 				activation(name, bg.PeerGroups[name])
+				lines = append(lines, renderAFPolicy(name, bg.PeerGroups[name].AFPolicy[fam])...) // bgp_afpolicy.go
 			}
 			for _, n := range bg.Neighbors {
 				meshLines(n.Address, n)
 				activation(n.Address, n)
+				lines = append(lines, renderAFPolicy(n.Address, n.AFPolicy[fam])...)
 			}
 			withRM := func(line, rm string) string {
 				if rm != "" {
@@ -3385,6 +3388,7 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 				}
 				lines = append(lines, fmt.Sprintf("neighbor %s remote-as %s", n.Address, remoteASText(n)))
 				renderNeighbor(func(_ int, f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }, n)
+				lines = append(lines, renderAFPolicy(n.Address, n.AFPolicy[fam])...) // bgp_afpolicy.go
 				if active {
 					lines = append(lines, fmt.Sprintf("neighbor %s activate", n.Address))
 				} else {

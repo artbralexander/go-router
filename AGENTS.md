@@ -192,7 +192,7 @@ others before you finish.
 |---|---|---|---|
 | Unit and in-process tests | `go test -count=1 .` | ~40 s | Go only, any OS |
 | Linux and race detector | `docker run --rm -v "$(pwd -W):/src" -w /src golang:1.24 go test -race -count=1 .` | ~1-2 min (first run pulls the image) | Docker |
-| Lab against FRR | `docker compose up -d --build && bash lab/verify.sh` | checks ~3â€“4 min, plus the image build | Docker, Bash |
+| Lab against FRR | `docker compose up -d --build && bash lab/verify.sh` | checks ~3–4 min, plus the image build | Docker, Bash |
 
 ### Unit tests
 
@@ -281,7 +281,7 @@ docker compose up -d --force-recreate        # also restart the FRR routers (aft
   `frr-*` containers, it exits at once with code 2 and says why. Treat that as "wrong shell
   or lab not started", not as a test failure.
 - Run it in the background, or with a timeout of at least 10 minutes. A healthy run
-  takes 3â€“4 minutes.
+  takes 3–4 minutes.
 
 **Live configuration changes:** `bash lab/reconfig.sh` (about 6 minutes, fresh lab) checks
 that changing the running router disturbs only what it should. Run it after changing
@@ -325,7 +325,7 @@ command out of `lab/verify.sh` and run it on its own.
 - **Grep the output each daemon actually prints:**
   - Our CLI prints the interface before `onlink` (`via 10.91.4.3, l3br5000 onlink, vni 5000`).
   - FRR prints IPv4-mapped next hops in hex (`::ffff:a5b:402`).
-  - FRR's `bgpTimerUpEstablishedEpoch` jitters by Â±1 s; compare it with a tolerance.
+  - FRR's `bgpTimerUpEstablishedEpoch` jitters by ±1 s; compare it with a tolerance.
 
 **Debugging a failure:**
 
@@ -365,6 +365,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [rpki.go](rpki.go) (RTR v1 and origin validation), [bgp_rpki_multi.go](bgp_rpki_multi.go) (several caches: preference, failover, union), [bgp.go](bgp.go), [bgp_rib.go](bgp_rib.go), [bgp_msg.go](bgp_msg.go) | BGP sessions and FSM; Loc-RIB, best path, export, Adj-RIB-In/Out; wire codec. |
 | [bgp_rfc7606_test.go](bgp_rfc7606_test.go) | Error handling for malformed UPDATEs (RFC 7606), implemented in `decodeUpdateOpts` ([bgp_msg.go](bgp_msg.go)) and `handleUpdate`: which errors withdraw the routes, which drop the attribute, which still reset the session. A new attribute needs its case here. |
 | [bgp_as4.go](bgp_as4.go), [bgp_harden_test.go](bgp_harden_test.go) | Neighbors without 4-byte AS support (RFC 6793): AS4_PATH and AS4_AGGREGATOR merged on receipt and added on sending. The test file also covers the router ID check, OPEN parameter packing, oversize routes, the output queue cap and timer validation. |
+| [bgp_afpolicy.go](bgp_afpolicy.go), [bgp_afpolicy_test.go](bgp_afpolicy_test.go) | Neighbor prefix-list, route-map and filter-list per address family (`AFPolicy`): `familyPolicy` picks the filters for a route's family in `importPolicy`/`exportPolicy`, `mergeAFPolicy` inherits them from the peer group per filter, `settleAFPolicy` (in `parseConfig`) checks the keys and keeps VRF neighbors in one canonical form so the round trip holds. |
 | [bgp_af.go](bgp_af.go), [bgp_af_test.go](bgp_af_test.go) | BGP address-family activation: per-family activated/deactivated/inherited state, `bgp default ipv4-unicast`, peer-group inheritance (`effective` resolves `Families`), and the one-time conversion of configurations from before (`migrateActivation`). `TestBGPAFOldConfigurationsNegotiateTheSame` compares the OPEN families of every lab and compatibility configuration with the old rule. |
 | [bgp_gr.go](bgp_gr.go), [bgp_grrestart.go](bgp_grrestart.go), [bgp_gr_linux.go](bgp_gr_linux.go), [cli_bgpgr.go](cli_bgpgr.go) | BGP graceful restart: helper (stale paths) and restarting speaker (graceful stop keeps kernel routes, `grExiting` freezes the FIB, marker file, R/F/N bits, End-of-RIB deferral, sweep of kernel routes not written again, Hard Reset); `show ip bgp neighbors` GR lines. See [docs/routing.md](docs/routing.md#graceful-restart). Labs: `lab/gr/verify.sh` (FRR helper, ping loss across restarts), `lab/scenarios/restart.sh`. |
 | [bgp_rtc.go](bgp_rtc.go), [bgp_rtc_test.go](bgp_rtc_test.go) | Route Target Constraints (RFC 4684), membership and VPN export filtering. |
@@ -552,13 +553,6 @@ Not fixed yet. When you fix one, add a unit test, update the docs, and remove it
   carries the local-as, the session is eBGP when `RemoteAS != LocalAS`, and the inbound
   AS-loop check ([bgp_rib.go](bgp_rib.go), `countAS(b.cfg.ASN)`) also counts the
   local-as.
-- **Per-address-family neighbor prefix-lists overwrite each other.**
-  `neighbor X prefix-list NAME in|out` is accepted inside `address-family ipv4 unicast`
-  and `address-family ipv6 unicast`, but [ios_policy.go](ios_policy.go) stores it on the
-  neighbor (`PrefixListIn`/`PrefixListOut`), so the last one silently wins and is shown
-  at neighbor level. With an IPv6-only list, every IPv4 route is denied (unknown list for
-  that family = deny). Fix: store per family, or reject/warn inside an address family.
-  Workaround: give one name both an `ip prefix-list` and an `ipv6 prefix-list`.
 - **Help text for `local-as ... no-prepend replace-as` is wrong.** [ios.go](ios.go) says
   "Do not prepend local-as to updates from ibgp peers"; `replace-as` means: send only the
   local-as in the AS path, not the real AS.

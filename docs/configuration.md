@@ -524,9 +524,9 @@ reserves `gre0`. In `configure terminal` a new tunnel is `TunnelN` or `greN`;
 a configuration file may also use any name of letters, digits, underscores or
 hyphens, starting with a letter, up to 15 characters.
 
-- Omit the key for plain GRE. A key (0â€“4294967295) identifies traffic in
+- Omit the key for plain GRE. A key (0–4294967295) identifies traffic in
   both directions. GRE provides no encryption or peer authentication.
-- Omit TTL to inherit the inner TTL or set 1â€“255.
+- Omit TTL to inherit the inner TTL or set 1–255.
 - Linux selects the MTU by default. Allow 24 bytes for outer IPv4 and GRE,
   plus four with a key. A 1500-byte path fits 1476 or 1472 bytes respectively.
   Explicit MTUs start at 68 bytes (1280 with IPv6) and stop at 65511 or
@@ -1010,6 +1010,7 @@ router bgp 65001
  !
  address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | l2vpn evpn | l2vpn vpls
   neighbor 10.91.1.3 activate                ! "no neighbor X activate": deactivate (see below)
+  neighbor 10.91.1.3 prefix-list|route-map|filter-list NAME in|out   ! this family only (see below)
   network 172.16.0.0 mask 255.255.255.0 [route-map NAME]
   network 2001:db8:172::/64 [route-map NAME]
   redistribute connected|static|ospf|isis|dhcp [route-map NAME]
@@ -1223,9 +1224,36 @@ router bgp 64500
   dropped, unless the router has VPN route reflector clients. `no bgp default
   route-target filter` (JSON `"no_route_target_filter": true` in `bgp`) keeps them, as an
   inter-AS option B ASBR needs.
-- `next-hop-self`, `next-hop-unchanged`, `route-map`, `prefix-list`, `filter-list`,
-  `soft-reconfiguration`, `route-reflector-client`, `allowas-in` and `as-override` are
-  accepted inside an address family as on IOS. They apply to the neighbor in every family
+- `neighbor X prefix-list|route-map|filter-list NAME in|out` under `router bgp` applies to
+  every family. Inside an `address-family` block (global or `vrf`) it applies to that
+  family only, overrides the `router bgp` line of the same filter for that family, and is
+  written back inside the block, as on IOS and FRR. Peer groups work the same way; a
+  member's own filter (per family, then for all families) wins over the group's. Peer-policy
+  templates take these filters under the template, for every family. Example: separate
+  IPv4 and IPv6 lists on one dual-stack session:
+
+  ```
+  router bgp 65000
+   neighbor 2001:db8::2 remote-as 65002
+   address-family ipv4 unicast
+    neighbor 2001:db8::2 prefix-list CUST-V4 in
+   exit-address-family
+   address-family ipv6 unicast
+    neighbor 2001:db8::2 activate
+    neighbor 2001:db8::2 prefix-list CUST-V6 in
+   exit-address-family
+  ```
+
+  JSON: `af_policy` on the neighbor or peer group, keyed by family (`ipv4`, `ipv6`,
+  `ipv4-multicast`, `ipv4-vpn`, `evpn`, ...), with the fields `prefix_list_in`,
+  `prefix_list_out`, `route_map_in`, `route_map_out`, `filter_list_in`, `filter_list_out`:
+  `"af_policy": {"ipv6": {"prefix_list_in": "CUST-V6"}}`. A prefix-list filters only IPv4
+  and IPv6 unicast and multicast routes; labeled unicast uses the unicast family's filters.
+  A prefix-list name with no entries of the route's family denies the route, so a
+  `router bgp` line naming an IPv6-only list still denies every IPv4 route.
+- `next-hop-self`, `next-hop-unchanged`, `soft-reconfiguration`, `route-reflector-client`,
+  `allowas-in`, `as-override`, `weight`, `send-community` and `inherit peer-policy` are
+  accepted inside an address family as on IOS, but apply to the neighbor in every family
   and are written back under `router bgp`.
 - `set mpls-label` (JSON `"mpls_label": true` in a route-map's `set`): in a neighbor's
   outbound route-map, only the routes it is set on are sent to that labeled unicast

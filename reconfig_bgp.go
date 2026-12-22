@@ -54,6 +54,7 @@ func bgpRestartReason(old, new *BGPConfig) string {
 func neighborPolicy(n NeighborConfig) NeighborConfig {
 	n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut = "", "", "", ""
 	n.FilterListIn, n.FilterListOut = "", "" // bgp_filterlist.go
+	n.AFPolicy = nil                         // bgp_afpolicy.go
 	n.NoSendCommunity, n.Weight, n.SoftReconfigIn = nil, 0, false
 	n.AdvertiseMap, n.ConditionMap, n.ConditionType = "", "", ""
 	n.Description = ""
@@ -369,6 +370,7 @@ func (b *BGP) updatePeer(a netip.Addr, n NeighborConfig, softReset bool) {
 	p.cfg.Description = n.Description
 	p.cfg.RouteMapIn, p.cfg.RouteMapOut, p.cfg.PrefixListIn, p.cfg.PrefixListOut = n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut
 	p.cfg.FilterListIn, p.cfg.FilterListOut = n.FilterListIn, n.FilterListOut
+	p.cfg.AFPolicy = n.AFPolicy // bgp_afpolicy.go
 	p.cfg.NoSendCommunity, p.cfg.Weight = n.NoSendCommunity, n.Weight
 	p.cfg.SoftReconfigIn = n.SoftReconfigIn
 	p.cfg.AdvertiseMap, p.cfg.ConditionMap, p.cfg.ConditionType = n.AdvertiseMap, n.ConditionMap, n.ConditionType

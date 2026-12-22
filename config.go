@@ -242,6 +242,10 @@ type NeighborConfig struct {
 	// FilterListIn/Out name as-path access lists: "neighbor X filter-list NAME in|out" (bgp_filterlist.go)
 	FilterListIn  string `json:"filter_list_in,omitempty"`
 	FilterListOut string `json:"filter_list_out,omitempty"`
+	// AFPolicy holds the filters configured inside an address family, keyed by family
+	// (ipv4, ipv6, ipv4-vpn, evpn, ...). A filter set there overrides the one above for
+	// that family only; the ones above apply to every family (bgp_afpolicy.go).
+	AFPolicy map[string]NeighborAFPolicy `json:"af_policy,omitempty"`
 	// NoSendCommunity lists community types not sent: standard, extended, large
 	NoSendCommunity []string `json:"no_send_community,omitempty"`
 	Weight          uint32   `json:"weight,omitempty"`
@@ -609,6 +613,9 @@ func parseConfig(data []byte) (*Config, error) {
 		if err := b.settleActivation(); err != nil { // address-family activation (bgp_af.go)
 			return nil, err
 		}
+	}
+	if err := c.settleAFPolicy(); err != nil { // filters per address family (bgp_afpolicy.go)
+		return nil, err
 	}
 	if o := c.OSPF; o != nil {
 		if o.Area == "" {
@@ -981,10 +988,8 @@ func (c *Config) validatePolicy() error {
 		if v.BGP != nil {
 			for _, n := range v.BGP.Neighbors {
 				w := "vrf " + v.Name + " neighbor " + n.Address
-				for _, err := range []error{rm(w, n.RouteMapIn), rm(w, n.RouteMapOut), pl(w, n.PrefixListIn), pl(w, n.PrefixListOut)} {
-					if err != nil {
-						return err
-					}
+				if err := checkNeighborFilters(w, n, rm, pl); err != nil {
+					return err
 				}
 			}
 			for _, name := range v.BGP.NetworkRouteMap {
@@ -1003,19 +1008,15 @@ func (c *Config) validatePolicy() error {
 		return nil
 	}
 	for _, g := range c.BGP.PeerGroups {
-		for _, err := range []error{rm("peer-group", g.RouteMapIn), rm("peer-group", g.RouteMapOut), pl("peer-group", g.PrefixListIn), pl("peer-group", g.PrefixListOut)} {
-			if err != nil {
-				return err
-			}
+		if err := checkNeighborFilters("peer-group", g, rm, pl); err != nil {
+			return err
 		}
 	}
 	for _, n := range c.BGP.Neighbors {
 		n = c.BGP.effective(n)
 		w := "neighbor " + n.Address
-		for _, err := range []error{rm(w, n.RouteMapIn), rm(w, n.RouteMapOut), pl(w, n.PrefixListIn), pl(w, n.PrefixListOut)} {
-			if err != nil {
-				return err
-			}
+		if err := checkNeighborFilters(w, n, rm, pl); err != nil {
+			return err
 		}
 		if n.AdvertiseMap != "" || n.ConditionMap != "" || n.ConditionType != "" {
 			if n.AdvertiseMap == "" || n.ConditionMap == "" || (n.ConditionType != "exist" && n.ConditionType != "non-exist") {

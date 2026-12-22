@@ -105,3 +105,27 @@ upper case or shortened; `dir cdrom:` shows what the router sees.
   `https://`, or compare the SHA-256 with `verify`.
 - The commands are served only to the CLI on the router itself, not by the web UI or to
   remote API clients. Every CLI user, including SSH users, can use them.
+
+## Configuration changes between releases
+
+A configuration saved by an older release loads with the same meaning. Where the syntax
+changed, the old form is translated when it is loaded.
+
+### Neighbor filters per address family
+
+`neighbor X prefix-list|route-map|filter-list NAME in|out` typed inside an
+`address-family` block now applies to that family only, and is written back inside the
+block (JSON: `af_policy` on the neighbor or peer group, keyed by family). Before, the line
+was stored on the neighbor, applied to every family and was written under `router bgp`, so
+a second line in another family silently replaced the first, and an IPv6-only prefix-list
+denied every IPv4 route.
+
+- **Saved configurations need no conversion.** Older releases wrote every one of these
+  filters under `router bgp` (JSON `prefix_list_in` and so on on the neighbor), and that
+  form keeps its meaning: it applies to every family. A per-family filter overrides it for
+  its family only. A VRF neighbor's filters, which older releases repeated in each of its
+  `address-family ipv4|ipv6 vrf` blocks, come back as one setting for both.
+- **Hand-written files** that put these lines inside an address family now get the
+  per-family meaning, as on IOS and FRR: a `prefix-list` under `address-family ipv4
+  unicast` no longer filters IPv6 routes. If you relied on one line filtering every family,
+  move it under `router bgp`.

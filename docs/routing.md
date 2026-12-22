@@ -460,7 +460,7 @@ per-neighbor or route-map dampening parameters, and clearing history on session 
 
 | Type | Formats |
 |---|---|
-| Standard (RFC 1997) | `AA:NN`, a 32-bit number, or a name: `no-export`, `no-advertise`, `local-AS` (also `no-export-subconfed`), `no-peer`, `blackhole`, `graceful-shutdown`, `accept-own`, `llgr-stale`, `no-llgr`, `internet`, â€¦ |
+| Standard (RFC 1997) | `AA:NN`, a 32-bit number, or a name: `no-export`, `no-advertise`, `local-AS` (also `no-export-subconfed`), `no-peer`, `blackhole`, `graceful-shutdown`, `accept-own`, `llgr-stale`, `no-llgr`, `internet`, … |
 | Large (RFC 8092) | `GA:LD1:LD2` |
 | Extended (RFC 4360) | `rt ASN:NN` / `rt A.B.C.D:NN` (route target), `soo ...` (site of origin), link bandwidth |
 
@@ -482,6 +482,13 @@ Policy is applied at these points:
 | Outbound | The neighbor's prefix-list, filter-list and route-map, then `send-community` filtering. |
 | Origination | The route-map of a `network` or `redistribute` statement. |
 | VRF leaking | `import map` and `export map`. |
+
+The neighbor's prefix-list, filter-list and route-map are taken per address family: a
+filter configured inside `address-family FAMILY` ([bgp_afpolicy.go](../bgp_afpolicy.go))
+applies to routes of that family and replaces, for that family, the one configured under
+`router bgp`, which applies to every family. Labeled unicast routes use their unicast
+family's filters. A peer group's filters fill in what the neighbor leaves unset, filter by
+filter and family by family.
 
 A filter-list is an as-path access list (`bgp as-path access-list`); a path that matches
 no entry is denied, as on IOS. Changing a neighbor's prefix-list, filter-list or route-map,
