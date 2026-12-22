@@ -65,13 +65,13 @@ func dialBFD(peer, local netip.Addr, iface string, multi bool) (bfdSender, error
 
 type udpBFDListener struct{ c *net.UDPConn }
 
-func (l *udpBFDListener) Recv() ([]byte, netip.Addr, int, int, error) {
+func (l *udpBFDListener) Recv() ([]byte, netip.Addr, int, bfdTo, error) {
 	buf, oob := make([]byte, 1500), make([]byte, 256)
 	n, on, _, ap, err := l.c.ReadMsgUDPAddrPort(buf, oob)
 	if err != nil {
-		return nil, netip.Addr{}, -1, 0, err
+		return nil, netip.Addr{}, -1, bfdTo{}, err
 	}
-	return buf[:n], ap.Addr(), bfdTTL(oob[:on]), bfdIfindex(oob[:on]), nil
+	return buf[:n], ap.Addr(), bfdTTL(oob[:on]), bfdArrivedAt(oob[:on]), nil
 }
 func (l *udpBFDListener) Close() { l.c.Close() }
 

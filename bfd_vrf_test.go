@@ -357,3 +357,29 @@ func TestShowBFDVRF(t *testing.T) {
 	wantLines(t, cliRun(t, c, out, "show bfd peers brief"), "2          192.0.2.1     192.0.2.2    down    red")
 	wantLines(t, cliRun(t, c, out, "show bfd peers counters"), "peer fe80::2 vrf red interface eth1")
 }
+
+// Two multihop sessions to one peer differ in their local address, and so does a session the
+// peer has with another address of this router that we do not run: a first packet (no
+// discriminator yet) belongs to the session with its destination address.
+func TestBFDMultihopMatchesDestination(t *testing.T) {
+	b := newVRFBFD(t, nil)
+	peer, one, two, other := ip("192.0.2.2"), ip("198.51.100.1"), ip("198.51.100.2"), ip("198.51.100.3")
+	b.Watch(peer, one, "red", true, "", func(bool) {})
+	b.Watch(peer, two, "red", true, "", func(bool) {})
+	send := func(dst netip.Addr) string {
+		p := bfdPacket{Version: 1, State: bfdDown, DetectMult: 3, MyDisc: 99, DesiredMinTx: 1000000, RequiredMinRx: 1000000}
+		in := b.in("red")
+		in.dst = dst
+		b.receiveIn(p.encode(), peer, true, 255, in)
+		return fmt.Sprint(b.sessions[bfdKey{peer, one, "red", true}].state == bfdInit, b.sessions[bfdKey{peer, two, "red", true}].state == bfdInit)
+	}
+	if got := send(other); got != "false false" {
+		t.Errorf("a packet to an address without a session reached one: %s", got)
+	}
+	if got := send(two); got != "false true" {
+		t.Errorf("after a packet to the second address: %s", got)
+	}
+	if got := send(one); got != "true true" {
+		t.Errorf("after a packet to the first address: %s", got)
+	}
+}

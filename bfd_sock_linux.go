@@ -3,6 +3,7 @@
 package main
 
 import (
+	"net/netip"
 	"syscall"
 	"unsafe"
 )
@@ -44,22 +45,23 @@ func bfdListenControl(network, address string, c syscall.RawConn) error {
 	return serr
 }
 
-// bfdIfindex is the interface a packet arrived on, 0 when unknown. For a packet in a VRF
-// it is the VRF's member interface, or the VRF device for a packet of the router itself.
-func bfdIfindex(oob []byte) int {
+// bfdArrivedAt is the interface a packet arrived on and its destination address. For a
+// packet in a VRF the interface is the VRF's member, or the VRF device for a packet of the
+// router itself.
+func bfdArrivedAt(oob []byte) bfdTo {
 	msgs, err := syscall.ParseSocketControlMessage(oob)
 	if err != nil {
-		return 0
+		return bfdTo{}
 	}
 	for _, m := range msgs {
 		switch {
 		case m.Header.Level == syscall.IPPROTO_IPV6 && m.Header.Type == 50 && len(m.Data) >= 20: // IPV6_PKTINFO
-			return int(*(*int32)(unsafe.Pointer(&m.Data[16])))
-		case m.Header.Level == syscall.IPPROTO_IP && m.Header.Type == syscall.IP_PKTINFO && len(m.Data) >= 4:
-			return int(*(*int32)(unsafe.Pointer(&m.Data[0])))
+			return bfdTo{int(*(*int32)(unsafe.Pointer(&m.Data[16]))), netip.AddrFrom16([16]byte(m.Data[:16])).Unmap()}
+		case m.Header.Level == syscall.IPPROTO_IP && m.Header.Type == syscall.IP_PKTINFO && len(m.Data) >= 12: // ifindex, spec_dst, destination
+			return bfdTo{int(*(*int32)(unsafe.Pointer(&m.Data[0]))), netip.AddrFrom4([4]byte(m.Data[8:12]))}
 		}
 	}
-	return 0
+	return bfdTo{}
 }
 
 // bfdTTL extracts the TTL or hop limit from the ancillary data, -1 when absent.

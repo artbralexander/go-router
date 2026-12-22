@@ -35,6 +35,14 @@ import (
 type bfdArrival struct {
 	vrf   string // "" for the default table
 	known bool
+	dst   netip.Addr // the packet's destination address, when known
+}
+
+// bfdTo is what the listening socket says about a packet's arrival: the interface (0 when
+// unknown) and the destination address.
+type bfdTo struct {
+	ifindex int
+	addr    netip.Addr
 }
 
 // bfdVRFTTL is how long the answers about devices are remembered.

@@ -74,7 +74,7 @@ type bfdSender interface {
 type bfdListener interface {
 	// Recv returns the packet, its source, the received TTL / hop limit (-1 when unknown)
 	// and the index of the interface it arrived on (0 when unknown).
-	Recv() (data []byte, src netip.Addr, ttl, ifindex int, err error)
+	Recv() (data []byte, src netip.Addr, ttl int, to bfdTo, err error)
 	Close()
 }
 
@@ -505,6 +505,9 @@ func (b *BFD) receiveIn(data []byte, src netip.Addr, multi bool, ttl int, in bfd
 			if c.key.peer != src || c.key.multi != multi {
 				continue
 			}
+			if multi && in.dst.IsValid() && c.key.local.IsValid() && c.key.local != in.dst {
+				continue // RFC 5883: the address pair names a multihop session
+			}
 			ok, own := b.takes(c, in, now)
 			if ok && (s == nil || own && !sOwn || own == sOwn && c.remoteDisc == 0 && s.remoteDisc != 0) {
 				s, sOwn = c, own
@@ -663,14 +666,15 @@ func (b *BFD) Run(ctx context.Context) error {
 		}
 		go func() {
 			for {
-				d, src, ttl, idx, err := ln.Recv()
+				d, src, ttl, to, err := ln.Recv()
 				if err != nil {
 					return
 				}
-				in, ok := b.arrival(idx)
+				in, ok := b.arrival(to.ifindex)
 				if !ok {
 					continue
 				}
+				in.dst = to.addr
 				if port == bfdPortEcho {
 					b.receiveEcho(d, in)
 					continue

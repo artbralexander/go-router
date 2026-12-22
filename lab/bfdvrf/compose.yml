@@ -5,7 +5,6 @@ x-frr: &frr
   entrypoint: ["/bin/sh", "/setup.sh"]
   command: []
   sysctls: ["net.ipv4.ip_forward=1", "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0", "net.ipv6.conf.all.disable_ipv6=0", "net.ipv6.conf.all.forwarding=1"]
-  volumes: ["./setup.sh:/setup.sh:ro", "./daemons:/etc/frr/daemons", "./frr.conf:/etc/frr/frr.conf", "../vtysh.conf:/etc/frr/vtysh.conf"]
 services:
   go:
     image: bgplab-gorouter
@@ -19,14 +18,17 @@ services:
   fa:
     <<: *frr
     container_name: bvf-fa
+    volumes: ["./setup.sh:/setup.sh:ro", "./daemons:/etc/frr/daemons", "./fa.conf:/etc/frr/frr.conf", "../vtysh.conf:/etc/frr/vtysh.conf"]
     networks: {na: {ipv4_address: "10.86.1.3"}}
   fb:
     <<: *frr
     container_name: bvf-fb
+    volumes: ["./setup.sh:/setup.sh:ro", "./daemons:/etc/frr/daemons", "./fb.conf:/etc/frr/frr.conf", "../vtysh.conf:/etc/frr/vtysh.conf"]
     networks: {nb: {ipv4_address: "10.86.2.3"}}
   fc:
     <<: *frr
     container_name: bvf-fc
+    volumes: ["./setup.sh:/setup.sh:ro", "./daemons:/etc/frr/daemons", "./fc.conf:/etc/frr/frr.conf", "../vtysh.conf:/etc/frr/vtysh.conf"]
     networks: {nc: {ipv4_address: "10.86.3.3"}}
 networks:
   na: {enable_ipv6: true, ipam: {config: [{subnet: "10.86.1.0/24"}, {subnet: "fd00:86:1::/64"}]}}

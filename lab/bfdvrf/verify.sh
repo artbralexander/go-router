@@ -8,6 +8,8 @@
 #   10.96.10.2        ebgp-multihop between loopbacks: multihop. The source 10.96.10.1 exists
 #                     in the VRFs only (10.96.20.1 in the default table), so a socket outside
 #                     the VRF cannot bind it.
+# bvf-fa also has a session toward 10.96.20.1, which red does not have: its packets must not
+# reach red's session with the same peer.
 # The router's firewall drops what the configuration does not need.
 #
 # Run from the repo root in Git Bash, in your private Docker daemon, after the lab image

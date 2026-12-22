@@ -48,9 +48,9 @@ func (s *bfdMemSender) Close()                {}
 
 type bfdIdleListener struct{ ch chan struct{} }
 
-func (l *bfdIdleListener) Recv() ([]byte, netip.Addr, int, int, error) {
+func (l *bfdIdleListener) Recv() ([]byte, netip.Addr, int, bfdTo, error) {
 	<-l.ch
-	return nil, netip.Addr{}, -1, 0, context.Canceled
+	return nil, netip.Addr{}, -1, bfdTo{}, context.Canceled
 }
 func (l *bfdIdleListener) Close() { close(l.ch) }
 
