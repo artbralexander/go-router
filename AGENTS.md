@@ -179,7 +179,7 @@ Describe what the feature does, when to use it, its defaults, and what can go wr
 ```sh
 gofmt -l .                       # must print nothing
 go vet . && GOOS=linux go vet .  # both platforms
-go test -count=1 .               # about 40 s
+go test -count=1 .               # 2-3 min on a busy machine
 docker compose up -d --build && bash lab/verify.sh   # when protocol or dataplane code changed
 ```
 
@@ -196,7 +196,7 @@ others before you finish.
 
 | Layer | Command | Time | Needs |
 |---|---|---|---|
-| Unit and in-process tests | `go test -count=1 .` | ~40 s | Go only, any OS |
+| Unit and in-process tests | `go test -count=1 .` | 2-3 min on a machine shared with other agents | Go only, any OS |
 | Linux and race detector | `docker run --rm -v "$(pwd -W):/src" -w /src golang:1.24 go test -race -count=1 .` | ~1-2 min (first run pulls the image) | Docker |
 | Lab against FRR | `docker compose up -d --build && bash lab/verify.sh` | checks ~3–4 min, plus the image build | Docker, Bash |
 

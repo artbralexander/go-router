@@ -12,18 +12,18 @@ set -u
 n=${LAB_SLOTS:-$(( ($(nproc 2>/dev/null || echo 4) + 3) / 4 ))}
 if [ "$n" = 0 ] || [ -n "${LAB_SLOT_HELD:-}" ]; then LAB_SLOT_HELD=1 exec "$@"; fi
 dir=${LAB_SLOT_DIR:-${BGPLAB_CACHE:-$HOME/.cache/bgplab}/slots}
-mkdir -p "$dir/wait" || { echo "INFRASTRUCTURE: cannot write $dir" >&2; exit 2; }
+mkdir -p "$dir/queue" || { echo "INFRASTRUCTURE: cannot write $dir" >&2; exit 2; }
 slot= told=
 # first come, first served: a ticket each, touched while its owner waits
-ticket=$dir/wait/$(date +%s).$(printf %06d $$)
+ticket=$dir/queue/$(date +%s%N)-$$
 trap 'rm -f "$ticket"' EXIT
 trap 'exit 130' INT TERM
 while [ -z "$slot" ]; do
   : > "$ticket"
-  find "$dir/wait" -type f -mmin +1 -exec rm -f {} + 2>/dev/null
-  first=$(ls "$dir/wait" | head -1)
-  if [ "$first" != "${ticket##*/}" ] && [ -e "$dir/wait/$first" ]; then
-    [ -n "$told" ] || { echo "waiting for one of $n lab slots, behind $(($(ls "$dir/wait" | wc -l) - 1)) others" >&2; told=1; }
+  find "$dir/queue" -type f -mmin +2 -exec rm -f {} + 2>/dev/null
+  first=$(ls "$dir/queue" | sort -n | head -1)
+  if [ "$first" != "${ticket##*/}" ] && [ -e "$dir/queue/$first" ]; then
+    [ -n "$told" ] || { echo "waiting for one of $n lab slots, behind $(($(ls "$dir/queue" | wc -l) - 1)) others" >&2; told=1; }
     sleep 2; continue
   fi
   for i in $(seq "$n"); do
