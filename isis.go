@@ -425,11 +425,11 @@ func (s *ISIS) watchIfaces() {
 	for _, c := range slices.Clone(s.circuits) {
 		info, err := s.resolve(c.cfg.Name, c.cfg.Address)
 		if err == nil && info.Index == c.ifc.Index && info.Prefix == c.ifc.Prefix && info.LL == c.ifc.LL {
-			// IPv6 addresses arrive after the rest on a recreated interface; they
-			// are only advertised, so the adjacencies stay
-			if !slices.Equal(info.Addr6, c.ifc.Addr6) {
-				s.log.Info("interface IPv6 addresses changed", "if", c.ifc.Name, "from", c.ifc.Addr6, "to", info.Addr6)
-				c.ifc.Addr6 = info.Addr6
+			// secondary and IPv6 addresses (which arrive after the rest on a recreated
+			// interface) only change what is advertised: the adjacencies stay
+			if !slices.Equal(info.Secondary, c.ifc.Secondary) || !slices.Equal(info.Addr6, c.ifc.Addr6) {
+				s.log.Info("addresses changed", "if", c.ifc.Name, "secondary", info.Secondary, "ipv6", info.Addr6)
+				c.ifc.Secondary, c.ifc.Addr6 = info.Secondary, info.Addr6
 				s.markDirty()
 				s.markSPF()
 			}

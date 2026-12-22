@@ -279,6 +279,7 @@ func (o *OSPF6) watchIfaces() {
 				o.log.Info("interface prefixes changed", "if", i.ifc.Name, "from", i.ifc.Addr6, "to", info.Addr6)
 				i.ifc.Addr6 = info.Addr6
 				o.dirty = true
+				o.updateRedist()
 			}
 			continue
 		}

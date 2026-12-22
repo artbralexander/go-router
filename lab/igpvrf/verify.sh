@@ -54,6 +54,9 @@ wait_for 60 "ce returns: Full in vrf red" sh -c 'docker exec ivrf-go bgprouter c
 wait_for 60 "ce returns: IS-IS Up in vrf red" sh -c 'docker exec ivrf-go bgprouter cli -c "show isis vrf red neighbors" | grep -qE "eth1 +10.88.2.3 +UP"'
 
 echo "== routes in their own tables =="
+wait_for 30 "FRR ce: OSPF route to the network of eth1's secondary address (vrf instance)" sh -c 'docker exec ivrf-ce vtysh -c "show ip route ospf" | grep -q " 10.89.20.0/24 "'
+wait_for 30 "FRR ce: IS-IS prefix of eth1's secondary address (vrf instance)" sh -c 'docker exec ivrf-ce vtysh -c "show isis route" | grep -q 10.89.20.0/24'
+check "FRR core: no route to it (default instance)" sh -c '! docker exec ivrf-core vtysh -c "show ip route" | grep -q 10.89.20.0'
 wait_for 30 "kernel default: 10.89.0.1 via core (eth0)" sh -c 'docker exec ivrf-go ip route show 10.89.0.1 | grep -q "via 10.88.1.3 dev eth0"'
 wait_for 30 "kernel vrf red: 10.89.0.1 via ce (eth1)" sh -c 'docker exec ivrf-go ip route show vrf red 10.89.0.1 | grep -q "via 10.88.2.3 dev eth1"'
 wait_for 30 "kernel default: IS-IS 10.89.1.1 via core" sh -c 'docker exec ivrf-go ip route show 10.89.1.1 | grep -q "via 10.88.1.3 dev eth0"'

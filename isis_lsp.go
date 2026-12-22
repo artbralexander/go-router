@@ -411,6 +411,11 @@ func (s *ISIS) reachability(lv *isisLevel) map[netip.Prefix]reachInfo {
 			m = 0
 		}
 		add(c.ifc.Prefix, reachInfo{metric: m})
+		if !isUnnumbered(c.ifc) { // an unnumbered link only borrows its addresses
+			for _, p := range c.ifc.secondaryNets() {
+				add(p, reachInfo{metric: m})
+			}
+		}
 		for _, p := range c.ifc.Addr6 {
 			add(p.Masked(), reachInfo{metric: m})
 		}

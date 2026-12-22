@@ -1,0 +1,19 @@
+name: igpsec
+services:
+  go:
+    image: bgplab-gorouter
+    container_name: igpsec-go
+    cap_add: [NET_ADMIN, NET_RAW, SYS_ADMIN]
+    sysctls: ["net.ipv4.ip_forward=1", "net.ipv6.conf.all.disable_ipv6=0", "net.ipv6.conf.all.forwarding=1"]
+    entrypoint: ["bgprouter", "-config", "/etc/bgprouter/config.cfg"]
+    volumes: ["./go.cfg:/etc/bgprouter/config.cfg:ro"]
+    networks: {net: {ipv4_address: "10.96.0.2"}}
+  fa:
+    image: quay.io/frrouting/frr:10.2.1
+    container_name: igpsec-fa
+    privileged: true
+    sysctls: ["net.ipv4.ip_forward=1", "net.ipv6.conf.all.disable_ipv6=0", "net.ipv6.conf.all.forwarding=1"]
+    volumes: ["./daemons:/etc/frr/daemons", "./fa.conf:/etc/frr/frr.conf", "../vtysh.conf:/etc/frr/vtysh.conf"]
+    networks: {net: {ipv4_address: "10.96.0.3"}}
+networks:
+  net: {enable_ipv6: true, ipam: {config: [{subnet: "10.96.0.0/24"}, {subnet: "fd00:96::/64"}]}}

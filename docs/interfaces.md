@@ -129,6 +129,8 @@ interface eth2
 - The kernel's order follows the configuration, so that the primary is the source address
   Linux prefers. When the primary changes, the secondaries are taken off and set again right
   behind the new one: a moment without them, during which open connections stay up.
+- OSPF, OSPFv3 and IS-IS advertise the networks of all addresses of an interface they run
+  on, and form adjacencies over the primary only ([routing](routing.md#ospfv2)).
 - `ip unnumbered IF` gives a point-to-point interface the IPv4 addresses of another
   interface (usually a loopback) as /32 host addresses, so it needs no subnet of its own.
   Reach the far end with an interface route (`ip route 10.255.0.2 255.255.255.255 eth2`)
