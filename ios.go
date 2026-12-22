@@ -1942,6 +1942,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
 	addOSPFv3Grammar(g)      // router ospfv3 and interface ospfv3, after every ipv6 router ospf command (ios_ospfv3.go)
+	addOSPFv3Redist(g)       // redistribute ospfv3 N, after every option of redistribute ospf6 (ospfv3_redist.go)
 	return g
 }
 
@@ -2192,6 +2193,11 @@ func iosToConfig(text string) (*Config, error) {
 	b.moveVRFIGPIfaces()  // IGP instances in VRFs (igp_vrf.go)
 	markInactiveOSPF(b.c) // protocols area (ospf_network.go)
 	b.finishOSPFv3()      // ios_ospfv3.go
+	for _, r := range b.v3.redist {
+		if err := r.check(b.c); err != nil { // ospfv3_redist.go
+			return nil, err
+		}
+	}
 	return b.c, nil
 }
 

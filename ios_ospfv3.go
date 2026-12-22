@@ -37,6 +37,7 @@ type iosV3 struct {
 	blocks   []*ospfv3Block
 	cur      *ospfv3Block
 	settings *OSPF6Config
+	redist   []ospfv3Redist // "redistribute ospfv3 N" lines, to check at the end (ospfv3_redist.go)
 }
 
 func (b *iosB) enterOSPFv3(process int, fam, vrf string) {
@@ -166,7 +167,7 @@ func addOSPFv3Grammar(g map[string]*cliNode) {
 	}
 	g[modeOSPFv3] = kw("", "", append(copies(common...), area(false), bfd(),
 		kw("address-family", "Enter address family configuration mode", family("ipv4"), family("ipv6")))...)
-	g[modeOSPFv3AF] = kw("", "", append(copies(append(common, "redistribute", "default-information", "distance")...), area(true), bfd())...)
+	g[modeOSPFv3AF] = kw("", "", append(copies(append(common, "redistribute", "default-information", "distance", "maximum-paths")...), area(true), bfd())...)
 
 	g[modeIf].children = append(g[modeIf].children, ospfv3IfNode())
 }
@@ -321,9 +322,11 @@ func orSame(t, or []string) []string {
 
 // ospfv3Spelling gives the form of a line the router shows for another one IOS takes too:
 // "ospfv3 1 area 0 ipv4" is "ospfv3 1 ipv4 area 0", and "address-family ipv4" has its
-// "unicast" written out. Nil when there is nothing to change.
+// "unicast" written out; "redistribute ospfv3 1" is "redistribute ospf6". Nil when there is nothing to change.
 func ospfv3Spelling(mode string, t []string) []string {
 	switch {
+	case len(t) >= 2 && t[0] == "redistribute" && t[1] == "ospfv3": // ospfv3_redist.go
+		return asRedistOSPF6(t)
 	case mode == modeIf && len(t) >= 5 && t[0] == "ospfv3" && t[2] == "area":
 		return append([]string{t[0], t[1], t[4], "area", t[3]}, t[5:]...)
 	case mode == modeOSPFv3 && len(t) >= 2 && t[0] == "address-family" && !slices.Contains(t, "unicast"):

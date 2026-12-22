@@ -1101,7 +1101,7 @@ router bgp 65001
   neighbor 10.91.1.3 prefix-list|route-map|filter-list NAME in|out   ! this family only (see below)
   network 172.16.0.0 mask 255.255.255.0 [route-map NAME]
   network 2001:db8:172::/64 [route-map NAME]
-  redistribute connected|static|ospf|isis|dhcp [route-map NAME]
+  redistribute connected|static|ospf|ospf6|isis|dhcp [route-map NAME]
  exit-address-family
  !
  address-family mdns                          ! see "multicast DNS reflection" below
@@ -1742,7 +1742,7 @@ router ospf 1
  hello-interval 10
  dead-interval 40
  passive-interface IF|ADDRESS
- redistribute connected|static|bgp|isis|dhcp
+ redistribute connected|static|bgp|ospf6|isis|dhcp   ! "ospfv3 N" is another way to write ospf6
  area 0.0.0.1 stub [no-summary]
  area 2 nssa [no-summary] [no-redistribution] [no-default-information]
         [default-information-originate [metric N] [metric-type 1|2]]
@@ -2148,7 +2148,7 @@ router isis [TAG] vrf NAME         ! needs its own net
  net 49.0002.0000.0000.0001.00
 router bgp ASN
  address-family ipv4 vrf NAME
-  redistribute ospf | ospf6 | isis ! the VRF's instance's routes
+  redistribute ospf | ospf6 | ospfv3 N | isis ! the VRF's instance's routes
 ```
 
 Each VRF can run one instance of each IGP. It runs only on the VRF's interfaces and
@@ -2278,7 +2278,7 @@ and shown in the form above.
 reference-bandwidth`, `bfd all-interfaces`, `timers throttle spf|lsa`, `timers lsa
 arrival`, `max-metric router-lsa`, `graceful-restart`, `area A stub|nssa|default-cost`.
 In address families only: `redistribute`, `default-information originate`, `distance`,
-`area A range`. They mean what they do under `router ospf` and `ipv6 router ospf`.
+`maximum-paths`, `area A range`. They mean what they do under `router ospf` and `ipv6 router ospf`.
 
 **VRFs.** An interface belongs to the family of the VRF it is in, so `ospfv3 1 ipv4 area
 0` on a member of `red` runs `address-family ipv4 unicast vrf red`. The restarting side of
@@ -2293,14 +2293,19 @@ outside the family's range is refused here. `ipv6 ospf 1 area 0 instance N` stil
 
 **Different from IOS XE:**
 
-- Routes of OSPFv3 are redistributed with `redistribute ospf6`, for both families, not
-  `redistribute ospfv3 N`.
-- Missing: `default-metric`, `summary-prefix`, `distribute-list`, `maximum-paths`,
+- `redistribute ospfv3 N` is accepted under `router bgp` (and its address families),
+  `router ospf` and `router isis`, with the options of the other protocols, and shown and
+  saved as `redistribute ospf6`, the form it has always had here. Both mean the OSPFv3 routes
+  of that routing table, IPv4 and IPv6 as the receiving protocol carries them. N selects
+  nothing, as a table has one process per family, but it must be the one that runs there:
+  `redistribute ospfv3 2` is refused while the process is 1. IOS's `match` and
+  `include-connected` options are missing.
+- Missing: `default-metric`, `summary-prefix`, `distribute-list`,
   `log-adjacency-changes`, `queue-depth`, `interface-id`, the network types `manet`,
   `non-broadcast` and `point-to-multipoint`, `demand-circuit`, `flood-reduction`,
   `database-filter`, `retransmit-interval`, `transmit-delay`, IPsec authentication and
   encryption, and authentication for a whole area.
-- `redistribute`, `distance` and ranges are refused outside an address family.
+- `redistribute`, `distance`, `maximum-paths` and ranges are refused outside an address family.
 
 JSON: `ospfv3` with `processes` (`process`, the router settings, `address_families` with
 `family` and `vrf`) and `interfaces`, one entry per scope (`name`, `process`, `family`,
@@ -2495,7 +2500,7 @@ graceful, as with [BGP graceful restart](#bgp-graceful-restart):
   link-local LSA type 9, opaque type 3, with the grace period, reason "software restart" and,
   on broadcast networks, the interface address; OSPFv3: LSA 0x000B), waits up to one second
   for the acknowledgements, and then changes nothing the neighbors can see;
-- the kernel keeps the OSPF routes, and a marker file `api.sock.gr-ospf` (or `.gr-ospf6`) next
+- the kernel keeps the OSPF routes, and a marker file `api.sock.gr-ospf` (`.gr-ospf6`, `.gr-ospf6-ipv4`) next
   to the API socket records the stop and the grace period;
 - the new process re-forms its adjacencies but neither originates LSAs nor computes routes; on
   a broadcast network it takes the DR and BDR its neighbors report instead of electing anew;

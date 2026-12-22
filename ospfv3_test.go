@@ -52,6 +52,7 @@ router ospfv3 1
   passive-interface eth0
   default-information originate always
   distance 115
+  maximum-paths 4
   redistribute static metric 20
   area 0.0.0.0 range 10.20.0.0 255.255.0.0 cost 9
  exit-address-family
@@ -238,6 +239,87 @@ func TestOSPFv3LiveChanges(t *testing.T) {
 	apply("stop ospf6", "no router ospfv3 1")
 	if c := g.r.config(); c.OSPFv3 != nil {
 		t.Errorf("left behind: %s", marshal(c.OSPFv3))
+	}
+}
+
+// "redistribute ospfv3 N" is "redistribute ospf6", with every option, and N is checked.
+func TestRedistributeOSPFv3(t *testing.T) {
+	const v3 = "router ospfv3 1\n address-family ipv4 unicast\nrouter ospfv3 2\n address-family ipv4 unicast vrf red\n address-family ipv6 unicast\n"
+	base := "router-id 1.1.1.1\nvrf definition red\nroute-map M permit 10\n"
+	for _, x := range []struct{ block, line, shown, bad string }{
+		{"router ospf 1\n", "redistribute ospfv3 1 metric 5 metric-type 1 route-map M", "redistribute ospf6 metric 5 metric-type 1 route-map M", "redistribute ospfv3 2"}, // process 2 has no IPv4 there
+		{"router isis\n net 49.0001.0000.0000.0001.00\n is-type level-1-2\n", "redistribute ospfv3 1 level-1 metric 7", "redistribute ospf6 level-1 metric 7", "redistribute ospfv3 3"},
+		{"router bgp 65000\n address-family ipv4 unicast\n", " redistribute ospfv3 2 route-map M", " redistribute ospf6 route-map M", "redistribute ospfv3 9"},
+		{"router bgp 65000\n address-family ipv4 vrf red\n", " redistribute ospfv3 2", " redistribute ospf6", "redistribute ospfv3 1"},
+		{"router ospf 2 vrf red\n", "redistribute ospfv3 2", "redistribute ospf6", "redistribute ospfv3 1"},
+	} {
+		c := mustParse(t, base+v3+x.block+" "+x.line+"\n")
+		text := renderIOS(c)
+		wantLines(t, text, " "+x.shown)
+		if back := renderIOS(mustParse(t, text)); back != text {
+			t.Errorf("round trip:\n%s\n---\n%s", text, back)
+		}
+		if old := renderIOS(mustParse(t, base+v3+x.block+" "+strings.Replace(x.line, "ospfv3 "+strings.Fields(x.line)[2], "ospf6", 1)+"\n")); old != text {
+			t.Errorf("ospf6 means something else:\n%s\n---\n%s", old, text)
+		}
+		in := " "
+		if strings.HasPrefix(x.line, " ") {
+			in = "  "
+		}
+		if _, err := parseIOS(base + v3 + x.block + in + x.bad + "\n"); err == nil || !strings.Contains(err.Error(), "the OSPFv3 process there is") {
+			t.Errorf("%s: %v", x.bad, err)
+		}
+		// no OSPFv3 there yet: accepted, as on IOS; "ipv6 router ospf N" does not keep its N
+		mustParse(t, base+x.block+in+x.bad+"\n")
+		mustParse(t, base+"ipv6 router ospf 5\n"+x.block+in+x.bad+"\n")
+	}
+	// an interface line is enough to have the process
+	if _, err := parseIOS(base + "interface eth0\n ospfv3 4 ipv4 area 0\nrouter ospf 1\n redistribute ospfv3 1\n"); err == nil {
+		t.Error("process 4 taken for 1")
+	}
+}
+
+func TestRedistributeOSPFv3Typed(t *testing.T) {
+	g := newModelRig(t, "router-id 1.1.1.1\nrouter ospfv3 1\n address-family ipv4 unicast\nend\n", "eth0")
+	has := func(line string, want bool) {
+		t.Helper()
+		if strings.Contains(renderIOS(g.r.config()), "\n "+line+"\n") != want {
+			t.Errorf("%q shown: %v\n%s", line, !want, renderIOS(g.r.config()))
+		}
+	}
+	g.mustApply(t, "router ospf 1", "redistribute ospfv3 1 metric 5", "end")
+	has("redistribute ospf6 metric 5", true)
+	g.mustApply(t, "router ospf 1", "redistribute ospfv3 1 metric 6", "end") // replaces it
+	has("redistribute ospf6 metric 6", true)
+	has("redistribute ospf6 metric 5", false)
+	if got := g.session(t, "router ospf 1", "redistribute ospfv3 2", "end"); !strings.Contains(got, "the OSPFv3 process there is 1") {
+		t.Errorf("process 2: %q", got)
+	}
+	has("redistribute ospf6 metric 6", true)
+	g.mustApply(t, "router ospf 1", "no redistribute ospfv3 1", "end")
+	has("redistribute ospf6 metric 6", false)
+	g.mustApply(t, "router ospf 1", "redistribute ospf6", "end")
+	has("redistribute ospf6", true)
+}
+
+// Areas take the shown spelling before they are compared, and an option of an area can go
+// without its type, as under "router ospf" (ospf_cli.go).
+func TestOSPFv3AreaSpelling(t *testing.T) {
+	g := newModelRig(t, "router-id 1.1.1.1\nrouter ospfv3 1\n address-family ipv4 unicast\nend\n", "eth0")
+	g.mustApply(t, "router ospfv3 1", "area 1 stub no-summary", "address-family ipv4", "area 2 nssa", "maximum-paths 2", "end")
+	g.mustApply(t, "interface eth0", "ospfv3 1 area 1 ipv4", "end")
+	g.mustApply(t, "router ospfv3 1", "no area 1 stub no-summary", "address-family ipv4", "no area 2 nssa", "end")
+	text := renderIOS(g.r.config())
+	wantLines(t, text, " area 0.0.0.1 stub", "  maximum-paths 2")
+	if strings.Contains(text, "0.0.0.2") || strings.Contains(text, "no-summary") {
+		t.Error(text)
+	}
+	if o := g.r.config().ospf6In("", true); o.maxPaths() != 2 {
+		t.Errorf("maximum paths %d", o.maxPaths())
+	}
+	g.mustApply(t, "interface eth0", "no ospfv3 1 ipv4 area 1", "end")
+	if text := renderIOS(g.r.config()); strings.Contains(text, "ospfv3 1 ipv4 area") {
+		t.Error(text)
 	}
 }
 

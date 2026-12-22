@@ -131,7 +131,7 @@ the tool for *doing* something about an event.
 | Alert group | Problem and recovery | Severity |
 |---|---|---|
 | `bgp` | A session that is not established, in the default instance and every VRF (not neighbors that are `shutdown`). A dynamic neighbor counts once it has been up | errors |
-| `igp` | An OSPF, OSPFv3 or IS-IS adjacency that was up and is lost, as long as the protocol still runs on the interface | errors |
+| `igp` | An OSPF, OSPFv3 or IS-IS adjacency that was up and is lost, as long as the protocol still runs on the interface. `OSPFv3-IPv4` is the IPv4 address family of `router ospfv3` | errors |
 | `interface` | A configured or physical interface that was up and goes down or disappears. `shutdown` is not a problem, and a port that never had a link is not reported | warnings |
 | `wan` | A `wan uplink` that fails its checks; without multi-WAN, a WAN port without a DHCP lease | errors; critical when no uplink is left |
 | `vrrp` | Each change to or from master, and faults (single events); split brain (problem) | notifications; fault errors; split brain critical |

@@ -481,6 +481,9 @@ func (s *cfgSession) resolve(line string, partial bool) (*cliNode, []string, err
 			}
 		}
 		if err == nil {
+			if err := s.redistOSPFv3(depth, canon); err != nil { // ospfv3_redist.go
+				return nil, nil, err
+			}
 			// ios_ospfv3.go, ospf_cli.go
 			if t := ospfSpelling(s.modes[depth], orSame(ospfv3Spelling(s.modes[depth], canon), canon)); !slices.Equal(t, canon) {
 				if n2, c2, _, err := parseCanon(g, strings.Join(t, " "), partial); err == nil {
