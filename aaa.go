@@ -193,6 +193,8 @@ func (e *aaaEngine) localLogin(q aaaRequest) aaaResult {
 		if f.n >= e.cfg.MaxFail && !f.locked {
 			f.locked = true
 			slog.Warn("aaa: local user locked out after failed logins", "user", q.User, "failures", f.n)
+			callHome.note(chPoint{Group: "login", Object: "user", Severity: sevWarning,
+				Text: fmt.Sprintf("User %s is locked out after %d failed logins", chPrintable(q.User), f.n)})
 		}
 	}
 	return aaaResult{Method: "local", Msg: "bad user name or password"}

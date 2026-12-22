@@ -752,6 +752,15 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 | `show flow exporter statistics` | The same |
 | `show sflow` | sFlow agent: collector and VRF, agent address, sampling rate, poll interval, datagrams, flow and counter samples, send errors, and per data source its ifIndex and samples ([monitoring.md](monitoring.md#sflow)) |
 | `show flow interface` | Interfaces with a flow monitor and its direction |
+| `show call-home` | Alerts by webhook and e-mail ([monitoring.md](monitoring.md#alerts)): hold time, group delay, rate limit, sender, mail servers; per profile its alert groups, what is missing, and per destination messages and alerts sent, queued, failed, given up, dropped, the last error and next attempt |
+| `show call-home alerts` | Active alerts: since when, `reported`, `recovering` or `pending`, severity, group, object, count, text |
+| `show call-home history` | The last 200 alerts, and the last 200 messages with attempts and result, newest first |
+
+| Command | Does |
+|---|---|
+| `call-home test [profile NAME] [message TEXT]` | Sends a test message to all active profiles, or one (also an inactive one), at once, and prints each destination's answer |
+| `clear call-home alerts` | Stops waiting for lost neighbors and interfaces that will not come back |
+| `clear call-home queue` | Drops the alerts that wait for delivery |
 
 ## Diagnostics
 
@@ -1012,6 +1021,10 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/tftp-server` | TFTP server files, listening address or start error, and counters (`show tftp-server`) |
 | `/api/snmp` | SNMP agent status and counters (`show snmp`), with `informs` (`sent`, `acknowledged`, `failed`, `retries`, `dropped`, `pending`) once one was sent; 404 when no community or user is configured |
 | `/api/sflow` | `show sflow`: `running`, `collector`, `vrf`, `port`, `agent_ip`, `sampling_rate`, `poll_interval`, `max_header`, `datagrams`, `flow_samples`, `counter_samples`, `send_errors`, `error`, `data_sources` (`interface`, `ifindex`, `samples`, `error`) |
+| `/api/call-home` | `show call-home`: settings, `profiles` (with `problems`), `receivers` (counters, `queued`, `last_error`, `next_try`), `active` alerts; `configured` false without `call-home` |
+| `/api/call-home/history` | `alerts` and `deliveries`, oldest first, at most 200 of each |
+| `POST /api/call-home/test?profile=&message=` | Send a test message; answers with a list of `profile`, `type`, `destination`, `ok`, `error`, `milliseconds` (local socket only) |
+| `POST /api/call-home/clear?what=alerts\|queue` | Forget lost objects, or drop waiting alerts; answers `cleared` (local socket only) |
 | `/api/flow` | `?cache=N`: flow monitors, exporters and up to N followed connections (`show flow`); 404 without `ip flow monitor` |
 | `/api/metrics` | Prometheus text exposition; 404 without `ip http metrics`. Also served as `/metrics` on the web listener |
 | `/api/system/resources` | `?top=N`: uptime, load, CPU, the N busiest processes, memory, file systems, sensors, platform |

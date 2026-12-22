@@ -293,6 +293,49 @@ only with a `collector-ip` and at least one `data-source`. JSON: `sflow` (`colle
 `port`, `sampling_rate`, `poll_interval`, `no_counter_poll`, `max_header`, `max_datagram`,
 `agent_ip`, `data_sources`).
 
+### Alerts by webhook and e-mail
+
+`call-home` sends a message when something goes wrong and when it is over
+([monitoring.md](monitoring.md#alerts) explains every line, the alert groups and body
+examples for chat services). Off without a profile that has a destination and a subscription.
+
+```
+call-home
+ sender from router@example.com                 ! default router@HOSTNAME
+ sender reply-to noc@example.com
+ mail-server mail.example.com priority 1 username router password S3cret   ! STARTTLS, port 587
+ mail-server 192.0.2.25 priority 2 port 2525 secure none                   ! also: secure tls (465)
+ vrf mgmt                                       ! connect from this VRF
+ source-interface eth1
+ trustpoint LAB                                 ! also trust this trustpoint's CA
+ rate-limit 60                                  ! messages an hour per destination (1-3600)
+ hold-time 30                                   ! seconds a problem lasts before it is reported (0-3600)
+ group-delay 10                                 ! seconds alerts wait for others (0-3600)
+ threshold disk 90                              ! percent; also: memory 90
+ threshold temperature 85                       ! degrees C; default: the sensor's own limit
+ threshold certificate 30                       ! days before expiry
+ exclude interface eth3                         ! GROUP OBJECT, with * and ?
+ profile CHAT
+  destination address http https://hooks.example.com/services/T000/XXXX
+  destination http-header Authorization Bearer TOKEN
+  destination token KEY                         ! $token in the body
+  content-type application/json                 ! the default
+  body {"text":"$text"}                         ! default: the router's own JSON document
+  subscribe-to-alert-group all severity warnings
+  subscribe-to-alert-group syslog severity warnings pattern "fib install failed"
+ profile NOC
+  no active                                     ! keep it, but send nothing
+  destination address email noc@example.com     ! repeatable
+  subscribe-to-alert-group bgp
+```
+
+Lines may come in any order; what a profile still lacks (a mail server, a VRF or trustpoint
+that does not exist, a body that is not JSON) is shown by `show call-home` and does not
+refuse the configuration. The mail password, the path of the URL, header values and the
+token are secrets and print as `********`. JSON: `call_home` (`sender_from`, `sender_reply_to`,
+`mail_servers`, `vrf`, `source_interface`, `trustpoint`, `rate_limit`, `hold_time`,
+`group_delay`, `threshold_*`, `excludes`, `profiles`).
+
 SNMPv3 passwords and the community of a trap host are secrets: `show running-config` prints
 them as `********`. A `snmp-server community` line is shown as written, as on IOS, because its
 string is also the entry's name: `no snmp-server community NAME` must be able to name it. Restrict

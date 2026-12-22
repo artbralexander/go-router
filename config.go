@@ -104,6 +104,8 @@ type Config struct {
 	SFlow *SFlowConfig `json:"sflow,omitempty"`
 	// firewall: address lists fetched from a URL (addrlist.go)
 	AddressLists []AddressList `json:"address_lists,omitempty"`
+	// monitoring: alerts by webhook and e-mail (callhome.go)
+	CallHome *CallHomeConfig `json:"call_home,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -850,6 +852,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.SFlow.validate(c); err != nil { // monitoring: sFlow (sflow.go)
+		return err
+	}
+	if err := c.CallHome.validate(); err != nil { // monitoring: alerts (callhome.go)
 		return err
 	}
 	if err := c.TFTPServer.validate(c); err != nil {

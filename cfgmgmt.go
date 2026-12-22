@@ -305,6 +305,10 @@ func (cm *cfgManager) change(r *Router, cfg *Config, body []byte, m changeMeta) 
 		out.Revision = l.ID
 	}
 	slog.Info("configuration changed", "source", m.Source, "user", m.User, "revision", out.Revision, "saved", m.Save, "comment", m.Comment)
+	if newText != oldText {
+		callHome.note(chPoint{Group: "configuration", Object: "running-config", Severity: sevNotice,
+			Text: fmt.Sprintf("The configuration was changed by %s from %s, revision %d", orStr(m.User, "unknown"), orStr(m.Source, "the API"), out.Revision)})
+	}
 	if m.Confirm > 0 {
 		out.Trial = cm.arm(cfgTrialFrom(old, checkpoint, out.Revision, m))
 	} else {
@@ -538,6 +542,8 @@ func (cm *cfgManager) revert(t *cfgTrial, why string) error {
 	cm.stateMu.Unlock()
 	cm.clearMarker()
 	slog.Warn("configuration rolled back", "to_revision", t.Checkpoint, "reason", why)
+	callHome.note(chPoint{Group: "configuration", Object: "rollback", Severity: sevWarning,
+		Text: fmt.Sprintf("The configuration was rolled back to revision %d: %s", t.Checkpoint, chClip(why))})
 	return nil
 }
 
