@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -599,7 +600,12 @@ func (p *dhcpPool) bound(id, mac string) bool {
 	return false
 }
 
+// dhcpLeaseGen counts the changes to leases of any pool; the DNS forwarder reads the client
+// names again when it moved (zones in dns.go).
+var dhcpLeaseGen atomic.Uint64
+
 func (p *dhcpPool) touch() {
+	dhcpLeaseGen.Add(1)
 	if p.changed != nil {
 		p.changed()
 	}

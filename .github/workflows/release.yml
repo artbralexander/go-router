@@ -1,0 +1,81 @@
+# Builds the installer ISO and the upgrade package, boot-tests them in virtual machines and
+# publishes them as a GitHub release (docs/releases.md):
+#
+#   push to main    replaces the pre-release "main-latest"
+#   tag vX.Y.Z      makes the permanent release X.Y.Z
+#
+# Nothing is published unless the build, go vet, go test and every installation pass.
+name: release
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["**.md"] # not looked at for tags
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: # a newer push waits; it never stops a release half way
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: bash .github/release.sh version >> "$GITHUB_OUTPUT"
+      # the image build runs go vet and go test
+      - run: docker build -t bgplab-gorouter .
+      - run: bash vm/build.sh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+      - run: cd vm/out && sudo chown "$USER" . bgprouter.* && sha256sum bgprouter.iso > bgprouter.iso.sha256 && sha256sum -c bgprouter.*.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: images
+          path: |
+            vm/out/bgprouter.iso
+            vm/out/bgprouter.iso.sha256
+            vm/out/bgprouter.upg
+            vm/out/bgprouter.upg.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+  # Installs from the ISO onto a blank disk, boots it and upgrades it with the package.
+  install:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [refusals, cd-bios-sata, cd-bios-nvme, cd-uefi-sata, cd-uefi-nvme, usb-bios-sata, usb-bios-nvme, usb-uefi-sata, usb-uefi-nvme]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: images
+          path: vm/out
+      - run: EXPECT=$(git rev-parse --short=7 HEAD) bash lab/install/vm.sh vm/out/bgprouter.iso "$RUN"
+        env:
+          RUN: ${{ matrix.run }}
+  publish:
+    needs: [build, install]
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # only this job can write, and it runs no code from the build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: images
+          path: vm/out
+      - run: bash .github/release.sh publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
