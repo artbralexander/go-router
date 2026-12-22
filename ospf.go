@@ -62,9 +62,11 @@ type OSPF struct {
 	table    map[netip.Prefix]*areaRoute
 	asbrs    map[uint32]*areaRoute
 	xlat     map[lsaKey]bool // type 5 LSAs we originate by translating NSSA type 7s
+	xlatPfx  []netip.Prefix  // and their prefixes, sorted
 	lsdb     map[lsaKey]*ospfLSA
 	own      map[lsaKey]*ospfLSA
 	lastOrig map[lsaKey]time.Time
+	seqs     lastSeqs[lsaKey] // of our flushed LSAs (ospf_seq.go)
 	dirty    bool
 	spfDirty bool
 	redist   map[netip.Prefix]igpExternal
@@ -124,6 +126,7 @@ type ospfNbr struct {
 	prio    uint8
 	dr, bdr netip.Addr
 	options uint8
+	opaque  bool // it takes opaque LSAs: the O-bit of its database descriptions (ospf_opaque.go)
 	state   int
 	last    time.Time
 
@@ -473,7 +476,11 @@ func (o *OSPF) timers() {
 	for k, l := range o.lsdb {
 		if l.Age() < maxAge {
 			if k.Adv == o.rid && l.Age() >= lsRefreshTime {
-				o.dirty = true
+				if k.Type == lsaSummary || k.Type == lsaASBRSum || o.xlat[k] {
+					o.thr.wantSummaries(now) // the summary pass originates these
+				} else {
+					o.dirty = true
+				}
 			}
 			continue
 		}
@@ -481,6 +488,9 @@ func (o *OSPF) timers() {
 			continue
 		}
 		delete(o.lsdb, k)
+		if k.Adv == o.rid {
+			o.seqs.flushed(k, l.Seq, now)
+		}
 		if o.own[k] == l {
 			delete(o.own, k)
 		}
@@ -523,7 +533,7 @@ func (o *OSPF) sendHello(i *ospfIface) {
 
 func (o *OSPF) helloPkt(i *ospfIface) *ospfHelloPkt {
 	h := &ospfHelloPkt{
-		Mask: maskOf(i.ifc.Bits), HelloInt: uint16(o.helloFor(i) / time.Second), Options: i.ar.options() | optO, Priority: i.prio,
+		Mask: maskOf(i.ifc.Bits), HelloInt: uint16(o.helloFor(i) / time.Second), Options: i.ar.options(), Priority: i.prio,
 		DeadInt: uint32(o.deadFor(i) / time.Second), DR: netip.IPv4Unspecified(), BDR: netip.IPv4Unspecified(),
 	}
 	if i.p2p {
@@ -845,7 +855,11 @@ func (o *OSPF) startExStart(n *ospfNbr) {
 
 func (o *OSPF) ddBody(n *ospfNbr, flags uint8, hdrs [][]byte) []byte {
 	b := binary.BigEndian.AppendUint16(nil, uint16(ospfDBDMTU(n.ifc.ifc.MTU, n.ifc.cfg.MTUIgnore)))
-	b = append(b, optE|optO, flags)
+	opts := uint8(optE)
+	if n.ifc.ar != nil {
+		opts = n.ifc.ar.options()
+	}
+	b = append(b, opts|optO, flags)
 	b = binary.BigEndian.AppendUint32(b, n.ddSeq)
 	for _, h := range hdrs {
 		b = append(b, h...)
@@ -858,7 +872,7 @@ func (o *OSPF) negotiationDone(n *ospfNbr) {
 	n.summary = n.summary[:0]
 	keys := make([]lsaKey, 0, len(o.lsdb))
 	for k, l := range o.lsdb {
-		if !n.ifc.floodsInto(k) {
+		if !n.ifc.floodsInto(k) || !n.takes(k.Type) {
 			continue
 		}
 		if l.Age() == maxAge {
@@ -923,9 +937,10 @@ func (o *OSPF) recvDBD(n *ospfNbr, b []byte) {
 	var hdrs []*ospfLSA
 	for x := b[8:]; len(x) >= 20; x = x[20:] {
 		h, _ := parseLSAHeader(x)
-		h.Area = scopeKey(h.Type, n.ifc.area)
+		h.Area = n.ifc.keyArea(h.Type)
 		hdrs = append(hdrs, h)
 	}
+	n.opaque = opts&optO != 0
 	dup := n.lastRx.valid && n.lastRx.seq == seq && n.lastRx.flags == flags && n.lastRx.opts == opts
 	accept := func() { n.lastRx.valid, n.lastRx.seq, n.lastRx.flags, n.lastRx.opts = true, seq, flags, opts }
 
@@ -1007,9 +1022,6 @@ func (o *OSPF) recvDBD(n *ospfNbr, b []byte) {
 
 func (o *OSPF) processDDHeaders(n *ospfNbr, hdrs []*ospfLSA) bool {
 	for _, h := range hdrs {
-		if h.Type == lsaOpaqueLink {
-			h.Area = uint32(n.ifc.ifc.Index)
-		}
 		if !validLSAType(h.Type) || !n.ifc.floodsInto(h.lsaKey) && h.Type != lsaNSSA {
 			o.seqMismatch(n, "bad lsa type")
 			return false
@@ -1071,10 +1083,7 @@ func (o *OSPF) recvLSR(n *ospfNbr, b []byte) {
 	var ls []*ospfLSA
 	for ; len(b) >= 12; b = b[12:] {
 		typ := uint8(binary.BigEndian.Uint32(b[0:]))
-		k := lsaKey{Type: typ, ID: binary.BigEndian.Uint32(b[4:]), Adv: binary.BigEndian.Uint32(b[8:]), Area: scopeKey(typ, n.ifc.area)}
-		if typ == lsaOpaqueLink {
-			k.Area = uint32(n.ifc.ifc.Index) // link-local scope: keyed by the interface
-		}
+		k := lsaKey{Type: typ, ID: binary.BigEndian.Uint32(b[4:]), Adv: binary.BigEndian.Uint32(b[8:]), Area: n.ifc.keyArea(typ)}
 		if l := o.lsdb[k]; l != nil {
 			ls = append(ls, l)
 		}
@@ -1126,10 +1135,7 @@ func (o *OSPF) recvLSU(n *ospfNbr, b []byte) {
 			return
 		}
 		b = b[used:]
-		l.Area = scopeKey(l.Type, n.ifc.area)
-		if l.Type == lsaOpaqueLink {
-			l.Area = uint32(n.ifc.ifc.Index) // link-local scope: keyed by the interface
-		}
+		l.Area = n.ifc.keyArea(l.Type)
 		if !l.checksumOK() || !validLSAType(l.Type) || !n.ifc.floodsInto(l.lsaKey) {
 			continue
 		}
@@ -1161,6 +1167,7 @@ func (o *OSPF) recvLSU(n *ospfNbr, b []byte) {
 				// someone has a newer copy of our LSA: reoriginate (or flush) ours
 				o.dirty = true
 				delete(o.lastOrig, l.lsaKey)
+				o.thr.wantSummaries(time.Now())
 			}
 		case cmp == 0:
 			if _, ok := n.rxmt[l.lsaKey]; ok {
@@ -1187,7 +1194,7 @@ func (o *OSPF) recvAck(n *ospfNbr, b []byte) {
 	}
 	for ; len(b) >= 20; b = b[20:] {
 		h, _ := parseLSAHeader(b)
-		h.Area = scopeKey(h.Type, n.ifc.area)
+		h.Area = n.ifc.keyArea(h.Type)
 		if l, ok := n.rxmt[h.lsaKey]; ok && lsaCompare(h, l) == 0 {
 			delete(n.rxmt, h.lsaKey)
 		}
@@ -1220,7 +1227,7 @@ func (o *OSPF) install(l *ospfLSA) {
 	old := o.lsdb[l.lsaKey]
 	o.lsdb[l.lsaKey] = l
 	if old == nil || !bytes.Equal(old.body(), l.body()) || (old.Age() == maxAge) != (l.Age() == maxAge) {
-		o.spfDirty = true
+		o.spfDirty = o.spfDirty || !isOpaque(l.Type)
 		o.grLSAChanged(l) // ospf_gr.go
 	}
 }
@@ -1234,7 +1241,7 @@ func (o *OSPF) flood(l *ospfLSA, from *ospfNbr) {
 		}
 		added := false
 		for _, n := range i.nbrs {
-			if n.state < nbrExchange {
+			if n.state < nbrExchange || !n.takes(l.Type) {
 				continue
 			}
 			if req, ok := n.lsReq[l.lsaKey]; ok {
@@ -1386,13 +1393,12 @@ func (o *OSPF) originateAll() {
 	abr := o.isABR()
 	asbr := len(o.redist) > 0
 	translating := len(o.xlat) > 0
-	hasExtArea, hasNSSA := false, false
+	hasExtArea := false
 	for _, a := range o.areas {
 		if len(a.ifaces) == 0 {
 			continue
 		}
 		hasExtArea = hasExtArea || a.external()
-		hasNSSA = hasNSSA || a.kind == "nssa"
 	}
 	for _, a := range o.areas {
 		if len(a.ifaces) == 0 {
@@ -1417,16 +1423,18 @@ func (o *OSPF) originateAll() {
 		}
 	}
 	if asbr && hasExtArea {
+		ids := o.extIDs() // ospf_external.go
 		for p, x := range o.redist {
-			id := addrToU32(p.Addr())
-			k := lsaKey{lsaExternal, id, o.rid, 0}
-			if _, clash := want[k]; clash {
-				k.ID = id | ^addrToU32(maskOf(p.Bits())) // RFC 2328 appendix E
+			id, ok := ids[p]
+			if !ok {
+				continue
 			}
-			want[k] = encodeExternalLSATag(addrToU32(maskOf(p.Bits())), x.Metric, !x.e1, 0, x.Tag)
+			want[lsaKey{lsaExternal, id, o.rid, 0}] = encodeExternalLSATag(addrToU32(maskOf(p.Bits())), x.Metric, !x.e1, 0, x.Tag)
 		}
 	}
-	_ = hasNSSA
+	if translating {
+		o.thr.wantSummaries(time.Now()) // a prefix may have moved between translated and our own
+	}
 	for k, body := range want {
 		if !o.originateIn(k, body) {
 			o.dirty = true // rate limited, retry next tick
@@ -1436,7 +1444,7 @@ func (o *OSPF) originateAll() {
 	// externals belong to originateSummaries)
 	o.flushStale(want, func(k lsaKey) bool {
 		switch k.Type {
-		case lsaRouter, lsaNetwork, lsaNSSA:
+		case lsaRouter, lsaNetwork, lsaNSSA, lsaOpaqueArea, lsaOpaqueAS:
 			return true
 		case lsaExternal:
 			return !o.xlat[k]
@@ -1455,16 +1463,16 @@ func (o *OSPF) nssaExternals(a *ospfArea, want map[lsaKey][]byte) {
 			break
 		}
 	}
+	ids := lsaIDs(slices.Collect(maps.Keys(o.redist)))
 	for p, x := range o.redist {
 		if o.qol.defOrig && p.Bits() == 0 {
 			continue // default-information originate makes a type 5 only, as on IOS
 		}
-		id := addrToU32(p.Addr())
-		k := lsaKey{lsaNSSA, id, o.rid, a.id}
-		if _, clash := want[k]; clash {
-			k.ID = id | ^addrToU32(maskOf(p.Bits()))
+		id, ok := ids[p]
+		if !ok {
+			continue
 		}
-		want[k] = encodeExternalLSATag(addrToU32(maskOf(p.Bits())), x.Metric, !x.e1, fwd, x.Tag)
+		want[lsaKey{lsaNSSA, id, o.rid, a.id}] = encodeExternalLSATag(addrToU32(maskOf(p.Bits())), x.Metric, !x.e1, fwd, x.Tag)
 	}
 	// an NSSA ABR floods a default into the NSSA: a type 7 default for a plain
 	// NSSA, a type 3 default (see summariesInto) for a totally-NSSA area
@@ -1484,7 +1492,7 @@ func (o *OSPF) originateOpts(k lsaKey, opts uint8, body []byte) bool {
 	if t, ok := o.lastOrig[k]; ok && !o.thr.lsaAllowed(o.cfg.LSAThrottle, k, t, time.Now()) { // ospf_throttle.go
 		return false
 	}
-	seq := initialSeq
+	seq := o.seqs.next(k) // ospf_seq.go
 	if cur != nil && cur.Seq >= seq {
 		seq = cur.Seq + 1
 	}
@@ -1676,7 +1684,7 @@ func (o *OSPF) Status() OSPFStatus {
 	for _, l := range o.lsdb {
 		st.LSDB = append(st.LSDB, OSPFLSAStatus{Type: l.Type, ID: u32ToAddr(l.ID).String(), Adv: u32ToAddr(l.Adv).String(),
 			Age: l.Age(), Seq: fmt.Sprintf("%08x", uint32(l.Seq)), Checksum: fmt.Sprintf("%04x", l.Checksum), Self: l.Adv == o.rid,
-			Area: map[bool]string{true: "", false: u32ToAddr(l.Area).String()}[l.Type == lsaExternal]})
+			Area: map[bool]string{true: "", false: u32ToAddr(l.Area).String()}[l.Type == lsaExternal || l.Type == lsaOpaqueAS]})
 	}
 	st.ABR, st.ASBR = o.isABR(), len(o.redist) > 0
 	st.MaxMetric, st.DefaultOriginate = o.qol.maxMetric, o.qol.defOrig

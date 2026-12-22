@@ -25,7 +25,9 @@ services:
     container_name: ov-fb
     volumes: ["./daemons:/etc/frr/daemons","./fb.conf:/etc/frr/frr.conf"]
     networks: {n3: {ipv4_address: 10.96.3.5}}
+# Docker 28 and later drop packets to a container address that come from another network,
+# which is what a transit router forwards; nat-unprotected turns that off
 networks:
-  n1: {ipam: {config: [{subnet: 10.96.1.0/24}]}}
-  n2: {ipam: {config: [{subnet: 10.96.2.0/24}]}}
-  n3: {ipam: {config: [{subnet: 10.96.3.0/24}]}}
+  n1: {driver_opts: {com.docker.network.bridge.gateway_mode_ipv4: nat-unprotected}, ipam: {config: [{subnet: 10.96.1.0/24}]}}
+  n2: {driver_opts: {com.docker.network.bridge.gateway_mode_ipv4: nat-unprotected}, ipam: {config: [{subnet: 10.96.2.0/24}]}}
+  n3: {driver_opts: {com.docker.network.bridge.gateway_mode_ipv4: nat-unprotected}, ipam: {config: [{subnet: 10.96.3.0/24}]}}

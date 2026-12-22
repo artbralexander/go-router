@@ -297,7 +297,7 @@ func (o *OSPF) grHello(i *ospfIface, hp *ospfHelloPkt) {
 // grLSAChanged ends helper mode with strict LSA checking when an LSA that floods to a
 // helped neighbour changed (RFC 3623 3.2). Caller holds mu.
 func (o *OSPF) grLSAChanged(l *ospfLSA) {
-	if !o.cfg.GR.strict() || l.Type == lsaOpaqueLink {
+	if !o.cfg.GR.strict() || isOpaque(l.Type) {
 		return
 	}
 	for _, i := range o.ifaces {

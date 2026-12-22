@@ -313,3 +313,25 @@ packets with TTL 254. Before, the inner packet's TTL was copied, and with a `tun
 took a wrong byte for it and dropped, among others, every SYN-ACK of a Linux host (see
 [vpp.md](vpp.md#tunnels-in-vpp)). Nothing is translated. Tunnels the kernel carries still
 copy the inner TTL.
+
+### OSPF, OSPFv3 and IS-IS details
+
+**Changed after 0.3.0.** Nothing in the configuration changes, but these protocol details
+now follow the RFCs, IOS and FRR:
+
+- **Forwarding addresses.** An OSPF external whose forwarding address is unreachable is no
+  longer used; before, traffic went to the router that announced it. A forwarding address on
+  a connected network is now the next hop itself. If an external route disappears after the
+  upgrade, `show ip route ADDRESS` for the forwarding address must show an OSPF
+  intra-area or inter-area route.
+- **Link state IDs** of externals and summaries whose prefixes share a network address
+  change once. Neighbors see the old LSAs withdrawn and new ones appear.
+- **Route tags** of OSPF externals are on the routes now. A `match tag` in a route-map used
+  for redistribution from OSPF starts to match, and OSPFv3 sends the tag of redistributed
+  routes (static routes with `tag N`).
+- **NSSA.** A border router that redistributes into an NSSA clears the P-bit of those type 7
+  LSAs, because it announces the routes to the rest of the AS itself. Type 7 LSAs
+  of OSPFv3 now have a forwarding address, so FRR and IOS border routers translate them:
+  routes that stayed inside the NSSA may appear outside. Filter them with a `route-map`
+  on the `redistribute` line if that is not wanted.
+- **IS-IS** links with metric 16777215 and prefixes above 0xFE000000 are not used.

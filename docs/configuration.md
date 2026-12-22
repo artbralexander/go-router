@@ -45,6 +45,8 @@ In `configure terminal`:
   - `no router ospf N` (the last OSPF process) removes every interface `ip ospf ...`
     line, as IOS does; `no ipv6 router ospf N` likewise removes `ipv6 ospf ...` lines, and
     `no router isis` the `ip router isis`, `ipv6 router isis` and `isis ...` lines.
+  - `no ip router isis` on an interface removes its `isis ...` lines, which would keep
+    IS-IS running there.
   - `no zone security Z` removes `zone-member security Z` from the interfaces.
   - `no lldp run` removes `lldp timer` and `lldp holdtime`; `no spanning-tree mode`
     removes the other global `spanning-tree` lines. Both would turn the feature back on.
@@ -1904,7 +1906,8 @@ ipv6 router ospf 1
 - **`redistribute PROTO [metric N] [metric-type 1|2] [route-map NAME]`**: the default
   metric is 20 for OSPFv2 and the route's own metric for OSPFv3, the default type 2.
   A route-map denies routes or sets `set metric [+|-]N`, `set metric-type type-1|type-2`
-  and `set tag N` (the tag goes into the type 5/7 LSA; OSPFv3 LSAs carry no tag here).
+  and `set tag N`. The route's tag goes into the type 5/7 LSA (OSPFv2 and OSPFv3), and
+  the tag of a received external is on the route (`match tag`, `show ip route PREFIX`).
   `match source-protocol` and `match tag` select by origin.
 - **`default-information originate`** advertises a type 5 default (0.0.0.0/0 or ::/0)
   while the RIB has a default route from another protocol, or always with `always`.
@@ -2050,7 +2053,7 @@ router isis
  net 49.0001.0000.0000.0001.00
  hostname NAME
  is-type level-1|level-1-2|level-2-only        ! default level-2-only
- metric-style wide|narrow|transition           ! default wide
+ metric-style wide|narrow|transition           ! default wide; narrow metrics stop at 63
  set-overload-bit [on-startup SECONDS]
  default-information originate
  area-password clear|md5|hmac-sha-1|hmac-sha-256|hmac-sha-384|hmac-sha-512 KEY [key-id N]
@@ -2270,7 +2273,10 @@ RFC 3101 for OSPFv3. The N-bit must match on both ends of a link. An ASBR inside
 originates type 7 LSAs for its redistributed routes. An ABR injects a type 7 default into
 the area (a type 3 default with `no-summary`) and translates the type 7 LSAs that have the
 P-bit set into type 5 LSAs for the rest of the AS; with several ABRs the one with the
-highest router id translates. An ASBR that is not an ABR sends a type 7 default only with
+highest router id translates, unless another reachable one says that it always does.
+A type 7 LSA carries a global address of the ASBR in the area as forwarding address (a
+loopback's first): give an NSSA ASBR one, or other border routers (FRR, IOS) do not
+translate its routes. An ASBR that is not an ABR sends a type 7 default only with
 `default-information-originate`. JSON: `type: "nssa"`, `no_summary`, `default_originate`.
 Verified against FRR ospf6d in `lab/ospf6nssa`.
 

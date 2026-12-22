@@ -96,6 +96,7 @@ type ospfThrottler struct {
 	origDue time.Time // when the pending origination pass runs
 	lsa     map[any]*backoff
 	retry   time.Time // earliest time a rate-limited LSA may be originated
+	sumDue  time.Time // when summaries are originated again without a new SPF (ospf_external.go)
 	timer   *time.Timer
 	timerAt time.Time
 	runs    int // SPF runs, for show
@@ -192,7 +193,7 @@ func lsaArrival(o *IGPOptions) time.Duration {
 // no lock held and must take it.
 func (th *ospfThrottler) arm(wake func()) {
 	var at time.Time
-	for _, d := range []time.Time{th.spfDue, th.origDue} {
+	for _, d := range []time.Time{th.spfDue, th.origDue, th.sumDue} {
 		if !d.IsZero() && (at.IsZero() || d.Before(at)) {
 			at = d
 		}
@@ -352,6 +353,9 @@ func (o *OSPF) runPending() {
 		o.spf()
 		o.thr.spfRan(o.cfg.SPFThrottle, now)
 	}
+	if o.table != nil && o.thr.summariesReady(now) {
+		o.originateSummaries(o.table, o.asbrs)
+	}
 	if o.cfg.SPFThrottle != nil || o.cfg.LSAThrottle != nil {
 		o.thr.arm(o.throttleWake)
 	}
@@ -389,6 +393,10 @@ func (o *OSPF6) runPending() {
 		o.spfDirty = false
 		o.spf()
 		o.thr.spfRan(o.cfg.SPFThrottle, now)
+	}
+	if o.table != nil && o.thr.summariesReady(now) {
+		o.originateSummaries(o.areaList(), o.table, o.asbrs)
+		o.translateNSSA(o.areaList())
 	}
 	if o.cfg.SPFThrottle != nil || o.cfg.LSAThrottle != nil {
 		o.thr.arm(o.throttleWake)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"time"
 )
@@ -28,7 +29,10 @@ type v6 struct {
 	root bool
 }
 
-type tree6 struct{ v map[vkey6]*v6 }
+type tree6 struct {
+	v    map[vkey6]*v6
+	rtrs map[uint32]*router6 // the area's router LSAs (ospf6_interop.go)
+}
 
 const (
 	r6Intra = iota
@@ -45,6 +49,7 @@ type route6 struct {
 	nhs    []ospf6NH
 	direct bool
 	asbr   bool
+	tag    uint32 // external route tag
 }
 
 func (c *route6) better(cur *route6) int {
@@ -68,6 +73,7 @@ func (c *route6) better(cur *route6) int {
 
 func consider6(tbl map[netip.Prefix]*route6, p netip.Prefix, r *route6) {
 	cur := tbl[p]
+	r.nhs = slices.Clip(r.nhs) // it may be a vertex's slice: merging must not write into it
 	if cur == nil {
 		tbl[p] = r
 		return
@@ -82,6 +88,7 @@ func consider6(tbl map[netip.Prefix]*route6, p netip.Prefix, r *route6) {
 			}
 		}
 		cur.direct = cur.direct && r.direct
+		cur.tag = min(cur.tag, r.tag)
 	}
 }
 
@@ -141,7 +148,7 @@ func (o *OSPF6) originate(k lsa6Key, body []byte) bool {
 	if t, ok := o.lastOrig[k]; ok && !o.thr.lsaAllowed(o.cfg.LSAThrottle, k, t, time.Now()) { // ospf_throttle.go
 		return false
 	}
-	seq := initialSeq
+	seq := o.seqs.next(k) // ospf_seq.go
 	if cur != nil && cur.Seq >= seq {
 		seq = cur.Seq + 1
 	}
@@ -295,9 +302,6 @@ func (o *OSPF6) originateAll() {
 		if asbr {
 			flags |= 0x02
 		}
-		if o.isTranslator(a) {
-			flags |= 0x10 // Nt: this router translates the area's type 7 LSAs
-		}
 		put(lsa6Key{lsa6Router, 0, o.rid, a.id}, encodeRouter6LSA(flags, o.areaOpts(a), o.maxMetricLinks(links)))
 		if len(pfxs) > 0 {
 			sort.Slice(pfxs, func(x, y int) bool { return pfxs[x].Prefix.String() < pfxs[y].Prefix.String() })
@@ -317,12 +321,12 @@ func (o *OSPF6) originateAll() {
 	}
 	for _, p := range ps {
 		if normal {
-			put(lsa6Key{lsa6External, o.idFor(lsa6External, p), o.rid, 0}, encodeExternal6LSA(p, o.redist[p].Metric, !o.redist[p].e1, netip.Addr{}))
+			put(lsa6Key{lsa6External, o.idFor(lsa6External, p), o.rid, 0}, tagExternal6(encodeExternal6LSA(p, o.redist[p].Metric, !o.redist[p].e1, netip.Addr{}), o.redist[p].Tag))
 		}
 		for _, a := range o.areaList() {
 			if a.nssa && len(a.ifaces) > 0 && !(o.qol.defOrig && p.Bits() == 0) {
 				// an ABR that is also an ASBR clears the P-bit: it floods the type 5 itself
-				put(lsa6Key{lsa6NSSA, o.idFor(lsa6NSSA, p), o.rid, a.id}, encodeNSSA6LSA(p, o.redist[p].Metric, !o.redist[p].e1, netip.Addr{}, !abr))
+				put(lsa6Key{lsa6NSSA, o.idFor(lsa6NSSA, p), o.rid, a.id}, tagExternal6(encodeNSSA6LSA(p, o.redist[p].Metric, !o.redist[p].e1, a.fwd6(), !abr && a.fwd6().IsValid()), o.redist[p].Tag))
 			}
 		}
 	}
@@ -335,7 +339,7 @@ func (o *OSPF6) originateAll() {
 		if abr && !a.noSummary {
 			put(lsa6Key{lsa6NSSA, o.idFor(lsa6NSSA, def), o.rid, a.id}, encodeNSSA6LSA(def, cost, false, netip.Addr{}, false))
 		} else if !abr && a.defOrig {
-			put(lsa6Key{lsa6NSSA, o.idFor(lsa6NSSA, def), o.rid, a.id}, encodeNSSA6LSA(def, cost, false, netip.Addr{}, true))
+			put(lsa6Key{lsa6NSSA, o.idFor(lsa6NSSA, def), o.rid, a.id}, encodeNSSA6LSA(def, cost, false, netip.Addr{}, false))
 		}
 	}
 	for k, l := range o.lsdb {
@@ -368,7 +372,8 @@ func (o *OSPF6) nhTo(i *ospf6Iface, rid uint32) (ospf6NH, bool) {
 }
 
 func (o *OSPF6) spfArea(a *ospf6Area) *tree6 {
-	t := &tree6{v: map[vkey6]*v6{}}
+	rtrs := o.routers6(a)
+	t := &tree6{v: map[vkey6]*v6{}, rtrs: rtrs}
 	root := &v6{key: vkey6{rid: o.rid}, root: true}
 	t.v[root.key] = root
 	cand := []*v6{root}
@@ -382,7 +387,7 @@ func (o *OSPF6) spfArea(a *ospf6Area) *tree6 {
 		}
 		cur := t.v[w]
 		if cur == nil {
-			nv := &v6{key: w, dist: dist, nhs: nhs}
+			nv := &v6{key: w, dist: dist, nhs: slices.Clip(nhs)}
 			t.v[w] = nv
 			cand = append(cand, nv)
 			return
@@ -402,7 +407,9 @@ func (o *OSPF6) spfArea(a *ospf6Area) *tree6 {
 	for len(cand) > 0 {
 		bi := 0
 		for j, c := range cand {
-			if c.dist < cand[bi].dist {
+			// at equal distance networks come first (RFC 2328 16.1 step 3), so that every
+			// equal-cost path to a router is found before the router is settled
+			if c.dist < cand[bi].dist || c.dist == cand[bi].dist && c.key.net && !cand[bi].key.net {
 				bi = j
 			}
 		}
@@ -410,16 +417,15 @@ func (o *OSPF6) spfArea(a *ospf6Area) *tree6 {
 		cand = append(cand[:bi], cand[bi+1:]...)
 		v.done = true
 		if !v.key.net {
-			rl := o.areaLSA(a, lsa6Router, 0, v.key.rid)
-			if rl == nil {
+			rl := rtrs[v.key.rid]
+			if rl == nil || !v.root && !rl.transit() {
 				continue
 			}
-			_, _, links := decodeRouter6LSA(rl.body())
-			for _, l := range links {
+			for _, l := range rl.links {
 				switch l.Type {
 				case link6P2P:
-					w := o.areaLSA(a, lsa6Router, 0, l.NbrRouterID)
-					if w == nil || !o.linksBack6(w, v.key.rid, 0) {
+					w := rtrs[l.NbrRouterID]
+					if w == nil || !w.linksBack(v.key.rid, 0) {
 						continue
 					}
 					var nhs []ospf6NH
@@ -465,8 +471,8 @@ func (o *OSPF6) spfArea(a *ospf6Area) *tree6 {
 			if r == o.rid {
 				continue
 			}
-			w := o.areaLSA(a, lsa6Router, 0, r)
-			if w == nil || !o.linksBack6(w, v.key.rid, v.key.id) {
+			w := rtrs[r]
+			if w == nil || !w.linksBack(v.key.rid, v.key.id) {
 				continue
 			}
 			var nhs []ospf6NH
@@ -483,24 +489,23 @@ func (o *OSPF6) spfArea(a *ospf6Area) *tree6 {
 	return t
 }
 
-// linksBack6 checks that router LSA w points back at router rid (or at the
-// transit network rid/id).
-func (o *OSPF6) linksBack6(w *lsa6, rid, id uint32) bool {
-	_, _, links := decodeRouter6LSA(w.body())
-	for _, l := range links {
-		if id == 0 && l.Type == link6P2P && l.NbrRouterID == rid {
-			return true
-		}
-		if id != 0 && l.Type == link6Transit && l.NbrRouterID == rid && l.NbrIfaceID == id {
-			return true
-		}
-	}
-	return false
-}
-
 func (o *OSPF6) spf() {
 	tbl := map[netip.Prefix]*route6{}
 	rtrs := map[uint32]*route6{}
+	offerRtr := func(rid uint32, r *route6) {
+		r.nhs = slices.Clip(r.nhs)
+		cur := rtrs[rid]
+		if cur == nil || r.better(cur) > 0 {
+			rtrs[rid] = r
+		} else if r.better(cur) == 0 {
+			for _, n := range r.nhs {
+				if len(cur.nhs) < ospfMaxPaths && !hasNH6(cur.nhs, n) {
+					cur.nhs = append(cur.nhs, n)
+				}
+			}
+			cur.asbr = cur.asbr || r.asbr
+		}
+	}
 	areas := o.areaList()
 	for _, a := range areas {
 		if len(a.ifaces) == 0 {
@@ -512,13 +517,10 @@ func (o *OSPF6) spf() {
 				continue
 			}
 			r := &route6{kind: r6Intra, cost: v.dist, area: a.id, nhs: v.nhs}
-			if l := o.areaLSA(a, lsa6Router, 0, k.rid); l != nil {
-				f, _, _ := decodeRouter6LSA(l.body())
-				r.asbr = f&0x02 != 0
+			if l := a.tree.rtrs[k.rid]; l != nil {
+				r.asbr = l.flags&0x02 != 0
 			}
-			if cur := rtrs[k.rid]; cur == nil || r.better(cur) > 0 {
-				rtrs[k.rid] = r
-			}
+			offerRtr(k.rid, r)
 		}
 		for _, l := range o.lsdb {
 			if l.Type != lsa6IntraPfx || l.Scope != a.id || l.Age() == ospf6MaxLSAAge {
@@ -570,9 +572,7 @@ func (o *OSPF6) spf() {
 				}
 			} else if m, rid, ok := decodeInterRtr6LSA(l.body()); ok && rid != o.rid {
 				r := &route6{kind: r6Inter, cost: v.dist + m, area: a.id, nhs: v.nhs, asbr: true}
-				if cur := rtrs[rid]; cur == nil || r.better(cur) > 0 {
-					rtrs[rid] = r
-				}
+				offerRtr(rid, r)
 			}
 		}
 	}
@@ -584,15 +584,17 @@ func (o *OSPF6) spf() {
 		if ar == nil || len(ar.nhs) == 0 {
 			continue
 		}
-		p, m, e2, _, ok := decodeExternal6LSA(l.body())
-		if !ok {
+		e, ok := decodeExt6(l.body()) // ospf6_interop.go
+		if !ok || e.Metric == 0xffffff {
 			continue
 		}
-		r := &route6{kind: r6Ext1, cost: ar.cost + m, area: ar.area, nhs: ar.nhs}
-		if e2 {
-			r.kind, r.cost, r.e2 = r6Ext2, ar.cost, m
+		r := &route6{kind: r6Ext1, cost: ar.cost + e.Metric, area: ar.area, nhs: ar.nhs, tag: e.Tag}
+		if e.E2 {
+			r.kind, r.cost, r.e2 = r6Ext2, ar.cost, e.Metric
 		}
-		consider6(tbl, p, r)
+		if o.viaForwarding(tbl, r, e, nil) {
+			consider6(tbl, e.Prefix, r)
+		}
 	}
 	for _, a := range areas {
 		if !a.nssa || a.tree == nil {
@@ -606,15 +608,17 @@ func (o *OSPF6) spf() {
 			if v == nil || !v.done || len(v.nhs) == 0 {
 				continue
 			}
-			p, m, e2, _, ok := decodeExternal6LSA(l.body())
-			if !ok {
+			e, ok := decodeExt6(l.body())
+			if !ok || e.Metric == 0xffffff {
 				continue
 			}
-			r := &route6{kind: r6Ext1, cost: v.dist + m, area: a.id, nhs: v.nhs}
-			if e2 {
-				r.kind, r.cost, r.e2 = r6Ext2, v.dist, m
+			r := &route6{kind: r6Ext1, cost: v.dist + e.Metric, area: a.id, nhs: v.nhs, tag: e.Tag}
+			if e.E2 {
+				r.kind, r.cost, r.e2 = r6Ext2, v.dist, e.Metric
 			}
-			consider6(tbl, p, r)
+			if o.viaForwarding(tbl, r, e, a) {
+				consider6(tbl, e.Prefix, r)
+			}
 		}
 	}
 	o.table, o.asbrs = tbl, rtrs
@@ -632,11 +636,12 @@ func (o *OSPF6) spf() {
 		if len(ps) == 0 {
 			continue
 		}
+		sortPaths(ps)
 		metric := r.cost
 		if r.kind == r6Ext2 {
 			metric = r.e2
 		}
-		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf6", Distance: o.cfg.routeDistance(r.kind == r6Intra, r.kind == r6Inter), Metric: metric}
+		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf6", Distance: o.cfg.routeDistance(r.kind == r6Intra, r.kind == r6Inter), Metric: metric, Tag: r.tag}
 	}
 	o.routes = routes
 	o.mrib.Replace("ospf6", routes)
@@ -645,17 +650,20 @@ func (o *OSPF6) spf() {
 }
 
 // isTranslator reports whether this router translates the type 7 LSAs of NSSA a into
-// AS-external LSAs: it is an ABR and has the highest router id of the area's ABRs
-// (RFC 3101 section 3.1, without the always/never options).
+// AS-external LSAs: it is an ABR, and no other reachable ABR of the area has a higher
+// router ID or says that it always translates (the Nt bit; RFC 3101 section 3.1).
 func (o *OSPF6) isTranslator(a *ospf6Area) bool {
 	if !a.nssa || len(a.ifaces) == 0 || !o.isABR() {
 		return false
 	}
-	for k, l := range o.lsdb {
-		if k.Type != lsa6Router || k.Scope != a.id || k.Adv <= o.rid || l.Age() == ospf6MaxLSAAge {
+	if a.tree == nil {
+		return false // SPF has not run yet
+	}
+	for rid, r := range a.tree.rtrs {
+		if v := a.tree.v[vkey6{rid: rid}]; rid == o.rid || v == nil || !v.done {
 			continue
 		}
-		if f, _, _ := decodeRouter6LSA(l.body()); f&0x01 != 0 {
+		if r.flags&0x01 != 0 && (rid > o.rid || r.flags&0x10 != 0) {
 			return false
 		}
 	}
@@ -678,8 +686,9 @@ func (o *OSPF6) translateNSSA(areas []*ospf6Area) {
 			if v := a.tree.v[vkey6{rid: l.Adv}]; v == nil || !v.done {
 				continue
 			}
-			p, m, e2, fwd, ok := decodeExternal6LSA(l.body())
-			if !ok || p.Bits() == 0 {
+			e, ok := decodeExt6(l.body())
+			p := e.Prefix
+			if !ok || p.Bits() == 0 || e.Metric == 0xffffff {
 				continue
 			}
 			if _, mine := o.redist[p]; mine {
@@ -690,12 +699,12 @@ func (o *OSPF6) translateNSSA(areas []*ospf6Area) {
 				continue // two sources: the lower router id wins, deterministically
 			}
 			src[k] = l.Adv
-			want[k] = encodeExternal6LSA(p, m, e2, fwd)
+			want[k] = tagExternal6(encodeExternal6LSA(p, e.Metric, e.E2, e.Fwd), e.Tag)
 		}
 	}
 	for k, body := range want {
 		if !o.originate(k, body) {
-			o.spfDirty = true
+			o.thr.summariesLimited(time.Now())
 		}
 	}
 	for k := range o.xlat {
@@ -715,6 +724,7 @@ func (o *OSPF6) translateNSSA(areas []*ospf6Area) {
 // originateSummaries makes the ABR's inter-area-prefix and inter-area-router LSAs.
 func (o *OSPF6) originateSummaries(areas []*ospf6Area, tbl map[netip.Prefix]*route6, rtrs map[uint32]*route6) {
 	want := map[lsa6Key][]byte{}
+	o.thr.sumDue = time.Time{}
 	if o.isABR() {
 		// range aggregation per source area
 		agg := map[uint32]map[netip.Prefix]uint32{}
@@ -779,7 +789,7 @@ func (o *OSPF6) originateSummaries(areas []*ospf6Area, tbl map[netip.Prefix]*rou
 				}
 			}
 			for rid, r := range rtrs {
-				if r.asbr && r.area != t.id && rid != o.rid && (r.kind == r6Intra) && !t.stub && !t.nssa {
+				if r.asbr && r.area != t.id && rid != o.rid && (r.kind == r6Intra || r.area == 0) && !t.stub && !t.nssa {
 					want[lsa6Key{lsa6InterRtr, rid, o.rid, t.id}] = encodeInterRtr6LSA(o.options(), min(r.cost, 0xffffff), rid)
 				}
 			}
@@ -787,7 +797,7 @@ func (o *OSPF6) originateSummaries(areas []*ospf6Area, tbl map[netip.Prefix]*rou
 	}
 	for k, body := range want {
 		if !o.originate(k, body) {
-			o.dirty = true
+			o.thr.summariesLimited(time.Now())
 		}
 	}
 	for k, l := range o.lsdb {

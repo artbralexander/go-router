@@ -403,16 +403,28 @@ func TestOSPF6ECMP(t *testing.T) {
 	l := newOSPF6Lab(t)
 	r1 := l.router("r1", "1.1.1.1", OSPF6Config{},
 		labIf6{seg: "a", addr: "2001:db8:a::1/64", ll: "fe80::a1", cost: 10}, labIf6{seg: "b", addr: "2001:db8:b::1/64", ll: "fe80::b1", cost: 10})
-	l.router("r2", "2.2.2.2", OSPF6Config{}, labIf6{seg: "a", addr: "2001:db8:a::2/64", ll: "fe80::a2", cost: 10},
+	r2 := l.router("r2", "2.2.2.2", OSPF6Config{}, labIf6{seg: "a", addr: "2001:db8:a::2/64", ll: "fe80::a2", cost: 10},
 		labIf6{seg: "c", addr: "2001:db8:c::2/64", ll: "fe80::c2", cost: 10})
-	l.router("r3", "3.3.3.3", OSPF6Config{}, labIf6{seg: "b", addr: "2001:db8:b::3/64", ll: "fe80::b3", cost: 10},
+	r3 := l.router("r3", "3.3.3.3", OSPF6Config{}, labIf6{seg: "b", addr: "2001:db8:b::3/64", ll: "fe80::b3", cost: 10},
 		labIf6{seg: "d", addr: "2001:db8:d::3/64", ll: "fe80::d3", cost: 10})
-	l.router("r4", "4.4.4.4", OSPF6Config{}, labIf6{seg: "c", addr: "2001:db8:c::4/64", ll: "fe80::c4", cost: 10},
+	r4 := l.router("r4", "4.4.4.4", OSPF6Config{}, labIf6{seg: "c", addr: "2001:db8:c::4/64", ll: "fe80::c4", cost: 10},
 		labIf6{seg: "d", addr: "2001:db8:d::4/64", ll: "fe80::d4", cost: 10}, labIf6{addr: "2001:db8:4::4/128", loop: true})
 	var last string
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("last route seen: %s", last)
+			for _, o := range []*OSPF6{r1, r2, r3, r4} { // seen under load only: the next failure must explain itself
+				o.mu.Lock()
+				for _, i := range o.ifaces {
+					for _, n := range i.nbrs {
+						t.Logf("%s %s (%s, dr %s): neighbor %s state %d", u32ToAddr(o.rid), i.ifc.Name, i.state, u32ToAddr(i.dr), u32ToAddr(n.rid), n.state)
+					}
+				}
+				for k, x := range o.lsdb {
+					t.Logf("%s lsa %+v seq %#x age %d body %x", u32ToAddr(o.rid), k, uint32(x.Seq), x.Age(), x.body())
+				}
+				o.mu.Unlock()
+			}
 		}
 	})
 	eventually(t, 40*time.Second, "ecmp", func() bool {

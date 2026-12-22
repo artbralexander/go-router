@@ -373,6 +373,7 @@ type externalLSA struct {
 	E2      bool
 	Metric  uint32
 	FwdAddr uint32
+	Tag     uint32
 }
 
 func decodeExternalLSA(body []byte) (externalLSA, bool) {
@@ -385,6 +386,7 @@ func decodeExternalLSA(body []byte) (externalLSA, bool) {
 		E2:      body[4]&0x80 != 0,
 		Metric:  uint32(body[5])<<16 | uint32(body[6])<<8 | uint32(body[7]),
 		FwdAddr: binary.BigEndian.Uint32(body[8:]),
+		Tag:     binary.BigEndian.Uint32(body[12:]),
 	}, true
 }
 

@@ -542,6 +542,15 @@ redistribution into the VRF's BGP and to the CE only, and that removing and addi
 VRF's OSPF instance leaves the default instance's adjacency and routes alone. `KEEP=1`
 leaves the lab up.
 
+## IGP interoperability lab
+
+`bash lab/igpinterop/verify.sh` (about 3 minutes, in your private Docker daemon after the
+lab image is built) checks details of OSPF, OSPFv3 and IS-IS that only show with another
+implementation, with three FRR routers in four areas: opaque LSAs in FRR's database,
+forwarding addresses, prefixes that share a network address, route tags, an ASBR two areas
+away, type 7 LSAs of a VRF instance that FRR translates (withdrawn and announced again), and IS-IS with narrow metrics and a
+neighbor without the three-way handshake. `KEEP=1` leaves the lab up.
+
 ## VRF access lab
 
 Build with `docker build -t vrf-access-test .` and run the isolated
@@ -1316,6 +1325,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A VRF instance's routes are in `show ip route vrf NAME` but the far PE never gets them | `show ip bgp vrf NAME`: they need `redistribute ospf` (or `ospf6`, `isis`) under `address-family ipv4 vrf NAME` | The VRF's BGP only exports what it originates or learns from CEs. |
 | OSPF over an `ip unnumbered` link: no neighbor at all, though `monitor capture` shows hellos arriving | `cat /proc/sys/net/ipv4/conf/IF/rp_filter` and `.../all/rp_filter` | Reverse-path filtering drops packets from the neighbor's address, which is on no subnet of the link, until a route back exists: strict mode (1) always, loose mode (2) when no route covers it (no default route). The VM image sets 0 everywhere; on another host set both to 0 before starting bgprouter, and the same on a Linux neighbor. Also check that `ip verify unicast ... rx` is not configured on the interface. |
 | OSPF over an `ip unnumbered` link: neighbor Full but no traffic | `ip route show PREFIX` must show `via NEIGHBOR dev IF onlink`; `ip neigh show dev IF` must show the neighbor's address `REACHABLE`, not `FAILED`; `show ip ospf interface` must say `Interface is unnumbered` | Without `onlink` the interface was not seen as unnumbered: it must have no IPv4 address but the borrowed /32. A `FAILED` neighbor entry means the other end does not answer ARP from an address on no shared subnet: turn `rp_filter` off there (see the row above), and on IOS check `ip unnumbered` on its side. Both ends must run point-to-point. |
+| An OSPF external route is in `show ip ospf database` but not in the routing table | The LSA may have a forwarding address: on FRR `show ip ospf database external PREFIX` shows it. Run `show ip route ADDRESS` | The forwarding address must be reachable over an OSPF intra-area or inter-area route (RFC 2328 16.4), for a type 7 LSA inside the NSSA. Run OSPF, passively if need be, on the network it is in. |
+| Routes redistributed inside an OSPFv3 NSSA do not leave the area | On the ASBR, `show ipv6 interface`: a global address on an interface of the area | Without a global address the type 7 LSA has no forwarding address, and border routers do not translate it. Give a loopback in the area one. |
+| Log line `LSP is larger than the interface can send` | `lsp-mtu` (default 1492) of the router named in `lsp`, and the interface's MTU | Set `lsp-mtu` to at most the smallest link MTU minus 3 on every IS-IS router. Until then the neighbor misses the routes in that LSP. |
 | OSPF neighbor stuck with `dbd mtu mismatch` | The two ends of the link have different MTUs (`ours=` is the MTU the router uses now, `theirs=` the neighbor's). Set the same `mtu` on both. On the Cisco side OSPF uses `ip mtu`, which can differ from `mtu`. Where they must differ (a configuration from VyOS or FRR with `mtu-ignore`), set `ip ospf mtu-ignore` / `ipv6 ospf mtu-ignore` on the interface: one end is enough, because the router then advertises MTU 0. After an `mtu` change the log shows `interface MTU changed` within 2 seconds; before this release OSPF kept the MTU it started with until the interface left OSPF and came back. |
 | OSPF does not run on an interface a `network` statement covers | The statement matches the interface's IPv4 address, rescanned every 2 s: check `ip -4 addr show IF` and that the prefix and wildcard cover it. Interfaces in a VRF are never matched. The log says `network statements match other interfaces` when the set changes. |
 | OSPF does not advertise a secondary address | `show ip ospf database router` on a neighbor; `network` statements in `show running-config` | An interface enabled by a `network` statement advertises only the secondaries that a statement of the same area covers: add one, or use `ip ospf 1 area A` on the interface. A host address inside another subnet of the link (a VRRP address) and addresses of unnumbered links are never advertised. The log says `secondary addresses changed` when a change is picked up. |

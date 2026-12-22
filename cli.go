@@ -1152,7 +1152,9 @@ func (c *cliCtx) showOSPFDatabase() error {
 	}
 	fmt.Fprintf(c.out, "\n            OSPF Router with ID (%s)\n", st.RouterID)
 	names := map[uint8]string{1: "Router Link States", 2: "Net Link States", 3: "Summary Net Link States", 4: "Summary ASB Link States",
-		5: "Type-5 AS External Link States", 7: "Type-7 AS External Link States"}
+		5: "Type-5 AS External Link States", 7: "Type-7 AS External Link States",
+		9: "Type-9 Link-Local Opaque Link States", 10: "Type-10 Area-Local Opaque Link States", 11: "Type-11 AS Opaque Link States"}
+	asScope := func(t uint8) bool { return t == lsaExternal || t == lsaOpaqueAS }
 	type group struct {
 		t    uint8
 		area string
@@ -1160,7 +1162,7 @@ func (c *cliCtx) showOSPFDatabase() error {
 	groups := map[group][]OSPFLSAStatus{}
 	for _, l := range st.LSDB {
 		area := l.Area
-		if area == "" && l.Type != 5 {
+		if area == "" && !asScope(l.Type) {
 			area = st.Area // an older status without per-LSA areas
 		}
 		g := group{l.Type, area}
@@ -1172,8 +1174,8 @@ func (c *cliCtx) showOSPFDatabase() error {
 	}
 	sort.Slice(gs, func(i, j int) bool { // area by area, AS-external LSAs last
 		a, b := gs[i], gs[j]
-		if (a.t == 5) != (b.t == 5) {
-			return b.t == 5
+		if asScope(a.t) != asScope(b.t) {
+			return asScope(b.t)
 		}
 		if a.area != b.area {
 			return a.area < b.area
@@ -1182,7 +1184,7 @@ func (c *cliCtx) showOSPFDatabase() error {
 	})
 	for _, g := range gs {
 		area := " (Area " + g.area + ")"
-		if g.t == 5 {
+		if asScope(g.t) {
 			area = ""
 		}
 		fmt.Fprintf(c.out, "\n                %s%s\n\n", names[g.t], area)

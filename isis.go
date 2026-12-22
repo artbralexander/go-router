@@ -250,6 +250,7 @@ type isisCircuit struct {
 	ls         [3]*circLevel
 	p2pHelloAt time.Time
 	stopped    atomic.Bool
+	bigLSP     bool // an LSP did not fit; warned (isis_interop.go)
 }
 
 type isisAdj struct {
@@ -270,6 +271,7 @@ type isisAdj struct {
 	ctype   uint8
 	bfdStop []func()
 	seenUs  bool // broadcast: our MAC is listed in the neighbor's hello
+	tlv3way bool // point-to-point: its hellos have the three-way option, so extCirc is known
 }
 
 type tlv struct {
@@ -608,6 +610,7 @@ func (s *ISIS) timers() {
 				}
 			}
 			for _, l := range send {
+				s.checkLSPSize(c, l)
 				s.send(c, n, l.wire())
 			}
 			if c.lan && cl.dis && now.After(cl.csnpAt) {
@@ -640,9 +643,7 @@ func (s *ISIS) timers() {
 		gen = time.Duration(s.cfg.LSPGen) * time.Second
 	}
 	s.eachLevel(func(lv *isisLevel) {
-		if now.Sub(lv.ownAt) > s.lspRefresh() {
-			lv.dirty = true
-		}
+		s.refreshDue(lv, now) // isis_interop.go
 		if lv.dirty && now.Sub(lv.ownAt) > gen {
 			s.originate(lv)
 		}
