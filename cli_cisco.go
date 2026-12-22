@@ -241,40 +241,42 @@ func writeIPProtocols(c *cliCtx, cfg *Config) error {
 			fmt.Fprintf(out, "    %-24s %d\n", n.Address, n.RemoteAS)
 		}
 	}
-	if o := cfg.OSPF; o != nil {
-		any = true
-		fmt.Fprintf(out, "Routing Protocol is \"ospf 1\"\n  Router ID %s\n", cfg.RouterID)
-		areas := map[string]bool{o.Area: true}
-		var ifs []string
-		for _, i := range o.Interfaces {
-			if i.Area != "" {
-				areas[i.Area] = true
+	for _, in := range cfg.igpInstances() { // instances in VRFs (igp_vrf.go)
+		if o := in.OSPF; o != nil {
+			any = true
+			fmt.Fprintf(out, "Routing Protocol is \"ospf %s\"%s\n  Router ID %s\n", in.ospfProc(o.Process), vrfNote(in.VRF), orStr(o.RouterID, cfg.RouterID))
+			areas := map[string]bool{o.Area: true}
+			var ifs []string
+			for _, i := range o.Interfaces {
+				if i.Area != "" {
+					areas[i.Area] = true
+				}
+				ifs = append(ifs, orStr(i.Name, i.Address))
 			}
-			ifs = append(ifs, orStr(i.Name, i.Address))
+			fmt.Fprintf(out, "  Number of areas in this router is %d\n", len(areas))
+			fmt.Fprintf(out, "  Routing on interfaces: %s\n", strings.Join(ifs, ", "))
+			if len(o.Redistribute) > 0 {
+				fmt.Fprintf(out, "  Redistributing: %s\n", strings.Join(o.Redistribute, ", "))
+			}
 		}
-		fmt.Fprintf(out, "  Number of areas in this router is %d\n", len(areas))
-		fmt.Fprintf(out, "  Routing on interfaces: %s\n", strings.Join(ifs, ", "))
-		if len(o.Redistribute) > 0 {
-			fmt.Fprintf(out, "  Redistributing: %s\n", strings.Join(o.Redistribute, ", "))
+		if o := in.OSPF6; o != nil {
+			any = true
+			fmt.Fprintf(out, "Routing Protocol is \"ospfv3 %s\"%s\n  Router ID %s\n", in.ospfProc(o.Process), vrfNote(in.VRF), orStr(o.RouterID, cfg.RouterID))
+			var ifs []string
+			for _, i := range o.Interfaces {
+				ifs = append(ifs, i.Name)
+			}
+			fmt.Fprintf(out, "  Routing on interfaces: %s\n", strings.Join(ifs, ", "))
+			if len(o.Redistribute) > 0 {
+				fmt.Fprintf(out, "  Redistributing: %s\n", strings.Join(o.Redistribute, ", "))
+			}
 		}
-	}
-	if o := cfg.OSPF6; o != nil {
-		any = true
-		fmt.Fprintf(out, "Routing Protocol is \"ospfv3 1\"\n  Router ID %s\n", cfg.RouterID)
-		var ifs []string
-		for _, i := range o.Interfaces {
-			ifs = append(ifs, i.Name)
-		}
-		fmt.Fprintf(out, "  Routing on interfaces: %s\n", strings.Join(ifs, ", "))
-		if len(o.Redistribute) > 0 {
-			fmt.Fprintf(out, "  Redistributing: %s\n", strings.Join(o.Redistribute, ", "))
-		}
-	}
-	if is := cfg.ISIS; is != nil {
-		any = true
-		fmt.Fprintf(out, "Routing Protocol is \"isis\"\n  NET %s\n  Level: %s\n", is.NET, orStr(is.IsType, "level-2-only"))
-		if len(is.Redistribute) > 0 {
-			fmt.Fprintf(out, "  Redistributing: %s\n", strings.Join(is.Redistribute, ", "))
+		if is := in.ISIS; is != nil {
+			any = true
+			fmt.Fprintf(out, "Routing Protocol is \"isis%s\"%s\n  NET %s\n  Level: %s\n", isisTagNote(is.Tag), vrfNote(in.VRF), is.NET, orStr(is.IsType, "level-2-only"))
+			if len(is.Redistribute) > 0 {
+				fmt.Fprintf(out, "  Redistributing: %s\n", strings.Join(is.Redistribute, ", "))
+			}
 		}
 	}
 	if p := cfg.PIM; p != nil {

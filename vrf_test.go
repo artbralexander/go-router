@@ -371,7 +371,7 @@ func TestVRFConfigErrors(t *testing.T) {
 		"vni no evpn":     "router-id 1.1.1.1\nvrf definition red\n vni 10\nrouter bgp 65000\n",
 		"rd no bgp":       "router-id 1.1.1.1\nvrf definition red\n rd 65000:1\n",
 		"bad rd":          "router-id 1.1.1.1\nvrf definition red\n rd banana\n",
-		"redist ospf":     "router-id 1.1.1.1\nvrf definition red\nrouter bgp 65000\n address-family ipv4 vrf red\n  redistribute ospf\n",
+		"redist dhcp":     "router-id 1.1.1.1\nvrf definition red\nrouter bgp 65000\n address-family ipv4 vrf red\n  redistribute dhcp\n", // ospf, ospf6, isis: the VRF's instances (igp_vrf.go)
 		"dup label":       "router-id 1.1.1.1\nvrf definition a\n mpls label 100\nvrf definition b\n mpls label 100\n",
 	} {
 		if _, err := parseIOS(text); err == nil {
