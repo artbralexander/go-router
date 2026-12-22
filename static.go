@@ -368,7 +368,9 @@ func (s *staticLinks) eligible(p netip.Prefix, sr StaticRoute) (paths []PathNH, 
 		if !up && !sr.Permanent {
 			return nil, false, "interface " + sr.Interface + " is down"
 		}
-		if v := sr.NextHopVRF; v != "" && master != v && !(v == "default" && master == "") {
+		// the VRF device itself counts as in its VRF: a route out of it is looked up
+		// again in that VRF's table
+		if v := sr.NextHopVRF; v != "" && master != v && sr.Interface != v && !(v == "default" && master == "") {
 			if key := p.String() + " " + sr.Interface; !s.wrongVRF[key] {
 				s.wrongVRF[key] = true
 				slog.Warn("static route not installed: the interface is not in the next-hop vrf",

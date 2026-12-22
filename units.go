@@ -822,6 +822,9 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		}})
 
+	// NAT area: logs statements whose answers have no way back (nat_check.go)
+	add(&unit{name: "nat-check", class: classResource, spec: natCheckSpec, start: r.startNATCheck})
+
 	// NAT area: checksum-neutral NPTv6 (npt.go), eBPF on the nat66 outside interfaces
 	add(&unit{name: "nptv6", class: classResource, spec: nptUnitSpec,
 		start:  func(c *Config) error { return nptSync(nptUnitSpec(c).(nptSpec)) },

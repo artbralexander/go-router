@@ -337,6 +337,7 @@ the show and clear commands, conntrack timeouts and their restoration.
 
 ```sh
 docker compose build gorouter && bash lab/nat/verify.sh   # in your private daemon
+bash lab/nat/vrf-return.sh   # inside hosts and uplink (veth, then PPPoE) in two VRFs
 ```
 
 The conntrack netlink code has a test against a real kernel, `TestConntrackKernel`
@@ -1068,6 +1069,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | NAT logs `cannot answer ARP` or `cannot remove host route` | Check the outside interface, `ip neigh show proxy` and `ip route show table all dev bgprouter-nat`. The next firewall update retries failed route deletions. |
 | IPv6-only hosts cannot reach IPv4 through NAT64 | `show nat64 statistics`: *not translating* means a piece of the configuration is missing; growing *access list* drops mean the list does not permit the host. [nat64.md](nat64.md#troubleshooting) has the full table. |
 | NAT64 logs `no eBPF fast path, translating every packet in user space` | NAT64 works, but slower. The reason follows: no BPF permission (the container needs `--privileged` or `CAP_BPF`), a prefix that is not /96, or an old kernel. |
+| Hosts in one VRF are translated to an uplink in another VRF, but get no answers | `show ip nat statistics`: a `Warning:` line (also in the log, `nat: ... answers cannot reach ...`) says that the uplink's table has no route back to them. Put the hosts' VRF on the statement (`vrf NAME`) or add the return route. See [nat.md](nat.md#an-uplink-in-a-vrf-of-its-own). |
 | Hosts in a VRF with `vrf NAME` NAT statements send, but get no answers | `ip rule show pref 990` must list the VRF's table; `show conntrack vrf NAME detail` shows the zones of its connections; the VRF needs a route to the outside interface (`nexthop-vrf default`). See [nat.md](nat.md#inside-hosts-in-vrfs). |
 | A LAN host cannot reach the internet over IPv4 | NAT is off until configured: you need `ip nat inside` and `ip nat outside` on the interfaces, an access list that permits the host, and `ip nat inside source list ... overload`. `show firewall` should list `table ip bgprouter_nat`. |
 | A new drop rule does not stop an existing connection | Established connections are accepted before the rules. They end when the connection closes or its conntrack entry expires. |

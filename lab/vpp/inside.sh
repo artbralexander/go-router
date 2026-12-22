@@ -48,6 +48,7 @@ mk host4 4 10.94.0.10/24 10.94.0.1 2001:db8:94::10/64 2001:db8:94::1
 ip netns exec peer ip addr add 10.99.0.1/32 dev lo
 ip netns exec peer ip -6 addr add 2001:db8:99::1/128 dev lo
 ip netns exec host4 ip addr add 10.97.0.1/32 dev lo
+ip netns exec host4 ip addr add 10.94.0.11/24 dev eth0
 # tunnels to the peer: what its tunnel loopbacks (10.202.0.1 behind GRE,
 # 10.201.0.1 behind WireGuard) answer goes back through the tunnel, so that VPP
 # decapsulates on the way back too. Policy routing, not routes: FRR would
@@ -243,6 +244,8 @@ ipv6 route vrf red 2001:db8:97::/64 2001:db8:94::10
 ! route leaking: host4's subnet (VRF red) into the main table, host1's into red
 ip route 10.94.0.0 255.255.255.0 vpp4 nexthop-vrf red
 ip route vrf red 10.91.1.0 255.255.255.0 vpp1 nexthop-vrf default
+! through the VRF device: the kernel looks it up again in red
+ip route 10.94.0.11 255.255.255.255 red nexthop-vrf red
 ipv6 route 2001:db8:94::/64 vpp4 nexthop-vrf red
 ipv6 route vrf red 2001:db8:91:1::/64 vpp1 nexthop-vrf default
 ! /32: the peer announces its tunnel loopbacks over OSPF too, around the tunnels
@@ -304,6 +307,7 @@ check "leaked route in VPP's table 1001, out of a main-table port" sh -c "$V sho
 before=$(txc host-veth4)
 check "host1 (main) reaches host4 (VRF red)" ip netns exec host1 ping -c 10 -i 0.05 -W 2 10.94.0.10
 check "VPP forwarded the leaked traffic (host-veth4 tx +$(( $(txc host-veth4) - before )), at least 10)" [ $(( $(txc host-veth4) - before )) -ge 10 ]
+check "host1 reaches host4's second address through the VRF device (kernel)" ip netns exec host1 ping -c 3 -W 2 10.94.0.11
 check "IPv6: host1 (main) reaches host4 (VRF red)" ip netns exec host1 ping -6 -c 3 -W 2 2001:db8:94::10
 check "only the leaked subnets: host1 still cannot reach host3" no ip netns exec host1 ping -c 1 -W 1 10.93.0.10
 

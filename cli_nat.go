@@ -440,6 +440,9 @@ func (c *cliCtx) showNATStatistics() error {
 			}
 		}
 	}
+	for _, m := range st.Warnings {
+		fmt.Fprintf(c.out, "Warning: %s\n", m)
+	}
 	if st.Error != "" {
 		fmt.Fprintf(c.out, "%% %s\n", st.Error)
 	}

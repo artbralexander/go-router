@@ -935,6 +935,12 @@ func TestVPPFIBKernelMode(t *testing.T) {
 	tee := &vppTeeFIB{inner: orderFIB{&[]string{}}, dp: d}
 	_ = tee.Replace(rt("10.20.0.0/16", "10.2.0.2", 6)) // through the kernel-mode port
 	_ = tee.Replace(rt("10.10.0.0/16", "10.1.0.2", 5))
+	_ = tee.Replace(rt("10.30.0.0/16", "", 9)) // out of a device VPP does not have, as a VRF's
+	d.sync()
+	if r := f.route(0, "10.30.0.0/16"); r == nil || r.Paths[0].SwIfIndex != 11 || r.Paths[0].NextHop != vppKernelNH4 {
+		t.Errorf("route through a kernel device %+v", r)
+	}
+	_ = tee.Delete(rt("10.30.0.0/16", "", 9))
 	d.sync()
 	if f.xc[2] != 12 || f.xc[12] != 2 || len(f.addrs[2]) != 0 || f.xc[1] != 0 {
 		t.Errorf("kernel mode: xc %v addrs %v", f.xc, f.addrs)

@@ -188,6 +188,15 @@ vrf definition cust1
 - The global table does not take part: use a static route with `nexthop-vrf`
   ([configuration.md](configuration.md#static-routes)) for that.
 
+A static `nexthop-vrf` route carries one direction only. Traffic from VRF A through an
+uplink in VRF B needs a route in B back to A's subnet, also when it is translated: the
+answer is looked up in B with the inside address already restored. NAT with `vrf A` on the
+statement routes its answers itself. See
+[An uplink in a VRF of its own](nat.md#an-uplink-in-a-vrf-of-its-own). The interface of such
+a route is a port of the other VRF, or the other VRF's device
+(`ip route vrf B 192.0.2.0 255.255.255.0 A nexthop-vrf A`), which looks the packet up again
+in A's table.
+
 `show vrf leaks [VRF]` lists each direction (route targets, maps) and every leaked
 route with its source VRF, next hop, metric, tag and, for routes B's BGP got, the AS
 path. `show ip route vrf B` writes `(vrf A)` after a leaked route's interface,
