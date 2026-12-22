@@ -318,6 +318,31 @@ echo "$out" | grep '^%' | head -2 | sed 's/^/    cli: /'
 check "refused with a message naming VPP" bash -c "echo \"\$0\" | grep '^%' | grep -qi vpp" "$out"
 check "the running configuration has no uplink" no bash -c 'cli "show running-config" | grep -q "^wan uplink"'
 
+echo "== Configuration synchronisation with a router on the kernel dataplane (live) =="
+r2cfg() { local a=(-c "configure terminal") l; for l in "$@"; do a+=(-c "$l"); done; ip netns exec r2 bgprouter cli -a /run/r2.sock "${a[@]}" -c end 2>&1; }
+insync() { cli "show redundancy config-sync" | grep -q "sync: IN-SYNC" && r2cli "show redundancy config-sync" | grep -q "sync: IN-SYNC"; }
+export -f insync
+out=$(cfg "redundancy" "config sync interface vpp1 peer 192.168.10.2" "config sync key vpp-lab-key-0123456789")
+check "r1 (VPP): accepted" applied "$out"
+out=$(r2cfg "redundancy" "config sync interface eth0 peer 192.168.10.1" "config sync key vpp-lab-key-0123456789")
+check "r2 (kernel): accepted" applied "$out"
+wait_for 40 "both in sync: r2 had none of the shared sections" insync
+check "r2 has r1's access list" bash -c 'r2cli "show running-config" | grep -q "access-list 20 permit.* 10.9.0.2"'
+check "the port of the link is a kernel port" bash -c 'mode vpp1 | grep -qi kernel'
+out=$(cfg "ip prefix-list SYNCED seq 5 permit 192.0.2.0/24")
+check "a change on r1" applied "$out"
+wait_for 20 "arrives at r2" bash -c 'r2cli "show running-config" | grep -q "prefix-list SYNCED seq 5"'
+out=$(r2cfg "ip prefix-list SYNCED seq 10 permit 198.51.100.0/24")
+check "a change on r2, the VRRP backup" applied "$out"
+wait_for 20 "is reported, not copied" bash -c 'cli "show redundancy config-sync" | grep -qi "not the source\|changed-there\|changed on"'
+check "r1 is unchanged" no bash -c 'cli "show running-config" | grep -q "prefix-list SYNCED seq 10"'
+cli "redundancy config-sync pull section policy force" | sed 's/^/    /'
+wait_for 20 "pull: r1 (VPP) has it" bash -c 'cli "show running-config" | grep -q "prefix-list SYNCED seq 10"'
+for p in vpp2 vpp4 vpp5 vpp6; do check "$p: still forwarded by VPP" vppmode $p; done
+cli "show redundancy config-sync" | sed 's/^/    /' | head -40
+out=$(cfg "no ip prefix-list SYNCED" "redundancy" "no config sync interface" "no config sync key")
+check "removed" applied "$out"
+
 echo "== Daemon =="
 check "the daemon never restarted (same PID through every change)" same_daemon
 check "no router errors" no grep -q 'level=ERROR' /tmp/router.log
