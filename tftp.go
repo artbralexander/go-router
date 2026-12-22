@@ -10,7 +10,8 @@ package main
 // or its base name. ACCESS-LIST, a standard (or extended) IPv4 or IPv6 access
 // list, limits the clients: denied ones get "access violation". The server
 // listens on UDP port 69 of every address (IPv4 and IPv6), only in the VRFs that
-// "tftp-server vrf NAME" lines name when there are any (svc_vrf.go), answers read requests in octet and netascii mode, with the blksize (RFC 2348),
+// "tftp-server vrf NAME" lines name when there are any (svc_vrf.go), answers read
+// requests in octet and netascii mode, with the blksize (RFC 2348),
 // tsize and timeout (RFC 2349) options and block number roll-over for files
 // larger than 32 MiB at 512-byte blocks. Write requests are refused. VyOS:
 // "service tftp-server". Nothing listens until a file is configured.

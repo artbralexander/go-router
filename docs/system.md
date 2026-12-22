@@ -243,7 +243,7 @@ tftp-server vrf voice
   nobody can log in over SSH; the warning says so. Add `ip ssh server vrf default` until the
   VRF works, or keep a console.
 - Show commands say where each service answers: `show ip ssh`, `show dns`, `show ntp status`,
-  `show snmp`, `show tftp-server` (for example `Answering in: mgmt, lab (waiting: no such VRF)`).
+  `show ip http server status`, `show snmp`, `show tftp-server` (for example `Answering in: mgmt, lab (waiting: no such VRF)`).
 - **Listen addresses:** `ip ssh listen-address A` is used in each chosen VRF that has A. The
   web UI has a single listen address: with `ip http vrf default` it must be `0.0.0.0`, `[::]`
   or an address of the global table; with VRFs only, one that every chosen VRF has.

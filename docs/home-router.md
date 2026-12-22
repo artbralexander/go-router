@@ -238,8 +238,8 @@ tftp-server /var/lib/bgprouter/tftp/spa525.cfg alias spa525g2.cfg 20
   opens it on every interface but the WAN ([What the router opens for
   itself](#what-the-router-opens-for-itself)). On `dataplane vpp` the listener is a
   router-local socket, reached through the kernel mirror like SSH or DNS.
-- The file is read when it is requested, so replacing it needs no reload. Changing the
-  lines or the access lists restarts the server; transfers in progress end.
+- The file is read when it is requested, so replacing it needs no reload. Changes of the
+  lines, the access lists or the VRFs apply in place; transfers in progress go on.
 - `show tftp-server` lists the files and counts requests, transfers served, denied
   clients, missing files, failed transfers and bytes sent.
 
@@ -396,7 +396,8 @@ ICMP, ICMPv6, loopback and replies are always accepted.
 | WireGuard mesh | its UDP listen ports, and BGP from inside the tunnels |
 
 The DNS forwarder's port 53 is opened on the interfaces it listens on (never the WAN unless
-named in `ip dns listen interface`). SSH, the web UI and the API are not opened
+named in `ip dns listen interface`). For a service limited to some VRFs (`ip dns server vrf`,
+`ntp vrf`, `snmp-server vrf`, `tftp-server vrf`) only those are opened. SSH, the web UI and the API are not opened
 automatically. LAN interfaces are trusted;
 to reach them from anywhere else, add a rule, for example
 `rule input accept src 192.0.2.0/24 proto tcp dport 22`. For VXLAN across the WAN, add

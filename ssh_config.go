@@ -68,19 +68,6 @@ var sshKeyTypes = map[string]bool{
 
 func (c *SSHConfig) port() int { return orInt(c.Port, 22) }
 
-// sshVRFDeps: sshd's sockets are bound to the VRF device, so a new device needs a new
-// sshd (AAA area: management VRF).
-func sshVRFDeps(c *Config) []string {
-	if c == nil || c.SSH == nil {
-		return nil
-	}
-	var out []string
-	for _, v := range c.SSH.bind().named() {
-		out = append(out, "vrf-device "+v)
-	}
-	return out
-}
-
 // checkSSHKey validates one authorized_keys public key line (type, base64, optional comment).
 func checkSSHKey(k string) error {
 	f := strings.Fields(k)

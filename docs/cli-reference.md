@@ -116,6 +116,7 @@ from the `linux` shell:
 | `show ip interface` | IP interface status and configuration |
 | `show ip interface brief` | Brief summary of IP status and configuration |
 | `show ip interface WORD` | Interface name |
+| `show ip http server status` | Web UI: listen address, HTTPS, access classes, the VRFs it answers in |
 | `show ip ssh` | SSH server: state, port, listen addresses, the VRFs it answers in, authentication, users |
 | `show ip protocols` | IP routing protocol process parameters and statistics |
 | `show ip pim neighbor` | PIM neighbor information |
@@ -880,6 +881,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/nat64` | NAT64 per VRF: device, prefix, fast path, bindings and counters (an empty list when nothing translates) |
 | `/api/system/boot`, `/api/system/dir` | System slots and files, for `show boot` and `dir`. These and the `/api/system/...` actions below exist only on the local API socket |
 | `/api/system/copy`, `/api/system/verify`, `/api/system/install`, `/api/system/boot-previous`, `/api/system/delete`, `/api/system/reload` | POST: the `copy`, `verify`, `install`, `install previous`, `delete` and `reload` commands; progress as text, a failure as a last line starting `%ERROR` |
+| `/api/http-server` | Web UI status: listen address, `tls`, access classes and `listeners`, the state per VRF (`show ip http server status`) |
 | `/api/ssh` | SSH server status; `listeners` gives the state per VRF |
 | `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle |
 | `/api/wgmesh/paths` | WireGuard tunnel paths, handshakes, probes |

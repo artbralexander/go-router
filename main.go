@@ -788,6 +788,7 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, st)
 	})
+	mux.HandleFunc("/api/http-server", func(w http.ResponseWriter, _ *http.Request) { js(w, r.httpServerStatus()) })
 	mux.HandleFunc("/api/ssh", func(w http.ResponseWriter, _ *http.Request) {
 		c := r.config().SSH
 		st := sshStatus(c, sshRunning())

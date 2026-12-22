@@ -1133,7 +1133,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			return nil
 		}})
 
-	ssh := &unit{name: "ssh", class: classResource, deps: append(sshVRFDeps(old), sshVRFDeps(target)...), // AAA area: ip ssh server vrf
+	ssh := &unit{name: "ssh", class: classResource, // follows its VRF devices by itself (startSSH)
 		spec: func(c *Config) any {
 			if s := sshWithBanner(c); s != nil {
 				return struct {

@@ -349,6 +349,7 @@ func cliTree() *cliNode {
 					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showIPInterface(a[0]) }),
 				).do(func(c *cliCtx, _ []string) error { return c.showIPInterface("") }),
 				ipVRFShowNode(), // cli_consistency.go
+				kw("http", "Web UI", kw("server", "HTTP server", kw("status", "Address, security and the VRFs it answers in").do(func(c *cliCtx, _ []string) error { return c.showIPHTTP() }))),
 				kw("ssh", "Information on SSH").do(func(c *cliCtx, _ []string) error { return c.showIPSSH() }),
 				kw("protocols", "IP routing protocol process parameters and statistics").do(func(c *cliCtx, _ []string) error { return c.showIPProtocols() }),
 				ipSLAShowNode(), staticShowNode("ipv4"), pbrShowNode(false), // routing area (cli_track.go, cli_static.go)

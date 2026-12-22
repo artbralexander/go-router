@@ -110,7 +110,10 @@ out=$(cfg "ip ssh server vrf A" "ip dns server vrf B" "ntp vrf A" "ip http vrf B
 accepted "$out"
 reach "ssh ntp snmp" "ca" "cg cb"
 reach "udp tcp web tftp" "cb" "cg ca"
-cli -c "show ip ssh" -c "show ntp status" -c "show dns" | grep -i "answering"
+for c in "ip ssh:A" "ntp status:A" "snmp:A" "ip http server status:B" "tftp-server:B"; do
+  check "show ${c%:*} says it answers in ${c#*:}" sh -c "$BIN cli -c 'show ${c%:*}' | grep -qi '^answering in: ${c#*:}\$'"
+done
+check "show dns says it answers in B" sh -c "$BIN cli -c 'show dns' | grep -q '^VRFs: only B\$'"
 
 section "Only the global table"
 out=$(cfg "no ip ssh server vrf A" "ip ssh server vrf default" "no ip dns server vrf B" "ip dns server vrf default" "no ntp vrf A" "ntp vrf default" \
@@ -157,10 +160,12 @@ check "show ntp status says it waits" sh -c "$BIN cli -c 'show ntp status' | gre
 reach "ssh udp ntp" "cb" "ca"
 cfg "vrf definition C" "interface c0" "vrf forwarding C" "ip address 10.88.0.1 255.255.255.0" "ipv6 address 2001:db8:4::1/64" >/dev/null
 reach "$ALL" "cc" ""
-check "configuration survives a save" sh -c "$BIN cli -c 'write memory' && [ \$(grep -c 'server vrf [BC]\|^ntp vrf [BC]\|^ip http vrf [BC]' /tmp/r.conf) = 10 ]"
+check "configuration survives a save" sh -c "$BIN cli -c 'write memory' && [ \$(grep -c 'server vrf [BC]\|^ntp vrf [BC]\|^ip http vrf [BC]' /tmp/r.conf) = 12 ]"
 
 section "Input policy drop: accept rules for the chosen VRFs only"
 cfg "firewall" "input-policy drop" >/dev/null
+# SSH is not opened by itself: the operator decides who may log in
+cfg "firewall" "rule input accept proto tcp dport 22" >/dev/null
 reach "ssh udp ntp" "cb cc" "cg ca"
 cfg "ntp vrf default" "ip ssh server vrf default" >/dev/null
 reach "ssh ntp" "cg cb cc" "ca"
@@ -196,7 +201,7 @@ done; done; done
 check "every table has its listener" sh -c "! $BIN cli -c 'show dns' | grep -q 'not bound'"
 check "global client: the split view answers" is cg 203.0.113.53 198.51.100.80 ""
 check "VRF client, no opt-in: the view of the global table is skipped, as on IOS" is ca 203.0.113.53 192.0.2.80 ""
-check "and show dns warns about it" sh -c "$BIN cli -c 'show dns' | grep -i 'view CORP' | grep -qi vrf"
+check "and show dns warns about it" sh -c "$BIN cli -c 'show dns' | grep -q 'Warning: view-list split'"
 cfg "ip dns view-list split" "view CORP 10" "restrict source vrf any" >/dev/null; cli -c "clear dns cache" >/dev/null 2>&1
 for n in cg ca cb; do for a in 203.0.113.53 2001:db8:53::53; do for t in +notcp +tcp; do
   wait_for 8 "restrict source vrf any: $n gets the internal answer on $a ($t)" is $n $a 198.51.100.80 $t
