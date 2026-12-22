@@ -199,13 +199,29 @@ func sweepOne(t *testing.T, g *modelRig, before routerState, c sweepCmd) (findin
 		return "", false
 	}
 	if before.diff(after) == "" {
+		if c.node.mode != "" {
+			return "", false // an empty block that is not valid on its own is held until it is filled
+		}
 		return "ACCEPTED-INVISIBLE", false
 	}
-	if d := after.diff(freshState(t, renderIOS(g.r.config()), portsOf(sweepBase)...).keepTables(after)); d != "" {
+	fresh, err := tryFresh(renderIOS(g.r.config()), portsOf(sweepBase)...)
+	if err != nil {
+		return "DOES-NOT-LOAD " + err.Error(), true
+	}
+	if d := after.diff(fresh.keepTables(after)); d != "" {
 		return "RESTART-DIFFERS " + firstLine(d), true
 	}
 	out = g.session(t, append(append([]string{}, c.enter...), negated(c.line), "end")...)
 	if bad := refusals(out); len(bad) > 0 {
+		if last := len(c.enter) - 1; last >= 0 && strings.HasPrefix(bad[0], "% Configuration rejected") {
+			// the block needs the line (a pool its range): refused with the reason, and
+			// the block as a whole can be removed
+			block := c.enter[last]
+			out = g.session(t, append(append([]string{}, c.enter[:last]...), "no "+block, "end")...)
+			if len(refusals(out)) == 0 && !strings.Contains(g.state().running, block+"\n") {
+				return "", true
+			}
+		}
 		return "NO-REFUSED " + bad[0], true
 	}
 	if d := before.unordered().diff(g.state().unordered()); d != "" {
@@ -344,6 +360,7 @@ var sweepKnown = []struct{ match, why string }{
 	{`^ACCEPTED-INVISIBLE config-vrf-wg: `, "the default of an overlay that the entry created"},
 	{`^ACCEPTED-INVISIBLE config(-router-isis)?: (fib-install|mpls ip propagate-ttl|service interface-naming linux|is-type level-2-only|metric-style wide)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: (bfd|ip routing|ipv6 unicast-routing|interface WORD)$`, "what the base configuration has"},
+	{`^ACCEPTED-INVISIBLE config: ip dhcp relay information check`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-if: lldp (transmit|receive)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: (api listen|dataplane vpp)`, "takes effect at the next restart, which the unit model does not run"},
 	// a setting of a service that is off (open question, docs/testing.md)

@@ -592,6 +592,12 @@ func (s *cfgSession) set(line string) {
 				return
 			}
 		}
+		if l := s.sameBlock(*list, text); l != nil {
+			s.stack = append(s.stack, l)
+			s.modes = append(s.modes, n.mode)
+			s.entered = true
+			return
+		}
 		if as, ok := s.otherBGP(canon); ok {
 			// as on IOS: one BGP instance per router (VRFs live inside it), so a second AS is
 			// refused here, not at the end, and the session stays in this mode
@@ -712,6 +718,11 @@ func (s *cfgSession) negate(line string) {
 			canon = canon[:2]
 		}
 	}
+	if n.mode != "" {
+		if l := s.sameBlock(*list, text); l != nil {
+			text, canon = l.text, strings.Fields(l.text)
+		}
+	}
 	var keep []*cfgLine
 	removed, leftVRF := 0, ""
 	for _, l := range *list {
@@ -742,7 +753,23 @@ func (s *cfgSession) negate(line string) {
 		}
 	}
 	if removed == 0 {
-		if l := s.sameSetting(list, text); l != nil {
+		l := s.sameSetting(list, text)
+		if l == nil {
+			// a line with a secret is shown with the secret hidden: "no" with the secret
+			// typed out removes it, whether or not the secret is the right one
+			top := ""
+			if len(s.stack) > 0 {
+				top = s.stack[0].text
+			}
+			if hidden, was := redactLineIn(text, top); was {
+				if i := slices.IndexFunc(*list, func(c *cfgLine) bool { return c.text == hidden }); i >= 0 {
+					l = (*list)[i]
+				} else {
+					l = s.sameSetting(list, hidden)
+				}
+			}
+		}
+		if l != nil {
 			*list = slices.DeleteFunc(*list, func(c *cfgLine) bool { return c == l })
 			removed = 1
 		}
@@ -763,7 +790,7 @@ func (s *cfgSession) sameSetting(list *[]*cfgLine, text string) *cfgLine {
 		if err != nil {
 			return "", false
 		}
-		return renderIOS(cfg), true
+		return redactIOS(renderIOS(cfg)), true // the candidate has its secrets hidden already
 	}
 	want, ok := read()
 	if !ok {
@@ -792,7 +819,7 @@ func (s *cfgSession) sameSetting(list *[]*cfgLine, text string) *cfgLine {
 		// a line the configuration reads the same without says nothing about text:
 		// a duplicate of another line, or a default written out
 		l.text = "!"
-		if got, ok := read(); !ok || got == want {
+		if got, ok := read(); ok && got == want {
 			l.text = old
 			continue
 		}
@@ -807,6 +834,39 @@ func (s *cfgSession) sameSetting(list *[]*cfgLine, text string) *cfgLine {
 			if ok && got == want {
 				return l
 			}
+		}
+	}
+	return nil
+}
+
+// sameBlock finds the block that text enters when the router shows its first line with a
+// default written out: "class-map WEB" is shown as "class-map match-all WEB".
+func (s *cfgSession) sameBlock(list []*cfgLine, text string) *cfgLine {
+	words := strings.Fields(text)
+	for _, l := range list {
+		have := strings.Fields(l.text)
+		if len(have) <= len(words) || have[0] != words[0] {
+			continue
+		}
+		i := 0
+		for _, w := range have {
+			if i < len(words) && w == words[i] {
+				i++
+			}
+		}
+		if i < len(words) || l.text == text {
+			continue
+		}
+		before, err := parseIOS(renderCfgTree(s.tree))
+		if err != nil {
+			return nil
+		}
+		old := l.text
+		l.text = text
+		after, err := parseIOS(renderCfgTree(s.tree))
+		l.text = old
+		if err == nil && renderIOS(after) == renderIOS(before) {
+			return l
 		}
 	}
 	return nil

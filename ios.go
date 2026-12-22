@@ -961,7 +961,7 @@ func buildIOSGrammar() map[string]*cliNode {
 							}
 							return raSet(func(r *RAIfaceConf, _ []string) { r.NAT64Prefix = p.String() })(b, t)
 						})),
-				).set(raSet(func(*RAIfaceConf, []string) {})),
+				).set(raSet(func(*RAIfaceConf, []string) {})).many(), // beside its parameters
 				kw("prefix", "Advertise an on-link SLAAC prefix",
 					param("X:X::X/M", "IPv6 prefix").set(raSet(func(r *RAIfaceConf, t []string) {
 						r.Prefixes = appendUnique(r.Prefixes, netip.MustParsePrefix(t[3]).Masked().String())
@@ -1626,7 +1626,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					a := areaConf(b, t[1])
 					a.VirtualLinks = appendUnique(a.VirtualLinks, t[3])
 					return nil
-				})),
+				}).many()),
 			kw("default-cost", "Set the summary default-cost of a NSSA/stub area",
 				param("<0-16777215>", "Stub's advertised default summary cost").set(func(b *iosB, t []string) error {
 					areaConf(b, t[1]).DefaultCost = atoi(t[3])
@@ -1636,11 +1636,11 @@ func buildIOSGrammar() map[string]*cliNode {
 				param("A.B.C.D/M", "Area range prefix",
 					kw("not-advertise", "DoNotAdvertise this range").set(func(b *iosB, t []string) error {
 						return addRange(areaConf(b, t[1]), t[3], true, 0)
-					}),
+					}).many().key(4),
 					kw("cost", "User specified metric for this range",
 						param("<0-16777215>", "Advertised metric for this range").set(func(b *iosB, t []string) error {
 							return addRange(areaConf(b, t[1]), t[3], false, atoi(t[5]))
-						}))).set(func(b *iosB, t []string) error { return addRange(areaConf(b, t[1]), t[3], false, 0) })),
+						}).many().key(4))).set(func(b *iosB, t []string) error { return addRange(areaConf(b, t[1]), t[3], false, 0) }).many().key(4)),
 		)...),
 		kw("passive-interface", "Suppress routing updates on an interface",
 			interfaceParam("Interface name or address").set(func(b *iosB, t []string) error { b.ospfIf(t[1]).Passive = true; return nil }).many()),
@@ -1714,11 +1714,11 @@ func buildIOSGrammar() map[string]*cliNode {
 				param("<0-16777215>", "Cost").set(func(b *iosB, t []string) error { area6(b, t[1]).DefaultCost = atoi(t[3]); return nil })),
 			kw("range", "Summarize routes matching prefix (border routers only)",
 				param("X:X::X/M", "Area range prefix",
-					kw("not-advertise", "DoNotAdvertise this range").set(func(b *iosB, t []string) error { return range6(b, t, true, 0) }),
+					kw("not-advertise", "DoNotAdvertise this range").set(func(b *iosB, t []string) error { return range6(b, t, true, 0) }).many().key(4),
 					kw("cost", "User specified metric for this range",
 						param("<0-16777215>", "Advertised metric for this range").set(func(b *iosB, t []string) error {
 							return range6(b, t, false, atoi(t[5]))
-						}))).set(func(b *iosB, t []string) error { return range6(b, t, false, 0) })),
+						}).many().key(4))).set(func(b *iosB, t []string) error { return range6(b, t, false, 0) }).many().key(4)),
 		)...),
 		kw("graceful-restart", "Graceful restart (RFC 5187)",
 			kw("helper", "Help neighbors that restart",

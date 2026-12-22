@@ -13,9 +13,10 @@ import (
 // Which configuration commands do the differential tests reach? Every scenario line
 // is walked through the grammar; a command is a grammar node that applies something.
 // The uncovered ones are listed by `go test -run TestDiffGrammarCoverage -v`, which is
-// where to look when adding a scenario. The share may only go up: the test fails when
-// it drops below the floor recorded here.
-const grammarCoverageFloor = 0.13 // measured: 14%; TestSweepGrammar types every command once
+// where to look when adding a scenario. The number may only go up: the test fails when
+// it drops below the floor recorded here, because a scenario was lost. It is a number of
+// commands and not a share, so that a new feature's commands do not lower it.
+const grammarCoverageFloor = 640 // measured: 642; TestSweepGrammar types every command once
 
 type grammarCover struct {
 	names map[*cliNode]string // every command node -> "mode: words leading to it"
@@ -94,8 +95,8 @@ func TestDiffGrammarCoverage(t *testing.T) {
 	if testing.Verbose() || os.Getenv("LAB_VERBOSE") == "1" {
 		t.Log("not reached:\n  " + strings.Join(missing, "\n  "))
 	}
-	if share < grammarCoverageFloor {
-		t.Errorf("the differential scenarios reach %.1f%% of the configuration commands, below the floor of %.0f%%: a scenario was lost", share*100, grammarCoverageFloor*100)
+	if covered < grammarCoverageFloor {
+		t.Errorf("the differential scenarios reach %d configuration commands, below the floor of %d: a scenario was lost", covered, grammarCoverageFloor)
 	}
 	_ = fmt.Sprint
 }

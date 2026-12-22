@@ -44,9 +44,9 @@ func addIGPGRGrammar(g map[string]*cliNode) {
 				}))
 		}
 		root.children = append(root.children,
-			kw("graceful-restart", "Graceful restart ("+rfc+")", helper(), period("grace-period", 2), period("restart-interval", 2)).set(restart),
+			kw("graceful-restart", "Graceful restart ("+rfc+")", helper(), period("grace-period", 2), period("restart-interval", 2)).set(restart).many(),
 			kw("nsf", "Non-stop forwarding",
-				kw("ietf", "IETF graceful restart ("+rfc+")", helper(), period("restart-interval", 3)).set(restart)))
+				kw("ietf", "IETF graceful restart ("+rfc+")", helper(), period("restart-interval", 3)).set(restart).many()))
 	}
 	add(modeOSPF, "RFC 3623", func(b *iosB) (**OSPFGRConfig, *bool) { return &b.ospf().GR, &b.ospf().GRHelperDisable })
 	add(modeOSPF6, "RFC 5187", func(b *iosB) (**OSPFGRConfig, *bool) { return &b.ospf6().GR, &b.ospf6().GRHelperDisable })

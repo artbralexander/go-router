@@ -631,7 +631,7 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 					m.direct().CapabilityCode = atoi(t[2])
 					return nil
 				}))),
-		).set(meshSet(func(m *WGMeshConfig, t []string) error { m.direct(); return nil })),
+		).set(meshSet(func(m *WGMeshConfig, t []string) error { m.direct(); return nil })).many(),
 		kw("site-cache", "Keep verified sites when every anchor is gone",
 			kw("hold", "How long a site outlives the last anchor",
 				param("<1-8760>", "Hours (default 24)").set(meshSet(func(m *WGMeshConfig, t []string) error {

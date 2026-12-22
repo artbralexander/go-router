@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -91,9 +92,14 @@ func TestCLINoMulticastRoutingSaysWhy(t *testing.T) {
 // A mesh key rotation is two lines that are only valid together; typed one at a time
 // each was refused, so it could not be entered at all.
 func TestCLIMeshRotationLinesAreHeldTogether(t *testing.T) {
-	text := docExamples(t)["docs/wg-mesh.md#11"]
-	if !strings.Contains(text, "next-identity key") {
-		t.Fatal("the rotation example moved: point this test at it")
+	text := ""
+	for name, ex := range docExamples(t) {
+		if strings.HasPrefix(name, "docs/wg-mesh.md#") && strings.Contains(ex, "next-identity key") {
+			text = ex
+		}
+	}
+	if text == "" {
+		t.Fatal("docs/wg-mesh.md has no rotation example any more")
 	}
 	var base, pair []string
 	for _, b := range parseCfgTree(text) {
@@ -171,5 +177,40 @@ func TestCLINoDoesNotTakeAnotherLine(t *testing.T) {
 	}
 	if run := g.state().running; !strings.Contains(run, "ip nat pool A") || !strings.Contains(run, "ip routing") {
 		t.Errorf("another line was removed:\n%s", run)
+	}
+}
+
+// "no" takes a line as it was typed, also where the router shows it differently: with
+// a default written out, or with its secret hidden.
+func TestCLINoOfLinesShownDifferently(t *testing.T) {
+	for _, c := range [][]string{
+		{"class-map WEB", "match dscp cs2"},
+		{"class-map type inspect WEB", "match protocol http"},
+		{"snmp-server host 10.9.8.7 version 2c notpublic"},
+		{"username op password 0 some-secret"},
+	} {
+		g := newModelRig(t, sweepBase)
+		if len(c) == 2 {
+			keep := "match protocol ssh" // a class map needs a match line
+			if c[0] == "class-map WEB" {
+				keep = "match dscp cs1"
+			}
+			g.mustApply(t, c[0], keep, "end")
+		}
+		before := g.state()
+		g.mustApply(t, append(slices.Clone(c), "end")...)
+		if before.diff(g.state()) == "" {
+			t.Fatalf("%q did nothing", c)
+		}
+		g.mustApply(t, append(slices.Clone(c[:len(c)-1]), "no "+c[len(c)-1], "end")...)
+		if d := before.unordered().diff(g.state().unordered()); d != "" {
+			t.Errorf("after \"no %s\":\n%s", c[len(c)-1], d)
+		}
+		if len(c) == 2 {
+			g.mustApply(t, "no "+c[0], "end")
+			if r := g.state().running; strings.Contains(r, "WEB") {
+				t.Errorf("no %s left:\n%s", c[0], r)
+			}
+		}
 	}
 }

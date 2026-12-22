@@ -266,17 +266,22 @@ func loggingHostNodes(keyLen int) []*cliNode {
 		return nil
 	}
 	leaf := func(n *cliNode) *cliNode { return n.set(apply).many().key(keyLen) }
-	transport := kw("transport", "Transport protocol",
-		leaf(kw("udp", "UDP (default port 514)", kw("port", "Port", leaf(param("<1-65535>", "Port number"))))),
-		leaf(kw("tcp", "TCP with octet counting (RFC 6587)", kw("port", "Port", leaf(param("<1-65535>", "Port number"))))),
-		leaf(kw("tls", "TLS (RFC 5425, default port 6514); the server certificate is verified",
-			kw("port", "Port", leaf(param("<1-65535>", "Port number", tlsCA(), tlsTP()))), tlsCA(), tlsTP())))
+	transports := func() *cliNode {
+		return kw("transport", "Transport protocol",
+			leaf(kw("udp", "UDP (default port 514)", kw("port", "Port", leaf(param("<1-65535>", "Port number"))))),
+			leaf(kw("tcp", "TCP with octet counting (RFC 6587)", kw("port", "Port", leaf(param("<1-65535>", "Port number"))))),
+			leaf(kw("tls", "TLS (RFC 5425, default port 6514); the server certificate is verified",
+				kw("port", "Port", leaf(param("<1-65535>", "Port number", tlsCA(), tlsTP()))), tlsCA(), tlsTP())))
+	}
+	transport := transports()
 	vrf := func() *cliNode {
 		return kw("vrf", "VRF the server is reached in", leaf(param("WORD", "VRF name", transport)))
 	}
 	host := func(word, help string) *cliNode { return leaf(param(word, help, vrf(), transport)) }
-	return []*cliNode{host("WORD", "Syslog server address (IPv4 or IPv6) or host name"),
-		kw("ipv6", "IPv6 syslog server", host("X:X::X", "Syslog server address"))}
+	v4 := host("WORD", "Syslog server address (IPv4 or IPv6) or host name")
+	keyLen++ // for the word "ipv6"
+	transport = transports()
+	return []*cliNode{v4, kw("ipv6", "IPv6 syslog server", host("X:X::X", "Syslog server address"))}
 }
 
 func addSystemGrammar(g map[string]*cliNode) {
