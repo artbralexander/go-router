@@ -96,7 +96,7 @@ wait_for 30 "upstream: a customer's own route is valid" state 10.85.120.0/24 val
 wait_for 30 "upstream: prepended path through the customer is valid" state 10.85.121.0/24 valid upstream
 check "the prepended path is what FRR sent" has "show ip bgp rpki aspa route 10.85.121.0/24" "65020 65020 65020 65099"
 wait_for 30 "downstream: the provider's own route is valid" state 10.85.110.0/24 valid downstream
-wait_for 30 "downstream: missing records give unknown, with their AS numbers" has "show ip bgp rpki aspa route 10.85.111.0/24" "ASPA: unknown (downstream" "no ASPA record: 65098, 65097"
+wait_for 30 "downstream: missing records give unknown, with their AS numbers" has "show ip bgp rpki aspa route 10.85.111.0/24" "ASPA: unknown (downstream" "no ASPA record: 65097, 65098"
 wait_for 30 "IPv6 paths are validated too" state 2001:db8:120::/48 valid upstream
 check "show ip bgp shows the state" has "show ip bgp 10.85.121.0/24" "valid"
 
