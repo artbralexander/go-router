@@ -12,6 +12,7 @@
   <span id="ro" class="pill warn" hidden></span>
   <nav>
     <button data-tab="status" class="on">Status</button>
+    <button data-tab="history">History</button>
     <button data-tab="setup">Setup</button>
     <button data-tab="routing">Routing</button>
     <button data-tab="advanced">Advanced</button>
@@ -36,6 +37,18 @@
   <div class="card" id="acl-card" hidden><h2>Access lists</h2><table id="acls"></table></div>
   <div class="card" id="qos-card" hidden><h2>QoS</h2><table id="qos"></table></div>
   <div class="card" id="accel-card" hidden><h2>Firewall acceleration</h2><dl id="accel"></dl><table id="accel-if"></table></div>
+</section>
+
+<section id="tab-history" hidden>
+  <div class="hist-filter" id="hist-filter" hidden>
+    <label>Time <select id="hist-range"><option value="1h">Last hour</option><option value="6h">Last 6 hours</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="31d">Last month</option></select></label>
+    <label>Show <select id="hist-group"></select></label>
+    <label hidden>VRF <select id="hist-vrf"></select></label>
+    <label hidden>Which <select id="hist-object"></select></label>
+  </div>
+  <p class="muted" id="hist-note"></p>
+  <div class="grid" id="hist-charts"></div>
+  <div class="card" id="hist-events-card" hidden><h2>Changes</h2><table id="hist-events"></table></div>
 </section>
 
 <section id="tab-setup" hidden>
@@ -127,6 +140,7 @@
 </section>
 
 </main>
+<script src="history.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
