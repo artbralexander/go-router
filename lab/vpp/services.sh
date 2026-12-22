@@ -8,7 +8,8 @@
 #   vpp3  LAN 192.168.30.0/24 with ip helper-address: host3 leases through the relay
 #   vpp4  servers 192.168.20.0/24: srv (.5 and .6) runs the DHCP server, SSH clients
 #         and a web server for the port forward
-#   vpp5  VRF mgmt 10.9.0.0/24: mgr (.2 and .3), SSH through "ip ssh server vrf"
+#   vpp5  VRF mgmt 10.9.0.0/24: mgr (.2 and .3), SSH, DNS and NTP through
+#         "ip ssh server vrf", "ip dns server vrf" and "ntp vrf"
 #   vpp6  VRF red 192.168.60.0/24: host6, isolated from the default VRF
 # Then, live: the input firewall, an interface ACL, NAT (overload and a port
 # forward) are added and removed, a port is moved between VRFs, and multi-WAN is
@@ -217,6 +218,29 @@ wait_for 20 "permitted 10.9.0.2 logs in through VRF mgmt (VPP port vpp5)" ssho m
 check "10.9.0.3 is refused by the access class in the VRF" no ssho mgr 10.9.0.3 10.9.0.1
 check "no SSH through the default VRF any more" no ssho srv 192.168.20.5 192.168.20.1
 check "vpp5 is still forwarded by VPP" vppmode vpp5
+
+echo "== Services in chosen VRFs: SSH, DNS and NTP (live) =="
+# ntpask NS ADDR: a 48 byte answer to an NTP client request
+ntpask() { [ "$( (printf '\043'; head -c 47 /dev/zero) | ip netns exec "$1" nc -u -w 2 "$2" 123 | wc -c)" = 48 ]; }
+dnsask() { ip netns exec "$1" dig +time=2 +tries=1 +short $3 "@$2" printer.lan | grep -qx 192.168.20.9; }
+export -f ntpask dnsask
+out=$(cfg "ip ssh server vrf default" "access-list 21 permit any" "ntp access-group serve-only 21" "ntp master 5" "ntp vrf mgmt" "ntp vrf red" \
+  "ip dns server" "ip dns server vrf mgmt" "ip dns server vrf default" "ip host printer.lan 192.168.20.9")
+check "accepted" applied "$out"
+wait_for 30 "SSH answers in the global table again (VPP port vpp4)" ssho srv 192.168.20.5 192.168.20.1
+wait_for 10 "and in VRF mgmt" ssho mgr 10.9.0.2 10.9.0.1
+for t in +notcp +tcp; do
+  wait_for 10 "DNS answers VRF mgmt ($t)" dnsask mgr 10.9.0.1 $t
+  wait_for 10 "DNS answers the global table ($t)" dnsask srv 192.168.20.1 $t
+  check "DNS does not answer VRF red ($t)" no dnsask host6 192.168.60.1 $t
+done
+wait_for 10 "NTP answers VRF mgmt" ntpask mgr 10.9.0.1
+wait_for 10 "NTP answers VRF red" ntpask host6 192.168.60.1
+check "NTP does not answer the global table" no ntpask srv 192.168.20.1
+check "the ports are still forwarded by VPP" bash -c 'vppmode vpp4 && vppmode vpp5 && vppmode vpp6'
+out=$(cfg "no ip ssh server vrf default" "no ntp vrf mgmt" "no ntp vrf red" "no ntp master 5" "no ntp access-group serve-only 21" "no access-list 21" \
+  "no ip host printer.lan 192.168.20.9" "no ip dns server vrf mgmt" "no ip dns server vrf default" "no ip dns server")
+check "removed" applied "$out"
 
 echo "== VRF isolation in VPP =="
 check "host6 reaches its gateway in VRF red" nsx host6 ping -c 2 -W 2 192.168.60.1
