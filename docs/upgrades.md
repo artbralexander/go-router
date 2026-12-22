@@ -188,3 +188,10 @@ denied every IPv4 route.
   per-family meaning, as on IOS and FRR: a `prefix-list` under `address-family ipv4
   unicast` no longer filters IPv6 routes. If you relied on one line filtering every family,
   move it under `router bgp`.
+
+### Replacing the primary IPv4 address
+
+**Changed after 0.3.0.** `ip address A MASK` on an interface that has secondary addresses
+replaces the primary only, as on IOS. Before, the first secondary was lost as well. Saved
+configurations list the primary first and load as before. In a hand-written file whose
+`secondary` lines come before the primary, the first secondary is no longer dropped.

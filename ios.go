@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,7 +58,8 @@ var modePrompt = map[string]string{
 
 // iosB is the interpreter state while a configuration is being parsed.
 type iosB struct {
-	c *Config
+	primary4 map[string]netip.Prefix // "ip address" without "secondary", per interface
+	c        *Config
 
 	iface     string                     // current "interface"
 	acl       string                     // current "ip access-list standard"
@@ -676,20 +678,26 @@ func buildIOSGrammar() map[string]*cliNode {
 			p = netip.PrefixFrom(netip.MustParseAddr(t[2]), bits)
 		}
 		if t[len(t)-1] != "secondary" && t[1] == "address" && p.Addr().Is4() {
-			// a primary address replaces the previous primary
-			var keep []string
-			for i, a := range ic.Addresses {
-				if x, err := netip.ParsePrefix(a); err != nil || !x.Addr().Is4() || i > 0 {
-					keep = append(keep, a)
-				}
-			}
+			// a primary address replaces the previous primary, wherever its line was, and
+			// nothing else; a secondary with the same address is promoted
+			old, had := b.primary4[b.iface]
+			keep := slices.DeleteFunc(ic.Addresses, func(a string) bool {
+				x, err := netip.ParsePrefix(a)
+				return err == nil && (had && x == old || x.Addr() == p.Addr())
+			})
 			ic.Addresses = append([]string{p.String()}, keep...)
+			if b.primary4 == nil {
+				b.primary4 = map[string]netip.Prefix{}
+			}
+			b.primary4[b.iface] = p
 			return nil
 		}
 		ic.Addresses = appendUnique(ic.Addresses, p.String())
 		return nil
 	}
-	secondary := func() *cliNode { return kw("secondary", "Make this IP address a secondary address").set(ifAddr).many() }
+	secondary := func() *cliNode {
+		return kw("secondary", "Make this IP address a secondary address").set(ifAddr).many().key(3)
+	}
 	natSide := func(lan bool) func(b *iosB, t []string) error {
 		return func(b *iosB, _ []string) error {
 			f := b.fw()

@@ -104,7 +104,14 @@ interface eth2
 ```
 
 - The first `ip address` is the primary; a second `ip address` without `secondary`
-  replaces it, as on IOS. Any number of secondaries and IPv6 addresses can be added.
+  replaces it, as on IOS, and leaves the secondaries alone. Any number of secondaries and
+  IPv6 addresses can be added.
+- Entering a secondary's address without `secondary` makes it the primary; the old primary
+  is removed. `no ip address A M secondary` removes one secondary, `no ip address` every
+  IPv4 address.
+- The kernel's order follows the configuration, so that the primary is the source address
+  Linux prefers. When the primary changes, the secondaries are taken off and set again right
+  behind the new one: a moment without them, during which open connections stay up.
 - `ip unnumbered IF` gives a point-to-point interface the IPv4 addresses of another
   interface (usually a loopback) as /32 host addresses, so it needs no subnet of its own.
   Reach the far end with an interface route (`ip route 10.255.0.2 255.255.255.255 eth2`)
