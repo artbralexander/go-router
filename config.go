@@ -100,6 +100,8 @@ type Config struct {
 	PortSecurity []PortSecurityConf `json:"port_security,omitempty"`
 	// monitoring: sFlow agent (sflow.go)
 	SFlow *SFlowConfig `json:"sflow,omitempty"`
+	// monitoring: alerts by webhook and e-mail (callhome.go)
+	CallHome *CallHomeConfig `json:"call_home,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -840,6 +842,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.SFlow.validate(c); err != nil { // monitoring: sFlow (sflow.go)
+		return err
+	}
+	if err := c.CallHome.validate(); err != nil { // monitoring: alerts (callhome.go)
 		return err
 	}
 	if err := c.TFTPServer.validate(c); err != nil {

@@ -112,6 +112,7 @@ type iosB struct {
 	aaast   iosAAA       // AAA area: current server and server group (ios_aaa.go)
 	pki     iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
 	eem     string       // monitoring: current event manager applet (ios_eem.go)
+	chProf  string       // monitoring: current call-home profile (ios_callhome.go)
 	natRule int          // NAT: current "nat source rule" (nat_rule.go)
 }
 
@@ -1956,6 +1957,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addPortSecGrammar(g)                                                   // layer 2: switchport port-security (ios_portsec.go)
 	addSFlowGrammar(g)                                                     // monitoring: sFlow agent (ios_sflow.go)
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
+	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
 	addNATRuleGrammar(g)                                                   // NAT: VyOS-style nat source rule (nat_rule.go)
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
@@ -2409,6 +2411,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderMonitoring(w, sep, c) // monitoring: snmp-server, ip http metrics, flow (ios_snmp.go, ios_flow.go)
 	// monitoring: sFlow agent (ios_sflow.go)
 	renderSFlow(w, sep, c)
+	renderCallHome(w, c) // monitoring: alerts (ios_callhome.go)
 
 	renderL2Global(w, sep, c.L2)
 	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)

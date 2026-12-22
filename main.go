@@ -737,6 +737,7 @@ func (r *Router) apiHandler() http.Handler {
 	registerPortSecAPI(mux)  // layer 2: port security (portsec.go)
 	registerSFlowAPI(mux)    // monitoring: sFlow agent (sflow_unit.go)
 	registerEEMAPI(mux)      // monitoring: event manager applets (eem_unit.go)
+	registerCallHomeAPI(mux) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
 	r.registerQoSAPI(mux)    // QoS area: policy-maps and their counters (cli_qos.go)
 	// monitoring: snmp, flow, metrics (mon_unit.go)
 	r.registerMonitoringAPI(mux)
