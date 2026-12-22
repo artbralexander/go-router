@@ -128,6 +128,7 @@ type ospf6Nbr struct {
 		flags uint8
 	}
 	ddRxmtAt time.Time
+	guard    ddGuard // ospf_ddguard.go
 	reqAt    time.Time
 	lsReq    map[lsa6Key]*lsa6
 	rxmt     map[lsa6Key]*lsa6
@@ -705,6 +706,9 @@ func (o *OSPF6) setNbrState(n *ospf6Nbr, st int) {
 	}
 	old := n.state
 	n.state = st
+	if st >= nbrLoading {
+		n.guard.done()
+	}
 	o.log.Info("neighbor state", "if", n.ifc.ifc.Name, "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
 	if old == nbrFull || st == nbrFull {
 		o.dirty = true
@@ -928,11 +932,12 @@ func (o *OSPF6) sendNextDD(n *ospf6Nbr) {
 
 func (o *OSPF6) seqMismatch(n *ospf6Nbr, why string) {
 	o.log.Info("db exchange restart", "nbr", u32ToAddr(n.rid), "reason", why)
+	n.guard.failed(time.Now(), rxmtInterval)
 	o.startExStart(n)
 }
 
 func (o *OSPF6) recvDBD(n *ospf6Nbr, b []byte) {
-	if len(b) < 12 {
+	if len(b) < 12 || n.guard.holds(time.Now()) {
 		return
 	}
 	mtu := int(binary.BigEndian.Uint16(b[4:6]))

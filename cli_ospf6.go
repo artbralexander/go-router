@@ -115,13 +115,3 @@ func ospf6ShowNodes() []*cliNode {
 		kw("route", "OSPFv3 routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "ospf6") }),
 	}
 }
-
-// ospfShowNodes are the commands under "show ip ospf [vrf NAME]".
-func ospfShowNodes() []*cliNode {
-	return []*cliNode{
-		kw("neighbor", "Neighbor list").do(func(c *cliCtx, _ []string) error { return c.showOSPFNeighbors() }),
-		kw("interface", "Interface information").do(func(c *cliCtx, _ []string) error { return c.showOSPFInterfaces() }),
-		kw("database", "Database summary").do(func(c *cliCtx, _ []string) error { return c.showOSPFDatabase() }),
-		kw("route", "OSPF routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "ospf") }),
-	}
-}

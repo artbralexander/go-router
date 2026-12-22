@@ -59,7 +59,11 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"tacacs+ author":       {encodeTacAuthorResponse(tacAuthorResponse{Status: tacAuthorPassAdd, Args: []string{"priv-lvl=15"}})},
 		"conntrack sync":       {cts[:len(cts)-ctsMACLen][len(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate})):]},
 		"nhrp":                 {nhrpFuzzFix(mustHex("000108000000000000ff0040000000000100010004040000000000010000001cc0000201ac100001ac100002"))},
+		"address list":         {[]byte("192.0.2.0/24 # x\n198.51.100.1 - 198.51.100.9\n"), []byte("192.0.2.1,192.0.2.9,DE\n"), []byte(`{"a":[{"b":"192.0.2.1"}]}`)},
+		"dns blocklist":        {[]byte("0.0.0.0 ads.example\n||ads.example^\n@@||a.example^\n"), []byte("ads.example\n*.b.example\n")},
 		"tunnel encap":         {mustAttr(t, testSite())},
+		"upgrade package":      {signedPackage(t, "2.0", 5, nil, 1)},
+		"upgrade key":          {[]byte(testPubPEM(1)), []byte(upgradeKeyText(testPub(1)))},
 	}
 }
 

@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -36,7 +37,14 @@ type upgradeManifest struct {
 	Version  string                 `json:"version"`
 	Features []string               `json:"features,omitempty"`
 	Files    map[string]packageFile `json:"files"`
+	// Built is when the image was made, in Unix seconds: signed packages are ordered by
+	// it, because a version name says nothing about age. See upgrade_sign.go.
+	Built      int64              `json:"built,omitempty"`
+	Signatures []packageSignature `json:"signatures,omitempty"`
 }
+
+// maxManifest bounds manifest.json; releases since the first package format read no more.
+const maxManifest = 64 << 10
 
 // featureUUIDRoot marks a system that runs from a disk whose kernel command line
 // names the slot by file system UUID, which installed disks do.
@@ -280,7 +288,10 @@ func readPackage(r io.Reader, use func(name string, r io.Reader) error) (upgrade
 	if err != nil || h.Name != "manifest.json" {
 		return m, errors.New("not an upgrade package")
 	}
-	b, err := io.ReadAll(io.LimitReader(tr, 64<<10))
+	if h.Size > maxManifest {
+		return m, errors.New("not a bgprouter upgrade package: its manifest is too large")
+	}
+	b, err := io.ReadAll(tr)
 	if err != nil || json.Unmarshal(b, &m) != nil || m.Product != "bgprouter" || m.Version == "" {
 		return m, errors.New("not a bgprouter upgrade package")
 	}
@@ -301,6 +312,9 @@ func readPackage(r io.Reader, use func(name string, r io.Reader) error) (upgrade
 			return m, fmt.Errorf("unexpected file %q in the package", h.Name)
 		}
 		seen[h.Name] = true
+		if h.Size != want.Size {
+			return m, fmt.Errorf("%s does not have the size the manifest says: the package is damaged", h.Name)
+		}
 		sum := sha256.New()
 		var n byteCounter
 		in := io.TeeReader(tr, io.MultiWriter(sum, &n))
@@ -326,15 +340,19 @@ func readPackage(r io.Reader, use func(name string, r io.Reader) error) (upgrade
 
 // checkPackage reads a whole package file and returns its SHA-256.
 func checkPackage(file string) (upgradeManifest, string, error) {
-	var m upgradeManifest
 	f, err := os.Open(file)
 	if err != nil {
-		return m, "", err
+		return upgradeManifest{}, "", err
 	}
 	defer f.Close()
+	return checkPackageFrom(f)
+}
+
+func checkPackageFrom(r io.Reader) (upgradeManifest, string, error) {
 	sum := sha256.New()
-	all := io.TeeReader(f, sum)
-	if m, err = readPackage(all, nil); err != nil {
+	all := io.TeeReader(r, sum)
+	m, err := readPackage(all, nil)
+	if err != nil {
 		return m, "", err
 	}
 	if _, err := io.Copy(io.Discard, all); err != nil {
@@ -604,8 +622,9 @@ func (u *upgrader) remove(name string) error {
 // ---------------------------------------------------------------- install
 
 // install writes an image to the slot that is not running and arms it for one
-// boot. The running system is not touched.
-func (u *upgrader) install(ctx context.Context, src string, out io.Writer) error {
+// boot. The running system is not touched, and nothing is written to the other
+// slot before the whole package and its signature have been checked.
+func (u *upgrader) install(ctx context.Context, src string, opt installOptions, out io.Writer) error {
 	run, err := u.running()
 	if err != nil {
 		return err
@@ -622,12 +641,21 @@ func (u *upgrader) install(ctx context.Context, src string, out io.Writer) error
 		}
 	}
 	fmt.Fprintf(out, "Verifying flash:%s...\n", name)
-	m, _, err := u.verify(name, "")
+	file, err := u.flashPath(name)
 	if err != nil {
 		return err
 	}
-	file, err := u.flashPath(name)
+	// one open file for the check and for unpacking
+	pkg, err := os.Open(file)
 	if err != nil {
+		return fmt.Errorf("%s: no such file in flash:", name)
+	}
+	defer pkg.Close()
+	m, _, err := checkPackageFrom(pkg)
+	if err != nil {
+		return err
+	}
+	if err := u.admit(m, opt, out); err != nil {
 		return err
 	}
 	slot := otherSlot(run.Slot)
@@ -642,7 +670,7 @@ func (u *upgrader) install(ctx context.Context, src string, out io.Writer) error
 		}
 		root, mkfs = "UUID="+id, append(mkfs, "-U", id)
 	}
-	fmt.Fprintf(out, "Installing version %s into slot %s (%s)...\n", m.Version, slot, dev)
+	fmt.Fprintf(out, "Installing version %s into slot %s (%s)...\n", printable(m.Version), slot, dev)
 
 	// the slot is unusable until this finishes
 	bootDir := filepath.Join(u.boot, slot)
@@ -656,13 +684,17 @@ func (u *upgrader) install(ctx context.Context, src string, out io.Writer) error
 		return err
 	}
 	err = u.withSlot(dev, "rw", func(mnt string) error {
-		f, err := os.Open(file)
+		if _, err := pkg.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		written, err := readPackage(pkg, u.unpack(mnt, bootDir))
 		if err != nil {
 			return err
 		}
-		defer f.Close()
-		if _, err = readPackage(f, u.unpack(mnt, bootDir)); err != nil {
-			return err
+		// what was written is what was checked: every member matches the manifest just
+		// read, so that must be the one that was admitted
+		if !reflect.DeepEqual(written, m) {
+			return errors.New("the image in flash: changed while it was installed")
 		}
 		return writeFstab(mnt, root, u.bootSpec(run))
 	})
@@ -675,7 +707,7 @@ func (u *upgrader) install(ctx context.Context, src string, out io.Writer) error
 	if err := u.arm(run, slot); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Installed. Version %s boots at the next \"reload\"; if it does not come up,\nthe router returns to the version running now.\n", m.Version)
+	fmt.Fprintf(out, "Installed. Version %s boots at the next \"reload\"; if it does not come up,\nthe router returns to the version running now.\n", printable(m.Version))
 	return nil
 }
 

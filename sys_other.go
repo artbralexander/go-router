@@ -72,6 +72,8 @@ func reusePort(string) func(network, address string, c syscall.RawConn) error { 
 
 func bindToDevice(string) func(network, address string, c syscall.RawConn) error { return nil }
 
+func nftSetApply([]nftSetOp) error { return errNotLinux }
+
 func newTableFIB(uint32) (FIB, error) { return nil, errNotLinux }
 
 func mplsAvailable() bool { return false }
@@ -297,3 +299,6 @@ func nptAttached() []string         { return nil }
 
 func (f *udpForwarder) Run(ctx context.Context) error { return errNotLinux } // udp_forward.go
 func sflowOpen(string, int, int) (sflowSource, error) { return nil, errNotLinux }
+
+func openGuardBackend() (guardBackend, error) { return nil, errNotLinux } // languard_linux.go
+func guardCleanupStale()                      {}

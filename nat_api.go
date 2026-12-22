@@ -251,7 +251,7 @@ var natCountersFn = func() (map[string]uint64, error) {
 	found := false
 	var lastErr error
 	for _, fam := range []string{"ip", "ip6"} {
-		b, err := exec.Command("nft", "-j", "list", "table", fam, "bgprouter_nat").Output()
+		b, err := exec.Command("nft", nftListArgs("-j", "list", "table", fam, "bgprouter_nat")...).Output()
 		if err != nil {
 			lastErr = err // the table exists only while something is translated
 			continue

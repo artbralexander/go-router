@@ -1,8 +1,10 @@
 #!/bin/sh
 # Runs inside a privileged alpine container (see vm/build.sh).
-# Inputs: /in/bgprouter (static binary), /in/config.json, /in/bgprouter.initd, /in/iso
+# Inputs: /in/bgprouter (static binary), /in/config.json, /in/bgprouter.initd, /in/iso,
+# /in/upgrade-keys (public keys the image accepts upgrades from; never a private one)
 # Outputs: /out/bgprouter.raw, bgprouter.vhdx, bgprouter.qcow2, the upgrade package
-# bgprouter.upg with its bgprouter.upg.sha256, and the installer bgprouter.iso
+# bgprouter.upg (unsigned, see vm/sign.sh) and the installer bgprouter.iso, both with a
+# .sha256 file
 #
 # Disk: a boot partition, which is also the router's flash:, and two system slots of
 # the same size, so that an upgrade never writes the running system. The layout and
@@ -28,6 +30,14 @@ install -m 0755 /in/routershell $R/usr/local/bin/routershell
 install -m 0755 /in/bgprouter.initd $R/etc/init.d/bgprouter
 mkdir -p $R/etc/bgprouter $R/var/lib/bgprouter
 cp /in/config.json $R/etc/bgprouter/config.json
+# what "install" checks images against: trusted keys, and the age of this image
+mkdir -p $R/usr/share/bgprouter/upgrade-keys
+/in/bgprouter system check-keys /in/upgrade-keys
+for f in /in/upgrade-keys/*.pem /in/upgrade-keys/revoked; do
+  [ ! -f "$f" ] || install -m 0644 "$f" $R/usr/share/bgprouter/upgrade-keys/
+done
+BUILT=$(date +%s)
+echo "$BUILT" > $R/usr/share/bgprouter/built
 
 echo bgprouter > $R/etc/hostname
 # Loopback only: addresses come from the router configuration, never from the OS.
@@ -133,8 +143,8 @@ tar -C $R -czf /tmp/pkg/rootfs.tar.gz .
 member() {
   printf '"%s":{"size":%s,"sha256":"%s"}' "$1" "$(stat -c %s /tmp/pkg/$1)" "$(sha256sum /tmp/pkg/$1 | cut -d' ' -f1)"
 }
-printf '{"format":1,"product":"bgprouter","version":"%s","features":["uuid-root"],"files":{%s,%s,%s}}\n' \
-  "$VERSION" "$(member vmlinuz)" "$(member initramfs)" "$(member rootfs.tar.gz)" > /tmp/pkg/manifest.json
+printf '{"format":1,"product":"bgprouter","version":"%s","built":%s,"features":["uuid-root"],"files":{%s,%s,%s}}\n' \
+  "$VERSION" "$BUILT" "$(member vmlinuz)" "$(member initramfs)" "$(member rootfs.tar.gz)" > /tmp/pkg/manifest.json
 tar -C /tmp/pkg -cf /out/bgprouter.upg manifest.json vmlinuz initramfs rootfs.tar.gz
 (cd /out && sha256sum bgprouter.upg > bgprouter.upg.sha256)
 
@@ -187,4 +197,5 @@ xorriso -as mkisofs -quiet -o /out/bgprouter.iso -V BGPROUTER -J -r \
   -isohybrid-mbr /usr/share/syslinux/isohdpfx.bin \
   -c isolinux/boot.cat -b isolinux/isolinux.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
   -eltorito-alt-boot -e boot/grub/efi.img -no-emul-boot -isohybrid-gpt-basdat $ISO
+(cd /out && sha256sum bgprouter.iso > bgprouter.iso.sha256)
 ls -l /out

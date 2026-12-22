@@ -14,8 +14,13 @@ runs without `ip dns server` or `ip ddns update method`.
   [cli_dns.go](../cli_dns.go) (show and clear), DNSSEC validation in
   [dns_dnssec.go](../dns_dnssec.go) (validator), [dns_dnssec_msg.go](../dns_dnssec_msg.go)
   (records and cryptography), [dns_dnssec_config.go](../dns_dnssec_config.go),
-  [ios_dns_dnssec.go](../ios_dns_dnssec.go), [dns_dnssec_api.go](../dns_dnssec_api.go).
-- Lab: [lab/dns/verify.sh](../lab/dns/verify.sh), DNSSEC: [lab/dnssec/verify.sh](../lab/dnssec/verify.sh).
+  [ios_dns_dnssec.go](../ios_dns_dnssec.go), [dns_dnssec_api.go](../dns_dnssec_api.go);
+  blocklists in [dns_block.go](../dns_block.go) (filters, answers, counters, unit),
+  [dns_block_list.go](../dns_block_list.go) (formats and storage),
+  [dns_block_config.go](../dns_block_config.go), [ios_dns_block.go](../ios_dns_block.go),
+  [cli_dns_block.go](../cli_dns_block.go).
+- Lab: [lab/dns/verify.sh](../lab/dns/verify.sh), DNSSEC: [lab/dnssec/verify.sh](../lab/dnssec/verify.sh),
+  blocklists: [lab/dnsblock/verify.sh](../lab/dnsblock/verify.sh).
 
 ## Quick start
 
@@ -149,7 +154,8 @@ ip dns view default
 - **Local domain**: `ip domain name NAME` (default `lan`). DHCP clients' host names are
   published under it (`laptop.home`), with their PTR records. Names a client may not
   claim (`wpad`, `isatap`, `localhost`) are ignored, and a static entry wins over a
-  DHCP client of the same name. The lease list is re-read at most once a second.
+  DHCP client of the same name. A new or released lease
+  counts at once; one that expires, within a second.
 - **Search list**: `ip domain list NAME` (repeatable). A single-label query (`nas`) is
   answered from the local domain and then each search domain, as a CNAME to the full
   name plus its records. The DHCP and RA services hand the domain to clients through
@@ -273,6 +279,172 @@ interface eth3
   QUERY get NOTIMP; zone transfers (AXFR, IXFR) and non-IN classes are REFUSED; an
   EDNS version other than 0 gets BADVERS. A fuzz test sends 20000 random and mangled
   messages.
+
+## Blocklists
+
+The forwarder can refuse names itself: advertising, tracking, malware, or whatever else a
+list holds. A **blocklist** is a list of names, fetched from a URL, written in the
+configuration, or both. A **filter** says which clients' queries are held against which
+lists, and what a blocked name is answered with. Nothing is blocked until a filter has a
+`block` line.
+
+```
+ip dns server
+ip dns blocklist ADS
+ url https://lists.example.com/ads.txt
+ refresh 86400
+!
+ip dns blocklist GOOD
+ domain shop.example.com
+!
+ip dns filter HOME
+ block ADS
+ allow GOOD
+```
+
+`show ip dns blocklist` tells whether the list arrived, and `show ip dns blocklist lookup
+ads.example.net` which list blocks a name. The router does not come with lists: choose
+your own, and read their terms of use.
+
+### Lists
+
+| Command under `ip dns blocklist NAME` | Meaning |
+|---|---|
+| `url URL` | `http://` or `https://`; a `.gz` file is unpacked |
+| `domain NAME` | Adds a name and everything below it. `*.NAME`: only what is below it |
+| `host NAME` | Adds a name alone |
+| `format domains\|hosts\|adblock` | What the document is. Default: found out from its first 200 lines |
+| `match exact\|subdomains` | What an entry of the document covers, whatever its format says |
+| `max-entries N` | Refuse a larger list (default 2000000, at most 5000000) |
+| `refresh`, `max-size`, `shrink-limit`, `authentication`, `trustpoint`, `vrf`, `source-interface` | As for [address lists](firewall.md#address-lists-from-urls). `max-size` is 32 MB by default |
+
+The formats:
+
+| Format | An entry | Covers |
+|---|---|---|
+| `domains` | `ads.example.net`, `.ads.example.net` | the name and everything below it |
+| | `*.ads.example.net` | only what is below it |
+| `hosts` | `0.0.0.0 ads.example.net www.ads.example.net` (or `127.0.0.1`, `::`, `::1`) | these names alone |
+| `adblock` | `\|\|ads.example.net^` | the name and everything below it |
+| | `@@\|\|ok.ads.example.net^` | an exception: this list does not block the name or what is below it |
+
+Everything else is **counted as skipped and not guessed at**: adblock rules with a path or
+options, rules that hide parts of a page, addresses, names with characters other than
+letters, digits, `-` and `_` (international names must be in their `xn--` form), hosts lines
+with another address, and names of one label, which would block a whole top-level domain
+(`domain zip` in the configuration does that). `show ip dns blocklist NAME` has the number
+and the first such line. Lists in the formats of dnsmasq, Unbound or RPZ are refused.
+
+Some lists have every name as `*.name` and mean the name too: the router warns, and `match
+subdomains` reads them that way.
+
+**What may replace the list in use** is decided as for
+[address lists](firewall.md#address-lists-from-urls): a document that cannot be fetched
+whole, is empty, is an error page, is too large, or has fewer than half the entries of the
+list in use (`shrink-limit`) is refused, and the list in use stays. In `domains` and `hosts`
+lists more than 10 % of skipped lines also means refusal; an adblock list needs only one
+entry that DNS can apply. The last good list is kept on disk and in use from the first
+query after a restart. `dns blocklist refresh NAME force` accepts the server's list
+however small it is.
+
+**A list that never arrived blocks nothing**, and the forwarder does not wait for lists.
+The list's server may be resolved through this same forwarder: names are answered while the
+list is missing, and the router's own lookups are not filtered.
+
+### Filters
+
+| Command under `ip dns filter NAME` | Meaning |
+|---|---|
+| `block LIST`, `allow LIST` | The lists. Repeat for more |
+| `answer nxdomain` | The name does not exist (default) |
+| `answer null` | `0.0.0.0` and `::` |
+| `answer address A.B.C.D [X:X::X]` | Your own address, IPv4, IPv6 or both |
+| `ttl SECONDS` | How long clients keep the answer (default 60) |
+| `restrict source access-group ACL` | Only for clients that the list permits (a standard access list for IPv4, an `ipv6 access-list` for IPv6) |
+| `restrict source vrf NAME` | Only for clients of these VRFs, `default` for the global table |
+| `restrict view [vrf NAME] VIEW` | Only for queries answered in these [views](#split-dns-views-ios-xe) |
+| `order N` | Default 100. A query meets **the first filter, lowest order first, whose restrictions it meets**, and no other |
+| `router-lookups` | Filter the router's own lookups too |
+| `logging` | Log every blocked query |
+
+A filter without `block` lines exempts its clients:
+
+```
+ip access-list standard CHILDREN
+ permit 192.168.1.128 0.0.0.127
+ip dns filter CHILDREN
+ order 10
+ restrict source access-group CHILDREN
+ block ADS
+ block GAMES
+ answer null
+ip dns filter CORP
+ order 20
+ restrict view corp
+ip dns filter REST
+ block ADS
+```
+
+VRF clients that reach the forwarder through a listener of the global table count as clients of
+the global table unless `ip dns server vrf` lines exist, as for
+[view lists](#split-dns-views-ios-xe).
+
+### What is blocked, and what never is
+
+- **Allow lists win** over every blocklist of the filter, whatever is longer: `allow` with
+  `example.com` answers `ads.example.com` too. An exception (`@@`) in a list counts for that
+  list alone. In an allow list, both kinds of entry allow.
+- **Aliases are checked.** When an answer leads to a listed name (CNAME, DNAME, or the target
+  of an HTTPS or SVCB record), the whole answer is blocked. An allowed name is answered
+  whatever it is an alias of.
+- **Local names are never blocked**: `ip host`, hosts files, DHCP clients, everything under
+  the local domain, and what an `ip host ... cname` leads to.
+- **The router's own lookups** (from its loopback or one of its own addresses) are not
+  filtered. With `router-lookups` they are, except for the servers of the configured lists,
+  which a list could otherwise cut off.
+- **With an address as the answer**, a record type without one (IPv6 for `answer address
+  A.B.C.D`, HTTPS, MX) gets an empty answer, not NXDOMAIN.
+- **DNSSEC**: a blocked name is not asked for, so it is never bogus and changes no validation
+  counter. The answer has no AD bit and no signatures: a client that validates by itself
+  calls it bogus, and does not reach the name either.
+- Clients that use EDNS see why: extended error 15 (Blocked) with NXDOMAIN, 4 (Forged Answer)
+  with an address, and the name of the list.
+- The cache holds what the servers said and not what was blocked. A change of a list, a
+  filter or a pause therefore works on the next query; clients keep what they have for its TTL.
+
+A client that does not ask this forwarder is not filtered: block outgoing ports 53 and 853 in the
+firewall if it matters. DNS over HTTPS to an outside resolver looks like any other web
+traffic; browsers that ask for `use-application-dns.net` first turn it off by themselves when that
+name is blocked (`host use-application-dns.net` in a list, with `answer nxdomain`).
+
+### Pausing, and finding out what is blocked
+
+- `dns blocklist pause MINUTES [filter NAME]` lets every name through, up to 1440 minutes;
+  blocking comes back by itself, or with `dns blocklist resume`. A restart ends a pause.
+- `show ip dns blocklist lookup NAME`: the lists that hold a name, the entry, and what each
+  filter does with it. It does not resolve the name: for a name blocked as an alias, look
+  up the names in the answer to a query from the router (`test ip dns dnssec NAME`, or `dig`
+  at 127.0.0.1).
+- `show ip dns blocklist top [N]`: the names blocked most often. At most 4096 names are
+  counted; when there are more, the rarest are dropped. Clients are not recorded.
+- `show ip dns filter`: queries, blocked, and let through by an allow list.
+  `clear dns blocklist` zeroes the counters.
+- `logging` under the filter writes `name blocked` with the name, type, list and entry; `ip
+  dns logging` shows `blocked by LIST` as the source of the answer.
+
+### Memory and speed
+
+A list is kept as a sorted table of 64-bit keyed hashes, 8 bytes for each name however long it
+is (a million names: 8 MB). While it is being read, the document is in memory as well. Reading a
+million names takes about 0.3 s, and a lookup in three such lists about 1 µs, on a desktop
+processor. A name outside the lists is blocked by accident with a chance of about 1 in 10^13
+for each query with a million names; the key changes at every start.
+
+Measured in the lab with a document of a million names (42 MB): it was fetched, read and in use
+after about 1 s. The router's memory rose from 32 MB to a peak of 161 MB, most of it for the
+document, which the Go runtime gives back to the system only later; plan for about four times
+the size of the largest document. 400 queries answered from the cache took 160 ms with the filter
+and 156 ms without.
 
 ## DNS64
 
@@ -473,13 +645,16 @@ port 53 applies on the mirror interfaces as on kernel ports.
 - `show dns`: domain, listeners, upstream servers with health, views, search list,
   ACL, statistics (`queries`, `local`, `cache_hits`, `forwarded`, `servfail`,
   `nxdomain`, `refused`, `formerr`, `rate_limited`, `rebinding_blocked`,
-  `dns64_synthesized`, `served_stale`, `truncated`, `tcp`, `malformed`), hosts files.
+  `dns64_synthesized`, `served_stale`, `truncated`, `tcp`, `malformed`, `blocked`), hosts files.
 - `show hosts`: every local name with its type, data, scope and source.
+- `show ip dns blocklist`, `show ip dns filter`: see [blocklists](#pausing-and-finding-out-what-is-blocked).
 - Log lines: `dns listening`, `dns listener` (bind failure), `dns listener closed`,
   `upstreams learned on the WAN`, `upstream failed` (debug), `possible DNS rebinding`,
   `hosts file`, `query` (with `ip dns logging`), `dynamic DNS updated`,
   `dynamic DNS update failed`, `dynamic DNS update refused`, `DNSSEC validation failed`
-  (warning, with the name, view and reason).
+  (warning, with the name, view and reason), `name blocked` (with `logging` under a
+  filter), `blocklists paused`, `blocklists resumed`, and `dns blocklist updated`, `dns
+  blocklist: fetch failed` and the others of a list from a URL.
 - See the troubleshooting rows in [operations.md](operations.md#troubleshooting).
 
 ## Limits

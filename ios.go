@@ -102,18 +102,21 @@ type iosB struct {
 	l2vfi   string // current "l2vpn vfi context"
 	bdomain int    // current "bridge-domain"
 
-	fwst    fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
-	rtg     iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
-	sysst   iosSystem    // system area: current "line" (ios_system.go)
-	ha      iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
-	qosst   iosQoS       // QoS area: current class-map, policy-map, class (ios_qos.go)
-	kc      iosKC        // protocols area: current key chain and key (keychain.go)
-	mon     iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
-	aaast   iosAAA       // AAA area: current server and server group (ios_aaa.go)
-	pki     iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
-	eem     string       // monitoring: current event manager applet (ios_eem.go)
-	v3      iosV3        // router ospfv3: current process and address family (ios_ospfv3.go)
-	natRule int          // NAT: current "nat source rule" (nat_rule.go)
+	fwst     fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
+	rtg      iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
+	sysst    iosSystem    // system area: current "line" (ios_system.go)
+	ha       iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
+	qosst    iosQoS       // QoS area: current class-map, policy-map, class (ios_qos.go)
+	kc       iosKC        // protocols area: current key chain and key (keychain.go)
+	mon      iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
+	aaast    iosAAA       // AAA area: current server and server group (ios_aaa.go)
+	pki      iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
+	addrList string       // firewall: current "address-list" (ios_addrlist.go)
+	eem      string       // monitoring: current event manager applet (ios_eem.go)
+	natRule  int          // NAT: current "nat source rule" (nat_rule.go)
+	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
+	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
+	v3       iosV3        // router ospfv3: current process and address family (ios_ospfv3.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -138,7 +141,6 @@ func asnArg(s string) uint32 {
 	return uint32(v)
 }
 
-// ospfAuthOf returns the current interface's OSPF authentication, creating it.
 // ifaceArea puts the current interface into an OSPF area. The first area named
 // becomes the process default.
 func (b *iosB) ifaceArea(area string) {
@@ -159,22 +161,7 @@ func (b *iosB) ifaceArea6(area string) {
 	b.ospf6If(b.iface).Area = area
 }
 
-func addRange(a *OSPFAreaConf, prefix string, notAdv bool, cost int) error {
-	p, err := netip.ParsePrefix(prefix)
-	if err != nil {
-		return err
-	}
-	p = p.Masked()
-	for i := range a.Ranges {
-		if a.Ranges[i].Prefix == p.String() {
-			a.Ranges[i].NotAdvertise, a.Ranges[i].Cost = notAdv, cost
-			return nil
-		}
-	}
-	a.Ranges = append(a.Ranges, OSPFRange{Prefix: p.String(), NotAdvertise: notAdv, Cost: cost})
-	return nil
-}
-
+// ospfAuthOf returns the current interface's OSPF authentication, creating it.
 func ospfAuthOf(b *iosB) *OSPFAuth {
 	oi := b.ospfIf(b.iface)
 	if oi.Auth == nil {
@@ -185,10 +172,7 @@ func ospfAuthOf(b *iosB) *OSPFAuth {
 
 func ospfAuthType(typ string) func(b *iosB, t []string) error {
 	return func(b *iosB, _ []string) error {
-		a := ospfAuthOf(b)
-		if typ == "md5" || a.Type == "" {
-			a.Type = typ
-		}
+		ospfAuthOf(b).setType(typ) // ospf_ifopts.go
 		return nil
 	}
 }
@@ -852,26 +836,25 @@ func buildIOSGrammar() map[string]*cliNode {
 					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospfIf(b.iface).HelloInterval = atoi(t[3]); return nil })),
 				kw("mtu-ignore", "Disable MTU mismatch detection").set(func(b *iosB, _ []string) error { b.ospfIf(b.iface).MTUIgnore = true; return nil }),
 				kw("dead-interval", "Interval after which a neighbor is declared dead",
-					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospfIf(b.iface).DeadInterval = atoi(t[3]); return nil })),
+					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error {
+						i := b.ospfIf(b.iface)
+						i.DeadInterval, i.HelloMultiplier = atoi(t[3]), 0
+						return nil
+					}).key(3)),
 				kw("authentication", "Enable authentication",
 					kw("message-digest", "Use message-digest authentication").set(ospfAuthType("md5")),
-					kw("null", "Use no authentication").set(func(b *iosB, _ []string) error { b.ospfIf(b.iface).Auth = nil; return nil }),
+					kw("null", "Use no authentication").set(ospfAuthType("null")),
 				).set(ospfAuthType("simple")),
 				kw("authentication-key", "Authentication password (key)",
 					param("WORD", "The OSPF password (key)").set(func(b *iosB, t []string) error {
-						a := ospfAuthOf(b)
-						if a.Type == "" {
-							a.Type = "simple"
-						}
-						a.Key = t[3]
+						ospfAuthOf(b).setSimpleKey(t[3])
 						return nil
 					})),
 				kw("message-digest-key", "Message digest authentication password (key)",
 					param("<0-255>", "Key ID",
 						kw("md5", "Use MD5 algorithm",
 							param("WORD", "The OSPF password (key)").set(func(b *iosB, t []string) error {
-								a := ospfAuthOf(b)
-								a.Type, a.KeyID, a.Key = "md5", atoi(t[3]), t[5]
+								ospfAuthOf(b).addDigestKey(atoi(t[3]), t[5])
 								return nil
 							})))),
 				kw("network", "Network type",
@@ -1635,42 +1618,11 @@ func buildIOSGrammar() map[string]*cliNode {
 					a.Type, a.NoSummary = "stub", true
 					return nil
 				})).set(func(b *iosB, t []string) error { areaConf(b, t[1]).Type = "stub"; return nil }),
-			kw("nssa", "Specify a NSSA area",
-				kw("no-summary", "Do not send summary LSA into NSSA",
-					kw("default-information-originate", "Originate Type 7 default into NSSA area").set(func(b *iosB, t []string) error {
-						a := areaConf(b, t[1])
-						a.Type, a.NoSummary, a.DefaultOriginate = "nssa", true, true
-						return nil
-					})).set(func(b *iosB, t []string) error {
-					a := areaConf(b, t[1])
-					a.Type, a.NoSummary = "nssa", true
-					return nil
-				}),
-				kw("default-information-originate", "Originate Type 7 default into NSSA area").set(func(b *iosB, t []string) error {
-					a := areaConf(b, t[1])
-					a.Type, a.DefaultOriginate = "nssa", true
-					return nil
-				})).set(func(b *iosB, t []string) error { areaConf(b, t[1]).Type = "nssa"; return nil }),
-			kw("virtual-link", "Define a virtual link through this transit area",
-				param("A.B.C.D", "Router ID of the virtual link neighbor").set(func(b *iosB, t []string) error {
-					a := areaConf(b, t[1])
-					a.VirtualLinks = appendUnique(a.VirtualLinks, t[3])
-					return nil
-				}).many()),
 			kw("default-cost", "Set the summary default-cost of a NSSA/stub area",
 				param("<0-16777215>", "Stub's advertised default summary cost").set(func(b *iosB, t []string) error {
 					areaConf(b, t[1]).DefaultCost = atoi(t[3])
 					return nil
 				})),
-			kw("range", "Summarize routes matching address/mask (border routers only)",
-				param("A.B.C.D/M", "Area range prefix",
-					kw("not-advertise", "DoNotAdvertise this range").set(func(b *iosB, t []string) error {
-						return addRange(areaConf(b, t[1]), t[3], true, 0)
-					}).many().key(4),
-					kw("cost", "User specified metric for this range",
-						param("<0-16777215>", "Advertised metric for this range").set(func(b *iosB, t []string) error {
-							return addRange(areaConf(b, t[1]), t[3], false, atoi(t[5]))
-						}).many().key(4))).set(func(b *iosB, t []string) error { return addRange(areaConf(b, t[1]), t[3], false, 0) }).many().key(4)),
 		)...),
 		kw("passive-interface", "Suppress routing updates on an interface",
 			interfaceParam("Interface name or address").set(func(b *iosB, t []string) error { b.ospfIf(t[1]).Passive = true; return nil }).many()),
@@ -1947,6 +1899,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addRAGrammar(g)
 	addDNSGrammar(g)
 	addObjGroupGrammar(g) // firewall: object groups
+	addAddrListGrammar(g) // firewall: address lists from URLs (ios_addrlist.go)
 	addIfaceGrammar(g)    // interfaces area (ios_iface.go)
 	addTCPMSSGrammar(g)   // tunnels area (tcp_mss.go)
 	addNHRPGrammar(g)     // tunnels area: ip nhrp (nhrp.go)
@@ -1960,6 +1913,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addPortSecGrammar(g)                                                   // layer 2: switchport port-security (ios_portsec.go)
 	addSFlowGrammar(g)                                                     // monitoring: sFlow agent (ios_sflow.go)
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
+	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
 	addNATRuleGrammar(g)                                                   // NAT: VyOS-style nat source rule (nat_rule.go)
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
@@ -1984,6 +1938,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addIGPGRGrammar(g)    // IGP graceful restart (ios_igpgr.go)
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
+	addLANGuardGrammar(g)    // layer 2: DHCP snooping, ARP inspection, IPv6 guards (ios_languard.go)
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
 	addOSPFv3Grammar(g)      // router ospfv3 and interface ospfv3, after every ipv6 router ospf command (ios_ospfv3.go)
@@ -2416,6 +2371,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderMonitoring(w, sep, c) // monitoring: snmp-server, ip http metrics, flow (ios_snmp.go, ios_flow.go)
 	// monitoring: sFlow agent (ios_sflow.go)
 	renderSFlow(w, sep, c)
+	renderCallHome(w, c) // monitoring: alerts (ios_callhome.go)
 
 	renderL2Global(w, sep, c.L2)
 	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)
@@ -2636,12 +2592,13 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				case a == nil:
 				case a.Type == "key-chain": // ospf_keychain.go
 					add(ref, "ip ospf authentication key-chain "+a.KeyChain)
-				case a.Type == "md5":
-					add(ref, "ip ospf authentication message-digest")
-					add(ref, fmt.Sprintf("ip ospf message-digest-key %d md5 %s", a.KeyID, a.Key))
 				default:
-					add(ref, "ip ospf authentication")
-					add(ref, "ip ospf authentication-key "+a.Key)
+					for _, l := range a.lines() { // ospf_ifopts.go
+						add(ref, "ip ospf "+l)
+					}
+				}
+				for _, l := range i.timerLines() { // ospf_ifopts.go
+					add(ref, "ip ospf "+l)
 				}
 			}
 		}
@@ -2762,6 +2719,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	dhcpInterfaceLines(c.DHCPRelay, add)
 	portSecInterfaceLines(c, add) // layer 2: port security (ios_portsec.go)
+	guardInterfaceLines(c.LANGuard, add)
+	renderLANGuard(w, sep, c.LANGuard) // ios_languard.go
 	for _, l := range dnsInterfaceLines(c) {
 		add(l[0], l[1])
 	}
@@ -3102,39 +3061,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
 			}
 			for _, a := range o.Areas {
-				switch a.Type {
-				case "stub":
-					l := "area " + a.ID + " stub"
-					if a.NoSummary {
-						l += " no-summary"
-					}
-					w(1, "%s", l)
-				case "nssa":
-					l := "area " + a.ID + " nssa"
-					if a.NoSummary {
-						l += " no-summary"
-					}
-					if a.DefaultOriginate {
-						l += " default-information-originate"
-					}
-					w(1, "%s", l)
-				}
-				if a.DefaultCost > 0 {
-					w(1, "area %s default-cost %d", a.ID, a.DefaultCost)
-				}
-				for _, v := range a.VirtualLinks {
-					w(1, "area %s virtual-link %s", a.ID, v)
-				}
-				for _, r := range a.Ranges {
-					l := "area " + a.ID + " range " + r.Prefix
-					if r.NotAdvertise {
-						l += " not-advertise"
-					} else if r.Cost > 0 {
-						l += fmt.Sprintf(" cost %d", r.Cost)
-					}
-					w(1, "%s", l)
-				}
-				for _, l := range ospfFilterLines(a) { // protocols area (ospf_filter.go)
+				for _, l := range ospfAreaLines(a) { // ospf_areaopts.go
 					w(1, "%s", l)
 				}
 			}
@@ -3304,6 +3231,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		sep()
 	}
 
+	renderAddressLists(c, w, sep) // firewall: address lists (ios_addrlist.go)
 	renderObjectGroups(c, w, sep) // firewall: object groups
 	// NAT and firewall
 	renderConntrack(c.Conntrack, w, sep)

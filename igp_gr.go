@@ -41,6 +41,23 @@ type OSPFGRConfig struct {
 	// HelperStrict ends helper mode when an LSA that would be flooded to the
 	// restarting neighbour changes (RFC 3623 section 3.2, "strict-lsa-checking").
 	HelperStrict bool `json:"helper_strict_lsa_checking,omitempty"`
+	// HelperFor lists the router IDs still helped while the helper is disabled (FRR's
+	// "graceful-restart helper enable A.B.C.D").
+	HelperFor []string `json:"helper_for,omitempty"`
+	// HelperPlannedOnly helps only a restart announced as a software restart or upgrade.
+	HelperPlannedOnly bool `json:"helper_planned_only,omitempty"`
+	// HelperMaxGrace is the longest grace period to accept, in seconds (0: any).
+	HelperMaxGrace int `json:"helper_supported_grace_time,omitempty"`
+}
+
+// helps reports whether to help router rid restart, given its grace LSA.
+func (g *OSPFGRConfig) helps(disabled bool, rid uint32, reason uint8, period uint32) bool {
+	if g == nil {
+		return !disabled
+	}
+	return (!disabled || slices.Contains(g.HelperFor, u32ToAddr(rid).String())) &&
+		(!g.HelperPlannedOnly || reason == 1 || reason == 2) &&
+		(g.HelperMaxGrace == 0 || period <= uint32(g.HelperMaxGrace))
 }
 
 const igpGracePeriodDefault = 120
@@ -59,6 +76,17 @@ func (g *OSPFGRConfig) period() time.Duration {
 func (g *OSPFGRConfig) validate(proto string) error {
 	if g != nil && (g.GracePeriod < 0 || g.GracePeriod > 1800) {
 		return fmt.Errorf("%s: graceful restart grace period must be 1-1800 seconds, got %d", proto, g.GracePeriod)
+	}
+	if g == nil {
+		return nil
+	}
+	if g.HelperMaxGrace != 0 && (g.HelperMaxGrace < 10 || g.HelperMaxGrace > 1800) {
+		return fmt.Errorf("%s: graceful-restart helper supported-grace-time must be 10-1800 seconds", proto)
+	}
+	for _, r := range g.HelperFor {
+		if a, err := netip.ParseAddr(r); err != nil || !a.Is4() {
+			return fmt.Errorf("%s: graceful-restart helper enable: %q is not a router ID", proto, r)
+		}
 	}
 	return nil
 }

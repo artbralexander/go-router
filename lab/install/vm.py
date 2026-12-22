@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end test of the installer ISO under QEMU. Runs in the container that
 lab/install/vm.sh starts: /in/bgprouter.iso is the installer and /in/new.upg the
-upgrade package of the same build."""
+upgrade package of the same build, whose variants are signed with a throwaway key."""
 import functools
 import hashlib
 import http.server
@@ -15,6 +15,8 @@ import tarfile
 import threading
 
 import pexpect
+
+import signing
 
 ISO, UPG = "/in/bgprouter.iso", "/in/new.upg"
 MEMBERS = ("vmlinuz", "initramfs", "rootfs.tar.gz")
@@ -37,19 +39,23 @@ def check(name, ok, detail=""):
         print("  FAIL ", name, "\n" + detail[-2000:], flush=True)
 
 
-def variant(version, broken_kernel=False):
-    """The upgrade package under another version name, optionally unbootable."""
+def variant(version, key=None, broken_kernel=False):
+    """The upgrade package under another version name, optionally signed or unbootable."""
     with tarfile.open(UPG) as t:
         files = {n: t.extractfile(n).read() for n in MEMBERS}
     if broken_kernel:
         files["vmlinuz"] = b"this is not a kernel" * 100
     manifest = dict(MANIFEST, version=version, files={
         n: {"size": len(b), "sha256": hashlib.sha256(b).hexdigest()} for n, b in files.items()})
-    with tarfile.open("/work/%s.upg" % version, "w", format=tarfile.GNU_FORMAT) as t:
+    manifest.pop("signatures", None)
+    path = "/work/%s.upg" % version
+    with tarfile.open(path, "w", format=tarfile.GNU_FORMAT) as t:
         for name, data in [("manifest.json", json.dumps(manifest).encode())] + [(n, files[n]) for n in MEMBERS]:
             info = tarfile.TarInfo(name)
             info.size = len(data)
             t.addfile(info, io.BytesIO(data))
+    if key:
+        key.sign(path)
 
 
 class VM:
@@ -183,6 +189,8 @@ def install_run(medium, fw, disk):
     print("  -- upgrade", flush=True)
     vm.wait(run + ": the management address", "bgprouter cli -c 'configure terminal' -c 'interface GigabitEthernet0/0/0' "
             "-c 'ip address dhcp' -c end -c 'write memory'; ip -4 addr show eth0", "10.0.2.15")
+    out = vm.cli("install key add " + KEY.public, "install http://10.0.2.2:8000/unsigned.upg", "delete flash:unsigned.upg")
+    check(run + ": an unsigned package is refused", "the image is not signed" in out and "Installed" not in out, out)
     out = vm.cli("install http://10.0.2.2:8000/upgraded.upg")
     check(run + ": install the upgrade package", "Installed. Version upgraded" in out, out)
     vm.p.sendline("printf 'reload\\n\\n' | bgprouter cli")
@@ -235,8 +243,13 @@ def main():
     runs = sys.argv[1:] or ["refusals"] + ["%s-%s-%s" % (m, f, d) for m in ("cd", "usb") for f in ("bios", "uefi")
                                            for d in ("sata", "nvme")]
     print("version %s, %s" % (VERSION, "KVM" if KVM else "no KVM (slow)"), flush=True)
-    variant("upgraded")
-    variant("broken", broken_kernel=True)
+    global KEY
+    os.makedirs("/work", exist_ok=True)
+    signing.take_tool(UPG)
+    KEY = signing.Key("lab")
+    variant("upgraded", KEY)
+    variant("broken", KEY, broken_kernel=True)
+    variant("unsigned")
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory="/work")
     server = http.server.ThreadingHTTPServer(("0.0.0.0", 8000), handler)
     server.RequestHandlerClass.log_message = lambda *a: None

@@ -7,7 +7,8 @@ router are in [home-router.md](home-router.md).
 
 The firewall is nftables. Everything it loads lives in `table inet bgprouter` (and the NAT
 tables), and every change replaces the whole table in one `nft -f` transaction: the kernel
-runs either the old ruleset or the new one, never half of each.
+runs either the old ruleset or the new one, never half of each. (The sets of
+[address lists](#address-lists-from-urls) stay in the kernel across such a change.)
 
 ## Object groups
 
@@ -45,7 +46,7 @@ object-group interface INSIDE
 
 | Group | Members |
 |---|---|
-| `network` | `host A`, `A.B.C.D MASK` (a subnet mask, not a wildcard), `A.B.C.D/M`, `X:X::X/M`, `range FIRST LAST`, `fqdn [v4\|v6] NAME` (see [DNS names](#dns-names-in-network-groups)). IPv4 and IPv6 may be mixed in one group (IOS XE keeps IPv6 in `v6-network` groups); a list of one family uses only that family's members. |
+| `network` | `host A`, `A.B.C.D MASK` (a subnet mask, not a wildcard), `A.B.C.D/M`, `X:X::X/M`, `range FIRST LAST`, `fqdn [v4\|v6] NAME` (see [DNS names](#dns-names-in-network-groups)), `address-list NAME` (see [lists from URLs](#address-lists-from-urls)). IPv4 and IPv6 may be mixed in one group (IOS XE keeps IPv6 in `v6-network` groups); a list of one family uses only that family's members. |
 | `service` | `tcp`, `udp` or `tcp-udp` with an optional `source OP PORT` and a destination `OP PORT` (`eq`, `neq`, `lt`, `gt`, `range A B`); `icmp [TYPE]` (IPv4), `icmpv6 [TYPE]` (IPv6); a protocol name (`gre`, `esp`, `ahp`, `ospf`, `pim`, `igmp`) or number. |
 | `mac` | MAC addresses, `H.H.H` or `aa:bb:cc:dd:ee:ff`. |
 | `interface` | `interface NAME`. |
@@ -154,6 +155,162 @@ one is full, further addresses are not added).
   treats the group as empty, and the analysis never says an entry with one covers another.
 - An `add-to-group` entry on a busy permit rule costs a set update per packet; match only
   what you need (for example `match-all +syn` for new TCP connections).
+
+### Address lists from URLs
+
+`address-list NAME` is a list of addresses that the router fetches over HTTP or HTTPS on a
+schedule: a threat feed, the published ranges of a cloud provider, the prefixes of a
+country. A network group takes it as a member (an extension: IOS has none; VyOS
+`firewall group remote-group`, FortiOS `external-resource`). Nothing is fetched until a list
+is configured.
+
+```
+address-list DROP
+ description known bad networks
+ url https://lists.example.com/drop.txt
+ refresh 3600
+ exclude private
+ exclude connected
+!
+object-group network BLOCKED
+ address-list DROP
+ host 198.51.100.7
+!
+ip access-list extended WAN-IN
+ deny ip object-group BLOCKED any
+ permit ip any any
+interface eth1
+ ip access-group WAN-IN in
+```
+
+`show address-list` tells whether the list arrived; `show address-list lookup 203.0.113.9`
+which lists hold an address, and in which range.
+
+| Command | Meaning | Default |
+|---|---|---|
+| `url URL` | `http://` or `https://`. Without it nothing is fetched. | none |
+| `format ...` | How to read the document, see below. | `text` |
+| `refresh SECONDS` | Time between fetches, 300 to 2592000 (10 % more or less, so that routers do not all ask at once). | 21600 (6 hours) |
+| `max-size MB` | Refuse a larger document (uncompressed), 1 to 256. | 32 |
+| `max-entries N` | Refuse a list with more entries, 1 to 2000000. | 500000 |
+| `shrink-limit PERCENT` | Refuse a list with fewer than this share of the entries in use. `0` accepts any list, an empty one too. | 50 |
+| `exclude private` | Leave out private, shared, loopback, link-local, multicast and reserved addresses. | off |
+| `exclude connected` | Leave out the networks on the router's own interfaces, in every VRF. Followed when addresses change (checked every minute). | off |
+| `exclude PREFIX` | Leave out a prefix, IPv4 or IPv6. | none |
+| `authentication ...` | `bearer TOKEN`, `basic USER PASSWORD`, `header NAME VALUE` or `query NAME VALUE` (a parameter added to the URL). | none |
+| `trustpoint NAME` | Verify the server with this [trustpoint](pki.md)'s CA certificates instead of the system's. | system CAs |
+| `vrf NAME` | Connect, and resolve the server's name, in a VRF. | global, or the source interface's VRF |
+| `source-interface IF` | Connect from this interface's address. | by the route |
+
+**Where it works.** Everywhere a network group does: access lists, zone firewall classes,
+NAT access lists and policy routing, also through `group-object`. (QoS classes take no address groups.) The group may
+have other members beside the list, and several groups may use one list.
+
+**Formats.** A byte order mark, CRLF line ends and a `.gz` file are fine in all of them.
+
+- `format text`: one entry per line: an address, a prefix, a range `A-B` or `A - B`, or an
+  address and a mask. What follows the entry (after a space, `;`, `#` or `,`) is ignored, and so
+  are empty lines and lines that begin with `#`, `;` or `//`.
+- `format csv column N`: the entry is in column N, counted from 1. `to M`: a range whose last
+  address is in column M. `where K VALUE`: only rows with that value in column K (upper and
+  lower case are the same). `delimiter semicolon`, `tab` or `pipe` instead of the comma.
+- `format json PATH...`: the strings at one or more paths of field names. Arrays are walked
+  through, `*` stands for any field. `format json prefixes.ipv4Prefix prefixes.ipv6Prefix`
+  reads `{"prefixes": [{"ipv4Prefix": "192.0.2.0/24"}, {"ipv6Prefix": "2001:db8::/32"}]}`.
+  One JSON document per line works too.
+
+**Countries (GeoIP).** The router has no database of its own. Choose a source of prefixes per
+country, check its licence, and give its URL. Two forms are common:
+
+```
+! one file per country
+address-list COUNTRY-AA
+ url https://geo.example.com/aa.zone
+ refresh 86400
+!
+! one table for all: first address, last address, country
+address-list COUNTRY-BB
+ url https://geo.example.com/countries.csv
+ format csv column 1 to 2 where 3 BB
+ max-size 128
+ refresh 86400
+!
+object-group network ALLOWED-COUNTRIES
+ address-list COUNTRY-AA
+ address-list COUNTRY-BB
+ip access-list extended WAN-IN
+ permit tcp object-group ALLOWED-COUNTRIES any eq 443
+```
+
+Such data is an estimate: addresses move, and a visitor may use a VPN.
+
+**What an empty list means.** A list that never arrived matches nothing, and so does an empty
+one that was accepted with `shrink-limit 0`:
+
+- in a **deny** entry it denies nobody: traffic passes on to the next entries. The router does
+  not cut everybody off because a feed is down, but it does not protect either;
+- in a **permit** entry it permits nobody: they meet the next entries, normally the implicit
+  deny.
+
+Until the first fetch succeeds, the state is `never loaded` and the log says
+`no list was ever loaded: it matches nothing`. If a deny must hold from the first minute, put
+the essential prefixes into the group as plain members.
+
+**What replaces the list in use.** Only a document that arrived whole, is within the limits,
+parses, is not empty and has not lost more than `shrink-limit` allows. Anything else (server
+down, HTTP error, cut transfer, error page, wrong format: more than a tenth of the lines are no
+entries) leaves the list in use as it is, for as long as it takes. The list is then `stale`,
+the log has one warning per kind of failure, and `show address-list NAME` shows the reason. Lists with
+fewer than 20 entries may shrink freely, but not to nothing.
+`address-list refresh NAME force` accepts the server's list after you have checked that it is
+meant to be that small.
+
+After a failure the router asks again after 10 seconds, then 20, 40 and so on up to an hour (or
+`refresh`, if shorter), each wait cut by a random part, and later if the server says
+`Retry-After`. A refused document is asked for again after 5 minutes at the earliest. `ETag` and
+`Last-Modified` are used, so an unchanged list costs one small request.
+
+**Restart.** The last good document is kept, compressed, in `/var/lib/bgprouter/lists` and read
+before the firewall is loaded, so the router boots with the list even without a network. After a
+change of `url`, the old list stays in use until the new server has given one.
+
+**What a list may not do.** Someone else decides what is in the list. So:
+
+- `0.0.0.0/0` and `::/0` in a list are ignored, with a warning. A list whose prefixes add up to
+  more than half of all IPv4 addresses is used, with a warning.
+- If the list holds one of the router's addresses, or private or special ones, it is used as it
+  is and the log and `show address-list NAME` warn. Use `exclude connected` and
+  `exclude private` in lists that deny. They are not on by default, because a list of your own
+  may well be about private addresses.
+- Use `https://`. With `http://` anyone on the path can change the list and read the
+  credentials.
+- Credentials are secrets: they are hidden in displayed configurations, never logged, and not
+  sent on when the server redirects to another host. A redirect from https to http is
+  refused. A key written into the `url` itself is shown with the configuration: use
+  `authentication query` for it.
+
+**Running connections.** A change of the list applies to connections that are already open, like
+a change of the configuration. With the flowtable in use, the ruleset is loaded again after a change
+so that offloaded connections are checked too. The XDP classifier leaves entries
+with groups to nftables ([firewall-acceleration.md](firewall-acceleration.md)).
+
+**Size.** Overlapping and adjacent entries are merged. The router writes the nftables sets
+itself over netlink, only the difference, in one transaction, and a reload of the ruleset keeps the
+sets. Measured on a shared virtual machine (Linux 6.6), one set of IPv4 ranges:
+
+| Ranges | First fill | 2 % changed | All replaced | Router memory (heap) |
+|---|---|---|---|---|
+| 100000 | 0.4 s | 0.05 s | 0.7 s | 10 MB |
+| 300000 | 1.3 s | 0.6 s | 2.0 s | 26 MB |
+| 1000000 | 8.8 s | 0.2 s | 10.7 s | 82 MB |
+
+The same through `nft -f` took 1.9 s and 151 MB, 7 to 11 s and 450 MB, and 28 to 41 s and 1.5 GB.
+Loading the ruleset again beside a set of 300000 ranges takes 0.15 s; after a restart of the
+router process the sets are written whole once (the old ones filter until then), which took up to
+8 s per set on the same machine. The kernel needs memory for the set as well, once for each table that uses the group
+(firewall, NAT, policy routing). While a list is read, its document is in memory too. `nft
+list ruleset` prints every element and can take minutes with such sets: use `nft -t list
+ruleset`. The router's own show commands and `show tech-support` leave the elements out.
 
 ### Object groups for other subsystems
 

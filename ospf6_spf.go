@@ -644,6 +644,7 @@ func (o *OSPF6) spf() {
 			continue
 		}
 		sortPaths(ps)
+		ps = ps[:min(len(ps), o.cfg.maxPaths())] // maximum-paths (ospf_ifopts.go)
 		metric := r.cost
 		if r.kind == r6Ext2 {
 			metric = r.e2

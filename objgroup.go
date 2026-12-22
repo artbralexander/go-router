@@ -69,6 +69,8 @@ type ObjEntry struct {
 	// keeps one family ("" both)
 	FQDN       string `json:"fqdn,omitempty"`
 	FQDNFamily string `json:"fqdn_family,omitempty"`
+	// network: an address list from a URL (addrlist.go)
+	List string `json:"address_list,omitempty"`
 }
 
 // objGroups resolves the configuration's object groups.
@@ -92,6 +94,8 @@ type ogNetwork struct {
 	// FQDNs are the DNS names among the members (fw_fqdn.go): their addresses
 	// come from the resolver at run time
 	FQDNs []fqdnRef
+	// Lists are the address lists among the members (addrlist.go)
+	Lists []string
 	// Learned: a dynamic group (fw_dyngroup.go), filled by add-to-group entries
 	// at run time; its members are only in the kernel's sets
 	Learned bool
@@ -114,11 +118,21 @@ func (g *ogNetwork) Contains(a netip.Addr) bool {
 			return true
 		}
 	}
+	for _, l := range g.Lists {
+		if addrLists.get(l).contains(a) {
+			return true
+		}
+	}
 	return slices.Contains(g.fqdnAddrs(a.Is6()), a)
 }
 
 // Has tells whether the group has members of a family.
 func (g *ogNetwork) Has(v6 bool) bool {
+	for _, l := range g.Lists {
+		if len(addrLists.get(l).spans(v6)) > 0 {
+			return true
+		}
+	}
 	if v6 {
 		return len(g.Prefixes6)+len(g.Ranges6)+len(g.fqdnAddrs(true)) > 0
 	}
@@ -126,7 +140,7 @@ func (g *ogNetwork) Has(v6 bool) bool {
 }
 
 // Prefixes returns the group's members of a family as prefixes (ranges split into
-// the prefixes that cover them exactly).
+// the prefixes that cover them exactly). Those of address lists are not among them.
 func (g *ogNetwork) Prefixes(v6 bool) []netip.Prefix {
 	ps, rs := g.Prefixes4, g.Ranges4
 	if v6 {
@@ -142,7 +156,8 @@ func (g *ogNetwork) Prefixes(v6 bool) []netip.Prefix {
 	return out
 }
 
-// nftElements is the group's elements of a family, for an interval set.
+// nftElements is the group's elements of a family, for an interval set. A group with
+// address lists has its elements written by nftset.go.
 func (g *ogNetwork) nftElements(v6 bool) []string {
 	ps, rs := g.Prefixes4, g.Ranges4
 	if v6 {
@@ -393,6 +408,7 @@ func buildObjectGroups(gs []ObjectGroup) (*ogSet, error) {
 					net4.Ranges4 = append(net4.Ranges4, n.Ranges4...)
 					net4.Ranges6 = append(net4.Ranges6, n.Ranges6...)
 					net4.FQDNs = append(net4.FQDNs, n.FQDNs...)
+					net4.Lists = append(net4.Lists, n.Lists...)
 				case "service":
 					svc.Members = append(svc.Members, s.services[e.Group].Members...)
 				case "mac":
@@ -404,7 +420,9 @@ func buildObjectGroups(gs []ObjectGroup) (*ogSet, error) {
 			}
 			switch g.Type {
 			case "network":
-				if e.FQDN != "" {
+				if e.List != "" {
+					net4.Lists = append(net4.Lists, e.List)
+				} else if e.FQDN != "" {
 					net4.FQDNs = append(net4.FQDNs, fqdnRef{Name: strings.ToLower(e.FQDN), V4: e.FQDNFamily != "v6", V6: e.FQDNFamily != "v4"})
 				} else if e.Address != "" {
 					p, _ := ogPrefix(e.Address)
@@ -483,6 +501,8 @@ func (g *ogNetwork) dedup() *ogNetwork {
 		*rs = slices.Compact(*rs)
 	}
 	g.FQDNs = dedupFQDNs(g.FQDNs)
+	slices.Sort(g.Lists)
+	g.Lists = slices.Compact(g.Lists)
 	return g
 }
 
@@ -522,13 +542,13 @@ func ogRange(s string) (addrRange, error) {
 // check validates an entry for a group type.
 func (e ObjEntry) check(typ string) error {
 	kinds := 0
-	for _, v := range []bool{e.Group != "", e.Address != "", e.Range != "", e.Protocol != "", e.MAC != "", e.Interface != "", e.FQDN != ""} {
+	for _, v := range []bool{e.Group != "", e.Address != "", e.Range != "", e.Protocol != "", e.MAC != "", e.Interface != "", e.FQDN != "", e.List != ""} {
 		if v {
 			kinds++
 		}
 	}
 	if kinds != 1 {
-		return fmt.Errorf("an entry needs exactly one of group, address, range, fqdn, protocol, mac or interface")
+		return fmt.Errorf("an entry needs exactly one of group, address, range, fqdn, address list, protocol, mac or interface")
 	}
 	if e.FQDNFamily != "" && e.FQDN == "" {
 		return fmt.Errorf("an address family needs fqdn")
@@ -540,6 +560,11 @@ func (e ObjEntry) check(typ string) error {
 	switch {
 	case e.Group != "":
 		return validObjName(e.Group)
+	case e.List != "":
+		if typ != "network" {
+			return wrong("address lists")
+		}
+		return validObjName(e.List)
 	case e.FQDN != "":
 		if typ != "network" {
 			return wrong("DNS names")
@@ -652,6 +677,8 @@ func (e ObjEntry) text() string {
 	switch {
 	case e.Group != "":
 		return "group-object " + e.Group
+	case e.List != "":
+		return "address-list " + e.List
 	case e.FQDN != "":
 		if e.FQDNFamily != "" {
 			return "fqdn " + e.FQDNFamily + " " + e.FQDN
@@ -822,6 +849,15 @@ func (s *ogSet) NftDecls(w func(string, ...any), names []string, family string) 
 		switch s.types[n] {
 		case "network":
 			g := s.networks[n]
+			if len(g.Lists) > 0 {
+				if family != "ip6" {
+					g.nftListSetDecl(w, ogSetName("4", n), false)
+				}
+				if family != "ip" {
+					g.nftListSetDecl(w, ogSetName("6", n), true)
+				}
+				continue
+			}
 			if family != "ip6" {
 				set(ogSetName("4", n), "ipv4_addr", "interval", g.nftElements(false))
 			}

@@ -315,6 +315,7 @@ func (h *logHub) Write(p []byte) (int, error) {
 	if f := eemTap.Load(); f != nil && lvl >= slog.LevelInfo { // event manager applets (eem.go)
 		(*f)(line)
 	}
+	callHome.tapLog(lvl, line) // alerts about log lines (callhome_engine.go)
 	if lvl >= s.trap && len(h.remotes) > 0 {
 		h.counts.trap++
 		msg := syslogMessage(s.facility*8+severityOf(lvl), time.Now().In(sysLocation()), s.hostname, line)

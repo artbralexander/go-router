@@ -275,10 +275,12 @@ func cliTree() *cliNode {
 			param("WORD", "List name").do(func(c *cliCtx, a []string) error { return c.showCommList(kind, a[0]) }),
 		).do(func(c *cliCtx, _ []string) error { return c.showCommList(kind, "") })
 	}
-	return aaaCLI(ifaceCLI(kw("", "", // AAA area: show users, clear line (cli_aaa.go)
+	return languardCLI(aaaCLI(ifaceCLI(kw("", "", // AAA area: show users, clear line (cli_aaa.go)
 		kw("show", "Show running system information",
 			kw("version", "System hardware and software status").do(func(c *cliCtx, _ []string) error { return c.showVersion() }),
 			kw("boot", "System image slots").do(func(c *cliCtx, _ []string) error { return c.showBoot() }),
+			kw("software", "System software",
+				kw("authenticity", "Keys that sign system images").do(func(c *cliCtx, _ []string) error { return c.showAuthenticity() })),
 			kw("running-config", "Current operating configuration",
 				kw("interface", "Show interface configuration",
 					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showRunningInterface(a[0]) })),
@@ -286,7 +288,7 @@ func cliTree() *cliNode {
 			kw("tech-support", "Show system information for Tech-Support", techArchiveNode()).do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
 			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }).preferred(),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
-		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(portSecShowNodes()...).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
+		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(portSecShowNodes()...).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				kw("status", "Line status").do(func(c *cliCtx, _ []string) error { return c.showInterfacesStatus() }),
@@ -456,6 +458,7 @@ func cliTree() *cliNode {
 			).do(func(c *cliCtx, _ []string) error { return c.showRouteMap("") }),
 			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode(), fwExplainNode(), fwShadowedNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
 			objectGroupShowNode(), // firewall (cli_fw.go)
+			addrListShowNode(),    // firewall: address lists (cli_addrlist.go)
 			kw("tftp-server", "TFTP server files and statistics").do(func(c *cliCtx, _ []string) error { return c.showTFTP() }), // tftp.go
 			// sysctl.go
 			kw("sysctl", "Configured kernel parameters and their values").do(func(c *cliCtx, _ []string) error { return c.showSysctl() }),
@@ -487,6 +490,7 @@ func cliTree() *cliNode {
 		).with(configureNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
 		rollbackNode(), eraseNode(), moreNode(), archiveExecNode(), // cli_cfgmgmt.go
 		cryptoNode(),
+		redundancyExecNode(), // HA (cli_cfgsync.go)
 		kw("write", "Write running configuration to memory",
 			kw("memory", "Write to NV memory").do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
 			kw("erase", "Erase the startup configuration").do(func(c *cliCtx, _ []string) error { return c.eraseStartup() }),
@@ -504,7 +508,8 @@ func cliTree() *cliNode {
 		),
 		kw("clear", "Reset functions",
 			clearConfigLockNode(),
-			pppoeClearNode(), // PPPoE server (cli_pki.go)
+			cfgSyncClearNode(), // HA (cli_cfgsync.go)
+			pppoeClearNode(),   // PPPoE server (cli_pki.go)
 			// port security (cli_portsec.go)
 			portSecClearNode(),
 			kw("ip", "IP",
@@ -512,6 +517,7 @@ func cliTree() *cliNode {
 				dhcpClearNode(),
 				natClearNode(),
 				nhrpClearNode(), // tunnels area (cli_nhrp.go)
+				ospfClearNode(), // ospf_show.go
 			),
 			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode()), // firewall (cli_fw.go), DHCP area
 			clearACLNodes()[0], clearACLNodes()[1],
@@ -521,13 +527,14 @@ func cliTree() *cliNode {
 			objectGroupClearNode(),
 			conntrackClearNode(),
 			loggingClearNode(), // system area (cli_system.go)
+			callHomeClearNode(),
 		),
 		clockExecNode(),
 		ciscoTop()[0], ciscoTop()[1],
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
-	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...))) // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
+	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...).with(addrListExecNode(), dnsBlockExecNode()).with(callHomeExecNodes()...)))) // LAN guard: cli_languard.go // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
 }
 
 var errExit = errors.New("exit")
@@ -1107,25 +1114,15 @@ func (c *cliCtx) showOSPF() error {
 	return nil
 }
 
-func (c *cliCtx) showOSPFNeighbors() error {
-	var st OSPFStatus
-	if err := c.get("/api/ospf", &st); err != nil {
-		return err
-	}
-	w := c.tab()
-	fmt.Fprintln(w, "Neighbor ID\tPri\tState\tDead Time\tAddress\tInterface")
-	for _, n := range st.Neighbors {
-		fmt.Fprintf(w, "%s\t%d\t%s/%s\t%s\t%s\t%s\n", n.RouterID, n.Priority, strings.ToUpper(n.State), n.Role, n.DeadIn, n.Address, n.Interface)
-	}
-	return w.Flush()
-}
-
-func (c *cliCtx) showOSPFInterfaces() error {
+func (c *cliCtx) showOSPFInterfaces(only string) error {
 	var st OSPFStatus
 	if err := c.get("/api/ospf", &st); err != nil {
 		return err
 	}
 	for _, i := range st.Interfaces {
+		if only != "" && !strings.EqualFold(i.Name, c.nameLine(only)) {
+			continue
+		}
 		fmt.Fprintf(c.out, "%s is up, line protocol is up\n", i.Name)
 		if i.Unnumbered { // as IOS prints an unnumbered interface
 			fmt.Fprintf(c.out, "  Interface is unnumbered, using address %s, Interface ID %d, Area %s\n", strings.TrimSuffix(i.Address, "/32"), i.IfIndex, orStr(i.Area, st.Area))
@@ -1140,7 +1137,12 @@ func (c *cliCtx) showOSPFInterfaces() error {
 		if i.BDR != "" {
 			fmt.Fprintf(c.out, ", Backup Designated router %s", i.BDR)
 		}
-		fmt.Fprintf(c.out, "\n  Neighbor Count is %d\n", i.Nbrs)
+		fmt.Fprintln(c.out)
+		if i.Hello != "" {
+			fmt.Fprintf(c.out, "  Transmit Delay is %d sec, Priority %d\n", i.Delay, i.Priority)
+			fmt.Fprintf(c.out, "  Timer intervals configured, Hello %s, Dead %s, Retransmit %s\n", i.Hello, i.Dead, i.Rxmt)
+		}
+		fmt.Fprintf(c.out, "  Neighbor Count is %d\n", i.Nbrs)
 		if i.Auth != "" { // ospf_keychain.go
 			fmt.Fprintf(c.out, "  %s\n", i.Auth)
 		}
@@ -1157,9 +1159,6 @@ func (c *cliCtx) showOSPFDatabase() error {
 		return err
 	}
 	fmt.Fprintf(c.out, "\n            OSPF Router with ID (%s)\n", st.RouterID)
-	names := map[uint8]string{1: "Router Link States", 2: "Net Link States", 3: "Summary Net Link States", 4: "Summary ASB Link States",
-		5: "Type-5 AS External Link States", 7: "Type-7 AS External Link States",
-		9: "Type-9 Link-Local Opaque Link States", 10: "Type-10 Area-Local Opaque Link States", 11: "Type-11 AS Opaque Link States"}
 	asScope := func(t uint8) bool { return t == lsaExternal || t == lsaOpaqueAS }
 	type group struct {
 		t    uint8
@@ -1193,7 +1192,7 @@ func (c *cliCtx) showOSPFDatabase() error {
 		if asScope(g.t) {
 			area = ""
 		}
-		fmt.Fprintf(c.out, "\n                %s%s\n\n", names[g.t], area)
+		fmt.Fprintf(c.out, "\n                %s%s\n\n", ospfLSATitles[g.t], area)
 		w := c.tab()
 		fmt.Fprintln(w, "Link ID\tADV Router\tAge\tSeq#\tChecksum")
 		for _, l := range groups[g] {

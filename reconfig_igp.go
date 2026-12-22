@@ -21,8 +21,8 @@ func ospfRestartReason(old, new *OSPFConfig) string {
 		return "the router ID changed"
 	case old.Area != new.Area:
 		return "the default area changed"
-	case !jsonEqual(ospfAreasFixed(old.Areas), ospfAreasFixed(new.Areas)): // filters change in place (ospf_filter.go)
-		return "area settings changed"
+	case !jsonEqual(ospfAreasFixed(old.Areas), ospfAreasFixed(new.Areas)): // everything else about areas changes in place (ospf_areaopts.go)
+		return "an area type changed"
 	}
 	return ""
 }
@@ -32,6 +32,9 @@ func ospfKey(c OSPFIfaceConf) string { return c.Name + "|" + c.Address }
 // ospfCircuit is what an open interface cannot change without being reopened.
 func ospfCircuit(c OSPFIfaceConf) string {
 	c.Cost, c.Priority, c.BFD, c.MTUIgnore = 0, nil, false, false
+	// timers and keys are read per packet: a neighbor that does not follow is lost when its
+	// dead interval ends, one that does stays
+	c.HelloInterval, c.DeadInterval, c.HelloMultiplier, c.RetransmitInterval, c.TransmitDelay, c.Auth = 0, 0, 0, 0, 0, nil
 	return marshal(c)
 }
 
@@ -45,7 +48,7 @@ func (o *OSPF) reconfigure(cfg *OSPFConfig) {
 // reconfigureLocked applies cfg with its network statements expanded. Caller holds o.mu.
 func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 	o.cfg = cfg
-	o.ospfApplyFilters(cfg) // ospf_filter.go
+	o.applyAreas(cfg) // ospf_areaopts.go
 	want := map[string]OSPFIfaceConf{}
 	for _, ic := range cfg.Interfaces {
 		want[ospfKey(ic)] = ic
@@ -67,6 +70,9 @@ func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 			continue // opened again below
 		}
 		have[ospfKey(ic)] = true
+		if o.helloFor(i) != o.helloForConf(ic) {
+			i.helloAt = time.Time{} // tell the neighbors at once
+		}
 		i.cfg = ic
 		i.cost, i.prio = ospfIfCost(ic.Cost, i.ifc.Name, cfg.RefBandwidth), 1 // ospf_autocost.go
 		if ic.Priority != nil {
@@ -88,6 +94,7 @@ func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 	}
 	o.lastWatch = time.Time{}
 	o.dirty, o.spfDirty = true, true
+	o.syncFast() // ospf_ifopts.go
 	o.updateRedist()
 	o.timers()
 }

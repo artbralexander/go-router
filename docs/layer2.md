@@ -276,6 +276,11 @@ address` the secure addresses (`SecureConfigured` or `SecureDynamic`). The API i
 `/api/port-security`. Lab: `SCRIPT=portsec.sh bash lab/qos-vm.sh` runs
 [lab/portsec.sh](../lab/portsec.sh) in the VM image.
 
+## Rogue DHCP servers, ARP spoofing, rogue RAs
+
+DHCP snooping, dynamic ARP inspection, IP source guard, RA guard, DHCPv6 guard and ND
+inspection on switch and bridge-group ports: [lan-guard.md](lan-guard.md).
+
 ## Show commands
 
 `show vlan [brief|id N]`, `show interfaces switchport [IFACE]`, `show spanning-tree`,
