@@ -72,7 +72,8 @@ one while IPv6CP is up:
   IS-IS, DHCP and iBGP and those [leaked from another VRF](vrf-vpn.md#local-route-leaking).
   A static default with a distance below 19 (1 unless given) wins; one above 19 is a
   backup for when the session is down.
-- It goes when the session ends, within about a second, and comes back after the redial.
+- It is installed as soon as the kernel reports the session's address, goes when the session
+  ends, and comes back after the redial.
 - For an interface that is a [multi-WAN](multi-wan.md) uplink with a next hop for the
   family, multi-WAN installs the default instead.
 - A kernel default route the router did not install (by the system's DHCP client, say) is

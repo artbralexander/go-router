@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,7 +9,9 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type pppRig struct {
@@ -290,5 +293,44 @@ route-map NO-DEFAULT permit 30
 	}
 	if strings.Join(got, " ") != "198.51.100.0/24 2001:db8:1::/48" {
 		t.Errorf("leaked %q", got)
+	}
+}
+
+// The default follows the session at the kernel's event, not at the next look a second
+// later: traffic sent as soon as the session is up must find a route.
+func TestPPPoEDefaultFollowsKernelEvents(t *testing.T) {
+	m := newMainRIB(newFakeFIB())
+	r := &Router{mrib: m}
+	var up atomic.Bool
+	d := &pppDefaultRoute{device: "dial0", rib: func() *MainRIB { return m },
+		session: func() pppSession {
+			if up.Load() {
+				return pppSession{index: 7, v4: true}
+			}
+			return pppSession{}
+		},
+		elsewhere: func(bool) bool { return false },
+		claim:     func(*Route, uint32) bool { return true },
+		wakes:     &r.pppWake}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events := make(chan kernelEvent)
+	go r.followKernel(ctx, events, nil)
+	stop := d.follow(ctx)
+	// just after a tick, so that the next one is far away
+	time.Sleep(1050 * time.Millisecond)
+	for _, want := range []bool{true, false} {
+		start := time.Now()
+		up.Store(want)
+		events <- kernelEvent{kind: kevAddr, ifindex: 7}
+		waitFor(t, 5*time.Second, "the default to follow the session", func() bool { return m.Installed(pppDefaults[0]) == want })
+		t.Logf("installed=%v after %v", want, time.Since(start))
+		if time.Since(start) > 700*time.Millisecond {
+			t.Errorf("installed=%v only after %v", want, time.Since(start))
+		}
+	}
+	stop()
+	if len(r.pppWake.cs) != 0 {
+		t.Error("the stopped follower is still registered")
 	}
 }

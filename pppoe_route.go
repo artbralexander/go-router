@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -73,6 +74,7 @@ type pppDefaultRoute struct {
 	// claim adds the route to the kernel table unless a default route is there; false
 	// means one is, which the router did not install
 	claim func(r *Route, table uint32) bool
+	wakes *wakeSet
 
 	offered [2]*Route
 	held    [2]bool
@@ -119,13 +121,48 @@ func (d *pppDefaultRoute) withdraw(m *MainRIB, i int) {
 	}
 }
 
-// follow runs sync every second until the returned function stops it and withdraws
-// the routes.
+// wakeSet wakes goroutines that otherwise look at their subject once a second.
+type wakeSet struct {
+	mu sync.Mutex
+	cs map[chan struct{}]bool
+}
+
+func (w *wakeSet) add() (c chan struct{}, remove func()) {
+	c = make(chan struct{}, 1)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.cs == nil {
+		w.cs = map[chan struct{}]bool{}
+	}
+	w.cs[c] = true
+	return c, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		delete(w.cs, c)
+	}
+}
+
+func (w *wakeSet) wake() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for c := range w.cs {
+		select {
+		case c <- struct{}{}:
+		default: // it has not looked since the last one
+		}
+	}
+}
+
+// follow runs sync at every interface event of the kernel, so that the default is there
+// as soon as the session is, and every second in case the monitor is down or something
+// else in sync's way has gone. The returned function stops it and withdraws the routes.
 func (d *pppDefaultRoute) follow(ctx context.Context) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	woken, remove := d.wakes.add()
 	go func() {
 		defer close(done)
+		defer remove()
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
 		for {
@@ -133,8 +170,9 @@ func (d *pppDefaultRoute) follow(ctx context.Context) (stop func()) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				d.sync()
+			case <-woken:
 			}
+			d.sync()
 		}
 	}()
 	return func() {
@@ -157,7 +195,8 @@ func (r *Router) followPPPDefault(p PPPoEConfig) (stop func()) {
 		rib:       func() *MainRIB { return r.ribOf(p.VRF) },
 		session:   func() pppSession { return pppSessionOf(p.Device) },
 		elsewhere: func(v6 bool) bool { return mwanOwnsDefault(r.config(), p.Device, v6) },
-		claim:     claimRoute}
+		claim:     claimRoute,
+		wakes:     &r.pppWake}
 	return d.follow(r.ctx)
 }
 

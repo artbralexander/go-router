@@ -40,6 +40,7 @@ type Router struct {
 	bfd     *BFD
 	pim     *PIM
 	pppoe   []*pppoeWorker
+	pppWake wakeSet // wakes the PPPoE default routes on interface events (pppoe_route.go)
 	lldp    *LLDP
 	tftp    atomic.Pointer[tftpServer] // services: read-only TFTP server (tftp.go)
 	rstp    *RSTP
