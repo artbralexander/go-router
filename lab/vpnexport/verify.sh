@@ -20,7 +20,8 @@ conf() { local r=$1; shift; { echo "configure terminal"; for l in "$@"; do echo 
 has() {
 	local f=4 d; [[ $3 == *:* ]] && f=6
 	case $1 in
-	ve-rtc) docker exec ve-rtc bgprouter api "/api/bgp/rib" | tr '{' '\n' | grep "\"ipv$f-vpn\"" | grep -F "\"$3\"" | grep -F "\"rd\":\"$2\"" | grep -q "RT:$4[ \"]" ;;
+	ve-rtc) docker exec ve-rtc bgprouter cli -c "show bgp vpnv$f unicast all neighbors 10.95.1.2 routes" |
+		awk -v rd="Route Distinguisher: $2" -v p="$3" -v rt="RT:$4" '/^Route Dist/ {hit = $0 == rd} hit && index(" " $0 " ", " " p " ") && index(" " $0 " ", " " rt " ") {ok = 1} END {exit !ok}' ;;
 	*) docker exec "$1" vtysh -c "show bgp ipv$f vpn $3" | awk -v rd="$2:$3" -v rt="RT:$4" '/^BGP routing table entry/ {hit = index($0, rd) > 0} hit && index($0, rt) {ok = 1} END {exit !ok}' ;;
 	esac
 }
@@ -28,7 +29,7 @@ lacks() { ! has "$@"; }
 adv() { go "show bgp vpnv$1 unicast all neighbors $2 advertised-routes"; }
 # advrt FAMILY NEIGHBOR PREFIX RT: what the router says it sent
 advrt() { adv "$1" "$2" | grep -F "$3" | grep -qw "RT:$4"; }
-up() { [ "$(docker exec ve-go bgprouter api /api/bgp/neighbors | tr '{' '\n' | grep -c '"Established"')" = 3 ]; }
+up() { [ "$(docker exec ve-go bgprouter api /api/bgp/neighbors | grep -c '"Established"')" = 3 ]; }
 export -f go adv
 docker compose up -d --force-recreate >/dev/null 2>&1
 
