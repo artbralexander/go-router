@@ -136,6 +136,7 @@ halt() { # stop r1 for good, if it runs
 }
 fresh() { # start r1 from nothing with the configuration on stdin
   halt
+  if pgrep charon >/dev/null; then down; ssconf; fi # while r1 is stopped: else it may connect to strongSwan's previous configuration
   rm -rf /etc/lab-r1; mkdir -p /etc/lab-r1; cat >/etc/lab-r1/r1.cfg; start r1
 }
 
@@ -247,7 +248,7 @@ if want suites; then
     [ $d = 84 ] && ok "84 different suites as $r" || bad "$d different suites as $r, not 84"
   done
   IKEP=aes256gcm16-prfsha384-ecp384 ESPP=aes256gcm16-esn
-  { sed 's/^crypto ipsec transform-set GCM256 .*/&\n esn/' /tmp/suites.cfg; } | fresh; down; ssconf
+  { sed 's/^crypto ipsec transform-set GCM256 .*/&\n esn/' /tmp/suites.cfg; } | fresh
   wait_for 10 "extended sequence numbers" sh -c "ip netns exec host1 ping -c1 -W1 10.2.0.1 && ip -n r1 xfrm state | grep -q 'flag.*esn'"
   ESPP=aes256gcm16
   IKEP=aes256-sha1-modp1024; ssconf; down
@@ -255,12 +256,13 @@ if want suites; then
   IKEP=aes256gcm16-prfsha256-modp2048; ssconf; down
   if init >/tmp/init.out 2>&1; then bad "MODP 2048 is refused without a proposal that names it"; else ok "MODP 2048 is refused without a proposal that names it"; fi
   IKEP=aes256gcm16-prfsha256-x25519; ssconf; down
-  check "the built-in proposals take x25519" init
+  init >/tmp/init.out 2>&1 # fails when bgprouter was faster: the tunnel and its group decide
+  wait_for 15 "the built-in proposals take x25519" sh -c "swanctl --list-sas | grep -q CURVE_25519 && swanctl --list-sas | grep -q 'net: .*INSTALLED'"
   IKEP=aes256gcm16-prfsha384-ecp384
 fi
 
 if want mtu; then
-  r1cfg 4 | fresh; down; ssconf
+  r1cfg 4 | fresh
   wait_for 10 "tunnel up" up
   m=$(ip -n r1 -o link show Tunnel1 | grep -o 'mtu [0-9]*' | cut -d' ' -f2)
   # the largest overhead on offer is that of CBC with SHA-512, in UDP: 1500-20-8-8-16-32, in blocks of 16, less 2
@@ -338,13 +340,13 @@ dropped for want of an SA: r1 $a1, strongSwan $a2"; fi
   SSX="rekey_time = 9s
     over_time = 60s" SSC="rekey_time = 5s
         life_time = 60s"; ESPP=aes256gcm16-ecp256
-  { r1cfg 4 | sed 's/^end$//'; printf '%s\nend\n' "$passive"; } | fresh; down; ssconf; check "tunnel up" init
+  { r1cfg 4 | sed 's/^end$//'; printf '%s\nend\n' "$passive"; } | fresh; check "tunnel up" init
   a=$(spis)
   loss 40 "strongSwan rekeys ESP every 5 s and IKE every 9 s under traffic"
   [ "$a" != "$(spis)" ] && ok "the SPIs changed" || bad "the SPIs changed"
   [ $(ip -n r1 xfrm state | grep -c '^src') -le 6 ] && ok "no SAs pile up" || bad "no SAs pile up" "$(ip -n r1 xfrm state | grep ^src)"
   SSX="rekey_time = 0" SSC="rekey_time = 0"; ESPP=aes256gcm16-ecp384
-  r1cfg 4 | sed 's/^ dpd.*/&\n lifetime 120/; s/^ set ikev2-profile SS/&\n set pfs group20\n set security-association lifetime seconds 120/' | fresh; down; ssconf
+  r1cfg 4 | sed 's/^ dpd.*/&\n lifetime 120/; s/^ set ikev2-profile SS/&\n set pfs group20\n set security-association lifetime seconds 120/' | fresh
   wait_for 10 "tunnel up" up
   a=$(spis)
   loss 150 "bgprouter rekeys ESP and IKE with lifetimes of 120 s under traffic"
@@ -360,7 +362,7 @@ dropped for want of an SA: r1 $a1, strongSwan $a2"; fi
 fi
 
 if want failures; then
-  r1cfg 4 | fresh; down; ssconf
+  r1cfg 4 | fresh
   wait_for 10 "tunnel up" up
   ssstop -KILL; ssstart; ssconf
   wait_for 40 "the peer was killed and started again: tunnel back" sh -c "swanctl --list-sas | grep -q INSTALLED && ip netns exec host1 ping -c1 -W1 10.2.0.1"
@@ -379,7 +381,7 @@ if want failures; then
 fi
 
 if want change; then
-  r1cfg 4 | fresh; down; ssconf
+  r1cfg 4 | fresh
   wait_for 10 "tunnel up" up
   a=$(spis)
   printf 'interface lan\ndescription something else\nexit\nip route 10.99.0.0 255.255.0.0 Tunnel1\ncrypto ikev2 keyring OTHER\npeer x\naddress 203.0.113.9\npre-shared-key unrelated-key-000000000\nexit\nexit\nrouter bgp 65001\nneighbor 10.0.0.2 remote-as 65002\n' | conf r1 >/tmp/conf.out
@@ -517,7 +519,7 @@ fi
 
 if want stop; then
   # an extra route would take the traffic out in clear if anything let go
-  r1cfg 4 | fresh; down; ssconf
+  r1cfg 4 | fresh
   wait_for 10 "tunnel up" up
   pinging -i 0.02 10.2.0.1; pinging -i 0.02 2001:db8:2::1
   for how in TERM KILL; do
