@@ -192,6 +192,9 @@ func (c *Config) validateVRFs() error {
 					return fmt.Errorf("vrf %s: can redistribute connected or static, not %q", v.Name, r)
 				}
 			}
+			if err := c.checkInterfaceNeighbors(v.Name, b.Neighbors); err != nil { // bgp_unnum.go
+				return err
+			}
 			for j := range b.Neighbors {
 				n := &b.Neighbors[j]
 				if len(n.Families) == 0 && len(n.Deactivated) == 0 {
@@ -205,8 +208,8 @@ func (c *Config) validateVRFs() error {
 						return fmt.Errorf("vrf %s: neighbor %s: cannot deactivate %s", v.Name, n.Address, f)
 					}
 				}
-				if _, err := netip.ParseAddr(n.Address); err != nil || !n.hasRemoteAS() {
-					return fmt.Errorf("vrf %s: neighbor %q needs an address and remote-as", v.Name, n.Address)
+				if _, err := n.key(); err != nil || !n.hasRemoteAS() {
+					return fmt.Errorf("vrf %s: neighbor %q needs an address (or \"neighbor IFNAME interface\") and remote-as", v.Name, n.Address)
 				}
 				where := fmt.Sprintf("vrf %s: neighbor %s", v.Name, n.Address)
 				if n.meshPeer() {

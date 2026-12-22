@@ -370,7 +370,7 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 	sys := c.bgpSystem()
 	found := false
 	for _, n := range ns {
-		if addr != "" && n.Address != addr {
+		if addr != "" && !sameNeighbor(n.Address, addr) {
 			continue
 		}
 		found = true
@@ -391,7 +391,11 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 				local += " replace-as"
 			}
 		}
-		fmt.Fprintf(c.out, "BGP neighbor is %s, remote AS %d, local AS %s, %s link\n", n.Address, n.RemoteAS, local, link)
+		if u := n.Unnumbered; u != nil { // as FRR prints it
+			fmt.Fprintf(c.out, "BGP neighbor on %s: %s, remote AS %d, local AS %s, %s link\n", n.Address, orStr(u.Address, "none"), n.RemoteAS, local, link)
+		} else {
+			fmt.Fprintf(c.out, "BGP neighbor is %s, remote AS %d, local AS %s, %s link\n", n.Address, n.RemoteAS, local, link)
+		}
 		if n.Description != "" {
 			fmt.Fprintf(c.out, " Description: %s\n", n.Description)
 		}
@@ -419,8 +423,9 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 				fmt.Fprintf(c.out, "      %s: %s negotiated\n", famTitle[k], n.AddPath[k])
 			}
 		}
-		c.showNeighborTemplates(n) // bgp_template.go
-		c.showNeighborGR(n.GR)     // cli_bgpgr.go
+		c.showUnnumbered(n.Unnumbered) // cli_unnum.go
+		c.showNeighborTemplates(n)     // bgp_template.go
+		c.showNeighborGR(n.GR)         // cli_bgpgr.go
 		fmt.Fprintln(c.out, "  Message statistics:")
 		fmt.Fprintf(c.out, "    Total messages: %d received, %d sent\n", n.MsgIn, n.MsgOut)
 		if n.Malformed > 0 || n.Discarded > 0 {
@@ -549,7 +554,7 @@ func (c *cliCtx) showBGPTable(fam, from string, rib []BGPRouteStatus) error {
 	fmt.Fprintln(c.out)
 	var rows []BGPRouteStatus
 	for _, r := range rib {
-		if r.Family == fam && (from == "" || r.From == from) {
+		if r.Family == fam && (from == "" || sameNeighbor(r.From, from)) {
 			rows = append(rows, r)
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"net/netip"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -453,7 +454,12 @@ func (b *BFD) receive(data []byte, src netip.Addr, multi bool, ttl int) {
 	if err != nil {
 		return
 	}
-	src = src.Unmap().WithZone("")
+	src = src.Unmap()
+	iface := "" // where a link-local source is: several links may have the same address
+	if p.YourDisc == 0 && src.IsLinkLocalUnicast() && src.Zone() != "" {
+		iface = zoneIface(src.Zone())
+	}
+	src = src.WithZone("")
 	now := time.Now()
 	b.mu.Lock()
 	var s *bfdSession
@@ -465,6 +471,9 @@ func (b *BFD) receive(data []byte, src netip.Addr, multi bool, ttl int) {
 	} else {
 		// Match by peer address; prefer a session that has not learned a discriminator.
 		for _, c := range b.sessions {
+			if iface != "" && c.key.iface != "" && c.key.iface != iface {
+				continue
+			}
 			if c.key.peer == src && c.key.multi == multi && (s == nil || (c.remoteDisc == 0 && s.remoteDisc != 0)) {
 				s = c
 			}
@@ -741,7 +750,12 @@ func needBFD(c *Config) bool {
 	}
 	if c.BGP != nil {
 		for _, n := range c.BGP.Neighbors {
-			if n.BFD {
+			if c.BGP.effective(n).BFD { // also from its peer group
+				return true
+			}
+		}
+		for _, v := range c.VRFs {
+			if v.BGP != nil && slices.ContainsFunc(v.BGP.Neighbors, func(n NeighborConfig) bool { return n.BFD }) {
 				return true
 			}
 		}

@@ -257,10 +257,10 @@ func (b *BGP) checkMaxPrefix(s *session) {
 	}
 	s.maxHit = true
 	if s.peer.cfg.MaxPrefixWarnOnly {
-		b.log.Warn("maximum-prefix exceeded", "peer", s.peer.addr, "limit", limit, "received", s.nrecv)
+		b.log.Warn("maximum-prefix exceeded", "peer", s.peer.name(), "limit", limit, "received", s.nrecv)
 		return
 	}
-	b.log.Warn("maximum-prefix exceeded, resetting session", "peer", s.peer.addr, "limit", limit)
+	b.log.Warn("maximum-prefix exceeded, resetting session", "peer", s.peer.name(), "limit", limit)
 	if m := s.peer.cfg.MaxPrefixRestart; m > 0 {
 		s.peer.holdOff(time.Duration(m) * time.Minute)
 	}
@@ -271,7 +271,7 @@ func (b *BGP) checkMaxPrefix(s *session) {
 
 // handleUpdate applies a received UPDATE from session s.
 func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
-	b.log.Debug("UPDATE received", "peer", s.peer.addr, "nlri", len(u.NLRI), "withdrawn", len(u.Withdrawn),
+	b.log.Debug("UPDATE received", "peer", s.peer.name(), "nlri", len(u.NLRI), "withdrawn", len(u.Withdrawn),
 		"mp_reach", u.MPReach != nil, "mp_unreach", u.MPUnreach != nil, "malformed", u.Malformed) // "debug ip bgp"
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -366,14 +366,14 @@ func (b *BGP) noteMalformed(s *session, u *bgpUpdateMsg) {
 	if now := time.Now(); now.Sub(s.malformedLog) >= time.Minute {
 		s.malformedLog = now
 		if u.Malformed != "" {
-			b.log.Warn("malformed UPDATE: routes treated as withdrawn, session kept", "peer", s.peer.addr,
+			b.log.Warn("malformed UPDATE: routes treated as withdrawn, session kept", "peer", s.peer.name(),
 				"reason", u.Malformed, "routes", routes, "total", s.peer.malformed.Load())
 		} else {
 			names := make([]string, len(u.Discarded))
 			for i, t := range u.Discarded {
 				names[i] = attrName(t)
 			}
-			b.log.Warn("malformed attribute discarded, routes kept", "peer", s.peer.addr,
+			b.log.Warn("malformed attribute discarded, routes kept", "peer", s.peer.name(),
 				"attributes", strings.Join(names, ", "), "total", s.peer.discarded.Load())
 		}
 	}
@@ -557,7 +557,7 @@ func (b *BGP) softIn(s *session) error {
 		return nil
 	}
 	if !s.refresh {
-		return fmt.Errorf("neighbor %s supports neither route refresh nor has soft-reconfiguration inbound: a hard reset is needed", s.peer.addr)
+		return fmt.Errorf("neighbor %s supports neither route refresh nor has soft-reconfiguration inbound: a hard reset is needed", s.peer.name())
 	}
 	fams := make([]afiSafi, 0, len(s.families))
 	for f := range s.families {
@@ -964,6 +964,12 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 	if p.Addr().Is6() && r.NextHop.Is4In6() {
 		r.NextHop = r.NextHop.Unmap()
 	}
+	// an interface neighbor is on the link, whatever global address it also gives: the
+	// link has no subnet that would reach that one (bgp_unnum.go)
+	if best.src.peer.unnum != nil && best.Attrs.LinkLocal.IsValid() && best.src.ifindex != 0 {
+		r.NextHop, r.Ifindex = best.Attrs.LinkLocal, best.src.ifindex
+		return r
+	}
 	// an IPv6 next hop, also for an IPv4 prefix (RFC 8950), may be link-local
 	if !r.NextHop.Is4() && (p.Addr().Is6() || best.Attrs.LinkLocal.IsValid()) && (!r.NextHop.IsValid() || r.NextHop.IsLinkLocalUnicast()) {
 		r.NextHop, r.Ifindex = best.Attrs.LinkLocal, best.src.ifindex
@@ -981,9 +987,19 @@ func (s *session) selfNextHop4(fam afiSafi) (nh, ll netip.Addr, ok bool) {
 		if s.local6.IsValid() {
 			return s.local6, s.local6LL, true
 		}
-		return s.local6LL, netip.Addr{}, s.local6LL.IsValid()
+		nh, ll = s.linkLocalOnly()
+		return nh, ll, nh.IsValid()
 	}
 	return s.local4, netip.Addr{}, s.local4.IsValid()
+}
+
+// linkLocalOnly is our next hop where we have no global address: the link-local one,
+// alone or, to an interface neighbor, in both places, as FRR sends and expects it.
+func (s *session) linkLocalOnly() (nh, ll netip.Addr) {
+	if s.peer.unnum != nil {
+		return s.local6LL, s.local6LL
+	}
+	return s.local6LL, netip.Addr{}
 }
 
 // exportMany advertises the best path of every destination in ns (sorted) to s.
@@ -1211,7 +1227,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 				if !a.LinkLocal.IsValid() {
 					return nil
 				}
-				a.NextHop, a.LinkLocal = a.LinkLocal, netip.Addr{}
+				a.NextHop, a.LinkLocal = s.linkLocalOnly()
 			}
 		case famVPNv4, famVPNv6:
 			// VPN routes: an IPv4 PE address (IPv4-mapped for VPNv6 when
@@ -1245,6 +1261,17 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	}
 	if isVPN(fam) && !a.NextHop.IsValid() {
 		return nil // never send a VPN route without a next hop
+	}
+	if fam.is6p() && !nhSelf && best.src != nil && best.src.ifindex != s.ifindex {
+		// a link-local address means nothing on another link
+		if a.LinkLocal = (netip.Addr{}); !a.NextHop.IsValid() {
+			if a.NextHop, a.LinkLocal = s.local6, s.local6LL; !a.NextHop.IsValid() {
+				a.NextHop, a.LinkLocal = s.linkLocalOnly()
+			}
+			if !a.NextHop.IsValid() {
+				return nil
+			}
+		}
 	}
 	if fam.is6p() && !nhSelf && !a.NextHop.IsValid() {
 		a.NextHop, a.LinkLocal = a.LinkLocal, netip.Addr{}
@@ -1343,7 +1370,7 @@ func (b *BGP) attrsFit(s *session, n nlri, a *pathAttrs) bool {
 	if now := time.Now(); now.Sub(s.oversizeLog) >= time.Minute {
 		s.oversizeLog = now
 		b.log.Warn("route not advertised: its path attributes do not fit in a BGP message",
-			"peer", s.peer.addr, "prefix", n.Prefix, "as_path_length", a.asPathLen(),
+			"peer", s.peer.name(), "prefix", n.Prefix, "as_path_length", a.asPathLen(),
 			"communities", len(a.Communities)+len(a.ExtCommunities)+len(a.LargeCommunities), "total", s.peer.oversize.Load())
 	}
 	return false
@@ -1385,6 +1412,8 @@ type BGPNeighborStatus struct {
 	// peer templates the neighbor inherits (bgp_template.go)
 	InheritSession string `json:"inherit_peer_session,omitempty"`
 	InheritPolicy  string `json:"inherit_peer_policy,omitempty"`
+	// Unnumbered is set for an interface neighbor, whose Address is the interface name
+	Unnumbered *UnnumberedStatus `json:"unnumbered,omitempty"`
 }
 
 type BGPRouteStatus struct {
@@ -1464,7 +1493,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 	for _, p := range b.peerMap() {
 		p.mu.Lock()
 		st := BGPNeighborStatus{
-			Address: p.addr.String(), RemoteAS: p.remoteAS(), State: p.state, Type: "ebgp",
+			Address: p.name(), RemoteAS: p.remoteAS(), State: p.state, Type: "ebgp",
 			MsgIn: p.msgIn.Load(), MsgOut: p.msgOut.Load(), Malformed: p.malformed.Load(), Discarded: p.discarded.Load(), Oversize: p.oversize.Load(), LastError: p.lastError, Description: p.cfg.Description,
 			SoftIn: p.cfg.SoftReconfigIn,
 		}
@@ -1506,6 +1535,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 				st.PfxRcvd = map[string]int{}
 			}
 		}
+		st.Unnumbered = p.unnumStatus()
 		st.GR = grs[p]
 		st.InheritSession, st.InheritPolicy = p.cfg.InheritSession, p.cfg.InheritPolicy // bgp_template.go
 		if st.GR == nil && b.cfg.GracefulRestart && !p.cfg.GracefulRestartDisable {
@@ -1589,7 +1619,7 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 		r.NextHop = "0.0.0.0"
 	}
 	if x.src != nil {
-		r.From = x.src.peer.addr.String()
+		r.From = x.src.peer.name()
 		r.Internal = x.src.peer.ibgp
 		if x.src.remoteID.IsValid() {
 			r.PeerID = x.src.remoteID.String()
@@ -1598,7 +1628,7 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 	if v := x.vpn; v != nil && v.SrcVRF != "" {
 		r.Imported, r.LeakedFrom = v.From, v.SrcVRF
 	} else if v != nil {
-		r.From, r.Internal, r.Imported = v.PeerAddr.String(), true, v.From
+		r.From, r.Internal, r.Imported = peerName(v.PeerAddr), true, v.From
 		if v.PeerID.IsValid() {
 			r.PeerID = v.PeerID.String()
 		}
@@ -1637,11 +1667,11 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 
 // session returns a neighbor and its established session (nil if none).
 func (b *BGP) session(addr string) (*session, *Peer, error) {
-	a, err := netip.ParseAddr(addr)
+	a, err := parsePeerName(addr)
 	if err != nil {
-		return nil, nil, fmt.Errorf("bad neighbor address %q", addr)
+		return nil, nil, err
 	}
-	p := b.peerAt(a.Unmap())
+	p := b.peerAt(a)
 	if p == nil {
 		return nil, nil, fmt.Errorf("no such neighbor %s", addr)
 	}
@@ -1751,7 +1781,7 @@ func (b *BGP) defaultOriginate(s *session) {
 		} else {
 			a.NextHop, a.LinkLocal = s.local6, s.local6LL
 			if !a.NextHop.IsValid() {
-				a.NextHop, a.LinkLocal = a.LinkLocal, netip.Addr{}
+				a.NextHop, a.LinkLocal = s.linkLocalOnly()
 			}
 		}
 		if !a.NextHop.IsValid() {

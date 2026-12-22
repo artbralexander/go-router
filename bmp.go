@@ -46,13 +46,17 @@ func bmpAddr(a netip.Addr) []byte {
 }
 func (s *session) bmpHeader(at time.Time) []byte {
 	h := make([]byte, 10)
-	if s.peer.addr.Is6() {
+	addr := s.peer.addr
+	if s.peer.unnum != nil {
+		addr = s.remoteAddr.WithZone("")
+	}
+	if addr.Is6() {
 		h[1] |= 0x80
 	}
 	if !s.as4 {
 		h[1] |= 0x20
 	}
-	h = append(h, bmpAddr(s.peer.addr)...)
+	h = append(h, bmpAddr(addr)...)
 	h = binary.BigEndian.AppendUint32(h, s.peer.remoteAS())
 	h = append(h, s.remoteID.AsSlice()...)
 	h = binary.BigEndian.AppendUint32(h, uint32(at.Unix()))

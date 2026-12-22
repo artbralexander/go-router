@@ -1200,7 +1200,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				return r.optional("ra", err)
 			}
 			r.setService(func() { r.ra = d })
-			r.onStop("ra", func() { r.setService(func() { r.ra = nil }) })
+			r.setRAIfaces(&ra)
+			r.onStop("ra", func() { r.setRAIfaces(nil); r.setService(func() { r.ra = nil }) })
 			r.launch("ra", "ra", d.Run)
 			r.replayPD()
 			return nil

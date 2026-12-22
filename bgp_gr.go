@@ -53,7 +53,7 @@ func (b *BGP) startStale(s *session, fams map[afiSafi]bool) {
 		}
 	})
 	b.stale[p] = st
-	b.log.Info("graceful restart: keeping stale routes", "peer", p.addr, "time", b.staleTime(s))
+	b.log.Info("graceful restart: keeping stale routes", "peer", p.name(), "time", b.staleTime(s))
 }
 
 // endOfRIB flushes the routes of fam that the peer did not refresh.

@@ -401,6 +401,15 @@ func (m *VRFs) unrefRMAC(v *VRF, ir importedRoute) {
 // accept finds the VRF BGP peer for a connection the default instance accepted
 // (with net.ipv4.tcp_l3mdev_accept=1): the VRF owning the local address.
 func (m *VRFs) accept(conn net.Conn, remote netip.Addr) *Peer {
+	if remote.IsLinkLocalUnicast() { // an interface neighbor (bgp_unnum.go)
+		for _, v := range m.list() {
+			if v.bgp != nil {
+				if p := v.bgp.ifPeer(remote); p != nil {
+					return p
+				}
+			}
+		}
+	}
 	local := conn.LocalAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
 	vrf := ""
 	if ifs, err := net.Interfaces(); err == nil {

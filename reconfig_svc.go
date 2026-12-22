@@ -41,6 +41,7 @@ func (r *Router) bgpUnit() *unit {
 				r.ensureBFD(c)
 			}
 			b.pol, b.bfd = c.policy, r.bfd
+			b.raServed = r.raServes // bgp_unnum.go
 			if !r.live {
 				r.gr.join(b) // graceful restart (bgp_grrestart.go)
 			}

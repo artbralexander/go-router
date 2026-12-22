@@ -599,9 +599,19 @@ func prefixLess(a, b netip.Prefix) bool {
 
 // needsResolve reports whether the next hop may be several hops away.
 func (r *Route) needsResolve() bool {
-	return (r.Proto == "bgp" || r.Proto == "static") && r.Ifindex == 0 && !r.Onlink && r.Encap == "" &&
-		r.NextHop.IsValid() && !r.NextHop.IsLinkLocalUnicast()
+	if (r.Proto != "bgp" && r.Proto != "static") || r.Onlink || r.Encap != "" {
+		return false
+	}
+	if r.Proto == "bgp" && onLink(PathNH{Addr: r.NextHop, Ifindex: r.Ifindex}) {
+		// multipath over interface neighbors and neighbors with addresses
+		return slices.ContainsFunc(r.Alt, func(h PathNH) bool { return h.Ifindex == 0 && h.Addr.IsValid() && !h.Addr.IsLinkLocalUnicast() })
+	}
+	return r.Ifindex == 0 && r.NextHop.IsValid() && !r.NextHop.IsLinkLocalUnicast()
 }
+
+// onLink reports a link-local next hop with its interface: directly connected by
+// definition, and in no route.
+func onLink(h PathNH) bool { return h.Ifindex != 0 && h.Addr.IsLinkLocalUnicast() }
 
 // lookupIGP is a longest-prefix lookup that ignores BGP routes (a BGP route
 // must not resolve through another BGP route). Caller holds mu.
@@ -677,6 +687,10 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) *Route {
 	var out []PathNH
 	direct := true
 	for _, h := range hops {
+		if onLink(h) {
+			out = appendPath(out, h)
+			continue
+		}
 		m.depend(h.Addr, p)
 		rs := m.resolveHop(h.Addr, 0)
 		switch {
@@ -774,7 +788,7 @@ func (m *MainRIB) usable(r *Route) bool {
 		return true
 	}
 	for _, h := range r.paths() {
-		if m.resolveHop(h.Addr, 0).ok {
+		if onLink(h) || m.resolveHop(h.Addr, 0).ok {
 			return true
 		}
 	}

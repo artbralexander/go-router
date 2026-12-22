@@ -4,7 +4,8 @@ package main
 // directly connected eBGP session goes down (administratively, carrier lost, or
 // deleted), the session is reset at once instead of waiting for the hold timer.
 // The link monitor (iface_stats.go) reports the interface; "no bgp
-// fast-external-fallover" turns it off per instance.
+// fast-external-fallover" turns it off per instance. An interface neighbor (bgp_unnum.go)
+// is on the link whatever its AS, so its iBGP sessions are reset as well.
 
 // linkDown is called by the link monitor for an interface that went down.
 func (r *Router) linkDown(index int) {
@@ -34,14 +35,14 @@ func (b *BGP) fastFallover(index int) {
 	var hit []*session
 	for s := range b.sessions {
 		p := s.peer
-		if p == nil || p.ibgp || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity > 1 || s.ifindex != index || s.conn == nil {
+		if p == nil || p.ibgp && p.unnum == nil || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity > 1 || s.ifindex != index || s.conn == nil {
 			continue
 		}
 		hit = append(hit, s)
 	}
 	b.mu.Unlock()
 	for _, s := range hit {
-		b.log.Info("interface down: resetting the directly connected eBGP session (fast-external-fallover)", "peer", s.peer.addr, "ifindex", index)
+		b.log.Info("interface down: resetting the directly connected eBGP session (fast-external-fallover)", "peer", s.peer.name(), "ifindex", index)
 		s.conn.Close() // a NOTIFICATION would not get through the dead link
 	}
 }

@@ -43,6 +43,6 @@ func (p *Peer) setKind() {
 	p.localAS = bg.effectiveLocalAS(p.cfg)
 	p.ibgp, p.confed = bg.neighborKind(p.cfg)
 	if bg.localASIgnored(p.cfg) {
-		p.bgp.log.Warn("local-as ignored: it cannot make this session external", "peer", p.addr, "local_as", p.cfg.LocalAS, "remote_as", p.cfg.RemoteAS)
+		p.bgp.log.Warn("local-as ignored: it cannot make this session external", "peer", p.name(), "local_as", p.cfg.LocalAS, "remote_as", p.cfg.RemoteAS)
 	}
 }

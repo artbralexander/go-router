@@ -249,7 +249,7 @@ func cliTree() *cliNode {
 			).do(func(c *cliCtx, a []string) error { return c.showBGPNeighbors(a[0]) })
 		}
 		return kw("neighbors", "Detailed information on BGP neighbor connections",
-			nbr("A.B.C.D", "Neighbor address"), nbr("X:X::X", "IPv6 neighbor address"),
+			nbr("A.B.C.D", "Neighbor address"), nbr("X:X::X", "IPv6 neighbor address"), ifaceNeighbor(nbr("IFNAME", "Interface of an unnumbered neighbor")),
 		).do(func(c *cliCtx, _ []string) error { return c.showBGPNeighbors("") })
 	}
 	running := func(c *cliCtx, _ []string) error { return c.showRunning() }
@@ -1190,7 +1190,7 @@ func (c *cliCtx) showOSPFDatabase() error {
 	return nil
 }
 
-// clearTargets is "* | A.B.C.D | X:X::X" followed by "[soft [in|out] | in | out]".
+// clearTargets is "* | A.B.C.D | X:X::X | IFNAME" followed by "[soft [in|out] | in | out]".
 func clearTargets() []*cliNode {
 	modes := func(target func(a []string) string) []*cliNode {
 		do := func(mode string) func(c *cliCtx, a []string) error {
@@ -1211,6 +1211,7 @@ func clearTargets() []*cliNode {
 		param("*", "Clear all peers", modes(all)...).do(func(c *cliCtx, _ []string) error { return c.clearBGP("*", "") }),
 		param("A.B.C.D", "BGP neighbor address to clear", modes(first)...).do(func(c *cliCtx, a []string) error { return c.clearBGP(a[0], "") }),
 		param("X:X::X", "BGP IPv6 neighbor to clear", modes(first)...).do(func(c *cliCtx, a []string) error { return c.clearBGP(a[0], "") }),
+		interfaceNameParam("Interface of an unnumbered neighbor to clear", modes(first)...).do(func(c *cliCtx, a []string) error { return c.clearBGP(a[0], "") }),
 	}
 }
 
