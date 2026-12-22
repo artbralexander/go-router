@@ -91,7 +91,7 @@ func (k *kernelNHRPEnv) route(a netip.Addr) (netip.Prefix, netip.Addr, bool, boo
 		return netip.Prefix{}, netip.Addr{}, false, false
 	}
 	r, ok := m.Lookup(a)
-	if !ok || r.Type != "" {
+	if !ok || r.Type != "" || r.Proto == protoPPPoE {
 		return netip.Prefix{}, netip.Addr{}, false, false
 	}
 	// a BGP route names only its next hop: on the tunnel's subnet, it leaves through it

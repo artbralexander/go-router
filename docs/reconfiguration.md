@@ -103,7 +103,8 @@ Classes:
 | BFD profiles and configured peers | 1 | Up sessions renegotiate timers with a poll sequence and stay up |
 | VRF added or removed | 2 | Only that VRF and what is in it |
 | VRF static routes, neighbors, networks, redistribution, import and export maps | 1 | |
-| VRF RD, route targets, label, table, VNI | 2 | That VRF is rebuilt, sessions included |
+| Route targets of a VRF without `rd`, `vni` and `wireguard-overlay` ([local leaking](vrf-vpn.md#local-route-leaking)) | 1 | Only leaked and imported routes |
+| VRF RD, route targets (other VRFs), label, table, VNI | 2 | That VRF is rebuilt, sessions included |
 | GRE tunnel | 2 | That tunnel |
 | `interface LoopbackN` added or removed | 1 | Only that device; other loopbacks stay |
 | `interface pw-etherN` added or removed | 1 | Only that device pair; an `xconnect` on it is (re)signalled by the L2VPN unit |
@@ -113,7 +114,7 @@ Classes:
 | DHCP server | 2 | Leases are carried over for addresses the pools still serve. Routing is not touched. |
 | DHCPv6 server | 2 | Bindings not in the lease file are lost; clients renew. RA restarts with it. |
 | DNS, router advertisements, mDNS, web UI, LLDP | 2 | DNS loses its cache |
-| PPPoE | 2 | Only the changed session |
+| PPPoE | 2 | Only the changed session, and those in a VRF that is rebuilt (the dial interface's or the source port's) |
 | WAN uplink | 2 | DHCP and prefix delegation start over |
 | PIM | 3 | |
 | Rapid spanning tree settings | 3 | Ports may go through discarding again |

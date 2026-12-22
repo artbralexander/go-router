@@ -921,6 +921,9 @@ func (m *MainRIB) covering(p netip.Prefix) (Route, bool) {
 			continue
 		}
 		if e := m.table[q]; e != nil && e.sel != nil {
+			if e.sel.Proto == protoPPPoE && p.Bits() != 0 && e.carrier == nil {
+				continue // counts for "ip route 0.0.0.0/0" only (pppoe_route.go)
+			}
 			return *e.sel, true
 		}
 	}

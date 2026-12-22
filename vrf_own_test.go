@@ -97,7 +97,7 @@ func TestCLIRouteOutOfInterface(t *testing.T) {
 	out := &strings.Builder{}
 	c := &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: out, host: "r1", clock: func() time.Time { return testNow }}
 	for cmd, want := range map[string][]string{
-		"show ip route": {"Gateway of last resort is pppoe0 to network 0.0.0.0/0", "V>* 192.0.2.0/24 [200/0] via directly connected, eth2 (vrf INSIDE)",
+		"show ip route": {"Gateway of last resort is 0.0.0.0 to network 0.0.0.0/0", "V>* 192.0.2.0/24 [200/0] via directly connected, eth2 (vrf INSIDE)",
 			"L>* 192.0.2.1/32", "L - this router's own address in another VRF"},
 		"show ip route 192.0.2.10": {"directly connected, eth2 (vrf INSIDE)"},
 	} {

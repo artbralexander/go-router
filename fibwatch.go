@@ -303,6 +303,9 @@ func (r *Router) followKernel(ctx context.Context, events <-chan kernelEvent, er
 		case err := <-errc:
 			return err
 		case ev := <-events:
+			if ev.kind != kevRouteGone {
+				r.pppWake.wake()
+			}
 			switch ev.kind {
 			case kevRouteGone:
 				for _, m := range r.ribs() {

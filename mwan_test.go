@@ -572,3 +572,13 @@ func TestLinkWatchers(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+// A default out of an interface without a gateway (PPPoE) reaches the kernel too.
+func TestMWANInterfaceDefaultIsInstalled(t *testing.T) {
+	fib := newKernelFIB()
+	m := newMainRIB(fib)
+	m.Set(mwanDefault([]mwanUp{{WANUplink: WANUplink{Name: "A", Interface: "ppp0"}, N: 1, Healthy: true, Dev4: true, Ifindex: 9}}, false, 1))
+	if r, ok := fib.routes[pfx("0.0.0.0/0")]; !ok || r.Ifindex != 9 {
+		t.Errorf("kernel route %+v (%v)", r, ok)
+	}
+}

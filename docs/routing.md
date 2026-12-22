@@ -42,6 +42,9 @@ Each routing table (the default one and one per VRF) has a `MainRIB` ([rib.go](.
   addresses but never programs them itself.
 - **Redistribution** works on what is selected in the RIB. For example, `redistribute ospf`
   in BGP originates the OSPF routes that won the RIB.
+- **A PPPoE client's default route** (`ppp default-route`) is a candidate of protocol
+  `pppoe`, distance 19, while the session is up. It forwards and does nothing else: see
+  [home-router.md](home-router.md#pppoe).
 - **`no fib-install`** keeps all of this but writes nothing to the kernel. Use it for
   route servers, or for testing on a workstation.
 
@@ -62,6 +65,7 @@ What can carry a next hop:
 | Static, OSPF, IS-IS, DHCP and so on, the default route included | Yes |
 | BGP | Yes, since after 0.3.0 ([upgrade note](upgrades.md#next-hops-reached-through-bgp-routes)) |
 | BGP default route | No: it would make every next hop reachable. |
+| Default route of a PPPoE session (`pppoe`) | Only while another protocol's default (not BGP's) stands behind it; the next hop is then reached through the session. By itself the session's default carries no next hop. |
 | `Null0`, `unreachable`, `prohibit` | No: the next hop is unreachable, also when a less specific route exists. |
 | VPN, EVPN or WireGuard route | No, in the same way. |
 

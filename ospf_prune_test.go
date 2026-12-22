@@ -52,3 +52,25 @@ func TestOSPFFloodCompletesLoading(t *testing.T) {
 		t.Fatalf("state %s, %d requests", nbrStateNames[n.state], len(n.lsReq))
 	}
 }
+
+// The last LSA requested from one neighbor often arrives from another one first. The
+// adjacency must then become Full: nothing is left to request, so no timer would do it later.
+func TestOSPF6LastRequestAnsweredByAnother(t *testing.T) {
+	k := lsa6Key{Type: lsa6Router, Adv: 4}
+	for _, c := range []struct {
+		name string
+		got  int32
+		want int
+		rxmt int
+	}{{"the requested copy", 2, nbrFull, 0}, {"a newer copy", 3, nbrFull, 1}, {"an older copy", 1, nbrLoading, 0}} {
+		i, other := &ospf6Iface{ifc: &ifaceInfo{Name: "b"}, p2p: true}, &ospf6Iface{ifc: &ifaceInfo{Name: "a"}, p2p: true}
+		n := &ospf6Nbr{ifc: i, rid: 4, state: nbrLoading, lsReq: map[lsa6Key]*lsa6{k: {lsa6Key: k, Seq: 2}}, rxmt: map[lsa6Key]*lsa6{}}
+		from := &ospf6Nbr{ifc: other, rid: 1, state: nbrFull, lsReq: map[lsa6Key]*lsa6{}, rxmt: map[lsa6Key]*lsa6{}}
+		i.nbrs, other.nbrs = map[uint32]*ospf6Nbr{4: n}, map[uint32]*ospf6Nbr{1: from}
+		o := &OSPF6{log: discardLogger(), ifaces: []*ospf6Iface{i, other}}
+		o.flood(&lsa6{lsa6Key: k, Seq: c.got, raw: make([]byte, 24)}, from)
+		if n.state != c.want || len(n.rxmt) != c.rxmt {
+			t.Errorf("%s: state %s, %d to send on; want %s, %d", c.name, nbrStateNames[n.state], len(n.rxmt), nbrStateNames[c.want], c.rxmt)
+		}
+	}
+}

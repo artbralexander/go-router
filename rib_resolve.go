@@ -32,6 +32,8 @@ import (
 //     used in its place;
 //   - a default route learned by BGP: it would make every next hop reachable. A
 //     connected, static or IGP default route does count;
+//   - the default route of a PPPoE session, unless another default stands behind it
+//     (carrierOf in pppoe_route.go);
 //   - any BGP route, when the address is on a connected network: it is a neighbor;
 //   - any BGP route, for a labelled packet (labeled unicast, VPN transport): the router
 //     at the other end of a plain BGP route has not allocated the label. The LU route
@@ -108,7 +110,7 @@ func (r *Route) better(o *Route) bool {
 // both the IGP and iBGP, whose next hop is itself). Caller holds mu.
 func (m *MainRIB) excluded(r *Route) bool {
 	e := m.table[r.Prefix]
-	if e == nil || e.sel == nil {
+	if e == nil || e.sel == nil || e.sel.Proto == protoPPPoE { // it would keep itself alive (carrierOf)
 		return true
 	}
 	return e.sel.Proto != "connected" && (e.sel.Proto == r.Proto || !e.sel.better(r))
@@ -161,8 +163,8 @@ func (m *MainRIB) coverRoutes(a netip.Addr) []*Route {
 		if err != nil {
 			continue
 		}
-		if e := m.table[p]; e != nil && e.sel != nil {
-			out = append(out, e.sel)
+		if e := m.table[p]; e != nil && e.carrier != nil {
+			out = append(out, e.carrier)
 		}
 	}
 	return out
@@ -244,7 +246,7 @@ func (x *resolver) path(out *resolved, a netip.Addr, r *Route, pa PathNH, igp bo
 			return
 		}
 		h.onlink = false
-		if r.Proto == "static" || r.Proto == "leak" {
+		if r.Proto == "static" || r.Proto == "leak" || r.Proto == protoPPPoE {
 			h.Addr = a // a destination routed to an interface is itself the neighbor there
 		}
 	case pa.Ifindex != 0 || pa.Addr.IsLinkLocalUnicast():
