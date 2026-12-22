@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -1169,5 +1170,19 @@ func TestLANGuardLargeLists(t *testing.T) {
 	}
 	if _, err := parseIOS(guardL2Text + b.String() + "ip arp inspection filter BIG vlan 10\n"); err == nil {
 		t.Error("more entries than fit accepted")
+	}
+}
+
+// Under VPP every port a guard applies to is forwarded by the kernel, where the program is.
+func TestLANGuardPortsStayInTheKernelOnVPP(t *testing.T) {
+	c := guardConf(t, guardAllText+"interface eth5\n bridge-group 3\n ip verify source\nip dhcp snooping bridge 3\ndataplane vpp\n port eth1 af-packet v1\n port eth2 af-packet v2\n port eth3 af-packet v3\n port eth4 af-packet v4\n port eth5 af-packet v5\n")
+	modes, ports := vppPortModes(c), planGuard(c).enforced()
+	if !slices.Contains(ports, "eth5") || !slices.Contains(ports, "eth2") {
+		t.Fatalf("guarded: %v", ports)
+	}
+	for _, p := range ports {
+		if modes[p] == "" {
+			t.Errorf("%s is guarded but forwarded by VPP", p)
+		}
 	}
 }
