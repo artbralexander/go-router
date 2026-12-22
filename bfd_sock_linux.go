@@ -34,12 +34,32 @@ func bfdListenControl(network, address string, c syscall.RawConn) error {
 		f := int(fd)
 		_ = syscall.SetsockoptInt(f, syscall.IPPROTO_IP, syscall.IP_RECVTTL, 1)
 		_ = syscall.SetsockoptInt(f, syscall.IPPROTO_IPV6, 51, 1) // IPV6_RECVHOPLIMIT
+		_ = syscall.SetsockoptInt(f, syscall.IPPROTO_IP, syscall.IP_PKTINFO, 1)
+		_ = syscall.SetsockoptInt(f, syscall.IPPROTO_IPV6, 49, 1) // IPV6_RECVPKTINFO
 		serr = syscall.SetsockoptInt(f, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
 	})
 	if err != nil {
 		return err
 	}
 	return serr
+}
+
+// bfdIfindex is the interface a packet arrived on, 0 when unknown. For a packet in a VRF
+// it is the VRF's member interface, or the VRF device for a packet of the router itself.
+func bfdIfindex(oob []byte) int {
+	msgs, err := syscall.ParseSocketControlMessage(oob)
+	if err != nil {
+		return 0
+	}
+	for _, m := range msgs {
+		switch {
+		case m.Header.Level == syscall.IPPROTO_IPV6 && m.Header.Type == 50 && len(m.Data) >= 20: // IPV6_PKTINFO
+			return int(*(*int32)(unsafe.Pointer(&m.Data[16])))
+		case m.Header.Level == syscall.IPPROTO_IP && m.Header.Type == syscall.IP_PKTINFO && len(m.Data) >= 4:
+			return int(*(*int32)(unsafe.Pointer(&m.Data[0])))
+		}
+	}
+	return 0
 }
 
 // bfdTTL extracts the TTL or hop limit from the ancillary data, -1 when absent.

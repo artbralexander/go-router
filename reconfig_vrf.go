@@ -148,6 +148,12 @@ func (r *Router) vrfUnit(name string) *unit {
 		policyChanged := !jsonEqual(old.Policy, c.Policy)
 		if v.bgp != nil && c.BGP != nil {
 			r.vrfs.setPolicy(c.policy)
+			if needBFD(c) {
+				r.ensureBFD(c)
+				v.bgp.mu.Lock()
+				v.bgp.bfd = r.bfd
+				v.bgp.mu.Unlock()
+			}
 			if err := v.bgp.reconfigure(c.vrfBGPConfig(&vc), c.policy, policyChanged); err != nil {
 				return err
 			}
@@ -224,6 +230,9 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 			r.gr.join(v.bgp) // graceful restart (bgp_grrestart.go)
 		}
 		v.bgp.pol = c.policy
+		if needBFD(c) {
+			r.ensureBFD(c)
+		}
 		v.bgp.bfd = r.bfd
 		if md := r.bgp.mdns.Load(); md != nil {
 			md.attach(v.bgp)

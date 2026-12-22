@@ -448,8 +448,8 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 
 | Command | Shows |
 |---|---|
-| `show bfd peers` | BFD peers |
-| `show bfd peers brief` | Brief peer list |
+| `show bfd peers` | BFD peers, each with its VRF and, when it is bound to one, its interface |
+| `show bfd peers brief` | Brief peer list with the VRF of each session |
 | `show bfd peers counters` | Packet and event counters |
 | `show bfd peer WORD` | Peer address |
 

@@ -158,3 +158,16 @@ denied every IPv4 route.
   per-family meaning, as on IOS and FRR: a `prefix-list` under `address-family ipv4
   unicast` no longer filters IPv6 routes. If you relied on one line filtering every family,
   move it under `router bgp`.
+
+### BFD in VRFs
+
+**Changed after 0.3.0.** `bfd` on a neighbor under `address-family ipv4|ipv6 vrf NAME` now runs
+its session in the VRF. Before, the session was opened in the default table, where it could not
+come up (or reached a peer with the same address there). Saved configurations need no change,
+but such a session now comes up and then resets the neighbor when it fails, as configured.
+`bfd` on a VRF neighbor or in a peer group is also enough to start BFD now; before, something
+else had to need it.
+
+`show bfd peers` and `/api/bfd` name the VRF of a session bound to a VRF device as its `VRF`,
+not as its interface. `peer X interface VRFNAME` under `bfd` still loads and means the same;
+`peer X vrf VRFNAME` is the new way to write it.

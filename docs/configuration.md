@@ -723,7 +723,7 @@ After the prefix comes where the traffic goes, then options in any order:
 | `tag N` | 1-4294967295. Carried into the RIB and shown by `show ip route PREFIX`. |
 | `name WORD` | A label, shown by `show ip route PREFIX` and `show ip static route`. |
 | `nexthop-vrf NAME` | The interface or next hop is in another table: a VRF, or `default` for the global table (FRR's syntax). |
-| `bfd [multi-hop] [source A] [profile P]` | The line is used only while BFD to the next hop is up. In a VRF (`ip route vrf NAME ...`) the session's socket is bound to the VRF device, so its packets use the VRF's table; `show bfd peers` shows the VRF as the interface. |
+| `bfd [multi-hop] [source A] [profile P]` | The line is used only while BFD to the next hop is up. In a VRF (`ip route vrf NAME ...`) the session's socket is bound to the VRF device, so its packets use the VRF's table; `show bfd peers` shows the VRF. |
 
 **How the lines of one prefix combine.** A line can forward when its track object and
 BFD session (if any) are up, its interface exists and is up, and its next hop resolves.
@@ -2029,6 +2029,7 @@ bfd
   detect-multiplier 5
   passive-mode
  peer fe80::1 interface eth0
+ peer 10.0.0.2 vrf red
 interface eth0
  ip ospf bfd
  ipv6 ospf bfd
@@ -2037,14 +2038,18 @@ router bgp 65000
  neighbor 10.0.0.2 bfd profile fast
 ```
 
-`peer` takes `multihop`, `local-address` and `interface` (a link-local peer needs the
-interface; a multihop peer needs the local address). Under `peer` and `profile`:
+`peer` takes `multihop`, `local-address`, `interface` and `vrf`, in this order (a link-local
+peer needs the interface; a multihop peer needs the local address). `vrf NAME` puts the
+session in that VRF, which must be defined; with an `interface` it is not needed, because
+the session is in the interface's VRF. The same address in two VRFs is two peers. Under `peer` and `profile`:
 `detect-multiplier`, `receive-interval`, `transmit-interval` (milliseconds),
 `passive-mode`, `shutdown`; a peer also takes `profile NAME`, `description` (or `label`) and,
 for multihop, `minimum-ttl`.
 `neighbor X fall-over bfd` is the same as `neighbor X bfd`. JSON uses a top-level `bfd`
 object with `profiles` and `peers`, `"bfd": true` on OSPF and IS-IS interfaces, and
-`"bfd": true, "bfd_profile": "NAME"` on a BGP neighbor. See [routing.md](routing.md#bfd).
+`"bfd": true, "bfd_profile": "NAME"` on a BGP neighbor. A neighbor under `address-family
+ipv4|ipv6 vrf NAME` takes the same `bfd` options, and its session runs in that VRF. See
+[routing.md](routing.md#bfd).
 
 ## BFD echo and demand mode
 
@@ -2066,7 +2071,8 @@ within detect-multiplier echo intervals takes the session down (diagnostic "echo
 failed"). While echo runs, control packets slow to one per second. Returned packets have our
 own source address, so the interface needs `accept_local=1` and `rp_filter=0`; the router sets
 them (in a container, set them in the compose file). Echo receive-interval is what we advertise
-for looping the peer's echo packets.
+for looping the peer's echo packets. In a VRF the same two settings are made on the VRF
+device as well.
 
 Demand mode (RFC 5880 6.6, needs echo) asks the peer to stop periodic control packets while
 echo watches the path. A Poll Sequence every two detection times proves the peer is alive, and

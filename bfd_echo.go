@@ -138,7 +138,7 @@ func (b *BFD) echoTick(s *bfdSession, now time.Time) []func() {
 }
 
 // receiveEcho handles a returned echo packet.
-func (b *BFD) receiveEcho(data []byte) {
+func (b *BFD) receiveEcho(data []byte, in bfdArrival) {
 	disc, _, ok := decodeEcho(data)
 	if !ok {
 		return
@@ -146,6 +146,9 @@ func (b *BFD) receiveEcho(data []byte) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if s := b.byDisc[disc]; s != nil && s.echoActive {
+		if ok, _ := b.takes(s, in, time.Now()); !ok {
+			return // a packet of another VRF
+		}
 		s.echoRxCnt++
 		s.echoDetectAt = time.Now().Add(s.echoDetectTime())
 	}

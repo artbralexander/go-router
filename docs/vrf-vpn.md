@@ -70,6 +70,26 @@ Each table selection defaults independently to the global table. See
 [GRE](configuration.md#point-to-point-gre), [PPPoE](configuration.md#pppoe)
 and [DHCP in VRFs](home-router.md#services-in-vrfs) for examples and limits.
 
+## BFD in VRFs
+
+`neighbor X bfd` under `address-family ipv4|ipv6 vrf NAME`, `ip route vrf NAME ... bfd` and
+`peer X vrf NAME` under `bfd` run their sessions in the VRF. VRFs with overlapping addresses
+do not disturb each other: the VRF a packet arrived in decides which session gets it.
+`show bfd peers` names the VRF. See [routing.md](routing.md#bfd).
+
+```
+vrf definition red
+interface eth1
+ vrf forwarding red
+ ip address 192.0.2.1 255.255.255.0
+router bgp 65000
+ address-family ipv4 vrf red
+  neighbor 192.0.2.2 remote-as 65001
+  neighbor 192.0.2.2 update-source eth1
+  neighbor 192.0.2.2 bfd
+  neighbor 192.0.2.2 activate
+```
+
 ## Address families
 
 | Command | Family | Wire format |
@@ -268,8 +288,8 @@ The API exposes the same data: `GET /api/vrfs`, plus `?vrf=NAME` on `/api/rib`,
 
 MPLS forwarding, including VPNs over LDP, is covered by [lab/mpls](../lab/mpls/run.sh).
 
-Not covered by the labs:
-- BGP sessions with CEs inside a VRF. The unit tests cover leaking with CE paths, but not the VRF-bound TCP session itself.
+BGP sessions with neighbors inside VRFs, with BFD and with the same addresses in every VRF,
+are covered by [lab/bfdvrf](../lab/bfdvrf/verify.sh).
 
 ## Route Target Constraints
 

@@ -666,6 +666,11 @@ func parseConfig(data []byte) (*Config, error) {
 		if err := validateBFD(c.BFD); err != nil {
 			return nil, err
 		}
+		for _, p := range c.BFD.Peers {
+			if p.VRF != "" && !slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.Name == p.VRF }) {
+				return nil, fmt.Errorf("bfd peer %s: vrf %s is not defined", p.Address, p.VRF)
+			}
+		}
 	}
 	{
 		l2 := c.L2

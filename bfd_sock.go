@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net"
 	"net/netip"
+	"syscall"
 )
 
 // udpBFDSender sends from a fixed source port in 49152-65535 (RFC 5881 4).
@@ -30,6 +32,11 @@ func dialBFD(peer, local netip.Addr, iface string, multi bool) (bfdSender, error
 	if !local.IsValid() && peer.IsLinkLocalUnicast() && iface != "" {
 		local = linkLocalOf(iface)
 	}
+	if iface != "" {
+		if _, err := net.InterfaceByName(iface); err != nil {
+			return nil, fmt.Errorf("bfd dial %s: device %s does not exist", peer, iface)
+		}
+	}
 	var lastErr error
 	for try := 0; try < 20; try++ {
 		d := net.Dialer{Control: bfdControl(iface), LocalAddr: &net.UDPAddr{Port: 49152 + rand.Intn(16384)}}
@@ -44,6 +51,9 @@ func dialBFD(peer, local netip.Addr, iface string, multi bool) (bfdSender, error
 		c, err := d.Dial("udp", raddr.String())
 		if err != nil {
 			lastErr = err
+			if !errors.Is(err, syscall.EADDRINUSE) {
+				break // another port would not help
+			}
 			continue
 		}
 		u := c.(*net.UDPConn)
@@ -55,13 +65,13 @@ func dialBFD(peer, local netip.Addr, iface string, multi bool) (bfdSender, error
 
 type udpBFDListener struct{ c *net.UDPConn }
 
-func (l *udpBFDListener) Recv() ([]byte, netip.Addr, int, error) {
-	buf, oob := make([]byte, 1500), make([]byte, 128)
+func (l *udpBFDListener) Recv() ([]byte, netip.Addr, int, int, error) {
+	buf, oob := make([]byte, 1500), make([]byte, 256)
 	n, on, _, ap, err := l.c.ReadMsgUDPAddrPort(buf, oob)
 	if err != nil {
-		return nil, netip.Addr{}, -1, err
+		return nil, netip.Addr{}, -1, 0, err
 	}
-	return buf[:n], ap.Addr(), bfdTTL(oob[:on]), nil
+	return buf[:n], ap.Addr(), bfdTTL(oob[:on]), bfdIfindex(oob[:on]), nil
 }
 func (l *udpBFDListener) Close() { l.c.Close() }
 
@@ -91,9 +101,14 @@ func linkLocalOf(iface string) netip.Addr {
 	return netip.Addr{}
 }
 
-// routeSource returns the local address the kernel would use to reach peer.
-func routeSource(peer netip.Addr) netip.Addr {
-	c, err := net.Dial("udp", netip.AddrPortFrom(peer, bfdPortMulti).String())
+// routeSource returns the local address the kernel would use to reach peer in a VRF ("" for
+// the default table).
+func routeSource(peer netip.Addr, vrf string) netip.Addr {
+	d := net.Dialer{}
+	if vrf != "" {
+		d.Control = bfdControl(vrf)
+	}
+	c, err := d.Dial("udp", netip.AddrPortFrom(peer, bfdPortMulti).String())
 	if err != nil {
 		return netip.Addr{}
 	}

@@ -214,7 +214,7 @@ h2bfd() { ip netns exec h2 bgprouter -config /tmp/h2.conf >/tmp/h2.log 2>&1 & h2
 h2bfd
 conf "ip route vrf red 10.70.0.0 255.255.0.0 10.3.0.10 bfd"
 wait_for 20 "the BFD session in vrf red comes up" sh -c 'bgprouter cli -c "show bfd peers brief" | grep -F 10.3.0.10 | grep -q up'
-check "the session's socket is bound to the VRF device" sh -c 'bgprouter cli -c "show bfd peers" | grep -A3 "peer 10.3.0.10" | grep -q "interface red"'
+check "the session is in vrf red" sh -c 'bgprouter cli -c "show bfd peers" | grep "peer 10.3.0.10" | grep -q "vrf red"'
 wait_for 10 "the route is in vrf red's table while BFD is up" sh -c 'ip route show vrf red 10.70.0.0/16 | grep -q "via 10.3.0.10"'
 check "traffic in vrf red follows it" ping -c2 -W1 -I red 10.70.0.1
 check "the default table has no such route" sh -c '! ip route show 10.70.0.0/16 | grep -q via'

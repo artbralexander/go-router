@@ -81,6 +81,7 @@ func openOSPF6Socket(ifc *ifaceInfo) (pktConn, error) { return nil, errNotLinux 
 
 func bfdListenControl(network, address string, c syscall.RawConn) error        { return nil }
 func bfdTTL([]byte) int                                                        { return -1 }
+func bfdIfindex([]byte) int                                                    { return 0 }
 func bfdControl(string) func(network, address string, c syscall.RawConn) error { return nil }
 
 func bgpDialControl(_ string, _ netip.Addr, _ string, _ int, _ int, ao ...*TCPAOConfig) func(network, address string, c syscall.RawConn) error {

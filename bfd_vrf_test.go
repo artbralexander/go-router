@@ -1,0 +1,340 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// vrfBFD is an engine on a pretend host: eth1 is in VRF red, eth2 in blue, eth0 in none.
+// Devices can be removed from the map. Dialled sockets are recorded by device.
+type vrfBFD struct {
+	*BFD
+	devs   map[string]string // device -> its VRF
+	dialed []string
+}
+
+func newVRFBFD(t *testing.T, cfg *BFDConfig) *vrfBFD {
+	t.Helper()
+	b := &vrfBFD{BFD: newBFD(cfg), devs: map[string]string{"eth0": "", "eth1": "red", "eth2": "blue", "red": "red", "blue": "blue"}}
+	b.log = discardLogger()
+	b.srcFor = func(netip.Addr, string) netip.Addr { return netip.Addr{} }
+	b.vrfOf = func(dev string) (string, bool) { v, ok := b.devs[dev]; return v, ok }
+	b.egress = nil
+	b.dial = func(peer, local netip.Addr, iface string, multi bool) (bfdSender, error) {
+		b.dialed = append(b.dialed, iface)
+		return &bfdMemSender{w: &bfdWire{mgrs: map[netip.Addr]*BFD{}}, local: local, peer: peer, multi: multi}, nil
+	}
+	return b
+}
+
+// forget drops the remembered answers about devices, as a second passing does.
+func (b *vrfBFD) forget() {
+	for _, s := range b.sessions {
+		s.vrfAt, s.viaAt = time.Time{}, time.Time{}
+	}
+}
+
+func (b *vrfBFD) in(vrf string) bfdArrival { return bfdArrival{vrf: vrf, known: true} }
+
+func (b *vrfBFD) states() string {
+	var out []string
+	for _, p := range b.Status().Peers {
+		out = append(out, p.VRF+"/"+p.Interface+"="+p.State)
+	}
+	return strings.Join(out, " ")
+}
+
+// The same peer address in two VRFs and the default table is three sessions, and a packet
+// only reaches the one of the VRF it arrived in, whatever discriminator it carries.
+func TestBFDSamePeerInTwoVRFs(t *testing.T) {
+	for _, multi := range []bool{false, true} {
+		for _, addr := range []string{"192.0.2.2", "2001:db8::2"} {
+			b := newVRFBFD(t, nil)
+			peer := ip(addr)
+			ups := map[string]int{}
+			for _, dev := range []string{"", "red", "blue"} {
+				b.Watch(peer, netip.Addr{}, dev, multi, "", func(up bool) { ups[dev]++ })
+			}
+			if fmt.Sprint(b.dialed) != "[ red blue]" {
+				t.Fatalf("sockets bound to %q", b.dialed)
+			}
+			pkt := func(state uint8, your uint32) []byte {
+				p := bfdPacket{Version: 1, State: state, DetectMult: 3, MyDisc: 99, YourDisc: your, DesiredMinTx: 1000000, RequiredMinRx: 1000000}
+				return p.encode()
+			}
+			b.receiveIn(pkt(bfdDown, 0), peer, multi, 255, b.in("red"))
+			if got := b.states(); got != "/=Down blue/=Down red/=Init" {
+				t.Fatalf("multi %v %s: Down in red: %s", multi, addr, got)
+			}
+			disc := func(dev string) uint32 { return b.sessions[bfdKey{peer, netip.Addr{}, dev, multi}].myDisc }
+			b.receiveIn(pkt(bfdInit, disc("blue")), peer, multi, 255, b.in("blue"))
+			b.receiveIn(pkt(bfdInit, disc("")), peer, multi, 255, b.in(""))
+			b.receiveIn(pkt(bfdInit, disc("red")), peer, multi, 255, b.in("red"))
+			if got := b.states(); got != "/=Up blue/=Up red/=Up" || ups["red"] != 1 || ups["blue"] != 1 || ups[""] != 1 {
+				t.Fatalf("all up: %s %v", got, ups)
+			}
+			for _, from := range []string{"", "blue"} {
+				b.receiveIn(pkt(bfdDown, disc("red")), peer, multi, 255, b.in(from))
+			}
+			b.receiveIn(pkt(bfdDown, disc("")), peer, multi, 255, b.in("red"))
+			b.receiveIn(pkt(bfdDown, 0), peer, multi, 255, b.in("green"))
+			if got := b.states(); got != "/=Up blue/=Up red/=Up" {
+				t.Fatalf("a packet of another VRF was accepted: %s", got)
+			}
+			b.receiveIn(pkt(bfdDown, disc("blue")), peer, multi, 255, b.in("blue"))
+			if got := b.states(); got != "/=Up blue/=Down red/=Up" {
+				t.Fatalf("Down in blue: %s", got)
+			}
+		}
+	}
+}
+
+// A session named by an interface is in the interface's VRF, now and after it moves.
+func TestBFDInterfaceSessionFollowsVRF(t *testing.T) {
+	b := newVRFBFD(t, nil)
+	peer := ip("fe80::2")
+	b.Watch(peer, netip.Addr{}, "eth1", false, "", func(bool) {})
+	b.Watch(peer, netip.Addr{}, "eth2", false, "", func(bool) {})
+	pkt := (&bfdPacket{Version: 1, State: bfdDown, DetectMult: 3, MyDisc: 5}).encode()
+	b.receiveIn(pkt, peer, false, 255, b.in("red"))
+	if got := b.states(); got != "blue/eth2=Down red/eth1=Init" {
+		t.Fatal(got)
+	}
+	b.devs["eth2"] = "green"
+	b.forget()
+	b.receiveIn(pkt, peer, false, 255, b.in("blue"))
+	b.receiveIn(pkt, peer, false, 255, b.in("green"))
+	if got := b.states(); got != "green/eth2=Init red/eth1=Init" {
+		t.Fatal(got)
+	}
+	// the interface is gone: nothing that arrives can be for its session, not even in
+	// the default table
+	delete(b.devs, "eth1")
+	b.forget()
+	s := b.sessions[bfdKey{peer, netip.Addr{}, "eth1", false}]
+	rx := s.rxCount
+	b.receiveIn(pkt, peer, false, 255, b.in(""))
+	b.receiveIn(pkt, peer, false, 255, b.in("red"))
+	if s.rxCount != rx {
+		t.Error("a session whose device is gone took a packet")
+	}
+	b.devs["eth1"] = "red"
+	b.forget()
+	b.receiveIn(pkt, peer, false, 255, b.in("red"))
+	if s.rxCount != rx+1 {
+		t.Error("the device returned, the session does not receive")
+	}
+}
+
+// Route leaking: the default table reaches the peer through an interface in red, so the
+// answers arrive in red. A session of red itself still comes first.
+func TestBFDPeerThroughLeakedRoute(t *testing.T) {
+	b := newVRFBFD(t, nil)
+	b.egress = func(peer netip.Addr, vrf string) string {
+		if vrf == "" && peer == ip("192.0.2.2") {
+			return "eth1"
+		}
+		return ""
+	}
+	pkt := (&bfdPacket{Version: 1, State: bfdDown, DetectMult: 3, MyDisc: 5}).encode()
+	b.Watch(ip("192.0.2.2"), netip.Addr{}, "", false, "", func(bool) {})
+	b.receiveIn(pkt, ip("192.0.2.2"), false, 255, b.in("blue"))
+	if got := b.states(); got != "/=Down" {
+		t.Fatalf("a packet from blue: %s", got)
+	}
+	b.receiveIn(pkt, ip("192.0.2.2"), false, 255, b.in("red"))
+	if got := b.states(); got != "/=Init" {
+		t.Fatalf("the answer that arrives in red: %s", got)
+	}
+	b.Watch(ip("192.0.2.2"), netip.Addr{}, "red", false, "", func(bool) {})
+	b.receiveIn(pkt, ip("192.0.2.2"), false, 255, b.in("red"))
+	if got := b.states(); got != "/=Init red/=Init" {
+		t.Fatalf("with a session in red: %s", got)
+	}
+}
+
+func TestBFDEchoStaysInVRF(t *testing.T) {
+	b := newVRFBFD(t, nil)
+	b.Watch(ip("192.0.2.2"), netip.Addr{}, "red", false, "", func(bool) {})
+	s := b.sessions[bfdKey{ip("192.0.2.2"), netip.Addr{}, "red", false}]
+	s.echoActive = true
+	b.receiveEcho(encodeEcho(s.myDisc, 1), b.in("blue"))
+	b.receiveEcho(encodeEcho(s.myDisc, 1), b.in(""))
+	if s.echoRxCnt != 0 {
+		t.Error("an echo packet of another VRF counted")
+	}
+	b.receiveEcho(encodeEcho(s.myDisc, 1), b.in("red"))
+	if s.echoRxCnt != 1 {
+		t.Error("the session's own echo packet did not count")
+	}
+}
+
+// The error of every attempt has another source port in it, yet it is one problem.
+func TestBFDDialErrorLoggedOnce(t *testing.T) {
+	b := newVRFBFD(t, nil)
+	var log bytes.Buffer
+	b.log = slog.New(slog.NewTextHandler(&log, nil))
+	port, fail := 50000, error(syscall.EADDRNOTAVAIL)
+	b.dial = func(peer, local netip.Addr, iface string, multi bool) (bfdSender, error) {
+		if fail == nil {
+			return &bfdMemSender{local: local, peer: peer, w: &bfdWire{}}, nil
+		}
+		port++
+		return nil, fmt.Errorf("bfd dial %s: %w", peer, &net.OpError{Op: "dial", Net: "udp",
+			Source: &net.UDPAddr{Port: port}, Err: os.NewSyscallError("bind", fail)})
+	}
+	now := time.Now()
+	b.Watch(ip("192.0.2.2"), ip("192.0.2.1"), "red", false, "", func(bool) {})
+	run := func(secs int) (n int) {
+		log.Reset()
+		for range secs {
+			now = now.Add(time.Second)
+			b.tick(now)
+		}
+		return strings.Count(log.String(), "cannot open session socket")
+	}
+	if n := strings.Count(log.String(), "cannot open"); n != 1 {
+		t.Fatalf("first failure: %d lines", n)
+	}
+	if n := run(60); n != 0 || port < 50050 {
+		t.Errorf("a minute of the same failure: %d lines, last port %d", n, port)
+	}
+	if n := run(600); n < 1 || n > 3 {
+		t.Errorf("ten more minutes: %d lines, want a reminder now and then", n)
+	}
+	fail = syscall.ENODEV
+	if n := run(5); n != 1 {
+		t.Errorf("another problem: %d lines", n)
+	}
+	fail = nil
+	if run(3); strings.Count(log.String(), "session socket open again") != 1 {
+		t.Errorf("recovery is not logged: %s", log.String())
+	}
+	if k := bfdErrKind(errors.New("x")); k != "x" {
+		t.Error(k)
+	}
+}
+
+// A BGP neighbor's BFD sessions are in the VRF of its BGP instance, and follow the address
+// of the update-source interface.
+func TestBGPNeighborBFDInVRF(t *testing.T) {
+	addrs := []netip.Addr{ip("192.0.2.1")}
+	old := interfaceAddrs
+	interfaceAddrs = func(name string) ([]netip.Addr, error) {
+		if name != "eth1" || len(addrs) == 0 {
+			return nil, fmt.Errorf("no interface %s", name)
+		}
+		return addrs, nil
+	}
+	defer func() { interfaceAddrs = old }()
+	b := newVRFBFD(t, nil)
+	p := &Peer{bgp: &BGP{bfd: b.BFD, vrf: "red", log: discardLogger()}, addr: ip("192.0.2.2"), cfg: NeighborConfig{BFD: true, LocalAddress: "eth1"}}
+	stop := p.watchBFD()
+	has := func(local string, multi bool) {
+		t.Helper()
+		if len(b.sessions) != 1 || b.sessions[bfdKey{p.addr, ip(local), "red", multi}] == nil {
+			t.Fatalf("want one session from %s in red, have %v", local, b.states())
+		}
+	}
+	has("192.0.2.1", false)
+	stop = p.followBFD(stop)
+	has("192.0.2.1", false)
+	addrs = nil // the interface is gone: the session waits for it
+	stop = p.followBFD(stop)
+	has("192.0.2.1", false)
+	addrs = []netip.Addr{ip("192.0.2.9")}
+	stop = p.followBFD(stop)
+	has("192.0.2.9", false)
+	stop()
+	p.cfg.EBGPMultihop = 4
+	stop = p.watchBFD()
+	has("192.0.2.9", true)
+	if stop(); len(b.sessions) != 0 {
+		t.Error("sessions left behind")
+	}
+}
+
+func TestBFDPeerVRFConfig(t *testing.T) {
+	text := "router-id 1.1.1.1\nvrf definition red\n!\nbfd\n peer 192.0.2.2 vrf red\n  detect-multiplier 4\n" +
+		" peer 192.0.2.2\n peer 192.0.2.3 interface eth1 vrf red\n peer 198.51.100.9 multihop local-address 192.0.2.1 vrf red\n  minimum-ttl 200\n"
+	c, err := parseIOS(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.BFD.Peers) != 4 || c.BFD.Peers[0].VRF != "red" || c.BFD.Peers[1].VRF != "" || c.BFD.Peers[3].VRF != "red" {
+		t.Fatalf("%+v", c.BFD.Peers)
+	}
+	if got := renderIOS(c); !strings.Contains(got, "\n peer 192.0.2.3 interface eth1 vrf red\n") {
+		t.Error(got)
+	}
+	back, err := parseIOS(renderIOS(c))
+	if err != nil || renderIOS(back) != renderIOS(c) {
+		t.Fatalf("round trip: %v", err)
+	}
+	b := newVRFBFD(t, c.BFD)
+	b.init()
+	if fmt.Sprint(b.dialed) != "[red  eth1 red]" {
+		t.Errorf("bound to %q", b.dialed)
+	}
+	for _, bad := range []string{
+		"router-id 1.1.1.1\nbfd\n peer 192.0.2.2 vrf red\n", // not defined
+		// one session written twice: the VRF device used to be named as the interface
+		"router-id 1.1.1.1\nvrf definition red\n!\nbfd\n peer 192.0.2.2 vrf red\n peer 192.0.2.2 interface red\n",
+	} {
+		if _, err := parseIOS(bad); err == nil {
+			t.Errorf("accepted: %s", bad)
+		}
+	}
+	// the old spelling alone still loads
+	if _, err := parseIOS("router-id 1.1.1.1\nvrf definition red\n!\nbfd\n peer 192.0.2.2 interface red\n"); err != nil {
+		t.Error(err)
+	}
+}
+
+// BFD must run when only a VRF's neighbor, or only a peer group, asks for it.
+func TestNeedBFDForVRFNeighborAndGroup(t *testing.T) {
+	for _, body := range []string{
+		" address-family ipv4 vrf red\n  neighbor 192.0.2.2 remote-as 65001\n  neighbor 192.0.2.2 bfd\n  neighbor 192.0.2.2 activate\n",
+		" neighbor G peer-group\n neighbor G bfd\n neighbor 192.0.2.2 remote-as 65001\n neighbor 192.0.2.2 peer-group G\n",
+	} {
+		c, err := parseIOS("router-id 1.1.1.1\nvrf definition red\n rd 65000:1\n!\nrouter bgp 65000\n" + body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !needBFD(c) {
+			t.Errorf("BFD is not started for\n%s", body)
+		}
+	}
+}
+
+func TestShowBFDVRF(t *testing.T) {
+	st := BFDStatus{Peers: []BFDPeerStatus{
+		{Peer: "192.0.2.2", Local: "192.0.2.1", State: "Up", LocalDisc: 1},
+		{Peer: "192.0.2.2", Local: "192.0.2.1", State: "Down", LocalDisc: 2, VRF: "red", Multihop: true},
+		{Peer: "fe80::2", State: "Up", LocalDisc: 3, VRF: "red", Interface: "eth1"},
+	}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/bfd", func(w http.ResponseWriter, _ *http.Request) { json.NewEncoder(w).Encode(st) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	out := &strings.Builder{}
+	c := &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: out, host: "r1"}
+	wantLines(t, cliRun(t, c, out, "show bfd peers"),
+		"peer 192.0.2.2 local-address 192.0.2.1 vrf default",
+		"peer 192.0.2.2 multihop local-address 192.0.2.1 vrf red",
+		"peer fe80::2 vrf red interface eth1")
+	wantLines(t, cliRun(t, c, out, "show bfd peers brief"), "2          192.0.2.1     192.0.2.2    down    red")
+	wantLines(t, cliRun(t, c, out, "show bfd peers counters"), "peer fe80::2 vrf red interface eth1")
+}

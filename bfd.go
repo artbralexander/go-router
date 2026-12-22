@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"net/netip"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -48,6 +49,7 @@ type BFDPeerConf struct {
 	Address      string `json:"address"`
 	LocalAddress string `json:"local_address,omitempty"`
 	Interface    string `json:"interface,omitempty"`
+	VRF          string `json:"vrf,omitempty"`
 	Multihop     bool   `json:"multihop,omitempty"`
 	Profile      string `json:"profile,omitempty"`
 	Description  string `json:"description,omitempty"`
@@ -70,15 +72,16 @@ type bfdSender interface {
 
 // bfdListener receives control packets on the well-known port.
 type bfdListener interface {
-	// Recv returns the packet, its source and the received TTL / hop limit (-1 when unknown).
-	Recv() (data []byte, src netip.Addr, ttl int, err error)
+	// Recv returns the packet, its source, the received TTL / hop limit (-1 when unknown)
+	// and the index of the interface it arrived on (0 when unknown).
+	Recv() (data []byte, src netip.Addr, ttl, ifindex int, err error)
 	Close()
 }
 
 type bfdKey struct {
 	peer  netip.Addr
 	local netip.Addr
-	iface string
+	iface string // the device the sockets are bound to: an interface or a VRF (bfd_vrf.go)
 	multi bool
 }
 
@@ -123,7 +126,16 @@ type bfdSession struct {
 	txAt, detectAt time.Time
 	sender         bfdSender
 	dialErr        error
+	dialWarned     bool // dialErr is in the log
 	dialAt         time.Time
+
+	// what the kernel last said about the session's place (bfd_vrf.go)
+	vrf   string // the VRF of the device in the key
+	vrfOK bool
+	vrfAt time.Time
+	via   string // the VRF of the interface toward the peer
+	viaOK bool
+	viaAt time.Time
 
 	clients map[int]func(up bool)
 
@@ -150,7 +162,13 @@ type BFD struct {
 	listen   func(port int) (bfdListener, error)
 	rnd      *rand.Rand
 	once     sync.Once
-	srcFor   func(peer netip.Addr) netip.Addr
+	srcFor   func(peer netip.Addr, vrf string) netip.Addr
+
+	// VRFs (bfd_vrf.go): the VRF of a device, and the interface toward a peer
+	vrfOf    func(dev string) (string, bool)
+	egress   func(peer netip.Addr, vrf string) string
+	arrivals arrivalCache
+	warned   map[bfdWarnKey]time.Time
 }
 
 func newBFD(cfg *BFDConfig) *BFD {
@@ -159,7 +177,8 @@ func newBFD(cfg *BFDConfig) *BFD {
 	}
 	b := &BFD{cfg: cfg, log: slog.With("proto", "bfd"), sessions: map[bfdKey]*bfdSession{},
 		byDisc: map[uint32]*bfdSession{}, profiles: map[string]BFDProfile{},
-		dial: dialBFD, dialEcho: dialBFDEcho, listen: listenBFD, srcFor: routeSource, rnd: rand.New(rand.NewSource(time.Now().UnixNano()))}
+		dial: dialBFD, dialEcho: dialBFDEcho, listen: listenBFD, srcFor: routeSource,
+		vrfOf: deviceVRF, egress: egressDevice, warned: map[bfdWarnKey]time.Time{}, rnd: rand.New(rand.NewSource(time.Now().UnixNano()))}
 	b.nextDisc = uint32(b.rnd.Int31n(1<<20)) + 1
 	for _, p := range cfg.Profiles {
 		b.profiles[p.Name] = p
@@ -228,7 +247,7 @@ func validateBFD(c *BFDConfig) error {
 		if err := chk("peer "+p.Address, p.BFDProfile); err != nil {
 			return err
 		}
-		k := bfdKey{a, la, p.Interface, p.Multihop}
+		k := p.key()
 		if seen[k] {
 			return fmt.Errorf("bfd peer %s: duplicate", p.Address)
 		}
@@ -305,20 +324,26 @@ func (b *BFD) redial(s *bfdSession, now time.Time) {
 	s.dialAt = now
 	sd, err := b.dial(s.key.peer, s.key.local, s.key.iface, s.key.multi)
 	if err != nil {
-		if s.dialErr == nil || s.dialErr.Error() != err.Error() {
-			b.log.Warn("cannot open session socket, retrying", "peer", s.key.peer, "iface", s.key.iface, "err", err)
+		if b.mayWarn(s.key, bfdErrKind(err), now) {
+			b.log.Warn("cannot open session socket, retrying every second", "peer", s.key.peer, "local", s.key.local, "iface", s.key.iface, "err", err)
+			s.dialWarned = true
 		}
 		s.dialErr = err
 		return
 	}
-	s.dialErr, s.sender = nil, sd
+	if s.dialWarned {
+		b.log.Info("session socket open again", "peer", s.key.peer, "iface", s.key.iface)
+	}
+	s.dialErr, s.dialWarned, s.sender = nil, false, sd
 	if s.echoOn && s.echoer == nil && b.dialEcho != nil {
 		local := s.key.local
 		if !local.IsValid() {
 			local = sd.LocalAddr()
 		}
 		if e, err := b.dialEcho(s.key.peer, local, s.key.iface); err != nil {
-			b.log.Warn("echo unavailable for this session, using control packets only", "peer", s.key.peer, "err", err)
+			if b.mayWarn(s.key, "echo: "+bfdErrKind(err), now) {
+				b.log.Warn("echo unavailable for this session, using control packets only", "peer", s.key.peer, "iface", s.key.iface, "err", err)
+			}
 		} else {
 			s.echoer = e
 		}
@@ -327,10 +352,8 @@ func (b *BFD) redial(s *bfdSession, now time.Time) {
 
 func (b *BFD) addConfigured() {
 	for _, p := range b.cfg.Peers {
-		a, _ := netip.ParseAddr(p.Address)
-		la, _ := netip.ParseAddr(p.LocalAddress)
 		mult, rx, tx, pas, shut := b.resolveParams(p.Profile, p.BFDProfile)
-		s := b.newSession(bfdKey{a, la, p.Interface, p.Multihop}, mult, rx, tx, pas, shut)
+		s := b.newSession(p.key(), mult, rx, tx, pas, shut)
 		s.configured, s.desc, s.profile = true, p.Description, p.Profile
 		b.setEcho(s, p.Profile, p.BFDProfile)
 		if p.MinimumTTL > 0 {
@@ -340,12 +363,14 @@ func (b *BFD) addConfigured() {
 }
 
 // Watch asks BFD to monitor a peer for a client. cb is called (without locks
-// held) whenever the session enters or leaves Up. cancel stops the watch.
+// held) whenever the session enters or leaves Up. cancel stops the watch. iface is the
+// interface toward a single-hop peer; a session in a VRF without one names the VRF
+// device instead (bfd_vrf.go).
 func (b *BFD) Watch(peer, local netip.Addr, iface string, multi bool, profile string, cb func(up bool)) (cancel func()) {
 	if !local.IsValid() && multi && b.srcFor != nil {
 		// Name the session by the address the route would use, so a client that
 		// gives the address and one that does not share one session.
-		local = b.srcFor(peer)
+		local = b.srcFor(peer, iface) // a multihop session names a VRF or nothing
 	}
 	b.mu.Lock()
 	k := bfdKey{peer, local, iface, multi}
@@ -447,8 +472,13 @@ func runAll(fs []func()) {
 	}
 }
 
-// receive handles a control packet that arrived from src on the given port class.
+// receive handles a control packet whose interface is not known.
 func (b *BFD) receive(data []byte, src netip.Addr, multi bool, ttl int) {
+	b.receiveIn(data, src, multi, ttl, bfdArrival{})
+}
+
+// receiveIn handles a control packet that arrived from src on the given port class.
+func (b *BFD) receiveIn(data []byte, src netip.Addr, multi bool, ttl int, in bfdArrival) {
 	p, err := parseBFD(data)
 	if err != nil {
 		return
@@ -462,11 +492,22 @@ func (b *BFD) receive(data []byte, src netip.Addr, multi bool, ttl int) {
 		if s != nil && (s.key.peer != src || s.key.multi != multi) {
 			s = nil
 		}
+		if s != nil {
+			if ok, _ := b.takes(s, in, now); !ok {
+				s = nil // a packet of another VRF
+			}
+		}
 	} else {
-		// Match by peer address; prefer a session that has not learned a discriminator.
+		// Match by VRF and peer address; prefer a session of the packet's own VRF to one
+		// that only leaks into it, then one that has not learned a discriminator.
+		sOwn := false
 		for _, c := range b.sessions {
-			if c.key.peer == src && c.key.multi == multi && (s == nil || (c.remoteDisc == 0 && s.remoteDisc != 0)) {
-				s = c
+			if c.key.peer != src || c.key.multi != multi {
+				continue
+			}
+			ok, own := b.takes(c, in, now)
+			if ok && (s == nil || own && !sOwn || own == sOwn && c.remoteDisc == 0 && s.remoteDisc != 0) {
+				s, sOwn = c, own
 			}
 		}
 	}
@@ -622,15 +663,19 @@ func (b *BFD) Run(ctx context.Context) error {
 		}
 		go func() {
 			for {
-				d, src, ttl, err := ln.Recv()
+				d, src, ttl, idx, err := ln.Recv()
 				if err != nil {
 					return
 				}
-				if port == bfdPortEcho {
-					b.receiveEcho(d)
+				in, ok := b.arrival(idx)
+				if !ok {
 					continue
 				}
-				b.receive(d, src, port == bfdPortMulti, ttl)
+				if port == bfdPortEcho {
+					b.receiveEcho(d, in)
+					continue
+				}
+				b.receiveIn(d, src, port == bfdPortMulti, ttl, in)
 			}
 		}()
 		defer ln.Close()
@@ -657,6 +702,7 @@ func (b *BFD) Run(ctx context.Context) error {
 // BFDPeerStatus is one session as reported by the API.
 type BFDPeerStatus struct {
 	Peer, Local, Interface string
+	VRF                    string // "" for the default table
 	Multihop               bool
 	Description            string
 	State, RemoteState     string
@@ -699,6 +745,9 @@ func (b *BFD) Status() BFDStatus {
 		ps.EchoRxMs, ps.EchoTxMs = float64(s.cfgEchoRx)/1000, float64(s.cfgEchoTx)/1000
 		ps.EchoSent, ps.EchoReceived = s.echoTx, s.echoRxCnt
 		ps.RemoteEchoRxMs = float64(s.remoteEchoRx) / 1000
+		if ps.VRF, _ = b.sessionVRF(s, time.Now()); ps.VRF == s.key.iface {
+			ps.Interface = "" // bound to the VRF, not to an interface
+		}
 		if s.key.local.IsValid() {
 			ps.Local = s.key.local.String()
 		} else if s.sender != nil {
@@ -713,6 +762,9 @@ func (b *BFD) Status() BFDStatus {
 	sort.Slice(st.Peers, func(i, j int) bool {
 		if st.Peers[i].Peer != st.Peers[j].Peer {
 			return st.Peers[i].Peer < st.Peers[j].Peer
+		}
+		if st.Peers[i].VRF != st.Peers[j].VRF {
+			return st.Peers[i].VRF < st.Peers[j].VRF
 		}
 		return st.Peers[i].Interface < st.Peers[j].Interface
 	})
@@ -741,7 +793,12 @@ func needBFD(c *Config) bool {
 	}
 	if c.BGP != nil {
 		for _, n := range c.BGP.Neighbors {
-			if n.BFD {
+			if c.BGP.effective(n).BFD { // also from its peer group
+				return true
+			}
+		}
+		for _, v := range c.VRFs {
+			if v.BGP != nil && slices.ContainsFunc(v.BGP.Neighbors, func(n NeighborConfig) bool { return n.BFD }) {
 				return true
 			}
 		}

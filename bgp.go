@@ -485,21 +485,75 @@ func (p *Peer) remoteAS() uint32 {
 	return p.learnedAS.Load()
 }
 
-// watchBFD registers the neighbor with BFD; a Down report resets the session.
-func (p *Peer) watchBFD() func() {
+// bfdWant lists the BFD sessions the neighbor needs now. They are in the neighbor's
+// VRF: a session with no interface names the VRF device (bfd_vrf.go).
+func (p *Peer) bfdWant() []bfdKey {
 	b := p.bgp.bfd
-	if b == nil || !p.cfg.BFD {
-		return nil
-	}
+	vrf := p.bgp.vrf
 	local, _ := sourceAddr(p.cfg.LocalAddress, p.addr)
 	// FRR uses multihop BFD with GTSM, even on a directly attached link.
 	multi := p.ibgp || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity > 0
 	if p.cfg.BFDMode != "" {
 		multi = p.cfg.BFDMode == "multi-hop"
 	}
-	if multi && !local.IsValid() {
+	if multi && !local.IsValid() && b.srcFor != nil {
+		local = b.srcFor(p.addr, vrf)
+	}
+	keys := []bfdKey{{p.addr, local, vrf, multi}}
+	if p.cfg.BFDMode != "" || p.ibgp || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity != 1 {
+		return keys
+	}
+	// IOS XE uses single-hop BFD for directly connected eBGP even with
+	// TTL security. Use the same key as OSPF so both clients share the
+	// discriminator. Only a session that reached Up can trigger a reset.
+	if !local.IsValid() && b.srcFor != nil {
+		local = b.srcFor(p.addr, vrf)
+	}
+	name := vrf
+	if local.IsValid() {
+		if n := interfaceOwning(local, vrf); n != "" {
+			name = n
+		}
+	}
+	return append(keys, bfdKey{p.addr, local, name, false})
+}
+
+// watchBFD registers the neighbor with BFD; a Down report resets the session.
+func (p *Peer) watchBFD() func() {
+	b := p.bgp.bfd
+	if b == nil || !p.cfg.BFD {
+		return nil
+	}
+	keys := p.bfdWant()
+	if local, _ := sourceAddr(p.cfg.LocalAddress, p.addr); keys[0].multi && !local.IsValid() {
 		p.bgp.log.Warn("bfd multihop needs local-address; session uses the route's source", "peer", p.addr)
 	}
+	return p.watchBFDKeys(b, keys)
+}
+
+// followBFD moves the BFD sessions of a neighbor that is not connected when its source
+// address or interface changed, for example because the interface returned with another
+// address. It returns what stops them, stop when nothing changed.
+func (p *Peer) followBFD(stop func()) func() {
+	b := p.bgp.bfd
+	if b == nil || !p.cfg.BFD {
+		return stop
+	}
+	keys := p.bfdWant()
+	p.mu.Lock()
+	same := slices.Equal(keys, p.bfdKeys)
+	p.mu.Unlock()
+	if same || !keys[0].local.IsValid() && stop != nil {
+		return stop // an address that is missing for a while is no reason to move
+	}
+	next := p.watchBFDKeys(b, keys)
+	if stop != nil {
+		stop()
+	}
+	return next
+}
+
+func (p *Peer) watchBFDKeys(b *BFD, keys []bfdKey) func() {
 	reset := func(up bool) {
 		if up {
 			return
@@ -521,35 +575,18 @@ func (p *Peer) watchBFD() func() {
 			time.AfterFunc(50*time.Millisecond, s.close)
 		}
 	}
-	if multi && !local.IsValid() && b.srcFor != nil {
-		local = b.srcFor(p.addr)
+	var cancels []func()
+	for _, k := range keys {
+		cancels = append(cancels, b.Watch(k.peer, k.local, k.iface, k.multi, p.cfg.BFDProfile, reset))
 	}
-	key := bfdKey{p.addr, local, "", multi}
-	cancel := b.Watch(p.addr, local, "", multi, p.cfg.BFDProfile, reset)
 	p.mu.Lock()
-	p.bfdKeys = []bfdKey{key}
+	p.bfdKeys = keys
 	p.mu.Unlock()
-	if p.cfg.BFDMode != "" || p.ibgp || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity != 1 {
-		return cancel
-	}
-	// IOS XE uses single-hop BFD for directly connected eBGP even with
-	// TTL security. Use the same key as OSPF so both clients share the
-	// discriminator. Only a session that reached Up can trigger a reset.
-	if !local.IsValid() && b.srcFor != nil {
-		local = b.srcFor(p.addr)
-	}
-	var name string
-	if local.IsValid() {
-		_, _, _, idx := localAddrsFor(local)
-		if ifc, err := net.InterfaceByIndex(idx); err == nil {
-			name = ifc.Name
+	return func() {
+		for _, c := range cancels {
+			c()
 		}
 	}
-	single := b.Watch(p.addr, local, name, false, p.cfg.BFDProfile, reset)
-	p.mu.Lock()
-	p.bfdKeys = append(p.bfdKeys, bfdKey{p.addr, local, name, false})
-	p.mu.Unlock()
-	return func() { single(); cancel() }
 }
 
 // Called with p.mu held. Query actual state, including sessions already
@@ -599,9 +636,12 @@ func (s *session) waitBFD() error {
 }
 
 func (p *Peer) run(ctx context.Context) {
-	if cancel := p.watchBFD(); cancel != nil {
-		defer cancel()
-	}
+	stopBFD := p.watchBFD()
+	defer func() {
+		if stopBFD != nil {
+			stopBFD()
+		}
+	}()
 	p.bgp.pmu.RLock() // a live change may be writing the timers
 	retry := time.Duration(p.bgp.cfg.ConnectRetry) * time.Second
 	p.bgp.pmu.RUnlock()
@@ -612,6 +652,9 @@ func (p *Peer) run(ctx context.Context) {
 			p.state = "Active"
 		}
 		p.mu.Unlock()
+		if idle {
+			stopBFD = p.followBFD(stopBFD)
+		}
 		if idle && !p.cfg.Passive && !p.quiet() && (!p.cfg.overlay() || p.bgp.mesh.canDial(p.addr, 0)) {
 			p.setState("Connect")
 			d := net.Dialer{Timeout: 5 * time.Second}

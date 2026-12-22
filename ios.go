@@ -1776,10 +1776,15 @@ func buildIOSGrammar() map[string]*cliNode {
 				if i < len(t) {
 					pc.Interface = t[i]
 				}
+			case "vrf":
+				i++
+				if i < len(t) {
+					pc.VRF = t[i]
+				}
 			}
 		}
 		for i, x := range b.c.BFD.Peers {
-			if x.Address == pc.Address && x.LocalAddress == pc.LocalAddress && x.Interface == pc.Interface && x.Multihop == pc.Multihop {
+			if x.Address == pc.Address && x.LocalAddress == pc.LocalAddress && x.Interface == pc.Interface && x.VRF == pc.VRF && x.Multihop == pc.Multihop {
 				b.bfdPeer = i
 				return nil
 			}
@@ -1788,14 +1793,19 @@ func buildIOSGrammar() map[string]*cliNode {
 		b.bfdPeer = len(b.c.BFD.Peers) - 1
 		return nil
 	}
+	peerVRF := func() *cliNode {
+		return kw("vrf", "VRF of the session (not needed with an interface)", param("WORD", "VRF name").enter(modeBFDPeer).set(peerSet))
+	}
+	peerIface := func() *cliNode {
+		return kw("interface", "Interface", interfaceParam("Interface name", peerVRF()).enter(modeBFDPeer).set(peerSet))
+	}
 	g[modeBFD] = kw("", "",
 		kw("peer", "Configure a BFD peer",
 			param("WORD", "Peer IP address",
 				kw("multihop", "Multihop session",
-					kw("local-address", "Local address", param("WORD", "Local IP address").enter(modeBFDPeer).set(peerSet))),
-				kw("local-address", "Local address", param("WORD", "Local IP address",
-					kw("interface", "Interface", interfaceParam("Interface name").enter(modeBFDPeer).set(peerSet))).enter(modeBFDPeer).set(peerSet)),
-				kw("interface", "Interface", interfaceParam("Interface name").enter(modeBFDPeer).set(peerSet)),
+					kw("local-address", "Local address", param("WORD", "Local IP address", peerVRF()).enter(modeBFDPeer).set(peerSet))),
+				kw("local-address", "Local address", param("WORD", "Local IP address", peerIface(), peerVRF()).enter(modeBFDPeer).set(peerSet)),
+				peerIface(), peerVRF(),
 			).enter(modeBFDPeer).set(peerSet)),
 		kw("profile", "Configure a BFD profile",
 			param("WORD", "Profile name").enter(modeBFDProf).set(func(b *iosB, t []string) error {
@@ -3167,6 +3177,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			if p.Interface != "" {
 				line += " interface " + p.Interface
+			}
+			if p.VRF != "" {
+				line += " vrf " + p.VRF
 			}
 			w(1, "%s", line)
 			if p.Profile != "" {
