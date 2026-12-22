@@ -267,6 +267,7 @@ func addProtocolGrammar(g map[string]*cliNode) {
 	addOSPFAreaGrammar(g)    // ospf_areaopts.go
 	addOSPFSummaryGrammar(g) // ospf_summary.go
 	addOSPFIfaceGrammar(g)   // ospf_ifopts.go
+	addShamGrammar(g)        // ospf_sham.go
 	g[modeBGPAF].children = append(g[modeBGPAF].children, bgpDistanceGrammar())
 	g[modeBGPVRF].children = append(g[modeBGPVRF].children, bgpDistanceGrammar()) // the VRF's own (inVRFBGP)
 

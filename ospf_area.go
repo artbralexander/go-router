@@ -35,6 +35,8 @@ type OSPFAreaConf struct {
 	VirtualLinks []string `json:"virtual_links,omitempty"`
 	// VirtualLinkOptions are their timers and authentication, by router id (ospf_areaopts.go).
 	VirtualLinkOptions map[string]OSPFVLinkConf `json:"virtual_link_options,omitempty"`
+	// ShamLinks join the area to another PE of the VPN (ospf_sham.go).
+	ShamLinks []OSPFShamConf `json:"sham_links,omitempty"`
 	// Authentication ("simple" or "md5") applies to the area's interfaces without their own.
 	Authentication string `json:"authentication,omitempty"`
 	// NSSA holds the options of an NSSA (ospf_areaopts.go).
@@ -53,7 +55,7 @@ type OSPFRange struct {
 }
 
 func (c *OSPFConfig) validateAreas() error {
-	seen := map[uint32]bool{}
+	seen, shams := map[uint32]bool{}, map[[2]string]bool{}
 	for _, a := range c.Areas {
 		id, err := netip.ParseAddr(a.ID)
 		if err != nil || !id.Is4() {
@@ -98,6 +100,9 @@ func (c *OSPFConfig) validateAreas() error {
 			}
 		}
 		if err := a.validateOptions(); err != nil { // ospf_areaopts.go
+			return err
+		}
+		if err := validateShams("ospf area "+a.ID, a.ShamLinks, false, shams); err != nil { // ospf_sham.go
 			return err
 		}
 	}
@@ -535,7 +540,7 @@ func nhPaths(nhs []ospfNH) []PathNH {
 			}
 			continue
 		}
-		if n.ifc != nil && n.addr.IsValid() {
+		if n.ifc != nil && n.ifc.sham == nil && n.addr.IsValid() {
 			ps = append(ps, PathNH{Addr: n.addr, Ifindex: n.ifc.ifc.Index})
 		}
 	}
@@ -682,7 +687,7 @@ func (o *OSPF) spf() {
 				continue
 			}
 			nhs := v.nhs
-			if len(nhPaths(nhs)) == 0 {
+			if !usable(nhs) { // ospf_sham.go
 				continue
 			}
 			if k.Type == lsaASBRSum {
@@ -730,16 +735,25 @@ func (o *OSPF) spf() {
 		if e.E2 {
 			r.kind, r.cost, r.e2 = routeExt2, asbr.cost, e.Metric
 		}
-		if !o.viaForwarding(tbl, r, k, e) || len(nhPaths(r.nhs)) == 0 { // ospf_external.go
+		if !o.viaForwarding(tbl, r, k, e) || !usable(r.nhs) { // ospf_external.go
 			continue
 		}
 		offer(r)
 	}
 
 	routes := map[netip.Prefix]*Route{}
+	attached, via := map[netip.Prefix]*Route{}, map[netip.Prefix]bool{} // ospf_sham.go
 	for p, r := range tbl {
+		info := o.pe.info(o.rid, r.vpnType(r.t7), r.area, r.kind == routeExt2)
+		if viaSham(r.nhs) {
+			via[p] = true // the VPN's route forwards
+			continue
+		}
 		ps := nhPaths(r.nhs)
 		if len(ps) == 0 {
+			if info != nil {
+				attached[p] = &Route{Prefix: p, Proto: "ospf", Metric: r.cost, ospf: info}
+			}
 			continue
 		}
 		ps = ps[:min(len(ps), o.cfg.maxPaths())] // sorted, so always the same ones
@@ -748,12 +762,18 @@ func (o *OSPF) spf() {
 			metric = r.e2
 		}
 		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf", Distance: o.cfg.routeDistance(r.kind == routeIntra, r.kind == routeInter), Metric: metric, Onlink: nhOnlink(r.nhs), Tag: r.tag,
-			ospf: o.pe.info(o.rid, r.vpnType(r.t7), r.area, r.kind == routeExt2)}
+			ospf: info}
 	}
 	o.discardRoutes(tbl, routes) // ospf_summary.go
 	o.routes = routes
 	o.table, o.asbrs = tbl, asbrs
+	moved := !maps.Equal(via, o.sham.via)
+	o.sham.via = via // before the RIB moves: what BGP takes over does not come back as an external
+	o.mrib.SetAttached("ospf", attached)
 	o.mrib.Replace("ospf", routes)
+	if moved {
+		o.updateRedist()
+	}
 	o.originateSummaries(tbl, asbrs)
 	o.refreshVLinks()
 }

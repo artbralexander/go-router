@@ -3024,6 +3024,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				if a.DefaultCost > 0 {
 					w(1, "area %s default-cost %d", a.ID, a.DefaultCost)
 				}
+				for _, l := range shamLineTexts(a.ID, a.ShamLinks) { // ospf_sham.go
+					w(1, "%s", l)
+				}
 				for _, r := range a.Ranges {
 					l := "area " + a.ID + " range " + r.Prefix
 					if r.NotAdvertise {

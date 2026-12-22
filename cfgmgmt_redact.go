@@ -35,8 +35,9 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^mpls ldp neighbor \S+ password (.+)$`),
 	regexp.MustCompile(`^ip ospf authentication-key (.+)$`),
 	regexp.MustCompile(`^ip ospf message-digest-key \d+ md5 (.+)$`),
-	regexp.MustCompile(`^area \S+ virtual-link \S+ (?:.* )?authentication-key (\S+)$`),
-	regexp.MustCompile(`^area \S+ virtual-link \S+ (?:.* )?message-digest-key \d+ md5 (\S+)$`),
+	regexp.MustCompile(`^area \S+ (?:virtual-link \S+|sham-link \S+ \S+) (?:.* )?authentication-key (\S+)$`),
+	regexp.MustCompile(`^area \S+ (?:virtual-link \S+|sham-link \S+ \S+) (?:.* )?message-digest-key \d+ md5 (\S+)$`),
+	regexp.MustCompile(`^area \S+ sham-link \S+ \S+ (?:.* )?authentication key-id \d+ hash-algo \S+ key (\S+)$`),
 	regexp.MustCompile(`^ipv6 ospf authentication key-id \d+ hash-algo \S+ key (\S+)$`),
 	regexp.MustCompile(`^(?:area-password|domain-password|isis password) \S+ (\S+)(?: key-id \d+)?$`),
 	regexp.MustCompile(`^key \S+ hmac-\S+ (\S+)$`), // ip ddns update method: TSIG

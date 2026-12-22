@@ -275,7 +275,7 @@ func TestOSPFPEOffByDefault(t *testing.T) {
 func TestOSPFPEIgnoresDownBit(t *testing.T) {
 	t.Parallel()
 	id := &OSPFPEConf{DomainID: "10.255.0.1"}
-	l, _, pe1, pe2, _ := peLab(t, id, id, nil, "0.0.0.0")
+	l := newOSPFLab(t)
 	l.prep = peMode(id, 65000)
 	pe3 := l.router("pe3", "192.0.2.3", OSPFConfig{}, labIf{seg: "s3", addr: "10.3.0.2/24", cost: 10})
 	l.prep = peMode(&OSPFPEConf{VRFLite: true}, 65000)
@@ -284,8 +284,7 @@ func TestOSPFPEIgnoresDownBit(t *testing.T) {
 	l.router("ce3", "10.0.0.3", OSPFConfig{}, labIf{seg: "s3", addr: "10.3.0.1/24", cost: 10}, labIf{seg: "s4", addr: "10.4.0.1/24", cost: 10},
 		labIf{seg: "s5", addr: "10.5.0.1/24", cost: 10})
 	l.router("agg", "10.0.0.4", OSPFConfig{}, labIf{seg: "s5", addr: "10.5.0.2/24", cost: 10}, labIf{seg: "s6", addr: "10.6.0.1/24", cost: 10})
-	newTestVPN(t, pe1.mrib, pe2.mrib)
-	// join site 2 and site 3 through a router on both segments
+	// pe4 is the site's other PE, two routers away
 	l.router("mid", "10.0.0.5", OSPFConfig{}, labIf{seg: "s6", addr: "10.6.0.2/24", cost: 10}, labIf{seg: "s2b", addr: "10.7.0.1/24", cost: 10})
 	l.prep = peMode(id, 65000)
 	pe4 := l.router("pe4", "192.0.2.5", OSPFConfig{Redistribute: []string{"static"}}, labIf{seg: "s2b", addr: "10.7.0.2/24", cost: 10})

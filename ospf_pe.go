@@ -314,7 +314,7 @@ func (p *ospfPE) fromVPN(ext map[netip.Prefix]igpExternal, tagged bool) bool {
 // when it does not need one. It is part of the unit's spec: a new AS updates the instance.
 func ospfTagAS(c *Config, conf any) uint32 {
 	o, ok := conf.(*OSPFConfig)
-	if !ok || o == nil || !o.PE.active() || o.PE.DomainTag != 0 || c.BGP == nil {
+	if !ok || o == nil || !o.peActive() || o.PE != nil && o.PE.DomainTag != 0 || c.BGP == nil {
 		return 0
 	}
 	return c.BGP.ASN

@@ -58,6 +58,8 @@ type OSPF6AreaConf struct {
 	// always does).
 	DefaultOriginate bool        `json:"default_originate,omitempty"`
 	Ranges           []OSPFRange `json:"ranges,omitempty"`
+	// ShamLinks join the area to another PE of the VPN (ospf6_sham.go).
+	ShamLinks []OSPFShamConf `json:"sham_links,omitempty"`
 }
 
 func (c *Config) validateOSPF6() error {
@@ -114,7 +116,11 @@ func (c *Config) validateOSPF6() error {
 			return fmt.Errorf("ospf6 interface %s: bad cost or timer", oi.Name)
 		}
 	}
+	shams := map[[2]string]bool{}
 	for _, a := range o.Areas {
+		if err := validateShams("ospf6 area "+a.ID, a.ShamLinks, true, shams); err != nil { // ospf_sham.go
+			return err
+		}
 		if id, err := netip.ParseAddr(a.ID); err != nil || !id.Is4() {
 			return fmt.Errorf("ospf6 area %q: not a dotted-quad area id", a.ID)
 		}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"sort"
@@ -250,7 +251,9 @@ func (o *OSPF6) originateAll() {
 				addPfx(i)
 				continue
 			}
-			put(lsa6Key{lsa6Link, i.id, o.rid, i.id}, encodeLink6LSA(i.prio, o.areaOpts(a), i.ifc.LL, globalPrefixes(i)))
+			if i.sham == nil { // a sham link has nothing to say there (ospf6_sham.go)
+				put(lsa6Key{lsa6Link, i.id, o.rid, i.id}, encodeLink6LSA(i.prio, o.areaOpts(a), i.ifc.LL, globalPrefixes(i)))
+			}
 			if i.p2p {
 				for _, n := range i.fullNbrs() {
 					links = append(links, router6Link{Type: link6P2P, Metric: i.cost, IfaceID: i.id, NbrIfaceID: n.ifID, NbrRouterID: n.rid})
@@ -627,8 +630,17 @@ func (o *OSPF6) spf() {
 	}
 	o.table, o.asbrs = tbl, rtrs
 	routes := map[netip.Prefix]*Route{}
+	attached, via := map[netip.Prefix]*Route{}, map[netip.Prefix]bool{} // ospf_sham.go
 	for p, r := range tbl {
+		info := o.pe.info(o.rid, r.vpnType(), r.area, r.kind == r6Ext2)
 		if r.direct || len(r.nhs) == 0 {
+			if r.direct && info != nil {
+				attached[p] = &Route{Prefix: p, Proto: "ospf6", Metric: r.cost, ospf: info}
+			}
+			continue
+		}
+		if viaSham6(r.nhs) {
+			via[p] = true
 			continue
 		}
 		var ps []PathNH
@@ -647,10 +659,16 @@ func (o *OSPF6) spf() {
 			metric = r.e2
 		}
 		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf6", Distance: o.cfg.routeDistance(r.kind == r6Intra, r.kind == r6Inter), Metric: metric, Tag: r.tag,
-			ospf: o.pe.info(o.rid, r.vpnType(), r.area, r.kind == r6Ext2)}
+			ospf: info}
 	}
 	o.routes = routes
+	moved := !maps.Equal(via, o.sham.via)
+	o.sham.via = via // before the RIB moves (ospf_area.go)
+	o.mrib.SetAttached("ospf6", attached)
 	o.mrib.Replace("ospf6", routes)
+	if moved {
+		o.updateRedist()
+	}
 	o.originateSummaries(areas, tbl, rtrs)
 	o.translateNSSA(areas)
 }
@@ -843,11 +861,13 @@ type OSPF6Status struct {
 	Areas      []OSPFAreaStatus     `json:"areas,omitempty"`
 	Routes     []Route              `json:"routes"`
 	// protocols area: default-information originate is in effect
-	DefaultOriginate bool           `json:"default_originate,omitempty"`
-	SPF              *OSPFSPFStatus `json:"spf,omitempty"`              // ospf_throttle.go
-	PE               *OSPFPEStatus  `json:"pe_ce,omitempty"`            // ospf6_pe.go
-	MaxMetric        bool           `json:"max_metric,omitempty"`       // ospf6_maxmetric.go
-	GR               *IGPGRStatus   `json:"graceful_restart,omitempty"` // ospf6_gr.go
+	DefaultOriginate bool             `json:"default_originate,omitempty"`
+	SPF              *OSPFSPFStatus   `json:"spf,omitempty"`              // ospf_throttle.go
+	PE               *OSPFPEStatus    `json:"pe_ce,omitempty"`            // ospf6_pe.go
+	MaxMetric        bool             `json:"max_metric,omitempty"`       // ospf6_maxmetric.go
+	GR               *IGPGRStatus     `json:"graceful_restart,omitempty"` // ospf6_gr.go
+	ShamLinks        []OSPFShamStatus `json:"sham_links,omitempty"`       // ospf6_sham.go
+	ShamRoutes       *OSPFShamRoutes  `json:"sham_routes,omitempty"`
 }
 
 func lsa6TypeName(t uint16) string {
@@ -877,6 +897,7 @@ func (o *OSPF6) Status() OSPF6Status {
 	defer o.mu.Unlock()
 	st := OSPF6Status{RouterID: u32ToAddr(o.rid).String(), Area: u32ToAddr(o.area).String(), Instance: int(o.inst), SPF: o.thr.status(&o.cfg.IGPOptions), MaxMetric: o.mm.on,
 		ABR: o.isABR(), ASBR: len(o.redist) > 0, DefaultOriginate: o.qol.defOrig, GR: o.grStatus(), PE: o.pe.status(o.vrf, false)}
+	o.shamStatus(&st)
 	for _, i := range o.ifaces {
 		t := "broadcast"
 		if i.p2p {
@@ -884,6 +905,9 @@ func (o *OSPF6) Status() OSPF6Status {
 		}
 		if i.passive {
 			t = "passive"
+		}
+		if i.sham != nil {
+			t = "sham-link"
 		}
 		addr := ""
 		if i.ifc.LL.IsValid() {

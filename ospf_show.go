@@ -8,6 +8,7 @@ package main
 //	show ip ospf border-routers
 //	show ip ospf summary-address
 //	show ip ospf virtual-links
+//	show ip ospf sham-links
 //	clear ip ospf [vrf NAME] process
 //	clear ip ospf [vrf NAME] neighbor [A.B.C.D]
 
@@ -440,6 +441,7 @@ func ospfShowNodes() []*cliNode {
 		kw("border-routers", "Border and Boundary Router Information").do(func(c *cliCtx, _ []string) error { return c.showOSPFBorderRouters() }),
 		kw("summary-address", "Summary-address redistribution Information").do(func(c *cliCtx, _ []string) error { return c.showOSPFSummaries() }),
 		kw("virtual-links", "Virtual link information").do(func(c *cliCtx, _ []string) error { return c.showOSPFVLinks() }),
+		kw("sham-links", "Sham link information").do(func(c *cliCtx, _ []string) error { return c.showOSPFShamLinks() }),
 	}
 }
 

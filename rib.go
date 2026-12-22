@@ -146,6 +146,8 @@ type MainRIB struct {
 	failed   map[netip.Prefix]struct{}
 	quietFIB bool
 
+	attached map[string]map[netip.Prefix]*Route // SetAttached (ospf_sham.go)
+
 	// labeler is LDP's answer to "which label does the neighbor at nexthop want
 	// for fec" (see label.go). It is called with mu held, so it must not lock.
 	labeler func(fec netip.Prefix, nexthop netip.Addr) (uint32, bool)
@@ -502,6 +504,9 @@ func (m *MainRIB) RedistSet(self string, protos []string) map[netip.Prefix]Route
 			out[p] = *r
 		}
 	}
+	if self == "bgp" {
+		m.addAttached(out, protos) // ospf_sham.go
+	}
 	return out
 }
 
@@ -658,6 +663,7 @@ func (m *MainRIB) Unsubscribe(ch <-chan struct{}) {
 
 // Flush removes every route of one protocol: its instance has stopped.
 func (m *MainRIB) Flush(proto string) {
+	m.SetAttached(proto, nil)
 	m.mu.Lock()
 	var ps []netip.Prefix
 	for p, e := range m.table {

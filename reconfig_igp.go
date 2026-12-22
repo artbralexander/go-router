@@ -48,15 +48,15 @@ func (o *OSPF) reconfigure(cfg *OSPFConfig) {
 // reconfigureLocked applies cfg with its network statements expanded. Caller holds o.mu.
 func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 	o.cfg = cfg
-	o.applyAreas(cfg)             // ospf_areaopts.go
-	o.pe.configure(o.vrf, cfg.PE) // ospf_pe.go
+	o.applyAreas(cfg) // ospf_areaopts.go
+	o.applyPE()       // ospf_sham.go
 	want := map[string]OSPFIfaceConf{}
 	for _, ic := range cfg.Interfaces {
 		want[ospfKey(ic)] = ic
 	}
 	have := map[string]bool{}
 	for _, i := range slices.Clone(o.ifaces) {
-		if i.virt != nil {
+		if i.virtual() {
 			continue
 		}
 		ic, ok := want[ospfKey(i.cfg)]
@@ -119,7 +119,7 @@ func ospf6RestartReason(old, new *OSPF6Config) string {
 		return "the router ID changed"
 	case old.Area != new.Area:
 		return "the default area changed"
-	case !jsonEqual(old.Areas, new.Areas):
+	case !jsonEqual(ospf6AreasFixed(old.Areas), ospf6AreasFixed(new.Areas)): // sham links change in place
 		return "area settings changed"
 	case old.InstanceID != new.InstanceID:
 		return "the instance ID changed"
@@ -137,13 +137,16 @@ func (o *OSPF6) reconfigure(cfg *OSPF6Config) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.cfg = cfg
-	o.pe.configure(o.vrf, cfg.PE) // ospf_pe.go
+	o.applyPE() // ospf6_sham.go
 	want := map[string]OSPF6IfaceConf{}
 	for _, ic := range cfg.Interfaces {
 		want[ic.Name] = ic
 	}
 	have := map[string]bool{}
 	for _, i := range slices.Clone(o.ifaces) {
+		if i.sham != nil {
+			continue
+		}
 		ic, ok := want[i.cfg.Name]
 		if !ok {
 			o.log.Info("interface removed", "if", i.ifc.Name)
@@ -355,6 +358,7 @@ func (r *Router) ospfUnit() *unit {
 	return igpUnit(r, "ospf", &r.ospf, func(c *Config) *OSPFConfig { return c.OSPF }, ospfRestartReason,
 		func(c *Config) (*OSPF, error) {
 			warnDefaultIGPInVRF(c, "ospf", ospfIfaceRefs(c.OSPF))
+			warnPEInDefault("ospf", c.OSPF.PE, len(c.OSPF.shams()) > 0) // ospf_sham.go
 			return newOSPF(c.OSPF, c.routerID, r.mrib)
 		},
 		func(o *OSPF, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
@@ -365,6 +369,7 @@ func (r *Router) ospf6Unit() *unit {
 	return igpUnit(r, "ospf6", &r.ospf6, func(c *Config) *OSPF6Config { return c.OSPF6 }, ospf6RestartReason,
 		func(c *Config) (*OSPF6, error) {
 			warnDefaultIGPInVRF(c, "ospf6", ospf6IfaceRefs(c.OSPF6))
+			warnPEInDefault("ospf6", c.OSPF6.PE, len(c.OSPF6.shams()) > 0)
 			return newOSPF6(c.OSPF6, c.routerID, r.mrib)
 		},
 		func(o *OSPF6, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
