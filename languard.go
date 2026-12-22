@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -117,6 +118,8 @@ type lanGuard struct {
 
 	binds   map[guardKey]*guardBinding
 	dirty   bool
+	saving  chan struct{}                           // closed when the running write of the file is done; nil without one
+	write   func(string, []byte, os.FileMode) error // atomicWriteFile; the tests replace it
 	pending map[guardXID]guardPending
 	perPort map[string]int
 
@@ -478,6 +481,12 @@ func (g *lanGuard) shutdown(attached bool) {
 		g.stop = nil
 	}
 	g.mu.Lock()
+	saving := g.saving
+	g.mu.Unlock()
+	if saving != nil {
+		<-saving // an older table must not replace the one written below
+	}
+	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.be != nil {
 		g.dirty = true
@@ -517,7 +526,7 @@ func (g *lanGuard) tick() {
 	g.expire(now)
 	g.seedLeases(leases)
 	g.collect(now)
-	g.save()
+	g.saveBehind()
 }
 
 // collect reads the counters and the refused frames.
