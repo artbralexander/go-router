@@ -503,7 +503,7 @@ func (b *BGP) Leaks() []ASPARoute {
 	return out
 }
 
-func registerASPAAPI(mux *http.ServeMux, bgpFor func(http.ResponseWriter, *http.Request) *BGP, js func(http.ResponseWriter, any)) {
+func registerASPAAPI(mux *apiMux, bgpFor func(http.ResponseWriter, *http.Request) *BGP, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/bgp/aspa", func(w http.ResponseWriter, req *http.Request) {
 		if b := bgpFor(w, req); b != nil {
 			st, err := b.ASPAStatus(req.URL.Query())

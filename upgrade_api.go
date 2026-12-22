@@ -31,7 +31,7 @@ const systemError = "%ERROR "
 
 // withSystemAPI adds the system endpoints to the local API handler.
 func withSystemAPI(next http.Handler) http.Handler {
-	mux := http.NewServeMux()
+	mux := newAPIMux()
 	mux.Handle("/", next)
 	js := func(w http.ResponseWriter, v any, err error) {
 		if err != nil {
@@ -170,11 +170,11 @@ func runSystemTool(args []string) error {
 // localOnly accepts requests that came in on the local API socket only: not from the
 // web listener, whatever address the caller has.
 func localOnly(h http.HandlerFunc) http.Handler {
-	return secureHandler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	return localAPI{secureHandler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if !fromAPISocket(req) {
 			http.Error(w, "accepted on the router's local API socket only (use the CLI on the router)", http.StatusForbidden)
 			return
 		}
 		h(w, req)
-	}), nil)
+	}), nil)}
 }

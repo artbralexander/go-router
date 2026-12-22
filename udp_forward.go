@@ -273,7 +273,7 @@ func nftPortSet(ports []int) string {
 	return "{ " + strings.Join(s, ", ") + " }"
 }
 
-func (r *Router) udpForwardAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func (r *Router) udpForwardAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/ip/forward-protocol", func(w http.ResponseWriter, _ *http.Request) {
 		if f := r.udpFwd.Load(); f != nil {
 			js(w, f.Status())

@@ -511,7 +511,7 @@ func TestCLIShowASPA(t *testing.T) {
 	b.cfg.ASPARejectInvalid = true
 	b.aspas = aspaTable{100: {200, 300}, 200: {0}, aspaFrom: {0}}
 	b.handleUpdate(se, &bgpUpdateMsg{Attrs: pathAttrsOf(aspaFrom, 400, 200, 100), NLRI: []netip.Prefix{pfx("10.1.0.0/16")}})
-	mux := http.NewServeMux()
+	mux := newAPIMux()
 	registerASPAAPI(mux, func(http.ResponseWriter, *http.Request) *BGP { return b }, func(w http.ResponseWriter, v any) { json.NewEncoder(w).Encode(v) })
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)

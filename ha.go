@@ -355,7 +355,7 @@ func firstUplink(c *Config) string {
 }
 
 // haAPI registers the area's endpoints.
-func (r *Router) haAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func (r *Router) haAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/multi-wan", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, r.haState().mwan.status())
 	})

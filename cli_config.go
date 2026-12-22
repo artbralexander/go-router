@@ -44,6 +44,7 @@ type cfgSession struct {
 	soft    bool     // an entered block has not been applied yet
 	force   bool     // apply every line at once (replaying a refused batch)
 
+	offline  bool   // editing a candidate in the daemon (cfgmerge.go): no router to talk to
 	deferred bool   // commit mode: nothing applies until "commit"
 	base     string // the configuration the candidate started from
 
@@ -273,6 +274,10 @@ func (s *cfgSession) handle(line string) (bool, error) {
 		}
 		return false, nil
 	case "do":
+		if s.offline {
+			fmt.Fprintln(s.c.out, "% Exec commands are not configuration")
+			return false, nil
+		}
 		s.flush() // exec commands see everything entered so far
 		err := s.c.exec(s.exec, rest)
 		return errors.Is(err, errExit), nil
@@ -448,6 +453,10 @@ func (c *cliCtx) nameLine(line string) string {
 // leave finishes configuration mode: what was entered is applied, and a note says whether
 // the running configuration is saved.
 func (s *cfgSession) leave() bool {
+	if s.offline { // "end" among merged lines: back to the top
+		s.stack, s.modes = nil, []string{modeGlobal}
+		return true
+	}
 	if !s.confirmExit() {
 		return false
 	}

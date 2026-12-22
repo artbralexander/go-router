@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"io/fs"
@@ -25,7 +26,7 @@ var webFiles embed.FS
 const redacted = "********"
 
 func (r *Router) webHandler(auth *WebConfig) http.Handler {
-	mux := http.NewServeMux()
+	mux := newAPIMux()
 	mux.Handle("/api/", r.apiHandler())
 	static, _ := fs.Sub(webFiles, "webui")
 	mux.Handle("/", http.FileServerFS(static))
@@ -70,6 +71,7 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 	r.registerConfigAPI(mux)    // configuration management: cfgmgmt_api.go
 	r.registerPKIChangeAPI(mux) // PKI: enroll and import change the configuration (pki_api.go)
 	r.registerAAAAPI(mux)       // AAA area: sessions, servers, lockouts (aaa_session.go)
+	registerOpenAPI(mux)        // the description of all of them (openapi.go)
 	if auth != nil {            // system area: logins and access classes change in place (mgmt.go)
 		login := newWebAuth(auth)
 		r.sys.webAuth.Store(login)
@@ -120,6 +122,11 @@ func secureHandlerWith(next http.Handler, login *webAuth) http.Handler {
 		if req.Method != http.MethodGet && req.Method != http.MethodHead && req.Header.Get("X-Requested-With") != "bgprouter" {
 			http.Error(w, "missing X-Requested-With header", http.StatusForbidden)
 			return
+		}
+		// "api get|post" of the CLI (cli_api.go) asks for what the web listener gives, no
+		// more: no local-only endpoint, no secret, no file. The header only takes away.
+		if login == nil && req.Header.Get(hdrRemote) == "1" {
+			req = req.WithContext(context.WithValue(req.Context(), apiSocketKey{}, false))
 		}
 		next.ServeHTTP(w, req)
 	})

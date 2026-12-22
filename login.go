@@ -142,7 +142,7 @@ func (r *Router) loginStatus() LoginStatus {
 	return st
 }
 
-func (r *Router) registerLoginAPI(mux *http.ServeMux) {
+func (r *Router) registerLoginAPI(mux *apiMux) {
 	mux.HandleFunc("GET /api/system/login", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(r.loginStatus())
