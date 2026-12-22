@@ -351,5 +351,6 @@ func controlPlaneRules(c *Config) []string {
 	a.monitoring()
 	a.conntrackSync() // HA: conntrack sync (ctsync_unit.go)
 	a.acme()          // PKI: port 80 while an ACME challenge runs (acme_solve.go)
+	a.configSync()    // HA: config sync (cfgsync_unit.go)
 	return a.lines
 }

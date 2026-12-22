@@ -400,6 +400,12 @@ check "OSPF in VRF red: not in the main table" no sh -c 'ip route show 10.97.5.1
 wait_for 30 "OSPF in VRF red: route in VPP table 1001" sh -c "$V show ip fib table 1001 10.97.5.1/32 | grep -q '10.94.0.10 host-veth4'"
 check "OSPF in VRF red: host3 reaches 10.97.5.1 through VPP" ip netns exec host3 ping -c 3 -i 0.2 -W 2 10.97.5.1
 wait_for 30 "bgprouter wrote the OSPF route to VPP" sh -c "$V show ip fib 10.99.0.1/32 | grep -q '10.91.2.10 host-veth2'"
+bgprouter cli -c "configure terminal" -c "ip route 198.18.5.0 255.255.255.0 Null0" -c "router ospf 1" -c "redistribute static" -c "summary-address 198.18.0.0 255.255.0.0" -c "end" >/dev/null 2>&1
+wait_for 30 "OSPF summary-address: FRR has the summary only" sh -c 'ip netns exec peer ip route show 198.18.0.0/16 | grep -q "via 10.91.2.1" && [ -z "$(ip netns exec peer ip route show 198.18.5.0/24)" ]'
+wait_for 30 "OSPF summary-address: discard route in the kernel" sh -c 'ip route show type blackhole 198.18.0.0/16 | grep -q "proto ospf"'
+wait_for 30 "OSPF summary-address: VPP drops what the summary covers" sh -c "$V show ip fib 198.18.77.1 | grep -q '^198.18.0.0/16' && $V show ip fib 198.18.77.1 | grep -q 'dpo-drop\|drop'"
+bgprouter cli -c "configure terminal" -c "no ip route 198.18.5.0 255.255.255.0 Null0" -c "router ospf 1" -c "no summary-address 198.18.0.0 255.255.0.0" -c "no redistribute static" -c "end" >/dev/null 2>&1
+wait_for 30 "OSPF summary-address removed: the discard route is gone from VPP" sh -c "! $V show ip fib 198.18.0.0/16 | grep -q '^198.18.0.0/16'"
 wait_for 30 "VRF static route in VPP table 1001" sh -c "$V show ip fib table 1001 10.97.0.0/24 | grep -q '10.94.0.10 host-veth4'"
 wait_for 90 "OSPFv3 adjacency with FRR (ff02::5 punted to Linux)" sh -c 'bgprouter cli -c "show ipv6 ospf neighbor" | grep -qi full'
 wait_for 30 "OSPFv3 route in the kernel (link-local next hop)" sh -c 'ip -6 route show 2001:db8:99::1 | grep -q "via fe80::.* dev vpp2"'

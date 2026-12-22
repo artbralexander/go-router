@@ -42,6 +42,8 @@ type dnsBuild struct {
 	ddns    DDNSConfig
 	method  int // current "ip ddns update method"
 	hostSet map[string]bool
+	block   string // current "ip dns blocklist" (ios_dns_block.go)
+	filter  string // current "ip dns filter"
 }
 
 func (b *iosB) dns() *dnsBuild {
@@ -148,6 +150,7 @@ func addDNSGrammar(g map[string]*cliNode) {
 					return nil
 				}).many())))
 	g[modeDNSView] = dnsViewMode()
+	addDNSBlockGrammar(g) // blocklists and filters (ios_dns_block.go)
 	g[modeDNSViewList] = kw("", "", kw("view", "Add a view to the list",
 		append([]*cliNode{kw("vrf", "View of a VRF", param("WORD", "VRF name", dnsViewListEntry()))}, dnsViewListEntry())...))
 	g[modeDNSViewMember] = kw("", "", kw("restrict", "Use this view only for some queries",
@@ -392,7 +395,7 @@ func dnsNode() *cliNode {
 				}
 				b.dns().list = i
 				return nil
-			})))
+			}))).with(dnsBlockNodes()...)
 }
 
 func dnsViewMode() *cliNode {
@@ -689,6 +692,7 @@ func renderDNS(w func(int, string, ...any), sep func(), c *Config) {
 		}
 		sep()
 	}
+	renderDNSBlock(w, sep, d)
 	renderDDNS(w, sep, c.DDNS)
 }
 

@@ -40,6 +40,8 @@ import (
 type HAConfig struct {
 	ConntrackSync *CTSyncConfig `json:"conntrack_sync,omitempty"`
 	VRRPDelays    []VRRPDelay   `json:"vrrp_delays,omitempty"`
+	// ConfigSync is "config sync ..." (cfgsync.go)
+	ConfigSync *CfgSyncConfig `json:"config_sync,omitempty"`
 }
 
 // VRRPDelay is "vrrp delay minimum N reload M" under an interface: the groups of
@@ -95,7 +97,7 @@ func validateCTSync(c *Config) error {
 	if h == nil {
 		return nil
 	}
-	if h.ConntrackSync == nil && len(h.VRRPDelays) == 0 {
+	if h.ConntrackSync == nil && len(h.VRRPDelays) == 0 && h.ConfigSync == nil {
 		c.Redundancy = nil
 		return nil
 	}

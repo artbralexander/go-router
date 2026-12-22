@@ -91,11 +91,18 @@ check "show nat64 translations lists the static mapping" sh -c "bgprouter cli -c
 check "TCP through NAT64" sh -c "timeout 20 ip netns exec lan nc -w 3 $S 80 </dev/null | grep -q hello"
 check "3 MB download intact" download
 check "3 MB upload intact" upload
-check "most packets were translated in the kernel" more_than "$(counter 'Kernel: *IPv6->IPv4')" 500
-check "and in both directions" more_than "$(sed -n 's/.*IPv4->IPv6 \([0-9]*\)$/\1/p' <<EOT
-$(cli -c 'show nat64 statistics' | grep Kernel)
-EOT
-)" 500
+# compared with what user space did, not with a number: how many packets 3 MB are depends on
+# how many the kernel merges into one
+stats=$(cli -c "show nat64 statistics")
+most() { # most DIRECTION: the kernel translated at least ten times what user space did
+  k=$(echo "$stats" | sed -n "s/^ *Kernel: .*$1 \([0-9]*\).*/\1/p")
+  u=$(echo "$stats" | sed -n "s/^ *User space: .*$1 \([0-9]*\) of.*/\1/p")
+  echo "        $1: kernel ${k:-none}, user space ${u:-none}" >&3
+  [ "${k:-0}" -ge 40 ] && [ "$k" -ge $((${u:-$k} * 10)) ]
+}
+exec 3>&1
+check "most packets were translated in the kernel" most "IPv6->IPv4"
+check "and in both directions" most "IPv4->IPv6"
 check "UDP through NAT64" seen "udp dport 5000" 10.2.0.1 sh -c "echo x | timeout 10 ip netns exec lan nc -u -w 1 $S 5000"
 check "a source the access list denies is not translated" no ip netns exec lan ping -6 -I 2001:db8:1::66 -c2 -W2 $S
 check "and is counted" more_than "$(counter 'access list')" 0
