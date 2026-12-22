@@ -157,6 +157,8 @@ type ribEntry struct {
 	sel   *Route
 	inst  *Route
 	deps  []netip.Addr // keys of MainRIB.deps this prefix is under
+	// carrier is sel as far as next hops and tracked routes are concerned (carrierOf)
+	carrier *Route
 }
 
 func newMainRIB(fib FIB) *MainRIB {
@@ -321,26 +323,35 @@ func (m *MainRIB) setSelected(e *ribEntry, p netip.Prefix, best *Route) {
 	}
 }
 
-// selectOne picks the best route for p and syncs the FIB. It reports whether the
-// selection changed; reselect then takes care of the prefixes that depend on p.
-// Caller holds mu.
-func (m *MainRIB) selectOne(p netip.Prefix) bool {
-	e := m.table[p]
-	if e == nil {
-		return false
-	}
+// bestOf returns the best usable candidate that is not of protocol except. Caller
+// holds mu.
+func (m *MainRIB) bestOf(e *ribEntry, except string) *Route {
 	var best *Route
 	for _, r := range e.cands {
-		if !m.usable(r) {
+		if r.Proto == except || !m.usable(r) {
 			continue // its next hop is unreachable: the next candidate takes over
 		}
 		if best == nil || r.better(best) {
 			best = r
 		}
 	}
+	return best
+}
+
+// selectOne picks the best route for p and syncs the FIB. It reports whether the
+// selection changed, for forwarding or for the next hops that resolve through it;
+// reselect then takes care of the prefixes that depend on p. Caller holds mu.
+func (m *MainRIB) selectOne(p netip.Prefix) bool {
+	e := m.table[p]
+	if e == nil {
+		return false
+	}
+	best := m.bestOf(e, "")
+	carrier := m.carrierOf(e, best) // pppoe_route.go
 	old := e.sel
 	m.setSelected(e, p, best)
-	changed := !(best == nil && old == nil) && (best == nil || !best.same(old))
+	changed := !(best == nil && old == nil) && (best == nil || !best.same(old)) || (carrier == nil) != (e.carrier == nil)
+	e.carrier = carrier
 	if changed && len(m.watched(p)) > 0 {
 		m.resGen++ // some resolution may come out differently now
 	}
@@ -373,7 +384,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 		if want.Ifindex == 0 || m.wgIndex != want.Ifindex || !want.wgPeer.IsValid() || m.wgAllowed[p] != want.wgPeer {
 			want = nil
 		}
-	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && !((want.Proto == "static" || want.Proto == "leak" || want.Proto == ownProto) && (want.Ifindex != 0 || want.Type != ""))) {
+	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && !((want.Proto == "static" || want.Proto == "leak" || want.Proto == "wan" || want.Proto == protoPPPoE || want.Proto == ownProto) && (want.Ifindex != 0 || want.Type != ""))) {
 		want = nil
 	}
 	overBGP := false
@@ -616,8 +627,10 @@ func (m *MainRIB) lookupIGP(a netip.Addr) (*Route, bool) {
 		if err != nil {
 			continue
 		}
-		if e := m.table[p]; e != nil && e.sel != nil && e.sel.Proto != "bgp" {
-			return e.sel, true
+		if e := m.table[p]; e != nil {
+			if r := e.carrier; r != nil && r.Proto != "bgp" {
+				return r, true
+			}
 		}
 	}
 	return nil, false

@@ -219,6 +219,33 @@ vrf definition cust1
   the leaked RIB route; every BGP set clause (`set local-preference`, `set community`,
   `set large-community`, `set extcommunity`, `set comm-list ... delete`, `set as-path
   prepend`, `set origin`, ...) changes the path B's BGP gets.
+- **A default route is leaked like any other**, and so are all static routes: no
+  `redistribute static` is needed, unlike on IOS (below). An importer without a default of
+  its own then sends everything it has no route for through A. A default of B's own stays in
+  use: static, eBGP, an IGP's, or a [PPPoE client's](home-router.md#pppoe) (distance 19). A
+  DHCP default (distance 254) does not: the leaked one, distance 200, displaces it. Where only
+  some routes are wanted, always set an import map:
+
+  ```
+  ip prefix-list DEFAULT seq 5 permit 0.0.0.0/0
+  ipv6 prefix-list DEFAULT6 seq 5 permit ::/0
+  route-map NO-DEFAULT deny 10
+   match ip address prefix-list DEFAULT
+  route-map NO-DEFAULT deny 20
+   match ipv6 address prefix-list DEFAULT6
+  route-map NO-DEFAULT permit 30
+  vrf definition WAN
+   import map NO-DEFAULT
+   route-target import 65000:200
+  ```
+
+  Enter the map before the route target. On the exporting side, `export map` does the same
+  for every importer.
+- A PPPoE client's default route is not leaked.
+- On IOS, route targets act on the VRF's BGP table: a static route is leaked only with
+  `redistribute static` in `address-family ipv4 vrf A`, and a default only with
+  `default-information originate` as well. Here the routing table is the source, so
+  that leaking works without BGP.
 - Return traffic needs the reverse leak (B's routes in A), as in the example.
 - Changes follow A's table at once (within about 200 ms) and every 2 seconds. Removing the
   route targets, or a VRF, takes the leaked routes away.

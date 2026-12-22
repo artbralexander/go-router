@@ -37,6 +37,9 @@ type PPPoEConfig struct {
 	// MTU is the session MTU, taken from the "mtu" of the dialer (client) or of the
 	// port (server) by pppSessions; 0 means 1492.
 	MTU int `json:"-"`
+	// pppdDefault: pppd installs the default route itself, because "no fib-install"
+	// keeps the RIB from writing to the kernel (pppoe_route.go).
+	pppdDefault bool
 }
 
 func (p PPPoEConfig) sessionMTU() int {

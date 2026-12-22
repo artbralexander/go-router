@@ -250,7 +250,7 @@ func igpDefault(d *IGPDefaultInfo, have *Route, pfx netip.Prefix, pol *routePoli
 	return x, ok
 }
 
-// selectedExact returns the selected route for exactly p.
+// selectedExact returns the selected route for exactly p, a PPPoE default included.
 func (m *MainRIB) selectedExact(p netip.Prefix) (Route, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -263,7 +263,7 @@ func (m *MainRIB) selectedExact(p netip.Prefix) (Route, bool) {
 // ribDefault is the RIB's default route for redistribution by proto, or nil
 // if there is none or it is proto's own.
 func ribDefault(m *MainRIB, pfx netip.Prefix, proto string) *Route {
-	r, ok := m.selectedExact(pfx)
+	r, ok := m.selectedBehindPPPoE(pfx) // pppoe_route.go
 	if !ok || r.Proto == proto {
 		return nil
 	}

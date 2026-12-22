@@ -1230,19 +1230,18 @@ func (f *vppTeeFIB) connected(r *Route, on bool) {
 	f.dp.connected(f.table, r, on)
 }
 
-func (f *vppTeeFIB) refreshMapped() {
-	if inner, ok := f.inner.(interface{ refreshMapped() }); ok {
-		inner.refreshMapped()
-	}
-}
-
-// kernelTable passes on the kernel table and netlink port of the FIB behind the tee,
-// so that the FIB monitor (fibwatch.go) knows the routes this RIB writes there.
+// kernelTable lets the kernel monitor (fibwatch.go) see through the tee.
 func (f *vppTeeFIB) kernelTable() (table, port uint32) {
 	if inner, ok := f.inner.(interface{ kernelTable() (uint32, uint32) }); ok {
 		return inner.kernelTable()
 	}
 	return 0, 0
+}
+
+func (f *vppTeeFIB) refreshMapped() {
+	if inner, ok := f.inner.(interface{ refreshMapped() }); ok {
+		inner.refreshMapped()
+	}
 }
 
 func (f *vppTeeFIB) Close() error {

@@ -2637,7 +2637,8 @@ with `show interfaces pppoe0`. On the concentrator side, `mtu 1508` on the serve
 interface lets subscribers negotiate up to 1500.
 
 IPv4 negotiation is automatic. Each optional `ppp` switch is off by
-default. Use `no ppp reject-dns` to accept DNS again or
+default. `ppp default-route` offers the session's default routes to the routing table with
+distance 19 ([details](home-router.md#pppoe)). Use `no ppp reject-dns` to accept DNS again or
 `no interface pppoe0` to remove the entire client interface.
 
 Each source port supports one role. The concentrator command stays global.

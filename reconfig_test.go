@@ -548,3 +548,25 @@ func TestGREDependsOnlyOnItsVRFs(t *testing.T) {
 		i++
 	}
 }
+
+// Route targets of a VRF that only leaks locally change without restarting the VRF, and
+// with it the sessions that depend on it.
+func TestLocalRouteTargetsDoNotRestartVRF(t *testing.T) {
+	parse := func(s string) *Config {
+		c, err := parseIOS("router-id 192.0.2.1\nrouter bgp 65000\n!\nl2vpn evpn\n vtep source 192.0.2.1\n!\nvrf definition A\n" + s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	for _, tc := range []struct {
+		name, lines string
+		restart     bool
+	}{{"plain", "", false}, {"with an RD", " rd 65000:1\n", true}, {"with a VNI", " vni 5000\n", true}} {
+		old, new := parse(tc.lines), parse(tc.lines+" route-target import 65000:2\n")
+		r := &Router{st: newUnitState()}
+		if got := r.vrfUnit("A").restart(old, new) != ""; got != tc.restart {
+			t.Errorf("%s: restart %v, want %v", tc.name, got, tc.restart)
+		}
+	}
+}
