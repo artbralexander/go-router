@@ -55,6 +55,7 @@ fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
 vmkernel|4|vm|7200|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, MPLS with BGP labels; vmkernel:NAME runs one (qos portsec firewall mpls-bgp)
 vpp|4|lab|3600|the VPP dataplane lab and router services on VPP (builds a VPP image)
 vmimage|4|vm|3600|builds the VM images and the ISO, boots the image, installs from the ISO
+upgrade|4|vm|5400|upgrades of the VM image (lab/upgrade): signed, refused and broken packages, going back; OLD_RAW=FILE starts from the image of an older release
 soak|5|lab|7200|lifecycle soak: churn while memory, goroutines and kernel objects are sampled (lab/soak)
 scale|5|go|3600|a full BGP table in process (BGPSCALE routes, default 1000000)
 bench|5|go|1800|Go benchmarks with allocations; bench:save stores a baseline, bench:compare compares with it
@@ -478,6 +479,18 @@ vm_images() {
 s_vmimage() {
   kvm_note; vm_images "$1" || return 2
   run_each "bash lab/wgmesh/vm-boot.sh" "EXPECT=${commit%+dirty} bash lab/install/vm.sh vm/out/bgprouter.iso ${2:-}"
+}
+
+s_upgrade() {
+  kvm_note; ensure_image "$1" || return 2
+  local old=${OLD_RAW:-vm/stage/old.raw} v
+  for v in test-1 test-2; do
+    [ "$v" = test-1 ] && [ -n "${OLD_RAW:-}" ] && continue
+    echo "  ----  building $v (vm/build.sh)"
+    VERSION=$v bash vm/build.sh > "$1/vm-build-$v.log" 2>&1 || { infra "vm/build.sh failed; see vm-build-$v.log"; tail -n 30 "$1/vm-build-$v.log"; return 2; }
+    [ "$v" = test-2 ] || cp vm/out/bgprouter.raw "$old"
+  done
+  bash lab/upgrade/vm.sh "$old" vm/out/bgprouter.upg
 }
 
 # ---- running a suite -------------------------------------------------------------

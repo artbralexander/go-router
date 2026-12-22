@@ -61,6 +61,8 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"nhrp":                 {nhrpFuzzFix(mustHex("000108000000000000ff0040000000000100010004040000000000010000001cc0000201ac100001ac100002"))},
 		"address list":         {[]byte("192.0.2.0/24 # x\n198.51.100.1 - 198.51.100.9\n"), []byte("192.0.2.1,192.0.2.9,DE\n"), []byte(`{"a":[{"b":"192.0.2.1"}]}`)},
 		"tunnel encap":         {mustAttr(t, testSite())},
+		"upgrade package":      {signedPackage(t, "2.0", 5, nil, 1)},
+		"upgrade key":          {[]byte(testPubPEM(1)), []byte(upgradeKeyText(testPub(1)))},
 	}
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math/rand"
@@ -173,9 +174,15 @@ func wireParsers() map[string]func([]byte) {
 			decodeCTS(sealCTS(append(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate}), b...), k), k)
 		},
 		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
-		"address list":        addrListParseAny,                              // lists from URLs
-		"tftp request":        func(b []byte) { parseTFTPRequest(b) },        // services
-		"nhrp":                func(b []byte) { decodeNHRP(nhrpFuzzFix(b)) }, // tunnels area: size and checksum made valid
+		"address list":        addrListParseAny, // lists from URLs
+		"upgrade package": func(b []byte) { // upgrade_sign.go: the manifest, and the checks on it
+			if m, _ := readPackage(bytes.NewReader(b), nil); m.Version != "" {
+				testTrust().check(m)
+			}
+		},
+		"upgrade key":  func(b []byte) { _, _ = parseUpgradeKey(string(b)) },
+		"tftp request": func(b []byte) { parseTFTPRequest(b) },        // services
+		"nhrp":         func(b []byte) { decodeNHRP(nhrpFuzzFix(b)) }, // tunnels area: size and checksum made valid
 	}
 }
 
