@@ -364,7 +364,7 @@ var sweepKnown = []struct{ match, why string }{
 	{`^NO-REFUSED config-if: vrrp \S+ ip`, "shown as the block of the group; \"no vrrp N\" removes it"},
 	{`^NO-REFUSED config-line: `, "the sample line vty 5 is shown as line vty 0 4: the VTY lines share their settings"},
 	{`^NO-LEAVES config-if: zone-member security`, "creates the zone it names"},
-	{`^NO-LEAVES config-router-(ospf|rip[a-z-]*): passive-interface`, "\"no passive-interface\" is a setting of its own"},
+	{`^NO-LEAVES config-router-(ospf|rip[a-z-]*|eigrp[a-z-]*): passive-interface`, "\"no passive-interface\" is a setting of its own"},
 	{`^NO-LEAVES config: ip ssh server vrf`, "bug: it replaces \"ip ssh server\" (area of branch svc-vrf)"},
 	{`^ACCEPTED-INVISIBLE config-vrf-wg: `, "the default of an overlay that the entry created"},
 	{`^ACCEPTED-INVISIBLE config(-router-isis)?: (fib-install|mpls ip propagate-ttl|service interface-naming linux|is-type level-2-only|metric-style wide)`, "the default"},
