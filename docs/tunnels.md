@@ -118,7 +118,8 @@ address is put in kernel mode (`show dataplane` names the reason), so that VPP h
 the outer packets to Linux instead of consuming them. A GENEVE interface has no source
 address: the ports on its destination's subnet are put in kernel mode instead. A VPP port with `tcp adjust-mss`
 is also in kernel mode, because the clamping is a netfilter rule. `tunnel tos` is
-refused on a GRE tunnel VPP carries (VPP sets no TOS), as `tunnel ttl` already was.
+refused on a GRE tunnel VPP carries (VPP sets no TOS), as is `tunnel ttl` (VPP sends
+with its own outer TTL, 254, and does not inherit the inner one).
 
 ## Testing
 

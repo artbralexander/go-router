@@ -538,8 +538,8 @@ hyphens, starting with a letter, up to 15 characters.
   47 and has no ports. Apply forwarding policy separately to inner traffic.
 - With `dataplane vpp`, VPP carries the tunnel when `tunnel source` is an address of a
   VPP port, and Linux has a TUN device of the tunnel's name for the router's own
-  traffic. `tunnel ttl` and `tunnel tos` are then refused: VPP copies the inner TTL
-  and sets no TOS ([vpp.md](vpp.md#tunnels-in-vpp)).
+  traffic. `tunnel ttl` and `tunnel tos` are then refused: VPP sends with its own
+  TTL (254) and sets no TOS ([vpp.md](vpp.md#tunnels-in-vpp)).
 
 ### Other tunnel modes, tunnel options and MSS clamping
 

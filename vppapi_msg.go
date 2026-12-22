@@ -784,17 +784,18 @@ func vppLCPPairMsg(id uint16, client, ctx uint32, add bool, sw uint32, host stri
 	return e.b
 }
 
-// GRE tunnel encap/decap flags (tunnel_types.api).
-const vppTunnelCopyHopLimit = 64
-
-// vppGREMsg creates or deletes a point-to-point layer 3 GRE tunnel. The outer
-// TTL is copied from the inner packet, as Linux does by default.
+// vppGREMsg creates or deletes a point-to-point layer 3 GRE tunnel. It sets no
+// encap flags, so the outer TTL is VPP's own (254). The flag that copies the inner
+// TTL must stay off: with a key, VPP 26.10 reads that TTL without allowing for
+// the key's 4 bytes and takes the high byte of the inner IP ID, so that packets with
+// ID 0 (Linux's SYN-ACKs) or up to 511 are dropped; and without a key, OSPF's
+// packets would leave with TTL 1 and expire at the first router on the way.
 func vppGREMsg(id uint16, client, ctx uint32, add bool, t *vppTunnel) []byte {
 	e := vppRequest(id, client, ctx)
 	e.bool(add)
-	e.u8(0) // type L3
-	e.u8(0) // mode P2P
-	e.u8(vppTunnelCopyHopLimit)
+	e.u8(0)           // type L3
+	e.u8(0)           // mode P2P
+	e.u8(0)           // encap flags: none, see above
 	e.u16(0)          // session_id (ERSPAN)
 	e.u32(0xffffffff) // instance: VPP picks
 	e.u32(t.OuterTable)

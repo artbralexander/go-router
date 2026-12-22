@@ -263,8 +263,16 @@ func TestVPPAPITunnelMessages(t *testing.T) {
 	// gre_tunnel_add_del_v2: header 10, is_add 1, type mode flags 3, session 2,
 	// instance 4, outer table 4, sw_if_index 4, two addresses 17 each, key 4
 	m := vppGREMsg(1, 2, 3, true, g)
-	if len(m) != 10+1+3+2+4+4+4+17+17+4 || m[13] != vppTunnelCopyHopLimit {
+	if len(m) != 10+1+3+2+4+4+4+17+17+4 || m[10] != 1 {
 		t.Errorf("gre % x", m)
+	}
+	// no encap flags, with a key and without: copying the inner TTL (64) makes VPP
+	// drop packets by their IP ID (with a key), or sends OSPF's with outer TTL 1
+	for _, key := range []uint32{0, 7} {
+		g.Key = key
+		if m := vppGREMsg(1, 2, 3, true, g); m[13] != 0 {
+			t.Errorf("key %d: encap flags %d", key, m[13])
+		}
 	}
 	// lcp_itf_pair_add_del_v2: is_add, sw_if_index, name 16, type, netns 32
 	if l := vppLCPPairMsg(1, 2, 3, true, 5, "Tunnel1", vppHostTun); len(l) != 10+1+4+16+1+32 || l[31] != vppHostTun || string(l[15:22]) != "Tunnel1" {
