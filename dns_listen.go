@@ -362,6 +362,13 @@ func (d *DNSServer) refreshLAN(p *dnsPlan) {
 	if err != nil {
 		return
 	}
+	own := map[netip.Addr]bool{}
+	for _, ps := range all {
+		for _, pfx := range ps {
+			own[pfx.Addr().Unmap()] = true
+		}
+	}
+	d.ownSnap.Store(&own)
 	var lan []netip.Prefix
 	for name, ps := range all {
 		if p.wan[name] {

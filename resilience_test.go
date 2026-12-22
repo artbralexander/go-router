@@ -172,7 +172,8 @@ func wireParsers() map[string]func([]byte) {
 			decodeCTS(sealCTS(append(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate}), b...), k), k)
 		},
 		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
-		"address list":        addrListParseAny,                              // lists from URLs
+		"address list":        addrListParseAny, // lists from URLs
+		"dns blocklist":       blockParseAny,
 		"tftp request":        func(b []byte) { parseTFTPRequest(b) },        // services
 		"nhrp":                func(b []byte) { decodeNHRP(nhrpFuzzFix(b)) }, // tunnels area: size and checksum made valid
 	}

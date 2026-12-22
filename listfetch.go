@@ -460,13 +460,14 @@ type listContent struct {
 	Skipped  int      // lines that are no entry
 	BadLine  string   // the first of them
 	Warnings []string // what the operator should know
+	Mixed    bool     // the format holds much that is no entry: skipped lines are normal
 	Data     any
 }
 
 // check refuses a document that does not look like a list of the kind expected: an error
 // page or another format.
 func (c *listContent) check() error {
-	if c.Skipped > 0 && c.Entries == 0 || c.Skipped > 10 && c.Skipped*10 > c.Entries+c.Skipped {
+	if c.Skipped > 0 && c.Entries == 0 || !c.Mixed && c.Skipped > 10 && c.Skipped*10 > c.Entries+c.Skipped {
 		return fmt.Errorf("%d of %d lines are no entries (first: %q): another format, or not a list", c.Skipped, c.Entries+c.Skipped, c.BadLine)
 	}
 	return nil
