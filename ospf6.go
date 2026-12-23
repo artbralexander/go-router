@@ -608,6 +608,16 @@ func (o *OSPF6) receive(p ospf6Rx) {
 	if i.otherInstance(p.data) {
 		return // another instance on the link, such as the other address family
 	}
+	// RFC 5340 4.1.1: OSPFv3 packets are sent from, and neighbors are identified by,
+	// link-local addresses. Before authentication: the socket of a virtual link also hears
+	// the multicasts on the interfaces.
+	if src, far := i.remote(); !far.IsValid() {
+		if !p.src.IsLinkLocalUnicast() {
+			return
+		}
+	} else if p.dst != src || p.src.IsLinkLocalUnicast() || i.virt == nil && p.src != far { // RFC 6565 5.2
+		return
+	}
 	data, err := openOSPF6(p.data, p.src, i.cfg.Auth, i.authSeq)
 	if err != nil {
 		o.log.Debug("dropping packet", "if", i.ifc.Name, "src", p.src, "err", err)
@@ -620,14 +630,8 @@ func (o *OSPF6) receive(p ospf6Rx) {
 	if h.Area != i.area || h.RouterID == o.rid || h.Instance != i.inst {
 		return
 	}
-	// RFC 5340 4.1.1: OSPFv3 packets are sent from, and neighbors are identified
-	// by, link-local addresses.
-	if src, far := i.remote(); far.IsValid() { // a virtual link, or RFC 6565 5.2
-		if p.src != far || p.dst != src {
-			return
-		}
-	} else if !p.src.IsLinkLocalUnicast() {
-		return
+	if i.virt != nil && h.RouterID != i.virt.peer {
+		return // the far end may send from another of its addresses (BIRD takes the interface's), but not as another router
 	}
 	if p.dst == allDR6Routers && i.state != "DR" && i.state != "Backup" {
 		return

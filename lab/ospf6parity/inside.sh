@@ -50,7 +50,7 @@ for n in fa fn ft fm bv bm bn; do
 done
 link() { # NS1 DEV1 NS2 DEV2 ADDR2: the peer's side gets ADDR2
   ip link add "$2" type veth peer name "$4" netns "$3"
-  h "$3" ip link set "$4" up
+  ip link set "$2" up; h "$3" ip link set "$4" up
   h "$3" ip addr add "$5" dev "$4" nodad
 }
 link go eth0 fa eth0 2001:db8:66:1::1/64
@@ -59,7 +59,7 @@ link go eth2 ft eth0 2001:db8:66:3::1/64
 link go eth3 fm eth0 2001:db8:66:5::1/64
 link go eth4 bm eth0 2001:db8:66:6::1/64
 link go eth5 bn eth0 2001:db8:66:7::1/64
-for d in 3 4 5; do ip link set eth$d address 02:00:00:00:09:0$d; done
+for d in 3 4 5; do ip link set eth$d down; ip link set eth$d address 02:00:00:00:09:0$d up; done
 for n in fm bm bn; do h $n ip link set eth0 down; done
 h fm ip link set eth0 address 02:00:00:00:05:01 up; h bm ip link set eth0 address 02:00:00:00:06:01 up; h bn ip link set eth0 address 02:00:00:00:07:01 up
 h fm ip addr replace 2001:db8:66:5::1/64 dev eth0 nodad; h bm ip addr replace 2001:db8:66:6::1/64 dev eth0 nodad; h bn ip addr replace 2001:db8:66:7::1/64 dev eth0 nodad
@@ -68,9 +68,12 @@ h ft ip link set eth1 up; h ft ip addr add 2001:db8:66:4::1/64 dev eth1 nodad
 h bv ip link set eth0 up; h bv ip addr add 2001:db8:66:4::2/64 dev eth0 nodad
 i=1; for n in fa fn ft bv fm bm bn; do h $n ip addr add 2001:db8:66:10$i::1/128 dev dum0 nodad; i=$((i + 1)); done
 
+# the externals FRR redistributes: kernel routes
+h fa ip -6 route add 2001:db8:c:1::/64 dev dum0; for i in 1 2; do h fn ip -6 route add 2001:db8:b:$i::/64 dev dum0; done
+
 frr() { # NAME; its configuration on stdin
   mkdir -p /run/$1; { echo "hostname $1"; cat; } >/run/$1/frr.conf; chown -R frr:frr /run/$1
-  for dm in zebra staticd ospf6d; do
+  for dm in zebra ospf6d; do
     h $1 /usr/lib/frr/$dm -d -N $1 -i /run/$1/$dm.pid --vty_socket /run/$1 -z /run/$1/zserv.api -f /run/$1/frr.conf 2>/dev/null
   done
 }
@@ -78,7 +81,6 @@ t='
  ipv6 ospf6 hello-interval 2
  ipv6 ospf6 dead-interval 8'
 frr fa <<X
-ipv6 route 2001:db8:c:1::/64 blackhole
 interface eth0
  ipv6 ospf6 area 0
  ipv6 ospf6 network point-to-point$t
@@ -86,11 +88,9 @@ interface dum0
  ipv6 ospf6 area 0
 router ospf6
  ospf6 router-id 10.255.66.1
- redistribute static
+ redistribute kernel
 X
 frr fn <<X
-ipv6 route 2001:db8:b:1::/64 blackhole
-ipv6 route 2001:db8:b:2::/64 blackhole
 interface eth0
  ipv6 ospf6 area 2
  ipv6 ospf6 network point-to-point$t
@@ -99,7 +99,7 @@ interface dum0
 router ospf6
  ospf6 router-id 10.255.66.2
  area 2 nssa
- redistribute static
+ redistribute kernel
 X
 frr ft <<X
 key chain KC
@@ -141,9 +141,11 @@ X
 }
 # link-local addresses follow from the MACs set above
 G=fe80::ff:fe00:90
+# no authentication on the virtual link: BIRD 2.15 leaves the kernel's checksum on there, which
+# spoils the digest of what it sends and drops what it gets (RFC 7166 wants none)
 bird_up bv 10.255.66.4 <<'X'
-  area 0 { virtual link 10.255.66.9 { transit area 1; hello 2; dead 8; authentication cryptographic; password "vlink66" { id 7; algorithm hmac sha256; }; }; };
-  area 1 { interface "eth0" { type ptp; hello 2; dead 8; }; };
+  area 1 { interface "eth0" { type ptp; hello 2; dead 8; };
+    virtual link 10.255.66.9 { hello 2; dead 8; }; };
   area 3 { interface "dum0" { stub; }; };
 X
 bird_up bm 10.255.66.6 <<X
@@ -162,10 +164,6 @@ ipv6 unicast-routing
 key chain TR
  key 3
   key-string transit66
-  cryptographic-algorithm hmac-sha-256
-key chain VL
- key 7
-  key-string vlink66
   cryptographic-algorithm hmac-sha-256
 interface Loopback0
  ipv6 address 2001:db8:66:109::1/128
@@ -193,7 +191,7 @@ ipv6 router ospf 1
  redistribute static
  default-metric 77
  area 2 nssa
- area 1 virtual-link 10.255.66.4 hello-interval 2 dead-interval 8 authentication key-chain VL
+ area 1 virtual-link 10.255.66.4 hello-interval 2 dead-interval 8
 X
 } >>/etc/bgprouter/config.json
 bgprouter -config /etc/bgprouter/config.json >>/run/go.log 2>&1 &
@@ -267,7 +265,7 @@ wait_for 30 "and takes it away" is '[ -z "$(ip -6 route show 2001:db8:66:100::/6
 echo "== nothing of this cost an adjacency; clearing one does =="
 check "no neighbor was lost" is '[ "$(grep -cE "neighbor dead|resets adjacencies|virtual link down|restarting" /run/go.log)" = 0 ]'
 cli "clear ipv6 ospf neighbor 10.255.66.1" >/dev/null
-wait_for 5 "clear ipv6 ospf neighbor: fa's adjacency is down" is '! full 10.255.66.1'
+wait_for 20 "clear ipv6 ospf neighbor: fa's adjacency ends and forms again" is '[ $(grep "nbr=10.255.66.1 " /run/go.log | grep -c "to=Full") = 2 ]'
 check "the others are not" is 'full 10.255.66.3 && full 10.255.66.6'
 wait_for 30 "and forms again" is 'full 10.255.66.1'
 check "border routers: bv is an ABR, fn an ASBR" is 'cli "show ipv6 ospf border-routers" | grep "10.255.66.4" | grep -q ABR && cli "show ipv6 ospf border-routers" | grep "10.255.66.2" | grep -q ASBR'

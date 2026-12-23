@@ -122,11 +122,23 @@ func (o *OSPF6) vlinkDown(k vlKey, why string) {
 }
 
 // vlinkAddr is the address this router offers virtual links through area a: one that is
-// in the area, a loopback's first.
+// in the area, a loopback's first. A point-to-multipoint interface announces its addresses
+// in the same form, and the other end takes the lowest (vlinkPeerAddr).
 func (o *OSPF6) vlinkAddr(a *ospf6Area) (addr netip.Addr) {
 	for k := range o.vl.conf {
 		if k.transit == a.id {
-			return a.fwd6() // the same choice as for a type 7 LSA (ospf6_interop.go)
+			addr = a.fwd6() // the same choice as for a type 7 LSA (ospf6_interop.go)
+			for _, i := range a.ifaces {
+				if !i.p2mp {
+					continue
+				}
+				for _, p := range o.hostPrefixes(i) {
+					if p.Prefix.Addr().Less(addr) {
+						addr = p.Prefix.Addr()
+					}
+				}
+			}
+			return addr
 		}
 	}
 	return addr

@@ -545,6 +545,8 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ipv6 ospf` | OSPFv3 information, including graceful restart |
 | `show ipv6 ospf neighbor` | Neighbor list |
 | `show ipv6 ospf interface` | Interface information |
+| `show ipv6 ospf interface WORD` | One interface, with its timers and options |
+| `show ipv6 ospf interface brief` | One line per interface, `Nbrs F/C`: full and all neighbors |
 | `show ipv6 ospf database` | Database summary |
 | `show ipv6 ospf route` | OSPFv3 routing table |
 | `show ipv6 ospf border-routers`, `show ospfv3 border-routers` | Border routers (ABR) and ASBRs with area, cost and next hops |

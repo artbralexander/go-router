@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -213,4 +214,28 @@ func TestOSPFv3IPv4ShamLink(t *testing.T) {
 	want(100, ".12")
 	vpn.setCut(false)
 	want(25, ".2")
+}
+
+// BIRD announces a loopback for its virtual links and sends from the address of the
+// interface: the router ID tells who the far end is.
+func TestOSPF6VirtualLinkOtherSource(t *testing.T) {
+	t.Parallel()
+	l, w := newOSPF6Lab(t), &shamNet{from: map[netip.Addr]netip.Addr{ip("2001:db8:22::1"): ip("2001:db8:1::2")}}
+	l.prep = func(o *OSPF6) { o.sham.open = w.open }
+	vl := func(peer string) OSPF6Config {
+		return OSPF6Config{Areas: []OSPF6AreaConf{{ID: "0.0.0.1", VirtualLinks: []OSPF6VLinkConf{{Peer: peer}}}}}
+	}
+	r1 := l.router("r1", "10.0.0.1", vl("10.0.0.2"), labIf6{addr: "2001:db8:11::1/128", loop: true}, labIf6{seg: "a1", addr: "2001:db8:1::1/64", ll: "fe80::1", cost: 10, area: "0.0.0.1"})
+	r2 := l.router("r2", "10.0.0.2", vl("10.0.0.1"), labIf6{seg: "a1", addr: "2001:db8:1::2/64", ll: "fe80::2", cost: 10, area: "0.0.0.1"},
+		labIf6{addr: "2001:db8:22::1/128", loop: true, area: "0.0.0.1"}, labIf6{addr: "2001:db8:33::1/128", loop: true, area: "0.0.0.3"})
+	ospf6WantRoute(t, r1, "2001:db8:33::1/128", 10)
+	ospf6WantRoute(t, r2, "2001:db8:11::1/128", 10)
+	// a packet of another router is not the far end's
+	r1.mu.Lock()
+	defer r1.mu.Unlock()
+	i := r1.vl.up[vlKey{1, r2.rid}]
+	r1.receive(ospf6Rx{ifc: i, src: ip("2001:db8:1::2"), dst: i.virt.src, data: buildOSPF6(ospfHello, 99, 0, i.inst, encodeHello6(r1.helloPkt(i)))})
+	if len(i.nbrs) != 1 {
+		t.Errorf("%d neighbors on a virtual link", len(i.nbrs))
+	}
 }

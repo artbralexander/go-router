@@ -327,6 +327,10 @@ func ospf6MoreShow() []*cliNode {
 		}
 	}
 	return append(ospfv3MoreShow(q(false)),
+		kw("interface", "Interface information",
+			kw("brief", "Brief summary of interface information").do(q(false)(func(c *cliCtx, i OSPFv3Instance, _ []string) { c.ospfv3IfaceBrief(i) })),
+			interfaceParam("Interface name").do(q(false)(func(c *cliCtx, i OSPFv3Instance, a []string) { c.ospfv3Ifaces(i, a[0]) })),
+		).do(func(c *cliCtx, _ []string) error { return c.showOSPF6Interfaces() }),
 		kw("database", "Database summary", ospfv3DatabaseNodes(q(true))).do(func(c *cliCtx, _ []string) error { return c.showOSPF6Database() }))
 }
 
