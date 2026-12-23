@@ -78,7 +78,7 @@ router() { # NODE KIND IF...
 		vtysh -N "$n" -b >"/tmp/$n.load" 2>&1
 	fi
 }
-declare -A rid=([r1]=10.255.0.1 [r2]=10.255.0.2 [r3]=10.255.0.3 [r4]=10.255.0.4)
+declare -A rid=([r1]=10.255.0.1 [r2]=10.255.0.2 [r3]=10.255.0.3 [r4]=10.255.0.4 [r5]=10.255.0.5)
 G() { local n=$1; shift; BGPROUTER_API=/run/bgp-$n/api.sock bgprouter cli -c "$*"; } # show command on a go router
 F() { local n=$1; shift; vtysh -N "$n" -c "$*" 2>/dev/null; }
 sh_() { local n=$1; shift; if [ "${kind[$n]}" = go ]; then G "$n" "$@"; else F "$n" "$@"; fi; }
@@ -181,13 +181,13 @@ s_rp() {
 	done
 }
 
-bsr_lines() { # NODE KIND BSR-PRIORITY(- for none) RP(1: candidate)
+bsr_lines() { # NODE KIND BSR-PRIORITY(- for none) RP-PRIORITY(0 for none) [HASH-LENGTH, go only]
 	if [ "$2" = go ]; then
-		[ "$3" = - ] || extra[$1]+="ip pim bsr-candidate lo 30 $3"$'\n'
-		[ "$4" = 0 ] || extra[$1]+="ip pim rp-candidate lo group-list 239.0.0.0/8 priority 10"$'\n'
+		[ "$3" = - ] || extra[$1]+="ip pim bsr-candidate lo ${5:-30} $3"$'\n'
+		[ "$4" = 0 ] || extra[$1]+="ip pim rp-candidate lo group-list 239.0.0.0/8 priority $4"$'\n'
 	else
 		[ "$3" = - ] || extra[$1]+=" bsr candidate-bsr priority $3 source address ${rid[$1]}"$'\n'
-		[ "$4" = 0 ] || extra[$1]+=" bsr candidate-rp priority 10 source address ${rid[$1]}"$'\n'" bsr candidate-rp group 239.0.0.0/8"$'\n'
+		[ "$4" = 0 ] || extra[$1]+=" bsr candidate-rp priority $4 source address ${rid[$1]}"$'\n'" bsr candidate-rp group 239.0.0.0/8"$'\n'
 	fi
 }
 is_bsr() { has "$1" "BSR address.*$2|$2" show ip pim $([ "${kind[$1]}" = go ] && echo bsr-router || echo bsr); } # NODE ADDRESS
@@ -198,11 +198,12 @@ s_bsr() {
 		set -- $combo
 		section "bootstrap router: r1 $1 (priority 100), r2 $2 (priority 200), candidate RPs r2 and r3 ($3)"
 		triangle
-		bsr_lines r1 "$1" 100 0; bsr_lines r2 "$2" 200 1; bsr_lines r3 "$3" - 1
+		bsr_lines r1 "$1" 100 0; bsr_lines r2 "$2" 200 10; bsr_lines r3 "$3" - 20
 		tri_start "$@"
 		for n in r1 r2 r3; do wait_for 200 "$n (${kind[$n]}): the BSR is r2" is_bsr $n 10.255.0.2; done
 		for n in r1 r2 r3; do wait_for 130 "$n (${kind[$n]}): knows r2 or r3 as RP" rp_known $n "10\.255\.0\.[23]"; done
-		# one group per hash bucket: if the routers chose differently, some would not arrive
+		# FRR hashes the range, not the group, so with equal priorities it would pick
+		# another RP than RFC 7761 says for some of the groups: see s_hash
 		local pids=() gs=() i
 		for i in 0 4 8 12 16 20 24 28; do
 			gs+=(239.5.5.$i); join hr eth0 239.5.5.$i; pids+=($rx); send hs eth0 239.5.5.$i s 15; pids+=($tx)
@@ -219,6 +220,29 @@ s_bsr() {
 		wait_for 30 "a new group works after the failover" more hr-239.5.6.7
 		evidence r1 r3
 		leave $n; leave $tx
+		teardown
+	done
+}
+
+# Two candidate RPs of equal priority share the groups by hash. If the routers chose
+# differently, some groups would not arrive.
+s_hash() {
+	local combo hash g pids used
+	for combo in "go go go 30" "go frr go 0"; do
+		set -- $combo; hash=$4
+		section "RP hash: BSR r1 $1 with hash length $hash, RPs of equal priority r2 $2 and r3 $3"
+		triangle
+		bsr_lines r1 "$1" 100 0 $hash; bsr_lines r2 "$2" - 10; bsr_lines r3 "$3" - 10
+		tri_start "$1" "$2" "$3"
+		for g in 2 3; do for n in r1 r2 r3; do wait_for 100 "$n (${kind[$n]}) knows r$g as RP" rp_known $n "10\.255\.0\.$g"; done; done
+		pids=()
+		for g in 0 4 8 12 16 20 24 28; do join hr eth0 239.5.5.$g; pids+=($rx); send hs eth0 239.5.5.$g s 15; pids+=($tx); done
+		for g in 0 4 8 12 16 20 24 28; do wait_for 60 "239.5.5.$g arrives" more hr-239.5.5.$g; done
+		used=$(for g in 0 4 8 12 16 20 24 28; do G r1 show ip pim rp-hash 239.5.5.$g | sed -nE 's/^RP ([^ ]+).*/\1/p'; done | sort | uniq -c | tr '\n' ' ')
+		echo "        groups per RP: $used"
+		if [ $hash = 30 ]; then check "both RPs are used" test "$(wc -w <<<"$used")" = 4; else check "one RP is used" test "$(wc -w <<<"$used")" = 2; fi
+		evidence r1 r2 r3
+		for g in "${pids[@]}"; do leave $g; done
 		teardown
 	done
 }
@@ -282,25 +306,38 @@ s_anycast() {
 # Two routers from the source LAN to a LAN with two more routers, whose routes to the source
 # differ: both upstream routers are asked for the stream.
 s_assert() {
-	local combo n g
-	for combo in "go frr go frr" "frr go go frr" "go go frr frr"; do
-		set -- $combo
-		section "assert on a shared LAN: upstream r1 $1 and r2 $2, downstream r3 $3 (through r1) and r4 $4 (through r2)"
+	local combo n g far
+	local combos=("go frr go frr far" "frr go go frr far" "go go frr frr far" "go go go frr near")
+	[ -z "${ASSERT:-}" ] || combos=("$ASSERT") # one of your own
+	for combo in "${combos[@]}"; do
+		set -- $combo; far=; [ "$5" = near ] || far=1
+		# near: the source is on the upstream routers' own LAN; far: behind another router. FRR
+		# 10.2.1 does not set the SPT bit for a directly connected SSM source, so it neither
+		# sends Asserts for it nor stops forwarding when it loses one: "far" with FRR upstream
+		section "assert on a shared LAN: upstream r1 $1 and r2 $2, downstream r3 $3 (through r1) and r4 $4 (through r2), source $5"
 		lan src; lan mid; lan rcv3; lan rcv4
 		host hs; host h3; host h4; host spy; for n in r1 r2 r3 r4; do node $n; done
-		port hs eth0 src 10.1.0.100/24; port h3 eth0 rcv3 10.3.0.100/24; port h4 eth0 rcv4 10.4.0.100/24; port spy eth0 mid
+		if [ $far ]; then
+			lan top; node r5
+			port hs eth0 top 10.9.0.100/24; port r5 top top 10.9.0.5/24; port r5 src src 10.1.0.5/24
+			routes[r5]="10.255.0.1/32 10.1.0.1"; extra[r5]="ip pim rp-address 10.255.0.1"
+		else port hs eth0 src 10.1.0.100/24; fi
+		local S=10.1.0.100 net=10.1.0.0/24 up=""
+		[ -z "$far" ] || S=10.9.0.100 net=10.9.0.0/24 up="$net 10.1.0.5"
+		port h3 eth0 rcv3 10.3.0.100/24; port h4 eth0 rcv4 10.4.0.100/24; port spy eth0 mid
 		port r1 src src 10.1.0.1/24; port r1 mid mid 10.2.0.1/24
 		port r2 src src 10.1.0.2/24; port r2 mid mid 10.2.0.2/24
 		port r3 mid mid 10.2.0.3/24; port r3 rcv rcv3 10.3.0.3/24
 		port r4 mid mid 10.2.0.4/24; port r4 rcv rcv4 10.4.0.4/24
 		ip -n r1 addr add 10.255.0.1/32 dev lo
-		routes[r1]=""; routes[r2]="10.255.0.1/32 10.2.0.1"
-		routes[r3]="10.1.0.0/24 10.2.0.1;10.255.0.1/32 10.2.0.1"; routes[r4]="10.1.0.0/24 10.2.0.2;10.255.0.1/32 10.2.0.1"
+		routes[r1]="$up"; routes[r2]="10.255.0.1/32 10.1.0.1;$up"
+		routes[r3]="$net 10.2.0.1;10.255.0.1/32 10.2.0.1"; routes[r4]="$net 10.2.0.2;10.255.0.1/32 10.2.0.1"
 		n=1; for k in "$@"; do if [ "$k" = go ]; then extra[r$n]="ip pim rp-address 10.255.0.1"; else extra[r$n]=" rp 10.255.0.1"; fi; n=$((n + 1)); done
+		[ -z "$far" ] || router r5 go top src
 		router r1 "$1" src mid lo; router r2 "$2" src mid; router r3 "$3" mid rcv; router r4 "$4" mid rcv
 		wait_for 40 "r3 has three neighbors" nbrs r3 3; wait_for 40 "r4 has three neighbors" nbrs r4 3
 		for g in 232.1.1.1 239.1.1.1; do
-			src=; [ $g = 239.1.1.1 ] || src=10.1.0.100
+			src=; [ $g = 239.1.1.1 ] || src=$S
 			join h3 eth0 $g $src; local a=$rx; join h4 eth0 $g $src; local b=$rx
 			ip netns exec spy python3 /mc.py asserts eth0 15 >/tmp/asserts & local w=$!
 			sleep 3; send hs eth0 $g; local s=$tx
@@ -381,7 +418,7 @@ ip pim vrf red rp-address 10.12.0.1 239.2.0.0/16"
 	teardown
 }
 
-[ $# -gt 0 ] || set -- rp bsr autorp anycast assert vrf
+[ $# -gt 0 ] || set -- rp bsr hash autorp anycast assert vrf
 for x in "$@"; do "s_$x"; done
 echo "passed: $pass  failed: $fail"
 [ $fail = 0 ]

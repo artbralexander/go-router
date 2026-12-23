@@ -4,7 +4,7 @@
 #
 # Run from the repo root in Git Bash, in your private Docker daemon, after the lab image is
 # built (docker compose build gorouter):  bash lab/multicast/verify.sh [SCENARIO...]
-#   scenarios: rp bsr autorp anycast assert vrf (default: all)
+#   scenarios: rp bsr hash autorp anycast assert vrf (default: all)
 # KEEP=1 leaves the container for debugging. BGPROUTER_BIN: test this Linux binary instead of
 # the one in the lab image.
 set -u
@@ -22,4 +22,4 @@ else
 fi
 for f in inside.sh mc.py; do docker exec -i "$c" sh -c "cat > /$f" < "$f"; done
 docker exec "$c" chmod +x /usr/local/bin/bgprouter
-docker exec "$c" bash /inside.sh "$@"
+docker exec -e ASSERT="${ASSERT:-}" "$c" bash /inside.sh "$@"

@@ -497,9 +497,8 @@ func (p *PIM) upstreamWanted(now time.Time) map[jpEntry]rpfInfo {
 		}
 		if r, ok := want[jpEntry{sg.g, star.rp, jpStar}]; ok &&
 			(sg.sptBit && (sg.local || sg.rpf.ifc != r.ifc || sg.rpf.nbr != r.nbr) || len(p.inheritedOlist(sg, now)) == 0) {
-			if a := p.asserts[asKey{r.ifc, sg.s, sg.g}]; a != nil && !a.mine {
-				r.nbr = a.m.addr // RPF'(S,G,rpt)
-			}
+			// it goes with the Join(*,G), also when an Assert moved the source to another
+			// router on that link (RFC 7761 4.5.6): an RP there would forward it as well
 			want[jpEntry{sg.g, sg.s, jpRPT}] = r
 		}
 	}

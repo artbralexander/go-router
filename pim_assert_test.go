@@ -319,3 +319,25 @@ func TestIGMPFloatCode(t *testing.T) {
 		}
 	}
 }
+
+// The RP is one of two routers that forward onto a LAN, and loses the Assert for a source.
+// Routers behind the LAN prune the source from the tree of the RP, in the message that
+// joins it: FRR as the RP goes by that Prune, not by the lost Assert.
+func TestPIMAssertPrunesAtRP(t *testing.T) {
+	t.Parallel()
+	l, r, h3, h4 := pimDiamond(t, "10.2.0.1")
+	h3.join("239.1.1.1", false)
+	h4.join("239.1.1.1", false)
+	l.stream("src", "10.1.0.100", "239.1.1.1")
+	prune := jpEntry{ip("239.1.1.1"), ip("10.1.0.100"), jpRPT}
+	for _, n := range []int{3, 4} {
+		p := r[n].pim
+		waitFor(t, 20*time.Second, "Prune(S,G,rpt) to the RP", func() bool {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			to, ok := p.sent[prune]
+			return ok && to.nbr == ip("10.2.0.1")
+		})
+	}
+	l.oneCopy("mid", "src", "10.1.0.100", "239.1.1.1", h3)
+}
