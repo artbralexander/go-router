@@ -719,6 +719,22 @@ configured ([roles.md](roles.md)). With `privilege` lines that raise a command, 
 level lose the web UI and the HTTP API, through which the command's output could be read. An older
 release refuses a configuration with these lines: remove them before going back.
 
+### BGP Prefix-SID attribute
+
+The Prefix-SID attribute (RFC 8669, RFC 9252) is understood now. Before, it was passed on
+like any unknown attribute. No configuration changes, but routes that carry it are treated
+differently:
+
+- A VPN route with an SRv6 service is used, and accepted from a neighbor in another AS, only
+  with `neighbor X encapsulation-type srv6`. Earlier releases imported it with the label in
+  it, which is no MPLS label, and lost the packets.
+- The SRv6 services are removed when this router changes the next hop, since they describe
+  another router. Other parts of the attribute are passed on.
+- A malformed attribute no longer passes: the route is withdrawn (VPN and EVPN) or loses the
+  attribute.
+
+An interface called `srv6` cannot be configured while `segment-routing srv6` is on.
+
 ### Multicast: learned RPs, asserts and prunes
 
 **Changed after 0.3.0.** Nothing is translated, and a configured RP is still the one used for

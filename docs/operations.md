@@ -1144,6 +1144,16 @@ FRR: inter-AS option B and C, BGP-only labeled unicast and the route-target filt
 `MPLS BGP VM TEST DONE passed=N failed=M`; on failure it adds the router's warnings and the
 kernel's label table.
 
+## SRv6 lab
+
+`bash lab/test.sh srv6` boots a small VM with the kernel of the VM image (QEMU; the WSL2
+kernel has no SRv6) and runs [SRv6](srv6.md) between two bgprouters, a bgprouter without
+SIDs in the middle and FRR 10.2, each in a network namespace: IS-IS and L3VPN both ways,
+packets on the wire, MTU, ECMP, routing headers, micro-SIDs, the attempts to get into a VRF
+from outside, changes, a crash and a clean stop. Then `TestSRv6Kernel` runs as root in the
+same VM. `bash lab/srv6/vm.sh --keep` reuses the root file system; the output is in
+`vm/stage/srv6/out.txt`.
+
 ## BGP unnumbered lab
 
 `bash lab/bgp-unnumbered/verify.sh` (in the private daemon, after `docker compose build`;
@@ -1377,6 +1387,8 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | Labelled packets from a BGP neighbor are dropped | `show mpls interfaces`: the BGP column must say Yes on the incoming interface. A multihop neighbor needs `mpls bgp forwarding` on that interface. |
 | An option B neighbor's traffic is dropped at the ASBR | `show bgp vpnv4 unicast all labels`: routes passed on with next hop self need an In label, and `show mpls forwarding-table` the matching swap entry. |
 | A capture stays at 0 packets | Direction or filter family wrong, or the flow is offloaded (flowtable, XDP), which bypasses packet sockets. |
+| VPN routes over SRv6 are missing in the VRF's table | `show segment-routing srv6 manager` says whether packets can be encapsulated and lists problems; the log line `their SID cannot be reached` has the reason: no route but a default one, or a route that leaves the SR domain (`segment-routing srv6` is missing on a core interface). See [srv6.md](srv6.md#when-a-vpn-route-is-not-installed) |
+| Traffic to a SID is lost at one router | `nft list table inet bgprouter_srv6` counts what the border drops: `from-outside` rises when the packets arrive on an interface without `segment-routing srv6` |
 | MPLS forwarding table empty with only eBGP and LDP (no IGP) | Expected: LDP binds connected, static and IGP routes, never iBGP or eBGP routes (as IOS XE and FRR), so across an AS boundary it has little to bind. `show mpls ldp bindings P/L` gives the reason per prefix (`BGP route: not eligible`). Carry inter-AS labels in BGP instead: labeled unicast (`neighbor X send-label`, Option C) or VPNv4/VPNv6 (Option B); see [interas.md](interas.md). The LDP session itself needs only IP reachability of the neighbor's transport address: `show mpls ldp neighbor` shows the route used (`Transport address route`). |
 | `show mpls forwarding-table` shows `No Label` | The prefix has a local label but the next hop gave no binding for it (it runs no LDP on that link, has no route to the prefix, or the session is down). Labelled packets are popped and forwarded as IP, as on IOS. Check `show mpls ldp bindings P/L` and the neighbor's session. |
 

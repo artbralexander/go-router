@@ -327,6 +327,9 @@ path. `show ip route vrf B` writes `(vrf A)` after a leaked route's interface,
 
 ## Forwarding
 
+Besides the ways below, VPNv4 and VPNv6 routes can be carried over IPv6 without labels:
+see [srv6.md](srv6.md).
+
 ### EVPN type-5 (symmetric IRB)
 
 Per VRF, the router creates an L3VNI bridge `l3br<VNI>` (its MAC is the router MAC) and a

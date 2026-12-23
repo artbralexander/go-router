@@ -1,0 +1,251 @@
+# Segment routing over IPv6 (SRv6)
+
+With SRv6 a router gives IPv6 addresses to the things it does with packets: forward
+them (End), send them to a certain neighbor (End.X), deliver them into a VRF (End.DT46).
+Such an address is a SID (segment identifier). Who wants a packet delivered into VRF `red`
+of another router puts it in an IPv6 packet to that router's SID for `red`. The routers in
+between only forward IPv6, so an L3VPN needs neither MPLS nor VXLAN.
+
+| Works | Standard |
+|---|---|
+| Locators and SIDs, micro-SIDs in the F3216 format | RFC 8402, 8986, 9800 (NEXT-C-SID) |
+| End, End.X, End.DT4, End.DT6, End.DT46, and uN, uA, uDT | RFC 8986, 9800 |
+| VPNv4 and VPNv6 over SRv6, with other vendors' routers | RFC 9252 |
+| IS-IS announces locators, End and End.X SIDs | RFC 9352 |
+| A closed border of the SR domain | RFC 8754 section 5.1 |
+
+Nothing of it is on by default. [What is missing](#what-is-missing) is at the end.
+
+## Configuration
+
+```
+interface Loopback0
+ ip address 10.255.0.1 255.255.255.255
+ ipv6 address 2001:db8:ffff::1/128
+ ip router isis
+!
+interface GigabitEthernet0/0
+ description core
+ ip address 10.0.1.1 255.255.255.0
+ ipv6 address 2001:db8:1::1/64
+ ip router isis
+ segment-routing srv6
+!
+interface GigabitEthernet0/1
+ description customer
+ vrf forwarding red
+ ip address 192.0.2.1 255.255.255.0
+!
+segment-routing srv6
+ encapsulation source-address 2001:db8:ffff::1
+ locators
+  locator MAIN
+   prefix fc00:0:1::/48 block-len 32 node-len 16 func-bits 16
+!
+router isis
+ net 49.0001.0000.0000.0001.00
+ segment-routing srv6 locator MAIN
+!
+router bgp 65000
+ neighbor 2001:db8:ffff::2 remote-as 65000
+ neighbor 2001:db8:ffff::2 update-source Loopback0
+ address-family vpnv4
+  neighbor 2001:db8:ffff::2 activate
+  neighbor 2001:db8:ffff::2 encapsulation-type srv6
+ address-family vpnv6
+  neighbor 2001:db8:ffff::2 activate
+  neighbor 2001:db8:ffff::2 encapsulation-type srv6
+ address-family ipv4 vrf red
+  redistribute connected
+  segment-routing srv6 locator MAIN
+  segment-routing srv6 alloc mode per-vrf
+ address-family ipv6 vrf red
+  redistribute connected
+  segment-routing srv6 locator MAIN
+```
+
+| Command | Meaning |
+|---|---|
+| `segment-routing srv6` | Turns SRv6 on. `no segment-routing srv6` takes the configuration below it and everything in the kernel away |
+| `encapsulation source-address X:X::X` | Outer source address of the packets this router encapsulates. Default: the first global address of a loopback interface |
+| `locators` / `locator NAME` | A block of addresses for this router's SIDs |
+| `prefix X:X::/N [block-len N] [node-len N] [func-bits N]` | The locator. Prefix length 16-112; block and node length add up to it (default: 24 bits of node); `func-bits` 8-20, default 16. Prefix and function use at most 120 bits |
+| `format usid-f3216` | Micro-SIDs: a /48 made of 32 bits of block and 16 of node, 16 bits of function |
+| `segment-routing srv6` (interface) | The interface belongs to the SR domain. **Packets to SIDs are accepted here only**, and packets are sent to other routers' SIDs through such interfaces only |
+| `segment-routing srv6 locator NAME` (address family of a VRF) | The VRF's routes are sent with a SID of this locator. One SID (End.DT46) serves both families when both name the same locator |
+| `segment-routing srv6 alloc mode per-vrf` | One SID per VRF: the only mode, and the default |
+| `segment-routing srv6 locator NAME` (`router isis`) | IS-IS announces the locator, its End SID, and an End.X SID per adjacency |
+| `neighbor X encapsulation-type srv6` (VPNv4, VPNv6) | VPN routes are exchanged with this neighbor with SIDs. Changing it resets the session |
+
+The syntax is that of IOS XE, and of IOS XR where IOS XE has none. `encapsulation-type
+srv6` stands in the configuration of every neighbor, reflectors and routers of the same AS
+included: it decides between SIDs and MPLS labels.
+
+Every router that forwards packets of the domain needs `segment-routing srv6` globally and
+on its core interfaces, also one without locators: that is what makes it
+[guard the border](#the-border-of-the-domain).
+
+Choose locators from a block that is used for nothing else, for instance a unique local or
+documentation prefix of your own. A locator is not configured on any interface.
+
+## Seeing what happens
+
+```
+show segment-routing srv6 manager      ready or not and why, domain, border, problems
+show segment-routing srv6 locator      locators and their state
+show segment-routing srv6 sid          SIDs, what they do, packet and error counters
+show isis segment-routing srv6 locators    what every router announces
+show bgp vpnv4 unicast all 10.2.0.0/24     the SID of a route and its behavior
+show ip route vrf red                  "SID ..." at each path
+```
+
+`/api/srv6` and `/api/isis/srv6` have the same as JSON.
+
+### When a VPN route is not installed
+
+A VPN route with a SID is in the VRF's table only while its packets have a safe way:
+
+- there is a route to the SID that is more specific than a default route,
+- all its next hops are on interfaces of the SR domain,
+- the SID is not one of this router.
+
+Otherwise the log says so once per SID (`VPN routes are not installed: their SID cannot be
+reached`, with the reason), and another path is used if there is one. Several usable SIDs
+for a prefix (`maximum-paths`) share the traffic.
+
+| Symptom | Cause |
+|---|---|
+| `encapsulation: not possible` in `show ... manager` | No source address, no interface in the domain, or the kernel has no SRv6 (the reason is printed) |
+| A SID is `not installed: the device of vrf X is not up` | The VRF is not there yet. BGP announces the SID once the kernel has it |
+| The neighbor gets no VPNv4 routes; the log says it offers no IPv6 next hops | VPNv4 over SRv6 has an IPv6 next hop (RFC 8950). FRR: `neighbor X capability extended-nexthop` |
+| VPN routes arrive but are not imported | `encapsulation-type srv6` is missing for the neighbor that sent them, or the SID is of a kind that does not fit the family: `show bgp vpnv4 ...` says `unusable` and why |
+| Packets of 1461 bytes and more are lost | Something filters ICMP "fragmentation needed" / "packet too big" |
+
+## The border of the domain
+
+A SID does its work for whoever sends a packet to it: a packet to the SID of VRF `red` is
+in VRF `red`. So SRv6 is only as safe as the border of the domain. bgprouter closes it
+twice, and there is no switch to open it:
+
+1. **SIDs exist only for packets from interfaces of the domain.** They are in a routing
+   table of their own that is consulted for packets arriving on interfaces with
+   `segment-routing srv6`. For a packet from any other interface, from a VRF, or from this
+   router itself, there is no SID.
+2. **Packets to SIDs do not cross the border.** An nftables table (`inet bgprouter_srv6`)
+   drops packets that arrive on an interface outside the domain and go to a known SID, on
+   this router or beyond, those that would leave the domain, and those out of a VRF. Known
+   are the router's own locators (the whole block when `block-len` or a micro-SID format
+   names it), all locators IS-IS learned, and the locators of imported VPN routes.
+
+If nftables refuses the table, no SID is installed: the router fails closed. The table is
+set up before the first SID and removed after the last.
+
+More that follows from it:
+
+- An interface in a VRF is never part of the domain, whatever it is configured to be.
+- The kernel's processing of routing headers sent to ordinary addresses
+  (`net.ipv6.conf.*.seg6_enabled`) stays off.
+- The device `srv6`, which encapsulates, would also accept IP-in-IPv6 packets sent to the
+  router's addresses. Whatever comes in through it is dropped.
+- SIDs are taken from BGP neighbors in other ASes only with `encapsulation-type srv6`, and
+  not sent to them without it (RFC 9252 section 9). A customer's route never brings a SID
+  into the VPN: the attribute is removed at the VRF.
+- The function of a SID stays reserved for its VRF after the VRF is gone, so that packets
+  still on their way never end in another VRF.
+
+What it does not do: packets with a routing header that only pass through (source and
+destination outside, no SID of yours) are ordinary IPv6 and forwarded. There is no HMAC
+check (RFC 8754 section 2.1.2); it is of use only for hosts that send into the domain
+themselves. **Every** router at the edge has to guard the border, also those of other
+vendors: use a filter on the locator block there.
+
+The [firewall](firewall.md) does not need rules for SIDs: packets to them are not delivered to
+the router itself. In the forward chain a packet that was taken out of its IPv6 header
+appears with the VRF as input interface (`iifname "red"`), one that goes into it with the
+output interface `srv6`. With a zone-based firewall neither belongs to a zone, as with
+VXLAN and MPLS VPNs.
+
+## MTU
+
+A packet grows by 40 bytes. The device `srv6` has the smallest MTU of the domain's
+interfaces less 40 (1460 on Ethernet), and senders are told by ICMP. To give customers 1500
+bytes, set `mtu 1540` or more on all core interfaces.
+
+## SIDs across restarts
+
+Functions are given out by the router, the first at 0x40 (0xe000 with micro-SIDs), and End
+is function 1. They are remembered in `srv6-sids.json` next to the configuration, so a VRF
+or adjacency has the same SID after a restart. If the file is lost, new SIDs are given out
+and BGP and IS-IS announce them.
+
+## Requirements and what the kernel gets
+
+The kernel needs `CONFIG_IPV6_SEG6_LWTUNNEL` (the VM image has it; the WSL2 kernel of
+Docker Desktop has not) and, for micro-SIDs, Linux 6.1, for uA 6.6. Reverse-path filtering
+(`rp_filter`) must be off for the VRF devices, as in the VM image: a packet out of a SID
+arrives on the VRF's device.
+
+| Object | What for |
+|---|---|
+| Table 1000320, `ip -6 rule` 960 per domain interface | The SIDs (`seg6local` routes) |
+| Device `srv6` (`ip6tnl external`) | Encapsulation; VPN routes in the VRFs point at it |
+| nftables table `inet bgprouter_srv6` | The border |
+| `net.vrf.strict_mode=1` | One VRF per table, which End.DT4 and End.DT46 need. The value before is restored |
+| A route `unreachable` per locator, protocol `srv6` | A SID that does not exist is not looked for elsewhere |
+
+**VPP.** With `dataplane vpp`, the ports of the domain and those of VRFs with a locator are
+forwarded by the kernel; `show dataplane` gives the reason. VPP has SRv6 of its own, but no
+SID that serves both families of a VRF, and the VRFs' routes over SIDs would have to be in
+VPP as well.
+
+## Design
+
+**Why a tunnel device and not the kernel's `seg6` encapsulation.** Routes with
+`encap seg6` replace the packet's way out during the route lookup: it leaves without
+passing the firewall's forward chain with its own addresses, and without a check of the
+MTU. A route through an `ip6tnl` in external mode with the SID as metadata is an ordinary
+route to an interface: the firewall sees the packet, ICMP errors work, and the outer packet
+is routed in the default table. On the wire both are the same for one segment (H.Encaps.Red
+of RFC 8986: an IPv6 header and nothing else). The encoder for `seg6` with a segment list
+is there for SR policies.
+
+**Next hops of End.X.** A link-local address does not say which interface it is on, and the
+kernel looks an End.X next hop up as a plain address. Each End.X SID therefore has a
+made-up neighbor address, the SID with its last bit set, that is routed to the neighbor's
+link-local address in the SID table.
+
+**Transposition.** The function travels in the label field of the VPN route, its high bits
+first, so that all VRFs share one attribute. Label and attribute belong together: a router
+that changes the next hop would make both wrong, so such a route is not passed on
+(`next-hop-self all`, and option B toward another AS).
+
+**Metrics and TLVs in IS-IS.** The locator is announced in the locator TLV and as an IPv6
+prefix, for routers without SRv6. The SIDs of adjacencies are in the wide neighbor TLV: with
+`metric-style narrow` they are missing. `show isis database detail` lists all of it.
+
+**For later features.** `srv6State` ([srv6.go](../srv6.go)) has the locators, SIDs and
+structure of this router; IS-IS keeps those of the others per node (`isisSRv6Info`). SR
+policies, TI-LFA and Flex-Algo can build on both.
+
+## What is missing
+
+| Missing | Why |
+|---|---|
+| OSPFv3 (RFC 9513), EVPN over SRv6 | not written yet; use IS-IS |
+| Global IPv4 and IPv6 unicast over SRv6 | The kernel's End.DT4 needs a VRF device: it cannot deliver into the default table. Put the Internet table in a VRF |
+| `alloc mode per-ce` / End.DX4, End.DX6 | received ones are used, own ones are not given out |
+| Flavors PSP, USP, USD | not announced, received ones are fine |
+| The DSCP and hop limit of the packet in the outer header | the outer DSCP is 0, the hop limit 64 |
+| SR policies, TI-LFA, Flex-Algo (locators with an algorithm are shown, not routed to) | separate features |
+| Leaking locator TLVs between IS-IS levels | the prefix is leaked, so VPNs work; the End SIDs are seen in their own level only |
+| IS-IS in a VRF | locators are announced by the default instance |
+| IS-IS on links without IPv4 | IS-IS needs an IPv4 address on its interfaces here |
+
+## Lab
+
+`bash lab/srv6/vm.sh` boots the kernel of the VM image under QEMU (`bash lab/test.sh srv6`
+runs it with the kernel tests), with four routers in network namespaces: two bgprouters
+with SIDs, one with micro-SIDs, one that only forwards, and FRR 10.2. It checks IS-IS and
+L3VPN in both directions, the packets on the wire, MTU, ECMP, routing headers and micro-SID
+lists, changes at run time and restarts, and tries to get into a VRF from outside, from
+another VRF and across a transit router. See [operations.md](operations.md#srv6-lab).

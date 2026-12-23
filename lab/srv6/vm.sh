@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs a script in a small VM with the kernel of the VM image (Alpine linux-lts), which has
+# Runs lab.sh, or another script, in a small VM with the kernel of the VM image (Alpine linux-lts), which has
 # the SRv6 lightweight tunnels that the WSL2 kernel of the Docker labs lacks
 # (CONFIG_IPV6_SEG6_LWTUNNEL). The VM has no disk: the root file system (iproute2, nftables,
 # FRR, tcpdump) is the initramfs, so it boots in seconds. Everything runs in network
@@ -59,13 +59,18 @@ X
     mkdir -p /r/var/run /r/run/frr
     cd /r && find . | cpio -o -H newc 2>/dev/null | gzip -1 > /work/base.cpio.gz'
 fi
+# go here, or in a container where there is none (the private daemon)
+build() {
+  if command -v go >/dev/null; then (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go "$@"); return; fi
+  docker run --rm -v "$root:/src" -v "$work:$work" -w /src -e CGO_ENABLED=0 golang:1.24-alpine go "$@"
+}
 rm -rf "$work/files"; mkdir -p "$work/files/lab"
 cp "$here"/*.sh "$work/files/lab/"
 if [ -n "$test" ]; then
-  (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c -o "$work/files/lab/bgprouter.test" .)
-  printf './bgprouter.test -test.v -test.run %q && echo failed=0 || echo failed=1\n' "$test" > "$work/files/lab/run"
+  build test -c -o "$work/files/lab/bgprouter.test" .
+  printf 'export SRV6_KERNEL=1; ./bgprouter.test -test.v -test.run %q && echo failed=0 || echo failed=1\n' "$test" > "$work/files/lab/run"
 else
-  (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$work/files/lab/bgprouter" .)
+  build build -trimpath -buildvcs=false -o "$work/files/lab/bgprouter" .
   printf 'bash ./%q' "$script" > "$work/files/lab/run"
   printf ' %q' "$@" >> "$work/files/lab/run"; echo >> "$work/files/lab/run"
 fi

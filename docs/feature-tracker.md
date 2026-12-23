@@ -62,7 +62,9 @@ unchanged. The change that finishes a feature updates its row here.
 | BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | merging |
 | Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | wave 3 |
 | SR policies, Flex-Algo | `segment-routing traffic-eng` | wave 3 |
-| SRv6 | `segment-routing srv6` | wave 3 |
+| SRv6: locators, micro-SIDs, L3VPN (RFC 9252), IS-IS (RFC 9352), closed border ([srv6.md](srv6.md)) | `segment-routing srv6` | testing (branch srv6) |
+| SRv6: OSPFv3 (RFC 9513), EVPN over SRv6 | `segment-routing srv6` | next, after the row above |
+| SRv6: global unicast in the default table | `segment-routing srv6` | no: the kernel's End.DT4 needs a VRF device; use a VRF |
 | BGP link state (RFC 9552) | `address-family link-state` | wave 3 |
 | MPLS traffic engineering with RSVP | `mpls traffic-eng` | wave 4, after segment routing, which covers most uses |
 | LISP | `router lisp` | wave 4 |
