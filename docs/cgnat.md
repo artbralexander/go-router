@@ -325,8 +325,9 @@ the lab prints them for your machine.
 
 - The router program took 82 MB of memory with 10000 blocks, 71 MB without.
 - With the 10000 subscribers in place a firewall change took 0.6 s, a change of `ip nat settings`
-  1.1 s, `show ip nat cgn` 0.1 s, `show ip nat port-blocks` 0.3 s, and turning on a
-  deterministic /18 (16384 hosts) 1.1 s.
+  1.0 s, `show ip nat cgn` 0.1 s, `show ip nat port-blocks` 0.3 s, and turning on a
+  deterministic /18 (16384 hosts) 0.9 s. These were the good runs: on a machine busy with other
+  work the changes took 1 to 3 s, and once 5.5 s.
 - Endpoint-independent mappings: 200000 in the map did not slow down changes of rules or
   single elements, which took a few milliseconds.
 - The cost while traffic flows is the kernel's events: about 12 microseconds of the
