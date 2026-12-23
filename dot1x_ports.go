@@ -584,7 +584,11 @@ func (d *dot1xRuntime) newHosts() {
 
 func (d *dot1xRuntime) start() {
 	d.mu.Lock()
-	d.running = true
+	d.running, d.early = true, false
+	for _, r := range d.pending {
+		d.aaa.Account(r)
+	}
+	d.pending = nil
 	for _, p := range d.ports {
 		if p.probing {
 			p.probeAt = d.now()
@@ -800,7 +804,7 @@ func (d *dot1xRuntime) restore() {
 				if p != nil {
 					r.PortMAC = p.link.MAC
 				}
-				d.aaa.Account(r)
+				d.record(r)
 			}
 		}
 	}

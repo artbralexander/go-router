@@ -67,6 +67,9 @@ func (r *Router) dot1xUnit() *unit {
 		start: func(c *Config) error {
 			// a kernel that cannot enforce it must not stop the router: the ports are
 			// kept down, and the error is logged and shown
+			dot1xRT.mu.Lock()
+			dot1xRT.early = true // until dot1xRunUnit starts
+			dot1xRT.mu.Unlock()
 			if err := dot1xRT.configure(c); err != nil {
 				slog.Error("dot1x: ports are not under control", "err", err)
 			}

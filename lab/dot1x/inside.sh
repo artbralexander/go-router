@@ -64,6 +64,7 @@ ip link set p5 up # the router turns on only the ports it puts into a switch
 ip -n srv addr add 10.9.0.2/24 dev eth0
 for n in 1 2 3 4; do addrs h$n eth0 1$n; done
 ip -n h5 addr add 10.50.0.2/24 dev eth0
+ip -n h5 route add default via 10.50.0.1
 ip -n h6 addr add 10.40.0.16/24 dev eth0
 ip -n h7 addr add 10.20.0.17/24 dev eth0
 ip -n h8 addr add 10.40.0.18/24 dev eth0
@@ -361,6 +362,7 @@ check_not "... not even its neighbor" ping1 h1 10.10.0.12
 ping1 h2 10.10.0.11 >/dev/null 2>&1
 ip netns exec h2 ping -c1 -W1 -b 10.10.0.255 >/dev/null 2>&1
 sleep 5
+sed -i "/^$/d" /tmp/leak /tmp/leak1 # tcpdump prints an empty line when it is ended
 check "its neighbor hears nothing of it, and no EAPOL" test ! -s /tmp/leak
 sed "s/^/  ---- the neighbor heard: /" /tmp/leak | head -5
 check "it hears identity requests" grep -q "0x888e\|EAPOL" /tmp/leak1
@@ -575,7 +577,7 @@ check_not "a host that is not authorized gets no lease" lease h3
 check "... and leaves no binding" hasnt "show ip dhcp snooping binding" "0200.0000.0073|02:00:00:00:00:73"
 ip -n h3 link set eth0 down; ip -n h3 link set eth0 address "$(mac 13)"; ip -n h3 link set eth0 up
 wait_for 40 "an authorized one gets a lease" lease h3
-check "... and a binding" has "show ip dhcp snooping binding" "10\.10\.0\.1[0-9][0-9] .*p3"
+wait_for 5 "... and a binding" has "show ip dhcp snooping binding" "10\.10\.0\.1[0-9][0-9] .*p3"
 check "... and works" ping1 h3 10.10.0.1
 ip -n h3 addr add 10.10.0.50/24 dev eth0
 check_not "... from no other address" ip netns exec h3 ping -c1 -W1 -I 10.10.0.50 10.10.0.1

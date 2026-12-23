@@ -948,7 +948,16 @@ func TestDot1xRestart(t *testing.T) {
 			r.d.shutdown(true)
 			r.hosts[h].mute = true
 			change(r)
-			again(r, conf)
+			r.rx = map[string]func([6]byte, []byte){}
+			r.d = r.runtime(r.d.file)
+			r.d.early = true // as the unit starts it
+			r.configure(conf)
+			if r.counts(radAcctStop) != 0 {
+				t.Fatal("a record went out before the server can be reached")
+			}
+			r.d.start()
+			r.d.halt()
+			r.d.running = true
 			r.f.links["eth1"].Up = true
 			r.wantOpen("eth1", h, false)
 			if r.counts(radAcctStop) != 1 {

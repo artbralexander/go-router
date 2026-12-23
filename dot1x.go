@@ -207,6 +207,8 @@ type dot1xRuntime struct {
 	view   atomic.Pointer[dot1xView]
 
 	running    bool // between start and halt
+	early      bool // the router is starting: accounting records wait in pending
+	pending    []dot1xRecord
 	stop, done chan struct{}
 }
 
@@ -879,10 +881,19 @@ func (d *dot1xRuntime) account(s *dot1xSession, status, cause uint32) {
 		c = s.count
 	}
 	s.interim = d.now()
-	d.aaa.Account(dot1xRecord{Status: status, User: s.user, Port: p.name, NASPort: p.idx, MAC: s.mac, PortMAC: p.link.MAC,
+	d.record(dot1xRecord{Status: status, User: s.user, Port: p.name, NASPort: p.idx, MAC: s.mac, PortMAC: p.link.MAC,
 		Session: s.id, AcctID: s.acct, Class: s.grant.Class, Seconds: int(d.now().Sub(s.since) / time.Second),
 		InPackets: c.InPackets - s.base.InPackets, InBytes: c.InBytes - s.base.InBytes,
 		OutPackets: c.OutPackets - s.base.OutPackets, OutBytes: c.OutBytes - s.base.OutBytes, Cause: cause, At: d.now()})
+}
+
+// record sends an accounting record, or keeps it until the servers can be reached.
+func (d *dot1xRuntime) record(r dot1xRecord) {
+	if d.early {
+		d.pending = append(d.pending, r)
+		return
+	}
+	d.aaa.Account(r)
 }
 
 // ---------------------------------------------------------------- time

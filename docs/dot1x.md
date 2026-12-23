@@ -229,12 +229,17 @@ within a minute is lost, with a log line.
 
 A controlled port does not depend on the daemon to stay closed:
 
-- **Crash or `kill`:** the ports keep refusing unknown hosts. Hosts that are authorized keep
+- **Crash, `kill` or an orderly stop** (`rc-service bgprouter stop`)**:** the ports keep refusing unknown hosts. Hosts that are authorized keep
   working for two minutes; then their access ends too.
 - **Restart, upgrade of the binary:** the sessions go on, without an interruption and without
   asking the hosts, if the link did not change while the router was away and the port has the
   same settings. Otherwise the hosts authenticate again.
 - **Reboot:** a port is up only once it is closed.
+- **During a start** the ports are closed first. Hosts and servers are talked to only when
+  the interfaces and VRFs exist, so that a server in a VRF does not seem dead and nobody
+  lands in the critical VLAN because of a restart. Accounting records wait until then.
+- **An err-disabled port** stays down across restarts and crashes, until
+  `clear authentication sessions interface IF` or a reboot.
 - **The kernel refuses the programs:** the port is kept **down** and `show dot1x all` says
   why, rather than being open.
 
