@@ -92,12 +92,12 @@ func (b *iosB) webUser(name, secret string, priv int) {
 		priv = 0
 	}
 	if w.Username == "" || w.Username == name {
-		w.Username, w.Password, w.Privilege = name, secret, priv
+		w.Username, w.Password, w.Privilege, w.View = name, secret, priv, ""
 		return
 	}
 	for i := range w.Users {
 		if w.Users[i].Name == name {
-			w.Users[i].Password, w.Users[i].Privilege = secret, priv
+			w.Users[i].Password, w.Users[i].Privilege, w.Users[i].View = secret, priv, ""
 			return
 		}
 	}
@@ -548,6 +548,10 @@ func bannerDelim(text string) string {
 func renderSystem(w func(depth int, f string, a ...any), c *Config) {
 	if wc := c.Web; wc != nil {
 		for _, u := range wc.Users {
+			if u.View != "" { // ios_roles.go
+				w(0, "username %s view %s secret %s", u.Name, u.View, u.Password)
+				continue
+			}
 			w(0, "username %s privilege %d secret %s", u.Name, orInt(u.Privilege, privAdmin), u.Password)
 		}
 		if wc.AccessClass != "" {
@@ -564,6 +568,9 @@ func renderSystem(w func(depth int, f string, a ...any), c *Config) {
 		for _, u := range s.Users {
 			if u.Privilege != 0 {
 				w(0, "username %s ssh privilege %d", u.Name, u.Privilege)
+			}
+			if u.View != "" { // ios_roles.go
+				w(0, "username %s ssh view %s", u.Name, u.View)
 			}
 		}
 	}

@@ -49,6 +49,7 @@ type cliNode struct {
 	multi  bool                               // several lines may coexist (ip route, neighbor activate, ...)
 	keyLen int                                // tokens identifying the setting a new line replaces (0 = up to the last keyword)
 	neg    bool                               // "no <line>" is itself stored as a config line (no ip routing)
+	fold   bool                               // a keyword with capitals (jitterAvg) that may be typed in either case
 	pref   bool                               // wins an ambiguous abbreviation, as IOS's "sh log" is show logging
 }
 
@@ -75,6 +76,10 @@ type cliCtx struct {
 	// ports lists the interfaces for an editor inside the daemon (cfgmerge.go; nil: the API)
 	ports func() ([]ifaceView, error)
 	body  io.Reader // standard input of "bgprouter cli -c", for "api post" (cli_api.go)
+	// hosted: this CLI runs inside the daemon for a restricted session (cli_host.go)
+	hosted *hostedCLI
+	editor *lineEditor   // the terminal, nil for scripts
+	remote *hostedClient // the session in the daemon that this terminal is attached to (cli_attach.go)
 }
 
 // apiPath adds the current VRF to an API path.
@@ -287,7 +292,7 @@ func cliTree() *cliNode {
 			kw("tech-support", "Show system information for Tech-Support", techArchiveNode()).do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
 			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }).preferred(),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
-		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(portSecShowNodes()...).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
+		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(portSecShowNodes()...).with(parserShowNode()).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				kw("status", "Line status").do(func(c *cliCtx, _ []string) error { return c.showInterfacesStatus() }),
@@ -567,8 +572,10 @@ func matchChildren(n *cliNode, tok string) []*cliNode {
 			if paramValid(ch.word, tok) {
 				params = append(params, ch)
 			}
-		case ch.word == tok:
+		case ch.word == tok, ch.fold && strings.EqualFold(ch.word, tok):
 			exact = append(exact, ch)
+		case ch.fold && len(tok) <= len(ch.word) && strings.EqualFold(ch.word[:len(tok)], tok):
+			prefix = append(prefix, ch)
 		case strings.HasPrefix(ch.word, strings.ToLower(tok)):
 			prefix = append(prefix, ch)
 		}
@@ -672,12 +679,12 @@ func help(root *cliNode, line string) []string {
 	var out []string
 	w := 0
 	for _, ch := range n.children {
-		if partial == "" || strings.HasPrefix(ch.word, strings.ToLower(partial)) {
+		if partial == "" || strings.HasPrefix(strings.ToLower(ch.word), strings.ToLower(partial)) {
 			w = max(w, len(ch.word))
 		}
 	}
 	for _, ch := range n.children {
-		if partial == "" || strings.HasPrefix(ch.word, strings.ToLower(partial)) {
+		if partial == "" || strings.HasPrefix(strings.ToLower(ch.word), strings.ToLower(partial)) {
 			out = append(out, fmt.Sprintf("  %-*s  %s", w, ch.word, ch.help))
 		}
 	}
@@ -720,6 +727,9 @@ func runCLI(args []string) int {
 		return 1
 	}
 	defer c.aaaStop()
+	if cliAAA.hosted.Load() { // roles: the daemon runs this user's CLI (cli_attach.go)
+		return c.runAttached(cmds)
+	}
 	c.refreshNaming()
 	var sys map[string]any
 	if err := c.get("/api/system", &sys); err == nil {
@@ -815,17 +825,26 @@ func (c *cliCtx) attachEditor(ed *lineEditor, root *cliNode) {
 		}
 		return root
 	}
-	ed.help = func(line string) []string { return help(cur(), line) }
+	ed.help = func(line string) []string {
+		if c.remote != nil {
+			return c.remote.help(line)
+		}
+		return help(cur(), line)
+	}
 	ed.complete = func(line string) (string, []string) {
+		if c.remote != nil {
+			return c.remote.complete(line)
+		}
 		return completeWithInterfaces(cur(), line, c.interfaceNames, c.vrfNames)
 	}
 	ed.ctrlZ = func() string {
-		if c.cur != nil {
+		if c.cur != nil || c.remote != nil && c.remote.at.Config {
 			return "end"
 		}
 		return ""
 	}
 	c.readLine = ed.ReadLine
+	c.editor = ed
 	c.pending = func() bool { return ed.in.Buffered() > 0 }
 }
 
@@ -925,7 +944,17 @@ func (c *cliCtx) exec(root *cliNode, line string) error {
 	}
 	line = c.nameLine(cmd) // gi0/0/1 and eth1 both mean what the router calls the port
 	c.line = line
-	n, args, err := parse(root, line)
+	if c.hosted != nil { // roles: what the session cannot use does not exist (cli_host.go)
+		root = c.hosted.execTree(root, line)
+	}
+	n, canon, args, err := parseCanon(root, line, false)
+	if err == nil && c.hosted != nil {
+		var done func()
+		if done, err = c.hosted.admit(root, canon); err == nil {
+			defer done()
+			c.line = strings.Join(canon, " ") // in full: abbreviations were resolved without the hidden words
+		}
+	}
 	if err != nil {
 		var ce *cliError
 		if errors.As(err, &ce) && ce.pos >= 0 {
@@ -948,7 +977,7 @@ func (c *cliCtx) exec(root *cliNode, line string) error {
 }
 
 func (c *cliCtx) get(path string, v any) error {
-	cl, base := apiClient(c.api, 5*time.Second)
+	cl, base := c.client(5 * time.Second)
 	resp, err := cl.Get(base + c.apiPath(path))
 	if err != nil {
 		return apiUnreachable(c.api, err)
@@ -969,7 +998,7 @@ func (c *cliCtx) get(path string, v any) error {
 }
 
 func (c *cliCtx) post(path string) error {
-	cl, base := apiClient(c.api, 5*time.Second)
+	cl, base := c.client(5 * time.Second)
 	req, err := http.NewRequest(http.MethodPost, base+c.apiPath(path), nil)
 	if err != nil {
 		return err

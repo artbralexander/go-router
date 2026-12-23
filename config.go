@@ -65,6 +65,12 @@ type Config struct {
 	ObjectGroups      []ObjectGroup   `json:"object_groups,omitempty"` // firewall: object groups (objgroup.go)
 	IPSLA             []IPSLAConfig   `json:"ip_sla,omitempty"`        // routing: "ip sla" probes (track.go)
 	Tracks            []TrackConfig   `json:"tracks,omitempty"`        // routing: "track" objects (track.go)
+	// ip sla: what follows from results, who starts whom, the key chain of the control
+	// protocol, and answering other routers' operations (sla_config.go)
+	SLAReactions []SLAReaction       `json:"ip_sla_reactions,omitempty"`
+	SLATriggers  []SLATrigger        `json:"ip_sla_triggers,omitempty"`
+	SLAKeyChain  string              `json:"ip_sla_key_chain,omitempty"`
+	SLAResponder *SLAResponderConfig `json:"ip_sla_responder,omitempty"`
 	// NAT and connection tracking: ip nat translation ... (ct_config.go)
 	Conntrack *ConntrackConfig `json:"conntrack,omitempty"`
 
@@ -82,6 +88,7 @@ type Config struct {
 	SNMP      *SNMPConfig      `json:"snmp,omitempty"`             // monitoring: snmp-server (snmp_config.go)
 	Flow      *FlowConfig      `json:"flow,omitempty"`             // monitoring: flow record/exporter/monitor (flow_config.go)
 	Metrics   *MetricsConfig   `json:"metrics,omitempty"`          // monitoring: ip http metrics (metrics.go)
+	Roles     *RolesConfig     `json:"roles,omitempty"`            // parser views, privilege levels of commands, enable secrets (roles.go)
 	AAA       *AAAConfig       `json:"aaa,omitempty"`              // AAA area: RADIUS, TACACS+, method lists (aaa_config.go)
 
 	Redundancy *HAConfig  `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
@@ -570,6 +577,7 @@ type WebConfig struct {
 	TLS      bool   `json:"tls,omitempty"` // HTTPS ("ip http secure-server")
 	// system area (mgmt.go): more users, privilege levels, access classes, VRF
 	Privilege    int       `json:"privilege,omitempty"` // of Username: 1-15, 0 means 15
+	View         string    `json:"view,omitempty"`      // of Username: its parser view (roles.go)
 	Users        []WebUser `json:"users,omitempty"`
 	AccessClass  string    `json:"access_class,omitempty"`      // ip http access-class ACL
 	AccessClass6 string    `json:"ipv6_access_class,omitempty"` // ip http access-class ipv6 ACL
@@ -855,6 +863,9 @@ func (c *Config) validateServices() error {
 	}
 	// nat: the VRFs NAT statements name (nat_vrf.go)
 	bindNATVRFs(c)
+	if err := c.validateRoles(); err != nil { // parser views, privilege levels (roles.go)
+		return err
+	}
 	if err := validateRouting(c); err != nil { // routing area (routing.go)
 		return err
 	}

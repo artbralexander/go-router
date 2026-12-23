@@ -176,6 +176,10 @@ logging level bgp debugging            ! per subsystem
 logging persistent url /var/log/bgprouter size 10485760 filesize 1048576
 username viewer privilege 1 secret PASSWORD   ! web UI user, read only below 15
 username ops ssh privilege 1           ! CLI privilege of an SSH user
+username olga ssh view OPERATOR        ! SSH user in a parser view (docs/roles.md)
+username peter view OPERATOR secret PW ! web login in a parser view
+enable secret PASSWORD                 ! for "enable"; also: enable secret level 7 PASSWORD
+privilege exec all level 7 clear ip bgp ! gives commands to levels below 15, or takes them away
 ip http access-class 10                ! web UI: standard ACL; ip http access-class ipv6 NAME
 ip http vrf mgmt                       ! web UI only in this VRF; repeatable, or "default"
 line vty 0 4
@@ -203,7 +207,7 @@ event manager applet VRRP-MASTER       ! IOS EEM applet: one event, actions in l
  action 3.0 wait 2
  action 4.0 script /config/scripts/master.sh eth1   ! extension: a program, run as root
 event manager applet UPLINK
- event track 1 state down              ! or: event none [maxrun S] (event manager run NAME)
+ event track 1 state down              ! or: event ipsla operation-id N [reaction-type ELEMENT], event none [maxrun S] (event manager run NAME)
  action 1 cli command "show wan uplinks"
 ```
 
@@ -229,6 +233,16 @@ snmp-server community s3cret ro 10              ! SNMPv1/v2c, read only, from li
 snmp-server group OPS v3 priv access 10         ! SNMPv3 group: noauth, auth or priv
 snmp-server user alice OPS v3 auth sha alicepass1 priv aes 128 aliceprivpw
 snmp-server user carol OPS v3 auth sha-256 carolpass1 priv aes 128 carolpriv1   ! sha-224|sha-256|sha-384|sha-512 (RFC 7860)
+snmp-server view NOC internet included          ! what a community or group sees
+snmp-server view NOC bgp excluded
+snmp-server view DESCR ifAlias included
+snmp-server community netops view NOC rw 10     ! read-write: contact, name, location, ifAdminStatus, ifAlias
+snmp-server group NOC v3 priv read NOC write DESCR notify NOC access 10
+snmp-server context cust-blue                   ! the MIBs of one VRF ("snmp context cust-blue" in it)
+snmp-server group BLUE v3 auth context cust-blue
+snmp-server group CUST v3 auth context cust- match prefix read NOC
+snmp-server community bluecomm ro
+snmp mib community-map bluecomm context cust-blue
 snmp-server engineID local 80001f8804626770726f75746572   ! optional
 snmp-server location Rack 4
 snmp-server contact noc@example.net
@@ -236,6 +250,7 @@ snmp-server vrf mgmt                            ! answer only in this VRF; repea
 snmp-server enable traps snmp linkdown linkup coldstart authentication
 snmp-server enable traps bgp
 snmp-server enable traps vrrp                   ! VRRPv3-MIB vrrpv3NewMaster
+snmp-server enable traps ipsla                  ! reactions of ip sla operations (rttMonNotification)
 snmp-server trap-source eth0
 snmp-server host 192.0.2.50 traps version 2c trapcomm udp-port 162
 snmp-server host 192.0.2.51 vrf mgmt traps version 3 priv alice
@@ -339,9 +354,12 @@ token are secrets and print as `********`. JSON: `call_home` (`sender_from`, `se
 
 SNMPv3 passwords and the community of a trap host are secrets: `show running-config` prints
 them as `********`. A `snmp-server community` line is shown as written, as on IOS, because its
-string is also the entry's name: `no snmp-server community NAME` must be able to name it. Restrict
+string is also the entry's name: `no snmp-server community NAME` must be able to name it. The
+string of a read-write community is hidden from users below privilege 15, who could otherwise
+change the router with it. Restrict
 who can read the configuration (privilege levels, access classes) and prefer SNMPv3 where the
-community must stay private. In JSON: `snmp` (`communities`, `groups`, `users`, `hosts`, `location`,
+community must stay private. In JSON: `snmp` (`communities`, `groups`, `users`, `views`,
+`contexts`, `community_maps`, `hosts`, `location`,
 `contact`, `engine_id`, `vrf`, `traps`, `trap_source`), `flow` (`records`, `exporters`,
 `monitors`, `interfaces`) and `metrics: {}`.
 
@@ -928,6 +946,47 @@ track 5 list boolean and                        ! or "or"
  object 1
  object 2 not
 ```
+
+More operations, the responder and reactions ([policy-routing.md](policy-routing.md#udp-jitter)):
+
+```
+ip sla 10
+ udp-echo 192.0.2.10 5000 source-port 5001 control disable   ! control: ask the responder first (default)
+  request-data-size 200
+  tos 184                                       ! traffic-class for IPv6
+  verify-data
+  tag Branch 1
+  history hours-of-statistics-kept 24
+  history lives-kept 1
+  history buckets-kept 30
+  history filter failures                       ! none (default), all, overThreshold, failures
+ip sla 11
+ udp-jitter 2001:db8::10 5000 num-packets 50 interval 20
+ip sla 12
+ udp-jitter 192.0.2.10 5002 codec g729a codec-numpackets 500 codec-size 32 codec-interval 20 advantage-factor 5
+ip sla 13
+ icmp-jitter 192.0.2.10 num-packets 20 interval 50
+ip sla 14
+ path-echo 192.0.2.10
+ip sla 15
+ dns www.example.com name-server 192.0.2.53
+!
+ip sla reaction-configuration 11 react packetLossSD threshold-value 2 1 threshold-type xOfy 2 3 action-type trapAndTrigger
+ip sla reaction-configuration 11 react timeout threshold-type consecutive 3 action-type trapOnly
+ip sla reaction-trigger 11 14                   ! operation 14 must be pending
+ip sla key-chain SLA                            ! sign the control protocol; signed requests only
+ip sla responder                                ! answer other routers' UDP operations
+ip sla responder vrf blue                       ! only there; repeatable, or "default"
+ip sla responder udp-echo ipaddress 192.0.2.1 port 5000   ! always open
+ip sla responder tcp-connect port 5001 vrf blue
+```
+
+JSON: in `ip_sla` also `source_port`, `control_disabled`, `num_packets`, `interval_ms`, `codec`,
+`advantage_factor`, `name_server`, `request_data_size`, `tos`, `verify_data`, `tag`,
+`hours_of_statistics_kept`, `history_lives_kept`, `history_buckets_kept`, `history_filter`;
+`ip_sla_reactions` (`ip_sla`, `react`, `threshold_upper`, `threshold_lower`, `threshold_type`,
+`x`, `y`, `action_type`), `ip_sla_triggers` (`ip_sla`, `target`), `ip_sla_key_chain`,
+`ip_sla_responder` (`enabled`, `vrf`, `vrfs`, `ports` with `type`, `address`, `port`, `vrf`).
 
 Remove with `no ip sla N`, `no ip sla schedule N`, `no track N`, and inside a track
 `no delay`, `no object N`, `no ip vrf`. JSON: `ip_sla` (`id`, `type` = `icmp-echo`,
@@ -3948,6 +4007,37 @@ shows what runs; `show startup-config` shows what is saved. The web UI and the H
 to the one it was running, and to the saved one if that fails too; `configure terminal`
 reports the reason as `% Configuration rejected:`.
 
+## Role-based CLI
+
+Views, superviews and the privilege levels of commands are explained in
+[roles.md](roles.md). Without these lines nothing changes: levels 0 to 14 may look, level 15 may
+change everything.
+
+```
+enable secret [level 1-15] PASSWORD        ! stored as a $6$ hash; the default level is 15
+parser view NAME [superview]
+ secret PASSWORD                           ! for "enable view NAME"
+ commands MODE include|include-exclusive|exclude [all] COMMAND
+ view NAME                                 ! in a superview: one of its views
+privilege MODE [all] level N COMMAND
+username NAME ssh view VIEW
+username NAME view VIEW secret PASSWORD
+```
+
+MODE is `exec`, `configure`, `interface`, `router`, `vrf`, `vlan`, `route-map` or `line`. `no` in front of a
+line removes it; `no parser view NAME` is refused while a user or a superview refers to the view.
+
+```json
+"roles": {
+  "enable": [{"level": 7, "secret": "$6$..."}],
+  "views": [
+    {"name": "OPERATOR", "secret": "$6$...",
+     "commands": [{"mode": "exec", "action": "include", "all": true, "command": "show"}]},
+    {"name": "SHIFT", "superview": true, "views": ["OPERATOR"]}],
+  "privileges": [{"mode": "exec", "all": true, "level": 7, "command": "clear ip bgp"}]
+}
+```
+
 ## SSH server
 
 SSH uses the system's OpenSSH (`sshd`, e.g. `apk add openssh-server`); the VM image has it
@@ -3977,7 +4067,7 @@ VRFs; `ip ssh server vrf default` is the global table.
 ### Services in VRFs
 
 `ip ssh server vrf`, `ip dns server vrf`, `ntp vrf`, `ip http vrf`, `snmp-server vrf` and
-`tftp-server vrf` each take a VRF name or `default` and can be repeated. Without one, a
+`tftp-server vrf` and `ip sla responder vrf` each take a VRF name or `default` and can be repeated. Without one, a
 service answers everywhere. JSON: a single VRF is the field `vrf` of `ssh`, `web`, `snmp` and
 `tftp_server`, as in older releases; several, or `default`, are the list `vrfs` (always
 the list for `dns` and `system.ntp`). A VRF that does not exist yet is a warning, not an

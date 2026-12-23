@@ -605,3 +605,34 @@ names are still accepted in every spelling, as words of their own.
   (`Port-channel3`, `GigabitEthernet0/0/1`) are turned back when the configuration is loaded.
 - A password that is nothing but an interface name (`Vlan10`) is still stored in the router's
   spelling (`vlan10`), as before. Do not use one.
+
+### What a read-only user can read
+
+**Changed after 0.3.0.** An SSH user below privilege 15 could ask the local API socket for
+more than the CLI shows. This is closed; saved configurations are not affected.
+
+- `?secrets=1` of the configuration endpoints and reading files through the API
+  (`/api/config/file`, a path in `/api/config/diff`) need privilege 15.
+- The password hashes of SSH users and passwords inside URLs of the JSON form are hidden from
+  users below privilege 15.
+- `sshd` no longer forwards Unix sockets (`AllowStreamLocalForwarding no`), as it already
+  refused TCP forwarding. Whoever reached the API socket through `ssh -L` uses the web API
+  or a command (`ssh USER@ROUTER`) instead.
+- A changed access list now reaches the running SNMP agent; before, it kept the old one
+  until another `snmp-server` line changed.
+
+### IP SLA
+
+**Changed after 0.3.0.** Saved `ip sla`, `track` and `event manager` lines keep their meaning.
+
+- `snmp-server enable traps` without a type also turns on the new `ipsla` notifications. They
+  are only sent for operations with an `ip sla reaction-configuration`, which is new.
+- `no ip sla N` removes the operation's schedule, reactions and triggers too, as on IOS.
+  Before, the schedule had to be removed first.
+
+### Parser views and command privileges
+
+**Changed after 0.3.0.** Nothing changes until `enable secret`, `parser view` or `privilege` lines are
+configured ([roles.md](roles.md)). With `privilege` lines that raise a command, users below that
+level lose the web UI and the HTTP API, through which the command's output could be read. An older
+release refuses a configuration with these lines: remove them before going back.

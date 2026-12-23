@@ -113,6 +113,7 @@ type iosB struct {
 	pki      iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
 	ipsec    iosIPsec     // IPsec: current crypto block (ios_ipsec.go)
 	addrList string       // firewall: current "address-list" (ios_addrlist.go)
+	roleView int          // current "parser view" (ios_roles.go)
 	eem      string       // monitoring: current event manager applet (ios_eem.go)
 	evpnES   int          // EVPN multihoming: current Ethernet segment (evpn_mh_config.go)
 	natRule  int          // NAT: current "nat source rule" (nat_rule.go)
@@ -1594,6 +1595,9 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("export", "VRF export",
 			kw("map", "Route-map based VRF export",
 				param("WORD", "Route-map name").set(vrfSet(func(v *VRFConfig, t []string) error { v.ExportMap = t[2]; return nil })))),
+		kw("snmp", "SNMP parameters of this VRF",
+			kw("context", "SNMP context that shows this VRF",
+				param("WORD", "Context name").set(vrfSet(func(v *VRFConfig, t []string) error { v.SNMPContext = t[2]; return nil })))),
 	)
 
 	// ---- router ospf
@@ -1934,6 +1938,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addOSPFKeyChainGrammar(g)                                              // ip ospf authentication key-chain (ospf_keychain.go)
 	addPKIGrammar(g)                                                       // PKI: crypto pki, ip http secure-trustpoint (ios_pki.go)
 	addIPsecGrammar(g)                                                     // IPsec: crypto ikev2, crypto ipsec (ios_ipsec.go)
+	addRoleGrammar(g)                                                      // parser views, privilege levels (ios_roles.go)
 	addPPPServerGrammar(g)                                                 // PPPoE server: username password, ip local pool (pppoe_server.go)
 
 	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
@@ -2332,6 +2337,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	if c.API != "" && c.API != defaultAPISocket {
 		w(0, "api socket %s", c.API)
 	}
+	renderRoles(w, c) // parser views, privilege levels, enable secrets (ios_roles.go)
 	if c.Web != nil {
 		w(0, "ip http server %s", c.Web.Listen)
 		if c.Web.TLS {
@@ -2342,6 +2348,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 		if c.Web.Password != "" && c.Web.Privilege != 0 { // system area: privilege levels
 			w(0, "username %s privilege %d secret %s", c.Web.Username, c.Web.Privilege, c.Web.Password)
+		} else if c.Web.Password != "" && c.Web.View != "" { // ios_roles.go
+			w(0, "username %s view %s secret %s", c.Web.Username, c.Web.View, c.Web.Password)
 		} else if c.Web.Password != "" {
 			w(0, "username %s secret %s", c.Web.Username, c.Web.Password)
 		}
@@ -3389,6 +3397,9 @@ func renderVRFDefs(w func(depth int, f string, a ...any), sep func(), vrfs []VRF
 		}
 		if v.ExportMap != "" {
 			w(1, "export map %s", v.ExportMap)
+		}
+		if v.SNMPContext != "" {
+			w(1, "snmp context %s", v.SNMPContext)
 		}
 		renderVRFWG(w, v.WG)
 		sep()

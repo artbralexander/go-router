@@ -30,6 +30,8 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show clock` | The system clock in the configured time zone; a leading `*` means not synchronised |
 | `show clock detail` | Also the time source: NTP, another NTP client, or none |
 | `show privilege` | `Current privilege level is N`: the level of this session, as the daemon sees it (local socket: the SSH user's level; 15 without one) |
+| `show parser view` | The [parser view](roles.md) of this session: `Current view is 'NAME'`, `root` without one |
+| `show parser view all` | Every view: superview or not, whether it has a secret, its users, its lines, and those that match no command of this release. Unrestricted sessions only |
 | `show ip vrf`, `show ip vrf detail` | The older IOS spelling of `show vrf` and `show vrf detail` |
 | `show vrf leaks`, `show vrf leaks WORD`, `show ip vrf leaks`, `show ip vrf leaks WORD` | Local route leaking between VRFs ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)): each direction (source, importing VRF, shared route targets, export and import map), then every leaked route of all importing VRFs or of VRF WORD: prefix, source VRF and protocol, next hop and interface in the source VRF, metric, tag, whether the importing VRF's BGP got it (`BGP yes`) and its AS path. `show ip route vrf X` marks leaked routes `V` with `(vrf SOURCE)` after the interface; `show bgp vrf X` writes their next hop as `NEXTHOP@SOURCE` and `show bgp vrf X PREFIX` says `Imported from vrf SOURCE` |
 | `show ntp associations` | NTP servers: state (`*` system peer, `+` candidate, `x` falseticker), ref ID, stratum, when, poll, reach, delay, offset, jitter |
@@ -202,6 +204,13 @@ See [policy-routing.md](policy-routing.md).
 |---|---|
 | `show ip sla statistics` | Every `ip sla` operation: latest round trip and return code, successes, failures, state, time to live |
 | `show ip sla statistics <1-2147483647>` | One operation |
+| `show ip sla statistics details`, `show ip sla statistics <1-2147483647> details` | The same with every jitter value of the last operation |
+| `show ip sla statistics aggregated`, `show ip sla statistics aggregated <1-2147483647>` | Statistics by hour: successes, failures by kind, round trip time, jitter and loss |
+| `show ip sla history`, `show ip sla history <1-2147483647>` | Kept results of the operations with `history lives-kept` |
+| `show ip sla configuration`, `show ip sla configuration <1-2147483647>` | Settings of the operations, defaults included |
+| `show ip sla reaction-configuration`, `show ip sla reaction-configuration <1-2147483647>` | Reactions: thresholds, type, action, last value, state, how often they occurred |
+| `show ip sla reaction-trigger`, `show ip sla reaction-trigger <1-2147483647>` | Which operation starts which, and the state of the started one |
+| `show ip sla responder` | The IP SLA responder: where it listens, control messages, refusals, permanent ports, current senders |
 | `show ip sla summary` | One line per operation: type, target, VRF, RTT, return code, state |
 | `show track` | Every track object: what it watches, its state, changes and last change, delays and a pending delayed change, the operation's latest result, and the clients ("Tracked by") |
 | `show track <1-1000>` | One track object |
@@ -822,6 +831,11 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 | `show sysctl` | Configured kernel parameters: configured value, the kernel's current value, the original value removal restores, errors ([system.md](system.md#kernel-parameters-sysctl)); `GET /api/system/sysctl` |
 | `show tftp-server` | TFTP server: listening address, the VRFs it answers in, files with alias and access list, requests, transfers served, denied, not found, failed, bytes sent |
 | `show snmp` | Agent state, the VRFs it answers in, packet and USM counters, notification receivers (traps or informs), traps sent and failed, informs sent, acknowledged, failed, retried, dropped and pending, last error |
+| `show snmp view` | SNMP views: subtree as configured, included or excluded, in numbers; views that are used but not configured |
+| `show snmp group` | SNMPv3 groups: level, context (`*`: a prefix), read, write and notify view, access lists |
+| `show snmp community` | Communities: `ro` or `rw`, view, context, access lists. Below privilege 15 the strings are hidden |
+| `show snmp user` | SNMPv3 users: group, authentication and privacy protocol |
+| `show snmp context` | SNMP contexts and the VRF each one shows |
 | `show snmp engineID` | Engine ID, boots and engine time (configure SNMPv3 trap receivers with it) |
 | `show flow monitor` | Every flow monitor: record, template ID, exporters, interfaces, records exported; connections followed and whether conntrack accounting is on |
 | `show flow monitor cache` | The same with up to 200 followed connections (tuples, interfaces, bytes, packets, age) |
@@ -1021,7 +1035,11 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ospf6` | OSPFv3 state; `?vrf=NAME` as for `/api/ospf` |
 | `/api/isis` | IS-IS adjacencies, database, topology; `?vrf=NAME` as for `/api/ospf` |
 | `/api/bfd` | BFD sessions and counters |
-| `/api/ip-sla` | `ip sla` operations: type, target, VRF, state (`pending`, `active`, `finished`), latest RTT, return code and error, successes, failures, `life_left` (-1 forever) |
+| `/api/ip-sla` | `ip sla` operations: type, target, VRF, state (`pending`, `active`, `finished`), latest RTT, return code and error, successes, failures, `life_left` (-1 forever), and of the last operation `latest` (jitter, loss, one-way delay, MOS) and `path` |
+| `/api/ip-sla/aggregated` | `show ip sla statistics aggregated`: per operation its `hours` |
+| `/api/ip-sla/history` | `show ip sla history`: per operation the kept `entries` |
+| `/api/ip-sla/reactions` | `show ip sla reaction-configuration` |
+| `/api/ip-sla/responder` | `show ip sla responder` |
 | `/api/static` | Static route lines of a table (`?vrf=NAME`): each `line` as configured, `active`, and `down`, the reason it is not used |
 | `/api/pbr` | Policy routing: `bindings` (interface, VRF, family, route-map) and `clauses` per route-map entry, family and VRF (`set`, `state`, `next_hop`, `interface`, `table`, `mark`, `packets`, `bytes`), `rule_priority`, `error` |
 | `/api/vrf-leak` | Local route leaking between VRFs: per direction `from`, `to`, `route_targets`, `export_map`, `import_map`, and `routes`, the number of leaked routes in the importing VRF ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)) |
@@ -1138,6 +1156,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ip/forward-protocol` | UDP broadcast forwarding: ports, interfaces with helpers, counters (`show ip forward-protocol`) |
 | `/api/system/sysctl` | Configured kernel parameters with current and original values (`show sysctl`) |
 | `/api/tftp-server` | TFTP server files, listening address or start error, and counters (`show tftp-server`) |
+| `/api/snmp/access` | Views, groups, communities, users and contexts (`show snmp view`, `group`, `community`, `user`, `context`), and `missing_views` |
 | `/api/snmp` | SNMP agent status and counters (`show snmp`), with `informs` (`sent`, `acknowledged`, `failed`, `retries`, `dropped`, `pending`) once one was sent; 404 when no community or user is configured |
 | `/api/sflow` | `show sflow`: `running`, `collector`, `vrf`, `port`, `agent_ip`, `sampling_rate`, `poll_interval`, `max_header`, `datagrams`, `flow_samples`, `counter_samples`, `send_errors`, `error`, `data_sources` (`interface`, `ifindex`, `samples`, `error`) |
 | `/api/call-home` | `show call-home`: settings, `profiles` (with `problems`), `receivers` (counters, `queued`, `last_error`, `next_try`), `active` alerts; `configured` false without `call-home` |
@@ -1153,6 +1172,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/system/resources` | `?top=N`: uptime, load, CPU, the N busiest processes, memory, file systems, sensors, platform |
 | `/api/aaa/session` | POST, local socket only: the CLI registers its session (exec authorization and accounting); answers its ID, line, privilege. `/api/aaa/session/stop` ends it |
 | `/api/aaa/command` | POST `{"line","mode","seq"}`, local socket only: command authorization and accounting of one CLI line; `{"permitted":bool}` |
+| `/api/cli/open` | POST, local socket only: opens the CLI session of a restricted user inside the daemon; `/api/cli/line` (POST `{"id","line"}`) runs one line and streams its output, `/api/cli/interrupt`, `/api/cli/help` and `/api/cli/complete` are Ctrl-C, `?` and Tab. A session answers only the user and process that opened it ([roles.md](roles.md#how-it-works)) |
+| `/api/cli/run` | POST `{"lines":[...]}`: runs CLI lines with the caller's view and level; `{"output","failed"}` ([roles.md](roles.md#automation-and-the-web-ui)) |
+| `/api/roles` | `show parser view all`: `views`, `privileges` and the levels with an enable secret (never the secrets); privilege 15 |
 | `/api/aaa/sessions` | Management sessions (`show users`) |
 | `/api/aaa/clear` | POST `?line=vty+N` or `?user=NAME`: end sessions (`clear line`, `clear users`) |
 | `/api/aaa/servers` | RADIUS and TACACS+ server counters (`show aaa servers`) |

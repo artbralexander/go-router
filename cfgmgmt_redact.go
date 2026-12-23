@@ -26,7 +26,10 @@ import (
 // first group. The text is the line without its indentation.
 var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^username \S+ secret (.+)$`),
-	regexp.MustCompile(`^username \S+ privilege \d+ secret (.+)$`),               // system area: web users
+	regexp.MustCompile(`^username \S+ privilege \d+ secret (.+)$`), // system area: web users
+	regexp.MustCompile(`^username \S+ view \S+ secret (.+)$`),      // roles (roles.go)
+	regexp.MustCompile(`^enable secret (?:level \d+ )?(.+)$`),
+	regexp.MustCompile(`^secret (.+)$`),                                          // parser view
 	regexp.MustCompile(`^ntp authentication-key \d+ (?:md5|sha1|sha256) (\S+)$`), // system area
 	regexp.MustCompile(`^neighbor \S+ password (.+)$`),
 	regexp.MustCompile(`^neighbor \S+ tcp-ao \S+ \d+ \d+ (\S+)$`),
@@ -97,6 +100,8 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(CHHTTP{}):         {"Path", "Token"},                // alerts: a webhook's path is its credential
 	reflect.TypeOf(CHHeader{}):       {"Value"},                        // alerts
 	reflect.TypeOf(ACMEConfig{}):     {"EABKey"},                       // PKI: ACME external account (acme_run.go)
+	reflect.TypeOf(EnableSecret{}):   {"Secret"},                       // roles
+	reflect.TypeOf(ParserView{}):     {"Secret"},                       // roles
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.

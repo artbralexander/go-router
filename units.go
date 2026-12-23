@@ -570,6 +570,7 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	// ---- routing
 
+	add(r.slaKeyUnit())
 	add(r.trackUnit()) // before what follows a track object (routing.go)
 
 	// protocols area: the key chains OSPF reads per packet (keychain.go)
@@ -1169,6 +1170,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		update: nil})
 
 	add(r.svcVRFUnit()) // before the services it guards (svc_vrf.go)
+	add(r.slaResponderUnit())
 
 	add(&unit{name: "tftp-server", class: classResource,
 		spec: func(c *Config) any {
@@ -1364,6 +1366,12 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		start: func(c *Config) error { aaaRT.configure(c); return nil },
 		stop:  func() { aaaRT.configure(nil) }}
 	aaaUnit.update = func(_, c *Config) error { return aaaUnit.start(c) }
+	// parser views, privilege levels of commands and enable secrets (roles.go)
+	roles := &unit{name: "roles", class: classUpdate, spec: rolesSpec,
+		start: func(c *Config) error { roleRT.Store(compileRoles(c)); return nil },
+		stop:  func() { roleRT.Store(nil) }}
+	roles.update = func(_, c *Config) error { return roles.start(c) }
+	add(roles)
 	add(aaaUnit)
 
 	web := &unit{name: "web", class: classResource,

@@ -380,11 +380,7 @@ func (c *cliCtx) showTechSupport() error {
 // ---------------------------------------------------------------- nodes
 
 func ciscoTop() []*cliNode {
-	nop := func(*cliCtx, []string) error { return nil }
-	return []*cliNode{
-		kw("enable", "Turn on privileged commands").do(nop),
-		kw("disable", "Turn off privileged commands").do(nop),
-	}
+	return enableNodes() // cli_roles.go
 }
 
 var _ = time.Second

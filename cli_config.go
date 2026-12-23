@@ -138,7 +138,7 @@ func (c *cliCtx) configure() error { return c.configureAs("") }
 
 // configureAs runs a configuration session; source "merge" is "copy FILE running-config".
 func (c *cliCtx) configureAs(source string) error {
-	if c.priv > 0 && c.priv < privAdmin {
+	if c.priv > 0 && c.priv < privAdmin && c.hosted == nil { // a hosted session was asked before (cli_host.go)
 		return errNotPrivileged // the API refuses the change anyway (system area)
 	}
 	text, err := c.readRunning()
@@ -170,7 +170,11 @@ func (c *cliCtx) configureAs(source string) error {
 		}
 		c.noteCleared()                   // also when it happened while the operator was typing this line
 		if strings.HasSuffix(line, "?") { // piped input; the line editor answers "?" itself
-			for _, l := range help(c.cur, strings.TrimSuffix(line, "?")) {
+			ask := func(l string) []string { return help(c.cur, l) }
+			if c.hosted != nil {
+				ask = c.hosted.help // without what the session cannot use
+			}
+			for _, l := range ask(strings.TrimSuffix(line, "?")) {
 				fmt.Fprintln(c.out, l)
 			}
 			continue
@@ -495,6 +499,12 @@ func (s *cfgSession) resolve(line string, partial bool) (*cliNode, []string, err
 				if n2, c2, _, err := parseCanon(g, strings.Join(t, " "), partial); err == nil {
 					n, canon = n2, c2
 				}
+			}
+			if s.c.hosted != nil && !s.c.hosted.permits(s.stack[:depth], s.modes[:depth+1], canon) { // roles
+				return nil, nil, errHidden
+			}
+			if t := s.spellRole(s.modes[depth], canon, partial); !slices.Equal(t, canon) { // ios_roles.go
+				canon = t
 			}
 			s.stack = s.stack[:depth]
 			s.modes = s.modes[:depth+1]
@@ -1021,7 +1031,7 @@ func isTimeout(err error) bool {
 }
 
 func (c *cliCtx) getText(path string) (string, error) {
-	cl, base := apiClient(c.api, cliGetTimeout)
+	cl, base := c.client(cliGetTimeout)
 	resp, err := cl.Get(base + path)
 	if err != nil {
 		return "", apiUnreachable(c.api, err)
@@ -1035,7 +1045,7 @@ func (c *cliCtx) getText(path string) (string, error) {
 }
 
 func (c *cliCtx) postText(path, body string) error {
-	cl, base := apiClient(c.api, cliPostTimeout)
+	cl, base := c.client(cliPostTimeout)
 	req, err := http.NewRequest(http.MethodPost, base+path, strings.NewReader(body))
 	if err != nil {
 		return err
@@ -1084,7 +1094,7 @@ func (c *cliCtx) postJSON(path, body string, out any) error {
 }
 
 func (c *cliCtx) postJSONWithin(d time.Duration, path, body string, out any) error {
-	cl, base := apiClient(c.api, d)
+	cl, base := c.client(d)
 	req, err := http.NewRequest(http.MethodPost, base+path, strings.NewReader(body))
 	if err != nil {
 		return err
