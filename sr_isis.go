@@ -30,7 +30,37 @@ func (s *ISIS) adjSubTLVs(c *isisCircuit, adjs []*isisAdj) [][]byte {
 
 // prefixSubTLVs are the sub-TLVs of a prefix we advertise at level lv.
 func (s *ISIS) prefixSubTLVs(lv *isisLevel, p netip.Prefix, ri reachInfo) []byte {
-	return s.srPrefixSubTLVs(lv, p)
+	if s.srOn() == nil {
+		return nil
+	}
+	return append(s.srPrefixAttr(lv, p), s.srPrefixSubTLVs(lv, p)...)
+}
+
+// Prefix attribute flags (RFC 7794).
+const (
+	isisAttrX = 0x80 // redistributed
+	isisAttrR = 0x40 // passed on from the other level
+	isisAttrN = 0x20 // names one router
+)
+
+// srPrefixAttr says where a prefix comes from: a neighbor pops the label of a mapping
+// server's SID only when the prefix is known to be the next router's own.
+func (s *ISIS) srPrefixAttr(lv *isisLevel, p netip.Prefix) []byte {
+	f := byte(isisAttrR)
+	if _, ok := s.redist[p]; ok {
+		f = isisAttrX
+	}
+	for _, c := range s.circuits {
+		if c.ifc.Prefix == p || slices.Contains(c.ifc.secondaryNets(), p) ||
+			slices.ContainsFunc(c.ifc.Addr6, func(a netip.Prefix) bool { return a.Masked() == p }) {
+			f = 0
+			if p.IsSingleIP() && !c.cfg.NoNodeSID {
+				f = isisAttrN
+			}
+			break
+		}
+	}
+	return []byte{isisSubPfxAttr, 1, f}
 }
 
 // appendISReach appends the entry for a neighbor, repeated when its sub-TLVs do not fit
@@ -188,11 +218,13 @@ type isisSRNode struct {
 	sids  map[netip.Prefix][]srPrefixSID
 	reach map[netip.Prefix]reachInfo
 	maps  []srMapping
+	owns  map[netip.Prefix]bool // the prefix attributes say: attached to the node itself
 }
 
 // isisSRLevel is the segment routing part of a level, renewed by every SPF run.
 type isisSRLevel struct {
 	nodes map[sysID]*isisSRNode
+	lans  map[isisNode][]srLink
 	best  map[netip.Prefix]srAdvert // per prefix the SID along the shortest path
 }
 
@@ -252,6 +284,12 @@ func (n *isisSRNode) read(t tlv) {
 				n.reach[p] = ri
 			}
 			for _, x := range parseTLVs(subs) {
+				if x.t == isisSubPfxAttr && len(x.v) > 0 && x.v[0]&(isisAttrX|isisAttrR) == 0 {
+					if n.owns == nil {
+						n.owns = map[netip.Prefix]bool{}
+					}
+					n.owns[p] = true
+				}
 				if x.t != isisSubPfxSID {
 					continue
 				}
@@ -311,10 +349,19 @@ func (s *ISIS) srLevel(lv *isisLevel) {
 	old := lv.sr
 	lv.sr = nil
 	if s.srOn() != nil {
-		lv.sr = &isisSRLevel{nodes: map[sysID]*isisSRNode{}, best: map[netip.Prefix]srAdvert{}}
+		lv.sr = &isisSRLevel{nodes: map[sysID]*isisSRNode{}, lans: map[isisNode][]srLink{}, best: map[netip.Prefix]srAdvert{}}
 		for _, id := range s.sortedIDs(lv) { // the lowest fragment's advertisement counts
 			l := lv.lsdb[id]
-			if l.remaining() == 0 || id[6] != 0 {
+			if l.remaining() == 0 {
+				continue
+			}
+			if id[6] != 0 { // a LAN: only who is on it
+				n := &isisSRNode{sids: map[netip.Prefix][]srPrefixSID{}, reach: map[netip.Prefix]reachInfo{}}
+				for _, t := range l.tlvs() {
+					n.read(t)
+				}
+				k := isisNode(id[:7])
+				lv.sr.lans[k] = append(lv.sr.lans[k], n.links...)
 				continue
 			}
 			n := lv.sr.nodes[sysOfLSP(id)]
@@ -432,6 +479,16 @@ func (s *ISIS) srPublish(merged map[netip.Prefix]*Route) {
 			}
 		}
 	})
+	s.eachLevel(func(lv *isisLevel) {
+		if lv.sr == nil {
+			return
+		}
+		for k, ls := range lv.sr.lans {
+			if t := lv.tree[k]; t != nil && t.done && v.Nodes[isisNodeName(k)] == nil {
+				v.Nodes[isisNodeName(k)] = &srNode{ID: isisNodeName(k), Pseudo: true, Cost: t.dist, Links: ls}
+			}
+		}
+	})
 	if s.cfg.SR.AdvertiseMap {
 		for _, m := range ps.Mapping {
 			m.Node = v.Self
@@ -452,7 +509,7 @@ func (s *ISIS) srPublish(merged map[netip.Prefix]*Route) {
 		pr := &srPrefix{Paths: r.paths(), Adverts: s.srAdverts(lv, p)}
 		if len(v.Mapping) > 0 {
 			for id, n := range lv.sr.nodes {
-				if ri, ok := n.reach[p]; ok && !ri.down {
+				if n.owns[p] {
 					pr.Owners = append(pr.Owners, id.String())
 				}
 			}
@@ -464,11 +521,10 @@ func (s *ISIS) srPublish(merged map[netip.Prefix]*Route) {
 	}
 	// our own prefixes: other routers may advertise them too (an anycast address)
 	own := func(p netip.Prefix) {
-		sid, ok := s.srLocal(ps, p)
-		if !ok {
-			return
+		pr := &srPrefix{Local: true}
+		if sid, ok := s.srLocal(ps, p); ok {
+			pr.Adverts = []srAdvert{{srPrefixSID: sid, Node: v.Self}}
 		}
-		pr := &srPrefix{Local: true, Adverts: []srAdvert{{srPrefixSID: sid, Node: v.Self}}}
 		s.eachLevel(func(lv *isisLevel) {
 			if lv.sr == nil {
 				return
@@ -479,7 +535,9 @@ func (s *ISIS) srPublish(merged map[netip.Prefix]*Route) {
 				}
 			}
 		})
-		v.Prefixes[p] = pr
+		if len(pr.Adverts) > 0 || len(v.Mapping) > 0 {
+			v.Prefixes[p] = pr
+		}
 	}
 	adjs := map[srAdjKey]bool{}
 	for _, c := range s.circuits {
@@ -519,6 +577,15 @@ func (s *ISIS) srPublish(merged map[netip.Prefix]*Route) {
 		}
 	}
 	s.sr.publish("isis", v, adjs)
+}
+
+// srAttach follows the configuration of the instance. Caller holds s.mu.
+func (s *ISIS) srAttach() {
+	if s.cfg.SR.on() {
+		s.sr.attach("isis", s.srChanged)
+	} else {
+		s.sr.detach("isis")
+	}
 }
 
 // srChanged is called by the SR manager when its parameters changed.

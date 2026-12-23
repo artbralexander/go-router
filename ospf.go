@@ -82,6 +82,8 @@ type OSPF struct {
 	gr       igpGR         // graceful restart, restarting side (ospf_gr.go)
 	pe       ospfPE        // PE-CE protocol of a VPN (ospf_pe.go)
 	sham     shamLinks     // ospf_sham.go
+	sr       *SR           // segment routing (sr_ospf.go); nil in a VRF
+	srs      ospfSR
 
 	fast      *time.Ticker // hellos of dead-interval minimal (ospf_ifopts.go)
 	bfd       *BFD
@@ -728,6 +730,7 @@ func (o *OSPF) setNbrState(n *ospfNbr, st int) {
 	if st >= nbrLoading {
 		n.guard.done()
 	}
+	o.srs.dirty = o.srs.dirty || (old >= nbrTwoWay) != (st >= nbrTwoWay) || old == nbrFull || st == nbrFull // sr_ospf.go
 	o.log.Info("neighbor state", "if", n.ifc.Name(), "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
 	if old == nbrFull || st == nbrFull {
 		o.dirty = true
@@ -1268,8 +1271,8 @@ func (o *OSPF) install(l *ospfLSA) {
 	old := o.lsdb[l.lsaKey]
 	o.lsdb[l.lsaKey] = l
 	if old == nil || !bytes.Equal(old.body(), l.body()) || (old.Age() == maxAge) != (l.Age() == maxAge) {
-		o.spfDirty = o.spfDirty || !isOpaque(l.Type)
-		o.grLSAChanged(l) // ospf_gr.go
+		o.spfDirty = o.spfDirty || !isOpaque(l.Type) || o.srRelevant(l.lsaKey) // sr_ospf.go
+		o.grLSAChanged(l)                                                      // ospf_gr.go
 	}
 }
 
@@ -1430,7 +1433,7 @@ func (o *OSPF) areaLinks(a *ospfArea, want map[lsaKey][]byte) []routerLink {
 
 // originateAll computes the set of LSAs we should own and (re)originates or flushes them.
 func (o *OSPF) originateAll() {
-	o.dirty = false
+	o.dirty, o.srs.dirty = false, true // sr_ospf.go
 	want := map[lsaKey][]byte{}
 	abr := o.isABR()
 	asbr := len(o.redist) > 0
@@ -1489,8 +1492,10 @@ func (o *OSPF) originateAll() {
 	// externals belong to originateSummaries)
 	o.flushStale(want, func(k lsaKey) bool {
 		switch k.Type {
-		case lsaRouter, lsaNetwork, lsaNSSA, lsaOpaqueArea, lsaOpaqueAS:
+		case lsaRouter, lsaNetwork, lsaNSSA:
 			return true
+		case lsaOpaqueArea, lsaOpaqueAS:
+			return !isSROpaque(k) || o.srOn() == nil // srOriginate looks after its own (sr_ospf.go)
 		case lsaExternal:
 			return !o.xlat[k]
 		}

@@ -96,6 +96,7 @@ func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 	o.lastWatch = time.Time{}
 	o.dirty, o.spfDirty = true, true
 	o.syncFast() // ospf_ifopts.go
+	o.srAttach() // sr_ospf.go
 	o.updateRedist()
 	o.timers()
 }
@@ -106,7 +107,8 @@ func (o *OSPF) shutdown() {
 	for _, i := range slices.Clone(o.ifaces) {
 		o.detach(i)
 	}
-	o.grShutdown() // ospf_gr.go
+	o.grShutdown()      // ospf_gr.go
+	o.sr.detach("ospf") // sr.go
 	o.mu.Unlock()
 	o.mrib.Flush("ospf")
 }
@@ -272,6 +274,7 @@ func (s *ISIS) reconfigure(cfg *ISISConfig) {
 		s.pending = append(s.pending, pendingCircuit{ic, id})
 	}
 	s.lastWatch = time.Time{}
+	s.srAttach() // sr_isis.go
 	s.markDirty()
 	s.markSPF()
 	s.updateRedist()
@@ -284,9 +287,7 @@ func (s *ISIS) shutdown() {
 		s.closeCircuit(c)
 	}
 	s.mu.Unlock()
-	if s.vrf == "" {
-		s.sr.detach("isis") // sr.go
-	}
+	s.sr.detach("isis") // sr.go
 	s.mrib.Flush("isis")
 }
 
@@ -360,7 +361,12 @@ func (r *Router) ospfUnit() *unit {
 		func(c *Config) (*OSPF, error) {
 			warnDefaultIGPInVRF(c, "ospf", ospfIfaceRefs(c.OSPF))
 			warnPEInDefault("ospf", c.OSPF.PE, len(c.OSPF.shams()) > 0) // ospf_sham.go
-			return newOSPF(c.OSPF, c.routerID, r.mrib)
+			o, err := newOSPF(c.OSPF, c.routerID, r.mrib)
+			if err == nil {
+				o.sr = r.sr // segment routing (sr_ospf.go)
+				o.srAttach()
+			}
+			return o, err
 		},
 		func(o *OSPF, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
 		func(c *OSPFConfig) []string { return append(c.routeMaps(), ospfFilterLists(c)...) })
@@ -390,9 +396,7 @@ func (r *Router) isisUnit() *unit {
 			s, err := newISIS(c.ISIS, c.routerID, r.mrib)
 			if err == nil {
 				s.sr = r.sr // segment routing (sr_isis.go)
-				if c.ISIS.SR.on() {
-					r.sr.attach("isis", s.srChanged)
-				}
+				s.srAttach()
 			}
 			return s, err
 		},

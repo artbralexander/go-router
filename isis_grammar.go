@@ -238,7 +238,7 @@ func isisRouterLines(is *ISISConfig) []string {
 			l = append(l, f.line)
 		}
 	}
-	return l
+	return append(l, srIGPLines(is.SR)...) // ios_sr.go
 }
 
 // isisIfLines renders the "isis ..." interface commands (without ip router isis).
@@ -252,6 +252,9 @@ func isisIfLines(i ISISIfaceConf) []string {
 	}
 	if i.Network == "broadcast" {
 		l = append(l, "isis network broadcast")
+	}
+	if i.NoNodeSID { // ios_sr.go
+		l = append(l, "isis prefix-attributes n-flag-clear")
 	}
 	if i.BFD {
 		l = append(l, "isis bfd")

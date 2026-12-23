@@ -237,7 +237,7 @@ func (s *cfgSession) incompleteInterface() bool {
 // isAFMode reports whether a mode is a BGP or OSPFv3 address family, which IOS leaves with
 // exit-address-family as well as exit.
 func isAFMode(m string) bool {
-	return m == modeMDNS || m == modeBGPAF || m == modeBGPVRF || m == modeOSPFv3AF
+	return m == modeMDNS || m == modeBGPAF || m == modeBGPVRF || m == modeOSPFv3AF || isSRAFMode(m)
 }
 
 // handle runs one configuration-mode line; done ends the session.

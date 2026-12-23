@@ -148,7 +148,7 @@ var csRules = map[string]string{
 	"ip dhcp snooping": "interfaces", "ip arp": "interfaces", "ip source": "interfaces", "ipv6 nd": "interfaces",
 	"ipv6 source-guard": "interfaces", "ipv6 dhcp guard": "interfaces", "ipv6 snooping": "interfaces", "first-hop-security": "interfaces",
 	"ipv6 neighbor": "interfaces", "pppoe": "interfaces", "ip local": "interfaces", "ipv6 local": "dhcp",
-	"router": "routing", "ipv6 router": "routing", "bfd": "routing", "mpls": "routing", "l2vpn": "routing",
+	"router": "routing", "ipv6 router": "routing", "bfd": "routing", "mpls": "routing", "segment-routing": "routing", "l2vpn": "routing",
 	"pseudowire-class": "routing", "bridge-domain": "routing", "ip pim": "routing", "ip igmp": "routing",
 	"ip multicast-routing": "routing", "ip routing": "routing", "ipv6 unicast-routing": "routing", "fib-install": "routing",
 	"fabric":     "routing", // EVPN anycast gateway

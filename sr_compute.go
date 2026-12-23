@@ -27,7 +27,8 @@ type srNode struct {
 	SRGB     []SRBlock  `json:"global_block,omitempty"`
 	SRLB     []SRBlock  `json:"local_block,omitempty"`
 	Algos    []uint8    `json:"algorithms,omitempty"`
-	Cost     uint32     `json:"cost"` // of the shortest path to it
+	Cost     uint32     `json:"cost"`          // of the shortest path to it
+	Pseudo   bool       `json:"lan,omitempty"` // a LAN, not a router
 	Links    []srLink   `json:"links,omitempty"`
 }
 
