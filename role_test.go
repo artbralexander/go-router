@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"go/ast"
@@ -742,5 +743,29 @@ func TestCLIFilesTouchNothingLocal(t *testing.T) {
 			}
 			return true
 		})
+	}
+}
+
+// A view that includes "monitor capture" does not let its users create files as root.
+func TestViewCaptureExport(t *testing.T) {
+	g := roleRig(t)
+	mux := newAPIMux()
+	captureAPI(mux, func(w http.ResponseWriter, _ any) {})
+	path := filepath.Join(t.TempDir(), "x.pcap")
+	post := func(h *hostedCLI) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(CapRequest{Name: "c1", Action: "export", File: path})
+		ctx := withRole(context.WithValue(context.Background(), apiSocketKey{}, true), privAdmin, "olga", "")
+		if h != nil {
+			ctx = context.WithValue(ctx, hostedKey{}, h)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/diag/capture", bytes.NewReader(body)).WithContext(ctx))
+		return w
+	}
+	if w := post(newHostedCLI(g.r, "olga", 15, "OPS")); w.Code != http.StatusForbidden {
+		t.Errorf("restricted session: %d %s", w.Code, w.Body)
+	}
+	if w := post(nil); w.Code == http.StatusForbidden { // no such capture, but not refused for the role
+		t.Errorf("administrator: %d %s", w.Code, w.Body)
 	}
 }
