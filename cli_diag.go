@@ -562,7 +562,6 @@ func diagExecNodes() []*cliNode {
 func diagShowNodes() []*cliNode {
 	return []*cliNode{
 		openPortsNode(),
-		captureShowNode(),
 		kw("debugging", "State of each debugging option").do(func(c *cliCtx, _ []string) error { return c.showDebugging() }),
 	}
 }

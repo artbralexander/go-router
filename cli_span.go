@@ -7,7 +7,8 @@ import (
 	"strings"
 )
 
-func monitorShowNodes() []*cliNode {
+// monitorShowNode is all of "show monitor": the capture points have their place there too.
+func monitorShowNode() *cliNode {
 	show := func(match func(s *MonitorStatus, a []string) bool, detail bool) func(c *cliCtx, a []string) error {
 		return func(c *cliCtx, a []string) error {
 			return c.showMonitor(func(s *MonitorStatus) bool { return match(s, a) }, detail)
@@ -21,14 +22,15 @@ func monitorShowNodes() []*cliNode {
 	which := func(n *cliNode, m func(*MonitorStatus, []string) bool) *cliNode {
 		return n.with(kw("detail", "With the counters of each destination").do(show(m, true))).do(show(m, false))
 	}
-	return []*cliNode{which(kw("monitor", "Port mirroring sessions",
+	return which(kw("monitor", "Port mirroring sessions, packet captures",
+		captureShowNode(),
 		kw("session", "Mirroring session",
 			which(param("<1-66>", "Session number"), byID),
 			which(kw("all", "All sessions"), all),
 			which(kw("local", "Local sessions"), byType("")),
 			which(kw(spanERSource, "ERSPAN source sessions"), byType(spanERSource)),
 			which(kw(spanERDest, "ERSPAN destination sessions"), byType(spanERDest)),
-		)), all)}
+		)), all)
 }
 
 func (c *cliCtx) showMonitor(match func(*MonitorStatus) bool, detail bool) error {

@@ -201,13 +201,12 @@ func captureShowNode() *cliNode {
 	buf := func(hex bool) func(c *cliCtx, a []string) error {
 		return func(c *cliCtx, a []string) error { return c.showCapture(a[0], true, hex) }
 	}
-	return kw("monitor", "Monitoring information",
-		kw("capture", "Embedded packet capture",
-			param("WORD", "Name of the capture point",
-				kw("buffer", "Captured packets",
-					kw("brief", "One line per packet").do(buf(false)),
-					kw("dump", "One line per packet and its bytes in hexadecimal").do(buf(true)),
-				).do(buf(false)),
-			).do(func(c *cliCtx, a []string) error { return c.showCapture(a[0], false, false) }),
-		).do(func(c *cliCtx, _ []string) error { return c.showCapture("", false, false) }))
+	return kw("capture", "Embedded packet capture",
+		param("WORD", "Name of the capture point",
+			kw("buffer", "Captured packets",
+				kw("brief", "One line per packet").do(buf(false)),
+				kw("dump", "One line per packet and its bytes in hexadecimal").do(buf(true)),
+			).do(buf(false)),
+		).do(func(c *cliCtx, a []string) error { return c.showCapture(a[0], false, false) }),
+	).do(func(c *cliCtx, _ []string) error { return c.showCapture("", false, false) })
 }
