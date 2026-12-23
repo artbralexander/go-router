@@ -42,8 +42,8 @@ that only note "unchanged" are left out). The progress log has the evidence for 
 
 Not done, by design or by decision:
 
-- **IPsec and OpenVPN** are separate projects (NOT APPLICABLE here). WireGuard covers
-  site-to-site and remote access today.
+- **OpenVPN** is a separate project (NOT APPLICABLE here). WireGuard covers site-to-site and
+  remote access, [IPsec with IKEv2](ipsec.md) site-to-site with other vendors.
 - **Deferred tunnel types:** ERSPAN, 6rd/6to4/ISATAP, L2TPv3, and WireGuard endpoints by host
   name and fwmark.
 - **Multi-WAN on VPP is refused** on purpose. VRRP and policy routing on VPP run through the
@@ -55,7 +55,7 @@ Still open (no P0 or P1 row is open):
   dataplane as a whole, policy routing and VRRP on VPP (kernel fallback), fair queue (SFQ)
   and weighted round robin in QoS.
 - **MISSING, P2:** configuration sync between routers.
-- **MISSING, P3:** GeoIP, URL address lists, `ip nat outside source`, the IPv6 encapsulation
+- **MISSING, P3:** GeoIP, URL address lists, the IPv6 encapsulation
   limit and flow label, QoS matches on input interface/mark/VLAN/802.1p, the two-rate
   policer, IPoE server, web proxy, intrusion detection, stunnel, console server, the system
   download proxy, serial console settings, LCD display, containers, reverse proxy, and
@@ -142,10 +142,10 @@ Owner: branch `vp-nat`.
 | Conntrack API for other areas | - | MISSING (only offloaded-flow dump) | COMPLETE: foundation in `parity` (ct_msg.go, ct_linux.go) | P1 | - | - | yes (incl. kernel test) | yes | - |
 | Connections survive unrelated reconfiguration | commit without flush | IMPLEMENTED BUT UNTESTED | COMPLETE: lab checks a NAT'd TCP connection through firewall, NAT and interface changes keeps its conntrack entry | P0 | - | - | - | yes | - |
 | Conntrack helpers (FTP, SIP, ...) | system conntrack modules | MISSING | COMPLETE: `ip nat service ftp\|tftp\|sip\|h323\|pptp\|irc [tcp\|udp port N]`, off by default, nft `ct helper` objects (vp-firewall2) | P2 | yes | `show conntrack helpers` (connections, expectations) | yes | yes (nat lab: active FTP through NAT fails without, works with the helper) | needs the kernel helper modules (nf_conntrack_ftp, nf_nat_ftp, ...); VPP: ports go to the kernel |
-| `ip nat outside source` | - | MISSING | MISSING | P3 | - | - | - | - | not started |
+| `ip nat outside source` | - | MISSING | COMPLETE | P3 | yes | yes | yes | yes | static, network, port and pool forms, per VRF, `add-route`; eBPF on the outside interfaces ([nat.md](nat.md)) |
 | VPP dataplane | - | NAT puts all ports in kernel mode (named in `show dataplane`) | unchanged: new NAT features ride on the same fallback; conntrack settings apply to the kernel table | - | - | - | yes (existing) | yes | no NAT in VPP itself QA phase 3: translated to the outside address through the VPP fallback, shown in `show ip nat translations` (DP yes). QA wave B (`lab/vpp/verify.sh services`, 79/0): NAT overload and a port forward added live on VPP (reason `NAT`, previously misreported as `a WAN zone`), translated both ways, removed live (ports back in VPP, untranslated). |
 
-Notes for nat and connection tracking: operator guide [nat.md](nat.md); lab `lab/nat/verify.sh` (75 checks). Bug found: an `ip nat inside source list` naming an extended access list compiled to nothing without an error (now translated). Route-map NAT and conntrack helpers added in vp-firewall2 (`nat_routemap.go`, `ct_helper.go`). vp-firewall3 added checksum-neutral NPTv6 (`npt.go`, `npt_linux.go`), pool allocation options (`nat_pool.go`) and conntrack exclusions (`ct_notrack.go`); lab `lab/nat/verify.sh` (117 checks). On VPP all of them ride on the existing NAT fallback (ports in kernel mode). Not done: `ip nat outside source`, per-rule conntrack timeouts.
+Notes for nat and connection tracking: operator guide [nat.md](nat.md); lab `lab/nat/verify.sh` (75 checks). Bug found: an `ip nat inside source list` naming an extended access list compiled to nothing without an error (now translated). Route-map NAT and conntrack helpers added in vp-firewall2 (`nat_routemap.go`, `ct_helper.go`). vp-firewall3 added checksum-neutral NPTv6 (`npt.go`, `npt_linux.go`), pool allocation options (`nat_pool.go`) and conntrack exclusions (`ct_notrack.go`); lab `lab/nat/verify.sh` (117 checks). On VPP all of them ride on the existing NAT fallback (ports in kernel mode). Not done: per-rule conntrack timeouts.
 
 
 ## 3. DNS
@@ -360,7 +360,7 @@ Owner: branch `vp-tunnels`.
 | IPv4/IPv6 over IPv6 | `encapsulation ip6ip6`, `ipip6` | MISSING | COMPLETE | P2 | yes | yes | yes | yes | `tunnel mode ipv6` (one `ip6tnl mode any` carries both). VPP: kernel |
 | Ethernet over GRE | `encapsulation gretap`, `ip6gretap` | MISSING | COMPLETE | P2 | yes | yes | yes | kernel | Wave B: `tunnel mode ethernet gre ipv4\|ipv6`, a bridge port (VLAN-aware bridges carry VLANs across, `lab/tunnels2/l2.sh`). VPP: kernel, named reason |
 | ERSPAN | `encapsulation erspan`, `ip6erspan` | MISSING | DEFERRED | P3 | - | - | - | - |  |
-| Multipoint GRE with NHRP (DMVPN) | `protocols nhrp` | MISSING | COMPLETE | P2 | yes | yes | yes | kernel | Wave B: `tunnel mode gre multipoint`, `ip nhrp` (network-id, authentication, holdtime, nhs, map, redirect, shortcut), phases 1-3, `show dmvpn`, `show ip nhrp`, `clear ip nhrp` ([dmvpn.md](dmvpn.md)). Interop with FRR 10.2.1 nhrpd verified both ways (`lab/tunnels2/frr-interop.sh`). No IPsec (`tunnel protection`): unencrypted, or over a WireGuard underlay. IPv4 only; no multicast replication, so no OSPF over mGRE; no NAT extension, purge, `registration no-unique`. VPP: kernel |
+| Multipoint GRE with NHRP (DMVPN) | `protocols nhrp` | MISSING | COMPLETE | P2 | yes | yes | yes | kernel | Wave B: `tunnel mode gre multipoint`, `ip nhrp` (network-id, authentication, holdtime, nhs, map, redirect, shortcut), phases 1-3, `show dmvpn`, `show ip nhrp`, `clear ip nhrp` ([dmvpn.md](dmvpn.md)). Interop with FRR 10.2.1 nhrpd verified both ways (`lab/tunnels2/frr-interop.sh`). No `tunnel protection` on GRE yet: unencrypted, or over a WireGuard underlay. IPv4 only; no multicast replication, so no OSPF over mGRE; no NAT extension, purge, `registration no-unique`. VPP: kernel |
 | 6rd, 6to4, ISATAP | `6rd-prefix` | MISSING | DEFERRED | P3 | - | - | - | - |  |
 | Tunnel key | `parameters ip key` | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes | GRE over IPv4 and IPv6; refused for other modes |
 | Outer TTL / hop limit | `parameters ip ttl`, `ipv6 hoplimit` | PARTIAL | COMPLETE | P1 | yes | yes | yes | yes | Before: GRE over IPv4 only. Refused on a tunnel VPP carries (VPP sends with TTL 254) |
@@ -383,7 +383,8 @@ Owner: branch `vp-tunnels`.
 | VXLAN with static peers or multicast, outside EVPN | `interfaces vxlan` | MISSING | COMPLETE | P2 | yes | yes | yes | kernel | Wave B: `interface vxlanN` with `vxlan vni`, `source`, `ingress-replication` (all-zero FDB), `mcast-group`, `udp-port`, `vrf`, `ttl`, `tos`, MTU, bridge membership; EVPN VNIs and L3VNIs refused. A peer change rebuilds the device. VPP: kernel |
 | GENEVE | `interfaces geneve` | MISSING | COMPLETE | P3 | yes | yes | yes | kernel | Wave B: `interface geneveN` with `geneve vni`, `destination`, `udp-port`, `ttl`, `tos`; bridge port. VPP: kernel |
 | L2TPv3 (static) | `interfaces l2tpv3` | MISSING | DEFERRED | P3 | - | - | - | - | Ethernet pseudowires over MPLS exist ([l2vpn.md](l2vpn.md)) |
-| IPsec, OpenVPN | `vpn ipsec`, `interfaces openvpn` | MISSING | NOT APPLICABLE | P0 | - | - | - | - | Separate projects, out of this scope |
+| IPsec site-to-site | `vpn ipsec` | MISSING | PARTIAL | P0 | yes | yes | yes | kernel | [ipsec.md](ipsec.md): IKEv2, route-based tunnels, pre-shared keys and certificates, NAT traversal, VRFs; verified against strongSwan (`lab/ipsec/run.sh`). Missing: IKEv1, policy-based tunnels, transport mode for GRE/DMVPN, remote access (EAP), CRL. VPP: kernel |
+| OpenVPN | `interfaces openvpn` | MISSING | NOT APPLICABLE | P0 | - | - | - | - | Separate project, out of this scope |
 
 Notes for vpn and tunnels: every new mode is a kernel device with the alias `bgprouter:gre`
 in the existing per-tunnel unit (`gre TunnelN`), so the JSON key stays `gre` (with `mode`).

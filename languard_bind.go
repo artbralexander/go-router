@@ -682,12 +682,43 @@ func (g *lanGuard) save() {
 	if !g.dirty || g.file == "" {
 		return
 	}
+	g.saved(g.writeFile(g.encodeBindings()))
+}
+
+func (g *lanGuard) writeFile(data []byte) error {
 	_ = os.MkdirAll(filepath.Dir(g.file), 0o755) // a failure shows in the write
-	if err := atomicWriteFile(g.file, g.encodeBindings(), 0o600); err != nil {
+	if g.write != nil {
+		return g.write(g.file, data, 0o600)
+	}
+	return atomicWriteFile(g.file, data, 0o600)
+}
+
+func (g *lanGuard) saved(err error) {
+	g.dirty = err != nil
+	if err != nil {
 		g.warn("save", "lan guard: saving the bindings failed", "file", g.file, "err", err)
+	}
+}
+
+// saveBehind is save without waiting for the disk, which can take seconds when it is slow
+// or busy. The caller holds the lock, and a host gets its binding, and with it its
+// network, only when frame can take it.
+func (g *lanGuard) saveBehind() {
+	if !g.dirty || g.file == "" || g.saving != nil {
 		return
 	}
-	g.dirty = false
+	data, done := g.encodeBindings(), make(chan struct{})
+	g.dirty, g.saving = false, done // what changes from here on is for the next write
+	go func() {
+		defer close(done)
+		err := g.writeFile(data)
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.saving = nil
+		if err != nil {
+			g.saved(err)
+		}
+	}()
 }
 
 func (g *lanGuard) sorted() []*guardBinding {

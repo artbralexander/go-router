@@ -13,7 +13,8 @@
 #   vpp6  VRF red 192.168.60.0/24: host6, isolated from the default VRF
 # Then, live: the input firewall, an interface ACL, NAT (overload and a port
 # forward) are added and removed, a port is moved between VRFs, and multi-WAN is
-# refused. After each change "show dataplane" must name the new port modes, and
+# refused, and Pebble (ACME) behind vpp4 and vpp5 validates the router over http-01.
+# After each change "show dataplane" must name the new port modes, and
 # the daemon must not have restarted. Prints PASS/FAIL.
 check() { n=$1; shift; if "$@" >/dev/null 2>/tmp/check.err; then echo "  PASS  $n"; else echo "  FAIL  $n"; sed 's/^/    /' /tmp/check.err | head -5; fi; }
 wait_for() { s=$1 n=$2; shift 2; i=0; while [ $i -lt "$s" ]; do "$@" >/dev/null 2>&1 && break; sleep 1; i=$((i+1)); done; check "$n" "$@"; }
@@ -190,6 +191,34 @@ out=$(cfg "interface vpp1" "vrrp 10 address-family ipv4" "no shutdown")
 wait_for 10 "r1 preempts back" bash -c '[ "$(state r1)" = MASTER ]'
 wait_for 10 "the virtual address moves back to r1's MAC" bash -c "ip netns exec host1 ping -c 1 -W 1 192.168.10.254 && [ \"\$(vipmac)\" = $mac1 ]"
 
+echo "== HSRP on a VPP port =="
+standby() { if [ "$1" = r1 ]; then cli "show standby brief"; else r2cli "show standby brief"; fi | awk '$2 == 11 {print $5}'; }
+hmac() { ip netns exec host1 ip neigh show 192.168.10.253 | awk '{print $5}'; }
+export -f standby hmac
+# without r1's VRRP group for now: show dataplane names one reason for a port
+out=$(cfg "interface vpp1" "no vrrp 10 address-family ipv4" "standby version 2" "standby delay minimum 0 reload 0" "standby 11 ip 192.168.10.253" "standby 11 timers msec 300 msec 1000" "standby 11 priority 150" "standby 11 preempt")
+check "HSRP group added live" applied "$out"
+printf 'configure terminal\ninterface eth0\nstandby version 2\nstandby delay minimum 0 reload 0\nstandby 11 ip 192.168.10.253\nstandby 11 timers msec 300 msec 1000\nend\n' | nsx r2 bgprouter cli -a /run/r2.sock >/dev/null 2>&1
+check "vpp1: kernel, HSRP" bash -c 'mode vpp1 | grep -q "HSRP"'
+wait_for 20 "r1 is active" bash -c '[ "$(standby r1)" = Active ]'
+wait_for 20 "r2 is standby" bash -c '[ "$(standby r2)" = Standby ]'
+nsx host1 ip route replace default via 192.168.10.253
+check "host1 reaches the Internet server through the HSRP gateway" nsx host1 ping -c 2 -W 2 198.51.100.10
+check "it has the virtual MAC 0000.0c9f.f00b" bash -c '[ "$(hmac)" = 00:00:0c:9f:f0:0b ]'
+out=$(cfg "interface vpp1" "no standby 11" "no standby version" "no standby delay")
+check "group removed live" applied "$out"
+wait_for 5 "r2 takes over" bash -c '[ "$(standby r2)" = Active ]'
+check "host1 still pings the virtual address" nsx host1 ping -c 1 -W 1 192.168.10.253
+check "r1 has no classifier left" no bash -c 'tc filter show dev vpp1 ingress | grep -q bgprouter_vmac'
+check "vpp1: no HSRP reason left" no bash -c 'mode vpp1 | grep -q HSRP'
+nsx host1 ip route replace default via 192.168.10.254
+# as before: r2 without the group (it would be active, and the source of the
+# configuration sync below), r1 with its VRRP group
+printf 'configure terminal\ninterface eth0\nno standby 11\nno standby version\nno standby delay\nend\n' | nsx r2 bgprouter cli -a /run/r2.sock >/dev/null 2>&1
+out=$(cfg "interface vpp1" "vrrp 10 address-family ipv4" "address 192.168.10.254 primary" "priority 150" "timers advertise 500")
+check "VRRP group back" applied "$out"
+wait_for 20 "r1 is VRRP master again" bash -c '[ "$(state r1)" = MASTER ]'
+
 echo "== DHCP relay on a VPP port =="
 cat >/tmp/udhcpc.sh <<'EOF'
 #!/bin/sh
@@ -271,6 +300,21 @@ check "192.168.20.5 still does" nsx srv nc -z -w 2 -s 192.168.20.5 192.168.20.1 
 check "192.168.20.6's pings to the router are dropped too" no nsx srv ping -c 2 -W 1 -I 192.168.20.6 192.168.20.1
 check "an input rule keeps vpp4 in VPP" vppmode vpp4
 out=$(cfg "no firewall")
+wait_for 10 "removed: 192.168.20.6 reaches TCP 7001 again" nsx srv nc -z -w 2 -s 192.168.20.6 192.168.20.1 7001
+
+echo "== Control plane policing (live): the kernel polices what VPP hands over =="
+out=$(cfg "ip access-list extended CPBAD" "permit tcp host 192.168.20.6 any eq 7001" "permit icmp host 192.168.20.6 any" exit \
+  "class-map match-any CPBAD" "match access-group name CPBAD" exit \
+  "policy-map COPP" "class CPBAD" "police rate 1 pps burst 1 packets conform-action drop exceed-action drop" exit exit \
+  "control-plane" "service-policy input COPP")
+check "accepted" applied "$out"
+wait_for 10 "192.168.20.6 no longer reaches TCP 7001" no nsx srv nc -z -w 2 -s 192.168.20.6 192.168.20.1 7001
+check "nor pings the router" no nsx srv ping -c 2 -W 1 -I 192.168.20.6 192.168.20.1
+check "192.168.20.5 still reaches it" nsx srv nc -z -w 2 -s 192.168.20.5 192.168.20.1 7001
+check "show policy-map control-plane counts the drops" bash -c 'cli "show policy-map control-plane" | grep -Eq "(conformed|exceeded) [1-9][0-9]* packets"'
+check "show dataplane explains it" bash -c 'cli "show dataplane" | grep -i "control.plane"'
+check "vpp4 stays in VPP" vppmode vpp4
+out=$(cfg "control-plane" "no service-policy input COPP" exit "no policy-map COPP" "no class-map match-any CPBAD" "no ip access-list extended CPBAD" "no firewall")
 wait_for 10 "removed: 192.168.20.6 reaches TCP 7001 again" nsx srv nc -z -w 2 -s 192.168.20.6 192.168.20.1 7001
 
 echo "== Interface ACL (live): every port to the kernel and back =="
@@ -370,6 +414,49 @@ wait_for 20 "pull: r1 (VPP) has it" bash -c 'cli "show running-config" | grep -q
 for p in vpp2 vpp4 vpp5 vpp6; do check "$p: still forwarded by VPP" vppmode $p; done
 cli "show redundancy config-sync" | sed 's/^/    /' | head -40
 out=$(cfg "no ip prefix-list SYNCED" "redundancy" "no config sync exclude users" "no config sync interface" "no config sync key")
+check "removed" applied "$out"
+
+echo "== ACME http-01: the challenge arrives on a VPP port (live) =="
+# Pebble in srv (vpp4) and in mgr (vpp5, VRF mgmt) certifies the router's address there,
+# so that it needs no DNS. Input is closed: only the challenge may open port 80.
+mkdir -p /tmp/ca; cd /tmp/ca
+{ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout ca.key -out ca.pem -days 2 -subj "/CN=Lab ACME CA" \
+    -addext keyUsage=critical,keyCertSign
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout srv.key -out srv.csr -subj "/CN=pebble"
+  echo 'subjectAltName=IP:192.168.20.5,IP:10.9.0.2' >san
+  openssl x509 -req -in srv.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile san -out srv.pem; } >/tmp/ca/openssl.log 2>&1
+cat >pebble.json <<'EOF'
+{"pebble": {"listenAddress": "0.0.0.0:14000", "managementListenAddress": "0.0.0.0:15000", "certificate": "/tmp/ca/srv.pem", "privateKey": "/tmp/ca/srv.key",
+ "httpPort": 80, "tlsPort": 443, "ocspResponderURL": "", "externalAccountBindingRequired": false,
+ "profiles": {"default": {"description": "lab", "validityPeriod": 86400}}}}
+EOF
+cd /
+for n in srv mgr; do PEBBLE_VA_NOSLEEP=1 PEBBLE_AUTHZREUSE=0 ip netns exec $n pebble -config /tmp/ca/pebble.json -strict >/tmp/pebble.$n 2>&1 & done
+port80() { ip netns exec $1 nc -z -w 2 $2 80; }
+# answered FROM: the router answered a challenge that came from this address
+answered() { grep 'acme challenge answered' /tmp/router.log | grep -q "from=$1:"; }
+trust() { bgprouter cli -c "show crypto pki certificates $1" | grep -q "alternative names: $2"; }
+export -f port80 answered trust
+out=$(cfg "firewall" "input-policy drop" "exit" "crypto pki trustpoint LABCA" "exit" \
+  "crypto pki trustpoint WEB" "enrollment protocol acme url https://192.168.20.5:14000/dir" "enrollment protocol acme ca-trustpoint LABCA" \
+  "enrollment protocol acme terms-of-service agreed" "subject-alt-name 192.168.20.1" "eckeypair WEB" "exit" \
+  "crypto pki trustpoint MGMT" "enrollment protocol acme url https://10.9.0.2:14000/dir" "enrollment protocol acme ca-trustpoint LABCA" \
+  "enrollment protocol acme terms-of-service agreed" "subject-alt-name 10.9.0.1" "eckeypair MGMT" "vrf mgmt")
+check "accepted" applied "$out"
+cli "crypto pki import LABCA ca url /tmp/ca/ca.pem" >/dev/null
+check "vpp4 and vpp5 are forwarded by VPP" bash -c 'vppmode vpp4 && vppmode vpp5'
+check "port 80 is closed on vpp4" no port80 srv 192.168.20.1
+cli "crypto pki enroll WEB" >/tmp/acme.web
+check "a certificate for the address on vpp4" trust WEB 192.168.20.1
+trust WEB 192.168.20.1 || sed 's/^/    /' /tmp/acme.web
+check "the challenge came in from srv, through vpp4" answered 192.168.20.5
+cli "crypto pki enroll MGMT" >/tmp/acme.mgmt
+check "a certificate for the address on vpp5, in VRF mgmt" trust MGMT 10.9.0.1
+trust MGMT 10.9.0.1 || sed 's/^/    /' /tmp/acme.mgmt
+check "the challenge came in from mgr, through vpp5" answered 10.9.0.2
+check "port 80 is closed again on both" bash -c '! port80 srv 192.168.20.1 && ! port80 mgr 10.9.0.1'
+check "vpp4 and vpp5 stayed in VPP" bash -c 'vppmode vpp4 && vppmode vpp5'
+out=$(cfg "no crypto pki trustpoint WEB" "no crypto pki trustpoint MGMT" "no crypto pki trustpoint LABCA" "no firewall")
 check "removed" applied "$out"
 
 echo "== Daemon =="

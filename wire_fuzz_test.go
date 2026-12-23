@@ -47,15 +47,24 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"ospf3 router": {encodeRouter6LSA(1, 0x13, []router6Link{{Type: 2, Metric: 10}})}, "ospf3 network": {encodeNetwork6LSA(0x13, []uint32{1, 2})},
 		"ospf3 link": {encodeLink6LSA(1, 0x13, ip("fe80::1"), prefixes)}, "ospf3 inter": {encodeInterPfx6LSA(10, prefixes[1])},
 		"ospf3 external": {encodeExternal6LSA(prefixes[1], 20, true, ip("2001:db8::9"))}, "ospf3 asbr": {encodeInterRtr6LSA(0x13, 10, 5)},
+		"hsrp":        {hsrpTestMsg(false).encode(hsrpSigner{text: "cisco"}), hsrpTestMsg(true).encode(hsrpSigner{md5: true, key: "k"}), hsrpTestMsg(true).encode(hsrpSigner{text: "cisco"})},
+		"hsrp packet": {hsrpPacket(ip("192.0.2.1"), true, hsrpTestMsg(true).encode(hsrpSigner{})), hsrpPacket(ip("fe80::1"), true, hsrpTestMsg(true).encode(hsrpSigner{}))},
+		"vrrp2":       {advert4v2(ip("192.0.2.2"), 7, 100, time.Second, []netip.Addr{ip("192.0.2.254")})},
 		"dns message": {dns, answer}, "dns records": {answer}, "dns question": {dns}, "mdns": {answer},
 		"dhcp":  {(&dhcpPacket{Op: 1, XID: 1, CHAddr: mustMAC("02:00:00:00:00:01")}).encode()},
 		"dhcp6": {pdu}, "dhcp6 pd request": {pdu},
 		"cdp":        {(&CDPMsg{Version: 2, TTL: 180, DeviceID: "sw", PortID: "eth1", Addrs: []netip.Addr{ip("192.0.2.1"), ip("2001:db8::1")}, Caps: 9, HasNative: true, NativeVLAN: 1, Duplex: "full", HasVoice: true, VoiceVLAN: 9, VoiceQuery: true}).Encode()},
 		"udld":       {(&UDLDMsg{Op: udldProbe, ID: UDLDID{"A", "eth1"}, HasEcho: true, Echo: []UDLDID{{"B", "eth1"}, {"C", "eth2"}}, Interval: 7, Timeout: 5, Name: "a", Seq: 1}).Encode()},
 		"snap frame": {encodeSNAP([]byte{2, 0, 0, 0, 0, 1}, snapCDP, make([]byte, 50))},
+		"evpn arp":   {hostARP(1, "02:00:00:00:00:01", "10.0.0.5", "10.0.0.1"), ndFrame(136, "02:00:00:00:00:01", "fe80::1", "2001:db8::5", 2, 1, 2, 0, 0, 0, 0, 2)},
 		"lldp":       {lldp.Encode()}, "bpdu": {EncodeBPDU(&BPDU{Type: bpduRST, Version: 2})},
+		"mst bpdu": {encodeMSTBPDU(testMSTBPDU())}, "sstp": {encodeSSTP([6]byte{2, 0, 0, 0, 0, 1}, 10, 10, EncodeBPDU(&BPDU{Type: bpduRST, Version: 2}))},
 		"igmp":                 {encodeIGMPQuery(ip("239.1.1.1"), 100, true, 2, 125, []netip.Addr{ip("10.0.0.1")}), encodeIGMPReportV2(ip("239.1.1.1"))},
 		"pim":                  {(&pimHelloMsg{Holdtime: 30}).encode()},
+		"pim bootstrap":        {pimSeedBSM().encode(false)[4:]},
+		"pim candidate rp":     {(&crpAdv{Holdtime: 150, RP: ip("10.0.0.1"), Groups: []netip.Prefix{netip.MustParsePrefix("239.0.0.0/8")}}).encode()[4:]},
+		"pim assert":           {(&pimAssertMsg{Group: ip("239.1.1.1"), Source: ip("10.0.0.1"), Pref: 110, Metric: 20}).encode()[4:]},
+		"auto-rp":              {(&autoRPMsg{Holdtime: 181, RPs: []autoRPEntry{{ip("10.0.0.1"), []autoRPGroup{{netip.MustParsePrefix("239.0.0.0/8"), true}}}}}).encode()},
 		"bfd":                  {(&bfdPacket{Version: 1, State: bfdUp, DetectMult: 3, MyDisc: 5, YourDisc: 99, DesiredMinTx: 1000, RequiredMinRx: 1000}).encode()},
 		"ldp":                  {ldpPDU(ldpID{LSR: ip("10.0.0.1")}, ldpHello{HoldTime: 15, Transport: ip("10.0.0.1")}.msg(1))},
 		"snmp":                 {encodeCommunity(1, []byte("notpublic"), snmpPDU{Type: 0xa0, RequestID: 1})},
@@ -63,14 +72,28 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"tacacs+ authen reply": {encodeTacAuthenReply(tacAuthenReply{Status: tacAuthenGetPass, Msg: "Password: "})},
 		"tacacs+ author":       {encodeTacAuthorResponse(tacAuthorResponse{Status: tacAuthorPassAdd, Args: []string{"priv-lvl=15"}})},
 		"conntrack sync":       {cts[:len(cts)-ctsMACLen][len(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate})):]},
+		"ikev2": {encodeIKEClear(ikeHeader{SPIi: ikeSPI{1}, Exchange: ikeSAInit, Flags: ikeFlagInitiator}, []ikePayload{
+			{Type: ikePSA, Body: ikeSeedSA()}, {Type: ikePKE, Body: encodeIKEKE(groupX25519, make([]byte, 32))}, {Type: ikePNonce, Body: make([]byte, 32)},
+			ikeNotify{Type: ikeNNATSource, Data: make([]byte, 20)}.payload()})},
+		"ikev2 sa":             {ikeSeedSA()},
+		"ikev2 ts":             {encodeIKETS(anyTS(true, true))},
+		"ikev2 id":             {ikeID{ikeIDFQDN, "a.example.com"}.body(), ikeAddrID(ip("192.0.2.1")).body()},
 		"nhrp":                 {nhrpFuzzFix(mustHex("000108000000000000ff0040000000000100010004040000000000010000001cc0000201ac100001ac100002"))},
 		"address list":         {[]byte("192.0.2.0/24 # x\n198.51.100.1 - 198.51.100.9\n"), []byte("192.0.2.1,192.0.2.9,DE\n"), []byte(`{"a":[{"b":"192.0.2.1"}]}`)},
 		"dns blocklist":        {[]byte("0.0.0.0 ads.example\n||ads.example^\n@@||a.example^\n"), []byte("ads.example\n*.b.example\n")},
 		"tunnel encap":         {mustAttr(t, testSite())},
 		"upgrade package":      {signedPackage(t, "2.0", 5, nil, 1)},
 		"upgrade key":          {[]byte(testPubPEM(1)), []byte(upgradeKeyText(testPub(1)))},
+		"acme answer":          acmeFuzzSeeds(t),
+		"acme chain":           {pemOf([]byte{0x30, 3, 2, 1, 0})},
+		"ip sla control":       {slaTestRequest().pack()},
+		"ip sla responder":     {slaTestRequest().pack(), packSLAMeasure(slaMeasure{Sent: 1, Seq: 1}, 124)},
+		"ip sla measurement":   {packSLAMeasure(slaMeasure{Sent: 1, Seq: 1}, 124)},
+		"icmp timestamp reply": {append([]byte{14, 0}, icmpTimestamp(1, 2, 3)[2:]...)},
 	}
 }
+
+func ikeSeedSA() []byte { return encodeIKESA(ikeOffer(ikeDefaultProposals, ikeProtoIKE, nil, nil)) }
 
 // mutate changes a message the way the interesting ones differ: single bytes, lengths
 // that are too large or zero, a piece missing or doubled.

@@ -28,23 +28,46 @@ type SNMPConfig struct {
 	// snmp-server inform retries N timeout SECONDS (snmp_inform.go); 0: 3 and 15
 	InformRetries int `json:"inform_retries,omitempty"`
 	InformTimeout int `json:"inform_timeout,omitempty"`
+	// access control (snmp_vacm.go)
+	Views         []SNMPViewRule     `json:"views,omitempty"`
+	Contexts      []SNMPContext      `json:"contexts,omitempty"`
+	CommunityMaps []SNMPCommunityMap `json:"community_maps,omitempty"`
 }
 
-// SNMPCommunity is "snmp-server community NAME ro [ipv6 ACL6] [ACL]". Only read
-// access exists: the agent sets nothing.
+// SNMPCommunity is "snmp-server community NAME [view VIEW] ro|rw [ipv6 ACL6] [ACL]".
 type SNMPCommunity struct {
-	Community string `json:"community"`      // shown, as on IOS: it names the entry
-	ACL       string `json:"acl,omitempty"`  // standard access list of permitted managers
-	ACL6      string `json:"acl6,omitempty"` // IPv6 access list
+	Community string `json:"community"`       // shown, as on IOS: it names the entry
+	ACL       string `json:"acl,omitempty"`   // standard access list of permitted managers
+	ACL6      string `json:"acl6,omitempty"`  // IPv6 access list
+	View      string `json:"view,omitempty"`  // what it reads (and with rw, writes); empty: everything
+	Write     bool   `json:"write,omitempty"` // rw: the objects of snmp_set.go
 }
 
-// SNMPGroup is "snmp-server group NAME v3 noauth|auth|priv [access [ipv6 ACL6] [ACL]]":
-// the least security level its users must use, and who may ask.
+// SNMPGroup is "snmp-server group NAME v3 noauth|auth|priv [context CTX [match prefix]]
+// [read VIEW] [write VIEW] [notify VIEW] [access [ipv6 ACL6] [ACL]]": the least security
+// level its users must use, what they see and change, and who may ask. A group has one
+// entry without a context, and one per context and level.
 type SNMPGroup struct {
 	Name  string `json:"name"`
 	Level string `json:"level"` // noauth, auth or priv
 	ACL   string `json:"acl,omitempty"`
 	ACL6  string `json:"acl6,omitempty"`
+
+	Context string `json:"context,omitempty"`
+	Prefix  bool   `json:"prefix,omitempty"` // Context is the beginning of the context's name
+	Read    string `json:"read,omitempty"`   // views; empty: everything, nothing, everything
+	Write   string `json:"write,omitempty"`
+	Notify  string `json:"notify,omitempty"`
+}
+
+// sameEntry reports whether two lines configure the same access entry.
+func (g SNMPGroup) sameEntry(o SNMPGroup) bool {
+	return g.Name == o.Name && g.Context == o.Context && (g.Context == "" || g.Level == o.Level && g.Prefix == o.Prefix)
+}
+
+// aclKey names the entry's compiled source lists in the agent.
+func (g SNMPGroup) aclKey() string {
+	return fmt.Sprintf("g:%s\x00%s\x00%t\x00%s", g.Name, g.Context, g.Prefix, g.Level)
 }
 
 // SNMPUser is "snmp-server user NAME GROUP v3 [auth md5|sha PASS [priv aes 128 PASS]]".
@@ -71,7 +94,7 @@ type SNMPHost struct {
 }
 
 // snmpTrapKinds are the notifications "snmp-server enable traps" can turn on.
-var snmpTrapKinds = []string{"authentication", "coldstart", "linkdown", "linkup", "bgp", "vrrp", "storm-control"}
+var snmpTrapKinds = []string{"authentication", "coldstart", "linkdown", "linkup", "bgp", "vrrp", "ipsla", "storm-control"}
 
 func snmpLevelRank(s string) int {
 	return map[string]int{"noauth": 0, "auth": 1, "priv": 2}[s]
@@ -79,21 +102,31 @@ func snmpLevelRank(s string) int {
 
 func (s *SNMPConfig) empty() bool {
 	return s == nil || len(s.Communities) == 0 && len(s.Users) == 0 && len(s.Groups) == 0 && len(s.Hosts) == 0 &&
-		s.Location == "" && s.Contact == "" && s.EngineID == "" && len(s.bind()) == 0 && len(s.Traps) == 0 && s.TrapSource == ""
+		s.Location == "" && s.Contact == "" && s.EngineID == "" && len(s.Views) == 0 && len(s.Contexts) == 0 &&
+		len(s.CommunityMaps) == 0 && len(s.bind()) == 0 && len(s.Traps) == 0 && s.TrapSource == ""
 }
 
-// enabled reports whether the agent runs: some manager can ask it something.
+// enabled reports whether the agent listens: some manager can ask it something.
 func (s *SNMPConfig) enabled() bool {
 	return s != nil && (len(s.Communities) > 0 || len(s.Users) > 0)
 }
 
+// sends reports whether there are notifications to send. As on IOS a receiver's own
+// community is enough for that; it gives nobody access to the router.
+func (s *SNMPConfig) sends() bool { return s != nil && len(s.Hosts) > 0 && len(s.Traps) > 0 }
+
+// runs reports whether there is an agent at all.
+func (s *SNMPConfig) runs() bool { return s.enabled() || s.sends() }
+
+// group is the group's entry that asks for the lowest security level.
 func (s *SNMPConfig) group(name string) *SNMPGroup {
+	var g *SNMPGroup
 	for i := range s.Groups {
-		if s.Groups[i].Name == name {
-			return &s.Groups[i]
+		if s.Groups[i].Name == name && (g == nil || snmpLevelRank(s.Groups[i].Level) < snmpLevelRank(g.Level)) {
+			g = &s.Groups[i]
 		}
 	}
-	return nil
+	return g
 }
 
 func (s *SNMPConfig) user(name string) *SNMPUser {
@@ -115,6 +148,9 @@ func validSNMPWord(what, s string) error {
 }
 
 func (c *Config) validateSNMP() error {
+	if err := c.validateVRFSNMPContexts(); err != nil {
+		return err
+	}
 	s := c.SNMP
 	if s == nil {
 		return nil
@@ -157,6 +193,9 @@ func (c *Config) validateSNMP() error {
 			return fmt.Errorf("snmp-server trap-source: %w", err)
 		}
 	}
+	if err := c.validateSNMPAccess(); err != nil {
+		return err
+	}
 	seen := map[string]bool{}
 	for _, m := range s.Communities {
 		if err := validSNMPWord("community", m.Community); err != nil {
@@ -166,6 +205,9 @@ func (c *Config) validateSNMP() error {
 			return fmt.Errorf("snmp-server: community configured twice")
 		}
 		seen[m.Community] = true
+		if err := validSNMPViews(m.View); err != nil {
+			return err
+		}
 		if err := acl(m.ACL, false); err != nil {
 			return err
 		}
@@ -178,10 +220,19 @@ func (c *Config) validateSNMP() error {
 		if err := validSNMPWord("group", g.Name); err != nil {
 			return err
 		}
-		if seen[g.Name] {
+		if seen[g.aclKey()] || g.Context == "" && seen["default "+g.Name] {
 			return fmt.Errorf("snmp-server group %s: configured twice", g.Name)
 		}
-		seen[g.Name] = true
+		seen[g.aclKey()] = true
+		if g.Context == "" {
+			seen["default "+g.Name] = true
+		}
+		if err := validSNMPViews(g.Read, g.Write, g.Notify); err != nil {
+			return err
+		}
+		if g.Prefix && g.Context == "" {
+			return fmt.Errorf("snmp-server group %s: match prefix needs a context", g.Name)
+		}
 		if _, ok := map[string]bool{"noauth": true, "auth": true, "priv": true}[g.Level]; !ok {
 			return fmt.Errorf("snmp-server group %s: level must be noauth, auth or priv", g.Name)
 		}
@@ -292,5 +343,77 @@ func (c *Config) validateSNMP() error {
 	}
 	slices.Sort(s.Traps)
 	s.Traps = slices.Compact(s.Traps)
+	return nil
+}
+
+func validSNMPViews(names ...string) error {
+	for _, n := range names {
+		if n != "" {
+			if err := validSNMPWord("view", n); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// validateSNMPAccess checks the views and contexts (snmp_vacm.go). A view that is used
+// but not configured is no error: it shows nothing, as on IOS.
+func (c *Config) validateSNMPAccess() error {
+	s := c.SNMP
+	seen := map[string]bool{}
+	for _, v := range s.Views {
+		if err := validSNMPWord("view", v.Name); err != nil {
+			return err
+		}
+		f, err := parseViewOID(v.OID)
+		if err != nil {
+			return fmt.Errorf("snmp-server view %s: %w", v.Name, err)
+		}
+		k := v.Name + " " + f.String()
+		if seen[k] {
+			return fmt.Errorf("snmp-server view %s: %s configured twice", v.Name, v.OID)
+		}
+		seen[k] = true
+	}
+	for _, x := range s.Contexts {
+		if err := validSNMPWord("context", x.Name); err != nil {
+			return err
+		}
+		if seen["context "+x.Name] {
+			return fmt.Errorf("snmp-server context %s: configured twice", x.Name)
+		}
+		seen["context "+x.Name] = true
+	}
+	for _, m := range s.CommunityMaps {
+		if err := validSNMPWord("community", m.Community); err != nil {
+			return err
+		}
+		if err := validSNMPWord("context", m.Context); err != nil {
+			return err
+		}
+		if seen["map "+m.Community] {
+			return fmt.Errorf("snmp mib community-map: a community mapped twice")
+		}
+		seen["map "+m.Community] = true
+	}
+	return nil
+}
+
+// validateVRFSNMPContexts runs with or without an SNMP configuration.
+func (c *Config) validateVRFSNMPContexts() error {
+	seen := map[string]string{}
+	for _, v := range c.VRFs {
+		if v.SNMPContext == "" {
+			continue
+		}
+		if err := validSNMPWord("context", v.SNMPContext); err != nil {
+			return fmt.Errorf("vrf %s: %w", v.Name, err)
+		}
+		if o := seen[v.SNMPContext]; o != "" {
+			return fmt.Errorf("vrf %s: snmp context %s is vrf %s's", v.Name, v.SNMPContext, o)
+		}
+		seen[v.SNMPContext] = v.Name
+	}
 	return nil
 }

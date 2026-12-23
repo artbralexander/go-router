@@ -39,7 +39,10 @@ check "show ipv6 ospf: graceful restart enabled, 60 s" sh -c "bgprouter cli -c '
 
 # probes of both kernels every 0.1 s until $1 exists
 cat >/tmp/probe.sh <<'P'
+last=${EPOCHREALTIME/./}
 while [ ! -e "$1" ]; do
+  # a machine that stood still for longer than the dead interval ends adjacencies by itself
+  now=${EPOCHREALTIME/./}; [ $((now - last)) -gt 1500000 ] && echo "nothing-ran-for-$(((now - last) / 1000))ms $(date +%s)"; last=$now
   ip route show 10.20.0.0/24 | grep -q 10.92.0.2 || echo "frr-v4-gone $(date +%s.%N)"
   ip -6 route show 2001:db8:20::/64 | grep -q "proto ospf" || echo "frr-v6-gone $(date +%s.%N)"
   ip netns exec rtr ip route show 192.168.92.1 | grep -q 10.92.0.3 || echo "rtr-v4-gone $(date +%s.%N)"
@@ -47,6 +50,16 @@ while [ ! -e "$1" ]; do
   sleep 0.1
 done
 P
+# watch NAME, unwatch NAME: the route changes of both kernels, printed when a route was gone
+watch() { ip -ts monitor route >/tmp/mon.frr.$1 2>&1 & w1=$!; $R ip -ts monitor route >/tmp/mon.rtr.$1 2>&1 & w2=$!; }
+unwatch() {
+  kill $w1 $w2 2>/dev/null
+  awk '{n[$1]++; if (!f[$1]) f[$1] = $2; l[$1] = $2} END {for (k in n) print "    probe: " k " " n[k] " times, from " f[k] " to " l[k]}' /tmp/probe.$1
+  grep -q -- -gone /tmp/probe.$1 || return 0
+  for k in frr rtr; do echo "    -- route changes, $k"; tail -n 40 /tmp/mon.$k.$1; done
+  echo "    -- router log"; tail -n 40 /tmp/router.log
+  echo "    -- FRR log"; tail -n 40 /tmp/frr.log
+}
 pings() { # NAME: 300 pings per family, 50 ms apart, in the background
   nsx h1 ping -i 0.05 -c 300 -W 1 192.168.92.1 >/tmp/p4.$1 2>&1 & p4=$!
   nsx h1 ping -i 0.05 -c 300 -W 1 2001:db8:92::1 >/tmp/p6.$1 2>&1 & p6=$!
@@ -59,6 +72,7 @@ before=$(role)
 $R ip route replace 10.124.0.0/24 via 10.92.0.3 proto ospf   # left by an earlier process,
 $R ip -6 route replace 2001:db8:124::/64 via fd00:92::3 proto ospf  # announced by nobody
 bash /tmp/probe.sh /tmp/stop.planned >/tmp/probe.planned 2>&1 &
+watch planned
 pings planned
 sleep 2
 old=$(pid)
@@ -81,7 +95,7 @@ wait $p4 $p6
 touch /tmp/stop.planned; sleep 0.3
 l4=$(loss p4.planned); l6=$(loss p6.planned)
 echo "    planned restart: ping loss IPv4 $l4%, IPv6 $l6% (300 pings each, 50 ms apart)"
-sort -u -k1,1 /tmp/probe.planned | sed 's/^/    probe: first /'
+unwatch planned
 check "no IPv4 ping lost ($l4%)" [ "$l4" = 0 ]
 check "no IPv6 ping lost ($l6%)" [ "$l6" = 0 ]
 check "FRR kept our routes throughout" sh -c "! grep -q frr- /tmp/probe.planned"
@@ -105,6 +119,7 @@ check "a normal start (no graceful restart)" sh -c "! bgprouter cli -c 'show ip 
 section "planned restart of FRR (bgprouter helps)"
 wait_for 30 "adjacencies Full" sh -c "bgprouter cli -c 'show ip ospf neighbor' | grep -q FULL && bgprouter cli -c 'show ipv6 ospf neighbor' | grep -q FULL"
 bash /tmp/probe.sh /tmp/stop.frr >/tmp/probe.frr 2>&1 &
+watch frr
 pings frr
 sleep 2
 vtysh -c "graceful-restart prepare ip ospf" -c "graceful-restart prepare ipv6 ospf" >/tmp/prepare.out 2>&1
@@ -124,7 +139,7 @@ wait $p4 $p6
 touch /tmp/stop.frr; sleep 0.3
 l4=$(loss p4.frr); l6=$(loss p6.frr)
 echo "    FRR restart: ping loss IPv4 $l4%, IPv6 $l6% (300 pings each, 50 ms apart)"
-sort -u -k1,1 /tmp/probe.frr | sed 's/^/    probe: first /'
+unwatch frr
 check "no IPv4 ping lost ($l4%)" [ "$l4" = 0 ]
 check "no IPv6 ping lost ($l6%)" [ "$l6" = 0 ]
 check "our kernel kept FRR's routes throughout" sh -c "! grep -q rtr- /tmp/probe.frr"

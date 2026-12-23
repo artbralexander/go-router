@@ -30,27 +30,30 @@ type Router struct {
 	l3mdevSaved map[string]string           // l3mdev.go
 	inventory   func() ([]ifaceView, error) // optional inventory provider
 
-	started time.Time
-	cfg     *Config
-	mrib    *MainRIB
-	bgp     *BGP
-	ospf    *OSPF
-	ospf6   *OSPF6
-	isis    *ISIS
-	vrfIGPs map[string]*vrfIGP // IGP instances in VRFs (igp_vrf.go)
-	bfd     *BFD
-	pim     *PIM
-	pppoe   []*pppoeWorker
-	pppWake wakeSet // wakes the PPPoE default routes on interface events (pppoe_route.go)
-	lldp    *LLDP
-	tftp    atomic.Pointer[tftpServer] // services: read-only TFTP server (tftp.go)
-	webBind atomic.Pointer[vrfBinder]  // the web UI's sockets (svc_vrf.go)
-	rstp    *RSTP
-	evpn    *EVPN
-	ldp     *LDP
-	l2vpn   *L2VPN
-	mfwd    *mplsFwd    // the label table and the forwarding backend
-	labels  *labelSpace // the one MPLS label space (label_alloc.go)
+	started    time.Time
+	cfg        *Config
+	mrib       *MainRIB
+	bgp        *BGP
+	ospf       *OSPF
+	ospf6      *OSPF6
+	ospf6v4    *OSPF6 // the IPv4 address family of OSPFv3 (ospfv3_config.go)
+	isis       *ISIS
+	vrfIGPs    map[string]*vrfIGP // IGP instances in VRFs (igp_vrf.go)
+	bfd        *BFD
+	pims       pimRunning // multicast instances (pim_unit.go)
+	pppoe      []*pppoeWorker
+	pppWake    wakeSet // wakes the PPPoE default routes on interface events (pppoe_route.go)
+	lldp       *LLDP
+	tftp       atomic.Pointer[tftpServer]   // services: read-only TFTP server (tftp.go)
+	cliHandler atomic.Pointer[http.Handler] // what the API socket serves, for CLI sessions inside the daemon (cli_host.go)
+	slaResp    atomic.Pointer[slaRespRun]   // ip sla responder (sla_responder.go)
+	webBind    atomic.Pointer[vrfBinder]    // the web UI's sockets (svc_vrf.go)
+	rstp       *RSTP
+	evpn       *EVPN
+	ldp        *LDP
+	l2vpn      *L2VPN
+	mfwd       *mplsFwd    // the label table and the forwarding backend
+	labels     *labelSpace // the one MPLS label space (label_alloc.go)
 	// MPLS without LDP (mpls_bgp.go): the kernel forwards labelled packets,
 	// why not, the interfaces BGP's labelled packets arrive on, the VRFs' VPN
 	// labels, BGP's label table
@@ -67,6 +70,7 @@ type Router struct {
 	ttlReplies atomic.Uint64
 	vrfs       *VRFs
 	stopFIBMon func()
+	stopIfMon  func() // iface_keeper.go
 	vrfdp      vrfDataplane
 	dhcp6      *dh6Server
 	dhcp       *DHCPServer
@@ -269,7 +273,9 @@ func run(cfg *Config, cfgPath string, strict bool) (bool, error) {
 	// cancel first: components must see the end before they are waited for
 	defer func() { cancel(); r.stop() }()
 
-	api := &http.Server{Handler: withSystemAPI(r.webHandler(nil)), ConnContext: markAPISocketPeer, ReadHeaderTimeout: 10 * time.Second}
+	apiHandler := withSystemAPI(r.webHandler(nil))
+	r.cliHandler.Store(&apiHandler) // commands of CLI sessions inside the daemon (cli_host.go)
+	api := &http.Server{Handler: apiHandler, ConnContext: markAPISocketPeer, ReadHeaderTimeout: 10 * time.Second}
 	// The local API is what the CLI and health checks use, so it must listen.
 	ln, err := listenAPI(cfg.API)
 	if err != nil {
@@ -326,7 +332,14 @@ loop:
 	}
 	restarting.Store(reload)
 	// BGP graceful restart: keep the routes and the helpers' copies (bgp_grrestart.go)
-	if c := r.config(); err == nil && (grConfigured(c) || igpGRConfigured(c)) && !grFullStop(cfg.API) {
+	full := grFullStop(cfg.API)
+	if !full {
+		r.ipsecHold(r.config()) // protected tunnels stay, closed (ipsec_run.go)
+	} else if ipsecGuardsAt.Load() != nil || ipsecGuarded.Load() != nil {
+		ipsecGuarded.Store(nil)
+		ipsecLiftGuards() // stopped for good soon after a restart
+	}
+	if c := r.config(); err == nil && (grConfigured(c) || igpGRConfigured(c)) && !full {
 		if grConfigured(c) {
 			if werr := grWriteMarker(cfg.API); werr != nil {
 				slog.Warn("graceful restart: cannot write the marker", "err", werr)
@@ -399,6 +412,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	}
 	tcCleanupStale(cfg) // mirroring, storm control, private VLANs, CDP and UDLD (tcprog_linux.go)
 	if runtime.GOOS == "linux" {
+		ipsecStartup(cfg) // SAs, tunnels and guard routes of an earlier run (ipsec_run.go)
 		if err := cleanGRE(execRunner); err != nil {
 			slog.Warn("GRE cleanup", "err", err)
 		}
@@ -423,12 +437,16 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		r.gr.stop()
 		return nil, err
 	}
-	r.gr.seal() // every BGP instance of the startup has joined
+	r.gr.seal()       // every BGP instance of the startup has joined
+	igpGRRelease(cfg) // kernel routes of an IGP that is no longer configured (igp_gr.go)
 	r.live = true
 	r.super.setStrict(false)
 	if fib != nil && runtime.GOOS == "linux" {
 		// the kernel drops routes behind our back: follow it (fibwatch.go)
 		r.stopFIBMon = r.super.start(r.ctx, "fib-monitor", r.watchKernel)
+	}
+	if runtime.GOOS == "linux" {
+		r.stopIfMon = r.super.start(r.ctx, "interface-keeper", r.keepIfaces)
 	}
 	return r, nil
 }
@@ -438,6 +456,9 @@ func (r *Router) stop() {
 		r.bgp.Shutdown()
 	}
 	r.target = nil
+	if r.stopIfMon != nil {
+		r.stopIfMon()
+	}
 	if r.stopFIBMon != nil {
 		r.stopFIBMon()
 	}
@@ -603,7 +624,7 @@ func (r *Router) apiHandler() http.Handler {
 		if r.ospf != nil {
 			protos = append(protos, "ospf")
 		}
-		if r.ospf6 != nil {
+		if r.ospf6 != nil || r.ospf6v4 != nil {
 			protos = append(protos, "ospf6")
 		}
 		if r.isis != nil {
@@ -615,7 +636,7 @@ func (r *Router) apiHandler() http.Handler {
 		if r.ldp != nil {
 			protos = append(protos, "ldp")
 		}
-		if r.pim != nil {
+		if r.pims.any() {
 			protos = append(protos, "pim")
 		}
 		js(w, map[string]any{"Hostname": host, "RouterID": r.config().routerID.String(), "Version": version,
@@ -759,6 +780,7 @@ func (r *Router) apiHandler() http.Handler {
 	// protocols area: key chains (keychain.go)
 	registerKeyChainAPI(mux, js)
 	r.registerPKIAPI(mux)       // PKI (pki_api.go)
+	r.registerIPsecAPI(mux)     // IPsec: SAs and "clear crypto" (ipsec_run.go)
 	r.registerPPPServerAPI(mux) // PPPoE server sessions (pppoe_server.go)
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths
@@ -804,11 +826,16 @@ func (r *Router) apiHandler() http.Handler {
 	})
 	mux.HandleFunc("/api/l2", func(w http.ResponseWriter, _ *http.Request) {
 		st := collectL2(r.config(), realL2Source())
-		if r.rstp != nil {
-			overlayRSTP(&st, r.rstp.Status())
+		if s := r.rstp; s != nil {
+			if rs := s.Status(); rs != nil {
+				overlayRSTP(&st, rs)
+			} else {
+				overlaySTP(&st, s.STP())
+			}
 		}
 		js(w, st)
 	})
+	r.registerSTPAPI(mux) // spanning tree of every mode (cli_stp.go)
 	mux.HandleFunc("/api/http-server", func(w http.ResponseWriter, _ *http.Request) { js(w, r.httpServerStatus()) })
 	mux.HandleFunc("/api/ssh", func(w http.ResponseWriter, _ *http.Request) {
 		c := r.config().SSH
@@ -816,13 +843,7 @@ func (r *Router) apiHandler() http.Handler {
 		st.Listeners = sshListenState(c, st.Running, vrfDeviceIndex, svcCanBind)
 		js(w, st)
 	})
-	mux.HandleFunc("/api/pim", func(w http.ResponseWriter, _ *http.Request) {
-		if r.pim == nil {
-			http.Error(w, "pim not configured", 404)
-			return
-		}
-		js(w, r.pim.Status())
-	})
+	r.registerPIMAPI(mux) // multicast (pim_unit.go)
 	mux.HandleFunc("/api/dataplane", r.handleVPP)
 	mux.HandleFunc("/api/mpls/forwarding", func(w http.ResponseWriter, req *http.Request) {
 		if !r.mplsConfigured() {
@@ -877,6 +898,7 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.dhcp6.bindings())
 	})
+	r.ospfv3API(mux)   // router ospfv3: every instance, clear (cli_ospfv3.go)
 	r.dhcpAPI(mux)     // DHCP area: leases, pools, conflicts, statistics, relay, clear
 	r.fwAPI(mux, js)   // firewall (fw_api.go)
 	r.tftpAPI(mux, js) // services: tftp-server (tftp.go)
@@ -915,6 +937,25 @@ func (r *Router) apiHandler() http.Handler {
 			return
 		}
 		js(w, r.evpn.MHStatus())
+	})
+	mux.HandleFunc("GET /api/evpn/irb", func(w http.ResponseWriter, _ *http.Request) {
+		if r.evpn == nil {
+			http.Error(w, "evpn not configured", 404)
+			return
+		}
+		js(w, r.evpn.IRBStatus())
+	})
+	mux.HandleFunc("POST /api/evpn/duplicates/clear", func(w http.ResponseWriter, q *http.Request) {
+		if r.evpn == nil {
+			http.Error(w, "evpn not configured", 404)
+			return
+		}
+		vni, err := strconv.ParseUint(orStr(q.URL.Query().Get("vni"), "0"), 10, 24)
+		if err != nil {
+			http.Error(w, "bad vni", 400)
+			return
+		}
+		js(w, map[string]int{"cleared": r.evpn.ClearDuplicates(uint32(vni), q.URL.Query().Get("address"))})
 	})
 	mux.HandleFunc("/api/evpn", func(w http.ResponseWriter, _ *http.Request) {
 		if r.evpn == nil {
@@ -1033,20 +1074,4 @@ func ifaceNamer() func(Route) string {
 		}
 		return names[idx]
 	}
-}
-
-// pimRPF resolves the reverse path for PIM: the BGP multicast table first, then
-// the unicast routing table.
-func (r *Router) pimRPF(a netip.Addr) (Route, bool) {
-	if b := r.bgpRef.Load(); b != nil {
-		if nh, ok := b.mcastRPF(a); ok {
-			if rt, ok := r.mrib.Lookup(nh); ok {
-				if !rt.NextHop.IsValid() || rt.NextHop.IsUnspecified() {
-					rt.NextHop = nh // the BGP next hop is on-link
-				}
-				return rt, true
-			}
-		}
-	}
-	return r.mrib.Lookup(a)
 }

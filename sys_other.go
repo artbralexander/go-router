@@ -24,6 +24,15 @@ func claimRoute(*Route, uint32) bool                       { return true }
 func kernelPPPoE() string                                  { return "" }
 func killPPPD(int) error                                   { return errNotLinux } // pppoe_server.go
 
+// ipsec_linux.go
+func newIPsecKernel() (ipsecKernel, func(), error)                     { return nil, nil, errNotLinux }
+func listenIPsec(netip.AddrPort, string, bool) (net.PacketConn, error) { return nil, errNotLinux }
+func ipsecGuardRoutes(map[int]bool) ([]ipsecGuard, error)              { return nil, errNotLinux }
+func ipsecGuardsLeft() ([]ipsecGuard, error)                           { return nil, errNotLinux }
+func ipsecSetGuards([]ipsecGuard, bool) error                          { return errNotLinux }
+func cleanXFRM() (int, error)                                          { return 0, errNotLinux }
+func xfrmInUse() bool                                                  { return false }
+
 var errNotLinux = errors.New("only supported on Linux")
 
 func dialBFDEcho(peer, local netip.Addr, iface string) (bfdEchoer, error) { return nil, errNotLinux }
@@ -33,6 +42,8 @@ func newFIB() (FIB, error) { return nil, errNotLinux }
 func readKernelEvents(context.Context, chan<- kernelEvent) error { return errNotLinux }
 
 func openOSPFSocket(ifc *ifaceInfo) (pktConn, error) { return nil, errNotLinux }
+
+func openShamSocket(string, shamKey, int, func(int) bool) (pktConn, error) { return nil, errNotLinux }
 
 func openISISSocket(ifc *ifaceInfo) (frameConn, error) { return nil, errNotLinux }
 
@@ -128,10 +139,11 @@ func listenBGP(ctx context.Context, addr, device string, _ bool, keys func(keySe
 	return net.Listen("tcp", addr)
 }
 
-func openPIMSocket(*ifaceInfo) (pktConn, error)  { return nil, errNotLinux }
-func openIGMPSocket(*ifaceInfo) (pktConn, error) { return nil, errNotLinux }
-func openPIMUnicast() (pktConn, error)           { return nil, errNotLinux }
-func newMrouteDP() (mrouteDP, error)             { return nil, errNotLinux }
+func openPIMSocket(*ifaceInfo) (pktConn, error)       { return nil, errNotLinux }
+func openIGMPSocket(*ifaceInfo) (pktConn, error)      { return nil, errNotLinux }
+func openAutoRPSocket(*ifaceInfo) (autoRPConn, error) { return nil, errNotLinux }
+func openPIMUnicast(string) (pimUniConn, error)       { return nil, errNotLinux }
+func newMrouteDP(uint32, string) (mrouteDP, error)    { return nil, errNotLinux }
 
 // applySSH needs a Linux host with OpenSSH.
 func applySSH(c *SSHConfig) error {
@@ -147,8 +159,10 @@ func sshRunning() bool                { return false }
 func openSNAPConn(snapIface) (snapConn, error) { return nil, errNotLinux }
 func openLLDPConn(lldpIface) (lldpConn, error) { return nil, errNotLinux }
 
-func ensureBridgeSTPHelper() error    { return errNotLinux }
 func newRealRSTPHost(string) rstpHost { return nil }
+func stpBeforeL2(*Config)             {}
+func stpAfterL2(*Config)              {}
+func stpUserRefused() bool            { return true }
 
 func openTUNDevice(string) (io.ReadWriteCloser, error) { return nil, errNotLinux }
 func nat64LinkOK(string, string) bool                  { return true }
@@ -249,6 +263,8 @@ func (mwanNoKernel) RAGateway(string) netip.Addr                     { return ne
 func (mwanNoKernel) FlushConns(uint32, netip.Addr) (int, error)      { return 0, errNotLinux }
 func mwanCounters() map[int]uint64                                   { return nil }
 func cleanVRRP() error                                               { return nil }
+func cleanHSRP()                                                     {}
+func hsrpServe(context.Context, *hsrpRun) error                      { return errNotLinux }
 func vrrpServe(context.Context, *vrrpRun) error                      { return errNotLinux }
 
 // monitoring: flow export (flow_linux.go)
@@ -295,6 +311,21 @@ func nptSync(spec nptSpec) error {
 	}
 	return nil
 }
+
+// outside NAT (nat_outside_linux.go)
+type natOutNone struct{}
+
+func newNATOutBackend() natOutBackend { return natOutNone{} }
+
+func (natOutNone) load(ctxs []natOutCtx, _ []*natOutMapper) error {
+	if len(ctxs) > 0 {
+		return errNotLinux
+	}
+	return nil
+}
+func (natOutNone) set(string, netip.Addr, netip.Addr, bool) error { return errNotLinux }
+func (natOutNone) attach()                                        {}
+
 func nptCounters(map[string]uint64) {}
 func nptAttached() []string         { return nil }
 
@@ -307,3 +338,6 @@ func guardCleanupStale()                      {}
 func openTCBackend() (tcBackend, error) { return nil, errNotLinux } // tcprog_linux.go
 func tcCleanupStale(*Config)            {}
 func monotonicNS() int64                { return time.Now().UnixNano() }
+func makeSVI(string) (bool, error)      { return false, errNotLinux }
+
+func establishedTCP() []coppTCP { return nil } // copp_linux.go

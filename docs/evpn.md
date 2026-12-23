@@ -2,8 +2,8 @@
 
 bgprouter is a VXLAN tunnel endpoint (VTEP) with a BGP EVPN control plane
 (RFC 7432, RFC 8365). It extends layer-2 segments between VTEPs over an IP underlay.
-Layer-3 EVPN (type-5 routes, symmetric IRB) belongs to VRFs and is covered in
-[vrf-vpn.md](vrf-vpn.md).
+Type-5 routes belong to VRFs and are covered in [vrf-vpn.md](vrf-vpn.md); gateways in the
+VNIs, the addresses of hosts and ARP suppression in [evpn-irb.md](evpn-irb.md).
 
 The code is in [evpn.go](../evpn.go) (control plane), [evpn_msg.go](../evpn_msg.go)
 (route encoding) and [dp_linux.go](../dp_linux.go) (kernel bridge, VXLAN and FDB over
@@ -14,10 +14,11 @@ netlink).
 - **VLAN-based service:** each VNI is one broadcast domain, with its own Linux bridge
   (`br<VNI>` by default) and VXLAN device (`vxlan<VNI>`). The VXLAN device uses UDP 4789
   and `local <vtep>`, with learning off. The access ports (`member interface`) are
-  enslaved to the bridge.
+  enslaved to the bridge. One whose device is deleted and recreated is put back within
+  about two seconds, by the rules of [layer 2 ports](layer2.md#ports-that-disappear-and-come-back).
 - **Ingress replication:** broadcast, unknown-unicast and multicast traffic is copied to
   every remote VTEP of the VNI. No underlay multicast is needed.
-- **Route distinguishers and targets:** the RD is `router-id:VNI`. Route targets default
+- **Route distinguishers and targets:** the RD is `router-id:VNI` unless `rd` sets it. Route targets default
   to `ASN:VNI`; `route-target both|import|export` overrides them.
 
 ## Routes
@@ -26,6 +27,7 @@ netlink).
 |---|---|---|
 | 3: inclusive multicast (IMET) | Per local VNI, with a PMSI tunnel attribute (ingress replication) | Flood entry `00:00:00:00:00:00 dst VTEP` on the VXLAN device |
 | 2: MAC/IP advertisement | Per MAC learned on a local bridge port | FDB entry `MAC dst VTEP` on the VXLAN device |
+| 2 with an IP address | Per address of a local host, where the VNI learns addresses ([evpn-irb.md](evpn-irb.md)) | Neighbour entry, and a host route in the VRF |
 | 1: Ethernet auto-discovery, 4: Ethernet segment | Per Ethernet segment ([evpn-multihoming.md](evpn-multihoming.md)) | Next hop groups toward the segment's VTEPs, designated forwarder election |
 | 5: IP prefix | Per VRF route, when the VRF has a `vni` | Route in the VRF over the L3VNI ([vrf-vpn.md](vrf-vpn.md)) |
 
@@ -76,5 +78,7 @@ bridge fdb show dev vxlan10100    ! kernel view
 - ping between `host1` (a netns behind the Go router) and `host2` (a netns behind FRR);
 - no MAC flapping.
 
+[lab/evpnirb/verify.sh](../lab/evpnirb/verify.sh) covers gateways and host routes
+([evpn-irb.md](evpn-irb.md#lab)), and
 [lab/evpnmh/verify.sh](../lab/evpnmh/verify.sh) covers Ethernet segments
 ([evpn-multihoming.md](evpn-multihoming.md#lab)).

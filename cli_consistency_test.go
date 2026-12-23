@@ -36,6 +36,7 @@ func consistencyCorpus(t *testing.T) map[string]*Config {
 		"dnsBlockIOS": dnsBlockIOS,                // DNS blocklists (dns_block_test.go)
 		"waveBIOS":    waveBIOS,                   // tunnels area, wave B
 		"eemIOS":      eemIOS,                     // event manager (eem_test.go)
+		"ipsec":       ipsecTestConfig,            // IPsec (ipsec_config_test.go)
 		"igpVRFText":  igpVRFText,                 // IGP instances in VRFs (igp_vrf_test.go)
 		"guardAll":    guardL2Text + guardAllText, // LAN guard (languard_test.go)
 		"callHomeIOS": callHomeIOS,                // alerts (callhome_test.go)
@@ -203,7 +204,11 @@ end
 // Every node of the exec and configuration grammars has help text for "?", and keywords
 // are lower case (IOS spells a few in capitals, which are listed).
 func TestGrammarHelpAndKeywords(t *testing.T) {
-	upper := map[string]bool{"Null0": true, "DDNS": true, "HTTP": true, "engineID": true}
+	upper := map[string]bool{"Null0": true, "DDNS": true, "HTTP": true, "engineID": true,
+		"overThreshold": true, "xOfy": true, "trapOnly": true, "triggerOnly": true, "trapAndTrigger": true}
+	for el := range slaElements { // ip sla reaction-configuration ... react jitterAvg
+		upper[el] = true
+	}
 	seen := map[*cliNode]bool{}
 	var walk func(n *cliNode, path, tree string)
 	walk = func(n *cliNode, path, tree string) {

@@ -48,6 +48,7 @@ In `configure terminal`:
   - `no ip router isis` on an interface removes its `isis ...` lines, which would keep
     IS-IS running there.
   - `no zone security Z` removes `zone-member security Z` from the interfaces.
+  - `no crypto pki trustpoint NAME` removes `crypto pki certificate chain NAME`.
   - `no lldp run` removes `lldp timer` and `lldp holdtime`; `no spanning-tree mode`
     removes the other global `spanning-tree` lines. Both would turn the feature back on.
   - `no neighbor A.B.C.D remote-as N` removes the neighbor: every line about it, in the
@@ -59,7 +60,7 @@ In `configure terminal`:
   `router bgp` while `bgp default ipv4-unicast` activates neighbors there. `no neighbor X
   activate` is itself a setting (an explicit deactivation, see
   [address-family activation](#bgp-address-family-activation)).
-- `no ip multicast-routing` is refused while an `ip pim` or `ip igmp` line is
+- `no ip multicast-routing [vrf NAME]` is refused while an `ip pim` or `ip igmp` line is
   configured, because those lines turn multicast routing on by themselves; remove them
   first.
 - A WireGuard mesh key rotation (`next-identity key` and `next-certificate`) is held
@@ -175,6 +176,10 @@ logging level bgp debugging            ! per subsystem
 logging persistent url /var/log/bgprouter size 10485760 filesize 1048576
 username viewer privilege 1 secret PASSWORD   ! web UI user, read only below 15
 username ops ssh privilege 1           ! CLI privilege of an SSH user
+username olga ssh view OPERATOR        ! SSH user in a parser view (docs/roles.md)
+username peter view OPERATOR secret PW ! web login in a parser view
+enable secret PASSWORD                 ! for "enable"; also: enable secret level 7 PASSWORD
+privilege exec all level 7 clear ip bgp ! gives commands to levels below 15, or takes them away
 ip http access-class 10                ! web UI: standard ACL; ip http access-class ipv6 NAME
 ip http vrf mgmt                       ! web UI only in this VRF; repeatable, or "default"
 line vty 0 4
@@ -202,7 +207,7 @@ event manager applet VRRP-MASTER       ! IOS EEM applet: one event, actions in l
  action 3.0 wait 2
  action 4.0 script /config/scripts/master.sh eth1   ! extension: a program, run as root
 event manager applet UPLINK
- event track 1 state down              ! or: event none [maxrun S] (event manager run NAME)
+ event track 1 state down              ! or: event ipsla operation-id N [reaction-type ELEMENT], event none [maxrun S] (event manager run NAME)
  action 1 cli command "show wan uplinks"
 ```
 
@@ -228,6 +233,16 @@ snmp-server community s3cret ro 10              ! SNMPv1/v2c, read only, from li
 snmp-server group OPS v3 priv access 10         ! SNMPv3 group: noauth, auth or priv
 snmp-server user alice OPS v3 auth sha alicepass1 priv aes 128 aliceprivpw
 snmp-server user carol OPS v3 auth sha-256 carolpass1 priv aes 128 carolpriv1   ! sha-224|sha-256|sha-384|sha-512 (RFC 7860)
+snmp-server view NOC internet included          ! what a community or group sees
+snmp-server view NOC bgp excluded
+snmp-server view DESCR ifAlias included
+snmp-server community netops view NOC rw 10     ! read-write: contact, name, location, ifAdminStatus, ifAlias
+snmp-server group NOC v3 priv read NOC write DESCR notify NOC access 10
+snmp-server context cust-blue                   ! the MIBs of one VRF ("snmp context cust-blue" in it)
+snmp-server group BLUE v3 auth context cust-blue
+snmp-server group CUST v3 auth context cust- match prefix read NOC
+snmp-server community bluecomm ro
+snmp mib community-map bluecomm context cust-blue
 snmp-server engineID local 80001f8804626770726f75746572   ! optional
 snmp-server location Rack 4
 snmp-server contact noc@example.net
@@ -235,6 +250,7 @@ snmp-server vrf mgmt                            ! answer only in this VRF; repea
 snmp-server enable traps snmp linkdown linkup coldstart authentication
 snmp-server enable traps bgp
 snmp-server enable traps vrrp                   ! VRRPv3-MIB vrrpv3NewMaster
+snmp-server enable traps ipsla                  ! reactions of ip sla operations (rttMonNotification)
 snmp-server trap-source eth0
 snmp-server host 192.0.2.50 traps version 2c trapcomm udp-port 162
 snmp-server host 192.0.2.51 vrf mgmt traps version 3 priv alice
@@ -338,9 +354,12 @@ token are secrets and print as `********`. JSON: `call_home` (`sender_from`, `se
 
 SNMPv3 passwords and the community of a trap host are secrets: `show running-config` prints
 them as `********`. A `snmp-server community` line is shown as written, as on IOS, because its
-string is also the entry's name: `no snmp-server community NAME` must be able to name it. Restrict
+string is also the entry's name: `no snmp-server community NAME` must be able to name it. The
+string of a read-write community is hidden from users below privilege 15, who could otherwise
+change the router with it. Restrict
 who can read the configuration (privilege levels, access classes) and prefer SNMPv3 where the
-community must stay private. In JSON: `snmp` (`communities`, `groups`, `users`, `hosts`, `location`,
+community must stay private. In JSON: `snmp` (`communities`, `groups`, `users`, `views`,
+`contexts`, `community_maps`, `hosts`, `location`,
 `contact`, `engine_id`, `vrf`, `traps`, `trap_source`), `flow` (`records`, `exporters`,
 `monitors`, `interfaces`) and `metrics: {}`.
 
@@ -421,7 +440,7 @@ interface Tunnel1
 |---|---|---|
 | `update-source NAME` | The interface's first address of the neighbor's family, looked up on each connection attempt | The session stays down, and the neighbor's last error says `update-source: NAME has no IPv4 address`. No other source is used |
 | `update-source ADDRESS` | That address | An address of the other family (a peer group with an IPv6 source that also holds IPv4 neighbors, or the reverse) is ignored for the neighbor: it connects from the default source, and the log says once `update-source is an address of the other family`. An interface name serves both families |
-| `tunnel source NAME` | The first IPv4 `ip address` in that interface's configuration; for a tunnel over IPv6 (`tunnel mode gre ipv6` or `ipv6`), its first global `ipv6 address` | The configuration is rejected. An address from DHCP or SLAAC, or set outside the router, does not count |
+| `tunnel source NAME` | The first IPv4 `ip address` in that interface's configuration; for a tunnel over IPv6 (`tunnel mode gre ipv6` or `ipv6`), its first global `ipv6 address` | The configuration is rejected. An address from DHCP or SLAAC, or set outside the router, does not count, except for [IPsec tunnels](ipsec.md), which read the interface's address at run time |
 
 A mesh neighbor (`transport overlay`) with `update-source Loopback0` uses the site ID, as
 before.
@@ -501,7 +520,7 @@ interfaces on the router and those already in the configuration. `interface NAME
 | `PARENT.N` | PARENT exists or is configured and is not a vlan interface; N is 1-4094 |
 | `LoopbackN`, `loN` | N is 0-9999999; see [loopback interfaces](#loopback-interfaces) |
 | `wgN` | New [WireGuard tunnel](wireguard.md); needs `wireguard private-key` |
-| `TunnelN`, `greN` | New GRE tunnel; needs `tunnel source` and `tunnel destination` (`gre0` is reserved) |
+| `TunnelN`, `greN` | New GRE, IP or [IPsec](ipsec.md) tunnel; needs `tunnel source` and `tunnel destination` (`gre0` is reserved) |
 | `dialN`, `dialerN`, `pppoeN`, `pppN` | New PPPoE client; needs `source interface` and `ppp chap hostname` |
 
 Anything else is refused with `% Invalid interface`, so a mistyped port name creates
@@ -625,6 +644,8 @@ tunnel device of the interface's name; the full guide is [tunnels.md](tunnels.md
 | `tunnel mode ipip` | IPv4 | IPv4, protocol 4 | `ipip` (mode ipip) |
 | `tunnel mode ipv6ip` | IPv6 (6in4, as a tunnel broker uses) | IPv4, protocol 41 | `sit` (mode ip6ip) |
 | `tunnel mode ipv6` | IPv4 and IPv6 | IPv6, next header 4 or 41 | `ip6tnl` (mode any) |
+| `tunnel mode ipsec ipv4` | IPv4 and IPv6, encrypted ([below](#ipsec-tunnels)) | IPv4, ESP | `xfrm` |
+| `tunnel mode ipsec ipv6` | IPv4 and IPv6, encrypted | IPv6, ESP | `xfrm` |
 
 ```
 interface Tunnel4
@@ -757,6 +778,51 @@ packets through a VRF's table, for an Internet uplink that is in a VRF (the Wire
 mesh has `vrf NAME` in its block for the same). See [wireguard.md](wireguard.md) for
 every command, routing, keys, the underlay VRF and troubleshooting.
 
+## IPsec tunnels
+
+```
+crypto ikev2 keyring KEYS
+ peer partner
+  address 198.51.100.1
+  pre-shared-key TEXT
+!
+crypto ikev2 profile PARTNER
+ match identity remote address 198.51.100.1
+ authentication local pre-share
+ authentication remote pre-share
+ keyring local KEYS
+!
+crypto ipsec transform-set GCM esp-gcm 256
+!
+crypto ipsec profile PARTNER
+ set transform-set GCM
+ set ikev2-profile PARTNER
+!
+interface Tunnel1
+ ip address 10.0.0.1 255.255.255.252
+ tunnel source 192.0.2.1
+ tunnel destination 198.51.100.1
+ tunnel mode ipsec ipv4
+ tunnel protection ipsec profile PARTNER
+```
+
+| Command | Contains |
+|---|---|
+| `crypto ikev2 proposal NAME` | `encryption`, `integrity`, `prf`, `group`: algorithms of the IKE SA |
+| `crypto ikev2 policy NAME` | `match fvrf NAME\|any`, `match address local A`, `proposal NAME`: which proposals where |
+| `crypto ikev2 keyring NAME` | `peer NAME` with `address`, `identity`, `pre-shared-key [local\|remote] [hex] KEY` |
+| `crypto ikev2 profile NAME` | `match identity remote`, `identity local`, `authentication local\|remote`, `keyring local`, `pki trustpoint`, `lifetime`, `dpd`, `nat force-encap` |
+| `crypto ikev2 nat keepalive N`, `fragmentation mtu N`, `cookie-challenge N` | for all tunnels |
+| `crypto ipsec transform-set NAME ...` | `esp-gcm` or `esp-aes` with an HMAC; `esn`, `mode tunnel` |
+| `crypto ipsec profile NAME` | `set transform-set`, `set ikev2-profile`, `set pfs`, `set security-association ...`, `responder-only` |
+| `tunnel protection ipsec profile NAME` | on the tunnel; required by and only for `tunnel mode ipsec` |
+
+A block that no tunnel uses may be incomplete. A tunnel whose profile lacks something, or
+names something that does not exist, is refused. [ipsec.md](ipsec.md) has every option with
+its default, what is and is not protected, and what happens while the tunnel is down. In
+JSON the blocks are in `ipsec`, the tunnel's in `gre.protection` with the modes
+`ipsec-ipv4` and `ipsec-ipv6`.
+
 ## Static routes
 
 ```
@@ -882,6 +948,47 @@ track 5 list boolean and                        ! or "or"
  object 2 not
 ```
 
+More operations, the responder and reactions ([policy-routing.md](policy-routing.md#udp-jitter)):
+
+```
+ip sla 10
+ udp-echo 192.0.2.10 5000 source-port 5001 control disable   ! control: ask the responder first (default)
+  request-data-size 200
+  tos 184                                       ! traffic-class for IPv6
+  verify-data
+  tag Branch 1
+  history hours-of-statistics-kept 24
+  history lives-kept 1
+  history buckets-kept 30
+  history filter failures                       ! none (default), all, overThreshold, failures
+ip sla 11
+ udp-jitter 2001:db8::10 5000 num-packets 50 interval 20
+ip sla 12
+ udp-jitter 192.0.2.10 5002 codec g729a codec-numpackets 500 codec-size 32 codec-interval 20 advantage-factor 5
+ip sla 13
+ icmp-jitter 192.0.2.10 num-packets 20 interval 50
+ip sla 14
+ path-echo 192.0.2.10
+ip sla 15
+ dns www.example.com name-server 192.0.2.53
+!
+ip sla reaction-configuration 11 react packetLossSD threshold-value 2 1 threshold-type xOfy 2 3 action-type trapAndTrigger
+ip sla reaction-configuration 11 react timeout threshold-type consecutive 3 action-type trapOnly
+ip sla reaction-trigger 11 14                   ! operation 14 must be pending
+ip sla key-chain SLA                            ! sign the control protocol; signed requests only
+ip sla responder                                ! answer other routers' UDP operations
+ip sla responder vrf blue                       ! only there; repeatable, or "default"
+ip sla responder udp-echo ipaddress 192.0.2.1 port 5000   ! always open
+ip sla responder tcp-connect port 5001 vrf blue
+```
+
+JSON: in `ip_sla` also `source_port`, `control_disabled`, `num_packets`, `interval_ms`, `codec`,
+`advantage_factor`, `name_server`, `request_data_size`, `tos`, `verify_data`, `tag`,
+`hours_of_statistics_kept`, `history_lives_kept`, `history_buckets_kept`, `history_filter`;
+`ip_sla_reactions` (`ip_sla`, `react`, `threshold_upper`, `threshold_lower`, `threshold_type`,
+`x`, `y`, `action_type`), `ip_sla_triggers` (`ip_sla`, `target`), `ip_sla_key_chain`,
+`ip_sla_responder` (`enabled`, `vrf`, `vrfs`, `ports` with `type`, `address`, `port`, `vrf`).
+
 Remove with `no ip sla N`, `no ip sla schedule N`, `no track N`, and inside a track
 `no delay`, `no object N`, `no ip vrf`. JSON: `ip_sla` (`id`, `type` = `icmp-echo`,
 `tcp-connect` or `http-get`, `target`, `port`, `source_ip`, `source_interface`, `vrf`,
@@ -998,6 +1105,36 @@ form), and its settings with `no` in the group's mode. JSON: `vrrp[]` with `inte
 `advertise_ms`, `tracks` (`track`, `decrement`), `description`, `shutdown`, `virtual_mac`,
 `sync_group`.
 
+`fhrp version vrrp v2` (JSON `vrrp_version`) makes the IPv4 groups speak version 2; see
+[vrrp.md](vrrp.md#version-2).
+
+## HSRP
+
+Cisco's gateway redundancy protocol. The full guide, with every default, is
+[hsrp.md](hsrp.md).
+
+```
+interface eth0
+ standby version 2                              ! default 1; for all groups of the interface
+ standby delay minimum 10 reload 60             ! hold the groups back (default 1 and 5)
+ standby use-bia                                ! the interface's own MAC, no virtual one
+ standby 1 ip 192.0.2.1                         ! without an address: learned
+ standby 1 ip 192.0.2.9 secondary
+ standby 1 priority 110                         ! default 100
+ standby 1 preempt delay minimum 30 reload 60 sync 20   ! default: no preemption
+ standby 1 timers msec 300 msec 1000            ! hello and hold; default 3 and 10 seconds
+ standby 1 track 1 decrement 20                 ! default 10; or: track 1 shutdown
+ standby 1 authentication md5 key-string KEY timeout 60  ! or: md5 key-chain NAME, text WORD
+ standby 1 mac-address 0200.0000.0001
+ standby 1 name LAN
+ standby 2 ip 192.0.2.5
+ standby 2 follow LAN                           ! no election of its own
+ standby 6 ipv6 autoconfig                      ! or: ipv6 fe80::1
+ standby 6 ipv6 2001:db8:1::1/64
+```
+
+Remove a group with `no standby N`. JSON: `hsrp[]` and `hsrp_interfaces[]`.
+
 ## Conntrack synchronisation (HA pairs)
 
 Two NAT/firewall routers in a VRRP pair copy their connection tracking tables over a
@@ -1053,7 +1190,7 @@ The RIB of each VRF selects one route per prefix by distance. The lowest distanc
 | connected | 0 |
 | static | 1 (or as configured) |
 | eBGP | 20 |
-| OSPF | 110 |
+| OSPF, OSPFv3 | 110 (at the same distance OSPFv2 is preferred to OSPFv3's IPv4 routes) |
 | IS-IS | 115 |
 | iBGP, and VPN/EVPN routes imported into a VRF | 200 |
 | DHCP-learned default route | 254 |
@@ -1115,7 +1252,7 @@ router bgp 65001
   neighbor 10.91.1.3 prefix-list|route-map|filter-list NAME in|out   ! this family only (see below)
   network 172.16.0.0 mask 255.255.255.0 [route-map NAME]
   network 2001:db8:172::/64 [route-map NAME]
-  redistribute connected|static|ospf|isis|dhcp [route-map NAME]
+  redistribute connected|static|ospf|ospf6|isis|dhcp [route-map NAME]
  exit-address-family
  !
  address-family mdns                          ! see "multicast DNS reflection" below
@@ -1442,6 +1579,7 @@ vrf definition NAME
  rd ASN:NN | A.B.C.D:NN            ! enables VPNv4/VPNv6 export
  route-target both|import|export ASN:NN
  vni N                             ! EVPN L3VNI: type-5 routes (needs "l2vpn evpn" with a vtep)
+ evpn host-routes                  ! install the host routes of other VTEPs (evpn-irb.md)
  table N                           ! kernel table (default 1001, 1002, ...)
  mpls label N                      ! per-VRF VPN label (default 1000, 1001, ...)
  import map ROUTE-MAP
@@ -1756,7 +1894,7 @@ router ospf 1
  hello-interval 10
  dead-interval 40
  passive-interface IF|ADDRESS
- redistribute connected|static|bgp|isis|dhcp
+ redistribute connected|static|bgp|ospf6|isis|dhcp   ! "ospfv3 N" is another way to write ospf6
  area 0.0.0.1 stub [no-summary]
  area 2 nssa [no-summary] [no-redistribution] [no-default-information]
         [default-information-originate [metric N] [metric-type 1|2]]
@@ -2162,7 +2300,7 @@ router isis [TAG] vrf NAME         ! needs its own net
  net 49.0002.0000.0000.0001.00
 router bgp ASN
  address-family ipv4 vrf NAME
-  redistribute ospf | ospf6 | isis ! the VRF's instance's routes
+  redistribute ospf | ospf6 | ospfv3 N | isis ! the VRF's instance's routes
 ```
 
 Each VRF can run one instance of each IGP. It runs only on the VRF's interfaces and
@@ -2216,7 +2354,7 @@ ipv6 router ospf 1
  area 0.0.0.1 range 2001:db8:9::/48 [not-advertise | cost N]
 
 interface eth0
- ipv6 ospf 1 area 0
+ ipv6 ospf 1 area 0 [instance 0-255]
  ipv6 ospf cost 10
  ipv6 ospf priority 1
  ipv6 ospf network point-to-point              ! default: broadcast
@@ -2226,8 +2364,105 @@ interface eth0
 ```
 
 The first area named becomes the process default. The JSON section is `ospf6` with
-`area`, `instance_id`, `interfaces` (`name` is an interface name or one of its
-addresses) and `areas` (ranges).
+`area`, `interfaces` (`name` is an interface name or one of its addresses, `instance_id`
+the interface's instance) and `areas` (ranges). An `instance_id` for the whole section,
+which older configurations may have, is moved to its interfaces when it is read.
+
+This form carries IPv6 routes only. OSPFv3 for IPv4, and both families in one process, is
+`router ospfv3`:
+
+### OSPFv3 address families
+
+`router ospfv3` runs OSPFv3 for IPv4 and IPv6 (RFC 5838), configured as on Cisco IOS XE.
+Each address family is an instance of its own, with its neighbors, database and routes,
+over the same links. How it works is in [routing.md](routing.md#ospfv3-address-families).
+
+```
+interface eth0
+ ip address 10.0.0.1 255.255.255.0
+ ospfv3 1 ipv4 area 0 [instance 64-95]     ! runs the family here; default instance 64
+ ospfv3 1 ipv6 area 0 [instance 0-31]      ! default instance 0
+ ospfv3 cost 20                            ! every process and family on the interface
+ ospfv3 1 hello-interval 5                 ! both families of process 1
+ ospfv3 1 ipv4 cost 30                     ! this family only
+
+router ospfv3 1
+ router-id 192.0.2.1                       ! for every family of the process
+ passive-interface default
+ no passive-interface eth0
+ area 0.0.0.1 stub
+ address-family ipv4 unicast
+  redistribute static metric 20
+  default-information originate
+  area 0.0.0.1 range 10.20.0.0 255.255.0.0 [not-advertise | cost N]
+ exit-address-family
+ address-family ipv6 unicast
+  redistribute connected
+  area 0.0.0.1 range 2001:db8:9::/48
+ exit-address-family
+ address-family ipv4 unicast vrf red
+ exit-address-family
+```
+
+**What enables it.** Only `ospfv3 N ipv4|ipv6 area A` on an interface starts a family
+there. It creates `router ospfv3 N` and the address family when they are missing, as IOS
+does; they stay when the interface line is removed. Every other `ospfv3` line, and an
+address family without interfaces, starts nothing. `ospfv3 1 area 0 ipv4` is accepted too
+and shown in the form above.
+
+**Interface settings.** Each can be given for the interface (`ospfv3 cost`), a process
+(`ospfv3 1 cost`) or a family (`ospfv3 1 ipv4 cost`); the most specific one wins:
+
+| `ospfv3 [N [ipv4\|ipv6]] ...` | |
+|---|---|
+| `cost 1-65535` | Default 10, or from `auto-cost reference-bandwidth` |
+| `network broadcast\|point-to-point` | Default broadcast |
+| `priority 0-255` | For the DR election, default 1 |
+| `hello-interval`, `dead-interval` | Seconds, default 10 and four hellos |
+| `bfd [disable]` | BFD with the neighbors; `disable` makes an exception to `bfd all-interfaces` |
+| `mtu-ignore [disable]` | As `ip ospf mtu-ignore` |
+| `authentication key-id N hash-algo ALG key SECRET` | RFC 7166 trailer, as for [`ipv6 ospf`](#ospfv3-authentication) |
+| `authentication key-chain NAME` | The same with a [key chain](#key-chains-and-ospf-hmac-sha-authentication): keys can be rolled over. It needs key ids 1-65535 and an `hmac-sha-` algorithm |
+| `authentication null` | None, whatever a wider scope says |
+
+**Router settings.** Under `router ospfv3 N` and, overriding it, in an address family:
+`router-id` (default: the router's), `passive-interface`, `auto-cost
+reference-bandwidth`, `bfd all-interfaces`, `timers throttle spf|lsa`, `timers lsa
+arrival`, `max-metric router-lsa`, `graceful-restart`, `area A stub|nssa|default-cost`.
+In address families only: `redistribute`, `default-information originate`, `distance`,
+`maximum-paths`, `area A range`. They mean what they do under `router ospf` and `ipv6 router ospf`.
+
+**VRFs.** An interface belongs to the family of the VRF it is in, so `ospfv3 1 ipv4 area
+0` on a member of `red` runs `address-family ipv4 unicast vrf red`. The restarting side of
+`graceful-restart` runs in the default table only: what the process says about it does not
+apply to VRFs, and `address-family ... vrf NAME` refuses it.
+
+**Limits.** One process per address family and routing table; IPv6 is configured with
+either `ipv6 router ospf` or `router ospfv3` in one table, not both (IPv4 with `router
+ospfv3` beside `ipv6 router ospf` is fine, and beside `router ospf` too). An instance ID
+outside the family's range is refused here. `ipv6 ospf 1 area 0 instance N` still takes
+0-255 and always runs IPv6: a log line says so when N is outside 0-31.
+
+**Different from IOS XE:**
+
+- `redistribute ospfv3 N` is accepted under `router bgp` (and its address families),
+  `router ospf` and `router isis`, with the options of the other protocols, and shown and
+  saved as `redistribute ospf6`, the form it has always had here. Both mean the OSPFv3 routes
+  of that routing table, IPv4 and IPv6 as the receiving protocol carries them. N selects
+  nothing, as a table has one process per family, but it must be the one that runs there:
+  `redistribute ospfv3 2` is refused while the process is 1. IOS's `match` and
+  `include-connected` options are missing.
+- Missing: `default-metric`, `summary-prefix`, `distribute-list`,
+  `log-adjacency-changes`, `queue-depth`, `interface-id`, the network types `manet`,
+  `non-broadcast` and `point-to-multipoint`, `demand-circuit`, `flood-reduction`,
+  `database-filter`, `retransmit-interval`, `transmit-delay`, IPsec authentication and
+  encryption, and authentication for a whole area.
+- `redistribute`, `distance`, `maximum-paths` and ranges are refused outside an address family.
+
+JSON: `ospfv3` with `processes` (`process`, the router settings, `address_families` with
+`family` and `vrf`) and `interfaces`, one entry per scope (`name`, `process`, `family`,
+then `area`, `instance_id`, `cost`, `network`, `priority`, `hello_interval`,
+`dead_interval`, `bfd`, `mtu_ignore`, `auth`, `auth_null`).
 
 ## IS-IS
 
@@ -2384,6 +2619,57 @@ chain](#key-chains-and-ospf-hmac-sha-authentication) is not supported here. JSON
 `dead_interval`, `retransmit_interval`, `transmit_delay`, `auth`) on an entry of
 `ospf.areas`. Verified against FRR in `lab/ospfvl` and `lab/ospfareas`.
 
+## OSPF domain ID and PE-CE options
+
+```
+router ospf 10 vrf red
+ domain-id 192.0.2.1 | null | type 0005|0105|0205|8005 value HHHHHHHHHHHH
+ domain-id 192.0.2.2 secondary                 ! also with type ... value ...; several
+ domain-tag 65010                              ! OSPFv2 only, 1-4294967295
+ capability vrf-lite
+!
+ipv6 router ospf 10 vrf red
+ domain-id 192.0.2.1
+ capability vrf-lite
+```
+
+These make an instance in a VRF the PE side of RFC 4577 and RFC 6565. Nothing of it is on
+without one of `domain-id`, `domain-tag` or a sham link, which differs from IOS;
+`capability vrf-lite` turns it off. [vrf-vpn.md](vrf-vpn.md#ospf-as-pe-ce-protocol) says what
+changes. `domain-id A.B.C.D` is type 0005 with value `AABBCCDD0200`, as on IOS. In the
+default instance the lines are accepted and have no effect. JSON: `pe_ce` on a VRF's `ospf` or
+`ospf6`, with `domain_id`, `domain_id_secondary`, `domain_tag` and `vrf_lite`.
+
+## OSPF sham links
+
+```
+router ospf 10 vrf red
+ area 1 sham-link 10.83.0.1 10.83.0.2 cost 5
+ area 1 sham-link 10.83.0.1 10.83.0.2 ttl-security hops 3
+ area 1 sham-link 10.83.0.1 10.83.0.2 bfd
+ area 1 sham-link 10.83.0.1 10.83.0.2 hello-interval 5 dead-interval 20
+ area 1 sham-link 10.83.0.1 10.83.0.2 retransmit-interval 5 transmit-delay 2
+ area 1 sham-link 10.83.0.1 10.83.0.2 authentication [message-digest | null]
+ area 1 sham-link 10.83.0.1 10.83.0.2 authentication-key PASSWORD
+ area 1 sham-link 10.83.0.1 10.83.0.2 message-digest-key ID md5 KEY
+!
+ipv6 router ospf 10 vrf red
+ area 1 sham-link 2001:db8:83::1 2001:db8:83::2 cost 5 hello-interval 5 dead-interval 20
+ area 1 sham-link 2001:db8:83::1 2001:db8:83::2 ttl-security hops 3 bfd
+ area 1 sham-link 2001:db8:83::1 2001:db8:83::2 authentication key-id 7 hash-algo hmac-sha-256 key SECRET
+```
+
+`area A sham-link SOURCE DESTINATION`: SOURCE is a host address (/32 or /128) of this VRF,
+DESTINATION that of the other PE, and both are advertised by BGP, not by OSPF. The options may
+stand on one line or several; a key ends its line. Defaults: cost 1, the timers of `router
+ospf`, no authentication of its own (OSPFv2: that of the area). `ttl-security hops` is 1-254.
+Both ends need the same timers and keys. `no area 1 sham-link SOURCE DESTINATION` removes the
+link. [vrf-vpn.md](vrf-vpn.md#sham-links) explains when to use one and what it needs, and
+`show ip ospf vrf NAME sham-links` says why a link is down. JSON: `sham_links` on an entry of
+`areas`: `source`, `destination`, `cost`, `ttl_security_hops`, `bfd`, `hello_interval`,
+`dead_interval`, `retransmit_interval`, `transmit_delay`, `auth` (OSPFv2) and `auth_trailer`
+(OSPFv3).
+
 ## OSPF graceful restart
 
 ```
@@ -2417,7 +2703,7 @@ graceful, as with [BGP graceful restart](#bgp-graceful-restart):
   link-local LSA type 9, opaque type 3, with the grace period, reason "software restart" and,
   on broadcast networks, the interface address; OSPFv3: LSA 0x000B), waits up to one second
   for the acknowledgements, and then changes nothing the neighbors can see;
-- the kernel keeps the OSPF routes, and a marker file `api.sock.gr-ospf` (or `.gr-ospf6`) next
+- the kernel keeps the OSPF routes, and a marker file `api.sock.gr-ospf` (`.gr-ospf6`, `.gr-ospf6-ipv4`) next
   to the API socket records the stop and the grace period;
 - the new process re-forms its adjacencies but neither originates LSAs nor computes routes; on
   a broadcast network it takes the DR and BDR its neighbors report instead of electing anew;
@@ -2655,23 +2941,43 @@ JSON: `confederation_id` and `confederation_peers` under `bgp`. `bgp dampening [
 ## Multicast (PIM and IGMP)
 
 ```
-ip multicast-routing
-ip pim rp-address 10.9.9.9
-ip pim rp-address 10.8.8.8 group-list 239.8.0.0/16
+ip multicast-routing                               ! "distributed" is accepted
+ip multicast-routing vrf red                       ! an instance of its own for a VRF
+ip pim rp-address 10.9.9.9                         ! for every group
+ip pim rp-address 10.8.8.8 group-list 239.8.0.0/16 ! or a standard access list, also without "group-list"
+ip pim vrf red rp-address 10.7.7.7                 ! every "ip pim" line takes "vrf NAME"
 ip pim ssm range 232.0.0.0/8
 ip pim join-prune-interval 60
 ip pim keep-alive-timer 210
-interface eth0
+ip pim spt-threshold 0 | infinity                  ! infinity: stay on the shared tree
+!
+ip pim bsr-candidate Loopback0 30 100              ! hash mask length (default 0), priority (default 0, highest wins)
+ip pim rp-candidate Loopback0 group-list RPGROUPS interval 60 priority 0   ! lowest priority wins
+ip pim send-rp-announce Loopback0 scope 16 group-list RPGROUPS interval 60 ! Auto-RP: candidate RP
+ip pim send-rp-discovery Loopback0 scope 16 interval 60                    ! Auto-RP: mapping agent
+ip pim autorp listener                             ! learn from Auto-RP, flood its two groups
+ip pim anycast-rp 10.9.9.9 10.0.0.1                ! one line per member that shares 10.9.9.9
+!
+ip access-list standard RPGROUPS
+ deny 239.255.0.0 0.0.255.255
+ permit 239.0.0.0 0.255.255.255
+!
+interface eth1
  ip pim sparse-mode
  ip pim dr-priority 10
- ip pim query-interval 30
+ ip pim query-interval 30                          ! hellos
+ ip pim bsr-border                                 ! no bootstrap messages in or out
  ip igmp version 3
  ip igmp query-interval 125
+ ip igmp query-max-response-time 10
 ```
 
-`ip pim sparse-mode` on an interface also turns on IGMP there. JSON uses a top-level `pim`
-object with `interfaces`, `rp_addresses`, `ssm_range`, `join_prune_interval` and
-`keepalive_time`. The BGP `address-family ipv4 multicast` table feeds RPF lookups. See
+`ip pim sparse-mode` on an interface also turns on IGMP there. A candidate names an interface
+of the instance; the candidacy waits while the interface has no address. JSON uses a top-level
+`pim` object (`interfaces`, `rp_addresses`, `ssm_range`, `join_prune_interval`, `keepalive_time`,
+`spt_threshold`, `bsr_candidate`, `rp_candidates`, `auto_rp`, `anycast_rp`), and the same object
+as `pim` of a VRF. A configured RP comes before a learned one, unlike on IOS. The BGP
+`address-family ipv4 multicast` table feeds RPF lookups. See
 [routing.md](routing.md#multicast-pim-sparse-mode-and-igmp).
 
 ## EVPN (layer 2)
@@ -2682,12 +2988,35 @@ l2vpn evpn
  vni 10100
   route-target both 65000:10100      ! default ASN:VNI
   route-target import|export ...
+  rd 65000:77                        ! default router-id:VNI
   bridge NAME                        ! default br<VNI>
   vxlan-interface NAME               ! default vxlan<VNI>
   member interface h1                ! access ports
 ```
 
 The BGP neighbors also need `address-family l2vpn evpn` / `activate`. See [evpn.md](evpn.md).
+
+The router's own interface in a VNI is its bridge. An anycast gateway and what a VNI does with
+the addresses of its hosts, all off by default:
+
+```
+fabric forwarding anycast-gateway-mac 0200.5e00.0001   ! the same on every VTEP
+interface br10100
+ vrf forwarding red
+ ip address 192.168.100.1 255.255.255.0
+ fabric forwarding mode anycast-gateway
+l2vpn evpn
+ vni 10100
+  ip local-learning enable|disable   ! advertise the hosts' addresses (default: on with an
+                                     ! anycast gateway or suppress-arp)
+  suppress-arp                       ! answer ARP and ND for remote hosts here
+  advertise-svi-ip                   ! advertise this router's own address in the VNI
+  default-gateway advertise          ! the same, as the gateway of VTEPs that only bridge
+```
+
+JSON: `fabric.anycast_gateway_mac`; `anycast_gateway` on the interface; `rd`,
+`ip_local_learning`, `suppress_arp`, `advertise_svi_ip` and `default_gateway_advertise` on the
+VNI. See [evpn-irb.md](evpn-irb.md).
 
 A port-channel shared with other VTEPs (EVPN multihoming) is an Ethernet segment:
 
@@ -3052,6 +3381,24 @@ ip http secure-trustpoint WEB
 logging host 198.51.100.2 transport tls trustpoint WEB
 ```
 
+A certificate from Let's Encrypt or another ACME CA, renewed by the router
+([docs/pki.md](pki.md#acme-lets-encrypt) has every line, `dns01` for routers without a public
+port 80, and what happens on failures):
+
+```text
+crypto pki trustpoint PUB
+ enrollment protocol acme url letsencrypt        ! or https://CA/directory
+ enrollment protocol acme authentication http01  ! default; or dns01 DDNS-METHOD [delay SECONDS]
+ enrollment protocol acme terms-of-service agreed
+ enrollment protocol acme contact admin@example.com
+ enrollment protocol acme eab KEY-ID KEY         ! only for CAs that hand one out
+ enrollment protocol acme ca-trustpoint NAME     ! private CA: verifies the ACME server
+ subject-alt-name gw.example.net
+ auto-enroll                                     ! renew after 66 % of the lifetime; off without it
+ vrf MGMT                                        ! default: the global table
+ source interface lan0
+```
+
 Exec mode: `crypto pki enroll ROOT`, `crypto pki enroll WEB`, then `write memory`. The
 certificates appear as `crypto pki certificate chain NAME` blocks (DER in hex, IOS
 layout, each certificate ending in `quit`) and are written only by `crypto pki enroll`
@@ -3338,6 +3685,10 @@ route-map NAT permit 10                                              ! policy NA
  match ip address NAT-OUT                                            !  permit translates, deny exempts; only match ip address
  match interface eth1                                                !  and match interface are allowed (nat.md)
 ip nat inside source route-map NAT interface eth1 overload
+ip nat outside source static 10.0.0.5 172.16.0.5 add-route           ! outside host 10.0.0.5 is 172.16.0.5 for the inside (nat.md)
+ip nat outside source static tcp 10.0.0.6 8080 172.16.0.6 80         ! one service; then "network GLOBAL LOCAL /24" for a whole network
+ip nat outside source list 7 pool PARTNER                            ! an address of the pool per outside host the list permits
+ip nat outside source static 10.0.0.5 172.16.0.5 vrf red match-in-vrf ! options: vrf NAME, match-in-vrf, add-route; extendable, no-alias ignored
 ip nat hairpin                                                       ! inside hosts reach forwards by the public address
 nat source rule 10                                                   ! extension, VyOS-style source rule: no inside/outside needed
  outbound-interface pppoe0                                           !  (or "outbound-interface name pppoe0")
@@ -3731,16 +4082,19 @@ a policy-map is attached with `service-policy`.
 | `class-map [match-any\|match-all] NAME` | global | a class; `match-all` (the default) needs every `match` line |
 | `match [not] any\|dscp V...\|precedence V...\|protocol ip\|ipv6\|packet length [min N] [max N]` | class-map | DSCP and precedence take up to 8 values, numbers or names |
 | `match access-group name NAME`, `match access-group N` | class-map | packets the IPv4 and/or IPv6 access list of that name permits |
+| `match input-interface IF`, `match vlan V...`, `match cos V...` | class-map | the port a packet arrived on; VLANs of a trunk (`10 20-29`); the 802.1p priority of received frames |
 | `policy-map NAME`, `class NAME`, `class class-default` | global, policy-map | a policy and its classes, in order |
 | `bandwidth KBPS`, `bandwidth percent N`, `bandwidth remaining percent N` | policy-map class | guaranteed share |
 | `priority KBPS [BURST]`, `priority percent N [BURST]` | policy-map class | low-latency queue capped at its rate |
 | `shape average BPS`, `shape average percent N` | policy-map class | ceiling in bit/s; a lone shaped `class-default` shapes the interface |
-| `police [cir] BPS [bc BYTES] [conform-action A] [exceed-action A]` | policy-map class | policer; `A`: `transmit`, `drop`, `set-dscp-transmit DSCP` |
-| `set dscp V`, `set precedence V` | policy-map class | marking |
+| `police [cir] BPS [bc BYTES] [pir BPS] [be BYTES] [conform-action A] [exceed-action A] [violate-action A]` | policy-map class | policer with two or [three colours](qos.md#three-colour-policers); `A`: `transmit`, `drop`, `set-dscp-transmit DSCP`, `set-prec-transmit P` |
+| `police rate N pps [burst N packets] [peak-rate N pps] [peak-burst N packets] [...-action A]` | policy-map class | the same in packets per second |
+| `set dscp V`, `set precedence V`, `set cos V` | policy-map class | marking; `set cos` on sent dot1q frames |
 | `fair-queue`, `fair-queue cake` | policy-map class | fq_codel, or cake (extension) |
 | `queue-limit N [packets]`, `random-detect` | policy-map class | FIFO length; RED |
-| `service-policy NAME` | policy-map class | child policy (two levels at most) |
-| `service-policy input NAME`, `service-policy output NAME` | interface | attach a policy; input polices and marks only |
+| `service-policy NAME` | policy-map class | child policy (three levels at most) |
+| `service-policy input NAME`, `service-policy output NAME` | interface | attach a policy; an input policy with queues [shapes received traffic](qos.md#shaping-received-traffic) |
+| `control-plane`, then `service-policy input NAME` | global, control-plane | police [traffic to the router itself](qos.md#control-plane-policing) |
 
 ```
 class-map match-any VOICE
@@ -3774,11 +4128,11 @@ In JSON the section is `qos`:
 ```
 
 Other keys: `match`: `not`, `any`, `precedence`, `access_group`, `protocol`,
-`length_min`, `length_max`; class: `bandwidth_kbps`, `bandwidth_percent`,
+`length_min`, `length_max`, `input_interface`, `vlans`, `cos`; class: `bandwidth_kbps`, `bandwidth_percent`,
 `bandwidth_remaining`, `priority_percent`, `priority_burst`, `shape_percent`, `police`
-(`cir`, `bc`, `conform`, `conform_dscp`, `exceed`, `exceed_dscp`), `set_dscp`,
-`set_precedence`, `queue_limit`, `random_detect`; interface: `input`. Changing the QoS
-section replaces the nftables table at once and rebuilds the queues of the interfaces
+(`cir`, `bc`, `conform`, `conform_dscp`, `exceed`, `exceed_dscp`, `pir`, `be`,
+`violate`, `violate_dscp`, `pps`), `set_dscp`, `set_cos`, `set_precedence`, `queue_limit`, `random_detect`; interface: `input`; the
+control plane's policy is `control_plane`. Changing the QoS section replaces the nftables table at once and rebuilds the queues of the interfaces
 whose plan changed, nothing else.
 
 ## VPP dataplane
@@ -3859,6 +4213,37 @@ shows what runs; `show startup-config` shows what is saved. The web UI and the H
 to the one it was running, and to the saved one if that fails too; `configure terminal`
 reports the reason as `% Configuration rejected:`.
 
+## Role-based CLI
+
+Views, superviews and the privilege levels of commands are explained in
+[roles.md](roles.md). Without these lines nothing changes: levels 0 to 14 may look, level 15 may
+change everything.
+
+```
+enable secret [level 1-15] PASSWORD        ! stored as a $6$ hash; the default level is 15
+parser view NAME [superview]
+ secret PASSWORD                           ! for "enable view NAME"
+ commands MODE include|include-exclusive|exclude [all] COMMAND
+ view NAME                                 ! in a superview: one of its views
+privilege MODE [all] level N COMMAND
+username NAME ssh view VIEW
+username NAME view VIEW secret PASSWORD
+```
+
+MODE is `exec`, `configure`, `interface`, `router`, `vrf`, `vlan`, `route-map` or `line`. `no` in front of a
+line removes it; `no parser view NAME` is refused while a user or a superview refers to the view.
+
+```json
+"roles": {
+  "enable": [{"level": 7, "secret": "$6$..."}],
+  "views": [
+    {"name": "OPERATOR", "secret": "$6$...",
+     "commands": [{"mode": "exec", "action": "include", "all": true, "command": "show"}]},
+    {"name": "SHIFT", "superview": true, "views": ["OPERATOR"]}],
+  "privileges": [{"mode": "exec", "all": true, "level": 7, "command": "clear ip bgp"}]
+}
+```
+
 ## SSH server
 
 SSH uses the system's OpenSSH (`sshd`, e.g. `apk add openssh-server`); the VM image has it
@@ -3888,7 +4273,7 @@ VRFs; `ip ssh server vrf default` is the global table.
 ### Services in VRFs
 
 `ip ssh server vrf`, `ip dns server vrf`, `ntp vrf`, `ip http vrf`, `snmp-server vrf` and
-`tftp-server vrf` each take a VRF name or `default` and can be repeated. Without one, a
+`tftp-server vrf` and `ip sla responder vrf` each take a VRF name or `default` and can be repeated. Without one, a
 service answers everywhere. JSON: a single VRF is the field `vrf` of `ssh`, `web`, `snmp` and
 `tftp_server`, as in older releases; several, or `default`, are the list `vrfs` (always
 the list for `dns` and `system.ntp`). A VRF that does not exist yet is a warning, not an
@@ -3957,8 +4342,35 @@ shutdown|restrict|protect|mac-address H.H.H]` (see
 `port-channel N lacp rate`, `port-channel load-balance`, `port-channel N mode`,
 `port-channel N min-links`, `port-channel N link-monitor mii|arp`, `port-channel N arp-target`,
 `port-channel N primary`, `lacp system-priority`, `no ip igmp snooping`,
-`ip igmp snooping querier`, `spanning-tree ...`,
+`ip igmp snooping querier`,
+`spanning-tree mode stp|rstp|mst|rapid-pvst`, `spanning-tree mst configuration`,
+`spanning-tree mst|vlan LIST priority N`, `spanning-tree portfast [bpduguard|bpdufilter] default`,
+`spanning-tree loopguard default` (all in [layer2.md](layer2.md#spanning-tree)),
 `mac address-table ...`, `lldp run|timer|holdtime`, `no lldp transmit|receive`.
+
+Two switches that share the load of two trunks with MSTP, each the root for half of the
+VLANs (the second one has `mst 2 priority 4096` and `mst 1 priority 8192`):
+
+```
+vlan 10
+vlan 20
+spanning-tree mode mst
+spanning-tree portfast bpduguard default
+spanning-tree mst configuration
+ name campus
+ revision 1
+ instance 1 vlan 10-19
+ instance 2 vlan 20-29
+spanning-tree mst 0-1 priority 4096
+spanning-tree mst 2 priority 8192
+interface eth1
+ switchport mode trunk
+interface eth2
+ switchport mode trunk
+interface eth3
+ switchport access vlan 10
+ spanning-tree portfast
+```
 
 Port mirroring, storm control, err-disable recovery, private VLANs, CDP, UDLD and voice
 VLANs are described, with their defaults and limits, in [switching.md](switching.md). All
@@ -3969,7 +4381,7 @@ are off by default:
 | `monitor session N source interface IF\|vlan V [rx\|tx\|both]`, `... filter vlan LIST`, `... destination interface IF [encapsulation replicate]`, `... description TEXT` | `monitor_sessions` |
 | `monitor session N type erspan-source\|erspan-destination` with `source`, `filter vlan`, `header-type 3`, `destination` (`erspan-id`, `ip address`, `origin ip address`, `vrf`, `ip ttl`, `ip dscp`, `mtu`), `[no] shutdown` | the same, `erspan` |
 | on ports: `storm-control broadcast\|multicast\|unicast level [bps\|pps] RISING [FALLING]`, `storm-control action shutdown\|trap` | `storm_control` |
-| `errdisable recovery cause psecure-violation\|storm-control\|udld\|all`, `errdisable recovery interval S` | `errdisable` |
+| `errdisable recovery cause psecure-violation\|storm-control\|udld\|bpduguard\|all`, `errdisable recovery interval S` | `errdisable` |
 | in `vlan N`: `private-vlan primary\|isolated\|community`, `private-vlan association LIST` | `l2.vlans[].private`, `private_association` |
 | on ports: `switchport mode private-vlan host\|promiscuous`, `switchport private-vlan host-association P S`, `switchport private-vlan mapping P LIST`; on `vlanN`: `private-vlan mapping LIST` | `l2.ports[]`, `l2.private_vlan_svis` |
 | `cdp run`, `cdp timer S`, `cdp holdtime S`, `no cdp advertise-v2`; on ports `[no] cdp enable` | `cdp` |

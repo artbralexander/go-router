@@ -344,3 +344,30 @@ func TestLLDPSurvivesReceiveErrors(t *testing.T) {
 		return false
 	})
 }
+
+// A device recreated between two looks at the interfaces gets a new socket.
+func TestLLDPRecreatedInterface(t *testing.T) {
+	opened := 0
+	hub := &lldpHub{conns: map[string]*hubConn{}, links: map[string]string{}}
+	cfg, err := parseIOS("router-id 1.1.1.1\nlldp run\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newLLDP(cfg)
+	l.open = func(i lldpIface) (lldpConn, error) { opened++; return hub.open(i) }
+	index := 4
+	l.ifaces = func() []lldpIface {
+		return []lldpIface{{Name: "eth0", Index: index, MAC: net.HardwareAddr{2, 0, 0, 0, 0, 1}, Up: true}}
+	}
+	defer l.shutdown()
+	l.reconcile()
+	l.reconcile()
+	if opened != 1 {
+		t.Fatalf("opened %d times", opened)
+	}
+	index = 7
+	l.reconcile()
+	if opened != 2 || len(l.Status().Ports) != 1 {
+		t.Errorf("opened %d times, ports %+v", opened, l.Status().Ports)
+	}
+}

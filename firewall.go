@@ -25,6 +25,7 @@ type FirewallConfig struct {
 	AccessLists   []AccessList  `json:"access_lists,omitempty"`
 	NATPools      []NATPool     `json:"nat_pools,omitempty"`
 	SourceNAT     []SourceNAT   `json:"source_nat,omitempty"`
+	OutsideNAT    []OutsideNAT  `json:"outside_nat,omitempty"` // ip nat outside source (nat_outside.go)
 	PortForwards  []StaticNAT   `json:"port_forwards"`
 	NAT66         []NAT66Prefix `json:"nat66,omitempty"`
 	NAT66Inside   []string      `json:"nat66_inside,omitempty"`

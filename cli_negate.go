@@ -38,6 +38,10 @@ func (s *cfgSession) negateCascade(canon []string) {
 		block := s.stack[len(s.stack)-1]
 		block.children = slices.DeleteFunc(block.children, func(c *cfgLine) bool { return strings.HasPrefix(c.text, "isis ") })
 	}
+	if s.mode() == modeOSPFv3 && canon[0] == "address-family" {
+		s.negateOSPFv3Family(canon) // ios_ospfv3.go
+		return
+	}
 	if s.mode() != modeGlobal || len(canon) < 2 {
 		return
 	}
@@ -56,16 +60,37 @@ func (s *cfgSession) negateCascade(canon []string) {
 		s.negateIGPInterfaces("router ospf", canon, func(t string) bool { return strings.HasPrefix(t, "ip ospf ") })
 	case len(canon) >= 3 && canon[0] == "ipv6" && canon[1] == "router" && canon[2] == "ospf":
 		s.negateIGPInterfaces("ipv6 router ospf", canon, func(t string) bool { return strings.HasPrefix(t, "ipv6 ospf ") })
+	case len(canon) >= 3 && canon[0] == "router" && canon[1] == "ospfv3":
+		inInterfaces(func(t string) bool { return tokensHavePrefix(t, []string{"ospfv3", canon[2]}) }) // ios_ospfv3.go
 	case canon[0] == "router" && canon[1] == "isis":
 		s.negateIGPInterfaces("router isis", canon, func(t string) bool {
 			return strings.HasPrefix(t, "ip router isis") || strings.HasPrefix(t, "ipv6 router isis") || strings.HasPrefix(t, "isis ")
 		})
+	case len(canon) == 3 && canon[0] == "ip" && canon[1] == "sla" && atoi(canon[2]) > 0: // its schedule and reactions go with it
+		s.tree = slices.DeleteFunc(s.tree, func(l *cfgLine) bool {
+			f := strings.Fields(l.text)
+			if len(f) < 4 || f[0] != "ip" || f[1] != "sla" {
+				return false
+			}
+			return (f[2] == "schedule" || f[2] == "reaction-configuration" || f[2] == "reaction-trigger") && f[3] == canon[2] ||
+				f[2] == "reaction-trigger" && len(f) > 4 && f[4] == canon[2]
+		})
 	case len(canon) == 3 && canon[0] == "zone" && canon[1] == "security":
 		inInterfaces(func(t string) bool { return t == "zone-member security "+canon[2] })
+	case len(canon) == 4 && canon[0] == "crypto" && canon[1] == "pki" && canon[2] == "trustpoint":
+		// the certificates belong to the trustpoint: a chain without one is refused
+		s.tree = slices.DeleteFunc(s.tree, func(l *cfgLine) bool { return l.text == "crypto pki certificate chain "+canon[3] })
 	case canon[0] == "lldp" && canon[1] == "run":
 		global("lldp ")
 	case canon[0] == "spanning-tree" && canon[1] == "mode":
 		global("spanning-tree ")
+		global("no spanning-tree ")
+	case strings.Join(canon, " ") == "spanning-tree extend system-id": // rapid-pvst means a tree per VLAN only with it (ios_stp.go)
+		for _, l := range s.tree {
+			if l.text == "spanning-tree mode rapid-pvst" {
+				l.text = "spanning-tree mode rstp"
+			}
+		}
 	}
 }
 

@@ -286,6 +286,28 @@ hop, as on IOS and FRR. Up to 0.3.0 it rewrote reflected routes as well.
   their originating client as the next hop; the client needs a route to it (IGP or static).
 - Changing `next-hop-self` no longer resets the session; the routes are sent again.
 
+### Spanning tree
+
+**Changed after 0.3.0.**
+
+- `spanning-tree mode rapid-pvst` now can mean a tree per VLAN
+  ([Rapid PVST+](layer2.md#rapid-pvst-mode-rapid-pvst)). Older releases read it as another
+  name for `rstp`, and saved it as `mode rstp`. An old file keeps that meaning: without the
+  line `spanning-tree extend system-id`, which no older release accepted, it is read as `mode
+  rstp`, and the log says so once. The next save writes `mode rstp`.
+- Going back to 0.3.0 from a configuration with `mode mst`, `mode rapid-pvst` with
+  `extend system-id`, or the new guards: the old release refuses these lines. Remove them first.
+- In mode `rstp`, a change of a cost, priority or guard applies to the running engine; it no
+  longer restarts it. Up to 0.3.0 some port settings only took effect after such a restart.
+- `guard root` in mode `rstp` now blocks the port for every BPDU that would make it a root or
+  alternate port. Before, it only looked for a better root, so a guarded port could still
+  become the way to the root when the other one failed.
+- `/sbin/bridge-stp`, written by the router, now answers for the switch bridge only and is
+  removed when no engine of bgprouter runs. Before, it stayed after `mode rstp` was
+  removed, and the kernel's 802.1D in mode `stp` and on bridge groups then ran in no one's
+  hands: ports stayed blocked or loops went unnoticed. If you relied on the file for another
+  program, install your own; the router replaces it only while it runs an engine.
+
 ### local-as
 
 **Changed after 0.3.0.** With `neighbor X local-as N`, the OPEN now carries N, not the `router bgp` AS,
@@ -487,6 +509,17 @@ changes.
 - Routes of type 1 and 4 from other VTEPs are used now: traffic to a segment of two VTEPs is
   spread over both.
 
+### Interfaces of VNIs
+
+**Changed after 0.3.0**, for routers with an `interface br<VNI>` section. Nothing in the
+configuration changes.
+
+- At boot, the addresses and the VRF of such an interface were set before EVPN had created the
+  bridge, so they were missing until the next configuration change. The bridge now exists
+  first.
+- Received type 2 routes with an IP address are still used for the MAC only, unless the VNI
+  has one of the new lines of [evpn-irb.md](evpn-irb.md).
+
 ### OSPF, OSPFv3 and IS-IS details
 
 **Changed after 0.3.0.** Nothing in the configuration changes, but these protocol details
@@ -551,6 +584,27 @@ off until configured. Differences for a router that uses neither:
 - `POST /api/config`, `/replace` and `/rollback` answer more fields (`changed`, `diff`, `saved`).
 - `copy FILE running-config` no longer complains about `exit-address-family` and the like.
 
+### OSPFv3 and address families
+
+**Changed after 0.3.0.** `ipv6 router ospf` and `ipv6 ospf` load, run and save as before.
+On the wire OSPFv3 now sets the AF-bit (RFC 5838) in its options, as BIRD and IOS XE do;
+neighbors without address family support ignore it. An instance with an instance ID above
+31 does not set it, and a log line (`the instance ID is outside 0-31`) says that the ID
+belongs to another address family by now: it keeps running IPv6.
+
+An instance ID from JSON (`ospf6.instance_id`) was lost when the configuration was saved
+as IOS text. It is now `ipv6 ospf 1 area A instance N`, per interface.
+
+### OSPF in VRFs: PE-CE options
+
+**Changed after 0.3.0.** `domain-id`, `domain-tag`, `capability vrf-lite` and `area A sham-link`
+are new for `router ospf` and `ipv6 router ospf` in VRFs. An existing configuration has none of
+them and keeps its routes, LSA types and metrics; in particular the DN bit and route tags of
+received LSAs are still ignored. Two details are different without them:
+
+- An NSSA border router that translates a type 7 LSA copies its DN bit to the type 5 LSA.
+- The OSPF extended communities of VPN routes are printed by name in `show` commands.
+
 ### nexthop-vrf with a VRF of the operating system
 
 **Fixed after 0.3.0.** A static route with an interface and `nexthop-vrf NAME` loads again when
@@ -587,6 +641,10 @@ A port that port security shut down now also comes back with `shutdown` followed
 `clear port-security` did that. `show interfaces status err-disabled` lists such ports with
 those of storm control and UDLD. The configuration of port security is the same.
 
+BPDU guard now takes the link of the port down, as on IOS; before, the port only stopped
+forwarding and came back when the cable was pulled. The ways back are the same, with
+`errdisable recovery cause bpduguard`.
+
 ### Commands on VPP ports with a name of their own
 
 `configure terminal` took a port of `dataplane vpp` that is not named like a physical one
@@ -612,3 +670,57 @@ names are still accepted in every spelling, as words of their own.
   (`Port-channel3`, `GigabitEthernet0/0/1`) are turned back when the configuration is loaded.
 - A password that is nothing but an interface name (`Vlan10`) is still stored in the router's
   spelling (`vlan10`), as before. Do not use one.
+
+### What a read-only user can read
+
+**Changed after 0.3.0.** An SSH user below privilege 15 could ask the local API socket for
+more than the CLI shows. This is closed; saved configurations are not affected.
+
+- `?secrets=1` of the configuration endpoints and reading files through the API
+  (`/api/config/file`, a path in `/api/config/diff`) need privilege 15.
+- The password hashes of SSH users and passwords inside URLs of the JSON form are hidden from
+  users below privilege 15.
+- `sshd` no longer forwards Unix sockets (`AllowStreamLocalForwarding no`), as it already
+  refused TCP forwarding. Whoever reached the API socket through `ssh -L` uses the web API
+  or a command (`ssh USER@ROUTER`) instead.
+- A changed access list now reaches the running SNMP agent; before, it kept the old one
+  until another `snmp-server` line changed.
+- `snmp-server host` with `snmp-server enable traps` now sends notifications without a
+  `snmp-server community` or `user` line, as on IOS; before, nothing was sent. A saved
+  configuration with only those two starts to send. UDP 161 stays closed until there is a
+  community or user.
+
+### IP SLA
+
+**Changed after 0.3.0.** Saved `ip sla`, `track` and `event manager` lines keep their meaning.
+
+- `snmp-server enable traps` without a type also turns on the new `ipsla` notifications. They
+  are only sent for operations with an `ip sla reaction-configuration`, which is new.
+- `no ip sla N` removes the operation's schedule, reactions and triggers too, as on IOS.
+  Before, the schedule had to be removed first.
+
+### Parser views and command privileges
+
+**Changed after 0.3.0.** Nothing changes until `enable secret`, `parser view` or `privilege` lines are
+configured ([roles.md](roles.md)). With `privilege` lines that raise a command, users below that
+level lose the web UI and the HTTP API, through which the command's output could be read. An older
+release refuses a configuration with these lines: remove them before going back.
+
+### Multicast: learned RPs, asserts and prunes
+
+**Changed after 0.3.0.** Nothing is translated, and a configured RP is still the one used for
+its groups.
+
+- A PIM router now takes part in the bootstrap router protocol without configuration, as on
+  IOS and FRR: it floods bootstrap messages, and **groups without a static RP get the RP** that a
+  bootstrap router in the network announces. They had none before. `ip pim bsr-border` on an
+  interface keeps the messages out.
+- Two routers that forward onto one link now settle with an Assert who does, and a Prune is
+  sent when the last receiver leaves instead of waiting for the state to run out.
+- An interface that is missing or down at the start no longer keeps multicast routing from
+  starting: it joins when it is there.
+- `show ip mroute`, `show ip pim ...` and `show ip igmp groups` print the IOS layout. Scripts
+  that read the text need a look; `/api/pim` only got new fields, but the letters in the `flags`
+  of a route now have their IOS meaning (`P` instead of `N`, `R` only for the shared tree).
+- `ip pim` on an interface of a VRF still runs in the default instance until
+  `ip multicast-routing vrf NAME` is there.

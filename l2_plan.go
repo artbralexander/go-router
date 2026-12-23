@@ -19,6 +19,9 @@ const l2Alias = "bgprouter-l2" // interface alias marking devices this code crea
 type l2Cmd struct {
 	Args []string
 	Soft bool // failure only warns (the tool or daemon may be absent)
+	// Dev is the port or subinterface the command sets up, "" for the rest (bridges, bonds,
+	// SVIs, removals): what l2_keeper.go runs again for a device that was recreated
+	Dev string
 }
 
 func (c l2Cmd) String() string { return strings.Join(c.Args, " ") }
@@ -44,6 +47,7 @@ type l2Link struct {
 	// bridges: multicast snooping and querier as the kernel has them
 	SnoopOff bool
 	Querier  bool
+	STP      int // stp_state: 0 none, 1 the kernel's, 2 user space
 }
 
 type vlanFlags struct{ PVID, Untagged bool }
@@ -54,6 +58,8 @@ type l2State struct {
 	Held      map[string]bool              // member links EVPN multihoming keeps down (evpn_mh_config.go)
 	Fenced    map[string]int               // private VLAN ports that are guarded (pvlan.go)
 	StaticFDB map[string]bool              // "mac|vlan|dev" of static entries on managed bridges
+	// UserSTPRefused: this kernel keeps the spanning tree to itself (a container)
+	UserSTPRefused bool
 }
 
 func fdbKey(mac string, vlan int, dev string) string {
@@ -117,14 +123,35 @@ func desiredVLANs(p *L2Port) (map[int]vlanFlags, error) {
 	return out, nil
 }
 
+// masters is the bridge or bond every layer 2 port belongs into.
+func (l *L2Config) masters() map[string]string {
+	out := map[string]string{}
+	if l == nil {
+		return out
+	}
+	for i := range l.Ports {
+		p := &l.Ports[i]
+		switch {
+		case p.ChannelGroup != 0:
+			out[p.Name] = channelDev(p.ChannelGroup)
+		case p.isSwitchport():
+			out[p.Name] = switchBridge
+		case p.BridgeGroup != 0:
+			out[p.Name] = bridgeDev(p.BridgeGroup)
+		}
+	}
+	return out
+}
+
 func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 	l := cfg.L2
 	if l == nil {
 		l = &L2Config{}
 	}
 	var cmds []l2Cmd
-	run := func(a ...string) { cmds = append(cmds, l2Cmd{Args: a}) }
-	soft := func(a ...string) { cmds = append(cmds, l2Cmd{Args: a, Soft: true}) }
+	dev := "" // the port being set up
+	run := func(a ...string) { cmds = append(cmds, l2Cmd{Args: a, Dev: dev}) }
+	soft := func(a ...string) { cmds = append(cmds, l2Cmd{Args: a, Soft: true, Dev: dev}) }
 
 	// ---- which devices should exist
 	needSw := l.needsSwitch(cfg)
@@ -178,11 +205,17 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 		}
 	}
 	// dropped notes a deleted device and the VLAN devices on it, which the kernel
-	// deletes with it
+	// deletes with it, and with them their VLANs and their place in a bridge: a device
+	// made again under the same name is set up from nothing
 	removed := map[string]bool{}
 	var dropped func(dev string)
 	dropped = func(dev string) {
 		removed[dev] = true
+		delete(st.PortVLANs, dev)
+		if lk, ok := st.Links[dev]; ok {
+			lk.Master = ""
+			st.Links[dev] = lk
+		}
 		for n, lk := range st.Links {
 			if lk.Parent == dev && lk.Kind == "vlan" && !removed[n] {
 				dropped(n)
@@ -221,18 +254,7 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 	}
 
 	// ---- port roles
-	roles := map[string]string{} // port -> master device
-	for i := range l.Ports {
-		p := &l.Ports[i]
-		switch {
-		case p.ChannelGroup != 0:
-			roles[p.Name] = channelDev(p.ChannelGroup)
-		case p.isSwitchport():
-			roles[p.Name] = switchBridge
-		case p.BridgeGroup != 0:
-			roles[p.Name] = bridgeDev(p.BridgeGroup)
-		}
-	}
+	roles := l.masters()
 	// ports we enslaved before but no longer configured
 	var freed []string
 	for n, lk := range st.Links {
@@ -280,8 +302,9 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			lk.Primary != "" && ch.Primary == "" || haveMAC != "" && sysMAC == "") {
 			run("ip", "link", "del", dev)
 			haveMAC = ""
+			dropped(dev)
 			delete(st.Links, dev)
-			for n, m := range st.Links { // its members are free again
+			for n, m := range st.Links { // its members are free, and join the new one below
 				if m.Master == dev {
 					m.Master = ""
 					st.Links[n] = m
@@ -347,6 +370,10 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			opts = append(opts, "mcast_querier", map[bool]string{true: "1", false: "0"}[l.SnoopingQuerier])
 		}
 		if _, ok := st.Links[dev]; ok {
+			// the kernel only asks who runs a spanning tree when one is switched on
+			if want := opts[1]; have.STP != 0 && want != "0" && want != strconv.Itoa(have.STP) && !(want == "2" && st.UserSTPRefused) {
+				run("ip", "link", "set", dev, "type", "bridge", "stp_state", "0")
+			}
 			run(append([]string{"ip", "link", "set", dev, "type", "bridge"}, opts...)...)
 		} else {
 			run(append([]string{"ip", "link", "add", dev, "type", "bridge"}, opts...)...)
@@ -361,8 +388,8 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			if prio == 0 {
 				prio = 32768
 			}
-			if s.Mode == "rstp" {
-				stp = 2 // user-space spanning tree: bgprouter's own RSTP engine runs the protocol
+			if l.engineSTP() {
+				stp = 2 // user-space spanning tree: bgprouter's own engine runs the protocol
 			}
 		}
 		opts := bridgeOpts(stp, prio, orInt(l.MACAging, 300), fwd, hello, maxAge)
@@ -412,17 +439,22 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(outers)) {
 		sd := outers[name]
+		dev = sd.name
 		mkVLAN(sd)
-		soft("ip", "link", "set", sd.parent, "up")
+		if !shut[sd.parent] {
+			soft("ip", "link", "set", sd.parent, "up")
+		}
 		run("ip", "link", "set", sd.name, "up")
 	}
 	for _, sd := range subs {
+		dev = sd.name
 		mkVLAN(sd)
-		if _, qinq := outers[sd.parent]; !qinq {
+		if _, qinq := outers[sd.parent]; !qinq && !shut[sd.parent] {
 			soft("ip", "link", "set", sd.parent, "up")
 		}
 		up(sd.name)
 	}
+	dev = ""
 
 	// ---- enslave: bond members first, then everything into bridges
 	var names []string
@@ -437,6 +469,7 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			if (pass == 0) != isBond {
 				continue
 			}
+			dev = n
 			cur := st.Links[n].Master
 			if cur == m {
 				continue
@@ -450,11 +483,14 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			run("ip", "link", "set", n, "master", m)
 			up(n)
 		}
+		dev = ""
 		if pass == 0 {
 			for _, ch := range l.Channels {
 				if ch.Primary != "" {
+					dev = ch.Primary
 					run("ip", "link", "set", channelDev(ch.ID), "type", "bond", "primary", ch.Primary)
 				}
+				dev = ""
 				up(channelDev(ch.ID))
 			}
 		}
@@ -467,6 +503,7 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 		if m == "" || strings.HasPrefix(m, "po") {
 			continue
 		}
+		dev = p.Name
 		if m == switchBridge {
 			want, err := desiredVLANs(p)
 			if err != nil {
@@ -522,7 +559,7 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 	// ---- static MAC entries
 	wantFDB := map[string]bool{}
 	for _, m := range l.StaticMACs {
-		dev := m.Interface
+		dev = m.Interface
 		master := roles[dev]
 		if master == "" || strings.HasPrefix(master, "po") {
 			continue // the interface is not in a bridge (yet)
@@ -534,6 +571,7 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 		run(a...)
 		wantFDB[fdbKey(m.MAC, m.VLAN, dev)] = true
 	}
+	dev = ""
 	var stale []string
 	for k := range st.StaticFDB {
 		if !wantFDB[k] {

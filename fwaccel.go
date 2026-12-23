@@ -86,6 +86,12 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 	exclude := func(iface, backend, why string) {
 		plan.Excluded = append(plan.Excluded, AccelExclusion{iface, backend, why})
 	}
+	if plan.HWOffload && len(f.OutsideNAT) > 0 && len(f.WAN) > 0 {
+		plan.HWOffload = false
+		for _, w := range f.WAN {
+			exclude(w, "hardware offload", "\"ip nat outside source\" translates in the kernel, which offloaded packets pass by")
+		}
+	}
 	seen := map[string]bool{}
 	for _, ai := range f.AccelInterfaces {
 		if err := validIfname(ai.Name); err != nil {
@@ -129,6 +135,8 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 				exclude(ai.Name, "xdp", "no inbound access list with entries: nothing for XDP to drop")
 			case x.In6 != nil && nptOutside(f, ai.Name):
 				exclude(ai.Name, "xdp", "checksum-neutral NPTv6 translates after XDP: the IPv6 list would see the outside prefix")
+			case x.In4 != nil && len(f.OutsideNAT) > 0 && slices.Contains(f.WAN, ai.Name):
+				exclude(ai.Name, "xdp", "\"ip nat outside source\" translates after XDP: the IPv4 list would see the outside global address")
 			case n > xdpMaxWords*64:
 				exclude(ai.Name, "xdp", fmt.Sprintf("%d entries: XDP takes at most %d per family", n, xdpMaxWords*64))
 			default:

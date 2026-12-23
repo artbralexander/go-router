@@ -343,6 +343,10 @@ bridge fdb add REMOTE-RMAC dev l3vx<VNI> dst VTEP
 IPv6 routes cannot use `RTA_VIA` with an IPv4 address, so the IPv4-mapped gateway is used,
 as FRR does. Neighbor and FDB entries are reference-counted per (VRF, VTEP, router MAC).
 
+Type 2 routes with an IP address and the L3VNI as second label add a /32 or /128 for the host
+in the same way, when the VRF has an interface in a VNI that learns addresses, or `evpn
+host-routes` ([evpn-irb.md](evpn-irb.md)). A host on this VTEP's own ports gets none.
+
 ### MPLS VPN
 
 An imported VPN route becomes `PREFIX encap mpls [TRANSPORT/]VPN via NEXT-HOP` in the VRF
@@ -433,9 +437,10 @@ Limits:
 - Graceful restart (the restarting side), `mpls ldp sync` and OSPF virtual links run in
   the default instance only, and a VRF instance that sets them is refused. The helper
   side of graceful restart works in a VRF.
-- No RFC 4577 down bit or domain ID: a route that BGP gets from OSPF at one PE and gives
-  back to OSPF at another arrives as an external (type 5). Where a CE site is multi-homed,
-  use tags (`set tag`, `match tag`) in the redistribution route-maps to stop loops.
+- A route that BGP gets from OSPF at one PE and gives back to OSPF at another arrives as an
+  external (type 5) unless the instance has a [domain ID](#ospf-as-pe-ce-protocol). Without
+  one, use tags (`set tag`, `match tag`) in the redistribution route-maps to stop loops where
+  a site is multi-homed.
 - SNMP's OSPF-MIB and the Prometheus neighbor gauges describe the default instances.
 
 On `dataplane vpp` the VRF's members are VPP ports whose Linux mirrors are in the kernel
@@ -447,6 +452,162 @@ The lab is [lab/igpvrf](../lab/igpvrf/verify.sh): FRR in the default table and F
 copy lands in its own table, traffic in both, redistribution into the VRF's BGP and to the
 CE only, and removing and adding the VRF's instance while the default one stays up.
 
+OSPFv3 with address families ([configuration.md](configuration.md#ospfv3-address-families))
+is configured the other way round, as on IOS: the VRF is named in the address family
+(`router ospfv3 1` / `address-family ipv4 unicast vrf red`), and an interface with
+`ospfv3 1 ipv4 area 0` belongs to the family of the VRF it is in. Its IPv4 and IPv6 routes
+go into the VRF's tables, and `redistribute ospf6` takes them into the VRF's BGP.
+
+## OSPF as PE-CE protocol
+
+With `redistribute ospf` (OSPFv3: `redistribute ospf6`) in the VRF's BGP and `redistribute
+bgp` in its OSPF, two sites exchange routes over the VPN, but each sees the other's as externals. A **domain ID** makes
+the PE behave as RFC 4577 (OSPFv2) and RFC 6565 (OSPFv3) describe:
+
+```
+router ospf 10 vrf red
+ domain-id 192.0.2.1                          ! the same on every PE of the customer
+ domain-id type 0105 value 0A0B0C0D0E0F secondary   ! also accepted from other PEs
+ domain-tag 65010                             ! OSPFv2: tag of externals from the VPN
+ redistribute bgp
+!
+ipv6 router ospf 10 vrf red
+ domain-id 192.0.2.1
+ redistribute bgp
+```
+
+**It is off until configured.** An instance in a VRF becomes a PE instance with any of
+`domain-id` (also `domain-id null`), a secondary domain ID, `domain-tag` or a
+[sham link](#sham-links), and `capability vrf-lite` turns it off again whatever else is set.
+An instance without them does exactly what it did before. On IOS every instance in a VRF is
+a PE instance, with a domain ID made from the process number; here an instance that has a
+sham link or tag but no `domain-id` uses the NULL domain, which matches other NULL domains.
+
+What a PE instance does:
+
+- **OSPF to BGP.** The VPN route carries the domain ID, the OSPF route type (area, type and
+  metric type) and the router ID as extended communities, and the OSPF metric as MED.
+  Networks of the VRF's OSPF interfaces are exported by `redistribute ospf` too, as on IOS;
+  otherwise `redistribute connected` is needed for them.
+- **BGP to OSPF.** An intra- or inter-area route of the same domain (primary or secondary)
+  is advertised to the CEs as an inter-area route, type 3 (OSPFv3: inter-area-prefix), with
+  the MED as metric. Anything else is an external: it keeps the metric type it had in the
+  other site, or is type 2 with metric 20. `metric`, `metric-type` and `route-map` on
+  `redistribute bgp` win over all of this.
+- **Loop prevention.** What it advertises from the VPN has the DN bit; externals of OSPFv2
+  also have the domain tag (`0xD0000000` plus the BGP AS number when that fits 16 bits). LSAs
+  with the DN bit or its own tag that come back through a multi-homed site are not used for
+  routes.
+- **Border router.** The PE is an ABR toward the VPN even without area 0. It uses summaries
+  from area 0 only, so a PE whose CE is an ABR needs that CE link in area 0 to see the areas
+  behind it.
+
+`capability vrf-lite` belongs on a router that has a VRF but is a customer's router (a
+multi-VRF CE): it must accept routes with the DN bit, or it loses everything the PEs say.
+
+`show ip ospf vrf NAME` and `show ipv6 ospf vrf NAME` print the domain, the tag and how many
+VPN routes are advertised as inter-area. `show bgp ipv4 vpn PREFIX` prints the communities.
+
+It works the same whether the VPN is MPLS (VPNv4, VPNv6) or EVPN type-5, on both dataplanes.
+
+Differences from RFC 4577: the MED is the OSPF metric, not the metric plus one (as on IOS).
+
+## Sham links
+
+Two sites of one VPN that are in the same OSPF area and also have a direct link between them
+(a "backdoor", usually a slow backup line) use the direct link for everything: OSPF prefers
+an intra-area route to any inter-area route, whatever the cost, and what comes through the
+VPN is inter-area at best. A **sham link** is an OSPF link between the two PEs inside that
+area, so the VPN becomes an intra-area path with a cost and the lower cost wins.
+
+```
+interface Loopback1                    ! the endpoint: a /32 (/128) in the VRF
+ vrf forwarding red
+ ip address 10.83.0.1 255.255.255.255
+ ipv6 address 2001:db8:83::1/128
+!
+router ospf 10 vrf red
+ domain-id 192.0.2.1
+ redistribute bgp
+ area 1 sham-link 10.83.0.1 10.83.0.2 cost 5          ! source, destination
+!
+ipv6 router ospf 10 vrf red
+ domain-id 192.0.2.1
+ redistribute bgp
+ area 1 sham-link 2001:db8:83::1 2001:db8:83::2 cost 5
+!
+router bgp 65000
+ address-family ipv4 vrf red
+  redistribute ospf
+  network 10.83.0.1 mask 255.255.255.255              ! the endpoint, through BGP only
+ address-family ipv6 vrf red
+  redistribute ospf6
+  network 2001:db8:83::1/128
+```
+
+The other PE has the same with source and destination swapped. The backdoor's cost must be
+above the cost through the VPN: CE to PE, the sham link's `cost` (default 1) and PE to CE.
+Set it at both ends of the sham link, or the two directions take different paths. Options
+are listed in [configuration.md](configuration.md#ospf-sham-links).
+
+How it works:
+
+- **The link** is an unnumbered point-to-point link in both PEs' router LSAs. Its packets go
+  from endpoint to endpoint as ordinary traffic of the VRF, over whatever carries the VPN.
+- **When it is up.** Only while the route to the far endpoint comes from the VPN, is the
+  selected one and is in the forwarding table. If it were reached through the backdoor, the
+  link would run over what it is meant to replace. For the same reason the endpoints are
+  never redistributed from BGP into this OSPF instance; do not add them to OSPF with
+  `ip ospf` or `network` either. An OSPF packet for a sham link that arrives on one of the
+  instance's own interfaces is dropped.
+- **Forwarding.** A route whose best path crosses the sham link is in OSPF's own table (`show
+  ip ospf route`) but not in the VRF's: the BGP route from the other PE forwards, with its
+  labels or VXLAN encapsulation. So the other PE must export each such prefix, which
+  `redistribute ospf` (`ospf6`) does. If BGP does not have it, traffic for it is dropped, and `show ip
+  ospf sham-links` names the prefix. With equal costs the VPN is used, not both.
+- **What stays out of OSPF and BGP.** A BGP route for a prefix that OSPF already reaches over
+  the sham link is not redistributed into OSPF, and what OSPF learned over it is not exported
+  to BGP again.
+- **When it goes down** (the VPN route is gone, no hellos for the dead interval, BFD), OSPF
+  computes the path over the backdoor and this route is in the VRF's table at once. At either
+  change there is a moment, milliseconds normally, in which the one route is gone and the
+  other not yet there.
+
+`bfd` watches the far endpoint with multihop BFD in the VRF. `ttl-security hops N` drops
+packets that crossed more than N routers; packets leave with TTL 255. The firewall's
+`input-policy drop` lets OSPF (and BFD) from the configured far endpoints in. Links, costs,
+timers and keys change in place; other adjacencies are not touched.
+
+Limits:
+
+- **No demand circuit.** RFC 4577 4.2.7.1 suggests treating the link as one (no periodic
+  hellos and refreshes, RFC 1793); this router does not implement that, and sends both.
+- **Not verified against another implementation.** FRR has neither sham links nor domain IDs,
+  so in the labs both PEs are bgprouter and only the CEs are FRR. The encodings between the
+  PEs (domain ID, route type and router ID communities, the link in the router LSA) are tested
+  against bytes worked out from the RFCs. Use it with PEs of another vendor only after a test.
+- Sham links run in VRF instances only. In the default instance the lines are accepted, do
+  nothing and are named in a warning at start.
+- OSPFv3 has the PE settings and sham links under `ipv6 router ospf N vrf NAME` only, not
+  under `router ospfv3`, and so for IPv6 routes only.
+- **Short loops while converging.** When traffic moves between the VPN and the backdoor, a CE
+  and its PE can point at each other until both have computed the new topology, as in any
+  link-state network. By default the PE computes once a second and sends a changed LSA at most
+  every 5 seconds, so two changes within 5 seconds can make such a loop last seconds. With
+  `timers throttle spf 20 100 400` and `timers throttle lsa 0 1200 1200` in the VRF's
+  instances (the lab uses them) the longest was usually about one second or less, but one of three
+  runs of the MPLS lab, in a slow emulated VM, had a loop of 4.2 seconds after a core link
+  was cut; its cause is not known. Do not give SPF a long maximum wait there: a PE that
+  computes seconds after its CE is what makes the loop. Keep the LSA hold time above
+  the CEs' minimum LSA arrival interval (1 s by default), or they refuse the LSA and get it
+  again only after the retransmit interval.
+- A [key chain](configuration.md#key-chains-and-ospf-hmac-sha-authentication) cannot be used
+  on them. Graceful restart of the PE itself does not cover VRF instances: at a restart the
+  sites move to the backdoor and back.
+
+The lab is [lab/shamlink](../lab/shamlink/verify.sh)
+([operations.md](operations.md#sham-link-lab)).
+
 ## Inspecting
 
 ```
@@ -455,6 +616,8 @@ show ip route vrf NAME              show ipv6 route vrf NAME
 show ip bgp vrf NAME [PREFIX]       show bgp vrf NAME summary
 show bgp ipv4 vpn                   show bgp ipv6 vpn         show bgp l2vpn evpn
 show ip ospf vrf NAME [neighbor|interface|database|route]
+show ospfv3 [N] [ipv4|ipv6] vrf NAME|* [neighbor|interface|database]
+show ip ospf vrf NAME sham-links    show ipv6 ospf vrf NAME sham-links
 show ipv6 ospf vrf NAME [...]       show isis vrf NAME [neighbors|interface|database|...]
 ```
 

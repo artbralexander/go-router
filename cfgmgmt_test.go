@@ -105,6 +105,12 @@ func TestArchiveInMemory(t *testing.T) {
 
 // secretConfig sets every secret the model has.
 const secretConfig = `router-id 10.0.0.1
+crypto ikev2 keyring K
+ peer a
+  address 192.0.2.1
+  pre-shared-key ipsecpsk-one
+  pre-shared-key local ipsecpsk-two
+  pre-shared-key remote hex abcdef0123456789
 ip http server 127.0.0.1:8080
 username admin secret webpass1
 interface eth1
@@ -120,6 +126,9 @@ interface eth2
  ipv6 address 2001:db8:2::1/64
  ipv6 ospf 1 area 0
  ipv6 ospf authentication key-id 7 hash-algo hmac-sha-256 key ospf6secret
+ ospfv3 authentication key-id 7 hash-algo hmac-sha-256 key v3general
+ ospfv3 4 ipv4 area 0.0.0.0
+ ospfv3 4 ipv4 authentication key-id 8 hash-algo hmac-sha-256 key v3family
 router ospf 1
 ipv6 router ospf 1
 router isis
@@ -152,6 +161,9 @@ address-list AL3
  authentication header X-Key listsecret3 more
 address-list AL4
  authentication query token listsecret4
+crypto pki trustpoint TP
+ enrollment protocol acme url https://ca.example/directory
+ enrollment protocol acme eab kid-1 ZWFic2VjcmV0ZWFic2VjcmV0
 call-home
  mail-server mail.example.com priority 1 username router password mailsecret1
  profile CHAT
@@ -163,8 +175,9 @@ ip dns blocklist BL1
  authentication bearer listsecret5
 `
 
-var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1",
-	"listsecret1", "listsecret2", "listsecret3 more", "listsecret4", "listsecret5",
+var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "v3general", "v3family", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1",
+	"ipsecpsk-one", "ipsecpsk-two", "abcdef0123456789",
+	"listsecret1", "listsecret2", "listsecret3 more", "listsecret4", "listsecret5", "ZWFic2VjcmV0ZWFic2VjcmV0",
 	"mailsecret1", "hooksecret1", "hdrsecret1", "toksecret1"}
 
 func TestRedactionHidesEverySecret(t *testing.T) {

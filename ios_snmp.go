@@ -41,23 +41,62 @@ func aclTail(f func(b *iosB, t []string) error) []*cliNode {
 }
 
 func snmpCommunityApply(b *iosB, t []string) error {
-	// snmp-server community NAME ro [ipv6 ACL6] [ACL]
-	acl, acl6 := snmpACLs(t[4:])
+	// snmp-server community NAME [view VIEW] ro|rw [ipv6 ACL6] [ACL]
+	c := SNMPCommunity{Community: t[2]}
+	i := 3
+	if t[i] == "view" {
+		c.View = t[i+1]
+		i += 2
+	}
+	c.Write = t[i] == "rw"
+	c.ACL, c.ACL6 = snmpACLs(t[i+1:])
 	s := b.snmp()
-	c := SNMPCommunity{Community: t[2], ACL: acl, ACL6: acl6}
 	s.Communities = append(slices.DeleteFunc(s.Communities, func(x SNMPCommunity) bool { return x.Community == c.Community }), c)
 	return nil
 }
 
 func snmpGroupApply(b *iosB, t []string) error {
-	// snmp-server group NAME v3 LEVEL [access [ipv6 ACL6] [ACL]]
+	// snmp-server group NAME v3 LEVEL [context CTX [match exact|prefix]] [read VIEW]
+	// [write VIEW] [notify VIEW] [access [ipv6 ACL6] [ACL]]
 	g := SNMPGroup{Name: t[2], Level: t[4]}
-	if len(t) > 6 {
-		g.ACL, g.ACL6 = snmpACLs(t[6:])
+	for i := 5; i+1 < len(t); i += 2 {
+		switch t[i] {
+		case "context":
+			g.Context = t[i+1]
+		case "match":
+			g.Prefix = t[i+1] == "prefix"
+		case "read":
+			g.Read = t[i+1]
+		case "write":
+			g.Write = t[i+1]
+		case "notify":
+			g.Notify = t[i+1]
+		case "access":
+			g.ACL, g.ACL6 = snmpACLs(t[i+1:])
+			i = len(t)
+		}
 	}
 	s := b.snmp()
-	s.Groups = append(slices.DeleteFunc(s.Groups, func(x SNMPGroup) bool { return x.Name == g.Name }), g)
+	s.Groups = append(slices.DeleteFunc(s.Groups, g.sameEntry), g)
 	return nil
+}
+
+// snmpGroupTail is what may follow the level (or the context) of a group, in order.
+func snmpGroupTail() []*cliNode {
+	access := func() *cliNode {
+		return kw("access", "Restrict the group's managers by source address", aclTail(snmpGroupApply)...)
+	}
+	view := func(word, help string, next ...*cliNode) *cliNode {
+		return kw(word, help, param("WORD", "View name", next...).set(snmpGroupApply))
+	}
+	notify := func() *cliNode {
+		return view("notify", "View of the notifications its users' receivers get", access())
+	}
+	write := func() *cliNode {
+		return view("write", "View the group may change (default nothing)", notify(), access())
+	}
+	read := view("read", "View the group may read (default everything)", write(), notify(), access())
+	return []*cliNode{read, write(), notify(), access()}
 }
 
 // authAlg is "ALG PASS [priv aes 128 PASS]" of snmp-server user.
@@ -162,7 +201,13 @@ func addSNMPGrammar(g map[string]*cliNode) {
 	levels := func() []*cliNode {
 		var out []*cliNode
 		for _, l := range []struct{ w, h string }{{"noauth", "No authentication needed"}, {"auth", "Authentication needed"}, {"priv", "Authentication and privacy needed"}} {
-			out = append(out, kw(l.w, l.h, kw("access", "Restrict the group's managers by source address", aclTail(snmpGroupApply)...)).set(snmpGroupApply))
+			match := kw("match", "How the context's name is compared",
+				kw("exact", "The whole name (the default)", snmpGroupTail()...).set(snmpGroupApply),
+				kw("prefix", "The name begins with it", snmpGroupTail()...).set(snmpGroupApply))
+			ctx := kw("context", "An access entry for an SNMP context",
+				param("WORD", "Context name", append([]*cliNode{match}, snmpGroupTail()...)...).set(snmpGroupApply))
+			keyTerminals(ctx, 7) // one per context and level; without a context one per group
+			out = append(out, kw(l.w, l.h, append(snmpGroupTail(), ctx)...).set(snmpGroupApply))
 		}
 		return out
 	}
@@ -178,7 +223,21 @@ func addSNMPGrammar(g map[string]*cliNode) {
 	root := kw("snmp-server", "Modify SNMP engine parameters",
 		kw("community", "Enable SNMP; set community string and access privileges",
 			param("WORD", "SNMP community string",
-				kw("ro", "Read-only access", aclTail(snmpCommunityApply)...).set(snmpCommunityApply))),
+				append(snmpAccessModes(), kw("view", "Restrict the community to a view",
+					param("WORD", "View name", snmpAccessModes()...)))...)),
+		kw("view", "Define an SNMP view",
+			param("WORD", "View name",
+				param("OID", "Subtree: numbers, or a name first (system, ifEntry.7); * matches any sub-identifier",
+					kw("included", "The subtree is part of the view").set(snmpViewApply),
+					kw("excluded", "The subtree is not part of the view").set(snmpViewApply)))),
+		kw("context", "Create an SNMP context",
+			param("WORD", "Context name").set(func(b *iosB, t []string) error {
+				s := b.snmp()
+				if !slices.Contains(s.Contexts, SNMPContext{t[2]}) {
+					s.Contexts = append(s.Contexts, SNMPContext{t[2]})
+				}
+				return nil
+			}).many()),
 		kw("group", "Define a User Security Model group",
 			param("WORD", "Group name", kw("v3", "User security model (SNMPv3)", levels()...))),
 		kw("user", "Define a user who can access the SNMP engine", user),
@@ -209,6 +268,10 @@ func addSNMPGrammar(g map[string]*cliNode) {
 				kw("storm-control", "Enable storm control traps (for \"storm-control action trap\")").set(func(b *iosB, _ []string) error {
 					b.snmp().Traps = append(b.snmp().Traps, "storm-control")
 					return nil
+				}),
+				kw("ipsla", "Enable IP SLA traps (CISCO-RTTMON-MIB rttMonNotification)").set(func(b *iosB, _ []string) error {
+					b.snmp().Traps = append(b.snmp().Traps, "ipsla")
+					return nil
 				})).set(func(b *iosB, _ []string) error {
 				b.snmp().Traps = append(b.snmp().Traps, snmpTrapKinds...)
 				return nil
@@ -237,12 +300,46 @@ func addSNMPGrammar(g map[string]*cliNode) {
 	for _, w := range []string{"community", "group", "user", "host"} {
 		keyTerminals(childNamed(root, w), 3)
 	}
-	g[modeGlobal].children = append(g[modeGlobal].children, root)
+	keyTerminals(childNamed(root, "view"), 4)
+	maps := kw("snmp", "SNMP parameters",
+		kw("mib", "MIB parameters",
+			kw("community-map", "Map a community to an SNMP context",
+				param("WORD", "Community string",
+					kw("context", "SNMP context",
+						param("WORD", "Context name").set(func(b *iosB, t []string) error {
+							s := b.snmp()
+							s.CommunityMaps = append(slices.DeleteFunc(s.CommunityMaps, func(m SNMPCommunityMap) bool { return m.Community == t[3] }),
+								SNMPCommunityMap{t[3], t[5]})
+							return nil
+						}).key(4))))))
+	g[modeGlobal].children = append(g[modeGlobal].children, root, maps)
 }
 
-// keyTerminals gives every line under n the key length k.
+// snmpAccessModes are "ro" and "rw" of a community.
+func snmpAccessModes() []*cliNode {
+	return []*cliNode{
+		kw("ro", "Read-only access", aclTail(snmpCommunityApply)...).set(snmpCommunityApply),
+		kw("rw", "Read-write access (contact, name, location, ifAdminStatus, ifAlias)", aclTail(snmpCommunityApply)...).set(snmpCommunityApply),
+	}
+}
+
+func snmpViewApply(b *iosB, t []string) error {
+	v := SNMPViewRule{Name: t[2], OID: t[3], Excluded: t[4] == "excluded"}
+	f, err := parseViewOID(v.OID)
+	if err != nil {
+		return err
+	}
+	s := b.snmp()
+	s.Views = append(slices.DeleteFunc(s.Views, func(x SNMPViewRule) bool {
+		o, err := parseViewOID(x.OID)
+		return err == nil && x.Name == v.Name && o.String() == f.String()
+	}), v)
+	return nil
+}
+
+// keyTerminals gives every line under n the key length k, where it has none.
 func keyTerminals(n *cliNode, k int) {
-	if n.apply != nil {
+	if n.apply != nil && n.keyLen == 0 {
 		n.keyLen = k
 	}
 	for _, c := range n.children {
@@ -271,11 +368,38 @@ func renderSNMP(w func(depth int, f string, a ...any), c *Config) {
 		}
 		return out
 	}
+	for _, v := range s.Views {
+		w(0, "snmp-server view %s %s %s", v.Name, v.OID, map[bool]string{false: "included", true: "excluded"}[v.Excluded])
+	}
+	for _, x := range s.Contexts {
+		w(0, "snmp-server context %s", x.Name)
+	}
 	for _, m := range s.Communities {
-		w(0, "snmp-server community %s ro%s", m.Community, acls(m.ACL, m.ACL6))
+		view, mode := "", "ro"
+		if m.View != "" {
+			view = "view " + m.View + " "
+		}
+		if m.Write {
+			mode = "rw"
+		}
+		w(0, "snmp-server community %s %s%s%s", m.Community, view, mode, acls(m.ACL, m.ACL6))
+	}
+	for _, m := range s.CommunityMaps {
+		w(0, "snmp mib community-map %s context %s", m.Community, m.Context)
 	}
 	for _, g := range s.Groups {
 		line := fmt.Sprintf("snmp-server group %s v3 %s", g.Name, g.Level)
+		if g.Context != "" {
+			line += " context " + g.Context
+			if g.Prefix {
+				line += " match prefix"
+			}
+		}
+		for _, x := range []struct{ w, v string }{{"read", g.Read}, {"write", g.Write}, {"notify", g.Notify}} {
+			if x.v != "" {
+				line += " " + x.w + " " + x.v
+			}
+		}
 		if g.ACL != "" || g.ACL6 != "" {
 			line += " access" + acls(g.ACL, g.ACL6)
 		}
@@ -299,7 +423,7 @@ func renderSNMP(w func(depth int, f string, a ...any), c *Config) {
 	}
 	var snmpTraps []string
 	for _, t := range s.Traps {
-		if t != "bgp" && t != "vrrp" && t != "storm-control" {
+		if t != "bgp" && t != "vrrp" && t != "ipsla" && t != "storm-control" {
 			snmpTraps = append(snmpTraps, t)
 		}
 	}
@@ -311,6 +435,9 @@ func renderSNMP(w func(depth int, f string, a ...any), c *Config) {
 	}
 	if s.trapOn("vrrp") {
 		w(0, "snmp-server enable traps vrrp")
+	}
+	if s.trapOn("ipsla") {
+		w(0, "snmp-server enable traps ipsla")
 	}
 	if s.trapOn("storm-control") {
 		w(0, "snmp-server enable traps storm-control")

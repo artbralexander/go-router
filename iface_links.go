@@ -34,6 +34,9 @@ type linkWant struct {
 	Speed  int    `json:",omitempty"`
 	Duplex string `json:",omitempty"`
 	NoNeg  bool   `json:",omitempty"`
+	// Gateway: an EVPN anycast gateway. MAC is the fabric's, and the link-local address
+	// made from it is the only one (evpn_irb_config.go).
+	Gateway bool `json:",omitempty"`
 }
 
 func (w linkWant) eth() bool { return w.Speed != 0 || w.Duplex != "" || w.NoNeg }
@@ -43,6 +46,9 @@ func wantLinks(c *Config) map[string]linkWant {
 	out := map[string]linkWant{}
 	for _, ic := range c.Interfaces {
 		w := linkWant{Down: ic.Shutdown, MAC: ic.MACAddress, Speed: ic.Speed, Duplex: ic.Duplex, NoNeg: ic.NoNegotiation}
+		if gw, _ := c.anycastGateway(ic); gw {
+			w.MAC, w.Gateway = c.gatewayMAC(), true
+		}
 		if w != (linkWant{}) {
 			out[ic.Name] = w
 		}
@@ -98,11 +104,14 @@ type linkOps interface {
 	// linkLocal gives a device that is up its link-local address if it has none and
 	// the kernel does not make one
 	linkLocal(name string) error
+	// moveLinkLocal replaces the link-local address made from one MAC by that of another
+	moveLinkLocal(name, from, to string) error
 }
 
 type savedMAC struct {
-	index int
-	mac   string
+	index   int
+	mac     string
+	gateway bool
 }
 
 type savedEth struct {
@@ -134,6 +143,13 @@ func (k *linkKeeper) set(want map[string]linkWant, quiet map[string][]uint32, ip
 	k.mu.Lock()
 	k.want, k.quiet, k.ipv6 = want, quiet, ipv6
 	k.mu.Unlock()
+}
+
+// shut reports whether an interface is configured "shutdown".
+func (k *linkKeeper) shut(name string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.want[name].Down
 }
 
 func (k *linkKeeper) fail(name, what string, err error) {
@@ -196,6 +212,8 @@ func (k *linkKeeper) apply() {
 		if cur, ok := k.ops.get(name); ok && cur.index == old.index && cur.mac != old.mac {
 			if err := k.ops.setMAC(name, old.mac); err != nil {
 				k.fail(name, "mac-address", err)
+			} else if old.gateway {
+				_ = k.ops.moveLinkLocal(name, cur.mac, old.mac)
 			}
 		}
 	}
@@ -221,13 +239,23 @@ func (k *linkKeeper) apply() {
 		}
 		if w.MAC != "" && !strings.EqualFold(cur.mac, w.MAC) {
 			if old, saved := k.mac[name]; !saved || old.index != cur.index {
-				k.mac[name] = savedMAC{cur.index, cur.mac}
+				k.mac[name] = savedMAC{cur.index, cur.mac, w.Gateway}
 			}
 			if err := k.ops.setMAC(name, w.MAC); err != nil {
 				k.fail(name, "mac-address", err)
 			} else {
 				k.ok(name, "mac-address")
 				slog.Info("interface MAC address set", "interface", name, "mac", w.MAC)
+			}
+		}
+		if old := k.mac[name]; w.MAC != "" && old.mac != "" && old.index == cur.index && (w.Gateway || old.gateway) {
+			if w.Gateway {
+				old.gateway = true
+				k.mac[name] = old
+			}
+			// also when it is done already: a link that went down and up lost the address
+			if err := k.ops.moveLinkLocal(name, cur.mac, w.MAC); err != nil {
+				k.fail(name, "link-local address", err)
 			}
 		}
 		if w.eth() {
@@ -368,6 +396,26 @@ func (kernelLinkOps) linkLocal(name string) error {
 	}
 	slog.Info("interface has no link-local address and the kernel makes none: adding it", "interface", name, "address", ll)
 	return addrReplace(name, ll, 0, 0)
+}
+
+func (kernelLinkOps) moveLinkLocal(name, from, to string) error {
+	if v, err := readSysctl("net/ipv6/conf/" + name + "/disable_ipv6"); err != nil || strings.TrimSpace(v) != "0" {
+		return nil
+	}
+	have := linkLocalAddrs(name)
+	if hw, err := net.ParseMAC(to); err == nil {
+		if ll, ok := eui64LinkLocal(hw); ok && !slices.Contains(have, ll) {
+			if err := addrReplace(name, ll, 0, 0); err != nil {
+				return err
+			}
+		}
+	}
+	if hw, err := net.ParseMAC(from); err == nil && !strings.EqualFold(from, to) {
+		if ll, ok := eui64LinkLocal(hw); ok && slices.Contains(have, ll) {
+			return addrDelete(name, ll)
+		}
+	}
+	return nil
 }
 
 func ipCmd(args ...string) error {

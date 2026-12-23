@@ -1,7 +1,7 @@
 package main
 
 // Err-disabled ports (IOS "errdisable"). A feature that shuts a port down because of
-// what it saw there (port security, storm control, UDLD) does so through this registry,
+// what it saw there (port security, storm control, UDLD, BPDU guard) does so through this registry,
 // so that two causes on one port do not undo each other, "show interfaces status
 // err-disabled" shows every such port, and "errdisable recovery" brings them back.
 //
@@ -25,6 +25,7 @@ const (
 	errPortSec = "psecure-violation"
 	errStorm   = "storm-control"
 	errUDLD    = "udld"
+	errBPDU    = "bpduguard"
 
 	errDisDefaultInterval = 300
 )
@@ -33,6 +34,7 @@ var errDisCauses = []struct{ name, help string }{
 	{errPortSec, "Port security violation"},
 	{errStorm, "Storm control threshold exceeded, with \"storm-control action shutdown\""},
 	{errUDLD, "Unidirectional link found by UDLD"},
+	{errBPDU, "BPDU received on a port with BPDU guard"},
 }
 
 // ErrDisableConfig is "errdisable recovery ...".

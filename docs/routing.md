@@ -709,6 +709,7 @@ OSPFv3 ([ospf6_gr.go](../ospf6_gr.go), RFC 5187) share; the helper side is in
   no LSA is originated and no SPF runs while the instance is torn down. The kernel FIBs ignore
   deletions of the kept protocols' routes during the stop (`grKeptProtos`, as for BGP), and the
   marker `<api socket>.gr-ospf` / `.gr-ospf6` holds the stop time and the grace period.
+  An address family of `router ospfv3` has a marker of its own (`.gr-ospf6-ipv4` for IPv4).
 - **Restart.** At startup the router lists the main table's routes with kernel protocol 188
   (`ospf`; OSPFv3 routes use the same number, IPv6 family, as FRR's) and hands them, with the
   end of the grace period, to the starting instance. The instance runs hellos and database
@@ -723,6 +724,12 @@ OSPFv3 ([ospf6_gr.go](../ospf6_gr.go), RFC 5187) share; the helper side is in
   deletes the listed kernel routes that were not written again. Without a copy of its router
   LSA it exits once every neighbor it forms an adjacency with is full, or after a dead
   interval with none.
+  Nobody finishes the restart of a protocol or address family that was removed from the
+  configuration between the stop and the start: its kernel routes are deleted at the end of
+  startup (log line `graceful restart: no longer configured`). OSPFv2 and OSPFv3's IPv4
+  family have the same kernel protocol number, so when only one of the two is left, the
+  routes go when that one has finished. A start after the grace period deletes the kept
+  routes at once (`graceful restart: too late, starting normally`).
 - **Helper.** A helped neighbor's hellos are taken only as a sign of life: neither a missing
   1-way listing nor a changed DR/BDR changes its state or triggers an election (RFC 3623 3.2,
   as FRR does), so the segment's DR stays the restarting router. Its database description
@@ -944,7 +951,7 @@ OSPFv3 (RFC 5340) is in [ospf6.go](../ospf6.go) (neighbors, DR election, floodin
   sequence number stops replays. The kernel checksum is switched off on such an interface
   (the checksum field is zero, as FRR sends it). The implementation reproduces a Hello
   captured from FRR byte for byte (`TestOSPF6AuthFRRVector`) and interoperates with ospf6d
-  (`bash lab/ospf6auth/verify.sh`). IPsec authentication is not implemented.
+  (`bash lab/ospf6auth/verify.sh`). IPsec authentication of OSPFv3 packets (RFC 4552) is not implemented.
 - **Redistribution:** IPv6 routes are originated as AS-external LSAs, type 2 by default,
   with their route tag; the router sets the E flag in its router LSA. An ABR announces
   the ASBRs of its area and of the backbone into its other areas. Forwarding addresses and
@@ -953,9 +960,64 @@ OSPFv3 (RFC 5340) is in [ospf6.go](../ospf6.go) (neighbors, DR election, floodin
   translated.
 - **Routes:** intra > inter > E1 > E2, equal-cost multipath (up to 8). Routes enter the
   RIB with protocol `ospf6` (distance 110) and show as `O` in `show ipv6 route`.
-- **Instances:** one instance ID per process (`instance_id`, default 0).
+- **Instances:** an instance ID per interface (`ipv6 ospf 1 area 0 instance N`, default 0).
 
-Show commands: `show ipv6 ospf`, `show ipv6 ospf neighbor|interface|database|route`.
+Show commands: `show ipv6 ospf`, `show ipv6 ospf neighbor|interface|database|route`, and
+`show ospfv3` for every instance.
+
+### OSPFv3 address families
+
+OSPFv3 carries IPv4 as well (RFC 5838): `router ospfv3 N` with `address-family ipv4
+unicast` and `address-family ipv6 unicast`
+([configuration.md](configuration.md#ospfv3-address-families)). Use it to run one IGP for
+both protocols, over links that need no more than link-local IPv6 between the routers.
+The engine's part is [ospf6_af.go](../ospf6_af.go); the model, and how it resolves into
+instances, [ospfv3_config.go](../ospfv3_config.go).
+
+- **One instance per family and table.** Both run the code above, side by side on the
+  same interfaces, and the instance ID in every packet tells them apart: 0-31 is IPv6
+  unicast, 64-95 IPv4 unicast (32-63 and 96-127, multicast, are not used). A problem in
+  one family leaves the other's adjacencies alone. The price is two hellos per link.
+- **Packets are IPv6 in both**, between link-local addresses. An interface needs IPv6
+  for OSPFv3 to carry IPv4.
+- **AF-bit.** Hellos, database descriptions and LSAs carry the AF-bit (options
+  0x000100). An IPv4 instance ignores neighbors without it; IPv6 accepts them, so plain
+  RFC 5340 routers (FRR) keep working. An IPv6 instance configured with an instance ID
+  above 31 does not set the bit and is what it was before RFC 5838.
+- **IPv4 in LSAs:** prefixes of up to 32 bits in one word; addresses (the next hop in the
+  link LSA, forwarding addresses) in the first four of the sixteen bytes. The V6-bit is
+  for IPv6 only. Prefixes longer than /32 are ignored in an IPv4 instance.
+- **Next hops** of IPv4 routes come from the neighbor's link LSA, which holds the first
+  IPv4 address of its interface. It need not be in one of our subnets: the route is then
+  installed `onlink`. An unnumbered link (a borrowed /32) works the same way. BIRD does
+  this only when its own address on the link is a /32: with different subnets on the two
+  ends it has no routes through us.
+- **A neighbor without IPv4 on the link** announces 0.0.0.0, and we use its IPv6
+  link-local address as the next hop of the IPv4 routes (`via inet6 fe80::...`), which
+  Linux and VPP forward. RFC 5838 leaves this case open, and others may not do it: BIRD
+  drops the routes through a router without IPv4 on the link. Give both ends an address,
+  or borrow a loopback's with `ip unnumbered`.
+- **MTU.** Database descriptions carry the IPv4 MTU in an IPv4 instance and set the
+  M6-bit when the IPv6 MTU differs (section 2.7). The neighbor's IPv6 MTU, which it may
+  send in a link-local signalling block, is not read.
+- **Routes** have the RIB protocol `ospf6`, code `O` and distance 110. **Beside OSPFv2:**
+  at the same distance a prefix that both know goes through OSPFv2, whatever the metrics,
+  which do not compare; `distance 109` in the address family turns that around for a
+  migration. LDP binds labels to OSPFv3's IPv4 routes as to any IGP's.
+- **BFD** runs between the link-local addresses, one session for both families.
+- **Graceful restart**, both sides, works per family. The kernel does not tell OSPFv2's
+  IPv4 routes from OSPFv3's: with both restarting, stale ones go when both are done.
+  With BIRD as the helper, a restart that is over within about two seconds can still
+  interrupt traffic for some seconds: BIRD may recompute its routes while the adjacency
+  is not Full, or see the old BFD session time out when it no longer helps. FRR as
+  another neighbor on the LAN needs `graceful-restart helper enable`, or its new LSAs end
+  BIRD's help (strict LSA checking).
+- **Not there:** virtual links (RFC 5838 has none for IPv4), multicast families, the
+  IPv6 MTU TLV.
+
+Tested against BIRD 2, which implements RFC 5838 (FRR does not), as DR and not, on a LAN
+and a point-to-point link, with areas and externals in both directions:
+`bash lab/ospf6af/verify.sh` ([operations.md](operations.md#ospfv3-address-family-lab)).
 
 ## IS-IS
 
@@ -1072,35 +1134,125 @@ that all have the same addresses, in two VRFs and the default table.
 
 IPv4 PIM-SM (RFC 7761) with IGMPv2/v3 for receivers, forwarding through the kernel's
 multicast routing (`MRT_*`, `/proc/net/ip_mr_cache`). Enable it with `ip multicast-routing`
-and `ip pim sparse-mode` on each interface.
+and `ip pim sparse-mode` on each interface. Off by default.
 
 - **Neighbors and DR:** hellos with holdtime, DR priority, generation ID and LAN prune
   delay; DR election by priority, then address (by address alone when any neighbor omits the
-  priority option); a restarted neighbor is detected by its generation ID.
-- **Rendezvous points:** static, per group range (`ip pim rp-address A.B.C.D [group-list
-  PREFIX]`, the longest range wins). No BSR, Auto-RP, anycast RP or bidirectional PIM.
+  priority option); a restarted neighbor is detected by its generation ID. An interface that
+  appears, disappears or changes its address joins, leaves or restarts by itself, without
+  touching the others.
+- **Rendezvous points:** static, from a bootstrap router, or from Auto-RP, see
+  [below](#how-a-group-gets-its-rp).
 - **Trees:** `(*,G)` shared tree toward the RP, `(S,G)` source trees, and `(S,G,rpt)` prunes.
-  A last-hop router switches to the shortest-path tree on the first packet (as FRR does by
-  default) and prunes the source from the shared tree. Joins refresh every 60 s with a 210 s
+  A last-hop router switches to the shortest-path tree on the first packet (IOS and FRR do
+  the same) and prunes the source from the shared tree; `ip pim spt-threshold infinity`
+  keeps it on the shared tree. Joins refresh every 60 s with a 210 s
   holdtime (`ip pim join-prune-interval`, `ip pim keep-alive-timer`). On shared links a prune
   to another router's upstream is overridden with a join when we still need the traffic.
+- **Assert:** when two routers forward the same packet onto one link, they compare their
+  route to the source (or to the RP for the shared tree): the lower administrative distance
+  wins, then the lower metric, then the higher address. The loser stops forwarding onto that
+  link, and routers behind the link send their Joins to the winner. The winner repeats its
+  Assert before the 180 s of the loser end, and cancels it when it stops forwarding.
+  `show ip pim assert` lists both kinds. FRR 10.2.1 does not take part for a
+  directly connected SSM source: next to an FRR router on the source's own LAN, both may
+  forward and receivers get SSM packets twice. An FRR 10.2.1 router that loses an Assert
+  also keeps forwarding until a router behind the link prunes it. bgprouter sends that prune;
+  FRR does not, so with FRR both as the loser and as the router that had joined it the link
+  carries two copies. If all downstream routers have the same next hop towards the
+  source, only one router forwards and no Assert is needed.
 - **SSM:** 232.0.0.0/8 by default (`ip pim ssm range`). Source-specific IGMPv3 reports
   create `(S,G)` joins with no RP and no register.
 - **Register:** a first-hop router registers sources to the RP through the kernel's register
-  VIF, honours Register-Stop, suppresses for 60 s and probes with null registers 5 s before
+  VIF, honours Register-Stop, suppresses for about 60 s (a random time, so that many sources
+  do not probe at once) and probes with null registers 5 s before
   it ends. The RP replies with Register-Stop when it has no receivers or once the source
   reaches it natively. The kernel decapsulates registers; the daemon only steers the entry.
-- **IGMP:** querier election (lowest address), general queries every 125 s, group-specific
-  queries on leave, IGMPv2 reports and leaves, IGMPv3 INCLUDE/EXCLUDE records (sources
-  honoured in INCLUDE mode). `ip igmp version 2|3`, `ip igmp query-interval`.
-- **RPF:** the IPv4 multicast BGP table (SAFI 2) is consulted first, then the unicast RIB.
-- **Not implemented:** assert, state refresh, bootstrap router, IPv6 (PIM6/MLD), VRFs, and
-  multi-access LAN hello options beyond the prune override.
+- **IGMP:** querier election (lowest address), general queries every 125 s (IOS uses 60;
+  `ip igmp query-interval`), group- and source-specific queries on leave, IGMPv2 reports
+  and leaves, and the full IGMPv3 state table of RFC 3376: sources in INCLUDE mode, blocked
+  sources in EXCLUDE mode, both with their own timers. An interface keeps at most 10000
+  groups and the instance 100000 multicast routes.
+- **RPF:** the IPv4 multicast BGP table (SAFI 2) is consulted first (default table only),
+  then the unicast RIB. Among equal-cost paths the first one with a PIM neighbor is used.
+- **Not implemented:** bidirectional PIM (its ranges in bootstrap messages are ignored),
+  MSDP, dense mode and with it state refresh, join suppression (every router sends its own
+  periodic Joins, which RFC 7761 allows), `ip mroute`, `ip pim accept-register`,
+  `ip igmp join-group` and `static-group`, and IPv6 (PIM6/MLD).
 
-Show commands: `show ip pim neighbor`, `show ip pim interface`, `show ip pim rp mapping`,
-`show ip mroute`, `show ip igmp groups`, `show ip igmp interface`. Verified against FRR
-pimd in the lab: neighbors, an RP on either router, register, shortest-path switchover and
-IGMP reports from a host.
+### How a group gets its RP
+
+In this order; within one kind the longest matching group range wins:
+
+1. A static RP (`ip pim rp-address`). **This differs from IOS**, where a learned RP comes
+   first unless the line says `override`. Here a router set up with static RPs never follows
+   whoever claims to be a bootstrap router; `override` is accepted and changes nothing. FRR
+   does the same.
+2. Auto-RP, when `ip pim autorp listener` or one of the Auto-RP roles is configured.
+3. The bootstrap router (BSR, RFC 5059): among the RPs of the range the lowest priority
+   value, then the highest hash of group and RP, then the highest address.
+
+`show ip pim rp mapping` lists everything known, `show ip pim rp-hash GROUP` what is used.
+
+**Bootstrap router.** Every PIM router takes part without any configuration: it accepts the
+RP-set only from the RPF neighbor toward the BSR and floods it on, and sends it to a neighbor
+that has just started. Two roles need a line:
+
+- `ip pim bsr-candidate IF [HASH-LENGTH [PRIORITY]]`: the highest priority wins the election,
+  then the highest address. When the BSR is silent for 130 s, the next candidate takes over;
+  a BSR that loses its role by configuration or shutdown says so, and the others elect at once.
+- `ip pim rp-candidate IF [group-list X] [interval S] [priority P]`: announces this router
+  as an RP to the BSR, by default for 224.0.0.0/4 every 60 s. Removing it withdraws it.
+
+`ip pim bsr-border` on an interface keeps bootstrap messages from crossing it, at the edge of
+the PIM domain. The hash length spreads groups over several RPs: with 30, four consecutive
+groups share an RP; with 0 (default, as on IOS) all groups use the same one.
+FRR 10.2.1 seems to hash the range instead of the group (seen in the lab): with a hash length above 0 it takes
+another RP than this router (and IOS) for part of the groups, and those are not delivered.
+With FRR in the domain, give the candidate RPs of a range different priorities, or make the
+hash length 0. FRR as the BSR always announces 30.
+
+**Auto-RP** (Cisco's older protocol): RPs announce themselves to 224.0.1.39
+(`ip pim send-rp-announce`), mapping agents publish the choice (highest address) to
+224.0.1.40 (`ip pim send-rp-discovery`). With any Auto-RP line, those two groups are flooded
+in dense mode, so every router on the way needs at least `ip pim autorp listener`. A deny
+line in the group list is announced as a negative range: its groups get no RP.
+Auto-RP uses UDP port 496, opened by the firewall's automatic rules.
+
+**Anycast RP** (RFC 4610): several routers have the same RP address, usually on a loopback,
+and the unicast routing leads each router to the nearest one. The members tell each other
+about active sources with Registers:
+
+```
+interface Loopback1
+ ip address 10.9.9.9 255.255.255.255     ! the shared address, on every member
+ ip pim sparse-mode
+ip pim rp-address 10.9.9.9
+ip pim anycast-rp 10.9.9.9 10.0.0.1      ! one line per member, this router included
+ip pim anycast-rp 10.9.9.9 10.0.0.2
+```
+
+The syntax is NX-OS's; IOS XE has no such command and uses MSDP instead. A Register from a
+member is never passed on again, so the lists must name every member. When a member dies,
+the unicast routing moves its routers to another one, and their next Joins and Registers go
+there.
+
+### Multicast in VRFs
+
+`ip multicast-routing vrf NAME` starts an instance of its own for a VRF: interfaces, RPs
+(`ip pim vrf NAME ...`), the BSR and Auto-RP, the RPF lookups and the forwarding table are the
+VRF's. The interface lines are the same as in the default table. The kernel keeps a multicast
+table per VRF (it needs `CONFIG_IP_MROUTE_MULTIPLE_TABLES`); its number is that of the
+VRF's routing table (`ip mroute show table N`). Traffic is never forwarded between VRFs.
+
+An `ip pim` line on an interface of a VRF **without** `ip multicast-routing vrf NAME` stays
+with the default instance, as in 0.3.0 and earlier, where it cannot forward to other interfaces; the
+log says so.
+
+Show commands: `show ip pim [vrf NAME] neighbor | interface | rp [mapping] | rp-hash |
+bsr-router | assert`, `show ip mroute [vrf NAME] [GROUP [SOURCE] | count]`,
+`show ip igmp [vrf NAME] groups [detail] | interface`. The flags of `show ip mroute` are
+those of IOS. `lab/multicast` runs all of this with real streams against FRR's pimd.
 
 ### BFD startup for BGP
 
@@ -1113,6 +1265,8 @@ Use a trusted validating cache on loopback or an isolated management path. The r
 For received IPv4 and IPv6 unicast routes, including labeled unicast, the router checks the origin AS before inbound policy. A covering record authorizing both origin and prefix length yields valid. A covered route with no authorization is invalid. AS zero never authorizes an origin. Routes without covering data are not-found. Only invalid routes are dropped by reject-invalid. This means routes can be accepted before initial sync and after cache expiry.
 
 With several caches (`bgp rpki server`), each has its own session and its own records. BGP validates against the union of the synchronized caches of the best (lowest) preference, so two caches of equal preference back each other up without either one's withdrawals hiding the other's records; when all of them are down the next preference is used, and when no cache is connected the best preference with unexpired data. The switch is immediate and only routes whose state changes are imported again. The log line `RPKI caches in use` names the caches after each change.
+
+A cache that closes the connection or cannot be reached is tried again after 1 second, then after 2, 4 and so on up to a minute, so one that restarts is used again at once. A cache that lost its session (after a restart it answers `corrupt data` to the old session ID) is asked for the whole table just as soon; its records are not used until they have arrived. After any other error report or malformed answer the router waits for the cache's Retry Interval (30 seconds before the first answer).
 
 A completed End-of-Data replaces the active records. Serial queries and notifications update them. Incomplete batches never replace the current snapshot. A lost connection leaves the data in use until its Expire Interval; a protocol error (malformed or inconsistent records, or an Error Report of the cache) ends its use at once, and the cache is sent an Error Report. A route-map can match the state with `match rpki valid|invalid|not-found`. The router retains the received paths (including ADD-PATH IDs) for revalidation, so allow memory for a second route index, even for rejected paths. VPN and EVPN routes are outside the validation scope.
 
@@ -1272,6 +1426,18 @@ invalid. Compare with `show ip bgp rpki aspa customer ASN`.
 
 Code: [aspa.go](../aspa.go), [bgp_role.go](../bgp_role.go), [rpki_rtr.go](../rpki_rtr.go). Lab:
 [lab/aspa](../lab/aspa/verify.sh) (FRR for the roles, caches of three RTR versions).
+
+**StayRTR** 0.6.4 is tested in [lab/stayrtr](../lab/stayrtr/verify.sh): origin validation in
+RTR versions 1 and 0, 600,000 records, live changes, a restart of the cache and the change to
+another cache. It serves no ASPA records: it refuses RTR version 2, and started with
+`-protocol 2` it answers in version 0. Leave `-protocol` out, and use a cache that speaks
+version 2 for ASPA.
+
+**RTRTR** 0.3.3 is such a cache, tested in [lab/rtrtr](../lab/rtrtr/verify.sh): RTR version 2
+with ASPA records from a JSON file, records added, changed and removed while the session is
+up, a restart, and paths of FRR that turn valid, invalid and unknown accordingly. RTRTR
+repeats the providers when it withdraws an ASPA record, which the draft forbids; bgprouter
+ignores the list and removes the record.
 
 ### FlowSpec
 

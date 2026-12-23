@@ -276,7 +276,7 @@ func TestPlanMoveBetweenBridges(t *testing.T) {
 
 func TestParseKernelJSON(t *testing.T) {
 	links, err := parseIPLinks([]byte(`[{"ifindex":1,"ifname":"lo"},{"ifname":"sw0","ifalias":"bgprouter-l2","linkinfo":{"info_kind":"bridge"}},
-	 {"ifname":"po1","master":"sw0","linkinfo":{"info_kind":"bond","info_data":{"mode":"802.3ad","lacp_rate":"fast","xmit_hash_policy":"layer2+3"}}}]`))
+	 {"ifname":"po1","master":"sw0","linkinfo":{"info_kind":"bond","info_data":{"mode":"802.3ad","ad_lacp_rate":"fast","xmit_hash_policy":"layer2+3"}}}]`))
 	if err != nil {
 		t.Fatal(err)
 	}

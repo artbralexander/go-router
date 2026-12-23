@@ -291,7 +291,7 @@ func (k *chCollector) igp(s *chSnapshot, c *Config) {
 		}
 		s.Conds = append(s.Conds, chIGPConds(proto, vrf, as)...)
 	}
-	inst := func(vrf string, o *OSPF, o6 *OSPF6, i *ISIS) {
+	inst := func(vrf string, o *OSPF, o6, o6v4 *OSPF6, i *ISIS) {
 		if o != nil {
 			ifs, as := o.adjStates()
 			add("OSPF", vrf, ifs, as)
@@ -300,15 +300,19 @@ func (k *chCollector) igp(s *chSnapshot, c *Config) {
 			ifs, as := o6.adjStates()
 			add("OSPFv3", vrf, ifs, as)
 		}
+		if o6v4 != nil { // its adjacencies are apart from the IPv6 ones (ospf6_af.go)
+			ifs, as := o6v4.adjStates()
+			add("OSPFv3-IPv4", vrf, ifs, as)
+		}
 		if i != nil {
 			ifs, as := i.adjStates()
 			add("IS-IS", vrf, ifs, as)
 		}
 	}
-	inst("", k.r.ospf, k.r.ospf6, k.r.isis)
+	inst("", k.r.ospf, k.r.ospf6, k.r.ospf6v4, k.r.isis)
 	for vrf, h := range k.r.vrfIGPs {
 		if h != nil {
-			inst(vrf, h.ospf, h.ospf6, h.isis)
+			inst(vrf, h.ospf, h.ospf6, h.ospf6v4, h.isis)
 		}
 	}
 }
@@ -377,7 +381,7 @@ func (k *chCollector) links(s *chSnapshot, c *Config) {
 func (k *chCollector) wan(s *chSnapshot, c *Config) {
 	h := k.r.haState()
 	h.mu.Lock()
-	m, v := h.mwan, h.vrrp
+	m, v, hs := h.mwan, h.vrrp, h.hsrp
 	h.mu.Unlock()
 	if m != nil {
 		s.Conds = append(s.Conds, chWANConds(m.uplinkStates())...)
@@ -389,10 +393,10 @@ func (k *chCollector) wan(s *chSnapshot, c *Config) {
 		s.Conds = append(s.Conds, chCond{Group: "wan", Object: n, Interface: n, VRF: c.interfaceVRF(n), Bad: !lease, Severity: sevError,
 			Problem: "WAN interface " + n + " has no DHCP lease", Good: "WAN interface " + n + " has a DHCP lease"})
 	}
-	if v != nil {
-		for _, g := range v.status("") {
-			who := fmt.Sprintf("VRRP group %d (%s) on %s", g.ID, g.Family, g.Interface)
-			s.Conds = append(s.Conds, chCond{Group: "vrrp", Object: fmt.Sprintf("%s/%d/%s/split-brain", g.Interface, g.ID, g.Family), Interface: g.Interface,
+	if v != nil || hs != nil {
+		for _, g := range append(v.status(""), hs.redundancy()...) {
+			who := fmt.Sprintf(orStr(g.Protocol, "VRRP")+" group %d (%s) on %s", g.ID, g.Family, g.Interface)
+			s.Conds = append(s.Conds, chCond{Group: "vrrp", Object: fmt.Sprintf("%s%s/%d/%s/split-brain", chFHRP(g.Protocol), g.Interface, g.ID, g.Family), Interface: g.Interface,
 				Bad: g.SplitBrain || g.SyncSplitBrain, Severity: sevCritical,
 				Problem: who + ": split brain, another router is master too", Good: who + ": one master again"})
 		}
@@ -546,8 +550,15 @@ func chCertConds(c *Config, now time.Time) []chCond {
 				continue
 			}
 			who := fmt.Sprintf("The %s of trustpoint %s (%s)", map[bool]string{true: "CA certificate", false: "certificate"}[x.Usage == "ca"], x.TrustPoint, x.Subject)
-			left := end.Sub(now)
-			cd := chCond{Group: "certificate", Object: obj, Bad: left < time.Duration(limit)*24*time.Hour, Severity: sevWarning,
+			left, warn := end.Sub(now), time.Duration(limit)*24*time.Hour
+			if t := c.trustPoint(x.TrustPoint); t != nil && x.Usage == "certificate" && t.Enrollment == "acme" && t.AutoEnroll != 0 {
+				// It renews itself, and may live shorter than the limit: a problem only when
+				// the renewal is well overdue.
+				if start, err := time.Parse(time.RFC3339, x.NotBefore); err == nil {
+					warn = min(warn, end.Sub(start)/6, end.Sub(start)*time.Duration(100-t.AutoEnroll)/200)
+				}
+			}
+			cd := chCond{Group: "certificate", Object: obj, Bad: left < warn, Severity: sevWarning,
 				Problem: fmt.Sprintf("%s expires in %d days, on %s", who, int(left.Hours()/24), end.UTC().Format("2006-01-02")),
 				Good:    who + " was renewed, it is valid until " + end.UTC().Format("2006-01-02")}
 			if left <= 0 {

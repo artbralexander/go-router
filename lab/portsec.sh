@@ -111,12 +111,48 @@ echo "== link loss forgets learned addresses =="
 ip -n h1 link set eth0 down
 sleep 3
 check "only the configured address is left on p1" sh -c '[ "$(bgprouter cli -c "show port-security address" | grep -c " p1$")" = 1 ]'
-# before the link is up: otherwise a frame with the old address may take the one free place
+# the address first: with the link up, h1's IPv6 would send from the old one, which would
+# then take the only free place (rightly)
 ip -n h1 link set eth0 address 02:00:00:00:01:03
 ip -n h1 link set eth0 up
 ip neigh flush dev vlan10
 wait_for 10 "a new address is learned after the link returns" pingr h1
 cli_addr() { bgprouter cli -c "show port-security address"; }; cli_addr | sed "s/^/    /" # which addresses hold the places
+
+echo "== together with the LAN guard on the same port =="
+# the guard (docs/lan-guard.md) sees a frame first, port security what it lets through
+violations() { cli "show port-security interface p1" | sed -n 's/^Security Violation Count *: *//p'; }
+secure() { cli "show port-security address" | grep -c " p1$"; }
+drops() { cli "show first-hop-security statistics" | tr -s ' ' | grep -Eq "p1 vlan 10 [0-9]+ $1"; }
+conf "ip dhcp snooping" "ip dhcp snooping vlan 10" "ip arp inspection vlan 10" \
+	"ip source binding 0200.0000.0103 vlan 10 10.10.0.11 interface p1" \
+	"interface p1" "ip verify source port-security" "interface p2" "ip arp inspection trust" "interface p3" "ip arp inspection trust"
+wait_for 10 "the guard is on the port" sh -c 'tc filter show dev p1 ingress | grep -q bgprouter_guard'
+check "and port security still is" nft list set bridge bgprouter_portsec s0
+ip neigh flush dev vlan10
+check "h1 passes both" pingr h1
+check "the other ports work" pingr h3
+v=$(violations) s=$(secure)
+ip -n h1 addr add 10.10.0.77/24 dev eth0
+check "a secure address with another IP address: the guard drops it" sh -c '! ip netns exec h1 ping -c2 -i0.2 -W1 -I 10.10.0.77 10.10.0.1'
+ip -n h1 addr del 10.10.0.77/24 dev eth0
+check "... which is no port security violation" test "$(violations)" = "$v"
+mac h1 02:00:00:00:01:09
+check "a configured secure address without a binding: the guard drops it" sh -c '! ip netns exec h1 ping -c2 -i0.2 -W1 10.10.0.1'
+mac h1 02:00:00:00:01:0a
+ip netns exec h1 ping -c2 -i0.2 -W1 10.10.0.1 >/dev/null 2>&1
+check "frames the guard drops take no place among the secure addresses" test "$(secure)" = "$s"
+# IPv6 is not guarded here: such a frame reaches port security, which refuses the address
+ip netns exec h1 ping -6 -c2 -i0.2 -W1 ff02::1%eth0 >/dev/null 2>&1
+sleep 1
+check "what the guard lets through is still a violation (count $v -> $(violations))" test "$(violations)" -gt "$v"
+check "show first-hop-security statistics counts the guard's drops" drops "[a-zA-Z]"
+mac h1 02:00:00:00:01:03
+check "h1's own address passes again" pingr h1
+conf "no ip dhcp snooping" "no ip dhcp snooping vlan 10" "no ip arp inspection vlan 10" \
+	"no ip source binding 0200.0000.0103 vlan 10 10.10.0.11 interface p1" \
+	"interface p1" "no ip verify source port-security" "interface p2" "no ip arp inspection trust" "interface p3" "no ip arp inspection trust"
+wait_for 10 "without the guard, port security stays" sh -c '! tc filter show dev p1 ingress | grep -q bgprouter_guard && nft list set bridge bgprouter_portsec s0'
 
 echo "== live change and removal =="
 conf "interface p1" "switchport port-security maximum 3"

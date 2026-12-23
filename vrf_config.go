@@ -16,10 +16,12 @@ type VRFConfig struct {
 	RouteTargets []string      `json:"route_targets,omitempty"`
 	ImportRT     []string      `json:"import_rt,omitempty"`
 	ExportRT     []string      `json:"export_rt,omitempty"`
-	VNI          uint32        `json:"vni,omitempty"`   // L3VNI: EVPN type-5 routes, symmetric IRB
-	Label        uint32        `json:"label,omitempty"` // MPLS VPN label (default 1000 + position)
+	VNI          uint32        `json:"vni,omitempty"`              // L3VNI: EVPN type-5 routes, symmetric IRB
+	HostRoutes   bool          `json:"evpn_host_routes,omitempty"` // "evpn host-routes": install type-2 host routes (evpn_irb_config.go)
+	Label        uint32        `json:"label,omitempty"`            // MPLS VPN label (default 1000 + position)
 	ImportMap    string        `json:"import_map,omitempty"`
 	ExportMap    string        `json:"export_map,omitempty"`
+	SNMPContext  string        `json:"snmp_context,omitempty"` // "snmp context NAME" (snmp_vacm.go)
 	StaticRoutes []StaticRoute `json:"static_routes,omitempty"`
 	BGP          *VRFBGPConfig `json:"bgp,omitempty"`
 	WG           *VRFWGConf    `json:"wireguard_overlay,omitempty"` // WireGuard mesh (wgmesh_config.go)
@@ -27,6 +29,8 @@ type VRFConfig struct {
 	OSPF  *OSPFConfig  `json:"ospf,omitempty"`
 	OSPF6 *OSPF6Config `json:"ospf6,omitempty"`
 	ISIS  *ISISConfig  `json:"isis,omitempty"`
+	// Multicast routing in the VRF (pim_unit.go)
+	PIM *PIMConfig `json:"pim,omitempty"`
 }
 
 // VRFBGPConfig is "address-family ipv4|ipv6 vrf NAME" under router bgp.

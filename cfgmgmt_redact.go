@@ -26,7 +26,10 @@ import (
 // first group. The text is the line without its indentation.
 var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^username \S+ secret (.+)$`),
-	regexp.MustCompile(`^username \S+ privilege \d+ secret (.+)$`),               // system area: web users
+	regexp.MustCompile(`^username \S+ privilege \d+ secret (.+)$`), // system area: web users
+	regexp.MustCompile(`^username \S+ view \S+ secret (.+)$`),      // roles (roles.go)
+	regexp.MustCompile(`^enable secret (?:level \d+ )?(.+)$`),
+	regexp.MustCompile(`^secret (.+)$`),                                          // parser view
 	regexp.MustCompile(`^ntp authentication-key \d+ (?:md5|sha1|sha256) (\S+)$`), // system area
 	regexp.MustCompile(`^neighbor \S+ password (.+)$`),
 	regexp.MustCompile(`^neighbor \S+ tcp-ao \S+ \d+ \d+ (\S+)$`),
@@ -35,9 +38,11 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^mpls ldp neighbor \S+ password (.+)$`),
 	regexp.MustCompile(`^ip ospf authentication-key (.+)$`),
 	regexp.MustCompile(`^ip ospf message-digest-key \d+ md5 (.+)$`),
-	regexp.MustCompile(`^area \S+ virtual-link \S+ (?:.* )?authentication-key (\S+)$`),
-	regexp.MustCompile(`^area \S+ virtual-link \S+ (?:.* )?message-digest-key \d+ md5 (\S+)$`),
+	regexp.MustCompile(`^area \S+ (?:virtual-link \S+|sham-link \S+ \S+) (?:.* )?authentication-key (\S+)$`),
+	regexp.MustCompile(`^area \S+ (?:virtual-link \S+|sham-link \S+ \S+) (?:.* )?message-digest-key \d+ md5 (\S+)$`),
+	regexp.MustCompile(`^area \S+ sham-link \S+ \S+ (?:.* )?authentication key-id \d+ hash-algo \S+ key (\S+)$`),
 	regexp.MustCompile(`^ipv6 ospf authentication key-id \d+ hash-algo \S+ key (\S+)$`),
+	regexp.MustCompile(`^ospfv3 (?:\d+ )?(?:ipv[46] )?authentication key-id \d+ hash-algo \S+ key (\S+)$`), // ios_ospfv3.go
 	regexp.MustCompile(`^(?:area-password|domain-password|isis password) \S+ (\S+)(?: key-id \d+)?$`),
 	regexp.MustCompile(`^key \S+ hmac-\S+ (\S+)$`), // ip ddns update method: TSIG
 	// ip ddns update method: the password in an HTTP update URL (only in IOS text; the
@@ -50,14 +55,17 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^snmp-server host \S+ (?:vrf \S+ )?(?:traps|informs) version 2c (\S+)(?: udp-port \d+)?$`),
 	regexp.MustCompile(`^conntrack sync key (\S+)$`),                                                 // HA (ctsync.go)
 	regexp.MustCompile(`^config sync key (\S+)$`),                                                    // HA (cfgsync.go)
+	regexp.MustCompile(`^standby (?:\d+ )?authentication md5 key-string (\S+)(?: timeout \d+)?$`),    // HSRP (ios_hsrp.go)
 	regexp.MustCompile(`^ip nhrp authentication (\S+)$`),                                             // tunnels (nhrp.go)
 	regexp.MustCompile(`^path [a-z]+://[^/@:\s]*:([^/@\s]+)@\S*(?: vrf \S+)?(?: include-secrets)?$`), // archive remote backup (cfgmgmt_backup.go)
 	regexp.MustCompile(`^key-string (.+)$`),                                                          // protocols area: key chain (keychain.go)
 	regexp.MustCompile(`^key (\S+)$`),                                                                // AAA area: radius server / tacacs server key (ios_aaa.go)
 	regexp.MustCompile(`^username \S+ password (?:0 )?(\S+)$`),                                       // PPPoE server users (pppoe_server.go)
+	regexp.MustCompile(`^pre-shared-key (?:local |remote )?(?:hex )?(\S+)$`),                         // IPsec: crypto ikev2 keyring (ios_ipsec.go)
 	regexp.MustCompile(`^authentication bearer (\S+)$`),                                              // lists from URLs (listfetch.go)
 	regexp.MustCompile(`^authentication (?:basic|header|query) \S+ (.+)$`),
-	regexp.MustCompile(`^ppp chap password (?:0 )?(\S+)$`), // PPPoE client secret (pppoe_server.go)
+	regexp.MustCompile(`^ppp chap password (?:0 )?(\S+)$`),         // PPPoE client secret (pppoe_server.go)
+	regexp.MustCompile(`^enrollment protocol acme eab \S+ (\S+)$`), // PKI: ACME external account (ios_pki.go)
 	// alerts (callhome.go): the path of a webhook usually is its credential
 	regexp.MustCompile(`^mail-server \S+ .*\bpassword (\S+)$`),
 	regexp.MustCompile(`^destination address http [a-z]+://[^/\s]+/(\S+)$`),
@@ -76,23 +84,28 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(OSPF6Auth{}):      {"Key"},
 	reflect.TypeOf(ISISAuth{}):       {"Key"},
 	reflect.TypeOf(DDNSUpdate{}):     {"Secret"},
-	reflect.TypeOf(NTPKey{}):         {"Secret"},               // system area
-	reflect.TypeOf(WebUser{}):        {"Password"},             // system area
-	reflect.TypeOf(SNMPUser{}):       {"AuthPass", "PrivPass"}, // monitoring
-	reflect.TypeOf(SNMPHost{}):       {"Community"},            // monitoring
-	reflect.TypeOf(CTSyncConfig{}):   {"Key"},                  // HA (ctsync.go)
-	reflect.TypeOf(CfgSyncConfig{}):  {"Key"},                  // HA (cfgsync.go)
-	reflect.TypeOf(NHRPConfig{}):     {"Auth"},                 // tunnels (nhrp.go)
-	reflect.TypeOf(RadiusServer{}):   {"Key"},                  // AAA area
-	reflect.TypeOf(TacacsServer{}):   {"Key"},                  // AAA area
-	reflect.TypeOf(CfgMgmtConfig{}):  {"BackupPassword"},       // archive remote backup
-	reflect.TypeOf(KeyChainKey{}):    {"KeyString"},            // key chain (keychain.go)
-	reflect.TypeOf(ListAuth{}):       {"Secret"},               // lists from URLs (listfetch.go)
-	reflect.TypeOf(PPPUser{}):        {"Password"},             // PPPoE server users (pppoe_server.go)
-	reflect.TypeOf(PPPoEConfig{}):    {"Password"},             // PPPoE client secret (pppoe_server.go)
-	reflect.TypeOf(CHMailServer{}):   {"Password"},             // alerts (callhome.go)
-	reflect.TypeOf(CHHTTP{}):         {"Path", "Token"},        // alerts: a webhook's path is its credential
-	reflect.TypeOf(CHHeader{}):       {"Value"},                // alerts
+	reflect.TypeOf(NTPKey{}):         {"Secret"},                       // system area
+	reflect.TypeOf(WebUser{}):        {"Password"},                     // system area
+	reflect.TypeOf(SNMPUser{}):       {"AuthPass", "PrivPass"},         // monitoring
+	reflect.TypeOf(SNMPHost{}):       {"Community"},                    // monitoring
+	reflect.TypeOf(CTSyncConfig{}):   {"Key"},                          // HA (ctsync.go)
+	reflect.TypeOf(CfgSyncConfig{}):  {"Key"},                          // HA (cfgsync.go)
+	reflect.TypeOf(NHRPConfig{}):     {"Auth"},                         // tunnels (nhrp.go)
+	reflect.TypeOf(RadiusServer{}):   {"Key"},                          // AAA area
+	reflect.TypeOf(TacacsServer{}):   {"Key"},                          // AAA area
+	reflect.TypeOf(CfgMgmtConfig{}):  {"BackupPassword"},               // archive remote backup
+	reflect.TypeOf(KeyChainKey{}):    {"KeyString"},                    // key chain (keychain.go)
+	reflect.TypeOf(ListAuth{}):       {"Secret"},                       // lists from URLs (listfetch.go)
+	reflect.TypeOf(PPPUser{}):        {"Password"},                     // PPPoE server users (pppoe_server.go)
+	reflect.TypeOf(IKEPeer{}):        {"Key", "KeyLocal", "KeyRemote"}, // IPsec: crypto ikev2 keyring (ipsec_config.go)
+	reflect.TypeOf(PPPoEConfig{}):    {"Password"},                     // PPPoE client secret (pppoe_server.go)
+	reflect.TypeOf(CHMailServer{}):   {"Password"},                     // alerts (callhome.go)
+	reflect.TypeOf(CHHTTP{}):         {"Path", "Token"},                // alerts: a webhook's path is its credential
+	reflect.TypeOf(CHHeader{}):       {"Value"},                        // alerts
+	reflect.TypeOf(ACMEConfig{}):     {"EABKey"},                       // PKI: ACME external account (acme_run.go)
+	reflect.TypeOf(EnableSecret{}):   {"Secret"},                       // roles
+	reflect.TypeOf(ParserView{}):     {"Secret"},                       // roles
+	reflect.TypeOf(HSRPGroup{}):      {"AuthKey"},                      // HSRP (hsrp.go)
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.
@@ -360,6 +373,9 @@ func matchElem(p, r reflect.Value, i int) reflect.Value {
 		}
 		if v.Kind() != reflect.Struct {
 			return ""
+		}
+		if x, ok := v.Interface().(interface{ secretID() string }); ok { // several entries of one name
+			return x.secretID()
 		}
 		for _, n := range []string{"Address", "Name", "Interface"} {
 			if f := v.FieldByName(n); f.IsValid() && f.Kind() == reflect.String && f.String() != "" {

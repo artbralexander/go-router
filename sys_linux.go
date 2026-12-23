@@ -222,7 +222,7 @@ func (f *netlinkFIB) Replace(r *Route) error {
 }
 
 func (f *netlinkFIB) Delete(r *Route) error {
-	if grExiting.Load() && grKeepsProto(r.Proto) {
+	if grExiting.Load() && grKeepsProto(r.grProto()) {
 		return nil // kept for the next process (bgp_grrestart.go, igp_gr.go)
 	}
 	noteKernelWrite(f.table, r.Prefix)
@@ -683,6 +683,17 @@ func addrReplace(ifname string, p netip.Prefix, validLft, prefLft uint32) error 
 		return err
 	}
 	defer nl.Close()
+	// Replacing a permanent /128 that is there already makes Linux (seen on 6.6) take the
+	// address's own "local" route for its prefix route and delete it, when both are in one
+	// table, as in a VRF: the router stops answering for the address. There is nothing to
+	// refresh in such an address, so it is only added.
+	if p.Addr().Is6() && p.IsSingleIP() && validLft == 0 && prefLft == 0 {
+		err := nl.request(syscall.RTM_NEWADDR, syscall.NLM_F_CREATE|syscall.NLM_F_EXCL, addrMsg(ifc.Index, p, 0, 0))
+		if errors.Is(err, syscall.EEXIST) {
+			return nil
+		}
+		return err
+	}
 	return nl.request(syscall.RTM_NEWADDR, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, addrMsg(ifc.Index, p, validLft, prefLft))
 }
 

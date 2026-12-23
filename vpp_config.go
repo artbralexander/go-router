@@ -295,10 +295,8 @@ func vppBaseModes(c *Config) map[string]string {
 	qosVPPModes(c, set)    // QoS area: service-policy (qos_config.go)
 	// monitoring: flow monitors read kernel conntrack (mon_unit.go)
 	monitoringVPPModes(c, set)
-	if pm := c.PIM; pm != nil {
-		for _, i := range pm.Interfaces {
-			set(i.Name, "PIM (multicast forwarding)")
-		}
+	for _, name := range c.pimIfaceNames() {
+		set(name, "PIM (multicast forwarding)")
 	}
 	// routing: the kernel's ip rules and nft marks do policy routing (pbr.go)
 	if p := c.PBR; p != nil {
@@ -358,6 +356,9 @@ func vppBaseModes(c *Config) map[string]string {
 	}
 	for _, g := range c.VRRP {
 		set(g.Interface, "VRRP")
+	}
+	for _, g := range c.HSRP { // the same (hsrp_linux.go)
+		set(g.Interface, "HSRP")
 	}
 	haVPPModes(c, set) // HA: the conntrack sync link (ctsync_unit.go)
 	// VPP's pppoe plugin is an access concentrator for a control plane in
@@ -429,7 +430,7 @@ func vppFirewallConflict(f *FirewallConfig) string {
 		return "a forward rule"
 	// NAT before the WAN zone: "ip nat outside" also makes its interface a WAN
 	// zone member, and NAT is what the operator configured
-	case len(f.NATPools)+len(f.SourceNAT)+len(f.PortForwards)+len(f.NATSourceRules) > 0:
+	case len(f.NATPools)+len(f.SourceNAT)+len(f.OutsideNAT)+len(f.PortForwards)+len(f.NATSourceRules) > 0:
 		return "NAT"
 	case len(f.WAN) > 0:
 		return "a WAN zone (ip nat outside)"

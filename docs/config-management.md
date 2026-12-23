@@ -186,6 +186,10 @@ configuration in the body imports one. Files are read and written by the daemon,
 commands and endpoints work only on the router's local API socket, never from the web
 listener.
 
+A configuration backup never contains private keys, nor the certificates that ACME got:
+[docs/pki.md](pki.md#backup-and-restore) says what else to keep and what to do after a
+restore.
+
 ### Remote backups
 
 `archive` / `path URL` copies the running configuration off the router: at `write memory`
@@ -225,8 +229,9 @@ authentication keys, IS-IS area, domain and interface passwords, dynamic DNS TSI
 (`key NAME hmac-... SECRET`) and the web login hash. The password in a dynamic DNS update
 URL (`add https://user:PASSWORD@...`) is hidden in IOS text; the JSON model keeps the URL as
 one string and shows it whole, so read the configuration as IOS text where that matters. SSH
-user secrets are crypt(3) hashes and stay visible, as IOS shows `secret 9`. WireGuard keys
-are names in the key store, not secrets.
+user secrets are crypt(3) hashes and stay visible, as IOS shows `secret 9`. Users below
+privilege 15 and in a [parser view](roles.md) see neither of the two, nor read-write SNMP
+communities. WireGuard keys are names in the key store, not secrets.
 
 Posting the hidden text back is safe: each `********` is replaced with the secret the
 running configuration has on the same line, and a configuration that still holds one (a new

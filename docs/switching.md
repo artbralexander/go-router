@@ -8,7 +8,7 @@ configured**, CDP too, which IOS runs by default.
 |---|---|---|
 | [Port mirroring](#port-mirroring) | `monitor session` | eBPF classifiers copy frames; the kernel's `erspan` devices for ERSPAN |
 | [Storm control](#storm-control) | `storm-control` | an eBPF classifier counts and drops |
-| [Err-disabled ports](#err-disabled-ports) | `errdisable recovery` | one registry for port security, storm control and UDLD |
+| [Err-disabled ports](#err-disabled-ports) | `errdisable recovery` | one registry for port security, storm control, UDLD and BPDU guard |
 | [Private VLANs](#private-vlans) | `private-vlan` | two eBPF classifiers around the bridge |
 | [CDP](#cdp) | `cdp run` | an agent on packet sockets |
 | [UDLD](#udld) | `udld` | RFC 5171, on the same sockets |
@@ -129,14 +129,14 @@ rate and the dropped frames. API: `/api/storm-control`.
 
 ## Err-disabled ports
 
-Port security, storm control and UDLD shut a port down when they must. The port comes up
+Port security, storm control, UDLD and BPDU guard shut a port down when they must. The port comes up
 again
 
 - by hand: `clear errdisable interface eth1`, or `shutdown` and `no shutdown`;
 - by itself, if that is configured for the cause:
 
 ```
-errdisable recovery cause psecure-violation    ! storm-control, udld or all
+errdisable recovery cause psecure-violation    ! storm-control, udld, bpduguard or all
 errdisable recovery interval 300               ! seconds, 30-86400, default 300
 ```
 
@@ -145,8 +145,7 @@ errdisable recovery interval 300               ! seconds, 30-86400, default 300
 A port with two causes stays down until both are gone. `show errdisable recovery` lists the
 causes and the time left, `show interfaces status err-disabled` the ports. API:
 `/api/errdisable`. The state is not kept over a restart of the router: the ports come up,
-and go down again if the reason is still there. BPDU guard has its own state in spanning
-tree and is not part of this.
+and go down again if the reason is still there.
 
 ## Private VLANs
 

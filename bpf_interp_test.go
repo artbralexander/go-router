@@ -122,6 +122,7 @@ type vmResult struct {
 	verdict  uint64
 	frame    []byte // the packet as the program left it
 	redirect int    // the device bpf_redirect named
+	toHost   bool   // bpf_skb_change_type made it a packet for this host
 	vlanPop  bool   // bpf_skb_vlan_pop removed the accelerated tag
 	// the accelerated tag and skb->tc_index as the program left them
 	vlanPresent bool
@@ -466,6 +467,13 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 					}
 					clobber(vmVal{n: v})
 					continue
+				case fnSkbChangeType: // to PACKET_HOST only (fhrp_vmac.go)
+					if !in.tc || r[1].mem != ctx || r[2].n != 0 {
+						return res, fmt.Errorf("pc %d: bpf_skb_change_type", pc)
+					}
+					res.toHost = true
+					clobber(vmVal{})
+					continue
 				case fnSkbVlanPop:
 					if !in.tc || r[1].mem != ctx {
 						return res, fmt.Errorf("pc %d: bpf_skb_vlan_pop", pc)
@@ -518,6 +526,38 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 							copy(pkt.b[off:off+n], p.mem.b[p.off:p.off+n])
 							newHead(0) // packet pointers are invalid after a store
 						}
+					}
+					clobber(vmVal{n: v})
+					continue
+				case fnL3CsumReplace, fnL4CsumReplace:
+					// (skb, offset, from, to, flags): from and to are 2 or 4 bytes of the packet
+					off, n := int64(r[2].n), int(r[5].n&15)
+					if !in.tc || r[1].mem != ctx || n != 2 && n != 4 || i.imm == fnL3CsumReplace && r[5].n>>4 != 0 {
+						return res, fmt.Errorf("pc %d: checksum helper %d", pc, i.imm)
+					}
+					v := uint64(1<<64 - 14)
+					if off >= 0 && off+2 <= int64(len(pkt.b)) {
+						v = 0
+						ck := pkt.b[off : off+2]
+						mangled0 := i.imm == fnL4CsumReplace && r[5].n&bpfFMangled0 != 0
+						if !mangled0 || ck[0]|ck[1] != 0 {
+							var from, to [4]byte
+							binary.LittleEndian.PutUint32(from[:], uint32(r[3].n))
+							binary.LittleEndian.PutUint32(to[:], uint32(r[4].n))
+							sum := uint32(^binary.BigEndian.Uint16(ck))
+							for k := 0; k < n; k += 2 {
+								sum += uint32(^binary.BigEndian.Uint16(from[k:])) + uint32(binary.BigEndian.Uint16(to[k:]))
+							}
+							for sum>>16 != 0 {
+								sum = sum&0xffff + sum>>16
+							}
+							out := ^uint16(sum)
+							if mangled0 && out == 0 {
+								out = 0xffff
+							}
+							binary.BigEndian.PutUint16(ck, out)
+						}
+						newHead(0)
 					}
 					clobber(vmVal{n: v})
 					continue

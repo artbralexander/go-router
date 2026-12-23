@@ -27,6 +27,7 @@ func TestCLIModeScope(t *testing.T) {
 	refused("a vlan interface", "interface vlan5", "switchport")
 	refused("a vlan interface", "interface vlan5", "spanning-tree portfast")
 	refused("a subinterface interface", "interface eth0.7", "channel-group 1 mode on")
+	refused("a subinterface interface", "interface eth0.7", "switchport")
 	refused("a port-channel interface", "interface po1", "channel-group 1 mode on")
 	refused("a tunnel interface", "interface Tunnel1", "source interface eth0")
 	refused("a PPPoE interface", "interface dial0", "ip address 192.0.2.1 255.255.255.0")
@@ -46,6 +47,10 @@ func TestCLIModeScope(t *testing.T) {
 	refused("the IPv6 address family", "router bgp 65000", "address-family ipv6 unicast", "network 10.0.0.0/8")
 	refused("the vpnv4 address family", "router bgp 65000", "address-family vpnv4", "network 10.0.0.0/8")
 	refused("the l2vpn address family", "router bgp 65000", "address-family l2vpn evpn", "redistribute connected")
+
+	// a subinterface can be a bridge-group port
+	e.mustApply(t, "bridge 1 protocol ieee", "interface eth1.70", "encapsulation dot1q 70", "bridge-group 1", "end")
+	wantLines(t, e.r.runningIOS(), "interface eth1.70", " bridge-group 1")
 
 	// what does apply still works, and global commands still leave the mode
 	e.mustApply(t, "interface eth0", "ip address 10.0.0.1 255.255.255.0", "exit",

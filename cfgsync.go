@@ -121,7 +121,7 @@ var csRules = map[string]string{
 	"firewall": "firewall", "zone": "firewall", "zone-pair": "firewall", "parameter-map": "firewall",
 	"class-map type": "firewall", "policy-map type": "firewall", "ip conntrack": "firewall", "ipv6 conntrack": "firewall",
 	"ip nat": "nat", "nat": "nat", "nat64": "nat", "nat66": "nat",
-	"class-map": "qos", "policy-map": "qos",
+	"class-map": "qos", "policy-map": "qos", "control-plane": "qos",
 	"route-map": "policy", "ip prefix-list": "policy", "ipv6 prefix-list": "policy", "bgp": "policy",
 	"ip local policy": "policy", "ipv6 local policy": "policy", "ip policy": "policy",
 	"ip dhcp": "dhcp", "ipv6 dhcp": "dhcp", "ipv6 dhcp-relay": "dhcp", "ip forward-protocol": "dhcp",
@@ -134,9 +134,10 @@ var csRules = map[string]string{
 	"line": "management", "banner": "management", "login": "management", "security": "management", "ip ssh": "management",
 	"ip ssh listen-address": "system", "ip ssh vrf": "system", "ip ssh server vrf": "system",
 	"mdns":        "mdns",
-	"snmp-server": "monitoring", "flow": "monitoring", "sflow": "monitoring", "call-home": "monitoring", "history": "monitoring",
+	"snmp-server": "monitoring", "snmp": "monitoring", "flow": "monitoring", "sflow": "monitoring", "call-home": "monitoring", "history": "monitoring",
 	"ip route": "static-routes", "ipv6 route": "static-routes",
 	"ntp": "time", "clock": "time",
+	"enable": "users", "parser": "users", "privilege": "users",
 	"ip sla": "tracking", "track": "tracking",
 	"vrf": "vrf",
 
@@ -150,8 +151,9 @@ var csRules = map[string]string{
 	"router": "routing", "ipv6 router": "routing", "bfd": "routing", "mpls": "routing", "l2vpn": "routing",
 	"pseudowire-class": "routing", "bridge-domain": "routing", "ip pim": "routing", "ip igmp": "routing",
 	"ip multicast-routing": "routing", "ip routing": "routing", "ipv6 unicast-routing": "routing", "fib-install": "routing",
-	"redundancy": "redundancy",
-	"crypto":     "keys", "key": "keys", "wireguard": "keys",
+	"fabric":     "routing", // EVPN anycast gateway
+	"redundancy": "redundancy", "fhrp": "redundancy",
+	"crypto": "keys", "key": "keys", "wireguard": "keys",
 	"dataplane": "system", "sysctl": "system", "archive": "system", "wan": "system", "watchdog": "system",
 	"ip http": "system", "ip ddns": "system", "tftp-server": "system",
 }
@@ -532,10 +534,10 @@ func csIncomplete(c *Config) string {
 		return "needs \"config sync key WORD\""
 	case !c.hasInterface(s.Interface):
 		return "interface " + s.Interface + " is not configured"
-	case s.Source == "" && len(c.VRRP) == 0:
-		return "the source is the VRRP master, and there are no VRRP groups: configure one, or \"config sync source local\" on one router and \"config sync source peer\" on the other"
-	case s.Group != "" && !slices.ContainsFunc(c.VRRP, func(g VRRPGroup) bool { return g.SyncGroup == s.Group }):
-		return "no VRRP group has sync-group " + s.Group
+	case s.Source == "" && !hasFHRP(c):
+		return "the source is the VRRP master (or active HSRP router), and there are no VRRP or HSRP groups: configure one, or \"config sync source local\" on one router and \"config sync source peer\" on the other"
+	case s.Group != "" && !hasFHRPGroup(c, s.Group):
+		return "no VRRP group has sync-group " + s.Group + ", and no HSRP group has that name"
 	}
 	return ""
 }

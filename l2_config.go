@@ -76,6 +76,7 @@ type L2Port struct {
 	RootGuard    bool   `json:"root_guard,omitempty"`
 	STPCost      int    `json:"stp_cost,omitempty"`
 	STPPriority  int    `json:"stp_priority,omitempty"`
+	stpPortMore         // stp_config.go
 	NoLLDPTx     bool   `json:"no_lldp_tx,omitempty"`
 	NoLLDPRx     bool   `json:"no_lldp_rx,omitempty"`
 	// EVPN multihoming (evpn_mh_config.go): the Ethernet segment of a port-channel, and
@@ -137,12 +138,14 @@ func (ch ChannelConf) miimon() int {
 }
 
 type STPConf struct {
-	// Mode is stp (802.1D, in the kernel) or rstp (802.1w, bgprouter's own engine).
+	// Mode is stp (802.1D, in the kernel), rstp (802.1w), rapid-pvst (802.1w per VLAN) or
+	// mst (802.1s); the last three are bgprouter's own engines.
 	Mode        string `json:"mode"`
 	Priority    int    `json:"priority,omitempty"` // 0-61440 in steps of 4096; default 32768
 	ForwardTime int    `json:"forward_time,omitempty"`
 	HelloTime   int    `json:"hello_time,omitempty"`
 	MaxAge      int    `json:"max_age,omitempty"`
+	stpMore            // stp_config.go
 }
 
 type StaticMAC struct {
@@ -451,6 +454,9 @@ func (c *L2Config) validate(cfg *Config) error {
 		if p.STPCost < 0 || p.STPCost > 200000000 || p.STPPriority < 0 || p.STPPriority > 240 || p.STPPriority%16 != 0 {
 			return fmt.Errorf("interface %s: spanning-tree cost 1-200000000, port-priority 0-240 in steps of 16", p.Name)
 		}
+		if err := p.validateSTP(); err != nil {
+			return fmt.Errorf("interface %s: %w", p.Name, err)
+		}
 	}
 	for id := range channels {
 		if m := channels[id]; m == "" {
@@ -479,9 +485,12 @@ func (c *L2Config) validate(cfg *Config) error {
 	}
 	if s := c.STP; s != nil {
 		switch s.Mode {
-		case "stp", "rstp":
+		case "stp", "rstp", "rapid-pvst", "mst":
 		default:
-			return fmt.Errorf("spanning-tree mode must be stp or rstp")
+			return fmt.Errorf("spanning-tree mode must be stp, rstp, rapid-pvst or mst")
+		}
+		if err := s.validateMore(cfg); err != nil {
+			return err
 		}
 		if s.Priority < 0 || s.Priority > 61440 || s.Priority%4096 != 0 {
 			return fmt.Errorf("spanning-tree priority must be a multiple of 4096 up to 61440")

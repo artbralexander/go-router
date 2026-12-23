@@ -63,6 +63,29 @@ well as its Linux mirror.
 `show interfaces` says `administratively down` for such an interface;
 `show interfaces status` says `disabled`.
 
+## Interfaces that disappear and come back
+
+An interface's device can go away and return under the same name while the router runs (a
+USB or hot-plugged adapter, a reloaded driver, the interface of a virtual machine or
+container), or appear only after the router has started. The kernel forgets the addresses,
+the VRF and the subinterfaces with the device. The router gives the new one all of them back
+within about a second, sets its MTU and link settings again, and brings it up unless it is
+configured `shutdown`. The other interfaces are not touched. The log has `interface is back:
+set up again interface=IF` and, for subinterfaces, `subinterface made again: the interface
+under it is back`.
+
+- A new device that is already in a bridge, bond or VRF that the router did not make is left
+  there (`interface is in use elsewhere`, WARN). It is set up when it is released, and an
+  interface with `vrf forwarding` moves to its VRF with the next configuration change.
+- Only a new *device* counts: an address that somebody deletes by hand stays deleted until
+  the next configuration change that touches the interfaces.
+- A subinterface somebody deletes by hand is made again within a few seconds.
+- An interface without a static address or VRF in its configuration (a DHCP client's port,
+  an IPv6 link-local only port) is not brought up by this. With `dataplane vpp`, VPP makes
+  the interfaces, and this does not apply.
+
+Layer 2 ports have the same: [layer2.md](layer2.md#ports-that-disappear-and-come-back).
+
 ## MAC address
 
 ```

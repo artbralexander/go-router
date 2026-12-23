@@ -35,7 +35,37 @@ ns() { n=$1; shift; ip netns exec "$n" "$@"; }
 rcli() { n=$1; shift; ns "$n" bgprouter cli -a "/run/$n.sock" -c "$1"; }
 rconfm() { n=$1 m=$2; shift 2; { echo "$m"; for l in "$@"; do echo "$l"; done; echo end; } | ns "$n" bgprouter cli -a "/run/$n.sock"; }
 rconf() { n=$1; shift; rconfm "$n" "configure terminal" "$@"; }
-is() { [ "$(rcli "$1" "show vrrp brief" | awk -v g="$2" '$2 == g && $3 == "IPv4" {print $8}')" = "$3" ]; }
+# FHRP=hsrp: the same routers with HSRP groups in place of VRRP's. HSRP has no sync
+# groups: the group on the LAN is named LAN, which is what the synchronisation refers to
+fhrp=${FHRP:-vrrp}
+to_fhrp() { # FILE...
+	[ "$fhrp" = hsrp ] || return 0
+	for f in "$@"; do
+		awk '$1 == "vrrp" && $2 == "delay" { print " standby delay minimum 0 reload " $4; next }
+			$1 == "vrrp" { g = $2; print " standby version 2"; print " standby " g " preempt"; next }
+			g && $1 == "address" { print " standby " g " ip " $2; next }
+			g && $1 == "priority" { print " standby " g " priority " $2; next }
+			g && $1 == "timers" { print " standby " g " timers msec 300 msec 1000"; next }
+			g && $1 == "sync-group" { if (g == 1) print " standby " g " name " $2; next }
+			g && $1 == "!" { g = 0 }
+			{ print }' "$f" >"$f.new" && mv "$f.new" "$f"
+	done
+}
+prio() { # ROUTER PRIORITY, both groups
+	if [ "$fhrp" = hsrp ]; then
+		rconf $1 "interface eth0" " standby 1 priority $2" "interface wan" " standby 2 priority $2" >/dev/null
+	else
+		rconf $1 "interface eth0" " vrrp 1 address-family ipv4" "  priority $2" " exit" "interface wan" " vrrp 2 address-family ipv4" "  priority $2" " exit" >/dev/null
+	fi
+}
+state() { # MASTER and BACKUP, for HSRP's Active and Standby too
+	if [ "$fhrp" = hsrp ]; then
+		rcli "$1" "show standby brief" | awk -v g="$2" '$2 == g {print $5 == "Active" ? "MASTER" : $5 == "Standby" ? "BACKUP" : $5}'
+	else
+		rcli "$1" "show vrrp brief" | awk -v g="$2" '$2 == g && $3 == "IPv4" {print $8}'
+	fi
+}
+is() { [ "$(state "$1" "$2")" = "$3" ]; }
 not() { ! "$@"; }
 FLOW=/lab/flow
 
@@ -124,6 +154,9 @@ interface eth0
 interface wan
  ip nat outside
 EOF
+to_fhrp /etc/r1/config.cfg /etc/r2/config.cfg
+match="match ip protocol 112 0xff" # what the split drops: VRRP, or HSRP (UDP port 1985)
+[ "$fhrp" = hsrp ] && match="match ip protocol 17 0xff match ip dport 1985 0xffff"
 BIN=bgprouter
 start() { ip netns exec $1 $BIN -config /etc/$1/config.cfg >>/tmp/$1.log 2>&1 & eval "pid_$1=\$!"; }
 stop9() { eval "kill -KILL \$pid_$1"; eval "wait \$pid_$1" 2>/dev/null; rm -f /run/$1.sock; }
@@ -149,8 +182,8 @@ check "r2 has the NAT pool, the access list and the user" sh -c "$(command -v ip
 check "r2's interfaces have their NAT sides" run_has r2 ' ip nat outside'
 check "r2's kernel has the rules" sh -c "ip netns exec r2 nft list ruleset | grep -q '203.0.113.1'"
 check "r2 keeps its host name" run_has r2 '^hostname r2'
-check "r2 keeps its priority" sh -c "ip netns exec r2 bgprouter cli -a /run/r2.sock -c 'show vrrp brief' | grep -q ' 100 '"
-check "r2 saved it, as r1 has" start_has r2 'ip nat pool PUB'
+check "r2 keeps its priority" sh -c "ip netns exec r2 bgprouter cli -a /run/r2.sock -c 'show $([ $fhrp = hsrp ] && echo standby || echo vrrp) brief' | grep -q ' 100 '"
+wait_for 10 "r2 saved it, as r1 has" start_has r2 'ip nat pool PUB'
 check "it is a revision with its origin" sh -c "ip netns exec r2 bgprouter cli -a /run/r2.sock -c 'show archive' | grep -q 'config-sync:r1'"
 check "show names a local section" says r2 'interfaces .*no: belongs to each router'
 check "show names a section left out by default" says r2 'static-routes .*no: not included'
@@ -202,14 +235,14 @@ check "a rolled back change never arrives" not run_has r2 'access-list 23'
 wait_for 15 "in sync" in_sync
 
 echo "== failover: r2 becomes the source =="
-rconf r2 "interface eth0" " vrrp 1 address-family ipv4" "  priority 200" " exit" "interface wan" " vrrp 2 address-family ipv4" "  priority 200" " exit" >/dev/null
+prio r2 200
 wait_for 10 "r2 is master" is r2 1 MASTER
 rconf r2 "$(acl 24)" >/dev/null
 wait_for 15 "a change on r2 arrives at r1" run_has r1 'access-list 24'
 check "r1 keeps its priority" sh -c "ip netns exec r1 bgprouter cli -a /run/r1.sock -c 'show running-config' | grep -q 'priority 150'"
 wait_for 10 "the connection survived" grows c1
 check "and was not reset" alive c1
-rconf r2 "interface eth0" " vrrp 1 address-family ipv4" "  priority 100" " exit" "interface wan" " vrrp 2 address-family ipv4" "  priority 100" " exit" >/dev/null
+prio r2 100
 wait_for 10 "r1 is master again" is r1 1 MASTER
 wait_for 15 "in sync" in_sync
 
@@ -217,7 +250,7 @@ echo "== split: both master, both changed =="
 cable() {
 	for d in l-r2 w-r2; do
 		tc qdisc $1 dev $d clsact
-		[ "$1" = add ] && tc filter add dev $d egress protocol ip u32 match ip protocol 112 0xff action drop
+		[ "$1" = add ] && tc filter add dev $d egress protocol ip u32 $match action drop
 	done
 }
 ip -n r1 link set sync down

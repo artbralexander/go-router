@@ -11,7 +11,7 @@ ok() { echo "PASS $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1"; fail=$((fail+1)); }
 chk() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 echo "=== RSTP VM TEST START $(uname -r)"
-rc-service bgprouter stop >/dev/null 2>&1; pkill bgprouter; sleep 1
+. /mnt/new-binary.sh
 ip netns add sw2; ip netns exec sw2 ip link set lo up
 for n in 1 2; do ip link add t$n type veth peer name t${n}b netns sw2; ip link set t$n up; ip netns exec sw2 ip link set t${n}b up; done
 ip netns add h1; ip netns add h2

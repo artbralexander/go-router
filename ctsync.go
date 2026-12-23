@@ -147,11 +147,11 @@ func validateCTSync(c *Config) error {
 			return fmt.Errorf("conntrack sync: bad ignore prefix %q", p)
 		}
 	}
-	if len(c.VRRP) == 0 {
-		return fmt.Errorf("conntrack sync: needs VRRP groups: their mastership decides when the synchronised connections are used")
+	if !hasFHRP(c) {
+		return fmt.Errorf("conntrack sync: needs VRRP or HSRP groups: their mastership decides when the synchronised connections are used")
 	}
-	if s.Group != "" && !slices.ContainsFunc(c.VRRP, func(g VRRPGroup) bool { return g.SyncGroup == s.Group }) {
-		return fmt.Errorf("conntrack sync: no VRRP group has sync-group %s", s.Group)
+	if s.Group != "" && !hasFHRPGroup(c, s.Group) {
+		return fmt.Errorf("conntrack sync: no VRRP group has sync-group %s, and no HSRP group has that name", s.Group)
 	}
 	return nil
 }

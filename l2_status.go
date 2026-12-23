@@ -60,7 +60,7 @@ type BridgeStatus struct {
 	MaxAge       int      `json:"max_age"`
 	Aging        int      `json:"aging"`
 	TCN          bool     `json:"topology_change"`
-	Protocol     string   `json:"protocol"` // ieee, rstp or none
+	Protocol     string   `json:"protocol"` // ieee, rstp, rapid-pvst, mst or none
 	Members      []string `json:"members"`
 }
 
@@ -84,6 +84,8 @@ type L2PortStatus struct {
 	Legacy    bool   `json:"legacy,omitempty"`       // RSTP: the neighbor speaks 802.1D
 	ErrDis    bool   `json:"err_disabled,omitempty"` // shut down by bpduguard
 	RootInc   bool   `json:"root_inconsistent,omitempty"`
+	// Inconsistent says why the spanning tree holds the port back: root, loop, pvid or type
+	Inconsistent string `json:"inconsistent,omitempty"`
 }
 
 type MACStatus struct {
@@ -155,7 +157,7 @@ func collectL2(cfg *Config, src l2Source) L2Status {
 	if l.needsSwitch(cfg) {
 		proto := "none"
 		if l.STP != nil {
-			proto = map[string]string{"stp": "ieee", "rstp": "rstp"}[l.STP.Mode]
+			proto = map[string]string{"stp": "ieee", "rstp": "rstp", "rapid-pvst": "rapid-pvst", "mst": "mst"}[l.STP.Mode]
 		}
 		bs = append(bs, bsrc{switchBridge, "switch", proto})
 	}
@@ -442,6 +444,7 @@ func overlayRSTP(st *L2Status, rs *rstpStatus) {
 			p.State, p.Role = rp.State, rp.Role
 			p.PortID, p.Priority, p.Cost = rp.No, rp.Priority, rp.Cost
 			p.Edge, p.P2P, p.Legacy, p.ErrDis, p.RootInc = rp.Edge, rp.P2P, rp.Legacy, rp.ErrDisabled, rp.RootGuarded
+			p.Inconsistent = rp.Inconsistent
 		}
 	}
 }

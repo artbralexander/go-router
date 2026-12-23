@@ -27,6 +27,10 @@ func captureAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		if r.Action == "export" && !privileged(req) { // the daemon would create a file anywhere for them
+			http.Error(w, "a restricted session writes no files: use show monitor capture NAME buffer", http.StatusForbidden)
+			return
+		}
 		// in IOS naming mode the CLI sends the name in IOS form (GigabitEthernet0/0/1.201)
 		r.Interface = linuxName(r.Interface)
 		msg, err := captures.do(r, capIfaceExists, exportCapture)

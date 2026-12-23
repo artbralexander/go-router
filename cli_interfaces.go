@@ -20,6 +20,11 @@ func (r *Router) interfaceViews() ([]ifaceView, error) {
 		return nil, err
 	}
 	hidden := r.config().internalDevices()
+	for dev, t := range qosTargets(r.config()) { // queues of received traffic (qos_ingress.go)
+		if t.ingress() {
+			hidden[dev] = true
+		}
+	}
 	// also any VRF device that is not in the running configuration
 	if r.inventory == nil && runtime.GOOS == "linux" {
 		if data, err := execRunner("ip", "-j", "link", "show", "type", "vrf"); err == nil {
@@ -290,6 +295,9 @@ func (s *cfgSession) needsDefinition(l *cfgLine) bool {
 			return true
 		}
 	}
+	if halfIPsec(l) {
+		return true
+	}
 	if len(s.creating) == 0 || !s.creating[linuxName(name)] {
 		return false
 	}
@@ -304,6 +312,17 @@ func (s *cfgSession) needsDefinition(l *cfgLine) bool {
 		return !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "wireguard private-key ") })
 	}
 	return !(src && dst || transport && user)
+}
+
+// halfIPsec: "tunnel mode ipsec" and "tunnel protection" are only valid together, and are
+// typed one after the other.
+func halfIPsec(l *cfgLine) bool {
+	var mode, prot bool
+	for _, x := range l.children {
+		mode = mode || strings.HasPrefix(x.text, "tunnel mode ipsec ")
+		prot = prot || strings.HasPrefix(x.text, "tunnel protection ipsec ")
+	}
+	return mode != prot
 }
 
 // newIfaceParam is interfaceParam for "interface": it also completes the types that can be created.

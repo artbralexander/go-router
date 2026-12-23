@@ -152,7 +152,7 @@ func (a *allowList) bfd() {
 		if o := in.OSPF; o != nil {
 			dynamic = dynamic || slices.ContainsFunc(o.Interfaces, func(i OSPFIfaceConf) bool { return i.BFD })
 		}
-		if o := in.OSPF6; o != nil {
+		for _, o := range in.ospf6s() {
 			dynamic = dynamic || slices.ContainsFunc(o.Interfaces, func(i OSPF6IfaceConf) bool { return i.BFD })
 		}
 		if s := in.ISIS; s != nil {
@@ -175,25 +175,36 @@ func (a *allowList) protocols() {
 				}
 			}
 		}
-		if o := in.OSPF6; o != nil {
+		for _, o := range in.ospf6s() {
 			for _, i := range o.Interfaces {
 				ospf6 = append(ospf6, i.Name)
 			}
 		}
 	}
+	c.eachSham(func(_ string, l OSPFShamConf) { // ospf_sham.go: packets come over the VPN
+		if m, ok := fromPeer(l.Destination); ok {
+			a.add("ospf sham link", "%smeta l4proto 89", m)
+			if l.BFD {
+				a.add("bfd peer", "%sudp dport { 3784, 3785, 4784 }", m)
+			}
+		}
+	})
 	if len(ospf) > 0 {
 		a.add("ospf", "%smeta nfproto ipv4 meta l4proto 89", a.ifaces(ospf))
 	}
 	if len(ospf6) > 0 {
 		a.add("ospfv3", "%smeta nfproto ipv6 meta l4proto 89", a.ifaces(ospf6))
 	}
-	if p := c.PIM; p != nil {
-		var names []string
-		for _, i := range p.Interfaces {
-			names = append(names, i.Name)
-		}
-		if len(names) > 0 {
-			a.add("pim, igmp", "%smeta l4proto { 2, 103 }", a.ifaces(names))
+	if names := c.pimIfaceNames(); len(names) > 0 {
+		a.add("pim, igmp", "%smeta l4proto { 2, 103 }", a.ifaces(names))
+	}
+	for _, in := range c.pimInstances() { // Auto-RP (pim_autorp.go)
+		if in.C.AutoRP != nil && len(in.C.Interfaces) > 0 {
+			var names []string
+			for _, i := range in.C.Interfaces {
+				names = append(names, i.Name)
+			}
+			a.add("auto-rp", "%sip daddr { 224.0.1.39, 224.0.1.40 } udp dport 496", a.ifaces(names))
 		}
 	}
 	if m := c.MPLS; m != nil && len(m.Interfaces) > 0 {
@@ -290,6 +301,7 @@ func (a *allowList) protocols() {
 			}
 		}
 	}
+	a.slaResponderAllow()
 	if c.TFTPServer != nil && len(c.TFTPServer.Files) > 0 {
 		for _, in := range a.boundMatches(c.TFTPServer.bind()) {
 			a.add("tftp server", "%sudp dport 69", in)
@@ -307,7 +319,12 @@ func (a *allowList) protocols() {
 				a.add("gre tunnel", "%smeta l4proto "+ic.GRE.mode().proto, m) // tunnels: per mode (gre.go)
 			}
 		}
-		if ic.GRE != nil {
+		if ic.GRE != nil && isIPsecMode(ic.GRE.Mode) { // ipsec_run.go
+			if m, ok := fromPeer(ic.GRE.Destination); ok && !ic.Shutdown {
+				a.add("ipsec ikev2", "%sudp dport { 500, 4500 }", m)
+				a.add("ipsec esp", "%smeta l4proto 50", m)
+			}
+		} else if ic.GRE != nil {
 			a.tunnelsWaveB(ic) // tunnels area: multipoint, host names, VXLAN, GENEVE (tunnel_fw.go)
 		}
 	}
@@ -361,6 +378,7 @@ func controlPlaneRules(c *Config) []string {
 	// monitoring: SNMP agent (mon_unit.go)
 	a.monitoring()
 	a.conntrackSync() // HA: conntrack sync (ctsync_unit.go)
+	a.acme()          // PKI: port 80 while an ACME challenge runs (acme_solve.go)
 	a.configSync()    // HA: config sync (cfgsync_unit.go)
 	return a.lines
 }

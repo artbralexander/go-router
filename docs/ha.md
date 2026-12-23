@@ -24,6 +24,9 @@ The code of conntrack synchronisation is in [ctsync.go](../ctsync.go) (model, va
 VRRP hooks, API), [vrrp_ha.go](../vrrp_ha.go) (VRRP additions), [ios_ha.go](../ios_ha.go)
 (grammar) and [cli_redundancy.go](../cli_redundancy.go) (show commands).
 
+Everything here works with [HSRP](hsrp.md#with-ha-pairs) groups too: where this page says VRRP
+`sync-group`, use the `name` of an HSRP group; where it says master, read active.
+
 ## Example
 
 r1 (preferred) and r2: LAN 10.1.0.0/24 with the gateway 10.1.0.254, outside subnet
@@ -344,6 +347,8 @@ API: `GET /api/redundancy/config-sync`, `GET /api/redundancy/config-sync/diff?se
 - A shared section may refer to one that is not shared (a NAT statement `vrf red`, a route
   map with `track 3`, a policy with a VRF). The peer then needs that part by hand, or the
   section has to be included; otherwise it refuses the change and says what is missing.
+- Trustpoints, keys, ACME accounts and `ip ddns` methods stay each router's own. Which ACME
+  challenge works on a pair: [docs/pki.md](pki.md#ha-pairs).
 - `username NAME secret` is a web user and is only valid with `ip http server` configured,
   which is not shared: configure it on both routers, or the peer refuses the
   whole change. SSH users need `ip ssh server` on both, or the peer refuses `users`.
@@ -438,7 +443,7 @@ the new master reaches the other's cache; (b) an unexpected failover (`kill -9` 
 router's links down): both flows continue on the old master, which updates its stale
 entries and creates the new ones; the dead router comes back, receives the whole table,
 and the peer counts its restart (its LAN group waits out `vrrp delay reload` first); a one-way VRRP failure is reported as a split brain by
-VRRP and by the sync link, and its end too. `VRFS=default` or `VRFS=red` runs one pass,
+VRRP and by the sync link, and its end too. `VRFS=default`, `VRFS=red`, `VRFS=hsrp` or `VRFS=hsrp-red` (HSRP groups) runs one pass,
 `HOLD=start|planned|unexpected|end` keeps the lab running at that point.
 
 Then [lab/ha/config.sh](../lab/ha/config.sh) runs configuration synchronisation between two

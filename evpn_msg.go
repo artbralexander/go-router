@@ -528,6 +528,8 @@ func extCommString(c uint64) string {
 		return fmt.Sprintf("ET:%d", uint16(c))
 	case ecESILabel, ecESImport, ecDFElection, ecNDFlags:
 		return mhExtCommString(c)
+	case defaultGatewayEC >> 48:
+		return "Default Gateway"
 	case ecMACMobility:
 		if c&mmSticky != 0 {
 			return fmt.Sprintf("MM:%d, sticky MAC", uint32(c))
@@ -539,6 +541,9 @@ func extCommString(c uint64) string {
 			m[i] = byte(c >> (40 - 8*i))
 		}
 		return "Rmac:" + m.String()
+	}
+	if s, ok := ospfCommString(c); ok { // ospf_pe.go
+		return s
 	}
 	return fmt.Sprintf("0x%016x", c)
 }

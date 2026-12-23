@@ -58,6 +58,8 @@ type vpnImport struct {
 	// SrcVRF: leaked from this local VRF (vrfleak_bgp.go); the RIB's "leak" route
 	// forwards it, so the path adds no BGP route to the RIB
 	SrcVRF string
+	// ESI is the Ethernet segment of the host a MAC/IP route is about (evpn_vrfhost.go)
+	ESI esiID
 }
 
 func (p *bgpPath) isLocal() bool { return p.src == nil && p.importKey == "" }
@@ -750,7 +752,10 @@ func (b *BGP) selectBest(paths []*bgpPath) *bgpPath {
 
 // multipaths lists the paths that may be installed together with best (ECMP).
 func (b *BGP) multipaths(paths []*bgpPath, best *bgpPath) []*bgpPath {
-	if best == nil || best.src == nil || best.vpn != nil {
+	if best != nil && best.vpn != nil {
+		return sameSegment(paths, best) // evpn_vrfhost.go
+	}
+	if best == nil || best.src == nil {
 		return nil
 	}
 	limit := b.cfg.MaximumPathsEBGP
@@ -910,7 +915,7 @@ func (b *BGP) recompute(n nlri) {
 		if b.onEVPN != nil {
 			b.onEVPN(n, best)
 		}
-		if b.onVPN != nil && len(n.EVPN) > 0 && n.EVPN[0] == evpnIPPrefix {
+		if b.onVPN != nil && leaksToVRFs(n) {
 			b.onVPN(n, best)
 		}
 	}
@@ -944,6 +949,7 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 		v := best.vpn
 		r := &Route{Prefix: p, NextHop: v.PE, Proto: "bgp", Distance: b.distance(!v.EBGP), Metric: best.Attrs.MED}
 		if v.WireGuard {
+			r.ospf = ospfInfoFrom(best.Attrs.ExtCommunities)
 			r.Encap, r.Ifindex, r.NextHop, r.wgPeer = "wireguard", v.Ifindex, netip.Addr{}, v.PE
 			return r
 		}
@@ -952,6 +958,7 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 		} else {
 			r.Encap, r.Labels = "mpls", v.Labels
 		}
+		r.ospf = ospfInfoFrom(best.Attrs.ExtCommunities) // ospf_pe.go
 		return r
 	}
 	if best == nil || best.src == nil {

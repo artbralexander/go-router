@@ -77,6 +77,9 @@ func (c *cliCtx) showVRRP(brief bool, iface string) error {
 	}
 	for _, s := range rows {
 		fmt.Fprintf(c.out, "%s - Group %d - Address-Family %s\n", s.Interface, s.ID, famShort(s.Family))
+		if s.Version == 2 {
+			fmt.Fprintln(c.out, "  VRRP version 2")
+		}
 		if s.Description != "" {
 			fmt.Fprintf(c.out, "  Description is %q\n", s.Description)
 		}

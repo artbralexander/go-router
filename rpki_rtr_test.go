@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -113,6 +114,14 @@ func TestRTRASPARecords(t *testing.T) {
 	if !reflect.DeepEqual(first, aspaTable{100: {1, 2, 3}, 200: {0}}) {
 		t.Fatal("the table BGP was using changed", first)
 	}
+	// RTRTR repeats the providers in a withdrawal: the whole record goes, whatever they are
+	r := s
+	if _, err = rtrAnswer(t, &r, 2, false, resp, rtrASPAPDU(false, 300, 4, 9), rtrEnd(2, 5, 3)); err != nil || !reflect.DeepEqual(r.aspa, aspaTable{100: {7}}) || r.providers != 1 {
+		t.Fatalf("withdrawal with providers: %v %+v", err, r)
+	}
+	if len(s.aspa) != 2 {
+		t.Fatal("the table BGP was using changed", s.aspa)
+	}
 	// nothing new: the same data, which BGP need not look at
 	gen = s.gen
 	if _, err = rtrAnswer(t, &s, 2, false, resp, rtrEnd(2, 5, 3)); err != nil || s.gen != gen || s.serial != 3 {
@@ -150,7 +159,6 @@ func TestRTRAnswerErrors(t *testing.T) {
 		"provider twice":             {[][]byte{resp, rtrASPAPDU(true, 9, 3, 3), end}, rtrASPAProviderList},
 		"AS 0 with others":           {[][]byte{resp, rtrASPAPDU(true, 9, 0, 3), end}, rtrASPAProviderList},
 		"no provider":                {[][]byte{resp, rtrASPAPDU(true, 9), end}, rtrASPAProviderList},
-		"withdrawal with providers":  {[][]byte{resp, rtrASPAPDU(false, 100, 1), end}, rtrASPAProviderList},
 		"withdrawal of nothing":      {[][]byte{resp, rtrASPAPDU(false, 9), end}, rtrUnknownRecord},
 		"no customer":                {[][]byte{resp, rtrPDU(2, rtrASPA, 1<<8), end}, rtrCorrupt},
 		"half a provider":            {[][]byte{resp, rtrPDU(2, rtrASPA, 1<<8, 9, []byte{0, 1}), end}, rtrCorrupt},
@@ -197,6 +205,9 @@ func TestRTRAnswerErrors(t *testing.T) {
 			t.Errorf("code %d: %v fatal %v", code, err, rtrFatal(err))
 		}
 	}
+	if rep, err := parseRTRError(encodeRTRError(1, &rtrError{rtrNoData, "No data available\x00", nil})); err != nil || rep.text != "No data available" {
+		t.Errorf("a text that ends as in C: %+v %v", rep, err)
+	}
 	for _, bad := range [][]byte{{}, make([]byte, 15), rtrPDU(2, rtrErrorReport, 0, 9, 0), rtrPDU(2, rtrErrorReport, 0, 0, 5), rtrPDU(2, rtrErrorReport, 0, 0xffffffff, 0)} {
 		if _, err := parseRTRError(bad); err == nil {
 			t.Errorf("accepted %x", bad)
@@ -221,6 +232,7 @@ type rtrCache struct {
 	queries []byte // the version of each query
 	errors  []uint16
 	broken  bool // answers with a malformed record
+	forgets bool // refuses a serial query as one of another session, as StayRTR does after a restart
 }
 
 func newRTRCache(t *testing.T, max byte, deny string) *rtrCache {
@@ -286,6 +298,11 @@ func (f *rtrCache) serve(c net.Conn) {
 		}
 		f.conns[c] = v
 		// every query gets the whole table: a new session number makes a serial query start over
+		if q[1] == rtrSerialQuery && f.forgets {
+			c.Write(encodeRTRError(v, &rtrError{rtrCorrupt, "Session ID mismatch", q}))
+			f.mu.Unlock()
+			return
+		}
 		if q[1] == rtrSerialQuery {
 			out = rtrPDU(v, rtrCacheReset, 0)
 		} else {
@@ -468,4 +485,33 @@ func sessionOf(b *BGP, addr string) *session {
 		}
 	}
 	return nil
+}
+
+// A cache that restarts is used again in seconds: its Retry Interval, 600 s with StayRTR,
+// is not for a lost connection. After an error report it counts.
+func TestRTRReconnectsAfterRestart(t *testing.T) {
+	t.Parallel()
+	f := newRTRCache(t, 1, "error")
+	b, _ := rtrSpeaker(t, false, f.server(1))
+	wait := func(want string) {
+		t.Helper()
+		waitFor(t, 10*time.Second, "state "+want+", now "+rpkiStates(b), func() bool { return rpkiStates(b) == want })
+	}
+	wait("valid/")
+	f.mu.Lock()
+	f.vrps = map[netip.Prefix]uint32{pfx("10.1.0.0/16"): 7} // nobody is told
+	f.mu.Unlock()
+	f.drop()
+	wait("invalid/")
+	f.mu.Lock()
+	f.vrps, f.forgets = map[netip.Prefix]uint32{pfx("10.1.0.0/16"): 100}, true
+	f.mu.Unlock()
+	f.drop()
+	wait("valid/")
+	for err, want := range map[error]bool{io.EOF: false, &rtrReported{code: rtrNoData}: true, &rtrError{rtrCorrupt, "", nil}: true,
+		fmt.Errorf("dial: %w", net.ErrClosed): false} {
+		if rtrAnswered(err) != want {
+			t.Errorf("%v: %v", err, !want)
+		}
+	}
 }

@@ -218,6 +218,8 @@ func (c *cliCtx) diagCall(path string, body any, each func([]byte) error) error 
 		select {
 		case <-sig:
 			cancel()
+		case <-c.interrupted(): // cli_host.go
+			cancel()
 		case <-ctx.Done():
 		}
 	}()
@@ -225,7 +227,7 @@ func (c *cliCtx) diagCall(path string, body any, each func([]byte) error) error 
 	if err != nil {
 		return err
 	}
-	cl, base := apiClient(c.api, 0)
+	cl, base := c.client(0)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(b))
 	if err != nil {
 		return err

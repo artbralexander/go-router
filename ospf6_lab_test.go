@@ -83,6 +83,7 @@ type labIf6 struct {
 	prio      *int
 	auth      *OSPF6Auth
 	mtuIgnore bool // ipv6 ospf mtu-ignore
+	inst      int  // instance ID
 }
 
 func newOSPF6Lab(t *testing.T) *ospf6Lab {
@@ -115,7 +116,7 @@ func (l *ospf6Lab) router(name, rid string, cfg OSPF6Config, ifs ...labIf6) *OSP
 		}
 		infos[nm] = info
 		segOf[nm] = f.seg
-		ic := OSPF6IfaceConf{Name: nm, Area: f.area, Network: "point-to-point", Cost: f.cost, Passive: f.loop, Priority: f.prio, Auth: f.auth, MTUIgnore: f.mtuIgnore}
+		ic := OSPF6IfaceConf{Name: nm, Area: f.area, Network: "point-to-point", Cost: f.cost, Passive: f.loop, Priority: f.prio, Auth: f.auth, MTUIgnore: f.mtuIgnore, InstanceID: f.inst}
 		if f.bcast {
 			ic.Network = ""
 		}

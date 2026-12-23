@@ -29,6 +29,7 @@ var pkiWatch struct {
 
 // startPKI publishes the trustpoints to their users and checks expiry now and daily.
 func (r *Router) startPKI(c *Config) error {
+	r.startACME(c) // before the state below, which holds its certificates
 	setPKIState(c, keyStoreFor(r.cfgPath))
 	pkiExpiryCheck(c, time.Now())
 	pkiWatch.mu.Lock()
@@ -53,6 +54,7 @@ func (r *Router) startPKI(c *Config) error {
 				pkiWatch.stop()
 				pkiWatch.stop = nil
 			}
+			r.stopACME()
 			setPKIState(nil, keyStoreFor(r.cfgPath))
 		})
 	}
@@ -79,6 +81,7 @@ type PKIEnrollResult struct {
 	CSR          string         `json:"csr,omitempty"` // terminal enrollment: the PKCS#10 request
 	KeyGenerated bool           `json:"key_generated,omitempty"`
 	Certificate  *PKICertStatus `json:"certificate,omitempty"` // the certificate installed
+	Kept         bool           `json:"kept,omitempty"`        // on disk already, not in the configuration (ACME)
 }
 
 // pkiEdit applies f to a copy of the running configuration's trustpoint and runs the
@@ -127,6 +130,21 @@ func (r *Router) pkiEnroll(req *http.Request, name string) (PKIEnrollResult, err
 		return res, nil
 	}
 	now := time.Now()
+	if tp.Enrollment == "acme" {
+		m := acmeRT.Load()
+		if m == nil {
+			return res, errors.New("ACME is not running")
+		}
+		_, kerr := keys.pkiSigner(tp.keyLabel())
+		if err := m.enroll(name, false); err != nil {
+			return res, err
+		}
+		if c, err := derCert(acmeOverlay(*tp).Certificate); err == nil {
+			s := certStatus(name, "certificate", c, now)
+			res.Certificate, res.KeyGenerated, res.Kept = &s, kerr != nil, true
+		}
+		return res, nil
+	}
 	cfg, err := r.pkiEdit(req, name, func(cfg *Config, tp *TrustPoint) error {
 		key, gen, err := pkiEnsureKey(keys, *tp)
 		if err != nil {
@@ -181,6 +199,9 @@ func (r *Router) pkiImport(req *http.Request, name, kind string, data []byte) (*
 	tp0 := r.config().trustPoint(name)
 	if tp0 == nil {
 		return nil, fmt.Errorf("no trustpoint %s: configure crypto pki trustpoint %s first", name, name)
+	}
+	if tp0.Enrollment == "acme" {
+		return nil, fmt.Errorf("trustpoint %s gets its certificate from an ACME server: crypto pki enroll %s", name, name)
 	}
 	certs, err := pemCerts(data)
 	if err != nil {
@@ -255,7 +276,7 @@ func pkiKeyUsers(name string, configs ...*Config) string {
 			continue
 		}
 		for _, tp := range c.PKI.TrustPoints {
-			if tp.keyLabel() == name {
+			if tp.keyLabel() == name || tp.ACME != nil && tp.ACME.URL != "" && acmeAccountKey(tp.ACME) == name {
 				return tp.Name
 			}
 		}
@@ -291,6 +312,7 @@ func (r *Router) registerPKIAPI(mux *apiMux) {
 	mux.HandleFunc("GET /api/pki/trustpoints", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, pkiStatus(r.config(), keys(), time.Now()))
 	})
+	mux.HandleFunc("GET /api/pki/acme", func(w http.ResponseWriter, _ *http.Request) { js(w, acmeStatus()) })
 	mux.HandleFunc("GET /api/pki/keys", func(w http.ResponseWriter, _ *http.Request) {
 		out := []PKIKeyStatus{}
 		for _, k := range pkiKeys(keys()) {
@@ -312,7 +334,7 @@ func (r *Router) registerPKIAPI(mux *apiMux) {
 			http.Error(w, "no such trustpoint", http.StatusNotFound)
 			return
 		}
-		leaf, cas, err := tp.certs()
+		leaf, cas, err := acmeOverlay(*tp).certs()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

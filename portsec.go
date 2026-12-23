@@ -415,6 +415,12 @@ func (s *portSec) poll() {
 			}
 		}
 		s.carrier[name] = up
+		// an err-disabled port whose device was recreated came back with its link up
+		if up && !s.errdis[name].IsZero() {
+			if err := s.be.setLink(name, false); err != nil {
+				slog.Warn("port-security: cannot shut the port down", "interface", name, "err", err)
+			}
+		}
 		if ps.violations < s.base[name] { // the table was reloaded
 			s.base[name] = 0
 		}

@@ -123,7 +123,7 @@ func (s *cfgSession) root() *cliNode {
 		ch = append(ch, commitNodes()...)
 	}
 	if isAFMode(s.mode()) {
-		ch = append(ch, kw("exit-address-family", "Return to BGP configuration"))
+		ch = append(ch, kw("exit-address-family", "Return to router configuration"))
 	}
 	switch s.mode() { // bgp_template.go
 	case modeBGPSessTmpl:
@@ -138,7 +138,7 @@ func (c *cliCtx) configure() error { return c.configureAs("") }
 
 // configureAs runs a configuration session; source "merge" is "copy FILE running-config".
 func (c *cliCtx) configureAs(source string) error {
-	if c.priv > 0 && c.priv < privAdmin {
+	if c.priv > 0 && c.priv < privAdmin && c.hosted == nil { // a hosted session was asked before (cli_host.go)
 		return errNotPrivileged // the API refuses the change anyway (system area)
 	}
 	text, err := c.readRunning()
@@ -170,7 +170,11 @@ func (c *cliCtx) configureAs(source string) error {
 		}
 		c.noteCleared()                   // also when it happened while the operator was typing this line
 		if strings.HasSuffix(line, "?") { // piped input; the line editor answers "?" itself
-			for _, l := range help(c.cur, strings.TrimSuffix(line, "?")) {
+			ask := func(l string) []string { return help(c.cur, l) }
+			if c.hosted != nil {
+				ask = c.hosted.help // without what the session cannot use
+			}
+			for _, l := range ask(strings.TrimSuffix(line, "?")) {
 				fmt.Fprintln(c.out, l)
 			}
 			continue
@@ -230,9 +234,11 @@ func (s *cfgSession) incompleteInterface() bool {
 	return (source || ppp) && !(source && user)
 }
 
-// isAFMode reports whether a mode is a BGP address family, which IOS leaves with
+// isAFMode reports whether a mode is a BGP or OSPFv3 address family, which IOS leaves with
 // exit-address-family as well as exit.
-func isAFMode(m string) bool { return m == modeMDNS || m == modeBGPAF || m == modeBGPVRF }
+func isAFMode(m string) bool {
+	return m == modeMDNS || m == modeBGPAF || m == modeBGPVRF || m == modeOSPFv3AF
+}
 
 // handle runs one configuration-mode line; done ends the session.
 func (s *cfgSession) handle(line string) (bool, error) {
@@ -394,6 +400,9 @@ func (s *cfgSession) flush() {
 func (s *cfgSession) apply(text string) error {
 	for _, l := range s.tree {
 		if len(l.children) > 0 && s.needsDefinition(l) {
+			if halfIPsec(l) {
+				return fmt.Errorf("%s: \"tunnel mode ipsec ipv4|ipv6\" and \"tunnel protection ipsec profile NAME\" are only valid together", l.text)
+			}
 			return fmt.Errorf("%s requires tunnel source and destination, PPPoE source and CHAP identity, or a WireGuard private key and a public key for each peer", l.text)
 		}
 	}
@@ -488,10 +497,20 @@ func (s *cfgSession) resolve(line string, partial bool) (*cliNode, []string, err
 			}
 		}
 		if err == nil {
-			if t := ospfSpelling(s.modes[depth], canon); !slices.Equal(t, canon) { // ospf_cli.go
+			if err := s.redistOSPFv3(depth, canon); err != nil { // ospfv3_redist.go
+				return nil, nil, err
+			}
+			// ios_ospfv3.go, ospf_cli.go, fhrp.go, ios_stp.go
+			if t := stpSpelling(s.modes[depth], standbySpelling(s.modes[depth], ospfSpelling(s.modes[depth], orSame(ospfv3Spelling(s.modes[depth], canon), canon)))); !slices.Equal(t, canon) {
 				if n2, c2, _, err := parseCanon(g, strings.Join(t, " "), partial); err == nil {
 					n, canon = n2, c2
 				}
+			}
+			if s.c.hosted != nil && !s.c.hosted.permits(s.stack[:depth], s.modes[:depth+1], canon) { // roles
+				return nil, nil, errHidden
+			}
+			if t := s.spellRole(s.modes[depth], canon, partial); !slices.Equal(t, canon) { // ios_roles.go
+				canon = t
 			}
 			s.stack = s.stack[:depth]
 			s.modes = s.modes[:depth+1]
@@ -594,6 +613,12 @@ func (s *cfgSession) set(line string) {
 		}
 	}
 	if ok, _, err := s.guardListEdit(canon, false); ok { // ios_languard.go
+		if err != nil {
+			s.report(line, err)
+		}
+		return
+	}
+	if ok, _, err := s.stpEdit(canon, false); ok { // ios_stp.go
 		if err != nil {
 			s.report(line, err)
 		}
@@ -724,6 +749,14 @@ func (s *cfgSession) negate(line string) {
 		}
 		return
 	}
+	if ok, removed, err := s.stpEdit(canon, true); ok { // ios_stp.go
+		if err != nil {
+			s.report("no "+line, err)
+		} else if removed == 0 {
+			fmt.Fprintf(s.c.out, "%% Nothing to remove: \"%s\" is not configured here\n", text)
+		}
+		return
+	}
 	if n.neg && n.apply != nil {
 		// "no ip routing" is itself a setting
 		var keep []*cfgLine
@@ -735,11 +768,17 @@ func (s *cfgSession) negate(line string) {
 		*list = append(keep, &cfgLine{text: "no " + text})
 		return
 	}
-	if s.mode() == modeGlobal && text == "ip multicast-routing" {
+	if s.mode() == modeGlobal && strings.HasPrefix(text, "ip multicast-routing") {
 		// PIM and IGMP lines turn multicast routing on by themselves: with them in place
 		// this would do nothing, and say nothing
+		_, vrf, _ := strings.Cut(text, " vrf ")
+		vrf, _, _ = strings.Cut(vrf, " ")
 		uses := func(l *cfgLine) bool {
-			return tokensHavePrefix(l.text, []string{"ip", "pim"}) || tokensHavePrefix(l.text, []string{"ip", "igmp"})
+			if vrf != "" {
+				return tokensHavePrefix(l.text, []string{"ip", "pim", "vrf", vrf})
+			}
+			return tokensHavePrefix(l.text, []string{"ip", "pim"}) && !tokensHavePrefix(l.text, []string{"ip", "pim", "vrf"}) ||
+				tokensHavePrefix(l.text, []string{"ip", "igmp"})
 		}
 		for _, l := range *list {
 			if uses(l) || strings.HasPrefix(l.text, "interface ") && slices.ContainsFunc(l.children, uses) {
@@ -1018,7 +1057,7 @@ func isTimeout(err error) bool {
 }
 
 func (c *cliCtx) getText(path string) (string, error) {
-	cl, base := apiClient(c.api, cliGetTimeout)
+	cl, base := c.client(cliGetTimeout)
 	resp, err := cl.Get(base + path)
 	if err != nil {
 		return "", apiUnreachable(c.api, err)
@@ -1032,7 +1071,7 @@ func (c *cliCtx) getText(path string) (string, error) {
 }
 
 func (c *cliCtx) postText(path, body string) error {
-	cl, base := apiClient(c.api, cliPostTimeout)
+	cl, base := c.client(cliPostTimeout)
 	req, err := http.NewRequest(http.MethodPost, base+path, strings.NewReader(body))
 	if err != nil {
 		return err
@@ -1077,7 +1116,11 @@ func (c *cliCtx) postText(path, body string) error {
 
 // postJSON posts a configuration and decodes the answer.
 func (c *cliCtx) postJSON(path, body string, out any) error {
-	cl, base := apiClient(c.api, 30*time.Second)
+	return c.postJSONWithin(30*time.Second, path, body, out)
+}
+
+func (c *cliCtx) postJSONWithin(d time.Duration, path, body string, out any) error {
+	cl, base := c.client(d)
 	req, err := http.NewRequest(http.MethodPost, base+path, strings.NewReader(body))
 	if err != nil {
 		return err

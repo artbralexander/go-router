@@ -130,7 +130,15 @@ func TestRecoverInput(t *testing.T) {
 // parser goes in here, and a valid message for it in wireSeeds (wire_fuzz_test.go).
 func wireParsers() map[string]func([]byte) {
 	return map[string]func([]byte){
-		"bfd": func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
+		"hsrp": func(b []byte) { decodeHSRP(b, false); decodeHSRP(b, true) },
+		"hsrp packet": func(b []byte) {
+			hsrpPayload(b, true, false)
+			hsrpPayload(b, true, true)
+			arpAnswer(b, nil, nil)
+			ndAnswer(b, nil, nil)
+		},
+		"vrrp2": func(b []byte) { decodeVRRP4v2(b, 7) },
+		"bfd":   func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
 		"rtr": func(b []byte) { // rpki_rtr.go
 			if p, err := readRTR(bytes.NewReader(b)); err == nil {
 				s := rtrState{aspa: aspaTable{100: {5}}}
@@ -147,7 +155,7 @@ func wireParsers() map[string]func([]byte) {
 		"dns question": func(b []byte) { parseQuestion(b) },
 		"dns message":  func(b []byte) { parseDNSMsg(b) }, "dns records": func(b []byte) { lastRecord(b) }, "igmp": func(b []byte) { parseIGMP(b) },
 		"isis hello": func(b []byte) { parseHelloTLVs(b) }, "isis lsp": func(b []byte) { parseLSPOpt(b, false) },
-		"ldp": func(b []byte) { ldpParsePDU(b) }, "lldp": func(b []byte) { ParseLLDPDU(b) },
+		"evpn arp": func(b []byte) { parseARP(b) }, "ldp": func(b []byte) { ldpParsePDU(b) }, "lldp": func(b []byte) { ParseLLDPDU(b) },
 		"cdp": func(b []byte) { ParseCDP(b); ParseCDP(snapResum(b)) }, "udld": func(b []byte) { ParseUDLD(b); ParseUDLD(snapResum(b)) }, "snap frame": func(b []byte) { parseSNAP(b) },
 		"mdns": func(b []byte) { parseMDNS(b) }, "ospf": func(b []byte) { parseOSPF(b) },
 		"ospf grace lsa": func(b []byte) { parseGrace(b) }, "igp kernel route": func(b []byte) { parseIGPRoute(b, 188, afINET) }, // igp_gr.go
@@ -157,13 +165,17 @@ func wireParsers() map[string]func([]byte) {
 		"ospf grace reason": func(b []byte) { graceReason(b) },
 		"ospf3":             func(b []byte) { parseOSPF6(b) }, "ospf3 hello": func(b []byte) { decodeHello6(b) },
 		"ospf3 lsa": func(b []byte) { parseLSA6(b) }, "ospf3 router": func(b []byte) { decodeRouter6LSA(b) },
+		"ospf3 ipv4":    parseOSPF6v4, // ospf6_af_test.go
 		"ospf3 network": func(b []byte) { decodeNetwork6LSA(b) }, "ospf3 link": func(b []byte) { decodeLink6LSA(b) },
 		"ospf3 intra": func(b []byte) { decodeIntraPfx6LSA(b) }, "ospf3 inter": func(b []byte) { decodeInterPfx6LSA(b) },
 		"ospf3 asbr": func(b []byte) { decodeInterRtr6LSA(b) }, "ospf3 external": func(b []byte) { decodeExt6(b) },
+		"pim bootstrap": func(b []byte) { parseBSM(b) }, "pim candidate rp": func(b []byte) { parseCRPAdv(b) },
+		"pim assert": func(b []byte) { parsePIMAssert(b) }, "auto-rp": func(b []byte) { parseAutoRP(b) },
 		"pim": func(b []byte) { pimParse(b) }, "pim hello": func(b []byte) { parsePIMHello(b) },
 		"pim join": func(b []byte) { parsePIMJoinPrune(b) }, "pim register": func(b []byte) { parsePIMRegister(b) },
 		"pim stop": func(b []byte) { parsePIMRegisterStop(b) }, "dhcp6": func(b []byte) { parseDH6(b) },
 		"dhcp6 pd": func(b []byte) { parseIAPD(b) }, "bpdu": func(b []byte) { DecodeBPDU(b) },
+		"mst bpdu": func(b []byte) { decodeMSTBPDU(b) }, "sstp": func(b []byte) { decodeSSTP(b) },
 		"dhcp6 pd request": func(b []byte) { parseDH6PDReq(b) }, "dhcp6 pd grants": func(b []byte) { dh6PDGrants(b) }, // DHCP area
 		"dhcp6 relay forward": func(b []byte) { parseDH6RelayChain(b, dh6RelayForw) },
 		"dhcp6 relay reply":   func(b []byte) { parseDH6RelayChain(append([]byte{dh6RelayRepl}, b...), dh6RelayRepl) },
@@ -183,7 +195,27 @@ func wireParsers() map[string]func([]byte) {
 			k := []byte("sync-key")
 			decodeCTS(sealCTS(append(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate}), b...), k), k)
 		},
+		"ikev2": func(b []byte) { // IPsec: a message, and what its payloads hold
+			m, err := parseIKE(b)
+			if err != nil {
+				return
+			}
+			_, _ = parseIKENotifies(m.Payloads)
+			_ = ikeDescribe(m.Payloads)
+		},
+		"ikev2 payloads": func(b []byte) { parseIKEPayloads(ikePSA, b) },
+		"ikev2 sa":       func(b []byte) { parseIKESA(b) }, "ikev2 ke": func(b []byte) { parseIKEKE(b) },
+		"ikev2 ts": func(b []byte) { parseIKETS(b) }, "ikev2 id": func(b []byte) {
+			if id, err := parseIKEID(b); err == nil {
+				_ = id.String()
+			}
+		},
+		"ikev2 delete": func(b []byte) { parseIKEDelete(b) }, "ikev2 notify": func(b []byte) { parseIKENotify(b) },
+		"kernel ipsec sa": func(b []byte) { parseXfrmSA(b) }, "kernel ipsec policy": func(b []byte) { parseXfrmPolicy(b) },
+		"kernel ipsec route":  func(b []byte) { ipsecRouteVia(b) },
 		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
+		"acme answer":         acmeAnswers, // PKI
+		"acme chain":          func(b []byte) { _, _ = acmeParseChain(b) },
 		"address list":        addrListParseAny, // lists from URLs
 		"dns blocklist":       blockParseAny,
 		"upgrade package": func(b []byte) { // upgrade_sign.go: the manifest, and the checks on it
@@ -191,9 +223,13 @@ func wireParsers() map[string]func([]byte) {
 				testTrust().check(m)
 			}
 		},
-		"upgrade key":  func(b []byte) { _, _ = parseUpgradeKey(string(b)) },
-		"tftp request": func(b []byte) { parseTFTPRequest(b) },        // services
-		"nhrp":         func(b []byte) { decodeNHRP(nhrpFuzzFix(b)) }, // tunnels area: size and checksum made valid
+		"ip sla control":       func(b []byte) { parseSLAControl(b) },
+		"ip sla responder":     slaRespParse,
+		"ip sla measurement":   func(b []byte) { parseSLAMeasure(b) },
+		"icmp timestamp reply": func(b []byte) { parseICMPTimestamp(b) },
+		"upgrade key":          func(b []byte) { _, _ = parseUpgradeKey(string(b)) },
+		"tftp request":         func(b []byte) { parseTFTPRequest(b) },        // services
+		"nhrp":                 func(b []byte) { decodeNHRP(nhrpFuzzFix(b)) }, // tunnels area: size and checksum made valid
 	}
 }
 

@@ -49,13 +49,14 @@ func (o *OSPF) reconfigure(cfg *OSPFConfig) {
 func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 	o.cfg = cfg
 	o.applyAreas(cfg) // ospf_areaopts.go
+	o.applyPE()       // ospf_sham.go
 	want := map[string]OSPFIfaceConf{}
 	for _, ic := range cfg.Interfaces {
 		want[ospfKey(ic)] = ic
 	}
 	have := map[string]bool{}
 	for _, i := range slices.Clone(o.ifaces) {
-		if i.virt != nil {
+		if i.virtual() {
 			continue
 		}
 		ic, ok := want[ospfKey(i.cfg)]
@@ -118,16 +119,14 @@ func ospf6RestartReason(old, new *OSPF6Config) string {
 		return "the router ID changed"
 	case old.Area != new.Area:
 		return "the default area changed"
-	case !jsonEqual(old.Areas, new.Areas):
+	case !jsonEqual(ospf6AreasFixed(old.Areas), ospf6AreasFixed(new.Areas)): // sham links change in place
 		return "area settings changed"
-	case old.InstanceID != new.InstanceID:
-		return "the instance ID changed"
 	}
 	return ""
 }
 
 func ospf6Circuit(c OSPF6IfaceConf) string {
-	c.Cost, c.Priority, c.BFD, c.MTUIgnore = 0, nil, false, false
+	c.Cost, c.Priority, c.BFD, c.MTUIgnore, c.InstanceID = 0, nil, false, false, 0 // the instance ID in effect is compared apart
 	return marshal(c)
 }
 
@@ -136,19 +135,23 @@ func (o *OSPF6) reconfigure(cfg *OSPF6Config) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.cfg = cfg
+	o.applyPE() // ospf6_sham.go
 	want := map[string]OSPF6IfaceConf{}
 	for _, ic := range cfg.Interfaces {
 		want[ic.Name] = ic
 	}
 	have := map[string]bool{}
 	for _, i := range slices.Clone(o.ifaces) {
+		if i.sham != nil {
+			continue
+		}
 		ic, ok := want[i.cfg.Name]
 		if !ok {
 			o.log.Info("interface removed", "if", i.ifc.Name)
 			o.detach(i)
 			continue
 		}
-		if ospf6Circuit(i.cfg) != ospf6Circuit(ic) || i.passive != (ic.Passive || i.ifc.Loop || cfg.passiveByDefault(i.ifc.Name, ic.Name)) {
+		if ospf6Circuit(i.cfg) != ospf6Circuit(ic) || int(i.inst) != cfg.instanceOf(ic) || i.passive != (ic.Passive || i.ifc.Loop || cfg.passiveByDefault(i.ifc.Name, ic.Name)) {
 			o.log.Warn("configuration change resets adjacencies", "if", i.ifc.Name)
 			o.detach(i)
 			continue
@@ -186,7 +189,7 @@ func (o *OSPF6) shutdown() {
 	}
 	o.grShutdown() // ospf6_gr.go
 	o.mu.Unlock()
-	o.mrib.Flush("ospf6")
+	o.mrib.FlushFamily("ospf6", o.v4)
 }
 
 // ---- IS-IS
@@ -290,6 +293,7 @@ type igpSpec[C any] struct {
 	C   *C
 	ID  netip.Addr
 	Pol string // the policy, when the protocol uses route-maps (igpPolicySpec)
+	AS  uint32 // for the default VPN route tag (ospfTagAS)
 }
 
 // igpUnit builds the unit of a link-state protocol.
@@ -306,7 +310,7 @@ func igpUnit[C any, P interface {
 			if conf(c) == nil {
 				return nil
 			}
-			return igpSpec[C]{conf(c), c.routerID, igpPolicySpec(c, maps(conf(c)))}
+			return igpSpec[C]{conf(c), c.routerID, igpPolicySpec(c, maps(conf(c))), ospfTagAS(c, conf(c))}
 		},
 		restart: func(old, new *Config) string {
 			if old.routerID != new.routerID {
@@ -324,6 +328,7 @@ func igpUnit[C any, P interface {
 			}
 			attachBFD(p, r.bfd)
 			p.setPolicy(c.policy)
+			setTagAS(p, c, conf(c))
 			*field = p
 			r.onStop(name, func() {
 				p.shutdown()
@@ -339,6 +344,7 @@ func igpUnit[C any, P interface {
 				attachBFD(*field, r.bfd)
 			}
 			(*field).setPolicy(c.policy)
+			setTagAS(*field, c, conf(c))
 			(*field).reconfigure(conf(c))
 			return nil
 		}}
@@ -350,17 +356,20 @@ func (r *Router) ospfUnit() *unit {
 	return igpUnit(r, "ospf", &r.ospf, func(c *Config) *OSPFConfig { return c.OSPF }, ospfRestartReason,
 		func(c *Config) (*OSPF, error) {
 			warnDefaultIGPInVRF(c, "ospf", ospfIfaceRefs(c.OSPF))
+			warnPEInDefault("ospf", c.OSPF.PE, len(c.OSPF.shams()) > 0) // ospf_sham.go
 			return newOSPF(c.OSPF, c.routerID, r.mrib)
 		},
 		func(o *OSPF, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
 		func(c *OSPFConfig) []string { return append(c.routeMaps(), ospfFilterLists(c)...) })
 }
 
-func (r *Router) ospf6Unit() *unit {
-	return igpUnit(r, "ospf6", &r.ospf6, func(c *Config) *OSPF6Config { return c.OSPF6 }, ospf6RestartReason,
+func (r *Router) ospf6Unit(name string, field **OSPF6, v4 bool) *unit {
+	return igpUnit(r, name, field, func(c *Config) *OSPF6Config { return c.ospf6In("", v4) }, ospf6RestartReason,
 		func(c *Config) (*OSPF6, error) {
-			warnDefaultIGPInVRF(c, "ospf6", ospf6IfaceRefs(c.OSPF6))
-			return newOSPF6(c.OSPF6, c.routerID, r.mrib)
+			cfg := c.ospf6In("", v4)
+			warnDefaultIGPInVRF(c, name, ospf6IfaceRefs(cfg))
+			warnPEInDefault(name, cfg.PE, len(cfg.shams()) > 0)
+			return newOSPF6(cfg, c.ospf6RouterID("", v4), r.mrib)
 		},
 		func(o *OSPF6, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
 		func(c *OSPF6Config) []string { return c.routeMaps() })

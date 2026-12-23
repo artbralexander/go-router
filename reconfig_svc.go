@@ -107,11 +107,15 @@ func (e *EVPN) Withdraw(keep []uint32) {
 		for m := range v.local {
 			e.dropLocal(v, m)
 		}
+		for a, h := range v.hosts {
+			e.dropHost(v, a, h)
+		}
 	}
 	for n, p := range e.progs {
 		delete(e.progs, n)
 		e.unprogram(n, p)
 	}
+	e.irb.stop()
 	e.mh.stop()
 	for _, v := range e.sortedVNIs() {
 		e.bgp.RemoveLocal(e.imetNLRI(v))
