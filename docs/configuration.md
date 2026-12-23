@@ -309,6 +309,29 @@ only with a `collector-ip` and at least one `data-source`. JSON: `sflow` (`colle
 `port`, `sampling_rate`, `poll_interval`, `no_counter_poll`, `max_header`, `max_datagram`,
 `agent_ip`, `data_sources`).
 
+### RESTCONF and telemetry
+
+[restconf.md](restconf.md) explains both. `restconf` needs `ip http server` and `ip http
+secure-server`; JSON: `restconf`.
+
+```
+restconf
+telemetry ietf subscription 101
+ encoding encode-kvgpb                          ! or encode-json; default: what the receiver takes
+ filter xpath /ietf-interfaces:interfaces/interface/statistics
+ stream yang-push                               ! the only one, and the default
+ update-policy periodic 1000                    ! hundredths of a second; or: update-policy on-change
+ source-address 192.0.2.1
+ source-vrf mgmt
+ receiver ip address 192.0.2.10 57500 protocol grpc-tcp
+ receiver ip address 192.0.2.11 57500 protocol grpc-tls profile COLLECTOR-CA
+ receiver ip address 192.0.2.12 443 protocol https profile COLLECTOR-CA path /telemetry
+```
+
+A receiver is known by its address and port: a line with the same ones replaces it.
+JSON: `telemetry`, a list of `id`, `encoding`, `filter_xpath`, `stream`, `period`, `on_change`,
+`source_address`, `source_vrf` and `receivers` (`address`, `port`, `protocol`, `profile`, `path`).
+
 ### Alerts by webhook and e-mail
 
 `call-home` sends a message when something goes wrong and when it is over

@@ -389,6 +389,22 @@ func TestRESTCONFInsert(t *testing.T) {
 	}
 	// the list is ordered by the system in the published model: insert is refused
 	g.want(400, "POST", v4+"?insert=first", addr("198.51.100.1"))
+	// lists of the native model keep the order of the user
+	g.want(204, "PATCH", rcData+"/bgprouter-native:native", `{"bgprouter-native:native": {"vrfs": [{"name": "b", "rd": "1:2"}, {"name": "d", "rd": "1:4"}]}}`)
+	vrf := func(n, rd string) string {
+		return `{"bgprouter-native:vrfs": [{"name": "` + n + `", "rd": "` + rd + `"}]}`
+	}
+	g.want(201, "POST", rcData+"/bgprouter-native:native?insert=first", vrf("a", "1:1"))
+	g.want(201, "POST", rcData+"/bgprouter-native:native?insert=after&point=/restconf/data/bgprouter-native:native/vrfs=b", vrf("c", "1:3"))
+	g.want(400, "POST", rcData+"/bgprouter-native:native?insert=after", vrf("x", "1:9"))
+	g.want(400, "POST", rcData+"/bgprouter-native:native?insert=before&point=/bgprouter-native:native/vrfs=nope", vrf("x", "1:9"))
+	order := ""
+	for _, v := range g.r.config().VRFs {
+		order += v.Name
+	}
+	if order != "abcd" {
+		t.Errorf("order %s", order)
+	}
 }
 
 func TestEventStream(t *testing.T) {

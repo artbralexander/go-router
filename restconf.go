@@ -29,6 +29,7 @@ const (
 	restconfRoot = "/restconf"
 	rcMaxBody    = 1 << 20
 	rcMaxURL     = 4096
+	rcMaxTime    = 2 * time.Minute // a commit can take a while
 	yangJSON     = "application/yang-data+json"
 	yangXML      = "application/yang-data+xml"
 )
@@ -89,6 +90,14 @@ func rcLocal(req *http.Request) bool {
 }
 
 func (s *restconfServer) serve(w http.ResponseWriter, req *http.Request) {
+	// a client that sends or reads too slowly is given up (event streams set their own)
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(rcMaxTime))
+	_ = rc.SetWriteDeadline(time.Now().Add(rcMaxTime))
+	defer func() { // the connection may carry more requests
+		_ = rc.SetReadDeadline(time.Time{})
+		_ = rc.SetWriteDeadline(time.Time{})
+	}()
 	enc, err := rcAccept(req)
 	if err == nil {
 		err = s.route(w, req, enc)

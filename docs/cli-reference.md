@@ -967,6 +967,10 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 | `show flow exporter` | Destination, VRF, port, protocol, packets and records sent, send errors, last error |
 | `show flow exporter statistics` | The same |
 | `show sflow` | sFlow agent: collector and VRF, agent address, sampling rate, poll interval, datagrams, flow and counter samples, send errors, and per data source its ifIndex and samples ([monitoring.md](monitoring.md#sflow)) |
+| `show restconf` | Whether RESTCONF answers and where, number of YANG modules, open event streams ([restconf.md](restconf.md)) |
+| `show telemetry ietf subscription` | Telemetry subscriptions: state, update policy, receivers, filter; `all` is the same |
+| `show telemetry ietf subscription all detail`, `all receiver` | Every subscription with its reason if invalid, counters, last error; receivers with state, messages and bytes sent, messages dropped |
+| `show telemetry ietf subscription N`, `N detail`, `N receiver` | One subscription |
 | `show flow interface` | Interfaces with a flow monitor and its direction |
 | `show call-home` | Alerts by webhook and e-mail ([monitoring.md](monitoring.md#alerts)): hold time, group delay, rate limit, sender, mail servers; per profile its alert groups, what is missing, and per destination messages and alerts sent, queued, failed, given up, dropped, the last error and next attempt |
 | `show call-home alerts` | Active alerts: since when, `reported`, `recovering` or `pending`, severity, group, object, count, text |
@@ -1297,6 +1301,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/snmp/access` | Views, groups, communities, users and contexts (`show snmp view`, `group`, `community`, `user`, `context`), and `missing_views` |
 | `/api/snmp` | SNMP agent status and counters (`show snmp`), with `informs` (`sent`, `acknowledged`, `failed`, `retries`, `dropped`, `pending`) once one was sent; 404 when no community or user is configured |
 | `/api/sflow` | `show sflow`: `running`, `collector`, `vrf`, `port`, `agent_ip`, `sampling_rate`, `poll_interval`, `max_header`, `datagrams`, `flow_samples`, `counter_samples`, `send_errors`, `error`, `data_sources` (`interface`, `ifindex`, `samples`, `error`) |
+| `/api/restconf` | `show restconf`: `enabled`, `https`, `listen`, `yang_modules`, `open_streams`. RESTCONF itself is under `/restconf` ([restconf.md](restconf.md)) |
+| `/api/telemetry` | `show telemetry ietf subscription`: per subscription `id`, `state` (`Valid`, `Invalid`), `reason`, settings, `updates`, `updates_failed`, `last_build_ms`, `last_error`, `stream_clients`, `receivers` (`state`, `since`, `messages_sent`, `bytes_sent`, `messages_dropped`, `last_error`) |
 | `/api/call-home` | `show call-home`: settings, `profiles` (with `problems`), `receivers` (counters, `queued`, `last_error`, `next_try`), `active` alerts; `configured` false without `call-home` |
 | `/api/call-home/history` | `alerts` and `deliveries`, oldest first, at most 200 of each |
 | `POST /api/call-home/test?profile=&message=` | Send a test message; answers with a list of `profile`, `type`, `destination`, `ok`, `error`, `milliseconds` (local socket only) |

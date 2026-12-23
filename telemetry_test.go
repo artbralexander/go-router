@@ -389,20 +389,20 @@ func TestTelemetryResyncAfterDrop(t *testing.T) {
 			t.Errorf("nothing, want %s", want)
 		}
 	}
-	last := w.update(e, e.data, nil)
+	last := w.update(e, e.data, nil, false)
 	next(`ietf-yang-push:push-update"`)
-	last = w.update(e, e.data, last)
+	last = w.update(e, e.data, last, false)
 	if len(k.ch) != 0 {
 		t.Error("an update without a change")
 	}
 	host("r2")
-	last = w.update(e, e.data, last)
+	last = w.update(e, e.data, last, false)
 	next("push-change-update")
 	host("r3")
 	k.bytes.Store(telQueueBytes) // full
-	last = w.update(e, e.data, last)
+	last = w.update(e, e.data, last, false)
 	k.bytes.Store(0)
-	last = w.update(e, e.data, last) // nothing changed since, but r3 was lost
+	last = w.update(e, e.data, last, false) // nothing changed since, but r3 was lost
 	next(`ietf-yang-push:push-update"`)
 	_ = last
 }

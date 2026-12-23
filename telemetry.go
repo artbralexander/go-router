@@ -343,8 +343,10 @@ func (w *telWorker) run(ctx context.Context, e *telEngine, data *yangData) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	var last *yData // what the receivers have, on change
+	joined := false // only a new stream waits, not the period's receivers
 	for {
-		last = w.update(e, data, last)
+		last = w.update(e, data, last, joined)
+		joined = false
 		select {
 		case <-ctx.Done():
 			w.mu.Lock()
@@ -357,12 +359,13 @@ func (w *telWorker) run(ctx context.Context, e *telEngine, data *yangData) {
 			return
 		case <-t.C:
 		case <-w.wake:
+			joined = true
 		}
 	}
 }
 
-// update builds the data once and offers it to everybody.
-func (w *telWorker) update(e *telEngine, data *yangData, last *yData) (now *yData) {
+// update builds the data once and offers it to everybody, or only to who has nothing yet.
+func (w *telWorker) update(e *telEngine, data *yangData, last *yData, joined bool) (now *yData) {
 	sinks := w.sinks()
 	if len(sinks) == 0 {
 		return nil
@@ -425,7 +428,7 @@ func (w *telWorker) update(e *telEngine, data *yangData, last *yData) (now *yDat
 	sent := false
 	for _, k := range sinks {
 		full := !w.cfg.OnChange || k.lost || last == nil
-		if !full && len(edits) == 0 {
+		if !full && len(edits) == 0 || joined && !w.cfg.OnChange && !k.lost {
 			continue
 		}
 		m := make1(full, k.gpb)
@@ -521,6 +524,7 @@ func (e *telEngine) serveStream(w http.ResponseWriter, req *http.Request, name s
 	sess, _ := req.Context().Value(aaaSessKey{}).(*aaaSession)
 	login := telemetryLogins.Load()
 	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{}) // it lasts as long as the client wants
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
 	write := func(s string) error {
