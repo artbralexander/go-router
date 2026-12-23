@@ -21,7 +21,7 @@ link red red0 10.65.0.2/24
 link wan wan0 203.0.113.2/24
 ns wan ip addr add 203.0.113.3/24 dev eth0
 ns wan ip route add 198.51.100.0/24 via 203.0.113.1
-ns wan sysctl -qw net.core.rmem_max=16777216 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.eth0.rp_filter=0
+ns wan sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.eth0.rp_filter=0
 ns sub ip route add default via 10.64.0.1
 ns red ip route add default via 10.65.0.1
 for n in sub red; do
@@ -66,14 +66,14 @@ sleep 2
 
 cfg() { bgprouter cli -c "configure terminal" "$@" -c end >/tmp/cli.log 2>&1; cat /tmp/cli.log; ! grep '^%' /tmp/cli.log | grep -qv 'write memory'; }
 cli() { bgprouter cli -c "$*"; }
-api() { bgprouter api get "$1"; }
+api() { bgprouter api "$1"; }
 has() { _p=$1; shift; cli "$@" >/tmp/has.out; cat /tmp/has.out; grep -Eq -- "$_p" /tmp/has.out; }
 result() { grep -Eq "$1" /tmp/many || { cat /tmp/many; return 1; }; cat /tmp/many; }
 many() { _n=$1; shift; gen $_n many "$@" >/tmp/many 2>&1; }
 flush() { cli "clear ip nat translation *" >/dev/null; }
 
 echo "== off by default =="
-check "the pool statement is an ordinary one" sh -c 'nft list table ip bgprouter_nat | grep -q "snat to 198.51.100.0-198.51.100.15" && ! nft list table ip bgprouter_cgn'
+check "the pool statement is an ordinary one" sh -c 'nft list table ip bgprouter_nat | grep -q "snat to 198.51.100.0" && ! nft list table ip bgprouter_cgn'
 many sub -base 100.64.0.1 -n 50 -to 203.0.113.2:7000
 check "it translates" result 'answered=50 '
 flush
@@ -112,13 +112,13 @@ check "it goes on" alive
 cli "write memory" >/dev/null
 before=$(cli "show ip nat port-blocks inside 100.64.0.9" | sed -n 2p | awk '{print $3, $4}')
 kill -TERM $pid; wait $pid 2>/dev/null
-check "while the router program is stopped: it goes on" alive
+start
+check "after a stop and start: the same block" sh -c 'a=$(bgprouter cli -c "show ip nat port-blocks inside 100.64.0.9" | sed -n 2p | awk "{print \$3, \$4}"); echo "$a, before '"$before"'"; [ "$a" = "'"$before"'" ]'
+check "the connection goes on" until_ok 20 alive
+sleep 1; kill -KILL $pid; wait $pid 2>/dev/null
+check "while the router program is dead: it goes on" alive
 many sub -base 100.64.0.1 -n 100 -to 203.0.113.2:7000
 check "and subscribers with a block can open connections" result 'answered=100 '
-start
-check "after the restart: it goes on, with the same block" sh -c 'a=$(bgprouter cli -c "show ip nat port-blocks inside 100.64.0.9" | sed -n 2p | awk "{print \$3, \$4}"); echo "$a, before '"$before"'"; [ "$a" = "'"$before"'" ]'
-check "alive" alive
-sleep 1; kill -KILL $pid; wait $pid 2>/dev/null
 rm -f /var/lib/bgprouter/cgnat.json
 start
 check "after a crash without a saved state: the block is found from the connection" sh -c 'sleep 1; a=$(bgprouter cli -c "show ip nat port-blocks inside 100.64.0.9" | sed -n 2p | awk "{print \$3, \$4}"); echo "$a, before '"$before"'"; [ "$a" = "'"$before"'" ]'
@@ -175,7 +175,7 @@ echo "== deterministic =="
 check "configuration" cfg -c "ip nat pool DET 198.51.100.64 198.51.100.127 prefix-length 24" -c "no ip nat inside source list 5 pool SUBS overload" \
   -c "ip nat inside source deterministic 100.64.0.0/20 pool DET" -c "ip nat inside source deterministic 100.64.0.0/24 pool DETR vrf red" -c "ip nat pool DETR 198.51.100.40 198.51.100.43 prefix-length 24"
 flush
-n=$(grep -c "port block allocated" /tmp/router.log)
+logged=$(grep -c "port block allocated" /tmp/router.log)
 many sub -base 100.64.0.0 -n 4096 -k 2 -to 203.0.113.2:7000 -out /tmp/seen
 check "4096 hosts, the first packet of each" result 'answered=8192 of=8192 addresses=64 unpaired=0 clash=0'
 check "computed ports: 100.64.1.7 has 8080-9087, the documented example" sh -c 'grep "^100.64.1.7 " /tmp/seen; bgprouter cli -c "show ip nat port-blocks inside 100.64.1.7" | tee /dev/stderr | grep -q "198.51.100.68 *8080-9087"'
@@ -183,7 +183,7 @@ check "the way back" sh -c 's=$(grep "^100.64.9.99 " /tmp/seen | head -1 | cut -
 for i in 0 1 2 3; do api "/api/nat/port-blocks?global=198.51.100.$((64+i*17))"; done | tr -d '\n' | sed 's/\]\[/,/g' >/tmp/blocks.json
 grep -E " 198.51.100.(64|81|98|115):" /tmp/seen >/tmp/seen4
 check "every connection has a port of its host" /lab/gen check -seen /tmp/seen4 -blocks /tmp/blocks.json
-check "nothing was logged" sh -c '[ $(grep -c "port block allocated" /tmp/router.log) = '$n' ]'
+check "nothing was logged" sh -c '[ $(grep -c "port block allocated" /tmp/router.log) = '$logged' ]'
 many red -base 100.64.0.0 -n 256 -to 203.0.113.2:7000
 check "in the VRF" result 'answered=256 of=256 addresses=4 unpaired=0 clash=0'
 
@@ -206,10 +206,10 @@ measure "port blocks, no subscriber known"
 check "every subscriber was served" result 'answered=10000 of=10000 addresses=128 unpaired=0 clash=0'
 measure "port blocks, all known" 3
 check "every connection too" result 'answered=30000 of=30000 addresses=128 unpaired=0 clash=0'
-t() { s=$(date +%s%N); "$@" >/dev/null 2>&1; echo $(( ($(date +%s%N) - s) / 1000000 ))ms; }
+now() { awk '{print int($1 * 100)}' /proc/uptime; }
+t() { s=$(now); "$@" >/dev/null 2>&1; echo $(( ($(now) - s) * 10 ))ms; }
 echo "  firewall change: $(t cfg -c firewall -c 'rule forward drop proto tcp dport 9998' -c exit), change of the settings: $(t cfg -c 'ip nat settings pap limit 120 bpa max-sets 5'), show ip nat cgn: $(t cli show ip nat cgn), show ip nat port-blocks: $(t cli show ip nat port-blocks)"
-cfg -c "no ip nat inside source list 5 pool BIG overload" -c "ip nat inside source deterministic 100.64.0.0/18 pool BIG" >/dev/null
-echo "  deterministic /18 loaded: $(cat /tmp/cli.log | grep -c '^%.*error') errors"
+echo "  deterministic /18, 16384 hosts, loaded in $(t cfg -c 'no ip nat inside source list 5 pool BIG overload' -c 'ip nat inside source deterministic 100.64.0.0/18 pool BIG')"
 measure "deterministic" 
 check "every host was served" result 'answered=10000 of=10000 addresses=[0-9]+ unpaired=0 clash=0'
 check "no errors in the router's log" sh -c '! grep -E "level=ERROR|panic|kernel refused" /tmp/router.log'

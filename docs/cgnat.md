@@ -240,8 +240,9 @@ servers must log the source **port** (RFC 6302).
 - **Firewall.** Ruleset changes do not touch these translations: the table is a separate one.
   Access lists of the statements may use object groups, but not DNS names, address lists or
   learned members.
-- **Restart of the router program.** Translations go on: the kernel has the table and the
-  connections. Blocks are saved in `/var/lib/bgprouter/cgnat.json`, and after a crash they are
+- **Restart of the router program.** While it does not run, the kernel goes on translating for
+  every subscriber that has a block, as far as packets are forwarded: a planned stop takes the
+  static routes away, a crash does not. Connections survive both. Blocks are saved in `/var/lib/bgprouter/cgnat.json`, and after a crash they are
   found again from the running connections. Subscribers without a block wait until the program
   runs.
 - **HA pairs** ([ha.md](ha.md)). Conntrack synchronisation takes the connections along. The new
