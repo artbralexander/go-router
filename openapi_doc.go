@@ -290,6 +290,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/pki/export":          {Sum: "A trustpoint's certificates in PEM", Query: "trustpoint!", Out: apiText{}},
 	"POST /api/pki/enroll":         {Sum: "Issue a certificate or a signing request", Query: "trustpoint!", Out: PKIEnrollResult{}},
 	"POST /api/pki/import":         {Sum: "Import certificates", Query: "trustpoint! kind", Body: "pem", Out: []PKITrustPointStatus{}},
+	"GET /api/pki/acme":            {Sum: "ACME enrollment: certificate, renewal, last error", Out: []ACMEStatus{}},
 
 	// interfaces and layer 2
 	"GET /api/interfaces":                 {Sum: "Interfaces with addresses, state and counters", Out: []ifaceView{}},

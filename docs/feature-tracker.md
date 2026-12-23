@@ -39,7 +39,7 @@ unchanged. The change that finishes a feature updates its row here.
 | OSPFv3 address families (RFC 5838, `router ospfv3`) | ospf6-af | testing |
 | OSPFv2 and OSPFv3 sham links, domain ID, DN bit | ospf-sham | testing |
 | IPsec with IKEv2, `tunnel mode ipsec`, certificates | ipsec | merging (batch 10) |
-| ACME certificates (`enrollment protocol acme`) | acme | testing |
+| ACME certificates (`enrollment protocol acme`) | acme | merging (batch 10) |
 | Traffic, load and session history with graphs | history | done |
 | Layer 2 ports that return after their device is recreated | l2-recreated-port | testing |
 | EVPN anycast gateway, symmetric IRB with type 2 host routes, ARP/ND suppression | evpn-irb | merging (batch 10) |

@@ -158,6 +158,9 @@ address-list AL3
  authentication header X-Key listsecret3 more
 address-list AL4
  authentication query token listsecret4
+crypto pki trustpoint TP
+ enrollment protocol acme url https://ca.example/directory
+ enrollment protocol acme eab kid-1 ZWFic2VjcmV0ZWFic2VjcmV0
 call-home
  mail-server mail.example.com priority 1 username router password mailsecret1
  profile CHAT
@@ -171,7 +174,7 @@ ip dns blocklist BL1
 
 var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1",
 	"ipsecpsk-one", "ipsecpsk-two", "abcdef0123456789",
-	"listsecret1", "listsecret2", "listsecret3 more", "listsecret4", "listsecret5",
+	"listsecret1", "listsecret2", "listsecret3 more", "listsecret4", "listsecret5", "ZWFic2VjcmV0ZWFic2VjcmV0",
 	"mailsecret1", "hooksecret1", "hdrsecret1", "toksecret1"}
 
 func TestRedactionHidesEverySecret(t *testing.T) {

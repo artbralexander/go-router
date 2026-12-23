@@ -73,6 +73,8 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"tunnel encap":    {mustAttr(t, testSite())},
 		"upgrade package": {signedPackage(t, "2.0", 5, nil, 1)},
 		"upgrade key":     {[]byte(testPubPEM(1)), []byte(upgradeKeyText(testPub(1)))},
+		"acme answer":     acmeFuzzSeeds(t),
+		"acme chain":      {pemOf([]byte{0x30, 3, 2, 1, 0})},
 	}
 }
 

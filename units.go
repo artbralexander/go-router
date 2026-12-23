@@ -1377,7 +1377,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 
 // startWeb serves the web UI. The listener is retried: its address may appear later.
 func (r *Router) startWeb(c *Config) error {
-	web := &http.Server{Addr: c.Web.Listen, Handler: r.webHandler(c.Web), ReadHeaderTimeout: 10 * time.Second}
+	web := &http.Server{Addr: c.Web.Listen, Handler: acmeHTTPHandler(r.webHandler(c.Web)), ReadHeaderTimeout: 10 * time.Second}
 	_ = r.updateWeb(c) // system area: access classes (mgmt.go)
 	b := newVRFBinder("web", c.Web.bind(), func(dev string, failed func(error)) (func(), error) {
 		l, err := webListen(c, dev)

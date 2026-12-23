@@ -54,7 +54,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/vm.md](docs/vm.md#install-on-hardware) | Installing on hardware from the bootable ISO (USB stick or DVD, BIOS or UEFI) |
 | [docs/upgrades.md](docs/upgrades.md) | Upgrading the VM from a URL or USB stick, fallback and rollback |
 | [docs/releases.md](docs/releases.md) | Automatic builds on GitHub: the ISO and the upgrade package as releases |
-| [docs/pki.md](docs/pki.md) | PKI: trustpoints, self-signed and local-CA certificates, CSRs and imports, keys in the key store, HTTPS for the web UI and mutual-TLS syslog from a trustpoint, expiry warnings |
+| [docs/pki.md](docs/pki.md) | PKI: trustpoints, self-signed and local-CA certificates, ACME (Let's Encrypt) with automatic renewal, CSRs and imports, keys in the key store, HTTPS for the web UI and mutual-TLS syslog from a trustpoint, expiry warnings |
 | [docs/aaa.md](docs/aaa.md) | AAA: RADIUS and TACACS+ method lists for the web UI and the CLI (authentication, exec and command authorization, accounting), the management VRF for SSH, `show users` and `clear line` |
 | [docs/system.md](docs/system.md) | System management: host name, time zone, NTP client and server, the router's own DNS, banners, users and privilege levels, access classes and the management VRF, session timeouts, syslog and persistent logging, scheduled reloads, resources and hardware |
 | [docs/monitoring.md](docs/monitoring.md) | Monitoring: alerts by webhook and e-mail (`call-home`), history graphs in the web UI and the CLI (`history`), SNMP agent (v1/v2c/v3 USM, IF-MIB, IP-MIB, BGP4-MIB, OSPF-MIB, traps), NetFlow v9/IPFIX flow export from connection tracking, Prometheus `/metrics` |
