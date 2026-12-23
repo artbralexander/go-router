@@ -180,6 +180,17 @@ dups() { cat /tmp/st.h* | grep -c 'DUP!'; }
 # still by the old one. loops prints how long each such loop held, in packets (0.1 s).
 loops() { for _f in /tmp/st.h*; do sed -nE 's/.*icmp_seq=([0-9]+).*(Time to live|Hop limit|Time exceeded).*/\1/p' $_f | sort -nu |
   awk 'NR == 1 {p = $1; n = 1; next} $1 <= p + 2 {n += $1 - p; p = $1; next} {print n; n = 1; p = $1} END {if (n) print n}'; done | sort -rn; }
+worst_loop() { # what the routers did around the longest loop
+  _w=$(for _f in /tmp/st.h*; do sed -nE 's/^\[([0-9]+)\.[0-9]*\].*icmp_seq=([0-9]+).*(Time to live|Hop limit|Time exceeded).*/\1 \2/p' $_f |
+    awk -v f=$_f 'NR == 1 || $2 > p + 2 {t = $1; b = $2} {p = $2; print p - b + 1, t, $1, f}'; done | sort -rn | head -1)
+  set -- $_w; [ -n "$4" ] || return 0
+  echo "longest loop: $1 packets in $4"; grep -E 'Time to live|Hop limit|Time exceeded' $4 | grep -F "[$2" | head -4
+  _t=$(($2 - 2)); while [ $_t -le $(($3 + 1)) ]; do
+    _h=$(date -u -d @$_t +%H:%M:%S); _t=$((_t + 1))
+    for r in pe1 pe2 ce1 ce2; do grep -hE "T$_h.* (10\.82\.[12]\.0|2001:db8:82:[12]::/64)" /tmp/mon.$r | cut -c1-150 | sed "s/^/$r /"; done
+    for r in pe1 pe2; do grep -hE "T$_h" /var/log/sl-$r.log | grep -vE 'to=(Init|2-Way|ExStart|Exchange|Loading) ' | cut -c1-210 | sed "s/^/$r /"; done
+  done | head -80
+}
 lost() { # the packets h1's stream has lost so far: gaps in the numbers that came back
   sed -n 's/.*bytes from.*icmp_seq=\([0-9]*\).*/\1/p' /tmp/st.$1 | awk 'NR > 1 && $1 > p {n += $1 - p - 1} {p = $1} END {print n + 0}'
 }
@@ -238,7 +249,7 @@ check "with the VPN route tag 0xD000FDE8" "vty ce1 'show ip ospf database extern
 gconf pe3 "router ospf 10 vrf red" "domain-id 192.0.2.1" "ipv6 router ospf 10 vrf red" "domain-id 192.0.2.1" >/dev/null
 wait_for 40 "back in the domain: inter-area again" "[ \"\$(ftype ce1 10.82.3.0/24)\" = 'N IA' ] && [ \"\$(ftype ce1 2001:db8:82:3::/64)\" = IE ]"
 stream_start
-[ -z "$LOGS" ] || monitor
+monitor
 path "without a sham link site 1 and 2 use the backdoor" 30 $BACK4 $BACK6
 event "start"
 
@@ -341,7 +352,7 @@ kill $(cat /tmp/st.pids) 2>/dev/null; sleep 1; logs
 n=$(dups); l=$(loops | tr '\n' ' '); worst=${l%% *}; t=$(cat /tmp/st.h* | grep -c 'bytes from')
 [ "$n" = 0 ] && [ "$t" -gt 1000 ] && ok "no duplicate at any time ($t answers)" || bad "no duplicate at any time ($n of $t answers)"
 echo "  ----  loops while converging, in packets of 0.1 s: ${l:-none}"
-[ "${worst:-0}" -le 20 ] && ok "no loop lasts longer than a convergence (2 s)" || bad "no loop lasts longer than a convergence (2 s)"
+[ "${worst:-0}" -le 20 ] && ok "no loop lasts longer than a convergence (2 s)" || { bad "no loop lasts longer than a convergence (2 s)"; worst_loop | sed 's/^/    | /'; }
 e=$(grep -hE 'level=ERROR|panic' /var/log/sl-*.log | sort | uniq -c | head -5); [ -z "$e" ] && ok "no errors in the PEs' logs" || { bad "no errors in the PEs' logs"; echo "$e" | cut -c1-300; }
 echo "=== SHAM LINK TEST DONE ($MODE)"
 [ $MODE = mpls ] && echo "=== INTERAS VM TEST DONE passed=$pass failed=$fail"
