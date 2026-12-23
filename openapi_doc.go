@@ -299,6 +299,7 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/l2/clear-mac":              {Sum: "Flush learned MAC addresses", Query: "interface vlan", Out: json.RawMessage{}},
 	"GET /api/lldp":                       {Sum: "LLDP neighbors", Out: LLDPStatus{}},
 	"GET /api/port-security":              {Sum: "Port security", Out: []PortSecStatus{}},
+	"GET /api/private-vlan":               {Sum: "Private VLANs, their ports and SVI mappings", Out: PVLANStatus{}},
 	"GET /api/storm-control":              {Sum: "Storm control levels and state", Out: []StormStatus{}},
 	"GET /api/errdisable":                 {Sum: "Err-disabled ports and their recovery", Out: ErrDisableStatus{}},
 	"POST /api/errdisable/clear":          {Sum: "Bring an err-disabled port up", Query: "interface!", Out: ""},

@@ -168,10 +168,13 @@ func (c *cliCtx) showSwitchport(name string) error {
 		if p.Mode == "trunk" {
 			mode = "trunk"
 		}
+		if kind, ok := strings.CutPrefix(p.Mode, "pvlan-"); ok {
+			mode = "private-vlan " + kind
+		}
 		fmt.Fprintf(c.out, "Administrative Mode: %s\n", mode)
 		oper := "static access"
-		if p.Mode == "trunk" {
-			oper = "trunk"
+		if p.Mode != "access" {
+			oper = mode
 		}
 		if !p.Up {
 			oper = "down"

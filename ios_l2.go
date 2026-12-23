@@ -385,6 +385,9 @@ func renderL2Global(w func(int, string, ...any), sep func(), l *L2Config) {
 		if v.Name != "" {
 			w(1, "name %s", v.Name)
 		}
+		for _, x := range v.privateLines() { // pvlan.go
+			w(1, "%s", x)
+		}
 		sep()
 	}
 	wrote := false
@@ -491,9 +494,12 @@ func l2InterfaceLines(p L2Port) []string {
 	switch {
 	case p.Mode == "" && p.Switchport:
 		out = append(out, "switchport")
+	case p.pvlan():
+		out = append(out, "switchport mode private-vlan "+strings.TrimPrefix(p.Mode, "pvlan-"))
 	case p.Mode != "":
 		out = append(out, "switchport mode "+p.Mode)
 	}
+	out = append(out, p.privateLines()...)
 	if p.Mode == "access" && p.AccessVLAN != 0 {
 		out = append(out, fmt.Sprintf("switchport access vlan %d", p.AccessVLAN))
 	}

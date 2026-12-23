@@ -299,6 +299,7 @@ func cliTree() *cliNode {
 				kw("status", "Line status",
 					kw("err-disabled", "Ports shut down by a protection feature").do(func(c *cliCtx, _ []string) error { return c.showErrDisabledPorts() }),
 				).do(func(c *cliCtx, _ []string) error { return c.showInterfacesStatus() }),
+				kw("private-vlan", "Private VLANs", kw("mapping", "Secondary VLANs mapped to VLAN interfaces").do(func(c *cliCtx, _ []string) error { return c.showPrivateVLANMapping() })),
 				kw("description", "Interface description").do(func(c *cliCtx, _ []string) error { return c.showInterfacesDescription() }),
 				kw("switchport", "Show interface switchport information",
 					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showSwitchport(a[0]) }),
@@ -311,6 +312,7 @@ func cliTree() *cliNode {
 					n, _ := strconv.Atoi(a[0])
 					return c.showVLAN(false, n)
 				})),
+				kw("private-vlan", "Private VLANs, their ports and what was kept apart").do(func(c *cliCtx, _ []string) error { return c.showPrivateVLAN() }),
 			).do(func(c *cliCtx, _ []string) error { return c.showVLAN(false, 0) }),
 			kw("spanning-tree", "Spanning tree topology").do(func(c *cliCtx, _ []string) error { return c.showSpanningTree("") }),
 			kw("mac", "MAC configuration",

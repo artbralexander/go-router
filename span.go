@@ -889,5 +889,8 @@ func tcStalePrograms(c *Config) []tcProg {
 	if len(c.StormControl) == 0 {
 		out = append(out, stormProgs...)
 	}
+	if !c.L2.hasPrivate() {
+		out = append(out, pvlanProgs...)
+	}
 	return out
 }
