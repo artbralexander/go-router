@@ -311,7 +311,26 @@ servers must log the source **port** (RFC 6302).
 
 ## Measurements
 
-MEASUREMENTS
+10000 subscribers on 128 addresses, all in the lab container on a shared machine (kernel 6.6,
+16 threads, other jobs running). Each opens a UDP socket at the same time and sends again after
+300 ms when there is no answer. Read the numbers as an order of magnitude; the last section of
+the lab prints them for your machine.
+
+| | All answered after | Median | CPU time of the router program |
+|---|---|---|---|
+| ordinary `pool ... overload` | 0.9 s | 11 ms | 0 |
+| port blocks, nobody has one yet | 1.5 s | 300 ms: the first packet was dropped | 0.39 s |
+| port blocks, all known, 30000 connections | 1.4 s | 23 ms | 0.35 s |
+| deterministic | 0.6 s | 8 ms | 0.10 s |
+
+- The router program took 82 MB of memory with 10000 blocks, 71 MB without.
+- With the 10000 subscribers in place a firewall change took 0.6 s, a change of `ip nat settings`
+  1.1 s, `show ip nat cgn` 0.1 s, `show ip nat port-blocks` 0.3 s, and turning on a
+  deterministic /18 (16384 hosts) 1.1 s.
+- Endpoint-independent mappings: 200000 in the map did not slow down changes of rules or
+  single elements, which took a few milliseconds.
+- The cost while traffic flows is the kernel's events: about 12 microseconds of the
+  router program for each new connection.
 
 ## Lab
 
