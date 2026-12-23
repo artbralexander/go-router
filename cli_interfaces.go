@@ -20,6 +20,11 @@ func (r *Router) interfaceViews() ([]ifaceView, error) {
 		return nil, err
 	}
 	hidden := r.config().internalDevices()
+	for dev, t := range qosTargets(r.config()) { // queues of received traffic (qos_ingress.go)
+		if t.ingress() {
+			hidden[dev] = true
+		}
+	}
 	// also any VRF device that is not in the running configuration
 	if r.inventory == nil && runtime.GOOS == "linux" {
 		if data, err := execRunner("ip", "-j", "link", "show", "type", "vrf"); err == nil {

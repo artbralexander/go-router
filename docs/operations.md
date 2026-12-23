@@ -831,6 +831,13 @@ it cannot. A keeper rebuilds missing trees every 10 seconds, so a PPP or WireGua
 that comes back gets its queues again without a configuration change. Shutdown removes the
 table and every `4242:` root; other root qdiscs are never removed.
 
+Queues for received traffic also need `ifb`, `cls_matchall`, `act_mirred` and nftables'
+netdev egress hook (Linux 5.16). The router creates `ifb-IF` devices with the alias
+`bgprouter:qos:IF` and a tc filter at preference 61680 on the port's ingress. `modprobe
+ifb` leaves `ifb0` and `ifb1` behind, which are nobody's. The control plane's policy logs
+`control plane policing: the guard for routing sessions was not updated` when nftables
+refuses the sessions; those already in the sets stay protected.
+
 `lab/qos.sh` checks shaping, priority under congestion, fq_codel, input and output
 policing, marking, packet length and IP version matches (IPv4 and IPv6), RED, removal
 and the keeper with real traffic (43 checks in Docker, about 3 minutes); the cake checks
@@ -1242,7 +1249,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Symptom | Where to look |
 |---|---|
 | `show policy-map interface` says `% queues not in place` | The reason follows. `Specified qdisc kind is unknown`: the kernel lacks the module (`sch_cake` for `fair-queue cake`, `sch_htb`, `sch_red`). `Cannot find device`: the interface does not exist yet; the keeper retries every 10 s. `the speed of IF is unknown`: percentages at the top of the policy on a virtual device; use `shape average` in bit/s. |
-| Shaping is applied but latency under load stays high | The shaper must be below the real bottleneck (shape to about 90-95% of the line rate), and the class needs `fair-queue` (or a short `queue-limit`); a plain class-default is a long FIFO. Download bufferbloat needs shaping on the LAN interface's output. |
+| Shaping is applied but latency under load stays high | The shaper must be below the real bottleneck (shape to about 90-95% of the line rate), and the class needs `fair-queue` (or a short `queue-limit`); a plain class-default is a long FIFO. Download bufferbloat needs a shaper in an input policy of the uplink, or on the LAN interface's output. |
+| A new BGP or OSPF neighbor does not come up after `control-plane` got a policy | Only sessions that are up are accepted before the policy. `show policy-map control-plane`: a class that drops the connection attempts or hellos counts them as exceeded. Give the routing protocols a class of their own ([qos.md](qos.md#control-plane-policing)). |
+| The router's own downloads or DNS are slow with a control plane policy | Their answers are addressed to the router and take `class-default`: raise its rate or give them a class. |
 | A QoS class counts no packets | `show policy-map interface IF`: the classified counters come from `nft list table inet bgprouter_qos`. Classes are tried in order, so an earlier class (or `match any`) can take the packets; DSCP set by an input policy is seen by the output policy's classification. |
 | A policed class bursts above its CIR after being idle | nftables' byte limiter allows one second at the CIR plus `bc` at once; the long-term rate is the CIR ([qos.md](qos.md#limits-and-differences-from-ios)). |
 | A tunnel is `missing` in `show tunnel`, or the router logs `GRE: ip link add ...` | The kernel refused the device. `File exists`: another tunnel of the same kind has the same endpoints (and key), or a device of that name exists without the alias `bgprouter:gre`. `Unknown device type`: the kernel lacks the module (`ip6_gre`, `ipip`, `sit`, `ip6_tunnel`). |

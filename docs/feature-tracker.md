@@ -107,7 +107,7 @@ unchanged. The change that finishes a feature updates its row here.
 | Feature | IOS | Status |
 |---|---|---|
 | IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on mGRE | wave 1, after `ipsec` is merged |
-| Policing of traffic to the router | `control-plane`, `service-policy input` | wave 2 |
+| Policing of traffic to the router | `control-plane`, `service-policy input` | done |
 | 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | wave 2 |
 | MACsec with MKA | `macsec`, `mka policy` | wave 2 |
 | IPsec remote access (IKEv2 with EAP), crypto maps, CRL and OCSP | FlexVPN, `crypto map` | wave 2 |
@@ -123,7 +123,7 @@ unchanged. The change that finishes a feature updates its row here.
 |---|---|---|
 | `ip nat outside source` | the same | wave 2 |
 | IP SLA: UDP echo, UDP jitter, DNS, responder, reaction triggers | `ip sla responder`, `ip sla reaction-configuration` | wave 2 |
-| QoS: two-rate policer, match input interface, VLAN and 802.1p, shaping of received traffic | `police cir pir`, `match cos` | wave 2 |
+| QoS: two-rate policer, match input interface, VLAN and 802.1p, shaping of received traffic | `police cir pir`, `match cos` | done |
 | Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | wave 3 |
 | IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | wave 3 |
 | Precision time (PTP) | `ptp` | later: needs hardware time stamps |

@@ -890,7 +890,8 @@ func (r *Router) units(old, target *Config) []*unit {
 				Q      *QoSConfig
 				Script string
 				Err    string
-			}{c.QoS, s, e}
+				VLAN   map[string]*qosVLANMap // follows the interfaces' VLANs too
+			}{c.QoS, s, e, qosVLANMaps(c)}
 		},
 		start: r.startQoS})
 

@@ -6,7 +6,8 @@ bgprouter configures QoS the way IOS does, with the Modular QoS CLI (MQC):
   the packet length);
 - a **policy-map** says what happens to each class: a guaranteed or priority share of the
   link, a shaper, a policer, a DSCP marking, the queue discipline;
-- **`service-policy output|input NAME`** attaches a policy-map to an interface.
+- **`service-policy output|input NAME`** attaches a policy-map to an interface, and under
+  `control-plane` to the [traffic for the router itself](#control-plane-policing).
 
 Nothing happens until a policy is attached to an interface. Removing the last
 `service-policy` removes everything the router installed for QoS.
@@ -29,8 +30,22 @@ interface eth0
 `fair-queue` is fq_codel. `fair-queue cake` uses cake instead (an extension; IOS has no
 cake), and a policy that is only a shaped `class class-default` with `fair-queue cake`
 becomes a single cake qdisc that shapes by itself, which is the most accurate shaper the
-kernel has. Upload is what an output policy controls; for download, shape on the LAN
-interface (its output) to slightly below the downlink rate.
+kernel has. Upload is what an output policy controls. For download, shape what the port
+receives, to slightly below the downlink rate:
+
+```
+policy-map DOWNLINK
+ class class-default
+  shape average 450000000
+  fair-queue
+!
+interface eth0
+ service-policy input DOWNLINK
+```
+
+or shape on the LAN interface's output, which costs less but does not see the traffic
+that ends in the router or leaves by another LAN port. See
+[Shaping received traffic](#shaping-received-traffic).
 
 ## A business policy: hierarchical shaping with priority
 
@@ -84,6 +99,9 @@ SCAVENGER share what VOICE leaves 50:5, and everything else shares the rest per 
 | `match access-group name NAME`, `match access-group N` | packets an access list permits: the IPv4 standard or extended list and the IPv6 list of that name (both, when both exist). Entries are evaluated in order; a `deny` entry means "not this class" |
 | `match protocol ip`, `match protocol ipv6` | the IP version (NBAR application names are not supported) |
 | `match packet length [min N] [max N]` | the IP packet length in bytes |
+| `match input-interface IF` | the interface the packet arrived on, also for a member of a VRF and in an output policy (which class of the uplink a LAN gets) |
+| `match vlan V...` | the VLANs of a trunk: numbers and ranges (`10 20-29`) |
+| `match cos V...` | the 802.1p priority (0-7) of a received frame; input policies only |
 | `match not ...` | the opposite of any of the above, except `access-group` (put the `deny` entries in the access list instead) and `any` |
 
 A match-all class-map takes one `access-group`. Access lists used for QoS cannot use
@@ -103,13 +121,17 @@ takes everything else and is always last. A class's commands:
 | `bandwidth remaining percent N` | a share of what the priority classes leave | not with absolute `bandwidth` in the same policy |
 | `priority KBPS [BURST]` / `priority percent N [BURST]` | low-latency queue, served before the others, capped at its rate (as IOS polices it under congestion) | `BURST` in bytes |
 | `shape average BPS` / `shape average percent N` | the class's ceiling, in bit/s | in a lone `class-default` it shapes the whole interface |
-| `police cir BPS [bc BYTES] [conform-action A] [exceed-action A]` | a policer; `A` is `transmit`, `drop` or `set-dscp-transmit DSCP`. `police BPS` is accepted too | defaults: `conform-action transmit`, `exceed-action drop`, `bc` a quarter second at the CIR (at least 1500 bytes) |
+| `police cir BPS [bc BYTES] [conform-action A] [exceed-action A]` | a policer; `A` is `transmit`, `drop`, `set-dscp-transmit DSCP` or `set-prec-transmit P`. `police BPS` is accepted too | defaults: `conform-action transmit`, `exceed-action drop`, `bc` a quarter second at the CIR (at least 1500 bytes) |
+| `police cir BPS [bc BYTES] [be BYTES] ... violate-action A` | single-rate, three colours ([below](#three-colour-policers)) | `be` defaults to `bc` |
+| `police cir BPS [bc BYTES] pir BPS [be BYTES] ... [violate-action A]` | two rates, three colours | `be` is the peak burst, a quarter second at the PIR; `violate-action` defaults to the exceed action |
+| `police rate N pps [burst N packets] [peak-rate N pps] [peak-burst N packets] ...` | the same three policers in packets per second | for the control plane, where a packet costs the same whatever its size |
+| `set cos V` | the 802.1p priority of the tag on sent frames | output policies, on a dot1q subinterface or its port |
 | `set dscp V` / `set precedence V` | rewrite the DSCP (IPv4 and IPv6); `set precedence P` writes the class selector `csP` | |
 | `fair-queue` | fq_codel in the class | |
 | `fair-queue cake` | cake in the class (extension) | needs the kernel's `sch_cake` |
 | `random-detect` | RED (adaptive, hard drop) | not with `fair-queue` |
 | `queue-limit N [packets]` | the queue length; with no queue discipline a FIFO of N packets | not with `fair-queue cake` |
-| `service-policy NAME` | a child policy for the packets of this class | two levels at most; a child with queuing needs `shape average` in the parent class |
+| `service-policy NAME` | a child policy for the packets of this class | three levels at most; a child with queuing needs `shape average` or `bandwidth` in the parent class |
 
 Rules the validation enforces, with a message naming the policy and the class: one of
 `bandwidth` and `priority` per class; kbit/s and percent are not mixed in one policy;
@@ -119,10 +141,165 @@ remaining` ones; a policy cannot contain itself.
 ### Attaching
 
 `service-policy output NAME` and `service-policy input NAME` on an interface (any
-interface the kernel has: Ethernet, VLAN subinterfaces, PPP, tunnels, WireGuard). An
-input policy can only police and mark: Linux, like IOS, has no queue on input, and the
-validation says so. An output policy without queuing commands (only `police` and `set`)
-installs no queues either.
+interface the kernel has: Ethernet, VLAN subinterfaces, PPP, tunnels, WireGuard). A
+policy without queuing commands (only `police` and `set`) installs no queues; an input
+policy with them [shapes received traffic](#shaping-received-traffic).
+
+A policy sees the packets of the interface it is on. One that uses `match vlan`, `match
+cos` or `set cos` on a trunk's port also takes the port's configured dot1q subinterfaces,
+except those that have a policy of their own in that direction. (IOS covers the
+subinterfaces with every policy on the main interface. Here a policy without these
+keywords keeps to the port itself.) `show policy-map interface` says `% no effect` when
+neither the interface nor a subinterface has a tag.
+
+## Three-colour policers
+
+A policer with a `violate-action`, a `be` or a `pir` tells three kinds of packets apart
+(colour-blind, as IOS does by default):
+
+```
+policy-map CUSTOMER
+ class class-default
+  police cir 10000000 bc 200000 pir 20000000 be 400000 conform-action transmit exceed-action set-dscp-transmit af12 violate-action drop
+```
+
+- **Two rates (`pir`, RFC 2698)**: above the peak rate a packet violates; between the
+  committed and the peak rate it exceeds; below, it conforms. The example guarantees 10
+  Mbit/s, marks what is above it for early drops further on, and never lets more than 20
+  Mbit/s through.
+- **One rate (`be`, RFC 2697)**: what a customer saves by sending below the CIR beyond
+  `bc` fills the excess burst; packets out of that exceed, the others violate.
+
+`show policy-map interface` counts conformed, exceeded and violated packets. The policers
+are two nftables limits in a row. The two-rate one gives every packet the colour that the
+RFC gives it, with the [larger buckets](#limits-and-differences-from-ios) of the kernel. In
+the single-rate one the excess bucket is not separate, so now and then a packet gets
+another colour than in the RFC; the bytes per colour stay within a few packets.
+
+## 802.1p
+
+`match cos` and `set cos` work on dot1q subinterfaces and on their port:
+
+```
+class-map match-any PHONES
+ match cos 5
+policy-map FROM-SWITCH
+ class PHONES
+  set dscp ef
+policy-map TO-SWITCH
+ class VOICE
+  set cos 5
+interface eth1
+ service-policy input FROM-SWITCH
+ service-policy output TO-SWITCH
+```
+
+The kernel's VLAN devices translate between the tag and the packet's priority with two
+maps (`ingress-qos-map`, `egress-qos-map`), and the router fills in the entries it needs,
+with priority values of its own (`4242:` to `4245:` in hexadecimal). Entries someone else
+made for other priorities stay. An untagged port has no priority to read or write.
+`match cos` in an output policy is refused, because the tag is gone by then: set a DSCP
+in the input policy and match that. Frames that the bridge switches without routing them
+keep their tag and do not pass these policies.
+
+## Shaping received traffic
+
+An input policy with `shape`, `bandwidth`, `priority`, `fair-queue`, `random-detect` or
+`queue-limit` gets the same queues as an output one. Linux has no queue on the receiving
+side, so the port's packets take a detour through an `ifb` device:
+
+```
+eth0 receives -> tc redirect -> ifb-eth0 (the HTB or cake tree) -> routing as usual
+```
+
+- The queue is chosen before anything else has seen the packet: access lists see the
+  addresses on the wire, before NAT turns them back. Policing and marking of the same
+  policy happen after the queues.
+- Shaping what has already crossed the line works because senders slow down: set the
+  rate a little below the line's, so that the queue builds here and not at the provider. It does
+  not help against a flood that ignores losses.
+- The device is called `ifb-IF` (or `ifb-` and a number when the name is too long), is
+  hidden from `show interfaces`, and is removed with the policy. The redirect is written
+  last and removed first: when the queues cannot be built, traffic passes unshaped and
+  `show policy-map interface` gives the reason.
+- Every packet the port receives goes through, also tagged frames and frames for a
+  bridge. What an eBPF or XDP fast path takes at the port (MPLS, NAT64 and XDP firewall
+  acceleration) does not, and the flowtable is bypassed for that port.
+
+## Control plane policing
+
+```
+control-plane
+ service-policy input COPP
+```
+
+polices the packets addressed to the router itself, in every VRF and on every interface,
+before the firewall sees them. It protects the CPU and the routing daemon from a flood.
+It does not open anything: a packet that the policy lets through still needs the
+firewall's permission. Forwarded packets never meet it.
+
+**Sessions that are up cannot be locked out.** Before the policy, whatever its classes
+and their order, the router accepts:
+
+| What | Matched by | Limit |
+|---|---|---|
+| established BGP, LDP and MSDP connections | both addresses and both ports | none |
+| neighbors of OSPF, OSPFv3, PIM, VRRP, BFD and LDP hellos | the protocol or port, and the neighbor's address | 2000 packets/s per neighbor |
+| IPv6 neighbor solicitations and advertisements from the link | hop limit 255 | 1000 packets/s |
+
+What is above a limit takes the policy. The router reads the sessions and neighbors once
+a second. `show policy-map control-plane` counts them as "always accepted".
+
+The policy does decide about **new** sessions: a neighbor that restarts comes back with a
+connection attempt or a hello from an unknown source. So give the routing protocols a
+class. The recommended policy:
+
+```
+ip access-list extended CP-ROUTING
+ permit tcp any any eq bgp
+ permit tcp any eq bgp any
+ permit ospf any any
+ permit udp any any range 3784 3785
+ipv6 access-list CP-ROUTING
+ permit tcp any any eq bgp
+ permit tcp any eq bgp any
+ permit ospf any any
+ permit udp any any range 3784 3785
+ip access-list extended CP-MANAGEMENT
+ permit tcp 192.0.2.0 0.0.0.255 any eq 22
+ permit udp 192.0.2.0 0.0.0.255 any eq snmp
+class-map match-any CP-ROUTING
+ match access-group name CP-ROUTING
+class-map match-any CP-MANAGEMENT
+ match access-group name CP-MANAGEMENT
+!
+policy-map COPP
+ class CP-ROUTING
+  police rate 1000 pps burst 500 packets conform-action transmit exceed-action drop
+ class CP-MANAGEMENT
+  police rate 1000 pps conform-action transmit exceed-action drop
+ class class-default
+  police rate 500 pps conform-action transmit exceed-action drop
+!
+control-plane
+ service-policy input COPP
+```
+
+Start with `exceed-action transmit`, read `show policy-map control-plane` for a few
+days, and change to `drop` once the exceeded counters stay at zero in normal operation.
+`class-default` also carries DNS, DHCP relay, NTP answers, pings and the router's own
+downloads: do not make it too small on a home router.
+
+- `police` (bit/s or `pps`), `set dscp`, `set precedence`, child policies and every match
+  except `vlan` and `cos` work. Queuing commands are refused. `match input-interface`
+  gives one port or VRF member its own class.
+- ARP, IS-IS, LLDP, spanning tree and the DHCP client and server's packet sockets are not
+  delivered through the IP input path, so the policy does not see them.
+- A packet that IPsec or a tunnel ends in the router counts twice: outside and inside.
+- **VPP:** VPP hands packets for the router to Linux, where this policy meets them, so it
+  works for ports that VPP forwards and needs no kernel port. VPP's own punt policer is
+  not used: it has one rate for all punted packets, and would drop routing sessions with
+  the flood. `show dataplane` says so. A flood does cost VPP's hand-over to Linux.
 
 ## How it works
 
@@ -130,7 +307,14 @@ Classification is done once, by nftables, in the table `inet bgprouter_qos`:
 
 - **output** in a chain on `postrouting` at the `mangle` priority (before source NAT,
   so access lists see the private addresses), matched by `oifname`;
-- **input** in a chain on `prerouting` at `mangle`, matched by `iifname`.
+- **the control plane** in a chain on `input` at `mangle`, before the firewall's;
+- **input** in a chain on `prerouting` at `mangle`, matched by `iifname`;
+- **the queue of received packets** in a table `netdev bgprouter_ifb_N` on the ifb
+  device's egress hook, with the same class rules.
+
+`match input-interface` in an output policy is `iifname`, except for members of a VRF:
+after a VRF's routing the packet's input device is the VRF, so a chain on `forward` notes
+the member in the packet's priority.
 
 Each class is a chain: it counts the packets (the "classified" counter), polices them
 (`limit rate over ... bytes/second`, with counters for conformed and exceeded packets),
@@ -225,9 +409,38 @@ router# show policy-map interface eth0
 
 ## VPP dataplane
 
-Under `dataplane vpp`, a port with a `service-policy` is a kernel port: `show dataplane`
+Under `dataplane vpp`, a port with a `service-policy` is a kernel port, for output queues, ifb
+and 802.1p maps alike: `show dataplane`
 gives the reason `service-policy (QoS)`. VPP's policer and QoS plugins are not
-programmed; the kernel's queues and nftables do the work for that port.
+programmed; the kernel's queues and nftables do the work for that port. The control
+plane's policy needs no kernel port ([above](#control-plane-policing)).
+
+## Compared with IOS MQC
+
+| IOS | Here |
+|---|---|
+| `class-map match-all`, `match-any` | yes |
+| `match any`, `dscp`, `precedence`, `access-group`, `protocol ip\|ipv6`, `packet length`, `not` | yes |
+| `match input-interface`, `match vlan`, `match cos` | yes; `cos` on input only |
+| `match protocol` with NBAR applications | no: there is no application recognition |
+| `match qos-group`, `match class-map`, `match mpls experimental`, `match discard-class`, `match cos inner` | no; write the matches of a nested class-map in the class itself |
+| `bandwidth KBPS`, `percent`, `remaining percent` | yes |
+| `bandwidth remaining ratio` | no; `remaining percent` divides the same capacity |
+| `priority KBPS`, `percent`, `BURST` | yes |
+| `priority level 1\|2` | no, one priority level |
+| `shape average BPS`, `percent` | yes, without the `bc` and `be` arguments: HTB chooses its burst |
+| `shape peak` | no |
+| `police cir ... bc ... be`, `pir`, `conform-`, `exceed-`, `violate-action` | yes, on one line (IOS's sub-mode with an action per line is not read) |
+| `police cir percent`, `police rate N bps` | no; `police rate N pps` works everywhere, on IOS only on the control plane |
+| actions `transmit`, `drop`, `set-dscp-transmit`, `set-prec-transmit` | yes, one per colour |
+| `set-cos-transmit`, `set-qos-transmit`, `set-mpls-exp-*-transmit`, `conform-color` | no |
+| `set dscp`, `set precedence`, `set cos` | yes |
+| `set qos-group`, `set mpls experimental`, `set dscp cos table` | no |
+| `fair-queue`, `queue-limit N packets` | yes; `fair-queue` is fq_codel, `cake` an extension |
+| `queue-limit` in bytes or milliseconds, `random-detect dscp-based`, thresholds | no; RED adapts by itself |
+| hierarchical policies | three levels, as on IOS XE; queuing in children under `shape average` or `bandwidth` |
+| `service-policy input` with queuing | an extension: IOS refuses it on most platforms |
+| `control-plane`, `service-policy input` | yes; no `output`, no `host`, `transit` and `cef-exception` subinterfaces |
 
 ## Limits and differences from IOS
 
@@ -235,12 +448,6 @@ programmed; the kernel's queues and nftables do the work for that port.
   top of `bc`, so after an idle period a policed class can send up to `CIR x 1 s + bc` at
   once. The long-term rate is the CIR. IOS's bucket is `bc` alone.
 - `set precedence` writes the whole DSCP (`csP`), not only the three precedence bits.
-- No `match cos`, `match vlan`, `match input-interface`, `match qos-group`, `match
-  protocol` with NBAR applications, `match class-map`; no `set cos`, `set qos-group`;
-  no `priority level`, `bandwidth remaining ratio`, `shape peak`, two-rate policers
-  (`pir`, `violate-action`), `police` percentages, `random-detect dscp-based`; no
-  three-level hierarchies. Ingress shaping (an IFB device) is not offered: shape the
-  download on the LAN side's output instead.
 - `fair-queue cake` needs `sch_cake`, which the VM image's kernel has and the Docker
   lab's WSL2 kernel does not; there the queues are not installed and `show policy-map
   interface` reports the tc error. `lab/qos-vm.sh` runs the QoS lab in the VM image, where
@@ -257,6 +464,9 @@ Unit tests (`go test -run QoS .`): the grammar and its round trip, validation, t
 nftables script, the rates and the tc commands, the unit against a fake tc (only `4242:`
 roots removed, unchanged interfaces untouched, a missing device reported and rebuilt by
 the keeper), the show output and `configure terminal`, the VPP port mode.
+
+The policers' colours are compared with RFC 2697 and RFC 2698 on random traffic, with
+the limits taken from the generated rules.
 
 `lab/qos.sh` runs the router in a container against a real kernel with two network
 namespaces and real TCP flows: the shaped rate (4 Mbit/s), EF pings staying fast in a
