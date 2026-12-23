@@ -351,7 +351,8 @@ ip msdp peer $peer connect-source lo"
 		wait_for 40 "the receiver gets the stream" more hr-239.1.1.1
 		once "each packet once" hr eth0 239.1.1.1
 		leave $s
-		if [ "$2" = go ]; then wait_for 420 "the source stops: r3 forgets it" bash -c "$(declare -f sh_ has G F); $(declare -p kind); ! has r3 '10.1.0.100, 239.1.1.1' show ip msdp sa-cache"; fi
+		# protocol timers in a row: (S,G) state at r1 (210 s), register state at the RP (185 s), SA cache (150 s)
+		if [ "$combo" = "go go" ]; then wait_for $((210 + 185 + 150 + 15)) "the source stops: r3 forgets it" bash -c "$(declare -f sh_ has G F); $(declare -p kind); ! has r3 '10.1.0.100, 239.1.1.1' show ip msdp sa-cache"; fi
 		evidence r2 r3
 		leave $r
 		teardown
