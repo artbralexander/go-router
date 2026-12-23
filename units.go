@@ -27,6 +27,8 @@ type unitState struct {
 	ifaces       map[string]appliedIface
 	member       memberOps         // VRF membership in the kernel (vrf_member.go)
 	keepAddr     map[string]string // keep_addr_on_down before the router set it
+	dad          map[string]string // duplicate address detection of anycast gateways, likewise (evpn_irb_config.go)
+	hosts        *localHosts       // hosts in VNIs that are on this VTEP: from EVPN to the VRFs (evpn_irb.go)
 	static       *staticState
 	vrfStatic    map[string]*staticLinks
 	vrfOwn       *ownSync     // the router's own addresses in other VRFs (vrf_own.go)
@@ -44,7 +46,7 @@ type unitState struct {
 
 func newUnitState() *unitState {
 	return &unitState{stops: map[string]func(){}, vrfIdx: map[string]int{}, slots: map[string]int{},
-		ifaces: map[string]appliedIface{}, member: kernelMember{}, keepAddr: map[string]string{}, vrfStatic: map[string]*staticLinks{},
+		ifaces: map[string]appliedIface{}, member: kernelMember{}, keepAddr: map[string]string{}, dad: map[string]string{}, hosts: newLocalHosts(), vrfStatic: map[string]*staticLinks{},
 		pppoe: map[string][]*pppoeWorker{}, pd: map[string]func(){}}
 }
 
@@ -506,7 +508,18 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		}})
 
-	same(&unit{name: "interfaces", class: classResource, resync: true, deps: append(append(slices.Clone(vrfDevices), tunnels...), "vpp"),
+	// the bridges of VNIs the router has an address in, which the EVPN unit fills later
+	same(&unit{name: "evpn-svi", class: classResource, deps: []string{"layer2", "vpp"},
+		spec: func(c *Config) any { return struct{ S []sviWant }{wantSVIs(c)} },
+		start: func(c *Config) error {
+			if runtime.GOOS != "linux" {
+				return nil
+			}
+			_, err := r.ensureSVIs(c)
+			return r.optional("evpn-svi", err)
+		}})
+
+	same(&unit{name: "interfaces", class: classResource, resync: true, deps: append(append(slices.Clone(vrfDevices), tunnels...), "vpp", "evpn-svi"),
 		spec:  func(c *Config) any { return struct{ I map[string]appliedIface }{r.wantIfaces(c)} },
 		drift: r.ifaceDrift,
 		start: r.applyIfaces})
@@ -614,9 +627,10 @@ func (r *Router) units(old, target *Config) []*unit {
 				return nil
 			}
 			return struct {
-				E  evpnBase
-				MH mhPlan
-			}{evpnBaseOf(c), planMH(c)}
+				E   evpnBase
+				MH  mhPlan
+				IRB irbPlan
+			}{evpnBaseOf(c), planMH(c), planIRB(c)}
 		},
 		// the segments change in place (evpn_mh.go)
 		restart: func(old, new *Config) string {
@@ -628,6 +642,8 @@ func (r *Router) units(old, target *Config) []*unit {
 		update: func(_, c *Config) error {
 			if r.evpn != nil {
 				r.evpn.SetMH(planMH(c))
+				r.evpn.SetIRB(planIRB(c)) // gateways and hosts (evpn_irb.go)
+				r.bgp.ReplayEVPN()
 			}
 			return nil
 		},
@@ -652,6 +668,17 @@ func (r *Router) units(old, target *Config) []*unit {
 				return r.optional("evpn", fmt.Errorf("evpn: %w", err))
 			}
 			e.mh.setPlan(planMH(c))
+			e.irb.plan, e.irb.local = planIRB(c), r.st.hosts
+			if !inVPP {
+				// after a change from VPP the bridges are new
+				if made, err := r.ensureSVIs(c); err != nil {
+					slog.Warn("evpn", "err", err)
+				} else if made {
+					if err := r.applyIfaces(c); err != nil {
+						slog.Warn("evpn: interfaces in VNIs", "err", err)
+					}
+				}
+			}
 			r.evpn = e
 			r.onStop("evpn", func() {
 				if r.target == nil {
@@ -1359,7 +1386,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 
 // startWeb serves the web UI. The listener is retried: its address may appear later.
 func (r *Router) startWeb(c *Config) error {
-	web := &http.Server{Addr: c.Web.Listen, Handler: r.webHandler(c.Web), ReadHeaderTimeout: 10 * time.Second}
+	web := &http.Server{Addr: c.Web.Listen, Handler: acmeHTTPHandler(r.webHandler(c.Web)), ReadHeaderTimeout: 10 * time.Second}
 	_ = r.updateWeb(c) // system area: access classes (mgmt.go)
 	b := newVRFBinder("web", c.Web.bind(), func(dev string, failed func(error)) (func(), error) {
 		l, err := webListen(c, dev)

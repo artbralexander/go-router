@@ -478,7 +478,9 @@ func cliTree() *cliNode {
 			vppShowNode(),
 			l2vpnShowNode(),
 			bridgeDomainShowNode(),
+			fabricShowNode(), // cli_evpn_irb.go
 			kw("evpn", "EVPN information",
+				arpCacheShowNode(), evpnDuplicateShowNode(),
 				esShowNode("es"), esEVIShowNode(), l2NHShowNode(), // multihoming (cli_evpn_mh.go)
 				kw("vni", "VNI information").do(func(c *cliCtx, _ []string) error { return c.showEVPNVNI() }),
 				kw("mac", "MAC addresses", kw("vni", "VNI", kw("all", "All VNIs").do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }))).do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }),
@@ -513,6 +515,7 @@ func cliTree() *cliNode {
 			// port security (cli_portsec.go)
 			portSecClearNode(),
 			ipsecClearNode(), // IPsec (cli_ipsec.go)
+			evpnClearNode(),  // cli_evpn_irb.go
 			kw("ip", "IP",
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),

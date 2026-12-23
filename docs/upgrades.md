@@ -487,6 +487,17 @@ changes.
 - Routes of type 1 and 4 from other VTEPs are used now: traffic to a segment of two VTEPs is
   spread over both.
 
+### Interfaces of VNIs
+
+**Changed after 0.3.0**, for routers with an `interface br<VNI>` section. Nothing in the
+configuration changes.
+
+- At boot, the addresses and the VRF of such an interface were set before EVPN had created the
+  bridge, so they were missing until the next configuration change. The bridge now exists
+  first.
+- Received type 2 routes with an IP address are still used for the MAC only, unless the VNI
+  has one of the new lines of [evpn-irb.md](evpn-irb.md).
+
 ### OSPF, OSPFv3 and IS-IS details
 
 **Changed after 0.3.0.** Nothing in the configuration changes, but these protocol details

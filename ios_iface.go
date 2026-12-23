@@ -207,6 +207,9 @@ func ifaceSettingLines(ic InterfaceConf) []string {
 	if ic.MACAddress != "" {
 		out = append(out, "mac-address "+ciscoMAC(ic.MACAddress))
 	}
+	if ic.AnycastGateway { // evpn_irb_config.go
+		out = append(out, "fabric forwarding mode anycast-gateway")
+	}
 	if ic.Unnumbered != "" {
 		out = append(out, "ip unnumbered "+ic.Unnumbered)
 	}

@@ -528,6 +528,8 @@ func extCommString(c uint64) string {
 		return fmt.Sprintf("ET:%d", uint16(c))
 	case ecESILabel, ecESImport, ecDFElection, ecNDFlags:
 		return mhExtCommString(c)
+	case defaultGatewayEC >> 48:
+		return "Default Gateway"
 	case ecMACMobility:
 		if c&mmSticky != 0 {
 			return fmt.Sprintf("MM:%d, sticky MAC", uint32(c))

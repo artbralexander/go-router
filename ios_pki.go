@@ -9,7 +9,11 @@ package main
 //	 subject-alt-name 192.0.2.1
 //	 validity 730
 //	 revocation-check crl ocsp none     (the first that answers counts)
-//	 ocsp url http://...   crl query http://...   vrf NAME
+//	 ocsp url http://...   crl query http://...
+//	 enrollment protocol acme url URL | authentication ... (as on ASA; acme_run.go)
+//	 auto-enroll [PERCENT]
+//	 vrf NAME
+//	 source interface IF
 //	 rsakeypair LABEL [2048|3072|4096]   or   eckeypair LABEL [256|384]
 //	crypto pki certificate chain NAME
 //	 certificate self-signed 01 | certificate SERIAL | certificate ca SERIAL
@@ -97,18 +101,33 @@ func addPKIGrammar(g map[string]*cliNode) {
 	g[modePKITrustPoint] = kw("", "",
 		kw("enrollment", "Enrollment parameters",
 			kw("selfsigned", "Sign the certificate with the trustpoint's own key").set(set(func(tp *TrustPoint, _ []string) error {
-				tp.Enrollment, tp.Issuer = "selfsigned", ""
+				tp.Enrollment, tp.Issuer, tp.ACME = "selfsigned", "", nil
 				return nil
 			})),
 			kw("terminal", "Print a request; import the signed certificate").set(set(func(tp *TrustPoint, _ []string) error {
-				tp.Enrollment, tp.Issuer = "", ""
+				tp.Enrollment, tp.Issuer, tp.ACME = "", "", nil
 				return nil
 			})),
 			kw("trustpoint", "Issue the certificate with another trustpoint's key (a local CA)",
 				param("WORD", "Issuing trustpoint").set(set(func(tp *TrustPoint, t []string) error {
-					tp.Enrollment, tp.Issuer = "trustpoint", t[2]
+					tp.Enrollment, tp.Issuer, tp.ACME = "trustpoint", t[2], nil
 					return nil
-				})))),
+				}))),
+			kw("protocol", "Enrollment protocol", kw("acme", "ACME (RFC 8555), such as Let's Encrypt", acmeNodes(set)...))),
+		kw("auto-enroll", "Enroll and renew without being asked",
+			param("<10-95>", "Percent of the certificate's lifetime after which it is renewed (default 66)").set(set(func(tp *TrustPoint, t []string) error {
+				tp.AutoEnroll = atoi(t[1])
+				return nil
+			}))).set(set(func(tp *TrustPoint, _ []string) error {
+			tp.AutoEnroll = autoEnrollDefault
+			return nil
+		})),
+		pkiVRFNode(set),
+		kw("source", "Source of the connections to the ACME server and for CRLs and OCSP", kw("interface", "Interface whose address is used",
+			interfaceParam("Interface name").set(set(func(tp *TrustPoint, t []string) error {
+				tp.SourceIface = t[2]
+				return nil
+			})))),
 		kw("subject-name", "Subject name",
 			param("LINE", "CN=name,O=org,OU=unit,L=city,ST=state,C=country").set(set(func(tp *TrustPoint, t []string) error {
 				tp.SubjectName = t[1]
@@ -141,11 +160,6 @@ func addPKIGrammar(g map[string]*cliNode) {
 				tp.CRLURL = t[2]
 				return tp.validateRevocation()
 			})))),
-		kw("vrf", "VRF in which revocation information is fetched",
-			param("WORD", "VRF name").set(set(func(tp *TrustPoint, t []string) error {
-				tp.VRF = t[1]
-				return nil
-			}))),
 		kw("rsakeypair", "RSA key pair of this trustpoint",
 			param("WORD", "Key label",
 				param("<2048-4096>", "Modulus: 2048, 3072 or 4096").set(set(func(tp *TrustPoint, t []string) error {
@@ -219,6 +233,99 @@ func addPKIGrammar(g map[string]*cliNode) {
 	}
 }
 
+type pkiSet = func(func(tp *TrustPoint, t []string) error) func(b *iosB, t []string) error
+
+func pkiVRFNode(set pkiSet) *cliNode {
+	n := param("WORD", "VRF name").set(set(func(tp *TrustPoint, t []string) error {
+		tp.VRF = t[1]
+		return nil
+	}))
+	n.vrfArg = true
+	return kw("vrf", "VRF of the connections to the ACME server, of its http01 requests, and of the ones for CRLs and OCSP", n)
+}
+
+// acmeNodes are the parameters after "enrollment protocol acme".
+func acmeNodes(set pkiSet) []*cliNode {
+	f := func(f func(a *ACMEConfig, t []string)) func(b *iosB, t []string) error {
+		return set(func(tp *TrustPoint, t []string) error {
+			tp.Enrollment, tp.Issuer = "acme", ""
+			if tp.ACME == nil {
+				tp.ACME = &ACMEConfig{}
+			}
+			f(tp.ACME, t[3:])
+			return nil
+		})
+	}
+	dns := func(a *ACMEConfig, t []string) {
+		a.Auth, a.DDNSMethod, a.DNSDelay = "dns01", t[2], 0
+		if len(t) > 4 {
+			a.DNSDelay = atoi(t[4])
+		}
+	}
+	return []*cliNode{
+		kw("url", "The CA's ACME directory",
+			kw("letsencrypt", "Let's Encrypt, production").set(f(func(a *ACMEConfig, _ []string) { a.URL = acmeLetsEncrypt })),
+			param("URL", "https://HOST/PATH").set(f(func(a *ACMEConfig, t []string) { a.URL = t[1] }))),
+		kw("authentication", "How the CA validates the names",
+			kw("http01", "The CA connects to TCP port 80 of the router (default)").set(f(func(a *ACMEConfig, _ []string) {
+				a.Auth, a.DDNSMethod, a.DNSDelay = "", "", 0
+			})),
+			kw("dns01", "The router writes a TXT record with RFC 2136 updates",
+				param("WORD", "ip ddns update method with DDNS parameters",
+					kw("delay", "Time for the zone's secondaries to follow", param("<1-3600>", "Seconds (default 15)").set(f(dns)))).set(f(dns)))),
+		kw("contact", "Mail address of the account", param("EMAIL", "Mail address").set(f(func(a *ACMEConfig, t []string) { a.Contact = t[1] }))),
+		kw("eab", "External account binding, for CAs that ask for one",
+			param("KEY-ID", "Key identifier", param("KEY", "MAC key in base64url").set(f(func(a *ACMEConfig, t []string) {
+				a.EABKeyID, a.EABKey = t[1], t[2]
+			})))),
+		kw("terms-of-service", "The CA's terms of service",
+			kw("agreed", "I have read and accept them").set(f(func(a *ACMEConfig, _ []string) { a.AgreeTerms = true }))),
+		kw("ca-trustpoint", "CA certificates that verify the ACME server (default: the system's)",
+			param("WORD", "Trustpoint name").set(f(func(a *ACMEConfig, t []string) { a.CATrustPoint = t[1] }))),
+	}
+}
+
+func renderACME(tp TrustPoint, w func(int, string, ...any)) {
+	if a := tp.ACME; a != nil {
+		p := func(format string, args ...any) { w(1, "enrollment protocol acme "+format, args...) }
+		if a.URL != "" {
+			p("url %s", a.URL)
+		}
+		if a.Auth == "dns01" {
+			l := "dns01 " + a.DDNSMethod
+			if a.DNSDelay != 0 {
+				l += fmt.Sprintf(" delay %d", a.DNSDelay)
+			}
+			p("authentication %s", l)
+		}
+		if a.Contact != "" {
+			p("contact %s", a.Contact)
+		}
+		if a.EABKeyID != "" {
+			p("eab %s %s", a.EABKeyID, a.EABKey)
+		}
+		if a.AgreeTerms {
+			p("terms-of-service agreed")
+		}
+		if a.CATrustPoint != "" {
+			p("ca-trustpoint %s", a.CATrustPoint)
+		}
+	}
+	switch tp.AutoEnroll {
+	case 0:
+	case autoEnrollDefault:
+		w(1, "auto-enroll")
+	default:
+		w(1, "auto-enroll %d", tp.AutoEnroll)
+	}
+	if tp.VRF != "" {
+		w(1, "vrf %s", tp.VRF)
+	}
+	if tp.SourceIface != "" {
+		w(1, "source interface %s", tp.SourceIface)
+	}
+}
+
 // hexLines prints DER as IOS does: groups of 4 bytes, 32 bytes a line.
 func hexLines(der []byte) []string {
 	var out []string
@@ -261,6 +368,7 @@ func renderPKI(c *Config, w func(int, string, ...any), sep func()) {
 		case "trustpoint":
 			w(1, "enrollment trustpoint %s", tp.Issuer)
 		}
+		renderACME(tp, w)
 		if tp.SubjectName != "" {
 			w(1, "subject-name %s", tp.SubjectName)
 		}
@@ -289,9 +397,6 @@ func renderPKI(c *Config, w func(int, string, ...any), sep func()) {
 		}
 		if tp.CRLURL != "" {
 			w(1, "crl query %s", tp.CRLURL)
-		}
-		if tp.VRF != "" {
-			w(1, "vrf %s", tp.VRF)
 		}
 		sep()
 	}

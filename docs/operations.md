@@ -156,7 +156,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | Policy | `show route-map [NAME]`, `show ip prefix-list [NAME]`, `show ipv6 prefix-list`, `show bgp community-list`, `large-community-list`, `extcommunity-list`, `as-path-access-list` |
 | VRFs | `show vrf [detail]` |
 | IGPs | `show ip ospf [vrf NAME] [neighbor \| interface \| database \| route]`, `show isis [vrf NAME] neighbors \| database \| route` |
-| EVPN | `show evpn vni`, `show evpn mac [vni all]` |
+| EVPN | `show evpn vni`, `show evpn mac [vni all]`, `show evpn arp-cache`, `show evpn duplicate`, `show fabric forwarding anycast-gateway` |
 | Services | `show ip dhcp binding`, `show ip dhcp pool`, `show ip dhcp server statistics`, `show ip dhcp relay`, `show ipv6 ra`, `show wan`, `show dns`, `show dns cache`, `show hosts`, `show ip ddns update`, `show firewall` |
 | Layer 2 | `show vlan [brief]`, `show spanning-tree`, `show mac address-table`, `show etherchannel [summary]`, `show lldp neighbors [detail]`, `show port-security`, `show first-hop-security`, `show ip dhcp snooping binding` |
 | BFD | `show bfd peers [brief \| counters]` |
@@ -416,6 +416,12 @@ fails until the line is deleted.
 
 ## PKI and PPPoE server labs
 
+`bash lab/acme/verify.sh` (or `lab/test.sh management:acme`) runs ACME enrollment against
+Pebble, Let's Encrypt's test server, and BIND in one container without a network: `http01`
+through a closed firewall that opens for the validation only, a renewal by itself with
+certificates of two minutes, a restart, a failed renewal, `dns01` with TSIG and a wildcard,
+external account binding, a VRF, and port 80 shared with the web UI. No lab talks to a real CA.
+
 `lab/pki.sh` runs in the lab image (`docker run --rm --privileged -v "$PWD/lab:/lab:ro"
 --entrypoint sh bgplab-gorouter /lab/pki.sh`, after building `lab/pki/pkitool` as its
 header says): a local CA and the web UI checked with `curl --cacert` (or the helper when
@@ -576,6 +582,15 @@ host and measures what numbered UDP flows lose when a link, an uplink or a VTEP 
 and returns. `--section go|frr` runs one mix, `KEEP=1` leaves the lab up,
 `BIN=/path/bgprouter` uses another static binary. See
 [evpn-multihoming.md](evpn-multihoming.md#lab).
+
+## EVPN gateway lab
+
+`bash lab/evpnirb/verify.sh` (about 6 minutes, in your private Docker daemon after the lab
+image is built) runs two bgprouter VTEPs and an FRR one with the same anycast gateway: host
+routes, moving hosts, ARP suppression, a central gateway, a server on two VTEPs, duplicate
+addresses and a VTEP that fails. Sections: `gateway`, `routes`, `moves`, `silent`,
+`suppression`, `central`, `segment`, `duplicate`, `vtepfail`, `config`. `KEEP=1` and `BIN=`
+as above. See [evpn-irb.md](evpn-irb.md#lab).
 
 ## IGP interoperability lab
 
@@ -1246,6 +1261,7 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | BGP routes from a neighbor with `addpath-tx-all-paths` (or several equal eBGP neighbors) flap between next hops, `show ip bgp PREFIX` shows the best path changing with `(Older Path)` | Fixed in this release: a path re-sent unchanged no longer restarts its age, and equal paths from one neighbor are decided by `(Path ID)`. On an older release, `bgp bestpath compare-routerid` avoids the age rule. If it still flaps, the neighbor really changes the path: compare two `show ip bgp PREFIX` outputs (attributes, `Last update`). See [routing.md](routing.md#add-path). |
 | FRR shows the session's last reset as `No AFI/SAFI activated for peer`, and the session keeps coming back | Not the reason: FRR shows it whenever bgprouter opened the connection. Read `session down` in bgprouter's log (`err` names a hold timer, a notification or a closed connection), and for sessions between loopbacks check the route to the peer's address and BFD. See [Replacing an FRR router](#replacing-an-frr-router). |
 | A VPN neighbor does not have a route of a VRF, although `show bgp vpnv4 unicast all` lists it here | `show bgp vpnv4 unicast all neighbors X advertised-routes`. Listed: it was sent, with the route targets shown, and the neighbor dropped it. PE routers (IOS XE, FRR with `no bgp retain route-target all`, bgprouter) keep only VPN routes whose route targets one of their VRFs imports, and ask for the routes again (route refresh) when their own import list changes, not when yours does: compare the `RT:` values with the neighbor's `route-target import`. Not listed: the session has no `vpnv4`/`vpnv6` family, an outbound filter denies it, the VRF has no `route-target export`, or the neighbor negotiated `rtfilter` and did not ask for the route target. |
+| An FRR VTEP's bgpd restarts again and again after a server on an Ethernet segment gets host routes, or a host that moved to the FRR VTEP is still sent to the old one | Faults of FRR 10.2.1: `no use-es-l3nhg` and `no bgp deterministic-med` on the FRR router, see [evpn-irb.md](evpn-irb.md#with-frr-1021-vteps). |
 | VPN routes from a neighbor are missing (`show bgp vpnv4 unicast all` empty) but the session is up | The route-target filter drops VPN routes no VRF imports. On an ASBR or a router without VRFs: `no bgp default route-target filter`. |
 | `show mpls forwarding-table` says the kernel forwards no MPLS, or BGP entries are `not installed` | The kernel lacks `mpls_router` (the Docker lab), or the next hop has no path (`no path to next hop`): check the route to it and its transport label. Log line: `VPN routes are not installed: ...` |
 | Labelled packets from a BGP neighbor are dropped | `show mpls interfaces`: the BGP column must say Yes on the incoming interface. A multihop neighbor needs `mpls bgp forwarding` on that interface. |
@@ -1509,6 +1525,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Broadcasts (ARP) do not reach a multihomed server | `show evpn es-evi` on every VTEP of the segment: exactly one must be the forwarder. None: the algorithms differ (FRR blocks if any VTEP does not use `preference`). |
 | Broadcasts reach a multihomed server twice, or come back to it | More than one forwarder: the VTEPs do not see each other's type 4 routes (`show evpn es detail` must list both; check the ESI, and that the route reflector passes `l2vpn evpn` on). An error line in `show evpn es` says that the filter is not in place. FRR on plain Linux has no such filter ([limits](evpn-multihoming.md#limits)). |
 | Traffic to a multihomed server uses one VTEP only | `show evpn l2-nh` on the sending VTEP: one VTEP listed means that the other's type 1 routes are missing or have other route targets; `per MAC` means that the kernel has no FDB next hop groups. |
+| Hosts cannot reach their anycast gateway | `show fabric forwarding anycast-gateway`: the VNI must say `Anycast yes`; a line starting with `%` says what is missing. Hosts behind a VTEP without the gateway get no answer, because the other VTEPs keep theirs to themselves: configure it there too, or use `default-gateway advertise` ([evpn-irb.md](evpn-irb.md#a-central-gateway)). |
+| Host routes of other VTEPs are missing in a VRF | `show evpn arp-cache` on the VTEP of the host: is the address `local`? Not listed: `IP learning` is `no`, the address is outside the interface's subnets, or the host has never spoken. Listed: `show bgp l2vpn evpn` must show the route with the L3VNI and the VRF's route target; the receiving VRF needs `vni` and an interface in a VNI that learns, or `evpn host-routes`. |
+| Hosts of different VNIs reach each other one way only | Strict `rp_filter` on `br<VNI>` or the L3VNI's bridge, or a VTEP without the VRF's `redistribute connected`. |
+| Hosts reach their gateway, but no other VNI, perhaps only in IPv6 | Forwarding is off: configure `ip routing` and `ipv6 unicast-routing`. An EVPN gateway does not turn it on. |
+| Log line `duplicate ip address` | Two hosts use one IP address, or two machines pass it back and forth. The line names VNI and address; `show evpn duplicate`. After fixing it, `clear evpn dup-addr vni N ip A`, or wait 180 s. |
+| Log line `more addresses than one host can have` | More than 256 addresses answer from one MAC: a router or proxy ARP on an access port, or a scan. The rest is not advertised. |
 | Log line `duplicate mac` | Two hosts use one MAC address, or a loop between VTEPs moves it back and forth. The line names VNI and MAC; `show evpn mac` shows where it is. |
 | Type-5 traffic not flowing | `ip neigh show dev l3br<VNI>` (router MAC entries), `bridge fdb show dev l3vx<VNI>`, and `ip route show vrf NAME`. |
 | A WireGuard mesh site is missing or marked stale | `show wireguard mesh sites` (is its certificate near expiry, is it stale?), `show wireguard mesh paths` (handshakes, probes), and the log for `discovery route rejected` (the reason says which check failed). A stale site is one no anchor vouches for: it stays only while a direct session to it is established. |
@@ -1522,6 +1544,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `ip http secure-trustpoint` is refused or the web UI is down | The trustpoint has no certificate (`crypto pki enroll` or `import`), the certificate expired or is not yet valid (check the clock), or the key pair is missing or does not match: `show crypto pki trustpoints` names the problem. A live change is rolled back with the reason. |
 | TLS syslog with a trustpoint sends nothing | `show logging` shows the connection error: the server's certificate does not chain to the trustpoint's CA certificates or is not valid for the configured host name or address, or the server refused the router's client certificate (expired, or from a CA it does not trust). |
 | Log says `certificate expires soon` or `certificate expired` | Renew: `crypto pki enroll NAME` (selfsigned, local CA) or a new CSR and `crypto pki import NAME pem ...`; then `write memory`. The web UI serves the new certificate at once; syslog uses it from the next connection. |
+| Log says `no certificate from the CA`, or an ACME certificate is not renewed | `show crypto pki acme NAME`: last error, failures, next attempt. `validation failed` with `http01`: the name does not resolve to the router, or port 80 does not reach it (a port forward of port 80, a deny entry, the provider) | Fix it, then `crypto pki enroll NAME`. No way to open port 80: `authentication dns01`. The certificate in use stays until a new one is there |
+| ACME: `the CA asked us to wait until ...` | A rate limit of the CA (`rateLimited` in the last error) | Wait; with `auto-enroll` the router comes back by itself. Try new setups against the CA's staging directory |
+| ACME: `the web UI has port 80 ...` or `port 80 is in use on this router` | Something else has port 80 and cannot answer the challenge | Give the web UI another port, or `authentication dns01` |
+| ACME: `dns update: ... NOTAUTH` or `REFUSED` | The DNS server does not take the key, or not for `_acme-challenge` names | Compare the key of the `ip ddns update method` with the server's, and its update policy |
+| ACME: `the CA's terms of service must be accepted` | The CA has terms and the trustpoint lacks the line | Read them, then `enrollment protocol acme terms-of-service agreed` |
+| ACME: `certificate signed by unknown authority` | The ACME server is a private CA's | Import its CA into a trustpoint and name it with `enrollment protocol acme ca-trustpoint` |
 | No DHCPv6 leases | `show ipv6 dhcp binding`; the LAN needs an `ipv6 dhcp pool` whose address range lies in the interface's on-link /64, and clients must ask for IA_NA (SLAAC-only hosts never appear). |
 | A downstream router gets no delegated prefix | `show ipv6 dhcp statistics`: `pd-no-prefix` means the local pool is exhausted (`show ipv6 local pool`); `no-pool` means a relayed request whose relay link address no `link-address` holds, or the pool's `vrf` is not the one the request arrives in. The pool needs `prefix-delegation pool` or a reservation for the router's DUID. |
 | A delegated prefix is bound but unreachable | `show ipv6 dhcp binding`: `Via -` is a relayed request whose agent is not on a connected network, so the agent (`show ipv6 dhcp relay binding` on it) or a static route must route it; `show ipv6 route` shows the `D` route otherwise. The downstream router needs a route back (on bgprouter, `ipv6 address autoconfig` on its WAN). Log lines `delegated prefix routed` and `delegated prefix route removed` name prefix, next hop and VRF. |
@@ -1832,6 +1860,9 @@ re-formed", the DR does not change and a planted stale `proto ospf` route is swe
 full stop (routes removed, no grace LSA); then restarts FRR's ospfd and ospf6d gracefully
 (`graceful-restart prepare ip ospf`) with bgprouter as the helper. Measured: 0% loss of 300
 pings per family in both directions.
+If a route was gone for a moment, the lab prints the route changes of both kernels and both
+logs. `probe: nothing-ran-for-...ms` there means that the machine stood still: past the
+4 s dead interval OSPF rightly drops the neighbor, so run the lab again on a quieter machine.
 
 ### BGP waiting for BFD
 

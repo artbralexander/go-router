@@ -42,6 +42,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/vpp.md](docs/vpp.md) | Experimental VPP/DPDK dataplane: bgprouter programs VPP over its binary API; design, configuration, MPLS, limits, the lab |
 | [docs/mpls-ebpf-bench.md](docs/mpls-ebpf-bench.md) | Measured comparison of the MPLS forwarding backends, and what we recommend |
 | [docs/evpn.md](docs/evpn.md) | Layer-2 EVPN/VXLAN |
+| [docs/evpn-irb.md](docs/evpn-irb.md) | EVPN gateways: distributed anycast gateway, host routes (symmetric IRB), ARP/ND suppression |
 | [docs/evpn-multihoming.md](docs/evpn-multihoming.md) | EVPN multihoming: a server's LACP bond to several VTEPs (Ethernet segments) |
 | [docs/home-router.md](docs/home-router.md) | WAN, PPPoE, DHCP, router advertisements, DNS, firewall and NAT |
 | [docs/dhcp.md](docs/dhcp.md) | DHCPv4 server pools, DHCP relays (IPv4, IPv6, option 82), the WAN DHCP and PD clients, router advertisement options |
@@ -53,7 +54,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/vm.md](docs/vm.md#install-on-hardware) | Installing on hardware from the bootable ISO (USB stick or DVD, BIOS or UEFI) |
 | [docs/upgrades.md](docs/upgrades.md) | Upgrading the VM from a URL or USB stick, fallback and rollback |
 | [docs/releases.md](docs/releases.md) | Automatic builds on GitHub: the ISO and the upgrade package as releases |
-| [docs/pki.md](docs/pki.md) | PKI: trustpoints, self-signed and local-CA certificates, CSRs and imports, keys in the key store, HTTPS for the web UI and mutual-TLS syslog from a trustpoint, expiry warnings |
+| [docs/pki.md](docs/pki.md) | PKI: trustpoints, self-signed and local-CA certificates, ACME (Let's Encrypt) with automatic renewal, CSRs and imports, keys in the key store, HTTPS for the web UI and mutual-TLS syslog from a trustpoint, expiry warnings |
 | [docs/aaa.md](docs/aaa.md) | AAA: RADIUS and TACACS+ method lists for the web UI and the CLI (authentication, exec and command authorization, accounting), the management VRF for SSH, `show users` and `clear line` |
 | [docs/system.md](docs/system.md) | System management: host name, time zone, NTP client and server, the router's own DNS, banners, users and privilege levels, access classes and the management VRF, session timeouts, syslog and persistent logging, scheduled reloads, resources and hardware |
 | [docs/monitoring.md](docs/monitoring.md) | Monitoring: alerts by webhook and e-mail (`call-home`), history graphs in the web UI and the CLI (`history`), SNMP agent (v1/v2c/v3 USM, IF-MIB, IP-MIB, BGP4-MIB, OSPF-MIB, traps), NetFlow v9/IPFIX flow export from connection tracking, Prometheus `/metrics` |

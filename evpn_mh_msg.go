@@ -63,7 +63,11 @@ const (
 
 	mmSticky     = 1 << 40 // MAC mobility: static MAC, never moves
 	ndProxy      = 0x04    // ND flags: the advertising VTEP has not heard the MAC itself
+	ndRouter     = 0x01    // ND flags: the host is a router (RFC 9047)
 	esiSingleAct = 1 << 40
+
+	// Default Gateway (RFC 7432 section 7.8): the MAC and address of a VTEP's own interface
+	defaultGatewayEC = 0x030d << 48
 
 	// Ethernet tag of an Ethernet A-D per ES route (MAX-ET)
 	ethTagES = 0xffffffff
@@ -124,16 +128,20 @@ func mobilityFromEC(cs []uint64) (seq uint32, sticky bool) {
 	return 0, false
 }
 
-func ndProxyEC() uint64 { return uint64(ecNDFlags)<<48 | ndProxy<<40 }
+func ndProxyEC() uint64 { return ndFlagsEC(ndProxy) }
 
-func proxyFromEC(cs []uint64) bool {
+func ndFlagsEC(f uint8) uint64 { return uint64(ecNDFlags)<<48 | uint64(f)<<40 }
+
+func ndFlagsFromEC(cs []uint64) uint8 {
 	for _, c := range cs {
 		if uint16(c>>48) == ecNDFlags {
-			return uint8(c>>40)&ndProxy != 0
+			return uint8(c >> 40)
 		}
 	}
-	return false
+	return 0
 }
+
+func proxyFromEC(cs []uint64) bool { return ndFlagsFromEC(cs)&ndProxy != 0 }
 
 func mhExtCommString(c uint64) string {
 	switch uint16(c >> 48) {

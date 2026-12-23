@@ -919,6 +919,25 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.evpn.MHStatus())
 	})
+	mux.HandleFunc("GET /api/evpn/irb", func(w http.ResponseWriter, _ *http.Request) {
+		if r.evpn == nil {
+			http.Error(w, "evpn not configured", 404)
+			return
+		}
+		js(w, r.evpn.IRBStatus())
+	})
+	mux.HandleFunc("POST /api/evpn/duplicates/clear", func(w http.ResponseWriter, q *http.Request) {
+		if r.evpn == nil {
+			http.Error(w, "evpn not configured", 404)
+			return
+		}
+		vni, err := strconv.ParseUint(orStr(q.URL.Query().Get("vni"), "0"), 10, 24)
+		if err != nil {
+			http.Error(w, "bad vni", 400)
+			return
+		}
+		js(w, map[string]int{"cleared": r.evpn.ClearDuplicates(uint32(vni), q.URL.Query().Get("address"))})
+	})
 	mux.HandleFunc("/api/evpn", func(w http.ResponseWriter, _ *http.Request) {
 		if r.evpn == nil {
 			http.Error(w, "evpn not configured", 404)

@@ -1114,6 +1114,8 @@ For received IPv4 and IPv6 unicast routes, including labeled unicast, the router
 
 With several caches (`bgp rpki server`), each has its own session and its own records. BGP validates against the union of the synchronized caches of the best (lowest) preference, so two caches of equal preference back each other up without either one's withdrawals hiding the other's records; when all of them are down the next preference is used, and when no cache is connected the best preference with unexpired data. The switch is immediate and only routes whose state changes are imported again. The log line `RPKI caches in use` names the caches after each change.
 
+A cache that closes the connection or cannot be reached is tried again after 1 second, then after 2, 4 and so on up to a minute, so one that restarts is used again at once. A cache that lost its session (after a restart it answers `corrupt data` to the old session ID) is asked for the whole table just as soon; its records are not used until they have arrived. After any other error report or malformed answer the router waits for the cache's Retry Interval (30 seconds before the first answer).
+
 A completed End-of-Data replaces the active records. Serial queries and notifications update them. Incomplete batches never replace the current snapshot. A lost connection leaves the data in use until its Expire Interval; a protocol error (malformed or inconsistent records, or an Error Report of the cache) ends its use at once, and the cache is sent an Error Report. A route-map can match the state with `match rpki valid|invalid|not-found`. The router retains the received paths (including ADD-PATH IDs) for revalidation, so allow memory for a second route index, even for rejected paths. VPN and EVPN routes are outside the validation scope.
 
 ### BGP roles and Only to Customer
@@ -1272,6 +1274,12 @@ invalid. Compare with `show ip bgp rpki aspa customer ASN`.
 
 Code: [aspa.go](../aspa.go), [bgp_role.go](../bgp_role.go), [rpki_rtr.go](../rpki_rtr.go). Lab:
 [lab/aspa](../lab/aspa/verify.sh) (FRR for the roles, caches of three RTR versions).
+
+**StayRTR** 0.6.4 is tested in [lab/stayrtr](../lab/stayrtr/verify.sh): origin validation in
+RTR versions 1 and 0, 600,000 records, live changes, a restart of the cache and the change to
+another cache. It serves no ASPA records: it refuses RTR version 2, and started with
+`-protocol 2` it answers in version 0. Leave `-protocol` out, and use a cache that speaks
+version 2 for ASPA.
 
 ### FlowSpec
 

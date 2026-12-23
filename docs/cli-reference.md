@@ -594,6 +594,12 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show evpn es detail` | Why a segment is down, each VTEP's algorithm and preference, who forwards broadcasts per VNI and why, frames the filter dropped |
 | `show evpn es-evi` | The designated forwarder per segment and VNI, with the reason |
 | `show evpn l2-nh` | Next hop groups toward the VTEPs of segments |
+| `show evpn arp-cache` | IP addresses of the hosts of every VNI: MAC, port or VTEP, sequence number ([evpn-irb.md](evpn-irb.md)) |
+| `show evpn arp-cache vni <1-16777215>` | The same for one VNI |
+| `show evpn arp-cache vni all` | The same as `show evpn arp-cache` |
+| `show evpn duplicate` | MAC and IP addresses that keep moving, and those not followed for a while |
+| `show fabric forwarding anycast-gateway` | Gateway MAC; per VNI its interface, VRF, L3VNI, anycast gateway, address learning, ARP suppression and host counts; lines without effect, with the reason |
+| `clear evpn dup-addr vni all`, `clear evpn dup-addr vni <1-16777215> [mac H.H.H \| ip ADDR]` | Follows addresses found to be duplicates again |
 | `show l2vpn evpn ethernet-segment` | The same as `show evpn es` |
 | `show l2vpn evpn ethernet-segment detail` | The same as `show evpn es detail` |
 
@@ -674,11 +680,13 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show crypto key mypubkey` | [PKI](pki.md) RSA and EC key pairs: type and size, SHA-256 fingerprint of the public key, the trustpoint that uses it, the public key in PEM; never the private key |
 | `show crypto key mypubkey rsa` | The RSA key pairs only |
 | `show crypto key mypubkey ec` | The EC key pairs only |
+| `show crypto pki acme` | Trustpoints with [ACME enrollment](pki.md#acme-lets-encrypt): server, names, challenge type, account key, state of the certificate (`valid`, `expired`, `none`, `incomplete` with what is missing), when it was issued and expires, the step of a running attempt, the next automatic attempt and its reason, failures in a row and the last error, until when the CA asked to wait |
+| `show crypto pki acme WORD` | The same for one trustpoint |
 | `show crypto pki certificates` | Every trustpoint certificate, IOS layout: status (`valid`, `expiring` within 30 days, `expired`, `not yet valid`), serial, issuer, subject, alternative names, start and end date, days left, key, SHA-256 fingerprint, trustpoint; a problem with the trustpoint (key pair does not match) after them |
 | `show crypto pki certificates WORD` | The certificates of one trustpoint |
 | `show crypto pki trustpoints` | Per trustpoint: enrollment, key pair and whether the key store has it, number of router and CA certificates, users (`ip http secure-trustpoint`, `logging host H`) |
 | `show crypto pki crls` | Revocation lists and OCSP answers in the cache: CA or certificate, dates, number of revoked certificates, last error ([pki.md](pki.md#revocation)) |
-| `crypto pki enroll WORD`, `crypto pki import WORD pem\|ca terminal\|url PATH`, `crypto pki authenticate WORD`, `crypto pki export WORD pem terminal` | Exec: enroll (sign or print a CSR), import certificates and a key, print certificates; see [PKI](pki.md). `crypto key generate rsa label L [modulus N]`, `crypto key generate ec keysize 256\|384 label L`, `crypto key import pem L terminal\|url PATH`, `crypto key zeroize rsa\|ec L` manage the key pairs |
+| `crypto pki enroll WORD`, `crypto pki import WORD pem\|ca terminal\|url PATH`, `crypto pki authenticate WORD`, `crypto pki export WORD pem terminal` | Exec: enroll (sign or print a CSR), import certificates and a key, print certificates; see [PKI](pki.md). `crypto key generate rsa label L [modulus N]`, `crypto key generate ec keysize 256\|384 label L`, `crypto key import pem L terminal\|url PATH`, `crypto key zeroize rsa\|ec L` manage the key pairs. Enroll with ACME orders a certificate at once and waits for it |
 | `show wireguard mesh` | Check local site advertisement |
 | `show wireguard mesh paths` | Show WireGuard path health and AllowedIPs |
 | `show wireguard mesh sites` | Show every known site with certificate expiry |
@@ -1027,6 +1035,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
+| `/api/evpn/irb` | EVPN gateways, addresses of hosts and duplicates per VNI |
+| `POST /api/evpn/duplicates/clear?vni=N[&address=A]` | Lets duplicate addresses move again (`vni=0`: every VNI) |
 | `/api/evpn/es` | EVPN Ethernet segments, elections and next hop groups |
 | `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
 | `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |
@@ -1046,9 +1056,10 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/pki/trustpoints` | Trustpoints with enrollment, key pair state, users and each certificate's subject, issuer, serial, dates, `days_left`, `status`, alternative names, key and fingerprint |
 | `/api/pki/crls` | The cache of revocation lists and OCSP answers (`show crypto pki crls`) |
 | `/api/pki/crls/clear` | `POST ?trustpoint=NAME` (optional; local socket): forgets them |
+| `/api/pki/acme` | `show crypto pki acme`: per trustpoint `trustpoint`, `url`, `names`, `authentication`, `state`, `detail`, `step`, `account_key`, `issued`, `not_after`, `auto_enroll`, `next_attempt`, `reason`, `last_try`, `failures`, `last_error`, `wait_until` |
 | `/api/pki/keys` | RSA and EC key pairs: name, kind, fingerprint, type, public key in PEM, trustpoint. `POST ?name=N&kind=rsa\|ec&bits=B` generates (empty body) or imports a PEM key (body); `DELETE ?name=N` removes one no trustpoint uses; both local socket |
 | `/api/pki/export` | `?trustpoint=NAME`: the trustpoint's certificates in PEM (text) |
-| `/api/pki/enroll` | `POST ?trustpoint=NAME` (local socket): signs the certificate into the running configuration (`selfsigned`, `trustpoint ISSUER`) or answers the CSR (`terminal`); `{"csr", "key_generated", "certificate"}` |
+| `/api/pki/enroll` | `POST ?trustpoint=NAME` (local socket): signs the certificate into the running configuration (`selfsigned`, `trustpoint ISSUER`) or answers the CSR (`terminal`); `{"csr", "key_generated", "certificate"}`. With ACME enrollment it orders a certificate and answers when the CA has (up to 15 minutes), with `"kept": true`: the certificate is on disk, not in the configuration |
 | `/api/pki/import` | `POST ?trustpoint=NAME&kind=pem\|ca` (local socket), PEM body: imports certificates (and a key with `pem`) into the running configuration; answers the trustpoints' status |
 | `/api/wan` | WAN status including DHCPv6-PD, or 404 when unconfigured |
 | `/api/wan/uplinks` | Status of the further DHCP clients of multi-WAN (one entry per interface, as `/api/wan`) |

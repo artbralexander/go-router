@@ -168,6 +168,8 @@ check "a damaged file: a warning, and the router runs" sh -c 'grep -q "history: 
 wait_for 40 "and records" q "metric=cpu&range=1m" 's("cpu").have'
 
 echo "== limits and removal =="
+# a rate needs two readings, one more than the CPU load above
+wait_for 40 "a rate of eth1 to keep" q "metric=rx-bps&range=1m" 's("rx-bps", "eth1").have'
 conf history "max-series 50" "exclude interface eth*"
 check "max-series" test "$(field max_series)" = 50
 sleep 21

@@ -227,7 +227,7 @@ var pkiRevocations = newRevokeChecker()
 
 // revokeFetch gets a list, or posts an OCSP request.
 func revokeFetch(ctx context.Context, tp TrustPoint, to string, post []byte) ([]byte, error) {
-	tr := &http.Transport{DialContext: listDialer(tp.VRF, ""), TLSHandshakeTimeout: revokeFetchTime, DisableKeepAlives: true, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
+	tr := &http.Transport{DialContext: listDialer(tp.VRF, tp.SourceIface), TLSHandshakeTimeout: revokeFetchTime, DisableKeepAlives: true, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
 	defer tr.CloseIdleConnections()
 	cl := &http.Client{Transport: tr, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) > 3 || !revokeURL(r.URL.String()) {

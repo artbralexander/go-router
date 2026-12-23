@@ -525,7 +525,11 @@ end
 	if !reflect.DeepEqual(ipsecParse(t, out).PKI, c.PKI) {
 		t.Error("changed by a round trip")
 	}
-	for from, to := range map[string]string{"crl ocsp none": "none crl", "check crl ocsp": "check crl crl", "ocsp none": "ldap", "http://ocsp": "ldap://ocsp", "vrf WAN\n!": "vrf NONE\n!"} {
+	// ACME has the same setting, and with it a VRF that is not there (yet) loads
+	if _, err := parseIOS(strings.Replace(text, "vrf WAN\n!", "vrf NONE\n!", 1)); err != nil {
+		t.Error(err)
+	}
+	for from, to := range map[string]string{"crl ocsp none": "none crl", "check crl ocsp": "check crl crl", "ocsp none": "ldap", "http://ocsp": "ldap://ocsp"} {
 		if _, err := parseIOS(strings.Replace(text, from, to, 1)); err == nil {
 			t.Errorf("%q was accepted", to)
 		}

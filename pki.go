@@ -67,7 +67,8 @@ type PKIConfig struct {
 // TrustPoint is "crypto pki trustpoint NAME" and its "crypto pki certificate chain".
 type TrustPoint struct {
 	Name string `json:"name"`
-	// Enrollment is "terminal" (default, ""), "selfsigned" or "trustpoint" (Issuer signs).
+	// Enrollment is "terminal" (default, ""), "selfsigned", "trustpoint" (Issuer signs) or
+	// "acme" (acme_run.go).
 	Enrollment      string   `json:"enrollment,omitempty"`
 	Issuer          string   `json:"issuer,omitempty"`
 	SubjectName     string   `json:"subject_name,omitempty"`      // CN=...,O=...
@@ -85,7 +86,12 @@ type TrustPoint struct {
 	Revocation []string `json:"revocation_check,omitempty"`
 	CRLURL     string   `json:"crl_url,omitempty"`  // instead of those in the certificates
 	OCSPURL    string   `json:"ocsp_url,omitempty"` // likewise
-	VRF        string   `json:"vrf,omitempty"`      // to fetch them in
+	// ACME: the server and account, when the router renews by itself (percent of the
+	// certificate's lifetime, 0: never) and how it reaches the server.
+	ACME        *ACMEConfig `json:"acme,omitempty"`
+	AutoEnroll  int         `json:"auto_enroll,omitempty"`
+	VRF         string      `json:"vrf,omitempty"` // to reach the server, and to fetch CRLs and OCSP answers in
+	SourceIface string      `json:"source_interface,omitempty"`
 }
 
 func (tp TrustPoint) keyLabel() string {
@@ -292,11 +298,18 @@ func validateTrustPoint(c *Config, tp TrustPoint) error {
 		if iss == nil {
 			return fmt.Errorf("enrollment trustpoint %s: no such trustpoint", tp.Issuer)
 		}
-		if iss.Enrollment == "trustpoint" {
+		if iss.Enrollment == "trustpoint" || iss.Enrollment == "acme" {
 			return fmt.Errorf("enrollment trustpoint %s: the issuer must be selfsigned or terminal", tp.Issuer)
 		}
+	case "acme":
+		if tp.Issuer != "" {
+			return fmt.Errorf("an issuer needs enrollment trustpoint")
+		}
 	default:
-		return fmt.Errorf("enrollment must be terminal, selfsigned or trustpoint NAME")
+		return fmt.Errorf("enrollment must be terminal, selfsigned, trustpoint NAME or acme")
+	}
+	if err := validateACME(c, tp); err != nil {
+		return err
 	}
 	if tp.SubjectName != "" {
 		if _, err := parseSubject(tp.SubjectName); err != nil {
@@ -305,9 +318,6 @@ func validateTrustPoint(c *Config, tp TrustPoint) error {
 	}
 	if err := tp.validateRevocation(); err != nil {
 		return err
-	}
-	if tp.VRF != "" && !c.hasVRF(tp.VRF) {
-		return fmt.Errorf("vrf %s does not exist", tp.VRF)
 	}
 	for _, s := range tp.SubjectAltNames {
 		if !validSAN(s) {
@@ -664,7 +674,7 @@ func setPKIState(c *Config, keys *keyStore) {
 	s := &pkiSnap{tps: map[string]TrustPoint{}, keys: keys}
 	if c != nil && c.PKI != nil {
 		for _, tp := range c.PKI.TrustPoints {
-			s.tps[tp.Name] = tp
+			s.tps[tp.Name] = acmeOverlay(tp)
 		}
 	}
 	pkiState.Store(s)
@@ -806,6 +816,11 @@ func (tp TrustPoint) enrollmentText() string {
 		return "selfsigned"
 	case "trustpoint":
 		return "trustpoint " + tp.Issuer
+	case "acme":
+		if tp.ACME != nil {
+			return strings.TrimSpace("acme " + tp.ACME.URL)
+		}
+		return "acme"
 	}
 	return "terminal"
 }
@@ -816,6 +831,7 @@ func pkiStatus(c *Config, keys *keyStore, now time.Time) []PKITrustPointStatus {
 		return out
 	}
 	for _, tp := range c.PKI.TrustPoints {
+		tp = acmeOverlay(tp)
 		st := PKITrustPointStatus{Name: tp.Name, Enrollment: tp.enrollmentText(), KeyPair: tp.keyLabel(), Certs: []PKICertStatus{}}
 		var key crypto.Signer
 		if keys != nil {
@@ -863,6 +879,9 @@ func pkiExpiryCheck(c *Config, now time.Time) {
 				slog.Error("certificate expired: renew it (crypto pki enroll or crypto pki import)", "trustpoint", cs.TrustPoint,
 					"usage", cs.Usage, "subject", cs.Subject, "not_after", cs.NotAfter)
 			case "expiring":
+				if tp := c.trustPoint(cs.TrustPoint); tp.Enrollment == "acme" && tp.AutoEnroll != 0 {
+					continue // renewed in time, or a failed renewal is logged (acme_run.go)
+				}
 				slog.Warn("certificate expires soon", "trustpoint", cs.TrustPoint, "usage", cs.Usage, "subject", cs.Subject,
 					"not_after", cs.NotAfter, "days_left", cs.DaysLeft)
 			case "not yet valid":

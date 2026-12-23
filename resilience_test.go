@@ -147,7 +147,7 @@ func wireParsers() map[string]func([]byte) {
 		"dns question": func(b []byte) { parseQuestion(b) },
 		"dns message":  func(b []byte) { parseDNSMsg(b) }, "dns records": func(b []byte) { lastRecord(b) }, "igmp": func(b []byte) { parseIGMP(b) },
 		"isis hello": func(b []byte) { parseHelloTLVs(b) }, "isis lsp": func(b []byte) { parseLSPOpt(b, false) },
-		"ldp": func(b []byte) { ldpParsePDU(b) }, "lldp": func(b []byte) { ParseLLDPDU(b) },
+		"evpn arp": func(b []byte) { parseARP(b) }, "ldp": func(b []byte) { ldpParsePDU(b) }, "lldp": func(b []byte) { ParseLLDPDU(b) },
 		"mdns": func(b []byte) { parseMDNS(b) }, "ospf": func(b []byte) { parseOSPF(b) },
 		"ospf grace lsa": func(b []byte) { parseGrace(b) }, "igp kernel route": func(b []byte) { parseIGPRoute(b, 188, afINET) }, // igp_gr.go
 		"ospf hello": func(b []byte) { decodeHello(b) }, "ospf lsa": func(b []byte) { parseLSA(b) },
@@ -210,6 +210,8 @@ func wireParsers() map[string]func([]byte) {
 		"kernel gre policy": func(b []byte) { ownGREPolicy(b) }, "ocsp answer": wireOCSP, "crl": wireCRL, "nhrp nat extension": func(b []byte) { decodeCIEs(b) },
 		"kernel ipsec route":  func(b []byte) { ipsecRouteVia(b) },
 		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
+		"acme answer":         acmeAnswers, // PKI
+		"acme chain":          func(b []byte) { _, _ = acmeParseChain(b) },
 		"address list":        addrListParseAny, // lists from URLs
 		"dns blocklist":       blockParseAny,
 		"upgrade package": func(b []byte) { // upgrade_sign.go: the manifest, and the checks on it
