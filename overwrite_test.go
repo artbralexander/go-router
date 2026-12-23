@@ -302,6 +302,7 @@ var overwriteRules = []struct{ match, why string }{
 	{` / area \S+ nssa default-information-originate .* // .* / area \S+ nssa default-information-originate`, "one line"},
 	{` / area \S+ range 10\.9\.8\..* // .* / area \S+ range 10\.9\.8\.`, "one line per range"},
 	{` / isis password .* // .* / isis password `, "one password"},
+	{` / neighbor \S+ local-role .* // .* / neighbor \S+ local-role `, "one role per neighbor"},
 	{` / neighbor \S+ (fall-over )?bfd\b.* // .* / neighbor \S+ (fall-over )?bfd\b`, "one BFD line per neighbor"},
 	{` / neighbor \S+ remote-as \S+ // .* / neighbor \S+ interface (v6only )?remote-as `, "one remote AS per neighbor, also in the interface form"},
 	{` / neighbor \S+ advertise-map .* // .* / neighbor \S+ advertise-map `, "one advertise-map per neighbor"},
