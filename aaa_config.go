@@ -121,6 +121,22 @@ func aaaWait(seconds int) time.Duration {
 	return time.Duration(seconds) * time.Duration(aaaSecond.Load())
 }
 
+// aaaServerLacks says why a server cannot be asked yet, "" when it can.
+func aaaServerLacks(addr, key string) string {
+	switch {
+	case addr == "" && key == "":
+		return "no address and no key"
+	case addr == "":
+		return "no address"
+	case key == "":
+		return "no key"
+	}
+	return ""
+}
+
+func (s RadiusServer) lacks() string { return aaaServerLacks(s.Address, s.Key) }
+func (s TacacsServer) lacks() string { return aaaServerLacks(s.Address, s.Key) }
+
 func (s RadiusServer) authPort() int { return orInt(s.AuthPort, aaaRadiusAuthPort) }
 func (s RadiusServer) acctPort() int { return orInt(s.AcctPort, aaaRadiusAcctPort) }
 func (s RadiusServer) timeout() int  { return orInt(s.Timeout, aaaTimeout) }
@@ -376,11 +392,9 @@ func aaaCheckServer(what, name, addr, key string, seen map[string]bool) error {
 		return fmt.Errorf("%s %s: defined twice", what, name)
 	}
 	seen[name] = true
-	if _, err := netip.ParseAddr(addr); err != nil {
+	// without an address or a key it is not used: a server is typed line by line
+	if _, err := netip.ParseAddr(addr); err != nil && addr != "" {
 		return fmt.Errorf("%s %s: address %q is not an IP address", what, name, addr)
-	}
-	if key == "" {
-		return fmt.Errorf("%s %s: a key is required", what, name)
 	}
 	if len(key) > 128 || strings.ContainsAny(key, " \t\r\n") {
 		return fmt.Errorf("%s %s: the key is one word of at most 128 characters", what, name)

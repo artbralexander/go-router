@@ -55,6 +55,10 @@ accepted). `login-type` is not an IOS command: IOS always sends an ASCII login, 
 every TACACS+ server understands; `pap` puts the password in the first packet, for servers
 configured for PAP only.
 
+A server is used once it has both an address and a key. Until then (each line you type
+takes effect at once) it is skipped like one that is down, `show aaa servers` says
+`% not used: no key`, and the log has a warning.
+
 The keys are secrets: `show running-config`, the web UI, the API, exports, diffs and
 `show tech-support` show them as `********`, and posting that text back keeps them. No log
 line contains one.
@@ -259,13 +263,14 @@ request. Both send an accounting stop. Clearing needs privilege 15.
 | Command | Shows |
 |---|---|
 | `show users` | Management sessions |
-| `show aaa servers` | Each RADIUS and TACACS+ server: requests, accepts, rejects, timeouts, errors, accounting requests and responses, last answer and round trip, last error |
+| `show aaa servers` | Each RADIUS and TACACS+ server: requests, accepts, rejects, timeouts, errors, accounting requests and responses, last answer and round trip, last error; `% not used` when its address or key is missing |
 | `show aaa local user lockout` | Local users with failed logins, and whether they are locked |
 
 ## Troubleshooting
 
 | Symptom | Cause and fix |
 |---|---|
+| `aaa: server is not used` (WARN), `show aaa servers` says `% not used: no key` | `radius server` or `tacacs server` without its `address` or `key` line. |
 | Every web login fails, `show aaa servers` shows timeouts | The servers are unreachable: wrong address, VRF or source interface (`ip vrf forwarding`, `ip radius source-interface`), or the server does not know the router as a client. With `local` at the end of the list, local web users still log in. |
 | RADIUS logins fail, last error `no Message-Authenticator` | The server is too old to sign its answers (BlastRADIUS). Upgrade it (FreeRADIUS 3.0.27 or later); the router does not accept unsigned answers. |
 | Last error `failed its authenticator check` (RADIUS) or `garbled reply` (TACACS+) | The key differs between the router and the server. |

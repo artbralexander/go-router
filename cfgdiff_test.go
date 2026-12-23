@@ -657,7 +657,6 @@ var diffKnown = []struct{ match, has, why string }{
 	// Every line is applied as it is typed, and refused when the configuration would be
 	// invalid. A block that is valid only once two or three of its lines are there can
 	// therefore not be entered at all, except pasted or from a file.
-	{`docs/(aaa|dot1x)\.md#\d+.*: (block "(radius|tacacs) server|order of|typed in differs|configured, removed)`, "radius server RAD1", "bug: radius server and tacacs server cannot be typed line by line (address and key need each other)"},
 	{`docs/ha\.md#\d+.*: (block "redundancy"|order of|typed in differs|configured, removed)`, "conntrack sync key", "bug: conntrack sync cannot be typed line by line (key, interface and peer need each other)"},
 	{`docs/multi-wan\.md#\d+.*: (block "(wan uplink|interface eth[12])|order of|typed in differs|configured, removed)`, "wan uplink", "bug: a second WAN interface cannot be typed: each half of \"wan uplink\" needs the other"},
 	{`docs/dmvpn\.md#\d+.*: (block "interface Tunnel0"|order of|typed in differs|configured, removed)`, "tunnel mode gre multipoint", "bug: a multipoint tunnel has no destination, and the CLI waits for one"},
