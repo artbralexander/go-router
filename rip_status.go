@@ -264,7 +264,7 @@ func (c *cliCtx) showRIPNeighbors(ng bool) error {
 	}
 	fmt.Fprintf(c.out, "%-26s %-14s %-8s %-9s %-12s %-8s %s\n", "Neighbor", "Interface", "Version", "Distance", "Last update", "Bad pkts", "Bad routes")
 	for _, n := range st.Neighbors {
-		fmt.Fprintf(c.out, "%-26s %-14s %-8d %-9d %-12s %-8d %d\n", n.Address, n.Interface, n.Version, n.Distance, fmtAge(n.LastHeard, c.clock()), n.BadPkts, n.BadRoutes)
+		fmt.Fprintf(c.out, "%-26s %-14s %-8d %-9d %-12s %-8d %d\n", n.Address, n.Interface, n.Version, n.Distance, fmtAge(n.LastHeard, c.now()), n.BadPkts, n.BadRoutes)
 	}
 	return nil
 }
@@ -353,7 +353,7 @@ func (c *cliCtx) ripProtocolLines(st RIPStatus) {
 	}
 	fmt.Fprintf(out, "  Maximum path: %d\n  Routing Information Sources:\n    %-26s %-9s %s\n", st.MaxPaths, "Gateway", "Distance", "Last Update")
 	for _, n := range st.Neighbors {
-		fmt.Fprintf(out, "    %-26s %-9d %s\n", n.Address, n.Distance, fmtAge(n.LastHeard, c.clock()))
+		fmt.Fprintf(out, "    %-26s %-9d %s\n", n.Address, n.Distance, fmtAge(n.LastHeard, c.now()))
 	}
 	fmt.Fprintf(out, "  Distance: (default is %d)\n", st.Distance)
 }
