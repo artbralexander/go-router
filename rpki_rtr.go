@@ -121,6 +121,7 @@ func parseRTRError(p []byte) (*rtrReported, error) {
 		return nil, bad
 	}
 	text := strings.ToValidUTF8(string(rest[4:min(len(rest), 4+256)]), "?")
+	text = strings.TrimRight(text, "\x00") // StayRTR ends its texts as in C
 	return &rtrReported{code: binary.BigEndian.Uint16(p[2:]), ver: p[0], text: text}, nil
 }
 
@@ -374,6 +375,20 @@ func (c *countConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// How long to wait after a connection that failed or was lost, doubled each time.
+const (
+	rtrReconnectMin = time.Second
+	rtrReconnectMax = time.Minute
+)
+
+// rtrAnswered tells a cache that answered, with an error report or with something wrong,
+// from one that cannot be reached or went away.
+func rtrAnswered(err error) bool {
+	var rep *rtrReported
+	var mine *rtrError
+	return errors.As(err, &rep) || errors.As(err, &mine)
+}
+
 // runRTR keeps a session to one cache. s holds data an earlier session of the same cache
 // left behind, or nothing.
 func (b *BGP) runRTR(ctx context.Context, addr string, s rtrState, maxVer byte) {
@@ -381,8 +396,13 @@ func (b *BGP) runRTR(ctx context.Context, addr string, s rtrState, maxVer byte) 
 		s.retry = 30 * time.Second
 	}
 	ver := maxVer
+	lost := rtrReconnectMin // the wait after the next lost connection
 	for ctx.Err() == nil {
+		start := time.Now()
 		err := b.rtrSession(ctx, addr, &s, ver)
+		if time.Since(start) > rtrReconnectMax {
+			lost = rtrReconnectMin // it worked in between; not so one that ends right after each answer
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -399,10 +419,17 @@ func (b *BGP) runRTR(ctx context.Context, addr string, s rtrState, maxVer byte) 
 			s = rtrState{retry: s.retry}
 		}
 		b.rpkiSynced(addr, &s, err)
+		// The Retry Interval of the cache, often ten minutes, is for queries it did not answer
+		// well. A cache that only restarts is back in seconds.
+		wait := s.retry
+		if !rtrAnswered(err) {
+			wait = min(wait, lost)
+			lost = min(2*lost, rtrReconnectMax)
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(time.Until(s.deadline(s.retry))):
+		case <-time.After(time.Until(s.deadline(wait))):
 		}
 		if s.table != nil && !time.Now().Before(s.expires) {
 			b.log.Warn("RPKI data expired", "cache", addr)

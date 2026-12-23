@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -196,6 +197,9 @@ func TestRTRAnswerErrors(t *testing.T) {
 		if !errors.As(err, &rep) || rep.code != code || rep.text != "text" || rtrFatal(err) != fatal {
 			t.Errorf("code %d: %v fatal %v", code, err, rtrFatal(err))
 		}
+	}
+	if rep, err := parseRTRError(encodeRTRError(1, &rtrError{rtrNoData, "No data available\x00", nil})); err != nil || rep.text != "No data available" {
+		t.Errorf("a text that ends as in C: %+v %v", rep, err)
 	}
 	for _, bad := range [][]byte{{}, make([]byte, 15), rtrPDU(2, rtrErrorReport, 0, 9, 0), rtrPDU(2, rtrErrorReport, 0, 0, 5), rtrPDU(2, rtrErrorReport, 0, 0xffffffff, 0)} {
 		if _, err := parseRTRError(bad); err == nil {
@@ -468,4 +472,28 @@ func sessionOf(b *BGP, addr string) *session {
 		}
 	}
 	return nil
+}
+
+// A cache that restarts is used again in seconds: its Retry Interval, 600 s with StayRTR,
+// is not for a lost connection. After an error report it counts.
+func TestRTRReconnectsAfterRestart(t *testing.T) {
+	t.Parallel()
+	f := newRTRCache(t, 1, "error")
+	b, _ := rtrSpeaker(t, false, f.server(1))
+	wait := func(want string) {
+		t.Helper()
+		waitFor(t, 10*time.Second, "state "+want+", now "+rpkiStates(b), func() bool { return rpkiStates(b) == want })
+	}
+	wait("valid/")
+	f.mu.Lock()
+	f.vrps = map[netip.Prefix]uint32{pfx("10.1.0.0/16"): 7} // nobody is told
+	f.mu.Unlock()
+	f.drop()
+	wait("invalid/")
+	for err, want := range map[error]bool{io.EOF: false, &rtrReported{code: rtrNoData}: true, &rtrError{rtrCorrupt, "", nil}: true,
+		fmt.Errorf("dial: %w", net.ErrClosed): false} {
+		if rtrAnswered(err) != want {
+			t.Errorf("%v: %v", err, !want)
+		}
+	}
 }

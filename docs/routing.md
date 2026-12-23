@@ -1273,6 +1273,12 @@ invalid. Compare with `show ip bgp rpki aspa customer ASN`.
 Code: [aspa.go](../aspa.go), [bgp_role.go](../bgp_role.go), [rpki_rtr.go](../rpki_rtr.go). Lab:
 [lab/aspa](../lab/aspa/verify.sh) (FRR for the roles, caches of three RTR versions).
 
+**StayRTR** 0.6.4 is tested in [lab/stayrtr](../lab/stayrtr/verify.sh): origin validation in
+RTR versions 1 and 0, 600,000 records, live changes, a restart of the cache and the change to
+another cache. It serves no ASPA records: it refuses RTR version 2, and started with
+`-protocol 2` it answers in version 0. Leave `-protocol` out, and use a cache that speaks
+version 2 for ASPA.
+
 ### FlowSpec
 
 IPv4 and IPv6 SAFI 133 use MP_REACH with no next hop and a zero traffic-rate-bytes community for discard. The router accepts destination, optional source, protocol, destination or source port, either-port equality, ICMP type and code, packet length and DSCP. Numeric tests allow comparisons joined with AND. Unsupported components such as TCP flags, fragment conditions, IPv6 nonzero offsets or OR chains invalidate the whole rule. Rate limiting, marking and redirects are unsupported. These rules do not program IP routes or survive graceful restart.
