@@ -2,7 +2,7 @@
 # Runs on VM a and drives both switches.
 exec > /dev/ttyS0 2>&1
 . /mnt/lib.sh
-echo "=== TREES START $(uname -r) $(bgprouter -version 2>/dev/null)"
+echo "=== TREES START $(uname -r) $(bgprouter cli -c 'show version' | head -1)"
 chk "control link to b" "b hostname"
 T='spanning-tree hello-time 1|spanning-tree forward-time 4|spanning-tree max-age 6'
 oldifs=$IFS
