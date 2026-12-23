@@ -206,7 +206,9 @@ i=0; until vtysh --vty_socket /run/peer -c "configure terminal" -c "interface et
 # BIRD beside host1: OSPFv3 with an IPv4 (instance 64) and an IPv6 address family,
 # announcing 10.98.9.1 and 2001:db8:98:9::1 (on a dummy: BIRD ignores lo)
 ip netns exec host1 sh -c 'ip link add dum0 type dummy; ip link set dum0 up; ip addr add 10.98.9.1/32 dev dum0; ip -6 addr add 2001:db8:98:9::1/128 dev dum0 nodad'
-ip netns exec peer ip route add 10.98.9.1/32 via 10.91.2.1
+# the peer's way there is in a table of its own: in the main one FRR would redistribute it
+# into OSPFv2, which wins over OSPFv3 at equal distance
+ip netns exec peer sh -c 'ip route add 10.98.9.1/32 via 10.91.2.1 table 98; ip rule add to 10.98.9.1 lookup 98'
 cat >/tmp/bird.conf <<'BIRD'
 log "/tmp/bird.log" all;
 router id 10.98.9.1;
