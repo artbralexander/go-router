@@ -309,6 +309,7 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 |---|---|
 | `show ip bgp` | BGP information |
 | `show ip bgp summary` | Summary of BGP neighbor status |
+| `show ip bgp summary slow` | Neighbors that read their updates too slowly |
 | `show ip bgp dampened-paths` | Display paths suppressed due to dampening |
 | `show ip bgp flap-statistics` | Display flap statistics of routes |
 | `show ip bgp A.B.C.D` | Network in the BGP routing table (longest match) |
@@ -339,14 +340,17 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ip bgp neighbors A.B.C.D` | Neighbor address |
 | `show ip bgp neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show ip bgp neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show ip bgp neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show ip bgp neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show ip bgp neighbors X:X::X` | IPv6 neighbor address |
 | `show ip bgp neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show ip bgp neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show ip bgp neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show ip bgp neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show ip bgp neighbors IFNAME` | Interface of an unnumbered neighbor. The first line is `BGP neighbor on eth1: fe80::..., remote AS ...` with the learned address; then the local address, the routers heard on the link, which router advertisements announce this router, why no session can start (JSON `unnumbered`: `address`, `local`, `routers`, `problem`, `own_ra`, `configured_ra`, `extended_nexthop`). See [routing.md](routing.md#bgp-unnumbered) |
 | `show ip bgp neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show ip bgp neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show ip bgp neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show ip bgp neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp` | BGP information |
 | `show bgp all summary` | The same per-family summary as `show bgp summary`: one block per address family with the neighbors configured or negotiated in it (`NoNeg` for a family configured but not negotiated) |
@@ -355,18 +359,22 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp neighbors A.B.C.D` | Neighbor address |
 | `show bgp neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp neighbors X:X::X` | IPv6 neighbor address |
 | `show bgp neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp neighbors IFNAME` | Interface of an unnumbered neighbor. The first line is `BGP neighbor on eth1: fe80::..., remote AS ...` with the learned address; then the local address, the routers heard on the link, which router advertisements announce this router, why no session can start (JSON `unnumbered`: `address`, `local`, `routers`, `problem`, `own_ra`, `configured_ra`, `extended_nexthop`). See [routing.md](routing.md#bgp-unnumbered) |
 | `show bgp neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4` | Address family |
 | `show bgp ipv4 unicast` | Address Family modifier |
 | `show bgp ipv4 unicast summary` | Summary of BGP neighbor status |
+| `show bgp ipv4 unicast summary slow` | Neighbors that read their updates too slowly |
 | `show bgp ipv4 unicast dampened-paths` | Display paths suppressed due to dampening |
 | `show bgp ipv4 unicast flap-statistics` | Display flap statistics of routes |
 | `show bgp ipv4 unicast rpki servers` | Same as `show ip bgp rpki servers` |
@@ -398,17 +406,21 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp ipv4 unicast neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv4 unicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 unicast neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 unicast neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 unicast neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4 unicast neighbors X:X::X` | IPv6 neighbor address |
 | `show bgp ipv4 unicast neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 unicast neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 unicast neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 unicast neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4 unicast neighbors IFNAME` | Interface of an unnumbered neighbor |
 | `show bgp ipv4 unicast neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 unicast neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 unicast neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 unicast neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4 multicast` | Address Family modifier |
 | `show bgp ipv4 multicast summary` | Summary of BGP neighbor status |
+| `show bgp ipv4 multicast summary slow` | Neighbors that read their updates too slowly |
 | `show bgp ipv4 multicast A.B.C.D` | Network in the BGP routing table (longest match) |
 | `show bgp ipv4 multicast A.B.C.D/M` | Exact prefix |
 | `show bgp ipv4 multicast A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
@@ -421,17 +433,21 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp ipv4 multicast neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv4 multicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 multicast neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 multicast neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 multicast neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4 multicast neighbors X:X::X` | IPv6 neighbor address |
 | `show bgp ipv4 multicast neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 multicast neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 multicast neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 multicast neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4 multicast neighbors IFNAME` | Interface of an unnumbered neighbor |
 | `show bgp ipv4 multicast neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 multicast neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 multicast neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 multicast neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4 vpn` | VPN Address Family modifier |
 | `show bgp ipv4 vpn summary` | Summary of BGP neighbor status |
+| `show bgp ipv4 vpn summary slow` | Neighbors that read their updates too slowly |
 | `show bgp ipv4 vpn A.B.C.D` | Network in the BGP routing table (longest match) |
 | `show bgp ipv4 vpn A.B.C.D/M` | Exact prefix |
 | `show bgp ipv4 vpn A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
@@ -444,14 +460,17 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp ipv4 vpn neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv4 vpn neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 vpn neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 vpn neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 vpn neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4 vpn neighbors X:X::X` | IPv6 neighbor address |
 | `show bgp ipv4 vpn neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 vpn neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 vpn neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 vpn neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4 vpn neighbors IFNAME` | Interface of an unnumbered neighbor |
 | `show bgp ipv4 vpn neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 vpn neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 vpn neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 vpn neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp vpnv4 unicast` | IOS spelling of `show bgp ipv4 vpn` |
 | `show bgp vpnv4 unicast all` | Every VPNv4 route, all route distinguishers |
@@ -460,18 +479,22 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp vpnv4 unicast all neighbors A.B.C.D` | The neighbor in detail |
 | `show bgp vpnv4 unicast all neighbors A.B.C.D routes` | VPNv4 routes learned from the neighbor (after inbound policy and the route-target filter), with RD, label and extended communities |
 | `show bgp vpnv4 unicast all neighbors A.B.C.D received-routes` | VPNv4 routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp vpnv4 unicast all neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp vpnv4 unicast all neighbors A.B.C.D advertised-routes` | VPNv4 routes sent to the neighbor: RD, prefix, next hop, label and the extended communities (`RT:` route targets) they carry. A route listed here has been sent; whether the neighbor keeps it depends on the route targets it imports |
 | `show bgp vpnv4 unicast all neighbors X:X::X` | The neighbor in detail |
 | `show bgp vpnv4 unicast all neighbors X:X::X routes` | VPNv4 routes learned from the neighbor (after inbound policy and the route-target filter), with RD, label and extended communities |
 | `show bgp vpnv4 unicast all neighbors X:X::X received-routes` | VPNv4 routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp vpnv4 unicast all neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp vpnv4 unicast all neighbors X:X::X advertised-routes` | VPNv4 routes sent to the neighbor: RD, prefix, next hop, label and the extended communities (`RT:` route targets) they carry. A route listed here has been sent; whether the neighbor keeps it depends on the route targets it imports |
 | `show bgp vpnv4 unicast all neighbors IFNAME` | Interface of an unnumbered neighbor |
 | `show bgp vpnv4 unicast all neighbors IFNAME routes` | VPNv4 routes learned from the neighbor (after inbound policy and the route-target filter), with RD, label and extended communities |
 | `show bgp vpnv4 unicast all neighbors IFNAME received-routes` | VPNv4 routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp vpnv4 unicast all neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp vpnv4 unicast all neighbors IFNAME advertised-routes` | VPNv4 routes sent to the neighbor: RD, prefix, next hop, label and the extended communities (`RT:` route targets) they carry. A route listed here has been sent; whether the neighbor keeps it depends on the route targets it imports |
 | `show bgp ipv6` | Address family |
 | `show bgp ipv6 unicast` | Address Family modifier |
 | `show bgp ipv6 unicast summary` | Summary of BGP neighbor status |
+| `show bgp ipv6 unicast summary slow` | Neighbors that read their updates too slowly |
 | `show bgp ipv6 unicast dampened-paths` | Display paths suppressed due to dampening |
 | `show bgp ipv6 unicast flap-statistics` | Display flap statistics of routes |
 | `show bgp ipv6 unicast X:X::X` | Network in the BGP routing table (longest match) |
@@ -487,17 +510,21 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp ipv6 unicast neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv6 unicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 unicast neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 unicast neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 unicast neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv6 unicast neighbors X:X::X` | IPv6 neighbor address |
 | `show bgp ipv6 unicast neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 unicast neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 unicast neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 unicast neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv6 unicast neighbors IFNAME` | Interface of an unnumbered neighbor |
 | `show bgp ipv6 unicast neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 unicast neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 unicast neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 unicast neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv6 multicast` | Address Family modifier |
 | `show bgp ipv6 multicast summary` | Summary of BGP neighbor status |
+| `show bgp ipv6 multicast summary slow` | Neighbors that read their updates too slowly |
 | `show bgp ipv6 multicast X:X::X` | Network in the BGP routing table (longest match) |
 | `show bgp ipv6 multicast X:X::X/M` | Exact prefix |
 | `show bgp ipv6 multicast X:X::X/M longer-prefixes` | The prefix and the more specific routes it covers |
@@ -510,17 +537,21 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp ipv6 multicast neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv6 multicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 multicast neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 multicast neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 multicast neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv6 multicast neighbors X:X::X` | IPv6 neighbor address |
 | `show bgp ipv6 multicast neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 multicast neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 multicast neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 multicast neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv6 multicast neighbors IFNAME` | Interface of an unnumbered neighbor |
 | `show bgp ipv6 multicast neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 multicast neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 multicast neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 multicast neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv6 vpn` | VPN Address Family modifier |
 | `show bgp ipv6 vpn summary` | Summary of BGP neighbor status |
+| `show bgp ipv6 vpn summary slow` | Neighbors that read their updates too slowly |
 | `show bgp ipv6 vpn X:X::X` | Network in the BGP routing table (longest match) |
 | `show bgp ipv6 vpn X:X::X/M` | Exact prefix |
 | `show bgp ipv6 vpn X:X::X/M longer-prefixes` | The prefix and the more specific routes it covers |
@@ -533,14 +564,17 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp ipv6 vpn neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv6 vpn neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 vpn neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 vpn neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 vpn neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv6 vpn neighbors X:X::X` | IPv6 neighbor address |
 | `show bgp ipv6 vpn neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 vpn neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 vpn neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 vpn neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv6 vpn neighbors IFNAME` | Interface of an unnumbered neighbor |
 | `show bgp ipv6 vpn neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 vpn neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 vpn neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 vpn neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp vpnv6 unicast` | IOS spelling of `show bgp ipv6 vpn` |
 | `show bgp vpnv6 unicast all` | Every VPNv6 route |
@@ -549,17 +583,21 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp vpnv6 unicast all neighbors A.B.C.D` | The neighbor in detail |
 | `show bgp vpnv6 unicast all neighbors A.B.C.D routes` | VPNv6 routes learned from the neighbor (after inbound policy and the route-target filter), with RD, label and extended communities |
 | `show bgp vpnv6 unicast all neighbors A.B.C.D received-routes` | VPNv6 routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp vpnv6 unicast all neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp vpnv6 unicast all neighbors A.B.C.D advertised-routes` | VPNv6 routes sent to the neighbor: RD, prefix, next hop, label and the extended communities (`RT:` route targets) they carry. A route listed here has been sent; whether the neighbor keeps it depends on the route targets it imports |
 | `show bgp vpnv6 unicast all neighbors X:X::X` | The neighbor in detail |
 | `show bgp vpnv6 unicast all neighbors X:X::X routes` | VPNv6 routes learned from the neighbor (after inbound policy and the route-target filter), with RD, label and extended communities |
 | `show bgp vpnv6 unicast all neighbors X:X::X received-routes` | VPNv6 routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp vpnv6 unicast all neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp vpnv6 unicast all neighbors X:X::X advertised-routes` | VPNv6 routes sent to the neighbor: RD, prefix, next hop, label and the extended communities (`RT:` route targets) they carry. A route listed here has been sent; whether the neighbor keeps it depends on the route targets it imports |
 | `show bgp vpnv6 unicast all neighbors IFNAME` | Interface of an unnumbered neighbor |
 | `show bgp vpnv6 unicast all neighbors IFNAME routes` | VPNv6 routes learned from the neighbor (after inbound policy and the route-target filter), with RD, label and extended communities |
 | `show bgp vpnv6 unicast all neighbors IFNAME received-routes` | VPNv6 routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp vpnv6 unicast all neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp vpnv6 unicast all neighbors IFNAME advertised-routes` | VPNv6 routes sent to the neighbor: RD, prefix, next hop, label and the extended communities (`RT:` route targets) they carry. A route listed here has been sent; whether the neighbor keeps it depends on the route targets it imports |
 | `show bgp l2vpn evpn` | Ethernet VPN |
 | `show bgp l2vpn evpn summary` | Summary of BGP neighbor status |
+| `show bgp l2vpn evpn summary slow` | Neighbors that read their updates too slowly |
 | `show bgp l2vpn vpls` | VPLS routes: auto-discovery (`RD ... PE ...`) and label blocks (`RD ... VE N offset M`) with their label range (`base-last`), next hop and extended communities |
 | `show bgp l2vpn vpls summary` | Neighbors with the `l2vpn vpls` family |
 | `show bgp community-list` | List community-list |
@@ -1123,7 +1161,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/bgp/received` | Routes received from a neighbor (Adj-RIB-In) |
 | `/api/bgp/advertised` | Routes advertised to a neighbor (Adj-RIB-Out), all address families, with the attributes sent: `?neighbor=ADDRESS`, and `&vrf=NAME` for a neighbor in a VRF. VPN routes have `rd`, `prefix`, `next_hop`, `labels` and `ext_communities` (route targets as `RT:`) |
 | `/api/bgp/dampened` | Dampened and flapping paths (404 when dampening is off) |
-| `/api/bgp/clear` | `POST` `?neighbor=ADDR` (hard reset) with optional `&mode=soft|in|out`: refresh or re-send routes without dropping the session |
+| `/api/bgp/clear` | `POST` `?neighbor=ADDR` (hard reset) with optional `&mode=soft|in|out`: refresh or re-send routes without dropping the session; `mode=prefix-filter` sends the inbound prefix-list as outbound route filter again; `mode=slow` ends the neighbor's slow peer state |
+| `/api/bgp/prefix-filter` | `?neighbor=ADDR`, `&vrf=NAME`: the outbound route filters received from a neighbor, per `family`, with `entries` (`seq`, `deny`, `prefix`, `ge`, `le`) |
 | `/api/ospf` | OSPFv2 neighbors, interfaces, database, routes; `?vrf=NAME` for a VRF's instance (404 `ospf not configured in vrf NAME` without one) |
 | `/api/ospf/database` | LSAs with their contents: `?type=router` (the keywords of `show ip ospf database`), `&id=`, `&adv=`, `&self=1`, `&vrf=` |
 | `/api/ospf/border-routers` | Routes to border routers, `?vrf=` |
