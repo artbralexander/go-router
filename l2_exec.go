@@ -50,7 +50,6 @@ func applyL2(cfg *Config) error {
 func applyL2With(cfg *Config, run l2Runner) error {
 	dot1xL2.Lock() // port access control changes VLANs too (dot1x_ports.go)
 	defer dot1xL2.Unlock()
-	cfg = dot1xOverlay(cfg)
 	st, err := readL2State(run)
 	if err != nil {
 		if cfg.L2 == nil && !slices.ContainsFunc(cfg.Interfaces, func(ic InterfaceConf) bool {
@@ -61,12 +60,20 @@ func applyL2With(cfg *Config, run l2Runner) error {
 		}
 		return err // subinterfaces to create
 	}
-	st.Held = dot1xHeld(cfg, mhHeld(cfg))
-	cmds, err := planL2(cfg, st)
+	cmds, err := planL2Held(cfg, st, sysfsIfindex)
 	if err != nil {
 		return err
 	}
 	return runL2(cmds, run)
+}
+
+// planL2Held is planL2 with what is decided while the router runs: the VLANs of authorized
+// hosts, and the ports that must stay down. The caller holds dot1xL2 until the commands
+// have run.
+func planL2Held(cfg *Config, st l2State, index func(string) int) ([]l2Cmd, error) {
+	cfg = dot1xOverlay(cfg)
+	st.Held = dot1xHeld(cfg, index, mhHeld(cfg))
+	return planL2(cfg, st)
 }
 
 // runL2 runs every command; failures are collected so one bad port does not stop the rest.

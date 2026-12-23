@@ -1533,3 +1533,104 @@ func TestDot1xAdmitsFrame(t *testing.T) {
 		t.Error("no frame")
 	}
 }
+
+// A device that comes back under the port's name is a new one, without the programs. The
+// keepers of recreated interfaces leave it down until it is closed, and give it the VLAN
+// of the host that is authorized, if there is one.
+func TestDot1xRecreatedDevice(t *testing.T) {
+	const routed = "interface eth3\n ip address 192.0.2.129 255.255.255.128\n authentication port-control auto\n mab\n"
+	r := newDot1xRig(t, mabPort+routed)
+	old := dot1xRT
+	dot1xRT = r.d
+	defer func() { dot1xRT = old }()
+
+	// layer 2
+	k := newL2Kernel("eth1", "eth2", "eth3")
+	index := func(n string) int { // the runtime and the keepers look at the same devices
+		return k.links()[n]
+	}
+	follow := func() {
+		for _, n := range []string{"eth1", "eth3"} {
+			r.f.ifs[n] = index(n)
+		}
+	}
+	follow()
+	r.pass(time.Second)
+	if err := applyL2With(r.c, k.run); err != nil {
+		t.Fatal(err)
+	}
+	p := newL2Keeper(r.c)
+	p.links, p.master, p.run = k.links, k.master, k.run
+	p.alias = func(n string) string {
+		if d := k.devs[n]; d != nil {
+			return d.alias
+		}
+		return ""
+	}
+	p.applied()
+	for _, seenGone := range []bool{false, true} { // whether the runtime looked while it was gone
+		r.links = nil
+		k.del("eth1")
+		if seenGone {
+			follow()
+			r.pass(time.Second)
+		}
+		k.add("eth1")
+		r.f.attached["eth1"] = false
+		if back := p.pass(); !slices.Equal(back, []string{"eth1"}) {
+			t.Fatalf("set up %v", back)
+		}
+		if d := k.devs["eth1"]; d.up || d.master != "sw0" {
+			t.Fatalf("before it is closed: %+v, want it in the switch and down", d)
+		}
+		follow()
+		r.pass(time.Second)
+		if !r.f.attached["eth1"] || !slices.Contains(r.links, "eth1 true") {
+			t.Fatalf("closed %v, links %v: want it closed and then up", r.f.attached["eth1"], r.links)
+		}
+		k.devs["eth1"].up = true
+		if back := p.pass(); back != nil {
+			t.Errorf("again: %v", back)
+		}
+	}
+
+	// closed first, then found by the keeper: up at once
+	k.del("eth1")
+	k.add("eth1")
+	follow()
+	r.pass(time.Second)
+	if p.pass(); !k.devs["eth1"].up {
+		t.Error("a closed port was left down")
+	}
+
+	// routed, also when it joins a VRF
+	r.d.mu.Lock()
+	r.d.publish()
+	r.d.mu.Unlock()
+	rt := memberRouter(&fakeMember{})
+	rt.st.links = k.links
+	if !rt.mayRaise(r.c, "eth3") || !rt.mayRaise(r.c, "eth2") {
+		t.Error("a closed port, or one without access control, may not come up")
+	}
+	k.del("eth3")
+	k.add("eth3")
+	if rt.mayRaise(r.c, "eth3") {
+		t.Error("a new device may come up open")
+	}
+
+	// a subinterface does not bring the port under it up either
+	st := l2State{Links: map[string]l2Link{"eth3": {}}, PortVLANs: map[string]map[int]vlanFlags{}, Held: map[string]bool{"eth3": true}}
+	c, err := parseIOS("router-id 192.0.2.1\ninterface eth3.7\n encapsulation dot1q 7\ninterface eth3.8\n encapsulation dot1q 8 second-dot1q 5\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmds, err := planL2(c, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range cmds {
+		if strings.Join(x.Args, " ") == "ip link set eth3 up" {
+			t.Error("a subinterface brought a held port up")
+		}
+	}
+}

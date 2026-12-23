@@ -453,6 +453,39 @@ ip -n h6 link set eth0 down; ip -n h6 link set eth0 address "$(mac 76)"; ip -n h
 sleep 3
 check_not "an unknown one does not" ping1 h6 10.40.0.18
 
+echo "== an interface that goes away and comes back =="
+# the new device has no programs yet: nothing may cross before it is closed
+renew() { # NS PORT MAC
+	ip link del "$2"
+	ip link add "$2" type veth peer name eth0 netns "$1"
+	ip -n "$1" link set eth0 address "$3"
+	ip -n "$1" link set eth0 up
+}
+ip netns exec h8 timeout 60 tcpdump -lnei eth0 ether src "$(mac 76)" >/tmp/leak6 2>/dev/null &
+dump=$!
+sleep 1
+for i in 1 2 3 4 5; do
+	renew h6 p6 "$(mac 76)"
+	ip -n h6 addr add 10.40.0.16/24 dev eth0
+	ip netns exec h6 sh -c 'for n in $(seq 40); do ping -c1 -W1 -w1 -b 10.40.0.255 >/dev/null 2>&1 & sleep 0.1; done; wait'
+done
+kill $dump; wait $dump 2>/dev/null
+sed -i "/^$/d" /tmp/leak6
+check "bridge group: a host without access never gets a frame across" test ! -s /tmp/leak6
+head -3 /tmp/leak6 | sed "s/^/  ---- it got across: /"
+check "... although the port is up again" sh -c "ip link show p6 | grep -q 'state UP'"
+renew h6 p6 "$(mac 16)"
+ip -n h6 addr add 10.40.0.16/24 dev eth0
+wait_for 20 "the known host gets in on the new device" ping1 h6 10.40.0.18
+renew h5 p5 "$(mac 15)"
+ip -n h5 addr add 10.50.0.2/24 dev eth0
+ip -n h5 route add default via 10.50.0.1
+wait_for 30 "routed port: the same" ping1 h5 10.50.0.1
+renew h3 p3 "$(mac 13)"
+addrs h3 eth0 13
+wait_for 40 "switch port: the same, in its VLAN" vlan_is h3 10
+check "... all under control" sh -c "for p in p3 p5 p6; do tc filter show dev \$p ingress | grep -q bgprouter_1x || exit 1; done"
+
 echo "== CoA and Disconnect (radclient) =="
 h1id='Calling-Station-Id = "02-00-00-00-00-11"'
 check "a new VLAN" sh -c "[ -n \"$(coa coa coakey "$h1id

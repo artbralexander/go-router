@@ -235,6 +235,9 @@ A controlled port does not depend on the daemon to stay closed:
   asking the hosts, if the link did not change while the router was away and the port has the
   same settings. Otherwise the hosts authenticate again.
 - **Reboot:** a port is up only once it is closed.
+- **An interface that goes away and comes back** (a driver reload, a hot-plugged adapter) is
+  a new device to the kernel: the router puts it back into its bridge or VRF, but leaves it
+  down until it is closed. Its hosts authenticate again.
 - **During a start** the ports are closed first. Hosts and servers are talked to only when
   the interfaces and VRFs exist, so that a server in a VRF does not seem dead and nobody
   lands in the critical VLAN because of a restart. Accounting records wait until then.

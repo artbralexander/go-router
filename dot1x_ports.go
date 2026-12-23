@@ -45,11 +45,12 @@ func dot1xOverlay(c *Config) *Config {
 }
 
 // dot1xHeld are the ports the layer 2 unit must keep down: enforced ones that are not
-// closed yet. The runtime brings them up when they are.
-func dot1xHeld(c *Config, held map[string]bool) map[string]bool {
+// closed yet. The runtime brings them up when they are. index tells an interface's index,
+// 0 without one: a device that was recreated is another one, and open.
+func dot1xHeld(c *Config, index func(string) int, held map[string]bool) map[string]bool {
 	v := dot1xRT.view.Load()
 	for _, p := range dot1xEnforced(c) {
-		if idx := sysfsIfindex(p); idx != 0 && v.gated[p] != idx {
+		if idx := index(p); idx != 0 && v.gated[p] != idx {
 			if held == nil {
 				held = map[string]bool{}
 			}
@@ -254,6 +255,9 @@ func (d *dot1xRuntime) configure(c *Config) error {
 		p := d.ports[n]
 		if p == nil {
 			p = &dot1xPortRT{name: n, hosts: map[[6]byte]*dot1xSession{}}
+			if d.be != nil && d.fresh {
+				p.idx = d.be.Index(n) // it is there already: not one that came back
+			}
 			d.ports[n] = p
 		}
 		base, voice, bridged := 0, 0, false
@@ -430,8 +434,8 @@ func (d *dot1xRuntime) sync(full bool) error {
 			}
 			if p.idx != 0 {
 				_ = d.be.Del(dmPort, dot1xPortKey(p.idx))
-				p.down = idx != 0 // layer 2 leaves a port down that is not closed yet
 			}
+			p.down = idx != 0 // the keepers leave a new device down until it is closed (dot1xHeld)
 			if p.sock != nil {
 				_ = p.sock.Close()
 				p.sock = nil

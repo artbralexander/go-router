@@ -170,10 +170,12 @@ func (k *l2Keeper) pass() []string {
 			slog.Warn("layer 2 port came back but cannot be set up, will retry", "proto", "l2", "interface", port, "err", err)
 		}
 	}
+	dot1xL2.Lock()
+	defer dot1xL2.Unlock()
 	st, err := readL2State(k.run)
 	var cmds []l2Cmd
 	if err == nil {
-		cmds, err = planL2(k.cfg, st)
+		cmds, err = planL2Held(k.cfg, st, func(port string) int { return links[port] })
 	}
 	if err != nil {
 		fail(todo[0], err)
