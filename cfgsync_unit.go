@@ -304,7 +304,7 @@ func cfgSyncSections(cfg *CfgSyncConfig, here, there *csHello, e *cfgSync) []Cfg
 
 // registerCfgSyncAPI registers /api/redundancy/config-sync. It is outside the API read
 // lock, because push and pull change configurations.
-func (r *Router) registerCfgSyncAPI(mux *http.ServeMux) {
+func (r *Router) registerCfgSyncAPI(mux *apiMux) {
 	js := func(w http.ResponseWriter, code int, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(code)

@@ -40,6 +40,7 @@ func consistencyCorpus(t *testing.T) map[string]*Config {
 		"igpVRFText":  igpVRFText,                 // IGP instances in VRFs (igp_vrf_test.go)
 		"guardAll":    guardL2Text + guardAllText, // LAN guard (languard_test.go)
 		"callHomeIOS": callHomeIOS,                // alerts (callhome_test.go)
+		"historyIOS":  historyIOS,                 // history graphs (history_test.go)
 	} {
 		if cfg, err := parseIOS(text); err == nil {
 			out[name] = cfg

@@ -1,0 +1,373 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"net"
+	"net/netip"
+	"slices"
+	"syscall"
+	"time"
+)
+
+// The MAC table of an EVPN instance: which VTEP or Ethernet segment each MAC of a VNI
+// is behind. Three things decide: what the dataplane learned on the access ports, the
+// type 2 routes of the other VTEPs, and the state of the Ethernet segments.
+//
+//   - A MAC that turns up on an access port while another VTEP advertises it has moved
+//     here: it is advertised with the next sequence number (RFC 7432 section 15), and
+//     the other VTEP withdraws its route. With equal numbers the lowest VTEP address
+//     wins. A MAC that keeps moving (a loop, or the same address twice) is left where
+//     it is for a while.
+//   - A MAC on an Ethernet segment is the same MAC on every VTEP of the segment. A VTEP
+//     that hears of it from another one puts it on its own port-channel and advertises
+//     it too, marked as a proxy, so that it survives the loss of the VTEP that heard it.
+//     A proxy does not count as having heard the MAC: once no VTEP hears it, all drop
+//     it after the hold time.
+
+// localMAC is a MAC in the dataplane's table on an access port.
+type localMAC struct {
+	MAC  net.HardwareAddr
+	Port string
+	Ext  bool // put there by this router (a MAC of an Ethernet segment)
+	Age  time.Duration
+}
+
+// evpnLocal is a MAC this VTEP advertises.
+type evpnLocal struct {
+	esi     esiID // its Ethernet segment, zero on a single-homed port
+	port    string
+	seq     uint32
+	dynamic bool      // the dataplane has learned it itself
+	active  bool      // heard here
+	added   time.Time // when the entry was written, if this router did
+	hold    time.Time // when it goes, if no VTEP hears it
+	n       nlri
+	sent    string // what is advertised
+}
+
+const (
+	fdbNone  = iota
+	fdbVTEP  // behind one VTEP
+	fdbGroup // behind the VTEPs of an Ethernet segment
+	fdbPort  // on this VTEP's port of an Ethernet segment, written by this router
+)
+
+type evpnFDB struct {
+	kind uint8
+	vtep netip.Addr
+	esi  esiID
+	port string
+}
+
+// MAC moves: a MAC that moved here this often within the window stays where the other
+// VTEPs say it is, for as long again.
+const (
+	evpnMaxMoves   = 5
+	evpnMoveWindow = 180 * time.Second
+)
+
+type evpnMoves struct {
+	at     []time.Time
+	frozen time.Time // until then
+}
+
+// moved records a move here and reports whether it may be advertised.
+func (e *EVPN) moved(v *evpnVNI, mac string) bool {
+	m := v.moves[mac]
+	if m == nil {
+		m = &evpnMoves{}
+		v.moves[mac] = m
+	}
+	now := e.now()
+	if now.Before(m.frozen) {
+		return false
+	}
+	m.at = slices.DeleteFunc(m.at, func(t time.Time) bool { return now.Sub(t) > evpnMoveWindow })
+	m.at = append(m.at, now)
+	if len(m.at) > evpnMaxMoves {
+		m.at, m.frozen = nil, now.Add(evpnMoveWindow)
+		e.log.Warn("duplicate mac: it keeps moving between VTEPs, not advertised for a while (a loop, or two hosts with one address)",
+			"vni", v.vni, "mac", mac, "moves", evpnMaxMoves, "for", evpnMoveWindow)
+		return false
+	}
+	return true
+}
+
+func (e *EVPN) localTable(v *evpnVNI) ([]localMAC, error) {
+	if e.mh.dp != nil {
+		return e.mh.dp.LocalFDB(v)
+	}
+	macs, err := e.dp.LocalMACs(v)
+	var out []localMAC
+	for _, m := range macs {
+		out = append(out, localMAC{MAC: m})
+	}
+	return out, err
+}
+
+// pollLocal follows the MACs learned on the access ports.
+func (e *EVPN) pollLocal() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.mh.run()
+	for _, v := range e.sortedVNIs() {
+		macs, err := e.localTable(v)
+		if err != nil {
+			e.log.Warn("fdb read", "vni", v.vni, "err", err)
+			continue
+		}
+		e.learn(v, macs)
+	}
+}
+
+func (e *EVPN) learn(v *evpnVNI, macs []localMAC) {
+	now := e.now()
+	seen := map[string]bool{}
+	for _, m := range macs {
+		k := m.MAC.String()
+		seg := e.mh.onPort(v.vni, m.Port)
+		l := v.local[k]
+		if m.Ext {
+			if l != nil && !l.dynamic && l.port == m.Port {
+				seen[k] = true
+				// traffic refreshes the entry: its age is less than the time it is there
+				l.active = m.Age < time.Duration(e.mh.plan.Aging)*time.Second && now.Sub(l.added) > m.Age+time.Second
+			} else if seg != nil && v.fdb[k].kind != fdbPort {
+				e.warn("fdb del", e.mh.dp.DelSegmentMAC(v, m.Port, m.MAC)) // left over from an earlier run
+			}
+			continue
+		}
+		var esi esiID
+		if seg != nil {
+			if !seg.up {
+				continue
+			}
+			esi = seg.ESI
+		}
+		if l != nil && l.esi == esi {
+			seen[k] = true
+			l.dynamic, l.active, l.port = true, true, m.Port
+			continue
+		}
+		best := e.bestRoute(v, k)
+		var seq uint32
+		if best != nil && (best.esi != esi || esi.isZero()) {
+			if best.sticky || !e.moved(v, k) {
+				delete(v.fdb, k) // the dataplane has moved the entry: write it again
+				e.selectMAC(v, k)
+				continue
+			}
+			seq = best.seq + 1
+		} else if best != nil {
+			seq = best.seq
+		}
+		if l != nil { // from one of this VTEP's segments or ports to another
+			seq = max(seq, l.seq+1)
+			e.dropLocal(v, k)
+		}
+		seen[k] = true
+		v.local[k] = &evpnLocal{esi: esi, port: m.Port, seq: seq, dynamic: true, active: true}
+		if !esi.isZero() {
+			e.mh.known(m.Port, m.MAC, true)
+		}
+		e.log.Info("local mac learned", "vni", v.vni, "mac", k, "port", m.Port, "seq", seq)
+	}
+	for k, l := range v.local {
+		if !seen[k] {
+			if l.esi.isZero() {
+				e.log.Info("local mac aged out", "vni", v.vni, "mac", k)
+				e.dropLocal(v, k)
+			} else {
+				l.dynamic, l.active = false, false
+			}
+		}
+		e.selectMAC(v, k)
+	}
+	for k, m := range v.moves {
+		if now.After(m.frozen) && (len(m.at) == 0 || now.Sub(m.at[len(m.at)-1]) > evpnMoveWindow) {
+			delete(v.moves, k)
+		}
+	}
+}
+
+// dropLocal withdraws this VTEP's route for a MAC.
+func (e *EVPN) dropLocal(v *evpnVNI, mac string) {
+	l := v.local[mac]
+	if l == nil {
+		return
+	}
+	delete(v.local, mac)
+	if l.sent != "" {
+		e.bgp.RemoveLocal(l.n)
+	}
+	if !l.esi.isZero() {
+		m, _ := net.ParseMAC(mac)
+		e.mh.known(l.port, m, false)
+	}
+}
+
+// macRoute stores, replaces or (p nil) removes a type 2 route of another VTEP.
+func (e *EVPN) macRoute(v *evpnVNI, n nlri, mac string, p *evpnProg) {
+	rs := v.routes[mac]
+	if old := rs[n]; old != nil {
+		e.mh.macVTEP(v.vni, old, -1)
+	}
+	if p != nil {
+		if rs == nil {
+			rs = map[nlri]*evpnProg{}
+			v.routes[mac] = rs
+		}
+		rs[n] = p
+		e.mh.macVTEP(v.vni, p, 1)
+	} else if delete(rs, n); len(rs) == 0 {
+		delete(v.routes, mac)
+	}
+	e.selectMAC(v, mac)
+}
+
+// bestRoute is the route of another VTEP that says where a MAC is: the latest move,
+// then the lowest VTEP address. Routes that lead nowhere do not count.
+func (e *EVPN) bestRoute(v *evpnVNI, mac string) *evpnProg {
+	var best *evpnProg
+	for _, r := range v.routes[mac] {
+		if !e.mh.usable(v, r) {
+			continue
+		}
+		if best == nil || r.sticky != best.sticky && r.sticky ||
+			r.sticky == best.sticky && (r.seq > best.seq || r.seq == best.seq && r.vtep.Less(best.vtep)) {
+			best = r
+		}
+	}
+	return best
+}
+
+// selectMAC decides where a MAC is and makes the advertisement and the dataplane say so.
+func (e *EVPN) selectMAC(v *evpnVNI, mac string) {
+	l, best := v.local[mac], e.bestRoute(v, mac)
+	if l != nil && best != nil && (l.esi != best.esi || l.esi.isZero()) &&
+		(best.sticky || best.seq > l.seq || best.seq == l.seq && best.vtep.Less(e.vtep)) {
+		e.log.Info("mac is behind another vtep", "vni", v.vni, "mac", mac, "vtep", best.vtep, "seq", best.seq)
+		e.dropLocal(v, mac)
+		l = nil
+	}
+	heard := false // by another VTEP of the segment
+	if best != nil && !best.esi.isZero() {
+		for _, r := range v.routes[mac] {
+			heard = heard || r.esi == best.esi && !r.proxy
+		}
+	}
+	if l == nil && best != nil && heard {
+		if port := e.mh.portOf(best.esi, v.vni); port != "" {
+			l = &evpnLocal{esi: best.esi, port: port, seq: best.seq}
+			v.local[mac] = l
+			m, _ := net.ParseMAC(mac)
+			e.mh.known(port, m, true)
+		}
+	}
+	if l != nil && !l.esi.isZero() {
+		if best != nil && best.esi == l.esi {
+			l.seq = max(l.seq, best.seq)
+		} else {
+			heard = false
+		}
+		switch now := e.now(); {
+		case l.active || heard:
+			l.hold = time.Time{}
+		case l.hold.IsZero():
+			l.hold = now.Add(time.Duration(e.mh.plan.Hold) * time.Second)
+		case !now.Before(l.hold):
+			e.log.Info("mac of an ethernet segment aged out", "vni", v.vni, "mac", mac, "esi", l.esi)
+			e.dropLocal(v, mac)
+			l = nil
+		}
+	}
+	var want evpnFDB
+	switch {
+	case l != nil:
+		if !l.dynamic {
+			want = evpnFDB{kind: fdbPort, port: l.port}
+		}
+	case best != nil && !best.esi.isZero():
+		if e.mh.portOf(best.esi, v.vni) == "" {
+			want = e.mh.segmentFDB(v, mac, best)
+		}
+	case best != nil:
+		want = evpnFDB{kind: fdbVTEP, vtep: best.vtep}
+	}
+	e.setFDB(v, mac, want)
+	if l = v.local[mac]; l != nil {
+		e.advertiseMAC(v, mac, l)
+	}
+}
+
+func (e *EVPN) advertiseMAC(v *evpnVNI, mac string, l *evpnLocal) {
+	m, _ := net.ParseMAC(mac)
+	n, extra := (&evpnRoute{Type: evpnMACIP, RD: v.rd, ESI: l.esi, MAC: m, Labels: []uint32{v.vni}}).nlri()
+	a := e.attrs(v, false)
+	if l.seq > 0 {
+		a.ExtCommunities = append(a.ExtCommunities, macMobilityEC(l.seq, false))
+	}
+	if !l.esi.isZero() && !l.active {
+		a.ExtCommunities = append(a.ExtCommunities, ndProxyEC())
+	}
+	if s := fmt.Sprint(l.esi, l.seq, l.active || l.esi.isZero()); s != l.sent {
+		l.n, l.sent = n, s
+		e.bgp.SetLocal(n, a, extra)
+	}
+}
+
+func (e *EVPN) warn(what string, err error) {
+	if err != nil && !errors.Is(err, syscall.ENOENT) {
+		e.log.Warn(what, "err", err)
+	}
+}
+
+// setFDB moves the dataplane's entry of a MAC to where it should be.
+func (e *EVPN) setFDB(v *evpnVNI, mac string, want evpnFDB) {
+	have := v.fdb[mac]
+	if have == want {
+		return
+	}
+	m, _ := net.ParseMAC(mac)
+	mh := e.mh.dp
+	// An entry of the same kind is replaced; another kind is a different entry.
+	switch {
+	case have.kind == want.kind:
+	case have.kind == fdbVTEP:
+		if want.kind == fdbNone {
+			e.log.Info("remote mac removed", "vni", v.vni, "mac", mac, "vtep", have.vtep)
+		}
+		e.warn("fdb del", e.dp.DelRemoteMAC(v, m, have.vtep))
+	case have.kind == fdbGroup:
+		e.warn("fdb del", mh.DelGroupMAC(v, m))
+	case have.kind == fdbPort && want.kind == fdbNone:
+		e.warn("fdb del", mh.DelSegmentMAC(v, have.port, m))
+	}
+	switch want.kind {
+	case fdbNone:
+		delete(v.fdb, mac)
+		return
+	case fdbVTEP:
+		e.log.Info("remote mac installed", "vni", v.vni, "mac", mac, "vtep", want.vtep)
+		e.warn("fdb add", e.dp.AddRemoteMAC(v, m, want.vtep))
+	case fdbGroup:
+		e.log.Info("remote mac installed", "vni", v.vni, "mac", mac, "esi", want.esi)
+		e.warn("fdb add", mh.AddGroupMAC(v, m, e.mh.groups[mhKey{want.esi, v.vni}].id))
+	case fdbPort:
+		e.warn("fdb add", mh.AddSegmentMAC(v, want.port, m))
+		if l := v.local[mac]; l != nil {
+			l.added = e.now()
+		}
+	}
+	v.fdb[mac] = want
+}
+
+// pickVTEP spreads the MACs of a segment over its VTEPs where the dataplane cannot
+// spread their flows.
+func pickVTEP(mac string, vteps []netip.Addr) netip.Addr {
+	h := fnv.New32a()
+	h.Write([]byte(mac))
+	return vteps[h.Sum32()%uint32(len(vteps))]
+}

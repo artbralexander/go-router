@@ -17,6 +17,11 @@ func TestWebUIElementsExist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	hist, err := webFiles.ReadFile("webui/history.js") // the History tab
+	if err != nil {
+		t.Fatal(err)
+	}
+	js = append(js, hist...)
 	html, err := webFiles.ReadFile("webui/index.html")
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +78,8 @@ func TestWebReadOnlyLoginSeesStatus(t *testing.T) {
 	srv := httptest.NewServer(r.webHandler(cfg.Web))
 	t.Cleanup(srv.Close)
 	js, _ := webFiles.ReadFile("webui/app.js")
+	hist, _ := webFiles.ReadFile("webui/history.js")
+	js = append(js, hist...)
 	paths := regexp.MustCompile(`"(/api/[a-z0-9/-]+)"`).FindAllStringSubmatch(string(js), -1)
 	if len(paths) < 15 {
 		t.Fatalf("only %d endpoints found in app.js", len(paths))

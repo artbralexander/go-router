@@ -35,6 +35,7 @@ func bgpFixed(c *BGPConfig) string {
 	x.SelectDeferTime = 0            // read at startup only (bgp_grrestart.go)
 	// caches come and go in place (bgp_rpki_multi.go)
 	x.RPKICache, x.RPKIServers = "", nil
+	x.ASPAValidate, x.ASPARejectInvalid = false, false // aspa.go
 	// resolved into each neighbor's families (bgp_af.go)
 	x.DefaultIPv4Unicast = nil
 	x.SessionTemplates, x.PolicyTemplates = nil, nil // resolved into each neighbor (bgp_template.go)
@@ -147,13 +148,19 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 		c.GracefulShutdown, policyChanged = cfg.GracefulShutdown, true
 		b.log.Info("graceful shutdown", "on", cfg.GracefulShutdown)
 	}
+	// what BGP validates changes: the neighbors' routes are looked at again (aspa.go)
+	revalidate := rpkiConfigured(c) != rpkiConfigured(cfg) || c.ASPAValidate != cfg.ASPAValidate || c.ASPARejectInvalid != cfg.ASPARejectInvalid
 	c.RPKICache, c.RPKIServers = cfg.RPKICache, cfg.RPKIServers
+	c.ASPAValidate, c.ASPARejectInvalid = cfg.ASPAValidate, cfg.ASPARejectInvalid
 	runCtx := b.runCtx
 	b.pmu.Unlock()
 	b.pol = pol
 	b.mu.Unlock()
 	if b.rpki != nil && runCtx != nil {
 		b.syncRPKI(runCtx, cfg) // bgp_rpki_multi.go
+	}
+	if revalidate && !policyChanged { // a policy change does the same at the end
+		b.reimport()
 	}
 
 	// ---- neighbors

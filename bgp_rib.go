@@ -18,6 +18,7 @@ import (
 
 type bgpPath struct {
 	validation string
+	aspa       string // AS path validation: valid, invalid, unknown, "" when not checked (aspa.go)
 	NLRI       nlri
 	Attrs      *pathAttrs
 	extra      []byte   // EVPN ESI/labels (non-key route fields)
@@ -169,6 +170,7 @@ func (b *BGP) withdrawPathID(s *session, n nlri, id uint32) {
 		delete(s.adjIn, pathKey{n, id})
 	}
 	delete(s.rovIn, rovKey{n, id})
+	delete(s.leaks, pathKey{n, id})
 	b.dampWithdraw(s, n, id)
 	b.removePathID(n, s, id)
 }
@@ -179,16 +181,23 @@ func (b *BGP) importPath(s *session, n nlri, id uint32, a *pathAttrs, extra []by
 		b.removePathID(n, s, id)
 		return
 	}
-	validation := b.rov(n, a)
-	if validation != "" {
+	leak := b.otcLeak(s, n, id, a, extra) // RFC 9234 (bgp_role.go)
+	validation, aspa := b.rov(n, a), b.aspaState(s, n, a)
+	if validation == "" && aspa == "" {
+		delete(s.rovIn, rovKey{n, id})
+	} else {
 		if s.rovIn == nil {
 			s.rovIn = map[rovKey]rovRoute{}
 		}
-		s.rovIn[rovKey{n, id}] = rovRoute{adjInRoute{a, extra, id}, validation}
-		if validation == "invalid" && b.cfg.RejectInvalid {
+		s.rovIn[rovKey{n, id}] = rovRoute{adjInRoute{a, extra, id}, validation, aspa}
+		if validation == "invalid" && b.cfg.RejectInvalid || aspa == aspaInvalid && b.cfg.ASPARejectInvalid {
 			b.removePathID(n, s, id)
 			return
 		}
+	}
+	if leak {
+		b.removePathID(n, s, id)
+		return
 	}
 	if !s.peer.ibgp && (a.countAS(b.cfg.ASN) > s.peer.cfg.AllowASIn || b.confedLoop(a, s.peer.confed) ||
 		s.peer.localAS != 0 && a.countAS(s.peer.localAS) > s.peer.cfg.AllowASIn) { // local-as is ours too
@@ -214,13 +223,13 @@ func (b *BGP) importPath(s *session, n nlri, id uint32, a *pathAttrs, extra []by
 		b.removePathID(n, s, id) // no local VRF imports it (bgp_labels.go)
 		return
 	}
-	a, weight, ok := b.importPolicy(s, n, a)
+	a, weight, ok := b.importPolicyFor(s, n, a, pathValidation{validation, aspa})
 	if !ok {
 		b.removePathID(n, s, id) // denied by policy: treat as withdraw
 		return
 	}
 	d := b.dest(n)
-	np := &bgpPath{validation: validation, NLRI: n, Attrs: a, extra: extra, src: s, learned: time.Now(), weight: weight, rid: id}
+	np := &bgpPath{validation: validation, aspa: aspa, NLRI: n, Attrs: a, extra: extra, src: s, learned: time.Now(), weight: weight, rid: id}
 	for i, x := range d.paths {
 		if x.matches(s, id) {
 			if x.src == s && x.samePath(np) {
@@ -299,8 +308,9 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 		base = base.clone()
 		base.HasLocalPref = false // LOCAL_PREF from eBGP is ignored
 	}
+	base4 := base // for the classic IPv4 unicast routes
 	if base != nil {
-		base = b.intern(base)
+		base4 = b.intern(s.otcMark(famIPv4, base)) // bgp_role.go
 	}
 	if s.families[famIPv4] {
 		for i, p := range u.Withdrawn {
@@ -311,7 +321,7 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 				b.withdrawPathID(s, nlri{Fam: famIPv4, Prefix: p}, idAt(u.NLRIIDs, i))
 				continue
 			}
-			b.addPathID(s, nlri{Fam: famIPv4, Prefix: p}, idAt(u.NLRIIDs, i), base, nil)
+			b.addPathID(s, nlri{Fam: famIPv4, Prefix: p}, idAt(u.NLRIIDs, i), base4, nil)
 		}
 	}
 	if r := u.MPUnreach; r != nil && s.families[r.Fam] {
@@ -333,7 +343,7 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 		if a.NextHop.IsValid() && a.NextHop.Is6() && a.NextHop.IsLinkLocalUnicast() {
 			a.NextHop, a.LinkLocal = netip.Addr{}, a.NextHop
 		}
-		a = b.intern(a)
+		a = b.intern(s.otcMark(r.Fam, a))
 		for i, n := range r.NLRI {
 			extra := r.labels[n]
 			if n.Fam.labeled() && !validLU(n.Fam, extra) {
@@ -692,7 +702,7 @@ func (b *BGP) betterWhy(x, y *bgpPath) (bool, string) {
 // samePath reports whether np, received from the same neighbor under the same
 // identifier, changes nothing about x.
 func (x *bgpPath) samePath(np *bgpPath) bool {
-	return x.weight == np.weight && x.validation == np.validation && !x.stale &&
+	return x.weight == np.weight && x.validation == np.validation && x.aspa == np.aspa && !x.stale &&
 		string(x.extra) == string(np.extra) && attrsSame(x.Attrs, np.Attrs)
 }
 
@@ -1167,7 +1177,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 		return nil // covered by a summary-only aggregate
 	}
 	if m := s.peer.cfg.AdvertiseMap; m != "" && s.condHold && best.NLRI.Fam.isPrefix() {
-		if b.pol.Apply(m, &polRoute{n: best.NLRI, a: best.Attrs.clone(), peer: s.peer.addr}) {
+		if b.pol.Apply(m, &polRoute{n: best.NLRI, a: best.Attrs.clone(), peer: s.peer.addr, valid: best.valid()}) {
 			return nil // conditional advertisement: the condition does not hold
 		}
 	}
@@ -1195,6 +1205,9 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	}
 	a := best.Attrs.clone()
 	fam := best.NLRI.Fam
+	if !b.otcOut(s, fam, a) { // RFC 9234 (bgp_role.go)
+		return nil
+	}
 	// next-hop-self rewrites the routes this router passes on from outside the AS,
 	// not the iBGP routes it reflects: those keep the next hop of the client that
 	// sent them, as on IOS and FRR, unless "next-hop-self all" (FRR: force) says so.
@@ -1416,10 +1429,14 @@ type BGPNeighborStatus struct {
 	InheritPolicy  string `json:"inherit_peer_policy,omitempty"`
 	// Unnumbered is set for an interface neighbor, whose Address is the interface name
 	Unnumbered *UnnumberedStatus `json:"unnumbered,omitempty"`
+	// Role is set with "local-role" or when the neighbor announces a role (bgp_role.go)
+	Role *BGPNeighborRole `json:"role,omitempty"`
 }
 
 type BGPRouteStatus struct {
 	Validation string `json:"rpki,omitempty"`
+	ASPA       string `json:"aspa,omitempty"`             // AS path validation (aspa.go)
+	OTC        uint32 `json:"only_to_customer,omitempty"` // the AS in the OTC attribute (bgp_role.go)
 	Family     string `json:"family"`
 	Prefix     string `json:"prefix"`
 	Best       bool   `json:"best"`
@@ -1490,6 +1507,10 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 		}
 	}
 	grs := b.grNeighbors()
+	leaks := map[*session]int{}
+	for s := range b.sessions {
+		leaks[s] = len(s.leaks)
+	}
 	b.mu.Unlock()
 	var out []BGPNeighborStatus
 	for _, p := range b.peerMap() {
@@ -1540,6 +1561,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 		}
 		st.Unnumbered, st.InboundRefused = p.unnumStatus(), refused
 		st.GR = grs[p]
+		st.Role = p.roleStatus(leaks[p.est])                                            // bgp_role.go
 		st.InheritSession, st.InheritPolicy = p.cfg.InheritSession, p.cfg.InheritPolicy // bgp_template.go
 		if st.GR == nil && b.cfg.GracefulRestart && !p.cfg.GracefulRestartDisable {
 			st.GR = &BGPNeighborGR{Advertised: true, RestartTime: orInt(b.cfg.RestartTime, 120)}
@@ -1605,7 +1627,7 @@ func (b *BGP) bestReason(d *bgpDest) string {
 
 // routeStatus describes one path for the API and CLI.
 func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
-	r := BGPRouteStatus{Validation: x.validation, Family: n.Fam.String(), Prefix: n.String(), Best: best, ASPath: x.Attrs.asPathString(),
+	r := BGPRouteStatus{Validation: x.validation, ASPA: x.aspa, OTC: x.Attrs.OTC, Family: n.Fam.String(), Prefix: n.String(), Best: best, ASPath: x.Attrs.asPathString(),
 		Origin: []string{"i", "e", "?"}[x.Attrs.Origin], From: "local", ExtComm: extCommsText(x.Attrs.ExtCommunities),
 		Weight: x.weight, Comm: communitiesString(x.Attrs.Communities), LargeComm: largeCommsString(x.Attrs.LargeCommunities)}
 	r.Inaccessible, r.IGPMetric, r.Stale = x.unreach, x.igp, x.stale
@@ -1773,6 +1795,7 @@ func (b *BGP) defaultOriginate(s *session) {
 		}
 		n := prefixNLRI(p)
 		a := &pathAttrs{Origin: originIGP}
+		b.otcOut(s, fam, a) // bgp_role.go
 		if s.peer.ibgp || s.peer.confed {
 			a.LocalPref, a.HasLocalPref = 100, true
 		}

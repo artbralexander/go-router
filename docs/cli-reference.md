@@ -44,6 +44,7 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show kron schedule`, `show kron schedule detail` | Each kron occurrence: its schedule, the next run, runs, failures and the last result; `detail` adds the output of the last run |
 | `show processes cpu` | CPU use (5 s, 1 min, 5 min), load average, and Linux processes by PID |
 | `show processes cpu sorted` | The same, busiest first |
+| `show processes cpu history` | CPU use as text graphs: the last 10 minutes, 60 minutes and 72 hours; needs `history` ([monitoring.md](monitoring.md#history)) |
 | `show processes memory` | System memory and swap; the router's heap and goroutines |
 | `show platform` | Vendor, product, board, BIOS, CPU, memory and kernel |
 | `show inventory` | Chassis and serial number, network ports (driver, PCI ID, MAC), disks |
@@ -244,7 +245,18 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ip bgp A.B.C.D/M` | Exact prefix; the best path says why it won, as FRR does: `best (AS Path)`, `best (Local Pref)`, ... ([routing.md](routing.md#best-path)) |
 | `show ip bgp A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show ip bgp regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
-| `show ip bgp rpki servers` | Each RPKI cache: preference, state (synchronized, connecting, stale: down with unexpired data, expired), whether its records are in use, serial, record count, last sync and last error; then the number of records BGP validates against |
+| `show ip bgp rpki servers` | Each RPKI cache: preference, state (synchronized, connecting, stale: down with unexpired data, expired), whether its records are in use, serial, record count, last sync and last error; with ASPA validation also the RTR version and the ASPA records of each cache; then the number of records BGP validates against |
+| `show ip bgp rpki aspa` | ASPA path validation ([routing.md](routing.md#aspa-path-validation)): off, marking or rejecting; records in use; received paths by result; external neighbors that are not validated because they have no `local-role` |
+| `show ip bgp rpki aspa records` | Every ASPA record in use: customer AS and its providers (`none (AS 0)`: it declares to have none) |
+| `show ip bgp rpki aspa customer <1-4294967295>` | The record of one customer AS |
+| `show ip bgp rpki aspa route A.B.C.D/M` | Explains each received path of the prefix, used or not: result, procedure, the reason, every hop with what the records say, and the ramp lengths of the draft |
+| `show ip bgp rpki aspa route X:X::X/M` | The same for an IPv6 prefix |
+| `show ip bgp rpki aspa path provider LINE` | Validates an AS path typed by hand (nearest AS first), as if received from a customer |
+| `show ip bgp rpki aspa path rs-server LINE` | As if received from a route server client |
+| `show ip bgp rpki aspa path rs-client LINE` | As if received from a route server |
+| `show ip bgp rpki aspa path customer LINE` | As if received from a provider (downstream procedure) |
+| `show ip bgp rpki aspa path peer LINE` | As if received from a lateral peer |
+| `show ip bgp leaks` | Received routes that are route leaks: refused by the Only to Customer attribute (RFC 9234), or with an invalid ASPA path; with neighbor, path, whether they are used, and the reason |
 | `show ip bgp template peer-session` | Every BGP session template (`Template:NAME`): what it inherits, its own commands (`Locally configured session commands:`), those it inherits (`Inherited session commands:`) and the neighbors and templates that use it (`Used by:`). From the configuration (`/api/config`) |
 | `show ip bgp template peer-session WORD` | One session template |
 | `show ip bgp template peer-policy` | Every BGP policy template, as for session templates, with the inherited policy templates and their sequence numbers |
@@ -288,6 +300,17 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv4 unicast dampened-paths` | Display paths suppressed due to dampening |
 | `show bgp ipv4 unicast flap-statistics` | Display flap statistics of routes |
 | `show bgp ipv4 unicast rpki servers` | Same as `show ip bgp rpki servers` |
+| `show bgp ipv4 unicast rpki aspa` | Same as `show ip bgp rpki aspa` |
+| `show bgp ipv4 unicast rpki aspa records` | Same as `show ip bgp rpki aspa records` |
+| `show bgp ipv4 unicast rpki aspa customer <1-4294967295>` | Same as `show ip bgp rpki aspa customer <1-4294967295>` |
+| `show bgp ipv4 unicast rpki aspa route A.B.C.D/M` | Same as `show ip bgp rpki aspa route A.B.C.D/M` |
+| `show bgp ipv4 unicast rpki aspa route X:X::X/M` | Same as `show ip bgp rpki aspa route X:X::X/M` |
+| `show bgp ipv4 unicast rpki aspa path provider LINE` | Same as `show ip bgp rpki aspa path provider LINE` |
+| `show bgp ipv4 unicast rpki aspa path rs-server LINE` | Same as `show ip bgp rpki aspa path rs-server LINE` |
+| `show bgp ipv4 unicast rpki aspa path rs-client LINE` | Same as `show ip bgp rpki aspa path rs-client LINE` |
+| `show bgp ipv4 unicast rpki aspa path customer LINE` | Same as `show ip bgp rpki aspa path customer LINE` |
+| `show bgp ipv4 unicast rpki aspa path peer LINE` | Same as `show ip bgp rpki aspa path peer LINE` |
+| `show bgp ipv4 unicast leaks` | Same as `show ip bgp leaks` |
 | `show bgp ipv4 unicast template peer-session` | Same as `show ip bgp template peer-session` |
 | `show bgp ipv4 unicast template peer-session WORD` | Same as `show ip bgp template peer-session WORD` |
 | `show bgp ipv4 unicast template peer-policy` | Same as `show ip bgp template peer-policy` |
@@ -567,6 +590,12 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show evpn vni` | VNI information |
 | `show evpn mac` | MAC addresses |
 | `show evpn mac vni all` | All VNIs |
+| `show evpn es` | Ethernet segments: identifier, port, state, designated forwarder, other VTEPs ([evpn-multihoming.md](evpn-multihoming.md)) |
+| `show evpn es detail` | Why a segment is down, each VTEP's algorithm and preference, who forwards broadcasts per VNI and why, frames the filter dropped |
+| `show evpn es-evi` | The designated forwarder per segment and VNI, with the reason |
+| `show evpn l2-nh` | Next hop groups toward the VTEPs of segments |
+| `show l2vpn evpn ethernet-segment` | The same as `show evpn es` |
+| `show l2vpn evpn ethernet-segment detail` | The same as `show evpn es detail` |
 
 ## L2VPN
 
@@ -797,9 +826,23 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 | `show call-home` | Alerts by webhook and e-mail ([monitoring.md](monitoring.md#alerts)): hold time, group delay, rate limit, sender, mail servers; per profile its alert groups, what is missing, and per destination messages and alerts sent, queued, failed, given up, dropped, the last error and next attempt |
 | `show call-home alerts` | Active alerts: since when, `reported`, `recovering` or `pending`, severity, group, object, count, text |
 | `show call-home history` | The last 200 alerts, and the last 200 messages with attempts and result, newest first |
+| `show history` | Recorded history ([monitoring.md](monitoring.md#history)): series and memory, resolutions, first and last value, last save and its size, series per metric |
+| `show history cpu`, `show history cpu last RANGE`, `show history memory`, `show history memory last RANGE`, `show history conntrack`, `show history conntrack last RANGE` | Text graph of the CPU use, memory use or tracked connections. RANGE is a number with `m`, `h`, `d` or `w`; without `last`, an hour |
+| `show history temperature`, `show history temperature last RANGE`, `show history temperature WORD`, `show history temperature WORD last RANGE` | Temperatures, or one sensor |
+| `show history interface WORD`, `show history interface WORD last RANGE`, `show history interface WORD traffic`, `show history interface WORD traffic last RANGE` | Input and output rate of an interface |
+| `show history interface WORD packets`, `show history interface WORD packets last RANGE`, `show history interface WORD errors`, `show history interface WORD errors last RANGE` | Packets per second; errors and drops |
+| `show history bgp`, `show history bgp last RANGE`, `show history bgp WORD`, `show history bgp WORD last RANGE` | BGP sessions (up or down over time) and prefixes received, or one neighbor; before `last`, `vrf NAME` chooses a VRF |
+| `show history adjacencies`, `show history adjacencies last RANGE`, `show history adjacencies WORD`, `show history adjacencies WORD last RANGE` | OSPF, OSPFv3 and IS-IS adjacencies up; `ospf`, `ospfv3` or `isis`; `vrf NAME` |
+| `show history routes`, `show history routes last RANGE` | Size of the routing tables; `vrf NAME` |
+| `show history ip-sla`, `show history ip-sla last RANGE`, `show history ip-sla <1-2147483647>`, `show history ip-sla <1-2147483647> last RANGE` | Round trip time and failed probes of IP SLA operations |
+| `show history uplink`, `show history uplink last RANGE`, `show history uplink WORD`, `show history uplink WORD last RANGE` | Health of WAN uplinks |
+| `show history dhcp`, `show history dhcp last RANGE`, `show history dhcp WORD`, `show history dhcp WORD last RANGE` | Active leases per DHCP pool; `vrf NAME` |
+| `show history events`, `show history events last RANGE` | Changes of state: links, BGP sessions, probes, uplinks, starts (default: the last day) |
+| `show history series` | Every recorded series with its VRF, unit, last value's time and description |
 
 | Command | Does |
 |---|---|
+| `clear history` | Forgets the recorded history, also on disk |
 | `call-home test [profile NAME] [message TEXT]` | Sends a test message to all active profiles, or one (also an inactive one), at once, and prints each destination's answer |
 | `clear call-home alerts` | Stops waiting for lost neighbors and interfaces that will not come back |
 | `clear call-home queue` | Drops the alerts that wait for delivery |
@@ -885,6 +928,7 @@ The archive, rollback, confirmed changes, locks, copying and erasing; see
 | `clear configuration lock` | Take the lock from the session that holds it |
 | `archive config` | Copy the running configuration to the remote archive `path` now (redacted unless `include-secrets`); prints the file name |
 | `erase startup-config`, `write erase` | Make the startup configuration the factory default (asks; the old one stays in the archive) |
+| `api get PATH`, `api post PATH` | One request to the HTTP API, for tools over SSH; the body comes from standard input, the answer is JSON. Reaches what a web login reaches ([automation.md](automation.md)) |
 | `more system:running-config` | The running configuration with its secrets |
 
 ## HTTP API
@@ -953,7 +997,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/vrfs` | VRFs and their routes |
 | `/api/bgp/neighbors` | BGP neighbors and session state. `malformed_updates` and `discarded_attributes` count what RFC 7606 error handling did since the daemon started (left out while 0); `show bgp neighbors` prints them as `Malformed updates`. `oversize_routes` counts routes not advertised to the neighbor because their attributes do not fit in a message. |
 | `/api/keychains` | Key chains with their keys' state (`send_valid`, `accept_valid`, `send_active`); no key strings. |
-| `/api/bgp/rpki` | `show ip bgp rpki servers`: `servers` (`address`, `preference`, `state`, `in_use`, `session_id`, `serial`, `records`, `last_sync`, `expires`, `error`) and `vrps` |
+| `/api/bgp/rpki` | `show ip bgp rpki servers`: `servers` (`address`, `preference`, `state`, `in_use`, `session_id`, `serial`, `records`, `last_sync`, `expires`, `error`, `rtr_version`, `aspa_records`), `vrps`, `aspa_records` (in use) and `aspa_enabled` |
+| `/api/bgp/aspa` | ASPA path validation: `enabled`, `reject_invalid`, `count` (records), `paths` (received paths by result), `no_role`. `?records=all` or `?customer=ASN` adds `records`, `?prefix=P` or `?path=ASNS&role=ROLE` adds `routes` with the explanation (`state`, `reason`, `hops`, ramps). 400 for a malformed query |
+| `/api/bgp/leaks` | `show ip bgp leaks`: the leaked routes, in the form of `routes` above |
 | `/api/bgp/rib/filtered?filter_list=N\|prefix_list=N\|route_map=N` | The Loc-RIB reduced to the paths one policy object permits (a route-map's sets applied); 400 when the object is not defined. |
 | `/api/bgp/rib` | BGP RIB (Loc-RIB). `inaccessible` marks a path left out of best path selection because its next hop is unreachable; `igp_metric` is the metric of the route to the next hop. |
 | `/api/bgp/received` | Routes received from a neighbor (Adj-RIB-In) |
@@ -978,6 +1024,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
+| `/api/evpn/es` | EVPN Ethernet segments, elections and next hop groups |
 | `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
 | `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |
 | `/api/dhcp/leases` | DHCPv4 leases (404 without a DHCP server). The DNS service reads the active ones with a host name |
@@ -1049,6 +1096,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/wgmesh/paths` | WireGuard tunnel paths, handshakes, probes |
 | `/api/wgmesh/sites` | Every known mesh site, certificate expiry, stale, direct neighbor |
 | `/api/config` | `GET` the running configuration as JSON, secrets hidden; `POST` a new one (validated, applied part by part, rolled back on failure; the answer lists the `changes`, the new `hash` and the `revision`). `?plan=1` lists them without applying anything; `?save=0` applies without saving; `?comment=TEXT` describes it in the history; `?confirm=SECONDS` puts it on trial (not saved). A hidden secret (`********`) posted back is replaced with the running one. 423 while another session holds the lock, 409 while someone else's change is on trial |
+| `/api/config/merge` | `POST` configuration lines as typed, `no` included: applied together or not at all. `?check=1` changes nothing, `?save=1` saves, `confirm=SECONDS`, `comment=`. Answers `changed`, `diff`, `changes`, `notes`, `hash`, `saved`, `revision`, `trial`, `refused`; refused `lines` with a 400. See [automation.md](automation.md#changing-the-configuration) |
+| `/api/openapi.json` | The OpenAPI 3.0 description of all endpoints |
 | `/api/config/ios` | The running configuration as IOS text, secrets hidden (`?secrets=1` on the local socket shows them). The `X-Config-Hash` header identifies it; send it back as `X-Config-Base` with a `POST /api/config` and a change made against an older configuration is refused with 409 and `"conflict": true` |
 | `/api/config/raw` | The running configuration as JSON, secrets hidden; what the web UI edits |
 | `/api/config/startup` | The startup configuration as IOS text, secrets hidden; a file that does not load comes back as it is, with the reason in `X-Config-Error` |
@@ -1062,6 +1111,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/config/replace` | `POST ?source=startup\|ID\|PATH`, or the configuration in the body (import): replace the running configuration; `confirm=SECONDS` keeps it on trial |
 | `/api/config/confirm` | `POST`: keep a change on trial |
 | `/api/config/revert` | `POST`: roll a change on trial back now; `?timer=SECONDS` restarts its timer instead |
+| `check=1` on `/api/config`, `/api/config/replace`, `/api/config/rollback` | What the `POST` would change, without changing it; the answer has the fields of `/api/config/merge` |
 | `/api/config/lock` | The sessions, the lock holder and a trial |
 | `/api/config/lock/clear` | `POST`: `clear configuration lock` |
 | `/api/config/session` | `POST`, local socket only, `?lock=1`: a configuration session that lasts as long as the request is open |
@@ -1083,6 +1133,10 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/call-home/history` | `alerts` and `deliveries`, oldest first, at most 200 of each |
 | `POST /api/call-home/test?profile=&message=` | Send a test message; answers with a list of `profile`, `type`, `destination`, `ok`, `error`, `milliseconds` (local socket only) |
 | `POST /api/call-home/clear?what=alerts\|queue` | Forget lost objects, or drop waiting alerts; answers `cleared` (local socket only) |
+| `/api/history` | `show history`: `configured`, `series`, `max_series`, `refused`, `memory_bytes`, `memory_max_bytes`, `oldest`, `newest` (Unix time), `clock_held`, `save_interval`, `saved_at`, `saved_bytes`, `save_error`, `levels`, `metrics`, `counts` |
+| `/api/history/series` | The recorded series: `metric`, `group`, `unit`, `object`, `vrf`, `label`, `last_seen`; the filters of `/api/history/data` |
+| `/api/history/data` | Values: `?metric=A,B`, `group=` (`system`, `interface`, `bgp`, ...), `object=` or `interface=`, `vrf=` (`default` for the global table), `range=6h` or `from=`/`to=` (Unix time), `points=` (at most, 1-5000, default 400), `step=` (at least, seconds). Answers `start`, `step`, `count`, `series` with `avg` and `max` (`null`: nothing recorded) and `events`; at most 200 series; 404 without `history` |
+| `POST /api/history/clear` | Forget everything, also the file (local socket only) |
 | `/api/flow` | `?cache=N`: flow monitors, exporters and up to N followed connections (`show flow`); 404 without `ip flow monitor` |
 | `/api/metrics` | Prometheus text exposition; 404 without `ip http metrics`. Also served as `/metrics` on the web listener |
 | `/api/system/resources` | `?top=N`: uptime, load, CPU, the N busiest processes, memory, file systems, sensors, platform |
@@ -1103,7 +1157,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/system/kron` | `show kron schedule`: per occurrence `name`, `schedule`, `next`, `done`, `runs`, `failures`, `last_run`, `last_result`, `last_output` |
 | `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on the API socket). On the web listener, with `ip http metrics`: the router's metrics (monitoring.md) |
 
-When a BGP RPKI cache is configured, prefix detail includes the validation result on received unicast paths. The corresponding `/api/bgp/rib` field is `rpki` (valid, invalid or not-found). Rejected routes are absent from the accepted table.
+When a BGP RPKI cache is configured, prefix detail includes the validation result on received unicast paths. The corresponding `/api/bgp/rib` field is `rpki` (valid, invalid or not-found). Rejected routes are absent from the accepted table. With ASPA validation it also has the path's state, field `aspa` (valid, invalid or unknown). `only_to_customer` is the AS of the Only to Customer attribute. `/api/bgp/neighbors` has `role` (`local`, `strict`, `remote`, `leaks`) when either side has a BGP role.
 
 | Command | Purpose |
 |---|---|

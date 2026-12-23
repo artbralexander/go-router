@@ -18,3 +18,5 @@ lab/fwaccel/probe.bin
 # test results and failure diagnostics (lab/test.sh, lab/lib.sh)
 lab/out/
 /lab/languard/attack.bin
+/lab/aspa/work/
+/lab/aspa/rtrd

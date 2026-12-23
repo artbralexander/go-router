@@ -464,7 +464,7 @@ type SessionInfo struct {
 	ConfirmedCommitOpen bool   `json:"trial,omitempty"`
 }
 
-func (r *Router) registerSystemAPI(mux *http.ServeMux) {
+func (r *Router) registerSystemAPI(mux *apiMux) {
 	js := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		enc := json.NewEncoder(w)

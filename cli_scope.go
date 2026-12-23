@@ -18,13 +18,13 @@ var ethNameRE = regexp.MustCompile(`^eth[0-9]+$`)
 
 // Command words (or "word argument" paths) that each kind of interface does not take.
 var (
-	l2Words     = []string{"switchport", "bridge-group", "channel-group", "lacp", "spanning-tree", "lldp"}
+	l2Words     = []string{"switchport", "bridge-group", "channel-group", "lacp", "spanning-tree", "lldp", "evpn"}
 	pppoeWords  = []string{"source", "ppp"}
 	routedOnly  = slices.Concat(l2Words, pppoeWords, []string{"tunnel", "wireguard"}) // plus encapsulation
 	notLoopback = slices.Concat(routedOnly, []string{"encapsulation", "mpls", "mdns", "xconnect",
 		"ip nat", "nat66", "nat64", "ip igmp", "ipv6 dhcp", "ipv6 nd"})
 	notInterface = map[string][]string{
-		"physical":        slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation"}),
+		"physical":        slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "evpn ethernet-segment"}),
 		"port-channel":    slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "channel-group", "lldp"}),
 		"subinterface":    routedOnly,
 		"vlan":            slices.Concat(routedOnly, []string{"encapsulation", "xconnect"}),

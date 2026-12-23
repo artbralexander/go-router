@@ -41,7 +41,7 @@ function show(tab) {
   $$("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   $$("main > section").forEach(s => s.hidden = s.id !== "tab-" + tab);
   location.hash = tab;
-  ({status: refreshStatus, setup: loadSetup, routing: loadRouting, advanced: loadRaw})[tab]();
+  ({status: refreshStatus, history: loadHistory, setup: loadSetup, routing: loadRouting, advanced: loadRaw})[tab]();
 }
 
 // ---------------------------------------------------------------- status

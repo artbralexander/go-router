@@ -40,6 +40,7 @@ type l2Link struct {
 	MinLinks    int
 	Primary     string
 	SysPrio     int
+	SysMAC      string // LACP system ID, all zeros for the bond's own MAC
 	// bridges: multicast snooping and querier as the kernel has them
 	SnoopOff bool
 	Querier  bool
@@ -50,6 +51,7 @@ type vlanFlags struct{ PVID, Untagged bool }
 type l2State struct {
 	Links     map[string]l2Link
 	PortVLANs map[string]map[int]vlanFlags // bridge ports, from "bridge vlan show"
+	Held      map[string]bool              // member links EVPN multihoming keeps down (evpn_mh_config.go)
 	StaticFDB map[string]bool              // "mac|vlan|dev" of static entries on managed bridges
 }
 
@@ -162,7 +164,7 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 	sort.Slice(subs, func(i, j int) bool { return subs[i].name < subs[j].name })
 	// up brings a device up, unless it is configured "shutdown"
 	up := func(dev string) {
-		if shut[dev] {
+		if shut[dev] || st.Held[dev] {
 			run("ip", "link", "set", dev, "down")
 		} else {
 			run("ip", "link", "set", dev, "up")
@@ -257,12 +259,27 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 		}
 		hash := hashPolicy(l.LoadBalance)
 		lk, ok := st.Links[dev]
-		// the mode, LACP settings and a removed primary need a new bond
+		// every VTEP of an Ethernet segment is the same LACP system to its server
+		sysMAC, haveMAC := "", ""
+		if s := cfg.segmentOf(dev); s != nil && mode == "802.3ad" {
+			sysMAC = s.lacpMAC()
+		}
+		if lk.SysMAC != "00:00:00:00:00:00" {
+			haveMAC = lk.SysMAC
+		}
+		// the mode, LACP settings and a removed primary or system ID need a new bond
 		if ok && lk.Kind == "bond" && (lk.BondMode != mode || (rate != "" && lk.LACPRate != rate) || lk.Hash != hash ||
 			sysPrio != 0 && lk.SysPrio != sysPrio || sysPrio == 0 && lk.SysPrio != 0 && lk.SysPrio != 65535 ||
-			lk.Primary != "" && ch.Primary == "") {
+			lk.Primary != "" && ch.Primary == "" || haveMAC != "" && sysMAC == "") {
 			run("ip", "link", "del", dev)
+			haveMAC = ""
 			delete(st.Links, dev)
+			for n, m := range st.Links { // its members are free again
+				if m.Master == dev {
+					m.Master = ""
+					st.Links[n] = m
+				}
+			}
 		}
 		mon := []string{"miimon", strconv.Itoa(ch.miimon())}
 		if ch.ARPInterval != 0 {
@@ -288,6 +305,9 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 				mon = []string{"arp_interval", "0", "miimon", strconv.Itoa(ch.miimon())}
 			}
 			run(append(append([]string{"ip", "link", "set", dev, "type", "bond"}, mon...), "min_links", strconv.Itoa(ch.MinLinks))...)
+		}
+		if sysMAC != haveMAC {
+			run("ip", "link", "set", dev, "type", "bond", "ad_actor_system", sysMAC)
 		}
 		run("ip", "link", "set", dev, "alias", l2Alias)
 	}

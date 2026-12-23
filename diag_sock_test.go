@@ -66,7 +66,7 @@ func TestCLIOpenPorts(t *testing.T) {
 func TestCLIMACAddress(t *testing.T) {
 	old := diagTestRoutes
 	defer func() { diagTestRoutes = old }()
-	diagTestRoutes = func(mux *http.ServeMux) {
+	diagTestRoutes = func(mux *apiMux) {
 		mux.HandleFunc("/api/l2", func(w http.ResponseWriter, _ *http.Request) {
 			io.WriteString(w, `{"macs":[{"mac":"aa:bb:cc:00:00:01","vlan":10,"port":"eth1"},{"mac":"aa:bb:cc:00:00:02","vlan":10,"port":"eth2","static":true}]}`)
 		})
