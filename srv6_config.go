@@ -205,6 +205,16 @@ func (c *Config) srv6Source() netip.Addr {
 // validateSRv6 checks what can never work. References to locators that do not exist are
 // no error: the lines may come in any order, and "show segment-routing srv6" says so.
 func validateSRv6(c *Config) error {
+	for i := range c.VRFs { // one spelling of nothing, and of addresses, for JSON too
+		if b := c.VRFs[i].BGP; b != nil && len(b.SRv6) > 0 {
+			for k := range b.SRv6 {
+				if k != "ipv4" && k != "ipv6" {
+					return fmt.Errorf("vrf %s: segment-routing srv6: no address family %q", c.VRFs[i].Name, k)
+				}
+			}
+			b.SRv6 = dropEmpty(b.SRv6)
+		}
+	}
 	s := c.SRv6
 	if s == nil {
 		return nil
@@ -214,10 +224,11 @@ func validateSRv6(c *Config) error {
 		if err != nil || !a.Is6() || a.Is4In6() || a.Zone() != "" || !a.IsGlobalUnicast() {
 			return fmt.Errorf("segment-routing srv6: encapsulation source-address %q is not a global IPv6 address", s.Source)
 		}
+		s.Source = a.String()
 	}
 	var ls []srv6Loc
 	seen := map[string]bool{}
-	for _, l := range s.Locators {
+	for i, l := range s.Locators {
 		if err := validObjName(l.Name); err != nil {
 			return fmt.Errorf("segment-routing srv6: bad locator name %q", l.Name)
 		}
@@ -232,6 +243,7 @@ func validateSRv6(c *Config) error {
 		if !ok {
 			continue
 		}
+		s.Locators[i].Prefix = x.Prefix.String()
 		for _, o := range ls {
 			if o.Prefix.Overlaps(x.Prefix) {
 				return fmt.Errorf("segment-routing srv6: locators %s and %s overlap", o.Name, x.Name)

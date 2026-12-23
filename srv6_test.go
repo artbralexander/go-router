@@ -137,6 +137,10 @@ func TestSRv6ConfigErrors(t *testing.T) {
 			t.Errorf("%s\n: %v, want %q", text, err, want)
 		}
 	}
+	c, err := parseConfig([]byte(`{"router_id":"1.1.1.1","segment_routing_srv6":{"encapsulation_source":"2001:DB8::1","locators":[{"name":"A","prefix":"FC00:0:1:0::/48"}]}}`))
+	if err != nil || c.SRv6.Source != "2001:db8::1" || c.SRv6.Locators[0].Prefix != "fc00:0:1::/48" {
+		t.Errorf("JSON: %v %+v", err, c.SRv6)
+	}
 	// what refers to a locator that is not there yet is no error
 	srv6Conf(t, "router-id 1.1.1.1\nsegment-routing srv6\nrouter isis\n net 49.0001.0000.0000.0001.00\n segment-routing srv6 locator LATER\n")
 }

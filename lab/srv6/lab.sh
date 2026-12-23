@@ -241,6 +241,11 @@ N a1 ping -c2 -W1 -M do -s 1460 10.2.0.2 > /tmp/m4; N a1 ping -c2 -W1 -M do -s 1
 check "IPv4: fragmentation needed, mtu 1460" grep -E "mtu ?= ?1460" /tmp/m4
 check "IPv6: packet too big, mtu 1460" grep -E "mtu ?= ?1460" /tmp/m6
 check "1460 bytes pass" N a1 ping -c2 -W1 -M do -s 1432 10.2.0.2
+ip -n p link set eth2 mtu 1400; ip -n r2 link set eth0 mtu 1400
+N a1 ping -c4 -i0.3 -W1 -M do -s 1400 10.2.0.2 > /tmp/m4; N a1 ping -c4 -i0.3 -W1 -M do -s 1380 fd02::2 > /tmp/m6
+check "a smaller MTU deeper in the core reaches the sender, IPv4" grep -E "mtu ?= ?1360" /tmp/m4
+check "and IPv6" grep -E "mtu ?= ?1360" /tmp/m6
+ip -n p link set eth2 mtu 1500; ip -n r2 link set eth0 mtu 1500; ip -n r1 -6 route flush cache
 sh_in a2 "nc -l -p 9 > /tmp/got" & sleep .5
 head -c 3000000 /dev/urandom > /tmp/sent; N a1 sh -c 'nc -w 5 10.2.0.2 9 < /tmp/sent'; sleep 1
 check "3 MB over TCP arrive" cmp /tmp/sent /tmp/got
