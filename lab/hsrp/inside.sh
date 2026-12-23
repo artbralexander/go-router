@@ -274,6 +274,8 @@ wait_for 5 "secondary address removed" not has r1 eth0 192.0.2.253
 check "the group stayed active" is r1 1 Active
 check "without a change of state" [ "$(changes r1)" = "$before" ]
 
+# only a standby router takes over at once: r2 needs a hold time to become it again
+for g in 0 1 2; do wait_for 40 "r2 standby again, group $g" is r2 $g Standby; done
 echo "== removal =="
 rconf r1 "interface eth0" "no standby 300" "no standby 2" "no standby 1" "no standby delay" "no standby version" "interface eth1" "no standby" "no standby delay" >/dev/null
 wait_for 5 "no group left" sh -c "ip netns exec r1 bgprouter cli -a /run/r1.sock -c 'show standby' | grep -q 'No HSRP groups'"

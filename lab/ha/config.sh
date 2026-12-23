@@ -155,6 +155,8 @@ interface wan
  ip nat outside
 EOF
 to_fhrp /etc/r1/config.cfg /etc/r2/config.cfg
+match="match ip protocol 112 0xff" # what the split drops: VRRP, or HSRP (UDP port 1985)
+[ "$fhrp" = hsrp ] && match="match ip protocol 17 0xff match ip dport 1985 0xffff"
 BIN=bgprouter
 start() { ip netns exec $1 $BIN -config /etc/$1/config.cfg >>/tmp/$1.log 2>&1 & eval "pid_$1=\$!"; }
 stop9() { eval "kill -KILL \$pid_$1"; eval "wait \$pid_$1" 2>/dev/null; rm -f /run/$1.sock; }
@@ -248,7 +250,7 @@ echo "== split: both master, both changed =="
 cable() {
 	for d in l-r2 w-r2; do
 		tc qdisc $1 dev $d clsact
-		[ "$1" = add ] && tc filter add dev $d egress protocol ip u32 match ip protocol 112 0xff action drop
+		[ "$1" = add ] && tc filter add dev $d egress protocol ip u32 $match action drop
 	done
 }
 ip -n r1 link set sync down
