@@ -607,3 +607,12 @@ more than the CLI shows. This is closed; saved configurations are not affected.
   or a command (`ssh USER@ROUTER`) instead.
 - A changed access list now reaches the running SNMP agent; before, it kept the old one
   until another `snmp-server` line changed.
+
+### IP SLA
+
+**Changed after 0.3.0.** Saved `ip sla`, `track` and `event manager` lines keep their meaning.
+
+- `snmp-server enable traps` without a type also turns on the new `ipsla` notifications. They
+  are only sent for operations with an `ip sla reaction-configuration`, which is new.
+- `no ip sla N` removes the operation's schedule, reactions and triggers too, as on IOS.
+  Before, the schedule had to be removed first.

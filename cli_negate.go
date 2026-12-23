@@ -60,6 +60,15 @@ func (s *cfgSession) negateCascade(canon []string) {
 		s.negateIGPInterfaces("router isis", canon, func(t string) bool {
 			return strings.HasPrefix(t, "ip router isis") || strings.HasPrefix(t, "ipv6 router isis") || strings.HasPrefix(t, "isis ")
 		})
+	case len(canon) == 3 && canon[0] == "ip" && canon[1] == "sla" && atoi(canon[2]) > 0: // its schedule and reactions go with it
+		s.tree = slices.DeleteFunc(s.tree, func(l *cfgLine) bool {
+			f := strings.Fields(l.text)
+			if len(f) < 4 || f[0] != "ip" || f[1] != "sla" {
+				return false
+			}
+			return (f[2] == "schedule" || f[2] == "reaction-configuration" || f[2] == "reaction-trigger") && f[3] == canon[2] ||
+				f[2] == "reaction-trigger" && len(f) > 4 && f[4] == canon[2]
+		})
 	case len(canon) == 3 && canon[0] == "zone" && canon[1] == "security":
 		inInterfaces(func(t string) bool { return t == "zone-member security "+canon[2] })
 	case canon[0] == "lldp" && canon[1] == "run":

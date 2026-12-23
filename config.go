@@ -65,6 +65,12 @@ type Config struct {
 	ObjectGroups      []ObjectGroup   `json:"object_groups,omitempty"` // firewall: object groups (objgroup.go)
 	IPSLA             []IPSLAConfig   `json:"ip_sla,omitempty"`        // routing: "ip sla" probes (track.go)
 	Tracks            []TrackConfig   `json:"tracks,omitempty"`        // routing: "track" objects (track.go)
+	// ip sla: what follows from results, who starts whom, the key chain of the control
+	// protocol, and answering other routers' operations (sla_config.go)
+	SLAReactions []SLAReaction       `json:"ip_sla_reactions,omitempty"`
+	SLATriggers  []SLATrigger        `json:"ip_sla_triggers,omitempty"`
+	SLAKeyChain  string              `json:"ip_sla_key_chain,omitempty"`
+	SLAResponder *SLAResponderConfig `json:"ip_sla_responder,omitempty"`
 	// NAT and connection tracking: ip nat translation ... (ct_config.go)
 	Conntrack *ConntrackConfig `json:"conntrack,omitempty"`
 

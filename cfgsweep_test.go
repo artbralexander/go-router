@@ -369,6 +369,7 @@ var sweepKnown = []struct{ match, why string }{
 	{`^ACCEPTED-INVISIBLE config-vrf-wg: `, "the default of an overlay that the entry created"},
 	{`^ACCEPTED-INVISIBLE config(-router-isis)?: (fib-install|mpls ip propagate-ttl|service interface-naming linux|is-type level-2-only|metric-style wide)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: (bfd|ip routing|ipv6 unicast-routing|interface WORD)$`, "what the base configuration has"},
+	{`^ACCEPTED-INVISIBLE config-ip-sla[a-z-]*: history filter none`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: ip dhcp relay information check`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-if: lldp (transmit|receive)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: (api listen|dataplane vpp)`, "takes effect at the next restart, which the unit model does not run"},

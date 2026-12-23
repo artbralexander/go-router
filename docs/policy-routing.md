@@ -41,6 +41,13 @@ ip sla schedule 3 life 3600 start-time now
 | ICMP echo | `icmp-echo ADDRESS [source-ip A \| source-interface IF]` | An echo reply from ADDRESS arrives in time (IPv4 or IPv6) |
 | TCP connect | `tcp-connect ADDRESS PORT [source-ip A]` | The TCP handshake completes |
 | HTTP GET | `http get URL [source-ip A]` | The response status is below 400 (redirects are not followed); `https://` URLs are fetched with certificate verification |
+| UDP echo | `udp-echo ADDRESS PORT [source-ip A] [source-port P] [control disable]` | The [responder](#ip-sla-responder), or an echo server, returns the packet |
+| UDP jitter | `udp-jitter ADDRESS PORT [source-ip A] [source-port P] [control disable] [num-packets N] [interval MS]`, or `... codec g711alaw\|g711ulaw\|g729a [codec-numpackets N] [codec-size B] [codec-interval MS] [advantage-factor N]` | At least one packet of the stream comes back. See [below](#udp-jitter) |
+| ICMP jitter | `icmp-jitter ADDRESS [source-ip A] [num-packets N] [interval MS]` | At least one answer. No responder is needed. See [below](#icmp-jitter-and-path-echo) |
+| Path echo | `path-echo ADDRESS [source-ip A]` | ADDRESS answers; the round trip time of every router on the way is measured too |
+| DNS | `dns NAME name-server A [source-ip A] [source-port P]` | The server answers with a record: `A` for a name, `PTR` when NAME is an address. An error code or an empty answer is `DNS query error` |
+
+Every type works over IPv4 and IPv6, and in a VRF.
 
 Settings inside the operation (all optional):
 
@@ -50,6 +57,12 @@ Settings inside the operation (all optional):
 | `timeout MS` | 5000, or the frequency if shorter | Time to wait for an answer. Must not exceed the frequency |
 | `threshold MS` | 5000, or the timeout if shorter | A round trip above this is reported as `Over threshold` instead of `OK`. Must not exceed the timeout |
 | `vrf NAME` | global table | Run the probe in a VRF: the socket is bound to the VRF device |
+| `tos N`, `traffic-class N` | 0 | TOS byte of IPv4, traffic class of IPv6 packets (not HTTP and DNS) |
+| `request-data-size BYTES` | 32 | Data in a packet of `icmp-echo`, `path-echo`, `udp-echo`, `udp-jitter`. The UDP types send at least 124 bytes: that is the protocol's own header and what RFC 6812 asks for |
+| `verify-data` | off | Compare the data of the answer (`icmp-echo`, `udp-echo`, `udp-jitter`): `Verify error` if it differs |
+| `tag TEXT` | none | A name for show commands, notifications and applets |
+| `history hours-of-statistics-kept N` | 2 | Hours in `show ip sla statistics aggregated` (1-25) |
+| `history lives-kept N`, `history buckets-kept N`, `history filter none\|all\|overThreshold\|failures` | 0, 15, `none` | Keep single results for `show ip sla history`: `lives-kept` 1 or 2 turns it on, `filter` says which, and `buckets-kept` how many for each life |
 
 `source-interface` binds the probe to that interface. The kernel then uses the table of the
 interface's VRF, so `vrf` is not needed with it. `source-ip` sets the source address. With
@@ -66,7 +79,7 @@ The running configuration always prints both: `ip sla schedule 3 life 3600 start
 
 **Return codes** (`show ip sla statistics`): `OK`, `Over threshold` (answered, but slower
 than the threshold), `Timeout`, `No connection` (refused, unreachable, reset), `HTTP error`
-(status 400 or more), `Error` (the socket could not be opened, for example a VRF or interface
+(status 400 or more), `DNS query error`, `Verify error`, `Error` (the socket could not be opened, for example a VRF or interface
 that does not exist), and `Unknown` before the first probe.
 
 Changing anything in an operation restarts it: its statistics start again and the track
@@ -75,6 +88,141 @@ keeps running.
 
 To change an operation's type or target, remove it first (`no ip sla N`); IOS refuses the
 change in place too.
+
+### UDP jitter
+
+`udp-jitter` sends a stream of packets (10, one every 20 ms, unless told otherwise) and
+measures, for each direction:
+
+- **round trip time**, without the time the responder needed to answer;
+- **jitter**: how much the time between two packets changed on the way, minimum, average and
+  maximum of the positive (further apart) and the negative (closer together) changes;
+- **loss** from source to destination and back. The responder numbers what it receives, which
+  tells the two apart. Packets lost after the last answer count as `Direction unknown` (IOS:
+  packet MIA), and an answer that comes after the `timeout` as `Late`;
+- packets out of order;
+- **one-way delay**, only when the clocks of both routers are synchronised (NTP) and both
+  say so. An answer that would give a negative time drops the whole measurement: then a
+  clock is wrong. The accuracy is that of the clocks.
+
+This needs a [responder](#ip-sla-responder) at the destination. Against a plain UDP echo
+server (`control disable`) there are only the round trip, its jitter and the total loss.
+
+With `codec` the stream looks like a call (1000 packets, one every 20 ms) and two estimates
+are added: **ICPIF** and **MOS** (1.00 to 5.00). They are calculated with the simplified
+E-model of ITU-T G.107 from the one-way delay (half the round trip when it is not known) and
+the loss. Cisco uses tables, so its numbers can differ a little.
+
+The packets, their interval and the `timeout` must fit into the `frequency`: 1000 packets of
+20 ms take 20 seconds.
+
+```
+ip sla 10
+ udp-jitter 192.0.2.1 5000 num-packets 50 interval 20
+  frequency 30
+  tos 184
+!
+ip sla schedule 10 life forever start-time now
+```
+
+### ICMP jitter and path echo
+
+`icmp-jitter` measures against any host. Over IPv4 it uses ICMP timestamp requests, whose
+answers show the jitter of each direction in whole milliseconds; many hosts and firewalls
+ignore them, and then the result is `Timeout`. ICMPv6 has no such message: there it sends
+echo requests and shows the jitter of the round trip. Neither can tell where a packet was
+lost, and there is no one-way delay, because nothing says whether the far clock is right.
+
+`path-echo` finds the routers on the way with a rising TTL, up to 30, and measures each one.
+A router that does not answer is shown as `no answer` and does not make the operation fail.
+
+### IP SLA responder
+
+The other end of `udp-echo` and `udp-jitter`:
+
+```
+ip sla responder                               ! answer control messages (UDP port 1167)
+ip sla responder vrf blue                      ! only in this VRF; repeatable, or "default"
+ip sla responder udp-echo ipaddress 192.0.2.1 port 5000    ! a port that is always open
+ip sla responder tcp-connect port 5001 vrf blue            ! for tcp-connect operations
+```
+
+The operation first asks the responder over the control protocol to open the port for as long
+as it will send. `control disable` leaves that out: then the port must be open already, by one of the lines with
+`udp-echo`. `ipaddress` may be left out: then every address answers.
+
+**The protocol is the one Cisco published as RFC 6812** (Cisco Service-Level Assurance
+Protocol, control messages on UDP port 1167). The control protocol of IOS releases that
+use UDP port 1967 was never published and is not spoken here. bgprouter was tested only
+against bgprouter: do not expect it to work with a Cisco router, in either direction, before
+you have tried it. RFC 6812 has no way to say that a clock is not synchronised; bgprouter
+sends the most negative clock offset for that, and does not trust an offset of zero.
+
+**Keys.** `ip sla key-chain NAME` signs the control messages with a key of a
+[key chain](configuration.md#key-chains-and-ospf-hmac-sha-authentication) (HMAC-SHA-256, whatever algorithm the key names;
+key IDs up to 65535), and the responder then takes signed requests only. Both routers need
+it. The measurement packets themselves are not signed: the protocol has no place for it.
+
+**What a responder exposes.** Without a key chain anybody who reaches UDP port 1167 can have
+a port opened. It answers only the host that asked, never with more bytes than it got,
+opens no port under 1024, at most 256 ports for 4096 senders, and none for longer than two
+hours. Limit it with `vrf`, a key chain or the firewall. The firewall opens port 1167 and the
+permanent ports by itself, but not on a WAN interface. The ports of control messages need
+no rule: the responder sends a first packet to the sender, so that the stream is an answer
+to it.
+
+### Reactions
+
+```
+ip sla reaction-configuration 10 react packetLossSD threshold-value 2 1 threshold-type immediate action-type trapOnly
+ip sla reaction-configuration 10 react jitterAvg threshold-value 30 15 threshold-type consecutive 3 action-type trapAndTrigger
+ip sla reaction-configuration 10 react timeout threshold-type immediate action-type trapOnly
+ip sla reaction-trigger 10 11                  ! start the pending operation 11
+```
+
+A reaction **occurs** when its element goes above the upper threshold, and **clears** when it
+comes under the lower one (or is zero). For `mos`, where less is worse, it occurs under the
+lower and clears at the upper one. Between the two nothing changes. `threshold-type` says when
+that counts:
+
+| Type | Counts |
+|---|---|
+| `never` (the default) | never: the value is only shown |
+| `immediate` | at once |
+| `consecutive [N]` | after N results in a row (default 5) |
+| `xOfy [X Y]` | after X of the last Y results (default 5 of 5) |
+| `average [N]` | when the average of the last N results crosses it (default 5) |
+
+`action-type` is `none` (the default), `trapOnly`, `triggerOnly` or `trapAndTrigger`:
+
+- a **trap** is a log line (`ip sla threshold occurred` / `cleared`), the SNMP notification
+  `rttMonNotification` of CISCO-RTTMON-MIB with `snmp-server enable traps ipsla`, and an alert
+  of the `ip-sla` group with [`call-home`](monitoring.md#alerts);
+- a **trigger** starts the operations of `ip sla reaction-trigger`. They must be `pending`
+  or finished; they run for the `life` of their schedule, one hour without one, and can be
+  started again.
+- [Event manager](system.md#event-manager) applets with `event ipsla` run for every action
+  but `none`.
+
+| Element | Unit, default thresholds | Operations |
+|---|---|---|
+| `rtt` | ms, 5000 3000 | all |
+| `timeout`, `connectionLoss` | happens or not; no `threshold-value` | all |
+| `verifyError` | happens or not | `icmp-echo`, `udp-echo`, `udp-jitter` |
+| `jitterAvg`, `jitterSDAvg`, `jitterDSAvg` | ms, 100 100 | jitter types |
+| `maxOfPositiveSD`, `maxOfNegativeSD`, `maxOfPositiveDS`, `maxOfNegativeDS` | ms, 10000 10000 | jitter types |
+| `packetLoss`, `packetMIA`, `packetLateArrival` | packets, 10000 10000 | jitter types |
+| `successivePacketLoss` | packets, 1000 1000 | jitter types |
+| `packetLossSD`, `packetLossDS`, `packetOutOfSequence` | packets, 10000 10000 | `udp-jitter` |
+| `latencySDAvg`, `latencyDSAvg`, `maxOfLatencySD`, `maxOfLatencyDS` | ms, 5000 3000 | `udp-jitter` with synchronised clocks |
+| `mos` | times 100, 500 100 | `udp-jitter` with `codec` |
+| `icpif` | 93 93 | `udp-jitter` with `codec` |
+
+SD is from this router (source) to the destination, DS the way back. `threshold-value 0 0`
+on a loss element reacts to the first lost packet.
+
+A reaction keeps its state while other lines change. `no ip sla N` removes the operation's
+schedule, reactions and triggers with it.
 
 ## Track objects
 
@@ -153,12 +301,19 @@ up := r.tracker().Up(id) // the current state; false for an object that is not c
 ## Show commands
 
 ```
-show ip sla statistics [N]      latest result, successes, failures, time to live
-show ip sla summary             one line per operation
+show ip sla statistics [N] [details]        latest result, jitter, loss, path, counters
+show ip sla statistics aggregated [N]       the same by hour
+show ip sla summary                         one line per operation
+show ip sla history [N]                     kept results (history lives-kept)
+show ip sla configuration [N]               settings with their defaults
+show ip sla reaction-configuration [N]      reactions, their value and state
+show ip sla reaction-trigger [N]            operations started by others
+show ip sla responder                       the responder: where it listens, ports, senders
 show track [N | brief]          state, changes, delays, return code, clients
 ```
 
-The API is `GET /api/ip-sla` and `GET /api/track`.
+The API is `GET /api/ip-sla`, with `/aggregated`, `/history`, `/reactions` and `/responder`
+under it, and `GET /api/track`.
 
 ## Dataplanes
 
@@ -170,6 +325,11 @@ Probes are sent by the router itself through the kernel's sockets, so they work 
 | Symptom | Check |
 |---|---|
 | `show ip sla statistics` says `Unknown` and 0 successes and failures | The operation is not scheduled, or `start-time pending`, or its start time has not come: `ip sla schedule N life forever start-time now` |
+| `No connection`, `no IP SLA responder at the destination` or `no answer from the responder` | `ip sla responder` is missing there, answers in another VRF (`show ip sla responder`), or a firewall drops UDP port 1167. Against a Cisco router see [above](#ip-sla-responder) |
+| `No connection`, `authentication failure` | The two routers have different `ip sla key-chain` keys, or only one has any: `authentication failures` in `show ip sla responder` counts them |
+| `No connection`, `the port is in use on the responder` | Another service has that UDP port there: choose another one |
+| No one-way delay | `show ntp status` on both routers: both clocks must be synchronised. A negative delay, which means that a clock is off, is not shown |
+| A reaction never occurs | `threshold-type` is `never` or `action-type` is `none` by default; `show ip sla reaction-configuration` shows the last value |
 | Return code `Error` | The socket could not be opened: the source interface or VRF does not exist, or `source-ip` is not an address of the router. `Latest error` names the reason |
 | ICMP probes time out but `ping` works | The probe uses the global table unless `vrf` or `source-interface` puts it in a VRF; check the source address with `source-ip` |
 | A track object stays down although its operation is OK | A `delay up` is holding it back (`show track N` shows `up pending`), or the object is `state` and the result is `Over threshold` |

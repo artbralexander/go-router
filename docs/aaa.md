@@ -216,6 +216,7 @@ consistent with the AAA groups:
 | NTP server | `ntp vrf V`, repeatable | the address asked |
 | SNMP agent | `snmp-server vrf V`, repeatable | the address asked |
 | TFTP server | `tftp-server vrf V`, repeatable | the address asked |
+| IP SLA responder | `ip sla responder vrf V`, repeatable | the address asked |
 | RADIUS, TACACS+ | `ip vrf forwarding V` in the server group | `ip radius\|tacacs source-interface IF` (group or global) |
 | Syslog | `logging host A vrf V` | `logging source-interface IF` |
 | NTP client | `ntp server vrf V A` | `ntp source IF`, `source IF` per server |

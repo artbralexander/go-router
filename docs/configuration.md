@@ -202,7 +202,7 @@ event manager applet VRRP-MASTER       ! IOS EEM applet: one event, actions in l
  action 3.0 wait 2
  action 4.0 script /config/scripts/master.sh eth1   ! extension: a program, run as root
 event manager applet UPLINK
- event track 1 state down              ! or: event none [maxrun S] (event manager run NAME)
+ event track 1 state down              ! or: event ipsla operation-id N [reaction-type ELEMENT], event none [maxrun S] (event manager run NAME)
  action 1 cli command "show wan uplinks"
 ```
 
@@ -245,6 +245,7 @@ snmp-server vrf mgmt                            ! answer only in this VRF; repea
 snmp-server enable traps snmp linkdown linkup coldstart authentication
 snmp-server enable traps bgp
 snmp-server enable traps vrrp                   ! VRRPv3-MIB vrrpv3NewMaster
+snmp-server enable traps ipsla                  ! reactions of ip sla operations (rttMonNotification)
 snmp-server trap-source eth0
 snmp-server host 192.0.2.50 traps version 2c trapcomm udp-port 162
 snmp-server host 192.0.2.51 vrf mgmt traps version 3 priv alice
@@ -893,6 +894,47 @@ track 5 list boolean and                        ! or "or"
  object 1
  object 2 not
 ```
+
+More operations, the responder and reactions ([policy-routing.md](policy-routing.md#udp-jitter)):
+
+```
+ip sla 10
+ udp-echo 192.0.2.10 5000 source-port 5001 control disable   ! control: ask the responder first (default)
+  request-data-size 200
+  tos 184                                       ! traffic-class for IPv6
+  verify-data
+  tag Branch 1
+  history hours-of-statistics-kept 24
+  history lives-kept 1
+  history buckets-kept 30
+  history filter failures                       ! none (default), all, overThreshold, failures
+ip sla 11
+ udp-jitter 2001:db8::10 5000 num-packets 50 interval 20
+ip sla 12
+ udp-jitter 192.0.2.10 5002 codec g729a codec-numpackets 500 codec-size 32 codec-interval 20 advantage-factor 5
+ip sla 13
+ icmp-jitter 192.0.2.10 num-packets 20 interval 50
+ip sla 14
+ path-echo 192.0.2.10
+ip sla 15
+ dns www.example.com name-server 192.0.2.53
+!
+ip sla reaction-configuration 11 react packetLossSD threshold-value 2 1 threshold-type xOfy 2 3 action-type trapAndTrigger
+ip sla reaction-configuration 11 react timeout threshold-type consecutive 3 action-type trapOnly
+ip sla reaction-trigger 11 14                   ! operation 14 must be pending
+ip sla key-chain SLA                            ! sign the control protocol; signed requests only
+ip sla responder                                ! answer other routers' UDP operations
+ip sla responder vrf blue                       ! only there; repeatable, or "default"
+ip sla responder udp-echo ipaddress 192.0.2.1 port 5000   ! always open
+ip sla responder tcp-connect port 5001 vrf blue
+```
+
+JSON: in `ip_sla` also `source_port`, `control_disabled`, `num_packets`, `interval_ms`, `codec`,
+`advantage_factor`, `name_server`, `request_data_size`, `tos`, `verify_data`, `tag`,
+`hours_of_statistics_kept`, `history_lives_kept`, `history_buckets_kept`, `history_filter`;
+`ip_sla_reactions` (`ip_sla`, `react`, `threshold_upper`, `threshold_lower`, `threshold_type`,
+`x`, `y`, `action_type`), `ip_sla_triggers` (`ip_sla`, `target`), `ip_sla_key_chain`,
+`ip_sla_responder` (`enabled`, `vrf`, `vrfs`, `ports` with `type`, `address`, `port`, `vrf`).
 
 Remove with `no ip sla N`, `no ip sla schedule N`, `no track N`, and inside a track
 `no delay`, `no object N`, `no ip vrf`. JSON: `ip_sla` (`id`, `type` = `icmp-echo`,
@@ -3900,7 +3942,7 @@ VRFs; `ip ssh server vrf default` is the global table.
 ### Services in VRFs
 
 `ip ssh server vrf`, `ip dns server vrf`, `ntp vrf`, `ip http vrf`, `snmp-server vrf` and
-`tftp-server vrf` each take a VRF name or `default` and can be repeated. Without one, a
+`tftp-server vrf` and `ip sla responder vrf` each take a VRF name or `default` and can be repeated. Without one, a
 service answers everywhere. JSON: a single VRF is the field `vrf` of `ssh`, `web`, `snmp` and
 `tftp_server`, as in older releases; several, or `default`, are the list `vrfs` (always
 the list for `dns` and `system.ntp`). A VRF that does not exist yet is a warning, not an

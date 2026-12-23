@@ -202,6 +202,13 @@ See [policy-routing.md](policy-routing.md).
 |---|---|
 | `show ip sla statistics` | Every `ip sla` operation: latest round trip and return code, successes, failures, state, time to live |
 | `show ip sla statistics <1-2147483647>` | One operation |
+| `show ip sla statistics details`, `show ip sla statistics <1-2147483647> details` | The same with every jitter value of the last operation |
+| `show ip sla statistics aggregated`, `show ip sla statistics aggregated <1-2147483647>` | Statistics by hour: successes, failures by kind, round trip time, jitter and loss |
+| `show ip sla history`, `show ip sla history <1-2147483647>` | Kept results of the operations with `history lives-kept` |
+| `show ip sla configuration`, `show ip sla configuration <1-2147483647>` | Settings of the operations, defaults included |
+| `show ip sla reaction-configuration`, `show ip sla reaction-configuration <1-2147483647>` | Reactions: thresholds, type, action, last value, state, how often they occurred |
+| `show ip sla reaction-trigger`, `show ip sla reaction-trigger <1-2147483647>` | Which operation starts which, and the state of the started one |
+| `show ip sla responder` | The IP SLA responder: where it listens, control messages, refusals, permanent ports, current senders |
 | `show ip sla summary` | One line per operation: type, target, VRF, RTT, return code, state |
 | `show track` | Every track object: what it watches, its state, changes and last change, delays and a pending delayed change, the operation's latest result, and the clients ("Tracked by") |
 | `show track <1-1000>` | One track object |
@@ -1009,7 +1016,11 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ospf6` | OSPFv3 state; `?vrf=NAME` as for `/api/ospf` |
 | `/api/isis` | IS-IS adjacencies, database, topology; `?vrf=NAME` as for `/api/ospf` |
 | `/api/bfd` | BFD sessions and counters |
-| `/api/ip-sla` | `ip sla` operations: type, target, VRF, state (`pending`, `active`, `finished`), latest RTT, return code and error, successes, failures, `life_left` (-1 forever) |
+| `/api/ip-sla` | `ip sla` operations: type, target, VRF, state (`pending`, `active`, `finished`), latest RTT, return code and error, successes, failures, `life_left` (-1 forever), and of the last operation `latest` (jitter, loss, one-way delay, MOS) and `path` |
+| `/api/ip-sla/aggregated` | `show ip sla statistics aggregated`: per operation its `hours` |
+| `/api/ip-sla/history` | `show ip sla history`: per operation the kept `entries` |
+| `/api/ip-sla/reactions` | `show ip sla reaction-configuration` |
+| `/api/ip-sla/responder` | `show ip sla responder` |
 | `/api/static` | Static route lines of a table (`?vrf=NAME`): each `line` as configured, `active`, and `down`, the reason it is not used |
 | `/api/pbr` | Policy routing: `bindings` (interface, VRF, family, route-map) and `clauses` per route-map entry, family and VRF (`set`, `state`, `next_hop`, `interface`, `table`, `mark`, `packets`, `bytes`), `rule_priority`, `error` |
 | `/api/vrf-leak` | Local route leaking between VRFs: per direction `from`, `to`, `route_targets`, `export_map`, `import_map`, and `routes`, the number of leaked routes in the importing VRF ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)) |

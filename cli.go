@@ -49,6 +49,7 @@ type cliNode struct {
 	multi  bool                               // several lines may coexist (ip route, neighbor activate, ...)
 	keyLen int                                // tokens identifying the setting a new line replaces (0 = up to the last keyword)
 	neg    bool                               // "no <line>" is itself stored as a config line (no ip routing)
+	fold   bool                               // a keyword with capitals (jitterAvg) that may be typed in either case
 	pref   bool                               // wins an ambiguous abbreviation, as IOS's "sh log" is show logging
 }
 
@@ -562,8 +563,10 @@ func matchChildren(n *cliNode, tok string) []*cliNode {
 			if paramValid(ch.word, tok) {
 				params = append(params, ch)
 			}
-		case ch.word == tok:
+		case ch.word == tok, ch.fold && strings.EqualFold(ch.word, tok):
 			exact = append(exact, ch)
+		case ch.fold && len(tok) <= len(ch.word) && strings.EqualFold(ch.word[:len(tok)], tok):
+			prefix = append(prefix, ch)
 		case strings.HasPrefix(ch.word, strings.ToLower(tok)):
 			prefix = append(prefix, ch)
 		}
@@ -667,12 +670,12 @@ func help(root *cliNode, line string) []string {
 	var out []string
 	w := 0
 	for _, ch := range n.children {
-		if partial == "" || strings.HasPrefix(ch.word, strings.ToLower(partial)) {
+		if partial == "" || strings.HasPrefix(strings.ToLower(ch.word), strings.ToLower(partial)) {
 			w = max(w, len(ch.word))
 		}
 	}
 	for _, ch := range n.children {
-		if partial == "" || strings.HasPrefix(ch.word, strings.ToLower(partial)) {
+		if partial == "" || strings.HasPrefix(strings.ToLower(ch.word), strings.ToLower(partial)) {
 			out = append(out, fmt.Sprintf("  %-*s  %s", w, ch.word, ch.help))
 		}
 	}

@@ -190,9 +190,13 @@ func wireParsers() map[string]func([]byte) {
 				testTrust().check(m)
 			}
 		},
-		"upgrade key":  func(b []byte) { _, _ = parseUpgradeKey(string(b)) },
-		"tftp request": func(b []byte) { parseTFTPRequest(b) },        // services
-		"nhrp":         func(b []byte) { decodeNHRP(nhrpFuzzFix(b)) }, // tunnels area: size and checksum made valid
+		"ip sla control":       func(b []byte) { parseSLAControl(b) },
+		"ip sla responder":     slaRespParse,
+		"ip sla measurement":   func(b []byte) { parseSLAMeasure(b) },
+		"icmp timestamp reply": func(b []byte) { parseICMPTimestamp(b) },
+		"upgrade key":          func(b []byte) { _, _ = parseUpgradeKey(string(b)) },
+		"tftp request":         func(b []byte) { parseTFTPRequest(b) },        // services
+		"nhrp":                 func(b []byte) { decodeNHRP(nhrpFuzzFix(b)) }, // tunnels area: size and checksum made valid
 	}
 }
 

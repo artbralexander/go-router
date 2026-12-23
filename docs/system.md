@@ -412,6 +412,7 @@ Each applet has **one event**; a new `event` line replaces the old one:
 |---|---|
 | `event syslog pattern "REGEXP" [occurs N] [period S]` | One of the router's own log lines (level info or above, as `show logging` prints them, without the time and level: `msg="VRRP state" interface=eth1 group=10 ... state=Master was=Backup ...`) matches the regular expression (Go syntax). With `occurs N`, only at the Nth match; with `period S`, the N matches must fall within S seconds. The event manager's own lines (`eem: ...`) never match; the lines of `action syslog` do, as on IOS. |
 | `event track N state up\|down\|any` | Track object N (`track`, [policy-routing.md](policy-routing.md)) changes to that state. |
+| `event ipsla operation-id N [reaction-type ELEMENT]` | A [reaction](policy-routing.md#reactions) of IP SLA operation N occurs or clears; its `action-type` must not be `none`. The actions can use `$_ipsla_oper_id`, `$_ipsla_react_type`, `$_ipsla_condition` (`occurred` or `cleared`), `$_ipsla_measured_value`, `$_ipsla_threshold_rising`, `$_ipsla_threshold_falling`, `$_ipsla_dest_ip_address` and `$_ipsla_group_name` (the tag). |
 | `event none` | Only by hand: `event manager run NAME`. |
 
 Each event takes `maxrun SECONDS` at the end (default 20): the applet is cancelled after

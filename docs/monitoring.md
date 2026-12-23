@@ -40,7 +40,7 @@ snmp-server host 192.0.2.51 traps version 3 priv alice udp-port 1162
 | `snmp-server engineID local HEX` | The engine ID (10 to 64 hex digits). Without it the router makes one up once (net-snmp's format, `80001f8880` and 8 random bytes) and keeps it in `/var/lib/bgprouter/snmp-engine` with the boot counter |
 | `snmp-server location LINE`, `snmp-server contact LINE` | `sysLocation.0` and `sysContact.0`; `sysName.0` is the hostname |
 | `snmp-server vrf NAME\|default` | Answer requests only in this VRF, or in the global table; repeat for more ([system.md](system.md#services-in-vrfs)). An extension in the style of IOS XR's `snmp-server vrf` |
-| `snmp-server enable traps [snmp [authentication] [coldstart] [linkdown] [linkup] \| bgp \| vrrp]` | Which notifications are sent. Without a keyword: all of them |
+| `snmp-server enable traps [snmp [authentication] [coldstart] [linkdown] [linkup] \| bgp \| vrrp \| ipsla]` | Which notifications are sent. Without a keyword: all of them |
 | `snmp-server host ADDR [vrf NAME] [traps] version 2c COMMUNITY [udp-port N]` | A notification receiver for SNMPv2c traps (UDP 162 by default) |
 | `snmp-server host ADDR [vrf NAME] [traps] version 3 noauth\|auth\|priv USER [udp-port N]` | A receiver of SNMPv3 traps sent as USER at that level. The router is the authoritative engine of its traps, so the receiver needs the user with the router's engine ID (`show snmp engineID`) |
 | `snmp-server host ADDR [vrf NAME] informs version 2c COMMUNITY\|3 LEVEL USER [udp-port N]` | A receiver of informs: notifications it acknowledges with a Response. Unanswered ones are sent again after `timeout` seconds, `retries` times, then counted as failed. For SNMPv3 informs the receiver is the authoritative engine: the router discovers its engine ID, boots and time first (an unauthenticated request that draws a Report), localizes USER's keys to it, and keeps it per host; a Report that says the time is off makes it discover again. So on snmptrapd the user is created with snmptrapd's own engine ID (`createUser NAME SHA-256 PASS AES PASS`, no `-e`) |
@@ -229,6 +229,7 @@ the tool for *doing* something about an event.
 | `wan` | A `wan uplink` that fails its checks; without multi-WAN, a WAN port without a DHCP lease | errors; critical when no uplink is left |
 | `vrrp` | Each change to or from master, and faults (single events); split brain (problem) | notifications; fault errors; split brain critical |
 | `track` | A `track` object that is down, and with it its `ip sla` operation | warnings |
+| `ip-sla` | A [reaction](policy-routing.md#reactions) of an `ip sla` operation with a trap action occurred or cleared (single events) | warnings; informational when it clears |
 | `environment` | A file system or memory at 90 % or more, a temperature at its sensor's own limit (85 C if it has none) | warnings; critical from 97 % or at the sensor's critical limit |
 | `certificate` | A trustpoint's certificate or CA certificate that expires within 30 days | warnings; critical when expired |
 | `component` | A part of the router that fails and is being restarted | errors |

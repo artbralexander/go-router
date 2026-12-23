@@ -126,7 +126,9 @@ func (r *Router) registerConfigAPI(mux *apiMux) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, s)
 	}
-	secrets := func(req *http.Request) bool { return req.URL.Query().Get("secrets") == "1" && fromAPISocket(req) && privileged(req) }
+	secrets := func(req *http.Request) bool {
+		return req.URL.Query().Get("secrets") == "1" && fromAPISocket(req) && privileged(req)
+	}
 	meta := func(req *http.Request, source string) changeMeta {
 		q := req.URL.Query()
 		m := changeMeta{Source: source, Comment: q.Get("comment"), Base: req.Header.Get(hdrBase)}

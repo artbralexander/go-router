@@ -44,6 +44,7 @@ type Router struct {
 	pppWake wakeSet // wakes the PPPoE default routes on interface events (pppoe_route.go)
 	lldp    *LLDP
 	tftp    atomic.Pointer[tftpServer] // services: read-only TFTP server (tftp.go)
+	slaResp atomic.Pointer[slaRespRun] // ip sla responder (sla_responder.go)
 	webBind atomic.Pointer[vrfBinder]  // the web UI's sockets (svc_vrf.go)
 	rstp    *RSTP
 	evpn    *EVPN
