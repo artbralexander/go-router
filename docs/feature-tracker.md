@@ -300,6 +300,39 @@ IRB, suppression and all-active multihoming are done over VXLAN ([evpn.md](evpn.
 | Multicast underlay instead of ingress replication | M | multicast branch |
 | EVPN over SRv6 (RFC 9252) | L | `srv6`, EVPN over MPLS |
 
+### Building since 2026-12-23, and what follows
+
+The rows above keep their wave until the branch is merged. These are being built now, ahead
+of their wave:
+
+| Feature | Branch |
+|---|---|
+| UPnP IGD, NAT-PMP and PCP | port-mapping |
+| 464XLAT and DS-Lite, then MAP-E, MAP-T and 6rd | v4-over-v6 |
+| Crypto maps, then MOBIKE (RFC 4555) | crypto-map |
+| Segment routing with MPLS: IS-IS, OSPFv2, OSPFv3, BGP | segment-routing |
+| SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
+| BGP link state | bgp-ls |
+| RESTCONF and telemetry, then NETCONF; gNMI if it is realistic without other software | restconf |
+| Carrier-grade NAT | cgnat |
+| L2TPv3 pseudowires, then L2TP remote access | l2tp |
+| Babel, then TWAMP | babel |
+
+These follow when what they build on is merged, in this order:
+
+| Feature | Size | Needs before the work |
+|---|---|---|
+| MACsec with MKA | L | `dot1x` |
+| EVPN over MPLS and the rest of [EVPN](#evpn-over-mpls-and-what-vxlan-is-missing) | - | - |
+| Fast reroute with LFA for OSPF and IS-IS | L | OSPF and IS-IS parity branches, `bgp-extras` for the backup routes in the RIB |
+| TI-LFA, with MPLS labels and with SRv6 | L | `segment-routing`, `srv6`, fast reroute |
+| SR policies with colour and explicit paths, automatic steering of BGP routes, SR policies by BGP (RFC 9256, RFC 9830) | L | `segment-routing`, `srv6` |
+| Flex-Algo (RFC 9350), with both data planes | M | `segment-routing`, `srv6` |
+| Link-state attributes for segment routing in BGP (RFC 9085, RFC 9514) | S | `segment-routing`, `srv6`, `bgp-ls` |
+| Multicast VPN | XL | multicast branch |
+| 802.1X: web authentication, downloadable access lists by name, IBNS 2.0 policies, the router as a supplicant | M | `dot1x` |
+| VPN remote access: accounting and fixed addresses per user | S | `ipsec-gre` |
+
 ## Known defects next to these features
 
 None at the moment.
