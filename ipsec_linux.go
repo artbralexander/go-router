@@ -79,25 +79,14 @@ func (k *linuxXFRM) Usage(dst netip.Addr, spi uint32) (espUsage, error) {
 	return e.Use, err
 }
 
-func xfrmFamilies(p ipsecPolicies) []uint16 {
-	var out []uint16
-	if p.V4 {
-		out = append(out, afINET)
-	}
-	if p.V6 {
-		out = append(out, afINET6)
-	}
-	return out
-}
-
 func (k *linuxXFRM) SetPolicies(p ipsecPolicies) error {
 	if p.GRE {
 		return k.grePolicies(p)
 	}
-	for _, f := range xfrmFamilies(p) {
-		// what may come in before what may go out
-		for _, dir := range []uint8{xfrmPolicyIn, xfrmPolicyFwd, xfrmPolicyOut} {
-			if err := k.nl.request(xfrmUpdPolicy, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, xfrmPolicy(p, dir, f)); err != nil {
+	// what may come in before what may go out
+	for _, dir := range []uint8{xfrmPolicyIn, xfrmPolicyFwd, xfrmPolicyOut} {
+		for _, sel := range xfrmSelectors(p, dir) {
+			if err := k.nl.request(xfrmUpdPolicy, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, xfrmPolicy(p, dir, sel)); err != nil {
 				return xfrmErr(err)
 			}
 		}
@@ -152,9 +141,9 @@ func (k *linuxXFRM) DelPolicies(p ipsecPolicies) error {
 		}
 		return errors.Join(errs...)
 	}
-	for _, f := range xfrmFamilies(p) {
-		for _, dir := range []uint8{xfrmPolicyOut, xfrmPolicyFwd, xfrmPolicyIn} {
-			if err := k.nl.request(xfrmDelPolicy, 0, xfrmPolicyID(p.IfID, dir, f)); err != nil && !errors.Is(err, syscall.ENOENT) {
+	for _, dir := range []uint8{xfrmPolicyOut, xfrmPolicyFwd, xfrmPolicyIn} {
+		for _, sel := range xfrmSelectors(p, dir) {
+			if err := k.nl.request(xfrmDelPolicy, 0, xfrmPolicyID(p.IfID, dir, sel)); err != nil && !errors.Is(err, syscall.ENOENT) {
 				errs = append(errs, err)
 			}
 		}
@@ -196,9 +185,9 @@ func cleanXFRM() (int, error) {
 			n++
 			continue
 		}
-		id, dir, family, err := parseXfrmPolicy(m.Data)
+		id, dir, sel, err := parseXfrmPolicy(m.Data)
 		if err == nil && isIPsecIfID(id) {
-			if err := k.nl.request(xfrmDelPolicy, 0, xfrmPolicyID(id, dir, family)); err != nil && !errors.Is(err, syscall.ENOENT) {
+			if err := k.nl.request(xfrmDelPolicy, 0, xfrmPolicyID(id, dir, sel)); err != nil && !errors.Is(err, syscall.ENOENT) {
 				return n, err
 			}
 			n++

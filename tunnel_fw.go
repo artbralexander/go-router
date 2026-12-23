@@ -52,6 +52,14 @@ func (a *allowList) ipsecPeer(ic InterfaceConf) {
 		}
 		ok = err == nil
 	}
+	if isVTemplate(ic.Name) { // clients come from anywhere
+		m, ok = "", true
+		if src, err := ic.GRE.resolveSource(a.c.Interfaces); err == nil {
+			if dm, err := nftPrefixMatch("daddr", src); err == nil {
+				m = dm + " "
+			}
+		}
+	}
 	if ok && !ic.Shutdown {
 		a.add("ipsec ikev2", "%sudp dport { 500, 4500 }", m)
 		a.add("ipsec esp", "%smeta l4proto 50", m)

@@ -60,7 +60,9 @@ type ikeEnv struct {
 	// Changed says that a GRE tunnel's peers became reachable or stopped being so. It is
 	// called with the engine's lock held: it must not call back.
 	Changed func(tunnel string)
-	Log     *slog.Logger
+	// EAP begins a conversation with a client of a Virtual-Template (ike_access.go).
+	EAP func(eapPeer) eapSession
+	Log *slog.Logger
 }
 
 // ikeIDMatch is one "match identity remote" line.
@@ -145,6 +147,9 @@ type ikeConnConf struct {
 	Dynamic       bool     // multipoint: a template, without Remote
 	Ring          []ikeRingKey
 
+	Access *ikeAccess // a Virtual-Template: Dynamic, for remote access (ike_access.go)
+	Outer6 bool       // of a Virtual-Template: clients come over IPv6
+
 	Life ikeLife
 }
 
@@ -185,6 +190,9 @@ type ikeConn struct {
 	tentative bool                           // the peer has not authenticated yet
 	peer      ikeID
 	unwanted  time.Time
+
+	client *ikeClient  // of a Virtual-Template, once authenticated (ike_access.go)
+	pool   ikeAddrPool // of a Virtual-Template itself
 }
 
 const (
@@ -229,6 +237,7 @@ type ikeSA struct {
 	recheckAt time.Time
 	parked    func(now time.Time) // IKE_AUTH goes on here when a check has its answer
 	parkedAt  time.Time
+	eap       *eapState       // a client that authenticates with EAP (ike_access.go)
 	psk       *[2]secretBytes // from a template's keyring, until the peer has authenticated
 
 	created, rekeyAt, expireAt time.Time
@@ -332,9 +341,15 @@ func (e *ikeEngine) log(c *ikeConn) *slog.Logger {
 
 func connKey(c ikeConnConf) string {
 	c.Life = ikeLife{}
+	var access string
+	if c.Access != nil {
+		a := *c.Access
+		a.ikeAccessNames = ikeAccessNames{}
+		access, c.Access = fmt.Sprintf("%+v", a), nil
+	}
 	// the secrets do not print, so they are added, and only a hash is kept
 	h := sha256.New()
-	fmt.Fprintf(h, "%+v|%x|%x", c, []byte(c.PSKLocal), []byte(c.PSKRemote))
+	fmt.Fprintf(h, "%+v|%s|%x|%x", c, access, []byte(c.PSKLocal), []byte(c.PSKRemote))
 	for _, k := range c.Ring {
 		fmt.Fprintf(h, "|%x|%x", []byte(k.Local), []byte(k.Remote))
 	}
@@ -354,6 +369,7 @@ func (e *ikeEngine) Configure(list []ikeConnConf, g ikeGlobals) {
 		key := connKey(c)
 		old := e.conns[c.Name]
 		if old != nil && old.key == key {
+			old.conf.Access = c.Access // names of a Virtual-Template: for the next client
 			if old.conf.Life != c.Life {
 				old.conf = c
 				old.newLife()
@@ -591,7 +607,10 @@ func (sa *ikeSA) tick(now time.Time) {
 	}
 	switch sa.state {
 	case saAuthWait:
-		if now.Sub(sa.created) > ikeHalfOpenTime {
+		if now.Sub(sa.created) > ikeHalfOpenTime && (sa.eap == nil || now.Sub(sa.created) > ikeEAPTime) {
+			if sa.eap != nil && !sa.eap.refused {
+				sa.noteRefused(errors.New("the client did not finish EAP"), now)
+			}
 			sa.kill("no IKE_AUTH")
 		}
 		return
@@ -620,6 +639,9 @@ func (sa *ikeSA) tick(now time.Time) {
 				sa.close("the peer's certificate is revoked")
 				return
 			}
+		}
+		if !sa.tickClient(now) {
+			return
 		}
 		sa.tickChildren(now)
 		sa.tickAlive(now)
@@ -801,6 +823,7 @@ func (sa *ikeSA) kill(why string) {
 	sa.pending, sa.tasks, sa.frags = nil, nil, nil
 	sa.keys.wipe()
 	sa.wipePSK()
+	sa.eap.wipe()
 	sa.dh.wipe()
 	sa.in, sa.out = nil, nil
 	delete(sa.e.sas, sa.ourSPI())
@@ -1254,7 +1277,7 @@ func (e *ikeEngine) initRequest(p ikePacket, m *ikeMessage, now time.Time) {
 		e.stats.Unknown++
 		return
 	}
-	half, total, most := 0, 0, ikeHalfOpenMax
+	half, total, same, most := 0, 0, 0, ikeHalfOpenMax
 	if c.conf.Dynamic {
 		most = ikeHalfOpenMulti
 	}
@@ -1267,6 +1290,9 @@ func (e *ikeEngine) initRequest(p ikePacket, m *ikeMessage, now time.Time) {
 			continue
 		}
 		half++
+		if sa.remote.Addr() == p.Remote.Addr() {
+			same++
+		}
 		if sa.spiI == m.SPIi && sa.remote == p.Remote {
 			if string(sa.peerInit) == string(m.Raw) {
 				sa.send(sa.lastResp)
@@ -1301,7 +1327,7 @@ func (e *ikeEngine) initRequest(p ikePacket, m *ikeMessage, now time.Time) {
 			return
 		}
 	}
-	if half >= most {
+	if half >= most || c.conf.Access != nil && same >= ikeHalfOpenPeer {
 		e.stats.HalfOpenDrops++
 		return
 	}
@@ -1418,6 +1444,9 @@ func (sa *ikeSA) verifyPeer(ps []ikePayload, idType uint8) error {
 		return err
 	}
 	c := &sa.conn.conf
+	if c.AuthRemote == ikeAuthEAP {
+		return errors.New("only clients authenticate with EAP")
+	}
 	auth, err := onePayload(ps, ikePAuth, "AUTH")
 	if err != nil || len(auth) < 5 {
 		return fmt.Errorf("the peer %s sent no AUTH payload", id)
@@ -1522,6 +1551,10 @@ func (sa *ikeSA) authResponse(ps []ikePayload, x *childOffer) {
 
 func (sa *ikeSA) authRequest(ps []ikePayload, ns ikeNotifies, reply func([]ikePayload), now time.Time) {
 	c := sa.conn
+	if c.conf.AuthRemote == ikeAuthEAP {
+		sa.eapRequest(ps, ns, reply, now)
+		return
+	}
 	if err := sa.verifyPeer(ps, ikePIDi); errors.Is(err, errRevokePending) {
 		sa.park(func(now time.Time) { sa.authRequest(ps, ns, reply, now) })
 		return
@@ -1545,7 +1578,18 @@ func (sa *ikeSA) authRequest(ps []ikePayload, ns ikeNotifies, reply func([]ikePa
 		sa.kill("cannot authenticate")
 		return
 	}
-	if _, ok := ns.get(ikeNInitialContact); ok {
+	sa.welcome(ps, ns, out, reply, now)
+}
+
+// welcome brings up an SA whose peer has authenticated: out are our payloads so far.
+func (sa *ikeSA) welcome(ps []ikePayload, ns ikeNotifies, out []ikePayload, reply func([]ikePayload), now time.Time) {
+	c := sa.conn
+	if c.conf.Access != nil {
+		var ok bool
+		if out, ok = sa.welcomeClient(ps, ns, out, reply, now); !ok {
+			return
+		}
+	} else if _, ok := ns.get(ikeNInitialContact); ok {
 		// the peer has no other SA with us: what we still hold is from before it restarted
 		for _, o := range slices.Clone(c.sas) {
 			if o == sa || o.state != saUp && o.state != saReplaced {
@@ -1584,7 +1628,11 @@ func (sa *ikeSA) established() {
 	sa.initMsg, sa.peerInit = nil, nil
 	c.fails, c.lastErr = 0, ""
 	c.upCount++
-	sa.e.log(c).Info("ike sa up", "identity", sa.peerID.String(), "suite", sa.suite.String(), "nat", sa.natLocal || sa.natRemote,
+	log := sa.e.log(c)
+	if c.client != nil {
+		log = log.With("user", c.client.User, "address", fmt.Sprint(c.client.Hosts))
+	}
+	log.Info("ike sa up", "identity", sa.peerID.String(), "suite", sa.suite.String(), "nat", sa.natLocal || sa.natRemote,
 		"role", map[bool]string{true: "initiator", false: "responder"}[sa.initiator])
 }
 

@@ -28,11 +28,12 @@ var routeCodes = map[string]string{
 	"dhcp6-pd": "D", // DHCP area: a delegated prefix (dhcp6_route.go)
 	protoPPPoE: "P", // home-router area: a PPPoE client's default route (pppoe_route.go)
 	"nhrp":     "H", // tunnels area: an NHRP shortcut (nhrp.go)
+	protoIKEv2: "U", // IPsec: a pool of VPN clients (ipsec_access.go)
 }
 
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
        B - BGP, O - OSPF, i - IS-IS, V - leaked from a VRF, P - PPPoE,
-       L - this router's own address in another VRF,
+       L - this router's own address in another VRF, U - VPN clients (IKEv2),
        > - selected route, * - FIB route, r - rejected route
 `
 
@@ -106,7 +107,7 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 		}
 		return fmt.Sprintf("%s %s [%d/%d] is directly connected, %s%s, %s", routeFlags(e), e.Prefix, e.Distance, e.Metric, staticDiscard[e.Type], leak, age)
 	}
-	if e.Proto == "connected" || (e.Proto == "static" || e.Proto == protoPPPoE) && !e.NextHop.IsValid() && len(e.Alt) == 0 {
+	if e.Proto == "connected" || (e.Proto == "static" || e.Proto == protoPPPoE || e.Proto == protoIKEv2) && !e.NextHop.IsValid() && len(e.Alt) == 0 {
 		return fmt.Sprintf("%s %s is directly connected, %s, %s", routeFlags(e), e.Prefix, orDash(e.Iface), age)
 	}
 	via := "unknown"

@@ -115,8 +115,10 @@ func xfrmSA(s espSA) ([]byte, error) {
 	b := make([]byte, xfrmSAInfoLen)
 	copy(b, xfrmSelector(family))
 	reqid, mode := s.IfID, byte(xfrmModeTunnel)
-	if s.Reqid != 0 { // a protected GRE tunnel (xfrm_gre.go)
+	if s.Reqid != 0 {
 		reqid = s.Reqid
+	}
+	if s.IfID == 0 { // a protected GRE tunnel (xfrm_gre.go)
 		if s.Transport {
 			mode = xfrmModeTransport
 		}
@@ -189,9 +191,9 @@ func xfrmSAID(dst netip.Addr, spi uint32) []byte {
 
 // xfrmPolicy is the body of UPDPOLICY: everything of a family that leaves (or enters)
 // the tunnel interface must be ESP of this tunnel.
-func xfrmPolicy(p ipsecPolicies, dir uint8, family uint16) []byte {
+func xfrmPolicy(p ipsecPolicies, dir uint8, sel []byte) []byte {
 	b := make([]byte, xfrmPolInfoLen)
-	copy(b, xfrmSelector(family))
+	copy(b, sel)
 	xfrmInfinite(b[56:])
 	b[160] = dir
 	src, dst := p.Local, p.Remote
@@ -203,7 +205,11 @@ func xfrmPolicy(p ipsecPolicies, dir uint8, family uint16) []byte {
 	t[20] = protoESP
 	binary.NativeEndian.PutUint16(t[24:], afOf(dst))
 	copy(t[28:], src.AsSlice())
-	binary.NativeEndian.PutUint32(t[44:], p.IfID)
+	reqid := p.IfID
+	if p.Hosts != nil {
+		reqid = p.Reqid
+	}
+	binary.NativeEndian.PutUint32(t[44:], reqid)
 	t[48] = xfrmModeTunnel
 	for _, o := range []int{52, 56, 60} {
 		binary.NativeEndian.PutUint32(t[o:], ^uint32(0))
@@ -212,10 +218,45 @@ func xfrmPolicy(p ipsecPolicies, dir uint8, family uint16) []byte {
 	return rtattr(b, xfrmaIfID, nlU32(p.IfID))
 }
 
+// xfrmSelectors are the selectors of a tunnel's policies in one direction: everything of
+// each IP version, or, of a client, its address and each network it may reach.
+func xfrmSelectors(p ipsecPolicies, dir uint8) [][]byte {
+	var out [][]byte
+	if p.Hosts == nil {
+		if p.V4 {
+			out = append(out, xfrmSelector(afINET))
+		}
+		if p.V6 {
+			out = append(out, xfrmSelector(afINET6))
+		}
+		return out
+	}
+	for _, h := range p.Hosts {
+		if h.Is4() && !p.V4 || h.Is6() && !p.V6 {
+			continue
+		}
+		for _, n := range p.Nets {
+			if n.Addr().Is4() != h.Is4() {
+				continue
+			}
+			src, dst := n, netip.PrefixFrom(h, h.BitLen())
+			if dir != xfrmPolicyOut {
+				src, dst = dst, src
+			}
+			b := xfrmSelector(afOf(h))
+			copy(b, dst.Addr().AsSlice())
+			copy(b[16:], src.Addr().AsSlice())
+			b[42], b[43] = byte(dst.Bits()), byte(src.Bits())
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
 // xfrmPolicyID is the body of DELPOLICY.
-func xfrmPolicyID(ifID uint32, dir uint8, family uint16) []byte {
+func xfrmPolicyID(ifID uint32, dir uint8, sel []byte) []byte {
 	b := make([]byte, xfrmPolIDLen)
-	copy(b, xfrmSelector(family))
+	copy(b, sel)
 	b[60] = dir
 	return rtattr(b, xfrmaIfID, nlU32(ifID))
 }
@@ -260,9 +301,9 @@ func parseXfrmSA(b []byte) (xfrmSAEntry, error) {
 	return e, nil
 }
 
-func parseXfrmPolicy(b []byte) (ifID uint32, dir uint8, family uint16, err error) {
+func parseXfrmPolicy(b []byte) (ifID uint32, dir uint8, sel []byte, err error) {
 	if len(b) < xfrmPolInfoLen {
-		return 0, 0, 0, fmt.Errorf("short policy message: %d bytes", len(b))
+		return 0, 0, nil, fmt.Errorf("short policy message: %d bytes", len(b))
 	}
-	return xfrmIfID(b[xfrmPolInfoLen:]), b[160], binary.NativeEndian.Uint16(b[40:]), nil
+	return xfrmIfID(b[xfrmPolInfoLen:]), b[160], b[:xfrmSelectorLen], nil
 }

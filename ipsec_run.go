@@ -148,7 +148,7 @@ func (r *Router) startIPsecLink(uname string, c *Config, ic *InterfaceConf) erro
 		if err != nil {
 			return err
 		}
-		mtu = ipsecMTU(ipsecOuterMTU, x.Remote.Is6(), x.ESP)
+		mtu = ipsecMTU(ipsecOuterMTU, x.Remote.Is6() || x.Outer6, x.ESP)
 	}
 	if err := ensureXfrmLink(name, ipsecIfIDs(c)[name], ic.GRE.VRF, mtu, execRunner); err != nil {
 		return fmt.Errorf("ipsec: %w", err)
@@ -274,6 +274,7 @@ func ipsecShutGuards(c *Config, table func(vrf string) uint32) []ipsecGuard {
 				nets = append(nets, p.Masked())
 			}
 		}
+		nets = append(nets, ipsecPoolRoutes(c, ic)...)
 		add := func(p netip.Prefix) {
 			if g := (ipsecGuard{t, p}); t != 0 && !slices.Contains(out, g) {
 				out = append(out, g)
@@ -434,6 +435,8 @@ type ipsecRunner struct {
 	conns []ikeConnConf
 	tuns  []ipsecTun
 	info  map[string][2]string // profile, inside VRF
+	pools accessRoutes         // to the clients of Virtual-Templates (ipsec_access.go)
+	wake  chan struct{}
 	mtu   map[string]int
 	// replaced in tests
 	listen func(at netip.AddrPort, dev string, encap bool) (net.PacketConn, error)
@@ -441,7 +444,8 @@ type ipsecRunner struct {
 }
 
 func newIPsecRunner(k ipsecKernel, closeKernel func()) *ipsecRunner {
-	x := &ipsecRunner{close: closeKernel, socks: map[ipsecSockKey]net.PacketConn{}, mtu: map[string]int{}, listen: listenIPsec, run: execRunner}
+	x := &ipsecRunner{close: closeKernel, socks: map[ipsecSockKey]net.PacketConn{}, mtu: map[string]int{}, listen: listenIPsec, run: execRunner,
+		wake: make(chan struct{}, 1), pools: accessRoutes{ifindex: ifindexOf}}
 	x.engine = newIKEEngine(ikeEnv{Now: time.Now, Rand: rand.Reader, Send: x.send, Local: x.local, Kernel: k, Changed: nhrpWake,
 		Log: slog.With("proto", "ikev2")})
 	return x
@@ -478,7 +482,16 @@ func (x *ipsecRunner) configure(c *Config) error {
 	}
 	x.engine.Configure(conns, ikeGlobals{}.of(c.IPsec))
 	x.syncMTU()
+	x.pools.set(c, conns)
 	return nil
+}
+
+// tickSoon has the engine look at once at what it waits for. It never blocks.
+func (x *ipsecRunner) tickSoon() {
+	select {
+	case x.wake <- struct{}{}:
+	default:
+	}
 }
 
 // local finds the address of a tunnel source now.
@@ -494,7 +507,7 @@ func (x *ipsecRunner) local(c *ikeConnConf) (netip.Addr, error) {
 		return netip.Addr{}, err
 	}
 	for _, a := range list {
-		if a.Is4() == (c.Dynamic || c.Remote.Is4()) && a.IsGlobalUnicast() {
+		if a.Is4() == (c.Dynamic && !c.Outer6 || c.Remote.Is4()) && a.IsGlobalUnicast() {
 			return a, nil
 		}
 	}
@@ -567,7 +580,7 @@ func (x *ipsecRunner) open(dev string, failed func(error)) (func(), error) {
 func (x *ipsecRunner) needs6() bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	return slices.ContainsFunc(x.conns, func(c ikeConnConf) bool { return c.Remote.Is6() })
+	return slices.ContainsFunc(x.conns, func(c ikeConnConf) bool { return c.Remote.Is6() || c.Outer6 })
 }
 
 func (x *ipsecRunner) read(pc net.PacketConn, k ipsecSockKey, failed func(error)) {
@@ -653,7 +666,7 @@ func (x *ipsecRunner) syncMTU() {
 					outer = min(outer, i.MTU)
 				}
 			}
-			mtu = ipsecMTU(outer, c.Remote.Is6(), c.ESP) - t.Room
+			mtu = ipsecMTU(outer, c.Remote.Is6() || c.Outer6, c.ESP) - t.Room
 		}
 		i, err := net.InterfaceByName(t.Name)
 		if err != nil {
@@ -673,13 +686,19 @@ func (x *ipsecRunner) syncMTU() {
 func (x *ipsecRunner) loop(ctx context.Context) error {
 	t := time.NewTicker(ipsecTick)
 	defer t.Stop()
-	next := time.Now().Add(ipsecMTUCheck)
+	next, routes := time.Now().Add(ipsecMTUCheck), time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-x.wake:
+			x.engine.Tick()
 		case now := <-t.C:
 			x.engine.Tick()
+			if now.Sub(routes) > time.Second {
+				routes = now
+				x.pools.sync()
+			}
 			if now.Before(next) {
 				continue
 			}
@@ -740,7 +759,8 @@ func (r *Router) ipsecUnit() *unit {
 			return struct {
 				IPsec   *IPsecConfig
 				Tunnels []tun
-			}{c.IPsec, list}
+				Access  any
+			}{c.IPsec, list, ipsecAccessSpec(c)}
 		}}
 	u.start = func(c *Config) error {
 		for _, w := range ipsecWarnings(c) {
@@ -754,6 +774,9 @@ func (r *Router) ipsecUnit() *unit {
 		x := newIPsecRunner(k, closeKernel)
 		x.binder = newVRFBinder("ipsec", nil, x.open)
 		x.binder.want = nil
+		x.pools.rib = r.ribOf
+		x.engine.env.EAP = r.eapBackend(x.tickSoon)
+		warnAccess(c)
 		if err := x.configure(c); err != nil {
 			closeKernel()
 			return err
@@ -763,6 +786,9 @@ func (r *Router) ipsecUnit() *unit {
 		r.onStop("ipsec", func() {
 			r.st.ipsec.Store(nil)
 			x.engine.Shutdown()
+			if ipsecKept.Load() == nil { // else guards and interfaces stay
+				x.pools.set(nil, nil)
+			}
 			x.binder.closeAll()
 			closeKernel()
 		})
@@ -799,6 +825,14 @@ func (r *Router) registerIPsecAPI(mux *apiMux) {
 	})
 	mux.HandleFunc("POST /api/crypto/ipsec/clear", func(w http.ResponseWriter, req *http.Request) {
 		x := r.st.ipsec.Load()
+		if user := req.URL.Query().Get("user"); user != "" {
+			if x == nil || !x.engine.ClearUser(user) {
+				http.Error(w, "no such VPN client", http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]bool{"cleared": true})
+			return
+		}
 		name := req.URL.Query().Get("interface")
 		if x == nil || !x.engine.Clear(name, req.URL.Query().Get("what") == "sa") {
 			http.Error(w, "no such IPsec tunnel", http.StatusNotFound)

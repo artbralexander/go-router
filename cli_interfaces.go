@@ -110,6 +110,7 @@ var newInterfaceTypes = []ifaceType{
 	{"pppoe", "PPPoE client interface"},
 	{"Tunnel", "Tunnel interface"},
 	{"gre", "GRE tunnel interface"},
+	{"Virtual-Template", "IKEv2 clients (remote access)"},
 	{"wg", "WireGuard interface"},
 	{"Vlan", "Switch VLAN interface"},
 	{"Port-channel", "Ethernet channel of interfaces"},
@@ -201,7 +202,7 @@ func interfacePrefix(name, partial string) bool {
 
 // Links that the router creates from their own interface block. They need both
 // ends (GRE) or a source and identity (PPPoE) before they are applied.
-var newVirtualPort = regexp.MustCompile(`(?i)^(?:tunnel|gre|wg|dialer|dial|pppoe|ppp)[0-9]+$`)
+var newVirtualPort = regexp.MustCompile(`(?i)^(?:tunnel|gre|wg|dialer|dial|pppoe|ppp|vtemplate)[0-9]+$`)
 
 // Port-channels and bridge interfaces may be configured before their members, as on IOS.
 var newBundleRE = regexp.MustCompile(`^(?:po|bg)[1-9][0-9]{0,3}$`)
@@ -219,6 +220,9 @@ func validNewInterface(name string, known map[string]bool) bool {
 	}
 	if newBundleRE.MatchString(name) || loopbackRE.MatchString(name) || isPWEther(name) {
 		return true
+	}
+	if strings.HasPrefix(name, "vtemplate") {
+		return isVTemplate(name)
 	}
 	return newVirtualPort.MatchString(name) && !strings.EqualFold(name, "gre0")
 }
@@ -305,6 +309,9 @@ func (s *cfgSession) needsDefinition(l *cfgLine) bool {
 	}
 	if wgIfNameRE.MatchString(linuxName(name)) {
 		return !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "wireguard private-key ") })
+	}
+	if isVTemplate(linuxName(name)) { // ipsec_access.go
+		return !src || !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "tunnel mode ipsec ") })
 	}
 	return !(src && dst || transport && user)
 }

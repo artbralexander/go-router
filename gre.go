@@ -132,6 +132,10 @@ func validateGRE(c *Config) error {
 			ends = ends[:1]
 		case g.hostDestination() && !isIPsecMode(g.Mode):
 			ends = ends[:1] // resolved at run time (tunnel_resolve.go)
+		case isVTemplate(ic.Name) && source == "":
+			ends = nil
+		case isVTemplate(ic.Name):
+			ends = ends[:1]
 		case source == "" && isIPsecMode(g.Mode):
 			ends = ends[1:]
 		}
@@ -141,7 +145,17 @@ func validateGRE(c *Config) error {
 				return fmt.Errorf("interface %s: tunnel mode %s: expected a unicast %s endpoint, got %q", ic.Name, m.words, family, s)
 			}
 		}
-		if source == g.Destination && m.udp == 0 {
+		if isVTemplate(ic.Name) { // ipsec_access.go
+			switch {
+			case !isIPsecMode(g.Mode):
+				return fmt.Errorf("interface %s: a virtual-template needs tunnel mode ipsec ipv4 or ipsec ipv6", ic.Name)
+			case g.Destination != "":
+				return fmt.Errorf("interface %s: a virtual-template has no tunnel destination: clients connect to it", ic.Name)
+			case g.Source == "":
+				return fmt.Errorf("interface %s: a virtual-template needs a tunnel source", ic.Name)
+			}
+		}
+		if source == g.Destination && m.udp == 0 && source != "" {
 			return fmt.Errorf("interface %s: tunnel endpoints must differ", ic.Name)
 		}
 		if g.TTL < 0 || g.TTL > 255 {

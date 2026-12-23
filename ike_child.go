@@ -34,7 +34,8 @@ type espSA struct {
 	V4, V6       bool          // IP versions carried
 	Life         time.Duration // the kernel drops the SA after it, should the daemon be gone
 
-	// of a protected GRE tunnel, which has no interface ID (ike_gre.go)
+	// Reqid tells apart the clients of a Virtual-Template, and the peers of a protected
+	// GRE tunnel, which has no interface ID (ike_gre.go)
 	Reqid          uint32
 	Transport      bool
 	SelSrc, SelDst netip.Addr // the only addresses that GRE may have inside
@@ -48,6 +49,10 @@ type ipsecPolicies struct {
 	Local, Remote netip.Addr
 	V4, V6        bool
 
+	// of a client of a Virtual-Template: its addresses, and what it may reach
+	Hosts []netip.Addr
+	Nets  []netip.Prefix
+
 	// of a protected GRE tunnel (xfrm_gre.go)
 	GRE       bool
 	Reqid     uint32
@@ -58,7 +63,8 @@ type ipsecPolicies struct {
 
 func (p ipsecPolicies) equal(o ipsecPolicies) bool {
 	return p.Tunnel == o.Tunnel && p.IfID == o.IfID && p.Local == o.Local && p.Remote == o.Remote && p.V4 == o.V4 && p.V6 == o.V6 &&
-		p.GRE == o.GRE && p.Reqid == o.Reqid && p.Host == o.Host && p.Transport == o.Transport && slices.Equal(p.Keys, o.Keys)
+		p.GRE == o.GRE && p.Reqid == o.Reqid && p.Host == o.Host && p.Transport == o.Transport && slices.Equal(p.Keys, o.Keys) &&
+		slices.Equal(p.Hosts, o.Hosts) && slices.Equal(p.Nets, o.Nets)
 }
 
 type espUsage struct{ Packets, Bytes uint64 }
@@ -140,6 +146,8 @@ func (ch *childSA) kernelSA(in bool) espSA {
 	}
 	if c.GRE {
 		k.Reqid, k.Transport = sa.conn.reqid, ch.transport
+	} else if c.Access != nil {
+		k.Reqid = sa.conn.reqid
 	}
 	return k
 }
@@ -369,6 +377,9 @@ func (e *ikeEngine) policiesOf(c *ikeConn) ipsecPolicies {
 			p.V4, p.V6 = p.V4 || ch.v4, p.V6 || ch.v6
 		}
 	}
+	if c.client != nil {
+		c.accessPolicies(&p)
+	}
 	return p
 }
 
@@ -537,6 +548,9 @@ type childOffer struct {
 	gre       bool // a GRE tunnel's: the selectors are two hosts and protocol 47
 	transport bool
 	me, peer  netip.Addr
+
+	access   bool // a client's: its address is the peer's selector
+	tsi, tsr []ikeTS
 }
 
 func (e *ikeEngine) newSPI() uint32 {
@@ -562,6 +576,10 @@ func (e *ikeEngine) newChildOffer(sa *ikeSA, dh *ikeDH) *childOffer {
 	if c.GRE {
 		x.gre, x.transport, x.me, x.peer = true, c.Transport, sa.local.Addr(), sa.conn.greHost()
 	}
+	if c.Access != nil {
+		x.access = true
+		x.tsr, x.tsi = sa.conn.accessTS()
+	}
 	var groups []uint16
 	if dh != nil {
 		groups = []uint16{dh.Group}
@@ -580,6 +598,9 @@ func (x *childOffer) payloads(front []ikePayload) []ikePayload {
 	}
 	if x.gre {
 		return append(ps, greTSPayloads(greTS(x.me), greTS(x.peer), x.transport)...)
+	}
+	if x.access {
+		return append(ps, ikePayload{Type: ikePTSi, Body: encodeIKETS(x.tsi)}, ikePayload{Type: ikePTSr, Body: encodeIKETS(x.tsr)})
 	}
 	ts := encodeIKETS(anyTS(x.v4, x.v6))
 	return append(ps, ikePayload{Type: ikePTSi, Body: ts}, ikePayload{Type: ikePTSr, Body: ts})
@@ -627,6 +648,12 @@ func (x *childOffer) negotiated(sa *ikeSA, ps []ikePayload, ns ikeNotifies) (*ch
 			return refuse(err)
 		}
 		v4, v6 = x.v4, x.v6
+	} else if x.access {
+		a, err := sa.conn.accessAgree(tsr, tsi)
+		if err != nil {
+			return refuse(err)
+		}
+		v4, v6 = a.v4, a.v6
 	} else if !v4 && !v6 {
 		return refuse(fmt.Errorf("the peer narrowed the traffic selectors to %v and %v; a tunnel interface needs 0.0.0.0/0 or ::/0", tsi, tsr))
 	}
@@ -898,6 +925,7 @@ func (sa *ikeSA) answerChild(ps []ikePayload, ns ikeNotifies, first bool, old *c
 	}
 	v4, v6 := narrowTS(tsi, tsr, c.V4, c.V6)
 	var g greAgreed
+	var acc accessAgreed
 	if c.GRE {
 		_, asked := ns.get(ikeNTransport)
 		var err error
@@ -905,6 +933,12 @@ func (sa *ikeSA) answerChild(ps []ikePayload, ns ikeNotifies, first bool, old *c
 			return no(ikeNTSUnacceptable, nil, err)
 		}
 		v4, v6 = c.V4, c.V6
+	} else if c.Access != nil {
+		var err error
+		if acc, err = sa.conn.accessAgree(tsi, tsr); err != nil {
+			return no(ikeNTSUnacceptable, nil, err)
+		}
+		v4, v6 = acc.v4, acc.v6
 	} else if !v4 && !v6 {
 		return no(ikeNTSUnacceptable, nil, fmt.Errorf("the peer's traffic selectors %v and %v are not acceptable: a tunnel interface needs 0.0.0.0/0 or ::/0 on both sides", tsi, tsr))
 	}
@@ -953,6 +987,9 @@ func (sa *ikeSA) answerChild(ps []ikePayload, ns ikeNotifies, first bool, old *c
 	}
 	ts := encodeIKETS(anyTS(v4, v6))
 	out = append([]ikePayload{{Type: ikePSA, Body: encodeIKESA([]ikeProposal{prop})}}, out...)
+	if c.Access != nil {
+		return ch, append(out, ikePayload{Type: ikePTSi, Body: encodeIKETS(acc.hosts)}, ikePayload{Type: ikePTSr, Body: encodeIKETS(acc.nets)}), nil
+	}
 	return ch, append(out, ikePayload{Type: ikePTSi, Body: ts}, ikePayload{Type: ikePTSr, Body: ts}), nil
 }
 

@@ -31,9 +31,13 @@ type IPsecTunnelStatus struct {
 	State   string `json:"state"` // UP, UP-NO-IKE, UP-IDLE, DOWN-NEGOTIATING, DOWN, ADMIN-DOWN, LISTENING
 	// GRE tunnels: the tunnel's mode, further tunnels that share the profile, and the
 	// peer's address in the GRE packets when it is not Remote (behind a NAT)
-	Protects string        `json:"protects,omitempty"`
-	Shared   []string      `json:"shared_with,omitempty"`
-	Host     string        `json:"gre_address,omitempty"`
+	Protects string   `json:"protects,omitempty"`
+	Shared   []string `json:"shared_with,omitempty"`
+	Host     string   `json:"gre_address,omitempty"`
+	// a client of a Virtual-Template (ike_access.go)
+	User     string        `json:"user,omitempty"`
+	Assigned []string      `json:"assigned_addresses,omitempty"`
+	Until    time.Time     `json:"session_ends,omitzero"`
 	Up       bool          `json:"up"`
 	Since    time.Time     `json:"since,omitzero"` // up since
 	Sessions int           `json:"times_up"`
@@ -110,6 +114,15 @@ func (e *ikeEngine) Status() ([]IPsecTunnelStatus, ikeStats) {
 		}
 		if c.conf.Dynamic {
 			s.Protects, s.Remote = "multipoint GRE", "any"
+		}
+		if c.conf.Access != nil {
+			s.Protects = "remote access"
+		}
+		if c.client != nil {
+			s.User, s.Until = c.client.User, c.client.Until
+			for _, h := range c.client.Hosts {
+				s.Assigned = append(s.Assigned, h.String())
+			}
 		}
 		ike, esp := false, false
 		for _, sa := range c.sas {

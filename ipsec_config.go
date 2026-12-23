@@ -27,9 +27,10 @@ type IPsecConfig struct {
 	IKEProfiles   []IKEProfile      `json:"ikev2_profiles,omitempty"`
 	TransformSets []TransformSet    `json:"transform_sets,omitempty"`
 	Profiles      []IPsecProfile    `json:"profiles,omitempty"`
-	NATKeepalive  int               `json:"nat_keepalive,omitempty"`     // seconds, 0: 20
-	Fragmentation *int              `json:"fragmentation_mtu,omitempty"` // nil: 1280, 0: off
-	CookieAt      *int              `json:"cookie_challenge,omitempty"`  // nil: 6 half-open SAs
+	AuthPolicies  []IKEAuthPolicy   `json:"ikev2_authorization_policies,omitempty"` // remote access (ipsec_access.go)
+	NATKeepalive  int               `json:"nat_keepalive,omitempty"`                // seconds, 0: 20
+	Fragmentation *int              `json:"fragmentation_mtu,omitempty"`            // nil: 1280, 0: off
+	CookieAt      *int              `json:"cookie_challenge,omitempty"`             // nil: 6 half-open SAs
 }
 
 type IKEProposalConf struct {
@@ -80,6 +81,13 @@ type IKEProfile struct {
 	DPDRetry    int      `json:"dpd_retry,omitempty"` // 0: 5
 	DPDOnDemand bool     `json:"dpd_on_demand,omitempty"`
 	ForceEncap  bool     `json:"nat_force_encap,omitempty"`
+
+	// remote access (ipsec_access.go); AuthRemote may be "eap" then
+	QueryIdentity   bool   `json:"eap_query_identity,omitempty"`
+	EAPList         string `json:"aaa_authentication_eap,omitempty"`
+	AuthorKind      string `json:"aaa_authorization_group,omitempty"` // eap, cert, psk
+	AuthorPolicy    string `json:"authorization_policy,omitempty"`
+	VirtualTemplate int    `json:"virtual_template,omitempty"`
 }
 
 type TransformSet struct {
@@ -334,7 +342,8 @@ func ipsecConn(c *Config, ic InterfaceConf, ifID uint32) (ikeConnConf, error) {
 		return out, fmt.Errorf("crypto ipsec profile "+p.Name+": "+format, a...)
 	}
 	var err error
-	if out.Remote, err = netip.ParseAddr(g.Destination); err != nil && !g.mode().multipoint {
+	template := isVTemplate(ic.Name)
+	if out.Remote, err = netip.ParseAddr(g.Destination); err != nil && !g.mode().multipoint && !template {
 		return out, errors.New("an IPsec tunnel needs an address as tunnel destination, not a host name")
 	}
 	for _, s := range ic.Addresses {
@@ -347,6 +356,9 @@ func ipsecConn(c *Config, ic InterfaceConf, ifID uint32) (ikeConnConf, error) {
 		out.V4, out.V6 = true, true
 	}
 
+	if template {
+		out.Dynamic, out.Outer6 = true, g.mode().outer6
+	}
 	if g.greProtected() {
 		if err := out.greTunnel(c, ic); err != nil { // ipsec_gre.go
 			return out, err
@@ -413,6 +425,13 @@ func ipsecConn(c *Config, ic InterfaceConf, ifID uint32) (ikeConnConf, error) {
 	if k.AuthLocal == "" || k.AuthRemote == "" {
 		return fail("authentication local and authentication remote are both needed")
 	}
+	if template {
+		if err := out.access(c, ic, k); err != nil { // ipsec_access.go
+			return fail("%w", err)
+		}
+	} else if k.VirtualTemplate != 0 || k.AuthRemote == ikeAuthEAP {
+		return fail("it is for clients of a virtual-template, not for a tunnel")
+	}
 	if isCertAuth(k.AuthLocal) || isCertAuth(k.AuthRemote) {
 		if k.TrustPoint == "" {
 			return fail("certificate authentication needs pki trustpoint")
@@ -442,7 +461,7 @@ func ipsecConn(c *Config, ic InterfaceConf, ifID uint32) (ikeConnConf, error) {
 		out.RemoteIDs = append(out.RemoteIDs, m)
 	}
 	if out.RemoteIDs == nil && out.Dynamic {
-		return fail("a multipoint tunnel has peers at any address: match identity remote must say which are accepted")
+		return fail("peers may come from any address: match identity remote must say which are accepted")
 	}
 	if out.RemoteIDs == nil {
 		out.RemoteIDs = []ikeIDMatch{{ID: ikeAddrID(out.Remote)}}
@@ -539,6 +558,9 @@ func ipsecConns(c *Config) ([]ikeConnConf, error) {
 			return nil, fmt.Errorf("interface %s: tunnel protection: %w", ic.Name, err)
 		}
 		out = append(out, x)
+	}
+	if err := validateAccess(c, out); err != nil {
+		return nil, err
 	}
 	return mergeShared(out, profile), nil
 }
@@ -686,9 +708,12 @@ func (c *IPsecConfig) validate() error {
 		}
 		who += " " + p.Name
 		for _, a := range []string{p.AuthLocal, p.AuthRemote} {
-			if a != "" && a != ikeAuthPSK && !isCertAuth(a) {
+			if a != "" && a != ikeAuthPSK && !isCertAuth(a) && (a != ikeAuthEAP || p.AuthLocal == a) {
 				return fmt.Errorf("%s: unknown authentication %q", who, a)
 			}
+		}
+		if err := p.checkAccess(); err != nil {
+			return fmt.Errorf("%s: %w", who, err)
 		}
 		for _, m := range p.Match {
 			if _, err := parseIKEIdent(m, true); err != nil {
@@ -701,6 +726,14 @@ func (c *IPsecConfig) validate() error {
 			}
 		}
 		if err := errors.Join(between(who+": lifetime", p.Lifetime, 120, 86400), between(who+": dpd", p.DPD, 10, 3600), between(who+": dpd retry", p.DPDRetry, 2, 60)); err != nil {
+			return err
+		}
+	}
+	for _, p := range c.AuthPolicies {
+		if err := name("crypto ikev2 authorization policy", p.Name); err != nil {
+			return err
+		}
+		if err := p.validate(); err != nil {
 			return err
 		}
 	}

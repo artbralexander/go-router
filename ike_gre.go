@@ -274,6 +274,10 @@ func (sa *ikeSA) settle() {
 	if c.tmpl == nil {
 		return
 	}
+	if c.conf.Access != nil { // every client is a connection of its own
+		c.tentative, c.peer = false, sa.peerID
+		return
+	}
 	if c.tentative {
 		for _, o := range sa.e.conns {
 			if o == c || o.tmpl != c.tmpl || o.tentative || o.conf.Remote != c.conf.Remote || o.peer != (ikeID{}) && o.peer != sa.peerID {

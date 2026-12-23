@@ -129,6 +129,9 @@ func pkey(p ipsecPolicies) string {
 	if p.GRE { // one per peer
 		return p.Tunnel + "|" + p.Host.String()
 	}
+	if len(p.Hosts) > 0 { // one per client
+		return fmt.Sprint(p.Tunnel, "|", p.Reqid)
+	}
 	return p.Tunnel
 }
 func (k *fakeXFRM) SetPolicies(p ipsecPolicies) error { k.policies[pkey(p)] = p; return nil }
