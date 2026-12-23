@@ -8,5 +8,7 @@ set -u
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/../.." || exit 2
 docker build -q -f lab/dot1x/Dockerfile -t bgplab-dot1x lab/dot1x >/dev/null || exit 2
-exec docker run -i --rm --network none --privileged --sysctl net.ipv6.conf.all.disable_ipv6=0 -v "$PWD/lab/dot1x":/lab:ro \
+# /run is in memory on a real system; /tmp has the logs, whose writer must not wait for a
+# busy disk either
+exec docker run -i --rm --network none --privileged --tmpfs /run --tmpfs /tmp --sysctl net.ipv6.conf.all.disable_ipv6=0 -v "$PWD/lab/dot1x":/lab:ro \
 	--entrypoint sh bgplab-dot1x /lab/inside.sh

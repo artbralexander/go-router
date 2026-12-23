@@ -229,9 +229,14 @@ func acctUpdateNode() *cliNode {
 				a := b.aaaCfg()
 				a.AcctNewInfo, a.AcctUpdate = true, atoi(t[5])
 				return nil
-			}).many().key(3))).set(func(b *iosB, _ []string) error { b.aaaCfg().AcctNewInfo = true; return nil }).many().key(3),
+			}).many().key(3))).set(func(b *iosB, _ []string) error {
+			a := b.aaaCfg()
+			a.AcctNewInfo, a.AcctUpdate = true, 0 // one setting: the last line counts
+			return nil
+		}).many().key(3),
 		kw("periodic", "At an interval", param("<1-71582>", "Minutes").set(func(b *iosB, t []string) error {
-			b.aaaCfg().AcctUpdate = atoi(t[4])
+			a := b.aaaCfg()
+			a.AcctNewInfo, a.AcctUpdate = false, atoi(t[4])
 			return nil
 		}).many().key(3)))
 }

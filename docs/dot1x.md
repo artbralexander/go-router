@@ -28,7 +28,7 @@ let in by its MAC address, and everything else ends up in the guest VLAN 99:
 
 ```
 aaa new-model
-radius server RADIUS1
+radius server RAD1
  address ipv4 192.0.2.10
  key s3cret
 !
