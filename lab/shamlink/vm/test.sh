@@ -293,6 +293,26 @@ wait_for 30 "both BFD sessions up" "for a in 10.83.0.2 2001:db8:83::2; do gcli p
 path "the VPN carries the traffic" 30 $VPN4 $VPN6
 event "ttl-security, BFD"
 
+echo "== a sham link of the IPv4 family of router ospfv3 =="
+# FRR has no OSPFv3 for IPv4: the site is a loopback of each PE. Same endpoints as the IPv6
+# instance's sham link, so only the instance ID tells the packets apart
+for r in pe1 pe2; do
+  i=${r#pe} q=$((3 - ${r#pe}))
+  gconf $r "interface Loopback2" "vrf forwarding red" "ip address 10.85.0.$i 255.255.255.255" "ospfv3 20 ipv4 area 0" \
+    "router ospfv3 20" "address-family ipv4 unicast vrf red" "router-id 10.83.0.$i" "domain-id 192.0.2.1" "redistribute bgp" \
+    "area 0 sham-link 2001:db8:83::$i 2001:db8:83::$q hello-interval 1 dead-interval 4" \
+    "router bgp 65000" "address-family ipv4 vrf red" "redistribute ospf6" | grep '%'
+done
+wait_for 40 "both ends: Full" "gcli pe1 'show ospfv3 vrf red ipv4 sham-links' | grep 'Adjacency State FULL' && gcli pe2 'show ospfv3 vrf red ipv4 sham-links' | grep 'Adjacency State FULL'"
+wait_for 30 "pe1: pe2's IPv4 loopback is an OSPFv3 route" "gapi pe1 '/api/routes?vrf=red' | jq -e '.[] | select(.prefix == \"10.85.0.2/32\" and .protocol == \"ospf6\")'"
+wait_for 20 "and the VPN carries it" "ns pe1 ip vrf exec red ping -c2 -W1 -I 10.85.0.1 10.85.0.2 || ns pe1 ping -c2 -W1 -I red 10.85.0.2"
+check "the IPv6 instance's sham link is not disturbed" "sham6 pe1 | grep FULL"
+for r in pe1 pe2; do
+  gconf $r "router bgp 65000" "address-family ipv4 vrf red" "no redistribute ospf6" "exit-address-family" "no router ospfv3 20" "no interface Loopback2" | grep '%.*reject'
+done
+wait_for 20 "taken away: the loopback is unknown again" "! ns pe1 ip route show vrf red | grep 10.85.0.2"
+event "OSPFv3 for IPv4"
+
 echo "== failures =="
 ns p ip link set eth2 down; ns pe2 ip link set eth1 down
 path "pe2 cut off from the core: the backdoor takes over" 60 $BACK4 $BACK6
