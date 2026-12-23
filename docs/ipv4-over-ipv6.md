@@ -1,0 +1,202 @@
+# IPv4 through an IPv6-only provider
+
+Some providers give only IPv6. The hosts on the LAN still need IPv4, and the provider
+offers one of a few ways to carry it. Each is a mode of `interface TunnelN`:
+
+| The provider has | Configure | Who does the NAT |
+|---|---|---|
+| NAT64 (464XLAT, RFC 6877) | [`tunnel mode nat64 clat`](#464xlat-customer-side-clat) | the provider; with `autoconfig` this router too |
+| DS-Lite (RFC 6333) | [`tunnel mode ds-lite`](#ds-lite-b4) | the provider only |
+
+Because it is an ordinary interface, everything else works as on any uplink: a static route
+sends IPv4 into it, `ip nat outside`, firewall zones and access groups apply to the IPv4
+packets, `ip sla` and `track` can watch it, and it can be a [multi-WAN](multi-wan.md) uplink.
+
+The two ends are not known in advance. The router follows the uplink: its address, the
+prefix delegated by DHCPv6, its MTU, and what the provider announces. While something is
+missing the interface is **down**, its routes are withdrawn, and `show tunnel` says what is
+missing. A change is applied within two seconds, without making the interface anew.
+
+Nothing here is on by default. IOS XE has no command for either function, so these are
+bgprouter's own.
+
+## 464XLAT, customer side (CLAT)
+
+The router translates each IPv4 packet to IPv6, statelessly (RFC 7915), and sends it to
+the provider's NAT64, which translates it back. The other end sees an ordinary IPv4 client.
+
+```
+interface wan0
+ ipv6 address autoconfig
+ ipv6 dhcp client pd hint ::/56
+!
+interface lan0
+ ip address 192.168.1.1 255.255.255.0
+ ipv6 address dhcp-pd subnet-id 1
+!
+interface Tunnel1
+ ip address 192.0.0.1 255.255.255.255
+ tunnel mode nat64 clat
+ tunnel source wan0
+ tunnel clat source dhcp-pd subnet-id 15
+!
+ip route 0.0.0.0 0.0.0.0 Tunnel1
+```
+
+| Command | Default | Notes |
+|---|---|---|
+| `tunnel source INTERFACE` | required | The uplink. A LAN interface numbered from its delegated prefix also works. Must be in the same VRF as the tunnel |
+| `tunnel nat64 prefix X:X::X/M` | discovered | The provider's NAT64 prefix, of length 32, 40, 48, 56, 64 or 96 |
+| `tunnel clat source dhcp-pd [subnet-id N]` | - | Use /64 number N of the delegated prefix. Do not give the same number to a LAN. Hosts appear as `PREFIX:64:464:A.B.C.D` |
+| `tunnel clat source X:X::X/M` | - | A prefix that the provider routes to this router (lengths as above), or one address (`/128`) |
+| `tunnel clat source autoconfig` | - | For uplinks without prefix delegation: one address in the uplink's own /64. The router answers neighbor discovery for it |
+| `ip address` | none | `192.0.0.1/32` is meant for this (RFC 7335). Required with one address, which stands for it |
+| `tunnel mtu N` | uplink MTU - 20 | The longest IPv4 packet |
+
+One of the `tunnel clat source` lines is needed. The mode has no `tunnel destination`,
+`vrf`, `ttl` or `tos`, and `mtu` is written `tunnel mtu`.
+
+**One address needs NAT.** With `autoconfig` or a `/128`, only the interface's own IPv4
+address can be translated, so the LAN goes through NAT first:
+
+```
+interface Tunnel1
+ ip address 192.0.0.1 255.255.255.255
+ ip nat outside
+ tunnel mode nat64 clat
+ tunnel source wan0
+ tunnel clat source autoconfig
+!
+interface lan0
+ ip nat inside
+!
+access-list 1 permit 192.168.1.0 0.0.0.255
+ip nat inside source list 1 interface Tunnel1 overload
+```
+
+### How the NAT64 prefix is found
+
+Without `tunnel nat64 prefix`, the first of these that answers is used:
+
+1. **Router advertisements** on the uplink with the PREF64 option (RFC 8781), for the
+   lifetime they give.
+2. **DNS** (RFC 7050): the AAAA records of `ipv4only.arpa`, asked every 30 minutes, and
+   after a failure again with growing pauses up to 5 minutes. The router asks its own
+   [DNS forwarder](dns.md) if it runs, else the servers DHCP named, else the system's
+   resolver. They must be the **provider's** servers: others do not know its prefix. The
+   router's own DNS64 is left out of it.
+
+A lookup that fails keeps the last prefix. Neither source is authenticated (RFC 7050 allows
+that on a trusted link only), so a prefix must have a legal length and be global unicast; an
+attacker on the uplink could still redirect the IPv4 traffic, as with any unauthenticated
+router advertisement. Configure the prefix where that matters.
+
+### Packets
+
+- TCP, UDP and ICMP echo go through an eBPF program on the interface; the rest (SYNs,
+  fragments, ICMP errors, UDP without a checksum) through the same translator in user
+  space. The program needs a /96 NAT64 prefix and a /96 or /128 source. Without it
+  everything still works, more slowly; `show tunnel` gives the reason.
+- The MSS of TCP connections is lowered to what fits, in both directions. A packet that is
+  too long gets "fragmentation needed" when it has DF, and is fragmented otherwise.
+- Routers inside the IPv6 network have no IPv4 address. In a `traceroute` they appear as
+  192.0.0.8 (RFC 7600).
+- Only packets between the router's own and the NAT64 prefix are translated. Under the
+  well-known prefix `64:ff9b::/96`, private IPv4 destinations are refused (RFC 6052).
+
+## DS-Lite (B4)
+
+IPv4 packets travel unchanged inside IPv6 to the provider's AFTR, which does the NAT for all
+its customers. Do **not** configure NAT for this interface: LAN addresses go to the AFTR as
+they are. Port forwards are not possible, except by what the provider offers.
+
+```
+interface Tunnel1
+ ip address 192.0.0.2 255.255.255.248
+ ip tcp adjust-mss 1420
+ tunnel mode ds-lite
+ tunnel source wan0
+ tunnel destination dhcp
+!
+ip route 0.0.0.0 0.0.0.0 Tunnel1
+```
+
+| Command | Default | Notes |
+|---|---|---|
+| `tunnel source INTERFACE \| X:X::X` | required | An interface's address is read at run time, so autoconfigured ones work, and a LAN numbered from the delegated prefix |
+| `tunnel destination X:X::X` | - | The AFTR's address |
+| `tunnel destination HOSTNAME` | - | Its name, looked up every minute as described [above](#how-the-nat64-prefix-is-found). The address in use is kept while the name still has it |
+| `tunnel destination dhcp` | - | The name the provider's DHCPv6 server gives (option 64, RFC 6334). The prefix delegation client on the uplink asks for it; without one, the router sends an Information-request |
+| `ip address` | none | `192.0.0.2/29` is meant for the B4 (RFC 6333) |
+| `tunnel mtu N` | uplink MTU - 40 | 1460 on Ethernet |
+| `ip tcp adjust-mss N` | off | 1420 for an MTU of 1460. Recommended |
+| `tunnel vrf NAME` | global table | The VRF of the uplink |
+| `tunnel ttl N`, `tunnel tos N` | 64, 0 | Of the IPv6 header |
+
+RFC 6333 recommends fragmenting the IPv6 packet instead of the IPv4 packet. Linux fragments
+IPv4 before the encapsulation when DF is clear, and answers "fragmentation needed" when it
+is set. An uplink MTU of 1540 avoids both, if the provider supports it.
+
+## Firewall
+
+- Zones, access groups and `forward-policy` see the **IPv4** packets, as traffic of
+  `TunnelN`. Put `TunnelN` into the outside zone.
+- 464XLAT: the IPv6 packets between the interface and the uplink are accepted in the forward
+  chain by rules with the comment `464xlat`. An access group on the uplink also sees them.
+- DS-Lite: with `input-policy drop` or a WAN zone, protocol 4 is accepted from the AFTR
+  configured as an address, or on the uplink when its address is learned. The kernel
+  drops what does not come from the AFTR in use. For `tunnel destination dhcp`, UDP port
+  546 is accepted on the uplink.
+
+## Several uplinks and VRFs
+
+- With [multi-WAN](multi-wan.md), use the tunnel as the IPv4 uplink. The IPv6 packets leave by the
+  IPv6 routing table; the source rules that multi-WAN adds for each delegated prefix send
+  them out by the uplink that delegated it.
+- CLAT: `vrf forwarding` on both the tunnel and the uplink puts everything into that VRF.
+- DS-Lite: `tunnel vrf` is the uplink's VRF and `vrf forwarding` the LAN's; they may differ.
+
+## VPP
+
+Under `dataplane vpp` both modes run in the kernel, and so does the uplink port they use;
+`show dataplane` names the reason. VPP's `map` and `dslite` plugins are not used.
+
+## Watching it work
+
+```
+router# show tunnel
+Interface  Mode        Source  Destination         ...  MTU   State  Dataplane
+Tunnel1    nat64 clat  wan0    2001:db8:64::/96    ...  1500  up     kernel
+Tunnel1: uplink wan0, IPv6 source 2001:db8:100:f:64:464::/96, far end 2001:db8:64::/96 from router advertisement, IPv4 MTU 1480
+Tunnel1: translated in user space: 12 to IPv6, 9 to IPv4, 0 dropped, 0 fragmented, 0 too big
+Tunnel1: translated by eBPF: 5210 to IPv6, 9144 to IPv4
+```
+
+JSON: `GET /api/tunnels`, field `access`. `show ip route` and `show ipv6 route` mark the route
+that brings the translated packets back with `N`.
+
+| `line protocol down:` | What to do |
+|---|---|
+| `no NAT64 prefix: none is configured or was discovered yet` | The provider announces none, or the DNS servers in use are not the provider's. See `last lookup`. Configure `tunnel nat64 prefix` |
+| `no prefix is delegated to IF yet` | `show ip interface wan` or the log of the DHCPv6 client; `ipv6 dhcp client pd` must be on the uplink |
+| `subnet id N does not fit in P` | The provider delegated a longer prefix than expected: use a lower number |
+| `the DHCPv6 server on IF has not named an AFTR` | The provider has no DS-Lite, or uses a fixed name: configure it |
+| `the AFTR's name N is not resolved yet` | The name often exists only in the provider's DNS |
+| `the tunnel source IF has no global IPv6 address yet` | The uplink has only a delegated prefix: use a LAN interface numbered from it as `tunnel source` |
+
+If the interface is up and nothing comes back: for 464XLAT with `dhcp-pd`, check that the
+`subnet-id` is used nowhere else; for DS-Lite, that no NAT changes the packets.
+
+## How it works
+
+[v6access.go](../v6access.go) has one runner per interface. It compares the uplink's state
+with what it applied last, sets the device up or down, and does the lookups. The CLAT
+device is a TUN device: [clat.go](../clat.go) maps the addresses, and the header translation
+and the eBPF generator are NAT64's ([nat64_xlat.go](../nat64_xlat.go),
+[nat64_bpf.go](../nat64_bpf.go)), without bindings. DS-Lite ([dslite.go](../dslite.go)) is a
+Linux `ip6tnl` device in mode `ipip6`, without the encapsulation limit option, which AFTRs do
+not expect. Everything learned from the network goes through bounded parsers that the fuzz
+tests cover.
+
+Lab: `bash lab/test.sh network v4overv6` (Kea as the DHCPv6 server, dnsmasq as the provider's
+DNS, a Linux `ip6tnl` device as the AFTR, and as the NAT64 a second bgprouter and TAYGA).

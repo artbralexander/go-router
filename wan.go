@@ -1128,7 +1128,6 @@ func (w *WAN) maintainPD(ctx context.Context, c *dhcp6Client, ia *iaPD, server [
 			}
 			continue
 		}
-		asked = false
 		typ, srv := uint8(dh6Renew), server
 		if !now.Before(t2) {
 			typ, srv = dh6Rebind, nil
@@ -1147,7 +1146,7 @@ func (w *WAN) maintainPD(ctx context.Context, c *dhcp6Client, ia *iaPD, server [
 					w.applyPD(ia, true)
 				}
 				server = rep.get(o6ServerID)
-				ia, got = nia, w.now()
+				ia, got, asked = nia, w.now(), false
 				w.bindPD(ia, dnsFromDH6(rep))
 				continue
 			}

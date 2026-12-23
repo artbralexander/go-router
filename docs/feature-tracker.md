@@ -130,7 +130,7 @@ unchanged. The change that finishes a feature updates its row here.
 | IP SLA: UDP echo, UDP jitter with MOS, ICMP jitter, path echo, DNS, responder (RFC 6812; the older protocol of IOS on UDP port 1967 is unpublished), reactions, statistics, history | `ip sla responder`, `ip sla reaction-configuration` | done |
 | QoS: two-rate policer, match input interface, VLAN and 802.1p, shaping of received traffic | `police cir pir`, `match cos` | done |
 | Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | wave 3 |
-| IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | next (raised from wave 3 on 2026-12-23), with [464XLAT](#464xlat-customer-side-clat) |
+| IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | DS-Lite (B4) done on branch `v4-over-v6` ([ipv4-over-ipv6.md](ipv4-over-ipv6.md#ds-lite-b4)); MAP-E, MAP-T and 6rd next |
 | Precision time (PTP) | `ptp` | wave 5: exact time needs a network card with hardware time stamps |
 | WCCP | `ip wccp` | no: obsolete |
 
@@ -153,7 +153,7 @@ when the work starts. The other plans are proposals too, until then.
 | Feature | Status | Size | Needs before or during the work |
 |---|---|---|---|
 | [UPnP IGD, NAT-PMP and PCP](#upnp-igd-nat-pmp-and-pcp) | next | L | - |
-| [464XLAT, customer side](#464xlat-customer-side-clat) | next | M | - |
+| [464XLAT, customer side](#464xlat-customer-side-clat) | done on branch `v4-over-v6` | M | - |
 | [Captive portal](#captive-portal-for-guest-networks) | later | M | decision |
 | [IPoE subscriber sessions with RADIUS policy](#ipoe-subscriber-sessions-with-radius-policy) | wave 5 | XL | decision, third-party software |
 | [Y.1731 performance measurement](#y1731-performance-measurement) | wave 4, after Ethernet CFM | M | hardware, third-party software |
@@ -187,13 +187,13 @@ Gives hosts that need IPv4 a way out through an uplink that has only IPv6: the r
 translates their packets to IPv6, and the provider's NAT64 translates them back. The
 provider side is the stateful [NAT64](nat64.md) that exists.
 
-- **IOS XE:** none found. Commands next to `nat64`.
+- **Done:** `tunnel mode nat64 clat`, see [ipv4-over-ipv6.md](ipv4-over-ipv6.md).
+- **IOS XE:** none found. The commands are our own.
 - **Standard:** RFC 6877; translation by RFC 7915; prefix discovery by RFC 7050 and RFC 8781.
 - **Depends on:** the RFC 7915 translator of NAT64, and an IPv6 prefix from the uplink.
   Shares its work with DS-Lite and MAP (in [Services, QoS and NAT](#services-qos-and-nat)).
 - **Dataplanes:** the kernel with the existing translator and its eBPF fast path. VPP
-  26.10 has the plugins `map` and `dslite`; whether `map` can do a CLAT is to be checked,
-  otherwise the port runs in kernel mode.
+  26.10 has the plugins `map` and `dslite`; they are not used, the port runs in kernel mode.
 - **Test against:** TAYGA as the provider's translator, and our own NAT64.
 
 ### Captive portal for guest networks

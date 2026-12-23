@@ -109,7 +109,7 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 		}
 		return fmt.Sprintf("%s %s [%d/%d] is directly connected, %s%s, %s", routeFlags(e), e.Prefix, e.Distance, e.Metric, staticDiscard[e.Type], leak, age)
 	}
-	if e.Proto == "connected" || (e.Proto == "static" || e.Proto == protoPPPoE || e.Proto == protoIKEv2) && !e.NextHop.IsValid() && len(e.Alt) == 0 {
+	if e.Proto == "connected" || (e.Proto == "static" || e.Proto == protoPPPoE || e.Proto == protoIKEv2 || e.Proto == protoAccess) && !e.NextHop.IsValid() && len(e.Alt) == 0 {
 		return fmt.Sprintf("%s %s is directly connected, %s, %s", routeFlags(e), e.Prefix, orDash(e.Iface), age)
 	}
 	via := "unknown"
