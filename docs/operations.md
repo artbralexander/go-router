@@ -1852,6 +1852,22 @@ directions when the session goes down. See
 | A route is not advertised, `Not advertised: installation in the forwarding table failed` | Log `fib install failed` | The kernel or VPP refuses the route, usually for its next hop. It is advertised when a retry succeeds. |
 | An AIGP metric does not arrive | `neighbor X aigp` on **both** sides, in the same family | It is dropped without a message where it is not enabled. |
 
+### BGP link state
+
+| Symptom | Check | Action |
+|---|---|---|
+| The controller gets nothing | `show bgp link-state summary`: `NoNeg`? `show bgp link-state sources`: any source? | Activate the neighbor in `address-family link-state link-state` on both sides, and configure `distribute link-state` under the IGP. |
+| `sources` says `The protocol is not running` | `show ip ospf`, `show ipv6 ospf`, `show isis` | The IGP is configured but does not run: see its log. |
+| A router or a link is missing | `show ip ospf database router ADDRESS` or the LSP: do both ends report the link? | One-way links and routers that cannot be reached are left out on purpose. |
+| Another area is missing | | A router reports only areas and levels it is in. Distribute in each area, with the same `instance-id`. |
+| The controller shows two networks as one, or one as two | `[I0x..]` in `show bgp link-state` | The `instance-id` must be the same within one IGP domain and differ between domains. |
+| Changes arrive late | `sources`: `A change is waiting for the throttle timer` | Lower `throttle`. |
+| `No link-state attribute` in the details | Logs on the way: `malformed attribute discarded`, `link-state attribute not advertised` | A router on the way dropped it: malformed, or too large for a message. |
+| Log `link-state nlri cannot be parsed: the address family is ignored until the session is reset` | The neighbor's version | It sent link state that cannot be split into routes. The other families go on. After the neighbor is fixed: `clear ip bgp ADDRESS`. |
+| Log `malformed link-state nlri ignored` | `reason` in the line; `show ip bgp neighbors` counts them | The neighbor violates RFC 9552; the named routes are missing here. |
+
+The lab [lab/bgpls](../lab/bgpls/verify.sh) checks the family against GoBGP and FRR.
+
 ### BGP graceful restart
 
 With `bgp graceful-restart` ([configuration.md](configuration.md#bgp-graceful-restart)),

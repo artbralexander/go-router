@@ -206,6 +206,7 @@ func TestAttrsSameCoversEveryField(t *testing.T) {
 		"otc":         func(a *pathAttrs) { a.OTC = 65001 },
 		"otc present": func(a *pathAttrs) { a.HasOTC = true },
 		"otc partial": func(a *pathAttrs) { a.OTCPartial = true },
+		"link state":  func(a *pathAttrs) { a.LinkState = []byte{1} },
 		"large comms": func(a *pathAttrs) { a.LargeCommunities = make([]largeComm, 1) },
 	} {
 		x, y := base(), base()

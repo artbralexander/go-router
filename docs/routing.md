@@ -1619,6 +1619,58 @@ IPv4 and IPv6 SAFI 133 use MP_REACH with no next hop and a zero traffic-rate-byt
 
 Best-path changes wake a worker that compiles a complete eBPF classifier and replaces one tc filter. A matching packet is discarded. Other traffic continues to the next classifier. The classifier reads Ethernet IPv4/IPv6 directly. Transport tests require ordinary headers, TCP/UDP or ICMP as appropriate, and no noninitial IPv4 fragment. Tagged frames, IPv4 options and IPv6 extension chains can bypass transport matches. No reassembly is performed. Use separate firewall policy for traffic requiring complete coverage.
 
+### BGP link state
+
+The router can put the topology of OSPFv2, OSPFv3 and IS-IS into BGP (RFC 9552, AFI 16388,
+SAFI 71), and pass on such routes from others. Configuration:
+[configuration.md](configuration.md#bgp-link-state). It is control plane only, so it is the
+same with the kernel and with VPP: link-state routes never reach the routing table.
+
+**What an IGP becomes.** Each database is read once a second, as a copy, and the difference
+to what was advertised is sent.
+
+| Object | OSPFv2 | OSPFv3 | IS-IS |
+|---|---|---|---|
+| Node: routers and the pseudonode of each LAN | Router and network LSAs. Flags for ABR and ASBR, the hostname from the router information LSA, the TE router address | The same, with the R and V6 bits | LSPs: overload and attached flags, hostname, areas, topologies, TE router IDs |
+| Link | Point-to-point (numbered or not) and transit links with their addresses or interface indexes; metrics and SRLGs from TE LSAs | Links named by interface IDs | Extended reachability with its addresses, link IDs, TE sub-TLVs; narrow metrics only when a router has no wide ones; links of other topologies with their MT-ID |
+| Prefix | Stub networks, LAN prefixes, summaries, externals, NSSA, with route type, metric, tag and forwarding address | The same, with the NU, LA and P options | IPv4 and IPv6 reachability with metric, down flag and tags; other topologies with their MT-ID |
+
+- A link is reported only when both ends report it, and an object only when its node can be reached
+  from this router. The rest may be left over from a router that is gone, and RFC 9552
+  (section 5.9) wants it withdrawn.
+- Every router of an area derives the same routes from the same database, byte for byte. So two
+  routers can distribute one domain, with the same `instance-id`, for redundancy.
+- A router reports the areas and levels it is in. To see all areas, distribute on a router in
+  each, or on the ABRs.
+- Virtual links count for the reachability but are not reported. Type 4 LSAs have no object either.
+- This router's own IS-IS does not put addresses into its LSPs' link entries. Parallel links between two
+  such routers have the same description and appear as one link, with the lowest metric.
+
+**Passing on.** Routes from neighbors are kept as they are. NLRI types, TLVs and values this
+router does not know are sent on unchanged, segment routing among them. Between iBGP
+neighbors the usual rules hold (route reflection, ADD-PATH when negotiated: useful for a consumer that wants
+the view of every producer). A next hop that this router sets is its address on the session.
+Route refresh, soft reconfiguration, graceful restart and long-lived graceful restart work as for
+the other families.
+
+**Errors.** Following RFC 7606 and section 8.2.2 of RFC 9552, only the syntax is checked:
+
+| What is wrong | Effect |
+|---|---|
+| TLVs of an NLRI out of order, a node sub-TLV twice, lengths inside the NLRI | That NLRI is ignored, the others are used. Counted as `Malformed link-state routes ignored` in `show ip bgp neighbors` |
+| The BGP-LS attribute's lengths or flags | The attribute is dropped, the object stays |
+| The NLRI field cannot be split into NLRI | The family is ignored until the session is reset, and what came from the neighbor is removed. A session with no other family is reset |
+| A route is too large for a message after its AS path or communities grew | It is sent without the BGP-LS attribute. A consumer sees an object without properties and knows that something was lost |
+
+**Not there:** segment routing attributes (RFC 9085; those of others are passed on), link state in VPNs
+(SAFI 72) and of IGPs in VRFs, direct and static routes as a source, SRLGs from IS-IS,
+extended messages (RFC 8654), the BGP-LS identifier (deprecated, shown when others send it) and
+egress peer engineering (RFC 9086).
+
+**In the code:** [bgp_ls_msg.go](../bgp_ls_msg.go) has the wire format, [bgp_ls_db.go](../bgp_ls_db.go) the
+interface to the databases and where segment routing belongs, and [bgp_ls.go](../bgp_ls.go) the
+producer. An IGP's lock is held only while its database is copied, never while BGP is called.
+
 ### BGP Monitoring Protocol
 
 The global BGP speaker opens an outbound BMP v3 connection (RFC 7854) for pre-policy monitoring. Initiation identifies the router. Peer Up includes both OPENs. Route Monitoring forwards received UPDATEs and Peer Down reports session loss. The router stores an additional pre-policy index by family, NLRI and path ID when monitoring is enabled. On reconnect it snapshots the current peers, sends their routes and End-of-RIB markers, then catches up on queued events. Private mesh peers are excluded. There is no post-policy feed, route mirroring or statistics stream.
