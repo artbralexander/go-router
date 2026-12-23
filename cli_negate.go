@@ -62,6 +62,9 @@ func (s *cfgSession) negateCascade(canon []string) {
 		})
 	case len(canon) == 3 && canon[0] == "zone" && canon[1] == "security":
 		inInterfaces(func(t string) bool { return t == "zone-member security "+canon[2] })
+	case len(canon) == 4 && canon[0] == "crypto" && canon[1] == "pki" && canon[2] == "trustpoint":
+		// the certificates belong to the trustpoint: a chain without one is refused
+		s.tree = slices.DeleteFunc(s.tree, func(l *cfgLine) bool { return l.text == "crypto pki certificate chain "+canon[3] })
 	case canon[0] == "lldp" && canon[1] == "run":
 		global("lldp ")
 	case canon[0] == "spanning-tree" && canon[1] == "mode":

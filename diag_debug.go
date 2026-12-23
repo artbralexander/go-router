@@ -37,6 +37,8 @@ var debugTopics = []debugTopic{
 	{"domain", "DNS upstream failures", []string{"dns", "ddns"}},
 	{"spanning-tree", "Spanning tree events and BPDU send failures", []string{"stp"}},
 	{"spanning-tree bpdu", "Spanning tree BPDUs sent and received", []string{"stp-bpdu"}},
+	{"crypto ikev2", "IKEv2 messages: exchange, payload types and notifications, never contents or keys", []string{"ikev2"}},
+	{"crypto ipsec", "IPsec SAs and policies given to the kernel (SPIs and algorithms, never keys)", []string{"ipsec"}},
 	{"lldp", "LLDP sockets", []string{"lldp"}},
 }
 

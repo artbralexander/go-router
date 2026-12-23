@@ -239,7 +239,7 @@ Exported 2 packets to /var/lib/bgprouter/c1.pcap
 ## Debugging
 
 ```
-debug {ip bgp | ip ospf | ipv6 ospf | isis | mpls ldp | ip pim | ip dhcp server | domain |
+debug {ip bgp | ip ospf | ipv6 ospf | isis | mpls ldp | crypto ikev2 | crypto ipsec | ip pim | ip dhcp server | domain |
        spanning-tree [bpdu] | lldp | all}
 undebug {... | all}
 show debugging
@@ -257,6 +257,8 @@ level SUBSYSTEM debugging` ([system.md](system.md#logging)).
 | `ip ospf`, `ipv6 ospf` | Packets dropped and why, sends that failed, hello timer/mask/area mismatches |
 | `isis` | LSPs dropped (including authentication failures), sends that failed |
 | `mpls ldp` | Hellos that failed or were malformed, connection attempts, notifications |
+| `crypto ikev2` | IKEv2 messages sent and received: exchange, message ID, payload types and notifications; never contents or keys |
+| `crypto ipsec` | SAs given to and removed from the kernel: SPI, addresses, algorithms; never keys |
 | `ip pim` | PIM packets that could not be parsed |
 | `ip dhcp server` | Every request (type, MAC, relay), and packets the relay did not forward |
 | `domain` | DNS upstream failures (forwarder and dynamic DNS) |

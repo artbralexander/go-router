@@ -107,6 +107,9 @@ func vppEVPN(c *Config) (bool, string) {
 	if c.hasSegments() {
 		return false, "Ethernet segments (EVPN multihoming) need the kernel's bridge and bonding"
 	}
+	if c.hasIRB() {
+		return false, "anycast gateways, ARP learning and suppression, and host routes need the kernel's bridge and neighbour table"
+	}
 	base := vppBaseModes(c)
 	if !slices.ContainsFunc(vppPortAddrsIn(c, "", base), func(p netip.Prefix) bool { return p.Addr() == vtep }) {
 		return false, "VTEP " + vtep.String() + " is not an address of a VPP-forwarded port"

@@ -55,9 +55,11 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^key-string (.+)$`),                                                          // protocols area: key chain (keychain.go)
 	regexp.MustCompile(`^key (\S+)$`),                                                                // AAA area: radius server / tacacs server key (ios_aaa.go)
 	regexp.MustCompile(`^username \S+ password (?:0 )?(\S+)$`),                                       // PPPoE server users (pppoe_server.go)
+	regexp.MustCompile(`^pre-shared-key (?:local |remote )?(?:hex )?(\S+)$`),                         // IPsec: crypto ikev2 keyring (ios_ipsec.go)
 	regexp.MustCompile(`^authentication bearer (\S+)$`),                                              // lists from URLs (listfetch.go)
 	regexp.MustCompile(`^authentication (?:basic|header|query) \S+ (.+)$`),
-	regexp.MustCompile(`^ppp chap password (?:0 )?(\S+)$`), // PPPoE client secret (pppoe_server.go)
+	regexp.MustCompile(`^ppp chap password (?:0 )?(\S+)$`),         // PPPoE client secret (pppoe_server.go)
+	regexp.MustCompile(`^enrollment protocol acme eab \S+ (\S+)$`), // PKI: ACME external account (ios_pki.go)
 	// alerts (callhome.go): the path of a webhook usually is its credential
 	regexp.MustCompile(`^mail-server \S+ .*\bpassword (\S+)$`),
 	regexp.MustCompile(`^destination address http [a-z]+://[^/\s]+/(\S+)$`),
@@ -76,23 +78,25 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(OSPF6Auth{}):      {"Key"},
 	reflect.TypeOf(ISISAuth{}):       {"Key"},
 	reflect.TypeOf(DDNSUpdate{}):     {"Secret"},
-	reflect.TypeOf(NTPKey{}):         {"Secret"},               // system area
-	reflect.TypeOf(WebUser{}):        {"Password"},             // system area
-	reflect.TypeOf(SNMPUser{}):       {"AuthPass", "PrivPass"}, // monitoring
-	reflect.TypeOf(SNMPHost{}):       {"Community"},            // monitoring
-	reflect.TypeOf(CTSyncConfig{}):   {"Key"},                  // HA (ctsync.go)
-	reflect.TypeOf(CfgSyncConfig{}):  {"Key"},                  // HA (cfgsync.go)
-	reflect.TypeOf(NHRPConfig{}):     {"Auth"},                 // tunnels (nhrp.go)
-	reflect.TypeOf(RadiusServer{}):   {"Key"},                  // AAA area
-	reflect.TypeOf(TacacsServer{}):   {"Key"},                  // AAA area
-	reflect.TypeOf(CfgMgmtConfig{}):  {"BackupPassword"},       // archive remote backup
-	reflect.TypeOf(KeyChainKey{}):    {"KeyString"},            // key chain (keychain.go)
-	reflect.TypeOf(ListAuth{}):       {"Secret"},               // lists from URLs (listfetch.go)
-	reflect.TypeOf(PPPUser{}):        {"Password"},             // PPPoE server users (pppoe_server.go)
-	reflect.TypeOf(PPPoEConfig{}):    {"Password"},             // PPPoE client secret (pppoe_server.go)
-	reflect.TypeOf(CHMailServer{}):   {"Password"},             // alerts (callhome.go)
-	reflect.TypeOf(CHHTTP{}):         {"Path", "Token"},        // alerts: a webhook's path is its credential
-	reflect.TypeOf(CHHeader{}):       {"Value"},                // alerts
+	reflect.TypeOf(NTPKey{}):         {"Secret"},                       // system area
+	reflect.TypeOf(WebUser{}):        {"Password"},                     // system area
+	reflect.TypeOf(SNMPUser{}):       {"AuthPass", "PrivPass"},         // monitoring
+	reflect.TypeOf(SNMPHost{}):       {"Community"},                    // monitoring
+	reflect.TypeOf(CTSyncConfig{}):   {"Key"},                          // HA (ctsync.go)
+	reflect.TypeOf(CfgSyncConfig{}):  {"Key"},                          // HA (cfgsync.go)
+	reflect.TypeOf(NHRPConfig{}):     {"Auth"},                         // tunnels (nhrp.go)
+	reflect.TypeOf(RadiusServer{}):   {"Key"},                          // AAA area
+	reflect.TypeOf(TacacsServer{}):   {"Key"},                          // AAA area
+	reflect.TypeOf(CfgMgmtConfig{}):  {"BackupPassword"},               // archive remote backup
+	reflect.TypeOf(KeyChainKey{}):    {"KeyString"},                    // key chain (keychain.go)
+	reflect.TypeOf(ListAuth{}):       {"Secret"},                       // lists from URLs (listfetch.go)
+	reflect.TypeOf(PPPUser{}):        {"Password"},                     // PPPoE server users (pppoe_server.go)
+	reflect.TypeOf(IKEPeer{}):        {"Key", "KeyLocal", "KeyRemote"}, // IPsec: crypto ikev2 keyring (ipsec_config.go)
+	reflect.TypeOf(PPPoEConfig{}):    {"Password"},                     // PPPoE client secret (pppoe_server.go)
+	reflect.TypeOf(CHMailServer{}):   {"Password"},                     // alerts (callhome.go)
+	reflect.TypeOf(CHHTTP{}):         {"Path", "Token"},                // alerts: a webhook's path is its credential
+	reflect.TypeOf(CHHeader{}):       {"Value"},                        // alerts
+	reflect.TypeOf(ACMEConfig{}):     {"EABKey"},                       // PKI: ACME external account (acme_run.go)
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.
