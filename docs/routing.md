@@ -1343,6 +1343,10 @@ another cache. It serves no ASPA records: it refuses RTR version 2, and started 
 `-protocol 2` it answers in version 0. Leave `-protocol` out, and use a cache that speaks
 version 2 for ASPA.
 
+**RTRTR** 0.3.3 is such a cache, tested in [lab/rtrtr](../lab/rtrtr/verify.sh): RTR version 2
+with ASPA records from a JSON file, records added, changed and removed while the session is
+up, a restart, and paths of FRR that turn valid, invalid and unknown accordingly.
+
 ### FlowSpec
 
 IPv4 and IPv6 SAFI 133 use MP_REACH with no next hop and a zero traffic-rate-bytes community for discard. The router accepts destination, optional source, protocol, destination or source port, either-port equality, ICMP type and code, packet length and DSCP. Numeric tests allow comparisons joined with AND. Unsupported components such as TCP flags, fragment conditions, IPv6 nonzero offsets or OR chains invalidate the whole rule. Rate limiting, marking and redirects are unsupported. These rules do not program IP routes or survive graceful restart.

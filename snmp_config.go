@@ -106,10 +106,17 @@ func (s *SNMPConfig) empty() bool {
 		len(s.CommunityMaps) == 0 && len(s.bind()) == 0 && len(s.Traps) == 0 && s.TrapSource == ""
 }
 
-// enabled reports whether the agent runs: some manager can ask it something.
+// enabled reports whether the agent listens: some manager can ask it something.
 func (s *SNMPConfig) enabled() bool {
 	return s != nil && (len(s.Communities) > 0 || len(s.Users) > 0)
 }
+
+// sends reports whether there are notifications to send. As on IOS a receiver's own
+// community is enough for that; it gives nobody access to the router.
+func (s *SNMPConfig) sends() bool { return s != nil && len(s.Hosts) > 0 && len(s.Traps) > 0 }
+
+// runs reports whether there is an agent at all.
+func (s *SNMPConfig) runs() bool { return s.enabled() || s.sends() }
 
 // group is the group's entry that asks for the lowest security level.
 func (s *SNMPConfig) group(name string) *SNMPGroup {

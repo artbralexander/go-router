@@ -48,8 +48,12 @@ snmp-server host 192.0.2.51 traps version 3 priv alice udp-port 1162
 | `snmp-server trap-source IFNAME` | The interface whose address the traps come from |
 
 The agent runs when a community or a user exists and listens on UDP 161 (IPv4 and IPv6).
-Notifications need it too: with `snmp-server host` lines but no community and no user nothing is
-sent, and `show snmp` says `snmp not configured`.
+Notifications need neither: as on IOS, `snmp-server host` with a version 2c community and
+`snmp-server enable traps` are enough. The community on that line only goes out with the
+traps and gives nobody access, and while there is no `snmp-server community` or `user` line
+the agent answers no requests and UDP 161 stays closed; `show snmp` says `Notifications only`.
+Without `snmp-server enable traps` nothing is sent. Version 3 receivers need the user, and with a
+user the agent listens.
 Under `input-policy drop` or a WAN zone the firewall opens port 161 (not on `ip nat
 outside` interfaces); the access lists of the communities and groups still decide who gets
 an answer. A refused community, unknown user or wrong digest counts in `show snmp` and,

@@ -631,6 +631,10 @@ more than the CLI shows. This is closed; saved configurations are not affected.
   or a command (`ssh USER@ROUTER`) instead.
 - A changed access list now reaches the running SNMP agent; before, it kept the old one
   until another `snmp-server` line changed.
+- `snmp-server host` with `snmp-server enable traps` now sends notifications without a
+  `snmp-server community` or `user` line, as on IOS; before, nothing was sent. A saved
+  configuration with only those two starts to send. UDP 161 stays closed until there is a
+  community or user.
 
 ### IP SLA
 

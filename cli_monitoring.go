@@ -56,6 +56,9 @@ func (c *cliCtx) showSNMP(engine bool) error {
 	k := s.Counters
 	fmt.Fprintf(c.out, "SNMP agent enabled")
 	fmt.Fprintf(c.out, ", up %s, %d communities, users: %s\n", fmtUptime(time.Duration(s.Uptime)*time.Second), s.Communities, orDash(strings.Join(s.Users, ", ")))
+	if s.TrapsOnly {
+		fmt.Fprintln(c.out, "Notifications only: without a community or user the agent answers no requests and its port is closed")
+	}
 	if len(s.Listeners) > 0 {
 		fmt.Fprintf(c.out, "Answering in: %s\n", svcListenText(s.Listeners))
 	}

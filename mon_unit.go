@@ -60,7 +60,7 @@ func (r *Router) monitoringUnits(old, target *Config, add func(*unit) *unit) {
 	deps := append(vrfDeps(old), vrfDeps(target)...)
 	add(&unit{name: "snmp", class: classResource, deps: deps,
 		spec: func(c *Config) any {
-			if !c.SNMP.enabled() {
+			if !c.SNMP.runs() {
 				return nil
 			}
 			return struct {
@@ -75,6 +75,9 @@ func (r *Router) monitoringUnits(old, target *Config, add func(*unit) *unit) {
 		restart: func(o, n *Config) string {
 			if o.SNMP.EngineID != n.SNMP.EngineID {
 				return "snmp-server engineID changed"
+			}
+			if o.SNMP.enabled() != n.SNMP.enabled() {
+				return "the first or last community or user: the agent opens or closes its port"
 			}
 			return ""
 		},
@@ -132,13 +135,10 @@ func (r *Router) startSNMP(c *Config) error {
 	if r.super == nil || r.ctx == nil {
 		return nil
 	}
-	b := newVRFBinder("snmp", c.SNMP.bind(), udpOpener(func(dev string) ([]net.PacketConn, error) { return snmpListen(dev, snmpAgentPort) },
-		func(cn net.PacketConn) error { a.serve(r.ctx, cn); return nil }))
-	r.mon.mu.Lock()
-	r.mon.snmpBind = b
-	r.mon.mu.Unlock()
-	if err := r.startBinder("snmp", b); err != nil {
-		return err
+	if c.SNMP.enabled() { // with receivers of notifications only, no port is open
+		if err := r.listenSNMP(c, a); err != nil {
+			return err
+		}
 	}
 	r.launch("snmp", "snmp-traps", func(ctx context.Context) error { a.sendTraps(ctx); return nil })
 	r.launch("snmp", "snmp-bgp-watch", func(ctx context.Context) error {
@@ -153,6 +153,15 @@ func (r *Router) startSNMP(c *Config) error {
 	snmpSLAHook.Store(&sh)
 	a.notify("coldstart", oidColdStart)
 	return nil
+}
+
+func (r *Router) listenSNMP(c *Config, a *snmpAgent) error {
+	b := newVRFBinder("snmp", c.SNMP.bind(), udpOpener(func(dev string) ([]net.PacketConn, error) { return snmpListen(dev, snmpAgentPort) },
+		func(cn net.PacketConn) error { a.serve(r.ctx, cn); return nil }))
+	r.mon.mu.Lock()
+	r.mon.snmpBind = b
+	r.mon.mu.Unlock()
+	return r.startBinder("snmp", b)
 }
 
 func (r *Router) startFlow(c *Config) error {
