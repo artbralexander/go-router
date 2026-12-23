@@ -161,7 +161,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | Layer 2 | `show vlan [brief]`, `show spanning-tree`, `show mac address-table`, `show etherchannel [summary]`, `show lldp neighbors [detail]`, `show port-security`, `show first-hop-security`, `show ip dhcp snooping binding` |
 | BFD | `show bfd peers [brief \| counters]` |
 | MPLS | `show mpls ldp neighbor \| discovery \| bindings`, `show mpls forwarding-table`, `show mpls interfaces`, `show mpls label range`, `show mpls forwarding backend \| statistics`, `show mpls acceleration [errors]` |
-| Multicast | `show ip pim neighbor \| interface \| rp mapping \| rp-hash GROUP \| bsr-router \| assert`, `show ip mroute [GROUP]`, `show ip igmp groups [detail] \| interface`; `vrf NAME` after the first word for a VRF; `show ip rpf ADDRESS`. IPv6: `show ipv6 pim neighbor \| interface \| group-map \| bsr election`, `show ipv6 mroute`, `show ipv6 mld groups \| interface`, `show ipv6 rpf ADDRESS` |
+| Multicast | `show ip pim neighbor \| interface \| rp mapping \| rp-hash GROUP \| bsr-router \| assert`, `show ip mroute [GROUP]`, `show ip igmp groups [detail] \| interface`; `vrf NAME` after the first word for a VRF; `show ip rpf ADDRESS`, `show ip msdp summary \| peer \| sa-cache`. IPv6: `show ipv6 pim neighbor \| interface \| group-map \| bsr election`, `show ipv6 mroute`, `show ipv6 mld groups \| interface`, `show ipv6 rpf ADDRESS` |
 | WireGuard mesh | `show wireguard mesh [paths \| sites]` |
 | Access and DHCPv6 | `show pppoe`, `show ipv6 dhcp binding`, `show ipv6 dhcp statistics`, `show ipv6 local pool`, `show ipv6 dhcp relay binding` |
 | Actions | `clear ip bgp (* \| ADDR \| IFNAME) [soft [in \| out] \| in \| out]`, `configure terminal` |
@@ -567,7 +567,7 @@ bash lab/firewall/vm.sh                                            # in your pri
 
 ## IGP-in-VRF lab
 
-`bash lab/multicast/verify.sh [rp|bsr|hash|autorp|anycast|assert|vrf|groups|rp6|bsr6|embedded6|vrf6]` (about 30 minutes for all,
+`bash lab/multicast/verify.sh [rp|bsr|hash|autorp|anycast|msdp|assert|vrf|groups|proxy|rp6|bsr6|embedded6|vrf6]` (about 30 minutes for all,
 the BSR scenario waits for real timeouts) runs multicast routing with numbered streams against
 FRR's pimd, each router, host and link a namespace in one container: a static RP on either
 implementation, SSM, a bootstrap router that dies, Auto-RP, anycast RP, asserts with exactly
@@ -1448,6 +1448,10 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `show interfaces IF` says `Not in effect: link settings ...` | The driver refused `speed`/`duplex`/`no negotiation auto` (virtual NICs often have no settable speed, and some drivers need autonegotiation for 1G and above). The rest of the configuration is applied; remove the setting or pick one the NIC supports. |
 | A port-channel with `link-monitor arp` keeps all members down | No `arp-target` answers ARP through the channel: the targets must be on the channel's subnet and reachable. `show etherchannel detail` shows the link failure count per member; switch to `link-monitor mii` to confirm the links themselves are up. |
 | A multicast group is not forwarded | From the receiver back: `show ip igmp groups` (the membership; none: the host or a snooping switch), `show ip pim rp-hash GROUP` (an RP; it must be the same on every router), `show ip mroute GROUP`: an incoming interface `Null` means that there is no unicast route to the RP or source, an RPF neighbor `0.0.0.0` on a remote source that the next hop is no PIM neighbor (`show ip pim neighbor`). Flag `P` is normal without receivers. |
+| IGMP proxy: the provider sends, the TV shows nothing | `show ip igmp interface`: is the group joined upstream? `show ip mroute GROUP`: incoming interface `Null` or another one means the route to the source does not lead upstream: `ip mroute SOURCE MASK INTERFACE`. Then the firewall: the stream is new inbound UDP. |
+| An MSDP peer does not come up | `show ip msdp peer`: the last error. Both sides must name each other's address (`connect-source`), and passwords must match: with a wrong one the connection just times out. The side with the higher address shows `Listen` and waits. |
+| An MSDP peer is up but sources are missing | `show ip msdp peer`: `refused` counts what the filter, a limit or the RPF check stopped, and the log says which (`msdp: sources refused`). Not on the way to the RP: set `remote-as`, a mesh group or `ip msdp default-peer`. On the sending side the source must be `local` in `show ip msdp sa-cache`: only the RP it registers with announces it. |
+| MSDP lists a source, the receivers get nothing | `show ip mroute GROUP` on the RP: the (S,G) entry needs an incoming interface with an RPF neighbor, so a route to the source and PIM on the link. |
 | A host's join is ignored | `show ip igmp interface` (or `show ipv6 mld interface`): the refusals count joins stopped by `ip igmp limit` or `ip igmp access-group`. The limit also counts groups of hosts that left without saying so, until they time out (about 260 s). |
 | A source's stream never reaches receivers behind the RP, its Registers are stopped | `ip pim accept-register` on the RP refuses it. |
 | IPv6 groups of ff70::/12 have an RP nobody configured | That is the RP in the group's address: `show ipv6 pim group-map GROUP` says `embedded`. `no ipv6 pim rp embedded` ignores it. If the RP is this router, it also needs `ipv6 pim rp-address` with that address. |

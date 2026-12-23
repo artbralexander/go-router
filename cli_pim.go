@@ -371,9 +371,17 @@ func (c *cliCtx) showIGMPInterfaces() error {
 		if i.GroupLimit > 0 {
 			limit = fmt.Sprint(i.GroupLimit)
 		}
-		fmt.Fprintf(w, "%s\t%s\tv%d\t%s\t%d/%s\t%d\n", i.Name, i.Address, i.IGMPVersion, i.Querier, i.States, limit, i.Refused)
+		fmt.Fprintf(w, "%s\t%s\tv%d\t%s\t%d/%s\t%d\n", i.Name, i.Address, i.IGMPVersion, orStr(i.Querier, "-"), i.States, limit, i.Refused)
 	}
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	for _, i := range st.Interfaces {
+		if i.Proxy {
+			fmt.Fprintf(c.out, "%s is the proxy's upstream interface, joined there: %s\n", i.Name, orStr(strings.Join(i.Proxied, ", "), "nothing"))
+		}
+	}
+	return nil
 }
 
 // showRPF is "show ip rpf ADDRESS".

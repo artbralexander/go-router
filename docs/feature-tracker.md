@@ -78,8 +78,9 @@ unchanged. The change that finishes a feature updates its row here.
 | IPv6 multicast routing: PIM6 and MLD, embedded RP, in VRFs | `ipv6 multicast-routing`, `ipv6 pim`, `ipv6 mld` | testing |
 | Static multicast routes, Register filter, static and joined groups, group limits | `ip mroute`, `ip pim accept-register`, `ip igmp static-group`, `join-group`, `access-group`, `limit` | testing |
 | Dense mode with state refresh | `ip pim dense-mode` | no: obsolete |
-| MSDP | `ip msdp peer` | wave 2 |
-| Bidirectional PIM, IGMP proxy | `ip pim bidir-enable` | wave 2 |
+| MSDP: mesh groups, filters, limits, passwords, in VRFs | `ip msdp peer`, `mesh-group`, `sa-filter` | testing |
+| IGMP and MLD proxy | `ip igmp proxy-service`, `mroute-proxy`, `ipv6 mld host-proxy` | testing |
+| Bidirectional PIM | `ip pim bidir-enable` | wave 2 |
 | Multicast VPN (MVPN), EVPN multicast | `mdt`, `address-family ipv4 mvpn` | wave 3 |
 
 ## Gateway redundancy

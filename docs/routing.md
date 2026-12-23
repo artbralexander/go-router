@@ -1176,7 +1176,7 @@ and `ip pim sparse-mode` on each interface. Off by default.
 - **RPF:** the IPv4 multicast BGP table (SAFI 2) is consulted first (default table only),
   then the unicast RIB. Among equal-cost paths the first one with a PIM neighbor is used.
 - **Not implemented:** bidirectional PIM (its ranges in bootstrap messages are ignored),
-  MSDP, dense mode and with it state refresh, and join suppression (every router sends its own
+  dense mode and with it state refresh, and join suppression (every router sends its own
   periodic Joins, which RFC 7761 allows).
 
 ### Groups without hosts, limits and filters
@@ -1257,10 +1257,68 @@ ip pim anycast-rp 10.9.9.9 10.0.0.1      ! one line per member, this router incl
 ip pim anycast-rp 10.9.9.9 10.0.0.2
 ```
 
-The syntax is NX-OS's; IOS XE has no such command and uses MSDP instead. A Register from a
+The syntax is NX-OS's; IOS XE has no such command and uses [MSDP](#msdp) instead, which works here too. A Register from a
 member is never passed on again, so the lists must name every member. When a member dies,
 the unicast routing moves its routers to another one, and their next Joins and Registers go
 there.
+
+### IGMP and MLD proxy
+
+An Internet provider's IPTV usually expects a host, not a PIM router. With the proxy (RFC 4605)
+the router joins the groups on the upstream interface that hosts behind it ask for, and
+forwards the streams to them. No RP and no PIM neighbor is needed:
+
+```
+ip multicast-routing
+ip mroute 0.0.0.0 0.0.0.0 eth0           ! only when the sources are not routed over eth0
+interface eth0
+ ip igmp proxy-service                   ! upstream: a host, no PIM hellos, no queries
+interface eth1
+ ip igmp mroute-proxy eth0               ! downstream
+ ip igmp access-group IPTV               ! keep local groups (UPnP, 239.255.255.250) at home
+```
+
+For IPv6 one line on the upstream interface is enough: `ipv6 mld host-proxy`, for the members on
+every other interface. The words are IOS's, but there `ip igmp proxy-service` belongs to
+unidirectional links and goes on a loopback; here it goes on the upstream interface. Memberships of
+downstream PIM routers count as well. `show ip igmp interface` lists what is joined upstream.
+A firewall must let the streams in: a rule for UDP to the groups from the upstream
+interface, since nothing went out that they would answer.
+
+### MSDP
+
+With MSDP (RFC 3618) RPs tell each other which sources are active. Use it to receive from
+another PIM domain that has its own RP, or between the members of an anycast RP set that
+includes Cisco routers. IPv4 only, over TCP port 639; the router with the lower address opens
+the session, and the firewall's automatic rules admit the configured peers.
+
+```
+interface Loopback0
+ ip address 10.0.0.1 255.255.255.255
+ ip pim sparse-mode
+ip pim rp-address 10.0.0.1
+ip msdp peer 192.0.2.2 connect-source Loopback0 remote-as 65002
+```
+
+An RP announces the sources that registered with it or are attached to it: at once, then every
+60 s. A peer keeps them for 150 s after the last announcement, and also while the session is down. When it has
+receivers for the group on its shared tree, it joins the source's own tree; PIM and a unicast
+route to the source are needed all the way. Source-specific and Auto-RP groups are never announced.
+
+**Which peer is believed.** To keep announcements from circling, those of an RP are accepted only
+from the peer on the way to that RP: the RP itself, the next hop of the route to it, the BGP
+neighbor or BGP next hop of that route, or, with `remote-as`, the peer in the first AS of its path.
+A router with a single peer accepts everything from it, and so does `ip msdp default-peer`.
+Everything accepted is passed on to the other peers. In a **mesh group** every member has a session
+with every other one; nothing is passed on inside it, and there is no such check.
+
+**Anycast RP with MSDP:** every member has the shared address as its RP, a session to each other
+member from its own loopback, a mesh group, and `ip msdp originator-id` with that loopback. Without the
+last line all members announce with the same RP address, and each takes the others' messages for its own.
+
+Limits: 20000 learned sources per instance, fewer per peer with `ip msdp sa-limit`. Data
+packets inside announcements are ignored, so a source that sends one packet every few minutes
+does not reach other domains. An access list that does not exist permits everything.
 
 ### Multicast in VRFs
 

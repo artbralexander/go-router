@@ -351,7 +351,7 @@ var sweepKnown = []struct{ match, why string }{
 	{`^NO-LEAVES config-if: ip (pim|igmp) `, "a PIM or IGMP parameter enables PIM on the interface and multicast routing"},
 	{`^NO-LEAVES config-if: ipv6 pim( |:|$)`, "ipv6 multicast-routing turns PIM on everywhere: \"no ipv6 pim\" is the setting that takes an interface out"},
 	{`^NO-LEAVES config-if: ipv6 nd `, "an RA parameter turns router advertisements on"},
-	{`^NO-LEAVES config: ip pim `, "a PIM parameter turns multicast routing on"},
+	{`^NO-LEAVES config: ip (pim|msdp|mroute|igmp) `, "a PIM, MSDP or IGMP parameter turns multicast routing on"},
 	{`^NO-LEAVES config: lldp `, "an LLDP timer turns LLDP on"},
 	{`^NO-LEAVES config: spanning-tree `, "a spanning-tree parameter turns RSTP on"},
 	{`^NO-LEAVES config-wg-mesh: direct-peering `, "a direct-peering parameter turns direct peering on"},

@@ -21,7 +21,8 @@ router6() { # NODE KIND IF...
 	else
 		{
 			while read -r r; do [ -z "$r" ] || echo "ipv6 route $r"; done <<<"${routes[$n]//;/$'\n'}"
-			for i in "$@"; do printf 'interface %s\n ipv6 pim\n ipv6 pim hello 5\n ipv6 mld\n%s\nexit\n' "$i" "${lines[$n.$i]:-}"; done
+			# an RP address counts only on a PIM interface
+			for i in "$@" lo; do printf 'interface %s\n ipv6 pim\n ipv6 pim hello 5\n ipv6 mld\n%s\nexit\n' "$i" "${lines[$n.$i]:-}"; done
 			echo "router pim6"; echo "${extra[$n]:-}"; echo exit
 		} >"/etc/frr/$n/frr.conf"
 		touch "/etc/frr/$n/vtysh.conf"; chown -R frr:frr "/etc/frr/$n" "/var/run/frr/$n"

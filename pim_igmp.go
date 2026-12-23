@@ -115,6 +115,9 @@ func (p *PIM) encodeQuery(g *igmpIface, group netip.Addr, resp time.Duration, so
 
 func (p *PIM) igmpTimers(i *pimIface, now time.Time) {
 	g := i.igmp
+	if i.cfg.ProxyService {
+		return // a host there, not a router
+	}
 	if !g.querier && now.After(g.otherExp) {
 		g.querier, g.other = true, netip.Addr{}
 		g.robust = igmpRobustness
@@ -257,7 +260,7 @@ func (p *PIM) igmpFromKernel(e mrEvent) {
 func (p *PIM) igmpReceive(r pimRx) {
 	i := r.ifc
 	g := i.igmp
-	if i.owns(r.src) || !p.igmpSourceOK(i, r.src) {
+	if i.owns(r.src) || i.cfg.ProxyService || !p.igmpSourceOK(i, r.src) {
 		return
 	}
 	m, err := p.parseMembership(r.data)

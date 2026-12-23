@@ -171,6 +171,7 @@ func wireParsers() map[string]func([]byte) {
 		"pim bootstrap": func(b []byte) { parseBSM(b) }, "pim candidate rp": func(b []byte) { parseCRPAdv(b) },
 		"pim assert": func(b []byte) { parsePIMAssert(b) }, "auto-rp": func(b []byte) { parseAutoRP(b) },
 		"pim":  func(b []byte) { pimParse(b) },
+		"msdp": func(b []byte) { parseMSDPSA(b) },
 		"pim6": func(b []byte) { pimParse6(ip("fe80::1"), ip("ff02::d"), b) }, "mld": func(b []byte) { parseMLD(b) }, "mrt6 upcall": func(b []byte) { parseMRT6Msg(b) }, "pim hello": func(b []byte) { parsePIMHello(b) },
 		"pim join": func(b []byte) { parsePIMJoinPrune(b) }, "pim register": func(b []byte) { parsePIMRegister(b) },
 		"pim stop": func(b []byte) { parsePIMRegisterStop(b) }, "dhcp6": func(b []byte) { parseDH6(b) },

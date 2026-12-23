@@ -2958,6 +2958,17 @@ ip pim autorp listener                             ! learn from Auto-RP, flood i
 ip pim anycast-rp 10.9.9.9 10.0.0.1                ! one line per member that shares 10.9.9.9
 ip pim accept-register list REGISTER               ! on the RP: which sources may register for which groups
 ip igmp limit 500                                  ! memberships on all interfaces; "ip igmp vrf red limit N"
+ip msdp peer 192.0.2.2 connect-source Loopback0 remote-as 65002   ! learn the sources of another RP
+ip msdp description 192.0.2.2 RP of the other domain
+ip msdp password peer 192.0.2.2 SECRET             ! TCP MD5
+ip msdp mesh-group INSIDE 192.0.2.2                ! a peer that talks to all other members itself
+ip msdp default-peer 192.0.2.2                     ! take everything from it, without RPF check
+ip msdp sa-filter in 192.0.2.2 list SOURCES        ! extended list of (source, group); also "out"
+ip msdp sa-limit 192.0.2.2 1000
+ip msdp keepalive 192.0.2.2 60 75                  ! keepalive and hold time
+ip msdp shutdown 192.0.2.2
+ip msdp originator-id Loopback0                    ! the RP address in our own announcements
+ip msdp timer 30                                   ! between connection attempts; "ip msdp vrf red ..." for a VRF
 ip mroute 10.1.0.0 255.255.0.0 10.0.0.2            ! RPF toward these sources, by neighbor or interface
 ip mroute vrf red 10.2.0.0/16 eth4 120             ! with a distance (default 0)
 !
@@ -2976,15 +2987,18 @@ interface eth1
  ip igmp static-group 239.1.1.1                    ! forward it here without a host asking
  ip igmp static-group 232.1.1.1 source 10.1.0.5
  ip igmp join-group 239.1.1.2                      ! the router itself is a member too
+ ip igmp mroute-proxy eth0                         ! IGMP proxy: join on eth0 what is wanted here
  ip igmp access-group GROUPS                       ! which groups hosts may join
  ip igmp limit 50 except IPTV                      ! memberships on this interface
+interface eth0
+ ip igmp proxy-service                             ! the proxy's upstream interface: a host there, no PIM
 ```
 
 `ip pim sparse-mode` on an interface also turns on IGMP there. A candidate names an interface
 of the instance; the candidacy waits while the interface has no address. JSON uses a top-level
 `pim` object (`interfaces`, `rp_addresses`, `ssm_range`, `join_prune_interval`, `keepalive_time`,
 `spt_threshold`, `bsr_candidate`, `rp_candidates`, `auto_rp`, `anycast_rp`, `accept_register`,
-`group_limit`, `mroutes`), and the same object
+`group_limit`, `mroutes`, `msdp`), and the same object
 as `pim` of a VRF. A configured RP comes before a learned one, unlike on IOS. The BGP
 `address-family ipv4 multicast` table feeds RPF lookups. See
 [routing.md](routing.md#multicast-pim-sparse-mode-and-igmp).
@@ -3015,6 +3029,8 @@ interface eth1
  ipv6 mld join-group ff1e::2
  ipv6 mld access-group GROUPS
  ipv6 mld limit 50 except IPTV
+interface eth0
+ ipv6 mld host-proxy                               ! MLD proxy: join here what all other interfaces want
 ```
 
 As on IOS, one global line turns PIM and MLD on for every interface with an IPv6 address

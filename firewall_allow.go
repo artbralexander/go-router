@@ -203,6 +203,11 @@ func (a *allowList) protocols() {
 		a.add("mld", "%sicmpv6 type { 130, 131, 132, 143 }", a.ifaces(names))
 	}
 	for _, in := range c.pimInstances() { // Auto-RP (pim_autorp.go)
+		for _, x := range in.C.MSDP.active() {
+			if m, ok := fromPeer(x.Address); ok {
+				a.add("msdp", "%stcp dport 639", m)
+			}
+		}
 		if in.C.AutoRP != nil && len(in.C.Interfaces) > 0 {
 			var names []string
 			for _, i := range in.C.Interfaces {

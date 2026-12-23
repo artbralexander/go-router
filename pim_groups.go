@@ -72,6 +72,13 @@ func (l *mcastList) permits(s, g netip.Addr) bool {
 	return false
 }
 
+func (l *mcastList) equal(o *mcastList) bool {
+	if l == nil || o == nil {
+		return l == o
+	}
+	return l.Name == o.Name && slices.Equal(l.Rules, o.Rules)
+}
+
 // mcastFilter reads an access list as a filter. A standard list has groups when it filters
 // memberships, and sources when it filters Registers.
 func (c *Config) mcastFilter(name string, v6, stdIsSource bool) *mcastList {
@@ -135,6 +142,15 @@ func (c *Config) mcastFilter(name string, v6, stdIsSource bool) *mcastList {
 // resolveFilters reads the access lists that c names into its own copy of the settings.
 func (c *Config) resolveFilters(pc *PIMConfig, v6 bool) {
 	pc.acceptRegister = c.mcastFilter(pc.AcceptRegister, v6, true)
+	if pc.MSDP != nil {
+		m := *pc.MSDP
+		m.Peers = slices.Clone(m.Peers)
+		for i := range m.Peers {
+			x := &m.Peers[i]
+			x.in, x.out = c.mcastFilter(x.FilterIn, false, true), c.mcastFilter(x.FilterOut, false, true)
+		}
+		pc.MSDP = &m
+	}
 	pc.Interfaces = slices.Clone(pc.Interfaces)
 	for i := range pc.Interfaces {
 		ic := &pc.Interfaces[i]
@@ -153,6 +169,12 @@ func (c *PIMConfig) filters() (out []*mcastList) {
 	for i := range c.Interfaces {
 		add(c.Interfaces[i].access)
 		add(c.Interfaces[i].except)
+	}
+	if c.MSDP != nil {
+		for i := range c.MSDP.Peers {
+			add(c.MSDP.Peers[i].in)
+			add(c.MSDP.Peers[i].out)
+		}
 	}
 	return out
 }
@@ -221,6 +243,10 @@ func (i *pimIface) leaveGroups() {
 	for k, c := range i.joined {
 		c.Close()
 		delete(i.joined, k)
+	}
+	for k, c := range i.proxied {
+		c.Close()
+		delete(i.proxied, k)
 	}
 }
 

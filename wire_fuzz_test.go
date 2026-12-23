@@ -59,6 +59,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"igmp":                 {encodeIGMPQuery(ip("239.1.1.1"), 100, true, 2, 125, []netip.Addr{ip("10.0.0.1")}), encodeIGMPReportV2(ip("239.1.1.1"))},
 		"pim":                  {(&pimHelloMsg{Holdtime: 30}).encode()},
 		"pim6":                 {pimSeal6(ip("fe80::1"), ip("ff02::d"), (&pimHelloMsg{Holdtime: 30}).encode())},
+		"msdp":                 {encodeMSDPSA(ip("10.0.0.1"), []sgKey{{ip("10.0.0.2"), ip("239.1.1.1")}})[3:]},
 		"mld":                  {encodeMLDQuery(ip("ff1e::1"), time.Second, true, 2, 125, []netip.Addr{ip("2001:db8::1")}), encodeMLDReport(icmp6MLDReport, ip("ff1e::1")), encodeMLDReportV2([]igmpRecord{{Type: 1, Group: ip("ff1e::1"), Sources: []netip.Addr{ip("2001:db8::1")}}})},
 		"pim bootstrap":        {pimSeedBSM().encode(false)[4:]},
 		"pim candidate rp":     {(&crpAdv{Holdtime: 150, RP: ip("10.0.0.1"), Groups: []netip.Prefix{netip.MustParsePrefix("239.0.0.0/8")}}).encode()[4:]},

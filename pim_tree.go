@@ -79,6 +79,7 @@ type pimSG struct {
 	probeSent bool
 	regFrom   netip.Addr // RP side: the first-hop router that registered the source
 	regTo     netip.Addr // RP side: the address it registered to
+	regSeen   time.Time  // RP side: the last Register (msdp.go)
 }
 
 type mfcEntry struct {
@@ -319,6 +320,7 @@ func (p *PIM) settle() {
 	}
 	p.syncMFC(now)
 	p.syncUpstream(now, false)
+	p.syncProxy(now)
 }
 
 // localState creates the state local receivers ask for.
@@ -364,6 +366,7 @@ func (p *PIM) derive(now time.Time) {
 		}
 		p.noteOifs(s.oifUp, now, func(i *pimIface) bool { return p.starOif(s.g, i, now) })
 	}
+	p.msdpTrees(now)
 	for _, sg := range p.sgs {
 		sg.rpf, sg.local = rpfInfo{}, false
 		if r, ok := p.rpfFor(sg.s); ok {
@@ -1130,7 +1133,7 @@ func (p *PIM) recvRegister(src, dst netip.Addr, m *pimRegisterMsg) {
 		sg.data = true
 	}
 	if !peer {
-		sg.regFrom, sg.regTo = src, dst
+		sg.regFrom, sg.regTo, sg.regSeen = src, dst, now
 	}
 	p.derive(now)
 	// native traffic already flows, or nobody wants the source: no more Registers. The

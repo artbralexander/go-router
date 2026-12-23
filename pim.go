@@ -76,6 +76,7 @@ type PIMConfig struct {
 	// GroupLimit bounds the memberships of hosts on all interfaces together.
 	GroupLimit int         `json:"group_limit,omitempty"`
 	Mroutes    []PIMMroute `json:"mroutes,omitempty"` // ip mroute (pim_mroute.go)
+	MSDP       *MSDPConfig `json:"msdp,omitempty"`    // ip msdp (msdp.go)
 
 	// IPv6 only. Enabled is "ipv6 multicast-routing": every IPv6 interface then runs PIM
 	// and MLD. Without it the other settings wait.
@@ -106,11 +107,15 @@ type PIMIfaceConf struct {
 	// BSRBorder keeps Bootstrap messages from crossing the interface.
 	BSRBorder bool `json:"bsr_border,omitempty"`
 	// groups without a host's request, and what hosts may ask for (pim_groups.go)
-	Static         []PIMMember `json:"static_groups,omitempty"`
-	Join           []PIMMember `json:"join_groups,omitempty"`
-	GroupLimit     int         `json:"group_limit,omitempty"`
-	LimitExcept    string      `json:"group_limit_except,omitempty"`
-	AccessGroup    string      `json:"access_group,omitempty"`
+	Static      []PIMMember `json:"static_groups,omitempty"`
+	Join        []PIMMember `json:"join_groups,omitempty"`
+	GroupLimit  int         `json:"group_limit,omitempty"`
+	LimitExcept string      `json:"group_limit_except,omitempty"`
+	AccessGroup string      `json:"access_group,omitempty"`
+	// IGMP and MLD proxy (pim_proxy.go): the upstream interface, and on a downstream one
+	// its name.
+	ProxyService   bool   `json:"proxy_service,omitempty"`
+	ProxyTo        string `json:"mroute_proxy,omitempty"`
 	access, except *mcastList
 	// IPv6: Disabled is "no ipv6 pim", On an explicit "ipv6 pim".
 	Disabled bool `json:"disabled,omitempty"`
@@ -153,6 +158,12 @@ func (c *PIMConfig) validateAF(v6 bool) error {
 		return err
 	}
 	if err := c.validateMroutes(v6); err != nil {
+		return err
+	}
+	if err := c.validateMSDP(v6); err != nil {
+		return err
+	}
+	if err := c.validateProxy(v6); err != nil {
 		return err
 	}
 	if c.SPTThreshold != "" && c.SPTThreshold != "0" && c.SPTThreshold != "infinity" {
@@ -210,6 +221,7 @@ type pimIface struct {
 	assertRx uint64
 	members  []sgKey             // static and joined groups
 	joined   map[sgKey]io.Closer // what the router itself is a member of
+	proxied  map[sgKey]io.Closer // joined for the hosts behind us (pim_proxy.go)
 	refused  uint64              // memberships the access list or a limit refused
 }
 
@@ -317,6 +329,7 @@ type PIM struct {
 	rps       []pimRP
 	bsr       bsrState
 	auto      autoRPState
+	msdp      msdpState
 	ssm       netip.Prefix
 	own       map[netip.Addr]bool
 	stars     map[netip.Addr]*pimStar
@@ -357,6 +370,7 @@ func newPIMAF(v6 bool, cfg *PIMConfig, rid netip.Addr, mrib *MainRIB) (*PIM, err
 		notReady: map[string]string{}, wake: time.NewTimer(time.Hour),
 	}
 	p.bsr, p.auto, p.openAuto = newBSRState(), newAutoRPState(), openAutoRPSocket
+	p.msdp = newMSDPState()
 	p.openUni = func() (pimUniConn, error) { return openPIMUnicast(p.vrf) }
 	if v6 {
 		p.log = slog.With("proto", "pim6")
@@ -427,6 +441,7 @@ func (p *PIM) setConfig(cfg *PIMConfig) {
 		p.ssm = netip.MustParsePrefix("ff30::/12") // shown; isSSM has the exact rule
 	}
 	p.rps = cfg.staticRPs(p.v6)
+	p.msdp.change = true
 }
 
 // Reconfigure moves a running instance to cfg. Interfaces and trees that the change
@@ -534,6 +549,7 @@ func (p *PIM) Run(ctx context.Context, dp mrouteDP) error {
 		case <-ctx.Done():
 			p.mu.Lock()
 			p.bsrGoodbye(time.Now())
+			p.msdpStop()
 			for _, c := range p.auto.conns {
 				c.Close()
 			}
@@ -566,6 +582,9 @@ func (p *PIM) Run(ctx context.Context, dp mrouteDP) error {
 		case e := <-ev:
 			p.mu.Lock()
 			p.upcall(e)
+		case e := <-p.msdp.ev:
+			p.mu.Lock()
+			p.msdpHandle(e)
 		case <-ribCh:
 			p.mu.Lock()
 			p.recompute()
@@ -734,6 +753,7 @@ func (p *PIM) setIfaceConf(i *pimIface, ic PIMIfaceConf, now time.Time) {
 	i.nextHel = now
 	i.igmp.configure(ic)
 	p.followMembers(i)
+	p.followProxy(i)
 	for g, grp := range i.igmp.groups {
 		if grp.exclude && !ic.access.permits(netip.Addr{}, g) {
 			delete(i.igmp.groups, g)
@@ -809,6 +829,9 @@ func (p *PIM) recvLoop(ctx context.Context, i *pimIface, c pktConn, igmp bool) {
 // ---------------------------------------------------------------- hello and neighbors
 
 func (p *PIM) sendHello(i *pimIface, hold uint16) {
+	if i.cfg.ProxyService {
+		return
+	}
 	h := &pimHelloMsg{Holdtime: hold, DRPriority: i.drPrio, HasDRPrio: true, GenID: i.genID, HasGenID: true,
 		HasLAN: true, LANDelay: uint16((pimPruneDelay - pimOverrideDelay) / time.Millisecond), OverrideMS: uint16(pimOverrideDelay / time.Millisecond)}
 	more := i.ifc.Secondary
@@ -837,7 +860,7 @@ func (p *PIM) receive(r pimRx) {
 	switch typ {
 	case pimHello:
 		h, err := parsePIMHello(body)
-		if err == nil && r.dst.IsMulticast() {
+		if err == nil && r.dst.IsMulticast() && !r.ifc.cfg.ProxyService {
 			p.recvHello(r.ifc, r.src, h)
 		}
 		return
@@ -1011,6 +1034,7 @@ func (p *PIM) timers(now time.Time) {
 	}
 	p.bsrTimers(now)
 	p.autoTimers(now)
+	p.msdpTimers(now)
 	p.treeTimers(now)
 	if now.After(p.nextJP) {
 		if p.dirty {
@@ -1049,7 +1073,10 @@ type PIMIfaceStatus struct {
 	Querier     string `json:"igmp_querier"`
 	States      int    `json:"igmp_states,omitempty"`
 	GroupLimit  int    `json:"igmp_limit,omitempty"`
-	Refused     uint64 `json:"igmp_refused,omitempty"` // by the limit or the access list
+	Refused     uint64 `json:"igmp_refused,omitempty"`  // by the limit or the access list
+	Proxy       bool   `json:"proxy_service,omitempty"` // upstream interface of the IGMP or MLD proxy
+	// Proxied are the groups it joined there; a source is written as (S,G).
+	Proxied []string `json:"proxy_joined,omitempty"`
 }
 
 type PIMStatus struct {
@@ -1087,6 +1114,7 @@ func (p *PIM) Status() PIMStatus {
 			AssertTx: i.assertTx, AssertRx: i.assertRx, HelloEvery: int(i.hello.Seconds()),
 			IGMPVersion: p.hostVersion(i.igmp.version), Querier: i.igmp.querierAddr(i.ifc.Addr).String(),
 			States: i.states(), GroupLimit: i.cfg.GroupLimit, Refused: i.refused}
+		p.proxyStatus(i, &is)
 		st.Interfaces = append(st.Interfaces, is)
 		for _, n := range i.nbrs {
 			st.Neighbors = append(st.Neighbors, PIMNeighborStatus{Interface: i.ifc.Name, Address: n.addr.String(),

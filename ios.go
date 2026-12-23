@@ -517,7 +517,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					}).key(2)))),
 		kw("ip", "Global IP configuration subcommands",
-			pimMulticastRouting(), pimGlobal(), mrouteGlobal(), // multicast (ios_pim.go)
+			pimMulticastRouting(), pimGlobal(), mrouteGlobal(), msdpGlobal(), // multicast (ios_pim.go)
 			kw("routing", "Enable IP forwarding").negatable().set(func(b *iosB, t []string) error {
 				v := t[0] != "no"
 				b.c.IPForwarding = &v

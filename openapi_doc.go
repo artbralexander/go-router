@@ -354,6 +354,8 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/isis":                   {Sum: "IS-IS", Query: "vrf", Out: ISISStatus{}},
 	"GET /api/bfd":                    {Sum: "BFD sessions", Out: BFDStatus{}},
 	"GET /api/pim":                    {Sum: "PIM and multicast routes", Query: "vrf", Out: PIMStatus{}},
+	"GET /api/msdp":                   {Sum: "MSDP peers and active sources", Query: "vrf", Out: MSDPStatus{}},
+	"POST /api/msdp/clear":            {Sum: "Reset MSDP sessions, or forget the sources learned", Query: "what=peer;_or_sa-cache peer=One_peer vrf", Out: apiCleared{}},
 	"GET /api/pim6":                   {Sum: "PIM and multicast routes of IPv6", Query: "vrf", Out: PIMStatus{}},
 	"GET /api/pim/rpf":                {Sum: "The reverse path multicast uses toward an address", Query: "address!=Source_or_RP vrf", Out: PIMRPFStatus{}},
 	"GET /api/pim6/rpf":               {Sum: "The reverse path IPv6 multicast uses toward an address", Query: "address!=Source_or_RP vrf", Out: PIMRPFStatus{}},

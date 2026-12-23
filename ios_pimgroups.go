@@ -46,14 +46,24 @@ func memberNodes(v6 bool) []*cliNode {
 		}
 		return nil
 	}
-	return []*cliNode{
+	proxy := []*cliNode{
+		kw("proxy-service", "Upstream interface of the IGMP proxy: be a host there").
+			set(func(b *iosB, _ []string) error { of(b).ProxyService = true; return nil }),
+		kw("mroute-proxy", "Join what this interface wants on an upstream interface", interfaceParam("Upstream interface, with \"ip igmp proxy-service\"").
+			set(func(b *iosB, t []string) error { of(b).ProxyTo = t[3]; return nil }).key(3)),
+	}
+	if v6 {
+		proxy = []*cliNode{kw("host-proxy", "Upstream interface of the MLD proxy: join there what the other interfaces want").
+			set(func(b *iosB, _ []string) error { of(b).ProxyService = true; return nil })}
+	}
+	return append(proxy, []*cliNode{
 		member("static-group", "Forward a group to the interface without a host asking", func(i *PIMIfaceConf) *[]PIMMember { return &i.Static }),
 		member("join-group", "Join a group: this router becomes a member on the interface", func(i *PIMIfaceConf) *[]PIMMember { return &i.Join }),
 		kw("access-group", "Groups the hosts on the interface may join", param("WORD", "Access list of groups, or of sources and groups").
 			set(func(b *iosB, t []string) error { of(b).AccessGroup = t[3]; return nil })),
 		kw("limit", "Memberships the hosts on the interface may have", param("<1-64000>", "Groups and channels",
 			kw("except", "Groups that do not count", param("WORD", "Access list").set(limit).key(3))).set(limit).key(3)),
-	}
+	}...)
 }
 
 func igmpGlobal() *cliNode {
@@ -128,6 +138,14 @@ func renderMembers(cmd, src string, i PIMIfaceConf, add func(string)) {
 	}
 	list("static-group", i.Static)
 	list("join-group", i.Join)
+	switch {
+	case i.ProxyService && cmd == "ipv6 mld":
+		add(cmd + " host-proxy")
+	case i.ProxyService:
+		add(cmd + " proxy-service")
+	case i.ProxyTo != "":
+		add(cmd + " mroute-proxy " + i.ProxyTo)
+	}
 	if i.AccessGroup != "" {
 		add(cmd + " access-group " + i.AccessGroup)
 	}

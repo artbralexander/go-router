@@ -173,6 +173,11 @@ from the `linux` shell:
 | `show ip mroute count` | Packets forwarded per source and group |
 | `show ip mroute static` | The `ip mroute` lines, and whether each is usable |
 | `show ip rpf A.B.C.D` | Where multicast from an address is expected: interface, neighbor, and the route that decides (static, multicast BGP, unicast); `show ip rpf vrf NAME A.B.C.D` |
+| `show ip msdp summary` | MSDP peers, one line each: AS, state, uptime, resets, sources learned. `vrf NAME` after `msdp` for a VRF |
+| `show ip msdp peer` | MSDP peers in detail: state, last error, mesh group, filters, limit, message counters |
+| `show ip msdp peer A.B.C.D` | One peer |
+| `show ip msdp sa-cache` | Active sources: learned from peers, and our own (`local`); `joined` when this router has receivers for them |
+| `show ip msdp sa-cache A.B.C.D` | Those of one group or source |
 | `show ip igmp groups` | IGMP group membership |
 | `show ip igmp groups detail` | With sources, blocked sources and timers |
 | `show ip igmp interface` | IGMP interface information, with the memberships against the limit and how many were refused |
@@ -1130,6 +1135,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
 | `/api/pim` | PIM neighbors, RPs, bootstrap router, asserts, IGMP groups and multicast routes; `?vrf=NAME` for a VRF's instance (404 when PIM is off there) |
 | `/api/pim/rpf` | `?address=A[&vrf=NAME]`: interface, neighbor and route used for RPF toward an address |
+| `/api/msdp` | MSDP peers and active sources; `?vrf=NAME` |
+| `POST /api/msdp/clear` | `?what=peer[&peer=A]` resets sessions, `?what=sa-cache` forgets the learned sources |
 | `/api/pim6` | As `/api/pim`, for IPv6 (PIM and MLD) |
 | `/api/pim6/rp-hash` | As `/api/pim/rp-hash`, for IPv6; the source can also be `embedded` |
 | `/api/pim6/rpf` | As `/api/pim/rpf`, for IPv6 |

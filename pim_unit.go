@@ -112,6 +112,10 @@ func (r *Router) pimUnit(v6 bool, vrf string) *unit {
 			return r.optional(name, fmt.Errorf("%s: %w", name, err))
 		}
 		p.lookup = func(a netip.Addr) (Route, bool) { return r.pimRPF(vrf, rib, a) }
+		if !v6 {
+			p.msdp.net = tcpMSDP{vrf}
+			p.msdp.bgp = func(rp netip.Addr) msdpBGPPath { return r.msdpBGP(vrf, rib, rp) }
+		}
 		if r.pims == nil {
 			r.pims = pimRunning{}
 		}

@@ -400,6 +400,7 @@ func renderPIMGlobal(c *Config, w func(string, ...any)) bool {
 			w("%s accept-register list %s", head, pc.AcceptRegister)
 		}
 		renderMroutes(in, w)
+		renderMSDP(pc.MSDP, "ip msdp"+head[len("ip pim"):], w)
 		if pc.GroupLimit != 0 {
 			w("ip igmp%s limit %d", head[len("ip pim"):], pc.GroupLimit)
 		}
