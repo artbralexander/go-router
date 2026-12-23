@@ -97,10 +97,9 @@ func (c *fakeRConn) Send(b []byte) error {
 		}
 	}
 	ph := c.h.hosts[hn]
-	ph.mu.Lock()
-	pc := ph.conns[pn]
-	ph.mu.Unlock()
-	if pc != nil {
+	ph.mu.Lock() // held while sending: the other end may be closing
+	defer ph.mu.Unlock()
+	if pc := ph.conns[pn]; pc != nil && !pc.closed {
 		select {
 		case pc.in <- append([]byte(nil), b...):
 		default:
