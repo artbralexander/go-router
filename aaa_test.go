@@ -191,9 +191,10 @@ type aaaFakeServers struct {
 	key      string
 	users    map[string]string // user -> password
 	priv     map[string]int
-	denyCmd  string // command authorization refuses lines starting with this
-	silent   bool   // answer nothing
-	noMsgAut bool   // RADIUS answers without Message-Authenticator
+	view     map[string]string // user -> cli-view-name
+	denyCmd  string            // command authorization refuses lines starting with this
+	silent   bool              // answer nothing
+	noMsgAut bool              // RADIUS answers without Message-Authenticator
 	acct     []string
 	authz    []string
 	radius   *net.UDPConn
@@ -259,6 +260,9 @@ func (f *aaaFakeServers) serveRadius() {
 			if want, ok := f.users[string(user)]; ok && want == string(radiusRevealPassword(pw, key, p.Auth)) {
 				code = radAccessAccept
 				attrs = append(attrs, radiusAttr{radVendorSpecific, radiusCiscoAVPair("shell:priv-lvl=" + strconv.Itoa(f.priv[string(user)]))})
+				if v := f.view[string(user)]; v != "" {
+					attrs = append(attrs, radiusAttr{radVendorSpecific, radiusCiscoAVPair("shell:cli-view-name=" + v)})
+				}
 			}
 			f.mu.Unlock()
 			reply = radiusTestReplyRaw(code, p.ID, p.Auth, key, !noMA, attrs...)
@@ -361,6 +365,9 @@ func (f *aaaFakeServers) tacacsConn(c net.Conn) {
 		f.mu.Lock()
 		f.authz = append(f.authz, q.User+" "+strings.Join(q.Args, " "))
 		resp := tacAuthorResponse{Status: tacAuthorPassAdd, Args: []string{"priv-lvl=" + strconv.Itoa(f.priv[q.User])}}
+		if v := f.view[q.User]; v != "" {
+			resp.Args = append(resp.Args, "cli-view-name="+v)
+		}
 		if _, known := f.users[q.User]; !known {
 			resp = tacAuthorResponse{Status: tacAuthorFail, Msg: "unknown user"}
 		}

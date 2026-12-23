@@ -150,6 +150,9 @@ func validateHA(c *Config) error {
 	if err := validateVRRP(c); err != nil {
 		return err
 	}
+	if err := validateHSRP(c); err != nil {
+		return err
+	}
 	if err := validateCTSync(c); err != nil {
 		return err
 	}

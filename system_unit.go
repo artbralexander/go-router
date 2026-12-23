@@ -457,6 +457,7 @@ func clockStatus(e *ntpEngine) ClockStatus {
 type SessionInfo struct {
 	User                string `json:"user,omitempty"`
 	Privilege           int    `json:"privilege"`
+	View                string `json:"view,omitempty"`
 	ExecBanner          string `json:"exec_banner,omitempty"`
 	ExecTimeoutVTY      int    `json:"exec_timeout_vty,omitempty"`
 	ExecTimeoutConsole  int    `json:"exec_timeout_console,omitempty"`
@@ -527,6 +528,11 @@ func (r *Router) registerSystemAPI(mux *apiMux) {
 		priv, user := requestPrivilege(req)
 		c := r.config()
 		s := SessionInfo{User: user, Privilege: priv}
+		if h := hostedOf(req); h != nil { // roles: the session's own, not what the command was granted
+			s.Privilege, s.View = h.role()
+		} else {
+			_, s.View = roleOf(req)
+		}
 		if sc := c.System; sc != nil {
 			if sc.Banners != nil {
 				s.ExecBanner = bannerText(sc.Banners.Exec)

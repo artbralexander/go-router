@@ -114,6 +114,7 @@ var chGroups = []struct{ name, help string }{
 	{"wan", "WAN uplinks failing and recovering"},
 	{"vrrp", "VRRP state changes and split brain"},
 	{"track", "Track objects (ip sla, routes, interfaces) down and up"},
+	{"ip-sla", "IP SLA reactions with a trap action (thresholds crossed, timeouts)"},
 	{"environment", "Disk nearly full, high memory use or temperature"},
 	{"certificate", "Certificates about to expire"},
 	{"component", "Parts of the router that fail and are restarted"},

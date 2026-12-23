@@ -304,6 +304,8 @@ var overwriteRules = []struct{ match, why string }{
 	{` / neighbor \S+ advertise-map .* // .* / neighbor \S+ advertise-map `, "one advertise-map per neighbor"},
 	{` / ipv6 nd (prefix|ra route) (\S+)\b.* // .* / ipv6 nd (prefix|ra route) `, "one line per prefix"},
 	{` / redistribute (\w+) .* // .* / redistribute `, "one line per source (IOS adds the options of the second line to the first)"},
+	{` / ospfv3 \d+ (ipv4 area \S+|area \S+ ipv4)( .*)? // .* / ospfv3 \d+ (ipv4 area|area \S+ ipv4)`, "one area per interface and address family"},
+	{` / ospfv3 \d+ (ipv6 area \S+|area \S+ ipv6)( .*)? // .* / ospfv3 \d+ (ipv6 area|area \S+ ipv6)`, "one area per interface and address family"},
 	{` / default-information originate .* // .* / default-information originate`, "one line"},
 	{` / distance ospf .* // .* / distance ospf `, "one line"},
 	{` / network 10\.9\.8\.0.* // .* / network 10\.9\.8\.0`, "one line per prefix"},

@@ -77,17 +77,26 @@ func (r *Router) trackUnit() *unit {
 			return struct {
 				S []IPSLAConfig
 				T []TrackConfig
-			}{c.IPSLA, c.Tracks}
+				R []SLAReaction
+				G []SLATrigger
+			}{c.IPSLA, c.Tracks, c.SLAReactions, c.SLATriggers}
 		},
 		start: func(c *Config) error {
-			r.tracker().Configure(c.IPSLA, c.Tracks)
-			r.onStop("track", func() { r.tracker().Configure(nil, nil) })
+			r.configureTracker(c)
+			r.onStop("track", func() { r.configureTracker(&Config{}) })
 			return nil
 		},
 		update: func(_, c *Config) error {
-			r.tracker().Configure(c.IPSLA, c.Tracks)
+			r.configureTracker(c)
 			return nil
 		}}
+}
+
+// configureTracker applies the operations, reactions and objects of a configuration. The
+// reactions come first: the first result of a new operation counts for them.
+func (r *Router) configureTracker(c *Config) {
+	r.tracker().ConfigureReactions(c.SLAReactions, c.SLATriggers)
+	r.tracker().Configure(c.IPSLA, c.Tracks)
 }
 
 // routingAPI registers the routing area's endpoints.
@@ -95,6 +104,7 @@ func (r *Router) routingAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/ip-sla", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, r.trackerIfRunning().SLAStatus())
 	})
+	r.slaAPI(mux, js) // statistics, history, reactions and the responder (sla_responder.go)
 	mux.HandleFunc("/api/pbr", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, r.pbrStatus())
 	})
@@ -132,6 +142,9 @@ func (r *Router) routingAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 // validateRouting checks what spans the routing area's sections.
 func validateRouting(c *Config) error {
 	if err := validateTracking(c); err != nil {
+		return err
+	}
+	if err := validateSLA(c); err != nil {
 		return err
 	}
 	if err := validateStatic(c); err != nil {

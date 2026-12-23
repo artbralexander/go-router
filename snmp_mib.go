@@ -70,6 +70,7 @@ type mibInput struct {
 	EngineID                       []byte
 	Boots, EngineTime              int32
 	AuthTraps                      bool
+	Scoped                         bool // a VRF's context: nothing about the whole router's state
 }
 
 // mibIface is one interface for IF-MIB and IP-MIB.
@@ -82,7 +83,7 @@ type mibIface struct {
 // snmpCounters are the agent's own counters (SNMPv2-MIB snmp group, USM stats).
 type snmpCounters struct {
 	InPkts, OutPkts, BadVersions, BadCommunityNames, BadCommunityUses, ParseErrs, SilentDrops uint64
-	OutTraps                                                                                  uint64
+	OutTraps, UnknownContexts                                                                 uint64
 	USM                                                                                       [7]uint64 // by usm* constant
 }
 
@@ -157,9 +158,9 @@ func ospfStateNum(s string) int64 {
 	return 1
 }
 
-// buildMIB returns every object, sorted by OID.
-func buildMIB(in mibInput) []varBind {
-	var out []varBind
+// buildMIB returns every object and the extra ones, sorted by OID.
+func buildMIB(in mibInput, extra ...varBind) []varBind {
+	out := extra
 	put := func(o oid, v snmpValue) { out = append(out, varBind{o, v}) }
 
 	// SNMPv2-MIB system group
@@ -239,19 +240,21 @@ func buildMIB(in mibInput) []varBind {
 
 	// SNMPv2-MIB snmp group
 	a := in.Agent
-	put(oidSNMPGroup.add(1, 0), vCounter32(a.InPkts))
-	put(oidSNMPGroup.add(2, 0), vCounter32(a.OutPkts))
-	put(oidSNMPGroup.add(3, 0), vCounter32(a.BadVersions))
-	put(oidSNMPGroup.add(4, 0), vCounter32(a.BadCommunityNames))
-	put(oidSNMPGroup.add(5, 0), vCounter32(a.BadCommunityUses))
-	put(oidSNMPGroup.add(6, 0), vCounter32(a.ParseErrs))
-	auth := int64(2)
-	if in.AuthTraps {
-		auth = 1
+	if !in.Scoped {
+		put(oidSNMPGroup.add(1, 0), vCounter32(a.InPkts))
+		put(oidSNMPGroup.add(2, 0), vCounter32(a.OutPkts))
+		put(oidSNMPGroup.add(3, 0), vCounter32(a.BadVersions))
+		put(oidSNMPGroup.add(4, 0), vCounter32(a.BadCommunityNames))
+		put(oidSNMPGroup.add(5, 0), vCounter32(a.BadCommunityUses))
+		put(oidSNMPGroup.add(6, 0), vCounter32(a.ParseErrs))
+		auth := int64(2)
+		if in.AuthTraps {
+			auth = 1
+		}
+		put(oidSNMPGroup.add(30, 0), vInt(auth))
+		put(oidSNMPGroup.add(31, 0), vCounter32(a.SilentDrops))
+		put(oidSNMPGroup.add(32, 0), vCounter32(0))
 	}
-	put(oidSNMPGroup.add(30, 0), vInt(auth))
-	put(oidSNMPGroup.add(31, 0), vCounter32(a.SilentDrops))
-	put(oidSNMPGroup.add(32, 0), vCounter32(0))
 
 	// OSPF-MIB
 	if in.OSPFRouterID.IsValid() {
@@ -328,7 +331,7 @@ func buildMIB(in mibInput) []varBind {
 		put(oidEngine.add(2, 0), vInt(int64(in.Boots)))
 		put(oidEngine.add(3, 0), vInt(int64(in.EngineTime)))
 		put(oidEngine.add(4, 0), vInt(snmpMaxMsg))
-		for i := 1; i <= 6; i++ {
+		for i := 1; i <= 6 && !in.Scoped; i++ {
 			put(oidUSMStats.add(uint32(i), 0), vCounter32(a.USM[i]))
 		}
 	}

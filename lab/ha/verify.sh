@@ -11,12 +11,13 @@ cd "$(dirname "$0")"
 image=${IMAGE:-bgplab-gorouter}
 docker run --rm -v "$PWD":/w -w /w -e CGO_ENABLED=0 golang:1.24-alpine go build -o flow flow.go || exit 1
 out=
-for v in ${VRFS:-default red}; do # VRFS=default or VRFS=red runs one pass
+for v in ${VRFS:-default red hsrp hsrp-red}; do # VRFS=default or VRFS=red runs one pass; hsrp: HSRP groups
 	[ "$v" = none ] && continue
-	vrf=$v
-	[ "$v" = default ] && vrf=
+	vrf= fhrp=vrrp
+	case $v in *red) vrf=red ;; esac
+	case $v in hsrp*) fhrp=hsrp ;; esac
 	echo "== VRF $v =="
-	o=$(docker run -i --rm --network none --privileged -v "$PWD":/lab -e VRF=$vrf -e HOLD=${HOLD:-} --entrypoint sh "$image" -s < inside.sh 2>&1 | tee /dev/stderr)
+	o=$(docker run -i --rm --network none --privileged -v "$PWD":/lab -e VRF=$vrf -e FHRP=$fhrp -e HOLD=${HOLD:-} --entrypoint sh "$image" -s < inside.sh 2>&1 | tee /dev/stderr)
 	out="$out
 $o"
 done
@@ -26,9 +27,11 @@ if [ "${CONFIG:-1}" = 1 ]; then
 	docker run --rm -v "$PWD/../..":/src:ro -v "$PWD":/out -e CGO_ENABLED=0 golang:1.24-alpine sh -c '
 		mkdir /w && cp /src/go.mod /src/*.go /w && cp -r /src/webui /w && cd /w && rm -f *_test.go &&
 		sed -i "s/kw(\"hairpin\"/kw(\"unknown-hairpin\"/" ios_nat.go && go build -ldflags "-X main.version=0.2.9-lab" -o /out/bgprouter-old .' || exit 1
-	for v in "" hasync; do
-		echo "== configuration sync, link in ${v:-the global table} =="
-		o=$(docker run -i --rm --network none --privileged -v "$PWD":/lab -e SYNCVRF=$v --entrypoint sh "$image" -s < config.sh 2>&1 | tee /dev/stderr)
+	for v in "" hasync hsrp; do
+		fhrp=vrrp
+		[ "$v" = hsrp ] && fhrp=hsrp v=
+		echo "== configuration sync ($fhrp), link in ${v:-the global table} =="
+		o=$(docker run -i --rm --network none --privileged -v "$PWD":/lab -e SYNCVRF=$v -e FHRP=$fhrp --entrypoint sh "$image" -s < config.sh 2>&1 | tee /dev/stderr)
 		out="$out
 $o"
 	done

@@ -58,6 +58,8 @@ func (h *linuxRSTPHost) Ports() ([]rstpPortInfo, error) {
 		p := rstpPortInfo{Name: n, Full: true}
 		no, _ := sysRead("/sys/class/net/" + h.bridge + "/brif/" + n + "/port_no")
 		p.No = atoiDef(no)
+		idx, _ := sysRead("/sys/class/net/" + n + "/ifindex")
+		p.Index = atoiDef(idx)
 		if mac, err := sysRead("/sys/class/net/" + n + "/address"); err == nil {
 			p.MAC, _ = parseMAC6(mac)
 		}

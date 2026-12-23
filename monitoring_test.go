@@ -599,3 +599,47 @@ func TestSNMPCommunityRemovable(t *testing.T) {
 		t.Fatalf("communities after removal: %+v", s)
 	}
 }
+
+// As on IOS, a receiver's own community is enough to send notifications, and it opens
+// nothing: no port, no firewall rule, no answer.
+func TestSNMPTrapsWithoutCommunity(t *testing.T) {
+	const base = "router-id 192.0.2.1\nip http server 0.0.0.0:8080\nusername admin secret adminpw\n"
+	const host = "snmp-server host 192.0.2.50 traps version 2c trapcomm\n"
+	const traps = "snmp-server enable traps snmp linkdown\n"
+	for _, tt := range []struct {
+		text         string
+		runs, listen bool
+	}{
+		{base, false, false},
+		{base + host, false, false}, // nothing enabled: nothing to send
+		{base + traps, false, false},
+		{base + host + traps, true, false},
+		{base + "snmp-server community public ro\n", true, true},
+		{base + host + traps + "snmp-server community public ro\n", true, true},
+	} {
+		c, err := parseIOS(tt.text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.SNMP.runs() != tt.runs || c.SNMP.enabled() != tt.listen {
+			t.Errorf("runs %v, listens %v, want %v and %v:\n%s", c.SNMP.runs(), c.SNMP.enabled(), tt.runs, tt.listen, tt.text)
+		}
+		a := &allowList{c: c, seen: map[string]bool{}}
+		a.monitoring()
+		if open := len(a.lines) > 0; open != tt.listen {
+			t.Errorf("firewall opens the port: %v, want %v:\n%s", open, tt.listen, tt.text)
+		}
+	}
+
+	a := monAgent(t, base+host+traps)
+	if !a.status().TrapsOnly {
+		t.Error("the status does not say that the agent only sends")
+	}
+	if _, ok := snmpAsk(t, a, "192.0.2.50", "trapcomm", snmpPDU{Type: pduGet, RequestID: 1, VarBinds: []varBind{{mustOID("1.3.6.1.2.1.1.5.0"), snmpValue{Type: berNull}}}}, 1); ok {
+		t.Error("the receiver's community reads the router")
+	}
+	a.linkChanged("eth0", 2, true, false)
+	if len(a.traps) != 1 {
+		t.Errorf("%d notifications queued, want 1", len(a.traps))
+	}
+}

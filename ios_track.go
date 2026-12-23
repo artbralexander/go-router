@@ -113,7 +113,7 @@ func slaGrammar() *cliNode {
 			b.rtg.sla = atoi(t[2])
 			b.ipSLA(b.rtg.sla)
 			return nil
-		}))
+		})).with(slaMoreGrammar()...)
 }
 
 // slaModes returns the grammars of the operation modes.
@@ -136,11 +136,18 @@ func slaModes() map[string]*cliNode {
 				param("WORD", "VRF name").set(set(func(s *IPSLAConfig, v string) { s.VRF = v }))),
 		}
 	}
-	return map[string]*cliNode{
+	out := map[string]*cliNode{
 		modeSLAEcho: kw("", "", common()...),
 		modeSLATCP:  kw("", "", common()...),
 		modeSLAHTTP: kw("", "", common()...),
 	}
+	for _, m := range slaMoreModes {
+		out[m] = kw("", "", common()...)
+	}
+	for m, n := range out {
+		n.with(slaOptionNodes(m, set)...)
+	}
+	return out
 }
 
 // slaOperationMode is the grammar of "ip sla N" mode.
@@ -194,7 +201,7 @@ func slaOperationMode() *cliNode {
 			param("X:X::X", "Destination IPv6 address", tcpPort)),
 		kw("http", "HTTP operation",
 			kw("get", "HTTP GET",
-				param("URL", "http://HOST[:PORT]/PATH or https://...", srcIP(http, modeSLAHTTP)).enter(modeSLAHTTP).set(http))))
+				param("URL", "http://HOST[:PORT]/PATH or https://...", srcIP(http, modeSLAHTTP)).enter(modeSLAHTTP).set(http)))).with(slaMoreOperations()...)
 }
 
 // parseHMS reads hh:mm:ss as seconds.
@@ -353,6 +360,9 @@ func renderTracking(c *Config, w func(depth int, f string, a ...any), sep func()
 		if s.SourceIP != "" {
 			src = " source-ip " + s.SourceIP
 		}
+		if s.SourcePort != 0 {
+			src += " source-port " + strconv.Itoa(s.SourcePort)
+		}
 		if s.SourceInterface != "" {
 			src = " source-interface " + s.SourceInterface
 		}
@@ -364,6 +374,10 @@ func renderTracking(c *Config, w func(depth int, f string, a ...any), sep func()
 		case "http-get":
 			w(1, "http get %s%s", s.Target, src)
 		default:
+			if l := s.iosLine(src); l != "" {
+				w(1, "%s", l)
+				break
+			}
 			continue
 		}
 		if s.Frequency != 0 {
@@ -378,6 +392,7 @@ func renderTracking(c *Config, w func(depth int, f string, a ...any), sep func()
 		if s.VRF != "" {
 			w(2, "vrf %s", s.VRF)
 		}
+		renderSLAOptions(s, w)
 	}
 	for _, s := range slas {
 		if sc := s.Schedule; sc != nil {
@@ -395,7 +410,8 @@ func renderTracking(c *Config, w func(depth int, f string, a ...any), sep func()
 			w(0, "ip sla schedule %d life %s start-time %s", s.ID, life, start)
 		}
 	}
-	if len(slas) > 0 {
+	renderSLAReactions(c, w)
+	if len(slas) > 0 || c.SLAResponder != nil || c.SLAKeyChain != "" {
 		sep()
 	}
 	tracks := slices.Clone(c.Tracks)

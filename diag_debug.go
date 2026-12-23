@@ -29,7 +29,7 @@ type debugTopic struct {
 var debugTopics = []debugTopic{
 	{"ip bgp", "BGP neighbor state changes and UPDATEs received", []string{"bgp"}},
 	{"ip ospf", "OSPF packets dropped, sends that failed, hello mismatches", []string{"ospf"}},
-	{"ipv6 ospf", "OSPFv3 packets dropped, sends that failed, hello mismatches", []string{"ospf6"}},
+	{"ipv6 ospf", "OSPFv3 packets dropped, sends that failed, hello mismatches", []string{"ospf6", ospf6IPv4}},
 	{"ip rip", "RIP messages ignored and why, sends that failed", []string{"rip"}},
 	{"ipv6 rip", "RIPng messages ignored and why, sends that failed", []string{"ripng"}},
 	{"isis", "IS-IS LSPs dropped, sends that failed", []string{"isis"}},

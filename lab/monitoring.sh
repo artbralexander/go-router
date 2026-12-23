@@ -22,7 +22,9 @@ ip -n far addr add 198.51.100.2/24 dev f0
 ip -n far link set f0 up
 ip -n far route add default via 198.51.100.1
 ip link set sparepeer up
-for i in lan wan spare; do ip link set $i up; done
+ip link add cust type veth peer name custpeer
+ip link set custpeer up
+for i in lan wan spare cust; do ip link set $i up; done
 
 ENGINE=80001f8804626770726f75746572
 cat >/tmp/base.conf <<EOC
@@ -35,8 +37,12 @@ interface lan
   address 192.0.2.254 primary
 interface wan
  ip address 198.51.100.1 255.255.255.0
+vrf definition blue
 interface spare
  ip address 203.0.113.1 255.255.255.0
+interface cust
+ vrf forwarding blue
+ ip address 198.18.0.1 255.255.255.0
 router bgp 65000
  neighbor 192.0.2.9 remote-as 65001
 ip http server 192.0.2.1:8080
@@ -50,6 +56,24 @@ snmp-server group OPS v3 priv access 10
 snmp-server user alice OPS v3 auth sha alicepass1 priv aes 128 aliceprivpw
 snmp-server user carol OPS v3 auth sha-256 carolpass1 priv aes 128 carolpriv1
 snmp-server user dave OPS v3 auth sha-512 davepass12 priv aes 128 davepriv12
+snmp-server view NOIF internet included
+snmp-server view NOIF interfaces excluded
+snmp-server view NOIF ifXEntry excluded
+snmp-server view LANONLY ifEntry.*.LANIDX included
+snmp-server view ALIAS ifAlias included
+snmp-server view ALL iso included
+vrf definition blue
+ snmp context cust-blue
+snmp-server context cust-blue
+snmp-server community noif view NOIF ro 10
+snmp-server community lanonly view LANONLY ro 10
+snmp-server community rwcomm rw 10
+snmp-server community aliasrw view ALIAS rw 10
+snmp-server community bluecomm rw 10
+snmp mib community-map bluecomm context cust-blue
+snmp-server group ADM v3 priv read ALL write ALL access 10
+snmp-server group ADM v3 priv context cust-blue read ALL write ALL
+snmp-server user erin ADM v3 auth sha-256 erinpass12 priv aes 128 erinpriv12
 snmp-server location lab rack
 snmp-server contact noc@example.net
 snmp-server enable traps snmp linkdown linkup coldstart
@@ -87,6 +111,7 @@ interface lan
 interface wan
  ip flow monitor M output
 EOC
+sed -i "s/LANIDX/$(cat /sys/class/net/lan/ifindex)/" /tmp/monpart.conf
 cat /tmp/base.conf /tmp/monpart.conf >/tmp/mon.conf
 
 # trap receiver: v2c community and the v3 user, with the router's engine ID
@@ -153,6 +178,55 @@ echo "$out" | grep -Eq 'STRING: "?labmon' && ok "v3 HMAC-SHA-512 authPriv get" |
 out=$(mgr snmpget -v3 -l authPriv -u carol -a SHA-256 -A wrongpass1 -x AES -X carolpriv1 -t1 -r0 192.0.2.1 1.3.6.1.2.1.1.5.0 2>&1 || true)
 echo "$out" | grep -qi 'authentication failure' && ok "v3 SHA-256 wrong password rejected" || fail "v3 SHA-256 wrong password: $out"
 
+# --- views, contexts, SET and the VACM MIB, with net-snmp as the manager
+R=192.0.2.1
+spareidx=$(cat /sys/class/net/spare/ifindex)
+custidx=$(cat /sys/class/net/cust/ifindex)
+erin() { cmd=$1; shift; mgr "$cmd" -v3 -l authPriv -u erin -a SHA-256 -A erinpass12 -x AES -X erinpriv12 -On "$@" 2>&1 || true; }
+v2() { cmd=$1; comm=$2; shift 2; mgr "$cmd" -v2c -c "$comm" -On "$R" "$@" 2>&1 || true; }
+out=$(v2 snmpwalk noif 1.3.6.1.2.1)
+echo "$out" | grep -q '\.1\.3\.6\.1\.2\.1\.1\.5\.0' && ! echo "$out" | grep -Eq '\.1\.3\.6\.1\.2\.1\.(2|31)\.' && ok "view NOIF: a walk steps over the excluded subtrees" || fail "view NOIF: $out"
+out=$(v2 snmpget noif 1.3.6.1.2.1.2.2.1.2.$lanidx)
+echo "$out" | grep -qi 'no such object' && ok "a hidden object does not exist" || fail "hidden object: $out"
+out=$(v2 snmpwalk lanonly 1.3.6.1.2.1.2.2.1)
+echo "$out" | grep -q "\.$lanidx = " && ! echo "$out" | grep -q "\.$spareidx = " && ok "wildcard view: one interface's row" || fail "view LANONLY: $out"
+out=$(v2 snmpwalk labcomm 1.3.6.1.6.3.16)
+echo "$out" | grep -qi 'no such\|no more' && ok "the VACM MIB is hidden without a view" || fail "VACM through labcomm: $out"
+out=$(erin snmpwalk $R 1.3.6.1.6.3.16)
+echo "$out" | grep -q 'cust-blue' && echo "$out" | grep -Eq 'STRING: "?ADM' && ! echo "$out" | grep -q 'rwcomm\|labcomm' && ok "snmpwalk of the VACM MIB shows groups, not communities" || fail "VACM MIB: $out"
+out=$(v2 snmpwalk bluecomm 1.3.6.1.2.1.2.2.1.2)
+echo "$out" | grep -q "\.$custidx = " && ! echo "$out" | grep -q "\.$lanidx = " && ok "community mapped to the VRF's context" || fail "context by community: $out"
+out=$(erin snmpwalk -n cust-blue $R 1.3.6.1.2.1.4.20.1.1)
+echo "$out" | grep -q '198\.18\.0\.1' && ! echo "$out" | grep -q '192\.0\.2\.1' && ok "SNMPv3 context of the VRF" || fail "context by name: $out"
+out=$(erin snmpget -n nowhere $R 1.3.6.1.2.1.1.5.0)
+echo "$out" | grep -qi 'unknown context\|bad context' && ok "an unknown context is reported as such" || fail "unknown context: $out"
+
+out=$(v2 snmpset labcomm 1.3.6.1.2.1.1.4.0 s evil)
+echo "$out" | grep -qi 'noAccess\|no access' && ok "SET with a read-only community refused" || fail "ro set: $out"
+out=$(erin snmpset $R 1.3.6.1.2.1.1.4.0 s 'ops@example.net' 1.3.6.1.2.1.31.1.1.1.18.$spareidx s 'spare port' 1.3.6.1.2.1.2.2.1.7.$spareidx i 2)
+sleep 1
+cli "show running-config" >/tmp/run.txt
+grep -q '^snmp-server contact ops@example.net' /tmp/run.txt && grep -q '^ description spare port' /tmp/run.txt && grep -q '^ shutdown' /tmp/run.txt && ok "snmpset of contact, ifAlias and ifAdminStatus is in the running configuration" || fail "set: $out $(cat /tmp/run.txt)"
+ip link show spare | grep -q 'state DOWN' && ! ip link show spare | grep -q '[<,]UP[,>]' && ok "ifAdminStatus down reached the kernel" || fail "spare is still up: $(ip link show spare)"
+cli "show archive" | grep -q 'snmp:erin' && ok "the archive names the SNMP user" || fail "archive: $(cli 'show archive')"
+grep -q 'ops@example.net' /tmp/mon.conf && fail "a SET was saved"
+ok "a SET is not saved"
+out=$(erin snmpset $R 1.3.6.1.2.1.2.2.1.7.$spareidx i 1)
+sleep 1
+ip link show spare | grep -q '[<,]UP[,>]' && ok "ifAdminStatus up" || fail "spare stayed down: $out"
+out=$(erin snmpset $R 1.3.6.1.2.1.1.4.0 s 'x
+username evil privilege 15 secret evilevil1')
+echo "$out" | grep -qi 'wrongValue' && ! cli "show running-config" | grep -q evil && ok "a line break cannot smuggle a command in" || fail "injection: $out"
+out=$(v2 snmpset aliasrw 1.3.6.1.2.1.2.2.1.7.$spareidx i 2)
+echo "$out" | grep -qi 'noAccess\|no access' && ok "SET outside the write view refused" || fail "write view: $out"
+out=$(v2 snmpset bluecomm 1.3.6.1.2.1.2.2.1.7.$lanidx i 2)
+echo "$out" | grep -qi 'noCreation' && ok "a VRF's manager cannot touch another VRF's interface" || fail "blue sets lan: $out"
+out=$(v2 snmpset rwcomm 1.3.6.1.2.1.4.1.0 i 2)
+echo "$out" | grep -qi 'notWritable' && ok "other objects are not writable" || fail "ipForwarding: $out"
+out=$(v2 snmpset rwcomm 1.3.6.1.2.1.1.5.0 s labmon 1.3.6.1.2.1.2.2.1.7.$spareidx i 7)
+echo "$out" | grep -qi 'wrongValue' && ok "one bad value refuses the whole request" || fail "bad value: $out"
+cli "show snmp view"; cli "show snmp group"; cli "show snmp context"
+
 # --- traps: coldStart at start, linkDown/linkUp in both versions
 ip link set spare down
 sleep 3
@@ -209,5 +283,21 @@ nft list table inet bgprouter_flow >/dev/null 2>&1 && fail "nft table left behin
 if mgr snmpget -v2c -c labcomm -t1 -r0 192.0.2.1 1.3.6.1.2.1.1.5.0 >/dev/null 2>&1; then fail "the agent still answers"; fi
 code=$(mgr wget -S -qO- http://prom:scrape-me@192.0.2.1:8080/metrics 2>&1 | grep -o 'HTTP/1.1 [0-9]*' | tail -1 || true)
 case "$code" in *404*) ok "removal: no flow table, no agent, metrics 404" ;; *) fail "metrics after removal: $code" ;; esac
+
+# --- a receiver alone, as on IOS: traps go out, the query port stays closed
+udp161() { cat /proc/net/udp /proc/net/udp6 | awk '{print $2}' | grep -q ':00A1$'; }
+seen=$(grep -c 'coldStart\|1.3.6.1.6.3.1.1.5.1' /tmp/traps.log)
+{ cat /tmp/base.conf; echo 'snmp-server host 192.0.2.2 traps version 2c trapcomm'; echo 'snmp-server enable traps snmp coldstart'; } >/tmp/mon.conf
+kill -HUP "$pid"
+for i in $(seq 20); do [ "$(grep -c 'coldStart\|1.3.6.1.6.3.1.1.5.1' /tmp/traps.log)" -gt "$seen" ] && break; sleep 1; done
+[ "$(grep -c 'coldStart\|1.3.6.1.6.3.1.1.5.1' /tmp/traps.log)" -gt "$seen" ] && ok "a trap without snmp-server community" || { cli "show snmp"; fail "no trap without a community"; }
+cli "show snmp" | grep -q 'Notifications only' || fail "show snmp does not say notifications only"
+udp161 && fail "UDP 161 is open without a community"
+if mgr snmpget -v2c -c trapcomm -t1 -r0 192.0.2.1 1.3.6.1.2.1.1.5.0 >/dev/null 2>&1; then fail "the receiver's community reads the router"; fi
+ok "its port is closed"
+echo 'snmp-server community labcomm ro 10' >>/tmp/mon.conf
+kill -HUP "$pid"
+for i in $(seq 20); do udp161 && break; sleep 1; done
+mgr snmpget -v2c -c labcomm -t2 -r2 192.0.2.1 1.3.6.1.2.1.1.5.0 >/dev/null && ok "a community opens it" || fail "no answer after adding a community"
 grep -E 'ERROR|panic' /tmp/router.log && fail "errors in the router log"
 echo "passed: $passed  failed: 0"

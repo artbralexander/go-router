@@ -57,6 +57,8 @@ type SSHUser struct {
 	Keys   []string `json:"keys,omitempty"`
 	// Privilege 1-14 makes the user's CLI read-only (mgmt.go); 0 means 15.
 	Privilege int `json:"privilege,omitempty"`
+	// View limits the user to a parser view (roles.go).
+	View string `json:"view,omitempty"`
 }
 
 var sshNameRE = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
@@ -339,6 +341,7 @@ func sshdConfigFor(c *SSHConfig, ls []sshListener, sig string) string {
 	w("UsePAM no")
 	w("X11Forwarding no")
 	w("AllowTcpForwarding no")
+	w("AllowStreamLocalForwarding no") // the API socket is not for programs on the client
 	w("AllowAgentForwarding no")
 	w("PrintMotd yes")
 	if c.LoginBanner {

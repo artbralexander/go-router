@@ -23,6 +23,7 @@ var vrrpBoot = time.Now()
 // VRRPTransition is one state change of a group.
 type VRRPTransition struct {
 	Time      time.Time `json:"time"`
+	Protocol  string    `json:"protocol,omitempty"` // "HSRP", or "" for VRRP
 	Interface string    `json:"interface"`
 	ID        int       `json:"id"`
 	Family    string    `json:"family"`
@@ -70,7 +71,7 @@ func (h *vrrpHA) record(s VRRPStatus, from string) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.hist = append(h.hist, VRRPTransition{Time: s.LastChange, Interface: s.Interface, ID: s.ID, Family: s.Family,
+	h.hist = append(h.hist, VRRPTransition{Time: s.LastChange, Protocol: s.Protocol, Interface: s.Interface, ID: s.ID, Family: s.Family,
 		VRF: s.VRF, From: from, To: s.State, Reason: s.Reason})
 	if len(h.hist) > vrrpHistoryLen {
 		h.hist = slices.Delete(h.hist, 0, len(h.hist)-vrrpHistoryLen)
@@ -87,15 +88,14 @@ func (h *vrrpHA) history() []VRRPTransition {
 // the reload delay, or the minimum delay after a fault.
 func (r *vrrpRun) holdFor(now time.Time) (time.Duration, string) {
 	d := r.m.ha.delay(r.cfg.Load().Interface)
-	var wait time.Duration
-	why := ""
-	if rest := vrrpBoot.Add(time.Duration(d.Reload) * time.Second).Sub(now); rest > 0 {
-		wait, why = rest, "vrrp delay reload"
+	wait, reloading := fhrpHold(now, d.Minimum, d.Reload, r.faulted.Load())
+	switch {
+	case wait <= 0:
+		return 0, ""
+	case reloading:
+		return wait, "vrrp delay reload"
 	}
-	if r.faulted.Load() && time.Duration(d.Minimum)*time.Second > wait {
-		wait, why = time.Duration(d.Minimum)*time.Second, "vrrp delay minimum"
-	}
-	return wait, why
+	return wait, "vrrp delay minimum"
 }
 
 // hold waits out the delays, in state Init.
@@ -108,31 +108,14 @@ func (r *vrrpRun) hold(ctx context.Context) error {
 	r.publish(func(s *VRRPStatus) {
 		s.State, s.Reason, s.MasterAddr = "Init", fmt.Sprintf("%s: %s", why, wait.Round(time.Second)), ""
 	})
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(wait):
-		return nil
-	}
+	return fhrpWait(ctx, wait)
 }
 
 // becoming runs the transition hook before the group takes its addresses.
-func (r *vrrpRun) becoming() {
-	r.master.Store(true)
-	if f := r.m.ha.onTransition; f != nil {
-		f(r.cfg.Load().SyncGroup, true)
-	}
-}
+func (r *vrrpRun) becoming() { r.took(&r.m.ha, r.cfg.Load().SyncGroup) }
 
 // resigned runs the transition hook after the group gave its addresses up.
-func (r *vrrpRun) resigned() {
-	if !r.master.Swap(false) {
-		return
-	}
-	if f := r.m.ha.onTransition; f != nil {
-		f(r.cfg.Load().SyncGroup, false)
-	}
-}
+func (r *vrrpRun) resigned() { r.gave(&r.m.ha, r.cfg.Load().SyncGroup) }
 
 // groupMaster tells whether a group of the sync group ("": any group) holds its addresses.
 func (m *vrrpManager) groupMaster(syncGroup string) bool {
@@ -162,7 +145,17 @@ type vrrpSplit struct {
 	events int
 }
 
-func (d *vrrpSplit) foreign(now time.Time, window time.Duration, r *vrrpRun, from netip.Addr) {
+// fhrpNamed is a group of either protocol, for the log.
+type fhrpNamed interface {
+	logName() (proto string, attrs []any)
+}
+
+func (r *vrrpRun) logName() (string, []any) {
+	g := r.cfg.Load()
+	return "VRRP", []any{"interface", g.Interface, "group", g.ID, "family", g.Family}
+}
+
+func (d *vrrpSplit) foreign(now time.Time, window time.Duration, r fhrpNamed, from netip.Addr) {
 	if d.last.IsZero() || now.Sub(d.last) > window {
 		d.n = 0
 	}
@@ -172,29 +165,33 @@ func (d *vrrpSplit) foreign(now time.Time, window time.Duration, r *vrrpRun, fro
 		d.active = true
 		d.events++
 		if r != nil {
-			g := r.cfg.Load()
-			slog.Warn("VRRP split brain: another master advertises while this router is master",
-				"interface", g.Interface, "group", g.ID, "family", g.Family, "other", from)
+			proto, attrs := r.logName()
+			slog.Warn(proto+" split brain: another master advertises while this router is master", append(attrs, "other", from)...)
 		}
 	}
 }
 
-func (d *vrrpSplit) tick(now time.Time, window time.Duration, r *vrrpRun) {
+func (d *vrrpSplit) tick(now time.Time, window time.Duration, r fhrpNamed) {
 	if d.active && now.Sub(d.last) > window {
 		d.active, d.n = false, 0
 		if r != nil {
-			g := r.cfg.Load()
-			slog.Info("VRRP split brain over", "interface", g.Interface, "group", g.ID, "family", g.Family)
+			proto, attrs := r.logName()
+			slog.Info(proto+" split brain over", attrs...)
 		}
 	}
 }
 
-// vrrpVirtual tells whether a is a virtual address of a VRRP group. NAT leaves
+// vrrpVirtual tells whether a is a virtual address of a VRRP or HSRP group. NAT leaves
 // such an address to VRRP (nat.go): the master holds it, and a proxy ARP entry
 // on the backup would answer for it too.
 func vrrpVirtual(c *Config, a netip.Addr) bool {
 	for i := range c.VRRP {
 		if slices.Contains(c.VRRP[i].virtual(), a) {
+			return true
+		}
+	}
+	for i := range c.HSRP {
+		if slices.Contains(c.HSRP[i].virtual(c.hsrpV2(c.HSRP[i].Interface)), a) {
 			return true
 		}
 	}

@@ -235,7 +235,7 @@ type pfx6 struct {
 func appendPrefix6(b []byte, p netip.Prefix, opts uint8, field uint16) []byte {
 	b = append(b, byte(p.Bits()), opts)
 	b = binary.BigEndian.AppendUint16(b, field)
-	a := p.Masked().Addr().As16()
+	a := afAddr16(p.Masked().Addr()) // ospf6_af.go
 	return append(b, a[:(p.Bits()+31)/32*4]...)
 }
 
@@ -318,7 +318,7 @@ func decodeNetwork6LSA(b []byte) (routers []uint32) {
 
 func encodeLink6LSA(prio uint8, opts uint32, ll netip.Addr, prefixes []netip.Prefix) []byte {
 	b := binary.BigEndian.AppendUint32(nil, uint32(prio)<<24|opts&0xffffff)
-	a := ll.As16()
+	a := afAddr16(ll)
 	b = append(b, a[:]...)
 	b = binary.BigEndian.AppendUint32(b, uint32(len(prefixes)))
 	for _, p := range prefixes {
@@ -428,7 +428,7 @@ func encodeExternal6LSA(p netip.Prefix, metric uint32, e2 bool, fwd netip.Addr) 
 	b := binary.BigEndian.AppendUint32(nil, flags<<24|metric&0xffffff)
 	b = appendPrefix6(b, p, 0, 0)
 	if fwd.IsValid() {
-		a := fwd.As16()
+		a := afAddr16(fwd)
 		b = append(b, a[:]...)
 	}
 	return b

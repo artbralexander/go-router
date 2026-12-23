@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -31,6 +30,7 @@ type VRRPStatus struct {
 	Preempt           bool              `json:"preempt"`
 	PreemptDelay      int               `json:"preempt_delay,omitempty"`
 	AdvertiseMS       int               `json:"advertise_ms"`
+	Version           int               `json:"version"` // 2 or 3
 	MasterAddr        string            `json:"master_address,omitempty"`
 	MasterAdvertMS    int               `json:"master_advertise_ms,omitempty"`
 	Local             string            `json:"local_address,omitempty"`
@@ -48,6 +48,8 @@ type VRRPStatus struct {
 	SplitBrain     bool `json:"split_brain,omitempty"`
 	SplitBrains    int  `json:"split_brains,omitempty"`
 	SyncSplitBrain bool `json:"sync_split_brain,omitempty"`
+	// Protocol is "HSRP" for the HSRP groups in "show redundancy" (hsrp_run.go).
+	Protocol string `json:"protocol,omitempty"`
 }
 
 type VRRPTrackStatus struct {
@@ -62,10 +64,8 @@ type vrrpRun struct {
 	cfg        atomic.Pointer[VRRPGroup] // replaced in place for settings that need no restart
 	vrf        string
 	mainLocal6 bool // an IPv6 address of the global table that a VRF's prefix overlaps
-	cancel     context.CancelFunc
-	done       chan struct{}
-	master     atomic.Bool // holds the addresses (set before the transition hook runs)
-	faulted    atomic.Bool // the last serve failed: "vrrp delay minimum" applies
+	v2         bool // VRRPv2 (vrrp2.go)
+	fhrpRun
 
 	mu sync.Mutex
 	st VRRPStatus
@@ -80,14 +80,13 @@ type vrrpManager struct {
 
 	mu     sync.Mutex
 	groups map[string]*vrrpRun
-	sysctl *vrrpSysctls
 
 	ha vrrpHA // delays, transition hook, history (vrrp_ha.go)
 }
 
 func newVRRPManager(ctx context.Context, trackUp func(int) bool) *vrrpManager {
 	return &vrrpManager{ctx: ctx, trackUp: trackUp, serve: vrrpServe, retry: time.Second,
-		groups: map[string]*vrrpRun{}, sysctl: newVRRPSysctls()}
+		groups: map[string]*vrrpRun{}}
 }
 
 // vrrpHard tells whether two versions of a group differ in what needs the group
@@ -107,19 +106,16 @@ func (m *vrrpManager) configure(c *Config) {
 	}
 	m.ha.configure(c)
 	m.mu.Lock()
-	var stop []*vrrpRun
+	var stop []*fhrpRun
 	for k, r := range m.groups {
 		g := want[k]
-		if g == nil || vrrpHard(r.cfg.Load(), g) || r.vrf != c.interfaceVRF(g.Interface) || r.mainLocal6 != vrrpOverlaps6(c, g) {
-			stop = append(stop, r)
+		if g == nil || vrrpHard(r.cfg.Load(), g) || r.vrf != c.interfaceVRF(g.Interface) || r.mainLocal6 != vrrpOverlaps6(c, g) || r.v2 != vrrpV2(c, g) {
+			stop = append(stop, &r.fhrpRun)
 			delete(m.groups, k)
 		}
 	}
 	m.mu.Unlock()
-	for _, r := range stop {
-		r.cancel()
-		<-r.done
-	}
+	stopRuns(stop)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for k, g := range want {
@@ -130,7 +126,8 @@ func (m *vrrpManager) configure(c *Config) {
 			}
 			continue
 		}
-		r := &vrrpRun{m: m, vrf: c.interfaceVRF(g.Interface), mainLocal6: vrrpOverlaps6(c, g), done: make(chan struct{})}
+		r := &vrrpRun{m: m, vrf: c.interfaceVRF(g.Interface), mainLocal6: vrrpOverlaps6(c, g), v2: vrrpV2(c, g)}
+		r.done = make(chan struct{})
 		r.cfg.Store(g)
 		var ctx context.Context
 		ctx, r.cancel = context.WithCancel(m.ctx)
@@ -149,19 +146,13 @@ func sameVRRP(a, b *VRRPGroup) bool {
 // stop ends every group: a master resigns (priority 0) and removes its addresses.
 func (m *vrrpManager) stop() {
 	m.mu.Lock()
-	rs := make([]*vrrpRun, 0, len(m.groups))
+	rs := make([]*fhrpRun, 0, len(m.groups))
 	for _, r := range m.groups {
-		rs = append(rs, r)
+		rs = append(rs, &r.fhrpRun)
 	}
 	m.groups = map[string]*vrrpRun{}
 	m.mu.Unlock()
-	for _, r := range rs {
-		r.cancel()
-	}
-	for _, r := range rs {
-		<-r.done
-	}
-	m.sysctl.restoreAll()
+	stopRuns(rs)
 }
 
 func (r *vrrpRun) loop(ctx context.Context) {
@@ -172,23 +163,9 @@ func (r *vrrpRun) loop(ctx context.Context) {
 		<-ctx.Done()
 		return
 	}
-	for ctx.Err() == nil {
-		err := r.m.serve(ctx, r)
-		if ctx.Err() != nil {
-			return
-		}
-		reason := "stopped"
-		if err != nil {
-			reason = err.Error()
-		}
-		r.faulted.Store(true)
+	r.supervise(ctx, r.m.retry, func() error { return r.m.serve(ctx, r) }, func(reason string) {
 		r.publish(func(s *VRRPStatus) { s.State, s.Reason, s.MasterAddr = "Fault", reason, "" })
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(r.m.retry):
-		}
-	}
+	})
 }
 
 // publish changes the status and logs state changes.
@@ -303,6 +280,10 @@ func (m *vrrpManager) status(vrf string) []VRRPStatus {
 		s.Description, s.Priority, s.Preempt, s.PreemptDelay = g.Description, g.priority(), !g.NoPreempt, g.PreemptDelay
 		s.AdvertiseMS, s.VirtualMAC, s.SyncGroup = int(g.advertInterval()/time.Millisecond), g.VirtualMAC, g.SyncGroup
 		s.Tracks = r.trackStatus()
+		s.Version = 3
+		if r.v2 {
+			s.Version = 2
+		}
 		if m.ha.syncSplit != nil && m.ha.syncSplit(g.SyncGroup) {
 			s.SyncSplitBrain = true
 		}
@@ -343,35 +324,23 @@ func compareIfnames(a, b string) int {
 // address inside a prefix of an interface in a VRF: its local route must then
 // move behind the VRF lookup (see vrrp_linux.go).
 func vrrpOverlaps6(c *Config, g *VRRPGroup) bool {
-	if !g.v6() || c.interfaceVRF(g.Interface) != "" {
-		return false
-	}
-	for _, vip := range g.virtual() {
-		if vip.IsLinkLocalUnicast() {
-			continue
-		}
-		for _, ic := range c.Interfaces {
-			if ic.VRF == "" {
-				continue
-			}
-			for _, s := range ic.Addresses {
-				if p, err := netip.ParsePrefix(s); err == nil && p.Contains(vip) {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return g.v6() && overlapsVRF6(c, g.Interface, g.virtual())
 }
 
-// vrrpSysctls sets arp_ignore and arp_announce on the parents of virtual-MAC
-// groups (otherwise the parent answers ARP for the virtual address with its own
-// MAC) and puts the old values back when the last such group stops.
+// vrrpV2 tells whether a group speaks VRRPv2.
+func vrrpV2(c *Config, g *VRRPGroup) bool { return c.VRRPVersion == 2 && !g.v6() }
+
+// vrrpSysctls sets arp_ignore and arp_announce on the interfaces of groups with a
+// virtual MAC (otherwise the interface answers ARP for the virtual address, or asks
+// with it, with its own MAC) and puts the old values back when the last such group,
+// of VRRP or HSRP, gives them up.
 type vrrpSysctls struct {
 	mu    sync.Mutex
 	users map[string]int
 	saved map[string][2]string
 }
+
+var fhrpSysctls = newVRRPSysctls()
 
 func newVRRPSysctls() *vrrpSysctls {
 	return &vrrpSysctls{users: map[string]int{}, saved: map[string][2]string{}}
@@ -415,26 +384,6 @@ func (s *vrrpSysctls) release(dev string) {
 			_ = writeSysctl("net/ipv4/conf/"+dev+"/arp_announce", v[1])
 		}
 		delete(s.saved, dev)
-	}
-}
-
-func (s *vrrpSysctls) restoreAll() {
-	s.mu.Lock()
-	devs := make([]string, 0, len(s.users))
-	for d := range s.users {
-		devs = append(devs, d)
-	}
-	s.mu.Unlock()
-	for _, d := range devs {
-		for range 1000 {
-			s.mu.Lock()
-			n := s.users[d]
-			s.mu.Unlock()
-			if n == 0 {
-				break
-			}
-			s.release(d)
-		}
 	}
 }
 

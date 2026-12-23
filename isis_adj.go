@@ -375,6 +375,12 @@ func (s *ISIS) recvLANHello(c *isisCircuit, level int, b []byte, mac net.Hardwar
 			}
 		}
 	}
+	if (old == adjUp) != (a.state == adjUp) {
+		// even when the DIS stays: its pseudonode LSP lists the neighbors
+		s.markDirty()
+		s.markSPF()
+		c.ls[level].csnpAt = time.Time{} // if we are the DIS: what the new neighbor lacks, or has for us
+	}
 	if old != a.state || changed {
 		s.elect(c, level)
 	}

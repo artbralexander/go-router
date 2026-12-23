@@ -673,6 +673,7 @@ var diffKnown = []struct{ match, has, why string }{
 	{`interface \d+\.\d+\.\d+\.\d+ / `, "", "an interface named by its address, from old JSON files, cannot be typed (TestDiffAddressSelectorCannotBeCreated)"},
 	{`docs/interfaces\.md#\d+: .*ip address 192\.168\.1\.1 255\.255\.255\.0: removed and typed again`, "secondary", "without the primary address the first secondary becomes the primary, which the address typed again replaces"},
 	{`docs/configuration\.md#\d+: .*ipv6 dhcp client pd: removed and typed again`, "ipv6 dhcp client pd", "\"no ipv6 dhcp client pd\" takes the \"ipv6 address autoconfig\" that it implied"},
+	{`docs/configuration\.md#\d+: ipv6 router ospf \d+ / area \S+ nssa no-summary default-information-originate: "no area`, "nssa no-summary default-information-originate", "\"no\" with options removes the options and keeps the area's type, as documented"},
 	{`docs/firewall\.md#\d+: (order of|typed in differs)`, "zone-pair", "the zones come back in the order they were typed: the same firewall"},
 }
 
@@ -906,7 +907,7 @@ func ownNo(b *cfgLine, line string) bool {
 
 // areaOptionsRE: "no" with the options of a stub area or NSSA removes the options and
 // keeps the area's type, as on IOS (negateAreaOptions).
-var areaOptionsRE = regexp.MustCompile(`^(area \S+ (?:stub|nssa)) (?:no-|default-information-originate)`)
+var areaOptionsRE = regexp.MustCompile(`^(area \S+ (?:stub|nssa)) (?:no-|default-|metric)`)
 
 // without returns the configuration text with one line of a block gone, together with
 // the lines that go with it, and those lines.

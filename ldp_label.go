@@ -99,7 +99,7 @@ func (l *LDP) setAllocation(a *ldpAllocConf) {
 }
 
 // ldpEligibleProtos lists the protocols whose routes are FECs.
-var ldpEligibleProtos = []string{"connected", "static", "ospf", "isis", "rip"}
+var ldpEligibleProtos = []string{"connected", "static", "ospf", "ospf6", "isis", "rip"} // ospf6: OSPFv3's IPv4 routes
 
 // ldpFECPaths is the label forwarding of one FEC: per path the label the
 // neighbor bound, or pop and forward unlabelled when it bound none.

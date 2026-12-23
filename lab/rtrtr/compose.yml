@@ -1,0 +1,27 @@
+name: rtrtrlab
+# RTRTR 0.3.3 (the image is pinned by its digest) reads its records from a file of this lab:
+# nothing is fetched from the Internet. The network has no way out either.
+services:
+  go:
+    image: bgplab-gorouter
+    container_name: rtrtr-go
+    cap_add: [NET_ADMIN, NET_RAW, SYS_ADMIN]
+    entrypoint: ["bgprouter","-config","/etc/bgprouter/config.cfg"]
+    volumes: ["./go.cfg:/etc/bgprouter/config.cfg:ro"]
+    networks: {n1: {ipv4_address: "10.87.1.2"}}
+  cust:
+    image: quay.io/frrouting/frr:10.2.1
+    container_name: rtrtr-cust
+    privileged: true
+    volumes: ["./daemons:/etc/frr/daemons","./cust.conf:/etc/frr/frr.conf","../vtysh.conf:/etc/frr/vtysh.conf"]
+    networks: {n1: {ipv4_address: "10.87.1.20"}}
+  cache:
+    image: nlnetlabs/rtrtr@sha256:da362911f337c677dce8a70be3f5d0618cc44bec131529ff01d03c3286e0a542
+    container_name: rtrtr-cache
+    command: ["-c","/etc/lab/rtrtr.conf"]
+    volumes: ["./rtrtr.conf:/etc/lab/rtrtr.conf:ro","./work:/work:ro"]
+    networks: {n1: {ipv4_address: "10.87.1.40"}}
+networks:
+  n1:
+    internal: true
+    ipam: {config: [{subnet: "10.87.1.0/24"}]}

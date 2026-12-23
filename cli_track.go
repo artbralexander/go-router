@@ -12,9 +12,12 @@ import (
 func ipSLAShowNode() *cliNode {
 	return kw("sla", "IP Service Level Agreement operations",
 		kw("statistics", "Latest results of the operations",
-			param("<1-2147483647>", "Operation number").do(func(c *cliCtx, a []string) error { return c.showIPSLAStats(atoi(a[0])) }),
-		).do(func(c *cliCtx, _ []string) error { return c.showIPSLAStats(0) }),
-		kw("summary", "One line per operation").do(func(c *cliCtx, _ []string) error { return c.showIPSLASummary() }))
+			slaNumber(func(c *cliCtx, id int) error { return c.showIPSLAStats(id, false) },
+				kw("details", "With the packets of the last operation").do(func(c *cliCtx, a []string) error { return c.showIPSLAStats(atoi(a[0]), true) })),
+			kw("details", "With the packets of the last operation").do(func(c *cliCtx, _ []string) error { return c.showIPSLAStats(0, true) }),
+			kw("aggregated", "Statistics by hour", slaNumber((*cliCtx).showIPSLAAggregated)).do(func(c *cliCtx, _ []string) error { return c.showIPSLAAggregated(0) }),
+		).do(func(c *cliCtx, _ []string) error { return c.showIPSLAStats(0, false) }),
+		kw("summary", "One line per operation").do(func(c *cliCtx, _ []string) error { return c.showIPSLASummary() })).with(slaShowNodes()...)
 }
 
 func trackShowNode() *cliNode {
@@ -24,7 +27,7 @@ func trackShowNode() *cliNode {
 	).do(func(c *cliCtx, _ []string) error { return c.showTrack(0) })
 }
 
-func (c *cliCtx) showIPSLAStats(only int) error {
+func (c *cliCtx) showIPSLAStats(only int, details bool) error {
 	var st []SLAStatus
 	if err := c.get("/api/ip-sla", &st); err != nil {
 		return err
@@ -40,7 +43,13 @@ func (c *cliCtx) showIPSLAStats(only int) error {
 		if s.VRF != "" {
 			fmt.Fprintf(c.out, ", vrf %s", s.VRF)
 		}
+		if s.Port != 0 {
+			fmt.Fprintf(c.out, ", port %d", s.Port)
+		}
 		fmt.Fprintln(c.out)
+		if s.Tag != "" {
+			fmt.Fprintf(c.out, "        Tag: %s\n", s.Tag)
+		}
 		if s.Code == slaOK || s.Code == slaOverThreshold {
 			fmt.Fprintf(c.out, "        Latest RTT: %d milliseconds\n", s.LatestRTT)
 		} else {
@@ -55,6 +64,8 @@ func (c *cliCtx) showIPSLAStats(only int) error {
 		if s.Detail != "" {
 			fmt.Fprintf(c.out, "Latest error: %s\n", s.Detail)
 		}
+		c.slaJitterText(s.Latest, details)
+		c.slaPathText(s.Path)
 		fmt.Fprintf(c.out, "Number of successes: %d\n", s.Successes)
 		fmt.Fprintf(c.out, "Number of failures: %d\n", s.Failures)
 		fmt.Fprintf(c.out, "Operation state: %s\n", s.State)

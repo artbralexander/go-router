@@ -40,6 +40,7 @@ type aaaResult struct {
 	Method  string // the method that answered: "local", "group NAME (server)", "none"
 	Priv    int    // privilege granted, when HasPriv
 	HasPriv bool
+	View    string // parser view the server names (cli-view-name)
 	Msg     string
 }
 
@@ -352,6 +353,9 @@ func (e *aaaEngine) tacacsAuthorize(ctx context.Context, g AAAGroup, q aaaReques
 			for _, a := range resp.Args {
 				if p, ok := avPrivLevel(a); ok {
 					r.Priv, r.HasPriv = p, true
+				}
+				if v := avViewName(a); v != "" {
+					r.View = v
 				}
 			}
 			return r, nil
