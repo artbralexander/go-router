@@ -345,7 +345,7 @@ func (c *cliCtx) showBGPSummary(fams ...string) error {
 	_ = c.get("/api/bgp/rib", &rib)
 	sys := c.bgpSystem()
 	if len(fams) == 0 {
-		fams = []string{"ipv4-unicast", "ipv6-unicast", "ipv4-labeled-unicast", "ipv6-labeled-unicast", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "l2vpn-evpn", "l2vpn-vpls"}
+		fams = []string{"ipv4-unicast", "ipv6-unicast", "ipv4-labeled-unicast", "ipv6-labeled-unicast", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "l2vpn-evpn", "l2vpn-vpls", "link-state"}
 	}
 	printed := false
 	for _, fam := range fams {
@@ -478,6 +478,9 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 		if n.Oversize > 0 {
 			fmt.Fprintf(c.out, "    Routes not advertised (attributes too large for a message): %d\n", n.Oversize)
 		}
+		if n.LSIgnored > 0 {
+			fmt.Fprintf(c.out, "    Malformed link-state routes ignored: %d\n", n.LSIgnored)
+		}
 		fmt.Fprintf(c.out, "  Address families configured: %s\n", orNone(n.Configured))
 		if n.State == "Established" {
 			fmt.Fprintf(c.out, "  Address families negotiated: %s\n", orNone(n.Families))
@@ -537,6 +540,9 @@ func bgpStatus(r BGPRouteStatus, rejected bool) string {
 // showBGP prints the BGP table of one family; from limits to paths learned
 // from that neighbor ("show ip bgp neighbors A routes").
 func (c *cliCtx) showBGP(fam, from string) error {
+	if fam == "link-state" {
+		return c.showBGPLS("", from, false) // cli_bgpls.go
+	}
 	var rib []BGPRouteStatus
 	if err := c.get("/api/bgp/rib", &rib); err != nil {
 		return err
@@ -577,6 +583,10 @@ func (c *cliCtx) showBGPAdj(fam, addr, kind string) error {
 // (nbr), VPN families show the label and the extended communities instead of the weight:
 // whether the other side uses a VPN route depends on its route targets.
 func (c *cliCtx) showBGPTable(fam, from string, rib []BGPRouteStatus, nbr bool) error {
+	if fam == "link-state" {
+		c.showBGPLSTable(slices.DeleteFunc(rib, func(r BGPRouteStatus) bool { return r.Family != fam })) // cli_bgpls.go
+		return nil
+	}
 	// A best BGP path that lost to another protocol in the routing table is "r" (RIB-failure).
 	// That applies to unicast paths only, checked against the table of the instance shown.
 	// VPN paths are never installed as they are (they are imported into VRFs), and a VPN

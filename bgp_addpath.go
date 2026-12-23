@@ -43,7 +43,7 @@ func (p *Peer) addPathCaps() map[afiSafi]uint8 {
 	}
 	out := map[afiSafi]uint8{}
 	for _, f := range p.families {
-		if f.isPrefix() {
+		if f.takesAddPath() {
 			out[f] = m
 		}
 	}
@@ -53,7 +53,7 @@ func (p *Peer) addPathCaps() map[afiSafi]uint8 {
 // negotiateAddPath fixes, per family, whether we receive and/or send path identifiers.
 func (s *session) negotiateAddPath(mine, theirs map[afiSafi]uint8) {
 	for f := range s.families {
-		if !f.isPrefix() {
+		if !f.takesAddPath() {
 			continue
 		}
 		if mine[f]&addPathRX != 0 && theirs[f]&addPathTX != 0 {

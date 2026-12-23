@@ -108,6 +108,10 @@ func (c *Config) validateVRFIGPs() error {
 			}
 			return nil
 		}
+		if in.OSPF != nil && in.OSPF.LinkState != nil || in.OSPF6 != nil && in.OSPF6.LinkState != nil || in.OSPF6v4 != nil && in.OSPF6v4.LinkState != nil ||
+			in.ISIS != nil && in.ISIS.LinkState != nil {
+			return check(errLSVRF) // bgp_ls.go
+		}
 		if o := in.OSPF; o != nil {
 			if err := check(validateOSPFBase(o)); err != nil {
 				return err

@@ -501,6 +501,7 @@ type ISISConfig struct {
 	Interfaces     []ISISIfaceConf `json:"interfaces"`
 	// RedistOptions: per protocol "metric N" and "route-map NAME" (protocols area, isis_redist.go).
 	RedistOptions map[string]IGPRedist `json:"redistribute_options,omitempty"`
+	LinkState     *LSDistribute        `json:"distribute_link_state,omitempty"`             // bgp_ls.go
 	RedistLevels  map[string]string    `json:"redistribute_levels,omitempty"`               // protocol -> level-1|level-2|level-1-2 (isis_levels.go)
 	LeakRouteMap  string               `json:"leak_level2_into_level1_route_map,omitempty"` // filters the L2-into-L1 leak (isis_levels.go)
 }
@@ -825,6 +826,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateIGPOptions(c); err != nil { // protocols area (igp_policy.go)
+		return err
+	}
+	if err := validateLinkState(c); err != nil { // bgp_ls.go
 		return err
 	}
 	if err := validateIGPGR(c); err != nil { // IGP graceful restart (igp_gr.go)
