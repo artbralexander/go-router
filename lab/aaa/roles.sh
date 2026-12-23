@@ -12,8 +12,8 @@ as() {
 says() { n=$1 u=$2 x=$3; shift 3; as "$u" "$@" >/tmp/as.out; if grep -Eq -- "$x" /tmp/as.out; then ok "$n"; else bad "$n"; head -30 /tmp/as.out; fi; }
 hides() { n=$1 u=$2 x=$3; shift 3; as "$u" "$@" >/tmp/as.out; if ! grep -Eq -- "$x" /tmp/as.out && [ -s /tmp/as.out ]; then ok "$n"; else bad "$n"; head -30 /tmp/as.out; fi; }
 # sock USER CURLARGS...: a request to the API socket by a process of that user, past the CLI program
-sock() { u=$1; shift; su -s /bin/sh "$u" -c "curl -s -o /tmp/sock.$u -w '%{http_code}' -H 'X-Requested-With: x' --unix-socket /run/bgprouter/api.sock $*"; }
-denied() { n=$1; shift; c=$(sock "$@"); if [ "$c" = 403 ]; then ok "$n"; else bad "$n (HTTP $c)"; head -c 300 /tmp/sock.$1; fi; }
+sock() { u=$1; shift; su -s /bin/sh "$u" -c "curl -s -o /tmp/sock.$u -w '%{http_code}' -H 'X-Requested-With: bgprouter' --unix-socket /run/bgprouter/api.sock $*"; }
+denied() { n=$1; shift; c=$(sock "$@"); if [ "$c" = 403 ] && grep -Eq "limited to the commands of|does not belong to an authorized CLI session" /tmp/sock.$1; then ok "$n"; else bad "$n (HTTP $c)"; head -c 300 /tmp/sock.$1; fi; }
 
 echo "== views and levels over SSH =="
 {
@@ -43,13 +43,13 @@ says "olga is in her view" olga "Current view is 'OPERATOR'" "show parser view"
 says "a command of the view" olga "bgprouter" "show version"
 hides "help does not show the others" olga "^ +(reload|copy|write|clear) " "?"
 says "a command outside is refused" olga "Invalid input" "clear counters"
-says "configuration: a permitted line" olga "aaalab" "configure terminal" "interface d0" "description set-by-olga" "end"
+hides "configuration: a permitted line" olga "Invalid|denied|rejected" "configure terminal" "interface d0" "description set-by-olga" "end"
 check "it is in the configuration" sh -c 'bgprouter cli -c "show running-config" | grep -q "description set-by-olga"'
 says "configuration: another line is refused" olga "Invalid input" "configure terminal" "interface d0" "ip address 10.7.0.1 255.255.255.0" "end"
 says "configuration: another block is refused" olga "Invalid input" "configure terminal" "username evil secret evil1234" "end"
 check "nothing of it is in the configuration" sh -c '! bgprouter cli -c "show running-config" | grep -Eq "evil|10\.7\.0\.1"'
 hides "her show running-config has her lines only" olga "username|radius|hostname|ip address" "show running-config"
-says "enable asks for the password" olga "[Pp]assword|denied" "enable" "wrong-password" "show parser view"
+says "enable with a wrong password" olga "% (aborted|Bad secrets)" "enable" "wrong-password"
 says "and leaves the view with it" olga "Current view is 'root'" "enable" "enablepw1" "show parser view"
 says "level 7: a command given to it" seven "\[OK\]" "write memory"
 says "level 7: and no more" seven "Invalid input" "clear counters"
@@ -86,12 +86,13 @@ check "the socket is not forwarded over SSH" sh -c "! (ip netns exec mgr timeout
 
 echo "== the web API in a view =="
 run() { # run USER:PW LINES-JSON
-	ip netns exec out curl -s -m 20 -u "$1" -H 'X-Requested-With: x' -d "{\"lines\":[$2]}" http://10.8.0.1:8080/api/cli/run
+	ip netns exec out curl -s -m 20 -u "$1" -H 'X-Requested-With: bgprouter' -d "{\"lines\":[$2]}" http://10.8.0.1:8080/api/cli/run
 }
-code() { ip netns exec out curl -s -m 20 -o /dev/null -w '%{http_code}' -u "$1" -H 'X-Requested-With: x' "http://10.8.0.1:8080$2"; }
+code() { ip netns exec out curl -s -m 20 -o /dev/null -w '%{http_code}' -u "$1" -H 'X-Requested-With: bgprouter' "http://10.8.0.1:8080$2"; }
 run radview:viewpw '"show version"' >/tmp/run.out
 check "RADIUS names the view: a permitted command" grep -q bgprouter /tmp/run.out
 run radview:viewpw '"show parser view","clear logging","configure terminal","hostname pwned"' >/tmp/run.out
+cat /tmp/run.out
 check "the lines are decided on" sh -c 'grep -q OPERATOR /tmp/run.out && grep -q "Invalid input" /tmp/run.out && grep -q "\"failed\": *true" /tmp/run.out'
 for p in /api/config/ios /api/config /api/system /api/logging /metrics; do
 	c=$(code radview:viewpw $p)

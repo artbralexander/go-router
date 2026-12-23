@@ -193,7 +193,7 @@ echo "$out" | grep -q "\.$lanidx = " && ! echo "$out" | grep -q "\.$spareidx = "
 out=$(v2 snmpwalk labcomm 1.3.6.1.6.3.16)
 echo "$out" | grep -qi 'no such\|no more' && ok "the VACM MIB is hidden without a view" || fail "VACM through labcomm: $out"
 out=$(erin snmpwalk $R 1.3.6.1.6.3.16)
-echo "$out" | grep -q 'cust-blue' && echo "$out" | grep -q '"ADM"' && ! echo "$out" | grep -q 'rwcomm\|labcomm' && ok "snmpwalk of the VACM MIB shows groups, not communities" || fail "VACM MIB: $out"
+echo "$out" | grep -q 'cust-blue' && echo "$out" | grep -Eq 'STRING: "?ADM' && ! echo "$out" | grep -q 'rwcomm\|labcomm' && ok "snmpwalk of the VACM MIB shows groups, not communities" || fail "VACM MIB: $out"
 out=$(v2 snmpwalk bluecomm 1.3.6.1.2.1.2.2.1.2)
 echo "$out" | grep -q "\.$custidx = " && ! echo "$out" | grep -q "\.$lanidx = " && ok "community mapped to the VRF's context" || fail "context by community: $out"
 out=$(erin snmpwalk -n cust-blue $R 1.3.6.1.2.1.4.20.1.1)

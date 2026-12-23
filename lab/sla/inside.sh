@@ -57,7 +57,7 @@ ip -n mid addr add 2001:db8:2::2/64 dev m2 nodad
 # one in five of port 5010 is lost on the way there, one in five of port 5020 on the way back
 ip netns exec mid nft -f - <<'X' || { echo "FAIL: this kernel cannot count packets in nftables (numgen)"; exit 2; }
 table inet loss {
-  chain fwd {
+  chain transit {
     type filter hook forward priority 0;
     iifname "m1" udp dport 5010 numgen inc mod 5 == 4 counter drop
     iifname "m2" udp sport 5020 numgen inc mod 5 == 4 counter drop
