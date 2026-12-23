@@ -297,6 +297,11 @@ func (c *acmeClient) connect(ctx context.Context) error {
 	return nil
 }
 
+// acmeNonceTries is how often one request is sent when the server refuses its nonce. Each
+// answer brings a new one, and giving up in the middle of an order makes the next attempt
+// wait ten minutes: with a CA behind several servers a few refusals in a row are normal.
+const acmeNonceTries = 12
+
 // post sends a signed request. payload nil is POST-as-GET. A refused nonce is replaced
 // and the request sent again, as RFC 8555 6.5 asks.
 func (c *acmeClient) post(ctx context.Context, u string, payload any, accept string) (*http.Response, []byte, error) {
@@ -337,7 +342,7 @@ func (c *acmeClient) post(ctx context.Context, u string, payload any, accept str
 			return resp, b, nil
 		}
 		p := acmeParseProblem(resp.StatusCode, b, retryAfter(resp.Header.Get("Retry-After"), time.Now()))
-		if p.kind() != "badNonce" || try == 5 {
+		if p.kind() != "badNonce" || try == acmeNonceTries-1 {
 			return nil, nil, p
 		}
 	}
