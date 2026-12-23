@@ -42,7 +42,8 @@ ip access-list standard LAN
 ip nat inside source list LAN interface eth0 overload
 ip nat inside source static tcp 10.0.0.6 80 interface eth0 8080
 ip nat port-mapping limit host 4
-firewall input-policy drop
+firewall
+ input-policy drop
 EOC
 start() { bgprouter -config /tmp/r.conf >>/tmp/r.log 2>&1 & pid=$!; wait_router; }
 stop() { kill $1 $pid; wait $pid 2>/dev/null; }

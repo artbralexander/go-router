@@ -88,7 +88,7 @@ outside port, so that STUN and similar methods see the port that works.
 ## Who is answered
 
 - The sockets are bound to the inside interface: nothing from another interface or VRF
-  reaches them. `firewall input-policy drop` needs no rule of yours; the accept rules
+  reaches them. `input-policy drop` in the firewall needs no rule of yours; the accept rules
   are made for these interfaces only.
 - The source must be a host on one of the interface's own subnets. Hosts behind another
   router on the LAN are not answered: with the sender's address as the only proof of

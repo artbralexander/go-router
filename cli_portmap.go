@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-	"time"
 )
 
 func portMapShowNode() *cliNode {
@@ -65,7 +64,7 @@ func (c *cliCtx) showPortMap(stats bool) error {
 	}
 	const f = "%-4s %-22s %-27s %-8s %-9s %s\n"
 	fmt.Fprintf(c.out, f, "Pro", "Outside", "Inside", "By", "Expires", "Description")
-	now := time.Now()
+	now := c.now()
 	for _, m := range st.Mappings {
 		out := orStr(m.Outside, "-")
 		if strings.Contains(m.Outside, ":") { // an opened IPv6 port: from whom

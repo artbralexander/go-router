@@ -25,7 +25,6 @@ import (
 
 const pmBase = `router-id 192.0.2.1
 vrf definition guest
- rd 65000:1
 !
 ip access-list extended MAP
  deny ip host 10.0.0.66 any
@@ -187,8 +186,8 @@ interface x0
 }
 
 func TestPortMapRuleset(t *testing.T) {
-	_, s := natRuleset(t, pmBase+"firewall input-policy drop\n")
-	for _, want := range []string{`iifname "lan0" udp dport 5351`, `iifname "lan0" udp dport 1900`, `iifname "lan0" tcp dport 2869`, "set pm4 {",
+	_, s := natRuleset(t, pmBase+"firewall\n input-policy drop\n")
+	for _, want := range []string{`iifname { "lan0" } udp dport 5351`, `iifname { "lan0" } udp dport 1900`, `iifname { "lan0" } tcp dport 2869`, "set pm4 {",
 		"ct status dnat ip daddr . meta l4proto . th dport @pm4 counter accept"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q\n%s", want, s)
@@ -274,7 +273,7 @@ func TestPortMapPolicy(t *testing.T) {
 	if len(x.e.maps) != 0 || x.e.stats.Expired == 0 {
 		t.Errorf("left: %+v", x.e.maps)
 	}
-	if s := x.last(); strings.Contains(s, "add element") || !strings.Contains(s, "flush map ip bgprouter_portmap t0_tcp_in") {
+	if s := x.last(); strings.Contains(s, "add element") || !strings.Contains(s, "delete table ip bgprouter_portmap") /* all of it, after the error */ {
 		t.Errorf("%s", s)
 	}
 }
@@ -481,7 +480,10 @@ func TestNATPMP(t *testing.T) {
 	ask("0000", "0080000000000007cb007102")
 	ask("00020000005013880000003c", "00820000000000070050"+"1388"+"0000003c")
 	ask("0002000000500050ffffffff", "00820000000000070050"+"1388"+"00015180") // the port it has, a bounded lease
-	ask("0001000000500050000000ff", "00810000000000070050"+fmt.Sprintf("%04x", h.of(17))+"000000ff")
+	r := h.answer(mustHex("0001000000500050000000ff"))                        // UDP, and the low port becomes another one
+	if got := fmt.Sprintf("%x", r); got != "00810000000000070050"+fmt.Sprintf("%04x", h.of(17))+"000000ff" || h.of(17) < 1024 {
+		t.Errorf("%s", got)
+	}
 	ask("00020000005000000000"+"0000", "0082000000000007"+"0050"+"0000"+"00000000")
 	ask("0009", "0089000500000007")
 	ask("00020000", "")
@@ -1098,7 +1100,7 @@ func TestCLIPortMapping(t *testing.T) {
 		apiJSON(w, st)
 	}))
 	defer srv.Close()
-	c.api = srv.URL
+	c.api = strings.TrimPrefix(srv.URL, "http://")
 	wantLines(t, cliRun(t, c, &out, "show ip nat port-mapping"), "203.0.113.2:5000", "10.0.0.5:80", "01:00:", "game", "[2001:db8::5]:6000", "Total number of port mappings: 2")
 	wantLines(t, cliRun(t, c, &out, "show ip nat port-mapping statistics"), "lan0", "listening", "203.0.113.2 on eth0", "2 active")
 	wantLines(t, cliRun(t, c, &out, "clear ip nat port-mapping tcp 5001"), "0 port mappings cleared")
