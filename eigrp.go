@@ -816,6 +816,12 @@ func (r *EIGRP) flush() {
 	for _, n := range r.sortedNbrs() {
 		if n.up {
 			byIf[n.If] = append(byIf[n.If], n)
+		} else if ps := replies[n.ePeer]; len(ps) > 0 {
+			// It is up on its side already and waits: the answer follows the INIT packet
+			// that opens the queue. Without it the route would be stuck in active there.
+			for _, b := range r.tell(n, ps, r.summariesOf(n.i), true) {
+				n.q = append(n.q, &eOut{op: eigrpReply, seq: r.nextSeq(), tlvs: b})
+			}
 		}
 	}
 	for _, ifn := range slices.Sorted(maps.Keys(byIf)) {

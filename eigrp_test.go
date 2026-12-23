@@ -797,6 +797,33 @@ func TestEIGRPStuckInActive(t *testing.T) {
 	w.nodes[1].want(t, "10.255.0.0/32", "eigrp 90/130816 10.1.0.1")
 }
 
+// TestEIGRPQueryBeforeUp: a neighbor may be up on its side, and ask, while this router's
+// INIT packet has not reached it. It gets its reply.
+func TestEIGRPQueryBeforeUp(t *testing.T) {
+	w := newEIGRPNet(t, 13)
+	eigrpChain(w, classicRun(), classicRun())
+	a, b := w.nodes[0], w.nodes[1]
+	hold := true
+	w.links[0].drop = func(from *eigrpNode, p []byte) bool { // b's INIT packets get lost
+		return hold && from == b && p[1] == eigrpUpdate
+	}
+	w.start()
+	w.run(3 * time.Second)
+	if a.up() != 1 || b.up() != 0 {
+		t.Fatalf("up: %d and %d", a.up(), b.up())
+	}
+	a.ifs[0].V4 = nil // a loses its loopback and asks b
+	w.run(5 * time.Second)
+	if e := a.d.dests[pfx("10.255.0.0/32")]; e == nil || !e.active {
+		t.Fatalf("not asked: %+v", e)
+	}
+	hold = false
+	w.run(20 * time.Second)
+	if e := a.d.dests[pfx("10.255.0.0/32")]; e != nil && e.active {
+		t.Errorf("no reply: %+v", e)
+	}
+}
+
 // ---- configuration
 
 const eigrpIOS = `router-id 1.1.1.1
