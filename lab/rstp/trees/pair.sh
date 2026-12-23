@@ -72,7 +72,7 @@ chk "VLAN 10 crosses l1" "via l1 10"
 chk "VLAN 20 crosses l2" "via l2 20"
 chk "VLAN 30 crosses l1" "via l1 30"
 chk "no loop" quiet
-timeout 5 tcpdump -nn -e -v -c 8 -i l1 'ether dst 01:00:0c:cc:cc:cd or (vlan and ether dst 01:00:0c:cc:cc:cd)' > /tmp/dump 2>/dev/null; head -6 /tmp/dump
+timeout 5 tcpdump -nn -e -v -c 8 -i l1 'ether dst 01:00:0c:cc:cc:cd' > /tmp/dump 2>/dev/null; head -6 /tmp/dump
 chk "tcpdump decodes a tagged PVST+ BPDU" "grep -q 'vlan 10.*PVST' /tmp/dump && grep -q 'STP 802.1w' /tmp/dump" "cat /tmp/dump"
 watch 10; watch 20; sleep 1; ip link set l2 down; sleep 6
 L20=$(lost 20); L10=$(lost 10); echo "l2 fails: VLAN 20 lost $L20, VLAN 10 lost $L10"

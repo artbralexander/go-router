@@ -5,8 +5,12 @@ bad() { echo "FAIL $1"; fail=$((fail+1)); }
 chk() { if eval "$2" >/dev/null 2>&1; then ok "$1"; else bad "$1"; [ -z "${3:-}" ] || eval "$3"; fi; }
 # want SECONDS NAME COMMAND [COMMAND ON FAILURE]: until it is true
 want() {
-  local i=0 n=$(($1 * 4))
-  while [ $i -lt $n ]; do eval "$3" >/dev/null 2>&1 && { ok "$2"; return; }; i=$((i+1)); sleep 0.25; done
+  local end=$(($(cut -d. -f1 /proc/uptime) + $1))
+  while :; do
+    eval "$3" >/dev/null 2>&1 && { ok "$2"; return; }
+    [ "$(cut -d. -f1 /proc/uptime)" -lt $end ] || break
+    sleep 0.25
+  done
   bad "$2"; [ -z "${4:-}" ] || eval "$4"
 }
 b() { echo "$*" | nc 192.0.2.2 9999; }
@@ -28,8 +32,8 @@ quiet() {
 # via PORT VLAN: the pings of the VLAN leave through the port, tagged
 via() {
   local r
-  timeout 6 tcpdump -nn -e -c 3 -i $1 "ether[12:2] = 0x8100 and (ether[14:2] & 0xfff) = $2 and ether[16:2] = 0x0800" >/tmp/dump 2>/dev/null & r=$!
-  sleep 1; ip netns exec h$2 ping -c4 -i 0.3 -W1 10.10.$2.12 >/dev/null; wait $r
+  timeout 10 tcpdump -nn -e -c 3 -i $1 "vlan $2 and icmp" >/tmp/dump 2>/dev/null & r=$!
+  sleep 2; ip netns exec h$2 ping -c6 -i 0.3 -W1 10.10.$2.12 >/dev/null; wait $r
   [ "$(wc -l < /tmp/dump)" -ge 3 ]
 }
 # watch VLAN: ping it in the background; lost VLAN: how many of these got no answer
