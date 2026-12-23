@@ -622,7 +622,10 @@ ip nat outside source static 10.0.0.5 172.16.0.5
 	if p := problems(); len(p) != 1 || !strings.Contains(p[0], "routes it by 172.16.0.0/16") {
 		t.Errorf("%q", p)
 	}
-	m.Set(&Route{Prefix: netip.MustParsePrefix("172.16.0.5/32"), Proto: "connected", Ifindex: 1})
+	// a static route whose next hop is behind the outside gateway, as add-route makes
+	m.Set(&Route{Prefix: netip.MustParsePrefix("203.0.113.0/24"), Proto: "connected", Ifindex: 1})
+	m.Set(&Route{Prefix: netip.MustParsePrefix("10.0.0.0/24"), Proto: "static", Distance: 1, NextHop: netip.MustParseAddr("203.0.113.1")})
+	m.Set(&Route{Prefix: netip.MustParsePrefix("172.16.0.5/32"), Proto: "static", Distance: 1, NextHop: netip.MustParseAddr("10.0.0.5")})
 	if p := problems(); len(p) != 0 {
 		t.Errorf("%q", p)
 	}

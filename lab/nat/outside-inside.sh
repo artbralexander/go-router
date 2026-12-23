@@ -141,7 +141,7 @@ echo "== network, port, add-route, proxy ARP =="
 check "a host of a translated network" png h 172.16.5.9
 check "seen by its local address" saw h 172.16.5.9 10.0.0.2
 check "add-route: the route is there" sh -c 'ip route show 172.17.0.50 | grep "via 203.0.113.1 dev wan0"'
-check "and in show ip static route" sh -c 'bgprouter cli -c "show ip static route" | grep "172.17.0.50/32"'
+check "and in show ip static route" sh -c 'bgprouter cli -c "show ip static route" | grep "172.17.0.50 255.255.255.255"'
 check "add-route: the host answers" png h 172.17.0.50
 check "a port translation" tcp h answer-8080 172.17.0.60 80
 check "another port of that address is not translated" no tcp h answer-out 172.17.0.60 8081
@@ -184,6 +184,9 @@ check "vrf RED: TCP" tcp red answer-out 172.19.0.70 80
 check "the global table does not know RED's address" no png h 172.19.0.70
 check "vrf BLUE match-in-vrf: from the inside" until_ok 5 png blue 172.16.0.2
 check "it is BLUE's outside host" saw outb 10.0.9.2 10.0.0.2
+# there is no inside translation in BLUE: only a firewall rule lets the outside in
+check "vrf BLUE: the outside cannot open connections by itself" no png outb -I 10.0.0.2 10.0.9.2
+check "a firewall rule for the outside local address" cfg -c firewall -c "rule forward accept src 172.16.0.2/32 dst 10.0.9.0/24" -c exit
 check "vrf BLUE: from the outside" png outb -I 10.0.0.2 10.0.9.2
 check "seen by the local address" saw blue 172.16.0.2 10.0.9.2
 check "vrf BLUE: TCP both ways" sh -c 'ip netns exec blue sh -c "nc -w 3 172.16.0.2 80 </dev/null" | grep -qx answer-outb && ip netns exec outb sh -c "nc -w 3 -s 10.0.0.2 10.0.9.2 80 </dev/null" | grep -qx answer-blue'
@@ -193,8 +196,9 @@ check "vrf RED: from the inside with the static address" png red 172.19.0.70
 check "which the outside host sees" saw out 198.51.100.3 192.0.2.70
 
 echo "== changes on the running router =="
-( sleep 1; for _i in 1 2 3 4 5 6 7 8; do echo line; sleep 1; done ) | ns h nc -w 12 172.16.0.2 7000 >/dev/null 2>&1 &
 ns out sh -c 'nc -l -p 7000 >/tmp/lines' &
+sleep 1
+( for _i in 1 2 3 4 5 6 7 8 9 10; do echo line; sleep 1; done ) | ns h nc -w 12 172.16.0.2 7000 >/dev/null 2>&1 &
 sleep 3
 check "add a statement while a connection runs" cfg -c "ip nat outside source static 192.0.2.51 172.17.0.51"
 check "a statement without a route is warned about" stats '^Warning: .*172.17.0.51.*global table has no route'

@@ -641,7 +641,9 @@ func natOutProblems(f *FirewallConfig, ribOf func(string) *MainRIB, index func(s
 				return
 			}
 			r, ok := m.Lookup(a)
-			if ok && natLeavesBy(m, r, devs) {
+			// add-route's next hop is often behind a gateway itself: follow it to the end
+			gws, _ := m.Gateways(a, ribKey{})
+			if len(gws) > 0 && !slices.ContainsFunc(gws, func(g PathNH) bool { return !slices.Contains(devs, g.Ifindex) }) {
 				return
 			}
 			how := "has no route to it"

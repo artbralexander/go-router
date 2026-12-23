@@ -335,6 +335,10 @@ last connection (24 hours by default) or by `clear ip nat translation`. A pool b
 one statement. The list decides over every packet that enters the interface, also those of
 your gateway and routing neighbors: do not permit them, and avoid `permit any`.
 
+**The firewall** still decides who may open a connection. `ip nat outside` is the WAN zone,
+so an outside host reaches an inside one through a static inside translation, or through
+a `rule forward accept` that names the outside local address.
+
 **Everything is translated**, not only what goes to inside hosts: a ping from the router to
 the outside local address works, and a BGP neighbor behind a statement is configured by its
 outside local address.
