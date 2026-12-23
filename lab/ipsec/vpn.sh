@@ -585,14 +585,16 @@ if want access; then
   check "show ip route has the pool" sh -c "xs hub show ip route | grep -Eq '^U.*10.9.0'"
   # what the kernel of the router refuses, whatever a client sends
   spoof() { # SOURCE DESTINATION WHERE: pc1 sends this through its SA; it may not appear in WHERE
+    # the router's own tcpdump sees what IPsec has decrypted before the kernel refuses it: there an answer counts
+    f_="icmp and src $1 and dst $2"; [ $3 = hub ] && f_="icmp and src $2 and dst $1"
     ip -n pc1 xfrm policy flush; [ "$1" = $A ] || ip -n pc1 addr add $1/32 dev lo; ip -n pc1 route replace $2 dev wan src $1
     rq=$(ip -n pc1 xfrm state | grep -A1 'dst 192.0.2.1' | grep -o 'reqid [0-9]*' | head -1)
     ip -n pc1 xfrm policy add src $1/32 dst $2/32 dir out tmpl src 192.168.8.2 dst 192.0.2.1 proto esp $rq mode tunnel
-    ns $3 timeout 4 tcpdump -ni any "icmp and src $1 and dst $2" >/tmp/spoof.out 2>/dev/null & sleep 1
+    ns $3 timeout 4 tcpdump -ni any "$f_" >/tmp/spoof.out 2>/dev/null & sleep 1
     c1=$(ns hub awk '{n += $2} END{print n}' /proc/net/xfrm_stat)
     ns pc1 ping -c3 -i0.3 -W1 -I $1 $2 >/dev/null 2>&1
     c2=$(ns hub awk '{n += $2} END{print n}' /proc/net/xfrm_stat)
-    sleep 3; ip -n pc1 xfrm policy flush; [ "$1" = $A ] || ip -n pc1 addr del $1/32 dev lo; ip -n pc1 route del $2 dev wan
+    sleep 3; ip -n pc1 xfrm policy flush; [ "$1" = $A ] || ip -n pc1 addr del $1/32 dev lo; ip -n pc1 route del $2 dev wan 2>/dev/null
     [ ! -s /tmp/spoof.out ] || { cat /tmp/spoof.out; return 1; }
     [ $((c2 - c1)) -ge 3 ] || { echo "the router's kernel refused $((c2 - c1)) packets, not 3: were they sent?"; return 1; }; }
   check "a client cannot use another's address" spoof $B 10.1.0.2 srv

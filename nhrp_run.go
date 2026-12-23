@@ -7,14 +7,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -168,24 +171,24 @@ func (r *Router) startNHRP(uname, name string, g GREConfig) {
 		}()
 		go func() {
 			buf := make([]byte, 2048)
-			for {
+			nhrpReceive(ctx, name, func() error {
 				n, from, err := io.recv(buf)
-				if err != nil {
-					return
+				if err == nil {
+					e.handle(buf[:n], from, time.Now())
 				}
-				e.handle(buf[:n], from, time.Now())
-			}
+				return err
+			})
 		}()
 		if g.NHRP.Redirect {
 			go func() {
 				buf := make([]byte, 128)
-				for {
+				nhrpReceive(ctx, name, func() error {
 					n, from, err := io.recvData(buf)
-					if err != nil {
-						return
+					if err == nil {
+						e.forwarded(buf[:n], from, time.Now())
 					}
-					e.forwarded(buf[:n], from, time.Now())
-				}
+					return err
+				})
 			}()
 		}
 		t := time.NewTicker(time.Second)
@@ -202,6 +205,28 @@ func (r *Router) startNHRP(uname, name string, g GREConfig) {
 			}
 		}
 	})
+}
+
+// nhrpReceive calls read until the tunnel's NHRP stops. A packet socket reports once that
+// its device went down, which moving the tunnel into a VRF does as well, and works again
+// when the device is back: giving up there would leave the router deaf.
+func nhrpReceive(ctx context.Context, name string, read func() error) {
+	for {
+		err := read()
+		switch {
+		case err == nil:
+			continue
+		case ctx.Err() != nil || errors.Is(err, os.ErrClosed):
+			return
+		case !errors.Is(err, syscall.ENETDOWN):
+			slog.Warn("nhrp: receive", "if", name, "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // nhrpStatuses is GET /api/nhrp.
