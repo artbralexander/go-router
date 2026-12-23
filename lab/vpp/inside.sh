@@ -895,6 +895,21 @@ wait_for 30 "FRR has host7 with its address" sh -c "$FV -c 'show evpn arp-cache 
 printf 'configure terminal\ninterface br10100\nno fabric forwarding mode anycast-gateway\nend\n' | bgprouter cli >/dev/null
 wait_for 90 "without it EVPN is back in VPP" sh -c 'bgprouter cli -c "show dataplane" | grep -q "^EVPN: VPP" && ip netns exec host7 ping -c 2 -W 2 10.150.0.8 && ip netns exec host7 ping -c 2 -W 2 10.150.0.1'
 
+echo "== A crypto map puts its port in kernel mode =="
+cmkeys="crypto ikev2 keyring CM|peer x|address 10.91.9.0 255.255.255.0|pre-shared-key lab-key-0123456789-abcdef|crypto ikev2 profile CM|match identity remote address 10.91.9.0 255.255.255.0|authentication local pre-share|authentication remote pre-share|keyring local CM"
+echo "configure terminal|interface Loopback9|ip address 10.84.0.1 255.255.255.0|ip route 10.91.1.0 255.255.255.0 10.91.9.1|ip access-list extended CM|permit ip 10.84.0.0 0.0.0.255 10.91.1.0 0.0.0.255|$cmkeys|crypto map CM 10 ipsec-isakmp|match address CM|set peer 10.91.9.1|set ikev2-profile CM|interface eth0|ip address 10.91.9.10 255.255.255.0|crypto map CM|end" |
+  tr '|' '\n' | ip netns exec pe2 bgprouter cli -a /run/pe2.sock | grep '%.*reject'
+echo "configure terminal|ip route 10.84.0.0 255.255.255.0 10.91.9.10|ip access-list extended CM|permit ip 10.91.1.0 0.0.0.255 10.84.0.0 0.0.0.255|$cmkeys|crypto map CM 10 ipsec-isakmp|match address CM|set peer 10.91.9.10|set ikev2-profile CM|interface vpp11|crypto map CM|end" |
+  tr '|' '\n' | bgprouter cli | grep '%.*reject'
+wait_for 30 "show dataplane names the reason" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp11" | grep -q "kernel (crypto map (IPsec runs in the kernel)"'
+wait_for 30 "host1, behind a VPP port, reaches the peer's network" ip netns exec host1 ping -c 2 -W 1 10.84.0.1
+timeout 5 tcpdump -i veth11 -nn -c 20 'esp or net 10.84.0.0/24' >/tmp/cm.txt 2>/dev/null & cmt=$!; sleep 1
+ip netns exec host1 ping -c 5 -i 0.2 -W 1 10.84.0.1 >/dev/null; wait $cmt
+check "encrypted on the wire" sh -c 'grep -q "10.91.9.1 > 10.91.9.10: ESP" /tmp/cm.txt && ! grep -q "10.91.1.10 > 10.84.0.1" /tmp/cm.txt'
+check "the other end can begin" sh -c 'bgprouter cli -c "clear crypto sa map CM"; for i in 1 2 3 4 5; do ip netns exec pe2 ping -c 1 -W 1 -I 10.84.0.1 10.91.1.10 && exit 0; done; exit 1'
+printf 'configure terminal\ninterface vpp11\nno crypto map\nend\n' | bgprouter cli >/dev/null
+wait_for 60 "without the map the port is VPP's again" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp11" | grep -qv kernel'
+
 # HOLD=1 keeps the lab up after the checks, for debugging:
 # docker run -d --privileged --network none -e HOLD=1 bgplab-vpp, then docker exec
 if [ -n "$HOLD" ]; then sleep infinity; fi
