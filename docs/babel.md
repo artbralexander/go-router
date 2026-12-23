@@ -15,11 +15,6 @@ other protocols. Nothing runs until an interface has `babel enable`.
 interface eth0
  babel enable
 !
-interface wg0
- ipv6 address fe80::1/64          ! WireGuard devices have no link-local address by themselves
- babel enable
- babel link-type tunnel
-!
 interface eth1                    ! a LAN without routers: advertise its networks only
  babel enable
 !
@@ -88,6 +83,14 @@ otherwise. An address borrowed from another interface works too: the route is th
 `onlink`.
 
 ## WireGuard
+
+```
+configure terminal
+ interface wg0
+  ipv6 address fe80::1/64
+  babel enable
+  babel link-type tunnel
+```
 
 - Give the interface a link-local address, `ipv6 address fe80::1/64`, another one on each
   side. The kernel makes none for WireGuard; without it `show babel interface` says
