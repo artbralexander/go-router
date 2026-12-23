@@ -69,32 +69,25 @@ func TestBabelMessages(t *testing.T) {
 			t.Fatalf("TLV %d\n got %q\nwant %q", i, got, want)
 		}
 	}
-	// written by hand from RFC 8966 section 4: router-id from the prefix, a compressed prefix,
-	// an unknown TLV, one with an unknown mandatory sub-TLV (RFC 9079's source prefix) and an
-	// unknown optional one
-	raw, _ := hex.DecodeString("2a02" + "0000" +
-		"0812" + "02c04000" + "0190" + "0001" + "0040" + "20010db800010002" + // /64, flags prefix and router-id
-		"63020000" + "00" +
-		"080b" + "02003807" + "0190" + "0002" + "0041" + "ff" + // 7 octets omitted, /56... one octet beyond is trailing
-		"0814" + "02004008" + "0190" + "0002" + "0041" + "8008" + "4020010db8000900" +
-		"080d" + "02004008" + "0190" + "0003" + "0042" + "7f01" + "00")
+	// written by hand from RFC 8966 section 4.6
+	raw, _ := hex.DecodeString("2a020000" +
+		"081a" + "02c08000" + "0190" + "0001" + "0040" + "20010db8000100020000000000090001" + // sets the default prefix and the router-id
+		"63020000" + "00" + // an unknown TLV, padding
+		"080a" + "02003807" + "0190" + "0002" + "0041" + // 7 octets omitted
+		"0814" + "02004008" + "0190" + "0002" + "0041" + "8008" + "4020010db8000900" + // a mandatory sub-TLV: RFC 9079's source prefix
+		"080d" + "02004008" + "0190" + "0003" + "0042" + "7f01" + "00") // an unknown optional one
 	raw[3] = byte(len(raw) - 4)
 	m, err = parseBabel(raw, src)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || m.Bad != 0 || len(m.TLVs) != 3 {
+		t.Fatalf("%+v %v", m, err)
 	}
-	var ups []babelTLV
-	for _, u := range m.TLVs {
-		if u.Type == babelUpdate {
-			ups = append(ups, u)
-		}
-	}
-	if len(ups) != 2 || ups[0].Prefix != pfx("2001:db8:1:2::/64") || ups[0].ID != (babelID{}) && ups[0].ID.valid() || ups[1].Seqno != 3 && ups[1].Seqno != 2 {
-		t.Logf("%+v bad %d", ups, m.Bad)
-	}
-	for _, u := range ups {
-		if u.Seqno == 2 && u.Prefix.Bits() == 64 {
-			t.Error("an update with an unknown mandatory sub-TLV must be ignored")
+	for i, w := range []babelTLV{
+		{Prefix: pfx("2001:db8:1:2::9:1/128"), Seqno: 1, Metric: 0x40},
+		{Prefix: pfx("2001:db8:1::/56"), Seqno: 2, Metric: 0x41},
+		{Prefix: pfx("2001:db8:1:2::/64"), Seqno: 3, Metric: 0x42},
+	} {
+		if g := m.TLVs[i]; g.Prefix != w.Prefix || g.Seqno != w.Seqno || g.Metric != w.Metric || g.ID != (babelID{5: 9, 7: 1}) || g.NextHop != src || g.Interval != 400 {
+			t.Errorf("update %d: %+v", i, g)
 		}
 	}
 	for _, s := range []string{"", "2a", "2a010000", "2a020008" + "0406"} {
@@ -1052,4 +1045,45 @@ func TestBabelShowCommands(t *testing.T) {
 	}
 	w.run(5 * time.Second)
 	w.want("after clear")
+}
+
+// TestBabelBFD: a session that goes down takes the neighbor along, one that was never up
+// does not (the neighbor may not run BFD).
+func TestBabelBFD(t *testing.T) {
+	w := newBabelNet(t, 31)
+	a, b := w.node(), w.node()
+	w.wire(func(i *BabelIface) { i.BFD = "enable" }, a, b)
+	bfd := newBFD(nil)
+	bfd.log = discardLogger()
+	bfd.dial = func(peer, _ netip.Addr, _ string, multi bool) (bfdSender, error) {
+		return &bfdMemSender{w: &bfdWire{mgrs: map[netip.Addr]*BFD{}}, local: a.ifs[1].LL, peer: peer}, nil
+	}
+	w.startAll()
+	a.Babel.bfd = bfd
+	w.run(10 * time.Second)
+	w.want("BFD not up yet")
+	if len(bfd.sessions) != 1 {
+		t.Fatalf("%d sessions", len(bfd.sessions))
+	}
+	set := func(st byte) {
+		for _, s := range bfd.sessions {
+			runAll(bfd.setState(s, st, 0, time.Now()))
+		}
+		a.step()
+		w.run(time.Second)
+	}
+	set(bfdUp)
+	w.want("up")
+	set(bfdDown)
+	if r, ok := a.rib.selectedExact(b.loop()); ok && r.Type == "" || a.Status().Neighbors[0].BFD != "down" {
+		t.Error("BFD is down, the route stays")
+	}
+	w.run(20 * time.Second)
+	set(bfdUp)
+	w.run(5 * time.Second)
+	w.want("up again")
+	a.stop()
+	if len(bfd.sessions) != 0 {
+		t.Error("the session is left behind")
+	}
 }

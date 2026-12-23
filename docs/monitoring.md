@@ -683,6 +683,7 @@ scrape_configs:
 | `bgprouter_bgp_neighbor_up`, `_state` (1 idle .. 6 established), `_messages_{received,sent}_total`, `_prefixes_{received,sent}` | `vrf`, `neighbor`, `remote_as`, `family` |
 | `bgprouter_ospf_neighbor_full`, `_state` (1 down .. 8 full) | `version` (2 or 3), `neighbor`, `interface`; `address_family="ipv4"` for OSPFv3 neighbors of the IPv4 family |
 | `bgprouter_isis_adjacency_up` | `system`, `interface`, `level` |
+| `bgprouter_babel_neighbor_up`, `bgprouter_babel_neighbor_cost`, `bgprouter_babel_neighbor_rtt_seconds` | `vrf`, `neighbor`, `interface` |
 | `bgprouter_rib_routes` | `vrf`, `protocol` (selected routes) |
 | `bgprouter_conntrack_entries`, `bgprouter_conntrack_max` | |
 | `bgprouter_dhcp_leases` | `pool` (active DHCPv4 leases) |

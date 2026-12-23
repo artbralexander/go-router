@@ -50,6 +50,7 @@ unchanged. The change that finishes a feature updates its row here.
 | Feature | IOS | Status |
 |---|---|---|
 | RIPv2 and RIPng | `router rip`, `ipv6 router rip` | wave 1 |
+| Babel ([babel.md](babel.md)); not RFC 9079, source-specific routing: the routing table and VPP's are keyed by destination alone | `router babel`, `babel enable` (no Cisco equivalent) | testing |
 | EIGRP (RFC 7868), classic and named mode | `router eigrp` | wave 1 |
 | Remaining OSPFv3 options: `summary-prefix`, `default-metric`, `distribute-list`, virtual links in address families, timers | `router ospfv3` | wave 1 |
 | Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, DSCP | `router ospf` | wave 1 |
@@ -158,7 +159,6 @@ when the work starts. The other plans are proposals too, until then.
 | [IPoE subscriber sessions with RADIUS policy](#ipoe-subscriber-sessions-with-radius-policy) | wave 5 | XL | decision, third-party software |
 | [Y.1731 performance measurement](#y1731-performance-measurement) | wave 4, after Ethernet CFM | M | hardware, third-party software |
 | [TWAMP](#twamp) | wave 4 | S | third-party software, hardware for exact results |
-| [Babel](#babel) | wave 4 | M | - |
 | [Application hosting](#application-hosting) | wave 5 | L | decision, third-party software |
 
 Size: S is one protocol message exchange or a few commands; M a feature like VRRP; L one
@@ -256,19 +256,6 @@ Measures round trip delay and loss to any router or probe that speaks it.
 - **Dataplanes:** both, with no port in kernel mode: it is the router's own UDP traffic.
 - **Test against:** `twping` and `twampd` of perfSONAR, built or installed in the lab image.
 - **Hardware:** as for Y.1731, only for exact results.
-
-### Babel
-
-A distance-vector routing protocol that copes with lossy and wireless links, used in mesh
-networks.
-
-- **IOS XE:** none. Commands in the style of `router rip`.
-- **Standard:** RFC 8966; authentication (RFC 8967); IPv4 routes over IPv6 next hops
-  (RFC 9229).
-- **Depends on:** the RIB and redistribution only.
-- **Dataplanes:** both: routes go through the RIB, and hellos reach the router as those of
-  OSPFv3 do.
-- **Test against:** `babeld` in the FRR image that the labs use, and BIRD 2.
 
 ### Application hosting
 

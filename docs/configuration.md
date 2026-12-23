@@ -1635,7 +1635,7 @@ route-map NAME permit|deny SEQ
  set ip next-hop A.B.C.D|peer-address|unchanged | set ipv6 next-hop global X:X::X
  on-match next | on-match goto SEQ        ! "continue [SEQ]" is accepted and shown as on-match
  call NAME
- match source-protocol bgp|connected|static|ospf|ospf6|isis|dhcp|kernel|leak
+ match source-protocol bgp|connected|static|ospf|ospf6|isis|babel|dhcp|kernel|leak
  match tag N | set tag N | set metric-type type-1|type-2
 ```
 
@@ -2382,7 +2382,7 @@ router isis [TAG] vrf NAME         ! needs its own net
  net 49.0002.0000.0000.0001.00
 router bgp ASN
  address-family ipv4 vrf NAME
-  redistribute ospf | ospf6 | ospfv3 N | isis ! the VRF's instance's routes
+  redistribute ospf | ospf6 | ospfv3 N | isis | babel ! the VRF's instance's routes
 ```
 
 Each VRF can run one instance of each IGP. It runs only on the VRF's interfaces and
@@ -2424,6 +2424,46 @@ Refused in a VRF instance: an interface the configuration puts in another table,
 `mpls ldp sync`, graceful restart's restarting side (`nsf ietf`, `graceful-restart`),
 OSPF virtual links, and an area that is not a dotted quad. See
 [vrf-vpn.md](vrf-vpn.md#igp-instances-in-a-vrf) for how the instances work and their limits.
+
+## Babel
+
+[babel.md](babel.md) explains every command, its default and what can go wrong.
+
+```text
+router babel                                 ! optional; "router babel vrf red" for a VRF
+ router-id 02:00:00:00:00:00:00:01           ! default: a new one at every start
+ passive-interface default
+ no passive-interface eth0
+ redistribute static metric 10 route-map RM
+ redistribute connected
+ default-information originate always metric 5 route-map RM
+ default-metric 128
+ distance 120
+ distribute-list prefix PL in
+ distribute-list prefix PL out eth0
+ bfd all-interfaces
+!
+interface eth0
+ babel enable                                ! starts the instance of the interface's table
+ babel link-type tunnel                      ! wired, wireless or tunnel
+ babel cost 200
+ babel hello-interval 2                      ! seconds; or: babel hello-interval msec 250
+ babel update-interval 20
+ no babel split-horizon
+ babel rtt-cost 100 min 5 max 50             ! milliseconds
+ babel authentication mode blake2s-128       ! or hmac-sha-256, the default
+ babel authentication key-chain KC
+ babel authentication accept-unauthenticated ! while the neighbors change over
+ babel bfd                                   ! or: babel bfd disable
+```
+
+JSON: `babel` at the top level and in `vrfs[]`, with `router_id`,
+`passive_interface_default`, `passive_interfaces`, `no_passive_interfaces`, `redistribute`,
+`redistribute_options`, `default_information`, `default_metric`, `distance`,
+`distribute_lists` (`prefix_list`, `out`, `interface`) and `bfd`; the interface commands are
+in `babel_interfaces[]` (`name`, `enable`, `link_type`, `cost`, `hello_interval_ms`,
+`update_interval`, `split_horizon`, `rtt_cost`, `authentication_mode`,
+`authentication_key_chain`, `authentication_accept_unauthenticated`, `bfd`).
 
 ## OSPFv3
 

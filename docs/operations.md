@@ -629,6 +629,17 @@ a common subnet and without IPv4, a graceful restart under traffic, clean remova
 routes left when the IPv4 family is removed from the configuration during a graceful stop.
 `HOLD=1` keeps the container (`qa-ospf6af`).
 
+## Babel lab
+
+`bash lab/babel/verify.sh` (about 6 minutes, in your private Docker daemon after the lab
+image is built; suite `interop:babel`) runs go-router between babeld, BIRD 2 and FRR's
+babeld: a LAN with all three, a link without IPv4 addresses and with HMAC-SHA-256, a VRF
+with keyed BLAKE2s, and a WireGuard tunnel with a round-trip time. It checks routes, metrics
+and traffic in both directions, a link failure with a second way, killed and restarted
+routers on both sides, filters, cost, keys and passive interfaces changed on the running
+router, and removal. `HOLD=1` keeps the container (`qa-babel`). Babel's troubleshooting
+table is in [babel.md](babel.md#troubleshooting).
+
 ## OSPF areas lab
 
 `bash lab/ospfareas/verify.sh` (about 5 minutes, in your private Docker daemon after the lab

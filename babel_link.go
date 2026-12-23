@@ -185,6 +185,10 @@ func (r *Babel) helloFrom(n *babelNbr, u *babelTLV, at uint32) {
 const babelStampMax = 180_000_000 // 3 minutes in microseconds: older timestamps say nothing
 
 func (r *Babel) ihuFrom(n *babelNbr, u, hello *babelTLV, at uint32) {
+	if u.Metric == babelInfinity && n.txcost != babelInfinity { // it has forgotten us: two Hellos bring it back
+		n.i.burst = max(n.i.burst, 2)
+		r.helloSoon(n.i)
+	}
 	n.txcost = u.Metric
 	n.ihuUntil = r.now().Add(babelHoldFor(time.Duration(max(u.Interval, 1)) * 10 * time.Millisecond))
 	if len(u.Stamps) >= 2 && hello != nil && len(hello.Stamps) > 0 {
