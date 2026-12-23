@@ -54,6 +54,7 @@ type l2pwState struct {
 	esi          []uint32 // EVPN: the segments with an encapsulation of their own
 	txSaved      []byte   // the tx counters while the pseudowire is down
 	rxSaved      []byte   // the rx counters while it has no label
+	wire         int      // evWirePort: the group in the map
 }
 
 type l2xcState struct {
@@ -405,7 +406,7 @@ func (d *linuxL2DP) setRx(st *l2pwState, p l2PWPlan, outer int) error {
 // setTx installs the encapsulation, or removes it while the pseudowire is down
 // (keeping its counters).
 func (d *linuxL2DP) setTx(st *l2pwState, p l2PWPlan, outer int) error {
-	if p.EV == evMain || p.EV == evFlood {
+	if p.EV == evMain || p.EV == evFlood || p.EV == evWirePort {
 		return nil // its next hops are per MAC; it has none
 	}
 	if p.Up {

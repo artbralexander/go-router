@@ -37,6 +37,9 @@ type EVPNInstance struct {
 	Encapsulation string `json:"encapsulation,omitempty"`
 	// ControlWord asks the other PEs for a control word in the frames they send here.
 	ControlWord bool `json:"control_word,omitempty"`
+	// PointToPoint: the instance has services (evpn_vpws.go) instead of a bridge domain.
+	PointToPoint bool          `json:"point_to_point,omitempty"`
+	Services     []EVPNService `json:"services,omitempty"`
 }
 
 func (e *EVPNConfig) instance(id int) *EVPNInstance {
@@ -67,15 +70,17 @@ type evInstPlan struct {
 
 // evMPLSPlan is what the EVPN instance over MPLS is given.
 type evMPLSPlan struct {
-	PE   netip.Addr
-	ASN  uint32
-	EVIs []evInstPlan
+	PE    netip.Addr
+	ASN   uint32
+	EVIs  []evInstPlan
+	Wires []evWirePlan // point-to-point services
 }
 
 // evIdle is an instance that does not run, and why.
 type evIdle struct {
-	ID  int    `json:"id"`
-	Why string `json:"why"`
+	ID      int    `json:"id"`
+	Service string `json:"service,omitempty"`
+	Why     string `json:"why"`
 }
 
 // evpnPE is this router's address in EVPN over MPLS.
@@ -108,7 +113,7 @@ func planEVPNMPLS(c *Config) (*evMPLSPlan, []evIdle) {
 	if c.BGP == nil {
 		var idle []evIdle
 		for _, in := range c.EVPN.Instances {
-			idle = append(idle, evIdle{in.ID, "no router bgp"})
+			idle = append(idle, evIdle{ID: in.ID, Why: "no router bgp"})
 		}
 		return nil, idle
 	}
@@ -143,21 +148,16 @@ func planEVPNMPLS(c *Config) (*evMPLSPlan, []evIdle) {
 		switch {
 		case !p.PE.Is4():
 			why = "no PE address: router-id " + c.EVPN.RouterID + " has no IPv4 address"
-		case bd == nil:
+		case bd != nil && in.PointToPoint:
+			why = fmt.Sprintf("bridge-domain %d has a point-to-point instance as member", bd.ID)
+		case bd == nil && !in.PointToPoint:
 			why = "not a member of any bridge-domain"
 		case vniRD[x.RD] != 0:
 			why = fmt.Sprintf("vni %d has the same route distinguisher: set rd", vniRD[x.RD])
 		}
 		if why != "" {
-			idle = append(idle, evIdle{in.ID, why})
+			idle = append(idle, evIdle{ID: in.ID, Why: why})
 			continue
-		}
-		x.Bridge, x.ACs, x.Aging = bd.ID, slices.Clone(bd.Interfaces), bd.aging()
-		x.Routed = c.ifaceByName(l2BridgeName(bd.ID)) != nil
-		for _, ac := range x.ACs {
-			if ic := c.ifaceByName(ac); ic != nil && ic.MTU > x.MTU {
-				x.MTU = ic.MTU
-			}
 		}
 		def := []string{fmt.Sprintf("%d:%d", c.BGP.ASN, in.ID)}
 		rts := func(l []string) (out []uint64) {
@@ -171,9 +171,20 @@ func planEVPNMPLS(c *Config) (*evMPLSPlan, []evIdle) {
 			return out
 		}
 		x.Imp, x.Exp = rts(in.ImportRT), rts(in.ExportRT)
+		if in.PointToPoint {
+			idle = append(idle, c.planWires(p, &in, x)...)
+			continue
+		}
+		x.Bridge, x.ACs, x.Aging = bd.ID, slices.Clone(bd.Interfaces), bd.aging()
+		x.Routed = c.ifaceByName(l2BridgeName(bd.ID)) != nil
+		for _, ac := range x.ACs {
+			if ic := c.ifaceByName(ac); ic != nil && ic.MTU > x.MTU {
+				x.MTU = ic.MTU
+			}
+		}
 		p.EVIs = append(p.EVIs, x)
 	}
-	if len(p.EVIs) == 0 {
+	if len(p.EVIs)+len(p.Wires) == 0 {
 		return nil, idle
 	}
 	return p, idle
@@ -233,6 +244,11 @@ func planMHMPLS(c *Config) mhPlan {
 				}
 			}
 		}
+		for _, x := range ev.Wires {
+			if parent, _, sub := subInterface(x.AC); x.AC == s.Port || sub && parent == s.Port {
+				s.Access[x.ID], s.Tags[x.ID] = x.AC, x.Source
+			}
+		}
 		if len(s.Access) == 0 {
 			return true
 		}
@@ -286,7 +302,7 @@ func (c *Config) validateEVPNInstances() error {
 			return bad(err)
 		}
 	}
-	return nil
+	return c.validateVPWS()
 }
 
 // validateEVPNBridge checks the EVPN side of a bridge domain.
@@ -333,16 +349,21 @@ func (b *iosB) evi() *EVPNInstance { return b.c.EVPN.instance(b.evpnEVI) }
 
 // evpnInstanceNode is "l2vpn evpn instance N vlan-based".
 func evpnInstanceNode() *cliNode {
+	enter := func(b *iosB, t []string) error {
+		e := b.evpnConf()
+		b.evpnEVI = atoi(t[3])
+		in := e.instance(b.evpnEVI)
+		if in == nil {
+			e.Instances = append(e.Instances, EVPNInstance{ID: b.evpnEVI, PointToPoint: t[4] == evpnTypeP2P})
+		} else if in.kind() != t[4] {
+			return fmt.Errorf("instance %d is %s: remove it first", b.evpnEVI, in.kind())
+		}
+		return nil
+	}
 	return kw("instance", "EVPN instance over MPLS",
 		param("<1-65535>", "Instance number (EVI), the same on every PE of the service",
-			kw("vlan-based", "One bridge domain (RFC 7432 VLAN-based service)").enter(modeEVI).set(func(b *iosB, t []string) error {
-				e := b.evpnConf()
-				b.evpnEVI = atoi(t[3])
-				if e.instance(b.evpnEVI) == nil {
-					e.Instances = append(e.Instances, EVPNInstance{ID: b.evpnEVI})
-				}
-				return nil
-			})))
+			kw("vlan-based", "One bridge domain (RFC 7432 VLAN-based service)").enter(modeEVI).set(enter),
+			kw("point-to-point", "Point-to-point services (EVPN-VPWS, RFC 8214)").enter(modeEVI).set(enter)))
 }
 
 // evpnRouterIDNode is "router-id" in "l2vpn evpn" mode.
@@ -372,7 +393,9 @@ func addEVPNInstanceGrammar(g map[string]*cliNode) {
 			return nil
 		}).many()
 	}
+	addEVPNServiceGrammar(g)
 	g[modeEVI] = kw("", "",
+		evpnServiceNode(),
 		kw("encapsulation", "Encapsulation between the PEs",
 			kw("mpls", "MPLS (the default)").set(evi(func(e *EVPNInstance, _ []string) { e.Encapsulation = "mpls" }))),
 		kw("rd", "Route distinguisher (default: PE address:instance)",
@@ -387,7 +410,7 @@ func addEVPNInstanceGrammar(g map[string]*cliNode) {
 
 func renderEVPNInstances(w func(int, string, ...any), sep func(), e *EVPNConfig) {
 	for _, in := range e.Instances {
-		w(0, "l2vpn evpn instance %d vlan-based", in.ID)
+		w(0, "l2vpn evpn instance %d %s", in.ID, in.kind())
 		if in.Encapsulation != "" {
 			w(1, "encapsulation %s", in.Encapsulation)
 		}
@@ -403,6 +426,7 @@ func renderEVPNInstances(w func(int, string, ...any), sep func(), e *EVPNConfig)
 		if in.ControlWord {
 			w(1, "control-word")
 		}
+		renderEVPNServices(w, &in)
 		sep()
 	}
 }
@@ -413,6 +437,9 @@ func (c *Config) evpnMPLSPorts() (out []string) {
 	if p, _ := planEVPNMPLS(c); p != nil {
 		for _, x := range p.EVIs {
 			out = append(out, x.ACs...)
+		}
+		for _, x := range p.Wires {
+			out = append(out, x.AC)
 		}
 	}
 	return out

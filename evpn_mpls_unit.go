@@ -164,6 +164,7 @@ func l2vpnEVPNShowNode() *cliNode {
 			kw("detail", "Labels, PEs and counters").do(evi(0, true)),
 			param("<1-65535>", "Instance", kw("detail", "Labels, PEs and counters").do(evi(-1, true))).do(evi(-1, false)),
 		).do(evi(0, false)),
+		kw("vc", "Point-to-point services").do(func(c *cliCtx, _ []string) error { return c.showEVPNServices() }),
 		kw("mac", "MAC addresses of the instances over MPLS",
 			kw("evi", "One instance", param("<1-65535>", "Instance").do(func(c *cliCtx, a []string) error { return c.showEVIMACs(atoi(a[0])) })),
 		).do(func(c *cliCtx, _ []string) error { return c.showEVIMACs(0) }),
@@ -223,16 +224,26 @@ func (c *cliCtx) showEVI(id int, detail bool) error {
 					fmt.Fprintf(w, "%d\t-\tidle\t-\t-\t-\t-\t-\n", i.ID)
 					continue
 				}
+				if i.PointToPoint {
+					fmt.Fprintf(w, "%d\t-\tup\t%s\t-\t-\t%d services\t-\n", i.ID, i.RD, len(i.Services))
+					continue
+				}
 				fmt.Fprintf(w, "%d\t%d\tup\t%s\t%d\t%d\t%d\t%d\n", i.ID, i.BridgeDomain, i.RD, i.Label, i.FloodLabel, len(i.Peers), len(i.MACs))
 				continue
 			}
-			fmt.Fprintf(c.out, "EVPN instance:       %d (VLAN Based)\n", i.ID)
+			fmt.Fprintf(c.out, "EVPN instance:       %d (%s)\n", i.ID, map[bool]string{true: "Point to Point", false: "VLAN Based"}[i.PointToPoint])
 			if !i.Up {
 				fmt.Fprintf(c.out, "  State:             idle: %s\n", i.Reason)
+				c.showServices(i.Services)
 				continue
 			}
 			fmt.Fprintf(c.out, "  State:             up\n  Encapsulation:     mpls\n  RD:                %s\n  Import-RTs:        %s\n  Export-RTs:        %s\n",
 				i.RD, strings.Join(i.ImportRT, " "), strings.Join(i.ExportRT, " "))
+			if i.PointToPoint {
+				fmt.Fprintf(c.out, "  Control-Word:      %s\n", map[bool]string{true: "enabled", false: "disabled"}[i.ControlWord])
+				c.showServices(i.Services)
+				continue
+			}
 			fmt.Fprintf(c.out, "  Control-Word:      %s\n  Bridge Domain:     %d\n  Interfaces:        %s\n  Per-EVI Label:     %d (unicast), %d (flooded)\n",
 				map[bool]string{true: "enabled", false: "disabled"}[i.ControlWord], i.BridgeDomain, orStr(strings.Join(i.Interfaces, ", "), "none"), i.Label, i.FloodLabel)
 			cnt := func(name string, x l2PWCounters) {

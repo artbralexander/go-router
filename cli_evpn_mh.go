@@ -129,7 +129,7 @@ func (c *cliCtx) esDetail(st MHStatus) {
 			fmt.Fprintf(c.out, "  VTEP %s%s: %s; %s\n", v.Address, who, df, fwd)
 		}
 		for _, v := range s.VNIs {
-			fmt.Fprintf(c.out, "  VNI %d: ", v.VNI)
+			fmt.Fprintf(c.out, "  VNI %s: ", v.name())
 			if s.Local {
 				fmt.Fprintf(c.out, "port %s, %s, ", v.Port, dfText(v))
 			}
@@ -139,6 +139,11 @@ func (c *cliCtx) esDetail(st MHStatus) {
 			}
 		}
 	}
+}
+
+// name is the VNI or instance, and the service in it.
+func (v MHVNIStatus) name() string {
+	return strings.TrimSuffix(fmt.Sprintf("%d %s", v.VNI, v.Service), " ")
 }
 
 func dfText(v MHVNIStatus) string {
@@ -164,7 +169,7 @@ func (c *cliCtx) showESEVI() error {
 			if s.Local {
 				df = map[bool]string{true: "yes", false: "no"}[v.DF]
 			}
-			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", v.VNI, s.ESI, orStr(v.Port, "remote"), df, orStr(v.Winner, "-"), orStr(v.Why, "-"))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", v.name(), s.ESI, orStr(v.Port, "remote"), df, orStr(v.Winner, "-"), orStr(v.Why, "-"))
 		}
 	}
 	return w.Flush()

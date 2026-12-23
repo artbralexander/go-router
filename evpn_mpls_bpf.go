@@ -11,6 +11,7 @@ import "encoding/binary"
 //	l2et<n>    floods to one PE: the bridge copies, bgpr_ev_bum encapsulates
 //	l2eb<EVI>  where frames flooded by the other PEs come out (nothing goes in)
 //	l2es<n>    the same for frames with the label of one Ethernet segment here
+//	l2ew<n>    a point-to-point service, in no bridge (evpn_vpws.go)
 //
 // All of them are isolated from each other: a PE never passes on what another one sent.
 // The bridge itself does the designated forwarder's part: a segment's port floods only on
@@ -25,7 +26,8 @@ import "encoding/binary"
 // Maps (all hash maps):
 //
 //	fdb    ifindex of an l2ev outer end, MAC -> next hop or group
-//	group  group, bucket -> next hop
+//	group  group, bucket -> next hop; the group of a service is the ifindex of its
+//	       l2ew outer end
 //	nh     next hop -> pwTxValue
 //	esitx  ifindex of an l2et outer end, segment -> pwTxValue with the segment's label
 //	src    ifindex of a segment's port -> segment
@@ -36,6 +38,7 @@ const (
 	evFloodProg = "bgpr_ev_bum"
 	evSrcName   = "bgpr_ev_src"
 	evSplitName = "bgpr_ev_es"
+	evWireName  = "bgpr_ev_wire"
 
 	evMaxLabels = 4
 	evBuckets   = 16
@@ -92,6 +95,31 @@ func evUniProgram(fdb, group, nh int) *bpfAsm {
 	evLookup(a, nh, evKeyA)
 	a.jK(bpfJNE, r0, 0, "found")
 	a.label("unknown")
+	a.movK(r0, tcActShot)
+	a.exit()
+	a.label("found")
+	pwEncRest(a, evMaxLabels, false)
+	return a
+}
+
+// evWireProgram encapsulates the frames of a point-to-point service: its device is a
+// group of its own.
+func evWireProgram(group, nh int) *bpfAsm {
+	a := newBPFAsm()
+	a.movX(r6, r1)
+	a.ldx(bpfW, r1, r6, 40)
+	a.stx(bpfW, rFP, evKeyA, r1)
+	a.movX(r1, r6)
+	a.call(fnGetHashRecalc)
+	a.andK(r0, evBuckets-1)
+	a.stx(bpfW, rFP, evKeyA+4, r0)
+	evLookup(a, group, evKeyA)
+	a.jK(bpfJEQ, r0, 0, "drop")
+	a.ldx(bpfW, r7, r0, 0)
+	a.stx(bpfW, rFP, evKeyA, r7)
+	evLookup(a, nh, evKeyA)
+	a.jK(bpfJNE, r0, 0, "found")
+	a.label("drop")
 	a.movK(r0, tcActShot)
 	a.exit()
 	a.label("found")

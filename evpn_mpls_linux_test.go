@@ -166,3 +166,87 @@ func TestEVPNMPLSKernel(t *testing.T) {
 		}
 	}
 }
+
+// TestEVPNVPWSKernel: a point-to-point service between eww1 and ewx1, both ends in one
+// kernel, over the relay of TestEVPNMPLSKernel.
+func TestEVPNVPWSKernel(t *testing.T) {
+	pwKernelRoot(t)
+	l2vpnCleanupStale()
+	nl := pwTestNL(t)
+	core := pwTestVethPair(t, nl, "evc0", "evc1")
+	relay := pwTestVethPair(t, nl, "evr0", "evr1")
+	ha := pwTestVethPair(t, nl, "eww0", "eww1")
+	hb := pwTestVethPair(t, nl, "ewx0", "ewx1")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(addrReplace("evc0", netip.MustParsePrefix("10.79.0.1/30"), 0, 0))
+	nh := netip.MustParseAddr("10.79.0.2")
+	pwTestNeigh(t, nl, core[0], nh, net.HardwareAddr{2, 0, 0, 0x79, 0, 2})
+	pwTestRelay(t, core[1], relay[0])
+	l2, err := newL2Dataplane()
+	must(err)
+	t.Cleanup(l2.Close)
+	dp := l2.(*linuxL2DP)
+	must(dp.SetCore([]string{"evc0", "evr1"}))
+	for i, x := range []struct {
+		label, peer uint32
+		cw          bool
+	}{{4001, 4002, false}, {4002, 4001, true}} {
+		for j := range uint32(2) { // two PEs of a segment: here one address twice
+			must(dp.SetNexthop(uint32(10*(i+1))+j, &pwTxValue{OutIf: uint32(core[0]), NextHop: nh, Labels: []uint32{x.peer}, CW: !x.cw}))
+		}
+		base := uint32(10 * (i + 1))
+		name := []string{"l2ew1", "l2ew2"}[i]
+		p := l2PWPlan{Name: name, EV: evWirePort, EVI: 11, MTU: 1500, Up: true, NHs: []uint32{base, base + 1}, RxLabel: x.label, Rx: pwRxValue{CW: x.cw}}
+		must(dp.SetPW(p))
+		must(dp.SetPW(p))
+		must(dp.SetXconnect([]string{"eww1", "ewx1"}[i], name))
+	}
+	time.Sleep(300 * time.Millisecond) // carriers
+	a, b := pwTestPacketSock(t, ha[0]), pwTestPacketSock(t, hb[0])
+	marker := byte(0x20)
+	try := func(name string, src, dst, ifi int, dmac net.HardwareAddr, vlan uint16, want bool) {
+		t.Helper()
+		marker++
+		f := pwTestFrame(net.HardwareAddr{2, 0, 0, 0, 0xa, marker}, dmac, marker, vlan)
+		must(syscall.Sendto(src, f, 0, &syscall.SockaddrLinklayer{Ifindex: ifi}))
+		got := pwTestExpect(dst, marker, map[bool]time.Duration{true: 2 * time.Second, false: 300 * time.Millisecond}[want])
+		if want && got == nil || !want && got != nil || got != nil && vlan == 0 && !bytes.Equal(got, f) {
+			t.Errorf("%s: got\n%x\nsent\n%x", name, got, f)
+		}
+		if want && pwTestExpect(dst, marker, 100*time.Millisecond) != nil {
+			t.Errorf("%s: twice", name)
+		}
+	}
+	bc := net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+	for range 20 { // over both next hops
+		try("a to b", a, b, ha[0], bc, 0, true)
+		try("b to a", b, a, hb[0], net.HardwareAddr{2, 0, 0, 0, 9, 9}, 0, true)
+	}
+	// a point-to-point service is transparent
+	try("spanning tree", a, b, ha[0], net.HardwareAddr{1, 0x80, 0xc2, 0, 0, 0}, 0, true)
+	try("a tag", a, b, ha[0], bc, 7, true)
+	if c, ok := dp.Counters("l2ew2"); !ok || c.RxPackets < 22 {
+		t.Errorf("counters %+v", c)
+	}
+	p := l2PWPlan{Name: "l2ew1", EV: evWirePort, EVI: 11, MTU: 1500, RxLabel: 4001}
+	must(dp.SetPW(p)) // standby: neither sends nor takes
+	try("standby, out", a, b, ha[0], bc, 0, false)
+	try("standby, in", b, a, hb[0], bc, 0, false)
+	p.Up, p.NHs = true, []uint32{11}
+	must(dp.SetPW(p))
+	try("one next hop", a, b, ha[0], bc, 0, true)
+	must(dp.DelXconnect("eww1"))
+	must(dp.DelPW("l2ew1"))
+	try("removed", b, a, hb[0], bc, 0, false)
+	dp.Close()
+	for _, n := range []string{"l2ew1o", "l2ew2i"} {
+		if _, err := ifIndex(n); err == nil {
+			t.Errorf("%s is still there", n)
+		}
+	}
+}

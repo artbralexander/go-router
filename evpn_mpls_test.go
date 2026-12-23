@@ -25,6 +25,8 @@ type evFake struct {
 	closed   bool
 	fail     map[string]bool
 	failures int
+	xcs      map[string]string
+	acDown   map[string]bool
 }
 
 func newEVFake() *evFake {
@@ -56,7 +58,7 @@ func (d *evFake) DelBridge(id int) error {
 	return nil
 }
 func (d *evFake) SetPW(p l2PWPlan) error {
-	if _, ok := d.bridges[p.Bridge]; !ok {
+	if _, ok := d.bridges[p.Bridge]; !ok && p.EV != evWirePort {
 		panic(p.Name + " has no bridge")
 	}
 	for n, o := range d.pws {
@@ -122,7 +124,19 @@ func (d *evFake) SetSegments(ports []evESPort) error {
 	}
 	return d.try("segments")
 }
-func (d *evFake) Close() { d.closed = true }
+func (d *evFake) SetXconnect(ac, pw string) error {
+	if p, ok := d.pws[pw]; !ok || p.EV != evWirePort {
+		panic("interface " + ac + " joined to " + pw)
+	}
+	if d.xcs == nil {
+		d.xcs = map[string]string{}
+	}
+	d.xcs[ac] = pw
+	return d.try("xconnect")
+}
+func (d *evFake) DelXconnect(ac string) error { delete(d.xcs, ac); return nil }
+func (d *evFake) ACUp(ac string) bool         { return !d.acDown[ac] }
+func (d *evFake) Close()                      { d.closed = true }
 
 func hwText(m []byte) string {
 	return fmt.Sprintf("%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5])

@@ -27,7 +27,7 @@ const (
 
 type linuxEV struct {
 	fdb, group, nh, esitx, src, split int
-	uni, bum, srcp, splitp            int
+	uni, bum, srcp, splitp, wire      int
 	groups                            map[uint32][]uint32
 	ports                             map[string]evLinuxPort
 	gw                                map[uint32]int // the gateway filter of an instance
@@ -43,7 +43,7 @@ func (d *linuxL2DP) evpnLoad() (_ *linuxEV, err error) {
 	if d.ev != nil {
 		return d.ev, nil
 	}
-	x := &linuxEV{fdb: -1, group: -1, nh: -1, esitx: -1, src: -1, split: -1, uni: -1, bum: -1, srcp: -1, splitp: -1,
+	x := &linuxEV{fdb: -1, group: -1, nh: -1, esitx: -1, src: -1, split: -1, uni: -1, bum: -1, srcp: -1, splitp: -1, wire: -1,
 		groups: map[uint32][]uint32{}, ports: map[string]evLinuxPort{}, gw: map[uint32]int{}}
 	defer func() {
 		if err != nil {
@@ -76,6 +76,7 @@ func (d *linuxL2DP) evpnLoad() (_ *linuxEV, err error) {
 		{&x.bum, evFloodProgram(d.tx, x.esitx), evFloodProg},
 		{&x.srcp, evSrcProgram(x.src), evSrcName},
 		{&x.splitp, evSplitProgram(x.split), evSplitName},
+		{&x.wire, evWireProgram(x.group, x.nh), evWireName},
 	} {
 		code, err := p.prog.assemble()
 		if err != nil {
@@ -93,7 +94,7 @@ func (x *linuxEV) close() {
 	for _, fd := range x.gw {
 		syscall.Close(fd)
 	}
-	for _, fd := range []*int{&x.uni, &x.bum, &x.srcp, &x.splitp, &x.fdb, &x.group, &x.nh, &x.esitx, &x.src, &x.split} {
+	for _, fd := range []*int{&x.uni, &x.bum, &x.srcp, &x.splitp, &x.wire, &x.fdb, &x.group, &x.nh, &x.esitx, &x.src, &x.split} {
 		if *fd >= 0 {
 			syscall.Close(*fd)
 			*fd = -1
@@ -113,6 +114,9 @@ func (d *linuxL2DP) evProgram(p *l2PWPlan) (int, string, error) {
 	if p.EV == evMain {
 		return x.uni, evUniName, nil
 	}
+	if p.EV == evWirePort {
+		return x.wire, evWireName, nil
+	}
 	return x.bum, evFloodProg, nil
 }
 
@@ -122,6 +126,13 @@ func (d *linuxL2DP) evProgram(p *l2PWPlan) (int, string, error) {
 func (d *linuxL2DP) evDevice(st *l2pwState, p *l2PWPlan) error {
 	if p.EV == evNone {
 		return nil
+	}
+	if p.EV == evWirePort {
+		if st.wire != 0 && st.wire != st.outer {
+			_ = d.setGroup(uint32(st.wire), nil)
+		}
+		st.wire = st.outer
+		return d.setGroup(uint32(st.outer), p.NHs)
 	}
 	if err := l2nlBrport(d.nl, st.inner, false, p.EV == evFloodTx); err != nil {
 		return fmt.Errorf("l2vpn: %s: %w", p.Name, err)
@@ -192,6 +203,9 @@ func (d *linuxL2DP) setRx2(st *l2pwState, p l2PWPlan, outer int) error {
 
 // evForget removes the map entries of a device that goes away.
 func (d *linuxL2DP) evForget(st *l2pwState) {
+	if st.wire != 0 {
+		_ = d.setGroup(uint32(st.wire), nil)
+	}
 	if st.rx2 != [2]uint32{} {
 		_ = bpfMapOp(bpfMapDelete, d.rx2, evPairKey(st.rx2[0], st.rx2[1]), nil)
 	}
@@ -255,6 +269,10 @@ func (d *linuxL2DP) NexthopCounters(id uint32) (c l2PWCounters) {
 func (d *linuxL2DP) SetNHGroup(id uint32, members []uint32) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.setGroup(id, members)
+}
+
+func (d *linuxL2DP) setGroup(id uint32, members []uint32) error {
 	x, err := d.evpnLoad()
 	if err != nil {
 		return err

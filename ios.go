@@ -118,6 +118,7 @@ type iosB struct {
 	roleView int          // current "parser view" (ios_roles.go)
 	eem      string       // monitoring: current event manager applet (ios_eem.go)
 	evpnEVI  int          // EVPN over MPLS: current instance (evpn_mpls_config.go)
+	evpnSvc  string       // and its service (evpn_vpws.go)
 	evpnES   int          // EVPN multihoming: current Ethernet segment (evpn_mh_config.go)
 	natRule  int          // NAT: current "nat source rule" (nat_rule.go)
 	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)

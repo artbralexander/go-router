@@ -37,6 +37,8 @@ type EVPNSegment struct {
 	DFAlgorithm string `json:"df_algorithm,omitempty"`
 	DFPref      *int   `json:"df_preference,omitempty"` // default 32767; the highest is the DF
 	DFWait      *int   `json:"df_wait,omitempty"`       // seconds, default 3
+	// Redundancy is "all-active" (default) or "single-active" (evpn_vpws.go).
+	Redundancy string `json:"redundancy,omitempty"`
 }
 
 const (
@@ -182,6 +184,7 @@ type mhSegPlan struct {
 	Pref    uint16
 	Wait    int
 	Access  map[uint32]string // VNI -> access port (the port-channel or a subinterface of it)
+	Single  bool              // single-active
 	Tags    map[uint32]uint32 // MPLS: instance -> Ethernet tag of the modulo election
 }
 
@@ -259,6 +262,10 @@ func planSegments(c *Config) mhPlan {
 			Pref: uint16(intOr(s.DFPref, dfPrefDefault)), Wait: intOr(s.DFWait, mhWaitDefault), Access: map[uint32]string{}, Tags: map[uint32]uint32{}}
 		if s.DFAlgorithm == "modulo" {
 			sp.Alg = dfAlgModulo
+		}
+		if s.Redundancy == "single-active" {
+			// a server or switch that saw one LACP partner would use both links
+			sp.Single, sp.LACPMAC = true, s.LACPSystemMAC
 		}
 		for _, lp := range c.L2.Ports {
 			if lp.ChannelGroup != 0 && channelDev(lp.ChannelGroup) == name {
@@ -419,6 +426,9 @@ func evpnSegmentMode() *cliNode {
 					s.LACPSystemMAC, err = mac(t[2])
 					return err
 				})))),
+		kw("redundancy", "How many PEs forward for the segment",
+			kw("all-active", "All of them (default)").set(seg(func(s *EVPNSegment, _ []string) error { s.Redundancy = "all-active"; return nil })).key(1),
+			kw("single-active", "Only the designated forwarder; point-to-point services over MPLS only").set(seg(func(s *EVPNSegment, _ []string) error { s.Redundancy = "single-active"; return nil })).key(1)),
 		kw("df-election", "Designated forwarder election (who sends broadcasts to the segment)",
 			kw("algorithm", "Election algorithm",
 				kw("preference", "The highest preference wins, then the lowest address (default)").set(seg(func(s *EVPNSegment, _ []string) error { s.DFAlgorithm = "preference"; return nil })).key(2),
@@ -478,6 +488,9 @@ func renderEVPNSegments(w func(int, string, ...any), sep func(), e *EVPNConfig) 
 		}
 		if s.LACPSystemMAC != "" {
 			w(1, "lacp system-mac %s", s.LACPSystemMAC)
+		}
+		if s.Redundancy != "" {
+			w(1, "redundancy %s", s.Redundancy)
 		}
 		if s.DFAlgorithm != "" {
 			w(1, "df-election algorithm %s", s.DFAlgorithm)

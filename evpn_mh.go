@@ -376,6 +376,10 @@ func (e *EVPN) resolveES(n nlri, best *bgpPath) (mhRoute, bool) {
 				return out, true
 			}
 		}
+		if e.mpls != nil && e.mpls.wireImports(a.ExtCommunities) {
+			return out, true
+		}
+	case e.mpls != nil && r.EthTag != 0: // a point-to-point service (evpn_vpws.go)
 	case e.mpls != nil:
 		out.vnis, out.label = e.mpls.importers(a.ExtCommunities), fieldLabel(r.label())
 		if len(out.vnis) > 0 && mplsEncap(a.ExtCommunities) {
@@ -411,6 +415,9 @@ func (m *evpnMH) run() {
 		if s.up {
 			m.advertise(s)
 		}
+	}
+	if m.e.mpls != nil {
+		m.e.mpls.syncWires()
 	}
 	if next > 0 {
 		if m.timer == nil {
@@ -841,10 +848,22 @@ func (m *evpnMH) adverts(s *mhSeg) (out []mhAdvert) {
 			}
 		}
 	}
+	if e.mpls != nil {
+		for _, w := range e.mpls.sortedWires() {
+			if s.Access[w.plan.ID] != "" && w.label != 0 {
+				out = append(out, e.mpls.wireAdvert(w, s))
+				for _, rt := range w.plan.Exp {
+					if !slices.Contains(rts, rt) {
+						rts = append(rts, rt)
+					}
+				}
+			}
+		}
+	}
 	for i := uint16(1); len(rts) > 0; i++ {
 		c := rts[:min(len(rts), mhRTsPerAD)]
 		rts = rts[len(c):]
-		add(&evpnRoute{Type: evpnEthAD, RD: rdIP(e.id, i), ESI: s.ESI, EthTag: ethTagES}, append(slices.Clone(c), esiLabelEC(false)|m.e.esiLabel(s.ESI)))
+		add(&evpnRoute{Type: evpnEthAD, RD: rdIP(e.id, i), ESI: s.ESI, EthTag: ethTagES}, append(slices.Clone(c), esiLabelEC(s.Single)|m.e.esiLabel(s.ESI)))
 	}
 	ecs := []uint64{esImportRT(s.ESI)}
 	if s.Alg != dfAlgModulo {
@@ -943,13 +962,14 @@ type MHVTEPStatus struct {
 }
 
 type MHVNIStatus struct {
-	VNI    uint32   `json:"vni"`
-	Port   string   `json:"port,omitempty"`
-	DF     bool     `json:"df"`
-	Winner string   `json:"df_address,omitempty"`
-	Why    string   `json:"reason,omitempty"`
-	VTEPs  []string `json:"vteps,omitempty"` // other VTEPs forwarding for the segment
-	MACs   int      `json:"macs"`
+	VNI     uint32   `json:"vni"`
+	Service string   `json:"service,omitempty"` // MPLS: a point-to-point service of the instance
+	Port    string   `json:"port,omitempty"`
+	DF      bool     `json:"df"`
+	Winner  string   `json:"df_address,omitempty"`
+	Why     string   `json:"reason,omitempty"`
+	VTEPs   []string `json:"vteps,omitempty"` // other VTEPs forwarding for the segment
+	MACs    int      `json:"macs"`
 	// frames from the tunnels the filter kept off the segment
 	DropNotDF   uint64 `json:"dropped_not_df"`
 	DropHorizon uint64 `json:"dropped_split_horizon"`
@@ -1081,6 +1101,10 @@ func (e *EVPN) MHStatus() MHStatus {
 		for vni, port := range s.Access {
 			d := s.df[vni]
 			vs := MHVNIStatus{VNI: vni, Port: port, DF: d.DF, Why: d.Why, VTEPs: group(mhKey{s.ESI, vni}), MACs: macs[mhKey{s.ESI, vni}]}
+			if e.mpls != nil && e.mpls.wires[vni] != nil {
+				w := e.mpls.wires[vni]
+				vs.VNI, vs.Service = w.plan.EVI, w.plan.Name
+			}
 			if d.Winner.IsValid() {
 				vs.Winner = d.Winner.String()
 			}

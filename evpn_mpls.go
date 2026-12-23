@@ -38,6 +38,10 @@ type evDataplane interface {
 	SetNexthop(id uint32, v *pwTxValue) error
 	// SetNHGroup spreads flows over next hops; an empty one drops, nil removes it.
 	SetNHGroup(id uint32, members []uint32) error
+	// SetXconnect joins an interface and a device of a point-to-point service.
+	SetXconnect(ac, pw string) error
+	DelXconnect(ac string) error
+	ACUp(name string) bool
 	// SetMAC puts a MAC behind the instance's unicast port, to a next hop or group.
 	SetMAC(evi uint32, mac []byte, id uint32) error
 	DelMAC(evi uint32, mac []byte) error
@@ -52,10 +56,11 @@ type evDataplane interface {
 type evPort uint8
 
 const (
-	evNone    evPort = iota
-	evMain           // known unicast, both directions
-	evFlood          // frames the others flooded; or, with RxESI, those of one segment
-	evFloodTx        // floods to one PE
+	evNone     evPort = iota
+	evMain            // known unicast, both directions
+	evFlood           // frames the others flooded; or, with RxESI, those of one segment
+	evFloodTx         // floods to one PE
+	evWirePort        // a point-to-point service (evpn_vpws.go)
 )
 
 // evESPort is the access port of a local segment in an instance.
@@ -122,6 +127,10 @@ type evpnMPLS struct {
 	segments []evESPort
 	paths    map[netip.Addr]evPath // of this pass
 	errs     map[string]string
+
+	wires      map[uint32]*evWire // point-to-point services (evpn_vpws.go)
+	wireRoutes map[nlri]wireRoute
+	wireSeq    uint64
 }
 
 // evPath is the way to a PE.
@@ -208,12 +217,14 @@ func newEVPNMPLS(p *evMPLSPlan, b *BGP, dp evpnDataplane, ev evDataplane, labels
 	e.log = slog.With("proto", "evpn", "encapsulation", "mpls")
 	m := &evpnMPLS{e: e, dp: ev, labels: labels, free: labels.Free, nhs: map[evNHKey]*evNexthop{}, groups: map[uint32]*evGroup{},
 		esi: map[esiID]uint32{}, names: map[string]bool{}, pws: map[string]l2PWPlan{}, bridges: map[int]l2BridgePlan{}, errs: map[string]string{},
+		wires: map[uint32]*evWire{}, wireRoutes: map[nlri]wireRoute{},
 		transport: func(netip.Addr) []PathNH { return nil }, core: func() []string { return nil }}
 	e.mpls = m
 	e.mh.member = &mhLinksMPLS
 	for _, x := range p.EVIs {
 		m.add(x)
 	}
+	m.setWires(p.Wires)
 	b.mu.Lock()
 	b.onEVPNMPLS = e.enqueue
 	b.mu.Unlock()
@@ -302,7 +313,7 @@ func (m *evpnMPLS) setPW(p l2PWPlan) {
 }
 
 func evPlanEqual(a, b l2PWPlan) bool {
-	return a.EV == b.EV && a.EVI == b.EVI && a.RxESI == b.RxESI && maps.EqualFunc(a.ESITx, b.ESITx, pwTxEqual)
+	return slices.Equal(a.NHs, b.NHs) && a.EV == b.EV && a.EVI == b.EVI && a.RxESI == b.RxESI && maps.EqualFunc(a.ESITx, b.ESITx, pwTxEqual)
 }
 
 func pwTxEqual(a, b pwTxValue) bool {
@@ -410,6 +421,7 @@ func (e *EVPN) SetPlan(p *evMPLSPlan, mh mhPlan) {
 			}
 		}
 	}
+	m.setWires(p.Wires)
 	e.mh.setPlan(mh)
 	if e.mh.started {
 		e.mh.run()
@@ -422,6 +434,7 @@ func (m *evpnMPLS) stop() {
 	for _, v := range m.e.sortedVNIs() {
 		m.remove(v)
 	}
+	m.setWires(nil)
 	for esi, l := range m.esi {
 		m.free(l)
 		delete(m.esi, esi)
@@ -637,6 +650,7 @@ func (m *evpnMPLS) flush() {
 	for k := range m.nhs { // of PEs without a type 3 route
 		m.resolveNH(k)
 	}
+	m.syncWires()
 }
 
 func (m *evpnMPLS) ref(k evNHKey) *evNexthop {
@@ -660,6 +674,8 @@ func (m *evpnMPLS) unref(k evNHKey) {
 		delete(m.nhs, k)
 		if v := m.e.vnis[k.evi]; v != nil {
 			v.mpls.gone.addTx(m.dp.NexthopCounters(h.id))
+		} else if w := m.wires[k.evi]; w != nil {
+			w.gone.addTx(m.dp.NexthopCounters(h.id))
 		}
 		if h.value != nil {
 			m.e.warn("next hop", m.dp.SetNexthop(h.id, nil))
@@ -674,6 +690,8 @@ func (m *evpnMPLS) resolveNH(k evNHKey) {
 		cw := false
 		if v := m.e.vnis[k.evi]; v != nil {
 			_, cw, _ = v.mpls.flood(k.pe)
+		} else if w := m.wires[k.evi]; w != nil {
+			cw = m.wireCW(w, k)
 		}
 		x := p.encap(cw, k.label)
 		val = &x
@@ -907,21 +925,23 @@ type EVIMACStatus struct {
 
 // EVIStatus is an EVPN instance over MPLS.
 type EVIStatus struct {
-	ID           uint32          `json:"id"`
-	Up           bool            `json:"up"`
-	Reason       string          `json:"reason,omitempty"` // why it does not run
-	RD           string          `json:"rd,omitempty"`
-	ImportRT     []string        `json:"import_rt,omitempty"`
-	ExportRT     []string        `json:"export_rt,omitempty"`
-	BridgeDomain int             `json:"bridge_domain,omitempty"`
-	Label        uint32          `json:"unicast_label,omitempty"`
-	FloodLabel   uint32          `json:"flood_label,omitempty"`
-	ControlWord  bool            `json:"control_word"`
-	Interfaces   []string        `json:"interfaces,omitempty"`
-	Peers        []EVIPeerStatus `json:"peers,omitempty"`
-	MACs         []EVIMACStatus  `json:"macs,omitempty"`
-	Unicast      l2PWCounters    `json:"unicast_counters"`
-	Flooded      l2PWCounters    `json:"flood_counters"`
+	ID           uint32             `json:"id"`
+	Up           bool               `json:"up"`
+	Reason       string             `json:"reason,omitempty"` // why it does not run
+	RD           string             `json:"rd,omitempty"`
+	ImportRT     []string           `json:"import_rt,omitempty"`
+	ExportRT     []string           `json:"export_rt,omitempty"`
+	BridgeDomain int                `json:"bridge_domain,omitempty"`
+	Label        uint32             `json:"unicast_label,omitempty"`
+	FloodLabel   uint32             `json:"flood_label,omitempty"`
+	ControlWord  bool               `json:"control_word"`
+	Interfaces   []string           `json:"interfaces,omitempty"`
+	Peers        []EVIPeerStatus    `json:"peers,omitempty"`
+	MACs         []EVIMACStatus     `json:"macs,omitempty"`
+	Unicast      l2PWCounters       `json:"unicast_counters"`
+	Flooded      l2PWCounters       `json:"flood_counters"`
+	PointToPoint bool               `json:"point_to_point,omitempty"`
+	Services     []EVIServiceStatus `json:"services,omitempty"`
 }
 
 // EVPNMPLSStatus is /api/evpn/mpls.
@@ -978,6 +998,22 @@ func (e *EVPN) MPLSStatus() EVPNMPLSStatus {
 		}
 		x.MACs = m.macs(v)
 		st.Instances = append(st.Instances, x)
+	}
+	for _, w := range m.sortedWires() {
+		p := &w.plan
+		i := slices.IndexFunc(st.Instances, func(x EVIStatus) bool { return x.ID == p.EVI })
+		if i < 0 {
+			x := EVIStatus{ID: p.EVI, Up: true, PointToPoint: true, RD: p.RD.String(), ControlWord: p.CW}
+			for _, rt := range p.Imp {
+				x.ImportRT = append(x.ImportRT, extCommString(rt))
+			}
+			for _, rt := range p.Exp {
+				x.ExportRT = append(x.ExportRT, extCommString(rt))
+			}
+			st.Instances = append(st.Instances, x)
+			i = len(st.Instances) - 1
+		}
+		st.Instances[i].Services = append(st.Instances[i].Services, m.wireStatus(w))
 	}
 	return st
 }
@@ -1038,6 +1074,15 @@ func evpnMPLSStatus(e *EVPN, c *Config) EVPNMPLSStatus {
 	}
 	_, idle := planEVPNMPLS(c)
 	for _, i := range idle {
+		if i.Service != "" {
+			s := EVIServiceStatus{Name: i.Service, Reason: i.Why}
+			if j := slices.IndexFunc(st.Instances, func(x EVIStatus) bool { return x.ID == uint32(i.ID) }); j >= 0 {
+				st.Instances[j].Services = append(st.Instances[j].Services, s)
+			} else {
+				st.Instances = append(st.Instances, EVIStatus{ID: uint32(i.ID), PointToPoint: true, Reason: "no service can run", Services: []EVIServiceStatus{s}})
+			}
+			continue
+		}
 		st.Instances = append(st.Instances, EVIStatus{ID: uint32(i.ID), Reason: i.Why})
 	}
 	slices.SortFunc(st.Instances, func(a, b EVIStatus) int { return int(a.ID) - int(b.ID) })

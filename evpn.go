@@ -401,6 +401,9 @@ func (e *EVPN) process(ev evpnEvent) {
 		if !remote {
 			ev.best = nil
 		}
+		if e.mpls != nil {
+			e.mpls.wire(ev.n, ev.best) // point-to-point services (evpn_vpws.go)
+		}
 		e.mh.route(ev.n, ev.best)
 		return
 	}
