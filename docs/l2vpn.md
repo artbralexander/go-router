@@ -169,7 +169,7 @@ use another `ip local interface`.
 A change of timers applies in place. A change of the secrets, the host name or `hidden`
 opens the connection again; a change of the MTU, the type, the cookie size or the sequencing
 opens only the session again. `hello` (60 seconds) finds a dead peer after the
-retransmissions, with the defaults about 2.5 minutes; lower `hello` and `retransmit retries`
+retransmissions, with the defaults up to 3 minutes; lower `hello` and `retransmit retries`
 to be faster.
 
 ### Manual sessions
