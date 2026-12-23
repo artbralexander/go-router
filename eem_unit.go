@@ -31,7 +31,7 @@ func (r *Router) eemUnit() *unit {
 	return u
 }
 
-func registerEEMAPI(mux *http.ServeMux) {
+func registerEEMAPI(mux *apiMux) {
 	js := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)

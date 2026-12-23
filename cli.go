@@ -72,6 +72,9 @@ type cliCtx struct {
 	// capture runs a command and returns its output (tests replace it; nil = exec).
 	capture func(name string, args ...string) ([]byte, error)
 	line    string // the command line being run (diagnostics read their options from it)
+	// ports lists the interfaces for an editor inside the daemon (cfgmerge.go; nil: the API)
+	ports func() ([]ifaceView, error)
+	body  io.Reader // standard input of "bgprouter cli -c", for "api post" (cli_api.go)
 }
 
 // apiPath adds the current VRF to an API path.
@@ -528,6 +531,7 @@ func cliTree() *cliNode {
 		clockExecNode(),
 		ciscoTop()[0], ciscoTop()[1],
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
+		apiNode(), // tools over SSH (cli_api.go)
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...).with(addrListExecNode(), dnsBlockExecNode()).with(callHomeExecNodes()...)))) // LAN guard: cli_languard.go // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
@@ -730,6 +734,7 @@ func runCLI(args []string) int {
 			return l, nil
 		}
 		c.pending = func() bool { return len(cmds) > 0 }
+		c.body = os.Stdin
 		return c.script(root)
 	}
 	fd := int(os.Stdin.Fd())
@@ -929,7 +934,7 @@ func (c *cliCtx) exec(root *cliNode, line string) error {
 		return err
 	}
 	if err := n.run(c, args); err != nil {
-		if !errors.Is(err, errExit) {
+		if !errors.Is(err, errExit) && !errors.Is(err, errAnswered) {
 			fmt.Fprintf(c.out, "%% %v\n", err)
 		}
 		return err

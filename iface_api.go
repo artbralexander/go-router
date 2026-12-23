@@ -15,7 +15,7 @@ import (
 
 // The interfaces area's endpoints: clearing counters, and the ARP and ND tables.
 
-func (r *Router) ifaceAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func (r *Router) ifaceAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/interfaces/clear-counters", func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)

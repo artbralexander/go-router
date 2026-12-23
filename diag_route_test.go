@@ -90,7 +90,7 @@ type errorString string
 func (e errorString) Error() string { return string(e) }
 
 func init() {
-	diagTestRoutes = func(mux *http.ServeMux) {
+	diagTestRoutes = func(mux *apiMux) {
 		mux.HandleFunc("/api/rib", func(w http.ResponseWriter, _ *http.Request) {
 			json.NewEncoder(w).Encode([]RIBEntry{{Route: Route{Prefix: netip.MustParsePrefix("10.1.0.0/16"), NextHop: netip.MustParseAddr("192.0.2.1"), Proto: "bgp", Distance: 20}, Selected: true, FIB: true}})
 		})

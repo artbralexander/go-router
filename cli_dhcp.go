@@ -20,7 +20,7 @@ func (r *Router) dhcpRelayAgent() *dhcpRelay {
 	return r.dhcpRelay
 }
 
-func (r *Router) dhcpAPI(mux *http.ServeMux) {
+func (r *Router) dhcpAPI(mux *apiMux) {
 	js := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		enc := json.NewEncoder(w)

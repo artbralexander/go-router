@@ -243,7 +243,7 @@ func (rt *qosRuntime) report(c *Config) qosReport {
 	return rep
 }
 
-func (r *Router) registerQoSAPI(mux *http.ServeMux) {
+func (r *Router) registerQoSAPI(mux *apiMux) {
 	mux.HandleFunc("GET /api/qos", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(r.qos.report(r.config()))

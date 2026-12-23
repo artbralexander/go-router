@@ -7,7 +7,6 @@ import (
 	"io"
 	"math/rand"
 	"net"
-	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
@@ -1103,7 +1102,7 @@ func TestLANGuardCLI(t *testing.T) {
 	old := lanGuardRT
 	lanGuardRT = r.g
 	defer func() { lanGuardRT = old }()
-	mux := http.NewServeMux()
+	mux := newAPIMux()
 	registerLANGuardAPI(mux)
 	srv := httptest.NewUnstartedServer(mux)
 	srv.Config.ConnContext = markAPISocket

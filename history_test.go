@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
-	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -592,7 +591,7 @@ func TestHistoryClearDuringSave(t *testing.T) {
 }
 
 func histServer(t *testing.T) *httptest.Server {
-	mux := http.NewServeMux()
+	mux := newAPIMux()
 	registerHistoryAPI(mux)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)

@@ -136,6 +136,8 @@ router# configure revert timer 10                              ! more time
   configuration, which is the one from before the trial because a trial cannot be saved. A
   marker file (`<config>.confirm-pending`) makes it say so: in the log (`UNCONFIRMED
   CONFIGURATION ROLLED BACK BY RESTART`) and in `show archive`.
+- A confirmation that arrives when the rollback has already begun is refused (`too late: the
+  change is being rolled back`).
 - The rollback is recorded as revision source `revert` with the reason; the log line is
   `confirmed commit not confirmed in time: rolling back`.
 
@@ -162,7 +164,8 @@ Each `configure terminal` registers a session with the router for as long as it 
   the holder is told.
 
 The web UI and the API do not send a base hash unless they choose to (`X-Config-Base`), so
-they replace the whole configuration as before.
+they replace the whole configuration as before. `POST /api/config/merge` changes only the
+lines it is given ([automation.md](automation.md)).
 
 ## Saving, backups, import and export
 
@@ -299,8 +302,6 @@ version had: its slot kept its own copy.
   session, not when the session starts.
 - Remote backups are uploads only: `configure replace` reads local files and revisions,
   not URLs, and old copies on the server are never pruned (`maximum` is local).
-- `copy FILE running-config` (merge) is available in the CLI; over HTTP only whole
-  configurations can be posted.
 
 ## Testing it
 

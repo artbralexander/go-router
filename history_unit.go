@@ -393,7 +393,7 @@ func (e *histEngine) clear() error {
 	return nil
 }
 
-func registerHistoryAPI(mux *http.ServeMux) {
+func registerHistoryAPI(mux *apiMux) {
 	js := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)

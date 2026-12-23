@@ -417,6 +417,9 @@ func (r *Router) restoreSecrets(body []byte) ([]byte, error) {
 			return nil, err
 		}
 	}
+	if run != nil {
+		text = stableSecrets(text, renderIOS(run)) // cfgmerge.go
+	}
 	if bad := redactedLines(text); len(bad) > 0 {
 		return nil, fmt.Errorf("%q: the secret is hidden (%s); type the secret", bad[0], redacted)
 	}
