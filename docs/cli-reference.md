@@ -104,6 +104,22 @@ from the `linux` shell:
 | `show port-security interface WORD` | One port: status (secure-up, secure-down, secure-shutdown), mode, maximum, addresses, last violating source, violation count |
 | `show port-security address` | The secure MAC addresses, configured or learned, per port |
 | `clear port-security all\|dynamic [interface WORD]` | Forget learned secure addresses and bring err-disabled ports back up |
+| `show authentication sessions` | Hosts on the ports with access control: MAC, method (`dot1x`, `mab`), domain, status, session ID ([dot1x.md](dot1x.md#show-and-clear)) |
+| `show authentication sessions details` | The same with user, VLAN, access list, timers, server, counters, and why a host is refused |
+| `show authentication sessions interface WORD` | The hosts of one port |
+| `show authentication sessions interface WORD details` | The same with details |
+| `show authentication sessions mac H.H.H` | One host, with details |
+| `show authentication sessions mac H.H.H details` | The same |
+| `show dot1x` | Whether 802.1X is on, the CoA listener and its counters, settings that leave a port open or closed for good |
+| `show dot1x all` | Every port with access control: mode, state, VLAN in effect, violations, timers |
+| `show dot1x all details` | The same with the hosts of each port |
+| `show dot1x all statistics` | EAPOL counters of every port |
+| `show dot1x interface WORD` | One port: mode, state, VLAN in effect, violations, timers |
+| `show dot1x interface WORD details` | The same with its hosts |
+| `show dot1x interface WORD statistics` | Its EAPOL counters |
+| `show dot1x statistics` | The same as `show dot1x all statistics` |
+| `clear authentication sessions [interface WORD\|mac H.H.H]` | End sessions; except with `mac` this also brings err-disabled ports back up |
+| `dot1x re-authenticate interface WORD` | Authenticate the hosts of a port again; they keep their access meanwhile |
 | `show ip dhcp snooping` | DHCP snooping: VLANs, checks, ports with trust and rate limit ([lan-guard.md](lan-guard.md)) |
 | `show ip dhcp snooping binding` | Learned IPv4 bindings: address, MAC, lease, VLAN, port |
 | `show ip dhcp snooping binding interface WORD` | Those of one port |
@@ -974,6 +990,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
 | `/api/lldp` | LLDP neighbors |
 | `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
+| `/api/dot1x` | Port access control: `system_auth_control`, `warnings`, `error`, `ports` (state, VLAN in effect, violations, `config`, `sessions` with user, method, grant, timers and counters), `dynamic_author`; POST `/api/dot1x/clear[?interface=IF\|mac=H.H.H]` and POST `/api/dot1x/reauthenticate?interface=IF` (local socket only) are the exec commands |
 | `/api/lan-guard` | DHCP snooping, ARP inspection, source guard and IPv6 guards: `ports` (guards, `active`, `monitor`, `counters` by reason), `bindings`, `violations`, `config`, `error`; POST `/api/lan-guard/clear?what=bindings\|counters[&family=4\|6][&address=A][&interface=IF]` (local socket only) is the clear commands |
 | `/api/routes` | Routing table (all protocols) |
 | `/api/rib` | The RIB with candidates per protocol. `unresolved` marks a candidate that cannot be selected because its next hop is unreachable. |

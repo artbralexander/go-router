@@ -3983,6 +3983,43 @@ interface eth2
  ip verify source port-security
 ```
 
+Port access control ([dot1x.md](dot1x.md)): `dot1x system-auth-control`, `dot1x critical eapol`,
+`aaa authentication dot1x default group G`, `aaa authorization network default group G`,
+`aaa accounting dot1x default start-stop|stop-only group G`,
+`aaa accounting update [newinfo] [periodic MINUTES]`, and
+`aaa server radius dynamic-author` with `client A [vrf NAME] [server-key KEY]`,
+`server-key KEY` and `port N`; on interfaces
+`authentication port-control auto|force-authorized|force-unauthorized`,
+`authentication host-mode single-host|multi-host|multi-domain|multi-auth`,
+`authentication open`, `authentication order|priority dot1x|mab`,
+`authentication violation shutdown|restrict|protect|replace`,
+`authentication control-direction both|in`, `authentication periodic`,
+`authentication timer reauthenticate|inactivity SECONDS|server`,
+`authentication timer restart SECONDS`,
+`authentication event fail [retry N] action authorize vlan ID|next-method`,
+`authentication event no-response action authorize vlan ID`,
+`authentication event server dead action authorize [vlan ID|voice]`,
+`authentication event server alive action reinitialize`, `mab`, `dot1x pae authenticator`,
+`dot1x timeout tx-period|quiet-period|supp-timeout|server-timeout SECONDS`, `dot1x max-req N`,
+`dot1x max-reauth-req N`; and `switchport voice vlan ID` ([layer2.md](layer2.md#switch-ports-and-vlans)):
+
+```
+aaa new-model
+aaa authentication dot1x default group radius
+aaa authorization network default group radius
+aaa server radius dynamic-author
+ client 192.0.2.10 server-key s3cret
+dot1x system-auth-control
+interface eth2
+ switchport mode access
+ switchport access vlan 10
+ switchport voice vlan 20
+ authentication host-mode multi-domain
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+```
+
 A static active-backup channel with ARP monitoring:
 
 ```

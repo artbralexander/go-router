@@ -13,6 +13,7 @@ behaves exactly as before.
 | Web UI (with `ip http authentication aaa`) | login list: RADIUS (PAP), TACACS+ (ASCII or PAP), local web users | exec (privilege at login), commands: every change the web UI makes, as `api METHOD PATH` | exec start and stop, commands |
 | CLI of an SSH user | **local**: sshd checks the user's key or `$6$` password itself | exec at the start of the CLI (its privilege), commands: each line | exec start and stop, commands |
 | CLI of root (console, `bgprouter cli` as root) | the operating system | none: never subject to AAA | none |
+| Hosts on a port (802.1X, MAB) | `aaa authentication dot1x`: RADIUS only ([dot1x.md](dot1x.md)) | `aaa authorization network`: VLAN and access list | `aaa accounting dot1x` |
 
 **SSH logins stay local.** The image's OpenSSH is built without PAM, and without PAM sshd
 has no way to hand a password to anything but its own `crypt()` check; users who exist

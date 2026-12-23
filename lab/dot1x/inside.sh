@@ -1,0 +1,577 @@
+#!/bin/sh
+# Port access control with real peers, on a real kernel bridge. Runs in an isolated router
+# container (lab/dot1x/verify.sh) and in the VM image (lab/dot1x/vm.sh).
+#
+#   router: bgprouter; vlan10 10.10.0.1/24, vlan20 10.20.0.1/24, vlan30 (voice)
+#           10.30.0.1/24, vlan99 (guest) 10.99.0.1/24; input-policy drop
+#   srv --s0  10.9.0.2, in VRF mgmt: FreeRADIUS, radclient
+#   h1 --p1   802.1X (wpa_supplicant): EAP-TLS, PEAP, MD5
+#   h2 --p2   vlan 10, not controlled        h7 --p7   vlan 20, not controlled
+#   h3 --p3   MAB, guest and critical VLAN   h4 --p4   multi-auth, multi-domain; h4b behind it
+#   h5 --p5   a routed port, MAB             h6 --p6, h8 --p8   bridge group 3, p6 controlled
+# A host has an address in every VLAN: the gateway that answers tells where its port is.
+set -u
+pass=0
+failed=0
+ok() { echo "  PASS $1"; pass=$((pass + 1)); }
+bad() { echo "  FAIL $1"; failed=$((failed + 1)); evidence; }
+evidence() {
+	{ cli "show authentication sessions details"; cli "show dot1x all"; tail -5 /tmp/router.log; tail -3 /tmp/rad/radius.log; } 2>&1 | grep -v '^$' | sed 's/^/     | /' | head -${EVIDENCE:-60}
+}
+check() { name=$1; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi; }
+check_not() { name=$1; shift; if "$@" >/dev/null 2>&1; then bad "$name"; else ok "$name"; fi; }
+wait_for() {
+	secs=$1 name=$2; shift 2
+	i=0
+	while [ "$i" -lt "$secs" ]; do
+		if "$@" >/dev/null 2>&1; then ok "$name"; return 0; fi
+		sleep 1; i=$((i + 1))
+	done
+	bad "$name"
+}
+cli() { bgprouter cli -c "$1"; }
+has() { cli "$1" | tr -s ' ' | grep -Eq -- "$2"; } # COMMAND REGEX
+hasnt() { ! has "$1" "$2"; }
+conf() {
+	{ echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | bgprouter cli >/tmp/conf.out 2>&1
+	if grep '^% ' /tmp/conf.out | grep -qv 'running configuration differs'; then bad "configuration: $*"; cat /tmp/conf.out; fi
+}
+mac() { echo "02:00:00:00:00:$1"; }
+plug() { # NS PORT MAC
+	ip netns add "$1"
+	ip link add "$2" type veth peer name eth0 netns "$1"
+	ip -n "$1" link set lo up
+	ip -n "$1" link set eth0 address "$3"
+	ip -n "$1" link set eth0 up
+}
+addrs() { # NS DEV HOST: an address in every VLAN
+	for v in 10 20 99; do ip -n "$1" addr add "10.$v.0.$3/24" dev "$2"; done
+}
+ping1() { ip netns exec "$1" ping -c1 -W1 "$2"; }
+vlan_is() { ping1 "$1" "10.$2.0.1"; }    # HOST VLAN
+nowhere() { for v in 10 20 99; do vlan_is "$1" $v && return 1; done; return 0; }
+
+plug srv s0 "$(mac 90)"
+plug h1 p1 "$(mac 11)"
+plug h2 p2 "$(mac 12)"
+plug h3 p3 "$(mac 13)"
+plug h4 p4 "$(mac 14)"
+plug h5 p5 "$(mac 15)"
+plug h6 p6 "$(mac 16)"
+plug h7 p7 "$(mac 17)"
+plug h8 p8 "$(mac 18)"
+ip -n srv addr add 10.9.0.2/24 dev eth0
+for n in 1 2 3 4; do addrs h$n eth0 1$n; done
+ip -n h5 addr add 10.50.0.2/24 dev eth0
+ip -n h6 addr add 10.40.0.16/24 dev eth0
+ip -n h7 addr add 10.20.0.17/24 dev eth0
+ip -n h8 addr add 10.40.0.18/24 dev eth0
+ip netns add h4b
+ip -n h4 link add mv1 link eth0 type macvlan mode bridge
+ip -n h4 link set mv1 netns h4b
+ip -n h4b link set mv1 address "$(mac 44)"
+ip -n h4b link set mv1 up
+addrs h4b mv1 44
+
+# ---------------------------------------------------------------- FreeRADIUS
+R=/tmp/rad
+mkdir -p $R/run $R/acct
+cp /etc/raddb/dictionary $R/ 2>/dev/null || : >$R/dictionary
+cd $R || exit 2
+{
+	openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=lab CA" -keyout ca.key -out ca.pem
+	for n in server laptop; do
+		openssl req -newkey rsa:2048 -nodes -subj "/CN=$n" -keyout $n.key -out $n.csr
+		openssl x509 -req -in $n.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 30 -out $n.pem
+	done
+} >/tmp/openssl.log 2>&1
+cat >users <<'X'
+alice	Cleartext-Password := "wonderland"
+	Tunnel-Type = VLAN, Tunnel-Medium-Type = IEEE-802, Tunnel-Private-Group-Id = "20"
+bob	Cleartext-Password := "builder"
+carol	Cleartext-Password := "nowhere"
+	Tunnel-Type = VLAN, Tunnel-Medium-Type = IEEE-802, Tunnel-Private-Group-Id = "77"
+laptop	Cleartext-Password := "unused"
+	Tunnel-Type = VLAN, Tunnel-Medium-Type = IEEE-802, Tunnel-Private-Group-Id = "servers"
+020000000013	Cleartext-Password := "020000000013"
+	Filter-Id = "NOH2"
+020000000014	Cleartext-Password := "020000000014"
+	Cisco-AVPair = "ip:inacl#20=permit ip any any", Cisco-AVPair += "ip:inacl#10=deny ip any host 10.10.0.12"
+020000000015	Cleartext-Password := "020000000015"
+	Filter-Id = "ICMPONLY"
+020000000016	Cleartext-Password := "020000000016"
+0200000000aa	Cleartext-Password := "0200000000aa"
+	Cisco-AVPair = "device-traffic-class=voice"
+X
+cat >radiusd.conf <<'X'
+prefix = /usr
+name = radiusd
+raddbdir = /tmp/rad
+libdir = /usr/lib/freeradius
+logdir = /tmp/rad
+run_dir = /tmp/rad/run
+pidfile = /tmp/rad/radiusd.pid
+max_request_time = 30
+cleanup_delay = 5
+max_requests = 4096
+log { destination = files
+ file = /tmp/rad/radius.log
+ auth = yes }
+security { max_attributes = 200
+ reject_delay = 0
+ status_server = yes }
+client router { ipaddr = 10.9.0.1
+ secret = radkey
+ require_message_authenticator = yes }
+thread pool { start_servers = 4
+ max_servers = 8
+ min_spare_servers = 2
+ max_spare_servers = 4
+ max_requests_per_server = 0 }
+modules {
+ files { filename = /tmp/rad/users }
+ pap { }
+ mschap { }
+ detail { filename = /tmp/rad/acct/detail
+  permissions = 0600 }
+ eap { default_eap_type = peap
+  timer_expire = 60
+  md5 { }
+  mschapv2 { }
+  tls-config common { private_key_file = /tmp/rad/server.key
+   certificate_file = /tmp/rad/server.pem
+   ca_file = /tmp/rad/ca.pem
+   tls_min_version = "1.2"
+   tls_max_version = "1.2"
+   fragment_size = 1000 }
+  tls { tls = common }
+  peap { tls = common
+   default_eap_type = mschapv2
+   virtual_server = inner }
+ }
+}
+server default {
+ listen { type = auth
+  ipaddr = 10.9.0.2
+  port = 1812 }
+ listen { type = acct
+  ipaddr = 10.9.0.2
+  port = 1813 }
+ authorize { eap
+  files
+  pap }
+ authenticate { eap
+  Auth-Type PAP { pap } }
+ accounting { detail }
+}
+server inner {
+ authorize { mschap
+  eap
+  files }
+ authenticate { eap
+  Auth-Type MS-CHAP { mschap } }
+}
+X
+radius() { ip netns exec srv radiusd -f -d $R >>/tmp/radiusd.out 2>&1 & rad=$!; }
+radius
+sleep 2
+kill -0 $rad 2>/dev/null || { echo "INFRASTRUCTURE: FreeRADIUS does not start"; cat /tmp/radiusd.out radius.log; exit 2; }
+
+# ---------------------------------------------------------------- the hosts
+sup() { # EAP-METHOD USER PASSWORD: h1 logs in with it
+	unsup
+	{
+		echo "ctrl_interface=/tmp/ctrl"
+		echo "ap_scan=0"
+		echo "network={"
+		echo " key_mgmt=IEEE8021X"
+		echo " eapol_flags=0"
+		echo " eap=$1"
+		echo " identity=\"$2\""
+		case $1 in
+		TLS) printf ' ca_cert="%s/ca.pem"\n client_cert="%s/%s.pem"\n private_key="%s/%s.key"\n' $R $R "$2" $R "$2" ;;
+		PEAP) printf ' ca_cert="%s/ca.pem"\n phase2="auth=MSCHAPV2"\n password="%s"\n' $R "$3" ;;
+		*) echo " password=\"$3\"" ;;
+		esac
+		echo "}"
+	} >/tmp/sup.conf
+	ip netns exec h1 wpa_supplicant -Dwired -ieth0 -c/tmp/sup.conf >>/tmp/sup.log 2>&1 &
+	sup=$!
+}
+sup=
+unsup() { [ -z "$sup" ] || { kill "$sup"; wait "$sup"; } 2>/dev/null; sup=; }
+wpa() { ip netns exec h1 wpa_cli -p /tmp/ctrl -i eth0 "$@"; }
+coa() { # KIND KEY ATTRIBUTES: an answer of the router
+	printf '%s\n' "$3" | ip netns exec srv radclient -d /etc/raddb -x -t 2 -r 1 10.9.0.1:3799 "$1" "$2" 2>&1
+}
+acct() { grep -c -- "$1" $R/acct/detail 2>/dev/null || true; }
+
+cat >/tmp/r.conf <<'X'
+router-id 10.10.0.1
+vrf definition mgmt
+aaa new-model
+radius server R1
+ address ipv4 10.9.0.2
+ key radkey
+ timeout 1
+ retransmit 1
+aaa group server radius RADS
+ server name R1
+ ip vrf forwarding mgmt
+aaa authentication dot1x default group RADS
+aaa authorization network default group RADS
+aaa accounting dot1x default start-stop group RADS
+aaa accounting update newinfo
+aaa server radius dynamic-author
+ client 10.9.0.2 vrf mgmt server-key coakey
+ port 3799
+dot1x system-auth-control
+firewall
+ input-policy drop
+ip access-list extended NOH2
+ deny ip any host 10.10.0.12
+ permit ip any any
+ip access-list extended ICMPONLY
+ permit icmp any any
+ip dhcp pool vlan10
+ address range 10.10.0.100 10.10.0.120
+bridge 3 protocol ieee
+vlan 10
+vlan 20
+ name servers
+vlan 30
+vlan 99
+interface s0
+ vrf forwarding mgmt
+ ip address 10.9.0.1 255.255.255.0
+interface p1
+ switchport mode access
+ switchport access vlan 10
+ authentication port-control auto
+ dot1x pae authenticator
+ dot1x timeout tx-period 2
+ dot1x timeout quiet-period 5
+ authentication timer restart 5
+interface p2
+ switchport mode access
+ switchport access vlan 10
+interface p7
+ switchport mode access
+ switchport access vlan 20
+interface p3
+ switchport mode access
+ switchport access vlan 10
+ authentication port-control auto
+ authentication violation restrict
+ authentication event no-response action authorize vlan 99
+ authentication event server dead action authorize vlan 99
+ authentication event server alive action reinitialize
+ authentication timer restart 5
+ dot1x pae authenticator
+ dot1x timeout tx-period 1
+ dot1x max-reauth-req 1
+ mab
+interface p4
+ switchport mode access
+ switchport access vlan 10
+ authentication port-control auto
+ authentication host-mode multi-auth
+ authentication timer restart 5
+ mab
+interface p5
+ ip address 10.50.0.1 255.255.255.0
+ authentication port-control auto
+ mab
+interface p6
+ bridge-group 3
+ authentication port-control auto
+ mab
+interface p8
+ bridge-group 3
+interface vlan10
+ ip address 10.10.0.1 255.255.255.0
+interface vlan20
+ ip address 10.20.0.1 255.255.255.0
+interface vlan30
+ ip address 10.30.0.1 255.255.255.0
+interface vlan99
+ ip address 10.99.0.1 255.255.255.0
+X
+start() {
+	bgprouter -config /tmp/r.conf >>/tmp/router.log 2>&1 &
+	pid=$!
+	i=0
+	until cli "show version" >/dev/null 2>&1 || [ $i -gt 30 ]; do sleep 1; i=$((i + 1)); done
+}
+trap 'kill $pid $rad $sup 2>/dev/null; [ "$failed" = 0 ] || { echo "--- router log"; grep -E "WARN|ERROR" /tmp/router.log | tail -40; echo "--- supplicant"; tail -20 /tmp/sup.log; }' EXIT
+# h4 and h4b say nothing before their section
+ip -n h4 link set eth0 down
+start
+
+echo "== closed =="
+wait_for 30 "the uncontrolled host works" vlan_is h2 10
+check "802.1X is on, nothing is missing" sh -c '! bgprouter cli -c "show dot1x" | grep -q "^%"; bgprouter cli -c "show dot1x" | grep -q "Sysauthcontrol *Enabled"'
+ip netns exec h2 timeout 8 tcpdump -lnei eth0 ether src "$(mac 11)" or ether proto 0x888e >/tmp/leak 2>/dev/null &
+ip netns exec h1 timeout 8 tcpdump -lnei eth0 >/tmp/leak1 2>/dev/null &
+sleep 1
+check "a host that does not log in reaches nothing" nowhere h1
+check_not "... not even its neighbor" ping1 h1 10.10.0.12
+ping1 h2 10.10.0.11 >/dev/null 2>&1
+ip netns exec h2 ping -c1 -W1 -b 10.10.0.255 >/dev/null 2>&1
+sleep 5
+check "its neighbor hears nothing of it, and no EAPOL" test ! -s /tmp/leak
+check "it hears identity requests" grep -q "0x888e\|EAPOL" /tmp/leak1
+check_not "... and nothing else" sh -c "grep -v '02:00:00:00:00:11 >' /tmp/leak1 | grep -qv '888e\|EAPOL'"
+check_not "the switch did not learn its address" sh -c "bridge fdb show dev p1 | grep -q $(mac 11)"
+
+echo "== 802.1X =="
+sup TLS laptop
+wait_for 20 "EAP-TLS: the port opens" ping1 h1 10.20.0.17
+check "... in the VLAN the server names by name" vlan_is h1 20
+check_not "... and in no other" vlan_is h1 10
+check "the supplicant agrees" sh -c "ip netns exec h1 wpa_cli -p /tmp/ctrl -i eth0 status | grep -q 'EAP state=SUCCESS'"
+check "show authentication sessions" has "show authentication sessions" "p1 0200.0000.0011 dot1x DATA Auth "
+check "... with user and VLAN" sh -c "bgprouter cli -c 'show authentication sessions mac 0200.0000.0011 details' | tr -s ' ' | grep -A9 'User-Name: laptop' | grep -q 'VLAN: 20'"
+check "running-config still has the configured VLAN" sh -c "bgprouter cli -c 'show running-config' | grep -A3 '^interface p1' | grep -q 'access vlan 10'"
+wait_for 5 "accounting: a start record" test "$(acct 'Acct-Status-Type = Start')" -ge 1
+wpa logoff >/dev/null
+wait_for 5 "logoff closes the port" nowhere h1
+wait_for 5 "... with a stop record that has the traffic" sh -c "grep -A12 'Acct-Status-Type = Stop' $R/acct/detail | grep -q 'laptop'; grep -A25 'Acct-Status-Type = Stop' $R/acct/detail | grep -Eq 'Acct-Input-Packets = [1-9]'"
+sup PEAP alice wonderland
+wait_for 20 "PEAP: the port opens in VLAN 20" vlan_is h1 20
+sup PEAP alice wrong
+ip -n h1 link set eth0 down; sleep 1; ip -n h1 link set eth0 up
+check "a new link closes the port" nowhere h1
+sleep 8
+check "a wrong password stays out" nowhere h1
+check "... and the reason shows" has "show authentication sessions interface p1 details" "Refused because: rejected by the server|Authc Failed"
+sup MD5 carol nowhere
+wait_for 25 "a VLAN that does not exist refuses the host" grep -q "authorization failed.*user=carol.*77" /tmp/router.log
+check "... and it stays out" nowhere h1
+sup MD5 bob builder
+wait_for 25 "MD5, no VLAN from the server: the port's own" vlan_is h1 10
+check_not "... not VLAN 20" vlan_is h1 20
+
+echo "== another host on the port =="
+ip -n h1 link add mv1 link eth0 type macvlan mode bridge
+ip -n h1 link set mv1 address "$(mac 66)"
+conf "interface p1" "authentication violation restrict"
+wait_for 25 "after a changed setting the host logs in again" vlan_is h1 10
+ip netns add h1b; ip -n h1 link set mv1 netns h1b; ip -n h1b link set mv1 up; addrs h1b mv1 66
+check "a second host does not get in with the first" nowhere h1b
+wait_for 5 "... and is logged" grep -q "security violation, host refused.*0200.0000.0066" /tmp/router.log
+check "... the first one stays" vlan_is h1 10
+
+echo "== MAC authentication bypass =="
+wait_for 30 "a known MAC address gets in, in VLAN 10" vlan_is h3 10
+check "Filter-Id: the list lets the rest through" ping1 h3 10.10.0.1
+check_not "... and stops what it names" ping1 h3 10.10.0.12
+ip -n h3 link set eth0 down; ip -n h3 link set eth0 address "$(mac 73)"; ip -n h3 link set eth0 up
+wait_for 40 "an unknown one lands in the guest VLAN" vlan_is h3 99
+check_not "... only there" vlan_is h3 10
+check "... which shows" has "show authentication sessions interface p3" "0200.0000.0073 .*Auth \(guest\)"
+ip -n h3 link set eth0 down; ip -n h3 link set eth0 address "$(mac 13)"; ip -n h3 link set eth0 up
+wait_for 30 "the known one again" vlan_is h3 10
+
+echo "== many hosts on a port, access list entries from the server =="
+ip -n h4 link set eth0 up
+wait_for 30 "the known host gets in" vlan_is h4 10
+check_not "ip:inacl entries, in the order of their numbers" ping1 h4 10.10.0.12
+check_not "the unknown one behind the same port does not" vlan_is h4b 10
+check "both are listed" sh -c "bgprouter cli -c 'show authentication sessions interface p4' | grep -c '0200.0000.00[14]4' | grep -qx 2"
+
+echo "== a phone and a PC =="
+ip -n h4 link add voice link eth0 type vlan id 30
+ip -n h4 link set voice address "$(mac aa)"
+ip -n h4 link set voice up
+ip -n h4 addr add 10.30.0.14/24 dev voice
+conf "interface p4" "switchport voice vlan 30" "authentication host-mode multi-domain" "authentication violation restrict"
+ip -n h4b link set mv1 down
+wait_for 40 "the phone works in the voice VLAN" ping1 h4 10.30.0.1
+wait_for 30 "the PC in the data VLAN" vlan_is h4 10
+check "domains" sh -c "bgprouter cli -c 'show authentication sessions interface p4' | tr -s ' ' | grep -q '0200.0000.00aa mab VOICE Auth'"
+ip -n h4 link set voice address "$(mac 14)"
+check_not "the PC does not get into the voice VLAN" ping1 h4 10.30.0.1
+ip -n h4 link set voice down
+
+echo "== a routed port and a bridge group =="
+wait_for 20 "routed port: the known host gets in" ping1 h5 10.50.0.1
+check "its list lets ping through to other networks" ping1 h5 10.10.0.1
+ip netns exec h5 sh -c 'echo x | nc -w1 10.50.0.1 22' >/dev/null 2>&1
+wait_for 3 "... and counts what it drops" sh -c "nft list table netdev bgprouter_dot1x | grep 'ICMPONLY implicit deny' | grep -Eq 'packets [1-9]'"
+ip -n h5 link set eth0 down; ip -n h5 link set eth0 address "$(mac 75)"; ip -n h5 link set eth0 up
+sleep 3
+check_not "an unknown one does not" ping1 h5 10.50.0.1
+wait_for 20 "bridge group: the known host gets in" ping1 h6 10.40.0.18
+ip -n h6 link set eth0 down; ip -n h6 link set eth0 address "$(mac 76)"; ip -n h6 link set eth0 up
+sleep 3
+check_not "an unknown one does not" ping1 h6 10.40.0.18
+
+echo "== CoA and Disconnect (radclient) =="
+h1id='Calling-Station-Id = "02-00-00-00-00-11"'
+check "a new VLAN" sh -c "[ -n \"$(coa coa coakey "$h1id
+Tunnel-Type = VLAN
+Tunnel-Medium-Type = IEEE-802
+Tunnel-Private-Group-Id = \"20\"" | grep -o 'CoA-ACK' | head -1)\" ]"
+check "... takes effect at once" vlan_is h1 20
+check_not "... and the old one ends" vlan_is h1 10
+out=$(coa coa coakey "$h1id
+Tunnel-Type = VLAN
+Tunnel-Medium-Type = IEEE-802
+Tunnel-Private-Group-Id = \"77\"")
+check "a VLAN that does not exist is refused" sh -c "echo '$out' | grep -q CoA-NAK"
+check "... and changes nothing" vlan_is h1 20
+out=$(coa disconnect coakey 'Calling-Station-Id = "02-00-00-00-00-99"')
+check "an unknown host: no session" sh -c "echo '$out' | grep -q 'Session-Context-Not-Found\|Error-Cause = 503'"
+out=$(coa disconnect wrongkey "$h1id")
+check_not "a wrong key gets no answer" sh -c "echo '$out' | grep -q 'Received Disconnect'"
+check "... and ends nothing" vlan_is h1 20
+unsup
+out=$(coa disconnect coakey "$h1id")
+check "Disconnect is accepted" sh -c "echo '$out' | grep -q Disconnect-ACK"
+check "... and closes the port" nowhere h1
+wait_for 5 "... with the reason in the stop record" grep -q "Acct-Terminate-Cause = Admin-Reset" $R/acct/detail
+sup MD5 alice wonderland
+wait_for 30 "the host logs in again" vlan_is h1 20
+n=$(grep -c "Login OK.*alice" $R/radius.log)
+out=$(coa coa coakey "$h1id
+Cisco-AVPair = \"subscriber:command=reauthenticate\"")
+check "reauthenticate is accepted" sh -c "echo '$out' | grep -q CoA-ACK"
+wait_for 10 "... the host logs in anew" sh -c "[ \$(grep -c 'Login OK.*alice' $R/radius.log) -gt $n ]"
+check "... and never lost its access" vlan_is h1 20
+changes=$(cat /sys/class/net/p1/carrier_changes)
+out=$(coa coa coakey "$h1id
+Cisco-AVPair = \"subscriber:command=bounce-host-port\"")
+check "bounce-host-port is accepted" sh -c "echo '$out' | grep -q CoA-ACK"
+wait_for 40 "... the link went down and up, and the host logged in" sh -c "[ \$(cat /sys/class/net/p1/carrier_changes) -ge $((changes + 2)) ] && ip netns exec h1 ping -c1 -W1 10.20.0.1"
+
+echo "== periodic re-authentication =="
+n=$(grep -c "Login OK.*alice" $R/radius.log)
+conf "interface p1" "authentication periodic" "authentication timer reauthenticate 5"
+wait_for 30 "the host is back" vlan_is h1 20
+ip netns exec h1 ping -i 0.1 -c 150 10.20.0.17 >/tmp/reauth.ping 2>&1
+check "it logs in every 5 seconds" sh -c "[ \$(grep -c 'Login OK.*alice' $R/radius.log) -ge $((n + 3)) ]"
+echo "  ---- $(grep loss /tmp/reauth.ping)"
+check "... without losing a packet" grep -q " 0% packet loss" /tmp/reauth.ping
+conf "interface p1" "no authentication periodic" "no authentication timer reauthenticate"
+wait_for 30 "the host is back" vlan_is h1 20
+
+echo "== the router dies, and starts again =="
+cli "write memory" >/dev/null 2>&1
+id=$(cli "show authentication sessions interface p1 details" | grep "Common Session ID")
+n=$(grep -c "Login OK.*alice" $R/radius.log)
+ip netns exec h1 ping -i 0.1 -c 200 10.20.0.17 >/tmp/crash.ping 2>&1 &
+pinger=$!
+sleep 1
+kill -KILL $pid; wait $pid 2>/dev/null
+check "a crash: the authorized host keeps working" ping1 h1 10.20.0.17
+check "... a stranger still does not get in" nowhere h1b
+check_not "... nor on the routed port" ping1 h5 10.50.0.1
+start
+wait $pinger
+echo "  ---- $(grep loss /tmp/crash.ping)"
+check "crash and start cost it no packet" grep -q " 0% packet loss" /tmp/crash.ping
+check "the session goes on" test "$(cli "show authentication sessions interface p1 details" | grep "Common Session ID")" = "$id"
+check "... without a new login" test "$(grep -c "Login OK.*alice" $R/radius.log)" = "$n"
+check "the MAB host's access list is there again" sh -c "nft list table netdev bgprouter_dot1x | grep -q $(mac 13)"
+check_not "... and holds" ping1 h3 10.10.0.12
+ip netns exec h1 ping -i 0.1 -c 200 10.20.0.17 >/tmp/stop.ping 2>&1 &
+pinger=$!
+sleep 1
+kill -TERM $pid; wait $pid 2>/dev/null
+check "stopped: a stranger does not get in" nowhere h1b
+start
+wait $pinger
+echo "  ---- $(grep loss /tmp/stop.ping)"
+check "an orderly restart costs it no packet" grep -q " 0% packet loss" /tmp/stop.ping
+kill -KILL $pid; wait $pid 2>/dev/null
+unsup
+ip -n h1 link set eth0 down; ip -n h1 link set eth0 up; sleep 1
+start
+check "a link that changed while the router was away: the session is over" nowhere h1
+sup MD5 alice wonderland
+wait_for 30 "the host logs in" vlan_is h1 20
+kill -KILL $pid; wait $pid 2>/dev/null
+echo "  ---- the router stays away for 125 s"
+sleep 100
+check "after 100 s the host still works" ping1 h1 10.20.0.17
+sleep 25
+check_not "after 125 s the port has closed by itself" ping1 h1 10.20.0.17
+check_not "... the others too" ping1 h3 10.10.0.1
+start
+wait_for 10 "the start opens it again" vlan_is h1 20
+
+echo "== no RADIUS server =="
+kill $rad; wait $rad 2>/dev/null
+check "who is in stays in" vlan_is h1 20
+ip -n h3 link set eth0 down; ip -n h3 link set eth0 up
+wait_for 40 "a new host lands in the critical VLAN" vlan_is h3 99
+check "... which shows" has "show authentication sessions interface p3" "Auth \(critical\)"
+ip -n h4 link set eth0 down; ip -n h4 link set eth0 up
+sleep 6
+check "without that setting it stays out" nowhere h4
+radius
+wait_for 60 "the server is back: the host is authenticated and moves to VLAN 10" vlan_is h3 10
+wait_for 30 "the other one gets in too" vlan_is h4 10
+
+echo "== with DHCP snooping and ARP inspection =="
+conf "ip dhcp snooping" "ip dhcp snooping vlan 10" "ip arp inspection vlan 10"
+cat >/tmp/dhcp.sh <<'X'
+#!/bin/sh
+case $1 in
+deconfig) ip addr flush dev "$interface" scope global ;;
+bound | renew) ip addr replace "$ip/${mask:-24}" dev "$interface" ;;
+esac
+X
+chmod +x /tmp/dhcp.sh
+lease() { ip netns exec "$1" udhcpc -i eth0 -n -q -f -t 5 -T 1 -s /tmp/dhcp.sh; }
+conf "interface p3" "no authentication event no-response action authorize vlan" "no authentication event server dead action authorize"
+ip -n h3 link set eth0 down; ip -n h3 link set eth0 address "$(mac 73)"; ip -n h3 link set eth0 up
+check_not "a host that is not authorized gets no lease" lease h3
+check "... and leaves no binding" hasnt "show ip dhcp snooping binding" "0200.0000.0073|02:00:00:00:00:73"
+ip -n h3 link set eth0 down; ip -n h3 link set eth0 address "$(mac 13)"; ip -n h3 link set eth0 up
+wait_for 40 "an authorized one gets a lease" lease h3
+check "... and a binding" has "show ip dhcp snooping binding" "10\.10\.0\.1[0-9][0-9] .*p3"
+check "... and works" ping1 h3 10.10.0.1
+ip -n h3 addr add 10.10.0.50/24 dev eth0
+check_not "... from no other address" ip netns exec h3 ping -c1 -W1 -I 10.10.0.50 10.10.0.1
+if nft add table bridge probe 2>/dev/null; then
+	nft delete table bridge probe
+	conf "interface p3" "switchport port-security" "switchport port-security violation restrict"
+	wait_for 30 "port security on top: the host works" ping1 h3 10.10.0.1
+	check "... and is the secure address" has "show port-security address" "0200.0000.0013"
+	conf "interface p3" "no switchport port-security violation" "no switchport port-security"
+else
+	echo "  SKIP port security: this kernel has no nftables bridge family (lab/dot1x/vm.sh has)"
+fi
+conf "no ip dhcp snooping" "no ip dhcp snooping vlan 10" "no ip arp inspection vlan 10"
+
+echo "== err-disabled =="
+conf "interface p1" "no authentication violation"
+wait_for 30 "the host is back" vlan_is h1 20
+ip netns exec h1b ping -c1 -W1 10.10.0.1 >/dev/null 2>&1
+wait_for 5 "a second host takes the port down" sh -c "ip link show p1 | grep -q 'state DOWN'"
+check "... which shows" has "show dot1x interface p1" "err-disabled since .*0200.0000.0066"
+ip -n h1b link set mv1 down
+cli "write memory" >/dev/null 2>&1
+kill -KILL $pid; wait $pid 2>/dev/null; start
+check "a restart does not bring it back" sh -c "ip link show p1 | grep -q 'state DOWN'"
+cli "clear authentication sessions interface p1" >/dev/null
+wait_for 30 "clear authentication sessions does" vlan_is h1 20
+
+echo "== taking it away =="
+conf "interface p3" "authentication port-control force-unauthorized"
+check "force-unauthorized: nobody" nowhere h3
+conf "interface p3" "no authentication port-control"
+wait_for 10 "open again without port-control" vlan_is h3 10
+check "... the list of the server is gone" ping1 h3 10.10.0.12
+conf "no dot1x system-auth-control" "interface p4" "no authentication port-control" "interface p5" "no authentication port-control" "interface p6" "no authentication port-control"
+wait_for 10 "without system-auth-control the 802.1X port is open, as on IOS" vlan_is h1 10
+wait_for 5 "... with a warning" has "show dot1x" "p1: open, because 802.1X is off"
+check "every host works" sh -c "ip netns exec h6 ping -c1 -W1 10.40.0.18 && ip netns exec h5 ping -c1 -W1 10.50.0.1"
+check_not "no program is left on a port" sh -c "for p in p1 p3 p4 p5 p6; do tc filter show dev \$p ingress; tc filter show dev \$p egress; done | grep -q bgprouter_1x"
+check_not "no table is left" sh -c "nft list tables | grep -q dot1x"
+check "no session file is left" test ! -e /run/bgprouter/dot1x-sessions.json
+check_not "no panic, nothing left uncontrolled" grep -E "panic|cannot be controlled|not under control" /tmp/router.log
+echo "passed: $pass  failed: $failed"
+[ "$failed" = 0 ]

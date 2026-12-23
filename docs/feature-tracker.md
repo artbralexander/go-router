@@ -108,7 +108,7 @@ unchanged. The change that finishes a feature updates its row here.
 |---|---|---|
 | IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on mGRE | wave 1, after `ipsec` is merged |
 | Policing of traffic to the router | `control-plane`, `service-policy input` | wave 2 |
-| 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | wave 2 |
+| 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | testing ([dot1x.md](dot1x.md)); without web authentication, downloadable ACLs by name and IBNS 2.0 policies |
 | MACsec with MKA | `macsec`, `mka policy` | wave 2 |
 | IPsec remote access (IKEv2 with EAP), crypto maps, CRL and OCSP | FlexVPN, `crypto map` | wave 2 |
 | Role-based CLI views, `privilege exec level`: check and complete | `parser view` | wave 2 |

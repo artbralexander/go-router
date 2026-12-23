@@ -35,6 +35,11 @@ interface eth2
  switchport trunk allowed vlan 10,20,30-32     ! default: all VLANs
  switchport trunk native vlan 20               ! default 1; untagged frames use it
 !
+interface eth3
+ switchport mode access
+ switchport access vlan 10
+ switchport voice vlan 20                      ! an IP phone, with a PC behind it
+!
 interface vlan10                                ! SVI: the router's address in VLAN 10
  ip address 10.10.0.1 255.255.255.0
 ```
@@ -46,6 +51,9 @@ interface vlan10                                ! SVI: the router's address in V
   `switchport trunk allowed vlan LIST` line.
 - A bare `switchport` is an access port in VLAN 1. `switchport access vlan N` implies
   access mode and `switchport trunk ...` implies trunk mode.
+- `switchport voice vlan N` carries a second VLAN, tagged, on an access port: the phone
+  sends its own traffic in it, and that of the PC behind it untagged. Set the VLAN on the
+  phone, or let its DHCP server do it; the router does not announce it with LLDP-MED or CDP.
 - The bridge has no implicit VLAN 1: a port carries exactly the VLANs configured. If a
   trunk's native VLAN is not in its allowed list, untagged frames are dropped.
 - A switch port cannot have an IP address; put it on the `vlanN` interface. SVIs route
@@ -286,6 +294,11 @@ address` the secure addresses (`SecureConfigured` or `SecureDynamic`). The API i
 DHCP snooping, dynamic ARP inspection, IP source guard, RA guard, DHCPv6 guard and ND
 inspection on switch and bridge-group ports: [lan-guard.md](lan-guard.md).
 
+## Who may use a port
+
+802.1X and MAC authentication against a RADIUS server close a port until its host is known,
+and can put the host into a VLAN: [dot1x.md](dot1x.md).
+
 ## Show commands
 
 `show vlan [brief|id N]`, `show interfaces switchport [IFACE]`, `show spanning-tree`,
@@ -307,6 +320,6 @@ bridge-group port filter the frames entering the port, bridged or not, in table
 
 ## Not implemented
 
-Per-VLAN spanning tree (PVST+/MST instances; RSTP runs one common tree), VTP, 802.1X,
+Per-VLAN spanning tree (PVST+/MST instances; RSTP runs one common tree), VTP,
 sticky and aging secure addresses, per-VLAN port security limits, `errdisable recovery`,
 storm control, QinQ and private VLANs other than `switchport protected`.

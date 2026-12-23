@@ -19,6 +19,9 @@ Everything is off by default. It works on the ports of the switch (`switchport`,
 access and trunk) and of bridge groups, whether the frames are bridged or addressed to the
 router. A frame is judged where it enters.
 
+Who may use a port at all is another matter: [802.1X and MAC authentication](dot1x.md).
+The guards see and learn from authorized hosts only.
+
 - [Quick start](#quick-start)
 - [Turning it on in a running network](#turning-it-on-in-a-running-network)
 - [Commands](#commands)
