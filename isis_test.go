@@ -340,9 +340,17 @@ func TestISISBroadcastDIS(t *testing.T) {
 		return strings.Contains(d, "L1: r2.01 (self)") && strings.Contains(d, "L2: r2.01 (self)")
 	})
 	for _, r := range []*isisRouter{r1, r3} {
-		if d := r.s.Status().Circuits[0].DIS; !strings.Contains(d, "r2.01") || strings.Contains(d, "self") {
-			t.Errorf("DIS as seen by a non-DIS router: %q", d)
-		}
+		var d string
+		defer func() {
+			if t.Failed() {
+				t.Logf("DIS as seen by a non-DIS router: %q", d)
+			}
+		}()
+		// by its ID until the LSP with r2's hostname arrives
+		eventually(t, 10*time.Second, "the others see r2 as DIS, by name", func() bool {
+			d = r.s.Status().Circuits[0].DIS
+			return strings.Contains(d, "L1: r2.01") && strings.Contains(d, "L2: r2.01") && !strings.Contains(d, "self")
+		})
 	}
 	// the pseudonode LSP exists in every database
 	eventually(t, 10*time.Second, "pseudonode LSP", func() bool {

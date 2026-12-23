@@ -890,8 +890,8 @@ OSPFv3 ([ospf6_gr.go](../ospf6_gr.go), RFC 5187) share; the helper side is in
   exchange as usual, but keeps `originateAll` and SPF frozen: received copies of its own LSAs
   are installed without being flushed or re-originated. On broadcast networks it takes the DR
   and BDR from its neighbors' hellos while its interface is still waiting. Exit: every
-  point-to-point neighbor and the DR (or, as DR, every neighbor) of each link in its
-  pre-restart router LSA is full again, and no neighbor is still exchanging or loading; or a
+  point-to-point neighbor and the DR (or, as DR, every router in the pre-restart network
+  LSA) of each link in its pre-restart router LSA is full again, and no neighbor is still exchanging or loading; or a
   full neighbor's router LSA (point-to-point) or the DR's network LSA no longer lists this
   router; or the grace period ends. Exit originates every LSA (sequence number above the copy
   the neighbors gave back), flushes the grace LSAs, runs SPF (the RIB writes the routes) and
