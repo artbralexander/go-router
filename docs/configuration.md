@@ -1343,6 +1343,7 @@ router bgp 65001
   neighbor 10.200.1.2 remote-as 65100   ! CE neighbors; active in the AFs they appear in
   network ...
   redistribute connected|static [route-map NAME]
+  advertise l2vpn evpn                  ! exchange type 5 routes with MPLS labels (evpn-mpls.md)
  exit-address-family
 ```
 
@@ -1875,6 +1876,7 @@ l2vpn vfi context NAME                  ! a VPLS instance
 bridge-domain ID                        ! 1-16384: a learning bridge
  member INTERFACE                       ! an attachment circuit (port or subinterface); repeat for more
  member vfi NAME                        ! at most one VFI
+ member evpn-instance N                 ! or an EVPN instance over MPLS (evpn-mpls.md)
  mac aging-time SECONDS                 ! 10-1000000, default 300
  no mac withdrawal                      ! do not send LDP MAC withdrawal when a circuit goes down
 !
@@ -3160,6 +3162,40 @@ l2vpn evpn ethernet-segment 1
 JSON: `evpn.ethernet_segments`, `evpn.es_delay_restore`, `evpn.es_mac_holdtime`, and
 `ethernet_segment` and `evpn_core_tracking` on the layer 2 port. See
 [evpn-multihoming.md](evpn-multihoming.md).
+
+## EVPN over MPLS
+
+```
+l2vpn evpn
+ router-id A.B.C.D|INTERFACE            ! PE address; default: l2vpn router-id, then the LDP router ID
+!
+l2vpn evpn instance 10 vlan-based       ! 1-65535, one bridge domain
+ encapsulation mpls                     ! the default and the only one
+ rd ASN:NN                              ! default PE-address:instance
+ route-target import|export|both ASN:NN ! default ASN:instance
+ control-word                           ! off by default
+!
+bridge-domain 10
+ member eth2                            ! ports, VLAN subinterfaces, port-channels with a segment
+ member evpn-instance 10
+!
+interface BDI10                         ! the router's address there; the same as "interface l2bd10"
+ vrf forwarding red
+ ip address 192.168.10.254 255.255.255.0
+ fabric forwarding mode anycast-gateway
+!
+router bgp 65000
+ address-family ipv4 vrf red
+  advertise l2vpn evpn                  ! type 5 routes with the VRF's MPLS label
+```
+
+The BGP neighbors need `address-family l2vpn evpn` / `activate`, and the router a labelled path
+to every PE (LDP or BGP labels), or a direct link.
+
+JSON: `evpn.router_id`; `evpn.instances` with `id`, `rd`, `import_rt`, `export_rt`,
+`encapsulation` and `control_word`; `evpn_instance` on an entry of `l2vpn.bridge_domains`;
+`advertise_l2vpn_evpn` in a VRF's `bgp.af_options.ipv4` or `ipv6`. See
+[evpn-mpls.md](evpn-mpls.md).
 
 ## WireGuard mesh
 

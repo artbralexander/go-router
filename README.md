@@ -46,6 +46,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/evpn.md](docs/evpn.md) | Layer-2 EVPN/VXLAN |
 | [docs/evpn-irb.md](docs/evpn-irb.md) | EVPN gateways: distributed anycast gateway, host routes (symmetric IRB), ARP/ND suppression |
 | [docs/evpn-multihoming.md](docs/evpn-multihoming.md) | EVPN multihoming: a server's LACP bond to several VTEPs (Ethernet segments) |
+| [docs/evpn-mpls.md](docs/evpn-mpls.md) | EVPN over MPLS: bridge domains over an LDP or BGP labelled core, segments, type 5 routes and symmetric IRB |
 | [docs/home-router.md](docs/home-router.md) | WAN, PPPoE, DHCP, router advertisements, DNS, firewall and NAT |
 | [docs/dhcp.md](docs/dhcp.md) | DHCPv4 server pools, DHCP relays (IPv4, IPv6, option 82), the WAN DHCP and PD clients, router advertisement options |
 | [docs/dns.md](docs/dns.md) | DNS forwarder: listeners and client ACL, upstreams with DoT/DoH, local records, split DNS views, cache, DNS64, rebinding protection, DNSSEC validation, blocklists, dynamic DNS |

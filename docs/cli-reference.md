@@ -730,6 +730,13 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `clear evpn dup-addr vni all`, `clear evpn dup-addr vni <1-16777215> [mac H.H.H \| ip ADDR]` | Follows addresses found to be duplicates again |
 | `show l2vpn evpn ethernet-segment` | The same as `show evpn es` |
 | `show l2vpn evpn ethernet-segment detail` | The same as `show evpn es detail` |
+| `show l2vpn evpn summary` | EVPN over MPLS ([evpn-mpls.md](evpn-mpls.md)): PE address, instances, remote PEs, MAC addresses, core interfaces, dataplane errors |
+| `show l2vpn evpn evi` | One line per instance: bridge domain, state, RD, labels, number of PEs and MACs, and why an instance is idle |
+| `show l2vpn evpn evi all` | The same as `show l2vpn evpn evi` |
+| `show l2vpn evpn evi <1-65535>` | One instance |
+| `show l2vpn evpn evi detail`, `show l2vpn evpn evi all detail`, `show l2vpn evpn evi <1-65535> detail` | Route targets, control word, interfaces, counters, and per PE the flood label, next hop and transport labels, or why it cannot be reached |
+| `show l2vpn evpn mac` | MAC addresses of the instances: ESI, sequence number, port or PEs, and labels |
+| `show l2vpn evpn mac evi <1-65535>` | Those of one instance |
 
 ## L2VPN
 
@@ -1184,6 +1191,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
+| `/api/evpn/mpls` | EVPN over MPLS: instances, labels, PEs, MACs, segments, dataplane errors |
 | `/api/evpn/irb` | EVPN gateways, addresses of hosts and duplicates per VNI |
 | `POST /api/evpn/duplicates/clear?vni=N[&address=A]` | Lets duplicate addresses move again (`vni=0`: every VNI) |
 | `/api/evpn/es` | EVPN Ethernet segments, elections and next hop groups |

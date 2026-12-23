@@ -1272,6 +1272,31 @@ next hop has no ARP entry. If small frames pass but large ones do not, check GRO
 the AC (log) and the MTU of the core path, which must fit the frame plus 4 bytes per
 label, 4 for the control word and 14 for the inner Ethernet header.
 
+## EVPN over MPLS
+
+Start with `show l2vpn evpn summary` (dataplane errors are the lines with `%`) and `show l2vpn
+evpn evi detail` ([evpn-mpls.md](evpn-mpls.md)).
+
+| Symptom | What to check |
+|---|---|
+| An instance is `idle` | The line below the table says why: `no router bgp`, `not a member of any bridge-domain` (add `member evpn-instance N`), `no PE address` (`router-id` in `l2vpn evpn` names an interface without an IPv4 address), or a VNI with the same route distinguisher |
+| A PE is missing in `show l2vpn evpn evi N detail` | Its type 3 route: `show bgp l2vpn evpn`. Not there: the family is not activated on a session, or the route reflector does not pass it on. There: the route targets differ (the default is `ASN:N`, so it differs between ASes), or the route says VXLAN |
+| A PE is `down: no labelled path to the PE` | `show ip route` and `show mpls forwarding-table` for the next hop of its routes: LDP or BGP must give a label for exactly this /32, unless the PE is directly connected |
+| `the path to the PE has N labels, at most 2 are possible` | Too many transport labels (for example BGP labeled unicast over LDP with further tunnels) |
+| Small packets cross, large ones do not | The MTU of the core: 1600 for hosts with 1500 |
+| Counters of a PE rise on the sender, not on the receiver | The receiver's core interface: `Core interfaces` in the summary must list it (`mpls ip`, or a connected EVPN neighbor). `l2vpn: decapsulation on core interfaces` in the log: another XDP program is on it |
+| MACs are learned, but the hosts' packets arrive out of order | A P router spreads the flows of an instance by what it takes for an IP header: `control-word` on every PE |
+| Layer 2 works, routing between subnets does not | `show ip route vrf NAME` must have a route with labels. Missing: `advertise l2vpn evpn` in the VRF on **both** PEs, the VRF's `rd` and route targets. Present but not in the kernel: the kernel has no MPLS |
+| `show fabric forwarding anycast-gateway` has a line `routing over MPLS: ...` | The VRF has a `vni` (then it routes over VXLAN) or no `rd` |
+| `show evpn es`: `a segment is either in VXLAN or in MPLS instances` | A port of the segment is in a VNI and another in a bridge domain with an instance: use two segments |
+
+Log lines have `proto=evpn encapsulation=mpls`: `evpn instance up` with its labels, and the
+lines of [multihoming](evpn-multihoming.md).
+
+`bash lab/evpn-mpls/run.sh` (in your private Docker daemon) tests it in a VM with
+kernel MPLS: three PEs and FRR as P router and route reflector. It is `vmkernel:evpn-mpls` of
+`lab/test.sh`.
+
 ## Inter-AS MPLS lab
 
 [docs/interas.md](interas.md) explains the options and the topology. The lab runs in the
