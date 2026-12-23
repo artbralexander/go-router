@@ -355,6 +355,8 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/bfd":                    {Sum: "BFD sessions", Out: BFDStatus{}},
 	"GET /api/pim":                    {Sum: "PIM and multicast routes", Query: "vrf", Out: PIMStatus{}},
 	"GET /api/pim6":                   {Sum: "PIM and multicast routes of IPv6", Query: "vrf", Out: PIMStatus{}},
+	"GET /api/pim/rpf":                {Sum: "The reverse path multicast uses toward an address", Query: "address!=Source_or_RP vrf", Out: PIMRPFStatus{}},
+	"GET /api/pim6/rpf":               {Sum: "The reverse path IPv6 multicast uses toward an address", Query: "address!=Source_or_RP vrf", Out: PIMRPFStatus{}},
 	"GET /api/pim6/rp-hash":           {Sum: "The RP used for an IPv6 multicast group", Query: "group!=Multicast_group vrf", Out: PIMGroupRP{}},
 	"GET /api/pim/rp-hash":            {Sum: "The RP used for a multicast group", Query: "group!=Multicast_group vrf", Out: PIMGroupRP{}},
 	"GET /api/evpn/irb":               {Sum: "EVPN gateways, addresses of hosts and frozen addresses per VNI", Out: IRBStatus{}},

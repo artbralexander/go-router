@@ -84,7 +84,8 @@ func (r *Router) pimUnit(v6 bool, vrf string) *unit {
 			P     *PIMConfig
 			Lists map[string][]PIMRange `json:"group_lists,omitempty"`
 			ID    netip.Addr
-		}{pc, lists, c.routerID}
+			Allow []*mcastList `json:"filters,omitempty"`
+		}{pc, lists, c.routerID, pc.filters()}
 	}
 	u.start = func(c *Config) error {
 		rib, table := r.mrib, uint32(0)
@@ -202,6 +203,14 @@ func (r *Router) registerPIMAPI(mux *apiMux) {
 			})
 		}
 		serve("", func(p *PIM, _ http.ResponseWriter, _ *http.Request) any { return p.Status() })
+		serve("/rpf", func(p *PIM, w http.ResponseWriter, req *http.Request) any {
+			a, err := netip.ParseAddr(req.URL.Query().Get("address"))
+			if err != nil || a.IsMulticast() || a.Is6() != p.v6 {
+				http.Error(w, "address: a unicast address is needed", 400)
+				return nil
+			}
+			return p.rpfStatus(a)
+		})
 		serve("/rp-hash", func(p *PIM, w http.ResponseWriter, req *http.Request) any {
 			g, err := netip.ParseAddr(req.URL.Query().Get("group"))
 			if err != nil || !g.IsMulticast() || g.Is6() != p.v6 {

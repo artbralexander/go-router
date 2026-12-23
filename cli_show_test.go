@@ -91,11 +91,13 @@ func newFakeRouter(t *testing.T) (*fakeRouter, *cliCtx, *strings.Builder) {
 		RPs:        []PIMRPStatus{{RP: "2001:db8::9", Group: "ff00::/8", Source: "static"}},
 		Groups:     []IGMPGroupStatus{{Interface: "eth0", Group: "ff1e::1", Mode: "EXCLUDE", Version: 2, Expires: "4m0s"}},
 		Mroutes:    []MrouteStatus{{Source: "*", Group: "ff1e::1", Incoming: "eth0", Upstream: "fe80::2", Outgoing: []string{"eth1"}, Flags: "S", RP: "2001:db8::9"}}})
+	j("/api/pim/rpf", PIMRPFStatus{Address: "10.5.5.5", Interface: "eth1", Neighbor: "10.1.1.2", Route: "10.5.0.0/16", Type: "static mroute"})
+	j("/api/pim6/rpf", PIMRPFStatus{Address: "2001:db8::1"})
 	j("/api/pim6/rp-hash", PIMGroupRP{RP: "2001:db8::9", Source: "static"})
 	j("/api/pim", PIMStatus{
 		Interfaces: []PIMIfaceStatus{{Name: "eth0", Address: "10.0.0.1", DR: "10.0.0.2", DRPriority: 1, Neighbors: 1, IGMPVersion: 3, Querier: "10.0.0.1", HelloTx: 5, HelloRx: 4}},
 		Neighbors:  []PIMNeighborStatus{{Interface: "eth0", Address: "10.0.0.2", Uptime: "5m0s", Expires: "1m30s", DRPrio: 1, GenID: 7}},
-		RPs:        []PIMRPStatus{{RP: "10.9.9.9", Group: "224.0.0.0/4"}}, SSMRange: "232.0.0.0/8",
+		RPs:        []PIMRPStatus{{RP: "10.9.9.9", Group: "224.0.0.0/4"}}, SSMRange: "232.0.0.0/8", Static: []PIMMroute{{Prefix: "10.5.0.0/16", NextHop: "10.1.1.2", Distance: 5}},
 		Groups: []IGMPGroupStatus{{Interface: "eth0", Group: "239.1.1.1", Mode: "EXCLUDE", Version: 2, Expires: "3m0s"}},
 		Mroutes: []MrouteStatus{
 			{Source: "*", Group: "239.1.1.1", RP: "10.9.9.9", Flags: "S", Incoming: "eth1", Upstream: "10.1.1.2", Outgoing: []string{"eth0"}},

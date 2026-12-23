@@ -280,7 +280,6 @@ const pim6IOS = `hostname r1
 router-id 1.1.1.1
 ip routing
 vrf definition red
- rd 65000:1
 !
 interface eth0
  ipv6 address 2001:db8:1::1/64

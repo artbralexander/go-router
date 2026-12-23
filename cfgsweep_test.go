@@ -349,6 +349,7 @@ var sweepKnown = []struct{ match, why string }{
 	{`^NO-LEAVES config-rtr: passive-interface`, "passive-interface creates the interface in area 0"},
 	{`^NO-LEAVES config-if: (isis |ip router isis)`, "an IS-IS interface parameter enables IS-IS on the interface and the process"},
 	{`^NO-LEAVES config-if: ip (pim|igmp) `, "a PIM or IGMP parameter enables PIM on the interface and multicast routing"},
+	{`^NO-LEAVES config-if: ipv6 pim( |:|$)`, "ipv6 multicast-routing turns PIM on everywhere: \"no ipv6 pim\" is the setting that takes an interface out"},
 	{`^NO-LEAVES config-if: ipv6 nd `, "an RA parameter turns router advertisements on"},
 	{`^NO-LEAVES config: ip pim `, "a PIM parameter turns multicast routing on"},
 	{`^NO-LEAVES config: lldp `, "an LLDP timer turns LLDP on"},
@@ -356,7 +357,7 @@ var sweepKnown = []struct{ match, why string }{
 	{`^NO-LEAVES config-wg-mesh: direct-peering `, "a direct-peering parameter turns direct peering on"},
 	// accepted, and the router is as before
 	{`^ACCEPTED-INVISIBLE config-if: (negotiation auto|speed auto|duplex auto|mpls ldp igp sync|switchport port-security violation shutdown)`, "the default"},
-	{`^ACCEPTED-INVISIBLE config: ip igmp snooping`, "the default"},
+	{`^ACCEPTED-INVISIBLE config: (ip igmp snooping|ipv6 pim (vrf \S+ )?rp embedded)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-ca-trustpoint|^ACCEPTED-INVISIBLE [a-z-]+: (enrollment terminal|rsakeypair)`, "the default; the sample key pair has the trustpoint's name"},
 	{`^ACCEPTED-INVISIBLE config-if: switchport trunk allowed vlan (add|remove|except)`, "changes a list that the sample port does not have"},
 	{`^ACCEPTED-INVISIBLE config: (ip|ipv6) access-list resequence`, "an action, not a setting"},

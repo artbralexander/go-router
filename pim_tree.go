@@ -16,6 +16,7 @@ type rpfInfo struct {
 	nbr       netip.Addr // upstream PIM neighbor (invalid when none is known)
 	connected bool       // the address is on an attached subnet
 	asserted  bool       // nbr is the winner of an assert, not the unicast next hop
+	static    string     // the static multicast route that decided
 	// the route's distance and metric, compared in asserts
 	pref, metric uint32
 }
@@ -64,6 +65,7 @@ type pimSG struct {
 	local    bool // the source is on a directly attached subnet
 	fhr      bool // we are the first-hop router: register toward the RP
 	data     bool // packets of the source reached this router
+	refused  bool // accept-register keeps it out of the shared tree
 	dense    bool // an Auto-RP group, flooded to every PIM neighbor (pim_autorp.go)
 	rpf      rpfInfo
 	keep     time.Time
@@ -109,6 +111,10 @@ func (p *PIM) rpfFor(a netip.Addr) (rpfInfo, bool) {
 		}
 	}
 	rt, ok := p.lookup(a)
+	if r, m, found := p.mrouteFor(a); found && (!ok || m.Distance <= int(rt.Distance)) {
+		r.static = m.Prefix
+		return r, true
+	}
 	if !ok || rt.Type != "" {
 		return rpfInfo{}, false
 	}
@@ -318,6 +324,13 @@ func (p *PIM) settle() {
 // localState creates the state local receivers ask for.
 func (p *PIM) localState() {
 	for _, i := range p.ifaces {
+		for _, m := range i.members {
+			if m.S.IsValid() {
+				p.getSG(m.S, m.G)
+			} else if !p.isSSM(m.G) && !p.isDense(m.G) {
+				p.getStar(m.G)
+			}
+		}
 		for g, grp := range i.igmp.groups {
 			if grp.exclude && !p.isSSM(g) && !p.isDense(g) {
 				p.getStar(g)
@@ -410,12 +423,15 @@ func (p *PIM) wantEntry(sg *pimSG, now time.Time) (mfcEntry, bool) {
 	if sg.dense {
 		return p.denseEntry(sg)
 	}
-	if !sg.data && !sg.spt && len(sg.rptPrune) == 0 && len(p.immediateOlist(sg, now)) == 0 {
+	if !sg.data && !sg.spt && !sg.refused && len(sg.rptPrune) == 0 && len(p.immediateOlist(sg, now)) == 0 {
 		return mfcEntry{}, false
 	}
 	iif := p.iifVif(sg, p.stars[sg.g])
 	if iif < 0 {
 		return mfcEntry{}, false
+	}
+	if sg.refused && iif == p.regVif {
+		return mfcEntry{iif: iif}, true
 	}
 	var oifs []int
 	for _, i := range p.ifaces {
@@ -922,6 +938,10 @@ func (p *PIM) upcall(e mrEvent) {
 		if i == nil && e.Vif != p.regVif {
 			return
 		}
+		if e.Vif == p.regVif && !p.registerOK(e.Src, e.Grp) {
+			p.refuseRegister(e.Src, e.Grp, now)
+			return
+		}
 		sg := p.getSG(e.Src, e.Grp)
 		if sg == nil {
 			return
@@ -1091,6 +1111,11 @@ func (p *PIM) recvRegister(src, dst netip.Addr, m *pimRegisterMsg) {
 	}
 	if !ok || !p.isLocal(rp) {
 		p.sendStop(dst, src, g, s) // not the RP: tell the first-hop router to stop
+		return
+	}
+	if !p.registerOK(s, g) {
+		p.sendStop(dst, src, g, s)
+		p.refuseRegister(s, g, time.Now())
 		return
 	}
 	peer := p.anycastRegister(rp, src, m) // copies to the other routers with this RP address

@@ -46,7 +46,11 @@ func pim6ShowNodes(vrfNode func(func() *cliNode) *cliNode) []*cliNode {
 			kw("interface", "MLD interface information").do(six(func(c *cliCtx, _ []string) error { return c.showIGMPInterfaces() })),
 		}
 	}
+	rpf := func() *cliNode {
+		return param("X:X::X", "Source or RP address").do(six(func(c *cliCtx, a []string) error { return c.showRPF(a[0]) }))
+	}
 	return []*cliNode{
+		kw("rpf", "The reverse path multicast uses toward an address", rpf(), vrfNode(func() *cliNode { return kw("", "", rpf()) })),
 		kw("pim", "PIM information", append(pim(), vrfNode(func() *cliNode { return kw("", "", pim()...) }))...),
 		kw("mroute", "IPv6 multicast routing table", append(mroute(), vrfNode(func() *cliNode { return kw("", "", mroute()...).do(all) }))...).do(all),
 		kw("mld", "MLD information", append(mld(), vrfNode(func() *cliNode { return kw("", "", mld()...) }))...),

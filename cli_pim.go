@@ -365,9 +365,50 @@ func (c *cliCtx) showIGMPInterfaces() error {
 		return err
 	}
 	w := c.tab()
-	fmt.Fprintln(w, "Interface\tAddress\tVersion\tQuerier")
+	fmt.Fprintln(w, "Interface\tAddress\tVersion\tQuerier\tStates/Limit\tRefused")
 	for _, i := range st.Interfaces {
-		fmt.Fprintf(w, "%s\t%s\tv%d\t%s\n", i.Name, i.Address, i.IGMPVersion, i.Querier)
+		limit := "none"
+		if i.GroupLimit > 0 {
+			limit = fmt.Sprint(i.GroupLimit)
+		}
+		fmt.Fprintf(w, "%s\t%s\tv%d\t%s\t%d/%s\t%d\n", i.Name, i.Address, i.IGMPVersion, i.Querier, i.States, limit, i.Refused)
+	}
+	return w.Flush()
+}
+
+// showRPF is "show ip rpf ADDRESS".
+func (c *cliCtx) showRPF(addr string) error {
+	var r PIMRPFStatus
+	if err := c.get(c.pimPath()+"/rpf?address="+addr, &r); err != nil {
+		return err
+	}
+	if r.Interface == "" {
+		fmt.Fprintf(c.out, "RPF information for %s failed, no route exists\n", addr)
+		return nil
+	}
+	fmt.Fprintf(c.out, "RPF information for %s\n  RPF interface: %s\n", r.Address, r.Interface)
+	switch {
+	case r.Type == "connected":
+		fmt.Fprintln(c.out, "  RPF neighbor: directly connected")
+	case r.Neighbor == "":
+		fmt.Fprintln(c.out, "  RPF neighbor: none, no PIM router is there")
+	default:
+		fmt.Fprintf(c.out, "  RPF neighbor: %s\n", r.Neighbor)
+	}
+	fmt.Fprintf(c.out, "  RPF route/mask: %s\n  RPF type: %s\n  Distance/metric: %d/%d\n", r.Route, r.Type, r.Distance, r.Metric)
+	return nil
+}
+
+// showStaticMroutes is "show ip mroute static".
+func (c *cliCtx) showStaticMroutes() error {
+	st, err := c.pimStatus()
+	if err != nil {
+		return err
+	}
+	w := c.tab()
+	fmt.Fprintln(w, "Source\tRPF interface/neighbor\tDistance")
+	for _, m := range st.Static {
+		fmt.Fprintf(w, "%s\t%s\t%d\n", m.Prefix, m.text(), m.Distance)
 	}
 	return w.Flush()
 }
@@ -393,6 +434,7 @@ func pimShowNodes(vrfNode func(func() *cliNode) *cliNode) []*cliNode {
 	mroute := func() []*cliNode {
 		return []*cliNode{
 			kw("count", "Packets per source and group").do(func(c *cliCtx, _ []string) error { return c.showMroute(true) }),
+			kw("static", "Static multicast routes").do(func(c *cliCtx, _ []string) error { return c.showStaticMroutes() }),
 			param("A.B.C.D", "Group or source address",
 				param("A.B.C.D", "Source or group address").do(func(c *cliCtx, a []string) error { return c.showMroute(false, a[0], a[1]) }),
 			).do(func(c *cliCtx, a []string) error { return c.showMroute(false, a[0]) }),
@@ -407,7 +449,11 @@ func pimShowNodes(vrfNode func(func() *cliNode) *cliNode) []*cliNode {
 			kw("interface", "IGMP interface information").do(func(c *cliCtx, _ []string) error { return c.showIGMPInterfaces() }),
 		}
 	}
+	rpf := func() *cliNode {
+		return param("A.B.C.D", "Source or RP address").do(func(c *cliCtx, a []string) error { return c.showRPF(a[0]) })
+	}
 	return []*cliNode{
+		kw("rpf", "The reverse path multicast uses toward an address", rpf(), vrfNode(func() *cliNode { return kw("", "", rpf()) })),
 		kw("pim", "PIM information", append(pim(), vrfNode(func() *cliNode { return kw("", "", pim()...) }))...),
 		kw("mroute", "IP multicast routing table", append(mroute(), vrfNode(func() *cliNode { return kw("", "", mroute()...).do(all) }))...).do(all),
 		kw("igmp", "IGMP information", append(igmp(), vrfNode(func() *cliNode { return kw("", "", igmp()...) }))...),

@@ -517,7 +517,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					}).key(2)))),
 		kw("ip", "Global IP configuration subcommands",
-			pimMulticastRouting(), pimGlobal(), // multicast (ios_pim.go)
+			pimMulticastRouting(), pimGlobal(), mrouteGlobal(), // multicast (ios_pim.go)
 			kw("routing", "Enable IP forwarding").negatable().set(func(b *iosB, t []string) error {
 				v := t[0] != "no"
 				b.c.IPForwarding = &v
@@ -567,7 +567,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					}))),
 		),
-		kw("ipv6", "Global IPv6 configuration commands", pim6MulticastRouting(), pim6Global(), // multicast (ios_pim6.go)
+		kw("ipv6", "Global IPv6 configuration commands", pim6MulticastRouting(), pim6Global(), mldGlobal(), // multicast (ios_pim6.go)
 			dhcp6Global(), ipv6ACL, ctExcludeGrammar(true),
 			kw("unicast-routing", "Enable unicast routing").negatable().set(func(b *iosB, t []string) error {
 				v := t[0] != "no"

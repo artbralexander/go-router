@@ -369,8 +369,8 @@ func cliTree() *cliNode {
 				kw("ssh", "Information on SSH").do(func(c *cliCtx, _ []string) error { return c.showIPSSH() }),
 				kw("protocols", "IP routing protocol process parameters and statistics").do(func(c *cliCtx, _ []string) error { return c.showIPProtocols() }),
 				ipSLAShowNode(), staticShowNode("ipv4"), pbrShowNode(false), // routing area (cli_track.go, cli_static.go)
-				cefNodes("ipv4"),                                                             // diagnostics (diag_route.go)
-				pimShowNodes(vrfNode)[0], pimShowNodes(vrfNode)[1], pimShowNodes(vrfNode)[2], // cli_pim.go
+				cefNodes("ipv4"),                                                                                       // diagnostics (diag_route.go)
+				pimShowNodes(vrfNode)[0], pimShowNodes(vrfNode)[1], pimShowNodes(vrfNode)[2], pimShowNodes(vrfNode)[3], // cli_pim.go
 				kw("arp", "IP ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 				kw("route", "IP routing table", append(routeCmds("ipv4"), vrfNode(func() *cliNode {
 					return kw("", "", routeCmds("ipv4")...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "") })
@@ -397,7 +397,7 @@ func cliTree() *cliNode {
 					param("WORD", "Peer address").do(func(c *cliCtx, t []string) error { return c.showBFDPeers(t[len(t)-1]) })),
 			),
 			kw("ipv6", "IPv6 information",
-				pim6ShowNodes(vrfNode)[0], pim6ShowNodes(vrfNode)[1], pim6ShowNodes(vrfNode)[2], // cli_pim6.go
+				pim6ShowNodes(vrfNode)[0], pim6ShowNodes(vrfNode)[1], pim6ShowNodes(vrfNode)[2], pim6ShowNodes(vrfNode)[3], // cli_pim6.go
 				dhcp6ShowNode(),     // DHCP area: bindings, statistics, relay (cli_dhcp6pd.go)
 				localPoolShowNode(), // DHCP area: ipv6 local pool
 				kw("interface", "IPv6 interface status and configuration", // iface_ipv6.go

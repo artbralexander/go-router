@@ -102,6 +102,7 @@ func pim6GlobalLines(skip int) []*cliNode {
 		return kw("priority", "BSR priority; the highest wins", param("<0-255>", "Priority (default 0)").set(bsr).key(skip+5))
 	}
 	return []*cliNode{
+		acceptRegister(pim6Cmd),
 		kw("rp-address", "Configure static RP address for multicast groups",
 			param("X:X::X", "IPv6 address of the RP",
 				param("WORD", "Groups it serves: a prefix (X:X::X/M) or an IPv6 access list").set(rp).many()).set(rp).many()),
@@ -145,11 +146,22 @@ func mldInterface() *cliNode {
 	num := func(set func(i *PIMIfaceConf, v int)) func(*iosB, []string) error {
 		return func(b *iosB, t []string) error { set(b.pim6If(), atoi(t[3])); return nil }
 	}
-	return kw("mld", "MLD interface commands",
+	return kw("mld", "MLD interface commands", append(memberNodes(true),
 		kw("query-interval", "MLD host query interval", param("<1-65535>", "Seconds (default 125)").set(num(func(i *PIMIfaceConf, v int) { i.QueryInterval = v }))),
 		kw("query-max-response-time", "Time hosts have to answer a query",
 			param("<1-25>", "Seconds (default 10)").set(num(func(i *PIMIfaceConf, v int) { i.MaxResponse = v }))),
-	)
+	)...)
+}
+
+// mldGlobal is "ipv6 mld [vrf NAME] state-limit N".
+func mldGlobal() *cliNode {
+	limit := func() *cliNode {
+		return kw("state-limit", "Memberships on all interfaces together", param("<1-64000>", "Groups and channels").
+			set(pim6Cmd(func(c *PIMConfig, t []string) error { c.GroupLimit = atoi(t[1]); return nil })))
+	}
+	name := param("WORD", "VRF name", limit())
+	name.vrfArg = true
+	return kw("mld", "MLD global configuration commands", limit(), kw("vrf", "Settings of a VRF's instance", name))
 }
 
 // tidyPIM6 drops instances whose lines only stated defaults.
@@ -195,6 +207,10 @@ func (c *Config) validatePIM6() error {
 		err := in.C.validateAF(true)
 		if err == nil && in.VRF != "" && len(in.C.Interfaces) > 0 {
 			err = fmt.Errorf("pim6 interface settings belong to the top level")
+		}
+		if x := in.C; err == nil && (len(x.Mroutes) > 0 || x.JoinPruneInterval != 0 || x.KeepaliveTime != 0 ||
+			slices.ContainsFunc(x.Interfaces, func(i PIMIfaceConf) bool { return i.Name == "" || i.Address != "" || i.IGMPVersion != 0 })) {
+			err = fmt.Errorf("pim6: static mroutes, the join-prune interval, the keepalive time, interface addresses and IGMP versions are IPv4 settings")
 		}
 		if err != nil {
 			if in.VRF != "" {
@@ -303,6 +319,7 @@ func renderPIM6Interfaces(c *Config, add func(ref, line string)) {
 		}
 		num("ipv6 mld query-interval", i.QueryInterval)
 		num("ipv6 mld query-max-response-time", i.MaxResponse)
+		renderMembers("ipv6 mld", "include", i, func(s string) { add(i.Name, s) })
 	}
 }
 
@@ -342,6 +359,12 @@ func renderPIM6Global(c *Config, w func(string, ...any)) (any bool) {
 		}
 		for _, a := range pc.AnycastRP {
 			line("%s anycast-rp %s %s", head, a.RP, a.Peer)
+		}
+		if pc.AcceptRegister != "" {
+			line("%s accept-register list %s", head, pc.AcceptRegister)
+		}
+		if pc.GroupLimit != 0 {
+			line("ipv6 mld%s state-limit %d", vrf, pc.GroupLimit)
 		}
 		if pc.SPTThreshold == "infinity" {
 			line("%s spt-threshold infinity", head)

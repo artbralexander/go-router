@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"math/rand"
@@ -69,6 +70,13 @@ type PIMConfig struct {
 	AutoRP       *PIMAutoRPConf   `json:"auto_rp,omitempty"`
 	AnycastRP    []PIMAnycastConf `json:"anycast_rp,omitempty"`
 
+	// AcceptRegister is the access list of sources that may register with this RP.
+	AcceptRegister string `json:"accept_register,omitempty"`
+	acceptRegister *mcastList
+	// GroupLimit bounds the memberships of hosts on all interfaces together.
+	GroupLimit int         `json:"group_limit,omitempty"`
+	Mroutes    []PIMMroute `json:"mroutes,omitempty"` // ip mroute (pim_mroute.go)
+
 	// IPv6 only. Enabled is "ipv6 multicast-routing": every IPv6 interface then runs PIM
 	// and MLD. Without it the other settings wait.
 	Enabled bool `json:"enabled,omitempty"`
@@ -97,6 +105,13 @@ type PIMIfaceConf struct {
 	MaxResponse int `json:"igmp_max_response,omitempty"`
 	// BSRBorder keeps Bootstrap messages from crossing the interface.
 	BSRBorder bool `json:"bsr_border,omitempty"`
+	// groups without a host's request, and what hosts may ask for (pim_groups.go)
+	Static         []PIMMember `json:"static_groups,omitempty"`
+	Join           []PIMMember `json:"join_groups,omitempty"`
+	GroupLimit     int         `json:"group_limit,omitempty"`
+	LimitExcept    string      `json:"group_limit_except,omitempty"`
+	AccessGroup    string      `json:"access_group,omitempty"`
+	access, except *mcastList
 	// IPv6: Disabled is "no ipv6 pim", On an explicit "ipv6 pim".
 	Disabled bool `json:"disabled,omitempty"`
 	On       bool `json:"on,omitempty"`
@@ -132,6 +147,12 @@ func (c *PIMConfig) validateAF(v6 bool) error {
 		}
 	}
 	if err := c.validateRPs(v6); err != nil {
+		return err
+	}
+	if err := c.validateGroups(v6); err != nil {
+		return err
+	}
+	if err := c.validateMroutes(v6); err != nil {
 		return err
 	}
 	if c.SPTThreshold != "" && c.SPTThreshold != "0" && c.SPTThreshold != "infinity" {
@@ -187,6 +208,9 @@ type pimIface struct {
 	jpRx     uint64
 	assertTx uint64
 	assertRx uint64
+	members  []sgKey             // static and joined groups
+	joined   map[sgKey]io.Closer // what the router itself is a member of
+	refused  uint64              // memberships the access list or a limit refused
 }
 
 // addr is the interface's address in PIM messages: the IPv6 one is link-local.
@@ -286,6 +310,7 @@ type PIM struct {
 	openUni    func() (pimUniConn, error)
 	openAuto   func(*ifaceInfo) (autoRPConn, error)
 	lookup     func(netip.Addr) (Route, bool)
+	joinGroup  func(ifc *ifaceInfo, g, s netip.Addr) (io.Closer, error)
 	localAddrs func() map[netip.Addr]bool                  // the addresses of this routing table's interfaces
 	sendRaw    func(from, to netip.Addr, pkt []byte) error // unicast PIM; nil = a raw socket
 
@@ -326,7 +351,7 @@ func newPIMAF(v6 bool, cfg *PIMConfig, rid netip.Addr, mrib *MainRIB) (*PIM, err
 		v6: v6, rid: rid, mrib: mrib, log: slog.With("proto", "pim"),
 		rx: make(chan pimRx, 512), rnd: rand.New(rand.NewSource(time.Now().UnixNano())),
 		byName: map[string]*pimIface{}, byVif: map[int]*pimIface{}, regVif: -1,
-		openPIM: openPIMSocket, openIGMP: openIGMPSocket,
+		openPIM: openPIMSocket, openIGMP: openIGMPSocket, joinGroup: openGroupMember,
 		stars: map[netip.Addr]*pimStar{}, sgs: map[sgKey]*pimSG{}, mfc: map[sgKey]mfcEntry{},
 		asserts: map[asKey]*pimAssertState{}, sent: map[jpEntry]jpKey{}, overrides: map[jpEntry]jpOverride{},
 		notReady: map[string]string{}, wake: time.NewTimer(time.Hour),
@@ -415,6 +440,7 @@ func (p *PIM) Reconfigure(cfg *PIMConfig, rid netip.Addr) error {
 	p.rid = rid
 	p.setConfig(cfg)
 	p.auto.nextAnn, p.auto.nextDisc = time.Time{}, time.Time{}
+	p.recheckRegisters()
 	p.scanIfaces(time.Now())
 	p.settle()
 	return nil
@@ -678,6 +704,7 @@ func (p *PIM) addIface(ic PIMIfaceConf, info *ifaceInfo) error {
 	go p.recvLoop(p.ctx, i, conn, false)
 	go p.recvLoop(p.ctx, i, iconn, true)
 	i.nextHel = time.Now()
+	p.followMembers(i)
 	p.log.Info("interface up", "if", info.Name, "addr", info.Addr, "vif", i.vif, "dr-priority", i.drPrio)
 	p.recompute()
 	return nil
@@ -706,6 +733,17 @@ func (p *PIM) setIfaceConf(i *pimIface, ic PIMIfaceConf, now time.Time) {
 	i.drPrio, i.hello = ic.drPriority(), ic.helloEvery()
 	i.nextHel = now
 	i.igmp.configure(ic)
+	p.followMembers(i)
+	for g, grp := range i.igmp.groups {
+		if grp.exclude && !ic.access.permits(netip.Addr{}, g) {
+			delete(i.igmp.groups, g)
+		}
+		for s := range grp.srcs {
+			if !ic.access.permits(s, g) {
+				delete(grp.srcs, s)
+			}
+		}
+	}
 	p.electDR(i)
 	p.recompute()
 }
@@ -717,6 +755,7 @@ func (p *PIM) removeIface(i *pimIface, why string) {
 	i.stopped.Store(true)
 	i.conn.Close()
 	i.iconn.Close()
+	i.leaveGroups()
 	_ = p.mr.DelVIF(i.vif)
 	p.ifaces = slices.DeleteFunc(p.ifaces, func(x *pimIface) bool { return x == i })
 	delete(p.byName, i.ifc.Name)
@@ -1008,6 +1047,9 @@ type PIMIfaceStatus struct {
 	HelloEvery  int    `json:"hello_interval,omitempty"`
 	IGMPVersion int    `json:"igmp_version"`
 	Querier     string `json:"igmp_querier"`
+	States      int    `json:"igmp_states,omitempty"`
+	GroupLimit  int    `json:"igmp_limit,omitempty"`
+	Refused     uint64 `json:"igmp_refused,omitempty"` // by the limit or the access list
 }
 
 type PIMStatus struct {
@@ -1021,6 +1063,7 @@ type PIMStatus struct {
 	Asserts    []PIMAssertStatus   `json:"asserts,omitempty"`
 	BSR        *PIMBSRStatus       `json:"bsr,omitempty"`
 	NotReady   map[string]string   `json:"not_ready,omitempty"`
+	Static     []PIMMroute         `json:"static_mroutes,omitempty"`
 	RegisterTx uint64              `json:"register_tx,omitempty"`
 	RegisterRx uint64              `json:"register_rx,omitempty"`
 }
@@ -1030,6 +1073,7 @@ func (p *PIM) Status() PIMStatus {
 	defer p.mu.Unlock()
 	now := time.Now()
 	st := PIMStatus{SSMRange: p.ssm.String(), Asserts: p.assertStatus(now), RegisterTx: p.regTx, RegisterRx: p.regRx}
+	st.Static = p.cfg.sortedMroutes()
 	if len(p.notReady) > 0 {
 		st.NotReady = maps.Clone(p.notReady)
 	}
@@ -1041,7 +1085,8 @@ func (p *PIM) Status() PIMStatus {
 		is := PIMIfaceStatus{Name: i.ifc.Name, Address: i.ifc.Addr.String(), DR: i.dr.String(), DRPriority: i.drPrio,
 			Neighbors: len(i.nbrs), HelloTx: i.helloTx, HelloRx: i.helloRx, JoinPruneTx: i.jpTx, JoinPruneRx: i.jpRx,
 			AssertTx: i.assertTx, AssertRx: i.assertRx, HelloEvery: int(i.hello.Seconds()),
-			IGMPVersion: p.hostVersion(i.igmp.version), Querier: i.igmp.querierAddr(i.ifc.Addr).String()}
+			IGMPVersion: p.hostVersion(i.igmp.version), Querier: i.igmp.querierAddr(i.ifc.Addr).String(),
+			States: i.states(), GroupLimit: i.cfg.GroupLimit, Refused: i.refused}
 		st.Interfaces = append(st.Interfaces, is)
 		for _, n := range i.nbrs {
 			st.Neighbors = append(st.Neighbors, PIMNeighborStatus{Interface: i.ifc.Name, Address: n.addr.String(),
@@ -1052,6 +1097,7 @@ func (p *PIM) Status() PIMStatus {
 			g.Version = p.hostVersion(g.Version)
 			st.Groups = append(st.Groups, g)
 		}
+		st.Groups = append(st.Groups, p.memberStatus(i)...)
 	}
 	sort.Slice(st.Neighbors, func(a, b int) bool {
 		if st.Neighbors[a].Interface != st.Neighbors[b].Interface {

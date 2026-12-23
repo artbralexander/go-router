@@ -380,6 +380,10 @@ func (p *PIM) newGroup(i *pimIface, a netip.Addr, now time.Time) *igmpGroup {
 // igmpRecord is the state change table of RFC 3376 section 6.4.
 func (p *PIM) igmpRecord(i *pimIface, rec igmpRecord, from netip.Addr, now time.Time) {
 	g := i.igmp
+	rec, ok := p.admit(i, rec, now)
+	if !ok {
+		return
+	}
 	grp := g.groups[rec.Group]
 	if grp == nil {
 		if rec.Type == igmpBlockOld || rec.Type == igmpToInclude && len(rec.Sources) == 0 || rec.Type == igmpIsInclude && len(rec.Sources) == 0 {
@@ -476,12 +480,15 @@ func (p *PIM) igmpRecord(i *pimIface, rec igmpRecord, from netip.Addr, now time.
 // localStar reports whether a host on the interface wants the group from any source.
 func (i *pimIface) localStar(g netip.Addr) bool {
 	grp := i.igmp.groups[g]
-	return grp != nil && grp.exclude
+	return grp != nil && grp.exclude || i.member(netip.Addr{}, g)
 }
 
 // localSource: hosts on the interface asked for this source (INCLUDE mode).
 func (i *pimIface) localSource(g, s netip.Addr) bool {
 	grp := i.igmp.groups[g]
+	if i.member(s, g) {
+		return true
+	}
 	if grp == nil || grp.exclude {
 		return false
 	}
@@ -492,7 +499,7 @@ func (i *pimIface) localSource(g, s netip.Addr) bool {
 // localExclude: hosts want the group, but none of them this source.
 func (i *pimIface) localExclude(g, s netip.Addr) bool {
 	grp := i.igmp.groups[g]
-	return grp != nil && grp.exclude && grp.blocked[s]
+	return grp != nil && grp.exclude && grp.blocked[s] && !i.member(netip.Addr{}, g)
 }
 
 type IGMPGroupStatus struct {
