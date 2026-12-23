@@ -2,15 +2,18 @@ package main
 
 import (
 	"container/heap"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -1085,5 +1088,86 @@ func TestBabelBFD(t *testing.T) {
 	a.stop()
 	if len(bfd.sessions) != 0 {
 		t.Error("the session is left behind")
+	}
+}
+
+type babelPipe struct {
+	in, out chan []byte
+	ll      netip.Addr
+	done    chan struct{}
+	once    sync.Once
+}
+
+func (p *babelPipe) Close() error { p.once.Do(func() { close(p.done) }); return nil }
+func (p *babelPipe) Send(_ netip.AddrPort, b []byte) error {
+	select {
+	case p.out <- slices.Clone(b):
+	default:
+	}
+	return nil
+}
+func (p *babelPipe) Recv(b []byte) (int, netip.AddrPort, bool, time.Time, error) {
+	select {
+	case x := <-p.in:
+		return copy(b, x), netip.AddrPortFrom(p.ll, babelPort), true, time.Now(), nil
+	case <-p.done:
+		return 0, netip.AddrPort{}, false, time.Time{}, net.ErrClosed
+	}
+}
+
+// TestBabelRun runs the real loop and its goroutines, for the race detector.
+func TestBabelRun(t *testing.T) {
+	t.Parallel()
+	ab, ba := make(chan []byte, 256), make(chan []byte, 256)
+	var ribs []*MainRIB
+	var bs []*Babel
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	for k := range 2 {
+		run := &babelRun{Ifaces: map[string]BabelIface{"eth0": {Name: "eth0", Enable: true, HelloInterval: 100}, "lan": {Name: "lan", Enable: true}}}
+		run.Conf.Passive = []string{"lan"}
+		rib := newMainRIB(nil)
+		b := newBabel("", run, rib)
+		b.log = discardLogger()
+		me, peer := ip(fmt.Sprintf("fe80::%d", k+1)), ip(fmt.Sprintf("fe80::%d", 2-k))
+		b.scan = func([]string) []babelLink {
+			return []babelLink{{Name: "eth0", Index: 2, MTU: 1500, Up: true, LL: me},
+				{Name: "lan", Index: 3, Up: true, V6: []netip.Prefix{pfx(fmt.Sprintf("2001:db8:%d::1/64", k+1))}}}
+		}
+		b.open = func(*babelLink) (babelConn, error) {
+			p := &babelPipe{in: ab, out: ba, ll: peer, done: make(chan struct{})}
+			if k == 1 {
+				p.in, p.out = ba, ab
+			}
+			return p, nil
+		}
+		ribs, bs = append(ribs, rib), append(bs, b)
+		wg.Add(1)
+		go func() { defer wg.Done(); b.Run(ctx) }()
+	}
+	eventually(t, 30*time.Second, "routes both ways", func() bool {
+		_, x := ribs[0].selectedExact(pfx("2001:db8:2::/64"))
+		_, y := ribs[1].selectedExact(pfx("2001:db8:1::/64"))
+		return x && y
+	})
+	run := *bs[0].cfg
+	run.Conf.Redistribute = []string{"static"}
+	bs[0].reconfigure(&run)
+	ribs[0].Set(&Route{Prefix: pfx("192.0.2.0/24"), Proto: "static", Ifindex: 9, Distance: 1})
+	eventually(t, 30*time.Second, "a redistributed route", func() bool {
+		bs[0].Status()
+		_, ok := ribs[1].selectedExact(pfx("192.0.2.0/24"))
+		return ok
+	})
+	bs[1].clear("")
+	eventually(t, 30*time.Second, "back after clear", func() bool {
+		r, ok := ribs[1].selectedExact(pfx("192.0.2.0/24"))
+		return ok && r.Type == ""
+	})
+	cancel()
+	wg.Wait()
+	bs[1].shutdown()
+	if r, ok := ribs[1].selectedExact(pfx("192.0.2.0/24")); ok {
+		t.Errorf("left behind: %+v", r)
 	}
 }
