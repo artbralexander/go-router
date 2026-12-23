@@ -50,7 +50,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"dns message": {dns, answer}, "dns records": {answer}, "dns question": {dns}, "mdns": {answer},
 		"dhcp":  {(&dhcpPacket{Op: 1, XID: 1, CHAddr: mustMAC("02:00:00:00:00:01")}).encode()},
 		"dhcp6": {pdu}, "dhcp6 pd request": {pdu},
-		"evpn arp": {arpFrame(1, "02:00:00:00:00:01", "10.0.0.5", "10.0.0.1"), ndFrame(136, "02:00:00:00:00:01", "fe80::1", "2001:db8::5", 2, 1, 2, 0, 0, 0, 0, 2)},
+		"evpn arp": {hostARP(1, "02:00:00:00:00:01", "10.0.0.5", "10.0.0.1"), ndFrame(136, "02:00:00:00:00:01", "fe80::1", "2001:db8::5", 2, 1, 2, 0, 0, 0, 0, 2)},
 		"lldp":     {lldp.Encode()}, "bpdu": {EncodeBPDU(&BPDU{Type: bpduRST, Version: 2})},
 		"igmp":                 {encodeIGMPQuery(ip("239.1.1.1"), 100, true, 2, 125, []netip.Addr{ip("10.0.0.1")}), encodeIGMPReportV2(ip("239.1.1.1"))},
 		"pim":                  {(&pimHelloMsg{Holdtime: 30}).encode()},
