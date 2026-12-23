@@ -654,6 +654,12 @@ VRF. Hosts that use the router through router advertisements follow by themselve
 neighbor that has the old link-local address in its configuration** (a BGP neighbor, a
 static route) must be changed. `show ipv6 interface IF` shows the address.
 
+### MAC address of the switch and the bridge groups
+
+`sw0`, `bgN` and the VLAN interfaces have the same MAC address after the upgrade as before.
+It no longer changes when a port is added or removed while the router runs
+([layer2.md](layer2.md#mac-address-of-the-switch)).
+
 ### Commands on VPP ports with a name of their own
 
 `configure terminal` took a port of `dataplane vpp` that is not named like a physical one

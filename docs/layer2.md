@@ -480,6 +480,22 @@ Devices named `sw0`, `bgN`, `poN` and `vlanN` that it creates carry the interfac
 configured, and releases ports that left the configuration. Devices with those names that
 it did not create are never removed. Failed commands are logged as `layer 2 command failed`.
 
+### MAC address of the switch
+
+`sw0` takes the lowest MAC address of the ports it has when they first join it, and keeps
+it: ports that are added, removed or replaced later do not change it. The VLAN interfaces
+have the same address (hosts know their gateway by it) unless they have a `mac-address` of
+their own, and the bridge ID of the spanning tree contains it. Bridge groups (`bgN`) do the
+same. The log has `bridge keeps its MAC address`.
+
+- After a reboot, or when the last port and VLAN left the configuration and `sw0` was made
+  again, the lowest address of the ports there **at that time** counts: it differs if a port
+  with a lower one was added meanwhile. A restart of bgprouter alone changes nothing.
+- For an address that never changes, set `mac-address` on the VLAN interfaces, and
+  `spanning-tree priority` where the root bridge matters.
+- If the port the address came from leaves the switch and is cabled to the same network as a
+  routed port, two interfaces there have one address: give one of them a `mac-address`.
+
 ## Ports that disappear and come back
 
 A port's device can go away and return under the same name while the router runs: a USB or

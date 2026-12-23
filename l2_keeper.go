@@ -115,10 +115,11 @@ type l2Keeper struct {
 	alias  func(string) string
 	run    l2Runner
 	watch  *portWatch
+	info   bridgeInfo // nil: not asked
 }
 
 func newL2Keeper(cfg *Config) *l2Keeper {
-	return &l2Keeper{cfg: cfg, want: keptL2Ports(cfg), links: linkIndexes, master: ifaceMaster, run: execRunner, watch: newPortWatch("layer 2 port"),
+	return &l2Keeper{cfg: cfg, want: keptL2Ports(cfg), links: linkIndexes, master: ifaceMaster, run: execRunner, watch: newPortWatch("layer 2 port"), info: sysfsBridges{},
 		alias: func(dev string) string { return readTrim("/sys/class/net/" + dev + "/ifalias") }}
 }
 
@@ -206,6 +207,9 @@ func (k *l2Keeper) pass() []string {
 		} else {
 			slog.Info("subinterface made again: the interface under it is back", "proto", "l2", "interface", port)
 		}
+	}
+	if len(done) > 0 && k.info != nil {
+		keepBridgeMACs(k.info, k.run) // these may be the bridge's first ports
 	}
 	return done
 }
