@@ -39,7 +39,7 @@ evidence6() { # NODE...
 	seen=$fail
 	for n in "$@"; do
 		if [ "${kind[$n]}" = go ]; then set -- "show ipv6 pim neighbor" "show ipv6 pim bsr election" "show ipv6 pim group-map" "show ipv6 mld groups" "show ipv6 mroute"
-		else set -- "show ipv6 pim neighbor" "show ipv6 pim bsr" "show ipv6 pim rp-info" "show ipv6 pim join" "show ipv6 pim upstream" "show ipv6 mroute"; fi
+		else set -- "show ipv6 pim neighbor" "show ipv6 pim bsr" "show ipv6 pim rp-info" "show ipv6 pim join" "show ipv6 pim upstream" "show ipv6 mld joins" "show ipv6 mroute"; fi
 		for c in "$@"; do echo "    [$n ${kind[$n]}] $c"; sh_ "$n" "$c" 2>&1 | head -40 | sed 's/^/      /'; done
 		tail -5 "/tmp/$n.log" | sed 's/^/      /'
 	done
@@ -81,7 +81,9 @@ s_rp6() {
 		done
 		tri6_start "$@"
 		g=ff1e::1
-		[ "$combo" = "frr go frr" ] && ip netns exec hr sysctl -qw net.ipv6.conf.all.force_mld_version=1
+		# an MLDv1 host, where our router is the querier. Not behind FRR 10.2.1: it ignores the
+		# MLDv1 Done of a host that has sent an MLDv2 report before, and keeps the group
+		[ "$combo" = "frr frr go" ] && ip netns exec hr sysctl -qw net.ipv6.conf.all.force_mld_version=1
 		join hr eth0 $g; local r=$rx
 		wait_for 30 "the shared tree reaches the RP" has r2 "\*.*$g" show ipv6 mroute
 		send hs eth0 $g; local s=$tx
