@@ -295,10 +295,8 @@ func vppBaseModes(c *Config) map[string]string {
 	qosVPPModes(c, set)    // QoS area: service-policy (qos_config.go)
 	// monitoring: flow monitors read kernel conntrack (mon_unit.go)
 	monitoringVPPModes(c, set)
-	if pm := c.PIM; pm != nil {
-		for _, i := range pm.Interfaces {
-			set(i.Name, "PIM (multicast forwarding)")
-		}
+	for _, name := range c.pimIfaceNames() {
+		set(name, "PIM (multicast forwarding)")
 	}
 	// routing: the kernel's ip rules and nft marks do policy routing (pbr.go)
 	if p := c.PBR; p != nil {

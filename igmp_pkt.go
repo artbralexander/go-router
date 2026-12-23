@@ -70,8 +70,8 @@ func encodeIGMPQuery(group netip.Addr, maxRespTenths int, v3 bool, qrv byte, qqi
 	x := g.As4()
 	b := []byte{igmpQuery, byte(maxRespTenths), 0, 0, x[0], x[1], x[2], x[3]}
 	if v3 {
-		b[1] = byte(maxRespTenths) // < 128 here: direct encoding
-		b = append(b, qrv&7, qqic)
+		b[1] = igmpFloatCode(maxRespTenths)
+		b = append(b, qrv&15, qqic) // bit 3 is the S flag
 		b = binary.BigEndian.AppendUint16(b, uint16(len(sources)))
 		for _, s := range sources {
 			a := s.As4()
@@ -114,6 +114,19 @@ func igmpMaxRespTime(code byte) int {
 	}
 	exp, mant := int(code>>4)&7, int(code&15)
 	return (mant | 0x10) << (exp + 3)
+}
+
+// igmpFloatCode is the inverse: the Max Resp Code or QQIC for a value, rounded down.
+func igmpFloatCode(v int) byte {
+	if v < 128 {
+		return byte(max(v, 0))
+	}
+	for exp := 0; exp < 8; exp++ {
+		if m := v >> (exp + 3); m < 32 {
+			return byte(0x80 | exp<<4 | m&15)
+		}
+	}
+	return 0xff
 }
 
 func parseIGMP(b []byte) (_ *igmpMsg, err error) {

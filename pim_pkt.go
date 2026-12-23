@@ -17,6 +17,7 @@ const (
 	pimJoinPrune    = 3
 	pimBootstrap    = 4
 	pimAssert       = 5
+	pimCandRP       = 8
 
 	pimProto = 103
 
@@ -33,9 +34,11 @@ var errPIMShort = errors.New("short PIM packet")
 
 // pimMessage frames a PIM message with its header and checksum. Register
 // messages checksum only the first 8 bytes (RFC 7761 4.9).
-func pimMessage(typ byte, body []byte) []byte {
+func pimMessage(typ byte, body []byte) []byte { return pimMessageFlags(typ, 0, body) }
+
+func pimMessageFlags(typ, flags byte, body []byte) []byte {
 	b := make([]byte, 4, 4+len(body))
-	b[0] = 2<<4 | typ
+	b[0], b[1] = 2<<4|typ, flags
 	b = append(b, body...)
 	n := len(b)
 	if typ == pimRegister && n > 8 {
@@ -137,11 +140,12 @@ func parsePIMHello(body []byte) (_ *pimHelloMsg, err error) {
 			h.LANDelay, h.TrackingT, h.HasLAN = x&0x7fff, x&0x8000 != 0, true
 			h.OverrideMS = binary.BigEndian.Uint16(v[2:])
 		case t == pimOptAddrList:
-			for len(v) >= 6 {
-				if v[0] == 1 && v[1] == 0 {
-					h.Secondary = append(h.Secondary, addr4(v[2:6]))
+			for len(v) > 0 {
+				a, r, err := parseEncUnicast(v)
+				if err != nil {
+					break
 				}
-				v = v[6:]
+				h.Secondary, v = append(h.Secondary, a), r
 			}
 		}
 	}
@@ -150,16 +154,34 @@ func parsePIMHello(body []byte) (_ *pimHelloMsg, err error) {
 
 // ---------------------------------------------------------------- encoded addresses
 
+// Address family numbers: 1 is IPv4, 2 IPv6; the encoding type is always 0 (native).
+func encFamily(a netip.Addr) byte {
+	if a.Is6() {
+		return 2
+	}
+	return 1
+}
+
+// encAddr reads an address whose family byte is b[0], after skip bytes.
+func encAddr(b []byte, skip int) (netip.Addr, []byte, error) {
+	if len(b) < skip+4 || b[1] != 0 {
+		return netip.Addr{}, nil, errPIMShort
+	}
+	switch {
+	case b[0] == 1:
+		return addr4(b[skip:]), b[skip+4:], nil
+	case b[0] == 2 && len(b) >= skip+16:
+		return netip.AddrFrom16([16]byte(b[skip : skip+16])), b[skip+16:], nil
+	}
+	return netip.Addr{}, nil, errPIMShort
+}
+
 func appendEncUnicast(b []byte, a netip.Addr) []byte {
-	b = append(b, 1, 0)
-	x := a.As4()
-	return append(b, x[:]...)
+	return append(append(b, encFamily(a), 0), a.AsSlice()...)
 }
 
 func appendEncGroup(b []byte, g netip.Addr, bits int) []byte {
-	b = append(b, 1, 0, 0, byte(bits))
-	x := g.As4()
-	return append(b, x[:]...)
+	return append(append(b, encFamily(g), 0, 0, byte(bits)), g.AsSlice()...)
 }
 
 // source flags in an encoded source address
@@ -170,30 +192,25 @@ const (
 )
 
 func appendEncSource(b []byte, a netip.Addr, flags byte) []byte {
-	b = append(b, 1, 0, flags, 32)
-	x := a.As4()
-	return append(b, x[:]...)
+	return append(append(b, encFamily(a), 0, flags, byte(a.BitLen())), a.AsSlice()...)
 }
 
-func parseEncUnicast(b []byte) (netip.Addr, []byte, error) {
-	if len(b) < 6 || b[0] != 1 || b[1] != 0 {
-		return netip.Addr{}, nil, errPIMShort
-	}
-	return addr4(b[2:6]), b[6:], nil
-}
+func parseEncUnicast(b []byte) (netip.Addr, []byte, error) { return encAddr(b, 2) }
 
 func parseEncGroup(b []byte) (netip.Addr, int, []byte, error) {
-	if len(b) < 8 || b[0] != 1 || b[1] != 0 {
-		return netip.Addr{}, 0, nil, errPIMShort
+	a, r, err := encAddr(b, 4)
+	if err != nil {
+		return a, 0, nil, err
 	}
-	return addr4(b[4:8]), int(b[3]), b[8:], nil
+	return a, int(b[3]), r, nil
 }
 
 func parseEncSource(b []byte) (netip.Addr, byte, []byte, error) {
-	if len(b) < 8 || b[0] != 1 || b[1] != 0 {
-		return netip.Addr{}, 0, nil, errPIMShort
+	a, r, err := encAddr(b, 4)
+	if err != nil {
+		return a, 0, nil, err
 	}
-	return addr4(b[4:8]), b[2], b[8:], nil
+	return a, b[2], r, nil
 }
 
 // ---------------------------------------------------------------- Join/Prune
@@ -234,7 +251,7 @@ func (m *pimJoinPruneMsg) encode() []byte {
 	b = append(b, 0, byte(len(m.Groups)))
 	b = binary.BigEndian.AppendUint16(b, m.Holdtime)
 	for _, g := range m.Groups {
-		b = appendEncGroup(b, g.Group, 32)
+		b = appendEncGroup(b, g.Group, g.Group.BitLen())
 		b = binary.BigEndian.AppendUint16(b, uint16(len(g.Joins)))
 		b = binary.BigEndian.AppendUint16(b, uint16(len(g.Prunes)))
 		for _, s := range g.Joins {
@@ -322,7 +339,7 @@ func parsePIMRegister(body []byte) (_ *pimRegisterMsg, err error) {
 }
 
 func encodePIMRegisterStop(group, source netip.Addr) []byte {
-	b := appendEncGroup(nil, group, 32)
+	b := appendEncGroup(nil, group, group.BitLen())
 	return pimMessage(pimRegisterStop, appendEncUnicast(b, source))
 }
 

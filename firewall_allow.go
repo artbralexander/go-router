@@ -195,13 +195,16 @@ func (a *allowList) protocols() {
 	if len(ospf6) > 0 {
 		a.add("ospfv3", "%smeta nfproto ipv6 meta l4proto 89", a.ifaces(ospf6))
 	}
-	if p := c.PIM; p != nil {
-		var names []string
-		for _, i := range p.Interfaces {
-			names = append(names, i.Name)
-		}
-		if len(names) > 0 {
-			a.add("pim, igmp", "%smeta l4proto { 2, 103 }", a.ifaces(names))
+	if names := c.pimIfaceNames(); len(names) > 0 {
+		a.add("pim, igmp", "%smeta l4proto { 2, 103 }", a.ifaces(names))
+	}
+	for _, in := range c.pimInstances() { // Auto-RP (pim_autorp.go)
+		if in.C.AutoRP != nil && len(in.C.Interfaces) > 0 {
+			var names []string
+			for _, i := range in.C.Interfaces {
+				names = append(names, i.Name)
+			}
+			a.add("auto-rp", "%sip daddr { 224.0.1.39, 224.0.1.40 } udp dport 496", a.ifaces(names))
 		}
 	}
 	if m := c.MPLS; m != nil && len(m.Interfaces) > 0 {

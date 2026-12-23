@@ -168,6 +168,8 @@ func wireParsers() map[string]func([]byte) {
 		"ospf3 network": func(b []byte) { decodeNetwork6LSA(b) }, "ospf3 link": func(b []byte) { decodeLink6LSA(b) },
 		"ospf3 intra": func(b []byte) { decodeIntraPfx6LSA(b) }, "ospf3 inter": func(b []byte) { decodeInterPfx6LSA(b) },
 		"ospf3 asbr": func(b []byte) { decodeInterRtr6LSA(b) }, "ospf3 external": func(b []byte) { decodeExt6(b) },
+		"pim bootstrap": func(b []byte) { parseBSM(b) }, "pim candidate rp": func(b []byte) { parseCRPAdv(b) },
+		"pim assert": func(b []byte) { parsePIMAssert(b) }, "auto-rp": func(b []byte) { parseAutoRP(b) },
 		"pim": func(b []byte) { pimParse(b) }, "pim hello": func(b []byte) { parsePIMHello(b) },
 		"pim join": func(b []byte) { parsePIMJoinPrune(b) }, "pim register": func(b []byte) { parsePIMRegister(b) },
 		"pim stop": func(b []byte) { parsePIMRegisterStop(b) }, "dhcp6": func(b []byte) { parseDH6(b) },
