@@ -389,6 +389,13 @@ func rtrAnswered(err error) bool {
 	return errors.As(err, &rep) || errors.As(err, &mine)
 }
 
+// rtrIsCorrupt tells the error "corrupt data", of either side.
+func rtrIsCorrupt(err error) bool {
+	var rep *rtrReported
+	var mine *rtrError
+	return errors.As(err, &rep) && rep.code == rtrCorrupt || errors.As(err, &mine) && mine.code == rtrCorrupt
+}
+
 // runRTR keeps a session to one cache. s holds data an earlier session of the same cache
 // left behind, or nothing.
 func (b *BGP) runRTR(ctx context.Context, addr string, s rtrState, maxVer byte) {
@@ -414,7 +421,11 @@ func (b *BGP) runRTR(ctx context.Context, addr string, s rtrState, maxVer byte) 
 		}
 		ver = maxVer
 		b.log.Warn("RPKI cache unavailable", "cache", addr, "error", err)
+		slow := rtrAnswered(err)
 		if rtrFatal(err) && s.table != nil {
+			// A cache that restarted has a new session ID and answers a query of the old session
+			// with "corrupt data" (RFC 8210, 5.1). The next query asks for everything.
+			slow = !rtrIsCorrupt(err)
 			b.log.Warn("RPKI data dropped after a fatal protocol error", "cache", addr)
 			s = rtrState{retry: s.retry}
 		}
@@ -422,7 +433,7 @@ func (b *BGP) runRTR(ctx context.Context, addr string, s rtrState, maxVer byte) 
 		// The Retry Interval of the cache, often ten minutes, is for queries it did not answer
 		// well. A cache that only restarts is back in seconds.
 		wait := s.retry
-		if !rtrAnswered(err) {
+		if !slow {
 			wait = min(wait, lost)
 			lost = min(2*lost, rtrReconnectMax)
 		}

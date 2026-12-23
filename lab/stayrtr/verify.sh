@@ -61,7 +61,7 @@ wait_for 30 "VRPs change: 10.86.120.0/24 is invalid" origin 10.86.120.0/24 inval
 wait_for 10 "10.86.121.0/24 is valid" origin 10.86.121.0/24 valid
 wait_for 10 "10.86.122.0/24 is not found again" origin 10.86.122.0/24 "not.found"
 check "the count is right" has "show ip bgp rpki servers" "RTR version 1" "VRPs in use: 2"
-check "one connection for all of it" [ "$(docker logs srtr-v1 2>&1 | grep -c "Disconnecting client.*(v1)")" = 0 ]
+check "the first connection was kept for all of it" sh -c '! docker logs srtr-go 2>&1 | grep "RPKI cache unavailable"'
 
 echo "== a table of the Internet's size =="
 json v1.json 600000 $roas
@@ -69,7 +69,7 @@ wait_for 120 "600003 VRPs arrive" has "show ip bgp rpki servers" "VRPs in use: 6
 wait_for 20 "origin valid with the big table" origin 10.86.120.0/24 valid
 docker restart -t 1 srtr-v1 >/dev/null
 sleep 5
-wait_for 120 "the cache restarts with a new session ID: everything is there again" has "show ip bgp rpki servers" "synchronized" "RTR version 1" "VRPs in use: 600003"
+wait_for 60 "the cache restarts with a new session ID: everything is there again" has "show ip bgp rpki servers" "synchronized" "RTR version 1" "VRPs in use: 600003"
 json v1.json 0 $roas
 wait_for 120 "and it shrinks again" has "show ip bgp rpki servers" "RTR version 1" "VRPs in use: 3"
 

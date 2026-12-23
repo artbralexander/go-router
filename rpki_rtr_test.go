@@ -225,6 +225,7 @@ type rtrCache struct {
 	queries []byte // the version of each query
 	errors  []uint16
 	broken  bool // answers with a malformed record
+	forgets bool // refuses a serial query as one of another session, as StayRTR does after a restart
 }
 
 func newRTRCache(t *testing.T, max byte, deny string) *rtrCache {
@@ -290,6 +291,11 @@ func (f *rtrCache) serve(c net.Conn) {
 		}
 		f.conns[c] = v
 		// every query gets the whole table: a new session number makes a serial query start over
+		if q[1] == rtrSerialQuery && f.forgets {
+			c.Write(encodeRTRError(v, &rtrError{rtrCorrupt, "Session ID mismatch", q}))
+			f.mu.Unlock()
+			return
+		}
 		if q[1] == rtrSerialQuery {
 			out = rtrPDU(v, rtrCacheReset, 0)
 		} else {
@@ -490,6 +496,11 @@ func TestRTRReconnectsAfterRestart(t *testing.T) {
 	f.mu.Unlock()
 	f.drop()
 	wait("invalid/")
+	f.mu.Lock()
+	f.vrps, f.forgets = map[netip.Prefix]uint32{pfx("10.1.0.0/16"): 100}, true
+	f.mu.Unlock()
+	f.drop()
+	wait("valid/")
 	for err, want := range map[error]bool{io.EOF: false, &rtrReported{code: rtrNoData}: true, &rtrError{rtrCorrupt, "", nil}: true,
 		fmt.Errorf("dial: %w", net.ErrClosed): false} {
 		if rtrAnswered(err) != want {
