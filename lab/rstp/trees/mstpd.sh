@@ -65,7 +65,7 @@ want 10 "a failed link: mstpd takes n2 as root port, sw0 keeps m2" "mstpctl show
 ip link set m1 up
 want 15 "and back" "mstpctl showtreeport br1 n1 1 | grep -q 'role *Root' && mstpctl showtreeport br1 n2 1 | grep -q 'role *Alternate'" "peer"
 mstpctl setmstconfid br1 8 lab
-want 15 "another revision: a boundary" "cli show spanning-tree mst | grep -q 'Bound(RSTP)' && mstpctl showtreeport br1 n1 0 | grep -q 'role *Root'" "mine; peer"
+want 15 "another revision: a boundary" "cli show spanning-tree mst | grep -q 'Bound(MST)' && mstpctl showtreeport br1 n1 0 | grep -q 'role *Root'" "mine; peer"
 mstpctl setforcevers br1 rstp
 want 15 "mstpd as an RSTP bridge" "cli show spanning-tree mst | grep -q 'Bound(RSTP)' && mstpctl showtreeport br1 n2 0 | grep -q 'role *Alternate'" "mine; peer"
 mstpctl setforcevers br1 stp

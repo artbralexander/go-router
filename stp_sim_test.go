@@ -197,6 +197,13 @@ func (w *swNet) run(secs int, each func()) {
 	}
 }
 
+func (e swEnd) status(vlan int) stpPortStatus {
+	if e.n.tree != nil {
+		return e.n.in(e.n.tree(vlan), e.port)
+	}
+	return e.n.in(0, e.port)
+}
+
 func (n *swNode) state(port string, vlan int) int {
 	t := 0
 	if n.tree != nil {
@@ -235,6 +242,12 @@ func (w *swNet) check(vlan int, spans bool) error {
 		active[ra] = rb
 	}
 	if spans {
+		// the two ends agree: one of them is designated
+		for i, l := range w.links {
+			if a, b := l[0].status(vlan), l[1].status(vlan); !w.down[i] && (a.Role == "designated") == (b.Role == "designated") {
+				return fmt.Errorf("VLAN %d: %s/%s is %s, %s/%s is %s", vlan, l[0].n.name, l[0].port, a.Role, l[1].n.name, l[1].port, b.Role)
+			}
+		}
 		for _, x := range w.names {
 			for _, y := range w.names {
 				if find(wired, x) == find(wired, y) && find(active, x) != find(active, y) {
@@ -322,9 +335,10 @@ func swRegion(name string, prio [3]uint16) mstpConf {
 // the way to it while the BPDU that says otherwise waits for the transmit hold count. That
 // is a property of the protocol (Elmeleegy, Cox and Ng, "On count-to-infinity induced
 // forwarding loops in Ethernet networks", 2006). It ends when
-// the information has passed 20 bridges, at six BPDUs a second.
+// the information has passed 20 bridges (max age). A port sends six BPDUs at once and then
+// one a second (the transmit hold count), so this takes at most about 20 seconds.
 func swRandom(t *testing.T, seed int64, make func(w *swNet, r *rand.Rand, i int, name string), vlans []int) {
-	const lasting = 10
+	const lasting = 20
 	r := rand.New(rand.NewSource(seed))
 	w := newSwNet(t)
 	n := 2 + r.Intn(5)
@@ -376,7 +390,36 @@ func swRandom(t *testing.T, seed int64, make func(w *swNet, r *rand.Rand, i int,
 		// information about a root that is gone may go around until its age of 20 bridges
 		w.run(130, loops(what))
 		spans(what)
+		node := w.nodes[name(r.Intn(n))]
+		what = fmt.Sprintf("change %d, %s %s", k, node.name, node.reconfigure(r))
+		loops(what)()
+		w.run(130, loops(what))
+		spans(what)
 	}
+}
+
+// reconfigure gives a running bridge other priorities, or takes it to another region.
+func (n *swNode) reconfigure(r *rand.Rand) string {
+	prio := func() uint16 { return uint16(1+r.Intn(15)) * 4096 }
+	defer n.net.pump()
+	switch e := n.e.(type) {
+	case *mstpBridge:
+		c := swRegion(e.conf.Name, [3]uint16{prio(), prio(), prio()})
+		if r.Intn(2) == 0 {
+			c.Name = map[string]string{"r": "q", "q": "r"}[c.Name]
+		}
+		e.SetConf(c)
+		return fmt.Sprintf("in region %s with %v", c.Name, c.Instances)
+	case *pvstBridge:
+		c := pvstConf{VLANs: map[int]rstpConf{}}
+		for _, v := range slices.Sorted(maps.Keys(e.trees)) {
+			c.VLANs[v] = rstpConf{Priority: prio() + uint16(v)}
+		}
+		e.SetConf(c)
+	case *rstpBridge:
+		e.SetConf(rstpConf{Priority: prio()})
+	}
+	return "with other priorities"
 }
 
 func TestSTPRandomNetworks(t *testing.T) {
@@ -405,7 +448,11 @@ func TestSTPRandomNetworks(t *testing.T) {
 	for kind, k := range kinds {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			for seed := range int64(400) {
+			seeds := int64(60)
+			if os.Getenv("LAB_FULL") != "" || os.Getenv("STP_SEED") != "" {
+				seeds = 400
+			}
+			for seed := range seeds {
 				if v := os.Getenv("STP_SEED"); v != "" && v != strconv.FormatInt(seed, 10) {
 					continue // to look at one
 				}

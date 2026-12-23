@@ -299,6 +299,9 @@ hop, as on IOS and FRR. Up to 0.3.0 it rewrote reflected routes as well.
   `extend system-id`, or the new guards: the old release refuses these lines. Remove them first.
 - In mode `rstp`, a change of a cost, priority or guard applies to the running engine; it no
   longer restarts it. Up to 0.3.0 some port settings only took effect after such a restart.
+- `guard root` in mode `rstp` now blocks the port for every BPDU that would make it a root or
+  alternate port. Before, it only looked for a better root, so a guarded port could still
+  become the way to the root when the other one failed.
 - `/sbin/bridge-stp`, written by the router, now answers for the switch bridge only and is
   removed when no engine of bgprouter runs. Before, it stayed after `mode rstp` was
   removed, and the kernel's 802.1D in mode `stp` and on bridge groups then ran in no one's

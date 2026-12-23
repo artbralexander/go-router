@@ -473,6 +473,68 @@ func TestPVSTNativeMismatch(t *testing.T) {
 	}
 }
 
+// Root guard on a running port: also when the root is known over another port, which a guard
+// that only compares roots would miss.
+func TestPVSTRootGuardLive(t *testing.T) {
+	w := newSwNet(t)
+	a := w.pvst("a", 1, map[int]uint16{1: 32768, 10: 32768})
+	w.pvst("b", 2, map[int]uint16{1: 4096, 10: 4096})
+	l1 := w.link("a", "p1", "b", "p1")
+	w.link("a", "p2", "b", "p2")
+	w.up()
+	w.run(3, nil)
+	guard := func(on bool) {
+		a.e.(*pvstBridge).AddPort("p1", pvstPortConf{rstpPortConf: rstpPortConf{No: 1, RootGuard: on}, Trunk: true, Native: 1, VLANs: []int{1, 10}})
+		w.pump()
+		w.run(4, nil)
+	}
+	if p := a.in(10, "p1"); p.Role != "root" {
+		t.Fatal(w.dump())
+	}
+	guard(true)
+	if p := a.in(10, "p1"); p.Inconsistent != "root" || p.State != "blocking" || a.in(10, "p2").Role != "root" || a.in(10, "p2").State != "forwarding" {
+		t.Error(w.dump())
+	}
+	w.run(20, func() {
+		if a.state("p1", 10) == kForwarding {
+			t.Fatal("the guarded port forwards")
+		}
+	})
+	guard(false)
+	if p := a.in(10, "p1"); p.Role != "root" || p.State != "forwarding" || p.Inconsistent != "" {
+		t.Error(w.dump())
+	}
+	w.set(l1, false)
+	w.run(2, nil)
+	w.must(1, 10)
+}
+
+// The neighbor of a trunk leaves the region and comes back: every instance finds its tree.
+func TestMSTPRegionChangesLive(t *testing.T) {
+	w := newSwNet(t)
+	a := w.mst("a", 1, swRegion("r", [3]uint16{4096, 4096, 8192}))
+	w.mst("b", 2, swRegion("r", [3]uint16{8192, 8192, 4096}))
+	w.link("a", "p1", "b", "p1")
+	w.link("a", "p2", "b", "p2")
+	w.up()
+	for range 2 {
+		w.run(3, nil)
+		w.must(1, 10, 20)
+		if p := a.in(2, "p1"); p.Role != "root" || p.Boundary != "" || w.nodes["b"].in(1, "p1").Role != "root" {
+			t.Fatal(w.dump())
+		}
+		a.e.(*mstpBridge).SetConf(swRegion("other", [3]uint16{4096, 4096, 8192}))
+		w.pump()
+		w.run(3, nil)
+		w.must(1, 10, 20)
+		if p := a.in(2, "p1"); p.Role != "designated" || p.Boundary != "MST" || w.nodes["b"].in(1, "p1").Role != "master" {
+			t.Fatal(w.dump())
+		}
+		a.e.(*mstpBridge).SetConf(swRegion("r", [3]uint16{4096, 4096, 8192}))
+		w.pump()
+	}
+}
+
 func TestPVSTAccessPort(t *testing.T) {
 	// a trunk at the other end of an access port: type inconsistent
 	w := newSwNet(t)

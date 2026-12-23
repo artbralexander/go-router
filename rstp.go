@@ -402,7 +402,8 @@ func (b *rstpBridge) rcv(p *rstpPort, m *BPDU) {
 		same := p.infoIs == iReceived && mpv.bridge == p.portPV.bridge && mpv.port == p.portPV.port
 		switch {
 		case c < 0 || (same && (c != 0 || mt != p.portTimes)):
-			if p.conf.RootGuard && bytes.Compare(mpv.root[:], b.rootPV.root[:]) < 0 {
+			// what this port would say as designated port, which is what root guard insists on
+			if own := (pvec{root: b.rootPV.root, cost: b.rootPV.cost, bridge: b.id, port: p.id}); p.conf.RootGuard && mpv.bridge != b.id && mpv.cmp(own) < 0 {
 				if p.rootIncons == 0 {
 					slog.Warn("rstp: root guard blocked a superior BPDU", "proto", "stp", "port", p.name, "root", mpv.root.String())
 				}

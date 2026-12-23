@@ -128,39 +128,40 @@ type mstpPT struct {
 	id   uint16
 	cost uint32 // internal path cost
 
-	infoIs     rstpInfo
-	portPV     mstVec
-	portTimes  mstTimes
-	designPV   mstVec
-	role       rstpRole
-	selRole    rstpRole
-	reselect   bool
-	selected   bool
-	updtInfo   bool
-	proposed   bool
-	proposing  bool
-	agree      bool
-	agreed     bool
-	synced     bool
-	sync       bool
-	reRoot     bool
-	disputed   bool
-	mastered   bool
-	learn      bool
-	forward    bool
-	rcvdTc     bool
-	tcProp     bool
-	tc         tcmState
-	fdWhile    int
-	rrWhile    int
-	rbWhile    int
-	tcWhile    int
-	infoWhile  int  // rcvdInfoWhile
-	loopIncons bool // loop guard: BPDUs stopped arriving on a port that was not designated
-	rootIncons bool // root guard: the neighbor offers a better root
-	kstate     int
-	wasFwd     bool
-	fwdTrans   uint64 // transitions to forwarding
+	infoIs                 rstpInfo
+	portPV                 mstVec
+	portTimes              mstTimes
+	designPV               mstVec
+	role                   rstpRole
+	selRole                rstpRole
+	reselect               bool
+	selected               bool
+	updtInfo               bool
+	proposed               bool
+	proposing              bool
+	agree                  bool
+	agreed                 bool
+	synced                 bool
+	sync                   bool
+	reRoot                 bool
+	disputed               bool
+	disputes, disputeWhile int // BPDUs in a row that disputed the port, and how long they count
+	mastered               bool
+	learn                  bool
+	forward                bool
+	rcvdTc                 bool
+	tcProp                 bool
+	tc                     tcmState
+	fdWhile                int
+	rrWhile                int
+	rbWhile                int
+	tcWhile                int
+	infoWhile              int  // rcvdInfoWhile
+	loopIncons             bool // loop guard: BPDUs stopped arriving on a port that was not designated
+	rootIncons             bool // root guard: the neighbor offers a better root
+	kstate                 int
+	wasFwd                 bool
+	fwdTrans               uint64 // transitions to forwarding
 }
 
 type mstpPort struct {
@@ -594,6 +595,9 @@ func (b *mstpBridge) treeIndex(id int) int {
 func (b *mstpBridge) rcvTree(p *mstpPort, i, role int, flags uint8, pv mstVec, tm mstTimes, internal bool) {
 	pt := p.t[i]
 	kind := classify(pt, role, pv, tm)
+	if i == 0 && kind == rcvRepeated && p.infoIntern != internal {
+		kind = rcvSuperior // the neighbor joined or left the region: every instance looks again
+	}
 	recordProposal := func() {
 		if role == bpduRoleDesig && flags&bpduFlagProposal != 0 {
 			pt.proposed = true
@@ -647,7 +651,9 @@ func (b *mstpBridge) rcvTree(p *mstpPort, i, role int, flags uint8, pv mstVec, t
 	case rcvInferiorDesignated:
 		if flags&bpduFlagLearning != 0 {
 			// the neighbor does not hear us and lets traffic through: a one-way link
-			if !pt.disputed && (pt.learn || pt.forward) {
+			// One such BPDU is ordinary while a network converges; three are not.
+			pt.disputes, pt.disputeWhile = pt.disputes+1, 3*b.conf.Hello
+			if pt.disputes == 3 {
 				slog.Warn("spanning tree: dispute, the neighbor does not hear this port", "proto", "stp", "port", p.name, "instance", b.trees[i].id)
 			}
 			pt.disputed, pt.agreed = true, false
@@ -688,6 +694,9 @@ func (b *mstpBridge) Tick() {
 			dec(&pt.rbWhile)
 			dec(&pt.tcWhile)
 			dec(&pt.infoWhile)
+			if dec(&pt.disputeWhile); pt.disputeWhile == 0 {
+				pt.disputes = 0
+			}
 			if pt.infoIs == iReceived && pt.infoWhile == 0 {
 				if p.conf.LoopGuard && pt.role != rDesignated && pt.role != rDisabled {
 					pt.loopIncons = true
@@ -831,8 +840,8 @@ func (b *mstpBridge) updtRolesTree(i int) {
 		if pt.infoIs != iReceived || p.conf.RootGuard || bytes.Equal(pt.portPV.desBr[2:], b.mac[:]) {
 			continue
 		}
-		if pt.portPV.rroot == t.bid || pt.portPV.root == t.bid {
-			continue // an echo of what this bridge said before: it would know
+		if own := b.mac[:]; bytes.Equal(pt.portPV.rroot[2:], own) || bytes.Equal(pt.portPV.root[2:], own) {
+			continue // an echo of what this bridge said before, perhaps with another priority: it would know
 		}
 		v := pt.portPV
 		if i == 0 && !p.infoIntern {

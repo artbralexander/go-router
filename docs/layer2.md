@@ -215,8 +215,8 @@ interface eth2
   neighbor's. VLANs that no instance names belong to instance 0. The mapping covers all
   4094 VLANs, whether they exist here or not: write the same lines on every switch.
 - **Boundary ports.** Toward another region, or a neighbor that runs RSTP or 802.1D, only
-  instance 0 is negotiated; all instances then follow its state on that port (`Bound(RSTP)`,
-  `Bound(STP)` in the show output). The region looks like one bridge from outside.
+  instance 0 is negotiated; all instances then follow its state on that port (`Bound(MST)`,
+  `Bound(RSTP)`, `Bound(STP)` in the show output). The region looks like one bridge from outside.
 - **Priorities.** `spanning-tree mst LIST priority N`, or `root primary` (24576) and
   `root secondary` (28672). `spanning-tree priority N` holds for every
   instance without a line of its own. `spanning-tree mst hello-time|forward-time|max-age` and `max-hops`
@@ -257,7 +257,9 @@ interface eth2
 - **Native VLAN check.** Each tagged BPDU names the VLAN that sent it. If it arrives in
   another one, because the two ends of a trunk disagree about the native VLAN, both VLANs
   are blocked on that port (`*PVID_Inc`). A trunk facing an access port is blocked as
-  `*TYPE_Inc`. Both clear by themselves some seconds after the last wrong BPDU.
+  `*TYPE_Inc`. Both clear by themselves some seconds after the last wrong BPDU. Only the
+  designated end of a link sends BPDUs, so the mismatch is seen where such a BPDU comes in
+  untagged for the wrong VLAN: possibly at one end only.
 - **Limits.** 512 trees; every one sends a frame per port and `hello-time`. A VLAN that is
   allowed on a trunk but not configured with `vlan N` has no tree and is blocked there.
   A VLAN after `no spanning-tree vlan` forwards everywhere: only use it where no loop is

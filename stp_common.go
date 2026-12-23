@@ -151,6 +151,9 @@ func (p *rstpPort) setConf(conf rstpPortConf) {
 	if conf.Filter != p.conf.Filter {
 		p.filterTx = 0
 	}
+	if conf.RootGuard && !p.conf.RootGuard && p.infoIs == iReceived {
+		p.infoIs, p.selected = iAged, false // the next BPDU meets the guard
+	}
 	p.conf = conf
 	p.p2p = conf.p2p(p.full)
 	if !conf.LoopGuard {
