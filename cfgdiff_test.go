@@ -904,6 +904,10 @@ func ownNo(b *cfgLine, line string) bool {
 		strings.HasPrefix(strings.TrimPrefix(line, "no "), "passive-interface ")
 }
 
+// areaOptionsRE: "no" with the options of a stub area or NSSA removes the options and
+// keeps the area's type, as on IOS (negateAreaOptions).
+var areaOptionsRE = regexp.MustCompile(`^(area \S+ (?:stub|nssa)) (?:no-|default-information-originate)`)
+
 // without returns the configuration text with one line of a block gone, together with
 // the lines that go with it, and those lines.
 func without(blocks []*cfgLine, bi, li int) (text string, gone []*cfgLine) {
@@ -920,6 +924,9 @@ func without(blocks []*cfgLine, bi, li int) (text string, gone []*cfgLine) {
 			case c == b.children[li] && ownNo(b, c.text):
 				gone = append(gone, c)
 				nb.children = append(nb.children, &cfgLine{text: negated(c.text)})
+			case c == b.children[li] && strings.Contains(b.text, "router ospf") && areaOptionsRE.MatchString(c.text):
+				gone = append(gone, c)
+				nb.children = append(nb.children, &cfgLine{text: areaOptionsRE.FindStringSubmatch(c.text)[1]})
 			case goesWith(b.children[li].text, c.text):
 				gone = append(gone, c)
 			case nbr != nil && strings.HasPrefix(c.text, "address-family ") && !strings.Contains(c.text, " vrf "):
@@ -1008,6 +1015,8 @@ func readdDiffers(block, line string) bool {
 	case strings.Contains(block, " access-list ") && !regexp.MustCompile(`^\d`).MatchString(line),
 		strings.HasPrefix(block, "class-map "), strings.HasPrefix(block, "policy-map ") && strings.HasPrefix(line, "class "):
 		return true // an ordered list without numbers: what is typed again comes last
+	case strings.HasPrefix(line, "ip ospf message-digest-key "):
+		return true // the key typed last is the youngest, which signs what is sent, as on IOS
 	case line == "bgp default ipv4-unicast":
 		return true // "no neighbor X activate" says nothing while it is off, so it is not kept
 	}

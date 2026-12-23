@@ -537,7 +537,7 @@ func (r *Router) portSecUnit() *unit {
 	return u
 }
 
-func registerPortSecAPI(mux *http.ServeMux) {
+func registerPortSecAPI(mux *apiMux) {
 	mux.HandleFunc("GET /api/port-security", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(portSecurity.status())

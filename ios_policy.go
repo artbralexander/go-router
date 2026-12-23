@@ -388,6 +388,8 @@ func routeMapGrammar() *cliNode {
 			kw("peer", "Match peer address", addrParam("Peer address", lastWord(func(e *RouteMapEntry, v string) { e.Match.Peer = v }))...),
 			kw("evpn", "Ethernet Virtual Private Network",
 				kw("route-type", "Match route-type",
+					kw("ead", "Ethernet auto-discovery route").set(lastWord(func(e *RouteMapEntry, v string) { e.Match.EVPNRouteType = v })).key(3),
+					kw("es", "Ethernet segment route").set(lastWord(func(e *RouteMapEntry, v string) { e.Match.EVPNRouteType = v })).key(3),
 					kw("macip", "MAC-IP route").set(lastWord(func(e *RouteMapEntry, v string) { e.Match.EVPNRouteType = v })).key(3),
 					kw("multicast", "IMET route").set(lastWord(func(e *RouteMapEntry, v string) { e.Match.EVPNRouteType = v })).key(3),
 					kw("prefix", "Prefix route").set(lastWord(func(e *RouteMapEntry, v string) { e.Match.EVPNRouteType = v })).key(3)),

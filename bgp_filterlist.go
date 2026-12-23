@@ -117,7 +117,7 @@ func (b *BGP) ribFiltered(q url.Values) ([]BGPRouteStatus, error) {
 					continue
 				}
 			default:
-				r := &polRoute{n: n, a: x.Attrs.clone(), weight: x.weight}
+				r := &polRoute{n: n, a: x.Attrs.clone(), weight: x.weight, valid: x.valid()}
 				if x.src != nil {
 					r.peer = x.src.peer.addr
 				}
@@ -168,6 +168,7 @@ func bgpPolicyShowFilters(fam string) []*cliNode {
 	}
 	if fam == "ipv4-unicast" {
 		out = append(out, rpkiShowNode())        // bgp_rpki_multi.go
+		out = append(out, bgpLeaksShowNode())    // aspa.go
 		out = append(out, bgpTemplateShowNode()) // bgp_template.go
 	}
 	return out

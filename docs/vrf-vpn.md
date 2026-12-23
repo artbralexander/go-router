@@ -343,6 +343,10 @@ bridge fdb add REMOTE-RMAC dev l3vx<VNI> dst VTEP
 IPv6 routes cannot use `RTA_VIA` with an IPv4 address, so the IPv4-mapped gateway is used,
 as FRR does. Neighbor and FDB entries are reference-counted per (VRF, VTEP, router MAC).
 
+Type 2 routes with an IP address and the L3VNI as second label add a /32 or /128 for the host
+in the same way, when the VRF has an interface in a VNI that learns addresses, or `evpn
+host-routes` ([evpn-irb.md](evpn-irb.md)). A host on this VTEP's own ports gets none.
+
 ### MPLS VPN
 
 An imported VPN route becomes `PREFIX encap mpls [TRANSPORT/]VPN via NEXT-HOP` in the VRF

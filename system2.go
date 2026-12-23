@@ -84,7 +84,7 @@ func (r *Router) system2Units(add func(*unit) *unit) {
 	add(kr)
 }
 
-func (r *Router) registerSystem2API(mux *http.ServeMux) {
+func (r *Router) registerSystem2API(mux *apiMux) {
 	js := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)

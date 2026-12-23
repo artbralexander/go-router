@@ -13,7 +13,8 @@
 #   vpp6  VRF red 192.168.60.0/24: host6, isolated from the default VRF
 # Then, live: the input firewall, an interface ACL, NAT (overload and a port
 # forward) are added and removed, a port is moved between VRFs, and multi-WAN is
-# refused. After each change "show dataplane" must name the new port modes, and
+# refused, and Pebble (ACME) behind vpp4 and vpp5 validates the router over http-01.
+# After each change "show dataplane" must name the new port modes, and
 # the daemon must not have restarted. Prints PASS/FAIL.
 check() { n=$1; shift; if "$@" >/dev/null 2>/tmp/check.err; then echo "  PASS  $n"; else echo "  FAIL  $n"; sed 's/^/    /' /tmp/check.err | head -5; fi; }
 wait_for() { s=$1 n=$2; shift 2; i=0; while [ $i -lt "$s" ]; do "$@" >/dev/null 2>&1 && break; sleep 1; i=$((i+1)); done; check "$n" "$@"; }
@@ -353,6 +354,49 @@ wait_for 20 "pull: r1 (VPP) has it" bash -c 'cli "show running-config" | grep -q
 for p in vpp2 vpp4 vpp5 vpp6; do check "$p: still forwarded by VPP" vppmode $p; done
 cli "show redundancy config-sync" | sed 's/^/    /' | head -40
 out=$(cfg "no ip prefix-list SYNCED" "redundancy" "no config sync exclude users" "no config sync interface" "no config sync key")
+check "removed" applied "$out"
+
+echo "== ACME http-01: the challenge arrives on a VPP port (live) =="
+# Pebble in srv (vpp4) and in mgr (vpp5, VRF mgmt) certifies the router's address there,
+# so that it needs no DNS. Input is closed: only the challenge may open port 80.
+mkdir -p /tmp/ca; cd /tmp/ca
+{ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout ca.key -out ca.pem -days 2 -subj "/CN=Lab ACME CA" \
+    -addext keyUsage=critical,keyCertSign
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout srv.key -out srv.csr -subj "/CN=pebble"
+  echo 'subjectAltName=IP:192.168.20.5,IP:10.9.0.2' >san
+  openssl x509 -req -in srv.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile san -out srv.pem; } >/tmp/ca/openssl.log 2>&1
+cat >pebble.json <<'EOF'
+{"pebble": {"listenAddress": "0.0.0.0:14000", "managementListenAddress": "0.0.0.0:15000", "certificate": "/tmp/ca/srv.pem", "privateKey": "/tmp/ca/srv.key",
+ "httpPort": 80, "tlsPort": 443, "ocspResponderURL": "", "externalAccountBindingRequired": false,
+ "profiles": {"default": {"description": "lab", "validityPeriod": 86400}}}}
+EOF
+cd /
+for n in srv mgr; do PEBBLE_VA_NOSLEEP=1 PEBBLE_AUTHZREUSE=0 ip netns exec $n pebble -config /tmp/ca/pebble.json -strict >/tmp/pebble.$n 2>&1 & done
+port80() { ip netns exec $1 nc -z -w 2 $2 80; }
+# answered FROM: the router answered a challenge that came from this address
+answered() { grep 'acme challenge answered' /tmp/router.log | grep -q "from=$1:"; }
+trust() { bgprouter cli -c "show crypto pki certificates $1" | grep -q "alternative names: $2"; }
+export -f port80 answered trust
+out=$(cfg "firewall" "input-policy drop" "exit" "crypto pki trustpoint LABCA" "exit" \
+  "crypto pki trustpoint WEB" "enrollment protocol acme url https://192.168.20.5:14000/dir" "enrollment protocol acme ca-trustpoint LABCA" \
+  "enrollment protocol acme terms-of-service agreed" "subject-alt-name 192.168.20.1" "eckeypair WEB" "exit" \
+  "crypto pki trustpoint MGMT" "enrollment protocol acme url https://10.9.0.2:14000/dir" "enrollment protocol acme ca-trustpoint LABCA" \
+  "enrollment protocol acme terms-of-service agreed" "subject-alt-name 10.9.0.1" "eckeypair MGMT" "vrf mgmt")
+check "accepted" applied "$out"
+cli "crypto pki import LABCA ca url /tmp/ca/ca.pem" >/dev/null
+check "vpp4 and vpp5 are forwarded by VPP" bash -c 'vppmode vpp4 && vppmode vpp5'
+check "port 80 is closed on vpp4" no port80 srv 192.168.20.1
+cli "crypto pki enroll WEB" >/tmp/acme.web
+check "a certificate for the address on vpp4" trust WEB 192.168.20.1
+trust WEB 192.168.20.1 || sed 's/^/    /' /tmp/acme.web
+check "the challenge came in from srv, through vpp4" answered 192.168.20.5
+cli "crypto pki enroll MGMT" >/tmp/acme.mgmt
+check "a certificate for the address on vpp5, in VRF mgmt" trust MGMT 10.9.0.1
+trust MGMT 10.9.0.1 || sed 's/^/    /' /tmp/acme.mgmt
+check "the challenge came in from mgr, through vpp5" answered 10.9.0.2
+check "port 80 is closed again on both" bash -c '! port80 srv 192.168.20.1 && ! port80 mgr 10.9.0.1'
+check "vpp4 and vpp5 stayed in VPP" bash -c 'vppmode vpp4 && vppmode vpp5'
+out=$(cfg "no crypto pki trustpoint WEB" "no crypto pki trustpoint MGMT" "no crypto pki trustpoint LABCA" "no firewall")
 check "removed" applied "$out"
 
 echo "== Daemon =="

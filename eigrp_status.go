@@ -253,7 +253,7 @@ func (r *EIGRP) routeStatus(e *eDest, now time.Time) EIGRPRouteStatus {
 	return s
 }
 
-func (r *Router) eigrpAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func (r *Router) eigrpAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	find := func(w http.ResponseWriter, req *http.Request, name string) *EIGRP {
 		pick := func(d *dvIGP) *EIGRP {
 			if name == "eigrp6" {

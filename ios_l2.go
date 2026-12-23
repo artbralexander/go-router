@@ -330,6 +330,7 @@ func l2Interface() []*cliNode {
 			kw("port-priority", "Change an interface's spanning tree port priority",
 				param("<0-240>", "Priority in steps of 16").set(port(func(p *L2Port, t []string) { p.STPPriority = atoi(t[2]) }))),
 		),
+		evpnInterfaceNode(), // EVPN multihoming (evpn_mh_config.go)
 		kw("lldp", "LLDP interface subcommands",
 			kw("transmit", "Enable LLDP transmit on this interface").negatable().set(port(func(p *L2Port, t []string) { p.NoLLDPTx = t[0] == "no" })),
 			kw("receive", "Enable LLDP receive on this interface").negatable().set(port(func(p *L2Port, t []string) { p.NoLLDPRx = t[0] == "no" }))),
@@ -534,7 +535,7 @@ func l2InterfaceLines(p L2Port) []string {
 	if p.NoLLDPRx {
 		out = append(out, "no lldp receive")
 	}
-	return out
+	return append(out, evpnInterfaceLines(p)...)
 }
 
 var _ = strings.TrimSpace

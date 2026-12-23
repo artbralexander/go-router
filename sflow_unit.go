@@ -32,7 +32,7 @@ func (r *Router) sflowUnit(old, target *Config) *unit {
 	return u
 }
 
-func registerSFlowAPI(mux *http.ServeMux) {
+func registerSFlowAPI(mux *apiMux) {
 	mux.HandleFunc("GET /api/sflow", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(sflow.status())

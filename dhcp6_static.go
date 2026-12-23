@@ -143,7 +143,7 @@ func (d *dh6Server) clear(addr string) (int, error) {
 }
 
 // dhcp6API is POST /api/dhcp6/clear?address=X|*.
-func (r *Router) dhcp6API(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func (r *Router) dhcp6API(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/dhcp6/clear", func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)

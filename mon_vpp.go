@@ -77,19 +77,26 @@ var vppCountersCache struct {
 // vppPortCounters are VPP's counters of the configured ports, by the port's
 // (kernel mirror's) name; nil without VPP. Cached for five seconds.
 func (r *Router) vppPortCounters() map[string]vppIfCounters {
+	val, _ := r.vppPortCountersAt(5 * time.Second)
+	return val
+}
+
+// vppPortCountersAt returns counters read at most maxAge ago, and when that was; older
+// ones if VPP does not answer.
+func (r *Router) vppPortCountersAt(maxAge time.Duration) (map[string]vppIfCounters, time.Time) {
 	rt := r.vpp.Load()
 	c := r.config()
 	if rt == nil || c == nil || c.VPP == nil {
-		return nil
+		return nil, time.Time{}
 	}
 	vppCountersCache.Lock()
 	defer vppCountersCache.Unlock()
-	if time.Since(vppCountersCache.at) < 5*time.Second {
-		return vppCountersCache.val
+	if time.Since(vppCountersCache.at) < maxAge {
+		return vppCountersCache.val, vppCountersCache.at
 	}
 	text, err := rt.cli("show interface")
 	if err != nil {
-		return vppCountersCache.val
+		return vppCountersCache.val, vppCountersCache.at
 	}
 	byVPP := parseVPPInterfaces(text)
 	out := map[string]vppIfCounters{}
@@ -99,7 +106,7 @@ func (r *Router) vppPortCounters() map[string]vppIfCounters {
 		}
 	}
 	vppCountersCache.at, vppCountersCache.val = time.Now(), out
-	return out
+	return out, vppCountersCache.at
 }
 
 // applyVPPCounters puts VPP's counters on the views of VPP ports.

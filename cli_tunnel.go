@@ -71,6 +71,9 @@ func tunnelsStatus(c *Config, counters func() ([]tcpMSSCounter, error)) tunnelsR
 		st := tunnelStatus{Interface: ic.Name, Mode: m.words, Kind: m.kind, Destination: g.Destination, VRF: g.VRF,
 			Key: g.Key, TTL: g.TTL, TOS: g.TOS, PMTUD: !g.NoPMTUDisc, Dataplane: "kernel"}
 		st.Source, _ = g.resolveSource(c.Interfaces)
+		if st.Source == "" && isIPsecMode(g.Mode) {
+			st.Source = g.Source // an address from DHCP or PPP
+		}
 		st.VNI, st.Peers, st.Group, st.Keepalive = g.VNI, g.Peers, g.Group, g.Keepalive
 		if m.udp != 0 {
 			st.Port = g.port()
@@ -100,7 +103,7 @@ func tunnelsStatus(c *Config, counters func() ([]tcpMSSCounter, error)) tunnelsR
 	return rep
 }
 
-func (r *Router) registerTunnels(mux *http.ServeMux) {
+func (r *Router) registerTunnels(mux *apiMux) {
 	mux.HandleFunc("GET /api/tunnels", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(tunnelsStatus(r.config(), tcpMSSCounters))

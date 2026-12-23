@@ -743,7 +743,7 @@ func (d *DNSServer) blockLookup(name string) (DNSBlockLookup, error) {
 // blockMaxPause is the longest pause, in minutes.
 const blockMaxPause = 1440
 
-func (r *Router) dnsBlockAPI(mux *http.ServeMux) {
+func (r *Router) dnsBlockAPI(mux *apiMux) {
 	need := func(f func(d *DNSServer, req *http.Request) (any, error)) http.HandlerFunc {
 		return func(w http.ResponseWriter, req *http.Request) {
 			d := r.dnsServer()

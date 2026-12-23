@@ -72,6 +72,9 @@ type cliCtx struct {
 	// capture runs a command and returns its output (tests replace it; nil = exec).
 	capture func(name string, args ...string) ([]byte, error)
 	line    string // the command line being run (diagnostics read their options from it)
+	// ports lists the interfaces for an editor inside the daemon (cfgmerge.go; nil: the API)
+	ports func() ([]ifaceView, error)
+	body  io.Reader // standard input of "bgprouter cli -c", for "api post" (cli_api.go)
 }
 
 // apiPath adds the current VRF to an API path.
@@ -292,7 +295,7 @@ func cliTree() *cliNode {
 			kw("tech-support", "Show system information for Tech-Support", techArchiveNode()).do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
 			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }).preferred(),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
-		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(portSecShowNodes()...).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
+		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(portSecShowNodes()...).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				kw("status", "Line status").do(func(c *cliCtx, _ []string) error { return c.showInterfacesStatus() }),
@@ -330,6 +333,7 @@ func cliTree() *cliNode {
 				kw("key", "Keys in the key store",
 					kw("wireguard", "WireGuard keys").do(func(c *cliCtx, _ []string) error { return c.showWireGuardKeys() }),
 					pkiMyPubKeyNode()), // PKI (cli_pki.go)
+				ipsecShowNodes()[0], ipsecShowNodes()[1], ipsecShowNodes()[2], // IPsec (cli_ipsec.go)
 				pkiShowNodes()),
 			kw("wireguard", "WireGuard information", wireGuardShowNode(),
 				kw("mesh", "Check local site advertisement", kw("paths", "Show WireGuard path health and AllowedIPs").do(func(c *cliCtx, _ []string) error { return c.showWGPaths() }), kw("sites", "Show every known site with certificate expiry").do(func(c *cliCtx, _ []string) error { return c.showWGSites() })).do(func(c *cliCtx, _ []string) error { return c.showWGMesh() })).do(func(c *cliCtx, _ []string) error { return c.showWireGuard("") }),
@@ -490,7 +494,10 @@ func cliTree() *cliNode {
 			vppShowNode(),
 			l2vpnShowNode(),
 			bridgeDomainShowNode(),
+			fabricShowNode(), // cli_evpn_irb.go
 			kw("evpn", "EVPN information",
+				arpCacheShowNode(), evpnDuplicateShowNode(),
+				esShowNode("es"), esEVIShowNode(), l2NHShowNode(), // multihoming (cli_evpn_mh.go)
 				kw("vni", "VNI information").do(func(c *cliCtx, _ []string) error { return c.showEVPNVNI() }),
 				kw("mac", "MAC addresses", kw("vni", "VNI", kw("all", "All VNIs").do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }))).do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }),
 			),
@@ -523,6 +530,8 @@ func cliTree() *cliNode {
 			pppoeClearNode(),   // PPPoE server (cli_pki.go)
 			// port security (cli_portsec.go)
 			portSecClearNode(),
+			ipsecClearNode(), // IPsec (cli_ipsec.go)
+			evpnClearNode(),  // cli_evpn_irb.go
 			kw("ip", "IP",
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),
@@ -539,10 +548,12 @@ func cliTree() *cliNode {
 			conntrackClearNode(),
 			loggingClearNode(), // system area (cli_system.go)
 			callHomeClearNode(),
+			historyClearNode(),
 		),
 		clockExecNode(),
 		ciscoTop()[0], ciscoTop()[1],
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
+		apiNode(), // tools over SSH (cli_api.go)
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...).with(addrListExecNode(), dnsBlockExecNode()).with(callHomeExecNodes()...)))) // LAN guard: cli_languard.go // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
@@ -745,6 +756,7 @@ func runCLI(args []string) int {
 			return l, nil
 		}
 		c.pending = func() bool { return len(cmds) > 0 }
+		c.body = os.Stdin
 		return c.script(root)
 	}
 	fd := int(os.Stdin.Fd())
@@ -944,7 +956,7 @@ func (c *cliCtx) exec(root *cliNode, line string) error {
 		return err
 	}
 	if err := n.run(c, args); err != nil {
-		if !errors.Is(err, errExit) {
+		if !errors.Is(err, errExit) && !errors.Is(err, errAnswered) {
 			fmt.Fprintf(c.out, "%% %v\n", err)
 		}
 		return err

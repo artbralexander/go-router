@@ -406,7 +406,7 @@ func addressListLookup(c *Config, a netip.Addr) []AddressListMatch {
 	return out
 }
 
-func (r *Router) addrListAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func (r *Router) addrListAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("GET /api/address-lists", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, addressListStatus(r.config()))
 	})

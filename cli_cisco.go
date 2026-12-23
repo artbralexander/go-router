@@ -55,6 +55,9 @@ func (i ifaceView) isLoopback() bool { return strings.HasPrefix(strings.ToLower(
 
 func (c *cliCtx) interfaces(name string) ([]ifaceView, error) {
 	var all []ifaceView
+	if c.ports != nil {
+		return c.ports()
+	}
 	if err := c.get("/api/interfaces", &all); err != nil {
 		return nil, err
 	}

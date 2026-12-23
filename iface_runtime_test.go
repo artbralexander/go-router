@@ -62,6 +62,12 @@ func (f *fakeLinks) linkLocal(name string) error {
 	f.log = append(f.log, name+" link-local")
 	return nil
 }
+func (f *fakeLinks) moveLinkLocal(name, from, to string) error {
+	if from != to {
+		f.log = append(f.log, name+" link-local of "+from+" to "+to)
+	}
+	return nil
+}
 func (f *fakeLinks) take() []string { l := f.log; f.log = nil; return l }
 
 func TestLinkKeeper(t *testing.T) {

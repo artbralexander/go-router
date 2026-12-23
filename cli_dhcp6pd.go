@@ -21,7 +21,7 @@ func (r *Router) dhcp6Server() *dh6Server {
 	return r.dhcp6
 }
 
-func (r *Router) dhcp6PDAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func (r *Router) dhcp6PDAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/dhcp6/statistics", func(w http.ResponseWriter, _ *http.Request) {
 		if d := r.dhcp6Server(); d != nil {
 			js(w, d.statistics())

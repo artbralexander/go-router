@@ -100,7 +100,7 @@ func wireGuardKeys(keys *keyStore) []storedKey {
 	return out
 }
 
-func (r *Router) registerWireGuard(mux *http.ServeMux) {
+func (r *Router) registerWireGuard(mux *apiMux) {
 	js := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)

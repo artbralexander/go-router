@@ -86,7 +86,7 @@ func sockAddr(a netip.Addr, port uint16) string {
 // socketsFn reads the sockets; tests replace it.
 var socketsFn = kernelSockets
 
-func socketsAPI(mux *http.ServeMux, vrfs func() []string, js func(http.ResponseWriter, any)) {
+func socketsAPI(mux *apiMux, vrfs func() []string, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("GET /api/diag/sockets", func(w http.ResponseWriter, req *http.Request) {
 		vrf := req.URL.Query().Get("vrf")
 		known := vrfs()

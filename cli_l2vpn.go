@@ -15,6 +15,7 @@ func init() { famTitle["l2vpn-vpls"] = "L2VPN VPLS" }
 // l2vpnShowNode is "show l2vpn ...".
 func l2vpnShowNode() *cliNode {
 	return kw("l2vpn", "L2VPN pseudowires and VPLS",
+		kw("evpn", "EVPN", esShowNode("ethernet-segment")), // cli_evpn_mh.go
 		kw("atom", "Point-to-point and VPLS pseudowires",
 			atomVCNode()),
 		kw("vfi", "VPLS instances",

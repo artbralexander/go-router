@@ -472,6 +472,32 @@ took a wrong byte for it and dropped, among others, every SYN-ACK of a Linux hos
 [vpp.md](vpp.md#tunnels-in-vpp)). Nothing is translated. Tunnels the kernel carries still
 copy the inner TTL.
 
+### EVPN MAC moves
+
+**Changed after 0.3.0**, for every router with an L2 VNI. Nothing in the configuration
+changes.
+
+- A MAC heard on an access port while another VTEP advertises it was ignored, so a host
+  that moved here was reachable only after its old VTEP had aged it out. Now the
+  router advertises it at once with a MAC mobility sequence number, and withdraws its own
+  route when another VTEP sends a higher one ([evpn.md](evpn.md#mac-moves)).
+- A MAC that moves here more than 5 times in 180 seconds is left alone for 180 seconds,
+  with the log line `duplicate mac`. If it appears after the upgrade, look for a loop
+  or a duplicate address that went unnoticed before.
+- Routes of type 1 and 4 from other VTEPs are used now: traffic to a segment of two VTEPs is
+  spread over both.
+
+### Interfaces of VNIs
+
+**Changed after 0.3.0**, for routers with an `interface br<VNI>` section. Nothing in the
+configuration changes.
+
+- At boot, the addresses and the VRF of such an interface were set before EVPN had created the
+  bridge, so they were missing until the next configuration change. The bridge now exists
+  first.
+- Received type 2 routes with an IP address are still used for the MAC only, unless the VNI
+  has one of the new lines of [evpn-irb.md](evpn-irb.md).
+
 ### OSPF, OSPFv3 and IS-IS details
 
 **Changed after 0.3.0.** Nothing in the configuration changes, but these protocol details
@@ -508,6 +534,33 @@ The rest of the OSPF area options is new and changes nothing by itself: an exist
 `area range` gets no discard route, and an NSSA keeps the default route its border router
 injects ([configuration.md](configuration.md#ospf-areas-summaries-and-timers) has the
 differences from IOS and FRR).
+
+### RPKI caches and the Only to Customer attribute
+
+**Changed after 0.3.0.** Configurations load unchanged, and roles and ASPA validation are
+off until configured. Differences for a router that uses neither:
+
+- **The first cache validates old routes.** Routes learned before `bgp rpki cache` or `bgp rpki server`
+  was configured are validated now (route refresh or stored routes, no session reset).
+  Before, they stayed without a state until the neighbor sent them again; with
+  `reject-invalid`, invalid ones among them now disappear. Removing the last cache clears the states the same way.
+- **A protocol error of a cache ends the use of its records at once** (RFC 8210 section 12), and the next
+  preference takes over. Before, the last good records stayed until they expired. A lost
+  connection still keeps them.
+- **RTR version 0** is tried when a cache does not speak version 1. Such a cache failed before.
+- **The Only to Customer attribute (35)** is known now: it is shown and passed on without the
+  Partial flag being added. A malformed one makes the route withdrawn, as RFC 9234 requires; before it was passed on unread.
+
+### Configuration API
+
+**Changed after 0.3.0.** Saved configurations are not concerned; clients of the HTTP API are:
+
+- `?confirm=` with anything but a positive number is refused with 400. Before, it was
+  ignored: the change stayed, and was saved.
+- A posted configuration that has a user's password in plain text keeps the stored hash when it is the
+  same password, so posting it again changes nothing. Before, every post made a new hash.
+- `POST /api/config`, `/replace` and `/rollback` answer more fields (`changed`, `diff`, `saved`).
+- `copy FILE running-config` no longer complains about `exit-address-family` and the like.
 
 ### nexthop-vrf with a VRF of the operating system
 

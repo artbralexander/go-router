@@ -31,6 +31,9 @@ func l3mdevNeeds(c *Config) l3mdevNeed {
 			both() // the one unbound socket must get the packets of the chosen VRFs
 		}
 	}
+	if v := ikeVRFs(c); len(v) > 1 && v.global() {
+		n.UDP = true // one IKE socket for the global table and the front-door VRFs
+	}
 	if len(wgUnderlayVRFs(c)) > 0 || vrfStaticBFD(c) {
 		n.UDP = true // unbound WireGuard sockets; BFD of static routes in a VRF
 	}

@@ -385,6 +385,16 @@ func ddnsRFC2136(ctx context.Context, u *DDNSUpdate, vrf, host string, v4, v6 ne
 	}
 	id := newQueryID()
 	msg := ddnsUpdateMsg(id, u.Zone, host, ttl, v4, v6, st.setV4 && !v4.IsValid(), st.setV6 && !v6.IsValid())
+	if err := ddnsSend(ctx, u, vrf, id, msg); err != nil {
+		return "", err
+	}
+	st.setV4, st.setV6 = v4.IsValid(), v6.IsValid()
+	return "NOERROR", nil
+}
+
+// ddnsSend signs an update message, sends it and checks the answer. ACME's dns-01
+// challenges (acme_solve.go) use it too.
+func ddnsSend(ctx context.Context, u *DDNSUpdate, vrf string, id uint16, msg []byte) error {
 	var mac, secret []byte
 	if u.KeyName != "" {
 		secret, _ = base64.StdEncoding.DecodeString(u.Secret)
@@ -402,26 +412,25 @@ func ddnsRFC2136(ctx context.Context, u *DDNSUpdate, vrf, host string, v4, v6 ne
 		resp, err = ddnsExchange(ctx, vrf, server, msg, id, "tcp")
 	}
 	if err != nil {
-		return "", err
+		return err
 	}
 	rc := int(resp[3] & 0x0f)
 	if u.KeyName != "" {
 		if err := tsigVerify(resp, u.KeyName, u.Algorithm, secret, mac, time.Now()); err != nil {
 			if rc == rcodeNotAuth {
-				return "", fmt.Errorf("%w: NOTAUTH (%v)", errDDNSPermanent, err)
+				return fmt.Errorf("%w: NOTAUTH (%v)", errDDNSPermanent, err)
 			}
-			return "", err
+			return err
 		}
 	}
 	switch rc {
 	case rcodeOK:
 	case rcodeRefused, rcodeNotAuth, 10: // NOTZONE
-		return "", fmt.Errorf("%w: server answered %s", errDDNSPermanent, dnsRcodeString(rc))
+		return fmt.Errorf("%w: server answered %s", errDDNSPermanent, dnsRcodeString(rc))
 	default:
-		return "", fmt.Errorf("server answered %s", dnsRcodeString(rc))
+		return fmt.Errorf("server answered %s", dnsRcodeString(rc))
 	}
-	st.setV4, st.setV6 = v4.IsValid(), v6.IsValid()
-	return "NOERROR", nil
+	return nil
 }
 
 func ddnsExchange(ctx context.Context, vrf, server string, msg []byte, id uint16, network string) ([]byte, error) {

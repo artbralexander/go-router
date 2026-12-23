@@ -327,7 +327,14 @@ loop:
 	}
 	restarting.Store(reload)
 	// BGP graceful restart: keep the routes and the helpers' copies (bgp_grrestart.go)
-	if c := r.config(); err == nil && (grConfigured(c) || igpGRConfigured(c)) && !grFullStop(cfg.API) {
+	full := grFullStop(cfg.API)
+	if !full {
+		r.ipsecHold(r.config()) // protected tunnels stay, closed (ipsec_run.go)
+	} else if ipsecGuardsAt.Load() != nil || ipsecGuarded.Load() != nil {
+		ipsecGuarded.Store(nil)
+		ipsecLiftGuards() // stopped for good soon after a restart
+	}
+	if c := r.config(); err == nil && (grConfigured(c) || igpGRConfigured(c)) && !full {
 		if grConfigured(c) {
 			if werr := grWriteMarker(cfg.API); werr != nil {
 				slog.Warn("graceful restart: cannot write the marker", "err", werr)
@@ -399,6 +406,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		guardCleanupStale() // languard_linux.go
 	}
 	if runtime.GOOS == "linux" {
+		ipsecStartup(cfg) // SAs, tunnels and guard routes of an earlier run (ipsec_run.go)
 		if err := cleanGRE(execRunner); err != nil {
 			slog.Warn("GRE cleanup", "err", err)
 		}
@@ -520,7 +528,7 @@ func (r *Router) planConfig(cfg *Config) []unitChange {
 }
 
 func (r *Router) apiHandler() http.Handler {
-	mux := http.NewServeMux()
+	mux := newAPIMux()
 	js := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		enc := json.NewEncoder(w)
@@ -717,6 +725,7 @@ func (r *Router) apiHandler() http.Handler {
 			js(w, st)
 		}
 	})
+	registerASPAAPI(mux, bgpFor, js)                                                 // aspa.go
 	mux.HandleFunc("/api/bgp/rpki", func(w http.ResponseWriter, req *http.Request) { // bgp_rpki_multi.go
 		if b := bgpFor(w, req); b != nil {
 			js(w, b.RPKIStatus())
@@ -747,12 +756,14 @@ func (r *Router) apiHandler() http.Handler {
 	registerSFlowAPI(mux)    // monitoring: sFlow agent (sflow_unit.go)
 	registerEEMAPI(mux)      // monitoring: event manager applets (eem_unit.go)
 	registerCallHomeAPI(mux) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
+	registerHistoryAPI(mux)  // monitoring: history graphs (history_unit.go)
 	r.registerQoSAPI(mux)    // QoS area: policy-maps and their counters (cli_qos.go)
 	// monitoring: snmp, flow, metrics (mon_unit.go)
 	r.registerMonitoringAPI(mux)
 	// protocols area: key chains (keychain.go)
 	registerKeyChainAPI(mux, js)
 	r.registerPKIAPI(mux)       // PKI (pki_api.go)
+	r.registerIPsecAPI(mux)     // IPsec: SAs and "clear crypto" (ipsec_run.go)
 	r.registerPPPServerAPI(mux) // PPPoE server sessions (pppoe_server.go)
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths
@@ -902,6 +913,32 @@ func (r *Router) apiHandler() http.Handler {
 			flows = []FlowEntry{}
 		}
 		js(w, flows)
+	})
+	mux.HandleFunc("/api/evpn/es", func(w http.ResponseWriter, _ *http.Request) {
+		if r.evpn == nil {
+			http.Error(w, "evpn not configured", 404)
+			return
+		}
+		js(w, r.evpn.MHStatus())
+	})
+	mux.HandleFunc("GET /api/evpn/irb", func(w http.ResponseWriter, _ *http.Request) {
+		if r.evpn == nil {
+			http.Error(w, "evpn not configured", 404)
+			return
+		}
+		js(w, r.evpn.IRBStatus())
+	})
+	mux.HandleFunc("POST /api/evpn/duplicates/clear", func(w http.ResponseWriter, q *http.Request) {
+		if r.evpn == nil {
+			http.Error(w, "evpn not configured", 404)
+			return
+		}
+		vni, err := strconv.ParseUint(orStr(q.URL.Query().Get("vni"), "0"), 10, 24)
+		if err != nil {
+			http.Error(w, "bad vni", 400)
+			return
+		}
+		js(w, map[string]int{"cleared": r.evpn.ClearDuplicates(uint32(vni), q.URL.Query().Get("address"))})
 	})
 	mux.HandleFunc("/api/evpn", func(w http.ResponseWriter, _ *http.Request) {
 		if r.evpn == nil {

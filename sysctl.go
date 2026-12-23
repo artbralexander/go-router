@@ -278,7 +278,7 @@ func sysctlViews(list []SysctlSetting) []SysctlView {
 	return out
 }
 
-func (r *Router) sysctlAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func (r *Router) sysctlAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/system/sysctl", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, sysctlViews(r.config().Sysctls))
 	})

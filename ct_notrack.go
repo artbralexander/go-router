@@ -165,7 +165,7 @@ func ctExcludeViews(c *Config, counts map[string]fwCount) []CTExcludeView {
 	return out
 }
 
-func (r *Router) ctExcludeAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func (r *Router) ctExcludeAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/conntrack/exclude", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, ctExcludeViews(r.config(), fwCounters.read()))
 	})

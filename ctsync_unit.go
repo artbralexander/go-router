@@ -231,7 +231,7 @@ func (r *Router) ctSyncStatus() *CTSyncStatus {
 }
 
 // ctSyncAPI registers /api/redundancy and /api/conntrack/sync[/cache|/clear].
-func (r *Router) ctSyncAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func (r *Router) ctSyncAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/redundancy", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, r.redundancyStatus())
 	})

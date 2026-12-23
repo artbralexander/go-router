@@ -39,6 +39,7 @@ const (
 	attrOriginatorID    = 9
 	attrClusterList     = 10
 	attrPMSITunnel      = 22
+	attrOTC             = 35 // Only to Customer (RFC 9234, bgp_role.go)
 
 	flagOptional   = 0x80
 	flagTransitive = 0x40
@@ -222,6 +223,9 @@ func (e *notifyError) Error() string {
 	if name == "" {
 		name = "code " + strconv.Itoa(int(e.Code))
 	}
+	if e.Code == 2 && e.Subcode == roleMismatch {
+		return fmt.Sprintf("%s: BGP role mismatch (subcode %d)", name, e.Subcode)
+	}
 	if t := shutdownText(e); t != "" { // RFC 8203 (bgp_shutdown_msg.go)
 		return fmt.Sprintf("%s (subcode %d): %q", name, e.Subcode, t)
 	}
@@ -299,6 +303,9 @@ type bgpOpenMsg struct {
 	MeshCode uint8
 	MeshFams []afiSafi
 	Caps     map[uint8][]byte
+	// Roles is the BGP role capability (RFC 9234, bgp_role.go): empty when absent, more
+	// than one when the neighbor contradicts itself.
+	Roles []uint8
 	// ExtNextHop offers IPv4 unicast with an IPv6 next hop (RFC 8950).
 	ExtNextHop bool
 }
@@ -394,6 +401,9 @@ func encodeOpen(o *bgpOpenMsg) []byte {
 		caps = append(caps, encodeLLGRCap(o.Families, o.LLGR)...) // bgp_llgr.go
 	}
 
+	for _, r := range o.Roles {
+		caps = append(caps, capRole, 1, r)
+	}
 	if o.ExtNextHop {
 		caps = append(caps, capExtNextHop, 6, 0, 1, 0, 1, 0, 2)
 	}
@@ -541,6 +551,10 @@ func decodeOpen(b []byte) (_ *bgpOpenMsg, err error) {
 					}
 					o.AddPath[mkFam(binary.BigEndian.Uint16(t), t[2])] = t[3] & 3
 				}
+			case capRole:
+				if clen == 1 && !slices.Contains(o.Roles, cv[0]) {
+					o.Roles = append(o.Roles, cv[0])
+				}
 			case 74:
 				o.BFDStrict = clen == 0
 			case 65:
@@ -601,7 +615,11 @@ type pathAttrs struct {
 	// discarded on receipt. TunnelEncapPartial keeps a received Partial bit.
 	TunnelEncap        []byte
 	TunnelEncapPartial bool
-	Unknown            []rawAttr // optional transitive attributes we pass through
+	// OTC is the Only to Customer attribute (RFC 9234, bgp_role.go).
+	OTC        uint32
+	HasOTC     bool
+	OTCPartial bool      // it came with the Partial bit
+	Unknown    []rawAttr // optional transitive attributes we pass through
 }
 
 func (a *pathAttrs) clone() *pathAttrs {
@@ -781,6 +799,7 @@ var attrFlagsWant = map[uint8]uint8{
 	attrMED: flagOptional, attrOriginatorID: flagOptional, attrClusterList: flagOptional,
 	attrAggregator: flagOptional | flagTransitive, attrCommunities: flagOptional | flagTransitive,
 	attrExtCommunities: flagOptional | flagTransitive, attrLargeCommunity: flagOptional | flagTransitive,
+	attrOTC: flagOptional | flagTransitive,
 }
 
 var attrNames = map[uint8]string{
@@ -789,6 +808,7 @@ var attrNames = map[uint8]string{
 	attrCommunities: "COMMUNITIES", attrOriginatorID: "ORIGINATOR_ID", attrClusterList: "CLUSTER_LIST",
 	attrExtCommunities: "EXTENDED_COMMUNITIES", attrLargeCommunity: "LARGE_COMMUNITY",
 	attrAS4Path: "AS4_PATH", attrAS4Aggregator: "AS4_AGGREGATOR",
+	attrOTC: "ONLY_TO_CUSTOMER",
 }
 
 func attrName(t uint8) string {
@@ -1131,6 +1151,12 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 					discard()
 				}
 			}
+		case attrOTC:
+			if l != 4 {
+				badLen()
+			} else {
+				a.OTC, a.HasOTC, a.OTCPartial = binary.BigEndian.Uint32(v), true, flags&flagPartial != 0
+			}
 		case attrPMSITunnel:
 			a.PMSI = append([]byte(nil), v...)
 		case attrTunnelEncap:
@@ -1341,6 +1367,7 @@ func encodeAttrs(a *pathAttrs, as4, withNextHop bool) []byte {
 		b = appendAttr(b, flagOptional|flagTransitive, attrLargeCommunity, v)
 	}
 	b = appendTunnelEncap(b, a)
+	b = appendOTC(b, a) // bgp_role.go
 	for _, u := range a.Unknown {
 		b = appendAttr(b, u.Flags, u.Type, u.Value)
 	}
