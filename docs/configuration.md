@@ -48,6 +48,7 @@ In `configure terminal`:
   - `no ip router isis` on an interface removes its `isis ...` lines, which would keep
     IS-IS running there.
   - `no zone security Z` removes `zone-member security Z` from the interfaces.
+  - `no crypto pki trustpoint NAME` removes `crypto pki certificate chain NAME`.
   - `no lldp run` removes `lldp timer` and `lldp holdtime`; `no spanning-tree mode`
     removes the other global `spanning-tree` lines. Both would turn the feature back on.
   - `no neighbor A.B.C.D remote-as N` removes the neighbor: every line about it, in the

@@ -216,7 +216,7 @@ A failed attempt is logged as a warning, and as an error once less than a sixth 
 lifetime is left. The `certificate expires soon` warning is left out for trustpoints with
 `auto-enroll`.
 
-When a trustpoint is removed its key and its certificate stay on disk, so that a rollback
+When an ACME trustpoint is removed its key and its certificate stay on disk, so that a rollback
 does not cost an order. The file goes at a later start, once the certificate has expired and
 ACME is in use.
 
@@ -358,7 +358,7 @@ operations: the HTTP API answers them only on the local socket.
 | ` subject-alt-name NAME\|ADDRESS` | trustpoint | one alternative name per line |
 | ` validity DAYS` | trustpoint | lifetime of certificates the router signs (1-36500, default 365) |
 | ` rsakeypair LABEL [MODULUS]`, ` eckeypair LABEL [SIZE]` | trustpoint | the key pair; the label defaults to the trustpoint name |
-| `crypto pki certificate chain NAME` | config | the trustpoint's certificates, written by enroll and import |
+| `crypto pki certificate chain NAME` | config | the trustpoint's certificates, written by enroll and import; `no crypto pki trustpoint NAME` removes them too |
 | ` certificate [ca\|self-signed] SERIAL` then hex lines and `quit` | chain | one certificate |
 | `ip http secure-trustpoint NAME` | config | the web UI's certificate (with `ip http secure-server`) |
 | `logging host H transport tls [port N] trustpoint NAME` | config | TLS syslog verified by and authenticated with the trustpoint |
