@@ -272,6 +272,9 @@ func (o *OSPF) srOriginate() {
 			data = uint32(i.ifc.Index)
 		}
 		a := srAdjSID{Label: label, NbrRID: n.rid}
+		if !i.p2p && !i.p2mp && (!i.dr.IsValid() || i.state == "Waiting") {
+			return // no transit link in our router LSA yet
+		}
 		if i.p2p || i.p2mp {
 			put(fmt.Sprint("link ", i.ifc.Name, i.ifc.Addr, n.rid), ospfOpaqueLink, ospfSRScope{area: i.area},
 				encodeOSPFExtLink(ospfExtLink{Type: linkP2P, ID: n.rid, Data: data, SIDs: []srAdjSID{a}}))
@@ -287,9 +290,7 @@ func (o *OSPF) srOriginate() {
 		l.SIDs = append(l.SIDs, a)
 	})
 	for _, i := range order {
-		if i.dr.IsValid() && i.state != "Waiting" { // else there is no transit link in our router LSA
-			put(fmt.Sprint("link ", i.ifc.Name, i.ifc.Addr), ospfOpaqueLink, ospfSRScope{area: i.area}, encodeOSPFExtLink(*links[i]))
-		}
+		put(fmt.Sprint("link ", i.ifc.Name, i.ifc.Addr), ospfOpaqueLink, ospfSRScope{area: i.area}, encodeOSPFExtLink(*links[i]))
 	}
 	// a stable instance number for each LSA: the ones already given first
 	slices.SortFunc(items, func(a, b item) int { return cmp.Compare(a.name, b.name) })

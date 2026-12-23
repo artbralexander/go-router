@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"math/rand"
+	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -137,8 +138,20 @@ func wireParsers() map[string]func([]byte) {
 			arpAnswer(b, nil, nil)
 			ndAnswer(b, nil, nil)
 		},
-		"vrrp2": func(b []byte) { decodeVRRP4v2(b, 7) },
-		"bfd":   func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
+		"sr isis tlvs": func(b []byte) { // sr_isis.go
+			n := &isisSRNode{sids: map[netip.Prefix][]srPrefixSID{}, reach: map[netip.Prefix]reachInfo{}}
+			for _, t := range parseTLVs(b) {
+				n.read(t)
+			}
+			srLabelOf(n.info.SRGB, 7)
+			for _, m := range n.maps {
+				m.find(m.Prefix)
+			}
+		},
+		"sr ospf ri": func(b []byte) { decodeOSPFRI(b) }, "sr ospf prefix": func(b []byte) { decodeOSPFExtPrefix(b) },
+		"sr ospf link": func(b []byte) { decodeOSPFExtLink(b) },
+		"vrrp2":        func(b []byte) { decodeVRRP4v2(b, 7) },
+		"bfd":          func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
 		"rtr": func(b []byte) { // rpki_rtr.go
 			if p, err := readRTR(bytes.NewReader(b)); err == nil {
 				s := rtrState{aspa: aspaTable{100: {5}}}
