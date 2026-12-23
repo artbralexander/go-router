@@ -438,6 +438,8 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/nat/statistics":              {Sum: "NAT statistics", Out: NATStatistics{}},
 	"POST /api/nat/statistics/clear":       {Sum: "Clear NAT counters", Out: ""},
 	"POST /api/nat/clear":                  {Sum: "Delete translations", Query: "all " + ctQuery, Out: ctClearResult{}},
+	"GET /api/nat/port-mapping":            {Sum: "Port mapping: interfaces, outside addresses, mappings and counters", Out: PortMapStatus{}},
+	"POST /api/nat/port-mapping/clear":     {Sum: "Delete port mappings and their connections", Query: "all host proto port vrf", Out: ctClearResult{}},
 	"GET /api/nat64":                       {Sum: "NAT64", Out: []NAT64Status{}},
 	"GET /api/conntrack":                   {Sum: "Connection table", Query: ctQuery, Out: []CTEntry{}},
 	"GET /api/conntrack/statistics":        {Sum: "Connection table size and settings", Out: ConntrackStatistics{}},

@@ -150,6 +150,7 @@ func natShowNode() *cliNode {
 			kw("vrf", "Translations of a VRF's statements (default: of the global ones)", param("WORD", "VRF name",
 				kw("verbose", "With timeouts, state and counters").do(vrf(true))).do(vrf(false))),
 			verbose(nil))...).do(tr(nil)),
+		portMapShowNode(), // cli_portmap.go
 		kw("statistics", "Translations, interfaces and per-statement counters").do(func(c *cliCtx, _ []string) error { return c.showNATStatistics() }))
 }
 
@@ -182,6 +183,7 @@ func natClearNode() *cliNode {
 			param("A.B.C.D", "Outside global address").do(run)))
 	}
 	return kw("nat", "Clear NAT",
+		portMapClearNode(), // cli_portmap.go
 		kw("translation", "Clear dynamic translation entries",
 			param("*", "Delete all translations").do(func(c *cliCtx, _ []string) error { return c.clearNAT(url.Values{"all": {"1"}}) }),
 			kw("inside", "Inside addresses", param("A.B.C.D", "Inside global address",

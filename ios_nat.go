@@ -173,6 +173,7 @@ func natGrammar() *cliNode {
 		natTranslationGrammar(),
 		ctHelperGrammar(),
 		natOutsideGrammar(),
+		portMapGrammar(), // ios_portmap.go
 		kw("pool", "Define a pool of addresses",
 			param("WORD", "Pool name",
 				param("A.B.C.D", "Start IP address",
