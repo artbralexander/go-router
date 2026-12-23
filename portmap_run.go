@@ -84,15 +84,16 @@ type pmLink struct {
 }
 
 type pmServer struct {
-	eng   *pmEngine
-	env   pmEnv
-	now   func() time.Time
-	limit *pmLimiter
-	gena  *genaTable
-	boot  uint32
-	wake  chan struct{}
-	waits chan struct{} // SSDP answers waiting
-	bye   atomic.Bool   // the feature goes, not only this process
+	eng    *pmEngine
+	env    pmEnv
+	now    func() time.Time
+	limit  *pmLimiter
+	gena   *genaTable
+	boot   uint32
+	wake   chan struct{}
+	waits  chan struct{} // SSDP answers waiting
+	bye    atomic.Bool   // the feature goes, not only this process
+	saving atomic.Bool
 
 	mu      sync.Mutex
 	set     *pmSettings
@@ -138,6 +139,16 @@ func (s *pmServer) configure(set *pmSettings) {
 	s.set = set
 	s.mu.Unlock()
 	s.poke()
+}
+
+// idle is why the settings in use leave an interface alone.
+func (s *pmServer) idle(iface string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.set == nil {
+		return ""
+	}
+	return s.set.plan.Idle[iface]
 }
 
 // Run keeps everything in step until ctx ends.
@@ -216,7 +227,12 @@ func (s *pmServer) refresh() {
 		return !ok || !set.conf.speaks("upnp")
 	})
 	s.tell(set)
-	s.eng.save()
+	if s.saving.CompareAndSwap(false, true) { // a slow disk must not hold up the leases
+		go func() {
+			defer s.saving.Store(false)
+			s.eng.save()
+		}()
+	}
 }
 
 // refreshLinks opens and closes sockets.
@@ -880,6 +896,9 @@ func (r *Router) startPortMap(c *Config) error {
 		slog.Warn("port mapping: the access list permits nobody", "access_list", c.PortMap.AccessList, "reason", set.aclErr)
 	}
 	for n, why := range set.plan.Idle {
+		if r.portMap != nil && r.portMap.idle(n) == why {
+			continue // said before
+		}
 		slog.Warn("port mapping does nothing on this interface", "interface", n, "reason", why)
 	}
 	if err := portMaps.configure(set); err != nil {

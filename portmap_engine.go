@@ -109,7 +109,8 @@ type pmOutside struct {
 }
 
 type pmEngine struct {
-	op sync.Mutex
+	op     sync.Mutex
+	saveMu sync.Mutex // one writer of the file; taken before mu
 
 	mu       sync.Mutex
 	set      *pmSettings
@@ -186,7 +187,9 @@ func (e *pmEngine) configure(s *pmSettings) error {
 			slog.Info("port mapping is off", "removed", n)
 		}
 		if e.file != "" {
+			e.saveMu.Lock() // a save that has begun puts the file back
 			_ = os.Remove(e.file)
+			e.saveMu.Unlock()
 		}
 		return e.clearKernel()
 	}
@@ -929,6 +932,8 @@ type pmStateMap struct {
 
 // save writes the file when something changed.
 func (e *pmEngine) save() {
+	e.saveMu.Lock()
+	defer e.saveMu.Unlock()
 	e.mu.Lock()
 	if !e.dirty || e.set == nil || e.file == "" {
 		e.mu.Unlock()
