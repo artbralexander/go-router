@@ -326,7 +326,11 @@ received in readable form (several a second for each port and tree). The API is
   modes work the same with `dataplane vpp`.
 
 [lab/rstp/](../lab/rstp/) boots the VM image under QEMU and checks the engines on a real
-kernel, against each other, against the kernel's 802.1D and against mstpd.
+kernel (`bash lab/test.sh rstp`, in the worktree's private Docker daemon; about 25 minutes
+without `/dev/kvm`): `run.sh` RSTP against the kernel's 802.1D, `run-pair.sh` two VMs with
+RSTP, `run-trees.sh` two VMs with MSTP and Rapid PVST+ (load sharing, failover, regions,
+guards, every change of mode) and then MSTP against mstpd from Debian. `BGPROUTER=FILE` tests
+another Linux binary than the one in the image, `KEEP=DIR` keeps the console output.
 
 Not implemented: PVST simulation in mode `mst`, Bridge Assurance (`portfast network`),
 UplinkFast and BackboneFast (RSTP does what they were for), a tree per VLAN on bridge
