@@ -99,8 +99,9 @@ type Config struct {
 	Roles          *RolesConfig    `json:"roles,omitempty"`     // parser views, privilege levels of commands, enable secrets (roles.go)
 	AAA            *AAAConfig      `json:"aaa,omitempty"`       // AAA area: RADIUS, TACACS+, method lists (aaa_config.go)
 
-	Redundancy *HAConfig  `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
-	KeyChains  []KeyChain `json:"key_chains,omitempty"` // protocols area: key chain (keychain.go)
+	Redundancy *HAConfig   `json:"redundancy,omitempty"`           // HA: conntrack sync, vrrp delay (ctsync.go)
+	KeyChains  []KeyChain  `json:"key_chains,omitempty"`           // protocols area: key chain (keychain.go)
+	SRv6       *SRv6Config `json:"segment_routing_srv6,omitempty"` // segment-routing srv6 (srv6_config.go)
 
 	TFTPServer *TFTPServerConfig `json:"tftp_server,omitempty"` // services: read-only TFTP server (tftp.go)
 	Sysctls    []SysctlSetting   `json:"sysctls,omitempty"`     // services: sysctl NAME VALUE (sysctl.go)
@@ -503,6 +504,7 @@ type ISISConfig struct {
 	RedistOptions map[string]IGPRedist `json:"redistribute_options,omitempty"`
 	RedistLevels  map[string]string    `json:"redistribute_levels,omitempty"`               // protocol -> level-1|level-2|level-1-2 (isis_levels.go)
 	LeakRouteMap  string               `json:"leak_level2_into_level1_route_map,omitempty"` // filters the L2-into-L1 leak (isis_levels.go)
+	SRv6Locators  []string             `json:"srv6_locators,omitempty"`                     // announced locators (srv6_isis.go)
 }
 
 type ISISIfaceConf struct {
@@ -571,6 +573,7 @@ type InterfaceConf struct {
 	// advertise and what is sent to it.
 	MDNSIn  []string `json:"mdns_in,omitempty"`
 	MDNSOut []string `json:"mdns_out,omitempty"`
+	SRv6    bool     `json:"segment_routing_srv6,omitempty"` // the interface is in the SRv6 domain (srv6_config.go)
 	// WireGuard makes this a WireGuard tunnel interface (wg_if.go).
 	WireGuard *WireGuardConfig `json:"wireguard,omitempty"`
 	// interfaces area (iface_config.go): link settings, QinQ, unnumbered, proxy ARP/ND
@@ -831,6 +834,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateKeyChains(c.KeyChains); err != nil { // protocols area (keychain.go)
+		return err
+	}
+	if err := validateSRv6(c); err != nil { // srv6_config.go
 		return err
 	}
 	if err := validateOSPFKeyChains(c); err != nil { // ospf_keychain.go

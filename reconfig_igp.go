@@ -283,6 +283,7 @@ func (s *ISIS) shutdown() {
 	for _, c := range slices.Clone(s.circuits) {
 		s.closeCircuit(c)
 	}
+	s.srv6Drop() // srv6_isis.go
 	s.mu.Unlock()
 	s.mrib.Flush("isis")
 }
@@ -384,7 +385,13 @@ func (r *Router) isisUnit() *unit {
 	}, isisRestartReason,
 		func(c *Config) (*ISIS, error) {
 			warnDefaultIGPInVRF(c, "isis", isisIfaceRefs(c.ISIS))
-			return newISIS(c.ISIS, c.routerID, r.mrib)
+			s, err := newISIS(c.ISIS, c.routerID, r.mrib)
+			if err == nil {
+				s.srv6 = r.srv6.Load // srv6_isis.go
+				r.srv6ISIS.Store(s)
+				r.onStop("isis", func() { r.srv6ISIS.Store(nil) })
+			}
+			return s, err
 		},
 		func(s *ISIS, b *BFD) { s.mu.Lock(); s.bfd = b; s.mu.Unlock() },
 		isisRouteMaps) // isis_redist.go

@@ -121,6 +121,7 @@ type iosB struct {
 	natRule  int          // NAT: current "nat source rule" (nat_rule.go)
 	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
 	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
+	srv6Loc  string       // segment-routing srv6: current locator (srv6_config.go)
 	v3       iosV3        // router ospfv3: current process and address family (ios_ospfv3.go)
 }
 
@@ -1926,6 +1927,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addMonitoringGrammar(g)
 	addLANGuardGrammar(g)    // layer 2: DHCP snooping, ARP inspection, IPv6 guards (ios_languard.go)
 	bgpAFOptionsGrammar(g)   // bgp_afopts.go
+	addSRv6Grammar(g)        // segment-routing srv6 (srv6_config.go)
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
 	addOSPFv3Grammar(g)      // router ospfv3 and interface ospfv3, after every ipv6 router ospf command (ios_ospfv3.go)
@@ -2723,6 +2725,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	for _, l := range dnsInterfaceLines(c) {
 		add(l[0], l[1])
 	}
+	srv6InterfaceLines(c, add)
+	renderSRv6(w, sep, c.SRv6) // srv6_config.go
 	renderMPLS(w, sep, c.MPLS)
 	renderL2VPN(w, sep, c.L2VPN)
 	renderVRFDefs(w, sep, c.VRFs)
@@ -3408,6 +3412,7 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 			}
 			lines = append(lines, renderBackdoor(vb.Backdoor, fam)...) // bgp_afopts.go
 			lines = append(lines, renderBGPAFOptions(vb.AFOptions[fam])...)
+			lines = append(lines, renderVRFSRv6(vb.SRv6[fam])...) // srv6_config.go
 			if fam == "ipv4" || len(lines) > 0 {
 				for _, r := range vb.Redistribute {
 					lines = append(lines, withRM("redistribute "+r, vb.RedistRouteMap[r]))

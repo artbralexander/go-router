@@ -113,7 +113,7 @@ func (m *MainRIB) ResyncMPLS() {
 			}
 			act = act.fibRoute()
 		}
-		if act.Encap != "mpls" {
+		if act.Encap != "mpls" && act.Encap != "srv6" {
 			continue
 		}
 		program := m.fib.Replace

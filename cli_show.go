@@ -29,11 +29,13 @@ var routeCodes = map[string]string{
 	protoPPPoE: "P", // home-router area: a PPPoE client's default route (pppoe_route.go)
 	"nhrp":     "H", // tunnels area: an NHRP shortcut (nhrp.go)
 	protoIKEv2: "U", // IPsec: a pool of VPN clients (ipsec_access.go)
+	srv6Proto:  "s", // the SIDs of an SRv6 locator of this router (srv6.go)
 }
 
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
        B - BGP, O - OSPF, i - IS-IS, V - leaked from a VRF, P - PPPoE,
        L - this router's own address in another VRF, U - VPN clients (IKEv2),
+       s - SRv6 locator,
        > - selected route, * - FIB route, r - rejected route
 `
 
@@ -129,6 +131,8 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 	switch e.Encap {
 	case "mpls":
 		via += " (vrf default), label " + labelsText(e.Labels)
+	case "srv6": // srv6_vrf.go
+		via += " (vrf default), sid " + e.SID.String()
 	case "vxlan":
 		via += fmt.Sprintf(" onlink, vni %d", e.VNI)
 	case "":
@@ -153,6 +157,9 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 		}
 		if len(p.Labels) > 0 {
 			alt += ", label " + labelsText(p.Labels)
+		}
+		if p.SID.IsValid() {
+			alt += ", sid " + p.SID.String()
 		}
 		if age != "" {
 			alt += ", " + age
@@ -780,6 +787,9 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 		}
 		if r.LargeComm != "" {
 			fmt.Fprintf(c.out, "      Large Community: %s\n", r.LargeComm)
+		}
+		if r.SID != "" { // srv6_bgp.go
+			fmt.Fprintf(c.out, "      SRv6 SID: %s%s\n", r.SID, map[bool]string{true: " (" + r.SIDBehavior + ")"}[r.SIDBehavior != ""])
 		}
 		if r.Labels != "" {
 			fmt.Fprintf(c.out, "      Label: %s\n", r.Labels)

@@ -42,6 +42,9 @@ func (r *Router) startVRFs(c *Config) error {
 	}
 	m := newVRFs(r.bgp, c.policy, dp, vtep)
 	m.followHosts(r.st.hosts)
+	m.srv6 = r.srv6.Load // srv6_vrf.go
+	r.srv6VRFs.Store(m)
+	r.onStop("vrfs", func() { r.srv6VRFs.Store(nil); r.srv6.Load().setRemote("bgp", nil) })
 	if !r.mplsOn.Load() {
 		for _, v := range c.VRFs {
 			if v.RD != "" {
@@ -217,12 +220,13 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 		if inner, err := newTableFIB(p.table); err != nil {
 			m.log.Warn("vrf route installation disabled", "vrf", name, "err", err)
 		} else {
-			fib = &vrfFIB{inner: r.vppTee(inner, p.table), global: r.mrib, on: &r.mplsOn, name: name}
+			fib = &vrfFIB{inner: r.vppTee(inner, p.table), global: r.mrib, on: &r.mplsOn, srv6: r.srv6.Load, name: name}
 		}
 	}
 	v.mrib = newMainRIB(fib)
 	v.mrib.name = name
 	v.mrib.reach = r.mrib.Reaches // rib_pic.go
+	v.mrib.reachSID = func(sid netip.Addr) bool { return r.mrib.Reaches(sid, false) }
 	v.mrib.connected = func(ifn string) bool { return ifaceMaster(ifn) == name }
 	vctx, cancel := context.WithCancel(r.ctx)
 	done := make(chan struct{})

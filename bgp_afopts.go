@@ -45,6 +45,7 @@ type NeighborAFOptions struct {
 	BestExternal  bool   `json:"advertise_best_external,omitempty"`
 	DMZLinkBW     bool   `json:"dmzlink_bw,omitempty"`
 	UnsuppressMap string `json:"unsuppress_map,omitempty"`
+	SRv6          bool   `json:"encapsulation_srv6,omitempty"` // encapsulation-type srv6 (srv6_bgp.go)
 }
 
 func (o NeighborAFOptions) empty() bool { return o == NeighborAFOptions{} }
@@ -61,6 +62,7 @@ func (o NeighborAFOptions) merge(g NeighborAFOptions) NeighborAFOptions {
 	o.AIGPSendMED = o.AIGPSendMED || g.AIGPSendMED
 	o.BestExternal = o.BestExternal || g.BestExternal
 	o.DMZLinkBW = o.DMZLinkBW || g.DMZLinkBW
+	o.SRv6 = o.SRv6 || g.SRv6
 	return o
 }
 
@@ -119,11 +121,11 @@ func (bg *BGPConfig) setAFOptions(fam string, change func(o *BGPAFOptions)) {
 func orfOnly(m map[string]NeighborAFOptions) map[string]NeighborAFOptions {
 	var out map[string]NeighborAFOptions
 	for fam, o := range m {
-		if o.ORF != "" {
+		if o.ORF != "" || o.SRv6 { // SRv6: IPv6 next hops for VPNv4 (srv6_bgp.go)
 			if out == nil {
 				out = map[string]NeighborAFOptions{}
 			}
-			out[fam] = NeighborAFOptions{ORF: o.ORF}
+			out[fam] = NeighborAFOptions{ORF: o.ORF, SRv6: o.SRv6}
 		}
 	}
 	return out
@@ -200,6 +202,9 @@ func (c *Config) settleBGPAFOptions() error {
 			}
 			if !slices.Contains(afoRouteFams, fam) && (o.ORF != "" || o.DMZLinkBW || o.UnsuppressMap != "") {
 				return fmt.Errorf("%s: capability orf, dmzlink-bw and unsuppress-map apply to IPv4 and IPv6 unicast", where)
+			}
+			if o.SRv6 && slices.Contains(afoRouteFams, fam) {
+				return fmt.Errorf("%s: encapsulation-type srv6 applies to VPNv4 and VPNv6", where)
 			}
 			out[fam] = o
 		}
@@ -517,6 +522,7 @@ func renderNeighborAFOptions(name string, o NeighborAFOptions) []string {
 	add(o.AIGPSendMED, "aigp send med")
 	add(o.DMZLinkBW, "dmzlink-bw")
 	add(o.UnsuppressMap != "", "unsuppress-map "+o.UnsuppressMap)
+	add(o.SRv6, "encapsulation-type srv6")
 	return out
 }
 

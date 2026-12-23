@@ -595,6 +595,8 @@ func (r *Router) units(old, target *Config) []*unit {
 	ldpSync.update = func(_, c *Config) error { return ldpSync.start(c) }
 	add(ldpSync)
 
+	add(r.srv6Unit(vrfDevices)) // before BGP and IS-IS, which announce its SIDs (srv6.go)
+
 	add(&unit{name: "static", class: classResource,
 		spec: func(c *Config) any { return struct{ R []StaticRoute }{c.StaticRoutes} },
 		start: func(c *Config) error {

@@ -409,6 +409,9 @@ func (s *ISIS) reachability(lv *isisLevel) map[netip.Prefix]reachInfo {
 			add(p.Masked(), reachInfo{metric: m})
 		}
 	}
+	for _, l := range s.srv6Locators() { // srv6_isis.go
+		add(l.Prefix, reachInfo{})
+	}
 	if lv.n == 2 {
 		for p, m := range s.lv1Leak() {
 			add(p, reachInfo{metric: m})
@@ -452,9 +455,8 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 	fixed = append(fixed, appendTLV(nil, tlvIPIfAddr, rid[:]))
 
 	var wideIS, narrowIS [][]byte
-	addIS := func(n [7]byte, m uint32) {
-		w := append(append([]byte(nil), n[:]...), byte(m>>16), byte(m>>8), byte(m), 0)
-		wideIS = append(wideIS, w)
+	addIS := func(n [7]byte, m uint32, subs [][]byte) {
+		wideIS = append(wideIS, isisNbrEntries(n, m, subs)...) // with the End.X SIDs (srv6_isis.go)
 		narrowIS = append(narrowIS, append([]byte{narrow(m), 0x80, 0x80, 0x80}, n[:]...))
 	}
 	for _, c := range s.circuits {
@@ -463,12 +465,16 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 		}
 		if c.lan {
 			if cl := c.ls[lv.n]; cl.lanID != ([7]byte{}) {
-				addIS(cl.lanID, c.metric)
+				var subs [][]byte
+				for _, a := range c.upAdjs(lv.n) {
+					subs = append(subs, s.srv6EndX(c, a)...)
+				}
+				addIS(cl.lanID, c.metric, subs)
 			}
 			continue
 		}
 		for _, a := range c.upAdjs(lv.n) {
-			addIS(nodeOf(a.sys, 0), c.metric)
+			addIS(nodeOf(a.sys, 0), c.metric, s.srv6EndX(c, a))
 		}
 	}
 	if s.style != "narrow" {
@@ -513,7 +519,8 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 		items = append(items, packTLVs(tlvIPIntReach, nil, narrowIP)...)
 	}
 	items = append(items, packTLVs(tlvIPv6Reach, nil, ip6)...)
-	return fixed, items
+	srCap, locs := s.srv6TLVs() // srv6_isis.go
+	return append(fixed, srCap...), append(items, locs...)
 }
 
 // lspFlags is the flags byte of our LSPs: ATT, OL and the IS type.
@@ -552,6 +559,7 @@ func (s *ISIS) originate(lv *isisLevel) {
 	lv.dirty = false
 	lv.ownAt = time.Now()
 	active := map[lspID]bool{}
+	s.srv6Adjacencies() // srv6_isis.go
 	fixed, items := s.ownTLVs(lv)
 	s.installFragments(lv, 0, s.lspFlags(lv), fixed, items, active)
 	for _, c := range s.circuits {

@@ -291,6 +291,7 @@ func (s *ISIS) describeLSP(l *isisLSP) []string {
 				if len(v) < 11+int(v[10]) {
 					break
 				}
+				out = append(out, s.describeSRv6(tlv{tlvExtISReach, v[:11+int(v[10])]})...) // srv6_isis.go
 				v = v[11+int(v[10]):]
 			}
 		case tlvISReachOld:
@@ -361,6 +362,8 @@ func (s *ISIS) describeLSP(l *isisLSP) []string {
 				}
 				v = v[off:]
 			}
+		case tlvRouterCap, tlvSRv6Locator: // srv6_isis.go
+			out = append(out, s.describeSRv6(t)...)
 		case tlvAuth:
 			out = append(out, "Authentication: present")
 		}

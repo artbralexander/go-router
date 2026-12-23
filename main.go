@@ -95,7 +95,11 @@ type Router struct {
 	// svcMu guards the service pointers that other services' goroutines read.
 	stateMu sync.RWMutex
 	svcMu   sync.Mutex
-	bgpRef  atomic.Pointer[BGP] // for readers outside stateMu
+	bgpRef  atomic.Pointer[BGP]      // for readers outside stateMu
+	srv6    atomic.Pointer[srv6Node] // segment routing over IPv6 (srv6.go)
+	// who follows its state (srv6Changed)
+	srv6VRFs atomic.Pointer[VRFs]
+	srv6ISIS atomic.Pointer[ISIS]
 	// raIfaces are the interfaces with "ipv6 nd" advertisements (bgp_unnum.go)
 	raIfaces atomic.Pointer[[]string]
 	cfgPath  string
@@ -410,7 +414,8 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	if cfg.LANGuard == nil {
 		guardCleanupStale() // languard_linux.go
 	}
-	tcCleanupStale(cfg) // mirroring, storm control, private VLANs, CDP and UDLD (tcprog_linux.go)
+	srv6CleanupStale(cfg) // srv6_linux.go
+	tcCleanupStale(cfg)   // mirroring, storm control, private VLANs, CDP and UDLD (tcprog_linux.go)
 	if runtime.GOOS == "linux" {
 		ipsecStartup(cfg) // SAs, tunnels and guard routes of an earlier run (ipsec_run.go)
 		if err := cleanGRE(execRunner); err != nil {
@@ -787,6 +792,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerMonitoringAPI(mux)
 	// protocols area: key chains (keychain.go)
 	registerKeyChainAPI(mux, js)
+	r.registerSRv6API(mux)      // segment routing over IPv6 (cli_srv6.go)
 	r.registerPKIAPI(mux)       // PKI (pki_api.go)
 	r.registerIPsecAPI(mux)     // IPsec: SAs and "clear crypto" (ipsec_run.go)
 	r.registerPPPServerAPI(mux) // PPPoE server sessions (pppoe_server.go)

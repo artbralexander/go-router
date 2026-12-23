@@ -500,6 +500,7 @@ func cliTree() *cliNode {
 			hostsShowNode(),
 			dhcpShowNode(),
 			kw("mpls", "MPLS information", append(append(mplsShowNodes(), mplsFwdShowNodes()...), l2transportShowNode())...),
+			srv6ShowNode(), // cli_srv6.go
 			vppShowNode(),
 			l2vpnShowNode(),
 			bridgeDomainShowNode(),

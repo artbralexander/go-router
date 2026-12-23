@@ -238,6 +238,9 @@ func isisRouterLines(is *ISISConfig) []string {
 			l = append(l, f.line)
 		}
 	}
+	for _, n := range is.SRv6Locators { // srv6_isis.go
+		l = append(l, "segment-routing srv6 locator "+n)
+	}
 	return l
 }
 

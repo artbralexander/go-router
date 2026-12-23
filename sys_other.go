@@ -344,3 +344,6 @@ func monotonicNS() int64                { return time.Now().UnixNano() }
 func makeSVI(string) (bool, error)      { return false, errNotLinux }
 
 func establishedTCP() []coppTCP { return nil } // copp_linux.go
+
+func openSRv6Dataplane() (srv6Dataplane, error) { return nil, errNotLinux } // srv6_linux.go
+func srv6CleanupStale(*Config)                  {}

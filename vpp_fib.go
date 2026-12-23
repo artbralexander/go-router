@@ -223,7 +223,7 @@ func (d *vppDP) want(r *Route) *vppRouteWant {
 			return w
 		}
 	}
-	if r.Encap == "vxlan" || r.Encap == "wireguard" {
+	if r.Encap == "vxlan" || r.Encap == "wireguard" || r.Encap == "srv6" {
 		return &vppRouteWant{Paths: []vppPathWant{{Kernel: true}}}
 	}
 	if r.Type != "" {

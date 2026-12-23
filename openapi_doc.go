@@ -364,6 +364,8 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/ospf6":                  {Sum: "OSPFv3", Query: "vrf", Out: OSPF6Status{}},
 	"GET /api/ospfv3":                 {Sum: "OSPFv3 instances, one per address family", Query: "process af=ipv4_or_ipv6 vrf=VRF,_*_for_all", Out: []OSPFv3Instance{}},
 	"POST /api/ospfv3/clear":          {Sum: "Restart OSPFv3, its SPF or its redistribution", Query: "what!=process,_force-spf_or_redistribution process af vrf", Out: map[string]int{}},
+	"GET /api/isis/srv6":              {Sum: "SRv6 locators and SIDs in the IS-IS database", Out: []isisSRv6Node{}},
+	"GET /api/srv6":                   {Sum: "Segment routing over IPv6: locators, SIDs, domain", Out: SRv6Status{}},
 	"GET /api/isis":                   {Sum: "IS-IS", Query: "vrf", Out: ISISStatus{}},
 	"GET /api/bfd":                    {Sum: "BFD sessions", Out: BFDStatus{}},
 	"GET /api/pim":                    {Sum: "PIM and multicast routes", Query: "vrf", Out: PIMStatus{}},
