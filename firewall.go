@@ -801,6 +801,10 @@ func firewallStatus() (string, error) {
 			}
 		}
 	}
+	// carrier-grade NAT's, without the elements: a subscriber has several
+	if more, err := exec.Command("nft", "-t", "list", "table", "ip", cgnTable).Output(); err == nil {
+		out = append(out, more...)
+	}
 	return string(out), nil
 }
 

@@ -143,7 +143,7 @@ func (p *cgnPool) share(b *cgnBlock) {
 func (p *cgnPool) take(s *cgnSub, b *cgnBlock, now time.Time) {
 	b.sub, b.since, b.idle = s, now, now
 	p.free[b.addr]--
-	s.blocks = append(s.blocks, b)
+	s.blocks, s.full = append(s.blocks, b), false
 	p.allocated++
 	lo, hi := p.ports(b)
 	p.log(cgnEvent{Kind: "block", Time: now, Zone: s.key.zone, Inside: s.key.addr(), Global: p.plan.Addrs[b.addr], Lo: lo, Hi: hi, Pool: p.plan.Name})
@@ -157,8 +157,8 @@ func (p *cgnPool) drop(b *cgnBlock, now time.Time) {
 		s.cur = nil
 		if len(s.blocks) > 0 {
 			s.cur = s.blocks[0]
-			p.mark(s)
 		}
+		p.mark(s)
 	}
 	b.sub, b.idle = nil, now
 	if b.conns == 0 && !b.reserved {
@@ -252,6 +252,7 @@ func (p *cgnPool) assign(k cgnKey, now time.Time) bool {
 	if p.per > 0 {
 		b := p.freeBlock(s.addr, now)
 		if b == nil {
+			p.exhaust(s, "ports-exhausted", now)
 			return false
 		}
 		p.take(s, b, now)
@@ -337,31 +338,32 @@ func (p *cgnPool) grow(s *cgnSub, now time.Time) {
 		}
 	}
 	if best == nil {
-		kind := ""
-		switch {
-		case len(s.blocks) >= p.plan.MaxSets:
-			kind = "quota"
-		default:
-			if best = p.freeBlock(s.addr, now); best == nil {
-				kind = "ports-exhausted"
-			}
+		if len(s.blocks) >= p.plan.MaxSets {
+			p.exhaust(s, "quota", now)
+			return
 		}
-		if kind != "" {
-			if !s.full {
-				s.full = true
-				if kind == "quota" {
-					p.quota++
-				} else {
-					p.exhausted++
-				}
-				p.log(cgnEvent{Kind: kind, Time: now, Zone: s.key.zone, Inside: s.key.addr(), Global: p.plan.Addrs[s.addr], Pool: p.plan.Name})
-			}
+		if best = p.freeBlock(s.addr, now); best == nil {
+			p.exhaust(s, "ports-exhausted", now)
 			return
 		}
 		p.take(s, best, now)
 	}
 	s.cur = best
 	p.mark(s)
+}
+
+// exhaust notes, once, that a subscriber cannot have another block.
+func (p *cgnPool) exhaust(s *cgnSub, kind string, now time.Time) {
+	if s.full {
+		return
+	}
+	s.full = true
+	if kind == "quota" {
+		p.quota++
+	} else {
+		p.exhausted++
+	}
+	p.log(cgnEvent{Kind: kind, Time: now, Zone: s.key.zone, Inside: s.key.addr(), Global: p.plan.Addrs[s.addr], Pool: p.plan.Name})
 }
 
 // close is the end of a connection that open counted.

@@ -655,12 +655,16 @@ func (g *cgnEngine) save() {
 	}
 }
 
-func loadCGNState(file string) (st cgnState, err error) {
-	defer recoverInput("cgnat state file", &err)
+func loadCGNState(file string) (cgnState, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
-		return st, err
+		return cgnState{}, err
 	}
+	return decodeCGNState(data)
+}
+
+func decodeCGNState(data []byte) (st cgnState, err error) {
+	defer recoverInput("cgnat state file", &err)
 	if err := json.Unmarshal(data, &st); err != nil {
 		return st, err
 	}
