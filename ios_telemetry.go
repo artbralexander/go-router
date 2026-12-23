@@ -99,6 +99,9 @@ func addTelemetryGrammar(g map[string]*cliNode) {
 }
 
 func renderTelemetry(w func(depth int, f string, a ...any), sep func(), c *Config) {
+	if !c.RESTCONF && len(c.Telemetry) == 0 {
+		return
+	}
 	if c.RESTCONF {
 		w(0, "restconf")
 	}

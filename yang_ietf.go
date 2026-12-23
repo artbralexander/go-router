@@ -353,9 +353,9 @@ func yIfType(name string) string {
 		t = "ieee8023adLag"
 	case strings.HasPrefix(name, "vlan"):
 		t = "l3ipvlan"
-	case strings.HasPrefix(name, "br"):
+	case strings.HasPrefix(name, "br") || strings.HasPrefix(name, "bg"):
 		t = "bridge"
-	case strings.HasPrefix(name, "vtemplate"):
+	case strings.HasPrefix(name, "vtemplate") || strings.HasPrefix(name, "pw-ether"):
 		t = "other"
 	}
 	return "iana-if-type:" + t

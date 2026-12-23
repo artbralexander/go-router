@@ -53,6 +53,7 @@ var yKeys = map[string][]string{
 // yIndexed have a field "name" that does not tell the entries apart.
 var yIndexed = map[string]bool{
 	"AAAList": true, "BGPPolicyRef": true, "DNSRecord": true, "DNSView": true, "DNSFilterView": true, "OSPFv3Iface": true,
+	"OSPFIfaceConf": true, "OSPF6IfaceConf": true, "ISISIfaceConf": true, "PIMIfaceConf": true, "OSPFv3IfaceConf": true, // may be named by a subnet
 	"SNMPGroup": true, "SNMPUser": true, "SNMPViewRule": true, "WANConfig": true,
 }
 
@@ -198,7 +199,8 @@ func yField(n *yNode, name string, t reflect.Type, state bool) *yNode {
 
 func yNameField(t reflect.Type) bool {
 	for i := range t.NumField() {
-		if name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ","); name == "name" && t.Field(i).Type.Kind() == reflect.String {
+		// "omitempty": an entry can do without a name
+		if t.Field(i).Tag.Get("json") == "name" && t.Field(i).Type.Kind() == reflect.String {
 			return true
 		}
 	}

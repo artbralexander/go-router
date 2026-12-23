@@ -615,7 +615,7 @@ func yUnique(ds []*yData) error {
 			k = strings.Join(d.key(), "\x00")
 		}
 		if seen[k] && !d.N.State {
-			return yErr(400, "bad-element", d.N.path(), "%s: %q is there twice", d.N.Name, strings.ReplaceAll(k, "\x00", ","))
+			return yErr(400, "bad-element", d.N.path(), "%s: %q is there twice", d.N.path(), strings.ReplaceAll(k, "\x00", ","))
 		}
 		seen[k] = true
 	}
