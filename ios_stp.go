@@ -113,15 +113,20 @@ func stpGlobalNodes() []*cliNode {
 		return func(b *iosB, t []string) error { f(b.mst(), atoi(t[3])); return nil }
 	}
 	num := func(t []string) *int { v := atoi(t[4]); return &v }
-	return []*cliNode{
-		kw("extend", "Spanning tree 802.1t extensions",
-			kw("system-id", "Bridge priorities carry the VLAN or instance; with mode rapid-pvst: one tree per VLAN").set(flag(func(s *STPConf) { s.ExtendSystemID = true }))),
-		kw("portfast", "Spanning tree portfast options",
+	portfast := func() []*cliNode {
+		return []*cliNode{
 			kw("default", "Enable portfast on every access port").set(flag(func(s *STPConf) { s.PortFastDefault = true })),
 			kw("bpduguard", "Portfast BPDU guard",
 				kw("default", "Enable BPDU guard on every portfast port").set(flag(func(s *STPConf) { s.BPDUGuardDefault = true }))),
 			kw("bpdufilter", "Portfast BPDU filter",
-				kw("default", "Send no BPDUs from portfast ports that hear none").set(flag(func(s *STPConf) { s.BPDUFilterDefault = true })))),
+				kw("default", "Send no BPDUs from portfast ports that hear none").set(flag(func(s *STPConf) { s.BPDUFilterDefault = true }))),
+		}
+	}
+	return []*cliNode{
+		kw("extend", "Spanning tree 802.1t extensions",
+			kw("system-id", "Bridge priorities carry the VLAN or instance; with mode rapid-pvst: one tree per VLAN").set(flag(func(s *STPConf) { s.ExtendSystemID = true }))),
+		kw("portfast", "Spanning tree portfast options",
+			append(portfast(), kw("edge", "Portfast edge options (IOS XE; the same as without the word)", portfast()...))...),
 		kw("loopguard", "Spanning tree loopguard options",
 			kw("default", "Enable loop guard on every port without another guard").set(flag(func(s *STPConf) { s.LoopGuardDefault = true }))),
 		kw("pathcost", "Spanning tree path cost options",
@@ -239,7 +244,9 @@ func stpIfNodes() []*cliNode {
 	return []*cliNode{
 		kw("portfast", "Enable an interface to move directly to forwarding on link up",
 			kw("disable", "Disable portfast for this interface").set(port(func(p *L2Port) { p.PortFast, p.PortFastOff = false, true })).key(2),
-			kw("edge", "Enable portfast (the same as portfast)").set(port(func(p *L2Port) { p.PortFast, p.PortFastOff = true, false })).key(2),
+			kw("edge", "Enable portfast (IOS XE; the same as portfast)",
+				kw("trunk", "Enable portfast on a trunk (the same as portfast)").set(port(func(p *L2Port) { p.PortFast, p.PortFastOff = true, false })).key(2),
+			).set(port(func(p *L2Port) { p.PortFast, p.PortFastOff = true, false })).key(2),
 			kw("trunk", "Enable portfast on a trunk (the same as portfast)").set(port(func(p *L2Port) { p.PortFast, p.PortFastOff = true, false })).key(2),
 		).set(port(func(p *L2Port) { p.PortFast, p.PortFastOff = true, false })).key(2),
 		kw("bpduguard", "Don't accept BPDUs on this interface",
@@ -531,10 +538,14 @@ func (s *cfgSession) stpEdit(canon []string, no bool) (handled bool, removed int
 	return true, removed, nil
 }
 
-// stpSpelling gives "portfast edge" and "portfast trunk" the form that is shown.
+// stpSpelling gives "portfast edge [trunk]", "portfast trunk" and the global "portfast edge
+// ... default" the form that is shown.
 func stpSpelling(mode string, t []string) []string {
-	if mode == modeIf && len(t) == 3 && t[0] == "spanning-tree" && t[1] == "portfast" && (t[2] == "edge" || t[2] == "trunk") {
+	if len(t) < 3 || t[0] != "spanning-tree" || t[1] != "portfast" || t[2] != "edge" && t[2] != "trunk" {
+		return t
+	}
+	if mode == modeIf {
 		return t[:2]
 	}
-	return t
+	return append(slices.Clone(t[:2]), t[3:]...)
 }

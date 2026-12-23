@@ -1,0 +1,27 @@
+hostname sw1
+router-id 192.0.2.1
+!
+vlan 10
+ name office
+!
+vlan 20
+!
+spanning-tree mode rstp
+spanning-tree priority 8192
+spanning-tree forward-time 10
+spanning-tree max-age 15
+!
+!
+interface eth1
+ switchport mode trunk
+ spanning-tree guard root
+ spanning-tree cost 200
+ spanning-tree port-priority 64
+!
+interface eth2
+ switchport mode access
+ switchport access vlan 10
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+end
