@@ -111,8 +111,9 @@ echo "== link loss forgets learned addresses =="
 ip -n h1 link set eth0 down
 sleep 3
 check "only the configured address is left on p1" sh -c '[ "$(bgprouter cli -c "show port-security address" | grep -c " p1$")" = 1 ]'
-ip -n h1 link set eth0 up
+# before the link is up: otherwise a frame with the old address may take the one free place
 ip -n h1 link set eth0 address 02:00:00:00:01:03
+ip -n h1 link set eth0 up
 ip neigh flush dev vlan10
 wait_for 10 "a new address is learned after the link returns" pingr h1
 cli_addr() { bgprouter cli -c "show port-security address"; }; cli_addr | sed "s/^/    /" # which addresses hold the places

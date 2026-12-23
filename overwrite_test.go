@@ -300,6 +300,7 @@ var overwriteRules = []struct{ match, why string }{
 	// one line with options: the second form replaces the first
 	{` / storm-control (broadcast level .* // .* / storm-control broadcast|multicast level .* // .* / storm-control multicast|unicast level .* // .* / storm-control unicast) level `, "one level per kind of traffic"},
 	{` / area \S+ nssa default-information-originate .* // .* / area \S+ nssa default-information-originate`, "one line"},
+	{` / area \S+ range 10\.9\.8\..* // .* / area \S+ range 10\.9\.8\.`, "one line per range"},
 	{` / isis password .* // .* / isis password `, "one password"},
 	{` / neighbor \S+ (fall-over )?bfd\b.* // .* / neighbor \S+ (fall-over )?bfd\b`, "one BFD line per neighbor"},
 	{` / neighbor \S+ remote-as \S+ // .* / neighbor \S+ interface (v6only )?remote-as `, "one remote AS per neighbor, also in the interface form"},

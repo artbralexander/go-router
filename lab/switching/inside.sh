@@ -282,9 +282,11 @@ wait_for 35 "it comes back after the recovery interval" sh -c 'ip link show w1 |
 conf r1 "interface w1" " no storm-control action shutdown" " no storm-control broadcast level"
 
 echo "== CDP against lldpd =="
-# in the VM image /run is empty after boot: the package made the directory at installation
+# the VM image has the package without what its scripts make: the user and the directory
+grep -q '^lldpd:' /etc/group || addgroup -S lldpd
+grep -q '^lldpd:' /etc/passwd || adduser -S -D -H -h /run/lldpd -G lldpd lldpd
 mkdir -p /run/lldpd && chown lldpd:lldpd /run/lldpd
-ip netns exec lp lldpd -cc -M 4 -u /tmp/lp.sock -S "lldpd host" >/dev/null 2>&1
+ip netns exec lp lldpd -cc -M 4 -u /tmp/lp.sock -S "lldpd host" >/tmp/lp.log 2>&1 || cat /tmp/lp.log
 conf r1 "cdp run" "cdp timer 5"
 conf r2 "cdp run"
 wait_for 40 "r1 sees lldpd" has r1 "show cdp neighbors x1 detail" "Port ID \(outgoing port\): eth0"
@@ -312,7 +314,7 @@ ip -n ph addr add 10.20.0.2/24 dev eth0.20
 ip -n ph link set eth0.20 up
 wait_for 10 "tagged traffic of the telephone reaches VLAN 20" ping4 ph 10.20.0.1
 conf r1 "lldp run"
-ip netns exec ph lldpd -M 3 -u /tmp/ph.sock >/dev/null 2>&1
+ip netns exec ph lldpd -M 3 -u /tmp/ph.sock >/tmp/ph.log 2>&1 || cat /tmp/ph.log
 wait_for 40 "LLDP-MED: lldpd learns the voice policy" sh -c "ip netns exec ph lldpcli -u /tmp/ph.sock show neighbors details | tee /tmp/med.out | grep -A20 'LLDP-MED' | grep -Eq 'VLAN( id)?: *20' || { cat /tmp/med.out; exit 1; }"
 check "... with priority 5 and DSCP 46" sh -c "grep -Eqi '(Priority|PCP): *(Voice|5)' /tmp/med.out && grep -q 'DSCP Value: *46' /tmp/med.out"
 check "r1 knows the endpoint's class" has r1 "show lldp neighbors detail" "Device type: Class III"
