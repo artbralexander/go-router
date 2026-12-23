@@ -30,11 +30,13 @@ check "show ip route eigrp: distance 90" has '^D.*172\.30\.9\.0/24 \[90/' on go 
 wait_for 30 "core: go's loopback in its kernel" has 'via 10.89.1.2' k4 core 10.88.0.2
 wait_for 30 "core: peer's loopback, through go" has 'via 10.89.1.2' k4 core 10.88.0.3
 wait_for 10 "ping core's 172.30.9.1 from peer's 10.88.0.3" docker exec eigrp-peer ping -c1 -W1 -I 10.88.0.3 172.30.9.1
-core "conf t" "interface dum0" "shutdown" >/dev/null 2>&1
-wait_for 20 "core's network goes down: withdrawn here" hasnt via k4 go 172.30.9.0/24
-core "conf t" "interface dum0" "no shutdown" >/dev/null 2>&1
+# Not by taking dum0 down: FRR 10.2.1 then drops the network itself but tells nobody
+# (only hellos on the wire).
+docker pause eigrp-core >/dev/null
+wait_for 25 "core frozen: its network goes with the hold time" hasnt via k4 go 172.30.9.0/24
+docker unpause eigrp-core >/dev/null
 wait_for 30 "and back" has via k4 go 172.30.9.0/24
-wait_for 1 "the neighbor stayed up meanwhile" sh -c 'docker exec eigrp-go bgprouter cli -c "show ip eigrp neighbors detail" | grep -qE "10.89.1.3 "'
+wait_for 1 "the neighbor is back" sh -c 'docker exec eigrp-go bgprouter cli -c "show ip eigrp neighbors detail" | grep -qE "10.89.1.3 "'
 
 echo "== bgprouter to bgprouter: classic, MD5 =="
 wait_for 30 "peer's 10.88.0.3 via eth1, the shorter link" has 'via 10.89.2.3 dev eth1' k4 go 10.88.0.3
@@ -57,6 +59,10 @@ conf peer "key chain KC" "key 1" "key-string side-secret"
 wait_for 40 "the right key" has 'via 10.89.2.3 dev eth1' k4 go 10.88.0.3
 
 echo "== summary, stub, filter =="
+# With core out of the way: FRR 10.2.1 answers a query for a route that it learned from the
+# querier with that old route instead of "unreachable", which makes a loop between the two.
+docker pause eigrp-core >/dev/null
+wait_for 25 "core frozen" hasnt '10\.89\.1\.3 ' on go "show ip eigrp neighbors"
 conf peer "interface eth1" "ip summary-address eigrp 100 10.88.32.0 255.255.240.0" "interface eth3" "ip summary-address eigrp 100 10.88.32.0 255.255.240.0"
 wait_for 10 "summary at go, without the route below it" sh -c 'docker exec eigrp-go ip route show 10.88.32.0/20 | grep -q via && ! docker exec eigrp-go ip route show 10.88.33.0/24 | grep -q via'
 check "discard route at peer" has 'blackhole 10.88.32.0/20' k4 peer
@@ -71,6 +77,8 @@ conf go "access-list 20 deny 10.88.33.0 0.0.0.255" "access-list 20 permit any" "
 wait_for 5 "distribute-list in" hasnt via k4 go 10.88.33.0/24
 conf go "router eigrp 100" "no distribute-list 20 in"
 wait_for 5 "and off" has via k4 go 10.88.33.0/24
+docker unpause eigrp-core >/dev/null
+wait_for 40 "core returns" has 'via 10.89.1.3' k4 go 172.30.9.0/24
 
 echo "== IPv6, named mode in VRF red =="
 wait_for 30 "IPv6: peer's 2001:db8:88::3 via its link-local address" has 'via fe80::.* dev eth1' k6 go 2001:db8:88::3

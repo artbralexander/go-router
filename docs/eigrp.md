@@ -186,3 +186,9 @@ IPv6, no named mode, no wide metrics, ignores external routes it receives, does 
 queries for prefixes it does not know (the adjacency is reset when that lasts longer than
 the active time), and its digests of updates differ from those of IOS. bgprouter has not been
 tested against a real Cisco router.
+
+Two faults of FRR 10.2.1, seen on the wire in the lab, matter where its eigrpd runs next to
+bgprouter. It does not tell its neighbors when one of its own networks goes down, so
+the route stays until the adjacency ends. And it answers a query for a route that it learned
+from the querier with that old route instead of "unreachable", so a prefix that is withdrawn
+can loop between the two routers until the adjacency is reset (`clear ip eigrp neighbors`).
