@@ -168,8 +168,10 @@ recover() {
   wait_for 120 "$1: session with fb back" est 10.97.2.3
   wait_for 120 "$1: traffic via fb again" sh -c "[ \$(docker exec bx-go ip route show proto bgp | grep '/26 via 10.97.2.3' | wc -l) -ge $PREFIXES ]"
 }
-wait_for 20 "fa reaches the prefixes" docker exec bx-fa ping -I 10.98.0.1 -c 3 -i 0.2 -W 1 10.79.0.1
+wait_for 20 "fa reaches the prefixes" docker exec bx-fa ping -I 10.98.0.1 -c 3 -i 0.2 -W 1 10.60.0.1
 declare -A R
+base=$(loss 5 true)
+check "all 16 flows arrive when nothing fails (longest outage ${base%% *} ms)" [ "${base%% *}" -lt 200 ]
 for mode in today install; do
   [ $mode = install ] && goconf "router bgp 65000" "address-family ipv4 unicast" "bgp additional-paths install"
   [ $mode = install ] && wait_for 60 "backup in the routing table" gosays "show ip route 10.60.0.0/26" "Backup via 10.97.3.3"
