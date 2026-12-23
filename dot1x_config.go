@@ -302,14 +302,19 @@ func (p *Dot1xPort) validate(c *Config) error {
 	if m := c.MPLS; m != nil && slices.Contains(m.Interfaces, name) || slices.Contains(c.MPLSBGPForwarding, name) {
 		return fmt.Errorf("authentication port-control: not on an MPLS interface")
 	}
-	if !dot1xSwitched(c, name) && (p.GuestVLAN != 0 || p.FailVLAN != 0 || p.CriticalVLAN != 0) {
-		return fmt.Errorf("guest, auth-fail and critical VLANs need \"switchport mode access\"")
+	if p.GuestVLAN != 0 || p.FailVLAN != 0 || p.CriticalVLAN != 0 {
+		if !dot1xSwitched(c, name) {
+			return fmt.Errorf("guest, auth-fail and critical VLANs need \"switchport mode access\"")
+		}
+		if c.L2.port(name).pvlan() {
+			return fmt.Errorf("guest, auth-fail and critical VLANs: not on a private VLAN port, which stays in its VLAN")
+		}
 	}
 	return nil
 }
 
 // dot1xSwitched tells whether a port is an access port of the switch, the only kind
-// whose VLAN can change.
+// whose VLAN can change; private VLAN ports are access ports that keep theirs.
 func dot1xSwitched(c *Config, name string) bool {
 	l := c.L2.port(name)
 	return l != nil && l.isSwitchport() && l.Mode != "trunk"
@@ -325,6 +330,9 @@ func dot1xVLANID(c *Config, s string) (int, error) {
 	if l := c.L2; l != nil {
 		for _, v := range l.VLANs {
 			if v.ID == id || id == 0 && v.Name != "" && v.Name == s {
+				if v.Private != "" { // an access port in it would reach everybody
+					return 0, fmt.Errorf("VLAN %q is a private VLAN, for ports in a private-vlan mode only", s)
+				}
 				return v.ID, nil
 			}
 		}

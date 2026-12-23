@@ -38,7 +38,8 @@ func bgpFixed(c *BGPConfig) string {
 	x.ASPAValidate, x.ASPARejectInvalid = false, false // aspa.go
 	// resolved into each neighbor's families (bgp_af.go)
 	x.DefaultIPv4Unicast = nil
-	x.SessionTemplates, x.PolicyTemplates = nil, nil // resolved into each neighbor (bgp_template.go)
+	x.SessionTemplates, x.PolicyTemplates = nil, nil                                                      // resolved into each neighbor (bgp_template.go)
+	x.AFOptions, x.Backdoor, x.SuppressFIBPending, x.AIGPIgnore, x.SlowPeer = nil, nil, false, false, nil // extrasChanged
 	b, _ := json.Marshal(&x)
 	return string(b)
 }
@@ -62,6 +63,7 @@ func neighborPolicy(n NeighborConfig) NeighborConfig {
 	n.ShutdownMessage = ""                     // bgp_shutdown_msg.go: only sent when the neighbor goes down
 	n.InheritSession, n.InheritPolicy = "", "" // what they bring is compared (bgp_template.go)
 	n = neighborOutOnly(n, NeighborConfig{})
+	n.AFOptions = orfOnly(n.AFOptions) // bgp_afopts.go: only the filters are a capability
 	return n
 }
 
@@ -76,6 +78,8 @@ func neighborOutOnly(dst, src NeighborConfig) NeighborConfig {
 func setOutOnly(dst *NeighborConfig, src NeighborConfig) {
 	dst.NextHopSelf, dst.NextHopSelfAll, dst.NextHopUnchanged = src.NextHopSelf, src.NextHopSelfAll, src.NextHopUnchanged
 	dst.ASOverride, dst.RemovePrivateAS = src.ASOverride, src.RemovePrivateAS
+	dst.AFOptions = outOnlyAFOptions(dst.AFOptions, src.AFOptions) // bgp_afopts.go
+	dst.SlowPeer = src.SlowPeer                                    // bgp_slowpeer.go
 }
 
 // setPeerPolicy copies a neighbor's policy settings (those neighborPolicy clears)
@@ -89,6 +93,7 @@ func setPeerPolicy(c *NeighborConfig, n NeighborConfig) {
 	c.SoftReconfigIn = n.SoftReconfigIn
 	c.AdvertiseMap, c.ConditionMap, c.ConditionType = n.AdvertiseMap, n.ConditionMap, n.ConditionType
 	setOutOnly(c, n)
+	c.AFOptions = n.AFOptions // bgp_afopts.go
 }
 
 func effectiveNeighbors(c *BGPConfig) map[netip.Addr]NeighborConfig {
@@ -141,6 +146,8 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 	c.AlwaysCompareMED, c.DeterministicMED, c.ASPathIgnore = cfg.AlwaysCompareMED, cfg.DeterministicMED, cfg.ASPathIgnore
 	c.ASPathMultipathRelax, c.CompareRouterID, c.MEDMissingAsWorst = cfg.ASPathMultipathRelax, cfg.CompareRouterID, cfg.MEDMissingAsWorst
 	c.Distance = cfg.Distance
+	c.AFOptions, c.Backdoor, c.SuppressFIBPending = cfg.AFOptions, cfg.Backdoor, cfg.SuppressFIBPending // extrasChanged
+	c.AIGPIgnore, c.SlowPeer = cfg.AIGPIgnore, cfg.SlowPeer
 	c.DefaultIPv4Unicast = cfg.DefaultIPv4Unicast
 	c.NoFastExternalFallover = cfg.NoFastExternalFallover // bgp_fallover.go
 	c.NoRTFilter = cfg.NoRTFilter                         // the filter follows at the end (bgp_labels.go)
@@ -228,7 +235,8 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 			b.recompute(n)
 		}
 	}
-	b.updateRTFilter() // route reflector clients or the filter setting may have changed
+	b.extrasChanged(&old, cfg) // bgp_afopts.go
+	b.updateRTFilter()         // route reflector clients or the filter setting may have changed
 	b.mu.Unlock()
 	select {
 	case b.redistKick <- struct{}{}:
@@ -255,7 +263,7 @@ func (b *BGP) updateNetworks(old, cfg *BGPConfig, policyChanged bool) {
 		delete(b.networks, p)
 		delete(b.netRM, p)
 		if r, ok := b.redist[p]; ok {
-			b.originate(prefixNLRI(p), &pathAttrs{Origin: originIncomplete, MED: r.Metric, HasMED: true}, cfg.RedistRouteMap[r.Proto])
+			b.originate(prefixNLRI(p), &pathAttrs{Origin: originIncomplete, MED: r.Metric, HasMED: true, ospf: r.ospfOrigin()}, cfg.RedistRouteMap[r.Proto])
 		} else {
 			b.removePath(prefixNLRI(p), nil)
 		}
@@ -275,7 +283,7 @@ func (b *BGP) updateNetworks(old, cfg *BGPConfig, policyChanged bool) {
 	if !maps.Equal(old.RedistRouteMap, cfg.RedistRouteMap) {
 		for p, r := range b.redist {
 			if !b.networks[p] {
-				b.originate(prefixNLRI(p), &pathAttrs{Origin: originIncomplete, MED: r.Metric, HasMED: true}, cfg.RedistRouteMap[r.Proto])
+				b.originate(prefixNLRI(p), &pathAttrs{Origin: originIncomplete, MED: r.Metric, HasMED: true, ospf: r.ospfOrigin()}, cfg.RedistRouteMap[r.Proto])
 			}
 		}
 	}

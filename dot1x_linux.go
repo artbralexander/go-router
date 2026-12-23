@@ -86,7 +86,7 @@ func (k *dot1xKernel) Attach(port string) error {
 		return errors.New("no such interface")
 	}
 	for i, h := range dot1xHooks {
-		if err := tcAttachAt(k.nl, h.parent, idx, k.prog[i], h.name, dot1xTCPrio, syscall.ETH_P_ALL); err != nil {
+		if err := l2tcAttachAt(k.nl, idx, h.parent, k.prog[i], h.name, dot1xTCPrio, syscall.ETH_P_ALL); err != nil {
 			return err
 		}
 	}
@@ -96,7 +96,7 @@ func (k *dot1xKernel) Attach(port string) error {
 func (k *dot1xKernel) Attached(port string) bool {
 	idx := k.Index(port)
 	for _, h := range dot1xHooks {
-		if idx == 0 || !tcHasAt(k.nl, h.parent, idx, h.name) {
+		if idx == 0 || !l2tcHasAt(k.nl, idx, h.parent, h.name) {
 			return false
 		}
 	}
@@ -111,7 +111,7 @@ func (k *dot1xKernel) Detach(port string) {
 
 func dot1xDetach(nl *nlSock, port string, idx int) {
 	for _, h := range dot1xHooks {
-		if err := tcDetachAt(nl, h.parent, idx, h.name); err != nil && !errors.Is(err, syscall.ENODEV) {
+		if err := l2tcDetachAt(nl, idx, h.parent, h.name); err != nil && !errors.Is(err, syscall.ENODEV) {
 			slog.Warn("dot1x: removing the classifier failed", "interface", port, "err", err)
 		}
 	}
@@ -143,7 +143,7 @@ func dot1xCleanup(nl *nlSock, keep map[string]bool) (found bool) {
 			continue
 		}
 		for _, h := range dot1xHooks {
-			if tcHasAt(nl, h.parent, i.Index, h.name) {
+			if l2tcHasAt(nl, i.Index, h.parent, h.name) {
 				dot1xDetach(nl, i.Name, i.Index)
 				found = true
 				break

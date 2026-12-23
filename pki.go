@@ -81,11 +81,16 @@ type TrustPoint struct {
 	// CAs that verify peers (base64 DER, rendered in hex as on IOS).
 	Certificate    string   `json:"certificate,omitempty"`
 	CACertificates []string `json:"ca_certificates,omitempty"`
+	// Revocation of the certificates of peers (pki_revoke.go): crl, ocsp, none, in the
+	// order they are tried. Empty: not checked.
+	Revocation []string `json:"revocation_check,omitempty"`
+	CRLURL     string   `json:"crl_url,omitempty"`  // instead of those in the certificates
+	OCSPURL    string   `json:"ocsp_url,omitempty"` // likewise
 	// ACME: the server and account, when the router renews by itself (percent of the
 	// certificate's lifetime, 0: never) and how it reaches the server.
 	ACME        *ACMEConfig `json:"acme,omitempty"`
 	AutoEnroll  int         `json:"auto_enroll,omitempty"`
-	VRF         string      `json:"vrf,omitempty"`
+	VRF         string      `json:"vrf,omitempty"` // to reach the server, and to fetch CRLs and OCSP answers in
 	SourceIface string      `json:"source_interface,omitempty"`
 }
 
@@ -310,6 +315,9 @@ func validateTrustPoint(c *Config, tp TrustPoint) error {
 		if _, err := parseSubject(tp.SubjectName); err != nil {
 			return err
 		}
+	}
+	if err := tp.validateRevocation(); err != nil {
+		return err
 	}
 	for _, s := range tp.SubjectAltNames {
 		if !validSAN(s) {
@@ -892,6 +900,7 @@ func pkiSyslogTLS(cfg *tls.Config, name string, now time.Time) (*tls.Config, err
 		return nil, err
 	}
 	cfg.RootCAs = roots
+	pkiRevokeTLS(cfg, name)
 	tp, _, _ := pkiLookup(name)
 	if tp.Certificate != "" {
 		cert, err := pkiTLSCertificate(name, now)

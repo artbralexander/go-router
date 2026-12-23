@@ -37,18 +37,15 @@ func applyL2(cfg *Config) error {
 		}
 		return nil
 	}
-	if l := cfg.L2; l != nil && l.STP != nil && l.STP.Mode == "rstp" {
-		if err := ensureBridgeSTPHelper(); err != nil {
-			slog.Warn("rstp: cannot install the bridge-stp helper", "proto", "stp", "err", err)
-		}
-	}
 	l2Mu.Lock()
 	defer l2Mu.Unlock()
+	stpBeforeL2(cfg)
+	defer stpAfterL2(cfg)
 	return applyL2With(cfg, execRunner)
 }
 
 func applyL2With(cfg *Config, run l2Runner) error {
-	dot1xL2.Lock() // port access control changes VLANs too (dot1x_ports.go)
+	dot1xL2.Lock() // port access control changes VLANs, errdisable.go links
 	defer dot1xL2.Unlock()
 	st, err := readL2State(run)
 	if err != nil {
@@ -68,11 +65,18 @@ func applyL2With(cfg *Config, run l2Runner) error {
 }
 
 // planL2Held is planL2 with what is decided while the router runs: the VLANs of authorized
-// hosts, and the ports that must stay down. The caller holds dot1xL2 until the commands
-// have run.
+// hosts, the private VLAN ports that are guarded, and the ports that must stay down. The
+// caller holds dot1xL2 until the commands have run.
 func planL2Held(cfg *Config, st l2State, index func(string) int) ([]l2Cmd, error) {
 	cfg = dot1xOverlay(cfg)
-	st.Held = dot1xHeld(cfg, index, mhHeld(cfg))
+	st.Held, st.Fenced = dot1xHeld(cfg, index, mhHeld(cfg)), pvlanFence.get()
+	for p := range errDisabled.held() { // errdisable.go
+		if st.Held == nil {
+			st.Held = map[string]bool{}
+		}
+		st.Held[p] = true
+	}
+	st.UserSTPRefused = stpUserRefused()
 	return planL2(cfg, st)
 }
 
@@ -148,6 +152,7 @@ func parseIPLinks(b []byte) (map[string]l2Link, error) {
 				SysMAC   string   `json:"ad_actor_system"`
 				Snoop    *int     `json:"mcast_snooping"`
 				Querier  int      `json:"mcast_querier"`
+				STP      int      `json:"stp_state"`
 			} `json:"info_data"`
 		} `json:"linkinfo"`
 		Link string `json:"link"`
@@ -162,7 +167,8 @@ func parseIPLinks(b []byte) (map[string]l2Link, error) {
 			VLAN: r.LinkInfo.Data.VLANID, Parent: r.Link, Proto: r.LinkInfo.Data.Protocol,
 			MIIMon: r.LinkInfo.Data.MIIMon, ARPInterval: r.LinkInfo.Data.ARPInt, ARPTargets: r.LinkInfo.Data.ARPTgt,
 			MinLinks: r.LinkInfo.Data.MinLinks, Primary: r.LinkInfo.Data.Primary, SysPrio: r.LinkInfo.Data.SysPrio, SysMAC: r.LinkInfo.Data.SysMAC,
-			SnoopOff: r.LinkInfo.Data.Snoop != nil && *r.LinkInfo.Data.Snoop == 0, Querier: r.LinkInfo.Data.Querier == 1}
+			SnoopOff: r.LinkInfo.Data.Snoop != nil && *r.LinkInfo.Data.Snoop == 0, Querier: r.LinkInfo.Data.Querier == 1,
+			STP: r.LinkInfo.Data.STP}
 	}
 	return out, nil
 }

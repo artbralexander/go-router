@@ -15,7 +15,12 @@ var dot1xRT = newDot1x(openDot1xBackend, newDot1xClient(func() *aaaEngine { retu
 
 var dynAuthorRT atomic.Pointer[dynAuthor]
 
-func init() { dot1xRT.relearn = lanGuardRT.reapply }
+func init() {
+	dot1xRT.relearn = lanGuardRT.reapply
+	errDisabled.mayUp = func(name string) bool { return dot1xRT.mayUp(name, sysfsIfindex(name)) }
+	errDisabled.onRecover(errDot1x, dot1xRT.recovered)
+	errDisabled.onRecover(errCoA, dot1xRT.recovered)
+}
 
 // dot1xSpec is what the ports depend on: their own settings, and what a RADIUS server
 // may name (VLANs, access lists).

@@ -32,16 +32,17 @@ func consistencyCorpus(t *testing.T) map[string]*Config {
 		"mwan": mwanBase + mwanUplinks, "systemTestConfig": systemTestConfig, "dhcpIOSText": dhcpIOSText,
 		"dnsFullIOS": dnsFullIOS, "natForwards": "router-id 1.1.1.1\n" + natForwards, "pbrIOS": pbrIOS, "trackIOS": trackIOS,
 		"tunnelModesIOS": tunnelModesIOS, "ifaceIOS": ifaceIOS, "ogIOS": ogIOS,
-		"addrListIOS": addrListIOS,                              // address lists from URLs (addrlist_test.go)
-		"dnsBlockIOS": dnsBlockIOS,                              // DNS blocklists (dns_block_test.go)
-		"waveBIOS":    waveBIOS,                                 // tunnels area, wave B
-		"eemIOS":      eemIOS,                                   // event manager (eem_test.go)
-		"ipsec":       ipsecTestConfig,                          // IPsec (ipsec_config_test.go)
-		"igpVRFText":  igpVRFText,                               // IGP instances in VRFs (igp_vrf_test.go)
-		"guardAll":    guardL2Text + guardAllText,               // LAN guard (languard_test.go)
-		"callHomeIOS": callHomeIOS,                              // alerts (callhome_test.go)
-		"historyIOS":  historyIOS,                               // history graphs (history_test.go)
-		"dot1xIOS":    "router-id 192.0.2.254\n" + dot1xIOSText, // port access control (dot1x_config_test.go)
+		"addrListIOS":  addrListIOS,                              // address lists from URLs (addrlist_test.go)
+		"dnsBlockIOS":  dnsBlockIOS,                              // DNS blocklists (dns_block_test.go)
+		"waveBIOS":     waveBIOS,                                 // tunnels area, wave B
+		"eemIOS":       eemIOS,                                   // event manager (eem_test.go)
+		"ipsec":        ipsecTestConfig,                          // IPsec (ipsec_config_test.go)
+		"igpVRFText":   igpVRFText,                               // IGP instances in VRFs (igp_vrf_test.go)
+		"guardAll":     guardL2Text + guardAllText,               // LAN guard (languard_test.go)
+		"callHomeIOS":  callHomeIOS,                              // alerts (callhome_test.go)
+		"historyIOS":   historyIOS,                               // history graphs (history_test.go)
+		"bgpExtrasIOS": bgpExtrasIOS,                             // BGP options per address family (bgp_extras_test.go)
+		"dot1xIOS":     "router-id 192.0.2.254\n" + dot1xIOSText, // port access control (dot1x_config_test.go)
 	} {
 		if cfg, err := parseIOS(text); err == nil {
 			out[name] = cfg

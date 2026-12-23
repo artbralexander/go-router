@@ -105,6 +105,17 @@ type vmRun struct {
 	vlanPresent bool
 	vlanTCI     uint16
 	vlanProto   uint16 // network order as the kernel keeps it
+	tcIndex     uint32
+	noClone     bool // bpf_clone_redirect fails
+}
+
+// vmClone is a copy bpf_clone_redirect sent.
+type vmClone struct {
+	ifindex     int
+	frame       []byte
+	vlanPresent bool
+	vlanTCI     uint16
+	tcIndex     uint32
 }
 
 type vmResult struct {
@@ -113,6 +124,11 @@ type vmResult struct {
 	redirect int    // the device bpf_redirect named
 	toHost   bool   // bpf_skb_change_type made it a packet for this host
 	vlanPop  bool   // bpf_skb_vlan_pop removed the accelerated tag
+	// the accelerated tag and skb->tc_index as the program left them
+	vlanPresent bool
+	vlanTCI     uint16
+	tcIndex     uint32
+	clones      []vmClone
 }
 
 type vmInsn struct {
@@ -142,7 +158,7 @@ func (vm *bpfVM) runXDP(code []byte, frame []byte) (uint64, error) {
 // that uses one fails here as the verifier would refuse it.
 func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 	const headroom = 256
-	var res vmResult
+	res := vmResult{vlanPresent: in.vlanPresent, vlanTCI: in.vlanTCI, tcIndex: in.tcIndex}
 	vm.steps = 0
 	buf := make([]byte, headroom+len(in.frame))
 	copy(buf[headroom:], in.frame)
@@ -180,15 +196,19 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 				case 40:
 					return vmVal{n: uint64(in.ifindex)}, nil
 				case 20:
-					return vmVal{n: uint64(b2i(in.vlanPresent && !res.vlanPop))}, nil
+					return vmVal{n: uint64(b2i(res.vlanPresent))}, nil
 				case 24:
-					return vmVal{n: uint64(in.vlanTCI)}, nil
+					return vmVal{n: uint64(res.vlanTCI)}, nil
 				case 28:
 					return vmVal{n: uint64(in.vlanProto)}, nil
+				case 44:
+					return vmVal{n: uint64(res.tcIndex)}, nil
 				case 76:
 					return vmVal{mem: pkt}, nil
 				case 80:
 					return vmVal{mem: pkt, off: int64(len(pkt.b))}, nil
+				case 164:
+					return vmVal{n: uint64(3 * b2i(in.gso))}, nil
 				case 176:
 					if in.gso {
 						return vmVal{n: 1400}, nil
@@ -210,6 +230,9 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 		if at < 0 || at+int64(size) > int64(len(p.mem.b)) {
 			return vmVal{}, fmt.Errorf("%s load at %d+%d out of bounds (%d)", p.mem.name, at, size, len(p.mem.b))
 		}
+		if p.mem.ptrs != nil && at%int64(size) != 0 { // the stack: the verifier refuses it
+			return vmVal{}, fmt.Errorf("misaligned stack load at %d+%d", at, size)
+		}
 		if size == 8 && p.mem.ptrs != nil {
 			if v, ok := p.mem.ptrs[at]; ok {
 				return v, nil
@@ -230,12 +253,19 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 		return vmVal{n: v}, nil
 	}
 	store := func(p vmVal, off int16, size int, v vmVal) error {
+		if p.mem == ctx && in.tc && p.off+int64(off) == 44 && size == 4 && v.mem == nil {
+			res.tcIndex = uint32(uint16(v.n)) // skb->tc_index has 16 bits
+			return nil
+		}
 		if p.mem == nil || p.mem == ctx {
 			return fmt.Errorf("store to %v", p.mem)
 		}
 		at := p.off + int64(off)
 		if at < 0 || at+int64(size) > int64(len(p.mem.b)) {
 			return fmt.Errorf("%s store at %d+%d out of bounds", p.mem.name, at, size)
+		}
+		if p.mem.ptrs != nil && at%int64(size) != 0 {
+			return fmt.Errorf("misaligned stack store at %d+%d", at, size)
 		}
 		if p.mem.ptrs != nil {
 			for k := range p.mem.ptrs {
@@ -448,9 +478,30 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 					if !in.tc || r[1].mem != ctx {
 						return res, fmt.Errorf("pc %d: bpf_skb_vlan_pop", pc)
 					}
-					res.vlanPop = true
+					res.vlanPop, res.vlanPresent, res.vlanTCI = true, false, 0
 					newHead(0)
 					clobber(vmVal{})
+					continue
+				case fnSkbVlanPush:
+					if !in.tc || r[1].mem != ctx || res.vlanPresent {
+						return res, fmt.Errorf("pc %d: bpf_skb_vlan_push", pc)
+					}
+					res.vlanPresent, res.vlanTCI = true, uint16(r[3].n)
+					in.vlanProto = uint16(r[2].n)
+					newHead(0)
+					clobber(vmVal{})
+					continue
+				case fnCloneRedirect:
+					if !in.tc || r[1].mem != ctx {
+						return res, fmt.Errorf("pc %d: bpf_clone_redirect", pc)
+					}
+					v := uint64(1<<64 - 90)
+					if !in.noClone {
+						v = 0
+						res.clones = append(res.clones, vmClone{int(r[2].n), bytes.Clone(pkt.b), res.vlanPresent, res.vlanTCI, res.tcIndex})
+					}
+					newHead(0)
+					clobber(vmVal{n: v})
 					continue
 				case fnSkbLoadBytes, fnSkbStoreBytes:
 					// (skb, offset, buffer, length[, flags]): the buffer is on the stack
@@ -475,6 +526,38 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 							copy(pkt.b[off:off+n], p.mem.b[p.off:p.off+n])
 							newHead(0) // packet pointers are invalid after a store
 						}
+					}
+					clobber(vmVal{n: v})
+					continue
+				case fnL3CsumReplace, fnL4CsumReplace:
+					// (skb, offset, from, to, flags): from and to are 2 or 4 bytes of the packet
+					off, n := int64(r[2].n), int(r[5].n&15)
+					if !in.tc || r[1].mem != ctx || n != 2 && n != 4 || i.imm == fnL3CsumReplace && r[5].n>>4 != 0 {
+						return res, fmt.Errorf("pc %d: checksum helper %d", pc, i.imm)
+					}
+					v := uint64(1<<64 - 14)
+					if off >= 0 && off+2 <= int64(len(pkt.b)) {
+						v = 0
+						ck := pkt.b[off : off+2]
+						mangled0 := i.imm == fnL4CsumReplace && r[5].n&bpfFMangled0 != 0
+						if !mangled0 || ck[0]|ck[1] != 0 {
+							var from, to [4]byte
+							binary.LittleEndian.PutUint32(from[:], uint32(r[3].n))
+							binary.LittleEndian.PutUint32(to[:], uint32(r[4].n))
+							sum := uint32(^binary.BigEndian.Uint16(ck))
+							for k := 0; k < n; k += 2 {
+								sum += uint32(^binary.BigEndian.Uint16(from[k:])) + uint32(binary.BigEndian.Uint16(to[k:]))
+							}
+							for sum>>16 != 0 {
+								sum = sum&0xffff + sum>>16
+							}
+							out := ^uint16(sum)
+							if mangled0 && out == 0 {
+								out = 0xffff
+							}
+							binary.BigEndian.PutUint16(ck, out)
+						}
+						newHead(0)
 					}
 					clobber(vmVal{n: v})
 					continue

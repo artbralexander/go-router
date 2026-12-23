@@ -357,8 +357,12 @@ func TestOSPFGracefulRestart(t *testing.T) {
 				labIf{seg: "s", addr: "10.0.0.1/24", cost: 10, bcast: tc.bcast}, labIf{addr: "10.1.1.1/32", loop: true})
 			var during atomic.Bool
 			go func() { // r1b computes no routes before the restart ends
-				for r1b.Status().GR.Restarting {
-					if len(r1b.Status().Routes) > 0 {
+				for {
+					st := r1b.Status() // one snapshot: the restart may end between two
+					if !st.GR.Restarting {
+						return
+					}
+					if len(st.Routes) > 0 {
 						during.Store(true)
 					}
 					time.Sleep(20 * time.Millisecond)
@@ -513,4 +517,83 @@ func TestOSPF6GracefulRestart(t *testing.T) {
 	if n := lost.Load(); n != 0 {
 		t.Errorf("r2 lost r1's loopback %d times", n)
 	}
+}
+
+// The restarting DR waits for every router of its network LSA, also for one whose first
+// hello has not come yet when the others are full again.
+func TestOSPFGracefulRestartDRWaitsForAll(t *testing.T) {
+	t.Parallel()
+	// check hides each neighbor in turn from the instance, whose lock is held
+	check := func(t *testing.T, reformed func() bool, hide func(rid uint32) (back func())) {
+		t.Helper()
+		if !reformed() {
+			t.Fatal("every neighbor is full, but the restart goes on")
+		}
+		for _, rid := range []uint32{0x01010101, 0x02020202} {
+			back := hide(rid)
+			if reformed() {
+				t.Errorf("restart over without %s", u32ToAddr(rid))
+			}
+			back()
+		}
+	}
+	t.Run("ospf", func(t *testing.T) {
+		t.Parallel()
+		l := newOSPFLab(t)
+		mk := func(n string) *OSPF {
+			return l.router("r"+n, n+"."+n+"."+n+"."+n, OSPFConfig{}, labIf{seg: "s", addr: "10.0.0." + n + "/24", cost: 10, bcast: true})
+		}
+		r := []*OSPF{mk("1"), mk("2"), mk("3")}
+		dr := r[2]
+		eventually(t, 30*time.Second, "r3 DR with two full neighbors", func() bool {
+			st := dr.Status()
+			return len(st.Neighbors) == 2 && st.Neighbors[0].State == "Full" && st.Neighbors[1].State == "Full" && st.Interfaces[0].State == "DR"
+		})
+		netLSA := func() bool {
+			i := dr.ifaces[0]
+			x := dr.lsdb[lsaKey{lsaNetwork, addrToU32(i.ifc.Addr), dr.rid, 0}]
+			return x != nil && len(x.body()) == 4+3*4
+		}
+		eventually(t, 10*time.Second, "network LSA", func() bool { dr.mu.Lock(); defer dr.mu.Unlock(); return netLSA() })
+		dr.mu.Lock()
+		defer dr.mu.Unlock()
+		i := dr.ifaces[0]
+		check(t, func() bool { return dr.grReformed(time.Now()) }, func(rid uint32) func() {
+			for a, n := range i.nbrs {
+				if n.rid == rid {
+					delete(i.nbrs, a)
+					return func() { i.nbrs[a] = n }
+				}
+			}
+			t.Fatal("no neighbor")
+			return nil
+		})
+	})
+	t.Run("ospfv3", func(t *testing.T) {
+		t.Parallel()
+		l := newOSPF6Lab(t)
+		mk := func(n string) *OSPF6 {
+			return l.router("r"+n, n+"."+n+"."+n+"."+n, OSPF6Config{}, labIf6{seg: "s", addr: "2001:db8:12::" + n + "/64", ll: "fe80::" + n, cost: 10, bcast: true})
+		}
+		r := []*OSPF6{mk("1"), mk("2"), mk("3")}
+		dr := r[2]
+		eventually(t, 30*time.Second, "r3 DR with two full neighbors", func() bool {
+			st := dr.Status()
+			return len(st.Neighbors) == 2 && st.Neighbors[0].State == "Full" && st.Neighbors[1].State == "Full" && st.Interfaces[0].State == "DR"
+		})
+		eventually(t, 10*time.Second, "network LSA", func() bool {
+			dr.mu.Lock()
+			defer dr.mu.Unlock()
+			x := dr.lsdb[lsa6Key{lsa6Network, dr.ifaces[0].id, dr.rid, 0}]
+			return x != nil && len(x.body()) == 4+3*4
+		})
+		dr.mu.Lock()
+		defer dr.mu.Unlock()
+		i := dr.ifaces[0]
+		check(t, func() bool { return dr.grReformed(time.Now()) }, func(rid uint32) func() {
+			n := i.nbrs[rid]
+			delete(i.nbrs, rid)
+			return func() { i.nbrs[rid] = n }
+		})
+	})
 }

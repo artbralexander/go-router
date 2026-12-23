@@ -121,7 +121,7 @@ var csRules = map[string]string{
 	"firewall": "firewall", "zone": "firewall", "zone-pair": "firewall", "parameter-map": "firewall",
 	"class-map type": "firewall", "policy-map type": "firewall", "ip conntrack": "firewall", "ipv6 conntrack": "firewall",
 	"ip nat": "nat", "nat": "nat", "nat64": "nat", "nat66": "nat",
-	"class-map": "qos", "policy-map": "qos",
+	"class-map": "qos", "policy-map": "qos", "control-plane": "qos",
 	"route-map": "policy", "ip prefix-list": "policy", "ipv6 prefix-list": "policy", "bgp": "policy",
 	"ip local policy": "policy", "ipv6 local policy": "policy", "ip policy": "policy",
 	"ip dhcp": "dhcp", "ipv6 dhcp": "dhcp", "ipv6 dhcp-relay": "dhcp", "ip forward-protocol": "dhcp",
@@ -143,7 +143,7 @@ var csRules = map[string]string{
 
 	"hostname": "identity", "router-id": "identity", "api": "identity", "service": "identity", "configuration": "identity",
 	"interface": "interfaces", "vlan": "interfaces", "bridge": "interfaces", "spanning-tree": "interfaces",
-	"port-channel": "interfaces", "lacp": "interfaces", "lldp": "interfaces", "mac": "interfaces", "arp": "interfaces",
+	"port-channel": "interfaces", "lacp": "interfaces", "lldp": "interfaces", "monitor": "interfaces", "errdisable": "interfaces", "cdp": "interfaces", "udld": "interfaces", "mac": "interfaces", "arp": "interfaces",
 	// the LAN guard goes with the trust of each router's own ports
 	"ip dhcp snooping": "interfaces", "ip arp": "interfaces", "ip source": "interfaces", "ipv6 nd": "interfaces",
 	"ipv6 source-guard": "interfaces", "ipv6 dhcp guard": "interfaces", "ipv6 snooping": "interfaces", "first-hop-security": "interfaces", "dot1x": "interfaces",

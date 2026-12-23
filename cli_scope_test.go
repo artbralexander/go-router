@@ -35,6 +35,13 @@ func TestCLIModeScope(t *testing.T) {
 	// these exist globally: they must not run there instead
 	refused("a system loopback interface", "interface lo", "mpls ip")
 	refused("a virtual interface", "interface loop0", "lldp transmit")
+	// Linux has a virtual mirror of a VPP port, which is a real port whatever its name
+	tree := parseCfgTree("dataplane vpp\n port wan af-packet veth1\ninterface wan\ninterface loop0\n")
+	for i, want := range map[int]string{1: "physical", 2: "virtual"} {
+		if got := (&cfgSession{c: e.c, tree: tree}).interfaceKind(tree[i]); got != want {
+			t.Errorf("%s is %q, want %q", tree[i].text, got, want)
+		}
+	}
 
 	refused("the IPv4 address family", "router bgp 65000", "address-family ipv4 unicast", "network 2001:db8::/64")
 	refused("the IPv6 address family", "router bgp 65000", "address-family ipv6 unicast", "network 10.0.0.0/8")

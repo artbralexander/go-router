@@ -141,10 +141,11 @@ func (r *Router) applyIface(c *Config, dp vrfDataplane, name string, w appliedIf
 	return nil
 }
 
-// mayRaise tells whether an interface may be brought up: not one that is shut, nor one that
-// port access control has not closed yet, which it brings up itself (dot1xHeld).
+// mayRaise tells whether an interface may be brought up: not one that is shut or
+// err-disabled, nor one that port access control has not closed yet, which it brings up
+// itself (dot1xHeld).
 func (r *Router) mayRaise(c *Config, name string) bool {
-	return !c.ifaceShutdown(name) && !dot1xHeld(c, func(port string) int { return r.st.links()[port] }, nil)[name]
+	return !c.ifaceShutdown(name) && !errDisabled.held()[name] && !dot1xHeld(c, func(port string) int { return r.st.links()[port] }, nil)[name]
 }
 
 func (r *Router) vrfDPIfNeeded(want map[string]appliedIface) (vrfDataplane, error) {
@@ -165,6 +166,8 @@ type staticState struct {
 func (r *Router) newStatics(m *MainRIB, vrf string) *staticLinks {
 	s := newStaticLinks(m, kernelLink)
 	s.vrf, s.tracker, s.ribOf = vrf, r.tracker, r.ribOf
+	s.extra = func() []StaticRoute { return natOut.routes(vrf) } // "add-route" (nat_outside_run.go)
+	natOut.watch(vrf, s.poke)
 	return s
 }
 

@@ -18,14 +18,15 @@ var ethNameRE = regexp.MustCompile(`^eth[0-9]+$`)
 
 // Command words (or "word argument" paths) that each kind of interface does not take.
 var (
-	l2Words     = []string{"switchport", "bridge-group", "channel-group", "lacp", "spanning-tree", "lldp", "evpn", "authentication", "dot1x", "mab"}
+	l2Words = []string{"switchport", "bridge-group", "channel-group", "lacp", "spanning-tree", "lldp", "evpn",
+		"storm-control", "cdp", "udld", "authentication", "dot1x", "mab"}
 	pppoeWords  = []string{"source", "ppp"}
 	routedOnly  = slices.Concat(l2Words, pppoeWords, []string{"tunnel", "wireguard"}) // plus encapsulation
 	notLoopback = slices.Concat(routedOnly, []string{"encapsulation", "mpls", "mdns", "xconnect",
 		"ip nat", "nat66", "nat64", "ip igmp", "ipv6 dhcp", "ipv6 nd", "fabric"})
 	notInterface = map[string][]string{
 		"physical":     slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "evpn ethernet-segment", "fabric"}),
-		"port-channel": slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "channel-group", "lldp", "authentication", "dot1x", "mab", "fabric"}),
+		"port-channel": slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "channel-group", "lldp", "cdp", "udld", "authentication", "dot1x", "mab", "fabric"}),
 		"subinterface": slices.DeleteFunc(slices.Concat(routedOnly, []string{"fabric"}), // a subinterface can be a bridge-group port, as on IOS
 			func(w string) bool { return w == "bridge-group" }),
 		"vlan":            slices.Concat(routedOnly, []string{"encapsulation", "xconnect", "fabric"}),
@@ -89,14 +90,25 @@ func (s *cfgSession) interfaceKind(block *cfgLine) string {
 		return "GENEVE"
 	case has("tunnel mode ethernet "):
 		return "Ethernet tunnel"
-	case tunnelNameRE.MatchString(name) || has("tunnel "):
+	case tunnelNameRE.MatchString(name) || isVTemplate(name) || has("tunnel "):
 		return "tunnel"
-	case ethNameRE.MatchString(name) || port != nil && port.Physical:
+	case ethNameRE.MatchString(name) || port != nil && port.Physical || s.vppPort(name):
 		return "physical"
 	case port != nil:
 		return "virtual"
 	}
 	return ""
+}
+
+// vppPort reports whether "dataplane vpp" defines the port: Linux only has a mirror of
+// it, a virtual device, but it is a real port whatever its name.
+func (s *cfgSession) vppPort(name string) bool {
+	return slices.ContainsFunc(s.tree, func(l *cfgLine) bool {
+		return l.text == "dataplane vpp" && slices.ContainsFunc(l.children, func(p *cfgLine) bool {
+			f := strings.Fields(p.text)
+			return len(f) > 2 && f[0] == "port" && linuxName(f[1]) == name
+		})
+	})
 }
 
 // notInFamily lists what "address-family ..." (the line that entered the mode) refuses.
@@ -112,7 +124,11 @@ func notInFamily(line string) (string, []string) {
 		return "the IPv6 address family", []string{"network A.B.C.D", "network A.B.C.D/M"}
 	}
 	// VPN and EVPN families only choose neighbors; routes come from the VRFs
-	return "the " + f[1] + " address family", []string{"network", "redistribute"}
+	out := []string{"network", "redistribute", "table-map", "bgp dmzlink-bw"}
+	if f[1] != "vpnv4" && f[1] != "vpnv6" {
+		out = append(out, "bgp additional-paths") // bgp_afopts.go
+	}
+	return "the " + f[1] + " address family", out
 }
 
 // modeGrammar is the grammar of the mode at depth (0 is global), narrowed to the block

@@ -204,6 +204,12 @@ func newDot1xRig(t testing.TB, ports string) *dot1xRig {
 func (r *dot1xRig) runtime(file string) *dot1xRuntime {
 	d := newDot1x(func() (dot1xBackend, error) { return r.f, nil }, r)
 	d.now, d.file, d.setLink = func() time.Time { return r.now }, file, r.setLink
+	d.errs = newErrDisable(r.setLink)
+	d.errs.now = d.now
+	d.errs.after = func(time.Duration, func()) func() { return func() {} } // tests call expire
+	d.errs.mayUp = func(name string) bool { return d.mayUp(name, r.f.Index(name)) }
+	d.errs.onRecover(errDot1x, d.recovered)
+	d.errs.onRecover(errCoA, d.recovered)
 	d.running = true
 	return d
 }
@@ -243,18 +249,18 @@ func (r *dot1xRig) radius(q dot1xAsk) dot1xAnswer {
 		}
 		return dot1xAnswer{Code: radAccessReject, Server: "radius/R"}
 	}
-	p, _, err := parseEAP(q.EAP)
+	p, _, err := parsePaddedEAP(q.EAP)
 	if err != nil {
 		r.t.Fatalf("the server got a bad EAP packet: %v", err)
 	}
 	id := p.ID + 1
 	switch {
-	case p.Type == eapTypeIdentity:
-		return dot1xAnswer{Code: radAccessChallenge, Server: "radius/R", State: []byte(p.Data), EAP: eapPacket{eapRequest, id, eapTypeMD5, []byte("?")}.marshal()}
+	case p.Type == eapIdentity:
+		return dot1xAnswer{Code: radAccessChallenge, Server: "radius/R", State: []byte(p.Data), EAP: eapPacket{eapRequest, id, eapTypeMD5, []byte("?")}.encode()}
 	case string(p.Data) == "pw" && string(q.State) == q.User:
-		return dot1xAnswer{Code: radAccessAccept, Server: "radius/R", EAP: eapPacket{Code: eapSuccess, ID: p.ID}.marshal(), Grant: grant(q.User)}
+		return dot1xAnswer{Code: radAccessAccept, Server: "radius/R", EAP: eapPacket{Code: eapSuccess, ID: p.ID}.encode(), Grant: grant(q.User)}
 	}
-	return dot1xAnswer{Code: radAccessReject, Server: "radius/R", EAP: eapPacket{Code: eapFailure, ID: p.ID}.marshal()}
+	return dot1xAnswer{Code: radAccessReject, Server: "radius/R", EAP: eapPacket{Code: eapFailure, ID: p.ID}.encode()}
 }
 
 // frame sends one frame from a host through the ingress program.
@@ -310,7 +316,7 @@ func (r *dot1xRig) settle() {
 			if err != nil {
 				r.t.Fatal(err)
 			}
-			e, _, err := parseEAP(f.Body)
+			e, _, err := parsePaddedEAP(f.Body)
 			if err != nil {
 				r.t.Fatal(err)
 			}
@@ -323,10 +329,10 @@ func (r *dot1xRig) settle() {
 					continue
 				}
 				a := eapPacket{Code: eapResponse, ID: e.ID, Type: e.Type, Data: []byte(h.user)}
-				if e.Type != eapTypeIdentity {
+				if e.Type != eapIdentity {
 					a.Data = []byte(h.pass)
 				}
-				r.rx[s.port](mac, eapolFrame{1, eapolEAP, a.marshal()}.marshal())
+				r.rx[s.port](mac, eapolFrame{1, eapolEAP, a.encode()}.marshal())
 			}
 		}
 	}
@@ -475,8 +481,8 @@ func TestDot1xReject(t *testing.T) {
 // not open the port.
 func TestDot1xBadAccept(t *testing.T) {
 	for name, a := range map[string]dot1xAnswer{
-		"EAP failure":    {Code: radAccessAccept, EAP: eapPacket{Code: eapFailure, ID: 1}.marshal()},
-		"EAP request":    {Code: radAccessAccept, EAP: eapPacket{Code: eapRequest, ID: 1, Type: 4}.marshal()},
+		"EAP failure":    {Code: radAccessAccept, EAP: eapPacket{Code: eapFailure, ID: 1}.encode()},
+		"EAP request":    {Code: radAccessAccept, EAP: eapPacket{Code: eapRequest, ID: 1, Type: 4}.encode()},
 		"EAP garbage":    {Code: radAccessAccept, EAP: []byte{1, 2, 3}},
 		"unknown VLAN":   {Code: radAccessAccept, Grant: dot1xGrant{VLAN: "99"}},
 		"unknown name":   {Code: radAccessAccept, Grant: dot1xGrant{VLAN: "nobody"}},
@@ -485,7 +491,7 @@ func TestDot1xBadAccept(t *testing.T) {
 		"injected line":  {Code: radAccessAccept, Grant: dot1xGrant{ACL4: []string{"permit ip any any\n!\nhostname x"}}},
 		"bad attribute":  {Code: radAccessAccept, Err: "two Filter-Id attributes"},
 		"challenge only": {Code: radAccessChallenge},
-		"reject":         {Code: radAccessReject, EAP: eapPacket{Code: eapSuccess, ID: 1}.marshal()},
+		"reject":         {Code: radAccessReject, EAP: eapPacket{Code: eapSuccess, ID: 1}.encode()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newDot1xRig(t, access1x)
@@ -1312,7 +1318,7 @@ func TestDot1xDynamicAuthor(t *testing.T) {
 	}
 	r.wantOpen("eth1", h, true)
 
-	if c, _ := do(43, mac, av("subscriber:command=disable-host-port")); c != 44 || r.f.links["eth1"].Up {
+	if c, _ := do(43, mac, av("subscriber:command=disable-host-port")); c != 44 || r.f.links["eth1"].Up || !r.d.errs.has("eth1", errCoA) {
 		t.Fatal(c)
 	}
 	login()
@@ -1601,7 +1607,7 @@ func TestDot1xRecreatedDevice(t *testing.T) {
 	var closing sync.WaitGroup
 	run, once := p.run, sync.Once{}
 	set := r.d.setLink
-	r.d.setLink = func(n string, up bool) error {
+	r.d.errs.link = func(n string, up bool) error {
 		k.devs[n].up = up
 		return set(n, up)
 	}
@@ -1621,7 +1627,7 @@ func TestDot1xRecreatedDevice(t *testing.T) {
 	if !k.devs["eth1"].up {
 		t.Error("the keeper's old plan took a closed port down for good")
 	}
-	p.run, r.d.setLink = run, set
+	p.run, r.d.errs.link = run, set
 
 	// closed first, then found by the keeper: up at once
 	k.del("eth1")
@@ -1661,5 +1667,189 @@ func TestDot1xRecreatedDevice(t *testing.T) {
 		if strings.Join(x.Args, " ") == "ip link set eth3 up" {
 			t.Error("a subinterface brought a held port up")
 		}
+	}
+}
+
+// What the router itself tells the device on the wire leaves a closed port, as on IOS.
+func TestDot1xOwnControlFrames(t *testing.T) {
+	r := newDot1xRig(t, access1x)
+	own := [6]byte{2, 0, 0, 0, 0, 1}
+	for _, x := range []struct {
+		dst  [6]byte
+		from uint32
+		want bool
+	}{
+		{[6]byte{1, 0x80, 0xc2, 0, 0, 0}, 0, true},        // spanning tree
+		{[6]byte{1, 0x80, 0xc2, 0, 0, 0xe}, 0, true},      // LLDP
+		{[6]byte{1, 0, 0xc, 0xcc, 0xcc, 0xcc}, 0, true},   // CDP, UDLD
+		{[6]byte{1, 0, 0xc, 0xcc, 0xcc, 0xcd}, 0, true},   // PVST+
+		{[6]byte{1, 0, 0xc, 0xcc, 0xcc, 0xce}, 0, false},  // neither
+		{[6]byte{1, 0x80, 0xc2, 0, 0, 0x10}, 0, false},    // outside the block
+		{[6]byte{1, 0x80, 0xc2, 0, 1, 0}, 0, false},       //
+		{[6]byte{1, 0, 0x5e, 0, 0, 5}, 0, false},          // multicast in general
+		{[6]byte{255, 255, 255, 255, 255, 255}, 0, false}, // broadcast
+		{[6]byte{1, 0x80, 0xc2, 0, 0, 0}, 12, false},      // from another port
+		{[6]byte{1, 0, 0xc, 0xcc, 0xcc, 0xcc}, 12, false}, //
+	} {
+		if got := r.run(1, "eth1", x.dst, own, 0, 0x88cc, int(x.from)); got != x.want {
+			t.Errorf("to %x from %d passes: %v", x.dst, x.from, got)
+		}
+	}
+}
+
+const pvlan1x = "vlan 100\n private-vlan primary\n private-vlan association 101\nvlan 101\n private-vlan isolated\n"
+
+// A private VLAN port keeps its VLAN, whatever the server says, and no other port gets
+// into a private VLAN.
+func TestDot1xPrivateVLAN(t *testing.T) {
+	r := newDot1xRig(t, pvlan1x+"interface eth1\n switchport mode private-vlan host\n switchport private-vlan host-association 100 101\n authentication port-control auto\n dot1x pae authenticator\n"+
+		"interface eth2\n switchport mode access\n authentication port-control auto\n dot1x pae authenticator\n")
+	for i, x := range []struct {
+		port, user string
+		open       bool
+	}{
+		{"eth1", "vlan10", false}, {"eth1", "good", true}, {"eth1", "vlan100", true}, {"eth1", "vlan101", true},
+		{"eth2", "vlan100", false}, {"eth2", "vlan101", false}, {"eth2", "vlan10", true},
+	} {
+		h := mac1x(byte(20 + i))
+		r.hosts[h] = &supplicant{user: x.user, pass: "pw"}
+		r.eapol(x.port, h, eapolStart)
+		if got := r.frame(x.port, h, 0); got != x.open {
+			t.Errorf("%s on %s: in %v, want %v", x.user, x.port, got, x.open)
+		}
+		if !x.open {
+			if s := r.session(x.port, h); s == nil || !strings.Contains(s.held, "private VLAN") {
+				t.Errorf("%s on %s: no reason: %+v", x.user, x.port, s)
+			}
+		}
+		if v, moved := r.f.vlans["eth1"]; moved {
+			t.Fatalf("the private VLAN port was moved to %d", v)
+		}
+		r.hosts[h].mute = true
+		_, _ = r.d.clear("", a2mac(h), false)
+	}
+	// the server may name the VLAN before it becomes private
+	h := mac1x(40)
+	r.hosts[h] = &supplicant{user: "vlan30", pass: "pw"}
+	r.eapol("eth2", h, eapolStart)
+	r.wantOpen("eth2", h, true)
+	r.hosts[h].mute = true
+	r.configure(pvlan1x + "vlan 30\n private-vlan community\ninterface eth2\n switchport mode access\n authentication port-control auto\n dot1x pae authenticator\n")
+	r.wantOpen("eth2", h, false)
+}
+
+// A telephone that uses the access VLAN (dot1p, untagged): voice is then only a second
+// place on the port.
+func TestDot1xVoiceInAccessVLAN(t *testing.T) {
+	for _, voice := range []string{"dot1p", "untagged"} {
+		r := newDot1xRig(t, mabPort+" switchport voice vlan "+voice+"\n authentication host-mode multi-domain\n authentication violation restrict\n")
+		pc, phone := mac1x(1), mac1x(7)
+		for _, m := range [][6]byte{phone, pc} {
+			r.frame("eth1", m, 0)
+			r.pass(time.Second)
+			r.wantOpen("eth1", m, true)
+		}
+		if s := r.session("eth1", phone); s.domain != dot1xVoice {
+			t.Fatalf("%s: %+v", voice, s)
+		}
+		if st := r.d.status(); st.Ports[0].Sessions[1].VLAN != 40 {
+			t.Fatalf("%+v", st.Ports[0].Sessions)
+		}
+	}
+}
+
+// Err-disabled ports are in the registry all features share (errdisable.go).
+func TestDot1xErrDisableRegistry(t *testing.T) {
+	a, b := mac1x(1), mac1x(2)
+	violate := func(r *dot1xRig) {
+		t.Helper()
+		r.frame("eth1", a, 0)
+		r.pass(time.Second)
+		r.wantOpen("eth1", a, true)
+		r.wantOpen("eth1", b, false)
+		r.pass(time.Second)
+		if r.f.links["eth1"].Up || !r.d.errs.has("eth1", errDot1x) {
+			t.Fatal("not err-disabled")
+		}
+	}
+	back := func(r *dot1xRig, why string) {
+		t.Helper()
+		if !r.f.links["eth1"].Up || !r.d.ports["eth1"].errdis.IsZero() || len(r.d.errs.held()) != 0 {
+			t.Fatalf("%s: up %v, %+v", why, r.f.links["eth1"].Up, r.d.errs.status())
+		}
+		r.pass(time.Second)
+		r.wantOpen("eth1", b, false) // up is not open
+		r.pass(time.Second)
+		r.wantOpen("eth1", b, true)
+	}
+	all := func(string, time.Time) bool { return true }
+
+	r := newDot1xRig(t, mabPort)
+	violate(r)
+	if err := r.d.errs.recover("eth1", true, "clear errdisable", all); err != nil {
+		t.Fatal(err)
+	}
+	back(r, "clear errdisable")
+
+	r = newDot1xRig(t, mabPort)
+	r.d.errs.configure(&ErrDisableConfig{Recovery: []string{errDot1x}, Interval: 60}, nil)
+	violate(r)
+	r.pass(30 * time.Second)
+	if r.d.errs.expire(); r.f.links["eth1"].Up {
+		t.Fatal("back too early")
+	}
+	r.pass(30 * time.Second)
+	r.d.errs.expire()
+	back(r, "timer")
+
+	// a second cause keeps the port down
+	r = newDot1xRig(t, mabPort)
+	violate(r)
+	_ = r.d.errs.disable("eth1", errStorm, "test")
+	if _, err := r.d.clear("eth1", "", false); err != nil {
+		t.Fatal(err)
+	}
+	r.pass(time.Second)
+	if r.f.links["eth1"].Up || !r.d.ports["eth1"].errdis.IsZero() {
+		t.Fatal("up although storm control holds it")
+	}
+	r.links = nil
+	r.f.ifs["eth1"]++ // recreated: closed again, but not raised
+	r.pass(6 * time.Second)
+	if !r.f.attached["eth1"] || slices.Contains(r.links, "eth1 true") {
+		t.Fatalf("attached %v, links %v", r.f.attached["eth1"], r.links)
+	}
+	_ = r.d.errs.clear("eth1", errStorm)
+	if !r.f.links["eth1"].Up {
+		t.Fatal("still down without a cause")
+	}
+
+	// recovery does not open a port that could not be closed
+	r = newDot1xRig(t, mabPort)
+	violate(r)
+	r.f.noAttach = errors.New("no")
+	r.f.ifs["eth1"]++
+	r.pass(time.Second)
+	_ = r.d.errs.recover("eth1", true, "clear errdisable", all)
+	if r.f.links["eth1"].Up {
+		t.Fatal("an open port came up")
+	}
+	r.f.noAttach = nil
+	r.pass(6 * time.Second)
+	back(r, "closed at last")
+
+	// port control taken off, and "shutdown"
+	r = newDot1xRig(t, mabPort)
+	violate(r)
+	r.configure("interface eth1\n switchport mode access\n")
+	if !r.f.links["eth1"].Up || len(r.d.errs.held()) != 0 {
+		t.Fatal("down without port control")
+	}
+	r = newDot1xRig(t, mabPort)
+	violate(r)
+	r.configure(mabPort + " shutdown\n")
+	r.d.errs.configure(nil, []string{"eth1"})
+	if r.f.links["eth1"].Up || len(r.d.errs.held()) != 0 || !r.d.ports["eth1"].errdis.IsZero() {
+		t.Fatal("shutdown does not end it, or brings the port up")
 	}
 }

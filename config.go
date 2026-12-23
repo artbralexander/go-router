@@ -117,6 +117,13 @@ type Config struct {
 
 	// layer 2: switchport port-security (portsec.go)
 	PortSecurity []PortSecurityConf `json:"port_security,omitempty"`
+	// layer 2: monitor session (span.go)
+	MonitorSessions []MonitorSession `json:"monitor_sessions,omitempty"`
+	// layer 2: storm-control (storm.go), errdisable recovery (errdisable.go)
+	StormControl []StormControlConf `json:"storm_control,omitempty"`
+	ErrDisable   *ErrDisableConfig  `json:"errdisable,omitempty"`
+	CDP          *CDPConfig         `json:"cdp,omitempty"`  // cdp.go
+	UDLD         *UDLDConfig        `json:"udld,omitempty"` // udld.go
 	// layer 2: DHCP snooping, ARP inspection, source guard, RA guard (languard_config.go)
 	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
 	// layer 2: port access control, 802.1X and MAB (dot1x_config.go)
@@ -222,6 +229,18 @@ type BGPConfig struct {
 	// connected eBGP sessions wait for the hold timer when their interface goes
 	// down, instead of being reset at once (bgp_fallover.go).
 	NoFastExternalFallover bool `json:"no_fast_external_fallover,omitempty"`
+	// AFOptions are the options of each address family, keyed by its configuration name
+	// (bgp_afopts.go).
+	AFOptions map[string]BGPAFOptions `json:"af_options,omitempty"`
+	// Backdoor lists "network ... backdoor": eBGP routes for them get the local distance
+	// (bgp_ribpolicy.go).
+	Backdoor []string `json:"backdoor_networks,omitempty"`
+	// SuppressFIBPending advertises a learned route only once it is installed (bgp_fibpending.go).
+	SuppressFIBPending bool `json:"suppress_fib_pending,omitempty"`
+	// AIGPIgnore is "bgp bestpath aigp ignore" (bgp_aigp.go).
+	AIGPIgnore bool `json:"bestpath_aigp_ignore,omitempty"`
+	// SlowPeer is "bgp slow-peer ..." (bgp_slowpeer.go).
+	SlowPeer *BGPSlowPeer `json:"slow_peer,omitempty"`
 }
 
 type ListenRange struct {
@@ -376,6 +395,10 @@ type NeighborConfig struct {
 	// peer templates the neighbor inherits (bgp_template.go)
 	InheritSession string `json:"inherit_peer_session,omitempty"`
 	InheritPolicy  string `json:"inherit_peer_policy,omitempty"`
+	// AFOptions are the neighbor's options in each address family (bgp_afopts.go).
+	AFOptions map[string]NeighborAFOptions `json:"af_options,omitempty"`
+	// SlowPeer overrides the speaker's "bgp slow-peer" (bgp_slowpeer.go).
+	SlowPeer *BGPSlowPeer `json:"slow_peer,omitempty"`
 }
 
 type OSPFConfig struct {
@@ -684,6 +707,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.settleAFPolicy(); err != nil { // filters per address family (bgp_afpolicy.go)
 		return nil, err
 	}
+	if err := c.settleBGPAFOptions(); err != nil { // bgp_afopts.go
+		return nil, err
+	}
 	if o := c.OSPF; o != nil {
 		if err := validateOSPFBase(o); err != nil {
 			return nil, err
@@ -728,8 +754,8 @@ func parseConfig(data []byte) (*Config, error) {
 			return nil, fmt.Errorf("ssh: %w", err)
 		}
 	}
-	if c.PIM != nil {
-		if err := c.PIM.validate(); err != nil {
+	for _, in := range c.pimInstances() {
+		if err := c.validatePIM(in); err != nil {
 			return nil, err
 		}
 	}
@@ -906,6 +932,24 @@ func (c *Config) validateServices() error {
 	if err := validateDot1x(c); err != nil { // layer 2: port access control (dot1x_config.go)
 		return err
 	}
+	if err := validateMonitor(c); err != nil { // layer 2: port mirroring (span.go)
+		return err
+	}
+	if c.CDP != nil && c.CDP.empty() { // a line that states a default
+		c.CDP = nil
+	}
+	if err := c.CDP.validate(); err != nil {
+		return err
+	}
+	if err := c.UDLD.validate(); err != nil {
+		return err
+	}
+	if err := validateStorm(c); err != nil { // layer 2: storm control (storm.go)
+		return err
+	}
+	if err := c.ErrDisable.validate(); err != nil { // layer 2: err-disabled ports (errdisable.go)
+		return err
+	}
 	if err := validateLANGuard(c); err != nil { // layer 2: LAN guard (languard_config.go)
 		return err
 	}
@@ -1080,6 +1124,9 @@ func (c *Config) validatePolicy() error {
 				}
 			}
 		}
+	}
+	if err := c.checkAFOptionMaps(rm); err != nil { // bgp_afopts.go
+		return err
 	}
 	if c.BGP == nil {
 		return nil

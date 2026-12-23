@@ -21,12 +21,8 @@ import (
 
 const (
 	radFilterID          = 11
-	radFramedMTU         = 12
-	radState             = 24
-	radSessionTimeout    = 27
 	radIdleTimeout       = 28
 	radTerminationAction = 29
-	radCalledStation     = 30
 	radAcctInputOctets   = 42
 	radAcctOutputOctets  = 43
 	radAcctAuthentic     = 45
@@ -37,12 +33,10 @@ const (
 	radEventTimestamp    = 55
 	radTunnelType        = 64
 	radTunnelMedium      = 65
-	radEAPMessage        = 79
 	radTunnelGroupID     = 81
 	radNASPortID         = 87
 	radErrorCause        = 101
 
-	radServiceFramed    = 2
 	radServiceCallCheck = 10
 	radPortEthernet     = 15
 	radAcctInterim      = 3

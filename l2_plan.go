@@ -47,6 +47,7 @@ type l2Link struct {
 	// bridges: multicast snooping and querier as the kernel has them
 	SnoopOff bool
 	Querier  bool
+	STP      int // stp_state: 0 none, 1 the kernel's, 2 user space
 }
 
 type vlanFlags struct{ PVID, Untagged bool }
@@ -55,7 +56,10 @@ type l2State struct {
 	Links     map[string]l2Link
 	PortVLANs map[string]map[int]vlanFlags // bridge ports, from "bridge vlan show"
 	Held      map[string]bool              // member links EVPN multihoming keeps down (evpn_mh_config.go)
+	Fenced    map[string]int               // private VLAN ports that are guarded (pvlan.go)
 	StaticFDB map[string]bool              // "mac|vlan|dev" of static entries on managed bridges
+	// UserSTPRefused: this kernel keeps the spanning tree to itself (a container)
+	UserSTPRefused bool
 }
 
 func fdbKey(mac string, vlan int, dev string) string {
@@ -109,9 +113,12 @@ func desiredVLANs(p *L2Port) (map[int]vlanFlags, error) {
 		}
 		return out, nil
 	}
+	if p.pvlan() && p.access() == 0 {
+		return out, nil // not associated with a private VLAN yet
+	}
 	out[p.access()] = vlanFlags{PVID: true, Untagged: true}
-	if p.VoiceVLAN != 0 && p.VoiceVLAN != p.access() {
-		out[p.VoiceVLAN] = vlanFlags{}
+	if v := p.voiceID(); v != 0 {
+		out[v] = vlanFlags{}
 	}
 	return out, nil
 }
@@ -363,6 +370,10 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			opts = append(opts, "mcast_querier", map[bool]string{true: "1", false: "0"}[l.SnoopingQuerier])
 		}
 		if _, ok := st.Links[dev]; ok {
+			// the kernel only asks who runs a spanning tree when one is switched on
+			if want := opts[1]; have.STP != 0 && want != "0" && want != strconv.Itoa(have.STP) && !(want == "2" && st.UserSTPRefused) {
+				run("ip", "link", "set", dev, "type", "bridge", "stp_state", "0")
+			}
 			run(append([]string{"ip", "link", "set", dev, "type", "bridge"}, opts...)...)
 		} else {
 			run(append([]string{"ip", "link", "add", dev, "type", "bridge"}, opts...)...)
@@ -377,8 +388,8 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			if prio == 0 {
 				prio = 32768
 			}
-			if s.Mode == "rstp" {
-				stp = 2 // user-space spanning tree: bgprouter's own RSTP engine runs the protocol
+			if l.engineSTP() {
+				stp = 2 // user-space spanning tree: bgprouter's own engine runs the protocol
 			}
 		}
 		opts := bridgeOpts(stp, prio, orInt(l.MACAging, 300), fwd, hello, maxAge)
@@ -497,6 +508,9 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			want, err := desiredVLANs(p)
 			if err != nil {
 				return nil, fmt.Errorf("interface %s: %w", p.Name, err)
+			}
+			if p.pvlan() && (st.Fenced[p.Name] == 0 || st.Fenced[p.Name] != p.access()) {
+				want = nil // until the port's classifiers are in place (pvlan.go)
 			}
 			have := st.PortVLANs[p.Name]
 			var del []int

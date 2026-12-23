@@ -140,7 +140,8 @@ type dot1xPortRT struct {
 	switched bool // an access port: it has a VLAN
 	bridged  bool // a switch port or bridge-group port
 	base     int  // the configured VLAN
-	voice    int  // switchport voice vlan
+	voice    int  // the tagged voice VLAN; 0: telephones use the port's own
+	private  int  // a private VLAN port: the secondary VLAN, -1 without one
 	idx      int
 	link     dot1xLink
 	attached bool
@@ -160,7 +161,8 @@ type dot1xPortRT struct {
 	probeID byte
 	silent  bool // nobody answered them
 
-	errdis   time.Time
+	errdis   time.Time // since when this feature holds the port down (errdisable.go)
+	errCause string
 	violator string
 	viols    uint64
 	txEAPOL  uint64
@@ -186,7 +188,8 @@ func (p *dot1xPortRT) others(s *dot1xSession, domain string) (n int) {
 type dot1xRuntime struct {
 	mu      sync.Mutex
 	open    func() (dot1xBackend, error)
-	setLink func(port string, up bool) error
+	setLink func(port string, up bool) error // up only through errs.raise
+	errs    *errDisable
 	be      dot1xBackend
 	aaa     dot1xAAA
 	now     func() time.Time
@@ -222,7 +225,7 @@ type dot1xView struct {
 
 func newDot1x(open func() (dot1xBackend, error), aaa dot1xAAA) *dot1xRuntime {
 	d := &dot1xRuntime{open: open, aaa: aaa, now: time.Now, file: dot1xStateFile, ports: map[string]*dot1xPortRT{}, relearn: func() {},
-		setLink: func(port string, up bool) error { return portSecKernel{}.setLink(port, up) }}
+		setLink: setLinkState, errs: errDisabled}
 	d.view.Store(&dot1xView{})
 	return d
 }
@@ -317,16 +320,10 @@ func (d *dot1xRuntime) violation(p *dot1xPortRT, mac [6]byte) bool {
 			slog.Warn("dot1x: security violation, host refused", "interface", p.name, "mac", p.violator, "violations", p.viols)
 		}
 	case dot1xViolShutdown:
-		slog.Warn("dot1x: security violation, port err-disabled", "interface", p.name, "mac", p.violator)
 		for _, o := range d.sorted(p) {
 			d.end(o, radTermPortError)
 		}
-		p.errdis, p.probing = d.now(), false
-		d.dirty = true
-		d.save() // at once: ending the sessions has saved the port without it
-		if err := d.setLink(p.name, false); err != nil {
-			slog.Warn("dot1x: cannot shut the port down", "interface", p.name, "err", err)
-		}
+		_ = d.disable(p, errDot1x, "a device too many: "+p.violator)
 	}
 	return false
 }
@@ -454,7 +451,7 @@ func (d *dot1xRuntime) eapolIn(port string, src [6]byte, pdu []byte) {
 		s.eapol = false
 		d.begin(s, 0)
 	case eapolEAP:
-		e, raw, err := parseEAP(f.Body)
+		e, raw, err := parsePaddedEAP(f.Body)
 		if err != nil {
 			p.badEAPOL++
 			return
@@ -464,7 +461,7 @@ func (d *dot1xRuntime) eapolIn(port string, src [6]byte, pdu []byte) {
 		}
 		if s == nil {
 			// the answer to a request to the group address
-			if !p.probing && !p.silent || e.Type != eapTypeIdentity || e.ID != p.probeID {
+			if !p.probing && !p.silent || e.Type != eapIdentity || e.ID != p.probeID {
 				return
 			}
 			if s = d.host(p, src, dot1xUntagged, true); s == nil || s.current() != dot1xMethod {
@@ -476,7 +473,7 @@ func (d *dot1xRuntime) eapolIn(port string, src [6]byte, pdu []byte) {
 			return
 		}
 		switch {
-		case s.state == dsConnect && s.n > 0 && e.Type == eapTypeIdentity:
+		case s.state == dsConnect && s.n > 0 && e.Type == eapIdentity:
 			s.eapol, p.eapol = true, true
 			s.user = chPrintable(string(e.Data))
 			s.radius, s.server = nil, ""
@@ -499,11 +496,11 @@ func (d *dot1xRuntime) send(p *dot1xPortRT, dst [6]byte, eap []byte) {
 }
 
 func (d *dot1xRuntime) sendIdentity(p *dot1xPortRT, dst [6]byte, id byte) {
-	d.send(p, dst, eapPacket{Code: eapRequest, ID: id, Type: eapTypeIdentity}.marshal())
+	d.send(p, dst, eapPacket{Code: eapRequest, ID: id, Type: eapIdentity}.encode())
 }
 
 func (d *dot1xRuntime) sendResult(s *dot1xSession, code byte) {
-	d.send(s.p, s.mac, eapPacket{Code: code, ID: s.eapID}.marshal())
+	d.send(s.p, s.mac, eapPacket{Code: code, ID: s.eapID}.encode())
 }
 
 // answer is what the servers said to the question that is open.
@@ -523,7 +520,7 @@ func (d *dot1xRuntime) answer(s *dot1xSession, a dot1xAnswer) {
 	var raw []byte
 	if m == dot1xMethod && a.EAP != nil {
 		var err error
-		if eap, raw, err = parseEAP(a.EAP); err != nil {
+		if eap, raw, err = parsePaddedEAP(a.EAP); err != nil {
 			d.failed(s, "bad EAP packet from the server: "+err.Error())
 			return
 		}
@@ -707,15 +704,20 @@ func (d *dot1xRuntime) authorize(s *dot1xSession, g dot1xGrant, special string) 
 		if !p.switched {
 			return "VLAN " + g.VLAN + ": the port is not an access port"
 		}
-		id, err := dot1xVLANID(d.cfg, g.VLAN)
-		if err != nil {
+		if p.private != 0 {
+			// its VLAN decides whom it may reach: nothing for a server to move. Its own is fine
+			if g.VLAN != fmt.Sprint(p.base) && g.VLAN != fmt.Sprint(p.private) {
+				return "VLAN " + g.VLAN + ": the port belongs to a private VLAN and stays there"
+			}
+		} else if id, err := dot1xVLANID(d.cfg, g.VLAN); err != nil {
 			return err.Error()
+		} else {
+			vlan = id
 		}
-		vlan = id
 	}
 	if domain == dot1xVoice {
-		if vlan != 0 && vlan != p.voice {
-			return fmt.Sprintf("VLAN %d for a voice device: the voice VLAN of the port is %d", vlan, p.voice)
+		if have := orInt(p.voice, orInt(p.vlan, p.base)); vlan != 0 && vlan != have {
+			return fmt.Sprintf("VLAN %d for a voice device: the voice VLAN of the port is %d", vlan, have)
 		}
 		vlan = 0
 	} else if n := p.others(s, dot1xData); n > 0 {

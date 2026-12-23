@@ -93,6 +93,8 @@ have unit tests only.
 | Show: process, neighbors, interfaces, database, routes | `show ip ospf ...` | the same, with LSA contents, `border-routers`, `summary-address`, `virtual-links` | partial: no `reachable-routers`; JSON through `/api/ospf` |
 | Debugging | `debug ospf packet\|nsm\|lsa\|...` | `debug ip ospf` | partial: one topic |
 | Socket buffers, `write-multiplier`, `proactive-arp`, `socket-per-interface` | yes | - | not planned: they tune how ospfd is built |
+| PE-CE in VRFs: domain ID, DN bit, domain tag (RFC 4577) | no; ignores the DN bit | `domain-id`, `domain-tag`, `capability vrf-lite`; off without them | yes (more than FRR) |
+| Sham links | - | `area A sham-link SRC DST ...` | yes (more than FRR); no demand circuit |
 | Client API (`ospfclient`) | yes | - | not planned: specific to FRR; bgprouter has its HTTP API |
 
 ## OSPFv3
@@ -114,6 +116,7 @@ have unit tests only.
 | Summarising externals | `summary-address` | - | no |
 | Inter-area filters | `filter-list`, `export-list`, `import-list` | - | no |
 | Virtual links | not implemented | - | no (IOS has them) |
+| PE-CE in VRFs (RFC 6565), sham links | - | `domain-id`, `capability vrf-lite`, `area A sham-link SRC DST ...` | yes (more than FRR) |
 | Redistribution, default route | yes | the same | partial: no `table N` |
 | Route tags | yes | yes | yes |
 | Distances, throttling | yes | the same | yes |

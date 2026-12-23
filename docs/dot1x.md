@@ -71,7 +71,10 @@ answers and the log show who would have been refused.
 ## What happens on a port
 
 1. The link comes up. The port is closed in both directions, for everything except EAPOL,
-   the protocol of 802.1X, which only the router itself hears and sends.
+   the protocol of 802.1X, which only the router itself hears and sends. As on IOS, what the
+   router itself says to the device on the wire also leaves a closed port, and is heard on
+   it, if it is configured: spanning tree, LLDP, CDP and UDLD. A telephone learns its voice
+   VLAN that way.
 2. The router asks for an identity, or the host asks to be asked. What the two sides of the
    login say to each other passes through the router to the RADIUS server unread, so every
    EAP method works (EAP-TLS, PEAP, TTLS, ...).
@@ -114,7 +117,7 @@ the source interface of a group.
 | `authentication order dot1x\|mab ...` | Which method is tried first (default: `dot1x mab`). |
 | `authentication priority dot1x\|mab ...` | Which method may replace the other for a host that is already in (default: the order). With `order mab dot1x` and `priority dot1x mab` a host gets in fast by its address and is upgraded when it starts 802.1X. |
 | `authentication control-direction both\|in` | `in`: what the network sends to the port passes before authentication too, for example to wake a sleeping PC. |
-| `authentication violation shutdown\|restrict\|protect\|replace` | What a host too many does: takes the port down until `clear authentication sessions` (the default), is refused and logged, is refused, or replaces the host that is there. |
+| `authentication violation shutdown\|restrict\|protect\|replace` | What a host too many does: [err-disables](switching.md#err-disabled-ports) the port, cause `security-violation` (the default), is refused and logged, is refused, or replaces the host that is there. |
 | `authentication periodic` | Authenticate again from time to time. The host keeps its access meanwhile. |
 | `authentication timer reauthenticate SECONDS\|server` | How often (default 3600). `server`: the Session-Timeout of the answer; with Termination-Action `RADIUS-Request` the host authenticates again then, otherwise the session ends. |
 | `authentication timer inactivity SECONDS\|server` | End a session after this time without a frame from the host. `server`: the Idle-Timeout of the answer. |
@@ -134,6 +137,11 @@ the source interface of a group.
 
 The guest, auth-fail and critical VLANs need `switchport mode access`.
 
+An err-disabled port comes back with `clear errdisable interface IF`,
+`clear authentication sessions interface IF`, `shutdown` and `no shutdown`, or by itself
+after `errdisable recovery cause security-violation`; `show interfaces status err-disabled`
+lists it.
+
 ### Host modes
 
 | Mode | Who gets in |
@@ -143,10 +151,10 @@ The guest, auth-fail and critical VLANs need `switchport mode access`.
 | `multi-domain` | One data device, and one voice device that the server marks as such: a PC behind an IP phone. |
 | `multi-auth` | Up to 128 hosts (voice devices included), and each authenticates. |
 
-A phone sends in the voice VLAN (`switchport voice vlan ID`, tagged,
-[layer2.md](layer2.md#switch-ports-and-vlans)) once the server's answer contains
-`Cisco-AVPair = "device-traffic-class=voice"`. In the other two modes that pair has no
-effect.
+A phone sends in the voice VLAN ([`switchport voice vlan`](switching.md#voice-vlan)) once the
+server's answer contains `Cisco-AVPair = "device-traffic-class=voice"`: tagged with the ID,
+or, with `dot1p` and `untagged`, in the port's own VLAN. In the other two modes that pair has
+no effect.
 
 A port has **one** VLAN for data, that of the first host. In multi-auth mode, a further
 host whose answer names another VLAN is refused; one whose answer names none joins the VLAN
@@ -156,7 +164,7 @@ the port has.
 
 | Attribute | Effect |
 |---|---|
-| `Tunnel-Type` VLAN, `Tunnel-Medium-Type` 802, `Tunnel-Private-Group-Id` | The VLAN, by number or by the name of `vlan N` / `name`. It must exist here: defined with `vlan N`, used by an access port, or with an interface `vlanN`. |
+| `Tunnel-Type` VLAN, `Tunnel-Medium-Type` 802, `Tunnel-Private-Group-Id` | The VLAN, by number or by the name of `vlan N` / `name`. It must exist here: defined with `vlan N`, used by an access port, or with an interface `vlanN`. Not a private VLAN. |
 | `Filter-Id` | The name of an access list of this router, extended or IPv6 or both. A suffix `.in` is taken off. |
 | `Cisco-AVPair = "ip:inacl#N=ENTRY"`, `"ipv6:inacl#N=ENTRY"` | The entries themselves, in the order of N, in the syntax of `ip access-list extended` and `ipv6 access-list`. |
 | `Cisco-AVPair = "device-traffic-class=voice"` | A voice device. |
@@ -167,6 +175,8 @@ the port has.
 **What the router understands and cannot do is a refusal**, never more access than the
 server meant: a VLAN that does not exist, a list that does not exist or is empty,
 entries that do not parse, `Filter-Id` with `.out`, `ip:outacl`, a VLAN for a routed port,
+another VLAN than its own for a [private VLAN](switching.md#private-vlans) port (the pair of
+VLANs decides whom its hosts may reach, so the server cannot move it),
 and Cisco's downloadable lists (`ACS:CiscoSecure-Defined-ACL`). The log says
 `dot1x: authorization failed` with the reason.
 
@@ -202,7 +212,7 @@ The firewall lets the clients in by itself, in their VRF.
 | CoA with a VLAN, `Filter-Id`, `inacl` entries, `Session-Timeout`, `Idle-Timeout` | Changes the running session; what the request does not mention stays. |
 | CoA `subscriber:command=reauthenticate` | Authenticates the host again; with `subscriber:reauthenticate-type=rerun` from the first method on. |
 | CoA `subscriber:command=bounce-host-port` | Link down for 10 seconds, so that the host asks for a new address. |
-| CoA `subscriber:command=disable-host-port` | Port down until `clear authentication sessions interface`. |
+| CoA `subscriber:command=disable-host-port` | [Err-disables](switching.md#err-disabled-ports) the port, cause `coa-disable`: a cause of its own, so that `errdisable recovery cause security-violation` does not undo what the server ordered. |
 
 The session is named by `Calling-Station-Id`, `Acct-Session-Id` or
 `Cisco-AVPair = "audit-session-id=..."`; all that are given must fit. With FreeRADIUS:
@@ -241,8 +251,8 @@ A controlled port does not depend on the daemon to stay closed:
 - **During a start** the ports are closed first. Hosts and servers are talked to only when
   the interfaces and VRFs exist, so that a server in a VRF does not seem dead and nobody
   lands in the critical VLAN because of a restart. Accounting records wait until then.
-- **An err-disabled port** stays down across restarts and crashes, until
-  `clear authentication sessions interface IF` or a reboot.
+- **An err-disabled port** stays down across restarts and crashes until it is brought back
+  or the machine is rebooted. The time of `errdisable recovery` starts again.
 - **The kernel refuses the programs:** the port is kept **down** and `show dot1x all` says
   why, rather than being open.
 
@@ -260,6 +270,11 @@ the [LAN guard](lan-guard.md), then [port security](layer2.md#port-security) and
   the virtual one, and the port `authentication host-mode multi-auth`.
 - When the server moves the port to another VLAN, the LAN guard follows with the rules of
   that VLAN.
+- [Port mirroring](switching.md#port-mirroring) and storm control come after port access
+  control: what a closed port refuses is neither mirrored nor counted. A mirroring
+  destination cannot have `authentication port-control`.
+- [UDLD](switching.md#udld) and BPDU guard work on a closed port too, and may err-disable it.
+- IS-IS on a routed port hears nothing from a neighbor that is not authorized.
 - Port security is rarely useful in addition: `single-host` does the same with
   authentication.
 
@@ -279,7 +294,7 @@ eth2         0200.0000.0115   mab     DATA    Unauth            BA47ED3406238335
 | `show dot1x` | Whether 802.1X is on, the CoA listener, and what is missing in the configuration |
 | `show dot1x all [details\|statistics]`, `show dot1x interface IF [details\|statistics]` | Settings, state, VLAN and violations per port; clients; EAPOL counters |
 | `show aaa servers` | Whether the RADIUS servers answer |
-| `clear authentication sessions [interface IF\|mac H.H.H]` | Ends sessions; without `mac` also brings err-disabled ports back |
+| `clear authentication sessions [interface IF\|mac H.H.H]` | Ends sessions; without `mac` also brings back ports that port access control err-disabled |
 | `dot1x re-authenticate interface IF` | Authenticates the hosts of a port again without closing it |
 
 `/api/dot1x` has it all as JSON.

@@ -4,9 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
-	"os/exec"
-	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 )
 
@@ -15,17 +14,36 @@ import (
 
 const bridgeSTPHelper = "/sbin/bridge-stp"
 
-// ensureBridgeSTPHelper installs the program the kernel runs when a bridge is switched to
-// user-space spanning tree (stp_state 2). Exit status 0 means "I will handle it".
-func ensureBridgeSTPHelper() error {
-	const script = "#!/bin/sh\n# installed by bgprouter: its own RSTP engine runs the spanning tree\nexit 0\n"
-	if b, err := os.ReadFile(bridgeSTPHelper); err == nil && string(b) == script {
-		return nil
+// The kernel runs this program with the bridge's name when a bridge's spanning tree is
+// switched on, whatever stp_state asks for; exit status 0 means "user space handles it".
+const (
+	bridgeSTPOwner  = "# installed by bgprouter"
+	bridgeSTPScript = "#!/bin/sh\n" + bridgeSTPOwner + ": it runs the spanning tree of its switch bridge itself\n" +
+		"[ \"$1\" = " + switchBridge + " ]\n"
+)
+
+// setBridgeSTPHelper installs the program while bgprouter runs the spanning tree of the
+// switch bridge, and removes it otherwise: with it there, the kernel would leave its own
+// 802.1D ("spanning-tree mode stp", "bridge N protocol ieee") to nobody.
+func setBridgeSTPHelper(path string, on bool) error {
+	b, err := os.ReadFile(path)
+	if on {
+		if err == nil && string(b) == bridgeSTPScript {
+			return nil
+		}
+		return os.WriteFile(path, []byte(bridgeSTPScript), 0o755)
 	}
-	return os.WriteFile(bridgeSTPHelper, []byte(script), 0o755)
+	if err == nil && strings.Contains(string(b), bridgeSTPOwner) {
+		return os.Remove(path)
+	}
+	return nil
 }
 
-type linuxRSTPHost struct{ bridge string }
+type linuxRSTPHost struct {
+	bridge string
+	nlMu   sync.Mutex
+	nl     *nlSock
+}
 
 func newRealRSTPHost(bridge string) rstpHost { return &linuxRSTPHost{bridge: bridge} }
 
@@ -57,6 +75,7 @@ func (h *linuxRSTPHost) Ports() ([]rstpPortInfo, error) {
 		n := e.Name()
 		p := rstpPortInfo{Name: n, Full: true}
 		no, _ := sysRead("/sys/class/net/" + h.bridge + "/brif/" + n + "/port_no")
+		p.State, _ = sysRead("/sys/class/net/" + n + "/brport/state")
 		p.No = atoiDef(no)
 		idx, _ := sysRead("/sys/class/net/" + n + "/ifindex")
 		p.Index = atoiDef(idx)
@@ -80,18 +99,11 @@ func (h *linuxRSTPHost) Ports() ([]rstpPortInfo, error) {
 }
 
 func (h *linuxRSTPHost) SetState(port string, state int) error {
-	v := []byte(strconv.Itoa(state))
-	if err := os.WriteFile("/sys/class/net/"+port+"/brport/state", v, 0o644); err == nil {
-		return nil
+	err := h.request(rtmSetLinkSTP, 0, port, func(idx int) []byte { return portStateBody(idx, state) })
+	if err == syscall.ENETDOWN {
+		return nil // no carrier: the kernel already holds the port disabled
 	}
-	out, err := exec.Command("bridge", "link", "set", "dev", port, "state", strconv.Itoa(state)).CombinedOutput()
-	if err != nil {
-		if strings.Contains(string(out), "Network is down") {
-			return nil // no carrier: the kernel already holds the port disabled
-		}
-		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	return err
 }
 
 func (h *linuxRSTPHost) Flush(port string) error {

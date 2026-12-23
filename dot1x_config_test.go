@@ -111,11 +111,12 @@ func TestDot1xValidation(t *testing.T) {
 		"interface Port-channel1\n switchport mode access\n" + auto:                                  "physical port",
 		"interface Loopback0\n" + auto:                                                               "physical port",
 		"interface eth1\n authentication event no-response action authorize vlan 5\n" + auto:         "switchport mode access",
-		"interface eth1\n switchport voice vlan 5\n":                                                 "voice vlan needs",
 		"aaa new-model\naaa authentication dot1x default group tacacs+\n":                            "RADIUS",
 		"aaa new-model\naaa server radius dynamic-author\n client 192.0.2.1\n":                       "no key",
 		"aaa new-model\naaa server radius dynamic-author\n client 192.0.2.1 vrf nope server-key k\n": "not defined",
 		"aaa authentication dot1x default group radius\n":                                            "new-model",
+		"vlan 100\n private-vlan primary\n private-vlan association 101\nvlan 101\n private-vlan isolated\ninterface eth1\n switchport mode private-vlan host\n switchport private-vlan host-association 100 101\n authentication event no-response action authorize vlan 5\n" + auto: "private VLAN port",
+		"interface eth1\n" + auto + "monitor session 1 destination interface eth1\n": "port-control",
 	} {
 		if _, err := parseIOS("router-id 192.0.2.254\n" + text); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want %q", text, err, want)
@@ -172,19 +173,19 @@ func TestDot1xFirewallAndVPP(t *testing.T) {
 	}
 }
 
-func TestEAPCodec(t *testing.T) {
-	p := eapPacket{eapResponse, 7, eapTypeIdentity, []byte("user")}
-	b := eapolFrame{2, eapolEAP, p.marshal()}.marshal()
+func TestEAPOLCodec(t *testing.T) {
+	p := eapPacket{eapResponse, 7, eapIdentity, []byte("user")}
+	b := eapolFrame{2, eapolEAP, p.encode()}.marshal()
 	f, err := parseEAPOL(append(b, make([]byte, 30)...)) // Ethernet padding
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, raw, err := parseEAP(f.Body)
-	if err != nil || !reflect.DeepEqual(p, q) || string(raw) != string(p.marshal()) {
+	q, raw, err := parsePaddedEAP(f.Body)
+	if err != nil || !reflect.DeepEqual(p, q) || string(raw) != string(p.encode()) {
 		t.Fatalf("%+v %v", q, err)
 	}
 	for _, bad := range [][]byte{nil, {1, 1, 0}, {1, 1, 0, 9, 1}, {1, 1, 0, 4}, {3, 1, 0, 5, 1}, {9, 1, 0, 4}, {1, 1, 0, 3}} {
-		if _, _, err := parseEAP(bad); err == nil {
+		if _, _, err := parsePaddedEAP(bad); err == nil {
 			t.Errorf("%x accepted", bad)
 		}
 	}
@@ -288,9 +289,9 @@ func newDot1xWireServer(t *testing.T, key string) *dot1xWireServer {
 			code, attrs := byte(radAccountingResponse), []radiusAttr(nil)
 			if p.Code == radAccessRequest {
 				code = radAccessAccept
-				if e, ok := p.get(radEAPMessage); ok && e[4] == eapTypeIdentity {
+				if e, ok := p.get(radEAPMessage); ok && e[4] == eapIdentity {
 					code = radAccessChallenge
-					big := eapPacket{eapRequest, 9, eapTypeMD5, make([]byte, 600)}.marshal()
+					big := eapPacket{eapRequest, 9, eapTypeMD5, make([]byte, 600)}.encode()
 					for _, f := range eapFragments(big) {
 						attrs = append(attrs, radiusAttr{radEAPMessage, f})
 					}
@@ -343,7 +344,7 @@ aaa accounting dot1x default start-stop group G
 	if cl.Authorizes() {
 		t.Fatal("authorizes without aaa authorization network")
 	}
-	q := dot1xAsk{User: "u", Port: "eth1", NASPort: 4, MAC: mac1x(1), PortMAC: mac1x(0), Session: "S", EAP: eapPacket{eapResponse, 1, eapTypeIdentity, []byte("u")}.marshal()}
+	q := dot1xAsk{User: "u", Port: "eth1", NASPort: 4, MAC: mac1x(1), PortMAC: mac1x(0), Session: "S", EAP: eapPacket{eapResponse, 1, eapIdentity, []byte("u")}.encode()}
 	r := cl.ask(q)
 	if r.Code != radAccessChallenge || r.Server != "G/A" || string(r.State) != "st" || len(r.EAP) != 605 {
 		t.Fatalf("%+v", r)
@@ -359,7 +360,7 @@ aaa accounting dot1x default start-stop group G
 	a.mute = true
 	a.mu.Unlock()
 	q2 := q
-	q2.State, q2.Server, q2.EAP = r.State, r.Server, eapPacket{eapResponse, 9, eapTypeMD5, []byte("pw")}.marshal()
+	q2.State, q2.Server, q2.EAP = r.State, r.Server, eapPacket{eapResponse, 9, eapTypeMD5, []byte("pw")}.encode()
 	if r := cl.ask(q2); !r.Dead {
 		t.Fatalf("%+v", r)
 	}

@@ -113,6 +113,9 @@ func renderNHRP(w io.Writer, st []nhrpStatus, cisco bool) {
 			}
 			fmt.Fprintf(w, "   %s created %s, %s\n", displayName(s.Interface, cisco), nhrpAge(e.Created), exp)
 			fmt.Fprintf(w, "   Type: %s\n", e.Type)
+			if e.IPsec != "" {
+				fmt.Fprintf(w, "   IPsec: %s\n", e.IPsec)
+			}
 			if e.NBMA != "" {
 				fmt.Fprintf(w, "   NBMA address: %s\n", e.NBMA)
 			}
@@ -155,6 +158,9 @@ func renderDMVPN(w io.Writer, st []nhrpStatus, cisco bool) {
 					state = "NHRP"
 				}
 			}
+			if e.IPsec == "down" || e.Type == nhrpViaHub {
+				state = "IPSEC" // no SA, nhrp_secure.go
+			}
 			p := &peer{nbma: e.NBMA, addr: nhrpVia(e), state: state, updn: nhrpAge(e.Created), attr: attr, ents: 1}
 			if e.Created == "" {
 				p.updn = "never"
@@ -164,7 +170,11 @@ func renderDMVPN(w io.Writer, st []nhrpStatus, cisco bool) {
 		}
 		role := map[string]string{"hub": "Hub", "spoke": "Spoke", "hub and spoke": "Hub/Spoke"}[s.Role]
 		fmt.Fprintf(w, "\nInterface: %s, IPv4 NHRP Details\n", displayName(s.Interface, cisco))
-		fmt.Fprintf(w, "Type:%s, NHRP Peers:%d,\n\n", role, len(peers))
+		fmt.Fprintf(w, "Type:%s, NHRP Peers:%d,\n", role, len(peers))
+		if s.Mapped != "" {
+			fmt.Fprintf(w, "NBMA address: %s, behind a NAT that shows %s\n", s.NBMA, s.Mapped)
+		}
+		fmt.Fprintln(w)
 		tw := tabwriter.NewWriter(w, 0, 0, 1, ' ', tabwriter.AlignRight)
 		fmt.Fprintln(tw, " # Ent\tPeer NBMA Addr\tPeer Tunnel Add\tState\tUpDn Tm\tAttrb\t")
 		fmt.Fprintln(tw, " -----\t---------------\t---------------\t-----\t--------\t-----\t")

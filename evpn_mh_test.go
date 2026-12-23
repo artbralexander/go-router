@@ -323,7 +323,7 @@ func TestEVPNMHFilterProgram(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", x.name, err)
 		}
-		if (res.verdict == tcActOK) != x.pass {
+		if (int32(res.verdict) == tcActUnspec) != x.pass {
 			t.Errorf("%s: verdict %d", x.name, res.verdict)
 		}
 	}

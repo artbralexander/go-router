@@ -161,10 +161,10 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | Layer 2 | `show vlan [brief]`, `show spanning-tree`, `show mac address-table`, `show etherchannel [summary]`, `show lldp neighbors [detail]`, `show port-security`, `show first-hop-security`, `show ip dhcp snooping binding` |
 | BFD | `show bfd peers [brief \| counters]` |
 | MPLS | `show mpls ldp neighbor \| discovery \| bindings`, `show mpls forwarding-table`, `show mpls interfaces`, `show mpls label range`, `show mpls forwarding backend \| statistics`, `show mpls acceleration [errors]` |
-| Multicast | `show ip pim neighbor \| interface \| rp mapping`, `show ip mroute`, `show ip igmp groups \| interface` |
+| Multicast | `show ip pim neighbor \| interface \| rp mapping \| rp-hash GROUP \| bsr-router \| assert`, `show ip mroute [GROUP]`, `show ip igmp groups [detail] \| interface`; `vrf NAME` after the first word for a VRF |
 | WireGuard mesh | `show wireguard mesh [paths \| sites]` |
 | Access and DHCPv6 | `show pppoe`, `show ipv6 dhcp binding`, `show ipv6 dhcp statistics`, `show ipv6 local pool`, `show ipv6 dhcp relay binding` |
-| Actions | `clear ip bgp (* \| ADDR \| IFNAME) [soft [in \| out] \| in \| out]`, `configure terminal` |
+| Actions | `clear ip bgp (* \| ADDR \| IFNAME) [soft [in \| out] \| in [prefix-filter] \| out \| slow]`, `configure terminal` |
 
 Every `show` command is listed in the [CLI and API reference](cli-reference.md), which a test keeps
 complete. [configuration.md](configuration.md) covers configuration mode.
@@ -475,6 +475,7 @@ the show and clear commands, conntrack timeouts and their restoration.
 
 ```sh
 docker compose build gorouter && bash lab/nat/verify.sh   # in your private daemon
+bash lab/nat/outside.sh      # ip nat outside source: overlapping networks on both sides
 bash lab/nat/vrf-return.sh   # inside hosts and uplink (veth, then PPPoE) in two VRFs
 ```
 
@@ -490,6 +491,11 @@ Operational notes for NAT and connection tracking ([nat.md](nat.md)):
   0x0800XXXX/0x0800ffff lookup TABLE`) and use packet mark bit 27 and bits 0-15. The router
   replaces whatever is at that preference when it starts; it logs `nat: vrf translation
   rule not installed` when the kernel refuses a rule, and retries with the next change.
+- `ip nat outside source` puts an eBPF filter (`bgprouter_onat`, tc priority 20049) on the
+  ingress and egress of the outside interfaces. It is checked every 2 seconds and put back
+  when a device is recreated; the log says `nat outside: translator attached`. It goes away
+  with the statements and when the router stops. `nat: outside translation` logs each
+  dynamic translation.
 - `ip nat translation ...` writes kernel sysctls. The router logs
   `conntrack: kernel refused setting` (with the sysctl) when it cannot, and
   `show conntrack statistics` marks it *not applied*. The original values are kept in
@@ -567,6 +573,12 @@ bash lab/firewall/vm.sh                                            # in your pri
 
 ## IGP-in-VRF lab
 
+`bash lab/multicast/verify.sh [rp|bsr|hash|autorp|anycast|assert|vrf]` (about 30 minutes for all,
+the BSR scenario waits for real timeouts) runs multicast routing with numbered streams against
+FRR's pimd, each router, host and link a namespace in one container: a static RP on either
+implementation, SSM, a bootstrap router that dies, Auto-RP, anycast RP, asserts with exactly
+one copy on the shared LAN, and a VRF with the same addresses and groups as the default table.
+
 `bash lab/igpvrf/verify.sh` (about 3 minutes, in your private Docker daemon after the lab
 image is built) runs go-router between two FRR routers: `core` in the default table and
 `ce` in VRF `red`, with OSPF, OSPFv3 and IS-IS on both links and the same loopbacks on
@@ -626,6 +638,25 @@ NSSA and a normal area, and checks in FRR's databases and routes, and with traff
 area authentication, MD5 key changes and fast hellos without losing an adjacency, a
 virtual link with its own timers and key, `maximum-paths`, the helper options, `show` and
 `clear`. `KEEP=1` leaves the lab up.
+
+## Sham link lab
+
+`bash lab/shamlink/verify.sh` (about 6 minutes, in your private Docker daemon after the lab
+image is built) runs three PEs and a core router (bgprouter) and three customer routers (FRR
+with OSPFv2 and OSPFv3) in namespaces of one container. The VPN is EVPN type-5 over VXLAN.
+Sites 1 and 2 are in one area and joined by a backdoor link. It checks the route types at the
+CEs with the same and with another domain, the path without and with a sham link, cost,
+authentication, `ttl-security` and BFD changes on the running link, and moves to the backdoor
+and back when the core link fails, a PE stops, the process is cleared, the link is removed or
+the VRF deleted. Pings run between the sites all the time in both families: a
+duplicate fails the lab, and so does a loop (answers that are TTL errors) of more than 2 s,
+or 7 s after `clear ip ospf process`, where FRR as the CE waits 5 s before it sends its
+router LSA again. Shorter ones are the convergence of any link-state protocol, and the lab prints how long each
+was, with the packets that each event lost.
+
+`bash lab/shamlink/vm.sh` runs the same over MPLS (LDP, VPNv4 and VPNv6) in the VM of the
+[inter-AS lab](#inter-as-mpls-lab), and also turns LDP off and on (`lab/test.sh
+vmkernel:shamlink-vm`; `--keep` reuses the image, `--shell` boots the VM for debugging).
 
 ## VRF access lab
 
@@ -879,11 +910,21 @@ it cannot. A keeper rebuilds missing trees every 10 seconds, so a PPP or WireGua
 that comes back gets its queues again without a configuration change. Shutdown removes the
 table and every `4242:` root; other root qdiscs are never removed.
 
+Queues for received traffic also need `ifb`, `cls_matchall`, `act_mirred` and nftables'
+netdev egress hook (Linux 5.16). The router creates `ifb-IF` devices with the alias
+`bgprouter:qos:IF` and a tc filter at preference 61680 on the port's ingress. `modprobe
+ifb` leaves `ifb0` and `ifb1` behind, which are nobody's. The control plane's policy logs
+`control plane policing: the guard for routing sessions was not updated` when nftables
+refuses the sessions; those already in the sets stay protected.
+
 `lab/qos.sh` checks shaping, priority under congestion, fq_codel, input and output
 policing, marking, packet length and IP version matches (IPv4 and IPv6), RED, removal
 and the keeper with real traffic (43 checks in Docker, about 3 minutes); the cake checks
 only see the reported failure there. `bash lab/qos-vm.sh` (private daemon) runs the same
-script in the VM image under QEMU, whose kernel has `sch_cake` (46 checks):
+script in the VM image under QEMU, whose kernel has `sch_cake` (46 checks).
+`lab/qos-more.sh` (about 5 minutes; `bash lab/test.sh network:qos-more`) checks three-colour
+policers, VLAN tags and 802.1p, shaping of received traffic, three levels, and control plane
+policing under a flood with BGP and OSPF up. To run the first lab by hand:
 
 ```sh
 MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
@@ -921,6 +962,16 @@ nothing. The router is killed, stopped and started under running traffic: no pac
 authorized host may be lost, no stranger may get in, and a port whose router stays away
 closes after two minutes. `bash lab/dot1x/vm.sh` (`lab/test.sh vmkernel:dot1x`) runs it in
 the VM image, with port security on top.
+
+### Switching lab
+
+`bash lab/switching/verify.sh` (or `bash lab/test.sh containers:switching`) runs two routers
+with a trunk between them and hosts in network namespaces, in one container: which private
+VLAN port reaches which, over the trunk and through the gateway; mirroring to a port and
+ERSPAN types II and III, decoded by tshark and by the second router; storm control with
+its shutdown and recovery; CDP and LLDP-MED against `lldpd`, a telephone that asks for its
+voice VLAN; UDLD with a broken fibre; everything on one port at once, a crash, and clean
+removal. `bash lab/switching/vm.sh` (`lab/test.sh switching-vm`) runs it in the VM image.
 
 ## Loopback interfaces
 
@@ -1065,6 +1116,19 @@ IPv6 outside in a front-door VRF, BGP inside) and `stop` (daemon stopped, killed
 with a default route that would take the traffic out in clear). The router's outside link is
 recorded for the whole run: at the end the recording may hold nothing but IKE and ESP.
 
+```sh
+bash lab/ipsec/run.sh --vpn           # or: bash lab/test.sh ipsec-vpn
+```
+
+runs the second script, `vpn.sh`, with a hub, four spokes and two VPN clients around a
+recorded "Internet". Sections: `gre` (strongSwan, transport and tunnel mode, GRE sent in clear
+is refused), `dmvpn` (phases 1 to 3 in front-door and inside VRFs, a spoke behind a NAT, SAs
+between spokes come and go, routers killed and restarted), `dmvpn-nat` (two spokes behind
+one address), `frr` (FRR's nhrpd with strongSwan as a spoke), `revoke` (an HTTP server with
+the CA's list, OpenSSL's OCSP responder), `access` (strongSwan clients behind one NAT: EAP,
+certificates, addresses, spoofing, lockout, rekeying) and `radius` (FreeRADIUS: MSCHAPv2,
+EAP-TLS, Session-Timeout). No router may have sent GRE or an inner packet in clear.
+
 ## MPLS forwarding backends
 
 The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When it runs:
@@ -1103,6 +1167,18 @@ routes and ping in IPv4 and IPv6, ECMP, link failure, a renamed interface, a nei
 that restarts or changes its address, a third router on the link, configuration changes
 that leave the other sessions alone, and that a plain host on such a link gets no default
 route. `KEEP=1` leaves the containers up. `lab/vpp/verify.sh` has the check on VPP.
+
+## BGP options lab
+
+`bash lab/bgpextras/verify.sh` (in the private daemon, after `docker compose build`; about
+10 minutes) runs [backup paths](routing.md#backup-paths-pic) and the sections after it against
+three FRR 10.2.1 routers: outbound route filtering both ways, `table-map`, `backdoor`,
+`unsuppress-map`, AIGP both ways, best external, link bandwidth weights in the kernel,
+`suppress-fib-pending` with a route the kernel refuses, and a neighbor that stops reading. It
+measures the longest outage of 16 flows spread over 20000 prefixes (`PREFIXES=N`), when the
+router's own link goes down and when BFD reports the neighbor, with and without
+`bgp additional-paths install`; the times are printed on the lines with `----`. `KEEP=1` leaves
+the containers up.
 
 ## BGP keys lab
 
@@ -1339,7 +1415,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Symptom | Where to look |
 |---|---|
 | `show policy-map interface` says `% queues not in place` | The reason follows. `Specified qdisc kind is unknown`: the kernel lacks the module (`sch_cake` for `fair-queue cake`, `sch_htb`, `sch_red`). `Cannot find device`: the interface does not exist yet; the keeper retries every 10 s. `the speed of IF is unknown`: percentages at the top of the policy on a virtual device; use `shape average` in bit/s. |
-| Shaping is applied but latency under load stays high | The shaper must be below the real bottleneck (shape to about 90-95% of the line rate), and the class needs `fair-queue` (or a short `queue-limit`); a plain class-default is a long FIFO. Download bufferbloat needs shaping on the LAN interface's output. |
+| Shaping is applied but latency under load stays high | The shaper must be below the real bottleneck (shape to about 90-95% of the line rate), and the class needs `fair-queue` (or a short `queue-limit`); a plain class-default is a long FIFO. Download bufferbloat needs a shaper in an input policy of the uplink, or on the LAN interface's output. |
+| A new BGP or OSPF neighbor does not come up after `control-plane` got a policy | Only sessions that are up are accepted before the policy. `show policy-map control-plane`: a class that drops the connection attempts or hellos counts them as exceeded. Give the routing protocols a class of their own ([qos.md](qos.md#control-plane-policing)). |
+| The router's own downloads or DNS are slow with a control plane policy | Their answers are addressed to the router and take `class-default`: raise its rate or give them a class. |
 | A QoS class counts no packets | `show policy-map interface IF`: the classified counters come from `nft list table inet bgprouter_qos`. Classes are tried in order, so an earlier class (or `match any`) can take the packets; DSCP set by an input policy is seen by the output policy's classification. |
 | A policed class bursts above its CIR after being idle | nftables' byte limiter allows one second at the CIR plus `bc` at once; the long-term rate is the CIR ([qos.md](qos.md#limits-and-differences-from-ios)). |
 | A tunnel is `missing` in `show tunnel`, or the router logs `GRE: ip link add ...` | The kernel refused the device. `File exists`: another tunnel of the same kind has the same endpoints (and key), or a device of that name exists without the alias `bgprouter:gre`. `Unknown device type`: the kernel lacks the module (`ip6_gre`, `ipip`, `sit`, `ip6_tunnel`). |
@@ -1433,6 +1511,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | The log says `a route was removed from the kernel by something else; installed again` | Something other than the router deleted a route the router installed: a manual `ip route del` or `flush`, or another routing daemon or DHCP client writing the same table. The router puts the route back each time, so find and stop the other writer; two daemons that both insist will fight. |
 | `show interfaces IF` says `Not in effect: link settings ...` | The driver refused `speed`/`duplex`/`no negotiation auto` (virtual NICs often have no settable speed, and some drivers need autonegotiation for 1G and above). The rest of the configuration is applied; remove the setting or pick one the NIC supports. |
 | A port-channel with `link-monitor arp` keeps all members down | No `arp-target` answers ARP through the channel: the targets must be on the channel's subnet and reachable. `show etherchannel detail` shows the link failure count per member; switch to `link-monitor mii` to confirm the links themselves are up. |
+| A multicast group is not forwarded | From the receiver back: `show ip igmp groups` (the membership; none: the host or a snooping switch), `show ip pim rp-hash GROUP` (an RP; it must be the same on every router), `show ip mroute GROUP`: an incoming interface `Null` means that there is no unicast route to the RP or source, an RPF neighbor `0.0.0.0` on a remote source that the next hop is no PIM neighbor (`show ip pim neighbor`). Flag `P` is normal without receivers. |
+| `show ip pim interface` says an interface is `not running` | The reason is behind it: no address, link down, or not in this VRF. It starts by itself when that is solved. |
+| Some groups of a range work and others do not, with several candidate RPs | The routers hash differently (`show ip pim rp-hash GROUP` here, `show ip pim rp-info` on FRR): FRR hashes the range, not the group. Give the candidates different priorities or use hash length 0. |
+| Routers have different RPs for a group | A static RP hides a learned one: compare `show ip pim rp mapping`. With a BSR, all must show the same one in `show ip pim bsr-router`: `ip pim bsr-border` or a missing RPF route to its address stops the messages. With Auto-RP, a router between without `ip pim autorp listener` does not pass 224.0.1.39 and 224.0.1.40 on. |
+| Log: `multicast table N (kernel without CONFIG_IP_MROUTE_MULTIPLE_TABLES?)` | The kernel cannot have a multicast table per VRF; the VRF's instance stays off. The VM image's kernel can. |
+| Receivers get multicast packets twice | Two routers forward onto the link and do not hear each other's Asserts: both must be PIM neighbors there. `show ip pim assert` lists the winner. An FRR loser may keep forwarding: see [Assert](routing.md#multicast-pim-sparse-mode-and-igmp). |
 | Multicast receivers behind the switch stop receiving after about 4 minutes | IGMP/MLD snooping is on and no querier refreshes the groups. Configure `ip igmp snooping querier` (or a multicast router on the segment), or `no ip igmp snooping` to flood. `show ip igmp snooping groups` lists what the bridge has learned. |
 | `clear mac address-table dynamic` fails with `Operation not supported` or `invalid argument` | The kernel predates the bulk FDB flush (Linux 5.19). Nothing was flushed; the entries age out after `mac address-table aging-time`. |
 | An interface keeps flapping; `show interfaces IF` counts link flaps | Carrier changes come from the far end or the cable. The log has one `link state changed` line per change with the running count. `clear counters` does not reset the flap count: it covers the link's history since the daemon started. |
@@ -1459,9 +1543,15 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | An interface static route is missing from `show ip route` | The interface must exist and be up, and with `nexthop-vrf` it must be in that VRF (`show vrf`; the log says `static route not installed`). The router looks again every two seconds. |
 | An IPsec tunnel is down | `show crypto session`: the state and the last error; [ipsec.md](ipsec.md#checking-and-troubleshooting) says what each means. No answer: UDP 500 and 4500 on the path. `AUTHENTICATION_FAILED`: key or identity, the peer's log says which |
 | An IPsec tunnel is up and carries nothing | `show crypto ipsec sa`: packets out but none in means the path drops ESP (try `nat force-encap`) or the peer has no route back; none out means no route leads into the tunnel (`show ip route`) |
+| `it cannot be checked whether the certificate ... is revoked` | The CA's list or responder cannot be reached or gives no valid answer: `show crypto pki crls` has the error. Check the route and `vrf` of the trustpoint, DNS and the clock; `revocation-check ... none` accepts in this case ([pki.md](pki.md#revocation)) |
+| A VPN client cannot connect | The log line `ikev2 client refused` has its address, user and the reason. No line at all: UDP 500 and 4500, or `NO_PROPOSAL_CHOSEN` with `debug crypto ikev2` (Windows needs [other algorithms](ipsec.md#remote-access)). The client itself refuses when the certificate does not name the host it connects to |
+| A VPN client is connected and reaches nothing | The network must be in `route set`, and hosts there need a route back to the pool; for the Internet, NAT with `ip nat inside` on the Virtual-Template |
 | Large packets stall in an IPsec tunnel | The path's MTU is smaller than the outer interface's: set `tunnel mtu`, and `ip tcp adjust-mss` |
 | Destinations behind an IPsec tunnel are `unreachable` after a restart | Guard routes (`ip route show proto 171`) refuse them until the tunnel's routes are back, three minutes at most: see why BGP or the static route is missing |
 | `the kernel needs CONFIG_XFRM_INTERFACE` | The kernel cannot do route-based IPsec (WSL2, some containers): use the VM image |
+| A protected GRE tunnel or DMVPN carries nothing | It drops until there is an SA: `show crypto session` lists each peer and its last error; `/proc/net/xfrm_stat` counts packets that a policy refused (`XfrmOutPolBlock`, `XfrmInPolBlock`: no SA; `XfrmInTmplMismatch`: clear GRE from the peer, which has no `tunnel protection`) |
+| `another peer has this address now` | Several spokes behind one NAT use transport mode: set `mode tunnel` in the transform set of all routers ([ipsec.md](ipsec.md#gre-and-dmvpn)) |
+| `no IPsec SA with a spoke, its traffic stays on the way through the hub` | The two spokes cannot reach each other on UDP 500 and 4500, are both behind NATs, or have no key for each other ([dmvpn.md](dmvpn.md#encryption)) |
 | WireGuard `latest handshake: never` | Traffic must flow first, or set `persistent-keepalive`. Check the peer has our public key from `show crypto key wireguard`, the preshared keys match, the `endpoint` is right and UDP `listen-port` gets through. Both routers' clocks must not go backwards. |
 | WireGuard handshakes but no traffic | The source and destination must be inside the peer's `allowed-ips` on each end, and a subnet behind a peer needs an `ip route` ([wireguard.md](wireguard.md#routes)). |
 | WireGuard or the mesh over `wireguard vrf` / mesh `vrf` does not handshake | `show wireguard` (or `show wireguard mesh paths`) must show the underlay's fwmark, not `0x0`. `ip rule show pref 970` and `ip -6 rule show pref 970` must list `lookup TABLE` for the VRF; the log says `wireguard: underlay rule not installed` when the kernel refused it. `ip route get ENDPOINT mark 0x1000XXXX` must leave through the uplink, so the VRF needs a route to the endpoint. `sysctl net.ipv4.udp_l3mdev_accept` must be 1 for the answers to arrive. |
@@ -1483,6 +1573,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Replies to LAN connections dropped after `ip access-group ... in` on the WAN | Extended access lists are stateless, as on IOS: permit the replies (`permit tcp any any established`, `permit udp any eq 53 any`). |
 | `waiting for the interface` from `svc=ra` | The LAN port has no IPv6 link-local address yet: no cable, or the address is still being checked. Advertisements start by themselves; `show interfaces` shows the link state. |
 | A LAN host cannot reach the internet over IPv6 | Check which source address it uses. A `fd00::/8` address needs `nat66`; a global one needs a route back from the provider (IPv6 is not translated by default). |
+| Two sites with the same addresses must talk, or an `ip nat outside source` host is unreachable | [nat.md](nat.md#translating-outside-hosts-ip-nat-outside-source): the outside local address needs a route to the outside interface (`show ip nat statistics` warns), and a dynamic translation exists only once the outside host has sent. |
 | LAN hosts are not translated, or a port forward does not answer | `show ip nat statistics` (both interface lists, the statement's counters, *Exempt*) and `show ip nat translations`; the full table is in [nat.md](nat.md#troubleshooting). |
 | A port forward works from the internet but not from the LAN | Configure `ip nat hairpin`. |
 | New connections fail; the kernel logs `nf_conntrack: table full` | `show conntrack statistics`; raise `ip nat translation max-entries` or shorten the timeouts. |
@@ -1619,7 +1710,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `eem: applet failed` (WARN, with the last line of output) | An event manager action failed: a `cli` command printed `% ...`, a `script` exited non-zero, or the run passed `maxrun` (`cancelled after maxrun`). `show event manager history events detail` has the trigger and output. Run the commands or the script by hand to see them. |
 | `eem: applet still running, event skipped` | An applet's event came again while it ran: the event is not queued. `show event manager policy registered` counts them (*Skipped*). Shorten the actions or make the pattern more specific. |
 | An applet never runs | `show event manager policy registered`: *Runs* 0. A `syslog` pattern is matched against the line without time and level (`msg="..." key=value ...`): test it against `show logging`; lines below info, or of a subsystem whose `logging` level hides them, are not seen. A `track` event needs the track object to change state (`show track`). |
-| `sflow: cannot sample interface=IF` (WARN), `show sflow` shows `% ...` next to a data source | The interface does not exist (yet) or the packet socket failed. The agent opens its sockets when it starts: after adding the interface, change the `sflow` configuration (or remove and add the `data-source` line) to restart it. |
+| `sflow: cannot sample interface=IF` (WARN), `show sflow` shows `% ...` next to a data source | The interface does not exist (yet) or the packet socket failed. Nothing to do for an interface that comes later: the agent looks every second and starts sampling when it appears, also after it was deleted and created again. |
 | The collector receives no sFlow, `show sflow` counts send errors | No route to the collector in its table (`sflow collector-ip A vrf V`: the VRF), or a firewall drops UDP 6343. `ping vrf V A` from the router. |
 | sFlow sample counts look low or high | The rate is 1 in N of the packets the data source *receives*; traffic leaving through it is not sampled. Collectors scale by the sampling rate in each sample. |
 | `call-home: delivery failed, trying again` (WARN, once per message, with `err`) | A webhook or mail server cannot be reached or did not accept the message. `call-home test` repeats it now and prints the answer; `show call-home` has the last error and the next attempt. `x509: certificate signed by unknown authority`: a private CA needs `trustpoint`. `no such host`, `unreachable`: is the way out in a VRF (`vrf NAME` under `call-home`)? |
@@ -1634,6 +1725,17 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `history: cannot be saved, trying again at the next save-interval` (WARN), `show history` prints *Saving failed* | The disk is full or read only (`show file systems`). The history stays in memory |
 | `history: the saved history cannot be used, starting with an empty one` (WARN) | `/var/lib/bgprouter/history.db` is damaged. The next save replaces it |
 | `show history`: *N series are not recorded* | `max-series` is reached: raise it (24 KB each), or leave out interfaces with `exclude interface` |
+| `spanning tree: bpduguard error-disabled port` (WARN), `*ERR_DISABLED` | A switch, or a host that bridges, is on a port that must have none. Remove it, then `shutdown` / `no shutdown` or replug the cable |
+| `spanning tree: loop guard blocked port` (WARN), `*LOOP_INCONSISTENT` / `*LOOP_Inc` | The link is up but the neighbor's BPDUs stopped: a fiber broken in one direction, a hung neighbor, or a neighbor that now filters BPDUs. It recovers with the next BPDU |
+| `root guard blocked` (WARN), `*ROOT_INCONSISTENT` / `*ROOT_Inc` | The switch behind a `guard root` port has a better priority. Raise its priority value, or lower this network's root's |
+| `spanning tree: inconsistent peer VLAN, port blocked` (WARN), `*PVID_Inc` | The native VLAN differs at the ends of the trunk. `show spanning-tree inconsistentports` lists the VLANs; set the same `switchport trunk native vlan` |
+| `spanning tree: inconsistent port type, port blocked` (WARN), `*TYPE_Inc` | One end is a trunk and the other an access port |
+| `spanning tree: dispute, the neighbor does not hear this port` (WARN) | An inferior designated port is forwarding on the same link: the link passes frames in one direction only. The port stays blocked meanwhile |
+| MST instances follow instance 0 on a trunk (`Bound(...)`), the load is not shared | The two switches are not in one region. Compare name, revision and digest in `show spanning-tree mst configuration digest` (upper and lower case count in the name); one VLAN more on one side is enough |
+| `"spanning-tree mode rapid-pvst" without "spanning-tree extend system-id"` (WARN) | An older configuration, in which `rapid-pvst` meant one tree. Add the second line for a tree per VLAN; saving writes `mode rstp` otherwise |
+| `rstp: the kernel kept its own spanning tree` (WARN) | bgprouter runs in a container or a network namespace. Modes `rstp`, `mst` and `rapid-pvst` need the VM image or the host; meanwhile the kernel's 802.1D runs, one tree |
+| `spanning tree: could not set the state of a port in its VLANs` (WARN) | The kernel is older than 5.6, or something else runs a spanning tree on `sw0`: use mode `rstp` |
+| A VLAN does not pass a trunk in mode `rapid-pvst` | The VLAN must exist here (`vlan N`), be allowed on the trunk at both ends, and forward in `show spanning-tree vlan N` |
 | `port-security violation, port err-disabled interface=IF address=MAC` (WARN) | A port with `violation shutdown` saw one source address too many and was taken down. `show port-security interface IF` names the address; remove the extra device, then `clear port-security all interface IF`. |
 | `port-security violation interface=IF address=MAC frames=N` (WARN) | `violation restrict`: frames from addresses beyond the maximum are dropped and counted. Raise `switchport port-security maximum` if the addresses are legitimate (a phone with a PC behind it needs 2). |
 | `layer 2 port is in use elsewhere interface=IF master=DEV` (WARN), the port carries no traffic | The port's device was recreated and something else (a script, a network manager, a hypervisor) put it into `DEV`. The router leaves it there until the next configuration change. Take it out (`ip link set IF nomaster`), or make any configuration change, and stop whatever claims it. |
@@ -1642,13 +1744,27 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `interface came back but cannot be set up, will retry` (WARN) | The kernel refused the VRF or the link state; `err` has the reason. It is tried again every few seconds. |
 | Hosts behind a port-channel are unreachable after an unrelated configuration change, `bridge vlan show dev poN` is empty or `poN` has no members | Releases up to 0.3.0 made every LACP port-channel again with each layer 2 or interface change, without its members and VLANs. Upgrade; until then one more change of an interface repairs it, and the one after that breaks it again. |
 | `port security not enforced` (WARN), `show port-security` starts with `% Port security is not enforced` | The table `bridge bgprouter_portsec` could not be loaded; usually the kernel has no nftables bridge family (`CONFIG_NF_TABLES_BRIDGE`, missing in Docker Desktop's WSL2 kernel). Frames are not limited. |
+| `port err-disabled interface=IF cause=C reason=...` (WARN) | Port security, storm control, UDLD, BPDU guard (`bpduguard`) or port access control (`security-violation`, `coa-disable`) shut the port down. Remove the reason, then `clear errdisable interface IF`; or let it recover by itself: `errdisable recovery cause C` ([switching.md](switching.md#err-disabled-ports)) |
+| `storm detected interface=IF traffic=T` (WARN) | More of that traffic than the `storm-control` level: a loop, a broken NIC, or a level that is too low. `show storm-control` shows the current rate. Neighbor discovery and routing protocols count as multicast |
+| `port mirroring not in effect`, `storm control not in effect`, `private VLANs not in effect; their ports carry no traffic`, `cdp/udld err="CDP and UDLD frames are bridged as well ..."`, or `not fully in effect` (WARN) | The kernel refused an eBPF program or a tc filter: the message says which. The kernel needs `CONFIG_NET_CLS_BPF` and `CONFIG_NET_CLS_ACT` |
+| `show monitor` says *Operation: down* | The reason is behind it: no such interface, session shut down (ERSPAN sessions need `no shutdown`), an ERSPAN setting missing |
+| The analyzer sees ERSPAN fragments, or half the frames | A copy with its headers exceeds the path's MTU: `mtu 1400` or less in the session's `destination`, or a larger MTU on the path |
+| The analyzer sees every frame twice | It is received on one source port and sent on another: use `rx` |
+| Hosts in a private VLAN do not reach the gateway | `private-vlan mapping LIST` is missing on the VLAN interface, or lacks their secondary VLAN. `show interfaces private-vlan mapping` counts what it dropped |
+| A private VLAN port passes nothing | `show vlan private-vlan` names the reason in the port's state: the association with the primary VLAN is missing, a VLAN has the wrong type, or the kernel refused the classifiers |
+| Private VLANs do not work across a trunk | The other switch must have the same private VLANs and associations, and the trunk must allow the secondary VLANs too |
+| `show cdp neighbors` is empty | CDP is off by default, here and on many devices (Cisco: `no cdp run`). `show cdp traffic` counts what was not understood; `show cdp interface` says if VPP forwards the port |
+| `CDP: the ends of the link disagree` (WARN) | Native VLAN or duplex differ between the two ends. With differing native VLANs, untagged frames change their VLAN on the way |
+| `UDLD shuts the port down interface=IF state=S` (WARN) | The link carries frames in one direction only, or its fibres lead to different ports: check both fibres and the transceivers. Then `udld reset` |
+| UDLD does nothing on a port | `udld enable` covers fibre ports only; use `udld port`. The other end needs UDLD too: `show udld` then stays at *Unknown* |
+| A telephone does not get its voice VLAN | It learns it from CDP or LLDP-MED: is `cdp run` or `lldp run` configured, and allowed on the port? `show cdp neighbors IF detail` and `show lldp neighbors detail` show whether the telephone is heard |
 | A device behind a secure port stops working after another was plugged in | The learned addresses do not age: the first ones stay until the link drops or `clear port-security dynamic interface IF`. |
 | `dot1x: host authorized` / `dot1x: host no longer authorized cause=N` (INFO) | A session of [port access control](dot1x.md) began or ended. The cause is the RADIUS Acct-Terminate-Cause: 1 logoff, 2 link lost, 4 no traffic, 5 session time over, 6 cleared or ended by the server, 20 login failed, 21 settings changed or the host moved, 22 port disabled |
 | `dot1x: authentication failed why="rejected by the server"` (INFO), `show authentication sessions` says `Unauth` | The server's log has the reason. For MAB the user name and the password are the MAC address in lower case without separators |
 | `dot1x: authorization failed why=...` (WARN) | The server accepted the host but named something that this router cannot give it: a VLAN or access list that does not exist here, bad entries. The host stays out. Create it, or correct the server |
 | `dot1x: the server's VLAN and access list are ignored` (WARN) | `aaa authorization network default group radius` is missing |
 | `dot1x: no RADIUS server answered` (WARN) | `show aaa servers`: unreachable, wrong key, or this router is not a client of the server. Hosts stay out unless `authentication event server dead action authorize` is set |
-| `dot1x: security violation, port err-disabled` (WARN) | More MAC addresses than the host mode allows. Remove the extra device, or use `multi-domain`, `multi-auth` or `violation restrict`, then `clear authentication sessions interface IF` |
+| `port err-disabled cause=security-violation reason="a device too many: MAC"` (WARN) | More MAC addresses than the host mode allows. Remove the extra device, or use `multi-domain`, `multi-auth` or `violation restrict`, then `clear errdisable interface IF` |
 | `dot1x: the port cannot be controlled and is kept down` (ERROR) | The kernel refused the programs or a map; the text says which. The port is down on purpose, and is tried again every 10 seconds |
 | `dot1x: IF: open, because 802.1X is off` (WARN) | `port-control auto` without `dot1x system-auth-control`: as on IOS, the port passes everything |
 | A host without 802.1X takes 90 seconds to get in | Three identity requests come first: shorten `dot1x timeout tx-period`, or use `authentication order mab dot1x` |
@@ -1746,6 +1862,20 @@ directions when the session goes down. See
 | An IPv6 neighbor also negotiates IPv4 unicast | `show running-config` under `address-family ipv4 unicast` | As on IOS, every neighbor is active in IPv4 unicast by default: add `no neighbor X activate` there, or `no bgp default ipv4-unicast`. |
 | A hand-written configuration gives a neighbor IPv6 unicast it does not activate | The configuration lacks the `bgp default ipv4-unicast` line, so it is read as written for earlier versions | Add `bgp default ipv4-unicast` (or `no ...`) under `router bgp`. |
 
+### BGP backup paths, filters and slow peers
+
+| Symptom | Check | Action |
+|---|---|---|
+| No `Backup via` in `show ip route PREFIX` | `show ip bgp PREFIX`: a second usable path (`*`) with another next hop | A route reflector sends only its best path: use ADD-PATH or best external there. A second path with the same next hop is no backup. |
+| Traffic stops for the hold time although a backup is installed | Log: `backup paths: forwarding changed` is missing | Nobody noticed the failure. Configure BFD with the neighbor. |
+| Packets loop for a moment after a switch | The backup router's route for the prefix | It still points here. It must prefer its own exit, or learn of the failure too. |
+| ORF is configured but nothing is filtered | `show ip bgp neighbors X`: `Outbound route filter` negotiated? | One side must `send`, the other `receive`. The sender needs an inbound prefix-list in that family. |
+| Routes come 30 seconds late; log `no outbound route filter received` | The neighbor said that it sends a filter and did not | Fix the neighbor, or remove `receive`. |
+| Log `outbound route filter ignored` | The error in the line | The neighbor sent a list that is malformed or longer than 50000 entries. |
+| Log `slow peer detected` | `show ip bgp summary slow`; load and path of the neighbor | The neighbor or the way to it is too slow. `split-update-group dynamic` keeps the queue short meanwhile. |
+| A route is not advertised, `Not advertised: installation in the forwarding table failed` | Log `fib install failed` | The kernel or VPP refuses the route, usually for its next hop. It is advertised when a retry succeeds. |
+| An AIGP metric does not arrive | `neighbor X aigp` on **both** sides, in the same family | It is dropped without a message where it is not enabled. |
+
 ### BGP graceful restart
 
 With `bgp graceful-restart` ([configuration.md](configuration.md#bgp-graceful-restart)),
@@ -1767,7 +1897,8 @@ restart:`. Things to know:
   after that they flush our routes.
 - Until it converges, the router keeps its own End-of-RIB back; a neighbor that stays down
   delays that until `select-defer-time` (default: `restart-time`). Neighbors that are shut
-  down, dynamic or do not do graceful restart are not waited for.
+  down, dynamic or do not do graceful restart are not waited for, and an instance without
+  neighbors (and without listen ranges or the WireGuard mesh) does not wait at all.
 - The other kernel state already survives a restart: nftables rules and conntrack
   (NAT bindings), VRF devices and addresses. OSPF routes survive too when OSPF restarts
   gracefully as well (`nsf ietf`, see [OSPF graceful restart](#ospf-graceful-restart)); IS-IS
@@ -1862,6 +1993,19 @@ with the community, and FRR keeps ours as `llgr-stale` when this router is pause
 | An NSSA has a default route nobody asked for | `show ip ospf database nssa-external 0.0.0.0` names the border router | bgprouter injects one by default: `area A nssa no-default-information`. |
 | Adjacency lost after a key change | `show ip ospf interface` on both ends; `debug ip ospf` names the unknown key ID | Add the new key on every router of the link before removing the old one. |
 | Neighbor missing after `dead-interval minimal` | the same command on the neighbor (`hello timer mismatch` in the debug log) | Every router on the link needs the minimal dead interval. |
+
+In a VRF ([PE-CE](vrf-vpn.md#ospf-as-pe-ce-protocol), [sham links](vrf-vpn.md#sham-links)):
+
+| Symptom | Check | Action |
+|---|---|---|
+| Routes of the other site are external (`E2`) at the CE | `show ip ospf vrf NAME` on both PEs: `Domain ID` | The same `domain-id` on both, or the other's as `secondary`. Without `domain-id` the instance is no PE. |
+| A multi-VRF CE lost its routes after `domain-id` or `domain-tag` was added | the LSAs have the DN bit | It is a customer's router: `capability vrf-lite`. |
+| Traffic uses the backdoor although the sham link is up | `show ip ospf route` at the CE: costs of both ways | Raise the backdoor's cost at both CEs, or lower the sham link's at both PEs. |
+| `Sham Link ... is down: no route to` | `show ip route vrf NAME ADDRESS` | The other PE must announce its endpoint: `network ADDRESS mask 255.255.255.255` in the VRF's BGP. |
+| `... is down: the route ... is from ospf, not from the VPN` | the same | The endpoint is in the customer's OSPF. Take it out: remove `ip ospf` or the `network` statement that covers it. |
+| `... is down: ... is not the address of an interface` | `show ip interface brief` | The source must be a /32 (/128) of a loopback in the VRF. |
+| Up, but `No neighbor` | the same command at the other PE; timers, area and keys at both ends | Configure the same there. With a firewall between, let OSPF (protocol 89) between the endpoints pass. |
+| `PREFIX has no VPN route: traffic to it is dropped` | `show bgp vrf NAME PREFIX` | The other PE does not export it: `redistribute ospf` (OSPFv3: `ospf6`) in its VRF address family, route-maps, route targets. |
 
 A neighbor that never gets past `EXSTART` or `EXCHANGE`: the log names the cause (`db exchange
 restart ... reason=...`, `dbd mtu mismatch`), at most once per retransmission interval after five

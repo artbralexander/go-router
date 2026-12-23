@@ -37,7 +37,7 @@ unchanged. The change that finishes a feature updates its row here.
 | BGP roles (RFC 9234), ASPA, RTR version 2 | aspa | done; tested with RTRTR as the cache |
 | EVPN multihoming (ESI, types 1 and 4) | evpn-mh | done |
 | OSPFv3 address families (RFC 5838, `router ospfv3`) | ospf6-af | done |
-| OSPFv2 and OSPFv3 sham links, domain ID, DN bit | ospf-sham | testing |
+| OSPFv2 and OSPFv3 sham links, domain ID, DN bit | ospf-sham | done |
 | IPsec with IKEv2, `tunnel mode ipsec`, certificates | ipsec | done |
 | ACME certificates (`enrollment protocol acme`) | acme | done |
 | Traffic, load and session history with graphs | history | done |
@@ -55,11 +55,11 @@ unchanged. The change that finishes a feature updates its row here.
 | Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, DSCP | `router ospf` | wave 1 |
 | IS-IS: multi-topology, `clear isis`, SPF back-off, purge originator, LDP sync, graceful restart | `router isis` | wave 1 |
 | Fast reroute: LFA, remote LFA, TI-LFA | `fast-reroute` | wave 2 |
-| BGP PIC: backup path installed in the forwarding table | `bgp additional-paths install` | wave 2 |
-| BGP outbound route filtering (RFC 5292) | `neighbor X capability orf prefix-list` | wave 2 |
-| BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | wave 2 |
-| BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | wave 2 |
-| BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | wave 2 |
+| BGP PIC: backup path installed in the forwarding table | `bgp additional-paths install` | merging |
+| BGP outbound route filtering (RFC 5292) | `neighbor X capability orf prefix-list` | merging |
+| BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | merging |
+| BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | merging |
+| BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | merging |
 | Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | wave 3 |
 | SR policies, Flex-Algo | `segment-routing traffic-eng` | wave 3 |
 | SRv6 | `segment-routing srv6` | wave 3 |
@@ -72,10 +72,12 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| PIM assert, state refresh, DR priority: check and complete | `ip pim` | wave 1 |
-| Bootstrap router and Auto-RP, anycast RP | `ip pim bsr-candidate`, `rp-candidate` | wave 1 |
-| Multicast in VRFs | `ip multicast-routing vrf` | wave 1 |
-| IPv6 multicast routing: PIM6 and MLD | `ipv6 multicast-routing` | wave 1 |
+| PIM assert, prunes and override, IGMPv3 state table, live interfaces (state refresh belongs to dense mode, see below) | `ip pim` | done |
+| Bootstrap router, Auto-RP, anycast RP (RFC 4610, NX-OS syntax: IOS XE uses MSDP) | `ip pim bsr-candidate`, `rp-candidate`, `send-rp-announce`, `send-rp-discovery`, `autorp listener`, `anycast-rp` | done |
+| Multicast in VRFs | `ip multicast-routing vrf`, `ip pim vrf` | done |
+| IPv6 multicast routing: PIM6 and MLD | `ipv6 multicast-routing` | building |
+| Static multicast routes, Register filter, static and joined groups, group limits | `ip mroute`, `ip pim accept-register`, `ip igmp static-group`, `join-group`, `limit` | wave 2 |
+| Dense mode with state refresh | `ip pim dense-mode` | no: obsolete |
 | MSDP | `ip msdp peer` | wave 2 |
 | Bidirectional PIM, IGMP proxy | `ip pim bidir-enable` | wave 2 |
 | Multicast VPN (MVPN), EVPN multicast | `mdt`, `address-family ipv4 mvpn` | wave 3 |
@@ -92,13 +94,13 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| MSTP (802.1s) | `spanning-tree mode mst` | wave 2 |
-| Spanning tree per VLAN (PVST+) | `spanning-tree mode rapid-pvst` (today an alias of RSTP) | wave 2 |
-| Port mirroring, also remote | `monitor session`, ERSPAN | wave 2 |
-| Storm control | `storm-control` | wave 2 |
-| Private VLANs | `private-vlan` | wave 2 |
-| CDP, UDLD, voice VLAN | `cdp run`, `udld`, `switchport voice vlan` | wave 2 |
-| Loop and root protection beyond BPDU guard: loop guard, BPDU filter | `spanning-tree guard loop` | wave 2 |
+| MSTP (802.1s) | `spanning-tree mode mst` | done ([layer2.md](layer2.md#mstp-mode-mst)); missing: PVST simulation toward PVST+ neighbors |
+| Spanning tree per VLAN (Rapid PVST+) | `spanning-tree mode rapid-pvst` | done ([layer2.md](layer2.md#rapid-pvst-mode-rapid-pvst)); plain `mode pvst` is not offered: Rapid PVST+ falls back to it toward an old neighbor |
+| Port mirroring, also remote | `monitor session`, ERSPAN types II and III | done: [switching.md](switching.md#port-mirroring). Not RSPAN (`remote-span`), IPv6 ERSPAN, or `ingress` on a destination port |
+| Storm control | `storm-control`, `errdisable recovery` | done: [switching.md](switching.md#storm-control) |
+| Private VLANs | `private-vlan` | done: [switching.md](switching.md#private-vlans). Not isolated and promiscuous trunk ports |
+| CDP, UDLD, voice VLAN | `cdp run`, `udld`, `switchport voice vlan` | done: [switching.md](switching.md#cdp). CDP is off by default |
+| Loop and root protection beyond BPDU guard: loop guard, BPDU filter | `spanning-tree guard loop` | done ([layer2.md](layer2.md#port-settings-and-guards)); missing: Bridge Assurance |
 | Multichassis port-channel without EVPN | vPC, StackWise Virtual | wave 5: EVPN multihoming does this already for ports in VNIs |
 | Ethernet CFM, link OAM, ERPS | `ethernet cfm` | wave 4 |
 | VTP | `vtp` | no: a wrong revision deletes the VLANs of a whole network |
@@ -107,11 +109,13 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on mGRE | wave 1, after `ipsec` is merged |
-| Policing of traffic to the router | `control-plane`, `service-policy input` | wave 2 |
-| 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | merging ([dot1x.md](dot1x.md)); without web authentication, downloadable ACLs by name and IBNS 2.0 policies |
+| IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on GRE and mGRE | merging |
+| Policing of traffic to the router | `control-plane`, `service-policy input` | done |
+| 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | merging: [dot1x.md](dot1x.md); without web authentication, downloadable ACLs by name and IBNS 2.0 policies |
 | MACsec with MKA | `macsec`, `mka policy` | wave 2 |
-| IPsec remote access (IKEv2 with EAP), crypto maps, CRL and OCSP | FlexVPN, `crypto map` | wave 2 |
+| CRL and OCSP | `revocation-check` | merging |
+| IPsec remote access (IKEv2 with EAP) | FlexVPN | merging |
+| Crypto maps (policy-based IPsec) | `crypto map` | wave 2 |
 | [Role-based CLI views](roles.md), `privilege exec level`, `enable secret` | `parser view` | done |
 | L2TPv3 and L2TP | `pseudowire-class`, `encapsulation l2tpv3` | wave 3 |
 | GETVPN | `crypto gdoi` | wave 4 |
@@ -122,9 +126,9 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| `ip nat outside source` | the same | wave 2 |
+| `ip nat outside source` | the same | done |
 | IP SLA: UDP echo, UDP jitter with MOS, ICMP jitter, path echo, DNS, responder (RFC 6812; the older protocol of IOS on UDP port 1967 is unpublished), reactions, statistics, history | `ip sla responder`, `ip sla reaction-configuration` | done |
-| QoS: two-rate policer, match input interface, VLAN and 802.1p, shaping of received traffic | `police cir pir`, `match cos` | wave 2 |
+| QoS: two-rate policer, match input interface, VLAN and 802.1p, shaping of received traffic | `police cir pir`, `match cos` | done |
 | Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | wave 3 |
 | IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | next (raised from wave 3 on 2026-12-23), with [464XLAT](#464xlat-customer-side-clat) |
 | Precision time (PTP) | `ptp` | wave 5: exact time needs a network card with hardware time stamps |

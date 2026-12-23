@@ -373,6 +373,15 @@ sed "s/^/  ---- the neighbor heard: /" /tmp/leak | head -5
 check "it hears identity requests" grep -q "0x888e\|EAPOL" /tmp/leak1
 check_not "... and nothing else" sh -c "grep -v '02:00:00:00:00:11 >' /tmp/leak1 | grep -qv '888e\|EAPOL'"
 grep -v '888e\|EAPOL' /tmp/leak1 | grep -v '02:00:00:00:00:11 >' | sed "s/^/  ---- it heard: /" | head -5
+conf "cdp run" "lldp run"
+ip netns exec h1 timeout 40 tcpdump -lnc1 -i eth0 ether proto 0x88cc >/tmp/lldp1 2>/dev/null &
+lp=$!
+ip netns exec h1 timeout 70 tcpdump -lnc1 -i eth0 ether dst 01:00:0c:cc:cc:cc >/tmp/cdp1 2>/dev/null
+wait $lp
+check "with lldp run it hears LLDP on the closed port" test -s /tmp/lldp1
+check "with cdp run it hears CDP" test -s /tmp/cdp1
+check "... and is still shut out" nowhere h1
+conf "no cdp run" "no lldp run"
 check_not "the switch did not learn its address" sh -c "bridge fdb show dev p1 | grep -q $(mac 11)"
 
 echo "== 802.1X =="
@@ -654,18 +663,48 @@ else
 fi
 conf "no ip dhcp snooping" "no ip dhcp snooping vlan 10" "no ip arp inspection vlan 10"
 
+echo "== a private VLAN port =="
+conf "vlan 100" "private-vlan primary" "private-vlan association 101" "vlan 101" "private-vlan isolated" \
+	"interface vlan100" "ip address 10.100.0.1 255.255.255.0" "private-vlan mapping 101" \
+	"interface p7" "switchport mode private-vlan host" "switchport private-vlan host-association 100 101" \
+	"interface p3" "switchport mode private-vlan host" "switchport private-vlan host-association 100 101"
+ip -n h3 addr add 10.100.0.13/24 dev eth0
+ip -n h7 addr add 10.100.0.17/24 dev eth0
+wait_for 20 "the uncontrolled port reaches the gateway" ping1 h7 10.100.0.1
+wait_for 40 "the authorized host too" ping1 h3 10.100.0.1
+check_not "... but not its isolated neighbor" ping1 h3 10.100.0.17
+ip -n h3 link set eth0 down; ip -n h3 link set eth0 address "$(mac 73)"; ip -n h3 link set eth0 up
+sleep 4
+check_not "a host that is not authorized reaches nobody" ping1 h3 10.100.0.1
+ip -n h3 link set eth0 down; ip -n h3 link set eth0 address "$(mac 13)"; ip -n h3 link set eth0 up
+wait_for 40 "the authorized one is back" ping1 h3 10.100.0.1
+conf "interface p3" "no switchport private-vlan host-association" "switchport mode access" "switchport access vlan 10" \
+	"interface p7" "no switchport private-vlan host-association" "switchport mode access" "switchport access vlan 20"
+wait_for 40 "an access port again: the host is in VLAN 10" vlan_is h3 10
+
 echo "== err-disabled =="
 conf "interface p1" "no authentication violation"
 wait_for 30 "the host is back" vlan_is h1 20
 ip netns exec h1b ping -c1 -W1 10.10.0.1 >/dev/null 2>&1
 wait_for 5 "a second host takes the port down" sh -c "ip link show p1 | grep -q 'state DOWN'"
 check "... which shows" has "show dot1x interface p1" "err-disabled since .*0200.0000.0066"
+check "... in show interfaces status err-disabled too" has "show interfaces status err-disabled" "p1 .*security-violation"
 ip -n h1b link set mv1 down
 cli "write memory" >/dev/null 2>&1
 kill -KILL $pid; wait $pid 2>/dev/null; start
 check "a restart does not bring it back" sh -c "ip link show p1 | grep -q 'state DOWN'"
 cli "clear authentication sessions interface p1" | sed "s/^/  ---- /"
 wait_for 30 "clear authentication sessions does" vlan_is h1 20
+down1() { ip link show p1 | grep -q 'state DOWN'; }
+again() { ip -n h1b link set mv1 up; ip netns exec h1b ping -c1 -W1 10.10.0.1 >/dev/null 2>&1; wait_for 5 "down once more" down1; ip -n h1b link set mv1 down; }
+again
+cli "clear errdisable interface p1" | sed "s/^/  ---- /"
+wait_for 30 "clear errdisable brings it back" vlan_is h1 20
+conf "errdisable recovery cause security-violation" "errdisable recovery interval 30"
+again
+check "it is on the timer" has "show errdisable recovery" "p1 security-violation [1-3]"
+wait_for 70 "errdisable recovery brings it back" vlan_is h1 20
+conf "no errdisable recovery cause security-violation" "no errdisable recovery interval"
 
 echo "== taking it away =="
 conf "interface p3" "authentication port-control force-unauthorized"

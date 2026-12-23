@@ -12,7 +12,8 @@
 # L2 VNI 10100 between host7 (access port vpp7) and host8, and VRF red's L3VNI
 # 5000 (type-5) between host3/host4 and host9. BGP unnumbered with FRR (namespace
 # unnum, behind vpp8): IPv4 and IPv6 over a link without addresses. BIRD in host1's
-# namespace speaks OSPFv3 for IPv4 and IPv6 (RFC 5838). Prints PASS/FAIL.
+# namespace speaks OSPFv3 for IPv4 and IPv6 (RFC 5838). OSPF and OSPFv3 sham links in VRF
+# red to a second bgprouter (namespace pe2, behind vpp11). Prints PASS/FAIL.
 check() { n=$1; shift; if "$@" >/dev/null 2>&1; then echo "  PASS  $n"; else echo "  FAIL  $n"; $DIAG; fi; }
 wait_for() { s=$1 n=$2; shift 2; i=0; while [ $i -lt "$s" ]; do "$@" >/dev/null 2>&1 && break; sleep 1; i=$((i+1)); done; check "$n" "$@"; }
 no() { ! "$@"; }
@@ -103,6 +104,7 @@ ip netns exec host6 ethtool -K eth0 tx off >/dev/null; ethtool -K veth5 tx off >
 # host8 on its VNI 10100 and host9 in its VRF red (L3VNI 5000); host7 behind
 # access port vpp7 on the router's side of VNI 10100
 mk vtep 6 10.91.6.10/24 "" 2001:db8:91:6::10/64
+mk pe2 11 10.91.9.10/24 10.91.9.1 2001:db8:91:9::10/64
 mk host7 7 10.150.0.7/24 "" 2001:db8:150::7/64
 ip netns exec host7 ip link set eth0 address 02:aa:00:00:00:07
 ip netns exec vtep sh -c '
@@ -127,7 +129,7 @@ ip netns exec host9 sh -c 'ip addr add 10.98.0.10/24 dev eth0; ip -6 addr add 20
 ip netns exec host7 ip link set eth0 mtu 1450
 mkdir -p /run/vtep && chown frr:frr /run/vtep
 printf 'hostname vtep\n' >/run/vtep/frr.conf && chown frr:frr /run/vtep/frr.conf
-for dm in zebra bgpd; do
+for dm in zebra bfdd bgpd; do
   ip netns exec vtep /usr/lib/frr/$dm -d -N vtep -i /run/vtep/$dm.pid --vty_socket /run/vtep -z /run/vtep/zserv.api -f /run/vtep/frr.conf 2>/dev/null
 done
 # configured live, as for the peer (FRR 8.4 drops some file settings)
@@ -268,6 +270,7 @@ dataplane vpp
  port vpp8 af-packet veth8
  port vpp9 af-packet veth9
  port vpp10 af-packet veth10
+ port vpp11 af-packet veth11
 !
 vlan 30
 ip dhcp pool LAN30
@@ -285,6 +288,9 @@ interface vpp10
  ip verify source port-security
 interface vlan30
  ip address 10.92.0.1/24
+!
+interface vpp11
+ ip address 10.91.9.1/24
 !
 interface vpp6
  ip address 10.91.6.1/24
@@ -681,6 +687,40 @@ check "VPP forwarded them (host-veth8 tx +$(( $(txc host-veth8) - before )), at 
 check "the kernel did not (mirror vpp8 tx +$(( $(cat /sys/class/net/vpp8/statistics/tx_packets) - kbefore )), under 15)" [ $(( $(cat /sys/class/net/vpp8/statistics/tx_packets) - kbefore )) -lt 15 ]
 check "IPv6: host1 reaches FRR's loopback" ip netns exec host1 ping -6 -c 3 -W 2 2001:db8:99:8::1
 
+echo "== BGP backup path and suppress-fib-pending =="
+# 198.18.20.0/24 from both FRR routers, through vpp6 (preferred) and vpp8. The failure: FRR
+# behind vpp6 sends to a wrong MAC address, so that only BFD notices it.
+bconf() { { echo "configure terminal"; echo "router bgp 65001"; for l in "$@"; do echo "$l"; done; echo end; } | bgprouter cli >/dev/null; }
+UV="vtysh --vty_socket /run/unnum"
+for ns in vtep unnum; do ip netns exec $ns ip addr add 198.18.20.1/32 dev lo; done
+# vtep's outbound route-map only lets through what its prefix lists name
+$FV -c "configure terminal" -c "ip prefix-list COV permit 198.18.20.0/23 le 24" >/dev/null 2>&1
+$FV -c "configure terminal" -c "router bgp 65004" -c "neighbor 10.91.6.1 bfd" -c "address-family ipv4 unicast" -c "network 198.18.20.0/24" >/dev/null 2>&1
+$UV -c "configure terminal" -c "router bgp 65008" -c "no bgp network import-check" -c "address-family ipv4 unicast" -c "network 198.18.20.0/24" >/dev/null 2>&1
+bconf "neighbor 10.91.6.10 weight 50" "neighbor 10.91.6.10 fall-over bfd" "bgp suppress-fib-pending" "address-family ipv4 unicast" "bgp additional-paths install"
+wait_for 60 "BFD with the BGP neighbor behind vpp6" sh -c 'bgprouter cli -c "show bfd peers brief" | grep "10.91.6.10" | grep -qi up'
+wait_for 30 "the route goes through vpp6 in VPP" sh -c "$V show ip fib 198.18.20.0/24 | grep -q '10.91.6.10 host-veth6'"
+wait_for 30 "with a backup through vpp8" sh -c 'bgprouter cli -c "show ip route 198.18.20.0/24" | grep -q "Backup via"'
+$FV -c "configure terminal" -c "router bgp 65004" -c "address-family ipv4 unicast" -c "network 198.18.21.0/24" >/dev/null 2>&1
+wait_for 30 "suppress-fib-pending: a route VPP has confirmed is advertised" sh -c "$UV -c 'show ip bgp' | grep -q 198.18.21.0/24 && $V show ip fib 198.18.21.0/24 | grep -q host-veth6"
+wait_for 30 "host1 reaches 198.18.20.1" ip netns exec host1 ping -c 2 -W 2 198.18.20.1
+check "through vpp6 before the failure" sh -c "$V show ip fib 198.18.20.0/24 | grep -q '10.91.6.10 host-veth6'"
+ip netns exec host1 ping -q -i 0.01 -w 8 198.18.20.1 >/tmp/pic.out 2>&1 &
+ping=$!; sleep 2
+ip netns exec vtep ip neigh replace 10.91.6.1 lladdr 02:00:00:00:00:99 dev eth0 nud permanent
+wait $ping
+lost=$(awk '/packets transmitted/ {print ($1-$4)*10}' /tmp/pic.out)
+check "BFD failure: VPP forwards through vpp8 after ${lost:-?} ms (hold time 9 s)" [ "${lost:-9999}" -lt 3000 ]
+check "by the backup path's port" sh -c "$V show ip fib 198.18.20.0/24 | grep -q host-veth8"
+ip netns exec vtep ip neigh del 10.91.6.1 dev eth0
+wait_for 90 "the route returns to vpp6" sh -c "$V show ip fib 198.18.20.0/24 | grep -q '10.91.6.10 host-veth6'"
+wait_for 60 "EVPN is back" sh -c 'bgprouter cli -c "show bgp l2vpn evpn summary" | grep 10.91.6.10 | grep -qv -iE "idle|active|connect"'
+wait_for 60 "and forwards" ip netns exec host7 ping -c 2 -W 2 10.150.0.8
+bconf "no neighbor 10.91.6.10 fall-over bfd" "no neighbor 10.91.6.10 weight" "no bgp suppress-fib-pending" "address-family ipv4 unicast" "no bgp additional-paths install"
+$FV -c "configure terminal" -c "router bgp 65004" -c "no neighbor 10.91.6.1 bfd" -c "address-family ipv4 unicast" -c "no network 198.18.20.0/24" -c "no network 198.18.21.0/24" \
+  -c "exit-address-family" -c "exit" -c "no ip prefix-list COV permit 198.18.20.0/23 le 24" >/dev/null 2>&1
+$UV -c "configure terminal" -c "router bgp 65008" -c "address-family ipv4 unicast" -c "no network 198.18.20.0/24" >/dev/null 2>&1
+
 echo "== BGP keys: one neighbor address in two VRFs =="
 kup() { cli "show bgp$1 neighbors 192.0.2.2" | grep -q "BGP state = Established"; }
 knever() { for _ in 1 2 3 4 5 6 7 8; do kup "$1" && return 1; sleep 1; done; }
@@ -700,6 +740,78 @@ printf '%s\n' "configure terminal" "router bgp 65001" "no neighbor 192.0.2.2 tra
   "address-family ipv4 vrf red" "no neighbor 192.0.2.2 transport connection-mode passive" "end" | bgprouter cli >/dev/null
 wait_for 60 "the router opens, default table" kup ""
 wait_for 60 "the router opens, VRF red" kup " vrf red"
+
+echo "== Sham links in VRF red, to a bgprouter with the kernel dataplane =="
+cat >/tmp/pe2.cfg <<CFG
+hostname pe2
+router-id 10.91.9.10
+api socket /run/pe2.sock
+!
+vrf definition red
+ vni 5000
+ route-target both 65000:5000
+!
+interface Loopback1
+ vrf forwarding red
+ ip address 10.83.0.2 255.255.255.255
+ ipv6 address 2001:db8:83::2/128
+!
+interface Loopback2
+ vrf forwarding red
+ ip address 10.97.9.1 255.255.255.255
+ ipv6 address 2001:db8:97:9::1/128
+ ip ospf 2 area 0
+ ipv6 ospf 2 area 0
+!
+router ospf 2 vrf red
+ domain-id 192.0.2.1
+ redistribute bgp
+ area 0 sham-link 10.83.0.2 10.83.0.1 hello-interval 1 dead-interval 4 bfd
+!
+ipv6 router ospf 2 vrf red
+ domain-id 192.0.2.1
+ redistribute bgp
+ area 0 sham-link 2001:db8:83::2 2001:db8:83::1 hello-interval 1 dead-interval 4
+!
+router bgp 65001
+ no bgp default ipv4-unicast
+ timers bgp 3 9
+ neighbor 10.91.9.1 remote-as 65001
+ address-family l2vpn evpn
+  neighbor 10.91.9.1 activate
+ exit-address-family
+ address-family ipv4 vrf red
+  redistribute ospf
+  network 10.83.0.2 mask 255.255.255.255
+ exit-address-family
+ address-family ipv6 vrf red
+  redistribute ospf6
+  network 2001:db8:83::2/128
+ exit-address-family
+!
+l2vpn evpn
+ vtep source 10.91.9.10
+!
+end
+CFG
+ip netns exec pe2 sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
+ip netns exec pe2 bgprouter -config /tmp/pe2.cfg >/tmp/pe2.log 2>&1 &
+pe2() { ip netns exec pe2 bgprouter cli -a /run/pe2.sock -c "$1" 2>&1; }
+printf '%s\n' "configure terminal" "interface Loopback1" "vrf forwarding red" "ip address 10.83.0.1 255.255.255.255" "ipv6 address 2001:db8:83::1/128" \
+  "router ospf 2 vrf red" "domain-id 192.0.2.1" "redistribute bgp" "area 0 sham-link 10.83.0.1 10.83.0.2 hello-interval 1 dead-interval 4 bfd" \
+  "ipv6 router ospf 2 vrf red" "domain-id 192.0.2.1" "redistribute bgp" "area 0 sham-link 2001:db8:83::1 2001:db8:83::2 hello-interval 1 dead-interval 4" \
+  "router bgp 65001" "neighbor 10.91.9.10 remote-as 65001" "neighbor 10.91.9.10 timers 3 9" "address-family l2vpn evpn" "neighbor 10.91.9.10 activate" "exit-address-family" \
+  "address-family ipv4 vrf red" "redistribute ospf" "network 10.83.0.1 mask 255.255.255.255" "exit-address-family" \
+  "address-family ipv6 vrf red" "redistribute ospf6" "network 2001:db8:83::1/128" "exit-address-family" "end" | bgprouter cli | grep '%'
+sham() { cli "show $1 ospf vrf red sham-links" | grep -q "Adjacency State FULL"; }
+wait_for 90 "OSPF neighbor Full over the sham link" sham ip
+wait_for 60 "OSPFv3 neighbor Full over the sham link" sham ipv6
+[ $? = 0 ] && sham ip || { cli "show ip ospf vrf red sham-links"; cli "show ipv6 ospf vrf red sham-links"; pe2 "show ip ospf vrf red sham-links"; tail -5 /tmp/pe2.log; } | sed 's/^/    | /'
+wait_for 30 "BFD up between the endpoints" sh -c 'bgprouter cli -c "show bfd peers brief" | grep 10.83.0.2 | grep -qi up'
+wait_for 30 "the far site's prefix goes to VPP as the VPN route, not as OSPF's" sh -c "$V show ip fib table 1001 10.97.9.1/32 | grep -qi 'vxlan\|bvi\|loop' && bgprouter cli -c 'show ip route vrf red 10.97.9.1' | grep -qi bgp"
+wait_for 30 "host3 reaches it" ip netns exec host3 ping -c 3 -i 0.2 -W 2 10.97.9.1
+wait_for 30 "host3 reaches it over IPv6" ip netns exec host3 ping -6 -c 3 -i 0.2 -W 2 2001:db8:97:9::1
+wait_for 30 "host4 (FRR) has it as an intra-area route" sh -c 'vtysh --vty_socket /run/h4 -c "show ip ospf route" | grep -q "^N  *10.97.9.1/32"'
 
 echo "== Route churn =="
 base=$(fib "Routes in VPP")
@@ -755,6 +867,8 @@ wait_for 60 "forwarding comes back" ip netns exec host1 ping -c 2 -W 2 10.99.0.1
 wait_for 60 "alert about VPP's crash, delivered once VPP forwards again" grep -q 'Component vpp has failed' /tmp/hook.log
 wait_for 30 "VRF forwarding comes back" ip netns exec host3 ping -c 2 -W 2 10.97.0.1
 wait_for 60 "OSPF in VRF red comes back" sh -c "bgprouter cli -c 'show ip ospf vrf red neighbor' | grep -qi full && $V show ip fib table 1001 10.97.5.1/32 | grep -q host-veth4"
+wait_for 90 "the sham links come back" sh -c 'for f in ip ipv6; do bgprouter cli -c "show $f ospf vrf red sham-links" | grep -q FULL || exit 1; done'
+wait_for 30 "and traffic of the far site" ip netns exec host3 ping -c 2 -W 2 10.97.9.1
 wait_for 30 "IPv6 addresses back in VPP" sh -c "$V show interface address | grep -q 2001:db8:91:1::1/64"
 wait_for 90 "OSPFv3 comes back" sh -c 'bgprouter cli -c "show ipv6 ospf neighbor" | grep -qi full'
 wait_for 60 "IPv6 forwarding comes back" ip netns exec host1 ping -6 -c 2 -W 2 2001:db8:99::1

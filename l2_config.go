@@ -37,27 +37,34 @@ type L2Config struct {
 	// snooping"; "ip igmp snooping querier" makes the bridges send queries.
 	NoSnooping      bool `json:"no_igmp_snooping,omitempty"`
 	SnoopingQuerier bool `json:"igmp_snooping_querier,omitempty"`
+	// "private-vlan mapping" on VLAN interfaces (pvlan.go)
+	PVLANSVIs []PVLANSVI `json:"private_vlan_svis,omitempty"`
 }
 
 type VLANConf struct {
 	ID   int    `json:"id"`
 	Name string `json:"name,omitempty"`
+	// private VLANs (pvlan.go): primary, isolated or community, and a primary VLAN's
+	// secondaries
+	Private     string `json:"private,omitempty"`
+	Association string `json:"private_association,omitempty"`
 }
 
 // L2Port holds the layer 2 settings of one interface (a physical port or a port-channel).
 type L2Port struct {
 	Name string `json:"name"`
-	// Mode is "access" or "trunk" for a switch port; empty for other kinds.
+	// Mode is "access" or "trunk" for a switch port, or a private VLAN mode (pvlan.go);
+	// empty for other kinds.
 	Mode       string `json:"mode,omitempty"`
 	AccessVLAN int    `json:"access_vlan,omitempty"` // default 1
-	// VoiceVLAN is carried tagged beside the access VLAN ("switchport voice vlan")
-	VoiceVLAN int `json:"voice_vlan,omitempty"`
 	// Allowed is the trunk's VLAN list ("10,20,30-40"); empty means all.
 	Allowed    string `json:"allowed,omitempty"`
 	NativeVLAN int    `json:"native_vlan,omitempty"` // default 1
 	// Switchport is set by a bare "switchport" (an access port in VLAN 1).
 	Switchport bool `json:"switchport,omitempty"`
-	Protected  bool `json:"protected,omitempty"` // isolated from other protected ports
+	// VoiceVLAN is a VLAN ID, dot1p, untagged or none (voice.go)
+	VoiceVLAN string `json:"voice_vlan,omitempty"`
+	Protected bool   `json:"protected,omitempty"` // isolated from other protected ports
 	// BridgeGroup puts the port into classic bridge N.
 	BridgeGroup int `json:"bridge_group,omitempty"`
 	// ChannelGroup makes the port a member of port-channel N; ChannelMode is active,
@@ -69,12 +76,18 @@ type L2Port struct {
 	RootGuard    bool   `json:"root_guard,omitempty"`
 	STPCost      int    `json:"stp_cost,omitempty"`
 	STPPriority  int    `json:"stp_priority,omitempty"`
+	stpPortMore         // stp_config.go
 	NoLLDPTx     bool   `json:"no_lldp_tx,omitempty"`
 	NoLLDPRx     bool   `json:"no_lldp_rx,omitempty"`
 	// EVPN multihoming (evpn_mh_config.go): the Ethernet segment of a port-channel, and
 	// an uplink whose loss takes the segments' links down
 	EthernetSegment int  `json:"ethernet_segment,omitempty"`
 	CoreTracking    bool `json:"evpn_core_tracking,omitempty"`
+	// private VLANs (pvlan.go), for the modes pvlan-host and pvlan-promiscuous
+	PVHostPrimary   int    `json:"private_host_primary,omitempty"`
+	PVHostSecondary int    `json:"private_host_secondary,omitempty"`
+	PVMapPrimary    int    `json:"private_mapping_primary,omitempty"`
+	PVMapping       string `json:"private_mapping,omitempty"`
 }
 
 // BridgeConf is a classic (VLAN-unaware) bridge group.
@@ -125,12 +138,14 @@ func (ch ChannelConf) miimon() int {
 }
 
 type STPConf struct {
-	// Mode is stp (802.1D, in the kernel) or rstp (802.1w, bgprouter's own engine).
+	// Mode is stp (802.1D, in the kernel), rstp (802.1w), rapid-pvst (802.1w per VLAN) or
+	// mst (802.1s); the last three are bgprouter's own engines.
 	Mode        string `json:"mode"`
 	Priority    int    `json:"priority,omitempty"` // 0-61440 in steps of 4096; default 32768
 	ForwardTime int    `json:"forward_time,omitempty"`
 	HelloTime   int    `json:"hello_time,omitempty"`
 	MaxAge      int    `json:"max_age,omitempty"`
+	stpMore            // stp_config.go
 }
 
 type StaticMAC struct {
@@ -166,7 +181,14 @@ func (c *L2Config) port(name string) *L2Port {
 	return nil
 }
 
-func (p *L2Port) access() int { return orInt(p.AccessVLAN, 1) }
+// access is the VLAN of the port's untagged frames; for a private VLAN port that is the
+// primary VLAN, or 0 while none is configured.
+func (p *L2Port) access() int {
+	if p.pvlan() {
+		return p.pvPrimaryVLAN()
+	}
+	return orInt(p.AccessVLAN, 1)
+}
 func (p *L2Port) native() int { return orInt(p.NativeVLAN, 1) }
 
 // isSwitchport reports whether the port belongs to the switch bridge.
@@ -305,6 +327,9 @@ func formatVLANListOrNone(ids []int) string {
 // ---------------------------------------------------------------- validation
 
 func (c *L2Config) validate(cfg *Config) error {
+	if err := c.validatePrivate(); err != nil {
+		return err
+	}
 	seen := map[int]bool{}
 	for _, v := range c.VLANs {
 		if v.ID < 1 || v.ID > 4094 {
@@ -367,7 +392,7 @@ func (c *L2Config) validate(cfg *Config) error {
 			return fmt.Errorf("interface %s is a bridge or SVI and cannot be a switch port", p.Name)
 		}
 		switch p.Mode {
-		case "", "access", "trunk":
+		case "", "access", "trunk", modePVHost, modePVPromisc:
 		default:
 			return fmt.Errorf("interface %s: switchport mode must be access or trunk", p.Name)
 		}
@@ -382,14 +407,11 @@ func (c *L2Config) validate(cfg *Config) error {
 		if p.Mode != "trunk" && (p.Allowed != "" || p.NativeVLAN != 0) {
 			return fmt.Errorf("interface %s: trunk settings need switchport mode trunk", p.Name)
 		}
-		if p.VoiceVLAN < 0 || p.VoiceVLAN > 4094 {
-			return fmt.Errorf("interface %s: VLAN out of range", p.Name)
-		}
-		if p.Mode != "access" && p.VoiceVLAN != 0 {
-			return fmt.Errorf("interface %s: voice vlan needs switchport mode access", p.Name)
-		}
 		if p.Mode != "access" && p.AccessVLAN != 0 {
 			return fmt.Errorf("interface %s: access vlan needs switchport mode access", p.Name)
+		}
+		if err := validateVoice(p); err != nil {
+			return err
 		}
 		roles := 0
 		if p.isSwitchport() {
@@ -432,6 +454,9 @@ func (c *L2Config) validate(cfg *Config) error {
 		if p.STPCost < 0 || p.STPCost > 200000000 || p.STPPriority < 0 || p.STPPriority > 240 || p.STPPriority%16 != 0 {
 			return fmt.Errorf("interface %s: spanning-tree cost 1-200000000, port-priority 0-240 in steps of 16", p.Name)
 		}
+		if err := p.validateSTP(); err != nil {
+			return fmt.Errorf("interface %s: %w", p.Name, err)
+		}
 	}
 	for id := range channels {
 		if m := channels[id]; m == "" {
@@ -460,9 +485,12 @@ func (c *L2Config) validate(cfg *Config) error {
 	}
 	if s := c.STP; s != nil {
 		switch s.Mode {
-		case "stp", "rstp":
+		case "stp", "rstp", "rapid-pvst", "mst":
 		default:
-			return fmt.Errorf("spanning-tree mode must be stp or rstp")
+			return fmt.Errorf("spanning-tree mode must be stp, rstp, rapid-pvst or mst")
+		}
+		if err := s.validateMore(cfg); err != nil {
+			return err
 		}
 		if s.Priority < 0 || s.Priority > 61440 || s.Priority%4096 != 0 {
 			return fmt.Errorf("spanning-tree priority must be a multiple of 4096 up to 61440")

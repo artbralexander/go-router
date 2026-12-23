@@ -116,6 +116,10 @@ func renderMetrics(in metricsInput) string {
 			p.m("bgprouter_bgp_neighbor_state", "gauge", "BGP FSM state: 1 idle, 2 connect, 3 active, 4 opensent, 5 openconfirm, 6 established", float64(bgpStateNum(n.State)), l...)
 			p.m("bgprouter_bgp_neighbor_messages_received_total", "counter", "BGP messages received", float64(n.MsgIn), l...)
 			p.m("bgprouter_bgp_neighbor_messages_sent_total", "counter", "BGP messages sent", float64(n.MsgOut), l...)
+			if s := n.Slow; s != nil { // bgp_slowpeer.go
+				p.m("bgprouter_bgp_neighbor_slow", "gauge", "1 while the neighbor is a slow peer", b2f(s.Slow), l...)
+				p.m("bgprouter_bgp_neighbor_queue_bytes", "gauge", "Bytes waiting to be sent to the neighbor", float64(s.Bytes), l...)
+			}
 			for _, fam := range sortedKeys(n.PfxRcvd) {
 				p.m("bgprouter_bgp_neighbor_prefixes_received", "gauge", "Prefixes accepted from the neighbor", float64(n.PfxRcvd[fam]), append(l, "family", fam)...)
 			}

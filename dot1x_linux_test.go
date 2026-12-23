@@ -197,7 +197,7 @@ func TestDot1xKernelPort(t *testing.T) {
 	if n := d.status().Ports[0].RxEAPOL - before; n != 1 {
 		t.Fatalf("the daemon saw %d EAPOL frames, want 1", n)
 	}
-	if err := d.be.Send("d1xp1", host, eapPacket{eapRequest, 1, eapTypeIdentity, []byte("who-are-you")}.marshal()); err != nil {
+	if err := d.be.Send("d1xp1", host, eapPacket{eapRequest, 1, eapIdentity, []byte("who-are-you")}.encode()); err != nil {
 		t.Fatal(err)
 	}
 	if !h1.heard("who-are-you", long) {

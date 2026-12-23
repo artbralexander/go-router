@@ -261,6 +261,25 @@ func dot1xEgress(fds [dmMaps]int) *bpfAsm {
 	a.jK(bpfJEQ, r1, 0, "pass") // our own EAPOL
 	a.ja("drop")
 	a.label("other")
+	// what this router itself tells the device on the wire passes a closed port, as on IOS:
+	// spanning tree and LLDP (01:80:c2:00:00:0X), CDP and UDLD (01:00:0c:cc:cc:cc), PVST+
+	// (...cd). A switch behind it could otherwise make a loop, or see a broken fibre.
+	a.ldx(bpfW, r1, r6, 36)
+	a.jK(bpfJNE, r1, 0, "judge") // from another port
+	a.ldx(bpfH, r1, rFP, dsEth)
+	a.ldx(bpfH, r2, rFP, dsEth+2)
+	a.ldx(bpfH, r3, rFP, dsEth+4)
+	a.jK(bpfJEQ, r1, int32(htons16(0x0100)), "cisco")
+	a.jK(bpfJNE, r1, int32(htons16(0x0180)), "judge")
+	a.jK(bpfJNE, r2, int32(htons16(0xc200)), "judge")
+	a.andK(r3, int32(htons16(0xfff0)))
+	a.jK(bpfJEQ, r3, 0, "pass")
+	a.ja("judge")
+	a.label("cisco")
+	a.jK(bpfJNE, r2, int32(htons16(0x0ccc)), "judge")
+	a.jK(bpfJEQ, r3, int32(htons16(0xcccc)), "pass")
+	a.jK(bpfJEQ, r3, int32(htons16(0xcccd)), "pass")
+	a.label("judge")
 	a.ldx(bpfW, r1, r7, 0)
 	a.andK(r1, dfOut)
 	a.jK(bpfJEQ, r1, 0, "drop")

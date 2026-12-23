@@ -271,6 +271,7 @@ func bgpMessage(typ uint8, body []byte) []byte {
 // ---------------------------------------------------------------- OPEN
 
 type bgpOpenMsg struct {
+	ORF          map[afiSafi]uint8 // outbound route filtering offered (bgp_orf.go); decoded from Caps
 	BFDStrict    bool
 	MDNS         bool
 	Version      uint8
@@ -363,7 +364,8 @@ func encodeOpen(o *bgpOpenMsg) []byte {
 	if o.BFDStrict {
 		caps = append(caps, 74, 0)
 	}
-	caps = append(caps, 2, 0) // route refresh
+	caps = append(caps, 2, 0)        // route refresh
+	caps = appendORFCap(caps, o.ORF) // bgp_orf.go
 	caps = append(caps, 65, 4)
 	caps = binary.BigEndian.AppendUint32(caps, o.ASN)
 	if len(o.AddPath) > 0 {
@@ -592,7 +594,10 @@ type rawAttr struct {
 type pathAttrs struct {
 	// mplsLabel: a route-map's "set mpls-label" chose the route for labeled
 	// unicast (bgp_labels.go). Never on the wire.
-	mplsLabel        bool
+	mplsLabel bool
+	// ospf: redistributed from an OSPF instance of a PE; its communities go on the VPN
+	// route only (ospf_pe.go). Never on the wire here, never changed in place.
+	ospf             *ospfRouteInfo
 	Origin           uint8
 	ASPath           []asSegment
 	NextHop          netip.Addr // NEXT_HOP, or the MP_REACH next hop for other families
@@ -618,8 +623,13 @@ type pathAttrs struct {
 	// OTC is the Only to Customer attribute (RFC 9234, bgp_role.go).
 	OTC        uint32
 	HasOTC     bool
-	OTCPartial bool      // it came with the Partial bit
-	Unknown    []rawAttr // optional transitive attributes we pass through
+	OTCPartial bool // it came with the Partial bit
+	// AIGP is the accumulated IGP metric (bgp_aigp.go); aigpSet marks one a route-map set,
+	// never on the wire.
+	AIGP    uint64
+	HasAIGP bool
+	aigpSet bool
+	Unknown []rawAttr // optional transitive attributes we pass through
 }
 
 func (a *pathAttrs) clone() *pathAttrs {
@@ -808,7 +818,7 @@ var attrNames = map[uint8]string{
 	attrCommunities: "COMMUNITIES", attrOriginatorID: "ORIGINATOR_ID", attrClusterList: "CLUSTER_LIST",
 	attrExtCommunities: "EXTENDED_COMMUNITIES", attrLargeCommunity: "LARGE_COMMUNITY",
 	attrAS4Path: "AS4_PATH", attrAS4Aggregator: "AS4_AGGREGATOR",
-	attrOTC: "ONLY_TO_CUSTOMER",
+	attrOTC: "ONLY_TO_CUSTOMER", attrAIGP: "AIGP",
 }
 
 func attrName(t uint8) string {
@@ -1157,6 +1167,12 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 			} else {
 				a.OTC, a.HasOTC, a.OTCPartial = binary.BigEndian.Uint32(v), true, flags&flagPartial != 0
 			}
+		case attrAIGP:
+			if v, has, ok := decodeAIGP(v); !ok || flags&(flagOptional|flagTransitive) != flagOptional {
+				discard() // RFC 7606 section 7.13 (bgp_aigp.go)
+			} else {
+				a.AIGP, a.HasAIGP = v, has
+			}
 		case attrPMSITunnel:
 			a.PMSI = append([]byte(nil), v...)
 		case attrTunnelEncap:
@@ -1367,7 +1383,8 @@ func encodeAttrs(a *pathAttrs, as4, withNextHop bool) []byte {
 		b = appendAttr(b, flagOptional|flagTransitive, attrLargeCommunity, v)
 	}
 	b = appendTunnelEncap(b, a)
-	b = appendOTC(b, a) // bgp_role.go
+	b = appendAIGP(b, a) // bgp_aigp.go
+	b = appendOTC(b, a)  // bgp_role.go
 	for _, u := range a.Unknown {
 		b = appendAttr(b, u.Flags, u.Type, u.Value)
 	}

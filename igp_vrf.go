@@ -547,6 +547,7 @@ func newOSPFIn(vrf string, cfg *OSPFConfig, rid netip.Addr, mrib *MainRIB) (*OSP
 	o.resolve = func(name, addr string) (*ifaceInfo, error) { return resolveIfaceIn(name, addr, keep) }
 	o.qol.scan = func() []ifAddr { return scanIPv4In(vrf) }
 	o.cfg = expandNetworks(cfg, o.qol.scan())
+	o.applyPE() // ospf_sham.go
 	return o, nil
 }
 
@@ -558,6 +559,7 @@ func newOSPF6In(vrf string, cfg *OSPF6Config, rid netip.Addr, mrib *MainRIB) (*O
 	o.vrf, o.log = vrf, o.log.With("vrf", vrf)
 	keep := inVRFOnly(vrf)
 	o.resolve = o.withFamily(func(name string) (*ifaceInfo, error) { return resolveIface6In(name, keep) })
+	o.applyPE() // ospf_sham.go
 	return o, nil
 }
 

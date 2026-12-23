@@ -62,6 +62,7 @@ type iosB struct {
 	c        *Config
 
 	iface     string                     // current "interface"
+	monID     int                        // current "monitor session" (ios_span.go)
 	acl       string                     // current "ip access-list standard"
 	acl6      string                     // current "ipv6 access-list"
 	ext       string                     // current "ip access-list extended"
@@ -93,6 +94,7 @@ type iosB struct {
 	// the *Explicit flags record a router block of a default instance (igp_vrf.go)
 	igpVRF                                    string
 	ospfExplicit, ospf6Explicit, isisExplicit bool
+	pimExplicit                               bool   // a global line of the default multicast instance (ios_pim.go)
 	mdnsList                                  string // current "mdns service-list"
 	vrfDefined                                map[string]bool
 
@@ -283,17 +285,6 @@ func (b *iosB) pimIf(ref string) *PIMIfaceConf {
 	}
 	p.Interfaces = append(p.Interfaces, PIMIfaceConf{Name: name, Address: addr})
 	return &p.Interfaces[len(p.Interfaces)-1]
-}
-
-func (b *iosB) pimRP(addr, group string) error {
-	p := b.pim()
-	for i := range p.RPs {
-		if p.RPs[i].Address == addr && p.RPs[i].Group == group {
-			return nil
-		}
-	}
-	p.RPs = append(p.RPs, PIMRPConf{Address: addr, Group: group})
-	return nil
 }
 
 func (b *iosB) ospf6() *OSPF6Config {
@@ -527,24 +518,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					}).key(2)))),
 		kw("ip", "Global IP configuration subcommands",
-			kw("multicast-routing", "Enable IP multicast forwarding").set(func(b *iosB, _ []string) error { b.pim(); return nil }),
-			kw("pim", "PIM global configuration subcommands",
-				kw("rp-address", "Configure static RP address for multicast groups",
-					param("A.B.C.D", "IP address of the RP",
-						kw("group-list", "Group range this RP serves", param("A.B.C.D/M", "Multicast group prefix").set(func(b *iosB, t []string) error {
-							return b.pimRP(t[3], t[5])
-						}).many())).set(func(b *iosB, t []string) error { return b.pimRP(t[3], "") }).many()),
-				kw("ssm", "Configure source-specific multicast",
-					kw("default", "Use 232.0.0.0/8").set(func(b *iosB, _ []string) error { b.pim().SSMRange = ""; return nil }),
-					kw("range", "Group range", param("A.B.C.D/M", "SSM group prefix").set(func(b *iosB, t []string) error {
-						b.pim().SSMRange = t[4]
-						return nil
-					}))),
-				kw("join-prune-interval", "PIM router join/prune interval",
-					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.pim().JoinPruneInterval = atoi(t[3]); return nil })),
-				kw("keep-alive-timer", "Keepalive timer for (S,G) state",
-					param("<31-65535>", "Seconds").set(func(b *iosB, t []string) error { b.pim().KeepaliveTime = atoi(t[3]); return nil })),
-			),
+			pimMulticastRouting(), pimGlobal(), // multicast (ios_pim.go)
 			kw("routing", "Enable IP forwarding").negatable().set(func(b *iosB, t []string) error {
 				v := t[0] != "no"
 				b.c.IPForwarding = &v
@@ -784,23 +758,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					return nil
 				}))),
 		kw("ip", "Interface Internet Protocol config commands",
-			kw("pim", "PIM interface commands",
-				kw("sparse-mode", "Enable PIM sparse mode on the interface").set(func(b *iosB, _ []string) error { b.pimIf(b.iface); return nil }),
-				kw("dr-priority", "Hello DR priority",
-					param("<0-4294967294>", "Priority").set(func(b *iosB, t []string) error {
-						v := atoi(t[3])
-						b.pimIf(b.iface).DRPriority = &v
-						return nil
-					})),
-				kw("query-interval", "PIM hello interval",
-					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.pimIf(b.iface).HelloInterval = atoi(t[3]); return nil })),
-			),
-			kw("igmp", "IGMP interface commands",
-				kw("version", "IGMP version",
-					param("<2-3>", "Version").set(func(b *iosB, t []string) error { b.pimIf(b.iface).IGMPVersion = atoi(t[3]); return nil })),
-				kw("query-interval", "IGMP host query interval",
-					param("<1-18000>", "Seconds").set(func(b *iosB, t []string) error { b.pimIf(b.iface).QueryInterval = atoi(t[3]); return nil })),
-			),
+			pimInterface(), igmpInterface(), // multicast (ios_pim.go)
 			kw("address", "Set the IP address of an interface",
 				param("A.B.C.D", "IP address",
 					param("A.B.C.D", "IP subnet mask", secondary()).set(ifAddr).key(2)),
@@ -1908,6 +1866,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeIf].children = append(g[modeIf].children, l2Interface()...)
 	g[modeIf].children = append(g[modeIf].children, pppoeInterfaceGrammar()...)
 	g[modeVLAN] = l2VLANMode()
+	g[modeMST] = mstMode() // ios_stp.go
 	addWGMeshGrammar(g)
 	addVPPGrammar(g)
 	addL2VPNGrammar(g)
@@ -1923,12 +1882,18 @@ func buildIOSGrammar() map[string]*cliNode {
 	addNHRPGrammar(g)     // tunnels area: ip nhrp (nhrp.go)
 	addFWGrammar(g)       // firewall: time ranges, policies
 	routingGrammar(g)
-	addDHCP6PDGrammar(g)                                                   // DHCP area: ipv6 local pool, ipv6 dhcp-relay (ios_dhcp6pd.go)
-	haGrammar(g)                                                           // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
-	addCfgMgmtGrammar(g)                                                   // configuration management (ios_cfgmgmt.go)
-	addSystemGrammar(g)                                                    // system area: clock, NTP, logging, lines, banners (ios_system.go)
-	addSystem2Grammar(g)                                                   // system area, wave B: watchdog, kron, password policy (ios_system2.go)
-	addPortSecGrammar(g)                                                   // layer 2: switchport port-security (ios_portsec.go)
+	addDHCP6PDGrammar(g)                                                         // DHCP area: ipv6 local pool, ipv6 dhcp-relay (ios_dhcp6pd.go)
+	haGrammar(g)                                                                 // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
+	addCfgMgmtGrammar(g)                                                         // configuration management (ios_cfgmgmt.go)
+	addSystemGrammar(g)                                                          // system area: clock, NTP, logging, lines, banners (ios_system.go)
+	addSystem2Grammar(g)                                                         // system area, wave B: watchdog, kron, password policy (ios_system2.go)
+	addPortSecGrammar(g)                                                         // layer 2: switchport port-security (ios_portsec.go)
+	addPVLANGrammar(g)                                                           // layer 2: private VLANs (pvlan.go)
+	addMonitorGrammar(g)                                                         // layer 2: port mirroring (ios_span.go)
+	g[modeGlobal].children = append(g[modeGlobal].children, errDisableGrammar()) // layer 2: err-disabled ports (errdisable.go)
+	g[modeIf].children = append(g[modeIf].children, stormGrammar())              // layer 2: storm control (storm.go)
+	g[modeGlobal].children = append(g[modeGlobal].children, cdpGrammar(), udldGrammar())
+	g[modeIf].children = append(g[modeIf].children, cdpInterfaceGrammar(), udldInterfaceGrammar())
 	addSFlowGrammar(g)                                                     // monitoring: sFlow agent (ios_sflow.go)
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
 	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
@@ -1961,6 +1926,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addMonitoringGrammar(g)
 	addDot1xGrammar(g)       // layer 2: port access control (ios_dot1x.go)
 	addLANGuardGrammar(g)    // layer 2: DHCP snooping, ARP inspection, IPv6 guards (ios_languard.go)
+	bgpAFOptionsGrammar(g)   // bgp_afopts.go
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
 	addOSPFv3Grammar(g)      // router ospfv3 and interface ospfv3, after every ipv6 router ospf command (ios_ospfv3.go)
@@ -2213,6 +2179,7 @@ func iosToConfig(text string) (*Config, error) {
 		return nil, err
 	}
 	b.moveVRFIGPIfaces()  // IGP instances in VRFs (igp_vrf.go)
+	b.movePIMIfaces()     // multicast in VRFs (ios_pim.go)
 	markInactiveOSPF(b.c) // protocols area (ospf_network.go)
 	b.finishOSPFv3()      // ios_ospfv3.go
 	for _, r := range b.v3.redist {
@@ -2237,12 +2204,14 @@ func (b *iosB) inVRFBGP(f func() error) error {
 	}
 	vb, save := v.BGP, b.c.BGP
 	b.c.BGP = &BGPConfig{ASN: save.ASN, Networks: vb.Networks, Redistribute: vb.Redistribute, Neighbors: vb.Neighbors,
-		NetworkRouteMap: vb.NetworkRouteMap, RedistRouteMap: vb.RedistRouteMap, Distance: vb.Distance}
+		NetworkRouteMap: vb.NetworkRouteMap, RedistRouteMap: vb.RedistRouteMap, Distance: vb.Distance,
+		AFOptions: vb.AFOptions, Backdoor: vb.Backdoor}
 	err := f()
 	t := b.c.BGP
 	vb.Networks, vb.Redistribute, vb.Neighbors = t.Networks, t.Redistribute, t.Neighbors
 	vb.NetworkRouteMap, vb.RedistRouteMap = t.NetworkRouteMap, t.RedistRouteMap
 	vb.Distance = t.Distance
+	vb.AFOptions, vb.Backdoor = t.AFOptions, t.Backdoor // bgp_afopts.go
 	b.c.BGP = save
 	return err
 }
@@ -2268,6 +2237,7 @@ func (b *iosB) finish() error {
 		}
 		b.finishTemplates() // bgp_template.go
 	}
+	b.settleSTP() // ios_stp.go
 	if c.L2 != nil {
 		sort.SliceStable(c.L2.Ports, func(i, j int) bool { return ifaceLess(c.L2.Ports[i].Name, c.L2.Ports[j].Name) })
 	}
@@ -2407,6 +2377,10 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderHistory(w, sep, c)
 
 	renderL2Global(w, sep, c.L2)
+	renderMonitor(w, sep, c) // layer 2: port mirroring (ios_span.go)
+	renderErrDisable(w, sep, c)
+	renderCDP(w, sep, c.CDP)
+	renderUDLD(w, sep, c.UDLD)
 	renderFabric(w, sep, c)    // EVPN gateways (evpn_irb_config.go)
 	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)
 	for _, p := range c.PPPoE {
@@ -2573,24 +2547,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	// monitoring: ip flow monitor (ios_flow.go)
 	renderFlowInterface(c, add)
 	renderWANExtra(c, add)
-	if pc := c.PIM; pc != nil {
-		for _, i := range pc.Interfaces {
-			ref := ifLabel(i.Name, i.Address)
-			add(ref, "ip pim sparse-mode")
-			if i.DRPriority != nil {
-				add(ref, fmt.Sprintf("ip pim dr-priority %d", *i.DRPriority))
-			}
-			if i.HelloInterval != 0 {
-				add(ref, fmt.Sprintf("ip pim query-interval %d", i.HelloInterval))
-			}
-			if i.IGMPVersion != 0 {
-				add(ref, fmt.Sprintf("ip igmp version %d", i.IGMPVersion))
-			}
-			if i.QueryInterval != 0 {
-				add(ref, fmt.Sprintf("ip igmp query-interval %d", i.QueryInterval))
-			}
-		}
-	}
+	renderPIMInterfaces(c, add) // multicast (ios_pim.go)
 	for _, in := range c.igpInstances() {
 		if o := in.OSPF; o != nil {
 			for _, i := range o.Interfaces {
@@ -2755,6 +2712,14 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	dhcpInterfaceLines(c.DHCPRelay, add)
 	portSecInterfaceLines(c, add)     // layer 2: port security (ios_portsec.go)
 	dot1xInterfaceLines(c.Dot1x, add) // layer 2: port access control (ios_dot1x.go)
+	stormInterfaceLines(c, add)
+	cdpInterfaceLines(c, add)
+	udldInterfaceLines(c, add)
+	if c.L2 != nil {
+		for _, s := range c.L2.PVLANSVIs { // pvlan.go
+			add(s.Interface, "private-vlan mapping "+s.Secondary)
+		}
+	}
 	renderDot1x(w, sep, c.Dot1x)
 	guardInterfaceLines(c.LANGuard, add)
 	renderLANGuard(w, sep, c.LANGuard) // ios_languard.go
@@ -2858,6 +2823,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if bg.GracefulShutdown { // protocols area (bgp_gshut.go)
 			w(1, "bgp graceful-shutdown")
 		}
+		for _, l := range renderBGPExtras(bg) { // bgp_afopts.go
+			w(1, "%s", l)
+		}
 		if bg.MaximumPathsEBGP > 0 {
 			w(1, "maximum-paths %d", bg.MaximumPathsEBGP)
 		}
@@ -2946,11 +2914,13 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				meshLines(name, bg.PeerGroups[name])
 				activation(name, bg.PeerGroups[name])
 				lines = append(lines, renderAFPolicy(name, bg.PeerGroups[name].AFPolicy[fam])...) // bgp_afpolicy.go
+				lines = append(lines, renderNeighborAFOptions(name, bg.PeerGroups[name].AFOptions[fam])...)
 			}
 			for _, n := range bg.Neighbors {
 				meshLines(n.Address, n)
 				activation(n.Address, n)
 				lines = append(lines, renderAFPolicy(n.Address, n.AFPolicy[fam])...)
+				lines = append(lines, renderNeighborAFOptions(n.Address, n.AFOptions[fam])...) // bgp_afopts.go
 			}
 			withRM := func(line, rm string) string {
 				if rm != "" {
@@ -2981,6 +2951,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 					lines = append(lines, withRM("network "+p.String(), bg.NetworkRouteMap[nw]))
 				}
 			}
+			lines = append(lines, renderBackdoor(bg.Backdoor, fam)...) // bgp_afopts.go
+			lines = append(lines, renderBGPAFOptions(bg.AFOptions[fam])...)
 			for _, nw := range bg.MulticastNetworks {
 				p := netip.MustParsePrefix(nw)
 				if fam == "ipv4-multicast" && p.Addr().Is4() {
@@ -3128,24 +3100,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			sep()
 		}
 	}
-	if pc := c.PIM; pc != nil {
-		w(0, "ip multicast-routing")
-		for _, r := range pc.RPs {
-			if r.Group != "" {
-				w(0, "ip pim rp-address %s group-list %s", r.Address, r.Group)
-			} else {
-				w(0, "ip pim rp-address %s", r.Address)
-			}
-		}
-		if pc.SSMRange != "" {
-			w(0, "ip pim ssm range %s", pc.SSMRange)
-		}
-		if pc.JoinPruneInterval != 0 {
-			w(0, "ip pim join-prune-interval %d", pc.JoinPruneInterval)
-		}
-		if pc.KeepaliveTime != 0 {
-			w(0, "ip pim keep-alive-timer %d", pc.KeepaliveTime)
-		}
+	if renderPIMGlobal(c, func(f string, a ...any) { w(0, f, a...) }) { // multicast (ios_pim.go)
 		sep()
 	}
 	if bf := c.BFD; bf != nil {
@@ -3321,7 +3276,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "%s", line)
 			}
 		}
-		if len(f.SourceNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) || fwModeUsed(f) {
+		if len(f.SourceNAT)+len(f.OutsideNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) || fwModeUsed(f) {
 			sep()
 		}
 	}
@@ -3437,7 +3392,8 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 					lines = append(lines, fmt.Sprintf("neighbor %s remote-as %s", n.Address, remoteASText(n)))
 				}
 				renderNeighbor(func(_ int, f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }, n)
-				lines = append(lines, renderAFPolicy(n.Address, n.AFPolicy[fam])...) // bgp_afpolicy.go
+				lines = append(lines, renderAFPolicy(n.Address, n.AFPolicy[fam])...)           // bgp_afpolicy.go
+				lines = append(lines, renderNeighborAFOptions(n.Address, n.AFOptions[fam])...) // bgp_afopts.go
 				if active {
 					lines = append(lines, fmt.Sprintf("neighbor %s activate", n.Address))
 				} else {
@@ -3453,6 +3409,8 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 					lines = append(lines, withRM("network "+p.String(), vb.NetworkRouteMap[nw]))
 				}
 			}
+			lines = append(lines, renderBackdoor(vb.Backdoor, fam)...) // bgp_afopts.go
+			lines = append(lines, renderBGPAFOptions(vb.AFOptions[fam])...)
 			if fam == "ipv4" || len(lines) > 0 {
 				for _, r := range vb.Redistribute {
 					lines = append(lines, withRM("redistribute "+r, vb.RedistRouteMap[r]))
@@ -3477,6 +3435,9 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 // renderNeighborOptions writes the per-neighbor options that have no address
 // family: limits, AS rewriting, timers and security.
 func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
+	for _, l := range n.SlowPeer.lines() { // bgp_slowpeer.go
+		w(1, "neighbor %s %s", n.Address, l)
+	}
 	for _, p := range n.FlowAccept {
 		w(1, "neighbor %s flowspec-accept %s", n.Address, p)
 	}

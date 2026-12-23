@@ -25,6 +25,7 @@ snmp-server group OPS v3 priv access 10
 snmp-server user alice OPS v3 auth sha alicepass1 priv aes 128 aliceprivpw
 snmp-server enable traps snmp linkdown linkup coldstart
 snmp-server enable traps bgp
+snmp-server enable traps storm-control           ! for "storm-control action trap" (switching.md)
 snmp-server trap-source eth0
 snmp-server host 192.0.2.50 traps version 2c trapcomm
 snmp-server host 192.0.2.51 traps version 3 priv alice udp-port 1162
@@ -40,7 +41,7 @@ snmp-server host 192.0.2.51 traps version 3 priv alice udp-port 1162
 | `snmp-server engineID local HEX` | The engine ID (10 to 64 hex digits). Without it the router makes one up once (net-snmp's format, `80001f8880` and 8 random bytes) and keeps it in `/var/lib/bgprouter/snmp-engine` with the boot counter |
 | `snmp-server location LINE`, `snmp-server contact LINE` | `sysLocation.0` and `sysContact.0`; `sysName.0` is the hostname |
 | `snmp-server vrf NAME\|default` | Answer requests only in this VRF, or in the global table; repeat for more ([system.md](system.md#services-in-vrfs)). An extension in the style of IOS XR's `snmp-server vrf` |
-| `snmp-server enable traps [snmp [authentication] [coldstart] [linkdown] [linkup] \| bgp \| vrrp \| ipsla]` | Which notifications are sent. Without a keyword: all of them |
+| `snmp-server enable traps [snmp [authentication] [coldstart] [linkdown] [linkup] \| bgp \| vrrp \| ipsla \| storm-control]` | Which notifications are sent. Without a keyword: all of them |
 | `snmp-server host ADDR [vrf NAME] [traps] version 2c COMMUNITY [udp-port N]` | A notification receiver for SNMPv2c traps (UDP 162 by default) |
 | `snmp-server host ADDR [vrf NAME] [traps] version 3 noauth\|auth\|priv USER [udp-port N]` | A receiver of SNMPv3 traps sent as USER at that level. The router is the authoritative engine of its traps, so the receiver needs the user with the router's engine ID (`show snmp engineID`) |
 | `snmp-server host ADDR [vrf NAME] informs version 2c COMMUNITY\|3 LEVEL USER [udp-port N]` | A receiver of informs: notifications it acknowledges with a Response. Unanswered ones are sent again after `timeout` seconds, `retries` times, then counted as failed. For SNMPv3 informs the receiver is the authoritative engine: the router discovers its engine ID, boots and time first (an unauthenticated request that draws a Report), localizes USER's keys to it, and keeps it per host; a Report that says the time is off makes it discover again. So on snmptrapd the user is created with snmptrapd's own engine ID (`createUser NAME SHA-256 PASS AES PASS`, no `-e`) |
@@ -678,6 +679,7 @@ scrape_configs:
 | `bgprouter_interface_info` | `interface`, `ifindex`, `description`, `dataplane` (`kernel` or `vpp`) |
 | `bgprouter_interface_{admin,oper}_up`, `_mtu_bytes`, `_speed_bits_per_second` | `interface` |
 | `bgprouter_interface_{receive,transmit}_{bytes,packets,errors,drops}_total` | `interface` (VPP's counters on VPP ports) |
+| `bgprouter_bgp_neighbor_slow` (1 while a [slow peer](routing.md#slow-peers)), `_queue_bytes` | `vrf`, `neighbor`, `remote_as`; while slow peer handling is configured or messages wait |
 | `bgprouter_bgp_neighbor_up`, `_state` (1 idle .. 6 established), `_messages_{received,sent}_total`, `_prefixes_{received,sent}` | `vrf`, `neighbor`, `remote_as`, `family` |
 | `bgprouter_ospf_neighbor_full`, `_state` (1 down .. 8 full) | `version` (2 or 3), `neighbor`, `interface`; `address_family="ipv4"` for OSPFv3 neighbors of the IPv4 family |
 | `bgprouter_isis_adjacency_up` | `system`, `interface`, `level` |

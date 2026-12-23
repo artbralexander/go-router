@@ -103,7 +103,8 @@ func l2Global() []*cliNode {
 			kw("mode", "Spanning tree operating mode",
 				kw("stp", "802.1D spanning tree (kernel)").set(func(b *iosB, _ []string) error { b.stp().Mode = "stp"; return nil }),
 				kw("rstp", "802.1w rapid spanning tree").set(func(b *iosB, _ []string) error { b.stp().Mode = "rstp"; return nil }),
-				kw("rapid-pvst", "Rapid spanning tree (same as rstp)").set(func(b *iosB, _ []string) error { b.stp().Mode = "rstp"; return nil })),
+				kw("rapid-pvst", "802.1w rapid spanning tree per VLAN (Rapid PVST+)").set(func(b *iosB, _ []string) error { b.stp().Mode = "rapid-pvst"; return nil }),
+				kw("mst", "802.1s multiple spanning tree").set(func(b *iosB, _ []string) error { b.stp().Mode = "mst"; return nil })),
 			kw("priority", "Bridge priority",
 				param("<0-61440>", "Priority, a multiple of 4096").set(stpSet(func(s *STPConf, v int) { s.Priority = v }))),
 			kw("forward-time", "Forward delay in seconds",
@@ -112,7 +113,7 @@ func l2Global() []*cliNode {
 				param("<1-10>", "Seconds").set(stpSet(func(s *STPConf, v int) { s.HelloTime = v }))),
 			kw("max-age", "Maximum age in seconds",
 				param("<6-40>", "Seconds").set(stpSet(func(s *STPConf, v int) { s.MaxAge = v }))),
-		),
+		).with(stpGlobalNodes()...),
 		kw("mac", "MAC configuration commands",
 			kw("address-table", "MAC forwarding table",
 				kw("aging-time", "Aging time of dynamic entries",
@@ -271,9 +272,6 @@ func l2Interface() []*cliNode {
 						}
 						p.AccessVLAN = atoi(t[3])
 					})))),
-			kw("voice", "Voice appliance attributes",
-				kw("vlan", "VLAN for voice traffic, tagged",
-					param("<1-4094>", "VLAN ID").set(port(func(p *L2Port, t []string) { p.VoiceVLAN = atoi(t[3]) })))),
 			kw("trunk", "Set trunking characteristics of the interface",
 				kw("allowed", "Set allowed VLAN characteristics when interface is in trunking mode",
 					kw("vlan", "Set allowed VLANs when interface is in trunking mode",
@@ -293,6 +291,7 @@ func l2Interface() []*cliNode {
 							}
 							p.NativeVLAN = atoi(t[4])
 						}))))),
+			voiceNode(), // voice.go
 			kw("protected", "Configure an interface to be a protected port").set(port(func(p *L2Port, _ []string) { p.Protected = true })),
 		).set(port(func(p *L2Port, _ []string) {
 			if p.Mode == "" {
@@ -323,16 +322,11 @@ func l2Interface() []*cliNode {
 				kw("fast", "LACP packets every second").set(ifLacpRate("fast")),
 				kw("slow", "LACP packets every 30 seconds").set(ifLacpRate("slow")))),
 		kw("spanning-tree", "Spanning Tree Subsystem",
-			kw("portfast", "Enable an interface to move directly to forwarding on link up").set(port(func(p *L2Port, _ []string) { p.PortFast = true })),
-			kw("bpduguard", "Don't accept BPDUs on this interface",
-				kw("enable", "Enable BPDU guard").set(port(func(p *L2Port, _ []string) { p.BPDUGuard = true }))),
-			kw("guard", "Change an interface's spanning tree guard mode",
-				kw("root", "Disable root-port role (root guard)").set(port(func(p *L2Port, _ []string) { p.RootGuard = true }))),
 			kw("cost", "Change an interface's spanning tree port path cost",
 				param("<1-200000000>", "Path cost").set(port(func(p *L2Port, t []string) { p.STPCost = atoi(t[2]) }))),
 			kw("port-priority", "Change an interface's spanning tree port priority",
 				param("<0-240>", "Priority in steps of 16").set(port(func(p *L2Port, t []string) { p.STPPriority = atoi(t[2]) }))),
-		),
+		).with(stpIfNodes()...),
 		evpnInterfaceNode(), // EVPN multihoming (evpn_mh_config.go)
 		kw("lldp", "LLDP interface subcommands",
 			kw("transmit", "Enable LLDP transmit on this interface").negatable().set(port(func(p *L2Port, t []string) { p.NoLLDPTx = t[0] == "no" })),
@@ -388,6 +382,9 @@ func renderL2Global(w func(int, string, ...any), sep func(), l *L2Config) {
 		if v.Name != "" {
 			w(1, "name %s", v.Name)
 		}
+		for _, x := range v.privateLines() { // pvlan.go
+			w(1, "%s", x)
+		}
 		sep()
 	}
 	wrote := false
@@ -405,6 +402,7 @@ func renderL2Global(w func(int, string, ...any), sep func(), l *L2Config) {
 		if s.MaxAge != 0 {
 			w(0, "spanning-tree max-age %d", s.MaxAge)
 		}
+		renderSTPMore(w, s) // ios_stp.go
 		wrote = true
 	}
 	if l.NoSnooping {
@@ -494,14 +492,14 @@ func l2InterfaceLines(p L2Port) []string {
 	switch {
 	case p.Mode == "" && p.Switchport:
 		out = append(out, "switchport")
+	case p.pvlan():
+		out = append(out, "switchport mode private-vlan "+strings.TrimPrefix(p.Mode, "pvlan-"))
 	case p.Mode != "":
 		out = append(out, "switchport mode "+p.Mode)
 	}
+	out = append(out, p.privateLines()...)
 	if p.Mode == "access" && p.AccessVLAN != 0 {
 		out = append(out, fmt.Sprintf("switchport access vlan %d", p.AccessVLAN))
-	}
-	if p.VoiceVLAN != 0 {
-		out = append(out, fmt.Sprintf("switchport voice vlan %d", p.VoiceVLAN))
 	}
 	if p.Mode == "trunk" {
 		if p.Allowed != "" {
@@ -510,6 +508,9 @@ func l2InterfaceLines(p L2Port) []string {
 		if p.NativeVLAN != 0 {
 			out = append(out, fmt.Sprintf("switchport trunk native vlan %d", p.NativeVLAN))
 		}
+	}
+	if p.VoiceVLAN != "" {
+		out = append(out, "switchport voice vlan "+p.VoiceVLAN)
 	}
 	if p.Protected {
 		out = append(out, "switchport protected")
@@ -529,6 +530,7 @@ func l2InterfaceLines(p L2Port) []string {
 	if p.RootGuard {
 		out = append(out, "spanning-tree guard root")
 	}
+	out = append(out, stpInterfaceLines(p)...) // ios_stp.go
 	if p.STPCost != 0 {
 		out = append(out, fmt.Sprintf("spanning-tree cost %d", p.STPCost))
 	}

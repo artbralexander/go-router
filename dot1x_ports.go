@@ -22,8 +22,9 @@ var dot1xStateFile = "/run/bgprouter/dot1x-sessions.json"
 
 // ---------------------------------------------------------------- what others see
 
-// dot1xL2 keeps the layer 2 planner and a change of a port's VLAN apart. It is taken
-// with the runtime's lock held, so its holder must never want that lock.
+// dot1xL2 keeps the layer 2 planner apart from a change of a port's VLAN here and of its
+// link by the registry of err-disabled ports (errdisable.go). It is taken with the
+// runtime's lock held, so its holder must never want that lock.
 var dot1xL2 sync.Mutex
 
 // dot1xOverlay is the configuration with the VLANs of the authorized hosts in it.
@@ -260,20 +261,23 @@ func (d *dot1xRuntime) configure(c *Config) error {
 			}
 			d.ports[n] = p
 		}
-		base, voice, bridged := 0, 0, false
+		base, voice, private, bridged := 0, 0, 0, false
 		if l := c.L2.port(n); l != nil {
-			base, voice, bridged = l.access(), l.VoiceVLAN, l.isSwitchport() || l.BridgeGroup != 0
+			base, voice, bridged = l.access(), l.voiceID(), l.isSwitchport() || l.BridgeGroup != 0
+			if l.pvlan() {
+				private = orInt(l.PVHostSecondary, -1)
+			}
 		}
 		switched := dot1xSwitched(c, n)
 		p.shut = slices.ContainsFunc(c.Interfaces, func(ic InterfaceConf) bool { return ic.Name == n && ic.Shutdown })
-		if p.known && (!reflect.DeepEqual(p.conf, conf) || p.switched != switched || p.bridged != bridged || p.voice != voice || system != d.system) {
+		if p.known && (!reflect.DeepEqual(p.conf, conf) || p.switched != switched || p.bridged != bridged || p.voice != voice || p.private != private || system != d.system) {
 			// other rules: every host starts again
 			for _, s := range d.sorted(p) {
 				d.end(s, radTermPortReinit)
 			}
 			d.recover(p)
 		}
-		p.known, p.conf, p.switched, p.bridged, p.voice = true, conf, switched, bridged, voice
+		p.known, p.conf, p.switched, p.bridged, p.voice, p.private = true, conf, switched, bridged, voice, private
 		if p.base != base {
 			p.base = base
 			if p.vlan == base {
@@ -349,36 +353,76 @@ func (d *dot1xRuntime) hang(p *dot1xPortRT, why error) {
 		slog.Error("dot1x: the port cannot be controlled and is kept down", "interface", p.name, "err", why)
 	}
 	p.down = true
+	d.publish() // nobody may raise it from here on
+	dot1xL2.Lock()
+	defer dot1xL2.Unlock()
 	if err := d.setLink(p.name, false); err != nil {
 		slog.Debug("dot1x: link", "interface", p.name, "err", err)
 	}
 }
 
-// raise brings a port up that is closed. The layer 2 unit and its keeper plan a port that
-// is not closed yet as down (dot1xHeld): the port is published as closed first, and a plan
-// from before that has run when dot1xL2 is free, so that its "down" cannot come after the
-// "up" here.
-func (d *dot1xRuntime) raise(p *dot1xPortRT) error {
+// raise brings a port up that is closed, unless another feature err-disabled it. The layer
+// 2 unit and its keeper plan a port that is not closed yet as down (dot1xHeld): the port is
+// published as closed first, and a plan from before that has run when dot1xL2 is free, so
+// that its "down" cannot come after the "up" here.
+func (d *dot1xRuntime) raise(name string) error {
 	d.publish()
-	dot1xL2.Lock()
-	defer dot1xL2.Unlock()
-	return d.setLink(p.name, true)
+	return d.errs.raise(name)
 }
 
-// recover ends an err-disabled state.
+// mayUp answers the registry of err-disabled ports: a port that should be closed and is
+// not must not come up. sync raises it when it is.
+func (d *dot1xRuntime) mayUp(name string, index int) bool {
+	v := d.view.Load()
+	_, closed := v.closed[name]
+	return !closed || v.gated[name] == index
+}
+
+// disable err-disables a port whose sessions have ended.
+func (d *dot1xRuntime) disable(p *dot1xPortRT, cause, why string) error {
+	p.errdis, p.errCause, p.probing = d.now(), cause, false
+	d.dirty = true
+	d.save() // at once: ending the sessions has saved the port without it
+	err := d.errs.disable(p.name, cause, why)
+	if err != nil {
+		slog.Warn("dot1x: cannot shut the port down", "interface", p.name, "err", err)
+	}
+	return err
+}
+
+// recover ends an err-disabled state from here.
 func (d *dot1xRuntime) recover(p *dot1xPortRT) {
 	if p.errdis.IsZero() {
 		return
 	}
-	p.errdis = time.Time{}
+	cause := p.errCause
+	d.enabled(p)
+	d.publish()
+	if p.shut {
+		return // "shutdown" ends it in the registry, and the port stays down
+	}
+	if err := d.errs.clear(p.name, cause); err != nil {
+		slog.Warn("dot1x: cannot bring the port up", "interface", p.name, "err", err)
+	}
+}
+
+// recovered is told by the registry that the timer, "clear errdisable" or "shutdown" ended
+// it. The registry has raised the port.
+func (d *dot1xRuntime) recovered(name string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	// the server or a further violation may have shut it down again meanwhile
+	if p := d.ports[name]; p != nil && !p.errdis.IsZero() && !d.errs.has(name, p.errCause) {
+		d.enabled(p)
+		d.probe(p)
+	}
+}
+
+func (d *dot1xRuntime) enabled(p *dot1xPortRT) {
+	p.errdis, p.errCause = time.Time{}, ""
 	d.dirty = true
 	d.save()
 	d.putPort(p)
-	if !p.shut && !p.down {
-		if err := d.raise(p); err != nil {
-			slog.Warn("dot1x: cannot bring the port up", "interface", p.name, "err", err)
-		}
-	}
 }
 
 // drop takes a port out of access control.
@@ -397,17 +441,18 @@ func (d *dot1xRuntime) drop(p *dot1xPortRT) {
 		d.be.Detach(p.name)
 	}
 	p.attached = false
-	if p.down {
-		p.down = false
-		if !p.shut && p.errdis.IsZero() {
-			_ = d.setLink(p.name, true)
-		}
-	}
-	d.recover(p)
 	if d.be != nil && p.idx != 0 {
 		_ = d.be.Del(dmPort, dot1xPortKey(p.idx))
 	}
-	delete(d.ports, p.name)
+	delete(d.ports, p.name) // no longer ours to keep down
+	down := p.down && !p.shut && p.errdis.IsZero()
+	p.idx = 0
+	d.recover(p)
+	if down {
+		if err := d.raise(p.name); err != nil {
+			slog.Warn("dot1x: cannot bring the port up", "interface", p.name, "err", err)
+		}
+	}
 }
 
 func (d *dot1xRuntime) clearKernel() {
@@ -482,7 +527,7 @@ func (d *dot1xRuntime) sync(full bool) error {
 		if p.down {
 			p.down = false
 			if !p.shut && p.errdis.IsZero() {
-				if err := d.raise(p); err != nil {
+				if err := d.raise(p.name); err != nil {
 					errs = append(errs, err)
 				}
 			}
@@ -695,7 +740,8 @@ type dot1xSavedPort struct {
 	Switched bool               `json:"switched,omitempty"`
 	Voice    int                `json:"voice,omitempty"`
 	EAPOL    bool               `json:"eapol,omitempty"`
-	ErrDis   bool               `json:"err_disabled,omitempty"`
+	Private  int                `json:"private,omitempty"`
+	ErrDis   string             `json:"err_disabled,omitempty"` // the cause
 	Violator string             `json:"violator,omitempty"`
 	Sessions []dot1xSavedClient `json:"sessions"`
 }
@@ -726,7 +772,7 @@ func (d *dot1xRuntime) save() {
 	for _, n := range slices.Sorted(maps.Keys(d.ports)) {
 		p := d.ports[n]
 		sp := dot1xSavedPort{Name: n, Index: p.idx, Changes: p.link.Changes, Conf: p.conf, Switched: p.switched, Voice: p.voice, EAPOL: p.eapol,
-			ErrDis: !p.errdis.IsZero(), Violator: p.violator}
+			Private: p.private, ErrDis: p.errCause, Violator: p.violator}
 		for _, s := range d.sorted(p) {
 			if !s.authz {
 				continue
@@ -789,13 +835,11 @@ func (d *dot1xRuntime) restore() {
 	n := 0
 	for _, sp := range f.Ports {
 		p := d.ports[sp.Name]
-		ok := same && p != nil && p.idx != 0 && p.idx == sp.Index && p.switched == sp.Switched && p.voice == sp.Voice &&
+		ok := same && p != nil && p.idx != 0 && p.idx == sp.Index && p.switched == sp.Switched && p.voice == sp.Voice && p.private == sp.Private &&
 			f.System == d.system && reflect.DeepEqual(p.conf, sp.Conf)
-		if ok && sp.ErrDis {
-			p.errdis, p.violator = now, sp.Violator
-			if err := d.setLink(p.name, false); err != nil {
-				slog.Warn("dot1x: cannot shut the port down", "interface", p.name, "err", err)
-			}
+		if ok && sp.ErrDis != "" {
+			p.violator = sp.Violator
+			_ = d.disable(p, sp.ErrDis, "still down since the previous run")
 			continue
 		}
 		ok = ok && p.link.Up && p.link.Changes == sp.Changes
@@ -909,7 +953,7 @@ func (d *dot1xRuntime) bounce(p *dot1xPortRT) {
 		if q := d.ports[name]; q != nil && (q.shut || q.down || !q.errdis.IsZero()) {
 			return
 		}
-		if err := d.setLink(name, true); err != nil {
+		if err := d.raise(name); err != nil {
 			slog.Warn("dot1x: bounce", "interface", name, "err", err)
 		}
 	})
@@ -1016,7 +1060,7 @@ func (d *dot1xRuntime) status() Dot1xStatus {
 			case s.authz:
 				x.Status, x.VLAN = "authorized", ps.VLAN
 				if s.domain == dot1xVoice {
-					x.VLAN = p.voice
+					x.VLAN = orInt(p.voice, ps.VLAN)
 				}
 				if !s.reauthAt.IsZero() {
 					x.Reauth = max(1, int64(s.reauthAt.Sub(now)/time.Second))
