@@ -380,6 +380,7 @@ func compileRouterFirewallOpts(c *Config, opts fwCompileOpts) (string, *fwPolicy
 	if err != nil {
 		return "", nil, err
 	}
+	opts.Forward = accessForwardRules(c)
 	return compileRulesetOpts(c.Firewall, c.DHCP6, controlPlaneRules(c), c.vrfOf, n64, opts)
 }
 
@@ -539,6 +540,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 		return "", nil, err
 	}
 	tr.snat4 = append(tr.snat4, snat64...)
+	fwd64 = append(fwd64, opts.Forward...)
 	w("  chain forward {")
 	w("    type filter hook forward priority filter; policy %s;", fwdPol)
 	if c.MSSClamp {

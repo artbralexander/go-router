@@ -398,9 +398,9 @@ s_network() {
   ensure_image "$1" || return 2; qa_image || return 2
   local l list=() box='docker run --rm --privileged --network none' router='-v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter'
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-mwan vrrp hsrp vrrp2 ha gr gr-igp pppoe-default pppoe-server dhcp dhcp-dns pd pd-renumber dns dnssec dnsblock tunnels tunnels-l2 dmvpn dmvpn-frr udp-forward wg-vrf secondary-addr qos qos-more}; do
+  for l in ${2:-mwan vrrp hsrp vrrp2 ha gr gr-igp pppoe-default pppoe-server dhcp dhcp-dns pd pd-renumber dns dnssec dnsblock tunnels tunnels-l2 v4overv6 dmvpn dmvpn-frr udp-forward wg-vrf secondary-addr qos qos-more}; do
     case $l in
-      mwan|vrrp|hsrp|ha|gr|dns|dnssec|dnsblock) list+=("bash lab/$l/verify.sh") ;;
+      mwan|vrrp|hsrp|ha|gr|dns|dnssec|dnsblock|v4overv6) list+=("bash lab/$l/verify.sh") ;;
       gr-igp) list+=("bash lab/gr/igp.sh") ;;
       vrrp2) list+=("bash lab/vrrp/v2-frr.sh") ;;
       pppoe-server) list+=("bash lab/pppoe-server.sh") ;;
