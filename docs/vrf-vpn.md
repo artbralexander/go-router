@@ -588,6 +588,8 @@ Limits:
   against bytes worked out from the RFCs. Use it with PEs of another vendor only after a test.
 - Sham links run in VRF instances only. In the default instance the lines are accepted, do
   nothing and are named in a warning at start.
+- OSPFv3 has the PE settings and sham links under `ipv6 router ospf N vrf NAME` only, not
+  under `router ospfv3`, and so for IPv6 routes only.
 - **Short loops while converging.** When traffic moves between the VPN and the backdoor, a CE
   and its PE can point at each other until both have computed the new topology, as in any
   link-state network. By default the PE computes once a second and sends a changed LSA at most

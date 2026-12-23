@@ -128,7 +128,9 @@ func addOSPFv3Grammar(g map[string]*cliNode) {
 	area := func(ranges bool) *cliNode {
 		n := cloneNodes([]*cliNode{childNamed(g[modeOSPF6], "area")}, map[*cliNode]*cliNode{})[0]
 		for _, id := range n.children {
-			id.children = slices.DeleteFunc(id.children, func(c *cliNode) bool { return c.word == "range" })
+			id.children = slices.DeleteFunc(id.children, func(c *cliNode) bool {
+				return c.word == "range" || c.word == "sham-link" // no PE settings here (ospf_pe.go)
+			})
 			if ranges {
 				id.children = append(id.children, ospfv3RangeNode())
 			}
