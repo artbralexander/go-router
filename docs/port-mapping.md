@@ -213,8 +213,9 @@ The code is in `portmap*.go`; the file headers explain each part.
 ## Lab
 
 `bash lab/portmap/verify.sh` (in your private Docker daemon) runs the router with two inside
-hosts, one outside and one in another VRF. `upnpc` of miniupnpc, `natpmpc` of libnatpmp
-and a small PCP client open ports, traffic goes through them, and everything in
+hosts, one outside and one in another VRF. `upnpc` of miniupnpc, libnatpmp (called
+directly: its command `natpmpc` refuses an outside address of a documentation range, which
+the lab has) and a small PCP client open ports, traffic goes through them, and everything in
 [What a host can and cannot do](#what-a-host-can-and-cannot-do) and
 [Who is answered](#who-is-answered) is tried and must fail. It also covers events and announcements at
 an address change, reloads, restarts, a crash, leases that end while the daemon is stopped,

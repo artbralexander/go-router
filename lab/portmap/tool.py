@@ -55,6 +55,24 @@ def pmp(server, hexes):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(2)
     s.connect((server, 5351)); s.send(bytes.fromhex(hexes)); print(s.recv(1500).hex())
 
+def libnatpmp(server, op, proto='tcp', private=0, public=0, life=0):
+    """NAT-PMP through libnatpmp: "address", or "map PROTO PRIVATE PUBLIC LIFETIME". Its
+    command natpmpc stops at an outside address of a documentation range."""
+    import ctypes as c
+    class Resp(c.Structure):
+        _fields_ = [('type', c.c_uint16), ('code', c.c_uint16), ('epoch', c.c_uint32), ('u', c.c_ubyte * 8)]
+    lib = c.CDLL('libnatpmp.so.1'); p = c.create_string_buffer(1024); r = Resp()
+    gw = struct.unpack('=I', socket.inet_aton(server))[0]
+    if (e := lib.initnatpmp(p, 1, c.c_uint32(gw))) != 0: sys.exit('initnatpmp %d' % e)
+    if op == 'address': n = lib.sendpublicaddressrequest(p)
+    else: n = lib.sendnewportmappingrequest(p, {'udp': 1, 'tcp': 2}[proto], c.c_uint16(int(private)), c.c_uint16(int(public)), c.c_uint32(int(life)))
+    if n < 0: sys.exit('send %d' % n)
+    end = time.time() + 5
+    while (e := lib.readnatpmpresponseorretry(p, c.byref(r))) == -100 and time.time() < end: time.sleep(0.02)
+    if e != 0: sys.exit('answer %d' % e)
+    if op == 'address': print('address', socket.inet_ntoa(bytes(r.u[:4])))
+    else: print('%s private %d public %d life %d' % ((proto,) + struct.unpack('=HHI', bytes(r.u))))
+
 def ssdp(source=None):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(2.5)
     if source: s.bind((source, 0))

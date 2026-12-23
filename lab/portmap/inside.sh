@@ -52,7 +52,7 @@ interface w2
  ip nat outside
 !
 ip access-list standard LAN
- permit 10.0.0.0/24
+ permit 10.0.0.0 0.0.0.255
 ip nat inside source list LAN interface eth0 overload
 ip nat inside source static tcp 10.0.0.6 80 interface eth0 8080
 ip nat port-mapping limit host 4
@@ -77,7 +77,7 @@ has() { grep -q -- "$1"; }
 
 section "start"
 start
-check "the router runs" kill -0 $pid
+check "the router runs" kill -0 $pid; [ $fail = 0 ] || { cat /tmp/r.log; exit 1; }
 wait_for 20 "it listens on the inside" sh -c 'bgprouter cli -c "show ip nat port-mapping statistics" | grep -q "br-lan *listening"'
 check "the VRF without an outside is idle, with the reason" sh -c 'bgprouter cli -c "show ip nat port-mapping statistics" | grep "g0 " | grep -q "no outside interface"'
 refuse "nothing is open before" out tcp 203.0.113.2 5000
@@ -128,13 +128,18 @@ check "the list names the VRF" mapped '198.51.100.2:5000 .*vrf two'
 cli -c "clear ip nat port-mapping vrf two" >/dev/null
 refuse "closed" nsx wan2 $T ask tcp 198.51.100.2 5000
 
-section "NAT-PMP with natpmpc"
-nsx h6 natpmpc -g 10.0.0.1 >/tmp/n 2>&1; check "natpmpc gets the address" grep -q "Public IP address : 203.0.113.2" /tmp/n
-nsx h6 natpmpc -g 10.0.0.1 -a 6000 6000 udp 300 >/tmp/n 2>&1; check "natpmpc opens a port" grep -q "Mapped public port 6000 protocol UDP" /tmp/n
+section "NAT-PMP with libnatpmp"
+# natpmpc itself takes the answer but goes no further: 203.0.113.0/24 is no public address to it
+lnp() { nsx h6 $T libnatpmp 10.0.0.1 "$@" 2>&1; }
+nsx h6 natpmpc -g 10.0.0.1 >/tmp/n 2>&1; check "natpmpc reads the address" grep -q "Public IP address .*203.0.113.2" /tmp/n
+lnp address >/tmp/n; check "the library gets the address" grep -qx "address 203.0.113.2" /tmp/n
+lnp map udp 6000 6000 300 >/tmp/n; check "it opens a port" grep -qx "udp private 6000 public 6000 life 300" /tmp/n
 check "traffic reaches the host" outis h6 udp 203.0.113.2 6000
-nsx h6 natpmpc -g 10.0.0.1 -a 80 80 tcp 300 >/tmp/n 2>&1; check "a low port becomes another one" grep -Eq "Mapped public port ([2-9][0-9]{3}|1[1-9][0-9]{2}|10[3-9][0-9]|102[4-9]|[0-9]{5}) protocol TCP" /tmp/n
-p=$(sed -n 's/.*Mapped public port \([0-9]*\) .*/\1/p' /tmp/n); check "which works" outis h6 tcp 203.0.113.2 "${p:-1}"
-nsx h6 natpmpc -g 10.0.0.1 -a 0 6000 udp 0 >/dev/null 2>&1; refuse "natpmpc closes it" out udp 203.0.113.2 6000
+lnp map tcp 80 80 300 >/tmp/n; p=$(sed -n 's/.* public \([0-9]*\) life 300$/\1/p' /tmp/n)
+check "a low port becomes another one" [ "${p:-0}" -ge 1024 ]
+check "which works" outis h6 tcp 203.0.113.2 "${p:-1}"
+lnp map udp 6000 0 0 >/tmp/n; check "it closes the port" grep -qx "udp private 6000 public 0 life 0" /tmp/n
+refuse "the port is closed" out udp 203.0.113.2 6000
 
 section "PCP"
 pcp() { nsx h$1 $T pcp 10.0.0.1 "${@:2}"; }
