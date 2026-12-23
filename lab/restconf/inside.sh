@@ -98,22 +98,33 @@ while read -r n rev url; do get -H 'Accept: application/yang' "$url" >"/tmp/own/
 check "the router's four modules are downloaded" sh -c '[ "$(ls /tmp/own/*.yang | wc -l)" = 4 ]'
 check "pyang accepts them" sh -c 'pyang -p /yang:/tmp/own /tmp/own/*.yang 2>&1 | tee /tmp/pyang.out | grep -v ": warning:" | grep . && exit 1; exit 0'
 cat >/work/lint.sh <<'EOP'
-# lint.sh FILE: an answer against the published modules with the router's deviations
+# lint.sh TYPE FILE: an answer against the published modules with the router's deviations
 cd /yang
 exec yanglint -p /yang -p /tmp/own -F ietf-interfaces:if-mib -F ietf-ip: -F ietf-routing:router-id -F ietf-system:ntp,timezone-name \
 	/yang/ietf-interfaces@*.yang /yang/ietf-ip@*.yang /yang/iana-if-type@*.yang /yang/ietf-routing@*.yang /yang/ietf-ipv4-unicast-routing@*.yang \
-	/yang/ietf-ipv6-unicast-routing@*.yang /yang/ietf-system@*.yang /yang/ietf-restconf-monitoring@*.yang \
-	/tmp/own/bgprouter-*.yang -t "${2:-data}" -f json "$1"
+	/yang/ietf-ipv6-unicast-routing@*.yang /yang/ietf-system@*.yang /yang/ietf-restconf-monitoring@*.yang /yang/ietf-datastores@*.yang \
+	/tmp/own/bgprouter-*.yang -t "$1" "$2"
 EOP
-for part in ietf-interfaces:interfaces ietf-routing:routing ietf-system:system ietf-system:system-state ietf-restconf-monitoring:restconf-state \
-	bgprouter-native:native bgprouter-state:state ietf-yang-library:yang-library ietf-yang-library:modules-state; do
-	f=/tmp/${part#*:}
-	get "$U/data/$part" >"$f.json"
-	check "libyang accepts $part in JSON" sh /work/lint.sh "$f.json"
-	get -H 'Accept: application/yang-data+xml' "$U/data/$part" >"$f.xml"
-	check "libyang accepts $part in XML" sh /work/lint.sh "$f.xml"
-done
-check "the answers are not empty" sh -c 'grep -q 203.0.113.0 /tmp/routing.json && grep -q "65002" /tmp/native.json && grep -q "10.8.0.10" /tmp/interfaces.json'
+# the whole datastore, whose references and mandatory nodes can be checked; without the wrapper "data"
+bare() {
+	python3 - "$1" <<'EOP'
+import json, sys, xml.etree.ElementTree as ET
+t = open(sys.argv[1]).read()
+if sys.argv[1].endswith(".json"):
+    t = json.dumps(json.loads(t)["ietf-restconf:data"])
+else:
+    t = "".join(ET.tostring(e, encoding="unicode") for e in ET.fromstring(t))
+open(sys.argv[1], "w").write(t)
+EOP
+}
+get "$U/data" >/tmp/all.json; get -H 'Accept: application/yang-data+xml' "$U/data" >/tmp/all.xml
+get "$U/data?content=config" >/tmp/config.json; get -H 'Accept: application/yang-data+xml' "$U/data?content=config" >/tmp/config.xml
+for f in all.json all.xml config.json config.xml; do bare /tmp/$f; done
+check "libyang accepts the datastore in JSON" sh /work/lint.sh data /tmp/all.json
+check "in XML" sh /work/lint.sh data /tmp/all.xml
+check "the configuration alone in JSON" sh /work/lint.sh config /tmp/config.json
+check "and in XML" sh /work/lint.sh config /tmp/config.xml
+check "the answers are not empty" sh -c 'grep -q 203.0.113.0 /tmp/config.json && grep -q 65002 /tmp/config.xml && grep -q 10.8.0.10 /tmp/all.xml && grep -q if-index /tmp/all.json'
 
 echo "== telemetry to Telegraf (gRPC dial-out) =="
 cat >/work/telegraf.conf <<'EOC'

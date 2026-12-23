@@ -404,6 +404,9 @@ func (v *yView) interfaces(root *yData) error {
 			d.new("statistics").set("discontinuity-time", since).set("in-octets", view.RxBytes).set("in-multicast-pkts", view.RxMulticast).
 				set("in-discards", uint32(view.RxDropped)).set("in-errors", uint32(view.RxErrors)).
 				set("out-octets", view.TxBytes).set("out-discards", uint32(view.TxDropped)).set("out-errors", uint32(view.TxErrors))
+		} else if v.state { // configured, but the device is not there
+			d.set("admin-status", map[bool]string{true: "up", false: "down"}[enabled]).set("oper-status", "not-present")
+			d.new("statistics").set("discontinuity-time", yBootTime())
 		}
 		for _, v6 := range []bool{false, true} {
 			var ip *yData
@@ -444,6 +447,15 @@ func (v *yView) interfaces(root *yData) error {
 			view = &views[i]
 		}
 		entry(ic.Name, ic.Description, !ic.Shutdown, view, ic.Addresses)
+	}
+	// a static route may name an interface that has no lines of its own; the model wants one
+	for _, rt := range yStaticRoutes(v.cfg) {
+		for _, sr := range rt.lines {
+			if n := sr.Interface; n != "" && !done[n] && !slices.ContainsFunc(views, func(w ifaceView) bool { return linuxName(w.Name) == n }) {
+				done[n] = true
+				entry(n, "", true, nil, nil)
+			}
+		}
 	}
 	for i := range views {
 		if n := linuxName(views[i].Name); !done[n] {

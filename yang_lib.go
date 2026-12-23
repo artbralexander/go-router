@@ -278,12 +278,17 @@ func (s *yangSchema) deviations(w func(int, string, ...any), nodes ...*yNode) {
 		for x := n; x.Parent != nil; x = x.Parent {
 			p = "/" + s.mods[x.Mod].Prefix + ":" + x.Name + p
 		}
+		if n.Name == "timezone-utc-offset" { // the only one inside a choice, whose names count here
+			p = strings.TrimSuffix(p, n.Name) + "timezone/sys:" + n.Name + "/sys:" + n.Name
+		}
 		switch {
 		case n.Off:
 			w(1, "deviation %q { deviate not-supported; }", p)
 			continue
 		case p == "/rt:routing/rt:ribs": // published as configuration; the router makes its own
-			w(1, "deviation %q { deviate add { config false; } }", p)
+			w(1, "deviation %q { deviate replace { config false; } }", p)
+		case p == "/if:interfaces/if:interface/if:if-index": // configured, but there is no such device
+			w(1, "deviation %q { deviate replace { mandatory false; } }", p)
 		}
 		s.deviations(w, n.Kids...)
 	}
