@@ -91,7 +91,7 @@ func TestSSHDConfig(t *testing.T) {
 	got := sshdConfig(c)
 	for _, want := range []string{"Port 2222", "ListenAddress 10.0.0.1", "AllowUsers admin ops", "PasswordAuthentication no",
 		"MaxAuthTries 4", "LoginGraceTime 30", "PermitRootLogin no", "PubkeyAuthentication yes", "AuthorizedKeysFile /etc/ssh/authorized_keys/%u",
-		"AllowTcpForwarding no"} {
+		"AllowTcpForwarding no", "AllowStreamLocalForwarding no"} {
 		if !strings.Contains(got, want+"\n") {
 			t.Errorf("sshd_config lacks %q:\n%s", want, got)
 		}

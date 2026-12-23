@@ -107,7 +107,7 @@ func validateIGPGR(c *Config) error {
 
 // igpGRConfigured reports whether any IGP restarts gracefully.
 func igpGRConfigured(c *Config) bool {
-	return (c.OSPF != nil && c.OSPF.GR.restart()) || (c.OSPF6 != nil && c.OSPF6.GR.restart())
+	return (c.OSPF != nil && c.OSPF.GR.restart()) || slices.ContainsFunc(c.igpInstances()[0].ospf6s(), func(o *OSPF6Config) bool { return o.GR.restart() })
 }
 
 // ---- which kernel routes a graceful stop keeps
@@ -116,7 +116,8 @@ func igpGRConfigured(c *Config) bool {
 // in place. Unset, only BGP's are (what bgp_grrestart.go set up first).
 var grKeptProtos atomic.Pointer[map[string]bool]
 
-// grKeepsProto reports whether a graceful stop keeps routes of protocol proto.
+// grKeepsProto reports whether a graceful stop keeps routes of protocol proto
+// (Route.grProto: OSPFv3's IPv4 routes count apart from its IPv6 ones).
 func grKeepsProto(proto string) bool {
 	m := grKeptProtos.Load()
 	if m == nil {
@@ -131,8 +132,10 @@ func grKeep(c *Config) {
 	if c.OSPF != nil && c.OSPF.GR.restart() {
 		m["ospf"] = true
 	}
-	if c.OSPF6 != nil && c.OSPF6.GR.restart() {
-		m["ospf6"] = true
+	for _, o := range c.igpInstances()[0].ospf6s() {
+		if o.GR.restart() {
+			m[o.logName()] = true
+		}
 	}
 	grKeptProtos.Store(&m)
 }
@@ -210,6 +213,7 @@ func igpDeleteMsg(proto string, k grKey) []byte {
 type igpSweep struct {
 	mu     sync.Mutex
 	proto  string
+	users  int // instances that must have finished: OSPFv2 and OSPFv3 share IPv4's protocol number
 	stale  map[grKey]bool
 	del    func(grKey) error
 	done   bool
@@ -223,7 +227,7 @@ var (
 )
 
 func newIGPSweep(proto string, kernel []grKey, del func(grKey) error) *igpSweep {
-	s := &igpSweep{proto: proto, stale: map[grKey]bool{}, del: del}
+	s := &igpSweep{proto: proto, users: 1, stale: map[grKey]bool{}, del: del}
 	for _, k := range kernel {
 		s.stale[k] = true
 	}
@@ -252,6 +256,10 @@ func (s *igpSweep) run() (swept, failed int) {
 		return 0, 0
 	}
 	igpSweepsMu.Lock()
+	if s.users--; s.users > 0 { // the last one sweeps
+		igpSweepsMu.Unlock()
+		return 0, 0
+	}
 	igpSweeps = slices.DeleteFunc(igpSweeps, func(x *igpSweep) bool { return x == s })
 	igpSweepsMu.Unlock()
 	s.mu.Lock()
@@ -310,16 +318,62 @@ func igpGRPrepare(api string, kernel func(proto string) ([]grKey, error), del fu
 	igpBootsMu.Lock()
 	defer igpBootsMu.Unlock()
 	clear(igpBoots)
-	for _, proto := range []string{"ospf", "ospf6"} {
+	late := map[string][]grKey{} // stopped gracefully, but the grace period is over
+	for _, proto := range []string{"ospf", "ospf6", ospf6IPv4} {
+		_, err := os.Stat(igpGRMarkerPath(api, proto))
+		left := err == nil
 		until, ok := igpGRTakeMarker(api, proto, now)
-		if !ok {
+		if !left {
 			continue
 		}
 		ks, err := kernel(proto)
 		if err != nil {
 			slog.Warn("graceful restart: cannot read the kernel routes", "proto", proto, "err", err)
 		}
+		if !ok {
+			late[proto] = ks
+			continue
+		}
+		if b := igpBoots["ospf"]; proto == ospf6IPv4 && b != nil {
+			// both protocols' routes look alike in the kernel: one sweep, after both are back
+			b.sweep.users++
+			igpBoots[proto] = &igpBoot{until: until, kept: len(ks), sweep: b.sweep}
+			continue
+		}
 		igpBoots[proto] = &igpBoot{until: until, kept: len(ks), sweep: newIGPSweep(proto, ks, del(proto))}
+	}
+	if late["ospf"] != nil || igpBoots["ospf"] != nil {
+		delete(late, ospf6IPv4) // the same kernel routes
+	}
+	if igpBoots[ospf6IPv4] != nil {
+		delete(late, "ospf")
+	}
+	for proto, ks := range late {
+		// a normal start: without the routes the last process kept for a graceful one
+		swept, failed := newIGPSweep(proto, ks, del(proto)).run()
+		slog.Info("graceful restart: too late, starting normally", "proto", proto, "stale_routes_deleted", swept, "not_deleted", failed)
+	}
+}
+
+// igpGRRelease ends the restarts no instance will finish, because the protocol or
+// address family was removed from the configuration between the stop and this start:
+// their kernel routes are swept now, or with the last instance that shares the sweep.
+func igpGRRelease(c *Config) {
+	in := c.igpInstances()[0]
+	runs := map[string]bool{"ospf": in.OSPF != nil, "ospf6": in.OSPF6 != nil, ospf6IPv4: in.OSPF6v4 != nil}
+	igpBootsMu.Lock()
+	var left []string
+	var sweeps []*igpSweep
+	for proto, b := range igpBoots {
+		if !runs[proto] {
+			left, sweeps = append(left, proto), append(sweeps, b.sweep)
+			delete(igpBoots, proto)
+		}
+	}
+	igpBootsMu.Unlock()
+	for i, s := range sweeps {
+		swept, failed := s.run()
+		slog.Info("graceful restart: no longer configured", "proto", left[i], "stale_routes_deleted", swept, "not_deleted", failed)
 	}
 }
 
@@ -584,8 +638,10 @@ func (r *Router) igpGracefulStop(c *Config, api string, reload bool) {
 	if c.OSPF != nil && r.ospf != nil {
 		stop("ospf", c.OSPF.GR, r.ospf.graceStop)
 	}
-	if c.OSPF6 != nil && r.ospf6 != nil {
-		stop("ospf6", c.OSPF6.GR, r.ospf6.graceStop)
+	for v4, o := range map[bool]*OSPF6{false: r.ospf6, true: r.ospf6v4} {
+		if cfg := c.ospf6In("", v4); cfg != nil && o != nil {
+			stop(o.name(), cfg.GR, o.graceStop)
+		}
 	}
 	wg.Wait()
 	_ = reload

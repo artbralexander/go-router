@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 )
@@ -12,7 +13,11 @@ func (c *cliCtx) showOSPF6() error {
 	if err := c.get("/api/ospf6", &st); err != nil {
 		return err
 	}
-	fmt.Fprintf(c.out, " Routing Process \"ospfv3 1\" with ID %s\n", st.RouterID)
+	return c.ospf6Summary(st)
+}
+
+func (c *cliCtx) ospf6Summary(st OSPF6Status) error {
+	fmt.Fprintf(c.out, " Routing Process \"ospfv3 %d\" with ID %s\n", cmp.Or(st.Process, 1), st.RouterID)
 	switch {
 	case st.ABR && st.ASBR:
 		fmt.Fprintln(c.out, " It is an area border and autonomous system boundary router")
@@ -56,7 +61,7 @@ func (c *cliCtx) showOSPF6Interfaces() error {
 	for _, i := range st.Interfaces {
 		fmt.Fprintf(c.out, "%s is up, line protocol is up\n", i.Name)
 		fmt.Fprintf(c.out, "  Link-local address %s, Area %s\n", i.Address, i.Area)
-		fmt.Fprintf(c.out, "  Process ID 1, Instance ID %d, Router ID %s, Network Type %s, Cost: %d\n", st.Instance, st.RouterID, strings.ToUpper(i.Type), i.Cost)
+		fmt.Fprintf(c.out, "  Process ID %d, Instance ID %d, Router ID %s, Network Type %s, Cost: %d\n", cmp.Or(st.Process, 1), i.Instance, st.RouterID, strings.ToUpper(i.Type), i.Cost)
 		fmt.Fprintf(c.out, "  State %s", i.State)
 		if i.DR != "" {
 			fmt.Fprintf(c.out, ", Designated Router %s", i.DR)

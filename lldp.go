@@ -21,10 +21,11 @@ type lldpConn interface {
 }
 
 type lldpIface struct {
-	Name string
-	MAC  net.HardwareAddr
-	Up   bool
-	IPv4 netip.Addr
+	Name  string
+	Index int // another device under the same name needs a new socket
+	MAC   net.HardwareAddr
+	Up    bool
+	IPv4  netip.Addr
 }
 
 // LLDP is the 802.1AB agent: it advertises this system on every Ethernet interface and
@@ -122,7 +123,7 @@ func lldpSystemIfaces() []lldpIface {
 			strings.HasPrefix(i.Name, "vxlan") || strings.HasPrefix(i.Name, "pimreg") || strings.HasPrefix(i.Name, "docker") {
 			continue
 		}
-		li := lldpIface{Name: i.Name, MAC: i.HardwareAddr, Up: i.Flags&net.FlagUp != 0}
+		li := lldpIface{Name: i.Name, Index: i.Index, MAC: i.HardwareAddr, Up: i.Flags&net.FlagUp != 0}
 		if addrs, err := i.Addrs(); err == nil {
 			for _, a := range addrs {
 				if ipn, ok := a.(*net.IPNet); ok {
@@ -207,7 +208,7 @@ func (l *LLDP) reconcile() {
 	}
 	l.mu.Lock()
 	for name, p := range l.ports {
-		if _, ok := have[name]; !ok {
+		if i, ok := have[name]; !ok || i.Index != p.iface.Index {
 			l.dropPortLocked(name, p)
 		}
 	}

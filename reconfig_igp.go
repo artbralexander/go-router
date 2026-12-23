@@ -120,14 +120,12 @@ func ospf6RestartReason(old, new *OSPF6Config) string {
 		return "the default area changed"
 	case !jsonEqual(old.Areas, new.Areas):
 		return "area settings changed"
-	case old.InstanceID != new.InstanceID:
-		return "the instance ID changed"
 	}
 	return ""
 }
 
 func ospf6Circuit(c OSPF6IfaceConf) string {
-	c.Cost, c.Priority, c.BFD, c.MTUIgnore = 0, nil, false, false
+	c.Cost, c.Priority, c.BFD, c.MTUIgnore, c.InstanceID = 0, nil, false, false, 0 // the instance ID in effect is compared apart
 	return marshal(c)
 }
 
@@ -148,7 +146,7 @@ func (o *OSPF6) reconfigure(cfg *OSPF6Config) {
 			o.detach(i)
 			continue
 		}
-		if ospf6Circuit(i.cfg) != ospf6Circuit(ic) || i.passive != (ic.Passive || i.ifc.Loop || cfg.passiveByDefault(i.ifc.Name, ic.Name)) {
+		if ospf6Circuit(i.cfg) != ospf6Circuit(ic) || int(i.inst) != cfg.instanceOf(ic) || i.passive != (ic.Passive || i.ifc.Loop || cfg.passiveByDefault(i.ifc.Name, ic.Name)) {
 			o.log.Warn("configuration change resets adjacencies", "if", i.ifc.Name)
 			o.detach(i)
 			continue
@@ -186,7 +184,7 @@ func (o *OSPF6) shutdown() {
 	}
 	o.grShutdown() // ospf6_gr.go
 	o.mu.Unlock()
-	o.mrib.Flush("ospf6")
+	o.mrib.FlushFamily("ospf6", o.v4)
 }
 
 // ---- IS-IS
@@ -356,11 +354,12 @@ func (r *Router) ospfUnit() *unit {
 		func(c *OSPFConfig) []string { return append(c.routeMaps(), ospfFilterLists(c)...) })
 }
 
-func (r *Router) ospf6Unit() *unit {
-	return igpUnit(r, "ospf6", &r.ospf6, func(c *Config) *OSPF6Config { return c.OSPF6 }, ospf6RestartReason,
+func (r *Router) ospf6Unit(name string, field **OSPF6, v4 bool) *unit {
+	return igpUnit(r, name, field, func(c *Config) *OSPF6Config { return c.ospf6In("", v4) }, ospf6RestartReason,
 		func(c *Config) (*OSPF6, error) {
-			warnDefaultIGPInVRF(c, "ospf6", ospf6IfaceRefs(c.OSPF6))
-			return newOSPF6(c.OSPF6, c.routerID, r.mrib)
+			cfg := c.ospf6In("", v4)
+			warnDefaultIGPInVRF(c, name, ospf6IfaceRefs(cfg))
+			return newOSPF6(cfg, c.ospf6RouterID("", v4), r.mrib)
 		},
 		func(o *OSPF6, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
 		func(c *OSPF6Config) []string { return c.routeMaps() })

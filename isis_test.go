@@ -622,3 +622,48 @@ func TestRouteMsgMultipath(t *testing.T) {
 		t.Error("multipath route equals a single-path route")
 	}
 }
+
+// A router that joins a LAN with an elected DIS: the DIS stays, and its pseudonode LSP must
+// name the new router all the same, or nobody finds a path to it. Likewise when a neighbor
+// stops seeing us.
+func TestISISLateJoinOnLAN(t *testing.T) {
+	t.Parallel()
+	n := newISISNet(t)
+	mk := func(host, id string, prio int) ISISConfig {
+		e := fastIf("eth0")
+		e.Network = "broadcast"
+		e.Priority = &prio
+		return isisCfg(host, id, "level-2-only", e, ISISIfaceConf{Name: "lo"})
+	}
+	r1 := n.router(mk("r1", "0000.0000.0001", 10), isisIf{"eth0", "lan", "10.0.0.1/24"}, isisIf{"lo", "", "1.1.1.1/32"})
+	r2 := n.router(mk("r2", "0000.0000.0002", 100), isisIf{"eth0", "lan", "10.0.0.2/24"}, isisIf{"lo", "", "2.2.2.2/32"})
+	n.start()
+	wantRoute(t, r1, "2.2.2.2/32", "10.0.0.2")
+	wantRoute(t, r2, "1.1.1.1/32", "10.0.0.1")
+	time.Sleep(3 * time.Second) // nothing left to originate from the start
+	n.rtrs = nil
+	r3 := n.router(mk("r3", "0000.0000.0003", 10), isisIf{"eth0", "lan", "10.0.0.3/24"}, isisIf{"lo", "", "3.3.3.3/32"})
+	n.start()
+	wantRoute(t, r1, "3.3.3.3/32", "10.0.0.3")
+	wantRoute(t, r2, "3.3.3.3/32", "10.0.0.3")
+	wantRoute(t, r3, "1.1.1.1/32", "10.0.0.1")
+
+	// a hello from r3 that no longer lists r2: the adjacency is one-way
+	r2.s.mu.Lock()
+	defer r2.s.mu.Unlock()
+	c := r2.s.circuits[0]
+	for _, a := range c.adjs {
+		if a.sys == r3.s.sys {
+			r2.s.lv[2].dirty, r2.s.lv[2].spfDirty = false, false
+			b := isisHeader(isisLANHello2, 27)
+			b = append(b, 2)
+			b = append(b, a.sys[:]...)
+			b = append(b, 0, 5, 0, 27, 10)
+			b = append(b, a.lanID[:]...)
+			r2.s.recvLANHello(c, 2, b, a.mac)
+			if a.state != adjInit || !r2.s.lv[2].dirty || !r2.s.lv[2].spfDirty {
+				t.Errorf("one-way hello: state %s, dirty %v, spf %v", adjStateNm[a.state], r2.s.lv[2].dirty, r2.s.lv[2].spfDirty)
+			}
+		}
+	}
+}

@@ -413,12 +413,13 @@ ICMP, ICMPv6, loopback and replies are always accepted.
 | DHCP client, prefix delegation | UDP 68, 546 on the WAN |
 | EVPN or an L3VNI | VXLAN (UDP 4789) from any interface except the WAN |
 | `tftp-server` | UDP 69 from any interface except the WAN |
+| `ip sla responder` | UDP 1167 and the ports of its `udp-echo` and `tcp-connect` lines, from any interface except the WAN |
 | GRE tunnel | IP protocol 47 from the tunnel destination |
 | WireGuard mesh | its UDP listen ports, and BGP from inside the tunnels |
 
 The DNS forwarder's port 53 is opened on the interfaces it listens on (never the WAN unless
 named in `ip dns listen interface`). For a service limited to some VRFs (`ip dns server vrf`,
-`ntp vrf`, `snmp-server vrf`, `tftp-server vrf`) only those are opened. SSH, the web UI and the API are not opened
+`ntp vrf`, `snmp-server vrf`, `tftp-server vrf`, `ip sla responder vrf`) only those are opened. SSH, the web UI and the API are not opened
 automatically. LAN interfaces are trusted;
 to reach them from anywhere else, add a rule, for example
 `rule input accept src 192.0.2.0/24 proto tcp dport 22`. For VXLAN across the WAN, add

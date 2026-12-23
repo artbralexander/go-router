@@ -98,9 +98,8 @@ func (c *fakeRConn) Send(b []byte) error {
 	}
 	ph := c.h.hosts[hn]
 	ph.mu.Lock()
-	pc := ph.conns[pn]
-	ph.mu.Unlock()
-	if pc != nil {
+	defer ph.mu.Unlock() // the other end may be closed at any time
+	if pc := ph.conns[pn]; pc != nil && !pc.closed {
 		select {
 		case pc.in <- append([]byte(nil), b...):
 		default:
@@ -231,5 +230,44 @@ func TestParseMAC6(t *testing.T) {
 		if _, err := parseMAC6(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+}
+
+// A device that is deleted, recreated and back in the bridge between two looks at the port
+// list is a new port: its BPDU socket was bound to the old device.
+func TestRSTPAgentRecreatedPort(t *testing.T) {
+	a := newFakeRHost("a", 1, "eth1", "eth2")
+	b := newFakeRHost("b", 2, "eth1")
+	a.hosts, b.hosts = map[string]*fakeRHost{"a": a, "b": b}, map[string]*fakeRHost{"a": a, "b": b}
+	a.peer["eth1"], b.peer["eth1"] = "b/eth1", "a/eth1"
+	a.ports[0].Index, a.ports[1].Index, b.ports[0].Index = 4, 5, 6
+	ra, rb := newRSTP(rstpTestConfig(4096), a), newRSTP(rstpTestConfig(32768), b)
+	ra.tick, rb.tick = 20*time.Millisecond, 20*time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	for _, r := range []*RSTP{ra, rb} {
+		wg.Add(1)
+		go func(r *RSTP) { defer wg.Done(); r.Run(ctx) }(r)
+	}
+	defer func() { cancel(); wg.Wait() }()
+	rstpWait(t, "both ends forwarding", func() bool { return a.state("eth1") == kForwarding && b.state("eth1") == kForwarding })
+
+	b.mu.Lock()
+	old := b.conns["eth1"]
+	b.ports[0].Index, b.states["eth1"] = 9, kDisabled
+	b.mu.Unlock()
+	rstpWait(t, "a new socket", func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.conns["eth1"] != old && old.closed
+	})
+	rstpWait(t, "the new port forwarding", func() bool { return b.state("eth1") == kForwarding })
+	if st := rb.Status(); len(st.Ports) != 1 || st.RootPort != "eth1" {
+		t.Errorf("status %+v", st)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.conns["eth2"].closed {
+		t.Error("another port was opened again")
 	}
 }

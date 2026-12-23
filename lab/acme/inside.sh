@@ -157,7 +157,8 @@ wait_for 110 "the renewal fails" has "in a row" acme WEB
 check "the certificate in use stays" [ "$(served)" = "$s1" ]
 refuse "port 80 stays closed" port80
 ca1 # a new process: it has forgotten the account and has another root
-wait_for 100 "renewed after the CA is back" changed
+# three retries that find no CA are 15, 30 and 60 s apart, each up to a tenth longer
+wait_for 150 "renewed after the CA is back" changed || { date -u +%T; acme WEB; echo "served: $(served), before: $s1"; }
 check "a new account was registered" [ "$(grep -c "account registered" /tmp/router.log)" -gt "$registered" ]
 pcurl https://203.0.113.80:15000/roots/0 >/tmp/ca/issued.pem
 check "HTTPS is verified with it" verified
@@ -205,5 +206,5 @@ cfg "no crypto pki trustpoint RED" "no crypto pki trustpoint WILD" "no crypto pk
 check "nothing left to show" has "No trustpoint uses" cli -c "show crypto pki acme"
 check "no panic in the log" lacks "panic" cat /tmp/router.log
 kill $pid; wait $pid 2>/dev/null
-[ "$fail" -gt 0 ] && { echo "== router log"; tail -60 /tmp/router.log; echo "== pebble 1"; tail -20 /tmp/pebble1.log; echo "== pebble 2"; tail -10 /tmp/pebble2.log; }
+[ "$fail" -gt 0 ] && { echo "== router log, ACME"; grep -E "svc=acme|requesting a cert" /tmp/router.log; echo "== router log, end"; tail -60 /tmp/router.log; echo "== pebble 1"; tail -20 /tmp/pebble1.log; echo "== pebble 2"; tail -10 /tmp/pebble2.log; }
 summary

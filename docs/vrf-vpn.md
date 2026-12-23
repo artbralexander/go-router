@@ -451,6 +451,12 @@ The lab is [lab/igpvrf](../lab/igpvrf/verify.sh): FRR in the default table and F
 copy lands in its own table, traffic in both, redistribution into the VRF's BGP and to the
 CE only, and removing and adding the VRF's instance while the default one stays up.
 
+OSPFv3 with address families ([configuration.md](configuration.md#ospfv3-address-families))
+is configured the other way round, as on IOS: the VRF is named in the address family
+(`router ospfv3 1` / `address-family ipv4 unicast vrf red`), and an interface with
+`ospfv3 1 ipv4 area 0` belongs to the family of the VRF it is in. Its IPv4 and IPv6 routes
+go into the VRF's tables, and `redistribute ospf6` takes them into the VRF's BGP.
+
 ## Inspecting
 
 ```
@@ -459,6 +465,7 @@ show ip route vrf NAME              show ipv6 route vrf NAME
 show ip bgp vrf NAME [PREFIX]       show bgp vrf NAME summary
 show bgp ipv4 vpn                   show bgp ipv6 vpn         show bgp l2vpn evpn
 show ip ospf vrf NAME [neighbor|interface|database|route]
+show ospfv3 [N] [ipv4|ipv6] vrf NAME|* [neighbor|interface|database]
 show ipv6 ospf vrf NAME [...]       show isis vrf NAME [neighbors|interface|database|...]
 ```
 
