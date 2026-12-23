@@ -62,8 +62,8 @@ router() { # NODE KIND IF...
 			echo "${extra[$n]:-}"
 			for i in "$@"; do printf 'interface %s\n ip pim sparse-mode\n ip pim query-interval 5\n%s\n' "$i" "${lines[$n.$i]:-}"; done
 			echo end
-		} >"/tmp/$n.cfg"
-		ip netns exec "$n" bgprouter -config "/tmp/$n.cfg" >"/tmp/$n.log" 2>&1 &
+		} >"/run/bgp-$n/router.cfg" # a directory of its own: the configuration archive is kept next to it
+		ip netns exec "$n" bgprouter -config "/run/bgp-$n/router.cfg" >"/tmp/$n.log" 2>&1 &
 	else
 		{
 			while read -r r; do [ -z "$r" ] || echo "ip route $r"; done <<<"${routes[$n]//;/$'\n'}"
@@ -191,6 +191,8 @@ bsr_lines() { # NODE KIND BSR-PRIORITY(- for none) RP-PRIORITY(0 for none) [HASH
 	fi
 }
 is_bsr() { has "$1" "BSR address.*$2|$2" show ip pim $([ "${kind[$1]}" = go ] && echo bsr-router || echo bsr); } # NODE ADDRESS
+# FRR's rp-info has the RP it chose, its bsrp-info every candidate the BSR sent
+rp_offered() { has "$1" "$2" show ip pim $([ "${kind[$1]}" = go ] && echo "rp mapping" || echo bsrp-info); }
 rp_known() { has "$1" "$2" show ip pim $([ "${kind[$1]}" = go ] && echo "rp mapping" || echo rp-info); }
 s_bsr() {
 	local combo n
@@ -202,7 +204,7 @@ s_bsr() {
 		tri_start "$@"
 		for n in r1 r2 r3; do wait_for 200 "$n (${kind[$n]}): the BSR is r2" is_bsr $n 10.255.0.2; done
 		for n in r1 r2 r3; do wait_for 130 "$n (${kind[$n]}): knows r2 or r3 as RP" rp_known $n "10\.255\.0\.[23]"; done
-		# FRR hashes the range, not the group, so with equal priorities it would pick
+		# FRR seems to hash the range, not the group: with equal priorities it would pick
 		# another RP than RFC 7761 says for some of the groups: see s_hash
 		local pids=() gs=() i
 		for i in 0 4 8 12 16 20 24 28; do
@@ -234,7 +236,7 @@ s_hash() {
 		triangle
 		bsr_lines r1 "$1" 100 0 $hash; bsr_lines r2 "$2" - 10; bsr_lines r3 "$3" - 10
 		tri_start "$1" "$2" "$3"
-		for g in 2 3; do for n in r1 r2 r3; do wait_for 100 "$n (${kind[$n]}) knows r$g as RP" rp_known $n "10\.255\.0\.$g"; done; done
+		for g in 2 3; do for n in r1 r2 r3; do wait_for 100 "$n (${kind[$n]}) knows r$g as RP" rp_offered $n "10\.255\.0\.$g"; done; done
 		pids=()
 		for g in 0 4 8 12 16 20 24 28; do join hr eth0 239.5.5.$g; pids+=($rx); send hs eth0 239.5.5.$g s 15; pids+=($tx); done
 		for g in 0 4 8 12 16 20 24 28; do wait_for 60 "239.5.5.$g arrives" more hr-239.5.5.$g; done
@@ -307,13 +309,16 @@ s_anycast() {
 # differ: both upstream routers are asked for the stream.
 s_assert() {
 	local combo n g far
-	local combos=("go frr go frr far" "frr go go frr far" "go go frr frr far" "go go go frr near")
+	local combos=("go frr go go far" "frr go go frr far" "go go frr frr far" "go go go frr near")
 	[ -z "${ASSERT:-}" ] || combos=("$ASSERT") # one of your own
 	for combo in "${combos[@]}"; do
 		set -- $combo; far=; [ "$5" = near ] || far=1
 		# near: the source is on the upstream routers' own LAN; far: behind another router. FRR
 		# 10.2.1 does not set the SPT bit for a directly connected SSM source, so it neither
-		# sends Asserts for it nor stops forwarding when it loses one: "far" with FRR upstream
+		# sends Asserts for it nor stops forwarding when it loses one: "far" with FRR upstream.
+		# An FRR router that loses an Assert goes on forwarding until it is pruned, and FRR
+		# downstream does not prune it: ASSERT="frr frr frr frr far" shows two copies without
+		# any bgprouter, so FRR as r2 (which loses) has our routers downstream here
 		section "assert on a shared LAN: upstream r1 $1 and r2 $2, downstream r3 $3 (through r1) and r4 $4 (through r2), source $5"
 		lan src; lan mid; lan rcv3; lan rcv4
 		host hs; host h3; host h4; host spy; for n in r1 r2 r3 r4; do node $n; done
@@ -332,7 +337,7 @@ s_assert() {
 		ip -n r1 addr add 10.255.0.1/32 dev lo
 		routes[r1]="$up"; routes[r2]="10.255.0.1/32 10.1.0.1;$up"
 		routes[r3]="$net 10.2.0.1;10.255.0.1/32 10.2.0.1"; routes[r4]="$net 10.2.0.2;10.255.0.1/32 10.2.0.1"
-		n=1; for k in "$@"; do if [ "$k" = go ]; then extra[r$n]="ip pim rp-address 10.255.0.1"; else extra[r$n]=" rp 10.255.0.1"; fi; n=$((n + 1)); done
+		n=1; for k in $1 $2 $3 $4; do if [ "$k" = go ]; then extra[r$n]="ip pim rp-address 10.255.0.1"; else extra[r$n]=" rp 10.255.0.1"; fi; n=$((n + 1)); done
 		[ -z "$far" ] || router r5 go top src
 		router r1 "$1" src mid lo; router r2 "$2" src mid; router r3 "$3" mid rcv; router r4 "$4" mid rcv
 		wait_for 40 "r3 has three neighbors" nbrs r3 3; wait_for 40 "r4 has three neighbors" nbrs r4 3

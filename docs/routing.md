@@ -1087,7 +1087,11 @@ and `ip pim sparse-mode` on each interface. Off by default.
   Assert before the 180 s of the loser end, and cancels it when it stops forwarding.
   `show ip pim assert` lists both kinds. FRR 10.2.1 does not take part for a
   directly connected SSM source: next to an FRR router on the source's own LAN, both may
-  forward and receivers get SSM packets twice.
+  forward and receivers get SSM packets twice. An FRR 10.2.1 router that loses an Assert
+  also keeps forwarding until a router behind the link prunes it. bgprouter sends that prune;
+  FRR does not, so with FRR both as the loser and as the router that had joined it the link
+  carries two copies. If all downstream routers have the same next hop towards the
+  source, only one router forwards and no Assert is needed.
 - **SSM:** 232.0.0.0/8 by default (`ip pim ssm range`). Source-specific IGMPv3 reports
   create `(S,G)` joins with no RP and no register.
 - **Register:** a first-hop router registers sources to the RP through the kernel's register
@@ -1134,7 +1138,7 @@ that has just started. Two roles need a line:
 `ip pim bsr-border` on an interface keeps bootstrap messages from crossing it, at the edge of
 the PIM domain. The hash length spreads groups over several RPs: with 30, four consecutive
 groups share an RP; with 0 (default, as on IOS) all groups use the same one.
-FRR 10.2.1 hashes the range instead of the group, so with a hash length above 0 it takes
+FRR 10.2.1 seems to hash the range instead of the group (seen in the lab): with a hash length above 0 it takes
 another RP than this router (and IOS) for part of the groups, and those are not delivered.
 With FRR in the domain, give the candidate RPs of a range different priorities, or make the
 hash length 0. FRR as the BSR always announces 30.
