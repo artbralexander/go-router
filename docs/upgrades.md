@@ -286,6 +286,25 @@ hop, as on IOS and FRR. Up to 0.3.0 it rewrote reflected routes as well.
   their originating client as the next hop; the client needs a route to it (IGP or static).
 - Changing `next-hop-self` no longer resets the session; the routes are sent again.
 
+### Spanning tree
+
+**Changed after 0.3.0.**
+
+- `spanning-tree mode rapid-pvst` now can mean a tree per VLAN
+  ([Rapid PVST+](layer2.md#rapid-pvst-mode-rapid-pvst)). Older releases read it as another
+  name for `rstp`, and saved it as `mode rstp`. An old file keeps that meaning: without the
+  line `spanning-tree extend system-id`, which no older release accepted, it is read as `mode
+  rstp`, and the log says so once. The next save writes `mode rstp`.
+- Going back to 0.3.0 from a configuration with `mode mst`, `mode rapid-pvst` with
+  `extend system-id`, or the new guards: the old release refuses these lines. Remove them first.
+- In mode `rstp`, a change of a cost, priority or guard applies to the running engine; it no
+  longer restarts it. Up to 0.3.0 some port settings only took effect after such a restart.
+- `/sbin/bridge-stp`, written by the router, now answers for the switch bridge only and is
+  removed when no engine of bgprouter runs. Before, it stayed after `mode rstp` was
+  removed, and the kernel's 802.1D in mode `stp` and on bridge groups then ran in no one's
+  hands: ports stayed blocked or loops went unnoticed. If you relied on the file for another
+  program, install your own; the router replaces it only while it runs an engine.
+
 ### local-as
 
 **Changed after 0.3.0.** With `neighbor X local-as N`, the OPEN now carries N, not the `router bgp` AS,

@@ -12,7 +12,7 @@ bonding code with `ip` and `bridge` (iproute2), so the dataplane is the kernel's
 | SVI | `interface vlan10` + `ip address` | VLAN device `vlan10` on `sw0` |
 | Bridge group | `bridge 1 protocol ieee`, `bridge-group 1` | VLAN-unaware bridge `bg1` |
 | Port-channel | `channel-group 1 mode active\|passive\|on`, `port-channel 1 mode\|min-links\|link-monitor\|primary`, `lacp system-priority` | bond `po1` (802.3ad, or balance-xor, active-backup, broadcast, balance-rr, balance-tlb, balance-alb) |
-| Spanning tree | `spanning-tree mode stp\|rstp` | kernel 802.1D on `sw0` / `bgN`; 802.1w RSTP run by bgprouter itself on `sw0` |
+| Spanning tree | `spanning-tree mode stp\|rstp\|mst\|rapid-pvst` | kernel 802.1D on `sw0` / `bgN`; RSTP, MSTP and Rapid PVST+ run by bgprouter itself on `sw0` |
 | MAC table | `mac address-table aging-time`, `static`; `clear mac address-table dynamic` | bridge FDB |
 | IGMP/MLD snooping | on by default; `no ip igmp snooping`, `ip igmp snooping querier` | bridge `mcast_snooping`, `mcast_querier`, MDB |
 | LLDP | `lldp run` | built-in agent (AF_PACKET, ethertype 0x88cc) |
@@ -126,16 +126,27 @@ partner (all read from `/proc/net/bonding`).
 ## Spanning tree
 
 ```
-spanning-tree mode stp                ! 802.1D in the kernel
-spanning-tree mode rstp               ! 802.1w, run by bgprouter (alias: rapid-pvst)
+spanning-tree mode stp                ! 802.1D in the kernel, one tree
+spanning-tree mode rstp               ! 802.1w, one tree for all VLANs
+spanning-tree mode mst                ! 802.1s: trees for groups of VLANs
+spanning-tree mode rapid-pvst         ! Rapid PVST+: a tree per VLAN
+spanning-tree extend system-id        ! needed with rapid-pvst, see below
 spanning-tree priority 4096           ! multiples of 4096, default 32768
 spanning-tree forward-time 15 / hello-time 2 / max-age 20
 interface eth1
  spanning-tree portfast | bpduguard enable | guard root | cost N | port-priority N
 ```
 
-`show spanning-tree` prints the root and bridge IDs and each port's role and state
-(`Root/Desg/Altn/Back`, `FWD/BLK/LRN/LIS`).
+Nothing runs until a mode is configured. Modes `rstp`, `mst` and `rapid-pvst` are run by
+bgprouter itself on the switch bridge `sw0`; bridge groups (`bridge N protocol ieee`) and
+mode `stp` use the kernel's 802.1D.
+
+| Mode | Use it when | Trees | Talks to |
+|---|---|---|---|
+| `stp` | the router runs in a container, or a neighbor needs plain 802.1D | 1, slow (30-50 s) | everything |
+| `rstp` | one tree is enough | 1 | 802.1D, 802.1w, MSTP (as another region) |
+| `mst` | links should share the load by VLAN, with any vendor | 1 + up to 64 instances | the same, and MSTP bridges of its region |
+| `rapid-pvst` | the other switches are Catalysts running (Rapid) PVST+ | one per VLAN, up to 512 | PVST+ switches in every VLAN; others in VLAN 1's tree |
 
 ### RSTP (`mode rstp`)
 
@@ -145,41 +156,179 @@ and [rstp_linux.go](../rstp_linux.go)). No external program is needed.
 
 - **How it runs.** The bridge is put in user-space STP mode (`stp_state 2`). The kernel then
   passes BPDUs up instead of running its own protocol, and bgprouter sets each port's state
-  (`discarding`, `learning`, `forwarding`) through sysfs. The daemon installs the
-  `/sbin/bridge-stp` helper (a two-line script) that the kernel runs to confirm the handover.
+  (`discarding`, `learning`, `forwarding`) over netlink. While one of its engines runs, the
+  daemon installs `/sbin/bridge-stp`, the program that the kernel asks for the handover. It
+  says yes for `sw0` only, and is removed when no engine runs, so the kernel's own 802.1D
+  on `bgN` bridges and in mode `stp` keeps working.
 - **Rapid convergence.** On point-to-point links (full duplex) a new link or a failed root
   port reaches forwarding through the proposal/agreement handshake in well under a second,
   without waiting for `forward-time`. Edge ports (`portfast`) forward at once.
 - **Roles.** root, designated, alternate and backup, chosen from priority vectors (root id,
   path cost, bridge id, port id). Path cost follows the link speed (802.1D-2004 long values:
-  2000 for 10 Gb/s, 20000 for 1 Gb/s, 200000 for 100 Mb/s) unless `spanning-tree cost` is set.
-- **Edge ports and guards.** `portfast` ports are edge ports until they hear a BPDU.
-  `bpduguard enable` shuts such a port down (`*ERR_DISABLED`) when one arrives; a link bounce
-  clears it. `guard root` refuses superior BPDUs on a port (`*ROOT_INCONSISTENT`) and keeps
-  it from forwarding while they keep arriving.
+  2000 for 10 Gb/s, 20000 for 1 Gb/s, 200000 for 100 Mb/s) unless `spanning-tree cost` is
+  set. `spanning-tree pathcost method short` uses the 802.1D-1998 values (2, 4, 19) for
+  networks whose switches still do; every switch of the network needs the same method.
+  Mode `mst` always uses long costs.
 - **Topology changes.** A non-edge port that starts forwarding sets the TC flag for
   `hello-time + 1` seconds and flushes the MAC entries learned on the other ports; received
   TC flags are propagated the same way.
 - **Legacy bridges.** A configuration BPDU (802.1D) from a neighbor puts that port in legacy
   mode for 3 seconds at a time: it sends configuration BPDUs and TCNs and uses the timers
   (`2 x forward-time` to forward), while the other ports stay rapid.
-- **Interaction with reloads.** Applying a configuration restarts the engine; ports
-  re-converge in about a second on point-to-point links.
+  `clear spanning-tree detected-protocols [interface IF]` tries the rapid protocol again.
+- **Changes.** Priorities, costs, guards, VLANs and ports are applied to the running engine.
+  Only a change of the mode starts it again: ports then block and converge in about a second
+  on point-to-point links.
 
-`show spanning-tree` adds a `Type` column in this mode (`P2p`, `P2p Edge`, `Shr`,
+`show spanning-tree` prints the root and bridge IDs and each port's role and state
+(`Root/Desg/Altn/Back`, `FWD/BLK/LRN/LIS`), with a `Type` column (`P2p`, `P2p Edge`, `Shr`,
 `P2p Peer(STP)`, `*ERR_DISABLED`).
 
 **It needs a real kernel.** The kernel hands BPDUs to user space only for a bridge in the
 initial network namespace, and it runs `/sbin/bridge-stp` in the *host's* namespace. Inside
 a container or a network namespace (Docker Desktop, for one) it silently keeps `stp_state 1`
 and the daemon logs `the kernel kept its own spanning tree ... running 802.1D in the kernel
-instead`. On the VM image or any machine where bgprouter runs on the host it works.
-[lab/rstp/](../lab/rstp/) boots the VM image under QEMU and checks the engine against the
-kernel's own 802.1D in a namespace (interoperability, legacy fallback, failover).
+instead`. That holds for all three modes. On the VM image or any machine where bgprouter
+runs on the host it works.
 
-Not implemented: per-VLAN instances (PVST+/MST: this is the common spanning tree), the
-re-root timers that delay designated ports after a root port change, and dispute
-detection.
+### MSTP (`mode mst`)
+
+VLANs are mapped to instances, and each instance has its own tree. Two uplinks can so both
+carry traffic, each for half of the VLANs, with two trees instead of one per VLAN:
+
+```
+spanning-tree mode mst
+spanning-tree mst configuration
+ name campus
+ revision 1
+ instance 1 vlan 10-19
+ instance 2 vlan 20-29
+spanning-tree mst 0-1 priority 4096   ! root of instances 0 and 1
+spanning-tree mst 2 priority 8192     ! second choice in instance 2
+interface eth2
+ spanning-tree mst 2 cost 1000
+```
+
+- **Regions.** Switches with the same name, revision and VLAN mapping form a region. They
+  compare a digest of the mapping, so a difference in one VLAN splits the region.
+  `show spanning-tree mst configuration digest` prints the digest to compare with a
+  neighbor's. VLANs that no instance names belong to instance 0. The mapping covers all
+  4094 VLANs, whether they exist here or not: write the same lines on every switch.
+- **Boundary ports.** Toward another region, or a neighbor that runs RSTP or 802.1D, only
+  instance 0 is negotiated; all instances then follow its state on that port (`Bound(RSTP)`,
+  `Bound(STP)` in the show output). The region looks like one bridge from outside.
+- **Priorities.** `spanning-tree mst LIST priority N`, or `root primary` (24576) and
+  `root secondary` (28672). `spanning-tree priority N` holds for every
+  instance without a line of its own. `spanning-tree mst hello-time|forward-time|max-age` and `max-hops`
+  (default 20) set the timers of instance 0, which all instances use.
+- **Ports.** `spanning-tree mst LIST cost N` and `port-priority N`; without them the port's
+  `spanning-tree cost` and `port-priority` hold for all instances.
+- **PVST+ neighbors.** The tagged BPDUs of a PVST+ switch are not read (Cisco calls it PVST
+  simulation). Such a switch is seen through its VLAN 1 tree only, and may block a port
+  because the other VLANs' BPDUs do not come back: run `rapid-pvst` toward it, or MSTP on
+  both.
+
+### Rapid PVST+ (`mode rapid-pvst`)
+
+Every VLAN of the switch has its own RSTP tree, as on a Catalyst:
+
+```
+spanning-tree mode rapid-pvst
+spanning-tree extend system-id
+spanning-tree vlan 10,20 root primary
+spanning-tree vlan 30 priority 28672
+spanning-tree vlan 30 hello-time 1    ! also forward-time, max-age
+no spanning-tree vlan 99              ! no tree in this VLAN
+interface eth2
+ spanning-tree vlan 10-19 cost 1000
+ spanning-tree vlan 20 port-priority 64
+```
+
+- **`spanning-tree extend system-id` selects it.** Up to 0.3.0 the word `rapid-pvst` was
+  another name for `rstp`, and old files that say it must not change what they do: without
+  this line it still means `rstp` (logged as a warning at load time). Every Catalyst
+  configuration has the line, and `configure terminal` adds it when you type
+  `spanning-tree mode rapid-pvst`. In JSON, `"mode": "rapid-pvst"` always means a tree per
+  VLAN.
+- **Frames.** On a trunk each VLAN's BPDUs go to 0100.0ccc.cccd in Cisco's SNAP format,
+  tagged with the VLAN (the native VLAN untagged). VLAN 1 is also sent as an ordinary IEEE
+  BPDU, so that RSTP and MSTP neighbors take part in VLAN 1's tree. Access ports send
+  ordinary BPDUs for their VLAN.
+- **Native VLAN check.** Each tagged BPDU names the VLAN that sent it. If it arrives in
+  another one, because the two ends of a trunk disagree about the native VLAN, both VLANs
+  are blocked on that port (`*PVID_Inc`). A trunk facing an access port is blocked as
+  `*TYPE_Inc`. Both clear by themselves some seconds after the last wrong BPDU.
+- **Limits.** 512 trees; every one sends a frame per port and `hello-time`. A VLAN that is
+  allowed on a trunk but not configured with `vlan N` has no tree and is blocked there.
+  A VLAN after `no spanning-tree vlan` forwards everywhere: only use it where no loop is
+  possible.
+- **Other switches' PVST+ BPDUs** are not forwarded in this mode. In the modes `stp`, `rstp`
+  and `mst` they are ordinary multicast and pass through the VLAN they came in.
+
+### Port settings and guards
+
+| Line under `interface` | Global default for all ports | Effect |
+|---|---|---|
+| `spanning-tree portfast` (`edge`, `trunk` mean the same) | `spanning-tree portfast default` (access ports) | Edge port: forwards at once, and does not cause topology changes. It becomes an ordinary port when it hears a BPDU |
+| `spanning-tree bpduguard enable` | `spanning-tree portfast bpduguard default` (edge ports) | A BPDU disables the port (`*ERR_DISABLED`) until the link goes down and up. With `enable`, modes `mst` and `rapid-pvst` guard any port, mode `rstp` edge ports only |
+| `spanning-tree bpdufilter enable` | `spanning-tree portfast bpdufilter default` (edge ports) | On the interface: no BPDU is sent or read, so the port **always forwards and a loop through it is not noticed**. The global default is milder: an edge port sends a few BPDUs at link up and then none; one that it hears makes it an ordinary port |
+| `spanning-tree guard root` | | Refuses a better root behind this port: the port blocks while superior BPDUs arrive (`*ROOT_INCONSISTENT`, `*ROOT_Inc`) |
+| `spanning-tree guard loop` | `spanning-tree loopguard default` (ports without another guard) | A root or alternate port that stops hearing BPDUs, while its link stays up, blocks (`*LOOP_INCONSISTENT`, `*LOOP_Inc`) instead of taking over as designated port. It recovers with the next BPDU. For links that can fail in one direction |
+| `spanning-tree link-type point-to-point\|shared` | | Overrides what the duplex says. Rapid transitions need point-to-point |
+
+`spanning-tree portfast disable`, `bpduguard disable`, `bpdufilter disable` and `guard none`
+take a port out of a global default. `spanning-tree transmit hold-count N` (default 6)
+limits the BPDUs a port sends per second. The guards work in modes `rstp`, `mst` and
+`rapid-pvst`, not in the kernel's `stp`. In `rapid-pvst` and `mst`, root and loop guard act
+per VLAN or instance.
+
+There is no automatic recovery from `*ERR_DISABLED`: remove the switch, then `shutdown` and
+`no shutdown`, or pull the cable.
+
+### Looking at it
+
+| Command | Shows |
+|---|---|
+| `show spanning-tree` | Every tree with its root, this bridge and the ports |
+| `show spanning-tree vlan N [detail]` | The tree that carries VLAN N, in any mode |
+| `show spanning-tree mst [N] [detail]` | MST instances, regional root, remaining hops |
+| `show spanning-tree mst configuration [digest]` | The region |
+| `show spanning-tree interface IF [detail]` | One port in every tree |
+| `show spanning-tree detail` | Designated bridge and port, timers, topology changes, BPDU counts |
+| `show spanning-tree summary` | Defaults, and ports per state in each tree |
+| `show spanning-tree inconsistentports` | Ports that a guard or a check holds back, and why |
+| `show spanning-tree blockedports`, `root` | What the names say |
+
+`debug spanning-tree` logs role changes, and `debug spanning-tree bpdu` every BPDU sent and
+received in readable form (several a second for each port and tree). The API is
+`/api/spanning-tree`.
+
+### How it is built
+
+- **Kernel state.** The kernel's port state is one value for all VLANs. With `mst` and
+  `rapid-pvst` the port itself forwards and bgprouter sets a state per port and VLAN
+  (`bridge -d vlan show`, Linux 5.6 or later). Linux also has a bridge option for MST
+  (`mst_enabled`). It is not used: it can only be switched while no port has a VLAN, so
+  every change of mode would take the switch down, and it gives software bridges nothing
+  that the state per VLAN lacks. States that something else changed (a link that bounced, a
+  VLAN added by hand) are corrected within a second.
+- **Code.** [mstp.go](../mstp.go) is the 802.1Q clause 13 engine, [pvst.go](../pvst.go) runs an RSTP
+  engine per VLAN, [mstp_pkt.go](../mstp_pkt.go) has the frame formats, and
+  [stp_agent.go](../stp_agent.go) and [stp_linux.go](../stp_linux.go) connect them to the
+  kernel. The engines know no kernel: `stp_sim_test.go` wires them into random networks of
+  mixed bridges, breaks links, and checks that every VLAN ends as a tree without loops.
+- **Counting to infinity.** As in every RSTP and MSTP, stale information about a root that is
+  gone can circle in a network with redundant links until its age runs out. During these
+  seconds a short loop is possible. Loops between regions make it likelier than one region.
+- **VPP.** Switch ports are always kernel ports (`show dataplane` says `switchport`), so all
+  modes work the same with `dataplane vpp`.
+
+[lab/rstp/](../lab/rstp/) boots the VM image under QEMU and checks the engines on a real
+kernel, against each other, against the kernel's 802.1D and against mstpd.
+
+Not implemented: PVST simulation in mode `mst`, Bridge Assurance (`portfast network`),
+UplinkFast and BackboneFast (RSTP does what they were for), a tree per VLAN on bridge
+groups, and the re-root timers of 802.1w in modes `rstp` and `rapid-pvst`.
 
 ## MAC table
 
@@ -288,7 +437,7 @@ inspection on switch and bridge-group ports: [lan-guard.md](lan-guard.md).
 
 ## Show commands
 
-`show vlan [brief|id N]`, `show interfaces switchport [IFACE]`, `show spanning-tree`,
+`show vlan [brief|id N]`, `show interfaces switchport [IFACE]`, `show spanning-tree` ([its forms](#looking-at-it)),
 `show mac address-table`, `show etherchannel summary`, `show etherchannel detail`, `show bridge`, `show lldp`,
 `show lldp neighbors`. The API is `/api/l2` and `/api/lldp`.
 
@@ -307,6 +456,6 @@ bridge-group port filter the frames entering the port, bridged or not, in table
 
 ## Not implemented
 
-Per-VLAN spanning tree (PVST+/MST instances; RSTP runs one common tree), VTP, 802.1X,
+VTP, 802.1X,
 sticky and aging secure addresses, per-VLAN port security limits, `errdisable recovery`,
 storm control, QinQ and private VLANs other than `switchport protected`.

@@ -117,7 +117,8 @@ Classes:
 | PPPoE | 2 | Only the changed session, and those in a VRF that is rebuilt (the dial interface's or the source port's) |
 | WAN uplink | 2 | DHCP and prefix delegation start over |
 | PIM | 3 | |
-| Rapid spanning tree settings | 3 | Ports may go through discarding again |
+| Spanning tree settings (`rstp`, `mst`, `rapid-pvst`): priorities, costs, guards, MST mapping, VLANs, ports | 1 | Only ports whose role changes are affected |
+| Spanning tree mode | 3 | Ports block and converge again |
 | MPLS and LDP | 3 | LDP sessions re-establish. Adding or removing a VRF does not restart it. |
 | EVPN VTEP or VNIs | 3 | EVPN routes are withdrawn and learned again. VXLAN devices of kept VNIs stay; removed ones are deleted, their bridge is left. |
 | `ip routing` / `ipv6 unicast-routing` | 1 | Sets the kernel switch |

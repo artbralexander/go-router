@@ -90,6 +90,21 @@ from the `linux` shell:
 | `show vlan brief` | VTP all VLAN status in brief |
 | `show vlan id <1-4094>` | VLAN id |
 | `show spanning-tree` | Spanning tree topology |
+| `show spanning-tree vlan <1-4094>` | The spanning tree that carries a VLAN |
+| `show spanning-tree vlan <1-4094> detail` | The same with timers, designated bridges and BPDU counts |
+| `show spanning-tree mst` | MST instances, their regional roots and ports |
+| `show spanning-tree mst detail` | The same with designated bridges and BPDU counts |
+| `show spanning-tree mst <0-4094>` | One MST instance |
+| `show spanning-tree mst <0-4094> detail` | One MST instance in detail |
+| `show spanning-tree mst configuration` | Name, revision and VLAN mapping of the MST region |
+| `show spanning-tree mst configuration digest` | The same with the digest that neighbors compare |
+| `show spanning-tree interface WORD` | One port in every spanning tree |
+| `show spanning-tree interface WORD detail` | One port in every spanning tree, in detail |
+| `show spanning-tree detail` | Every tree with timers, topology changes, designated bridges and BPDU counts |
+| `show spanning-tree summary` | Spanning tree defaults, and ports per state |
+| `show spanning-tree inconsistentports` | Ports held back by loop guard, root guard or a VLAN mismatch |
+| `show spanning-tree blockedports` | Blocked ports per tree |
+| `show spanning-tree root` | Root bridge, cost and root port per tree |
 | `show mac address-table` | MAC forwarding table |
 | `show mac address-table vlan <1-4094>` | VLAN id |
 | `show mac address-table interface WORD` | Interface name |
@@ -103,6 +118,7 @@ from the `linux` shell:
 | `show port-security` | Ports with port security: maximum, current addresses, violations, action ([layer2.md](layer2.md#port-security)) |
 | `show port-security interface WORD` | One port: status (secure-up, secure-down, secure-shutdown), mode, maximum, addresses, last violating source, violation count |
 | `show port-security address` | The secure MAC addresses, configured or learned, per port |
+| `clear spanning-tree detected-protocols [interface WORD]` | Try the rapid protocol again on ports that fell back to 802.1D |
 | `clear port-security all\|dynamic [interface WORD]` | Forget learned secure addresses and bring err-disabled ports back up |
 | `show ip dhcp snooping` | DHCP snooping: VLANs, checks, ports with trust and rate limit ([lan-guard.md](lan-guard.md)) |
 | `show ip dhcp snooping binding` | Learned IPv4 bindings: address, MAC, lease, VLAN, port |
@@ -972,6 +988,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/l2/clear-mac` | POST, `?vlan=N` or `?interface=IF`: flush learned MAC entries (`clear mac address-table dynamic`) |
 | `/api/neighbors/clear` | `POST ?family=ipv4\|ipv6[&interface=IF][&vrf=NAME]`: flush the dynamic entries |
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
+| `/api/spanning-tree` | Spanning trees in every mode: `mode`, `region` (MST) and per instance root, bridge, timers and ports with role, state, cost, inconsistency and BPDU counts |
+| `/api/spanning-tree/detect-protocols` | `POST [?interface=IF]`: `clear spanning-tree detected-protocols` (local socket only) |
 | `/api/lldp` | LLDP neighbors |
 | `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
 | `/api/lan-guard` | DHCP snooping, ARP inspection, source guard and IPv6 guards: `ports` (guards, `active`, `monitor`, `counters` by reason), `bindings`, `violations`, `config`, `error`; POST `/api/lan-guard/clear?what=bindings\|counters[&family=4\|6][&address=A][&interface=IF]` (local socket only) is the clear commands |

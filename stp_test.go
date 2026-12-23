@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/hex"
+	"fmt"
 	"math/rand"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -489,6 +491,42 @@ func TestPVSTWithRSTPNeighbor(t *testing.T) {
 	}
 	if x.in(0, "p1").Role != "root" || x.in(0, "p2").Role != "alternate" {
 		t.Error(w.dump())
+	}
+}
+
+// A switch with plain PVST+ speaks 802.1D in each VLAN: that VLAN's tree answers in kind.
+func TestPVSTWithOldPVSTNeighbor(t *testing.T) {
+	w := newSwNet(t)
+	a := w.pvst("a", 1, map[int]uint16{1: 32768, 10: 32768})
+	a.port("p1", 1, rstpPortConf{})
+	a.peers["p1"] = swEnd{w.node("x"), "p1"}
+	a.e.LinkChange("p1", true, 1000, true)
+	types := func(vlan int) map[string]bool {
+		out := map[string]bool{}
+		for _, f := range w.q {
+			if b, err := DecodeBPDU(f.bpdu); err == nil && f.sstp && f.vlan == vlan {
+				out[fmt.Sprintf("%d/%d", b.Version, b.Type)] = true
+			}
+		}
+		w.q = nil
+		return out
+	}
+	for range 4 { // past the migration delay
+		a.e.Tick()
+	}
+	types(0)
+	worse := &BPDU{Type: bpduConfig, Root: makeBridgeID(61440+10, swMAC(9)), Bridge: makeBridgeID(61440+10, swMAC(9)), Port: 1, MaxAge: 20 << 8, Hello: 2 << 8, Fwd: 15 << 8}
+	a.e.(*pvstBridge).ReceiveSSTP("p1", 10, 10, EncodeBPDU(worse))
+	for range 2 {
+		a.e.Tick()
+	}
+	q := slices.Clone(w.q)
+	if got := types(10); !got["0/0"] || got["2/2"] {
+		t.Errorf("VLAN 10: %v", got)
+	}
+	w.q = q
+	if got := types(1); got["0/0"] {
+		t.Errorf("VLAN 1: %v", got)
 	}
 }
 

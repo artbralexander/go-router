@@ -91,13 +91,13 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| MSTP (802.1s) | `spanning-tree mode mst` | wave 2 |
-| Spanning tree per VLAN (PVST+) | `spanning-tree mode rapid-pvst` (today an alias of RSTP) | wave 2 |
+| MSTP (802.1s) | `spanning-tree mode mst` | done ([layer2.md](layer2.md#mstp-mode-mst)); missing: PVST simulation toward PVST+ neighbors |
+| Spanning tree per VLAN (Rapid PVST+) | `spanning-tree mode rapid-pvst` | done ([layer2.md](layer2.md#rapid-pvst-mode-rapid-pvst)); plain `mode pvst` is not offered: Rapid PVST+ falls back to it toward an old neighbor |
 | Port mirroring, also remote | `monitor session`, ERSPAN | wave 2 |
 | Storm control | `storm-control` | wave 2 |
 | Private VLANs | `private-vlan` | wave 2 |
 | CDP, UDLD, voice VLAN | `cdp run`, `udld`, `switchport voice vlan` | wave 2 |
-| Loop and root protection beyond BPDU guard: loop guard, BPDU filter | `spanning-tree guard loop` | wave 2 |
+| Loop and root protection beyond BPDU guard: loop guard, BPDU filter | `spanning-tree guard loop` | done ([layer2.md](layer2.md#port-settings-and-guards)); missing: Bridge Assurance |
 | Multichassis port-channel without EVPN | vPC, StackWise Virtual | later: EVPN multihoming does this |
 | Ethernet CFM, link OAM, ERPS | `ethernet cfm` | later |
 | VTP | `vtp` | no: a wrong revision deletes the VLANs of a whole network |
