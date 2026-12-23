@@ -533,6 +533,23 @@ func TestIKENAT(t *testing.T) {
 	}
 }
 
+// Both ends connect at once, and one obeys INITIAL_CONTACT to the letter, as strongSwan does:
+// it deletes every other SA, also the one it has just set up itself.
+func TestIKESimultaneousConnectInitialContact(t *testing.T) {
+	for seed := range int64(60) {
+		n := newIKEPair(t, seed, nil)
+		n.ends[seed%2].e.contactRecent = 0
+		n.delay = 200 * time.Millisecond
+		n.until(3*time.Second, "tunnel", n.settled)
+		for range 50 {
+			n.run(100 * time.Millisecond)
+			if !n.works() {
+				t.Fatalf("seed %d: traffic lost after %v\nA:\n%s\nB:\n%s", seed, n.now.Sub(time.Unix(1800000000, 0)), n.ends[0].log, n.ends[1].log)
+			}
+		}
+	}
+}
+
 func TestIKEPeerDies(t *testing.T) {
 	n := newIKEPair(t, 5, func(i int, c *ikeConnConf) { c.Passive = i == 1 })
 	n.until(20*time.Second, "tunnel", n.settled)

@@ -296,6 +296,8 @@ type ikeEngine struct {
 	connSeq uint64
 	stats   ikeStats
 	certs   ikeCertStore
+
+	contactRecent time.Duration // see welcome; 0 in tests: a peer that obeys at once
 }
 
 type ikeStats struct {
@@ -309,7 +311,7 @@ type ikeStats struct {
 
 func newIKEEngine(env ikeEnv) *ikeEngine {
 	e := &ikeEngine{env: env, conns: map[string]*ikeConn{}, sas: map[ikeSPI]*ikeSA{}}
-	e.certs = pkiCertStore{}
+	e.certs, e.contactRecent = pkiCertStore{}, ikeContactRecent
 	e.glob = ikeGlobals{CookieAt: ikeCookieAt, Keepalive: ikeNATKeepalive, FragSize: ikeDefaultFrag}
 	return e
 }
@@ -1492,6 +1494,25 @@ func (sa *ikeSA) othersUp() bool {
 	return slices.ContainsFunc(sa.conn.sas, func(o *ikeSA) bool { return o != sa && o.state == saUp })
 }
 
+// firstContact reports whether the peer may forget every other SA it has with us, which
+// INITIAL_CONTACT tells it to do. An SA that the peer is setting up at this moment counts:
+// on its side it can be up before our message arrives, and strongSwan then deletes it, while
+// we close ours as the duplicate. Which connection it will belong to is known only after
+// IKE_AUTH, so its address decides. With a wrong no, dead peer detection clears old SAs.
+func (sa *ikeSA) firstContact() bool {
+	if sa.othersUp() {
+		return false
+	}
+	for _, c := range sa.e.conns {
+		if slices.ContainsFunc(c.sas, func(o *ikeSA) bool {
+			return o != sa && o.state == saAuthWait && o.remote.Addr() == sa.remote.Addr()
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
 func (sa *ikeSA) sendAuth(c *ikeConn, now time.Time) {
 	ps, err := sa.authPayloads(ikePIDi)
 	if err != nil {
@@ -1504,7 +1525,7 @@ func (sa *ikeSA) sendAuth(c *ikeConn, now time.Time) {
 			ps = append(ps, ikePayload{Type: ikePCertReq, Body: req})
 		}
 	}
-	if !sa.othersUp() {
+	if sa.firstContact() {
 		ps = append(ps, ikeNotify{Type: ikeNInitialContact}.payload())
 	}
 	x := sa.e.newChildOffer(sa, nil)
@@ -1598,7 +1619,7 @@ func (sa *ikeSA) welcome(ps []ikePayload, ns ikeNotifies, out []ikePayload, repl
 			if o == sa || o.state != saUp && o.state != saReplaced {
 				continue
 			}
-			if o.initiator && now.Sub(o.created) < ikeContactRecent {
+			if o.initiator && now.Sub(o.created) < sa.e.contactRecent {
 				// both ends may have connected at once, and the peer sent this before that
 				// one came up: ask instead
 				o.addTask(&ikeTask{kind: taskAlive})

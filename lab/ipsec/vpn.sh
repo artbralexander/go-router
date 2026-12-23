@@ -360,8 +360,8 @@ X
   f="-u root -g root -z /tmp/frr/zserv.api --vty_socket /tmp/frr"
   ns ss /usr/lib/frr/zebra -d $f -i /tmp/frr/zebra.pid -f /tmp/frr/zebra.conf --log file:/tmp/frr/zebra.log >/tmp/frr/out 2>&1
   ns ss /usr/lib/frr/nhrpd -d $f -i /tmp/frr/nhrpd.pid -f /tmp/frr/nhrpd.conf --log file:/tmp/frr/nhrpd.log >>/tmp/frr/out 2>&1
-  # nhrpd sets the tunnel's source and leaves the device down
-  sleep 2; ip -n ss link set gre1 up; ip -n ss route replace 10.0.0.0/8 via 10.255.0.1 dev gre1 onlink
+  # for "tunnel source" nhrpd sets the tunnel up again without its key and leaves it down
+  sleep 2; ip -n ss link set gre1 type gre key 42 ttl 64 local 198.18.5.1; ip -n ss link set gre1 up; ip -n ss route replace 10.0.0.0/8 via 10.255.0.1 dev gre1 onlink
   wait_for 60 "FRR with strongSwan registers at our hub" sh -c "ip -n hub neigh show dev Tunnel0 | grep -q '10.255.0.6 lladdr 198.18.5.1'" || { cat /tmp/frr/out; tail -5 /tmp/frr/*.log; }
   check "over IPsec" sh -c "ip -n ss xfrm state | grep -q 'dst 192.0.2.1' && xs hub show crypto session | grep -q frr.dmvpn.example.com"
   wait_for 30 "FRR's LAN reaches the hub's" both ss 10.6.0.1 10.1.0.2
@@ -443,7 +443,7 @@ X
   }
   refused() { xs hub show crypto session | grep -v "${2:-cannot be checked}" | grep -q "$1"; }
   gone="the certificate .* is revoked" # not "it cannot be checked whether the certificate ... is revoked"
-  hubcert crl | fresh hub; import hub; sscert ss
+  sscert ss; hubcert crl | fresh hub; import hub
   wait_for 40 "the CA's list is fetched, the tunnel comes up" both srv 10.1.0.2 10.6.0.1
   check "show crypto pki crls has the list" sh -c "xs hub show crypto pki crls | grep -q ca.crl"
   crl ss; cli hub -c "clear crypto pki crls" >/dev/null
@@ -452,17 +452,17 @@ X
   sscert ss2
   wait_for 90 "another certificate of the CA works" both srv 10.1.0.2 10.6.0.1
 
-  hubcert ocsp | fresh hub; import hub; sscert ss2
+  sscert ss2; hubcert ocsp | fresh hub; import hub
   wait_for 40 "OCSP says good: the tunnel comes up" both srv 10.1.0.2 10.6.0.1
   check "the responder was asked" sh -c "xs hub show crypto pki crls | grep -q 8888"
   kill $ocsp; sed -i "s/^V\(\t[^\t]*\t\)\t$(cat $P/ss2.serial)\t/R\1240101000000Z\t$(cat $P/ss2.serial)\t/" $P/index.txt; ocsp
-  hubcert ocsp | fresh hub; import hub; sscert ss2
+  sscert ss2; hubcert ocsp | fresh hub; import hub
   wait_for 60 "OCSP says revoked: refused" refused "$gone"
   if both srv 10.1.0.2 10.6.0.1 >/dev/null 2>&1; then bad "no tunnel"; else ok "no tunnel"; fi
   kill $ocsp; issue ss3 --crl $W/ca.crl --ocsp $W:8888
-  hubcert ocsp | fresh hub; import hub; sscert ss3
+  sscert ss3; hubcert ocsp | fresh hub; import hub
   wait_for 60 "the responder is down: refused" refused "cannot be checked" "^$"
-  hubcert "ocsp none" | fresh hub; import hub; sscert ss3
+  sscert ss3; hubcert "ocsp none" | fresh hub; import hub
   wait_for 60 "with none it is accepted" both srv 10.1.0.2 10.6.0.1
   kill $web; ssstop ss; ip -n ss link del ipsec0; full hub
 fi
@@ -658,7 +658,7 @@ fi
 
 if want radius; then
   D=/etc/raddb; rm -f /etc/raddb/mods-enabled/eap /etc/raddb/sites-enabled/default /etc/raddb/sites-enabled/inner-tunnel
-  ln -sf ../mods-available/mschap $D/mods-enabled/mschap
+  for m in mschap files; do ln -sf ../mods-available/$m $D/mods-enabled/$m; done
   cat >$D/clients.conf <<X
 client hub { ipaddr = 10.1.0.1
   secret = radius-secret-1 }
