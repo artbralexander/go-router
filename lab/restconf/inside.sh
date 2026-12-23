@@ -108,12 +108,14 @@ EOP
 # the whole datastore, whose references and mandatory nodes can be checked; without the wrapper "data"
 bare() {
 	python3 - "$1" <<'EOP'
-import json, sys, xml.etree.ElementTree as ET
+import json, re, sys
 t = open(sys.argv[1]).read()
 if sys.argv[1].endswith(".json"):
     t = json.dumps(json.loads(t)["ietf-restconf:data"])
 else:
-    t = "".join(ET.tostring(e, encoding="unicode") for e in ET.fromstring(t))
+    # cut as text: ElementTree drops the namespace prefixes that only values (identities) use
+    t, n = re.subn(r"^\s*(<\?xml[^>]*\?>)?\s*<data\b[^>]*>(.*)</data>\s*$", r"\2", t, flags=re.S)
+    assert n == 1, "no wrapper"
 open(sys.argv[1], "w").write(t)
 EOP
 }
@@ -139,7 +141,8 @@ cat >/work/telegraf.conf <<'EOC'
   data_format = "json"
 EOC
 : >/tmp/telegraf.out
-m telegraf --config /work/telegraf.conf >/tmp/telegraf.log 2>&1 &
+# not m: $! has to be Telegraf itself, not a shell in front of it
+ip netns exec mgr telegraf --config /work/telegraf.conf >/tmp/telegraf.log 2>&1 &
 tg=$!
 conf "telemetry ietf subscription 101" "encoding encode-kvgpb" "filter xpath /ietf-interfaces:interfaces/interface/statistics" \
 	"update-policy periodic 100" "receiver ip address 10.8.0.2 57000 protocol grpc-tcp" >/dev/null
@@ -148,9 +151,10 @@ check "with the fields and the path" sh -c 'grep "\"name\":\"d0\"" /tmp/telegraf
 check "and the router's name" grep -q '"source":"lab1"' /tmp/telegraf.out
 check "show telemetry says connected" shown "show telemetry ietf subscription 101 receiver" "Connected"
 kill $tg; wait $tg 2>/dev/null
+check "Telegraf is gone" sh -c '! ip netns exec mgr ss -ltnH | grep -q ":57000 "'
 wait_for 20 "a lost collector is noticed" shown "show telemetry ietf subscription 101 receiver" "Disconnected|Connecting"
 : >/tmp/telegraf.out
-m telegraf --config /work/telegraf.conf >>/tmp/telegraf.log 2>&1 &
+ip netns exec mgr telegraf --config /work/telegraf.conf >>/tmp/telegraf.log 2>&1 &
 tg=$!
 wait_for 75 "and found again" grep -q '"name":"d0"' /tmp/telegraf.out
 
@@ -207,7 +211,7 @@ mem=$(awk '/VmRSS/{print int($2/1024)}' "/proc/$(pidof bgprouter | tr ' ' '\n' |
 check "and its memory stays small ($mem MB)" [ "$mem" -lt 300 ]
 
 echo "== event stream =="
-m timeout 12 curl -sN --cacert /tmp/router.crt -u admin:adminpass $U/streams/subscription-103 >/tmp/stream.out 2>&1 &
+m timeout 12 curl -sN --cacert /tmp/router.crt -u admin:adminpass $U/streams/subscription-103 >/tmp/stream.out 2>/tmp/stream.err &
 sp=$!
 sleep 3; conf "interface Loopback1" "description third" >/dev/null
 wait $sp
@@ -218,7 +222,8 @@ check "in the form of server-sent events" sh -c '! grep -v "^data: \|^: \|^$" /t
 echo "== clean removal =="
 conf "no telemetry ietf subscription 101" "no telemetry ietf subscription 102" "no telemetry ietf subscription 103" "no telemetry ietf subscription 104" "no restconf" >/dev/null
 sleep 2
-check "no connection to a collector is left" sh -c '! ss -tnH | grep -E ":(57000|57001|57009|8080) *$"'
+# -p: a closed connection whose peer does not close (57009) stays in the kernel for a while, without a process
+check "no connection to a collector is left" sh -c '! ss -tnpH | grep -E ":(57000|57001|57009|8080) .*bgprouter"'
 refuse "RESTCONF is off again" get $U/data
 check "the router log has no panic" sh -c '! grep -i "panic\|model does not hold" /tmp/router.log'
 

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -31,8 +32,56 @@ var (
 
 const telGRPCPath = "/mdt_dialout.gRPCMdtDialout/MdtDialout"
 
-// telClient is an HTTP client from the subscription's VRF and source address.
-func telClient(s TelemetrySub, r TelemetryReceiver) (*http.Client, string, error) {
+// telConns are the open connections of one delivery. http.Transport closes only idle ones,
+// and an HTTP/2 connection whose stream was just cancelled is not idle yet: without this it
+// would stay open after the subscription is gone.
+type telConns struct {
+	mu   sync.Mutex
+	open map[*telConn]bool
+	over bool
+}
+
+type telConn struct {
+	net.Conn
+	of *telConns
+}
+
+func (c *telConn) Close() error {
+	c.of.mu.Lock()
+	delete(c.of.open, c)
+	c.of.mu.Unlock()
+	return c.Conn.Close()
+}
+
+// add takes a new connection; one that was dialled too late is closed.
+func (t *telConns) add(c net.Conn) (net.Conn, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.over {
+		c.Close()
+		return nil, net.ErrClosed
+	}
+	if t.open == nil {
+		t.open = map[*telConn]bool{}
+	}
+	tc := &telConn{c, t}
+	t.open[tc] = true
+	return tc, nil
+}
+
+func (t *telConns) close() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.over = true
+	for c := range t.open {
+		c.Conn.Close()
+	}
+	t.open = nil
+}
+
+// telClient is an HTTP client from the subscription's VRF and source address. The caller
+// closes conns when it is done.
+func telClient(s TelemetrySub, r TelemetryReceiver, conns *telConns) (*http.Client, string, error) {
 	addr, err := netip.ParseAddr(r.Address)
 	if err != nil {
 		return nil, "", err
@@ -46,8 +95,14 @@ func telClient(s TelemetrySub, r TelemetryReceiver) (*http.Client, string, error
 	}
 	to := netip.AddrPortFrom(addr, uint16(r.Port)).String()
 	tr := &http.Transport{Protocols: new(http.Protocols), TLSHandshakeTimeout: 10 * time.Second, MaxIdleConns: 1, IdleConnTimeout: 5 * time.Minute,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return d.DialContext(ctx, "tcp", to) },
-		HTTP2:       &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 15 * time.Second, WriteByteTimeout: telWriteTimeout}}
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			c, err := d.DialContext(ctx, "tcp", to)
+			if err != nil {
+				return nil, err
+			}
+			return conns.add(c)
+		},
+		HTTP2: &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 15 * time.Second, WriteByteTimeout: telWriteTimeout}}
 	scheme := "http"
 	if r.tls() {
 		scheme = "https"
@@ -76,7 +131,8 @@ func telDeliver(ctx context.Context, k *telSink, s TelemetrySub, r TelemetryRece
 	for ctx.Err() == nil {
 		k.set("Connecting", nil)
 		began := time.Now()
-		cl, base, err := telClient(s, r)
+		conns := &telConns{}
+		cl, base, err := telClient(s, r, conns)
 		if err == nil {
 			if r.grpc() {
 				err = telGRPC(ctx, k, cl, base)
@@ -84,6 +140,7 @@ func telDeliver(ctx context.Context, k *telSink, s TelemetrySub, r TelemetryRece
 				err = telHTTP(ctx, k, cl, base+orStr(r.Path, "/"))
 			}
 			cl.CloseIdleConnections()
+			conns.close()
 		}
 		if ctx.Err() != nil {
 			break

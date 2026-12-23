@@ -475,7 +475,8 @@ func TestTelemetryReceiverErrors(t *testing.T) {
 		host, port := telHostPort(t, srv.Listener.Addr().String())
 		k := newTelSink(true)
 		s := TelemetrySub{ID: 1}
-		cl, base, err := telClient(s, TelemetryReceiver{Address: host, Port: port, Protocol: "grpc-tcp"})
+		conns := &telConns{}
+		cl, base, err := telClient(s, TelemetryReceiver{Address: host, Port: port, Protocol: "grpc-tcp"}, conns)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -484,6 +485,69 @@ func TestTelemetryReceiverErrors(t *testing.T) {
 			t.Errorf("want %q: %v", want, err)
 		}
 		cancel()
-		cl.CloseIdleConnections()
+		conns.close()
 	}
+}
+
+// A subscription that ends leaves no connection open, also when its stream was cancelled
+// a moment before (the transport itself keeps such an HTTP/2 connection).
+func TestTelemetryClosesConnections(t *testing.T) {
+	for _, proto := range []string{"grpc-tcp", "http"} {
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if proto == "grpc-tcp" {
+				w.Header().Set("Content-Type", "application/grpc")
+				w.WriteHeader(200)
+				_ = http.NewResponseController(w).Flush()
+			}
+			_, _ = io.Copy(io.Discard, req.Body)
+		}))
+		srv.Config.Protocols = new(http.Protocols)
+		srv.Config.Protocols.SetHTTP1(true)
+		srv.Config.Protocols.SetUnencryptedHTTP2(true)
+		l := &heldListener{Listener: srv.Listener}
+		srv.Listener = l
+		srv.Start()
+		host, port := telHostPort(t, l.Addr().String())
+		r, stop := telRig(t, TelemetrySub{ID: 5, Filter: "/ietf-system:system/hostname", Period: 100, Receivers: []TelemetryReceiver{{Address: host, Port: port, Protocol: proto}}})
+		e, _ := telRigs.Load(r)
+		until := func(what string, f func() bool) {
+			for end := time.Now().Add(20 * time.Second); !f(); time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatalf("%s: %s", proto, what)
+				}
+			}
+		}
+		until("nothing is sent", func() bool { return e.(*telEngine).status()[0].Receivers[0].Sent > 0 })
+		if l.open.Load() == 0 {
+			t.Fatal("no connection counted")
+		}
+		stop()
+		until("a connection stays open", func() bool { return l.open.Load() == 0 })
+		srv.Close()
+	}
+}
+
+type heldListener struct {
+	net.Listener
+	open atomic.Int32
+}
+
+type heldConn struct {
+	net.Conn
+	once sync.Once
+	l    *heldListener
+}
+
+func (l *heldListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.open.Add(1)
+	return &heldConn{Conn: c, l: l}, nil
+}
+
+func (c *heldConn) Close() error {
+	c.once.Do(func() { c.l.open.Add(-1) })
+	return c.Conn.Close()
 }

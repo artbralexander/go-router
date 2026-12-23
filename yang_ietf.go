@@ -337,6 +337,10 @@ func yBootTime() time.Time {
 }
 
 // yIfType is the interface type as iana-if-type has it.
+// the devices the kernel's tunnel modules create by themselves
+var yKernelTunnel = map[string]bool{"tunl0": true, "gre0": true, "gretap0": true, "erspan0": true, "sit0": true,
+	"ip6tnl0": true, "ip6gre0": true, "ip_vti0": true, "ip6_vti0": true}
+
 func yIfType(name string) string {
 	t := "ethernetCsmacd"
 	_, _, sub := subInterface(name)
@@ -345,7 +349,7 @@ func yIfType(name string) string {
 		t = "softwareLoopback"
 	case sub:
 		t = "l2vlan"
-	case tunnelNameRE.MatchString(name) || strings.HasPrefix(name, "wg") || strings.HasPrefix(name, "vxlan") || strings.HasPrefix(name, "geneve"):
+	case yKernelTunnel[name] || tunnelNameRE.MatchString(name) || strings.HasPrefix(name, "wg") || strings.HasPrefix(name, "vxlan") || strings.HasPrefix(name, "geneve"):
 		t = "tunnel"
 	case pppNameRE.MatchString(name):
 		t = "ppp"
