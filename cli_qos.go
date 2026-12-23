@@ -85,13 +85,14 @@ type qosCounter struct{ pkts, bytes uint64 }
 var qosCounterRE = regexp.MustCompile(`counter packets (\d+) bytes (\d+)[^"\n]*comment "qos\|([^|"]+)\|([^|"]+)\|([^|"]+)\|([a-z]+)"`)
 
 // parseQoSCounters reads "nft list table inet bgprouter_qos"; the key is
-// "dir|iface|path|what".
+// "dir|iface|path|what". Rules that share a key (one per address family) add up.
 func parseQoSCounters(out string) map[string]qosCounter {
 	m := map[string]qosCounter{}
 	for _, x := range qosCounterRE.FindAllStringSubmatch(out, -1) {
 		p, _ := strconv.ParseUint(x[1], 10, 64)
 		b, _ := strconv.ParseUint(x[2], 10, 64)
-		m[x[3]+"|"+x[4]+"|"+x[5]+"|"+x[6]] = qosCounter{p, b}
+		key := x[3] + "|" + x[4] + "|" + x[5] + "|" + x[6]
+		m[key] = qosCounter{m[key].pkts + p, m[key].bytes + b}
 	}
 	return m
 }

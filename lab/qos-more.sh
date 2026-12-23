@@ -331,9 +331,10 @@ check "policy off" cfg "interface wan0" "no service-policy output L1"
 
 echo "== control plane policing"
 CPSHOW="show policy-map control-plane"
-resets() { for n in peer red; do ns $n bgprouter cli -a /run/$n/api.sock -c "show ip bgp neighbors 192.0.2.1" | grep -iE 'established [0-9]+; dropped|Connections established'; done; grep -c 'session down' /tmp/router.log; grep -c 'level=.*neighbor.*down\|ospf.*Full.*Down' /tmp/router.log; }
+# sessions the router lost so far: BGP in both tables, OSPF
+resets() { grep -c 'msg="session down"' /tmp/router.log; grep -c 'proto=ospf.*from=Full to=' /tmp/router.log; }
 # the recommended policy of docs/qos.md
-check "the recommended policy" cfg "ip access-list extended CP-ROUTING" "permit tcp any any eq bgp" "permit tcp any eq bgp any" "permit ospf any any" "permit udp any any range 3784 3785" exit \
+check "the recommended policy" cfg "ip access-list extended CP-ROUTING" "permit tcp any any eq 179" "permit tcp any eq 179 any" "permit ospf any any" "permit udp any any range 3784 3785" exit \
 	"ip access-list extended CP-MANAGEMENT" "permit tcp 10.10.0.0 0.0.0.255 any eq 22" exit \
 	"class-map match-any CP-ROUTING" "match access-group name CP-ROUTING" exit "class-map match-any CP-MANAGEMENT" "match access-group name CP-MANAGEMENT" exit \
 	"policy-map COPP" "class CP-ROUTING" "police rate 1000 pps burst 500 packets conform-action transmit exceed-action drop" \
@@ -381,7 +382,8 @@ sleep 3
 r1=$(resets)
 check "and none of them was interrupted" [ "$r1" = "$r0" ]
 check "the routing class dropped its flood" has "$CPSHOW" 'exceeded [1-9][0-9]{3,} packets'
-check "show counts what is always accepted" has "$CPSHOW" 'BGP.*: [1-9][0-9]* packets'
+check "show counts what is always accepted: BGP" has "$CPSHOW" 'BGP.*: [1-9][0-9]* packets'
+check "and OSPF" has "$CPSHOW" 'routing protocol.*: [1-9][0-9]* packets'
 # a neighbor that comes back during the flood: through the class-default flood only
 ns lan timeout 14 nc -u -s 10.10.0.2 10.10.0.1 9999 </dev/zero >/dev/null 2>&1 & f=$!
 sleep 1
@@ -408,7 +410,7 @@ wait_for 20 "and BGP is back" estab peer
 check "no table is left" sh -c '! nft list table inet bgprouter_qos'
 
 echo "== cleanup"
-check "queues and policy again" cfg "interface wan0" "service-policy input INSHAPE" exit "control-plane" "service-policy input COPP"
+check "queues and policy again" cfg "policy-map INSHAPE" "class class-default" "shape average 4000000" exit exit "interface wan0" "service-policy input INSHAPE" exit "control-plane" "service-policy input COPP"
 wait_for 15 "in place" ip link show ifb-wan0
 kill -TERM $pid; wait $pid
 check "a stopped router leaves no ifb" sh -c '! ip link show ifb-wan0'

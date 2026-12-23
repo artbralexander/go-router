@@ -256,18 +256,18 @@ class. The recommended policy:
 
 ```
 ip access-list extended CP-ROUTING
- permit tcp any any eq bgp
- permit tcp any eq bgp any
+ permit tcp any any eq 179
+ permit tcp any eq 179 any
  permit ospf any any
  permit udp any any range 3784 3785
 ipv6 access-list CP-ROUTING
- permit tcp any any eq bgp
- permit tcp any eq bgp any
+ permit tcp any any eq 179
+ permit tcp any eq 179 any
  permit ospf any any
  permit udp any any range 3784 3785
 ip access-list extended CP-MANAGEMENT
  permit tcp 192.0.2.0 0.0.0.255 any eq 22
- permit udp 192.0.2.0 0.0.0.255 any eq snmp
+ permit udp 192.0.2.0 0.0.0.255 any eq 161
 class-map match-any CP-ROUTING
  match access-group name CP-ROUTING
 class-map match-any CP-MANAGEMENT

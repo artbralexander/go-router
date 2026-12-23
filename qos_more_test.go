@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -605,7 +606,9 @@ func TestCoPPShow(t *testing.T) {
 	c := qosCfg(t, qosMoreIfaces+qosMoreText)
 	c.VPP = &VPPConfig{}
 	rep := qosReport{ControlPlane: coppReport(c, parseQoSCounters(`
- counter packets 90 bytes 9000 accept comment "qos|cp|control-plane|sessions|classified"
+ counter packets 60 bytes 6000 accept comment "qos|cp|control-plane|sessions|classified"
+ counter packets 30 bytes 3000 accept comment "qos|cp|control-plane|sessions|classified"
+ counter packets 0 bytes 0 accept comment "qos|cp|control-plane|sessions|classified"
  counter packets 12 bytes 720 comment "qos|cp|control-plane|SSH|classified"
  limit rate over 100/second burst 20 packets counter packets 5 bytes 300 goto x comment "qos|cp|control-plane|SSH|exceeded"
  limit rate over 2000/second burst 500 packets counter packets 4 bytes 240 goto x comment "qos|cp|control-plane|class-default|violated"`))}
@@ -619,4 +622,28 @@ func TestCoPPShow(t *testing.T) {
 	wantLines(t, got, " Control Plane", "established BGP, LDP and MSDP sessions: 90 packets, 9000 bytes", "Service-policy input: COPP",
 		"Class-map: SSH (match-any)", "12 packets, 720 bytes", "cir 100 pps, bc 20 packets", "exceeded 5 packets, 300 bytes; actions:",
 		"pir 2000 pps, be 500 packets", "violated 4 packets, 240 bytes; actions:", "policed by the kernel")
+}
+
+// The policy that docs/qos.md recommends must load, with the class for tunnels too.
+func TestCoPPDocumentedPolicy(t *testing.T) {
+	b, err := os.ReadFile("docs/qos.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, s, ok := strings.Cut(string(b), "The recommended policy:\n\n```\n")
+	policy, rest, ok2 := strings.Cut(s, "```\n")
+	_, s, ok3 := strings.Cut(rest, "  ```\n")
+	tunnels, _, ok4 := strings.Cut(s, "  ```\n")
+	if !ok || !ok2 || !ok3 || !ok4 {
+		t.Fatal("the recommended policy is not where it was")
+	}
+	c := qosCfg(t, qosMoreIfaces+policy+strings.ReplaceAll("\n"+tunnels, "\n  ", "\n"))
+	pm := c.QoS.policyMap(c.QoS.ControlPlane)
+	if pm == nil || len(pm.Classes) != 3 || pm.Classes[2].Class != "CP-TUNNELS" || pm.Classes[2].Police != nil || pm.Default == nil {
+		t.Fatalf("policy %+v", pm)
+	}
+	script, err := qosNftScript(c)
+	if err != nil || !strings.Contains(script, "tcp dport 179") || !strings.Contains(script, "udp dport 4500") {
+		t.Errorf("%v\n%s", err, script)
+	}
 }
