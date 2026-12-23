@@ -328,6 +328,9 @@ func (r *Router) units(old, target *Config) []*unit {
 				if ic == nil {
 					return nil
 				}
+				if ic.GRE.access() { // v6access.go: the runner follows the rest of the configuration
+					return ic.GRE.accessSpec(c)
+				}
 				if isIPsecMode(ic.GRE.Mode) { // ipsec_run.go: the ipsec unit does the rest
 					return struct {
 						IfID uint32
@@ -353,6 +356,9 @@ func (r *Router) units(old, target *Config) []*unit {
 			},
 			start: func(c *Config) error {
 				ic := find(c)
+				if ic.GRE.access() {
+					return r.startAccess(uname, name, *ic.GRE)
+				}
 				if isIPsecMode(ic.GRE.Mode) {
 					return r.startIPsecLink(uname, c, ic)
 				}
@@ -889,6 +895,10 @@ func (r *Router) units(old, target *Config) []*unit {
 	// NAT area: logs statements whose answers have no way back (nat_check.go)
 	add(&unit{name: "nat-check", class: classResource, spec: natCheckSpec, start: r.startNATCheck})
 
+	// NAT area: carrier-grade NAT (cgnat_run.go); after the firewall, whose NAT table has
+	// the zones and marks of VRFs
+	add(r.cgnUnit())
+
 	// NAT area: checksum-neutral NPTv6 (npt.go), eBPF on the nat66 outside interfaces
 	add(&unit{name: "nptv6", class: classResource, spec: nptUnitSpec,
 		start:  func(c *Config) error { return nptSync(nptUnitSpec(c).(nptSpec)) },
@@ -1351,6 +1361,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			w.noDefault.Store(mwanDHCP(c, c.WAN.Interface))       // multi-WAN installs the default route (ha.go)
 			w.onPD = r.delegatedFrom(c.WAN.Interface, true)
 			w.release = func() bool { return r.ctx.Err() == nil } // DHCP area: release when removed, not at shutdown
+			w.follow(&r.access)                                   // v6access.go
 			r.wan = w
 			r.onStop("wan", func() {
 				if w.cfg.Mode == "static" {

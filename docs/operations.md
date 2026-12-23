@@ -479,6 +479,9 @@ bash lab/nat/outside.sh      # ip nat outside source: overlapping networks on bo
 bash lab/nat/vrf-return.sh   # inside hosts and uplink (veth, then PPPoE) in two VRFs
 ```
 
+[lab/cgnat/verify.sh](../lab/cgnat/verify.sh) does the same for carrier-grade NAT with up to
+10000 subscribers ([cgnat.md](cgnat.md#lab)).
+
 The conntrack netlink code has a test against a real kernel, `TestConntrackKernel`
 (root and nft; the command is in [ct_linux_test.go](../ct_linux_test.go)).
 
@@ -496,6 +499,11 @@ Operational notes for NAT and connection tracking ([nat.md](nat.md)):
   when a device is recreated; the log says `nat outside: translator attached`. It goes away
   with the statements and when the router stops. `nat: outside translation` logs each
   dynamic translation.
+- Carrier-grade NAT ([cgnat.md](cgnat.md)) has a table of its own, `ip bgprouter_cgn`, which
+  stays when the router stops, and saves its port blocks in `/var/lib/bgprouter/cgnat.json`.
+  `cgnat: no address left for a new subscriber` and `cgnat: no free port block left on the
+  subscriber's address` mean that the pool is too small; `show ip nat cgn` has the numbers.
+  List the table with `nft -t` only: it can hold a million elements.
 - `ip nat translation ...` writes kernel sysctls. The router logs
   `conntrack: kernel refused setting` (with the sysctl) when it cannot, and
   `show conntrack statistics` marks it *not applied*. The original values are kept in
@@ -1409,6 +1417,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A QoS class counts no packets | `show policy-map interface IF`: the classified counters come from `nft list table inet bgprouter_qos`. Classes are tried in order, so an earlier class (or `match any`) can take the packets; DSCP set by an input policy is seen by the output policy's classification. |
 | A policed class bursts above its CIR after being idle | nftables' byte limiter allows one second at the CIR plus `bc` at once; the long-term rate is the CIR ([qos.md](qos.md#limits-and-differences-from-ios)). |
 | A tunnel is `missing` in `show tunnel`, or the router logs `GRE: ip link add ...` | The kernel refused the device. `File exists`: another tunnel of the same kind has the same endpoints (and key), or a device of that name exists without the alias `bgprouter:gre`. `Unknown device type`: the kernel lacks the module (`ip6_gre`, `ipip`, `sit`, `ip6_tunnel`). |
+| `show tunnel` says `line protocol down:` for a `nat64 clat` or `ds-lite` interface | The reason follows: no NAT64 prefix, delegated prefix or AFTR is known yet. [ipv4-over-ipv6.md](ipv4-over-ipv6.md#watching-it-work) has what to do for each. |
 | A tunnel is up but nothing comes back | Tunnels have no keepalive: `up` only says the device exists. Check that the peer has the endpoints reversed and the same mode and key; with `input-policy drop`, the router opens the mode's protocol (47, 4 or 41) from the destination only. A 6in4 tunnel broker needs the router's public address as `tunnel source`; behind NAT it does not work. |
 | Large TCP transfers stall through a tunnel | Path MTU: add `ip tcp adjust-mss` / `ipv6 tcp adjust-mss` on the tunnel (tunnel MTU minus 40 or 60). `show tunnel` shows whether SYNs are being clamped. `no tunnel path-mtu-discovery` lets IPv4 outer packets fragment instead. |
 | `show clock` starts with `*` though `ntp server` is configured | No server is usable. `show ntp associations detail` gives each server's last error: no reply (routing, VRF, firewall on the server's side), `authentication failed` (key or `ntp trusted-key`), `kiss code DENY` (the server refuses us; asked again after an hour), `server is not synchronised`. `show ntp status` shows `clock error` when the kernel refused the change (a container without `CAP_SYS_TIME`). |
@@ -1566,6 +1575,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A port forward works from the internet but not from the LAN | Configure `ip nat hairpin`. |
 | Programs find no gateway, or UPnP, NAT-PMP or PCP requests are refused | `show ip nat port-mapping statistics` (is the interface *listening*, and if not, why; is the access list there) and the log lines `port mapping refused ... reason=`; the table is in [port-mapping.md](port-mapping.md#troubleshooting) |
 | A port that a host opened with UPnP does not answer from the internet | `show ip nat port-mapping`: a line starting with `%` says when the outside address is private, so that another NAT is in front. Then the `ip access-group in` of the outside interface, and the host's own firewall |
+| New subscribers have no connection with `ip nat settings mode cgn` | `show ip nat cgn`; the pool has no address or port block left ([cgnat.md](cgnat.md#troubleshooting)) |
 | New connections fail; the kernel logs `nf_conntrack: table full` | `show conntrack statistics`; raise `ip nat translation max-entries` or shorten the timeouts. |
 | The router logs `conntrack: kernel refused setting` | `/proc/sys` is read-only (container) or the setting exists only in the host's namespace (`nf_conntrack_max`); `show conntrack statistics` shows which. |
 | NAT logs `cannot answer ARP` or `cannot remove host route` | Check the outside interface, `ip neigh show proxy` and `ip route show table all dev bgprouter-nat`. The next firewall update retries failed route deletions. |

@@ -171,6 +171,8 @@ func natGrammar() *cliNode {
 			return nil
 		}),
 		natTranslationGrammar(),
+		cgnSettingsGrammar(), // carrier-grade NAT (ios_cgnat.go)
+		cgnLogGrammar(),
 		ctHelperGrammar(),
 		natOutsideGrammar(),
 		portMapGrammar(), // ios_portmap.go
@@ -194,6 +196,7 @@ func natGrammar() *cliNode {
 						kw("interface", "Use an interface's address", interfaceParam("Interface name", overload(), vrfOverload())),
 						kw("pool", "Use an address pool", param("WORD", "Pool name", overload(), vrfOverload())),
 					)),
+				cgnDeterministicGrammar(),
 				kw("static", "Fixed translation",
 					static("tcp"), static("udp"),
 					param("A.B.C.D", "Inside local address",
@@ -308,6 +311,7 @@ func renderNAT(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 	if f.NATHairpin {
 		w(0, "ip nat hairpin")
 	}
+	renderCGN(f, w)
 	renderCTHelpers(f, w)
 	renderCTExclude(f, w)
 	for _, p := range f.NAT66 {

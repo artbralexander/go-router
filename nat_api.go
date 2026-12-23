@@ -194,6 +194,8 @@ func natStatementText(f *FirewallConfig, id string) string {
 		renderNAT(&FirewallConfig{PortForwards: f.PortForwards[i : i+1]}, w, func() {})
 	case kind == "list" && i >= 0 && i < len(f.SourceNAT):
 		renderNAT(&FirewallConfig{SourceNAT: f.SourceNAT[i : i+1]}, w, func() {})
+	case kind == "det" && f.CGN != nil && i >= 0 && i < len(f.CGN.Deterministic):
+		return f.CGN.Deterministic[i].line()
 	case kind == "rule": // nat_rule.go: the block's first line and its translation
 		for _, r := range f.NATSourceRules {
 			if r.Rule == i+1 {
@@ -272,6 +274,9 @@ var natCountersFn = func() (map[string]uint64, error) {
 			return nil, err
 		}
 	}
+	if err := cgnCountersFn(out); err != nil { // carrier-grade NAT statements (cli_cgnat.go)
+		return nil, err
+	}
 	nptCounters(out) // checksum-neutral NAT66 counts in eBPF (npt.go)
 	// the NAT64 masquerade rules live in the ip table too, under "nat64"
 	if !found && lastErr != nil {
@@ -347,6 +352,11 @@ func natStatistics(c *Config, counters map[string]uint64, es []CTEntry) NATStati
 	}
 	for i := range f.SourceNAT {
 		ids = append(ids, fmt.Sprintf("list %d", i+1))
+	}
+	if f.CGN != nil {
+		for i := range f.CGN.Deterministic {
+			ids = append(ids, fmt.Sprintf("det %d", i+1))
+		}
 	}
 	for _, r := range f.NATSourceRules { // nat_rule.go
 		ids = append(ids, fmt.Sprintf("rule %d", r.Rule))
