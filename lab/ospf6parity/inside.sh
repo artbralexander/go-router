@@ -208,8 +208,8 @@ check "go-router is the DR on the NBMA link" is 'cli "show ipv6 ospf interface" 
 
 echo "== virtual link =="
 wait_for 60 "bv (areas 1 and 3 only) has a route to fa's loopback in area 0" is 'rt bv 2001:db8:66:101::1 | grep -q "via fe80"'
-wait_for 30 "fa has a route to bv's area 3" is 'has fa 2001:db8:66:104::1'
-wait_for 20 "traffic fa - bv across the transit area" h fa ping -6 -c1 -W1 -I 2001:db8:66:101::1 2001:db8:66:104::1
+# FRR's SPF does not follow virtual links, so fa itself gets no route to what is behind one
+wait_for 30 "fa, in the backbone, has the LSAs of bv" is 'v fa show ipv6 ospf6 database inter-prefix detail | grep -q "Advertising Router: 10.255.66.4"'
 wait_for 20 "traffic bm (area 4) - bv (area 3)" h bm ping -6 -c1 -W1 -I 2001:db8:66:106::1 2001:db8:66:104::1
 
 echo "== point-to-multipoint and NBMA =="

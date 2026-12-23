@@ -2541,7 +2541,9 @@ interface eth0
   router ID. The packets go between global addresses, so each end needs one on an interface
   in the transit area; it is announced there as a /128 for this purpose, a loopback's if the
   area has one. The transit area must be neither stub nor NSSA. IPv6 only: the IPv4 family
-  refuses the command (RFC 5838 has no virtual links for it). BIRD 2.15 cannot
+  refuses the command (RFC 5838 has no virtual links for it). FRR 10.2 floods
+  the LSAs but does not compute routes over virtual links: an FRR router inside the backbone
+  gets no route to what is behind one. BIRD 2.15 cannot
   authenticate virtual links (its kernel checksum breaks the trailer): leave `authentication`
   out toward it. `show ipv6 ospf virtual-links`
   gives the state and, when a link is down, the reason.
