@@ -13,7 +13,7 @@ bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 check() { local n=$1; shift; if "$@" >/dev/null 2>&1; then ok "$n"; else bad "$n"; fi; }
 wait_for() { local t=$1 n=$2; shift 2; local i; for ((i=0;i<t;i+=2)); do "$@" >/dev/null 2>&1 && { ok "$n"; return; }; sleep 2; done; bad "$n"; }
 go() { docker exec bx-go bgprouter cli -c "$1"; }
-goconf() { local o; o=$({ echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | docker exec -i bx-go bgprouter cli); echo "$o" | grep '^%' | grep -v 'running configuration differs' ; true; }
+goconf() { local o; o=$({ echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | docker exec -i bx-go bgprouter cli); o=$(echo "$o" | grep '^%' | grep -v 'running configuration differs\|^% Nothing to remove'); [ -z "$o" ] || bad "configuration refused: $* ($o)"; }
 frr() { local r=$1; shift; local a=(-c "conf t"); for l in "$@"; do a+=(-c "$l"); done; docker exec "bx-$r" vtysh "${a[@]}" >/dev/null 2>&1; }
 fshow() { docker exec "bx-$1" vtysh -c "$2"; }
 gosays() { go "$1" | grep -qE -- "$2"; }
@@ -73,12 +73,12 @@ goconf "router bgp 65000" "address-family ipv4 unicast" "network 10.50.6.0 mask 
 wait_for 10 "backdoor: the other route wins" kvia 10.50.6.0/24 "10.97.3.3"
 goconf "router bgp 65000" "address-family ipv4 unicast" "no network 10.50.6.0 mask 255.255.255.0 backdoor" "exit-address-family" "exit" "no ip route 10.50.6.0 255.255.255.0 10.97.3.3 150"
 wait_for 10 "no backdoor: BGP forwards" kvia 10.50.6.0/24 "10.97.2.3"
-goconf "router bgp 65000" "address-family ipv4 unicast" "aggregate-address 10.50.0.0 255.255.0.0 summary-only"
+goconf "router bgp 65000" "address-family ipv4 unicast" "aggregate-address 10.50.0.0/16 summary-only"
 wait_for 20 "summary-only: fa has only the aggregate" sh -c 'o=$(docker exec bx-fa vtysh -c "show ip bgp"); echo "$o" | grep -q "10.50.0.0/16" && ! echo "$o" | grep -q "10.50.7.0"'
 goconf "router bgp 65000" "address-family ipv4 unicast" "neighbor 10.97.1.3 unsuppress-map UNSUP"
 wait_for 20 "unsuppress-map: fa gets 10.50.7.0/24 as well" fsays fa "show ip bgp" "10.50.7.0/24"
 check "and not 10.50.6.0/24" flacks fa "show ip bgp" "10.50.6.0"
-goconf "router bgp 65000" "address-family ipv4 unicast" "no neighbor 10.97.1.3 unsuppress-map UNSUP" "no aggregate-address 10.50.0.0 255.255.0.0 summary-only"
+goconf "router bgp 65000" "address-family ipv4 unicast" "no neighbor 10.97.1.3 unsuppress-map UNSUP" "no aggregate-address 10.50.0.0/16 summary-only"
 wait_for 20 "fa has the routes again" fsays fa "show ip bgp" "10.50.6.0/24"
 
 echo "== AIGP (RFC 7311) =="
@@ -141,7 +141,7 @@ total() { [ "$(docker exec bx-go ip route show proto bgp 2>/dev/null | grep -cE 
 wait_for 240 "all prefixes installed" total
 two() { [ "$(go 'show ip bgp summary' | grep -oE 'using .*|[0-9]+$' | grep -c .)" -ge 1 ] && go "show ip bgp 10.60.0.0/26" | grep -c valid | grep -q 2; }
 wait_for 120 "both paths for them" two
-goconf "router bgp 65000" "neighbor 10.97.2.3 fall-over bfd" "neighbor 10.97.3.3 fall-over bfd" "bfd interval 100 min_rx 100 multiplier 3" 2>/dev/null
+goconf "bfd" "profile fast" "detect-multiplier 3" "receive-interval 100" "transmit-interval 100" "exit" "exit" "router bgp 65000" "neighbor 10.97.2.3 bfd profile fast" "neighbor 10.97.3.3 bfd profile fast"
 frr fb "bfd" "peer 10.97.2.2" "receive-interval 100" "transmit-interval 100" "detect-multiplier 3" "router bgp 65002" "neighbor 10.97.2.2 bfd"
 frr fc "bfd" "peer 10.97.3.2" "receive-interval 100" "transmit-interval 100" "detect-multiplier 3" "router bgp 65003" "neighbor 10.97.3.2 bfd"
 wait_for 60 "BFD session with fb up" sh -c 'docker exec bx-go bgprouter cli -c "show bfd neighbors" | grep 10.97.2.3 | grep -qi up'
