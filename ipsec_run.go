@@ -438,6 +438,10 @@ type ipsecRunner struct {
 	pools accessRoutes         // to the clients of Virtual-Templates (ipsec_access.go)
 	wake  chan struct{}
 	mtu   map[string]int
+	// guards that may go early (ipsec_guard.go)
+	tables   map[uint32]string // routing table -> VRF
+	guardRIB func(vrf string) *MainRIB
+	guards   ipsecGuardList
 	// replaced in tests
 	listen func(at netip.AddrPort, dev string, encap bool) (net.PacketConn, error)
 	run    l2Runner
@@ -699,6 +703,7 @@ func (x *ipsecRunner) loop(ctx context.Context) error {
 				routes = now
 				x.pools.sync()
 			}
+			x.spareGuards(now)
 			if now.Before(next) {
 				continue
 			}
@@ -774,7 +779,7 @@ func (r *Router) ipsecUnit() *unit {
 		x := newIPsecRunner(k, closeKernel)
 		x.binder = newVRFBinder("ipsec", nil, x.open)
 		x.binder.want = nil
-		x.pools.rib = r.ribOf
+		x.pools.rib, x.guardRIB, x.tables = r.ribOf, r.ribOf, r.guardTables(c)
 		x.engine.env.EAP = r.eapBackend(x.tickSoon)
 		warnAccess(c)
 		if err := x.configure(c); err != nil {
@@ -806,6 +811,9 @@ func (r *Router) ipsecUnit() *unit {
 		for _, w := range ipsecWarnings(c) {
 			slog.Warn(w, "proto", "ipsec")
 		}
+		x.mu.Lock()
+		x.tables = r.guardTables(c)
+		x.mu.Unlock()
 		return x.configure(c)
 	}
 	return u

@@ -30,6 +30,7 @@ printf '#!/bin/sh\nr=$1; shift\nexec ip netns exec $r bgprouter cli -a /run/bgpr
 # mkimage.sh installs packages without their scripts, which make these
 for u in frr radius; do grep -q "^$u:" /etc/passwd || { addgroup -S $u; adduser -S -D -H -G $u $u; }; done 2>/dev/null
 grep -q ^frrvty: /etc/group || addgroup -S frrvty
+addgroup root frrvty
 
 # ---------------------------------------------------------------- topology
 for n in inet srv hub s1 s2 s3 s4 ss pc1 pc2; do

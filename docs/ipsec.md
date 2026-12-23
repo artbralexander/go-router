@@ -516,7 +516,9 @@ tunnel. Two remedies:
 **Stopping the router.** When the daemon stops for a restart or upgrade, or a tunnel's
 device has to be made again, the tunnel interfaces (and the VRFs they are in) stay, without
 SAs, and `unreachable` routes ("guards", `ip route show proto 171`) stand behind every
-route through a tunnel until three minutes after the start. If the daemon dies, its routes
+route through a tunnel until three minutes after the start. A guard goes earlier when a
+wider route already leads into a protected tunnel: the wider route then gets the guard, so
+the traffic is not blocked meanwhile and still cannot leave in clear. If the daemon dies, its routes
 and interfaces stay in the kernel, and the SAs expire by themselves at the end of their
 lifetime. A full stop (`rc-service bgprouter stop`) removes everything, guards included:
 the machine is no longer a router then, but if something else gives it a default route
