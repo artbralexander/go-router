@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -221,6 +222,14 @@ func newGuardRig(t *testing.T, text string) *guardRig {
 	r.g = newLANGuard(func() (guardBackend, error) { return be, nil })
 	r.g.now = func() time.Time { return r.time }
 	r.g.file = filepath.Join(t.TempDir(), "new", "bindings.json")
+	t.Cleanup(func() { // the file must not be written while its directory is removed
+		r.g.mu.Lock()
+		saving := r.g.saving
+		r.g.mu.Unlock()
+		if saving != nil {
+			<-saving
+		}
+	})
 	r.conf(text)
 	return r
 }
@@ -553,6 +562,40 @@ func TestLANGuardRestart(t *testing.T) {
 	if len(r.be.attached) != 0 || len(r.be.vm.maps[100+gmCtx].hash) != 0 || len(r.be.vm.maps[100+gmBind4].hash) != 0 || len(r.be.socks) != 0 {
 		t.Fatalf("left behind: %v %v", r.be.attached, r.be.socks)
 	}
+}
+
+// A disk that takes its time holds up neither the bindings of new hosts nor the loop, and
+// what changed meanwhile is written next.
+func TestLANGuardSlowDisk(t *testing.T) {
+	r := newGuardRig(t, guard4Text)
+	begun, disk := make(chan string, 9), make(chan error)
+	r.g.write = func(_ string, data []byte, _ os.FileMode) error { begun <- string(data); return <-disk }
+	r.lease("eth2", gmac(2), 1, "10.10.0.50", 3600)
+	r.g.tick()
+	if data := <-begun; !strings.Contains(data, "10.10.0.50") {
+		t.Fatalf("written: %s", data)
+	}
+	// while it is being written
+	r.lease("eth3", gmac(3), 2, "10.10.0.60", 3600)
+	r.want("a host with a new lease", r.send("eth3", udp4Frame(gmac(3), "10.10.0.60", "192.0.2.1", 1, 53, nil)), true)
+	r.g.tick()
+	if len(begun) != 0 {
+		t.Fatal("two writes at a time")
+	}
+	saving := r.g.saving
+	disk <- errors.New("disk full")
+	<-saving
+	r.g.tick()
+	if data := <-begun; !strings.Contains(data, "10.10.0.50") || !strings.Contains(data, "10.10.0.60") {
+		t.Errorf("written next: %s", data)
+	}
+	// a shutdown waits for it, and its own table is the last
+	stopped := make(chan bool)
+	go func() { r.g.shutdown(false); close(stopped) }()
+	disk <- nil
+	<-begun
+	disk <- nil
+	<-stopped
 }
 
 func TestLANGuardFileClock(t *testing.T) {

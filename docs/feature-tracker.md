@@ -41,7 +41,7 @@ unchanged. The change that finishes a feature updates its row here.
 | IPsec with IKEv2, `tunnel mode ipsec`, certificates | ipsec | done |
 | ACME certificates (`enrollment protocol acme`) | acme | done |
 | Traffic, load and session history with graphs | history | done |
-| Layer 2 ports that return after their device is recreated | l2-recreated-port | testing |
+| Layer 2 ports that return after their device is recreated | l2-recreated-port | merging (batch 11) |
 | EVPN anycast gateway, symmetric IRB with type 2 host routes, ARP/ND suppression | evpn-irb | done |
 | OpenAPI description, configuration merge and check mode, Ansible collection ([automation.md](automation.md)) | automation | done |
 

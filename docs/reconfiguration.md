@@ -13,7 +13,9 @@ and `SIGHUP` all use the same mechanism.
    they depend on. Then units are updated or started in dependency order.
    The `interfaces` unit is also compared with the kernel: if an interface is not in the
    VRF its configuration says, the unit is resynchronised even though its configuration did
-   not change (see [VRFs](vrf-vpn.md#joining-and-leaving-a-vrf)).
+   not change (see [VRFs](vrf-vpn.md#joining-and-leaving-a-vrf)). The `layer2` unit does the
+   same for ports that are not in their bridge or bond
+   (see [layer 2](layer2.md#ports-that-disappear-and-come-back)).
 4. If a step fails, the router goes back to the previous configuration, and the change is
    refused with the reason. A component that starts and fails within 300 ms (a port
    already in use, say) counts as a failed step.

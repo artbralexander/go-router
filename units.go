@@ -42,12 +42,16 @@ type unitState struct {
 	// reinstall: VPP's mirrors were recreated, and the kernel dropped every route
 	// through them; the next applyIfaces programs all routes again
 	reinstall bool
+	// the devices the routed interfaces are set up on (iface_keeper.go)
+	routed *portWatch
+	links  func() map[string]int
 }
 
 func newUnitState() *unitState {
 	return &unitState{stops: map[string]func(){}, vrfIdx: map[string]int{}, slots: map[string]int{},
 		ifaces: map[string]appliedIface{}, member: kernelMember{}, keepAddr: map[string]string{}, dad: map[string]string{}, hosts: newLocalHosts(), vrfStatic: map[string]*staticLinks{},
-		pppoe: map[string][]*pppoeWorker{}, pd: map[string]func(){}}
+		pppoe: map[string][]*pppoeWorker{}, pd: map[string]func(){},
+		routed: newPortWatch("interface"), links: linkIndexes}
 }
 
 func (s *unitState) slot(name string, preferred int) int {
@@ -492,12 +496,8 @@ func (r *Router) units(old, target *Config) []*unit {
 				Ifacs []InterfaceConf
 			}{c.L2, ics}
 		},
-		start: func(c *Config) error {
-			if err := applyL2(c); err != nil {
-				slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
-			}
-			return nil
-		}})
+		drift: r.l2Drift,
+		start: r.startL2}) // l2_keeper.go
 
 	// the bridges of VNIs the router has an address in, which the EVPN unit fills later
 	same(&unit{name: "evpn-svi", class: classResource, deps: []string{"layer2", "vpp"},
