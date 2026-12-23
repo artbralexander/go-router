@@ -111,7 +111,7 @@ unchanged. The change that finishes a feature updates its row here.
 | 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | wave 2 |
 | MACsec with MKA | `macsec`, `mka policy` | wave 2 |
 | IPsec remote access (IKEv2 with EAP), crypto maps, CRL and OCSP | FlexVPN, `crypto map` | wave 2 |
-| [Role-based CLI views](roles.md), `privilege exec level`, `enable secret` | `parser view` | testing |
+| [Role-based CLI views](roles.md), `privilege exec level`, `enable secret` | `parser view` | merging |
 | L2TPv3 and L2TP | `pseudowire-class`, `encapsulation l2tpv3` | wave 3 |
 | GETVPN | `crypto gdoi` | later |
 | SSL VPN (AnyConnect) | `webvpn` | no: closed client protocol; WireGuard and IKEv2 cover remote access |
@@ -122,7 +122,7 @@ unchanged. The change that finishes a feature updates its row here.
 | Feature | IOS | Status |
 |---|---|---|
 | `ip nat outside source` | the same | wave 2 |
-| IP SLA: UDP echo, UDP jitter with MOS, ICMP jitter, path echo, DNS, responder (RFC 6812; the older protocol of IOS on UDP port 1967 is unpublished), reactions, statistics, history | `ip sla responder`, `ip sla reaction-configuration` | testing |
+| IP SLA: UDP echo, UDP jitter with MOS, ICMP jitter, path echo, DNS, responder (RFC 6812; the older protocol of IOS on UDP port 1967 is unpublished), reactions, statistics, history | `ip sla responder`, `ip sla reaction-configuration` | merging |
 | QoS: two-rate policer, match input interface, VLAN and 802.1p, shaping of received traffic | `police cir pir`, `match cos` | wave 2 |
 | Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | wave 3 |
 | IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | wave 3 |
@@ -135,7 +135,7 @@ unchanged. The change that finishes a feature updates its row here.
 |---|---|---|
 | RESTCONF and NETCONF with YANG, gNMI | `restconf`, `netconf-yang` | wave 3, after OpenAPI: RESTCONF first, it needs only HTTP and JSON |
 | Model-driven telemetry | `telemetry ietf subscription` | wave 3 |
-| SNMP views, contexts for VRFs and write access | `snmp-server view`, `snmp-server group` | testing |
+| SNMP views, contexts for VRFs and write access | `snmp-server view`, `snmp-server group` | merging |
 | CLI macros | `macro name` | later |
 | In-service software upgrade with two supervisors | ISSU, NSF/SSO | no: one machine; graceful restart and HA pairs cover it |
 
