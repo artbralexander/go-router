@@ -179,12 +179,16 @@ start() { bgprouter -config /tmp/r.conf >>/tmp/router.log 2>&1 & pid=$!; }
 start
 estab() { ns "$1" bgprouter cli -a /run/$1/api.sock -c "show ip bgp neighbors 192.0.2.1" | tee /dev/stderr | grep -q 'BGP state = Established'; }
 full() { has "show ip ospf neighbor" 'FULL|Full'; }
-sleep 3
+up() { bgprouter cli -a "$1/api.sock" -c "show version" >/dev/null 2>&1; }
 for n in r:/run/bgprouter peer:/run/peer red:/run/red; do
-	bgprouter cli -a "${n#*:}/api.sock" -c "show version" >/dev/null 2>&1 && continue
-	echo "  FAIL the router ${n%%:*} did not start; nothing below can work"
-	tail -5 /tmp/router.log /tmp/peer.log /tmp/red.log | sed 's/^/       /'
-	exit 1
+	i=0 # an emulated machine takes its time; a daemon that has exited is not waited for
+	until up "${n#*:}"; do
+		i=$((i + 1)); sleep 1
+		[ $i -lt 60 ] && ps -o args | grep -q "^bgprouter -config /tmp/${n%%:*}.conf" && continue
+		echo "  FAIL the router ${n%%:*} did not start; nothing below can work"
+		tail -5 /tmp/router.log /tmp/peer.log /tmp/red.log | sed 's/^/       /'
+		exit 1
+	done
 done
 wait_for 60 "BGP with peer" estab peer
 wait_for 60 "BGP in VRF RED" estab red
