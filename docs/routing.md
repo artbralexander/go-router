@@ -1652,6 +1652,9 @@ neighbors the usual rules hold (route reflection, ADD-PATH when negotiated: usef
 the view of every producer). A next hop that this router sets is its address on the session.
 Route refresh, soft reconfiguration, graceful restart and long-lived graceful restart work as for
 the other families.
+When this router restarts, its neighbors keep its link-state routes until the session is back (with graceful
+restart). It then has to read its databases again, so a consumer misses this router's own objects until
+the IGPs have converged. A second producer of the same domain closes that gap.
 
 **Errors.** Following RFC 7606 and section 8.2.2 of RFC 9552, only the syntax is checked:
 
