@@ -26,7 +26,10 @@ import (
 // first group. The text is the line without its indentation.
 var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^username \S+ secret (.+)$`),
-	regexp.MustCompile(`^username \S+ privilege \d+ secret (.+)$`),               // system area: web users
+	regexp.MustCompile(`^username \S+ privilege \d+ secret (.+)$`), // system area: web users
+	regexp.MustCompile(`^username \S+ view \S+ secret (.+)$`),      // roles (roles.go)
+	regexp.MustCompile(`^enable secret (?:level \d+ )?(.+)$`),
+	regexp.MustCompile(`^secret (.+)$`),                                          // parser view
 	regexp.MustCompile(`^ntp authentication-key \d+ (?:md5|sha1|sha256) (\S+)$`), // system area
 	regexp.MustCompile(`^neighbor \S+ password (.+)$`),
 	regexp.MustCompile(`^neighbor \S+ tcp-ao \S+ \d+ \d+ (\S+)$`),
@@ -78,6 +81,8 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(DDNSUpdate{}):     {"Secret"},
 	reflect.TypeOf(NTPKey{}):         {"Secret"},               // system area
 	reflect.TypeOf(WebUser{}):        {"Password"},             // system area
+	reflect.TypeOf(EnableSecret{}):   {"Secret"},               // roles
+	reflect.TypeOf(ParserView{}):     {"Secret"},               // roles
 	reflect.TypeOf(SNMPUser{}):       {"AuthPass", "PrivPass"}, // monitoring
 	reflect.TypeOf(SNMPHost{}):       {"Community"},            // monitoring
 	reflect.TypeOf(CTSyncConfig{}):   {"Key"},                  // HA (ctsync.go)

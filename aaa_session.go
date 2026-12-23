@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -55,11 +56,34 @@ type aaaSession struct {
 	permitted []uint64 // the last command sequence numbers authorized
 	webKey    [32]byte
 	closed    bool
+
+	view      string // parser view (roles.go)
+	hosted    atomic.Pointer[hostedCLI]
+	shown     bool // the role now, after "enable": what "show users" and AAA are told
+	shownPriv int
+	shownView string
+}
+
+// fork is the session for one script of POST /api/cli/run: "enable" there must not change
+// the role of the login.
+func (s *aaaSession) fork() *aaaSession {
+	aaaRT.mu.Lock()
+	defer aaaRT.mu.Unlock()
+	return &aaaSession{ID: s.ID, Line: s.Line, Kind: s.Kind, User: s.User, uid: s.uid, pid: s.pid, Remote: s.Remote, Since: s.Since, Last: s.Last,
+		Priv: s.Priv, AuthMethod: s.AuthMethod, radiusPriv: s.radiusPriv, eng: s.eng, authorCmd: s.authorCmd, acctCmd: s.acctCmd,
+		acctID: s.acctID, view: s.view}
+}
+
+func (s *aaaSession) privNow() int {
+	if s.shown {
+		return s.shownPriv
+	}
+	return s.Priv
 }
 
 func (s *aaaSession) request() aaaRequest {
 	port := s.Kind + strconv.Itoa(s.Line)
-	return aaaRequest{User: s.User, Port: port, Remote: s.Remote, Priv: s.Priv, AuthMethod: s.AuthMethod, RadiusPriv: s.radiusPriv}
+	return aaaRequest{User: s.User, Port: port, Remote: s.Remote, Priv: s.privNow(), AuthMethod: s.AuthMethod, RadiusPriv: s.radiusPriv}
 }
 
 // aaaRuntime holds the engine in force and the sessions (aaaRT).
@@ -153,6 +177,9 @@ func (rt *aaaRuntime) close(s *aaaSession, cause byte, why string) {
 	s.closed = true
 	delete(rt.sessions, s.ID)
 	rt.mu.Unlock()
+	if h := s.hosted.Load(); h != nil {
+		h.close()
+	}
 	if s.eng != nil && s.acctExec != "" {
 		s.eng.Account(s.eng.cfg.AcctExec, s.acctExec, 0, s.request(),
 			aaaRecord{SessionID: s.acctID, Task: s.task, Begin: s.Since, Cause: cause})
@@ -245,7 +272,8 @@ type AAASessionInfo struct {
 	ID        string `json:"id"`
 	Line      string `json:"line"`
 	Privilege int    `json:"privilege"`
-	Check     bool   `json:"check,omitempty"` // the CLI asks /api/aaa/command before each line
+	Check     bool   `json:"check,omitempty"`  // the CLI asks /api/aaa/command before each line
+	Hosted    bool   `json:"hosted,omitempty"` // the daemon runs the CLI: POST /api/cli/open (cli_host.go)
 }
 
 func (r *Router) startCLISession(req *http.Request, body aaaStartReq) (*aaaSession, int, error) {
@@ -259,6 +287,8 @@ func (r *Router) startCLISession(req *http.Request, body aaaStartReq) (*aaaSessi
 	}
 	if uid == 0 {
 		s.AuthMethod = "root"
+	} else {
+		s.view = roleRT.Load().sshView(name)
 	}
 	if err := r.sessionLimit(s, uid); err != nil { // system area (login.go)
 		return nil, http.StatusServiceUnavailable, err
@@ -290,6 +320,13 @@ func (r *Router) startCLISession(req *http.Request, body aaaStartReq) (*aaaSessi
 		}
 		if res.HasPriv {
 			s.Priv = res.Priv
+		}
+		if res.View != "" { // the server's word goes before the user's own line
+			if !roleRT.Load().hasView(res.View) {
+				slog.Warn("aaa: the server names a parser view that does not exist", "user", s.User, "view", res.View)
+				return nil, http.StatusForbidden, errors.New("authorization failed: unknown parser view")
+			}
+			s.view = res.View
 		}
 	}
 	s.acctExec = ""
@@ -405,7 +442,7 @@ func aaaGuard(w http.ResponseWriter, req *http.Request) (*http.Request, bool) {
 	}
 	mutating := req.Method != http.MethodGet && req.Method != http.MethodHead
 	if s, ok := req.Context().Value(aaaSessKey{}).(*aaaSession); ok { // a web UI login
-		if !mutating || s.eng == nil {
+		if !mutating || s.eng == nil || cliHostPost(req) { // a CLI script: each line is authorized (cli_host.go)
 			return req, true
 		}
 		cmd := "api " + req.Method + " " + req.URL.Path
@@ -438,8 +475,8 @@ func aaaGuard(w http.ResponseWriter, req *http.Request) (*http.Request, bool) {
 	seq, _ := strconv.ParseUint(req.Header.Get(aaaSeqHeader), 10, 64)
 	permitted := slices.Contains(s.permitted, seq)
 	aaaRT.mu.Unlock()
-	req = req.WithContext(withPrivilege(req.Context(), s.Priv, s.User))
-	if mutating && s.authorCmd[privAdmin] != "" && !permitted && !strings.HasPrefix(req.URL.Path, "/api/aaa/") {
+	req = req.WithContext(withRole(req.Context(), s.Priv, s.User, orStr(s.view, roleRT.Load().sshView(s.User))))
+	if mutating && s.authorCmd[privAdmin] != "" && !permitted && !strings.HasPrefix(req.URL.Path, "/api/aaa/") && !cliHostPost(req) {
 		http.Error(w, "command authorization failed", http.StatusForbidden)
 		return req, false
 	}
@@ -450,17 +487,18 @@ func aaaGuard(w http.ResponseWriter, req *http.Request) (*http.Request, bool) {
 
 // webLogin authenticates a web UI login through AAA ("ip http authentication aaa"):
 // login list, then exec authorization. ok false is a failed login.
-func (e *aaaEngine) webLogin(ctx context.Context, user, pass, remote string) (priv int, method string, radiusPriv int, ok bool) {
+func (e *aaaEngine) webLogin(ctx context.Context, user, pass, remote string) (priv int, method string, radiusPriv int, view string, ok bool) {
 	q := aaaRequest{User: user, Pass: pass, Port: "http", Remote: remote}
 	res := e.Authenticate(ctx, orStr(e.cfg.HTTP.Login, "default"), q)
 	if !res.OK {
 		slog.Warn("aaa: web UI login failed", "user", user, "from", remote, "by", res.Method, "msg", res.Msg)
-		return 0, res.Method, 0, false
+		return 0, res.Method, 0, "", false
 	}
-	priv = 1
+	priv, view = 1, res.View
 	if res.HasPriv {
 		priv = res.Priv
 	}
+	local := res.Method == "local"
 	q.AuthMethod, q.Priv = res.Method, priv
 	if strings.HasPrefix(res.Method, "group ") && e.isRadiusMethod(res.Method) {
 		q.RadiusPriv = priv
@@ -473,28 +511,39 @@ func (e *aaaEngine) webLogin(ctx context.Context, user, pass, remote string) (pr
 		})
 		if !a.OK {
 			slog.Warn("aaa: web UI exec authorization failed", "user", user, "from", remote, "msg", a.Msg)
-			return 0, res.Method, 0, false
+			return 0, res.Method, 0, "", false
 		}
 		if a.HasPriv {
 			priv = a.Priv
 		}
+		if a.Method == "local" {
+			local = true
+		}
+		view = orStr(a.View, view)
 	}
-	return priv, res.Method, q.RadiusPriv, true
+	if view != "" && !roleRT.Load().hasView(view) {
+		slog.Warn("aaa: the server names a parser view that does not exist", "user", user, "view", view)
+		return 0, res.Method, 0, "", false
+	}
+	if view == "" && local && e.full.Web != nil {
+		view = e.full.Web.viewOf(user)
+	}
+	return priv, res.Method, q.RadiusPriv, view, true
 }
 
 // webSession finds or opens the session of a verified web login.
-func (rt *aaaRuntime) webSession(key [32]byte, user, remote string, priv int, method string, radiusPriv int) *aaaSession {
+func (rt *aaaRuntime) webSession(key [32]byte, user, remote string, priv int, method string, radiusPriv int, view string) *aaaSession {
 	rt.mu.Lock()
 	for _, s := range rt.sessions {
 		if s.Kind == "http" && s.webKey == key {
 			s.Last = rt.now()
-			s.Priv = priv
+			s.Priv, s.view = priv, view
 			rt.mu.Unlock()
 			return s
 		}
 	}
 	rt.mu.Unlock()
-	s := &aaaSession{Kind: "http", User: user, Remote: remote, Priv: priv, AuthMethod: method, radiusPriv: radiusPriv, webKey: key}
+	s := &aaaSession{Kind: "http", User: user, Remote: remote, Priv: priv, AuthMethod: method, radiusPriv: radiusPriv, webKey: key, view: view}
 	if e := rt.engine(); e != nil && method != "" {
 		s.eng = e
 		if _, ok := findAAAList(e.cfg.AcctExec, "default", 0); ok {
@@ -548,6 +597,7 @@ type UserSession struct {
 	Since     string `json:"since"`
 	IdleSec   int    `json:"idle_seconds"`
 	Privilege int    `json:"privilege"`
+	View      string `json:"view,omitempty"`
 	Method    string `json:"method,omitempty"`
 	PID       int    `json:"pid,omitempty"`
 	Self      bool   `json:"self,omitempty"`
@@ -559,7 +609,7 @@ func (rt *aaaRuntime) list(selfID string) []UserSession {
 	var out []UserSession
 	for _, s := range rt.sessions {
 		out = append(out, UserSession{Line: s.Kind + " " + strconv.Itoa(s.Line), User: s.User, From: s.Remote,
-			Since: s.Since.Format(time.RFC3339), IdleSec: int(rt.now().Sub(s.Last) / time.Second), Privilege: s.Priv,
+			Since: s.Since.Format(time.RFC3339), IdleSec: int(rt.now().Sub(s.Last) / time.Second), Privilege: s.privNow(), View: orStr(s.shownView, s.view),
 			Method: s.AuthMethod, PID: s.pid, Self: s.ID == selfID})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Line < out[j].Line })
@@ -614,7 +664,8 @@ func (r *Router) registerAAAAPI(mux *apiMux) {
 			return
 		}
 		check := len(s.authorCmd) > 0 || len(s.acctCmd) > 0
-		js(w, AAASessionInfo{ID: s.ID, Line: s.Kind + " " + strconv.Itoa(s.Line), Privilege: s.Priv, Check: check})
+		js(w, AAASessionInfo{ID: s.ID, Line: s.Kind + " " + strconv.Itoa(s.Line), Privilege: s.Priv, Check: check,
+			Hosted: roleRT.Load().hosted(s.Priv, s.view)})
 	}))
 	mux.Handle("POST /api/aaa/session/stop", localOnly(func(w http.ResponseWriter, req *http.Request) {
 		if s := aaaRT.byID(req.Header.Get(aaaSessionHeader)); s != nil && s.pid == ctxInt(req, peerPIDKey{}) {

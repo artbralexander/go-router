@@ -163,6 +163,9 @@ username ops ssh privilege 1
 - `root` on the router (the local API socket, owned by root) is always privilege 15.
   An SSH user's CLI talks to the same socket; the router recognises the calling user by
   the socket's peer credentials (`SO_PEERCRED`) and applies its privilege.
+- To allow some commands and not others, use a parser view (`username NAME ssh view V`,
+  `username NAME view V secret PASSWORD`) or change the level of single commands with
+  `privilege`: see [roles.md](roles.md).
 
 ## Management access
 

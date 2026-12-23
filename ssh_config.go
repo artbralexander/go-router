@@ -57,6 +57,8 @@ type SSHUser struct {
 	Keys   []string `json:"keys,omitempty"`
 	// Privilege 1-14 makes the user's CLI read-only (mgmt.go); 0 means 15.
 	Privilege int `json:"privilege,omitempty"`
+	// View limits the user to a parser view (roles.go).
+	View string `json:"view,omitempty"`
 }
 
 var sshNameRE = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)

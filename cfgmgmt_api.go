@@ -131,7 +131,7 @@ func (r *Router) registerConfigAPI(mux *apiMux) {
 	}
 	meta := func(req *http.Request, source string) changeMeta {
 		q := req.URL.Query()
-		m := changeMeta{Source: source, Comment: q.Get("comment"), Base: req.Header.Get(hdrBase)}
+		m := changeMeta{Source: source, Comment: q.Get("comment"), Base: req.Header.Get(hdrBase), Allow: roleAllow(req)}
 		m.User, m.Session = requestIdentity(req)
 		if s := q.Get("confirm"); s != "" {
 			n, err := strconv.Atoi(s)

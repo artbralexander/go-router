@@ -30,6 +30,8 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show clock` | The system clock in the configured time zone; a leading `*` means not synchronised |
 | `show clock detail` | Also the time source: NTP, another NTP client, or none |
 | `show privilege` | `Current privilege level is N`: the level of this session, as the daemon sees it (local socket: the SSH user's level; 15 without one) |
+| `show parser view` | The [parser view](roles.md) of this session: `Current view is 'NAME'`, `root` without one |
+| `show parser view all` | Every view: superview or not, whether it has a secret, its users, its lines, and those that match no command of this release. Unrestricted sessions only |
 | `show ip vrf`, `show ip vrf detail` | The older IOS spelling of `show vrf` and `show vrf detail` |
 | `show vrf leaks`, `show vrf leaks WORD`, `show ip vrf leaks`, `show ip vrf leaks WORD` | Local route leaking between VRFs ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)): each direction (source, importing VRF, shared route targets, export and import map), then every leaked route of all importing VRFs or of VRF WORD: prefix, source VRF and protocol, next hop and interface in the source VRF, metric, tag, whether the importing VRF's BGP got it (`BGP yes`) and its AS path. `show ip route vrf X` marks leaked routes `V` with `(vrf SOURCE)` after the interface; `show bgp vrf X` writes their next hop as `NEXTHOP@SOURCE` and `show bgp vrf X PREFIX` says `Imported from vrf SOURCE` |
 | `show ntp associations` | NTP servers: state (`*` system peer, `+` candidate, `x` falseticker), ref ID, stratum, when, poll, reach, delay, offset, jitter |
@@ -1150,6 +1152,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/system/resources` | `?top=N`: uptime, load, CPU, the N busiest processes, memory, file systems, sensors, platform |
 | `/api/aaa/session` | POST, local socket only: the CLI registers its session (exec authorization and accounting); answers its ID, line, privilege. `/api/aaa/session/stop` ends it |
 | `/api/aaa/command` | POST `{"line","mode","seq"}`, local socket only: command authorization and accounting of one CLI line; `{"permitted":bool}` |
+| `/api/cli/open` | POST, local socket only: opens the CLI session of a restricted user inside the daemon; `/api/cli/line` (POST `{"id","line"}`) runs one line and streams its output, `/api/cli/interrupt`, `/api/cli/help` and `/api/cli/complete` are Ctrl-C, `?` and Tab. A session answers only the user and process that opened it ([roles.md](roles.md#how-it-works)) |
+| `/api/cli/run` | POST `{"lines":[...]}`: runs CLI lines with the caller's view and level; `{"output","failed"}` ([roles.md](roles.md#automation-and-the-web-ui)) |
+| `/api/roles` | `show parser view all`: `views`, `privileges` and the levels with an enable secret (never the secrets); privilege 15 |
 | `/api/aaa/sessions` | Management sessions (`show users`) |
 | `/api/aaa/clear` | POST `?line=vty+N` or `?user=NAME`: end sessions (`clear line`, `clear users`) |
 | `/api/aaa/servers` | RADIUS and TACACS+ server counters (`show aaa servers`) |

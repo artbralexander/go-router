@@ -128,6 +128,13 @@ only looks):
 - A remote login with no level from either: 1 (read only), as on IOS.
 - `local`: the user's configured level.
 
+### Views
+
+A server can put a login into a [parser view](roles.md) with `cli-view-name=NAME`: as
+`Cisco-AVPair = "shell:cli-view-name=NAME"` from RADIUS, as an attribute of the exec authorization
+from TACACS+. The view must be configured on the router: a login with an unknown view is
+refused, and the log says so. In a view the privilege level has no meaning.
+
 ### Command authorization
 
 Lines are authorized at the level IOS gives them: configuration-mode lines and exec

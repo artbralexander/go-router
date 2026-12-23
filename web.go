@@ -71,6 +71,7 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 	r.registerConfigAPI(mux)    // configuration management: cfgmgmt_api.go
 	r.registerPKIChangeAPI(mux) // PKI: enroll and import change the configuration (pki_api.go)
 	r.registerCfgSyncAPI(mux)   // HA: push and pull change the configuration (cfgsync_unit.go)
+	r.registerCLIHostAPI(mux)   // roles: the CLI of restricted users (cli_host.go)
 	r.registerAAAAPI(mux)       // AAA area: sessions, servers, lockouts (aaa_session.go)
 	registerOpenAPI(mux)        // the description of all of them (openapi.go)
 	if auth != nil {            // system area: logins and access classes change in place (mgmt.go)
@@ -100,19 +101,26 @@ func secureHandlerWith(next http.Handler, login *webAuth) http.Handler {
 		h.Set("Cache-Control", "no-store")
 		// the web listener always asks for the password; the local API socket (auth nil)
 		// is guarded by its file permissions
+		if hc := hostedOf(req); hc != nil { // roles: a command of a session inside the daemon (role_guard.go)
+			serveHosted(hc, w, req, next)
+			return
+		}
 		if login != nil {
 			who, ok := login.checkUser(w, req)
 			if !ok {
 				return
 			}
-			req = req.WithContext(withPrivilege(req.Context(), who.level, who.user))
+			req = req.WithContext(withRole(req.Context(), who.level, who.user, who.view))
 			req = withAAASession(req, who.sess) // AAA area (aaa_session.go)
 		} else if fromAPISocket(req) {
 			lvl, user := socketLevel(req)
-			req = req.WithContext(withPrivilege(req.Context(), lvl, user))
+			req = req.WithContext(withRole(req.Context(), lvl, user, socketView(req, user)))
 		}
 		var ok bool // AAA area: sessions, their privilege and command authorization (aaa_session.go)
 		if req, ok = aaaGuard(w, req); !ok {
+			return
+		}
+		if !roleGuard(w, req) { // roles: a restricted user has only the CLI (role_guard.go)
 			return
 		}
 		// privilege 0-14: read only (system area, mgmt.go)

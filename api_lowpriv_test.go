@@ -68,11 +68,20 @@ func TestReadOnlySocketUserGetsNoSecrets(t *testing.T) {
 func TestMaskWriteCommunities(t *testing.T) {
 	in := "+ snmp-server community a view V rw 10\n- snmp-server community b rw\nsnmp-server community c ro\nsnmp mib community-map a context x\nsnmp mib community-map c context y\n"
 	want := "+ snmp-server community ******** view V rw 10\n- snmp-server community ******** rw\nsnmp-server community c ro\nsnmp mib community-map ******** context x\nsnmp mib community-map c context y\n"
-	if got := maskWriteCommunities(in); got != want {
+	if got := maskLowPriv(in); got != want {
 		t.Errorf("got\n%s", got)
 	}
-	js := string(maskWriteCommunitiesJSON([]byte(`{"n":12345678901234567890,"snmp":{"communities":[{"community":"a","write":true},{"community":"c"}],"community_maps":[{"community":"a","context":"x"}]}}`)))
+	js := string(maskLowPrivJSON([]byte(`{"n":12345678901234567890,"snmp":{"communities":[{"community":"a","write":true},{"community":"c"}],"community_maps":[{"community":"a","context":"x"}]}}`)))
 	if strings.Contains(js, `"a"`) || !strings.Contains(js, `"c"`) || !strings.Contains(js, "12345678901234567890") {
+		t.Error(js)
+	}
+	in = "username ops ssh secret $6$ab$cd\n path http://bk:pw@192.0.2.1/x\n add https://u:pw@host/ip=<a>\nusername ops ssh view V\n"
+	want = "username ops ssh secret ********\n path http://bk:********@192.0.2.1/x\n add https://u:********@host/ip=<a>\nusername ops ssh view V\n"
+	if got := maskLowPriv(in); got != want {
+		t.Errorf("got\n%s", got)
+	}
+	js = string(maskLowPrivJSON([]byte(`{"ssh":{"users":[{"name":"ops","secret":"$6$ab$cd"}]},"ddns":{"url":"https://u:hunter2@host/"},"diff":["+username x ssh secret $6$q$r"]}`)))
+	if strings.Contains(js, "$6$") || strings.Contains(js, "hunter2") || !strings.Contains(js, `"ops"`) {
 		t.Error(js)
 	}
 }

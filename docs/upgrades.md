@@ -602,6 +602,8 @@ more than the CLI shows. This is closed; saved configurations are not affected.
 
 - `?secrets=1` of the configuration endpoints and reading files through the API
   (`/api/config/file`, a path in `/api/config/diff`) need privilege 15.
+- The password hashes of SSH users and passwords inside URLs of the JSON form are hidden from
+  users below privilege 15.
 - `sshd` no longer forwards Unix sockets (`AllowStreamLocalForwarding no`), as it already
   refused TCP forwarding. Whoever reached the API socket through `ssh -L` uses the web API
   or a command (`ssh USER@ROUTER`) instead.
@@ -616,3 +618,10 @@ more than the CLI shows. This is closed; saved configurations are not affected.
   are only sent for operations with an `ip sla reaction-configuration`, which is new.
 - `no ip sla N` removes the operation's schedule, reactions and triggers too, as on IOS.
   Before, the schedule had to be removed first.
+
+### Parser views and command privileges
+
+**Changed after 0.3.0.** Nothing changes until `enable secret`, `parser view` or `privilege` lines are
+configured ([roles.md](roles.md)). With `privilege` lines that raise a command, users below that
+level lose the web UI and the HTTP API, through which the command's output could be read. An older
+release refuses a configuration with these lines: remove them before going back.

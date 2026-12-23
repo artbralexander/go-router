@@ -203,7 +203,11 @@ end
 // Every node of the exec and configuration grammars has help text for "?", and keywords
 // are lower case (IOS spells a few in capitals, which are listed).
 func TestGrammarHelpAndKeywords(t *testing.T) {
-	upper := map[string]bool{"Null0": true, "DDNS": true, "HTTP": true, "engineID": true}
+	upper := map[string]bool{"Null0": true, "DDNS": true, "HTTP": true, "engineID": true,
+		"overThreshold": true, "xOfy": true, "trapOnly": true, "triggerOnly": true, "trapAndTrigger": true}
+	for el := range slaElements { // ip sla reaction-configuration ... react jitterAvg
+		upper[el] = true
+	}
 	seen := map[*cliNode]bool{}
 	var walk func(n *cliNode, path, tree string)
 	walk = func(n *cliNode, path, tree string) {

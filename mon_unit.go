@@ -392,7 +392,7 @@ func (r *Router) registerMonitoringAPI(mux *apiMux) {
 			return
 		}
 		st := compileVACM(c.SNMP, c).status()
-		if level, _ := requestPrivilege(req); level < privAdmin {
+		if !privileged(req) {
 			for i := range st.Communities { // a community string is a password
 				st.Communities[i].Community = redacted
 			}

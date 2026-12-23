@@ -274,6 +274,13 @@ var apiDocs = map[string]apiDoc{
 
 	// AAA and PKI
 	"POST /api/aaa/session":       {Sum: "Start a CLI session", Body: "json", In: aaaStartReq{}, Out: AAASessionInfo{}},
+	"POST /api/cli/open":          {Sum: "Start the CLI of a restricted user in the daemon; output and prompts as JSON lines", Body: "json", In: CLIHostOpen{}, Out: CLIHostEvent{}},
+	"POST /api/cli/line":          {Sum: "Give that CLI a line; its output until it waits again, as JSON lines", Body: "json", In: CLIHostLine{}, Out: CLIHostEvent{}},
+	"POST /api/cli/interrupt":     {Sum: "Interrupt the command that CLI runs (Ctrl-C)", Out: ""},
+	"POST /api/cli/help":          {Sum: "What ? shows in that CLI", Body: "json", In: CLIHostLine{}, Out: CLIHostHelp{}},
+	"POST /api/cli/complete":      {Sum: "What Tab does in that CLI", Body: "json", In: CLIHostLine{}, Out: CLIHostHelp{}},
+	"POST /api/cli/run":           {Sum: "Run CLI lines with the rights of the caller and return the output", Body: "json", In: CLIRun{}, Out: CLIRunResult{}},
+	"GET /api/roles":              {Sum: "Parser views, privilege levels of commands, levels with an enable secret", Out: RolesStatus{}},
 	"POST /api/aaa/session/stop":  {Sum: "End a CLI session", Out: ""},
 	"POST /api/aaa/command":       {Sum: "Authorize a command of a CLI session", Body: "json", In: aaaCommandReq{}, Out: AAACommandResult{}},
 	"GET /api/aaa/sessions":       {Sum: "Management sessions", Out: []UserSession{}},

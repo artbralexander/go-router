@@ -137,6 +137,7 @@ var csRules = map[string]string{
 	"snmp-server": "monitoring", "snmp": "monitoring", "flow": "monitoring", "sflow": "monitoring", "call-home": "monitoring", "history": "monitoring",
 	"ip route": "static-routes", "ipv6 route": "static-routes",
 	"ntp": "time", "clock": "time",
+	"enable": "users", "parser": "users", "privilege": "users",
 	"ip sla": "tracking", "track": "tracking",
 	"vrf": "vrf",
 

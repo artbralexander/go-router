@@ -175,6 +175,10 @@ logging level bgp debugging            ! per subsystem
 logging persistent url /var/log/bgprouter size 10485760 filesize 1048576
 username viewer privilege 1 secret PASSWORD   ! web UI user, read only below 15
 username ops ssh privilege 1           ! CLI privilege of an SSH user
+username olga ssh view OPERATOR        ! SSH user in a parser view (docs/roles.md)
+username peter view OPERATOR secret PW ! web login in a parser view
+enable secret PASSWORD                 ! for "enable"; also: enable secret level 7 PASSWORD
+privilege exec all level 7 clear ip bgp ! gives commands to levels below 15, or takes them away
 ip http access-class 10                ! web UI: standard ACL; ip http access-class ipv6 NAME
 ip http vrf mgmt                       ! web UI only in this VRF; repeatable, or "default"
 line vty 0 4
@@ -3912,6 +3916,37 @@ shows what runs; `show startup-config` shows what is saved. The web UI and the H
 `POST /api/config/save`. If an unsaved configuration fails to start, the router goes back
 to the one it was running, and to the saved one if that fails too; `configure terminal`
 reports the reason as `% Configuration rejected:`.
+
+## Role-based CLI
+
+Views, superviews and the privilege levels of commands are explained in
+[roles.md](roles.md). Without these lines nothing changes: levels 0 to 14 may look, level 15 may
+change everything.
+
+```
+enable secret [level 1-15] PASSWORD        ! stored as a $6$ hash; the default level is 15
+parser view NAME [superview]
+ secret PASSWORD                           ! for "enable view NAME"
+ commands MODE include|include-exclusive|exclude [all] COMMAND
+ view NAME                                 ! in a superview: one of its views
+privilege MODE [all] level N COMMAND
+username NAME ssh view VIEW
+username NAME view VIEW secret PASSWORD
+```
+
+MODE is `exec`, `configure`, `interface`, `router`, `vrf`, `vlan`, `route-map` or `line`. `no` in front of a
+line removes it; `no parser view NAME` is refused while a user or a superview refers to the view.
+
+```json
+"roles": {
+  "enable": [{"level": 7, "secret": "$6$..."}],
+  "views": [
+    {"name": "OPERATOR", "secret": "$6$...",
+     "commands": [{"mode": "exec", "action": "include", "all": true, "command": "show"}]},
+    {"name": "SHIFT", "superview": true, "views": ["OPERATOR"]}],
+  "privileges": [{"mode": "exec", "all": true, "level": 7, "command": "clear ip bgp"}]
+}
+```
 
 ## SSH server
 

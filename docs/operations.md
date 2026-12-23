@@ -198,6 +198,9 @@ see [system.md](system.md)) sees every tab, but the router refuses its changes w
 `Read-only (privilege N)` and disables its save buttons. `ip http access-class` limits
 which addresses reach the UI at all.
 
+**Parser views:** a login in a view (`username NAME view V ...`, or `cli-view-name` from a server) can only
+use `POST /api/cli/run`; the pages of the web UI stay empty for it ([roles.md](roles.md#automation-and-the-web-ui)).
+
 Security:
 - **A password is required**, on every address. The configuration keeps it as a
   SHA-512 crypt hash (`username admin secret $6$...`), as IOS keeps a `secret`: a
@@ -632,6 +635,23 @@ start and stop in FreeRADIUS's detail files, `clear users`); SSH CLI sessions wi
 exec authorization, a denied command, configuration lines authorized one by one and
 accounted; web logins through TACACS+; with the servers stopped, the local fallback and the
 `max-fail` lockout; and that removing AAA restores local logins. See [aaa.md](aaa.md).
+
+[lab/aaa/roles.sh](../lab/aaa/roles.sh) is a part of it: parser views and command levels
+([roles.md](roles.md)) with real logins. SSH users in a view of their own line, of TACACS+ and
+in one that does not exist; `enable`; configuration inside and outside the view; the same users
+going past the CLI program to the API socket with `curl`; and web logins that RADIUS puts into a
+view.
+
+## IP SLA lab
+
+`bash lab/sla/verify.sh`, or `bash lab/test.sh containers:sla`, runs two bgprouters with a
+plain Linux router between them in one privileged container ([policy-routing.md](policy-routing.md#ip-sla-operations)). It
+checks every operation over IPv4, IPv6 and in a VRF against the responder, which sits
+behind `input-policy drop`; jitter operations while the router between drops every fifth
+packet of one port in one direction, which must show as loss of that direction; signed and wrongly signed
+control messages; a responder limited to one VRF; and a reaction with its log line, SNMP
+notification (received by net-snmp), event manager applet and triggered operation. The
+one-way delay is checked only where the kernel says that its clock is synchronised.
 
 ## Configuration management lab
 
@@ -1293,6 +1313,10 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `firewall: nft: ... No such file or directory` at a reload | A rule names an object-group set the ruleset did not declare. This is a bug; the old ruleset stays in force. Report it with the configuration. |
 | A track object stays down; `show track N` names an `ip sla` operation whose return code is `Unknown` | The operation is not scheduled: add `ip sla schedule N life forever start-time now` (the IOS default is `start-time pending`). See [policy-routing.md](policy-routing.md#troubleshooting). |
 | `ip sla threshold occurred` (WARN, with `react`, `value` and the thresholds) | A [reaction](policy-routing.md#reactions) of an `ip sla` operation occurred; `ip sla threshold cleared` ends it. `show ip sla reaction-configuration` shows the state, `show ip sla statistics N details` the measurement. |
+| `cli: enable failed, wrong password` (WARN, with `user`, `from` and what was asked for) | Somebody gave a wrong password to `enable` or `enable view`. After three failures each further one doubles the wait, up to five minutes ([roles.md](roles.md#security)). `cli: enable` is a success |
+| A user in a parser view gets `% Invalid input` for a command that exists | The view does not have it. As root, `show parser view all` prints the lines and those that match no command. `include show ip route` does not cover `show ip route summary`: use `include all`. Configuration needs `commands exec include configure terminal` too |
+| A login is refused although the password is right, and the log names a view | The AAA server sent `cli-view-name` with a view that this router does not have |
+| Nobody can change the router any more | Views and `privilege` lines never apply to root: use the console, or `bgprouter cli` as root |
 | A UDP operation reports `No connection` | The responder did not open the port. `Latest error` names the reason, `show ip sla responder` on the other router counts refusals and authentication failures. See [policy-routing.md](policy-routing.md#troubleshooting). |
 | `show ip sla statistics` reports `Error` | The probe's socket could not be opened: its `vrf`, `source-interface` or `source-ip` does not exist on the router. The log line `ip sla return code changed` gives the reason. |
 | `show ip policy` shows `routed normally` for an entry, or packets ignore the policy | The state names why (track down, next hop not directly connected, interface down). Otherwise compare `ip rule` and `ip route show table 10000NN` with the marks in `nft list table inet bgprouter_pbr`; the log line `policy routing not fully installed` and the `%` line of `show ip policy` give kernel errors. See [policy-routing.md](policy-routing.md#troubleshooting-pbr). |

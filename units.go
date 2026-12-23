@@ -1324,6 +1324,12 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		start: func(c *Config) error { aaaRT.configure(c); return nil },
 		stop:  func() { aaaRT.configure(nil) }}
 	aaaUnit.update = func(_, c *Config) error { return aaaUnit.start(c) }
+	// parser views, privilege levels of commands and enable secrets (roles.go)
+	roles := &unit{name: "roles", class: classUpdate, spec: rolesSpec,
+		start: func(c *Config) error { roleRT.Store(compileRoles(c)); return nil },
+		stop:  func() { roleRT.Store(nil) }}
+	roles.update = func(_, c *Config) error { return roles.start(c) }
+	add(roles)
 	add(aaaUnit)
 
 	web := &unit{name: "web", class: classResource,

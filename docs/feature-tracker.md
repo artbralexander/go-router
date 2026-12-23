@@ -111,7 +111,7 @@ unchanged. The change that finishes a feature updates its row here.
 | 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | wave 2 |
 | MACsec with MKA | `macsec`, `mka policy` | wave 2 |
 | IPsec remote access (IKEv2 with EAP), crypto maps, CRL and OCSP | FlexVPN, `crypto map` | wave 2 |
-| Role-based CLI views, `privilege exec level`: check and complete | `parser view` | wave 2 |
+| [Role-based CLI views](roles.md), `privilege exec level`, `enable secret` | `parser view` | testing |
 | L2TPv3 and L2TP | `pseudowire-class`, `encapsulation l2tpv3` | wave 3 |
 | GETVPN | `crypto gdoi` | later |
 | SSL VPN (AnyConnect) | `webvpn` | no: closed client protocol; WireGuard and IKEv2 cover remote access |

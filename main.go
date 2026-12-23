@@ -30,28 +30,29 @@ type Router struct {
 	l3mdevSaved map[string]string           // l3mdev.go
 	inventory   func() ([]ifaceView, error) // optional inventory provider
 
-	started time.Time
-	cfg     *Config
-	mrib    *MainRIB
-	bgp     *BGP
-	ospf    *OSPF
-	ospf6   *OSPF6
-	isis    *ISIS
-	vrfIGPs map[string]*vrfIGP // IGP instances in VRFs (igp_vrf.go)
-	bfd     *BFD
-	pim     *PIM
-	pppoe   []*pppoeWorker
-	pppWake wakeSet // wakes the PPPoE default routes on interface events (pppoe_route.go)
-	lldp    *LLDP
-	tftp    atomic.Pointer[tftpServer] // services: read-only TFTP server (tftp.go)
-	slaResp atomic.Pointer[slaRespRun] // ip sla responder (sla_responder.go)
-	webBind atomic.Pointer[vrfBinder]  // the web UI's sockets (svc_vrf.go)
-	rstp    *RSTP
-	evpn    *EVPN
-	ldp     *LDP
-	l2vpn   *L2VPN
-	mfwd    *mplsFwd    // the label table and the forwarding backend
-	labels  *labelSpace // the one MPLS label space (label_alloc.go)
+	started    time.Time
+	cfg        *Config
+	mrib       *MainRIB
+	bgp        *BGP
+	ospf       *OSPF
+	ospf6      *OSPF6
+	isis       *ISIS
+	vrfIGPs    map[string]*vrfIGP // IGP instances in VRFs (igp_vrf.go)
+	bfd        *BFD
+	pim        *PIM
+	pppoe      []*pppoeWorker
+	pppWake    wakeSet // wakes the PPPoE default routes on interface events (pppoe_route.go)
+	lldp       *LLDP
+	tftp       atomic.Pointer[tftpServer]   // services: read-only TFTP server (tftp.go)
+	cliHandler atomic.Pointer[http.Handler] // what the API socket serves, for CLI sessions inside the daemon (cli_host.go)
+	slaResp    atomic.Pointer[slaRespRun]   // ip sla responder (sla_responder.go)
+	webBind    atomic.Pointer[vrfBinder]    // the web UI's sockets (svc_vrf.go)
+	rstp       *RSTP
+	evpn       *EVPN
+	ldp        *LDP
+	l2vpn      *L2VPN
+	mfwd       *mplsFwd    // the label table and the forwarding backend
+	labels     *labelSpace // the one MPLS label space (label_alloc.go)
 	// MPLS without LDP (mpls_bgp.go): the kernel forwards labelled packets,
 	// why not, the interfaces BGP's labelled packets arrive on, the VRFs' VPN
 	// labels, BGP's label table
@@ -270,7 +271,9 @@ func run(cfg *Config, cfgPath string, strict bool) (bool, error) {
 	// cancel first: components must see the end before they are waited for
 	defer func() { cancel(); r.stop() }()
 
-	api := &http.Server{Handler: withSystemAPI(r.webHandler(nil)), ConnContext: markAPISocketPeer, ReadHeaderTimeout: 10 * time.Second}
+	apiHandler := withSystemAPI(r.webHandler(nil))
+	r.cliHandler.Store(&apiHandler) // commands of CLI sessions inside the daemon (cli_host.go)
+	api := &http.Server{Handler: apiHandler, ConnContext: markAPISocketPeer, ReadHeaderTimeout: 10 * time.Second}
 	// The local API is what the CLI and health checks use, so it must listen.
 	ln, err := listenAPI(cfg.API)
 	if err != nil {
