@@ -707,6 +707,8 @@ server lab {
 }
 X
   hubra "$EAP" "group radius local" | fresh hub; import hub
+  # the image is made without the package scripts that give the files to the user radius
+  mkdir -p /var/run/radiusd; chown -R radius:radius $D /var/run/radiusd /var/log/radius
   ip netns exec srv radiusd -X >/tmp/radius.log 2>&1 & rad=$!
   sleep 2; kill -0 $rad 2>/dev/null || bad "FreeRADIUS starts" "$(tail -5 /tmp/radius.log)"
   SECRET='eap-c { id = carol
@@ -717,7 +719,8 @@ X
   check "traffic" ns pc1 ping -c1 -W1 10.1.0.2
   give pc2 phone; pc pc2 "auth = eap-tls
       certs = own.pem
-      id = phone.example.com"
+      id = phone.example.com
+      aaa_id = rad.example.com"
   check "EAP-TLS through the RADIUS server" dial pc2
   check "traffic" ns pc2 ping -c1 -W1 10.1.0.2
   wait_for 80 "Session-Timeout ends a session" sh -c "! xs hub show crypto session | grep -q 'User: carol'"

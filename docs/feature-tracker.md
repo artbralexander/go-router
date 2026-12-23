@@ -107,12 +107,12 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on GRE and mGRE | ipsec-gre: code, unit and kernel tests done, lab to come |
+| IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on GRE and mGRE | testing: branch ipsec-gre, unit tests and VM lab pass |
 | Policing of traffic to the router | `control-plane`, `service-policy input` | wave 2 |
 | 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | wave 2 |
 | MACsec with MKA | `macsec`, `mka policy` | wave 2 |
-| CRL and OCSP | `revocation-check` | ipsec-gre: code and unit tests done, lab to come |
-| IPsec remote access (IKEv2 with EAP) | FlexVPN | ipsec-gre: code and unit tests done, lab to come |
+| CRL and OCSP | `revocation-check` | testing: branch ipsec-gre, unit tests and VM lab pass |
+| IPsec remote access (IKEv2 with EAP) | FlexVPN | testing: branch ipsec-gre, unit tests and VM lab pass |
 | Crypto maps (policy-based IPsec) | `crypto map` | wave 2 |
 | Role-based CLI views, `privilege exec level`: check and complete | `parser view` | wave 2 |
 | L2TPv3 and L2TP | `pseudowire-class`, `encapsulation l2tpv3` | wave 3 |

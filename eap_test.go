@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -84,13 +85,13 @@ func msVSA(typ byte, v []byte) radiusAttr {
 }
 
 // eapRadiusServer is a RADIUS server that speaks EAP-MSCHAPv2.
-func eapRadiusServer(t *testing.T, secret string, edit func(code byte, attrs []radiusAttr) []radiusAttr) (netip.AddrPort, *int) {
+func eapRadiusServer(t *testing.T, secret string, edit func(code byte, attrs []radiusAttr) []radiusAttr) (netip.AddrPort, *atomic.Int32) {
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Skip(err)
 	}
 	t.Cleanup(func() { pc.Close() })
-	convs, asked := map[string]*eapLocal{}, new(int)
+	convs, asked := map[string]*eapLocal{}, new(atomic.Int32)
 	go func() {
 		buf := make([]byte, 4096)
 		for {
@@ -124,7 +125,7 @@ func eapRadiusServer(t *testing.T, secret string, edit func(code byte, attrs []r
 				state = []byte(fmt.Sprint("state", len(convs)))
 				m = newEAPLocal("radius", func(u string) (string, bool) { return "wonderland", u == "alice" })
 				convs[string(state)] = m
-				*asked++
+				asked.Add(1)
 			}
 			r, err := m.step(context.Background(), in, raw)
 			if err != nil {
@@ -209,8 +210,8 @@ func TestEAPRadius(t *testing.T) {
 	if !r.OK || !bytes.Equal(r.MSK, msk) || r.User != "alice@example.com" || r.Limit != 600*time.Second {
 		t.Fatalf("%+v, the client has %x", r, []byte(msk))
 	}
-	if *asked != 1 {
-		t.Errorf("%d conversations", *asked)
+	if n := asked.Load(); n != 1 {
+		t.Errorf("%d conversations", n)
 	}
 	// a refusal is final, also with a further method that would accept
 	if r, _ := eapAsk(t, eapRadiusConv(at, "group G,local"), "local", "secret"); r.OK || r.Err == nil {

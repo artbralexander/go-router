@@ -435,13 +435,29 @@ connections {
   office {
     remote_addrs = vpn.example.com
     vips = 0.0.0.0, ::
-    local { auth = eap-mschapv2; eap_id = alice }
-    remote { auth = pubkey; id = vpn.example.com }
+    local {
+      auth = eap-mschapv2
+      eap_id = alice
+    }
+    remote {
+      auth = pubkey
+      id = vpn.example.com
+    }
     children { office { remote_ts = 10.1.0.0/16, 2001:db8:1::/48 } }
   }
 }
-secrets { eap-alice { id = alice; secret = "SECRET" } }
+secrets {
+  eap-alice {
+    id = alice
+    secret = "SECRET"
+  }
+}
 ```
+
+For EAP-TLS through a RADIUS server: `auth = eap-tls`, `certs = own.pem`, and `aaa_id =
+radius.example.com`, the name in the **RADIUS server's** certificate. Without `aaa_id`
+strongSwan expects the VPN router's name there and ends the TLS handshake (FreeRADIUS logs
+`fatal access_denied`).
 
 Windows offers only weak algorithms unless told otherwise, and they are refused here:
 `Set-VpnConnectionIPsecConfiguration -EncryptionMethod GCMAES256 -IntegrityCheckMethod

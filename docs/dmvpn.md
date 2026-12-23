@@ -212,6 +212,15 @@ implemented.
   (`ip route 10.255.0.0/24 gre1`): nhrpd answers a resolution request only when its
   route back to the requester ends at an NHRP cache entry, and an interface route
   without a gateway never does, so FRR silently drops the requests the hub forwards.
+- **FRR nhrpd with strongSwan** (`tunnel protection vici profile NAME` in FRR, a connection
+  of that name in `swanctl.conf` with a `mode = transport` child whose selectors are
+  `dynamic[gre]`): tested with FRR 10.2.1 and strongSwan 5.9.14 as a spoke, including SAs
+  and shortcuts between it and a bgprouter spoke (section `frr` of `lab/ipsec/vpn.sh`,
+  without `ip nhrp authentication`). FRR's `tunnel source IF`, which it needs for this,
+  configures the GRE device again **without its key** and leaves it down. With a `tunnel
+  key` on the bgprouter side, set it again after nhrpd has started:
+  `ip link set gre1 type gre key 42 ttl 64 local ADDRESS; ip link set gre1 up`, then the
+  routes over it.
 
 ## Operation
 
