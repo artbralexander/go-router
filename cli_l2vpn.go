@@ -191,7 +191,7 @@ func (c *cliCtx) pwDetail(p L2VPNPWStatus) {
 		fmt.Fprintf(o, "    PW type: %s\n", p.Type)
 	} else {
 		fmt.Fprintf(o, "    PW type: local %s, remote %s\n", p.Type, orDash(p.RemoteType))
-		fmt.Fprintf(o, "    Control word: %s\n", onOff(p.CW))
+		fmt.Fprintf(o, "    Control word: %s\n", map[bool]string{true: "on", false: "off"}[p.CW])
 	}
 	if p.RemoteDesc != "" {
 		fmt.Fprintf(o, "    Remote interface description: %s\n", p.RemoteDesc)
