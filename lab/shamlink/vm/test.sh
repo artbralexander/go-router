@@ -303,8 +303,8 @@ for r in pe1 pe2; do
     "area 0 sham-link 2001:db8:83::$i 2001:db8:83::$q hello-interval 1 dead-interval 4" \
     "router bgp 65000" "address-family ipv4 vrf red" "redistribute ospf6" | grep '%'
 done
-wait_for 40 "both ends: Full" "gcli pe1 'show ospfv3 vrf red ipv4 sham-links' | grep 'Adjacency State FULL' && gcli pe2 'show ospfv3 vrf red ipv4 sham-links' | grep 'Adjacency State FULL'"
-wait_for 30 "pe1: pe2's IPv4 loopback is an OSPFv3 route" "gapi pe1 '/api/routes?vrf=red' | jq -e '.[] | select(.prefix == \"10.85.0.2/32\" and .protocol == \"ospf6\")'"
+wait_for 40 "both ends: Full" "gcli pe1 'show ospfv3 ipv4 vrf red sham-links' | grep 'Adjacency State FULL' && gcli pe2 'show ospfv3 ipv4 vrf red sham-links' | grep 'Adjacency State FULL'"
+wait_for 30 "pe1: pe2's IPv4 loopback is reached over it" "gcli pe1 'show ospfv3 ipv4 vrf red sham-links' | grep '^1 prefix.*reached over sham links'"
 wait_for 20 "and the VPN carries it" "ns pe1 ip vrf exec red ping -c2 -W1 -I 10.85.0.1 10.85.0.2 || ns pe1 ping -c2 -W1 -I red 10.85.0.2"
 check "the IPv6 instance's sham link is not disturbed" "sham6 pe1 | grep FULL"
 for r in pe1 pe2; do
