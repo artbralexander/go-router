@@ -617,6 +617,16 @@ a common subnet and without IPv4, a graceful restart under traffic, clean remova
 routes left when the IPv4 family is removed from the configuration during a graceful stop.
 `HOLD=1` keeps the container (`qa-ospf6af`).
 
+## OSPFv3 options lab
+
+`bash lab/ospf6parity/verify.sh` (about 6 minutes, in your private Docker daemon after the lab
+image is built; suite `interop:ospf6parity`) runs go-router, FRR and BIRD 2 in namespaces of one container. It
+checks in their databases and routing tables, and with traffic: summaries, NSSA options and
+ranges, filter lists, distribute lists, prefix suppression, point-to-multipoint with FRR and
+BIRD, NBMA with BIRD, a virtual link to BIRD through an FRR transit router, key chains, clearing
+one neighbor, and that no change loses an adjacency. `HOLD=1` keeps the container
+(`qa-ospf6parity`).
+
 ## OSPF areas lab
 
 `bash lab/ospfareas/verify.sh` (about 5 minutes, in your private Docker daemon after the lab
@@ -1556,6 +1566,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Routes redistributed inside an OSPFv3 NSSA do not leave the area | On the ASBR, `show ipv6 interface`: a global address on an interface of the area | Without a global address the type 7 LSA has no forwarding address, and border routers do not translate it. Give a loopback in the area one. |
 | Log line `LSP is larger than the interface can send` | `lsp-mtu` (default 1492) of the router named in `lsp`, and the interface's MTU | Set `lsp-mtu` to at most the smallest link MTU minus 3 on every IS-IS router. Until then the neighbor misses the routes in that LSP. |
 | `ospfv3 N ipv4 area A` is configured, and no neighbor appears | `show ospfv3 ipv4 interface IF` must list the interface; `debug ipv6 ospf` names what is dropped | The interface needs IPv6 (a link-local address, `show ipv6 interface IF`), and the neighbor an IPv4 address family with the same instance ID (64 unless set). FRR has none. A router that uses instance 64 for plain OSPFv3 does not set the AF-bit and is ignored. |
+| An OSPFv3 virtual link stays down | `show ipv6 ospf virtual-links` gives the reason; `show ipv6 ospf database detail adv-router PEER` must show a /128 with `LA` in the transit area | `not reachable through the transit area`: no path inside that area. `no global address`: give this router one on an interface in the transit area. `announces no address`: the far end has no `virtual-link` with our router ID, or no global address there. Up without a neighbor: the timers or keys differ. |
+| Routes from an OSPFv3 NSSA vanish elsewhere after `filter-list` or `prefix-suppression` | `show ipv6 route ADDRESS` for the forwarding address (`show ipv6 ospf database detail`) | The forwarding address must be reachable (RFC 5340 4.8.5). Permit it, or set `area N nssa translate type7 suppress-fa` on the border router. |
 | OSPFv3 IPv4 neighbor Full, but the other router does not install our routes | `show ip interface brief`: an IPv4 address on the link | Our link LSA has no next hop for it then. Give the interface an address, or `ip unnumbered`. |
 | `show ip route` has a prefix through OSPF, although OSPFv3 has it with a lower metric | `show ip route PREFIX` | OSPFv2 wins at the same distance: set `distance` in the OSPFv3 address family below 110, or under `router ospf` above it. |
 | OSPF neighbor stuck with `dbd mtu mismatch` | The two ends of the link have different MTUs (`ours=` is the MTU the router uses now, `theirs=` the neighbor's). Set the same `mtu` on both. On the Cisco side OSPF uses `ip mtu`, which can differ from `mtu`. Where they must differ (a configuration from VyOS or FRR with `mtu-ignore`), set `ip ospf mtu-ignore` / `ipv6 ospf mtu-ignore` on the interface: one end is enough, because the router then advertises MTU 0. After an `mtu` change the log shows `interface MTU changed` within 2 seconds; before this release OSPF kept the MTU it started with until the interface left OSPF and came back. |

@@ -73,7 +73,7 @@ have unit tests only.
 | Virtual links | `area A virtual-link R` with timers and authentication | the same | partial: no key chain on a virtual link, default instance only |
 | ABR types | `ospf abr-type cisco\|ibm\|shortcut\|standard` | behaves as `cisco` | no |
 | RFC 1583 preference | `ospf rfc1583compatibility` | RFC 2328 rules | no |
-| Redistribution | `redistribute P [metric] [metric-type] [route-map]` | the same | partial: no `table N`, no `default-metric`, no `distribute-list out` (use a route-map) |
+| Redistribution | `redistribute P [metric] [metric-type] [route-map]` | the same | partial: no `table N`; `default-metric N` and `distribute-list prefix NAME in\|out` as on IOS |
 | Default route | `default-information originate [always] [metric] [metric-type] [route-map]` | the same | yes |
 | Forwarding address in own type 5 LSAs | set when the next hop is on an OSPF network | always 0.0.0.0 | partial: traffic may take one extra hop through this router |
 | Distances | `distance N`, `distance ospf ...` | the same | yes |
@@ -89,7 +89,7 @@ have unit tests only.
 | Segment routing (MPLS) | `segment-routing ...` | - | no |
 | Fast reroute | `fast-reroute ti-lfa [node-protection]` | - | no |
 | Restarting neighbors by hand | `clear ip ospf process\|neighbor` | `clear ip ospf process\|neighbor` | yes |
-| Logging adjacency changes | `log-adjacency-changes [detail]` | always logged | yes |
+| Logging adjacency changes | `log-adjacency-changes [detail]` | the same; every change without the line | yes |
 | Show: process, neighbors, interfaces, database, routes | `show ip ospf ...` | the same, with LSA contents, `border-routers`, `summary-address`, `virtual-links` | partial: no `reachable-routers`; JSON through `/api/ospf` |
 | Debugging | `debug ospf packet\|nsm\|lsa\|...` | `debug ip ospf` | partial: one topic |
 | Socket buffers, `write-multiplier`, `proactive-arp`, `socket-per-interface` | yes | - | not planned: they tune how ospfd is built |
@@ -105,27 +105,28 @@ have unit tests only.
 | Interface activation | `ipv6 ospf6 area A` | `ipv6 ospf N area A` | yes |
 | Instance ID | `ipv6 ospf6 instance-id` | `ipv6 ospf N area A instance I` | yes |
 | Address families (RFC 5838), OSPFv3 for IPv4 | - | `router ospfv3 N`, `address-family ipv4\|ipv6 unicast [vrf NAME]` | more than FRR; [configuration](configuration.md#ospfv3-address-families) |
-| Network types | broadcast, point-to-point, point-to-multipoint | broadcast, point-to-point | partial: no point-to-multipoint and none of its options |
-| Configured neighbors | `ipv6 ospf6 neighbor X` | - | no |
+| Network types | broadcast, point-to-point, point-to-multipoint | broadcast, point-to-point, point-to-multipoint [non-broadcast], non-broadcast | yes (NBMA is more than FRR) |
+| Configured neighbors | `ipv6 ospf6 neighbor X` | `ipv6 ospf neighbor X [priority\|poll-interval\|cost]` | yes |
 | Hello, dead interval, cost, priority, MTU check, reference bandwidth | `ipv6 ospf6 ...` | `ipv6 ospf ...` | yes |
-| Retransmit interval, transmit delay, `ifmtu` | yes | - | no |
-| Prefixes to advertise | `advertise-prefix-list` | - | no |
-| Authentication trailer | HMAC-SHA, MD5, `keychain` | HMAC-SHA-1/256/384/512, key chains with `router ospfv3` | partial: no key chain for `ipv6 ospf`, no MD5 |
-| Stub, NSSA and totally stubby areas | yes | the same | partial: no metric or type for the NSSA default, no `nssa range` |
-| Area ranges | `area A range P [cost\|not-advertise]` | the same | partial: no discard route |
-| Summarising externals | `summary-address` | - | no |
-| Inter-area filters | `filter-list`, `export-list`, `import-list` | - | no |
-| Virtual links | not implemented | - | no (IOS has them) |
-| PE-CE in VRFs (RFC 6565), sham links | - | `domain-id`, `capability vrf-lite`, `area A sham-link SRC DST ...` | yes (more than FRR) |
-| Redistribution, default route | yes | the same | partial: no `table N` |
+| Retransmit interval, transmit delay, `ifmtu` | yes | `retransmit-interval`, `transmit-delay`; the MTU is the interface's | yes |
+| Prefix suppression, LSAs kept from a neighbor | - | `prefix-suppression`, `database-filter all out` | more than FRR |
+| Prefixes to advertise | `advertise-prefix-list` | `prefix-suppression` | partial: all of an interface or none |
+| Authentication trailer | HMAC-SHA, MD5, `keychain` | HMAC-SHA-1/256/384/512, key chains; `area A authentication key-chain` with `router ospfv3` | partial: no MD5 |
+| Stub, NSSA and totally stubby areas | yes | the same | yes, with the NSSA options and ranges of OSPFv2 |
+| Area ranges | `area A range P [cost\|not-advertise]` | the same | yes; the discard route is opt-in (`discard-route internal`) |
+| Summarising externals | `summary-address` | `summary-prefix P [not-advertise\|tag]` | partial: no `aggregation timer` |
+| Inter-area filters | `filter-list`, `export-list`, `import-list` | `filter-list prefix` | partial: no access-list forms |
+| Virtual links | not implemented | `area A virtual-link R` with timers and authentication | yes (more than FRR) |
+| PE-CE in VRFs (RFC 6565), sham links | - | `domain-id`, `capability vrf-lite`, `area A sham-link SRC DST ...`, for IPv4 and IPv6 | yes (more than FRR) |
+| Redistribution, default route | yes | the same, with `default-metric` and `distribute-list prefix-list` | partial: no `table N` |
 | Route tags | yes | yes | yes |
 | Distances, throttling | yes | the same | yes |
 | Multipath | `maximum-paths N` | `maximum-paths N`, default 8, up to 32 | yes |
 | Stub router | `stub-router administrative` (R-bit) | `max-metric router-lsa`; the R-bit of others is honoured | partial: cannot clear its own R-bit |
 | Graceful restart, helper | as OSPFv2 | as OSPFv2 | yes |
 | BFD | `ipv6 ospf6 bfd [profile]` | `ipv6 ospf bfd` | partial: no profile per interface |
-| Clearing | `clear ipv6 ospf6 process\|interface` | `clear ospfv3 process\|force-spf\|redistribution` | partial: not per interface |
-| Show | `show ipv6 ospf6 ...` | `show ipv6 ospf ...` | partial: neighbor detail through `show ospfv3 neighbor detail`; no LSA contents, SPF tree, border routers or route types; JSON through `/api/ospf6` |
+| Clearing | `clear ipv6 ospf6 process\|interface` | `clear ospfv3` and `clear ipv6 ospf`: `process\|force-spf\|redistribution\|neighbor [ID\|IF]` | yes |
+| Show | `show ipv6 ospf6 ...` | `show ipv6 ospf ...` | partial: no SPF tree or route types; LSA contents with `database detail`, `border-routers`, `summary-prefix`, `virtual-links`; JSON through `/api/ospf6` |
 
 ## IS-IS
 
@@ -168,10 +169,10 @@ have unit tests only.
 - **Commands.** `ip ospf N area A` and `ipv6 ospf`, not `ospf6`, as on IOS.
 - **An NSSA border router injects a type 7 default** (type 3 with `no-summary`). IOS and
   FRR do so only with `default-information-originate`; existing networks rely on it.
-  `area A nssa no-default-information` (OSPFv2) turns it off.
+  `area A nssa no-default-information` turns it off.
 - **Discard routes.** IOS and FRR install a Null0 route for an area range. bgprouter does so
   only with `discard-route internal`, so that running routers do not change; for the newer
-  `summary-address` and `nssa range` it is on by default, as on IOS.
+  `summary-address` (`summary-prefix`) and `nssa range` it is on by default, as on IOS.
 - **An OSPFv3 border router needs no backbone.** A router with interfaces in two areas
   summarises between them even if neither is area 0, as FRR's `ospf6d` does; IOS does not.
   OSPFv2 needs the backbone, as IOS and FRR do (`cisco` ABR type).
