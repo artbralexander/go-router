@@ -123,6 +123,13 @@ The code is in [bgp.go](../bgp.go) (sessions), [bgp_rib.go](../bgp_rib.go) (RIB)
   the neighbor is `passive`. A connection collision is resolved by router ID; with
   equal router IDs, the connection opened by the side with the higher AS is kept
   (RFC 6286).
+- **Connections to another address than `update-source`:** a neighbor that connects to
+  another address of this router is accepted, because it may know only that one. As soon as
+  a connection with the `update-source` address opens, it takes over, and later connections
+  to other addresses are refused. The log says `session replaced by one with the
+  update-source address`, once. This matters when a neighbor has lines for two of our
+  addresses, and in a VRF: the kernel also accepts connections there to the default
+  table's addresses.
 - **Router ID:** an OPEN with the router's own ID is refused from an iBGP or
   confederation neighbor (`Bad BGP Identifier`). An eBGP neighbor may have the same ID
   (RFC 6286).
