@@ -296,7 +296,7 @@ var overwriteRules = []struct{ match, why string }{
 	{`address-family ipv4 (unicast|vrf X1) / redistribute \S+ route-map \S+ // .*address-family ipv6`, "known bug: the route-map of redistribute is not kept per address family"},
 	{`address-family ipv4 vrf X1 / neighbor \S+ (maximum-prefix|addpath-limit|advertise-map|default-originate) .* // .*address-family ipv6 vrf X1`, "known bug: in a VRF this is not kept per address family"},
 	// one session per neighbor address and VRF, whatever families it carries
-	{`address-family ipv4 vrf X1 / neighbor \S+ (remote-as|local-as|password|port|timers|ebgp-multihop|ttl-security|update-source|next-hop-ipv6|bfd|fall-over) .* // .*address-family ipv6 vrf X1`, "a setting of the session, which both families share"},
+	{`address-family ipv4 vrf X1 / neighbor \S+ (remote-as|local-as|password|port|timers|ebgp-multihop|ttl-security|update-source|next-hop-ipv6|bfd|fall-over|slow-peer) .* // .*address-family ipv6 vrf X1`, "a setting of the session, which both families share"},
 	// one line with options: the second form replaces the first
 	{` / storm-control (broadcast level .* // .* / storm-control broadcast|multicast level .* // .* / storm-control multicast|unicast level .* // .* / storm-control unicast) level `, "one level per kind of traffic"},
 	{` / area \S+ nssa default-information-originate .* // .* / area \S+ nssa default-information-originate`, "one line"},

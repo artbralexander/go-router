@@ -107,6 +107,14 @@ type BGP struct {
 	// one set per few prefixes. Entries are weak so unused sets are freed.
 	attrIntern map[string]weak.Pointer[pathAttrs]
 	internAdds int
+
+	slowKick chan struct{} // a session's output queue has drained (bgp_slowpeer.go)
+	// vrfRIBs lists the VRFs' RIBs for the default instance; ownRD tells a VRF instance
+	// its route distinguishers; onVPNBackup is onVPN for backup paths (bgp_pic.go,
+	// bgp_bestext.go)
+	vrfRIBs     atomic.Pointer[func() []*MainRIB]
+	ownRD       func(routeDist) bool
+	onVPNBackup func(n nlri, backup *bgpPath)
 }
 
 func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
@@ -119,6 +127,7 @@ func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
 		networks:   map[netip.Prefix]bool{},
 		redist:     map[netip.Prefix]Route{},
 		redistKick: make(chan struct{}, 1),
+		slowKick:   make(chan struct{}, 1),
 		netRM:      map[netip.Prefix]string{},
 		nhTrack:    mrib != nil,
 	}
@@ -247,6 +256,8 @@ func (b *BGP) Run(ctx context.Context) error {
 		}
 		go b.redistLoop(ctx)
 		go b.nextHopLoop(ctx)
+		go b.slowLoop(ctx) // bgp_slowpeer.go
+		go b.fibLoop(ctx)  // bgp_fibpending.go
 		if b.listenVia != nil {
 			go b.retryKeys(ctx)
 			b.listenVRF(ctx)
@@ -273,6 +284,8 @@ func (b *BGP) Run(ctx context.Context) error {
 	}
 	go b.redistLoop(ctx)
 	go b.nextHopLoop(ctx)
+	go b.slowLoop(ctx) // bgp_slowpeer.go
+	go b.fibLoop(ctx)  // bgp_fibpending.go
 	go b.retryKeys(ctx)
 	b.serve(ctx, &b.lis, ln, b.findPeer)
 	return nil
@@ -422,6 +435,7 @@ type Peer struct {
 	flaps      int // consecutive short-lived sessions, for oscillation damping
 	lastError  string
 	removed    atomic.Bool // de-configured: keep nothing of it
+	dead       atomic.Bool // BFD says it is gone: its routes do not forward (bgp_pic.go)
 	msgIn      atomic.Uint64
 	msgOut     atomic.Uint64
 	malformed  atomic.Uint64      // UPDATEs whose routes were treated as withdrawn (RFC 7606)
@@ -452,6 +466,7 @@ func (p *Peer) remoteAS() uint32 {
 
 // bfdReset is told of the neighbor's BFD state; Down resets the session.
 func (p *Peer) bfdReset(up bool) {
+	p.peerDead(!up) // bgp_pic.go
 	if up {
 		return
 	}
@@ -979,14 +994,23 @@ type session struct {
 	eorOwed        bool                        // End-of-RIB kept back while the restart defers; guarded by BGP.mu
 	endNotif       atomic.Pointer[notifyError] // the NOTIFICATION that ended the session, sent or received
 
-	writeMu   sync.Mutex
-	qmu       sync.Mutex
-	queue     [][]byte
-	qbytes    int  // bytes in queue; guarded by qmu
-	qfull     bool // the queue overflowed and the session is being reset; guarded by qmu
-	qsig      chan struct{}
-	done      chan struct{}
-	closeOnce sync.Once
+	writeMu sync.Mutex
+	qmu     sync.Mutex
+	queue   [][]byte
+	qbytes  int  // bytes in queue; guarded by qmu
+	qfull   bool // the queue overflowed and the session is being reset; guarded by qmu
+	// when each message of queue was put in, and what the writer has taken but not yet
+	// written (bgp_slowpeer.go); guarded by qmu
+	qat               []time.Time
+	qwAt              time.Time
+	qwriting, qwbytes int
+	slow              slowState // guarded by BGP.mu
+	orf               orfState  // bgp_orf.go; guarded by BGP.mu
+	speed             uint32    // of the link, read once (bgp_linkbw.go); guarded by BGP.mu
+	speedRead         bool
+	qsig              chan struct{}
+	done              chan struct{}
+	closeOnce         sync.Once
 
 	nrecv  int  // paths received from the peer, for maximum-prefix; guarded by BGP.mu
 	maxHit bool // maximum-prefix already tripped
@@ -1061,7 +1085,10 @@ func (s *session) enqueue(b []byte) {
 		go s.abort(notif(6, 8)) // Cease, Out of Resources
 		return
 	}
-	s.queue = append(s.queue, b)
+	if len(s.queue) == 0 {
+		s.qat = nil
+	}
+	s.queue, s.qat = append(s.queue, b), append(s.qat, time.Now())
 	s.qbytes += len(b)
 	s.qmu.Unlock()
 	select {
@@ -1134,6 +1161,7 @@ func (s *session) run() error {
 		b.llgrOpen(open, s.peer.families) // bgp_llgr.go
 	}
 	open.Roles = roleCapability(s.peer.role()) // bgp_role.go
+	open.ORF = s.peer.orfCaps()                // bgp_orf.go
 	sentOpen := encodeOpen(open)
 	if err := s.write(sentOpen); err != nil {
 		return err
@@ -1205,6 +1233,7 @@ func (s *session) run() error {
 		return s.fail(notif(2, 7))
 	}
 	s.negotiateAddPath(open.AddPath, o.AddPath)
+	s.negotiateORF(open.ORF, decodeORFCap(o.Caps[capORF]))
 	s.extNH = open.ExtNextHop && offersExtNextHop(o.Caps[capExtNextHop])
 	if s.peer.unnum != nil && !s.extNH && s.families[famIPv4] && !s.local4.IsValid() {
 		b.log.Warn("the neighbor does not offer extended next hops (RFC 8950) and the link has no IPv4 address: no IPv4 routes are sent to it", "peer", s.peer.name())
@@ -1257,6 +1286,7 @@ func (s *session) run() error {
 		"hold", s.hold, "as4", s.as4, "families", fams)
 
 	go s.writer()
+	p.peerDead(false)
 	b.sessionUp(s)
 
 	for {
@@ -1310,15 +1340,13 @@ func (s *session) writer() {
 				return
 			}
 		case <-s.qsig:
-			s.qmu.Lock()
-			q := s.queue
-			s.queue, s.qbytes = nil, 0
-			s.qmu.Unlock()
-			for _, m := range q {
+			q, at := s.takeQueue() // bgp_slowpeer.go
+			for i, m := range q {
 				if err := s.write(m); err != nil {
 					s.close()
 					return
 				}
+				s.written(q, at, i)
 			}
 		}
 	}
@@ -1435,6 +1463,9 @@ func (b *BGP) ApplyPolicy(cfg *BGPConfig, pol *routePolicy) {
 			continue
 		}
 		b.softReset(s, n)
+	}
+	if b.cfg.tableMapped() { // bgp_ribpolicy.go
+		b.syncRIBRoutes()
 	}
 	// re-originate with the new network/redistribute route-maps
 	for p := range b.networks {

@@ -164,7 +164,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | Multicast | `show ip pim neighbor \| interface \| rp mapping \| rp-hash GROUP \| bsr-router \| assert`, `show ip mroute [GROUP]`, `show ip igmp groups [detail] \| interface`; `vrf NAME` after the first word for a VRF |
 | WireGuard mesh | `show wireguard mesh [paths \| sites]` |
 | Access and DHCPv6 | `show pppoe`, `show ipv6 dhcp binding`, `show ipv6 dhcp statistics`, `show ipv6 local pool`, `show ipv6 dhcp relay binding` |
-| Actions | `clear ip bgp (* \| ADDR \| IFNAME) [soft [in \| out] \| in \| out]`, `configure terminal` |
+| Actions | `clear ip bgp (* \| ADDR \| IFNAME) [soft [in \| out] \| in [prefix-filter] \| out \| slow]`, `configure terminal` |
 
 Every `show` command is listed in the [CLI and API reference](cli-reference.md), which a test keeps
 complete. [configuration.md](configuration.md) covers configuration mode.
@@ -1155,6 +1155,18 @@ that restarts or changes its address, a third router on the link, configuration 
 that leave the other sessions alone, and that a plain host on such a link gets no default
 route. `KEEP=1` leaves the containers up. `lab/vpp/verify.sh` has the check on VPP.
 
+## BGP options lab
+
+`bash lab/bgpextras/verify.sh` (in the private daemon, after `docker compose build`; about
+10 minutes) runs [backup paths](routing.md#backup-paths-pic) and the sections after it against
+three FRR 10.2.1 routers: outbound route filtering both ways, `table-map`, `backdoor`,
+`unsuppress-map`, AIGP both ways, best external, link bandwidth weights in the kernel,
+`suppress-fib-pending` with a route the kernel refuses, and a neighbor that stops reading. It
+measures the longest outage of 16 flows spread over 20000 prefixes (`PREFIXES=N`), when the
+router's own link goes down and when BFD reports the neighbor, with and without
+`bgp additional-paths install`; the times are printed on the lines with `----`. `KEEP=1` leaves
+the containers up.
+
 ## BGP keys lab
 
 `bash lab/bgp-keys/verify.sh` (in the private daemon, after `docker compose build`; about 6
@@ -1824,6 +1836,20 @@ directions when the session goes down. See
 | A family shows `NoNeg` in `show bgp all summary` | `Address families configured` and `negotiated` in `show ip bgp neighbors X` | The peer did not activate the family: activate it there too. |
 | An IPv6 neighbor also negotiates IPv4 unicast | `show running-config` under `address-family ipv4 unicast` | As on IOS, every neighbor is active in IPv4 unicast by default: add `no neighbor X activate` there, or `no bgp default ipv4-unicast`. |
 | A hand-written configuration gives a neighbor IPv6 unicast it does not activate | The configuration lacks the `bgp default ipv4-unicast` line, so it is read as written for earlier versions | Add `bgp default ipv4-unicast` (or `no ...`) under `router bgp`. |
+
+### BGP backup paths, filters and slow peers
+
+| Symptom | Check | Action |
+|---|---|---|
+| No `Backup via` in `show ip route PREFIX` | `show ip bgp PREFIX`: a second usable path (`*`) with another next hop | A route reflector sends only its best path: use ADD-PATH or best external there. A second path with the same next hop is no backup. |
+| Traffic stops for the hold time although a backup is installed | Log: `backup paths: forwarding changed` is missing | Nobody noticed the failure. Configure BFD with the neighbor. |
+| Packets loop for a moment after a switch | The backup router's route for the prefix | It still points here. It must prefer its own exit, or learn of the failure too. |
+| ORF is configured but nothing is filtered | `show ip bgp neighbors X`: `Outbound route filter` negotiated? | One side must `send`, the other `receive`. The sender needs an inbound prefix-list in that family. |
+| Routes come 30 seconds late; log `no outbound route filter received` | The neighbor said that it sends a filter and did not | Fix the neighbor, or remove `receive`. |
+| Log `outbound route filter ignored` | The error in the line | The neighbor sent a list that is malformed or longer than 50000 entries. |
+| Log `slow peer detected` | `show ip bgp summary slow`; load and path of the neighbor | The neighbor or the way to it is too slow. `split-update-group dynamic` keeps the queue short meanwhile. |
+| A route is not advertised, `Not advertised: installation in the forwarding table failed` | Log `fib install failed` | The kernel or VPP refuses the route, usually for its next hop. It is advertised when a retry succeeds. |
+| An AIGP metric does not arrive | `neighbor X aigp` on **both** sides, in the same family | It is dropped without a message where it is not enabled. |
 
 ### BGP graceful restart
 

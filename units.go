@@ -570,7 +570,7 @@ func (r *Router) units(old, target *Config) []*unit {
 		start: func(*Config) error {
 			if r.st.stops["link-monitor"] == nil {
 				r.launch("link-monitor", "link-monitor", func(ctx context.Context) error {
-					runIfStats(ctx, r.allInterfaceViews, r.linkDown)
+					runIfStats(ctx, r.allInterfaceViews, r.linkChanged)
 					return nil
 				})
 			}
