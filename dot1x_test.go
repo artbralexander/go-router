@@ -1,10 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -1341,5 +1344,113 @@ func TestDot1xStatus(t *testing.T) {
 	st := r.d.status()
 	if len(st.Ports) != 1 || len(st.Ports[0].Sessions) != 1 || !st.Ports[0].Sessions[0].Authorized || st.Ports[0].VLAN != 40 {
 		t.Fatalf("%+v", st)
+	}
+}
+
+// The layer 2 unit keeps a port down that is not closed yet, and gives a closed one the
+// VLAN of its host.
+func TestDot1xLayer2(t *testing.T) {
+	r := newDot1xRig(t, mabPort+"interface eth2\n switchport mode access\n switchport access vlan 10\n switchport voice vlan 20\n")
+	old := dot1xRT
+	dot1xRT = r.d
+	defer func() { dot1xRT = old }()
+	r.server = func(q dot1xAsk) dot1xAnswer {
+		return dot1xAnswer{Code: radAccessAccept, Server: "radius/R", Grant: dot1xGrant{VLAN: "30"}}
+	}
+	vlans := func(port string) map[int]vlanFlags {
+		v, err := desiredVLANs(dot1xOverlay(r.c).L2.port(port))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if v := vlans("eth1"); len(v) != 1 || !v[40].PVID {
+		t.Fatalf("before: %v", v)
+	}
+	r.frame("eth1", mac1x(1), 0)
+	r.pass(time.Second)
+	if v := vlans("eth1"); len(v) != 1 || !v[30].PVID || !v[30].Untagged {
+		t.Fatalf("after: %v", v)
+	}
+	if r.c.L2.port("eth1").AccessVLAN != 40 {
+		t.Fatal("the overlay changed the configuration")
+	}
+	if v := vlans("eth2"); len(v) != 2 || !v[10].Untagged || v[20] != (vlanFlags{}) || v[20].Untagged {
+		t.Fatalf("voice: %v", v)
+	}
+	r.rx["eth1"], r.now = nil, r.now.Add(time.Second)
+	if _, err := r.d.clear("eth1", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if v := vlans("eth1"); !v[40].PVID {
+		t.Fatalf("after the session: %v", v)
+	}
+	// a held port goes down whatever the plan wants
+	st := l2State{Links: map[string]l2Link{"eth1": {}, "eth2": {}}, PortVLANs: map[string]map[int]vlanFlags{}, Held: map[string]bool{"eth1": true}}
+	cmds, err := planL2(r.c, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text []string
+	for _, c := range cmds {
+		text = append(text, strings.Join(c.Args, " "))
+	}
+	all := strings.Join(text, "\n")
+	if !strings.Contains(all, "link set eth1 down") || strings.Contains(all, "link set eth1 up") || !strings.Contains(all, "link set eth2 up") {
+		t.Fatalf("plan:\n%s", all)
+	}
+}
+
+// Packet sockets see the frames of a closed port. Nothing may be learned from them.
+func TestDot1xNoBindingBeforeAuthorization(t *testing.T) {
+	r := newDot1xRig(t, "interface eth2\n switchport mode access\n switchport access vlan 10\n authentication port-control auto\n mab\n")
+	old := dot1xRT
+	dot1xRT = r.d
+	defer func() { dot1xRT = old }()
+	g := newGuardRig(t, guard4Text)
+	r.server = func(q dot1xAsk) dot1xAnswer { return dot1xAnswer{Code: radAccessAccept, Server: "radius/R"} }
+	h := gmac(5) // no address of a port of the rig
+	g.lease("eth2", h, 1, "10.10.0.50", 600)
+	if g.bound("10.10.0.50") != nil {
+		t.Fatal("a host that is not authorized has a binding")
+	}
+	r.frame("eth2", [6]byte(h), 0)
+	r.pass(time.Second)
+	r.wantOpen("eth2", [6]byte(h), true)
+	g.lease("eth2", h, 2, "10.10.0.50", 600)
+	if g.bound("10.10.0.50") == nil {
+		t.Fatal("an authorized host gets no binding")
+	}
+}
+
+func TestDot1xShow(t *testing.T) {
+	r := newDot1xRig(t, access1x+" authentication host-mode multi-auth\n mab\n authentication periodic\n")
+	r.hosts[mac1x(20)] = &supplicant{user: "vlan30", pass: "pw"}
+	r.eapol("eth1", mac1x(20), eapolStart)
+	r.frame("eth1", mac1x(21), 0) // unknown to MAB, no supplicant
+	r.pass(2 * time.Minute)
+	mux := http.NewServeMux()
+	var posted []string
+	mux.HandleFunc("GET /api/dot1x", func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(r.d.status()) })
+	mux.HandleFunc("POST /api/dot1x/", func(w http.ResponseWriter, q *http.Request) { posted = append(posted, q.URL.String()) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	var out strings.Builder
+	c := &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: &out, clock: time.Now}
+	wantLines(t, cliRun(t, c, &out, "show authentication sessions"), "0200.0000.0114   dot1x   DATA    Auth", "0200.0000.0115", "Unauth")
+	wantLines(t, cliRun(t, c, &out, "show authentication sessions mac 0200.0000.0114 details"), "User-Name:  vlan30", "VLAN:  30", "Reauthentication in:", "dot1x            Authc Success")
+	wantLines(t, cliRun(t, c, &out, "show authentication sessions interface eth1 details"), "Refused because:  rejected by the server", "mab              Authc Failed")
+	wantLines(t, cliRun(t, c, &out, "show dot1x"), "Sysauthcontrol              Enabled")
+	wantLines(t, cliRun(t, c, &out, "show dot1x all"), "PortControl               = AUTO", "State                     = controlled", "VLAN                      = 30", "HostMode                  = MULTI_AUTH")
+	wantLines(t, cliRun(t, c, &out, "show dot1x interface eth1 details"), "Supplicant = 0200.0000.0114  User = vlan30")
+	wantLines(t, cliRun(t, c, &out, "show dot1x interface eth1 statistics"), "RxTotal = ")
+	wantLines(t, cliRun(t, c, &out, "show dot1x interface eth9"), "not configured on eth9")
+	cliRun(t, c, &out, "clear authentication sessions")
+	cliRun(t, c, &out, "clear authentication sessions interface eth1")
+	cliRun(t, c, &out, "clear authentication sessions mac 0200.0000.0114")
+	cliRun(t, c, &out, "dot1x re-authenticate interface eth1")
+	want := []string{"/api/dot1x/clear", "/api/dot1x/clear?interface=eth1", "/api/dot1x/clear?mac=0200.0000.0114", "/api/dot1x/reauthenticate?interface=eth1"}
+	if !slices.Equal(posted, want) {
+		t.Fatalf("%q", posted)
 	}
 }

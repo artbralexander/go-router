@@ -163,9 +163,9 @@ func TestDot1xFirewallAndVPP(t *testing.T) {
 	if !l3mdevNeeds(c).UDP {
 		t.Error("the listener does not hear the VRF")
 	}
-	v, err := parseIOS("router-id 192.0.2.254\ndataplane vpp\n port eth5 pci 0000:00:05.0\n!\ninterface eth5\n authentication port-control force-unauthorized\n")
+	v, err := parseIOS("router-id 192.0.2.254\ndataplane vpp\n port eth5 af-packet veth5\n!\ninterface eth5\n authentication port-control force-unauthorized\n")
 	if err != nil {
-		t.Skip(err)
+		t.Fatal(err)
 	}
 	if m := vppBaseModes(v); !strings.Contains(m["eth5"], "802.1X") {
 		t.Errorf("%v", m)

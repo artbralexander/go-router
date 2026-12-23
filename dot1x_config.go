@@ -282,7 +282,7 @@ func (p *Dot1xPort) validate(c *Config) error {
 	}
 	// from here on the port is closed: only where a frame cannot get around it
 	name := p.Interface
-	if managedRE.MatchString(name) || loopbackRE.MatchString(name) {
+	if name == "lo" || managedRE.MatchString(name) || loopbackRE.MatchString(name) {
 		return fmt.Errorf("authentication port-control: needs a physical port, not a port-channel, bridge, VLAN interface, loopback or subinterface")
 	}
 	for _, ic := range c.Interfaces {
