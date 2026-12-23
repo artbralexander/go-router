@@ -9,21 +9,21 @@ check() { n=$1; shift; if "$@" >/dev/null 2>&1; then echo "  PASS  $n"; else ech
 wait_for() { s=$1 n=$2; shift 2; i=0; while [ $i -lt "$s" ]; do "$@" >/dev/null 2>&1 && break; sleep 1; i=$((i+1)); done; check "$n" "$@"; }
 V="vppctl -s /run/vpp-map.sock"
 vpp() { $V "$@"; }
-in() { local ns=$1; shift; ip netns exec "$ns" "$@"; }
+at() { local ns=$1; shift; ip netns exec "$ns" "$@"; }
 shown=0
 state() { shown=$((shown + 1)); [ $shown -le 3 ] || return 0
-  { in cpe bgprouter cli -c "show tunnel" -c "show ip route" -c "show ipv6 route"; in cpe nft list ruleset; vpp show map domain; vpp show errors; vpp show map stats; vpp show interface; vpp show interface address; tail -5 /tmp/r.log; } 2>&1 | sed 's/^/    | /'; }
+  { at cpe bgprouter cli -c "show tunnel" -c "show ip route" -c "show ipv6 route"; at cpe nft list ruleset; vpp show map domain; vpp show errors; vpp show map stats; vpp show interface; vpp show interface address; tail -5 /tmp/r.log; } 2>&1 | sed 's/^/    | /'; }
 sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0
-for ns in lan cpe inet; do ip netns add $ns; in $ns sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0 net.ipv6.conf.default.accept_dad=0; in $ns ip link set lo up; done
+for ns in lan cpe inet; do ip netns add $ns; at $ns sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0 net.ipv6.conf.default.accept_dad=0; at $ns ip link set lo up; done
 ip link add lan0 netns cpe type veth peer name eth0 netns lan
 ip link add acc type veth peer name wan0 netns cpe
 ip link add nat0 type veth peer name eth0 netns inet
-in cpe ip link set lan0 up
-for x in "lan eth0" "cpe wan0" "inet eth0"; do in ${x% *} ip link set ${x#* } up; in ${x% *} ethtool -K ${x#* } tx off gso off tso off gro off >/dev/null 2>&1; done
+at cpe ip link set lan0 up
+for x in "lan eth0" "cpe wan0" "inet eth0"; do at ${x% *} ip link set ${x#* } up; at ${x% *} ethtool -K ${x#* } tx off gso off tso off gro off >/dev/null 2>&1; done
 for x in acc nat0; do ip link set $x up; ethtool -K $x tx off gso off tso off gro off >/dev/null 2>&1; done
-in lan sh -c 'ip addr add 192.168.1.10/24 dev eth0; ip route add default via 192.168.1.1; ip -6 addr add 2001:db8:6000:201::10/64 dev eth0; ip -6 route add default via 2001:db8:6000:201::1'
+at lan sh -c 'ip addr add 192.168.1.10/24 dev eth0; ip route add default via 192.168.1.1; ip -6 addr add 2001:db8:6002:201::10/64 dev eth0; ip -6 route add default via 2001:db8:6002:201::1'
 S=198.51.100.7
-in inet sh -c "ip addr add 203.0.113.1/24 dev eth0; ip addr add $S/32 dev lo; ip route add default via 203.0.113.2; ip -6 addr add 2001:db8:9::1/64 dev eth0; ip -6 route add default via 2001:db8:9::2"
+at inet sh -c "ip addr add 203.0.113.1/24 dev eth0; ip addr add $S/32 dev lo; ip route add default via 203.0.113.2; ip -6 addr add 2001:db8:9::1/64 dev eth0; ip -6 route add default via 2001:db8:9::2"
 cat >/tmp/vpp.conf <<'C'
 unix { nodaemon cli-listen /run/vpp-map.sock log /tmp/vpp.log }
 api-segment { prefix maplab }
@@ -98,21 +98,21 @@ ipv6 route 2001:db8:cc::/48 2001:db8:7::1
 ipv6 route 2001:db8:9::/64 Tunnel2
 end
 C
-in cpe bgprouter -config /tmp/r.conf >/tmp/r.log 2>&1 &
-cfg() { { echo "configure terminal"; printf '%s\n' "$@"; echo end; } | in cpe bgprouter cli; }
+at cpe bgprouter -config /tmp/r.conf >/tmp/r.log 2>&1 &
+cfg() { { echo "configure terminal"; printf '%s\n' "$@"; echo end; } | at cpe bgprouter cli; }
 head -c 2000000 /dev/urandom >/tmp/blob; sum=$(md5sum </tmp/blob)
-in inet sh -c 'while true; do nc -l -p 81 -N </tmp/blob; done' >/dev/null 2>&1 &
-in inet sh -c 'while true; do nc -l -p 82 </dev/null >/tmp/up.part; mv /tmp/up.part /tmp/up; done' >/dev/null 2>&1 &
-in inet socat TCP4-LISTEN:83,fork,reuseaddr SYSTEM:'echo $SOCAT_PEERADDR $SOCAT_PEERPORT' >/dev/null 2>&1 &
-in inet socat UDP4-LISTEN:5000,fork EXEC:cat >/dev/null 2>&1 &
-ping4() { in lan ping -c2 -W2 $S; }
-udp() { [ "$(echo hello | in lan socat -t3 - UDP4:$S:5000,shut-none)" = hello ]; }
-download() { [ "$(in lan timeout 60 nc -w 5 $S 81 </dev/null | md5sum)" = "$sum" ]; }
-upload() { rm -f /tmp/up; in lan timeout 60 nc -N -w 5 $S 82 </tmp/blob; for i in 1 2 3 4 5; do [ -f /tmp/up ] && break; sleep 1; done; [ "$(md5sum </tmp/up)" = "$sum" ]; }
+at inet sh -c 'while true; do nc -l -p 81 -N </tmp/blob; done' >/dev/null 2>&1 &
+at inet sh -c 'while true; do nc -l -p 82 </dev/null >/tmp/up.part; mv /tmp/up.part /tmp/up; done' >/dev/null 2>&1 &
+at inet socat TCP4-LISTEN:83,fork,reuseaddr SYSTEM:'echo $SOCAT_PEERADDR $SOCAT_PEERPORT' >/dev/null 2>&1 &
+at inet socat UDP4-LISTEN:5000,fork EXEC:cat >/dev/null 2>&1 &
+ping4() { at lan ping -c2 -W2 $S; }
+udp() { [ "$(echo hello | at lan socat -t3 - UDP4:$S:5000,shut-none)" = hello ]; }
+download() { [ "$(at lan timeout 60 nc -w 5 $S 81 </dev/null | md5sum)" = "$sum" ]; }
+upload() { rm -f /tmp/up; at lan timeout 60 nc -N -w 5 $S 82 </tmp/blob; for i in 1 2 3 4 5; do [ -f /tmp/up ] && break; sleep 1; done; [ "$(md5sum </tmp/up)" = "$sum" ]; }
 ports() { # 20 connections from the address and port set 4
   local i a p
   for i in $(seq 20); do
-    read -r a p <<<"$(in lan timeout 5 nc -w 3 $S 83 </dev/null)"
+    read -r a p <<<"$(at lan timeout 5 nc -w 3 $S 83 </dev/null)"
     [ "$a" = 203.0.114.3 ] && [ $p -ge 1024 ] && [ $((p >> 6 & 15)) = 4 ] || return 1
   done
 }
@@ -137,10 +137,10 @@ echo "== 6rd with VPP as the border relay =="
 echo "    $(vpp create 6rd tunnel ip6-pfx 2001:db8:6000::/40 ip4-pfx 192.0.0.0/16 ip4-src 192.0.2.1 2>&1)"
 r=$(vpp show interface | grep -o '^ip[a-z0-9]*6rd[a-z0-9]*\|^ipip[0-9]*\|^6rd[a-z0-9-]*' | head -1)
 vpp set interface state $r up; vpp set interface unnumbered $r use host-nat0; vpp ip route add 2001:db8:6000::/40 via $r
-wait_for 30 "6rd: the LAN reaches an IPv6 host" in lan ping -6 -c2 -W2 2001:db8:9::1
-in inet sh -c 'while true; do nc -6 -l -p 91 -N </tmp/blob; done' >/dev/null 2>&1 &
+wait_for 30 "6rd: the LAN reaches an IPv6 host" at lan ping -6 -c2 -W2 2001:db8:9::1
+at inet sh -c 'while true; do nc -6 -l -p 91 -N </tmp/blob; done' >/dev/null 2>&1 &
 sleep 1
-check "6rd: 2 MB download intact" [ "$(in lan timeout 60 nc -6 -w 5 2001:db8:9::1 91 </dev/null | md5sum)" = "$sum" ]
+check "6rd: 2 MB download intact" [ "$(at lan timeout 60 nc -6 -w 5 2001:db8:9::1 91 </dev/null | md5sum)" = "$sum" ]
 check "no errors in the log" sh -c '! grep -E "level=ERROR|panic" /tmp/r.log'
 [ -n "$HOLD" ] && sleep infinity
 exit 0
