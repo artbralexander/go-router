@@ -1288,6 +1288,11 @@ evpn evi detail` ([evpn-mpls.md](evpn-mpls.md)).
 | MACs are learned, but the hosts' packets arrive out of order | A P router spreads the flows of an instance by what it takes for an IP header: `control-word` on every PE |
 | Layer 2 works, routing between subnets does not | `show ip route vrf NAME` must have a route with labels. Missing: `advertise l2vpn evpn` in the VRF on **both** PEs, the VRF's `rd` and route targets. Present but not in the kernel: the kernel has no MPLS |
 | `show fabric forwarding anycast-gateway` has a line `routing over MPLS: ...` | The VRF has a `vni` (then it routes over VXLAN) or no `rd` |
+| A point-to-point service is down: `no PE advertises service N` | N is this end's target: the other end needs it as its source, the same route target, and its interface up |
+| `MTU mismatch: local A, PE has B` | Set the same `mtu` on the interfaces of both ends |
+| `no Ethernet A-D route of PE for its segment` | The segment is down at the other PE, or its route is filtered on the way |
+| `standby: PE is the designated forwarder` | Normal on the backup PE of a single-active segment. If the site hangs on this PE, look at the segment on the other one: `show evpn es detail` |
+| A single-active site loses half its packets | One bundle over both PEs: the standby PE drops what arrives. Use one link or bundle per PE |
 | `show evpn es`: `a segment is either in VXLAN or in MPLS instances` | A port of the segment is in a VNI and another in a bridge domain with an instance: use two segments |
 
 Log lines have `proto=evpn encapsulation=mpls`: `evpn instance up` with its labels, and the
