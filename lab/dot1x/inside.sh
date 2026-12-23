@@ -60,6 +60,7 @@ plug h5 p5 "$(mac 15)"
 plug h6 p6 "$(mac 16)"
 plug h7 p7 "$(mac 17)"
 plug h8 p8 "$(mac 18)"
+ip link set p5 up # the router turns on only the ports it puts into a switch
 ip -n srv addr add 10.9.0.2/24 dev eth0
 for n in 1 2 3 4; do addrs h$n eth0 1$n; done
 ip -n h5 addr add 10.50.0.2/24 dev eth0
@@ -114,62 +115,103 @@ pidfile = /tmp/rad/radiusd.pid
 max_request_time = 30
 cleanup_delay = 5
 max_requests = 4096
-log { destination = files
- file = /tmp/rad/radius.log
- auth = yes }
-security { max_attributes = 200
- reject_delay = 0
- status_server = yes }
-client router { ipaddr = 10.9.0.1
- secret = radkey
- require_message_authenticator = yes }
-thread pool { start_servers = 4
- max_servers = 8
- min_spare_servers = 2
- max_spare_servers = 4
- max_requests_per_server = 0 }
+log {
+	destination = files
+	file = /tmp/rad/radius.log
+	auth = yes
+}
+security {
+	max_attributes = 200
+	reject_delay = 0
+	status_server = yes
+}
+client router {
+	ipaddr = 10.9.0.1
+	secret = radkey
+	require_message_authenticator = yes
+}
+thread pool {
+	start_servers = 4
+	max_servers = 8
+	min_spare_servers = 2
+	max_spare_servers = 4
+	max_requests_per_server = 0
+}
 modules {
- files { filename = /tmp/rad/users }
- pap { }
- mschap { }
- detail { filename = /tmp/rad/acct/detail
-  permissions = 0600 }
- eap { default_eap_type = peap
-  timer_expire = 60
-  md5 { }
-  mschapv2 { }
-  tls-config common { private_key_file = /tmp/rad/server.key
-   certificate_file = /tmp/rad/server.pem
-   ca_file = /tmp/rad/ca.pem
-   tls_min_version = "1.2"
-   tls_max_version = "1.2"
-   fragment_size = 1000 }
-  tls { tls = common }
-  peap { tls = common
-   default_eap_type = mschapv2
-   virtual_server = inner }
- }
+	files {
+		filename = /tmp/rad/users
+	}
+	pap {
+	}
+	mschap {
+	}
+	detail {
+		filename = /tmp/rad/acct/detail
+		permissions = 0600
+	}
+	eap {
+		default_eap_type = peap
+		timer_expire = 60
+		md5 {
+		}
+		mschapv2 {
+		}
+		tls-config common {
+			private_key_file = /tmp/rad/server.key
+			certificate_file = /tmp/rad/server.pem
+			ca_file = /tmp/rad/ca.pem
+			tls_min_version = "1.2"
+			tls_max_version = "1.2"
+			fragment_size = 1000
+		}
+		tls {
+			tls = common
+		}
+		peap {
+			tls = common
+			default_eap_type = mschapv2
+			virtual_server = inner
+		}
+	}
 }
 server default {
- listen { type = auth
-  ipaddr = 10.9.0.2
-  port = 1812 }
- listen { type = acct
-  ipaddr = 10.9.0.2
-  port = 1813 }
- authorize { eap
-  files
-  pap }
- authenticate { eap
-  Auth-Type PAP { pap } }
- accounting { detail }
+	listen {
+		type = auth
+		ipaddr = 10.9.0.2
+		port = 1812
+	}
+	listen {
+		type = acct
+		ipaddr = 10.9.0.2
+		port = 1813
+	}
+	authorize {
+		eap
+		files
+		pap
+	}
+	authenticate {
+		eap
+		Auth-Type PAP {
+			pap
+		}
+	}
+	accounting {
+		detail
+	}
 }
 server inner {
- authorize { mschap
-  eap
-  files }
- authenticate { eap
-  Auth-Type MS-CHAP { mschap } }
+	authorize {
+		mschap
+		eap
+		files
+	}
+	authenticate {
+		eap
+		Auth-Type MS-CHAP {
+			mschap
+		}
+	}
 }
 X
 radius() { ip netns exec srv radiusd -f -d $R >>/tmp/radiusd.out 2>&1 & rad=$!; }
@@ -320,8 +362,10 @@ ping1 h2 10.10.0.11 >/dev/null 2>&1
 ip netns exec h2 ping -c1 -W1 -b 10.10.0.255 >/dev/null 2>&1
 sleep 5
 check "its neighbor hears nothing of it, and no EAPOL" test ! -s /tmp/leak
+sed "s/^/  ---- the neighbor heard: /" /tmp/leak | head -5
 check "it hears identity requests" grep -q "0x888e\|EAPOL" /tmp/leak1
 check_not "... and nothing else" sh -c "grep -v '02:00:00:00:00:11 >' /tmp/leak1 | grep -qv '888e\|EAPOL'"
+grep -v '888e\|EAPOL' /tmp/leak1 | grep -v '02:00:00:00:00:11 >' | sed "s/^/  ---- it heard: /" | head -5
 check_not "the switch did not learn its address" sh -c "bridge fdb show dev p1 | grep -q $(mac 11)"
 
 echo "== 802.1X =="
@@ -556,7 +600,7 @@ ip -n h1b link set mv1 down
 cli "write memory" >/dev/null 2>&1
 kill -KILL $pid; wait $pid 2>/dev/null; start
 check "a restart does not bring it back" sh -c "ip link show p1 | grep -q 'state DOWN'"
-cli "clear authentication sessions interface p1" >/dev/null
+cli "clear authentication sessions interface p1" | sed "s/^/  ---- /"
 wait_for 30 "clear authentication sessions does" vlan_is h1 20
 
 echo "== taking it away =="

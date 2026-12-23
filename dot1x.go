@@ -206,6 +206,7 @@ type dot1xRuntime struct {
 	gen    int
 	view   atomic.Pointer[dot1xView]
 
+	running    bool // between start and halt
 	stop, done chan struct{}
 }
 
@@ -319,6 +320,8 @@ func (d *dot1xRuntime) violation(p *dot1xPortRT, mac [6]byte) bool {
 			d.end(o, radTermPortError)
 		}
 		p.errdis, p.probing = d.now(), false
+		d.dirty = true
+		d.save() // at once: ending the sessions has saved the port without it
 		if err := d.setLink(p.name, false); err != nil {
 			slog.Warn("dot1x: cannot shut the port down", "interface", p.name, "err", err)
 		}
@@ -396,7 +399,7 @@ func (d *dot1xRuntime) eapolIn(port string, src [6]byte, pdu []byte) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	p := d.ports[port]
-	if p == nil || p.conf.Control != dot1xAuto || !p.conf.PAE || !d.system {
+	if p == nil || p.conf.Control != dot1xAuto || !p.conf.PAE || !d.system || !d.running {
 		return
 	}
 	p.rxEAPOL++

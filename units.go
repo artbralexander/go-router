@@ -467,6 +467,15 @@ func (r *Router) units(old, target *Config) []*unit {
 			return syncWGUnderlay(tables, runIP)
 		}})
 
+	// AAA area: the engine the web UI, the CLI sessions and port access control ask
+	// (aaa_session.go). It opens nothing itself; port access control needs its lists when
+	// it takes the sessions of the previous run over.
+	aaaUnit := &unit{name: "aaa", class: classUpdate, spec: aaaSpec,
+		start: func(c *Config) error { aaaRT.configure(c); return nil },
+		stop:  func() { aaaRT.configure(nil) }}
+	aaaUnit.update = func(_, c *Config) error { return aaaUnit.start(c) }
+	add(aaaUnit)
+
 	add(r.dot1xUnit()) // before the ports join the switch (dot1x_unit.go)
 
 	same(&unit{name: "layer2", class: classResource, deps: append([]string{"vpp"}, l2TunnelUnits(old, target)...), // after the tunnels that are bridge ports (tunnel_l2.go)
@@ -1315,18 +1324,12 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	// layer 2: LAN guard (languard.go)
 	add(r.lanGuardUnit())
 	// AAA: RFC 5176 requests (dot1x_unit.go)
+	add(r.dot1xRunUnit())
 	add(r.dynAuthorUnit())
 	// monitoring: sFlow agent (sflow_unit.go)
 	add(r.sflowUnit(old, target))
 	add(r.callHomeUnit()) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
 	add(r.historyUnit())  // monitoring: history graphs (history_unit.go)
-
-	// AAA area: the engine the web UI and the CLI sessions ask (aaa_session.go)
-	aaaUnit := &unit{name: "aaa", class: classUpdate, spec: aaaSpec,
-		start: func(c *Config) error { aaaRT.configure(c); return nil },
-		stop:  func() { aaaRT.configure(nil) }}
-	aaaUnit.update = func(_, c *Config) error { return aaaUnit.start(c) }
-	add(aaaUnit)
 
 	web := &unit{name: "web", class: classResource,
 		spec:  func(c *Config) any { return c.Web },

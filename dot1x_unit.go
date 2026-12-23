@@ -70,8 +70,8 @@ func (r *Router) dot1xUnit() *unit {
 			if err := dot1xRT.configure(c); err != nil {
 				slog.Error("dot1x: ports are not under control", "err", err)
 			}
-			dot1xRT.start()
-			r.onStop("dot1x", func() { dot1xRT.shutdown(r.ctx.Err() != nil || restarting.Load()) })
+			// no target: the router stops, and the ports stay closed
+			r.onStop("dot1x", func() { dot1xRT.shutdown(r.target == nil || restarting.Load()) })
 			return nil
 		}}
 	u.update = func(_, c *Config) error {
@@ -83,9 +83,24 @@ func (r *Router) dot1xUnit() *unit {
 	return u
 }
 
+// dot1xRunUnit talks to the hosts and the servers. It comes long after the ports are
+// closed: a server may be reached through an interface or a VRF that is created later,
+// and asked too early it would seem dead, which puts hosts into the critical VLAN.
+func (r *Router) dot1xRunUnit() *unit {
+	return &unit{name: "dot1x-authenticator", class: classUpdate, deps: []string{"dot1x"},
+		spec: func(c *Config) any {
+			if c.Dot1x == nil {
+				return nil
+			}
+			return true
+		},
+		start: func(*Config) error { dot1xRT.start(); return nil },
+		stop:  dot1xRT.halt}
+}
+
 // dynAuthorUnit is the RFC 5176 listener.
 func (r *Router) dynAuthorUnit() *unit {
-	u := &unit{name: "radius-dynamic-author", class: classUpdate, deps: []string{"dot1x"},
+	u := &unit{name: "radius-dynamic-author", class: classUpdate, deps: []string{"dot1x-authenticator"},
 		spec: func(c *Config) any {
 			if d := c.dynAuthor(); d != nil {
 				return d

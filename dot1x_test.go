@@ -203,6 +203,7 @@ func newDot1xRig(t testing.TB, ports string) *dot1xRig {
 func (r *dot1xRig) runtime(file string) *dot1xRuntime {
 	d := newDot1x(func() (dot1xBackend, error) { return r.f, nil }, r)
 	d.now, d.file, d.setLink = func() time.Time { return r.now }, file, r.setLink
+	d.running = true
 	return d
 }
 
@@ -752,6 +753,12 @@ func TestDot1xSingleHost(t *testing.T) {
 			case "shutdown":
 				if r.f.links["eth1"].Up || r.d.ports["eth1"].errdis.IsZero() {
 					t.Fatal("the port is not err-disabled")
+				}
+				// a crash right after it does not lose the state
+				r.d = r.runtime(r.d.file)
+				r.configure(mabPort + " authentication violation " + mode + "\n")
+				if r.d.ports["eth1"].errdis.IsZero() {
+					t.Fatal("the next start does not know that the port is err-disabled")
 				}
 				r.pass(5 * time.Minute)
 				if r.f.links["eth1"].Up {
@@ -1452,5 +1459,44 @@ func TestDot1xShow(t *testing.T) {
 	want := []string{"/api/dot1x/clear", "/api/dot1x/clear?interface=eth1", "/api/dot1x/clear?mac=0200.0000.0114", "/api/dot1x/reauthenticate?interface=eth1"}
 	if !slices.Equal(posted, want) {
 		t.Fatalf("%q", posted)
+	}
+}
+
+// TestDot1xStopKeepsPortsClosed: a router that stops leaves its ports under control;
+// only taking the configuration away opens them.
+func TestDot1xStopKeepsPortsClosed(t *testing.T) {
+	for _, stops := range []bool{true, false} {
+		r := newDot1xRig(t, access1x)
+		was := dot1xRT
+		dot1xRT = r.d
+		rt := &Router{st: newUnitState(), target: r.c}
+		u := rt.dot1xUnit()
+		if err := u.start(r.c); err != nil {
+			t.Fatal(err)
+		}
+		if stops {
+			rt.target = nil // as Router.stop does
+		}
+		rt.stopUnit("dot1x")
+		dot1xRT = was
+		if on := r.f.attached["eth1"]; on != stops {
+			t.Errorf("router stops: %v, the port is under control: %v", stops, on)
+		}
+	}
+}
+
+// TestDot1xUnitOrder: the AAA lists are there before saved sessions are taken over, and
+// nobody asks a server before the interfaces and VRFs exist.
+func TestDot1xUnitOrder(t *testing.T) {
+	c := mustIOS(t, dot1xTestHead+access1x)
+	at := map[string]int{}
+	for i, u := range (&Router{st: newUnitState()}).units(nil, c) {
+		at[u.name] = i + 1
+	}
+	order := []string{"aaa", "dot1x", "layer2", "interfaces", "dot1x-authenticator", "radius-dynamic-author"}
+	for i, n := range order {
+		if at[n] == 0 || i > 0 && at[n] < at[order[i-1]] {
+			t.Errorf("order of the units: %v", at)
+		}
 	}
 }

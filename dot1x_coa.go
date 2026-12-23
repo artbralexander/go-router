@@ -276,6 +276,8 @@ func (d *dot1xRuntime) dynRequest(p *radiusPacket) (code byte, cause uint32) {
 			d.end(o, radTermPortDisabled)
 		}
 		q.errdis, q.probing = d.now(), false
+		d.dirty = true
+		d.save()
 		if err := d.setLink(q.name, false); err != nil {
 			slog.Warn("dot1x: cannot shut the port down", "interface", q.name, "err", err)
 			return refuse(radErrResources)

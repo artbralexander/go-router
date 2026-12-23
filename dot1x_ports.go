@@ -351,6 +351,8 @@ func (d *dot1xRuntime) recover(p *dot1xPortRT) {
 		return
 	}
 	p.errdis = time.Time{}
+	d.dirty = true
+	d.save()
 	d.putPort(p)
 	if !p.shut && !p.down {
 		if err := d.setLink(p.name, true); err != nil {
@@ -581,6 +583,14 @@ func (d *dot1xRuntime) newHosts() {
 }
 
 func (d *dot1xRuntime) start() {
+	d.mu.Lock()
+	d.running = true
+	for _, p := range d.ports {
+		if p.probing {
+			p.probeAt = d.now()
+		}
+	}
+	d.mu.Unlock()
 	d.stop, d.done = make(chan struct{}), make(chan struct{})
 	go func(stop, done chan struct{}) {
 		defer close(done)
@@ -597,15 +607,23 @@ func (d *dot1xRuntime) start() {
 	}(d.stop, d.done)
 }
 
-// shutdown stops the runtime. With keep (the router stops or restarts) the ports stay as
-// they are: closed for new hosts, and open for the authorized ones until their time
-// ends or the next start takes the sessions over.
-func (d *dot1xRuntime) shutdown(keep bool) {
+// halt stops the conversation with hosts and servers. The ports stay as they are.
+func (d *dot1xRuntime) halt() {
 	if d.stop != nil {
 		close(d.stop)
 		<-d.done
 		d.stop = nil
 	}
+	d.mu.Lock()
+	d.running = false
+	d.mu.Unlock()
+}
+
+// shutdown stops the runtime. With keep (the router stops or restarts) the ports stay as
+// they are: closed for new hosts, and open for the authorized ones until their time
+// ends or the next start takes the sessions over.
+func (d *dot1xRuntime) shutdown(keep bool) {
+	d.halt()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !keep {
