@@ -194,7 +194,8 @@ echo "== HSRP on a VPP port =="
 standby() { if [ "$1" = r1 ]; then cli "show standby brief"; else r2cli "show standby brief"; fi | awk '$2 == 11 {print $5}'; }
 hmac() { ip netns exec host1 ip neigh show 192.168.10.253 | awk '{print $5}'; }
 export -f standby hmac
-out=$(cfg "interface vpp1" "standby version 2" "standby delay minimum 0 reload 0" "standby 11 ip 192.168.10.253" "standby 11 timers msec 300 msec 1000" "standby 11 priority 150" "standby 11 preempt")
+# without r1's VRRP group for now: show dataplane names one reason for a port
+out=$(cfg "interface vpp1" "no vrrp 10 address-family ipv4" "standby version 2" "standby delay minimum 0 reload 0" "standby 11 ip 192.168.10.253" "standby 11 timers msec 300 msec 1000" "standby 11 priority 150" "standby 11 preempt")
 check "HSRP group added live" applied "$out"
 printf 'configure terminal\ninterface eth0\nstandby version 2\nstandby delay minimum 0 reload 0\nstandby 11 ip 192.168.10.253\nstandby 11 timers msec 300 msec 1000\nend\n' | nsx r2 bgprouter cli -a /run/r2.sock >/dev/null 2>&1
 check "vpp1: kernel, HSRP" bash -c 'mode vpp1 | grep -q "HSRP"'
@@ -210,6 +211,12 @@ check "host1 still pings the virtual address" nsx host1 ping -c 1 -W 1 192.168.1
 check "r1 has no classifier left" no bash -c 'tc filter show dev vpp1 ingress | grep -q bgprouter_vmac'
 check "vpp1: no HSRP reason left" no bash -c 'mode vpp1 | grep -q HSRP'
 nsx host1 ip route replace default via 192.168.10.254
+# as before: r2 without the group (it would be active, and the source of the
+# configuration sync below), r1 with its VRRP group
+printf 'configure terminal\ninterface eth0\nno standby 11\nno standby version\nno standby delay\nend\n' | nsx r2 bgprouter cli -a /run/r2.sock >/dev/null 2>&1
+out=$(cfg "interface vpp1" "vrrp 10 address-family ipv4" "address 192.168.10.254 primary" "priority 150" "timers advertise 500")
+check "VRRP group back" applied "$out"
+wait_for 20 "r1 is VRRP master again" bash -c '[ "$(state r1)" = MASTER ]'
 
 echo "== DHCP relay on a VPP port =="
 cat >/tmp/udhcpc.sh <<'EOF'
