@@ -2,10 +2,13 @@ package main
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"math/rand"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"slices"
 	"strings"
@@ -948,5 +951,36 @@ func TestEIGRPCLI(t *testing.T) {
 	e.mustApply(t, "no router eigrp 100", "end")
 	if c := e.r.config(); len(c.EIGRP) != 0 || strings.Contains(renderIOS(c), "eigrp") {
 		t.Errorf("left: %s", renderIOS(c))
+	}
+}
+
+// The show commands as the CLI runs them: without the clock that other tests inject.
+func TestEIGRPShowCommands(t *testing.T) {
+	w := newEIGRPNet(t, 1)
+	eigrpChain(w, classicRun(), classicRun(), classicRun())
+	w.start()
+	w.run(20 * time.Second)
+	cfg := mustIOS(t, "hostname r1\nrouter-id 10.0.1.2\nrouter eigrp 100\n network 10.0.0.0\n")
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/config", func(rw http.ResponseWriter, _ *http.Request) { json.NewEncoder(rw).Encode(cfg) })
+	mux.HandleFunc("/api/eigrp", func(rw http.ResponseWriter, _ *http.Request) { json.NewEncoder(rw).Encode(w.nodes[0].Status()) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	for cmd, want := range map[string]string{
+		"show ip eigrp neighbors":              "10.1.0.2",
+		"show ip eigrp neighbors detail":       "10.1.0.2",
+		"show ip eigrp topology":               "10.255.0.2/32",
+		"show ip eigrp topology all-links":     "10.255.0.2/32",
+		"show ip eigrp topology 10.255.0.2/32": "10.1.0.2",
+		"show ip eigrp interfaces":             "Lo",
+		"show ip eigrp interfaces detail":      "Hello",
+		"show ip eigrp traffic":                "Hello",
+		"show ip protocols":                    "10.1.0.2",
+	} {
+		out := &strings.Builder{}
+		c := &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: out, host: "r1"}
+		if got := cliRun(t, c, out, cmd); !strings.Contains(strings.ToLower(got), strings.ToLower(want)) {
+			t.Errorf("%s: no %q in\n%s", cmd, want, got)
+		}
 	}
 }
