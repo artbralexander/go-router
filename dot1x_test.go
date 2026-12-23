@@ -1509,3 +1509,27 @@ func TestDot1xUnitOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestDot1xAdmitsFrame: what the packet sockets of other parts hear on a closed port.
+func TestDot1xAdmitsFrame(t *testing.T) {
+	r := newDot1xRig(t, mabPort)
+	was := dot1xRT
+	dot1xRT = r.d
+	defer func() { dot1xRT = was }()
+	in, out := mac1x(1), mac1x(9)
+	frame := func(m [6]byte) []byte { return append(append(make([]byte, 6), m[:]...), 8, 6) }
+	if dot1xAdmitsFrame("eth1", frame(in)) {
+		t.Error("a host is heard before it is authorized")
+	}
+	r.frame("eth1", in, 0)
+	r.pass(time.Second)
+	if !dot1xAdmitsFrame("eth1", frame(in)) || dot1xAdmitsFrame("eth1", frame(out)) {
+		t.Error("only the authorized host may be heard")
+	}
+	if !dot1xAdmitsFrame("eth9", frame(out)) {
+		t.Error("a port that is not controlled is closed")
+	}
+	if dot1xAdmitsFrame("eth1", nil) {
+		t.Error("no frame")
+	}
+}

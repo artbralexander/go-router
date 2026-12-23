@@ -67,6 +67,11 @@ func dot1xAdmits(port string, mac [6]byte) bool {
 	return !closed || v.open[port] || hosts[mac]
 }
 
+// dot1xAdmitsFrame is dot1xAdmits for the source of an Ethernet frame.
+func dot1xAdmitsFrame(port string, frame []byte) bool {
+	return len(frame) >= 12 && dot1xAdmits(port, [6]byte(frame[6:12]))
+}
+
 func (d *dot1xRuntime) publish() {
 	v := &dot1xView{vlans: map[string]int{}, closed: map[string]map[[6]byte]bool{}, open: map[string]bool{}, gated: map[string]int{}}
 	for n, p := range d.ports {
