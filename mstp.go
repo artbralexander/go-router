@@ -145,7 +145,8 @@ type mstpPT struct {
 	sync                   bool
 	reRoot                 bool
 	disputed               bool
-	disputes, disputeWhile int // BPDUs in a row that disputed the port, and how long they count
+	disputes, disputeWhile int  // seconds with a BPDU that disputed the port, and how long they count
+	disputeNow             bool // this second is counted
 	mastered               bool
 	learn                  bool
 	forward                bool
@@ -651,9 +652,14 @@ func (b *mstpBridge) rcvTree(p *mstpPort, i, role int, flags uint8, pv mstVec, t
 	case rcvInferiorDesignated:
 		if flags&bpduFlagLearning != 0 {
 			// the neighbor does not hear us and lets traffic through: a one-way link
-			// One such BPDU is ordinary while a network converges; three are not.
-			pt.disputes, pt.disputeWhile = pt.disputes+1, 3*b.conf.Hello
+			// Ordinary while a network converges, and then several come at once, sent before
+			// the neighbor could hear our answer; in three different seconds it is not.
+			pt.disputeWhile = 3 * b.conf.Hello
+			if !pt.disputeNow {
+				pt.disputes, pt.disputeNow = pt.disputes+1, true
+			}
 			if pt.disputes == 3 {
+				pt.disputes++ // told once
 				slog.Warn("spanning tree: dispute, the neighbor does not hear this port", "proto", "stp", "port", p.name, "instance", b.trees[i].id)
 			}
 			pt.disputed, pt.agreed = true, false
@@ -694,6 +700,7 @@ func (b *mstpBridge) Tick() {
 			dec(&pt.rbWhile)
 			dec(&pt.tcWhile)
 			dec(&pt.infoWhile)
+			pt.disputeNow = false
 			if dec(&pt.disputeWhile); pt.disputeWhile == 0 {
 				pt.disputes = 0
 			}

@@ -14,10 +14,9 @@ data_disk() {
   cp "$here/new-binary.sh" "$1/files/"
   docker run --rm -v "$1:/work" alpine:3.21 sh -c 'apk add -q e2fsprogs >/dev/null && truncate -s 128M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img'
 }
-# qemu_expect DIR IMAGE SCRIPT OUTPUT: runs the expect script, DIR as /work (not as process 1,
-# which cannot kill itself)
+# qemu_expect DIR IMAGE SCRIPT OUTPUT: runs the expect script, DIR as /work
 qemu_expect() {
   docker run --rm $kvm -e ACCEL="$accel" -v "$1:/work" -v "$2:/vm/bgprouter.raw:ro" alpine:3.21 \
-    sh -c "apk add -q qemu-system-x86_64 expect >/dev/null && expect /work/$3; true" > "$4" 2>&1 || true
+    sh -c "apk add -q qemu-system-x86_64 expect >/dev/null && expect /work/$3" > "$4" 2>&1 || true
   [ -z "${KEEP:-}" ] || { mkdir -p "$KEEP"; tr -d '\r' < "$4" > "$KEEP/$(basename "$1").txt"; }
 }

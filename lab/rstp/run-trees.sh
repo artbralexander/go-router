@@ -43,13 +43,14 @@ set B [boot "$common [nics bb connect]"]
 send -i $B "sh /mnt/setup.sh b\r"
 expect -i $B "SETUP DONE b"
 send -i $A "sh /mnt/setup.sh a && sh /mnt/pair.sh && sh /mnt/mstpd.sh\r"
-expect -i $A {
-  -re {TREES DONE passed=[0-9]+ failed=[0-9]+} {}
+# -i inside the braces: before them, the whole block is one pattern that never matches
+expect {
+  -i $A -re {TREES DONE passed=[0-9]+ failed=[0-9]+} {}
   timeout { puts "\nTIMEOUT"; exit 2 }
 }
-# the disks are snapshots: nothing to shut down. Expect's own exit has hung here.
-exec kill -9 [exp_pid -i $A] [exp_pid -i $B]
-exec kill -9 [pid]
+send -i $A "poweroff\r"
+send -i $B "poweroff\r"
+sleep 2
 X
 data_disk "$work"
 qemu_expect "$work" "$img" trees.exp "$work/out.txt"

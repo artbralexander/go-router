@@ -303,6 +303,39 @@ func TestMSTPLoopGuardAndDispute(t *testing.T) {
 	}
 }
 
+// A neighbor whose link stayed up while ours was down sends several BPDUs before it hears our
+// first one. That is no one-way link: only disputes in three different seconds are reported.
+func TestMSTPDisputeBurst(t *testing.T) {
+	w := newSwNet(t)
+	a := w.mst("a", 1, swRegion("r", [3]uint16{4096, 4096, 4096}))
+	w.mst("b", 2, swRegion("r", [3]uint16{8192, 8192, 8192}))
+	w.link("a", "p1", "b", "p1")
+	w.up()
+	w.run(5, nil)
+	w.nodes["b"].mute["p1"] = true
+	id := makeBridgeID(32768, swMAC(9))
+	worse := EncodeBPDU(&BPDU{Type: bpduRST, Version: 2, Flags: 0x3c, Root: id, Bridge: id, Port: 0x8001, MaxAge: 20 << 8, Hello: 2 << 8, Fwd: 15 << 8})
+	e := a.e.(*mstpBridge)
+	seen := func() int { return e.ports["p1"].t[0].disputes }
+	for range 5 {
+		e.Receive("p1", worse)
+	}
+	if n := seen(); n != 1 {
+		t.Errorf("a burst counts %d times", n)
+	}
+	w.run(10, nil)
+	if n := seen(); n != 0 {
+		t.Errorf("%d disputes are left after the burst", n)
+	}
+	for range 3 {
+		e.Receive("p1", worse)
+		w.run(1, nil)
+	}
+	if n := seen(); n != 4 {
+		t.Errorf("a lasting dispute is not reported: %d", n)
+	}
+}
+
 func TestMSTPGuards(t *testing.T) {
 	w := newSwNet(t)
 	a := w.mst("a", 1, swRegion("r", [3]uint16{8192, 8192, 8192}))
