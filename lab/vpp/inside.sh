@@ -482,7 +482,9 @@ i=0; until vtysh --vty_socket /run/peer -c "configure terminal" -c "router rip" 
   -c "router ripng" -c "network eth0" -c "network dvrip" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
 bgprouter cli -c "configure terminal" -c "router rip" -c "version 2" -c "network 10.0.0.0" -c "distance 80" \
   -c "ipv6 router rip HOME" -c "distance 80" -c "interface vpp2" -c "ipv6 rip HOME enable" -c "interface vpp1" -c "ipv6 rip HOME enable" -c "end" >/dev/null 2>&1
-wait_for 60 "RIP: route from FRR in the kernel (multicast punted to Linux)" sh -c 'ip route show 198.51.100.0/24 | grep -qE "via 10.91.2.10 dev vpp2 proto (rip|189)"'
+# FRR also sends its updates from its second address on this link, 192.0.2.2 (the TCP MD5
+# checks): two equal paths, so the route may have two next hops
+wait_for 60 "RIP: route from FRR in the kernel (multicast punted to Linux)" sh -c 'r=$(ip route show 198.51.100.0/24); echo "$r" | grep -qE "proto (rip|189)" && echo "$r" | grep -q "via 10.91.2.10 dev vpp2"'
 wait_for 30 "RIP: bgprouter wrote the route to VPP" sh -c "$V show ip fib 198.51.100.0/24 | grep -q '10.91.2.10 host-veth2'"
 wait_for 60 "RIP: FRR learned vpp1's network" sh -c 'vtysh --vty_socket /run/peer -c "show ip rip" | grep -qE "10.91.1.0/24 +10.91.2.1"'
 wait_for 60 "RIPng: route from FRR in the kernel (ff02::9 punted to Linux)" sh -c 'ip -6 route show 2001:db8:5100::/64 | grep -qE "via fe80::.* dev vpp2 proto (rip|ripng|1[0-9][0-9])"'

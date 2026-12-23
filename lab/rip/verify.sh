@@ -33,14 +33,15 @@ docker compose up -d --force-recreate >/dev/null 2>&1
 echo "== routes from FRR =="
 wait_for 60 "kernel: core's 10.86.0.1 via eth0, protocol 189 (rip)" has 'via 10.87.1.3 dev eth0 proto (rip|189)' k4 10.86.0.1
 check "kernel: core's connected 172.30.1.0/24" has 'via 10.87.1.3' k4 172.30.1.0/24
-check "show ip route rip: hop count 1 for core's networks, 5 for its redistributed static" sh -c '
+# FRR may announce its static an update (5 s) after its networks
+wait_for 12 "show ip route rip: hop count 1 for core's networks, 5 for its redistributed static" sh -c '
 	o=$(docker exec rip-go bgprouter cli -c "show ip route rip")
 	echo "$o" | grep -qE "10.86.0.1/32 \[120/1\]" && echo "$o" | grep -qE "10.86.60.0/24 \[120/5\]"'
 wait_for 30 "vrf red: ce's 10.86.0.1 via eth1" has 'via 10.87.2.3 dev eth1' k4 vrf red 10.86.0.1
 wait_for 15 "vrf red: the default route ce originates" has 'via 10.87.2.3 dev eth1' k4 vrf red default
 check "ce's own 10.86.9.3 is not in the default table" hasnt via k4 10.86.9.3
 wait_for 30 "RIPng: core's 2001:db8:861::/64 via its link-local address" has 'via fe80::.* dev eth0' k6 2001:db8:861::/64
-check "RIPng: metric 2 for core's network, 6 for its redistributed static" sh -c '
+wait_for 12 "RIPng: metric 2 for core's network, 6 for its redistributed static" sh -c '
 	o=$(docker exec rip-go bgprouter cli -c "show ipv6 route rip")
 	echo "$o" | grep -qE "2001:db8:861::/64 \[120/2\]" && echo "$o" | grep -qE "2001:db8:860::/48 \[120/6\]"'
 wait_for 30 "RIPng in vrf red: ce's 2001:db8:862::/64" has 'dev eth1' k6 vrf red 2001:db8:862::/64
