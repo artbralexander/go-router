@@ -64,6 +64,10 @@ version 2. A group number is for IPv4 or for IPv6, not both, on one interface.
 
 Each line has a `no` form; `no standby N` removes a group, `no standby` group 0.
 
+Priority, preemption, timers, tracking, authentication and secondary addresses change while the
+group runs. Another first address, `mac-address`, `use-bia`, `version` or `follow` restarts the
+group: an active router resigns first, so the standby takes over.
+
 JSON: `hsrp[]` with `interface`, `id`, `family`, `address`, `secondary`, `priority`,
 `preempt`, `preempt_delay_minimum`, `preempt_delay_reload`, `preempt_delay_sync`,
 `hello_ms`, `hold_ms`, `tracks`, `name`, `follow` and the authentication; and

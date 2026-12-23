@@ -35,7 +35,7 @@ ip -n h addr add 192.0.2.10/24 dev eth0
 ip -n r2 addr add 192.0.2.2/24 dev eth0
 # FRR's vrrpd wants the macvlan device and the virtual address prepared
 ip netns exec r2 sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.arp_ignore=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.eth0.rp_filter=0
-ip -n r2 link add vrrp4-2-10 link eth0 addrgenmode random type macvlan mode bridge
+ip -n r2 link add vrrp4-2-10 link eth0 type macvlan mode bridge
 ip -n r2 link set vrrp4-2-10 address 00:00:5e:00:01:0a
 ip -n r2 addr add 192.0.2.254/32 dev vrrp4-2-10
 ip -n r2 link set vrrp4-2-10 up

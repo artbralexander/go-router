@@ -11,6 +11,7 @@ import (
 	"math/rand"
 	"net"
 	"net/netip"
+	"slices"
 	"syscall"
 	"time"
 )
@@ -191,6 +192,7 @@ func hsrpServe(ctx context.Context, r *hsrpRun) error {
 	}
 	settings(time.Now())
 	e.state = hsrpInit
+	secondary := g.Secondary
 	buf := make([]byte, 2048)
 	var split vrrpSplit
 	defer func() { r.gave(&r.m.ha, r.cfg.Load().syncName()) }() // the deferred release takes the addresses
@@ -204,6 +206,14 @@ func hsrpServe(ctx context.Context, r *hsrpRun) error {
 		}
 		why = ""
 		shutBy := settings(now)
+		if !slices.Equal(secondary, g.Secondary) { // the election goes on
+			secondary, virt = g.Secondary, g.virtual(v2)
+			old := l.ips
+			setIPs(e.vip)
+			if err := l.moved(old); err != nil {
+				return err
+			}
+		}
 		if h, _ := e.timers(); h < 200*time.Millisecond && timeout == 20*time.Millisecond {
 			timeout = 4 * time.Millisecond // millisecond timers: wake up in time for them
 			_ = syscall.SetsockoptTimeval(rx, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Usec: 4000})

@@ -146,13 +146,8 @@ func (l *fhrpLink) release() error {
 	}
 	var errs []string
 	for _, a := range l.ips {
-		if addrPresent(l.name, a) {
-			if err := vrrpIP("addr", "del", prefixOf(a), "dev", l.name); err != nil {
-				errs = append(errs, err.Error())
-			}
-		}
-		if l.mainLocal6 && a.Is6() && !a.IsLinkLocalUnicast() {
-			_ = vrrpIP("-6", "route", "del", "local", prefixOf(a), "dev", l.name, "table", "main", "metric", "1")
+		if err := l.removeAddr(a); err != nil {
+			errs = append(errs, err.Error())
 		}
 	}
 	if l.taken {
@@ -167,6 +162,34 @@ func (l *fhrpLink) release() error {
 		return fmt.Errorf("%s", strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+func (l *fhrpLink) removeAddr(a netip.Addr) error {
+	if addrPresent(l.name, a) {
+		if err := vrrpIP("addr", "del", prefixOf(a), "dev", l.name); err != nil {
+			return err
+		}
+	}
+	if l.mainLocal6 && a.Is6() && !a.IsLinkLocalUnicast() {
+		_ = vrrpIP("-6", "route", "del", "local", prefixOf(a), "dev", l.name, "table", "main", "metric", "1")
+	}
+	return nil
+}
+
+// moved brings the addresses in line after l.ips changed from old, without giving up
+// those that stay.
+func (l *fhrpLink) moved(old []netip.Addr) error {
+	if !l.held {
+		return nil
+	}
+	for _, a := range old {
+		if !slices.Contains(l.ips, a) {
+			if err := l.removeAddr(a); err != nil {
+				return err
+			}
+		}
+	}
+	return l.claim()
 }
 
 // claim installs the addresses and announces them.
@@ -201,9 +224,11 @@ func (l *fhrpLink) claim() error {
 		if err := vmacAttach(l.parent.Index, l.vmac, l.mac, slices.Concat(l.ips, l.answer)); err != nil {
 			return err
 		}
-		l.taken = true
-		if err := packetMember(l.tx, l.parent.Index, syscall.PACKET_ADD_MEMBERSHIP, packetMRUnicast, l.mac); err != nil {
-			return fmt.Errorf("%s does not take a second MAC address: %w", l.parent.Name, err)
+		if !l.taken { // not when the addresses change while we hold them
+			l.taken = true
+			if err := packetMember(l.tx, l.parent.Index, syscall.PACKET_ADD_MEMBERSHIP, packetMRUnicast, l.mac); err != nil {
+				return fmt.Errorf("%s does not take a second MAC address: %w", l.parent.Name, err)
+			}
 		}
 	}
 	for _, a := range l.ips {

@@ -137,7 +137,8 @@ neigh_is() { ping1 $1 $2; ip -n $1 neigh show "$2" | grep -q "lladdr $3"; }
 has() { ip -n $1 addr show dev $2 | grep -q " $3/"; }
 vmac() { ns $1 tc filter show dev $2 ingress 2>/dev/null | grep -q bgprouter_vmac; }
 # a ping every 50 ms while something happens: how many answers were lost
-flow() { ns $1 ping -i 0.05 -W 1 "$2" >/tmp/flow.$1 2>&1 & eval "flow_$1=\$!"; sleep 1; }
+# (ip netns exec itself, not ns: a function in the background would be a subshell)
+flow() { ip netns exec $1 ping -i 0.05 -W 1 "$2" >/tmp/flow.$1 2>&1 & eval "flow_$1=\$!"; sleep 1; }
 lost() { # NS: ends the ping, prints what was lost
 	eval "kill -INT \$flow_$1; wait \$flow_$1" 2>/dev/null
 	awk '/packets transmitted/ {print $1 - $4}' /tmp/flow.$1
@@ -149,7 +150,7 @@ loss_below() { # NAME NS LIMIT
 }
 
 echo "== election (${vrf:-default}) =="
-ns r1 tcpdump -i eth1 -c 4 -vn udp port 1985 >/tmp/dump1 2>/dev/null &
+ip netns exec r1 tcpdump -i eth1 -c 4 -vnl udp port 1985 >/tmp/dump1 2>&1 &
 start r1
 start r2
 wait_for 20 "r1 active, IPv4, version 2" is r1 1 Active || { cat /tmp/r1.log | tail -20; exit 1; }
@@ -160,7 +161,7 @@ wait_for 30 "r1 active, version 1 with default timers" is r1 0 Active
 wait_for 30 "r2 standby, version 1" is r2 0 Standby
 rcli r1 "show standby brief" | sed 's/^/    /'
 check "r2 learned the virtual address of the version 1 group" says r2 '203.0.113.254 (learnt)'
-check "tcpdump reads our version 1 messages" grep -q 'HSRPv1.*group=0.*203.0.113.254' /tmp/dump1
+check "tcpdump reads our version 1 messages" grep -Eq 'HSRPv(0|1).*group=0.*203.0.113.254' /tmp/dump1
 check "following group is active with its leader" is r1 300 Active
 for a in 192.0.2.254 192.0.2.253 192.0.2.252 2001:db8:1::fe; do
 	check "$a on r1 only" sh -c "ip -n r1 addr show eth0 | grep -q ' $a/' && ! ip -n r2 addr show eth0 | grep -q ' $a/'"
@@ -194,7 +195,7 @@ sleep 1
 loss_below "planned stop, version 2" h1 10
 loss_below "planned stop, version 1" h2 10
 check "the host kept the gateway's MAC" sh -c 'ip -n h1 neigh show 192.0.2.254 | grep -q 00:00:0c:9f:f0:01'
-check "r1 left no virtual address" sh -c '! ip -n r1 addr | grep -Eq " (192.0.2.25[234]|203.0.113.254|2001:db8:1::fe)/"'
+check "r1 left no virtual address" sh -c '! ip -n r1 addr | grep -Eq " (192.0.2.25[1234]|203.0.113.254|2001:db8:1::fe)/"'
 check "r1 left no filter" sh -c '! ip netns exec r1 tc filter show dev eth0 ingress | grep -q vmac && ! ip netns exec r1 tc filter show dev eth1 ingress | grep -q vmac'
 
 echo "== preemption with delay =="
@@ -263,20 +264,28 @@ rconf r1 "interface eth0" "standby 1 mac-address 0200.0000.0a01" >/dev/null
 wait_for 10 "standby mac-address" neigh_is h1 192.0.2.254 02:00:00:00:0a:01
 rconf r1 "interface eth0" "no standby 1 mac-address" >/dev/null
 wait_for 10 "and back" neigh_is h1 192.0.2.254 00:00:0c:9f:f0:01
-rconf r1 "interface eth0" "no standby 1 ip 192.0.2.253 secondary" >/dev/null
+wait_for 20 "r2 standby" is r2 1 Standby
+changes() { rcli $1 "show standby eth0 1" | awk '/state changes/ {print $1}'; }
+before=$(changes r1)
+rconf r1 "interface eth0" "standby 1 ip 192.0.2.251 secondary" >/dev/null
+wait_for 5 "another secondary address, live" neigh_is h1 192.0.2.251 00:00:0c:9f:f0:01
+rconf r1 "interface eth0" "no standby 1 ip 192.0.2.251 secondary" "no standby 1 ip 192.0.2.253 secondary" >/dev/null
 wait_for 5 "secondary address removed" not has r1 eth0 192.0.2.253
 check "the group stayed active" is r1 1 Active
+check "without a change of state" [ "$(changes r1)" = "$before" ]
 
 echo "== removal =="
 rconf r1 "interface eth0" "no standby 300" "no standby 2" "no standby 1" "no standby delay" "no standby version" "interface eth1" "no standby" "no standby delay" >/dev/null
 wait_for 5 "no group left" sh -c "ip netns exec r1 bgprouter cli -a /run/r1.sock -c 'show standby' | grep -q 'No HSRP groups'"
 check "no line left in the configuration" sh -c "! ip netns exec r1 bgprouter cli -a /run/r1.sock -c 'show running-config' | grep -q standby"
-wait_for 5 "r2 took everything over" sh -c "ip netns exec r2 bgprouter cli -a /run/r2.sock -c 'show standby brief' | grep -c ' Active ' | grep -q 4"
+all4() { [ "$(rcli r2 "show standby brief" | awk '$5 == "Active"' | wc -l)" = 4 ]; }
+wait_for 5 "r2 took everything over" all4
 check "r1 has no filter" sh -c '! ip netns exec r1 tc filter show dev eth0 ingress | grep -q vmac && ! ip netns exec r1 tc filter show dev eth1 ingress | grep -q vmac'
-check "r1 has no virtual address" sh -c '! ip -n r1 addr | grep -Eq " (192.0.2.25[234]|203.0.113.254|2001:db8:1::fe)/"'
+check "r1 has no virtual address" sh -c '! ip -n r1 addr | grep -Eq " (192.0.2.25[1234]|203.0.113.254|2001:db8:1::fe)/"'
 kill -TERM $pid_r1 $pid_r2 2>/dev/null
 wait 2>/dev/null
-check "r2 has none either after its stop" sh -c '! ip -n r2 addr | grep -Eq " (192.0.2.25[234]|203.0.113.254|2001:db8:1::fe)/"'
+check "r2 has none either after its stop" sh -c '! ip -n r2 addr | grep -Eq " (192.0.2.25[1234]|203.0.113.254|2001:db8:1::fe)/"'
+grep -q 'HSRPv' /tmp/dump1 || sed 's/^/    tcpdump: /' /tmp/dump1
 check "no panic, no error" sh -c '! grep -E "panic|level=ERROR" /tmp/r1.log /tmp/r2.log'
 hold end
 [ "$failed" = 0 ] || grep -hE 'WARN|ERROR|HSRP' /tmp/r1.log /tmp/r2.log | grep -v 'level=INFO.*state=' | sort | uniq -c | head -20 | cut -c1-300

@@ -96,7 +96,7 @@ func hsrpSpecs(c *Config) []hsrpSpec {
 
 // hard tells whether two versions of a group differ in what needs it restarted.
 func (s *hsrpSpec) hard(n *hsrpSpec) bool {
-	return s.Family != n.Family || s.Address != n.Address || !slices.Equal(s.Secondary, n.Secondary) || s.MAC != n.MAC ||
+	return s.Family != n.Family || s.Address != n.Address || s.MAC != n.MAC ||
 		s.Follow != n.Follow || s.V2 != n.V2 || s.UseBIA != n.UseBIA || s.VRF != n.VRF || s.MainLocal6 != n.MainLocal6
 }
 
