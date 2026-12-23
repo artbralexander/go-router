@@ -163,6 +163,7 @@ func wireParsers() map[string]func([]byte) {
 		"pim join": func(b []byte) { parsePIMJoinPrune(b) }, "pim register": func(b []byte) { parsePIMRegister(b) },
 		"pim stop": func(b []byte) { parsePIMRegisterStop(b) }, "dhcp6": func(b []byte) { parseDH6(b) },
 		"dhcp6 pd": func(b []byte) { parseIAPD(b) }, "bpdu": func(b []byte) { DecodeBPDU(b) },
+		"mst bpdu": func(b []byte) { decodeMSTBPDU(b) }, "sstp": func(b []byte) { decodeSSTP(b) },
 		"dhcp6 pd request": func(b []byte) { parseDH6PDReq(b) }, "dhcp6 pd grants": func(b []byte) { dh6PDGrants(b) }, // DHCP area
 		"dhcp6 relay forward": func(b []byte) { parseDH6RelayChain(b, dh6RelayForw) },
 		"dhcp6 relay reply":   func(b []byte) { parseDH6RelayChain(append([]byte{dh6RelayRepl}, b...), dh6RelayRepl) },

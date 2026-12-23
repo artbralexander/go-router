@@ -182,6 +182,8 @@ type mstpPort struct {
 	newInfoMsti bool
 	tcAck       bool
 	infoIntern  bool // the port's information comes from this region
+	inside      bool // the last BPDU came from this region
+	outside     bool // or from another: a boundary port
 	version     int  // of the last BPDU received
 	t           []*mstpPT
 
@@ -409,7 +411,7 @@ func (b *mstpBridge) refresh(p *mstpPort) {
 	if p.enabled() {
 		p.sendRSTP, p.mdelayWhile = true, rstpMigrateTime
 		p.operEdge = p.conf.AdminEdge
-		p.helloWhen, p.txCount, p.filterTx, p.version = 0, 0, 0, 0
+		p.helloWhen, p.txCount, p.filterTx, p.version, p.inside, p.outside = 0, 0, 0, 0, false, false
 		for _, pt := range p.t {
 			if pt.infoIs == iDisabled {
 				pt.infoIs = iAged
@@ -514,6 +516,7 @@ func classify(pt *mstpPT, role int, pv mstVec, tm mstTimes) mstRcvd {
 func (b *mstpBridge) rcv(p *mstpPort, m *mstBPDU) {
 	cist := p.t[0]
 	if m.Type == bpduTCN {
+		p.inside, p.outside = false, true
 		// a topology change from an 802.1D bridge concerns every tree
 		if cist.role == rDesignated {
 			p.tcAck, p.newInfo = true, true
@@ -525,6 +528,7 @@ func (b *mstpBridge) rcv(p *mstpPort, m *mstBPDU) {
 		return
 	}
 	internal := m.MST && m.ConfigID == b.cid
+	p.inside, p.outside = internal, !internal
 	tm := mstTimes{msgAge: secs(m.MsgAge), maxAge: secs(m.MaxAge), fwd: secs(m.Fwd), hello: max(secs(m.Hello), 1), hops: b.conf.MaxHops}
 	pv := mstVec{root: m.Root, ext: m.Cost, rroot: m.Bridge, desBr: m.Bridge, desPt: m.Port}
 	if m.MST {
@@ -827,6 +831,9 @@ func (b *mstpBridge) updtRolesTree(i int) {
 		if pt.infoIs != iReceived || p.conf.RootGuard || bytes.Equal(pt.portPV.desBr[2:], b.mac[:]) {
 			continue
 		}
+		if pt.portPV.rroot == t.bid || pt.portPV.root == t.bid {
+			continue // an echo of what this bridge said before: it would know
+		}
 		v := pt.portPV
 		if i == 0 && !p.infoIntern {
 			v.ext += p.ext
@@ -858,7 +865,11 @@ func (b *mstpBridge) updtRolesTree(i int) {
 			slog.Info("spanning tree: this bridge is the root", "proto", "stp", "bridge", b.name, "instance", t.id, "id", t.bid.String())
 		}
 	}
-	if i == 0 && oldRoot.rroot != best.rroot && (oldRoot.ext != 0 || best.ext != 0) {
+	outer := func(p *mstpPort) bool { return p != nil && !p.infoIntern }
+	if i == 0 && (oldRoot.ext != 0 || best.ext != 0 || outer(oldPort) || outer(rp)) &&
+		(oldRoot.root != best.root || oldRoot.ext != best.ext || oldRoot.rroot != best.rroot || oldPort != rp && (outer(oldPort) || outer(rp))) {
+		// The standard only looks at a change of the regional root. But the instances'
+		// agreements were made about all of this: with the region's way out as it was.
 		b.syncMaster()
 	}
 	for _, n := range b.names {
@@ -921,10 +932,16 @@ func (v mstVec) treeRoot(i int) bridgeID {
 }
 
 // syncMaster holds the instances' ports back while the region's way to the CIST root moves:
-// the old and the new master port must not forward at the same time.
+// the old and the new master port must not forward at the same time. A designated port counts
+// too (the standard asks infoInternal, which only tells about better information received).
 func (b *mstpBridge) syncMaster() {
 	for _, p := range b.ports {
-		if !p.infoIntern {
+		for _, pt := range p.t[1:] {
+			if pt.role == rMaster { // opens again once the instance is in step
+				pt.learn, pt.forward, pt.fdWhile = false, false, b.trees[0].rootTimes.fwd
+			}
+		}
+		if !p.infoIntern && !p.inside {
 			continue
 		}
 		for _, pt := range p.t[1:] {
@@ -980,6 +997,11 @@ func (b *mstpBridge) prt(p *mstpPort, i int, pt *mstpPT) bool {
 			if old == rDisabled {
 				pt.fdWhile = fwd
 			}
+			if pt.role == rMaster && old == rDesignated {
+				// it forwarded as one of the region's exits and is now the way to the root:
+				// only once the rest of the instance is in step (below, "all")
+				pt.learn, pt.forward, pt.fdWhile = false, false, fwd
+			}
 		}
 		if pt.role == rBackup {
 			pt.rbWhile = 2 * b.trees[0].rootTimes.hello
@@ -988,6 +1010,15 @@ func (b *mstpBridge) prt(p *mstpPort, i int, pt *mstpPT) bool {
 	if pt.role != rDesignated && pt.role != rMaster {
 		pt.disputed = false
 	}
+	if c := p.t[0]; i > 0 && p.outside && !c.forward {
+		// on a boundary port no instance is more open than the common tree: the traffic of
+		// every VLAN meets one tree on the other side. The delays run together.
+		pt.forward = false
+		if !c.learn {
+			pt.learn, pt.fdWhile = false, c.fdWhile
+		}
+	}
+	boundary := i > 0 && p.outside
 	switch pt.role {
 	case rDisabled:
 		pt.fdWhile = b.trees[0].rootTimes.maxAge
@@ -1029,7 +1060,9 @@ func (b *mstpBridge) prt(p *mstpPort, i int, pt *mstpPT) bool {
 		}
 		all := b.allSynced(i, pt)
 		if all && (pt.proposed || !pt.agree) {
-			pt.proposed, pt.sync, pt.agree = false, false, true
+			// the standard also ends sync here, which would let a port that syncMaster has
+			// just told to stop go on forwarding
+			pt.proposed, pt.agree = false, true
 			p.news(i)
 		}
 		if !pt.learn && !pt.forward && !pt.synced || (pt.agreed || p.operEdge) && !pt.synced || pt.sync && pt.synced {
@@ -1053,8 +1086,10 @@ func (b *mstpBridge) prt(p *mstpPort, i int, pt *mstpPT) bool {
 		ready := pt.fdWhile == 0 || p.operEdge || pt.role == rDesignated && pt.agreed || pt.role == rMaster && all
 		if ready && (pt.rrWhile == 0 || !pt.reRoot) && !pt.sync {
 			if !pt.learn {
-				pt.learn, pt.fdWhile = true, fwd
-			} else if !pt.forward {
+				if !boundary || p.t[0].learn {
+					pt.learn, pt.fdWhile = true, fwd
+				}
+			} else if !pt.forward && (!boundary || p.t[0].forward) {
 				pt.forward, pt.fdWhile = true, 0
 				pt.agreed = p.sendRSTP
 			}
