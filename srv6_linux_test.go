@@ -108,7 +108,7 @@ func TestSRv6Kernel(t *testing.T) {
 	sh("ip -n core addr add 10.9.0.1/24 dev v && ip -n core addr add fd09::1/64 dev v nodad")
 	sh("ip -n core -6 route add fc00:0:2:40::/128 encap seg6local action End.DT46 vrftable 1001 dev v")
 	svc, _ := st.service("tred", false)
-	sh("ip -n core route add vrf v 10.1.0.0/24 encap seg6 mode encap.red segs " + svc.SID.String() + " via fc01::1 dev e0")
+	sh("ip -n core route add vrf v 10.1.0.0/24 encap seg6 mode encap.red segs " + svc.SID.String() + " via inet6 fc01::1 dev e0")
 	sh("ip -n core -6 route add vrf v fd01::/64 encap seg6 mode encap segs " + svc.SID.String() + " via fc01::1 dev e0")
 	ping := func(ns, dst string, more ...string) bool {
 		_, err := try("ip netns exec " + ns + " ping -c3 -i0.3 -W1 " + strings.Join(more, " ") + " " + dst)
@@ -160,7 +160,7 @@ func TestSRv6Kernel(t *testing.T) {
 	// The border: the same packets from an interface outside the domain
 	c = count()
 	sh("ip -n outside link add v type vrf table 1001 && ip -n outside link set v up && ip -n outside addr add 10.9.0.1/24 dev v")
-	sh("ip -n outside route add vrf v 10.1.0.0/24 encap seg6 mode encap.red segs " + svc.SID.String() + " via fc09::1 dev e0")
+	sh("ip -n outside route add vrf v 10.1.0.0/24 encap seg6 mode encap.red segs " + svc.SID.String() + " via inet6 fc09::1 dev e0")
 	sh("ip netns exec cust timeout 5 tcpdump -lni e0 -c1 'icmp and src 10.9.0.1' > /tmp/leak 2>/dev/null & sleep 1")
 	if ping("outside", "10.1.0.2", "-I", "v") {
 		t.Error("answers from outside")

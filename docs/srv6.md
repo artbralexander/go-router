@@ -95,7 +95,7 @@ show segment-routing srv6 manager      ready or not and why, domain, border, pro
 show segment-routing srv6 locator      locators and their state
 show segment-routing srv6 sid          SIDs, what they do, packet and error counters
 show isis segment-routing srv6 locators    what every router announces
-show bgp vpnv4 unicast all 10.2.0.0/24     the SID of a route and its behavior
+show bgp ipv4 vpn 10.2.0.0/24              the SID of a route and its behavior
 show ip route vrf red                  "SID ..." at each path
 ```
 
@@ -118,7 +118,7 @@ for a prefix (`maximum-paths`) share the traffic.
 | `encapsulation: not possible` in `show ... manager` | No source address, no interface in the domain, or the kernel has no SRv6 (the reason is printed) |
 | A SID is `not installed: the device of vrf X is not up` | The VRF is not there yet. BGP announces the SID once the kernel has it |
 | The neighbor gets no VPNv4 routes; the log says it offers no IPv6 next hops | VPNv4 over SRv6 has an IPv6 next hop (RFC 8950). FRR: `neighbor X capability extended-nexthop` |
-| VPN routes arrive but are not imported | `encapsulation-type srv6` is missing for the neighbor that sent them, or the SID is of a kind that does not fit the family: `show bgp vpnv4 ...` says `unusable` and why |
+| VPN routes arrive but are not imported | `encapsulation-type srv6` is missing for the neighbor that sent them, or the SID is of a kind that does not fit the family: `show bgp ipv4 vpn PREFIX` says `unusable` and why |
 | Packets of 1461 bytes and more are lost | Something filters ICMP "fragmentation needed" / "packet too big" |
 
 ## The border of the domain

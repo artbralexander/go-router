@@ -38,6 +38,9 @@ for h in a1 b1 a2 b2 a3; do sh_in $h "while :; do echo $h | nc -l -p 7 >/dev/nul
 who() { N $1 nc -w 2 $2 7 </dev/null 2>/dev/null; }
 is() { [ "$(who $1 $2)" = $3 ]; }
 
+# the images switch forwarding on (vm/mkimage.sh, docker-compose.yml); so does this lab
+for n in r1 p r3; do N $n sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1; done
+
 # ---- bgprouter
 mkdir -p /etc/go
 common() { cat <<X
@@ -99,7 +102,7 @@ pe() { # NUMBER LOCATOR-NAME PEERS VRFS
 # every daemon has a /run of its own: they share the VM's files otherwise
 start_go() {
   mkdir -p /etc/go/$1 /tmp/run/$1; [ -f /etc/go/$1/router.cfg ] || cp /etc/go/$1.cfg /etc/go/$1/router.cfg
-  ip netns exec $1 unshare -m sh -c "mount --make-rprivate / 2>/dev/null; mkdir -p /run/bgprouter; mount --bind /tmp/run/$1 /run/bgprouter; exec /lab/bgprouter -config /etc/go/$1/router.cfg" >>/tmp/$1.log 2>&1 </dev/null &
+  ip netns exec $1 unshare -m -u sh -c "hostname $1; mount --make-rprivate / 2>/dev/null; mkdir -p /run/bgprouter; mount --bind /tmp/run/$1 /run/bgprouter; exec /lab/bgprouter -config /etc/go/$1/router.cfg" >>/tmp/$1.log 2>&1 </dev/null &
   echo $! > /tmp/$1.pid
 }
 G() { local r=$1; shift; local a=(); for c in "$@"; do a+=(-c "$c"); done; nsenter -t $(cat /tmp/$r.pid) -m -n /lab/bgprouter cli "${a[@]}"; }
@@ -195,7 +198,7 @@ X
 i=2; done
 touch /etc/frr/r2/vtysh.conf; chown -R frr:frr /etc/frr /var/run/frr /var/lib/frr
 start_frr() {
-  for d in mgmtd zebra staticd isisd bgpd; do N r2 /usr/lib/frr/$d -d -N r2 --log file:/tmp/frr-$d.log </dev/null >/dev/null 2>&1 || echo "FAILED to start $d"; done
+  for d in mgmtd zebra staticd isisd bgpd; do N r2 unshare -u sh -c 'hostname r2; exec "$@"' - /usr/lib/frr/$d -d -N r2 --log file:/tmp/frr-$d.log </dev/null >/dev/null 2>&1 || echo "FAILED to start $d"; done
   sleep 2; vtysh -N r2 -f /etc/frr/r2/frr.conf > /tmp/vtysh.log 2>&1 || cat /tmp/vtysh.log
 }
 F() { vtysh -N r2 -c "$1"; }
@@ -227,7 +230,7 @@ check "r3 -> r1, IPv6" is a3 fd01::2 a1
 wait_for 30 "r3 -> FRR, IPv4" is a3 10.2.0.2 a2
 check "FRR -> r3 (micro-SID), IPv6" is a2 fd03::2 a3
 refute "blue has no way to r3's red network" N b1 ping -c2 -W1 10.3.0.2
-check "r1 shows the SID of a VPN route" has r1 "show bgp vpnv4 unicast all 10.2.0.0/24" "SID: fc00:0:2:"
+check "r1 shows the SID of a VPN route" has r1 "show bgp ipv4 vpn 10.2.0.0/24" "SID: fc00:0:2:"
 G r1 "show segment-routing srv6 manager" "show segment-routing srv6 locator" "show segment-routing srv6 sid" "show ip route vrf red"
 F "show bgp ipv4 vpn 10.1.0.0/24"; F "show segment-routing srv6 locator"
 
@@ -274,8 +277,11 @@ check "End, then End.DT46" seen a1 10.66.6.6 shoot p 10.1.0.2 encap seg6 mode en
 check "End.X sends to the neighbor: r1 back to p, on to r3" seen a3 10.66.6.6 shoot p 10.3.0.2 encap seg6 mode encap segs $X1,$S3 dev eth1
 check "r3: a list of micro-SIDs, itself twice" seen a3 10.66.6.6 shoot p 10.3.0.2 encap seg6 mode encap segs $(echo $S3 | sed 's/bb00:3:/bb00:3:3:/') dev eth3
 G r1 "show segment-routing srv6 sid"; G r3 "show segment-routing srv6 sid"
-MANY=$(for i in 1 2 3 4 5 6 7 8 9; do printf 'fc00:0:1:1::,'; done)
-check "ten segments (the MSD IS-IS announces)" seen a1 10.66.6.6 shoot p 10.1.0.2 encap seg6 mode encap segs $MANY$S1 dev eth1
+MANY=$(for i in 1 2 3 4; do printf 'fc00:0:1:1::,fcbb:bb00:3::,'; done)fc00:0:1:1::,
+check "ten segments (the MSD IS-IS announces), over two routers" seen a1 10.66.6.6 shoot p 10.1.0.2 encap seg6 mode encap segs $MANY$S1 dev eth1
+
+L= n=0; for i in 1 2 3 4 5 6 7 8 9; do L=$L'fc00:0:1:1::,'; seen a1 10.66.6.6 shoot p 10.1.0.2 encap seg6 mode encap segs $L$S1 dev eth1 || break; n=$i; done
+echo "  one router takes $n End SIDs of its own in a row before the last one (the kernel's recursion limit)"
 
 section "the border: nobody gets into a VRF from outside"
 drops() { N $1 nft -j list table inet bgprouter_srv6 | jq --arg c "$2" '[.nftables[].rule? | select(.comment==$c) | .expr[] | .counter? // empty | .packets] | add'; }
@@ -306,10 +312,16 @@ sh_in r1 "nft list table inet bgprouter_srv6" | grep -E 'counter|elements'
 
 section "firewall sees the packets"
 N r1 nft -f - <<'X'
-table inet t { chain f { type filter hook forward priority 0; iifname "eth1" oifname "srv6" counter comment "out"; iifname "red" oifname "eth1" counter comment "in"; } }
+table inet t {
+  chain f {
+    type filter hook forward priority 0;
+    iifname "eth1" oifname "srv6" counter comment "out"
+    iifname "red" oifname "eth1" counter comment "in"
+  }
+}
 X
 N a1 ping -c2 -W1 10.2.0.2 >/dev/null; N r1 nft list table inet t > /tmp/fw; N r1 nft delete table inet t
-check "forward chain: into the tunnel, and out of the SID" sh -c 'cat /tmp/fw; ! grep -q "packets 0" /tmp/fw'
+check "forward chain: into the tunnel, and out of the SID" sh -c 'cat /tmp/fw; grep -q "\"out\"" /tmp/fw && grep -q "\"in\"" /tmp/fw && ! grep -q "packets 0" /tmp/fw'
 
 section "changes while running"
 conf r1 "interface eth0" "no segment-routing srv6" > /tmp/c 2>&1; cat /tmp/c
