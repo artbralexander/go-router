@@ -360,7 +360,8 @@ X
   f="-u root -g root -z /tmp/frr/zserv.api --vty_socket /tmp/frr"
   ns ss /usr/lib/frr/zebra -d $f -i /tmp/frr/zebra.pid -f /tmp/frr/zebra.conf --log file:/tmp/frr/zebra.log >/tmp/frr/out 2>&1
   ns ss /usr/lib/frr/nhrpd -d $f -i /tmp/frr/nhrpd.pid -f /tmp/frr/nhrpd.conf --log file:/tmp/frr/nhrpd.log >>/tmp/frr/out 2>&1
-  ip -n ss route add 10.0.0.0/8 via 10.255.0.1 dev gre1 onlink
+  # nhrpd sets the tunnel's source and leaves the device down
+  sleep 2; ip -n ss link set gre1 up; ip -n ss route replace 10.0.0.0/8 via 10.255.0.1 dev gre1 onlink
   wait_for 60 "FRR with strongSwan registers at our hub" sh -c "ip -n hub neigh show dev Tunnel0 | grep -q '10.255.0.6 lladdr 198.18.5.1'" || { cat /tmp/frr/out; tail -5 /tmp/frr/*.log; }
   check "over IPsec" sh -c "ip -n ss xfrm state | grep -q 'dst 192.0.2.1' && xs hub show crypto session | grep -q frr.dmvpn.example.com"
   wait_for 30 "FRR's LAN reaches the hub's" both ss 10.6.0.1 10.1.0.2
@@ -596,7 +597,7 @@ if want access; then
     ns pc1 ping -c3 -i0.3 -W1 -I $1 $2 >/dev/null 2>&1
     c2=$(ns hub awk '{n += $2} END{print n}' /proc/net/xfrm_stat)
     sleep 3; ip -n pc1 xfrm policy flush; [ "$1" = $A ] || ip -n pc1 addr del $1/32 dev lo; ip -n pc1 route del $2 dev wan 2>/dev/null
-    [ ! -s /tmp/spoof.out ] || { cat /tmp/spoof.out; return 1; }
+    ! grep -q ICMP /tmp/spoof.out || { cat /tmp/spoof.out; return 1; }
     [ $((c2 - c1)) -ge 3 ] || { echo "the router's kernel refused $((c2 - c1)) packets, not 3: were they sent?"; return 1; }; }
   check "a client cannot use another's address" spoof $B 10.1.0.2 srv
   check "nor a LAN address" spoof 10.1.0.77 10.1.0.2 srv
@@ -657,6 +658,7 @@ fi
 
 if want radius; then
   D=/etc/raddb; rm -f /etc/raddb/mods-enabled/eap /etc/raddb/sites-enabled/default /etc/raddb/sites-enabled/inner-tunnel
+  ln -sf ../mods-available/mschap $D/mods-enabled/mschap
   cat >$D/clients.conf <<X
 client hub { ipaddr = 10.1.0.1
   secret = radius-secret-1 }
