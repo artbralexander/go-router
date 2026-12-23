@@ -46,10 +46,11 @@ l2|3|lab|900|VLANs, trunks, SVIs, LACP, LLDP in one container
 services|3|lab|1800|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
 containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, the LAN guard, alerts, history graphs; containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist languard alerts history)
 network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, DNS blocklists, tunnels, DMVPN, WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
-management|3|lab|3600|AAA, port access control (802.1X, MAB), automation (Ansible), configuration management, diagnostics, PKI, system services, sFlow; management:NAME runs one (aaa dot1x automation cfgmgmt diag pki system sflow)
-interop|3|lab|5400|small FRR labs: addpath aspa bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed evpnmh igpinterop igpsecondary igpvrf ospf6auth ospf6nssa ospf6stub ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 stayrtr vpnexport; interop:NAME runs one
+management|3|lab|3600|AAA, port access control (802.1X, MAB), automation (Ansible), configuration management, diagnostics, PKI, ACME, system services, sFlow; management:NAME runs one (aaa acme dot1x automation cfgmgmt diag pki system sflow)
+interop|3|lab|5400|small FRR labs: addpath aspa bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed evpnirb evpnmh igpinterop igpsecondary igpvrf ospf6auth ospf6nssa ospf6stub ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 stayrtr vpnexport; interop:NAME runs one
 labnet|4|lab|2400|12-node Go+FRR network with route reflectors and failure scenarios
 mpls|4|vm|3600|MPLS/LDP/L3VPN against FRR on a kernel with MPLS; mpls:BACKEND, mpls:all runs every backend
+ipsec|4|vm|5400|IPsec against strongSwan and between two routers in the VM (lab/ipsec); ipsec:SECTION runs one
 languard-vm|4|vm|2400|the LAN guard lab (rogue DHCP, ARP and RA, address theft) on the VM kernel
 rstp|4|vm|2400|RSTP on a real kernel (single VM and a pair)
 fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
@@ -419,9 +420,9 @@ s_management() {
   ensure_image "$1" || return 2
   local l list=() router='-v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter'
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-aaa dot1x automation cfgmgmt diag pki system sflow}; do
+  for l in ${2:-aaa acme dot1x automation cfgmgmt diag pki system sflow}; do
     case $l in
-      aaa|dot1x|automation|cfgmgmt) list+=("bash lab/$l/verify.sh") ;;
+      aaa|acme|dot1x|automation|cfgmgmt) list+=("bash lab/$l/verify.sh") ;;
       diag) list+=("docker run --rm --privileged --network none $router /lab/diag/verify.sh") ;;
       pki) list+=("go_tool lab/pki/pkitool lab/pki/pkitool.go && docker run --rm --privileged $router /lab/pki.sh") ;;
       system) list+=("go_tool lab/system/recv lab/system/recv.go && docker run --rm --privileged $router /lab/system.sh") ;;
@@ -451,7 +452,7 @@ s_interop() {
   ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-addpath aspa bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed evpnmh igpinterop igpsecondary igpvrf ospf6auth ospf6nssa ospf6stub ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 stayrtr vpnexport}; do
+  for l in ${2:-addpath aspa bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed evpnirb evpnmh igpinterop igpsecondary igpvrf ospf6auth ospf6nssa ospf6stub ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 stayrtr vpnexport}; do
     # its routers find each other with router advertisements, which the daemon's bridge filter would drop
     [ "$l" = bgp-unnumbered ] && sysctl -qw net.bridge.bridge-nf-call-ip6tables=0 2>/dev/null
     list+=("bash lab/$l/verify.sh")
@@ -479,6 +480,7 @@ s_mpls() {
     *) bash lab/mpls/run.sh ${keep:+--keep} --backend "${2:-linux}" ;;
   esac
 }
+s_ipsec() { kvm_note; bash lab/ipsec/run.sh ${keep:+--keep} ${2:-}; }
 s_languard-vm() { kvm_note; bash lab/languard/vm.sh ${keep:+--keep}; }
 s_rstp() { kvm_note; vm_images "$1" || return 2; run_each "bash lab/rstp/run.sh" "bash lab/rstp/run-pair.sh"; }
 s_fwaccel-vm() { kvm_note; bash lab/fwaccel/vm.sh ${keep:+--keep}; }

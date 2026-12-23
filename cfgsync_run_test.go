@@ -122,8 +122,9 @@ func newCSPair(t *testing.T, extraA, extraB string) *csPair {
 	p.a.src = true
 	t.Cleanup(func() {
 		setPending(nil)
-		p.a.e.st.flush(10 * time.Second)
-		p.b.e.st.flush(10 * time.Second)
+		// however slow the disk is: a file written later is in the way of removing the directory
+		p.a.e.st.flush(time.Hour)
+		p.b.e.st.flush(time.Hour)
 		cfgManagers.Delete(p.a.path)
 		cfgManagers.Delete(p.b.path)
 	})

@@ -50,7 +50,8 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"dns message": {dns, answer}, "dns records": {answer}, "dns question": {dns}, "mdns": {answer},
 		"dhcp":  {(&dhcpPacket{Op: 1, XID: 1, CHAddr: mustMAC("02:00:00:00:00:01")}).encode()},
 		"dhcp6": {pdu}, "dhcp6 pd request": {pdu},
-		"lldp": {lldp.Encode()}, "bpdu": {EncodeBPDU(&BPDU{Type: bpduRST, Version: 2})},
+		"evpn arp": {hostARP(1, "02:00:00:00:00:01", "10.0.0.5", "10.0.0.1"), ndFrame(136, "02:00:00:00:00:01", "fe80::1", "2001:db8::5", 2, 1, 2, 0, 0, 0, 0, 2)},
+		"lldp":     {lldp.Encode()}, "bpdu": {EncodeBPDU(&BPDU{Type: bpduRST, Version: 2})},
 		"igmp":                 {encodeIGMPQuery(ip("239.1.1.1"), 100, true, 2, 125, []netip.Addr{ip("10.0.0.1")}), encodeIGMPReportV2(ip("239.1.1.1"))},
 		"pim":                  {(&pimHelloMsg{Holdtime: 30}).encode()},
 		"bfd":                  {(&bfdPacket{Version: 1, State: bfdUp, DetectMult: 3, MyDisc: 5, YourDisc: 99, DesiredMinTx: 1000, RequiredMinRx: 1000}).encode()},
@@ -63,14 +64,24 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"tacacs+ authen reply": {encodeTacAuthenReply(tacAuthenReply{Status: tacAuthenGetPass, Msg: "Password: "})},
 		"tacacs+ author":       {encodeTacAuthorResponse(tacAuthorResponse{Status: tacAuthorPassAdd, Args: []string{"priv-lvl=15"}})},
 		"conntrack sync":       {cts[:len(cts)-ctsMACLen][len(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate})):]},
-		"nhrp":                 {nhrpFuzzFix(mustHex("000108000000000000ff0040000000000100010004040000000000010000001cc0000201ac100001ac100002"))},
-		"address list":         {[]byte("192.0.2.0/24 # x\n198.51.100.1 - 198.51.100.9\n"), []byte("192.0.2.1,192.0.2.9,DE\n"), []byte(`{"a":[{"b":"192.0.2.1"}]}`)},
-		"dns blocklist":        {[]byte("0.0.0.0 ads.example\n||ads.example^\n@@||a.example^\n"), []byte("ads.example\n*.b.example\n")},
-		"tunnel encap":         {mustAttr(t, testSite())},
-		"upgrade package":      {signedPackage(t, "2.0", 5, nil, 1)},
-		"upgrade key":          {[]byte(testPubPEM(1)), []byte(upgradeKeyText(testPub(1)))},
+		"ikev2": {encodeIKEClear(ikeHeader{SPIi: ikeSPI{1}, Exchange: ikeSAInit, Flags: ikeFlagInitiator}, []ikePayload{
+			{Type: ikePSA, Body: ikeSeedSA()}, {Type: ikePKE, Body: encodeIKEKE(groupX25519, make([]byte, 32))}, {Type: ikePNonce, Body: make([]byte, 32)},
+			ikeNotify{Type: ikeNNATSource, Data: make([]byte, 20)}.payload()})},
+		"ikev2 sa":        {ikeSeedSA()},
+		"ikev2 ts":        {encodeIKETS(anyTS(true, true))},
+		"ikev2 id":        {ikeID{ikeIDFQDN, "a.example.com"}.body(), ikeAddrID(ip("192.0.2.1")).body()},
+		"nhrp":            {nhrpFuzzFix(mustHex("000108000000000000ff0040000000000100010004040000000000010000001cc0000201ac100001ac100002"))},
+		"address list":    {[]byte("192.0.2.0/24 # x\n198.51.100.1 - 198.51.100.9\n"), []byte("192.0.2.1,192.0.2.9,DE\n"), []byte(`{"a":[{"b":"192.0.2.1"}]}`)},
+		"dns blocklist":   {[]byte("0.0.0.0 ads.example\n||ads.example^\n@@||a.example^\n"), []byte("ads.example\n*.b.example\n")},
+		"tunnel encap":    {mustAttr(t, testSite())},
+		"upgrade package": {signedPackage(t, "2.0", 5, nil, 1)},
+		"upgrade key":     {[]byte(testPubPEM(1)), []byte(upgradeKeyText(testPub(1)))},
+		"acme answer":     acmeFuzzSeeds(t),
+		"acme chain":      {pemOf([]byte{0x30, 3, 2, 1, 0})},
 	}
 }
+
+func ikeSeedSA() []byte { return encodeIKESA(ikeOffer(ikeDefaultProposals, ikeProtoIKE, nil, nil)) }
 
 // mutate changes a message the way the interesting ones differ: single bytes, lengths
 // that are too large or zero, a piece missing or doubled.

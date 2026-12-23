@@ -24,6 +24,15 @@ func claimRoute(*Route, uint32) bool                       { return true }
 func kernelPPPoE() string                                  { return "" }
 func killPPPD(int) error                                   { return errNotLinux } // pppoe_server.go
 
+// ipsec_linux.go
+func newIPsecKernel() (ipsecKernel, func(), error)                     { return nil, nil, errNotLinux }
+func listenIPsec(netip.AddrPort, string, bool) (net.PacketConn, error) { return nil, errNotLinux }
+func ipsecGuardRoutes(map[int]bool) ([]ipsecGuard, error)              { return nil, errNotLinux }
+func ipsecGuardsLeft() ([]ipsecGuard, error)                           { return nil, errNotLinux }
+func ipsecSetGuards([]ipsecGuard, bool) error                          { return errNotLinux }
+func cleanXFRM() (int, error)                                          { return 0, errNotLinux }
+func xfrmInUse() bool                                                  { return false }
+
 var errNotLinux = errors.New("only supported on Linux")
 
 func dialBFDEcho(peer, local netip.Addr, iface string) (bfdEchoer, error) { return nil, errNotLinux }
@@ -304,3 +313,4 @@ func openGuardBackend() (guardBackend, error) { return nil, errNotLinux } // lan
 func guardCleanupStale()                      {}
 func openDot1xBackend() (dot1xBackend, error) { return nil, errNotLinux } // dot1x_linux.go
 func dot1xCleanupStale()                      {}
+func makeSVI(string) (bool, error)            { return false, errNotLinux }

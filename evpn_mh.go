@@ -113,8 +113,8 @@ type evpnMH struct {
 	marks  map[netip.Addr]uint32
 
 	started  bool
-	noGroups bool // the kernel has no FDB next hop groups
-	learnOff bool
+	noGroups bool            // the kernel has no FDB next hop groups
+	learnOff map[uint32]bool // per VNI
 	uplinks  map[string]bool
 	lost     bool // every uplink is down
 	filter   string
@@ -139,7 +139,7 @@ const (
 func newEVPNMH(e *EVPN) *evpnMH {
 	m := &evpnMH{e: e, byESI: map[esiID]*mhSeg{}, routes: map[nlri]mhRoute{}, index: map[esiID]map[nlri]bool{},
 		macs: map[mhKey]map[netip.Addr]int{}, groups: map[mhKey]*mhGroup{}, nextID: mhGroupBase,
-		dirty: map[esiID]bool{}, marks: map[netip.Addr]uint32{}, uplinks: map[string]bool{},
+		dirty: map[esiID]bool{}, marks: map[netip.Addr]uint32{}, uplinks: map[string]bool{}, learnOff: map[uint32]bool{},
 		wake: make(chan struct{}, 1), member: &mhLinks, linkUp: sysLinkUp, lacpUp: sysLACPUp}
 	m.dp, _ = e.dp.(mhDataplane)
 	m.plan = mhPlan{Delay: mhDelayDefault, Hold: mhHoldDefault, Aging: 300}
@@ -188,7 +188,7 @@ func (m *evpnMH) start() {
 			ports = append(ports, v.ports...)
 		}
 		m.e.warn("evpn multihoming", m.dp.StartMH(ports))
-		m.learnOff = len(m.segs) == 0 // not known: set it
+		clear(m.learnOff) // not known: set it
 		m.syncFilter()
 	}
 	m.run()
@@ -703,18 +703,26 @@ func (m *evpnMH) elect() (changed bool) {
 	return changed
 }
 
+// setLearning turns learning from the tunnels off where it would be wrong. A frame of a
+// host on a segment also arrives through the tunnel, flooded by another VTEP: learning
+// from it would move the host away from the port here. And the frames of an anycast
+// gateway come from the other VTEPs with this router's own address.
+func (m *evpnMH) setLearning(v *evpnVNI) {
+	off := len(m.segs) > 0 || m.e.irb.vni(v).Gateway
+	if was, known := m.learnOff[v.vni]; m.dp == nil || known && was == off {
+		return
+	}
+	m.learnOff[v.vni] = off
+	m.e.warn("learning", m.dp.SetLearning(v, !off))
+}
+
 // syncFilter gives the dataplane the filters and the VTEPs to tell apart.
 func (m *evpnMH) syncFilter() {
 	if m.dp == nil {
 		return
 	}
-	if off := len(m.segs) > 0; off != m.learnOff {
-		// A frame of a host on a segment also arrives through the tunnel, flooded by
-		// another VTEP: learning from it would move the host away from the port here.
-		m.learnOff = off
-		for _, v := range m.e.sortedVNIs() {
-			m.e.warn("learning", m.dp.SetLearning(v, !off))
-		}
+	for _, v := range m.e.sortedVNIs() {
+		m.setLearning(v)
 	}
 	peers := map[netip.Addr]uint32{}
 	var ports []mhFilterPort
@@ -875,7 +883,11 @@ type evpnBase struct {
 
 func evpnBaseOf(c *Config) evpnBase {
 	inVPP, _ := vppEVPN(c)
-	return evpnBase{c.EVPN.VTEP, c.EVPN.VNIs, c.BGP.ASN, c.routerID, inVPP}
+	vnis := slices.Clone(c.EVPN.VNIs)
+	for i := range vnis { // these change in place (evpn_irb.go)
+		vnis[i].LocalLearning, vnis[i].SuppressARP, vnis[i].AdvertiseSVI, vnis[i].DefaultGateway = "", false, false, false
+	}
+	return evpnBase{c.EVPN.VTEP, vnis, c.BGP.ASN, c.routerID, inVPP}
 }
 
 // ---------------------------------------------------------------- status
