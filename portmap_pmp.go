@@ -115,8 +115,11 @@ func (h *pmpHandler) natpmp(b []byte) []byte {
 		if !h.set.mayAsk(h.peer.Host) {
 			return append(natpmpError(0, npRefused, epoch), 0, 0, 0, 0)
 		}
-		o, _, _ := h.eng.outside(h.peer.VRF)
-		return natpmpAddress(o.Addr, epoch)
+		at, err := h.eng.place(h.peer)
+		if !at.Addr.IsValid() && err != nil {
+			return append(natpmpError(0, natpmpCode(err), epoch), 0, 0, 0, 0)
+		}
+		return natpmpAddress(at.Addr, epoch)
 	case op > 2:
 		return natpmpError(op, npOpcode, epoch)
 	case op == 0 || len(b) != 12:
@@ -155,9 +158,9 @@ func (h *pmpHandler) natpmp(b []byte) []byte {
 
 func natpmpCode(err error) uint16 {
 	switch {
-	case errors.Is(err, errPMNoAddress):
+	case errors.Is(err, errPMNoAddress), errors.Is(err, errPMShared):
 		return npNetwork
-	case errors.Is(err, errPMHostLimit), errors.Is(err, errPMFull), errors.Is(err, errPMKernel):
+	case errors.Is(err, errPMHostLimit), errors.Is(err, errPMFull), errors.Is(err, errPMNoBlock), errors.Is(err, errPMForeign), errors.Is(err, errPMKernel):
 		return npNoResources
 	}
 	return npRefused
@@ -277,7 +280,7 @@ func (h *pmpHandler) pcp(b []byte) []byte {
 	case m.Op == pcpAnnounce:
 		return pcpAnswerHeader(pcpAnnounce, pcpSuccess, 0, epoch)
 	}
-	o, _, on := h.eng.outside(h.peer.VRF)
+	_, _, on := h.eng.outside(h.peer.VRF)
 	if !on || h.peer.Host.Is6() && !h.set.conf.Pinholes {
 		return fail(pcpNotAuthorized)
 	}
@@ -306,14 +309,13 @@ func (h *pmpHandler) pcp(b []byte) []byte {
 	if m.Proto != 6 && m.Proto != 17 || m.Port == 0 {
 		return fail(pcpUnsuppProtocol) // everything to one host, which the policy forbids
 	}
-	outside := o.Addr
+	outside := h.eng.hostOutside(h.peer)
 	if h.peer.Host.Is6() {
-		outside = h.peer.Host
 		if m.Prefer && m.Outside != 0 && m.Outside != m.Port {
 			return fail(pcpCannotProvide)
 		}
 	}
-	if m.Prefer && m.OutAddr.IsValid() && !m.OutAddr.IsUnspecified() && m.OutAddr != outside {
+	if m.Prefer && outside.IsValid() && m.OutAddr.IsValid() && !m.OutAddr.IsUnspecified() && m.OutAddr != outside {
 		return fail(pcpCannotProvide)
 	}
 	x, err := h.eng.request(h.peer, pmRequest{Proto: m.Proto, Port: m.Port, Outside: m.Outside, Exact: m.Prefer && m.Outside != 0 && !h.peer.Host.Is6(),
@@ -321,7 +323,7 @@ func (h *pmpHandler) pcp(b []byte) []byte {
 	if err != nil {
 		return fail(pcpCode(err, m.Prefer))
 	}
-	return reply(x.Outside, outside, uint32(x.Lease/time.Second))
+	return reply(x.Outside, x.Ext, uint32(x.Lease/time.Second))
 }
 
 // pcpZeroAddr is the address of an answer to a deletion.
@@ -334,13 +336,13 @@ func pcpZeroAddr(a netip.Addr) netip.Addr {
 
 func pcpCode(err error, prefer bool) byte {
 	switch {
-	case prefer && slices.Contains([]error{errPMRange, errPMConflict, errPMRouter}, err):
+	case prefer && slices.Contains([]error{errPMRange, errPMConflict, errPMRouter, errPMForeign}, err):
 		return pcpCannotProvide
-	case errors.Is(err, errPMNoAddress):
+	case errors.Is(err, errPMNoAddress), errors.Is(err, errPMShared):
 		return pcpNetworkFailure
 	case errors.Is(err, errPMHostLimit):
 		return pcpUserQuota
-	case errors.Is(err, errPMFull), errors.Is(err, errPMKernel):
+	case errors.Is(err, errPMFull), errors.Is(err, errPMKernel), errors.Is(err, errPMNoBlock), errors.Is(err, errPMForeign):
 		return pcpNoResources
 	}
 	return pcpNotAuthorized

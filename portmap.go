@@ -114,6 +114,9 @@ type pmRealmPlan struct {
 	VRF string
 	In  []string // the inside interfaces that listen
 	Out []string // the outside interfaces, in the order of the configuration
+	// Shared are the uplinks through an IPv6-only provider, which translates (464XLAT,
+	// DS-Lite): nothing can be opened there. They need no "ip nat outside".
+	Shared []string
 }
 
 // pmPlan is what the configuration asks for.
@@ -155,19 +158,24 @@ func planPortMap(c *Config) pmPlan {
 		r := pl.realm(vrf)
 		if r == nil {
 			var out []string
+			mine := func(n string) bool {
+				return c.vrfOf(n) == vrf && (len(c.PortMap.Outside) == 0 || slices.Contains(c.PortMap.Outside, n))
+			}
+			shared := pmSharedUplinks(c)
 			for _, w := range f.WAN {
-				if c.vrfOf(w) == vrf && (len(c.PortMap.Outside) == 0 || slices.Contains(c.PortMap.Outside, w)) {
+				if mine(w) && !slices.Contains(shared, w) {
 					out = append(out, w)
 				}
 			}
-			if len(out) == 0 {
+			shared = slices.DeleteFunc(shared, func(n string) bool { return !mine(n) })
+			if len(out)+len(shared) == 0 {
 				pl.Idle[n] = "there is no outside interface (ip nat outside) in its routing table"
 				if len(c.PortMap.Outside) > 0 {
 					pl.Idle[n] = "none of the interfaces of \"ip nat port-mapping outside\" is an outside interface (ip nat outside) in its routing table"
 				}
 				continue
 			}
-			pl.Realms = append(pl.Realms, pmRealmPlan{VRF: vrf, Out: out})
+			pl.Realms = append(pl.Realms, pmRealmPlan{VRF: vrf, Out: out, Shared: shared})
 			r = &pl.Realms[len(pl.Realms)-1]
 		}
 		r.In = append(r.In, n)
@@ -176,16 +184,29 @@ func planPortMap(c *Config) pmPlan {
 	return pl
 }
 
+// pmSharedUplinks are the interfaces that carry IPv4 to a provider who translates it.
+func pmSharedUplinks(c *Config) []string {
+	var out []string
+	for _, i := range c.Interfaces {
+		if i.GRE.access() { // v6access.go
+			out = append(out, i.Name)
+		}
+	}
+	return out
+}
+
 // pmSettings is everything the engine takes from the configuration.
 type pmSettings struct {
-	conf    PortMapConfig
-	plan    pmPlan
-	acl     [2]*aclProg // IPv4, IPv6
-	aclErr  string      // why the list permits nobody
-	static  []StaticNAT
-	pools   []pmPool // one-to-one pools
-	hairpin bool
-	router  map[pmPortKey]string // ports the router's own services are configured on
+	conf     PortMapConfig
+	plan     pmPlan
+	acl      [2]*aclProg // IPv4, IPv6
+	aclErr   string      // why the list permits nobody
+	static   []StaticNAT
+	pools    []pmPool // one-to-one pools
+	vias     []pmVia  // the source NAT statements (portmap_cgn.go)
+	cgnPools []pmPool // carrier-grade pools
+	hairpin  bool
+	router   map[pmPortKey]string // ports the router's own services are configured on
 }
 
 type pmPool struct {
@@ -208,10 +229,13 @@ func pmSettingsOf(c *Config) *pmSettings {
 		return s
 	}
 	s.static, s.hairpin = slices.Clone(f.PortForwards), f.NATHairpin
+	s.vias = pmViasOf(c)
 	one := natOneToOnePools(f)
 	for _, p := range f.NATPools {
 		if a, err := poolAddrs(p); err == nil && len(a) > 0 && one[p.Name] {
 			s.pools = append(s.pools, pmPool{p.Name, a[0], a[len(a)-1]})
+		} else if err == nil && len(a) > 0 && slices.ContainsFunc(s.vias, func(v pmVia) bool { return v.pool == p.Name }) {
+			s.cgnPools = append(s.cgnPools, pmPool{p.Name, a[0], a[len(a)-1]})
 		}
 	}
 	if n := s.conf.AccessList; n != "" {
@@ -260,21 +284,7 @@ func (s *pmSettings) mayAsk(host netip.Addr) bool {
 	if host.Is6() {
 		p = s.acl[1]
 	}
-	if p == nil {
-		return false
-	}
-	for _, r := range p.Rules {
-		if r.Implicit || !r.Src.Contains(host) || r.SrcGroup != nil && !r.SrcGroup.Contains(host) {
-			continue
-		}
-		if r.Permit {
-			return true
-		}
-		if r.Proto < 0 && r.Dst.Bits() == 0 && r.DstGroup == nil && r.Svc == nil && r.DPort == nil && r.Time == nil {
-			return false // denies the host everything
-		}
-	}
-	return false
+	return pmListTakes(p, host) != pmNever
 }
 
 // staticUses names the static translation that has an outside port, or "".
@@ -412,6 +422,17 @@ func pmForwardOf(c *Config) *pmForward {
 	f := &pmForward{Pinholes: c.PortMap.Pinholes}
 	for _, r := range pl.Realms {
 		f.Out = append(f.Out, r.Out...)
+	}
+	for _, i := range c.Interfaces { // IPv6 ports are opened on the interface below 464XLAT or DS-Lite
+		if !f.Pinholes || !slices.ContainsFunc(pl.Realms, func(r pmRealmPlan) bool { return slices.Contains(r.Shared, i.Name) }) {
+			continue
+		}
+		if n := accessUplinkName(c, i.GRE.Source); validIfname(n) == nil && !slices.Contains(f.Out, n) && !slices.Contains(c.Firewall.LAN, n) {
+			f.Out = append(f.Out, n)
+		}
+	}
+	if len(f.Out) == 0 {
+		return nil
 	}
 	return f
 }

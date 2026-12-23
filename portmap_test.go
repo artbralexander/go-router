@@ -233,7 +233,7 @@ func TestPortMapPolicy(t *testing.T) {
 		t.Errorf("a permanent lease was not bounded: %+v", m)
 	}
 	s := strings.Join(x.scripts, "\n")
-	for _, want := range []string{"5000 timeout 1003s : 10.0.0.5 . 80", "10.0.0.5 . 80 timeout 1003s : 203.0.113.2 . 5000", `iifname "eth0" ip daddr 203.0.113.2 meta l4proto tcp dnat ip to tcp dport map @t0_tcp_in`} {
+	for _, want := range []string{"203.0.113.2 . 5000 timeout 1003s : 10.0.0.5 . 80", "10.0.0.5 . 80 timeout 1003s : 203.0.113.2 . 5000", `iifname "eth0" meta l4proto tcp dnat ip to ip daddr . tcp dport map @t0_tcp_in`} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in\n%s", want, s)
 		}
@@ -302,7 +302,7 @@ func TestPortMapOutsideChange(t *testing.T) {
 	if _, sec, _ := x.e.outside(""); sec != 0 || !slices.Contains(x.news, "true") {
 		t.Errorf("epoch %d, news %v", sec, x.news)
 	}
-	if s := x.last(); !strings.Contains(s, "ip daddr 203.0.113.77") || !strings.Contains(s, "203.0.113.77 . 5000") || strings.Contains(s, "203.0.113.2 ") {
+	if s := x.last(); !strings.Contains(s, "203.0.113.77 . 5000 timeout") || !strings.Contains(s, "203.0.113.77 . 5000") || strings.Contains(s, "203.0.113.2 ") {
 		t.Errorf("rules of the old address:\n%s", s)
 	}
 }

@@ -49,6 +49,11 @@ var (
 	errPMMissing   = errors.New("no such mapping")
 	errPMOff       = errors.New("port mapping is off here")
 	errPMKernel    = errors.New("the kernel refused the rules")
+	// portmap_cgn.go
+	errPMShared  = errors.New("the uplink has no IPv4 address of its own: the provider translates (464XLAT or DS-Lite)")
+	errPMBlocks  = errors.New("carrier-grade NAT shares the outside address, and the host has no ports of its own there")
+	errPMNoBlock = errors.New("carrier-grade NAT has no address or port block left for the host")
+	errPMForeign = errors.New("the port is not one of the host's own (carrier-grade NAT)")
 )
 
 // pmPeer is who sent a request: always the inside host of what it asks for.
@@ -74,15 +79,30 @@ type pmMapping struct {
 	Created time.Time
 	Expires time.Time
 	Lease   time.Duration
+	// Carrier-grade NAT (portmap_cgn.go)
+	Ext    netip.Addr `json:"ext"` // the host's outside address; invalid: that of the outside interface
+	Pool   string     `json:",omitempty"`
+	Blocks bool       `json:",omitempty"` // the port is reserved in the pool's allocator
+	held   uint64     // since which generation of it
 }
 
 func (m *pmMapping) v6() bool { return m.Host.Is6() }
+
+// outside is the outside address, ext being the interface's.
+func (m *pmMapping) outside(ext netip.Addr) netip.Addr {
+	if m.Ext.IsValid() {
+		return m.Ext
+	}
+	return ext
+}
+
+func pmInfo(what string, m *pmMapping) { slog.Info(what, m.logArgs(netip.Addr{})...) }
 
 func (m *pmMapping) logArgs(ext netip.Addr) []any {
 	a := []any{"host", m.Host.String(), "port", m.Port, "protocol", pmProtoName(m.Proto), "by", m.Source, "interface", m.Iface}
 	if !m.v6() {
 		a = append(a, "outside_port", m.Outside)
-		if ext.IsValid() {
+		if ext = m.outside(ext); ext.IsValid() {
 			a = append(a, "outside", ext.String())
 		}
 	}
@@ -100,12 +120,13 @@ func (m *pmMapping) logArgs(ext netip.Addr) []any {
 
 // pmOutside is the outside of one routing table now.
 type pmOutside struct {
-	plan  pmRealmPlan
-	idx   int // names its maps
-	Iface string
-	Addr  netip.Addr // invalid: there is none now
-	last  netip.Addr // the last one there was
-	Epoch time.Time  // when the clients' view of the mappings last became invalid
+	plan   pmRealmPlan
+	idx    int // names its maps
+	Iface  string
+	Addr   netip.Addr // invalid: there is none now
+	last   netip.Addr // the last one there was
+	Shared bool       // the provider translates: there will be none
+	Epoch  time.Time  // when the clients' view of the mappings last became invalid
 }
 
 type pmEngine struct {
@@ -127,6 +148,7 @@ type pmEngine struct {
 	refused  map[string]time.Time // last log line per host
 
 	now     func() time.Time
+	cgn     *cgnEngine
 	sockets func() (map[pmPortKey]bool, error) // ports in use on the router
 	notify  func(vrf string, reset bool)       // the mappings or the outside address changed
 	file    string
@@ -141,7 +163,7 @@ type pmCounters struct {
 }
 
 func newPMEngine() *pmEngine {
-	return &pmEngine{out: map[string]*pmOutside{}, refused: map[string]time.Time{}, now: time.Now,
+	return &pmEngine{out: map[string]*pmOutside{}, refused: map[string]time.Time{}, now: time.Now, cgn: cgn,
 		sockets: pmSocketPorts, notify: func(string, bool) {}, nextID: uint16(rand.UintN(65536))}
 }
 
@@ -180,7 +202,7 @@ func (e *pmEngine) configure(s *pmSettings) error {
 	first := e.set == nil
 	e.set = s
 	if s == nil {
-		n := len(e.maps)
+		n, gone := len(e.maps), e.maps
 		e.maps, e.out, e.table, e.dirty = nil, map[string]*pmOutside{}, "", false
 		e.mu.Unlock()
 		if n > 0 {
@@ -191,7 +213,9 @@ func (e *pmEngine) configure(s *pmSettings) error {
 			_ = os.Remove(e.file)
 			e.saveMu.Unlock()
 		}
-		return e.clearKernel()
+		err := e.clearKernel()
+		e.release(gone)
+		return err
 	}
 	now := e.now()
 	for vrf := range e.out {
@@ -206,8 +230,8 @@ func (e *pmEngine) configure(s *pmSettings) error {
 			e.out[r.VRF] = o
 		}
 		o.plan, o.idx = r, i
-		if !slices.Contains(r.Out, o.Iface) { // the next look at the interfaces finds another
-			o.Iface, o.Addr = "", netip.Addr{}
+		if !slices.Contains(slices.Concat(r.Out, r.Shared), o.Iface) { // the next look at the interfaces finds another
+			o.Iface, o.Addr, o.Shared = "", netip.Addr{}, false
 		}
 	}
 	if first {
@@ -219,7 +243,10 @@ func (e *pmEngine) configure(s *pmSettings) error {
 		slog.Info("port mapping removed: the configuration does not allow it any more", m.logArgs(netip.Addr{})...)
 	}
 	e.told(gone)
-	return e.install()
+	e.holdNow()
+	err := e.install()
+	e.release(gone)
+	return err
 }
 
 // disallowed tells whether the settings no longer permit a mapping. mu is held.
@@ -237,13 +264,23 @@ func (e *pmEngine) disallowed(m *pmMapping) bool {
 	if m.v6() {
 		ext = m.Host
 	}
+	iface := o.Iface
+	if m.Ext.IsValid() {
+		if ext != m.Ext {
+			iface = ""
+		}
+		ext = m.Ext
+	}
 	if !ext.IsValid() {
 		ext = netip.IPv4Unspecified()
 	}
 	if !s.permits(m.Host, ext, m.Proto, m.Outside) {
 		return true
 	}
-	return !m.v6() && (s.router[pmPortKey{m.Proto, m.Outside}] != "" || o.Iface != "" && s.staticUses(o.Iface, ext, m.Proto, m.Outside) != "")
+	if m.v6() || o.Iface == "" {
+		return !m.v6() && !m.Ext.IsValid() && s.router[pmPortKey{m.Proto, m.Outside}] != ""
+	}
+	return iface != "" && s.router[pmPortKey{m.Proto, m.Outside}] != "" || s.staticUses(iface, ext, m.Proto, m.Outside) != "" || s.misplaced(m, o)
 }
 
 // dropLocked removes the mappings that f names and returns them.
@@ -274,6 +311,10 @@ func (e *pmEngine) told(ms []*pmMapping) {
 	}
 }
 
+// pmTransition are the addresses of the router's end of DS-Lite and 464XLAT (RFC 7335):
+// whoever has one is behind the provider's NAT.
+var pmTransition = netip.MustParsePrefix("192.0.0.0/29")
+
 // setOutside notes the outside interface and address of a table. Another address
 // starts a new epoch: the clients must ask again, as they do when the router lost
 // its state (RFC 6887 section 8.5).
@@ -282,13 +323,17 @@ func (e *pmEngine) setOutside(vrf, iface string, addr netip.Addr) error {
 	defer e.op.Unlock()
 	e.mu.Lock()
 	o := e.out[vrf]
-	if o == nil || o.Iface == iface && o.Addr == addr {
+	shared := o != nil && slices.Contains(o.plan.Shared, iface) || pmTransition.Contains(addr)
+	if shared {
+		addr = netip.Addr{}
+	}
+	if o == nil || o.Iface == iface && o.Addr == addr && o.Shared == shared {
 		e.mu.Unlock()
 		return nil
 	}
 	reset := addr.IsValid() && o.last.IsValid() && addr != o.last
 	was := o.Addr
-	o.Iface, o.Addr = iface, addr
+	o.Iface, o.Addr, o.Shared = iface, addr, shared
 	if addr.IsValid() {
 		o.last = addr
 	}
@@ -302,7 +347,11 @@ func (e *pmEngine) setOutside(vrf, iface string, addr netip.Addr) error {
 		slog.Info("port mapping removed: the port is taken on the new outside address", m.logArgs(addr)...)
 	}
 	slog.Info("port mapping: outside address", "vrf", orStr(vrf, "default"), "interface", iface, "address", addr, "was", was)
+	if shared {
+		slog.Warn("port mapping: requests for IPv4 ports are refused", "vrf", orStr(vrf, "default"), "interface", iface, "reason", errPMShared)
+	}
 	err := e.install()
+	e.release(gone)
 	e.notify(vrf, reset)
 	return err
 }
@@ -344,43 +393,52 @@ func (e *pmEngine) request(p pmPeer, r pmRequest) (pmMapping, error) {
 		busy = nil // the configured services are known without it
 		slog.Debug("port mapping: cannot list the router's sockets", "err", err)
 	}
-	e.mu.Lock()
-	before, stats := e.maps, e.stats
-	e.maps = make([]*pmMapping, len(before)) // copies, to go back to when the kernel refuses
-	for i, m := range before {
-		c := *m
-		e.maps[i] = &c
-	}
-	m, created, err := e.grant(p, r, busy)
-	if err != nil {
-		e.maps, e.stats = before, stats
+	refuse := func(err error) (pmMapping, error) {
+		e.mu.Lock()
 		e.stats.Refused++
 		e.noteRefusal(p, r, err)
 		e.mu.Unlock()
 		return pmMapping{}, err
 	}
-	out := *m
-	var ext netip.Addr
-	if o := e.out[p.VRF]; o != nil {
-		ext = o.Addr
+	// the maps, the settings and the outside change only under op: reading them needs no
+	// mu, which the allocator of port blocks must not be called with
+	before := e.maps
+	maps := make([]*pmMapping, len(before)) // copies, to go back to when the kernel refuses
+	for i, m := range before {
+		c := *m
+		maps[i] = &c
 	}
+	g := pmGrant{e: e, maps: maps, busy: busy}
+	m, err := g.grant(p, r)
+	if err != nil {
+		e.release(g.fresh)
+		return refuse(err)
+	}
+	out := *m
+	out.Ext = m.outside(g.at.Addr)
+	e.mu.Lock()
+	e.maps = g.maps
 	e.mu.Unlock()
 	if err := e.install(); err != nil {
 		slog.Error("port mapping: rules not loaded", "err", err)
 		e.mu.Lock()
-		e.maps, e.stats = before, stats
+		e.maps = before
 		e.stats.Refused++
 		e.mu.Unlock()
+		e.release(g.fresh)
 		return pmMapping{}, errPMKernel
 	}
 	e.mu.Lock()
 	e.dirty = true
-	if created {
+	if g.created {
 		e.changes++
+		e.stats.Granted++
+	} else {
+		e.stats.Renewed++
 	}
 	e.mu.Unlock()
-	if created {
-		slog.Info("port mapping opened", append(out.logArgs(ext), "seconds", int(out.Lease/time.Second))...)
+	if g.created {
+		slog.Info("port mapping opened", append(out.logArgs(netip.Addr{}), "seconds", int(out.Lease/time.Second))...)
 		e.notify(p.VRF, false)
 	}
 	return out, nil
@@ -401,58 +459,71 @@ func (e *pmEngine) noteRefusal(p pmPeer, r pmRequest, err error) {
 		"by", r.Source, "interface", p.Iface, "reason", err)
 }
 
-// grant decides about a request. mu is held.
-func (e *pmEngine) grant(p pmPeer, r pmRequest, busy map[pmPortKey]bool) (m *pmMapping, created bool, err error) {
+// pmGrant is one request being decided. Nothing is changed but maps, and the reservation of a
+// port in the allocator, which fresh names.
+type pmGrant struct {
+	e       *pmEngine
+	maps    []*pmMapping
+	busy    map[pmPortKey]bool
+	at      pmAt
+	created bool
+	fresh   []*pmMapping
+}
+
+// grant decides about a request. op is held, mu is not.
+func (g *pmGrant) grant(p pmPeer, r pmRequest) (m *pmMapping, err error) {
+	e := g.e
 	s, o := e.set, e.out[p.VRF]
 	if s == nil || o == nil || !slices.Contains(o.plan.In, p.Iface) || !s.conf.speaks(r.Source) {
-		return nil, false, errPMOff
+		return nil, errPMOff
 	}
 	v6 := p.Host.Is6()
 	if v6 && !s.conf.Pinholes {
-		return nil, false, errPMOff
+		return nil, errPMOff
 	}
 	if r.Proto != 6 && r.Proto != 17 || r.Port == 0 || !p.Host.IsValid() {
-		return nil, false, errPMDenied
+		return nil, errPMDenied
 	}
-	if !v6 && !o.Addr.IsValid() {
-		return nil, false, errPMNoAddress
-	}
-	if !v6 && s.poolUses(o.Addr) != "" {
-		return nil, false, errPMConflict
+	if g.at, err = e.place(p); err != nil {
+		return nil, err
 	}
 	mine := func(x *pmMapping) bool {
 		return x.VRF == p.VRF && x.Host == p.Host && x.Proto == r.Proto && x.Port == r.Port && x.Remote == r.Remote
 	}
-	i := slices.IndexFunc(e.maps, func(x *pmMapping) bool { return mine(x) && (!r.Exact || v6 || x.Outside == r.Outside) })
+	i := slices.IndexFunc(g.maps, func(x *pmMapping) bool { return mine(x) && (!r.Exact || v6 || x.Outside == r.Outside) })
 	if i < 0 && r.Nonce != "" { // a client may hold one mapping for a port, whatever outside port it wants
-		i = slices.IndexFunc(e.maps, mine)
+		i = slices.IndexFunc(g.maps, mine)
 	}
 	if i >= 0 {
-		m = e.maps[i]
+		m = g.maps[i]
 		if r.Nonce != "" && m.Nonce != "" && m.Nonce != r.Nonce {
-			return nil, false, errPMNonce
+			return nil, errPMNonce
 		}
 		if r.Exact && !v6 && m.Outside != r.Outside {
-			return nil, false, errPMConflict
+			return nil, errPMConflict
 		}
 	} else {
-		port := r.Port
-		if !v6 {
-			if port, err = e.choose(p, r, o, busy); err != nil {
-				return nil, false, err
-			}
+		m = &pmMapping{VRF: p.VRF, Proto: r.Proto, Host: p.Host, Port: r.Port, Outside: r.Port, Remote: r.Remote, Created: e.now()}
+		if g.at.Pool != "" {
+			m.Ext, m.Pool, m.Blocks = g.at.Addr, g.at.Pool, g.at.Blocks
 		}
-		if err := e.portAllowed(p, r.Proto, port, o, busy); err != nil {
-			return nil, false, err
+		if v6 {
+			err = g.allowed(p, r.Proto, r.Port)
+		} else {
+			err = g.choose(p, r, m)
 		}
-		if j := e.at(p, r.Proto, port); !v6 && j >= 0 { // UPnP: the host moves its own mapping to another inside port
-			if e.maps[j].Nonce != "" {
-				return nil, false, errPMNonce
+		if err != nil {
+			return nil, err
+		}
+		if j := g.index(p, r.Proto, m.Outside); !v6 && j >= 0 { // UPnP: the host moves its own mapping to another inside port
+			if g.maps[j].Nonce != "" {
+				return nil, errPMNonce
 			}
-			e.maps = slices.Delete(e.maps, j, j+1)
+			m.held = g.maps[j].held // the port stays reserved
+			g.maps = slices.Delete(g.maps, j, j+1)
 		}
 		host, total := 0, 0
-		for _, x := range e.maps {
+		for _, x := range g.maps {
 			if x.v6() == v6 {
 				total++
 			}
@@ -461,14 +532,14 @@ func (e *pmEngine) grant(p pmPeer, r pmRequest, busy map[pmPortKey]bool) (m *pmM
 			}
 		}
 		if host >= s.conf.hostLimit() {
-			return nil, false, errPMHostLimit
+			return nil, errPMHostLimit
 		}
 		if total >= s.conf.totalLimit() {
-			return nil, false, errPMFull
+			return nil, errPMFull
 		}
-		m = &pmMapping{VRF: p.VRF, Proto: r.Proto, Host: p.Host, Port: r.Port, Outside: port, Remote: r.Remote, Created: e.now(), ID: e.newID()}
-		e.maps = append(e.maps, m)
-		created = true
+		m.ID = e.newID()
+		g.maps = append(g.maps, m)
+		g.created = true
 	}
 	longest := time.Duration(s.conf.maxLease()) * time.Second
 	lease := r.Lease
@@ -480,92 +551,112 @@ func (e *pmEngine) grant(p pmPeer, r pmRequest, busy map[pmPortKey]bool) (m *pmM
 	if r.Nonce != "" {
 		m.Nonce = r.Nonce
 	}
-	if r.Desc != "" || created {
+	if r.Desc != "" || g.created {
 		m.Desc = pmCleanText(r.Desc)
 	}
-	if created {
-		e.stats.Granted++
-	} else {
-		e.stats.Renewed++
-	}
-	return m, created, nil
+	return m, nil
 }
 
-// at is the index of the mapping of an outside port, or -1. mu is held.
-func (e *pmEngine) at(p pmPeer, proto uint8, port uint16) int {
-	return slices.IndexFunc(e.maps, func(x *pmMapping) bool {
-		return !x.v6() && x.VRF == p.VRF && x.Proto == proto && x.Outside == port
+// index is the mapping that has an outside port of the host's outside address, or -1.
+func (g *pmGrant) index(p pmPeer, proto uint8, port uint16) int {
+	return slices.IndexFunc(g.maps, func(x *pmMapping) bool {
+		return !x.v6() && x.VRF == p.VRF && x.Proto == proto && x.Outside == port && (x.Ext == g.at.Addr || !x.Ext.IsValid() && g.at.Pool == "")
 	})
 }
 
-// portAllowed checks an outside port for a new mapping of the host.
-func (e *pmEngine) portAllowed(p pmPeer, proto uint8, port uint16, o *pmOutside, busy map[pmPortKey]bool) error {
-	s := e.set
+// allowed checks an outside port for a new mapping of the host.
+func (g *pmGrant) allowed(p pmPeer, proto uint8, port uint16) error {
+	s, at := g.e.set, g.at
 	if int(port) < s.conf.firstPort() || int(port) > s.conf.lastPort() {
 		return errPMRange
 	}
-	if p.Host.Is6() {
-		if !s.permits(p.Host, p.Host, proto, port) {
-			return errPMDenied
-		}
-		return nil
-	}
-	if !s.permits(p.Host, o.Addr, proto, port) {
+	if !s.permits(p.Host, at.Addr, proto, port) {
 		return errPMDenied
 	}
+	if p.Host.Is6() {
+		return nil
+	}
+	if at.Hi > 0 && (int(port) < at.Lo || int(port) > at.Hi) {
+		return errPMForeign
+	}
 	k := pmPortKey{proto, port}
-	if s.router[k] != "" || busy[k] {
+	if at.Iface != "" && (s.router[k] != "" || g.busy[k]) {
 		return errPMRouter
 	}
-	if s.staticUses(o.Iface, o.Addr, proto, port) != "" {
+	if s.staticUses(at.Iface, at.Addr, proto, port) != "" {
 		return errPMConflict
 	}
-	if j := e.at(p, proto, port); j >= 0 && e.maps[j].Host != p.Host {
+	if j := g.index(p, proto, port); j >= 0 && g.maps[j].Host != p.Host {
 		return errPMConflict
 	}
 	return nil
 }
 
 // choose picks the outside port of a new mapping: the one asked for, else the inside
-// port, else any that is free.
-func (e *pmEngine) choose(p pmPeer, r pmRequest, o *pmOutside, busy map[pmPortKey]bool) (uint16, error) {
-	if r.Exact {
-		return r.Outside, nil
-	}
+// port, else any that is free. With port blocks the allocator reserves it.
+func (g *pmGrant) choose(p pmPeer, r pmRequest, m *pmMapping) error {
 	free := func(port uint16) error {
-		if err := e.portAllowed(p, r.Proto, port, o, busy); err != nil {
+		if err := g.allowed(p, r.Proto, port); err != nil {
 			return err
 		}
-		if e.at(p, r.Proto, port) >= 0 { // its own, for another inside port
+		if g.index(p, r.Proto, port) >= 0 { // its own, for another inside port
 			return errPMConflict
 		}
 		return nil
 	}
+	want := []uint16{r.Outside, r.Port}
+	if r.Exact {
+		m.Outside, want = r.Outside, want[:1]
+		if err := g.allowed(p, r.Proto, r.Outside); err != nil || g.index(p, r.Proto, r.Outside) >= 0 {
+			return err // its own already, or nobody's to give
+		}
+	}
+	if g.at.Blocks {
+		port, held, err := g.e.cgn.mapPort(g.at.Pool, pmKey(p.Host), int(r.Proto), want, !r.Exact, free)
+		if err != nil {
+			return err
+		}
+		m.Outside, m.held = port, held
+		g.fresh = append(g.fresh, m)
+		return nil
+	}
+	if r.Exact {
+		return nil
+	}
 	why := errPMDenied
-	for _, port := range []uint16{r.Outside, r.Port} {
+	for _, port := range want {
 		if port != 0 {
 			if why = free(port); why == nil {
-				return port, nil
+				m.Outside = port
+				return nil
 			}
 		}
 	}
-	first := e.set.conf.firstPort()
-	n := e.set.conf.lastPort() - first + 1
+	first, last := g.e.set.conf.firstPort(), g.e.set.conf.lastPort()
+	if g.at.Hi > 0 {
+		first, last = max(first, g.at.Lo), min(last, g.at.Hi)
+	}
+	n := last - first + 1
+	if n <= 0 {
+		return errPMRange
+	}
 	start := rand.IntN(n)
 	denied := 0
 	for i := range n {
-		err := free(uint16(first + (start+i)%n))
+		port := uint16(first + (start+i)%n)
+		err := free(port)
 		if err == nil {
-			return uint16(first + (start+i)%n), nil
+			m.Outside = port
+			return nil
 		}
 		if err == errPMDenied {
 			denied++
 		}
 	}
 	if denied == n {
-		return 0, errPMDenied
+		return errPMDenied
 	}
-	return 0, errPMFull
+	return errPMFull
 }
 
 func (e *pmEngine) newID() uint16 {
@@ -610,6 +701,7 @@ func (e *pmEngine) remove(p pmPeer, nonce string, match func(*pmMapping) bool) (
 		slog.Error("port mapping: rules not loaded", "err", ierr)
 		err = errPMKernel
 	}
+	e.release(gone)
 	e.told(gone)
 	return len(gone), err
 }
@@ -655,13 +747,14 @@ func (e *pmEngine) clear(match func(*pmMapping) bool) (int, error) {
 		return 0, nil
 	}
 	err := e.install()
+	e.release(gone)
 	for _, m := range gone {
 		slog.Info("port mapping cleared by the operator", m.logArgs(ext[m.VRF])...)
 		f := anyFilter()
 		f.Proto, f.DPort = int(m.Proto), m.Outside
 		if m.v6() {
 			f.Family, f.Dst = "ipv6", netip.PrefixFrom(m.Host, 128)
-		} else if a := ext[m.VRF]; a.IsValid() {
+		} else if a := m.outside(ext[m.VRF]); a.IsValid() {
 			f.Family, f.Dst, f.NAT = "ipv4", netip.PrefixFrom(a, 32), "dnat"
 		} else {
 			continue
@@ -685,7 +778,7 @@ func (e *pmEngine) expire(onLink func(iface string, host netip.Addr) bool) {
 	moved := e.dropLocked(func(m *pmMapping) bool { return !onLink(m.Iface, m.Host) })
 	e.stats.Expired += uint64(len(old))
 	e.mu.Unlock()
-	if len(old)+len(moved) == 0 {
+	if lost := e.holdNow(); !lost && len(old)+len(moved) == 0 {
 		return
 	}
 	for _, m := range old {
@@ -697,6 +790,7 @@ func (e *pmEngine) expire(onLink func(iface string, host netip.Addr) bool) {
 	if err := e.install(); err != nil {
 		slog.Error("port mapping: rules not loaded", "err", err)
 	}
+	e.release(append(old, moved...))
 	e.told(append(old, moved...))
 }
 
@@ -731,9 +825,10 @@ func (e *pmEngine) definition() string {
 		hairpin := e.set.hairpin && r.VRF == ""
 		for _, proto := range []string{"tcp", "udp"} {
 			mi, mo := pmMapName(o.idx, proto, "in"), pmMapName(o.idx, proto, "out")
-			fmt.Fprintf(&decl, "  map %s { type inet_service : ipv4_addr . inet_service; flags timeout; }\n", mi)
-			fmt.Fprintf(&decl, "  map %s { type ipv4_addr . inet_service : ipv4_addr . inet_service; flags timeout; }\n", mo)
-			dnat := fmt.Sprintf("ip daddr %s meta l4proto %s dnat ip to %s dport map @%s", o.Addr, proto, proto, mi)
+			for _, m := range []string{mi, mo} { // outside to inside, and back
+				fmt.Fprintf(&decl, "  map %s { type ipv4_addr . inet_service : ipv4_addr . inet_service; flags timeout; }\n", m)
+			}
+			dnat := fmt.Sprintf("meta l4proto %s dnat ip to ip daddr . %s dport map @%s", proto, proto, mi)
 			fmt.Fprintf(&pre, "    iifname %q %s\n", o.Iface, dnat)
 			if hairpin {
 				fmt.Fprintf(&pre, "    iifname %s %s\n", in, dnat)
@@ -784,10 +879,10 @@ func (e *pmEngine) natElements(flush bool) string {
 				if m.v6() || m.VRF != r.VRF || m.Proto != proto {
 					continue
 				}
-				in = append(in, fmt.Sprintf("%d %s : %s . %d", m.Outside, e.left(m), m.Host, m.Port))
+				in = append(in, fmt.Sprintf("%s . %d %s : %s . %d", m.outside(o.Addr), m.Outside, e.left(m), m.Host, m.Port))
 				if k := netip.AddrPortFrom(m.Host, m.Port); !seen[k] && !oneToOne[r.VRF+" "+m.Host.String()] {
 					seen[k] = true
-					out = append(out, fmt.Sprintf("%s . %d %s : %s . %d", m.Host, m.Port, e.left(m), o.Addr, m.Outside))
+					out = append(out, fmt.Sprintf("%s . %d %s : %s . %d", m.Host, m.Port, e.left(m), m.outside(o.Addr), m.Outside))
 				}
 			}
 			for _, x := range []struct {
@@ -1000,11 +1095,12 @@ func (e *pmEngine) restore() {
 		} else {
 			m.Nonce = ""
 		}
-		k := fmt.Sprint(m.VRF, m.v6(), m.Proto, m.Outside)
+		k := fmt.Sprint(m.VRF, m.v6(), m.Proto, m.Outside, m.Ext)
 		if m.v6() {
 			k += fmt.Sprint(m.Host, m.Remote)
 		}
 		if left <= 0 || !m.Host.IsValid() || m.Host.Zone() != "" || m.Host.Is4In6() || m.Remote.IsValid() && (!m.v6() || !m.Remote.Is6() || m.Remote.Zone() != "") ||
+			m.Blocks && m.Pool == "" || m.Pool != "" && (!m.Ext.Is4() || m.v6()) || m.Pool == "" && m.Ext.IsValid() ||
 			m.Proto != 6 && m.Proto != 17 || m.Port == 0 || m.Outside == 0 || ports[k] || len(e.maps) >= 2*pmMaxTotal {
 			continue
 		}

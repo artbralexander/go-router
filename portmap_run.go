@@ -632,7 +632,7 @@ func (s *pmServer) announceEpoch(ctx context.Context, vrf string) {
 			if x.v6 {
 				to = net.UDPAddrFromAddrPort(netip.AddrPortFrom(netip.IPv6LinkLocalAllNodes(), pmClientPort))
 			}
-			if set.conf.speaks("nat-pmp") && !x.v6 {
+			if set.conf.speaks("nat-pmp") && !x.v6 && !set.cgnIn(vrf) { // else each host has its own address
 				_, _ = x.c.WriteTo(natpmpAddress(o.Addr, sec), to)
 			}
 			if set.conf.speaks("pcp") {
@@ -722,6 +722,13 @@ func pmChooseOutside(r pmRealmPlan, now string, def []string, addr func(string) 
 		order = append([]string{now}, r.Out...)
 	}
 	for _, routed := range []bool{true, false} {
+		if !routed { // the default route leads to a provider that translates
+			for _, n := range r.Shared {
+				if slices.Contains(def, n) {
+					return n, netip.Addr{}
+				}
+			}
+		}
 		for _, n := range order {
 			if routed && !slices.Contains(def, n) {
 				continue
@@ -730,6 +737,9 @@ func pmChooseOutside(r pmRealmPlan, now string, def []string, addr func(string) 
 				return n, a
 			}
 		}
+	}
+	if len(r.Shared) > 0 {
+		return r.Shared[0], netip.Addr{}
 	}
 	return "", netip.Addr{}
 }
@@ -851,7 +861,7 @@ func (r *Router) portMapUnit() *unit {
 			}
 			vrfs := map[string]string{}
 			for _, r := range planPortMap(c).Realms {
-				for _, n := range slices.Concat(r.In, r.Out) {
+				for _, n := range slices.Concat(r.In, r.Out, r.Shared) {
 					vrfs[n] = r.VRF
 				}
 			}
@@ -867,7 +877,8 @@ func (r *Router) portMapUnit() *unit {
 				Groups []ObjectGroup
 				VRFs   map[string]string
 				Ports  []string
-			}{true, c.PortMap, c.Firewall, c.ObjectGroups, vrfs, rules}
+				Maps   map[string][]RouteMapEntry // of source NAT statements
+			}{true, c.PortMap, c.Firewall, c.ObjectGroups, vrfs, rules, natRouteMapsOf(c)}
 		},
 		start:  r.startPortMap,
 		update: func(_, c *Config) error { return r.startPortMap(c) }}
@@ -959,7 +970,8 @@ type PortMapOutside struct {
 	Interface string `json:"interface,omitempty"`
 	Address   string `json:"address,omitempty"`
 	Epoch     uint32 `json:"epoch"`
-	Reason    string `json:"reason,omitempty"`
+	Reason    string `json:"reason,omitempty"` // what is wrong with it
+	Note      string `json:"note,omitempty"`
 }
 
 // PortMapEntry is one mapping.
@@ -1008,7 +1020,12 @@ func (e *pmEngine) status(st *PortMapStatus) {
 	for _, r := range s.plan.Realms {
 		o := e.out[r.VRF]
 		x := PortMapOutside{VRF: r.VRF, Interface: o.Iface, Address: addrText(o.Addr), Epoch: uint32(max(0, e.now().Sub(o.Epoch)/time.Second))}
-		if !o.Addr.IsValid() {
+		if s.cgnIn(r.VRF) {
+			x.Note = "carrier-grade NAT: hosts it translates get ports of their own on its addresses"
+		}
+		if o.Shared {
+			x.Reason = errPMShared.Error()
+		} else if !o.Addr.IsValid() {
 			x.Reason = "no outside interface has an IPv4 address (" + strings.Join(r.Out, ", ") + ")"
 		} else if p := s.poolUses(o.Addr); p != "" {
 			x.Reason = "the address belongs to the one-to-one NAT pool " + p + ": nothing can be mapped"
@@ -1023,7 +1040,7 @@ func (e *pmEngine) status(st *PortMapStatus) {
 		if m.v6() {
 			x.Outside = x.Host
 		} else if o := e.out[m.VRF]; o != nil {
-			x.Outside = addrText(o.Addr)
+			x.Outside = addrText(m.outside(o.Addr))
 		}
 		st.Mappings = append(st.Mappings, x)
 	}

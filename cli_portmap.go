@@ -125,6 +125,9 @@ func (c *cliCtx) printPortMapStats(st PortMapStatus) {
 		if o.Reason != "" {
 			w("    %s", o.Reason)
 		}
+		if o.Note != "" {
+			w("    %s", o.Note)
+		}
 	}
 	x, q := st.Counters, st.Requests
 	w("Mappings: %d active, %d opened, %d renewed, %d refused, %d expired, %d closed by their host", len(st.Mappings), x.Granted, x.Renewed, x.Refused, x.Expired, x.Deleted)

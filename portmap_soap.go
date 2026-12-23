@@ -268,7 +268,7 @@ var igdIPConn = &igdService{kind: "WANIPConnection", id: "WANIPConn1", path: "ip
 		{name: "GetListOfPortMappings", v2: true, in: append(slices.Clone(igdRange), "NewNumberOfPorts=PortMappingNumberOfEntries"),
 			out: []string{"NewPortListing=A_ARG_TYPE_PortListing"}, run: (*igdCall).list},
 		{name: "GetExternalIPAddress", out: []string{"NewExternalIPAddress=ExternalIPAddress"}, run: func(x *igdCall) error {
-			x.out["NewExternalIPAddress"] = addrText(x.h.outside().Addr)
+			x.out["NewExternalIPAddress"] = addrText(x.h.eng.hostOutside(x.h.peer))
 			return nil
 		}},
 	},
@@ -422,9 +422,13 @@ func igdError(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, errPMConflict), errors.Is(err, errPMRouter):
+	case errors.Is(err, errPMConflict), errors.Is(err, errPMRouter), errors.Is(err, errPMForeign):
 		return upnpError{718, "ConflictInMappingEntry"}
-	case errors.Is(err, errPMHostLimit), errors.Is(err, errPMFull):
+	case errors.Is(err, errPMShared):
+		return upnpError{upFailed.code, upFailed.text + ": " + err.Error()}
+	case errors.Is(err, errPMBlocks):
+		return upnpError{upNotAuthorized.code, upNotAuthorized.text + ": " + err.Error()}
+	case errors.Is(err, errPMHostLimit), errors.Is(err, errPMFull), errors.Is(err, errPMNoBlock):
 		return upnpError{728, "NoPortMapsAvailable"}
 	case errors.Is(err, errPMMissing):
 		return upnpError{714, "NoSuchEntryInArray"}
@@ -770,7 +774,7 @@ func (h *igdHost) events(s *igdService) [][2]string {
 		return [][2]string{{"FirewallEnabled", "1"}, {"InboundPinholeAllowed", "1"}}
 	}
 	out := [][2]string{{"PossibleConnectionTypes", "IP_Routed"}, {"ConnectionStatus", h.connStatus()},
-		{"ExternalIPAddress", addrText(h.outside().Addr)}, {"PortMappingNumberOfEntries", strconv.Itoa(len(h.own4()))}}
+		{"ExternalIPAddress", addrText(h.eng.hostOutside(h.peer))}, {"PortMappingNumberOfEntries", strconv.Itoa(len(h.own4()))}}
 	if h.version > 1 {
 		h.eng.mu.Lock()
 		n := h.eng.changes
