@@ -127,7 +127,7 @@ func TestDot1xKernelPort(t *testing.T) {
 	r.server = func(q dot1xAsk) dot1xAnswer { return dot1xAnswer{Code: radAccessAccept, Server: "R/R", Grant: grant} }
 	d := newDot1x(openDot1xBackend, r)
 	d.file = filepath.Join(t.TempDir(), "s.json")
-	port := "ip access-list extended NOWEB\n deny udp any any eq 80\n permit ip any any\ninterface d1xp1\n switchport mode access\n switchport access vlan 10\n authentication port-control auto\n authentication order mab dot1x\n dot1x pae authenticator\n mab\n"
+	port := "ip access-list extended NOWEB\n deny udp any any eq 80\n permit ip any any\ninterface d1xp1\n switchport mode access\n switchport access vlan 10\n authentication port-control auto\n authentication order mab dot1x\n dot1x pae authenticator\n mab\n authentication violation protect\n"
 	cfg := func(text string) *Config {
 		c, err := parseIOS(dot1xTestHead + text)
 		if err != nil {
@@ -178,6 +178,10 @@ func TestDot1xKernelPort(t *testing.T) {
 	h1.send(markedFrame(mac1x(9), 9, "stranger"))
 	if h2.heard("stranger", short) {
 		t.Fatal("another host's frame passes")
+	}
+	turn()
+	if p := d.ports["d1xp1"]; p.viols != 1 || len(p.hosts) != 1 {
+		t.Fatalf("the stranger is not noticed: %+v", d.status())
 	}
 
 	// EAPOL reaches the daemon and nobody else
