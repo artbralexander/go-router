@@ -114,6 +114,11 @@ func TestIPsecGREKernel(t *testing.T) {
 		}
 	}
 	k42 := uint32(42)
+	// the image build runs as root, with an "ip" (BusyBox) that has no namespaces
+	if out, err := exec.Command("ip", "netns", "add", "ig-try").CombinedOutput(); err != nil {
+		skip("no namespaces: ", string(out))
+	}
+	_ = exec.Command("ip", "netns", "del", "ig-try").Run()
 	for _, tc := range []struct {
 		name            string
 		outer6, multi   bool
@@ -152,9 +157,7 @@ func TestIPsecGREKernel(t *testing.T) {
 			down()
 			t.Cleanup(down)
 			for _, d := range ends {
-				if out, err := exec.Command("ip", "netns", "add", d.ns).CombinedOutput(); err != nil {
-					skip("no namespaces: ", string(out))
-				}
+				ipCmds(t, "netns add "+d.ns)
 			}
 			ipCmds(t, "link add iga0 netns ig-a type veth peer name iga0 netns ig-b")
 			key := uint32(0)
