@@ -125,6 +125,7 @@ var apiParams = map[string]string{
 	"dst":           "Destination address",
 	"ext-header":    "IPv6 extension headers of the packet",
 	"family":        "ipv4 or ipv6",
+	"mac":           "MAC address, as H.H.H",
 	"filter_list":   "AS path access list",
 	"flags":         "TCP flags",
 	"force":         "true: also when the last copy is recent",

@@ -1,0 +1,413 @@
+package main
+
+import (
+	"fmt"
+	"net"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// dot1xIOSText uses every command of port access control; it is part of the corpus of
+// the general grammar tests (cli_consistency_test.go).
+const dot1xIOSText = `aaa new-model
+radius server R1
+ address ipv4 192.0.2.1
+ key testing123
+aaa authentication dot1x default group radius
+aaa authorization network default group radius
+aaa accounting dot1x default start-stop group radius
+aaa accounting update newinfo periodic 15
+aaa server radius dynamic-author
+ client 192.0.2.1 server-key testing123
+ client 192.0.2.1 vrf mgmt server-key other
+ client 2001:db8::1
+ server-key shared
+ port 3799
+vrf definition mgmt
+vlan 10
+vlan 20
+vlan 30
+interface eth1
+ switchport mode access
+ switchport access vlan 10
+ switchport voice vlan 20
+ authentication control-direction in
+ authentication event fail retry 1 action authorize vlan 30
+ authentication event server dead action authorize vlan 30
+ authentication event server dead action authorize voice
+ authentication event no-response action authorize vlan 30
+ authentication event server alive action reinitialize
+ authentication host-mode multi-domain
+ authentication order mab dot1x
+ authentication priority dot1x mab
+ authentication port-control auto
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication timer restart 30
+ authentication timer inactivity 600
+ authentication violation restrict
+ mab
+ dot1x pae authenticator
+ dot1x timeout tx-period 10
+ dot1x timeout quiet-period 20
+ dot1x timeout supp-timeout 15
+ dot1x timeout server-timeout 25
+ dot1x max-req 3
+ dot1x max-reauth-req 1
+interface eth2
+ authentication open
+ authentication port-control auto
+ authentication timer inactivity server
+ authentication timer reauthenticate 1800
+ mab
+interface eth3
+ authentication event fail action next-method
+ authentication event server dead action authorize
+ authentication port-control force-unauthorized
+dot1x system-auth-control
+dot1x critical eapol
+`
+
+func TestIOSDot1xRoundTrip(t *testing.T) {
+	c, err := parseIOS("router-id 192.0.2.254\n" + dot1xIOSText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := renderIOS(c)
+	for _, l := range strings.Split(dot1xIOSText, "\n") {
+		if !strings.Contains(text, strings.TrimSpace(l)+"\n") {
+			t.Errorf("%q is not in the rendered text", l)
+		}
+	}
+	d, err := parseIOS(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(c.Dot1x, d.Dot1x) || !reflect.DeepEqual(c.AAA, d.AAA) || !reflect.DeepEqual(c.L2, d.L2) {
+		t.Fatalf("the round trip changed it:\n%s\n%s", text, renderIOS(d))
+	}
+	if red := redactIOS(text); strings.Contains(red, "shared") || strings.Contains(red, "other") || strings.Contains(red, "testing123") {
+		t.Fatalf("secrets left in\n%s", red)
+	}
+}
+
+// Lines that state defaults leave nothing in the model.
+func TestIOSDot1xDefaults(t *testing.T) {
+	c, err := parseIOS("router-id 192.0.2.254\ninterface eth1\n authentication port-control force-authorized\n authentication host-mode single-host\n authentication violation shutdown\n authentication control-direction both\n")
+	if err != nil || c.Dot1x != nil {
+		t.Fatalf("%v %+v", err, c.Dot1x)
+	}
+}
+
+func TestDot1xValidation(t *testing.T) {
+	const auto = " authentication port-control auto\n"
+	for text, want := range map[string]string{
+		"interface eth1\n switchport mode trunk\n" + auto:                                            "trunk",
+		"interface eth1\n channel-group 1 mode on\n" + auto:                                          "port-channel",
+		"interface Port-channel1\n switchport mode access\n" + auto:                                  "physical port",
+		"interface Loopback0\n" + auto:                                                               "physical port",
+		"interface eth1\n authentication event no-response action authorize vlan 5\n" + auto:         "switchport mode access",
+		"interface eth1\n switchport voice vlan 5\n":                                                 "voice vlan needs",
+		"aaa new-model\naaa authentication dot1x default group tacacs+\n":                            "RADIUS",
+		"aaa new-model\naaa server radius dynamic-author\n client 192.0.2.1\n":                       "no key",
+		"aaa new-model\naaa server radius dynamic-author\n client 192.0.2.1 vrf nope server-key k\n": "not defined",
+		"aaa authentication dot1x default group radius\n":                                            "new-model",
+	} {
+		if _, err := parseIOS("router-id 192.0.2.254\n" + text); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", text, err, want)
+		}
+	}
+	// a trunk with lines that wait for port-control is no error
+	if _, err := parseIOS("router-id 192.0.2.254\ninterface eth1\n switchport mode trunk\n mab\n"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDot1xWarnings(t *testing.T) {
+	w := func(text string) string {
+		c, err := parseIOS("router-id 192.0.2.254\n" + text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(dot1xWarnings(c), ";")
+	}
+	if got := w("interface eth1\n authentication port-control auto\n dot1x pae authenticator\n"); !strings.Contains(got, "open, because 802.1X is off") {
+		t.Fatal(got)
+	}
+	if got := w("dot1x system-auth-control\ninterface eth1\n authentication port-control auto\n"); !strings.Contains(got, "no method") {
+		t.Fatal(got)
+	}
+	if got := w("interface eth1\n authentication port-control auto\n mab\n"); !strings.Contains(got, "aaa authentication dot1x default") {
+		t.Fatal(got)
+	}
+	if got := w(dot1xIOSText); got != "" {
+		t.Fatal(got)
+	}
+}
+
+func TestDot1xFirewallAndVPP(t *testing.T) {
+	c, err := parseIOS("router-id 192.0.2.254\n" + dot1xIOSText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := strings.Join(controlPlaneRules(c), "\n")
+	for _, want := range []string{"ip saddr 192.0.2.1/32 udp dport 3799", `iifname { "mgmt" } ip saddr 192.0.2.1/32 udp dport 3799`, "ip6 saddr 2001:db8::1/128 udp dport 3799"} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("%q is not in\n%s", want, rules)
+		}
+	}
+	if !l3mdevNeeds(c).UDP {
+		t.Error("the listener does not hear the VRF")
+	}
+	v, err := parseIOS("router-id 192.0.2.254\ndataplane vpp\n port eth5 pci 0000:00:05.0\n!\ninterface eth5\n authentication port-control force-unauthorized\n")
+	if err != nil {
+		t.Skip(err)
+	}
+	if m := vppBaseModes(v); !strings.Contains(m["eth5"], "802.1X") {
+		t.Errorf("%v", m)
+	}
+}
+
+func TestEAPCodec(t *testing.T) {
+	p := eapPacket{eapResponse, 7, eapTypeIdentity, []byte("user")}
+	b := eapolFrame{2, eapolEAP, p.marshal()}.marshal()
+	f, err := parseEAPOL(append(b, make([]byte, 30)...)) // Ethernet padding
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, raw, err := parseEAP(f.Body)
+	if err != nil || !reflect.DeepEqual(p, q) || string(raw) != string(p.marshal()) {
+		t.Fatalf("%+v %v", q, err)
+	}
+	for _, bad := range [][]byte{nil, {1, 1, 0}, {1, 1, 0, 9, 1}, {1, 1, 0, 4}, {3, 1, 0, 5, 1}, {9, 1, 0, 4}, {1, 1, 0, 3}} {
+		if _, _, err := parseEAP(bad); err == nil {
+			t.Errorf("%x accepted", bad)
+		}
+	}
+	long := slices.Repeat([]byte{1}, 1000)
+	var back []byte
+	for _, x := range eapFragments(long) {
+		if len(x) > 253 {
+			t.Fatal(len(x))
+		}
+		back = append(back, x...)
+	}
+	if !slices.Equal(back, long) {
+		t.Fatal("fragments")
+	}
+}
+
+func TestDot1xParseGrant(t *testing.T) {
+	u := func(b ...byte) []byte { return b }
+	tun := func(tag byte, vlan string) []radiusAttr {
+		return []radiusAttr{{radTunnelType, u(tag, 0, 0, 13)}, {radTunnelMedium, u(tag, 0, 0, 6)}, {radTunnelGroupID, append(u(tag), vlan...)}}
+	}
+	av := func(s string) radiusAttr { return radiusAttr{radVendorSpecific, radiusCiscoAVPair(s)} }
+	for name, x := range map[string]struct {
+		attrs []radiusAttr
+		want  dot1xGrant
+		err   string
+	}{
+		"plain":       {nil, dot1xGrant{}, ""},
+		"vlan":        {tun(0, "20"), dot1xGrant{VLAN: "20"}, ""},
+		"tagged":      {append(tun(2, "20"), tun(1, "30")...), dot1xGrant{VLAN: "20"}, ""},
+		"no tag byte": {[]radiusAttr{{radTunnelType, u(0, 0, 0, 13)}, {radTunnelMedium, u(0, 0, 0, 6)}, {radTunnelGroupID, []byte("staff")}}, dot1xGrant{VLAN: "staff"}, ""},
+		"mixed tags":  {[]radiusAttr{{radTunnelType, u(1, 0, 0, 13)}, {radTunnelMedium, u(1, 0, 0, 6)}, {radTunnelGroupID, []byte("20")}}, dot1xGrant{VLAN: "20"}, ""},
+		"other type":  {[]radiusAttr{{radTunnelType, u(0, 0, 0, 3)}, {radTunnelGroupID, []byte("20")}}, dot1xGrant{}, "do not name a VLAN"},
+		"filter":      {[]radiusAttr{{radFilterID, []byte("WEB.in")}}, dot1xGrant{Filter: "WEB"}, ""},
+		"filter out":  {[]radiusAttr{{radFilterID, []byte("WEB.out")}}, dot1xGrant{}, "receives"},
+		"acl": {[]radiusAttr{av("ip:inacl#20=deny ip any any"), av("ip:inacl#3=permit udp any any"), av("ipv6:inacl#1=permit ipv6 any any")},
+			dot1xGrant{ACL4: []string{"permit udp any any", "deny ip any any"}, ACL6: []string{"permit ipv6 any any"}}, ""},
+		"bad acl":  {[]radiusAttr{av("ip:inacl#x=deny ip any any")}, dot1xGrant{}, "bad attribute"},
+		"out acl":  {[]radiusAttr{av("ip:outacl#1=deny ip any any")}, dot1xGrant{}, "only what the host sends"},
+		"dacl":     {[]radiusAttr{av("ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-X-1")}, dot1xGrant{}, "downloadable"},
+		"voice":    {[]radiusAttr{av("device-traffic-class=voice")}, dot1xGrant{Voice: true}, ""},
+		"timers":   {[]radiusAttr{{radSessionTimeout, u(0, 0, 1, 0)}, {radIdleTimeout, u(0, 0, 0, 9)}, {radTerminationAction, u(0, 0, 0, 1)}}, dot1xGrant{SessionTimeout: 256, IdleTimeout: 9, Reauth: true}, ""},
+		"identity": {[]radiusAttr{{radUserName, []byte("x")}, {radClass, []byte("c")}}, dot1xGrant{User: "x", Class: [][]byte{[]byte("c")}}, ""},
+	} {
+		g, err := dot1xParseGrant(&radiusPacket{Attrs: x.attrs})
+		if x.err != "" {
+			if err == nil || !strings.Contains(err.Error(), x.err) {
+				t.Errorf("%s: %v, want %q", name, err, x.err)
+			}
+			continue
+		}
+		if err != nil || !reflect.DeepEqual(g, x.want) {
+			t.Errorf("%s: %+v %v, want %+v", name, g, err, x.want)
+		}
+	}
+}
+
+// ---------------------------------------------------------------- the client on the wire
+
+type dot1xWireServer struct {
+	conn *net.UDPConn
+	mu   sync.Mutex
+	got  []*radiusPacket
+	bad  []string
+	mute bool
+}
+
+func newDot1xWireServer(t *testing.T, key string) *dot1xWireServer {
+	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &dot1xWireServer{conn: c}
+	t.Cleanup(func() { c.Close() })
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, from, err := c.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			p, err := parseRadius(buf[:n])
+			s.mu.Lock()
+			if err != nil {
+				s.bad = append(s.bad, err.Error())
+				s.mu.Unlock()
+				continue
+			}
+			s.got = append(s.got, p)
+			mute := s.mute
+			if p.Code == radAccessRequest { // RFC 3579: EAP needs a correct Message-Authenticator
+				off := radiusAttrOffset(buf[:n], radMessageAuth)
+				if off < 0 || string(radiusMessageAuth(buf[:n], []byte(key), p.Auth[:], off)) != string(buf[off+2:off+18]) {
+					s.bad = append(s.bad, "Message-Authenticator")
+				}
+			}
+			s.mu.Unlock()
+			if mute {
+				continue
+			}
+			code, attrs := byte(radAccountingResponse), []radiusAttr(nil)
+			if p.Code == radAccessRequest {
+				code = radAccessAccept
+				if e, ok := p.get(radEAPMessage); ok && e[4] == eapTypeIdentity {
+					code = radAccessChallenge
+					big := eapPacket{eapRequest, 9, eapTypeMD5, make([]byte, 600)}.marshal()
+					for _, f := range eapFragments(big) {
+						attrs = append(attrs, radiusAttr{radEAPMessage, f})
+					}
+					attrs = append(attrs, radiusAttr{radState, []byte("st")})
+				}
+			}
+			_, _ = c.WriteToUDP(radiusTestReplyRaw(code, p.ID, p.Auth, []byte(key), code != radAccountingResponse, attrs...), from)
+		}
+	}()
+	return s
+}
+
+func (s *dot1xWireServer) port() int { return s.conn.LocalAddr().(*net.UDPAddr).Port }
+
+func (s *dot1xWireServer) take() []*radiusPacket {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g := s.got
+	s.got = nil
+	return g
+}
+
+func TestDot1xRadiusClient(t *testing.T) {
+	t.Parallel()
+	a, b := newDot1xWireServer(t, "k1"), newDot1xWireServer(t, "k2")
+	c, err := parseIOS(fmt.Sprintf(`router-id 192.0.2.254
+aaa new-model
+radius server A
+ address ipv4 127.0.0.1 auth-port %d acct-port %[1]d
+ key k1
+ timeout 1
+ retransmit 0
+radius server B
+ address ipv4 127.0.0.1 auth-port %d acct-port %[2]d
+ key k2
+ timeout 1
+ retransmit 0
+aaa group server radius G
+ server name A
+ server name B
+aaa authentication dot1x default group G
+aaa accounting dot1x default start-stop group G
+`, a.port(), b.port()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	e := newAAAEngine(c, &mu, map[string]*aaaServerStats{}, map[string]*localFail{})
+	cl := newDot1xClient(func() *aaaEngine { return e })
+	if cl.Authorizes() {
+		t.Fatal("authorizes without aaa authorization network")
+	}
+	q := dot1xAsk{User: "u", Port: "eth1", NASPort: 4, MAC: mac1x(1), PortMAC: mac1x(0), Session: "S", EAP: eapPacket{eapResponse, 1, eapTypeIdentity, []byte("u")}.marshal()}
+	r := cl.ask(q)
+	if r.Code != radAccessChallenge || r.Server != "G/A" || string(r.State) != "st" || len(r.EAP) != 605 {
+		t.Fatalf("%+v", r)
+	}
+	p := a.take()[0]
+	for typ, want := range map[byte]string{radUserName: "u", radCallingStation: "02-00-00-00-01-01", radCalledStation: "02-00-00-00-01-00", radNASPortID: "eth1"} {
+		if v, _ := p.get(typ); string(v) != want {
+			t.Errorf("attribute %d: %q", typ, v)
+		}
+	}
+	// the conversation stays with its server, also when another one would answer
+	a.mu.Lock()
+	a.mute = true
+	a.mu.Unlock()
+	q2 := q
+	q2.State, q2.Server, q2.EAP = r.State, r.Server, eapPacket{eapResponse, 9, eapTypeMD5, []byte("pw")}.marshal()
+	if r := cl.ask(q2); !r.Dead {
+		t.Fatalf("%+v", r)
+	}
+	if n := len(b.take()); n != 0 {
+		t.Fatal("the second server got the middle of a conversation")
+	}
+	// a new one goes to the server that lives, at once
+	at := time.Now()
+	if r := cl.ask(q); r.Code != radAccessChallenge || r.Server != "G/B" || time.Since(at) > 900*time.Millisecond {
+		t.Fatalf("%+v after %v", r, time.Since(at))
+	}
+	// MAB: Call-Check with the address as name and password
+	q.EAP, q.User = nil, "020000000101"
+	b.take()
+	if r := cl.ask(q); r.Code != radAccessAccept {
+		t.Fatalf("%+v", r)
+	}
+	p = b.take()[0]
+	pw, _ := p.get(radUserPassword)
+	if string(radiusRevealPassword(pw, []byte("k2"), p.Auth)) != q.User || radiusAttrUint(p, radServiceType) != radServiceCallCheck {
+		t.Fatalf("%+v", p)
+	}
+	cl.Account(dot1xRecord{Status: radAcctStart, User: "u", AcctID: "1", At: time.Now()})
+	cl.Account(dot1xRecord{Status: radAcctStop, User: "u", AcctID: "1", InBytes: 5<<32 + 7, Cause: radTermLostCarrier, At: time.Now()})
+	var acct []*radiusPacket
+	for end := time.Now().Add(20 * time.Second); len(acct) < 2 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		acct = append(acct, b.take()...)
+	}
+	if len(acct) != 2 || radiusAttrUint(acct[0], radAcctStatusType) != radAcctStart || radiusAttrUint(acct[1], radAcctInputGiga) != 5 || radiusAttrUint(acct[1], radAcctInputOctets) != 7 {
+		t.Fatalf("%+v", acct)
+	}
+	for _, s := range []*dot1xWireServer{a, b} {
+		s.mu.Lock()
+		if len(s.bad) > 0 {
+			t.Error(s.bad)
+		}
+		s.mu.Unlock()
+	}
+}
+
+// dot1xSeedAccept is an Access-Accept with everything a grant can hold.
+func dot1xSeedAccept() []byte {
+	p := &radiusPacket{Code: radAccessAccept, ID: 1, Attrs: []radiusAttr{{radUserName, []byte("u")}, {radTunnelType, []byte{1, 0, 0, 13}},
+		{radTunnelMedium, []byte{1, 0, 0, 6}}, {radTunnelGroupID, []byte("\x0120")}, {radEAPMessage, []byte{3, 1, 0, 4}},
+		{radVendorSpecific, radiusCiscoAVPair("ip:inacl#1=permit tcp any host 192.0.2.1 eq 80")}, {radSessionTimeout, []byte{0, 0, 0, 9}}}}
+	b, err := p.marshal()
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
