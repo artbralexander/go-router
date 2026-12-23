@@ -161,7 +161,9 @@ type telSink struct {
 	ch    chan *telMessage
 	bytes atomic.Int64
 	lost  bool // an update was dropped: the next one must be whole (the worker's own)
-	st    telSinkState
+	// resync is the same from the delivery: what was sent may not have arrived
+	resync atomic.Bool
+	st     telSinkState
 }
 
 type telSinkState struct {
@@ -427,7 +429,7 @@ func (w *telWorker) update(e *telEngine, data *yangData, last *yData, joined boo
 	}
 	sent := false
 	for _, k := range sinks {
-		full := !w.cfg.OnChange || k.lost || last == nil
+		full := !w.cfg.OnChange || k.resync.Swap(false) || k.lost || last == nil
 		if !full && len(edits) == 0 || joined && !w.cfg.OnChange && !k.lost {
 			continue
 		}

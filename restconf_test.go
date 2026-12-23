@@ -382,7 +382,7 @@ func TestRESTCONFParserView(t *testing.T) {
 
 // Every list of the published and native models can be written in the order asked for.
 func TestRESTCONFInsert(t *testing.T) {
-	g := newRCRig(t, "interface eth0\n ip address 192.0.2.1 255.255.255.0\n!\n")
+	g := newRCRig(t, "interface eth0\n ip address 192.0.2.1 255.255.255.0\n!\nrouter bgp 65001\n")
 	v4 := rcData + "/ietf-interfaces:interfaces/interface=eth0/ietf-ip:ipv4"
 	addr := func(a string) string {
 		return fmt.Sprintf(`{"ietf-ip:address": [{"ip": "%s", "prefix-length": 24}]}`, a)

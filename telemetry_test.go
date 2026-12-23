@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -319,6 +320,39 @@ func TestTelemetryHTTP(t *testing.T) {
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("nothing arrives")
+	}
+}
+
+// A difference that did not arrive is followed by everything, not by the next difference.
+func TestTelemetryResyncAfterLoss(t *testing.T) {
+	got := make(chan string, 100)
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		b, _ := io.ReadAll(req.Body)
+		if n.Add(1) == 2 {
+			http.Error(w, "no", 503)
+			return
+		}
+		got <- string(b)
+	}))
+	defer srv.Close()
+	host, port := telHostPort(t, srv.Listener.Addr().String())
+	r, stop := telRig(t, TelemetrySub{ID: 8, Filter: "/ietf-system:system/hostname", OnChange: true, Receivers: []TelemetryReceiver{{Address: host, Port: port, Protocol: "http"}}})
+	defer stop()
+	for _, want := range []string{"r1", "r2"} {
+		select {
+		case m := <-got:
+			if !strings.Contains(m, `ietf-yang-push:push-update"`) || !strings.Contains(m, want) {
+				t.Errorf("want all of it, with %s: %s", want, m)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("nothing arrives")
+		}
+		c := *r.config()
+		c.Hostname = "r2"
+		r.cfgMu.Lock()
+		r.cfg = &c
+		r.cfgMu.Unlock()
 	}
 }
 

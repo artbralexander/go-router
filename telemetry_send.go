@@ -93,6 +93,7 @@ func telDeliver(ctx context.Context, k *telSink, s TelemetrySub, r TelemetryRece
 		}
 		slog.Warn("telemetry: receiver lost", "subscription", s.ID, "receiver", r.Address, "port", r.Port, "err", err)
 		k.set("Disconnected", err)
+		k.resync.Store(true)
 		select {
 		case <-ctx.Done():
 		case <-time.After(pause):
