@@ -353,15 +353,6 @@ func (n *natOutside) routes(vrf string) []StaticRoute {
 	return out
 }
 
-func sortedAddrs[V any](m map[netip.Addr]V) []netip.Addr {
-	out := make([]netip.Addr, 0, len(m))
-	for a := range m {
-		out = append(out, a)
-	}
-	slices.SortFunc(out, netip.Addr.Compare)
-	return out
-}
-
 // watch registers a table's static route manager.
 func (n *natOutside) watch(vrf string, poke func()) {
 	n.mu.Lock()

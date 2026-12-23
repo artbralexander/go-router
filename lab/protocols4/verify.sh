@@ -60,6 +60,8 @@ wait_for 30 "policy template change: FRR fa sees community 65001:77" sh -c 'dock
 wait_for 30 "and so does fb (same template)" sh -c 'docker exec p4-fb vtysh -c "show bgp ipv4 unicast 10.89.50.0/24" | grep -q "65001:77"'
 fa_up1=$(docker exec p4-fa vtysh -c "show bgp neighbors 10.89.1.2 json" | grep -o '"bgpTimerUpMsec":[0-9]*' | head -1 | cut -d: -f2)
 check "no session reset for a policy template change ($fa_up0 -> $fa_up1 ms)" test "${fa_up1:-0}" -ge "${fa_up0:-1}"
+[ "${fa_up1:-0}" -ge "${fa_up0:-1}" ] || { # which side ended it, or whether FRR only gave no answer
+  docker exec p4-fa vtysh -c "show bgp neighbors 10.89.1.2" 2>&1 | grep -E 'BGP state|Last reset|Message|dropped'; docker logs --since 60s p4-go 2>&1 | tail -20; docker logs --since 60s p4-fa 2>&1 | tail -10; }
 goconf "router bgp 65001" "template peer-session FRR" "timers 2 6" "exit-peer-session"
 wait_for 60 "session template change: FRR fa negotiates hold 6" sh -c 'docker exec p4-fa vtysh -c "show bgp neighbors 10.89.1.2" | grep -q "Hold time is 6 seconds"'
 wait_for 60 "fa session back" est 10.89.1.3

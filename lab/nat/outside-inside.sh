@@ -8,6 +8,17 @@
 #         192.0.2.50, .60, .70, .80
 #   blue  10.0.9.2 behind eth3, in VRF BLUE
 #   outb  behind wanb (203.0.114.1), in VRF BLUE too: 10.0.0.2
+#
+# Listeners and clients have time limits, and so has the run (LAB_LIMIT seconds).
+if [ -z "${OUTSIDE_RUN:-}" ]; then
+  OUTSIDE_RUN=1 timeout -s KILL "${LAB_LIMIT:-900}" sh "$0"; rc=$?
+  if [ $rc = 137 ]; then
+    echo "  FAIL  the lab did not end within ${LAB_LIMIT:-900} s; what still runs:"
+    ps -o pid,ppid,time,args | sed 's/^/        /'
+    tail -20 /tmp/router.log | sed 's/^/        /'
+  fi
+  exit $rc
+fi
 check() { n=$1; shift; if "$@" >/tmp/check.out 2>&1; then echo "  PASS  $n"; else echo "  FAIL  $n"; sed 's/^/        /' /tmp/check.out | tail -25; fi; }
 no() { ! "$@"; }
 ns() { _ns=$1; shift; ip netns exec "$_ns" "$@"; }
@@ -60,7 +71,7 @@ forget() { for _n in h red blue out outb; do ns $_n nft flush set ip seen pairs;
 count() { ns $1 nft list chain ip seen in | sed -n "s/.*counter packets \([0-9]*\) .*\"$2\".*/\1/p"; }
 
 serve() { # NS PORT WORD
-  while true; do echo $3 | ns $1 nc -l -p $2; done >/dev/null 2>&1 &
+  while true; do echo $3 | ns $1 timeout 60 nc -l -p $2; done >/dev/null 2>&1 &
 }
 serve h 80 answer-h; serve red 80 answer-red; serve blue 80 answer-blue
 serve out 80 answer-out; serve out 8080 answer-8080; serve outb 80 answer-outb
@@ -196,9 +207,9 @@ check "vrf RED: from the inside with the static address" png red 172.19.0.70
 check "which the outside host sees" saw out 198.51.100.3 192.0.2.70
 
 echo "== changes on the running router =="
-ns out sh -c 'nc -l -p 7000 >/tmp/lines' &
+ns out timeout 30 nc -l -p 7000 </dev/null >/tmp/lines &
 sleep 1
-( for _i in 1 2 3 4 5 6 7 8 9 10; do echo line; sleep 1; done ) | ns h nc -w 12 172.16.0.2 7000 >/dev/null 2>&1 &
+( for _i in 1 2 3 4 5 6 7 8 9 10; do echo line; sleep 1; done ) | ns h timeout 20 nc -w 12 172.16.0.2 7000 >/dev/null 2>&1 &
 sleep 3
 check "add a statement while a connection runs" cfg -c "ip nat outside source static 192.0.2.51 172.17.0.51"
 check "a statement without a route is warned about" stats '^Warning: .*172.17.0.51.*global table has no route'

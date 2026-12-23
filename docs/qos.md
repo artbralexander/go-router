@@ -295,7 +295,24 @@ downloads: do not make it too small on a home router.
   gives one port or VRF member its own class.
 - ARP, IS-IS, LLDP, spanning tree and the DHCP client and server's packet sockets are not
   delivered through the IP input path, so the policy does not see them.
-- A packet that IPsec or a tunnel ends in the router counts twice: outside and inside.
+- **Tunnels that end in this router** (IPsec, GRE, VXLAN, WireGuard) carry forwarded
+  traffic in packets addressed to the router, so `class-default` would limit all of it to
+  its rate. Give them a class without a `police` (`class-default` stays last however it is typed); add the UDP ports of
+  VXLAN and WireGuard where they are used. Inner packets for the router itself meet the
+  policy again.
+
+  ```
+  ip access-list extended CP-TUNNELS
+   permit esp any any
+   permit gre any any
+   permit udp any any eq 500
+   permit udp any any eq 4500
+  class-map match-any CP-TUNNELS
+   match access-group name CP-TUNNELS
+  policy-map COPP
+   class CP-TUNNELS
+  ```
+
 - **VPP:** VPP hands packets for the router to Linux, where this policy meets them, so it
   works for ports that VPP forwards and needs no kernel port. VPP's own punt policer is
   not used: it has one rate for all punted packets, and would drop routing sessions with
@@ -498,8 +515,8 @@ seconds) up all the time, and a session that restarts during the flood. It needs
 privileged container:
 
 ```sh
-MSYS_NO_PATHCONV=1 docker run -i --rm --network none --privileged \
-  --entrypoint sh bgplab-gorouter -s < lab/qos-more.sh
+MSYS_NO_PATHCONV=1 docker run --rm --network none --privileged \
+  -v "$(pwd -W 2>/dev/null || pwd)/lab:/lab:ro" --entrypoint sh bgplab-gorouter /lab/qos-more.sh
 ```
 
 The WSL2 kernel has no `sch_cake`, so there the cake section only checks that the failure

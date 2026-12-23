@@ -49,4 +49,18 @@ if [ "$ROLE" = mhvtep ]; then
 		done
 	) &
 fi
+# FRR 10.2.1 can lose interface blocks while it starts ("Current configuration object was
+# deleted by another process"): then the uplink has no address, or the bond no segment.
+# Load the file again when a line of them is missing, and say so.
+(
+	for try in 1 2 3 4 5 6 7 8 9 10; do
+		sleep 1
+		run=$(vtysh -c 'show running-config' 2>/dev/null) || continue
+		echo "$run" | grep -q '^router bgp' || continue
+		missing=$(grep -E '^ (ip address|evpn mh es-)' /lab/frr.conf | while read -r l; do echo "$run" | grep -qF " $l" || echo "$l;"; done)
+		[ -z "$missing" ] && exit
+		echo "lab: FRR lost a part of its configuration while starting, loading it again:" $missing
+		vtysh -f /lab/frr.conf
+	done
+) &
 exec /sbin/tini -- /usr/lib/frr/docker-start

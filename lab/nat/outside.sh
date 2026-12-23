@@ -4,7 +4,7 @@
 # VM image's kernel: SCRIPT=nat/outside-inside.sh bash lab/qos-vm.sh
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")" || exit 1
-out=$(docker run -i --rm --network none --privileged --entrypoint sh bgplab-gorouter -s < outside-inside.sh 2>&1)
+out=$(docker run --rm --network none --privileged -v "$PWD:/lab:ro" --entrypoint sh bgplab-gorouter /lab/outside-inside.sh 2>&1)
 echo "$out"
 pass=$(echo "$out" | grep -c '  PASS'); fail=$(echo "$out" | grep -c '  FAIL')
 echo; echo "passed: $pass  failed: $fail"

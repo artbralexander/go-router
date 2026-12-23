@@ -48,6 +48,7 @@ In `configure terminal`:
   - `no ip router isis` on an interface removes its `isis ...` lines, which would keep
     IS-IS running there.
   - `no zone security Z` removes `zone-member security Z` from the interfaces.
+  - `no crypto pki trustpoint NAME` removes `crypto pki certificate chain NAME`.
   - `no lldp run` removes `lldp timer` and `lldp holdtime`; `no spanning-tree mode`
     removes the other global `spanning-tree` lines. Both would turn the feature back on.
   - `no neighbor A.B.C.D remote-as N` removes the neighbor: every line about it, in the
@@ -421,7 +422,7 @@ interface Tunnel1
 |---|---|---|
 | `update-source NAME` | The interface's first address of the neighbor's family, looked up on each connection attempt | The session stays down, and the neighbor's last error says `update-source: NAME has no IPv4 address`. No other source is used |
 | `update-source ADDRESS` | That address | An address of the other family (a peer group with an IPv6 source that also holds IPv4 neighbors, or the reverse) is ignored for the neighbor: it connects from the default source, and the log says once `update-source is an address of the other family`. An interface name serves both families |
-| `tunnel source NAME` | The first IPv4 `ip address` in that interface's configuration; for a tunnel over IPv6 (`tunnel mode gre ipv6` or `ipv6`), its first global `ipv6 address` | The configuration is rejected. An address from DHCP or SLAAC, or set outside the router, does not count |
+| `tunnel source NAME` | The first IPv4 `ip address` in that interface's configuration; for a tunnel over IPv6 (`tunnel mode gre ipv6` or `ipv6`), its first global `ipv6 address` | The configuration is rejected. An address from DHCP or SLAAC, or set outside the router, does not count, except for [IPsec tunnels](ipsec.md), which read the interface's address at run time |
 
 A mesh neighbor (`transport overlay`) with `update-source Loopback0` uses the site ID, as
 before.
@@ -501,7 +502,7 @@ interfaces on the router and those already in the configuration. `interface NAME
 | `PARENT.N` | PARENT exists or is configured and is not a vlan interface; N is 1-4094 |
 | `LoopbackN`, `loN` | N is 0-9999999; see [loopback interfaces](#loopback-interfaces) |
 | `wgN` | New [WireGuard tunnel](wireguard.md); needs `wireguard private-key` |
-| `TunnelN`, `greN` | New GRE tunnel; needs `tunnel source` and `tunnel destination` (`gre0` is reserved) |
+| `TunnelN`, `greN` | New GRE, IP or [IPsec](ipsec.md) tunnel; needs `tunnel source` and `tunnel destination` (`gre0` is reserved) |
 | `dialN`, `dialerN`, `pppoeN`, `pppN` | New PPPoE client; needs `source interface` and `ppp chap hostname` |
 
 Anything else is refused with `% Invalid interface`, so a mistyped port name creates
@@ -624,6 +625,8 @@ tunnel device of the interface's name; the full guide is [tunnels.md](tunnels.md
 | `tunnel mode ipip` | IPv4 | IPv4, protocol 4 | `ipip` (mode ipip) |
 | `tunnel mode ipv6ip` | IPv6 (6in4, as a tunnel broker uses) | IPv4, protocol 41 | `sit` (mode ip6ip) |
 | `tunnel mode ipv6` | IPv4 and IPv6 | IPv6, next header 4 or 41 | `ip6tnl` (mode any) |
+| `tunnel mode ipsec ipv4` | IPv4 and IPv6, encrypted ([below](#ipsec-tunnels)) | IPv4, ESP | `xfrm` |
+| `tunnel mode ipsec ipv6` | IPv4 and IPv6, encrypted | IPv6, ESP | `xfrm` |
 
 ```
 interface Tunnel4
@@ -755,6 +758,51 @@ Create the private key first with `crypto key generate wireguard HOME`.
 packets through a VRF's table, for an Internet uplink that is in a VRF (the WireGuard
 mesh has `vrf NAME` in its block for the same). See [wireguard.md](wireguard.md) for
 every command, routing, keys, the underlay VRF and troubleshooting.
+
+## IPsec tunnels
+
+```
+crypto ikev2 keyring KEYS
+ peer partner
+  address 198.51.100.1
+  pre-shared-key TEXT
+!
+crypto ikev2 profile PARTNER
+ match identity remote address 198.51.100.1
+ authentication local pre-share
+ authentication remote pre-share
+ keyring local KEYS
+!
+crypto ipsec transform-set GCM esp-gcm 256
+!
+crypto ipsec profile PARTNER
+ set transform-set GCM
+ set ikev2-profile PARTNER
+!
+interface Tunnel1
+ ip address 10.0.0.1 255.255.255.252
+ tunnel source 192.0.2.1
+ tunnel destination 198.51.100.1
+ tunnel mode ipsec ipv4
+ tunnel protection ipsec profile PARTNER
+```
+
+| Command | Contains |
+|---|---|
+| `crypto ikev2 proposal NAME` | `encryption`, `integrity`, `prf`, `group`: algorithms of the IKE SA |
+| `crypto ikev2 policy NAME` | `match fvrf NAME\|any`, `match address local A`, `proposal NAME`: which proposals where |
+| `crypto ikev2 keyring NAME` | `peer NAME` with `address`, `identity`, `pre-shared-key [local\|remote] [hex] KEY` |
+| `crypto ikev2 profile NAME` | `match identity remote`, `identity local`, `authentication local\|remote`, `keyring local`, `pki trustpoint`, `lifetime`, `dpd`, `nat force-encap` |
+| `crypto ikev2 nat keepalive N`, `fragmentation mtu N`, `cookie-challenge N` | for all tunnels |
+| `crypto ipsec transform-set NAME ...` | `esp-gcm` or `esp-aes` with an HMAC; `esn`, `mode tunnel` |
+| `crypto ipsec profile NAME` | `set transform-set`, `set ikev2-profile`, `set pfs`, `set security-association ...`, `responder-only` |
+| `tunnel protection ipsec profile NAME` | on the tunnel; required by and only for `tunnel mode ipsec` |
+
+A block that no tunnel uses may be incomplete. A tunnel whose profile lacks something, or
+names something that does not exist, is refused. [ipsec.md](ipsec.md) has every option with
+its default, what is and is not protected, and what happens while the tunnel is down. In
+JSON the blocks are in `ipsec`, the tunnel's in `gre.protection` with the modes
+`ipsec-ipv4` and `ipsec-ipv6`.
 
 ## Static routes
 
@@ -1441,6 +1489,7 @@ vrf definition NAME
  rd ASN:NN | A.B.C.D:NN            ! enables VPNv4/VPNv6 export
  route-target both|import|export ASN:NN
  vni N                             ! EVPN L3VNI: type-5 routes (needs "l2vpn evpn" with a vtep)
+ evpn host-routes                  ! install the host routes of other VTEPs (evpn-irb.md)
  table N                           ! kernel table (default 1001, 1002, ...)
  mpls label N                      ! per-VRF VPN label (default 1000, 1001, ...)
  import map ROUTE-MAP
@@ -2681,12 +2730,35 @@ l2vpn evpn
  vni 10100
   route-target both 65000:10100      ! default ASN:VNI
   route-target import|export ...
+  rd 65000:77                        ! default router-id:VNI
   bridge NAME                        ! default br<VNI>
   vxlan-interface NAME               ! default vxlan<VNI>
   member interface h1                ! access ports
 ```
 
 The BGP neighbors also need `address-family l2vpn evpn` / `activate`. See [evpn.md](evpn.md).
+
+The router's own interface in a VNI is its bridge. An anycast gateway and what a VNI does with
+the addresses of its hosts, all off by default:
+
+```
+fabric forwarding anycast-gateway-mac 0200.5e00.0001   ! the same on every VTEP
+interface br10100
+ vrf forwarding red
+ ip address 192.168.100.1 255.255.255.0
+ fabric forwarding mode anycast-gateway
+l2vpn evpn
+ vni 10100
+  ip local-learning enable|disable   ! advertise the hosts' addresses (default: on with an
+                                     ! anycast gateway or suppress-arp)
+  suppress-arp                       ! answer ARP and ND for remote hosts here
+  advertise-svi-ip                   ! advertise this router's own address in the VNI
+  default-gateway advertise          ! the same, as the gateway of VTEPs that only bridge
+```
+
+JSON: `fabric.anycast_gateway_mac`; `anycast_gateway` on the interface; `rd`,
+`ip_local_learning`, `suppress_arp`, `advertise_svi_ip` and `default_gateway_advertise` on the
+VNI. See [evpn-irb.md](evpn-irb.md).
 
 A port-channel shared with other VTEPs (EVPN multihoming) is an Ethernet segment:
 
@@ -3049,6 +3121,24 @@ crypto pki trustpoint WEB
 !
 ip http secure-trustpoint WEB
 logging host 198.51.100.2 transport tls trustpoint WEB
+```
+
+A certificate from Let's Encrypt or another ACME CA, renewed by the router
+([docs/pki.md](pki.md#acme-lets-encrypt) has every line, `dns01` for routers without a public
+port 80, and what happens on failures):
+
+```text
+crypto pki trustpoint PUB
+ enrollment protocol acme url letsencrypt        ! or https://CA/directory
+ enrollment protocol acme authentication http01  ! default; or dns01 DDNS-METHOD [delay SECONDS]
+ enrollment protocol acme terms-of-service agreed
+ enrollment protocol acme contact admin@example.com
+ enrollment protocol acme eab KEY-ID KEY         ! only for CAs that hand one out
+ enrollment protocol acme ca-trustpoint NAME     ! private CA: verifies the ACME server
+ subject-alt-name gw.example.net
+ auto-enroll                                     ! renew after 66 % of the lifetime; off without it
+ vrf MGMT                                        ! default: the global table
+ source interface lan0
 ```
 
 Exec mode: `crypto pki enroll ROOT`, `crypto pki enroll WEB`, then `write memory`. The
