@@ -61,7 +61,7 @@ func roleGuard(w http.ResponseWriter, req *http.Request) bool {
 // use. The others show or replace the configuration as a whole: revisions, differences,
 // files, rollback.
 var hostedConfigAPI = []string{
-	"GET /api/config/ios", "GET /api/config/startup", "GET /api/config/lock",
+	"GET /api/config", "GET /api/config/ios", "GET /api/config/startup", "GET /api/config/lock",
 	"POST /api/config", "POST /api/config/save", "POST /api/config/session", "POST /api/config/session/close",
 	"POST /api/config/confirm",
 }
@@ -100,7 +100,9 @@ func serveHosted(h *hostedCLI, w http.ResponseWriter, req *http.Request, next ht
 		next.ServeHTTP(w, req)
 		return
 	}
-	if !read || pol.view == "" || p == "/api/config/lock" {
+	// GET /api/config is for commands such as "show route-map" that print their part of
+	// it; no command prints it whole, and "api" is not for restricted sessions
+	if !read || pol.view == "" || p == "/api/config/lock" || p == "/api/config" {
 		serveLowPriv(w, req, next)
 		return
 	}

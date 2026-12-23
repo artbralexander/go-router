@@ -245,6 +245,10 @@ func TestViewSession(t *testing.T) {
 			t.Errorf("the view sees %q:\n%s", no, out)
 		}
 	}
+	// show commands that take their part from the configuration
+	if out := g.as(15, "LOOK", "show ip protocols", "show ip sla configuration", "show route-map"); strings.Contains(out, "%") {
+		t.Errorf("show commands:\n%s", out)
+	}
 	// the session is registered with the router, as any other
 	t0 := time.Now()
 	if out := g.as(15, "OPS", "configure terminal lock"); !strings.Contains(out, "Invalid input") { // a word the view does not have
