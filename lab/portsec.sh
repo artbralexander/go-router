@@ -111,8 +111,10 @@ echo "== link loss forgets learned addresses =="
 ip -n h1 link set eth0 down
 sleep 3
 check "only the configured address is left on p1" sh -c '[ "$(bgprouter cli -c "show port-security address" | grep -c " p1$")" = 1 ]'
-ip -n h1 link set eth0 up
+# the address first: with the link up, h1's IPv6 would send from the old one, which would
+# then take the only free place (rightly)
 ip -n h1 link set eth0 address 02:00:00:00:01:03
+ip -n h1 link set eth0 up
 ip neigh flush dev vlan10
 wait_for 10 "a new address is learned after the link returns" pingr h1
 
