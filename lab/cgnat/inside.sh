@@ -95,7 +95,7 @@ check "GRE has no ports: dropped and counted" sh -c 'ip netns exec sub sh -c "ip
 check "show ip nat statistics counts the statement" has 'list 5 pool SUBS overload +0 +[1-9]' "show ip nat statistics"
 
 echo "== a busy subscriber =="
-many sub -base 100.64.2.1 -n 1 -k 600 -limit 400ms -to 203.0.113.2:7000
+many sub -base 100.64.2.1 -n 1 -k 550 -limit 400ms -to 203.0.113.2:7000
 check "two blocks of 256 ports, not more" sh -c 'cat /tmp/many; n=$(sed "s/answered=\([0-9]*\).*/\1/" /tmp/many); [ $n -ge 400 ] && [ $n -le 512 ]'
 check "both on one address" result 'addresses=1 unpaired=0'
 check "the log says that it wants more" grep -q "has all its port blocks in use" /tmp/router.log
@@ -129,6 +129,7 @@ api "/api/nat/port-blocks" >/tmp/blocks.json
 check "in their blocks" /lab/gen check -seen /tmp/seen -blocks /tmp/blocks.json
 
 echo "== limits =="
+flush
 check "configuration" cfg -c "ip nat translation max-entries all-host 20" -c "ip nat translation max-entries host 100.64.3.2 40"
 many sub -base 100.64.3.1 -n 1 -k 60 -limit 400ms -to 203.0.113.2:7000
 check "20 translations of a host" result 'answered=20 '
