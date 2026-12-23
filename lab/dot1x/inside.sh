@@ -448,6 +448,28 @@ wait_for 3 "... and counts what it drops" sh -c "nft list table netdev bgprouter
 ip -n h5 link set eth0 down; ip -n h5 link set eth0 address "$(mac 75)"; ip -n h5 link set eth0 up
 sleep 3
 check_not "an unknown one does not" ping1 h5 10.50.0.1
+# a second router behind the closed port wants the group's address
+conf "interface p5" "standby 1 ip 10.50.0.254" "standby 1 preempt"
+cat >/tmp/r2.conf <<'X'
+router-id 10.50.0.3
+api socket /tmp/r2.sock
+interface eth0
+ ip address 10.50.0.3 255.255.255.0
+ standby 1 ip 10.50.0.254
+ standby 1 priority 200
+ standby 1 preempt
+X
+ip netns exec h5 unshare -m sh -c 'mount -t tmpfs t /run; mount -t tmpfs t /var/lib; exec bgprouter -config /tmp/r2.conf' >/tmp/r2.log 2>&1 &
+r2=$!
+active() { bgprouter cli $2 -c "show standby brief" | awk '$2 == 1 {print $5}' | grep -qix "$1"; }
+wait_for 40 "HSRP: the other router thinks it is active" active Active "-a /tmp/r2.sock"
+wait_for 20 "... and so does this one" active Active
+sleep 5
+check "... which hears nothing of a better one on a closed port" active Active
+conf "interface p5" "no authentication port-control"
+wait_for 20 "... but does on an open one" active Standby
+kill $r2; wait $r2 2>/dev/null
+conf "interface p5" "no standby 1" "authentication port-control auto"
 wait_for 20 "bridge group: the known host gets in" ping1 h6 10.40.0.18
 ip -n h6 link set eth0 down; ip -n h6 link set eth0 address "$(mac 76)"; ip -n h6 link set eth0 up
 sleep 3
