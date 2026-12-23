@@ -219,7 +219,7 @@ is in [Security and VPN](#security-and-vpn)).
 - **Standard:** RADIUS (RFC 2865, 2866), changes to a running session (RFC 5176). IPoE has
   no protocol of its own: DHCP starts the session.
 - **Depends on:** the DHCP server and relay, the PPPoE server, QoS per session, RADIUS accounting
-  per subscriber (today it is for logins; 802.1X in wave 2 adds it for ports) and RFC 5176.
+  per subscriber, and RFC 5176. 802.1X in wave 2 brings both for switch ports.
 - **Dataplanes:** both; on VPP the subscriber port runs in kernel mode at first, which
   limits the speed.
 - **Test against:** FreeRADIUS, and ordinary DHCP clients.
