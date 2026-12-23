@@ -286,7 +286,7 @@ func (r *dot1xRig) run(prog int, port string, dst, src [6]byte, tag int, et uint
 	switch int32(res.verdict) {
 	case tcActUnspec:
 		return true
-	case tcActShot:
+	case []int32{tcActShot, tcActStolen}[prog]:
 		return false
 	}
 	r.t.Fatalf("verdict %d", int32(res.verdict))

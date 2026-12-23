@@ -175,9 +175,12 @@ func dot1xStart(fds [dmMaps]int) *dot1xAsm {
 	return a
 }
 
-func (a *dot1xAsm) finish() *bpfAsm {
+// finish ends the program; drop is the verdict for a frame that does not pass. A frame to
+// the port is taken silently: for tcActShot the kernel tells the sender "no buffer space",
+// and a packet socket on a closed port (HSRP, VRRP, LLDP) would fail for good.
+func (a *dot1xAsm) finish(drop int32) *bpfAsm {
 	a.label("drop")
-	a.movK(r0, tcActShot)
+	a.movK(r0, drop)
 	a.exit()
 	a.label("pass")
 	a.movK(r0, tcActUnspec) // the next classifier decides
@@ -225,7 +228,7 @@ func dot1xIngress(fds [dmMaps]int) *bpfAsm {
 	a.ja("pass")
 	a.label("refuse")
 	a.see()
-	return a.finish()
+	return a.finish(tcActShot)
 }
 
 // see reports the frame's source to the daemon.
@@ -265,5 +268,5 @@ func dot1xEgress(fds [dmMaps]int) *bpfAsm {
 	a.hostKey(dsEth)
 	a.add(16)
 	a.ja("pass")
-	return a.finish()
+	return a.finish(tcActStolen)
 }

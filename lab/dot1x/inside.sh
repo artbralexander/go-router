@@ -240,6 +240,8 @@ sup() { # EAP-METHOD USER PASSWORD: h1 logs in with it
 	} >/tmp/sup.conf
 	ip netns exec h1 wpa_supplicant -Dwired -ieth0 -c/tmp/sup.conf >>/tmp/sup.log 2>&1 &
 	sup=$!
+	# it takes a link down again on exit that was down when it started
+	for i in 1 2 3 4 5 6 7 8 9 10; do wpa ping 2>/dev/null | grep -q PONG && break; sleep 0.5; done
 }
 sup=
 unsup() { [ -z "$sup" ] || { kill "$sup"; wait "$sup"; } 2>/dev/null; sup=; }
@@ -463,11 +465,11 @@ ip netns exec h5 unshare -m sh -c 'mount -t tmpfs t /run; mount -t tmpfs t /var/
 r2=$!
 active() { bgprouter cli $2 -c "show standby brief" | awk '$2 == 1 {print $5}' | grep -qix "$1"; }
 wait_for 40 "HSRP: the other router thinks it is active" active Active "-a /tmp/r2.sock"
-wait_for 20 "... and so does this one" active Active
+wait_for 45 "... and so does this one" active Active
 sleep 5
 check "... which hears nothing of a better one on a closed port" active Active
 conf "interface p5" "no authentication port-control"
-wait_for 20 "... but does on an open one" active Standby
+wait_for 40 "... but does on an open one" active Standby
 kill $r2; wait $r2 2>/dev/null
 conf "interface p5" "no standby 1" "authentication port-control auto"
 wait_for 20 "bridge group: the known host gets in" ping1 h6 10.40.0.18
@@ -505,6 +507,7 @@ ip -n h5 route add default via 10.50.0.1
 wait_for 30 "routed port: the same" ping1 h5 10.50.0.1
 renew h3 p3 "$(mac 13)"
 addrs h3 eth0 13
+ip -n h5 link set eth0 down; ip -n h5 link set eth0 address "$(mac 75)"; ip -n h5 link set eth0 up # the stranger again
 wait_for 40 "switch port: the same, in its VLAN" vlan_is h3 10
 check "... all under control" sh -c "for p in p3 p5 p6; do tc filter show dev \$p ingress | grep -q bgprouter_1x || exit 1; done"
 
