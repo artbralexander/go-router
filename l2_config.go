@@ -50,6 +50,8 @@ type L2Port struct {
 	// Mode is "access" or "trunk" for a switch port; empty for other kinds.
 	Mode       string `json:"mode,omitempty"`
 	AccessVLAN int    `json:"access_vlan,omitempty"` // default 1
+	// VoiceVLAN is carried tagged beside the access VLAN ("switchport voice vlan")
+	VoiceVLAN int `json:"voice_vlan,omitempty"`
 	// Allowed is the trunk's VLAN list ("10,20,30-40"); empty means all.
 	Allowed    string `json:"allowed,omitempty"`
 	NativeVLAN int    `json:"native_vlan,omitempty"` // default 1
@@ -379,6 +381,12 @@ func (c *L2Config) validate(cfg *Config) error {
 		}
 		if p.Mode != "trunk" && (p.Allowed != "" || p.NativeVLAN != 0) {
 			return fmt.Errorf("interface %s: trunk settings need switchport mode trunk", p.Name)
+		}
+		if p.VoiceVLAN < 0 || p.VoiceVLAN > 4094 {
+			return fmt.Errorf("interface %s: VLAN out of range", p.Name)
+		}
+		if p.Mode != "access" && p.VoiceVLAN != 0 {
+			return fmt.Errorf("interface %s: voice vlan needs switchport mode access", p.Name)
 		}
 		if p.Mode != "access" && p.AccessVLAN != 0 {
 			return fmt.Errorf("interface %s: access vlan needs switchport mode access", p.Name)

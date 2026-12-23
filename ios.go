@@ -1940,6 +1940,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addIGPGRGrammar(g)    // IGP graceful restart (ios_igpgr.go)
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
+	addDot1xGrammar(g)       // layer 2: port access control (ios_dot1x.go)
 	addLANGuardGrammar(g)    // layer 2: DHCP snooping, ARP inspection, IPv6 guards (ios_languard.go)
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
@@ -2710,7 +2711,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		add(xcIfs[i], xcLines[i])
 	}
 	dhcpInterfaceLines(c.DHCPRelay, add)
-	portSecInterfaceLines(c, add) // layer 2: port security (ios_portsec.go)
+	portSecInterfaceLines(c, add)     // layer 2: port security (ios_portsec.go)
+	dot1xInterfaceLines(c.Dot1x, add) // layer 2: port access control (ios_dot1x.go)
+	renderDot1x(w, sep, c.Dot1x)
 	guardInterfaceLines(c.LANGuard, add)
 	renderLANGuard(w, sep, c.LANGuard) // ios_languard.go
 	for _, l := range dnsInterfaceLines(c) {

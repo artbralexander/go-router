@@ -63,6 +63,9 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^destination address http [a-z]+://[^/\s]+/(\S+)$`),
 	regexp.MustCompile(`^destination http-header \S+ (.+)$`),
 	regexp.MustCompile(`^destination token (\S+)$`),
+	// AAA: radius dynamic-author (ios_dot1x.go)
+	regexp.MustCompile(`^client \S+ (?:vrf \S+ )?server-key (\S+)$`),
+	regexp.MustCompile(`^server-key (\S+)$`),
 }
 
 // secretFields are the same secrets in the model, by struct type and field.
@@ -93,6 +96,9 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(CHMailServer{}):   {"Password"},             // alerts (callhome.go)
 	reflect.TypeOf(CHHTTP{}):         {"Path", "Token"},        // alerts: a webhook's path is its credential
 	reflect.TypeOf(CHHeader{}):       {"Value"},                // alerts
+
+	reflect.TypeOf(RadiusDynAuthor{}): {"Key"}, // AAA: dot1x_coa.go
+	reflect.TypeOf(RadiusDynClient{}): {"Key"},
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.

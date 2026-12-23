@@ -167,6 +167,9 @@ func svcBindings(c *Config) []svcBinding {
 	if t := c.TFTPServer; t != nil && len(t.Files) > 0 {
 		add(svcBinding{name: "tftp", vrfs: t.bind(), udp: []int{tftpPort}, line: "tftp-server vrf"})
 	}
+	if d := c.dynAuthor(); d != nil {
+		add(svcBinding{name: "radius dynamic-author", vrfs: d.bind(), udp: []int{d.port()}, line: "client vrf"})
+	}
 	return out
 }
 

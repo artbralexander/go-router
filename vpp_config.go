@@ -290,6 +290,9 @@ func vppBaseModes(c *Config) map[string]string {
 			}
 		}
 	}
+	for _, p := range dot1xEnforced(c) { // the programs that close it are on the kernel's port (dot1x_bpf.go)
+		set(p, "port access control (802.1X, MAB)")
+	}
 	ifaceVPPModes(c, set)  // interfaces area: proxy ARP/ND, static neighbors, unnumbered (iface_config.go)
 	tunnelVPPModes(c, set) // tunnels area: TCP MSS clamping, sources of kernel tunnels (tcp_mss.go)
 	qosVPPModes(c, set)    // QoS area: service-policy (qos_config.go)

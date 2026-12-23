@@ -271,6 +271,9 @@ func l2Interface() []*cliNode {
 						}
 						p.AccessVLAN = atoi(t[3])
 					})))),
+			kw("voice", "Voice appliance attributes",
+				kw("vlan", "VLAN for voice traffic, tagged",
+					param("<1-4094>", "VLAN ID").set(port(func(p *L2Port, t []string) { p.VoiceVLAN = atoi(t[3]) })))),
 			kw("trunk", "Set trunking characteristics of the interface",
 				kw("allowed", "Set allowed VLAN characteristics when interface is in trunking mode",
 					kw("vlan", "Set allowed VLANs when interface is in trunking mode",
@@ -496,6 +499,9 @@ func l2InterfaceLines(p L2Port) []string {
 	}
 	if p.Mode == "access" && p.AccessVLAN != 0 {
 		out = append(out, fmt.Sprintf("switchport access vlan %d", p.AccessVLAN))
+	}
+	if p.VoiceVLAN != 0 {
+		out = append(out, fmt.Sprintf("switchport voice vlan %d", p.VoiceVLAN))
 	}
 	if p.Mode == "trunk" {
 		if p.Allowed != "" {

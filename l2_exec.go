@@ -46,6 +46,9 @@ func applyL2(cfg *Config) error {
 }
 
 func applyL2With(cfg *Config, run l2Runner) error {
+	dot1xL2.Lock() // port access control changes VLANs too (dot1x_ports.go)
+	defer dot1xL2.Unlock()
+	cfg = dot1xOverlay(cfg)
 	st, err := readL2State(run)
 	if err != nil {
 		if cfg.L2 == nil && !slices.ContainsFunc(cfg.Interfaces, func(ic InterfaceConf) bool {
@@ -56,7 +59,7 @@ func applyL2With(cfg *Config, run l2Runner) error {
 		}
 		return err // subinterfaces to create
 	}
-	st.Held = mhHeld(cfg)
+	st.Held = dot1xHeld(cfg, mhHeld(cfg))
 	cmds, err := planL2(cfg, st)
 	if err != nil {
 		return err

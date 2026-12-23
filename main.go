@@ -394,6 +394,9 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		// labels; the mpls-forwarding unit attaches a new one if configured
 		mplsAccelCleanup(nil)
 	}
+	if cfg.Dot1x == nil {
+		dot1xCleanupStale() // dot1x_linux.go
+	}
 	if cfg.LANGuard == nil {
 		guardCleanupStale() // languard_linux.go
 	}
@@ -741,6 +744,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerTunnels(mux)   // tunnels area: tunnel interfaces, TCP MSS clamping (cli_tunnel.go)
 	r.registerNHRP(mux)      // tunnels area: NHRP / DMVPN (nhrp_run.go)
 	r.registerSystemAPI(mux) // system area: clock, NTP, logging, resources, reload schedule (system_unit.go)
+	registerDot1xAPI(mux)    // layer 2: port access control (dot1x_unit.go)
 	registerLANGuardAPI(mux) // layer 2: DHCP snooping, ARP inspection, IPv6 first hop security (languard.go)
 	registerPortSecAPI(mux)  // layer 2: port security (portsec.go)
 	registerSFlowAPI(mux)    // monitoring: sFlow agent (sflow_unit.go)

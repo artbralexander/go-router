@@ -302,3 +302,5 @@ func sflowOpen(string, int, int) (sflowSource, error) { return nil, errNotLinux 
 
 func openGuardBackend() (guardBackend, error) { return nil, errNotLinux } // languard_linux.go
 func guardCleanupStale()                      {}
+func openDot1xBackend() (dot1xBackend, error) { return nil, errNotLinux } // dot1x_linux.go
+func dot1xCleanupStale()                      {}

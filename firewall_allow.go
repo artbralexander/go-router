@@ -350,6 +350,7 @@ func controlPlaneRules(c *Config) []string {
 	// monitoring: SNMP agent (mon_unit.go)
 	a.monitoring()
 	a.conntrackSync() // HA: conntrack sync (ctsync_unit.go)
+	a.dynAuthor()     // AAA: radius dynamic-author (dot1x_unit.go)
 	a.configSync()    // HA: config sync (cfgsync_unit.go)
 	return a.lines
 }

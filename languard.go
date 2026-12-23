@@ -100,6 +100,7 @@ type lanGuard struct {
 	// leases of the router's own DHCP server
 	leases func() []DHCPLeaseStatus
 
+	cfg       *Config // as given to configure
 	conf      *LANGuardConfig
 	plan      *guardPlan
 	ctx       map[guardPortTag]*guardCtx
@@ -140,7 +141,7 @@ func newLANGuard(open func() (guardBackend, error)) *lanGuard {
 }
 
 func (g *lanGuard) reset() {
-	g.conf, g.plan, g.be, g.loaded, g.filters, g.err = nil, &guardPlan{}, nil, false, nil, ""
+	g.cfg, g.conf, g.plan, g.be, g.loaded, g.filters, g.err = nil, nil, &guardPlan{}, nil, false, nil, ""
 	g.ctx, g.byIface, g.snooped, g.own = map[guardPortTag]*guardCtx{}, map[string]guardDomain{}, guardScope{}, map[guardOwn]bool{}
 	g.index, g.put, g.rates, g.socks = map[string]int{}, map[string]map[string][]byte{}, map[string][]byte{}, map[string]io.Closer{}
 	g.binds, g.dirty, g.pending, g.perPort = map[guardKey]*guardBinding{}, false, map[guardXID]guardPending{}, map[string]int{}
@@ -164,6 +165,24 @@ func (g *lanGuard) warn(key, msg string, args ...any) {
 func (g *lanGuard) configure(c *Config) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.configureLocked(c)
+}
+
+// reapply follows a change of a port's VLAN by port access control (dot1x_ports.go).
+func (g *lanGuard) reapply() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.cfg == nil || g.be == nil {
+		return
+	}
+	if err := g.configureLocked(g.cfg); err != nil {
+		slog.Warn("lan guard not enforced", "err", err)
+	}
+}
+
+func (g *lanGuard) configureLocked(c *Config) error {
+	g.cfg = c
+	c = dot1xOverlay(c)
 	pl := planGuard(c)
 	g.conf, g.plan = c.LANGuard, pl
 	g.verifyOff = c.LANGuard != nil && c.LANGuard.NoVerifyMAC

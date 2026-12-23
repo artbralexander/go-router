@@ -107,6 +107,9 @@ func desiredVLANs(p *L2Port) (map[int]vlanFlags, error) {
 		return out, nil
 	}
 	out[p.access()] = vlanFlags{PVID: true, Untagged: true}
+	if p.VoiceVLAN != 0 && p.VoiceVLAN != p.access() {
+		out[p.VoiceVLAN] = vlanFlags{}
+	}
 	return out, nil
 }
 
