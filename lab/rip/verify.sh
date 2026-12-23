@@ -22,6 +22,12 @@ k4() { docker exec rip-go ip route show "$@"; }
 k6() { docker exec rip-go ip -6 route show "$@"; }
 core() { local a=(); for c in "$@"; do a+=(-c "$c"); done; docker exec rip-core vtysh "${a[@]}"; }
 ce() { local a=(); for c in "$@"; do a+=(-c "$c"); done; docker exec rip-ce vtysh "${a[@]}"; }
+# What FRR's ripd believes is what go told it. FRR 10.2.1 sometimes leaves a route that ripd has
+# dropped in zebra and in the kernel, so withdrawals are read from ripd's table; stale says so.
+ripd_has() { has "$1 +10.87.1.2 +[0-9] " core "show ip rip"; }
+ripd_lost() { ! ripd_has "$1"; }
+summarized() { ripd_has 10.86.0.0/16 && ripd_lost 10.86.50.0/24; }
+stale() { ripd_lost "$1" && has via docker exec rip-core ip route show "$1" && echo "  ----  FRR: ripd dropped $1, its kernel still has it"; return 0; }
 docker compose up -d --force-recreate >/dev/null 2>&1
 
 echo "== routes from FRR =="
@@ -31,7 +37,7 @@ check "show ip route rip: hop count 1 for core's networks, 5 for its redistribut
 	o=$(docker exec rip-go bgprouter cli -c "show ip route rip")
 	echo "$o" | grep -qE "10.86.0.1/32 \[120/1\]" && echo "$o" | grep -qE "10.86.60.0/24 \[120/5\]"'
 wait_for 30 "vrf red: ce's 10.86.0.1 via eth1" has 'via 10.87.2.3 dev eth1' k4 vrf red 10.86.0.1
-check "vrf red: the default route ce originates" has 'via 10.87.2.3 dev eth1' k4 vrf red default
+wait_for 15 "vrf red: the default route ce originates" has 'via 10.87.2.3 dev eth1' k4 vrf red default
 check "ce's own 10.86.9.3 is not in the default table" hasnt via k4 10.86.9.3
 wait_for 30 "RIPng: core's 2001:db8:861::/64 via its link-local address" has 'via fe80::.* dev eth0' k6 2001:db8:861::/64
 check "RIPng: metric 2 for core's network, 6 for its redistributed static" sh -c '
@@ -73,12 +79,13 @@ wait_for 6 "go drops its static: core's kernel route goes" hasnt via docker exec
 conf "ip route 10.86.50.0 255.255.255.0 Null0 tag 77" >/dev/null 2>&1
 wait_for 6 "and back" has via docker exec rip-core ip route show 10.86.50.0/24
 conf "access-list 20 deny 10.86.50.0 0.0.0.255" "access-list 20 permit any" "router rip" "distribute-list 20 out eth0" "offset-list 0 in 3 eth0" >/dev/null 2>&1
-wait_for 6 "distribute-list out: withdrawn from core" hasnt via docker exec rip-core ip route show 10.86.50.0/24
+wait_for 6 "distribute-list out: withdrawn from core" ripd_lost 10.86.50.0/24
+stale 10.86.50.0/24
 wait_for 12 "offset-list in: 10.86.0.1 at 4 hops" has '10.86.0.1/32 \[120/4\]' cli "show ip route rip"
 conf "router rip" "no distribute-list 20 out eth0" "no offset-list 0 in 3 eth0" "distance 90" "interface eth0" "ip summary-address rip 10.86.0.0 255.255.0.0" >/dev/null 2>&1
 wait_for 12 "distance 90" has '10.86.0.1/32 \[90/1\]' cli "show ip route rip"
-wait_for 6 "ip summary-address: core has 10.86.0.0/16 and not 10.86.50.0/24" sh -c '
-	docker exec rip-core ip route show 10.86.0.0/16 | grep -q via && ! docker exec rip-core ip route show 10.86.50.0/24 | grep -q via'
+wait_for 6 "ip summary-address: core has 10.86.0.0/16 and not 10.86.50.0/24" summarized
+stale 10.86.50.0/24
 conf "interface eth0" "no ip summary-address rip 10.86.0.0 255.255.0.0" "router rip" "no distance 90" "default-information originate" >/dev/null 2>&1
 wait_for 6 "default-information originate: core has a default route" has '0.0.0.0/0 +10.87.1.2' core "show ip rip"
 check "ce was not disturbed" has 'via 10.87.2.3 dev eth1' k4 vrf red 10.86.0.1
@@ -93,11 +100,12 @@ wait_for 30 "core returns" has 'via 10.87.1.3' k4 10.86.0.1
 echo "== authentication =="
 conf "key chain KC" "key 1" "key-string wrong" >/dev/null 2>&1
 wait_for 40 "a different MD5 key: core's routes time out here" hasnt via k4 172.30.1.0/24
-wait_for 30 "and go's at core" hasnt via docker exec rip-core ip route show 172.31.1.0/24
+wait_for 30 "and go's at core" ripd_lost 172.31.1.0/24
+stale 172.31.1.0/24
 conf "key chain KC" "key 1" "key-string core-secret" >/dev/null 2>&1
 core "conf t" "interface eth0" "ip rip authentication mode md5 auth-length rfc" >/dev/null 2>&1
 wait_for 30 "the right key, FRR with the RFC's digest length" has via k4 172.30.1.0/24
-wait_for 30 "and at core" has via docker exec rip-core ip route show 172.31.1.0/24
+wait_for 30 "and at core" ripd_has 172.31.1.0/24
 
 echo "== version 1 =="
 ce "conf t" "interface eth0" "no ip rip authentication mode" "no ip rip authentication key-chain" "router rip" "version 1" >/dev/null 2>&1

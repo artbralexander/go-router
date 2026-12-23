@@ -1,10 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"math/rand"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"slices"
 	"strings"
@@ -651,5 +654,33 @@ func TestRIPChangeLeavesTheVRFAlone(t *testing.T) {
 	a, b := mustIOS(t, base), mustIOS(t, base+"  distance 99\n")
 	if x, y := (&Router{}).vrfSpecOf(a, "red"), (&Router{}).vrfSpecOf(b, "red"); !jsonEqual(x, y) {
 		t.Errorf("the VRF unit sees a RIP setting:\n%s\n%s", marshal(x), marshal(y))
+	}
+}
+
+// The show commands as the CLI runs them: without the clock that other tests inject.
+func TestRIPShowCommands(t *testing.T) {
+	w := newRIPNet(t, 3)
+	a, b := w.node(v2run("10.0.0.0/8")), w.node(v2run("10.0.0.0/8"))
+	a.addIf("lo1", "10.9.1.1/32")
+	w.join(map[*ripNode]string{a: "10.0.1.1/24", b: "10.0.1.2/24"})
+	w.start()
+	w.run(40 * time.Second)
+	cfg := mustIOS(t, "hostname r1\nrouter-id 10.0.1.2\nrouter rip\n version 2\n network 10.0.0.0\n")
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/config", func(rw http.ResponseWriter, _ *http.Request) { json.NewEncoder(rw).Encode(cfg) })
+	mux.HandleFunc("/api/rip", func(rw http.ResponseWriter, _ *http.Request) { json.NewEncoder(rw).Encode(b.Status()) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	for cmd, want := range map[string]string{
+		"show ip rip database":  "10.9.1.1/32",
+		"show ip rip neighbors": "10.0.1.1",
+		"show ip rip interface": "10.0.1.2/24",
+		"show ip protocols":     "10.0.1.1 ",
+	} {
+		out := &strings.Builder{}
+		c := &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: out, host: "r1"}
+		if got := cliRun(t, c, out, cmd); !strings.Contains(got, want) {
+			t.Errorf("%s: no %q in\n%s", cmd, want, got)
+		}
 	}
 }
