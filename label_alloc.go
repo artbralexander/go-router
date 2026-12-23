@@ -20,6 +20,9 @@ import (
 //	bgp-lu         BGP: labeled unicast routes re-advertised with next hop self (option C)
 //	vrf:NAME       the VPN label of a VRF (a fixed number from the configuration)
 //	l2vpn          pseudowires and VPLS label blocks
+//	sr-global      segment routing's global block, held as a whole (sr_block.go)
+//	sr-local       its local block
+//	sr-adj         adjacency SIDs, dynamic labels
 //
 // Dynamic labels come from the range of "mpls label range" (default 16-1048575).
 // Fixed labels (Reserve) may lie outside it.
@@ -39,6 +42,7 @@ type labelSpace struct {
 	lo, hi uint32
 	used   map[uint32]string // label -> owner
 	cursor uint32
+	blocks []labelBlock // segment routing's (sr_block.go): no other owner gets a label in them
 }
 
 func newLabelSpace() *labelSpace {
@@ -76,6 +80,9 @@ func (a *labelSpace) Alloc(owner string) (uint32, bool) {
 		if a.cursor++; a.cursor > a.hi {
 			a.cursor = a.lo
 		}
+		if a.blockOf(v) != nil { // sr_block.go
+			continue
+		}
 		if _, ok := a.used[v]; !ok {
 			a.used[v] = owner
 			return v, true
@@ -95,7 +102,7 @@ func (a *labelSpace) AllocBlock(owner string, n int) (uint32, bool) {
 	for base := a.lo; base+uint32(n)-1 <= a.hi; base++ {
 		free := true
 		for i := uint32(0); i < uint32(n); i++ {
-			if _, ok := a.used[base+i]; ok {
+			if _, ok := a.used[base+i]; ok || a.blockOf(base+i) != nil {
 				free, base = false, base+i
 				break
 			}
@@ -117,6 +124,9 @@ func (a *labelSpace) Reserve(owner string, label uint32) bool {
 	defer a.mu.Unlock()
 	if o, ok := a.used[label]; ok {
 		return o == owner
+	}
+	if b := a.blockOf(label); b != nil && b.held {
+		return false
 	}
 	a.used[label] = owner
 	return true
@@ -148,6 +158,9 @@ func (a *labelSpace) Owner(label uint32) (string, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	o, ok := a.used[label]
+	if b := a.blockOf(label); !ok && b != nil && b.held {
+		return b.owner, true
+	}
 	return o, ok
 }
 

@@ -126,6 +126,7 @@ type isisLevel struct {
 	tree     map[isisNode]*isisVertex
 	attached bool                  // L1: a reachable router has the ATT bit; L2: another area is reachable
 	down     map[netip.Prefix]bool // routes learned with the up/down bit set
+	sr       *isisSRLevel          // segment routing (sr_isis.go)
 }
 
 // isisNH is one first hop of a shortest path.
@@ -170,6 +171,7 @@ type ISIS struct {
 	openSock func(*ifaceInfo) (frameConn, error)
 	resolve  func(name, addr string) (*ifaceInfo, error)
 
+	sr        *SR // segment routing (sr_isis.go); nil in a VRF
 	bfd       *BFD
 	ctx       context.Context
 	pending   []pendingCircuit // interfaces that are missing and retried
@@ -658,6 +660,7 @@ func (s *ISIS) timers() {
 		if lv.spfDirty && now.Sub(lv.spfAt) >= spfGap {
 			lv.spfDirty = false
 			s.spf(lv)
+			s.srLevel(lv) // sr_isis.go
 			ran = true
 		}
 	})

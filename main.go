@@ -54,6 +54,7 @@ type Router struct {
 	l2vpn      *L2VPN
 	mfwd       *mplsFwd    // the label table and the forwarding backend
 	labels     *labelSpace // the one MPLS label space (label_alloc.go)
+	sr         *SR         // segment routing (sr.go)
 	// MPLS without LDP (mpls_bgp.go): the kernel forwards labelled packets,
 	// why not, the interfaces BGP's labelled packets arrive on, the VRFs' VPN
 	// labels, BGP's label table
@@ -392,6 +393,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	r := &Router{gr: gr, vppdp: vppdp, cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
 		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd(), labels: newLabelSpace(),
 		bgpLabelKick: make(chan struct{}, 1)}
+	r.sr = newSR(r.labels, r.mrib, mplsFwdLDP{r.mfwd})
 	vppdp.mirrorAdded = r.vppMirrorAdded
 	var cancel context.CancelFunc
 	// not cancelled by the signal itself: a graceful stop still sends its grace LSAs
@@ -853,6 +855,7 @@ func (r *Router) apiHandler() http.Handler {
 	})
 	r.registerPIMAPI(mux) // multicast (pim_unit.go)
 	mux.HandleFunc("/api/dataplane", r.handleVPP)
+	r.registerSRAPI(mux) // segment routing (sr_unit.go)
 	mux.HandleFunc("/api/mpls/forwarding", func(w http.ResponseWriter, req *http.Request) {
 		if !r.mplsConfigured() {
 			http.Error(w, "mpls not configured", 404)

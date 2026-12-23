@@ -429,6 +429,7 @@ func (s *ISIS) installRoutes() {
 			merged[p] = r
 		}
 	}
+	s.srPublish(merged) // before the RIB asks for labels (sr_isis.go)
 	s.mrib.Replace("isis", merged)
 }
 

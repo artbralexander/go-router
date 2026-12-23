@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
+	"slices"
 	"strconv"
 )
 
@@ -81,11 +82,14 @@ func (r *Router) startMPLS(cfg *Config) (func(), error) {
 	}
 	r.ldp = newLDP(mc, cfg.routerID, r.mrib, nw, dp, r.labels)
 	l := r.ldp
+	l.sr = r.sr // segment routing: labels for neighbors without LDP (sr_unit.go)
+	r.sr.setLDP(l)
 	l.setAllocation(compileLDPAlloc(cfg)) // before the first computation (ldp_label.go)
 	stop := r.super.start(r.ctx, "ldp", l.Run)
 	stopTTL := func() {}
 	if dp != nil {
-		stopResponder, err := startTTLResponder(mc.Interfaces, mc.lsrID(cfg.routerID), l.installed, vpnLabels, &r.ttlReplies)
+		stopResponder, err := startTTLResponder(func(n string) bool { return slices.Contains(mc.Interfaces, n) },
+			mc.lsrID(cfg.routerID), r.labelInstalled, vpnLabels, &r.ttlReplies) // sr_unit.go
 		if err != nil {
 			slog.Warn("no ICMP time exceeded for labelled packets: traceroute will not show this hop", "proto", "mpls", "err", err)
 		} else {

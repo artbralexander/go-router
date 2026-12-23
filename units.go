@@ -699,6 +699,9 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		}})
 
+	// before everything that takes labels, so that the global block is free (sr_unit.go)
+	add(r.srUnit())
+
 	add(&unit{name: "mpls", class: classProtocol, deps: []string{"mpls-kernel"},
 		spec: func(c *Config) any {
 			if c.MPLS == nil {
@@ -715,7 +718,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			if err != nil {
 				return err
 			}
-			r.onStop("mpls", func() { stop(); r.ldp = nil; r.mrib.SetLabeler(nil); r.mrib.Relabel() })
+			r.onStop("mpls", func() { stop(); r.ldp = nil; r.sr.setLDP(nil); r.mrib.SetLabeler(nil); r.mrib.Relabel() })
 			return nil
 		}})
 

@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -63,7 +64,7 @@ func (c *Config) bgpMPLS() bool {
 
 // mplsKernelWanted reports whether the kernel must forward labelled packets.
 func (c *Config) mplsKernelWanted() bool {
-	return (c.InstallRoutes == nil || *c.InstallRoutes) && (c.MPLS != nil || len(c.MPLSBGPForwarding) > 0 || c.bgpMPLS())
+	return (c.InstallRoutes == nil || *c.InstallRoutes) && (c.MPLS != nil || len(c.MPLSBGPForwarding) > 0 || c.bgpMPLS() || c.srWanted())
 }
 
 // mplsLabelRange is the range dynamic labels come from.
@@ -218,6 +219,10 @@ func (r *Router) mplsInputLoop(ctx context.Context) error {
 				}
 			}
 		}
+		bgp := maps.Clone(want)
+		for _, n := range r.sr.ifaces() { // segment routing's interfaces (sr.go)
+			want[n] = true
+		}
 		for n := range want {
 			if !on[n] {
 				if err := writeSysctl("net/mpls/conf/"+n+"/input", "1"); err == nil {
@@ -235,7 +240,9 @@ func (r *Router) mplsInputLoop(ctx context.Context) error {
 		}
 		list := make([]string, 0, len(on))
 		for n := range on {
-			list = append(list, n)
+			if bgp[n] {
+				list = append(list, n)
+			}
 		}
 		sort.Strings(list)
 		r.mplsBGPIfs.Store(&list)
@@ -452,7 +459,7 @@ func (r *Router) mplsInputIfaces() []string {
 // mplsConfigured reports whether /api/mpls has anything to say.
 func (r *Router) mplsConfigured() bool {
 	c := r.config()
-	return r.ldp != nil || c.MPLS != nil || len(c.MPLSBGPForwarding) > 0 || c.bgpMPLS()
+	return r.ldp != nil || c.MPLS != nil || len(c.MPLSBGPForwarding) > 0 || c.bgpMPLS() || c.srMPLS() != nil
 }
 
 // mplsStatus is LDP's status (when it runs) with the VPN labels of the VRFs and
@@ -494,6 +501,8 @@ func (r *Router) mplsStatus() MPLSStatus {
 		st.Forwarding = append(st.Forwarding, f.entries()...)
 	}
 	sort.SliceStable(st.Forwarding, func(i, j int) bool { return st.Forwarding[i].Label < st.Forwarding[j].Label })
+	r.sr.addMPLSStatus(&st) // sr_unit.go
 	st.Space = r.labels.Snapshot()
+	st.Blocks = r.labels.Blocks()
 	return st
 }

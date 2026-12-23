@@ -303,7 +303,7 @@ func (m *MainRIB) labelHop(x resHop) (PathNH, bool) {
 	bound := false
 	if m.labeler != nil && x.fec.IsValid() && hop.Addr.IsValid() {
 		var v uint32
-		if v, bound = m.labeler(x.fec, hop.Addr.Unmap()); bound && v != ldpImplicitNull {
+		if v, bound = m.labeler(x.fec, srNH(hop)); bound && v != ldpImplicitNull {
 			hop.Labels = []uint32{v}
 		}
 		if !bound && len(x.under) > 0 {

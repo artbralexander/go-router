@@ -38,6 +38,8 @@ type Config struct {
 	PIM       *PIMConfig  `json:"pim,omitempty"`
 	EVPN      *EVPNConfig `json:"evpn"`
 	MPLS      *MPLSConfig `json:"mpls,omitempty"`
+	// SegmentRouting is "segment-routing ..." (sr_config.go)
+	SegmentRouting *SegmentRoutingConfig `json:"segment_routing,omitempty"`
 	// MPLSBGPForwarding lists the interfaces with "mpls bgp forwarding": they
 	// accept labelled packets for BGP's labels without LDP. Interfaces toward
 	// directly connected BGP neighbors in a VPN family or with send-label get it
@@ -414,6 +416,8 @@ type OSPFConfig struct {
 	Areas []OSPFAreaConf `json:"areas,omitempty"`
 	// GRHelperDisable turns off graceful restart helper mode (RFC 3623), on by default.
 	GRHelperDisable bool `json:"graceful_restart_helper_disable,omitempty"`
+	// SR is segment routing (sr_config.go).
+	SR *SRIGPConfig `json:"segment_routing,omitempty"`
 	// LDPSync advertises the maximum metric on LDP links until LDP is up there (ldp_igp_sync.go).
 	LDPSync bool `json:"mpls_ldp_sync,omitempty"`
 
@@ -454,6 +458,9 @@ type OSPFIfaceConf struct {
 	// RetransmitInterval and TransmitDelay are seconds; 0 means 5 and 1 (ospf_ifopts.go).
 	RetransmitInterval int `json:"retransmit_interval,omitempty"`
 	TransmitDelay      int `json:"transmit_delay,omitempty"`
+	// NoNodeSID ("ip ospf prefix-attributes n-flag-clear"): the SID of the interface's
+	// /32 names several routers, an anycast address (sr_ospf.go).
+	NoNodeSID bool `json:"n_flag_clear,omitempty"`
 }
 
 // ISISAuth is an IS-IS authentication key: cleartext (RFC 1195), HMAC-MD5
@@ -474,6 +481,8 @@ type ISISConfig struct {
 	// MetricStyle is wide (default), narrow or transition (both).
 	MetricStyle  string   `json:"metric_style,omitempty"`
 	Redistribute []string `json:"redistribute"`
+	// SR is segment routing (sr_config.go).
+	SR *SRIGPConfig `json:"segment_routing,omitempty"`
 	// DefaultOriginate advertises 0.0.0.0/0 and ::/0 into the IS-IS domain.
 	DefaultOriginate bool `json:"default_originate,omitempty"`
 	// SetOverload sets the overload bit (other routers stop transiting us);
@@ -524,6 +533,9 @@ type ISISIfaceConf struct {
 	HelloPadding *bool `json:"hello_padding,omitempty"`
 	// PrefixSuppress keeps the circuit's subnet out of the LSP (RFC 6860 style).
 	PrefixSuppress bool `json:"prefix_suppression,omitempty"`
+	// NoNodeSID ("isis prefix-attributes n-flag-clear"): the SIDs of the interface's host
+	// addresses name several routers, an anycast address (sr_isis.go).
+	NoNodeSID bool `json:"n_flag_clear,omitempty"`
 }
 
 // StaticRoute is a manually configured route (administrative distance 1 by default).
@@ -773,6 +785,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validateServices(); err != nil {
+		return nil, err
+	}
+	if err := c.validateSR(); err != nil { // segment routing (sr_config.go)
 		return nil, err
 	}
 	if err := c.validateVRFs(); err != nil {

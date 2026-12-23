@@ -31,7 +31,7 @@ func ospfKey(c OSPFIfaceConf) string { return c.Name + "|" + c.Address }
 
 // ospfCircuit is what an open interface cannot change without being reopened.
 func ospfCircuit(c OSPFIfaceConf) string {
-	c.Cost, c.Priority, c.BFD, c.MTUIgnore = 0, nil, false, false
+	c.Cost, c.Priority, c.BFD, c.MTUIgnore, c.NoNodeSID = 0, nil, false, false, false
 	// timers and keys are read per packet: a neighbor that does not follow is lost when its
 	// dead interval ends, one that does stays
 	c.HelloInterval, c.DeadInterval, c.HelloMultiplier, c.RetransmitInterval, c.TransmitDelay, c.Auth = 0, 0, 0, 0, 0, nil
@@ -214,7 +214,7 @@ func isisKey(c ISISIfaceConf) string { return c.Name + "|" + c.Address }
 
 func isisCircuitFixed(c ISISIfaceConf) string {
 	c.Metric, c.Priority, c.BFD, c.HelloInterval, c.HelloMultiplier, c.CSNPInterval = 0, nil, false, 0, 0, 0
-	c.HelloPadding, c.PrefixSuppress = nil, false
+	c.HelloPadding, c.PrefixSuppress, c.NoNodeSID = nil, false, false
 	return marshal(c)
 }
 
@@ -284,6 +284,9 @@ func (s *ISIS) shutdown() {
 		s.closeCircuit(c)
 	}
 	s.mu.Unlock()
+	if s.vrf == "" {
+		s.sr.detach("isis") // sr.go
+	}
 	s.mrib.Flush("isis")
 }
 
@@ -384,7 +387,14 @@ func (r *Router) isisUnit() *unit {
 	}, isisRestartReason,
 		func(c *Config) (*ISIS, error) {
 			warnDefaultIGPInVRF(c, "isis", isisIfaceRefs(c.ISIS))
-			return newISIS(c.ISIS, c.routerID, r.mrib)
+			s, err := newISIS(c.ISIS, c.routerID, r.mrib)
+			if err == nil {
+				s.sr = r.sr // segment routing (sr_isis.go)
+				if c.ISIS.SR.on() {
+					r.sr.attach("isis", s.srChanged)
+				}
+			}
+			return s, err
 		},
 		func(s *ISIS, b *BFD) { s.mu.Lock(); s.bfd = b; s.mu.Unlock() },
 		isisRouteMaps) // isis_redist.go

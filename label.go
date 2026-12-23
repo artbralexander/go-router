@@ -16,7 +16,8 @@ import (
 func (m *MainRIB) SetLabeler(f func(fec netip.Prefix, nexthop netip.Addr) (uint32, bool)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.labeler = f
+	m.srl.ldp = f
+	m.labeler = m.srl.compose() // with segment routing's (sr_rib.go)
 }
 
 // labelRoute adds the labels for an IGP or static route's own prefix. Recursive
@@ -28,7 +29,7 @@ func (m *MainRIB) labelRoute(p netip.Prefix, r *Route) *Route {
 	hops := r.paths()
 	changed := false
 	for i := range hops {
-		if v, ok := m.labeler(p, hops[i].Addr.Unmap()); ok {
+		if v, ok := m.labeler(p, srNH(hops[i])); ok {
 			var want []uint32
 			if v != ldpImplicitNull {
 				want = []uint32{v}
@@ -229,7 +230,7 @@ func (m *MainRIB) transportIGP(a netip.Addr) []PathNH {
 	for _, x := range rs.hops {
 		p := x.PathNH
 		if m.labeler != nil {
-			v, ok := m.labeler(x.fec, p.Addr.Unmap())
+			v, ok := m.labeler(x.fec, srNH(p))
 			if !ok {
 				continue
 			}
