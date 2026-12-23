@@ -152,7 +152,7 @@ when the work starts. The other plans are proposals too, until then.
 
 | Feature | Status | Size | Needs before or during the work |
 |---|---|---|---|
-| [UPnP IGD, NAT-PMP and PCP](#upnp-igd-nat-pmp-and-pcp) | next | L | - |
+| [UPnP IGD, NAT-PMP and PCP](#upnp-igd-nat-pmp-and-pcp) | done | L | - |
 | [464XLAT, customer side](#464xlat-customer-side-clat) | next | M | - |
 | [Captive portal](#captive-portal-for-guest-networks) | later | M | decision |
 | [IPoE subscriber sessions with RADIUS policy](#ipoe-subscriber-sessions-with-radius-policy) | wave 5 | XL | decision, third-party software |
@@ -177,6 +177,8 @@ to peer programs. Off by default.
 - **Dataplanes:** both. On VPP, NAT already puts the ports in kernel mode, so the kernel
   forwards this traffic there too.
 - **Test against:** the clients of miniupnpc and libnatpmp, as packages in the lab image.
+- **Done:** `ip nat port-mapping`, see [port-mapping.md](port-mapping.md). Left out: copying mappings
+  to the other router of an HA pair, PCP's PEER opcode and FILTER option, UPnP DeviceProtection.
 - **Decided on 2026-12-23,** who may open which ports: only on interfaces and for hosts named
   in the configuration, only to the asking host's own address, ports 1024 and up, with a
   limit per host and an expiry time.

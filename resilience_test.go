@@ -130,7 +130,11 @@ func TestRecoverInput(t *testing.T) {
 // parser goes in here, and a valid message for it in wireSeeds (wire_fuzz_test.go).
 func wireParsers() map[string]func([]byte) {
 	return map[string]func([]byte){
-		"hsrp": func(b []byte) { decodeHSRP(b, false); decodeHSRP(b, true) },
+		"port mapping nat-pmp": pmFuzz, "port mapping pcp": pmFuzz, // portmap_test.go
+		"port mapping soap": func(b []byte) { _, _, _ = parseSOAP(b) },
+		"port mapping ssdp": func(b []byte) { parseSSDP(b) },
+		"port mapping gena": func(b []byte) { parseCallback(string(b), ip("10.0.0.5")) },
+		"hsrp":              func(b []byte) { decodeHSRP(b, false); decodeHSRP(b, true) },
 		"hsrp packet": func(b []byte) {
 			hsrpPayload(b, true, false)
 			hsrpPayload(b, true, true)

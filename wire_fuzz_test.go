@@ -92,6 +92,11 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"icmp timestamp reply": {append([]byte{14, 0}, icmpTimestamp(1, 2, 3)[2:]...)},
 		"eap":                  {eapPacket{Code: eapResponse, ID: 1, Type: eapIdentity, Data: []byte("user")}.encode()},
 		"ikev2 cfg":            {{ikeCfgRequest, 0, 0, 0, 0, ikeCfgIP4, 0, 0, 0, ikeCfgIP4DNS, 0, 4, 10, 0, 0, 1}},
+		"port mapping nat-pmp": {mustHex("00020000005013880000003c"), {0, 0}},
+		"port mapping pcp":     {append(pcpMapReq("10.0.0.5", "aaaaaaaaaaaa", 6, 80, 5000, 600), pcpOptPreferFailure, 0, 0, 0)},
+		"port mapping soap":    {soapReq(igdIPConn, "AddPortMapping", "NewExternalPort", "5000", "NewProtocol", "TCP")},
+		"port mapping ssdp":    {[]byte("M-SEARCH * HTTP/1.1\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ssdp:all\r\n\r\n")},
+		"port mapping gena":    {[]byte("<http://10.0.0.5:1234/ev?x=1>")},
 		"radius mppe key":      {append([]byte{0x80, 1}, make([]byte, 48)...)},
 		"eap mschapv2":         {append(append([]byte{mschapResponse, 1, 0, 58, 49}, make([]byte, 49)...), "user"...)},
 	}

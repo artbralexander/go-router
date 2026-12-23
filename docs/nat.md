@@ -276,6 +276,12 @@ server therefore sees the router as the client. For a forward on an interface's 
 a connection from the inside to any of the router's addresses other than the inside
 interface's own is hairpinned.
 
+### Ports that hosts open themselves
+
+`ip nat port-mapping` on an inside interface lets its hosts ask for port forwards with UPnP,
+NAT-PMP or PCP. It is off by default; the guide, with the policy and its limits, is
+[port-mapping.md](port-mapping.md). Static translations win over such mappings.
+
 ## Translating outside hosts (`ip nat outside source`)
 
 `ip nat inside source` changes how the outside sees an inside host. `ip nat outside source`

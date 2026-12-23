@@ -718,6 +718,8 @@ func pmChooseOutside(r pmRealmPlan, now string, def []string, addr func(string) 
 	return "", netip.Addr{}
 }
 
+// pmOutsideOf looks for the outside of a table. On an interface with a virtual address
+// that is active here, that address: it moves to the other router with the connections.
 func (r *Router) pmOutsideOf(p pmRealmPlan, now string) (string, netip.Addr) {
 	var def []string
 	if m := r.ribOf(p.VRF); m != nil {
@@ -737,6 +739,12 @@ func (r *Router) pmOutsideOf(p pmRealmPlan, now string) (string, netip.Addr) {
 		i, err := pmIfaceInfo(n)
 		if err != nil || !i.Up {
 			return netip.Addr{}
+		}
+		_, vips := r.pmGroups(n)
+		for _, v := range vips {
+			if v.Is4() && v.IsGlobalUnicast() {
+				return v
+			}
 		}
 		for _, a := range i.Addrs {
 			if a.Addr().Is4() && a.Addr().IsGlobalUnicast() {
@@ -769,17 +777,19 @@ func pmGroupState(all []VRRPStatus, iface string) (standby bool, vips []netip.Ad
 	return groups > 0 && active == 0, vips
 }
 
+func (r *Router) pmGroups(n string) (standby bool, vips []netip.Addr) {
+	h := r.haState()
+	h.mu.Lock()
+	v, s := h.vrrp, h.hsrp
+	h.mu.Unlock()
+	return pmGroupState(slices.Concat(v.status(""), s.redundancy()), n)
+}
+
 func (r *Router) pmEnv() pmEnv {
 	return pmEnv{
 		iface:   pmIfaceInfo,
 		outside: r.pmOutsideOf,
-		group: func(n string) (bool, []netip.Addr) {
-			h := r.haState()
-			h.mu.Lock()
-			v, s := h.vrrp, h.hsrp
-			h.mu.Unlock()
-			return pmGroupState(slices.Concat(v.status(""), s.redundancy()), n)
-		},
+		group:   r.pmGroups,
 		traffic: func(n string) (rx, tx [2]uint64) {
 			views, _ := r.allInterfaceViews()
 			for _, v := range views {

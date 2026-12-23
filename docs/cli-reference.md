@@ -839,6 +839,8 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show ip nat translations vrf WORD`, `show ip nat translations vrf WORD verbose` | The static translations and connections of one VRF's statements (`vrf default`: of the global table's); verbose names the zone and VRF ([nat.md](nat.md#inside-hosts-in-vrfs)) |
 | `show ip nat translations verbose`, `show ip nat translations tcp verbose`, `show ip nat translations udp verbose`, `show ip nat translations icmp verbose`, `show ip nat translations inside A.B.C.D verbose`, `show ip nat translations outside A.B.C.D verbose` | The same with time left, TCP state, flags, packets, bytes and the conntrack id |
 | `show ip nat statistics` | Active translations, inside and outside interfaces, hairpin, per statement the translations made (inbound, outbound, hairpin) and exempted, pool use (for a pool without `overload`: allocated addresses, misses and each host's binding), connection table size, and a `Warning:` per statement that cannot work because the hosts and the uplink are in different VRFs ([nat.md](nat.md#an-uplink-in-a-vrf-of-its-own)); `GET /api/nat/statistics` |
+| `show ip nat port-mapping` | Ports that inside hosts opened with UPnP, NAT-PMP or PCP: outside address and port, host, protocol, time left, description ([port-mapping.md](port-mapping.md)); `GET /api/nat/port-mapping` |
+| `show ip nat port-mapping statistics` | Its policy, interfaces (listening, or why not), outside addresses and epochs, counters of requests, refusals and dropped packets |
 | `show nat66 translations`, `show nat66 translations verbose` | Translated IPv6 connections (NAT66) |
 | `show conntrack`, `show conntrack detail` | The connection table: protocol, both tuples, TCP state, seconds left, flags (`detail`: ids, marks, zones, per-direction counters); `GET /api/conntrack` |
 | `show conntrack ipv4`, `show conntrack ipv6`, `show conntrack nat`, `show conntrack protocol WORD`, `show conntrack address WORD`, `show conntrack source WORD`, `show conntrack destination WORD`, `show conntrack port <1-65535>`, `show conntrack zone <0-65535>`, `show conntrack vrf WORD` | Filtered: by family, translated only, protocol name or number, an address or prefix at either end, the originator, the original destination, a port, a zone, the zone of a VRF's NAT statements |
@@ -885,6 +887,7 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 | `clear ip nat translation outside LOCAL GLOBAL` | Delete the translations to one outside host, and its dynamic outside translation |
 | `clear ip nat translation vrf WORD` | Delete every translated connection of one VRF's statements |
 | `clear ip nat statistics` | Reset the per-statement counters of `show ip nat statistics` |
+| `clear ip nat port-mapping *`, `clear ip nat port-mapping host ADDRESS`, `clear ip nat port-mapping tcp <1-65535>`, `clear ip nat port-mapping udp <1-65535>`, `clear ip nat port-mapping vrf WORD` | Close ports that inside hosts opened, with their connections |
 | `clear nat66 translation *` | Delete every translated IPv6 connection |
 | `clear object-group WORD [ADDRESS]` | Remove every learned address, or one, from a dynamic object group; `POST /api/object-groups/clear?name=WORD[&address=A]` |
 | `address-list refresh [WORD [force]]` | Fetch one address list, or all, now. `force` fetches it whole and accepts it however small it is; `POST /api/address-lists/refresh?name=WORD[&force=true]` |
@@ -1205,6 +1208,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/nat/statistics` | NAT statistics: interfaces, per-statement counters, pools, table size, `warnings` |
 | `/api/nat/clear` | POST: delete translated connections, `?all=1` or filters (`inside-global`, `inside-local`, `outside`, `outside-global`, `proto`, ...; `family=ipv6` for NAT66); answers `{"deleted": N}` |
 | `/api/nat/statistics/clear` | POST: reset the per-statement counters |
+| `/api/nat/port-mapping` | Port mapping: policy, interfaces, outside addresses, mappings with host, protocol and expiry, counters ([port-mapping.md](port-mapping.md)) |
+| `/api/nat/port-mapping/clear` | POST: close mappings and their connections: `?all=1`, or any of `host`, `proto` (tcp, udp), `port` (outside) and `vrf`; answers `{"deleted": N}` |
 | `/api/conntrack` | Connection table entries. Filters: `family`, `proto`, `address`, `source`, `destination`, `port`, `sport`, `dport`, `zone`, `nat` (`nat`, `snat`, `dnat`), `inside-local`, `inside-global`, `outside` (local or global), `outside-global`, `vrf` (the zone of a VRF's NAT statements; `default`: zone 0); an unknown filter is an error. Entries carry `zone` and `reply_zone` (directional zones) and `vrf` |
 | `/api/conntrack/statistics` | Table size and limit, counts by protocol and TCP state, connection tracking settings |
 | `/api/conntrack/exclude` | The conntrack exclusion lists: `list`, `ipv6`, `entries` (`entry`, `notrack`, `packets`) |
