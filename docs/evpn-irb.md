@@ -276,3 +276,13 @@ routing between VNIs in IPv4 and IPv6, a host that moves between all three while
 are measured, a silent host, suppression checked on the hosts' wires, a central gateway, a
 server on two VTEPs, two hosts with one address, a VTEP that loses its power, and the
 removal of the configuration.
+
+Longest silence of any flow, measured there with 100 packets per second in each of 8 flows per pair of
+hosts, on a shared machine:
+
+| Event | Silence |
+|---|---|
+| Host moves between bgprouter VTEPs | 180 ms |
+| Host moves from bgprouter to FRR, and back | 110 ms, 170 ms |
+| Link of a server on two VTEPs fails, returns | 180 ms, 120 ms |
+| VTEP loses its power, server on two VTEPs | 130 ms |

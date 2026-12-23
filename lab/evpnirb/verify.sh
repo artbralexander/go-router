@@ -134,7 +134,6 @@ watchers() {
   for h; do : > "$run/$h"; x "$h" python3 /wire.py watch eth0 "$s" "$a" > "$run/$h" 2>&1 & watching+=($!); done
   ready "$run"/*
 }
-seen() { cat "$run"/*; cat "$run"/* | grep -qE 'asked=[1-9]'; }
 unseen() { cat "$run"/*; [ "$(cat "$run"/* | grep -c 'asked=0 ')" = "$1" ]; }
 gone() { sh_ "$1" "ip neigh flush all; ip -6 neigh flush all" >/dev/null 2>&1; }
 gwreply() { # HOST DEV KIND SRC GW: exactly one answer, from the fabric's MAC
@@ -206,10 +205,14 @@ section silent "a host that says nothing" && {
   sh_ g2 'ip addr del 192.168.200.99/24 dev eth0'
 }
 section suppression "ARP and ND suppression" && {
+  h1mac=$(sh_ h1 'cat /sys/class/net/eth0/address')
+  # questions of h1: a VTEP's gateway may ask its own host whether it is still there
+  notasked() { cat "$run"/*; [ -n "$h1mac" ] && [ "$(cat "$run"/* | grep -c 'asked=')" = "$1" ] && ! cat "$run"/* | grep -q "askers=.*$h1mac"; }
+  askedby() { cat "$run"/*; cat "$run"/* | grep -q "askers=.*$h1mac"; }
   ask() { gone h1; x h1 ping -c1 -W1 "$1"; }
   for a in 192.168.100.13 2001:db8:100::13; do
     watchers $a 3 h2; ask $a >/dev/null; wait "${watching[@]}"
-    check "off: h2 sees h1 ask for $a" seen
+    check "off: h2 sees h1 ask for $a" askedby
   done
   for n in v1 v2; do conf $n "l2vpn evpn" "vni 10100" suppress-arp >/dev/null; done
   wait_for 10 "the bridge port suppresses" kern v1 "neigh_suppress on" "bridge -d link show dev vxlan10100"
@@ -218,7 +221,7 @@ section suppression "ARP and ND suppression" && {
   for a in 192.168.100.13 2001:db8:100::13; do
     wait_for 20 "v1 knows $a" cache v1 "$a .*remote.*10.0.0.3"
     watchers $a 3 h2 h3; check "on: h1 gets its answer for $a" ask $a; wait "${watching[@]}"
-    check "h2 and h3 see no question" unseen 2
+    check "h2 and h3 see no question of h1" notasked 2
   done
   for n in v1 v2; do conf $n "l2vpn evpn" "vni 10100" "no suppress-arp" >/dev/null; done
   wait_for 10 "off again" kern v1 "neigh_suppress off" "bridge -d link show dev vxlan10100"

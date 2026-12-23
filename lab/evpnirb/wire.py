@@ -3,8 +3,9 @@
 
   wire.py gw IFACE SRCIP GWIP      ask for the gateway once: "replies=N macs=..."
   wire.py gw6 IFACE SRCIP GWIP     the same with a neighbor solicitation
-  wire.py watch IFACE SECONDS IP   what arrives about an address: "asked=N answered=N ra=N"
-                                   (ra: router advertisements, whatever the address)
+  wire.py watch IFACE SECONDS IP   what arrives about an address: "asked=N answered=N ra=N
+                                   askers=MAC,..." (ra: router advertisements, whatever
+                                   the address)
 """
 import socket, struct, sys, time
 
@@ -57,12 +58,15 @@ if a[0] == "watch":
     print("ready", flush=True)
     n = {"ask": 0, "answer": 0}
     ra = 0
+    askers = set()
     for b in frames(s, float(a[2])):
         k = about(b, ip)
         if k:
             n[k] += 1
+            if k == "ask":
+                askers.add(mac(b[6:12]))
         ra += b[12:14] == b"\x86\xdd" and b[20] == 58 and b[54] == 134
-    print(f"asked={n['ask']} answered={n['answer']} ra={ra}")
+    print(f"asked={n['ask']} answered={n['answer']} ra={ra} askers={','.join(sorted(askers))}")
     sys.exit()
 if a[0] == "gw":
     src, gw = socket.inet_aton(a[2]), socket.inet_aton(a[3])
