@@ -567,7 +567,8 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					}))),
 		),
-		kw("ipv6", "Global IPv6 configuration commands", dhcp6Global(), ipv6ACL, ctExcludeGrammar(true),
+		kw("ipv6", "Global IPv6 configuration commands", pim6MulticastRouting(), pim6Global(), // multicast (ios_pim6.go)
+			dhcp6Global(), ipv6ACL, ctExcludeGrammar(true),
 			kw("unicast-routing", "Enable unicast routing").negatable().set(func(b *iosB, t []string) error {
 				v := t[0] != "no"
 				b.c.IPForwarding = &v
@@ -836,6 +837,7 @@ func buildIOSGrammar() map[string]*cliNode {
 		),
 		kw("isis", "IS-IS commands", isisIfNodes()...),
 		kw("ipv6", "IPv6 interface subcommands",
+			pim6Interface(), mldInterface(), // multicast (ios_pim6.go)
 			kw("address", "Configure IPv6 address on interface",
 				param("X:X::X/M", "IPv6 prefix").set(func(b *iosB, t []string) error {
 					ic := b.ifConf(b.iface)
@@ -2533,6 +2535,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderFlowInterface(c, add)
 	renderWANExtra(c, add)
 	renderPIMInterfaces(c, add) // multicast (ios_pim.go)
+	renderPIM6Interfaces(c, add)
 	for _, in := range c.igpInstances() {
 		if o := in.OSPF; o != nil {
 			for _, i := range o.Interfaces {
@@ -3069,6 +3072,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 	}
 	if renderPIMGlobal(c, func(f string, a ...any) { w(0, f, a...) }) { // multicast (ios_pim.go)
+		sep()
+	}
+	if renderPIM6Global(c, func(f string, a ...any) { w(0, f, a...) }) {
 		sep()
 	}
 	if bf := c.BFD; bf != nil {

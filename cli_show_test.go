@@ -85,6 +85,13 @@ func newFakeRouter(t *testing.T) (*fakeRouter, *cliCtx, *strings.Builder) {
 	}
 	j("/api/rib", fakeRIB())
 	j("/api/processes", processStatus{Components: []componentStatus{}, Goroutines: 42, OpenFDs: 17, RSSBytes: 20 << 20})
+	j("/api/pim6", PIMStatus{SSMRange: "ff3x::/32", EmbeddedRP: true,
+		Interfaces: []PIMIfaceStatus{{Name: "eth0", Address: "fe80::1", DR: "fe80::2", DRPriority: 1, Neighbors: 1, IGMPVersion: 2, Querier: "fe80::1"}},
+		Neighbors:  []PIMNeighborStatus{{Interface: "eth0", Address: "fe80::2", Uptime: "5m0s", Expires: "1m30s", DRPrio: 1}},
+		RPs:        []PIMRPStatus{{RP: "2001:db8::9", Group: "ff00::/8", Source: "static"}},
+		Groups:     []IGMPGroupStatus{{Interface: "eth0", Group: "ff1e::1", Mode: "EXCLUDE", Version: 2, Expires: "4m0s"}},
+		Mroutes:    []MrouteStatus{{Source: "*", Group: "ff1e::1", Incoming: "eth0", Upstream: "fe80::2", Outgoing: []string{"eth1"}, Flags: "S", RP: "2001:db8::9"}}})
+	j("/api/pim6/rp-hash", PIMGroupRP{RP: "2001:db8::9", Source: "static"})
 	j("/api/pim", PIMStatus{
 		Interfaces: []PIMIfaceStatus{{Name: "eth0", Address: "10.0.0.1", DR: "10.0.0.2", DRPriority: 1, Neighbors: 1, IGMPVersion: 3, Querier: "10.0.0.1", HelloTx: 5, HelloRx: 4}},
 		Neighbors:  []PIMNeighborStatus{{Interface: "eth0", Address: "10.0.0.2", Uptime: "5m0s", Expires: "1m30s", DRPrio: 1, GenID: 7}},

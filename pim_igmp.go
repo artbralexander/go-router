@@ -95,6 +95,13 @@ func (p *PIM) sendQuery(i *pimIface, group netip.Addr, sources []netip.Addr, sup
 
 // encodeQuery builds a query in the interface's version of IGMP or MLD.
 func (p *PIM) encodeQuery(g *igmpIface, group netip.Addr, resp time.Duration, sources []netip.Addr, suppress bool) (netip.Addr, []byte) {
+	qrv := byte(g.robust)
+	if suppress {
+		qrv |= 8
+	}
+	if p.v6 {
+		return g.encodeMLD(group, resp, sources, qrv)
+	}
 	dst := allHostsGroup
 	if group.IsValid() {
 		dst = group
@@ -102,10 +109,6 @@ func (p *PIM) encodeQuery(g *igmpIface, group netip.Addr, resp time.Duration, so
 	tenths := int(resp / (100 * time.Millisecond))
 	if g.version < 3 {
 		return dst, encodeIGMPQuery(group, min(tenths, 255), false, 0, 0, nil)
-	}
-	qrv := byte(g.robust)
-	if suppress {
-		qrv |= 8
 	}
 	return dst, encodeIGMPQuery(group, tenths, true, qrv, igmpFloatCode(int(g.qi.Seconds())), sources)
 }
@@ -116,7 +119,7 @@ func (p *PIM) igmpTimers(i *pimIface, now time.Time) {
 		g.querier, g.other = true, netip.Addr{}
 		g.robust = igmpRobustness
 		g.nextQ = now
-		p.log.Info("igmp querier", "if", i.ifc.Name, "querier", "self")
+		p.log.Info(p.mproto()+" querier", "if", i.ifc.Name, "querier", "self")
 	}
 	if g.querier && !now.Before(g.nextQ) {
 		p.sendQuery(i, netip.Addr{}, nil, false)
@@ -297,7 +300,27 @@ func (p *PIM) igmpSourceOK(i *pimIface, src netip.Addr) bool {
 	return src.IsUnspecified() || i.attached(src)
 }
 
-func (p *PIM) parseMembership(b []byte) (*igmpMsg, error) { return parseIGMP(b) }
+func (p *PIM) parseMembership(b []byte) (*igmpMsg, error) {
+	if p.v6 {
+		return parseMLD(b)
+	}
+	return parseIGMP(b)
+}
+
+// hostVersion is the version to show: MLDv2 is what IGMPv3 is for IPv4.
+func (p *PIM) hostVersion(v int) int {
+	if p.v6 {
+		return v - 1
+	}
+	return v
+}
+
+func (p *PIM) mproto() string {
+	if p.v6 {
+		return "mld"
+	}
+	return "igmp"
+}
 
 // recvQuery handles the query of another router: the lowest address is the querier, and
 // the others follow its timers.
@@ -308,7 +331,7 @@ func (p *PIM) recvQuery(i *pimIface, src netip.Addr, m *igmpMsg, now time.Time) 
 	}
 	if src.Compare(i.addr()) < 0 && (g.querier || src.Compare(g.other) <= 0) {
 		if g.querier || g.other != src {
-			p.log.Info("igmp querier", "if", i.ifc.Name, "querier", src)
+			p.log.Info(p.mproto()+" querier", "if", i.ifc.Name, "querier", src)
 		}
 		g.querier, g.other = false, src
 		g.robust = igmpRobustness

@@ -11,9 +11,16 @@ import (
 // show ip pim ..., show ip mroute, show ip igmp ..., in the form IOS prints them. Every
 // command takes "vrf NAME" after its first word.
 
+func (c *cliCtx) pimPath() string {
+	if c.mcast6 {
+		return "/api/pim6"
+	}
+	return "/api/pim"
+}
+
 func (c *cliCtx) pimStatus() (PIMStatus, error) {
 	var st PIMStatus
-	err := c.get("/api/pim", &st)
+	err := c.get(c.pimPath(), &st)
 	return st, err
 }
 
@@ -138,6 +145,9 @@ func (c *cliCtx) showPIMMapping() error {
 			fmt.Fprintf(c.out, "         Uptime: %s, expires: %s\n", pimTime(r.Uptime, "never"), pimTime(r.Expires, "never"))
 		}
 	}
+	if c.mcast6 {
+		fmt.Fprintf(c.out, "\nGroup(s) ff70::/12, Embedded: %s\n", map[bool]string{true: "the RP named by the group", false: "off"}[st.EmbeddedRP])
+	}
 	fmt.Fprintf(c.out, "\nSSM range %s\n", st.SSMRange)
 	return nil
 }
@@ -165,7 +175,7 @@ func (c *cliCtx) showPIMRP() error {
 // where that comes from.
 func (c *cliCtx) showPIMRPHash(g string) error {
 	var a PIMGroupRP
-	if err := c.get("/api/pim/rp-hash?group="+g, &a); err != nil {
+	if err := c.get(c.pimPath()+"/rp-hash?group="+g, &a); err != nil {
 		return err
 	}
 	if a.RP == "" {
@@ -268,7 +278,7 @@ func (c *cliCtx) showMroute(count bool, want ...string) error {
 		}
 		return w.Flush()
 	}
-	fmt.Fprintln(c.out, "IP Multicast Routing Table")
+	fmt.Fprintln(c.out, map[bool]string{false: "IP Multicast Routing Table", true: "Multicast Routing Table"}[c.mcast6])
 	fmt.Fprint(c.out, mrouteLegend)
 	for _, m := range st.Mroutes {
 		if !match(m) {

@@ -354,6 +354,8 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/isis":                   {Sum: "IS-IS", Query: "vrf", Out: ISISStatus{}},
 	"GET /api/bfd":                    {Sum: "BFD sessions", Out: BFDStatus{}},
 	"GET /api/pim":                    {Sum: "PIM and multicast routes", Query: "vrf", Out: PIMStatus{}},
+	"GET /api/pim6":                   {Sum: "PIM and multicast routes of IPv6", Query: "vrf", Out: PIMStatus{}},
+	"GET /api/pim6/rp-hash":           {Sum: "The RP used for an IPv6 multicast group", Query: "group!=Multicast_group vrf", Out: PIMGroupRP{}},
 	"GET /api/pim/rp-hash":            {Sum: "The RP used for a multicast group", Query: "group!=Multicast_group vrf", Out: PIMGroupRP{}},
 	"GET /api/evpn/irb":               {Sum: "EVPN gateways, addresses of hosts and frozen addresses per VNI", Out: IRBStatus{}},
 	"POST /api/evpn/duplicates/clear": {Sum: "Use addresses again that were frozen because they kept moving", Query: "vni=VNI,_0_for_all address=One_address_only", Out: map[string]int{}},

@@ -616,7 +616,7 @@ func (p *PIM) sendBatch(b jpBatch) {
 		count := 0
 		flush := func() {
 			if len(msg.Groups) > 0 {
-				_ = k.ifc.conn.Send(p.allRouters(), msg.encode())
+				p.multicastPIM(k.ifc, msg.encode())
 				k.ifc.jpTx++
 			}
 			msg.Groups, count = nil, 0
@@ -913,7 +913,7 @@ func (p *PIM) upcall(e mrEvent) {
 		p.igmpFromKernel(e)
 		return
 	}
-	if e.Grp.IsLinkLocalMulticast() || !e.Src.IsValid() || e.Src.IsUnspecified() {
+	if !groupOK(e.Grp) || !e.Src.IsValid() || e.Src.IsUnspecified() || p.v6 && e.Src.IsLinkLocalUnicast() {
 		return
 	}
 	switch e.Kind {
@@ -982,6 +982,15 @@ func (p *PIM) dataArrived(sg *pimSG, i *pimIface, now time.Time) {
 
 // sendUni sends a unicast PIM message; from (may be invalid) is the source address to use.
 func (p *PIM) sendUni(from, to netip.Addr, data []byte) {
+	if p.v6 {
+		if !from.IsValid() {
+			if from = p.uniSource(to); !from.IsValid() {
+				p.log.Debug("no global address to send from", "to", to)
+				return
+			}
+		}
+		data = pimSeal6(from, to, data)
+	}
 	if p.sendRaw != nil {
 		_ = p.sendRaw(from, to, data)
 		return
@@ -1071,7 +1080,7 @@ func (p *PIM) recvRegisterStop(g, s netip.Addr) {
 
 func (p *PIM) recvRegister(src, dst netip.Addr, m *pimRegisterMsg) {
 	s, g, ok := ipPacketAddrs(m.Packet)
-	if !ok || s.Is6() != p.v6 || !g.IsMulticast() || g.IsLinkLocalMulticast() || p.isSSM(g) || !s.IsValid() || s.IsUnspecified() || s.IsMulticast() {
+	if !ok || s.Is6() != p.v6 || !groupOK(g) || p.isSSM(g) || !s.IsValid() || s.IsUnspecified() || s.IsMulticast() {
 		return
 	}
 	p.regRx++

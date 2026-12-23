@@ -36,6 +36,7 @@ type Config struct {
 	ospfv3Eff map[ospf6Table]*OSPF6Config
 	BFD       *BFDConfig  `json:"bfd,omitempty"`
 	PIM       *PIMConfig  `json:"pim,omitempty"`
+	PIM6      *PIMConfig  `json:"pim6,omitempty"` // IPv6 multicast (ios_pim6.go)
 	EVPN      *EVPNConfig `json:"evpn"`
 	MPLS      *MPLSConfig `json:"mpls,omitempty"`
 	// MPLSBGPForwarding lists the interfaces with "mpls bgp forwarding": they
@@ -730,6 +731,9 @@ func parseConfig(data []byte) (*Config, error) {
 		if err := c.validatePIM(in); err != nil {
 			return nil, err
 		}
+	}
+	if err := c.validatePIM6(); err != nil {
+		return nil, err
 	}
 	if err := c.settleOSPFv3(); err != nil { // router ospfv3 (ospfv3_config.go)
 		return nil, err

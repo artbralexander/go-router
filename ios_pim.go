@@ -253,6 +253,7 @@ func igmpInterface() *cliNode {
 
 // movePIMIfaces puts the interface lines of VRF members into their VRF's instance.
 func (b *iosB) movePIMIfaces() {
+	b.tidyPIM6()
 	p := b.c.PIM
 	if p == nil {
 		return

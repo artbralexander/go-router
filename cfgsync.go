@@ -150,6 +150,7 @@ var csRules = map[string]string{
 	"ipv6 neighbor": "interfaces", "pppoe": "interfaces", "ip local": "interfaces", "ipv6 local": "dhcp",
 	"router": "routing", "ipv6 router": "routing", "bfd": "routing", "mpls": "routing", "l2vpn": "routing",
 	"pseudowire-class": "routing", "bridge-domain": "routing", "ip pim": "routing", "ip igmp": "routing",
+	"ipv6 multicast-routing": "routing", "ipv6 pim": "routing", "ipv6 mld": "routing",
 	"ip multicast-routing": "routing", "ip routing": "routing", "ipv6 unicast-routing": "routing", "fib-install": "routing",
 	"fabric":     "routing", // EVPN anycast gateway
 	"redundancy": "redundancy", "fhrp": "redundancy",

@@ -144,6 +144,10 @@ func openIGMPSocket(*ifaceInfo) (pktConn, error)      { return nil, errNotLinux 
 func openAutoRPSocket(*ifaceInfo) (autoRPConn, error) { return nil, errNotLinux }
 func openPIMUnicast(string) (pimUniConn, error)       { return nil, errNotLinux }
 func newMrouteDP(uint32, string) (mrouteDP, error)    { return nil, errNotLinux }
+func openPIM6Socket(*ifaceInfo) (pktConn, error)      { return nil, errNotLinux }
+func openMLDSocket(*ifaceInfo) (pktConn, error)       { return nil, errNotLinux }
+func openPIM6Unicast(string) (pimUniConn, error)      { return nil, errNotLinux }
+func newMroute6DP(uint32, string) (mrouteDP, error)   { return nil, errNotLinux }
 
 // applySSH needs a Linux host with OpenSSH.
 func applySSH(c *SSHConfig) error {

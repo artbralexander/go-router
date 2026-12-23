@@ -16,7 +16,8 @@ import (
 	"time"
 )
 
-// PIM sparse mode (RFC 7761) for IPv4, with IGMPv2/v3 on the receiver side.
+// PIM sparse mode (RFC 7761) with IGMPv2/v3 on the receiver side, and the same for IPv6
+// with MLD (pim6.go has the differences).
 //
 // Hello, neighbors and DR election are here; pim_tree.go has the (*,G), (S,G) and
 // (S,G,rpt) state, Join/Prune, Register and the kernel's forwarding entries;
@@ -67,6 +68,12 @@ type PIMConfig struct {
 	RPCandidates []PIMRPCandConf  `json:"rp_candidates,omitempty"`
 	AutoRP       *PIMAutoRPConf   `json:"auto_rp,omitempty"`
 	AnycastRP    []PIMAnycastConf `json:"anycast_rp,omitempty"`
+
+	// IPv6 only. Enabled is "ipv6 multicast-routing": every IPv6 interface then runs PIM
+	// and MLD. Without it the other settings wait.
+	Enabled bool `json:"enabled,omitempty"`
+	// NoEmbeddedRP: groups that name their RP (RFC 3956) are treated like others.
+	NoEmbeddedRP bool `json:"no_embedded_rp,omitempty"`
 }
 
 type PIMRPConf struct {
@@ -90,9 +97,14 @@ type PIMIfaceConf struct {
 	MaxResponse int `json:"igmp_max_response,omitempty"`
 	// BSRBorder keeps Bootstrap messages from crossing the interface.
 	BSRBorder bool `json:"bsr_border,omitempty"`
+	// IPv6: Disabled is "no ipv6 pim", On an explicit "ipv6 pim".
+	Disabled bool `json:"disabled,omitempty"`
+	On       bool `json:"on,omitempty"`
 }
 
-func (c *PIMConfig) validate() error {
+func (c *PIMConfig) validate() error { return c.validateAF(false) }
+
+func (c *PIMConfig) validateAF(v6 bool) error {
 	seen := map[string]bool{}
 	for _, i := range c.Interfaces {
 		if i.Name == "" && i.Address == "" {
@@ -112,20 +124,23 @@ func (c *PIMConfig) validate() error {
 	}
 	for _, rp := range c.RPs {
 		a, err := netip.ParseAddr(rp.Address)
-		if err != nil || !a.Is4() {
-			return fmt.Errorf("pim rp-address %q is not an IPv4 address", rp.Address)
+		if err != nil || a.Is6() != v6 || v6 && !a.IsGlobalUnicast() {
+			return fmt.Errorf("pim rp-address %q is not an %s address", rp.Address, map[bool]string{false: "IPv4", true: "IPv6 unicast"}[v6])
 		}
-		if err := rp.validate(false); err != nil {
+		if err := rp.validate(v6); err != nil {
 			return fmt.Errorf("pim rp-address %s: %w", rp.Address, err)
 		}
 	}
-	if err := c.validateRPs(false); err != nil {
+	if err := c.validateRPs(v6); err != nil {
 		return err
 	}
 	if c.SPTThreshold != "" && c.SPTThreshold != "0" && c.SPTThreshold != "infinity" {
 		return fmt.Errorf("pim spt-threshold must be 0 or infinity")
 	}
 	if c.SSMRange != "" {
+		if v6 {
+			return fmt.Errorf("the IPv6 ssm range is ff3x::/32 and cannot be changed")
+		}
 		if p, err := netip.ParsePrefix(c.SSMRange); err != nil || !p.Addr().IsMulticast() {
 			return fmt.Errorf("bad pim ssm range %q", c.SSMRange)
 		}
@@ -300,11 +315,15 @@ type PIM struct {
 }
 
 func newPIM(cfg *PIMConfig, rid netip.Addr, mrib *MainRIB) (*PIM, error) {
-	if err := cfg.validate(); err != nil {
+	return newPIMAF(false, cfg, rid, mrib)
+}
+
+func newPIMAF(v6 bool, cfg *PIMConfig, rid netip.Addr, mrib *MainRIB) (*PIM, error) {
+	if err := cfg.validateAF(v6); err != nil {
 		return nil, err
 	}
 	p := &PIM{
-		rid: rid, mrib: mrib, log: slog.With("proto", "pim"),
+		v6: v6, rid: rid, mrib: mrib, log: slog.With("proto", "pim"),
 		rx: make(chan pimRx, 512), rnd: rand.New(rand.NewSource(time.Now().UnixNano())),
 		byName: map[string]*pimIface{}, byVif: map[int]*pimIface{}, regVif: -1,
 		openPIM: openPIMSocket, openIGMP: openIGMPSocket,
@@ -314,14 +333,12 @@ func newPIM(cfg *PIMConfig, rid netip.Addr, mrib *MainRIB) (*PIM, error) {
 	}
 	p.bsr, p.auto, p.openAuto = newBSRState(), newAutoRPState(), openAutoRPSocket
 	p.openUni = func() (pimUniConn, error) { return openPIMUnicast(p.vrf) }
-	p.resolve = func(name, addr string) (*ifaceInfo, error) {
-		info, err := resolveIface(name, addr)
-		if err == nil && !linkRunning(info.Name) {
-			return nil, fmt.Errorf("%s is down", info.Name)
-		}
-		return info, err
+	if v6 {
+		p.log = slog.With("proto", "pim6")
+		p.openPIM, p.openIGMP, p.openAuto = openPIM6Socket, openMLDSocket, nil
+		p.openUni = func() (pimUniConn, error) { return openPIM6Unicast(p.vrf) }
 	}
-	p.localAddrs = func() map[netip.Addr]bool { return kernelAddrs(nil) }
+	p.onlyIfaces(nil)
 	p.setConfig(cfg)
 	p.lookup = func(a netip.Addr) (Route, bool) {
 		if p.mrib == nil {
@@ -330,6 +347,21 @@ func newPIM(cfg *PIMConfig, rid netip.Addr, mrib *MainRIB) (*PIM, error) {
 		return p.mrib.Lookup(a)
 	}
 	return p, nil
+}
+
+// onlyIfaces limits the instance to the interfaces keep accepts (nil: all).
+func (p *PIM) onlyIfaces(keep func(string) bool) {
+	p.resolve = func(name, addr string) (*ifaceInfo, error) {
+		if p.v6 {
+			return resolvePIM6(name, keep)
+		}
+		info, err := resolveIfaceIn(name, addr, keep)
+		if err == nil && !linkRunning(info.Name) {
+			return nil, fmt.Errorf("%s is down", info.Name)
+		}
+		return info, err
+	}
+	p.localAddrs = func() map[netip.Addr]bool { return kernelAddrs(keep) }
 }
 
 // linkRunning: the interface is up and has a carrier.
@@ -366,13 +398,16 @@ func (p *PIM) setConfig(cfg *PIMConfig) {
 	if cfg.SSMRange != "" {
 		p.ssm = netip.MustParsePrefix(cfg.SSMRange)
 	}
+	if p.v6 {
+		p.ssm = netip.MustParsePrefix("ff30::/12") // shown; isSSM has the exact rule
+	}
 	p.rps = cfg.staticRPs(p.v6)
 }
 
 // Reconfigure moves a running instance to cfg. Interfaces and trees that the change
 // does not concern keep forwarding.
 func (p *PIM) Reconfigure(cfg *PIMConfig, rid netip.Addr) error {
-	if err := cfg.validate(); err != nil {
+	if err := cfg.validateAF(p.v6); err != nil {
 		return err
 	}
 	p.mu.Lock()
@@ -385,9 +420,19 @@ func (p *PIM) Reconfigure(cfg *PIMConfig, rid netip.Addr) error {
 	return nil
 }
 
-func (p *PIM) allRouters() netip.Addr { return allPIMRouters }
+func (p *PIM) allRouters() netip.Addr {
+	if p.v6 {
+		return allPIMRouters6
+	}
+	return allPIMRouters
+}
 
-func (p *PIM) anyAddr() netip.Addr { return netip.IPv4Unspecified() }
+func (p *PIM) anyAddr() netip.Addr {
+	if p.v6 {
+		return netip.IPv6Unspecified()
+	}
+	return netip.IPv4Unspecified()
+}
 
 func (p *PIM) jpEvery() time.Duration {
 	if p.cfg.JoinPruneInterval > 0 {
@@ -406,7 +451,12 @@ func (p *PIM) keepalive() time.Duration {
 // sptNever: "spt-threshold infinity" keeps receivers of g on the shared tree.
 func (p *PIM) sptNever(netip.Addr) bool { return p.cfg.SPTThreshold == "infinity" }
 
-func (p *PIM) isSSM(g netip.Addr) bool { return p.ssm.Contains(g) }
+func (p *PIM) isSSM(g netip.Addr) bool {
+	if p.v6 {
+		return ssmGroup6(g)
+	}
+	return p.ssm.Contains(g)
+}
 
 // isLocal reports whether a is one of our addresses.
 func (p *PIM) isLocal(a netip.Addr) bool {
@@ -552,7 +602,11 @@ func (p *PIM) scanIfaces(now time.Time) {
 		label := ifLabel(ic.Name, ic.Address)
 		info, err := p.resolve(ic.Name, ic.Address)
 		if cur != nil {
-			if err == nil && info.Index == cur.ifc.Index && info.Addr == cur.ifc.Addr && slices.Equal(p.netsOf(info), cur.nets) {
+			if err == nil && info.Index == cur.ifc.Index && info.Addr == cur.ifc.Addr && (p.v6 || slices.Equal(p.netsOf(info), cur.nets)) {
+				if nets := p.netsOf(info); !slices.Equal(nets, cur.nets) || p.v6 && !slices.Equal(info.Addr6, cur.ifc.Addr6) {
+					cur.nets, cur.nextHel = nets, now // another global address
+					p.recompute()
+				}
 				cur.ifc.Secondary, cur.ifc.Addr6 = info.Secondary, info.Addr6
 				p.setIfaceConf(cur, ic, now)
 				continue
@@ -578,6 +632,15 @@ func (p *PIM) scanIfaces(now time.Time) {
 
 // netsOf lists the subnets on an interface, in the instance's address family.
 func (p *PIM) netsOf(info *ifaceInfo) []netip.Prefix {
+	if p.v6 {
+		var out []netip.Prefix
+		for _, a := range info.Addr6 {
+			if n := a.Masked(); !slices.Contains(out, n) {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
 	return append([]netip.Prefix{info.Prefix}, info.secondaryNets()...)
 }
 
@@ -709,10 +772,14 @@ func (p *PIM) recvLoop(ctx context.Context, i *pimIface, c pktConn, igmp bool) {
 func (p *PIM) sendHello(i *pimIface, hold uint16) {
 	h := &pimHelloMsg{Holdtime: hold, DRPriority: i.drPrio, HasDRPrio: true, GenID: i.genID, HasGenID: true,
 		HasLAN: true, LANDelay: uint16((pimPruneDelay - pimOverrideDelay) / time.Millisecond), OverrideMS: uint16(pimOverrideDelay / time.Millisecond)}
-	for _, s := range i.ifc.Secondary {
+	more := i.ifc.Secondary
+	if p.v6 {
+		more = i.ifc.Addr6 // next hops of routes may be any of them
+	}
+	for _, s := range more {
 		h.Secondary = append(h.Secondary, s.Addr())
 	}
-	_ = i.conn.Send(p.allRouters(), h.encode())
+	p.multicastPIM(i, h.encode())
 	i.helloTx++
 	for _, n := range i.nbrs {
 		n.greeted = hold > 0
@@ -723,7 +790,7 @@ func (p *PIM) receive(r pimRx) {
 	if !r.src.IsValid() || r.ifc.owns(r.src) {
 		return
 	}
-	typ, body, err := pimParse(r.data)
+	typ, body, err := p.parse(r)
 	if err != nil {
 		p.log.Debug("bad pim packet", "if", r.ifc.ifc.Name, "src", r.src, "err", err)
 		return
@@ -948,6 +1015,7 @@ type PIMStatus struct {
 	Neighbors  []PIMNeighborStatus `json:"neighbors"`
 	RPs        []PIMRPStatus       `json:"rps"`
 	SSMRange   string              `json:"ssm_range"`
+	EmbeddedRP bool                `json:"embedded_rp,omitempty"` // IPv6: RPs named by group addresses are used
 	Groups     []IGMPGroupStatus   `json:"igmp_groups"`
 	Mroutes    []MrouteStatus      `json:"mroutes"`
 	Asserts    []PIMAssertStatus   `json:"asserts,omitempty"`
@@ -965,19 +1033,25 @@ func (p *PIM) Status() PIMStatus {
 	if len(p.notReady) > 0 {
 		st.NotReady = maps.Clone(p.notReady)
 	}
+	if p.v6 {
+		st.SSMRange, st.EmbeddedRP = "ff3x::/32", !p.cfg.NoEmbeddedRP
+	}
 	st.RPs, st.BSR = p.rpStatus(now), p.bsrStatus(now)
 	for _, i := range p.ifaces {
 		is := PIMIfaceStatus{Name: i.ifc.Name, Address: i.ifc.Addr.String(), DR: i.dr.String(), DRPriority: i.drPrio,
 			Neighbors: len(i.nbrs), HelloTx: i.helloTx, HelloRx: i.helloRx, JoinPruneTx: i.jpTx, JoinPruneRx: i.jpRx,
 			AssertTx: i.assertTx, AssertRx: i.assertRx, HelloEvery: int(i.hello.Seconds()),
-			IGMPVersion: i.igmp.version, Querier: i.igmp.querierAddr(i.ifc.Addr).String()}
+			IGMPVersion: p.hostVersion(i.igmp.version), Querier: i.igmp.querierAddr(i.ifc.Addr).String()}
 		st.Interfaces = append(st.Interfaces, is)
 		for _, n := range i.nbrs {
 			st.Neighbors = append(st.Neighbors, PIMNeighborStatus{Interface: i.ifc.Name, Address: n.addr.String(),
 				Uptime: now.Sub(n.up).Round(time.Second).String(), Expires: n.expires.Sub(now).Round(time.Second).String(),
 				DRPrio: n.drPrio, GenID: n.genID})
 		}
-		st.Groups = append(st.Groups, i.igmp.status(i.ifc.Name, now)...)
+		for _, g := range i.igmp.status(i.ifc.Name, now) {
+			g.Version = p.hostVersion(g.Version)
+			st.Groups = append(st.Groups, g)
+		}
 	}
 	sort.Slice(st.Neighbors, func(a, b int) bool {
 		if st.Neighbors[a].Interface != st.Neighbors[b].Interface {

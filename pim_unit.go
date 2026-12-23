@@ -36,7 +36,10 @@ func (c *Config) validatePIM(in pimInstance) error {
 	return nil
 }
 
-func (c *Config) pimConf(vrf string) *PIMConfig {
+func (c *Config) pimConf(v6 bool, vrf string) *PIMConfig {
+	if v6 {
+		return c.pim6Conf(vrf)
+	}
 	if vrf == "" {
 		return c.PIM
 	}
@@ -48,13 +51,24 @@ func (c *Config) pimConf(vrf string) *PIMConfig {
 
 func (r *Router) pimUnits(vrfs []string) (out []*unit) {
 	for _, vrf := range vrfs {
-		out = append(out, r.pimUnit(vrf))
+		out = append(out, r.pimUnit(false, vrf), r.pimUnit(true, vrf))
 	}
 	return out
 }
 
-func (r *Router) pimUnit(vrf string) *unit {
-	name := "pim"
+// pimKey names an instance in pimRunning.
+func pimKey(v6 bool, vrf string) string {
+	if v6 {
+		return "ipv6/" + vrf
+	}
+	return vrf
+}
+
+func (r *Router) pimUnit(v6 bool, vrf string) *unit {
+	name, key, openDP := "pim", pimKey(v6, vrf), newMrouteDP
+	if v6 {
+		name, openDP = "pim6", newMroute6DP
+	}
 	u := &unit{class: classProtocol}
 	if vrf != "" {
 		name += " vrf " + vrf
@@ -62,7 +76,7 @@ func (r *Router) pimUnit(vrf string) *unit {
 	}
 	u.name = name
 	u.spec = func(c *Config) any {
-		pc, lists := c.pimResolved(c.pimConf(vrf), false)
+		pc, lists := c.pimResolved(c.pimConf(v6, vrf), v6)
 		if pc == nil {
 			return nil
 		}
@@ -81,13 +95,15 @@ func (r *Router) pimUnit(vrf string) *unit {
 			}
 			table = r.vrfTable(c, vrf)
 		}
-		pc, lists := c.pimResolved(c.pimConf(vrf), false)
+		pc, lists := c.pimResolved(c.pimConf(v6, vrf), v6)
 		pimListWarnings(vrf, lists)
-		pimVRFWarnings(c, vrf, pc)
-		dp, err := newMrouteDP(table, vrf)
+		if !v6 {
+			pimVRFWarnings(c, vrf, pc)
+		}
+		dp, err := openDP(table, vrf)
 		var p *PIM
 		if err == nil {
-			if p, err = newPIMIn(vrf, pc, c.routerID, rib); err != nil {
+			if p, err = newPIMIn(v6, vrf, pc, c.routerID, rib); err != nil {
 				dp.Close()
 			}
 		}
@@ -98,21 +114,21 @@ func (r *Router) pimUnit(vrf string) *unit {
 		if r.pims == nil {
 			r.pims = pimRunning{}
 		}
-		r.pims[vrf] = p
-		r.onStop(name, func() { delete(r.pims, vrf) })
+		r.pims[key] = p
+		r.onStop(name, func() { delete(r.pims, key) })
 		r.launch(name, name, func(ctx context.Context) error { return p.Run(ctx, dp) })
 		return nil
 	}
 	u.restart = func(_, _ *Config) string {
-		if r.pims[vrf] == nil {
+		if r.pims[key] == nil {
 			return "not running"
 		}
 		return ""
 	}
 	u.update = func(_, c *Config) error {
-		pc, lists := c.pimResolved(c.pimConf(vrf), false)
+		pc, lists := c.pimResolved(c.pimConf(v6, vrf), v6)
 		pimListWarnings(vrf, lists)
-		return r.pims[vrf].Reconfigure(pc, c.routerID)
+		return r.pims[key].Reconfigure(pc, c.routerID)
 	}
 	return u
 }
@@ -138,21 +154,13 @@ func pimVRFWarnings(c *Config, vrf string, pc *PIMConfig) {
 	warnDefaultIGPInVRF(c, "pim", refs)
 }
 
-func newPIMIn(vrf string, cfg *PIMConfig, rid netip.Addr, mrib *MainRIB) (*PIM, error) {
-	p, err := newPIM(cfg, rid, mrib)
+func newPIMIn(v6 bool, vrf string, cfg *PIMConfig, rid netip.Addr, mrib *MainRIB) (*PIM, error) {
+	p, err := newPIMAF(v6, cfg, rid, mrib)
 	if err != nil || vrf == "" {
 		return p, err
 	}
 	p.vrf, p.log = vrf, p.log.With("vrf", vrf)
-	keep := func(n string) bool { return n == vrf || ifaceMaster(n) == vrf }
-	p.resolve = func(name, addr string) (*ifaceInfo, error) {
-		info, err := resolveIfaceIn(name, addr, keep)
-		if err == nil && !linkRunning(info.Name) {
-			return nil, fmt.Errorf("%s is down", info.Name)
-		}
-		return info, err
-	}
-	p.localAddrs = func() map[netip.Addr]bool { return kernelAddrs(keep) }
+	p.onlyIfaces(func(n string) bool { return n == vrf || ifaceMaster(n) == vrf })
 	return p, nil
 }
 
@@ -172,37 +180,42 @@ func (r *Router) pimRPF(vrf string, rib *MainRIB, a netip.Addr) (Route, bool) {
 	return rib.Lookup(a)
 }
 
+// registerPIMAPI serves /api/pim and, for IPv6, /api/pim6.
 func (r *Router) registerPIMAPI(mux *apiMux) {
-	mux.HandleFunc("/api/pim", func(w http.ResponseWriter, req *http.Request) {
-		vrf := req.URL.Query().Get("vrf")
-		p := r.pims[vrf]
-		if p == nil {
-			http.Error(w, igpNotConfigured("pim", vrf), 404)
-			return
+	for _, v6 := range []bool{false, true} {
+		path := "/api/pim"
+		if v6 {
+			path = "/api/pim6"
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(p.Status())
-	})
-	mux.HandleFunc("/api/pim/rp-hash", func(w http.ResponseWriter, req *http.Request) {
-		q := req.URL.Query()
-		p := r.pims[q.Get("vrf")]
-		if p == nil {
-			http.Error(w, igpNotConfigured("pim", q.Get("vrf")), 404)
-			return
+		serve := func(what string, answer func(p *PIM, w http.ResponseWriter, req *http.Request) any) {
+			mux.HandleFunc(path+what, func(w http.ResponseWriter, req *http.Request) {
+				vrf := req.URL.Query().Get("vrf")
+				p := r.pims[pimKey(v6, vrf)]
+				if p == nil {
+					http.Error(w, igpNotConfigured(path[len("/api/"):], vrf), 404)
+					return
+				}
+				if a := answer(p, w, req); a != nil {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(a)
+				}
+			})
 		}
-		g, err := netip.ParseAddr(q.Get("group"))
-		if err != nil || !g.IsMulticast() {
-			http.Error(w, "group: a multicast address is needed", 400)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(p.groupRP(g))
-	})
+		serve("", func(p *PIM, _ http.ResponseWriter, _ *http.Request) any { return p.Status() })
+		serve("/rp-hash", func(p *PIM, w http.ResponseWriter, req *http.Request) any {
+			g, err := netip.ParseAddr(req.URL.Query().Get("group"))
+			if err != nil || !g.IsMulticast() || g.Is6() != p.v6 {
+				http.Error(w, "group: a multicast address is needed", 400)
+				return nil
+			}
+			return p.groupRP(g)
+		})
+	}
 }
 
 // pimIfaceNames lists the interfaces of every instance.
 func (c *Config) pimIfaceNames() (out []string) {
-	for _, in := range c.pimInstances() {
+	for _, in := range append(c.pimInstances(), c.pim6Instances()...) {
 		for _, i := range in.C.Interfaces {
 			if !slices.Contains(out, i.Name) {
 				out = append(out, i.Name)

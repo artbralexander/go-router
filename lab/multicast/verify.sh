@@ -1,10 +1,10 @@
 #!/bin/bash
-# Multicast routing against FRR 10.2.1 (pimd), with real streams. Every router, host and link is a
+# Multicast routing against FRR 10.2.1 (pimd, pim6d), with real streams. Every router, host and link is a
 # network namespace in one container; inside.sh has the scenarios.
 #
 # Run from the repo root in Git Bash, in your private Docker daemon, after the lab image is
 # built (docker compose build gorouter):  bash lab/multicast/verify.sh [SCENARIO...]
-#   scenarios: rp bsr hash autorp anycast assert vrf (default: all)
+#   scenarios: rp bsr hash autorp anycast assert vrf rp6 bsr6 embedded6 vrf6 (default: all)
 # KEEP=1 leaves the container for debugging. BGPROUTER_BIN: test this Linux binary instead of
 # the one in the lab image.
 set -u
@@ -20,6 +20,6 @@ if [ -n "${BGPROUTER_BIN:-}" ]; then
 else
 	docker run --rm --entrypoint cat bgplab-gorouter /usr/local/bin/bgprouter | docker exec -i "$c" sh -c 'cat > /usr/local/bin/bgprouter' || exit 2
 fi
-for f in inside.sh mc.py; do docker exec -i "$c" sh -c "cat > /$f" < "$f"; done
+for f in inside.sh v6.sh mc.py; do docker exec -i "$c" sh -c "cat > /$f" < "$f"; done
 docker exec "$c" chmod +x /usr/local/bin/bgprouter
 docker exec -e ASSERT="${ASSERT:-}" "$c" bash /inside.sh "$@"

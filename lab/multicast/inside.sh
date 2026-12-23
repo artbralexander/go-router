@@ -423,7 +423,9 @@ ip pim vrf red rp-address 10.12.0.1 239.2.0.0/16"
 	teardown
 }
 
-[ $# -gt 0 ] || set -- rp bsr hash autorp anycast assert vrf
+# shellcheck source=/dev/null
+. /v6.sh
+[ $# -gt 0 ] || set -- rp bsr hash autorp anycast assert vrf rp6 bsr6 embedded6 vrf6
 for x in "$@"; do "s_$x"; done
 echo "passed: $pass  failed: $fail"
 [ $fail = 0 ]
