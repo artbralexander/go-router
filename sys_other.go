@@ -146,8 +146,10 @@ func sshRunning() bool                { return false }
 
 func openLLDPConn(lldpIface) (lldpConn, error) { return nil, errNotLinux }
 
-func ensureBridgeSTPHelper() error    { return errNotLinux }
 func newRealRSTPHost(string) rstpHost { return nil }
+func stpBeforeL2(*Config)             {}
+func stpAfterL2(*Config)              {}
+func stpUserRefused() bool            { return true }
 
 func openTUNDevice(string) (io.ReadWriteCloser, error) { return nil, errNotLinux }
 func nat64LinkOK(string, string) bool                  { return true }

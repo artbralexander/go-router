@@ -798,11 +798,16 @@ func (r *Router) apiHandler() http.Handler {
 	})
 	mux.HandleFunc("/api/l2", func(w http.ResponseWriter, _ *http.Request) {
 		st := collectL2(r.config(), realL2Source())
-		if r.rstp != nil {
-			overlayRSTP(&st, r.rstp.Status())
+		if s := r.rstp; s != nil {
+			if rs := s.Status(); rs != nil {
+				overlayRSTP(&st, rs)
+			} else {
+				overlaySTP(&st, s.STP())
+			}
 		}
 		js(w, st)
 	})
+	r.registerSTPAPI(mux) // spanning tree of every mode (cli_stp.go)
 	mux.HandleFunc("/api/http-server", func(w http.ResponseWriter, _ *http.Request) { js(w, r.httpServerStatus()) })
 	mux.HandleFunc("/api/ssh", func(w http.ResponseWriter, _ *http.Request) {
 		c := r.config().SSH

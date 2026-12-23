@@ -58,6 +58,17 @@ func (c *cliCtx) showSpanningTree(only string) error {
 		if only != "" && b.Name != only {
 			continue
 		}
+		if b.Protocol == "mst" || b.Protocol == "rapid-pvst" { // several trees (cli_stp.go)
+			s, err := c.stpStatus()
+			if err != nil {
+				return err
+			}
+			stpShow(c.out, s.Mode, s.pick(func(i stpInstanceStatus) bool {
+				return strings.HasPrefix(i.Name, "MST") || strings.HasPrefix(i.Name, "VLAN")
+			}))
+			shown++
+			continue
+		}
 		shown++
 		title := b.Name
 		if b.Kind == "bridge-group" {
@@ -407,6 +418,8 @@ func rstpPortType(p L2PortStatus) string {
 		return "*ERR_DISABLED"
 	case p.RootInc:
 		return "*ROOT_INCONSISTENT"
+	case p.Inconsistent == "loop":
+		return "*LOOP_INCONSISTENT"
 	}
 	t := "Shr"
 	if p.P2P {

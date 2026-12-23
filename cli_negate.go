@@ -66,6 +66,13 @@ func (s *cfgSession) negateCascade(canon []string) {
 		global("lldp ")
 	case canon[0] == "spanning-tree" && canon[1] == "mode":
 		global("spanning-tree ")
+		global("no spanning-tree ")
+	case strings.Join(canon, " ") == "spanning-tree extend system-id": // rapid-pvst means a tree per VLAN only with it (ios_stp.go)
+		for _, l := range s.tree {
+			if l.text == "spanning-tree mode rapid-pvst" {
+				l.text = "spanning-tree mode rstp"
+			}
+		}
 	}
 }
 

@@ -1156,13 +1156,22 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(&unit{name: "spanning-tree", class: classProtocol,
 		spec: func(c *Config) any {
 			l := c.L2
-			if l == nil || l.STP == nil || l.STP.Mode != "rstp" {
+			if !l.engineSTP() {
 				return nil
 			}
-			return struct {
-				S    *STPConf
-				Conf any
-			}{l.STP, fmt.Sprintf("%+v", rstpConfFrom(l))}
+			return stpSpec(c)
+		},
+		restart: func(old, new *Config) string {
+			if old.L2.STP.Mode != new.L2.STP.Mode {
+				return "spanning-tree mode changed"
+			}
+			return ""
+		},
+		update: func(_, c *Config) error { // priorities, timers, ports, VLANs and the region
+			if r.rstp != nil {
+				r.rstp.reconfigure(r.ctx, c)
+			}
+			return nil
 		},
 		start: func(c *Config) error {
 			h := newRealRSTPHost(switchBridge)
@@ -1172,7 +1181,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			s := newRSTP(c, h)
 			r.rstp = s
 			r.onStop("spanning-tree", func() { r.rstp = nil })
-			r.launch("spanning-tree", "rstp", s.Run)
+			r.launch("spanning-tree", "spanning-tree", s.Run)
 			return nil
 		}})
 

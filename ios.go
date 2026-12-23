@@ -1893,6 +1893,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeIf].children = append(g[modeIf].children, l2Interface()...)
 	g[modeIf].children = append(g[modeIf].children, pppoeInterfaceGrammar()...)
 	g[modeVLAN] = l2VLANMode()
+	g[modeMST] = mstMode() // ios_stp.go
 	addWGMeshGrammar(g)
 	addVPPGrammar(g)
 	addL2VPNGrammar(g)
@@ -2239,6 +2240,7 @@ func (b *iosB) finish() error {
 		}
 		b.finishTemplates() // bgp_template.go
 	}
+	b.settleSTP() // ios_stp.go
 	if c.L2 != nil {
 		sort.SliceStable(c.L2.Ports, func(i, j int) bool { return ifaceLess(c.L2.Ports[i].Name, c.L2.Ports[j].Name) })
 	}

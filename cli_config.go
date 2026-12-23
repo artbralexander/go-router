@@ -488,7 +488,7 @@ func (s *cfgSession) resolve(line string, partial bool) (*cliNode, []string, err
 			}
 		}
 		if err == nil {
-			if t := ospfSpelling(s.modes[depth], canon); !slices.Equal(t, canon) { // ospf_cli.go
+			if t := stpSpelling(s.modes[depth], ospfSpelling(s.modes[depth], canon)); !slices.Equal(t, canon) { // ospf_cli.go
 				if n2, c2, _, err := parseCanon(g, strings.Join(t, " "), partial); err == nil {
 					n, canon = n2, c2
 				}
@@ -594,6 +594,12 @@ func (s *cfgSession) set(line string) {
 		}
 	}
 	if ok, _, err := s.guardListEdit(canon, false); ok { // ios_languard.go
+		if err != nil {
+			s.report(line, err)
+		}
+		return
+	}
+	if ok, _, err := s.stpEdit(canon, false); ok { // ios_stp.go
 		if err != nil {
 			s.report(line, err)
 		}
@@ -717,6 +723,14 @@ func (s *cfgSession) negate(line string) {
 		}
 	}
 	if ok, removed, err := s.guardListEdit(canon, true); ok { // ios_languard.go
+		if err != nil {
+			s.report("no "+line, err)
+		} else if removed == 0 {
+			fmt.Fprintf(s.c.out, "%% Nothing to remove: \"%s\" is not configured here\n", text)
+		}
+		return
+	}
+	if ok, removed, err := s.stpEdit(canon, true); ok { // ios_stp.go
 		if err != nil {
 			s.report("no "+line, err)
 		} else if removed == 0 {

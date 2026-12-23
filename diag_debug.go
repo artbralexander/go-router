@@ -35,7 +35,8 @@ var debugTopics = []debugTopic{
 	{"ip pim", "PIM packets that could not be parsed", []string{"pim"}},
 	{"ip dhcp server", "DHCP requests, and packets the relay did not forward", []string{"dhcp", "dhcp-relay"}},
 	{"domain", "DNS upstream failures", []string{"dns", "ddns"}},
-	{"spanning-tree", "RSTP port roles and BPDU send failures", []string{"stp"}},
+	{"spanning-tree", "Spanning tree events and BPDU send failures", []string{"stp"}},
+	{"spanning-tree bpdu", "Spanning tree BPDUs sent and received", []string{"stp-bpdu"}},
 	{"lldp", "LLDP sockets", []string{"lldp"}},
 }
 
