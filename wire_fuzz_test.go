@@ -51,6 +51,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"ospf3 router": {encodeRouter6LSA(1, 0x13, []router6Link{{Type: 2, Metric: 10}})}, "ospf3 network": {encodeNetwork6LSA(0x13, []uint32{1, 2})},
 		"ospf3 link": {encodeLink6LSA(1, 0x13, ip("fe80::1"), prefixes)}, "ospf3 inter": {encodeInterPfx6LSA(10, prefixes[1])},
 		"ospf3 external": {encodeExternal6LSA(prefixes[1], 20, true, ip("2001:db8::9"))}, "ospf3 asbr": {encodeInterRtr6LSA(0x13, 10, 5)},
+		"babel":       babelSeedPackets(),
 		"hsrp":        {hsrpTestMsg(false).encode(hsrpSigner{text: "cisco"}), hsrpTestMsg(true).encode(hsrpSigner{md5: true, key: "k"}), hsrpTestMsg(true).encode(hsrpSigner{text: "cisco"})},
 		"hsrp packet": {hsrpPacket(ip("192.0.2.1"), true, hsrpTestMsg(true).encode(hsrpSigner{})), hsrpPacket(ip("fe80::1"), true, hsrpTestMsg(true).encode(hsrpSigner{}))},
 		"vrrp2":       {advert4v2(ip("192.0.2.2"), 7, 100, time.Second, []netip.Addr{ip("192.0.2.254")})},

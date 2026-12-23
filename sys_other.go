@@ -24,6 +24,8 @@ func claimRoute(*Route, uint32) bool                       { return true }
 func kernelPPPoE() string                                  { return "" }
 func killPPPD(int) error                                   { return errNotLinux } // pppoe_server.go
 
+func openBabelSocket(*babelLink) (babelConn, error) { return nil, errNotLinux } // babel_linux.go
+
 // ipsec_linux.go
 func newIPsecKernel() (ipsecKernel, func(), error)                     { return nil, nil, errNotLinux }
 func listenIPsec(netip.AddrPort, string, bool) (net.PacketConn, error) { return nil, errNotLinux }

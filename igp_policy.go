@@ -287,7 +287,7 @@ func ribDefault(m *MainRIB, pfx netip.Prefix, proto string) *Route {
 }
 
 // routeSourceProtocols are the values of "match source-protocol".
-var routeSourceProtocols = []string{"bgp", "connected", "static", "ospf", "ospf6", "isis", "dhcp", "kernel", "leak"}
+var routeSourceProtocols = []string{"bgp", "connected", "static", "ospf", "ospf6", "isis", "babel", "dhcp", "kernel", "leak"}
 
 // ospfQoL is the OSPFv2 state of this file. It is guarded by OSPF.mu.
 type ospfQoL struct {

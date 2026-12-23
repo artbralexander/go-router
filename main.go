@@ -38,6 +38,7 @@ type Router struct {
 	ospf6      *OSPF6
 	ospf6v4    *OSPF6 // the IPv4 address family of OSPFv3 (ospfv3_config.go)
 	isis       *ISIS
+	babel      *Babel             // babel.go
 	vrfIGPs    map[string]*vrfIGP // IGP instances in VRFs (igp_vrf.go)
 	bfd        *BFD
 	pims       pimRunning // multicast instances (pim_unit.go)
@@ -633,6 +634,9 @@ func (r *Router) apiHandler() http.Handler {
 		if r.isis != nil {
 			protos = append(protos, "isis")
 		}
+		if r.babel != nil {
+			protos = append(protos, "babel")
+		}
 		if r.evpn != nil {
 			protos = append(protos, "evpn")
 		}
@@ -992,6 +996,7 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, p.Status())
 	})
+	r.babelAPI(mux, js) // babel_status.go
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// a long-running request (ping, traceroute, tech-support) holds no lock: a
 		// configuration change would wait for it, and every request behind that

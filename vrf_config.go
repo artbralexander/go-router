@@ -29,6 +29,7 @@ type VRFConfig struct {
 	OSPF  *OSPFConfig  `json:"ospf,omitempty"`
 	OSPF6 *OSPF6Config `json:"ospf6,omitempty"`
 	ISIS  *ISISConfig  `json:"isis,omitempty"`
+	Babel *BabelConfig `json:"babel,omitempty"` // babel_config.go
 	// Multicast routing in the VRF (pim_unit.go)
 	PIM *PIMConfig `json:"pim,omitempty"`
 }
@@ -199,8 +200,8 @@ func (c *Config) validateVRFs() error {
 				}
 			}
 			for _, r := range b.Redistribute {
-				if !contains([]string{"connected", "static", "ospf", "ospf6", "isis"}, r) {
-					return fmt.Errorf("vrf %s: can redistribute connected, static, ospf, ospf6 or isis, not %q", v.Name, r)
+				if !contains([]string{"connected", "static", "ospf", "ospf6", "isis", "babel"}, r) {
+					return fmt.Errorf("vrf %s: can redistribute connected, static, ospf, ospf6, isis or babel, not %q", v.Name, r)
 				}
 			}
 			if err := c.checkInterfaceNeighbors(v.Name, b.Neighbors); err != nil { // bgp_unnum.go

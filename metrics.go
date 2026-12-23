@@ -57,6 +57,7 @@ func b2f(b bool) float64 {
 
 // metricsInput is everything the exposition reports; tests fill it by hand.
 type metricsInput struct {
+	Babel      map[string]*BabelStatus // by VRF
 	Interfaces []mibIface
 	VPPPorts   map[string]bool
 	BGP        map[string][]BGPNeighborStatus // by VRF ("default" for the global table)
@@ -145,6 +146,9 @@ func renderMetrics(in metricsInput) string {
 	for _, a := range in.ISIS {
 		p.m("bgprouter_isis_adjacency_up", "gauge", "1 if the IS-IS adjacency is up", b2f(strings.EqualFold(a.State, "up")),
 			"system", a.System, "interface", a.Interface, "level", a.Level)
+	}
+	for _, vrf := range sortedKeys(in.Babel) {
+		p.babel(vrf, in.Babel[vrf]) // babel_status.go
 	}
 	for _, vrf := range sortedKeys(in.Routes) {
 		for _, proto := range sortedKeys(in.Routes[vrf]) {
@@ -273,6 +277,7 @@ func (r *Router) metricsInput() metricsInput {
 	if r.isis != nil {
 		in.ISIS = r.isis.Status().Adjacency
 	}
+	in.Babel = r.babelStatuses()
 	in.CTCount, in.CTMax = conntrackLimits()
 	if r.dhcp != nil {
 		for _, l := range r.dhcp.Leases() {

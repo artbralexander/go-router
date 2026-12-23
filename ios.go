@@ -100,9 +100,10 @@ type iosB struct {
 
 	wgPeer int // current "wireguard peer" index
 
-	pwClass string // current "pseudowire-class"
-	l2vfi   string // current "l2vpn vfi context"
-	bdomain int    // current "bridge-domain"
+	pwClass  string // current "pseudowire-class"
+	l2vfi    string // current "l2vpn vfi context"
+	bdomain  int    // current "bridge-domain"
+	babelVRF string // VRF of the current "router babel" (ios_babel.go)
 
 	fwst     fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
 	rtg      iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
@@ -421,7 +422,7 @@ func appendUnique(list []string, v string) []string {
 	return append(list, v)
 }
 
-var redistProtos = []string{"connected", "static", "bgp", "ospf", "ospf6", "isis", "dhcp"}
+var redistProtos = []string{"connected", "static", "bgp", "ospf", "ospf6", "isis", "babel", "dhcp"}
 
 func redistNodes(self string, f func(b *iosB, proto string)) []*cliNode {
 	var out []*cliNode
@@ -1494,7 +1495,8 @@ func buildIOSGrammar() map[string]*cliNode {
 			}).many(),
 			vrfRedistIGP("ospf", "OSPF routes of the VRF's instance"), // igp_vrf.go
 			vrfRedistIGP("ospf6", "OSPFv3 routes of the VRF's instance"),
-			vrfRedistIGP("isis", "IS-IS routes of the VRF's instance")))
+			vrfRedistIGP("isis", "IS-IS routes of the VRF's instance"),
+			vrfRedistIGP("babel", "Babel routes of the VRF's instance")))
 	g[modeBGPVRF].children = append(g[modeBGPVRF].children, networkNodes()...)
 
 	// ---- vrf definition
@@ -1928,6 +1930,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	bgpAFOptionsGrammar(g)   // bgp_afopts.go
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
+	addBabelGrammar(g)       // router babel, interface babel (ios_babel.go)
 	addOSPFv3Grammar(g)      // router ospfv3 and interface ospfv3, after every ipv6 router ospf command (ios_ospfv3.go)
 	addOSPFv3Redist(g)       // redistribute ospfv3 N, after every option of redistribute ospf6 (ospfv3_redist.go)
 	return g
@@ -2651,6 +2654,11 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 	}
+	for i := range c.BabelIfaces { // ios_babel.go
+		for _, ln := range babelIfaceLines(&c.BabelIfaces[i]) {
+			add(c.BabelIfaces[i].Name, ln)
+		}
+	}
 	if ra := c.RA; ra != nil {
 		for _, r := range ra.Interfaces {
 			ref := ifLabel(r.Name, r.Address)
@@ -3097,6 +3105,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			sep()
 		}
 	}
+	renderBabel(c, w, sep)                                              // ios_babel.go
 	if renderPIMGlobal(c, func(f string, a ...any) { w(0, f, a...) }) { // multicast (ios_pim.go)
 		sep()
 	}

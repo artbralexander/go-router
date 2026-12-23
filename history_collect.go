@@ -338,7 +338,11 @@ func (k *histReader) igp(add histAdd) {
 		}
 		add("adjacencies", proto, vrf, "", float64(n))
 	}
-	inst := func(vrf string, o *OSPF, o6 *OSPF6, i *ISIS) {
+	inst := func(vrf string, o *OSPF, o6 *OSPF6, i *ISIS, b *Babel) {
+		if b != nil {
+			_, a := b.adjStates()
+			count("babel", vrf, a)
+		}
 		if o != nil {
 			_, a := o.adjStates()
 			count("ospf", vrf, a)
@@ -352,10 +356,10 @@ func (k *histReader) igp(add histAdd) {
 			count("isis", vrf, a)
 		}
 	}
-	inst("", k.r.ospf, k.r.ospf6, k.r.isis)
+	inst("", k.r.ospf, k.r.ospf6, k.r.isis, k.r.babel)
 	for vrf, h := range k.r.vrfIGPs {
 		if h != nil {
-			inst(vrf, h.ospf, h.ospf6, h.isis)
+			inst(vrf, h.ospf, h.ospf6, h.isis, h.babel)
 		}
 	}
 }

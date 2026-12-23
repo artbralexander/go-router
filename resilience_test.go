@@ -130,7 +130,8 @@ func TestRecoverInput(t *testing.T) {
 // parser goes in here, and a valid message for it in wireSeeds (wire_fuzz_test.go).
 func wireParsers() map[string]func([]byte) {
 	return map[string]func([]byte){
-		"hsrp": func(b []byte) { decodeHSRP(b, false); decodeHSRP(b, true) },
+		"babel": func(b []byte) { fuzzBabel(b) },
+		"hsrp":  func(b []byte) { decodeHSRP(b, false); decodeHSRP(b, true) },
 		"hsrp packet": func(b []byte) {
 			hsrpPayload(b, true, false)
 			hsrpPayload(b, true, true)

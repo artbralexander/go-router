@@ -552,7 +552,9 @@ func (m *MainRIB) RedistSet(self string, protos []string) map[netip.Prefix]Route
 			continue
 		}
 		for p, r := range m.selSet[proto] {
-			out[p] = *r
+			if !r.babelHeld() {
+				out[p] = *r
+			}
 		}
 	}
 	if self == "bgp" {

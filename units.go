@@ -854,8 +854,9 @@ func (r *Router) units(old, target *Config) []*unit {
 	add(r.ospf6Unit("ospf6", &r.ospf6, false))
 	add(r.ospf6Unit(ospf6IPv4, &r.ospf6v4, true)) // OSPFv3's IPv4 address family
 	add(r.isisUnit())
+	add(r.babelUnit(""))            // babel_config.go
 	for _, name := range vrfNames { // IGP instances in VRFs (igp_vrf.go)
-		for _, u := range r.vrfIGPUnits(name) {
+		for _, u := range append(r.vrfIGPUnits(name), r.babelUnit(name)) {
 			add(u)
 		}
 	}
