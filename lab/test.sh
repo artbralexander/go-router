@@ -56,7 +56,7 @@ languard-vm|4|vm|2400|the LAN guard lab (rogue DHCP, ARP and RA, address theft) 
 switching-vm|4|vm|2400|the switching lab (mirroring, storm control, private VLANs, CDP, UDLD) on the VM kernel
 rstp|4|vm|3600|spanning tree on a real kernel: RSTP (single VM and a pair), MSTP and Rapid PVST+ (a pair, and against mstpd)
 fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
-vmkernel|4|vm|7200|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, second QoS lab, NAT outside source, MPLS with BGP labels, OSPF sham links over MPLS; vmkernel:NAME runs one (qos qos-more nat-outside portsec firewall mpls-bgp shamlink-vm)
+vmkernel|4|vm|7200|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, OSPF sham links over MPLS; vmkernel:NAME runs one (qos qos-more nat-outside portsec firewall mpls-bgp evpn-mpls shamlink-vm)
 vpp|4|lab|3600|the VPP dataplane lab and router services on VPP (builds a VPP image)
 vmimage|4|vm|3600|builds the VM images and the ISO, boots the image, installs from the ISO
 upgrade|4|vm|5400|upgrades of the VM image (lab/upgrade): signed, refused and broken packages, going back; OLD_RAW=FILE starts from the image of an older release
@@ -442,7 +442,7 @@ s_vmkernel() {
   kvm_note; ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-qos qos-more nat-outside portsec firewall mpls-bgp shamlink-vm}; do
+  for l in ${2:-qos qos-more nat-outside portsec firewall mpls-bgp evpn-mpls shamlink-vm}; do
     case $l in
       qos) list+=("bash lab/qos-vm.sh") ;;
       qos-more) list+=("SCRIPT=qos-more.sh bash lab/qos-vm.sh") ;;
@@ -450,6 +450,7 @@ s_vmkernel() {
       portsec) list+=("SCRIPT=portsec.sh bash lab/qos-vm.sh") ;;
       firewall) list+=("bash lab/firewall/vm.sh") ;;
       mpls-bgp) list+=("bash lab/mpls-bgp/run.sh") ;;
+      evpn-mpls) list+=("bash lab/evpn-mpls/run.sh") ;;
       shamlink-vm) list+=("bash lab/shamlink/vm.sh") ;;
       *) echo "unknown VM lab: $l"; return 3 ;;
     esac

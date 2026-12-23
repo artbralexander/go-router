@@ -1,0 +1,143 @@
+#!/bin/sh
+# Runs inside the VM: EVPN over MPLS between three PEs. See setup.sh for the topology.
+# Prints PASS/FAIL lines and "EVPN MPLS VM TEST DONE".
+here=$(dirname "$0")
+export PATH=/mnt:$PATH # the bgprouter under test
+exec 2>&1
+: >/tmp/passes; : >/tmp/fails
+ok() { echo "PASS $1"; echo >>/tmp/passes; }
+bad() { echo "FAIL $1"; echo >>/tmp/fails; }
+wait_for() {
+  t=$1 name=$2 cmd=$3; end=$(($(date +%s) + t))
+  while :; do
+    if eval "$cmd" >/dev/null 2>&1; then ok "$name"; return; fi
+    [ $(date +%s) -ge $end ] && break; sleep 1
+  done
+  bad "$name"; echo "    command: $cmd"; eval "$cmd" 2>&1 | head -15 | sed 's/^/    /'
+}
+ns() { n=$1; shift; ip netns exec $n "$@"; }
+cli() { n=$1; shift; ns $n bgprouter cli -a /run/$n.sock -c "$*"; }
+has() { n=$1 re=$2; shift 2; cli $n "$*" | grep -qE -- "$re"; }
+hasnt() { o=$(cli $1 "$3") && ! echo "$o" | grep -qE -- "$2"; }
+v() { vtysh -N p -c "$*"; }
+configure() { n=$1; shift; { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | ns $n bgprouter cli -a /run/$n.sock; }
+capture() { # NS/IF FILTER COMMAND
+  ip netns exec ${1%/*} tcpdump -p -lnev -i ${1#*/} "$2" >/tmp/cap 2>/dev/null & pid=$!
+  sleep 2; eval "$3" >/dev/null 2>&1; sleep 1
+  kill -INT $pid 2>/dev/null; wait $pid 2>/dev/null
+  awk '/^[0-9]/ {if (l) print l; l=$0; next} {l=l " " $0} END {print l}' /tmp/cap
+}
+start() { ns $1 bgprouter -config /etc/$1/pe.cfg >>/var/log/$1.log 2>&1 </dev/null & echo $! >/tmp/$1.pid; }
+ifs() { if [ $1 = srv ]; then echo s-a,s-b; else echo eth0; fi; }
+# bum NAME FROM DSTMAC: 200 frames that are flooded; each other host of instance 10 gets
+# every one once, the sender none, and nobody outside the instance any
+bum() {
+  tag=T$(($(date +%s) % 1000))$2; bad=; out=; dev=eth0; [ $2 = srv ] && dev=bond0
+  for h in srv sa h1 h2; do ns $h python3 $here/probe.py count $(ifs $h) $tag >/tmp/c-$h 2>&1 & echo $! >/tmp/c-$h.pid; done
+  for h in srv sa h1 h2; do for i in $(seq 50); do grep -q ready /tmp/c-$h && break; sleep 0.2; done; done
+  ns $2 python3 $here/probe.py send $dev $3 $tag 200 200
+  sleep 1
+  for h in srv sa h1 h2; do pkill -TERM -f "probe.py count .* $tag"; done; sleep 1
+  for h in srv sa h1 h2; do
+    c=$(grep "^$tag" /tmp/c-$h); out="$out $h: ${c#* };"
+    want=200; { [ $h = $2 ] || [ $h = h2 ]; } && want=0
+    [ "$c" = "$tag got=$want dup=0" ] || bad=1
+  done
+  if [ -z "$bad" ]; then ok "$1"; else bad "$1"; echo "    counted:$out"; fi
+}
+bums() {
+  for h in srv sa h1; do bum "$1: broadcast from $h: everyone once, nobody twice, none back" $h ff:ff:ff:ff:ff:ff; done
+  bum "$1: unknown unicast from h1" h1 02:00:00:00:77:77
+  bum "$1: unknown unicast from the server" srv 02:00:00:00:77:77
+}
+# flows NAME LIMIT-MS SECONDS FROM TO-NS TO-IP COMMAND: 16 flows while COMMAND runs; none
+# silent for longer than the limit, none twice
+flows() {
+  ns $5 python3 $here/probe.py sink 9100 >/tmp/sink 2>&1 &
+  for i in $(seq 50); do grep -q ready /tmp/sink && break; sleep 0.2; done
+  ns $4 python3 $here/probe.py flows $6 9100 16 50 $3 & fp=$!
+  sleep 2; eval "$7"; wait $fp; sleep 1; pkill -TERM -f "probe.py sink"; sleep 1
+  r=$(grep flows= /tmp/sink); gap=$(echo "$r" | sed -n 's/.*longest_gap_ms=\([0-9]*\).*/\1/p')
+  echo "    $1: $r"
+  if echo "$r" | grep -q 'flows=16 .*dup=0 ' && [ "${gap:-99999}" -le $2 ]; then ok "$1: no flow silent for more than $2 ms, none twice"
+  else bad "$1: no flow silent for more than $2 ms, none twice"; fi
+}
+
+echo "=== EVPN MPLS VM TEST START $(uname -r)"
+sh $here/setup.sh
+
+echo "== the core"
+for n in 1 2 3; do
+  wait_for 90 "pe$n: LDP session with p" "has pe$n 'Oper' 'show mpls ldp neighbor'"
+  wait_for 90 "pe$n: BGP session with the route reflector" "cli pe$n show bgp summary | grep -E '^10.255.0.10 ' | grep -qvE 'Idle|Active|Connect|Open'"
+  wait_for 60 "pe$n: EVPN instance up" "has pe$n '^10 .*up' 'show l2vpn evpn evi'"
+done
+wait_for 60 "the bond has one LACP partner on both links" "[ \$(ns srv sh -c 'cat /sys/class/net/s-[ab]/bonding_slave/ad_partner_oper_port_state' | awk 'int(\$1/16)%4==3' | wc -l) = 2 ]"
+wait_for 60 "p (FRR) reflects the multicast routes of the three PEs" "[ \$(v show bgp l2vpn evpn route type multicast | grep -oE '\[3\]:\[0\]:\[32\]:\[10.255.0.[123]\]' | sort -u | wc -l) = 3 ]"
+wait_for 60 "p (FRR) has Ethernet segment and A-D routes" "v show bgp l2vpn evpn route type es | grep -q '\[4\]' && v show bgp l2vpn evpn route type ead | grep -q '\[1\]'"
+wait_for 60 "pe3: two remote PEs with transport labels" "[ \$(cli pe3 show l2vpn evpn evi 10 detail | grep -c 'transport labels [0-9]') -ge 2 ]"
+cli pe3 show l2vpn evpn evi 10 detail | sed 's/^/    /'
+
+echo "== layer 2"
+for x in "h1 192.168.10.10 srv" "h1 192.168.10.11 sa" "srv 192.168.10.21 h1" "sa 192.168.10.10 srv"; do
+  set -- $x; wait_for 60 "$1 -> $3" "ns $1 ping -c2 -i0.3 -W1 $2"
+done
+wait_for 20 "pe3 knows the server behind both PEs" "cli pe3 show l2vpn evpn mac | grep -E \$(ns srv cat /sys/class/net/bond0/address) | grep '10.255.0.1' | grep -q '10.255.0.2'"
+wait_for 20 "pe1 is the designated forwarder, pe2 is not" "cli pe1 show evpn es-evi | grep -qE '10 .*yes' && cli pe2 show evpn es-evi | grep -qE '10 .*no'"
+capture p/to-pe3 "mpls" "ns h1 ping -c3 -i0.3 192.168.10.11" >/tmp/w
+wait_for 1 "on the wire: two labels, the inner one of the instance" "grep -qE 'MPLS \(label [0-9]+, [^)]*\)[[:space:]]*\(label [0-9]+, [^)]*\[S\]|MPLS \(label [0-9]+.*\[S\]' /tmp/w"
+capture pe1/eth0 "mpls" "ns h1 ping -c3 -i0.3 192.168.10.11" | head -2 | cut -c1-250 | sed 's/^/    /'
+wait_for 10 "full size frames cross" "ns h1 ping -c2 -M do -s 1472 -W1 192.168.10.11"
+bums "both PEs"
+flows "steady, h1 to the server" 200 5 h1 srv 192.168.10.10 true
+flows "steady, the server to h1" 200 5 srv h1 192.168.10.21 true
+a0=$(ns srv cat /sys/class/net/s-a/statistics/rx_packets) b0=$(ns srv cat /sys/class/net/s-b/statistics/rx_packets)
+ns srv python3 $here/probe.py sink 9200 >/dev/null 2>&1 &
+ns h1 python3 $here/probe.py flows 192.168.10.10 9200 64 20 3; pkill -TERM -f "probe.py sink"
+a=$(($(ns srv cat /sys/class/net/s-a/statistics/rx_packets) - a0)) b=$(($(ns srv cat /sys/class/net/s-b/statistics/rx_packets) - b0))
+echo "    packets to the server: $a from pe1, $b from pe2"
+wait_for 1 "aliasing: 64 flows to the server use both PEs" "[ $a -gt 900 ] && [ $b -gt 900 ]"
+
+echo "== routing (type 5 and symmetric IRB)"
+wait_for 60 "pe1: vrf red has h3's subnet with an MPLS label" "ns pe1 ip route show vrf red 192.168.30.0/24 | grep -q 'encap mpls'"
+wait_for 30 "sa -> its gateway" "ns sa ping -c2 -W1 192.168.10.254"
+wait_for 60 "sa -> h3 (type 5)" "ns sa ping -c2 -W1 192.168.30.23"
+wait_for 30 "h3 -> sa" "ns h3 ping -c2 -W1 192.168.10.11"
+wait_for 60 "sa -> h2 (another instance)" "ns sa ping -c2 -W1 192.168.20.22"
+wait_for 30 "h2 -> srv" "ns h2 ping -c2 -W1 192.168.10.10"
+wait_for 60 "pe3: a host route to sa through pe1, with the label of its VRF" "ns pe3 ip route show vrf red 192.168.10.11 | grep -q 'encap mpls.*10.1.3.2'"
+wait_for 60 "pe3: the server's host route goes to both PEs" "[ \$(ns pe3 ip route show vrf red 192.168.10.10 | grep -c 'encap mpls') = 2 ]"
+wait_for 10 "p (FRR) has the type 5 route with the label" "v show bgp l2vpn evpn route type prefix | grep -q '192.168.30.0'"
+capture pe3/eth0 "arp or mpls" "ns sa arping -c3 -I eth0 192.168.10.254 || true" >/tmp/w
+wait_for 1 "ARP for the anycast gateway stays at its PE" "! grep -q '192.168.10.254' /tmp/w"
+
+echo "== failures"
+flows "link to pe2 fails, h1 to the server" 1500 8 h1 srv 192.168.10.10 "ns srv ip link set s-b down"
+wait_for 30 "pe3: only pe1 is left" "cli pe3 show l2vpn evpn mac | grep -E \$(ns srv cat /sys/class/net/bond0/address) | grep -v 10.255.0.2 | grep -q 10.255.0.1"
+bums "one link"
+flows "link to pe2 returns, h1 to the server" 1500 12 h1 srv 192.168.10.10 "ns srv ip link set s-b up"
+wait_for 40 "pe3: both PEs again" "cli pe3 show l2vpn evpn mac | grep -E \$(ns srv cat /sys/class/net/bond0/address) | grep '10.255.0.1' | grep -q '10.255.0.2'"
+flows "pe1 (the forwarder) stops, h1 to the server" 4000 10 h1 srv 192.168.10.10 "kill \$(cat /tmp/pe1.pid)"
+wait_for 60 "pe2 is the forwarder" "cli pe2 show evpn es-evi | grep -qE '10 .*yes'"
+wait_for 60 "h1 -> srv through pe2" "ns h1 ping -c2 -W1 192.168.10.10"
+wait_for 5 "pe1 left nothing behind" "! ns pe1 ip -o link | grep -qE 'l2(bd|ev|eb|et|es)[0-9]'"
+start pe1
+wait_for 120 "pe1 is back: sa -> h1" "ns sa ping -c2 -W1 192.168.10.21"
+wait_for 60 "pe1 is the forwarder again" "cli pe1 show evpn es-evi | grep -qE '10 .*yes'"
+bums "after the restart"
+
+echo "== changes while it runs"
+flows "control-word on, sa to h1" 6000 12 sa h1 192.168.10.21 "configure pe1 'l2vpn evpn instance 10 vlan-based' control-word >/dev/null; configure pe2 'l2vpn evpn instance 10 vlan-based' control-word >/dev/null; configure pe3 'l2vpn evpn instance 10 vlan-based' control-word >/dev/null"
+wait_for 30 "h1 -> srv with the control word" "ns h1 ping -c2 -W1 192.168.10.10"
+configure pe3 "router bgp 65000" "address-family ipv4 vrf red" "no advertise l2vpn evpn" >/dev/null
+wait_for 30 "no advertise l2vpn evpn: pe1 loses h3's subnet" "[ -z \"\$(ns pe1 ip route show vrf red 192.168.30.0/24)\" ]"
+configure pe3 "router bgp 65000" "address-family ipv4 vrf red" "advertise l2vpn evpn" >/dev/null
+wait_for 30 "and again: sa -> h3" "ns sa ping -c2 -W1 192.168.30.23"
+configure pe3 "no l2vpn evpn instance 20" >/dev/null
+wait_for 30 "removing instance 20: its devices go, instance 10 stays" "! ns pe3 ip -o link | grep -q l2ev20 && ns h1 ping -c2 -W1 192.168.10.11"
+wait_for 1 "no errors in the PEs' logs" "! grep -hE 'level=ERROR|ERROR|panic' /var/log/pe?.log"
+
+if [ -s /tmp/fails ]; then
+  for n in pe1 pe2 pe3; do echo "---- $n"; grep -E 'WARN|ERROR|panic' /var/log/$n.log | sort | uniq -c | sort -rn | cut -c1-250 | head -12; cli $n show l2vpn evpn evi detail; cli $n show l2vpn evpn mac; cli $n show evpn es detail; ns $n ip route show vrf red; done
+fi
+echo "EVPN MPLS VM TEST DONE passed=$(wc -l </tmp/passes) failed=$(wc -l </tmp/fails)"
