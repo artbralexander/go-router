@@ -302,3 +302,6 @@ func sflowOpen(string, int, int) (sflowSource, error) { return nil, errNotLinux 
 
 func openGuardBackend() (guardBackend, error) { return nil, errNotLinux } // languard_linux.go
 func guardCleanupStale()                      {}
+
+func openTCBackend() (tcBackend, error) { return nil, errNotLinux } // tcprog_linux.go
+func tcCleanupStale(*Config)            {}

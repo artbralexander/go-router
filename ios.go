@@ -62,6 +62,7 @@ type iosB struct {
 	c        *Config
 
 	iface     string                     // current "interface"
+	monID     int                        // current "monitor session" (ios_span.go)
 	acl       string                     // current "ip access-list standard"
 	acl6      string                     // current "ipv6 access-list"
 	ext       string                     // current "ip access-list extended"
@@ -1912,6 +1913,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addSystemGrammar(g)                                                    // system area: clock, NTP, logging, lines, banners (ios_system.go)
 	addSystem2Grammar(g)                                                   // system area, wave B: watchdog, kron, password policy (ios_system2.go)
 	addPortSecGrammar(g)                                                   // layer 2: switchport port-security (ios_portsec.go)
+	addMonitorGrammar(g)                                                   // layer 2: port mirroring (ios_span.go)
 	addSFlowGrammar(g)                                                     // monitoring: sFlow agent (ios_sflow.go)
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
 	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
@@ -2375,6 +2377,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderHistory(w, sep, c)
 
 	renderL2Global(w, sep, c.L2)
+	renderMonitor(w, sep, c)   // layer 2: port mirroring (ios_span.go)
 	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)
 	for _, p := range c.PPPoE {
 		if p.Role == "server" {

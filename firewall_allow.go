@@ -313,6 +313,16 @@ func (a *allowList) protocols() {
 	}
 }
 
+// erspan opens the addresses ERSPAN destination sessions receive on (span.go).
+func (a *allowList) erspan() {
+	for i := range a.c.MonitorSessions {
+		s := &a.c.MonitorSessions[i]
+		if e := s.er(); s.Type == spanERDest && s.running() && e.Address != "" {
+			a.add("erspan destination", "ip daddr %s meta l4proto 47", e.Address)
+		}
+	}
+}
+
 // wireguard opens the mesh's UDP ports and the sessions that run inside its tunnels.
 func (a *allowList) wireguard() {
 	m := a.c.WGMesh
@@ -345,6 +355,7 @@ func controlPlaneRules(c *Config) []string {
 	}
 	a.bfd()
 	a.protocols()
+	a.erspan()
 	a.wireguard()
 	a.system() // system area: NTP server (system_unit.go)
 	// monitoring: SNMP agent (mon_unit.go)

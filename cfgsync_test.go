@@ -70,7 +70,7 @@ redundancy
  config sync key config-sync-key-0001
 `
 
-func mustIOS(t *testing.T, s string) *Config {
+func mustIOS(t testing.TB, s string) *Config {
 	t.Helper()
 	c, err := parseIOS(s)
 	if err != nil {
