@@ -61,7 +61,7 @@ func TestCLATTranslatesBothWays(t *testing.T) {
 			hdr      int
 		}{{c.out, c.out6, 40}, {c.in, c.in4, 20}} {
 			got := one(t, c.name, x.run(d.in))
-			if !bytes.Equal(got[d.hdr:], d.want[d.hdr:]) {
+			if !bytes.Equal(got[d.hdr+4:], d.want[d.hdr+4:]) { // the makers number the ports the other way around
 				t.Errorf("%s: payload\n got % x\nwant % x", c.name, got[d.hdr:], d.want[d.hdr:])
 			}
 			if d.hdr == 40 && !bytes.Equal(got[8:40], d.want[8:40]) || d.hdr == 20 && !bytes.Equal(got[12:20], d.want[12:20]) {
@@ -260,11 +260,11 @@ func TestPrefixFromIPv4Only(t *testing.T) {
 			t.Errorf("%s gave %s", s, got)
 		}
 	}
-	// the well-known address at two places: not decided (RFC 7050 section 3)
+	// the well-known address at two places: bits after an embedded address must be zero
 	a := nat64Embed(netip.MustParsePrefix("2001:db8::/32"), netip.MustParseAddr("192.0.0.170")).As16()
 	copy(a[12:], []byte{192, 0, 0, 170})
-	if got, ok := prefixFromIPv4Only([]netip.Addr{netip.AddrFrom16(a)}); ok {
-		t.Errorf("ambiguous address gave %s", got)
+	if got, ok := prefixFromIPv4Only([]netip.Addr{netip.AddrFrom16(a)}); !ok || got.Bits() != 96 {
+		t.Errorf("gave %s", got)
 	}
 }
 

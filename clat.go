@@ -470,7 +470,7 @@ func (t *pref64Table) best(cur netip.Prefix, now time.Time) netip.Prefix {
 			delete(t.until, p)
 		case p == cur:
 			b = p
-		case b != cur && (!b.IsValid() || p.Addr().Less(b.Addr()) || p.Addr() == b.Addr() && p.Bits() < b.Bits()):
+		case !(cur.IsValid() && b == cur) && (!b.IsValid() || p.Addr().Less(b.Addr()) || p.Addr() == b.Addr() && p.Bits() < b.Bits()):
 			b = p
 		}
 	}
@@ -480,23 +480,20 @@ func (t *pref64Table) best(cur netip.Prefix, now time.Time) netip.Prefix {
 const ipv4onlyName = "ipv4only.arpa"
 
 // prefixFromIPv4Only finds the NAT64 prefix in the AAAA records of ipv4only.arpa (RFC
-// 7050): the well-known addresses 192.0.0.170 and .171, once, where RFC 6052 puts them.
+// 7050): the well-known addresses 192.0.0.170 and .171 where RFC 6052 puts them. The rest of
+// the address must be zero, so only one length fits.
 func prefixFromIPv4Only(aaaa []netip.Addr) (netip.Prefix, bool) {
 	for _, a := range aaaa {
 		if !a.Is6() || a.Is4In6() {
 			continue
 		}
-		var found []netip.Prefix
 		for _, bits := range []int{96, 64, 56, 48, 40, 32} {
 			p := netip.PrefixFrom(a.WithZone(""), bits).Masked()
 			v4, ok := nat64Extract(p, a)
 			if b := v4.As4(); ok && b[0] == 192 && b[1] == 0 && b[2] == 0 && b[3]&^1 == 170 &&
 				nat64Embed(p, v4) == a && usablePLAT(p) == nil {
-				found = append(found, p)
+				return p, true
 			}
-		}
-		if len(found) == 1 {
-			return found[0], true
 		}
 	}
 	return netip.Prefix{}, false
