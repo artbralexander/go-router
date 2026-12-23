@@ -183,8 +183,31 @@ func (o *OSPF) grReformed(now time.Time) bool {
 					if n := i.nbrs[i.dr]; n == nil || n.state != nbrFull {
 						return false
 					}
+				} else if !o.grAttached(i) {
+					return false
 				}
 			}
+		}
+	}
+	return true
+}
+
+// grAttached: as the DR of i, every router of the network LSA from before the restart is
+// fully adjacent again (RFC 3623 2.2). Without one that has not been heard yet, the new
+// network LSA would cut it off, and its routes would be deleted here.
+func (o *OSPF) grAttached(i *ospfIface) bool {
+	pre := o.lsdb[lsaKey{lsaNetwork, addrToU32(i.ifc.Addr), o.rid, i.area}]
+	if pre == nil || pre.Age() == maxAge || len(pre.body()) < 4 {
+		return true
+	}
+	for b := pre.body()[4:]; len(b) >= 4; b = b[4:] {
+		rid := binary.BigEndian.Uint32(b)
+		full := rid == o.rid
+		for _, n := range i.nbrs {
+			full = full || n.rid == rid && n.state == nbrFull
+		}
+		if !full {
+			return false
 		}
 	}
 	return true
