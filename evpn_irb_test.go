@@ -734,7 +734,7 @@ func TestCLIEVPNGateways(t *testing.T) {
 	node := vA
 	cleared := ""
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/evpn/irb", func(w http.ResponseWriter, _ *http.Request) { json.NewEncoder(w).Encode(r.nodes[node].e.IRBStatus()) })
+	mux.HandleFunc("GET /api/evpn/irb", func(w http.ResponseWriter, _ *http.Request) { json.NewEncoder(w).Encode(r.nodes[node].e.IRBStatus()) })
 	mux.HandleFunc("POST /api/evpn/duplicates/clear", func(w http.ResponseWriter, q *http.Request) {
 		cleared = q.URL.Query().Encode()
 		json.NewEncoder(w).Encode(map[string]int{"cleared": 1})
