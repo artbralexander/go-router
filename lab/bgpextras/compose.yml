@@ -5,9 +5,6 @@ name: bgpextras
 x-frr: &frr
   image: quay.io/frrouting/frr:10.2.1
   privileged: true
-# bridged packets pass the host's netfilter, which would rewrite the source of routed ones
-x-nomasq: &nomasq
-  com.docker.network.bridge.enable_ip_masquerade: "false"
 services:
   go:
     image: bgplab-gorouter
@@ -37,6 +34,6 @@ services:
     volumes: ["./daemons:/etc/frr/daemons","./fc.conf:/etc/frr/frr.conf","../vtysh.conf:/etc/frr/vtysh.conf"]
     networks: {nc: {ipv4_address: "10.97.3.3"}}
 networks:
-  na: {driver_opts: *nomasq, ipam: {config: [{subnet: "10.97.1.0/24"}]}}
-  nb: {driver_opts: *nomasq, ipam: {config: [{subnet: "10.97.2.0/24"}]}}
-  nc: {driver_opts: *nomasq, ipam: {config: [{subnet: "10.97.3.0/24"}]}}
+  na: {ipam: {config: [{subnet: "10.97.1.0/24"}]}}
+  nb: {ipam: {config: [{subnet: "10.97.2.0/24"}]}}
+  nc: {ipam: {config: [{subnet: "10.97.3.0/24"}]}}
