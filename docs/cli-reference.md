@@ -727,7 +727,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show firewall acceleration errors` | The last 64 acceleration errors: kernel refusals, verifier logs, attachment failures |
 | `show ip nat translations` | Static translations, then each translated IPv4 connection: inside global, inside local, outside local, outside global ([nat.md](nat.md#watching-it-work)); `GET /api/nat/translations` |
 | `show ip nat translations tcp`, `show ip nat translations udp`, `show ip nat translations icmp` | One protocol's translations |
-| `show ip nat translations inside A.B.C.D`, `show ip nat translations outside A.B.C.D` | The translations of one inside host (inside local address), or to one outside host |
+| `show ip nat translations inside A.B.C.D`, `show ip nat translations outside A.B.C.D` | The translations of one inside host (inside local address), or to one outside host (outside local or global address) |
 | `show ip nat translations vrf WORD`, `show ip nat translations vrf WORD verbose` | The static translations and connections of one VRF's statements (`vrf default`: of the global table's); verbose names the zone and VRF ([nat.md](nat.md#inside-hosts-in-vrfs)) |
 | `show ip nat translations verbose`, `show ip nat translations tcp verbose`, `show ip nat translations udp verbose`, `show ip nat translations icmp verbose`, `show ip nat translations inside A.B.C.D verbose`, `show ip nat translations outside A.B.C.D verbose` | The same with time left, TCP state, flags, packets, bytes and the conntrack id |
 | `show ip nat statistics` | Active translations, inside and outside interfaces, hairpin, per statement the translations made (inbound, outbound, hairpin) and exempted, pool use (for a pool without `overload`: allocated addresses, misses and each host's binding), connection table size, and a `Warning:` per statement that cannot work because the hosts and the uplink are in different VRFs ([nat.md](nat.md#an-uplink-in-a-vrf-of-its-own)); `GET /api/nat/statistics` |
@@ -774,7 +774,7 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 |---|---|
 | `clear ip nat translation *` | Delete every translated IPv4 connection (NAT64's are left alone) |
 | `clear ip nat translation inside GLOBAL LOCAL [outside LOCAL GLOBAL]` | Delete one inside host's translations to one global address |
-| `clear ip nat translation outside LOCAL GLOBAL` | Delete the translations to one outside host |
+| `clear ip nat translation outside LOCAL GLOBAL` | Delete the translations to one outside host, and its dynamic outside translation |
 | `clear ip nat translation vrf WORD` | Delete every translated connection of one VRF's statements |
 | `clear ip nat statistics` | Reset the per-statement counters of `show ip nat statistics` |
 | `clear nat66 translation *` | Delete every translated IPv6 connection |
@@ -1067,9 +1067,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/conntrack/sync/clear` | POST: drop the cache and request a bulk transfer; `?what=statistics` resets the counters |
 | `/api/nat/translations` | NAT translations; `?family=ipv6` for NAT66, filters as for `/api/conntrack` |
 | `/api/nat/statistics` | NAT statistics: interfaces, per-statement counters, pools, table size, `warnings` |
-| `/api/nat/clear` | POST: delete translated connections, `?all=1` or filters (`inside-global`, `inside-local`, `outside`, `proto`, ...; `family=ipv6` for NAT66); answers `{"deleted": N}` |
+| `/api/nat/clear` | POST: delete translated connections, `?all=1` or filters (`inside-global`, `inside-local`, `outside`, `outside-global`, `proto`, ...; `family=ipv6` for NAT66); answers `{"deleted": N}` |
 | `/api/nat/statistics/clear` | POST: reset the per-statement counters |
-| `/api/conntrack` | Connection table entries. Filters: `family`, `proto`, `address`, `source`, `destination`, `port`, `sport`, `dport`, `zone`, `nat` (`nat`, `snat`, `dnat`), `inside-local`, `inside-global`, `outside`, `vrf` (the zone of a VRF's NAT statements; `default`: zone 0); an unknown filter is an error. Entries carry `zone` and `reply_zone` (directional zones) and `vrf` |
+| `/api/conntrack` | Connection table entries. Filters: `family`, `proto`, `address`, `source`, `destination`, `port`, `sport`, `dport`, `zone`, `nat` (`nat`, `snat`, `dnat`), `inside-local`, `inside-global`, `outside` (local or global), `outside-global`, `vrf` (the zone of a VRF's NAT statements; `default`: zone 0); an unknown filter is an error. Entries carry `zone` and `reply_zone` (directional zones) and `vrf` |
 | `/api/conntrack/statistics` | Table size and limit, counts by protocol and TCP state, connection tracking settings |
 | `/api/conntrack/exclude` | The conntrack exclusion lists: `list`, `ipv6`, `entries` (`entry`, `notrack`, `packets`) |
 | `/api/address-lists` | Address lists fetched from URLs: `state`, `entries`, `ipv4_ranges`, `ipv6_ranges`, `last_success`, `next_in_seconds`, `error`, `warnings`, `groups` |

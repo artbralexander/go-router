@@ -43,6 +43,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -54,8 +55,9 @@ const (
 
 // natVRF is a VRF as the NAT statements see it.
 type natVRF struct {
-	table  uint32   // kernel table, also the conntrack zone
-	inside []string // the inside interfaces (ip nat inside) in the VRF
+	table   uint32   // kernel table, also the conntrack zone
+	inside  []string // the inside interfaces (ip nat inside) in the VRF
+	outside []string // the outside ones, for match-in-vrf (nat_outside.go)
 }
 
 // bindNATVRFs gives the firewall section the VRFs its statements can name.
@@ -70,6 +72,11 @@ func bindNATVRFs(c *Config) {
 		for _, n := range c.Firewall.LAN {
 			if c.vrfOf(n) == v.Name {
 				nv.inside = append(nv.inside, n)
+			}
+		}
+		for _, n := range c.Firewall.WAN {
+			if c.vrfOf(n) == v.Name {
+				nv.outside = append(nv.outside, n)
 			}
 		}
 		m[v.Name] = nv
@@ -124,7 +131,7 @@ func (r *natVRFRules) use(v natVRF, wan string) error {
 // staticZone adds the zone rules of a static translation: outside is the
 // match on packets to its global side (after the input interface), local the
 // match on packets from its local side.
-func (r *natVRFRules) staticZone(v natVRF, wan, outside, local string) error {
+func (r *natVRFRules) staticZone(v natVRF, wan, outside, local string, outsideLocals []string) error {
 	in, err := nftIfset(v.inside)
 	if err != nil {
 		return err
@@ -132,6 +139,9 @@ func (r *natVRFRules) staticZone(v natVRF, wan, outside, local string) error {
 	r.static = append(r.static,
 		fmt.Sprintf("iifname %s %s ct reply zone set %s", wan, outside, v.zone()),
 		fmt.Sprintf("iifname %s %s fib daddr oifname %s ct zone set %s", in, local, wan, v.zone()))
+	if len(outsideLocals) > 0 { // routed in the VRF, not in the global table (nat_outside.go)
+		r.static = append(r.static, fmt.Sprintf("iifname %s %s ip daddr { %s } ct zone set %s", in, local, strings.Join(outsideLocals, ", "), v.zone()))
+	}
 	return nil
 }
 
@@ -256,6 +266,7 @@ func (r *Router) ctFilter(q url.Values) (CTFilter, error) {
 	if err != nil {
 		return f, err
 	}
+	f.outside = natOutViewOf(r.config().Firewall)
 	name := q.Get("vrf")
 	if name == "" {
 		return f, nil

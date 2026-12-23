@@ -3337,6 +3337,10 @@ route-map NAT permit 10                                              ! policy NA
  match ip address NAT-OUT                                            !  permit translates, deny exempts; only match ip address
  match interface eth1                                                !  and match interface are allowed (nat.md)
 ip nat inside source route-map NAT interface eth1 overload
+ip nat outside source static 10.0.0.5 172.16.0.5 add-route           ! outside host 10.0.0.5 is 172.16.0.5 for the inside (nat.md)
+ip nat outside source static tcp 10.0.0.6 8080 172.16.0.6 80         ! one service; then "network GLOBAL LOCAL /24" for a whole network
+ip nat outside source list 7 pool PARTNER                            ! an address of the pool per outside host the list permits
+ip nat outside source static 10.0.0.5 172.16.0.5 vrf red match-in-vrf ! options: vrf NAME, match-in-vrf, add-route; extendable, no-alias ignored
 ip nat hairpin                                                       ! inside hosts reach forwards by the public address
 nat source rule 10                                                   ! extension, VyOS-style source rule: no inside/outside needed
  outbound-interface pppoe0                                           !  (or "outbound-interface name pppoe0")

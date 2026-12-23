@@ -343,7 +343,7 @@ one_container() { # script: runs it in a disposable privileged router container
     -v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter "/lab/$1"
 }
 s_firewall() { ensure_image "$1" || return 2; run_each ${2:-"bash lab/firewall/verify.sh" "bash lab/firewall/verify6.sh" "bash lab/fwaccel/verify.sh"}; }
-s_nat() { ensure_image "$1" || return 2; run_each "bash lab/nat64/verify.sh" "bash lab/nat/verify.sh" "bash lab/nat/vrf-return.sh" "bash lab/firewall/verify.sh"; }
+s_nat() { ensure_image "$1" || return 2; run_each "bash lab/nat64/verify.sh" "bash lab/nat/verify.sh" "bash lab/nat/outside.sh" "bash lab/nat/vrf-return.sh" "bash lab/firewall/verify.sh"; }
 s_wireguard() { ensure_image "$1" || return 2; clean_lab; one_container wireguard.sh; }
 s_wgmesh() {
   ensure_image "$1" || return 2

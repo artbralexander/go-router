@@ -121,7 +121,7 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| `ip nat outside source` | the same | wave 2 |
+| `ip nat outside source` | the same | done |
 | IP SLA: UDP echo, UDP jitter, DNS, responder, reaction triggers | `ip sla responder`, `ip sla reaction-configuration` | wave 2 |
 | QoS: two-rate policer, match input interface, VLAN and 802.1p, shaping of received traffic | `police cir pir`, `match cos` | done |
 | Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | wave 3 |

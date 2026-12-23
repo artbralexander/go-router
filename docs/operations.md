@@ -466,6 +466,7 @@ the show and clear commands, conntrack timeouts and their restoration.
 
 ```sh
 docker compose build gorouter && bash lab/nat/verify.sh   # in your private daemon
+bash lab/nat/outside.sh      # ip nat outside source: overlapping networks on both sides
 bash lab/nat/vrf-return.sh   # inside hosts and uplink (veth, then PPPoE) in two VRFs
 ```
 
@@ -481,6 +482,11 @@ Operational notes for NAT and connection tracking ([nat.md](nat.md)):
   0x0800XXXX/0x0800ffff lookup TABLE`) and use packet mark bit 27 and bits 0-15. The router
   replaces whatever is at that preference when it starts; it logs `nat: vrf translation
   rule not installed` when the kernel refuses a rule, and retries with the next change.
+- `ip nat outside source` puts an eBPF filter (`bgprouter_onat`, tc priority 20049) on the
+  ingress and egress of the outside interfaces. It is checked every 2 seconds and put back
+  when a device is recreated; the log says `nat outside: translator attached`. It goes away
+  with the statements and when the router stops. `nat: outside translation` logs each
+  dynamic translation.
 - `ip nat translation ...` writes kernel sysctls. The router logs
   `conntrack: kernel refused setting` (with the sysctl) when it cannot, and
   `show conntrack statistics` marks it *not applied*. The original values are kept in
@@ -1383,6 +1389,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Replies to LAN connections dropped after `ip access-group ... in` on the WAN | Extended access lists are stateless, as on IOS: permit the replies (`permit tcp any any established`, `permit udp any eq 53 any`). |
 | `waiting for the interface` from `svc=ra` | The LAN port has no IPv6 link-local address yet: no cable, or the address is still being checked. Advertisements start by themselves; `show interfaces` shows the link state. |
 | A LAN host cannot reach the internet over IPv6 | Check which source address it uses. A `fd00::/8` address needs `nat66`; a global one needs a route back from the provider (IPv6 is not translated by default). |
+| Two sites with the same addresses must talk, or an `ip nat outside source` host is unreachable | [nat.md](nat.md#translating-outside-hosts-ip-nat-outside-source): the outside local address needs a route to the outside interface (`show ip nat statistics` warns), and a dynamic translation exists only once the outside host has sent. |
 | LAN hosts are not translated, or a port forward does not answer | `show ip nat statistics` (both interface lists, the statement's counters, *Exempt*) and `show ip nat translations`; the full table is in [nat.md](nat.md#troubleshooting). |
 | A port forward works from the internet but not from the LAN | Configure `ip nat hairpin`. |
 | New connections fail; the kernel logs `nf_conntrack: table full` | `show conntrack statistics`; raise `ip nat translation max-entries` or shorten the timeouts. |
