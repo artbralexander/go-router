@@ -199,6 +199,8 @@ func vppKillStale(string) error { return nil }
 
 func newL2Dataplane() (l2Dataplane, error) { return nil, errNotLinux }
 
+func openL2TPSocket(l2tpPath, func([]byte)) (l2tpSock, error) { return nil, errNotLinux }
+
 // connection tracking (ct_linux.go)
 func conntrackDump(string) ([]CTEntry, error)   { return nil, errNotLinux }
 func conntrackList(CTFilter) ([]CTEntry, error) { return nil, errNotLinux }

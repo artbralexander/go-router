@@ -8,7 +8,8 @@ import (
 )
 
 // L2VPNConfig configures Ethernet pseudowires (EoMPLS, RFC 4447/4448) and VPLS
-// (RFC 4761, 4762, 6074) over the MPLS core that the mpls section builds.
+// (RFC 4761, 4762, 6074) over the MPLS core that the mpls section builds, and
+// pseudowires over IP (L2TPv3, l2tp_config.go), which need no MPLS.
 type L2VPNConfig struct {
 	// RouterID identifies this PE in BGP auto-discovery and FEC 129 (default:
 	// the LDP router ID).
@@ -17,6 +18,7 @@ type L2VPNConfig struct {
 	Xconnects     []XconnectConfig     `json:"xconnects,omitempty"`
 	VFIs          []VFIConfig          `json:"vfis,omitempty"`
 	BridgeDomains []BridgeDomainConfig `json:"bridge_domains,omitempty"`
+	L2TPClasses   []L2TPClassConfig    `json:"l2tp_classes,omitempty"` // l2tp_config.go
 }
 
 // PWClassConfig holds pseudowire settings shared by several pseudowires.
@@ -31,6 +33,9 @@ type PWClassConfig struct {
 	// NoStatusTLV signals faults by withdrawing the label instead of with the
 	// PW Status TLV (RFC 4447 section 5.4.3).
 	NoStatusTLV bool `json:"no_status_tlv,omitempty"`
+	// Encap "l2tpv3" makes it a class of L2TPv3 pseudowires; "" is MPLS.
+	Encap string `json:"encapsulation,omitempty"`
+	PWL2TPConfig
 }
 
 // XconnectConfig is a point-to-point pseudowire between an attachment circuit
@@ -42,6 +47,10 @@ type XconnectConfig struct {
 	Class     string `json:"pw_class,omitempty"`
 	// MTU is the MTU signalled to the peer, which must match (default 1500).
 	MTU int `json:"mtu,omitempty"`
+	// Encap "l2tpv3": over IP, with the settings of Class. "" is MPLS.
+	Encap string `json:"encapsulation,omitempty"`
+	// Manual: an L2TPv3 session with configured IDs, not signalled.
+	Manual *L2TPManual `json:"l2tp_manual,omitempty"`
 }
 
 // VFIConfig is a VPLS instance: a full mesh of pseudowires to the other PEs of
@@ -76,6 +85,7 @@ type VFIConfig struct {
 type VFIMember struct {
 	Peer  string `json:"peer"`
 	Class string `json:"pw_class,omitempty"`
+	Encap string `json:"encapsulation,omitempty"` // as in XconnectConfig
 }
 
 // BridgeDomainConfig joins attachment circuits and at most one VFI into one
@@ -229,7 +239,10 @@ func (c *Config) validateL2VPN() error {
 	if l == nil {
 		return nil
 	}
-	if c.MPLS == nil {
+	if err := l.settleL2TP(); err != nil { // before the check: it settles the encapsulation
+		return err
+	}
+	if c.MPLS == nil && l.usesMPLS() {
 		return fmt.Errorf("l2vpn: needs MPLS (mpls ip on the core interfaces and an LDP router ID)")
 	}
 	if l.RouterID != "" {
@@ -270,7 +283,7 @@ func (c *Config) validateL2VPN() error {
 		if prev, ok := ac[name]; ok {
 			return fmt.Errorf("interface %s is attached to both %s and %s", name, prev, user)
 		}
-		if contains(c.MPLS.Interfaces, name) {
+		if c.MPLS != nil && contains(c.MPLS.Interfaces, name) {
 			return fmt.Errorf("%s: interface %s is a core interface (mpls ip)", user, name)
 		}
 		ac[name] = user
@@ -304,6 +317,9 @@ func (c *Config) validateL2VPN() error {
 		}
 		if err := validPWMTU(x.MTU); err != nil {
 			return fmt.Errorf("%s: %w", user, err)
+		}
+		if err := x.validL2TP(l, user); err != nil {
+			return err
 		}
 		if err := usePW(x.Peer, x.VCID, user); err != nil {
 			return err

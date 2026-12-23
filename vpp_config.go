@@ -406,7 +406,7 @@ func vppBaseModes(c *Config) map[string]string {
 				ac(n)
 			}
 		}
-		if m := c.MPLS; m != nil {
+		if m := c.MPLS; m != nil && l.usesMPLS() {
 			for _, name := range m.Interfaces {
 				set(name, "L2VPN pseudowire core (decapsulation in the kernel)")
 			}
