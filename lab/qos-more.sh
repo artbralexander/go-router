@@ -5,7 +5,7 @@
 #   docker run --rm --network none --privileged -v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter /lab/qos-more.sh
 # or in the VM image, with its kernel: SCRIPT=qos-more.sh bash lab/qos-vm.sh
 #
-#   lan   behind "trunk": VLAN 10 (10.10.0.2, frames with priority 5) and VLAN 20 (10.20.0.2)
+#   lan   behind "eth9": VLAN 10 (10.10.0.2, frames with priority 5) and VLAN 20 (10.20.0.2)
 #   peer  behind "wan0": 192.0.2.2, a second bgprouter (BGP and OSPF)
 #   red   behind "vr", in VRF RED: 192.0.2.2 too, a third bgprouter (BGP)
 #
@@ -57,7 +57,7 @@ zero() { ns "$1" nft reset counters table inet count >/dev/null 2>&1; ns "$1" nf
 echo "== setup"
 sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.disable_ipv6=0 2>/dev/null
 ip link set lo up
-for l in "lan trunk" "peer wan0" "red vr"; do
+for l in "lan eth9" "peer wan0" "red vr"; do
 	set -- $l
 	ip netns add "$1"
 	ip link add "$2" type veth peer name eth0 netns "$1"
@@ -124,16 +124,16 @@ class-map match-any PRIO5
 class-map match-any VLAN20
  match vlan 20
 class-map match-any FROM20
- match input-interface trunk.20
+ match input-interface eth9.20
 class-map match-any AF21
  match dscp af21
 class-map match-any EF
  match dscp ef
 !
-interface trunk.10
+interface eth9.10
  encapsulation dot1q 10
  ip address 10.10.0.1 255.255.255.0
-interface trunk.20
+interface eth9.20
  encapsulation dot1q 20
  ip address 10.20.0.1 255.255.255.0
 interface wan0
@@ -195,12 +195,12 @@ wait_for 20 "VLAN 20 reaches peer" ns lan ping -c1 -W1 -I 10.20.0.2 192.0.2.2
 echo "== three-colour policers"
 check "two rates, in packets" cfg "policy-map THREE" "class ICMP" \
 	"police rate 5 pps burst 20 packets peak-rate 10 pps peak-burst 50 packets conform-action set-dscp-transmit af11 exceed-action set-dscp-transmit af12 violate-action drop" \
-	exit exit "interface trunk.10" "service-policy input THREE"
+	exit exit "interface eth9.10" "service-policy input THREE"
 sleep 1; zero peer
 ns lan ping -c 200 -i 0.002 -W 1 -I 10.10.0.2 192.0.2.2 >/dev/null
 sleep 1
 c=$(got peer conform) e=$(got peer exceed)
-C=$(class "show policy-map interface trunk.10" ICMP conformed) E=$(class "show policy-map interface trunk.10" ICMP exceeded) V=$(class "show policy-map interface trunk.10" ICMP violated)
+C=$(class "show policy-map interface eth9.10" ICMP conformed) E=$(class "show policy-map interface eth9.10" ICMP exceeded) V=$(class "show policy-map interface eth9.10" ICMP violated)
 echo "     200 packets at once: far end $c conformed, $e exceeded; router $C/$E/$V"
 check "the committed burst conforms (20 packets and what a second adds)" between "$c" 20 32
 check "the peak burst exceeds (30 more)" between "$e" 25 42
@@ -208,7 +208,7 @@ check "the counters agree with the far end" [ "$C $E" = "$c $e" ]
 check "every packet has one colour" [ $((C + E + V)) = 200 ]
 check "two rates, in bytes" cfg "policy-map THREEB" "class UDP6000" \
 	"police cir 1000000 bc 20000 pir 3000000 be 40000 conform-action set-dscp-transmit af11 exceed-action set-dscp-transmit af12 violate-action drop" \
-	exit exit "interface trunk.20" "service-policy input THREEB"
+	exit exit "interface eth9.20" "service-policy input THREEB"
 ns lan timeout 14 nc -u -s 10.20.0.2 192.0.2.2 6000 </dev/zero >/dev/null 2>&1 &
 sleep 4
 a1=$(bytes peer uconform) b1=$(bytes peer uexceed); sleep 8
@@ -226,11 +226,11 @@ a2=$(bytes peer uconform) b2=$(bytes peer uexceed); wait $!
 echo "     flood for 8 s: $((a2 - a1)) bytes conform, $((b2 - b1)) exceed; excess in all $b2"
 check "a flood gets the CIR in total (1 Mbit/s, 10 %)" between $((a2 - a1 + b2 - b1)) 900000 1100000
 check "the excess burst passed once, at the start" [ "$b2" -gt 100000 ]
-check "show names the third colour" has "show policy-map interface trunk.20" 'violated [1-9][0-9]* packets'
-check "policers off" cfg "interface trunk.10" "no service-policy input THREE" "interface trunk.20" "no service-policy input THREEB"
+check "show names the third colour" has "show policy-map interface eth9.20" 'violated [1-9][0-9]* packets'
+check "policers off" cfg "interface eth9.10" "no service-policy input THREE" "interface eth9.20" "no service-policy input THREEB"
 
 echo "== VLAN and 802.1p"
-check "input policy with match cos on the port" cfg "policy-map MARK" "class PRIO5" "set dscp ef" exit exit "interface trunk" "service-policy input MARK"
+check "input policy with match cos on the port" cfg "policy-map MARK" "class PRIO5" "set dscp ef" exit exit "interface eth9" "service-policy input MARK"
 sleep 1; zero peer
 ns lan ping -c 5 -i 0.1 -I 10.10.0.2 192.0.2.2 >/dev/null
 ns lan ping -c 5 -i 0.1 -I 10.20.0.2 192.0.2.2 >/dev/null
@@ -241,8 +241,8 @@ sleep 1; zero peer
 ns lan ping -c 5 -i 0.1 -I 10.10.0.2 192.0.2.2 >/dev/null
 ns lan ping -c 5 -i 0.1 -I 10.20.0.2 192.0.2.2 >/dev/null
 check "VLAN 20 is marked, VLAN 10 is not" [ "$(got peer v20cs1) $(got peer v10cs1)" = "5 0" ]
-check "set cos in an output policy of the port" cfg "interface trunk" "no service-policy input MARK" exit \
-	"policy-map COSOUT" "class AF21" "set cos 3" exit exit "interface trunk" "service-policy output COSOUT"
+check "set cos in an output policy of the port" cfg "interface eth9" "no service-policy input MARK" exit \
+	"policy-map COSOUT" "class AF21" "set cos 3" exit exit "interface eth9" "service-policy output COSOUT"
 sleep 1
 ns lan timeout 6 tcpdump -lnei eth0 'vlan and icmp' >/tmp/tags 2>/dev/null &
 sleep 1
@@ -252,13 +252,13 @@ wait $!
 echo "     tags of the requests: $(grep 'echo request' /tmp/tags | sed 's/.*vlan \([0-9]*\), p \([0-9]\).*/\1:\2/' | sort | uniq -c | tr -s ' \n' ' ')"
 check "AF21 leaves with priority 3" [ "$(grep 'echo request' /tmp/tags | grep -c 'vlan 20, p 3')" = 3 ]
 check "other packets with priority 0" [ "$(grep 'echo request' /tmp/tags | grep -c 'vlan 20, p 0')" = 3 ]
-check "match input-interface in an output policy" cfg "interface trunk" "no service-policy output COSOUT" exit \
+check "match input-interface in an output policy" cfg "interface eth9" "no service-policy output COSOUT" exit \
 	"policy-map OUT" "class FROM20" "set dscp cs1" exit exit "interface wan0" "service-policy output OUT"
 sleep 1; zero peer
 ns lan ping -c 5 -i 0.1 -I 10.10.0.2 192.0.2.2 >/dev/null
 ns lan ping -c 5 -i 0.1 -I 10.20.0.2 192.0.2.2 >/dev/null
 check "what came from VLAN 20 is marked on the way out" [ "$(got peer v20cs1) $(got peer v10cs1)" = "5 0" ]
-check "removed: no priority maps are left on the VLAN devices" sh -c '! ip -d link show trunk.10 | grep -E "qos-map.*(42|43|44|45)"'
+check "removed: no priority maps are left on the VLAN devices" sh -c '! ip -d link show eth9.10 | grep -E "qos-map.*(42|43|44|45)"'
 check "output policy off" cfg "interface wan0" "no service-policy output OUT"
 
 echo "== shaping received traffic"
@@ -283,8 +283,8 @@ check "show has the queues" has "show policy-map interface wan0" 'Queueing: htb'
 check "the ifb is not in show interfaces" no has "show ip interface brief" 'ifb'
 check "BGP and OSPF go through it" sh -c 'sleep 4; true'
 check "BGP is up" estab peer
-check "input shaping on the trunk, tagged frames" cfg "interface wan0" "no service-policy input INSHAPE" "interface trunk" "service-policy input INSHAPE"
-wait_for 15 "the trunk's ifb is there, the other one is gone" sh -c 'ip link show ifb-trunk && ! ip link show ifb-wan0'
+check "input shaping on the trunk, tagged frames" cfg "interface wan0" "no service-policy input INSHAPE" "interface eth9" "service-policy input INSHAPE"
+wait_for 15 "the trunk's ifb is there, the other one is gone" sh -c 'ip link show ifb-eth9 && ! ip link show ifb-wan0'
 up_rate() { # PORT SRC SECONDS
 	zero peer
 	ns peer timeout $(($3 + 3)) nc -l -p "$1" </dev/null >/dev/null 2>&1 & _s=$!
@@ -298,10 +298,10 @@ r=$(up_rate 7020 10.20.0.2 10 t20); echo "     VLAN 20 through the trunk's shape
 check "a VLAN of the trunk is shaped (3.4-4.1 Mbit/s)" between "$r" 3400000 4100000
 check "and still arrives on its VLAN" ns lan ping -c1 -W2 -I 10.20.0.2 10.20.0.1
 kill -9 $pid; wait $pid 2>/dev/null
-check "a killed router leaves the ifb" ip link show ifb-trunk
+check "a killed router leaves the ifb" ip link show ifb-eth9
 start
-wait_for 40 "a router whose configuration has no policy removes it" sh -c '! ip link show ifb-trunk'
-check "with the redirect" sh -c '! tc filter show dev trunk ingress | grep -q mirred'
+wait_for 40 "a router whose configuration has no policy removes it" sh -c '! ip link show ifb-eth9'
+check "with the redirect" sh -c '! tc filter show dev eth9 ingress | grep -q mirred'
 wait_for 40 "BGP again" estab peer
 wait_for 40 "BGP again in VRF RED" estab red
 wait_for 40 "OSPF again" full
