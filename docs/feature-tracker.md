@@ -34,16 +34,16 @@ unchanged. The change that finishes a feature updates its row here.
 | OSPFv2 area options, `summary-address`, timers, key rollover, detailed show commands | ospf-areas | done |
 | DNS blocklists | dns-blocklists | done |
 | Configuration sync between the routers of an HA pair | ha-config-sync | done |
-| BGP roles (RFC 9234), ASPA, RTR version 2 | aspa | merging (batch 9) |
-| EVPN multihoming (ESI, types 1 and 4) | evpn-mh | merging (batch 9) |
+| BGP roles (RFC 9234), ASPA, RTR version 2 | aspa | done |
+| EVPN multihoming (ESI, types 1 and 4) | evpn-mh | done |
 | OSPFv3 address families (RFC 5838, `router ospfv3`) | ospf6-af | testing |
 | OSPFv2 and OSPFv3 sham links, domain ID, DN bit | ospf-sham | testing |
 | IPsec with IKEv2, `tunnel mode ipsec`, certificates | ipsec | testing |
 | ACME certificates (`enrollment protocol acme`) | acme | testing |
-| Traffic, load and session history with graphs | history | testing |
+| Traffic, load and session history with graphs | history | done |
 | Layer 2 ports that return after their device is recreated | l2-recreated-port | testing |
 | EVPN anycast gateway, symmetric IRB with type 2 host routes, ARP/ND suppression | evpn-irb | building |
-| OpenAPI description, configuration merge and check mode, Ansible collection | automation | building |
+| OpenAPI description, configuration merge and check mode, Ansible collection ([automation.md](automation.md)) | automation | done |
 
 ## Routing
 

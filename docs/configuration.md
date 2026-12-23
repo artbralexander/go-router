@@ -344,6 +344,19 @@ community must stay private. In JSON: `snmp` (`communities`, `groups`, `users`, 
 `contact`, `engine_id`, `vrf`, `traps`, `trap_source`), `flow` (`records`, `exporters`,
 `monitors`, `interfaces`) and `metrics: {}`.
 
+### History graphs
+
+```
+history                          ! record traffic, load, sessions and probes for a month
+ max-series 1000                 ! bounds the memory: 24 KB each (50-10000)
+ save-interval 360               ! minutes between writes to disk (30-10080); default never
+ exclude interface veth*         ! repeatable, with * and ?
+```
+
+Off by default. `show history` and the web UI's History tab draw what was recorded
+([monitoring.md](monitoring.md#history)). `no history` stops it and frees the memory. JSON:
+`history` (`max_series`, `save_interval`, `exclude_interfaces`).
+
 ## Interfaces
 
 ```
@@ -1392,7 +1405,7 @@ route-map NAME permit|deny SEQ
  match ip address prefix-list NAME | match ipv6 address prefix-list NAME
  match community NAME [exact-match] | match large-community NAME | match extcommunity NAME
  match as-path NAME | match metric N | match local-preference N | match origin igp|egp|incomplete
- match peer A.B.C.D | match evpn route-type macip|multicast|prefix | match evpn vni N
+ match peer A.B.C.D | match evpn route-type macip|multicast|prefix|ead|es | match evpn vni N
  set local-preference N | set metric [+|-]N | set weight N | set origin igp|egp|incomplete
  set as-path prepend ASN... | set as-path prepend last-as N | set as-path exclude ASN...
  set community AA:NN|no-export|no-advertise|local-AS|graceful-shutdown... [additive] | set community none
@@ -2674,6 +2687,29 @@ l2vpn evpn
 ```
 
 The BGP neighbors also need `address-family l2vpn evpn` / `activate`. See [evpn.md](evpn.md).
+
+A port-channel shared with other VTEPs (EVPN multihoming) is an Ethernet segment:
+
+```
+interface eth0
+ evpn multihoming core-tracking      ! an uplink: without any, the segments' links go down
+interface po1
+ evpn ethernet-segment 1
+l2vpn evpn
+ ethernet-segment delay-restore time 180    ! member links stay down after a start (default 180)
+ ethernet-segment mac-holdtime 1080         ! default 1080 s
+l2vpn evpn ethernet-segment 1
+ identifier type 3 system-mac 4438.39ff.ff01      ! the same on every VTEP of the segment
+ identifier type 0 00.11.22.33.44.55.66.77.88     ! or: nine octets of your choice
+ lacp system-mac 4438.39ff.ff01      ! default: the type 3 system MAC
+ df-election algorithm preference    ! or modulo; default preference
+ df-election preference 200          ! default 32767, the highest wins
+ df-election wait-time 3             ! default 3 s
+```
+
+JSON: `evpn.ethernet_segments`, `evpn.es_delay_restore`, `evpn.es_mac_holdtime`, and
+`ethernet_segment` and `evpn_core_tracking` on the layer 2 port. See
+[evpn-multihoming.md](evpn-multihoming.md).
 
 ## WireGuard mesh
 
@@ -4180,7 +4216,7 @@ router bgp 65001
  neighbor 192.0.2.2 route-map TO-UPSTREAM out
 ```
 
-Define both route-maps before using this example. The three BGP switches default off. Their JSON fields are `ebgp_requires_policy`, `rpki_cache` (one IP:port, bracket an IPv6 address), and `rpki_reject_invalid`. A cache alone monitors origins. Rejection requires a cache. `ebgp-requires-policy` and `reject-invalid` require a BGP restart; caches are added and removed in place (below).
+Define both route-maps before using this example. The three BGP switches default off. Their JSON fields are `ebgp_requires_policy`, `rpki_cache` (one IP:port, bracket an IPv6 address), and `rpki_reject_invalid`. A cache alone monitors origins, and a route-map can use the state (`match rpki`, below). Rejection requires a cache. `ebgp-requires-policy` and `reject-invalid` require a BGP restart; caches are added and removed in place (below).
 
 ### More than one RPKI cache
 
@@ -4193,6 +4229,40 @@ router bgp 65001
 ```
 
 `bgp rpki server tcp ADDR port PORT [preference <1-255>]` adds a cache; repeat it for more. Lower preference wins; without `preference` it is 1, and `bgp rpki cache IP:port` is the same as a server of preference 1. The router keeps an RTR session to every cache. It validates against the union of the records of all synchronized caches that share the best preference (RFC 8210 section 10). When every cache of that preference is down, the next preference takes over at once; when none is connected, it keeps using the best preference whose data has not passed its Expire Interval. JSON: `rpki_servers`, a list of `{"address", "port", "preference"}`. Adding, removing or re-preferencing a cache changes only that cache's session; no BGP session resets, and routes whose validation state changes are evaluated again. `show ip bgp rpki servers` shows which caches are in use.
+
+### BGP roles and ASPA path validation
+
+```
+router bgp 65001
+ bgp rpki server tcp 192.0.2.10 port 3323
+ bgp rpki aspa validate
+ bgp rpki aspa reject-invalid
+ neighbor 192.0.2.1 remote-as 65010
+ neighbor 192.0.2.1 local-role customer
+ neighbor 192.0.2.5 remote-as 65020
+ neighbor 192.0.2.5 local-role provider strict-mode
+!
+route-map FROM-PEER deny 10
+ match aspa invalid
+route-map FROM-PEER permit 20
+ match rpki valid
+ match aspa unknown
+ set local-preference 110
+```
+
+| Command | Meaning |
+|---|---|
+| `neighbor X local-role provider\|customer\|peer\|rs-server\|rs-client [strict-mode]` | What this router is toward the neighbor (RFC 9234). The neighbor's announced role must fit, and routes are marked and filtered with the Only to Customer attribute. `strict-mode` refuses a neighbor that announces no role. External neighbors, peer groups and session templates, also in VRFs. Changing it resets the session. Default: none. JSON: `local_role`, `local_role_strict` |
+| `bgp rpki aspa validate` | Validate the AS paths of neighbors with a `local-role` against ASPA records. The caches are asked for RTR version 2. JSON: `aspa_validate` |
+| `bgp rpki aspa reject-invalid` | Validate, and do not use invalid paths. Works without the `validate` line. JSON: `aspa_reject_invalid` |
+| `match rpki valid\|invalid\|not-found` | Route-map clause: the origin validation state. JSON: `rpki` in `match` |
+| `match aspa valid\|invalid\|unknown` | Route-map clause: the path validation state. JSON: `aspa` in `match` |
+
+All of it is off by default, and `no` in front of a line removes it. The two `match` clauses are for the
+route-maps of BGP neighbors (`in`, `out`, advertise-map); a route that was not validated, such as a local or redistributed one, has no state
+and matches none of them. The `aspa` lines are applied without a session reset. What the
+results mean: [routing.md](routing.md#bgp-roles-and-only-to-customer) and
+[routing.md](routing.md#aspa-path-validation).
 
 The policy requirement applies separately to each direction on external neighbors, including route servers. A route-map satisfies its direction. A prefix-list counts only for address families on which prefix filters run. Synthetic defaults also require export policy. Confederation members and iBGP are exempt. Existing sessions can be Established with no exchanged routes when a policy is missing.
 

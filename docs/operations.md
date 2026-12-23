@@ -434,6 +434,15 @@ runs a router with an FRR neighbor, a webhook receiver and Postfix as the mail s
 and sessions really fail, the way to the receivers is cut and restored, and what arrived is
 compared with what happened.
 
+## History lab
+
+`bash lab/history/verify.sh` (in the private daemon, or `bash lab/test.sh containers:history`,
+about 5 minutes, 34 checks) compares the recorded rate with the kernel's byte counter, breaks a link, a
+BGP session and an uplink and looks for the dip, the gap and the mark, recreates a device,
+and restarts the router: in order, by `kill -9` and with a damaged file. Clock steps are only
+unit-tested (`TestHistoryClock`): a container has no clock of its own. The counters of VPP
+are checked by `lab/vpp/verify.sh`.
+
 `lab/mtu.sh` checks interface MTUs against a real kernel and pppd: a 1500-byte PPPoE
 session over a 1508-byte port, subinterfaces, tunnels, SVIs, and removal of `mtu`. Run it
 in a private Docker daemon on a host with PPP support:
@@ -558,6 +567,16 @@ redistribution into the VRF's BGP and to the CE only, and that removing and addi
 VRF's OSPF instance leaves the default instance's adjacency and routes alone. `KEEP=1`
 leaves the lab up.
 
+## EVPN multihoming lab
+
+`bash lab/evpnmh/verify.sh` (about 12 minutes, in your private Docker daemon after the lab
+image is built) runs a server with an LACP bond to two VTEPs, first two bgprouter VTEPs,
+then bgprouter and FRR, with a remote VTEP of each kind. It counts every flooded frame at every
+host and measures what numbered UDP flows lose when a link, an uplink or a VTEP fails
+and returns. `--section go|frr` runs one mix, `KEEP=1` leaves the lab up,
+`BIN=/path/bgprouter` uses another static binary. See
+[evpn-multihoming.md](evpn-multihoming.md#lab).
+
 ## IGP interoperability lab
 
 `bash lab/igpinterop/verify.sh` (about 3 minutes, in your private Docker daemon after the
@@ -631,6 +650,12 @@ About 4 minutes; see [config-management.md](config-management.md).
 docker compose build gorouter
 bash lab/cfgmgmt/verify.sh            # in your private daemon
 ```
+
+## Automation lab
+
+`bash lab/test.sh management:automation` runs a real ansible-core (Alpine's package) in a network
+namespace against a router in the same container, over SSH and over HTTPS, with the collection
+in [ansible/](../ansible/); see [automation.md](automation.md#testing-it). About 5 minutes.
 
 ## QA scenarios
 
@@ -1436,6 +1461,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Labeled unicast shows NoNeg or no routes | Run `bash lab/bgp-lu/verify.sh` after building the private lab image to check dual-stack exchange with FRR. Check `show bgp summary` on both peers for SAFI 4, then the unicast prefix detail for Label. FRR uses `address-family ipv4 labeled-unicast`. On IOS XE check `show ip bgp labels` and the neighbor's Invalid Labels counter. An outbound route map may need `set mpls-label`. For actual label push check `ip -d route`, `ip -6 route` and kernel MPLS support. Implicit null (3) leaves the packet unlabeled. |
 | Route selected (`>`) but not in the kernel (`*` missing) | `-debug` log lines `fib install failed` / `fib install skipped`. MPLS routes are skipped when the kernel has no MPLS. |
 | VRF routes missing | `show vrf detail` (route targets), `show bgp ipv4 vpn` / `show bgp l2vpn evpn` (were the routes received?), and the VRF's import map. |
+| The server's port-channel does not come up on a new or restarted VTEP | `show evpn es`: `Member links are held down: start-up delay` for `ethernet-segment delay-restore time` (180 s by default) after the daemon starts, or `all uplinks are down` with `evpn multihoming core-tracking`. |
+| The server bundles only the links to one VTEP | The LACP system ID differs: `show evpn es detail` on both, `cat /proc/net/bonding/bond0` on a Linux server. It comes from `identifier type 3 system-mac`, or `lacp system-mac`. |
+| Broadcasts (ARP) do not reach a multihomed server | `show evpn es-evi` on every VTEP of the segment: exactly one must be the forwarder. None: the algorithms differ (FRR blocks if any VTEP does not use `preference`). |
+| Broadcasts reach a multihomed server twice, or come back to it | More than one forwarder: the VTEPs do not see each other's type 4 routes (`show evpn es detail` must list both; check the ESI, and that the route reflector passes `l2vpn evpn` on). An error line in `show evpn es` says that the filter is not in place. FRR on plain Linux has no such filter ([limits](evpn-multihoming.md#limits)). |
+| Traffic to a multihomed server uses one VTEP only | `show evpn l2-nh` on the sending VTEP: one VTEP listed means that the other's type 1 routes are missing or have other route targets; `per MAC` means that the kernel has no FDB next hop groups. |
+| Log line `duplicate mac` | Two hosts use one MAC address, or a loop between VTEPs moves it back and forth. The line names VNI and MAC; `show evpn mac` shows where it is. |
 | Type-5 traffic not flowing | `ip neigh show dev l3br<VNI>` (router MAC entries), `bridge fdb show dev l3vx<VNI>`, and `ip route show vrf NAME`. |
 | A WireGuard mesh site is missing or marked stale | `show wireguard mesh sites` (is its certificate near expiry, is it stale?), `show wireguard mesh paths` (handshakes, probes), and the log for `discovery route rejected` (the reason says which check failed). A stale site is one no anchor vouches for: it stays only while a direct session to it is established. |
 | Direct sessions between mesh sites do not come up | `direct-peering` must be on at both ends, with a shared route target and a shared family; look for `unsupported capability` (the capability code differs) and check `max-sessions` at the far end. |
@@ -1473,6 +1504,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `call-home: a recipient was refused, the others got the message` (WARN) | One e-mail address of the profile is wrong |
 | No alert came | `show call-home`: a `%` line names what the profile lacks. `show call-home alerts`: `pending` waits for `hold-time`; an object that was never up is not missed. `show call-home history`: was the alert made and the severity of the subscription too high for it? |
 | Too many alerts | `exclude GROUP OBJECT` for ports and neighbors that come and go; a longer `hold-time`; `severity warnings` leaves out changes and starts |
+| The History tab or `show history` says nothing is recorded | `history` is not configured; or it started less than 20 seconds ago (a rate needs two readings) |
+| A gap in every graph | The router was off, or the clock was in doubt: `show history events` lists the starts and clock changes |
+| `history: the clock does not fit what is recorded, waiting for it to be set` (WARN) | The clock is well behind the newest recorded value, or jumped ahead by more than a day. Recording goes on when NTP has set it (`show ntp status`), or after 15 minutes with the clock as it is, which drops what is newer |
+| `history: cannot be saved, trying again at the next save-interval` (WARN), `show history` prints *Saving failed* | The disk is full or read only (`show file systems`). The history stays in memory |
+| `history: the saved history cannot be used, starting with an empty one` (WARN) | `/var/lib/bgprouter/history.db` is damaged. The next save replaces it |
+| `show history`: *N series are not recorded* | `max-series` is reached: raise it (24 KB each), or leave out interfaces with `exclude interface` |
 | `port-security violation, port err-disabled interface=IF address=MAC` (WARN) | A port with `violation shutdown` saw one source address too many and was taken down. `show port-security interface IF` names the address; remove the extra device, then `clear port-security all interface IF`. |
 | `port-security violation interface=IF address=MAC frames=N` (WARN) | `violation restrict`: frames from addresses beyond the maximum are dropped and counted. Raise `switchport port-security maximum` if the addresses are legitimate (a phone with a PC behind it needs 2). |
 | `port security not enforced` (WARN), `show port-security` starts with `% Port security is not enforced` | The table `bridge bgprouter_portsec` could not be loaded; usually the kernel has no nftables bridge family (`CONFIG_NF_TABLES_BRIDGE`, missing in Docker Desktop's WSL2 kernel). Frames are not limited. |
@@ -1752,6 +1789,9 @@ re-formed", the DR does not change and a planted stale `proto ospf` route is swe
 full stop (routes removed, no grace LSA); then restarts FRR's ospfd and ospf6d gracefully
 (`graceful-restart prepare ip ospf`) with bgprouter as the helper. Measured: 0% loss of 300
 pings per family in both directions.
+If a route was gone for a moment, the lab prints the route changes of both kernels and both
+logs. `probe: nothing-ran-for-...ms` there means that the machine stood still: past the
+4 s dead interval OSPF rightly drops the neighbor, so run the lab again on a quieter machine.
 
 ### BGP waiting for BFD
 
@@ -1766,6 +1806,12 @@ pings per family in both directions.
 | All origins are not-found | Look for RPKI cache synchronized, unavailable or data expired in the log | Check the validator, address, RTR version and TCP connectivity. Last good data survives a disconnect until the advertised expiration. |
 | Validation follows a backup RPKI cache | `show ip bgp rpki servers`: the preferred cache is `connecting`, `stale` or `expired` and shows the last error | Fix the preferred cache; the router returns to it as soon as it synchronizes. The log says `RPKI caches in use` on every switch. |
 | Two caches of the same preference disagree | `show ip bgp rpki servers` lists both in use | Equal preference means the union of their records: a record either one has authorizes the route. Give them different preferences to make one the backup. |
+| A cache's records are gone right after an error | `show ip bgp rpki servers`: `last error`; log `RPKI data dropped after a fatal protocol error` | The cache sent something malformed or reported an error, so its data is not trusted. Fix or upgrade the cache; it is asked again after the retry interval. A lost connection alone keeps the data. |
+| Every path is `unknown` with ASPA validation | `show ip bgp rpki servers`: `ASPA needs version 2`, or 0 ASPA records | The cache speaks only RTR version 1, or has ASPA switched off. Enable it there. Unknown paths are used as before. |
+| A neighbor's paths have no ASPA state | `show ip bgp rpki aspa`: `Not validated, no local-role` | Configure `neighbor X local-role`; if it is set and only old routes lack a state, the log says that the neighbor offers no route refresh: `clear ip bgp X`. |
+| Good routes are ASPA `invalid` | `show ip bgp rpki aspa route PREFIX` names the two ASes; `show ip bgp rpki aspa customer ASN` | Usually the customer AS forgot a provider in its record, or our `local-role` toward the neighbor is wrong (a provider treated as a peer makes its whole table invalid). Use `validate` without `reject-invalid` until the list of `show ip bgp leaks` looks right. |
+| Session does not come up, `Role Mismatch` (OPEN error, subcode 11) | `show ip bgp neighbors X`, log `BGP role mismatch` with both roles | The roles must be a pair: provider and customer, rs-server and rs-client, peer and peer. With `strict-mode` the neighbor must announce one. |
+| Routes missing after `local-role` was set | `show ip bgp leaks`; on the other side, whether the route has an Only to Customer attribute | Routes learned from a provider or peer do not go to another provider or peer any more: that is the purpose. If they should, the relation is not what the role says. |
 | A neighbor went down with `Cease (subcode 2)` | `show ip bgp neighbors X`: `Last reset` quotes the peer's shutdown communication if it sent one | The peer shut the session down on purpose (`neighbor shutdown`); its text says why. Subcode 4 is an administrative reset, 3 a removed neighbor. |
 | External BGP session up with no prefixes | Check ebgp-requires-policy and inbound and outbound neighbor filters | Define and attach explicit filters before enabling the requirement. Review default route export separately. |
 

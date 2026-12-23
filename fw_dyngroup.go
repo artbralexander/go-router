@@ -241,7 +241,7 @@ func clearDynGroup(c *Config, name, addr string) (int, error) {
 	return n, runNft(script.String())
 }
 
-func (r *Router) dynGroupAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func (r *Router) dynGroupAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/object-groups/dynamic", func(w http.ResponseWriter, req *http.Request) {
 		js(w, dynGroupViews(r.config(), req.URL.Query().Get("name")))
 	})

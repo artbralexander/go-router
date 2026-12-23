@@ -71,13 +71,13 @@ func (r *Router) diagEnv() diagEnv {
 	})
 }
 
-func (r *Router) diagAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func (r *Router) diagAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	diagHandlers(mux, r.diagEnv, js)
 	r.techAPI(mux, js)
 }
 
 // diagHandlers registers the endpoints; env gives the current VRFs and resolver.
-func diagHandlers(mux *http.ServeMux, env func() diagEnv, js func(http.ResponseWriter, any)) {
+func diagHandlers(mux *apiMux, env func() diagEnv, js func(http.ResponseWriter, any)) {
 	local := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, unlockedAPI{localOnly(h)}) }
 	debugAPI(mux, js)
 	fwdLookupAPI(mux, func() []string { return env().vrfs() }, js)

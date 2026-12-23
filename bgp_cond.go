@@ -16,7 +16,7 @@ func (b *BGP) condMatches(name string) bool {
 		if d.best == nil || (n.Fam != famIPv4 && n.Fam != famIPv6) {
 			continue
 		}
-		if b.pol.Apply(name, &polRoute{n: n, a: d.best.Attrs.clone()}) {
+		if b.pol.Apply(name, &polRoute{n: n, a: d.best.Attrs.clone(), valid: d.best.valid()}) {
 			return true
 		}
 	}

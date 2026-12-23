@@ -53,7 +53,7 @@ func objectGroupViews(c *Config) []ObjectGroupView {
 }
 
 // fwAPI registers the firewall's endpoints.
-func (r *Router) fwAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func (r *Router) fwAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/object-groups", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, objectGroupViews(r.config()))
 	})
