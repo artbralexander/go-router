@@ -2536,7 +2536,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 	}
-	renderPBRInterface(c, add) // routing: ip policy route-map (ios_pbr.go)
+	renderCMapInterface(c.IPsec, add) // IPsec: crypto map (ios_cmap.go)
+	renderPBRInterface(c, add)        // routing: ip policy route-map (ios_pbr.go)
 	// HA: vrrp and the further DHCP uplinks of multi-WAN (ios_vrrp.go, ios_mwan.go)
 	renderVRRPInterface(c, add)
 	renderHSRPInterface(c, add) // standby (ios_hsrp.go)

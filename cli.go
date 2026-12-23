@@ -344,7 +344,7 @@ func cliTree() *cliNode {
 				kw("key", "Keys in the key store",
 					kw("wireguard", "WireGuard keys").do(func(c *cliCtx, _ []string) error { return c.showWireGuardKeys() }),
 					pkiMyPubKeyNode()), // PKI (cli_pki.go)
-				ipsecShowNodes()[0], ipsecShowNodes()[1], ipsecShowNodes()[2], // IPsec (cli_ipsec.go)
+				ipsecShowNodes()[0], ipsecShowNodes()[1], ipsecShowNodes()[2], cryptoMapShowNode(), // IPsec (cli_ipsec.go, cli_cmap.go)
 				pkiShowNodes()),
 			kw("wireguard", "WireGuard information", wireGuardShowNode(),
 				kw("mesh", "Check local site advertisement", kw("paths", "Show WireGuard path health and AllowedIPs").do(func(c *cliCtx, _ []string) error { return c.showWGPaths() }), kw("sites", "Show every known site with certificate expiry").do(func(c *cliCtx, _ []string) error { return c.showWGSites() })).do(func(c *cliCtx, _ []string) error { return c.showWGMesh() })).do(func(c *cliCtx, _ []string) error { return c.showWireGuard("") }),
@@ -656,6 +656,9 @@ func parseCanon(root *cliNode, line string, partial bool) (*cliNode, []string, [
 		m := matchChildren(n, t.s)
 		switch {
 		case len(m) == 0:
+			if err := noIKEv1(canon, t.s); err != nil {
+				return nil, nil, nil, err
+			}
 			return nil, nil, nil, &cliError{"% Invalid input detected at '^' marker.", t.pos}
 		case len(m) > 1:
 			return nil, nil, nil, &cliError{fmt.Sprintf("%% Ambiguous command:  \"%s\"", strings.TrimSpace(line)), -1}

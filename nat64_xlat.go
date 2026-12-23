@@ -302,6 +302,9 @@ func (x *nat64Xlat) setFast(f nat64Fast) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.fast = f
+	if f == nil {
+		return
+	}
 	for _, b := range x.by4 {
 		f.bind(b.v6, b.v4)
 	}

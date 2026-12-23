@@ -38,6 +38,7 @@ type unitState struct {
 	pd           map[string]func()           // the delegated prefixes per WAN and LAN interface, to replay (mwan_pd.go)
 	pdDown       map[string]bool             // WAN interfaces whose LAN prefixes are deprecated (mwan_pd.go)
 	ipsec        atomic.Pointer[ipsecRunner] // IKE and its SAs (ipsec_run.go)
+	cmapShield   atomic.Pointer[cmapShield]  // nftables behind crypto maps (cmap_shield.go)
 	ipsecProblem atomic.Value                // string: why there is none
 	// reinstall: VPP's mirrors were recreated, and the kernel dropped every route
 	// through them; the next applyIfaces programs all routes again
@@ -154,6 +155,8 @@ func (r *Router) units(old, target *Config) []*unit {
 	})
 
 	// ---- kernel links
+
+	add(r.cmapShieldUnit()) // before anything is up that may have a crypto map (cmap_shield.go)
 
 	// Forwarding off means "leave it as the system has it", at boot and live:
 	// turning it off restores the values from before the router first turned

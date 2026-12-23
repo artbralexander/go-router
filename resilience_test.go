@@ -212,6 +212,7 @@ func wireParsers() map[string]func([]byte) {
 		},
 		"ikev2 delete": func(b []byte) { parseIKEDelete(b) }, "ikev2 notify": func(b []byte) { parseIKENotify(b) },
 		"eap":             func(b []byte) { parseEAP(b) },
+		"xfrm acquire":    func(b []byte) { parseXfrmAcquire(b) },
 		"ikev2 cfg":       func(b []byte) { parseIKECfg(b) },
 		"radius mppe key": func(b []byte) { radiusMPPEKey(b, [16]byte{1}, []byte("secret")) },
 		"eap mschapv2": func(b []byte) { // the answer of a client to the challenge

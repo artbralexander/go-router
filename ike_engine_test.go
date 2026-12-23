@@ -53,6 +53,7 @@ type fakeXFRM struct {
 	sas      map[string]espSA
 	use      map[string]*espUsage
 	policies map[string]ipsecPolicies
+	maps     []cmapTable
 	seen     map[string]bool // every key ever installed
 	fail     error
 	gaps     int // times the last outbound SA went
@@ -124,6 +125,10 @@ func (k *fakeXFRM) Usage(dst netip.Addr, spi uint32) (espUsage, error) {
 		return *u, nil
 	}
 	return espUsage{}, errors.New("no such SA")
+}
+func (k *fakeXFRM) SetCryptoMaps(l []cmapTable) error {
+	k.maps = l
+	return k.fail
 }
 func pkey(p ipsecPolicies) string {
 	if p.GRE { // one per peer

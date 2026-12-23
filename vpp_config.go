@@ -290,7 +290,12 @@ func vppBaseModes(c *Config) map[string]string {
 			}
 		}
 	}
-	ifaceVPPModes(c, set)  // interfaces area: proxy ARP/ND, static neighbors, unnumbered (iface_config.go)
+	ifaceVPPModes(c, set) // interfaces area: proxy ARP/ND, static neighbors, unnumbered (iface_config.go)
+	if c.IPsec != nil {
+		for _, b := range c.IPsec.MapBindings {
+			set(b.Interface, "crypto map (IPsec runs in the kernel)") // cmap_config.go
+		}
+	}
 	tunnelVPPModes(c, set) // tunnels area: TCP MSS clamping, sources of kernel tunnels (tcp_mss.go)
 	qosVPPModes(c, set)    // QoS area: service-policy (qos_config.go)
 	// monitoring: flow monitors read kernel conntrack (mon_unit.go)
