@@ -54,11 +54,11 @@ unchanged. The change that finishes a feature updates its row here.
 | Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, DSCP | `router ospf` | wave 1 |
 | IS-IS: multi-topology, `clear isis`, SPF back-off, purge originator, LDP sync, graceful restart | `router isis` | wave 1 |
 | Fast reroute: LFA, remote LFA, TI-LFA | `fast-reroute` | wave 2 |
-| BGP PIC: backup path installed in the forwarding table | `bgp additional-paths install` | wave 2 |
-| BGP outbound route filtering (RFC 5292) | `neighbor X capability orf prefix-list` | wave 2 |
-| BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | wave 2 |
-| BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | wave 2 |
-| BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | wave 2 |
+| BGP PIC: backup path installed in the forwarding table | `bgp additional-paths install` | testing |
+| BGP outbound route filtering (RFC 5292) | `neighbor X capability orf prefix-list` | testing |
+| BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | testing |
+| BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | testing |
+| BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | testing |
 | Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | wave 3 |
 | SR policies, Flex-Algo | `segment-routing traffic-eng` | wave 3 |
 | SRv6 | `segment-routing srv6` | wave 3 |

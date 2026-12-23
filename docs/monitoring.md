@@ -579,6 +579,7 @@ scrape_configs:
 | `bgprouter_interface_info` | `interface`, `ifindex`, `description`, `dataplane` (`kernel` or `vpp`) |
 | `bgprouter_interface_{admin,oper}_up`, `_mtu_bytes`, `_speed_bits_per_second` | `interface` |
 | `bgprouter_interface_{receive,transmit}_{bytes,packets,errors,drops}_total` | `interface` (VPP's counters on VPP ports) |
+| `bgprouter_bgp_neighbor_slow` (1 while a [slow peer](routing.md#slow-peers)), `_queue_bytes` | `vrf`, `neighbor`, `remote_as`; while slow peer handling is configured or messages wait |
 | `bgprouter_bgp_neighbor_up`, `_state` (1 idle .. 6 established), `_messages_{received,sent}_total`, `_prefixes_{received,sent}` | `vrf`, `neighbor`, `remote_as`, `family` |
 | `bgprouter_ospf_neighbor_full`, `_state` (1 down .. 8 full) | `version` (2 or 3), `neighbor`, `interface` |
 | `bgprouter_isis_adjacency_up` | `system`, `interface`, `level` |

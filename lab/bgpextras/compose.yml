@@ -1,0 +1,37 @@
+name: bgpextras
+# go (AS 65000) between fa (AS 65000, internal; the traffic comes from here) and two
+# external routers, fb (65002) and fc (65003), which announce the same prefixes and answer
+# for every address in them
+x-frr: &frr
+  image: quay.io/frrouting/frr:10.2.1
+  privileged: true
+services:
+  go:
+    image: bgplab-gorouter
+    container_name: bx-go
+    privileged: true
+    entrypoint: ["bgprouter","-config","/etc/bgprouter/config.cfg"]
+    volumes: ["./go.cfg:/etc/bgprouter/config.cfg:ro"]
+    networks:
+      na: {ipv4_address: "10.97.1.2", interface_name: "eth0"}
+      nb: {ipv4_address: "10.97.2.2", interface_name: "eth1"}
+      nc: {ipv4_address: "10.97.3.2", interface_name: "eth2"}
+  fa:
+    <<: *frr
+    container_name: bx-fa
+    volumes: ["./daemons:/etc/frr/daemons","./fa.conf:/etc/frr/frr.conf","../vtysh.conf:/etc/frr/vtysh.conf"]
+    networks: {na: {ipv4_address: "10.97.1.3"}}
+  fb:
+    <<: *frr
+    container_name: bx-fb
+    volumes: ["./daemons:/etc/frr/daemons","./fb.conf:/etc/frr/frr.conf","../vtysh.conf:/etc/frr/vtysh.conf"]
+    networks: {nb: {ipv4_address: "10.97.2.3"}}
+  fc:
+    <<: *frr
+    container_name: bx-fc
+    volumes: ["./daemons:/etc/frr/daemons","./fc.conf:/etc/frr/frr.conf","../vtysh.conf:/etc/frr/vtysh.conf"]
+    networks: {nc: {ipv4_address: "10.97.3.3"}}
+networks:
+  na: {ipam: {config: [{subnet: "10.97.1.0/24"}]}}
+  nb: {ipam: {config: [{subnet: "10.97.2.0/24"}]}}
+  nc: {ipam: {config: [{subnet: "10.97.3.0/24"}]}}

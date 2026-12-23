@@ -201,6 +201,10 @@ whether VPP runs or not:
 - **Writing.** Changes are queued and coalesced by prefix; one goroutine writes them in
   batches of up to 16384, pipelined. A route whose write fails is kept as failed, with
   VPP's error, and written again when it next changes or at the next reconcile.
+- **BGP backup paths** ([routing.md](routing.md#backup-paths-pic)). The RIB makes the
+  switch and VPP gets the new routes in batches like any others. VPP's own path preference is
+  not used, because VPP would not learn of a BFD failure. With `bgp suppress-fib-pending`
+  a route counts as installed when VPP has confirmed its batch.
 - **Reconcile.** When the API connects (VPP has started or restarted), bgprouter maps
   the ports to VPP interfaces (`lcp_itf_pair_get`), sets the ports, dumps the IPv4 and
   IPv6 routes of every table it uses, and writes only the difference: routes missing or

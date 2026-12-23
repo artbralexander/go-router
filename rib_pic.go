@@ -19,7 +19,7 @@ package main
 // The pass writes each prefix, so its time grows with their number. The kernel has
 // nexthop objects that many routes can share, but it deletes such an object together
 // with every route that uses it when the interface goes down, which is the very event
-// this is for; so they are not used. VPP can hold the backup itself (vpp_fib.go).
+// this is for; so they are not used. VPP gets the same writes, in batches.
 
 import (
 	"net/netip"

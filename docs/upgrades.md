@@ -580,6 +580,19 @@ that one was withdrawn no default was left until the next redial.
 - Changing the route targets of a VRF without `rd` or `vni` no longer restarts the VRF, and a
   VRF that is rebuilt redials only the PPPoE sessions that use it, not all of them.
 
+### Extended communities and link bandwidth
+
+- Extended communities marked non-transitive are no longer sent to other ASes when they were
+  learned from a neighbor (RFC 4360, as FRR does). A route-map on the outbound side can still set one.
+- The link bandwidth community of a router with a 4-byte AS number now carries AS 23456; before,
+  the number was cut to its lower 16 bits, which named another AS.
+- A weighted next hop that is reached through several gateways splits its share among them;
+  before, each gateway got the whole weight and the next hop too much traffic.
+- When a neighbor that sends several paths per prefix (ADD-PATH) goes down, all its paths are
+  removed. Before, one per prefix was, and the others could stay in use.
+
+No configuration changes its meaning, and no session negotiates anything new.
+
 ### Secrets that contain an interface name
 
 **Fixed after 0.3.0.** Password hashes, keys and passwords are no longer changed when they
