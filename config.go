@@ -82,14 +82,18 @@ type Config struct {
 	Neighbors []StaticNeighbor `json:"static_neighbors,omitempty"` // interfaces: "arp", "ipv6 neighbor" (iface_config.go)
 	System    *SystemConfig    `json:"system,omitempty"`           // system area: clock, NTP, logging, lines, banners (system.go)
 	VRRP      []VRRPGroup      `json:"vrrp,omitempty"`             // HA: vrrp groups (vrrp.go)
-	MultiWAN  *MultiWANConfig  `json:"multi_wan,omitempty"`        // multi-WAN: wan uplink, wan load-balance (mwan.go)
-	WANExtra  []*WANConfig     `json:"wan_extra,omitempty"`        // multi-WAN: DHCP clients of further uplinks (mwan.go)
-	QoS       *QoSConfig       `json:"qos,omitempty"`              // QoS area: class-maps, policy-maps, service-policy (qos_config.go)
-	SNMP      *SNMPConfig      `json:"snmp,omitempty"`             // monitoring: snmp-server (snmp_config.go)
-	Flow      *FlowConfig      `json:"flow,omitempty"`             // monitoring: flow record/exporter/monitor (flow_config.go)
-	Metrics   *MetricsConfig   `json:"metrics,omitempty"`          // monitoring: ip http metrics (metrics.go)
-	Roles     *RolesConfig     `json:"roles,omitempty"`            // parser views, privilege levels of commands, enable secrets (roles.go)
-	AAA       *AAAConfig       `json:"aaa,omitempty"`              // AAA area: RADIUS, TACACS+, method lists (aaa_config.go)
+	// HA: HSRP groups, "standby" settings of interfaces (hsrp.go), "fhrp version vrrp" (0: v3)
+	HSRP           []HSRPGroup     `json:"hsrp,omitempty"`
+	HSRPInterfaces []HSRPInterface `json:"hsrp_interfaces,omitempty"`
+	VRRPVersion    int             `json:"vrrp_version,omitempty"`
+	MultiWAN       *MultiWANConfig `json:"multi_wan,omitempty"` // multi-WAN: wan uplink, wan load-balance (mwan.go)
+	WANExtra       []*WANConfig    `json:"wan_extra,omitempty"` // multi-WAN: DHCP clients of further uplinks (mwan.go)
+	QoS            *QoSConfig      `json:"qos,omitempty"`       // QoS area: class-maps, policy-maps, service-policy (qos_config.go)
+	SNMP           *SNMPConfig     `json:"snmp,omitempty"`      // monitoring: snmp-server (snmp_config.go)
+	Flow           *FlowConfig     `json:"flow,omitempty"`      // monitoring: flow record/exporter/monitor (flow_config.go)
+	Metrics        *MetricsConfig  `json:"metrics,omitempty"`   // monitoring: ip http metrics (metrics.go)
+	Roles          *RolesConfig    `json:"roles,omitempty"`     // parser views, privilege levels of commands, enable secrets (roles.go)
+	AAA            *AAAConfig      `json:"aaa,omitempty"`       // AAA area: RADIUS, TACACS+, method lists (aaa_config.go)
 
 	Redundancy *HAConfig  `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
 	KeyChains  []KeyChain `json:"key_chains,omitempty"` // protocols area: key chain (keychain.go)

@@ -164,11 +164,7 @@ func cfgSyncSource(r *Router, s *CfgSyncConfig) bool {
 	case csSourcePeer:
 		return false
 	}
-	h := r.haState()
-	h.mu.Lock()
-	m := h.vrrp
-	h.mu.Unlock()
-	return m.groupMaster(s.Group)
+	return r.haState().groupMaster(s.Group) // fhrp.go
 }
 
 func (e *cfgSync) poke() {

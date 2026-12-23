@@ -53,6 +53,7 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^snmp-server host \S+ (?:vrf \S+ )?(?:traps|informs) version 2c (\S+)(?: udp-port \d+)?$`),
 	regexp.MustCompile(`^conntrack sync key (\S+)$`),                                                 // HA (ctsync.go)
 	regexp.MustCompile(`^config sync key (\S+)$`),                                                    // HA (cfgsync.go)
+	regexp.MustCompile(`^standby (?:\d+ )?authentication md5 key-string (\S+)(?: timeout \d+)?$`),    // HSRP (ios_hsrp.go)
 	regexp.MustCompile(`^ip nhrp authentication (\S+)$`),                                             // tunnels (nhrp.go)
 	regexp.MustCompile(`^path [a-z]+://[^/@:\s]*:([^/@\s]+)@\S*(?: vrf \S+)?(?: include-secrets)?$`), // archive remote backup (cfgmgmt_backup.go)
 	regexp.MustCompile(`^key-string (.+)$`),                                                          // protocols area: key chain (keychain.go)
@@ -102,6 +103,7 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(ACMEConfig{}):     {"EABKey"},                       // PKI: ACME external account (acme_run.go)
 	reflect.TypeOf(EnableSecret{}):   {"Secret"},                       // roles
 	reflect.TypeOf(ParserView{}):     {"Secret"},                       // roles
+	reflect.TypeOf(HSRPGroup{}):      {"AuthKey"},                      // HSRP (hsrp.go)
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.

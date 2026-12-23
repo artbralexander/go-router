@@ -495,7 +495,7 @@ func (s *cfgSession) resolve(line string, partial bool) (*cliNode, []string, err
 			}
 		}
 		if err == nil {
-			if t := ospfSpelling(s.modes[depth], canon); !slices.Equal(t, canon) { // ospf_cli.go
+			if t := standbySpelling(s.modes[depth], ospfSpelling(s.modes[depth], canon)); !slices.Equal(t, canon) { // ospf_cli.go
 				if n2, c2, _, err := parseCanon(g, strings.Join(t, " "), partial); err == nil {
 					n, canon = n2, c2
 				}

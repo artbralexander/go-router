@@ -400,6 +400,7 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/redundancy/config-sync/push":  {Sum: "Copy the shared configuration to the other router", Query: "section force=1:_also_over_changes_made_there dry-run", Out: apiSyncResult{}},
 	"POST /api/redundancy/config-sync/pull":  {Sum: "Copy the shared configuration from the other router", Query: "section force=1:_also_over_changes_made_here dry-run", Out: apiSyncResult{}},
 	"POST /api/redundancy/config-sync/clear": {Sum: "Forget what was synchronised with which router", Out: apiOK{}},
+	"GET /api/hsrp":                          {Sum: "HSRP groups", Query: "vrf", Out: []HSRPStatus{}},
 	"GET /api/vrrp":                          {Sum: "VRRP groups", Query: "vrf", Out: []VRRPStatus{}},
 	"GET /api/redundancy":                    {Sum: "High availability", Out: RedundancyStatus{}},
 

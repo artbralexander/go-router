@@ -130,7 +130,15 @@ func TestRecoverInput(t *testing.T) {
 // parser goes in here, and a valid message for it in wireSeeds (wire_fuzz_test.go).
 func wireParsers() map[string]func([]byte) {
 	return map[string]func([]byte){
-		"bfd": func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
+		"hsrp": func(b []byte) { decodeHSRP(b, false); decodeHSRP(b, true) },
+		"hsrp packet": func(b []byte) {
+			hsrpPayload(b, true, false)
+			hsrpPayload(b, true, true)
+			arpAnswer(b, nil, nil)
+			ndAnswer(b, nil, nil)
+		},
+		"vrrp2": func(b []byte) { decodeVRRP4v2(b, 7) },
+		"bfd":   func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
 		"rtr": func(b []byte) { // rpki_rtr.go
 			if p, err := readRTR(bytes.NewReader(b)); err == nil {
 				s := rtrState{aspa: aspaTable{100: {5}}}

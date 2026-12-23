@@ -220,9 +220,9 @@ See [policy-routing.md](policy-routing.md).
 | `show ip policy` | Interfaces with `ip policy route-map` (and `local`), then per route-map entry and VRF: the action, its state (active, or why the packets are routed normally) and the packets and bytes it matched |
 | `show ipv6 policy` | The same for `ipv6 policy route-map` |
 
-## Multi-WAN and VRRP
+## Multi-WAN, VRRP and HSRP
 
-See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
+See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 
 | Command | Shows |
 |---|---|
@@ -234,6 +234,11 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show vrrp interface WORD` | The groups of one interface, in detail |
 | `show vrrp interface WORD brief` | The same, one line per group |
 | `show vrrp vrf NAME [brief\|detail]` | The groups in a VRF |
+| `show standby`, `show standby all` | Every HSRP group in detail ([hsrp.md](hsrp.md)) |
+| `show standby brief` | One line per HSRP group: interface, group, priority, preemption (`P`), state, active and standby router, virtual address |
+| `show standby WORD`, `show standby WORD brief` | The HSRP groups of one interface |
+| `show standby WORD <0-4095>`, `show standby WORD <0-4095> brief` | One HSRP group |
+| `show standby vrf NAME [brief]` | The HSRP groups in a VRF |
 | `show redundancy` | HA summary ([ha.md](ha.md)): per VRRP group state, since when, sync group and flags (split brain); sync groups as a whole; VRRP delays; conntrack sync role, peer, cache and last commit; the last 32 state changes; `GET /api/redundancy` |
 | `show redundancy config-sync` | Configuration synchronisation ([ha.md](ha.md#configuration-synchronisation)): state and reason, source, link, peer and its version, last sync, each section (synchronised or why not, state, saved on both), last events; `GET /api/redundancy/config-sync` |
 | `show redundancy config-sync diff` | What differs between the routers in the synchronised sections: `-` only here, `+` only on the peer; `GET /api/redundancy/config-sync/diff` |
@@ -1092,6 +1097,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dns/dnssec/test` | `GET ?name=N&type=T&vrf=V`: validate a name from scratch and return `state`, `reason`, `ede`, `rcode`, `answer` and `trace`. Local socket only (it sends queries upstream); 400 when validation is off |
 | `/api/ra` | Router advertisement status, or 404 when unconfigured; `managed` and `other` are the M and O flags |
 | `/api/firewall` | Firewall, NAT and port-forward state |
+| `/api/hsrp` | HSRP groups (`?vrf=NAME`): `interface`, `id`, `family`, `vrf`, `version`, `state` (Init, Learn, Listen, Speak, Standby, Active), `reason`, `address`, `learned`, `secondary`, `priority`, `effective_priority`, `preempt` and its delays, `hello_ms`, `hold_ms`, `authentication` (the kind, never the key), `active` and `standby` (`address`, `priority`, `expires_ms`, `local`), `mac`, `virtual_mac`, `name`, `follow`, `tracks`, `state_changes`, `active_transitions`, `last_change`, `messages_sent`, `messages_received`, `bad_authentication`, `split_brain` |
 | `/api/redundancy` | HA summary: `vrrp` (as `/api/vrrp`), `sync_groups` (`name`, `state`, `members`), `conntrack_sync` (as below), `vrrp_delays`, `boot_time`, `transitions` (`time`, `interface`, `id`, `family`, `vrf`, `from`, `to`, `reason`) |
 | `/api/redundancy/config-sync` | Configuration synchronisation: `state` (`in-sync`, `pending`, `held`, `waiting`, `conflict`, `refused`, `manual`, `peer-down`, `incomplete`), `detail`, `interface`, `vrf`, `peer`, `port`, `source`, `is_source`, `peer_up`, `peer_host`, `peer_version`, `peer_error`, `last_sync`, `sections[]` (`name`, `synchronised`, `why`, `status`, `saved`, `peer_saved`, `items`), `auth_failures`, `events[]`; 404 when unconfigured |
 | `/api/redundancy/config-sync/diff` | `GET ?section=NAME`: `diff`, the differing lines, secrets hidden (asks the peer) |
