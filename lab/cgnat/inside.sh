@@ -51,7 +51,7 @@ interface wan0
 !
 ip route 100.64.0.0 255.255.0.0 10.64.0.2
 ip route vrf red 100.64.0.0 255.255.0.0 10.65.0.2
-ip route vrf red 0.0.0.0 0.0.0.0 wan0 203.0.113.2 global
+ip route vrf red 0.0.0.0 0.0.0.0 wan0 203.0.113.2 nexthop-vrf default
 !
 access-list 5 permit 100.64.0.0 0.0.255.255
 ip nat pool SUBS 198.51.100.0 198.51.100.15 prefix-length 24

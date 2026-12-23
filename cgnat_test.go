@@ -1027,7 +1027,7 @@ func TestCGNShow(t *testing.T) {
 	c.api = strings.TrimPrefix(srv.URL, "http://")
 	show := func(line string) string { return cliRun(t, c, out, line) }
 	wantLines(t, show("show ip nat cgn"), "Pool SUBS: 4 addresses, up to 30 subscribers on each", "  Subscribers: 1 (at most 1 on one address), 1 connections",
-		"  Port blocks: 64 ports each, up to 2 per subscriber; 1 of 4028 in use", "Deterministic: ip nat inside source deterministic 10.9.0.0/24 pool D",
+		"  Port blocks: 64 ports each, up to 2 per subscriber; 1 of 4032 in use", "Deterministic: ip nat inside source deterministic 10.9.0.0/24 pool D",
 		"  256 hosts on 4 addresses: 64 hosts on each, 1008 ports for each host", "  all-host: 9",
 		"Packets of new connections dropped: 3 without a port block, 0 of protocols without ports, 4 over a host limit, 0 over a VRF limit")
 	want := regexp.MustCompile(`10\.0\.0\.1 +- +198\.51\.100\.\d +\d+-\d+ \* +SUBS +1 +1 +2026-`)

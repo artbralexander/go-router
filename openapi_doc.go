@@ -138,6 +138,8 @@ var apiParams = map[string]string{
 	"iif":            "Incoming interface",
 	"in":             "Incoming interface, or a delay for a reload",
 	"inside-global":  "Translated inside address",
+	"inside":         "Inside address of a subscriber",
+	"global":         "Outside address of subscribers",
 	"inside-local":   "Inside address before translation",
 	"interface":      "Interface, in the kernel's spelling (eth0)",
 	"kind":           "Kind of key or import",
