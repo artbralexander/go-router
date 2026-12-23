@@ -695,8 +695,12 @@ func (r *Babel) coarse(now time.Time) {
 			}
 		}
 	}
+	keep := babelSourceGC
+	for _, i := range r.ifs {
+		keep = max(keep, babelHoldFor(i.par.Update)) // a neighbor may use what we said for so long
+	}
 	for k, s := range r.src {
-		if now.Sub(s.used) >= babelSourceGC {
+		if e := r.table[k.p]; now.Sub(s.used) >= keep && (e == nil || e.sel == nil || e.sel.id != k.id) {
 			delete(r.src, k)
 		}
 	}
