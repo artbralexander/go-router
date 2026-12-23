@@ -290,6 +290,7 @@ func l2Interface() []*cliNode {
 							}
 							p.NativeVLAN = atoi(t[4])
 						}))))),
+			voiceNode(), // voice.go
 			kw("protected", "Configure an interface to be a protected port").set(port(func(p *L2Port, _ []string) { p.Protected = true })),
 		).set(port(func(p *L2Port, _ []string) {
 			if p.Mode == "" {
@@ -510,6 +511,9 @@ func l2InterfaceLines(p L2Port) []string {
 		if p.NativeVLAN != 0 {
 			out = append(out, fmt.Sprintf("switchport trunk native vlan %d", p.NativeVLAN))
 		}
+	}
+	if p.VoiceVLAN != "" {
+		out = append(out, "switchport voice vlan "+p.VoiceVLAN)
 	}
 	if p.Protected {
 		out = append(out, "switchport protected")

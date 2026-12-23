@@ -55,6 +55,7 @@ type LLDPDU struct {
 	Caps        uint16 // system capabilities
 	CapsEnabled uint16
 	MgmtAddr    netip.Addr
+	MED         *LLDPMED // voice.go
 }
 
 func lldpTLV(b []byte, typ int, val []byte) []byte {
@@ -92,7 +93,7 @@ func (d *LLDPDU) Encode() []byte {
 		v = append(v, 1, 0, 0, 0, 0, 0) // interface numbering: unknown(1), number 0, no OID
 		b = lldpTLV(b, tlvMgmtAddr, v)
 	}
-	return lldpTLV(b, tlvEnd, nil)
+	return lldpTLV(d.MED.encode(b), tlvEnd, nil)
 }
 
 func trimTo(s string, n int) string {
@@ -150,6 +151,8 @@ func ParseLLDPDU(b []byte) (_ *LLDPDU, err error) {
 			if n == 4 {
 				d.Caps, d.CapsEnabled = binary.BigEndian.Uint16(v), binary.BigEndian.Uint16(v[2:])
 			}
+		case tlvOrg:
+			d.MED = parseMED(d.MED, v)
 		case tlvMgmtAddr:
 			if n >= 2 && int(v[0]) >= 1 && 1+int(v[0]) <= n {
 				al := int(v[0]) - 1

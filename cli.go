@@ -293,7 +293,7 @@ func cliTree() *cliNode {
 			kw("tech-support", "Show system information for Tech-Support", techArchiveNode()).do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
 			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }).preferred(),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
-		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(portSecShowNodes()...).with(monitorShowNodes()...).with(stormShowNode(), errDisableShowNode()).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
+		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(portSecShowNodes()...).with(monitorShowNodes()...).with(stormShowNode(), errDisableShowNode(), cdpShowNode(), udldShowNode()).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				kw("status", "Line status",
@@ -522,6 +522,7 @@ func cliTree() *cliNode {
 			// port security (cli_portsec.go)
 			portSecClearNode(),
 			errDisableClearNode(), // errdisable.go
+			cdpClearNode(),        // cdp.go
 			kw("ip", "IP",
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),
@@ -545,7 +546,7 @@ func cliTree() *cliNode {
 		apiNode(), // tools over SSH (cli_api.go)
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
-	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...).with(addrListExecNode(), dnsBlockExecNode()).with(callHomeExecNodes()...)))) // LAN guard: cli_languard.go // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
+	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...).with(addrListExecNode(), dnsBlockExecNode()).with(callHomeExecNodes()...).with(udldResetNode())))) // LAN guard: cli_languard.go // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
 }
 
 var errExit = errors.New("exit")

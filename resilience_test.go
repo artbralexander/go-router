@@ -148,6 +148,7 @@ func wireParsers() map[string]func([]byte) {
 		"dns message":  func(b []byte) { parseDNSMsg(b) }, "dns records": func(b []byte) { lastRecord(b) }, "igmp": func(b []byte) { parseIGMP(b) },
 		"isis hello": func(b []byte) { parseHelloTLVs(b) }, "isis lsp": func(b []byte) { parseLSPOpt(b, false) },
 		"ldp": func(b []byte) { ldpParsePDU(b) }, "lldp": func(b []byte) { ParseLLDPDU(b) },
+		"cdp": func(b []byte) { ParseCDP(b); ParseCDP(snapResum(b)) }, "udld": func(b []byte) { ParseUDLD(b); ParseUDLD(snapResum(b)) }, "snap frame": func(b []byte) { parseSNAP(b) },
 		"mdns": func(b []byte) { parseMDNS(b) }, "ospf": func(b []byte) { parseOSPF(b) },
 		"ospf grace lsa": func(b []byte) { parseGrace(b) }, "igp kernel route": func(b []byte) { parseIGPRoute(b, 188, afINET) }, // igp_gr.go
 		"ospf hello": func(b []byte) { decodeHello(b) }, "ospf lsa": func(b []byte) { parseLSA(b) },

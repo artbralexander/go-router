@@ -746,6 +746,7 @@ func (r *Router) apiHandler() http.Handler {
 	registerPortSecAPI(mux)  // layer 2: port security (portsec.go)
 	registerErrDisableAPI(mux)
 	registerStormAPI(mux)
+	registerSnapAPI(mux)
 	registerPVLANAPI(mux)
 	registerMonitorAPI(mux)  // layer 2: port mirroring (span.go)
 	registerSFlowAPI(mux)    // monitoring: sFlow agent (sflow_unit.go)

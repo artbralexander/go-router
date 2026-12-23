@@ -443,7 +443,7 @@ func spanVLANPorts(c *Config, vlan int) []string {
 			if err != nil || !slices.Contains(ids, vlan) && p.native() != vlan {
 				continue
 			}
-		} else if p.access() != vlan {
+		} else if p.access() != vlan && p.voiceID() != vlan {
 			continue
 		}
 		out = append(out, p.Name)
@@ -888,6 +888,9 @@ func tcStalePrograms(c *Config) []tcProg {
 	}
 	if len(c.StormControl) == 0 {
 		out = append(out, stormProgs...)
+	}
+	if !c.CDP.running() && !c.UDLD.running() {
+		out = append(out, snapProgs...)
 	}
 	if !c.L2.hasPrivate() {
 		out = append(out, pvlanProgs...)

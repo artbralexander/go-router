@@ -358,6 +358,12 @@ func writeLLDPNeighbors(c *cliCtx, st LLDPStatus, detail bool, port string) erro
 		if nb.MgmtAddr != "" {
 			fmt.Fprintf(c.out, "Management Addresses:\n    IP: %s\n", nb.MgmtAddr)
 		}
+		if m := nb.MED; m != nil {
+			fmt.Fprintf(c.out, "MED Information:\n    Device type: %s\n", orStr(medClasses[m.Class], fmt.Sprintf("class %d", m.Class)))
+			for _, p := range m.Policies {
+				fmt.Fprintf(c.out, "    Network policy: %s\n", p.text())
+			}
+		}
 		fmt.Fprintln(c.out)
 	}
 	fmt.Fprintf(c.out, "Total entries displayed: %d\n", n)

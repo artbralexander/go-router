@@ -1111,11 +1111,20 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			if c.L2 == nil || c.L2.LLDP == nil {
 				return nil
 			}
+			desc := map[string]string{}
+			for _, ic := range c.Interfaces {
+				if ic.Description != "" {
+					desc[ic.Name] = ic.Description
+				}
+			}
 			// the devices behind the VRFs are not ports
 			return struct {
-				L    *LLDPConfig
-				Skip []string
-			}{c.L2.LLDP, slices.Sorted(maps.Keys(c.internalDevices()))}
+				L     *LLDPConfig
+				Skip  []string
+				Ports []L2Port
+				Host  string
+				Desc  map[string]string
+			}{c.L2.LLDP, slices.Sorted(maps.Keys(c.internalDevices())), c.L2.Ports, c.Hostname, desc}
 		},
 		start: func(c *Config) error {
 			l := newLLDP(c)
@@ -1124,8 +1133,14 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			r.launch("lldp", "lldp", l.Run)
 			return nil
 		},
-		// names and descriptions are advertised: take them up without saying goodbye
-		update: nil})
+		restart: func(old, new *Config) string {
+			if *old.L2.LLDP != *new.L2.LLDP || !maps.Equal(old.internalDevices(), new.internalDevices()) {
+				return "LLDP timers or devices changed"
+			}
+			return ""
+		},
+		// names and port settings are advertised: take them up without saying goodbye
+		update: func(_, c *Config) error { r.lldp.setConfig(c); return nil }})
 
 	add(r.svcVRFUnit()) // before the services it guards (svc_vrf.go)
 
@@ -1313,6 +1328,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.pvlanUnit())              // layer 2: private VLANs (pvlan.go)
 	add(r.errDisableUnit())         // layer 2: err-disabled ports (errdisable.go)
 	add(r.stormUnit())              // layer 2: storm control (storm.go)
+	add(r.snapUnit())               // layer 2: CDP and UDLD (snap.go)
 	add(r.monitorUnit(old, target)) // layer 2: port mirroring (span.go)
 	// layer 2: LAN guard (languard.go)
 	add(r.lanGuardUnit())

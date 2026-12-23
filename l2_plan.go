@@ -111,6 +111,9 @@ func desiredVLANs(p *L2Port) (map[int]vlanFlags, error) {
 		return out, nil // not associated with a private VLAN yet
 	}
 	out[p.access()] = vlanFlags{PVID: true, Untagged: true}
+	if v := p.voiceID(); v != 0 {
+		out[v] = vlanFlags{}
+	}
 	return out, nil
 }
 

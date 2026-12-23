@@ -62,7 +62,9 @@ type L2Port struct {
 	NativeVLAN int    `json:"native_vlan,omitempty"` // default 1
 	// Switchport is set by a bare "switchport" (an access port in VLAN 1).
 	Switchport bool `json:"switchport,omitempty"`
-	Protected  bool `json:"protected,omitempty"` // isolated from other protected ports
+	// VoiceVLAN is a VLAN ID, dot1p, untagged or none (voice.go)
+	VoiceVLAN string `json:"voice_vlan,omitempty"`
+	Protected bool   `json:"protected,omitempty"` // isolated from other protected ports
 	// BridgeGroup puts the port into classic bridge N.
 	BridgeGroup int `json:"bridge_group,omitempty"`
 	// ChannelGroup makes the port a member of port-channel N; ChannelMode is active,
@@ -404,6 +406,9 @@ func (c *L2Config) validate(cfg *Config) error {
 		}
 		if p.Mode != "access" && p.AccessVLAN != 0 {
 			return fmt.Errorf("interface %s: access vlan needs switchport mode access", p.Name)
+		}
+		if err := validateVoice(p); err != nil {
+			return err
 		}
 		roles := 0
 		if p.isSwitchport() {

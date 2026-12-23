@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,17 +33,42 @@ type lldpIface struct {
 type LLDP struct {
 	cfg  *Config
 	conf LLDPConfig
+	// newer is what setConfig was given
+	newer atomic.Pointer[Config]
 
 	open   func(lldpIface) (lldpConn, error)
 	ifaces func() []lldpIface
 	now    func() time.Time
 	// scan is how often the interface list is re-read.
 	scan time.Duration
+	fast time.Duration // between the messages of the fast start
 
 	mu      sync.Mutex
 	ports   map[string]*lldpPort
 	nbrs    map[lldpKey]*lldpNeighbor
 	chassis net.HardwareAddr
+}
+
+// config is the configuration in effect: names, descriptions and what each port
+// announces change without a restart.
+func (l *LLDP) config() *Config {
+	if c := l.newer.Load(); c != nil {
+		return c
+	}
+	return l.cfg
+}
+
+// setConfig takes a configuration with the same timers, and announces the news.
+func (l *LLDP) setConfig(c *Config) {
+	l.newer.Store(c)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, p := range l.ports {
+		select {
+		case p.kick <- struct{}{}:
+		default:
+		}
+	}
 }
 
 type lldpKey struct{ port, chassis, portID string }
@@ -54,6 +80,8 @@ type lldpPort struct {
 	tx    uint64
 	rx    uint64
 	bad   uint64
+	med   bool          // an endpoint that speaks LLDP-MED was heard
+	kick  chan struct{} // announce it to it at once
 }
 
 type lldpNeighbor struct {
@@ -73,6 +101,7 @@ type LLDPNeighbor struct {
 	SysDesc      string   `json:"system_description,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
 	MgmtAddr     string   `json:"management_address,omitempty"`
+	MED          *LLDPMED `json:"med,omitempty"`
 	HoldTime     int      `json:"hold_time"` // seconds left
 	TTL          int      `json:"ttl"`
 }
@@ -97,7 +126,7 @@ func (c *LLDPConfig) interval() int { return orInt(c.Interval, 30) }
 func (c *LLDPConfig) holdtime() int { return orInt(c.Holdtime, 120) }
 
 func newLLDP(cfg *Config) *LLDP {
-	return &LLDP{cfg: cfg, conf: *cfg.L2.LLDP, open: openLLDPConn, ifaces: lldpPorts(cfg), now: time.Now, scan: 5 * time.Second,
+	return &LLDP{cfg: cfg, conf: *cfg.L2.LLDP, open: openLLDPConn, ifaces: lldpPorts(cfg), now: time.Now, scan: 5 * time.Second, fast: time.Second,
 		ports: map[string]*lldpPort{}, nbrs: map[lldpKey]*lldpNeighbor{}}
 }
 
@@ -140,8 +169,8 @@ func lldpSystemIfaces() []lldpIface {
 
 func (l *LLDP) portConf(name string) (tx, rx bool) {
 	tx, rx = true, true
-	if l.cfg.L2 != nil {
-		if p := l.cfg.L2.port(name); p != nil {
+	if l.config().L2 != nil {
+		if p := l.config().L2.port(name); p != nil {
 			tx, rx = !p.NoLLDPTx, !p.NoLLDPRx
 		}
 	}
@@ -151,13 +180,13 @@ func (l *LLDP) portConf(name string) (tx, rx bool) {
 // buildPDU is what we advertise on one port.
 func (l *LLDP) buildPDU(i lldpIface, ttl uint16) *LLDPDU {
 	d := &LLDPDU{ChassisSub: chassisSubMAC, ChassisID: l.chassis, PortSub: portSubIfName, PortID: []byte(i.Name), TTL: ttl,
-		SysName: orStr(l.cfg.Hostname, "bgprouter"), SysDesc: "bgprouter " + version, Caps: capRouter, CapsEnabled: capRouter, MgmtAddr: i.IPv4}
-	if l.cfg.L2 != nil {
-		if p := l.cfg.L2.port(i.Name); p != nil && (p.isSwitchport() || p.BridgeGroup != 0 || p.ChannelGroup != 0) {
+		SysName: orStr(l.config().Hostname, "bgprouter"), SysDesc: "bgprouter " + version, Caps: capRouter, CapsEnabled: capRouter, MgmtAddr: i.IPv4}
+	if l.config().L2 != nil {
+		if p := l.config().L2.port(i.Name); p != nil && (p.isSwitchport() || p.BridgeGroup != 0 || p.ChannelGroup != 0) {
 			d.Caps |= capBridge
 			d.CapsEnabled |= capBridge
 		}
-		for _, ic := range l.cfg.Interfaces {
+		for _, ic := range l.config().Interfaces {
 			if ic.Name == i.Name {
 				d.PortDesc = ic.Description
 			}
@@ -225,7 +254,7 @@ func (l *LLDP) reconcile() {
 			slog.Debug("lldp: cannot open interface", "proto", "lldp", "if", i.Name, "err", err)
 			continue
 		}
-		p := &lldpPort{iface: i, conn: conn, stop: make(chan struct{})}
+		p := &lldpPort{iface: i, conn: conn, stop: make(chan struct{}), kick: make(chan struct{}, 1)}
 		l.mu.Lock()
 		l.ports[i.Name] = p
 		l.mu.Unlock()
@@ -262,7 +291,14 @@ func (l *LLDP) txLoop(p *lldpPort) {
 		if tx, _ := l.portConf(p.iface.Name); !tx {
 			return
 		}
-		if err := p.conn.Send(l.buildPDU(p.iface, uint16(l.conf.holdtime())).Encode()); err == nil {
+		d := l.buildPDU(p.iface, uint16(l.conf.holdtime()))
+		l.mu.Lock()
+		med := p.med
+		l.mu.Unlock()
+		if med {
+			d.MED = medFor(l.config().L2.port(p.iface.Name))
+		}
+		if err := p.conn.Send(d.Encode()); err == nil {
 			l.mu.Lock()
 			p.tx++
 			l.mu.Unlock()
@@ -271,12 +307,22 @@ func (l *LLDP) txLoop(p *lldpPort) {
 	send()
 	t := time.NewTicker(time.Duration(l.conf.interval()) * time.Second)
 	defer t.Stop()
+	fast, left := time.NewTicker(l.fast), 0 // MED's fast start: a telephone waits for its VLAN
+	defer fast.Stop()
 	for {
 		select {
 		case <-p.stop:
 			return
 		case <-t.C:
 			send()
+		case <-p.kick:
+			send()
+			left = 2
+		case <-fast.C:
+			if left > 0 {
+				left--
+				send()
+			}
 		}
 	}
 }
@@ -326,6 +372,13 @@ func (l *LLDP) handle(p *lldpPort, pdu []byte) {
 		delete(l.nbrs, k)
 		return
 	}
+	if d.MED != nil && d.MED.Class != medClassNet && l.nbrs[k] == nil {
+		p.med = true
+		select {
+		case p.kick <- struct{}{}:
+		default:
+		}
+	}
 	now := l.now()
 	l.nbrs[k] = &lldpNeighbor{d: d, port: p.iface.Name, updated: now, expires: now.Add(time.Duration(d.TTL) * time.Second)}
 }
@@ -353,7 +406,7 @@ func (l *LLDP) Status() LLDPStatus {
 	for _, n := range l.nbrs {
 		d := n.d
 		nb := LLDPNeighbor{LocalPort: n.port, ChassisID: idString(d.ChassisSub, d.ChassisID, true), PortID: idString(d.PortSub, d.PortID, false),
-			PortDesc: d.PortDesc, SysName: d.SysName, SysDesc: d.SysDesc, Capabilities: capNames(d.Caps), TTL: int(d.TTL),
+			PortDesc: d.PortDesc, SysName: d.SysName, SysDesc: d.SysDesc, Capabilities: capNames(d.Caps), TTL: int(d.TTL), MED: d.MED,
 			HoldTime: int(n.expires.Sub(now).Round(time.Second) / time.Second)}
 		if d.MgmtAddr.IsValid() {
 			nb.MgmtAddr = d.MgmtAddr.String()

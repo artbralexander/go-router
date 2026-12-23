@@ -341,6 +341,7 @@ func monitoringVPPModes(c *Config, set func(name, why string)) {
 	sflowVPPModes(c, set) // sFlow data sources (sflow.go)
 	spanVPPModes(c, set)  // port mirroring (span.go)
 	stormVPPModes(c, set) // storm control (storm.go)
+	snapVPPModes(c, set)  // CDP and UDLD (snap.go)
 	if c.Flow == nil {
 		return
 	}
