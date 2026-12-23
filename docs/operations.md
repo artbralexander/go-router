@@ -994,6 +994,19 @@ IPv6 outside in a front-door VRF, BGP inside) and `stop` (daemon stopped, killed
 with a default route that would take the traffic out in clear). The router's outside link is
 recorded for the whole run: at the end the recording may hold nothing but IKE and ESP.
 
+```sh
+bash lab/ipsec/run.sh --vpn           # or: bash lab/test.sh ipsec-vpn
+```
+
+runs the second script, `vpn.sh`, with a hub, four spokes and two VPN clients around a
+recorded "Internet". Sections: `gre` (strongSwan, transport and tunnel mode, GRE sent in clear
+is refused), `dmvpn` (phases 1 to 3 in front-door and inside VRFs, a spoke behind a NAT, SAs
+between spokes come and go, routers killed and restarted), `dmvpn-nat` (two spokes behind
+one address), `frr` (FRR's nhrpd with strongSwan as a spoke), `revoke` (an HTTP server with
+the CA's list, OpenSSL's OCSP responder), `access` (strongSwan clients behind one NAT: EAP,
+certificates, addresses, spoofing, lockout, rekeying) and `radius` (FreeRADIUS: MSCHAPv2,
+EAP-TLS, Session-Timeout). No router may have sent GRE or an inner packet in clear.
+
 ## MPLS forwarding backends
 
 The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When it runs:
