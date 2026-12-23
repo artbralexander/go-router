@@ -478,3 +478,19 @@ func TestOSPF6DatabaseFilter(t *testing.T) {
 		t.Errorf("r1 has r2's LSA: %v; r2 has r1's: %v", got, leaked)
 	}
 }
+
+// Translation options for every family of a process were read and then dropped: they did not
+// make the area an NSSA. And a distribute-list for one interface or protocol is a line of its own.
+func TestOSPFOptionLinesStay(t *testing.T) {
+	for _, l := range []string{
+		"router ospfv3 1\n area 0.0.0.1 nssa translate type7 always\n",
+		"router ospf 1\n area 0.0.0.1 nssa translate type7 suppress-fa\n",
+		"ipv6 router ospf 1\n area 0.0.0.1 nssa translate type7 never\n",
+	} {
+		out := renderIOS(mustParse(t, "router-id 192.0.2.1\n"+l))
+		_, want, _ := strings.Cut(strings.TrimSpace(l), "\n")
+		if !strings.Contains(out, want+"\n") || !strings.Contains(out, " area 0.0.0.1 nssa\n") {
+			t.Errorf("%q is shown as\n%s", l, out)
+		}
+	}
+}

@@ -310,7 +310,9 @@ type nssaArea struct {
 	opts               **OSPFNSSAConf
 }
 
+// conf is the options of the area, which having them makes an NSSA, as on IOS.
 func (a nssaArea) conf() *OSPFNSSAConf {
+	*a.typ = "nssa"
 	if *a.opts == nil {
 		*a.opts = &OSPFNSSAConf{}
 	}

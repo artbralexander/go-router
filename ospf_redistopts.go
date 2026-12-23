@@ -197,7 +197,7 @@ func addOSPFRedistOptsGrammar(g map[string]*cliNode) {
 		var protos []*cliNode
 		for _, p := range redistProtos {
 			if p != m.self {
-				protos = append(protos, kw(p, "Routes redistributed from "+p).set(out))
+				protos = append(protos, kw(p, "Routes redistributed from "+p).set(out).key(5))
 			}
 		}
 		log := func(v string) func(b *iosB, t []string) error {
@@ -220,8 +220,8 @@ func addOSPFRedistOptsGrammar(g map[string]*cliNode) {
 				kw(word, "Filter prefixes with a prefix list",
 					param("WORD", "Name of a prefix list",
 						kw("in", "Filter the routes OSPF puts into the routing table",
-							interfaceParam("Only next hops over this interface").set(in)).set(in),
-						kw("out", "Filter the routes OSPF redistributes", protos...).set(out)))),
+							interfaceParam("Only next hops over this interface").set(in).key(5)).set(in).key(4),
+						kw("out", "Filter the routes OSPF redistributes", protos...).set(out).key(4)))),
 			kw("log-adjacency-changes", "Log changes in adjacency state",
 				kw("detail", "Log all state changes (default)").set(log(ospfLogDetail)).key(1)).negatable().set(log(ospfLogBrief)).key(1))
 	}
