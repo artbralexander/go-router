@@ -75,8 +75,8 @@ unchanged. The change that finishes a feature updates its row here.
 | PIM assert, prunes and override, IGMPv3 state table, live interfaces (state refresh belongs to dense mode, see below) | `ip pim` | testing |
 | Bootstrap router, Auto-RP, anycast RP (RFC 4610, NX-OS syntax: IOS XE uses MSDP) | `ip pim bsr-candidate`, `rp-candidate`, `send-rp-announce`, `send-rp-discovery`, `autorp listener`, `anycast-rp` | testing |
 | Multicast in VRFs | `ip multicast-routing vrf`, `ip pim vrf` | testing |
-| IPv6 multicast routing: PIM6 and MLD | `ipv6 multicast-routing` | building |
-| Static multicast routes, Register filter, static and joined groups, group limits | `ip mroute`, `ip pim accept-register`, `ip igmp static-group`, `join-group`, `limit` | wave 2 |
+| IPv6 multicast routing: PIM6 and MLD, embedded RP, in VRFs | `ipv6 multicast-routing`, `ipv6 pim`, `ipv6 mld` | testing |
+| Static multicast routes, Register filter, static and joined groups, group limits | `ip mroute`, `ip pim accept-register`, `ip igmp static-group`, `join-group`, `access-group`, `limit` | testing |
 | Dense mode with state refresh | `ip pim dense-mode` | no: obsolete |
 | MSDP | `ip msdp peer` | wave 2 |
 | Bidirectional PIM, IGMP proxy | `ip pim bidir-enable` | wave 2 |

@@ -111,6 +111,7 @@ s_bsr6() {
 	triangle6
 	extra[r2]="ipv6 pim bsr candidate bsr $(R6 r2) priority 100"
 	extra[r3]="ipv6 pim bsr candidate rp $(R6 r3) group-list ff1e::/16"
+	lines[r3.rcv]=" ipv6 mld join-group ff1e::44"
 	tri6_start frr go go
 	wait_for 100 "r1 (frr) follows the BSR" has r1 "$(R6 r2)" show ipv6 pim bsr
 	wait_for 130 "r1 (frr) has the RP" has r1 "$(R6 r3)" show ipv6 pim rp-info
@@ -118,6 +119,9 @@ s_bsr6() {
 	join hr eth0 ff1e::5; local r=$rx; send hs eth0 ff1e::5
 	wait_for 30 "the stream arrives" more hr-ff1e::5
 	once "each packet once" hr eth0 ff1e::5
+	check "join-group: the router is a member" sh -c 'ip -n r3 -6 maddr show dev rcv | grep -q ff1e::44'
+	leave $tx; send hs eth0 ff1e::44
+	wait_for 30 "and the group is on the link" bash -c "$(declare -f wire val); [ \$(val \"\$(wire hr eth0 ff1e::44 1)\" packets) -ge 10 ]"
 	evidence6 r1 r2 r3
 	leave $r; leave $tx; teardown
 }

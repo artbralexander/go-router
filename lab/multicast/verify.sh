@@ -4,7 +4,7 @@
 #
 # Run from the repo root in Git Bash, in your private Docker daemon, after the lab image is
 # built (docker compose build gorouter):  bash lab/multicast/verify.sh [SCENARIO...]
-#   scenarios: rp bsr hash autorp anycast assert vrf rp6 bsr6 embedded6 vrf6 (default: all)
+#   scenarios: rp bsr hash autorp anycast assert vrf groups rp6 bsr6 embedded6 vrf6 (default: all)
 # KEEP=1 leaves the container for debugging. BGPROUTER_BIN: test this Linux binary instead of
 # the one in the lab image.
 set -u

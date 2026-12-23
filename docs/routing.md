@@ -1176,9 +1176,34 @@ and `ip pim sparse-mode` on each interface. Off by default.
 - **RPF:** the IPv4 multicast BGP table (SAFI 2) is consulted first (default table only),
   then the unicast RIB. Among equal-cost paths the first one with a PIM neighbor is used.
 - **Not implemented:** bidirectional PIM (its ranges in bootstrap messages are ignored),
-  MSDP, dense mode and with it state refresh, join suppression (every router sends its own
-  periodic Joins, which RFC 7761 allows), `ip mroute`, `ip pim accept-register`,
-  `ip igmp join-group` and `static-group`, and IPv6 (PIM6/MLD).
+  MSDP, dense mode and with it state refresh, and join suppression (every router sends its own
+  periodic Joins, which RFC 7761 allows).
+
+### Groups without hosts, limits and filters
+
+- **`ip igmp static-group G [source S]`** forwards the group onto the interface as if a host
+  had asked; use it for receivers that do not speak IGMP. Only the DR of the link pulls the
+  stream. **`ip igmp join-group`** does the same and also makes the router itself a member, so
+  that its kernel answers pings to the group and reports the membership to snooping
+  switches. The packets then reach the CPU: prefer `static-group` for real streams.
+- **`ip igmp access-group ACL`** decides what hosts may join. A standard list names groups; an
+  extended one also the sources (`permit ip host SOURCE GROUP WILDCARD`); an IGMPv2 join counts
+  as source 0.0.0.0. Static and joined groups are not filtered. As on IOS, a list that does
+  not exist permits everything.
+- **`ip igmp limit N [except ACL]`** on an interface, and globally for the instance, caps the
+  memberships of hosts: a group, or each source of an SSM group, is one. What is there stays,
+  what comes later is refused until one goes. Groups of the `except` list are neither counted
+  nor refused. `show ip igmp interface` has the count and the refusals.
+- **`ip pim accept-register list ACL`** on the RP: an extended list of (source, group) that may
+  register. A refused source gets a Register-Stop and its packets are dropped; a changed list
+  applies to running sources at once. It filters Registers only: a source on a link of the RP
+  itself never registers.
+- **`ip mroute SOURCE MASK {NEIGHBOR | INTERFACE} [DISTANCE]`** sets where multicast from these
+  sources is expected (RPF), and so which way the Joins go, without touching unicast routing.
+  It also applies to the address of an RP. The longest prefix wins among static lines, and a
+  static route wins over multicast BGP and unicast routes while its distance (default 0) is not
+  higher than theirs. A line whose interface is down is passed over. Sources on a connected
+  link always use that link. `show ip rpf ADDRESS` tells which route decides.
 
 ### How a group gets its RP
 
@@ -1253,6 +1278,35 @@ Show commands: `show ip pim [vrf NAME] neighbor | interface | rp [mapping] | rp-
 bsr-router | assert`, `show ip mroute [vrf NAME] [GROUP [SOURCE] | count]`,
 `show ip igmp [vrf NAME] groups [detail] | interface`. The flags of `show ip mroute` are
 those of IOS. `lab/multicast` runs all of this with real streams against FRR's pimd.
+
+### IPv6 multicast: PIM and MLD
+
+`ipv6 multicast-routing` starts PIM sparse mode for IPv6 and MLDv2 (with MLDv1 hosts) on every
+interface that has an IPv6 address, except loopbacks; `ipv6 multicast-routing vrf NAME` does it
+for a VRF, with an instance of its own. Off by default. It is the same engine as for IPv4:
+trees, asserts, registers, the DR, the bootstrap router, anycast RP, groups without hosts,
+limits and filters behave as described above. What differs:
+
+- PIM neighbors are link-local addresses. A router's hello lists its other addresses, so a
+  unicast next hop that is a global address is matched to its neighbor.
+- **Source-specific groups** are ff3x::/32; there is no command to change the range.
+- **Embedded RP** (RFC 3956): a group of ff70::/12 carries its RP in the address
+  (`ff7e:140:2001:db8::1` means the RP `2001:db8::1`), so no router needs configuration for it.
+  On by default as on IOS. It wins over other RPs, except a static one for a range inside
+  ff70::/12. The RP itself must have its address as `ipv6 pim rp-address`, or it does not act as
+  RP. `no ipv6 pim rp embedded` turns it off, on every router of the domain.
+- Candidates name an address of the router instead of an interface:
+  `ipv6 pim bsr candidate bsr ADDRESS`, `ipv6 pim bsr candidate rp ADDRESS`.
+- Auto-RP does not exist for IPv6. There is no static multicast route for IPv6 (IOS:
+  `ipv6 route ... multicast`), and Joins are always sent every 60 s.
+
+FRR's `pim6d` 10.2.1 interoperates as first hop, last hop and RP; the lab runs the bootstrap
+router and embedded RPs on bgprouter. The kernel needs `CONFIG_IPV6_MROUTE`, and
+`CONFIG_IPV6_MROUTE_MULTIPLE_TABLES` for VRFs.
+
+Show commands: `show ipv6 pim [vrf NAME] neighbor | interface | group-map [GROUP] |
+bsr election | bsr rp-cache | assert`, `show ipv6 mroute [vrf NAME] [GROUP [SOURCE] | count]`,
+`show ipv6 mld [vrf NAME] groups [detail] | interface`, `show ipv6 rpf [vrf NAME] ADDRESS`.
 
 ### BFD startup for BGP
 

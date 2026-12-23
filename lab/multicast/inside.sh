@@ -87,7 +87,7 @@ nbrs() { [ "$(sh_ "$1" show ip pim neighbor | grep -cE '10\.[0-9]+\.[0-9]+\.[0-9
 stop() { ip netns pids "$1" | xargs -r kill "-$2" 2>/dev/null; }
 
 # ---- streams
-send() { ip netns exec "$1" python3 /mc.py send "$3" "$2" "${4:-s}" "${5:-20}" & tx=$!; } # NODE IF GROUP [LABEL]
+send() { ip netns exec "$1" python3 /mc.py send "$3" "$2" "${4:-s}" "${5:-20}" ${6:-} & tx=$!; } # NODE IF GROUP [LABEL [RATE [SOURCE]]]
 join() { ip netns exec "$1" python3 /mc.py recv "/tmp/rx-$1-$3${5:-}" "$3" "$2" ${4:-} & rx=$!; } # NODE IF GROUP [SOURCE [TAG]]
 leave() { kill "$1" 2>/dev/null; wait "$1" 2>/dev/null; }
 got() { wc -l <"/tmp/rx-$1" 2>/dev/null || echo 0; }
@@ -423,9 +423,61 @@ ip pim vrf red rp-address 10.12.0.1 239.2.0.0/16"
 	teardown
 }
 
+# Groups without hosts, groups hosts may not have, sources that may not register, and a static
+# multicast route, on r2 (the RP) and r3; the first hop is FRR.
+s_groups() {
+	section "static and joined groups, limits, accept-register, ip mroute: r1 frr, r2 (RP) and r3 go"
+	triangle
+	ip -n hs addr add 10.1.0.66/24 dev eth0
+	extra[r1]=" rp 10.255.0.2"
+	extra[r2]="ip pim rp-address 10.255.0.2
+ip access-list extended REG
+ deny ip host 10.1.0.66 any
+ permit ip any any
+ip pim accept-register list REG"
+	extra[r3]="ip pim rp-address 10.255.0.2
+ip access-list standard GRP
+ deny 239.66.0.0 0.0.255.255
+ permit 239.0.0.0 0.255.255.255
+ permit 232.0.0.0 0.255.255.255
+ip mroute 10.1.0.0 255.255.255.0 10.23.0.2"
+	lines[r3.rcv]=" ip igmp static-group 239.3.3.3
+ ip igmp static-group 232.3.3.3 source 10.1.0.100
+ ip igmp join-group 239.4.4.4
+ ip igmp access-group GRP
+ ip igmp limit 3"
+	tri_start frr go go
+	local g pids=()
+	for g in 239.3.3.3 232.3.3.3 239.4.4.4 239.66.1.1; do send hs eth0 $g s 20 10.1.0.100; pids+=($tx); done
+	for g in 239.3.3.3 232.3.3.3 239.4.4.4; do
+		wait_for 30 "$g is on the link without a host asking" bash -c "$(declare -f wire val); [ \$(val \"\$(wire hr eth0 $g 1)\" packets) -ge 10 ]"
+		once "$g: each packet once" hr eth0 $g
+	done
+	check "the router itself is a member of the joined group" sh -c 'ip -n r3 maddr show dev rcv | grep -q 239.4.4.4'
+	check "and not of the static one" sh -c '! ip -n r3 maddr show dev rcv | grep -q 239.3.3.3'
+	check "show ip rpf names the static route" has r3 "static mroute" show ip rpf 10.1.0.100
+	once "the static multicast route leads the stream over r2" r3 l23 232.3.3.3
+	never "and not over the direct link" r3 l13 232.3.3.3
+	join hr eth0 239.66.1.1; pids+=($rx); sleep 5
+	never "a group the access list denies" hr eth0 239.66.1.1
+	for g in 1 2 3; do join hr eth0 239.7.7.$g; pids+=($rx); done
+	wait_for 10 "three groups are within the limit" has r3 "rcv .* 3/3 " show ip igmp interface
+	join hr eth0 239.7.7.4; pids+=($rx); sleep 2
+	check "the fourth is refused" bash -c "! BGPROUTER_API=/run/bgp-r3/api.sock bgprouter cli -c 'show ip igmp groups' | grep -q 239.7.7.4"
+	send hs eth0 239.7.7.1 good 20 10.1.0.100; pids+=($tx)
+	send hs eth0 239.7.7.1 bad 20 10.1.0.66; pids+=($tx)
+	wait_for 30 "a source that may register arrives" more hr-239.7.7.1
+	sleep 5
+	g=$(python3 /mc.py report /tmp/rx-hr-239.7.7.1)
+	if grep -q "from=10.1.0.100:good$" <<<"$g"; then ok "the refused one does not ($g)"; else bad "the refused one does not" "$g"; fi
+	evidence r1 r2 r3
+	for g in "${pids[@]}"; do leave $g; done
+	teardown
+}
+
 # shellcheck source=/dev/null
 . /v6.sh
-[ $# -gt 0 ] || set -- rp bsr hash autorp anycast assert vrf rp6 bsr6 embedded6 vrf6
+[ $# -gt 0 ] || set -- rp bsr hash autorp anycast assert vrf groups rp6 bsr6 embedded6 vrf6
 for x in "$@"; do "s_$x"; done
 echo "passed: $pass  failed: $fail"
 [ $fail = 0 ]

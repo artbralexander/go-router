@@ -171,9 +171,28 @@ from the `linux` shell:
 | `show ip mroute A.B.C.D` | The entries of one group (or source) |
 | `show ip mroute A.B.C.D A.B.C.D` | One group and source, in either order |
 | `show ip mroute count` | Packets forwarded per source and group |
+| `show ip mroute static` | The `ip mroute` lines, and whether each is usable |
+| `show ip rpf A.B.C.D` | Where multicast from an address is expected: interface, neighbor, and the route that decides (static, multicast BGP, unicast); `show ip rpf vrf NAME A.B.C.D` |
 | `show ip igmp groups` | IGMP group membership |
 | `show ip igmp groups detail` | With sources, blocked sources and timers |
-| `show ip igmp interface` | IGMP interface information |
+| `show ip igmp interface` | IGMP interface information, with the memberships against the limit and how many were refused |
+| `show ipv6 pim neighbor` | IPv6 PIM neighbors. `show ipv6 pim`, `mroute`, `mld` and `rpf` take `vrf NAME` after that word |
+| `show ipv6 pim neighbor WORD` | Neighbors on one interface |
+| `show ipv6 pim interface` | IPv6 PIM interfaces, and those that do not run, with the reason |
+| `show ipv6 pim interface WORD` | One interface |
+| `show ipv6 pim group-map` | Group ranges with their RPs: static, bootstrap, embedded |
+| `show ipv6 pim group-map X:X::X` | The RP used for one group |
+| `show ipv6 pim bsr election` | The bootstrap router and this router's candidate roles |
+| `show ipv6 pim bsr rp-cache` | The candidate RPs known from the bootstrap router |
+| `show ipv6 pim assert` | Assert winners and losers per interface |
+| `show ipv6 mroute` | IPv6 multicast routing table |
+| `show ipv6 mroute X:X::X` | The entries of one group (or source) |
+| `show ipv6 mroute X:X::X X:X::X` | One group and source |
+| `show ipv6 mroute count` | Packets forwarded per source and group |
+| `show ipv6 mld groups` | MLD group membership |
+| `show ipv6 mld groups detail` | With sources, blocked sources and timers |
+| `show ipv6 mld interface` | MLD interface information, limits and refusals |
+| `show ipv6 rpf X:X::X` | Where multicast from an address is expected |
 | `show ip arp` | IP ARP table of the default VRF: address, MAC, kernel state (`PERMANENT` for `arp` entries, `REACHABLE`, `STALE`, `FAILED`, ...) and interface. `show ip arp vrf NAME` for a VRF |
 | `show ip arp WORD` | Only this interface |
 | `show ip route` | IP routing table. The letters are explained above the routes; `L` is the router's own address in another VRF ([vrf-vpn.md](vrf-vpn.md#the-routers-own-addresses)) |
@@ -1110,6 +1129,10 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/evpn/es` | EVPN Ethernet segments, elections and next hop groups |
 | `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
 | `/api/pim` | PIM neighbors, RPs, bootstrap router, asserts, IGMP groups and multicast routes; `?vrf=NAME` for a VRF's instance (404 when PIM is off there) |
+| `/api/pim/rpf` | `?address=A[&vrf=NAME]`: interface, neighbor and route used for RPF toward an address |
+| `/api/pim6` | As `/api/pim`, for IPv6 (PIM and MLD) |
+| `/api/pim6/rp-hash` | As `/api/pim/rp-hash`, for IPv6; the source can also be `embedded` |
+| `/api/pim6/rpf` | As `/api/pim/rpf`, for IPv6 |
 | `/api/pim/rp-hash` | `?group=G[&vrf=NAME]`: the RP used for a group and its source (`static`, `auto-rp`, `bootstrap`) |
 | `/api/dhcp/leases` | DHCPv4 leases (404 without a DHCP server). The DNS service reads the active ones with a host name |
 | `/api/dhcp/pools` | DHCPv4 pools and their utilisation |
