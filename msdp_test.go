@@ -308,3 +308,23 @@ func TestMSDPCodec(t *testing.T) {
 		t.Error("a bad length is accepted")
 	}
 }
+
+// Under "input-policy drop" the protocols still work.
+func TestMulticastFirewallAllows(t *testing.T) {
+	c, err := parseIOS("router-id 1.1.1.1\nip multicast-routing\nipv6 multicast-routing\nip msdp peer 192.0.2.2\nip msdp peer 192.0.2.3\nip msdp shutdown 192.0.2.3\n" +
+		"interface eth0\n ip address 10.0.0.1 255.255.255.0\n ipv6 address 2001:db8::1/64\n ip pim sparse-mode\nend\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &allowList{c: c, seen: map[string]bool{}}
+	a.protocols()
+	out := strings.Join(a.lines, "\n")
+	for _, w := range []string{"l4proto { 2, 103 }", "nfproto ipv6 meta l4proto 103", "icmpv6 type { 130, 131, 132, 143 }", "ip saddr 192.0.2.2/32 tcp dport 639"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("no rule %q in\n%s", w, out)
+		}
+	}
+	if strings.Contains(out, "192.0.2.3") {
+		t.Error("a peer that is shut down is let in")
+	}
+}
