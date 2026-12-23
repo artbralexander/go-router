@@ -61,7 +61,8 @@ type metricsInput struct {
 	VPPPorts   map[string]bool
 	BGP        map[string][]BGPNeighborStatus // by VRF ("default" for the global table)
 	OSPF       []OSPFNeighborStatus
-	OSPF6      []OSPFNeighborStatus
+	OSPF6      []OSPF6NeighborStatus
+	OSPF6v4    []OSPF6NeighborStatus // OSPFv3's IPv4 address family
 	ISIS       []ISISAdjStatus
 	Routes     map[string]map[string]int // VRF -> protocol -> selected routes
 	CTCount    int
@@ -123,15 +124,19 @@ func renderMetrics(in metricsInput) string {
 			}
 		}
 	}
-	for _, x := range []struct {
-		ver string
-		ns  []OSPFNeighborStatus
-	}{{"2", in.OSPF}, {"3", in.OSPF6}} {
-		for _, n := range x.ns {
-			l := []string{"version", x.ver, "neighbor", n.RouterID, "interface", n.Interface}
-			p.m("bgprouter_ospf_neighbor_full", "gauge", "1 if the OSPF adjacency is full", b2f(ospfStateNum(n.State) == 8), l...)
-			p.m("bgprouter_ospf_neighbor_state", "gauge", "OSPF neighbor state: 1 down to 8 full", float64(ospfStateNum(n.State)), l...)
-		}
+	ospf := func(ver string, n OSPFNeighborStatus, extra ...string) {
+		l := append([]string{"version", ver, "neighbor", n.RouterID, "interface", n.Interface}, extra...)
+		p.m("bgprouter_ospf_neighbor_full", "gauge", "1 if the OSPF adjacency is full", b2f(ospfStateNum(n.State) == 8), l...)
+		p.m("bgprouter_ospf_neighbor_state", "gauge", "OSPF neighbor state: 1 down to 8 full", float64(ospfStateNum(n.State)), l...)
+	}
+	for _, n := range in.OSPF {
+		ospf("2", n)
+	}
+	for _, n := range in.OSPF6 {
+		ospf("3", n.OSPFNeighborStatus)
+	}
+	for _, n := range in.OSPF6v4 {
+		ospf("3", n.OSPFNeighborStatus, "address_family", "ipv4")
 	}
 	for _, a := range in.ISIS {
 		p.m("bgprouter_isis_adjacency_up", "gauge", "1 if the IS-IS adjacency is up", b2f(strings.EqualFold(a.State, "up")),
@@ -257,6 +262,9 @@ func (r *Router) metricsInput() metricsInput {
 	}
 	if r.ospf6 != nil {
 		in.OSPF6 = r.ospf6.Status().Neighbors
+	}
+	if r.ospf6v4 != nil {
+		in.OSPF6v4 = r.ospf6v4.Status().Neighbors
 	}
 	if r.isis != nil {
 		in.ISIS = r.isis.Status().Adjacency

@@ -36,7 +36,7 @@ unchanged. The change that finishes a feature updates its row here.
 | Configuration sync between the routers of an HA pair | ha-config-sync | done |
 | BGP roles (RFC 9234), ASPA, RTR version 2 | aspa | done |
 | EVPN multihoming (ESI, types 1 and 4) | evpn-mh | done |
-| OSPFv3 address families (RFC 5838, `router ospfv3`) | ospf6-af | testing |
+| OSPFv3 address families (RFC 5838, `router ospfv3`) | ospf6-af | merging (batch 11) |
 | OSPFv2 and OSPFv3 sham links, domain ID, DN bit | ospf-sham | testing |
 | IPsec with IKEv2, `tunnel mode ipsec`, certificates | ipsec | done |
 | ACME certificates (`enrollment protocol acme`) | acme | done |

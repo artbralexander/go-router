@@ -291,7 +291,7 @@ func (k *chCollector) igp(s *chSnapshot, c *Config) {
 		}
 		s.Conds = append(s.Conds, chIGPConds(proto, vrf, as)...)
 	}
-	inst := func(vrf string, o *OSPF, o6 *OSPF6, i *ISIS) {
+	inst := func(vrf string, o *OSPF, o6, o6v4 *OSPF6, i *ISIS) {
 		if o != nil {
 			ifs, as := o.adjStates()
 			add("OSPF", vrf, ifs, as)
@@ -300,15 +300,19 @@ func (k *chCollector) igp(s *chSnapshot, c *Config) {
 			ifs, as := o6.adjStates()
 			add("OSPFv3", vrf, ifs, as)
 		}
+		if o6v4 != nil { // its adjacencies are apart from the IPv6 ones (ospf6_af.go)
+			ifs, as := o6v4.adjStates()
+			add("OSPFv3-IPv4", vrf, ifs, as)
+		}
 		if i != nil {
 			ifs, as := i.adjStates()
 			add("IS-IS", vrf, ifs, as)
 		}
 	}
-	inst("", k.r.ospf, k.r.ospf6, k.r.isis)
+	inst("", k.r.ospf, k.r.ospf6, k.r.ospf6v4, k.r.isis)
 	for vrf, h := range k.r.vrfIGPs {
 		if h != nil {
-			inst(vrf, h.ospf, h.ospf6, h.isis)
+			inst(vrf, h.ospf, h.ospf6, h.ospf6v4, h.isis)
 		}
 	}
 }

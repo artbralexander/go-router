@@ -262,9 +262,9 @@ func writeIPProtocols(c *cliCtx, cfg *Config) error {
 				fmt.Fprintf(out, "  Redistributing: %s\n", strings.Join(o.Redistribute, ", "))
 			}
 		}
-		if o := in.OSPF6; o != nil {
+		for _, o := range in.ospf6s() {
 			any = true
-			fmt.Fprintf(out, "Routing Protocol is \"ospfv3 %s\"%s\n  Router ID %s\n", in.ospfProc(o.Process), vrfNote(in.VRF), orStr(o.RouterID, cfg.RouterID))
+			fmt.Fprintf(out, "Routing Protocol is \"ospfv3 %s\"%s\n  Address family %s unicast\n  Router ID %s\n", ospf6Proc(o), vrfNote(in.VRF), familyWord(o.v4), orStr(o.RouterID, cfg.RouterID))
 			var ifs []string
 			for _, i := range o.Interfaces {
 				ifs = append(ifs, i.Name)

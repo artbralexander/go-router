@@ -96,8 +96,9 @@ Classes:
 | BGP router ID, local AS, listen address, confederation, cluster ID, dampening, listen ranges, graceful restart, default local preference, `neighbor all activate` (mDNS) | 3 | The default instance; VRF BGP, EVPN, the mesh and mDNS follow it |
 | OSPF, OSPFv3 cost, priority, timers, BFD, redistribution, `maximum-paths`; OSPFv2 authentication and keys, area ranges, NSSA options, area authentication, virtual links, `summary-address` | 1 | LSAs are re-originated and SPF runs; adjacencies stay. A hello or dead interval or a key that no longer matches the neighbor drops it when the dead interval ends, as anywhere. |
 | OSPF, OSPFv3 interface added or removed | 1 | Other adjacencies stay |
-| OSPF, OSPFv3 interface area, network type, passive; OSPFv3 authentication | 2 | Adjacencies on that interface |
-| OSPF area type (normal, stub, NSSA), OSPFv3 areas, default area, router ID, instance ID | 3 | |
+| OSPF, OSPFv3 interface area, network type, passive; OSPFv3 authentication and instance ID | 2 | Adjacencies on that interface |
+| `router ospfv3`: one address family added, removed or changed | as the lines above, for that family | The other family's adjacencies and routes stay |
+| OSPF area type (normal, stub, NSSA), OSPFv3 areas, default area, router ID | 3 | |
 | IS-IS metric, priority, hello and CSNP timers, BFD, redistribution, default originate, overload, maximum paths | 1 | LSPs are re-originated and SPF runs; adjacencies stay |
 | IS-IS interface added or removed | 1 | Other adjacencies stay |
 | IS-IS circuit type, network type, passive, authentication | 2 | That circuit |

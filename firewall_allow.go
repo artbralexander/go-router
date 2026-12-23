@@ -152,7 +152,7 @@ func (a *allowList) bfd() {
 		if o := in.OSPF; o != nil {
 			dynamic = dynamic || slices.ContainsFunc(o.Interfaces, func(i OSPFIfaceConf) bool { return i.BFD })
 		}
-		if o := in.OSPF6; o != nil {
+		for _, o := range in.ospf6s() {
 			dynamic = dynamic || slices.ContainsFunc(o.Interfaces, func(i OSPF6IfaceConf) bool { return i.BFD })
 		}
 		if s := in.ISIS; s != nil {
@@ -175,7 +175,7 @@ func (a *allowList) protocols() {
 				}
 			}
 		}
-		if o := in.OSPF6; o != nil {
+		for _, o := range in.ospf6s() {
 			for _, i := range o.Interfaces {
 				ospf6 = append(ospf6, i.Name)
 			}

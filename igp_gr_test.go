@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -128,6 +129,94 @@ func TestIGPGRSweep(t *testing.T) {
 	}
 	if swept, _ := s.run(); swept != 1 {
 		t.Error("a second run deletes nothing more")
+	}
+}
+
+// OSPFv2's and OSPFv3's IPv4 routes have the same protocol number in the kernel: with
+// both restarting, the first to finish must not sweep the other's.
+func TestIGPGRSweepShared(t *testing.T) {
+	a, b := netip.MustParsePrefix("10.1.0.0/24"), netip.MustParsePrefix("10.2.0.0/24")
+	var deleted []netip.Prefix
+	s := newIGPSweep("ospf", []grKey{{rtTableMain, a}, {rtTableMain, b}}, func(k grKey) error {
+		deleted = append(deleted, k.Prefix)
+		return nil
+	})
+	s.users++
+	if swept, _ := s.run(); swept != 0 || len(deleted) != 0 || s.pending() != 2 {
+		t.Fatalf("the first swept %v", deleted)
+	}
+	igpNoteWrite(rtTableMain, a) // the second is back
+	if swept, _ := s.run(); swept != 1 || len(deleted) != 1 || deleted[0] != b {
+		t.Fatalf("the last swept %v", deleted)
+	}
+}
+
+// Routes kept for a graceful restart must not stay when the protocol or address family was
+// removed from the configuration while the router was down, or when it starts too late.
+func TestIGPGRSweepsWhatIsNoLongerConfigured(t *testing.T) {
+	const v2, v6, v4 = "router ospf 1\n", "ipv6 router ospf 1\n", "router ospfv3 1\n address-family ipv4 unicast\n"
+	r4, r6 := netip.MustParsePrefix("10.1.0.0/24"), netip.MustParsePrefix("2001:db8:1::/64")
+	now := time.Now()
+	for name, tc := range map[string]struct {
+		marks   map[string]time.Time // when each protocol stopped
+		config  string
+		at      []netip.Prefix // deleted when startup is finished
+		running []string       // instances that go on restarting
+		after   []netip.Prefix // deleted once those are done too
+	}{
+		"ipv4 family removed":              {map[string]time.Time{ospf6IPv4: now}, v6, []netip.Prefix{r4}, nil, []netip.Prefix{r4}},
+		"ipv4 family removed, ospfv2 back": {map[string]time.Time{"ospf": now, ospf6IPv4: now}, v2, nil, []string{"ospf"}, []netip.Prefix{r4}},
+		"ospfv2 removed, ipv4 family back": {map[string]time.Time{"ospf": now, ospf6IPv4: now}, v4, nil, []string{ospf6IPv4}, []netip.Prefix{r4}},
+		"both removed":                     {map[string]time.Time{"ospf": now, ospf6IPv4: now}, "", []netip.Prefix{r4}, nil, []netip.Prefix{r4}},
+		"ipv6 family removed":              {map[string]time.Time{"ospf6": now, ospf6IPv4: now}, v4, []netip.Prefix{r6}, []string{ospf6IPv4}, []netip.Prefix{r6, r4}},
+		"nothing removed":                  {map[string]time.Time{ospf6IPv4: now}, v4, nil, []string{ospf6IPv4}, []netip.Prefix{r4}},
+		"too late":                         {map[string]time.Time{"ospf": now.Add(-time.Hour), ospf6IPv4: now.Add(-time.Hour)}, v2 + v4, []netip.Prefix{r4}, nil, []netip.Prefix{r4}},
+		"one too late":                     {map[string]time.Time{"ospf": now.Add(-time.Hour), ospf6IPv4: now}, v2 + v4, nil, []string{ospf6IPv4}, []netip.Prefix{r4}},
+		"no marker":                        {nil, "", nil, nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := filepath.Join(t.TempDir(), "api.sock")
+			for proto, at := range tc.marks {
+				if err := igpGRWriteMarker(api, proto, time.Minute, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c, err := parseIOS("router-id 1.1.1.1\n" + tc.config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var gone []netip.Prefix
+			igpGRPrepare(api, func(proto string) ([]grKey, error) {
+				if proto == "ospf6" {
+					return []grKey{{rtTableMain, r6}}, nil
+				}
+				return []grKey{{rtTableMain, r4}}, nil
+			}, func(string) func(grKey) error {
+				return func(k grKey) error { gone = append(gone, k.Prefix); return nil }
+			})
+			var boots []*igpBoot // what the instances that start take
+			for _, proto := range tc.running {
+				b := igpGRTakeBoot(proto)
+				if b == nil {
+					t.Fatalf("no restart for %s", proto)
+				}
+				boots = append(boots, b)
+			}
+			igpGRRelease(c)
+			if !slices.Equal(gone, tc.at) {
+				t.Fatalf("after startup %v are gone, want %v", gone, tc.at)
+			}
+			for _, b := range boots {
+				b.sweep.run()
+			}
+			if !slices.Equal(gone, tc.after) {
+				t.Fatalf("in the end %v are gone, want %v", gone, tc.after)
+			}
+			if igpBootsMu.Lock(); len(igpBoots) != 0 {
+				t.Errorf("left over: %v", igpBoots)
+			}
+			igpBootsMu.Unlock()
+		})
 	}
 }
 

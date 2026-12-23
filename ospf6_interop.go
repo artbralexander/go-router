@@ -79,7 +79,7 @@ func (o *OSPF6) routers6(a *ospf6Area) map[uint32]*router6 {
 			}
 			r.links = append(r.links, links...)
 		}
-		if r.opts&ospf6OptV6 != 0 { // a router without the V6-bit is not part of IPv6 routing
+		if o.v4 || r.opts&ospf6OptV6 != 0 { // a router without the V6-bit is not part of IPv6 routing
 			out[rid] = r
 		}
 	}

@@ -551,6 +551,22 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ipv6 ospf vrf WORD` | The OSPFv3 instance of a VRF, with the subcommands of `show ipv6 ospf` |
 | `clear ip ospf [vrf WORD] process` | Starts the OSPF process over: it withdraws its LSAs, drops every neighbor and its database, and the adjacencies form again. OSPF routes are gone meanwhile |
 | `clear ip ospf [vrf WORD] neighbor [A.B.C.D]` | Drops all neighbors, or one (router ID or address); the adjacency forms again from the next hello |
+| `show ospfv3` | Every OSPFv3 instance of the default table, IPv4 and IPv6 ([address families](routing.md#ospfv3-address-families)), those of `ipv6 router ospf` included |
+| `show ospfv3 neighbor` | Neighbors, one table per instance under `OSPFv3 1 address-family ipv4 (router-id A.B.C.D)` |
+| `show ospfv3 neighbor WORD` | Those on an interface |
+| `show ospfv3 neighbor detail` | With area, link-local address and the next hop of the routes through each |
+| `show ospfv3 neighbor WORD detail` | The same on an interface |
+| `show ospfv3 interface` | Interfaces: link-local address, area, process and instance ID, network type, cost, state, DR, timers |
+| `show ospfv3 interface WORD` | One interface |
+| `show ospfv3 interface brief` | One line per interface, `Nbrs F/C`: full and all neighbors |
+| `show ospfv3 database` | Database summary by LSA type and area; IPv4 prefixes in an IPv4 instance |
+| `show ip route ospfv3` | The IPv4 routes of OSPFv3 |
+
+`show ospfv3` narrows with `[N] [ipv4\|ipv6] [vrf NAME\|*]` before the subcommand, as on
+IOS: `show ospfv3 1 ipv4 vrf * neighbor`. `clear ospfv3 [N] [ipv4\|ipv6] [vrf NAME\|*]
+process\|force-spf\|redistribution` starts the instances over (every adjacency forms
+again), runs SPF now, or reads the redistributed routes again (`POST
+/api/ospfv3/clear?what=WORD`, with `process`, `af` and `vrf`).
 
 `show ip ospf` and `show ipv6 ospf` add `Originating a default route` while
 `default-information originate` advertises one, and both add `Originating
@@ -1037,7 +1053,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ospf/database` | LSAs with their contents: `?type=router` (the keywords of `show ip ospf database`), `&id=`, `&adv=`, `&self=1`, `&vrf=` |
 | `/api/ospf/border-routers` | Routes to border routers, `?vrf=` |
 | `/api/ospf/clear` | `POST ?what=process` or `?what=neighbor[&neighbor=A.B.C.D]`, `&vrf=`: `clear ip ospf` |
-| `/api/ospf6` | OSPFv3 state; `?vrf=NAME` as for `/api/ospf` |
+| `/api/ospf6` | OSPFv3 state, IPv6 family; `?vrf=NAME` as for `/api/ospf` |
+| `/api/ospfv3` | A list of OSPFv3 instances, each as `/api/ospf6` with `vrf`, `process` and `address_family`: `?process=N`, `?af=ipv4\|ipv6`, `?vrf=NAME` (`*` for all; default the default table). 404 when none matches |
+| `/api/ospfv3/clear` | `POST` with `?what=process\|force-spf\|redistribution` and the same filters: `clear ospfv3` |
 | `/api/isis` | IS-IS adjacencies, database, topology; `?vrf=NAME` as for `/api/ospf` |
 | `/api/bfd` | BFD sessions and counters |
 | `/api/ip-sla` | `ip sla` operations: type, target, VRF, state (`pending`, `active`, `finished`), latest RTT, return code and error, successes, failures, `life_left` (-1 forever), and of the last operation `latest` (jitter, loss, one-way delay, MOS) and `path` |

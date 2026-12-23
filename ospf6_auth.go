@@ -28,10 +28,46 @@ type OSPF6Auth struct {
 	Algorithm string `json:"algorithm"` // hmac-sha-1, hmac-sha-256, hmac-sha-384, hmac-sha-512
 	KeyID     int    `json:"key_id"`    // security association id, 1-65535
 	Key       string `json:"key"`
+	// KeyChain names a key chain to use instead ("authentication key-chain NAME").
+	KeyChain string `json:"key_chain,omitempty"`
+}
+
+// sendKey is the key to sign with now, nil when the key chain has none; acceptKey is the
+// one that key id (security association ID) of a received packet names.
+func (a *OSPF6Auth) sendKey(now time.Time) *OSPF6Auth {
+	if a.KeyChain == "" {
+		return a
+	}
+	c, _ := lookupKeyChain(a.KeyChain)
+	k, ok := c.sendKey(now)
+	return ospf6ChainKey(k, ok)
+}
+
+func (a *OSPF6Auth) acceptKey(id int, now time.Time) *OSPF6Auth {
+	if a.KeyChain == "" {
+		return a
+	}
+	c, _ := lookupKeyChain(a.KeyChain)
+	k, ok := c.acceptKey(id, now)
+	return ospf6ChainKey(k, ok)
+}
+
+func ospf6ChainKey(k KeyChainKey, ok bool) *OSPF6Auth {
+	a := &OSPF6Auth{Algorithm: k.Algorithm, KeyID: k.ID, Key: k.KeyString}
+	if !ok || a.hashFunc() == nil || k.ID < 1 || k.ID > 65535 {
+		return nil // OSPFv3 has no md5 (RFC 7166), and its key ids are 16 bits
+	}
+	return a
 }
 
 func (a *OSPF6Auth) validate(where string) error {
 	if a == nil {
+		return nil
+	}
+	if a.KeyChain != "" {
+		if a.Key != "" || a.KeyID != 0 || a.Algorithm != "" {
+			return fmt.Errorf("%s: authentication takes a key chain or a key, not both", where)
+		}
 		return nil
 	}
 	if a.hashFunc() == nil {
@@ -66,6 +102,9 @@ func (a *OSPF6Auth) digestLen() int { return a.hashFunc()().Size() }
 func (a *OSPF6Auth) trailerLen() int {
 	if a == nil {
 		return 0
+	}
+	if a.KeyChain != "" {
+		return ospf6ATHeadLen + sha512.Size // whichever key is in use
 	}
 	return ospf6ATHeadLen + a.digestLen()
 }
@@ -132,10 +171,14 @@ func (a *OSPF6Auth) digest(pkt, trailerHead []byte, src netip.Addr) []byte {
 	return out.Sum(nil)
 }
 
-// sealOSPF6 appends the authentication trailer to a built OSPFv3 packet.
+// sealOSPF6 appends the authentication trailer to a built OSPFv3 packet. It returns nil
+// when the key chain has no key valid for sending: the packet is not sent.
 func sealOSPF6(pkt []byte, src netip.Addr, a *OSPF6Auth, seq uint64) []byte {
 	if a == nil {
 		return pkt
+	}
+	if a = a.sendKey(time.Now()); a == nil {
+		return nil
 	}
 	head := make([]byte, ospf6ATHeadLen)
 	binary.BigEndian.PutUint16(head[0:], ospf6ATType)
@@ -163,6 +206,12 @@ func openOSPF6(data []byte, src netip.Addr, a *OSPF6Auth, last map[uint32]uint64
 		return data[:plen], nil
 	}
 	tr := data[plen:]
+	if len(tr) < ospf6ATHeadLen {
+		return nil, errOSPF6Auth
+	}
+	if a = a.acceptKey(int(binary.BigEndian.Uint16(tr[6:8])), time.Now()); a == nil {
+		return nil, errOSPF6Auth
+	}
 	tl := a.trailerLen()
 	if len(tr) < tl || binary.BigEndian.Uint16(tr[0:2]) != ospf6ATType || int(binary.BigEndian.Uint16(tr[2:4])) != tl ||
 		int(binary.BigEndian.Uint16(tr[6:8])) != a.KeyID {

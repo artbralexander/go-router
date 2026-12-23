@@ -1,0 +1,19 @@
+router-id 192.0.2.1
+!
+!
+interface eth0
+ ipv6 address 2001:db8:1::1/64
+ ipv6 ospf 1 area 0.0.0.0 instance 70
+ ipv6 ospf cost 20
+!
+interface eth1
+ ipv6 address 2001:db8:2::1/64
+ ipv6 ospf 1 area 0.0.0.1 instance 70
+ ipv6 ospf network point-to-point
+!
+ipv6 router ospf 1
+ redistribute static
+ area 0.0.0.1 stub
+ area 0.0.0.1 default-cost 5
+!
+end

@@ -907,7 +907,7 @@ func ownNo(b *cfgLine, line string) bool {
 
 // areaOptionsRE: "no" with the options of a stub area or NSSA removes the options and
 // keeps the area's type, as on IOS (negateAreaOptions).
-var areaOptionsRE = regexp.MustCompile(`^(area \S+ (?:stub|nssa)) (?:no-|default-information-originate)`)
+var areaOptionsRE = regexp.MustCompile(`^(area \S+ (?:stub|nssa)) (?:no-|default-|metric)`)
 
 // without returns the configuration text with one line of a block gone, together with
 // the lines that go with it, and those lines.

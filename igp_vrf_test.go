@@ -322,7 +322,11 @@ func TestIGPVRFUnits(t *testing.T) {
 	names := map[string]bool{}
 	for _, u := range us {
 		names[u.name] = true
-		if u.spec(c) == nil {
+		if u.name == "ospf6-ipv4 vrf red" {
+			if u.spec(c) != nil {
+				t.Errorf("%s runs without \"router ospfv3\"", u.name)
+			}
+		} else if u.spec(c) == nil {
 			t.Errorf("%s: not configured", u.name)
 		}
 		if len(u.deps) != 1 || u.deps[0] != "vrf red" {

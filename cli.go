@@ -228,6 +228,10 @@ func cliTree() *cliNode {
 				proto = "ospf6"
 			}
 			out = append(out, kw(p, strings.ToUpper(p[:1])+p[1:]+" routes").do(func(c *cliCtx, _ []string) error { return c.showRoutes(fam, proto) }))
+			if p == "ospf" && fam == "ipv4" { // the IPv4 address family of OSPFv3
+				out[len(out)-1].preferred()
+				out = append(out, kw("ospfv3", "OSPFv3 routes").do(func(c *cliCtx, _ []string) error { return c.showRoutes(fam, "ospf6") }))
+			}
 		}
 		return out
 	}
@@ -414,6 +418,7 @@ func cliTree() *cliNode {
 				staticShowNode("ipv6"), pbrShowNode(true), // routing area (cli_static.go, cli_pbr.go)
 				cefNodes("ipv6"), // diagnostics (diag_route.go)
 			),
+			ospfv3ShowNode(), // cli_ospfv3.go
 			kw("bgp", "BGP information",
 				kw("summary", "Summary of BGP neighbor status (all address families)").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary() }),
 				kw("all", "All address families", kw("summary", "Summary of BGP neighbor status per address family").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary() })),
@@ -531,6 +536,7 @@ func cliTree() *cliNode {
 			),
 			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode()), // firewall (cli_fw.go), DHCP area
 			clearACLNodes()[0], clearACLNodes()[1],
+			ospfv3ClearNode(), // cli_ospfv3.go
 			dnsClearNode(),
 			nat66ClearNode(),
 			objectGroupClearNode(),

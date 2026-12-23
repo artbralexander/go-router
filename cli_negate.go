@@ -38,6 +38,10 @@ func (s *cfgSession) negateCascade(canon []string) {
 		block := s.stack[len(s.stack)-1]
 		block.children = slices.DeleteFunc(block.children, func(c *cfgLine) bool { return strings.HasPrefix(c.text, "isis ") })
 	}
+	if s.mode() == modeOSPFv3 && canon[0] == "address-family" {
+		s.negateOSPFv3Family(canon) // ios_ospfv3.go
+		return
+	}
 	if s.mode() != modeGlobal || len(canon) < 2 {
 		return
 	}
@@ -56,6 +60,8 @@ func (s *cfgSession) negateCascade(canon []string) {
 		s.negateIGPInterfaces("router ospf", canon, func(t string) bool { return strings.HasPrefix(t, "ip ospf ") })
 	case len(canon) >= 3 && canon[0] == "ipv6" && canon[1] == "router" && canon[2] == "ospf":
 		s.negateIGPInterfaces("ipv6 router ospf", canon, func(t string) bool { return strings.HasPrefix(t, "ipv6 ospf ") })
+	case len(canon) >= 3 && canon[0] == "router" && canon[1] == "ospfv3":
+		inInterfaces(func(t string) bool { return tokensHavePrefix(t, []string{"ospfv3", canon[2]}) }) // ios_ospfv3.go
 	case canon[0] == "router" && canon[1] == "isis":
 		s.negateIGPInterfaces("router isis", canon, func(t string) bool {
 			return strings.HasPrefix(t, "ip router isis") || strings.HasPrefix(t, "ipv6 router isis") || strings.HasPrefix(t, "isis ")

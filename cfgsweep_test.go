@@ -342,7 +342,8 @@ var sweepKnown = []struct{ match, why string }{
 	{`^NO-REFUSED config-if: ip ospf (authentication-key|message-digest-key)`, "the sample key is refused when its absence makes the rest invalid"},
 	// a parameter turns its feature on (open question, docs/operations.md)
 	{`^NO-LEAVES config-if: (ip|ipv6) ospf `, "an OSPF interface parameter puts the interface in area 0 and starts the process"},
-	{`^NO-LEAVES config-(router-ospf|rtr): area \S+ (nssa|stub) `, "removing an option of a stub area or NSSA keeps the area type, as on IOS"},
+	{`^NO-LEAVES config-if: ospfv3 .* area `, "enabling OSPFv3 creates the process and the address family, which stay, as on IOS"},
+	{`^NO-LEAVES config-(router-ospf|rtr|router-ospfv3|router-ospfv3-af): area \S+ (nssa|stub) `, "removing an option of a stub area or NSSA keeps the area type, as on IOS"},
 	{`^NO-LEAVES config-router-ospf: area \S+ virtual-link A.B.C.D (authentication null|\S+-(interval|delay))[ :]`, "removing an option of a virtual link keeps the link, as on IOS"},
 	{`^ACCEPTED-INVISIBLE config-router-ospf: discard-route external`, "the default"},
 	{`^NO-LEAVES config-rtr: passive-interface`, "passive-interface creates the interface in area 0"},
@@ -364,7 +365,7 @@ var sweepKnown = []struct{ match, why string }{
 	{`^NO-REFUSED config-if: vrrp \S+ ip`, "shown as the block of the group; \"no vrrp N\" removes it"},
 	{`^NO-REFUSED config-line: `, "the sample line vty 5 is shown as line vty 0 4: the VTY lines share their settings"},
 	{`^NO-LEAVES config-if: zone-member security`, "creates the zone it names"},
-	{`^NO-LEAVES config-router-ospf: passive-interface`, "\"no passive-interface\" is a setting of its own"},
+	{`^NO-LEAVES config-router-ospf(v3|v3-af)?: passive-interface`, "\"no passive-interface\" is a setting of its own"},
 	{`^NO-LEAVES config: ip ssh server vrf`, "bug: it replaces \"ip ssh server\" (area of branch svc-vrf)"},
 	{`^ACCEPTED-INVISIBLE config-vrf-wg: `, "the default of an overlay that the entry created"},
 	{`^ACCEPTED-INVISIBLE config(-router-isis)?: (fib-install|mpls ip propagate-ttl|service interface-naming linux|is-type level-2-only|metric-style wide)`, "the default"},

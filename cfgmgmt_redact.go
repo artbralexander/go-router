@@ -41,6 +41,7 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^area \S+ virtual-link \S+ (?:.* )?authentication-key (\S+)$`),
 	regexp.MustCompile(`^area \S+ virtual-link \S+ (?:.* )?message-digest-key \d+ md5 (\S+)$`),
 	regexp.MustCompile(`^ipv6 ospf authentication key-id \d+ hash-algo \S+ key (\S+)$`),
+	regexp.MustCompile(`^ospfv3 (?:\d+ )?(?:ipv[46] )?authentication key-id \d+ hash-algo \S+ key (\S+)$`), // ios_ospfv3.go
 	regexp.MustCompile(`^(?:area-password|domain-password|isis password) \S+ (\S+)(?: key-id \d+)?$`),
 	regexp.MustCompile(`^key \S+ hmac-\S+ (\S+)$`), // ip ddns update method: TSIG
 	// ip ddns update method: the password in an HTTP update URL (only in IOS text; the
@@ -371,6 +372,9 @@ func matchElem(p, r reflect.Value, i int) reflect.Value {
 		}
 		if v.Kind() != reflect.Struct {
 			return ""
+		}
+		if x, ok := v.Interface().(interface{ secretID() string }); ok { // several entries of one name
+			return x.secretID()
 		}
 		for _, n := range []string{"Address", "Name", "Interface"} {
 			if f := v.FieldByName(n); f.IsValid() && f.Kind() == reflect.String && f.String() != "" {
