@@ -400,11 +400,11 @@ func TestEnable(t *testing.T) {
 }
 
 // viewPeer serves a router's socket API with the peer's credentials given.
-func viewPeer(t *testing.T, r *Router, uid, pid *int) string {
+func viewPeer(t *testing.T, r *Router, uid, pid *atomic.Int64) string {
 	srv := httptest.NewUnstartedServer(r.webHandler(nil))
 	srv.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
-		ctx = context.WithValue(markAPISocket(ctx, c), peerUIDKey{}, *uid)
-		return context.WithValue(ctx, peerPIDKey{}, *pid)
+		ctx = context.WithValue(markAPISocket(ctx, c), peerUIDKey{}, int(uid.Load()))
+		return context.WithValue(ctx, peerPIDKey{}, int(pid.Load()))
 	}
 	srv.Start()
 	t.Cleanup(srv.Close)
@@ -418,7 +418,10 @@ func TestViewUserOnTheSocket(t *testing.T) {
 	if _, name := socketLevel(httptest.NewRequest("GET", "/", nil).WithContext(context.WithValue(context.Background(), peerUIDKey{}, uid))); name != "nobody" {
 		t.Skip("no user nobody (uid 65534) here")
 	}
-	addr := viewPeer(t, g.r, &uid, &pid)
+	var peer, proc atomic.Int64
+	peer.Store(int64(uid))
+	proc.Store(int64(pid))
+	addr := viewPeer(t, g.r, &peer, &proc)
 	run := func(cmds ...string) (string, int) {
 		var out strings.Builder
 		c := &cliCtx{api: addr, out: &out, host: "r"}
@@ -506,7 +509,7 @@ func TestViewUserOnTheSocket(t *testing.T) {
 		t.Errorf("run: %s", body)
 	}
 	// root is never limited: the way back
-	uid = 0
+	peer.Store(0)
 	http.DefaultTransport.(*http.Transport).CloseIdleConnections() // the peer belongs to the connection
 	if code, body := raw("GET", "/api/config/ios", ""); code != 200 {
 		t.Errorf("root: %d %s", code, body)

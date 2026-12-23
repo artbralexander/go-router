@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -406,7 +407,8 @@ func (l *lossyConn) WriteTo(b []byte, to net.Addr) (int, error) {
 
 var slaTestPort sync.Mutex
 
-func newSLATestNet(t *testing.T, addr string) *slaTestNet {
+// setup changes the responder before it runs.
+func newSLATestNet(t *testing.T, addr string, setup ...func(r *slaResponder)) *slaTestNet {
 	t.Helper()
 	slaTestPort.Lock()
 	t.Cleanup(slaTestPort.Unlock)
@@ -415,9 +417,12 @@ func newSLATestNet(t *testing.T, addr string) *slaTestNet {
 	if err != nil {
 		t.Skip(err)
 	}
-	done := make(chan struct{})
-	go func() { defer close(done); _ = n.r.serveControl(pc) }()
-	t.Cleanup(func() { pc.Close(); <-done; n.r.close() })
+	for _, f := range setup {
+		f(n.r)
+	}
+	done, resp := make(chan struct{}), n.r
+	go func() { defer close(done); _ = resp.serveControl(pc) }()
+	t.Cleanup(func() { pc.Close(); <-done; resp.close() })
 	return n
 }
 
@@ -458,10 +463,12 @@ func TestSLAEchoAndJitter(t *testing.T) {
 
 func TestSLAOneWay(t *testing.T) {
 	old := slaClock
-	defer func() { slaClock = old }()
+	t.Cleanup(func() { slaClock = old }) // after the responder's own cleanup
+	var clock atomic.Bool
+	slaClock = func() (bool, time.Duration) { return clock.Load(), 0 }
 	n := newSLATestNet(t, "127.0.0.1")
 	for _, synced := range []bool{false, true} {
-		slaClock = func() (bool, time.Duration) { return synced, 0 }
+		clock.Store(synced)
 		if j := slaRun(t, n.op("udp-jitter")).jitter; j == nil || (j.OneWaySD.N == 10) != synced {
 			t.Errorf("synchronised %v: %+v", synced, j)
 		}
@@ -469,18 +476,19 @@ func TestSLAOneWay(t *testing.T) {
 }
 
 func TestSLALossPerDirection(t *testing.T) {
-	n := newSLATestNet(t, "127.0.0.1")
-	n.r.open = func(dev string, at netip.AddrPort) (net.PacketConn, error) {
-		pc, err := slaListenUDP(dev, at)
-		return &lossyConn{PacketConn: pc,
-			in: func(seq uint32) (bool, time.Duration) { return seq == 2 || seq == 3 || seq == 9, 0 },
-			out: func(seq uint32) (bool, time.Duration) {
-				if seq == 6 {
-					return false, 60 * time.Millisecond // overtaken
-				}
-				return seq == 5, 0
-			}}, err
-	}
+	n := newSLATestNet(t, "127.0.0.1", func(r *slaResponder) {
+		r.open = func(dev string, at netip.AddrPort) (net.PacketConn, error) {
+			pc, err := slaListenUDP(dev, at)
+			return &lossyConn{PacketConn: pc,
+				in: func(seq uint32) (bool, time.Duration) { return seq == 2 || seq == 3 || seq == 9, 0 },
+				out: func(seq uint32) (bool, time.Duration) {
+					if seq == 6 {
+						return false, 60 * time.Millisecond // overtaken
+					}
+					return seq == 5, 0
+				}}, err
+		}
+	})
 	c := n.op("udp-jitter")
 	c.Timeout = 300
 	res := slaRun(t, c)
@@ -491,13 +499,13 @@ func TestSLALossPerDirection(t *testing.T) {
 }
 
 func TestSLAProbeFailures(t *testing.T) {
-	n := newSLATestNet(t, "127.0.0.1")
+	n := newSLATestNet(t, "127.0.0.1", func(r *slaResponder) { // a changed answer
+		r.open = func(dev string, at netip.AddrPort) (net.PacketConn, error) {
+			pc, err := slaListenUDP(dev, at)
+			return &lossyConn{PacketConn: pc, mangle: func(b []byte) { b[len(b)-1] ^= 1 }}, err
+		}
+	})
 	c := n.op("udp-echo")
-	// a changed answer
-	n.r.open = func(dev string, at netip.AddrPort) (net.PacketConn, error) {
-		pc, err := slaListenUDP(dev, at)
-		return &lossyConn{PacketConn: pc, mangle: func(b []byte) { b[len(b)-1] ^= 1 }}, err
-	}
 	c.VerifyData = true
 	if res := slaRun(t, c); res.code != slaVerifyError {
 		t.Errorf("verify %+v", res)
