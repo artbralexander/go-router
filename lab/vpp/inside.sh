@@ -255,6 +255,7 @@ dataplane vpp
 !
 vlan 30
 ip dhcp pool LAN30
+ network 10.92.0.0 255.255.255.0
  address range 10.92.0.100 10.92.0.150
 ip dhcp snooping
 ip dhcp snooping vlan 30
