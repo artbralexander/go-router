@@ -566,7 +566,7 @@ func TestLinkStateFromOSPF(t *testing.T) {
 		n("1.1.1.1"), "node_flags=none", n("2.2.2.2"), "node_flags=none", n("3.3.3.3"), "node_flags=none", n(dr), "node_flags=none",
 		e("1.1.1.1", "2.2.2.2", "[i10.0.12.1][n10.0.12.2]"), "igp_metric=10", e("2.2.2.2", "1.1.1.1", "[i10.0.12.2][n10.0.12.1]"), "igp_metric=20",
 		e("2.2.2.2", dr, "[i10.0.23.2]"), "igp_metric=5", e("3.3.3.3", dr, "[i10.0.23.3]"), "igp_metric=7",
-		e(dr, "2.2.2.2", ""), "igp_metric=0", e(dr, "3.3.3.3", ""), "igp_metric=0",
+		e(dr, "2.2.2.2", "[n10.0.23.2]"), "igp_metric=0", e(dr, "3.3.3.3", "[n10.0.23.3]"), "igp_metric=0",
 		p("1.1.1.1", "192.0.2.1/32"), "metric=0", p("1.1.1.1", "10.0.12.0/24"), "metric=10", p("2.2.2.2", "10.0.12.0/24"), "metric=20",
 		p(dr, "10.0.23.0/24"), "metric=0")
 }
@@ -589,8 +589,8 @@ func TestLinkStateFromOSPFv3(t *testing.T) {
 		n("1.1.1.1"), "node_flags=router, v6", n("2.2.2.2"), "node_flags=router, v6", n("3.3.3.3"), "node_flags=router, v6", n(dr), "node_flags=none",
 		e("1.1.1.1", "2.2.2.2", "10.10"), "igp_metric=10", e("2.2.2.2", "1.1.1.1", "10.10"), "igp_metric=20",
 		e("2.2.2.2", dr, "11.10"), "igp_metric=5", e("3.3.3.3", dr, "10.10"), "igp_metric=7",
-		"[E][O3][I0x0][N[c65000][a0.0.0.0][r"+dr+"]][R[c65000][a0.0.0.0][r2.2.2.2]][L]", "igp_metric=0",
-		"[E][O3][I0x0][N[c65000][a0.0.0.0][r"+dr+"]][R[c65000][a0.0.0.0][r3.3.3.3]][L]", "igp_metric=0",
+		"[E][O3][I0x0][N[c65000][a0.0.0.0][r"+dr+"]][R[c65000][a0.0.0.0][r2.2.2.2]][L[l10.11]]", "igp_metric=0",
+		"[E][O3][I0x0][N[c65000][a0.0.0.0][r"+dr+"]][R[c65000][a0.0.0.0][r3.3.3.3]][L[l10.10]]", "igp_metric=0",
 		p("1.1.1.1", "2001:db8:1::1/128"), "metric=0",
 		p("1.1.1.1", "2001:db8:12::/64"), "metric=10", p("2.2.2.2", "2001:db8:12::/64"), "metric=20",
 		p(dr, "2001:db8:23::/64"), "metric=0")

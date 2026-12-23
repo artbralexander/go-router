@@ -140,8 +140,13 @@ func (d *lsOSPF6DB) objects(o lsOrigin) map[nlri][]byte {
 				c.node(local, []lsTLV{{lsTLVNodeFlags, []byte{0}}})
 				for _, rid := range a.nets[v] {
 					r := lsOSPF6Vertex{rid: rid}
-					if a.reach[r] && slices.Contains(a.neighbors(r), v) {
-						c.link(local, a.desc(r, o.AS), nil, 0, []lsTLV{lsMetric16(0)})
+					if !a.reach[r] {
+						continue
+					}
+					for _, l := range a.routers[rid].links { // the interface ID, as with OSPFv2's address
+						if l.Type == link6Transit && l.NbrRouterID == v.rid && l.NbrIfaceID == v.ifc {
+							c.link(local, a.desc(r, o.AS), []lsTLV{lsIDs(v.ifc, l.IfaceID)}, 0, []lsTLV{lsMetric16(0)})
+						}
 					}
 				}
 				continue

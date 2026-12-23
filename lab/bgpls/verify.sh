@@ -6,8 +6,10 @@
 #              +---- r2 .4 (bgprouter)
 #                    r1 ---- r2: a second, point-to-point link
 #
-# r1 distributes its three databases (instance-ids 1, 2 and 3), and reflects link state
-# between frr and r2. frr distributes its OSPF and IS-IS databases with instance-id 0.
+# r1 distributes OSPF (instance-id 1) and OSPFv3 (2), and reflects link state between frr and
+# r2. frr distributes its OSPF and IS-IS databases with instance-id 0. IS-IS (3) comes last,
+# without frr: a link of an IS-IS pseudonode has no descriptors, which RFC 9552 (5.2.2) allows,
+# and FRR 10.7.1 resets the session over it ("Link NLRI has no Link Descriptor TLVs").
 #
 # Run from the repo root in Git Bash, in your private Docker daemon, after the lab image
 # is built (docker compose build):  bash lab/bgpls/verify.sh      KEEP=1 leaves it up
@@ -38,13 +40,13 @@ fi
 O='[N[c65000][a0.0.0.0][r10.88.0.'
 
 section sessions "sessions and capabilities" && {
-	wait_for 90 "FRR: the session carries link state" says "Link State.*advertised and received|link-state.*advertised and received" frr "show bgp neighbors 10.88.1.2"
+	wait_for 90 "FRR: the session carries link state" says "Link-State Link-State: advertised and received" frr "show bgp neighbors 10.88.1.2"
 	wait_for 60 "GoBGP: the session carries link state" says "ls:.*advertised and received" gob neighbor 10.88.3.2
-	wait_for 60 "r1 and r2: link state negotiated" says "Address Family Link-state Link-state:.*advertised.*received" go r2 "show ip bgp neighbors 10.88.1.2"
+	wait_for 60 "r1 and r2: link state negotiated" says "Address families negotiated:.*link-state" go r2 "show ip bgp neighbors 10.88.1.2"
 }
 section ours "what r1 distributes, as FRR and r2 read it" && {
 	wait_for 90 "OSPF: r1 has the three routers" says "Routes: 4 nodes" go r1 "show bgp link-state link-state sources"
-	for i in 1 2 3; do
+	for i in 1 2; do
 		wait_for 60 "instance $i: FRR has the objects and the values that r1 sent" same frr $i
 		wait_for 30 "instance $i: r2 has them too" same r2 $i
 	done
@@ -59,10 +61,11 @@ section gobgp "GoBGP over eBGP" && {
 	gobcount() { [ "$(gob global rib -a ls | grep -c "$1")" "$2" "$3" ]; }
 	wait_for 60 "GoBGP has every route of r1" bash -c 'n=$(docker exec ls-r1 bgprouter cli -c "show bgp link-state link-state" | sed -n "s/^Displayed \([0-9]*\) routes.*/\1/p"); [ "$n" -gt 30 ] && [ "$(docker exec ls-gobgp gobgp global rib -a ls | grep -c "NLRI")" = "$n" ]'
 	check "with the AS path of the eBGP hop and this router as the next hop" says "NLRI.* 10.88.3.2 +65000 " gob global rib -a ls
-	gob global rib add -a ls srv6sid bgp identifier 9 local-asn 65009 local-bgp-ls-id 0 local-bgp-router-id 10.88.3.9 local-bgp-confederation-member 0 sids 2001:db8:51d::1 multi-topology-id 2
-	wait_for 30 "an object of a type that r1 does not know (SRv6 SID, type 6) is kept" says '\[u6\]\[0x07' go r1 "show bgp link-state link-state"
+	sid=(srv6sid bgp protocol 2 identifier 9 local-asn 65009 local-bgp-ls-id 0 local-igp-router-id 0000.0000.0009 sids 2001:db8:51d::1 multi-topology-id 2 srv6-endpoint-behavior 30 srv6-flags 0 srv6-algo 0 srv6-structure-lb 48 srv6-structure-ln 16 srv6-structure-fun 16 srv6-structure-arg 0)
+	check "GoBGP originates an SRv6 SID (precondition)" gob global rib add -a ls "${sid[@]}"
+	wait_for 30 "an object of a type that r1 does not know (SRv6 SID, type 6) is kept" says '\[u6\]\[0x02' go r1 "show bgp link-state link-state"
 	wait_for 30 "and passed on: FRR, which knows it, reads the SID" says "2001:db8:51d::1" frr "show bgp link-state link-state json"
-	gob global rib del -a ls srv6sid bgp identifier 9 local-asn 65009 local-bgp-ls-id 0 local-bgp-router-id 10.88.3.9 local-bgp-confederation-member 0 sids 2001:db8:51d::1 multi-topology-id 2
+	gob global rib del -a ls "${sid[@]}"
 	wait_for 30 "withdrawn by GoBGP: gone at FRR too" lacks "2001:db8:51d::1" frr "show bgp link-state link-state json"
 }
 section changes "changes in the network" && {
@@ -99,10 +102,23 @@ section refresh "route refresh and restart" && {
 	docker exec ls-gobgp gobgp neighbor 10.88.3.2 softresetin -a ls
 	frr "clear bgp link-state link-state 10.88.1.2 soft in" >/dev/null
 	sleep 3
-	for i in 1 2 3; do check "after a route refresh FRR has instance $i as before" same frr $i; done
+	for i in 1 2; do check "after a route refresh FRR has instance $i as before" same frr $i; done
 	docker restart ls-r1 >/dev/null
 	wait_for 120 "r1 restarted: FRR has its routes again" same frr 1
 	wait_for 60 "and GoBGP" bash -c '[ "$(docker exec ls-gobgp gobgp global rib -a ls | grep -c NLRI)" -gt 30 ]'
+}
+section isis "IS-IS" && {
+	goconf r1 "router bgp 65000" "neighbor 10.88.1.3 shutdown" >/dev/null
+	wait_for 60 "r1: three routers in the IS-IS level (precondition)" bash -c '[ "$(docker exec ls-r1 bgprouter cli -c "show isis neighbor" | grep -c " UP ")" = 3 ]'
+	goconf r1 "router isis" "distribute link-state instance-id 3 throttle 2" >/dev/null
+	isisr2() { docker exec ls-r1 bgprouter api /api/bgp/link-state > "$T/r1" && docker exec ls-r2 bgprouter api /api/bgp/link-state > "$T/r2" && python3 ls.py same "$T/r1" "$T/r2" 3; }
+	wait_for 60 "r2 has the objects of r1" isisr2
+	for o in '\[V\]\[L2\]\[I0x3\]\[N\[c65000\]\[s0000.0000.0003.00\]\]' '\[E\]\[L2\]\[I0x3\].*\[s0000.0000.0003.00\]\]\[R' '\[T\]\[L2\]\[I0x3\].*\[p10.88.100.3/32\]' '\[T\]\[L2\]\[I0x3\].*\[p2001:db8:100::3/128\]'; do
+		wait_for 30 "FRR's part of the level: $o" says "$o" go r2 "show bgp link-state link-state"
+	done
+	wait_for 30 "GoBGP reads the nodes and the pseudonode" says "ISIS-L2:3" gob global rib -a ls
+	goconf r1 "router isis" "no distribute link-state" "router bgp 65000" "no neighbor 10.88.1.3 shutdown" >/dev/null
+	wait_for 90 "no longer distributed, and FRR's session is back" same frr 1
 }
 section log "logs" && check "r1 and r2: no errors" bash -c '! { docker logs ls-r1; docker logs ls-r2; } 2>&1 | grep -E "level=ERROR|panic|malformed"'
 [ -n "${KEEP:-}$_lab_list" ] || docker compose down -v >/dev/null 2>&1

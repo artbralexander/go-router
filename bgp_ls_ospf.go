@@ -220,12 +220,21 @@ func (d *lsOSPFDB) network(c *lsObjects, a *lsOSPFArea, v lsOSPFVertex, local *l
 	c.node(local, ospfNodeTLVs(0, nil))
 	for _, rid := range n.routers {
 		// the router must have a link to this network, not to an older one of its address
-		if r := (lsOSPFVertex{rid: rid}); a.reach[r] && a.drOf[v.net] == v && a.linksTo(rid, v.net) {
-			attr := []lsTLV{lsMetric16(0)}
-			if t := a.te[rid]; t != nil && t.addr != 0 {
-				attr = append(attr, lsU32(lsTLVRemoteID4, t.addr))
+		r := lsOSPFVertex{rid: rid}
+		if !a.reach[r] || a.drOf[v.net] != v {
+			continue
+		}
+		attr := []lsTLV{lsMetric16(0)}
+		if t := a.te[rid]; t != nil && t.addr != 0 {
+			attr = append(attr, lsU32(lsTLVRemoteID4, t.addr))
+		}
+		// The network LSA has no addresses, but the router's has: with it two interfaces of a
+		// router on one LAN stay two links. FRR 10.7 also resets the session over a link
+		// without any descriptor.
+		for _, l := range a.routers[rid].links {
+			if l.Type == linkTransit && l.ID == v.net {
+				c.link(local, a.desc(r, c.o.AS), []lsTLV{lsU32(lsTLVNbr4, l.Data)}, 0, attr)
 			}
-			c.link(local, a.desc(r, c.o.AS), nil, 0, attr)
 		}
 	}
 	if p, ok := ospfPrefix(v.net, n.mask); ok {
@@ -236,15 +245,6 @@ func (d *lsOSPFDB) network(c *lsObjects, a *lsOSPFArea, v lsOSPFVertex, local *l
 func (a *lsOSPFArea) lists(n lsOSPFVertex, rid uint32) bool {
 	for _, r := range a.nets[n].routers {
 		if r == rid {
-			return true
-		}
-	}
-	return false
-}
-
-func (a *lsOSPFArea) linksTo(rid, net uint32) bool {
-	for _, l := range a.routers[rid].links {
-		if l.Type == linkTransit && l.ID == net {
 			return true
 		}
 	}

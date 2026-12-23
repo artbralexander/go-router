@@ -1643,6 +1643,13 @@ to what was advertised is sent.
 - A router reports the areas and levels it is in. To see all areas, distribute on a router in
   each, or on the ABRs.
 - Virtual links count for the reachability but are not reported. Type 4 LSAs have no object either.
+- The link from an OSPF LAN's pseudonode to a router carries the router's address on that LAN
+  (OSPFv3: its interface ID) as the neighbor address, from the router's own LSA. So a router with two
+  interfaces on one LAN has two links.
+- A link has no descriptors when the IGP says nothing about its addresses: links of an IS-IS
+  pseudonode, and IS-IS links of routers that do not advertise them. RFC 9552 (section 5.2.2) allows that, but
+  FRR 10.7.1 does not: it answers with a NOTIFICATION and the session comes and goes. Do not
+  send IS-IS link state to such an FRR.
 - This router's own IS-IS does not put addresses into its LSPs' link entries. Parallel links between two
   such routers have the same description and appear as one link, with the lowest metric.
 

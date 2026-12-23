@@ -1861,13 +1861,15 @@ directions when the session goes down. See
 | `sources` says `The protocol is not running` | `show ip ospf`, `show ipv6 ospf`, `show isis` | The IGP is configured but does not run: see its log. |
 | A router or a link is missing | `show ip ospf database router ADDRESS` or the LSP: do both ends report the link? | One-way links and routers that cannot be reached are left out on purpose. |
 | Another area is missing | | A router reports only areas and levels it is in. Distribute in each area, with the same `instance-id`. |
+| The session to an FRR neighbor resets again and again with `UPDATE Message Error/Optional Attribute Error`; FRR logs `Link NLRI has no Link Descriptor TLVs` | FRR's log | FRR 10.7 refuses links without descriptors, which IS-IS makes for LANs and which RFC 9552 allows. Do not distribute IS-IS toward it, or use another collector. |
 | The controller shows two networks as one, or one as two | `[I0x..]` in `show bgp link-state` | The `instance-id` must be the same within one IGP domain and differ between domains. |
 | Changes arrive late | `sources`: `A change is waiting for the throttle timer` | Lower `throttle`. |
 | `No link-state attribute` in the details | Logs on the way: `malformed attribute discarded`, `link-state attribute not advertised` | A router on the way dropped it: malformed, or too large for a message. |
 | Log `link-state nlri cannot be parsed: the address family is ignored until the session is reset` | The neighbor's version | It sent link state that cannot be split into routes. The other families go on. After the neighbor is fixed: `clear ip bgp ADDRESS`. |
 | Log `malformed link-state nlri ignored` | `reason` in the line; `show ip bgp neighbors` counts them | The neighbor violates RFC 9552; the named routes are missing here. |
 
-The lab [lab/bgpls](../lab/bgpls/verify.sh) checks the family against GoBGP and FRR.
+The lab [lab/bgpls](../lab/bgpls/verify.sh) checks the family against FRR 10.7.1, which reads link state
+and makes its own, and GoBGP 4.12: `bash lab/test.sh interop:bgpls`.
 
 ### BGP graceful restart
 

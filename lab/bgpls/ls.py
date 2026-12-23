@@ -3,7 +3,6 @@ or of FRR (show bgp link-state link-state json).
 
   ls.py count FILE INSTANCE                 number of objects of an IGP domain
   ls.py same FILE FILE INSTANCE             the same objects, and the attributes both know
-  ls.py domain FILE INSTANCE FILE INSTANCE  the same IGP described by two producers
   ls.py own - INSTANCE                      the objects this router made itself (JSON on stdin)
   ls.py attr FILE NLRI NAME                 the value of an attribute
 Prints the differences; the exit status is 1 when there are any."""
@@ -64,19 +63,12 @@ def compare(a, b):
     return bad == 0 and len(a) > 0
 
 
-def plain(t):
-    """without what names the domain rather than the topology: instance-id and AS"""
-    return {re.sub(r"\[I0x[0-9a-f]+\]|\[c\d+\]", "", k): v for k, v in t.items()}
-
-
 def main(cmd, *a):
     if cmd == "count":
         print(len(instance(table(a[0]), a[1])))
         return True
     if cmd == "same":
         return compare(instance(table(a[0]), a[2]), instance(table(a[1]), a[2]))
-    if cmd == "domain":
-        return compare(plain(instance(table(a[0]), a[1])), plain(instance(table(a[2]), a[3])))
     if cmd == "own":
         for r in json.load(sys.stdin)["routes"]:
             if r["from"] == "local" and r["instance_id"] == a[1]:
