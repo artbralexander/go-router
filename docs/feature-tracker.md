@@ -17,9 +17,9 @@ starts a feature checks its row against the code first and corrects it.
 | merging | finished on its branch, in the coordinator's test run |
 | testing | written, its own tests or labs are not all passed |
 | building | somebody works on it |
-| wave N | not started; waves are worked through in order |
+| wave N | not started; waves are worked through in order. Waves 4 and 5 were scheduled on 2026-12-23: 4 has the protocols, 5 the features that need other software, hardware or a decision |
 | next | not started; the first new wave, after waves 1 and 2 are done and before wave 3 |
-| later | wanted, not scheduled |
+| later | wanted, not scheduled: only the captive portal |
 | no | not planned, with the reason |
 
 **A feature is done** when it has the IOS commands with rendering and `no`, a show command,
@@ -64,8 +64,8 @@ unchanged. The change that finishes a feature updates its row here.
 | SR policies, Flex-Algo | `segment-routing traffic-eng` | wave 3 |
 | SRv6 | `segment-routing srv6` | wave 3 |
 | BGP link state (RFC 9552) | `address-family link-state` | wave 3 |
-| MPLS traffic engineering with RSVP | `mpls traffic-eng` | later: segment routing covers most uses |
-| LISP | `router lisp` | later |
+| MPLS traffic engineering with RSVP | `mpls traffic-eng` | wave 4, after segment routing, which covers most uses |
+| LISP | `router lisp` | wave 4 |
 | On-demand routing, IGRP | `router odr` | no: obsolete |
 
 ## Multicast
@@ -99,8 +99,8 @@ unchanged. The change that finishes a feature updates its row here.
 | Private VLANs | `private-vlan` | wave 2 |
 | CDP, UDLD, voice VLAN | `cdp run`, `udld`, `switchport voice vlan` | wave 2 |
 | Loop and root protection beyond BPDU guard: loop guard, BPDU filter | `spanning-tree guard loop` | wave 2 |
-| Multichassis port-channel without EVPN | vPC, StackWise Virtual | later: EVPN multihoming does this |
-| Ethernet CFM, link OAM, ERPS | `ethernet cfm` | later |
+| Multichassis port-channel without EVPN | vPC, StackWise Virtual | wave 5: EVPN multihoming does this already for ports in VNIs |
+| Ethernet CFM, link OAM, ERPS | `ethernet cfm` | wave 4 |
 | VTP | `vtp` | no: a wrong revision deletes the VLANs of a whole network |
 
 ## Security and VPN
@@ -114,9 +114,9 @@ unchanged. The change that finishes a feature updates its row here.
 | IPsec remote access (IKEv2 with EAP), crypto maps, CRL and OCSP | FlexVPN, `crypto map` | wave 2 |
 | Role-based CLI views, `privilege exec level`: check and complete | `parser view` | wave 2 |
 | L2TPv3 and L2TP | `pseudowire-class`, `encapsulation l2tpv3` | wave 3 |
-| GETVPN | `crypto gdoi` | later |
+| GETVPN | `crypto gdoi` | wave 4 |
 | SSL VPN (AnyConnect) | `webvpn` | no: closed client protocol; WireGuard and IKEv2 cover remote access |
-| Intrusion detection, application recognition | Snort, NBAR | later: needs signatures kept up to date; intrusion detection by connecting to Suricata, with no engine of our own |
+| Intrusion detection, application recognition | Snort, NBAR | wave 5: needs signatures kept up to date; intrusion detection by connecting to Suricata, with no engine of our own |
 
 ## Services, QoS and NAT
 
@@ -127,7 +127,7 @@ unchanged. The change that finishes a feature updates its row here.
 | QoS: two-rate policer, match input interface, VLAN and 802.1p, shaping of received traffic | `police cir pir`, `match cos` | wave 2 |
 | Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | wave 3 |
 | IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | next (raised from wave 3 on 2026-12-23), with [464XLAT](#464xlat-customer-side-clat) |
-| Precision time (PTP) | `ptp` | later: needs hardware time stamps |
+| Precision time (PTP) | `ptp` | wave 5: exact time needs a network card with hardware time stamps |
 | WCCP | `ip wccp` | no: obsolete |
 
 ## Management
@@ -137,7 +137,7 @@ unchanged. The change that finishes a feature updates its row here.
 | RESTCONF and NETCONF with YANG, gNMI | `restconf`, `netconf-yang` | wave 3, after OpenAPI: RESTCONF first, it needs only HTTP and JSON |
 | Model-driven telemetry | `telemetry ietf subscription` | wave 3 |
 | SNMP views and write access | `snmp-server view` | wave 2 |
-| CLI macros | `macro name` | later |
+| CLI macros | `macro name` | wave 4 |
 | In-service software upgrade with two supervisors | ISSU, NSF/SSO | no: one machine; graceful restart and HA pairs cover it |
 
 ## Planned additions
@@ -148,14 +148,14 @@ when the work starts. The other plans are proposals too, until then.
 
 | Feature | Status | Size | Needs before or during the work |
 |---|---|---|---|
-| [UPnP IGD, NAT-PMP and PCP](#upnp-igd-nat-pmp-and-pcp) | next | L | decision |
+| [UPnP IGD, NAT-PMP and PCP](#upnp-igd-nat-pmp-and-pcp) | next | L | - |
 | [464XLAT, customer side](#464xlat-customer-side-clat) | next | M | - |
 | [Captive portal](#captive-portal-for-guest-networks) | later | M | decision |
-| [IPoE subscriber sessions with RADIUS policy](#ipoe-subscriber-sessions-with-radius-policy) | later | XL | decision, third-party software |
-| [Y.1731 performance measurement](#y1731-performance-measurement) | later | M | hardware, third-party software |
-| [TWAMP](#twamp) | later | S | third-party software, hardware for exact results |
-| [Babel](#babel) | later | M | - |
-| [Application hosting](#application-hosting) | later | L | decision, third-party software |
+| [IPoE subscriber sessions with RADIUS policy](#ipoe-subscriber-sessions-with-radius-policy) | wave 5 | XL | decision, third-party software |
+| [Y.1731 performance measurement](#y1731-performance-measurement) | wave 4, after Ethernet CFM | M | hardware, third-party software |
+| [TWAMP](#twamp) | wave 4 | S | third-party software, hardware for exact results |
+| [Babel](#babel) | wave 4 | M | - |
+| [Application hosting](#application-hosting) | wave 5 | L | decision, third-party software |
 
 Size: S is one protocol message exchange or a few commands; M a feature like VRRP; L one
 like multi-WAN with its labs; XL one like IPsec.
@@ -173,7 +173,7 @@ to peer programs. Off by default.
 - **Dataplanes:** both. On VPP, NAT already puts the ports in kernel mode, so the kernel
   forwards this traffic there too.
 - **Test against:** the clients of miniupnpc and libnatpmp, as packages in the lab image.
-- **Decision:** who may open which ports. Proposal: only on interfaces and for hosts named
+- **Decided on 2026-12-23,** who may open which ports: only on interfaces and for hosts named
   in the configuration, only to the asking host's own address, ports 1024 and up, with a
   limit per host and an expiry time.
 
