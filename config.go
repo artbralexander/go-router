@@ -917,6 +917,9 @@ func (c *Config) validateServices() error {
 		if _, err := planNAT64(c); err != nil {
 			return err
 		}
+		if _, err := planCGN(c); err != nil { // carrier-grade NAT (cgnat.go)
+			return err
+		}
 	}
 	if err := c.Conntrack.validate(); err != nil {
 		return err
