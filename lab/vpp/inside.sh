@@ -257,6 +257,7 @@ vlan 30
 ip dhcp pool LAN30
  network 10.92.0.0 255.255.255.0
  address range 10.92.0.100 10.92.0.150
+ default-router 10.92.0.1
 ip dhcp snooping
 ip dhcp snooping vlan 30
 ip arp inspection vlan 30
@@ -550,7 +551,7 @@ check "vpp9 and vpp10 are kernel-mode ports (switch ports)" sh -c 'o=$(bgprouter
 # what udhcpc got goes on the interface; the lease file tells who gave it
 cat >/tmp/lease.sh <<'X'
 #!/bin/sh
-case $1 in bound|renew) ip addr replace "$ip/${mask:-24}" dev "$interface"; echo "$ip $serverid" >/tmp/lease ;; esac
+case $1 in bound|renew) ip addr replace "$ip/${mask:-24}" dev "$interface"; [ -z "$router" ] || ip route replace default via "${router%% *}"; echo "$ip $serverid" >/tmp/lease ;; esac
 X
 chmod +x /tmp/lease.sh
 lease() { rm -f /tmp/lease; ip netns exec host10 busybox udhcpc -i eth0 -n -q -f -t 6 -T 1 -s /tmp/lease.sh && cat /tmp/lease; }
