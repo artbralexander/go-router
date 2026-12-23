@@ -211,7 +211,16 @@ func wireParsers() map[string]func([]byte) {
 			}
 		},
 		"ikev2 delete": func(b []byte) { parseIKEDelete(b) }, "ikev2 notify": func(b []byte) { parseIKENotify(b) },
+		"eap":             func(b []byte) { parseEAP(b) },
+		"ikev2 cfg":       func(b []byte) { parseIKECfg(b) },
+		"radius mppe key": func(b []byte) { radiusMPPEKey(b, [16]byte{1}, []byte("secret")) },
+		"eap mschapv2": func(b []byte) { // the answer of a client to the challenge
+			m := newEAPLocal("vpn", func(string) (string, bool) { return "password", true })
+			_, _ = m.step(context.Background(), eapPacket{Code: eapResponse, Type: eapIdentity, Data: []byte("user")}, nil)
+			_, _ = m.step(context.Background(), eapPacket{Code: eapResponse, ID: 1, Type: eapMSCHAPv2, Data: b}, nil)
+		},
 		"kernel ipsec sa": func(b []byte) { parseXfrmSA(b) }, "kernel ipsec policy": func(b []byte) { parseXfrmPolicy(b) },
+		"kernel gre policy": func(b []byte) { ownGREPolicy(b) }, "ocsp answer": wireOCSP, "crl": wireCRL, "nhrp nat extension": func(b []byte) { decodeCIEs(b) },
 		"kernel ipsec route":  func(b []byte) { ipsecRouteVia(b) },
 		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
 		"acme answer":         acmeAnswers, // PKI

@@ -761,9 +761,11 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show crypto ikev2 sa detailed` | With identities, authentication, NAT, SPIs, time to rekeying, when the peer was last heard, dropped packets and the listeners |
 | `show crypto ipsec sa` | Per tunnel the ESP SAs: SPIs, algorithms, encapsulation, replay window, packets and bytes each way, lifetimes, the MTU |
 | `show crypto ipsec sa interface WORD` | Of one tunnel |
-| `show crypto session` | State of every protected tunnel, the peer's identity, and the last error with its age |
+| `show crypto session` | State of every protected tunnel and VPN client (with user and assigned addresses), the peer's identity, and the last error with its age |
 | `clear crypto session [interface WORD]` | Delete the IKE SAs with their ESP SAs, here and at the peer; they are negotiated again (`clear crypto ikev2 sa` is the same) |
+| `clear crypto session username WORD` | Disconnect a [VPN client](ipsec.md#remote-access) by its user name, or its IKE identity if it has none |
 | `clear crypto sa [interface WORD]` | Delete the ESP SAs only and negotiate new ones |
+| `clear crypto pki crls` | Forget revocation lists and OCSP answers; they are fetched again when a certificate is checked |
 | `show crypto key wireguard` | Stored WireGuard keys and their public keys |
 | `show crypto key mypubkey` | [PKI](pki.md) RSA and EC key pairs: type and size, SHA-256 fingerprint of the public key, the trustpoint that uses it, the public key in PEM; never the private key |
 | `show crypto key mypubkey rsa` | The RSA key pairs only |
@@ -773,6 +775,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show crypto pki certificates` | Every trustpoint certificate, IOS layout: status (`valid`, `expiring` within 30 days, `expired`, `not yet valid`), serial, issuer, subject, alternative names, start and end date, days left, key, SHA-256 fingerprint, trustpoint; a problem with the trustpoint (key pair does not match) after them |
 | `show crypto pki certificates WORD` | The certificates of one trustpoint |
 | `show crypto pki trustpoints` | Per trustpoint: enrollment, key pair and whether the key store has it, number of router and CA certificates, users (`ip http secure-trustpoint`, `logging host H`) |
+| `show crypto pki crls` | Revocation lists and OCSP answers in the cache: CA or certificate, dates, number of revoked certificates, last error ([pki.md](pki.md#revocation)) |
 | `crypto pki enroll WORD`, `crypto pki import WORD pem\|ca terminal\|url PATH`, `crypto pki authenticate WORD`, `crypto pki export WORD pem terminal` | Exec: enroll (sign or print a CSR), import certificates and a key, print certificates; see [PKI](pki.md). `crypto key generate rsa label L [modulus N]`, `crypto key generate ec keysize 256\|384 label L`, `crypto key import pem L terminal\|url PATH`, `crypto key zeroize rsa\|ec L` manage the key pairs. Enroll with ACME orders a certificate at once and waits for it |
 | `show wireguard mesh` | Check local site advertisement |
 | `show wireguard mesh paths` | Show WireGuard path health and AllowedIPs |
@@ -788,7 +791,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show pppoe server sessions` | [PPPoE server](configuration.md#pppoe-server-users-pools-and-limits) subscriber sessions: PPP device, server port, user, address, peer MAC (when pppd's plugin exports it, else `-`) and uptime, from records the sessions' ip-up scripts write |
 | `clear pppoe session all\|device pppN\|username NAME` | Hangs up PPPoE server sessions (SIGTERM to their pppd, which sends LCP terminate and PADT); `POST /api/pppoe/sessions/clear?all=1\|device=pppN\|user=NAME` |
 | `show tunnel` | [Tunnel interfaces](tunnels.md) (`interface TunnelN`, every `tunnel mode`): mode, resolved source, destination, transport VRF, key, TTL (`inherit`), TOS, path MTU discovery, the device's MTU and state, and the dataplane that carries it (`kernel` or `vpp`, with the reason under VPP); `missing` when the kernel has no such device. Then the `ip`/`ipv6 tcp adjust-mss` rules: interface, family, direction, MSS and the SYNs clamped so far |
-| `show dmvpn` | [DMVPN](dmvpn.md): per multipoint or NHRP tunnel, its role (hub or spoke) and one line per peer: NBMA address, tunnel address, state, up time, attributes (`S` static, `D` dynamic, `T1` a shortcut route uses it) |
+| `show dmvpn` | [DMVPN](dmvpn.md): per multipoint or NHRP tunnel, its role (hub or spoke) and one line per peer: NBMA address, tunnel address, state, up time, attributes (`S` static, `D` dynamic, `T1` a shortcut route uses it). With `tunnel protection` also the IPsec state; `IPSEC` is a peer that waits for its SA |
 | `show ip nhrp` | Every NHRP mapping and shortcut, IOS layout: tunnel address, interface, age, expiry, type (`static`, `nhs`, `dynamic` = registered with us, `resolved`, `shortcut`) and NBMA address |
 | `show ip nhrp brief` | The same, one line per entry |
 | `clear ip nhrp [IF]` | Drops learned NHRP mappings and shortcut routes (on one tunnel or all) and registers with the hubs again at once; configured mappings stay; `POST /api/nhrp/clear` |
@@ -1102,7 +1105,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/nhrp` | NHRP per tunnel: role, mappings and shortcuts, the hubs' registration state, packet counters per type, authentication failures (`show ip nhrp`, `show dmvpn`) |
 | `/api/nhrp/clear` | POST, `?interface=NAME` optional: `clear ip nhrp` |
 | `/api/crypto/ipsec` | IPsec tunnels with their IKE and ESP SAs, counters and last errors, as the `show crypto` commands; no keys |
-| `/api/crypto/ipsec/clear` | POST, `?interface=NAME` optional, `?what=sa` for the ESP SAs only: `clear crypto` |
+| `/api/crypto/ipsec/clear` | POST, `?interface=NAME` optional, `?what=sa` for the ESP SAs only, `?user=NAME` for one VPN client: `clear crypto` |
 | `/api/wireguard/keys` | Stored keys without their secrets. `POST ?name=N&kind=wireguard\|preshared` generates (empty body) or imports (base64 body) and `DELETE ?name=N` removes; both only from the router itself |
 | `/api/firewall/acceleration` | Firewall acceleration state, as `show firewall acceleration`; `?disasm=1` adds the XDP disassembly |
 | `/api/firewall/acceleration/flows` | Connections in the flowtable, read from conntrack |
@@ -1162,6 +1165,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/pppoe/sessions` | PPPoE server sessions: `interface`, `device`, `user`, `address`, `mac`, `pid`, `since`, `uptime_seconds` |
 | `/api/pppoe/sessions/clear` | `POST ?all=1`, `?device=pppN` or `?user=NAME`: hangs the sessions up, answers `{"cleared": N}` |
 | `/api/pki/trustpoints` | Trustpoints with enrollment, key pair state, users and each certificate's subject, issuer, serial, dates, `days_left`, `status`, alternative names, key and fingerprint |
+| `/api/pki/crls` | The cache of revocation lists and OCSP answers (`show crypto pki crls`) |
+| `/api/pki/crls/clear` | `POST ?trustpoint=NAME` (optional; local socket): forgets them |
 | `/api/pki/acme` | `show crypto pki acme`: per trustpoint `trustpoint`, `url`, `names`, `authentication`, `state`, `detail`, `step`, `account_key`, `issued`, `not_after`, `auto_enroll`, `next_attempt`, `reason`, `last_try`, `failures`, `last_error`, `wait_until` |
 | `/api/pki/keys` | RSA and EC key pairs: name, kind, fingerprint, type, public key in PEM, trustpoint. `POST ?name=N&kind=rsa\|ec&bits=B` generates (empty body) or imports a PEM key (body); `DELETE ?name=N` removes one no trustpoint uses; both local socket |
 | `/api/pki/export` | `?trustpoint=NAME`: the trustpoint's certificates in PEM (text) |

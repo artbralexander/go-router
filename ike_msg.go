@@ -87,6 +87,7 @@ var ikeNotifyNames = map[uint16]string{
 	ikeNInvalidSyntax: "INVALID_SYNTAX", ikeNInvalidMessageID: "INVALID_MESSAGE_ID", ikeNInvalidSPI: "INVALID_SPI",
 	ikeNNoProposal: "NO_PROPOSAL_CHOSEN", ikeNInvalidKE: "INVALID_KE_PAYLOAD", ikeNAuthFailed: "AUTHENTICATION_FAILED",
 	ikeNSinglePair: "SINGLE_PAIR_REQUIRED", ikeNNoAdditionalSAs: "NO_ADDITIONAL_SAS", ikeNTSUnacceptable: "TS_UNACCEPTABLE",
+	ikeNAddressFailure: "INTERNAL_ADDRESS_FAILURE", ikeNFailedCP: "FAILED_CP_REQUIRED",
 	ikeNTemporaryFailure: "TEMPORARY_FAILURE", ikeNChildNotFound: "CHILD_SA_NOT_FOUND",
 }
 

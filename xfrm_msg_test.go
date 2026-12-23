@@ -91,14 +91,14 @@ func TestXfrmMessages(t *testing.T) {
 	}
 
 	p := ipsecPolicies{Tunnel: "Tunnel1", IfID: 0x42000001, Local: netip.MustParseAddr("2001:db8::1"), Remote: netip.MustParseAddr("2001:db8::2"), V4: true}
-	b = xfrmPolicy(p, xfrmPolicyFwd, afINET)
-	if id, dir, fam, err := parseXfrmPolicy(b); err != nil || id != p.IfID || dir != xfrmPolicyFwd || fam != afINET || len(b) != xfrmPolInfoLen+4+xfrmTmplLen+8 {
+	b = xfrmPolicy(p, xfrmPolicyFwd, xfrmSelector(afINET))
+	if id, dir, fam, err := parseXfrmPolicy(b); err != nil || id != p.IfID || dir != xfrmPolicyFwd || binary.NativeEndian.Uint16(fam[40:]) != afINET || len(b) != xfrmPolInfoLen+4+xfrmTmplLen+8 {
 		t.Errorf("policy %x %d %d %v (%d bytes)", id, dir, fam, err, len(b))
 	}
 	if tm := b[xfrmPolInfoLen+4:]; tm[15] != 1 || tm[28+15] != 2 || tm[20] != 50 || binary.NativeEndian.Uint16(tm[24:]) != afINET6 {
 		t.Errorf("an inbound template goes from the peer to us: %x", tm[:64])
 	}
-	if len(xfrmPolicyID(1, 0, afINET)) != 72 || len(xfrmSAID(p.Local, 300)) != 24 {
+	if len(xfrmPolicyID(1, 0, xfrmSelector(afINET))) != 72 || len(xfrmSAID(p.Local, 300)) != 24 {
 		t.Error("ID lengths")
 	}
 }

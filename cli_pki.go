@@ -205,10 +205,50 @@ func pkiShowNodes() *cliNode {
 		kw("certificates", "Certificates and their expiry",
 			param("WORD", "Trustpoint name").do(func(c *cliCtx, a []string) error { return c.showPKICerts(a[0]) })).
 			do(func(c *cliCtx, _ []string) error { return c.showPKICerts("") }),
+		kw("crls", "Certificate revocation lists and OCSP answers").do(func(c *cliCtx, _ []string) error { return c.showPKICRLs() }),
 		kw("acme", "ACME enrollment: schedule, last attempt, errors",
 			param("WORD", "Trustpoint name").do(func(c *cliCtx, a []string) error { return c.showACME(a[0]) })).
 			do(func(c *cliCtx, _ []string) error { return c.showACME("") }),
 		kw("trustpoints", "Trustpoints, key pairs and users").do(func(c *cliCtx, _ []string) error { return c.showPKITrustPoints() }))
+}
+
+func (c *cliCtx) showPKICRLs() error {
+	var list []PKIRevocation
+	if err := c.get("/api/pki/crls", &list); err != nil {
+		return err
+	}
+	when := func(t time.Time) string {
+		if t.IsZero() {
+			return "-"
+		}
+		return t.UTC().Format("15:04:05 UTC Jan 2 2006")
+	}
+	for _, i := range list {
+		if i.Method == revokeCRL {
+			fmt.Fprintf(c.out, "CRL Issuer Name:\n    %s\n", i.Name)
+		} else {
+			fmt.Fprintf(c.out, "OCSP answer for:\n    %s\n", i.Name)
+		}
+		if !i.ThisUpdate.IsZero() {
+			fmt.Fprintf(c.out, "    LastUpdate: %s\n    NextUpdate: %s\n    Fetched: %s\n", when(i.ThisUpdate), when(i.NextUpdate), when(i.Fetched))
+			if i.Method == revokeCRL {
+				fmt.Fprintf(c.out, "    Revoked certificates: %d\n", i.Revoked)
+			} else {
+				fmt.Fprintf(c.out, "    Status: %s\n", map[bool]string{true: "revoked", false: "good"}[i.Revoked > 0])
+			}
+		}
+		if i.Fetching {
+			fmt.Fprintln(c.out, "    Being fetched")
+		}
+		if i.Error != "" {
+			fmt.Fprintf(c.out, "    Last error: %s\n", i.Error)
+		}
+		fmt.Fprintf(c.out, "    From: %s\n    Trustpoint: %s\n\n", i.URL, i.TrustPoint)
+	}
+	if len(list) == 0 {
+		fmt.Fprintln(c.out, "No CRLs or OCSP answers in the cache")
+	}
+	return nil
 }
 
 func pkiMyPubKeyNode() *cliNode {

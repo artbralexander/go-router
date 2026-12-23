@@ -8,6 +8,8 @@ package main
 //	 subject-alt-name router.example.net
 //	 subject-alt-name 192.0.2.1
 //	 validity 730
+//	 revocation-check crl ocsp none     (the first that answers counts)
+//	 ocsp url http://...   crl query http://...
 //	 enrollment protocol acme url URL | authentication ... (as on ASA; acme_run.go)
 //	 auto-enroll [PERCENT]
 //	 vrf NAME
@@ -121,7 +123,7 @@ func addPKIGrammar(g map[string]*cliNode) {
 			return nil
 		})),
 		pkiVRFNode(set),
-		kw("source", "Source of the connections to the server", kw("interface", "Interface whose address is used",
+		kw("source", "Source of the connections to the ACME server and for CRLs and OCSP", kw("interface", "Interface whose address is used",
 			interfaceParam("Interface name").set(set(func(tp *TrustPoint, t []string) error {
 				tp.SourceIface = t[2]
 				return nil
@@ -143,6 +145,21 @@ func addPKIGrammar(g map[string]*cliNode) {
 				tp.ValidityDays = atoi(t[1])
 				return nil
 			}))),
+		kw("revocation-check", "Whether a peer's certificate has been revoked (default: not checked)",
+			param("WORD", "crl, ocsp or none (accept), in the order they are tried").set(set(func(tp *TrustPoint, t []string) error {
+				tp.Revocation = slices.Clone(t[1:])
+				return tp.validateRevocation()
+			})).key(1).repeat()),
+		kw("ocsp", "Online certificate status protocol",
+			kw("url", "Responder, instead of the one in the certificates", param("WORD", "http://...").set(set(func(tp *TrustPoint, t []string) error {
+				tp.OCSPURL = t[2]
+				return tp.validateRevocation()
+			})))),
+		kw("crl", "Certificate revocation list",
+			kw("query", "Where to get it, instead of what the certificates say", param("WORD", "http://...").set(set(func(tp *TrustPoint, t []string) error {
+				tp.CRLURL = t[2]
+				return tp.validateRevocation()
+			})))),
 		kw("rsakeypair", "RSA key pair of this trustpoint",
 			param("WORD", "Key label",
 				param("<2048-4096>", "Modulus: 2048, 3072 or 4096").set(set(func(tp *TrustPoint, t []string) error {
@@ -224,7 +241,7 @@ func pkiVRFNode(set pkiSet) *cliNode {
 		return nil
 	}))
 	n.vrfArg = true
-	return kw("vrf", "VRF of the connections to the server and of its http01 requests", n)
+	return kw("vrf", "VRF of the connections to the ACME server, of its http01 requests, and of the ones for CRLs and OCSP", n)
 }
 
 // acmeNodes are the parameters after "enrollment protocol acme".
@@ -371,6 +388,15 @@ func renderPKI(c *Config, w func(int, string, ...any), sep func()) {
 				line += fmt.Sprintf(" %d", tp.KeySize)
 			}
 			w(1, "%s", line)
+		}
+		if len(tp.Revocation) > 0 {
+			w(1, "revocation-check %s", strings.Join(tp.Revocation, " "))
+		}
+		if tp.OCSPURL != "" {
+			w(1, "ocsp url %s", tp.OCSPURL)
+		}
+		if tp.CRLURL != "" {
+			w(1, "crl query %s", tp.CRLURL)
 		}
 		sep()
 	}

@@ -29,6 +29,7 @@ func newIPsecKernel() (ipsecKernel, func(), error)                     { return 
 func listenIPsec(netip.AddrPort, string, bool) (net.PacketConn, error) { return nil, errNotLinux }
 func ipsecGuardRoutes(map[int]bool) ([]ipsecGuard, error)              { return nil, errNotLinux }
 func ipsecGuardsLeft() ([]ipsecGuard, error)                           { return nil, errNotLinux }
+func ipsecSetShield(ipsecShield, bool) error                           { return errNotLinux }
 func ipsecSetGuards([]ipsecGuard, bool) error                          { return errNotLinux }
 func cleanXFRM() (int, error)                                          { return 0, errNotLinux }
 func xfrmInUse() bool                                                  { return false }

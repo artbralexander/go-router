@@ -45,7 +45,7 @@ const (
 )
 
 // iosIPsec is the parser's position: the block whose lines are being read, as an index.
-type iosIPsec struct{ prop, pol, ring, peer, prof, ts, ip int }
+type iosIPsec struct{ prop, pol, ring, peer, prof, ts, ip, author int }
 
 func (b *iosB) crypto() *IPsecConfig {
 	if b.c.IPsec == nil {
@@ -65,16 +65,18 @@ func enterNamed[T any](list *[]T, name string, get func(T) string, make func(str
 }
 
 func tunnelProtectionNode() *cliNode {
+	set := func(b *iosB, t []string) error {
+		ic := b.ifConf(b.iface)
+		if ic.GRE == nil {
+			ic.GRE = &GREConfig{}
+		}
+		ic.GRE.Protection, ic.GRE.ProtectionShared = t[4], len(t) > 5
+		return nil
+	}
 	return kw("protection", "Protect the tunnel with IPsec",
 		kw("ipsec", "Use an IPsec profile",
-			kw("profile", "The profile", param("WORD", "crypto ipsec profile name").set(func(b *iosB, t []string) error {
-				ic := b.ifConf(b.iface)
-				if ic.GRE == nil {
-					ic.GRE = &GREConfig{}
-				}
-				ic.GRE.Protection = t[4]
-				return nil
-			}))))
+			kw("profile", "The profile", param("WORD", "crypto ipsec profile name",
+				kw("shared", "Share the SAs with other GRE tunnels of the same source and profile").set(set).key(4)).set(set).key(4))))
 }
 
 // identNodes are the identities that "match identity remote", "identity local" and a
@@ -147,7 +149,7 @@ func ikeIdentText(s string) string {
 
 func addIPsecGrammar(g map[string]*cliNode) {
 	for m, p := range map[string]string{modeIKEProposal: "config-ikev2-proposal", modeIKEPolicy: "config-ikev2-policy", modeIKEKeyring: "config-ikev2-keyring",
-		modeIKEPeer: "config-ikev2-keyring-peer", modeIKEProfile: "config-ikev2-profile", modeTransformSet: "cfg-crypto-trans", modeIPsecProfile: "ipsec-profile"} {
+		modeIKEPeer: "config-ikev2-keyring-peer", modeIKEProfile: "config-ikev2-profile", modeTransformSet: "cfg-crypto-trans", modeIPsecProfile: "ipsec-profile", modeIKEAuthor: modeIKEAuthor} {
 		modePrompt[m] = p
 	}
 	crypto := childNamed(g[modeGlobal], "crypto")
@@ -171,6 +173,7 @@ func addIPsecGrammar(g map[string]*cliNode) {
 			block("profile", "Identities and authentication of a peer", modeIKEProfile, func(b *iosB, n string) {
 				b.ipsec.prof = enterNamed(&b.crypto().IKEProfiles, n, func(p IKEProfile) string { return p.Name }, func(n string) IKEProfile { return IKEProfile{Name: n} })
 			}),
+			ikeAuthPolicyNode(), // ipsec_access.go
 			kw("nat", "NAT traversal", kw("keepalive", "Keep a NAT's mapping alive", param("<10-3600>", "Seconds between keepalives (20)").set(func(b *iosB, t []string) error {
 				b.crypto().NATKeepalive = atoi(t[4])
 				return nil
@@ -197,6 +200,8 @@ func addIPsecGrammar(g map[string]*cliNode) {
 				b.ipsec.ip = enterNamed(&b.crypto().Profiles, n, func(p IPsecProfile) string { return p.Name }, func(n string) IPsecProfile { return IPsecProfile{Name: n} })
 			}),
 			kw("transform-set", "Algorithms of ESP", transformSetNode())))
+
+	g[modeIKEAuthor] = ikeAuthPolicyGrammar()
 
 	// ---- proposal
 	prop := func(f func(p *IKEProposalConf, t []string)) func(*iosB, []string) error {
@@ -296,6 +301,10 @@ func addIPsecGrammar(g map[string]*cliNode) {
 		f := prof(func(p *IKEProfile, t []string) { set(p, t[2]) })
 		return []*cliNode{kw(ikeAuthPSK, "Pre-shared key").set(f).key(2), kw(ikeAuthRSA, "Certificate with an RSA key").set(f).key(2), kw(ikeAuthEC, "Certificate with an EC key").set(f).key(2)}
 	}
+	remote := auth(func(p *IKEProfile, a string) { p.AuthRemote, p.QueryIdentity = a, false })
+	eap := prof(func(p *IKEProfile, t []string) { p.AuthRemote, p.QueryIdentity = ikeAuthEAP, len(t) > 3 })
+	remote = append(remote, kw(ikeAuthEAP, "EAP, for clients of a Virtual-Template",
+		kw("query-identity", "Ask for the user name (needed by most clients)").set(eap).key(2)).set(eap).key(2))
 	dpd := prof(func(p *IKEProfile, t []string) {
 		p.NoDPD, p.DPD, p.DPDRetry, p.DPDOnDemand = t[0] == "no", 0, 0, false
 		if !p.NoDPD {
@@ -307,7 +316,7 @@ func addIPsecGrammar(g map[string]*cliNode) {
 		kw("identity", "The router's identity", kw("local", "Identity to send (default: the tunnel's source address, or the certificate's subject)", own...)),
 		kw("authentication", "Authentication methods",
 			kw("local", "How the router proves its identity", auth(func(p *IKEProfile, a string) { p.AuthLocal = a })...),
-			kw("remote", "How the peer must prove its identity", auth(func(p *IKEProfile, a string) { p.AuthRemote = a })...)),
+			kw("remote", "How the peer must prove its identity", remote...)),
 		kw("keyring", "Pre-shared keys", kw("local", "In the configuration", param("WORD", "crypto ikev2 keyring name").set(prof(func(p *IKEProfile, t []string) { p.Keyring = t[2] })))),
 		kw("pki", "Certificates", kw("trustpoint", "The router's certificate, and the CAs a peer's must chain to", param("WORD", "crypto pki trustpoint name").set(prof(func(p *IKEProfile, t []string) { p.TrustPoint = t[2] })))),
 		kw("lifetime", "Lifetime of the IKE SA", param("<120-86400>", "Seconds (86400)").set(prof(func(p *IKEProfile, t []string) { p.Lifetime = atoi(t[1]) }))),
@@ -321,13 +330,16 @@ func addIPsecGrammar(g map[string]*cliNode) {
 			return dpd(b, t)
 		}).key(1),
 		kw("nat", "NAT traversal", kw("force-encap", "Always put ESP in UDP, as if there were a NAT").set(prof(func(p *IKEProfile, _ []string) { p.ForceEncap = true }))))
+	g[modeIKEProfile].with(ikeAccessProfileNodes(prof)...)
 
 	// ---- transform set
 	ts := func(f func(t *TransformSet)) func(*iosB, []string) error {
 		return func(b *iosB, _ []string) error { f(&b.crypto().TransformSets[b.ipsec.ts]); return nil }
 	}
 	g[modeTransformSet] = kw("", "",
-		kw("mode", "Encapsulation mode", kw("tunnel", "Whole packets (the only mode of a tunnel interface)").set(ts(func(*TransformSet) {}))),
+		kw("mode", "Encapsulation mode", kw("tunnel", "Whole packets (the default, and the only mode of tunnel mode ipsec)").set(ts(func(t *TransformSet) { t.Mode = "" })).key(1),
+			kw("transport", "Without a second IP header, for GRE; tunnel mode is taken if the peer asks for it",
+				kw("require", "Refuse tunnel mode").set(ts(func(t *TransformSet) { t.Mode = espTransportOnly })).key(1)).set(ts(func(t *TransformSet) { t.Mode = espTransport })).key(1)),
 		kw("esn", "Offer 64-bit sequence numbers").set(ts(func(t *TransformSet) { t.ESN = true })))
 
 	// ---- IPsec profile
@@ -482,6 +494,7 @@ func renderIPsec(c *IPsecConfig, w func(int, string, ...any), sep func()) {
 		}
 		sep()
 	}
+	renderAuthPolicies(c, w, sep)
 	for _, p := range c.IKEProfiles {
 		w(0, "crypto ikev2 profile %s", p.Name)
 		for _, m := range p.Match {
@@ -489,9 +502,16 @@ func renderIPsec(c *IPsecConfig, w func(int, string, ...any), sep func()) {
 		}
 		str(1, "identity local %s", ikeIdentText(p.Identity))
 		str(1, "authentication local %s", p.AuthLocal)
-		str(1, "authentication remote %s", p.AuthRemote)
+		if p.QueryIdentity {
+			w(1, "authentication remote %s query-identity", p.AuthRemote)
+		} else {
+			str(1, "authentication remote %s", p.AuthRemote)
+		}
 		str(1, "keyring local %s", p.Keyring)
 		str(1, "pki trustpoint %s", p.TrustPoint)
+		for _, l := range p.accessLines() {
+			w(1, "%s", l)
+		}
 		if p.Lifetime != 0 {
 			w(1, "lifetime %d", p.Lifetime)
 		}
@@ -511,6 +531,9 @@ func renderIPsec(c *IPsecConfig, w func(int, string, ...any), sep func()) {
 			line += " " + t.Integrity
 		}
 		w(0, "crypto ipsec transform-set %s %s", t.Name, line)
+		if t.Mode != "" {
+			w(1, "mode %s", strings.Replace(t.Mode, "-", " ", 1))
+		}
 		if t.ESN {
 			w(1, "esn")
 		}

@@ -90,7 +90,7 @@ func (s *cfgSession) interfaceKind(block *cfgLine) string {
 		return "GENEVE"
 	case has("tunnel mode ethernet "):
 		return "Ethernet tunnel"
-	case tunnelNameRE.MatchString(name) || has("tunnel "):
+	case tunnelNameRE.MatchString(name) || isVTemplate(name) || has("tunnel "):
 		return "tunnel"
 	case ethNameRE.MatchString(name) || port != nil && port.Physical || s.vppPort(name):
 		return "physical"

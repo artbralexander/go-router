@@ -133,6 +133,19 @@ func (g *grRestart) seal() {
 	}
 	g.mu.Lock()
 	g.sealed = true
+	bs := make([]*BGP, 0, len(g.waiting))
+	for b := range g.waiting {
+		bs = append(bs, b)
+	}
+	g.mu.Unlock()
+	for _, b := range bs {
+		b.mu.Lock()
+		if b.grNobodyLocked() {
+			b.grEndLocked()
+		}
+		b.mu.Unlock()
+	}
+	g.mu.Lock()
 	ready := len(g.waiting) == 0 && !g.done
 	g.mu.Unlock()
 	if ready {
@@ -299,6 +312,21 @@ func grFwdFamily(f afiSafi) bool {
 }
 
 // --- per instance (methods on BGP; callers hold b.mu where noted) ---
+
+// grNobodyLocked: b has no neighbor that could send routes, and none can appear
+// without a configuration change (listen ranges, the WireGuard mesh, discovery).
+// Caller holds b.mu.
+func (b *BGP) grNobodyLocked() bool {
+	if b.mesh != nil || len(b.cfg.ListenRanges) > 0 {
+		return false
+	}
+	for _, p := range b.peers {
+		if !p.cfg.Shutdown && !p.removed.Load() {
+			return false
+		}
+	}
+	return true
+}
 
 // grCheckLocked ends b's wait once every neighbor it waits for has sent End-of-RIB
 // for each family. Neighbors that are shut down, dynamic or mesh neighbors are not

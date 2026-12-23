@@ -110,7 +110,8 @@ func TestGRRestartSweepOnlyUnwritten(t *testing.T) {
 	defer g.stop()
 	grNote.Store(g)
 	b1, _, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
-	b2, _, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
+	b2, se2, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
+	b2.peers = map[netip.Addr]*Peer{se2.peer.addr: se2.peer} // somebody to wait for
 	b1.cfg.GracefulRestart, b2.cfg.GracefulRestart = true, true
 	g.join(b1)
 	g.join(b2)
@@ -444,4 +445,39 @@ func TestGRHelperKeepsListedFamilies(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 	b.stale[se.peer].timer.Stop()
+}
+
+// An instance without neighbors has nobody to wait for: the sweep does not wait for the
+// select-defer timer. With a listen range a neighbor may still come.
+func TestGRRestartNoNeighbors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		prep func(b *BGP, p *Peer)
+		wait bool
+	}{
+		{"none", func(b *BGP, p *Peer) {}, false},
+		{"shut", func(b *BGP, p *Peer) { p.cfg.Shutdown = true; b.peers[p.addr] = p }, false},
+		{"neighbor", func(b *BGP, p *Peer) { b.peers[p.addr] = p }, true},
+		{"listen range", func(b *BGP, p *Peer) { b.cfg.ListenRanges = []ListenRange{{}} }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := &recordDeletes{}
+			g := newGRRestart(&Config{BGP: &BGPConfig{GracefulRestart: true}}, true, []grKey{{254, pfx("10.7.0.0/16")}}, k.fn)
+			defer g.stop()
+			b, se, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
+			b.cfg.GracefulRestart = true
+			b.peers = map[netip.Addr]*Peer{}
+			tc.prep(b, se.peer)
+			g.join(b)
+			g.seal()
+			if tc.wait {
+				time.Sleep(50 * time.Millisecond)
+				if g.status().Converged || len(k.list()) != 0 {
+					t.Fatalf("swept: %+v", g.status())
+				}
+				return
+			}
+			waitFor(t, 5*time.Second, "sweep", func() bool { return g.status().Converged && len(k.list()) == 1 })
+		})
+	}
 }

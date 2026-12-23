@@ -401,7 +401,7 @@ func (s *cfgSession) apply(text string) error {
 	for _, l := range s.tree {
 		if len(l.children) > 0 && s.needsDefinition(l) {
 			if halfIPsec(l) {
-				return fmt.Errorf("%s: \"tunnel mode ipsec ipv4|ipv6\" and \"tunnel protection ipsec profile NAME\" are only valid together", l.text)
+				return fmt.Errorf("%s: \"tunnel mode ipsec ipv4|ipv6\" needs \"tunnel protection ipsec profile NAME\"", l.text)
 			}
 			return fmt.Errorf("%s requires tunnel source and destination, PPPoE source and CHAP identity, or a WireGuard private key and a public key for each peer", l.text)
 		}
