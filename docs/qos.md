@@ -487,8 +487,24 @@ MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-a
   --entrypoint sh bgplab-gorouter -s < lab/qos.sh
 ```
 
+`lab/qos-more.sh` has the rest: three-colour policers with a burst and a flood, the
+colours counted at the far end; `match cos`, `match vlan`, `set cos` with tagged frames
+(read back with tcpdump) and `match input-interface`; a download shaped on receipt, on a
+port and on a trunk, and the removal of an ifb that a killed router left; a policy of
+three levels under congestion; and [control plane policing](#control-plane-policing): the
+recommended policy and one that drops everything, under a flood from the LAN, from a neighbor
+and in a VRF, with BGP (hold time 3 seconds), BGP in a VRF and OSPF (dead interval 4
+seconds) up all the time, and a session that restarts during the flood. It needs a
+privileged container:
+
+```sh
+MSYS_NO_PATHCONV=1 docker run -i --rm --network none --privileged \
+  --entrypoint sh bgplab-gorouter -s < lab/qos-more.sh
+```
+
 The WSL2 kernel has no `sch_cake`, so there the cake section only checks that the failure
 is reported. `bash lab/qos-vm.sh` (in a private Docker daemon; `/dev/kvm` makes it fast)
 builds the VM image, boots it under QEMU and runs the same script inside, where cake is
 checked with traffic: a 3 Mbit/s cake root holds TCP at the rate, two TCP flows share it
 evenly (each 35-65 %), and a sparse flow stays fast (< 60 ms) beside a bulk flow.
+`SCRIPT=qos-more.sh bash lab/qos-vm.sh` runs the second lab there.

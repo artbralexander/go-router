@@ -848,7 +848,10 @@ refuses the sessions; those already in the sets stay protected.
 policing, marking, packet length and IP version matches (IPv4 and IPv6), RED, removal
 and the keeper with real traffic (43 checks in Docker, about 3 minutes); the cake checks
 only see the reported failure there. `bash lab/qos-vm.sh` (private daemon) runs the same
-script in the VM image under QEMU, whose kernel has `sch_cake` (46 checks):
+script in the VM image under QEMU, whose kernel has `sch_cake` (46 checks).
+`lab/qos-more.sh` (about 5 minutes; `bash lab/test.sh network:qos-more`) checks three-colour
+policers, VLAN tags and 802.1p, shaping of received traffic, three levels, and control plane
+policing under a flood with BGP and OSPF up. To run the first lab by hand:
 
 ```sh
 MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
