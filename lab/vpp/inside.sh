@@ -572,6 +572,8 @@ echo "== BGP backup path and suppress-fib-pending =="
 bconf() { { echo "configure terminal"; echo "router bgp 65001"; for l in "$@"; do echo "$l"; done; echo end; } | bgprouter cli >/dev/null; }
 UV="vtysh --vty_socket /run/unnum"
 for ns in vtep unnum; do ip netns exec $ns ip addr add 198.18.20.1/32 dev lo; done
+# vtep's outbound route-map only lets through what its prefix lists name
+$FV -c "configure terminal" -c "ip prefix-list COV permit 198.18.20.0/23 le 24" >/dev/null 2>&1
 $FV -c "configure terminal" -c "router bgp 65004" -c "neighbor 10.91.6.1 bfd" -c "address-family ipv4 unicast" -c "network 198.18.20.0/24" >/dev/null 2>&1
 $UV -c "configure terminal" -c "router bgp 65008" -c "no bgp network import-check" -c "address-family ipv4 unicast" -c "network 198.18.20.0/24" >/dev/null 2>&1
 bconf "neighbor 10.91.6.10 weight 50" "neighbor 10.91.6.10 fall-over bfd" "bgp suppress-fib-pending" "address-family ipv4 unicast" "bgp additional-paths install"
@@ -581,6 +583,7 @@ wait_for 30 "with a backup through vpp8" sh -c 'bgprouter cli -c "show ip route 
 $FV -c "configure terminal" -c "router bgp 65004" -c "address-family ipv4 unicast" -c "network 198.18.21.0/24" >/dev/null 2>&1
 wait_for 30 "suppress-fib-pending: a route VPP has confirmed is advertised" sh -c "$UV -c 'show ip bgp' | grep -q 198.18.21.0/24 && $V show ip fib 198.18.21.0/24 | grep -q host-veth6"
 wait_for 30 "host1 reaches 198.18.20.1" ip netns exec host1 ping -c 2 -W 2 198.18.20.1
+check "through vpp6 before the failure" sh -c "$V show ip fib 198.18.20.0/24 | grep -q '10.91.6.10 host-veth6'"
 ip netns exec host1 ping -q -i 0.01 -w 8 198.18.20.1 >/tmp/pic.out 2>&1 &
 ping=$!; sleep 2
 ip netns exec vtep ip neigh replace 10.91.6.1 lladdr 02:00:00:00:00:99 dev eth0 nud permanent
@@ -593,7 +596,8 @@ wait_for 90 "the route returns to vpp6" sh -c "$V show ip fib 198.18.20.0/24 | g
 wait_for 60 "EVPN is back" sh -c 'bgprouter cli -c "show bgp l2vpn evpn summary" | grep 10.91.6.10 | grep -qv -iE "idle|active|connect"'
 wait_for 60 "and forwards" ip netns exec host7 ping -c 2 -W 2 10.150.0.8
 bconf "no neighbor 10.91.6.10 fall-over bfd" "no neighbor 10.91.6.10 weight" "no bgp suppress-fib-pending" "address-family ipv4 unicast" "no bgp additional-paths install"
-$FV -c "configure terminal" -c "router bgp 65004" -c "no neighbor 10.91.6.1 bfd" -c "address-family ipv4 unicast" -c "no network 198.18.20.0/24" -c "no network 198.18.21.0/24" >/dev/null 2>&1
+$FV -c "configure terminal" -c "router bgp 65004" -c "no neighbor 10.91.6.1 bfd" -c "address-family ipv4 unicast" -c "no network 198.18.20.0/24" -c "no network 198.18.21.0/24" \
+  -c "exit-address-family" -c "exit" -c "no ip prefix-list COV permit 198.18.20.0/23 le 24" >/dev/null 2>&1
 $UV -c "configure terminal" -c "router bgp 65008" -c "address-family ipv4 unicast" -c "no network 198.18.20.0/24" >/dev/null 2>&1
 
 echo "== BGP keys: one neighbor address in two VRFs =="
