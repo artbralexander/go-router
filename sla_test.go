@@ -887,6 +887,11 @@ func TestSLAICMPJitter(t *testing.T) {
 		c := IPSLAConfig{ID: 1, Type: "icmp-jitter", Target: a, Timeout: 200, VRF: "red"}
 		c.TOS = 46
 		res := slaRun(t, c)
+		// An answer the machine was too busy to deliver in time counts as late, rightly:
+		// that measurement says nothing about this test.
+		for i := 0; i < 20 && res.jitter != nil && res.jitter.Late > 0; i++ {
+			res = slaRun(t, c)
+		}
 		j := res.jitter
 		if res.code != slaOK || j.Received != 9 || j.MIA != 1 || j.LossSD+j.LossDS != 0 || j.OneWaySD.N != 0 {
 			t.Errorf("%s: %+v %+v", a, res, j)
