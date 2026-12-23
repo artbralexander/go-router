@@ -890,6 +890,16 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 		}})
 
+	// NAT area: ip nat outside source (nat_outside.go), eBPF on the outside interfaces
+	add(&unit{name: "nat-outside", class: classResource, spec: natOutUnitSpec,
+		start:  func(c *Config) error { return natOut.sync(natOutUnitSpec(c).(natOutSpec)) },
+		update: func(_, c *Config) error { return natOut.sync(natOutUnitSpec(c).(natOutSpec)) },
+		stop: func() {
+			if err := natOut.sync(natOutSpec{}); err != nil {
+				slog.Warn("nat outside stop", "err", err)
+			}
+		}})
+
 	// tunnels area: TCP MSS clamping (tcp_mss.go); always present, so that a table an
 	// earlier process left is removed
 	same(&unit{name: "tcp-mss", class: classResource,
@@ -909,7 +919,8 @@ func (r *Router) units(old, target *Config) []*unit {
 				Q      *QoSConfig
 				Script string
 				Err    string
-			}{c.QoS, s, e}
+				VLAN   map[string]*qosVLANMap // follows the interfaces' VLANs too
+			}{c.QoS, s, e, qosVLANMaps(c)}
 		},
 		start: r.startQoS})
 

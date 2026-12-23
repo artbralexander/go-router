@@ -3684,6 +3684,10 @@ route-map NAT permit 10                                              ! policy NA
  match ip address NAT-OUT                                            !  permit translates, deny exempts; only match ip address
  match interface eth1                                                !  and match interface are allowed (nat.md)
 ip nat inside source route-map NAT interface eth1 overload
+ip nat outside source static 10.0.0.5 172.16.0.5 add-route           ! outside host 10.0.0.5 is 172.16.0.5 for the inside (nat.md)
+ip nat outside source static tcp 10.0.0.6 8080 172.16.0.6 80         ! one service; then "network GLOBAL LOCAL /24" for a whole network
+ip nat outside source list 7 pool PARTNER                            ! an address of the pool per outside host the list permits
+ip nat outside source static 10.0.0.5 172.16.0.5 vrf red match-in-vrf ! options: vrf NAME, match-in-vrf, add-route; extendable, no-alias ignored
 ip nat hairpin                                                       ! inside hosts reach forwards by the public address
 nat source rule 10                                                   ! extension, VyOS-style source rule: no inside/outside needed
  outbound-interface pppoe0                                           !  (or "outbound-interface name pppoe0")
@@ -4077,16 +4081,19 @@ a policy-map is attached with `service-policy`.
 | `class-map [match-any\|match-all] NAME` | global | a class; `match-all` (the default) needs every `match` line |
 | `match [not] any\|dscp V...\|precedence V...\|protocol ip\|ipv6\|packet length [min N] [max N]` | class-map | DSCP and precedence take up to 8 values, numbers or names |
 | `match access-group name NAME`, `match access-group N` | class-map | packets the IPv4 and/or IPv6 access list of that name permits |
+| `match input-interface IF`, `match vlan V...`, `match cos V...` | class-map | the port a packet arrived on; VLANs of a trunk (`10 20-29`); the 802.1p priority of received frames |
 | `policy-map NAME`, `class NAME`, `class class-default` | global, policy-map | a policy and its classes, in order |
 | `bandwidth KBPS`, `bandwidth percent N`, `bandwidth remaining percent N` | policy-map class | guaranteed share |
 | `priority KBPS [BURST]`, `priority percent N [BURST]` | policy-map class | low-latency queue capped at its rate |
 | `shape average BPS`, `shape average percent N` | policy-map class | ceiling in bit/s; a lone shaped `class-default` shapes the interface |
-| `police [cir] BPS [bc BYTES] [conform-action A] [exceed-action A]` | policy-map class | policer; `A`: `transmit`, `drop`, `set-dscp-transmit DSCP` |
-| `set dscp V`, `set precedence V` | policy-map class | marking |
+| `police [cir] BPS [bc BYTES] [pir BPS] [be BYTES] [conform-action A] [exceed-action A] [violate-action A]` | policy-map class | policer with two or [three colours](qos.md#three-colour-policers); `A`: `transmit`, `drop`, `set-dscp-transmit DSCP`, `set-prec-transmit P` |
+| `police rate N pps [burst N packets] [peak-rate N pps] [peak-burst N packets] [...-action A]` | policy-map class | the same in packets per second |
+| `set dscp V`, `set precedence V`, `set cos V` | policy-map class | marking; `set cos` on sent dot1q frames |
 | `fair-queue`, `fair-queue cake` | policy-map class | fq_codel, or cake (extension) |
 | `queue-limit N [packets]`, `random-detect` | policy-map class | FIFO length; RED |
-| `service-policy NAME` | policy-map class | child policy (two levels at most) |
-| `service-policy input NAME`, `service-policy output NAME` | interface | attach a policy; input polices and marks only |
+| `service-policy NAME` | policy-map class | child policy (three levels at most) |
+| `service-policy input NAME`, `service-policy output NAME` | interface | attach a policy; an input policy with queues [shapes received traffic](qos.md#shaping-received-traffic) |
+| `control-plane`, then `service-policy input NAME` | global, control-plane | police [traffic to the router itself](qos.md#control-plane-policing) |
 
 ```
 class-map match-any VOICE
@@ -4120,11 +4127,11 @@ In JSON the section is `qos`:
 ```
 
 Other keys: `match`: `not`, `any`, `precedence`, `access_group`, `protocol`,
-`length_min`, `length_max`; class: `bandwidth_kbps`, `bandwidth_percent`,
+`length_min`, `length_max`, `input_interface`, `vlans`, `cos`; class: `bandwidth_kbps`, `bandwidth_percent`,
 `bandwidth_remaining`, `priority_percent`, `priority_burst`, `shape_percent`, `police`
-(`cir`, `bc`, `conform`, `conform_dscp`, `exceed`, `exceed_dscp`), `set_dscp`,
-`set_precedence`, `queue_limit`, `random_detect`; interface: `input`. Changing the QoS
-section replaces the nftables table at once and rebuilds the queues of the interfaces
+(`cir`, `bc`, `conform`, `conform_dscp`, `exceed`, `exceed_dscp`, `pir`, `be`,
+`violate`, `violate_dscp`, `pps`), `set_dscp`, `set_cos`, `set_precedence`, `queue_limit`, `random_detect`; interface: `input`; the
+control plane's policy is `control_plane`. Changing the QoS section replaces the nftables table at once and rebuilds the queues of the interfaces
 whose plan changed, nothing else.
 
 ## VPP dataplane

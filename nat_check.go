@@ -100,7 +100,7 @@ func natProblems(c *Config, ribOf func(string) *MainRIB, index func(string) int)
 			}
 		}
 	}
-	return out
+	return append(out, natOutProblems(f, ribOf, index)...) // nat_outside.go
 }
 
 // natPolicyRouted: policy routing may send what arrives on the interface anywhere.
@@ -229,7 +229,7 @@ func (m *MainRIB) selectedInside(p netip.Prefix) bool {
 // natCheckSpec is nil, and the unit off, unless a statement can fail this way.
 func natCheckSpec(c *Config) any {
 	f := c.Firewall
-	if f == nil || len(f.WAN) == 0 || len(f.SourceNAT) == 0 {
+	if f == nil || len(f.WAN) == 0 || len(f.SourceNAT)+len(f.OutsideNAT) == 0 {
 		return nil
 	}
 	type iface struct{ Name, VRF string }
@@ -244,13 +244,14 @@ func natCheckSpec(c *Config) any {
 	for _, i := range in {
 		crosses = crosses || slices.ContainsFunc(out, func(o iface) bool { return o.VRF != i.VRF })
 	}
-	if !crosses {
+	if !crosses && len(f.OutsideNAT) == 0 {
 		return nil
 	}
 	return struct {
 		In, Out    []iface
 		Statements []SourceNAT
-	}{in, out, f.SourceNAT}
+		Outside    []OutsideNAT
+	}{in, out, f.SourceNAT, f.OutsideNAT}
 }
 
 func (r *Router) startNATCheck(*Config) error {

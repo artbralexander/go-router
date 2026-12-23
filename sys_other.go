@@ -310,6 +310,21 @@ func nptSync(spec nptSpec) error {
 	}
 	return nil
 }
+
+// outside NAT (nat_outside_linux.go)
+type natOutNone struct{}
+
+func newNATOutBackend() natOutBackend { return natOutNone{} }
+
+func (natOutNone) load(ctxs []natOutCtx, _ []*natOutMapper) error {
+	if len(ctxs) > 0 {
+		return errNotLinux
+	}
+	return nil
+}
+func (natOutNone) set(string, netip.Addr, netip.Addr, bool) error { return errNotLinux }
+func (natOutNone) attach()                                        {}
+
 func nptCounters(map[string]uint64) {}
 func nptAttached() []string         { return nil }
 
@@ -319,3 +334,5 @@ func sflowOpen(string, int, int) (sflowSource, error) { return nil, errNotLinux 
 func openGuardBackend() (guardBackend, error) { return nil, errNotLinux } // languard_linux.go
 func guardCleanupStale()                      {}
 func makeSVI(string) (bool, error)            { return false, errNotLinux }
+
+func establishedTCP() []coppTCP { return nil } // copp_linux.go

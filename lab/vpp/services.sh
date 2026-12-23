@@ -302,6 +302,21 @@ check "an input rule keeps vpp4 in VPP" vppmode vpp4
 out=$(cfg "no firewall")
 wait_for 10 "removed: 192.168.20.6 reaches TCP 7001 again" nsx srv nc -z -w 2 -s 192.168.20.6 192.168.20.1 7001
 
+echo "== Control plane policing (live): the kernel polices what VPP hands over =="
+out=$(cfg "ip access-list extended CPBAD" "permit tcp host 192.168.20.6 any eq 7001" "permit icmp host 192.168.20.6 any" exit \
+  "class-map match-any CPBAD" "match access-group name CPBAD" exit \
+  "policy-map COPP" "class CPBAD" "police rate 1 pps burst 1 packets conform-action drop exceed-action drop" exit exit \
+  "control-plane" "service-policy input COPP")
+check "accepted" applied "$out"
+wait_for 10 "192.168.20.6 no longer reaches TCP 7001" no nsx srv nc -z -w 2 -s 192.168.20.6 192.168.20.1 7001
+check "nor pings the router" no nsx srv ping -c 2 -W 1 -I 192.168.20.6 192.168.20.1
+check "192.168.20.5 still reaches it" nsx srv nc -z -w 2 -s 192.168.20.5 192.168.20.1 7001
+check "show policy-map control-plane counts the drops" bash -c 'cli "show policy-map control-plane" | grep -Eq "(conformed|exceeded) [1-9][0-9]* packets"'
+check "show dataplane explains it" bash -c 'cli "show dataplane" | grep -i "control.plane"'
+check "vpp4 stays in VPP" vppmode vpp4
+out=$(cfg "control-plane" "no service-policy input COPP" exit "no policy-map COPP" "no class-map match-any CPBAD" "no ip access-list extended CPBAD" "no firewall")
+wait_for 10 "removed: 192.168.20.6 reaches TCP 7001 again" nsx srv nc -z -w 2 -s 192.168.20.6 192.168.20.1 7001
+
 echo "== Interface ACL (live): every port to the kernel and back =="
 check "before: the ISP reaches srv:8081" nsx isp nc -z -w 2 192.168.20.5 8081
 out=$(cfg "ip access-list extended WAN-IN" "permit tcp any host 192.168.20.5 eq 8080" "deny ip any any" "exit" "interface vpp2" "ip access-group WAN-IN in")

@@ -121,7 +121,7 @@ var csRules = map[string]string{
 	"firewall": "firewall", "zone": "firewall", "zone-pair": "firewall", "parameter-map": "firewall",
 	"class-map type": "firewall", "policy-map type": "firewall", "ip conntrack": "firewall", "ipv6 conntrack": "firewall",
 	"ip nat": "nat", "nat": "nat", "nat64": "nat", "nat66": "nat",
-	"class-map": "qos", "policy-map": "qos",
+	"class-map": "qos", "policy-map": "qos", "control-plane": "qos",
 	"route-map": "policy", "ip prefix-list": "policy", "ipv6 prefix-list": "policy", "bgp": "policy",
 	"ip local policy": "policy", "ipv6 local policy": "policy", "ip policy": "policy",
 	"ip dhcp": "dhcp", "ipv6 dhcp": "dhcp", "ipv6 dhcp-relay": "dhcp", "ip forward-protocol": "dhcp",
