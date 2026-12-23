@@ -43,7 +43,7 @@ section sessions "sessions and capabilities" && {
 	wait_for 60 "r1 and r2: link state negotiated" says "Address Family Link-state Link-state:.*advertised.*received" go r2 "show ip bgp neighbors 10.88.1.2"
 }
 section ours "what r1 distributes, as FRR and r2 read it" && {
-	wait_for 90 "OSPF: r1 has the three routers" says "Routes: 4 nodes" go r1 "show bgp link-state sources"
+	wait_for 90 "OSPF: r1 has the three routers" says "Routes: 4 nodes" go r1 "show bgp link-state link-state sources"
 	for i in 1 2 3; do
 		wait_for 60 "instance $i: FRR has the objects and the values that r1 sent" same frr $i
 		wait_for 30 "instance $i: r2 has them too" same r2 $i
@@ -82,7 +82,7 @@ section changes "changes in the network" && {
 	wait_for 90 "r2 answers again: the node is back" says '\[V\]\[O\]\[I0x1\].*r10.88.0.4\]' frr "show bgp link-state link-state"
 }
 section redundant "two producers of one domain" && {
-	wait_for 60 "r2's session is up" says "^10.88.1.2 .* [0-9]+$" go r2 "show bgp link-state summary"
+	wait_for 60 "r2's session is up" says "^10.88.1.2 .* [0-9]+$" go r2 "show bgp link-state link-state summary"
 	goconf r2 "router ospf 1" "distribute link-state instance-id 1 throttle 2" >/dev/null
 	own() { docker exec "ls-$1" bgprouter api '/api/bgp/link-state?protocol=ospf' | python3 ls.py own - 1; }
 	twice() { local a b; a=$(own r1); b=$(own r2); [ -n "$a" ] && [ "$a" = "$b" ]; }

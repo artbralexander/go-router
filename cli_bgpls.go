@@ -11,8 +11,8 @@ import (
 
 func init() { famTitle["link-state"] = "Link-state Link-state" }
 
-// bgpLSShowNode is "show bgp link-state [link-state] ...". IOS XE wants the second word;
-// both spellings lead to the same commands.
+// bgpLSShowNode is "show bgp link-state link-state ...", as on IOS XE. Without the second
+// word it is the whole table.
 func bgpLSShowNode(neighbors func(fam string) *cliNode) *cliNode {
 	show := func(typ string, detail bool) func(*cliCtx, []string) error {
 		return func(c *cliCtx, _ []string) error { return c.showBGPLS(typ, "", detail) }
@@ -28,7 +28,7 @@ func bgpLSShowNode(neighbors func(fam string) *cliNode) *cliNode {
 			neighbors("link-state"))
 	}
 	return kw("link-state", "Link state of the IGPs (RFC 9552)",
-		append(kinds(), kw("link-state", "Address Family modifier", kinds()...).do(show("", false)))...).do(show("", false))
+		kw("link-state", "Address Family modifier", kinds()...).do(show("", false))).do(show("", false))
 }
 
 // showBGPLS prints the link-state table, or the part learned from one neighbor.

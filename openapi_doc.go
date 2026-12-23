@@ -153,6 +153,7 @@ var apiParams = map[string]string{
 	"name":           "Name",
 	"nat":            "nat, snat or dnat: only translated connections",
 	"neighbor":       "Neighbor address or interface",
+	"protocol":       "Protocol the link state is from: ospf, ospfv3, isis-level-1 or isis-level-2",
 	"older":          "1: also an older version",
 	"on":             "true or false",
 	"out":            "Outgoing interface",

@@ -608,7 +608,23 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp link-state link-state prefix detail` | IPv4 and IPv6 prefixes only, with every descriptor and attribute |
 | `show bgp link-state link-state sources` | What `distribute link-state` adds: per database its size, the routes made of it, how many were advertised and withdrawn, and whether a change waits for the throttle timer |
 | `show bgp link-state link-state summary` | Neighbors with the family |
-| `show bgp link-state ...` | The same commands without the second `link-state` |
+| `show bgp link-state` | The same as `show bgp link-state link-state` |
+| `show bgp link-state link-state neighbors` | The neighbors in full, as `show bgp neighbors` |
+| `show bgp link-state link-state neighbors A.B.C.D` | One neighbor by IPv4 address |
+| `show bgp link-state link-state neighbors A.B.C.D routes` | Link-state routes learned from the neighbor (after inbound policy) |
+| `show bgp link-state link-state neighbors A.B.C.D received-routes` | Link-state routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp link-state link-state neighbors A.B.C.D advertised-routes` | Link-state routes advertised to the neighbor |
+| `show bgp link-state link-state neighbors A.B.C.D received prefix-filter` | Always empty: outbound route filters do not apply to link state |
+| `show bgp link-state link-state neighbors X:X::X` | One neighbor by IPv6 address |
+| `show bgp link-state link-state neighbors X:X::X routes` | Link-state routes learned from the neighbor (after inbound policy) |
+| `show bgp link-state link-state neighbors X:X::X received-routes` | Link-state routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp link-state link-state neighbors X:X::X advertised-routes` | Link-state routes advertised to the neighbor |
+| `show bgp link-state link-state neighbors X:X::X received prefix-filter` | Always empty: outbound route filters do not apply to link state |
+| `show bgp link-state link-state neighbors IFNAME` | One unnumbered neighbor by interface |
+| `show bgp link-state link-state neighbors IFNAME routes` | Link-state routes learned from the neighbor (after inbound policy) |
+| `show bgp link-state link-state neighbors IFNAME received-routes` | Link-state routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp link-state link-state neighbors IFNAME advertised-routes` | Link-state routes advertised to the neighbor |
+| `show bgp link-state link-state neighbors IFNAME received prefix-filter` | Always empty: outbound route filters do not apply to link state |
 | `show bgp l2vpn vpls` | VPLS routes: auto-discovery (`RD ... PE ...`) and label blocks (`RD ... VE N offset M`) with their label range (`base-last`), next hop and extended communities |
 | `show bgp l2vpn vpls summary` | Neighbors with the `l2vpn vpls` family |
 | `show bgp community-list` | List community-list |

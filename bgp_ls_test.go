@@ -954,13 +954,13 @@ func TestCLIShowLinkState(t *testing.T) {
 	t.Log(got)
 	wantLines(t, got, "BGP routing table entry for "+nine, "node of ospf, instance-id 0", "Local node: router 0.0.0.9, area 0.0.0.0, AS 65000", "name (1026)", "r?nine", "unknown (60000)", "0x0102",
 		"from 10.0.0.2 (7.7.7.7), next hop 10.0.0.2, AS path 65002", "originated by this router")
-	if got = cliRun(t, c, out, "show bgp link-state prefix"); !strings.Contains(got, "Displayed 1 routes") || strings.Contains(got, "[V]") {
+	if got = cliRun(t, c, out, "show bgp link-state link-state prefix"); !strings.Contains(got, "Displayed 1 routes") || strings.Contains(got, "[V]") {
 		t.Errorf("prefixes only:\n%s", got)
 	}
-	if got = cliRun(t, c, out, "show bgp link-state neighbors 10.0.0.2 routes"); !strings.Contains(got, "Displayed 1 routes") || !strings.Contains(got, nine) {
+	if got = cliRun(t, c, out, "show bgp link-state link-state neighbors 10.0.0.2 routes"); !strings.Contains(got, "Displayed 1 routes") || !strings.Contains(got, nine) {
 		t.Errorf("of a neighbor:\n%s", got)
 	}
-	got = cliRun(t, c, out, "show bgp link-state sources")
+	got = cliRun(t, c, out, "show bgp link-state link-state sources")
 	t.Log(got)
 	wantLines(t, got, "ospf, instance-id 3, throttle 5 s", "1 nodes, 0 links, 1 IPv4 prefixes", "ospfv3 address-family ipv4, instance-id 0", "The protocol is not running")
 	if strings.Contains(got, "isis") {
