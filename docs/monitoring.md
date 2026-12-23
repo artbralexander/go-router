@@ -138,7 +138,7 @@ the tool for *doing* something about an event.
 | `vrrp` | Each change to or from master, and faults (single events); split brain (problem) | notifications; fault errors; split brain critical |
 | `track` | A `track` object that is down, and with it its `ip sla` operation | warnings |
 | `environment` | A file system or memory at 90 % or more, a temperature at its sensor's own limit (85 C if it has none) | warnings; critical from 97 % or at the sensor's critical limit |
-| `certificate` | A trustpoint's certificate or CA certificate that expires within 30 days | warnings; critical when expired |
+| `certificate` | A trustpoint's certificate or CA certificate that expires within 30 days. One that ACME renews by itself (`auto-enroll`) counts only when its renewal is well overdue: less than a sixth of its lifetime is left | warnings; critical when expired |
 | `component` | A part of the router that fails and is being restarted | errors |
 | `configuration` | The running configuration was changed, by whom, or rolled back (single event) | notifications |
 | `login` | A source or user locked out after failed logins (single event) | warnings |

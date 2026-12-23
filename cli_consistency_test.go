@@ -36,11 +36,12 @@ func consistencyCorpus(t *testing.T) map[string]*Config {
 		"dnsBlockIOS":  dnsBlockIOS,                // DNS blocklists (dns_block_test.go)
 		"waveBIOS":     waveBIOS,                   // tunnels area, wave B
 		"eemIOS":       eemIOS,                     // event manager (eem_test.go)
+		"ipsec":        ipsecTestConfig,            // IPsec (ipsec_config_test.go)
 		"igpVRFText":   igpVRFText,                 // IGP instances in VRFs (igp_vrf_test.go)
 		"guardAll":     guardL2Text + guardAllText, // LAN guard (languard_test.go)
 		"callHomeIOS":  callHomeIOS,                // alerts (callhome_test.go)
-		"bgpExtrasIOS": bgpExtrasIOS,               // BGP options per address family (bgp_extras_test.go)
 		"historyIOS":   historyIOS,                 // history graphs (history_test.go)
+		"bgpExtrasIOS": bgpExtrasIOS,               // BGP options per address family (bgp_extras_test.go)
 	} {
 		if cfg, err := parseIOS(text); err == nil {
 			out[name] = cfg

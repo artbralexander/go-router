@@ -72,6 +72,7 @@ type Config struct {
 	DHCPRelay  *DHCPRelayConfig `json:"dhcp_relay,omitempty"`        // DHCP area: ip helper-address, ipv6 dhcp relay
 	ConfigMgmt *CfgMgmtConfig   `json:"config_management,omitempty"` // configuration management (cfgmgmt.go)
 
+	Fabric    *FabricConfig    `json:"fabric,omitempty"`           // "fabric forwarding" (evpn_irb_config.go)
 	Neighbors []StaticNeighbor `json:"static_neighbors,omitempty"` // interfaces: "arp", "ipv6 neighbor" (iface_config.go)
 	System    *SystemConfig    `json:"system,omitempty"`           // system area: clock, NTP, logging, lines, banners (system.go)
 	VRRP      []VRRPGroup      `json:"vrrp,omitempty"`             // HA: vrrp groups (vrrp.go)
@@ -90,6 +91,9 @@ type Config struct {
 	Sysctls    []SysctlSetting   `json:"sysctls,omitempty"`     // services: sysctl NAME VALUE (sysctl.go)
 	// services: ip forward-protocol udp PORT (udp_forward.go)
 	UDPForwardPorts []int `json:"ip_forward_protocol_udp,omitempty"`
+
+	// IPsec: crypto ikev2, crypto ipsec (ipsec_config.go)
+	IPsec *IPsecConfig `json:"ipsec,omitempty"`
 
 	PKI          *PKIConfig `json:"pki,omitempty"`            // PKI: crypto pki trustpoint, certificate chain (pki.go)
 	PPPUsers     []PPPUser  `json:"ppp_users,omitempty"`      // PPPoE server: username NAME password (pppoe_server.go)
@@ -561,6 +565,8 @@ type InterfaceConf struct {
 	// tunnels area (tcp_mss.go): TCP MSS clamping of forwarded SYNs, 0 is off
 	TCPAdjustMSS  int `json:"tcp_adjust_mss,omitempty"`  // "ip tcp adjust-mss N"
 	TCPAdjustMSS6 int `json:"tcp_adjust_mss6,omitempty"` // "ipv6 tcp adjust-mss N"
+	// "fabric forwarding mode anycast-gateway" on the bridge of a VNI (evpn_irb_config.go)
+	AnycastGateway bool `json:"anycast_gateway,omitempty"`
 }
 
 // vlan is the 802.1Q id a subinterface carries.
@@ -686,6 +692,9 @@ func parseConfig(data []byte) (*Config, error) {
 	}
 	if c.EVPN != nil && c.BGP == nil {
 		return nil, fmt.Errorf("evpn requires bgp")
+	}
+	if err := c.validateIRB(); err != nil { // EVPN gateways (evpn_irb_config.go)
+		return nil, err
 	}
 	if err := c.validateMH(); err != nil { // EVPN multihoming (evpn_mh_config.go)
 		return nil, err
@@ -908,6 +917,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validatePKI(c); err != nil { // pki.go
+		return err
+	}
+	if err := validateIPsec(c); err != nil { // ipsec_config.go
 		return err
 	}
 	if err := validatePPPServer(c); err != nil { // pppoe_server.go

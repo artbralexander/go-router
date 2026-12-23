@@ -1118,7 +1118,7 @@ OSPFv3 (RFC 5340) is in [ospf6.go](../ospf6.go) (neighbors, DR election, floodin
   sequence number stops replays. The kernel checksum is switched off on such an interface
   (the checksum field is zero, as FRR sends it). The implementation reproduces a Hello
   captured from FRR byte for byte (`TestOSPF6AuthFRRVector`) and interoperates with ospf6d
-  (`bash lab/ospf6auth/verify.sh`). IPsec authentication is not implemented.
+  (`bash lab/ospf6auth/verify.sh`). IPsec authentication of OSPFv3 packets (RFC 4552) is not implemented.
 - **Redistribution:** IPv6 routes are originated as AS-external LSAs, type 2 by default,
   with their route tag; the router sets the E flag in its router LSA. An ABR announces
   the ASBRs of its area and of the backbone into its other areas. Forwarding addresses and

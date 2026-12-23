@@ -60,6 +60,8 @@ type vpnImport struct {
 	// SrcVRF: leaked from this local VRF (vrfleak_bgp.go); the RIB's "leak" route
 	// forwards it, so the path adds no BGP route to the RIB
 	SrcVRF string
+	// ESI is the Ethernet segment of the host a MAC/IP route is about (evpn_vrfhost.go)
+	ESI esiID
 }
 
 func (p *bgpPath) isLocal() bool { return p.src == nil && p.importKey == "" }
@@ -780,6 +782,9 @@ func (b *BGP) selectBest(paths []*bgpPath) *bgpPath {
 
 // multipaths lists the paths that may be installed together with best (ECMP).
 func (b *BGP) multipaths(paths []*bgpPath, best *bgpPath) []*bgpPath {
+	if best != nil && best.vpn != nil && !best.vpn.ESI.isZero() {
+		return sameSegment(paths, best) // evpn_vrfhost.go
+	}
 	if !best.forwardable() {
 		return nil
 	}
@@ -968,7 +973,7 @@ func (b *BGP) recompute(n nlri) {
 		if b.onEVPN != nil {
 			b.onEVPN(n, best)
 		}
-		if b.onVPN != nil && len(n.EVPN) > 0 && n.EVPN[0] == evpnIPPrefix {
+		if b.onVPN != nil && leaksToVRFs(n) {
 			b.onVPN(n, best)
 		}
 	}

@@ -38,11 +38,11 @@ unchanged. The change that finishes a feature updates its row here.
 | EVPN multihoming (ESI, types 1 and 4) | evpn-mh | done |
 | OSPFv3 address families (RFC 5838, `router ospfv3`) | ospf6-af | testing |
 | OSPFv2 and OSPFv3 sham links, domain ID, DN bit | ospf-sham | testing |
-| IPsec with IKEv2, `tunnel mode ipsec`, certificates | ipsec | testing |
-| ACME certificates (`enrollment protocol acme`) | acme | testing |
+| IPsec with IKEv2, `tunnel mode ipsec`, certificates | ipsec | done |
+| ACME certificates (`enrollment protocol acme`) | acme | done |
 | Traffic, load and session history with graphs | history | done |
 | Layer 2 ports that return after their device is recreated | l2-recreated-port | testing |
-| EVPN anycast gateway, symmetric IRB with type 2 host routes, ARP/ND suppression | evpn-irb | building |
+| EVPN anycast gateway, symmetric IRB with type 2 host routes, ARP/ND suppression | evpn-irb | done |
 | OpenAPI description, configuration merge and check mode, Ansible collection ([automation.md](automation.md)) | automation | done |
 
 ## Routing

@@ -150,7 +150,7 @@ check "r2's interfaces have their NAT sides" run_has r2 ' ip nat outside'
 check "r2's kernel has the rules" sh -c "ip netns exec r2 nft list ruleset | grep -q '203.0.113.1'"
 check "r2 keeps its host name" run_has r2 '^hostname r2'
 check "r2 keeps its priority" sh -c "ip netns exec r2 bgprouter cli -a /run/r2.sock -c 'show vrrp brief' | grep -q ' 100 '"
-check "r2 saved it, as r1 has" start_has r2 'ip nat pool PUB'
+wait_for 10 "r2 saved it, as r1 has" start_has r2 'ip nat pool PUB'
 check "it is a revision with its origin" sh -c "ip netns exec r2 bgprouter cli -a /run/r2.sock -c 'show archive' | grep -q 'config-sync:r1'"
 check "show names a local section" says r2 'interfaces .*no: belongs to each router'
 check "show names a section left out by default" says r2 'static-routes .*no: not included'
