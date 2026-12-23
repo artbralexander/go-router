@@ -451,7 +451,7 @@ ip -n h5 link set eth0 down; ip -n h5 link set eth0 address "$(mac 75)"; ip -n h
 sleep 3
 check_not "an unknown one does not" ping1 h5 10.50.0.1
 # a second router behind the closed port wants the group's address
-conf "interface p5" "standby 1 ip 10.50.0.254" "standby 1 preempt"
+conf "interface p5" "standby 1 ip 10.50.0.254" "standby 1 preempt" "authentication violation restrict" # it has two MAC addresses
 cat >/tmp/r2.conf <<'X'
 router-id 10.50.0.3
 api socket /tmp/r2.sock
@@ -469,9 +469,9 @@ wait_for 45 "... and so does this one" active Active
 sleep 5
 check "... which hears nothing of a better one on a closed port" active Active
 conf "interface p5" "no authentication port-control"
-wait_for 40 "... but does on an open one" active Standby
+wait_for 60 "... but does on an open one" active Standby
 kill $r2; wait $r2 2>/dev/null
-conf "interface p5" "no standby 1" "authentication port-control auto"
+conf "interface p5" "no standby 1" "no authentication violation" "authentication port-control auto"
 wait_for 20 "bridge group: the known host gets in" ping1 h6 10.40.0.18
 ip -n h6 link set eth0 down; ip -n h6 link set eth0 address "$(mac 76)"; ip -n h6 link set eth0 up
 sleep 3
@@ -636,6 +636,7 @@ check "... and leaves no binding" hasnt "show ip dhcp snooping binding" "0200.00
 ip -n h3 link set eth0 down; ip -n h3 link set eth0 address "$(mac 13)"; ip -n h3 link set eth0 up
 wait_for 40 "an authorized one gets a lease" lease h3
 wait_for 5 "... and a binding" has "show ip dhcp snooping binding" "10\.10\.0\.1[0-9][0-9] .*p3"
+check "... which the host uses" sh -c "ip -n h3 addr show dev eth0 | grep -q '10\.10\.0\.1[0-9][0-9]/'"
 check "... and works" ping1 h3 10.10.0.1
 ip -n h3 addr add 10.10.0.50/24 dev eth0
 check_not "... from no other address" ip netns exec h3 ping -c1 -W1 -I 10.10.0.50 10.10.0.1

@@ -256,7 +256,8 @@ the [LAN guard](lan-guard.md), then [port security](layer2.md#port-security) and
   snooping binding, no secure address.
 - The [EVPN gateway](evpn-irb.md) learns no address from a host that is not authorized.
 - HSRP and VRRP groups on a routed port hear no hello from a host that is not authorized:
-  another router on such a port needs an entry for `mab`.
+  another router on such a port needs an entry for `mab`, for its own MAC address and for
+  the virtual one, and the port `authentication host-mode multi-auth`.
 - When the server moves the port to another VLAN, the LAN guard follows with the rules of
   that VLAN.
 - Port security is rarely useful in addition: `single-host` does the same with
