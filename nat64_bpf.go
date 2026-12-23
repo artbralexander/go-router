@@ -173,6 +173,9 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 		a.label(skip)
 	}
 	inject := func() {
+		if clat { // the marks of policy routing and multi-WAN were for the packet before
+			a.st(bpfW, r6, 8, 0)
+		}
 		a.movK(r1, s.ifindex)
 		a.movK(r2, bpfFIngress)
 		a.call(fnRedirect)

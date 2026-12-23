@@ -165,6 +165,12 @@ type WAN struct {
 	// client, and learns of lease changes at once
 	noDefault atomic.Bool
 	onLease   func()
+
+	// tunnels that need DHCPv6 options (v6access.go): which, where the replies go, and
+	// a request to ask again now
+	codes6   func() []uint16
+	onReply6 func(*dh6Msg)
+	renewNow chan struct{}
 }
 
 func (r *Router) newRouterWAN(c *Config) *WAN {
@@ -831,6 +837,8 @@ type dhcp6Client struct {
 	iaid      uint32
 	hint      int
 	start     time.Time
+	codes     func() []uint16 // further options to ask for
+	onReply   func(*dh6Msg)
 }
 
 func duidLL(mac net.HardwareAddr) []byte {
@@ -845,8 +853,17 @@ func (c *dhcp6Client) msg(typ uint8, server []byte, ia *iaPD) *dh6Msg {
 	}
 	el := min(time.Since(c.start)/(10*time.Millisecond), 0xffff)
 	m.add(o6Elapsed, binary.BigEndian.AppendUint16(nil, uint16(el)))
+	var oro []byte
 	if !c.rejectDNS {
-		m.add(o6ORO, binary.BigEndian.AppendUint16(nil, o6DNS))
+		oro = binary.BigEndian.AppendUint16(nil, o6DNS)
+	}
+	if c.codes != nil {
+		for _, o := range c.codes() {
+			oro = binary.BigEndian.AppendUint16(oro, o)
+		}
+	}
+	if len(oro) > 0 {
+		m.add(o6ORO, oro)
 	}
 	m.add(o6IAPD, encodeIAPD(c.iaid, ia, c.hint))
 	return m
@@ -880,6 +897,9 @@ func (c *dhcp6Client) exchange(ctx context.Context, m *dh6Msg, timeout time.Dura
 		}
 		if data := r.get(o6IAPD); len(data) < 12 || binary.BigEndian.Uint32(data) != c.iaid {
 			continue
+		}
+		if c.onReply != nil && r.Type == dh6Reply && m.Type != dh6Release {
+			c.onReply(r)
 		}
 		return r, nil
 	}
@@ -1007,7 +1027,8 @@ func (w *WAN) runPDOn(ctx context.Context, zone string) {
 		w.setPD("error: "+err.Error(), nil, nil)
 		return
 	}
-	c := &dhcp6Client{conn: conn, ifname: zone, duid: duidLL(mac), iaid: 1, rejectDNS: w.cfg.rejectDNS, hint: w.cfg.PDLength}
+	c := &dhcp6Client{conn: conn, ifname: zone, duid: duidLL(mac), iaid: 1, rejectDNS: w.cfg.rejectDNS, hint: w.cfg.PDLength,
+		codes: w.codes6, onReply: w.onReply6}
 	backoff := time.Second
 	var last *iaPD // the delegation before a new Solicit
 	for ctx.Err() == nil {
@@ -1081,10 +1102,13 @@ func (w *WAN) maintainPD(ctx context.Context, c *dhcp6Client, ia *iaPD, server [
 			w.applyPD(ia, true)
 		}
 	}()
-	got := w.now()
+	got, asked := w.now(), false
 	for {
 		now := w.now()
 		t1, t2, exp := got.Add(ia.T1), got.Add(ia.T2), got.Add(ia.Valid)
+		if asked { // renew before its time
+			t1 = now
+		}
 		if !now.Before(exp) {
 			w.log.Warn("delegated prefix expired", "prefix", ia.Prefix)
 			w.applyPD(ia, true)
@@ -1092,11 +1116,19 @@ func (w *WAN) maintainPD(ctx context.Context, c *dhcp6Client, ia *iaPD, server [
 			return
 		}
 		if now.Before(t1) {
-			if !sleepCtx(ctx, t1.Sub(now)) {
+			timer := time.NewTimer(t1.Sub(now))
+			select {
+			case <-ctx.Done():
+			case <-timer.C:
+			case <-w.renewNow:
+				asked = true
+			}
+			if timer.Stop(); ctx.Err() != nil {
 				return
 			}
 			continue
 		}
+		asked = false
 		typ, srv := uint8(dh6Renew), server
 		if !now.Before(t2) {
 			typ, srv = dh6Rebind, nil

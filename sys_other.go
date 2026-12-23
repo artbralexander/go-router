@@ -293,7 +293,18 @@ func (kernelTunnelOps) setUp(string, bool) error                 { return errNot
 func (kernelTunnelOps) setRemote(string, string, string) error   { return errNotLinux }
 func (kernelTunnelOps) resolve(string, bool) (netip.Addr, error) { return netip.Addr{}, errNotLinux }
 func (kernelTunnelOps) openKeepalive(string) (kaConn, error)     { return nil, errNotLinux }
-func openNHRPIO(string, int, bool) (nhrpIO, error)               { return nil, errNotLinux }
+
+// IPv4 through an IPv6-only provider (v6access_linux.go)
+type kernelAccess struct{}
+
+func (kernelAccess) uplink(string) (accessUplink, bool)          { return accessUplink{}, false }
+func (kernelAccess) isUp(string) (bool, int)                     { return false, 0 }
+func (kernelAccess) setUp(string, bool) error                    { return errNotLinux }
+func (kernelAccess) ip(...string) error                          { return errNotLinux }
+func (kernelAccess) sysctl(string, string) (string, error)       { return "", errNotLinux }
+func (kernelAccess) newCLATFast(int, clatSnap) (clatFast, error) { return nil, errNotLinux }
+
+func openNHRPIO(string, int, bool) (nhrpIO, error) { return nil, errNotLinux }
 
 // graceful restart, restarting side (bgp_gr_linux.go)
 func grKernelRoutes([]uint32) ([]grKey, error)  { return nil, errNotLinux }

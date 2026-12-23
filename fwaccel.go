@@ -191,6 +191,7 @@ type fwCompileOpts struct {
 	// NoSynProxy: the kernel has no nft synproxy; synproxy entries permit
 	// without it (fw_synproxy.go)
 	NoSynProxy bool
+	Forward    []string // rules before the zones' in the forward chain (v6access.go)
 }
 
 // fwLinkPresent tells whether a device exists; a flowtable cannot name a

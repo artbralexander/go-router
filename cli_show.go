@@ -25,15 +25,17 @@ var routeCodes = map[string]string{
 	"leak":   "V", // routing: leaked from another VRF on this router (vrfleak.go)
 	ownProto: "L", // this router's address in another VRF (vrf_own.go)
 
-	"dhcp6-pd": "D", // DHCP area: a delegated prefix (dhcp6_route.go)
-	protoPPPoE: "P", // home-router area: a PPPoE client's default route (pppoe_route.go)
-	"nhrp":     "H", // tunnels area: an NHRP shortcut (nhrp.go)
-	protoIKEv2: "U", // IPsec: a pool of VPN clients (ipsec_access.go)
+	"dhcp6-pd":  "D", // DHCP area: a delegated prefix (dhcp6_route.go)
+	protoPPPoE:  "P", // home-router area: a PPPoE client's default route (pppoe_route.go)
+	"nhrp":      "H", // tunnels area: an NHRP shortcut (nhrp.go)
+	protoAccess: "N", // tunnels area: the way back into a 464XLAT interface (v6access.go)
+	protoIKEv2:  "U", // IPsec: a pool of VPN clients (ipsec_access.go)
 }
 
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
        B - BGP, O - OSPF, i - IS-IS, V - leaked from a VRF, P - PPPoE,
        L - this router's own address in another VRF, U - VPN clients (IKEv2),
+       N - 464XLAT,
        > - selected route, * - FIB route, r - rejected route
 `
 
