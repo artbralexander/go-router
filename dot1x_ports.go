@@ -354,6 +354,17 @@ func (d *dot1xRuntime) hang(p *dot1xPortRT, why error) {
 	}
 }
 
+// raise brings a port up that is closed. The layer 2 unit and its keeper plan a port that
+// is not closed yet as down (dot1xHeld): the port is published as closed first, and a plan
+// from before that has run when dot1xL2 is free, so that its "down" cannot come after the
+// "up" here.
+func (d *dot1xRuntime) raise(p *dot1xPortRT) error {
+	d.publish()
+	dot1xL2.Lock()
+	defer dot1xL2.Unlock()
+	return d.setLink(p.name, true)
+}
+
 // recover ends an err-disabled state.
 func (d *dot1xRuntime) recover(p *dot1xPortRT) {
 	if p.errdis.IsZero() {
@@ -364,7 +375,7 @@ func (d *dot1xRuntime) recover(p *dot1xPortRT) {
 	d.save()
 	d.putPort(p)
 	if !p.shut && !p.down {
-		if err := d.setLink(p.name, true); err != nil {
+		if err := d.raise(p); err != nil {
 			slog.Warn("dot1x: cannot bring the port up", "interface", p.name, "err", err)
 		}
 	}
@@ -471,7 +482,7 @@ func (d *dot1xRuntime) sync(full bool) error {
 		if p.down {
 			p.down = false
 			if !p.shut && p.errdis.IsZero() {
-				if err := d.setLink(name, true); err != nil {
+				if err := d.raise(p); err != nil {
 					errs = append(errs, err)
 				}
 			}

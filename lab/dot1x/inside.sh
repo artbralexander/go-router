@@ -37,9 +37,12 @@ conf() {
 	if grep '^% ' /tmp/conf.out | grep -qv 'running configuration differs'; then bad "configuration: $*"; cat /tmp/conf.out; fi
 }
 mac() { echo "02:00:00:00:00:$1"; }
+# a port comes back with its own address, as an adapter does: the switch, and with it every
+# gateway, has the lowest address of its ports, and hosts would have to learn a new one
+portmac() { echo "02:00:00:00:02:0${1#?}"; }
 plug() { # NS PORT MAC
 	ip netns add "$1"
-	ip link add "$2" type veth peer name eth0 netns "$1"
+	ip link add "$2" address "$(portmac "$2")" type veth peer name eth0 netns "$1"
 	ip -n "$1" link set lo up
 	ip -n "$1" link set eth0 address "$3"
 	ip -n "$1" link set eth0 up
@@ -463,7 +466,7 @@ interface eth0
 X
 ip netns exec h5 unshare -m sh -c 'mount -t tmpfs t /run; mount -t tmpfs t /var/lib; exec bgprouter -config /tmp/r2.conf' >/tmp/r2.log 2>&1 &
 r2=$!
-active() { bgprouter cli $2 -c "show standby brief" | awk '$2 == 1 {print $5}' | grep -qix "$1"; }
+active() { bgprouter cli ${2:-} -c "show standby brief" | awk '$2 == 1 {print $5}' | grep -qix "$1"; }
 wait_for 40 "HSRP: the other router thinks it is active" active Active "-a /tmp/r2.sock"
 wait_for 45 "... and so does this one" active Active
 sleep 5
@@ -481,7 +484,7 @@ echo "== an interface that goes away and comes back =="
 # the new device has no programs yet: nothing may cross before it is closed
 renew() { # NS PORT MAC
 	ip link del "$2"
-	ip link add "$2" type veth peer name eth0 netns "$1"
+	ip link add "$2" address "$(portmac "$2")" type veth peer name eth0 netns "$1"
 	ip -n "$1" link set eth0 address "$3"
 	ip -n "$1" link set eth0 up
 }
@@ -644,7 +647,7 @@ if nft add table bridge probe 2>/dev/null; then
 	nft delete table bridge probe
 	conf "interface p3" "switchport port-security" "switchport port-security violation restrict"
 	wait_for 30 "port security on top: the host works" ping1 h3 10.10.0.1
-	check "... and is the secure address" has "show port-security address" "0200.0000.0013"
+	wait_for 5 "... and is the secure address" has "show port-security address" "0200.0000.0013"
 	conf "interface p3" "no switchport port-security violation" "no switchport port-security"
 else
 	echo "  SKIP port security: this kernel has no nftables bridge family (lab/dot1x/vm.sh has)"

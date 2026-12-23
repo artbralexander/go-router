@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -1593,6 +1594,34 @@ func TestDot1xRecreatedDevice(t *testing.T) {
 			t.Errorf("again: %v", back)
 		}
 	}
+
+	// closed while the keeper is at work on a plan that has it down: the "up" comes last
+	k.del("eth1")
+	k.add("eth1")
+	var closing sync.WaitGroup
+	run, once := p.run, sync.Once{}
+	set := r.d.setLink
+	r.d.setLink = func(n string, up bool) error {
+		k.devs[n].up = up
+		return set(n, up)
+	}
+	p.run = func(args ...string) ([]byte, error) {
+		if strings.Join(args, " ") == "ip link set eth1 down" {
+			once.Do(func() {
+				follow()
+				closing.Add(1)
+				go func() { defer closing.Done(); r.pass(time.Second) }()
+				time.Sleep(50 * time.Millisecond) // it waits, or has raised the port already
+			})
+		}
+		return run(args...)
+	}
+	p.pass()
+	closing.Wait()
+	if !k.devs["eth1"].up {
+		t.Error("the keeper's old plan took a closed port down for good")
+	}
+	p.run, r.d.setLink = run, set
 
 	// closed first, then found by the keeper: up at once
 	k.del("eth1")
