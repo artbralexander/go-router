@@ -475,11 +475,11 @@ wait_for 30 "OSPFv3 IPv4 route in the kernel" sh -c 'ip route show 10.98.9.1 | g
 wait_for 30 "OSPFv3 IPv4 route in VPP" sh -c "$V show ip fib 10.98.9.1/32 | grep -q '10.91.1.10 host-veth1'"
 wait_for 30 "OSPFv3 IPv6 route from BIRD in VPP" sh -c "$V show ip6 fib 2001:db8:98:9::1/128 | grep -q 'fe80::.*host-veth1'"
 wait_for 30 "BIRD has the router's IPv4 static route over OSPFv3" sh -c 'ip netns exec host1 birdc -s /run/bird1.ctl show route protocol o4 | grep -q 10.202.0.1/32'
-bgprouter cli -c "configure terminal" -c "ip route 198.19.5.0 255.255.255.0 Null0" -c "ipv6 route 2001:db8:77:5::/64 Null0" -c "router ospfv3 1" -c "address-family ipv4 unicast" -c "summary-prefix 198.19.0.0/16" -c "exit-address-family" \
+bgprouter cli -c "configure terminal" -c "ip route 198.19.5.0 255.255.255.0 Null0" -c "ipv6 route 2001:db8:77:5::/64 Null0" -c "router ospfv3 1" -c "address-family ipv4 unicast" -c "summary-prefix 198.19.0.0 255.255.0.0" -c "exit-address-family" \
   -c "ipv6 router ospf 1" -c "redistribute static" -c "summary-prefix 2001:db8:77::/48" -c "end" | grep '%'
 wait_for 30 "OSPFv3 summary-prefix, both families: BIRD has the summaries only" sh -c 'r=$(ip netns exec host1 birdc -s /run/bird1.ctl show route); echo "$r" | grep -q 198.19.0.0/16 && echo "$r" | grep -q 2001:db8:77::/48 && ! echo "$r" | grep -qE "198.19.5.0|2001:db8:77:5::"'
 wait_for 30 "OSPFv3 summary-prefix: VPP drops what the summaries cover" sh -c "$V show ip fib 198.19.77.1 | grep -q '^198.19.0.0/16' && $V show ip fib 198.19.77.1 | grep -q drop && $V show ip6 fib 2001:db8:77:9::1 | grep -q '^2001:db8:77::/48' && $V show ip6 fib 2001:db8:77:9::1 | grep -q drop"
-bgprouter cli -c "configure terminal" -c "no ip route 198.19.5.0 255.255.255.0 Null0" -c "no ipv6 route 2001:db8:77:5::/64 Null0" -c "router ospfv3 1" -c "address-family ipv4 unicast" -c "no summary-prefix 198.19.0.0/16" -c "exit-address-family" \
+bgprouter cli -c "configure terminal" -c "no ip route 198.19.5.0 255.255.255.0 Null0" -c "no ipv6 route 2001:db8:77:5::/64 Null0" -c "router ospfv3 1" -c "address-family ipv4 unicast" -c "no summary-prefix 198.19.0.0 255.255.0.0" -c "exit-address-family" \
   -c "ipv6 router ospf 1" -c "no redistribute static" -c "no summary-prefix 2001:db8:77::/48" -c "end" | grep '%'
 wait_for 30 "OSPFv3 summary-prefix removed: gone from VPP" sh -c "! $V show ip fib 198.19.0.0/16 | grep -q '^198.19.0.0/16' && ! $V show ip6 fib 2001:db8:77::/48 | grep -q '^2001:db8:77::/48'"
 wait_for 30 "IPv6 VRF static route in VPP table 1001" sh -c "$V show ip6 fib table 1001 2001:db8:97::/64 | grep -q '2001:db8:94::10 host-veth4'"
