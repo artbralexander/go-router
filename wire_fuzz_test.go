@@ -83,6 +83,8 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"ikev2 ts":             {encodeIKETS(anyTS(true, true))},
 		"ikev2 id":             {ikeID{ikeIDFQDN, "a.example.com"}.body(), ikeAddrID(ip("192.0.2.1")).body()},
 		"nhrp":                 {nhrpFuzzFix(mustHex("000108000000000000ff0040000000000100010004040000000000010000001cc0000201ac100001ac100002"))},
+		"nft set elements":     {nftKeysSeed()},
+		"cgnat state":          {[]byte(`{"subscribers":[{"pool":"P","inside":"10.0.0.1","address":"198.51.100.1","blocks":[{"global":"198.51.100.1","first":1024,"size":64,"since":"2026-01-02T03:04:05Z"}]}]}`)},
 		"address list":         {[]byte("192.0.2.0/24 # x\n198.51.100.1 - 198.51.100.9\n"), []byte("192.0.2.1,192.0.2.9,DE\n"), []byte(`{"a":[{"b":"192.0.2.1"}]}`)},
 		"dns blocklist":        {[]byte("0.0.0.0 ads.example\n||ads.example^\n@@||a.example^\n"), []byte("ads.example\n*.b.example\n")},
 		"tunnel encap":         {mustAttr(t, testSite())},

@@ -889,6 +889,10 @@ func (r *Router) units(old, target *Config) []*unit {
 	// NAT area: logs statements whose answers have no way back (nat_check.go)
 	add(&unit{name: "nat-check", class: classResource, spec: natCheckSpec, start: r.startNATCheck})
 
+	// NAT area: carrier-grade NAT (cgnat_run.go); after the firewall, whose NAT table has
+	// the zones and marks of VRFs
+	add(r.cgnUnit())
+
 	// NAT area: checksum-neutral NPTv6 (npt.go), eBPF on the nat66 outside interfaces
 	add(&unit{name: "nptv6", class: classResource, spec: nptUnitSpec,
 		start:  func(c *Config) error { return nptSync(nptUnitSpec(c).(nptSpec)) },

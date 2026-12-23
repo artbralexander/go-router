@@ -3828,6 +3828,15 @@ ip nat inside source static tcp 192.168.1.5 443 interface eth0 9443 vrf red ! al
 ip nat translation tcp-timeout 86400                                 ! conntrack timeouts in seconds, for all connections:
 ip nat translation udp-timeout 300                                   !  also icmp-timeout, finrst-timeout, syn-timeout,
 ip nat translation max-entries 262144                                !  timeout (other protocols); max-entries: table size
+ip nat translation max-entries all-host 1000                         !  translations of each inside host (carrier-grade NAT, cgnat.md);
+ip nat translation max-entries host 10.0.0.9 5000                    !  also "all-vrf N" and "vrf NAME N"
+ip nat settings mode cgn                                             ! carrier-grade NAT (cgnat.md): "pool ... overload" statements
+ip nat settings pap limit 120 bpa set-size 512 max-sets 4            !  pair each host with an address and give it port blocks;
+                                                                     !  limit 30|60|120|250|500|1000, set-size 64 to 2048, step-size 1, single-set
+no ip nat settings support mapping outside                           ! endpoint-independent mapping and filtering
+ip nat inside source deterministic 100.64.0.0/20 pool DET            ! address and ports computed (RFC 7422); [vrf NAME] [set-size N]
+ip nat log translations syslog                                       ! port blocks and other translations in the log
+ip nat log translations flow-export ipfix udp destination 192.0.2.50 4739 vrf MGMT source eth3 ! or v9
 ip conntrack exclude access-list NOTRACK                             ! extension: what the list permits is not tracked (notrack)
 ipv6 conntrack exclude access-list NOTRACK6                          !  no NAT and no state for it (nat.md)
 nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64            ! with nat66 inside|outside on interfaces
