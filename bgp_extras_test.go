@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -746,5 +749,82 @@ func TestSessionDownRemovesEveryPath(t *testing.T) {
 	r.b.sessionDown(r.s[2])
 	if d := r.b.dests[n]; d != nil {
 		t.Fatalf("%d paths left", len(d.paths))
+	}
+}
+
+// ---------------------------------------------------------------- show and clear
+
+func TestCLIBGPExtras(t *testing.T) {
+	aigp := uint64(130)
+	mux := http.NewServeMux()
+	j := func(path string, v any) {
+		mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) { json.NewEncoder(w).Encode(v) })
+	}
+	var cleared []string
+	mux.HandleFunc("POST /api/bgp/clear", func(w http.ResponseWriter, r *http.Request) {
+		cleared = append(cleared, r.URL.Query().Get("neighbor")+" "+r.URL.Query().Get("mode"))
+		json.NewEncoder(w).Encode("ok")
+	})
+	j("/api/system", map[string]any{"RouterID": "1.1.1.1", "ASN": 65000})
+	j("/api/bgp/neighbors", []BGPNeighborStatus{{Address: "192.0.2.2", RemoteAS: 65002, Type: "ebgp", State: "Established",
+		Families: []string{"ipv4-unicast"}, Slow: &BGPNeighborSlow{Slow: true, Since: "5m0s", Times: 2, Threshold: 60, Split: "dynamic", Oldest: "6m0s", Messages: 40, Bytes: 9000, Pending: 7, Merged: 100},
+		ORF: map[string]BGPNeighborORF{"ipv4-unicast": {Send: true, Receive: true, Sent: 3, Received: 2}}}})
+	j("/api/bgp/prefix-filter", []ORFList{{"ipv4-unicast", []orfEntry{{Seq: 5, Prefix: pfx("198.51.100.0/22"), LE: 24}, {Seq: 10, Deny: true, Prefix: pfx("0.0.0.0/0"), GE: 1}}}})
+	j("/api/bgp/rib", []BGPRouteStatus{
+		{Family: "ipv4-unicast", Prefix: "198.51.100.0/24", Best: true, NextHop: "192.0.2.34", From: "192.0.2.34", ASPath: "65002", Origin: "i", AIGP: &aigp, FIB: "pending"},
+		{Family: "ipv4-unicast", Prefix: "198.51.100.0/24", Backup: true, NextHop: "192.0.2.50", From: "192.0.2.50", ASPath: "65003", Origin: "i"},
+		{Family: "ipv4-unicast", Prefix: "198.51.100.0/24", BestExternal: true, NextHop: "192.0.2.51", From: "192.0.2.51", ASPath: "65004", Origin: "i"}})
+	j("/api/rib", []RIBEntry{{Route: Route{Prefix: pfx("198.51.100.0/24"), NextHop: ip("192.0.2.34"), Proto: "bgp", Distance: 20,
+		Backup: &Route{NextHop: ip("192.0.2.50")}}, Selected: true, FIB: true, Iface: "eth1", BackupIface: "eth2", BackupActive: true}})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	out := &strings.Builder{}
+	c := &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: out, host: "r1", clock: func() time.Time { return testNow }}
+
+	wantLines(t, cliRun(t, c, out, "show ip bgp neighbors 192.0.2.2"),
+		"Slow peer: slow for 5m0s (detection threshold 60 s, split-update-group dynamic), detected 2 time(s)",
+		"Output queue: 40 messages, 9000 bytes, oldest 6m0s", "7 prefixes wait for the queue to drain, 100 updates replaced",
+		"Outbound route filter, prefix-list, IPv4 Unicast: send (3 entries), receive (2 entries) negotiated")
+	wantLines(t, cliRun(t, c, out, "show ip bgp summary slow"), "192.0.2.2", "5m0s")
+	wantLines(t, cliRun(t, c, out, "show ip bgp neighbors 192.0.2.2 received prefix-filter"),
+		"seq 5 permit 198.51.100.0/22 le 24", "seq 10 deny 0.0.0.0/0 ge 1")
+	wantLines(t, cliRun(t, c, out, "show ip bgp"), "*>", "*b", "*x")
+	wantLines(t, cliRun(t, c, out, "show ip bgp 198.51.100.0/24"), "Accumulated IGP metric (AIGP): 130",
+		"installation in the forwarding table pending", "backup", "best-external")
+	wantLines(t, cliRun(t, c, out, "show ip route"), "via 192.0.2.34, eth1", "Backup via 192.0.2.50, eth2, in use")
+	cliRun(t, c, out, "clear ip bgp 192.0.2.2 in prefix-filter")
+	cliRun(t, c, out, "clear ip bgp * slow")
+	if !slices.Equal(cleared, []string{"192.0.2.2 prefix-filter", "* slow"}) {
+		t.Fatalf("%q", cleared)
+	}
+}
+
+// A CE route behind a preferred one of another PE is still offered to the VPN, unless
+// that route has this VRF's own route distinguisher.
+func TestBestExternalVRF(t *testing.T) {
+	for _, c := range []struct {
+		rd   string
+		want bool
+	}{{"65000:9", true}, {"65000:1", false}} {
+		rig := newVRFRig(t, VRFConfig{Name: "red", RD: "65000:1", RouteTargets: []string{"65000:100"}}, nil)
+		rig.v.bgp.cfg.AFOptions = map[string]BGPAFOptions{"ipv4": {SelectBestExternal: true}}
+		p := pfx("198.51.100.0/24")
+		rd, _ := parseRD(c.rd)
+		a := peAttrs("65000:100")
+		a.LocalPref = 300
+		rig.global.mu.Lock()
+		rig.global.importPath(rig.pe, nlri{Fam: famVPNv4, RD: rd, Prefix: p}, 0, a, mplsLabelField(2001, true))
+		rig.global.mu.Unlock()
+		rig.m.drain()
+		rig.v.bgp.mu.Lock()
+		rig.v.bgp.addPath(rig.ce, prefixNLRI(p), ceAttrs(), nil)
+		rig.v.bgp.mu.Unlock()
+		rig.m.drain()
+		own := nlri{Fam: famVPNv4, RD: rig.v.p.rd, Prefix: p}
+		d := rig.global.dests[own]
+		got := d != nil && slices.ContainsFunc(d.paths, func(x *bgpPath) bool { return x.isLocal() })
+		if got != c.want {
+			t.Errorf("RD %s: exported %v, want %v", c.rd, got, c.want)
+		}
 	}
 }
