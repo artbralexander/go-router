@@ -181,6 +181,14 @@ func (a *allowList) protocols() {
 			}
 		}
 	}
+	c.eachSham(func(_ string, l OSPFShamConf) { // ospf_sham.go: packets come over the VPN
+		if m, ok := fromPeer(l.Destination); ok {
+			a.add("ospf sham link", "%smeta l4proto 89", m)
+			if l.BFD {
+				a.add("bfd peer", "%sudp dport { 3784, 3785, 4784 }", m)
+			}
+		}
+	})
 	if len(ospf) > 0 {
 		a.add("ospf", "%smeta nfproto ipv4 meta l4proto 89", a.ifaces(ospf))
 	}

@@ -54,7 +54,9 @@ type OSPF6 struct {
 	mm                ospf6MaxMetric // max-metric router-lsa (ospf6_maxmetric.go)
 	sumPfxs           []areaRange    // summary-prefix (ospf6_opts.go), and the active summaries
 	extSums, xlatSums map[netip.Prefix]ospfSumState
-	gr                igpGR // graceful restart, restarting side (ospf6_gr.go)
+	gr                igpGR     // graceful restart, restarting side (ospf6_gr.go)
+	pe                ospfPE    // PE-CE protocol of a VPN (ospf6_pe.go)
+	sham              shamLinks // ospf6_sham.go
 
 	bfd       *BFD
 	ctx       context.Context
@@ -93,8 +95,9 @@ type ospf6Iface struct {
 	conn    pktConn
 	area    uint32
 	ar      *ospf6Area
-	id      uint32 // interface id (the ifindex)
-	inst    uint8  // instance ID of its packets
+	id      uint32    // interface id (the ifindex)
+	inst    uint8     // instance ID of its packets
+	sham    *shamLink // set on a sham link (ospf6_sham.go)
 	p2p     bool
 	p2mp    bool                     // ospf6_ifopts.go
 	nbma    bool                     // every packet unicast to configured or heard neighbors
@@ -167,6 +170,8 @@ func newOSPF6(cfg *OSPF6Config, rid netip.Addr, mrib *MainRIB) (*OSPF6, error) {
 	cfg.noteInstanceIDs(o.log)
 	o.areaFor(o.area)
 	o.applyAreas(cfg) // ospf6_opts.go
+	o.sham.open = openShamSocket
+	o.applyPE() // ospf6_sham.go
 	return o, nil
 }
 
@@ -260,6 +265,9 @@ func (o *OSPF6) detach(i *ospf6Iface) {
 		o.nbrDown(n)
 	}
 	i.nbrs = map[uint32]*ospf6Nbr{}
+	if i.sham != nil {
+		i.sham.v6 = nil
+	}
 	o.ifaces = slices.DeleteFunc(o.ifaces, func(x *ospf6Iface) bool { return x == i })
 	i.ar.ifaces = slices.DeleteFunc(i.ar.ifaces, func(x *ospf6Iface) bool { return x == i })
 	o.dirty = true
@@ -271,6 +279,9 @@ func (o *OSPF6) watchIfaces() {
 	}
 	o.lastWatch = time.Now()
 	for _, i := range slices.Clone(o.ifaces) {
+		if i.sham != nil {
+			continue
+		}
 		info, err := o.resolve(i.cfg.Name)
 		if err == nil && info.Index == i.ifc.Index && info.LL == i.ifc.LL {
 			// the MTU can change under a running adjacency ("mtu" applied after OSPF
@@ -354,6 +365,7 @@ func (o *OSPF6) Run(ctx context.Context) error {
 			o.mu.Unlock()
 		case <-redistCh:
 			o.mu.Lock()
+			o.refreshShams()
 			o.updateRedist()
 			o.throttleKick()
 			o.mu.Unlock()
@@ -386,6 +398,9 @@ func (o *OSPF6) recvLoop(ctx context.Context, i *ospf6Iface) {
 func (o *OSPF6) send(i *ospf6Iface, dst netip.Addr, typ uint8, body []byte) {
 	if i.conn == nil {
 		return
+	}
+	if i.sham != nil {
+		dst = i.sham.dst
 	}
 	pkt := buildOSPF6(typ, o.rid, i.area, i.inst, body)
 	if a := i.cfg.Auth; a != nil {
@@ -430,6 +445,7 @@ func (i *ospf6Iface) floodsInto(k lsa6Key) bool {
 
 func (o *OSPF6) timers() {
 	o.watchIfaces()
+	o.refreshShams()  // ospf6_sham.go
 	o.maxMetricTick() // ospf6_maxmetric.go
 	now := time.Now()
 	o.grTick(now) // ospf6_gr.go
@@ -598,7 +614,11 @@ func (o *OSPF6) receive(p ospf6Rx) {
 	}
 	// RFC 5340 4.1.1: OSPFv3 packets are sent from, and neighbors are identified
 	// by, link-local addresses.
-	if !p.src.IsLinkLocalUnicast() {
+	if i.sham != nil {
+		if p.src != i.sham.dst || p.dst != i.sham.src { // RFC 6565 5.2
+			return
+		}
+	} else if !p.src.IsLinkLocalUnicast() {
 		return
 	}
 	if p.dst == allDR6Routers && i.state != "DR" && i.state != "Backup" {
@@ -743,7 +763,11 @@ func (o *OSPF6) bfdSync(n *ospf6Nbr) {
 	if o.bfd == nil || !n.ifc.cfg.BFD || n.bfdStop != nil || !n.addr.IsValid() {
 		return
 	}
-	n.bfdStop = o.bfd.Watch(n.addr, n.ifc.ifc.LL, n.ifc.ifc.Name, false, "", func(up bool) {
+	dev, multi := n.ifc.ifc.Name, false
+	if n.ifc.sham != nil {
+		dev, multi = o.vrf, true
+	}
+	n.bfdStop = o.bfd.Watch(n.addr, n.ifc.ifc.LL, dev, multi, "", func(up bool) {
 		if up {
 			return
 		}
@@ -1312,6 +1336,7 @@ func (o *OSPF6) updateRedist() {
 			delete(set, a.Masked())
 		}
 	}
+	o.sham.exclude(set) // ospf_sham.go
 	ext := o.externals(set)
 	if !maps.EqualFunc(ext, o.redist, igpExternal.sameExt) {
 		o.dirty = true

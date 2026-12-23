@@ -549,6 +549,7 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ipv6 ospf route` | OSPFv3 routing table |
 | `show ip ospf vrf WORD` | The OSPF instance of a VRF; everything that follows `show ip ospf` above can follow (`% ospf not configured in vrf WORD` without one) |
 | `show ipv6 ospf vrf WORD` | The OSPFv3 instance of a VRF, with the subcommands of `show ipv6 ospf` |
+| `show ip ospf sham-links`, `show ipv6 ospf sham-links` | After `vrf WORD`: each sham link with its area, endpoints, cost, timers, neighbor and its state, how often it changed, why it is down; then how many prefixes are reached over sham links and which of them have no VPN route to forward them (`/api/ospf` and `/api/ospf6` fields `sham_links` and `sham_routes`) |
 | `clear ip ospf [vrf WORD] process` | Starts the OSPF process over: it withdraws its LSAs, drops every neighbor and its database, and the adjacencies form again. OSPF routes are gone meanwhile |
 | `clear ip ospf [vrf WORD] neighbor [A.B.C.D]` | Drops all neighbors, or one (router ID or address); the adjacency forms again from the next hello |
 | `show ospfv3` | Every OSPFv3 instance of the default table, IPv4 and IPv6 ([address families](routing.md#ospfv3-address-families)), those of `ipv6 router ospf` included |
@@ -572,6 +573,9 @@ again), runs SPF now, or reads the redistributed routes again (`POST
 `default-information originate` advertises one, and both add `Originating
 router-LSAs with maximum metric` while `max-metric router-lsa` is in effect. The JSON of
 `GET /api/ospf` and `GET /api/ospf6` has `default_originate` and `max_metric`.
+
+In a VRF with a domain ID, domain tag or sham link both print `Connected to MPLS VPN
+Superbackbone`, the domain IDs, the tag and the number of VPN routes advertised as inter-area.
 
 Both also print the SPF schedule: with `timers throttle spf` the initial delay, hold and
 maximum wait (`Initial SPF schedule delay 50 msecs`, ...) and `Current SPF hold time` while

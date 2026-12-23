@@ -170,7 +170,7 @@ func (o *OSPF6) summaryAllowed(p netip.Prefix, src, dst *ospf6Area) bool {
 // summarise applies summary-prefix to the externals of this router. Caller holds o.mu.
 func (o *OSPF6) summarise(ext map[netip.Prefix]igpExternal) map[netip.Prefix]igpExternal {
 	old := o.extSums
-	if o.extSums = summariseExt(ext, o.sumPfxs); !sameSums(old, o.extSums) { // ospf_summary.go
+	if o.extSums = summariseExt(ext, o.sumPfxs, 0); !sameSums(old, o.extSums) { // ospf_summary.go
 		o.spfDirty = true // the discard routes follow
 	}
 	return ext
@@ -206,7 +206,7 @@ func (o *OSPF6) summariseXlat(src map[netip.Prefix]xlat6) map[netip.Prefix]exter
 		if have, ok := sums[r.pfx]; ok {
 			m = have.metric.add(m)
 		}
-		sums[r.pfx], from[r.pfx] = ospfSumState{sums[r.pfx].n + 1, r.noAdv, m}, r
+		sums[r.pfx], from[r.pfx] = ospfSumState{sums[r.pfx].n + 1, r.noAdv, m, sums[r.pfx].dn || s.e.DN}, r
 	}
 	for p, s := range sums {
 		r := from[p]
@@ -220,7 +220,7 @@ func (o *OSPF6) summariseXlat(src map[netip.Prefix]xlat6) map[netip.Prefix]exter
 		if _, own := o.redist[p]; own {
 			continue // our own external for the same summary covers it
 		}
-		e := external6{Prefix: p, E2: s.metric.e2, Metric: s.metric.metric, Tag: r.tag}
+		e := external6{Prefix: p, E2: s.metric.e2, Metric: s.metric.metric, Tag: r.tag, DN: s.dn}
 		if e.E2 {
 			e.Metric = min(e.Metric+1, 0xfffffe) // RFC 3101 3.2
 		}

@@ -949,6 +949,7 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 		v := best.vpn
 		r := &Route{Prefix: p, NextHop: v.PE, Proto: "bgp", Distance: b.distance(!v.EBGP), Metric: best.Attrs.MED}
 		if v.WireGuard {
+			r.ospf = ospfInfoFrom(best.Attrs.ExtCommunities)
 			r.Encap, r.Ifindex, r.NextHop, r.wgPeer = "wireguard", v.Ifindex, netip.Addr{}, v.PE
 			return r
 		}
@@ -957,6 +958,7 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 		} else {
 			r.Encap, r.Labels = "mpls", v.Labels
 		}
+		r.ospf = ospfInfoFrom(best.Attrs.ExtCommunities) // ospf_pe.go
 		return r
 	}
 	if best == nil || best.src == nil {

@@ -573,6 +573,16 @@ belongs to another address family by now: it keeps running IPv6.
 An instance ID from JSON (`ospf6.instance_id`) was lost when the configuration was saved
 as IOS text. It is now `ipv6 ospf 1 area A instance N`, per interface.
 
+### OSPF in VRFs: PE-CE options
+
+**Changed after 0.3.0.** `domain-id`, `domain-tag`, `capability vrf-lite` and `area A sham-link`
+are new for `router ospf` and `ipv6 router ospf` in VRFs. An existing configuration has none of
+them and keeps its routes, LSA types and metrics; in particular the DN bit and route tags of
+received LSAs are still ignored. Two details are different without them:
+
+- An NSSA border router that translates a type 7 LSA copies its DN bit to the type 5 LSA.
+- The OSPF extended communities of VPN routes are printed by name in `show` commands.
+
 ### nexthop-vrf with a VRF of the operating system
 
 **Fixed after 0.3.0.** A static route with an interface and `nexthop-vrf NAME` loads again when

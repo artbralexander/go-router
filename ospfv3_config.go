@@ -361,7 +361,7 @@ func (c *Config) resolveOSPFv3(p *OSPFv3Process, a *OSPFv3AF) *OSPF6Config {
 		if ar.DefaultCost != 0 {
 			x.DefaultCost = ar.DefaultCost
 		}
-		x.Ranges, x.FilterIn, x.FilterOut = ar.Ranges, ar.FilterIn, ar.FilterOut
+		x.Ranges, x.FilterIn, x.FilterOut, x.ShamLinks = ar.Ranges, ar.FilterIn, ar.FilterOut, ar.ShamLinks
 		x.AuthKeyChain = orStr(ar.AuthKeyChain, x.AuthKeyChain)
 	}
 	for _, i := range c.OSPFv3.Interfaces {
@@ -436,7 +436,7 @@ func (o IGPOptions) under(a IGPOptions) IGPOptions {
 		}
 		o.RedistOptions = m
 	}
-	o.PassiveDefault, o.NonPassive = false, nil
+	o.PassiveDefault, o.NonPassive, o.PE = false, nil, a.PE // ospf_pe.go: address families only
 	o.DefaultInfo, o.DistanceOSPF = cmp.Or(a.DefaultInfo, o.DefaultInfo), cmp.Or(a.DistanceOSPF, o.DistanceOSPF)
 	o.MaximumPaths = cmp.Or(a.MaximumPaths, o.MaximumPaths)
 	o.DefaultMetric, o.LogAdjacency = cmp.Or(a.DefaultMetric, o.DefaultMetric), cmp.Or(a.LogAdjacency, o.LogAdjacency)

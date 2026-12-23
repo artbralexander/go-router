@@ -104,13 +104,14 @@ type ospfSumState struct {
 	n      int
 	noAdv  bool
 	metric extMetric
+	dn     bool // a component came from the VPN (ospf_pe.go)
 }
 
 // summarise replaces the externals that a summary-address covers. The default route is
 // never part of one. Caller holds o.mu.
 func (o *OSPF) summarise(ext map[netip.Prefix]igpExternal) map[netip.Prefix]igpExternal {
 	old := o.extSums
-	if o.extSums = summariseExt(ext, o.sumAddrs); !sameSums(old, o.extSums) {
+	if o.extSums = summariseExt(ext, o.sumAddrs, o.pe.tag()); !sameSums(old, o.extSums) {
 		o.spfDirty = true // the discard routes follow
 	}
 	return ext
@@ -118,7 +119,8 @@ func (o *OSPF) summarise(ext map[netip.Prefix]igpExternal) map[netip.Prefix]igpE
 
 // summariseExt replaces the externals in ext that a summary covers and returns the
 // summaries that are active. OSPFv3 uses it too (summary-prefix, ospf6_opts.go).
-func summariseExt(ext map[netip.Prefix]igpExternal, addrs []areaRange) map[netip.Prefix]ospfSumState {
+// A summary of routes from the VPN has the tag dnTag.
+func summariseExt(ext map[netip.Prefix]igpExternal, addrs []areaRange, dnTag uint32) map[netip.Prefix]ospfSumState {
 	sums := map[netip.Prefix]ospfSumState{}
 	for p, x := range ext {
 		r := matchRange(addrs, p)
@@ -129,7 +131,7 @@ func summariseExt(ext map[netip.Prefix]igpExternal, addrs []areaRange) map[netip
 		if s, ok := sums[r.pfx]; ok {
 			m = s.metric.add(m)
 		}
-		sums[r.pfx] = ospfSumState{sums[r.pfx].n + 1, r.noAdv, m}
+		sums[r.pfx] = ospfSumState{sums[r.pfx].n + 1, r.noAdv, m, sums[r.pfx].dn || x.dn}
 		if p != r.pfx || r.noAdv {
 			delete(ext, p)
 		}
@@ -139,7 +141,10 @@ func summariseExt(ext map[netip.Prefix]igpExternal, addrs []areaRange) map[netip
 			continue
 		}
 		r := matchRange(addrs, p)
-		x := igpExternal{Route: Route{Prefix: p, Metric: s.metric.metric, Tag: r.tag}, e1: !s.metric.e2}
+		x := igpExternal{Route: Route{Prefix: p, Metric: s.metric.metric, Tag: r.tag}, e1: !s.metric.e2, dn: s.dn}
+		if s.dn && x.Tag == 0 {
+			x.Tag = dnTag
+		}
 		if own, ok := ext[p]; ok && s.n == 1 && r.tag == 0 {
 			x = own // the summary is a route of its own and nothing else
 		}
@@ -191,7 +196,7 @@ func (o *OSPF) summariseXlat(src map[netip.Prefix]xlatSource) map[netip.Prefix]e
 		if have, ok := sums[r.pfx]; ok {
 			m = have.metric.add(m)
 		}
-		sums[r.pfx] = ospfSumState{sums[r.pfx].n + 1, r.noAdv, m}
+		sums[r.pfx] = ospfSumState{sums[r.pfx].n + 1, r.noAdv, m, sums[r.pfx].dn || s.e.DN}
 		tags[r.pfx], costs[r.pfx] = r.tag, r.cost
 	}
 	for p, s := range sums {
@@ -208,7 +213,7 @@ func (o *OSPF) summariseXlat(src map[netip.Prefix]xlatSource) map[netip.Prefix]e
 		if _, own := o.redist[p]; own {
 			continue // our own external for the same summary covers it
 		}
-		e := externalLSA{Mask: addrToU32(maskOf(p.Bits())), E2: s.metric.e2, Metric: s.metric.metric, Tag: tags[p]}
+		e := externalLSA{Mask: addrToU32(maskOf(p.Bits())), E2: s.metric.e2, Metric: s.metric.metric, Tag: tags[p], DN: s.dn}
 		if e.E2 {
 			e.Metric = min(e.Metric+1, 0xfffffe)
 		}

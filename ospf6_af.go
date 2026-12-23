@@ -351,7 +351,15 @@ func (m *MainRIB) ReplaceFamily(proto string, v4 bool, routes map[netip.Prefix]*
 }
 
 // FlushFamily withdraws the routes proto has in one address family.
-func (m *MainRIB) FlushFamily(proto string, v4 bool) { m.ReplaceFamily(proto, v4, nil) }
+func (m *MainRIB) FlushFamily(proto string, v4 bool) {
+	m.SetAttachedFamily(proto, v4, nil)
+	m.ReplaceFamily(proto, v4, nil)
+}
+
+// SetAttachedFamily is SetAttached for the networks of one address family.
+func (m *MainRIB) SetAttachedFamily(proto string, v4 bool, routes map[netip.Prefix]*Route) {
+	m.setAttached(proto, routes, func(p netip.Prefix) bool { return p.Addr().Is4() == v4 })
+}
 
 // secondary routes lose to every other protocol's at the same distance: OSPFv3's IPv4
 // routes. OSPFv2 and OSPFv3 both have distance 110, and their metrics do not compare: a

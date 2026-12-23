@@ -128,7 +128,9 @@ func addOSPFv3Grammar(g map[string]*cliNode) {
 	area := func(ranges bool) *cliNode {
 		n := cloneNodes([]*cliNode{childNamed(g[modeOSPF6], "area")}, map[*cliNode]*cliNode{})[0]
 		for _, id := range n.children {
-			id.children = slices.DeleteFunc(id.children, func(c *cliNode) bool { return c.word == "range" })
+			id.children = slices.DeleteFunc(id.children, func(c *cliNode) bool {
+				return c.word == "range" || c.word == "sham-link" && !ranges // of one address family
+			})
 			if ranges {
 				id.children = append(id.children, ospfv3RangeNode())
 			} else { // of one address family (ios_ospf6opts.go)
@@ -175,7 +177,7 @@ func addOSPFv3Grammar(g map[string]*cliNode) {
 	g[modeOSPFv3] = kw("", "", append(copies(common...), area(false), bfd(),
 		kw("address-family", "Enter address family configuration mode", family("ipv4"), family("ipv6")))...)
 	g[modeOSPFv3AF] = kw("", "", append(copies(append(common, "redistribute", "default-information", "distance", "maximum-paths",
-		"default-metric", "distribute-list", "summary-prefix", "discard-route")...), area(true), bfd())...)
+		"default-metric", "distribute-list", "summary-prefix", "discard-route", "domain-id", "capability")...), area(true), bfd())...)
 
 	g[modeIf].children = append(g[modeIf].children, ospfv3IfNode())
 }
@@ -493,6 +495,9 @@ func renderAreas6(w func(depth int, f string, a ...any), areas []OSPF6AreaConf) 
 		}
 		if a.DefaultCost > 0 {
 			w(1, "area %s default-cost %d", a.ID, a.DefaultCost)
+		}
+		for _, l := range shamLineTexts(a.ID, a.ShamLinks) { // ospf_sham.go
+			w(1, "%s", l)
 		}
 		for _, r := range a.Ranges {
 			l := "area " + a.ID + " range " + r.Prefix

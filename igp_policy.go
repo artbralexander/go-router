@@ -55,6 +55,8 @@ type IGPOptions struct {
 	DefaultMetric *uint32         `json:"default_metric,omitempty"`
 	Distribute    *OSPFDistribute `json:"distribute_list,omitempty"`
 	LogAdjacency  string          `json:"log_adjacency_changes,omitempty"` // "" or detail: all; brief; off
+	// PE holds domain-id, domain-tag and capability vrf-lite (ospf_pe.go)
+	PE *OSPFPEConf `json:"pe_ce,omitempty"`
 }
 
 // passiveByDefault reports whether "passive-interface default" makes the
@@ -98,6 +100,9 @@ const ospfMaxLinkMetric = 0xffff
 func (o *IGPOptions) validate(proto string, c *Config) error {
 	if o.MaximumPaths < 0 || o.MaximumPaths > ospfMaxPaths {
 		return fmt.Errorf("%s: maximum-paths must be 1-%d", proto, ospfMaxPaths)
+	}
+	if err := o.validatePE(proto); err != nil { // ospf_pe.go
+		return err
 	}
 	if err := o.validateThrottle(); err != nil { // ospf_throttle.go
 		return fmt.Errorf("%s: %v", proto, err)
@@ -208,9 +213,12 @@ func igpPolicySpec(c *Config, maps []string) string {
 type igpExternal struct {
 	Route
 	e1 bool // metric type 1
+	dn bool // from the VPN: its LSA carries the DN bit (ospf_pe.go)
 }
 
-func (x igpExternal) sameExt(y igpExternal) bool { return x.e1 == y.e1 && x.Route.same(&y.Route) }
+func (x igpExternal) sameExt(y igpExternal) bool {
+	return x.e1 == y.e1 && x.dn == y.dn && x.Route.same(&y.Route)
+}
 
 // igpExternals turns the RIB routes selected for redistribution into the
 // externals to originate: the options of the route's protocol set the metric and
@@ -238,7 +246,7 @@ func igpExternals(set map[netip.Prefix]Route, opts *IGPOptions, pol *routePolicy
 // igpApply applies the metric, metric type and route-map of a redistribute or
 // default-information line to one route.
 func igpApply(r Route, metric *uint32, mtype int, rm string, pol *routePolicy, def uint32) (igpExternal, bool) {
-	x := igpExternal{Route: r, e1: mtype == 1}
+	x := igpExternal{Route: r, e1: mtype == 1 || mtype == 0 && r.ospf.type1()}
 	x.Metric = def
 	if metric != nil {
 		x.Metric = *metric
@@ -317,13 +325,20 @@ func (o *OSPF) setPolicy(p *routePolicy) {
 // externals applies the redistribute options and adds the default route of
 // default-information originate. Caller holds o.mu.
 func (o *OSPF) externals(set map[netip.Prefix]Route) map[netip.Prefix]igpExternal {
-	ext := igpExternals(set, &o.cfg.IGPOptions, o.qol.pol, func(Route) uint32 { return externalMetric })
+	o.pe.prepare(set) // ospf_pe.go
+	ext := igpExternals(set, &o.cfg.IGPOptions, o.qol.pol, func(r Route) uint32 {
+		if r.ospf != nil {
+			return r.Metric // the MED, which is the OSPF metric at the other end
+		}
+		return externalMetric
+	})
 	dflt := netip.PrefixFrom(netip.IPv4Unspecified(), 0)
 	x, ok := igpDefault(o.cfg.DefaultInfo, ribDefault(o.mrib, dflt, "ospf"), dflt, o.qol.pol)
 	o.qol.defOrig = ok
 	if ok {
 		ext[dflt] = x
 	}
+	o.peExternals(ext)
 	return o.summarise(ext) // summary-address (ospf_summary.go)
 }
 
@@ -383,6 +398,7 @@ func (o *OSPF6) setPolicy(p *routePolicy) {
 
 // externals: as OSPF.externals; OSPFv3 keeps the route's own metric by default.
 func (o *OSPF6) externals(set map[netip.Prefix]Route) map[netip.Prefix]igpExternal {
+	o.pe.prepare(set) // ospf_pe.go
 	ext := igpExternals(set, &o.cfg.IGPOptions, o.qol.pol, func(r Route) uint32 { return r.Metric })
 	dflt := o.defaultPfx()
 	x, ok := igpDefault(o.cfg.DefaultInfo, ribDefault(o.mrib, dflt, "ospf6"), dflt, o.qol.pol)
@@ -390,6 +406,7 @@ func (o *OSPF6) externals(set map[netip.Prefix]Route) map[netip.Prefix]igpExtern
 	if ok {
 		ext[dflt] = x
 	}
+	o.peExternals(ext)      // ospf6_pe.go
 	return o.summarise(ext) // summary-prefix (ospf6_opts.go)
 }
 
