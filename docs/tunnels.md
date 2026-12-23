@@ -6,7 +6,8 @@ encapsulation is chosen with `tunnel mode`, using the IOS keywords. WireGuard ha
 own interfaces ([wireguard.md](wireguard.md)). Layer 2 tunnels (Ethernet over GRE,
 `interface vxlanN`, `interface geneveN`) are described [below](#layer-2-tunnels);
 VXLAN with BGP signalling comes with EVPN ([vrf-vpn.md](vrf-vpn.md)). Multipoint GRE
-with NHRP (DMVPN) has its own document: [dmvpn.md](dmvpn.md).
+with NHRP (DMVPN) has its own document: [dmvpn.md](dmvpn.md), and so have the encrypted
+tunnels, `tunnel mode ipsec ipv4|ipv6`: [ipsec.md](ipsec.md).
 
 ## Modes
 

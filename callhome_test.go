@@ -947,7 +947,7 @@ func TestCallHomeCLI(t *testing.T) {
 	r.run(time.Second)
 	r.set("n1", true)
 	r.run(time.Minute)
-	mux := http.NewServeMux()
+	mux := newAPIMux()
 	registerCallHomeAPI(mux)
 	srv := httptest.NewServer(mux)
 	defer srv.Close()

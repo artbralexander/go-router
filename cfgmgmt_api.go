@@ -107,7 +107,7 @@ func (r *Router) configSource(name string, req *http.Request) (string, error) {
 	return runningText(c), nil
 }
 
-func (r *Router) registerConfigAPI(mux *http.ServeMux) {
+func (r *Router) registerConfigAPI(mux *apiMux) {
 	js := func(w http.ResponseWriter, code int, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(code)
@@ -135,6 +135,18 @@ func (r *Router) registerConfigAPI(mux *http.ServeMux) {
 			}
 		}
 		return m
+	}
+
+	// confirmGood refuses a ?confirm= that is not a number of seconds: a client that asks
+	// for a trial must not get a change that stays.
+	confirmGood := func(w http.ResponseWriter, req *http.Request) bool {
+		if s := req.URL.Query().Get("confirm"); s != "" {
+			if _, err := confirmSeconds(s); err != nil {
+				js(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				return false
+			}
+		}
+		return true
 	}
 
 	mux.HandleFunc("GET /api/config/raw", func(w http.ResponseWriter, req *http.Request) {
@@ -205,6 +217,9 @@ func (r *Router) registerConfigAPI(mux *http.ServeMux) {
 			js(w, 200, map[string]any{"ok": true, "changes": r.planConfig(cfg)})
 			return
 		}
+		if !confirmGood(w, req) {
+			return
+		}
 		source := q.Get("source")
 		if source == "" {
 			source = req.Header.Get(hdrSource)
@@ -219,21 +234,27 @@ func (r *Router) registerConfigAPI(mux *http.ServeMux) {
 		// ?save=0 (the CLI) applies the configuration without writing it to the file:
 		// like IOS, it is saved only by "write memory", so a bad change is undone by a restart.
 		m.Save = q.Get("save") != "0" && m.Confirm == 0
+		if q.Get("check") == "1" {
+			js(w, 200, r.checkConfig(cfg, m))
+			return
+		}
+		before := runningText(r.config())
 		out, err := r.changeConfig(cfg, body, m)
 		if err != nil {
 			fail(w, err)
 			return
 		}
-		res := map[string]any{"ok": true, "reloading": out.Reloading, "changes": out.Changes, "hash": out.Hash, "revision": out.Revision}
-		if out.Reloading {
-			res["reason"] = out.Reason
-		} else {
-			res["applied"] = "incremental"
+		a := answerOf(out, before, runningText(cfg))
+		a.Saved = r.saved()
+		js(w, 200, a)
+	})
+	mux.HandleFunc("POST /api/config/merge", func(w http.ResponseWriter, req *http.Request) { // cfgmerge.go
+		if !confirmGood(w, req) {
+			return
 		}
-		if out.Trial != nil {
-			res["trial"] = out.Trial
-		}
-		js(w, 200, res)
+		m := meta(req, "merge")
+		m.Save = req.URL.Query().Get("save") == "1"
+		r.serveMerge(w, req, m)
 	})
 
 	// archive and rollback
@@ -295,6 +316,9 @@ func (r *Router) registerConfigAPI(mux *http.ServeMux) {
 	// replace with another configuration: a revision (rollback), the startup or factory
 	// configuration, a file (local socket) or the body (import)
 	replace := func(w http.ResponseWriter, req *http.Request, source, from string, body []byte) {
+		if !confirmGood(w, req) {
+			return
+		}
 		var cfg *Config
 		var err error
 		if body != nil {
@@ -321,14 +345,19 @@ func (r *Router) registerConfigAPI(mux *http.ServeMux) {
 		if m.Comment == "" && from != "" {
 			m.Comment = source + " to " + from
 		}
+		if req.URL.Query().Get("check") == "1" {
+			js(w, 200, r.checkConfig(cfg, m))
+			return
+		}
 		before := runningText(r.config())
 		out, err := r.changeConfig(cfg, nil, m)
 		if err != nil {
 			fail(w, err)
 			return
 		}
-		js(w, 200, map[string]any{"ok": true, "reloading": out.Reloading, "changes": out.Changes, "hash": out.Hash,
-			"revision": out.Revision, "trial": out.Trial, "diff": contextualDiff(before, runningText(cfg), false)})
+		a := answerOf(out, before, runningText(cfg))
+		a.Saved = r.saved()
+		js(w, 200, a)
 	}
 	mux.HandleFunc("POST /api/config/rollback", func(w http.ResponseWriter, req *http.Request) {
 		q := req.URL.Query()

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -86,7 +87,11 @@ func (c *cliCtx) pkiImport(tp, kind, text string) error {
 
 func (c *cliCtx) pkiEnroll(tp string) error {
 	var res PKIEnrollResult
-	if err := c.postJSON(pkiQuery("/api/pki/enroll", "trustpoint", tp), "", &res); err != nil {
+	var acme []ACMEStatus
+	if c.get("/api/pki/acme", &acme) == nil && slices.ContainsFunc(acme, func(s ACMEStatus) bool { return s.TrustPoint == tp }) {
+		fmt.Fprintln(c.out, "% Asking the CA for a certificate. This can take some minutes; show crypto pki acme tells the state.")
+	}
+	if err := c.postJSONWithin(acmeAttemptTimeout+time.Minute, pkiQuery("/api/pki/enroll", "trustpoint", tp), "", &res); err != nil {
 		return fmt.Errorf("%% %v", err)
 	}
 	if res.KeyGenerated {
@@ -97,7 +102,10 @@ func (c *cliCtx) pkiEnroll(tp string) error {
 		return nil
 	}
 	if cs := res.Certificate; cs != nil {
-		fmt.Fprintf(c.out, "%% Certificate installed: %s, issued by %s, valid until %s\n%% Use \"write memory\" to keep it.\n", cs.Subject, cs.Issuer, cs.NotAfter)
+		fmt.Fprintf(c.out, "%% Certificate installed: %s, issued by %s, valid until %s\n", orStr(cs.Subject, strings.Join(cs.SANs, ", ")), cs.Issuer, cs.NotAfter)
+		if !res.Kept {
+			fmt.Fprintln(c.out, "% Use \"write memory\" to keep it.")
+		}
 	}
 	return nil
 }
@@ -194,6 +202,9 @@ func pkiShowNodes() *cliNode {
 		kw("certificates", "Certificates and their expiry",
 			param("WORD", "Trustpoint name").do(func(c *cliCtx, a []string) error { return c.showPKICerts(a[0]) })).
 			do(func(c *cliCtx, _ []string) error { return c.showPKICerts("") }),
+		kw("acme", "ACME enrollment: schedule, last attempt, errors",
+			param("WORD", "Trustpoint name").do(func(c *cliCtx, a []string) error { return c.showACME(a[0]) })).
+			do(func(c *cliCtx, _ []string) error { return c.showACME("") }),
 		kw("trustpoints", "Trustpoints, key pairs and users").do(func(c *cliCtx, _ []string) error { return c.showPKITrustPoints() }))
 }
 
@@ -260,6 +271,59 @@ func (c *cliCtx) showPKITrustPoints() error {
 		if t.Error != "" {
 			fmt.Fprintf(c.out, "  Error: %s\n", t.Error)
 		}
+	}
+	return nil
+}
+
+func (c *cliCtx) showACME(name string) error {
+	var st []ACMEStatus
+	if err := c.get("/api/pki/acme", &st); err != nil {
+		return err
+	}
+	found := false
+	for _, s := range st {
+		if name != "" && s.TrustPoint != name {
+			continue
+		}
+		found = true
+		line := func(k, v string) {
+			if v != "" {
+				fmt.Fprintf(c.out, "  %-16s %s\n", k+":", v)
+			}
+		}
+		fmt.Fprintf(c.out, "Trustpoint %s:\n", s.TrustPoint)
+		line("Server", s.URL)
+		line("Names", strings.Join(s.Names, ", "))
+		line("Authentication", s.Authentication)
+		line("Account key", s.AccountKey)
+		state := s.State
+		if s.Detail != "" {
+			state += " (" + s.Detail + ")"
+		}
+		line("Certificate", state)
+		line("Issued", s.Issued)
+		line("Expires", s.NotAfter)
+		if s.AutoEnroll == 0 {
+			line("Renewal", "manual (no auto-enroll)")
+		} else {
+			line("Renewal", fmt.Sprintf("after %d%% of the lifetime", s.AutoEnroll))
+		}
+		line("In progress", s.Step)
+		if s.NextAttempt != "" {
+			line("Next attempt", s.NextAttempt+" ("+s.Reason+")")
+		}
+		line("CA asks to wait", s.WaitUntil)
+		line("Last attempt", s.LastTry)
+		if s.Failures > 0 {
+			line("Failures", fmt.Sprintf("%d in a row", s.Failures))
+			line("Last error", s.LastError)
+		}
+	}
+	if name != "" && !found {
+		return fmt.Errorf("%% No trustpoint %s with enrollment protocol acme", name)
+	}
+	if !found {
+		fmt.Fprintln(c.out, "No trustpoint uses enrollment protocol acme")
 	}
 	return nil
 }

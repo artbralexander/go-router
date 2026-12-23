@@ -244,6 +244,9 @@ func (bg *BGPConfig) checkPeerRole(w string, n NeighborConfig) error {
 	if (n.RouteServer || n.RouteServerClient) && ibgp {
 		return fmt.Errorf("%s: route-server and route-server-client need an eBGP neighbor", w)
 	}
+	if err := bg.checkLocalRole(w, n); err != nil { // bgp_role.go
+		return err
+	}
 	return nil
 }
 

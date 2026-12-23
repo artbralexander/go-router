@@ -11,8 +11,8 @@ bgprouter implements the three DMVPN phases with IOS commands:
 | 2 | A spoke whose route points at another spoke's tunnel address asks the hub for that spoke's NBMA address and sends to it directly | spokes: `tunnel mode gre multipoint` |
 | 3 | The hub, forwarding a packet back into the tunnel, tells the sending spoke (traffic indication); the spoke resolves the destination and installs a shortcut route to the other spoke | hub: `ip nhrp redirect`; spokes: `ip nhrp shortcut` |
 
-**DMVPN here runs unencrypted.** IPsec (`tunnel protection`) is out of scope. To protect
-it, run the NBMA network over an encrypted underlay, for example WireGuard
+**DMVPN here runs unencrypted.** `tunnel protection` exists for
+[IPsec tunnels](ipsec.md) only so far, not for GRE. To protect it, run the NBMA network over an encrypted underlay, for example WireGuard
 ([wireguard.md](wireguard.md)): give each site a WireGuard interface with addresses in
 one subnet and use those addresses as `tunnel source` and NBMA addresses. NHRP
 authentication is a cleartext key that guards against configuration mistakes, not

@@ -191,7 +191,7 @@ func fwdLookup(vrfs []string, q map[string]string) (FwdLookup, error) {
 	return l, nil
 }
 
-func fwdLookupAPI(mux *http.ServeMux, vrfs func() []string, js func(http.ResponseWriter, any)) {
+func fwdLookupAPI(mux *apiMux, vrfs func() []string, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("GET /api/diag/route", func(w http.ResponseWriter, req *http.Request) {
 		q := map[string]string{}
 		for _, k := range []string{"dest", "vrf", "src", "iif"} {

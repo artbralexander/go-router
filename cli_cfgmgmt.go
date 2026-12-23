@@ -854,9 +854,20 @@ func mergeLines(lines []string) []string {
 		if last >= 0 && ind > last {
 			blocks = append(blocks, last)
 		}
+		left := false // the indentation has left a block
 		for len(blocks) > 0 && ind <= blocks[len(blocks)-1] {
-			blocks = blocks[:len(blocks)-1]
+			blocks, left = blocks[:len(blocks)-1], true
 			out = append(out, "exit")
+		}
+		// an exit that is written out is not a second one
+		if t == "exit" || strings.HasPrefix(t, "exit-") {
+			last = ind
+			if left {
+				continue
+			}
+			if t == "exit" && len(blocks) > 0 { // written inside the block it ends
+				blocks = blocks[:len(blocks)-1]
+			}
 		}
 		out = append(out, t)
 		last = ind

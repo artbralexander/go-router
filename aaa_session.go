@@ -600,7 +600,7 @@ type AAAServerStatus struct {
 	RTTms int `json:"rtt_ms"`
 }
 
-func (r *Router) registerAAAAPI(mux *http.ServeMux) {
+func (r *Router) registerAAAAPI(mux *apiMux) {
 	js := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)

@@ -38,6 +38,8 @@ var debugTopics = []debugTopic{
 	{"ip dhcp server", "DHCP requests, and packets the relay did not forward", []string{"dhcp", "dhcp-relay"}},
 	{"domain", "DNS upstream failures", []string{"dns", "ddns"}},
 	{"spanning-tree", "RSTP port roles and BPDU send failures", []string{"stp"}},
+	{"crypto ikev2", "IKEv2 messages: exchange, payload types and notifications, never contents or keys", []string{"ikev2"}},
+	{"crypto ipsec", "IPsec SAs and policies given to the kernel (SPIs and algorithms, never keys)", []string{"ipsec"}},
 	{"lldp", "LLDP sockets", []string{"lldp"}},
 }
 
@@ -120,7 +122,7 @@ type httpError struct {
 func (e *httpError) Error() string { return e.msg }
 
 // debugAPI: GET lists the topics and which are on; POST ?topic=WORDS&on=true|false.
-func debugAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func debugAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("GET /api/diag/debug", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, map[string]any{"on": debugList(), "topics": debugTopics})
 	})

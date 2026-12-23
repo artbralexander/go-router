@@ -305,8 +305,9 @@ func (o *OSPF6) watchIfaces() {
 
 func (o *OSPF6) Run(ctx context.Context) error {
 	o.mu.Lock()
-	o.ctx = ctx // under the lock: reconfigure reads it
-	o.grBegin() // ospf6_gr.go
+	o.ctx = ctx     // under the lock: reconfigure reads it
+	o.grBegin()     // ospf6_gr.go
+	o.pending = nil // a change before this has queued every interface, and they open below
 	for _, ic := range o.cfg.Interfaces {
 		i, err := o.initIface(ctx, ic)
 		if err != nil {

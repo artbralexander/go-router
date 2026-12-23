@@ -42,6 +42,7 @@ func processNodes() []*cliNode {
 	return []*cliNode{
 		kw("cpu", "CPU use per process",
 			kw("sorted", "Sort by CPU use").do(func(c *cliCtx, _ []string) error { return c.showProcessesCPU(true) }),
+			kw("history", "Graphs of the CPU use").do(func(c *cliCtx, _ []string) error { return c.showCPUHistory() }), // cli_history.go
 		).do(func(c *cliCtx, _ []string) error { return c.showProcessesCPU(false) }),
 		kw("memory", "Memory use").do(func(c *cliCtx, _ []string) error { return c.showProcessesMemory() }),
 	}

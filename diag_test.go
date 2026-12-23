@@ -613,13 +613,13 @@ func TestTCPTest(t *testing.T) {
 }
 
 // diagTestRoutes adds endpoints of other areas that a diagnostics test needs.
-var diagTestRoutes func(*http.ServeMux)
+var diagTestRoutes func(*apiMux)
 
 // diagRig runs the diagnostics endpoints behind a server whose connections count as
 // the local API socket, and a CLI that talks to it.
 func diagRig(t *testing.T) (*cliCtx, *strings.Builder, *httptest.Server) {
 	t.Helper()
-	mux := http.NewServeMux()
+	mux := newAPIMux()
 	js := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)
@@ -731,7 +731,7 @@ func TestCLITestTCP(t *testing.T) {
 }
 
 func TestDiagEndpointsLocalOnly(t *testing.T) {
-	mux := http.NewServeMux()
+	mux := newAPIMux()
 	diagHandlers(mux, testDiagEnv, func(http.ResponseWriter, any) {})
 	srv := httptest.NewServer(mux) // not the API socket
 	defer srv.Close()

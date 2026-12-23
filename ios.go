@@ -112,8 +112,10 @@ type iosB struct {
 	mon      iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
 	aaast    iosAAA       // AAA area: current server and server group (ios_aaa.go)
 	pki      iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
+	ipsec    iosIPsec     // IPsec: current crypto block (ios_ipsec.go)
 	addrList string       // firewall: current "address-list" (ios_addrlist.go)
 	eem      string       // monitoring: current event manager applet (ios_eem.go)
+	evpnES   int          // EVPN multihoming: current Ethernet segment (evpn_mh_config.go)
 	natRule  int          // NAT: current "nat source rule" (nat_rule.go)
 	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
 	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
@@ -636,13 +638,14 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("ospf", "Open Shortest Path First (OSPF)", igpRouterNodes("ospf", modeOSPF)...),
 			kw("isis", "ISO IS-IS", igpRouterNodes("isis", modeISIS)...).enter(modeISIS).set(func(b *iosB, t []string) error { b.enterIGP("isis", t); return nil }),
 		),
+		fabricMACNode(), // evpn_irb_config.go
 		kw("l2vpn", "Layer 2 VPN",
 			kw("evpn", "Ethernet VPN").enter(modeEVPN).set(func(b *iosB, _ []string) error {
 				if b.c.EVPN == nil {
 					b.c.EVPN = &EVPNConfig{}
 				}
 				return nil
-			})),
+			}).with(evpnSegmentNode())),
 		kw("bfd", "Bidirectional Forwarding Detection").enter(modeBFD).set(func(b *iosB, _ []string) error {
 			if b.c.BFD == nil {
 				b.c.BFD = &BFDConfig{}
@@ -1096,6 +1099,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					n.RemoteAS, n.RemoteASType = 0, "internal"
 					return nil
 				}))),
+			localRoleGrammar(nb), // bgp_role.go
 			kw("route-server", "The neighbor is a transparent route server: skip the first-AS check").set(nb(func(n *NeighborConfig, _ []string) error {
 				n.RouteServer = true
 				return nil
@@ -1318,8 +1322,9 @@ func buildIOSGrammar() map[string]*cliNode {
 				kw("discard", "Originate discard rule", param("WORD", "Prefix[,protocol,dport]").set(func(b *iosB, t []string) error { b.c.BGP.FlowRules = appendUnique(b.c.BGP.FlowRules, t[3]); return nil }))),
 			kw("bmp", "BGP Monitoring Protocol", kw("collector", "BMP v3 collector", param("WORD", "IP:port").set(func(b *iosB, t []string) error { b.c.BGP.BMPCollector = t[3]; return nil }))),
 			kw("ebgp-requires-policy", "Require explicit import and export policies").set(func(b *iosB, _ []string) error { b.c.BGP.RequirePolicy = true; return nil }),
-			kw("rpki", "Origin validation", kw("cache", "RTR v1 validator", param("WORD", "IP:port").set(func(b *iosB, t []string) error { b.c.BGP.RPKICache = t[3]; return nil })),
+			kw("rpki", "Origin and path validation", kw("cache", "RTR validator", param("WORD", "IP:port").set(func(b *iosB, t []string) error { b.c.BGP.RPKICache = t[3]; return nil })),
 				rpkiServerGrammar(), // bgp_rpki_multi.go
+				aspaGrammar(),       // aspa.go
 				kw("reject-invalid", "Reject invalid origins").set(func(b *iosB, _ []string) error { b.c.BGP.RejectInvalid = true; return nil })),
 			kw("always-compare-med", "Allow comparing MED from different neighbors").set(func(b *iosB, _ []string) error { b.c.BGP.AlwaysCompareMED = true; return nil }),
 			kw("dampening", "Enable route-flap dampening",
@@ -1567,6 +1572,11 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("vni", "EVPN L3VNI (type-5 routes, symmetric IRB)",
 			param("<1-16777215>", "VXLAN network identifier").set(vrfSet(func(v *VRFConfig, t []string) error {
 				v.VNI = uint32(atoi(t[1]))
+				return nil
+			}))),
+		kw("evpn", "EVPN of this VRF",
+			kw("host-routes", "Install the host routes of other VTEPs, also without an interface in their VNI").set(vrfSet(func(v *VRFConfig, _ []string) error {
+				v.HostRoutes = true
 				return nil
 			}))),
 		kw("table", "Kernel routing table",
@@ -1832,6 +1842,8 @@ func buildIOSGrammar() map[string]*cliNode {
 				return nil
 			})),
 	)
+	g[modeEVPN].with(evpnSegmentGlobals())
+	g[modeEVPNES] = evpnSegmentMode()
 	g[modeVNI] = kw("", "",
 		kw("route-target", "Route target",
 			kw("both", "Import and export", param("ASN:NN", "Route target").set(func(b *iosB, t []string) error { b.evpnVNI().RouteTarget = t[2]; return nil })),
@@ -1898,6 +1910,8 @@ func buildIOSGrammar() map[string]*cliNode {
 	addRAGrammar(g)
 	addDNSGrammar(g)
 	addObjGroupGrammar(g) // firewall: object groups
+	g[modeVNI].with(evpnVNINodes()...)
+	g[modeIf].with(fabricInterfaceNode())
 	addAddrListGrammar(g) // firewall: address lists from URLs (ios_addrlist.go)
 	addIfaceGrammar(g)    // interfaces area (ios_iface.go)
 	addTCPMSSGrammar(g)   // tunnels area (tcp_mss.go)
@@ -1913,6 +1927,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addSFlowGrammar(g)                                                     // monitoring: sFlow agent (ios_sflow.go)
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
 	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
+	addHistoryGrammar(g)                                                   // monitoring: history graphs (ios_history.go)
 	addNATRuleGrammar(g)                                                   // NAT: VyOS-style nat source rule (nat_rule.go)
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
@@ -1921,6 +1936,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addKeyChainGrammar(g)                                                  // protocols area: key chain (keychain.go)
 	addOSPFKeyChainGrammar(g)                                              // ip ospf authentication key-chain (ospf_keychain.go)
 	addPKIGrammar(g)                                                       // PKI: crypto pki, ip http secure-trustpoint (ios_pki.go)
+	addIPsecGrammar(g)                                                     // IPsec: crypto ikev2, crypto ipsec (ios_ipsec.go)
 	addPPPServerGrammar(g)                                                 // PPPoE server: username password, ip local pool (pppoe_server.go)
 
 	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
@@ -2372,8 +2388,11 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	// monitoring: sFlow agent (ios_sflow.go)
 	renderSFlow(w, sep, c)
 	renderCallHome(w, c) // monitoring: alerts (ios_callhome.go)
+	// monitoring: history graphs (ios_history.go)
+	renderHistory(w, sep, c)
 
 	renderL2Global(w, sep, c.L2)
+	renderFabric(w, sep, c)    // EVPN gateways (evpn_irb_config.go)
 	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)
 	for _, p := range c.PPPoE {
 		if p.Role == "server" {
@@ -2798,7 +2817,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "%s", o.text)
 			}
 		}
-		for _, l := range renderRPKIServers(bg) { // bgp_rpki_multi.go
+		for _, l := range append(renderRPKIServers(bg), renderASPA(bg)...) { // bgp_rpki_multi.go, aspa.go
 			w(1, "%s", l)
 		}
 		if bg.ConfedID != 0 {
@@ -3198,6 +3217,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if e.VTEP != "" {
 			w(1, "vtep source %s", e.VTEP)
 		}
+		renderEVPNGlobals(w, e)
 		for _, v := range e.VNIs {
 			w(1, "vni %d", v.VNI)
 			if v.RouteTarget != "" {
@@ -3215,11 +3235,15 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			if v.VXLAN != "" {
 				w(2, "vxlan-interface %s", v.VXLAN)
 			}
+			for _, l := range irbVNILines(v) { // evpn_irb_config.go
+				w(2, "%s", l)
+			}
 			for _, p := range v.Ports {
 				w(2, "member interface %s", ifLabel(p.Name, p.Address))
 			}
 		}
 		sep()
+		renderEVPNSegments(w, sep, e)
 	}
 
 	renderPolicy(w, sep, c.Policy)
@@ -3304,6 +3328,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderQoS(c.QoS, w, sep)             // QoS area (ios_qos.go)
 	renderKeyChains(c.KeyChains, w, sep) // protocols area (keychain.go)
 	renderPKI(c, w, sep)                 // PKI (ios_pki.go)
+	renderIPsec(c.IPsec, w, sep)         // IPsec (ios_ipsec.go)
 	renderPPPServer(c, w, sep)           // PPPoE server: users and pools (pppoe_server.go)
 	w(0, "end")
 	return b.String()
@@ -3362,6 +3387,9 @@ func renderVRFDefs(w func(depth int, f string, a ...any), sep func(), vrfs []VRF
 		}
 		if v.VNI != 0 {
 			w(1, "vni %d", v.VNI)
+		}
+		if v.HostRoutes {
+			w(1, "evpn host-routes")
 		}
 		if v.Table != 0 {
 			w(1, "table %d", v.Table)
@@ -3579,6 +3607,9 @@ func renderNeighbor(w func(int, string, ...any), n NeighborConfig) {
 		w(1, "neighbor %s next-hop-self all", n.Address)
 	} else if n.NextHopSelf {
 		w(1, "neighbor %s next-hop-self", n.Address)
+	}
+	if n.LocalRole != "" { // bgp_role.go
+		w(1, "%s", n.localRoleLine())
 	}
 	if n.RouteServer {
 		w(1, "neighbor %s route-server", n.Address)

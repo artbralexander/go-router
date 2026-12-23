@@ -195,7 +195,7 @@ type TechResult struct {
 	Size int64  `json:"size"`
 }
 
-func (r *Router) techAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func (r *Router) techAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.Handle("POST /api/diag/tech-support", unlockedAPI{localOnly(func(w http.ResponseWriter, req *http.Request) {
 		var body struct {
 			File string `json:"file,omitempty"`

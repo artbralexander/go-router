@@ -441,6 +441,7 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 		c.showUnnumbered(n.Unnumbered) // cli_unnum.go
 		c.showNeighborTemplates(n)     // bgp_template.go
 		c.showNeighborGR(n.GR)         // cli_bgpgr.go
+		c.showNeighborRole(n.Role)     // bgp_role.go
 		fmt.Fprintln(c.out, "  Message statistics:")
 		fmt.Fprintf(c.out, "    Total messages: %d received, %d sent\n", n.MsgIn, n.MsgOut)
 		if n.Malformed > 0 || n.Discarded > 0 {
@@ -689,6 +690,9 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 		if r.Validation != "" {
 			attrs = append(attrs, "RPKI "+r.Validation)
 		}
+		if r.ASPA != "" {
+			attrs = append(attrs, "ASPA "+r.ASPA)
+		}
 		if r.MED != "" {
 			attrs = append(attrs, "metric "+r.MED)
 		}
@@ -718,6 +722,9 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 			attrs = append(attrs, "best")
 		}
 		fmt.Fprintf(c.out, "      %s\n", strings.Join(attrs, ", "))
+		if r.OTC != 0 {
+			fmt.Fprintf(c.out, "      Only to customer: %d\n", r.OTC)
+		}
 		if r.Comm != "" {
 			fmt.Fprintf(c.out, "      Community: %s\n", r.Comm)
 		}

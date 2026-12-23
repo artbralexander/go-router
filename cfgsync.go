@@ -134,7 +134,7 @@ var csRules = map[string]string{
 	"line": "management", "banner": "management", "login": "management", "security": "management", "ip ssh": "management",
 	"ip ssh listen-address": "system", "ip ssh vrf": "system", "ip ssh server vrf": "system",
 	"mdns":        "mdns",
-	"snmp-server": "monitoring", "flow": "monitoring", "sflow": "monitoring", "call-home": "monitoring",
+	"snmp-server": "monitoring", "flow": "monitoring", "sflow": "monitoring", "call-home": "monitoring", "history": "monitoring",
 	"ip route": "static-routes", "ipv6 route": "static-routes",
 	"ntp": "time", "clock": "time",
 	"ip sla": "tracking", "track": "tracking",
@@ -150,6 +150,7 @@ var csRules = map[string]string{
 	"router": "routing", "ipv6 router": "routing", "bfd": "routing", "mpls": "routing", "l2vpn": "routing",
 	"pseudowire-class": "routing", "bridge-domain": "routing", "ip pim": "routing", "ip igmp": "routing",
 	"ip multicast-routing": "routing", "ip routing": "routing", "ipv6 unicast-routing": "routing", "fib-install": "routing",
+	"fabric":     "routing", // EVPN anycast gateway
 	"redundancy": "redundancy",
 	"crypto":     "keys", "key": "keys", "wireguard": "keys",
 	"dataplane": "system", "sysctl": "system", "archive": "system", "wan": "system", "watchdog": "system",

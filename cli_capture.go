@@ -18,7 +18,7 @@ import (
 // capIfaceExists tells whether a kernel interface exists (a variable for tests).
 var capIfaceExists = func(n string) bool { _, err := net.InterfaceByName(n); return err == nil }
 
-func captureAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func captureAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	local := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, localOnly(h)) }
 	mux.HandleFunc("GET /api/diag/capture", func(w http.ResponseWriter, _ *http.Request) { js(w, captures.list()) })
 	local("POST /api/diag/capture", func(w http.ResponseWriter, req *http.Request) {

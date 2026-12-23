@@ -69,6 +69,10 @@ type L2Port struct {
 	STPPriority  int    `json:"stp_priority,omitempty"`
 	NoLLDPTx     bool   `json:"no_lldp_tx,omitempty"`
 	NoLLDPRx     bool   `json:"no_lldp_rx,omitempty"`
+	// EVPN multihoming (evpn_mh_config.go): the Ethernet segment of a port-channel, and
+	// an uplink whose loss takes the segments' links down
+	EthernetSegment int  `json:"ethernet_segment,omitempty"`
+	CoreTracking    bool `json:"evpn_core_tracking,omitempty"`
 }
 
 // BridgeConf is a classic (VLAN-unaware) bridge group.

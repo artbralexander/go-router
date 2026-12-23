@@ -44,6 +44,7 @@ type cfgSession struct {
 	soft    bool     // an entered block has not been applied yet
 	force   bool     // apply every line at once (replaying a refused batch)
 
+	offline  bool   // editing a candidate in the daemon (cfgmerge.go): no router to talk to
 	deferred bool   // commit mode: nothing applies until "commit"
 	base     string // the configuration the candidate started from
 
@@ -276,6 +277,10 @@ func (s *cfgSession) handle(line string) (bool, error) {
 		}
 		return false, nil
 	case "do":
+		if s.offline {
+			fmt.Fprintln(s.c.out, "% Exec commands are not configuration")
+			return false, nil
+		}
 		s.flush() // exec commands see everything entered so far
 		err := s.c.exec(s.exec, rest)
 		return errors.Is(err, errExit), nil
@@ -391,6 +396,9 @@ func (s *cfgSession) flush() {
 func (s *cfgSession) apply(text string) error {
 	for _, l := range s.tree {
 		if len(l.children) > 0 && s.needsDefinition(l) {
+			if halfIPsec(l) {
+				return fmt.Errorf("%s: \"tunnel mode ipsec ipv4|ipv6\" and \"tunnel protection ipsec profile NAME\" are only valid together", l.text)
+			}
 			return fmt.Errorf("%s requires tunnel source and destination, PPPoE source and CHAP identity, or a WireGuard private key and a public key for each peer", l.text)
 		}
 	}
@@ -451,6 +459,10 @@ func (c *cliCtx) nameLine(line string) string {
 // leave finishes configuration mode: what was entered is applied, and a note says whether
 // the running configuration is saved.
 func (s *cfgSession) leave() bool {
+	if s.offline { // "end" among merged lines: back to the top
+		s.stack, s.modes = nil, []string{modeGlobal}
+		return true
+	}
 	if !s.confirmExit() {
 		return false
 	}
@@ -1070,7 +1082,11 @@ func (c *cliCtx) postText(path, body string) error {
 
 // postJSON posts a configuration and decodes the answer.
 func (c *cliCtx) postJSON(path, body string, out any) error {
-	cl, base := apiClient(c.api, 30*time.Second)
+	return c.postJSONWithin(30*time.Second, path, body, out)
+}
+
+func (c *cliCtx) postJSONWithin(d time.Duration, path, body string, out any) error {
+	cl, base := apiClient(c.api, d)
 	req, err := http.NewRequest(http.MethodPost, base+path, strings.NewReader(body))
 	if err != nil {
 		return err

@@ -127,3 +127,91 @@ func TestCLINoPeerGroupRemovesTheGroup(t *testing.T) {
 		t.Fatalf("groups %v, neighbors %v, ranges %v", bg.PeerGroups, bg.Neighbors, bg.ListenRanges)
 	}
 }
+
+// A neighbor may call two of our addresses, as an FRR with "neighbor" lines for a loopback
+// in a VRF and one in the default table does. Whichever connection comes first, the session
+// ends up on the update-source address, and stays there. With no better connection, one to
+// another address is a session as before.
+func TestBGPSessionMovesToUpdateSource(t *testing.T) {
+	t.Parallel()
+	port := freePort(t, "0.0.0.0")
+	b, err := newBGP(&BGPConfig{ASN: 65001, Listen: "0.0.0.0:" + strconv.Itoa(port), HoldTime: 90, ConnectRetry: 60,
+		Neighbors: []NeighborConfig{{Address: "127.0.0.2", RemoteAS: 65002, LocalAddress: "127.0.0.1", Passive: true}}}, ip("1.1.1.1"), loopRIB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &syncBuffer{}
+	b.log = slog.New(slog.NewTextHandler(log, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go b.Run(ctx)
+	p := b.peers[ip("127.0.0.2")]
+	on := func(addr string) func() bool {
+		return func() bool {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			return p.est != nil && p.est.localAddr == ip(addr)
+		}
+	}
+	// call connects to one of the addresses and speaks for the neighbor. The channel gives the
+	// NOTIFICATION that ends the connection.
+	call := func(to string) <-chan *notifyError {
+		t.Helper()
+		var c net.Conn
+		waitFor(t, 5*time.Second, "a connection to "+to, func() bool {
+			d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.2")}, Timeout: time.Second}
+			d.SetMultipathTCP(false)
+			var err error
+			c, err = d.Dial("tcp", net.JoinHostPort(to, strconv.Itoa(port)))
+			return err == nil
+		})
+		t.Cleanup(func() { c.Close() })
+		end := make(chan *notifyError, 1)
+		go func() {
+			defer close(end)
+			_, _ = c.Write(encodeOpen(&bgpOpenMsg{ASN: 65002, HoldTime: 90, RouterID: ip("2.2.2.2"), Families: []afiSafi{famIPv4}}))
+			for {
+				typ, body, err := readBGPMessage(c)
+				if err != nil {
+					return
+				}
+				switch typ {
+				case bgpOpen:
+					_, _ = c.Write(encodeKeepalive())
+				case bgpNotification:
+					end <- decodeNotification(body)
+					return
+				}
+			}
+		}()
+		return end
+	}
+	refused := func(what string, end <-chan *notifyError) {
+		t.Helper()
+		select {
+		case n := <-end:
+			if n == nil || n.Code != 6 || n.Subcode != 7 {
+				t.Fatalf("%s: ended with %v, not Cease, Connection Collision Resolution", what, n)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: still open", what)
+		}
+	}
+	wrong := call("127.0.0.3")
+	waitFor(t, 5*time.Second, "a session to the other address", on("127.0.0.3"))
+	right := call("127.0.0.1")
+	waitFor(t, 5*time.Second, "the session on the update-source address", on("127.0.0.1"))
+	refused("the session to the other address", wrong)
+	refused("a later connection to the other address", call("127.0.0.3"))
+	select {
+	case n := <-right:
+		t.Fatalf("the right session ended: %v", n)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if !on("127.0.0.1")() || p.flapCount() != 0 {
+		t.Errorf("session on the update-source address: %v, flaps %d", on("127.0.0.1")(), p.flapCount())
+	}
+	if n := strings.Count(log.String(), "session replaced"); n != 1 {
+		t.Errorf("replaced %d times, want once:\n%s", n, log)
+	}
+}

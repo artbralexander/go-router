@@ -1,0 +1,10 @@
+namespace: bgprouter
+name: router
+version: 0.1.0
+readme: README.md
+authors:
+  - The bgprouter authors
+description: Configure and query bgprouter over SSH or its HTTPS API
+tags: [networking, router, bgp]
+dependencies: {}
+build_ignore: [tests, "*.tar.gz"]

@@ -407,7 +407,7 @@ func keyChainStatus(now time.Time) []KeyChainStatus {
 	return out
 }
 
-func registerKeyChainAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func registerKeyChainAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/keychains", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, keyChainStatus(time.Now().UTC()))
 	})

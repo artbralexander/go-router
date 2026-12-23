@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -122,6 +123,41 @@ access-list 7 permit 10.9.0.0 0.0.0.255
 	}
 	if _, err := csMerge(dst, map[string]string{"interface-policy eth5": p.items["interface-policy eth5"]}); err == nil || !strings.Contains(err.Error(), "eth5 is not configured") {
 		t.Errorf("interface only on the peer: %v", err)
+	}
+}
+
+// Trustpoints, ACME accounts and DNS update methods stay each router's own, whatever is
+// synchronised, and a synchronised change does not touch the receiver's.
+func TestCfgSyncLeavesACMEAlone(t *testing.T) {
+	acme := func(eab, method string) string {
+		return "ip ddns update method " + method + "\n DDNS\n  server 192.0.2.53\n  zone example.net\n" +
+			"crypto pki trustpoint WEB\n enrollment protocol acme url https://ca.example/dir\n enrollment protocol acme eab " + eab + "\n" +
+			" enrollment protocol acme authentication dns01 " + method + "\n subject-alt-name gw.example.net\n eckeypair WEB\n auto-enroll\n"
+	}
+	src := mustIOS(t, csTestBase+"access-list 7 permit 10.9.0.0 0.0.0.255\n"+acme("kid-1 c291cmNlc291cmNlc291cmNl", "ONE"))
+	dst := mustIOS(t, csTestBase+acme("kid-2 cmVjZWl2ZXJyZWNlaXZlcg", "TWO"))
+	texts := csSplit(src).items // every section there is, also those off by default
+	for item, text := range texts {
+		for _, not := range []string{"crypto", "acme", "ddns", "c291cmNl"} {
+			if strings.Contains(text, not) {
+				t.Errorf("section %s sends %q:\n%s", item, not, text)
+			}
+		}
+	}
+	got, err := csMerge(dst, texts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(renderIOS(got), "access-list 7 permit") {
+		t.Error("the shared line did not arrive")
+	}
+	if !reflect.DeepEqual(got.PKI, dst.PKI) {
+		t.Errorf("the receiver's trustpoint changed: %+v", got.PKI)
+	}
+	for item, text := range map[string]string{"dns": "ip ddns update method X\n DDNS\n  server 192.0.2.66\n", "users": "crypto pki trustpoint WEB\n auto-enroll\n"} {
+		if _, err := csMerge(dst, map[string]string{item: text}); err == nil {
+			t.Errorf("%s accepted %q", item, text)
+		}
 	}
 }
 

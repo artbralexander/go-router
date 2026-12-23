@@ -24,7 +24,8 @@ import (
 //   import: VPN and type-5 routes from other PEs whose route targets match a
 //           VRF's import RTs become paths in that VRF (MPLS: push the VPN
 //           label toward the PE; EVPN: route via the remote VTEP over the
-//           L3VNI, symmetric IRB).
+//           L3VNI, symmetric IRB). So do the addresses of MAC/IP routes, as host
+//           routes, in VRFs that route between VNIs (evpn_vrfhost.go).
 //
 // BGP calls the hooks with its lock held, so the work is queued and done by
 // the leaker goroutine, which takes the instances' locks one at a time.
@@ -56,8 +57,10 @@ type VRF struct {
 	mrib  *MainRIB
 	bgp   *BGP
 
-	imported map[string]importedRoute // guarded by VRFs.mu
-	exported map[nlri]bool            // prefixes given to the default instance as VPN or type 5 routes (guarded by VRFs.mu)
+	imported   map[string]importedRoute // guarded by VRFs.mu
+	hostRoutes bool                     // install the host routes of type 2 routes (guarded by VRFs.mu)
+
+	exported map[nlri]bool // prefixes given to the default instance as VPN or type 5 routes (guarded by VRFs.mu)
 }
 
 type importedRoute struct {
@@ -70,6 +73,7 @@ type leakEvent struct {
 	vrf  *VRF // nil: a VPN route of the default instance changed (import)
 	n    nlri
 	best *bgpPath
+	host netip.Addr // a host has come to this VTEP or left it
 }
 
 type rmacKey struct {
@@ -91,6 +95,8 @@ type VRFs struct {
 	listMu  sync.RWMutex // vrfs and byName, which are replaced, never changed in place
 	mu      sync.Mutex
 	rmacRef map[rmacKey]int
+	hosts   map[netip.Addr]map[nlri]*bgpPath // MAC/IP routes of other VTEPs with an L3VNI
+	local   *localHosts                      // hosts that are here (evpn_irb.go)
 
 	qmu   sync.Mutex
 	queue []leakEvent
@@ -103,7 +109,7 @@ type VRFs struct {
 
 func newVRFs(global *BGP, pol *routePolicy, dp vrfDataplane, vtep netip.Addr) *VRFs {
 	m := &VRFs{global: global, byName: map[string]*VRF{}, dp: dp, pol: pol, vtep: vtep,
-		log: slog.With("proto", "vrf"), rmacRef: map[rmacKey]int{}, qsig: make(chan struct{}, 1)}
+		log: slog.With("proto", "vrf"), rmacRef: map[rmacKey]int{}, hosts: map[netip.Addr]map[nlri]*bgpPath{}, qsig: make(chan struct{}, 1)}
 	if global != nil {
 		global.mu.Lock()
 		global.onVPN = func(n nlri, best *bgpPath) { m.enqueue(leakEvent{n: n, best: best}) }
@@ -168,7 +174,9 @@ func (m *VRFs) drain() {
 		local := false
 		for _, ev := range q {
 			local = local || ev.vrf != nil
-			if ev.vrf != nil {
+			if ev.host.IsValid() {
+				m.importHost(ev.host)
+			} else if ev.vrf != nil {
 				if m.lookup(ev.vrf.name) != ev.vrf {
 					continue // removed since the event was queued
 				}
@@ -287,6 +295,16 @@ func rtMatch(cs []uint64, want map[uint64]bool) bool {
 }
 
 func (m *VRFs) importRoute(n nlri, best *bgpPath) {
+	if n.Fam == famEVPN && len(n.EVPN) > 0 && n.EVPN[0] == evpnMACIP {
+		m.hostRoute(n, best)
+		return
+	}
+	m.importTo(n, best, nil)
+}
+
+// importTo gives a VPN route to every VRF that wants it. host is set for the address of a
+// MAC/IP route, which is a route to one host.
+func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport) {
 	key := n.Fam.String() + " " + n.String()
 	evpn := n.Fam == famEVPN
 	var prefix netip.Prefix
@@ -299,12 +317,18 @@ func (m *VRFs) importRoute(n nlri, best *bgpPath) {
 			extra = best.extra
 		}
 		er, err := evpnFromKey(n.EVPN, extra)
-		if err != nil || er.Type != evpnIPPrefix {
+		switch {
+		case err != nil:
 			return
-		}
-		prefix = er.Prefix
-		if len(er.Labels) > 0 {
-			vni = er.Labels[0]
+		case host != nil:
+			prefix, vni = netip.PrefixFrom(er.IP, er.IP.BitLen()), host.vni
+		case er.Type != evpnIPPrefix:
+			return
+		default:
+			prefix = er.Prefix
+			if len(er.Labels) > 0 {
+				vni = er.Labels[0]
+			}
 		}
 		if best != nil {
 			rmac = routerMACOf(best.Attrs)
@@ -322,6 +346,9 @@ func (m *VRFs) importRoute(n nlri, best *bgpPath) {
 		want := best != nil && best.src != nil && best.Attrs.NextHop.IsValid()
 		if want && evpn {
 			want = v.cfg.VNI != 0 && vni != 0 && rmac != nil && rtMatch(best.Attrs.ExtCommunities, v.p.evpnImportRT)
+			if want && host != nil {
+				want = v.hostRoutes && vni == v.cfg.VNI && !m.local.has(v.name, prefix.Addr())
+			}
 		} else if want {
 			want = len(labels) > 0 && rtMatch(best.Attrs.ExtCommunities, v.p.importRT)
 		}
@@ -354,6 +381,9 @@ func (m *VRFs) importRoute(n nlri, best *bgpPath) {
 		info := &vpnImport{From: n.String(), PE: best.Attrs.NextHop, Labels: labels, VNI: vni,
 			Ifindex: v.brIdx, PeerID: best.src.remoteID, PeerAddr: best.src.peer.addr,
 			EBGP: !best.src.peer.ibgp}
+		if host != nil {
+			info.ESI = host.esi
+		}
 		if wgIndex != 0 {
 			info.WireGuard, info.Ifindex, info.Labels = true, wgIndex, nil
 		}
@@ -739,6 +769,7 @@ func (m *VRFs) stop() {
 	m.global.mu.Lock()
 	m.global.onVPN = nil
 	m.global.mu.Unlock()
+	m.local.onChange(nil)
 	m.global.pmu.Lock()
 	m.global.acceptVRF = nil
 	m.global.pmu.Unlock()
@@ -748,7 +779,7 @@ func (m *VRFs) stop() {
 func (m *VRFs) releak() {
 	if m.global != nil {
 		m.global.eachBest(func(n nlri, best *bgpPath) {
-			if isVPN(n.Fam) || n.Fam == famEVPN && len(n.EVPN) > 0 && n.EVPN[0] == evpnIPPrefix {
+			if isVPN(n.Fam) || n.Fam == famEVPN && leaksToVRFs(n) {
 				m.enqueue(leakEvent{n: n, best: best})
 			}
 		})

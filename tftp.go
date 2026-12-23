@@ -493,7 +493,7 @@ func (s *tftpServer) serve(ctx context.Context, main net.PacketConn, from net.Ad
 
 // ---------------------------------------------------------------- API and CLI
 
-func (r *Router) tftpAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func (r *Router) tftpAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/tftp-server", func(w http.ResponseWriter, _ *http.Request) {
 		s := r.tftp.Load()
 		if s == nil {

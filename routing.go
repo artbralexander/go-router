@@ -91,7 +91,7 @@ func (r *Router) trackUnit() *unit {
 }
 
 // routingAPI registers the routing area's endpoints.
-func (r *Router) routingAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func (r *Router) routingAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/ip-sla", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, r.trackerIfRunning().SLAStatus())
 	})

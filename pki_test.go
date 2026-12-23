@@ -495,6 +495,25 @@ func TestPKINoKeyMaterialInConfig(t *testing.T) {
 	}
 }
 
+// TestPKINoTrustpointTakesItsChain: as on IOS, a trustpoint goes with its certificates, and
+// only with its own.
+func TestPKINoTrustpointTakesItsChain(t *testing.T) {
+	e := newE2ERig(t, "router-id 1.1.1.1\nhostname gw\n")
+	_, ca := testCA(t, time.Now().Add(48*time.Hour))
+	file := filepath.Join(t.TempDir(), "ca.pem")
+	os.WriteFile(file, pemOf(ca.Raw), 0o600)
+	e.mustApply(t, "crypto pki trustpoint LAB", "exit", "crypto pki trustpoint LAB2", "end")
+	for _, n := range []string{"LAB", "LAB2"} {
+		if err := e.c.exec(cliTree(), "crypto pki import "+n+" ca url "+file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.mustApply(t, "no crypto pki trustpoint LAB", "end")
+	if c := e.r.config(); c.trustPoint("LAB") != nil || c.trustPoint("LAB2") == nil || len(c.trustPoint("LAB2").CACertificates) != 1 {
+		t.Fatalf("%+v", c.PKI)
+	}
+}
+
 func TestPKICLIE2E(t *testing.T) {
 	e := newE2ERig(t, "router-id 1.1.1.1\nhostname gw\n")
 	exec := func(line string) string {
