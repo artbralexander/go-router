@@ -1,4 +1,4 @@
-# The network of the IPv4 over IPv6 labs, sourced by clat.sh and dslite.sh.
+# The network of the IPv4 over IPv6 labs, sourced by the scripts next to it.
 #
 #  lan --lan0-- [router under test] --wan0 (IPv6 only)-- isp --+-- NAT64 of the isp's bgprouter --+
 #                                                             +-- aftr (Linux ip6tnl, NAT44) ----+-- inet
@@ -17,6 +17,7 @@ link() { # link A NSA B NSB: a veth pair; "" is this namespace
 }
 S=198.51.100.7
 CPE6=2001:db8:7::ff:fe00:101 # what wan0 makes of its MAC address
+: ${PD:=2001:db8:100::} # delegated to the router under test, a /56
 ip link set lo up
 for ns in lan isp aftr tayga inet; do ip netns add $ns; nsx $ns ip link set lo up; done
 nsx isp sysctl -qw net.ipv6.conf.default.accept_dad=0 # Kea does not wait for it
@@ -113,7 +114,7 @@ end
 EOC
 mkdir -p /run/isp /run/kea /var/lib/kea /var/run/kea
 nsx isp bgprouter -config /tmp/isp.conf >/tmp/isp.log 2>&1 &
-nsx isp ip -6 route add 2001:db8:100::/56 via fe80::ff:fe00:101 dev acc
+nsx isp ip -6 route add $PD/56 via fe80::ff:fe00:101 dev acc
 dns() { # dns ENTRY...: (re)start the provider's DNS with these records
   [ -n "$dnspid" ] && kill "$dnspid" && wait "$dnspid" 2>/dev/null
   local a=() r; for r in "$@"; do a+=("--host-record=$r"); done
@@ -128,7 +129,7 @@ kea() { # kea [OPTION-JSON]: (re)start the DHCPv6 server
   "renew-timer": 20, "rebind-timer": 40, "preferred-lifetime": 60, "valid-lifetime": 90,
   "option-data": [{"name": "dns-servers", "data": "2001:db8:53::53"}$1],
   "subnet6": [{"id": 1, "subnet": "2001:db8:7::/64", "interface": "acc",
-    "pd-pools": [{"prefix": "2001:db8:100::", "prefix-len": 56, "delegated-len": 56}]}],
+    "pd-pools": [{"prefix": "$PD", "prefix-len": 56, "delegated-len": 56}]}],
   "loggers": [{"name": "kea-dhcp6", "output_options": [{"output": "/tmp/kea6.log"}], "severity": "INFO"}]}}
 EOC
   KEA_PIDFILE_DIR=/tmp KEA_LOCKFILE_DIR=none ip netns exec isp kea-dhcp6 -c /tmp/kea6.json >/tmp/kea6.out 2>&1 &
