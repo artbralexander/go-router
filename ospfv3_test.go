@@ -370,7 +370,7 @@ func TestOSPFv3API(t *testing.T) {
 	if code, _ := ask("GET", "/api/ospfv3?af=ipx"); code != 400 {
 		t.Errorf("bad family: %d", code)
 	}
-	if code, _ := ask("GET", "/api/ospfv3/clear?what=process"); code != 400 {
+	if code, _ := ask("GET", "/api/ospfv3/clear?what=process"); code != 405 {
 		t.Errorf("GET clears: %d", code)
 	}
 	r.ospf6v4.mrib.Set(&Route{Prefix: netip.MustParsePrefix("10.5.0.0/16"), Proto: "static", Distance: 1, Ifindex: 3})

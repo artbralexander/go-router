@@ -107,6 +107,7 @@ const ctQuery = "family proto address source destination port sport dport zone n
 // apiParams explains the query parameters.
 var apiParams = map[string]string{
 	"address":       "Address",
+	"af":            "Address family: ipv4 or ipv6; without it both",
 	"all":           "1: everything, when no other parameter selects",
 	"at":            "Time of day, HH:MM",
 	"bits":          "Key size in bits",
@@ -189,6 +190,7 @@ var apiParams = map[string]string{
 	"unverified":    "1: also without a trusted signature",
 	"user":          "User name",
 	"vlan":          "VLAN ID",
+	"process":       "Process number; without it every process",
 	"vrf":           "VRF name; default or none: the global table",
 	"what":          "What to clear",
 	"zone":          "Conntrack zone",
