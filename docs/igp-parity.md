@@ -84,9 +84,9 @@ have unit tests only.
 | Graceful restart helper | `helper enable [R]`, `strict-lsa-checking`, `supported-grace-time`, `planned-only` | the same; on by default, `disable` | yes |
 | BFD | `ip ospf bfd [profile]` | `ip ospf bfd` | partial: no profile per interface |
 | LDP synchronization | `mpls ldp-sync` | `mpls ldp sync` | yes |
-| Opaque LSAs | `capability opaque` | stored and flooded; only the grace LSA is originated | partial |
+| Opaque LSAs | `capability opaque` | stored and flooded; the grace LSA and those of segment routing are originated | partial |
 | Traffic engineering, router information, PCE | `mpls-te`, `router-info`, `pce` | - | no |
-| Segment routing (MPLS) | `segment-routing ...` | - | no |
+| Segment routing (MPLS) | `segment-routing ...` | [`segment-routing mpls`](segment-routing.md) | yes, with adjacency SIDs, a mapping server and LDP interworking |
 | Fast reroute | `fast-reroute ti-lfa [node-protection]` | - | no |
 | Restarting neighbors by hand | `clear ip ospf process\|neighbor` | `clear ip ospf process\|neighbor` | yes |
 | Logging adjacency changes | `log-adjacency-changes [detail]` | always logged | yes |
@@ -158,7 +158,8 @@ have unit tests only.
 | Graceful restart (RFC 8706) | not implemented | - | no |
 | Fast reroute | LFA, remote LFA, TI-LFA | - | no |
 | Traffic engineering | `mpls-te` | - | no |
-| Segment routing, SRv6, Flex-Algo | yes | - | no |
+| Segment routing (MPLS) | `segment-routing ...` | [`segment-routing mpls`](segment-routing.md) | yes |
+| SRv6, Flex-Algo | yes | - | no |
 | Clearing | `clear isis neighbor` | - | no |
 | Show | `show isis ...` | the same | partial: no database of one LSP, no `vrf all`; JSON through `/api/isis` |
 | Debugging | 14 topics | `debug isis` | partial: one topic |

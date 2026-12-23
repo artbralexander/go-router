@@ -60,7 +60,7 @@ unchanged. The change that finishes a feature updates its row here.
 | BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | merging |
 | BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | merging |
 | BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | merging |
-| Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | wave 3 |
+| Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | in progress on branch `segment-routing`: IS-IS and OSPFv2 done, OSPFv3 and BGP prefix SIDs open |
 | SR policies, Flex-Algo | `segment-routing traffic-eng` | wave 3 |
 | SRv6 | `segment-routing srv6` | wave 3 |
 | BGP link state (RFC 9552) | `address-family link-state` | wave 3 |

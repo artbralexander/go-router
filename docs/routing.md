@@ -1021,8 +1021,9 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - **Opaque LSAs** (RFC 5250, [ospf_opaque.go](../ospf_opaque.go)) of type 9, 10 and 11
   are stored and flooded, to neighbors that set the O-bit in their database
   descriptions (this router sets it there and nowhere else), whatever they contain: this
-  router sits between traffic engineering or segment routing routers without taking part.
-  It originates and reads only the grace LSA.
+  router sits between traffic engineering routers without taking part.
+  It originates and reads the grace LSA and, with [segment routing](segment-routing.md) on,
+  router information, extended prefix and extended link LSAs.
 - `default-information originate` adds a type 5 default, conditional on a default in the
   RIB unless `always`; it takes the same metric, type and route-map options.
 - **Unnumbered links.** An interface whose only IPv4 address is a /32 and that is not a
@@ -1074,7 +1075,7 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   chain with HMAC-SHA-1/256/384/512 (RFC 5709) or MD5 keys, selected by lifetime
   ([ospf_keychain.go](../ospf_keychain.go), [keychain.go](../keychain.go)). FRR lab:
   `bash lab/ospfauth/verify.sh` (also checks SPF/LSA throttling).
-- Not implemented: demand circuits, traffic engineering, segment routing, loop-free
+- Not implemented: demand circuits, traffic engineering, loop-free
   alternates. [igp-parity.md](igp-parity.md) compares every feature with FRR.
 
 ## OSPFv3
@@ -1243,7 +1244,7 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
 - Redistributed prefixes are carried at the redistribution level with metric 10, or the
   `metric N` of their `redistribute` line; a `route-map` there filters them and can set the
   metric ([isis_redist.go](../isis_redist.go)).
-- Not implemented: multi-topology IPv6, segment routing, graceful restart (RFC 8706; FRR's
+- Not implemented: multi-topology IPv6, graceful restart (RFC 8706; FRR's
   isisd, the interop reference, has neither side), LFA.
 
 Show commands: `show isis summary|interface [detail]|neighbors [detail]|database
