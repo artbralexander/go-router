@@ -129,6 +129,10 @@ func secureHandlerWith(next http.Handler, login *webAuth) http.Handler {
 		if login == nil && req.Header.Get(hdrRemote) == "1" {
 			req = req.WithContext(context.WithValue(req.Context(), apiSocketKey{}, false))
 		}
+		if !privileged(req) { // api_lowpriv.go
+			serveLowPriv(w, req, next)
+			return
+		}
 		next.ServeHTTP(w, req)
 	})
 }

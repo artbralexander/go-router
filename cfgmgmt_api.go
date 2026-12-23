@@ -92,6 +92,9 @@ func (r *Router) configSource(name string, req *http.Request) (string, error) {
 	if !fromAPISocket(req) {
 		return "", errors.New("files are read on the router's local API socket only")
 	}
+	if !privileged(req) { // the daemon would read any file for them
+		return "", errors.New("privilege level 15 is required to read files")
+	}
 	p, err := cleanPath(name)
 	if err != nil {
 		return "", err
@@ -123,7 +126,7 @@ func (r *Router) registerConfigAPI(mux *apiMux) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, s)
 	}
-	secrets := func(req *http.Request) bool { return req.URL.Query().Get("secrets") == "1" && fromAPISocket(req) }
+	secrets := func(req *http.Request) bool { return req.URL.Query().Get("secrets") == "1" && fromAPISocket(req) && privileged(req) }
 	meta := func(req *http.Request, source string) changeMeta {
 		q := req.URL.Query()
 		m := changeMeta{Source: source, Comment: q.Get("comment"), Base: req.Header.Get(hdrBase)}
@@ -445,6 +448,10 @@ func (r *Router) registerConfigAPI(mux *apiMux) {
 		text(w, s)
 	})
 	local("GET /api/config/file", func(w http.ResponseWriter, req *http.Request) {
+		if !privileged(req) { // the daemon would read any file for them
+			http.Error(w, "privilege level 15 is required to read files", http.StatusForbidden)
+			return
+		}
 		p, err := cleanPath(req.URL.Query().Get("path"))
 		if err == nil {
 			var b []byte

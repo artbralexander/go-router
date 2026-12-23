@@ -258,6 +258,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/http-server":             {Sum: "Web listener", Out: HTTPServerStatus{}},
 	"GET /api/ssh":                     {Sum: "SSH server", Out: SSHStatus{}},
 	"GET /api/snmp":                    {Sum: "SNMP agent", Out: SNMPStatus{}},
+	"GET /api/snmp/access":             {Sum: "SNMP views, groups, communities, users and contexts", Out: SNMPAccessStatus{}},
 	"GET /api/flow":                    {Sum: "NetFlow and IPFIX export", Query: "cache", Out: FlowStatus{}},
 	"GET /api/history":                 {Sum: "Traffic, load and session history: what is kept, and how full it is", Out: HistoryStatus{}},
 	"GET /api/history/series":          {Sum: "The recorded series", Query: "group=Group_of_series object=What_is_measured,_such_as_an_interface metric=Metrics,_separated_by_commas interface vrf", Out: []HistorySeriesInfo{}},

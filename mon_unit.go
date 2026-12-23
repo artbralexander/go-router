@@ -28,6 +28,7 @@ type monRuntime struct {
 	fk       *flowKernel
 	flowErr  string
 	lastIn   mibInput
+	lastVRF  map[string]mibInput // by VRF: mibInputVRF
 }
 
 // snmpLinkHook is called by the link monitor on every link state change
@@ -62,7 +63,11 @@ func (r *Router) monitoringUnits(old, target *Config, add func(*unit) *unit) {
 			if !c.SNMP.enabled() {
 				return nil
 			}
-			return c.SNMP
+			return struct {
+				S        *SNMPConfig
+				Contexts map[string]string
+				ACLs     [][]string
+			}{c.SNMP, snmpContexts(c), snmpACLSpec(c)}
 		},
 		start: r.startSNMP,
 		// communities, users, receivers, traps and the VRFs change in place; the engine
@@ -112,6 +117,7 @@ func (r *Router) monitoringUnits(old, target *Config, add func(*unit) *unit) {
 
 func (r *Router) startSNMP(c *Config) error {
 	a := newSNMPAgent(c.SNMP, c, r.mibInput)
+	a.inputVRF, a.commit = r.mibInputVRF, r.snmpSet
 	r.mon.mu.Lock()
 	r.mon.snmp = a
 	r.mon.mu.Unlock()
@@ -235,6 +241,79 @@ func (r *Router) mibInput() mibInput {
 	return in
 }
 
+// mibInputVRF is what the SNMP context of a VRF shows: its interfaces, routes, BGP and
+// OSPF. Like mibInput it never waits for a reconfiguration.
+func (r *Router) mibInputVRF(vrf string) mibInput {
+	if !r.stateMu.TryRLock() {
+		r.mon.mu.Lock()
+		defer r.mon.mu.Unlock()
+		return r.mon.lastVRF[vrf]
+	}
+	defer r.stateMu.RUnlock()
+	c := r.config()
+	in := mibInput{Descr: snmpDescr(), Name: c.Hostname, RouterID: c.routerID, Scoped: true}
+	if in.Name == "" {
+		in.Name, _ = os.Hostname()
+	}
+	for _, i := range r.monInterfaces(c) {
+		if v, _ := c.ifaceRefVRF(i.Name, ""); v == vrf {
+			in.Interfaces = append(in.Interfaces, i)
+		}
+	}
+	if v, err := readSysctl("net/ipv4/ip_forward"); err == nil {
+		in.Forwarding = v == "1"
+	} else if c.IPForwarding != nil {
+		in.Forwarding = *c.IPForwarding
+	}
+	if m := r.ribOf(vrf); m != nil {
+		in.Routes = m.selectedCount()
+	}
+	if b := r.vrfBGPOf(vrf); b != nil && c.BGP != nil {
+		in.BGPAS = c.BGP.ASN
+		in.BGPPeers = b.NeighborStatus()
+	}
+	if h := r.vrfIGPs[vrf]; h != nil && h.ospf != nil {
+		st := h.ospf.Status()
+		in.OSPFRouterID, _ = netip.ParseAddr(st.RouterID)
+		in.OSPFNeighbors = st.Neighbors
+	}
+	r.mon.mu.Lock()
+	if r.mon.lastVRF == nil {
+		r.mon.lastVRF = map[string]mibInput{}
+	}
+	r.mon.lastVRF[vrf] = in
+	r.mon.mu.Unlock()
+	return in
+}
+
+// snmpACLSpec is the text of the access lists the agent uses, so that a change of one
+// reaches the running agent.
+func snmpACLSpec(c *Config) [][]string {
+	var names []string
+	for _, m := range c.SNMP.Communities {
+		names = append(names, m.ACL, m.ACL6)
+	}
+	for _, g := range c.SNMP.Groups {
+		names = append(names, g.ACL, g.ACL6)
+	}
+	var out [][]string
+	if c.Firewall == nil {
+		return nil
+	}
+	text := func(v any) string { b, _ := json.Marshal(v); return string(b) }
+	for _, l := range c.Firewall.AccessLists {
+		if slices.Contains(names, l.Name) {
+			out = append(out, []string{l.Name, text(l.Entries)})
+		}
+	}
+	for _, l := range c.Firewall.IPv6AccessLists {
+		if slices.Contains(names, l.Name) {
+			out = append(out, []string{"ipv6 " + l.Name, text(l.Entries)})
+		}
+	}
+	return out
+}
+
 // monInterfaces are the interfaces with raw (never cleared) counters, VPP's own
 // counters for VPP ports, descriptions and the time of the last link change.
 func (r *Router) monInterfaces(c *Config) []mibIface {
@@ -300,6 +379,20 @@ func (r *Router) registerMonitoringAPI(mux *apiMux) {
 		st := a.status()
 		if c := r.config().SNMP; b != nil && c != nil {
 			st.Listeners = b.listeners(c.bind())
+		}
+		js(w, st)
+	})
+	mux.HandleFunc("GET /api/snmp/access", func(w http.ResponseWriter, req *http.Request) {
+		c := r.config()
+		if c.SNMP == nil {
+			http.Error(w, "snmp not configured", http.StatusNotFound)
+			return
+		}
+		st := compileVACM(c.SNMP, c).status()
+		if level, _ := requestPrivilege(req); level < privAdmin {
+			for i := range st.Communities { // a community string is a password
+				st.Communities[i].Community = redacted
+			}
 		}
 		js(w, st)
 	})

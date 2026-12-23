@@ -1,7 +1,7 @@
 package main
 
-// The SNMP agent (docs/monitoring.md#snmp): read-only SNMPv1/v2c with communities,
-// SNMPv3 with USM users, and notifications (SNMPv2c and SNMPv3 traps) for link
+// The SNMP agent (docs/monitoring.md#snmp): SNMPv1/v2c with communities, SNMPv3 with
+// USM users, both within the views of snmp_vacm.go, SET (snmp_set.go), and notifications (SNMPv2c and SNMPv3 traps) for link
 // changes, cold start, authentication failures and BGP sessions. The objects come
 // from snmp_mib.go; the wire format from snmp_msg.go.
 
@@ -40,9 +40,11 @@ type snmpAgent struct {
 	engineID []byte
 	boots    int32
 	started  time.Time
-	input    func() mibInput // the router's state
-	snap     mibView
-	snapAt   time.Time
+	input    func() mibInput                                    // the router's state
+	inputVRF func(vrf string) mibInput                          // what a VRF's context shows
+	acm      *vacm                                              // views, groups, contexts (snmp_vacm.go)
+	snaps    map[string]snmpSnap                                // by context, and context and view
+	commit   func(e snmpEdit, user string, from netip.Addr) int // changes the configuration (snmp_set.go)
 	stats    snmpCounters
 	msgID    atomic.Int32
 	salt     atomic.Uint64
@@ -51,6 +53,12 @@ type snmpAgent struct {
 	lastErr  string
 	trapErrs uint64
 	inf      *informState // informs (snmp_inform.go)
+}
+
+// snmpSnap is a snapshot of what a context, or a view of it, shows.
+type snmpSnap struct {
+	view mibView
+	at   time.Time
 }
 
 type snmpTrap struct {
@@ -122,7 +130,7 @@ func (a *snmpAgent) setConfig(cfg *SNMPConfig, c *Config) {
 		compile("c:"+m.Community, m.ACL, m.ACL6)
 	}
 	for _, g := range cfg.Groups {
-		compile("g:"+g.Name, g.ACL, g.ACL6)
+		compile(g.aclKey(), g.ACL, g.ACL6)
 	}
 	a.mu.Lock()
 	old := a.cfg
@@ -140,8 +148,8 @@ func (a *snmpAgent) setConfig(cfg *SNMPConfig, c *Config) {
 		keys[u.Name] = newUSMKeys(auth, u.AuthPass, u.Priv != "", u.PrivPass, a.engineID)
 	}
 	a.mu.Lock()
-	a.cfg, a.acl, a.keys = cfg, acl, keys
-	a.snapAt = time.Time{}
+	a.cfg, a.acl, a.keys, a.acm = cfg, acl, keys, compileVACM(cfg, c)
+	a.snaps = nil
 	a.mu.Unlock()
 }
 
@@ -159,26 +167,62 @@ func (a *snmpAgent) engineTime() int32 {
 
 func (a *snmpAgent) upTicks() uint64 { return uint64(time.Since(a.started) / (10 * time.Millisecond)) }
 
-// view returns the current snapshot, rebuilt at most every two seconds.
-func (a *snmpAgent) view() mibView {
+// contextView returns everything a context has, rebuilt at most every two seconds.
+func (a *snmpAgent) contextView(ctx string) mibView {
 	a.mu.Lock()
-	if a.snap != nil && time.Since(a.snapAt) < 2*time.Second {
-		v := a.snap
+	if s, ok := a.snaps[ctx]; ok && time.Since(s.at) < 2*time.Second {
 		a.mu.Unlock()
-		return v
+		return s.view
 	}
-	cfg, st := a.cfg, a.stats
+	cfg, st, acm := a.cfg, a.stats, a.acm
 	a.mu.Unlock()
-	in := a.input()
+	var in mibInput
+	var extra []varBind
+	if ctx == "" {
+		in = a.input()
+		in.Agent = st
+		in.AuthTraps = cfg.trapOn("authentication")
+		extra = acm.mib()
+	} else {
+		in.Scoped = true
+		if vrf := acm.contexts[ctx]; vrf != "" && a.inputVRF != nil {
+			in = a.inputVRF(vrf)
+			in.Scoped = true
+		}
+	}
 	in.Contact, in.Location = cfg.Contact, cfg.Location
 	in.UpTicks = a.upTicks()
-	in.Agent = st
 	in.EngineID, in.Boots, in.EngineTime = a.engineID, a.boots, a.engineTime()
-	in.AuthTraps = cfg.trapOn("authentication")
-	v := mibView(buildMIB(in))
+	v := mibView(buildMIB(in, extra...))
+	a.keepSnap(acm, ctx, v)
+	return v
+}
+
+// keepSnap caches a snapshot, unless the configuration changed while it was built.
+func (a *snmpAgent) keepSnap(acm *vacm, key string, v mibView) {
 	a.mu.Lock()
-	a.snap, a.snapAt = v, time.Now()
+	defer a.mu.Unlock()
+	if a.acm != acm {
+		return
+	}
+	if a.snaps == nil {
+		a.snaps = map[string]snmpSnap{}
+	}
+	a.snaps[key] = snmpSnap{v, time.Now()}
+}
+
+// readView is what a request may read: its context through its read view.
+func (a *snmpAgent) readView(acc snmpAccess) mibView {
+	key := acc.context + "\x00" + acc.readName
+	a.mu.Lock()
+	acm := a.acm
+	if s, ok := a.snaps[key]; ok && time.Since(s.at) < 2*time.Second {
+		a.mu.Unlock()
+		return s.view
+	}
 	a.mu.Unlock()
+	v := a.contextView(acc.context).filtered(acc.read)
+	a.keepSnap(acm, key, v)
 	return v
 }
 
@@ -190,6 +234,16 @@ func (a *snmpAgent) count(f func(s *snmpCounters)) {
 
 // process answers one request; nil means no answer.
 func (a *snmpAgent) process(raw []byte, from netip.Addr) []byte {
+	out, later := a.handle(raw, from)
+	if later != nil {
+		return later()
+	}
+	return out
+}
+
+// handle answers one request, or returns what makes the answer when that changes the
+// configuration, which the caller must not wait for in the receive loop.
+func (a *snmpAgent) handle(raw []byte, from netip.Addr) (out []byte, later func() []byte) {
 	a.count(func(s *snmpCounters) { s.InPkts++ })
 	m, err := decodeSNMP(raw)
 	if err != nil {
@@ -200,10 +254,10 @@ func (a *snmpAgent) process(raw []byte, from netip.Addr) []byte {
 				s.ParseErrs++
 			}
 		})
-		return nil
+		return nil, nil
 	}
 	a.mu.Lock()
-	cfg := a.cfg
+	cfg, acm := a.cfg, a.acm
 	a.mu.Unlock()
 	if m.Version != 3 {
 		i := slices.IndexFunc(cfg.Communities, func(c SNMPCommunity) bool { return c.Community == string(m.Community) })
@@ -213,46 +267,66 @@ func (a *snmpAgent) process(raw []byte, from netip.Addr) []byte {
 		if !ok {
 			a.count(func(s *snmpCounters) { s.BadCommunityNames++ })
 			a.authFailure()
-			return nil
+			return nil, nil
 		}
-		resp, ok := a.respond(m.PDU, m.Version == 0, snmpMaxMsg-64)
+		acc := acm.community(&cfg.Communities[i])
+		if !acm.contextKnown(acc.context) {
+			a.count(func(s *snmpCounters) { s.UnknownContexts++ })
+			return nil, nil
+		}
+		acc.context = acm.settleContext(acc.context)
+		if m.PDU.Type == pduSet && !cfg.Communities[i].Write {
+			a.count(func(s *snmpCounters) { s.BadCommunityUses++ })
+		}
+		answer := func(resp snmpPDU) []byte {
+			a.count(func(s *snmpCounters) { s.OutPkts++ })
+			return encodeCommunity(m.Version, m.Community, resp)
+		}
+		if m.PDU.Type == pduSet {
+			return nil, func() []byte { return answer(a.set(m.PDU, m.Version == 0, acc, from)) }
+		}
+		resp, ok := a.respond(m.PDU, m.Version == 0, snmpMaxMsg-64, acc)
 		if !ok {
-			return nil
+			return nil, nil
 		}
-		a.count(func(s *snmpCounters) { s.OutPkts++ })
-		return encodeCommunity(m.Version, m.Community, resp)
+		return answer(resp), nil
 	}
-	return a.processV3(raw, m, from, cfg)
+	return a.processV3(raw, m, from, cfg, acm)
 }
 
 // processV3 runs a request through the User-based Security Model.
-func (a *snmpAgent) processV3(raw []byte, m snmpMessage, from netip.Addr, cfg *SNMPConfig) []byte {
+func (a *snmpAgent) processV3(raw []byte, m snmpMessage, from netip.Addr, cfg *SNMPConfig, acm *vacm) (reply []byte, later func() []byte) {
 	if m.SecModel != usmSecurityModel {
 		a.count(func(s *snmpCounters) { s.SilentDrops++ })
-		return nil
+		return nil, nil
 	}
-	report := func(stat int, keys *usmKeys) []byte {
-		a.count(func(s *snmpCounters) { s.USM[stat]++ })
+	reportOf := func(name oid, n uint64, flags byte, keys *usmKeys) []byte {
 		if m.Flags&flagReportable == 0 {
 			return nil
 		}
-		a.mu.Lock()
-		n := a.stats.USM[stat]
-		a.mu.Unlock()
-		flags := byte(0)
-		if keys != nil {
-			flags = flagAuth
+		var salt []byte
+		if flags&flagPriv != 0 {
+			salt = a.nextSalt()
 		}
 		r := &snmpMessage{Version: 3, MsgID: m.MsgID, MaxSize: snmpMaxMsg, Flags: flags,
 			Sec:       usmParams{EngineID: a.engineID, Boots: a.boots, Time: a.engineTime(), User: m.Sec.User},
 			ContextID: a.engineID, ContextName: m.ContextName,
 			PDU: snmpPDU{Type: pduReport, RequestID: m.PDU.RequestID,
-				VarBinds: []varBind{{oidUSMStats.add(uint32(stat), 0), vCounter32(n)}}}}
-		out, err := encodeV3(r, keys, nil)
+				VarBinds: []varBind{{name, vCounter32(n)}}}}
+		out, err := encodeV3(r, keys, salt)
 		if err != nil {
 			return nil
 		}
 		return out
+	}
+	report := func(stat int, keys *usmKeys) ([]byte, func() []byte) {
+		var n uint64
+		a.count(func(s *snmpCounters) { s.USM[stat]++; n = s.USM[stat] })
+		flags := byte(0)
+		if keys != nil {
+			flags = flagAuth
+		}
+		return reportOf(oidUSMStats.add(uint32(stat), 0), n, flags, keys), nil
 	}
 	if !slices.Equal(m.Sec.EngineID, a.engineID) {
 		return report(usmUnknownEngineIDs, nil) // discovery (RFC 3414 section 4)
@@ -289,32 +363,56 @@ func (a *snmpAgent) processV3(raw []byte, m snmpMessage, from netip.Addr, cfg *S
 	} else if m.Flags&flagAuth != 0 {
 		level = "auth"
 	}
-	g := cfg.group(u.Group)
+	ctx := string(m.ContextName)
+	known := acm.contextKnown(ctx)
+	ctx = acm.settleContext(ctx)
+	g := acm.group(u.Group, ctx, level)
+	// who may ask does not depend on the level reached: a source that no entry of the
+	// group admits gets no answer at all
 	a.mu.Lock()
-	permitted := g != nil && aclPermits(a.acl["g:"+g.Name], from)
+	permitted := false
+	if g != nil {
+		permitted = aclPermits(a.acl[g.aclKey()], from)
+	} else {
+		for i := range cfg.Groups {
+			if e := &cfg.Groups[i]; e.Name == u.Group && aclPermits(a.acl[e.aclKey()], from) {
+				permitted = true
+			}
+		}
+	}
 	a.mu.Unlock()
 	if !permitted {
 		a.count(func(s *snmpCounters) { s.SilentDrops++ })
-		return nil
+		return nil, nil
 	}
-	var resp snmpPDU
-	if snmpLevelRank(level) < snmpLevelRank(g.Level) {
-		resp = snmpPDU{Type: pduResponse, RequestID: m.PDU.RequestID, ErrorStatus: snmpAuthorization, VarBinds: m.PDU.VarBinds}
-	} else {
-		var ok bool
-		if resp, ok = a.respond(m.PDU, false, int(min(m.MaxSize, snmpMaxMsg))-256); !ok {
+	if !known {
+		var n uint64
+		a.count(func(s *snmpCounters) { s.UnknownContexts++; n = s.UnknownContexts })
+		return reportOf(oidUnknownContexts, n, m.Flags&(flagAuth|flagPriv), keys), nil
+	}
+	answer := func(resp snmpPDU) []byte {
+		r := &snmpMessage{Version: 3, MsgID: m.MsgID, MaxSize: snmpMaxMsg, Flags: m.Flags &^ flagReportable,
+			Sec:       usmParams{EngineID: a.engineID, Boots: a.boots, Time: a.engineTime(), User: m.Sec.User},
+			ContextID: a.engineID, ContextName: m.ContextName, PDU: resp}
+		out, err := encodeV3(r, keys, a.nextSalt())
+		if err != nil {
 			return nil
 		}
+		a.count(func(s *snmpCounters) { s.OutPkts++ })
+		return out
 	}
-	r := &snmpMessage{Version: 3, MsgID: m.MsgID, MaxSize: snmpMaxMsg, Flags: m.Flags &^ flagReportable,
-		Sec:       usmParams{EngineID: a.engineID, Boots: a.boots, Time: a.engineTime(), User: m.Sec.User},
-		ContextID: a.engineID, ContextName: m.ContextName, PDU: resp}
-	out, err := encodeV3(r, keys, a.nextSalt())
-	if err != nil {
-		return nil
+	if g == nil { // too low a level, or no entry for the context
+		return answer(snmpPDU{Type: pduResponse, RequestID: m.PDU.RequestID, ErrorStatus: snmpAuthorization, VarBinds: m.PDU.VarBinds}), nil
 	}
-	a.count(func(s *snmpCounters) { s.OutPkts++ })
-	return out
+	acc := acm.groupAccess(g, ctx, u.Name)
+	if m.PDU.Type == pduSet {
+		return nil, func() []byte { return answer(a.set(m.PDU, false, acc, from)) }
+	}
+	resp, ok := a.respond(m.PDU, false, int(min(m.MaxSize, snmpMaxMsg))-256, acc)
+	if !ok {
+		return nil, nil
+	}
+	return answer(resp), nil
 }
 
 func abs32(x int32) int32 {
@@ -329,17 +427,10 @@ func (a *snmpAgent) nextSalt() []byte {
 }
 
 // respond runs a read PDU against the snapshot. limit is the room for the PDU.
-func (a *snmpAgent) respond(p snmpPDU, v1 bool, limit int) (snmpPDU, bool) {
+func (a *snmpAgent) respond(p snmpPDU, v1 bool, limit int, acc snmpAccess) (snmpPDU, bool) {
 	r := snmpPDU{Type: pduResponse, RequestID: p.RequestID}
 	switch p.Type {
 	case pduGet, pduGetNext, pduGetBulk:
-	case pduSet:
-		r.VarBinds = p.VarBinds
-		r.ErrorStatus, r.ErrorIndex = snmpNoAccess, 1
-		if v1 {
-			r.ErrorStatus = snmpNoSuchName
-		}
-		return r, true
 	default:
 		a.count(func(s *snmpCounters) { s.SilentDrops++ })
 		return r, false // responses, traps and reports are not requests
@@ -347,7 +438,7 @@ func (a *snmpAgent) respond(p snmpPDU, v1 bool, limit int) (snmpPDU, bool) {
 	if p.Type == pduGetBulk && v1 {
 		return r, false
 	}
-	view := a.view()
+	view := a.readView(acc)
 	fail := func(i int) (snmpPDU, bool) {
 		r.ErrorStatus, r.ErrorIndex, r.VarBinds = snmpNoSuchName, i+1, p.VarBinds
 		return r, true
@@ -524,9 +615,12 @@ func (a *snmpAgent) sendTraps(ctx context.Context) {
 			return
 		case t := <-a.traps:
 			a.mu.Lock()
-			cfg := a.cfg
+			cfg, acm := a.cfg, a.acm
 			a.mu.Unlock()
 			for _, h := range cfg.Hosts {
+				if !acm.mayNotify(h, t) {
+					continue
+				}
 				if h.Informs {
 					a.startInform(h, t, cfg.TrapSource, orInt(cfg.InformRetries, defaultInformRetries), orInt(cfg.InformTimeout, defaultInformTimeout))
 					continue
@@ -602,6 +696,7 @@ var snmpListen = func(vrf string, port int) ([]net.PacketConn, error) {
 func (a *snmpAgent) serve(ctx context.Context, c net.PacketConn) {
 	defer context.AfterFunc(ctx, func() { c.Close() })()
 	buf := make([]byte, 65536)
+	var sets snmpSets
 	for {
 		n, from, err := c.ReadFrom(buf)
 		if err != nil {
@@ -615,7 +710,22 @@ func (a *snmpAgent) serve(ctx context.Context, c net.PacketConn) {
 			continue
 		}
 		src, _ := netip.AddrFromSlice(ua.IP)
-		if out := a.process(buf[:n], src.Unmap()); out != nil {
+		raw := buf[:n]
+		out, later := a.handle(raw, src.Unmap())
+		if later != nil {
+			// a retransmission of a request at work, or too many at once: the manager
+			// asks again
+			if done := sets.begin(from.String(), raw); done != nil {
+				go func() {
+					defer done()
+					if out := later(); out != nil {
+						_, _ = c.WriteTo(out, from)
+					}
+				}()
+			}
+			continue
+		}
+		if out != nil {
 			_, _ = c.WriteTo(out, from)
 		}
 	}
@@ -637,6 +747,8 @@ type SNMPStatus struct {
 		OutPkts           uint64 `json:"out_packets"`
 		BadVersions       uint64 `json:"bad_versions"`
 		BadCommunityNames uint64 `json:"bad_community_names"`
+		BadCommunityUses  uint64 `json:"bad_community_uses"`
+		UnknownContexts   uint64 `json:"unknown_contexts"`
 		ParseErrs         uint64 `json:"asn_parse_errors"`
 		SilentDrops       uint64 `json:"silent_drops"`
 		OutTraps          uint64 `json:"traps_sent"`
@@ -672,6 +784,7 @@ func (a *snmpAgent) status() SNMPStatus {
 	c := &s.Counters
 	c.InPkts, c.OutPkts, c.BadVersions, c.BadCommunityNames, c.ParseErrs, c.SilentDrops = st.InPkts, st.OutPkts, st.BadVersions, st.BadCommunityNames, st.ParseErrs, st.SilentDrops
 	c.OutTraps, c.TrapErrors = st.OutTraps, a.trapErrs
+	c.BadCommunityUses, c.UnknownContexts = st.BadCommunityUses, st.UnknownContexts
 	c.UnknownUsers, c.UnknownEngineIDs, c.WrongDigests = st.USM[usmUnknownUserNames], st.USM[usmUnknownEngineIDs], st.USM[usmWrongDigests]
 	c.NotInTimeWindows, c.DecryptionErrors, c.UnsupportedLevels = st.USM[usmNotInTimeWindows], st.USM[usmDecryptionErrors], st.USM[usmUnsupportedSecLevels]
 	s.LastError = a.lastErr

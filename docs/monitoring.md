@@ -32,8 +32,10 @@ snmp-server host 192.0.2.51 traps version 3 priv alice udp-port 1162
 
 | Command | Meaning |
 |---|---|
-| `snmp-server community NAME ro [ipv6 ACL6] [ACL]` | SNMPv1 and v2c read access with the community NAME, from the managers the standard access list ACL (IPv4) and the IPv6 access list ACL6 permit; without a list every address may ask. There is no `rw`: the agent changes nothing, and a SET is answered with `noAccess` |
-| `snmp-server group NAME v3 noauth\|auth\|priv [access [ipv6 ACL6] [ACL]]` | An SNMPv3 group: the least security level its users must use, and who may ask. A request below the level is answered with `authorizationError` |
+| `snmp-server community NAME [view VIEW] ro\|rw [ipv6 ACL6] [ACL]` | SNMPv1 and v2c access with the community NAME, from the managers the standard access list ACL (IPv4) and the IPv6 access list ACL6 permit; without a list every address may ask. `ro` reads what VIEW shows (default everything but the access control tables); `rw` may also set the objects of [write access](#snmp-write-access) that VIEW contains. The string travels in clear text: use `rw` only with an access list on a trusted network, or SNMPv3 |
+| `snmp-server group NAME v3 noauth\|auth\|priv [context CTX [match exact\|prefix]] [read VIEW] [write VIEW] [notify VIEW] [access [ipv6 ACL6] [ACL]]` | An SNMPv3 group: the least security level its users must use, what they may read, change and be notified of ([views](#snmp-views)), in which [context](#snmp-contexts-one-vrf-per-context), and who may ask. A request below the level is answered with `authorizationError` |
+| `snmp-server view NAME OID included\|excluded` | One subtree of a view; repeat with the same NAME for more |
+| `snmp-server context NAME`, `snmp context NAME` in a VRF, `snmp mib community-map COMMUNITY context NAME` | Contexts: the MIBs of one VRF |
 | `snmp-server user NAME GROUP v3 [auth md5\|sha\|sha-224\|sha-256\|sha-384\|sha-512 PASS [priv aes 128 PASS]]` | An SNMPv3 user: HMAC-MD5-96 or HMAC-SHA-96 authentication (RFC 3414), HMAC-SHA-2 (RFC 7860: `sha-224` HMAC-128-SHA-224, `sha-256` HMAC-192-SHA-256, `sha-384` HMAC-256-SHA-384, `sha-512` HMAC-384-SHA-512) and AES-128 CFB privacy (RFC 3826; the privacy key is localized with the authentication hash and its first 16 bytes used, as net-snmp does). Passwords take 8 to 64 characters; the keys are localized to the engine ID. net-snmp names them `-a SHA-224\|SHA-256\|SHA-384\|SHA-512` |
 | `snmp-server engineID local HEX` | The engine ID (10 to 64 hex digits). Without it the router makes one up once (net-snmp's format, `80001f8880` and 8 random bytes) and keeps it in `/var/lib/bgprouter/snmp-engine` with the boot counter |
 | `snmp-server location LINE`, `snmp-server contact LINE` | `sysLocation.0` and `sysContact.0`; `sysName.0` is the hostname |
@@ -51,14 +53,103 @@ outside` interfaces); the access lists of the communities and groups still decid
 an answer. A refused community, unknown user or wrong digest counts in `show snmp` and,
 with `snmp-server enable traps snmp authentication`, sends `authenticationFailure`.
 
-Not supported: SET (write access), SNMPv1 traps (`version 1`), views
-(`snmp-server view`), contexts, DES and AES-192/256 privacy, proxy. Write access is left
-out on purpose: the configuration has one model and one path (the reconciler, archive,
-confirmed commits), and an SNMP SET that changed `ifAdminStatus` behind it would be undone
-by the next reload or leave the running and archived configurations apart; it also needs
-SNMPv3 to be safe at all. AES-192/256 for USM exists only as an expired draft
-(Blumenthal), not an RFC, so it is not implemented. A `snmp-server host`
-without `version` is an IOS SNMPv1 receiver and is refused.
+Not supported: SNMPv1 traps (`version 1`), DES and AES-192/256 privacy, proxy. AES-192/256
+for USM exists only as an expired draft (Blumenthal), not an RFC, so it is not implemented.
+A `snmp-server host` without `version` is an IOS SNMPv1 receiver and is refused.
+
+### SNMP views
+
+A view is a set of subtrees. Without one nothing is restricted, as before views existed:
+a community or group reads everything, and changes nothing.
+
+```
+snmp-server view NOC internet included
+snmp-server view NOC bgp excluded
+snmp-server view PORT2 ifEntry.*.2 included          ! every column of interface 2
+snmp-server view PORT2 ifXEntry.*.2 included
+snmp-server view DESCR ifAlias included
+snmp-server community s3cret view NOC ro 10
+snmp-server group OPS v3 priv read NOC write DESCR notify NOC access 10
+```
+
+- An OID is written in numbers, or begins with a name: `iso`, `internet`, `mgmt`, `mib-2`,
+  `system`, `interfaces`, `ifEntry`, `ifMIB`, `ifXEntry`, `ip`, `ospf`, `bgp`, `snmp`, `host`,
+  `private`, `enterprises`, `cisco`, `snmpModules`, `snmpUsmMIB`, `snmpVacmMIB`, `sysContact`,
+  `sysName`, `sysLocation`, `ifAdminStatus`, `ifAlias`. `*` stands for any one sub-identifier.
+- The rule with the longest OID that matches decides, whatever the order of the lines (RFC
+  3415). An object that no rule matches is not in the view.
+- What a view hides is answered like an object that does not exist, and a walk steps over it.
+- A view that is used but not configured shows **nothing**; `show snmp view` names it.
+- Without a `read` view everything is readable except the access control tables
+  (SNMP-VIEW-BASED-ACM-MIB, `1.3.6.1.6.3.16`), which list groups, users and views. A view
+  that contains them (`iso`, `internet`, `snmpVacmMIB`) shows them. They are read-only:
+  `snmpvacm` can list what is there, the configuration is where it changes. Communities
+  appear in them as `community1`, `community2`, never with their string.
+- Without a `write` view a group changes nothing. Without a `notify` view its users'
+  receivers get every enabled notification; with one, only those whose own OID and all of
+  whose objects are in the view (`linkDown` carries `ifIndex`, `ifAdminStatus` and others).
+  The receivers of SNMPv2c notifications have no group and no filter.
+- A group has one line without a context, and one per context and level. Of the lines that
+  match a request the exact context wins over a prefix, then the longer prefix, then the
+  highest level the request reaches.
+
+### SNMP contexts: one VRF per context
+
+```
+vrf definition blue
+ snmp context cust-blue
+snmp-server context cust-blue
+snmp-server community bluecomm ro
+snmp mib community-map bluecomm context cust-blue
+snmp-server group BLUE v3 auth context cust-blue
+snmp-server user bob BLUE v3 auth sha bobpass1234
+```
+
+`snmpwalk -v3 -n cust-blue -u bob ...` and `snmpwalk -v2c -c bluecomm ...` then see VRF
+blue only: its interfaces and their addresses, the number of its routes, its BGP neighbors
+and its OSPFv2 instance, with the router's `system` group and engine ID. Resources, the
+agent's counters and the access control tables are not in it.
+
+- A context that no VRF names shows only the `system` group.
+- A user reaches a context only if his group has a line for it (`context cust-blue`, or
+  `context cust- match prefix`); otherwise the answer is `authorizationError`. A line
+  without `context` is for the default context, which shows the whole router.
+- Once a context is configured, a request that names an unknown one draws a report
+  (`snmpUnknownContexts`). Without any configured context, names are ignored as before.
+- `ifIndex` values are the kernel's, the same in every context.
+
+### SNMP write access
+
+`rw` communities and groups with a `write` view may set:
+
+| Object | Configuration line |
+|---|---|
+| `sysContact.0`, `sysLocation.0` | `snmp-server contact`, `snmp-server location` |
+| `sysName.0` | `hostname` (one label of letters, digits and hyphens) |
+| `ifAdminStatus.N` | `shutdown` (2) and `no shutdown` (1); `testing` is refused |
+| `ifAlias.N` | `description`, up to 64 characters |
+
+Nothing else is writable: another object answers `notWritable`, one outside the write view
+`noAccess`, an interface that does not exist `noCreation`.
+
+A SET is a configuration change like one from the CLI: it is checked, applied by the
+reconciler, recorded in the archive with source `snmp` and user `snmp:NAME` (`show
+archive`), and **not saved** until `write memory`. All variables of a request take effect
+together or none does. While somebody holds the configuration lock, or a confirmed commit
+is on trial, it answers `resourceUnavailable`. Setting the value an object already has
+changes and records nothing.
+
+- Text is printable ASCII on one line, without blanks at the ends or two in a row; anything
+  else is `wrongValue`. A line break can therefore not smuggle in another command.
+- An interface that is not in the configuration can be set only if it is a port of the
+  router. In a VRF's context only that VRF's interfaces can be set, and the `system` group
+  not at all.
+- A manager whose own path leads through the interface it shuts loses the router, as with
+  the CLI. There is no confirmed commit over SNMP.
+- SNMPv3 accepts a captured request again for up to 150 seconds (RFC 3414's time window).
+  Repeating a SET sets the same value again. Use `priv`, and restrict the source.
+- At most four SETs of one socket are at work at once; more are dropped and the manager
+  asks again.
 
 ### MIBs
 
@@ -71,6 +162,7 @@ without `version` is an IOS SNMPv1 receiver and is refused.
 | OSPF-MIB | `ospfRouterId`, `ospfNbrTable` (OSPFv2) |
 | HOST-RESOURCES-MIB, UCD-SNMP-MIB | `hrSystemUptime`, `hrMemorySize`, `memTotalReal`, `memAvailReal`, `laTable` (load averages) |
 | SNMP-FRAMEWORK-MIB, SNMP-USER-BASED-SM-MIB | `snmpEngineID`, boots, time, maximum message size, `usmStats` |
+| SNMP-VIEW-BASED-ACM-MIB | `vacmContextTable`, `vacmSecurityToGroupTable`, `vacmAccessTable`, `vacmViewTreeFamilyTable`, `vacmViewSpinLock`, read-only and only through a view that contains them |
 
 The objects are a snapshot taken at most every two seconds; a reconfiguration in progress
 serves the previous one. Counters are never reset by `clear counters` (SNMP counters must

@@ -339,6 +339,7 @@ func sshdConfigFor(c *SSHConfig, ls []sshListener, sig string) string {
 	w("UsePAM no")
 	w("X11Forwarding no")
 	w("AllowTcpForwarding no")
+	w("AllowStreamLocalForwarding no") // the API socket is not for programs on the client
 	w("AllowAgentForwarding no")
 	w("PrintMotd yes")
 	if c.LoginBanner {

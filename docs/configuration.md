@@ -228,6 +228,16 @@ snmp-server community s3cret ro 10              ! SNMPv1/v2c, read only, from li
 snmp-server group OPS v3 priv access 10         ! SNMPv3 group: noauth, auth or priv
 snmp-server user alice OPS v3 auth sha alicepass1 priv aes 128 aliceprivpw
 snmp-server user carol OPS v3 auth sha-256 carolpass1 priv aes 128 carolpriv1   ! sha-224|sha-256|sha-384|sha-512 (RFC 7860)
+snmp-server view NOC internet included          ! what a community or group sees
+snmp-server view NOC bgp excluded
+snmp-server view DESCR ifAlias included
+snmp-server community netops view NOC rw 10     ! read-write: contact, name, location, ifAdminStatus, ifAlias
+snmp-server group NOC v3 priv read NOC write DESCR notify NOC access 10
+snmp-server context cust-blue                   ! the MIBs of one VRF ("snmp context cust-blue" in it)
+snmp-server group BLUE v3 auth context cust-blue
+snmp-server group CUST v3 auth context cust- match prefix read NOC
+snmp-server community bluecomm ro
+snmp mib community-map bluecomm context cust-blue
 snmp-server engineID local 80001f8804626770726f75746572   ! optional
 snmp-server location Rack 4
 snmp-server contact noc@example.net
@@ -338,9 +348,12 @@ token are secrets and print as `********`. JSON: `call_home` (`sender_from`, `se
 
 SNMPv3 passwords and the community of a trap host are secrets: `show running-config` prints
 them as `********`. A `snmp-server community` line is shown as written, as on IOS, because its
-string is also the entry's name: `no snmp-server community NAME` must be able to name it. Restrict
+string is also the entry's name: `no snmp-server community NAME` must be able to name it. The
+string of a read-write community is hidden from users below privilege 15, who could otherwise
+change the router with it. Restrict
 who can read the configuration (privilege levels, access classes) and prefer SNMPv3 where the
-community must stay private. In JSON: `snmp` (`communities`, `groups`, `users`, `hosts`, `location`,
+community must stay private. In JSON: `snmp` (`communities`, `groups`, `users`, `views`,
+`contexts`, `community_maps`, `hosts`, `location`,
 `contact`, `engine_id`, `vrf`, `traps`, `trap_source`), `flow` (`records`, `exporters`,
 `monitors`, `interfaces`) and `metrics: {}`.
 

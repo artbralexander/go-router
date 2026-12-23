@@ -134,7 +134,7 @@ var csRules = map[string]string{
 	"line": "management", "banner": "management", "login": "management", "security": "management", "ip ssh": "management",
 	"ip ssh listen-address": "system", "ip ssh vrf": "system", "ip ssh server vrf": "system",
 	"mdns":        "mdns",
-	"snmp-server": "monitoring", "flow": "monitoring", "sflow": "monitoring", "call-home": "monitoring", "history": "monitoring",
+	"snmp-server": "monitoring", "snmp": "monitoring", "flow": "monitoring", "sflow": "monitoring", "call-home": "monitoring", "history": "monitoring",
 	"ip route": "static-routes", "ipv6 route": "static-routes",
 	"ntp": "time", "clock": "time",
 	"ip sla": "tracking", "track": "tracking",

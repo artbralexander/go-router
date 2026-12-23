@@ -1587,6 +1587,9 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("export", "VRF export",
 			kw("map", "Route-map based VRF export",
 				param("WORD", "Route-map name").set(vrfSet(func(v *VRFConfig, t []string) error { v.ExportMap = t[2]; return nil })))),
+		kw("snmp", "SNMP parameters of this VRF",
+			kw("context", "SNMP context that shows this VRF",
+				param("WORD", "Context name").set(vrfSet(func(v *VRFConfig, t []string) error { v.SNMPContext = t[2]; return nil })))),
 	)
 
 	// ---- router ospf
@@ -3371,6 +3374,9 @@ func renderVRFDefs(w func(depth int, f string, a ...any), sep func(), vrfs []VRF
 		}
 		if v.ExportMap != "" {
 			w(1, "export map %s", v.ExportMap)
+		}
+		if v.SNMPContext != "" {
+			w(1, "snmp context %s", v.SNMPContext)
 		}
 		renderVRFWG(w, v.WG)
 		sep()

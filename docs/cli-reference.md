@@ -807,6 +807,11 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 | `show sysctl` | Configured kernel parameters: configured value, the kernel's current value, the original value removal restores, errors ([system.md](system.md#kernel-parameters-sysctl)); `GET /api/system/sysctl` |
 | `show tftp-server` | TFTP server: listening address, the VRFs it answers in, files with alias and access list, requests, transfers served, denied, not found, failed, bytes sent |
 | `show snmp` | Agent state, the VRFs it answers in, packet and USM counters, notification receivers (traps or informs), traps sent and failed, informs sent, acknowledged, failed, retried, dropped and pending, last error |
+| `show snmp view` | SNMP views: subtree as configured, included or excluded, in numbers; views that are used but not configured |
+| `show snmp group` | SNMPv3 groups: level, context (`*`: a prefix), read, write and notify view, access lists |
+| `show snmp community` | Communities: `ro` or `rw`, view, context, access lists. Below privilege 15 the strings are hidden |
+| `show snmp user` | SNMPv3 users: group, authentication and privacy protocol |
+| `show snmp context` | SNMP contexts and the VRF each one shows |
 | `show snmp engineID` | Engine ID, boots and engine time (configure SNMPv3 trap receivers with it) |
 | `show flow monitor` | Every flow monitor: record, template ID, exporters, interfaces, records exported; connections followed and whether conntrack accounting is on |
 | `show flow monitor cache` | The same with up to 200 followed connections (tuples, interfaces, bytes, packets, age) |
@@ -1118,6 +1123,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ip/forward-protocol` | UDP broadcast forwarding: ports, interfaces with helpers, counters (`show ip forward-protocol`) |
 | `/api/system/sysctl` | Configured kernel parameters with current and original values (`show sysctl`) |
 | `/api/tftp-server` | TFTP server files, listening address or start error, and counters (`show tftp-server`) |
+| `/api/snmp/access` | Views, groups, communities, users and contexts (`show snmp view`, `group`, `community`, `user`, `context`), and `missing_views` |
 | `/api/snmp` | SNMP agent status and counters (`show snmp`), with `informs` (`sent`, `acknowledged`, `failed`, `retries`, `dropped`, `pending`) once one was sent; 404 when no community or user is configured |
 | `/api/sflow` | `show sflow`: `running`, `collector`, `vrf`, `port`, `agent_ip`, `sampling_rate`, `poll_interval`, `max_header`, `datagrams`, `flow_samples`, `counter_samples`, `send_errors`, `error`, `data_sources` (`interface`, `ifindex`, `samples`, `error`) |
 | `/api/call-home` | `show call-home`: settings, `profiles` (with `problems`), `receivers` (counters, `queued`, `last_error`, `next_try`), `active` alerts; `configured` false without `call-home` |

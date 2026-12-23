@@ -24,6 +24,11 @@ func monitoringShowNodes() []*cliNode {
 	return []*cliNode{
 		kw("snmp", "SNMP agent statistics",
 			kw("engineID", "SNMP engine ID").do(func(c *cliCtx, _ []string) error { return c.showSNMP(true) }),
+			kw("view", "SNMP views").do(func(c *cliCtx, _ []string) error { return c.showSNMPAccess("view") }),
+			kw("group", "SNMPv3 groups and their views").do(func(c *cliCtx, _ []string) error { return c.showSNMPAccess("group") }),
+			kw("community", "SNMP communities").do(func(c *cliCtx, _ []string) error { return c.showSNMPAccess("community") }),
+			kw("user", "SNMPv3 users").do(func(c *cliCtx, _ []string) error { return c.showSNMPAccess("user") }),
+			kw("context", "SNMP contexts and their VRFs").do(func(c *cliCtx, _ []string) error { return c.showSNMPAccess("context") }),
 		).do(func(c *cliCtx, _ []string) error { return c.showSNMP(false) }),
 		kw("flow", "Flexible NetFlow",
 			kw("monitor", "Flow monitors",
@@ -54,8 +59,8 @@ func (c *cliCtx) showSNMP(engine bool) error {
 	if len(s.Listeners) > 0 {
 		fmt.Fprintf(c.out, "Answering in: %s\n", svcListenText(s.Listeners))
 	}
-	fmt.Fprintf(c.out, "%d SNMP packets input\n    %d Bad SNMP version errors\n    %d Unknown community name\n    %d Encoding errors\n    %d Silently dropped\n",
-		k.InPkts, k.BadVersions, k.BadCommunityNames, k.ParseErrs, k.SilentDrops)
+	fmt.Fprintf(c.out, "%d SNMP packets input\n    %d Bad SNMP version errors\n    %d Unknown community name\n    %d Illegal operation for community name supplied\n    %d Unknown contexts\n    %d Encoding errors\n    %d Silently dropped\n",
+		k.InPkts, k.BadVersions, k.BadCommunityNames, k.BadCommunityUses, k.UnknownContexts, k.ParseErrs, k.SilentDrops)
 	fmt.Fprintf(c.out, "%d SNMP packets output\n", k.OutPkts)
 	fmt.Fprintf(c.out, "USM: %d unknown users, %d unknown engine IDs, %d wrong digests, %d not in time window, %d decryption errors, %d unsupported security levels\n",
 		k.UnknownUsers, k.UnknownEngineIDs, k.WrongDigests, k.NotInTimeWindows, k.DecryptionErrors, k.UnsupportedLevels)
@@ -145,6 +150,62 @@ func (c *cliCtx) showFlowInterface() error {
 	for _, m := range s.Monitors {
 		for _, i := range m.Interfaces {
 			fmt.Fprintf(c.out, "Interface %s: monitor %s\n", i, m.Name)
+		}
+	}
+	return nil
+}
+
+// showSNMPAccess is "show snmp view|group|community|user|context".
+func (c *cliCtx) showSNMPAccess(what string) error {
+	var s SNMPAccessStatus
+	if err := c.get("/api/snmp/access", &s); err != nil {
+		return err
+	}
+	acl := func(a, a6 string) string {
+		var out []string
+		if a != "" {
+			out = append(out, a)
+		}
+		if a6 != "" {
+			out = append(out, "ipv6 "+a6)
+		}
+		return orDash(strings.Join(out, ", "))
+	}
+	w := c.tab()
+	defer w.Flush()
+	switch what {
+	case "view":
+		fmt.Fprintln(w, "VIEW\tSUBTREE\tTYPE\tOID")
+		for _, v := range s.Views {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", v.Name, v.OID, map[bool]string{false: "included", true: "excluded"}[v.Excluded], v.Numeric)
+		}
+		for _, n := range s.Missing {
+			fmt.Fprintf(w, "%s\t-\tnot configured: it shows nothing\t-\n", n)
+		}
+	case "group":
+		fmt.Fprintln(w, "GROUP\tLEVEL\tCONTEXT\tREAD\tWRITE\tNOTIFY\tACCESS")
+		for _, g := range s.Groups {
+			ctx := orDash(g.Context)
+			if g.Prefix {
+				ctx += "*"
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", g.Name, g.Level, ctx, orStr(g.Read, "(everything)"), orStr(g.Write, "(nothing)"),
+				orStr(g.Notify, "(everything)"), acl(g.ACL, g.ACL6))
+		}
+	case "community":
+		fmt.Fprintln(w, "COMMUNITY\tMODE\tVIEW\tCONTEXT\tACCESS")
+		for _, m := range s.Communities {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", m.Community, map[bool]string{false: "ro", true: "rw"}[m.Write], orStr(m.View, "(everything)"), orDash(m.Context), acl(m.ACL, m.ACL6))
+		}
+	case "user":
+		fmt.Fprintln(w, "USER\tGROUP\tAUTHENTICATION\tPRIVACY")
+		for _, u := range s.Users {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", u.Name, u.Group, orStr(u.Auth, "none"), orStr(u.Priv, "none"))
+		}
+	case "context":
+		fmt.Fprintln(w, "CONTEXT\tVRF")
+		for _, x := range s.Contexts {
+			fmt.Fprintf(w, "%s\t%s\n", x.Name, orStr(x.VRF, "(none: only the system group)"))
 		}
 	}
 	return nil
