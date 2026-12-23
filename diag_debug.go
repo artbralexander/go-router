@@ -35,10 +35,13 @@ var debugTopics = []debugTopic{
 	{"ip pim", "PIM packets that could not be parsed", []string{"pim"}},
 	{"ip dhcp server", "DHCP requests, and packets the relay did not forward", []string{"dhcp", "dhcp-relay"}},
 	{"domain", "DNS upstream failures", []string{"dns", "ddns"}},
-	{"spanning-tree", "RSTP port roles and BPDU send failures", []string{"stp"}},
+	{"spanning-tree", "Spanning tree events and BPDU send failures", []string{"stp"}},
+	{"spanning-tree bpdu", "Spanning tree BPDUs sent and received", []string{"stp-bpdu"}},
 	{"crypto ikev2", "IKEv2 messages: exchange, payload types and notifications, never contents or keys", []string{"ikev2"}},
 	{"crypto ipsec", "IPsec SAs and policies given to the kernel (SPIs and algorithms, never keys)", []string{"ipsec"}},
 	{"lldp", "LLDP sockets", []string{"lldp"}},
+	{"cdp", "CDP and UDLD sockets", []string{"cdp"}},
+	{"udld", "UDLD neighbors and decisions", []string{"udld"}},
 }
 
 type debugState struct {

@@ -851,33 +851,9 @@ func (r *Router) units(old, target *Config) []*unit {
 		}
 	}
 
-	add(&unit{name: "pim", class: classProtocol,
-		spec: func(c *Config) any {
-			if c.PIM == nil {
-				return nil
-			}
-			return struct {
-				P  *PIMConfig
-				ID netip.Addr
-			}{c.PIM, c.routerID}
-		},
-		start: func(c *Config) error {
-			dp, err := newMrouteDP()
-			var p *PIM
-			if err == nil {
-				if p, err = newPIM(c.PIM, c.routerID, r.mrib); err != nil {
-					dp.Close()
-				}
-			}
-			if err != nil {
-				return r.optional("pim", fmt.Errorf("pim: %w", err))
-			}
-			p.lookup = r.pimRPF
-			r.pim = p
-			r.onStop("pim", func() { r.pim = nil })
-			r.launch("pim", "pim", func(ctx context.Context) error { return p.Run(ctx, dp) })
-			return nil
-		}})
+	for _, u := range r.pimUnits(append([]string{""}, vrfNames...)) { // multicast (pim_unit.go)
+		add(u)
+	}
 
 	// ---- services
 
@@ -914,6 +890,16 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 		}})
 
+	// NAT area: ip nat outside source (nat_outside.go), eBPF on the outside interfaces
+	add(&unit{name: "nat-outside", class: classResource, spec: natOutUnitSpec,
+		start:  func(c *Config) error { return natOut.sync(natOutUnitSpec(c).(natOutSpec)) },
+		update: func(_, c *Config) error { return natOut.sync(natOutUnitSpec(c).(natOutSpec)) },
+		stop: func() {
+			if err := natOut.sync(natOutSpec{}); err != nil {
+				slog.Warn("nat outside stop", "err", err)
+			}
+		}})
+
 	// tunnels area: TCP MSS clamping (tcp_mss.go); always present, so that a table an
 	// earlier process left is removed
 	same(&unit{name: "tcp-mss", class: classResource,
@@ -933,7 +919,8 @@ func (r *Router) units(old, target *Config) []*unit {
 				Q      *QoSConfig
 				Script string
 				Err    string
-			}{c.QoS, s, e}
+				VLAN   map[string]*qosVLANMap // follows the interfaces' VLANs too
+			}{c.QoS, s, e, qosVLANMaps(c)}
 		},
 		start: r.startQoS})
 
@@ -1154,11 +1141,20 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			if c.L2 == nil || c.L2.LLDP == nil {
 				return nil
 			}
+			desc := map[string]string{}
+			for _, ic := range c.Interfaces {
+				if ic.Description != "" {
+					desc[ic.Name] = ic.Description
+				}
+			}
 			// the devices behind the VRFs are not ports
 			return struct {
-				L    *LLDPConfig
-				Skip []string
-			}{c.L2.LLDP, slices.Sorted(maps.Keys(c.internalDevices()))}
+				L     *LLDPConfig
+				Skip  []string
+				Ports []L2Port
+				Host  string
+				Desc  map[string]string
+			}{c.L2.LLDP, slices.Sorted(maps.Keys(c.internalDevices())), c.L2.Ports, c.Hostname, desc}
 		},
 		start: func(c *Config) error {
 			l := newLLDP(c)
@@ -1167,8 +1163,14 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			r.launch("lldp", "lldp", l.Run)
 			return nil
 		},
-		// names and descriptions are advertised: take them up without saying goodbye
-		update: nil})
+		restart: func(old, new *Config) string {
+			if *old.L2.LLDP != *new.L2.LLDP || !maps.Equal(old.internalDevices(), new.internalDevices()) {
+				return "LLDP timers or devices changed"
+			}
+			return ""
+		},
+		// names and port settings are advertised: take them up without saying goodbye
+		update: func(_, c *Config) error { r.lldp.setConfig(c); return nil }})
 
 	add(r.svcVRFUnit()) // before the services it guards (svc_vrf.go)
 	add(r.slaResponderUnit())
@@ -1200,13 +1202,22 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(&unit{name: "spanning-tree", class: classProtocol,
 		spec: func(c *Config) any {
 			l := c.L2
-			if l == nil || l.STP == nil || l.STP.Mode != "rstp" {
+			if !l.engineSTP() {
 				return nil
 			}
-			return struct {
-				S    *STPConf
-				Conf any
-			}{l.STP, fmt.Sprintf("%+v", rstpConfFrom(l))}
+			return stpSpec(c)
+		},
+		restart: func(old, new *Config) string {
+			if old.L2.STP.Mode != new.L2.STP.Mode {
+				return "spanning-tree mode changed"
+			}
+			return ""
+		},
+		update: func(_, c *Config) error { // priorities, timers, ports, VLANs and the region
+			if r.rstp != nil {
+				r.rstp.reconfigure(r.ctx, c)
+			}
+			return nil
 		},
 		start: func(c *Config) error {
 			h := newRealRSTPHost(switchBridge)
@@ -1215,8 +1226,9 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			}
 			s := newRSTP(c, h)
 			r.rstp = s
-			r.onStop("spanning-tree", func() { r.rstp = nil })
-			r.launch("spanning-tree", "rstp", s.Run)
+			errDisabled.onRecover(errBPDU, s.Recover)
+			r.onStop("spanning-tree", func() { r.rstp = nil; releaseBPDUGuard(nil) })
+			r.launch("spanning-tree", "spanning-tree", s.Run)
 			return nil
 		}})
 
@@ -1355,6 +1367,11 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.eemUnit()) // monitoring: event manager applets (eem_unit.go)
 	// layer 2: port security (portsec.go)
 	add(r.portSecUnit())
+	add(r.pvlanUnit())              // layer 2: private VLANs (pvlan.go)
+	add(r.errDisableUnit())         // layer 2: err-disabled ports (errdisable.go)
+	add(r.stormUnit())              // layer 2: storm control (storm.go)
+	add(r.snapUnit())               // layer 2: CDP and UDLD (snap.go)
+	add(r.monitorUnit(old, target)) // layer 2: port mirroring (span.go)
 	// layer 2: LAN guard (languard.go)
 	add(r.lanGuardUnit())
 	// monitoring: sFlow agent (sflow_unit.go)

@@ -14,7 +14,7 @@ type mrouteDP interface {
 	// are copied to every VIF in oifs.
 	SetMFC(src, grp netip.Addr, iif int, oifs []int) error
 	DelMFC(src, grp netip.Addr) error
-	// Packets is the number of packets forwarded for (src, grp).
+	// Packets is the number of packets that arrived for (src, grp) on the right interface.
 	Packets(src, grp netip.Addr) (uint64, error)
 	// Events delivers kernel upcalls.
 	Events() <-chan mrEvent
@@ -25,13 +25,15 @@ const (
 	mrNoCache  = 1 // no MFC entry for a packet
 	mrWrongVIF = 2 // a packet arrived on a VIF other than the entry's iif
 	mrWholePkt = 3 // a packet for a register VIF
+	mrIGMP     = 4 // an IGMP message to a group the router has not joined (Pkt, Ifindex)
 )
 
 type mrEvent struct {
 	Kind     int
 	Src, Grp netip.Addr
 	Vif      int
-	Pkt      []byte // mrWholePkt: the complete IP packet
+	Ifindex  int
+	Pkt      []byte // mrWholePkt, mrIGMP: the complete IP packet
 }
 
 // maxVIFs is the kernel's MAXVIFS.

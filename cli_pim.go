@@ -2,10 +2,14 @@ package main
 
 import (
 	"fmt"
+	"net/netip"
+	"slices"
 	"strings"
+	"time"
 )
 
-// show ip pim ..., show ip mroute, show ip igmp ...
+// show ip pim ..., show ip mroute, show ip igmp ..., in the form IOS prints them. Every
+// command takes "vrf NAME" after its first word.
 
 func (c *cliCtx) pimStatus() (PIMStatus, error) {
 	var st PIMStatus
@@ -13,95 +17,334 @@ func (c *cliCtx) pimStatus() (PIMStatus, error) {
 	return st, err
 }
 
-func (c *cliCtx) showPIMNeighbors() error {
-	st, err := c.pimStatus()
+// pimTime prints a duration as IOS does: 00:01:30, 1d02h.
+func pimTime(s, none string) string {
+	d, err := time.ParseDuration(s)
 	if err != nil {
-		return err
+		return none
 	}
-	w := c.tab()
-	fmt.Fprintln(w, "Neighbor Address\tInterface\tUptime\tExpires\tDR Priority\tGen ID")
-	for _, n := range st.Neighbors {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%d\n", n.Address, n.Interface, n.Uptime, n.Expires, n.DRPrio, n.GenID)
+	d = d.Round(time.Second)
+	switch h := int(d.Hours()); {
+	case h >= 24*7:
+		return fmt.Sprintf("%dw%dd", h/(24*7), h/24%7)
+	case h >= 24:
+		return fmt.Sprintf("%dd%02dh", h/24, h%24)
+	default:
+		return fmt.Sprintf("%02d:%02d:%02d", h, int(d.Minutes())%60, int(d.Seconds())%60)
 	}
-	return w.Flush()
 }
 
-func (c *cliCtx) showPIMInterfaces() error {
+func (c *cliCtx) showPIMNeighbors(ifname string) error {
 	st, err := c.pimStatus()
 	if err != nil {
 		return err
 	}
-	w := c.tab()
-	fmt.Fprintln(w, "Interface\tAddress\tNbrs\tDR Priority\tDR Address\tIGMP\tHello Tx/Rx\tJoin/Prune Tx/Rx")
+	dr := map[string]string{}
 	for _, i := range st.Interfaces {
-		fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%s\tv%d\t%d/%d\t%d/%d\n", i.Name, i.Address, i.Neighbors, i.DRPriority, i.DR,
-			i.IGMPVersion, i.HelloTx, i.HelloRx, i.JoinPruneTx, i.JoinPruneRx)
+		dr[i.Name] = i.DR
+	}
+	fmt.Fprintln(c.out, "PIM Neighbor Table")
+	fmt.Fprintln(c.out, "Mode: DR - Designated Router")
+	w := c.tab()
+	fmt.Fprintln(w, "Neighbor Address\tInterface\tUptime/Expires\tVer\tDR Prio/Mode\tGen ID")
+	for _, n := range st.Neighbors {
+		if ifname != "" && n.Interface != ifname {
+			continue
+		}
+		mode := ""
+		if dr[n.Interface] == n.Address {
+			mode = " / DR"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s/%s\tv2\t%d%s\t%d\n", n.Address, n.Interface, pimTime(n.Uptime, "never"), pimTime(n.Expires, "never"), n.DRPrio, mode, n.GenID)
 	}
 	return w.Flush()
 }
 
+func (c *cliCtx) showPIMInterfaces(ifname string) error {
+	st, err := c.pimStatus()
+	if err != nil {
+		return err
+	}
+	w := c.tab()
+	fmt.Fprintln(w, "Address\tInterface\tVer/Mode\tNbr Count\tQuery Intvl\tDR Prior\tDR Address\tHello Tx/Rx\tJoin/Prune Tx/Rx\tAssert Tx/Rx")
+	for _, i := range st.Interfaces {
+		if ifname != "" && i.Name != ifname {
+			continue
+		}
+		fmt.Fprintf(w, "%s\t%s\tv2/S\t%d\t%d\t%d\t%s\t%d/%d\t%d/%d\t%d/%d\n", i.Address, i.Name, i.Neighbors, i.HelloEvery, i.DRPriority, i.DR,
+			i.HelloTx, i.HelloRx, i.JoinPruneTx, i.JoinPruneRx, i.AssertTx, i.AssertRx)
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	var names []string
+	for n := range st.NotReady {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	for _, n := range names {
+		fmt.Fprintf(c.out, "%s: not running, %s\n", n, st.NotReady[n])
+	}
+	return nil
+}
+
+// showPIMMapping is "show ip pim rp mapping": every group range with its RPs.
+func (c *cliCtx) showPIMMapping() error {
+	st, err := c.pimStatus()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(c.out, "PIM Group-to-RP Mappings")
+	if st.BSR != nil && st.BSR.State == "elected" {
+		fmt.Fprintln(c.out, "This system is the Bootstrap Router (v2)")
+	}
+	last := ""
+	for _, r := range st.RPs {
+		g := r.Group
+		if r.Deny {
+			g = "(-)" + g
+		}
+		src := r.Source
+		if src == "" {
+			src = "static"
+		}
+		if g+src != last {
+			note := ""
+			if src == "static" {
+				note = ", Static"
+			}
+			fmt.Fprintf(c.out, "\nGroup(s) %s%s\n", g, note)
+			last = g + src
+		}
+		self := ""
+		if r.Self {
+			self = ", this system"
+		}
+		fmt.Fprintf(c.out, "  RP %s%s\n", r.RP, self)
+		switch src {
+		case "bootstrap", "auto-rp":
+			via := "bootstrap"
+			if src == "auto-rp" {
+				via = "Auto-RP"
+			}
+			prio := ""
+			if r.Priority != nil {
+				prio = fmt.Sprintf(", priority %d", *r.Priority)
+			}
+			if r.Holdtime > 0 {
+				prio += fmt.Sprintf(", holdtime %d", r.Holdtime)
+			}
+			fmt.Fprintf(c.out, "    Info source: %s, via %s%s\n", r.From, via, prio)
+			fmt.Fprintf(c.out, "         Uptime: %s, expires: %s\n", pimTime(r.Uptime, "never"), pimTime(r.Expires, "never"))
+		}
+	}
+	fmt.Fprintf(c.out, "\nSSM range %s\n", st.SSMRange)
+	return nil
+}
+
+// showPIMRP is "show ip pim rp": the RP of each active group.
 func (c *cliCtx) showPIMRP() error {
 	st, err := c.pimStatus()
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(c.out, "PIM Group-to-RP Mappings (static)")
-	for _, r := range st.RPs {
-		fmt.Fprintf(c.out, "  RP %s, group range %s\n", r.RP, r.Group)
+	for _, m := range st.Mroutes {
+		if m.Source != "*" {
+			continue
+		}
+		rp := m.RP
+		if rp == "" {
+			rp = "none"
+		}
+		fmt.Fprintf(c.out, "Group: %s, RP: %s, uptime %s\n", m.Group, rp, pimTime(m.Age, "never"))
 	}
-	fmt.Fprintf(c.out, "  SSM range %s\n", st.SSMRange)
 	return nil
 }
 
-func (c *cliCtx) showMroute() error {
+// showPIMRPHash is "show ip pim rp-hash GROUP": the RP this router uses for a group and
+// where that comes from.
+func (c *cliCtx) showPIMRPHash(g string) error {
+	var a PIMGroupRP
+	if err := c.get("/api/pim/rp-hash?group="+g, &a); err != nil {
+		return err
+	}
+	if a.RP == "" {
+		fmt.Fprintf(c.out, "RP none for group %s\n", g)
+		return nil
+	}
+	fmt.Fprintf(c.out, "RP %s (%s) for group %s\n", a.RP, a.Source, g)
+	if a.From != "" {
+		fmt.Fprintf(c.out, "  Info source: %s\n", a.From)
+	}
+	if a.Source == "bootstrap" {
+		fmt.Fprintf(c.out, "  Hash mask length: %d, hash value %d\n", a.HashLen, a.Hash)
+	}
+	return nil
+}
+
+func (c *cliCtx) showPIMBSR() error {
 	st, err := c.pimStatus()
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(c.out, "IP Multicast Routing Table")
-	fmt.Fprintln(c.out, "Flags: S - Sparse, T - SPT-bit set, F - Register flag, N - not forwarded (RPF fail or no receivers), R - RP")
-	for _, m := range st.Mroutes {
-		fmt.Fprintf(c.out, "\n(%s, %s)", m.Source, m.Group)
-		if m.Age != "" {
-			fmt.Fprintf(c.out, ", %s", m.Age)
-		}
-		if m.RP != "" {
-			fmt.Fprintf(c.out, ", RP %s", m.RP)
-		}
-		fmt.Fprintf(c.out, ", flags: %s", m.Flags)
-		if m.Packets > 0 {
-			fmt.Fprintf(c.out, ", %d packets", m.Packets)
-		}
-		fmt.Fprintln(c.out)
-		in := m.Incoming
-		if in == "" {
-			in = "Null"
-		}
-		if m.Upstream != "" && m.Upstream != "invalid IP" {
-			fmt.Fprintf(c.out, "  Incoming interface: %s, RPF nbr %s\n", in, m.Upstream)
+	fmt.Fprintln(c.out, "PIMv2 Bootstrap information")
+	b := st.BSR
+	if b == nil || b.Address == "" && b.Own == "" && len(b.RPs) == 0 {
+		fmt.Fprintln(c.out, "No bootstrap router known")
+		return nil
+	}
+	if b.State == "elected" {
+		fmt.Fprintln(c.out, "This system is the Bootstrap Router (BSR)")
+	}
+	if b.Address != "" {
+		fmt.Fprintf(c.out, "  BSR address: %s\n", b.Address)
+		fmt.Fprintf(c.out, "  Uptime: %s, BSR Priority: %d, Hash mask length: %d\n", pimTime(b.Uptime, "never"), b.Priority, b.HashLen)
+		if b.State == "elected" {
+			fmt.Fprintf(c.out, "  Next bootstrap message in %s\n", pimTime(b.Expires, "never"))
 		} else {
-			fmt.Fprintf(c.out, "  Incoming interface: %s\n", in)
-		}
-		fmt.Fprintln(c.out, "  Outgoing interface list:")
-		if len(m.Outgoing) == 0 {
-			fmt.Fprintln(c.out, "    Null")
-		}
-		for _, o := range m.Outgoing {
-			fmt.Fprintf(c.out, "    %s\n", o)
+			fmt.Fprintf(c.out, "  Expires: %s\n", pimTime(b.Expires, "never"))
 		}
 	}
+	if b.Own != "" {
+		fmt.Fprintf(c.out, "This system is a candidate BSR\n  Candidate BSR address: %s, priority: %d, state: %s\n", b.Own, b.OwnPrio, b.State)
+	}
+	for _, rp := range b.RPs {
+		fmt.Fprintf(c.out, "  Candidate RP: %s, next advertisement in %s\n", rp, pimTime(b.NextAdv, "never"))
+	}
+	fmt.Fprintf(c.out, "  Bootstrap messages: %d received, %d sent\n", b.Rx, b.Tx)
 	return nil
 }
 
-func (c *cliCtx) showIGMPGroups() error {
+func (c *cliCtx) showPIMAsserts() error {
 	st, err := c.pimStatus()
 	if err != nil {
 		return err
 	}
 	w := c.tab()
-	fmt.Fprintln(w, "Group Address\tInterface\tMode\tVersion\tExpires\tSources")
+	fmt.Fprintln(w, "Interface\tSource\tGroup\tState\tWinner\tPref/Metric\tUptime/Expires")
+	for _, a := range st.Asserts {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d/%d\t%s/%s\n", a.Interface, a.Source, a.Group, a.State, a.Winner, a.Pref, a.Metric,
+			pimTime(a.Uptime, "never"), pimTime(a.Expires, "never"))
+	}
+	return w.Flush()
+}
+
+const mrouteLegend = `Flags: D - Dense, S - Sparse, s - SSM Group, C - Connected, P - Pruned,
+       R - RP-bit set, F - Register flag, T - SPT-bit set, J - Join SPT
+Outgoing interface flags: A - Assert winner
+ Timers: Uptime/Expires
+ Interface state: Interface, Next-Hop or VCD, State/Mode
+`
+
+// showMroute prints the multicast routing table: all of it, or one group, or the entries
+// of one source and group (in either order).
+func (c *cliCtx) showMroute(count bool, want ...string) error {
+	st, err := c.pimStatus()
+	if err != nil {
+		return err
+	}
+	for _, x := range want {
+		if a, err := netip.ParseAddr(x); err != nil {
+			return fmt.Errorf("%q is not an address", x)
+		} else if x != a.String() {
+			want[slices.Index(want, x)] = a.String()
+		}
+	}
+	match := func(m MrouteStatus) bool {
+		for _, x := range want {
+			if x != m.Group && x != m.Source {
+				return false
+			}
+		}
+		return true
+	}
+	if count {
+		w := c.tab()
+		fmt.Fprintln(w, "Source\tGroup\tPackets")
+		for _, m := range st.Mroutes {
+			if m.Source != "*" && match(m) {
+				fmt.Fprintf(w, "%s\t%s\t%d\n", m.Source, m.Group, m.Packets)
+			}
+		}
+		return w.Flush()
+	}
+	fmt.Fprintln(c.out, "IP Multicast Routing Table")
+	fmt.Fprint(c.out, mrouteLegend)
+	for _, m := range st.Mroutes {
+		if !match(m) {
+			continue
+		}
+		fmt.Fprintf(c.out, "\n(%s, %s), %s/%s", m.Source, m.Group, pimTime(m.Age, "00:00:00"), pimTime(m.Expires, "stopped"))
+		if m.Source == "*" {
+			rp := m.RP
+			if rp == "" {
+				rp = "none"
+			}
+			fmt.Fprintf(c.out, ", RP %s", rp)
+		}
+		fmt.Fprintf(c.out, ", flags: %s", m.Flags)
+		if m.Packets > 0 {
+			fmt.Fprintf(c.out, ", %d packets", m.Packets)
+		}
+		in, nbr := m.Incoming, m.Upstream
+		if in == "" {
+			in = "Null"
+		}
+		if nbr == "" || nbr == "invalid IP" {
+			nbr = "0.0.0.0"
+			if strings.Contains(m.Group, ":") {
+				nbr = "::"
+			}
+		}
+		fmt.Fprintf(c.out, "\n  Incoming interface: %s, RPF nbr %s\n", in, nbr)
+		if len(m.Outgoing) == 0 {
+			fmt.Fprintln(c.out, "  Outgoing interface list: Null")
+			continue
+		}
+		fmt.Fprintln(c.out, "  Outgoing interface list:")
+		for i, o := range m.Outgoing {
+			d := slices.IndexFunc(m.OIFs, func(x MrouteOIF) bool { return x.Interface == o })
+			if d < 0 {
+				fmt.Fprintf(c.out, "    %s\n", m.Outgoing[i])
+				continue
+			}
+			x := m.OIFs[d]
+			mode := "Sparse"
+			if strings.Contains(m.Flags, "D") {
+				mode = "Dense"
+			}
+			fmt.Fprintf(c.out, "    %s, %s/%s, %s/%s", o, x.State, mode, pimTime(x.Uptime, "00:00:00"), pimTime(x.Expires, "stopped"))
+			if x.Assert {
+				fmt.Fprint(c.out, ", A")
+			}
+			fmt.Fprintln(c.out)
+		}
+	}
+	return nil
+}
+
+func (c *cliCtx) showIGMPGroups(detail bool) error {
+	st, err := c.pimStatus()
+	if err != nil {
+		return err
+	}
+	if detail {
+		for _, g := range st.Groups {
+			fmt.Fprintf(c.out, "Interface:\t%s\nGroup:\t\t%s\nUptime:\t\t%s\nGroup mode:\t%s (Expires: %s)\nLast reporter:\t%s\n", g.Interface, g.Group,
+				pimTime(g.Uptime, "never"), g.Mode, pimTime(g.Expires, "stopped"), orDash(g.Reporter))
+			fmt.Fprintf(c.out, "Source list:\t%s\n", orDash(strings.Join(g.Sources, ", ")))
+			if len(g.Excluded) > 0 {
+				fmt.Fprintf(c.out, "Excluded:\t%s\n", strings.Join(g.Excluded, ", "))
+			}
+			fmt.Fprintln(c.out)
+		}
+		return nil
+	}
+	w := c.tab()
+	fmt.Fprintln(w, "Group Address\tInterface\tUptime\tExpires\tLast Reporter\tMode\tVersion\tSources")
 	for _, g := range st.Groups {
-		fmt.Fprintf(w, "%s\t%s\t%s\tv%d\t%s\t%s\n", g.Group, g.Interface, g.Mode, g.Version, g.Expires, strings.Join(g.Sources, ","))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\tv%d\t%s\n", g.Group, g.Interface, pimTime(g.Uptime, "never"), pimTime(g.Expires, "stopped"), orDash(g.Reporter),
+			g.Mode, g.Version, strings.Join(g.Sources, ","))
 	}
 	return w.Flush()
 }
@@ -119,18 +362,44 @@ func (c *cliCtx) showIGMPInterfaces() error {
 	return w.Flush()
 }
 
-func pimShowNodes() []*cliNode {
-	return []*cliNode{
-		kw("pim", "PIM information",
-			kw("neighbor", "PIM neighbor information").do(func(c *cliCtx, _ []string) error { return c.showPIMNeighbors() }),
-			kw("interface", "PIM interface information").do(func(c *cliCtx, _ []string) error { return c.showPIMInterfaces() }),
+func pimShowNodes(vrfNode func(func() *cliNode) *cliNode) []*cliNode {
+	pim := func() []*cliNode {
+		return []*cliNode{
+			kw("neighbor", "PIM neighbor information",
+				interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showPIMNeighbors(a[0]) }),
+			).do(func(c *cliCtx, _ []string) error { return c.showPIMNeighbors("") }),
+			kw("interface", "PIM interface information",
+				interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showPIMInterfaces(a[0]) }),
+			).do(func(c *cliCtx, _ []string) error { return c.showPIMInterfaces("") }),
 			kw("rp", "PIM RP information",
-				kw("mapping", "Group-to-RP mappings").do(func(c *cliCtx, _ []string) error { return c.showPIMRP() })),
-		),
-		kw("mroute", "IP multicast routing table").do(func(c *cliCtx, _ []string) error { return c.showMroute() }),
-		kw("igmp", "IGMP information",
-			kw("groups", "IGMP group membership").do(func(c *cliCtx, _ []string) error { return c.showIGMPGroups() }),
+				kw("mapping", "Group-to-RP mappings").do(func(c *cliCtx, _ []string) error { return c.showPIMMapping() }),
+			).do(func(c *cliCtx, _ []string) error { return c.showPIMRP() }),
+			kw("rp-hash", "RP to be chosen for a group",
+				param("A.B.C.D", "Group address").do(func(c *cliCtx, a []string) error { return c.showPIMRPHash(a[0]) })),
+			kw("bsr-router", "Bootstrap router (v2)").do(func(c *cliCtx, _ []string) error { return c.showPIMBSR() }),
+			kw("assert", "Assert winners and losers per interface").do(func(c *cliCtx, _ []string) error { return c.showPIMAsserts() }),
+		}
+	}
+	mroute := func() []*cliNode {
+		return []*cliNode{
+			kw("count", "Packets per source and group").do(func(c *cliCtx, _ []string) error { return c.showMroute(true) }),
+			param("A.B.C.D", "Group or source address",
+				param("A.B.C.D", "Source or group address").do(func(c *cliCtx, a []string) error { return c.showMroute(false, a[0], a[1]) }),
+			).do(func(c *cliCtx, a []string) error { return c.showMroute(false, a[0]) }),
+		}
+	}
+	all := func(c *cliCtx, _ []string) error { return c.showMroute(false) }
+	igmp := func() []*cliNode {
+		return []*cliNode{
+			kw("groups", "IGMP group membership",
+				kw("detail", "With sources and timers").do(func(c *cliCtx, _ []string) error { return c.showIGMPGroups(true) }),
+			).do(func(c *cliCtx, _ []string) error { return c.showIGMPGroups(false) }),
 			kw("interface", "IGMP interface information").do(func(c *cliCtx, _ []string) error { return c.showIGMPInterfaces() }),
-		),
+		}
+	}
+	return []*cliNode{
+		kw("pim", "PIM information", append(pim(), vrfNode(func() *cliNode { return kw("", "", pim()...) }))...),
+		kw("mroute", "IP multicast routing table", append(mroute(), vrfNode(func() *cliNode { return kw("", "", mroute()...).do(all) }))...).do(all),
+		kw("igmp", "IGMP information", append(igmp(), vrfNode(func() *cliNode { return kw("", "", igmp()...) }))...),
 	}
 }

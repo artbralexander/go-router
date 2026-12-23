@@ -143,7 +143,7 @@ func TestPIMASMRegisterAndSPT(t *testing.T) {
 			return false
 		}
 		for _, o := range e.oifs {
-			if o == 2 { // register vif
+			if o == maxVIFs-1 { // register vif
 				return false
 			}
 		}
@@ -214,7 +214,7 @@ func TestPIMConfigValidation(t *testing.T) {
 	for name, c := range map[string]PIMConfig{
 		"bad rp":        {RPs: []PIMRPConf{{Address: "nope"}}},
 		"ipv6 rp":       {RPs: []PIMRPConf{{Address: "2001:db8::1"}}},
-		"unicast range": {RPs: []PIMRPConf{{Address: "10.0.0.1", Group: "10.0.0.0/8"}}},
+		"unicast range": {RPs: []PIMRPConf{{Address: "10.0.0.1", PIMGroups: PIMGroups{Group: "10.0.0.0/8"}}}},
 		"bad igmp":      {Interfaces: []PIMIfaceConf{{Name: "eth0", IGMPVersion: 1}}},
 		"duplicate":     {Interfaces: []PIMIfaceConf{{Name: "eth0"}, {Name: "eth0"}}},
 		"no name":       {Interfaces: []PIMIfaceConf{{}}},
@@ -224,7 +224,7 @@ func TestPIMConfigValidation(t *testing.T) {
 			t.Errorf("%s accepted", name)
 		}
 	}
-	ok := PIMConfig{Interfaces: []PIMIfaceConf{{Name: "eth0", IGMPVersion: 2}}, RPs: []PIMRPConf{{Address: "10.0.0.1", Group: "239.0.0.0/8"}}, SSMRange: "232.0.0.0/8"}
+	ok := PIMConfig{Interfaces: []PIMIfaceConf{{Name: "eth0", IGMPVersion: 2}}, RPs: []PIMRPConf{{Address: "10.0.0.1", PIMGroups: PIMGroups{Group: "239.0.0.0/8"}}}, SSMRange: "232.0.0.0/8"}
 	if err := ok.validate(); err != nil {
 		t.Error(err)
 	}

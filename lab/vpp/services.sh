@@ -302,6 +302,21 @@ check "an input rule keeps vpp4 in VPP" vppmode vpp4
 out=$(cfg "no firewall")
 wait_for 10 "removed: 192.168.20.6 reaches TCP 7001 again" nsx srv nc -z -w 2 -s 192.168.20.6 192.168.20.1 7001
 
+echo "== Control plane policing (live): the kernel polices what VPP hands over =="
+out=$(cfg "ip access-list extended CPBAD" "permit tcp host 192.168.20.6 any eq 7001" "permit icmp host 192.168.20.6 any" exit \
+  "class-map match-any CPBAD" "match access-group name CPBAD" exit \
+  "policy-map COPP" "class CPBAD" "police rate 1 pps burst 1 packets conform-action drop exceed-action drop" exit exit \
+  "control-plane" "service-policy input COPP")
+check "accepted" applied "$out"
+wait_for 10 "192.168.20.6 no longer reaches TCP 7001" no nsx srv nc -z -w 2 -s 192.168.20.6 192.168.20.1 7001
+check "nor pings the router" no nsx srv ping -c 2 -W 1 -I 192.168.20.6 192.168.20.1
+check "192.168.20.5 still reaches it" nsx srv nc -z -w 2 -s 192.168.20.5 192.168.20.1 7001
+check "show policy-map control-plane counts the drops" bash -c 'cli "show policy-map control-plane" | grep -Eq "(conformed|exceeded) [1-9][0-9]* packets"'
+check "show dataplane explains it" bash -c 'cli "show dataplane" | grep -i "control.plane"'
+check "vpp4 stays in VPP" vppmode vpp4
+out=$(cfg "control-plane" "no service-policy input COPP" exit "no policy-map COPP" "no class-map match-any CPBAD" "no ip access-list extended CPBAD" "no firewall")
+wait_for 10 "removed: 192.168.20.6 reaches TCP 7001 again" nsx srv nc -z -w 2 -s 192.168.20.6 192.168.20.1 7001
+
 echo "== Interface ACL (live): every port to the kernel and back =="
 check "before: the ISP reaches srv:8081" nsx isp nc -z -w 2 192.168.20.5 8081
 out=$(cfg "ip access-list extended WAN-IN" "permit tcp any host 192.168.20.5 eq 8080" "deny ip any any" "exit" "interface vpp2" "ip access-group WAN-IN in")
@@ -351,6 +366,23 @@ wait_for 30 "vpp6 is forwarded by VPP again" vppmode vpp6
 wait_for 20 "srv reaches the server untranslated" bash -c 'ip netns exec srv curl -s --http0.9 -m 3 http://198.51.100.10/ | grep -q "peer=192.168.20.5"'
 check "back in VPP, SSH through VRF mgmt still works" ssho mgr 10.9.0.2 10.9.0.1
 check "back in VPP, host6 reaches its gateway in VRF red" nsx host6 ping -c 1 -W 2 192.168.60.1
+
+echo "== Port mirroring, storm control and CDP (live): their ports to the kernel and back =="
+cfg "interface vpp6" "no vrf forwarding red" "no ip address" >/dev/null # a mirror destination has neither
+out=$(cfg "monitor session 1 source interface vpp4" "monitor session 1 destination interface vpp6" "cdp run" "interface vpp2" "storm-control broadcast level pps 1000" "interface vpp3" "cdp enable")
+check "a mirror session, storm control and cdp enable added live" applied "$out"
+wait_for 30 "show dataplane names the mirrored port" bash -c 'mode vpp4 | grep -q "kernel (port mirroring source"'
+check "... the destination" bash -c 'mode vpp6 | grep -q "kernel (port mirroring destination"'
+check "... the port with storm control" bash -c 'mode vpp2 | grep -q "kernel (storm-control"'
+check "... and the one with cdp enable" bash -c 'mode vpp3 | grep -q "kernel (CDP"'
+check "cdp run alone leaves vpp5 in VPP" vppmode vpp5
+wait_for 20 "traffic of the mirrored port goes on" nsx srv ping -c 3 -W 2 203.0.113.1
+check "its frames are copied" bash -c 'cli "show monitor session 1 detail" | grep -Eq "Copies to vpp6 *: *[1-9][0-9]* frames, [0-9]+ bytes, 0 failed"'
+out=$(cfg "no monitor session 1" "no cdp run" "interface vpp2" "no storm-control broadcast level" "interface vpp3" "no cdp enable" "interface vpp6" "vrf forwarding red" "ip address 192.168.60.1/24")
+check "removed again" applied "$out"
+for p in vpp2 vpp4 vpp6; do wait_for 30 "$p back in VPP" vppmode $p; done
+wait_for 20 "and it forwards" nsx srv ping -c 3 -W 2 203.0.113.1
+wait_for 20 "also the port that was the destination" nsx host6 ping -c 1 -W 2 192.168.60.1
 
 echo "== Multi-WAN stays refused on VPP =="
 out=$(cfg "wan uplink A" "interface vpp2" "ip next-hop 203.0.113.1")

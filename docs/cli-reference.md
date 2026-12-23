@@ -92,6 +92,21 @@ from the `linux` shell:
 | `show vlan brief` | VTP all VLAN status in brief |
 | `show vlan id <1-4094>` | VLAN id |
 | `show spanning-tree` | Spanning tree topology |
+| `show spanning-tree vlan <1-4094>` | The spanning tree that carries a VLAN |
+| `show spanning-tree vlan <1-4094> detail` | The same with timers, designated bridges and BPDU counts |
+| `show spanning-tree mst` | MST instances, their regional roots and ports |
+| `show spanning-tree mst detail` | The same with designated bridges and BPDU counts |
+| `show spanning-tree mst <0-4094>` | One MST instance |
+| `show spanning-tree mst <0-4094> detail` | One MST instance in detail |
+| `show spanning-tree mst configuration` | Name, revision and VLAN mapping of the MST region |
+| `show spanning-tree mst configuration digest` | The same with the digest that neighbors compare |
+| `show spanning-tree interface WORD` | One port in every spanning tree |
+| `show spanning-tree interface WORD detail` | One port in every spanning tree, in detail |
+| `show spanning-tree detail` | Every tree with timers, topology changes, designated bridges and BPDU counts |
+| `show spanning-tree summary` | Spanning tree defaults, and ports per state |
+| `show spanning-tree inconsistentports` | Ports held back by loop guard, root guard or a VLAN mismatch |
+| `show spanning-tree blockedports` | Blocked ports per tree |
+| `show spanning-tree root` | Root bridge, cost and root port per tree |
 | `show mac address-table` | MAC forwarding table |
 | `show mac address-table vlan <1-4094>` | VLAN id |
 | `show mac address-table interface WORD` | Interface name |
@@ -105,6 +120,7 @@ from the `linux` shell:
 | `show port-security` | Ports with port security: maximum, current addresses, violations, action ([layer2.md](layer2.md#port-security)) |
 | `show port-security interface WORD` | One port: status (secure-up, secure-down, secure-shutdown), mode, maximum, addresses, last violating source, violation count |
 | `show port-security address` | The secure MAC addresses, configured or learned, per port |
+| `clear spanning-tree detected-protocols [interface WORD]` | Try the rapid protocol again on ports that fell back to 802.1D |
 | `clear port-security all\|dynamic [interface WORD]` | Forget learned secure addresses and bring err-disabled ports back up |
 | `show ip dhcp snooping` | DHCP snooping: VLANs, checks, ports with trust and rate limit ([lan-guard.md](lan-guard.md)) |
 | `show ip dhcp snooping binding` | Learned IPv4 bindings: address, MAC, lease, VLAN, port |
@@ -125,6 +141,36 @@ from the `linux` shell:
 | `clear ip dhcp snooping binding *\|A.B.C.D\|interface WORD` | Forget learned IPv4 bindings; the hosts need a new DHCP exchange |
 | `clear ipv6 neighbors binding *\|X:X::X\|interface WORD` | Forget learned IPv6 bindings |
 | `clear first-hop-security counters` | Reset the counters and the list of violations |
+| `show cdp` | CDP timers ([switching.md](switching.md#cdp)) |
+| `show cdp neighbors` | CDP neighbors: device, local interface, holdtime, capabilities, platform, port |
+| `show cdp neighbors detail` | With addresses, software version, native and voice VLAN, duplex, mismatches |
+| `show cdp neighbors WORD` | Neighbors on one interface |
+| `show cdp neighbors WORD detail` | The same with everything they announce |
+| `show cdp entry WORD` | One neighbor by its device ID, `*` for all |
+| `show cdp interface` | The ports CDP runs on, and why one does not hear its neighbors |
+| `show cdp interface WORD` | One port |
+| `show cdp traffic` | CDP counters |
+| `clear cdp table\|counters` | Forget the neighbors, or the counters |
+| `show udld` | UDLD per port: mode, state, phase, neighbors ([switching.md](switching.md#udld)) |
+| `show udld WORD` | One port |
+| `show udld neighbors` | Neighbors of every port |
+| `udld reset` | Bring the ports up again that UDLD shut down |
+| `show monitor` | Port mirroring sessions: sources, destinations, why one is down ([switching.md](switching.md#port-mirroring)) |
+| `show monitor detail` | With the copied and failed frames of each destination, and what else arrived there and was dropped |
+| `show monitor session <1-66>`, `show monitor session <1-66> detail` | One session |
+| `show monitor session all`, `show monitor session all detail` | All sessions |
+| `show monitor session local`, `show monitor session local detail` | Local sessions |
+| `show monitor session erspan-source`, `show monitor session erspan-source detail` | ERSPAN source sessions |
+| `show monitor session erspan-destination`, `show monitor session erspan-destination detail` | ERSPAN destination sessions |
+| `show storm-control` | Storm control per port and traffic: state, thresholds, current rate, dropped frames ([switching.md](switching.md#storm-control)) |
+| `show storm-control broadcast`, `show storm-control multicast`, `show storm-control unicast` | One kind of traffic |
+| `show storm-control WORD` | One port |
+| `show storm-control WORD broadcast`, `show storm-control WORD multicast`, `show storm-control WORD unicast` | One port, one kind of traffic |
+| `show errdisable recovery` | Which causes recover by themselves, and the time left per port ([switching.md](switching.md#err-disabled-ports)) |
+| `show interfaces status err-disabled` | Err-disabled ports, with the cause |
+| `clear errdisable interface WORD` | Bring an err-disabled port up |
+| `show vlan private-vlan` | Private VLANs, their ports, and the state and drops of each private port ([switching.md](switching.md#private-vlans)) |
+| `show interfaces private-vlan mapping` | The secondary VLANs mapped to VLAN interfaces |
 | `show lldp` | LLDP information |
 | `show lldp neighbors` | LLDP neighbor information |
 | `show lldp neighbors detail` | Show detailed information |
@@ -142,11 +188,21 @@ from the `linux` shell:
 | `show ip http server status` | Web UI: listen address, HTTPS, access classes, the VRFs it answers in |
 | `show ip ssh` | SSH server: state, port, listen addresses, the VRFs it answers in, authentication, users |
 | `show ip protocols` | IP routing protocol process parameters and statistics |
-| `show ip pim neighbor` | PIM neighbor information |
-| `show ip pim interface` | PIM interface information |
-| `show ip pim rp mapping` | Group-to-RP mappings |
-| `show ip mroute` | IP multicast routing table |
+| `show ip pim neighbor` | PIM neighbors with uptime, expiry, DR priority and which one is the DR. Every `show ip pim`, `show ip mroute` and `show ip igmp` command below also takes `vrf NAME` after its first word (`show ip pim vrf red neighbor`) |
+| `show ip pim neighbor WORD` | Neighbors on one interface |
+| `show ip pim interface` | PIM interfaces: neighbors, hello interval, DR, message counters, and configured interfaces that do not run, with the reason |
+| `show ip pim interface WORD` | One interface |
+| `show ip pim rp` | The RP of each active group |
+| `show ip pim rp mapping` | Every group range with its RPs: static, bootstrap and Auto-RP, with source, priority and expiry |
+| `show ip pim rp-hash A.B.C.D` | The RP this router uses for a group, and where it comes from |
+| `show ip pim bsr-router` | The bootstrap router, this router's candidate roles, message counters |
+| `show ip pim assert` | Assert winners and losers per interface, with the metric that won |
+| `show ip mroute` | IP multicast routing table, IOS layout: timers, flags, RPF neighbor, outgoing interfaces |
+| `show ip mroute A.B.C.D` | The entries of one group (or source) |
+| `show ip mroute A.B.C.D A.B.C.D` | One group and source, in either order |
+| `show ip mroute count` | Packets forwarded per source and group |
 | `show ip igmp groups` | IGMP group membership |
+| `show ip igmp groups detail` | With sources, blocked sources and timers |
 | `show ip igmp interface` | IGMP interface information |
 | `show ip arp` | IP ARP table of the default VRF: address, MAC, kernel state (`PERMANENT` for `arp` entries, `REACHABLE`, `STALE`, `FAILED`, ...) and interface. `show ip arp vrf NAME` for a VRF |
 | `show ip arp WORD` | Only this interface |
@@ -549,6 +605,7 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ipv6 ospf route` | OSPFv3 routing table |
 | `show ip ospf vrf WORD` | The OSPF instance of a VRF; everything that follows `show ip ospf` above can follow (`% ospf not configured in vrf WORD` without one) |
 | `show ipv6 ospf vrf WORD` | The OSPFv3 instance of a VRF, with the subcommands of `show ipv6 ospf` |
+| `show ip ospf sham-links`, `show ipv6 ospf sham-links` | After `vrf WORD`: each sham link with its area, endpoints, cost, timers, neighbor and its state, how often it changed, why it is down; then how many prefixes are reached over sham links and which of them have no VPN route to forward them (`/api/ospf` and `/api/ospf6` fields `sham_links` and `sham_routes`) |
 | `clear ip ospf [vrf WORD] process` | Starts the OSPF process over: it withdraws its LSAs, drops every neighbor and its database, and the adjacencies form again. OSPF routes are gone meanwhile |
 | `clear ip ospf [vrf WORD] neighbor [A.B.C.D]` | Drops all neighbors, or one (router ID or address); the adjacency forms again from the next hello |
 | `show ospfv3` | Every OSPFv3 instance of the default table, IPv4 and IPv6 ([address families](routing.md#ospfv3-address-families)), those of `ipv6 router ospf` included |
@@ -572,6 +629,9 @@ again), runs SPF now, or reads the redistributed routes again (`POST
 `default-information originate` advertises one, and both add `Originating
 router-LSAs with maximum metric` while `max-metric router-lsa` is in effect. The JSON of
 `GET /api/ospf` and `GET /api/ospf6` has `default_originate` and `max_metric`.
+
+In a VRF with a domain ID, domain tag or sham link both print `Connected to MPLS VPN
+Superbackbone`, the domain IDs, the tag and the number of VPN routes advertised as inter-area.
 
 Both also print the SPF schedule: with `timers throttle spf` the initial delay, hold and
 maximum wait (`Initial SPF schedule delay 50 msecs`, ...) and `Current SPF hold time` while
@@ -719,7 +779,8 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show wireguard mesh sites` | Show every known site with certificate expiry |
 | `show policy-map` | [QoS](qos.md) policy-maps and their classes' actions (and `show policy-map type inspect ...` for the zone firewall) |
 | `show policy-map WORD` | One QoS policy-map |
-| `show policy-map interface` | Every attached QoS policy, per interface and direction: each class's classified packets and bytes, the policer's conformed and exceeded counters and actions, and the queue (HTB classid, rate, ceiling, depth, drops, overlimits, packets and bytes sent, its queue discipline; for a `random-detect` class the random and tail drops); `% queues not in place: REASON` when the queues could not be built |
+| `show policy-map control-plane` | The [control plane's policy](qos.md#control-plane-policing): the sessions and neighbors accepted before it, and each class's counters |
+| `show policy-map interface` | Every attached QoS policy, per interface and direction: each class's classified packets and bytes, the policer's conformed, exceeded and violated counters and actions, and the queue (HTB classid, rate, ceiling, depth, drops, overlimits, packets and bytes sent, its queue discipline; for a `random-detect` class the random and tail drops); `% queues not in place: REASON` when the queues could not be built, `% no effect: REASON` when nothing carries a VLAN tag |
 | `show policy-map interface WORD` | The same for one interface |
 | `show class-map` | QoS class-maps and their match lines |
 | `show class-map WORD` | One QoS class-map |
@@ -771,7 +832,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show firewall acceleration errors` | The last 64 acceleration errors: kernel refusals, verifier logs, attachment failures |
 | `show ip nat translations` | Static translations, then each translated IPv4 connection: inside global, inside local, outside local, outside global ([nat.md](nat.md#watching-it-work)); `GET /api/nat/translations` |
 | `show ip nat translations tcp`, `show ip nat translations udp`, `show ip nat translations icmp` | One protocol's translations |
-| `show ip nat translations inside A.B.C.D`, `show ip nat translations outside A.B.C.D` | The translations of one inside host (inside local address), or to one outside host |
+| `show ip nat translations inside A.B.C.D`, `show ip nat translations outside A.B.C.D` | The translations of one inside host (inside local address), or to one outside host (outside local or global address) |
 | `show ip nat translations vrf WORD`, `show ip nat translations vrf WORD verbose` | The static translations and connections of one VRF's statements (`vrf default`: of the global table's); verbose names the zone and VRF ([nat.md](nat.md#inside-hosts-in-vrfs)) |
 | `show ip nat translations verbose`, `show ip nat translations tcp verbose`, `show ip nat translations udp verbose`, `show ip nat translations icmp verbose`, `show ip nat translations inside A.B.C.D verbose`, `show ip nat translations outside A.B.C.D verbose` | The same with time left, TCP state, flags, packets, bytes and the conntrack id |
 | `show ip nat statistics` | Active translations, inside and outside interfaces, hairpin, per statement the translations made (inbound, outbound, hairpin) and exempted, pool use (for a pool without `overload`: allocated addresses, misses and each host's binding), connection table size, and a `Warning:` per statement that cannot work because the hosts and the uplink are in different VRFs ([nat.md](nat.md#an-uplink-in-a-vrf-of-its-own)); `GET /api/nat/statistics` |
@@ -818,7 +879,7 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 |---|---|
 | `clear ip nat translation *` | Delete every translated IPv4 connection (NAT64's are left alone) |
 | `clear ip nat translation inside GLOBAL LOCAL [outside LOCAL GLOBAL]` | Delete one inside host's translations to one global address |
-| `clear ip nat translation outside LOCAL GLOBAL` | Delete the translations to one outside host |
+| `clear ip nat translation outside LOCAL GLOBAL` | Delete the translations to one outside host, and its dynamic outside translation |
 | `clear ip nat translation vrf WORD` | Delete every translated connection of one VRF's statements |
 | `clear ip nat statistics` | Reset the per-statement counters of `show ip nat statistics` |
 | `clear nat66 translation *` | Delete every translated IPv6 connection |
@@ -1022,13 +1083,21 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/l2/clear-mac` | POST, `?vlan=N` or `?interface=IF`: flush learned MAC entries (`clear mac address-table dynamic`) |
 | `/api/neighbors/clear` | `POST ?family=ipv4\|ipv6[&interface=IF][&vrf=NAME]`: flush the dynamic entries |
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
+| `/api/spanning-tree` | Spanning trees in every mode: `mode`, `region` (MST) and per instance root, bridge, timers and ports with role, state, cost, inconsistency and BPDU counts |
+| `/api/spanning-tree/detect-protocols` | `POST [?interface=IF]`: `clear spanning-tree detected-protocols` (local socket only) |
 | `/api/lldp` | LLDP neighbors |
+| `/api/cdp`, `POST /api/cdp/clear?what=table\|counters` | `show cdp ...`: `interval`, `holdtime`, counters, `ports`, `neighbors`; clear (local socket) |
+| `/api/udld`, `POST /api/udld/reset` | `show udld`: per port `mode`, `state`, `phase`, `neighbors` with their `echo` lists; `udld reset` (local socket) |
+| `/api/monitor` | `show monitor`: the sessions with `up`, `reason` and `copies` per destination |
+| `/api/storm-control` | `show storm-control`: per port and traffic `level`, `state`, `current`, `dropped`, `storms` |
+| `/api/errdisable`, `POST /api/errdisable/clear?interface=` | Err-disabled `ports` with `cause` and `recovers_in`; bring one up (local socket) |
+| `/api/private-vlan` | `show vlan private-vlan`: `vlans`, `ports`, `svis` |
 | `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
 | `/api/lan-guard` | DHCP snooping, ARP inspection, source guard and IPv6 guards: `ports` (guards, `active`, `monitor`, `counters` by reason), `bindings`, `violations`, `config`, `error`; POST `/api/lan-guard/clear?what=bindings\|counters[&family=4\|6][&address=A][&interface=IF]` (local socket only) is the clear commands |
 | `/api/routes` | Routing table (all protocols) |
 | `/api/rib` | The RIB with candidates per protocol. `unresolved` marks a candidate that cannot be selected because its next hop is unreachable. |
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
-| `/api/qos` | QoS class-maps, policy-maps and, per attached policy, the class counters and queue statistics (`show policy-map`, `show class-map`, `show policy-map interface`) |
+| `/api/qos` | QoS class-maps, policy-maps and, per attached policy, the class counters and queue statistics and the control plane's policy (`show policy-map`, `show class-map`, `show policy-map interface`, `show policy-map control-plane`) |
 | `/api/tunnels` | Tunnel interfaces as configured and their device state, and the TCP MSS clamping counters (`show tunnel`) |
 | `/api/nhrp` | NHRP per tunnel: role, mappings and shortcuts, the hubs' registration state, packet counters per type, authentication failures (`show ip nhrp`, `show dmvpn`) |
 | `/api/nhrp/clear` | POST, `?interface=NAME` optional: `clear ip nhrp` |
@@ -1077,7 +1146,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `POST /api/evpn/duplicates/clear?vni=N[&address=A]` | Lets duplicate addresses move again (`vni=0`: every VNI) |
 | `/api/evpn/es` | EVPN Ethernet segments, elections and next hop groups |
 | `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
-| `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |
+| `/api/pim` | PIM neighbors, RPs, bootstrap router, asserts, IGMP groups and multicast routes; `?vrf=NAME` for a VRF's instance (404 when PIM is off there) |
+| `/api/pim/rp-hash` | `?group=G[&vrf=NAME]`: the RP used for a group and its source (`static`, `auto-rp`, `bootstrap`) |
 | `/api/dhcp/leases` | DHCPv4 leases (404 without a DHCP server). The DNS service reads the active ones with a host name |
 | `/api/dhcp/pools` | DHCPv4 pools and their utilisation |
 | `/api/dhcp/conflicts` | Declined (quarantined) addresses |
@@ -1128,9 +1198,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/conntrack/sync/clear` | POST: drop the cache and request a bulk transfer; `?what=statistics` resets the counters |
 | `/api/nat/translations` | NAT translations; `?family=ipv6` for NAT66, filters as for `/api/conntrack` |
 | `/api/nat/statistics` | NAT statistics: interfaces, per-statement counters, pools, table size, `warnings` |
-| `/api/nat/clear` | POST: delete translated connections, `?all=1` or filters (`inside-global`, `inside-local`, `outside`, `proto`, ...; `family=ipv6` for NAT66); answers `{"deleted": N}` |
+| `/api/nat/clear` | POST: delete translated connections, `?all=1` or filters (`inside-global`, `inside-local`, `outside`, `outside-global`, `proto`, ...; `family=ipv6` for NAT66); answers `{"deleted": N}` |
 | `/api/nat/statistics/clear` | POST: reset the per-statement counters |
-| `/api/conntrack` | Connection table entries. Filters: `family`, `proto`, `address`, `source`, `destination`, `port`, `sport`, `dport`, `zone`, `nat` (`nat`, `snat`, `dnat`), `inside-local`, `inside-global`, `outside`, `vrf` (the zone of a VRF's NAT statements; `default`: zone 0); an unknown filter is an error. Entries carry `zone` and `reply_zone` (directional zones) and `vrf` |
+| `/api/conntrack` | Connection table entries. Filters: `family`, `proto`, `address`, `source`, `destination`, `port`, `sport`, `dport`, `zone`, `nat` (`nat`, `snat`, `dnat`), `inside-local`, `inside-global`, `outside` (local or global), `outside-global`, `vrf` (the zone of a VRF's NAT statements; `default`: zone 0); an unknown filter is an error. Entries carry `zone` and `reply_zone` (directional zones) and `vrf` |
 | `/api/conntrack/statistics` | Table size and limit, counts by protocol and TCP state, connection tracking settings |
 | `/api/conntrack/exclude` | The conntrack exclusion lists: `list`, `ipv6`, `entries` (`entry`, `notrack`, `packets`) |
 | `/api/address-lists` | Address lists fetched from URLs: `state`, `entries`, `ipv4_ranges`, `ipv6_ranges`, `last_success`, `next_in_seconds`, `error`, `warnings`, `groups` |

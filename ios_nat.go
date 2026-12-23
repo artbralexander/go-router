@@ -172,6 +172,7 @@ func natGrammar() *cliNode {
 		}),
 		natTranslationGrammar(),
 		ctHelperGrammar(),
+		natOutsideGrammar(),
 		kw("pool", "Define a pool of addresses",
 			param("WORD", "Pool name",
 				param("A.B.C.D", "Start IP address",
@@ -299,6 +300,9 @@ func renderNAT(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 			rng = fmt.Sprintf(" range %d", s.PortEnd)
 		}
 		w(0, "ip nat inside source static %s %s %d %s %d%s%s", s.Proto, to.Addr(), to.Port(), outside, s.DPort, natVRFText(s.VRF), rng)
+	}
+	for _, o := range f.OutsideNAT {
+		w(0, "%s", natOutsideLine(o))
 	}
 	if f.NATHairpin {
 		w(0, "ip nat hairpin")
