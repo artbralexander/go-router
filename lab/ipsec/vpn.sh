@@ -27,6 +27,10 @@ echo "=== IPSEC VM START ==="
 # "xs ROUTER COMMAND" shows, for use inside sh -c
 printf '#!/bin/sh\nr=$1; shift\nexec ip netns exec $r bgprouter cli -a /run/bgprouter-$r/api.sock -c "$*"\n' >/usr/local/bin/xs; chmod +x /usr/local/bin/xs
 
+# mkimage.sh installs packages without their scripts, which make these
+for u in frr radius; do grep -q "^$u:" /etc/passwd || { addgroup -S $u; adduser -S -D -H -G $u $u; }; done 2>/dev/null
+grep -q ^frrvty: /etc/group || addgroup -S frrvty
+
 # ---------------------------------------------------------------- topology
 for n in inet srv hub s1 s2 s3 s4 ss pc1 pc2; do
   ip netns add $n; ip -n $n link set lo up
@@ -379,14 +383,14 @@ give() { # NAMESPACE NAME: strongSwan's certificate, in place of the previous
   d=/tmp/ss-$1/etc; cp $P/ca.pem $d/x509ca/; cp $P/$2.pem $d/x509/own.pem; cp $P/$2.key $d/private/own.key; }
 crl() { # [NAME]: publishes a new list, with this one on it
   pki --signcrl --cacert $P/ca.pem --cakey $P/ca.key --lifetime 1 --digest sha256 ${1:+--reason key-compromise --serial $(cat $P/$1.serial)} >/tmp/www/ca.crl 2>/tmp/crl.err || bad "the CA signs a list" "$(cat /tmp/crl.err)"; }
-import() { cli hub -c "crypto pki import LAB pem url $P/$1.chain" >/tmp/import.out 2>&1 || bad "import" "$(cat /tmp/import.out)"; }
+import() { cli hub -c "crypto pki import LAB pem url $P/$1.chain" >/tmp/import.out 2>&1 && cli hub -c "write memory" >>/tmp/import.out 2>&1 || bad "import" "$(cat /tmp/import.out)"; }
 
 if want revoke; then
   mkca; W=http://192.0.2.254
   for n in hub ss ss2; do issue $n --crl $W/ca.crl --ocsp $W:8888; done
   crl
-  ns inet httpd -f -p 192.0.2.254:80 -h /tmp/www & web=$!
-  ocsp() { ns inet openssl ocsp -port 8888 -index $P/index.txt -CA $P/ca.pem -rsigner $P/ca.pem -rkey $P/ca.key -rmd sha256 -nmin 60 >/tmp/ocsp.log 2>&1 & ocsp=$!; sleep 0.5; }
+  ip netns exec inet busybox-extras httpd -f -p 192.0.2.254:80 -h /tmp/www & web=$!
+  ocsp() { ip netns exec inet openssl ocsp -port 8888 -index $P/index.txt -CA $P/ca.pem -rsigner $P/ca.pem -rkey $P/ca.key -rmd sha256 -nmin 60 >/tmp/ocsp.log 2>&1 & ocsp=$!; sleep 0.5; }
   ocsp
   ip -n ss link add ipsec0 type xfrm if_id 7; ip -n ss link set ipsec0 mtu 1400 up; ip -n ss route add 10.1.0.0/24 dev ipsec0
   hubcert() { head_ hub; cat <<X
@@ -435,13 +439,14 @@ connections { hub { version = 2
         esp_proposals = aes256gcm16 } } } }
 X
   }
-  refused() { xs hub show crypto session | grep -q "$1"; }
+  refused() { xs hub show crypto session | grep -v "${2:-cannot be checked}" | grep -q "$1"; }
+  gone="the certificate .* is revoked" # not "it cannot be checked whether the certificate ... is revoked"
   hubcert crl | fresh hub; import hub; sscert ss
   wait_for 40 "the CA's list is fetched, the tunnel comes up" both srv 10.1.0.2 10.6.0.1
   check "show crypto pki crls has the list" sh -c "xs hub show crypto pki crls | grep -q ca.crl"
   crl ss; cli hub -c "clear crypto pki crls" >/dev/null
   wait_for 330 "the certificate is revoked: the session ends" sh -c "! ip netns exec srv ping -c1 -W1 10.6.0.1"
-  wait_for 60 "and does not come back, for that reason" refused revoked
+  wait_for 60 "and does not come back, for that reason" refused "$gone"
   sscert ss2
   wait_for 90 "another certificate of the CA works" both srv 10.1.0.2 10.6.0.1
 
@@ -450,11 +455,11 @@ X
   check "the responder was asked" sh -c "xs hub show crypto pki crls | grep -q 8888"
   kill $ocsp; sed -i "s/^V\(\t[^\t]*\t\)\t$(cat $P/ss2.serial)\t/R\1240101000000Z\t$(cat $P/ss2.serial)\t/" $P/index.txt; ocsp
   hubcert ocsp | fresh hub; import hub; sscert ss2
-  wait_for 60 "OCSP says revoked: refused" refused revoked
+  wait_for 60 "OCSP says revoked: refused" refused "$gone"
   if both srv 10.1.0.2 10.6.0.1 >/dev/null 2>&1; then bad "no tunnel"; else ok "no tunnel"; fi
   kill $ocsp; issue ss3 --crl $W/ca.crl --ocsp $W:8888
   hubcert ocsp | fresh hub; import hub; sscert ss3
-  wait_for 60 "the responder is down: refused" refused "cannot be checked"
+  wait_for 60 "the responder is down: refused" refused "cannot be checked" "^$"
   hubcert "ocsp none" | fresh hub; import hub; sscert ss3
   wait_for 60 "with none it is accepted" both srv 10.1.0.2 10.6.0.1
   kill $web; ssstop ss; ip -n ss link del ipsec0; full hub
@@ -576,7 +581,7 @@ if want access; then
   grep -q ' 0% packet loss' /tmp/a.out && grep -q ' 0% packet loss' /tmp/b.out && ok "both at once lose nothing" || bad "both at once lose nothing" "$(grep loss /tmp/a.out /tmp/b.out)"
   check "the client knows its DNS server" grep -q 10.1.0.2 /tmp/ss-pc1/resolv.conf
   check "it is given only the permitted networks" sh -c "ip -n pc1 xfrm policy | grep -q 'dst 10.1.0.0/24' && ! ip -n pc1 xfrm policy | grep 'src 10.9' | grep -q 'dst 0.0.0.0/0 '"
-  check "show crypto session names user and address" sh -c "xs hub show crypto session | grep -q 'user: alice, assigned: $A'"
+  check "show crypto session names user and address" sh -c "xs hub show crypto session | grep -q 'User: alice, assigned address: $A'"
   check "show ip route has the pool" sh -c "xs hub show ip route | grep -Eq '^U.*10.9.0'"
   # what the kernel of the router refuses, whatever a client sends
   spoof() { # SOURCE DESTINATION WHERE: pc1 sends this through its SA; it may not appear in WHERE
@@ -606,7 +611,7 @@ if want access; then
   if dial pc1 >/dev/null 2>&1; then bad "locked out after five"; else ok "locked out after five"; fi
   xs hub clear aaa local user lockout username vpn/alice >/dev/null
   check "unlocked" dial pc1
-  check "clear crypto session username" sh -c "xs hub clear crypto session username alice; sleep 1; ! xs hub show crypto session | grep -q alice"
+  check "clear crypto session username" sh -c "xs hub clear crypto session username alice; sleep 1; ! xs hub show crypto session | grep -q 'User: alice'"
   hang pc1
 
   IKEX="rekey_time = 9s
@@ -697,7 +702,7 @@ server lab {
 }
 X
   hubra "$EAP" "group radius local" | fresh hub; import hub
-  ns srv radiusd -X >/tmp/radius.log 2>&1 & rad=$!
+  ip netns exec srv radiusd -X >/tmp/radius.log 2>&1 & rad=$!
   sleep 2; kill -0 $rad 2>/dev/null || bad "FreeRADIUS starts" "$(tail -5 /tmp/radius.log)"
   SECRET='eap-c { id = carol
     secret = carols-own-3 }' pc pc1 "auth = eap-mschapv2
@@ -710,7 +715,7 @@ X
       id = phone.example.com"
   check "EAP-TLS through the RADIUS server" dial pc2
   check "traffic" ns pc2 ping -c1 -W1 10.1.0.2
-  wait_for 80 "Session-Timeout ends a session" sh -c "! xs hub show crypto session | grep -q carol"
+  wait_for 80 "Session-Timeout ends a session" sh -c "! xs hub show crypto session | grep -q 'User: carol'"
   t0=$(($(date +%s) - t0)); [ $t0 -ge 50 ] && ok "after $t0 s" || bad "after $t0 s, not 60"
   hang pc1; hang pc2
   SECRET=$AS pc pc1 "$alice"

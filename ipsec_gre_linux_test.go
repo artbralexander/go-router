@@ -119,6 +119,7 @@ func TestIPsecGREKernel(t *testing.T) {
 		outer6, multi   bool
 		key             *uint32
 		transport, vrf  bool
+		inside          bool // the tunnel in a VRF of its own
 		neighbourShield bool // a second multipoint shield with another key
 		limit           bool // the encapsulation limit option before GRE
 	}{
@@ -133,6 +134,7 @@ func TestIPsecGREKernel(t *testing.T) {
 		{name: "multipoint, tunnel mode, no key", multi: true},
 		{name: "front-door VRF, transport", vrf: true, transport: true, key: &k42},
 		{name: "front-door VRF, tunnel mode, multipoint", vrf: true, multi: true, key: &k42},
+		{name: "front-door and inside VRF, transport, multipoint", vrf: true, inside: true, multi: true, transport: true, key: &k42},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			addrs := []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")}
@@ -199,12 +201,19 @@ func TestIPsecGREKernel(t *testing.T) {
 				}
 				ipCmds(t, fmt.Sprintf("%stunnel add Tunnel0 mode %s local %s%s%s ttl 64%s\n%saddr add 10.9.0.%d/24 dev Tunnel0\n%slink set Tunnel0 up mtu 1300",
 					n, mode, addrs[i], remote, opt, dev, n, i+1, n))
+				if tc.inside {
+					ipCmds(t, n+"link add ivrf type vrf table 88\n"+n+"link set ivrf up\n"+n+"link set Tunnel0 master ivrf")
+				}
 				if tc.multi {
 					ipCmds(t, fmt.Sprintf("%sneigh replace 10.9.0.%d lladdr %s nud permanent dev Tunnel0", n, 2-i, addrs[1-i]))
 				}
 			}
+			oif := "Tunnel0"
+			if tc.inside {
+				oif = "ivrf"
+			}
 			ping := func(size int) bool {
-				return exec.Command("ip", "netns", "exec", "ig-a", "ping", "-c1", "-W1", "-s", fmt.Sprint(size), "10.9.0.2").Run() == nil
+				return exec.Command("ip", "netns", "exec", "ig-a", "ping", "-I", oif, "-c1", "-W1", "-s", fmt.Sprint(size), "10.9.0.2").Run() == nil
 			}
 			wire := func(d *greEnd) (int64, int64) { time.Sleep(50 * time.Millisecond); return d.clear.Load(), d.esp.Load() }
 
@@ -261,7 +270,7 @@ func TestIPsecGREKernel(t *testing.T) {
 				return strings.TrimSpace(string(out))
 			}
 			send := func() {
-				_ = exec.Command("ip", "netns", "exec", "ig-b", "ping", "-c2", "-i0.2", "-W1", "10.9.0.1").Run()
+				_ = exec.Command("ip", "netns", "exec", "ig-b", "ping", "-I", oif, "-c2", "-i0.2", "-W1", "10.9.0.1").Run()
 			}
 			before := rx()
 			send()

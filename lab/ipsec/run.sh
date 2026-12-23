@@ -71,7 +71,7 @@ cat > "$work/test.exp" <<X
 $login
 expect "# " { send "rc-service bgprouter stop; sh /mnt/$script\r" }
 expect {
-  -re {IPSEC VM DONE passed=[0-9]+ failed=[0-9]+} {}
+  -re {IPSEC VM DONE passed=[0-9]+ failed=[0-9]+ ===} {}
   timeout { puts "\nTIMEOUT"; exit 2 }
 }
 send "poweroff\r"
@@ -80,4 +80,4 @@ X
 docker run --rm $kvm -e QEMU="$qemu" -v "$work:/work" alpine:3.21 \
   sh -c 'apk add -q qemu-system-x86_64 expect >/dev/null && expect /work/test.exp' > "$work/out.txt" 2>&1 || true
 tr -d '\r' < "$work/out.txt" | sed -n '/=== IPSEC VM START/,$p'
-grep -q "IPSEC VM DONE passed=[1-9][0-9]* failed=0" "$work/out.txt"
+grep -q "IPSEC VM DONE passed=[1-9][0-9]* failed=0 ===" "$work/out.txt"
