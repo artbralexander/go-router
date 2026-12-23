@@ -851,6 +851,16 @@ flood, first in monitoring mode, where every attack must arrive, then enforced. 
 checks renewal, moving to another port, trunks, bridge groups, and a crash and an orderly
 restart. `bash lab/languard/vm.sh` (`lab/test.sh languard-vm`) runs it in the VM image.
 
+### Switching lab
+
+`bash lab/switching/verify.sh` (or `bash lab/test.sh containers:switching`) runs two routers
+with a trunk between them and hosts in network namespaces, in one container: which private
+VLAN port reaches which, over the trunk and through the gateway; mirroring to a port and
+ERSPAN types II and III, decoded by tshark and by the second router; storm control with
+its shutdown and recovery; CDP and LLDP-MED against `lldpd`, a telephone that asks for its
+voice VLAN; UDLD with a broken fibre; everything on one port at once, a crash, and clean
+removal. `bash lab/switching/vm.sh` (`lab/test.sh switching-vm`) runs it in the VM image.
+
 ## Loopback interfaces
 
 `interface LoopbackN` is a dummy device with the alias `bgprouter:loopback`
@@ -1515,7 +1525,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `port security not enforced` (WARN), `show port-security` starts with `% Port security is not enforced` | The table `bridge bgprouter_portsec` could not be loaded; usually the kernel has no nftables bridge family (`CONFIG_NF_TABLES_BRIDGE`, missing in Docker Desktop's WSL2 kernel). Frames are not limited. |
 | `port err-disabled interface=IF cause=C reason=...` (WARN) | Port security, storm control or UDLD shut the port down. Remove the reason, then `clear errdisable interface IF`; or let it recover by itself: `errdisable recovery cause C` ([switching.md](switching.md#err-disabled-ports)) |
 | `storm detected interface=IF traffic=T` (WARN) | More of that traffic than the `storm-control` level: a loop, a broken NIC, or a level that is too low. `show storm-control` shows the current rate. Neighbor discovery and routing protocols count as multicast |
-| `storm control not fully in effect`, `cdp/udld err=...`, `private VLAN...`, `monitor...` (WARN) at the start | The kernel refused an eBPF program or a tc filter: the message says which. The kernel needs `CONFIG_NET_CLS_BPF` and `CONFIG_NET_CLS_ACT` |
+| `port mirroring not in effect`, `storm control not in effect`, `private VLANs not in effect; their ports carry no traffic`, `cdp/udld err="CDP and UDLD frames are bridged as well ..."`, or `not fully in effect` (WARN) | The kernel refused an eBPF program or a tc filter: the message says which. The kernel needs `CONFIG_NET_CLS_BPF` and `CONFIG_NET_CLS_ACT` |
 | `show monitor` says *Operation: down* | The reason is behind it: no such interface, session shut down (ERSPAN sessions need `no shutdown`), an ERSPAN setting missing |
 | The analyzer sees ERSPAN fragments, or half the frames | A copy with its headers exceeds the path's MTU: `mtu 1400` or less in the session's `destination`, or a larger MTU on the path |
 | The analyzer sees every frame twice | It is received on one source port and sent on another: use `rx` |
