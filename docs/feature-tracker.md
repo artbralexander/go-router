@@ -280,14 +280,16 @@ Runs containers on the router, for small services next to the network. Off by de
 - **Decision:** which runtime, whether images may come from registries or only from files,
   and whether a container may ever have more rights than a normal user.
 
-### EVPN and VXLAN: what is missing
+### EVPN: over MPLS, and what VXLAN is missing
 
-Queued on 2026-12-23. MAC and host routes, type 5 routes, the anycast gateway with symmetric
-IRB, suppression and all-active multihoming are done ([evpn.md](evpn.md),
+Queued on 2026-12-23, EVPN over MPLS first. MAC and host routes, type 5 routes, the anycast gateway with symmetric
+IRB, suppression and all-active multihoming are done over VXLAN ([evpn.md](evpn.md),
 [evpn-irb.md](evpn-irb.md), [evpn-multihoming.md](evpn-multihoming.md)). In the order of work:
 
 | Feature | Size | Needs before the work |
 |---|---|---|
+| EVPN over MPLS (RFC 7432): MAC, multicast and Ethernet A-D routes with labels, on the data plane of [VPLS](l2vpn.md) over LDP or BGP labels, split horizon with the ESI label, IRB and type 5 routes over MPLS; against FRR where it can, else between our own routers | XL | - |
+| VPWS: point-to-point services with EVPN (RFC 8214) | M | EVPN over MPLS |
 | IPv6 underlay: VTEPs with IPv6 addresses, on the kernel and VPP, with multihoming | L | - |
 | Faster convergence with multihoming: all host routes of a segment move at once when its Ethernet A-D route goes | M | - |
 | Single-active segments of our own, preference-based election everywhere (RFC 8584, RFC 9785) | M | - |
@@ -296,7 +298,7 @@ IRB, suppression and all-active multihoming are done ([evpn.md](evpn.md),
 | Tunable duplicate detection, sticky MAC addresses of our own | S | - |
 | Multicast in the overlay: types 6 to 8, IGMP and MLD proxy (RFC 9251) | L | multicast branch |
 | Multicast underlay instead of ingress replication | M | multicast branch |
-| EVPN over MPLS and over SRv6 (RFC 7432, RFC 9252), VPWS (RFC 8214) | L | `segment-routing`, `srv6` |
+| EVPN over SRv6 (RFC 9252) | L | `srv6`, EVPN over MPLS |
 
 ## Known defects next to these features
 
