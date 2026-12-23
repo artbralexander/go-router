@@ -87,9 +87,14 @@ check "red: wide metrics" has 'version 64bit|Total delay is [0-9]+ picoseconds' 
 check "the default table has core's 10.88.0.1" has 'via 10.89.1.3 dev eth0' k4 go 10.88.0.1
 
 echo "== restart and removal =="
+# Without core again: it leaves queries unanswered, or answers with a sequence number it has
+# used before, and the routes then stay active for 90 s and longer.
+docker pause eigrp-core >/dev/null
+wait_for 25 "core frozen" hasnt '10\.89\.1\.3 ' on go "show ip eigrp neighbors"
 docker restart -t 5 eigrp-peer >/dev/null 2>&1
-wait_for 60 "peer restarts: its routes return" has 'via 10.89.2.3 dev eth1' k4 go 10.88.0.3
-wait_for 1 "core was not disturbed" has via k4 go 172.30.9.0/24
+wait_for 30 "peer restarts: its routes return" has 'via 10.89.2.3 dev eth1' k4 go 10.88.0.3
+docker unpause eigrp-core >/dev/null
+wait_for 40 "core returns" has 'via 10.89.1.3' k4 go 172.30.9.0/24
 conf go "no router eigrp 100"
 wait_for 5 "no router eigrp 100: core's and peer's routes go" sh -c '! docker exec eigrp-go ip route show | grep -E "proto (eigrp|192)"'
 check "red stays" has 'via 10.89.3.3 dev eth2' k4 go vrf red 10.88.0.1
