@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,20 +21,24 @@ import (
 // unitState is what the units keep between changes. It is only touched by a
 // reconciliation (one at a time).
 type unitState struct {
-	stops     map[string]func() // how to stop each running unit
-	vrfIdx    map[string]int    // VRF devices
-	slots     map[string]int    // stable VRF number, for default tables and labels
-	ifaces    map[string]appliedIface
-	member    memberOps         // VRF membership in the kernel (vrf_member.go)
-	keepAddr  map[string]string // keep_addr_on_down before the router set it
-	static    *staticState
-	vrfStatic map[string]*staticLinks
-	vrfOwn    *ownSync     // the router's own addresses in other VRFs (vrf_own.go)
-	prevDHCP  *DHCPServer  // leases survive a restart of the DHCP server
-	prevDH6   []dh6Binding // DHCP area: DHCPv6 bindings survive a restart of the server
-	pppoe     map[string][]*pppoeWorker
-	pd        map[string]func() // the delegated prefixes per WAN and LAN interface, to replay (mwan_pd.go)
-	pdDown    map[string]bool   // WAN interfaces whose LAN prefixes are deprecated (mwan_pd.go)
+	stops        map[string]func() // how to stop each running unit
+	vrfIdx       map[string]int    // VRF devices
+	slots        map[string]int    // stable VRF number, for default tables and labels
+	ifaces       map[string]appliedIface
+	member       memberOps         // VRF membership in the kernel (vrf_member.go)
+	keepAddr     map[string]string // keep_addr_on_down before the router set it
+	dad          map[string]string // duplicate address detection of anycast gateways, likewise (evpn_irb_config.go)
+	hosts        *localHosts       // hosts in VNIs that are on this VTEP: from EVPN to the VRFs (evpn_irb.go)
+	static       *staticState
+	vrfStatic    map[string]*staticLinks
+	vrfOwn       *ownSync     // the router's own addresses in other VRFs (vrf_own.go)
+	prevDHCP     *DHCPServer  // leases survive a restart of the DHCP server
+	prevDH6      []dh6Binding // DHCP area: DHCPv6 bindings survive a restart of the server
+	pppoe        map[string][]*pppoeWorker
+	pd           map[string]func()           // the delegated prefixes per WAN and LAN interface, to replay (mwan_pd.go)
+	pdDown       map[string]bool             // WAN interfaces whose LAN prefixes are deprecated (mwan_pd.go)
+	ipsec        atomic.Pointer[ipsecRunner] // IKE and its SAs (ipsec_run.go)
+	ipsecProblem atomic.Value                // string: why there is none
 	// reinstall: VPP's mirrors were recreated, and the kernel dropped every route
 	// through them; the next applyIfaces programs all routes again
 	reinstall bool
@@ -41,7 +46,7 @@ type unitState struct {
 
 func newUnitState() *unitState {
 	return &unitState{stops: map[string]func(){}, vrfIdx: map[string]int{}, slots: map[string]int{},
-		ifaces: map[string]appliedIface{}, member: kernelMember{}, keepAddr: map[string]string{}, vrfStatic: map[string]*staticLinks{},
+		ifaces: map[string]appliedIface{}, member: kernelMember{}, keepAddr: map[string]string{}, dad: map[string]string{}, hosts: newLocalHosts(), vrfStatic: map[string]*staticLinks{},
 		pppoe: map[string][]*pppoeWorker{}, pd: map[string]func(){}}
 }
 
@@ -278,7 +283,7 @@ func (r *Router) units(old, target *Config) []*unit {
 				r.onStop(uname, func() {
 					// a graceful BGP restart keeps the VRF's table (bgp_grrestart.go): deleting the
 					// device detaches its ports, and the kernel flushes their routes
-					if !grExiting.Load() {
+					if !grExiting.Load() && !ipsecHeld(name) { // or a protected tunnel in it (ipsec_run.go)
 						_ = dp.DeleteVRF(name)
 					}
 					delete(r.st.vrfIdx, name)
@@ -319,6 +324,12 @@ func (r *Router) units(old, target *Config) []*unit {
 				if ic == nil {
 					return nil
 				}
+				if isIPsecMode(ic.GRE.Mode) { // ipsec_run.go: the ipsec unit does the rest
+					return struct {
+						IfID uint32
+						FVRF string
+					}{ipsecIfIDs(c)[name], ic.GRE.VRF}
+				}
 				if c.VPP != nil && vppTunnelModes(c)[name] == "" {
 					// VPP carries it: what it gets, MTU included
 					return struct{ VPP *vppTunnel }{vppGRETunnel(c, *ic, func(vrf string) uint32 { return r.vrfTable(c, vrf) })}
@@ -338,6 +349,9 @@ func (r *Router) units(old, target *Config) []*unit {
 			},
 			start: func(c *Config) error {
 				ic := find(c)
+				if isIPsecMode(ic.GRE.Mode) {
+					return r.startIPsecLink(uname, c, ic)
+				}
 				if c.VPP != nil && vppTunnelModes(c)[name] == "" {
 					t := vppGRETunnel(c, *ic, func(vrf string) uint32 { return r.vrfTable(c, vrf) })
 					if err := r.vppdp.setTunnel(name, t); err != nil {
@@ -485,7 +499,18 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		}})
 
-	same(&unit{name: "interfaces", class: classResource, resync: true, deps: append(append(slices.Clone(vrfDevices), tunnels...), "vpp"),
+	// the bridges of VNIs the router has an address in, which the EVPN unit fills later
+	same(&unit{name: "evpn-svi", class: classResource, deps: []string{"layer2", "vpp"},
+		spec: func(c *Config) any { return struct{ S []sviWant }{wantSVIs(c)} },
+		start: func(c *Config) error {
+			if runtime.GOOS != "linux" {
+				return nil
+			}
+			_, err := r.ensureSVIs(c)
+			return r.optional("evpn-svi", err)
+		}})
+
+	same(&unit{name: "interfaces", class: classResource, resync: true, deps: append(append(slices.Clone(vrfDevices), tunnels...), "vpp", "evpn-svi"),
 		spec:  func(c *Config) any { return struct{ I map[string]appliedIface }{r.wantIfaces(c)} },
 		drift: r.ifaceDrift,
 		start: r.applyIfaces})
@@ -515,6 +540,8 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			return nil
 		}})
+
+	add(r.ipsecGuardUnit()) // before a protected tunnel is shut (ipsec_run.go)
 
 	// interfaces area: administrative state, MAC addresses, link speed and duplex after
 	// everything that creates or brings up devices; proxy ARP/ND and static neighbors
@@ -591,9 +618,10 @@ func (r *Router) units(old, target *Config) []*unit {
 				return nil
 			}
 			return struct {
-				E  evpnBase
-				MH mhPlan
-			}{evpnBaseOf(c), planMH(c)}
+				E   evpnBase
+				MH  mhPlan
+				IRB irbPlan
+			}{evpnBaseOf(c), planMH(c), planIRB(c)}
 		},
 		// the segments change in place (evpn_mh.go)
 		restart: func(old, new *Config) string {
@@ -605,6 +633,8 @@ func (r *Router) units(old, target *Config) []*unit {
 		update: func(_, c *Config) error {
 			if r.evpn != nil {
 				r.evpn.SetMH(planMH(c))
+				r.evpn.SetIRB(planIRB(c)) // gateways and hosts (evpn_irb.go)
+				r.bgp.ReplayEVPN()
 			}
 			return nil
 		},
@@ -629,6 +659,17 @@ func (r *Router) units(old, target *Config) []*unit {
 				return r.optional("evpn", fmt.Errorf("evpn: %w", err))
 			}
 			e.mh.setPlan(planMH(c))
+			e.irb.plan, e.irb.local = planIRB(c), r.st.hosts
+			if !inVPP {
+				// after a change from VPP the bridges are new
+				if made, err := r.ensureSVIs(c); err != nil {
+					slog.Warn("evpn", "err", err)
+				} else if made {
+					if err := r.applyIfaces(c); err != nil {
+						slog.Warn("evpn: interfaces in VNIs", "err", err)
+					}
+				}
+			}
 			r.evpn = e
 			r.onStop("evpn", func() {
 				if r.target == nil {
@@ -1303,6 +1344,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		spec:  func(c *Config) any { return c.PKI },
 		start: r.startPKI})
 	pki.update = func(_, c *Config) error { return r.startPKI(c) }
+	add(r.ipsecUnit())              // IPsec: IKEv2 and the ESP SAs (ipsec_run.go)
 	r.systemUnits(old, target, add) // system area: clock, NTP, logging, banners, resolver (system_unit.go)
 	r.haUnits(old, target, add)     // multi-WAN and HA: further WAN clients, multi-wan, vrrp (ha.go)
 	// monitoring: SNMP agent, flow export (mon_unit.go)
@@ -1335,7 +1377,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 
 // startWeb serves the web UI. The listener is retried: its address may appear later.
 func (r *Router) startWeb(c *Config) error {
-	web := &http.Server{Addr: c.Web.Listen, Handler: r.webHandler(c.Web), ReadHeaderTimeout: 10 * time.Second}
+	web := &http.Server{Addr: c.Web.Listen, Handler: acmeHTTPHandler(r.webHandler(c.Web)), ReadHeaderTimeout: 10 * time.Second}
 	_ = r.updateWeb(c) // system area: access classes (mgmt.go)
 	b := newVRFBinder("web", c.Web.bind(), func(dev string, failed func(error)) (func(), error) {
 		l, err := webListen(c, dev)

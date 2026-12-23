@@ -206,7 +206,8 @@ cfg "ip dns view-list split" "view CORP 10" "restrict source vrf any" >/dev/null
 for n in cg ca cb; do for a in 203.0.113.53 2001:db8:53::53; do for t in +notcp +tcp; do
   wait_for 8 "restrict source vrf any: $n gets the internal answer on $a ($t)" is $n $a 198.51.100.80 $t
 done; done; done
-: >/tmp/dns.cg; : >/tmp/dns.cb
+# without O_CREAT: with fs.protected_regular the kernel refuses root a file of dnsmasq's user in /tmp
+truncate -c -s 0 /tmp/dns.cg /tmp/dns.cb
 kill "$(cat /tmp/pid.ca)"; cli -c "clear dns cache" >/dev/null 2>&1; cfg "no ip dns serve-stale" >/dev/null 2>&1
 check "forwarder down: SERVFAIL, not the public answer" sh -c "ip netns exec ca dig +time=8 +tries=1 @203.0.113.53 wiki.corp.example | grep -q SERVFAIL"
 check "no other upstream saw the internal name" sh -c '! grep -q "query.*wiki.corp" /tmp/dns.cg /tmp/dns.cb'

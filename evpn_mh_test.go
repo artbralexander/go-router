@@ -352,6 +352,14 @@ type mhBridge struct {
 	links  map[string]bool
 	noNH   bool
 	now    func() time.Time
+
+	// neighbour table and gateway (evpn_irb_test.go)
+	neigh    map[netip.Addr]hostNeigh
+	asked    map[netip.Addr]bool // being probed
+	silent   map[netip.Addr]bool // addresses that do not answer
+	probes   int
+	gateway  []netip.Addr
+	suppress bool
 }
 
 func (d *mhBridge) StartMH([]string) error { return nil }

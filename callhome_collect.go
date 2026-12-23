@@ -546,8 +546,15 @@ func chCertConds(c *Config, now time.Time) []chCond {
 				continue
 			}
 			who := fmt.Sprintf("The %s of trustpoint %s (%s)", map[bool]string{true: "CA certificate", false: "certificate"}[x.Usage == "ca"], x.TrustPoint, x.Subject)
-			left := end.Sub(now)
-			cd := chCond{Group: "certificate", Object: obj, Bad: left < time.Duration(limit)*24*time.Hour, Severity: sevWarning,
+			left, warn := end.Sub(now), time.Duration(limit)*24*time.Hour
+			if t := c.trustPoint(x.TrustPoint); t != nil && x.Usage == "certificate" && t.Enrollment == "acme" && t.AutoEnroll != 0 {
+				// It renews itself, and may live shorter than the limit: a problem only when
+				// the renewal is well overdue.
+				if start, err := time.Parse(time.RFC3339, x.NotBefore); err == nil {
+					warn = min(warn, end.Sub(start)/6, end.Sub(start)*time.Duration(100-t.AutoEnroll)/200)
+				}
+			}
+			cd := chCond{Group: "certificate", Object: obj, Bad: left < warn, Severity: sevWarning,
 				Problem: fmt.Sprintf("%s expires in %d days, on %s", who, int(left.Hours()/24), end.UTC().Format("2006-01-02")),
 				Good:    who + " was renewed, it is valid until " + end.UTC().Format("2006-01-02")}
 			if left <= 0 {

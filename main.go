@@ -326,7 +326,14 @@ loop:
 	}
 	restarting.Store(reload)
 	// BGP graceful restart: keep the routes and the helpers' copies (bgp_grrestart.go)
-	if c := r.config(); err == nil && (grConfigured(c) || igpGRConfigured(c)) && !grFullStop(cfg.API) {
+	full := grFullStop(cfg.API)
+	if !full {
+		r.ipsecHold(r.config()) // protected tunnels stay, closed (ipsec_run.go)
+	} else if ipsecGuardsAt.Load() != nil || ipsecGuarded.Load() != nil {
+		ipsecGuarded.Store(nil)
+		ipsecLiftGuards() // stopped for good soon after a restart
+	}
+	if c := r.config(); err == nil && (grConfigured(c) || igpGRConfigured(c)) && !full {
 		if grConfigured(c) {
 			if werr := grWriteMarker(cfg.API); werr != nil {
 				slog.Warn("graceful restart: cannot write the marker", "err", werr)
@@ -398,6 +405,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		guardCleanupStale() // languard_linux.go
 	}
 	if runtime.GOOS == "linux" {
+		ipsecStartup(cfg) // SAs, tunnels and guard routes of an earlier run (ipsec_run.go)
 		if err := cleanGRE(execRunner); err != nil {
 			slog.Warn("GRE cleanup", "err", err)
 		}
@@ -753,6 +761,7 @@ func (r *Router) apiHandler() http.Handler {
 	// protocols area: key chains (keychain.go)
 	registerKeyChainAPI(mux, js)
 	r.registerPKIAPI(mux)       // PKI (pki_api.go)
+	r.registerIPsecAPI(mux)     // IPsec: SAs and "clear crypto" (ipsec_run.go)
 	r.registerPPPServerAPI(mux) // PPPoE server sessions (pppoe_server.go)
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths
@@ -909,6 +918,25 @@ func (r *Router) apiHandler() http.Handler {
 			return
 		}
 		js(w, r.evpn.MHStatus())
+	})
+	mux.HandleFunc("GET /api/evpn/irb", func(w http.ResponseWriter, _ *http.Request) {
+		if r.evpn == nil {
+			http.Error(w, "evpn not configured", 404)
+			return
+		}
+		js(w, r.evpn.IRBStatus())
+	})
+	mux.HandleFunc("POST /api/evpn/duplicates/clear", func(w http.ResponseWriter, q *http.Request) {
+		if r.evpn == nil {
+			http.Error(w, "evpn not configured", 404)
+			return
+		}
+		vni, err := strconv.ParseUint(orStr(q.URL.Query().Get("vni"), "0"), 10, 24)
+		if err != nil {
+			http.Error(w, "bad vni", 400)
+			return
+		}
+		js(w, map[string]int{"cleared": r.evpn.ClearDuplicates(uint32(vni), q.URL.Query().Get("address"))})
 	})
 	mux.HandleFunc("/api/evpn", func(w http.ResponseWriter, _ *http.Request) {
 		if r.evpn == nil {
