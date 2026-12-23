@@ -459,6 +459,10 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/diag/capture/buffer": {Sum: "Captured packets, decoded", Query: "name! hex", Out: []CapLine{}},
 	"GET /api/diag/capture/pcap":   {Sum: "Captured packets as a pcap file", Query: "name!", Out: apiBytes{}},
 	"POST /api/diag/tech-support":  {Sum: "Write the support archive", Body: "json", In: apiTechRequest{}, Out: json.RawMessage{}},
+
+	// spanning tree (cli_stp.go)
+	"GET /api/spanning-tree":                   {Sum: "Spanning trees: mode, region, instances and ports", Out: stpStatus{}},
+	"POST /api/spanning-tree/detect-protocols": {Sum: "Speak RSTP or MSTP again on ports that fell back to 802.1D", Query: "interface", Out: ""},
 }
 
 type (

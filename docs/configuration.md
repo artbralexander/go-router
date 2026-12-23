@@ -4314,8 +4314,35 @@ shutdown|restrict|protect|mac-address H.H.H]` (see
 `port-channel N lacp rate`, `port-channel load-balance`, `port-channel N mode`,
 `port-channel N min-links`, `port-channel N link-monitor mii|arp`, `port-channel N arp-target`,
 `port-channel N primary`, `lacp system-priority`, `no ip igmp snooping`,
-`ip igmp snooping querier`, `spanning-tree ...`,
+`ip igmp snooping querier`,
+`spanning-tree mode stp|rstp|mst|rapid-pvst`, `spanning-tree mst configuration`,
+`spanning-tree mst|vlan LIST priority N`, `spanning-tree portfast [bpduguard|bpdufilter] default`,
+`spanning-tree loopguard default` (all in [layer2.md](layer2.md#spanning-tree)),
 `mac address-table ...`, `lldp run|timer|holdtime`, `no lldp transmit|receive`.
+
+Two switches that share the load of two trunks with MSTP, each the root for half of the
+VLANs (the second one has `mst 2 priority 4096` and `mst 1 priority 8192`):
+
+```
+vlan 10
+vlan 20
+spanning-tree mode mst
+spanning-tree portfast bpduguard default
+spanning-tree mst configuration
+ name campus
+ revision 1
+ instance 1 vlan 10-19
+ instance 2 vlan 20-29
+spanning-tree mst 0-1 priority 4096
+spanning-tree mst 2 priority 8192
+interface eth1
+ switchport mode trunk
+interface eth2
+ switchport mode trunk
+interface eth3
+ switchport access vlan 10
+ spanning-tree portfast
+```
 
 Protection against rogue hosts on switch and bridge-group ports, described in
 [lan-guard.md](lan-guard.md): `ip dhcp snooping [vlan|bridge LIST]`,

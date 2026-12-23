@@ -313,7 +313,7 @@ func cliTree() *cliNode {
 					return c.showVLAN(false, n)
 				})),
 			).do(func(c *cliCtx, _ []string) error { return c.showVLAN(false, 0) }),
-			kw("spanning-tree", "Spanning tree topology").do(func(c *cliCtx, _ []string) error { return c.showSpanningTree("") }),
+			stpShowNode(), // cli_stp.go
 			kw("mac", "MAC configuration",
 				kw("address-table", "MAC forwarding table",
 					kw("vlan", "VLAN keyword", param("<1-4094>", "VLAN id").do(func(c *cliCtx, a []string) error {
@@ -525,6 +525,7 @@ func cliTree() *cliNode {
 			pppoeClearNode(),   // PPPoE server (cli_pki.go)
 			// port security (cli_portsec.go)
 			portSecClearNode(),
+			stpClearNode(),
 			ipsecClearNode(), // IPsec (cli_ipsec.go)
 			evpnClearNode(),  // cli_evpn_irb.go
 			kw("ip", "IP",

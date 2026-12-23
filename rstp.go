@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"sort"
 	"sync"
+	"time"
 )
 
 // A Rapid Spanning Tree Protocol (IEEE 802.1D-2004 clause 17) engine for one bridge, in
@@ -100,6 +101,8 @@ type rstpConf struct {
 	Fwd      int
 	MaxAge   int
 	TxHold   int
+	// ShortCost is "spanning-tree pathcost method short": the 16 bit costs of 802.1D-1998
+	ShortCost bool
 }
 
 func (c *rstpConf) defaults() {
@@ -122,11 +125,17 @@ func (c *rstpConf) defaults() {
 
 type rstpPortConf struct {
 	No        int // kernel port number, unique on the bridge
-	Priority  int // 0-240 in steps of 16; 0 means 128
+	Priority  int // 0-240 in steps of 16; 0 means 128, -1 means 0
 	Cost      int // 0 means derive from the link speed
 	AdminEdge bool
 	BPDUGuard bool
 	RootGuard bool
+
+	GuardAnyPort bool // BPDU guard acts on ports that are not edge ports too
+	LoopGuard    bool
+	Filter       bool   // "bpdufilter enable": neither send nor read BPDUs
+	FilterEdge   bool   // "portfast bpdufilter default": stop sending on edge ports
+	LinkType     string // point-to-point or shared; empty follows the duplex
 }
 
 // rstpIO is how the engine acts on the world.
@@ -147,6 +156,12 @@ type rstpPort struct {
 	p2p         bool
 	errDisabled bool
 	rootIncons  int // seconds left in root-inconsistent state (root guard)
+	loopIncons  bool
+	pvidIncons  int    // seconds left in which the port is held because of vlanIncons
+	vlanIncons  string // pvid or type (Rapid PVST+, pvst.go)
+	full        bool
+	filterTx    int // BPDUs sent since link up
+	fwdTrans    uint64
 
 	infoIs      rstpInfo
 	portPV      pvec
@@ -196,6 +211,8 @@ type rstpBridge struct {
 	rootPort  *rstpPort
 	rootTimes rtimes
 	tcCount   uint64
+	tcTime    time.Time
+	tcPort    string
 }
 
 func newRSTPBridge(name string, conf rstpConf, mac [6]byte, io rstpIO) *rstpBridge {
@@ -220,6 +237,7 @@ func (b *rstpBridge) portID(p *rstpPort) uint16 {
 	if prio == 0 {
 		prio = 128
 	}
+	prio = max(prio, 0)
 	return uint16(prio&0xf0)<<8 | uint16(p.conf.No&0xfff)
 }
 
@@ -228,14 +246,15 @@ func (b *rstpBridge) AddPort(name string, conf rstpPortConf) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if p := b.ports[name]; p != nil {
-		p.conf = conf
+		p.setConf(conf)
 		p.id = b.portID(p)
 		p.cost = b.pathCost(p)
 		p.selected = false
 		b.run()
 		return
 	}
-	p := &rstpPort{name: name, conf: conf, sendRSTP: true, kstate: -1, p2p: true}
+	p := &rstpPort{name: name, conf: conf, sendRSTP: true, kstate: -1, full: true}
+	p.p2p = conf.p2p(true)
 	p.id = b.portID(p)
 	p.cost = b.pathCost(p)
 	p.portPV = worstPV
@@ -261,6 +280,9 @@ func (b *rstpBridge) pathCost(p *rstpPort) uint32 {
 	if p.conf.Cost > 0 {
 		return uint32(p.conf.Cost)
 	}
+	if b.conf.ShortCost {
+		return speedCostShort(p.speed)
+	}
 	return speedCost(p.speed)
 }
 
@@ -272,8 +294,8 @@ func (b *rstpBridge) LinkChange(name string, up bool, speedMbps int, full bool) 
 	if p == nil {
 		return
 	}
-	if p.speed != speedMbps || p.p2p != full {
-		p.speed, p.p2p = speedMbps, full
+	if p.speed != speedMbps || p.full != full {
+		p.speed, p.full, p.p2p = speedMbps, full, p.conf.p2p(full)
 		if c := b.pathCost(p); c != p.cost {
 			p.cost = c
 			for _, q := range b.ports {
@@ -302,12 +324,14 @@ func (b *rstpBridge) refresh(p *rstpPort) {
 		p.tcWhile = 0
 		p.proposed, p.proposing, p.agree, p.agreed = false, false, false, false
 		p.newInfo = false
+		p.loopIncons, p.pvidIncons, p.vlanIncons = false, 0, ""
 	case p.enabled() && p.infoIs == iDisabled:
 		p.infoIs = iAged
 		p.selected = false
 		p.sendRSTP = true
 		p.mdelayWhile = 0
 		p.operEdge = p.conf.AdminEdge
+		p.filterTx = 0
 		p.fdWhile = b.conf.Fwd
 		p.helloWhen = 0
 		p.synced, p.sync = false, false
@@ -319,7 +343,7 @@ func (b *rstpBridge) Receive(name string, raw []byte) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	p := b.ports[name]
-	if p == nil || !p.enabled() {
+	if p == nil || !p.enabled() || p.conf.Filter {
 		return
 	}
 	m, err := DecodeBPDU(raw)
@@ -334,15 +358,14 @@ func (b *rstpBridge) Receive(name string, raw []byte) {
 func secs(v uint16) int { return int(v >> 8) }
 
 func (b *rstpBridge) rcv(p *rstpPort, m *BPDU) {
-	if p.operEdge {
-		if p.conf.BPDUGuard {
-			slog.Warn("rstp: bpduguard error-disabled port", "proto", "stp", "port", p.name)
-			p.errDisabled = true
-			b.refresh(p)
-			return
-		}
-		p.operEdge = false
+	if p.conf.guarded(p.operEdge) {
+		stpGuardLog(p.name)
+		p.errDisabled = true
+		b.refresh(p)
+		return
 	}
+	p.operEdge = false
+	b.clearLoop(p)
 	if m.Type == bpduTCN {
 		if p.role == rDesignated {
 			p.tcAck = true
@@ -379,7 +402,8 @@ func (b *rstpBridge) rcv(p *rstpPort, m *BPDU) {
 		same := p.infoIs == iReceived && mpv.bridge == p.portPV.bridge && mpv.port == p.portPV.port
 		switch {
 		case c < 0 || (same && (c != 0 || mt != p.portTimes)):
-			if p.conf.RootGuard && bytes.Compare(mpv.root[:], b.rootPV.root[:]) < 0 {
+			// what this port would say as designated port, which is what root guard insists on
+			if own := (pvec{root: b.rootPV.root, cost: b.rootPV.cost, bridge: b.id, port: p.id}); p.conf.RootGuard && mpv.bridge != b.id && mpv.cmp(own) < 0 {
 				if p.rootIncons == 0 {
 					slog.Warn("rstp: root guard blocked a superior BPDU", "proto", "stp", "port", p.name, "root", mpv.root.String())
 				}
@@ -480,12 +504,21 @@ func (b *rstpBridge) Tick() {
 		dec(&p.fdWhile)
 		dec(&p.mdelayWhile)
 		dec(&p.tcWhile)
+		if dec(&p.pvidIncons) {
+			slog.Info("spanning tree: port consistent again", "proto", "stp", "bridge", b.name, "port", p.name, "was", p.vlanIncons)
+			p.vlanIncons = ""
+			p.fdWhile = b.conf.Fwd
+		}
 		if dec(&p.rootIncons) {
 			p.selected = false
 		}
 		if p.rcvdInfoFor > 0 && dec(&p.rcvdInfoFor) && p.infoIs == iReceived {
 			p.infoIs = iAged
 			p.selected = false
+			if p.conf.LoopGuard && p.role != rDesignated && p.role != rDisabled {
+				p.loopIncons = true
+				slog.Warn("spanning tree: loop guard blocked port", "proto", "stp", "bridge", b.name, "port", p.name)
+			}
 			slog.Info("rstp: port information aged out", "proto", "stp", "port", p.name)
 		}
 		if dec(&p.helloWhen) || p.helloWhen == 0 {
@@ -687,6 +720,15 @@ func (b *rstpBridge) prt(p *rstpPort, names []string) bool {
 		set(&p.synced, true)
 		set(&p.sync, false)
 	case rRoot:
+		if p.pvidIncons > 0 { // until its information ages out and the port turns designated
+			if p.learn || p.forward {
+				p.learn, p.forward = false, false
+				ch = true
+			}
+			set(&p.synced, true)
+			set(&p.sync, false)
+			break
+		}
 		if p.proposed && !p.agree {
 			b.setSyncTree()
 			p.proposed = false
@@ -709,8 +751,9 @@ func (b *rstpBridge) prt(p *rstpPort, names []string) bool {
 		set(&p.synced, true)
 		set(&p.sync, false)
 	case rDesignated:
-		if p.rootIncons > 0 {
-			// root guard: advertise but never forward while superior BPDUs arrive
+		if p.rootIncons > 0 || p.loopIncons || p.pvidIncons > 0 {
+			// root guard: advertise but never forward while superior BPDUs arrive; loop
+			// guard: until a BPDU arrives again; Rapid PVST+: while the VLANs do not match
 			if p.learn || p.forward {
 				p.learn, p.forward = false, false
 				ch = true
@@ -783,7 +826,8 @@ func (b *rstpBridge) pst(p *rstpPort) bool {
 		p.wasFwd = true
 		slog.Info("rstp: port forwarding", "proto", "stp", "bridge", b.name, "port", p.name, "role", p.role.String())
 		if !p.operEdge && (p.role == rRoot || p.role == rDesignated) {
-			b.tcCount++
+			b.tcCount, b.tcTime, b.tcPort = b.tcCount+1, time.Now(), p.name
+			p.fwdTrans++
 			b.newTcWhile(p)
 			b.topologyChangeFrom(p)
 		}
@@ -797,7 +841,7 @@ func (b *rstpBridge) pst(p *rstpPort) bool {
 
 // transmit sends a BPDU if the port has news and has not used up its hold count.
 func (b *rstpBridge) transmit(p *rstpPort) {
-	if !p.enabled() || !p.selected || p.updtInfo || !p.newInfo || p.role == rDisabled {
+	if !p.enabled() || !p.selected || p.updtInfo || !p.newInfo || p.role == rDisabled || p.conf.Filter {
 		return
 	}
 	if p.txCount >= b.conf.TxHold {
@@ -862,6 +906,12 @@ func (b *rstpBridge) transmit(p *rstpPort) {
 			bp.Flags |= bpduFlagTC
 		}
 	}
+	if p.conf.FilterEdge && p.operEdge {
+		if p.filterTx >= stpFilterEdgeTx {
+			return
+		}
+		p.filterTx++
+	}
 	p.txCount++
 	p.tx++
 	b.io.Send(p.name, EncodeBPDU(bp))
@@ -889,23 +939,24 @@ func (b *rstpBridge) applyKernel(names []string) {
 // ---- status
 
 type rstpPortStatus struct {
-	Name        string `json:"name"`
-	No          int    `json:"no"`
-	PortID      int    `json:"port_id"`
-	Priority    int    `json:"priority"`
-	Cost        int    `json:"cost"`
-	Role        string `json:"role"`
-	State       string `json:"state"`
-	Edge        bool   `json:"edge"`
-	P2P         bool   `json:"p2p"`
-	Legacy      bool   `json:"legacy,omitempty"` // talking 802.1D to this neighbor
-	ErrDisabled bool   `json:"err_disabled,omitempty"`
-	RootGuarded bool   `json:"root_inconsistent,omitempty"`
-	DesignRoot  string `json:"designated_root,omitempty"`
-	DesignBr    string `json:"designated_bridge,omitempty"`
-	DesignCost  int    `json:"designated_cost,omitempty"`
-	RxBPDU      uint64 `json:"rx_bpdu"`
-	TxBPDU      uint64 `json:"tx_bpdu"`
+	Name         string `json:"name"`
+	No           int    `json:"no"`
+	PortID       int    `json:"port_id"`
+	Priority     int    `json:"priority"`
+	Cost         int    `json:"cost"`
+	Role         string `json:"role"`
+	State        string `json:"state"`
+	Edge         bool   `json:"edge"`
+	P2P          bool   `json:"p2p"`
+	Legacy       bool   `json:"legacy,omitempty"` // talking 802.1D to this neighbor
+	ErrDisabled  bool   `json:"err_disabled,omitempty"`
+	RootGuarded  bool   `json:"root_inconsistent,omitempty"`
+	Inconsistent string `json:"inconsistent,omitempty"`
+	DesignRoot   string `json:"designated_root,omitempty"`
+	DesignBr     string `json:"designated_bridge,omitempty"`
+	DesignCost   int    `json:"designated_cost,omitempty"`
+	RxBPDU       uint64 `json:"rx_bpdu"`
+	TxBPDU       uint64 `json:"tx_bpdu"`
 }
 
 type rstpStatus struct {
@@ -941,7 +992,7 @@ func (b *rstpBridge) Status() rstpStatus {
 			ks = kDisabled
 		}
 		ps := rstpPortStatus{Name: p.name, No: p.conf.No, PortID: int(p.id), Priority: int(p.id >> 8), Cost: int(p.cost), Role: p.role.String(),
-			State: kstateNames[ks], Edge: p.operEdge, P2P: p.p2p, Legacy: !p.sendRSTP, ErrDisabled: p.errDisabled, RootGuarded: p.rootIncons > 0,
+			State: kstateNames[ks], Edge: p.operEdge, P2P: p.p2p, Legacy: !p.sendRSTP, ErrDisabled: p.errDisabled, RootGuarded: p.rootIncons > 0, Inconsistent: p.inconsistent(),
 			RxBPDU: p.rx, TxBPDU: p.tx}
 		if p.infoIs == iReceived {
 			ps.DesignRoot, ps.DesignBr, ps.DesignCost = p.portPV.root.String(), p.portPV.bridge.String(), int(p.portPV.cost)
