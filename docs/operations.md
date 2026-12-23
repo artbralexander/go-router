@@ -1800,6 +1800,9 @@ re-formed", the DR does not change and a planted stale `proto ospf` route is swe
 full stop (routes removed, no grace LSA); then restarts FRR's ospfd and ospf6d gracefully
 (`graceful-restart prepare ip ospf`) with bgprouter as the helper. Measured: 0% loss of 300
 pings per family in both directions.
+If a route was gone for a moment, the lab prints the route changes of both kernels and both
+logs. `probe: nothing-ran-for-...ms` there means that the machine stood still: past the
+4 s dead interval OSPF rightly drops the neighbor, so run the lab again on a quieter machine.
 
 ### BGP waiting for BFD
 
