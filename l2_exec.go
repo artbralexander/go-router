@@ -55,7 +55,13 @@ func applyL2With(cfg *Config, run l2Runner) error {
 		}
 		return err // subinterfaces to create
 	}
-	st.Held = mhHeld(cfg)
+	st.Held, st.Fenced = mhHeld(cfg), pvlanFence.get()
+	for p := range errDisabled.held() { // errdisable.go
+		if st.Held == nil {
+			st.Held = map[string]bool{}
+		}
+		st.Held[p] = true
+	}
 	st.UserSTPRefused = stpUserRefused()
 	cmds, err := planL2(cfg, st)
 	if err != nil {

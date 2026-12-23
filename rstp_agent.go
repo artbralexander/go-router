@@ -50,8 +50,6 @@ type RSTP struct {
 	tick time.Duration
 	vs   *vlanStates // modes with a tree per VLAN or instance
 
-	errdis []string // ports BPDU guard holds down, as last seen by Run
-
 	syncMu sync.Mutex // one pass over the ports, or change of the settings, at a time
 
 	mu    sync.Mutex
@@ -326,6 +324,9 @@ func (r *RSTP) Status() *rstpStatus {
 		return nil
 	}
 	st := br.Status()
+	for i := range st.Ports {
+		st.Ports[i].ErrDisabled = st.Ports[i].ErrDisabled || errDisabled.has(st.Ports[i].Name, errBPDU)
+	}
 	return &st
 }
 

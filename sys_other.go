@@ -156,6 +156,7 @@ func applySSH(c *SSHConfig) error {
 func applySSHListen(*SSHConfig) error { return errNotLinux }
 func sshRunning() bool                { return false }
 
+func openSNAPConn(snapIface) (snapConn, error) { return nil, errNotLinux }
 func openLLDPConn(lldpIface) (lldpConn, error) { return nil, errNotLinux }
 
 func newRealRSTPHost(string) rstpHost { return nil }
@@ -333,6 +334,10 @@ func sflowOpen(string, int, int) (sflowSource, error) { return nil, errNotLinux 
 
 func openGuardBackend() (guardBackend, error) { return nil, errNotLinux } // languard_linux.go
 func guardCleanupStale()                      {}
-func makeSVI(string) (bool, error)            { return false, errNotLinux }
+
+func openTCBackend() (tcBackend, error) { return nil, errNotLinux } // tcprog_linux.go
+func tcCleanupStale(*Config)            {}
+func monotonicNS() int64                { return time.Now().UnixNano() }
+func makeSVI(string) (bool, error)      { return false, errNotLinux }
 
 func establishedTCP() []coppTCP { return nil } // copp_linux.go

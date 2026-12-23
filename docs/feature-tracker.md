@@ -96,10 +96,10 @@ unchanged. The change that finishes a feature updates its row here.
 |---|---|---|
 | MSTP (802.1s) | `spanning-tree mode mst` | done ([layer2.md](layer2.md#mstp-mode-mst)); missing: PVST simulation toward PVST+ neighbors |
 | Spanning tree per VLAN (Rapid PVST+) | `spanning-tree mode rapid-pvst` | done ([layer2.md](layer2.md#rapid-pvst-mode-rapid-pvst)); plain `mode pvst` is not offered: Rapid PVST+ falls back to it toward an old neighbor |
-| Port mirroring, also remote | `monitor session`, ERSPAN | wave 2 |
-| Storm control | `storm-control` | wave 2 |
-| Private VLANs | `private-vlan` | wave 2 |
-| CDP, UDLD, voice VLAN | `cdp run`, `udld`, `switchport voice vlan` | wave 2 |
+| Port mirroring, also remote | `monitor session`, ERSPAN types II and III | done: [switching.md](switching.md#port-mirroring). Not RSPAN (`remote-span`), IPv6 ERSPAN, or `ingress` on a destination port |
+| Storm control | `storm-control`, `errdisable recovery` | done: [switching.md](switching.md#storm-control) |
+| Private VLANs | `private-vlan` | done: [switching.md](switching.md#private-vlans). Not isolated and promiscuous trunk ports |
+| CDP, UDLD, voice VLAN | `cdp run`, `udld`, `switchport voice vlan` | done: [switching.md](switching.md#cdp). CDP is off by default |
 | Loop and root protection beyond BPDU guard: loop guard, BPDU filter | `spanning-tree guard loop` | done ([layer2.md](layer2.md#port-settings-and-guards)); missing: Bridge Assurance |
 | Multichassis port-channel without EVPN | vPC, StackWise Virtual | later: EVPN multihoming does this |
 | Ethernet CFM, link OAM, ERPS | `ethernet cfm` | later |

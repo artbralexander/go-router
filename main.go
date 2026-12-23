@@ -410,6 +410,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	if cfg.LANGuard == nil {
 		guardCleanupStale() // languard_linux.go
 	}
+	tcCleanupStale(cfg) // mirroring, storm control, private VLANs, CDP and UDLD (tcprog_linux.go)
 	if runtime.GOOS == "linux" {
 		ipsecStartup(cfg) // SAs, tunnels and guard routes of an earlier run (ipsec_run.go)
 		if err := cleanGRE(execRunner); err != nil {
@@ -764,6 +765,11 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerSystemAPI(mux) // system area: clock, NTP, logging, resources, reload schedule (system_unit.go)
 	registerLANGuardAPI(mux) // layer 2: DHCP snooping, ARP inspection, IPv6 first hop security (languard.go)
 	registerPortSecAPI(mux)  // layer 2: port security (portsec.go)
+	registerErrDisableAPI(mux)
+	registerStormAPI(mux)
+	registerSnapAPI(mux)
+	registerPVLANAPI(mux)
+	registerMonitorAPI(mux)  // layer 2: port mirroring (span.go)
 	registerSFlowAPI(mux)    // monitoring: sFlow agent (sflow_unit.go)
 	registerEEMAPI(mux)      // monitoring: event manager applets (eem_unit.go)
 	registerCallHomeAPI(mux) // monitoring: alerts by webhook and e-mail (callhome_unit.go)

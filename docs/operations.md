@@ -950,6 +950,16 @@ the device under a subinterface, and checks that each returns with its settings 
 ports lose no packet, and that a device somebody put elsewhere stays there until the next
 configuration change. The EVPN access port is in the `evpn` section of `lab/verify.sh`.
 
+### Switching lab
+
+`bash lab/switching/verify.sh` (or `bash lab/test.sh containers:switching`) runs two routers
+with a trunk between them and hosts in network namespaces, in one container: which private
+VLAN port reaches which, over the trunk and through the gateway; mirroring to a port and
+ERSPAN types II and III, decoded by tshark and by the second router; storm control with
+its shutdown and recovery; CDP and LLDP-MED against `lldpd`, a telephone that asks for its
+voice VLAN; UDLD with a broken fibre; everything on one port at once, a crash, and clean
+removal. `bash lab/switching/vm.sh` (`lab/test.sh switching-vm`) runs it in the VM image.
+
 ## Loopback interfaces
 
 `interface LoopbackN` is a dummy device with the alias `bgprouter:loopback`
@@ -1690,6 +1700,20 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `interface came back but cannot be set up, will retry` (WARN) | The kernel refused the VRF or the link state; `err` has the reason. It is tried again every few seconds. |
 | Hosts behind a port-channel are unreachable after an unrelated configuration change, `bridge vlan show dev poN` is empty or `poN` has no members | Releases up to 0.3.0 made every LACP port-channel again with each layer 2 or interface change, without its members and VLANs. Upgrade; until then one more change of an interface repairs it, and the one after that breaks it again. |
 | `port security not enforced` (WARN), `show port-security` starts with `% Port security is not enforced` | The table `bridge bgprouter_portsec` could not be loaded; usually the kernel has no nftables bridge family (`CONFIG_NF_TABLES_BRIDGE`, missing in Docker Desktop's WSL2 kernel). Frames are not limited. |
+| `port err-disabled interface=IF cause=C reason=...` (WARN) | Port security, storm control, UDLD or BPDU guard (`bpduguard`) shut the port down. Remove the reason, then `clear errdisable interface IF`; or let it recover by itself: `errdisable recovery cause C` ([switching.md](switching.md#err-disabled-ports)) |
+| `storm detected interface=IF traffic=T` (WARN) | More of that traffic than the `storm-control` level: a loop, a broken NIC, or a level that is too low. `show storm-control` shows the current rate. Neighbor discovery and routing protocols count as multicast |
+| `port mirroring not in effect`, `storm control not in effect`, `private VLANs not in effect; their ports carry no traffic`, `cdp/udld err="CDP and UDLD frames are bridged as well ..."`, or `not fully in effect` (WARN) | The kernel refused an eBPF program or a tc filter: the message says which. The kernel needs `CONFIG_NET_CLS_BPF` and `CONFIG_NET_CLS_ACT` |
+| `show monitor` says *Operation: down* | The reason is behind it: no such interface, session shut down (ERSPAN sessions need `no shutdown`), an ERSPAN setting missing |
+| The analyzer sees ERSPAN fragments, or half the frames | A copy with its headers exceeds the path's MTU: `mtu 1400` or less in the session's `destination`, or a larger MTU on the path |
+| The analyzer sees every frame twice | It is received on one source port and sent on another: use `rx` |
+| Hosts in a private VLAN do not reach the gateway | `private-vlan mapping LIST` is missing on the VLAN interface, or lacks their secondary VLAN. `show interfaces private-vlan mapping` counts what it dropped |
+| A private VLAN port passes nothing | `show vlan private-vlan` names the reason in the port's state: the association with the primary VLAN is missing, a VLAN has the wrong type, or the kernel refused the classifiers |
+| Private VLANs do not work across a trunk | The other switch must have the same private VLANs and associations, and the trunk must allow the secondary VLANs too |
+| `show cdp neighbors` is empty | CDP is off by default, here and on many devices (Cisco: `no cdp run`). `show cdp traffic` counts what was not understood; `show cdp interface` says if VPP forwards the port |
+| `CDP: the ends of the link disagree` (WARN) | Native VLAN or duplex differ between the two ends. With differing native VLANs, untagged frames change their VLAN on the way |
+| `UDLD shuts the port down interface=IF state=S` (WARN) | The link carries frames in one direction only, or its fibres lead to different ports: check both fibres and the transceivers. Then `udld reset` |
+| UDLD does nothing on a port | `udld enable` covers fibre ports only; use `udld port`. The other end needs UDLD too: `show udld` then stays at *Unknown* |
+| A telephone does not get its voice VLAN | It learns it from CDP or LLDP-MED: is `cdp run` or `lldp run` configured, and allowed on the port? `show cdp neighbors IF detail` and `show lldp neighbors detail` show whether the telephone is heard |
 | A device behind a secure port stops working after another was plugged in | The learned addresses do not age: the first ones stay until the link drops or `clear port-security dynamic interface IF`. |
 | `lan guard: frame dropped reason="..." interface=IF mac=MAC address=A frames=N` (WARN) | A guard of [lan-guard.md](lan-guard.md) refused frames of that host. An attack, or a legitimate host the guard does not know: see the next rows. Once a minute per host and reason. |
 | A host with a fixed address lost its connection after `ip arp inspection` or `ip verify source` was turned on | It has no binding. `show first-hop-security violations` lists it: add `ip source binding`, or trust the port. Use `first-hop-security monitor vlan N` to find such hosts before anything is dropped. |

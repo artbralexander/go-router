@@ -291,6 +291,7 @@ func l2Interface() []*cliNode {
 							}
 							p.NativeVLAN = atoi(t[4])
 						}))))),
+			voiceNode(), // voice.go
 			kw("protected", "Configure an interface to be a protected port").set(port(func(p *L2Port, _ []string) { p.Protected = true })),
 		).set(port(func(p *L2Port, _ []string) {
 			if p.Mode == "" {
@@ -380,6 +381,9 @@ func renderL2Global(w func(int, string, ...any), sep func(), l *L2Config) {
 		w(0, "vlan %d", v.ID)
 		if v.Name != "" {
 			w(1, "name %s", v.Name)
+		}
+		for _, x := range v.privateLines() { // pvlan.go
+			w(1, "%s", x)
 		}
 		sep()
 	}
@@ -488,9 +492,12 @@ func l2InterfaceLines(p L2Port) []string {
 	switch {
 	case p.Mode == "" && p.Switchport:
 		out = append(out, "switchport")
+	case p.pvlan():
+		out = append(out, "switchport mode private-vlan "+strings.TrimPrefix(p.Mode, "pvlan-"))
 	case p.Mode != "":
 		out = append(out, "switchport mode "+p.Mode)
 	}
+	out = append(out, p.privateLines()...)
 	if p.Mode == "access" && p.AccessVLAN != 0 {
 		out = append(out, fmt.Sprintf("switchport access vlan %d", p.AccessVLAN))
 	}
@@ -501,6 +508,9 @@ func l2InterfaceLines(p L2Port) []string {
 		if p.NativeVLAN != 0 {
 			out = append(out, fmt.Sprintf("switchport trunk native vlan %d", p.NativeVLAN))
 		}
+	}
+	if p.VoiceVLAN != "" {
+		out = append(out, "switchport voice vlan "+p.VoiceVLAN)
 	}
 	if p.Protected {
 		out = append(out, "switchport protected")

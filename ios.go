@@ -62,6 +62,7 @@ type iosB struct {
 	c        *Config
 
 	iface     string                     // current "interface"
+	monID     int                        // current "monitor session" (ios_span.go)
 	acl       string                     // current "ip access-list standard"
 	acl6      string                     // current "ipv6 access-list"
 	ext       string                     // current "ip access-list extended"
@@ -1881,12 +1882,18 @@ func buildIOSGrammar() map[string]*cliNode {
 	addNHRPGrammar(g)     // tunnels area: ip nhrp (nhrp.go)
 	addFWGrammar(g)       // firewall: time ranges, policies
 	routingGrammar(g)
-	addDHCP6PDGrammar(g)                                                   // DHCP area: ipv6 local pool, ipv6 dhcp-relay (ios_dhcp6pd.go)
-	haGrammar(g)                                                           // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
-	addCfgMgmtGrammar(g)                                                   // configuration management (ios_cfgmgmt.go)
-	addSystemGrammar(g)                                                    // system area: clock, NTP, logging, lines, banners (ios_system.go)
-	addSystem2Grammar(g)                                                   // system area, wave B: watchdog, kron, password policy (ios_system2.go)
-	addPortSecGrammar(g)                                                   // layer 2: switchport port-security (ios_portsec.go)
+	addDHCP6PDGrammar(g)                                                         // DHCP area: ipv6 local pool, ipv6 dhcp-relay (ios_dhcp6pd.go)
+	haGrammar(g)                                                                 // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
+	addCfgMgmtGrammar(g)                                                         // configuration management (ios_cfgmgmt.go)
+	addSystemGrammar(g)                                                          // system area: clock, NTP, logging, lines, banners (ios_system.go)
+	addSystem2Grammar(g)                                                         // system area, wave B: watchdog, kron, password policy (ios_system2.go)
+	addPortSecGrammar(g)                                                         // layer 2: switchport port-security (ios_portsec.go)
+	addPVLANGrammar(g)                                                           // layer 2: private VLANs (pvlan.go)
+	addMonitorGrammar(g)                                                         // layer 2: port mirroring (ios_span.go)
+	g[modeGlobal].children = append(g[modeGlobal].children, errDisableGrammar()) // layer 2: err-disabled ports (errdisable.go)
+	g[modeIf].children = append(g[modeIf].children, stormGrammar())              // layer 2: storm control (storm.go)
+	g[modeGlobal].children = append(g[modeGlobal].children, cdpGrammar(), udldGrammar())
+	g[modeIf].children = append(g[modeIf].children, cdpInterfaceGrammar(), udldInterfaceGrammar())
 	addSFlowGrammar(g)                                                     // monitoring: sFlow agent (ios_sflow.go)
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
 	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
@@ -2366,6 +2373,10 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderHistory(w, sep, c)
 
 	renderL2Global(w, sep, c.L2)
+	renderMonitor(w, sep, c) // layer 2: port mirroring (ios_span.go)
+	renderErrDisable(w, sep, c)
+	renderCDP(w, sep, c.CDP)
+	renderUDLD(w, sep, c.UDLD)
 	renderFabric(w, sep, c)    // EVPN gateways (evpn_irb_config.go)
 	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)
 	for _, p := range c.PPPoE {
@@ -2696,6 +2707,14 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	dhcpInterfaceLines(c.DHCPRelay, add)
 	portSecInterfaceLines(c, add) // layer 2: port security (ios_portsec.go)
+	stormInterfaceLines(c, add)
+	cdpInterfaceLines(c, add)
+	udldInterfaceLines(c, add)
+	if c.L2 != nil {
+		for _, s := range c.L2.PVLANSVIs { // pvlan.go
+			add(s.Interface, "private-vlan mapping "+s.Secondary)
+		}
+	}
 	guardInterfaceLines(c.LANGuard, add)
 	renderLANGuard(w, sep, c.LANGuard) // ios_languard.go
 	for _, l := range dnsInterfaceLines(c) {

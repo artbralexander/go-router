@@ -558,7 +558,7 @@ same words exist in global mode.
 | Interface | Not offered |
 |---|---|
 | Physical port | `tunnel`, `source`, `ppp`, `encapsulation` |
-| Port-channel | `tunnel`, `source`, `ppp`, `encapsulation`, `channel-group`, `lldp` |
+| Port-channel | `tunnel`, `source`, `ppp`, `encapsulation`, `channel-group`, `lldp`, `cdp`, `udld` |
 | Subinterface | `tunnel`, `source`, `ppp` and the layer 2 commands |
 | VLAN, bridge, other virtual link | the above and `encapsulation` |
 | Tunnel | `source`, `ppp`, `encapsulation` and the layer 2 commands |
@@ -570,7 +570,8 @@ and other virtual links: not on loopbacks, tunnels, WireGuard, PPPoE, VLAN or br
 interfaces.
 
 The layer 2 commands are `switchport`, `bridge-group`, `channel-group`, `lacp`,
-`spanning-tree` and `lldp`. In BGP, `address-family ipv4` takes only IPv4 `network`
+`spanning-tree`, `storm-control`, `lldp`, `cdp` and `udld`; `private-vlan` is offered on VLAN
+interfaces only. In BGP, `address-family ipv4` takes only IPv4 `network`
 prefixes and `ipv6` only IPv6 ones; the `vpnv4`, `vpnv6`, `l2vpn evpn` and `l2vpn vpls`
 families take only `neighbor` commands. `no` is not limited, so a setting that arrived from a
 configuration file can always be removed. Files and API uploads are checked by the
@@ -4369,6 +4370,36 @@ interface eth2
 interface eth3
  switchport access vlan 10
  spanning-tree portfast
+```
+
+Port mirroring, storm control, err-disable recovery, private VLANs, CDP, UDLD and voice
+VLANs are described, with their defaults and limits, in [switching.md](switching.md). All
+are off by default:
+
+| Command | JSON |
+|---|---|
+| `monitor session N source interface IF\|vlan V [rx\|tx\|both]`, `... filter vlan LIST`, `... destination interface IF [encapsulation replicate]`, `... description TEXT` | `monitor_sessions` |
+| `monitor session N type erspan-source\|erspan-destination` with `source`, `filter vlan`, `header-type 3`, `destination` (`erspan-id`, `ip address`, `origin ip address`, `vrf`, `ip ttl`, `ip dscp`, `mtu`), `[no] shutdown` | the same, `erspan` |
+| on ports: `storm-control broadcast\|multicast\|unicast level [bps\|pps] RISING [FALLING]`, `storm-control action shutdown\|trap` | `storm_control` |
+| `errdisable recovery cause psecure-violation\|storm-control\|udld\|bpduguard\|all`, `errdisable recovery interval S` | `errdisable` |
+| in `vlan N`: `private-vlan primary\|isolated\|community`, `private-vlan association LIST` | `l2.vlans[].private`, `private_association` |
+| on ports: `switchport mode private-vlan host\|promiscuous`, `switchport private-vlan host-association P S`, `switchport private-vlan mapping P LIST`; on `vlanN`: `private-vlan mapping LIST` | `l2.ports[]`, `l2.private_vlan_svis` |
+| `cdp run`, `cdp timer S`, `cdp holdtime S`, `no cdp advertise-v2`; on ports `[no] cdp enable` | `cdp` |
+| `udld enable\|aggressive`, `udld message time S`; on ports `udld port [aggressive\|disable]` | `udld` |
+| on ports: `switchport voice vlan N\|dot1p\|untagged\|none` | `l2.ports[].voice_vlan` |
+
+```
+monitor session 1 source interface eth1
+monitor session 1 destination interface eth8
+errdisable recovery cause storm-control
+cdp run
+interface eth1
+ switchport mode access
+ switchport access vlan 10
+ switchport voice vlan 20
+ storm-control broadcast level pps 1k
+ storm-control action shutdown
+ udld port
 ```
 
 Protection against rogue hosts on switch and bridge-group ports, described in

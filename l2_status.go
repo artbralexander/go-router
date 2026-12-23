@@ -199,6 +199,8 @@ func collectL2(cfg *Config, src l2Source) L2Status {
 				case cp.Mode == "trunk":
 					ps.Mode, ps.Native = "trunk", cp.native()
 					ps.VLANs = orStr(cp.Allowed, "all")
+				case cp.pvlan():
+					ps.Mode, ps.Access = cp.Mode, cp.access()
 				case cp.isSwitchport():
 					ps.Mode, ps.Access = "access", cp.access()
 				case cp.BridgeGroup != 0:

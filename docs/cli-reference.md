@@ -141,6 +141,36 @@ from the `linux` shell:
 | `clear ip dhcp snooping binding *\|A.B.C.D\|interface WORD` | Forget learned IPv4 bindings; the hosts need a new DHCP exchange |
 | `clear ipv6 neighbors binding *\|X:X::X\|interface WORD` | Forget learned IPv6 bindings |
 | `clear first-hop-security counters` | Reset the counters and the list of violations |
+| `show cdp` | CDP timers ([switching.md](switching.md#cdp)) |
+| `show cdp neighbors` | CDP neighbors: device, local interface, holdtime, capabilities, platform, port |
+| `show cdp neighbors detail` | With addresses, software version, native and voice VLAN, duplex, mismatches |
+| `show cdp neighbors WORD` | Neighbors on one interface |
+| `show cdp neighbors WORD detail` | The same with everything they announce |
+| `show cdp entry WORD` | One neighbor by its device ID, `*` for all |
+| `show cdp interface` | The ports CDP runs on, and why one does not hear its neighbors |
+| `show cdp interface WORD` | One port |
+| `show cdp traffic` | CDP counters |
+| `clear cdp table\|counters` | Forget the neighbors, or the counters |
+| `show udld` | UDLD per port: mode, state, phase, neighbors ([switching.md](switching.md#udld)) |
+| `show udld WORD` | One port |
+| `show udld neighbors` | Neighbors of every port |
+| `udld reset` | Bring the ports up again that UDLD shut down |
+| `show monitor` | Port mirroring sessions: sources, destinations, why one is down ([switching.md](switching.md#port-mirroring)) |
+| `show monitor detail` | With the copied and failed frames of each destination, and what else arrived there and was dropped |
+| `show monitor session <1-66>`, `show monitor session <1-66> detail` | One session |
+| `show monitor session all`, `show monitor session all detail` | All sessions |
+| `show monitor session local`, `show monitor session local detail` | Local sessions |
+| `show monitor session erspan-source`, `show monitor session erspan-source detail` | ERSPAN source sessions |
+| `show monitor session erspan-destination`, `show monitor session erspan-destination detail` | ERSPAN destination sessions |
+| `show storm-control` | Storm control per port and traffic: state, thresholds, current rate, dropped frames ([switching.md](switching.md#storm-control)) |
+| `show storm-control broadcast`, `show storm-control multicast`, `show storm-control unicast` | One kind of traffic |
+| `show storm-control WORD` | One port |
+| `show storm-control WORD broadcast`, `show storm-control WORD multicast`, `show storm-control WORD unicast` | One port, one kind of traffic |
+| `show errdisable recovery` | Which causes recover by themselves, and the time left per port ([switching.md](switching.md#err-disabled-ports)) |
+| `show interfaces status err-disabled` | Err-disabled ports, with the cause |
+| `clear errdisable interface WORD` | Bring an err-disabled port up |
+| `show vlan private-vlan` | Private VLANs, their ports, and the state and drops of each private port ([switching.md](switching.md#private-vlans)) |
+| `show interfaces private-vlan mapping` | The secondary VLANs mapped to VLAN interfaces |
 | `show lldp` | LLDP information |
 | `show lldp neighbors` | LLDP neighbor information |
 | `show lldp neighbors detail` | Show detailed information |
@@ -1056,6 +1086,12 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/spanning-tree` | Spanning trees in every mode: `mode`, `region` (MST) and per instance root, bridge, timers and ports with role, state, cost, inconsistency and BPDU counts |
 | `/api/spanning-tree/detect-protocols` | `POST [?interface=IF]`: `clear spanning-tree detected-protocols` (local socket only) |
 | `/api/lldp` | LLDP neighbors |
+| `/api/cdp`, `POST /api/cdp/clear?what=table\|counters` | `show cdp ...`: `interval`, `holdtime`, counters, `ports`, `neighbors`; clear (local socket) |
+| `/api/udld`, `POST /api/udld/reset` | `show udld`: per port `mode`, `state`, `phase`, `neighbors` with their `echo` lists; `udld reset` (local socket) |
+| `/api/monitor` | `show monitor`: the sessions with `up`, `reason` and `copies` per destination |
+| `/api/storm-control` | `show storm-control`: per port and traffic `level`, `state`, `current`, `dropped`, `storms` |
+| `/api/errdisable`, `POST /api/errdisable/clear?interface=` | Err-disabled `ports` with `cause` and `recovers_in`; bring one up (local socket) |
+| `/api/private-vlan` | `show vlan private-vlan`: `vlans`, `ports`, `svis` |
 | `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
 | `/api/lan-guard` | DHCP snooping, ARP inspection, source guard and IPv6 guards: `ports` (guards, `active`, `monitor`, `counters` by reason), `bindings`, `violations`, `config`, `error`; POST `/api/lan-guard/clear?what=bindings\|counters[&family=4\|6][&address=A][&interface=IF]` (local socket only) is the clear commands |
 | `/api/routes` | Routing table (all protocols) |

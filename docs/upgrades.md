@@ -634,6 +634,28 @@ that one was withdrawn no default was left until the next redial.
 - Changing the route targets of a VRF without `rd` or `vni` no longer restarts the VRF, and a
   VRF that is rebuilt redials only the PPPoE sessions that use it, not all of them.
 
+### Err-disabled ports
+
+A port that port security shut down now also comes back with `shutdown` followed by
+`no shutdown`, and with `errdisable recovery cause psecure-violation`; before, only
+`clear port-security` did that. `show interfaces status err-disabled` lists such ports with
+those of storm control and UDLD. The configuration of port security is the same.
+
+BPDU guard now takes the link of the port down, as on IOS; before, the port only stopped
+forwarding and came back when the cable was pulled. The ways back are the same, with
+`errdisable recovery cause bpduguard`.
+
+### Commands on VPP ports with a name of their own
+
+`configure terminal` took a port of `dataplane vpp` that is not named like a physical one
+(`port wan ...`) for a virtual interface, and refused `switchport`, `lldp` and other
+commands of real ports there. It accepts them now, as it did on a port named `eth1`.
+
+### LLDP settings of a port
+
+`no lldp transmit` and `no lldp receive`, the hostname and descriptions now take effect while
+LLDP runs, without a restart of the router.
+
 ### Secrets that contain an interface name
 
 **Fixed after 0.3.0.** Password hashes, keys and passwords are no longer changed when they

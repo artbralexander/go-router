@@ -56,6 +56,7 @@ type l2State struct {
 	Links     map[string]l2Link
 	PortVLANs map[string]map[int]vlanFlags // bridge ports, from "bridge vlan show"
 	Held      map[string]bool              // member links EVPN multihoming keeps down (evpn_mh_config.go)
+	Fenced    map[string]int               // private VLAN ports that are guarded (pvlan.go)
 	StaticFDB map[string]bool              // "mac|vlan|dev" of static entries on managed bridges
 	// UserSTPRefused: this kernel keeps the spanning tree to itself (a container)
 	UserSTPRefused bool
@@ -112,7 +113,13 @@ func desiredVLANs(p *L2Port) (map[int]vlanFlags, error) {
 		}
 		return out, nil
 	}
+	if p.pvlan() && p.access() == 0 {
+		return out, nil // not associated with a private VLAN yet
+	}
 	out[p.access()] = vlanFlags{PVID: true, Untagged: true}
+	if v := p.voiceID(); v != 0 {
+		out[v] = vlanFlags{}
+	}
 	return out, nil
 }
 
@@ -501,6 +508,9 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			want, err := desiredVLANs(p)
 			if err != nil {
 				return nil, fmt.Errorf("interface %s: %w", p.Name, err)
+			}
+			if p.pvlan() && (st.Fenced[p.Name] == 0 || st.Fenced[p.Name] != p.access()) {
+				want = nil // until the port's classifiers are in place (pvlan.go)
 			}
 			have := st.PortVLANs[p.Name]
 			var del []int

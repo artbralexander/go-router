@@ -292,8 +292,10 @@ limits the BPDUs a port sends per second. The guards work in modes `rstp`, `mst`
 `rapid-pvst`, not in the kernel's `stp`. In `rapid-pvst` and `mst`, root and loop guard act
 per VLAN or instance.
 
-There is no automatic recovery from `*ERR_DISABLED`: remove the switch, then `shutdown` and
-`no shutdown`, or pull the cable.
+BPDU guard takes the port's link down (`*ERR_DISABLED`). Remove the switch, then bring the port
+back with `shutdown` and `no shutdown` or `clear errdisable interface IF`, or let
+`errdisable recovery cause bpduguard` do it after a time
+([switching.md](switching.md#err-disabled-ports)).
 
 ### Looking at it
 
@@ -394,7 +396,9 @@ description, capabilities (router, plus bridge on switch ports) and the first IP
 address. Neighbors are shown with `show lldp neighbors [detail|IFACE]`; `show lldp` shows
 timers and counters. LLDP runs on Ethernet interfaces except loopback, `sw0`, `bgN`,
 `vlanN` and `poN` (a bond's member ports speak LLDP). Interoperability is tested with
-`lldpd` in [lab/l2](../lab/l2).
+`lldpd` in [lab/l2](../lab/l2). On ports with a
+[voice VLAN](switching.md#voice-vlan), telephones get their VLAN through LLDP-MED. CDP and
+UDLD are in [switching.md](switching.md).
 
 ## Port security
 
@@ -422,9 +426,10 @@ interface eth1
 Addresses are learned from the first frames, up to the maximum, and never age; a port
 that loses its link forgets its learned addresses (the configured ones stay), and so does
 `clear port-security all|dynamic [interface IF]`, which also brings an err-disabled port
-back up. An err-disabled port stays down when its device is recreated or something else
-sets it up. IOS recovers err-disabled ports with `shutdown`/`no shutdown` or `errdisable
-recovery`; here only `clear port-security` does. A change to the port security lines
+back up. So do `clear errdisable interface IF`, `shutdown` and `no shutdown`, and
+`errdisable recovery cause psecure-violation` after a time
+([switching.md](switching.md#err-disabled-ports)). An err-disabled port stays
+down when its device is recreated or something else sets it up. A change to the port security lines
 reloads the table, so every port learns its addresses again.
 
 How it works: the table `bridge bgprouter_portsec` (hook bridge prerouting, priority -300,
@@ -504,6 +509,6 @@ bridge-group port filter the frames entering the port, bridged or not, in table
 
 ## Not implemented
 
-VTP, 802.1X,
-sticky and aging secure addresses, per-VLAN port security limits, `errdisable recovery`,
-storm control, QinQ and private VLANs other than `switchport protected`.
+VTP, 802.1X, sticky and aging secure addresses, per-VLAN port security limits and QinQ. Port
+mirroring, storm control, private VLANs, CDP, UDLD and voice VLANs are in
+[switching.md](switching.md).
