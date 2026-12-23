@@ -759,10 +759,12 @@ func TestViewCaptureExport(t *testing.T) {
 			ctx = context.WithValue(ctx, hostedKey{}, h)
 		}
 		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/diag/capture", bytes.NewReader(body)).WithContext(ctx))
+		req := httptest.NewRequest("POST", "/api/diag/capture", bytes.NewReader(body)).WithContext(ctx)
+		req.Header.Set("X-Requested-With", "bgprouter")
+		mux.ServeHTTP(w, req)
 		return w
 	}
-	if w := post(newHostedCLI(g.r, "olga", 15, "OPS")); w.Code != http.StatusForbidden {
+	if w := post(newHostedCLI(g.r, "olga", 15, "OPS")); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "writes no files") {
 		t.Errorf("restricted session: %d %s", w.Code, w.Body)
 	}
 	if w := post(nil); w.Code == http.StatusForbidden { // no such capture, but not refused for the role
