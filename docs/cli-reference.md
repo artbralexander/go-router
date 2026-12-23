@@ -138,7 +138,7 @@ from the `linux` shell:
 | `show udld neighbors` | Neighbors of every port |
 | `udld reset` | Bring the ports up again that UDLD shut down |
 | `show monitor` | Port mirroring sessions: sources, destinations, why one is down ([switching.md](switching.md#port-mirroring)) |
-| `show monitor detail` | With the copied and failed frames of each destination |
+| `show monitor detail` | With the copied and failed frames of each destination, and what else arrived there and was dropped |
 | `show monitor session <1-66>`, `show monitor session <1-66> detail` | One session |
 | `show monitor session all`, `show monitor session all detail` | All sessions |
 | `show monitor session local`, `show monitor session local detail` | Local sessions |

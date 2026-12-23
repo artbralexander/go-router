@@ -16,7 +16,7 @@ pass=0
 failed=0
 ok() { echo "  PASS $1"; pass=$((pass + 1)); }
 bad() { echo "  FAIL $1"; failed=$((failed + 1)); }
-check() { name=$1; shift; if "$@" >/tmp/check.out 2>&1; then ok "$name"; else bad "$name"; sed 's/^/       /' /tmp/check.out | tail -8; fi; }
+check() { name=$1; shift; if "$@" >/tmp/check.out 2>&1; then ok "$name"; else bad "$name"; sed 's/^/       /' /tmp/check.out | tail -30; fi; }
 check_not() { name=$1; shift; if "$@" >/dev/null 2>&1; then bad "$name"; else ok "$name"; fi; }
 wait_for() {
 	secs=$1 name=$2; shift 2
@@ -25,7 +25,7 @@ wait_for() {
 		if "$@" >/tmp/check.out 2>&1; then ok "$name"; return 0; fi
 		sleep 1; i=$((i + 1))
 	done
-	bad "$name"; sed 's/^/       /' /tmp/check.out | tail -8
+	bad "$name"; sed 's/^/       /' /tmp/check.out | tail -30
 	return 1
 }
 r1() { bgprouter cli -c "$1"; }
@@ -139,8 +139,8 @@ X
 bgprouter -config /tmp/r1.conf >/tmp/r1.log 2>&1 &
 r1pid=$!
 ip netns exec sw2 bgprouter -config /tmp/r2.conf >/tmp/r2.log 2>&1 &
-wait_for 30 "r1 runs" has r1 "show version" bgprouter
-wait_for 30 "r2 runs" has r2 "show version" bgprouter
+wait_for 30 "r1 runs" has r1 "show version" bgprouter || { tail -20 /tmp/r1.log; exit 2; }
+wait_for 30 "r2 runs" has r2 "show version" bgprouter || { tail -20 /tmp/r2.log; exit 2; }
 
 ping4() { ip netns exec "$1" ping -c1 -W1 "$2"; }
 noping() { ! ping4 "$@"; }
@@ -208,7 +208,7 @@ ip netns exec ha ping -c5 -i0.2 10.1.2.2 >/dev/null
 sleep 3
 check "the analyzer has each echo request and reply once" sh -c "[ $(count /tmp/an.pcap 'icmp.type==8') = 5 ] && [ $(count /tmp/an.pcap 'icmp.type==0') = 5 ]"
 probe an send eth0 ff:ff:ff:ff:ff:ff from-an
-check "what the analyzer sends is dropped" has r1 "show monitor session 1 detail" "Copies to m1: [1-9]"
+check "what the analyzer sends is dropped" has r1 "show monitor session 1 detail" "Dropped on m1 : [1-9]"
 conf r1 "no monitor session 1" "monitor session 2 source interface t1 tx" "monitor session 2 filter vlan 102" "monitor session 2 destination interface m1 encapsulation replicate"
 wait_for 5 "session 2 is up" has r1 "show monitor session 2" "Operation : up"
 probe hc1 send eth0 ff:ff:ff:ff:ff:ff mir-c1; probe hi1 send eth0 ff:ff:ff:ff:ff:ff mir-i1
@@ -224,15 +224,14 @@ conf r1 "no monitor session 3"
 
 echo "== ERSPAN =="
 for t in 2 3; do
-	h=; [ $t = 3 ] && h=" header-type 3"
-	conf r1 "monitor session 4 type erspan-source" " source interface e1" $h " no shutdown" " destination" "  erspan-id 101" "  ip address 10.1.3.2" "  origin ip address 10.1.3.1" "  ip ttl 33" "  ip dscp 8"
+	conf r1 "monitor session 4 type erspan-source" " source interface e1" " no shutdown" " destination" "  erspan-id 101" "  ip address 10.1.3.2" "  origin ip address 10.1.3.1" "  ip ttl 33" "  ip dscp 8"
 	[ $t = 3 ] && conf r1 "monitor session 4 type erspan-source" " header-type 3"
 	wait_for 5 "type $t: the session is up" has r1 "show monitor session 4" "Operation : up"
 	capture co /tmp/er$t.pcap 5 proto gre
 	ip netns exec ha ping -c5 -i0.2 10.1.2.2 >/dev/null
 	sleep 3
 	check "type $t: tshark finds 5 requests and 5 replies inside, ID 101" sh -c "[ $(count /tmp/er$t.pcap 'erspan.spanid==101 && icmp.type==8') = 5 ] && [ $(count /tmp/er$t.pcap 'erspan.spanid==101 && icmp.type==0') = 5 ]"
-	check "type $t: version, TTL and DSCP" sh -c "tshark -r /tmp/er$t.pcap -T fields -e erspan.version -e ip.ttl -e ip.dsfield.dscp 2>/dev/null | head -1 | grep -Eq '^$((t - 1))[[:space:]]33,[0-9]+[[:space:]]8,'"
+	check "type $t: version, TTL and DSCP" sh -c "tshark -r /tmp/er$t.pcap -Y icmp -T fields -e erspan.version -e ip.ttl -e ip.dsfield.dscp 2>/dev/null | head -1 | tee /dev/stderr | grep -Eq '^$((t - 1))[[:space:]]33,[0-9]+[[:space:]]8,'"
 done
 capture co /tmp/big.pcap 5
 ip netns exec ha ping -c2 -i0.2 -s 1472 10.1.2.2 >/dev/null
@@ -296,8 +295,11 @@ check "tshark: checksum good, no malformed TLV" sh -c "tshark -r /tmp/cdp.pcap -
 conf r1 "interface t1" " switchport trunk native vlan 9"
 wait_for 10 "a native VLAN mismatch is logged" grep -q "CDP: the ends of the link disagree.*native VLAN" /tmp/r1.log
 conf r1 "interface t1" " no switchport trunk native vlan"
+ip netns exec lp timeout 4 tcpdump -Uni eth0 -w /tmp/bye.pcap ether dst 01:00:0c:cc:cc:cc >/dev/null 2>&1 &
+sleep 1
 conf r1 "interface x1" " no cdp enable"
-wait_for 5 "no cdp enable says goodbye" sh -c "! ip netns exec lp lldpcli -u /tmp/lp.sock show neighbors protocol cdpv2 | grep -q 'SysName: *r1'"
+sleep 4
+check "no cdp enable says goodbye (holdtime 0)" sh -c "tshark -r /tmp/bye.pcap -Y cdp -T fields -e cdp.deviceid -e cdp.ttl 2>/dev/null | tee /dev/stderr | grep -Eq '^r1[[:space:]]+0$'"
 
 echo "== voice VLAN =="
 check "a telephone asks and gets VLAN 20 at once" sh -c "ip netns exec ph python3 $LAB/probe.py phone eth0 | tee /dev/stderr | grep -qx 'voice 20'"
@@ -309,8 +311,8 @@ ip -n ph link set eth0.20 up
 wait_for 10 "tagged traffic of the telephone reaches VLAN 20" ping4 ph 10.20.0.1
 conf r1 "lldp run"
 ip netns exec ph lldpd -M 3 -u /tmp/ph.sock >/dev/null 2>&1
-wait_for 40 "LLDP-MED: lldpd learns the voice policy" sh -c "ip netns exec ph lldpcli -u /tmp/ph.sock show neighbors details | tee /tmp/med.out | grep -A8 -i 'LLDP-MED' | grep -q 'VLAN id: *20'"
-check "... with priority 5 and DSCP 46" sh -c "grep -Eqi 'Layer 2 Priority: *(Voice|5)' /tmp/med.out && grep -q 'DSCP Value: *46' /tmp/med.out"
+wait_for 40 "LLDP-MED: lldpd learns the voice policy" sh -c "ip netns exec ph lldpcli -u /tmp/ph.sock show neighbors details | tee /tmp/med.out | grep -A20 'LLDP-MED' | grep -Eq 'VLAN( id)?: *20' || { cat /tmp/med.out; exit 1; }"
+check "... with priority 5 and DSCP 46" sh -c "grep -Eqi '(Priority|PCP): *(Voice|5)' /tmp/med.out && grep -q 'DSCP Value: *46' /tmp/med.out"
 check "r1 knows the endpoint's class" has r1 "show lldp neighbors detail" "Device type: Class III"
 
 echo "== UDLD =="

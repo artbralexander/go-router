@@ -99,6 +99,9 @@ func (e *cdpEngine) configure(c *Config, now time.Time) {
 		}
 		if p.up { // names, VLANs and timers may have changed
 			p.next = now
+			for _, n := range p.nbrs {
+				n.warned = e.mismatch(name, p, n)
+			}
 		}
 	}
 }

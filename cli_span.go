@@ -140,6 +140,9 @@ func (c *cliCtx) showMonitor(match func(*MonitorStatus) bool, detail bool) error
 		if detail {
 			for _, x := range s.Copies {
 				line("Copies to "+x.Destination, fmt.Sprintf("%d frames, %d bytes, %d failed", x.Packets, x.Bytes, x.Failed))
+				if x.Refused > 0 {
+					line("Dropped on "+x.Destination, fmt.Sprintf("%d frames that are not copies", x.Refused))
+				}
 			}
 		}
 		fmt.Fprintln(w)

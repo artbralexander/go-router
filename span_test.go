@@ -208,8 +208,8 @@ func TestMonitorCopies(t *testing.T) {
 	if st[3].Up || st[3].Reason != "administratively down" {
 		t.Errorf("session 4: %+v", st[3])
 	}
-	want := "ip link add name span3 type erspan seq key 101 local 192.0.2.1 remote 192.0.2.9 dev mgmt erspan_ver 1 erspan 0 ttl 64 tos 32 nopmtudisc ignore-df"
-	if !slices.Contains(ipc.calls, want) || !slices.Contains(ipc.calls, "ip link set dev span3 alias bgprouter:span addrgenmode none mtu 132 up") {
+	want := "ip link add name span3 type erspan seq key 101 local 192.0.2.1 remote 192.0.2.9 dev mgmt erspan_ver 1 ttl 64 tos 32 nopmtudisc ignore-df"
+	if !slices.Contains(ipc.calls, want) || !slices.Contains(ipc.calls, "ip link set dev span3 alias bgprouter:span mtu 132 up") {
 		t.Errorf("commands:\n%s", strings.Join(ipc.calls, "\n"))
 	}
 }

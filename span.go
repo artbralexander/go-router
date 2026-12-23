@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/netip"
 	"regexp"
@@ -472,7 +471,7 @@ func spanERSPANDevice(s MonitorSession) spanTunnel {
 		}
 		a = append(a, "erspan_ver", "2", "erspan_dir", dir, "erspan_hwid", "0")
 	} else {
-		a = append(a, "erspan_ver", "1", "erspan", "0")
+		a = append(a, "erspan_ver", "1") // index 0: iproute2 refuses to be told so
 	}
 	if s.Type == spanERSource {
 		a = append(a, "ttl", strconv.Itoa(orInt(e.TTL, 255)), "tos", strconv.Itoa(e.DSCP<<2), "nopmtudisc", "ignore-df")
@@ -672,17 +671,18 @@ func (e *spanEngine) sync(check bool) error {
 		}
 	}
 	e.dst = dst
-	for _, i := range []int{spDstIn, spDstOut} {
-		maps.Copy(e.portErr, e.progs[i].sync(e.be, on[i], check))
-	}
-	errs = append(errs, e.tables[2].sync(e.be, vlans), e.tables[1].sync(e.be, slots), e.tables[0].sync(e.be, src))
-	for _, i := range []int{spRX, spTX} {
+	attach := func(i int) {
 		for name, err := range e.progs[i].sync(e.be, on[i], check) {
-			if e.portErr[name] == nil {
+			if e.portErr[name] == nil { // why the device is missing says more
 				e.portErr[name] = err
 			}
 		}
 	}
+	attach(spDstIn)
+	attach(spDstOut)
+	errs = append(errs, e.tables[2].sync(e.be, vlans), e.tables[1].sync(e.be, slots), e.tables[0].sync(e.be, src))
+	attach(spRX)
+	attach(spTX)
 	err := errors.Join(errs...)
 	e.err = ""
 	if err != nil {
@@ -698,7 +698,10 @@ func (t spanTunnel) create(run l2Runner) error {
 	if out, err := run(append([]string{"ip", "link", "add", "name", t.Name}, t.Args...)...); err != nil {
 		return fmt.Errorf("%s: %w: %s", t.Name, err, out)
 	}
-	if out, err := run("ip", "link", "set", "dev", t.Name, "alias", spanAlias, "addrgenmode", "none", "mtu", strconv.Itoa(t.MTU), "up"); err != nil {
+	// before the MTU: under 1280 the kernel takes IPv6 off the device, and then refuses
+	// this. A kernel without IPv6 refuses it as well, and does not need it.
+	_, _ = run("ip", "link", "set", "dev", t.Name, "addrgenmode", "none")
+	if out, err := run("ip", "link", "set", "dev", t.Name, "alias", spanAlias, "mtu", strconv.Itoa(t.MTU), "up"); err != nil {
 		_, _ = run("ip", "link", "delete", "dev", t.Name)
 		return fmt.Errorf("%s: %w: %s", t.Name, err, out)
 	}
@@ -756,7 +759,8 @@ type MonitorCount struct {
 	Destination string `json:"destination"`
 	Packets     uint64 `json:"packets"`
 	Bytes       uint64 `json:"bytes"`
-	Failed      uint64 `json:"failed"` // copies the destination did not take
+	Failed      uint64 `json:"failed"`            // copies the destination did not take
+	Refused     uint64 `json:"refused,omitempty"` // other frames at the destination, dropped
 }
 
 func (e *spanEngine) status() []MonitorStatus {
@@ -795,6 +799,11 @@ func (e *spanEngine) status() []MonitorStatus {
 			if e.be != nil {
 				if v := e.be.Get(smStats, ne32(uint32(i+1))); len(v) == 24 {
 					n.Packets, n.Bytes, n.Failed = binary.NativeEndian.Uint64(v), binary.NativeEndian.Uint64(v[8:]), binary.NativeEndian.Uint64(v[16:])
+				}
+			}
+			if e.be != nil {
+				if v := e.be.Get(smDst, ne32(uint32(e.be.Index(sl.Dev)))); len(v) == 16 {
+					n.Refused = binary.NativeEndian.Uint64(v[8:])
 				}
 			}
 			st.Copies = append(st.Copies, n)
