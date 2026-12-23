@@ -150,6 +150,14 @@ is set. An uplink MTU of 1540 avoids both, if the provider supports it.
   drops what does not come from the AFTR in use. For `tunnel destination dhcp`, UDP port
   546 is accepted on the uplink.
 
+## An uplink without prefix delegation
+
+A mobile network often gives nothing but a /64 in router advertisements. `ipv6 address
+autoconfig` on the tunnel source is then enough, without `ipv6 dhcp client pd`: the router
+takes its address and default route from the advertisements. This works for the source of
+a tunnel in one of these two modes, when no other interface has a DHCP client. On any other
+interface `ipv6 address autoconfig` needs a DHCP client next to it.
+
 ## Several uplinks and VRFs
 
 - With [multi-WAN](multi-wan.md), use the tunnel as the IPv4 uplink. The IPv6 packets leave by the

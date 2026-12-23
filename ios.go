@@ -2243,6 +2243,9 @@ func (b *iosB) finish() error {
 	if err := b.finishDNS(); err != nil {
 		return err
 	}
+	if c.WAN == nil && len(b.pdLAN) == 0 {
+		c.WAN = accessRAClient(c, b.autocfg) // v6access.go
+	}
 	if w := c.WAN; w != nil {
 		v := b.autocfg[w.Interface]
 		w.AcceptRA = &v

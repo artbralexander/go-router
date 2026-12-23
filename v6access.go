@@ -73,6 +73,18 @@ func accessUplinkName(c *Config, source string) string {
 	return source
 }
 
+// accessRAClient is the WAN client of an uplink that has only "ipv6 address autoconfig",
+// such as a mobile network's. Other interfaces with that line alone stay as they were
+// before these tunnels existed: the line does nothing without a DHCP client.
+func accessRAClient(c *Config, autocfg map[string]bool) *WANConfig {
+	for _, ic := range c.Interfaces {
+		if g := ic.GRE; g != nil && (g.Mode == modeCLAT || g.Mode == modeDSLite) && autocfg[g.Source] {
+			return &WANConfig{Interface: g.Source, Mode: "none"}
+		}
+	}
+	return nil
+}
+
 // validateAccess checks a tunnel of these modes; validateGRE has checked the name.
 func (g *GREConfig) validateAccess(c *Config, ic InterfaceConf) error {
 	words := g.mode().words

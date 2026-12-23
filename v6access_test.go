@@ -72,6 +72,28 @@ func TestAccessConfigRoundTrip(t *testing.T) {
 	}
 }
 
+// An uplink with nothing but router advertisements is a WAN client; the same line on
+// another interface stays without effect, as before.
+func TestAccessAutoconfUplink(t *testing.T) {
+	const lines = "router-id 192.0.2.1\ninterface eth0\n ipv6 address autoconfig\n!\n"
+	if c := mustIOS(t, lines); c.WAN != nil {
+		t.Fatalf("WAN client without a tunnel: %+v", c.WAN)
+	}
+	for _, tun := range []string{
+		"interface Tunnel1\n ip address 192.0.0.1 255.255.255.255\n tunnel mode nat64 clat\n tunnel source eth0\n tunnel clat source autoconfig\n",
+		"interface Tunnel1\n tunnel mode ds-lite\n tunnel source eth0\n tunnel destination dhcp\n",
+	} {
+		c := mustIOS(t, lines+tun)
+		if w := c.WAN; w == nil || w.Interface != "eth0" || w.Mode != "none" || w.AcceptRA == nil || !*w.AcceptRA || w.DHCPv6PD {
+			t.Fatalf("WAN client %+v", c.WAN)
+		}
+		text := renderIOS(c)
+		if !strings.Contains(text, " ipv6 address autoconfig\n") || renderIOS(mustIOS(t, text)) != text {
+			t.Errorf("does not round trip:\n%s", text)
+		}
+	}
+}
+
 func TestAccessValidation(t *testing.T) {
 	base := "router-id 192.0.2.1\ninterface eth0\n ipv6 address 2001:db8:7::2/64\n!\ninterface Tunnel1\n tunnel source eth0\n"
 	for lines, want := range map[string]string{

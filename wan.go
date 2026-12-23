@@ -61,8 +61,8 @@ func (w *WANConfig) validate() error {
 		if err := w.validateDHCPClient(); err != nil {
 			return err
 		}
-		if !w.DHCPv6PD || w.Address != "" || w.Gateway != "" || w.Hostname != "" {
-			return fmt.Errorf("mode none requires dhcpv6_pd and takes no address, gateway or hostname")
+		if !w.DHCPv6PD && (w.AcceptRA == nil || !*w.AcceptRA) || w.Address != "" || w.Gateway != "" || w.Hostname != "" {
+			return fmt.Errorf("mode none requires dhcpv6_pd or accept_ra and takes no address, gateway or hostname")
 		}
 	case "pppoe":
 		if w.pppParent == "" || !w.DHCPv6PD || w.Address != "" || w.Gateway != "" || w.Hostname != "" {

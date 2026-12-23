@@ -6,7 +6,7 @@ export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/../.." || exit 1
 docker build -q -t bgplab-v4overv6 lab/v4overv6 >/dev/null || { echo "cannot build bgplab-v4overv6"; exit 2; }
 rc=0
-for s in ${*:-clat dslite}; do
+for s in ${*:-clat dslite vrf}; do
   docker run --rm --privileged --network none --sysctl net.ipv6.conf.all.disable_ipv6=0 -v "$PWD/lab:/lab:ro" \
     bgplab-v4overv6 bash /lab/v4overv6/$s.sh || rc=1
 done
