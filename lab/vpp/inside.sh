@@ -412,6 +412,27 @@ wait_for 30 "OSPFv3 route in the kernel (link-local next hop)" sh -c 'ip -6 rout
 wait_for 30 "bgprouter wrote the OSPFv3 route to VPP" sh -c "$V show ip6 fib 2001:db8:99::1/128 | grep -q 'fe80::.*host-veth2'"
 wait_for 30 "IPv6 VRF static route in VPP table 1001" sh -c "$V show ip6 fib table 1001 2001:db8:97::/64 | grep -q '2001:db8:94::10 host-veth4'"
 
+echo "== RIP through the mirrors =="
+# networks that nothing but the protocol under test should bring: its distance beats OSPF,
+# which announces them as external routes
+for dm in ripd ripngd; do
+  ip netns exec peer /usr/lib/frr/$dm -d -N peer -i /run/peer/$dm.pid --vty_socket /run/peer -z /run/peer/zserv.api 2>/dev/null
+done
+ip netns exec peer sh -c 'ip link add dvrip type dummy; ip link set dvrip up; ip addr add 198.51.100.1/24 dev dvrip; ip -6 addr add 2001:db8:5100::1/64 dev dvrip nodad'
+i=0; until vtysh --vty_socket /run/peer -c "configure terminal" -c "router rip" -c "version 2" -c "network 10.91.2.0/24" -c "network dvrip" -c "exit" \
+  -c "router ripng" -c "network eth0" -c "network dvrip" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
+bgprouter cli -c "configure terminal" -c "router rip" -c "version 2" -c "network 10.0.0.0" -c "distance 80" \
+  -c "ipv6 router rip HOME" -c "distance 80" -c "interface vpp2" -c "ipv6 rip HOME enable" -c "interface vpp1" -c "ipv6 rip HOME enable" -c "end" >/dev/null 2>&1
+wait_for 60 "RIP: route from FRR in the kernel (multicast punted to Linux)" sh -c 'ip route show 198.51.100.0/24 | grep -qE "via 10.91.2.10 dev vpp2 proto (rip|189)"'
+wait_for 30 "RIP: bgprouter wrote the route to VPP" sh -c "$V show ip fib 198.51.100.0/24 | grep -q '10.91.2.10 host-veth2'"
+wait_for 60 "RIP: FRR learned vpp1's network" sh -c 'vtysh --vty_socket /run/peer -c "show ip rip" | grep -qE "10.91.1.0/24 +10.91.2.1"'
+wait_for 60 "RIPng: route from FRR in the kernel (ff02::9 punted to Linux)" sh -c 'ip -6 route show 2001:db8:5100::/64 | grep -qE "via fe80::.* dev vpp2 proto (rip|ripng|1[0-9][0-9])"'
+wait_for 30 "RIPng: bgprouter wrote the route to VPP" sh -c "$V show ip6 fib 2001:db8:5100::/64 | grep -q 'fe80::.*host-veth2'"
+check "RIP: host1 reaches the prefix through VPP" ip netns exec host1 ping -c 3 -i 0.2 -W 2 198.51.100.1
+bgprouter cli -c "configure terminal" -c "no router rip" -c "no ipv6 router rip HOME" -c "end" >/dev/null 2>&1
+ip netns exec peer ip link del dvrip
+wait_for 20 "RIP removed: the route is gone from VPP" sh -c "! $V show ip fib 198.51.100.0/24 | grep -q '^198.51.100.0/24'"
+
 echo "== Forwarding in VPP =="
 DIAG=diag
 # Linux answers ARP for a local address on every interface, so the kernel's side of

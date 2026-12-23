@@ -339,6 +339,8 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/ospf/clear":            {Sum: "Restart OSPFv2 or its adjacencies", Query: "what!=process_or_neighbor neighbor vrf", Out: json.RawMessage{}},
 	"GET /api/ospf":                   {Sum: "OSPFv2", Query: "vrf", Out: OSPFStatus{}},
 	"GET /api/ospf6":                  {Sum: "OSPFv3", Query: "vrf", Out: OSPF6Status{}},
+	"GET /api/rip":                    {Sum: "RIP", Query: "vrf", Out: RIPStatus{}},
+	"GET /api/ripng":                  {Sum: "RIPng", Query: "vrf", Out: RIPStatus{}},
 	"GET /api/isis":                   {Sum: "IS-IS", Query: "vrf", Out: ISISStatus{}},
 	"GET /api/bfd":                    {Sum: "BFD sessions", Out: BFDStatus{}},
 	"GET /api/pim":                    {Sum: "PIM and multicast routes", Out: PIMStatus{}},
