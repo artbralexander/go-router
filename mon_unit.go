@@ -282,7 +282,7 @@ func (m *MainRIB) selectedCount() int {
 }
 
 // registerMonitoringAPI adds GET /api/snmp, /api/flow and /api/metrics.
-func (r *Router) registerMonitoringAPI(mux *http.ServeMux) {
+func (r *Router) registerMonitoringAPI(mux *apiMux) {
 	js := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		enc := json.NewEncoder(w)

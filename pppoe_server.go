@@ -594,7 +594,7 @@ func pppdAlive(pid int) bool {
 	return err == nil && strings.TrimSpace(string(b)) == "pppd"
 }
 
-func (r *Router) registerPPPServerAPI(mux *http.ServeMux) {
+func (r *Router) registerPPPServerAPI(mux *apiMux) {
 	js := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)

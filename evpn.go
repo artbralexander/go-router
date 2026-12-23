@@ -23,6 +23,10 @@ import (
 type EVPNConfig struct {
 	VTEP string        `json:"vtep_ip"`
 	VNIs []EVPNVNIConf `json:"vnis"`
+	// Multihoming (evpn_mh_config.go)
+	Segments     []EVPNSegment `json:"ethernet_segments,omitempty"`
+	DelayRestore *int          `json:"es_delay_restore,omitempty"`
+	MACHold      *int          `json:"es_mac_holdtime,omitempty"`
 }
 
 type EVPNVNIConf struct {
@@ -51,25 +55,33 @@ type evpnDataplane interface {
 }
 
 type evpnVNI struct {
-	vni       uint32
-	rd        routeDist
-	importRT  map[uint64]bool
-	exportRT  []uint64
-	bridge    string
-	vxlan     string
-	ports     []string
-	vxIdx     int
-	brIdx     int
-	local     map[string]nlri // MAC -> advertised type-2 route
-	remoteMAC map[string]netip.Addr
-	floods    map[netip.Addr]int
+	vni      uint32
+	rd       routeDist
+	importRT map[uint64]bool
+	exportRT []uint64
+	bridge   string
+	vxlan    string
+	ports    []string
+	vxIdx    int
+	brIdx    int
+	local    map[string]*evpnLocal         // MAC -> this VTEP's own type-2 route
+	routes   map[string]map[nlri]*evpnProg // MAC -> type-2 routes of other VTEPs
+	fdb      map[string]evpnFDB            // MAC -> what is in the dataplane for it
+	moves    map[string]*evpnMoves
+	floods   map[netip.Addr]int
 }
 
+// evpnProg is what a received route asks for.
 type evpnProg struct {
 	vni  uint32
 	kind uint8
 	mac  string
 	vtep netip.Addr
+	// type 2
+	esi    esiID  // the Ethernet segment the MAC is on
+	seq    uint32 // MAC mobility
+	sticky bool
+	proxy  bool // the VTEP has the MAC from another VTEP of the segment
 }
 
 type evpnEvent struct {
@@ -87,7 +99,9 @@ type EVPN struct {
 	mu    sync.Mutex
 	vnis  map[uint32]*evpnVNI
 	progs map[nlri]evpnProg
-	macRf map[evpnProg]int
+	mh    *evpnMH // Ethernet segments (evpn_mh.go)
+	id    netip.Addr
+	now   func() time.Time
 
 	qmu   sync.Mutex
 	queue []evpnEvent
@@ -100,13 +114,14 @@ func newEVPN(cfg *EVPNConfig, b *BGP, routerID netip.Addr, dp evpnDataplane) (*E
 		return nil, fmt.Errorf("evpn.vtep_ip must be an IPv4 address, got %q", cfg.VTEP)
 	}
 	e := &EVPN{cfg: cfg, bgp: b, dp: dp, vtep: vtep, log: slog.With("proto", "evpn"),
-		vnis: map[uint32]*evpnVNI{}, progs: map[nlri]evpnProg{}, macRf: map[evpnProg]int{}, qsig: make(chan struct{}, 1)}
+		vnis: map[uint32]*evpnVNI{}, progs: map[nlri]evpnProg{}, qsig: make(chan struct{}, 1), id: routerID, now: time.Now}
+	e.mh = newEVPNMH(e)
 	for _, vc := range cfg.VNIs {
 		if vc.VNI == 0 || vc.VNI > 0xffffff {
 			return nil, fmt.Errorf("evpn: bad vni %d", vc.VNI)
 		}
 		v := &evpnVNI{vni: vc.VNI, rd: rdIP(routerID, uint16(vc.VNI)), importRT: map[uint64]bool{},
-			bridge: vc.Bridge, vxlan: vc.VXLAN, local: map[string]nlri{}, remoteMAC: map[string]netip.Addr{}, floods: map[netip.Addr]int{}}
+			bridge: vc.Bridge, vxlan: vc.VXLAN, local: map[string]*evpnLocal{}, routes: map[string]map[nlri]*evpnProg{}, fdb: map[string]evpnFDB{}, moves: map[string]*evpnMoves{}, floods: map[netip.Addr]int{}}
 		if v.bridge == "" {
 			v.bridge = fmt.Sprintf("br%d", vc.VNI)
 		}
@@ -176,7 +191,9 @@ func (e *EVPN) Run(ctx context.Context) error {
 		e.log.Info("vni up", "vni", v.vni, "rd", v.rd, "bridge", v.bridge, "vxlan", v.vxlan, "ports", v.ports)
 		e.bgp.SetLocal(e.imetNLRI(v), e.attrs(v, true), nil)
 	}
+	e.mh.start()
 	e.mu.Unlock()
+	defer watchLinks(e.mh.linkEvent)()
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	e.pollLocal()
@@ -186,6 +203,10 @@ func (e *EVPN) Run(ctx context.Context) error {
 			return nil
 		case <-tick.C:
 			e.pollLocal()
+		case <-e.mh.wake:
+			e.mu.Lock()
+			e.mh.run()
+			e.mu.Unlock()
 		case <-e.qsig:
 			e.qmu.Lock()
 			q := e.queue
@@ -195,6 +216,7 @@ func (e *EVPN) Run(ctx context.Context) error {
 			for _, ev := range q {
 				e.process(ev)
 			}
+			e.mh.run()
 			e.mu.Unlock()
 		}
 	}
@@ -220,42 +242,6 @@ func (e *EVPN) attrs(v *evpnVNI, imet bool) *pathAttrs {
 		a.PMSI = pmsiIngressReplication(v.vni, e.vtep)
 	}
 	return a
-}
-
-// pollLocal advertises MACs learned on local bridge ports and withdraws aged ones.
-func (e *EVPN) pollLocal() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for _, v := range e.sortedVNIs() {
-		macs, err := e.dp.LocalMACs(v)
-		if err != nil {
-			e.log.Warn("fdb read", "vni", v.vni, "err", err)
-			continue
-		}
-		seen := map[string]bool{}
-		for _, m := range macs {
-			k := m.String()
-			if _, remote := v.remoteMAC[k]; remote {
-				continue
-			}
-			seen[k] = true
-			if _, ok := v.local[k]; ok {
-				continue
-			}
-			r := &evpnRoute{Type: evpnMACIP, RD: v.rd, MAC: m, Labels: []uint32{v.vni}}
-			n, extra := r.nlri()
-			v.local[k] = n
-			e.log.Info("local mac learned", "vni", v.vni, "mac", k)
-			e.bgp.SetLocal(n, e.attrs(v, false), extra)
-		}
-		for k, n := range v.local {
-			if !seen[k] {
-				delete(v.local, k)
-				e.log.Info("local mac aged out", "vni", v.vni, "mac", k)
-				e.bgp.RemoveLocal(n)
-			}
-		}
-	}
 }
 
 // resolve decides what (if anything) a remote EVPN route should program.
@@ -300,27 +286,45 @@ func (e *EVPN) resolve(n nlri, best *bgpPath) *evpnProg {
 	p := &evpnProg{vni: vni, kind: r.Type, vtep: vtep}
 	if r.Type == evpnMACIP {
 		p.mac = r.MAC.String()
+		p.esi = r.ESI
+		p.seq, p.sticky = mobilityFromEC(best.Attrs.ExtCommunities)
+		p.proxy = proxyFromEC(best.Attrs.ExtCommunities)
 	}
 	return p
 }
 
 func (e *EVPN) process(ev evpnEvent) {
+	remote := ev.best != nil && ev.best.src != nil
+	if t := ev.n.EVPN; len(t) > 0 && (t[0] == evpnEthAD || t[0] == evpnES) {
+		if !remote {
+			ev.best = nil
+		}
+		e.mh.route(ev.n, ev.best)
+		return
+	}
 	var want *evpnProg
-	if ev.best != nil && ev.best.src != nil {
+	if remote {
 		want = e.resolve(ev.n, ev.best)
 	}
 	old, had := e.progs[ev.n]
-	if had && (want == nil || *want != old) {
-		e.unprogram(old)
+	if had == (want != nil) && (!had || *want == old) {
+		return
+	}
+	if want != nil {
+		e.progs[ev.n] = *want
+	} else {
 		delete(e.progs, ev.n)
 	}
-	if want != nil && (!had || *want != old) {
-		e.program(*want)
-		e.progs[ev.n] = *want
+	// a changed MAC route is one step, so that the MAC is never without an entry
+	if had && (want == nil || old.kind != evpnMACIP || want.vni != old.vni) {
+		e.unprogram(ev.n, old)
+	}
+	if want != nil {
+		e.program(ev.n, *want)
 	}
 }
 
-func (e *EVPN) program(p evpnProg) {
+func (e *EVPN) program(n nlri, p evpnProg) {
 	v := e.vnis[p.vni]
 	switch p.kind {
 	case evpnIMET:
@@ -332,19 +336,11 @@ func (e *EVPN) program(p evpnProg) {
 			}
 		}
 	case evpnMACIP:
-		e.macRf[p]++
-		if e.macRf[p] == 1 {
-			mac, _ := net.ParseMAC(p.mac)
-			v.remoteMAC[p.mac] = p.vtep
-			e.log.Info("remote mac installed", "vni", p.vni, "mac", p.mac, "vtep", p.vtep)
-			if err := e.dp.AddRemoteMAC(v, mac, p.vtep); err != nil {
-				e.log.Warn("fdb add", "err", err)
-			}
-		}
+		e.macRoute(v, n, p.mac, &p)
 	}
 }
 
-func (e *EVPN) unprogram(p evpnProg) {
+func (e *EVPN) unprogram(n nlri, p evpnProg) {
 	v := e.vnis[p.vni]
 	switch p.kind {
 	case evpnIMET:
@@ -357,18 +353,7 @@ func (e *EVPN) unprogram(p evpnProg) {
 			}
 		}
 	case evpnMACIP:
-		e.macRf[p]--
-		if e.macRf[p] <= 0 {
-			delete(e.macRf, p)
-			if v.remoteMAC[p.mac] == p.vtep {
-				delete(v.remoteMAC, p.mac)
-			}
-			mac, _ := net.ParseMAC(p.mac)
-			e.log.Info("remote mac removed", "vni", p.vni, "mac", p.mac, "vtep", p.vtep)
-			if err := e.dp.DelRemoteMAC(v, mac, p.vtep); err != nil {
-				e.log.Warn("fdb del", "err", err)
-			}
-		}
+		e.macRoute(v, n, p.mac, nil)
 	}
 }
 
@@ -403,8 +388,13 @@ func (e *EVPN) Status() []EVPNVNIStatus {
 			st.LocalMACs = append(st.LocalMACs, m)
 		}
 		sort.Strings(st.LocalMACs)
-		for m, vt := range v.remoteMAC {
-			st.RemoteMACs[m] = vt.String()
+		for m, f := range v.fdb {
+			switch f.kind {
+			case fdbVTEP:
+				st.RemoteMACs[m] = f.vtep.String()
+			case fdbGroup:
+				st.RemoteMACs[m] = f.esi.String()
+			}
 		}
 		for vt := range v.floods {
 			st.RemoteVTEPs = append(st.RemoteVTEPs, vt.String())
@@ -413,4 +403,45 @@ func (e *EVPN) Status() []EVPNVNIStatus {
 		out = append(out, st)
 	}
 	return out
+}
+
+// evpnKeep lists the VNIs whose devices stay when the EVPN unit stops for the
+// configuration next: those still configured, unless EVPN moves between VPP and the
+// kernel (evpnChangesDP).
+func evpnKeep(inVPP bool, next *Config) (keep []uint32) {
+	if next == nil || next.EVPN == nil || next.BGP == nil {
+		return nil
+	}
+	if evpnChangesDP(inVPP, next) {
+		return nil
+	}
+	for _, v := range next.EVPN.VNIs {
+		keep = append(keep, v.VNI)
+	}
+	return keep
+}
+
+// evpnChangesDP reports whether EVPN changes dataplane with the configuration next. The
+// kernel's devices must go then: VPP's interface in Linux has the bridge's name.
+func evpnChangesDP(inVPP bool, next *Config) bool {
+	if next == nil || next.EVPN == nil || next.BGP == nil {
+		return false
+	}
+	on, _ := vppEVPN(next)
+	return on != inVPP
+}
+
+// releaseBridges gives the names of the VNIs' bridges to VPP.
+func (e *EVPN) releaseBridges() {
+	d, ok := e.dp.(interface{ ReleaseBridge(*evpnVNI) error })
+	if !ok {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, v := range e.sortedVNIs() {
+		if err := d.ReleaseBridge(v); err != nil {
+			e.log.Warn("evpn moves to VPP", "vni", v.vni, "err", err)
+		}
+	}
 }

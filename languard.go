@@ -776,7 +776,7 @@ func (r *Router) lanGuardUnit() *unit {
 	return u
 }
 
-func registerLANGuardAPI(mux *http.ServeMux) {
+func registerLANGuardAPI(mux *apiMux) {
 	mux.HandleFunc("GET /api/lan-guard", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(lanGuardRT.status())

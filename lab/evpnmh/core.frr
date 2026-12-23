@@ -1,0 +1,33 @@
+frr defaults datacenter
+hostname core
+interface eth1
+ ip address 10.100.1.1/30
+interface eth2
+ ip address 10.100.2.1/30
+interface eth3
+ ip address 10.100.3.1/30
+interface eth4
+ ip address 10.100.4.1/30
+router bgp 65100
+ bgp router-id 10.0.0.100
+ no bgp ebgp-requires-policy
+ no bgp default ipv4-unicast
+ neighbor LEAF peer-group
+ neighbor LEAF timers 3 9
+ neighbor LEAF timers connect 2
+ neighbor LEAF advertisement-interval 0
+ neighbor 10.100.1.2 remote-as 65001
+ neighbor 10.100.1.2 peer-group LEAF
+ neighbor 10.100.2.2 remote-as 65002
+ neighbor 10.100.2.2 peer-group LEAF
+ neighbor 10.100.3.2 remote-as 65003
+ neighbor 10.100.3.2 peer-group LEAF
+ neighbor 10.100.4.2 remote-as 65004
+ neighbor 10.100.4.2 peer-group LEAF
+ address-family ipv4 unicast
+  neighbor LEAF activate
+ exit-address-family
+ address-family l2vpn evpn
+  neighbor LEAF activate
+  neighbor LEAF attribute-unchanged next-hop
+ exit-address-family

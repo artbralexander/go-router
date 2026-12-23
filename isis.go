@@ -463,8 +463,9 @@ func (s *ISIS) watchIfaces() {
 }
 
 func (s *ISIS) Run(ctx context.Context) error {
-	s.ctx = ctx
 	s.mu.Lock()
+	s.ctx = ctx
+	s.pending = nil // a change before this has queued every interface, and they open below
 	for i, ic := range s.cfg.Interfaces {
 		if _, err := s.openCircuit(ctx, ic, byte(i+1)); err != nil {
 			s.log.Warn("interface not ready, will retry", "if", ifLabel(ic.Name, ic.Address), "err", err)

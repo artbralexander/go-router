@@ -26,6 +26,7 @@ netlink).
 |---|---|---|
 | 3: inclusive multicast (IMET) | Per local VNI, with a PMSI tunnel attribute (ingress replication) | Flood entry `00:00:00:00:00:00 dst VTEP` on the VXLAN device |
 | 2: MAC/IP advertisement | Per MAC learned on a local bridge port | FDB entry `MAC dst VTEP` on the VXLAN device |
+| 1: Ethernet auto-discovery, 4: Ethernet segment | Per Ethernet segment ([evpn-multihoming.md](evpn-multihoming.md)) | Next hop groups toward the segment's VTEPs, designated forwarder election |
 | 5: IP prefix | Per VRF route, when the VRF has a `vni` | Route in the VRF over the L3VNI ([vrf-vpn.md](vrf-vpn.md)) |
 
 A received route is used only if one of its route targets is in the VNI's import list.
@@ -33,9 +34,20 @@ A received route is used only if one of its route targets is in the VNI's import
 ## How local MACs are learned
 
 Every 2 seconds the router reads the bridge FDB. MACs learned on access ports are
-advertised as type-2 routes, and withdrawn when the kernel ages them out. A MAC that is
-already known from a remote type-2 route is never advertised as local, so it cannot flap
-between VTEPs.
+advertised as type-2 routes, and withdrawn when the kernel ages them out.
+
+## MAC moves
+
+A host that moves to another VTEP (a virtual machine, a laptop) sends its frames there.
+That VTEP learns the MAC on an access port although a remote route exists, and advertises
+it with the MAC mobility community and a sequence number one higher (RFC 7432 section
+15). The old VTEP sees the higher number and withdraws its own route. With equal numbers
+the lower VTEP address wins, so all VTEPs agree. `show bgp l2vpn evpn` shows the number
+as `MM:N`. A route marked *sticky* (a static MAC of another VTEP) is never overridden.
+
+**Duplicate addresses.** If a MAC moves to this VTEP more than 5 times in 180 seconds,
+two hosts use one address or there is a loop. The router logs `duplicate mac` and leaves
+the MAC where the other VTEP says it is for 180 seconds; after that it may move again.
 
 ## With the VPP dataplane
 
@@ -63,3 +75,6 @@ bridge fdb show dev vxlan10100    ! kernel view
 - type-2 MAC exchange in both directions;
 - ping between `host1` (a netns behind the Go router) and `host2` (a netns behind FRR);
 - no MAC flapping.
+
+[lab/evpnmh/verify.sh](../lab/evpnmh/verify.sh) covers Ethernet segments
+([evpn-multihoming.md](evpn-multihoming.md#lab)).

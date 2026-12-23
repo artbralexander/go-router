@@ -13,7 +13,7 @@ import (
 func showRig(t *testing.T, o *OSPF) (*cliCtx, *strings.Builder, *httptest.Server) {
 	r := &Router{ospf: o}
 	r.vrfIGPOf("red").ospf = o
-	mux := http.NewServeMux()
+	mux := newAPIMux()
 	r.registerOSPFShowAPI(mux)
 	mux.HandleFunc("/api/ospf", func(w http.ResponseWriter, req *http.Request) { dnsJSON(w, o.Status()) })
 	mux.HandleFunc("/api/system", func(w http.ResponseWriter, _ *http.Request) { dnsJSON(w, map[string]any{"RouterID": "2.2.2.2"}) })

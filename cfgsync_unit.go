@@ -304,7 +304,7 @@ func cfgSyncSections(cfg *CfgSyncConfig, here, there *csHello, e *cfgSync) []Cfg
 
 // registerCfgSyncAPI registers /api/redundancy/config-sync. It is outside the API read
 // lock, because push and pull change configurations.
-func (r *Router) registerCfgSyncAPI(mux *http.ServeMux) {
+func (r *Router) registerCfgSyncAPI(mux *apiMux) {
 	js := func(w http.ResponseWriter, code int, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(code)
@@ -376,7 +376,9 @@ func (r *Router) registerCfgSyncAPI(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/redundancy/config-sync/push", act(false))
 	mux.HandleFunc("POST /api/redundancy/config-sync/pull", act(true))
 	mux.HandleFunc("POST /api/redundancy/config-sync/clear", func(w http.ResponseWriter, _ *http.Request) {
-		cfgMgr(r.cfgPath).syncStore().forget()
+		st := cfgMgr(r.cfgPath).syncStore()
+		st.forget()
+		st.flush(2 * time.Second) // "ok" means that a restart keeps the new identity
 		if e := r.haState().cfgSyncEngine(); e != nil {
 			e.mu.Lock()
 			e.peer, e.refused, e.unread = nil, "", map[string]csRefusal{}

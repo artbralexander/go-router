@@ -254,7 +254,7 @@ func clearNHRP(name string) int {
 	return n
 }
 
-func (r *Router) registerNHRP(mux *http.ServeMux) {
+func (r *Router) registerNHRP(mux *apiMux) {
 	mux.HandleFunc("GET /api/nhrp", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(nhrpStatuses(r.config()))

@@ -139,6 +139,14 @@ func wireParsers() map[string]func([]byte) {
 		},
 		"vrrp2": func(b []byte) { decodeVRRP4v2(b, 7) },
 		"bfd":   func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
+		"rtr": func(b []byte) { // rpki_rtr.go
+			if p, err := readRTR(bytes.NewReader(b)); err == nil {
+				s := rtrState{aspa: aspaTable{100: {5}}}
+				s.changeASPA(p)
+				s.change(p)
+				parseRTRError(p)
+			}
+		},
 		"bgp update":         func(b []byte) { decodeUpdateAP(b, true, nil) },
 		"kernel route event": func(b []byte) { parseKernelEvent(rtmDelRoute, b) },
 		"kernel link event":  func(b []byte) { parseKernelEvent(rtmNewLink, b) },

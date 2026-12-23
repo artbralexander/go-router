@@ -1,0 +1,33 @@
+frr defaults datacenter
+hostname vb
+evpn mh startup-delay 8
+evpn mh mac-holdtime 60
+evpn mh neigh-holdtime 60
+interface lo
+ ip address 10.0.0.2/32
+interface eth0
+ ip address 10.100.2.2/30
+ evpn mh uplink
+interface bond1
+ evpn mh es-id 1
+ evpn mh es-sys-mac 44:38:39:ff:ff:01
+ evpn mh es-df-pref 100
+router bgp 65002
+ bgp router-id 10.0.0.2
+ no bgp ebgp-requires-policy
+ no bgp default ipv4-unicast
+ neighbor 10.100.2.1 remote-as 65100
+ neighbor 10.100.2.1 timers 3 9
+ neighbor 10.100.2.1 timers connect 2
+ address-family ipv4 unicast
+  neighbor 10.100.2.1 activate
+  network 10.0.0.2/32
+ exit-address-family
+ address-family l2vpn evpn
+  neighbor 10.100.2.1 activate
+  advertise-all-vni
+  vni 10100
+   route-target import 65000:10100
+   route-target export 65000:10100
+  exit-vni
+ exit-address-family

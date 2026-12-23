@@ -38,3 +38,33 @@ button.del{border:0;background:none;color:var(--bad);padding:.2rem .4rem}
 #toast{position:fixed;right:1rem;bottom:1rem;background:var(--fg);color:var(--bg);padding:.6rem 1rem;border-radius:8px;z-index:5}
 button:disabled{opacity:.45;cursor:not-allowed}
 .readonly table.edit,.readonly form input,.readonly form select{pointer-events:none;opacity:.7}
+/* history graphs (history.js); colors checked for color blindness and contrast on both cards */
+:root{--s1:#257de0;--s2:#f47230}
+@media (prefers-color-scheme:dark){:root{--s1:#338ced;--s2:#e76624}}
+.hist-filter{display:flex;flex-wrap:wrap;gap:.3rem .9rem}
+.hist-filter[hidden],.hist-filter label[hidden]{display:none}
+.hist-filter label{margin:0;flex:0 1 12rem;min-width:8rem}
+#hist-note{margin:.7rem 0;min-height:1.4em}
+#hist-charts.loading{opacity:.6}
+.card.hist{position:relative;margin:0}
+#hist-charts{margin-bottom:1rem}
+.hist-head{display:flex;flex-wrap:wrap;gap:0 .8rem;align-items:baseline}
+.hist-head h2{margin-bottom:.2rem;overflow-wrap:anywhere}
+.hist-legend{display:flex;flex-wrap:wrap;gap:.1rem 1.2rem;font-size:13px;font-variant-numeric:tabular-nums;margin-bottom:.4rem}
+.key{display:inline-block;width:14px;height:0;border-top:3px solid;border-radius:2px;margin-right:.4rem;vertical-align:middle}
+.key.s1{border-color:var(--s1)}.key.s2{border-color:var(--s2)}
+.hist svg{display:block;max-width:100%;touch-action:pan-y;border-radius:4px}
+.h-line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.h-line.s1{stroke:var(--s1)}.h-line.s2{stroke:var(--s2)}
+.h-band{opacity:.22}.h-band.s1,.h-dot.s1{fill:var(--s1)}.h-band.s2,.h-dot.s2{fill:var(--s2)}
+.h-grid{stroke:var(--line)}.h-axis{stroke:var(--muted);opacity:.6}
+.h-text{fill:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+.h-gap{fill:var(--bg)}
+.h-up{fill:var(--ok)}.h-down{fill:var(--bad)}.h-part{fill:var(--warn)}
+.h-event{stroke-dasharray:3 3;stroke:var(--muted)}
+.h-event.down{stroke:var(--bad)}.h-event.up{stroke:var(--ok)}
+.h-mark.down{fill:var(--bad)}.h-mark.up{fill:var(--ok)}.h-mark.note{fill:var(--muted)}
+.h-hair{stroke:var(--fg);opacity:.5}
+.hist-tip{position:absolute;z-index:1;pointer-events:none;max-width:16rem;padding:.4rem .6rem;border:1px solid var(--line);border-radius:6px;background:var(--card);box-shadow:0 2px 8px #0003;font-size:12px}
+.hist-table{max-height:16rem;overflow:auto}
+details summary{cursor:pointer;font-size:12px;margin-top:.3rem}

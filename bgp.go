@@ -24,7 +24,8 @@ type BGP struct {
 	bmp         *bmpStream
 	flowChanged chan struct{}
 	roas        roaTable
-	rpki        *rpkiMgr // caches (bgp_rpki_multi.go); set by Run
+	aspas       aspaTable // ASPA records in use (aspa.go); guarded by mu like roas
+	rpki        *rpkiMgr  // caches (bgp_rpki_multi.go); set by Run
 	mdns        atomic.Pointer[mdnsRelay]
 	lis         bgpListener // this instance's listening socket (bgp_listen.go)
 
@@ -784,6 +785,7 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 	}
 	s.localAddr = conn.LocalAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
 	s.remoteAddr = conn.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
+	s.offSource = !outbound && p.otherSource(s.localAddr)
 	if zone := s.localAddr.Zone(); zone != "" {
 		s.local4, s.local6, s.ifindex = localAddrsOn(zone) // the same address may be on other links
 		s.local6LL = s.localAddr.WithZone("")
@@ -844,6 +846,12 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 	} else if err != nil && !errors.Is(err, errCollision) {
 		p.bgp.log.Debug("connection closed", "peer", p.name(), "err", err)
 	}
+	p.mu.Lock()
+	s.gone = true
+	p.mu.Unlock()
+	if s.replaced.Load() {
+		return // no flap: its successor is waiting
+	}
 	// Reconnect at once only after losing an established session: a peer that
 	// keeps rejecting our OPEN must be retried at the connect-retry interval.
 	if !wasEst {
@@ -859,14 +867,49 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 	}
 }
 
+// otherSource reports that a is not the address the neighbor's update-source gives. Such a
+// connection is accepted all the same: the neighbor may know this router only by that
+// address. But a neighbor that calls two of our addresses, and a VRF that takes a
+// connection to an address of the default table, must not end up with the wrong one.
+func (p *Peer) otherSource(a netip.Addr) bool {
+	if p.unnum != nil || p.cfg.overlay() {
+		return false
+	}
+	want, err := sourceAddr(p.cfg.LocalAddress, p.addr)
+	return err == nil && want.IsValid() && want.WithZone("") != a.WithZone("")
+}
+
 var errCollision = errors.New("connection collision")
 
-// resolveCollision implements RFC 4271 6.8 when s has received an OPEN.
+// resolveCollision implements RFC 4271 6.8 when s has received an OPEN. A connection the
+// neighbor made to another of our addresses than its update-source gives way to one with
+// the right addresses, whichever came first (offSource).
 func (p *Peer) resolveCollision(s *session) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if o := p.est; o != nil && o.offSource && !s.offSource {
+		o.replaced.Store(true)
+		p.mu.Unlock()
+		p.bgp.log.Info("session replaced by one with the update-source address", "peer", p.name(),
+			"old", o.localAddr, "new", s.localAddr)
+		o.abort(notif(6, 7))
+		p.mu.Lock()
+		// Its routes go first: the new session must not find, or lose, any of them.
+		for end := time.Now().Add(10 * time.Second); !o.gone && time.Now().Before(end); {
+			p.mu.Unlock()
+			time.Sleep(10 * time.Millisecond)
+			p.mu.Lock()
+		}
+	}
 	for o := range p.sessions {
 		if o == s {
+			continue
+		}
+		if o.state == "OpenConfirm" && o.offSource != s.offSource {
+			if s.offSource {
+				return errCollision
+			}
+			go o.abort(notif(6, 7))
 			continue
 		}
 		switch o.state {
@@ -899,6 +942,8 @@ var bgpMaxQueue = 256 << 20
 type session struct {
 	bmp            *bmpPeer
 	rovIn          map[rovKey]rovRoute
+	leaks          map[pathKey]adjInRoute // refused as route leaks by the OTC attribute (bgp_role.go)
+	leakLog        time.Time
 	bfdFailed      atomic.Bool
 	extNH          bool // IPv4 routes may carry IPv6 next hops (RFC 8950)
 	mdns           bool
@@ -910,6 +955,9 @@ type session struct {
 	outbound       bool
 	localAddr      netip.Addr
 	remoteAddr     netip.Addr // with its zone when link-local
+	offSource      bool       // the neighbor called another address than its update-source
+	replaced       atomic.Bool
+	gone           bool       // its routes are withdrawn; guarded by peer.mu
 	local4         netip.Addr // our IPv4 address on the interface toward the peer
 	local6         netip.Addr // our global IPv6 address on that interface
 	local6LL       netip.Addr // our link-local IPv6 address on that interface
@@ -1085,6 +1133,7 @@ func (s *session) run() error {
 		b.grOpen(open, s.peer.families)
 		b.llgrOpen(open, s.peer.families) // bgp_llgr.go
 	}
+	open.Roles = roleCapability(s.peer.role()) // bgp_role.go
 	sentOpen := encodeOpen(open)
 	if err := s.write(sentOpen); err != nil {
 		return err
@@ -1115,6 +1164,9 @@ func (s *session) run() error {
 	}
 	if !openASOK(b.cfg, s.peer.cfg.RemoteAS, o.ASN) || s.peer.localAS != 0 && o.ASN == s.peer.localAS {
 		return s.fail(notif(2, 2)) // Bad Peer AS
+	}
+	if err := s.checkRole(o); err != nil { // bgp_role.go
+		return s.fail(err)
 	}
 	if s.peer.cfg.RemoteAS == 0 {
 		s.peer.learnedAS.Store(o.ASN)

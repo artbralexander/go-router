@@ -334,7 +334,7 @@ API: `GET /api/redundancy/config-sync`, `GET /api/redundancy/config-sync/diff?se
 | `logging` | no | `logging`, `service timestamps` |
 | `management` | no | Lines, banners, login protection, `ip ssh` without its listen addresses and VRFs |
 | `mdns` | no | mDNS service lists |
-| `monitoring` | no | SNMP, flow export, sFlow, alerts |
+| `monitoring` | no | SNMP, flow export, sFlow, alerts, history |
 | `static-routes` | no | `ip route`, `ipv6 route` |
 | `time` | no | NTP, time zone |
 | `tracking` | no | `ip sla`, `track` |
