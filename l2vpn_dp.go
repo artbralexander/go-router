@@ -63,6 +63,12 @@ type l2PWPlan struct {
 	// Tx: the encapsulation; Up false removes it so frames are dropped.
 	Up bool
 	Tx pwTxValue
+	// A device of an EVPN instance (evpn_mpls.go): what it is for, the segment's label
+	// under RxLabel, and the encapsulation of frames from each local segment
+	EV    evPort
+	EVI   uint32
+	RxESI uint32
+	ESITx map[uint32]pwTxValue
 }
 
 type l2BridgePlan struct {
@@ -91,7 +97,7 @@ func l2BridgeName(id int) string { return fmt.Sprintf("l2bd%d", id) }
 // l2vpnDeviceRE matches the internal devices of L2VPN: the two ends of a
 // pseudowire's veth pair, a bridge domain's bridge, and the hidden outer end of a
 // pw-ether interface.
-var l2vpnDeviceRE = regexp.MustCompile(`^(l2pw[0-9]+[io]|l2bd[0-9]+|pw-ether[0-9]+o)$`)
+var l2vpnDeviceRE = regexp.MustCompile(`^(l2pw[0-9]+[io]|l2e[vbts][0-9]+[io]|l2bd[0-9]+|pw-ether[0-9]+o)$`)
 
 // isL2VPNDevice reports whether name is one of the L2VPN dataplane's own devices.
 // They are internal, like a VRF's devices: never listed as interfaces, so never

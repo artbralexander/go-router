@@ -208,7 +208,7 @@ func (i *evpnIRB) advertiseSVIs() {
 			continue // the next poll
 		}
 		for _, a := range p.Addrs {
-			n, extra := (&evpnRoute{Type: evpnMACIP, RD: v.rd, MAC: mac, IP: a.Addr(), Labels: []uint32{v.vni}}).nlri()
+			n, extra := (&evpnRoute{Type: evpnMACIP, RD: v.rd, MAC: mac, IP: a.Addr(), Labels: []uint32{v.labelField()}}).nlri()
 			at := e.attrs(v, false)
 			if p.DefGW {
 				at.ExtCommunities = append(at.ExtCommunities, macMobilityEC(0, true), defaultGatewayEC)

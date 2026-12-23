@@ -52,6 +52,8 @@ type BGP struct {
 	redist    map[netip.Prefix]Route
 	// onEVPN is called (with mu held) whenever the best path of an EVPN route changes.
 	onEVPN func(n nlri, best *bgpPath)
+	// onEVPNMPLS is the same for the instance over MPLS (evpn_mpls.go).
+	onEVPNMPLS func(n nlri, best *bgpPath)
 	// onVPLS is called (with mu held) whenever the best path of a VPLS route changes.
 	onVPLS func(n nlri, best *bgpPath)
 	// pol is the compiled routing policy (route-maps, prefix-lists, community lists).

@@ -973,6 +973,9 @@ func (b *BGP) recompute(n nlri) {
 		if b.onEVPN != nil {
 			b.onEVPN(n, best)
 		}
+		if b.onEVPNMPLS != nil {
+			b.onEVPNMPLS(n, best)
+		}
 		if b.onVPN != nil && leaksToVRFs(n) {
 			b.onVPN(n, best)
 		}
@@ -1803,7 +1806,7 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 	}
 	if n.Fam == famEVPN {
 		if er, err := evpnFromKey(n.EVPN, x.extra); err == nil && len(er.Labels) > 0 {
-			r.Labels = strconv.FormatUint(uint64(er.Labels[0]), 10)
+			r.Labels = strconv.FormatUint(uint64(evpnLabelShown(er.Labels[0], x.Attrs.ExtCommunities)), 10)
 		}
 	}
 	return r

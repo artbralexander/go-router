@@ -60,6 +60,8 @@ type evpnFDB struct {
 	vtep netip.Addr
 	esi  esiID
 	port string
+	// MPLS: the label of the route
+	label uint32
 }
 
 // MAC moves: a MAC that moved here this often within the window stays where the other
@@ -320,7 +322,7 @@ func (e *EVPN) selectMAC(v *evpnVNI, mac string) {
 			want = e.mh.segmentFDB(v, mac, best)
 		}
 	case best != nil:
-		want = evpnFDB{kind: fdbVTEP, vtep: best.vtep}
+		want = evpnFDB{kind: fdbVTEP, vtep: best.vtep, label: best.label}
 	}
 	e.setFDB(v, mac, want)
 	if l = v.local[mac]; l != nil {
@@ -331,7 +333,7 @@ func (e *EVPN) selectMAC(v *evpnVNI, mac string) {
 
 func (e *EVPN) advertiseMAC(v *evpnVNI, mac string, l *evpnLocal) {
 	m, _ := net.ParseMAC(mac)
-	n, extra := (&evpnRoute{Type: evpnMACIP, RD: v.rd, ESI: l.esi, MAC: m, Labels: []uint32{v.vni}}).nlri()
+	n, extra := (&evpnRoute{Type: evpnMACIP, RD: v.rd, ESI: l.esi, MAC: m, Labels: []uint32{v.labelField()}}).nlri()
 	a := e.attrs(v, false)
 	if l.seq > 0 {
 		a.ExtCommunities = append(a.ExtCommunities, macMobilityEC(l.seq, false))
@@ -358,6 +360,10 @@ func (e *EVPN) setFDB(v *evpnVNI, mac string, want evpnFDB) {
 		return
 	}
 	m, _ := net.ParseMAC(mac)
+	if e.mpls != nil {
+		e.mpls.setFDB(v, mac, m, have, want)
+		return
+	}
 	mh := e.mh.dp
 	// An entry of the same kind is replaced; another kind is a different entry.
 	switch {

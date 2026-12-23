@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -181,6 +182,15 @@ type mhSegPlan struct {
 	Pref    uint16
 	Wait    int
 	Access  map[uint32]string // VNI -> access port (the port-channel or a subinterface of it)
+	Tags    map[uint32]uint32 // MPLS: instance -> Ethernet tag of the modulo election
+}
+
+// tag is the number the modulo election takes for a VNI.
+func (s *mhSegPlan) tag(vni uint32) uint32 {
+	if t, ok := s.Tags[vni]; ok {
+		return t
+	}
+	return vni
 }
 
 // mhPlan is the multihoming part of a configuration.
@@ -201,6 +211,17 @@ type mhIdle struct {
 }
 
 func planMH(c *Config) mhPlan {
+	p := planSegments(c)
+	if c.EVPN != nil && len(c.EVPN.Instances) > 0 { // those of EVPN over MPLS (evpn_mpls_config.go)
+		mpls := planMHMPLS(c)
+		p.Segs = slices.DeleteFunc(p.Segs, func(s mhSegPlan) bool {
+			return slices.ContainsFunc(mpls.Segs, func(m mhSegPlan) bool { return m.ESI == s.ESI })
+		})
+	}
+	return p
+}
+
+func planSegments(c *Config) mhPlan {
 	p := mhPlan{Delay: mhDelayDefault, Hold: mhHoldDefault, Aging: 300}
 	if c.EVPN == nil {
 		return p
@@ -235,7 +256,7 @@ func planMH(c *Config) mhPlan {
 			continue // validateMH refused it
 		}
 		sp := mhSegPlan{ID: s.ID, ESI: esi, Port: name, LACPMAC: s.lacpMAC(), Alg: dfAlgPref,
-			Pref: uint16(intOr(s.DFPref, dfPrefDefault)), Wait: intOr(s.DFWait, mhWaitDefault), Access: map[uint32]string{}}
+			Pref: uint16(intOr(s.DFPref, dfPrefDefault)), Wait: intOr(s.DFWait, mhWaitDefault), Access: map[uint32]string{}, Tags: map[uint32]uint32{}}
 		if s.DFAlgorithm == "modulo" {
 			sp.Alg = dfAlgModulo
 		}
@@ -269,6 +290,7 @@ func planMH(c *Config) mhPlan {
 var (
 	mhProcStart = time.Now()
 	mhLinks     mhLinkState
+	mhLinksMPLS mhLinkState // of the instances over MPLS
 )
 
 type mhLinkState struct {
@@ -280,11 +302,23 @@ type mhLinkState struct {
 
 // mhHeld are the member links the layer 2 unit must leave down.
 func mhHeld(c *Config) map[string]bool {
-	mhLinks.Lock()
-	defer mhLinks.Unlock()
-	if mhLinks.set {
+	out := mhLinks.heldFor(c, planMH)
+	if c.EVPN != nil && len(c.EVPN.Instances) > 0 {
+		if m := mhLinksMPLS.heldFor(c, planMHMPLS); out == nil {
+			out = m
+		} else {
+			maps.Copy(out, m)
+		}
+	}
+	return out
+}
+
+func (l *mhLinkState) heldFor(c *Config, plan func(*Config) mhPlan) map[string]bool {
+	l.Lock()
+	defer l.Unlock()
+	if l.set {
 		out := map[string]bool{}
-		for n := range mhLinks.held {
+		for n := range l.held {
 			out[n] = true
 		}
 		return out
@@ -292,7 +326,7 @@ func mhHeld(c *Config) map[string]bool {
 	if !c.hasSegments() {
 		return nil
 	}
-	p := planMH(c)
+	p := plan(c)
 	if time.Since(mhProcStart) >= time.Duration(p.Delay)*time.Second {
 		return nil
 	}

@@ -254,7 +254,7 @@ func (e *EVPN) advertiseHost(v *evpnVNI, a netip.Addr, h *evpnHost) {
 	l := v.local[h.mac]
 	p := e.irb.vni(v)
 	mac, _ := net.ParseMAC(h.mac)
-	r := &evpnRoute{Type: evpnMACIP, RD: v.rd, ESI: l.esi, MAC: mac, IP: a, Labels: []uint32{v.vni}}
+	r := &evpnRoute{Type: evpnMACIP, RD: v.rd, ESI: l.esi, MAC: mac, IP: a, Labels: []uint32{v.labelField()}}
 	at := e.attrs(v, false)
 	if p.L3VNI != 0 && p.subnet(a) {
 		r.Labels = append(r.Labels, p.L3VNI)

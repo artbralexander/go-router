@@ -70,12 +70,25 @@ type mhRoute struct {
 	vni    uint32 // type 1 per VNI; 0 for the one per segment
 	df     dfCandidate
 	single bool // single-active
+	// MPLS: the VNIs that import a route per VNI, and its label. In a route per segment
+	// the label is the one that keeps broadcasts of the segment off it (split horizon)
+	vnis  []uint32
+	label uint32
+}
+
+// uses are the VNIs a route per VNI is for.
+func (r *mhRoute) uses() []uint32 {
+	if r.vnis != nil {
+		return r.vnis
+	}
+	return []uint32{r.vni}
 }
 
 // mhGroup is the VTEPs behind a segment, for one VNI.
 type mhGroup struct {
 	id     uint32
 	vteps  []netip.Addr
+	labels []uint32 // MPLS: of each VTEP's route per VNI
 	single bool
 	set    bool // in the dataplane
 }
@@ -207,7 +220,9 @@ func (m *evpnMH) stopAdverts() {
 
 func (m *evpnMH) stop() {
 	for k, g := range m.groups {
-		if g.set {
+		if m.e.mpls != nil {
+			m.e.mpls.delGroup(g.id)
+		} else if g.set {
 			m.e.warn("next hop group", m.dp.DelGroup(g.id))
 		}
 		delete(m.groups, k)
@@ -266,7 +281,7 @@ func (m *evpnMH) segmentFDB(v *evpnVNI, mac string, r *evpnProg) evpnFDB {
 	g := m.groups[mhKey{r.esi, v.vni}]
 	switch {
 	case g.single && slices.Contains(g.vteps, r.vtep):
-		return evpnFDB{kind: fdbVTEP, vtep: r.vtep} // only the active VTEP forwards
+		return evpnFDB{kind: fdbVTEP, vtep: r.vtep, label: r.label} // only the active VTEP forwards
 	case !g.set:
 		return evpnFDB{kind: fdbVTEP, vtep: pickVTEP(mac, g.vteps)}
 	}
@@ -353,10 +368,19 @@ func (e *EVPN) resolveES(n nlri, best *bgpPath) (mhRoute, bool) {
 				out.single = c&esiSingleAct != 0
 			}
 		}
+		if e.mpls != nil {
+			out.label = esiLabelFromEC(a.ExtCommunities)
+		}
 		for _, v := range e.vnis {
 			if imports(v) {
 				return out, true
 			}
+		}
+	case e.mpls != nil:
+		out.vnis, out.label = e.mpls.importers(a.ExtCommunities), fieldLabel(r.label())
+		if len(out.vnis) > 0 && mplsEncap(a.ExtCommunities) {
+			out.vni = out.vnis[0]
+			return out, true
 		}
 	default:
 		if v := e.vnis[r.label()]; v != nil && imports(v) {
@@ -589,11 +613,13 @@ func (m *evpnMH) settle(esi esiID) {
 			perES[r.vtep] = true
 			single = single || r.single
 		default:
-			k := mhKey{esi, r.vni}
-			if perVNI[k] == nil {
-				perVNI[k] = map[netip.Addr]bool{}
+			for _, vni := range r.uses() {
+				k := mhKey{esi, vni}
+				if perVNI[k] == nil {
+					perVNI[k] = map[netip.Addr]bool{}
+				}
+				perVNI[k][r.vtep] = true
 			}
-			perVNI[k][r.vtep] = true
 		}
 	}
 	for _, v := range m.e.sortedVNIs() {
@@ -620,10 +646,19 @@ func (m *evpnMH) setGroup(v *evpnVNI, k mhKey, vteps []netip.Addr, single bool) 
 		g = &mhGroup{id: m.nextID}
 		m.groups[k] = g
 	}
-	if !slices.Equal(g.vteps, vteps) || g.single != single {
-		m.e.log.Info("vteps of an ethernet segment", "vni", k.vni, "esi", k.esi, "vteps", vteps)
-		g.vteps, g.single = vteps, single
-		if len(vteps) > 0 && m.dp != nil && !m.noGroups {
+	var labels []uint32
+	if m.e.mpls != nil {
+		labels = m.e.mpls.aliasLabels(v, k, vteps)
+	}
+	if !slices.Equal(g.vteps, vteps) || g.single != single || !slices.Equal(g.labels, labels) {
+		if !slices.Equal(g.vteps, vteps) {
+			m.e.log.Info("vteps of an ethernet segment", "vni", k.vni, "esi", k.esi, "vteps", vteps)
+		}
+		g.vteps, g.single, g.labels = vteps, single, labels
+		if m.e.mpls != nil {
+			m.e.mpls.setGroup(g.id, v, vteps, labels)
+			g.set = true
+		} else if len(vteps) > 0 && m.dp != nil && !m.noGroups {
 			err := m.dp.SetGroup(g.id, vteps)
 			if err != nil && !g.set {
 				m.noGroups = true
@@ -643,7 +678,9 @@ func (m *evpnMH) setGroup(v *evpnVNI, k mhKey, vteps []netip.Addr, single bool) 
 		}
 	}
 	if len(vteps) == 0 { // no MAC uses it any more
-		if g.set {
+		if m.e.mpls != nil {
+			m.e.mpls.delGroup(g.id)
+		} else if g.set {
 			m.e.warn("next hop group", m.dp.DelGroup(g.id))
 		}
 		delete(m.groups, k)
@@ -686,7 +723,7 @@ func (m *evpnMH) elect() (changed bool) {
 			case len(cands) == 0 && now.Before(s.waitEnd):
 				d.Why = "waiting to hear of other VTEPs (df-election wait-time)"
 			default:
-				w, rule := electDF(all, vni)
+				w, rule := electDF(all, s.tag(vni))
 				d = mhDF{w.Addr == m.e.vtep, w.Addr, rule}
 			}
 			if old := s.df[vni]; old != d {
@@ -719,6 +756,10 @@ func (m *evpnMH) setLearning(v *evpnVNI) {
 // syncFilter gives the dataplane the filters and the VTEPs to tell apart.
 func (m *evpnMH) syncFilter() {
 	if m.dp == nil {
+		return
+	}
+	if m.e.mpls != nil {
+		m.e.mpls.syncFilter()
 		return
 	}
 	for _, v := range m.e.sortedVNIs() {
@@ -786,14 +827,14 @@ func (m *evpnMH) adverts(s *mhSeg) (out []mhAdvert) {
 	e := m.e
 	add := func(r *evpnRoute, ecs []uint64) {
 		n, extra := r.nlri()
-		out = append(out, mhAdvert{n, extra, &pathAttrs{Origin: originIGP, NextHop: e.vtep, ExtCommunities: append(ecs, encapVXLAN())}})
+		out = append(out, mhAdvert{n, extra, &pathAttrs{Origin: originIGP, NextHop: e.vtep, ExtCommunities: append(ecs, e.encapEC()...)}})
 	}
 	var rts []uint64
 	for _, v := range e.sortedVNIs() {
 		if s.Access[v.vni] == "" {
 			continue
 		}
-		add(&evpnRoute{Type: evpnEthAD, RD: v.rd, ESI: s.ESI, Labels: []uint32{v.vni}}, slices.Clone(v.exportRT))
+		add(&evpnRoute{Type: evpnEthAD, RD: v.rd, ESI: s.ESI, Labels: []uint32{v.labelField()}}, slices.Clone(v.exportRT))
 		for _, rt := range v.exportRT {
 			if !slices.Contains(rts, rt) {
 				rts = append(rts, rt)
@@ -803,7 +844,7 @@ func (m *evpnMH) adverts(s *mhSeg) (out []mhAdvert) {
 	for i := uint16(1); len(rts) > 0; i++ {
 		c := rts[:min(len(rts), mhRTsPerAD)]
 		rts = rts[len(c):]
-		add(&evpnRoute{Type: evpnEthAD, RD: rdIP(e.id, i), ESI: s.ESI, EthTag: ethTagES}, append(slices.Clone(c), esiLabelEC(false)))
+		add(&evpnRoute{Type: evpnEthAD, RD: rdIP(e.id, i), ESI: s.ESI, EthTag: ethTagES}, append(slices.Clone(c), esiLabelEC(false)|m.e.esiLabel(s.ESI)))
 	}
 	ecs := []uint64{esImportRT(s.ESI)}
 	if s.Alg != dfAlgModulo {

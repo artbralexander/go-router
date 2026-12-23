@@ -624,7 +624,7 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	add(&unit{name: "evpn", class: classProtocol, deps: []string{"bgp", "vpp"},
 		spec: func(c *Config) any {
-			if c.EVPN == nil || c.BGP == nil {
+			if !c.vxlanEVPN() || c.BGP == nil {
 				return nil
 			}
 			return struct {
@@ -689,7 +689,7 @@ func (r *Router) units(old, target *Config) []*unit {
 				if !inVPP && evpnChangesDP(inVPP, r.target) {
 					e.releaseBridges()
 				}
-				if next := r.target; next != nil && (next.EVPN == nil || next.BGP == nil) {
+				if next := r.target; next != nil && (!next.vxlanEVPN() || next.BGP == nil) {
 					e.mh.releaseLinks()
 				}
 				r.evpn = nil
@@ -698,6 +698,8 @@ func (r *Router) units(old, target *Config) []*unit {
 			r.bgp.ReplayEVPN()
 			return nil
 		}})
+
+	add(r.evpnMPLSUnit())
 
 	add(&unit{name: "mpls", class: classProtocol, deps: []string{"mpls-kernel"},
 		spec: func(c *Config) any {
@@ -755,16 +757,16 @@ func (r *Router) units(old, target *Config) []*unit {
 	// updated in place otherwise.
 	add(&unit{name: "l2vpn", class: classProtocol, deps: []string{"mpls", "bgp", "pw-ether"},
 		spec: func(c *Config) any {
-			if c.L2VPN == nil || c.MPLS == nil {
+			if c.L2VPN == nil || c.MPLS == nil || c.evpnBridgesOnly() {
 				return nil
 			}
-			return c.L2VPN
+			return c.pseudowires()
 		},
 		start: func(c *Config) error {
 			if r.ldp == nil {
 				return r.optional("l2vpn", fmt.Errorf("l2vpn: LDP is not running"))
 			}
-			dp, err := newL2Dataplane()
+			dp, err := r.l2share.open()
 			if err != nil {
 				return r.optional("l2vpn", fmt.Errorf("l2vpn dataplane: %w", err))
 			}
