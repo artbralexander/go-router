@@ -168,7 +168,8 @@ The comparison stops at the first step that differs:
 1. Highest weight. Locally originated paths have weight 32768; a neighbor's `weight` or
    `set weight` changes it.
 2. Locally originated paths over learned ones.
-3. Highest local preference (default 100).
+3. Highest local preference (default 100). Then, only for paths that carry an
+   [AIGP metric](#aigp), the lower accumulated metric.
 4. Shortest AS path.
 5. Lowest origin: IGP, then EGP, then incomplete.
 6. Lowest MED, compared only between paths from the same neighboring AS.
@@ -180,7 +181,7 @@ The comparison stops at the first step that differs:
 The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
 
 `show ip bgp PREFIX` names the step that made the best path win over the next best usable
-path, with FRR's words: `best (Weight)`, `(Local Route)`, `(Local Pref)`, `(AS Path)`,
+path, with FRR's words: `best (Weight)`, `(Local Route)`, `(Local Pref)`, `(AIGP)`, `(AS Path)`,
 `(Origin)`, `(MED)`, `(Peer Type)`, `(IGP Metric)`, `(Older Path)`, `(Router ID)`,
 `(Cluster length)`, `(Neighbor IP)`, `(Path ID)`, `(Nothing left to compare)`, or `(First path
 received)` when it is the only usable path. The API has it as `best_reason`. With
@@ -542,6 +543,179 @@ Receiving from a neighbor that sends all paths (`addpath-tx-all-paths` on FRR or
 re-sends its two equal paths (`clear bgp ... soft out`) and the best path and the kernel
 route must stay put; the stored received routes must hold both paths.
 
+### Backup paths (PIC)
+
+```
+router bgp 65000
+ address-family ipv4 unicast
+  bgp additional-paths install
+ address-family vpnv4 unicast
+  bgp additional-paths install
+```
+
+Without this, a failed exit is repaired in this order: the failure is noticed, the session
+goes down, every route of the neighbor is removed, the best path of every prefix is selected
+again, and the new routes are written. With `bgp additional-paths install` the second choice
+of each prefix is computed beforehand and handed to the routing table with the best path. When
+the best path can no longer forward, the routing table switches by itself, before BGP has done
+anything. BGP converges afterwards and usually finds the kernel already right.
+
+- **What triggers the switch:** the link to the next hop goes down, the next hop no longer
+  resolves, BFD reports the neighbor down (`neighbor X fall-over bfd`), or, for a VPN
+  route in a VRF, the label switched path or VTEP toward the remote PE is lost.
+- **Which path is the backup:** the best of the remaining usable paths that leaves through
+  another next hop, and is not already used by multipath. A second path with the same next
+  hop is no backup, because it fails together with the first.
+- `bgp additional-paths select backup` only computes and shows the backup. `install`
+  computes and installs it; `select backup` is not needed with it.
+- Families: IPv4 and IPv6 unicast, in the default table and in VRFs
+  (`address-family ipv4 vrf NAME`), VPNv4 and VPNv6. The option under
+  `address-family vpnv4` or `vpnv6` holds for the routes of all VRFs. There, a second PE's route
+  with the same route distinguisher is imported as the backup; normally only the best one is.
+- `show ip bgp` marks the backup with `b`; `show ip route PREFIX` has a line
+  `Backup via ...`, with `in use` after a switch.
+
+What to expect:
+
+- The backup router must forward the traffic. If it still points back to this router for the
+  prefix, packets loop until it has converged too.
+- The switch writes each affected prefix, so it takes longer with more prefixes. The Linux
+  kernel has shared next hop objects, but it deletes such an object together with all its routes when the
+  interface goes down, so they are not used. VPP gets the same change in batches.
+- A failure that nobody notices is not repaired faster. For a neighbor that goes silent
+  behind a switch, configure BFD; otherwise the hold time decides.
+- It costs memory for one more route per prefix.
+
+### Best external
+
+When the best path is internal, a border router tells the other routers of its AS nothing
+about its own external path, so they cannot prepare for the loss of the exit in use.
+`neighbor X advertise best-external` (for one internal neighbor) or
+`bgp additional-paths select best-external` (for all of them) advertises the best external
+path to internal neighbors that would otherwise get nothing for the prefix. The router itself keeps
+forwarding through its best path. Under `address-family vpnv4` or `vpnv6` a VRF's CE
+route is exported to the other PEs although the VRF prefers another PE's route; this needs
+different route distinguishers on the PEs. Combine it with `additional-paths install` on the
+receiving routers. `show ip bgp` marks the path with `x`.
+
+### Outbound route filtering
+
+```
+router bgp 65000
+ address-family ipv4 unicast
+  neighbor 192.0.2.2 prefix-list WANTED in
+  neighbor 192.0.2.2 capability orf prefix-list send
+```
+
+RFC 5291 and 5292: the router sends its inbound prefix-list to the neighbor, which then does
+not send the routes that the list would refuse. `receive` accepts and applies the neighbor's list, `both`
+does both. The other side must be configured with the opposite direction; `show ip bgp
+neighbors X` shows what was negotiated, `show ip bgp neighbors X received prefix-filter` the
+neighbor's list.
+
+- The inbound prefix-list is still applied here. ORF saves messages; it is not a
+  security measure.
+- A changed prefix-list is sent again without a session reset. `clear ip bgp X in
+  prefix-filter` sends it by hand and asks for the routes again.
+- Changing the capability itself resets the session, as every OPEN capability does.
+- With `receive`, routes are held back until the neighbor's list arrives, at most 30 seconds.
+- The capability and type are the standard ones (3 and 64). The pre-standard codes of old
+  IOS releases are not understood.
+
+### Backdoor, table-map and unsuppress-map
+
+- `network 203.0.113.0 mask 255.255.255.0 backdoor`: the eBGP route for this prefix gets
+  the distance of local routes (200, or the third value of `distance bgp`) instead of 20, so that an IGP
+  route is preferred and BGP is the way out when it is gone. The network is not originated.
+- `table-map NAME`: the route-map's `set metric` and `set tag` change the route in the
+  routing table, not the one advertised. With `filter`, routes that the map denies are not installed, but
+  still advertised. Use that only on a route reflector that is not in the forwarding path:
+  anybody who sends traffic here for such a route loses it.
+- `neighbor X unsuppress-map NAME`: a neighbor also gets those routes hidden by an
+  `aggregate-address ... summary-only` that the route-map permits.
+
+### AIGP
+
+```
+route-map ORIGIN permit 10
+ set aigp-metric igp-metric
+router bgp 65000
+ address-family ipv4 unicast
+  network 203.0.113.0 mask 255.255.255.0 route-map ORIGIN
+  neighbor 192.0.2.2 aigp
+```
+
+RFC 7311, for several ASes under one administration: the attribute carries the accumulated
+IGP metric, so that a router can choose the shortest way overall. A route with it is
+preferred to one without, and among those with it the lowest sum of the attribute and the own metric to
+the next hop wins, after local preference and before the AS path length.
+
+- It is exchanged **only** with neighbors that have `neighbor X aigp`; from others it is
+  discarded. Enable it on all routers of the AS (or on none): routers that rank paths differently
+  can form loops.
+- `set aigp-metric N` or `igp-metric` puts the attribute on a route. In an inbound route-map
+  `igp-metric` counts as 0, because the metric is not known yet.
+- A router that sets itself as next hop adds its metric to the previous next hop.
+- `neighbor X aigp send med` also sends the value as MED, for a neighbor that does not know the
+  attribute.
+- `bgp bestpath aigp ignore` leaves it out of the comparison. FRR has the opposite default:
+  it compares the attribute only with `bgp bestpath aigp`.
+- A malformed attribute, or one flagged transitive, is discarded and the route is kept.
+
+### Slow peers
+
+A neighbor that reads its updates more slowly than they are produced makes its output queue
+grow. Each session has its own queue, so it delays no other neighbor, but a flapping prefix is
+queued again and again, and the session is reset when the queue reaches its limit.
+
+- `bgp slow-peer detection [threshold SECONDS]` (300 by default, 5 to 3600) reports a neighbor whose oldest
+  waiting message is older than that: a log line, `show ip bgp summary slow`, and the
+  metric `bgprouter_bgp_neighbor_slow`. The state ends when the queue is empty.
+- `bgp slow-peer split-update-group dynamic [permanent]` also relieves the queue. On IOS
+  it moves the neighbor out of its update group. There are no update groups here; instead, further
+  changes for the slow neighbor are remembered per prefix and each is sent once, in its last state, when the
+  queue has drained. With `permanent` this stays until `clear ip bgp X slow` or the end of the session.
+- `neighbor X slow-peer detection [threshold N|disable]` and `neighbor X slow-peer
+  split-update-group static|dynamic [permanent|disable]` set it per neighbor or peer group. `static`
+  treats the neighbor as slow all the time.
+
+### Waiting for the forwarding table
+
+`bgp suppress-fib-pending`: a route learned from a neighbor is advertised only when this
+router can forward it.
+
+- **Refused** by the kernel or VPP: withdrawn from the neighbors until a retry succeeds.
+- **Pending** (VPP is still writing it, or a VPN route has no label switched path yet): a new
+  route is held back; one that was advertised before stays.
+- **Not installed on purpose** (another protocol's route forwards, `table-map ... filter`,
+  a kernel without MPLS): advertised as without the command.
+
+`show ip bgp PREFIX` says `Not advertised: installation in the forwarding table pending` or
+`failed`. The kernel answers every write at once, so on the kernel dataplane the command only matters for routes that
+are refused; on VPP it also delays the first advertisement by the time of a batch.
+
+### Link bandwidth
+
+```
+router bgp 65000
+ maximum-paths 4
+ address-family ipv4 unicast
+  bgp dmzlink-bw
+  neighbor 192.0.2.2 dmzlink-bw
+```
+
+- `neighbor X dmzlink-bw` gives the routes of a directly connected eBGP neighbor the speed of
+  the link as a link bandwidth community, which internal neighbors with
+  `send-community extended` receive.
+- `bgp dmzlink-bw` shares the traffic of multiple paths (`maximum-paths`) in proportion to their
+  communities. If one of the paths has none, all share equally. A route that is passed on with this
+  router as next hop carries the sum of its paths (cumulative bandwidth).
+- `set extcommunity bandwidth MBPS` sets it by route-map, `cumulative` to the sum of the
+  multiple paths, `num-multipaths` to their number. The community stays in the AS unless
+  `transitive` is given. FRR makes it transitive unless told `non-transitive`.
+- `maximum-paths [ibgp] N` also works in `address-family ipv4|ipv6 vrf NAME`, per family.
+- Linux weights are whole numbers up to 256, so shares are rounded.
+
 ### Confederations
 
 `bgp confederation identifier N` and `bgp confederation peers M` (one line per member AS)
@@ -716,8 +890,8 @@ OSPFv3 ([ospf6_gr.go](../ospf6_gr.go), RFC 5187) share; the helper side is in
   exchange as usual, but keeps `originateAll` and SPF frozen: received copies of its own LSAs
   are installed without being flushed or re-originated. On broadcast networks it takes the DR
   and BDR from its neighbors' hellos while its interface is still waiting. Exit: every
-  point-to-point neighbor and the DR (or, as DR, every neighbor) of each link in its
-  pre-restart router LSA is full again, and no neighbor is still exchanging or loading; or a
+  point-to-point neighbor and the DR (or, as DR, every router in the pre-restart network
+  LSA) of each link in its pre-restart router LSA is full again, and no neighbor is still exchanging or loading; or a
   full neighbor's router LSA (point-to-point) or the DR's network LSA no longer lists this
   router; or the grace period ends. Exit originates every LSA (sequence number above the copy
   the neighbors gave back), flushes the grace LSAs, runs SPF (the RIB writes the routes) and

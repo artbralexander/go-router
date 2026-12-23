@@ -1634,7 +1634,9 @@ route-map NAME permit|deny SEQ
  set community AA:NN|no-export|no-advertise|local-AS|graceful-shutdown... [additive] | set community none
  set comm-list NAME delete | set large-comm-list NAME delete
  set large-community GA:LD1:LD2... [additive] | set large-community none
- set extcommunity rt ASN:NN... | set extcommunity soo ASN:NN | set extcommunity bandwidth MBPS | set extcommunity none
+ set extcommunity rt ASN:NN... | set extcommunity soo ASN:NN | set extcommunity none
+ set extcommunity bandwidth MBPS|cumulative|num-multipaths [transitive]
+ set aigp-metric N|igp-metric
  set ip next-hop A.B.C.D|peer-address|unchanged | set ipv6 next-hop global X:X::X
  on-match next | on-match goto SEQ        ! "continue [SEQ]" is accepted and shown as on-match
  call NAME
@@ -2866,6 +2868,44 @@ router bgp 65001
 
 JSON per neighbor: `addpath` (`rx`, `tx-all`, `tx-best-per-as`, `both`), `addpath_rx` and
 `addpath_limit`. See [routing.md](routing.md#add-path).
+
+## BGP backup paths, route filtering, AIGP, slow peers
+
+All of these are off by default.
+
+```
+router bgp 65000
+ bgp bestpath aigp ignore                          ! do not compare the AIGP metric
+ bgp suppress-fib-pending                          ! advertise only what is installed
+ bgp slow-peer detection threshold 60              ! 5-3600 seconds, default 300
+ bgp slow-peer split-update-group dynamic          ! [permanent]
+ neighbor 192.0.2.2 slow-peer detection disable    ! or: detection [threshold N]
+ neighbor 192.0.2.2 slow-peer split-update-group static  ! or: dynamic [permanent|disable]
+ address-family ipv4 unicast                       ! also ipv6, vpnv4, vpnv6, "ipv4 vrf NAME"
+  bgp additional-paths select backup               ! compute and show a backup path
+  bgp additional-paths install                     ! and install it
+  bgp additional-paths select best-external
+  bgp dmzlink-bw
+  table-map TM filter                              ! "filter" is optional
+  network 203.0.113.0 mask 255.255.255.0 backdoor
+  neighbor 192.0.2.2 capability orf prefix-list both   ! send, receive or both
+  neighbor 192.0.2.2 unsuppress-map UNSUP
+  neighbor 192.0.2.2 aigp send med                 ! "send med" is optional
+  neighbor 192.0.2.2 dmzlink-bw
+  neighbor 192.0.2.3 advertise best-external
+```
+
+The neighbor commands also work on peer groups. What each does, and what can go wrong, is in
+[routing.md](routing.md#backup-paths-pic) and the sections after it. `table-map`, `backdoor`,
+`unsuppress-map`, `dmzlink-bw` and `capability orf` are for IPv4 and IPv6 unicast only.
+
+JSON: under `bgp`, `backdoor_networks` (prefixes), `bestpath_aigp_ignore`, `suppress_fib_pending`, `slow_peer`
+(`detection`: `on`, `threshold`, `split_update_group`, `permanent`) and `af_options`, keyed by family
+(`additional_paths_install`, `select_backup`, `select_best_external`, `dmzlink_bw`,
+`table_map`, `table_map_filter`, and in a VRF's `af_options` `maximum_paths_ebgp` and
+`maximum_paths_ibgp`); per neighbor `slow_peer` and `af_options`
+(`orf_prefix_list`: `send`, `receive` or `both`, `aigp`, `aigp_send_med`,
+`advertise_best_external`, `dmzlink_bw`, `unsuppress_map`).
 
 ## BGP peer templates
 

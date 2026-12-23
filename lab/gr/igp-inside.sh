@@ -17,6 +17,9 @@ nsx h1 ip link set eth0 up; nsx h1 ip addr add 10.20.0.10/24 dev eth0; nsx h1 ip
 nsx h1 ip route add default via 10.20.0.1; nsx h1 ip -6 route add default via 2001:db8:20::1
 sysctl -qw net.ipv6.conf.all.forwarding=1 net.ipv4.ip_forward=1
 
+# FRR waits for the disk (fsync) when it saves its restart state, and says no hello meanwhile:
+# on a busy disk that takes longer than the dead interval. So the state is in memory.
+mkdir -p /var/lib/frr && mount -t tmpfs tmpfs /var/lib/frr && chown frr:frr /var/lib/frr
 cp /gr/igp-frr.conf /etc/frr/frr.conf
 sed -i 's/^bgpd=yes/bgpd=no/; s/^ospfd=no/ospfd=yes/; s/^ospf6d=no/ospf6d=yes/; s/^isisd=yes/isisd=no/; s/^bfdd=yes/bfdd=no/' /etc/frr/daemons
 /usr/lib/frr/frrinit.sh start >/tmp/frr.log 2>&1
@@ -78,7 +81,7 @@ sleep 2
 old=$(pid)
 kill -TERM $old
 for i in $(seq 1 50); do pid >/dev/null || break; sleep 0.1; done
-check "the daemon stopped" sh -c "! kill -0 $old 2>/dev/null"
+wait_for 5 "the daemon stopped" sh -c "! kill -0 $old 2>/dev/null"
 check "it sent grace LSAs (OSPFv2 and OSPFv3)" sh -c '[ $(grep -c "grace LSAs sent" /tmp/router.log) = 2 ]'
 check "markers written" sh -c 'ls /run/bgprouter/api.sock.gr-ospf /run/bgprouter/api.sock.gr-ospf6'
 sleep 5 # past the 4 s dead interval
@@ -124,6 +127,8 @@ pings frr
 sleep 2
 vtysh -c "graceful-restart prepare ip ospf" -c "graceful-restart prepare ipv6 ospf" >/tmp/prepare.out 2>&1
 sleep 1
+# watchfrr would start them too: two of each, or one without its configuration
+kill $(pidof watchfrr) 2>/dev/null
 kill -TERM $(pidof ospfd) $(pidof ospf6d)
 for i in $(seq 1 50); do pidof ospfd ospf6d >/dev/null || break; sleep 0.1; done
 check "FRR's ospfd and ospf6d stopped" sh -c '! pidof ospfd && ! pidof ospf6d'
@@ -131,8 +136,10 @@ sleep 5 # past the dead interval
 wait_for 5 "bgprouter helps FRR (OSPFv2)" sh -c "bgprouter cli -c 'show ip ospf' | grep -q 'Helping 1 restarting'"
 wait_for 5 "bgprouter helps FRR (OSPFv3)" sh -c "bgprouter cli -c 'show ipv6 ospf' | grep -q 'Helping 1 restarting'"
 check "FRR's route stays in our kernel" sh -c "$R ip route show 192.168.92.1 | grep -q 10.92.0.3"
-pidof ospfd >/dev/null || /usr/lib/frr/ospfd -d -F traditional -A 127.0.0.1
-pidof ospf6d >/dev/null || /usr/lib/frr/ospf6d -d -F traditional -A ::1
+/usr/lib/frr/ospfd -d -F traditional -A 127.0.0.1
+/usr/lib/frr/ospf6d -d -F traditional -A ::1
+vtysh -b >/dev/null 2>&1 # the integrated configuration, as watchfrr loads it
+check "FRR has its configuration again" sh -c "vtysh -c 'show running-config' 2>/dev/null | grep -q '^router ospf$' && vtysh -c 'show running-config' 2>/dev/null | grep -q '^router ospf6$'"
 wait_for 40 "helper mode over: neighbor Full, not helping" sh -c \
   "bgprouter cli -c 'show ip ospf neighbor' | grep -q FULL && ! bgprouter cli -c 'show ip ospf' | grep -q Helping && ! bgprouter cli -c 'show ipv6 ospf' | grep -q Helping"
 wait $p4 $p6

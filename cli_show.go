@@ -162,7 +162,29 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 		col := len(routeFlags(e)) + 1 + len(e.Prefix.String()) + len(fmt.Sprintf(" [%d/%d]", e.Distance, e.Metric)) + 1
 		line += "\n  *" + strings.Repeat(" ", max(1, col-3)) + "via " + alt
 	}
+	if b := backupText(e); b != "" {
+		line += "\n   " + b
+	}
 	return line
+}
+
+// backupText describes the backup next hop of a selected route (rib_pic.go).
+func backupText(e RIBEntry) string {
+	b := e.Backup
+	if b == nil || !e.Selected {
+		return ""
+	}
+	s := "Backup via " + b.NextHop.String()
+	if e.BackupIface != "" {
+		s += ", " + e.BackupIface
+	}
+	if len(b.Labels) > 0 {
+		s += ", label " + labelsText(b.Labels)
+	}
+	if e.BackupActive {
+		s += ", in use"
+	}
+	return s
 }
 
 func orDash(s string) string {
@@ -252,7 +274,11 @@ func (c *cliCtx) showRouteDetail(fam, arg string) error {
 			}
 			fmt.Fprintf(c.out, "  %s directly connected, %s%s\n\n", fib, orDash(e.Iface), leak)
 		} else {
-			fmt.Fprintf(c.out, "  %s %s, via %s\n\n", fib, e.NextHop, orDash(e.Iface))
+			fmt.Fprintf(c.out, "  %s %s, via %s\n", fib, e.NextHop, orDash(e.Iface))
+			if b := backupText(e); b != "" {
+				fmt.Fprintf(c.out, "    %s\n", b)
+			}
+			fmt.Fprintln(c.out)
 		}
 	}
 	if !found {
@@ -444,11 +470,13 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 		c.showNeighborTemplates(n)     // bgp_template.go
 		c.showNeighborGR(n.GR)         // cli_bgpgr.go
 		c.showNeighborRole(n.Role)     // bgp_role.go
+		c.showNeighborORF(n.ORF)       // bgp_orf.go
 		fmt.Fprintln(c.out, "  Message statistics:")
 		fmt.Fprintf(c.out, "    Total messages: %d received, %d sent\n", n.MsgIn, n.MsgOut)
 		if n.Malformed > 0 || n.Discarded > 0 {
 			fmt.Fprintf(c.out, "    Malformed updates: %d treated as withdrawn, %d attributes discarded\n", n.Malformed, n.Discarded)
 		}
+		c.showNeighborSlow(n.Slow) // bgp_slowpeer.go
 		if n.Oversize > 0 {
 			fmt.Fprintf(c.out, "    Routes not advertised (attributes too large for a message): %d\n", n.Oversize)
 		}
@@ -492,6 +520,10 @@ func bgpStatus(r BGPRouteStatus, rejected bool) string {
 	}
 	if r.Best {
 		st += ">"
+	} else if r.Backup {
+		st += "b" // bgp_pic.go
+	} else if r.BestExternal {
+		st += "x" // bgp_bestext.go
 	} else {
 		st += " "
 	}
@@ -570,7 +602,7 @@ func (c *cliCtx) showBGPTable(fam, from string, rib []BGPRouteStatus, nbr bool) 
 	}
 	fmt.Fprintf(c.out, "BGP table version is 0, local router ID is %s, %s\n", sys.RouterID, vrf)
 	fmt.Fprintf(c.out, "Default local pref 100, local AS %d\n", sys.ASN)
-	fmt.Fprintln(c.out, "Status codes:  * valid, > best, i internal, r RIB-failure")
+	fmt.Fprintln(c.out, "Status codes:  * valid, > best, i internal, r RIB-failure, b backup, x best-external")
 	fmt.Fprintln(c.out, "Origin codes:  i - IGP, e - EGP, ? - incomplete")
 	fmt.Fprintln(c.out)
 	var rows []BGPRouteStatus
@@ -723,7 +755,22 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 		} else if r.Best {
 			attrs = append(attrs, "best")
 		}
+		if r.Multipath {
+			attrs = append(attrs, "multipath")
+		}
+		if r.Backup {
+			attrs = append(attrs, "backup")
+		}
+		if r.BestExternal {
+			attrs = append(attrs, "best-external")
+		}
 		fmt.Fprintf(c.out, "      %s\n", strings.Join(attrs, ", "))
+		if r.AIGP != nil {
+			fmt.Fprintf(c.out, "      Accumulated IGP metric (AIGP): %d\n", *r.AIGP)
+		}
+		if r.Best && r.FIB != "" { // bgp_fibpending.go
+			fmt.Fprintf(c.out, "      Not advertised: installation in the forwarding table %s\n", r.FIB)
+		}
 		if r.OTC != 0 {
 			fmt.Fprintf(c.out, "      Only to customer: %d\n", r.OTC)
 		}

@@ -129,7 +129,7 @@ ip netns exec host9 sh -c 'ip addr add 10.98.0.10/24 dev eth0; ip -6 addr add 20
 ip netns exec host7 ip link set eth0 mtu 1450
 mkdir -p /run/vtep && chown frr:frr /run/vtep
 printf 'hostname vtep\n' >/run/vtep/frr.conf && chown frr:frr /run/vtep/frr.conf
-for dm in zebra bgpd; do
+for dm in zebra bfdd bgpd; do
   ip netns exec vtep /usr/lib/frr/$dm -d -N vtep -i /run/vtep/$dm.pid --vty_socket /run/vtep -z /run/vtep/zserv.api -f /run/vtep/frr.conf 2>/dev/null
 done
 # configured live, as for the peer (FRR 8.4 drops some file settings)
@@ -686,6 +686,40 @@ check "20 IPv4 pings, both ways over the unnumbered link" ip netns exec host1 pi
 check "VPP forwarded them (host-veth8 tx +$(( $(txc host-veth8) - before )), at least 20)" [ $(( $(txc host-veth8) - before )) -ge 20 ]
 check "the kernel did not (mirror vpp8 tx +$(( $(cat /sys/class/net/vpp8/statistics/tx_packets) - kbefore )), under 15)" [ $(( $(cat /sys/class/net/vpp8/statistics/tx_packets) - kbefore )) -lt 15 ]
 check "IPv6: host1 reaches FRR's loopback" ip netns exec host1 ping -6 -c 3 -W 2 2001:db8:99:8::1
+
+echo "== BGP backup path and suppress-fib-pending =="
+# 198.18.20.0/24 from both FRR routers, through vpp6 (preferred) and vpp8. The failure: FRR
+# behind vpp6 sends to a wrong MAC address, so that only BFD notices it.
+bconf() { { echo "configure terminal"; echo "router bgp 65001"; for l in "$@"; do echo "$l"; done; echo end; } | bgprouter cli >/dev/null; }
+UV="vtysh --vty_socket /run/unnum"
+for ns in vtep unnum; do ip netns exec $ns ip addr add 198.18.20.1/32 dev lo; done
+# vtep's outbound route-map only lets through what its prefix lists name
+$FV -c "configure terminal" -c "ip prefix-list COV permit 198.18.20.0/23 le 24" >/dev/null 2>&1
+$FV -c "configure terminal" -c "router bgp 65004" -c "neighbor 10.91.6.1 bfd" -c "address-family ipv4 unicast" -c "network 198.18.20.0/24" >/dev/null 2>&1
+$UV -c "configure terminal" -c "router bgp 65008" -c "no bgp network import-check" -c "address-family ipv4 unicast" -c "network 198.18.20.0/24" >/dev/null 2>&1
+bconf "neighbor 10.91.6.10 weight 50" "neighbor 10.91.6.10 fall-over bfd" "bgp suppress-fib-pending" "address-family ipv4 unicast" "bgp additional-paths install"
+wait_for 60 "BFD with the BGP neighbor behind vpp6" sh -c 'bgprouter cli -c "show bfd peers brief" | grep "10.91.6.10" | grep -qi up'
+wait_for 30 "the route goes through vpp6 in VPP" sh -c "$V show ip fib 198.18.20.0/24 | grep -q '10.91.6.10 host-veth6'"
+wait_for 30 "with a backup through vpp8" sh -c 'bgprouter cli -c "show ip route 198.18.20.0/24" | grep -q "Backup via"'
+$FV -c "configure terminal" -c "router bgp 65004" -c "address-family ipv4 unicast" -c "network 198.18.21.0/24" >/dev/null 2>&1
+wait_for 30 "suppress-fib-pending: a route VPP has confirmed is advertised" sh -c "$UV -c 'show ip bgp' | grep -q 198.18.21.0/24 && $V show ip fib 198.18.21.0/24 | grep -q host-veth6"
+wait_for 30 "host1 reaches 198.18.20.1" ip netns exec host1 ping -c 2 -W 2 198.18.20.1
+check "through vpp6 before the failure" sh -c "$V show ip fib 198.18.20.0/24 | grep -q '10.91.6.10 host-veth6'"
+ip netns exec host1 ping -q -i 0.01 -w 8 198.18.20.1 >/tmp/pic.out 2>&1 &
+ping=$!; sleep 2
+ip netns exec vtep ip neigh replace 10.91.6.1 lladdr 02:00:00:00:00:99 dev eth0 nud permanent
+wait $ping
+lost=$(awk '/packets transmitted/ {print ($1-$4)*10}' /tmp/pic.out)
+check "BFD failure: VPP forwards through vpp8 after ${lost:-?} ms (hold time 9 s)" [ "${lost:-9999}" -lt 3000 ]
+check "by the backup path's port" sh -c "$V show ip fib 198.18.20.0/24 | grep -q host-veth8"
+ip netns exec vtep ip neigh del 10.91.6.1 dev eth0
+wait_for 90 "the route returns to vpp6" sh -c "$V show ip fib 198.18.20.0/24 | grep -q '10.91.6.10 host-veth6'"
+wait_for 60 "EVPN is back" sh -c 'bgprouter cli -c "show bgp l2vpn evpn summary" | grep 10.91.6.10 | grep -qv -iE "idle|active|connect"'
+wait_for 60 "and forwards" ip netns exec host7 ping -c 2 -W 2 10.150.0.8
+bconf "no neighbor 10.91.6.10 fall-over bfd" "no neighbor 10.91.6.10 weight" "no bgp suppress-fib-pending" "address-family ipv4 unicast" "no bgp additional-paths install"
+$FV -c "configure terminal" -c "router bgp 65004" -c "no neighbor 10.91.6.1 bfd" -c "address-family ipv4 unicast" -c "no network 198.18.20.0/24" -c "no network 198.18.21.0/24" \
+  -c "exit-address-family" -c "exit" -c "no ip prefix-list COV permit 198.18.20.0/23 le 24" >/dev/null 2>&1
+$UV -c "configure terminal" -c "router bgp 65008" -c "address-family ipv4 unicast" -c "no network 198.18.20.0/24" >/dev/null 2>&1
 
 echo "== BGP keys: one neighbor address in two VRFs =="
 kup() { cli "show bgp$1 neighbors 192.0.2.2" | grep -q "BGP state = Established"; }
