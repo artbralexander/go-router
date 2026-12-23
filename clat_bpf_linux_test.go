@@ -55,8 +55,7 @@ func TestBPFCLATDifferential(t *testing.T) {
 			}
 			return true
 		}
-		h4 := clatHost
-		h6 := nat64Embed(own, h4)
+		h4, h6 := clatHost, clatHost6
 		if own.Bits() == 128 {
 			h4, h6 = me, own.Addr()
 		}
