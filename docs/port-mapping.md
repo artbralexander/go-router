@@ -128,6 +128,40 @@ outside port, so that STUN and similar methods see the port that works.
   can still drop it. `ip access-group ... in` on the outside interface must permit
   the ports: such lists are stateless and come first.
 
+## Carrier-grade NAT
+
+Where [carrier-grade NAT](cgnat.md) translates a host, the outside address is shared, and only
+its ports tell the subscribers apart. A mapping then takes a port of the host's own:
+
+| The host goes through | A mapping gets |
+|---|---|
+| a pool with port blocks (`pap ... bpa`) | a free port of the host's blocks, on the address of its blocks. A host without a block gets one, as if it had sent something. The block stays the host's as long as the mapping exists |
+| `ip nat inside source deterministic` | a free port of the computed range |
+| a pool with pairing but without `bpa`, or a statement with `vrf` | nothing: no port belongs to the host there |
+| an ordinary statement (`interface IF overload`, a static translation, ...) | a port of the router's own address, as described above |
+
+The log and the arithmetic of carrier-grade NAT therefore still tell who had a port. Someone
+else's port is refused (UPnP error 718, PCP CANNOT_PROVIDE with PREFER_FAILURE); clients that
+accept another port get one of the host's own. When no address or block is left the answer is
+"no resources". `limit host` counts here as well: keep it well below the block size, because a
+mapped port is not available to the host's other connections.
+
+Each host is told its own outside address, so no NAT-PMP address announcement is sent in such a
+table; PCP's is. After a restart or a change of the pools the mappings take their ports again.
+One whose port is no longer the host's is removed, and its clients see a new epoch.
+
+An opened port wins over an endpoint-independent mapping of the same port.
+
+## Uplinks without an IPv4 address of their own
+
+Behind [464XLAT or DS-Lite](ipv4-over-ipv6.md) the provider does the translation, and there is
+no address on which this router could open a port. When the IPv4 default route leads into
+such a tunnel (or the outside address is in 192.0.0.0/29), requests for IPv4 ports are refused:
+NAT-PMP and PCP answer "network failure", UPnP error 501 with the reason as text. The
+reason is also in the log and in `show ip nat port-mapping statistics`. `ipv6-pinhole` works there,
+and is the way to be reachable on such a line. The PCP server of a DS-Lite provider is not
+asked on the hosts' behalf.
+
 ## Watching it work
 
 ```
@@ -176,6 +210,8 @@ WARN port mapping refused host=192.168.1.40 port=80 outside_port=80 protocol=tcp
 | Requests are refused | The log gives the reason: port range, access list, limits, a port in use |
 | The mapping is there, but nothing arrives | `show ip nat port-mapping statistics` warns when the outside address is private: another NAT is in front of the router. Look at an `ip access-group in` on the outside interface, and at the host's own firewall. `show conntrack destination ADDRESS port N` shows arriving connections |
 | `Dropped: ... UPnP with a wrong Host or an Origin` grows | A program behaves like a browser, or a web page tries to open ports. The debug log of the browser on that host tells which |
+| Requests are refused: *the uplink has no IPv4 address of its own* | 464XLAT or DS-Lite, see [above](#uplinks-without-an-ipv4-address-of-their-own): use `ipv6-pinhole` |
+| Requests are refused: *the port is not one of the host's own*, *no ports of its own there*, *no address or port block left* | [Carrier-grade NAT](#carrier-grade-nat): `show ip nat port-blocks inside ADDRESS` shows the host's ports |
 | A program worked for a day and then not | It asked for a permanent mapping and does not renew it: raise `lease` (up to 604800), or configure a static translation |
 | `cannot listen ... address already in use` in the log | Another program on the router uses UDP 5351 or TCP 2869: `show control-plane host open-ports`, or `ip nat port-mapping upnp port N` |
 
@@ -184,7 +220,7 @@ WARN port mapping refused host=192.168.1.40 port=80 outside_port=80 protocol=tcp
 PCP's PEER opcode, the options THIRD_PARTY and FILTER, protocols other than TCP and UDP and
 mappings of all ports; UPnP mappings for one remote host in IPv4 (error 726) and IPv6
 pinholes with a remote port; UPnP's DeviceProtection service; copying mappings to the other router
-of an HA pair; hosts behind another router; IPv6 hosts with a unique local address (`fd00::/8`).
+of an HA pair; asking a PCP server of the provider; hosts behind another router; IPv6 hosts with a unique local address (`fd00::/8`).
 
 ## How it works
 
@@ -219,4 +255,5 @@ the lab has) and a small PCP client open ports, traffic goes through them, and e
 [What a host can and cannot do](#what-a-host-can-and-cannot-do) and
 [Who is answered](#who-is-answered) is tried and must fail. It also covers events and announcements at
 an address change, reloads, restarts, a crash, leases that end while the daemon is stopped,
-the access list, IPv6 pinholes and removal.
+the access list, IPv6 pinholes, port blocks and deterministic NAT with two hosts on one
+address, a DS-Lite uplink, and removal.

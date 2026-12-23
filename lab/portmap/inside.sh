@@ -244,6 +244,70 @@ check "and lets that one in" nsx wan python3 -c "
 import socket; s=socket.socket(socket.AF_INET6); s.settimeout(2); s.bind(('2001:db8:9::8',0)); s.connect(('2001:db8:1::5',6000)); assert s.recv(9)"
 f6 AddPinhole "$(pin '' 2001:db8:1::6)" >/tmp/x; check "not for another host" grep -q "<errorCode>606<" /tmp/x
 
+section "carrier-grade NAT with port blocks"
+cli -c "clear ip nat port-mapping *" >/dev/null
+nsx wan ip route add 192.0.2.128/28 via 203.0.113.2
+G=192.0.2.128 # one address for everybody: only the ports tell the hosts apart
+cfg "no ip nat port-mapping limit host" "ip nat settings mode cgn" "ip nat settings pap limit 120 bpa set-size 256 max-sets 2" \
+  "ip nat pool SUBS $G $G prefix-length 24" "no ip nat inside source list LAN interface eth0 overload" "ip nat inside source list LAN pool SUBS overload" >/tmp/c 2>&1
+wait_for 20 "NAT-PMP names the pool's address" sh -c "ip netns exec h5 $T libnatpmp 10.0.0.1 address | grep -qx 'address $G'"
+block() { cli -c "show ip nat port-blocks inside 10.0.0.$1" | awk '$1 == "10.0.0.'$1'" { split($4, p, "-"); print p[1], p[2]; exit }'; }
+nsx h5 $T libnatpmp 10.0.0.1 map tcp 80 5000 600 >/tmp/n; p5=$(sed -n 's/.* public \([0-9]*\) life .*/\1/p' /tmp/n); p5=${p5:-1}
+nsx h6 $T libnatpmp 10.0.0.1 map tcp 80 5000 600 >/tmp/n; p6=$(sed -n 's/.* public \([0-9]*\) life .*/\1/p' /tmp/n); p6=${p6:-1}
+read -r lo5 hi5 < <(block 5); read -r lo6 hi6 < <(block 6)
+check "each host has a block of its own ($lo5-$hi5, $lo6-$hi6)" test "${lo5:-0}" -gt 1023 -a "${lo6:-0}" -gt 1023 -a "$lo5" != "$lo6"
+check "the first host's port $p5 is in its block" test "$p5" -ge "$lo5" -a "$p5" -le "$hi5"
+check "the second host's port $p6 is in its block" test "$p6" -ge "$lo6" -a "$p6" -le "$hi6"
+check "traffic to the first" outis h5 tcp $G "$p5"
+check "traffic to the second" outis h6 tcp $G "$p6"
+soap 5 AddPortMapping "$(addbody $((lo5 + 20)) 81 10.0.0.5 600)" >/tmp/x; check "UPnP: a port of the host's own block" outis h5 tcp $G $((lo5 + 20))
+soap 5 AddPortMapping "$(addbody $((lo6 + 20)) 81 10.0.0.5 600)" >/tmp/x; check "a port of the neighbor's block: error 718" grep -q "<errorCode>718<" /tmp/x
+check "PCP: CANNOT_PROVIDE" sh -c "ip netns exec h5 $T pcp 10.0.0.1 map port=81 outside=$((lo6 + 21)) prefer=1 | grep -q '^code 11 '"
+soap 5 AddPortMapping "$(addbody 60000 81 10.0.0.5 600)" >/tmp/x; check "a port of nobody's block: error 718" grep -q "<errorCode>718<" /tmp/x
+refuse "none of them is open" sh -c "for p in $((lo6 + 20)) $((lo6 + 21)) 60000; do ip netns exec wan $T ask tcp $G \$p && exit 0; done; exit 1"
+refuse "and nothing on the router's own address" out tcp 203.0.113.2 "$p5"
+nsx h5 python3 -c "
+import socket
+s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(1)
+for i in range(5):
+    s.sendto(b'x',('203.0.113.9',9999))
+    try: print(s.recv(99).decode()); break
+    except OSError: pass" >/tmp/o 2>&1
+p=$(awk '{print $3}' /tmp/o); check "the host's other connections use the same block (${p:-none})" test "${p:-0}" -ge "$lo5" -a "${p:-0}" -le "$hi5"
+cli -c "clear ip nat translation *" >/dev/null
+stop -TERM; start
+wait_for 20 "a restart: the mapping works" outis h5 tcp $G "$p5"
+wait_for 10 "the host has the same block" test "$(block 5)" = "$lo5 $hi5"
+stop -KILL; start
+wait_for 20 "a crash: the mapping works" outis h6 tcp $G "$p6"
+check "the block too" test "$(block 6)" = "$lo6 $hi6"
+
+section "deterministic NAT"
+cfg "no ip nat inside source list LAN pool SUBS overload" "no ip nat settings pap" "ip nat inside source deterministic 10.0.0.0/28 pool SUBS" >/tmp/c 2>&1
+nsx h5 $T libnatpmp 10.0.0.1 map tcp 80 5000 600 >/tmp/n; p5=$(sed -n 's/.* public \([0-9]*\) life .*/\1/p' /tmp/n); p5=${p5:-1}
+read -r lo5 hi5 < <(block 5); read -r lo6 hi6 < <(block 6)
+check "the port $p5 is one of the computed ones ($lo5-$hi5)" test "$p5" -ge "${lo5:-99999}" -a "$p5" -le "${hi5:-0}"
+check "traffic reaches the host" outis h5 tcp $G "$p5"
+soap 5 AddPortMapping "$(addbody $((lo6 + 20)) 81 10.0.0.5 600)" >/tmp/x; check "a port of the neighbor: error 718" grep -q "<errorCode>718<" /tmp/x
+cfg "no ip nat inside source deterministic 10.0.0.0/28 pool SUBS" "no ip nat pool SUBS" "no ip nat settings mode cgn" "ip nat inside source list LAN interface eth0 overload" >/tmp/c 2>&1
+wait_for 15 "ordinary NAT again: the router's address" sh -c "ip netns exec h5 $T libnatpmp 10.0.0.1 address | grep -qx 'address 203.0.113.2'"
+refuse "the old mapping is gone" mapped "$G:"
+
+section "an uplink without an IPv4 address of its own (DS-Lite)"
+upnpc 5 -a 10.0.0.5 80 5000 tcp >/dev/null; check "a mapping before" outis h5 tcp 203.0.113.2 5000
+cfg "interface Tunnel1" "ip address 192.0.0.2 255.255.255.248" "tunnel mode ds-lite" "tunnel source eth0" "tunnel destination 2001:db8:9::9" exit "ip route 0.0.0.0 0.0.0.0 Tunnel1" >/tmp/c 2>&1
+wait_for 20 "NAT-PMP: network failure" sh -c "ip netns exec h5 $T pmp 10.0.0.1 000200000050138800000100 | grep -q '^00820003'"
+check "PCP: NETWORK_FAILURE" sh -c "ip netns exec h5 $T pcp 10.0.0.1 map port=81 | grep -q '^code 7 '"
+soap 5 AddPortMapping "$(addbody 5002 80 10.0.0.5)" >/tmp/x; check "UPnP: an error with the reason" sh -c 'grep -q "<errorCode>501<" /tmp/x && grep -q "464XLAT or DS-Lite" /tmp/x'
+check "the status has the reason" sh -c 'bgprouter cli -c "show ip nat port-mapping statistics" | grep -q "464XLAT or DS-Lite"'
+check "so has the log" grep -q "port mapping: requests for IPv4 ports are refused" /tmp/r.log
+refuse "the old mapping is gone" out tcp 203.0.113.2 5000
+wait_for 10 "IPv6 pinholes work" sh -c "ip netns exec h5 $T pcp $v6 map port=6000 | grep -q '^code 0 port 6000 '"
+check "through the uplink below the tunnel" outis h5 tcp 2001:db8:1::5 6000
+cfg "no ip route 0.0.0.0 0.0.0.0 Tunnel1" "no interface Tunnel1" >/tmp/c 2>&1
+wait_for 20 "without the tunnel ports open again" sh -c "ip netns exec h5 upnpc -a 10.0.0.5 80 5000 tcp | grep -q 'is redirected'"
+check "and work" outis h5 tcp 203.0.113.2 5000
+
 section "removal"
 cfg "interface br-lan" "no ip nat port-mapping" >/dev/null 2>&1
 wait_for 10 "the mappings go with the interface" sh -c "! ip netns exec wan $T ask tcp 203.0.113.2 5000"
