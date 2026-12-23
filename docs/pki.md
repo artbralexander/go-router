@@ -380,7 +380,10 @@ JSON: `"pki": {"trustpoints": [{"name", "enrollment", "issuer", "subject_name",
 ## Dataplanes
 
 PKI is control plane only: the web UI, syslog and ACME are the router's own connections, the
-same on the kernel and the VPP dataplane.
+same on the kernel and the VPP dataplane. The `http01` challenge also reaches the router on a
+port that VPP forwards, in the global table and in a VRF, and the port stays in VPP:
+`bash lab/vpp/verify.sh services` checks it against Pebble. `dns01`, renewal and restarts are
+checked on the kernel dataplane only (`lab/acme/verify.sh`); they use no port of their own.
 
 ## Limits
 
