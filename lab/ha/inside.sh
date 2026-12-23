@@ -31,7 +31,36 @@ ns() { n=$1; shift; ip netns exec "$n" "$@"; }
 hold() { [ "${HOLD:-}" = "$1" ] && sleep 100000; }
 rcli() { n=$1; shift; ns "$n" bgprouter cli -a "/run/$n.sock" -c "$1"; }
 rconf() { n=$1; shift; { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | ns "$n" bgprouter cli -a "/run/$n.sock"; }
-state() { rcli "$1" "show vrrp brief" | awk -v g="$2" '$2 == g && $3 == "IPv4" {print $8}'; }
+# FHRP=hsrp: the same routers with HSRP groups in place of VRRP's. HSRP has no sync
+# groups: the group on the LAN is named LAN, which is what the synchronisation refers to
+fhrp=${FHRP:-vrrp}
+to_fhrp() { # FILE...
+	[ "$fhrp" = hsrp ] || return 0
+	for f in "$@"; do
+		awk '$1 == "vrrp" && $2 == "delay" { print " standby delay minimum 0 reload " $4; next }
+			$1 == "vrrp" { g = $2; print " standby version 2"; print " standby " g " preempt"; next }
+			g && $1 == "address" { print " standby " g " ip " $2; next }
+			g && $1 == "priority" { print " standby " g " priority " $2; next }
+			g && $1 == "timers" { print " standby " g " timers msec 300 msec 1000"; next }
+			g && $1 == "sync-group" { if (g == 1) print " standby " g " name " $2; next }
+			g && $1 == "!" { g = 0 }
+			{ print }' "$f" >"$f.new" && mv "$f.new" "$f"
+	done
+}
+prio() { # ROUTER PRIORITY, both groups
+	if [ "$fhrp" = hsrp ]; then
+		rconf $1 "interface eth0" " standby 1 priority $2" "interface wan" " standby 2 priority $2" >/dev/null
+	else
+		rconf $1 "interface eth0" " vrrp 1 address-family ipv4" "  priority $2" " exit" "interface wan" " vrrp 2 address-family ipv4" "  priority $2" " exit" >/dev/null
+	fi
+}
+state() { # MASTER and BACKUP, for HSRP's Active and Standby too
+	if [ "$fhrp" = hsrp ]; then
+		rcli "$1" "show standby brief" | awk -v g="$2" '$2 == g {print $5 == "Active" ? "MASTER" : $5 == "Standby" ? "BACKUP" : $5}'
+	else
+		rcli "$1" "show vrrp brief" | awk -v g="$2" '$2 == g && $3 == "IPv4" {print $8}'
+	fi
+}
 is() { [ "$(state "$1" "$2")" = "$3" ]; }
 FLOW=/lab/flow
 
@@ -126,6 +155,7 @@ EOF
 	[ -z "$vrf" ] && echo " conntrack sync group LAN" >>/tmp/r$i.conf
 	[ -n "$vrf" ] && echo "ip route vrf $vrf 0.0.0.0 0.0.0.0 wan 203.0.113.100 nexthop-vrf default" >>/tmp/r$i.conf
 done
+to_fhrp /tmp/r1.conf /tmp/r2.conf
 start() { ip netns exec $1 bgprouter -config /tmp/$1.conf >>/tmp/$1.log 2>&1 & eval "pid_$1=\$!"; }
 st() { cat "/tmp/$1" 2>/dev/null; }
 alive() { st "$1" | grep -q '"tcp_alive":true'; }
@@ -155,7 +185,7 @@ restarts() { rcli "$1" 'show conntrack sync statistics' | grep -Eq 'Peer restart
 authok() { rcli "$1" 'show conntrack sync statistics' | grep -Eq 'Authentication failures +0'; }
 split() { rcli "$1" 'show conntrack sync' | grep -q 'SPLIT BRAIN'; }
 vrrp_split() { rcli "$1" 'show vrrp' | grep -q 'SPLIT BRAIN'; }
-history() { rcli "$1" 'show redundancy' | grep -q 'Backup -> Master'; }
+history() { rcli "$1" 'show redundancy' | grep -Eq 'Backup -> Master|(Standby|Speak|Listen) -> Active'; }
 vrf_ct() { rcli "$1" "show conntrack vrf $vrf" | grep -q '203.0.113.100:5000'; }
 no_panic() { ! grep -q 'panic' /tmp/r1.log /tmp/r2.log; }
 
@@ -184,7 +214,7 @@ fi
 hold start
 
 echo "== (a) planned failover: r2's priority raised =="
-rconf r2 "interface eth0" " vrrp 1 address-family ipv4" "  priority 200" " exit" "interface wan" " vrrp 2 address-family ipv4" "  priority 200" " exit" >/dev/null
+prio r2 200
 wait_for 10 "r2 master LAN" is r2 1 MASTER
 wait_for 10 "r2 master WAN" is r2 2 MASTER
 check "r2 committed the cache" committed r2
@@ -226,26 +256,35 @@ hold unexpected
 echo "== r2 comes back =="
 for l in eth0 wan sync; do ip -n r2 link set $l up; done
 start r2
-wait_for 3 "r2's LAN group held back by vrrp delay reload" sh -c "ip netns exec r2 bgprouter cli -a /run/r2.sock -c 'show vrrp' | grep -q 'INIT (vrrp delay reload'"
+if [ "$fhrp" = hsrp ]; then
+	wait_for 3 "r2's LAN group held back by standby delay reload" sh -c "ip netns exec r2 bgprouter cli -a /run/r2.sock -c 'show standby' | grep -q 'State is Init (standby delay'"
+else
+	wait_for 3 "r2's LAN group held back by vrrp delay reload" sh -c "ip netns exec r2 bgprouter cli -a /run/r2.sock -c 'show vrrp' | grep -q 'INIT (vrrp delay reload'"
+fi
 wait_for 20 "r2 backup (priority 100 from its saved configuration)" is r2 1 BACKUP
 wait_for 15 "r2 received the whole table" full_table r2
 check "r1 counted the peer's restart" restarts r1
 check "flows still run" grows c1
 
 echo "== split brain: r2 stops hearing r1's VRRP advertisements =="
-# drop VRRP (protocol 112) from the bridges to r2: a one-way failure, the links stay up
+# drop VRRP (protocol 112), or HSRP (UDP port 1985), from the bridges to r2: a one-way
+# failure, the links stay up
+match="match ip protocol 112 0xff"
+[ "$fhrp" = hsrp ] && match="match ip protocol 17 0xff match ip dport 1985 0xffff"
 vrrp_cut() {
 	for d in l-r2 w-r2; do
 		tc qdisc $1 dev $d clsact
 		[ "$1" = add ] || continue
-		tc filter add dev $d egress protocol ip u32 match ip protocol 112 0xff action drop
+		tc filter add dev $d egress protocol ip u32 $match action drop
 	done
 }
 vrrp_cut add
 wait_for 10 "r2 master LAN as well" is r2 1 MASTER
 wait_for 10 "the sync link reports the split brain" split r1
+if [ "$fhrp" = vrrp ]; then
 check "show vrrp flags it (sync peer)" vrrp_split r1
 wait_for 5 "r1's VRRP sees r2's advertisements while master" sh -c "ip netns exec r1 bgprouter cli -a /run/r1.sock -c 'show vrrp' | grep -q 'another master keeps advertising'"
+fi
 check "split brain logged" grep -q 'split brain' /tmp/r1.log
 vrrp_cut del
 wait_for 10 "split brain over" not split r1

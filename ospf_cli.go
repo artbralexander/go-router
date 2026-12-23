@@ -36,7 +36,10 @@ func ospfSpelling(mode string, t []string) []string {
 		if (at(0, "ip") || at(0, "ipv6")) && at(1, "ospf") && at(3, "area") {
 			area(4)
 		}
-	case modeOSPF, modeOSPF6:
+		if at(0, "ospfv3") && at(3, "area") { // in the shown order already (ospfv3Spelling)
+			area(4)
+		}
+	case modeOSPF, modeOSPF6, modeOSPFv3, modeOSPFv3AF:
 		switch {
 		case at(0, "network") && at(3, "area"):
 			area(4)
@@ -60,7 +63,7 @@ func ospfSpelling(mode string, t []string) []string {
 // negateAreaOptions handles "no area A stub|nssa OPTION...": as on IOS the options go and
 // the area keeps its type; "no area A stub|nssa" ends that. It returns whether it did.
 func negateAreaOptions(mode string, t []string, list []*cfgLine) bool {
-	if mode != modeOSPF && mode != modeOSPF6 || len(t) < 4 || t[0] != "area" || t[2] != "stub" && t[2] != "nssa" ||
+	if !slices.Contains([]string{modeOSPF, modeOSPF6, modeOSPFv3, modeOSPFv3AF}, mode) || len(t) < 4 || t[0] != "area" || t[2] != "stub" && t[2] != "nssa" ||
 		t[3] == "translate" || t[3] == "range" {
 		return false
 	}

@@ -30,6 +30,7 @@ type WebUser struct {
 	Name      string `json:"name"`
 	Password  string `json:"password"`            // a $6$ hash once parsed
 	Privilege int    `json:"privilege,omitempty"` // 1-15; 0 means 15
+	View      string `json:"view,omitempty"`      // parser view the user is limited to (roles.go)
 }
 
 // LinesConfig is "line vty" and "line console".
@@ -165,6 +166,19 @@ func (w *WebConfig) privilegeOf(name string) int {
 		}
 	}
 	return 0
+}
+
+// viewOf is the parser view of a web user, "" when it has none.
+func (w *WebConfig) viewOf(name string) string {
+	if name == w.Username {
+		return w.View
+	}
+	for _, u := range w.Users {
+		if u.Name == name {
+			return u.View
+		}
+	}
+	return ""
 }
 
 // sshPrivilege is the level of an SSH user, 15 when it is not one.
@@ -373,6 +387,7 @@ func requestPrivilege(req *http.Request) (int, string) {
 type privInfo struct {
 	level int
 	user  string
+	view  string      // parser view (roles.go)
 	sess  *aaaSession // AAA area: the web login's session (aaa_session.go)
 }
 
@@ -383,6 +398,7 @@ func withPrivilege(ctx context.Context, level int, user string) context.Context 
 // readOnlyAllowed lists the POSTs a read-only user may make: none change the router.
 func readOnlyAllowed(req *http.Request) bool {
 	return req.Method == http.MethodGet || req.Method == http.MethodHead ||
+		cliHostPost(req) || // roles: each line is decided on by itself (cli_host.go)
 		aaaSessionPost(req) // AAA area: a session's own start, stop and command checks (aaa_session.go)
 }
 

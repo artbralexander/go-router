@@ -1047,3 +1047,31 @@ func TestACMEDNS01RetriesUpdates(t *testing.T) {
 		t.Errorf("refused: %v after %d updates", err, sent)
 	}
 }
+
+// A request goes through after several refused nonces, each with the nonce of the refusal,
+// and a server that refuses all of them is given up.
+func TestACMERefusedNonces(t *testing.T) {
+	for _, refuse := range []int{0, 1, acmeNonceTries - 1, 1000} {
+		posts := 0
+		c := &acmeClient{key: acmeFuzzKey(), nonce: "n0", hc: &http.Client{Transport: acmeTripper(func(r *http.Request) (*http.Response, error) {
+			var m struct{ Protected string }
+			if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
+				t.Fatal(err)
+			}
+			h, _ := base64.RawURLEncoding.DecodeString(m.Protected)
+			if want := fmt.Sprintf(`"nonce":"n%d"`, posts); !strings.Contains(string(h), want) {
+				t.Errorf("request %d: header %s, want %s", posts, h, want)
+			}
+			posts++
+			code, body := 200, `{}`
+			if posts <= refuse {
+				code, body = 400, `{"type":"urn:ietf:params:acme:error:badNonce","detail":"stale"}`
+			}
+			return &http.Response{StatusCode: code, Header: http.Header{"Replay-Nonce": {fmt.Sprintf("n%d", posts)}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}}
+		_, _, err := c.post(context.Background(), "https://ca.example/o", nil, "")
+		if want := min(refuse+1, acmeNonceTries); posts != want || (err != nil) != (refuse >= acmeNonceTries) {
+			t.Errorf("%d refusals: %d requests, want %d; %v", refuse, posts, want, err)
+		}
+	}
+}

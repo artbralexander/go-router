@@ -114,6 +114,14 @@ func TestRTRASPARecords(t *testing.T) {
 	if !reflect.DeepEqual(first, aspaTable{100: {1, 2, 3}, 200: {0}}) {
 		t.Fatal("the table BGP was using changed", first)
 	}
+	// RTRTR repeats the providers in a withdrawal: the whole record goes, whatever they are
+	r := s
+	if _, err = rtrAnswer(t, &r, 2, false, resp, rtrASPAPDU(false, 300, 4, 9), rtrEnd(2, 5, 3)); err != nil || !reflect.DeepEqual(r.aspa, aspaTable{100: {7}}) || r.providers != 1 {
+		t.Fatalf("withdrawal with providers: %v %+v", err, r)
+	}
+	if len(s.aspa) != 2 {
+		t.Fatal("the table BGP was using changed", s.aspa)
+	}
 	// nothing new: the same data, which BGP need not look at
 	gen = s.gen
 	if _, err = rtrAnswer(t, &s, 2, false, resp, rtrEnd(2, 5, 3)); err != nil || s.gen != gen || s.serial != 3 {
@@ -151,7 +159,6 @@ func TestRTRAnswerErrors(t *testing.T) {
 		"provider twice":             {[][]byte{resp, rtrASPAPDU(true, 9, 3, 3), end}, rtrASPAProviderList},
 		"AS 0 with others":           {[][]byte{resp, rtrASPAPDU(true, 9, 0, 3), end}, rtrASPAProviderList},
 		"no provider":                {[][]byte{resp, rtrASPAPDU(true, 9), end}, rtrASPAProviderList},
-		"withdrawal with providers":  {[][]byte{resp, rtrASPAPDU(false, 100, 1), end}, rtrASPAProviderList},
 		"withdrawal of nothing":      {[][]byte{resp, rtrASPAPDU(false, 9), end}, rtrUnknownRecord},
 		"no customer":                {[][]byte{resp, rtrPDU(2, rtrASPA, 1<<8), end}, rtrCorrupt},
 		"half a provider":            {[][]byte{resp, rtrPDU(2, rtrASPA, 1<<8, 9, []byte{0, 1}), end}, rtrCorrupt},

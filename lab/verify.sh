@@ -154,6 +154,11 @@ wait_for 30 "go-router advertised host1 MAC (type-2) to FRR" sh -c 'docker exec 
 wait_for 30 "go-router installed host2 MAC from FRR type-2" sh -c 'docker exec go-router bridge fdb show dev vxlan10100 | grep -q "$(docker exec frr-evpn ip netns exec host2 ip -br link show eth0 | awk "{print \$3}") dst 10.91.4.3"'
 check "host2 -> host1 across VXLAN" docker exec frr-evpn ip netns exec host2 ping -c2 -W1 192.168.100.11
 check "no MAC flapping: host2 MAC not learned as local on go-router" sh -c '! docker exec go-router bgprouter cli -c "show evpn mac" | grep -q "$(docker exec frr-evpn ip netns exec host2 ip -br link show eth0 | awk "{print \$3}").*local"'
+# the access port's device goes and comes back (l2_keeper.go); the host keeps its MAC address
+docker exec go-router sh -c 'm=$(ip netns exec host1 cat /sys/class/net/eth0/address); a=$(ip -n host1 -4 -o addr show dev eth0 | awk "{print \$4}")
+  ip link del h1; ip link add h1 type veth peer name eth0 netns host1 address "$m"; ip link set h1 up; ip -n host1 addr add "$a" dev eth0; ip -n host1 link set eth0 mtu 1450 up' >/dev/null 2>&1
+wait_for 15 "access port h1 recreated: back in VNI 10100's bridge" sh -c 'docker exec go-router ip link show h1 | grep -q "master br10100"'
+wait_for 30 "host1 -> host2 across VXLAN on the new port" docker exec go-router ip netns exec host1 ping -c2 -W1 192.168.100.12
 
 fi
 

@@ -328,6 +328,23 @@ func radiusPrivilege(p *radiusPacket) (int, bool) {
 	return 0, false
 }
 
+// radiusView is the parser view a server names in a Cisco-AVPair, "" when none.
+func radiusView(p *radiusPacket) string {
+	for _, a := range p.Attrs {
+		if a.Type != radVendorSpecific || len(a.Value) < 6 || binary.BigEndian.Uint32(a.Value) != radVendorCisco {
+			continue
+		}
+		for v := a.Value[4:]; len(v) >= 2 && int(v[1]) >= 2 && int(v[1]) <= len(v); v = v[v[1]:] {
+			if v[0] == radCiscoAVPair {
+				if name := avViewName(string(v[2:v[1]])); name != "" {
+					return name
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // avPrivLevel reads "shell:priv-lvl=N" or "priv-lvl=N" (TACACS+ arguments use "=" or "*").
 func avPrivLevel(s string) (int, bool) {
 	s = strings.TrimPrefix(s, "shell:")
@@ -339,6 +356,18 @@ func avPrivLevel(s string) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// avViewName reads "shell:cli-view-name=X" or "cli-view-name=X", the parser view of a
+// login, as avPrivLevel does the level.
+func avViewName(s string) string {
+	s = strings.TrimPrefix(s, "shell:")
+	for _, sep := range []string{"=", "*"} {
+		if k, v, ok := strings.Cut(s, sep); ok && k == "cli-view-name" {
+			return v
+		}
+	}
+	return ""
 }
 
 // radiusCiscoAVPair encodes a Cisco-AVPair vendor attribute value.

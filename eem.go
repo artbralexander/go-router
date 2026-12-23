@@ -52,12 +52,14 @@ type EEMApplet struct {
 
 // EEMEvent is the applet's trigger.
 type EEMEvent struct {
-	Type    string `json:"type"`              // syslog | track | none
+	Type    string `json:"type"`              // syslog | track | ipsla | none
 	Pattern string `json:"pattern,omitempty"` // syslog: regular expression
 	Occurs  int    `json:"occurs,omitempty"`  // syslog: matches needed (default 1)
 	Period  int    `json:"period,omitempty"`  // syslog: within seconds (0: any time)
 	Track   int    `json:"track,omitempty"`   // track: object number
 	State   string `json:"state,omitempty"`   // track: up | down | any
+	SLA     int    `json:"ip_sla,omitempty"`  // ipsla: operation
+	React   string `json:"react,omitempty"`   // ipsla: only this element ("": any)
 	MaxRun  int    `json:"maxrun,omitempty"`  // seconds an applet may run (default 20)
 }
 
@@ -97,7 +99,7 @@ func (k *EEMConfig) validate() error {
 		}
 		e := a.Event
 		if e == nil {
-			return fmt.Errorf("%s: no event (event syslog, event track or event none)", where)
+			return fmt.Errorf("%s: no event (event syslog, event track, event ipsla or event none)", where)
 		}
 		switch e.Type {
 		case "syslog":
@@ -114,11 +116,16 @@ func (k *EEMConfig) validate() error {
 			if e.Track < 1 || e.Track > 1000 || (e.State != "up" && e.State != "down" && e.State != "any") {
 				return fmt.Errorf("%s: event track 1-1000 state up|down|any", where)
 			}
+		case "ipsla":
+			if _, ok := slaElements[e.React]; e.SLA < 1 || e.React != "" && !ok {
+				return fmt.Errorf("%s: event ipsla operation-id N [reaction-type ELEMENT]", where)
+			}
 		case "none":
 		default:
 			return fmt.Errorf("%s: unknown event %q", where, e.Type)
 		}
-		if e.Type != "syslog" && (e.Pattern != "" || e.Occurs != 0 || e.Period != 0) || e.Type != "track" && (e.Track != 0 || e.State != "") {
+		if e.Type != "syslog" && (e.Pattern != "" || e.Occurs != 0 || e.Period != 0) || e.Type != "track" && (e.Track != 0 || e.State != "") ||
+			e.Type != "ipsla" && (e.SLA != 0 || e.React != "") {
 			return fmt.Errorf("%s: settings of another event type", where)
 		}
 		if e.MaxRun < 0 || e.MaxRun > 31536000 {
@@ -192,6 +199,11 @@ func (e *EEMEvent) text() string {
 		}
 	case "track":
 		s = fmt.Sprintf("track %d state %s", e.Track, e.State)
+	case "ipsla":
+		s = fmt.Sprintf("ipsla operation-id %d", e.SLA)
+		if e.React != "" {
+			s += " reaction-type " + e.React
+		}
 	default:
 		s = "none"
 	}
@@ -400,6 +412,24 @@ func (e *eemEngine) trigger(name, why string, vars map[string]string) bool {
 	e.mu.Unlock()
 	go e.run(ap, why, vars, cli, run)
 	return true
+}
+
+// slaReaction runs the applets that wait for a reaction of an IP SLA operation.
+func (e *eemEngine) slaReaction(ev SLAReactEvent) {
+	var fire []string
+	e.mu.Lock()
+	for name, a := range e.applets {
+		if x := a.a.Event; x.Type == "ipsla" && x.SLA == ev.SLA && (x.React == "" || x.React == ev.Element) {
+			fire = append(fire, name)
+		}
+	}
+	e.mu.Unlock()
+	slices.Sort(fire)
+	for _, n := range fire {
+		e.trigger(n, ev.text(), map[string]string{"_event_type": "ipsla", "_ipsla_oper_id": strconv.Itoa(ev.SLA), "_ipsla_react_type": ev.Element,
+			"_ipsla_condition": ev.state(), "_ipsla_measured_value": strconv.Itoa(ev.Value), "_ipsla_dest_ip_address": ev.Target,
+			"_ipsla_group_name": ev.Tag, "_ipsla_threshold_rising": strconv.Itoa(ev.Upper), "_ipsla_threshold_falling": strconv.Itoa(ev.Lower)})
+	}
 }
 
 // eemExpand replaces $_name with the event's variables (IOS's built-ins).

@@ -208,6 +208,8 @@ type changeMeta struct {
 	// Internal changes are the router's own (a rollback when a trial runs out): no lock
 	// or trial stops them.
 	Internal bool
+	// Allow refuses a change that a restricted session may not make (roleAllow).
+	Allow func(before, after string) error
 }
 
 // changeOutcome is what a change did.
@@ -260,6 +262,11 @@ func (cm *cfgManager) change(r *Router, cfg *Config, body []byte, m changeMeta) 
 	oldText := runningText(old)
 	if err := cm.admit(m, oldText); err != nil {
 		return changeOutcome{}, err
+	}
+	if m.Allow != nil {
+		if err := m.Allow(oldText, runningText(cfg)); err != nil {
+			return changeOutcome{}, err
+		}
 	}
 	// the revision a trial goes back to, and the predecessor of this change in the list
 	checkpoint := cm.ensureRecorded(old, oldText)

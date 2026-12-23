@@ -163,7 +163,7 @@ func (c *cliCtx) testDNSSEC(name, typ string) error {
 	if c.vrf != "" {
 		path += "&vrf=" + url.QueryEscape(c.vrf)
 	}
-	cl, base := apiClient(c.api, 30*time.Second)
+	cl, base := c.client(30 * time.Second)
 	resp, err := cl.Get(base + kernelQuery(path))
 	if err != nil {
 		return apiUnreachable(c.api, err)

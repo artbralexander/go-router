@@ -126,6 +126,9 @@ interface eth2
  ipv6 address 2001:db8:2::1/64
  ipv6 ospf 1 area 0
  ipv6 ospf authentication key-id 7 hash-algo hmac-sha-256 key ospf6secret
+ ospfv3 authentication key-id 7 hash-algo hmac-sha-256 key v3general
+ ospfv3 4 ipv4 area 0.0.0.0
+ ospfv3 4 ipv4 authentication key-id 8 hash-algo hmac-sha-256 key v3family
 router ospf 1
 ipv6 router ospf 1
 router isis
@@ -172,7 +175,7 @@ ip dns blocklist BL1
  authentication bearer listsecret5
 `
 
-var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1",
+var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "v3general", "v3family", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1",
 	"ipsecpsk-one", "ipsecpsk-two", "abcdef0123456789",
 	"listsecret1", "listsecret2", "listsecret3 more", "listsecret4", "listsecret5", "ZWFic2VjcmV0ZWFic2VjcmV0",
 	"mailsecret1", "hooksecret1", "hdrsecret1", "toksecret1"}

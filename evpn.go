@@ -61,6 +61,10 @@ type evpnDataplane interface {
 	DelFlood(v *evpnVNI, vtep netip.Addr) error
 }
 
+// evpnPortKeeper is a dataplane whose access ports are the kernel's: it puts those that were
+// deleted and recreated back into their VNI's bridge.
+type evpnPortKeeper interface{ KeepPorts(vnis []*evpnVNI) }
+
 type evpnVNI struct {
 	vni      uint32
 	rd       routeDist
@@ -217,6 +221,7 @@ func (e *EVPN) Run(ctx context.Context) error {
 	e.irb.start()
 	e.mu.Unlock()
 	defer watchLinks(e.mh.linkEvent)()
+	keep, _ := e.dp.(evpnPortKeeper)
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	e.pollLocal()
@@ -225,6 +230,9 @@ func (e *EVPN) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-tick.C:
+			if keep != nil {
+				keep.KeepPorts(e.sortedVNIs())
+			}
 			e.pollLocal()
 		case <-e.irb.sig: // a host spoke (evpn_irb.go)
 			e.pollLocal()

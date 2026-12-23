@@ -111,6 +111,7 @@ type vmResult struct {
 	verdict  uint64
 	frame    []byte // the packet as the program left it
 	redirect int    // the device bpf_redirect named
+	toHost   bool   // bpf_skb_change_type made it a packet for this host
 	vlanPop  bool   // bpf_skb_vlan_pop removed the accelerated tag
 }
 
@@ -435,6 +436,13 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 						clear(pkt.b[:r[2].n])
 					}
 					clobber(vmVal{n: v})
+					continue
+				case fnSkbChangeType: // to PACKET_HOST only (fhrp_vmac.go)
+					if !in.tc || r[1].mem != ctx || r[2].n != 0 {
+						return res, fmt.Errorf("pc %d: bpf_skb_change_type", pc)
+					}
+					res.toHost = true
+					clobber(vmVal{})
 					continue
 				case fnSkbVlanPop:
 					if !in.tc || r[1].mem != ctx {

@@ -6,6 +6,7 @@ package main
 //	 description LINE
 //	 event syslog pattern "REGEXP" [occurs N] [period S] [maxrun S]
 //	 event track N state up|down|any [maxrun S]
+//	 event ipsla operation-id N [reaction-type ELEMENT] [maxrun S]
 //	 event none [maxrun S]
 //	 action LABEL cli command "LINE"
 //	 action LABEL syslog msg "LINE"
@@ -120,6 +121,7 @@ func addEEMGrammar(g map[string]*cliNode) {
 			param("<1-1000>", "Track object number",
 				kw("state", "The state change",
 					state("up", "Goes up"), state("down", "Goes down"), state("any", "Either")))),
+		slaEEMNode(setEvent, maxrun, maxrunOf),
 		kw("none", "Run by hand only (event manager run NAME)", maxrun(noneSet)).set(noneSet),
 	).key(1)
 	addAction := func(kind string, at int, unq bool) func(b *iosB, t []string) error {

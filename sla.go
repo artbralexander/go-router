@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -18,7 +19,7 @@ import (
 	"time"
 )
 
-// The "ip sla" probes: ICMP echo, TCP connect and HTTP GET. Each binds to the
+// The "ip sla" probes: ICMP echo, TCP connect and HTTP GET (the others are in sla_udp.go). Each binds to the
 // source interface, or to the VRF device, so that it uses that table; the
 // source address, when given, is bound too.
 
@@ -38,6 +39,14 @@ func runSLAProbe(ctx context.Context, c IPSLAConfig) slaResult {
 		return tcpConnectProbe(ctx, c)
 	case "http-get":
 		return httpGetProbe(ctx, c)
+	case "udp-echo", "udp-jitter":
+		return udpSLAProbe(ctx, c)
+	case "icmp-jitter":
+		return icmpJitterProbe(ctx, c)
+	case "path-echo":
+		return pathEchoProbe(ctx, c)
+	case "dns":
+		return dnsProbe(ctx, c)
 	}
 	return slaResult{code: slaError, err: "unknown operation " + c.Type}
 }
@@ -58,9 +67,7 @@ func slaFailure(ctx context.Context, err error) slaResult {
 
 func slaDialer(c IPSLAConfig) *net.Dialer {
 	d := &net.Dialer{Timeout: c.timeout()}
-	if dev := slaDevice(c); dev != "" {
-		d.Control = bindToDevice(dev)
-	}
+	d.Control = slaSockControl(c, strings.Contains(c.Target, ":"))
 	if c.SourceIP != "" {
 		d.LocalAddr = &net.TCPAddr{IP: net.ParseIP(c.SourceIP)}
 	}
@@ -180,10 +187,7 @@ func icmpEchoProbe(ctx context.Context, c IPSLAConfig) slaResult {
 	if c.SourceIP != "" {
 		laddr = c.SourceIP
 	}
-	lc := net.ListenConfig{}
-	if dev := slaDevice(c); dev != "" {
-		lc.Control = bindToDevice(dev)
-	}
+	lc := net.ListenConfig{Control: slaSockControl(c, v6)}
 	pc, err := lc.ListenPacket(ctx, network, laddr)
 	if err != nil {
 		return slaResult{code: slaError, err: err.Error()}
@@ -196,11 +200,14 @@ func icmpEchoProbe(ctx context.Context, c IPSLAConfig) slaResult {
 	_ = pc.SetDeadline(deadline)
 	id, seq := uint16(rand.N(65536)), uint16(rand.N(65536))
 	payload := []byte("bgprouter ip sla probe..........") // 32 bytes, as IOS sends 28 by default
+	if c.RequestSize != 0 {
+		payload = slaPattern(c.RequestSize)
+	}
 	start := time.Now()
 	if _, err := pc.WriteTo(icmpEcho(v6, id, seq, payload), &net.IPAddr{IP: dst.AsSlice()}); err != nil {
 		return slaFailure(ctx, err)
 	}
-	buf := make([]byte, 1500)
+	buf := make([]byte, slaMaxSize+8)
 	for {
 		n, from, err := pc.ReadFrom(buf)
 		if err != nil {
@@ -215,6 +222,9 @@ func icmpEchoProbe(ctx context.Context, c IPSLAConfig) slaResult {
 			continue
 		}
 		if isEchoReply(buf[:n], v6, id, seq) {
+			if c.VerifyData && !bytes.Equal(buf[8:n], payload) {
+				return slaResult{rtt: time.Since(start), code: slaVerifyError, err: "the answer's data differs from what was sent"}
+			}
 			return slaResult{rtt: time.Since(start), code: slaOK}
 		}
 	}

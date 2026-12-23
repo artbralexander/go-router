@@ -22,7 +22,12 @@ func TestOperatorReferenceCoversCommands(t *testing.T) {
 	doc := string(b)
 	var walk func(n *cliNode, path string)
 	var missing []string
+	// "show ospfv3" takes a process and an address family in front of its subcommands
+	scope := strings.NewReplacer("show ospfv3 <1-65535>", "show ospfv3", " ipv4", "", " ipv6", "")
 	walk = func(n *cliNode, path string) {
+		if strings.HasPrefix(path, "show ospfv3 ") {
+			path = scope.Replace(path)
+		}
 		if n.run != nil && !strings.Contains(path+" ", " vrf ") && !strings.Contains(doc, "`"+strings.TrimSpace(path)+"`") {
 			missing = append(missing, strings.TrimSpace(path))
 		}

@@ -163,6 +163,9 @@ username ops ssh privilege 1
 - `root` on the router (the local API socket, owned by root) is always privilege 15.
   An SSH user's CLI talks to the same socket; the router recognises the calling user by
   the socket's peer credentials (`SO_PEERCRED`) and applies its privilege.
+- To allow some commands and not others, use a parser view (`username NAME ssh view V`,
+  `username NAME view V secret PASSWORD`) or change the level of single commands with
+  `privilege`: see [roles.md](roles.md).
 
 ## Management access
 
@@ -224,6 +227,7 @@ tftp-server vrf voice
 | Web UI | `ip http vrf NAME\|default` | `ip http server` |
 | SNMP agent | `snmp-server vrf NAME\|default` | a community or user |
 | TFTP server | `tftp-server vrf NAME\|default` | a `tftp-server PATH` line |
+| IP SLA responder | `ip sla responder vrf NAME\|default` | (the line enables the responder) |
 
 - **Without a line nothing changes:** the service answers in the global table and in every
   VRF while the router runs with `net.ipv4.tcp_l3mdev_accept=1` and `udp_l3mdev_accept=1`.
@@ -412,6 +416,7 @@ Each applet has **one event**; a new `event` line replaces the old one:
 |---|---|
 | `event syslog pattern "REGEXP" [occurs N] [period S]` | One of the router's own log lines (level info or above, as `show logging` prints them, without the time and level: `msg="VRRP state" interface=eth1 group=10 ... state=Master was=Backup ...`) matches the regular expression (Go syntax). With `occurs N`, only at the Nth match; with `period S`, the N matches must fall within S seconds. The event manager's own lines (`eem: ...`) never match; the lines of `action syslog` do, as on IOS. |
 | `event track N state up\|down\|any` | Track object N (`track`, [policy-routing.md](policy-routing.md)) changes to that state. |
+| `event ipsla operation-id N [reaction-type ELEMENT]` | A [reaction](policy-routing.md#reactions) of IP SLA operation N occurs or clears; its `action-type` must not be `none`. The actions can use `$_ipsla_oper_id`, `$_ipsla_react_type`, `$_ipsla_condition` (`occurred` or `cleared`), `$_ipsla_measured_value`, `$_ipsla_threshold_rising`, `$_ipsla_threshold_falling`, `$_ipsla_dest_ip_address` and `$_ipsla_group_name` (the tag). |
 | `event none` | Only by hand: `event manager run NAME`. |
 
 Each event takes `maxrun SECONDS` at the end (default 20): the applet is cancelled after

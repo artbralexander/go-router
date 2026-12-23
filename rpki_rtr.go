@@ -154,9 +154,8 @@ func (s *rtrState) changeASPA(p []byte) error {
 	}
 	customer := binary.BigEndian.Uint32(p[8:])
 	if p[2]&1 == 0 {
-		if len(p) != 12 {
-			return &rtrError{rtrASPAProviderList, "ASPA withdrawal with providers", p}
-		}
+		// A withdrawal has no provider list (section 5.12), but RTRTR 0.3.3 repeats the
+		// record's. It means the same, so it is no reason to lose the cache's data.
 		old, ok := s.aspa[customer]
 		if !ok {
 			return &rtrError{rtrUnknownRecord, "withdrawal of an unknown ASPA record", p}

@@ -51,6 +51,9 @@ func pemSource(f func(c *cliCtx, a []string, pem string) error, prefix ...*cliNo
 		}),
 		kw("url", "Read the PEM text from a file",
 			param("PATH", "File on the router").do(func(c *cliCtx, a []string) error {
+				if c.hosted != nil { // the daemon would read any file for the user
+					return errors.New("files are not read in a restricted session: use terminal")
+				}
 				b, err := os.ReadFile(a[len(a)-1])
 				if err != nil {
 					return fmt.Errorf("%% %v", err)
@@ -120,7 +123,7 @@ func (c *cliCtx) pkiKeyAdd(name, kind, bits, text string) error {
 }
 
 func (c *cliCtx) pkiKeyDelete(name string) error {
-	cl, base := apiClient(c.api, 5*time.Second)
+	cl, base := c.client(5 * time.Second)
 	req, err := http.NewRequest(http.MethodDelete, base+pkiQuery("/api/pki/keys", "name", name), nil)
 	if err != nil {
 		return err

@@ -339,11 +339,7 @@ echo "== an interface that is recreated =="
 ip link del p2
 plug h2 p2 eth0 "$(mac 02)"
 ip -n h2 addr add 10.10.0.12/24 dev eth0
-# the layer 2 unit puts a port into the bridge when the configuration is applied, not when
-# the device comes back later: do that part here, the guard must do its own
-ip link set p2 master sw0
-bridge vlan add dev p2 vid 10 pvid untagged
-bridge vlan del dev p2 vid 1 2>/dev/null
+wait_for 10 "the port is back in the bridge" sh -c "ip link show p2 | grep -q 'master sw0'"
 wait_for 10 "the program is on the new device" sh -c "tc filter show dev p2 ingress | grep -q bgprouter_guard"
 wait_for 30 "the static host works on the new device" ping4 h2 10.10.0.1
 atk arp "$(mac 03)" new-arp "$(mac 03)" 10.10.0.12 "$h1a"

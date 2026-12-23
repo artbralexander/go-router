@@ -1,5 +1,7 @@
 # VRRP: a redundant default gateway
 
+[HSRP](hsrp.md) does the same with Cisco's protocol, to work beside a Cisco router.
+
 VRRP (version 3, RFC 9568) lets two or more routers share a gateway address on a LAN.
 One router, the master, owns the address and forwards for the hosts; the others listen
 to its advertisements and take over when they stop. IPv4 and IPv6 are separate groups,
@@ -65,6 +67,29 @@ The IOS VRRPv2 one-line forms are accepted too and mean the IPv4 family:
 `vrrp N timers advertise <1-40>` (seconds), `vrrp N track T decrement D`,
 `vrrp N description TEXT`, `vrrp N shutdown`. The running configuration shows them in the
 address-family form.
+
+### Version 2
+
+`fhrp version vrrp v2` in global configuration makes every IPv4 group of the router speak
+VRRP version 2 (RFC 3768), for a neighbor that has no version 3. IPv6 groups stay at version
+3, the only one for them; `fhrp version vrrp v3` (or `no fhrp version vrrp v2`) goes back to
+the default, version 3.
+
+```
+fhrp version vrrp v2
+interface eth0
+ vrrp 10 address-family ipv4
+  address 192.0.2.254 primary
+  timers advertise 1000
+```
+
+- All routers of a group must speak the same version, and in version 2 also have the same
+  advertisement interval: others' advertisements are dropped, with a warning in the log that
+  names the difference. So the interval must be whole seconds (1000-40000), or the
+  configuration is refused.
+- No authentication: RFC 3768 removed it. An advertisement with the password of RFC 2338
+  is dropped with a warning; remove the password on the other router.
+- `show vrrp` says `VRRP version 2`. Changing the version restarts the IPv4 groups.
 
 Track objects come from [policy-routing.md](policy-routing.md#track-objects): an
 interface's line protocol, an `ip sla` probe (an upstream gateway or a server behind it),
@@ -135,8 +160,9 @@ a route, or a list of these.
 - The router never owns a virtual address as its interface address (priority 255,
   "address owner", is not offered): the configuration rejects a virtual address that an
   interface already has.
-- Authentication is not part of VRRPv3; VRRPv2 is not spoken (no `vrrpv2` interoperability
-  mode).
+- Authentication is not part of VRRPv3. The version is for the whole router
+  ([version 2](#version-2)); a group that speaks both (`vrrpv2` in IOS XE's group mode) is
+  not offered.
 - Connection tracking state is synchronised only with `redundancy` / `conntrack sync`
   ([ha.md](ha.md)); without it NAT and stateful firewall connections through the master
   break at a failover and must be opened again. Plain routing is not affected.
@@ -154,6 +180,9 @@ addresses on the master only, the host's traffic through the virtual gateway (IP
 IPv6), master loss with gratuitous ARP, preemption after the delay, a tracked uplink
 failure, a live priority change, a sync group following a fault, the virtual MAC mode and
 cleanup.
+
+`bash lab/vrrp/v2-frr.sh` runs version 2 against FRR's vrrpd: each side as master and as
+backup, preemption, a planned stop and a killed master.
 
 ## Troubleshooting
 

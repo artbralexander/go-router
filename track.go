@@ -27,11 +27,12 @@ import (
 // IPSLAConfig is one "ip sla N" operation.
 type IPSLAConfig struct {
 	ID int `json:"id"`
-	// Type is "icmp-echo", "tcp-connect" or "http-get".
+	// Type is "icmp-echo", "tcp-connect", "http-get", "udp-echo", "udp-jitter",
+	// "icmp-jitter", "path-echo" or "dns".
 	Type string `json:"type"`
-	// Target is the address probed, or the URL for http-get.
+	// Target is the address probed, the URL for http-get, the name for dns.
 	Target string `json:"target"`
-	Port   int    `json:"port,omitempty"` // tcp-connect
+	Port   int    `json:"port,omitempty"` // tcp-connect, udp-echo, udp-jitter
 	// SourceIP and SourceInterface choose where the probe leaves from; VRF the table it uses.
 	SourceIP        string `json:"source_ip,omitempty"`
 	SourceInterface string `json:"source_interface,omitempty"`
@@ -42,6 +43,8 @@ type IPSLAConfig struct {
 	Threshold int `json:"threshold,omitempty"`
 	// Schedule starts the operation; without it the operation is configured but idle.
 	Schedule *IPSLASchedule `json:"schedule,omitempty"`
+	// what only some types have, the tag and the history (sla_config.go)
+	SLAOptions
 }
 
 // IPSLASchedule is "ip sla schedule N life L start-time S".
@@ -97,10 +100,10 @@ func (s IPSLAConfig) frequency() time.Duration {
 	return time.Duration(s.Frequency) * time.Second
 }
 
-// timeout defaults to 5 s, or the frequency when that is shorter.
+// timeout defaults to 5 s, or what the frequency leaves when that is shorter.
 func (s IPSLAConfig) timeout() time.Duration {
 	if s.Timeout == 0 {
-		return min(slaDefaultTimeout*time.Millisecond, s.frequency())
+		return min(slaDefaultTimeout*time.Millisecond, max(s.frequency()-s.stream(), time.Millisecond))
 	}
 	return time.Duration(s.Timeout) * time.Millisecond
 }
@@ -145,9 +148,15 @@ func (s IPSLAConfig) check() error {
 			return fmt.Errorf("%s: give the port in the URL", where)
 		}
 	case "":
-		return fmt.Errorf("%s: no operation type (icmp-echo, tcp-connect or http get)", where)
+		return fmt.Errorf("%s: no operation type (icmp-echo, tcp-connect, http get, udp-echo, udp-jitter, icmp-jitter, path-echo or dns)", where)
 	default:
-		return fmt.Errorf("%s: unknown operation type %q", where, s.Type)
+		var err error
+		if v6, err = s.checkType(where); err != nil {
+			return err
+		}
+	}
+	if err := s.checkOptions(where); err != nil {
+		return err
 	}
 	if s.SourceIP != "" {
 		a, err := netip.ParseAddr(s.SourceIP)
@@ -168,6 +177,10 @@ func (s IPSLAConfig) check() error {
 	}
 	if s.Threshold < 0 || s.Threshold > 2147483647 {
 		return fmt.Errorf("%s: threshold out of range", where)
+	}
+	if s.stream() > 0 && s.stream()+s.timeout() > s.frequency() {
+		return fmt.Errorf("%s: the packets take %d ms and the timeout is %d ms: together they must not exceed the frequency (%d s)", where,
+			s.stream().Milliseconds(), s.timeout().Milliseconds(), int(s.frequency().Seconds()))
 	}
 	if s.timeout() > s.frequency() {
 		return fmt.Errorf("%s: timeout (%d ms) must not exceed the frequency (%d s)", where, s.timeout().Milliseconds(), int(s.frequency().Seconds()))
@@ -331,6 +344,8 @@ const (
 	slaNoConnection  = "No connection"
 	slaHTTPError     = "HTTP error"
 	slaError         = "Error"
+	slaVerifyError   = "Verify error"
+	slaDNSError      = "DNS query error"
 )
 
 // slaResult is what one probe found.
@@ -338,6 +353,9 @@ type slaResult struct {
 	rtt  time.Duration
 	code string // slaOK, slaTimeout, slaNoConnection, slaHTTPError or slaError
 	err  string // detail for the log and "show ip sla statistics"
+
+	jitter *SLAJitter // udp-jitter, icmp-jitter
+	path   []SLAHop   // path-echo
 }
 
 // slaProber runs one probe; it returns within cfg.timeout().
@@ -361,6 +379,13 @@ type SLAStatus struct {
 	Threshold int       `json:"threshold_ms"`
 	// LifeLeft is seconds left, -1 forever.
 	LifeLeft int64 `json:"life_left"`
+
+	Tag     string     `json:"tag,omitempty"`
+	Port    int        `json:"port,omitempty"`
+	Latest  *SLAJitter `json:"latest,omitempty"` // of the last operation: packets, jitter, loss
+	Path    []SLAHop   `json:"path,omitempty"`   // path-echo: the last operation's hops
+	Changes int        `json:"changes"`          // how often the return code changed
+	RTT     SLAAgg     `json:"rtt_us"`           // over the last operation's packets
 }
 
 // TrackStatus is one object in "show track".
@@ -388,6 +413,7 @@ type slaOp struct {
 	// results since the history last read them, and what it read then (history_collect.go)
 	hist slaHist
 	held slaReading
+	keep slaKeep // hourly statistics and history (sla_stats.go)
 }
 
 type trackObj struct {
@@ -435,6 +461,8 @@ type Tracker struct {
 	qsig  chan struct{}
 	kick  chan struct{}
 	log   *slog.Logger
+
+	react slaReact // reactions and triggers (sla_react.go)
 }
 
 // trackPoll is how often interface and route objects and the delays are looked at.
@@ -559,6 +587,7 @@ func (t *Tracker) Configure(slas []IPSLAConfig, tracks []TrackConfig) {
 		if w, ok := want[id]; !ok || !jsonEqual(w, op.cfg) {
 			stops = append(stops, op)
 			delete(t.slas, id)
+			t.react.forget(id)
 		}
 	}
 	for _, s := range slas {
@@ -616,7 +645,7 @@ func sameTrackSource(a, b TrackConfig) bool {
 
 func (t *Tracker) newOp(s IPSLAConfig) *slaOp {
 	op := &slaOp{cfg: s}
-	op.st = SLAStatus{ID: s.ID, Type: s.Type, Target: s.Target, VRF: s.VRF, State: "pending", Code: slaUnknown,
+	op.st = SLAStatus{ID: s.ID, Type: s.Type, Target: s.Target, VRF: s.VRF, Tag: s.Tag, Port: s.Port, State: "pending", Code: slaUnknown,
 		Frequency: int(s.frequency().Seconds()), Timeout: int(s.timeout().Milliseconds()), Threshold: int(s.threshold().Milliseconds())}
 	return op
 }
@@ -660,7 +689,7 @@ func (t *Tracker) runOp(ctx context.Context, op *slaOp, delay time.Duration) {
 	op.started = t.now()
 	op.st.State = "active"
 	t.mu.Unlock()
-	life := time.Duration(op.cfg.Schedule.Life) * time.Second
+	life := op.cfg.life()
 	var end <-chan time.Time
 	if life > 0 {
 		lt := time.NewTimer(life)
@@ -671,7 +700,7 @@ func (t *Tracker) runOp(ctx context.Context, op *slaOp, delay time.Duration) {
 	defer tk.Stop()
 	for {
 		start := t.now()
-		pctx, cancel := context.WithTimeout(ctx, op.cfg.timeout())
+		pctx, cancel := context.WithTimeout(ctx, op.cfg.probeTime())
 		res := t.prober(pctx, op.cfg)
 		cancel()
 		if ctx.Err() != nil {
@@ -710,7 +739,13 @@ func (t *Tracker) record(op *slaOp, start time.Time, res slaResult) {
 		op.st.Failures++
 	}
 	op.hist.add(res)
+	op.note(start, res)
+	if prev != res.code {
+		op.st.Changes++
+	}
+	fired := t.reactLocked(op, res)
 	t.mu.Unlock()
+	t.fire(fired)
 	if prev != res.code {
 		t.log.Info("ip sla return code changed", "sla", op.cfg.ID, "target", op.cfg.Target, "code", res.code, "detail", res.err)
 	}
