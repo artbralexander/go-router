@@ -60,6 +60,24 @@ func (s *BGPSlowPeer) validate(where string) error {
 	return nil
 }
 
+// merge fills what s leaves open from g: a peer group's or the speaker's.
+func (s *BGPSlowPeer) merge(g *BGPSlowPeer) *BGPSlowPeer {
+	if s == nil || g == nil {
+		if s == nil {
+			return g
+		}
+		return s
+	}
+	o := *s
+	if o.Detect == "" {
+		o.Detect, o.Threshold = g.Detect, g.Threshold
+	}
+	if o.Split == "" {
+		o.Split, o.Permanent = g.Split, g.Permanent
+	}
+	return &o
+}
+
 // lines is the configuration after "bgp" or "neighbor X".
 func (s *BGPSlowPeer) lines() []string {
 	if s == nil {
@@ -116,19 +134,14 @@ type slowSettings struct {
 }
 
 func (b *BGP) slowSettings(n *NeighborConfig) slowSettings {
-	var g, o BGPSlowPeer
-	if b.cfg != nil && b.cfg.SlowPeer != nil {
-		g = *b.cfg.SlowPeer
+	p := n.SlowPeer
+	if b.cfg != nil {
+		p = p.merge(b.cfg.SlowPeer)
 	}
-	if n.SlowPeer != nil {
-		o = *n.SlowPeer
+	if p == nil {
+		return slowSettings{}
 	}
-	if o.Detect == "" {
-		o.Detect, o.Threshold = g.Detect, g.Threshold
-	}
-	if o.Split == "" {
-		o.Split, o.Permanent = g.Split, g.Permanent
-	}
+	o := *p
 	st := slowSettings{split: o.Split == "dynamic", permanent: o.Permanent, static: o.Split == "static"}
 	if o.Detect == "on" || st.split { // splitting needs to know who is slow
 		st.threshold = time.Duration(orInt(o.Threshold, slowPeerThreshold)) * time.Second
