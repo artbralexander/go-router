@@ -601,7 +601,9 @@ Limits:
   was cut; its cause is not known. Do not give SPF a long maximum wait there: a PE that
   computes seconds after its CE is what makes the loop. Keep the LSA hold time above
   the CEs' minimum LSA arrival interval (1 s by default), or they refuse the LSA and get it
-  again only after the retransmit interval.
+  again only after the retransmit interval. `clear ip ospf vrf NAME process` on a PE can make
+  a loop of 5 to 7 seconds while a backdoor exists: the CE's router LSA changes twice, and
+  many implementations (FRR among them) send it again only after 5 seconds.
 - A [key chain](configuration.md#key-chains-and-ospf-hmac-sha-authentication) cannot be used
   on them. Graceful restart of the PE itself does not cover VRF instances: at a restart the
   sites move to the backdoor and back.

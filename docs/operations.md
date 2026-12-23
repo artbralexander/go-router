@@ -649,8 +649,9 @@ CEs with the same and with another domain, the path without and with a sham link
 authentication, `ttl-security` and BFD changes on the running link, and moves to the backdoor
 and back when the core link fails, a PE stops, the process is cleared, the link is removed or
 the VRF deleted. Pings run between the sites all the time in both families: a
-duplicate fails the lab, and so does a loop (answers that are TTL errors) of more than 2 s.
-Shorter ones are the convergence of any link-state protocol, and the lab prints how long each
+duplicate fails the lab, and so does a loop (answers that are TTL errors) of more than 2 s,
+or 7 s after `clear ip ospf process`, where FRR as the CE waits 5 s before it sends its
+router LSA again. Shorter ones are the convergence of any link-state protocol, and the lab prints how long each
 was, with the packets that each event lost.
 
 `bash lab/shamlink/vm.sh` runs the same over MPLS (LDP, VPNv4 and VPNv6) in the VM of the
