@@ -37,7 +37,7 @@ kea ',{"name": "aftr-name", "data": "aftr.example.net"}'
 wait_for 60 "the name comes with the next renewal (RFC 6334)" tun "aftr.example.net) from DHCPv6"
 wait_for 10 "the interface is up" up
 wait_for 10 "the default route is there" sh -c 'ip route show default | grep -q Tunnel1'
-check "Linux's device: ipip6, no encapsulation limit, both ends" sh -c "ip -d link show dev Tunnel1 | tr '\n' ' ' | grep 'ip6tnl ipip6 remote 2001:db8:a::2 local $CPE6' | grep -q 'encaplimit none.*'"
+check "Linux's device: ipip6, no encapsulation limit, both ends" sh -c "ip -d link show dev Tunnel1 | tr '\n' ' ' | grep 'ip6tnl ipip6 remote 2001:db8:a::2 local $CPE6' | grep -q 'encaplimit none'"
 
 section "DS-Lite: traffic"
 wait_for 20 "ping an IPv4 host" ping4

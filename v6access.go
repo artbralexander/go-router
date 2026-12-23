@@ -992,7 +992,12 @@ func (r *Router) accessLookup(ctx context.Context, vrf, uplink, host string) ([]
 		}
 		return d.DialContext(ctx, network, address)
 	}
-	return res.LookupNetIP(ctx, "ip6", strings.TrimSuffix(host, ".")+".")
+	as, err := res.LookupNetIP(ctx, "ip6", strings.TrimSuffix(host, ".")+".")
+	var de *net.DNSError
+	if errors.As(err, &de) && len(servers) > 0 { // it names the system's server otherwise
+		err = fmt.Errorf("%s: no answer from %v: %s", host, servers, de.Err)
+	}
+	return as, err
 }
 
 // lookupAAAA asks the forwarder's upstream servers, or its cache, for a VRF's default

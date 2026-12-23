@@ -16,16 +16,17 @@ link() { # link A NSA B NSB: a veth pair; "" is this namespace
   ${4:+ip netns exec $4} ip link set "$3" up
 }
 S=198.51.100.7
-CPE6=2001:db8:7:0:0:ff:fe00:101 # what wan0 makes of its MAC address
+CPE6=2001:db8:7::ff:fe00:101 # what wan0 makes of its MAC address
 ip link set lo up
 for ns in lan isp aftr tayga inet; do ip netns add $ns; nsx $ns ip link set lo up; done
+nsx isp sysctl -qw net.ipv6.conf.default.accept_dad=0 # Kea does not wait for it
 link lan0 "" eth0 lan
 link wan0 "" acc isp
 link ta isp eth0 aftr
 link tt isp eth0 tayga
 link v4 isp isp0 inet
-link up aftr aftr0 inet
-link up tayga tayga0 inet
+link nat0 aftr aftr0 inet
+link nat0 tayga tayga0 inet
 ip link set wan0 down; ip link set wan0 address 02:00:00:00:01:01; ip link set wan0 up
 nsx lan ip addr add 192.168.1.10/24 dev eth0
 nsx lan ip route add default via 192.168.1.1
@@ -40,29 +41,31 @@ nsx isp ip -6 addr add 2001:db8:53::53/128 dev lo
 nsx aftr sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
 nsx aftr ip -6 addr add 2001:db8:a::2/64 dev eth0 nodad
 nsx aftr ip -6 route add default via 2001:db8:a::1
-nsx aftr ip addr add 203.0.113.18/28 dev up
+nsx aftr ip addr add 203.0.113.18/28 dev nat0
 nsx aftr ip route add default via 203.0.113.17
 nsx aftr ip link add b4 type ip6tnl mode ipip6 local 2001:db8:a::2 remote $CPE6 encaplimit none
 nsx aftr ip link set b4 up mtu 1460
 nsx aftr ip route add 192.168.0.0/16 dev b4
 nsx aftr ip route add 192.0.0.0/29 dev b4
 nsx aftr nft -f - <<'N'
-table ip t { chain p { type nat hook postrouting priority srcnat; oifname "up" masquerade; }
-  chain f { type filter hook forward priority 0; iifname "b4" ip saddr 192.168.1.10 counter comment "lan address"; } }
+table ip t { chain p { type nat hook postrouting priority srcnat; oifname "nat0" masquerade; }
+  chain f { type filter hook forward priority 0; iifname "b4" ip saddr 192.168.1.10 counter comment "lan address"; }
+}
 N
 
 # TAYGA: stateless to 10.64/16, then NAT44
 nsx tayga sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
 nsx tayga ip -6 addr add 2001:db8:b::2/64 dev eth0 nodad
 nsx tayga ip -6 route add default via 2001:db8:b::1
-nsx tayga ip addr add 203.0.113.34/28 dev up
+nsx tayga ip addr add 203.0.113.34/28 dev nat0
 nsx tayga ip route add default via 203.0.113.33
 nsx tayga nft -f - <<'N'
-table ip t { chain p { type nat hook postrouting priority srcnat; oifname "up" masquerade; } }
+table ip t { chain p { type nat hook postrouting priority srcnat; oifname "nat0" masquerade; }
+}
 N
 mkdir -p /tayga/dev/net /tayga/tmp /dev/net
 [ -e /dev/net/tun ] || mknod /dev/net/tun c 10 200
-mknod /tayga/dev/net/tun c 10 200 2>/dev/null
+mknod /tayga/dev/net/tun c 10 200; mknod /tayga/dev/urandom c 1 9; mknod -m 666 /tayga/dev/null c 1 3
 cat >/tayga/tmp/tayga.conf <<'N'
 tun-device nat64
 ipv4-addr 10.64.0.1
@@ -114,7 +117,7 @@ nsx isp ip -6 route add 2001:db8:100::/56 via fe80::ff:fe00:101 dev acc
 dns() { # dns ENTRY...: (re)start the provider's DNS with these records
   [ -n "$dnspid" ] && kill "$dnspid" && wait "$dnspid" 2>/dev/null
   local a=() r; for r in "$@"; do a+=("--host-record=$r"); done
-  ip netns exec isp dnsmasq --keep-in-foreground --conf-file=/dev/null --no-resolv --no-hosts --bind-interfaces --listen-address=2001:db8:53::53 --log-queries --log-facility=/tmp/dns.log "${a[@]}" &
+  ip netns exec isp dnsmasq --keep-in-foreground --conf-file=/dev/null --no-resolv --no-hosts --bind-interfaces --listen-address=2001:db8:53::53 --log-queries --log-facility=/tmp/dns.log --user=root "${a[@]}" &
   dnspid=$!
 }
 kea() { # kea [OPTION-JSON]: (re)start the DHCPv6 server
@@ -145,7 +148,7 @@ head -c 3000000 /dev/urandom >/tmp/blob
 sum=$(md5sum </tmp/blob)
 nsx inet sh -c 'while true; do nc -l -p 81 -N </tmp/blob; done' >/dev/null 2>&1 &
 nsx inet sh -c 'while true; do nc -l -p 82 </dev/null >/tmp/up.part; mv /tmp/up.part /tmp/up; done' >/dev/null 2>&1 &
-nsx inet socat UDP4-LISTEN:5000,fork EXEC:cat >/dev/null 2>&1 &
+nsx inet socat UDP4-LISTEN:5000,bind=$S,fork EXEC:cat >/dev/null 2>&1 &
 download() { [ "$(nsx lan timeout 40 nc -w 5 $S 81 </dev/null | md5sum)" = "$sum" ]; }
 upload() {
   rm -f /tmp/up
@@ -153,7 +156,16 @@ upload() {
   for i in 1 2 3 4 5; do [ -f /tmp/up ] && break; sleep 1; done
   [ "$(md5sum </tmp/up)" = "$sum" ]
 }
-udp() { [ "$(head -c "$1" /tmp/blob | base64 -w0 | head -c "$1" | nsx lan socat -t3 -b9000 - UDP4:$S:5000 | wc -c)" = "$1" ]; }
+# shut-none: the empty datagram that socat sends at the end would overtake fragments
+udp() { [ "$(head -c "$1" /tmp/blob | base64 -w0 | head -c "$1" | nsx lan socat -t3 -b9000 - UDP4:$S:5000,shut-none | wc -c)" = "$1" ]; }
+longest() { # longest BYTES: a ping of this size (with headers) with DF reaches the server
+  nsx inet timeout 6 tcpdump -c1 -ni any "icmp[0] = 8 and ip[2:2] = $1" >/tmp/longest 2>/dev/null &
+  local p=$!
+  sleep 1
+  nsx lan ping -c2 -W1 -M do -s $(($1 - 28)) $S >/dev/null
+  wait $p
+  [ -s /tmp/longest ]
+}
 ping4() { nsx lan ping -c2 -W2 "$@" $S; }
 tun() { cli -c "show tunnel" | grep -q "$@"; }
 up() { ip link show dev Tunnel1 | grep -q '[<,]UP[,>]'; }

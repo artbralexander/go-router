@@ -99,6 +99,8 @@ router advertisement. Configure the prefix where that matters.
   everything still works, more slowly; `show tunnel` gives the reason.
 - The MSS of TCP connections is lowered to what fits, in both directions. A packet that is
   too long gets "fragmentation needed" when it has DF, and is fragmented otherwise.
+- Fragmented ICMP, such as a `ping` larger than the MTU, is not translated: RFC 7915 cannot
+  recompute its checksum. Fragmented UDP is.
 - Routers inside the IPv6 network have no IPv4 address. In a `traceroute` they appear as
   192.0.0.8 (RFC 7600).
 - Only packets between the router's own and the NAT64 prefix are translated. Under the

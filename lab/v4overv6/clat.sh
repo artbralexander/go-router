@@ -61,14 +61,21 @@ traffic() {
   check "$1: 3 MB download intact" download
   check "$1: 3 MB upload intact" upload
 }
+mostly_bpf() { # ten times as many as in user space: how many packets 3 MB are depends on the offloads
+  local a b c d
+  read -r a b <<<"$(cli -c "show tunnel" | sed -n 's/.*by eBPF: \([0-9]*\) to IPv6, \([0-9]*\) to IPv4.*/\1 \2/p')"
+  read -r c d <<<"$(cli -c "show tunnel" | sed -n 's/.*user space: \([0-9]*\) to IPv6, \([0-9]*\) to IPv4.*/\1 \2/p')"
+  [ "$a" -ge 40 ] && [ "$b" -ge 40 ] && [ "$a" -ge $((c * 10)) ] && [ "$b" -ge $((d * 10)) ]
+}
 section "CLAT: traffic through bgprouter's NAT64"
 traffic "NAT64"
-check "most packets took the eBPF program" sh -c 'bgprouter cli -c "show tunnel" | sed -n "s/.*by eBPF: \([0-9]*\) to IPv6, \([0-9]*\) to IPv4.*/\1 \2/p" | { read a b; [ "$a" -gt 300 ] && [ "$b" -gt 300 ]; }'
-check "the longest packet passes with DF" ping4 -M do -s 1452
+check "most packets took the eBPF program" mostly_bpf
+check "the longest packet passes with DF" longest 1480
 refuse "one byte more does not" ping4 -M do -s 1453
 check "the host learns the MTU" sh -c "ip netns exec lan ping -M do -s 1453 -c1 -W2 $S 2>&1 | grep -qi 'mtu.*1480' || ip netns exec lan ip route get $S | grep -q 'mtu 1480'"
 nsx inet nft -f - <<'N'
-table ip t { chain i { type filter hook input priority 0; udp dport 7 reject with icmp port-unreachable; } }
+table ip t { chain i { type filter hook input priority 0; udp dport 7 reject with icmp port-unreachable; }
+}
 N
 refused() { echo x | nsx lan socat -t3 - UDP4:$S:7 2>&1 | grep -qi refused; }
 check "ICMP errors come back" refused
@@ -90,7 +97,8 @@ section "CLAT: through TAYGA, announced in router advertisements"
 ispcfg "interface acc" "ipv6 nd ra nat64-prefix 2001:db8:64:1::/96" >/dev/null
 wait_for 20 "PREF64 wins over DNS (RFC 8781)" tun "far end 2001:db8:64:1::/96 from router advertisement"
 traffic "TAYGA"
-check "fragments, DF clear" ping4 -M dont -s 3000
+# not a ping: the checksum of a fragmented ICMP message cannot be translated (RFC 7915)
+check "UDP in fragments" udp 4000
 ispcfg "interface acc" "no ipv6 nd ra nat64-prefix 2001:db8:64:1::/96" >/dev/null
 
 section "CLAT: configured, one address, removal"
