@@ -208,5 +208,6 @@ Linux `ip6tnl` device in mode `ipip6`, without the encapsulation limit option, w
 not expect. Everything learned from the network goes through bounded parsers that the fuzz
 tests cover.
 
-Lab: `bash lab/test.sh network v4overv6` (Kea as the DHCPv6 server, dnsmasq as the provider's
-DNS, a Linux `ip6tnl` device as the AFTR, and as the NAT64 a second bgprouter and TAYGA).
+Lab: `bash lab/test.sh network:v4overv6` (Kea as the DHCPv6 server, dnsmasq as the provider's
+DNS, a Linux `ip6tnl` device as the AFTR, and as the NAT64 a second bgprouter and TAYGA;
+also with the uplink and the LAN in VRFs).
