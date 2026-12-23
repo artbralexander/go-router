@@ -16,6 +16,10 @@ type Config struct {
 	// MDNSLists are the "mdns service-list" filters.
 	MDNSLists []MDNSServiceList `json:"mdns_service_lists,omitempty"`
 	Hostname  string            `json:"hostname,omitempty"`
+	// MAPDomains are the "nat64 map-t|map-e domain" blocks (map_config.go), GeneralPrefixes
+	// the "ipv6 general-prefix" lines (sixrd.go).
+	MAPDomains      []MAPDomain     `json:"map_domains,omitempty"`
+	GeneralPrefixes []GeneralPrefix `json:"general_prefixes,omitempty"`
 	// InterfaceNaming is "cisco" (GigabitEthernet0/0/1) or "linux" (eth1, the default) for
 	// how the configuration and the CLI spell interface names; both are accepted as input.
 	InterfaceNaming string `json:"interface_naming,omitempty"`
@@ -564,6 +568,8 @@ type InterfaceConf struct {
 	// VLANID is the dot1q tag of a subinterface (eth1.100); 0 means the name's suffix.
 	VLANID int        `json:"vlan_id,omitempty"`
 	GRE    *GREConfig `json:"gre,omitempty"`
+	// GeneralAddrs are numbered from a learned prefix (sixrd.go).
+	GeneralAddrs []GeneralAddr `json:"general_addresses,omitempty"`
 	// MDNSGroup reflects multicast DNS among the interfaces (and BGP sessions)
 	// with the same group number; 0 is off ("mdns group N").
 	MDNSGroup int `json:"mdns_group,omitempty"`
@@ -817,6 +823,12 @@ func (c *Config) validateServices() error {
 	case "", namingLinux, namingCisco:
 	default:
 		return fmt.Errorf("interface_naming must be cisco or linux, got %q", c.InterfaceNaming)
+	}
+	if err := validateMAPDomains(c); err != nil {
+		return err
+	}
+	if err := validateGeneralPrefixes(c); err != nil {
+		return err
 	}
 	if err := validateGRE(c); err != nil {
 		return err

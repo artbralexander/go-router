@@ -28,14 +28,14 @@ var routeCodes = map[string]string{
 	"dhcp6-pd":  "D", // DHCP area: a delegated prefix (dhcp6_route.go)
 	protoPPPoE:  "P", // home-router area: a PPPoE client's default route (pppoe_route.go)
 	"nhrp":      "H", // tunnels area: an NHRP shortcut (nhrp.go)
-	protoAccess: "N", // tunnels area: the way back into a 464XLAT interface (v6access.go)
+	protoAccess: "N", // tunnels area: the way back into 464XLAT and MAP interfaces, 6rd prefixes (v6access.go)
 	protoIKEv2:  "U", // IPsec: a pool of VPN clients (ipsec_access.go)
 }
 
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
        B - BGP, O - OSPF, i - IS-IS, V - leaked from a VRF, P - PPPoE,
        L - this router's own address in another VRF, U - VPN clients (IKEv2),
-       N - 464XLAT,
+       N - 464XLAT, MAP and 6rd,
        > - selected route, * - FIB route, r - rejected route
 `
 

@@ -417,6 +417,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		if err := cleanGRE(execRunner); err != nil {
 			slog.Warn("GRE cleanup", "err", err)
 		}
+		cleanAccessTables(execRunner) // map_run.go
 		if !slices.ContainsFunc(cfg.Interfaces, func(ic InterfaceConf) bool { return ic.WireGuard != nil }) && !restarting.Load() {
 			if err := cleanWireGuard(execRunner, nil); err != nil {
 				slog.Debug("WireGuard cleanup", "err", err)
@@ -808,6 +809,7 @@ func (r *Router) apiHandler() http.Handler {
 	mux.HandleFunc("/api/wgmesh/status", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, localMeshStatus(r.config(), keyStoreFor(r.cfgPath), time.Now(), meshInterfaceAddresses))
 	})
+	r.registerMAP(mux, js)
 	mux.HandleFunc("/api/nat64", func(w http.ResponseWriter, _ *http.Request) { js(w, nat64Status()) })
 	// DNS area (dns_unit.go)
 	mux.HandleFunc("/api/dns/cache", r.handleDNSCache)

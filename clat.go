@@ -36,7 +36,8 @@ type clatSnap struct {
 	plat netip.Prefix // the provider's NAT64 prefix
 	own  netip.Prefix // IPv4 hosts appear under it; a /128 is the one address of own4
 	own4 netip.Addr
-	mtu6 int // of the uplink: the longest IPv6 packet
+	mtu6 int        // of the uplink: the longest IPv6 packet
+	mapd *mapDomain // MAP (mapxlat.go), whose rules say more than plat and own; nil: 464XLAT
 }
 
 func (s *clatSnap) mtu4() int { return s.mtu6 - 20 }
@@ -105,6 +106,9 @@ func (x *clatXlat) map64(src, dst netip.Addr, m xlatMsg) (src4, dst4 netip.Addr,
 	if s == nil {
 		return src4, dst4, false
 	}
+	if s.mapd != nil {
+		return s.mapd.map64(src, dst, m)
+	}
 	if m.inner { // the packet we sent
 		if src4, ok = s.ownTo4(src); ok {
 			dst4, ok = s.platTo4(dst)
@@ -124,6 +128,9 @@ func (x *clatXlat) map46(src, dst netip.Addr, m xlatMsg) (src6, dst6 netip.Addr,
 	s := x.snap.Load()
 	if s == nil {
 		return src6, dst6, false
+	}
+	if s.mapd != nil {
+		return s.mapd.map46(src, dst, m)
 	}
 	if m.inner { // the packet we delivered
 		if dst6, ok = s.ownTo6(dst); ok {
@@ -146,6 +153,9 @@ func (x *clatXlat) handle(p, out []byte, write func([]byte)) {
 	s := x.snap.Load()
 	switch {
 	case len(p) < 20:
+		return
+	case s != nil && s.mapd != nil && s.mapd.encap:
+		x.handleEncap(s, p, out, write)
 		return
 	case p[0]>>4 == 6:
 		// the kernel's own neighbor discovery and MLD on the device: not traffic

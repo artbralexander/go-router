@@ -439,6 +439,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/nat/statistics":              {Sum: "NAT statistics", Out: NATStatistics{}},
 	"POST /api/nat/statistics/clear":       {Sum: "Clear NAT counters", Out: ""},
 	"POST /api/nat/clear":                  {Sum: "Delete translations", Query: "all " + ctQuery, Out: ctClearResult{}},
+	"GET /api/nat64/map":                   {Sum: "MAP-E and MAP-T: configured domains, and what each interface got from them", Out: mapReport{}},
 	"GET /api/nat64":                       {Sum: "NAT64", Out: []NAT64Status{}},
 	"GET /api/conntrack":                   {Sum: "Connection table", Query: ctQuery, Out: []CTEntry{}},
 	"GET /api/conntrack/statistics":        {Sum: "Connection table size and settings", Out: ConntrackStatistics{}},

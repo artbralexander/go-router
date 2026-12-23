@@ -140,6 +140,9 @@ func wireParsers() map[string]func([]byte) {
 		"vrrp2":       func(b []byte) { decodeVRRP4v2(b, 7) },
 		"pref64":      func(b []byte) { parsePREF64Options(b) }, // 464XLAT, DS-Lite
 		"aftr name":   func(b []byte) { parseAFTRName(b) },
+		"map-e rules": func(b []byte) { parseS46Domains(o6S46ContMAPE, b) }, // MAP, 6rd
+		"map-t rules": func(b []byte) { parseS46Domains(o6S46ContMAPT, b) },
+		"6rd option":  func(b []byte) { parse6RDOption(b) },
 		"clat packet": func(b []byte) { testCLAT(clatOwn, "", 1500).run(b) },
 		"bfd":         func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
 		"rtr": func(b []byte) { // rpki_rtr.go
