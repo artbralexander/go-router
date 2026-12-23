@@ -58,3 +58,13 @@ func parseNftKeys(b []byte) [][]byte {
 	})
 	return out
 }
+
+// cgnCountersFn reads the counters of the table's rules; tests replace it.
+var cgnCountersFn = func(into map[string]uint64) error {
+	// -t: without the elements, of which there may be a million
+	b, err := exec.Command("nft", "-j", "-t", "list", "table", "ip", cgnTable).Output()
+	if err != nil {
+		return nil // there is no such table
+	}
+	return parseNftCounters(b, into)
+}
