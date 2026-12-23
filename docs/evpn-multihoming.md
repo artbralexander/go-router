@@ -47,6 +47,7 @@ The server runs an ordinary 802.3ad bond over both links. Check the result with
 | ` df-election algorithm preference\|modulo` | `preference` | How the designated forwarder is chosen |
 | ` df-election preference 0-65535` | 32767 | The highest one wins; equal preferences: the lowest VTEP address |
 | ` df-election wait-time 0-300` | 3 | Seconds to wait for other VTEPs' routes when a segment comes up, if none is known |
+| ` redundancy all-active\|single-active` | `all-active` | `single-active` is only for [point-to-point services over MPLS](evpn-mpls.md#point-to-point-services-evpn-vpws) |
 | `ethernet-segment delay-restore time 0-3600` (in `l2vpn evpn`) | 180 | Seconds the segments' member links stay down after the daemon starts, or after the last uplink returns |
 | `ethernet-segment mac-holdtime 0-86400` (in `l2vpn evpn`) | 1080 | Seconds a MAC of a segment stays after no VTEP hears it any more |
 | `evpn multihoming core-tracking` (on an uplink) | off | When every tracked uplink is down, the segments' member links go down too |

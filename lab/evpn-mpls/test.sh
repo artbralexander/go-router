@@ -111,6 +111,34 @@ wait_for 10 "p (FRR) has the type 5 route with the label" "v show bgp l2vpn evpn
 capture pe3/eth0 "arp or mpls" "ns sa arping -c3 -I eth0 192.168.10.254 || true" >/tmp/w
 wait_for 1 "ARP for the anycast gateway stays at its PE" "! grep -q '192.168.10.254' /tmp/w"
 
+echo "== point-to-point services (EVPN-VPWS)"
+wait_for 60 "pe3: the three services are up" "[ \$(cli pe3 show l2vpn evpn vc | grep -c '^30 .* up ') = 3 ]"
+cli pe3 show l2vpn evpn vc | sed 's/^/    /'
+wait_for 30 "SOLO: w1 -> w2" "ns w1 ping -c2 -W1 192.168.40.2"
+wait_for 10 "SOLO: full size frames" "ns w1 ping -c2 -M do -s 1472 -W1 192.168.40.2"
+wait_for 30 "ALL: srv -> w3" "ns srv ping -c2 -W1 192.168.50.2"
+wait_for 30 "SINGLE: dual -> w4" "ns dual ping -c2 -W1 192.168.60.2"
+wait_for 5 "ALL: pe3 uses both PEs" "cli pe3 show l2vpn evpn vc | grep ' ALL ' | grep '10.255.0.1' | grep -q '10.255.0.2'"
+wait_for 5 "SINGLE: pe3 uses pe1 only, pe2 is the backup" "cli pe3 show l2vpn evpn vc | grep ' SINGLE ' | grep -v '10.255.0.2' | grep -q '10.255.0.1' && has pe2 'standby: 10.255.0.1' show l2vpn evpn vc"
+ns w1 python3 $here/probe.py count eth0 STP >/tmp/stp 2>&1 & sleep 2
+ns w2 python3 $here/probe.py send eth0 01:80:c2:00:00:00 STP 20 50; sleep 1; pkill -TERM -f "probe.py count eth0 STP"; sleep 1
+wait_for 1 "SOLO: frames to the spanning tree address cross, once" "grep -q 'STP got=20 dup=0' /tmp/stp"
+capture h1/eth0 "net 192.168.40.0/24 or net 192.168.50.0/24" "ns w1 ping -c3 -W1 192.168.40.99; ns srv ping -c3 -W1 192.168.50.99" >/tmp/w
+wait_for 1 "nothing of a service reaches a bridge domain" "[ ! -s /tmp/w ]"
+flows "ALL steady, w3 to srv" 200 5 w3 srv 192.168.50.1 true
+flows "ALL, link to pe1 fails" 1500 8 w3 srv 192.168.50.1 "ns srv ip link set s-a down"
+flows "ALL, link to pe1 returns" 1500 12 w3 srv 192.168.50.1 "ns srv ip link set s-a up"
+flows "SINGLE, link to pe1 fails" 4000 12 w4 dual 192.168.60.1 "ns dual ip link set d-a down"
+wait_for 30 "SINGLE: pe3 uses pe2" "cli pe3 show l2vpn evpn vc | grep ' SINGLE ' | grep -q '10.255.0.2'"
+wait_for 30 "SINGLE: dual -> w4 through pe2" "ns dual ping -c2 -W1 192.168.60.2"
+flows "SINGLE, link to pe1 returns" 4000 15 w4 dual 192.168.60.1 "ns dual ip link set d-a up"
+wait_for 40 "SINGLE: pe3 uses pe1 again" "cli pe3 show l2vpn evpn vc | grep ' SINGLE ' | grep -q '10.255.0.1'"
+wait_for 40 "SINGLE: dual -> w4 through pe1" "ns dual ping -c2 -W1 192.168.60.2"
+ns w1 ip link set eth0 down
+wait_for 20 "SOLO: w1's link goes down, pe3 hears of it" "cli pe3 show l2vpn evpn vc | grep ' SOLO ' | grep -q ' down '"
+ns w1 ip link set eth0 up
+wait_for 30 "SOLO: and up: w1 -> w2" "ns w1 ping -c2 -W1 192.168.40.2"
+
 echo "== failures"
 flows "link to pe2 fails, h1 to the server" 1500 8 h1 srv 192.168.10.10 "ns srv ip link set s-b down"
 wait_for 30 "pe3: only pe1 is left" "cli pe3 show l2vpn evpn mac | grep -E \$(ns srv cat /sys/class/net/bond0/address) | grep -v 10.255.0.2 | grep -q 10.255.0.1"
@@ -138,6 +166,6 @@ wait_for 30 "removing instance 20: its devices go, instance 10 stays" "! ns pe3 
 wait_for 1 "no errors in the PEs' logs" "! grep -hE 'level=ERROR|ERROR|panic' /var/log/pe?.log"
 
 if [ -s /tmp/fails ]; then
-  for n in pe1 pe2 pe3; do echo "---- $n"; grep -E 'WARN|ERROR|panic' /var/log/$n.log | sort | uniq -c | sort -rn | cut -c1-250 | head -12; cli $n show l2vpn evpn evi detail; cli $n show l2vpn evpn mac; cli $n show evpn es detail; ns $n ip route show vrf red; done
+  for n in pe1 pe2 pe3; do echo "---- $n"; grep -E 'WARN|ERROR|panic' /var/log/$n.log | sort | uniq -c | sort -rn | cut -c1-250 | head -12; cli $n show l2vpn evpn evi detail; cli $n show l2vpn evpn vc; cli $n show l2vpn evpn mac; cli $n show evpn es detail; ns $n ip route show vrf red; done
 fi
 echo "EVPN MPLS VM TEST DONE passed=$(wc -l </tmp/passes) failed=$(wc -l </tmp/fails)"

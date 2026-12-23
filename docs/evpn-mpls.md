@@ -4,7 +4,8 @@ EVPN (RFC 7432) with an MPLS core instead of VXLAN: the sites of a bridge domain
 with labels, MAC addresses are learned over BGP, a server can be connected to several routers
 (PEs) with all links in use, and the router routes for the hosts (symmetric IRB, type 5
 routes). It replaces VPLS where MAC flooding between PEs, or one active link per site, is a
-problem. Nothing is on by default.
+problem. [Point-to-point services](#point-to-point-services-evpn-vpws) (EVPN-VPWS, RFC 8214)
+replace pseudowires in the same way. Nothing is on by default.
 
 EVPN over VXLAN is in [evpn.md](evpn.md), Ethernet segments in
 [evpn-multihoming.md](evpn-multihoming.md), gateways and host routes in
@@ -81,7 +82,7 @@ bridge-domain 10
  member evpn-instance 10
 ```
 
-Segments are all-active. A segment is either in VNIs or in instances over MPLS: with a port in
+Segments of bridge domains are all-active. A segment is either in VNIs or in instances over MPLS: with a port in
 a VNI it stays with VXLAN, and `show evpn es` says so for the other.
 
 ### Routing
@@ -119,6 +120,72 @@ router bgp 65000
 Routed traffic needs the kernel's MPLS, as all [MPLS VPN](vrf-vpn.md) traffic does; layer 2
 does not.
 
+## Point-to-point services (EVPN-VPWS)
+
+A service joins two interfaces, as a [pseudowire](l2vpn.md) does, without MAC addresses, and
+signalled over BGP only: no targeted LDP session, and an end can be on two PEs.
+
+```
+l2vpn evpn instance 11 point-to-point
+ encapsulation mpls
+ route-target both 65000:11
+ vpws context SITE-A
+  service target 200 source 100           ! the other end has: target 100 source 200
+  member eth3
+```
+
+| Command | Default | Meaning |
+|---|---|---|
+| `l2vpn evpn instance N point-to-point` | none | An instance that holds services instead of a bridge domain. `rd`, `route-target` and `control-word` are as above. The type of an instance cannot be changed: remove it first |
+| `vpws context NAME` | none | One service. An instance can have many |
+| `service target N source N` | none | The numbers (1-16777214) of the other end and of this one. A source is used once per instance and PE; PEs of one segment use the same |
+| `member INTERFACE` | none | A port, port-channel or VLAN subinterface that is in no bridge, VNI, bridge domain or xconnect |
+| `shutdown` | no | Withdraws the service |
+| `redundancy all-active\|single-active` (in `l2vpn evpn ethernet-segment N`) | `all-active` | How PEs of a segment share its services (below) |
+
+- **Everything crosses**: spanning tree, LLDP, LACP and VLAN tags. On a subinterface only its VLAN
+  is in the service, and its tag is removed; the ends may have different VLANs.
+- **The MTU** of the interfaces must be the same at both ends. If not, the service is down and says
+  so.
+- **A failure** at one end is heard at the other: when the interface goes down, the PE
+  withdraws its route and the service goes down. The other PE does not take its interface
+  down.
+- Both ends on one PE are not connected with each other: use a bridge domain.
+
+**An end on two PEs.** Put the interface, or subinterfaces of it, on a port-channel with an Ethernet
+segment, and give both PEs the same service with the same source.
+
+- **All-active**: the server has one LACP bundle to both PEs. Both forward, and the PE of the
+  other end spreads flows over them.
+- **Single-active**: for a site that cannot bundle over two PEs, for example a switch with two links. The
+  designated forwarder of each service carries it; the next in the election says that it is
+  the backup, and the other end uses it at once when the primary PE's routes go. The standby PE's port
+  stays up and drops what arrives. So the site must have a **separate** link or bundle to each PE,
+  not one bundle over both: use `channel-group N mode on`, or LACP without `lacp system-mac`
+  on the segment (the system MAC of the ESI is not used then). After a failover the site finds the new
+  path when it sees the first frame from there, as a switch does.
+
+```
+interface eth4
+ channel-group 2 mode on
+interface po2
+ evpn ethernet-segment 2
+l2vpn evpn ethernet-segment 2
+ identifier type 0 00.00.00.00.00.00.00.ee.02
+ redundancy single-active
+ df-election preference 200                ! the PE that carries the services
+l2vpn evpn instance 11 point-to-point
+ vpws context SITE-B
+  service target 201 source 101
+  member po2
+```
+
+A segment can carry services and, on other subinterfaces, bridge domains, but a single-active one
+only services.
+
+`show l2vpn evpn vc` lists the services; `show l2vpn evpn evi N detail` has the role of
+this PE, the labels and the counters.
+
 ## What travels between the PEs
 
 | Route | Label | Notes |
@@ -126,7 +193,8 @@ does not.
 | Type 3, inclusive multicast | the instance's flood label, in the PMSI attribute (ingress replication) | Layer 2 attributes community with the MTU and, if set, the control word |
 | Type 2, MAC and IP | the instance's unicast label; with an IP address in a VRF also the VRF's | MAC mobility as over VXLAN |
 | Type 1 per instance | the unicast label | aliasing: other PEs also use a PE of the segment that has not learned the MAC |
-| Type 1 per segment | the ESI label community | withdrawn first when the segment fails |
+| Type 1 per service (tag = source) | the service's label | Layer 2 attributes with the MTU, the control word, and primary (P) or backup (B) |
+| Type 1 per segment | the ESI label community, with a flag for single-active | withdrawn first when the segment fails |
 | Type 4 | none | the election of the designated forwarder |
 | Type 5 | the VRF's label | with `advertise l2vpn evpn` |
 
@@ -157,6 +225,7 @@ programs and devices (`l2Share` in [l2vpn_share.go](../l2vpn_share.go)) and can 
 | `l2et<n>` | what is flooded to one PE: the bridge makes the copies |
 | `l2eb<EVI>` | where the other PEs' flooded frames come out |
 | `l2es<n>` | the same with the label of one of this router's segments |
+| `l2ew<n>` | a point-to-point service; it is connected to the interface by eBPF, as a pseudowire is, without a bridge |
 
 These ports are isolated from each other, so nothing from the core goes back to it. The designated forwarder
 is the only one whose bridge floods to the segment's port. When the last PE of a MAC goes,
@@ -166,13 +235,15 @@ Files: [evpn_mpls_config.go](../evpn_mpls_config.go) (model, plan, grammar),
 [evpn_mpls.go](../evpn_mpls.go) (labels, paths, devices; the rest of the engine is that of
 VXLAN in [evpn.go](../evpn.go)), [evpn_mpls_bpf.go](../evpn_mpls_bpf.go) (the programs),
 [evpn_mpls_linux.go](../evpn_mpls_linux.go), [evpn_mpls_l3.go](../evpn_mpls_l3.go) (routing),
-[evpn_mpls_unit.go](../evpn_mpls_unit.go) (unit, API, show commands).
+[evpn_mpls_unit.go](../evpn_mpls_unit.go) (unit, API, show commands),
+[evpn_vpws.go](../evpn_vpws.go) (point-to-point services).
 
 ## Check it
 
 ```
 show l2vpn evpn summary
 show l2vpn evpn evi [N] [detail]     labels, PEs with their transport labels, counters
+show l2vpn evpn vc                   point-to-point services, and why one is down
 show l2vpn evpn mac [evi N]          MACs with their PEs or port
 show evpn es [detail]                segments (of both encapsulations)
 show fabric forwarding anycast-gateway
@@ -191,7 +262,10 @@ the kernel's programs know.
 
 ## Differences from Cisco IOS XE
 
-- An instance has the service type `vlan-based` only, without `vlan-aware` and
+- Services end on interfaces and VLAN subinterfaces: there is no `service-instance` (EFP) in
+  `member`. As on IOS XE, `vpws context` is where a service is described; `l2vpn xconnect
+  context` is for pseudowires.
+- An instance has the service types `vlan-based` and `point-to-point`, without `vlan-aware` and
   `vlan-bundle`.
 - `show running-config` prints `interface l2bd10` for `interface BDI10`.
 - `l2vpn evpn` has `ethernet-segment` settings of its own ([evpn-multihoming.md](evpn-multihoming.md));
@@ -200,7 +274,7 @@ the kernel's programs know.
 
 ## Limits
 
-- Segments are all-active; a single-active segment of another PE is not treated as one (tracked
+- In bridge domains segments are all-active; a single-active segment of another PE is not treated as one there (tracked
   with the rest of the EVPN queue in [feature-tracker.md](feature-tracker.md)).
 - PE addresses are IPv4. Hosts and VRFs have IPv4 and IPv6.
 - Transport uses one of several equal paths, and at most two labels.
@@ -214,4 +288,4 @@ the kernel's programs know.
 `bash lab/evpn-mpls/run.sh` (in the private Docker daemon) boots a VM whose kernel has MPLS,
 with three PEs and an FRR router between them that is also the route reflector. It
 counts flooded frames at every host, and measures flows while a link or a PE fails.
-`TestEVPNMPLSKernel` (needs root, no kernel MPLS) sends frames through the programs in a real kernel.
+`TestEVPNMPLSKernel` and `TestEVPNVPWSKernel` (they need root, no kernel MPLS) send frames through the programs in a real kernel.

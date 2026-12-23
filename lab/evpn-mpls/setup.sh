@@ -7,6 +7,11 @@
 #   sa ----------  pe1                  | \-- h2 (instance 20, another subnet)
 #                                       \---- h3 (a routed port of vrf red)
 #
+# Point-to-point services (EVPN-VPWS) of instance 30, their other ends at pe3:
+#   SOLO    w1 on pe1 -- w2
+#   ALL     VLAN 50 of srv's bond, on both PEs of its segment -- w3
+#   SINGLE  dual, a bridge with one link to pe1 and one to pe2, single-active -- w4
+#
 # Instance 10 is 192.168.10.0/24 with the anycast gateway .254 on every PE; srv is on an
 # Ethernet segment, all-active, with an LACP bond.
 set -u
@@ -14,7 +19,7 @@ export PATH=/mnt:$PATH # the bgprouter under test
 rc-service bgprouter stop >/dev/null 2>&1; pkill -x bgprouter 2>/dev/null; sleep 1
 for m in mpls_router mpls_iptunnel vrf dummy veth bonding; do modprobe $m; done
 fwd="net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0"
-for n in p pe1 pe2 pe3 srv sa h1 h2 h3; do
+for n in p pe1 pe2 pe3 srv sa h1 h2 h3 w1 w2 w3 w4 dual; do
   ip netns add $n; ip netns exec $n ip link set lo up
 done
 for n in p pe1 pe2 pe3; do ip netns exec $n sysctl -qw $fwd net.ipv4.fib_multipath_hash_policy=1; done
@@ -29,6 +34,8 @@ for i in 1 2 3; do
 done
 link pe1 eth1 srv s-a 1500; link pe2 eth1 srv s-b 1500; link pe1 eth2 sa eth0 1500
 link pe3 eth1 h1 eth0 1500; link pe3 eth2 h2 eth0 1500; link pe3 eth3 h3 eth0 1500
+link pe1 eth3 w1 eth0 1500; link pe3 eth4 w2 eth0 1500; link pe3 eth5 w3 eth0 1500; link pe3 eth6 w4 eth0 1500
+link pe1 eth4 dual d-a 1500; link pe2 eth2 dual d-b 1500
 host() { # NS IF ADDR GW
   ip netns exec $1 ip addr add $3/24 dev $2; ip netns exec $1 ip link set $2 up; ip netns exec $1 ip route add default via $4
 }
@@ -39,6 +46,13 @@ host sa eth0 192.168.10.11 192.168.10.254
 host h1 eth0 192.168.10.21 192.168.10.254
 host h2 eth0 192.168.20.22 192.168.20.254
 host h3 eth0 192.168.30.23 192.168.30.1
+
+wire() { ip netns exec $1 ip addr add $3/24 dev $2; ip netns exec $1 ip link set $2 up; }
+ip netns exec srv ip link add bond0.50 link bond0 type vlan id 50
+ip netns exec dual sh -c 'ip link add br0 type bridge; ip link set d-a master br0; ip link set d-b master br0'
+wire w1 eth0 192.168.40.1; wire w2 eth0 192.168.40.2
+wire srv bond0.50 192.168.50.1; wire w3 eth0 192.168.50.2
+wire dual br0 192.168.60.1; wire w4 eth0 192.168.60.2
 
 addgroup -S frr 2>/dev/null; addgroup -S frrvty 2>/dev/null
 adduser -S -D -H -G frr frr 2>/dev/null; addgroup frr frrvty 2>/dev/null

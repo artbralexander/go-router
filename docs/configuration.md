@@ -3187,13 +3187,23 @@ interface BDI10                         ! the router's address there; the same a
 router bgp 65000
  address-family ipv4 vrf red
   advertise l2vpn evpn                  ! type 5 routes with the VRF's MPLS label
+!
+l2vpn evpn instance 11 point-to-point   ! EVPN-VPWS: services between two interfaces
+ vpws context SITE-A                    ! rd, route-target, control-word as above
+  service target 200 source 100         ! 1-16777214; the other end has them the other way round
+  member eth3                           ! a port, port-channel or VLAN subinterface
+  shutdown                              ! withdraw it (default: no shutdown)
+!
+l2vpn evpn ethernet-segment 2
+ redundancy single-active               ! or all-active, the default; for services only
 ```
 
 The BGP neighbors need `address-family l2vpn evpn` / `activate`, and the router a labelled path
 to every PE (LDP or BGP labels), or a direct link.
 
 JSON: `evpn.router_id`; `evpn.instances` with `id`, `rd`, `import_rt`, `export_rt`,
-`encapsulation` and `control_word`; `evpn_instance` on an entry of `l2vpn.bridge_domains`;
+`encapsulation`, `control_word`, `point_to_point` and `services` (`name`, `target`, `source`,
+`interface`, `shutdown`); `redundancy` in `evpn.ethernet_segments`; `evpn_instance` on an entry of `l2vpn.bridge_domains`;
 `advertise_l2vpn_evpn` in a VRF's `bgp.af_options.ipv4` or `ipv6`. See
 [evpn-mpls.md](evpn-mpls.md).
 
