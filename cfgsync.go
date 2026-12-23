@@ -142,7 +142,7 @@ var csRules = map[string]string{
 
 	"hostname": "identity", "router-id": "identity", "api": "identity", "service": "identity", "configuration": "identity",
 	"interface": "interfaces", "vlan": "interfaces", "bridge": "interfaces", "spanning-tree": "interfaces",
-	"port-channel": "interfaces", "lacp": "interfaces", "lldp": "interfaces", "monitor": "interfaces", "mac": "interfaces", "arp": "interfaces",
+	"port-channel": "interfaces", "lacp": "interfaces", "lldp": "interfaces", "monitor": "interfaces", "errdisable": "interfaces", "mac": "interfaces", "arp": "interfaces",
 	// the LAN guard goes with the trust of each router's own ports
 	"ip dhcp snooping": "interfaces", "ip arp": "interfaces", "ip source": "interfaces", "ipv6 nd": "interfaces",
 	"ipv6 source-guard": "interfaces", "ipv6 dhcp guard": "interfaces", "ipv6 snooping": "interfaces", "first-hop-security": "interfaces",

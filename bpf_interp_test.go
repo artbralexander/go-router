@@ -206,6 +206,8 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 					return vmVal{mem: pkt}, nil
 				case 80:
 					return vmVal{mem: pkt, off: int64(len(pkt.b))}, nil
+				case 164:
+					return vmVal{n: uint64(3 * b2i(in.gso))}, nil
 				case 176:
 					if in.gso {
 						return vmVal{n: 1400}, nil

@@ -744,6 +744,8 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerSystemAPI(mux) // system area: clock, NTP, logging, resources, reload schedule (system_unit.go)
 	registerLANGuardAPI(mux) // layer 2: DHCP snooping, ARP inspection, IPv6 first hop security (languard.go)
 	registerPortSecAPI(mux)  // layer 2: port security (portsec.go)
+	registerErrDisableAPI(mux)
+	registerStormAPI(mux)
 	registerMonitorAPI(mux)  // layer 2: port mirroring (span.go)
 	registerSFlowAPI(mux)    // monitoring: sFlow agent (sflow_unit.go)
 	registerEEMAPI(mux)      // monitoring: event manager applets (eem_unit.go)

@@ -305,3 +305,4 @@ func guardCleanupStale()                      {}
 
 func openTCBackend() (tcBackend, error) { return nil, errNotLinux } // tcprog_linux.go
 func tcCleanupStale(*Config)            {}
+func monotonicNS() int64                { return time.Now().UnixNano() }

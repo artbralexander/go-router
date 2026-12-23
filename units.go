@@ -1310,6 +1310,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.eemUnit()) // monitoring: event manager applets (eem_unit.go)
 	// layer 2: port security (portsec.go)
 	add(r.portSecUnit())
+	add(r.errDisableUnit())         // layer 2: err-disabled ports (errdisable.go)
+	add(r.stormUnit())              // layer 2: storm control (storm.go)
 	add(r.monitorUnit(old, target)) // layer 2: port mirroring (span.go)
 	// layer 2: LAN guard (languard.go)
 	add(r.lanGuardUnit())

@@ -57,6 +57,12 @@ func applyL2With(cfg *Config, run l2Runner) error {
 		return err // subinterfaces to create
 	}
 	st.Held = mhHeld(cfg)
+	for p := range errDisabled.held() { // errdisable.go
+		if st.Held == nil {
+			st.Held = map[string]bool{}
+		}
+		st.Held[p] = true
+	}
 	cmds, err := planL2(cfg, st)
 	if err != nil {
 		return err

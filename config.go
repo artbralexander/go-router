@@ -100,6 +100,9 @@ type Config struct {
 	PortSecurity []PortSecurityConf `json:"port_security,omitempty"`
 	// layer 2: monitor session (span.go)
 	MonitorSessions []MonitorSession `json:"monitor_sessions,omitempty"`
+	// layer 2: storm-control (storm.go), errdisable recovery (errdisable.go)
+	StormControl []StormControlConf `json:"storm_control,omitempty"`
+	ErrDisable   *ErrDisableConfig  `json:"errdisable,omitempty"`
 	// layer 2: DHCP snooping, ARP inspection, source guard, RA guard (languard_config.go)
 	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
 	// monitoring: sFlow agent (sflow.go)
@@ -873,6 +876,12 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateMonitor(c); err != nil { // layer 2: port mirroring (span.go)
+		return err
+	}
+	if err := validateStorm(c); err != nil { // layer 2: storm control (storm.go)
+		return err
+	}
+	if err := c.ErrDisable.validate(); err != nil { // layer 2: err-disabled ports (errdisable.go)
 		return err
 	}
 	if err := validateLANGuard(c); err != nil { // layer 2: LAN guard (languard_config.go)

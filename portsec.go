@@ -8,7 +8,7 @@ package main
 // known address passes; a new address is added while the set has room; otherwise
 // the frame is dropped before the bridge learns its address. The daemon reads the
 // violation counters every second: "shutdown" takes the port down (err-disabled
-// until "clear port-security"), "restrict" logs, "protect" only drops.
+// until "clear port-security" or errdisable recovery), "restrict" logs, "protect" only drops.
 
 import (
 	"encoding/json"
@@ -260,15 +260,14 @@ func (portSecKernel) flush(set string, static []string) error {
 	}
 	return applyFirewall(s)
 }
+
+// setLink goes through the registry of err-disabled ports (errdisable.go): another
+// cause may hold the port down as well.
 func (portSecKernel) setLink(iface string, up bool) error {
-	st := "down"
 	if up {
-		st = "up"
+		return errDisabled.clear(iface, errPortSec)
 	}
-	if out, err := exec.Command("ip", "link", "set", "dev", iface, st).CombinedOutput(); err != nil {
-		return fmt.Errorf("ip link: %s", strings.TrimSpace(string(out)))
-	}
-	return nil
+	return errDisabled.disable(iface, errPortSec, "port security violation")
 }
 func (portSecKernel) carrier(iface string) bool {
 	b, err := os.ReadFile("/sys/class/net/" + iface + "/carrier")
@@ -508,7 +507,27 @@ func (s *portSec) status() []PortSecStatus {
 	return out
 }
 
+// recovered is called when the port comes back by the recovery timer, "clear errdisable"
+// or "shutdown" and "no shutdown". It starts again with its static addresses.
+func (s *portSec) recovered(iface string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.errdis[iface].IsZero() {
+		return
+	}
+	delete(s.errdis, iface)
+	for i, p := range s.ports {
+		if p.Interface == iface {
+			if err := s.be.flush(fmt.Sprintf("s%d", i), p.MACs); err != nil {
+				slog.Warn("port-security: forgetting the learned addresses", "interface", iface, "err", err)
+			}
+		}
+	}
+}
+
 var portSecurity = newPortSec(portSecKernel{})
+
+func init() { errDisabled.onRecover(errPortSec, portSecurity.recovered) }
 
 func (r *Router) portSecUnit() *unit {
 	u := &unit{name: "port-security", class: classUpdate, deps: []string{"layer2"},

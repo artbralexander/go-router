@@ -71,7 +71,7 @@ type SNMPHost struct {
 }
 
 // snmpTrapKinds are the notifications "snmp-server enable traps" can turn on.
-var snmpTrapKinds = []string{"authentication", "coldstart", "linkdown", "linkup", "bgp", "vrrp"}
+var snmpTrapKinds = []string{"authentication", "coldstart", "linkdown", "linkup", "bgp", "vrrp", "storm-control"}
 
 func snmpLevelRank(s string) int {
 	return map[string]int{"noauth": 0, "auth": 1, "priv": 2}[s]

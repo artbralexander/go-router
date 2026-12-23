@@ -181,6 +181,12 @@ func paramValid(word, tok string) bool {
 	case "RD":
 		_, err := parseRD(tok)
 		return err == nil
+	case "PERCENT": // storm.go
+		_, err := parseStormLevel("", tok)
+		return err == nil
+	case "RATE[k|m|g]":
+		_, err := parseStormLevel("bps", tok)
+		return err == nil
 	}
 	if strings.HasPrefix(word, "<") && strings.HasSuffix(word, ">") {
 		lo, hi, ok := strings.Cut(word[1:len(word)-1], "-")
@@ -287,10 +293,12 @@ func cliTree() *cliNode {
 			kw("tech-support", "Show system information for Tech-Support", techArchiveNode()).do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
 			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }).preferred(),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
-		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(portSecShowNodes()...).with(monitorShowNodes()...).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
+		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(portSecShowNodes()...).with(monitorShowNodes()...).with(stormShowNode(), errDisableShowNode()).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
-				kw("status", "Line status").do(func(c *cliCtx, _ []string) error { return c.showInterfacesStatus() }),
+				kw("status", "Line status",
+					kw("err-disabled", "Ports shut down by a protection feature").do(func(c *cliCtx, _ []string) error { return c.showErrDisabledPorts() }),
+				).do(func(c *cliCtx, _ []string) error { return c.showInterfacesStatus() }),
 				kw("description", "Interface description").do(func(c *cliCtx, _ []string) error { return c.showInterfacesDescription() }),
 				kw("switchport", "Show interface switchport information",
 					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showSwitchport(a[0]) }),
@@ -511,6 +519,7 @@ func cliTree() *cliNode {
 			pppoeClearNode(),   // PPPoE server (cli_pki.go)
 			// port security (cli_portsec.go)
 			portSecClearNode(),
+			errDisableClearNode(), // errdisable.go
 			kw("ip", "IP",
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),

@@ -118,6 +118,7 @@ func (r *Router) startSNMP(c *Config) error {
 	r.onStop("snmp", func() {
 		snmpLinkHook.Store(nil)
 		snmpVRRPHook.Store(nil)
+		snmpStormHook.Store(nil)
 		r.mon.mu.Lock()
 		r.mon.snmp, r.mon.snmpBind = nil, nil
 		r.mon.mu.Unlock()
@@ -142,6 +143,8 @@ func (r *Router) startSNMP(c *Config) error {
 	snmpLinkHook.Store(&hook)
 	vh := a.vrrpChanged
 	snmpVRRPHook.Store(&vh)
+	sh := a.stormDetected
+	snmpStormHook.Store(&sh)
 	a.notify("coldstart", oidColdStart)
 	return nil
 }
@@ -337,6 +340,7 @@ func (a *allowList) monitoring() {
 func monitoringVPPModes(c *Config, set func(name, why string)) {
 	sflowVPPModes(c, set) // sFlow data sources (sflow.go)
 	spanVPPModes(c, set)  // port mirroring (span.go)
+	stormVPPModes(c, set) // storm control (storm.go)
 	if c.Flow == nil {
 		return
 	}

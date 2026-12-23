@@ -205,6 +205,10 @@ func addSNMPGrammar(g map[string]*cliNode) {
 				kw("vrrp", "Enable VRRP traps (VRRPv3-MIB new master)").set(func(b *iosB, _ []string) error {
 					b.snmp().Traps = append(b.snmp().Traps, "vrrp")
 					return nil
+				}),
+				kw("storm-control", "Enable storm control traps (for \"storm-control action trap\")").set(func(b *iosB, _ []string) error {
+					b.snmp().Traps = append(b.snmp().Traps, "storm-control")
+					return nil
 				})).set(func(b *iosB, _ []string) error {
 				b.snmp().Traps = append(b.snmp().Traps, snmpTrapKinds...)
 				return nil
@@ -295,7 +299,7 @@ func renderSNMP(w func(depth int, f string, a ...any), c *Config) {
 	}
 	var snmpTraps []string
 	for _, t := range s.Traps {
-		if t != "bgp" && t != "vrrp" {
+		if t != "bgp" && t != "vrrp" && t != "storm-control" {
 			snmpTraps = append(snmpTraps, t)
 		}
 	}
@@ -307,6 +311,9 @@ func renderSNMP(w func(depth int, f string, a ...any), c *Config) {
 	}
 	if s.trapOn("vrrp") {
 		w(0, "snmp-server enable traps vrrp")
+	}
+	if s.trapOn("storm-control") {
+		w(0, "snmp-server enable traps storm-control")
 	}
 	if s.InformRetries != 0 || s.InformTimeout != 0 {
 		line := "snmp-server inform"

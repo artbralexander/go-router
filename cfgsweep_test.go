@@ -59,6 +59,10 @@ bfd
 func sampleParam(n *cliNode) string {
 	help := strings.ToLower(n.help)
 	switch n.word {
+	case "PERCENT":
+		return "10.00"
+	case "RATE[k|m|g]":
+		return "10m"
 	case "IFNAME":
 		return "eth1"
 	case "A.B.C.D":

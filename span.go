@@ -886,5 +886,8 @@ func tcStalePrograms(c *Config) []tcProg {
 	if len(c.MonitorSessions) == 0 {
 		out = append(out, spanProgs...)
 	}
+	if len(c.StormControl) == 0 {
+		out = append(out, stormProgs...)
+	}
 	return out
 }
