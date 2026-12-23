@@ -6,6 +6,7 @@ import (
 	mrand "math/rand"
 	"math/rand/v2"
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -454,4 +455,54 @@ func TestL2TP3RandomInput(t *testing.T) {
 	}
 	n.run(3 * time.Minute)
 	n.until("recovered", 3*time.Minute, func() bool { return a.up("vc100") && b.up("vc100") })
+}
+
+// TestL2TP3Capture writes the packets of a whole conversation to the file LAB_L2TP_PCAP,
+// for lab/l2tp-decode.sh, where Wireshark's dissector checks the messages and their
+// digests. Without the variable it only checks that the conversation has every message.
+func TestL2TP3Capture(t *testing.T) {
+	hash := os.Getenv("LAB_L2TP_HASH")
+	f := func(w *l2tpWant) {
+		w.Class = L2TPClassConfig{Name: "K", Digests: []L2TPDigest{{Secret: "labdigest", Hash: hash}}, CookieSize: 8, Hello: 10}
+		w.SeqRx = true
+	}
+	n, a, b := l2tpPair(t, 1, f, f)
+	pcap := binary.LittleEndian.AppendUint32(nil, 0xa1b2c3d4)
+	pcap = append(pcap, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 101, 0, 0, 0) // raw IP
+	types := map[uint16]bool{}
+	n.seen = func(from, to netip.Addr, p []byte) {
+		m, err := l2tpDecode(p)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		types[m.typ()] = true
+		ip := []byte{0x45, 0, 0, 0, 0, 0, 0, 0, 64, 115, 0, 0}
+		binary.BigEndian.PutUint16(ip[2:], uint16(24+len(p)))
+		ip = append(append(append(ip, from.AsSlice()...), to.AsSlice()...), 0, 0, 0, 0)
+		ip = append(ip, p...)
+		pcap = binary.LittleEndian.AppendUint32(pcap, uint32(n.now.Unix()))
+		pcap = binary.LittleEndian.AppendUint32(pcap, uint32(n.now.Nanosecond()/1000))
+		pcap = binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(pcap, uint32(len(ip))), uint32(len(ip)))
+		pcap = append(pcap, ip...)
+	}
+	n.until("up", 15*time.Second, func() bool { return a.up("vc100") && b.up("vc100") })
+	n.run(15 * time.Second)
+	f2 := func(w *l2tpWant) { f(w); w.Active = false }
+	a.set(l2tpTestWant(l2tpA, l2tpB, 100, f2))
+	n.run(time.Second)
+	a.set(l2tpTestWant(l2tpA, l2tpB, 200, f))
+	n.run(time.Second)
+	a.set()
+	n.run(time.Second)
+	for _, k := range []uint16{l2tpSCCRQ, l2tpSCCRP, l2tpSCCCN, l2tpICRQ, l2tpICRP, l2tpICCN, l2tpSLI, l2tpCDN, l2tpHello, l2tpStopCCN, l2tpACK} {
+		if !types[k] {
+			t.Errorf("no %s", l2tpMsgName(k))
+		}
+	}
+	if file := os.Getenv("LAB_L2TP_PCAP"); file != "" {
+		if err := os.WriteFile(file, pcap, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
