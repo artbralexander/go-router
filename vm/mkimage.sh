@@ -48,6 +48,8 @@ N
 # the bonding module otherwise creates an unconfigured bond0
 mkdir -p $R/etc/modprobe.d
 echo 'options bonding max_bonds=0' > $R/etc/modprobe.d/bonding.conf
+# shaping of received traffic makes its own ifb devices: no idle ifb0 and ifb1 beside them
+echo 'options ifb numifbs=0' > $R/etc/modprobe.d/ifb.conf
 cat > $R/etc/fstab <<'N'
 /dev/sda2 / ext4 defaults,noatime 0 1
 /dev/sda1 /boot vfat defaults 0 2

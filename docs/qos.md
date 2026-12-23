@@ -222,6 +222,9 @@ eth0 receives -> tc redirect -> ifb-eth0 (the HTB or cake tree) -> routing as us
   hidden from `show interfaces`, and is removed with the policy. The redirect is written
   last and removed first: when the queues cannot be built, traffic passes unshaped and
   `show policy-map interface` gives the reason.
+- `ifb0` and `ifb1` in `show interfaces` are not the router's: the kernel module makes them
+  when it is loaded. The VM image turns that off; elsewhere, set `options ifb numifbs=0` in
+  `/etc/modprobe.d`.
 - Every packet the port receives goes through, also tagged frames and frames for a
   bridge. What an eBPF or XDP fast path takes at the port (MPLS, NAT64 and XDP firewall
   acceleration) does not, and the flowtable is bypassed for that port.
