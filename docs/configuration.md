@@ -1840,14 +1840,15 @@ design: [mpls-ebpf.md](mpls-ebpf.md), [mpls-ebpf-bench.md](mpls-ebpf-bench.md). 
 
 Ethernet pseudowires (EoMPLS, RFC 4447/4448) and VPLS (RFC 4761, 4762, 6074) run over the
 MPLS core that the `mpls` commands above build. Every L2VPN command needs `mpls ip` on the
-core interfaces and an LDP router ID; VFIs with auto-discovery also need `router bgp`. The
-grammar follows IOS XE.
+core interfaces and an LDP router ID, except pseudowires with `encapsulation l2tpv3`, which
+run over plain IP ([below](#l2tpv3-pseudowires)); VFIs with auto-discovery also need
+`router bgp`. The grammar follows IOS XE.
 
 ```
 l2vpn router-id A.B.C.D                 ! PE address in BGP auto-discovery and FEC 129 (default: the LDP router ID)
 !
 pseudowire-class NAME                   ! settings shared by several pseudowires
- encapsulation mpls                     ! the only encapsulation; accepted and always shown
+ encapsulation mpls|l2tpv3              ! default mpls; always shown
  control-word                           ! require the control word; "no control-word" never uses it
  vc type ethernet|vlan                  ! PW type 5 (port, the default) or 4 (VLAN tag carried)
  no status                              ! signal faults by withdrawing the label, not with the PW Status TLV
@@ -1936,7 +1937,7 @@ is used; MAC withdrawal is sent; RD, route targets and VPLS ID are `ASN:VPN-ID` 
 
 What the configuration check refuses, with the line it names:
 
-- any L2VPN command without MPLS (`needs MPLS`);
+- a pseudowire over MPLS without MPLS (`needs MPLS`);
 - an attachment circuit that is also a core (`mpls ip`) interface, a switch port, or used
   twice (by two `xconnect`s, two bridge domains, or both);
 - two pseudowires to the same peer with the same ID: an `xconnect` VC ID that equals the
@@ -1962,12 +1963,76 @@ accepted, but route targets and the Layer2 Info community are always sent in thi
 family.
 
 In JSON this is the `l2vpn` object: `router_id`; `pseudowire_classes` (each `name`,
-`control_word` (`include`/`exclude`), `vc_type`, `no_status_tlv`); `xconnects` (each
+`control_word` (`include`/`exclude`), `vc_type`, `no_status_tlv`, and what
+[L2TPv3](#l2tpv3-pseudowires) adds); `xconnects` (each
 `interface`, `peer`, `vc_id`, `pw_class`, `mtu`); `vfis` (each `name`, `vpn_id`, `members`
 (`peer`, `pw_class`), `autodiscovery` (`ldp`/`bgp`), `rd`, `import_rt`, `export_rt`,
 `vpls_id`, `ve_id`, `ve_range`, `control_word`, `mtu`); `bridge_domains` (each `id`,
 `interfaces`, `vfi`, `mac_aging`, `no_mac_withdraw`). BGP neighbors carry the family as
 `vpls` in `families`.
+
+### L2TPv3 pseudowires
+
+Pseudowires over IPv4 without MPLS; [l2vpn.md](l2vpn.md#l2tpv3-pseudowires) explains them.
+
+```
+l2tp-class NAME                         ! the control connection to a peer; all optional
+ hostname WORD                          ! name sent to the peer (default: the host name)
+ digest [secret WORD] [hash md5|sha]    ! sign control messages; md5 is the default. Two lines to change the secret
+ password WORD                          ! secret of hidden AVPs, and of a digest without its own
+ hidden                                 ! hide session IDs and cookies in control messages
+ cookie size 4|8                        ! cookie in the data packets (default none; 8 is recommended)
+ hello SECONDS                          ! keepalive, 0-1000, default 60; 0 turns it off
+ receive-window N                       ! 1-5000, default 512
+ retransmit retries N                   ! 5-1000, default 15
+ retransmit timeout min|max SECONDS     ! 1-8, default 1 and 8
+ retransmit initial retries N           ! of the first message, 1-1000, default 2
+ retransmit initial timeout min|max SECONDS
+ timeout setup SECONDS                  ! 60-6000, default 300
+!
+pseudowire-class NAME
+ encapsulation l2tpv3
+ protocol l2tpv3 [L2TP-CLASS]           ! the default, without a class
+ protocol none                          ! no signalling: only for "xconnect ... manual"
+ ip local interface INTERFACE           ! required: the source address, and the VRF
+ ip pmtu                                ! DF bit in the outer header, fragment to the learned path MTU
+ ip dfbit set                           ! the same
+ ip tos value N                         ! 1-255, default 0
+ ip ttl N                               ! 1-255, default the system's
+ sequencing transmit|receive|both       ! sequence numbers; late packets are dropped
+ vc type ethernet|vlan                  ! as with MPLS
+!
+interface eth1
+ xconnect A.B.C.D VCID encapsulation l2tpv3 pw-class NAME [mtu N]
+ xconnect A.B.C.D VCID pw-class NAME [mtu N]      ! the same: the class gives the encapsulation
+interface eth2
+ xconnect A.B.C.D VCID encapsulation l2tpv3 manual pw-class NAME [mtu N]
+  l2tp id LOCAL REMOTE                  ! session IDs, 1-4294967295
+  l2tp cookie local 4|8 LOW [HIGH]      ! what the peer must send; decimal, 32 bits each
+  l2tp cookie remote 4|8 LOW [HIGH]     ! what we send
+  l2tp hello L2TP-CLASS                 ! a control connection as the keepalive
+!
+l2vpn vfi context NAME
+ vpn id N
+ member A.B.C.D encapsulation l2tpv3 pw-class NAME
+```
+
+A `pw-class` is needed, because `ip local interface` is there. The encapsulation of the
+line and of its class must be the same; a class or an `l2tp-class` that is not defined, and a
+session ID used twice, are refused. A line that is still missing something (`ip local
+interface`, `l2tp id`) is accepted, and the pseudowire stays down with the reason. An
+`xconnect` line typed again replaces the pseudowire together with the lines below it. With
+`input-policy drop` the firewall lets protocol 115 in from the configured peers by itself.
+
+JSON: `l2tp_classes` (`name`, `hostname`, `password`, `digests` (`secret`, `hash`),
+`hidden`, `cookie_size`, `hello_interval`, `no_hello`, `receive_window`,
+`retransmit_retries`, `retransmit_timeout_min`, `retransmit_timeout_max`,
+`retransmit_initial_retries`, `retransmit_initial_timeout_min`,
+`retransmit_initial_timeout_max`, `setup_timeout`) in the `l2vpn` object; `encapsulation`,
+`protocol`, `l2tp_class`, `local_interface`, `path_mtu_discovery`, `df_bit`, `tos`, `ttl` and
+`sequencing` in a pseudowire class; `encapsulation` and `manual` (`local_session`,
+`remote_session`, `local_cookie` and `remote_cookie` (`size`, `value`), `hello_class`) in an
+xconnect; `encapsulation` in a VFI member.
 
 ## OSPF
 

@@ -480,7 +480,9 @@ func (e *l2tp3Engine) run() {
 			}
 		default:
 			if !now.Before(c.deadline) {
-				e.stop(c, 7, "setup timeout")
+				if c.initiator { // an SCCRQ that nobody completed may be forged: send no more
+					e.stop(c, 7, "setup timeout")
+				}
 				e.connLost(c, "setup timeout")
 			}
 		}

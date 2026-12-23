@@ -743,6 +743,11 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show l2vpn atom vc detail` | Per pseudowire: device, bridge domain, peer and VC ID, down reason, imposed label stack, out interface, next hop, last change, signalling and FEC, PW status (local/remote, Status TLV support), local and remote labels, MTU and PW type at both ends, control word, the peer's description and VCCV, packet/byte/drop counters |
 | `show mpls l2transport vc` | Same as `show l2vpn atom vc` |
 | `show mpls l2transport vc detail` | Same as `show l2vpn atom vc detail` |
+| `show l2tp` | L2TPv3 control connections and sessions, one line each |
+| `show l2tp tunnel [all]` | Control connections: IDs, peer, state, sessions; with `all` who opened it, the peer's name, digest, hello, queue, retransmissions, half-open and refused requests, failed digests and why it is down |
+| `show l2tp session [all]` | Sessions: IDs, peer, VC ID, circuit, state; with `all` as `show l2vpn atom vc detail`, which for L2TPv3 has cookie lengths, sequencing and the outer header instead of labels |
+| `show xconnect [all]` | Every `xconnect`: circuit, encapsulation, peer and VC ID, state and reason |
+| `clear l2tp all`, `clear l2tp remote ip A.B.C.D` | Closes the control connections, with their sessions; they are opened again after a second. `POST /api/l2tp/clear` |
 | `show l2vpn vfi` | Per VFI: VPN ID, signalling (manual LDP, BGP-AD with LDP, BGP), bridge domain, RD, route targets, VPLS ID or VE ID, VE range and label blocks; its pseudowires with peer, remote VE, labels, state and down reason |
 | `show l2vpn vfi name WORD` | One VFI |
 | `show l2vpn mac` | MAC addresses learned in every bridge domain: port (an interface, or `pw PEER`), VLAN, age; `(local)` for the router's own |
@@ -1141,6 +1146,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/qos` | QoS class-maps, policy-maps and, per attached policy, the class counters and queue statistics and the control plane's policy (`show policy-map`, `show class-map`, `show policy-map interface`, `show policy-map control-plane`) |
 | `/api/tunnels` | Tunnel interfaces as configured and their device state, and the TCP MSS clamping counters (`show tunnel`) |
 | `/api/nhrp` | NHRP per tunnel: role, mappings and shortcuts, the hubs' registration state, packet counters per type, authentication failures (`show ip nhrp`, `show dmvpn`) |
+| `/api/l2tp/clear` | POST, `?remote=A.B.C.D` optional: `clear l2tp` |
 | `/api/nhrp/clear` | POST, `?interface=NAME` optional: `clear ip nhrp` |
 | `/api/crypto/ipsec` | IPsec tunnels with their IKE and ESP SAs, counters and last errors, as the `show crypto` commands; no keys |
 | `/api/crypto/ipsec/clear` | POST, `?interface=NAME` optional, `?what=sa` for the ESP SAs only, `?user=NAME` for one VPN client: `clear crypto` |
@@ -1187,7 +1193,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/evpn/irb` | EVPN gateways, addresses of hosts and duplicates per VNI |
 | `POST /api/evpn/duplicates/clear?vni=N[&address=A]` | Lets duplicate addresses move again (`vni=0`: every VNI) |
 | `/api/evpn/es` | EVPN Ethernet segments, elections and next hop groups |
-| `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
+| `/api/l2vpn` | Pseudowires (labels or L2TPv3 session, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes, L2TPv3 control connections (`l2tp_tunnels`) and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
 | `/api/pim` | PIM neighbors, RPs, bootstrap router, asserts, IGMP groups and multicast routes; `?vrf=NAME` for a VRF's instance (404 when PIM is off there) |
 | `/api/pim/rp-hash` | `?group=G[&vrf=NAME]`: the RP used for a group and its source (`static`, `auto-rp`, `bootstrap`) |
 | `/api/dhcp/leases` | DHCPv4 leases (404 without a DHCP server). The DNS service reads the active ones with a host name |

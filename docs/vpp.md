@@ -259,7 +259,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | BGP FlowSpec filtering (`flowspec interface`) | all | the filter is a tc classifier |
 | Flow export (`ip flow monitor`, `ipv6 flow monitor`) | the monitored port (the parent of a subinterface) | flow export reads the kernel's connection tracking (monitoring.md); VPP's flowprobe plugin is not used. SNMP and `/metrics` report VPP's own counters for VPP ports (`show interface` in VPP) |
 | `mpls ip` with a backend other than `vpp` | that port | the label table it uses is not VPP's |
-| L2VPN: an `xconnect` or a `bridge-domain` member, when an xconnect or VFI is configured | the attachment circuit's port (the parent of `PORT.N`) | pseudowires are eBPF programs on the kernel's devices ([l2vpn.md](l2vpn.md)) |
+| L2VPN: an `xconnect` or a `bridge-domain` member, when an xconnect or VFI is configured | the attachment circuit's port (the parent of `PORT.N`) | pseudowires are eBPF programs on the kernel's devices, or the kernel's L2TPv3 sessions ([l2vpn.md](l2vpn.md)) |
 | VRRP group (`vrrp N address-family ...`) | its interface | advertisements and virtual addresses use the kernel's interface ([vrrp.md](vrrp.md)) |
 | HSRP group (`standby N ...`) | its interface | the same: messages, virtual MAC and addresses use the kernel's interface ([hsrp.md](hsrp.md)) |
 | A further WAN DHCP client (multi-WAN) | its interface | the DHCP client runs on the kernel's interface |
@@ -268,7 +268,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | `service-policy input` or `output` | that port (reason `service-policy (QoS)`) | classification, policing and marking are nftables rules and the queues are the kernel's tc ([qos.md](qos.md)); VPP's policer is not programmed |
 | `control-plane` with `service-policy input` | nothing | VPP hands packets for the router to Linux, where the policy meets them; VPP's punt policer has one rate for all of them ([qos.md](qos.md#control-plane-policing)) |
 | A tunnel the kernel carries because of its mode (`gre ipv6`, `ipip`, `ipv6ip`, `ipv6`, `ethernet gre`, `gre multipoint`), `keepalive`, `ip nhrp`, a host name as `tunnel destination`, or `tcp adjust-mss`; a VXLAN or GENEVE interface (`interface vxlanN`, `geneveN`: the kernel bridges them, see [tunnels.md](tunnels.md#layer-2-tunnels)) | the port whose address is its `tunnel source` | VPP would take the tunnel's packets for itself, or drop them in its `gre` plugin |
-| L2VPN with an xconnect or VFI | every `mpls ip` port | the pseudowire decapsulation runs on the kernel's core interfaces; VPP would drop the pseudowire labels it does not know |
+| L2VPN with an xconnect or VFI over MPLS | every `mpls ip` port | the pseudowire decapsulation runs on the kernel's core interfaces; VPP would drop the pseudowire labels it does not know |
 
 `shutdown` on a VPP port sets both VPP's interface and its Linux mirror administratively
 down. `mac-address`, `speed`, `duplex` and `no negotiation auto` are refused on a VPP

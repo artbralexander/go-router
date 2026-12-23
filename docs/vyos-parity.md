@@ -44,7 +44,7 @@ Not done, by design or by decision:
 
 - **OpenVPN** is a separate project (NOT APPLICABLE here). WireGuard covers site-to-site and
   remote access, [IPsec with IKEv2](ipsec.md) site-to-site with other vendors.
-- **Deferred tunnel types:** ERSPAN, 6rd/6to4/ISATAP, L2TPv3, and WireGuard endpoints by host
+- **Deferred tunnel types:** ERSPAN, 6rd/6to4/ISATAP, and WireGuard endpoints by host
   name and fwmark.
 - **Multi-WAN on VPP is refused** on purpose. VRRP and policy routing on VPP run through the
   kernel fallback (PARTIAL rows).
@@ -382,7 +382,7 @@ Owner: branch `vp-tunnels`.
 | WireGuard mesh with BGP discovery | none (beyond VyOS) | COMPLETE | COMPLETE | P2 | yes | yes | yes | yes | Unchanged |
 | VXLAN with static peers or multicast, outside EVPN | `interfaces vxlan` | MISSING | COMPLETE | P2 | yes | yes | yes | kernel | Wave B: `interface vxlanN` with `vxlan vni`, `source`, `ingress-replication` (all-zero FDB), `mcast-group`, `udp-port`, `vrf`, `ttl`, `tos`, MTU, bridge membership; EVPN VNIs and L3VNIs refused. A peer change rebuilds the device. VPP: kernel |
 | GENEVE | `interfaces geneve` | MISSING | COMPLETE | P3 | yes | yes | yes | kernel | Wave B: `interface geneveN` with `geneve vni`, `destination`, `udp-port`, `ttl`, `tos`; bridge port. VPP: kernel |
-| L2TPv3 (static) | `interfaces l2tpv3` | MISSING | DEFERRED | P3 | - | - | - | - | Ethernet pseudowires over MPLS exist ([l2vpn.md](l2vpn.md)) |
+| L2TPv3 (static) | `interfaces l2tpv3` | MISSING | COMPLETE | P3 | yes | yes | yes | kernel | Static and signalled, over IP, not UDP ([l2vpn.md](l2vpn.md#l2tpv3-pseudowires)) |
 | IPsec site-to-site | `vpn ipsec` | MISSING | PARTIAL | P0 | yes | yes | yes | kernel | [ipsec.md](ipsec.md): IKEv2, route-based tunnels, pre-shared keys and certificates, NAT traversal, VRFs; verified against strongSwan (`lab/ipsec/run.sh`). Missing: IKEv1, policy-based tunnels, transport mode for GRE/DMVPN, remote access (EAP), CRL. VPP: kernel |
 | OpenVPN | `interfaces openvpn` | MISSING | NOT APPLICABLE | P0 | - | - | - | - | Separate project, out of this scope |
 

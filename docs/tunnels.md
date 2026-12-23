@@ -254,7 +254,8 @@ out, errors and drops, read from the kernel device).
 
 ## Not implemented
 
-- ERSPAN; automatic 6to4, 6rd and ISATAP tunnels; L2TPv3.
+- ERSPAN; automatic 6to4, 6rd and ISATAP tunnels. (L2TPv3 is a pseudowire:
+  [l2vpn.md](l2vpn.md#l2tpv3-pseudowires).)
 - `tunnel tos` or TTL inherited per packet beyond Linux's defaults, and the IPv6
   encapsulation limit option, which stays at Linux's default (4).
 - GRE keepalives over IPv6 transport (IOS has them only for `gre ip` too).

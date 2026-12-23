@@ -1234,6 +1234,8 @@ Log lines (all start with `l2vpn:`):
 | `l2vpn: attachment circuit down, MAC withdrawal sent` | INFO | An AC of a bridge domain went down; the LDP pseudowires of its VFI were told |
 | `l2vpn: program pseudowire` / `remove pseudowire` / `program bridge-domain` / `remove bridge-domain` / `cross-connect` | WARN | The kernel refused a dataplane change. It is also in `show l2vpn` under `Dataplane errors` and is retried on the next pass |
 | `l2vpn: decapsulation on core interfaces` | WARN | The receive program could not be attached to an `mpls ip` interface, usually because another XDP program (the MPLS XDP fast path) is there |
+| `l2tp: control connection up` / `down` | INFO | L2TPv3, with `path` (local and remote address, VRF) and the reason |
+| `l2tp: control socket` | WARN | The socket of a peer cannot be opened (no route, address missing); tried again every 3 seconds |
 | `l2vpn: MAC flush` | WARN | Flushing MACs from a bridge failed |
 | `l2vpn: out of labels for a VPLS label block` | WARN | The label range has no room for a block (`mpls label range`) |
 | `l2vpn: cannot turn GRO off` / `cannot turn LRO off` | WARN | The AC's driver keeps aggregating frames. Frames above the MTU are dropped, so large TCP transfers stall |
@@ -1252,6 +1254,14 @@ Log lines (all start with `l2vpn:`):
 | `PW type mismatch: local ..., remote ...` | `vc type ethernet` or `vlan` must be the same on both PEs. |
 | `control word mismatch: ...` / `control word negotiation: ...` | One end requires the control word and the other has none. Remove `control-word` / `no control-word` on one side (negotiate), or set both the same. With BGP signalling the flag must match. |
 | `no labelled path to the peer` | `show mpls forwarding-table` and `show ip route PEER`: there must be an LDP (or labelled BGP) path to the peer's router ID, a /32. |
+| `no control connection to the peer: ...` (L2TPv3) | `the peer does not answer`: check that the peer has a pseudowire back to our `ip local interface` address, the route, and that protocol 115 passes on the way. `the peer's digest does not match` / `the peer requires a digest`: `digest secret` must be equal in both `l2tp-class`es. `cleared` or `being shut down`: opened again by itself. |
+| `no session: ...` (L2TPv3) | `no such circuit at the peer`: the peer has no pseudowire with this VC ID to our address yet; tried again for up to a minute. `interface MTU mismatch` / `MTU mismatch`, `pseudowire type not supported` / `PW type mismatch`: as below and above. |
+| `another pseudowire to this peer uses l2tp-class X` | One control connection serves all pseudowires between two addresses: use the same class, or another `ip local interface`. |
+| `the pseudowire-class has no "ip local interface"`, `no session IDs (l2tp id LOCAL REMOTE)`, `protocol none: ...` | The configuration is not complete. |
+| `remote attachment circuit down` | L2TPv3: the peer's port is down. |
+| `the kernel has no L2TPv3` in `show l2vpn` (`Dataplane errors`) | The kernel lacks `l2tp_eth`, `l2tp_ip` or `l2tp_netlink` (Docker Desktop's WSL2 kernel does). The VM image has them. |
+| `in a VRF the kernel sends from A` | `ip local interface` must be the interface toward the peer when it is in a VRF. |
+| L2TPv3 up, `receive` stays 0 or `transit packet drops` rises | Manual sessions: the IDs or cookies are not the peer's the other way round, or one side has `sequencing` (an L2-specific sublayer) and the other has not. Linux needs `l2spec_type none` without `sequencing`. |
 | `attachment circuit down` | The xconnect's port or subinterface is down (`show interfaces`). |
 | `local fault ...` / `remote fault: ...` | Status signalled in the PW Status TLV or by label withdrawal; the remote text says which side (AC or PSN) is faulty. |
 | `VE ID collision: PE uses our VE ID` / `VE ID used by more than one PE` | Two sites of the VFI share a `ve id`. Every PE needs its own. |

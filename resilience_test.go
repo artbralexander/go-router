@@ -130,6 +130,7 @@ func TestRecoverInput(t *testing.T) {
 // parser goes in here, and a valid message for it in wireSeeds (wire_fuzz_test.go).
 func wireParsers() map[string]func([]byte) {
 	return map[string]func([]byte){
+		"l2tp": l2tpParse, // l2tp_msg_test.go
 		"hsrp": func(b []byte) { decodeHSRP(b, false); decodeHSRP(b, true) },
 		"hsrp packet": func(b []byte) {
 			hsrpPayload(b, true, false)

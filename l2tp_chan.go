@@ -27,7 +27,10 @@ type l2tpChan struct {
 	Retransmits, Duplicates uint64
 }
 
-const l2tpDefaultPeerWindow = 4 // without a Receive Window Size AVP
+const (
+	l2tpDefaultPeerWindow = 4 // without a Receive Window Size AVP
+	l2tpMaxQueue          = 8192
+)
 
 func newL2TPChan(retries int, rtoMin, rtoMax time.Duration, window int, now time.Time) *l2tpChan {
 	return &l2tpChan{Retries: retries, RTOMin: rtoMin, RTOMax: rtoMax, Window: window, peerWindow: l2tpDefaultPeerWindow,
@@ -78,6 +81,9 @@ func (c *l2tpChan) recv(m *l2tpMsg, now time.Time) []*l2tpMsg {
 	c.lastRx = now
 	if m.isAck() {
 		return nil
+	}
+	if len(c.queue) > l2tpMaxQueue {
+		return nil // a peer that asks and never acknowledges the answers has to wait
 	}
 	c.ackDue = true
 	d := l2tpSeqDiff(m.Ns, c.nr)
