@@ -583,7 +583,7 @@ Limits:
   link-state network. By default the PE computes once a second and sends a changed LSA at most
   every 5 seconds, so two changes within 5 seconds can make such a loop last seconds. With
   `timers throttle spf 20 100 400` and `timers throttle lsa 0 1200 1200` in the VRF's
-  instances (the lab uses them) the longest was usually below one second, but one of three
+  instances (the lab uses them) the longest was usually about one second or less, but one of three
   runs of the MPLS lab, in a slow emulated VM, had a loop of 4.2 seconds after a core link
   was cut; its cause is not known. Do not give SPF a long maximum wait there: a PE that
   computes seconds after its CE is what makes the loop. Keep the LSA hold time above
