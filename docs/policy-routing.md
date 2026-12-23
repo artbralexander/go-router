@@ -151,6 +151,11 @@ The operation first asks the responder over the control protocol to open the por
 as it will send. `control disable` leaves that out: then the port must be open already, by one of the lines with
 `udp-echo`. `ipaddress` may be left out: then every address answers.
 
+Without `vrf`, `ip sla responder` answers in the VRFs too only while
+`net.ipv4.udp_l3mdev_accept` is 1, like every [service of the router](system.md#services-in-vrfs):
+the VM image sets it, a container needs `--sysctl`. `ip sla responder vrf NAME` does not
+depend on it. A permanent port without `vrf` is in the global table only.
+
 **The protocol is the one Cisco published as RFC 6812** (Cisco Service-Level Assurance
 Protocol, control messages on UDP port 1167). The control protocol of IOS releases that
 use UDP port 1967 was never published and is not spoken here. bgprouter was tested only
@@ -325,7 +330,7 @@ Probes are sent by the router itself through the kernel's sockets, so they work 
 | Symptom | Check |
 |---|---|
 | `show ip sla statistics` says `Unknown` and 0 successes and failures | The operation is not scheduled, or `start-time pending`, or its start time has not come: `ip sla schedule N life forever start-time now` |
-| `No connection`, `no IP SLA responder at the destination` or `no answer from the responder` | `ip sla responder` is missing there, answers in another VRF (`show ip sla responder`), or a firewall drops UDP port 1167. Against a Cisco router see [above](#ip-sla-responder) |
+| `No connection`, `no IP SLA responder at the destination` or `no answer from the responder` | `ip sla responder` is missing there, answers in another VRF (`show ip sla responder`), has no `vrf` line for the operation's VRF while `udp_l3mdev_accept` is 0, or a firewall drops UDP port 1167. Against a Cisco router see [above](#ip-sla-responder) |
 | `No connection`, `authentication failure` | The two routers have different `ip sla key-chain` keys, or only one has any: `authentication failures` in `show ip sla responder` counts them |
 | `No connection`, `the port is in use on the responder` | Another service has that UDP port there: choose another one |
 | No one-way delay | `show ntp status` on both routers: both clocks must be synchronised. A negative delay, which means that a clock is off, is not shown |

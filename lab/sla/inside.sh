@@ -43,7 +43,8 @@ apk add -q --no-cache net-snmp >/dev/null 2>&1 && snmp=1
 for n in r1 mid r2; do
 	ip netns add $n
 	ip -n $n link set lo up
-	ip netns exec $n sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
+	ip netns exec $n sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0 \
+		net.ipv4.tcp_l3mdev_accept=1 net.ipv4.udp_l3mdev_accept=1 # as the VM image has them
 done
 ip netns exec mid sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
 ip link add a0 netns r1 type veth peer name m1 netns mid
@@ -84,7 +85,10 @@ interface b0
  ip address 203.0.113.2 255.255.255.0
 ip route 192.0.2.0 255.255.255.0 198.51.100.2
 ipv6 route 2001:db8:1::/64 2001:db8:2::2
+access-list 10 permit 192.0.2.0 0.0.0.255
 ip dns server
+ip dns server access-group 10
+ip dns listen interface a0
 ip host www.example.com 192.0.2.80
 firewall
  input-policy drop
@@ -108,6 +112,7 @@ interface b0
  ip address 203.0.113.1 255.255.255.0
 ip route 198.51.100.0 255.255.255.0 192.0.2.2
 ipv6 route 2001:db8:2::/64 2001:db8:1::2
+snmp-server community slaread ro
 snmp-server enable traps ipsla
 snmp-server host 192.0.2.2 traps version 2c slacomm
 X

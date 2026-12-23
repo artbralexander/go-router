@@ -199,7 +199,7 @@ echo "$out" | grep -q "\.$custidx = " && ! echo "$out" | grep -q "\.$lanidx = " 
 out=$(erin snmpwalk -n cust-blue $R 1.3.6.1.2.1.4.20.1.1)
 echo "$out" | grep -q '198\.18\.0\.1' && ! echo "$out" | grep -q '192\.0\.2\.1' && ok "SNMPv3 context of the VRF" || fail "context by name: $out"
 out=$(erin snmpget -n nowhere $R 1.3.6.1.2.1.1.5.0)
-echo "$out" | grep -qi 'unknown context' && ok "an unknown context is reported as such" || fail "unknown context: $out"
+echo "$out" | grep -qi 'unknown context\|bad context' && ok "an unknown context is reported as such" || fail "unknown context: $out"
 
 out=$(v2 snmpset labcomm 1.3.6.1.2.1.1.4.0 s evil)
 echo "$out" | grep -qi 'noAccess\|no access' && ok "SET with a read-only community refused" || fail "ro set: $out"
