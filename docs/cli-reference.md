@@ -761,7 +761,9 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show crypto ikev2 sa detailed` | With identities, authentication, NAT, SPIs, time to rekeying, when the peer was last heard, dropped packets and the listeners |
 | `show crypto ipsec sa` | Per tunnel the ESP SAs: SPIs, algorithms, encapsulation, replay window, packets and bytes each way, lifetimes, the MTU |
 | `show crypto ipsec sa interface WORD` | Of one tunnel |
-| `show crypto map [interface WORD \| tag WORD]` | [Crypto maps](ipsec.md#crypto-maps): each entry's list, peers and settings, the peer in use, and per pair of networks the state, SAs and packets |
+| `show crypto map` | [Crypto maps](ipsec.md#crypto-maps): each entry's list, peers and settings, the peer in use, and per pair of networks the state, SAs and packets |
+| `show crypto map interface WORD` | Those on one interface |
+| `show crypto map tag WORD` | One map |
 | `show crypto session` | State of every protected tunnel and VPN client (with user and assigned addresses), the peer's identity, and the last error with its age |
 | `clear crypto session [interface WORD]` | Delete the IKE SAs with their ESP SAs, here and at the peer; they are negotiated again (`clear crypto ikev2 sa` is the same) |
 | `clear crypto session username WORD` | Disconnect a [VPN client](ipsec.md#remote-access) by its user name, or its IKE identity if it has none |

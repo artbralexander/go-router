@@ -190,6 +190,8 @@ var apiParams = map[string]string{
 	"trustpoint":     "Trustpoint name",
 	"type":           "DNS record type",
 	"unverified":     "1: also without a trusted signature",
+	"map":            "Name of a crypto map",
+	"peer":           "Address of an IPsec peer",
 	"user":           "User name",
 	"vlan":           "VLAN ID",
 	"vrf":            "VRF name; default or none: the global table",
