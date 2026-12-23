@@ -94,10 +94,19 @@ func (x *ipsecRunner) mapTick() {
 	}
 }
 
+// dropMaps removes the policies for good: nothing puts them back afterwards.
+func (e *ikeEngine) dropMaps() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.maps, e.mapped = nil, false
+	return e.env.Kernel.SetCryptoMaps(nil)
+}
+
+// stopMaps comes after the engine has ended the SAs, which still changes the policies.
 func (x *ipsecRunner) stopMaps() {
 	x.routes.sync(nil, x.pools.rib)
 	if ipsecKept.Load() == nil { // else the policies stay and drop what they protect
-		if err := x.engine.env.Kernel.SetCryptoMaps(nil); err != nil {
+		if err := x.engine.dropMaps(); err != nil {
 			slog.Warn("ipsec policies of the crypto maps not removed", "err", err)
 		}
 	}

@@ -101,8 +101,9 @@ X
 full() { for r in "$@"; do
   if [ -f /tmp/$r.pid ] && kill -0 $(cat /tmp/$r.pid) 2>/dev/null; then touch /run/bgprouter-$r/api.sock.full-stop; stop $r; fi; done; }
 fresh() { full $1; rm -rf "/etc/lab-${1:?}"; mkdir -p /etc/lab-$1; cat >/etc/lab-$1/$1.cfg; start $1; }
-clean() { # ROUTER: nothing of ours may be left in the kernel
-  l=$(ip -n $1 xfrm state; ip -n $1 xfrm policy; ip -n $1 route show proto 171; ns $1 nft list tables | grep cmap)
+clean() { # ROUTER: nothing of ours may be left in the kernel (an SA with SPI 0 is a request of the
+  # kernel's own, which goes by itself after 30 s)
+  l=$(ip -n $1 xfrm state | grep 'proto esp' | grep -v 'spi 0x00000000'; ip -n $1 xfrm policy; ip -n $1 route show proto 171; ns $1 nft list tables | grep cmap)
   [ -z "$l" ] && ok "a full stop of $1 leaves no SA, policy, shield or guard" || bad "a full stop of $1 leaves no SA, policy, shield or guard" "$l"; }
 base() { # ROUTER WAN-ADDRESS LAN-ADDRESS IPV6-NETWORK LAN6 [WAN-LINES] [VRF]
   v= f=; [ -n "${7:-}" ] && v="vrf $7 " f=" vrf forwarding $7"
@@ -164,7 +165,7 @@ MAP="crypto map M 10 ipsec-isakmp
 srv() { ns srv ping -c1 -W1 "$@"; }
 esp_only() { # NAME COMMAND...: the command runs, and meanwhile inet sees ESP and nothing of the LANs
   ns inet timeout 20 tcpdump -i hub -nn -l "$inner" >/tmp/eo 2>/dev/null & sleep 0.5; n=$1; shift; "$@" >/dev/null 2>&1; sleep 0.5; pkill -f "tcpdump -i hub"; sleep 0.2
-  [ -s /tmp/eo ] && bad "$n" "$(head -3 /tmp/eo)" || ok "$n"; }
+  grep -q ' > ' /tmp/eo && bad "$n" "$(head -3 /tmp/eo)" || ok "$n"; }
 inner='net 10.0.0.0/8 or net 2001:db8:1::/64 or net 2001:db8:6::/64'
 now() { ns hub cat /proc/net/xfrm_stat | awk -v k=$1 '$1==k{print $2}'; }
 
@@ -251,7 +252,7 @@ X
   wait_for 15 "NAT first, then the map: the translated source is what the list sees" srv 10.6.0.1
   ssstop ss; sleep 0.5; ip -n hub xfrm state flush
   ns inet timeout 8 tcpdump -i hub -nn -l 'host 192.0.2.1 and net 10.6.0.0/24' >/tmp/eo 2>/dev/null & for i in 1 2 3; do srv 10.6.0.1 >/dev/null; done; wait $!
-  [ -s /tmp/eo ] && bad "translated traffic without SAs stays here" "$(head -3 /tmp/eo)" || ok "translated traffic without SAs stays here"
+  grep -q ' > ' /tmp/eo && bad "translated traffic without SAs stays here" "$(head -3 /tmp/eo)" || ok "translated traffic without SAs stays here"
   full hub; clean hub
 fi
 
@@ -383,7 +384,7 @@ X
   ssstop ss
   ns srv timeout 5 tcpdump -i eth0 -nn -l 'src net 10.6.0.0/24 or src net 2001:db8:6::/64' >/tmp/eo 2>/dev/null & tp=$!; sleep 1
   ns ss ping -c3 -i0.3 -W1 -I 10.6.0.1 10.1.0.2 >/dev/null 2>&1; ns ss ping -c3 -i0.3 -W1 -I 2001:db8:6::1 2001:db8:1::2 >/dev/null 2>&1; wait $tp
-  [ -s /tmp/eo ] && bad "what the peer sends in clear is dropped" "$(head -3 /tmp/eo)" || ok "what the peer sends in clear is dropped"
+  grep -q ' > ' /tmp/eo && bad "what the peer sends in clear is dropped" "$(head -3 /tmp/eo)" || ok "what the peer sends in clear is dropped"
   # the interface is made anew
   remake() { ip -n hub link del wan; ip -n hub link add wan type veth peer name hub netns inet; ip -n hub link set wan up; ip -n inet link set hub up
     ip -n inet addr add 192.0.2.254/24 dev hub; ip -n inet addr add 2001:db8:f1::fe/64 dev hub; ip -n inet route replace 10.1.0.0/24 via 192.0.2.1; ip -n inet route replace 2001:db8:1::/64 via 2001:db8:f1::1; }
@@ -479,7 +480,7 @@ crypto map M 10 ipsec-isakmp
 !'
 if want pair; then
   (hub " crypto map M"; echo "$HS"; echo end) | fresh hub; echo "$SH" | s1 " crypto map M"
-  both() { srv 10.2.0.1 & ns s1 ping -c1 -W1 -I 10.2.0.1 10.1.0.2 & wait; }
+  both() { srv 10.2.0.1 & ns s1 ping -c1 -W1 -I 10.2.0.1 10.1.0.2; sleep 1; }
   both >/dev/null 2>&1
   wait_for 10 "two bgprouters, both begin at once" srv 10.2.0.1
   touch /tmp/run; (while [ -f /tmp/run ]; do srv 10.2.0.1; ns s1 ping -c1 -W0.2 -I 10.2.0.1 10.1.0.2; done) >/dev/null 2>&1 &

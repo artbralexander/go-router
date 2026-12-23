@@ -407,6 +407,19 @@ func TestCMapConfigChanges(t *testing.T) {
 		t.Error("incomplete entry:", x, y)
 	}
 	n.run(time.Minute)
+	// a full stop leaves no policy, and nothing brings one back
+	full := *a
+	full.e = newIKEEngine(a.e.env)
+	full.configure(conf)
+	full.e.Shutdown()
+	if err := full.e.dropMaps(); err != nil || len(a.k.maps) != 0 {
+		t.Error("policies after a stop:", err, a.k.maps)
+	}
+	n.now = n.now.Add(5 * time.Second)
+	if full.e.Tick(); len(a.k.maps) != 0 {
+		t.Error("policies came back")
+	}
+	a.e.ConfigureMaps(nil)
 	a.e.Configure(nil, a.e.glob)
 	a.e.ConfigureMaps(nil)
 	n.run(10 * time.Second)

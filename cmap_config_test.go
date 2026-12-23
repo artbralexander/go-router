@@ -323,6 +323,9 @@ func TestCMapReverseRoutes(t *testing.T) {
 	if r, ok := m.Lookup(netip.MustParseAddr("10.2.3.4")); !ok || r.Proto != protoIKEv2 || r.NextHop != gw {
 		t.Errorf("%+v", r)
 	}
+	if r := x.have[cmapRouteKey{"", pfx}]; !r.needsResolve() {
+		t.Error("the peer may be many hops away")
+	}
 	x.sync(nil, rib)
 	if r, ok := m.Lookup(netip.MustParseAddr("10.2.3.4")); ok {
 		t.Errorf("left: %+v", r)

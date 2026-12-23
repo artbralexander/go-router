@@ -824,8 +824,8 @@ func (r *Router) ipsecUnit() *unit {
 		r.st.ipsec.Store(x)
 		r.onStop("ipsec", func() {
 			r.st.ipsec.Store(nil)
-			x.stopMaps()
 			x.engine.Shutdown()
+			x.stopMaps()
 			if ipsecKept.Load() == nil { // else guards and interfaces stay
 				x.pools.set(nil, nil)
 			}
