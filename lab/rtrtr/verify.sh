@@ -35,6 +35,8 @@ wait_for 20 "origin invalid" origin 10.87.121.0/24 invalid
 check "both providers of the record arrived" has "show ip bgp rpki aspa customer 65099" 65020 65030
 wait_for 20 "the path through a listed provider is valid" aspa 10.87.121.0/24 valid
 up=$(established)
+lost() { docker logs rtrtr-go 2>&1 | grep -c "RPKI cache unavailable"; }
+l0=$(lost) # the first attempts may come before the cache listens
 
 echo "== records change while the session is up =="
 records 65020:65001 65099:65030
@@ -44,7 +46,7 @@ wait_for 30 "the record is withdrawn: unknown" aspa 10.87.121.0/24 unknown
 check "one record is left" has "show ip bgp rpki servers" "RTR version 2, 1 ASPA record"
 records 65020:65001 65099:65020
 wait_for 30 "it is back: valid" aspa 10.87.121.0/24 valid
-check "the cache connection was kept for all of it" sh -c '! docker logs rtrtr-go 2>&1 | grep "RPKI cache unavailable"'
+check "the cache connection was kept for all of it" test "$(lost)" = "$l0"
 
 echo "== the cache restarts =="
 docker stop -t 1 rtrtr-cache >/dev/null
