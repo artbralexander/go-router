@@ -725,11 +725,27 @@ func (d *dot1xRuntime) save() {
 		err = os.MkdirAll(filepath.Dir(d.file), 0o755)
 	}
 	if err == nil {
-		err = atomicWriteFile(d.file, b, 0o600)
+		err = dot1xWriteState(d.file, b)
 	}
 	if err != nil {
 		slog.Warn("dot1x: saving the sessions failed", "err", err)
 	}
+}
+
+// dot1xWriteState replaces the file in one step, but does not wait for the disk: the file
+// is for the next start under the same boot, which reads it from memory in any case. On a
+// busy disk that wait took seconds, in which no host and no server got an answer.
+func dot1xWriteState(path string, b []byte) error {
+	tmp := path + ".tmp"
+	_ = os.Remove(tmp) // its permissions would stay
+	err := os.WriteFile(tmp, b, 0o600)
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
 }
 
 // restore takes over the sessions of the previous run: those on links that have not

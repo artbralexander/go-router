@@ -16,7 +16,7 @@ failed=0
 ok() { echo "  PASS $1"; pass=$((pass + 1)); }
 bad() { echo "  FAIL $1"; failed=$((failed + 1)); evidence; }
 evidence() {
-	{ cli "show authentication sessions details"; cli "show dot1x all"; tail -5 /tmp/router.log; tail -3 /tmp/rad/radius.log; } 2>&1 | grep -v '^$' | sed 's/^/     | /' | head -${EVIDENCE:-60}
+	{ tail -${LOGLINES:-12} /tmp/router.log; tail -3 /tmp/rad/radius.log; cli "show authentication sessions details"; cli "show dot1x all"; } 2>&1 | grep -v '^$' | sed 's/^/     | /' | head -${EVIDENCE:-80}
 }
 check() { name=$1; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi; }
 check_not() { name=$1; shift; if "$@" >/dev/null 2>&1; then bad "$name"; else ok "$name"; fi; }

@@ -126,6 +126,7 @@ func TestDot1xKernelPort(t *testing.T) {
 	grant := dot1xGrant{}
 	r.server = func(q dot1xAsk) dot1xAnswer { return dot1xAnswer{Code: radAccessAccept, Server: "R/R", Grant: grant} }
 	d := newDot1x(openDot1xBackend, r)
+	d.running = true
 	d.file = filepath.Join(t.TempDir(), "s.json")
 	port := "ip access-list extended NOWEB\n deny udp any any eq 80\n permit ip any any\ninterface d1xp1\n switchport mode access\n switchport access vlan 10\n authentication port-control auto\n authentication order mab dot1x\n dot1x pae authenticator\n mab\n authentication violation protect\n"
 	cfg := func(text string) *Config {
@@ -256,6 +257,7 @@ func TestDot1xKernelPort(t *testing.T) {
 		t.Fatal("a stopped router leaves the port open")
 	}
 	e := newDot1x(openDot1xBackend, r)
+	e.running = true
 	e.file = d.file
 	if err := e.configure(cfg(port)); err != nil {
 		t.Fatal(err)
