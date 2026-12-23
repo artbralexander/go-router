@@ -218,7 +218,8 @@ a recorded request can be sent again later by somebody on the path; let the serv
 
 ## Accounting
 
-Each session has a start and a stop record, with frames and bytes in both directions,
+Each session has a start and a stop record, with frames and bytes in both directions
+(broadcasts and multicasts to the port are on no host's account),
 the session time and the reason it ended. Guest, auth-fail and critical sessions have none,
 since nobody logged in. `newinfo` sends an interim record when a session is authorized again,
 `periodic` at an interval. Accounting never delays a host, and a record that no server takes

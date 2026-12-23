@@ -114,6 +114,8 @@ func TestDot1xKernelPort(t *testing.T) {
 	sh("ip link add d1xbr type bridge vlan_filtering 1 && ip link set d1xbr up")
 	for p, vlan := range map[string]string{"1": "10", "2": "10", "3": "30"} {
 		sh("ip link add d1xp" + p + " type veth peer name d1xh" + p + " && ip link set d1xp" + p + " master d1xbr" +
+			// the far end belongs to a host in this test: the kernel must not speak there
+			" && ip link set d1xh" + p + " addrgenmode none" +
 			" && bridge vlan del dev d1xp" + p + " vid 1 && bridge vlan add dev d1xp" + p + " vid " + vlan + " pvid untagged" +
 			" && ip link set d1xp" + p + " up && ip link set d1xh" + p + " up")
 	}
@@ -164,7 +166,9 @@ func TestDot1xKernelPort(t *testing.T) {
 	}
 	turn()
 	h1.send(markedFrame(host, 9, "open-1"))
-	h2.send(markedFrame(other, 9, "open-2"))
+	toHost := markedFrame(other, 9, "open-2")
+	copy(toHost, host[:]) // what is sent to everybody is on no host's account
+	h2.send(toHost)
 	if !h2.heard("open-1", long) || !h1.heard("open-2", long) {
 		t.Fatalf("an authorized host cannot talk: %+v", d.status())
 	}
