@@ -144,7 +144,7 @@ func (o *OSPF6) reconfigure(cfg *OSPF6Config) {
 	}
 	have := map[string]bool{}
 	for _, i := range slices.Clone(o.ifaces) {
-		if i.sham != nil {
+		if i.virtual() {
 			continue
 		}
 		ic, ok := want[i.cfg.Name]

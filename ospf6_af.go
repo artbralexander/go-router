@@ -285,7 +285,7 @@ func uniquePfx(ps []pfx6) []pfx6 {
 	out := ps[:0]
 	for _, p := range ps {
 		if i, ok := at[p.Prefix]; ok {
-			out[i].Metric = min(out[i].Metric, p.Metric)
+			out[i].Metric, out[i].Opts = min(out[i].Metric, p.Metric), out[i].Opts|p.Opts&ospf6PfxLA
 			continue
 		}
 		at[p.Prefix] = len(out)

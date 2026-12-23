@@ -113,6 +113,5 @@ func ospf6ShowNodes() []*cliNode {
 		kw("neighbor", "Neighbor list").do(func(c *cliCtx, _ []string) error { return c.showOSPF6Neighbors() }),
 		kw("interface", "Interface information").do(func(c *cliCtx, _ []string) error { return c.showOSPF6Interfaces() }),
 		kw("route", "OSPFv3 routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "ospf6") }),
-		kw("sham-links", "Sham link information").do(func(c *cliCtx, _ []string) error { return c.showOSPF6ShamLinks() }),
 	)
 }

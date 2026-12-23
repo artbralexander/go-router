@@ -258,12 +258,16 @@ func (o *OSPF6) originateAll() {
 				addPfx(i)
 				continue
 			}
-			if i.sham == nil { // a sham link has nothing to say there (ospf6_sham.go)
+			if !i.virtual() { // a sham or virtual link has nothing to say there
 				put(lsa6Key{lsa6Link, i.id, o.rid, i.id}, encodeLink6LSA(i.prio, o.areaOpts(a), o.linkAddr(i), o.linkPrefixes(i)))
 			}
 			if i.noDR() {
 				for _, n := range i.fullNbrs() {
-					links = append(links, router6Link{Type: link6P2P, Metric: i.linkCost(n), IfaceID: i.id, NbrIfaceID: n.ifID, NbrRouterID: n.rid})
+					typ := uint8(link6P2P)
+					if i.virt != nil {
+						typ = link6Virtual
+					}
+					links = append(links, router6Link{Type: typ, Metric: i.linkCost(n), IfaceID: i.id, NbrIfaceID: n.ifID, NbrRouterID: n.rid})
 				}
 				addPfx(i)
 				continue
@@ -316,7 +320,13 @@ func (o *OSPF6) originateAll() {
 			}
 			return links[x].NbrRouterID < links[y].NbrRouterID
 		})
+		if la := o.vlinkAddr(a); la.IsValid() { // where the far ends of virtual links send to
+			pfxs = append(pfxs, pfx6{Prefix: netip.PrefixFrom(la, la.BitLen()), Opts: ospf6PfxLA})
+		}
 		var flags uint8
+		if o.endOfVLink(a) {
+			flags |= 0x04 // V
+		}
 		if abr {
 			flags |= 0x01
 		}
@@ -447,14 +457,16 @@ func (o *OSPF6) spfArea(a *ospf6Area) *tree6 {
 			}
 			for _, l := range rl.links {
 				switch l.Type {
-				case link6P2P:
+				case link6P2P, link6Virtual:
 					w := rtrs[l.NbrRouterID]
 					if w == nil || !w.linksBack(v.key.rid, 0) {
 						continue
 					}
 					var nhs []ospf6NH
 					if v.root {
-						if nh, ok := o.nhTo(ifByID[l.IfaceID], l.NbrRouterID); ok {
+						if vi := ifByID[l.IfaceID]; vi != nil && vi.virt != nil {
+							nhs = vi.virt.nhs // through the transit area
+						} else if nh, ok := o.nhTo(vi, l.NbrRouterID); ok {
 							nhs = []ospf6NH{nh}
 						}
 					} else {
@@ -692,6 +704,7 @@ func (o *OSPF6) spf() {
 	}
 	o.originateSummaries(areas, tbl, rtrs)
 	o.translateNSSA(areas)
+	o.refreshVLinks() // ospf6_vlink.go
 }
 
 // isTranslator reports whether this router translates the type 7 LSAs of NSSA a into
@@ -817,7 +830,7 @@ func (o *OSPF6) originateSummaries(areas []*ospf6Area, tbl map[netip.Prefix]*rou
 				put(o.defaultPfx(), def)
 			}
 			for p, r := range tbl {
-				if r.area == t.id || covered[p] || ((t.stub || t.nssa) && t.noSummary) {
+				if r.area == t.id || r.leadsInto(t.id) || covered[p] || ((t.stub || t.nssa) && t.noSummary) {
 					continue
 				}
 				if (r.kind == r6Intra || (r.kind == r6Inter && r.area == 0 && t.id != 0)) && o.summaryAllowed(p, o.areas[r.area], t) {
@@ -912,13 +925,14 @@ type OSPF6Status struct {
 	BorderRouters []OSPFBorderRouter    `json:"border_routers,omitempty"` // cli_ospf6opts.go
 	Summaries     []OSPFSummaryStatus   `json:"summaries,omitempty"`
 	// protocols area: default-information originate is in effect
-	DefaultOriginate bool             `json:"default_originate,omitempty"`
-	SPF              *OSPFSPFStatus   `json:"spf,omitempty"`              // ospf_throttle.go
-	PE               *OSPFPEStatus    `json:"pe_ce,omitempty"`            // ospf6_pe.go
-	MaxMetric        bool             `json:"max_metric,omitempty"`       // ospf6_maxmetric.go
-	GR               *IGPGRStatus     `json:"graceful_restart,omitempty"` // ospf6_gr.go
-	ShamLinks        []OSPFShamStatus `json:"sham_links,omitempty"`       // ospf6_sham.go
-	ShamRoutes       *OSPFShamRoutes  `json:"sham_routes,omitempty"`
+	DefaultOriginate bool              `json:"default_originate,omitempty"`
+	SPF              *OSPFSPFStatus    `json:"spf,omitempty"`              // ospf_throttle.go
+	PE               *OSPFPEStatus     `json:"pe_ce,omitempty"`            // ospf6_pe.go
+	MaxMetric        bool              `json:"max_metric,omitempty"`       // ospf6_maxmetric.go
+	GR               *IGPGRStatus      `json:"graceful_restart,omitempty"` // ospf6_gr.go
+	ShamLinks        []OSPFShamStatus  `json:"sham_links,omitempty"`       // ospf6_sham.go
+	ShamRoutes       *OSPFShamRoutes   `json:"sham_routes,omitempty"`
+	VirtualLinks     []OSPFVLinkStatus `json:"virtual_links,omitempty"` // ospf6_vlink.go
 }
 
 func lsa6TypeName(t uint16) string {
@@ -949,10 +963,13 @@ func (o *OSPF6) Status() OSPF6Status {
 	st := OSPF6Status{RouterID: u32ToAddr(o.rid).String(), Area: u32ToAddr(o.area).String(), Instance: o.instance(), Family: o.familyName(), Process: o.cfg.Process, SPF: o.thr.status(&o.cfg.IGPOptions), MaxMetric: o.mm.on,
 		ABR: o.isABR(), ASBR: len(o.redist) > 0, DefaultOriginate: o.qol.defOrig, GR: o.grStatus(), PE: o.pe.status(o.vrf, false)}
 	o.shamStatus(&st)
+	o.vlinkStatus(&st)
 	for _, i := range o.ifaces {
 		t := i.netTypeName() // ospf6_ifopts.go
 		if i.sham != nil {
 			t = "sham-link"
+		} else if i.virt != nil {
+			t = "virtual-link"
 		}
 		addr := ""
 		if i.ifc.LL.IsValid() {

@@ -57,6 +57,7 @@ type OSPF6 struct {
 	gr                igpGR     // graceful restart, restarting side (ospf6_gr.go)
 	pe                ospfPE    // PE-CE protocol of a VPN (ospf6_pe.go)
 	sham              shamLinks // ospf6_sham.go
+	vl                vlinks6   // ospf6_vlink.go
 
 	bfd       *BFD
 	ctx       context.Context
@@ -95,9 +96,10 @@ type ospf6Iface struct {
 	conn    pktConn
 	area    uint32
 	ar      *ospf6Area
-	id      uint32    // interface id (the ifindex)
-	inst    uint8     // instance ID of its packets
-	sham    *shamLink // set on a sham link (ospf6_sham.go)
+	id      uint32      // interface id (the ifindex)
+	inst    uint8       // instance ID of its packets
+	sham    *shamLink   // set on a sham link (ospf6_sham.go)
+	virt    *ospf6VLink // set on a virtual link (ospf6_vlink.go)
 	p2p     bool
 	p2mp    bool                     // ospf6_ifopts.go
 	nbma    bool                     // every packet unicast to configured or heard neighbors
@@ -268,6 +270,9 @@ func (o *OSPF6) detach(i *ospf6Iface) {
 	if i.sham != nil {
 		i.sham.v6 = nil
 	}
+	if i.virt != nil {
+		delete(o.vl.up, i.virt.vlKey)
+	}
 	o.ifaces = slices.DeleteFunc(o.ifaces, func(x *ospf6Iface) bool { return x == i })
 	i.ar.ifaces = slices.DeleteFunc(i.ar.ifaces, func(x *ospf6Iface) bool { return x == i })
 	o.dirty = true
@@ -279,7 +284,7 @@ func (o *OSPF6) watchIfaces() {
 	}
 	o.lastWatch = time.Now()
 	for _, i := range slices.Clone(o.ifaces) {
-		if i.sham != nil {
+		if i.virtual() {
 			continue
 		}
 		info, err := o.resolve(i.cfg.Name)
@@ -399,8 +404,8 @@ func (o *OSPF6) send(i *ospf6Iface, dst netip.Addr, typ uint8, body []byte) {
 	if i.conn == nil {
 		return
 	}
-	if i.sham != nil {
-		dst = i.sham.dst
+	if _, far := i.remote(); far.IsValid() { // ospf6_vlink.go
+		dst = far
 	}
 	pkt := buildOSPF6(typ, o.rid, i.area, i.inst, body)
 	if a := i.cfg.Auth; a != nil {
@@ -437,6 +442,9 @@ func (i *ospf6Iface) scopeOf(t uint16) uint32 {
 func (i *ospf6Iface) floodsInto(k lsa6Key) bool {
 	if lsa6FloodScope(k.Type) == lsa6ScopeAS && i.ar != nil && (i.ar.stub || i.ar.nssa) {
 		return false // stub areas carry nothing of AS scope (RFC 5340 section 2.10)
+	}
+	if i.virt != nil && lsa6FloodScope(k.Type) == lsa6ScopeAS {
+		return false // the transit area has them anyway (RFC 2328 section 13.3)
 	}
 	return k.Scope == i.scopeOf(k.Type)
 }
@@ -614,8 +622,8 @@ func (o *OSPF6) receive(p ospf6Rx) {
 	}
 	// RFC 5340 4.1.1: OSPFv3 packets are sent from, and neighbors are identified
 	// by, link-local addresses.
-	if i.sham != nil {
-		if p.src != i.sham.dst || p.dst != i.sham.src { // RFC 6565 5.2
+	if src, far := i.remote(); far.IsValid() { // a virtual link, or RFC 6565 5.2
+		if p.src != far || p.dst != src {
 			return
 		}
 	} else if !p.src.IsLinkLocalUnicast() {

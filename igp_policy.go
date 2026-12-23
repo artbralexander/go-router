@@ -107,7 +107,7 @@ func (o *IGPOptions) validate(proto string, c *Config) error {
 	if err := o.validateThrottle(); err != nil { // ospf_throttle.go
 		return fmt.Errorf("%s: %v", proto, err)
 	}
-	if err := o.validateRedistOpts(c); err != nil { // ospf_redistopts.go
+	if err := o.validateRedistOpts(c, proto); err != nil { // ospf_redistopts.go
 		return fmt.Errorf("%s: %w", proto, err)
 	}
 	for p, r := range o.RedistOptions {

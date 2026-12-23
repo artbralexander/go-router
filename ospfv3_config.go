@@ -362,6 +362,7 @@ func (c *Config) resolveOSPFv3(p *OSPFv3Process, a *OSPFv3AF) *OSPF6Config {
 			x.DefaultCost = ar.DefaultCost
 		}
 		x.Ranges, x.FilterIn, x.FilterOut, x.ShamLinks = ar.Ranges, ar.FilterIn, ar.FilterOut, ar.ShamLinks
+		x.VirtualLinks = ar.VirtualLinks
 		x.AuthKeyChain = orStr(ar.AuthKeyChain, x.AuthKeyChain)
 	}
 	for _, i := range c.OSPFv3.Interfaces {
@@ -467,7 +468,13 @@ func (c *Config) validateResolved(e *OSPF6Config, vrf string) error {
 // validateOSPF6KeyChains checks that every key chain the interfaces name exists and that
 // its keys suit the authentication trailer.
 func validateOSPF6KeyChains(c *Config, o *OSPF6Config) error {
-	for _, i := range o.Interfaces {
+	ifs := slices.Clone(o.Interfaces)
+	for _, a := range o.Areas {
+		for _, v := range a.VirtualLinks {
+			ifs = append(ifs, v.iface())
+		}
+	}
+	for _, i := range ifs {
 		if i.Auth == nil || i.Auth.KeyChain == "" {
 			continue
 		}

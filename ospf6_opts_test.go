@@ -143,13 +143,14 @@ router ospfv3 1
 // What cannot work is refused with a reason.
 func TestOSPF6OptionsRefused(t *testing.T) {
 	for line, want := range map[string]string{
+		"distribute-list prefix-list V4 in":    `ipv6 prefix-list "V4" is not defined`,
 		"distribute-list prefix-list NONE in":  `prefix-list "NONE" is not defined`,
 		"area 1 filter-list prefix NONE in":    `prefix-list "NONE" is not defined`,
 		"summary-prefix 10.0.0.0 255.0.0.0":    "takes a prefix as prefix/length",
 		"area 1 nssa range 10.0.0.0 255.0.0.0": "takes a prefix as prefix/length",
 		"summary-prefix ::/0":                  "is not an ipv6 prefix",
 	} {
-		_, err := parseIOS("router-id 192.0.2.1\nipv6 router ospf 1\n " + line + "\n")
+		_, err := parseIOS("router-id 192.0.2.1\nipv6 router ospf 1\n " + line + "\n" + ospf6OptsLists)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", line, err, want)
 		}
@@ -181,14 +182,14 @@ router ospf 1
 
 func testPrefixPolicy(t *testing.T, lists map[string][]string) *routePolicy {
 	t.Helper()
-	pc := &PolicyConfig{PrefixLists: map[string][]PrefixListEntry{}}
+	pc := &PolicyConfig{PrefixLists: map[string][]PrefixListEntry{}, PrefixLists6: map[string][]PrefixListEntry{}}
 	for n, ps := range lists {
 		for k, p := range ps {
-			le := 128
+			l, le := pc.PrefixLists6, 128
 			if !strings.Contains(p, ":") {
-				le = 32
+				l, le = pc.PrefixLists, 32
 			}
-			pc.PrefixLists[n] = append(pc.PrefixLists[n], PrefixListEntry{Seq: 5 * (k + 1), Action: "permit", Prefix: p, LE: le})
+			l[n] = append(l[n], PrefixListEntry{Seq: 5 * (k + 1), Action: "permit", Prefix: p, LE: le})
 		}
 	}
 	p, err := compilePolicy(pc, 65000)
@@ -314,6 +315,9 @@ func TestOSPF6AreaOptionsLive(t *testing.T) {
 	reconf6(r2, func(c *OSPF6Config) { c.Areas[0].NSSA = &OSPFNSSAConf{NoDefault: true} })
 	noRoute6(t, r1, "::/0")
 
+	// (the externals need the route to their forwarding address again)
+	reconf6(r2, func(c *OSPF6Config) { c.Areas[0].FilterOut = "" })
+	ospf6WantRoute(t, r3, "2001:db8:aa:1::/64", 55)
 	// distribute-list in keeps a route out of the table of one router only
 	reconf6(r3, func(c *OSPF6Config) { c.Distribute = &OSPFDistribute{In: map[string]string{"": "NOT1"}} })
 	noRoute6(t, r3, "2001:db8:23::/64")
@@ -373,7 +377,9 @@ func TestOSPF6PointToMultipoint(t *testing.T) {
 				if r := ospf6WantRoute(t, r2, "2001:db8:3::1/128", 10); r.NextHop != ip("fe80::3") {
 					t.Errorf("next hop %v", r.NextHop)
 				}
-				ospf6WantRoute(t, hub, "2001:db8:2::1/128", 30) // the neighbor's cost
+				if r := ospf6WantRoute(t, hub, "2001:db8:2::1/128", 20); r.NextHop != ip("fe80::3") { // the neighbor's own cost is 30
+					t.Errorf("next hop %v", r.NextHop)
+				}
 				return
 			}
 			eventually(t, 40*time.Second, "adjacencies", func() bool { return ospf6Full(hub) == 2 && ospf6Full(r2) == 1 && ospf6Full(r3) == 1 })

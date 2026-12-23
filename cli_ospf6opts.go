@@ -281,6 +281,14 @@ func ospfv3MoreShow(show func(f func(c *cliCtx, i OSPFv3Instance, args []string)
 			c.ospfv3Head(i)
 			printOSPFSummaries(c.tab(), i.Summaries)
 		})),
+		kw("virtual-links", "Virtual link information").do(show(func(c *cliCtx, i OSPFv3Instance, _ []string) {
+			c.ospfv3Head(i)
+			printOSPFVLinks(c.out, i.VirtualLinks)
+		})),
+		kw("sham-links", "Sham link information").do(show(func(c *cliCtx, i OSPFv3Instance, _ []string) {
+			c.ospfv3Head(i)
+			writeShamLinks(c.out, i.ShamLinks, i.ShamRoutes)
+		})),
 	}
 }
 

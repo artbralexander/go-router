@@ -78,8 +78,8 @@ func addOSPF6OptsGrammar(g map[string]*cliNode) {
 		})
 	}
 	for _, id := range childNamed(root, "area").children {
-		id.children = slices.DeleteFunc(id.children, func(n *cliNode) bool { return n.word == "nssa" })
-		id.children = append(id.children, nssaGrammar(ospf6NSSAArea, nssaRange),
+		id.children = slices.DeleteFunc(slices.Clone(id.children), func(n *cliNode) bool { return n.word == "nssa" }) // the two spellings of an area share the slice
+		id.children = append(id.children, nssaGrammar(ospf6NSSAArea, nssaRange), vlink6Grammar(),
 			kw("filter-list", "Filter networks between OSPF areas",
 				kw("prefix", "Filter networks by a prefix-list",
 					param("WORD", "Name of an IP prefix-list",

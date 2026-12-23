@@ -63,12 +63,20 @@ func validateOSPF6Opts(c *Config, o *OSPF6Config) error {
 	if d := o.Discard; d != nil && (d.InternalDistance < 0 || d.InternalDistance > 255 || d.ExternalDistance < 0 || d.ExternalDistance > 255) {
 		return fmt.Errorf("ospf6: discard-route distance must be 1-255")
 	}
+	for _, n := range o.Distribute.lists() {
+		if !c.hasPrefixList(n, o.v4) {
+			return fmt.Errorf("ospf6: distribute-list: %s prefix-list %q is not defined", fam, n)
+		}
+	}
 	for _, a := range o.Areas {
 		where := "ospf6 area " + a.ID
 		for _, n := range []string{a.FilterIn, a.FilterOut} {
-			if n != "" && (c.Policy == nil || c.Policy.PrefixLists[n] == nil) {
-				return fmt.Errorf("%s filter-list: prefix-list %q is not defined", where, n)
+			if n != "" && !c.hasPrefixList(n, o.v4) {
+				return fmt.Errorf("%s filter-list: %s prefix-list %q is not defined", where, fam, n)
 			}
+		}
+		if err := a.validateVLinks(o); err != nil { // ospf6_vlink.go
+			return err
 		}
 		n := a.NSSA
 		if n == nil {
@@ -142,6 +150,7 @@ func (o *OSPF6) applyAreas(cfg *OSPF6Config) {
 			a.nssaRanges = toAreaRanges(ac.NSSA.Ranges)
 		}
 	}
+	o.applyVLinks(cfg) // ospf6_vlink.go
 	o.sumPfxs = nil
 	for _, s := range cfg.Summaries {
 		if p, err := netip.ParsePrefix(s.Prefix); err == nil {

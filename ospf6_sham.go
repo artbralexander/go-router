@@ -122,12 +122,3 @@ func (o *OSPF6) shamStatus(st *OSPF6Status) {
 	}
 	st.ShamRoutes = o.sham.routes(o.mrib)
 }
-
-func (c *cliCtx) showOSPF6ShamLinks() error {
-	var st OSPF6Status
-	if err := c.get("/api/ospf6", &st); err != nil {
-		return err
-	}
-	writeShamLinks(c.out, st.ShamLinks, st.ShamRoutes)
-	return nil
-}

@@ -221,6 +221,7 @@ type OSPFVLinkStatus struct {
 	Peer      string `json:"router_id"`
 	Transit   string `json:"transit_area"`
 	Up        bool   `json:"up"`
+	Why       string `json:"reason,omitempty"` // it is down (OSPFv3)
 	Interface string `json:"interface,omitempty"`
 	PeerAddr  string `json:"peer_address,omitempty"`
 	Cost      uint16 `json:"cost,omitempty"`
@@ -661,18 +662,22 @@ func (c *cliCtx) showOSPFVLinks() error {
 	if err := c.get("/api/ospf", &st); err != nil {
 		return err
 	}
-	for _, v := range st.VirtualLinks {
+	printOSPFVLinks(c.out, st.VirtualLinks)
+	return nil
+}
+
+func printOSPFVLinks(w io.Writer, vs []OSPFVLinkStatus) {
+	for _, v := range vs {
 		if !v.Up {
-			fmt.Fprintf(c.out, "Virtual Link to router %s is down: not reachable through area %s\n", v.Peer, v.Transit)
+			fmt.Fprintf(w, "Virtual Link to router %s is down: %s (area %s)\n", v.Peer, orStr(v.Why, "not reachable through the transit area"), v.Transit)
 		} else {
-			fmt.Fprintf(c.out, "Virtual Link to router %s is up\n", v.Peer)
-			fmt.Fprintf(c.out, "  Transit area %s, via interface %s, address %s, Cost %d\n", v.Transit, v.Interface, v.PeerAddr, v.Cost)
-			fmt.Fprintf(c.out, "  Adjacency State %s\n", strings.ToUpper(v.Neighbor))
+			fmt.Fprintf(w, "Virtual Link to router %s is up\n", v.Peer)
+			fmt.Fprintf(w, "  Transit area %s, via interface %s, address %s, Cost %d\n", v.Transit, v.Interface, v.PeerAddr, v.Cost)
+			fmt.Fprintf(w, "  Adjacency State %s\n", strings.ToUpper(v.Neighbor))
 		}
-		fmt.Fprintf(c.out, "  Timer intervals configured, Hello %s, Dead %s, Retransmit %s, Transmit Delay %d sec\n", v.Hello, v.Dead, v.Rxmt, v.Delay)
+		fmt.Fprintf(w, "  Timer intervals configured, Hello %s, Dead %s, Retransmit %s, Transmit Delay %d sec\n", v.Hello, v.Dead, v.Rxmt, v.Delay)
 		if v.Auth != "" {
-			fmt.Fprintf(c.out, "  %s\n", v.Auth)
+			fmt.Fprintf(w, "  %s\n", v.Auth)
 		}
 	}
-	return nil
 }

@@ -72,6 +72,8 @@ type OSPF6AreaConf struct {
 	AuthKeyChain string        `json:"authentication_key_chain,omitempty"` // of interfaces without their own; "router ospfv3" only
 	// ShamLinks join the area to another PE of the VPN (ospf6_sham.go).
 	ShamLinks []OSPFShamConf `json:"sham_links,omitempty"`
+	// VirtualLinks join the backbone through this area (ospf6_vlink.go).
+	VirtualLinks []OSPF6VLinkConf `json:"virtual_links,omitempty"`
 }
 
 func (c *Config) validateOSPF6() error {

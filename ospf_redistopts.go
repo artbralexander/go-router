@@ -51,9 +51,20 @@ func (d *OSPFDistribute) lists() []string {
 }
 
 // policyRefs lists everything of the routing policy the options use.
+// hasPrefixList: is there an "ip prefix-list" (v4) or "ipv6 prefix-list" of that name?
+func (c *Config) hasPrefixList(name string, v4 bool) bool {
+	if c.Policy == nil {
+		return false
+	}
+	if v4 {
+		return c.Policy.PrefixLists[name] != nil
+	}
+	return c.Policy.PrefixLists6[name] != nil
+}
+
 func (o *IGPOptions) policyRefs() []string { return append(o.routeMaps(), o.Distribute.lists()...) }
 
-func (o *IGPOptions) validateRedistOpts(c *Config) error {
+func (o *IGPOptions) validateRedistOpts(c *Config, proto string) error {
 	if o.DefaultMetric != nil && *o.DefaultMetric > 16777214 {
 		return fmt.Errorf("default-metric must be 0-16777214")
 	}
@@ -63,7 +74,7 @@ func (o *IGPOptions) validateRedistOpts(c *Config) error {
 		return fmt.Errorf("log-adjacency-changes must be brief, detail or off")
 	}
 	for _, n := range o.Distribute.lists() {
-		if c.Policy == nil || c.Policy.PrefixLists[n] == nil {
+		if proto != "ospf6" && !c.hasPrefixList(n, true) { // OSPFv3 knows its family: validateOSPF6Opts
 			return fmt.Errorf("distribute-list: prefix-list %q is not defined", n)
 		}
 	}
