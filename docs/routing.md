@@ -1345,7 +1345,9 @@ version 2 for ASPA.
 
 **RTRTR** 0.3.3 is such a cache, tested in [lab/rtrtr](../lab/rtrtr/verify.sh): RTR version 2
 with ASPA records from a JSON file, records added, changed and removed while the session is
-up, a restart, and paths of FRR that turn valid, invalid and unknown accordingly.
+up, a restart, and paths of FRR that turn valid, invalid and unknown accordingly. RTRTR
+repeats the providers when it withdraws an ASPA record, which the draft forbids; bgprouter
+ignores the list and removes the record.
 
 ### FlowSpec
 
