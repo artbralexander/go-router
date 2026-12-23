@@ -37,6 +37,8 @@ var debugTopics = []debugTopic{
 	{"domain", "DNS upstream failures", []string{"dns", "ddns"}},
 	{"spanning-tree", "RSTP port roles and BPDU send failures", []string{"stp"}},
 	{"lldp", "LLDP sockets", []string{"lldp"}},
+	{"cdp", "CDP and UDLD sockets", []string{"cdp"}},
+	{"udld", "UDLD neighbors and decisions", []string{"udld"}},
 }
 
 type debugState struct {

@@ -231,7 +231,9 @@ description, capabilities (router, plus bridge on switch ports) and the first IP
 address. Neighbors are shown with `show lldp neighbors [detail|IFACE]`; `show lldp` shows
 timers and counters. LLDP runs on Ethernet interfaces except loopback, `sw0`, `bgN`,
 `vlanN` and `poN` (a bond's member ports speak LLDP). Interoperability is tested with
-`lldpd` in [lab/l2](../lab/l2).
+`lldpd` in [lab/l2](../lab/l2). On ports with a
+[voice VLAN](switching.md#voice-vlan), telephones get their VLAN through LLDP-MED. CDP and
+UDLD are in [switching.md](switching.md).
 
 ## Port security
 
@@ -259,8 +261,9 @@ interface eth1
 Addresses are learned from the first frames, up to the maximum, and never age; a port
 that loses its link forgets its learned addresses (the configured ones stay), and so does
 `clear port-security all|dynamic [interface IF]`, which also brings an err-disabled port
-back up. IOS recovers err-disabled ports with `shutdown`/`no shutdown` or `errdisable
-recovery`; here only `clear port-security` does. A change to the port security lines
+back up. So do `clear errdisable interface IF`, `shutdown` and `no shutdown`, and
+`errdisable recovery cause psecure-violation` after a time
+([switching.md](switching.md#err-disabled-ports)). A change to the port security lines
 reloads the table, so every port learns its addresses again.
 
 How it works: the table `bridge bgprouter_portsec` (hook bridge prerouting, priority -300,
@@ -308,5 +311,5 @@ bridge-group port filter the frames entering the port, bridged or not, in table
 ## Not implemented
 
 Per-VLAN spanning tree (PVST+/MST instances; RSTP runs one common tree), VTP, 802.1X,
-sticky and aging secure addresses, per-VLAN port security limits, `errdisable recovery`,
-storm control, QinQ and private VLANs other than `switchport protected`.
+sticky and aging secure addresses, per-VLAN port security limits and QinQ. Port mirroring,
+storm control, private VLANs, CDP, UDLD and voice VLANs are in [switching.md](switching.md).
