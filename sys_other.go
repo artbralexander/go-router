@@ -43,7 +43,9 @@ func readKernelEvents(context.Context, chan<- kernelEvent) error { return errNot
 
 func openOSPFSocket(ifc *ifaceInfo) (pktConn, error) { return nil, errNotLinux }
 
-func openShamSocket(string, shamKey, int, func(int) bool) (pktConn, error) { return nil, errNotLinux }
+func openShamSocket(string, shamKey, func() int, func(int) bool) (pktConn, error) {
+	return nil, errNotLinux
+}
 
 func openISISSocket(ifc *ifaceInfo) (frameConn, error) { return nil, errNotLinux }
 

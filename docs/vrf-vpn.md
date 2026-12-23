@@ -576,7 +576,8 @@ How it works:
 `bfd` watches the far endpoint with multihop BFD in the VRF. `ttl-security hops N` drops
 packets that crossed more than N routers; packets leave with TTL 255. The firewall's
 `input-policy drop` lets OSPF (and BFD) from the configured far endpoints in. Links, costs,
-timers and keys change in place; other adjacencies are not touched.
+timers, keys, `bfd` and `ttl-security` change in place; the link's own adjacency stays
+(except for OSPFv3's authentication trailer), and others are not touched.
 
 Limits:
 
