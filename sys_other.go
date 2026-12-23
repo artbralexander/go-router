@@ -257,6 +257,8 @@ func (mwanNoKernel) RAGateway(string) netip.Addr                     { return ne
 func (mwanNoKernel) FlushConns(uint32, netip.Addr) (int, error)      { return 0, errNotLinux }
 func mwanCounters() map[int]uint64                                   { return nil }
 func cleanVRRP() error                                               { return nil }
+func cleanHSRP()                                                     {}
+func hsrpServe(context.Context, *hsrpRun) error                      { return errNotLinux }
 func vrrpServe(context.Context, *vrrpRun) error                      { return errNotLinux }
 
 // monitoring: flow export (flow_linux.go)

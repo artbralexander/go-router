@@ -20,6 +20,7 @@ type ifaceInfo struct {
 	Bits   int          // prefix length of the address
 	Loop   bool
 	Addr6  []netip.Prefix // global IPv6 addresses (with prefix length)
+	MTU6   int            // IPv6 MTU where it matters apart from MTU (ospf6_af.go), 0: unknown
 	LL     netip.Addr     // IPv6 link-local address
 
 	Secondary []netip.Prefix // the other IPv4 addresses (address/length), see secondaryNets

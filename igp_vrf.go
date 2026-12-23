@@ -32,17 +32,20 @@ import (
 type igpInstance struct {
 	VRF   string
 	OSPF  *OSPFConfig
-	OSPF6 *OSPF6Config
+	OSPF6 *OSPF6Config // IPv6
 	ISIS  *ISISConfig
+
+	OSPF6v4 *OSPF6Config // OSPFv3's IPv4 address family (ospfv3_config.go)
 }
 
 // igpInstances returns the default instances first, then those of each VRF that has any.
 func (c *Config) igpInstances() []igpInstance {
-	out := []igpInstance{{"", c.OSPF, c.OSPF6, c.ISIS}}
+	out := []igpInstance{{"", c.OSPF, c.ospf6In("", false), c.ISIS, c.ospf6In("", true)}}
 	for i := range c.VRFs {
 		v := &c.VRFs[i]
-		if v.OSPF != nil || v.OSPF6 != nil || v.ISIS != nil {
-			out = append(out, igpInstance{v.Name, v.OSPF, v.OSPF6, v.ISIS})
+		v6, v4 := c.ospf6In(v.Name, false), c.ospf6In(v.Name, true)
+		if v.OSPF != nil || v6 != nil || v4 != nil || v.ISIS != nil {
+			out = append(out, igpInstance{v.Name, v.OSPF, v6, v.ISIS, v4})
 		}
 	}
 	return out
@@ -132,7 +135,7 @@ func (c *Config) validateVRFIGPs() error {
 				}
 			}
 		}
-		if o := in.OSPF6; o != nil {
+		if o := in.OSPF6; o != nil && !o.v3 {
 			if err := checkIGPInstanceID("ospf6", o.Process, o.RouterID); err != nil {
 				return check(err)
 			}
@@ -271,6 +274,8 @@ func (b *iosB) enterIGP(proto string, t []string) {
 // its own, the default instances set the global one.
 func (b *iosB) setIGPRouterID(v6 bool, id string) {
 	switch {
+	case v6 && b.v3.settings != nil: // router ospfv3 (ios_ospfv3.go)
+		b.v3.settings.RouterID = id
 	case b.igpVRF == "":
 		b.c.RouterID = id
 	case v6:
@@ -427,6 +432,8 @@ type vrfIGP struct {
 	ospf  *OSPF
 	ospf6 *OSPF6
 	isis  *ISIS
+
+	ospf6v4 *OSPF6 // OSPFv3's IPv4 address family
 }
 
 func (r *Router) vrfIGPOf(vrf string) *vrfIGP {
@@ -471,13 +478,8 @@ func vrfOSPFConf(vrf string) func(*Config) *OSPFConfig {
 	}
 }
 
-func vrfOSPF6Conf(vrf string) func(*Config) *OSPF6Config {
-	return func(c *Config) *OSPF6Config {
-		if v := c.vrfConf(vrf); v != nil {
-			return v.OSPF6
-		}
-		return nil
-	}
+func vrfOSPF6Conf(vrf string, v4 bool) func(*Config) *OSPF6Config {
+	return func(c *Config) *OSPF6Config { return c.ospf6In(vrf, v4) }
 }
 
 func vrfISISConf(vrf string) func(*Config) *ISISConfig {
@@ -504,17 +506,20 @@ func (r *Router) vrfIGPUnits(vrf string) []*unit {
 		},
 		func(o *OSPF, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
 		func(c *OSPFConfig) []string { return append(c.routeMaps(), ospfFilterLists(c)...) })
-	ospf6 := igpUnit(r, "ospf6 vrf "+vrf, &h.ospf6, vrfOSPF6Conf(vrf), ospf6RestartReason,
-		func(c *Config) (*OSPF6, error) {
-			cfg := vrfOSPF6Conf(vrf)(c)
-			rib, err := r.vrfRIBFor(vrf)
-			if err != nil {
-				return nil, err
-			}
-			return newOSPF6In(vrf, cfg, effectiveRID(cfg.RouterID, c.routerID), rib)
-		},
-		func(o *OSPF6, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
-		func(c *OSPF6Config) []string { return c.routeMaps() })
+	ospf6At := func(name string, field **OSPF6, v4 bool) *unit {
+		conf := vrfOSPF6Conf(vrf, v4)
+		return igpUnit(r, name+" vrf "+vrf, field, conf, ospf6RestartReason,
+			func(c *Config) (*OSPF6, error) {
+				rib, err := r.vrfRIBFor(vrf)
+				if err != nil {
+					return nil, err
+				}
+				return newOSPF6In(vrf, conf(c), c.ospf6RouterID(vrf, v4), rib)
+			},
+			func(o *OSPF6, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
+			func(c *OSPF6Config) []string { return c.routeMaps() })
+	}
+	ospf6, ospf6v4 := ospf6At("ospf6", &h.ospf6, false), ospf6At(ospf6IPv4, &h.ospf6v4, true)
 	isis := igpUnit(r, "isis vrf "+vrf, &h.isis, vrfISISConf(vrf), isisRestartReason,
 		func(c *Config) (*ISIS, error) {
 			rib, err := r.vrfRIBFor(vrf)
@@ -525,10 +530,10 @@ func (r *Router) vrfIGPUnits(vrf string) []*unit {
 		},
 		func(s *ISIS, b *BFD) { s.mu.Lock(); s.bfd = b; s.mu.Unlock() },
 		isisRouteMaps)
-	for _, u := range []*unit{ospf, ospf6, isis} {
+	for _, u := range []*unit{ospf, ospf6, ospf6v4, isis} {
 		u.deps = []string{"vrf " + vrf}
 	}
-	return []*unit{ospf, ospf6, isis}
+	return []*unit{ospf, ospf6, ospf6v4, isis}
 }
 
 // newOSPFIn is newOSPF for an instance in VRF vrf ("" is the default instance).
@@ -552,7 +557,7 @@ func newOSPF6In(vrf string, cfg *OSPF6Config, rid netip.Addr, mrib *MainRIB) (*O
 	}
 	o.vrf, o.log = vrf, o.log.With("vrf", vrf)
 	keep := inVRFOnly(vrf)
-	o.resolve = func(name string) (*ifaceInfo, error) { return resolveIface6In(name, keep) }
+	o.resolve = o.withFamily(func(name string) (*ifaceInfo, error) { return resolveIface6In(name, keep) })
 	return o, nil
 }
 

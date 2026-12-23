@@ -17,7 +17,7 @@ func (o *OSPF6) grBegin() {
 	if o.vrf != "" { // the boot marker is the default instance's (igp_vrf.go)
 		return
 	}
-	o.gr.begin(igpGRTakeBoot("ospf6"), o.log)
+	o.gr.begin(igpGRTakeBoot(o.name()), o.log)
 }
 
 func (o *OSPF6) graceKey(i *ospf6Iface) lsa6Key {

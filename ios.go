@@ -113,11 +113,13 @@ type iosB struct {
 	pki      iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
 	ipsec    iosIPsec     // IPsec: current crypto block (ios_ipsec.go)
 	addrList string       // firewall: current "address-list" (ios_addrlist.go)
+	roleView int          // current "parser view" (ios_roles.go)
 	eem      string       // monitoring: current event manager applet (ios_eem.go)
 	evpnES   int          // EVPN multihoming: current Ethernet segment (evpn_mh_config.go)
 	natRule  int          // NAT: current "nat source rule" (nat_rule.go)
 	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
 	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
+	v3       iosV3        // router ospfv3: current process and address family (ios_ospfv3.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -295,6 +297,9 @@ func (b *iosB) pimRP(addr, group string) error {
 }
 
 func (b *iosB) ospf6() *OSPF6Config {
+	if b.v3.settings != nil { // router ospfv3 (ios_ospfv3.go)
+		return b.v3.settings
+	}
 	if b.igpVRF != "" {
 		return b.vrfOSPF6(b.igpVRF)
 	}
@@ -894,15 +899,15 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("ospf", "OSPF interface commands",
 				param("<1-65535>", "Process ID",
 					kw("area", "Set the OSPF area ID",
-						param("A.B.C.D", "OSPF area ID in IP address format").set(func(b *iosB, t []string) error {
+						param("A.B.C.D", "OSPF area ID in IP address format", ospf6InstanceNode()).set(func(b *iosB, t []string) error {
 							b.ifaceArea6(t[4])
 							return nil
-						}),
-						param("<0-4294967295>", "OSPF area ID as a decimal value").set(func(b *iosB, t []string) error {
+						}).key(4),
+						param("<0-4294967295>", "OSPF area ID as a decimal value", ospf6InstanceNode()).set(func(b *iosB, t []string) error {
 							v, _ := strconv.ParseUint(t[4], 10, 32)
 							b.ifaceArea6(u32ToAddr(uint32(v)).String())
 							return nil
-						}),
+						}).key(4),
 					)),
 				kw("bfd", "Fast failure detection with BFD").set(func(b *iosB, _ []string) error { b.ospf6If(b.iface).BFD = true; return nil }),
 				kw("cost", "Interface cost",
@@ -1594,6 +1599,9 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("export", "VRF export",
 			kw("map", "Route-map based VRF export",
 				param("WORD", "Route-map name").set(vrfSet(func(v *VRFConfig, t []string) error { v.ExportMap = t[2]; return nil })))),
+		kw("snmp", "SNMP parameters of this VRF",
+			kw("context", "SNMP context that shows this VRF",
+				param("WORD", "Context name").set(vrfSet(func(v *VRFConfig, t []string) error { v.SNMPContext = t[2]; return nil })))),
 	)
 
 	// ---- router ospf
@@ -1934,6 +1942,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addOSPFKeyChainGrammar(g)                                              // ip ospf authentication key-chain (ospf_keychain.go)
 	addPKIGrammar(g)                                                       // PKI: crypto pki, ip http secure-trustpoint (ios_pki.go)
 	addIPsecGrammar(g)                                                     // IPsec: crypto ikev2, crypto ipsec (ios_ipsec.go)
+	addRoleGrammar(g)                                                      // parser views, privilege levels (ios_roles.go)
 	addPPPServerGrammar(g)                                                 // PPPoE server: username password, ip local pool (pppoe_server.go)
 
 	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
@@ -1954,6 +1963,8 @@ func buildIOSGrammar() map[string]*cliNode {
 	addLANGuardGrammar(g)    // layer 2: DHCP snooping, ARP inspection, IPv6 guards (ios_languard.go)
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
+	addOSPFv3Grammar(g)      // router ospfv3 and interface ospfv3, after every ipv6 router ospf command (ios_ospfv3.go)
+	addOSPFv3Redist(g)       // redistribute ospfv3 N, after every option of redistribute ospf6 (ospfv3_redist.go)
 	return g
 }
 
@@ -2191,6 +2202,7 @@ func iosToConfig(text string) (*Config, error) {
 			if n.mode == modeBGPAF || n.mode == modeBGPVRF {
 				b.bgpAF, b.bgpVRF = "", ""
 			}
+			b.leaveOSPFv3(n.mode) // ios_ospfv3.go
 		}
 		return nil
 	}
@@ -2202,6 +2214,12 @@ func iosToConfig(text string) (*Config, error) {
 	}
 	b.moveVRFIGPIfaces()  // IGP instances in VRFs (igp_vrf.go)
 	markInactiveOSPF(b.c) // protocols area (ospf_network.go)
+	b.finishOSPFv3()      // ios_ospfv3.go
+	for _, r := range b.v3.redist {
+		if err := r.check(b.c); err != nil { // ospfv3_redist.go
+			return nil, err
+		}
+	}
 	return b.c, nil
 }
 
@@ -2333,6 +2351,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	if c.API != "" && c.API != defaultAPISocket {
 		w(0, "api socket %s", c.API)
 	}
+	renderRoles(w, c) // parser views, privilege levels, enable secrets (ios_roles.go)
 	if c.Web != nil {
 		w(0, "ip http server %s", c.Web.Listen)
 		if c.Web.TLS {
@@ -2343,6 +2362,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 		if c.Web.Password != "" && c.Web.Privilege != 0 { // system area: privilege levels
 			w(0, "username %s privilege %d secret %s", c.Web.Username, c.Web.Privilege, c.Web.Password)
+		} else if c.Web.Password != "" && c.Web.View != "" { // ios_roles.go
+			w(0, "username %s view %s secret %s", c.Web.Username, c.Web.View, c.Web.Password)
 		} else if c.Web.Password != "" {
 			w(0, "username %s secret %s", c.Web.Username, c.Web.Password)
 		}
@@ -2548,6 +2569,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderPBRInterface(c, add) // routing: ip policy route-map (ios_pbr.go)
 	// HA: vrrp and the further DHCP uplinks of multi-WAN (ios_vrrp.go, ios_mwan.go)
 	renderVRRPInterface(c, add)
+	renderHSRPInterface(c, add) // standby (ios_hsrp.go)
 	// monitoring: ip flow monitor (ios_flow.go)
 	renderFlowInterface(c, add)
 	renderWANExtra(c, add)
@@ -2617,10 +2639,14 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 	}
 	for _, in := range c.igpInstances() {
-		if o := in.OSPF6; o != nil {
+		if o := in.OSPF6; o != nil && !o.v3 {
 			for _, i := range o.Interfaces {
 				if !i.Inactive { // settings only (ospf_network.go)
-					add(i.Name, "ipv6 ospf "+in.ospfProc(o.Process)+" area "+orStr(i.Area, o.Area))
+					l := "ipv6 ospf " + in.ospfProc(o.Process) + " area " + orStr(i.Area, o.Area)
+					if i.InstanceID != 0 {
+						l += fmt.Sprintf(" instance %d", i.InstanceID)
+					}
+					add(i.Name, l)
 				}
 				if i.Network != "" && i.Network != "broadcast" {
 					add(i.Name, "ipv6 ospf network "+i.Network)
@@ -2647,6 +2673,11 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 					add(i.Name, fmt.Sprintf("ipv6 ospf authentication key-id %d hash-algo %s key %s", a.KeyID, a.Algorithm, a.Key))
 				}
 			}
+		}
+	}
+	for _, i := range c.ospfv3Ifaces() { // ios_ospfv3.go
+		for _, l := range i.lines() {
+			add(i.Name, l)
 		}
 	}
 	for _, in := range c.igpInstances() {
@@ -3007,7 +3038,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		sep()
 	}
 	for _, in := range c.igpInstances() {
-		if o := in.OSPF6; o != nil {
+		if o := in.OSPF6; o != nil && !o.v3 {
 			w(0, "%s", in.routerLine("ipv6 router ospf"))
 			if o.RouterID != "" {
 				w(1, "router-id %s", o.RouterID)
@@ -3032,33 +3063,11 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			for _, r := range o.Redistribute {
 				w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
 			}
-			for _, a := range o.Areas {
-				if a.Type == "stub" || a.Type == "nssa" {
-					l := "area " + a.ID + " " + a.Type
-					if a.NoSummary {
-						l += " no-summary"
-					}
-					if a.DefaultOriginate {
-						l += " default-information-originate"
-					}
-					w(1, "%s", l)
-				}
-				if a.DefaultCost > 0 {
-					w(1, "area %s default-cost %d", a.ID, a.DefaultCost)
-				}
-				for _, r := range a.Ranges {
-					l := "area " + a.ID + " range " + r.Prefix
-					if r.NotAdvertise {
-						l += " not-advertise"
-					} else if r.Cost > 0 {
-						l += fmt.Sprintf(" cost %d", r.Cost)
-					}
-					w(1, "%s", l)
-				}
-			}
+			renderAreas6(w, o.Areas) // ios_ospfv3.go
 			sep()
 		}
 	}
+	renderOSPFv3(w, sep, c.OSPFv3) // ios_ospfv3.go
 	for _, in := range c.igpInstances() {
 		if o := in.OSPF; o != nil {
 			w(0, "%s", in.routerLine("router ospf"))
@@ -3240,6 +3249,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderTracking(c, w, sep)
 	renderMWAN(c, w, sep) // multi-WAN (ios_mwan.go)
 	// HA: conntrack sync (ios_ha.go)
+	renderFHRP(c, w, sep) // fhrp version vrrp (fhrp.go)
 	renderRedundancy(c, w, sep)
 	renderTFTP(c, w, sep) // services: tftp-server (tftp.go)
 	// services: sysctl, ip forward-protocol (sysctl.go, udp_forward.go)
@@ -3392,6 +3402,9 @@ func renderVRFDefs(w func(depth int, f string, a ...any), sep func(), vrfs []VRF
 		}
 		if v.ExportMap != "" {
 			w(1, "export map %s", v.ExportMap)
+		}
+		if v.SNMPContext != "" {
+			w(1, "snmp context %s", v.SNMPContext)
 		}
 		renderVRFWG(w, v.WG)
 		sep()

@@ -254,6 +254,55 @@ check "show ip igmp snooping" sh -c 'bgprouter cli -c "show ip igmp snooping" | 
 bridge mdb add dev sw0 port eth9 grp 239.1.1.1 permanent vid 10
 check "show ip igmp snooping groups" sh -c 'bgprouter cli -c "show ip igmp snooping groups" | grep -q "239.1.1.1 .*eth9"'
 
+echo "== routed interfaces that are recreated"
+# the kernel forgets addresses, VRF and subinterfaces with the device: the router puts them back
+plug() { # NAME HOST: a new pair, as a hot-plugged adapter; the router's end stays down
+  ip link add "$1" type veth peer name eth0 netns "$2"
+  h "$2" ip link set eth0 up
+}
+for i in 9 10; do ip netns add h$i; plug rt$i h$i; done
+conf "vrf definition back" >/dev/null
+conf "interface rt9" "ip address 10.90.0.1 255.255.255.0" "ipv6 address 2001:db8:90::1/64" "mtu 1400" \
+  "interface rt9.7" "encapsulation dot1q 7" "ip address 10.97.0.1 255.255.255.0" \
+  "interface rt10" "vrf forwarding back" "ip address 10.100.0.1 255.255.255.0" "ipv6 address 2001:db8:100::1/64" >/dev/null
+conf "ip route 10.99.99.0 255.255.255.0 10.90.0.2" >/dev/null
+state() { # what must come back
+  for i in rt9 rt9.7 rt10; do
+    echo "$i mtu $(cat /sys/class/net/$i/mtu) master $(basename "$(readlink /sys/class/net/$i/master)")" \
+      "$(ip -br addr show dev $i scope global | tr -s ' ' | cut -d' ' -f3-)"
+  done
+  ip route show 10.99.99.0/24
+}
+wait_for 15 "the route through rt9.7's parent is there" sh -c 'ip link set rt9 up; ip route show 10.99.99.0/24 | grep -q rt9'
+wait_for 15 "rt10 is in its VRF" sh -c 'ip addr show dev rt10 | grep -q "master back" && ip addr show dev rt10 | grep -q 10.100.0.1'
+sleep 2
+state >/tmp/rt.before; others=$(ip -o addr show | grep -v ' rt[0-9]' | sort | cksum)
+ip link del rt9; ip link del rt10; plug rt9 h9; plug rt10 h10
+back() { state >/tmp/rt.now 2>/dev/null; cmp -s /tmp/rt.before /tmp/rt.now; }
+wait_for 15 "addresses, VRF, MTU, subinterface and route are back" back
+back || diff /tmp/rt.before /tmp/rt.now
+h h9 ip addr add 10.90.0.2/24 dev eth0; h h10 ip addr add 10.100.0.2/24 dev eth0
+h h9 ip link add link eth0 name eth0.7 type vlan id 7; h h9 ip addr add 10.97.0.2/24 dev eth0.7; h h9 ip link set eth0.7 up
+wait_for 10 "traffic on the interface" h h9 ping -c1 -W1 10.90.0.1
+wait_for 10 "on its subinterface" h h9 ping -c1 -W1 10.97.0.1
+wait_for 10 "and in the VRF" h h10 ping -c1 -W1 10.100.0.1
+check "the other interfaces' addresses did not change" [ "$(ip -o addr show | grep -v ' rt[0-9]' | sort | cksum)" = "$others" ]
+check "the log says so" grep -q 'interface is back: set up again.*interface=rt10.*vrf=back' /tmp/r.log
+# in somebody else's bridge: left there until the next configuration change
+ip link add br-lab type bridge
+ip link del rt10; ip link add rt10 master br-lab type veth peer name eth0 netns h10
+sleep 7
+check "a new rt10 in somebody's bridge stays there" sh -c 'ip link show rt10 | grep -q "master br-lab"'
+conf "interface rt9" "description changed" >/dev/null
+wait_for 10 "the next configuration change puts it into its VRF" sh -c 'ip addr show dev rt10 | grep -q "master back" && ip addr show dev rt10 | grep -q 10.100.0.1'
+# an address removed by hand is not put back between changes, and a shut port stays down
+conf "interface rt9" "shutdown" >/dev/null
+ip link del rt9; plug rt9 h9
+wait_for 10 "a shut interface gets its address back" sh -c 'ip addr show dev rt9 | grep -q 10.90.0.1'
+sleep 2
+check "and stays down" sh -c '! ip -br link show rt9 | grep -q "[<,]UP[,>]"'
+ip link del br-lab
+
 echo "== stop"
 kill -TERM "$pid"
 wait "$pid"

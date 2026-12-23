@@ -24,9 +24,10 @@ var (
 	notLoopback = slices.Concat(routedOnly, []string{"encapsulation", "mpls", "mdns", "xconnect",
 		"ip nat", "nat66", "nat64", "ip igmp", "ipv6 dhcp", "ipv6 nd", "fabric"})
 	notInterface = map[string][]string{
-		"physical":        slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "evpn ethernet-segment", "fabric"}),
-		"port-channel":    slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "channel-group", "lldp", "authentication", "dot1x", "mab", "fabric"}),
-		"subinterface":    slices.Concat(routedOnly, []string{"fabric"}),
+		"physical":     slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "evpn ethernet-segment", "fabric"}),
+		"port-channel": slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "channel-group", "lldp", "authentication", "dot1x", "mab", "fabric"}),
+		"subinterface": slices.DeleteFunc(slices.Concat(routedOnly, []string{"fabric"}), // a subinterface can be a bridge-group port, as on IOS
+			func(w string) bool { return w == "bridge-group" }),
 		"vlan":            slices.Concat(routedOnly, []string{"encapsulation", "xconnect", "fabric"}),
 		"bridge":          slices.Concat(routedOnly, []string{"encapsulation", "xconnect"}),
 		"tunnel":          slices.Concat(l2Words, pppoeWords, []string{"wireguard", "encapsulation", "xconnect", "fabric"}),

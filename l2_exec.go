@@ -42,6 +42,8 @@ func applyL2(cfg *Config) error {
 			slog.Warn("rstp: cannot install the bridge-stp helper", "proto", "stp", "err", err)
 		}
 	}
+	l2Mu.Lock()
+	defer l2Mu.Unlock()
 	return applyL2With(cfg, execRunner)
 }
 
@@ -68,7 +70,10 @@ func applyL2With(cfg *Config, run l2Runner) error {
 }
 
 // runL2 runs every command; failures are collected so one bad port does not stop the rest.
-func runL2(cmds []l2Cmd, run l2Runner) error {
+func runL2(cmds []l2Cmd, run l2Runner) error { return execL2(cmds, run, slog.Warn) }
+
+// execL2 is runL2 with a choice of how loud a failure is.
+func execL2(cmds []l2Cmd, run l2Runner, log func(string, ...any)) error {
 	var errs []error
 	for _, c := range cmds {
 		out, err := run(c.Args...)
@@ -80,11 +85,11 @@ func runL2(cmds []l2Cmd, run l2Runner) error {
 			continue
 		}
 		if c.Soft {
-			slog.Warn("layer 2 command failed", "proto", "l2", "cmd", c.String(), "err", msg)
+			log("layer 2 command failed", "proto", "l2", "cmd", c.String(), "err", msg)
 			continue
 		}
 		errs = append(errs, fmt.Errorf("%s: %w: %s", c, err, msg))
-		slog.Warn("layer 2 command failed", "proto", "l2", "cmd", c.String(), "err", msg)
+		log("layer 2 command failed", "proto", "l2", "cmd", c.String(), "err", msg)
 	}
 	return errors.Join(errs...)
 }
@@ -123,7 +128,7 @@ func parseIPLinks(b []byte) (map[string]l2Link, error) {
 			Kind string `json:"info_kind"`
 			Data struct {
 				Mode     string   `json:"mode"`
-				LACPRate string   `json:"lacp_rate"`
+				LACPRate string   `json:"ad_lacp_rate"`
 				Hash     string   `json:"xmit_hash_policy"`
 				VLANID   int      `json:"id"`
 				Protocol string   `json:"protocol"`

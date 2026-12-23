@@ -29,6 +29,12 @@ line of `api post /api/config/merge` is authorized as if it were typed; other re
 authorized as the `api` command itself, so permit `api post /api/config` and
 `api post /api/config/replace` only to who may change everything.
 
+### CLI lines over HTTP
+
+`POST /api/cli/run` with `{"lines": ["show ip route", ...]}` runs lines as the CLI would and answers
+`{"output", "failed"}`. It is the only call that a user in a [parser view](roles.md#automation-and-the-web-ui) may
+make, and so the way to give a script a few commands and no more.
+
 ## Changing the configuration
 
 `POST /api/config/merge` takes lines as you would type them, blocks indented as in

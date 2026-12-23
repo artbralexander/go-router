@@ -263,6 +263,14 @@ Last seen            Interface  Domain   MAC             Address    Frames  Acti
 Each kind of refused frame (reason, port, MAC address, IP address) is logged at most once a
 minute with the number of frames, and at most ten lines a second in all.
 
+## With port security on the same port
+
+The guard sees a frame first, [port security](layer2.md#port-security) what the guard lets
+through. A frame the guard drops is counted here, takes no place among the port's secure
+addresses and is no port security violation. So with `ip verify source port-security`, IPv4
+from an unknown MAC address does not err-disable a port with `violation shutdown`; other
+frames from that address do.
+
 ## Differences from IOS, and limits
 
 - **Rate limits drop** what is over the limit and count it. IOS shuts the port down
@@ -274,8 +282,9 @@ minute with the number of frames, and at most ten lines a second in all.
 - The first IPv6 message of a host that has no binding yet may be refused, because the
   daemon learns from the same message; the host repeats it. Hosts that check their address
   first (duplicate address detection, the norm) are bound before that.
-- A port whose device disappears and comes back gets its guard again by itself, but not its
-  place in the bridge: the layer 2 configuration has to be applied again.
+- A port whose device disappears and comes back returns to its bridge by itself
+  ([layer2.md](layer2.md#ports-that-disappear-and-come-back)) and gets its guard within about
+  a second. Frames in that second are not judged.
 - Static bindings have the VLAN and the port, as on IOS; there are no bindings without a port.
 - A device that sends from one IPv6 address with changing MAC addresses (a VRRP or HSRP
   router with physical addresses, some load balancers) belongs on a port with a trusted

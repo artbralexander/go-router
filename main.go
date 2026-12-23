@@ -30,27 +30,30 @@ type Router struct {
 	l3mdevSaved map[string]string           // l3mdev.go
 	inventory   func() ([]ifaceView, error) // optional inventory provider
 
-	started time.Time
-	cfg     *Config
-	mrib    *MainRIB
-	bgp     *BGP
-	ospf    *OSPF
-	ospf6   *OSPF6
-	isis    *ISIS
-	vrfIGPs map[string]*vrfIGP // IGP instances in VRFs (igp_vrf.go)
-	bfd     *BFD
-	pim     *PIM
-	pppoe   []*pppoeWorker
-	pppWake wakeSet // wakes the PPPoE default routes on interface events (pppoe_route.go)
-	lldp    *LLDP
-	tftp    atomic.Pointer[tftpServer] // services: read-only TFTP server (tftp.go)
-	webBind atomic.Pointer[vrfBinder]  // the web UI's sockets (svc_vrf.go)
-	rstp    *RSTP
-	evpn    *EVPN
-	ldp     *LDP
-	l2vpn   *L2VPN
-	mfwd    *mplsFwd    // the label table and the forwarding backend
-	labels  *labelSpace // the one MPLS label space (label_alloc.go)
+	started    time.Time
+	cfg        *Config
+	mrib       *MainRIB
+	bgp        *BGP
+	ospf       *OSPF
+	ospf6      *OSPF6
+	ospf6v4    *OSPF6 // the IPv4 address family of OSPFv3 (ospfv3_config.go)
+	isis       *ISIS
+	vrfIGPs    map[string]*vrfIGP // IGP instances in VRFs (igp_vrf.go)
+	bfd        *BFD
+	pim        *PIM
+	pppoe      []*pppoeWorker
+	pppWake    wakeSet // wakes the PPPoE default routes on interface events (pppoe_route.go)
+	lldp       *LLDP
+	tftp       atomic.Pointer[tftpServer]   // services: read-only TFTP server (tftp.go)
+	cliHandler atomic.Pointer[http.Handler] // what the API socket serves, for CLI sessions inside the daemon (cli_host.go)
+	slaResp    atomic.Pointer[slaRespRun]   // ip sla responder (sla_responder.go)
+	webBind    atomic.Pointer[vrfBinder]    // the web UI's sockets (svc_vrf.go)
+	rstp       *RSTP
+	evpn       *EVPN
+	ldp        *LDP
+	l2vpn      *L2VPN
+	mfwd       *mplsFwd    // the label table and the forwarding backend
+	labels     *labelSpace // the one MPLS label space (label_alloc.go)
 	// MPLS without LDP (mpls_bgp.go): the kernel forwards labelled packets,
 	// why not, the interfaces BGP's labelled packets arrive on, the VRFs' VPN
 	// labels, BGP's label table
@@ -67,6 +70,7 @@ type Router struct {
 	ttlReplies atomic.Uint64
 	vrfs       *VRFs
 	stopFIBMon func()
+	stopIfMon  func() // iface_keeper.go
 	vrfdp      vrfDataplane
 	dhcp6      *dh6Server
 	dhcp       *DHCPServer
@@ -269,7 +273,9 @@ func run(cfg *Config, cfgPath string, strict bool) (bool, error) {
 	// cancel first: components must see the end before they are waited for
 	defer func() { cancel(); r.stop() }()
 
-	api := &http.Server{Handler: withSystemAPI(r.webHandler(nil)), ConnContext: markAPISocketPeer, ReadHeaderTimeout: 10 * time.Second}
+	apiHandler := withSystemAPI(r.webHandler(nil))
+	r.cliHandler.Store(&apiHandler) // commands of CLI sessions inside the daemon (cli_host.go)
+	api := &http.Server{Handler: apiHandler, ConnContext: markAPISocketPeer, ReadHeaderTimeout: 10 * time.Second}
 	// The local API is what the CLI and health checks use, so it must listen.
 	ln, err := listenAPI(cfg.API)
 	if err != nil {
@@ -433,12 +439,16 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		r.gr.stop()
 		return nil, err
 	}
-	r.gr.seal() // every BGP instance of the startup has joined
+	r.gr.seal()       // every BGP instance of the startup has joined
+	igpGRRelease(cfg) // kernel routes of an IGP that is no longer configured (igp_gr.go)
 	r.live = true
 	r.super.setStrict(false)
 	if fib != nil && runtime.GOOS == "linux" {
 		// the kernel drops routes behind our back: follow it (fibwatch.go)
 		r.stopFIBMon = r.super.start(r.ctx, "fib-monitor", r.watchKernel)
+	}
+	if runtime.GOOS == "linux" {
+		r.stopIfMon = r.super.start(r.ctx, "interface-keeper", r.keepIfaces)
 	}
 	return r, nil
 }
@@ -448,6 +458,9 @@ func (r *Router) stop() {
 		r.bgp.Shutdown()
 	}
 	r.target = nil
+	if r.stopIfMon != nil {
+		r.stopIfMon()
+	}
 	if r.stopFIBMon != nil {
 		r.stopFIBMon()
 	}
@@ -613,7 +626,7 @@ func (r *Router) apiHandler() http.Handler {
 		if r.ospf != nil {
 			protos = append(protos, "ospf")
 		}
-		if r.ospf6 != nil {
+		if r.ospf6 != nil || r.ospf6v4 != nil {
 			protos = append(protos, "ospf6")
 		}
 		if r.isis != nil {
@@ -884,6 +897,7 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.dhcp6.bindings())
 	})
+	r.ospfv3API(mux)   // router ospfv3: every instance, clear (cli_ospfv3.go)
 	r.dhcpAPI(mux)     // DHCP area: leases, pools, conflicts, statistics, relay, clear
 	r.fwAPI(mux, js)   // firewall (fw_api.go)
 	r.tftpAPI(mux, js) // services: tftp-server (tftp.go)

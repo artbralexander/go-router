@@ -11,5 +11,5 @@ COPY testdata ./testdata
 RUN CGO_ENABLED=0 go test -c -o /aaatest .
 
 FROM bgplab-gorouter
-RUN apk add --no-cache openssh-server openssh-client freeradius freeradius-utils
+RUN apk add --no-cache openssh-server openssh-client freeradius freeradius-utils curl
 COPY --from=build /aaatest /usr/local/bin/aaatest

@@ -71,7 +71,7 @@ func routeProto(p string) uint8 {
 		return 186
 	case "isis":
 		return 187
-	case "ospf", "ospf6": // as FRR: one number for both versions
+	case "ospf", "ospf6", ospf6IPv4: // as FRR: one number for both versions
 		return 188
 	case "dhcp":
 		return 16 // RTPROT_DHCP
