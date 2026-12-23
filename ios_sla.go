@@ -48,6 +48,11 @@ func slaMoreOperations() []*cliNode {
 			if s.Type != "" {
 				return fmt.Errorf("ip sla %d already has an operation (%s); remove it with \"no ip sla %d\" first", s.ID, s.Type, s.ID)
 			}
+			for i := args; i < len(t); i += 2 {
+				if strings.HasPrefix(t[i], "codec-") && !slices.Contains(t, "codec") {
+					return fmt.Errorf("ip sla %d: %s needs a codec", s.ID, t[i])
+				}
+			}
 			s.Type, s.Target = typ, t[1]
 			if s.isUDP() {
 				s.Port = atoi(t[2])

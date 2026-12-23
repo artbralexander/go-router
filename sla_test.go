@@ -1153,3 +1153,15 @@ func TestSLAFirewall(t *testing.T) {
 		t.Errorf("rules:\n%s", r)
 	}
 }
+
+// The options of a codec say nothing without one.
+func TestSLACodecOptionsNeedCodec(t *testing.T) {
+	for _, l := range []string{"codec-size 60", "codec-numpackets 10", "codec-interval 10"} {
+		if _, err := parseIOS("router-id 192.0.2.1\nip sla 1\n udp-jitter 192.0.2.9 5000 " + l + "\n"); err == nil || !strings.Contains(err.Error(), "needs a codec") {
+			t.Errorf("%s: %v", l, err)
+		}
+		if _, err := parseIOS("router-id 192.0.2.1\nip sla 1\n udp-jitter 192.0.2.9 5000 codec g729a " + l + "\n"); err != nil {
+			t.Errorf("codec g729a %s: %v", l, err)
+		}
+	}
+}
