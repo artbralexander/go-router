@@ -447,6 +447,7 @@ func (f *FirewallConfig) cgnStaticGroups(names []string) error {
 
 // cgnCompiled is what compileNAT leaves for the CGN table.
 type cgnCompiled struct {
+	vrf    []string // the VRFs' statements, before the global ones: those take every inside interface
 	post   []string // rules that send packets to the statements' chains
 	hair   []string // the same for hairpin traffic
 	lists  []string // the statements' access lists, as chains
@@ -641,6 +642,11 @@ func (p *cgnPlan) compile(f *FirewallConfig, o *cgnCompiled, zones []uint16) err
 		}
 		id := "cgn " + v.ID
 		var rules []string
+		if v.Zone == 0 && len(zones) > 1 {
+			// a host of a VRF with statements of its own that none of them took: its address
+			// may be that of a subscriber here
+			rules = append(rules, "ct original zone != 0 return")
+		}
 		if p.EIM {
 			// the mapping the host's port has already, also in a block that is not the current one
 			rules = append(rules, fmt.Sprintf("meta l4proto { tcp, udp } snat ip to ip saddr . meta l4proto . th sport map @eim_%d", v.Zone))
@@ -670,7 +676,7 @@ func (p *cgnPlan) compile(f *FirewallConfig, o *cgnCompiled, zones []uint16) err
 		w("")
 	}
 	if len(p.Views) > 0 {
-		post := o.post
+		post := append(slices.Clone(o.vrf), o.post...)
 		// "exclude" leaves a connection untranslated here too
 		var excl []NATSourceRule
 		for _, r := range f.NATSourceRules {

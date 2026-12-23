@@ -176,6 +176,13 @@ func TestCGNVRFs(t *testing.T) {
 	if len(p.Views) != 2 || p.Views[0].Zone == p.Views[1].Zone || p.Views[0].Zone == 0 || len(p.Pools) != 1 {
 		t.Fatalf("%+v %+v", p.Views, p.Pools)
 	}
+	// a global statement takes every inside interface, so the VRFs' come first
+	p = mustPlan(t, strings.Replace(natVRFConfig, "access-list 1 ", "ip nat pool P 198.51.100.1 198.51.100.2 prefix-length 24\nip nat inside source list 3 pool P overload\nip nat inside source list 3 pool P vrf red overload\naccess-list 3 permit any\naccess-list 1 ", 1)+
+		"ip nat settings mode cgn\nip nat settings pap bpa\nip nat translation max-entries vrf red 1000\n")
+	_, post, _ := strings.Cut(p.Rules, "chain post {")
+	if v, g := strings.Index(post, "ct original zone 1001"), strings.Index(post, "iifname"); v < 0 || g < 0 || g < v || strings.Count(p.Rules, "ct original zone != 0 return") != 1 {
+		t.Errorf("order of the statements:\n%s", p.Rules)
+	}
 	if len(p.ZoneLimits) != 1 || p.ZoneLimits[0].VRF != "red" {
 		t.Errorf("limits: %+v", p.ZoneLimits)
 	}
@@ -792,6 +799,11 @@ func TestCGNVRFLimit(t *testing.T) {
 	}
 	if len(x.k.sets[set]) != 1 {
 		t.Fatal("not full with 3 connections")
+	}
+	for vrf, n := range map[string]int{"red": 1, "blue": 0, "default": 0, "": 1} {
+		if bs := x.g.portBlocks(netip.Addr{}, netip.Addr{}, 0, vrf); len(bs) != n || n == 1 && bs[0].VRF != "red" {
+			t.Errorf("port blocks of VRF %q: %+v", vrf, bs)
+		}
 	}
 	x.end(last)
 	if len(x.k.sets[set]) != 0 {

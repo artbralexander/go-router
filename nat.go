@@ -543,7 +543,7 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 			}
 			rule := fmt.Sprintf("ct original zone %s %s jump %s", vrf.zone(), match, name)
 			if cgn {
-				out.cgn.post = append(out.cgn.post, rule)
+				out.cgn.vrf = append(out.cgn.vrf, rule)
 			} else {
 				vz.snat = append(vz.snat, rule)
 			}
@@ -568,7 +568,7 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 			if err != nil || len(vrf.inside) == 0 {
 				return 0, false, err
 			}
-			out.cgn.post = append(out.cgn.post, "ct original zone "+vrf.zone()+" "+rest)
+			out.cgn.vrf = append(out.cgn.vrf, "ct original zone "+vrf.zone()+" "+rest)
 			return uint16(vrf.table), true, vz.use(vrf, wan)
 		}); err != nil {
 		return out, err
