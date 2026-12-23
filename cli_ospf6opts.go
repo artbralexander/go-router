@@ -348,7 +348,7 @@ func ospfv3NeighborClear(q func(a []string) (url.Values, []string)) *cliNode {
 	}
 	return kw("neighbor", "Reset neighbors: their adjacencies form again",
 		param("A.B.C.D", "Neighbor ID").do(do("neighbor")),
-		interfaceParam("Every neighbor on this interface").do(do("interface"))).do(do(""))
+		interfaceNameParam("Every neighbor on this interface").do(do("interface"))).do(do(""))
 }
 
 // clearIPv6OSPFNode is "clear ipv6 ospf [vrf NAME] ...".
