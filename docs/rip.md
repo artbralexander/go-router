@@ -161,4 +161,6 @@ and `metric transparent`.
 `TestRIPRandomNetworks` runs random networks of RIP and RIPng routers in virtual time, with
 link failures, repairs and lost messages, and compares every table with a shortest path
 calculation. `bash lab/rip/verify.sh` checks both protocols against FRR 10.2.1 in both
-directions, in the default table and in a VRF.
+directions, in the default table and in a VRF. FRR 10.2.1 sometimes keeps a route
+in its kernel that its ripd has already dropped; the lab then prints a `----` line and
+judges by `show ip rip` on FRR.
