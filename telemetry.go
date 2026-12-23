@@ -140,7 +140,7 @@ func (c *Config) usesTelemetryProfile(name string) bool {
 
 // ---------------------------------------------------------------- engine
 
-// telMessage is one update, made ready for each way of sending it when first needed.
+// telMessage is one update in one encoding.
 type telMessage struct {
 	json []byte
 	gpb  [][]byte
@@ -398,18 +398,17 @@ func (w *telWorker) update(e *telEngine, data *yangData, last *yData, joined boo
 	if w.cfg.OnChange && last != nil {
 		edits = telDiff(last, now)
 	}
-	var whole, diff *telMessage
-	make1 := func(full bool, gpb bool) *telMessage {
-		p := &whole
-		if !full {
-			p = &diff
+	// one message for each encoding: once queued, it is read by the receivers' goroutines
+	// and never changed
+	type kind struct{ full, gpb bool }
+	ready := map[kind]*telMessage{}
+	message := func(full, gpb bool) *telMessage {
+		if m := ready[kind{full, gpb}]; m != nil {
+			return m
 		}
-		if *p == nil {
-			*p = &telMessage{full: full}
-		}
-		m := *p
+		m := &telMessage{full: full}
 		switch {
-		case gpb && m.gpb == nil:
+		case gpb:
 			var rows []telRow
 			if full {
 				rows = telRows(now, "", nil)
@@ -420,11 +419,12 @@ func (w *telWorker) update(e *telEngine, data *yangData, last *yData, joined boo
 				}
 			}
 			m.gpb = telGPB(w.node, w.cfg.ID, e.coll.Add(1), start, at, rows)
-		case !gpb && m.json == nil && full:
+		case full:
 			m.json = telPush(w.cfg.ID, at, now)
-		case !gpb && m.json == nil:
+		default:
 			m.json = telChange(w.cfg.ID, e.coll.Add(1), at, edits)
 		}
+		ready[kind{full, gpb}] = m
 		return m
 	}
 	sent := false
@@ -433,7 +433,7 @@ func (w *telWorker) update(e *telEngine, data *yangData, last *yData, joined boo
 		if !full && len(edits) == 0 || joined && !w.cfg.OnChange && !k.lost {
 			continue
 		}
-		m := make1(full, k.gpb)
+		m := message(full, k.gpb)
 		if k.gpb && len(m.gpb) == 0 { // nothing selected, or only removals
 			k.lost = false
 			continue
