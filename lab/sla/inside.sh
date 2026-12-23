@@ -24,11 +24,11 @@ wait_for() {
 }
 S1=/run/bgprouter-r1/api.sock
 S2=/run/bgprouter-r2/api.sock
-r1() { bgprouter cli -api $S1 -c "$1"; }
-r2() { bgprouter cli -api $S2 -c "$1"; }
+r1() { bgprouter cli --api $S1 -c "$1"; }
+r2() { bgprouter cli --api $S2 -c "$1"; }
 conf() { # conf SOCKET LINE...
 	s=$1; shift
-	{ echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | bgprouter cli -api "$s"
+	{ echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | bgprouter cli --api "$s"
 }
 stat() { r1 "show ip sla statistics $1 details"; }
 # has N TEXT: the statistics of operation N have a line with TEXT
@@ -177,7 +177,7 @@ wait_for 15 "udp-echo over IPv6" code 2 OK
 wait_for 15 "udp-echo in a VRF" code 3 OK
 wait_for 15 "udp-echo to a permanent port, without the control protocol" code 4 OK
 wait_for 15 "tcp-connect to the responder's port" code 5 OK
-check "a port that nobody opened does not answer" sh -c '! bgprouter cli -api '$S1' -c "show ip sla statistics 6" | grep -q "return code: OK"'
+check "a port that nobody opened does not answer" sh -c '! bgprouter cli --api '$S1' -c "show ip sla statistics 6" | grep -q "return code: OK"'
 wait_for 15 "path-echo shows the router between" has 22 'Hop 1: 192\.0\.2\.2 '
 check "path-echo shows the target" has 22 'Hop 2: 198\.51\.100\.1 '
 wait_for 15 "path-echo over IPv6" has 23 'Hop 1: 2001:db8:1::2 '
@@ -199,25 +199,25 @@ else check "no one-way delay without synchronised clocks" has 13 'Latency one-wa
 wait_for 20 "icmp-jitter over IPv4 (time stamps)" code 20 OK
 check "icmp-jitter counts" has 20 'Sent: 10 +Received: 10 '
 wait_for 20 "icmp-jitter over IPv6" code 21 OK
-check "aggregated statistics" sh -c 'bgprouter cli -api '$S1' -c "show ip sla statistics aggregated 10" | tee /dev/stderr | grep -q "Number of successful operations: [1-9]"'
-check "the responder counts" sh -c 'bgprouter cli -api '$S2' -c "show ip sla responder" | tee /dev/stderr | grep -q "Number of control messages received: [1-9]"'
+check "aggregated statistics" sh -c 'bgprouter cli --api '$S1' -c "show ip sla statistics aggregated 10" | tee /dev/stderr | grep -q "Number of successful operations: [1-9]"'
+check "the responder counts" sh -c 'bgprouter cli --api '$S2' -c "show ip sla responder" | tee /dev/stderr | grep -q "Number of control messages received: [1-9]"'
 check "the responder's firewall still drops other ports" sh -c '! ip netns exec r1 nc -z -w 2 198.51.100.1 5502'
 
 echo "== signed control messages"
 conf $S2 "ip sla key-chain SLA" >/dev/null
-wait_for 20 "an unsigned request is refused" sh -c '! bgprouter cli -api '$S1' -c "show ip sla statistics 1" | tee /dev/stderr | grep -q "return code: OK"'
-check "and counted" sh -c 'bgprouter cli -api '$S2' -c "show ip sla responder" | tee /dev/stderr | grep -q "authentication failures: [1-9]"'
+wait_for 20 "an unsigned request is refused" sh -c '! bgprouter cli --api '$S1' -c "show ip sla statistics 1" | tee /dev/stderr | grep -q "return code: OK"'
+check "and counted" sh -c 'bgprouter cli --api '$S2' -c "show ip sla responder" | tee /dev/stderr | grep -q "authentication failures: [1-9]"'
 conf $S1 "ip sla key-chain SLA" >/dev/null
 wait_for 20 "signed on both sides" code 1 OK
 conf $S1 "key chain SLA" " key 1" "  key-string other-key" >/dev/null
-wait_for 20 "a wrong key is refused" sh -c '! bgprouter cli -api '$S1' -c "show ip sla statistics 1" | tee /dev/stderr | grep -q "return code: OK"'
+wait_for 20 "a wrong key is refused" sh -c '! bgprouter cli --api '$S1' -c "show ip sla statistics 1" | tee /dev/stderr | grep -q "return code: OK"'
 conf $S1 "no ip sla key-chain SLA" >/dev/null
 conf $S2 "no ip sla key-chain SLA" >/dev/null
 wait_for 20 "unsigned again" code 1 OK
 
 echo "== the responder in one VRF"
 conf $S2 "ip sla responder vrf blue" >/dev/null
-wait_for 20 "the global table gets no answer" sh -c '! bgprouter cli -api '$S1' -c "show ip sla statistics 1" | tee /dev/stderr | grep -q "return code: OK"'
+wait_for 20 "the global table gets no answer" sh -c '! bgprouter cli --api '$S1' -c "show ip sla statistics 1" | tee /dev/stderr | grep -q "return code: OK"'
 sleep 4
 check "VRF blue does" code 3 OK
 conf $S2 "no ip sla responder vrf blue" "ip sla responder" >/dev/null
@@ -226,7 +226,7 @@ wait_for 20 "everywhere again" code 1 OK
 echo "== reactions"
 check "operation 41 waits for its trigger" has 41 'Latest operation return code: Unknown'
 ip netns exec mid nft add rule inet loss cut ip protocol icmp drop
-wait_for 20 "the reaction occurs" sh -c 'bgprouter cli -api '$S1' -c "show ip sla reaction-configuration 40" | tee /dev/stderr | grep -q occurred'
+wait_for 20 "the reaction occurs" sh -c 'bgprouter cli --api '$S1' -c "show ip sla reaction-configuration 40" | tee /dev/stderr | grep -q occurred'
 check "it is logged" grep -q 'ip sla threshold occurred' /tmp/r1.log
 wait_for 10 "it starts operation 41" code 41 OK
 wait_for 10 "the applet runs" grep -q 'applet saw occurred of 40' /tmp/r1.log
@@ -235,14 +235,14 @@ if [ $snmp = 1 ]; then
 	check "with the tag" grep -q '9\.9\.42\.1\.2\.1\.1\.3\.40.*core' /tmp/traps.log
 else echo "SKIP: SNMP notification (net-snmp could not be installed)"; fi
 ip netns exec mid nft flush chain inet loss cut
-wait_for 20 "the reaction clears" sh -c 'bgprouter cli -api '$S1' -c "show ip sla reaction-configuration 40" | tee /dev/stderr | grep -q "clear "'
+wait_for 20 "the reaction clears" sh -c 'bgprouter cli --api '$S1' -c "show ip sla reaction-configuration 40" | tee /dev/stderr | grep -q "clear "'
 check "the clearing is logged" grep -q 'ip sla threshold cleared' /tmp/r1.log
-check "history has the results" sh -c 'bgprouter cli -api '$S1' -c "show ip sla history 40" | tee /dev/stderr | grep -q "^40 .*Timeout"'
-wait_for 20 "operation 41 ends after its life" sh -c 'bgprouter cli -api '$S1' -c "show ip sla summary" | tee /dev/stderr | grep "^41 " | grep -vq -i " active"'
+check "history has the results" sh -c 'bgprouter cli --api '$S1' -c "show ip sla history 40" | tee /dev/stderr | grep -q "^40 .*Timeout"'
+wait_for 20 "operation 41 ends after its life" sh -c 'bgprouter cli --api '$S1' -c "show ip sla summary" | tee /dev/stderr | grep "^41 " | grep -vq -i " active"'
 
 echo "== removal"
 conf $S1 "no ip sla 40" >/dev/null
-check "no ip sla takes its schedule, reactions and triggers along" sh -c '! bgprouter cli -api '$S1' -c "show running-config" | tee /dev/stderr | grep -E "^ip sla.* 40( |\$)"'
+check "no ip sla takes its schedule, reactions and triggers along" sh -c '! bgprouter cli --api '$S1' -c "show running-config" | tee /dev/stderr | grep -E "^ip sla.* 40( |\$)"'
 conf $S2 "no ip sla responder" "no ip sla responder udp-echo port 5500" "no ip sla responder tcp-connect port 5501" >/dev/null
 wait_for 10 "no socket of the responder is left" sh -c '! ip netns exec r2 ss -lnutH | tee /dev/stderr | grep -E ":(1167|5000|5010|5500|5501) "'
 check "no errors in the logs" sh -c '! grep -hE "level=ERROR|panic" /tmp/r1.log /tmp/r2.log'

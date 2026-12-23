@@ -24,6 +24,7 @@ parser view OPERATOR
  commands exec include show version
  commands exec include show running-config
  commands exec include configure terminal
+ commands exec include all ping
  commands configure include interface
  commands interface include description
 exit
@@ -56,6 +57,18 @@ says "level 7: one that was taken away" seven "Invalid input" "show logging"
 says "level 7: configuration is refused" seven "Invalid input" "configure terminal"
 says "TACACS+ names the view" tacview "Current view is 'OPERATOR'" "show parser view"
 says "a view that does not exist: no session" lost "authorization failed" "show version"
+
+echo "== at a terminal =="
+# type TEXT...: what somebody types, a second apart, into olga's session with a terminal
+type_in() { { sleep 3; for t in "$@"; do printf "$t"; sleep 2; done; } | ip netns exec mgr timeout 60 ssh -tt $SSHOPT -i /tmp/k/ops olga@10.9.0.1 >/tmp/tty.out 2>&1; }
+type_in 'sh par vi\r' 'ping vrf mgmt 10.9.0.2 repeat 100000\r' '\003' 'show parser view\r' 'show ver\t\r' 'conf\t t\t\r' 'int?' '\025end\r' 'exit\r'
+check "prompt and commands" grep -q 'aaalab#' /tmp/tty.out
+check "Ctrl-C ends the ping, not the session" sh -c '[ "$(grep -c "Current view is .OPERATOR" /tmp/tty.out)" = 2 ]'
+check "Tab completes" grep -q 'show version' /tmp/tty.out
+check "configuration mode and its help" sh -c 'grep -q "(config)#" /tmp/tty.out && grep -q "^ *interface " /tmp/tty.out'
+type_in 'enable\r' 'enablepw1\r' 'show parser view\r' 'exit\r'
+check "enable at a terminal" grep -q "Current view is 'root'" /tmp/tty.out
+check "the password is not shown" sh -c '! grep -q enablepw1 /tmp/tty.out'
 
 echo "== past the CLI program: the socket =="
 check "curl is here" command -v curl
