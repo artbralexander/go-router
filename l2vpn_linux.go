@@ -50,9 +50,10 @@ type l2pwState struct {
 	rxLabel      uint32
 	local        bool      // a pw-ether pair: not ours to delete
 	rx2          [2]uint32 // EVPN: the flood label and a segment's (evpn_mpls_linux.go)
-	esi          []uint32  // EVPN: the segments with an encapsulation of their own
-	txSaved      []byte    // the tx counters while the pseudowire is down
-	rxSaved      []byte    // the rx counters while it has no label
+	evi          uint32
+	esi          []uint32 // EVPN: the segments with an encapsulation of their own
+	txSaved      []byte   // the tx counters while the pseudowire is down
+	rxSaved      []byte   // the rx counters while it has no label
 }
 
 type l2xcState struct {
@@ -74,6 +75,7 @@ type linuxL2DP struct {
 	coreTC        map[string]int // core interfaces with VLAN subinterfaces: tc, not XDP
 	pws           map[string]*l2pwState
 	bridges       map[int]bool
+	routed        map[int]bool // bridge domains with an interface
 	xcs           map[string]*l2xcState
 }
 
@@ -82,7 +84,7 @@ type linuxL2DP struct {
 func newL2Dataplane() (l2Dataplane, error) {
 	l2vpnCleanupStale()
 	d := &linuxL2DP{rx2: -1, tx: -1, rx: -1, xc: -1, enc: -1, dec: -1, xcp: -1, dtc: -1,
-		core: map[string]int{}, coreTC: map[string]int{}, pws: map[string]*l2pwState{}, bridges: map[int]bool{}, xcs: map[string]*l2xcState{}}
+		core: map[string]int{}, coreTC: map[string]int{}, pws: map[string]*l2pwState{}, bridges: map[int]bool{}, routed: map[int]bool{}, xcs: map[string]*l2xcState{}}
 	err := d.init()
 	if err != nil {
 		d.closeFDs()
@@ -600,6 +602,12 @@ func (d *linuxL2DP) SetBridge(b l2BridgePlan) error {
 	if err != nil {
 		return err
 	}
+	if b.Routed != d.routed[b.ID] { // evpn_mpls_linux.go
+		if err := routedBridge(d.nl, br, b.Routed); err != nil {
+			return fmt.Errorf("l2vpn: bridge-domain %d: %w", b.ID, err)
+		}
+		d.routed[b.ID] = b.Routed
+	}
 	want := map[string]bool{}
 	var errs []error
 	for _, ac := range b.Interfaces {
@@ -636,6 +644,7 @@ func (d *linuxL2DP) DelBridge(id int) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.bridges, id)
+	delete(d.routed, id)
 	return l2DeleteOwned(d.nl, l2BridgeName(id))
 }
 

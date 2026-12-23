@@ -34,7 +34,7 @@ func (r *Router) interfaceViews() ([]ifaceView, error) {
 			}
 		}
 	}
-	out := slices.DeleteFunc(all, func(v ifaceView) bool { return hidden[v.Name] || isL2VPNDevice(v.Name) })
+	out := slices.DeleteFunc(all, func(v ifaceView) bool { return hidden[v.Name] || r.config().hiddenL2VPN(v.Name) })
 	vrfs := map[string]string{}
 	for _, ic := range r.config().Interfaces {
 		if ic.VRF != "" {

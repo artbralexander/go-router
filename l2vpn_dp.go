@@ -72,6 +72,7 @@ type l2PWPlan struct {
 }
 
 type l2BridgePlan struct {
+	Routed     bool // the router has an interface on it (evpn_mpls_l3.go)
 	ID         int
 	Interfaces []string
 	Aging      int // seconds
@@ -103,6 +104,11 @@ var l2vpnDeviceRE = regexp.MustCompile(`^(l2pw[0-9]+[io]|l2e[vbts][0-9]+[io]|l2b
 // They are internal, like a VRF's devices: never listed as interfaces, so never
 // written into the configuration.
 func isL2VPNDevice(name string) bool { return l2vpnDeviceRE.MatchString(name) }
+
+// hiddenL2VPN leaves out the bridge of a bridge domain that the router has an interface on.
+func (c *Config) hiddenL2VPN(name string) bool {
+	return isL2VPNDevice(name) && c.ifaceByName(name) == nil
+}
 
 // fakeL2DP is an in-memory dataplane for tests.
 type fakeL2DP struct {

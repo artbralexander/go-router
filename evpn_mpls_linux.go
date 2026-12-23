@@ -30,6 +30,7 @@ type linuxEV struct {
 	uni, bum, srcp, splitp            int
 	groups                            map[uint32][]uint32
 	ports                             map[string]evLinuxPort
+	gw                                map[uint32]int // the gateway filter of an instance
 }
 
 type evLinuxPort struct {
@@ -43,7 +44,7 @@ func (d *linuxL2DP) evpnLoad() (_ *linuxEV, err error) {
 		return d.ev, nil
 	}
 	x := &linuxEV{fdb: -1, group: -1, nh: -1, esitx: -1, src: -1, split: -1, uni: -1, bum: -1, srcp: -1, splitp: -1,
-		groups: map[uint32][]uint32{}, ports: map[string]evLinuxPort{}}
+		groups: map[uint32][]uint32{}, ports: map[string]evLinuxPort{}, gw: map[uint32]int{}}
 	defer func() {
 		if err != nil {
 			x.close()
@@ -89,6 +90,9 @@ func (d *linuxL2DP) evpnLoad() (_ *linuxEV, err error) {
 }
 
 func (x *linuxEV) close() {
+	for _, fd := range x.gw {
+		syscall.Close(fd)
+	}
 	for _, fd := range []*int{&x.uni, &x.bum, &x.srcp, &x.splitp, &x.fdb, &x.group, &x.nh, &x.esitx, &x.src, &x.split} {
 		if *fd >= 0 {
 			syscall.Close(*fd)
@@ -121,6 +125,12 @@ func (d *linuxL2DP) evDevice(st *l2pwState, p *l2PWPlan) error {
 	}
 	if err := l2nlBrport(d.nl, st.inner, false, p.EV == evFloodTx); err != nil {
 		return fmt.Errorf("l2vpn: %s: %w", p.Name, err)
+	}
+	st.evi = p.EVI
+	if d.ev != nil && d.ev.gw[p.EVI] != 0 {
+		if err := d.gatewayFilter(st, d.ev.gw[p.EVI]); err != nil {
+			return fmt.Errorf("l2vpn: %s: %w", p.Name, err)
+		}
 	}
 	if p.EV != evFloodTx {
 		return nil
@@ -295,6 +305,76 @@ func (d *linuxL2DP) DelMAC(evi uint32, mac []byte) error {
 	return err
 }
 
+// ---------------------------------------------------------------- routing
+
+// SetGateway puts the filter of an anycast gateway (gwFilterProgram) on every device of
+// the instance, and on those that come later.
+func (d *linuxL2DP) SetGateway(evi uint32, mac net.HardwareAddr, addrs []netip.Addr) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x, err := d.evpnLoad()
+	if err != nil {
+		return err
+	}
+	prog := 0
+	if len(addrs) > 0 {
+		a, err := gwFilterProgram(mac, addrs)
+		if err != nil {
+			return err
+		}
+		code, err := a.assemble()
+		if err != nil {
+			return err
+		}
+		if prog, err = bpfProgNew(bpfProgSchedCl, code, gwProgName); err != nil {
+			return err
+		}
+	}
+	if old := x.gw[evi]; old != 0 {
+		syscall.Close(old)
+		delete(x.gw, evi)
+	}
+	if prog != 0 {
+		x.gw[evi] = prog
+	}
+	var errs []error
+	for _, st := range d.pws {
+		if st.evi == evi {
+			errs = append(errs, d.gatewayFilter(st, prog))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (d *linuxL2DP) gatewayFilter(st *l2pwState, prog int) error {
+	var errs []error
+	for _, parent := range []uint32{tcIngressParent, tcEgressParent} {
+		if prog == 0 {
+			_ = d.nl.request(syscall.RTM_DELTFILTER, 0, tcMsg(st.inner, 1, parent, gwTCInfo()))
+			continue
+		}
+		errs = append(errs, l2tcAttachAt(d.nl, st.inner, parent, prog, gwProgName, gwTCPrio, 0x0003))
+	}
+	return errors.Join(errs...)
+}
+
+// routedBridge gives the bridge of a bridge domain with an interface IPv6 and a MAC
+// address that does not follow its ports; without one, IPv6 goes.
+func routedBridge(nl *nlSock, idx int, on bool) error {
+	ifc, err := net.InterfaceByIndex(idx)
+	if err != nil {
+		return err
+	}
+	if !on {
+		l2NoIPv6(nl, idx)
+		return nil
+	}
+	_ = writeSysctl("net/ipv6/conf/"+ifc.Name+"/disable_ipv6", "0")
+	in6 := rtattr(nil, iflaInet6AddrGenMode, []byte{0})
+	_ = nl.request(syscall.RTM_NEWLINK, 0, rtattr(ifInfoMsg(idx, 0, 0), iflaAfSpec|nlaFNested, rtattr(nil, afINET6|nlaFNested, in6)))
+	return nl.request(syscall.RTM_NEWLINK, 0, rtattr(ifInfoMsg(idx, 0, 0), iflaAddress, ifc.HardwareAddr))
+}
+
 // ---------------------------------------------------------------- Ethernet segments
 
 // SetSegments is called often: it only does what is not done yet.
@@ -427,6 +507,9 @@ func (k *evpnMPLSKernel) EnsureVNI(v *evpnVNI, _ netip.Addr) (err error) {
 	return nil
 }
 
+func (k *evpnMPLSKernel) Gateway(v *evpnVNI, mac net.HardwareAddr, addrs []netip.Addr) error {
+	return k.ev.SetGateway(v.vni, mac, addrs)
+}
 func (k *evpnMPLSKernel) StartMH([]string) error                                { return nil }
 func (k *evpnMPLSKernel) StopMH()                                               {}
 func (k *evpnMPLSKernel) SetLearning(*evpnVNI, bool) error                      { return nil }

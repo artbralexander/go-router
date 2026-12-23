@@ -53,16 +53,16 @@ func (e *EVPNConfig) instance(id int) *EVPNInstance {
 
 // evInstPlan is one instance as it runs.
 type evInstPlan struct {
-	ID      uint32
-	RD      routeDist
-	Imp     []uint64
-	Exp     []uint64
-	CW      bool
-	Bridge  int
-	ACs     []string
-	Aging   int
-	MTU     int
-	idleWhy string
+	ID     uint32
+	RD     routeDist
+	Imp    []uint64
+	Exp    []uint64
+	CW     bool
+	Bridge int
+	ACs    []string
+	Aging  int
+	MTU    int
+	Routed bool // an interface l2bdN
 }
 
 // evMPLSPlan is what the EVPN instance over MPLS is given.
@@ -102,8 +102,15 @@ func (c *Config) evpnPE() netip.Addr {
 
 // planEVPNMPLS works out the instances that can run; nil without any.
 func planEVPNMPLS(c *Config) (*evMPLSPlan, []evIdle) {
-	if c.EVPN == nil || c.BGP == nil || len(c.EVPN.Instances) == 0 {
+	if c.EVPN == nil || len(c.EVPN.Instances) == 0 {
 		return nil, nil
+	}
+	if c.BGP == nil {
+		var idle []evIdle
+		for _, in := range c.EVPN.Instances {
+			idle = append(idle, evIdle{in.ID, "no router bgp"})
+		}
+		return nil, idle
 	}
 	p := &evMPLSPlan{PE: c.evpnPE(), ASN: c.BGP.ASN}
 	var idle []evIdle
@@ -128,9 +135,10 @@ func planEVPNMPLS(c *Config) (*evMPLSPlan, []evIdle) {
 				}
 			}
 		}
-		x.RD = rdIP(p.PE, uint16(in.ID))
 		if in.RD != "" {
 			x.RD, _ = parseRD(in.RD)
+		} else if p.PE.Is4() {
+			x.RD = rdIP(p.PE, uint16(in.ID))
 		}
 		switch {
 		case !p.PE.Is4():
@@ -145,6 +153,7 @@ func planEVPNMPLS(c *Config) (*evMPLSPlan, []evIdle) {
 			continue
 		}
 		x.Bridge, x.ACs, x.Aging = bd.ID, slices.Clone(bd.Interfaces), bd.aging()
+		x.Routed = c.ifaceByName(l2BridgeName(bd.ID)) != nil
 		for _, ac := range x.ACs {
 			if ic := c.ifaceByName(ac); ic != nil && ic.MTU > x.MTU {
 				x.MTU = ic.MTU
@@ -341,7 +350,7 @@ func evpnRouterIDNode() *cliNode {
 	set := func(b *iosB, t []string) error { b.evpnConf().RouterID = t[1]; return nil }
 	return kw("router-id", "PE address of the EVPN instances over MPLS (default: l2vpn router-id, then the LDP router ID)",
 		param("A.B.C.D", "Address").set(set).key(1),
-		interfaceParam("Interface that has the address").set(set).key(1))
+		interfaceNameParam("Interface that has the address").set(set).key(1))
 }
 
 func addEVPNInstanceGrammar(g map[string]*cliNode) {

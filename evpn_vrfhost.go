@@ -19,8 +19,10 @@ import (
 // next hop group.
 
 type hostImport struct {
-	vni uint32
-	esi esiID
+	vni   uint32
+	esi   esiID
+	label uint32 // over MPLS: the label field of the VRF at the PE
+	seq   uint32
 }
 
 // leaksToVRFs: prefix routes, and MAC routes that carry an address.
@@ -64,8 +66,11 @@ func (m *VRFs) importHost(a netip.Addr) {
 		r, err := evpnFromKey(n.EVPN, best.extra)
 		c := cand{n: n, best: best}
 		if err == nil && len(r.Labels) > 1 {
-			c.h = hostImport{r.Labels[1], r.ESI}
 			c.seq, _ = mobilityFromEC(best.Attrs.ExtCommunities)
+			c.h = hostImport{r.Labels[1], r.ESI, r.Labels[1], c.seq}
+			if mplsEncap(best.Attrs.ExtCommunities) && routerMACOf(best.Attrs) == nil {
+				c.h.vni = 0 // a label, which says nothing about the VRF at another PE: movedSince
+			}
 			top[c.h.vni] = max(top[c.h.vni], c.seq)
 		}
 		cs = append(cs, c)
@@ -74,7 +79,7 @@ func (m *VRFs) importHost(a netip.Addr) {
 	slices.SortFunc(cs, func(a, b cand) int { return int(int64(b.seq) - int64(a.seq)) })
 	for _, c := range cs {
 		best := c.best
-		if c.h.vni == 0 || c.seq < top[c.h.vni] {
+		if c.h.label == 0 || c.h.vni != 0 && c.seq < top[c.h.vni] {
 			best = nil
 		}
 		m.importTo(c.n, best, &c.h, false)
@@ -90,11 +95,11 @@ func (m *VRFs) followHosts(l *localHosts) {
 // sameSegment lists the other VTEPs of an imported host's Ethernet segment.
 func sameSegment(paths []*bgpPath, best *bgpPath) (out []*bgpPath) {
 	b := best.vpn
-	if b.ESI.isZero() || b.VNI == 0 {
+	if b.ESI.isZero() || b.VNI == 0 && len(b.Labels) == 0 {
 		return nil
 	}
 	for _, x := range paths {
-		if x != best && x.vpn != nil && x.vpn.ESI == b.ESI && x.vpn.VNI == b.VNI && x.vpn.PE != b.PE &&
+		if x != best && x.vpn != nil && x.vpn.ESI == b.ESI && x.vpn.VNI == b.VNI && len(x.vpn.Labels) == len(b.Labels) && x.vpn.PE != b.PE &&
 			!slices.ContainsFunc(out, func(o *bgpPath) bool { return o.vpn.PE == x.vpn.PE }) {
 			out = append(out, x)
 		}

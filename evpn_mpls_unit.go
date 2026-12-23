@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/netip"
@@ -30,9 +31,10 @@ func (r *Router) evpnMPLSUnit() *unit {
 				return nil
 			}
 			return struct {
-				P  *evMPLSPlan
-				MH mhPlan
-			}{p, planMHMPLS(c)}
+				P   *evMPLSPlan
+				MH  mhPlan
+				IRB irbPlan
+			}{p, planMHMPLS(c), planIRBMPLS(c)}
 		},
 		restart: func(old, new *Config) string {
 			if a, b := of(old), of(new); a == nil || b == nil || *a != *b {
@@ -44,6 +46,7 @@ func (r *Router) evpnMPLSUnit() *unit {
 			if e := r.evpnMPLS; e != nil {
 				p, _ := planEVPNMPLS(c)
 				e.SetPlan(p, planMHMPLS(c))
+				e.SetIRB(planIRBMPLS(c)) // after the instances: evpn_mpls_l3.go
 				r.bgp.ReplayEVPN()
 			}
 			return nil
@@ -68,6 +71,15 @@ func (r *Router) evpnMPLSUnit() *unit {
 			}
 			e.mpls.core = r.evpnCore
 			e.mh.setPlan(planMHMPLS(c))
+			e.irb.plan, e.irb.local = planIRBMPLS(c), r.st.hosts
+			// opening the dataplane removed the bridges of an earlier one
+			if made, err := r.ensureSVIs(c); err != nil {
+				slog.Warn("evpn over mpls", "err", err)
+			} else if made {
+				if err := r.applyIfaces(c); err != nil {
+					slog.Warn("evpn over mpls: interfaces of bridge domains", "err", err)
+				}
+			}
 			r.evpnMPLS = e
 			r.onStop("evpn-mpls", func() {
 				if r.target == nil {

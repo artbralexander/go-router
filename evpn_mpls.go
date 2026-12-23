@@ -273,7 +273,7 @@ func (m *evpnMPLS) start(v *evpnVNI) {
 
 func (m *evpnMPLS) syncBridge(v *evpnVNI) {
 	x := &v.mpls.plan
-	b := l2BridgePlan{ID: x.Bridge, Interfaces: x.ACs, Aging: x.Aging}
+	b := l2BridgePlan{ID: x.Bridge, Interfaces: x.ACs, Aging: x.Aging, Routed: x.Routed}
 	m.bridges[x.Bridge] = b
 	m.note(fmt.Sprintf("bridge-domain %d", x.Bridge), m.dp.SetBridge(b))
 }
@@ -321,6 +321,7 @@ func (m *evpnMPLS) delPW(name string) {
 // remove ends an instance: its routes, those of others in it, and its devices.
 func (m *evpnMPLS) remove(v *evpnVNI) {
 	e := m.e
+	e.irb.forget(v)
 	for mac := range v.local {
 		e.dropLocal(v, mac)
 	}
@@ -395,9 +396,10 @@ func (e *EVPN) SetPlan(p *evMPLSPlan, mh mhPlan) {
 			m.remove(v)
 			continue
 		}
-		if !slices.Equal(old.ACs, x.ACs) || old.Aging != x.Aging {
+		if !slices.Equal(old.ACs, x.ACs) || old.Aging != x.Aging || old.Routed != x.Routed {
 			m.apply(v, x)
 			m.syncBridge(v)
+			e.irb.silence(v) // SetIRB comes next, and listens on the new ports
 			e.warn("evpn instance", e.dp.EnsureVNI(v, e.vtep))
 		}
 	}

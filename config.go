@@ -713,7 +713,7 @@ func parseConfig(data []byte) (*Config, error) {
 			return nil, err
 		}
 	}
-	if c.EVPN != nil && c.BGP == nil {
+	if c.EVPN != nil && c.BGP == nil && c.vxlanEVPN() {
 		return nil, fmt.Errorf("evpn requires bgp")
 	}
 	if err := c.validateIRB(); err != nil { // EVPN gateways (evpn_irb_config.go)

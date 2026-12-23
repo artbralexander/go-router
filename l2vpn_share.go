@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"net"
+	"net/netip"
 	"slices"
 	"sync"
 )
@@ -151,6 +153,8 @@ type evOps interface {
 	DelMAC(evi uint32, mac []byte) error
 	SetSegments(ports []evESPort) error
 	SplitDrops(port string) uint64
+	// SetGateway keeps the anycast gateway of an instance to this PE; no address: undo.
+	SetGateway(evi uint32, mac net.HardwareAddr, addrs []netip.Addr) error
 }
 
 // evL2 is a view for EVPN.
