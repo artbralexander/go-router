@@ -11,12 +11,10 @@ bgprouter implements the three DMVPN phases with IOS commands:
 | 2 | A spoke whose route points at another spoke's tunnel address asks the hub for that spoke's NBMA address and sends to it directly | spokes: `tunnel mode gre multipoint` |
 | 3 | The hub, forwarding a packet back into the tunnel, tells the sending spoke (traffic indication); the spoke resolves the destination and installs a shortcut route to the other spoke | hub: `ip nhrp redirect`; spokes: `ip nhrp shortcut` |
 
-**DMVPN here runs unencrypted.** `tunnel protection` exists for
-[IPsec tunnels](ipsec.md) only so far, not for GRE. To protect it, run the NBMA network over an encrypted underlay, for example WireGuard
-([wireguard.md](wireguard.md)): give each site a WireGuard interface with addresses in
-one subnet and use those addresses as `tunnel source` and NBMA addresses. NHRP
-authentication is a cleartext key that guards against configuration mistakes, not
-against an attacker on the path.
+**Without `tunnel protection` a DMVPN runs unencrypted**, and anybody who can send GRE to
+the hub can register: NHRP authentication is a cleartext key that guards against
+configuration mistakes, not against an attacker. Add [IPsec](#encryption), or run the NBMA
+network over WireGuard ([wireguard.md](wireguard.md)).
 
 ## Configuration
 
@@ -80,6 +78,74 @@ NHRP runs on `tunnel mode gre ip` (a phase 1 spoke) or `tunnel mode gre multipoi
 Protocol addresses are IPv4 and the NBMA network is IPv4; IPv6 over DMVPN (`ipv6 nhrp`)
 is not implemented.
 
+## Encryption
+
+`tunnel protection ipsec profile NAME` on the tunnel of every router encrypts all of it,
+NHRP included. [ipsec.md](ipsec.md) has the commands, what is and is not protected, and the
+notice that this code **has had no external security review**.
+
+The same on the hub and the spokes, except for `identity local`:
+
+```
+crypto ikev2 keyring DMVPN
+ peer all
+  address 0.0.0.0 0.0.0.0
+  pre-shared-key TEXT
+!
+crypto ikev2 profile DMVPN
+ match identity remote fqdn domain dmvpn.example.com
+ identity local fqdn s1.dmvpn.example.com
+ authentication local pre-share
+ authentication remote pre-share
+ keyring local DMVPN
+!
+crypto ipsec transform-set DMVPN esp-gcm 256
+ mode transport
+!
+crypto ipsec profile DMVPN
+ set transform-set DMVPN
+ set ikev2-profile DMVPN
+!
+interface Tunnel0
+ tunnel mode gre multipoint
+ tunnel source eth0
+ tunnel key 42
+ ip address 10.255.0.2 255.255.255.0
+ ip nhrp network-id 1
+ ip nhrp nhs 10.255.0.1 nbma 192.0.2.1
+ ip nhrp shortcut
+ tunnel protection ipsec profile DMVPN
+```
+
+- **One key for all is a weak spot.** Whoever has it, a stolen spoke say, can pose as any
+  router of the DMVPN, the hub included. Certificates ([pki.md](pki.md)) give every router
+  a key of its own; `match identity remote fqdn domain ...` then admits those of the DMVPN
+  only. With pre-shared keys the hub can have a keyring peer per spoke (`identity fqdn
+  s1.dmvpn.example.com`); then the spokes have no key for each other and all traffic stays
+  on the way through the hub.
+- **Every router needs an identity of its own.** Two with one name replace each other's SAs.
+- IPsec proves who the peer is, not which tunnel address or networks are its own: every
+  admitted router can register any free tunnel address. Filter in the routing protocol
+  what a spoke may announce.
+
+What happens with the peers:
+
+- A spoke begins IKE with its hubs, and registers once the SA is up. While there is none,
+  the hub is reported down.
+- When a spoke resolves another, both wait for an SA between them. Until then, packets
+  take the way through the hub, encrypted there too, so none is lost and none goes in clear.
+  If no SA comes up within 30 seconds, the traffic stays with the hub, and the next
+  attempt follows after two minutes. A warning says so.
+- When the mapping between two spokes ends, its SAs are closed a minute later. When the SA is
+  lost (`dpd`), mapping and shortcut go at once.
+- `show dmvpn` shows `IPSEC` as the state of a peer that waits for its SA, and
+  `show crypto session` each peer's session.
+
+Spokes behind a NAT: transport mode or tunnel mode both work, but several spokes behind one
+public address need tunnel mode, and two spokes that are both behind NATs do not get a
+direct path. [ipsec.md](ipsec.md#gre-and-dmvpn) has the table. The hub tells a spoke its
+translated address in NHRP's NAT address extension, as Cisco and FRR do.
+
 ## How it works
 
 - Each tunnel with `ip nhrp` runs an engine ([nhrp.go](../nhrp.go)) started by the
@@ -135,9 +201,9 @@ implemented.
 
 - **Cisco IOS / IOS XE**: the packet formats (fixed header, CIEs, cleartext
   authentication extension, traffic indication) follow IOS. Not implemented: purge on
-  route withdrawal, NAT extension processing (the hub maps the outer source address
-  anyway), `ip nhrp map multicast`, `ip nhrp registration no-unique` (registrations
-  replace each other), the IPv6 address family, `tunnel protection`.
+  route withdrawal, the NAT extension without `tunnel protection` (the hub maps the outer
+  source address anyway), `ip nhrp map multicast`, `ip nhrp registration no-unique`
+  (registrations replace each other), the IPv6 address family.
 - **FRR nhrpd**: `lab/tunnels2/frr-interop.sh` runs an FRR 10.2.1 spoke against a
   bgprouter hub and spoke: FRR registers with our hub, and both spokes resolve each
   other through it (7 checks, all pass). nhrpd needs IPsec only if `tunnel protection`

@@ -103,7 +103,7 @@ func (k *fakeXFRM) DelSA(dst netip.Addr, spi uint32) error {
 	if !gone.In {
 		others, next := 0, time.Time{} // the first that came after it
 		for id, s := range k.sas {
-			if s.In || s.IfID != gone.IfID {
+			if s.In || s.IfID != gone.IfID || s.Reqid != gone.Reqid {
 				continue
 			}
 			others++
@@ -125,16 +125,30 @@ func (k *fakeXFRM) Usage(dst netip.Addr, spi uint32) (espUsage, error) {
 	}
 	return espUsage{}, errors.New("no such SA")
 }
-func (k *fakeXFRM) SetPolicies(p ipsecPolicies) error { k.policies[p.Tunnel] = p; return nil }
+func pkey(p ipsecPolicies) string {
+	if p.GRE { // one per peer
+		return p.Tunnel + "|" + p.Host.String()
+	}
+	return p.Tunnel
+}
+func (k *fakeXFRM) SetPolicies(p ipsecPolicies) error { k.policies[pkey(p)] = p; return nil }
+func (k *fakeXFRM) hasPolicy(tunnel string) bool {
+	for _, p := range k.policies {
+		if p.Tunnel == tunnel {
+			return true
+		}
+	}
+	return false
+}
 func (k *fakeXFRM) DelPolicies(p ipsecPolicies) error {
-	c, ok := k.policies[p.Tunnel]
+	c, ok := k.policies[pkey(p)]
 	if !ok {
 		return errors.New("no policy")
 	}
 	c.V4, c.V6 = c.V4 && !p.V4, c.V6 && !p.V6
-	k.policies[p.Tunnel] = c
+	k.policies[pkey(p)] = c
 	if !c.V4 && !c.V6 {
-		delete(k.policies, p.Tunnel)
+		delete(k.policies, pkey(p))
 	}
 	return nil
 }
@@ -312,7 +326,7 @@ func (d *ikeEnd) outbound() (espSA, bool) {
 func (n *ikeNet) passes(from int) bool {
 	a, b := n.ends[from], n.ends[1-from]
 	out, ok := a.outbound()
-	if !ok || a.k.policies["Tunnel1"].Tunnel == "" || b.k.policies["Tunnel1"].Tunnel == "" {
+	if !ok || !a.k.hasPolicy("Tunnel1") || !b.k.hasPolicy("Tunnel1") {
 		return false
 	}
 	id := xkey(b.addr, out.SPI)

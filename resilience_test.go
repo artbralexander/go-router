@@ -199,6 +199,7 @@ func wireParsers() map[string]func([]byte) {
 		},
 		"ikev2 delete": func(b []byte) { parseIKEDelete(b) }, "ikev2 notify": func(b []byte) { parseIKENotify(b) },
 		"kernel ipsec sa": func(b []byte) { parseXfrmSA(b) }, "kernel ipsec policy": func(b []byte) { parseXfrmPolicy(b) },
+		"kernel gre policy": func(b []byte) { ownGREPolicy(b) }, "nhrp nat extension": func(b []byte) { decodeCIEs(b) },
 		"kernel ipsec route":  func(b []byte) { ipsecRouteVia(b) },
 		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
 		"address list":        addrListParseAny, // lists from URLs

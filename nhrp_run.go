@@ -147,6 +147,10 @@ func (r *Router) startNHRP(uname, name string, g GREConfig) {
 		}
 		env := &kernelNHRPEnv{io: io, dev: name, ifindex: dev.Index, self: self, rib: func() *MainRIB { return r.ribOf(vrf) }}
 		e := newNHRPEngine(name, *g.NHRP, self, nbma, m.multipoint, dest, env, time.Now())
+		var wake chan struct{}
+		if g.greProtected() {
+			wake = e.protect(ctx, r) // nhrp_secure.go
+		}
 		nhrpEngines.Lock()
 		nhrpEngines.m[name] = e
 		nhrpEngines.Unlock()
@@ -193,6 +197,8 @@ func (r *Router) startNHRP(uname, name string, g GREConfig) {
 				return nil
 			case now := <-t.C:
 				e.tick(now)
+			case <-wake:
+				e.tick(time.Now())
 			}
 		}
 	})
@@ -237,7 +243,7 @@ func clearNHRP(name string) int {
 		n++
 		e.mu.Lock()
 		for a, en := range e.entries {
-			if en.Type == "dynamic" || en.Type == "resolved" {
+			if en.Type == "dynamic" || en.Type == "resolved" || en.Type == nhrpViaHub {
 				delete(e.entries, a)
 				_ = e.env.neighDel(a)
 			}
@@ -245,7 +251,7 @@ func clearNHRP(name string) int {
 		for p := range e.shortcuts {
 			e.env.routeDel(p)
 		}
-		e.shortcuts = map[netip.Prefix]*nhrpShortcut{}
+		e.shortcuts, e.waits = map[netip.Prefix]*nhrpShortcut{}, map[netip.Addr]*nhrpWait{}
 		for _, s := range e.nhs {
 			s.next = time.Time{}
 		}

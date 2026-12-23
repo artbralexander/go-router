@@ -7,7 +7,9 @@ own interfaces ([wireguard.md](wireguard.md)). Layer 2 tunnels (Ethernet over GR
 `interface vxlanN`, `interface geneveN`) are described [below](#layer-2-tunnels);
 VXLAN with BGP signalling comes with EVPN ([vrf-vpn.md](vrf-vpn.md)). Multipoint GRE
 with NHRP (DMVPN) has its own document: [dmvpn.md](dmvpn.md), and so have the encrypted
-tunnels, `tunnel mode ipsec ipv4|ipv6`: [ipsec.md](ipsec.md).
+tunnels, `tunnel mode ipsec ipv4|ipv6`: [ipsec.md](ipsec.md). GRE itself is not encrypted;
+[`tunnel protection`](ipsec.md#gre-and-dmvpn) encrypts `gre ip`, `gre ipv6` and
+`gre multipoint`.
 
 ## Modes
 

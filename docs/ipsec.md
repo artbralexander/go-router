@@ -3,7 +3,8 @@
 Route-based IPsec tunnels to other vendors' routers, other companies and cloud VPNs:
 `interface TunnelN` with `tunnel mode ipsec ipv4|ipv6` and `tunnel protection ipsec
 profile NAME`. Such a tunnel is an interface like any other: static routes, BGP, OSPF,
-the firewall, NAT, QoS and VRFs work on it. The commands are those of Cisco IOS.
+the firewall, NAT, QoS and VRFs work on it. The same `tunnel protection` line encrypts
+[GRE tunnels and DMVPNs](#gre-and-dmvpn). The commands are those of Cisco IOS.
 Nothing is on by default.
 
 > **This implementation has had no external security review.** IKEv2 (RFC 7296) is
@@ -16,6 +17,7 @@ Nothing is on by default.
 - [A tunnel in ten lines](#a-tunnel-in-ten-lines)
 - [What is and is not protected](#what-is-and-is-not-protected)
 - [Commands](#commands)
+- [GRE and DMVPN](#gre-and-dmvpn)
 - [Certificates](#certificates)
 - [NAT, MTU and fragments](#nat-mtu-and-fragments)
 - [VRFs](#vrfs)
@@ -196,7 +198,7 @@ crypto ipsec profile PARTNER
 | `crypto ipsec transform-set NAME esp-gcm [128\|256]` | | AES-GCM with a 16-byte tag |
 | `crypto ipsec transform-set NAME esp-aes [128\|256] esp-sha256-hmac\|esp-sha384-hmac\|esp-sha512-hmac` | | AES-CBC with HMAC. Without a number the key has 128 bits, as on IOS |
 | ` esn` (in the transform set) | off | offer 64-bit sequence numbers |
-| ` mode tunnel` | always | accepted for IOS configurations; transport mode does not exist yet |
+| ` mode tunnel` \| ` mode transport [require]` | tunnel | only for [GRE tunnels](#gre-and-dmvpn); `tunnel mode ipsec` always uses tunnel mode. `transport` asks for transport mode and takes tunnel mode from a peer that declines; with `require` it does not |
 | `set transform-set NAME...` | AES-GCM-256, then AES-CBC-256 with SHA-256 | the preferred first |
 | `set ikev2-profile NAME` | | needed |
 | `set pfs groupN` (14, 15, 16, 19, 20, 21, 31: `group14`, `group15`, `group16`, `group19`, `group20`, `group21`, `group31`) | none | a key exchange for every rekeyed SA. Both ends must agree |
@@ -221,7 +223,7 @@ do not touch them.
 | `tunnel destination ADDRESS` | an address, no host name |
 | `tunnel vrf NAME` | the front-door VRF: the table of the outside |
 | `vrf forwarding NAME` | the inside VRF |
-| `tunnel protection ipsec profile NAME` | needed |
+| `tunnel protection ipsec profile NAME [shared]` | needed. `shared` is for [GRE tunnels](#gre-and-dmvpn) |
 | `tunnel mtu N`, `mtu N` | instead of the computed MTU |
 | `no tunnel path-mtu-discovery` | clear the outer DF bit instead of copying it (IPv4) |
 | `shutdown` | ends the SAs, at the peer as well |
@@ -237,6 +239,72 @@ with an `ipv6 address` as well, and both without any. The traffic selectors are 
 | `crypto ikev2 nat keepalive N` | 20 | seconds between the packets that keep a NAT's mapping alive |
 | `crypto ikev2 fragmentation mtu N` | 1280 | split larger IKE messages (RFC 7383) if the peer can too; `no crypto ikev2 fragmentation` turns it off |
 | `crypto ikev2 cookie-challenge N` | 6 | from this many half-open negotiations on, ask for a cookie first |
+
+## GRE and DMVPN
+
+`tunnel protection ipsec profile NAME` also encrypts tunnels of the modes `gre ip`
+(the default), `gre ipv6` and `gre multipoint`. The tunnel stays GRE, with keys,
+multicast and routing protocols; IPsec encrypts what it sends.
+
+```
+crypto ipsec transform-set T esp-gcm 256
+ mode transport
+crypto ipsec profile PARTNER
+ set transform-set T
+ set ikev2-profile PARTNER
+!
+interface Tunnel1
+ ip address 10.0.0.1 255.255.255.252
+ tunnel source 192.0.2.1
+ tunnel destination 198.51.100.1
+ tunnel protection ipsec profile PARTNER
+```
+
+On `tunnel mode gre multipoint` NHRP names the peers, and each gets its own IKE SA and
+ESP SAs, which come and go with the NHRP mapping: see
+[dmvpn.md](dmvpn.md#encryption).
+
+**What is protected.** The GRE packets between the two outer addresses, whole. From before
+the tunnel's device exists until after it is gone, a block policy in the kernel (the
+*shield*) refuses every GRE packet of the tunnel, out and in, that IPsec does not cover:
+without SAs the tunnel drops, and GRE that arrives in clear is not taken. The shield
+stays if the daemon dies. Everything under [what is not
+protected](#what-is-and-is-not-protected) applies here too, and:
+
+- Transport mode shows the same to an observer as tunnel mode: the outer addresses.
+- Over IPv6 the shield closes *all* GRE from the tunnel's destination to its source,
+  whatever its key, because the kernel cannot be relied on to see the key there. So a
+  second, unprotected `gre ipv6` tunnel between the same two addresses is refused.
+- Over IPv4 the shield covers the tunnel's own key. Another tunnel from the same source
+  with another key may be unprotected.
+
+**Transport or tunnel mode.** Transport mode saves 20 bytes a packet (40 over IPv6) and is
+the usual choice, as on IOS. It is what works behind a NAT, with one exception below. Both
+ends should be set alike; if one wants tunnel mode, both use it, unless `require` refuses.
+
+| Behind a NAT | Transport mode | Tunnel mode |
+|---|---|---|
+| Point-to-point: one end | works; the other end's `tunnel destination` is the NAT's address | refused |
+| DMVPN: one spoke | works | works |
+| DMVPN: several spokes behind **one** address | only the last one works: their GRE packets look alike after decryption, and the router logs a warning | works: each is known by its own private address, which must differ between spokes |
+| DMVPN: direct path between two spokes, one behind a NAT | works | works |
+| DMVPN: direct path between two spokes, both behind NATs | no: their traffic stays on the way through the hub | no, the same |
+
+**`shared`.** Two tunnels between the same addresses with different `tunnel key`s (two
+DMVPNs over one uplink, say) can use one IKE SA: give both the same profile and the word
+`shared`. Without it they are refused.
+
+**Refused:** `keepalive` on a protected tunnel (the profile's `dpd` does that), a host name
+as destination, other tunnel modes, and a tunnel with the same source and key as a
+protected one that is unprotected or in another transport VRF.
+
+**The MTU** is computed like that of other IPsec tunnels, less 24 bytes for GRE (28 with
+a key, 52 to 56 over IPv6): 1414 for `esp-gcm` over IPv4. Set `tunnel mtu` alike on
+all routers of a DMVPN.
+
+A Linux peer needs no XFRM interface for this: strongSwan with `mode = transport` and
+`local_ts = dynamic[gre]`, `remote_ts = dynamic[gre]`, and an ordinary `ip tunnel add ...
+mode gre` device.
 
 ## Certificates
 
@@ -335,6 +403,7 @@ or contents.
 | `UP-IDLE` | authenticated, but no ESP SA: the transform sets or PFS groups differ |
 | `DOWN-NEGOTIATING` | trying |
 | `DOWN` | waiting: for the next attempt, for the peer (`responder-only`) or for a source address |
+| `LISTENING` | a multipoint tunnel itself: it waits for peers, which are listed on their own |
 | `ADMIN-DOWN` | `shutdown` |
 
 | Last error | Look at |
@@ -354,9 +423,10 @@ of any interface: with `ip access-group` or zones on the tunnel.
 On `dataplane vpp` the tunnels run in the kernel: the port that holds the tunnel source is
 put in kernel mode, and `show dataplane` says "IPsec runs in the kernel".
 
-The kernel needs `CONFIG_XFRM_INTERFACE`, `INET_ESP` and `INET6_ESP`, which the VM image
+For `tunnel mode ipsec` the kernel needs `CONFIG_XFRM_INTERFACE`, `INET_ESP` and `INET6_ESP`, which the VM image
 and most distributions have. The WSL2 kernel (Docker Desktop) does not: there the tunnel
-unit fails with "the kernel needs CONFIG_XFRM_INTERFACE".
+unit fails with "the kernel needs CONFIG_XFRM_INTERFACE". Protected GRE tunnels do not
+need XFRM interfaces and work on WSL2.
 
 ## Peers of other vendors
 
@@ -394,6 +464,16 @@ itself. Other vendors are untested.
   which its SAs and policies carry. That is how the daemon recognises its own after a
   crash; SAs and policies of others are never touched. Kernel devices carry the alias
   `bgprouter:ipsec`.
+- **Protected GRE** ([xfrm_gre.go](../xfrm_gre.go), [ike_gre.go](../ike_gre.go)) has no
+  interface ID. Per peer, an outbound and an inbound policy select GRE by address and key
+  and name the peer's SAs by reqid; per tunnel, the shield is a block policy of the lowest
+  precedence. Reqids and priorities start with 0x42, by which the daemon finds its own.
+  The kernel takes policies with equal selectors for one, whatever their priorities, so
+  the shield also sets the selector's user field, which nothing matches against.
+- **IPv6 GRE keys are not used inbound.** When an extension header precedes GRE (Linux adds
+  one, the encapsulation limit), Linux 6.6 reads the key of the policy lookup from the
+  wrong place. A shield for one key let clear GRE with such a header in; the kernel test
+  `TestIPsecGREKernel` holds that shut.
 - **Rekeying loses nothing.** The new inbound SA is installed before the peer can use it.
   The end that answers a rekey goes on sending on the old SA until it has evidence that
   the other end has the new one (a delete of the old, or traffic). If both ends rekey at
@@ -415,8 +495,9 @@ itself. Other vendors are untested.
 
 ## What is missing
 
-- Transport mode: protection of GRE and DMVPN tunnels ([dmvpn.md](dmvpn.md)).
+- Protection of the other tunnel modes (`ipip`, `ipv6ip`, `ethernet gre`, VXLAN), and of
+  GRE over IPv6 as a multipoint tunnel.
 - Policy-based tunnels (single networks as traffic selectors).
 - EAP, address assignment and other parts of remote access; MOBIKE.
-- A host name as `tunnel destination`; several peers for one tunnel.
+- A host name as `tunnel destination`; several peers for one point-to-point tunnel.
 - CRL and OCSP. IPsec in VPP. Hardware offload.

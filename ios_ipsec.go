@@ -65,16 +65,18 @@ func enterNamed[T any](list *[]T, name string, get func(T) string, make func(str
 }
 
 func tunnelProtectionNode() *cliNode {
+	set := func(b *iosB, t []string) error {
+		ic := b.ifConf(b.iface)
+		if ic.GRE == nil {
+			ic.GRE = &GREConfig{}
+		}
+		ic.GRE.Protection, ic.GRE.ProtectionShared = t[4], len(t) > 5
+		return nil
+	}
 	return kw("protection", "Protect the tunnel with IPsec",
 		kw("ipsec", "Use an IPsec profile",
-			kw("profile", "The profile", param("WORD", "crypto ipsec profile name").set(func(b *iosB, t []string) error {
-				ic := b.ifConf(b.iface)
-				if ic.GRE == nil {
-					ic.GRE = &GREConfig{}
-				}
-				ic.GRE.Protection = t[4]
-				return nil
-			}))))
+			kw("profile", "The profile", param("WORD", "crypto ipsec profile name",
+				kw("shared", "Share the SAs with other GRE tunnels of the same source and profile").set(set).key(4)).set(set).key(4))))
 }
 
 // identNodes are the identities that "match identity remote", "identity local" and a
@@ -327,7 +329,9 @@ func addIPsecGrammar(g map[string]*cliNode) {
 		return func(b *iosB, _ []string) error { f(&b.crypto().TransformSets[b.ipsec.ts]); return nil }
 	}
 	g[modeTransformSet] = kw("", "",
-		kw("mode", "Encapsulation mode", kw("tunnel", "Whole packets (the only mode of a tunnel interface)").set(ts(func(*TransformSet) {}))),
+		kw("mode", "Encapsulation mode", kw("tunnel", "Whole packets (the default, and the only mode of tunnel mode ipsec)").set(ts(func(t *TransformSet) { t.Mode = "" })).key(1),
+			kw("transport", "Without a second IP header, for GRE; tunnel mode is taken if the peer asks for it",
+				kw("require", "Refuse tunnel mode").set(ts(func(t *TransformSet) { t.Mode = espTransportOnly })).key(1)).set(ts(func(t *TransformSet) { t.Mode = espTransport })).key(1)),
 		kw("esn", "Offer 64-bit sequence numbers").set(ts(func(t *TransformSet) { t.ESN = true })))
 
 	// ---- IPsec profile
@@ -511,6 +515,9 @@ func renderIPsec(c *IPsecConfig, w func(int, string, ...any), sep func()) {
 			line += " " + t.Integrity
 		}
 		w(0, "crypto ipsec transform-set %s %s", t.Name, line)
+		if t.Mode != "" {
+			w(1, "mode %s", strings.Replace(t.Mode, "-", " ", 1))
+		}
 		if t.ESN {
 			w(1, "esn")
 		}

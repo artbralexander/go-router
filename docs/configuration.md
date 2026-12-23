@@ -793,15 +793,53 @@ interface Tunnel1
 | `crypto ikev2 keyring NAME` | `peer NAME` with `address`, `identity`, `pre-shared-key [local\|remote] [hex] KEY` |
 | `crypto ikev2 profile NAME` | `match identity remote`, `identity local`, `authentication local\|remote`, `keyring local`, `pki trustpoint`, `lifetime`, `dpd`, `nat force-encap` |
 | `crypto ikev2 nat keepalive N`, `fragmentation mtu N`, `cookie-challenge N` | for all tunnels |
-| `crypto ipsec transform-set NAME ...` | `esp-gcm` or `esp-aes` with an HMAC; `esn`, `mode tunnel` |
+| `crypto ipsec transform-set NAME ...` | `esp-gcm` or `esp-aes` with an HMAC; `esn`, `mode tunnel`, `mode transport [require]` |
 | `crypto ipsec profile NAME` | `set transform-set`, `set ikev2-profile`, `set pfs`, `set security-association ...`, `responder-only` |
-| `tunnel protection ipsec profile NAME` | on the tunnel; required by and only for `tunnel mode ipsec` |
+| `tunnel protection ipsec profile NAME [shared]` | on the tunnel; required by `tunnel mode ipsec`, and encrypts `gre ip`, `gre ipv6` and `gre multipoint` ([below](#protected-gre-and-dmvpn)) |
 
 A block that no tunnel uses may be incomplete. A tunnel whose profile lacks something, or
 names something that does not exist, is refused. [ipsec.md](ipsec.md) has every option with
 its default, what is and is not protected, and what happens while the tunnel is down. In
 JSON the blocks are in `ipsec`, the tunnel's in `gre.protection` with the modes
 `ipsec-ipv4` and `ipsec-ipv6`.
+
+### Protected GRE and DMVPN
+
+```
+crypto ikev2 keyring DMVPN
+ peer all
+  address 0.0.0.0 0.0.0.0
+  pre-shared-key TEXT
+!
+crypto ikev2 profile DMVPN
+ match identity remote fqdn domain dmvpn.example.com
+ identity local fqdn s1.dmvpn.example.com
+ authentication local pre-share
+ authentication remote pre-share
+ keyring local DMVPN
+!
+crypto ipsec transform-set DMVPN esp-gcm 256
+ mode transport
+!
+crypto ipsec profile DMVPN
+ set transform-set DMVPN
+ set ikev2-profile DMVPN
+!
+interface Tunnel0
+ ip address 10.255.0.2 255.255.255.0
+ tunnel source 192.0.2.2
+ tunnel mode gre multipoint
+ tunnel key 42
+ ip nhrp network-id 1
+ ip nhrp nhs 10.255.0.1 nbma 192.0.2.1
+ ip nhrp shortcut
+ tunnel protection ipsec profile DMVPN
+```
+
+The tunnel stays GRE and sends nothing in clear, with or without a peer. On a point-to-point
+GRE tunnel the lines are the same, with a `tunnel destination`. `shared` lets tunnels
+between the same addresses, with different keys, use one IKE SA. See
+[ipsec.md](ipsec.md#gre-and-dmvpn) and [dmvpn.md](dmvpn.md#encryption).
 
 ## Static routes
 

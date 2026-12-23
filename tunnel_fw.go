@@ -40,9 +40,29 @@ func (a *allowList) tunnelsWaveB(ic InterfaceConf) {
 	}
 }
 
+// ipsecPeer opens IKE and ESP for a protected tunnel: from its peer, or, multipoint, from
+// anywhere to its source.
+func (a *allowList) ipsecPeer(ic InterfaceConf) {
+	m, ok := fromPeer(ic.GRE.Destination)
+	if ic.GRE.mode().multipoint {
+		src, err := ic.GRE.resolveSource(a.c.Interfaces)
+		if err == nil {
+			m, err = nftPrefixMatch("daddr", src)
+			m += " "
+		}
+		ok = err == nil
+	}
+	if ok && !ic.Shutdown {
+		a.add("ipsec ikev2", "%sudp dport { 500, 4500 }", m)
+		a.add("ipsec esp", "%smeta l4proto 50", m)
+	}
+}
+
 // kernelOnly says why VPP cannot carry a GRE over IPv4 tunnel that it otherwise would.
 func (g *GREConfig) kernelOnly() string {
 	switch {
+	case g.greProtected():
+		return "tunnel protection (IPsec runs in the kernel)" // ipsec_gre.go
 	case g.Keepalive != nil:
 		return "keepalive (sent and answered by the kernel's tunnel)"
 	case g.NHRP != nil:

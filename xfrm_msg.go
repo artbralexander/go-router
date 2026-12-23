@@ -90,7 +90,7 @@ func xfrmHashName(integ uint16) string {
 
 // xfrmSA is the body of NEWSA and UPDSA.
 func xfrmSA(s espSA) ([]byte, error) {
-	if s.Src.Is4() != s.Dst.Is4() || s.IfID == 0 || s.SPI < 256 || !s.V4 && !s.V6 {
+	if s.Src.Is4() != s.Dst.Is4() || s.IfID == 0 && s.Reqid == 0 || s.SPI < 256 || !s.V4 && !s.V6 {
 		return nil, errors.New("incomplete SA")
 	}
 	if len(s.Encr) != s.Suite.Encr.keyLen() || len(s.Integ) != integKeyLen(s.Suite.Integ) || s.Suite.Encr.aead() != (s.Suite.Integ == 0) {
@@ -114,15 +114,25 @@ func xfrmSA(s espSA) ([]byte, error) {
 	}
 	b := make([]byte, xfrmSAInfoLen)
 	copy(b, xfrmSelector(family))
+	reqid, mode := s.IfID, byte(xfrmModeTunnel)
+	if s.Reqid != 0 { // a protected GRE tunnel (xfrm_gre.go)
+		reqid = s.Reqid
+		if s.Transport {
+			mode = xfrmModeTransport
+		}
+		// the kernel checks what comes out against it: a peer cannot send for another
+		copy(b, greSelector(s.SelSrc, s.SelDst, nil))
+		flags &^= xfrmStateUnspec
+	}
 	copy(b[56:], s.Dst.AsSlice())
 	binary.BigEndian.PutUint32(b[72:], s.SPI)
 	b[76] = protoESP
 	copy(b[80:], s.Src.AsSlice())
 	xfrmInfinite(b[96:])
 	binary.NativeEndian.PutUint64(b[96+40:], uint64(s.Life.Seconds())) // hard_add_expires
-	binary.NativeEndian.PutUint32(b[208:], s.IfID)                     // reqid
+	binary.NativeEndian.PutUint32(b[208:], reqid)
 	binary.NativeEndian.PutUint16(b[212:], afOf(s.Dst))
-	b[214] = xfrmModeTunnel
+	b[214] = mode
 	b[216] = flags
 
 	bits := 8 * len(s.Encr)
@@ -156,7 +166,9 @@ func xfrmSA(s espSA) ([]byte, error) {
 		binary.BigEndian.PutUint16(e[4:], s.DPort)
 		b = rtattr(b, xfrmaEncap, e)
 	}
-	b = rtattr(b, xfrmaIfID, nlU32(s.IfID))
+	if s.IfID != 0 {
+		b = rtattr(b, xfrmaIfID, nlU32(s.IfID))
+	}
 	if !s.In {
 		// marks of the inner packet (policy routing, multi-WAN) must not route the outer
 		b = rtattr(b, xfrmaSetMark, nlU32(0))
@@ -227,14 +239,18 @@ type xfrmSAEntry struct {
 	Dst  netip.Addr
 	SPI  uint32
 	IfID uint32
+	Req  uint32
 	Use  espUsage
 }
+
+// own says whether the SA is this router's, perhaps of an earlier run.
+func (e xfrmSAEntry) own() bool { return isIPsecIfID(e.IfID) || e.IfID == 0 && isIPsecIfID(e.Req) }
 
 func parseXfrmSA(b []byte) (xfrmSAEntry, error) {
 	if len(b) < xfrmSAInfoLen {
 		return xfrmSAEntry{}, fmt.Errorf("short SA message: %d bytes", len(b))
 	}
-	e := xfrmSAEntry{SPI: binary.BigEndian.Uint32(b[72:]), IfID: xfrmIfID(b[xfrmSAInfoLen:]),
+	e := xfrmSAEntry{SPI: binary.BigEndian.Uint32(b[72:]), IfID: xfrmIfID(b[xfrmSAInfoLen:]), Req: binary.NativeEndian.Uint32(b[208:]),
 		Use: espUsage{Bytes: binary.NativeEndian.Uint64(b[160:]), Packets: binary.NativeEndian.Uint64(b[168:])}}
 	if binary.NativeEndian.Uint16(b[212:]) == afINET {
 		e.Dst = netip.AddrFrom4([4]byte(b[56:60]))

@@ -87,6 +87,7 @@ type TransformSet struct {
 	Encryption string `json:"encryption"` // esp-gcm-256, esp-aes-128, ...
 	Integrity  string `json:"integrity,omitempty"`
 	ESN        bool   `json:"esn,omitempty"`
+	Mode       string `json:"mode,omitempty"` // "" (tunnel), transport, transport-require
 }
 
 type IPsecProfile struct {
@@ -180,6 +181,9 @@ func (t TransformSet) compile() (ikePropConf, error) {
 		return ikePropConf{}, fmt.Errorf("unknown encryption %q", t.Encryption)
 	}
 	c := ikePropConf{Encr: []ikeEncr{e}, ESN: t.ESN}
+	if t.Mode != "" && t.Mode != espTransport && t.Mode != espTransportOnly {
+		return c, fmt.Errorf("unknown mode %q", t.Mode)
+	}
 	h, ok := ikeHashWords[strings.TrimSuffix(strings.TrimPrefix(t.Integrity, "esp-"), "-hmac")]
 	switch {
 	case e.aead() && t.Integrity != "":
@@ -330,7 +334,7 @@ func ipsecConn(c *Config, ic InterfaceConf, ifID uint32) (ikeConnConf, error) {
 		return out, fmt.Errorf("crypto ipsec profile "+p.Name+": "+format, a...)
 	}
 	var err error
-	if out.Remote, err = netip.ParseAddr(g.Destination); err != nil {
+	if out.Remote, err = netip.ParseAddr(g.Destination); err != nil && !g.mode().multipoint {
 		return out, errors.New("an IPsec tunnel needs an address as tunnel destination, not a host name")
 	}
 	for _, s := range ic.Addresses {
@@ -341,6 +345,12 @@ func ipsecConn(c *Config, ic InterfaceConf, ifID uint32) (ikeConnConf, error) {
 	out.V4 = out.V4 || ic.Unnumbered != ""
 	if !out.V4 && !out.V6 {
 		out.V4, out.V6 = true, true
+	}
+
+	if g.greProtected() {
+		if err := out.greTunnel(c, ic); err != nil { // ipsec_gre.go
+			return out, err
+		}
 	}
 
 	// ESP
@@ -359,6 +369,10 @@ func ipsecConn(c *Config, ic InterfaceConf, ifID uint32) (ikeConnConf, error) {
 		}
 		if e.ESN && out.Replay == 0 {
 			return fail("transform-set %s: extended sequence numbers need replay protection", n)
+		}
+		// one mode for all: that of the first
+		if out.GRE && len(out.ESP) == 0 {
+			out.Transport, out.NeedTransport = t.Mode != "", t.Mode == espTransportOnly
 		}
 		out.ESP = append(out.ESP, e)
 	}
@@ -427,6 +441,9 @@ func ipsecConn(c *Config, ic InterfaceConf, ifID uint32) (ikeConnConf, error) {
 		}
 		out.RemoteIDs = append(out.RemoteIDs, m)
 	}
+	if out.RemoteIDs == nil && out.Dynamic {
+		return fail("a multipoint tunnel has peers at any address: match identity remote must say which are accepted")
+	}
 	if out.RemoteIDs == nil {
 		out.RemoteIDs = []ikeIDMatch{{ID: ikeAddrID(out.Remote)}}
 	}
@@ -438,8 +455,13 @@ func ipsecConn(c *Config, ic InterfaceConf, ifID uint32) (ikeConnConf, error) {
 		if !ok {
 			return fail("no crypto ikev2 keyring %s", k.Keyring)
 		}
+		if out.Dynamic {
+			if out.Ring, err = greRing(ring, k); err != nil {
+				return fail("keyring %s: %w", ring.Name, err)
+			}
+		}
 		peer, ok := ring.peerFor(out.Remote, k.Match)
-		if !ok {
+		if !ok && !out.Dynamic {
 			return fail("keyring %s has no peer for %s", ring.Name, out.Remote)
 		}
 		get := func(own string) (secretBytes, error) {
@@ -452,12 +474,12 @@ func ipsecConn(c *Config, ic InterfaceConf, ifID uint32) (ikeConnConf, error) {
 			}
 			return b, nil
 		}
-		if k.AuthLocal == ikeAuthPSK {
+		if k.AuthLocal == ikeAuthPSK && !out.Dynamic {
 			if out.PSKLocal, err = get(peer.KeyLocal); err != nil {
 				return fail("%w", err)
 			}
 		}
-		if k.AuthRemote == ikeAuthPSK {
+		if k.AuthRemote == ikeAuthPSK && !out.Dynamic {
 			if out.PSKRemote, err = get(peer.KeyRemote); err != nil {
 				return fail("%w", err)
 			}
@@ -506,17 +528,19 @@ func (c *IPsecConfig) proposalsFor(vrf, local string) ([]ikePropConf, error) {
 func ipsecConns(c *Config) ([]ikeConnConf, error) {
 	ids := ipsecIfIDs(c)
 	var out []ikeConnConf
+	profile := map[string]string{}
 	for _, ic := range c.Interfaces {
-		if ic.GRE == nil || !isIPsecMode(ic.GRE.Mode) {
+		if !ic.GRE.protected() {
 			continue
 		}
+		profile[ic.Name] = ic.GRE.Protection
 		x, err := ipsecConn(c, ic, ids[ic.Name])
 		if err != nil {
 			return nil, fmt.Errorf("interface %s: tunnel protection: %w", ic.Name, err)
 		}
 		out = append(out, x)
 	}
-	return out, nil
+	return mergeShared(out, profile), nil
 }
 
 func (g ikeGlobals) of(c *IPsecConfig) ikeGlobals {
@@ -541,19 +565,24 @@ func (g ikeGlobals) of(c *IPsecConfig) ikeGlobals {
 
 func validateIPsec(c *Config) error {
 	type path struct{ vrf, src, dst string }
-	seen := map[path]string{}
+	seen := map[path]InterfaceConf{}
 	for _, ic := range c.Interfaces {
 		g := ic.GRE
 		if g == nil {
 			continue
 		}
-		if !isIPsecMode(g.Mode) {
-			if g.Protection != "" {
-				return fmt.Errorf("interface %s: tunnel protection needs \"tunnel mode ipsec ipv4\" or \"ipv6\"; protecting mode %s is not supported yet", ic.Name, g.mode().words)
-			}
+		if !g.protected() {
 			continue
 		}
+		if g.greProtected() {
+			if err := validateGREProtection(c, ic); err != nil {
+				return err
+			}
+		}
 		switch {
+		case g.greProtected():
+		case g.ProtectionShared:
+			return fmt.Errorf("interface %s: \"tunnel protection ... shared\" is for GRE tunnels", ic.Name)
 		case g.Protection == "":
 			return fmt.Errorf("interface %s: tunnel mode %s needs \"tunnel protection ipsec profile NAME\"", ic.Name, g.mode().words)
 		case g.TTL != 0 || g.TOS != 0:
@@ -569,10 +598,15 @@ func validateIPsec(c *Config) error {
 			src = a
 		}
 		id := path{g.VRF, src, g.Destination}
-		if o := seen[id]; o != "" {
-			return fmt.Errorf("interfaces %s and %s are IPsec tunnels between the same addresses", o, ic.Name)
+		if o, ok := seen[id]; ok {
+			if !g.greProtected() || !o.GRE.greProtected() {
+				return fmt.Errorf("interfaces %s and %s are IPsec tunnels between the same addresses", o.Name, ic.Name)
+			}
+			if !g.ProtectionShared || !o.GRE.ProtectionShared || g.Protection != o.GRE.Protection {
+				return fmt.Errorf("interfaces %s and %s are protected between the same addresses: use one profile with \"shared\" on both", o.Name, ic.Name)
+			}
 		}
-		seen[id] = ic.Name
+		seen[id] = ic
 	}
 	if err := c.IPsec.validate(); err != nil {
 		return err
@@ -710,12 +744,12 @@ func (c *IPsecConfig) validate() error {
 
 // ipsecMTU is the largest inner packet that always fits an outer MTU: with every cipher
 // the tunnel may negotiate, and with the UDP header that NAT traversal adds.
-func ipsecMTU(outer int, remote netip.Addr, esp []ikePropConf) int {
+func ipsecMTU(outer int, outer6 bool, esp []ikePropConf) int {
 	best := outer
 	for _, p := range esp {
 		for _, e := range p.Encr {
 			room := outer - 20 - 8 - 8 // IP, UDP, SPI and sequence number
-			if remote.Is6() {
+			if outer6 {
 				room -= 20
 			}
 			block := 4

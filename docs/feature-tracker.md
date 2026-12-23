@@ -106,7 +106,7 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on mGRE | wave 1, after `ipsec` is merged |
+| IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on GRE and mGRE | ipsec-gre: code, unit and kernel tests done, lab to come |
 | Policing of traffic to the router | `control-plane`, `service-policy input` | wave 2 |
 | 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | wave 2 |
 | MACsec with MKA | `macsec`, `mka policy` | wave 2 |

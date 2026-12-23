@@ -19,7 +19,6 @@ package main
 // out through nhrpEnv. nhrp_run.go and nhrp_linux.go connect it to the kernel.
 
 import (
-	"encoding/binary"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -226,6 +225,7 @@ type nhrpEntry struct {
 	Type    string // static, nhs, dynamic (registered with us), resolved
 	Expires time.Time
 	Created time.Time
+	Behind  bool // behind a NAT, so it must connect to us (nhrp_secure.go)
 }
 
 type nhrpShortcut struct {
@@ -242,6 +242,7 @@ type nhsState struct {
 	reqID      uint32
 	waiting    bool // the last request is unanswered
 	misses     int
+	secured    bool // there was an IPsec SA (nhrp_secure.go)
 }
 
 type nhrpPending struct {
@@ -267,12 +268,19 @@ type nhrpEngine struct {
 	indicated map[[2]netip.Addr]time.Time
 	nextID    uint32
 	stats     map[string]uint64
+
+	// "tunnel protection" (nhrp_secure.go)
+	sec    nhrpSecurity // nil: not protected
+	waits  map[netip.Addr]*nhrpWait
+	mapped netip.Addr // our address behind a NAT, as the hub sees it
 }
+
+const nhrpAskAgain = 10 * time.Second // between two requests for one target
 
 func newNHRPEngine(name string, cfg NHRPConfig, self netip.Prefix, nbma netip.Addr, multipoint bool, dest netip.Addr, env nhrpEnv, now time.Time) *nhrpEngine {
 	e := &nhrpEngine{name: name, cfg: cfg, self: self, nbma: nbma, multipoint: multipoint, env: env,
 		entries: map[netip.Addr]*nhrpEntry{}, shortcuts: map[netip.Prefix]*nhrpShortcut{}, pending: map[uint32]*nhrpPending{},
-		asked: map[netip.Addr]time.Time{}, indicated: map[[2]netip.Addr]time.Time{}, nextID: uint32(now.UnixNano()), stats: map[string]uint64{}}
+		asked: map[netip.Addr]time.Time{}, indicated: map[[2]netip.Addr]time.Time{}, nextID: uint32(now.UnixNano()), stats: map[string]uint64{}, waits: map[netip.Addr]*nhrpWait{}}
 	for _, m := range cfg.Maps {
 		e.setEntry(netip.MustParseAddr(m.Address), netip.MustParseAddr(m.NBMA), "static", time.Time{}, now)
 	}
@@ -352,7 +360,7 @@ func (e *nhrpEngine) tick(now time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, s := range e.nhs {
-		if now.Before(s.next) || !s.nbma.IsValid() {
+		if !e.nhsSecure(s, now) || now.Before(s.next) || !s.nbma.IsValid() {
 			continue
 		}
 		if s.waiting {
@@ -367,6 +375,7 @@ func (e *nhrpEngine) tick(now time.Time) {
 		s.reqID = e.newID()
 		p.RequestID = s.reqID
 		p.CIEs = []nhrpCIE{e.selfCIE(nhrpHostPrefix)}
+		e.registerExt(p, s)
 		e.sendTo(p, s.nbma)
 		s.waiting = true
 		// unanswered: try again soon, backing off to the interval
@@ -398,7 +407,7 @@ func (e *nhrpEngine) tick(now time.Time) {
 		}
 	}
 	for a, t := range e.asked {
-		if now.Sub(t) > 10*time.Second {
+		if now.Sub(t) > nhrpAskAgain {
 			delete(e.asked, a)
 		}
 	}
@@ -414,20 +423,16 @@ func (e *nhrpEngine) tick(now time.Time) {
 			}
 		}
 	}
+	e.tickSecure(now)
 }
 
 // resolve sends a resolution request for target to the first hub that is up (or the
 // first hub); e.mu is held.
 func (e *nhrpEngine) resolve(target netip.Addr, shortcut bool, now time.Time) {
-	if t, ok := e.asked[target]; ok && now.Sub(t) < 10*time.Second {
+	if t, ok := e.asked[target]; ok && now.Sub(t) < nhrpAskAgain {
 		return
 	}
-	var hub *nhsState
-	for _, s := range e.nhs {
-		if s.nbma.IsValid() && (hub == nil || s.up && !hub.up) {
-			hub = s
-		}
-	}
+	hub := e.hub()
 	if hub == nil {
 		return
 	}
@@ -437,6 +442,7 @@ func (e *nhrpEngine) resolve(target netip.Addr, shortcut bool, now time.Time) {
 	p.RequestID = e.newID()
 	p.CIEs = []nhrpCIE{e.selfCIE(nhrpHostPrefix)}
 	e.pending[p.RequestID] = &nhrpPending{target: target, shortcut: shortcut, sent: now}
+	e.natSelf(p)
 	e.sendTo(p, hub.nbma)
 }
 
@@ -475,11 +481,16 @@ func (e *nhrpEngine) handle(b []byte, from netip.Addr, now time.Time) {
 			}
 			if ok {
 				s.next = now.Add(e.cfg.regInterval())
+				e.registered(p)
 			}
 		}
 	case nhrpResolutionRequest:
 		e.resolutionRequest(p, b, from, now)
 	case nhrpResolutionReply:
+		if p.SrcProto.IsValid() && p.SrcProto != e.self.Addr() {
+			e.forwardReply(p, b)
+			return
+		}
 		e.resolutionReply(p, now)
 	case nhrpTrafficIndication:
 		if !e.cfg.Shortcut || len(p.Payload) < 20 || p.Payload[0]>>4 != 4 {
@@ -495,6 +506,7 @@ func (e *nhrpEngine) handle(b []byte, from netip.Addr, now time.Time) {
 				delete(e.entries, c.Proto)
 				_ = e.env.neighDel(c.Proto)
 			}
+			delete(e.waits, c.Proto)
 			for pf, s := range e.shortcuts {
 				if s.Via == c.Proto || pf.Contains(p.DstProto) {
 					delete(e.shortcuts, pf)
@@ -542,6 +554,7 @@ func (e *nhrpEngine) registration(p *nhrpPacket, from netip.Addr, now time.Time)
 		// the address the packet came from: right behind NAT too
 		e.setEntry(proto, from, "dynamic", now.Add(hold), now)
 	}
+	e.registeredExt(p, &r, from)
 	e.sendTo(&r, from)
 }
 
@@ -561,6 +574,10 @@ func (e *nhrpEngine) resolutionRequest(p *nhrpPacket, raw []byte, from netip.Add
 		r.Flags = p.Flags | nhrpFlagA | nhrpFlagD
 		r.RequestID = p.RequestID
 		r.CIEs = []nhrpCIE{e.selfCIE(bits)}
+		if e.sec != nil {
+			e.secureRequest(p, r, now)
+			return
+		}
 		// the requester will send to us directly: we can answer it directly too
 		if len(p.CIEs) > 0 {
 			hold := time.Duration(max(int(p.CIEs[0].Holdtime), 1)) * time.Second
@@ -578,18 +595,12 @@ func (e *nhrpEngine) resolutionRequest(p *nhrpPacket, raw []byte, from netip.Add
 		next = dst
 	}
 	en := e.entries[next]
-	if en == nil {
+	if en == nil || en.Type == nhrpViaHub {
 		e.stats["unresolvable requests"]++
 		return
 	}
-	fwd := append([]byte(nil), raw...)
-	if len(fwd) >= nhrpFixedLen {
-		fwd[9] = p.HopCount - 1
-		binary.BigEndian.PutUint16(fwd[12:], 0)
-		binary.BigEndian.PutUint16(fwd[12:], ipChecksum(fwd[:binary.BigEndian.Uint16(fwd[10:])]))
-	}
 	e.stats["forwarded resolution request"]++
-	if err := e.env.send(fwd, en.NBMA); err != nil {
+	if err := e.env.send(nhrpNextHop(raw, p.HopCount-1), en.NBMA); err != nil {
 		slog.Debug("nhrp: forward", "if", e.name, "err", err)
 	}
 	_ = from
@@ -605,22 +616,18 @@ func (e *nhrpEngine) resolutionReply(p *nhrpPacket, now time.Time) {
 		if c.Code != nhrpCodeOK || !c.Proto.IsValid() || !c.NBMA.IsValid() {
 			continue
 		}
-		hold := time.Duration(max(int(c.Holdtime), 1)) * time.Second
-		e.setEntry(c.Proto, c.NBMA, "resolved", now.Add(hold), now)
-		bits := int(c.PrefixLen)
-		if bits > 32 {
-			bits = 32
-		}
+		expires := now.Add(time.Duration(max(int(c.Holdtime), 1)) * time.Second)
+		bits := min(int(c.PrefixLen), 32)
 		pf, err := p.DstProto.Prefix(bits)
-		if err != nil || !pend.shortcut || pf.Contains(c.Proto) && bits == 32 {
+		shortcut := err == nil && pend.shortcut && !(pf.Contains(c.Proto) && bits == 32)
+		if e.sec != nil {
+			e.secureReply(p, c, pend, pf, shortcut, expires, now)
 			continue
 		}
-		if s := e.shortcuts[pf]; s == nil || s.Via != c.Proto {
-			e.env.routeSet(pf, c.Proto)
-			slog.Info("nhrp: shortcut", "if", e.name, "prefix", pf, "via", c.Proto, "nbma", c.NBMA)
-			e.shortcuts[pf] = &nhrpShortcut{Via: c.Proto, Created: now}
+		e.setEntry(c.Proto, c.NBMA, "resolved", expires, now)
+		if shortcut {
+			e.addShortcut(pf, c.Proto, c.NBMA, expires, now)
 		}
-		e.shortcuts[pf].Expires = now.Add(hold)
 	}
 }
 
@@ -663,6 +670,9 @@ func (e *nhrpEngine) close() {
 		e.env.routeDel(p)
 	}
 	e.shortcuts = map[netip.Prefix]*nhrpShortcut{}
+	if e.sec != nil {
+		e.sec.setPeers(nil)
+	}
 }
 
 // ---- status
@@ -672,6 +682,7 @@ type nhrpEntryView struct {
 	NBMA    string `json:"nbma,omitempty"`
 	Via     string `json:"via,omitempty"` // shortcut: the other spoke's tunnel address
 	Type    string `json:"type"`
+	IPsec   string `json:"ipsec,omitempty"` // up, down; none on a tunnel without protection
 	Created string `json:"created,omitempty"`
 	Expires int    `json:"expires,omitempty"` // seconds; 0 never
 }
@@ -692,6 +703,8 @@ type nhrpStatus struct {
 	Role      string            `json:"role"` // hub, spoke, hub and spoke
 	Redirect  bool              `json:"redirect,omitempty"`
 	Shortcut  bool              `json:"shortcut,omitempty"`
+	Protected bool              `json:"protected,omitempty"` // by IPsec
+	Mapped    string            `json:"nat_nbma,omitempty"`  // our address behind a NAT
 	NHS       []nhsView         `json:"nhs"`
 	Entries   []nhrpEntryView   `json:"entries"`
 	Stats     map[string]uint64 `json:"stats"`
@@ -733,7 +746,21 @@ func (e *nhrpEngine) status(now time.Time) nhrpStatus {
 	}
 	for _, a := range slices.SortedFunc(maps.Keys(e.entries), func(x, y netip.Addr) int { return x.Compare(y) }) {
 		en := e.entries[a]
-		st.Entries = append(st.Entries, nhrpEntryView{Address: a.String() + "/32", NBMA: en.NBMA.String(), Type: en.Type, Created: stamp(en.Created), Expires: left(en.Expires)})
+		if en.Type == nhrpViaHub && e.waits[a] != nil {
+			continue // listed below
+		}
+		v := nhrpEntryView{Address: a.String() + "/32", NBMA: en.NBMA.String(), Type: en.Type, Created: stamp(en.Created), Expires: left(en.Expires)}
+		if e.sec != nil {
+			v.IPsec = "down"
+			if e.sec.secured(en.NBMA) {
+				v.IPsec = "up"
+			}
+		}
+		st.Entries = append(st.Entries, v)
+	}
+	st.Entries = append(st.Entries, e.waitViews(left, stamp)...)
+	if st.Protected = e.sec != nil; e.mapped.IsValid() {
+		st.Mapped = e.mapped.String()
 	}
 	for _, p := range slices.SortedFunc(maps.Keys(e.shortcuts), func(x, y netip.Prefix) int { return x.Addr().Compare(y.Addr()) }) {
 		s := e.shortcuts[p]

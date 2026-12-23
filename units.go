@@ -332,7 +332,7 @@ func (r *Router) units(old, target *Config) []*unit {
 					// VPP carries it: what it gets, MTU included
 					return struct{ VPP *vppTunnel }{vppGRETunnel(c, *ic, func(vrf string) uint32 { return r.vrfTable(c, vrf) })}
 				}
-				g := *ic.GRE
+				g := ic.GRE.unitSpec() // ipsec_gre.go
 				if g.MTU == 0 {
 					g.MTU = ic.MTU
 				}
@@ -366,11 +366,20 @@ func (r *Router) units(old, target *Config) []*unit {
 				if err := g.prepare(c); err != nil { // tunnels area, wave B (tunnel_monitor.go)
 					return fmt.Errorf("GRE: %w", err)
 				}
+				unshield, err := r.startGREProtection(c, *ic, &g) // ipsec_gre.go
+				if err != nil {
+					return fmt.Errorf("GRE: %w", err)
+				}
 				if err := g.create(name, execRunner); err != nil {
 					_ = greLink(execRunner, "delete", "dev", name)
+					unshield()
 					return fmt.Errorf("GRE: %w", err)
 				}
 				r.onStop(uname, func() {
+					defer unshield()
+					if t := r.target; g.greProtected() && t != nil && slices.Contains(ipsecProtected(t), name) {
+						r.ipsecGuard([]string{name}) // the device is about to be made again
+					}
 					if err := greLink(execRunner, "delete", "dev", name); err != nil {
 						slog.Warn("GRE cleanup", "if", name, "err", err)
 					}

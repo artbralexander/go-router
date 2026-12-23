@@ -33,6 +33,11 @@ type espSA struct {
 	ClearDF      bool
 	V4, V6       bool          // IP versions carried
 	Life         time.Duration // the kernel drops the SA after it, should the daemon be gone
+
+	// of a protected GRE tunnel, which has no interface ID (ike_gre.go)
+	Reqid          uint32
+	Transport      bool
+	SelSrc, SelDst netip.Addr // the only addresses that GRE may have inside
 }
 
 // ipsecPolicies are a tunnel's policies: what leaves the tunnel interface is encrypted,
@@ -42,6 +47,18 @@ type ipsecPolicies struct {
 	IfID          uint32
 	Local, Remote netip.Addr
 	V4, V6        bool
+
+	// of a protected GRE tunnel (xfrm_gre.go)
+	GRE       bool
+	Reqid     uint32
+	Host      netip.Addr // the peer's address in the GRE packets
+	Transport bool
+	Keys      []uint32 // the tunnels' GRE keys
+}
+
+func (p ipsecPolicies) equal(o ipsecPolicies) bool {
+	return p.Tunnel == o.Tunnel && p.IfID == o.IfID && p.Local == o.Local && p.Remote == o.Remote && p.V4 == o.V4 && p.V6 == o.V6 &&
+		p.GRE == o.GRE && p.Reqid == o.Reqid && p.Host == o.Host && p.Transport == o.Transport && slices.Equal(p.Keys, o.Keys)
 }
 
 type espUsage struct{ Packets, Bytes uint64 }
@@ -85,9 +102,11 @@ type childSA struct {
 	v4, v6        bool
 	hasIn, hasOut bool
 	replaces      *childSA
-	byPeer        *childSA // what the peer's own rekey made while ours is outstanding
-	replaced      bool     // rekeyed, going away
-	closing       bool     // a delete is on its way
+	byPeer        *childSA   // what the peer's own rekey made while ours is outstanding
+	transport     bool       // GRE: transport mode was agreed
+	host          netip.Addr // GRE: the peer's address in the GRE packets
+	replaced      bool       // rekeyed, going away
+	closing       bool       // a delete is on its way
 	minNonce      []byte
 
 	life                       time.Duration // the one it was made with
@@ -113,9 +132,14 @@ func (ch *childSA) kernelSA(in bool) espSA {
 	if in {
 		k.Src, k.Dst, k.SPI, k.SPort, k.DPort = sa.remote.Addr(), sa.local.Addr(), ch.spiIn, sa.remote.Port(), sa.local.Port()
 		k.Encr, k.Integ = ch.keyIn[0], ch.keyIn[1]
+		k.SelSrc, k.SelDst = ch.host, sa.local.Addr()
 	} else {
 		k.Src, k.Dst, k.SPI, k.SPort, k.DPort = sa.local.Addr(), sa.remote.Addr(), ch.spiOut, sa.local.Port(), sa.remote.Port()
 		k.Encr, k.Integ = ch.keyOut[0], ch.keyOut[1]
+		k.SelSrc, k.SelDst = sa.local.Addr(), ch.host
+	}
+	if c.GRE {
+		k.Reqid, k.Transport = sa.conn.reqid, ch.transport
 	}
 	return k
 }
@@ -137,6 +161,11 @@ func (ch *childSA) updateEncap() {
 func (sa *ikeSA) addChild(ch *childSA) error {
 	ch.sa, ch.created = sa, sa.e.env.Now()
 	ch.schedule(ch.created)
+	if sa.conn.conf.GRE {
+		if err := sa.e.claimHost(sa, ch); err != nil {
+			return err
+		}
+	}
 	if err := sa.e.env.Kernel.AddSA(ch.kernelSA(true)); err != nil {
 		return fmt.Errorf("the kernel refused the inbound SA: %w", err)
 	}
@@ -160,6 +189,7 @@ func (sa *ikeSA) installOut(ch *childSA) {
 	ch.hasOut = true
 	sa.e.outs++
 	ch.outNo = sa.e.outs
+	defer sa.e.changed(sa.conn)
 	if old := ch.replaces; old != nil {
 		old.dropOut()
 		ch.replaces.replaced = true
@@ -303,7 +333,7 @@ func (sa *ikeSA) tickChildren(now time.Time) {
 			}
 		}
 	}
-	if len(sa.children) == 0 && !sa.conn.conf.Passive && now.After(sa.childNext) && !sa.busyWith(taskNewChild, nil) {
+	if len(sa.children) == 0 && sa.conn.initiates() && now.After(sa.childNext) && !sa.busyWith(taskNewChild, nil) {
 		sa.childNext = now.Add(sa.e.jitter(min(ikeChildRetry<<min(sa.childFails, 5), 5*time.Minute)))
 		sa.childFails++
 		sa.addTask(&ikeTask{kind: taskNewChild})
@@ -330,6 +360,9 @@ func (ch *childSA) poll(now time.Time) {
 // ---------------------------------------------------------------- policies
 
 func (e *ikeEngine) policiesOf(c *ikeConn) ipsecPolicies {
+	if c.conf.GRE {
+		return c.grePolicies()
+	}
 	p := ipsecPolicies{Tunnel: c.conf.Name, IfID: c.conf.IfID, Local: c.local, Remote: c.conf.Remote}
 	for _, sa := range c.sas {
 		for _, ch := range sa.children {
@@ -347,7 +380,7 @@ func (e *ikeEngine) syncPolicies(c *ikeConn) {
 		e.dropPolicies(c)
 		return
 	}
-	if c.policies != nil && *c.policies == p {
+	if c.policies != nil && c.policies.equal(p) {
 		return
 	}
 	old := c.policies
@@ -356,6 +389,13 @@ func (e *ikeEngine) syncPolicies(c *ikeConn) {
 		return
 	}
 	c.policies = &p
+	e.changed(c)
+	if old != nil && old.GRE {
+		if old.Host != p.Host || old.Local != p.Local {
+			_ = e.env.Kernel.DelPolicies(*old)
+		}
+		return
+	}
 	if old != nil && (old.V4 && !p.V4 || old.V6 && !p.V6) {
 		gone := *old
 		gone.V4, gone.V6 = old.V4 && !p.V4, old.V6 && !p.V6
@@ -369,6 +409,7 @@ func (e *ikeEngine) dropPolicies(c *ikeConn) {
 			e.log(c).Error("ipsec policies not removed", "err", err)
 		}
 		c.policies = nil
+		e.changed(c)
 	}
 }
 
@@ -492,6 +533,10 @@ type childOffer struct {
 	ni     []byte
 	dh     *ikeDH
 	old    *childSA
+
+	gre       bool // a GRE tunnel's: the selectors are two hosts and protocol 47
+	transport bool
+	me, peer  netip.Addr
 }
 
 func (e *ikeEngine) newSPI() uint32 {
@@ -514,6 +559,9 @@ func spiBytes(s uint32) []byte { return binary.BigEndian.AppendUint32(nil, s) }
 func (e *ikeEngine) newChildOffer(sa *ikeSA, dh *ikeDH) *childOffer {
 	c := &sa.conn.conf
 	x := &childOffer{spi: e.newSPI(), v4: c.V4, v6: c.V6, dh: dh}
+	if c.GRE {
+		x.gre, x.transport, x.me, x.peer = true, c.Transport, sa.local.Addr(), sa.conn.greHost()
+	}
 	var groups []uint16
 	if dh != nil {
 		groups = []uint16{dh.Group}
@@ -529,6 +577,9 @@ func (x *childOffer) payloads(front []ikePayload) []ikePayload {
 	}
 	if x.dh != nil {
 		ps = append(ps, ikePayload{Type: ikePKE, Body: encodeIKEKE(x.dh.Group, x.dh.Public)})
+	}
+	if x.gre {
+		return append(ps, greTSPayloads(greTS(x.me), greTS(x.peer), x.transport)...)
 	}
 	ts := encodeIKETS(anyTS(x.v4, x.v6))
 	return append(ps, ikePayload{Type: ikePTSi, Body: ts}, ikePayload{Type: ikePTSr, Body: ts})
@@ -556,7 +607,8 @@ func (x *childOffer) negotiated(sa *ikeSA, ps []ikePayload, ns ikeNotifies) (*ch
 	if !ok {
 		return refuse(errors.New("the peer chose ESP algorithms that were not offered"))
 	}
-	if _, transport := ns.get(ikeNTransport); transport {
+	_, transport := ns.get(ikeNTransport)
+	if transport && !x.transport {
 		return refuse(errors.New("the peer chose transport mode, which was not offered"))
 	}
 	bi, err1 := onePayload(ps, ikePTSi, "TSi")
@@ -570,7 +622,12 @@ func (x *childOffer) negotiated(sa *ikeSA, ps []ikePayload, ns ikeNotifies) (*ch
 		return refuse(err)
 	}
 	v4, v6 := narrowTS(tsi, tsr, x.v4, x.v6)
-	if !v4 && !v6 {
+	if x.gre {
+		if err := x.greAnswer(sa, tsi, tsr, transport); err != nil {
+			return refuse(err)
+		}
+		v4, v6 = x.v4, x.v6
+	} else if !v4 && !v6 {
 		return refuse(fmt.Errorf("the peer narrowed the traffic selectors to %v and %v; a tunnel interface needs 0.0.0.0/0 or ::/0", tsi, tsr))
 	}
 	ni, nr := sa.ni, sa.nr
@@ -588,7 +645,9 @@ func (x *childOffer) negotiated(sa *ikeSA, ps []ikePayload, ns ikeNotifies) (*ch
 			return refuse(err)
 		}
 	}
-	return sa.newChild(suite, x.spi, binary.BigEndian.Uint32(props[0].SPI), v4, v6, shared, ni, nr, x.ni != nil || sa.initiator), nil
+	ch := sa.newChild(suite, x.spi, binary.BigEndian.Uint32(props[0].SPI), v4, v6, shared, ni, nr, x.ni != nil || sa.initiator)
+	ch.transport, ch.host = transport, x.peer
+	return ch, nil
 }
 
 // answer computes the shared secret from the KE payload of an answer.
@@ -778,7 +837,7 @@ func (sa *ikeSA) createRequest(ps []ikePayload, ns ikeNotifies, reply func([]ike
 		no(ikeNNoAdditionalSAs)
 		return
 	}
-	ch, out, err := sa.answerChild(ps, false, old)
+	ch, out, err := sa.answerChild(ps, ns, false, old)
 	if err != nil {
 		sa.e.log(sa.conn).Warn("ipsec sa refused", "err", err)
 	} else if old == nil {
@@ -794,7 +853,7 @@ func (sa *ikeSA) createRequest(ps []ikePayload, ns ikeNotifies, reply func([]ike
 
 // answerChild makes a child SA from a request, in IKE_AUTH (first) or CREATE_CHILD_SA.
 // On an error the payloads are the notify that says why.
-func (sa *ikeSA) answerChild(ps []ikePayload, first bool, old *childSA) (*childSA, []ikePayload, error) {
+func (sa *ikeSA) answerChild(ps []ikePayload, ns ikeNotifies, first bool, old *childSA) (*childSA, []ikePayload, error) {
 	c := &sa.conn.conf
 	no := func(typ uint16, data []byte, err error) (*childSA, []ikePayload, error) {
 		return nil, []ikePayload{ikeNotify{Type: typ, Data: data}.payload()}, err
@@ -838,7 +897,15 @@ func (sa *ikeSA) answerChild(ps []ikePayload, first bool, old *childSA) (*childS
 		return no(ikeNInvalidKE, binary.BigEndian.AppendUint16(nil, suite.Group), fmt.Errorf("the peer is asked for group %d", suite.Group))
 	}
 	v4, v6 := narrowTS(tsi, tsr, c.V4, c.V6)
-	if !v4 && !v6 {
+	var g greAgreed
+	if c.GRE {
+		_, asked := ns.get(ikeNTransport)
+		var err error
+		if g, err = sa.greRequest(tsi, tsr, asked); err != nil {
+			return no(ikeNTSUnacceptable, nil, err)
+		}
+		v4, v6 = c.V4, c.V6
+	} else if !v4 && !v6 {
 		return no(ikeNTSUnacceptable, nil, fmt.Errorf("the peer's traffic selectors %v and %v are not acceptable: a tunnel interface needs 0.0.0.0/0 or ::/0 on both sides", tsi, tsr))
 	}
 	ni, nr := sa.ni, sa.nr
@@ -876,8 +943,13 @@ func (sa *ikeSA) answerChild(ps []ikePayload, first bool, old *childSA) (*childS
 	spi := sa.e.newSPI()
 	prop.SPI = spiBytes(spi)
 	ch := sa.newChild(suite, spi, peer, v4, v6, shared, ni, nr, false)
+	ch.transport, ch.host = g.transport, g.host
 	if err := sa.addChild(ch); err != nil {
 		return no(ikeNNoProposal, nil, err)
+	}
+	if c.GRE {
+		out = append([]ikePayload{{Type: ikePSA, Body: encodeIKESA([]ikeProposal{prop})}}, out...)
+		return ch, append(out, greTSPayloads(g.tsi, g.tsr, g.transport)...), nil
 	}
 	ts := encodeIKETS(anyTS(v4, v6))
 	out = append([]ikePayload{{Type: ikePSA, Body: encodeIKESA([]ikeProposal{prop})}}, out...)

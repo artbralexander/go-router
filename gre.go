@@ -39,6 +39,8 @@ type GREConfig struct {
 
 	// Protection is "tunnel protection ipsec profile NAME" (ipsec_config.go).
 	Protection string `json:"protection,omitempty"`
+	// ProtectionShared is "shared": tunnels with the same source share its SAs (ipsec_gre.go).
+	ProtectionShared bool `json:"protection_shared,omitempty"`
 
 	mcastDev string // run time: the underlay device of a VXLAN group
 }
@@ -282,7 +284,11 @@ func (g *GREConfig) lines() []string {
 		lines = append(lines, "tunnel mtu "+strconv.Itoa(g.MTU))
 	}
 	if g.Protection != "" {
-		lines = append(lines, "tunnel protection ipsec profile "+g.Protection)
+		l := "tunnel protection ipsec profile " + g.Protection
+		if g.ProtectionShared {
+			l += " shared"
+		}
+		lines = append(lines, l)
 	}
 	if k := g.Keepalive; k != nil {
 		lines = append(lines, fmt.Sprintf("keepalive %d %d", k.Period, k.Retries))

@@ -55,7 +55,10 @@ type ikeEnv struct {
 	Send   func(ikePacket)
 	Local  func(c *ikeConnConf) (netip.Addr, error) // the tunnel source's address now
 	Kernel ipsecKernel
-	Log    *slog.Logger
+	// Changed says that a GRE tunnel's peers became reachable or stopped being so. It is
+	// called with the engine's lock held: it must not call back.
+	Changed func(tunnel string)
+	Log     *slog.Logger
 }
 
 // ikeIDMatch is one "match identity remote" line.
@@ -131,6 +134,15 @@ type ikeConnConf struct {
 	Replay     int
 	ClearDF    bool
 
+	// a protected GRE tunnel (ike_gre.go)
+	GRE           bool
+	Transport     bool     // ask for and accept transport mode
+	NeedTransport bool     // and accept nothing else
+	Keys          []uint32 // GRE keys, one per tunnel
+	Also          []string // further tunnels, "shared"
+	Dynamic       bool     // multipoint: a template, without Remote
+	Ring          []ikeRingKey
+
 	Life ikeLife
 }
 
@@ -162,6 +174,15 @@ type ikeConn struct {
 	errAt    time.Time
 	upCount  int
 	checked  time.Time
+
+	// GRE (ike_gre.go)
+	reqid     uint32
+	host      netip.Addr                     // the peer's address in the GRE packets
+	peers     map[string]map[netip.Addr]bool // of a template: what each tunnel's NHRP wants
+	tmpl      *ikeConn                       // the template this came from
+	tentative bool                           // the peer has not authenticated yet
+	peer      ikeID
+	unwanted  time.Time
 }
 
 const (
@@ -202,6 +223,7 @@ type ikeSA struct {
 	restarts int
 	peerID   ikeID
 	peerAuth string
+	psk      *[2]secretBytes // from a template's keyring, until the peer has authenticated
 
 	created, rekeyAt, expireAt time.Time
 	heard                      time.Time // last authenticated sign of life
@@ -245,17 +267,19 @@ type ikeFrags struct {
 }
 
 type ikeEngine struct {
-	mu     sync.Mutex
-	env    ikeEnv
-	glob   ikeGlobals
-	conns  map[string]*ikeConn
-	sas    map[ikeSPI]*ikeSA // by our SPI
-	secret [2][32]byte       // cookie secrets, current and previous
-	secAt  time.Time
-	doomed []doomedSA // replaced ESP SAs to remove
-	outs   uint64     // outbound ESP SAs installed so far
-	stats  ikeStats
-	certs  ikeCertStore
+	mu      sync.Mutex
+	env     ikeEnv
+	glob    ikeGlobals
+	conns   map[string]*ikeConn
+	sas     map[ikeSPI]*ikeSA // by our SPI
+	secret  [2][32]byte       // cookie secrets, current and previous
+	secAt   time.Time
+	doomed  []doomedSA // replaced ESP SAs to remove
+	outs    uint64     // outbound ESP SAs installed so far
+	reqSeq  uint32
+	connSeq uint64
+	stats   ikeStats
+	certs   ikeCertStore
 }
 
 type ikeStats struct {
@@ -291,7 +315,11 @@ func (e *ikeEngine) jitter(d time.Duration) time.Duration {
 }
 
 func (e *ikeEngine) log(c *ikeConn) *slog.Logger {
-	return e.env.Log.With("if", c.conf.Name, "peer", c.conf.Remote.String())
+	peer := "any"
+	if !c.conf.Dynamic {
+		peer = c.conf.Remote.String()
+	}
+	return e.env.Log.With("if", c.conf.Name, "peer", peer)
 }
 
 // ---------------------------------------------------------------- configuration
@@ -301,6 +329,9 @@ func connKey(c ikeConnConf) string {
 	// the secrets do not print, so they are added, and only a hash is kept
 	h := sha256.New()
 	fmt.Fprintf(h, "%+v|%x|%x", c, []byte(c.PSKLocal), []byte(c.PSKRemote))
+	for _, k := range c.Ring {
+		fmt.Fprintf(h, "|%x|%x", []byte(k.Local), []byte(k.Remote))
+	}
 	return string(h.Sum(nil))
 }
 
@@ -319,24 +350,50 @@ func (e *ikeEngine) Configure(list []ikeConnConf, g ikeGlobals) {
 		if old != nil && old.key == key {
 			if old.conf.Life != c.Life {
 				old.conf = c
-				for _, sa := range old.sas {
-					sa.schedule(sa.created)
-					for _, ch := range sa.children {
-						ch.schedule(ch.created)
+				old.newLife()
+				for _, o := range e.conns {
+					if o.tmpl == old {
+						o.conf.Life, o.conf.Ring = c.Life, c.Ring
+						o.newLife()
 					}
 				}
 			}
 			continue
 		}
+		n := &ikeConn{conf: c, key: key, next: now.Add(time.Duration(e.random(1)[0]) * time.Millisecond)}
 		if old != nil {
+			for name, o := range e.conns {
+				if o.tmpl == old {
+					e.dropConn(o, "configuration changed")
+					delete(e.conns, name)
+				}
+			}
 			e.dropConn(old, "configuration changed")
+			n.peers = old.peers
 		}
-		e.conns[c.Name] = &ikeConn{conf: c, key: key, next: now.Add(time.Duration(e.random(1)[0]) * time.Millisecond)}
+		if c.GRE {
+			n.reqid = e.newReqid()
+		}
+		e.conns[c.Name] = n
 	}
 	for name, c := range e.conns {
-		if !want[name] {
+		if c.tmpl != nil {
+			if !want[c.tmpl.conf.Name] || e.conns[c.tmpl.conf.Name] != c.tmpl && e.conns[c.tmpl.conf.Name] != nil {
+				e.dropConn(c, "tunnel removed")
+				delete(e.conns, name)
+			}
+		} else if !want[name] {
 			e.dropConn(c, "tunnel removed")
 			delete(e.conns, name)
+		}
+	}
+}
+
+func (c *ikeConn) newLife() {
+	for _, sa := range c.sas {
+		sa.schedule(sa.created)
+		for _, ch := range sa.children {
+			ch.schedule(ch.created)
 		}
 	}
 }
@@ -356,6 +413,12 @@ func (e *ikeEngine) dropConn(c *ikeConn, why string) {
 	e.reap(func(d doomedSA) bool { return d.conn == c })
 	clear(c.conf.PSKLocal)
 	clear(c.conf.PSKRemote)
+	if c.conf.Dynamic {
+		for _, k := range c.conf.Ring {
+			clear(k.Local)
+			clear(k.Remote)
+		}
+	}
 }
 
 // Shutdown deletes every SA here and at the peers.
@@ -386,8 +449,8 @@ func (e *ikeEngine) Clear(name string, childOnly bool) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	found := false
-	for n, c := range e.conns {
-		if name != "" && n != name {
+	for _, c := range e.conns {
+		if name != "" && !slices.Contains(c.conf.tunnels(), name) {
 			continue
 		}
 		found = true
@@ -420,11 +483,14 @@ func (e *ikeEngine) Tick() {
 		e.secAt = now
 	}
 	e.reap(func(d doomedSA) bool { return !now.Before(d.at) })
-	for _, c := range e.conns {
+	for name, c := range e.conns {
 		for _, sa := range slices.Clone(c.sas) {
 			sa.tick(now)
 		}
 		e.tickConn(c, now)
+		if c.tmpl != nil && e.tidy(c, now) {
+			delete(e.conns, name)
+		}
 	}
 }
 
@@ -437,9 +503,15 @@ func (e *ikeEngine) tickConn(c *ikeConn, now time.Time) {
 		e.reap(func(d doomedSA) bool { return d.conn == c })
 		return
 	}
-	if now.Sub(c.checked) >= 5*time.Second || !c.local.IsValid() {
+	if now.Sub(c.checked) >= 5*time.Second || !c.local.IsValid() || c.tmpl != nil {
 		c.checked = now
-		a, err := e.env.Local(&c.conf)
+		var a netip.Addr
+		var err error
+		if c.tmpl != nil {
+			a = c.tmpl.local
+		} else {
+			a, err = e.env.Local(&c.conf)
+		}
 		switch {
 		case err != nil:
 			if c.localErr != err.Error() {
@@ -459,7 +531,7 @@ func (e *ikeEngine) tickConn(c *ikeConn, now time.Time) {
 			c.local, c.next = a, now
 		}
 	}
-	if !c.local.IsValid() || c.conf.Passive || now.Before(c.next) {
+	if !c.local.IsValid() || !c.initiates() || now.Before(c.next) {
 		return
 	}
 	if !slices.ContainsFunc(c.sas, func(sa *ikeSA) bool { return sa.state != saClosing && sa.state != saReplaced }) {
@@ -524,6 +596,10 @@ func (sa *ikeSA) tick(now time.Time) {
 	if r := sa.pending; r != nil && !now.Before(r.at) {
 		if r.tries >= r.max {
 			sa.unanswered()
+			return
+		}
+		if sa.state == saInitSent && r.tries > 0 && slices.ContainsFunc(sa.conn.sas, func(o *ikeSA) bool { return o.state == saUp }) {
+			sa.kill("the peer connected first")
 			return
 		}
 		sa.transmit(r, now)
@@ -690,6 +766,7 @@ func (sa *ikeSA) kill(why string) {
 	sa.state = saDead
 	sa.pending, sa.tasks, sa.frags = nil, nil, nil
 	sa.keys.wipe()
+	sa.wipePSK()
 	sa.dh.wipe()
 	sa.in, sa.out = nil, nil
 	delete(sa.e.sas, sa.ourSPI())
@@ -872,14 +949,20 @@ func (sa *ikeSA) serve(m *ikeMessage, ps []ikePayload, err error, now time.Time)
 
 // ---------------------------------------------------------------- IKE_SA_INIT
 
+// findConn finds the tunnel to a peer, or else the multipoint tunnel at our address.
 func (e *ikeEngine) findConn(p ikePacket) *ikeConn {
+	var tmpl *ikeConn
 	for _, c := range e.conns {
-		if !c.conf.Disabled && c.conf.VRF == p.VRF && c.conf.Remote == p.Remote.Addr() && c.local.IsValid() &&
-			(!p.Local.Addr().IsValid() || p.Local.Addr() == c.local) {
+		if c.tmpl != nil || c.conf.Disabled || c.conf.VRF != p.VRF || !c.local.IsValid() || p.Local.Addr().IsValid() && p.Local.Addr() != c.local {
+			continue
+		}
+		if c.conf.Dynamic && c.local.Is4() == p.Remote.Addr().Is4() {
+			tmpl = c
+		} else if c.conf.Remote == p.Remote.Addr() {
 			return c
 		}
 	}
-	return nil
+	return tmpl
 }
 
 func (e *ikeEngine) newSA(c *ikeConn, initiator bool, now time.Time) *ikeSA {
@@ -902,6 +985,11 @@ func (e *ikeEngine) initiate(c *ikeConn, now time.Time) {
 	sa := e.newSA(c, true, now)
 	sa.state = saInitSent
 	sa.local, sa.remote = netip.AddrPortFrom(c.local, ikePort), netip.AddrPortFrom(c.conf.Remote, ikePort)
+	if err := sa.chooseKey(nil); err != nil {
+		c.retry(e, err.Error())
+		sa.kill("no key")
+		return
+	}
 	sa.offer = ikeOffer(c.conf.IKE, ikeProtoIKE, nil, nil)
 	sa.ni = e.random(32)
 	if !sa.newDH(c.conf.IKE[0].Groups[0]) {
@@ -1132,13 +1220,16 @@ func (e *ikeEngine) initRequest(p ikePacket, m *ikeMessage, now time.Time) {
 		e.stats.Unknown++
 		return
 	}
-	half, total := 0, 0
+	half, total, most := 0, 0, ikeHalfOpenMax
+	if c.conf.Dynamic {
+		most = ikeHalfOpenMulti
+	}
 	for _, sa := range e.sas {
 		if sa.state != saAuthWait {
 			continue
 		}
 		total++
-		if sa.conn != c {
+		if sa.conn != c && sa.conn.tmpl != c {
 			continue
 		}
 		half++
@@ -1176,7 +1267,7 @@ func (e *ikeEngine) initRequest(p ikePacket, m *ikeMessage, now time.Time) {
 			return
 		}
 	}
-	if half >= ikeHalfOpenMax {
+	if half >= most {
 		e.stats.HalfOpenDrops++
 		return
 	}
@@ -1207,6 +1298,9 @@ func (e *ikeEngine) initRequest(p ikePacket, m *ikeMessage, now time.Time) {
 	if err != nil {
 		e.stats.Malformed++
 		return
+	}
+	if c.conf.Dynamic {
+		c = e.fromTemplate(c, p.Remote.Addr(), true, now)
 	}
 	sa := e.newSA(c, false, now)
 	sa.state, sa.spiI, sa.suite = saAuthWait, m.SPIi, suite
@@ -1271,7 +1365,11 @@ func (sa *ikeSA) authPayloads(idType uint8) ([]ikePayload, error) {
 		}
 		return append(ps, ikePayload{Type: ikePAuth, Body: append([]byte{method, 0, 0, 0}, sig...)}), nil
 	}
-	mac := ikePSKAuth(sa.suite.PRF, sa.conn.conf.PSKLocal, signed)
+	key, _ := sa.pskOf()
+	if len(key) == 0 {
+		return nil, errors.New("no pre-shared key")
+	}
+	mac := ikePSKAuth(sa.suite.PRF, key, signed)
 	return append(ps, ikePayload{Type: ikePAuth, Body: append([]byte{ikeAuthShared, 0, 0, 0}, mac...)}), nil
 }
 
@@ -1293,6 +1391,11 @@ func (sa *ikeSA) verifyPeer(ps []ikePayload, idType uint8) error {
 	if !slices.ContainsFunc(c.RemoteIDs, func(m ikeIDMatch) bool { return m.match(id) }) {
 		return fmt.Errorf("the peer's identity %s does not match the profile", id)
 	}
+	if !sa.initiator {
+		if err := sa.chooseKey(&id); err != nil {
+			return err
+		}
+	}
 	nonce, skp := sa.nr, sa.keys.Pi
 	if sa.initiator {
 		nonce, skp = sa.ni, sa.keys.Pr
@@ -1308,7 +1411,8 @@ func (sa *ikeSA) verifyPeer(ps []ikePayload, idType uint8) error {
 		if method != ikeAuthShared {
 			return fmt.Errorf("the peer %s did not authenticate with a pre-shared key", id)
 		}
-		if subtle.ConstantTimeCompare(proof, ikePSKAuth(sa.suite.PRF, c.PSKRemote, signed)) != 1 {
+		_, key := sa.pskOf()
+		if len(key) == 0 || subtle.ConstantTimeCompare(proof, ikePSKAuth(sa.suite.PRF, key, signed)) != 1 {
 			return fmt.Errorf("the pre-shared key of the peer %s is wrong", id)
 		}
 	}
@@ -1388,6 +1492,8 @@ func (sa *ikeSA) authRequest(ps []ikePayload, ns ikeNotifies, reply func([]ikePa
 		sa.kill("authentication failed")
 		return
 	}
+	sa.settle()
+	c = sa.conn
 	out, err := sa.authPayloads(ikePIDr)
 	if err != nil {
 		c.lastErr, c.errAt = err.Error(), now
@@ -1413,7 +1519,7 @@ func (sa *ikeSA) authRequest(ps []ikePayload, ns ikeNotifies, reply func([]ikePa
 		}
 	}
 	sa.established()
-	child, cps, err := sa.answerChild(ps, true, nil)
+	child, cps, err := sa.answerChild(ps, ns, true, nil)
 	if err != nil {
 		sa.e.log(c).Warn("ipsec sa refused", "err", err)
 		c.lastErr, c.errAt = err.Error(), now
@@ -1426,6 +1532,8 @@ func (sa *ikeSA) authRequest(ps []ikePayload, ns ikeNotifies, reply func([]ikePa
 
 func (sa *ikeSA) established() {
 	c := sa.conn
+	c.peer = sa.peerID
+	sa.wipePSK()
 	sa.state = saUp
 	sa.created = sa.e.env.Now()
 	sa.hear(sa.created)

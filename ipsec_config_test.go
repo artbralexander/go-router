@@ -195,7 +195,6 @@ func TestIPsecRefuses(t *testing.T) {
 		{" replay window-size 256", " replay window-size 5000", ""},
 		{" set security-association replay window-size 256\n", " set security-association replay disable\n", "extended sequence numbers"},
 		{" tunnel destination 198.51.100.1\n", " tunnel destination vpn.example.com\n", "unicast IPv4 endpoint"},
-		{" tunnel mode ipsec ipv4\n", "", "needs \"tunnel mode ipsec"},
 		{" identity local fqdn r1.example.net\n", " identity local dn\n", "certificate"},
 		{"local hex 0011", "local hex 001", "even number"},
 	} {
@@ -221,7 +220,7 @@ func TestIPsecRefuses(t *testing.T) {
 func TestIPsecMTU(t *testing.T) {
 	gcm := []ikePropConf{{Encr: []ikeEncr{{encrAESGCM, 256}}}}
 	v4, v6 := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("2001:db8::1")
-	if a, b := ipsecMTU(1500, v4, gcm), ipsecMTU(1500, v4, espDefaultProposals); a != 1438 || b != 1422 {
+	if a, b := ipsecMTU(1500, false, gcm), ipsecMTU(1500, false, espDefaultProposals); a != 1438 || b != 1422 {
 		t.Fatal(a, b)
 	}
 	// no size up to the result may exceed the outer MTU, and the next one must
@@ -242,7 +241,7 @@ func TestIPsecMTU(t *testing.T) {
 					}
 					return worst
 				}
-				m := ipsecMTU(outer, r, p)
+				m := ipsecMTU(outer, r.Is6(), p)
 				if size(m) > outer || size(m+1) <= outer {
 					t.Fatalf("outer %d to %v: %d gives %d, %d gives %d", outer, r, m, size(m), m+1, size(m+1))
 				}
