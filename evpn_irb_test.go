@@ -846,14 +846,17 @@ func TestVRFEVPNHostRoutes(t *testing.T) {
 
 // The example of docs/evpn-irb.md and the lab's routers have everything in effect.
 func TestEVPNGatewayExamples(t *testing.T) {
+	texts := map[string]string{}
 	doc, err := os.ReadFile("docs/evpn-irb.md")
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) { // docs/ is not part of the Docker image build
 		t.Fatal(err)
 	}
-	_, example, _ := strings.Cut(string(doc), "```\n")
-	example, _, _ = strings.Cut(example, "```")
-	example = regexp.MustCompile(` +! .*`).ReplaceAllString(example, "") // remarks
-	texts := map[string]string{"documentation": "router-id 10.0.0.1\n" + strings.Replace(example, "router bgp 65001\n", "router bgp 65001\n neighbor 10.0.0.100 remote-as 65100\n", 1) + "end\n"}
+	if err == nil {
+		_, example, _ := strings.Cut(string(doc), "```\n")
+		example, _, _ = strings.Cut(example, "```")
+		example = regexp.MustCompile(` +! .*`).ReplaceAllString(example, "") // remarks
+		texts["documentation"] = "router-id 10.0.0.1\n" + strings.Replace(example, "router bgp 65001\n", "router bgp 65001\n neighbor 10.0.0.100 remote-as 65100\n", 1) + "end\n"
+	}
 	for _, f := range []string{"v1", "v2"} {
 		b, err := os.ReadFile("lab/evpnirb/" + f + ".conf")
 		if err != nil {
