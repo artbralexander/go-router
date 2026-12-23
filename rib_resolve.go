@@ -98,6 +98,9 @@ func (r *Route) better(o *Route) bool {
 	if r.Distance != o.Distance {
 		return r.Distance < o.Distance
 	}
+	if r.secondary() != o.secondary() {
+		return o.secondary() // OSPFv3's IPv4 routes yield (ospf6_af.go)
+	}
 	if r.Metric != o.Metric {
 		return r.Metric < o.Metric
 	}

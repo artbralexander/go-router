@@ -66,7 +66,7 @@ func (c *cliCtx) apiRequest(method, path string) error {
 			}
 		}
 	}
-	cl, base := apiClient(c.api, 5*time.Minute)
+	cl, base := c.client(5 * time.Minute)
 	req, err := http.NewRequest(method, base+path, strings.NewReader(body))
 	if err != nil {
 		return err

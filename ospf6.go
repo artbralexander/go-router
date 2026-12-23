@@ -26,7 +26,7 @@ type OSPF6 struct {
 	xlatASBR bool             // it translates something, so it is an ASBR
 	cfg      *OSPF6Config
 	rid      uint32
-	inst     uint8
+	v4       bool // the IPv4 address family (ospf6_af.go)
 	area     uint32
 	mrib     *MainRIB
 	log      *slog.Logger
@@ -53,6 +53,9 @@ type OSPF6 struct {
 	thr ospfThrottler  // timers throttle spf/lsa (ospf_throttle.go)
 	mm  ospf6MaxMetric // max-metric router-lsa (ospf6_maxmetric.go)
 	gr  igpGR          // graceful restart, restarting side (ospf6_gr.go)
+	pe  ospfPE         // PE-CE protocol of a VPN (ospf6_pe.go)
+
+	sham shamLinks // ospf6_sham.go
 
 	bfd       *BFD
 	ctx       context.Context
@@ -87,7 +90,9 @@ type ospf6Iface struct {
 	conn    pktConn
 	area    uint32
 	ar      *ospf6Area
-	id      uint32 // interface id (the ifindex)
+	id      uint32    // interface id (the ifindex)
+	inst    uint8     // instance ID of its packets
+	sham    *shamLink // set on a sham link (ospf6_sham.go)
 	p2p     bool
 	passive bool
 	cost    uint16
@@ -141,8 +146,8 @@ func newOSPF6(cfg *OSPF6Config, rid netip.Addr, mrib *MainRIB) (*OSPF6, error) {
 		return nil, fmt.Errorf("ospf6 area must be dotted quad, got %q", cfg.Area)
 	}
 	o := &OSPF6{
-		cfg: cfg, rid: addrToU32(rid), inst: uint8(cfg.InstanceID), area: addrToU32(area), mrib: mrib,
-		log:      slog.With("proto", "ospf6"),
+		cfg: cfg, rid: addrToU32(rid), v4: cfg.v4, area: addrToU32(area), mrib: mrib,
+		log:      slog.With("proto", cfg.logName()),
 		areas:    map[uint32]*ospf6Area{},
 		lsdb:     map[lsa6Key]*lsa6{},
 		own:      map[lsa6Key]*lsa6{},
@@ -151,8 +156,9 @@ func newOSPF6(cfg *OSPF6Config, rid netip.Addr, mrib *MainRIB) (*OSPF6, error) {
 		routes:   map[netip.Prefix]*Route{},
 		rx:       make(chan ospf6Rx, 256),
 		openSock: openOSPF6Socket,
-		resolve:  resolveIface6,
 	}
+	o.resolve = o.withFamily(resolveIface6)
+	cfg.noteInstanceIDs(o.log)
 	for _, ac := range cfg.Areas {
 		id, _ := netip.ParseAddr(ac.ID)
 		a := o.areaFor(addrToU32(id))
@@ -164,6 +170,8 @@ func newOSPF6(cfg *OSPF6Config, rid netip.Addr, mrib *MainRIB) (*OSPF6, error) {
 		}
 	}
 	o.areaFor(o.area)
+	o.sham.open = openShamSocket
+	o.applyPE() // ospf6_sham.go
 	return o, nil
 }
 
@@ -213,7 +221,7 @@ func (o *OSPF6) initIface(ctx context.Context, ic OSPF6IfaceConf) (*ospf6Iface, 
 		}
 		aid = addrToU32(a)
 	}
-	i := &ospf6Iface{cfg: ic, ifc: info, id: uint32(info.Index), cost: 10, prio: 1, nbrs: map[uint32]*ospf6Nbr{}, authSeq: map[uint32]uint64{},
+	i := &ospf6Iface{cfg: ic, ifc: info, id: uint32(info.Index), inst: uint8(o.cfg.instanceOf(ic)), cost: 10, prio: 1, nbrs: map[uint32]*ospf6Nbr{}, authSeq: map[uint32]uint64{},
 		p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop || o.cfg.passiveByDefault(info.Name, ic.Name), area: aid}
 	i.cost = ospfIfCost(ic.Cost, info.Name, o.cfg.RefBandwidth) // ospf_autocost.go
 	if ic.Priority != nil {
@@ -254,6 +262,9 @@ func (o *OSPF6) detach(i *ospf6Iface) {
 		o.nbrDown(n)
 	}
 	i.nbrs = map[uint32]*ospf6Nbr{}
+	if i.sham != nil {
+		i.sham.v6 = nil
+	}
 	o.ifaces = slices.DeleteFunc(o.ifaces, func(x *ospf6Iface) bool { return x == i })
 	i.ar.ifaces = slices.DeleteFunc(i.ar.ifaces, func(x *ospf6Iface) bool { return x == i })
 	o.dirty = true
@@ -265,6 +276,9 @@ func (o *OSPF6) watchIfaces() {
 	}
 	o.lastWatch = time.Now()
 	for _, i := range slices.Clone(o.ifaces) {
+		if i.sham != nil {
+			continue
+		}
 		info, err := o.resolve(i.cfg.Name)
 		if err == nil && info.Index == i.ifc.Index && info.LL == i.ifc.LL {
 			// the MTU can change under a running adjacency ("mtu" applied after OSPF
@@ -274,6 +288,7 @@ func (o *OSPF6) watchIfaces() {
 				o.log.Info("interface MTU changed", "if", i.ifc.Name, "from", i.ifc.MTU, "to", info.MTU)
 				i.ifc.MTU = info.MTU
 			}
+			i.ifc.MTU6 = info.MTU6
 			// Global addresses come and go under a running interface: a recreated one
 			// has its link-local address, all OSPFv3 needs to start, before it gets
 			// them. They are only advertised, so the adjacencies stay.
@@ -281,6 +296,7 @@ func (o *OSPF6) watchIfaces() {
 				o.log.Info("interface prefixes changed", "if", i.ifc.Name, "from", i.ifc.Addr6, "to", info.Addr6)
 				i.ifc.Addr6 = info.Addr6
 				o.dirty = true
+				o.spfDirty = o.spfDirty || o.v4 // next hops may be on another subnet now
 				o.updateRedist()
 			}
 			continue
@@ -346,6 +362,7 @@ func (o *OSPF6) Run(ctx context.Context) error {
 			o.mu.Unlock()
 		case <-redistCh:
 			o.mu.Lock()
+			o.refreshShams()
 			o.updateRedist()
 			o.throttleKick()
 			o.mu.Unlock()
@@ -379,9 +396,14 @@ func (o *OSPF6) send(i *ospf6Iface, dst netip.Addr, typ uint8, body []byte) {
 	if i.conn == nil {
 		return
 	}
-	pkt := buildOSPF6(typ, o.rid, i.area, o.inst, body)
+	if i.sham != nil {
+		dst = i.sham.dst
+	}
+	pkt := buildOSPF6(typ, o.rid, i.area, i.inst, body)
 	if a := i.cfg.Auth; a != nil {
-		pkt = sealOSPF6(pkt, i.ifc.LL, a, nextCryptoSeq6())
+		if pkt = sealOSPF6(pkt, i.ifc.LL, a, nextCryptoSeq6()); pkt == nil {
+			return // no key of the chain is valid for sending
+		}
 	}
 	if err := i.conn.Send(dst, pkt); err != nil {
 		o.log.Debug("send", "if", i.ifc.Name, "dst", dst, "err", err)
@@ -389,7 +411,7 @@ func (o *OSPF6) send(i *ospf6Iface, dst netip.Addr, typ uint8, body []byte) {
 }
 
 func (i *ospf6Iface) maxBody() int {
-	mtu := i.ifc.MTU
+	mtu := i.packetMTU()
 	if mtu <= 0 {
 		mtu = 1500
 	}
@@ -420,6 +442,7 @@ func (i *ospf6Iface) floodsInto(k lsa6Key) bool {
 
 func (o *OSPF6) timers() {
 	o.watchIfaces()
+	o.refreshShams()  // ospf6_sham.go
 	o.maxMetricTick() // ospf6_maxmetric.go
 	now := time.Now()
 	o.grTick(now) // ospf6_gr.go
@@ -518,7 +541,7 @@ func (o *OSPF6) anyExchanging() bool {
 
 // ---------------------------------------------------------------- hello
 
-func (o *OSPF6) options() uint32 { return ospf6OptV6 | ospf6OptE | ospf6OptR }
+func (o *OSPF6) options() uint32 { return o.familyOptions() | ospf6OptE | ospf6OptR }
 
 // authOpt is the AT-bit of an interface that uses the authentication trailer.
 func (i *ospf6Iface) authOpt() uint32 {
@@ -562,6 +585,9 @@ func (o *OSPF6) sendHello(i *ospf6Iface) {
 
 func (o *OSPF6) receive(p ospf6Rx) {
 	i := p.ifc
+	if i.otherInstance(p.data) {
+		return // another instance on the link, such as the other address family
+	}
 	data, err := openOSPF6(p.data, p.src, i.cfg.Auth, i.authSeq)
 	if err != nil {
 		o.log.Debug("dropping packet", "if", i.ifc.Name, "src", p.src, "err", err)
@@ -571,12 +597,16 @@ func (o *OSPF6) receive(p ospf6Rx) {
 	if err != nil {
 		return
 	}
-	if h.Area != i.area || h.RouterID == o.rid || h.Instance != o.inst {
+	if h.Area != i.area || h.RouterID == o.rid || h.Instance != i.inst {
 		return
 	}
 	// RFC 5340 4.1.1: OSPFv3 packets are sent from, and neighbors are identified
 	// by, link-local addresses.
-	if !p.src.IsLinkLocalUnicast() {
+	if i.sham != nil {
+		if p.src != i.sham.dst || p.dst != i.sham.src { // RFC 6565 5.2
+			return
+		}
+	} else if !p.src.IsLinkLocalUnicast() {
 		return
 	}
 	if p.dst == allDR6Routers && i.state != "DR" && i.state != "Backup" {
@@ -611,7 +641,8 @@ func (o *OSPF6) recvHello(i *ospf6Iface, h ospf6Header, body []byte, src netip.A
 		o.log.Debug("hello timer mismatch", "if", i.ifc.Name)
 		return
 	}
-	if hp.Options&ospf6OptV6 == 0 {
+	if !o.acceptsHello(hp.Options) { // ospf6_af.go
+		o.log.Debug("hello without the address family (AF) or IPv6 (V6) option bit", "if", i.ifc.Name, "nbr", u32ToAddr(h.RouterID))
 		return
 	}
 	if (hp.Options&ospf6OptAT != 0) != (i.cfg.Auth != nil) {
@@ -719,7 +750,11 @@ func (o *OSPF6) bfdSync(n *ospf6Nbr) {
 	if o.bfd == nil || !n.ifc.cfg.BFD || n.bfdStop != nil || !n.addr.IsValid() {
 		return
 	}
-	n.bfdStop = o.bfd.Watch(n.addr, n.ifc.ifc.LL, n.ifc.ifc.Name, false, "", func(up bool) {
+	dev, multi := n.ifc.ifc.Name, false
+	if n.ifc.sham != nil {
+		dev, multi = o.vrf, true
+	}
+	n.bfdStop = o.bfd.Watch(n.addr, n.ifc.ifc.LL, dev, multi, "", func(up bool) {
 		if up {
 			return
 		}
@@ -861,7 +896,7 @@ func (o *OSPF6) startExStart(n *ospf6Nbr) {
 func (o *OSPF6) ddBody(n *ospf6Nbr, flags uint8, hdrs [][]byte) []byte {
 	b := binary.BigEndian.AppendUint32(nil, o.ifOptions(n.ifc))
 	b = binary.BigEndian.AppendUint16(b, uint16(ospfDBDMTU(n.ifc.ifc.MTU, n.ifc.cfg.MTUIgnore)))
-	b = append(b, 0, flags)
+	b = append(b, 0, flags|n.ifc.ddFlags())
 	b = binary.BigEndian.AppendUint32(b, n.ddSeq)
 	for _, h := range hdrs {
 		b = append(b, h...)
@@ -933,8 +968,8 @@ func (o *OSPF6) recvDBD(n *ospf6Nbr, b []byte) {
 	}
 	mtu := int(binary.BigEndian.Uint16(b[4:6]))
 	flags, seq := b[7], binary.BigEndian.Uint32(b[8:12])
-	if ospfMTUMismatch(mtu, n.ifc.ifc.MTU, n.ifc.cfg.MTUIgnore) {
-		o.log.Warn("dbd mtu mismatch", "nbr", u32ToAddr(n.rid), "theirs", mtu, "ours", n.ifc.ifc.MTU, "hint", "match the MTUs or set ipv6 ospf mtu-ignore")
+	if n.ifc.mtuMismatch(mtu, flags) { // ospf6_af.go
+		o.log.Warn("dbd mtu mismatch", "nbr", u32ToAddr(n.rid), "theirs", mtu, "ours", n.ifc.ifc.MTU, "hint", "match the MTUs or set mtu-ignore on the interface")
 		return
 	}
 	var hdrs []*lsa6
@@ -1275,7 +1310,7 @@ func (o *OSPF6) flood(l *lsa6, from *ospf6Nbr) {
 func (o *OSPF6) updateRedist() {
 	set := o.mrib.RedistSet("ospf6", o.cfg.Redistribute)
 	for p := range set {
-		if !p.Addr().Is6() || p.Addr().IsLinkLocalUnicast() {
+		if !o.hasFamily(p) || p.Addr().IsLinkLocalUnicast() {
 			delete(set, p)
 		}
 	}
@@ -1284,6 +1319,7 @@ func (o *OSPF6) updateRedist() {
 			delete(set, a.Masked())
 		}
 	}
+	o.sham.exclude(set) // ospf_sham.go
 	ext := o.externals(set)
 	if !maps.EqualFunc(ext, o.redist, igpExternal.sameExt) {
 		o.dirty = true

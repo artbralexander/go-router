@@ -30,10 +30,14 @@ type Config struct {
 	OSPF          *OSPFConfig  `json:"ospf"`
 	ISIS          *ISISConfig  `json:"isis"`
 	OSPF6         *OSPF6Config `json:"ospf6,omitempty"`
-	BFD           *BFDConfig   `json:"bfd,omitempty"`
-	PIM           *PIMConfig   `json:"pim,omitempty"`
-	EVPN          *EVPNConfig  `json:"evpn"`
-	MPLS          *MPLSConfig  `json:"mpls,omitempty"`
+	// OSPFv3 is "router ospfv3" with address families (ospfv3_config.go); ospfv3Eff the
+	// instances it resolves to, found with ospf6In.
+	OSPFv3    *OSPFv3Config `json:"ospfv3,omitempty"`
+	ospfv3Eff map[ospf6Table]*OSPF6Config
+	BFD       *BFDConfig  `json:"bfd,omitempty"`
+	PIM       *PIMConfig  `json:"pim,omitempty"`
+	EVPN      *EVPNConfig `json:"evpn"`
+	MPLS      *MPLSConfig `json:"mpls,omitempty"`
 	// MPLSBGPForwarding lists the interfaces with "mpls bgp forwarding": they
 	// accept labelled packets for BGP's labels without LDP. Interfaces toward
 	// directly connected BGP neighbors in a VPN family or with send-label get it
@@ -65,6 +69,12 @@ type Config struct {
 	ObjectGroups      []ObjectGroup   `json:"object_groups,omitempty"` // firewall: object groups (objgroup.go)
 	IPSLA             []IPSLAConfig   `json:"ip_sla,omitempty"`        // routing: "ip sla" probes (track.go)
 	Tracks            []TrackConfig   `json:"tracks,omitempty"`        // routing: "track" objects (track.go)
+	// ip sla: what follows from results, who starts whom, the key chain of the control
+	// protocol, and answering other routers' operations (sla_config.go)
+	SLAReactions []SLAReaction       `json:"ip_sla_reactions,omitempty"`
+	SLATriggers  []SLATrigger        `json:"ip_sla_triggers,omitempty"`
+	SLAKeyChain  string              `json:"ip_sla_key_chain,omitempty"`
+	SLAResponder *SLAResponderConfig `json:"ip_sla_responder,omitempty"`
 	// NAT and connection tracking: ip nat translation ... (ct_config.go)
 	Conntrack *ConntrackConfig `json:"conntrack,omitempty"`
 
@@ -76,13 +86,18 @@ type Config struct {
 	Neighbors []StaticNeighbor `json:"static_neighbors,omitempty"` // interfaces: "arp", "ipv6 neighbor" (iface_config.go)
 	System    *SystemConfig    `json:"system,omitempty"`           // system area: clock, NTP, logging, lines, banners (system.go)
 	VRRP      []VRRPGroup      `json:"vrrp,omitempty"`             // HA: vrrp groups (vrrp.go)
-	MultiWAN  *MultiWANConfig  `json:"multi_wan,omitempty"`        // multi-WAN: wan uplink, wan load-balance (mwan.go)
-	WANExtra  []*WANConfig     `json:"wan_extra,omitempty"`        // multi-WAN: DHCP clients of further uplinks (mwan.go)
-	QoS       *QoSConfig       `json:"qos,omitempty"`              // QoS area: class-maps, policy-maps, service-policy (qos_config.go)
-	SNMP      *SNMPConfig      `json:"snmp,omitempty"`             // monitoring: snmp-server (snmp_config.go)
-	Flow      *FlowConfig      `json:"flow,omitempty"`             // monitoring: flow record/exporter/monitor (flow_config.go)
-	Metrics   *MetricsConfig   `json:"metrics,omitempty"`          // monitoring: ip http metrics (metrics.go)
-	AAA       *AAAConfig       `json:"aaa,omitempty"`              // AAA area: RADIUS, TACACS+, method lists (aaa_config.go)
+	// HA: HSRP groups, "standby" settings of interfaces (hsrp.go), "fhrp version vrrp" (0: v3)
+	HSRP           []HSRPGroup     `json:"hsrp,omitempty"`
+	HSRPInterfaces []HSRPInterface `json:"hsrp_interfaces,omitempty"`
+	VRRPVersion    int             `json:"vrrp_version,omitempty"`
+	MultiWAN       *MultiWANConfig `json:"multi_wan,omitempty"` // multi-WAN: wan uplink, wan load-balance (mwan.go)
+	WANExtra       []*WANConfig    `json:"wan_extra,omitempty"` // multi-WAN: DHCP clients of further uplinks (mwan.go)
+	QoS            *QoSConfig      `json:"qos,omitempty"`       // QoS area: class-maps, policy-maps, service-policy (qos_config.go)
+	SNMP           *SNMPConfig     `json:"snmp,omitempty"`      // monitoring: snmp-server (snmp_config.go)
+	Flow           *FlowConfig     `json:"flow,omitempty"`      // monitoring: flow record/exporter/monitor (flow_config.go)
+	Metrics        *MetricsConfig  `json:"metrics,omitempty"`   // monitoring: ip http metrics (metrics.go)
+	Roles          *RolesConfig    `json:"roles,omitempty"`     // parser views, privilege levels of commands, enable secrets (roles.go)
+	AAA            *AAAConfig      `json:"aaa,omitempty"`       // AAA area: RADIUS, TACACS+, method lists (aaa_config.go)
 
 	Redundancy *HAConfig  `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
 	KeyChains  []KeyChain `json:"key_chains,omitempty"` // protocols area: key chain (keychain.go)
@@ -570,6 +585,7 @@ type WebConfig struct {
 	TLS      bool   `json:"tls,omitempty"` // HTTPS ("ip http secure-server")
 	// system area (mgmt.go): more users, privilege levels, access classes, VRF
 	Privilege    int       `json:"privilege,omitempty"` // of Username: 1-15, 0 means 15
+	View         string    `json:"view,omitempty"`      // of Username: its parser view (roles.go)
 	Users        []WebUser `json:"users,omitempty"`
 	AccessClass  string    `json:"access_class,omitempty"`      // ip http access-class ACL
 	AccessClass6 string    `json:"ipv6_access_class,omitempty"` // ip http access-class ipv6 ACL
@@ -710,10 +726,13 @@ func parseConfig(data []byte) (*Config, error) {
 			return nil, fmt.Errorf("ssh: %w", err)
 		}
 	}
-	if c.PIM != nil {
-		if err := c.PIM.validate(); err != nil {
+	for _, in := range c.pimInstances() {
+		if err := c.validatePIM(in); err != nil {
 			return nil, err
 		}
+	}
+	if err := c.settleOSPFv3(); err != nil { // router ospfv3 (ospfv3_config.go)
+		return nil, err
 	}
 	if err := c.validateOSPF6(); err != nil {
 		return nil, err
@@ -855,6 +874,9 @@ func (c *Config) validateServices() error {
 	}
 	// nat: the VRFs NAT statements name (nat_vrf.go)
 	bindNATVRFs(c)
+	if err := c.validateRoles(); err != nil { // parser views, privilege levels (roles.go)
+		return err
+	}
 	if err := validateRouting(c); err != nil { // routing area (routing.go)
 		return err
 	}

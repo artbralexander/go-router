@@ -37,11 +37,10 @@ func applyL2(cfg *Config) error {
 		}
 		return nil
 	}
-	if l := cfg.L2; l != nil && l.STP != nil && l.STP.Mode == "rstp" {
-		if err := ensureBridgeSTPHelper(); err != nil {
-			slog.Warn("rstp: cannot install the bridge-stp helper", "proto", "stp", "err", err)
-		}
-	}
+	l2Mu.Lock()
+	defer l2Mu.Unlock()
+	stpBeforeL2(cfg)
+	defer stpAfterL2(cfg)
 	return applyL2With(cfg, execRunner)
 }
 
@@ -57,6 +56,7 @@ func applyL2With(cfg *Config, run l2Runner) error {
 		return err // subinterfaces to create
 	}
 	st.Held = mhHeld(cfg)
+	st.UserSTPRefused = stpUserRefused()
 	cmds, err := planL2(cfg, st)
 	if err != nil {
 		return err
@@ -65,7 +65,10 @@ func applyL2With(cfg *Config, run l2Runner) error {
 }
 
 // runL2 runs every command; failures are collected so one bad port does not stop the rest.
-func runL2(cmds []l2Cmd, run l2Runner) error {
+func runL2(cmds []l2Cmd, run l2Runner) error { return execL2(cmds, run, slog.Warn) }
+
+// execL2 is runL2 with a choice of how loud a failure is.
+func execL2(cmds []l2Cmd, run l2Runner, log func(string, ...any)) error {
 	var errs []error
 	for _, c := range cmds {
 		out, err := run(c.Args...)
@@ -77,11 +80,11 @@ func runL2(cmds []l2Cmd, run l2Runner) error {
 			continue
 		}
 		if c.Soft {
-			slog.Warn("layer 2 command failed", "proto", "l2", "cmd", c.String(), "err", msg)
+			log("layer 2 command failed", "proto", "l2", "cmd", c.String(), "err", msg)
 			continue
 		}
 		errs = append(errs, fmt.Errorf("%s: %w: %s", c, err, msg))
-		slog.Warn("layer 2 command failed", "proto", "l2", "cmd", c.String(), "err", msg)
+		log("layer 2 command failed", "proto", "l2", "cmd", c.String(), "err", msg)
 	}
 	return errors.Join(errs...)
 }
@@ -120,7 +123,7 @@ func parseIPLinks(b []byte) (map[string]l2Link, error) {
 			Kind string `json:"info_kind"`
 			Data struct {
 				Mode     string   `json:"mode"`
-				LACPRate string   `json:"lacp_rate"`
+				LACPRate string   `json:"ad_lacp_rate"`
 				Hash     string   `json:"xmit_hash_policy"`
 				VLANID   int      `json:"id"`
 				Protocol string   `json:"protocol"`
@@ -133,6 +136,7 @@ func parseIPLinks(b []byte) (map[string]l2Link, error) {
 				SysMAC   string   `json:"ad_actor_system"`
 				Snoop    *int     `json:"mcast_snooping"`
 				Querier  int      `json:"mcast_querier"`
+				STP      int      `json:"stp_state"`
 			} `json:"info_data"`
 		} `json:"linkinfo"`
 		Link string `json:"link"`
@@ -147,7 +151,8 @@ func parseIPLinks(b []byte) (map[string]l2Link, error) {
 			VLAN: r.LinkInfo.Data.VLANID, Parent: r.Link, Proto: r.LinkInfo.Data.Protocol,
 			MIIMon: r.LinkInfo.Data.MIIMon, ARPInterval: r.LinkInfo.Data.ARPInt, ARPTargets: r.LinkInfo.Data.ARPTgt,
 			MinLinks: r.LinkInfo.Data.MinLinks, Primary: r.LinkInfo.Data.Primary, SysPrio: r.LinkInfo.Data.SysPrio, SysMAC: r.LinkInfo.Data.SysMAC,
-			SnoopOff: r.LinkInfo.Data.Snoop != nil && *r.LinkInfo.Data.Snoop == 0, Querier: r.LinkInfo.Data.Querier == 1}
+			SnoopOff: r.LinkInfo.Data.Snoop != nil && *r.LinkInfo.Data.Snoop == 0, Querier: r.LinkInfo.Data.Querier == 1,
+			STP: r.LinkInfo.Data.STP}
 	}
 	return out, nil
 }

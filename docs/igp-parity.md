@@ -93,6 +93,8 @@ have unit tests only.
 | Show: process, neighbors, interfaces, database, routes | `show ip ospf ...` | the same, with LSA contents, `border-routers`, `summary-address`, `virtual-links` | partial: no `reachable-routers`; JSON through `/api/ospf` |
 | Debugging | `debug ospf packet\|nsm\|lsa\|...` | `debug ip ospf` | partial: one topic |
 | Socket buffers, `write-multiplier`, `proactive-arp`, `socket-per-interface` | yes | - | not planned: they tune how ospfd is built |
+| PE-CE in VRFs: domain ID, DN bit, domain tag (RFC 4577) | no; ignores the DN bit | `domain-id`, `domain-tag`, `capability vrf-lite`; off without them | yes (more than FRR) |
+| Sham links | - | `area A sham-link SRC DST ...` | yes (more than FRR); no demand circuit |
 | Client API (`ospfclient`) | yes | - | not planned: specific to FRR; bgprouter has its HTTP API |
 
 ## OSPFv3
@@ -101,18 +103,20 @@ have unit tests only.
 |---|---|---|---|
 | Instances, VRFs | `router ospf6 [vrf NAME]` | `ipv6 router ospf N [vrf NAME]` | yes |
 | Interface activation | `ipv6 ospf6 area A` | `ipv6 ospf N area A` | yes |
-| Instance ID | `ipv6 ospf6 instance-id` | one per process (JSON `instance_id`) | partial: not per interface |
+| Instance ID | `ipv6 ospf6 instance-id` | `ipv6 ospf N area A instance I` | yes |
+| Address families (RFC 5838), OSPFv3 for IPv4 | - | `router ospfv3 N`, `address-family ipv4\|ipv6 unicast [vrf NAME]` | more than FRR; [configuration](configuration.md#ospfv3-address-families) |
 | Network types | broadcast, point-to-point, point-to-multipoint | broadcast, point-to-point | partial: no point-to-multipoint and none of its options |
 | Configured neighbors | `ipv6 ospf6 neighbor X` | - | no |
 | Hello, dead interval, cost, priority, MTU check, reference bandwidth | `ipv6 ospf6 ...` | `ipv6 ospf ...` | yes |
 | Retransmit interval, transmit delay, `ifmtu` | yes | - | no |
 | Prefixes to advertise | `advertise-prefix-list` | - | no |
-| Authentication trailer | HMAC-SHA, MD5, `keychain` | HMAC-SHA-1/256/384/512 | partial: no key chain, no MD5 |
+| Authentication trailer | HMAC-SHA, MD5, `keychain` | HMAC-SHA-1/256/384/512, key chains with `router ospfv3` | partial: no key chain for `ipv6 ospf`, no MD5 |
 | Stub, NSSA and totally stubby areas | yes | the same | partial: no metric or type for the NSSA default, no `nssa range` |
 | Area ranges | `area A range P [cost\|not-advertise]` | the same | partial: no discard route |
 | Summarising externals | `summary-address` | - | no |
 | Inter-area filters | `filter-list`, `export-list`, `import-list` | - | no |
 | Virtual links | not implemented | - | no (IOS has them) |
+| PE-CE in VRFs (RFC 6565), sham links | - | `domain-id`, `capability vrf-lite`, `area A sham-link SRC DST ...` | yes (more than FRR) |
 | Redistribution, default route | yes | the same | partial: no `table N` |
 | Route tags | yes | yes | yes |
 | Distances, throttling | yes | the same | yes |
@@ -120,8 +124,8 @@ have unit tests only.
 | Stub router | `stub-router administrative` (R-bit) | `max-metric router-lsa`; the R-bit of others is honoured | partial: cannot clear its own R-bit |
 | Graceful restart, helper | as OSPFv2 | as OSPFv2 | yes |
 | BFD | `ipv6 ospf6 bfd [profile]` | `ipv6 ospf bfd` | partial: no profile per interface |
-| Clearing | `clear ipv6 ospf6 process\|interface` | - | no |
-| Show | `show ipv6 ospf6 ...` | `show ipv6 ospf ...` | partial: no neighbor detail, LSA contents, SPF tree, border routers or route types; JSON through `/api/ospf6` |
+| Clearing | `clear ipv6 ospf6 process\|interface` | `clear ospfv3 process\|force-spf\|redistribution` | partial: not per interface |
+| Show | `show ipv6 ospf6 ...` | `show ipv6 ospf ...` | partial: neighbor detail through `show ospfv3 neighbor detail`; no LSA contents, SPF tree, border routers or route types; JSON through `/api/ospf6` |
 
 ## IS-IS
 

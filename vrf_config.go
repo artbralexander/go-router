@@ -21,6 +21,7 @@ type VRFConfig struct {
 	Label        uint32        `json:"label,omitempty"`            // MPLS VPN label (default 1000 + position)
 	ImportMap    string        `json:"import_map,omitempty"`
 	ExportMap    string        `json:"export_map,omitempty"`
+	SNMPContext  string        `json:"snmp_context,omitempty"` // "snmp context NAME" (snmp_vacm.go)
 	StaticRoutes []StaticRoute `json:"static_routes,omitempty"`
 	BGP          *VRFBGPConfig `json:"bgp,omitempty"`
 	WG           *VRFWGConf    `json:"wireguard_overlay,omitempty"` // WireGuard mesh (wgmesh_config.go)
@@ -28,6 +29,8 @@ type VRFConfig struct {
 	OSPF  *OSPFConfig  `json:"ospf,omitempty"`
 	OSPF6 *OSPF6Config `json:"ospf6,omitempty"`
 	ISIS  *ISISConfig  `json:"isis,omitempty"`
+	// Multicast routing in the VRF (pim_unit.go)
+	PIM *PIMConfig `json:"pim,omitempty"`
 }
 
 // VRFBGPConfig is "address-family ipv4|ipv6 vrf NAME" under router bgp.

@@ -79,7 +79,7 @@ func (o *OSPF6) routers6(a *ospf6Area) map[uint32]*router6 {
 			}
 			r.links = append(r.links, links...)
 		}
-		if r.opts&ospf6OptV6 != 0 { // a router without the V6-bit is not part of IPv6 routing
+		if o.v4 || r.opts&ospf6OptV6 != 0 { // a router without the V6-bit is not part of IPv6 routing
 			out[rid] = r
 		}
 	}
@@ -167,6 +167,7 @@ type external6 struct {
 	E2     bool
 	Fwd    netip.Addr
 	Tag    uint32
+	DN     bool // some PE advertised it from the VPN (ospf6_pe.go)
 }
 
 func decodeExt6(b []byte) (e external6, ok bool) {
@@ -175,6 +176,7 @@ func decodeExt6(b []byte) (e external6, ok bool) {
 	if !ok {
 		return e, false
 	}
+	e.DN = pfx6DN(b)
 	if b[0]&ext6T != 0 {
 		off := 8 + (int(b[4])+31)/32*4
 		if b[0]&ext6F != 0 {

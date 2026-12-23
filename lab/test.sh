@@ -44,17 +44,17 @@ wgmesh|3|lab|2400|WireGuard mesh; wgmesh:V6|CACHE|DIRECT|SHARED|ROTATE|FRR picks
 ha|3|lab|2400|HA pairs: VRRP, conntrack and configuration synchronisation; ha:config runs the last one
 l2|3|lab|900|VLANs, trunks, SVIs, LACP, LLDP in one container
 services|3|lab|1800|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
-containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, the LAN guard, alerts, history graphs; containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist languard alerts history)
-network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, DNS blocklists, tunnels, DMVPN, WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
+containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, the LAN guard, alerts, history graphs, IP SLA; containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist languard alerts history sla)
+network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HSRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, DNS blocklists, tunnels, DMVPN, WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
 management|3|lab|2400|AAA, automation (Ansible), configuration management, diagnostics, PKI, ACME, system services, sFlow; management:NAME runs one (aaa acme automation cfgmgmt diag pki system sflow)
-interop|3|lab|5400|small FRR labs: addpath aspa bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed evpnirb evpnmh igpinterop igpsecondary igpvrf ospf6auth ospf6nssa ospf6stub ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 stayrtr vpnexport; interop:NAME runs one
+interop|3|lab|5400|small FRR labs: addpath aspa bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed evpnirb evpnmh igpinterop igpsecondary igpvrf multicast ospf6af ospf6auth ospf6nssa ospf6stub ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink stayrtr vpnexport; interop:NAME runs one
 labnet|4|lab|2400|12-node Go+FRR network with route reflectors and failure scenarios
 mpls|4|vm|3600|MPLS/LDP/L3VPN against FRR on a kernel with MPLS; mpls:BACKEND, mpls:all runs every backend
 ipsec|4|vm|5400|IPsec against strongSwan and between two routers in the VM (lab/ipsec); ipsec:SECTION runs one
 languard-vm|4|vm|2400|the LAN guard lab (rogue DHCP, ARP and RA, address theft) on the VM kernel
-rstp|4|vm|2400|RSTP on a real kernel (single VM and a pair)
+rstp|4|vm|3600|spanning tree on a real kernel: RSTP (single VM and a pair), MSTP and Rapid PVST+ (a pair, and against mstpd)
 fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
-vmkernel|4|vm|7200|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, MPLS with BGP labels; vmkernel:NAME runs one (qos qos-more nat-outside portsec firewall mpls-bgp)
+vmkernel|4|vm|7200|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, second QoS lab, NAT outside source, MPLS with BGP labels, OSPF sham links over MPLS; vmkernel:NAME runs one (qos qos-more nat-outside portsec firewall mpls-bgp shamlink-vm)
 vpp|4|lab|3600|the VPP dataplane lab and router services on VPP (builds a VPP image)
 vmimage|4|vm|3600|builds the VM images and the ISO, boots the image, installs from the ISO
 upgrade|4|vm|5400|upgrades of the VM image (lab/upgrade): signed, refused and broken packages, going back; OLD_RAW=FILE starts from the image of an older release
@@ -371,7 +371,7 @@ s_containers() {
   ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-interfaces vrf routing monitoring svcvrf addrlist languard alerts history}; do
+  for l in ${2:-interfaces vrf routing monitoring svcvrf addrlist languard alerts history sla}; do
     case $l in
       interfaces) list+=("one_container interfaces/verify.sh") ;;
       vrf) list+=("one_container interfaces/vrf.sh") ;;
@@ -383,6 +383,7 @@ s_containers() {
       languard) list+=("bash lab/languard/verify.sh") ;;
       alerts) list+=("SKIP_BUILD=1 bash lab/alerts/verify.sh") ;;
       history) list+=("SKIP_BUILD=1 bash lab/history/verify.sh") ;;
+      sla) list+=("SKIP_BUILD=1 bash lab/sla/verify.sh") ;;
       *) echo "unknown container lab: $l"; return 3 ;;
     esac
   done
@@ -394,10 +395,11 @@ s_network() {
   ensure_image "$1" || return 2; qa_image || return 2
   local l list=() box='docker run --rm --privileged --network none' router='-v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter'
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-mwan vrrp ha gr gr-igp pppoe-default pppoe-server dhcp dhcp-dns pd pd-renumber dns dnssec dnsblock tunnels tunnels-l2 dmvpn dmvpn-frr udp-forward wg-vrf secondary-addr qos qos-more}; do
+  for l in ${2:-mwan vrrp hsrp vrrp2 ha gr gr-igp pppoe-default pppoe-server dhcp dhcp-dns pd pd-renumber dns dnssec dnsblock tunnels tunnels-l2 dmvpn dmvpn-frr udp-forward wg-vrf secondary-addr qos qos-more}; do
     case $l in
-      mwan|vrrp|ha|gr|dns|dnssec|dnsblock) list+=("bash lab/$l/verify.sh") ;;
+      mwan|vrrp|hsrp|ha|gr|dns|dnssec|dnsblock) list+=("bash lab/$l/verify.sh") ;;
       gr-igp) list+=("bash lab/gr/igp.sh") ;;
+      vrrp2) list+=("bash lab/vrrp/v2-frr.sh") ;;
       pppoe-server) list+=("bash lab/pppoe-server.sh") ;;
       pppoe-default|dhcp-dns) list+=("$box $router /lab/$l.sh") ;;
       dhcp) list+=("$box $router /lab/dhcp/verify.sh") ;;
@@ -437,7 +439,7 @@ s_vmkernel() {
   kvm_note; ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-qos qos-more nat-outside portsec firewall mpls-bgp}; do
+  for l in ${2:-qos qos-more nat-outside portsec firewall mpls-bgp shamlink-vm}; do
     case $l in
       qos) list+=("bash lab/qos-vm.sh") ;;
       qos-more) list+=("SCRIPT=qos-more.sh bash lab/qos-vm.sh") ;;
@@ -445,6 +447,7 @@ s_vmkernel() {
       portsec) list+=("SCRIPT=portsec.sh bash lab/qos-vm.sh") ;;
       firewall) list+=("bash lab/firewall/vm.sh") ;;
       mpls-bgp) list+=("bash lab/mpls-bgp/run.sh") ;;
+      shamlink-vm) list+=("bash lab/shamlink/vm.sh") ;;
       *) echo "unknown VM lab: $l"; return 3 ;;
     esac
   done
@@ -454,7 +457,7 @@ s_interop() {
   ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-addpath aspa bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed evpnirb evpnmh igpinterop igpsecondary igpvrf ospf6auth ospf6nssa ospf6stub ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 stayrtr vpnexport}; do
+  for l in ${2:-addpath aspa bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed evpnirb evpnmh igpinterop igpsecondary igpvrf multicast ospf6af ospf6auth ospf6nssa ospf6stub ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink stayrtr vpnexport}; do
     # its routers find each other with router advertisements, which the daemon's bridge filter would drop
     [ "$l" = bgp-unnumbered ] && sysctl -qw net.bridge.bridge-nf-call-ip6tables=0 2>/dev/null
     list+=("bash lab/$l/verify.sh")
@@ -484,7 +487,7 @@ s_mpls() {
 }
 s_ipsec() { kvm_note; bash lab/ipsec/run.sh ${keep:+--keep} ${2:-}; }
 s_languard-vm() { kvm_note; bash lab/languard/vm.sh ${keep:+--keep}; }
-s_rstp() { kvm_note; vm_images "$1" || return 2; run_each "bash lab/rstp/run.sh" "bash lab/rstp/run-pair.sh"; }
+s_rstp() { kvm_note; vm_images "$1" || return 2; run_each "bash lab/rstp/run.sh" "bash lab/rstp/run-pair.sh" "bash lab/rstp/run-trees.sh"; }
 s_fwaccel-vm() { kvm_note; bash lab/fwaccel/vm.sh ${keep:+--keep}; }
 s_bench-vm() { kvm_note; run_each "bash lab/mpls/run.sh --bench" "bash lab/fwaccel/vm.sh --bench"; echo "  ----  virtual machine throughput: compare runs on this machine only, never with hardware"; }
 vm_images() {

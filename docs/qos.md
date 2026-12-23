@@ -247,7 +247,7 @@ and their order, the router accepts:
 | What | Matched by | Limit |
 |---|---|---|
 | established BGP, LDP and MSDP connections | both addresses and both ports | none |
-| neighbors of OSPF, OSPFv3, PIM, VRRP, BFD and LDP hellos | the protocol or port, and the neighbor's address | 2000 packets/s per neighbor |
+| neighbors of OSPF, OSPFv3, PIM, VRRP, HSRP, BFD and LDP hellos | the protocol or port, and the neighbor's address | 2000 packets/s per neighbor |
 | IPv6 neighbor solicitations and advertisements from the link | hop limit 255 | 1000 packets/s |
 
 What is above a limit takes the policy. The router reads the sessions and neighbors once

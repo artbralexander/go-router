@@ -80,6 +80,8 @@ type OSPF struct {
 	thr      ospfThrottler // timers throttle spf/lsa (ospf_throttle.go)
 	ldps     ospfLDPSync   // mpls ldp sync (ldp_igp_sync.go)
 	gr       igpGR         // graceful restart, restarting side (ospf_gr.go)
+	pe       ospfPE        // PE-CE protocol of a VPN (ospf_pe.go)
+	sham     shamLinks     // ospf_sham.go
 
 	fast      *time.Ticker // hellos of dead-interval minimal (ospf_ifopts.go)
 	bfd       *BFD
@@ -114,6 +116,7 @@ type ospfIface struct {
 	area    uint32
 	ar      *ospfArea
 	stopped atomic.Bool // set when the interface is detached; its receive loop exits quietly
+	sham    *shamLink   // set on a sham link (ospf_sham.go)
 	virt    *ospfVLink  // set on a virtual link: a backbone interface that runs over the transit area
 	// point-to-multipoint and non-broadcast networks (ospf_p2mp.go)
 	p2mp, nbma     bool
@@ -187,6 +190,8 @@ func newOSPF(cfg *OSPFConfig, rid netip.Addr, mrib *MainRIB) (*OSPF, error) {
 	o.cfg = expandNetworks(cfg, o.qol.scan())
 	o.applyAreas(o.cfg) // ospf_areaopts.go
 	o.areaFor(o.area)
+	o.sham.open = openShamSocket
+	o.applyPE() // ospf_sham.go
 	return o, nil
 }
 
@@ -248,6 +253,9 @@ func (o *OSPF) detach(i *ospfIface) {
 		o.nbrDown(n)
 	}
 	i.nbrs = map[netip.Addr]*ospfNbr{}
+	if i.sham != nil {
+		i.sham.v4 = nil
+	}
 	o.ifaces = slices.DeleteFunc(o.ifaces, func(x *ospfIface) bool { return x == i })
 	i.ar.ifaces = slices.DeleteFunc(i.ar.ifaces, func(x *ospfIface) bool { return x == i })
 	o.dirty = true
@@ -263,7 +271,7 @@ func (o *OSPF) watchIfaces() {
 	o.lastWatch = time.Now()
 	o.syncNetworks() // protocols area (ospf_network.go)
 	for _, i := range slices.Clone(o.ifaces) {
-		if i.virt != nil {
+		if i.virtual() {
 			continue
 		}
 		info, err := o.resolve(i.cfg.Name, i.cfg.Address)
@@ -349,6 +357,7 @@ func (o *OSPF) Run(ctx context.Context) error {
 			o.mu.Unlock()
 		case <-redistCh:
 			o.mu.Lock()
+			o.refreshShams()
 			o.updateRedist()
 			o.throttleKick()
 			o.mu.Unlock()
@@ -395,7 +404,9 @@ func (o *OSPF) send(i *ospfIface, dst netip.Addr, typ uint8, body []byte) {
 	if conn == nil {
 		return
 	}
-	if i.unnum && !dst.IsMulticast() {
+	if i.sham != nil {
+		dst = i.sham.dst // like everything on a virtual link
+	} else if i.unnum && !dst.IsMulticast() {
 		// the neighbor's address is on no subnet of the link: everything goes to
 		// AllSPFRouters, as RFC 2328 has it for point-to-point networks
 		dst = allSPFRouters
@@ -448,6 +459,7 @@ func (o *OSPF) deadFor(i *ospfIface) time.Duration {
 
 func (o *OSPF) timers() {
 	o.watchIfaces()
+	o.refreshShams() // ospf_sham.go
 	o.maxMetricTick()
 	now := time.Now()
 	o.grTick(now)      // ospf_gr.go
@@ -574,7 +586,7 @@ func (o *OSPF) receive(p ospfRx) {
 		}
 		p.ifc, i = vi, vi
 	}
-	if p.src == i.ifc.Addr {
+	if p.src == i.ifc.Addr || i.sham != nil && (p.src != i.sham.dst || p.dst != i.sham.src) {
 		return
 	}
 	data, err := openOSPF(p.data, i.auth(), i.authSeq)
@@ -737,7 +749,11 @@ func (o *OSPF) bfdSync(n *ospfNbr) {
 	if o.bfd == nil || !n.ifc.cfg.BFD || n.bfdStop != nil {
 		return
 	}
-	n.bfdStop = o.bfd.Watch(n.addr, n.ifc.ifc.Addr, n.ifc.ifc.Name, false, "", func(up bool) {
+	dev, multi := n.ifc.ifc.Name, false
+	if n.ifc.sham != nil {
+		dev, multi = o.vrf, true
+	}
+	n.bfdStop = o.bfd.Watch(n.addr, n.ifc.ifc.Addr, dev, multi, "", func(up bool) {
 		if up {
 			return
 		}
@@ -1327,6 +1343,7 @@ func (o *OSPF) updateRedist() {
 			delete(set, p)
 		}
 	}
+	o.sham.exclude(set) // ospf_sham.go
 	ext := o.externals(set)
 	if !maps.EqualFunc(ext, o.redist, igpExternal.sameExt) {
 		o.dirty = true
@@ -1486,7 +1503,7 @@ func (o *OSPF) originateAll() {
 func (o *OSPF) nssaExternals(a *ospfArea, want map[lsaKey][]byte) {
 	var fwd uint32
 	for _, i := range a.ifaces {
-		if !i.passive || i.ifc.Loop {
+		if (!i.passive || i.ifc.Loop) && i.sham == nil {
 			fwd = addrToU32(i.ifc.Addr)
 			break
 		}
@@ -1507,7 +1524,7 @@ func (o *OSPF) nssaExternals(a *ospfArea, want map[lsaKey][]byte) {
 	}
 	// an NSSA ABR floods a default into the NSSA: a type 7 default for a plain
 	// NSSA, a type 3 default (see summariesInto) for a totally-NSSA area
-	if (o.isABR() && !a.noSummary && !a.noDefault) || a.defOrig {
+	if (o.attachedABR() && !a.noSummary && !a.noDefault) || a.defOrig {
 		want[lsaKey{lsaNSSA, 0, o.rid, a.id}] = encodeExternalLSAFull(0, a.t7Cost, a.t7Type == 2, 0)
 	}
 }
@@ -1689,15 +1706,18 @@ type OSPFStatus struct {
 	MaxMetric        bool                `json:"max_metric,omitempty"`
 	DefaultOriginate bool                `json:"default_originate,omitempty"`
 	SPF              *OSPFSPFStatus      `json:"spf,omitempty"`              // ospf_throttle.go
+	PE               *OSPFPEStatus       `json:"pe_ce,omitempty"`            // ospf_pe.go
 	GR               *IGPGRStatus        `json:"graceful_restart,omitempty"` // ospf_gr.go
 	Summaries        []OSPFSummaryStatus `json:"summaries,omitempty"`        // ospf_show.go
 	VirtualLinks     []OSPFVLinkStatus   `json:"virtual_links,omitempty"`
+	ShamLinks        []OSPFShamStatus    `json:"sham_links,omitempty"` // ospf_sham.go
+	ShamRoutes       *OSPFShamRoutes     `json:"sham_routes,omitempty"`
 }
 
 func (o *OSPF) Status() OSPFStatus {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	st := OSPFStatus{RouterID: u32ToAddr(o.rid).String(), Area: u32ToAddr(o.area).String(), SPF: o.thr.status(&o.cfg.IGPOptions)}
+	st := OSPFStatus{RouterID: u32ToAddr(o.rid).String(), Area: u32ToAddr(o.area).String(), SPF: o.thr.status(&o.cfg.IGPOptions), PE: o.pe.status(o.vrf, true)}
 	for _, i := range o.ifaces {
 		dead := o.deadFor(i)
 		t := i.netTypeName() // ospf_p2mp.go
@@ -1742,6 +1762,7 @@ func (o *OSPF) Status() OSPFStatus {
 	st.MaxMetric, st.DefaultOriginate = o.qol.maxMetric, o.qol.defOrig
 	st.GR = o.grStatus()
 	o.extraStatus(&st) // ospf_show.go
+	o.shamStatus(&st)  // ospf_sham.go
 	for id, a := range o.areas {
 		if len(a.ifaces) == 0 {
 			continue

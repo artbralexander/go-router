@@ -91,20 +91,28 @@ func (a *OSPFAreaConf) validateOptions() error {
 		if !slices.Contains(a.VirtualLinks, peer) {
 			return fmt.Errorf("%s: options for a virtual link that is not configured", w)
 		}
-		if err := v.Auth.validate(w); err != nil {
+		if err := v.validate(w); err != nil {
 			return err
 		}
-		if v.Auth != nil && v.Auth.Type == "key-chain" {
-			return fmt.Errorf("%s: a key chain is not supported on a virtual link", w)
+	}
+	return nil
+}
+
+// validate checks the options of a virtual link or sham link.
+func (v *OSPFVLinkConf) validate(w string) error {
+	if err := v.Auth.validate(w); err != nil {
+		return err
+	}
+	if v.Auth != nil && v.Auth.Type == "key-chain" {
+		return fmt.Errorf("%s: a key chain is not supported on this link", w)
+	}
+	for _, x := range []int{v.HelloInterval, v.DeadInterval, v.RetransmitInterval, v.TransmitDelay} {
+		if x < 0 || x > 65535 {
+			return fmt.Errorf("%s: timers are 1-65535 seconds", w)
 		}
-		for _, x := range []int{v.HelloInterval, v.DeadInterval, v.RetransmitInterval, v.TransmitDelay} {
-			if x < 0 || x > 65535 {
-				return fmt.Errorf("%s: timers are 1-65535 seconds", w)
-			}
-		}
-		if v.DeadInterval > 0 && v.HelloInterval > 0 && v.DeadInterval <= v.HelloInterval {
-			return fmt.Errorf("%s: dead interval must exceed the hello interval", w)
-		}
+	}
+	if v.DeadInterval > 0 && v.HelloInterval > 0 && v.DeadInterval <= v.HelloInterval {
+		return fmt.Errorf("%s: dead interval must exceed the hello interval", w)
 	}
 	return nil
 }
@@ -380,70 +388,92 @@ func vlinkLine(b *iosB, t []string) error {
 		a.VirtualLinkOptions = map[string]OSPFVLinkConf{}
 	}
 	v := a.VirtualLinkOptions[t[3]]
+	for i := 4; i < len(t); {
+		i += max(v.option(t[i:]), 1)
+	}
+	a.VirtualLinkOptions[t[3]] = v
+	return nil
+}
+
+// option applies the first option of t and returns its length, 0 if it is not one.
+func (v *OSPFVLinkConf) option(t []string) int {
 	auth := func() *OSPFAuth {
 		if v.Auth == nil {
 			v.Auth = &OSPFAuth{}
 		}
 		return v.Auth
 	}
-	for i := 4; i < len(t); i++ {
-		switch t[i] {
-		case "hello-interval":
-			i++
-			v.HelloInterval = atoi(t[i])
-		case "dead-interval":
-			i++
-			v.DeadInterval = atoi(t[i])
-		case "retransmit-interval":
-			i++
-			v.RetransmitInterval = atoi(t[i])
-		case "transmit-delay":
-			i++
-			v.TransmitDelay = atoi(t[i])
-		case "authentication":
-			typ := "simple"
-			if i+1 < len(t) && (t[i+1] == "message-digest" || t[i+1] == "null") {
-				i++
-				typ = map[string]string{"message-digest": "md5", "null": "null"}[t[i]]
-			}
-			auth().setType(typ)
-		case "authentication-key":
-			i++
-			auth().setSimpleKey(t[i])
-		case "message-digest-key":
-			auth().addDigestKey(atoi(t[i+1]), t[i+3])
-			i += 3
+	switch t[0] {
+	case "hello-interval":
+		v.HelloInterval = atoi(t[1])
+	case "dead-interval":
+		v.DeadInterval = atoi(t[1])
+	case "retransmit-interval":
+		v.RetransmitInterval = atoi(t[1])
+	case "transmit-delay":
+		v.TransmitDelay = atoi(t[1])
+	case "authentication":
+		if len(t) > 1 && (t[1] == "message-digest" || t[1] == "null") {
+			auth().setType(map[string]string{"message-digest": "md5", "null": "null"}[t[1]])
+			return 2
+		}
+		auth().setType("simple")
+		return 1
+	case "authentication-key":
+		auth().setSimpleKey(t[1])
+	case "message-digest-key":
+		auth().addDigestKey(atoi(t[1]), t[3])
+		return 4
+	default:
+		return 0
+	}
+	return 2
+}
+
+// lines renders the options, one a line.
+func (o OSPFVLinkConf) lines() []string {
+	var out []string
+	for _, x := range []struct {
+		word string
+		v    int
+	}{{"hello-interval", o.HelloInterval}, {"dead-interval", o.DeadInterval}, {"retransmit-interval", o.RetransmitInterval}, {"transmit-delay", o.TransmitDelay}} {
+		if x.v > 0 {
+			out = append(out, fmt.Sprintf("%s %d", x.word, x.v))
 		}
 	}
-	a.VirtualLinkOptions[t[3]] = v
-	return nil
+	return append(out, o.Auth.lines()...)
 }
 
 func vlinkGrammar() *cliNode {
-	end := func(n *cliNode, k int) *cliNode { return n.set(vlinkLine).many().key(k) }
-	var opts, ends []*cliNode
+	opts, ends := linkOptions(vlinkLine, 4)
+	for _, e := range ends {
+		e.children = append(e.children, opts...)
+	}
+	return kw("virtual-link", "Define a virtual link through this transit area",
+		param("A.B.C.D", "Router ID of the virtual link neighbor", opts...).set(vlinkLine).many().key(0))
+}
+
+// linkOptions are the options of virtual and sham links, after a line that names the link
+// with k tokens. The caller adds the options that may follow to every node of ends.
+func linkOptions(set func(b *iosB, t []string) error, k int) (opts, ends []*cliNode) {
+	end := func(n *cliNode, k int) *cliNode { return n.set(set).many().key(k) }
 	for _, o := range []struct{ word, help, val string }{
 		{"hello-interval", "Time between HELLO packets", "Seconds"},
 		{"dead-interval", "Interval after which a neighbor is declared dead", "Seconds"},
 		{"retransmit-interval", "Time between retransmitting lost link state advertisements", "Seconds"},
 		{"transmit-delay", "Link state transmit delay", "Seconds"},
 	} {
-		v := end(param("<1-65535>", o.val), 5)
+		v := end(param("<1-65535>", o.val), k+1)
 		opts, ends = append(opts, kw(o.word, o.help, v)), append(ends, v)
 	}
-	md, null := end(kw("message-digest", "Use message-digest authentication"), 5), end(kw("null", "Use null authentication"), 5)
-	auth := end(kw("authentication", "Enable authentication"), 5)
-	key := end(param("WORD", "Authentication key (8 chars)"), 5)
-	dkey := end(param("WORD", "The OSPF password (key)"), 6)
+	md, null := end(kw("message-digest", "Use message-digest authentication"), k+1), end(kw("null", "Use null authentication"), k+1)
+	auth := end(kw("authentication", "Enable authentication"), k+1)
+	key := end(param("WORD", "Authentication key (8 chars)"), k+1)
+	dkey := end(param("WORD", "The OSPF password (key)"), k+2)
 	opts = append(opts, auth, kw("authentication-key", "Set authentication key", key),
 		kw("message-digest-key", "Set message digest key", param("<0-255>", "Key ID", kw("md5", "Use MD5 algorithm", dkey))))
-	ends = append(ends, md, null, auth, key, dkey)
-	for _, e := range ends[:len(ends)-2] { // a key ends the line, so a line holds one secret
-		e.children = append(e.children, opts...)
-	}
 	auth.children = append(auth.children, md, null)
-	return kw("virtual-link", "Define a virtual link through this transit area",
-		end(param("A.B.C.D", "Router ID of the virtual link neighbor", opts...), 0))
+	return opts, append(ends, md, null, auth) // a key ends the line, so a line holds one secret
 }
 
 // addOSPFAreaGrammar replaces the nssa, range and virtual-link commands of "area ID".
@@ -532,19 +562,11 @@ func ospfAreaLines(a OSPFAreaConf) []string {
 	for _, v := range a.VirtualLinks {
 		vl := "virtual-link " + v
 		add(vl)
-		o := a.VirtualLinkOptions[v]
-		for _, x := range []struct {
-			word string
-			v    int
-		}{{"hello-interval", o.HelloInterval}, {"dead-interval", o.DeadInterval}, {"retransmit-interval", o.RetransmitInterval}, {"transmit-delay", o.TransmitDelay}} {
-			if x.v > 0 {
-				add(fmt.Sprintf("%s %s %d", vl, x.word, x.v))
-			}
-		}
-		for _, l := range o.Auth.lines() {
+		for _, l := range a.VirtualLinkOptions[v].lines() {
 			add(vl + " " + l)
 		}
 	}
+	out = append(out, shamLineTexts(a.ID, a.ShamLinks)...) // ospf_sham.go
 	for _, r := range a.Ranges {
 		add(areaRangeLine(r))
 	}

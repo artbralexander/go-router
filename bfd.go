@@ -834,6 +834,9 @@ func needBFD(c *Config) bool {
 			}
 		}
 	}
+	if c.shamBFD() { // ospf_sham.go
+		return true
+	}
 	for _, in := range c.igpInstances() { // instances in VRFs (igp_vrf.go)
 		if in.OSPF != nil {
 			for _, i := range in.OSPF.Interfaces {
@@ -842,8 +845,8 @@ func needBFD(c *Config) bool {
 				}
 			}
 		}
-		if in.OSPF6 != nil {
-			for _, i := range in.OSPF6.Interfaces {
+		for _, o := range in.ospf6s() {
+			for _, i := range o.Interfaces {
 				if i.BFD {
 					return true
 				}

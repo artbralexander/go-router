@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -22,10 +23,11 @@ import (
 // cliAAA is this CLI process's session: every request it makes carries the session and
 // the sequence number of the last line the daemon authorized.
 var cliAAA struct {
-	id    atomic.Pointer[string]
-	check atomic.Bool   // ask the daemon before each line
-	seq   atomic.Uint64 // last number handed out
-	ok    atomic.Uint64 // last number authorized
+	id     atomic.Pointer[string]
+	check  atomic.Bool   // ask the daemon before each line
+	hosted atomic.Bool   // the daemon runs this user's CLI (cli_attach.go)
+	seq    atomic.Uint64 // last number handed out
+	ok     atomic.Uint64 // last number authorized
 }
 
 // aaaHeaders marks a request with the CLI session (apiClient).
@@ -53,7 +55,7 @@ func (t aaaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // aaaPost posts JSON and decodes the answer; code is the HTTP status (0: unreachable).
 func (c *cliCtx) aaaPost(path string, in, out any) (int, error) {
-	cl, base := apiClient(c.api, 3*time.Minute) // a server may take its timeouts and retries
+	cl, base := c.client(3 * time.Minute) // a server may take its timeouts and retries
 	var body io.Reader
 	if in != nil {
 		b, _ := json.Marshal(in)
@@ -99,6 +101,7 @@ func (c *cliCtx) aaaStart() bool {
 	}
 	cliAAA.id.Store(&s.ID)
 	cliAAA.check.Store(s.Check)
+	cliAAA.hosted.Store(s.Hosted)
 	return true
 }
 
@@ -115,6 +118,12 @@ var errAuthorization = errors.New("Command authorization failed.")
 // aaaAuthorize asks the daemon whether a line may run (and has it accounted). Without
 // command authorization or accounting it asks nothing.
 func (c *cliCtx) aaaAuthorize(line, mode string) error {
+	if h := c.hosted; h != nil {
+		if h.sess != nil && !h.sess.authorizeCommand(h.context(), line, mode, 0).Permitted {
+			return errAuthorization
+		}
+		return nil
+	}
 	if !cliAAA.check.Load() || cliAAA.id.Load() == nil {
 		return nil
 	}
@@ -184,14 +193,22 @@ func (c *cliCtx) showUsers() error {
 		return err
 	}
 	tw := c.tab()
-	fmt.Fprintln(tw, "   Line\tUser\tFrom\tIdle\tPriv\tAuthenticated by")
+	head, views := "   Line\tUser\tFrom\tIdle\tPriv\tAuthenticated by", slices.ContainsFunc(us, func(u UserSession) bool { return u.View != "" })
+	if views {
+		head += "\tView"
+	}
+	fmt.Fprintln(tw, head)
 	for _, u := range us {
 		mark := " "
 		if u.Self {
 			mark = "*"
 		}
 		idle := time.Duration(u.IdleSec) * time.Second
-		fmt.Fprintf(tw, "%s  %s\t%s\t%s\t%s\t%d\t%s\n", mark, u.Line, u.User, orStr(u.From, "-"), fmtHMS(idle), u.Privilege, u.Method)
+		fmt.Fprintf(tw, "%s  %s\t%s\t%s\t%s\t%d\t%s", mark, u.Line, u.User, orStr(u.From, "-"), fmtHMS(idle), u.Privilege, u.Method)
+		if views {
+			fmt.Fprint(tw, "\t"+orStr(u.View, "-"))
+		}
+		fmt.Fprintln(tw)
 	}
 	return tw.Flush()
 }

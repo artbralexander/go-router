@@ -180,21 +180,25 @@ var coppPeerSources = []func(r *Router) []coppPeer{
 			}
 		}
 		add(r.ospf6)
+		add(r.ospf6v4)
 		for _, h := range r.vrfIGPs {
 			add(h.ospf6)
+			add(h.ospf6v4)
 		}
 		return out
 	},
 	func(r *Router) (out []coppPeer) {
-		if r.pim == nil {
-			return nil
-		}
-		r.pim.mu.Lock()
-		defer r.pim.mu.Unlock()
-		for _, i := range r.pim.ifaces {
-			for a := range i.nbrs {
-				out = append(out, coppPeer{addr: a, proto: 103})
+		add := func(p *PIM) {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			for _, i := range p.ifaces {
+				for a := range i.nbrs {
+					out = append(out, coppPeer{addr: a, proto: 103})
+				}
 			}
+		}
+		for _, p := range r.pims {
+			add(p)
 		}
 		return out
 	},
@@ -235,6 +239,23 @@ var coppPeerSources = []func(r *Router) []coppPeer{
 		for _, s := range m.status("") {
 			if a, err := netip.ParseAddr(s.MasterAddr); err == nil && s.State == "Backup" {
 				out = append(out, coppPeer{addr: a, proto: 112})
+			}
+		}
+		return out
+	},
+	func(r *Router) (out []coppPeer) {
+		h := r.haState()
+		h.mu.Lock()
+		m := h.hsrp
+		h.mu.Unlock()
+		for _, s := range m.status("") {
+			for _, p := range []*HSRPPeerStatus{s.Active, s.Standby} {
+				if p == nil || p.Local {
+					continue
+				}
+				if a, err := netip.ParseAddr(p.Address); err == nil {
+					out = append(out, coppPeer{addr: a, port: map[bool]uint16{true: hsrpPort6, false: hsrpPort}[a.Is6()]})
+				}
 			}
 		}
 		return out

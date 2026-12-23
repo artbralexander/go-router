@@ -650,3 +650,29 @@ func TestCoPPDocumentedPolicy(t *testing.T) {
 		t.Errorf("%v\n%s", err, script)
 	}
 }
+
+// The routing neighbors of every instance are kept out of the policy: OSPFv3's IPv4 address
+// family and multicast in VRFs run beside the default ones.
+func TestCoPPPeersOfEveryInstance(t *testing.T) {
+	o6 := func(addr string) *OSPF6 {
+		return &OSPF6{ifaces: []*ospf6Iface{{nbrs: map[uint32]*ospf6Nbr{1: {addr: netip.MustParseAddr(addr), state: nbrTwoWay}}}}}
+	}
+	pim := func(addr string) *PIM {
+		return &PIM{ifaces: []*pimIface{{nbrs: map[netip.Addr]*pimNbr{netip.MustParseAddr(addr): {}}}}}
+	}
+	r := &Router{st: newUnitState(), ospf6: o6("fe80::1"), ospf6v4: o6("fe80::2"),
+		vrfIGPs: map[string]*vrfIGP{"red": {ospf6: o6("fe80::3"), ospf6v4: o6("fe80::4")}},
+		pims:    pimRunning{"": pim("192.0.2.1"), "red": pim("192.0.2.2")}}
+	h := &hsrpRun{st: HSRPStatus{Active: &HSRPPeerStatus{Address: "192.0.2.3"}, Standby: &HSRPPeerStatus{Address: "192.0.2.9", Local: true}}}
+	h.cfg.Store(&hsrpSpec{})
+	h.m = &hsrpManager{groups: map[string]*hsrpRun{"a": h}}
+	r.haState().hsrp = h.m
+	saved := coppTCPSessions
+	t.Cleanup(func() { coppTCPSessions = saved })
+	coppTCPSessions = func() []coppTCP { return nil }
+	got, _ := r.coppElements(false)
+	want := []string{"cp_ip4 192.0.2.1 . 103", "cp_ip4 192.0.2.2 . 103", "cp_ip6 fe80::1 . 89", "cp_ip6 fe80::2 . 89", "cp_ip6 fe80::3 . 89", "cp_ip6 fe80::4 . 89", "cp_udp4 192.0.2.3 . 1985"}
+	if !slices.Equal(sortedKeys(got), want) {
+		t.Errorf("elements %q", sortedKeys(got))
+	}
+}

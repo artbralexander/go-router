@@ -93,6 +93,7 @@ type iosB struct {
 	// the *Explicit flags record a router block of a default instance (igp_vrf.go)
 	igpVRF                                    string
 	ospfExplicit, ospf6Explicit, isisExplicit bool
+	pimExplicit                               bool   // a global line of the default multicast instance (ios_pim.go)
 	mdnsList                                  string // current "mdns service-list"
 	vrfDefined                                map[string]bool
 
@@ -113,11 +114,13 @@ type iosB struct {
 	pki      iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
 	ipsec    iosIPsec     // IPsec: current crypto block (ios_ipsec.go)
 	addrList string       // firewall: current "address-list" (ios_addrlist.go)
+	roleView int          // current "parser view" (ios_roles.go)
 	eem      string       // monitoring: current event manager applet (ios_eem.go)
 	evpnES   int          // EVPN multihoming: current Ethernet segment (evpn_mh_config.go)
 	natRule  int          // NAT: current "nat source rule" (nat_rule.go)
 	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
 	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
+	v3       iosV3        // router ospfv3: current process and address family (ios_ospfv3.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -283,18 +286,10 @@ func (b *iosB) pimIf(ref string) *PIMIfaceConf {
 	return &p.Interfaces[len(p.Interfaces)-1]
 }
 
-func (b *iosB) pimRP(addr, group string) error {
-	p := b.pim()
-	for i := range p.RPs {
-		if p.RPs[i].Address == addr && p.RPs[i].Group == group {
-			return nil
-		}
-	}
-	p.RPs = append(p.RPs, PIMRPConf{Address: addr, Group: group})
-	return nil
-}
-
 func (b *iosB) ospf6() *OSPF6Config {
+	if b.v3.settings != nil { // router ospfv3 (ios_ospfv3.go)
+		return b.v3.settings
+	}
 	if b.igpVRF != "" {
 		return b.vrfOSPF6(b.igpVRF)
 	}
@@ -522,24 +517,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					}).key(2)))),
 		kw("ip", "Global IP configuration subcommands",
-			kw("multicast-routing", "Enable IP multicast forwarding").set(func(b *iosB, _ []string) error { b.pim(); return nil }),
-			kw("pim", "PIM global configuration subcommands",
-				kw("rp-address", "Configure static RP address for multicast groups",
-					param("A.B.C.D", "IP address of the RP",
-						kw("group-list", "Group range this RP serves", param("A.B.C.D/M", "Multicast group prefix").set(func(b *iosB, t []string) error {
-							return b.pimRP(t[3], t[5])
-						}).many())).set(func(b *iosB, t []string) error { return b.pimRP(t[3], "") }).many()),
-				kw("ssm", "Configure source-specific multicast",
-					kw("default", "Use 232.0.0.0/8").set(func(b *iosB, _ []string) error { b.pim().SSMRange = ""; return nil }),
-					kw("range", "Group range", param("A.B.C.D/M", "SSM group prefix").set(func(b *iosB, t []string) error {
-						b.pim().SSMRange = t[4]
-						return nil
-					}))),
-				kw("join-prune-interval", "PIM router join/prune interval",
-					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.pim().JoinPruneInterval = atoi(t[3]); return nil })),
-				kw("keep-alive-timer", "Keepalive timer for (S,G) state",
-					param("<31-65535>", "Seconds").set(func(b *iosB, t []string) error { b.pim().KeepaliveTime = atoi(t[3]); return nil })),
-			),
+			pimMulticastRouting(), pimGlobal(), // multicast (ios_pim.go)
 			kw("routing", "Enable IP forwarding").negatable().set(func(b *iosB, t []string) error {
 				v := t[0] != "no"
 				b.c.IPForwarding = &v
@@ -779,23 +757,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					return nil
 				}))),
 		kw("ip", "Interface Internet Protocol config commands",
-			kw("pim", "PIM interface commands",
-				kw("sparse-mode", "Enable PIM sparse mode on the interface").set(func(b *iosB, _ []string) error { b.pimIf(b.iface); return nil }),
-				kw("dr-priority", "Hello DR priority",
-					param("<0-4294967294>", "Priority").set(func(b *iosB, t []string) error {
-						v := atoi(t[3])
-						b.pimIf(b.iface).DRPriority = &v
-						return nil
-					})),
-				kw("query-interval", "PIM hello interval",
-					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.pimIf(b.iface).HelloInterval = atoi(t[3]); return nil })),
-			),
-			kw("igmp", "IGMP interface commands",
-				kw("version", "IGMP version",
-					param("<2-3>", "Version").set(func(b *iosB, t []string) error { b.pimIf(b.iface).IGMPVersion = atoi(t[3]); return nil })),
-				kw("query-interval", "IGMP host query interval",
-					param("<1-18000>", "Seconds").set(func(b *iosB, t []string) error { b.pimIf(b.iface).QueryInterval = atoi(t[3]); return nil })),
-			),
+			pimInterface(), igmpInterface(), // multicast (ios_pim.go)
 			kw("address", "Set the IP address of an interface",
 				param("A.B.C.D", "IP address",
 					param("A.B.C.D", "IP subnet mask", secondary()).set(ifAddr).key(2)),
@@ -894,15 +856,15 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("ospf", "OSPF interface commands",
 				param("<1-65535>", "Process ID",
 					kw("area", "Set the OSPF area ID",
-						param("A.B.C.D", "OSPF area ID in IP address format").set(func(b *iosB, t []string) error {
+						param("A.B.C.D", "OSPF area ID in IP address format", ospf6InstanceNode()).set(func(b *iosB, t []string) error {
 							b.ifaceArea6(t[4])
 							return nil
-						}),
-						param("<0-4294967295>", "OSPF area ID as a decimal value").set(func(b *iosB, t []string) error {
+						}).key(4),
+						param("<0-4294967295>", "OSPF area ID as a decimal value", ospf6InstanceNode()).set(func(b *iosB, t []string) error {
 							v, _ := strconv.ParseUint(t[4], 10, 32)
 							b.ifaceArea6(u32ToAddr(uint32(v)).String())
 							return nil
-						}),
+						}).key(4),
 					)),
 				kw("bfd", "Fast failure detection with BFD").set(func(b *iosB, _ []string) error { b.ospf6If(b.iface).BFD = true; return nil }),
 				kw("cost", "Interface cost",
@@ -1594,6 +1556,9 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("export", "VRF export",
 			kw("map", "Route-map based VRF export",
 				param("WORD", "Route-map name").set(vrfSet(func(v *VRFConfig, t []string) error { v.ExportMap = t[2]; return nil })))),
+		kw("snmp", "SNMP parameters of this VRF",
+			kw("context", "SNMP context that shows this VRF",
+				param("WORD", "Context name").set(vrfSet(func(v *VRFConfig, t []string) error { v.SNMPContext = t[2]; return nil })))),
 	)
 
 	// ---- router ospf
@@ -1900,6 +1865,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeIf].children = append(g[modeIf].children, l2Interface()...)
 	g[modeIf].children = append(g[modeIf].children, pppoeInterfaceGrammar()...)
 	g[modeVLAN] = l2VLANMode()
+	g[modeMST] = mstMode() // ios_stp.go
 	addWGMeshGrammar(g)
 	addVPPGrammar(g)
 	addL2VPNGrammar(g)
@@ -1934,6 +1900,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addOSPFKeyChainGrammar(g)                                              // ip ospf authentication key-chain (ospf_keychain.go)
 	addPKIGrammar(g)                                                       // PKI: crypto pki, ip http secure-trustpoint (ios_pki.go)
 	addIPsecGrammar(g)                                                     // IPsec: crypto ikev2, crypto ipsec (ios_ipsec.go)
+	addRoleGrammar(g)                                                      // parser views, privilege levels (ios_roles.go)
 	addPPPServerGrammar(g)                                                 // PPPoE server: username password, ip local pool (pppoe_server.go)
 
 	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
@@ -1953,6 +1920,8 @@ func buildIOSGrammar() map[string]*cliNode {
 	addLANGuardGrammar(g)    // layer 2: DHCP snooping, ARP inspection, IPv6 guards (ios_languard.go)
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
+	addOSPFv3Grammar(g)      // router ospfv3 and interface ospfv3, after every ipv6 router ospf command (ios_ospfv3.go)
+	addOSPFv3Redist(g)       // redistribute ospfv3 N, after every option of redistribute ospf6 (ospfv3_redist.go)
 	return g
 }
 
@@ -2190,6 +2159,7 @@ func iosToConfig(text string) (*Config, error) {
 			if n.mode == modeBGPAF || n.mode == modeBGPVRF {
 				b.bgpAF, b.bgpVRF = "", ""
 			}
+			b.leaveOSPFv3(n.mode) // ios_ospfv3.go
 		}
 		return nil
 	}
@@ -2200,7 +2170,14 @@ func iosToConfig(text string) (*Config, error) {
 		return nil, err
 	}
 	b.moveVRFIGPIfaces()  // IGP instances in VRFs (igp_vrf.go)
+	b.movePIMIfaces()     // multicast in VRFs (ios_pim.go)
 	markInactiveOSPF(b.c) // protocols area (ospf_network.go)
+	b.finishOSPFv3()      // ios_ospfv3.go
+	for _, r := range b.v3.redist {
+		if err := r.check(b.c); err != nil { // ospfv3_redist.go
+			return nil, err
+		}
+	}
 	return b.c, nil
 }
 
@@ -2249,6 +2226,7 @@ func (b *iosB) finish() error {
 		}
 		b.finishTemplates() // bgp_template.go
 	}
+	b.settleSTP() // ios_stp.go
 	if c.L2 != nil {
 		sort.SliceStable(c.L2.Ports, func(i, j int) bool { return ifaceLess(c.L2.Ports[i].Name, c.L2.Ports[j].Name) })
 	}
@@ -2332,6 +2310,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	if c.API != "" && c.API != defaultAPISocket {
 		w(0, "api socket %s", c.API)
 	}
+	renderRoles(w, c) // parser views, privilege levels, enable secrets (ios_roles.go)
 	if c.Web != nil {
 		w(0, "ip http server %s", c.Web.Listen)
 		if c.Web.TLS {
@@ -2342,6 +2321,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 		if c.Web.Password != "" && c.Web.Privilege != 0 { // system area: privilege levels
 			w(0, "username %s privilege %d secret %s", c.Web.Username, c.Web.Privilege, c.Web.Password)
+		} else if c.Web.Password != "" && c.Web.View != "" { // ios_roles.go
+			w(0, "username %s view %s secret %s", c.Web.Username, c.Web.View, c.Web.Password)
 		} else if c.Web.Password != "" {
 			w(0, "username %s secret %s", c.Web.Username, c.Web.Password)
 		}
@@ -2547,27 +2528,11 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderPBRInterface(c, add) // routing: ip policy route-map (ios_pbr.go)
 	// HA: vrrp and the further DHCP uplinks of multi-WAN (ios_vrrp.go, ios_mwan.go)
 	renderVRRPInterface(c, add)
+	renderHSRPInterface(c, add) // standby (ios_hsrp.go)
 	// monitoring: ip flow monitor (ios_flow.go)
 	renderFlowInterface(c, add)
 	renderWANExtra(c, add)
-	if pc := c.PIM; pc != nil {
-		for _, i := range pc.Interfaces {
-			ref := ifLabel(i.Name, i.Address)
-			add(ref, "ip pim sparse-mode")
-			if i.DRPriority != nil {
-				add(ref, fmt.Sprintf("ip pim dr-priority %d", *i.DRPriority))
-			}
-			if i.HelloInterval != 0 {
-				add(ref, fmt.Sprintf("ip pim query-interval %d", i.HelloInterval))
-			}
-			if i.IGMPVersion != 0 {
-				add(ref, fmt.Sprintf("ip igmp version %d", i.IGMPVersion))
-			}
-			if i.QueryInterval != 0 {
-				add(ref, fmt.Sprintf("ip igmp query-interval %d", i.QueryInterval))
-			}
-		}
-	}
+	renderPIMInterfaces(c, add) // multicast (ios_pim.go)
 	for _, in := range c.igpInstances() {
 		if o := in.OSPF; o != nil {
 			for _, i := range o.Interfaces {
@@ -2616,10 +2581,14 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 	}
 	for _, in := range c.igpInstances() {
-		if o := in.OSPF6; o != nil {
+		if o := in.OSPF6; o != nil && !o.v3 {
 			for _, i := range o.Interfaces {
 				if !i.Inactive { // settings only (ospf_network.go)
-					add(i.Name, "ipv6 ospf "+in.ospfProc(o.Process)+" area "+orStr(i.Area, o.Area))
+					l := "ipv6 ospf " + in.ospfProc(o.Process) + " area " + orStr(i.Area, o.Area)
+					if i.InstanceID != 0 {
+						l += fmt.Sprintf(" instance %d", i.InstanceID)
+					}
+					add(i.Name, l)
 				}
 				if i.Network != "" && i.Network != "broadcast" {
 					add(i.Name, "ipv6 ospf network "+i.Network)
@@ -2646,6 +2615,11 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 					add(i.Name, fmt.Sprintf("ipv6 ospf authentication key-id %d hash-algo %s key %s", a.KeyID, a.Algorithm, a.Key))
 				}
 			}
+		}
+	}
+	for _, i := range c.ospfv3Ifaces() { // ios_ospfv3.go
+		for _, l := range i.lines() {
+			add(i.Name, l)
 		}
 	}
 	for _, in := range c.igpInstances() {
@@ -3004,7 +2978,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		sep()
 	}
 	for _, in := range c.igpInstances() {
-		if o := in.OSPF6; o != nil {
+		if o := in.OSPF6; o != nil && !o.v3 {
 			w(0, "%s", in.routerLine("ipv6 router ospf"))
 			if o.RouterID != "" {
 				w(1, "router-id %s", o.RouterID)
@@ -3029,33 +3003,11 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			for _, r := range o.Redistribute {
 				w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
 			}
-			for _, a := range o.Areas {
-				if a.Type == "stub" || a.Type == "nssa" {
-					l := "area " + a.ID + " " + a.Type
-					if a.NoSummary {
-						l += " no-summary"
-					}
-					if a.DefaultOriginate {
-						l += " default-information-originate"
-					}
-					w(1, "%s", l)
-				}
-				if a.DefaultCost > 0 {
-					w(1, "area %s default-cost %d", a.ID, a.DefaultCost)
-				}
-				for _, r := range a.Ranges {
-					l := "area " + a.ID + " range " + r.Prefix
-					if r.NotAdvertise {
-						l += " not-advertise"
-					} else if r.Cost > 0 {
-						l += fmt.Sprintf(" cost %d", r.Cost)
-					}
-					w(1, "%s", l)
-				}
-			}
+			renderAreas6(w, o.Areas) // ios_ospfv3.go
 			sep()
 		}
 	}
+	renderOSPFv3(w, sep, c.OSPFv3) // ios_ospfv3.go
 	for _, in := range c.igpInstances() {
 		if o := in.OSPF; o != nil {
 			w(0, "%s", in.routerLine("router ospf"))
@@ -3116,24 +3068,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			sep()
 		}
 	}
-	if pc := c.PIM; pc != nil {
-		w(0, "ip multicast-routing")
-		for _, r := range pc.RPs {
-			if r.Group != "" {
-				w(0, "ip pim rp-address %s group-list %s", r.Address, r.Group)
-			} else {
-				w(0, "ip pim rp-address %s", r.Address)
-			}
-		}
-		if pc.SSMRange != "" {
-			w(0, "ip pim ssm range %s", pc.SSMRange)
-		}
-		if pc.JoinPruneInterval != 0 {
-			w(0, "ip pim join-prune-interval %d", pc.JoinPruneInterval)
-		}
-		if pc.KeepaliveTime != 0 {
-			w(0, "ip pim keep-alive-timer %d", pc.KeepaliveTime)
-		}
+	if renderPIMGlobal(c, func(f string, a ...any) { w(0, f, a...) }) { // multicast (ios_pim.go)
 		sep()
 	}
 	if bf := c.BFD; bf != nil {
@@ -3237,6 +3172,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderTracking(c, w, sep)
 	renderMWAN(c, w, sep) // multi-WAN (ios_mwan.go)
 	// HA: conntrack sync (ios_ha.go)
+	renderFHRP(c, w, sep) // fhrp version vrrp (fhrp.go)
 	renderRedundancy(c, w, sep)
 	renderTFTP(c, w, sep) // services: tftp-server (tftp.go)
 	// services: sysctl, ip forward-protocol (sysctl.go, udp_forward.go)
@@ -3389,6 +3325,9 @@ func renderVRFDefs(w func(depth int, f string, a ...any), sep func(), vrfs []VRF
 		}
 		if v.ExportMap != "" {
 			w(1, "export map %s", v.ExportMap)
+		}
+		if v.SNMPContext != "" {
+			w(1, "snmp context %s", v.SNMPContext)
 		}
 		renderVRFWG(w, v.WG)
 		sep()

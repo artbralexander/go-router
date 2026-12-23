@@ -30,6 +30,8 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show clock` | The system clock in the configured time zone; a leading `*` means not synchronised |
 | `show clock detail` | Also the time source: NTP, another NTP client, or none |
 | `show privilege` | `Current privilege level is N`: the level of this session, as the daemon sees it (local socket: the SSH user's level; 15 without one) |
+| `show parser view` | The [parser view](roles.md) of this session: `Current view is 'NAME'`, `root` without one |
+| `show parser view all` | Every view: superview or not, whether it has a secret, its users, its lines, and those that match no command of this release. Unrestricted sessions only |
 | `show ip vrf`, `show ip vrf detail` | The older IOS spelling of `show vrf` and `show vrf detail` |
 | `show vrf leaks`, `show vrf leaks WORD`, `show ip vrf leaks`, `show ip vrf leaks WORD` | Local route leaking between VRFs ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)): each direction (source, importing VRF, shared route targets, export and import map), then every leaked route of all importing VRFs or of VRF WORD: prefix, source VRF and protocol, next hop and interface in the source VRF, metric, tag, whether the importing VRF's BGP got it (`BGP yes`) and its AS path. `show ip route vrf X` marks leaked routes `V` with `(vrf SOURCE)` after the interface; `show bgp vrf X` writes their next hop as `NEXTHOP@SOURCE` and `show bgp vrf X PREFIX` says `Imported from vrf SOURCE` |
 | `show ntp associations` | NTP servers: state (`*` system peer, `+` candidate, `x` falseticker), ref ID, stratum, when, poll, reach, delay, offset, jitter |
@@ -90,6 +92,21 @@ from the `linux` shell:
 | `show vlan brief` | VTP all VLAN status in brief |
 | `show vlan id <1-4094>` | VLAN id |
 | `show spanning-tree` | Spanning tree topology |
+| `show spanning-tree vlan <1-4094>` | The spanning tree that carries a VLAN |
+| `show spanning-tree vlan <1-4094> detail` | The same with timers, designated bridges and BPDU counts |
+| `show spanning-tree mst` | MST instances, their regional roots and ports |
+| `show spanning-tree mst detail` | The same with designated bridges and BPDU counts |
+| `show spanning-tree mst <0-4094>` | One MST instance |
+| `show spanning-tree mst <0-4094> detail` | One MST instance in detail |
+| `show spanning-tree mst configuration` | Name, revision and VLAN mapping of the MST region |
+| `show spanning-tree mst configuration digest` | The same with the digest that neighbors compare |
+| `show spanning-tree interface WORD` | One port in every spanning tree |
+| `show spanning-tree interface WORD detail` | One port in every spanning tree, in detail |
+| `show spanning-tree detail` | Every tree with timers, topology changes, designated bridges and BPDU counts |
+| `show spanning-tree summary` | Spanning tree defaults, and ports per state |
+| `show spanning-tree inconsistentports` | Ports held back by loop guard, root guard or a VLAN mismatch |
+| `show spanning-tree blockedports` | Blocked ports per tree |
+| `show spanning-tree root` | Root bridge, cost and root port per tree |
 | `show mac address-table` | MAC forwarding table |
 | `show mac address-table vlan <1-4094>` | VLAN id |
 | `show mac address-table interface WORD` | Interface name |
@@ -103,6 +120,7 @@ from the `linux` shell:
 | `show port-security` | Ports with port security: maximum, current addresses, violations, action ([layer2.md](layer2.md#port-security)) |
 | `show port-security interface WORD` | One port: status (secure-up, secure-down, secure-shutdown), mode, maximum, addresses, last violating source, violation count |
 | `show port-security address` | The secure MAC addresses, configured or learned, per port |
+| `clear spanning-tree detected-protocols [interface WORD]` | Try the rapid protocol again on ports that fell back to 802.1D |
 | `clear port-security all\|dynamic [interface WORD]` | Forget learned secure addresses and bring err-disabled ports back up |
 | `show ip dhcp snooping` | DHCP snooping: VLANs, checks, ports with trust and rate limit ([lan-guard.md](lan-guard.md)) |
 | `show ip dhcp snooping binding` | Learned IPv4 bindings: address, MAC, lease, VLAN, port |
@@ -140,11 +158,21 @@ from the `linux` shell:
 | `show ip http server status` | Web UI: listen address, HTTPS, access classes, the VRFs it answers in |
 | `show ip ssh` | SSH server: state, port, listen addresses, the VRFs it answers in, authentication, users |
 | `show ip protocols` | IP routing protocol process parameters and statistics |
-| `show ip pim neighbor` | PIM neighbor information |
-| `show ip pim interface` | PIM interface information |
-| `show ip pim rp mapping` | Group-to-RP mappings |
-| `show ip mroute` | IP multicast routing table |
+| `show ip pim neighbor` | PIM neighbors with uptime, expiry, DR priority and which one is the DR. Every `show ip pim`, `show ip mroute` and `show ip igmp` command below also takes `vrf NAME` after its first word (`show ip pim vrf red neighbor`) |
+| `show ip pim neighbor WORD` | Neighbors on one interface |
+| `show ip pim interface` | PIM interfaces: neighbors, hello interval, DR, message counters, and configured interfaces that do not run, with the reason |
+| `show ip pim interface WORD` | One interface |
+| `show ip pim rp` | The RP of each active group |
+| `show ip pim rp mapping` | Every group range with its RPs: static, bootstrap and Auto-RP, with source, priority and expiry |
+| `show ip pim rp-hash A.B.C.D` | The RP this router uses for a group, and where it comes from |
+| `show ip pim bsr-router` | The bootstrap router, this router's candidate roles, message counters |
+| `show ip pim assert` | Assert winners and losers per interface, with the metric that won |
+| `show ip mroute` | IP multicast routing table, IOS layout: timers, flags, RPF neighbor, outgoing interfaces |
+| `show ip mroute A.B.C.D` | The entries of one group (or source) |
+| `show ip mroute A.B.C.D A.B.C.D` | One group and source, in either order |
+| `show ip mroute count` | Packets forwarded per source and group |
 | `show ip igmp groups` | IGMP group membership |
+| `show ip igmp groups detail` | With sources, blocked sources and timers |
 | `show ip igmp interface` | IGMP interface information |
 | `show ip arp` | IP ARP table of the default VRF: address, MAC, kernel state (`PERMANENT` for `arp` entries, `REACHABLE`, `STALE`, `FAILED`, ...) and interface. `show ip arp vrf NAME` for a VRF |
 | `show ip arp WORD` | Only this interface |
@@ -202,6 +230,13 @@ See [policy-routing.md](policy-routing.md).
 |---|---|
 | `show ip sla statistics` | Every `ip sla` operation: latest round trip and return code, successes, failures, state, time to live |
 | `show ip sla statistics <1-2147483647>` | One operation |
+| `show ip sla statistics details`, `show ip sla statistics <1-2147483647> details` | The same with every jitter value of the last operation |
+| `show ip sla statistics aggregated`, `show ip sla statistics aggregated <1-2147483647>` | Statistics by hour: successes, failures by kind, round trip time, jitter and loss |
+| `show ip sla history`, `show ip sla history <1-2147483647>` | Kept results of the operations with `history lives-kept` |
+| `show ip sla configuration`, `show ip sla configuration <1-2147483647>` | Settings of the operations, defaults included |
+| `show ip sla reaction-configuration`, `show ip sla reaction-configuration <1-2147483647>` | Reactions: thresholds, type, action, last value, state, how often they occurred |
+| `show ip sla reaction-trigger`, `show ip sla reaction-trigger <1-2147483647>` | Which operation starts which, and the state of the started one |
+| `show ip sla responder` | The IP SLA responder: where it listens, control messages, refusals, permanent ports, current senders |
 | `show ip sla summary` | One line per operation: type, target, VRF, RTT, return code, state |
 | `show track` | Every track object: what it watches, its state, changes and last change, delays and a pending delayed change, the operation's latest result, and the clients ("Tracked by") |
 | `show track <1-1000>` | One track object |
@@ -211,9 +246,9 @@ See [policy-routing.md](policy-routing.md).
 | `show ip policy` | Interfaces with `ip policy route-map` (and `local`), then per route-map entry and VRF: the action, its state (active, or why the packets are routed normally) and the packets and bytes it matched |
 | `show ipv6 policy` | The same for `ipv6 policy route-map` |
 
-## Multi-WAN and VRRP
+## Multi-WAN, VRRP and HSRP
 
-See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
+See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 
 | Command | Shows |
 |---|---|
@@ -225,6 +260,11 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show vrrp interface WORD` | The groups of one interface, in detail |
 | `show vrrp interface WORD brief` | The same, one line per group |
 | `show vrrp vrf NAME [brief\|detail]` | The groups in a VRF |
+| `show standby`, `show standby all` | Every HSRP group in detail ([hsrp.md](hsrp.md)) |
+| `show standby brief` | One line per HSRP group: interface, group, priority, preemption (`P`), state, active and standby router, virtual address |
+| `show standby WORD`, `show standby WORD brief` | The HSRP groups of one interface |
+| `show standby WORD <0-4095>`, `show standby WORD <0-4095> brief` | One HSRP group |
+| `show standby vrf NAME [brief]` | The HSRP groups in a VRF |
 | `show redundancy` | HA summary ([ha.md](ha.md)): per VRRP group state, since when, sync group and flags (split brain); sync groups as a whole; VRRP delays; conntrack sync role, peer, cache and last commit; the last 32 state changes; `GET /api/redundancy` |
 | `show redundancy config-sync` | Configuration synchronisation ([ha.md](ha.md#configuration-synchronisation)): state and reason, source, link, peer and its version, last sync, each section (synchronised or why not, state, saved on both), last events; `GET /api/redundancy/config-sync` |
 | `show redundancy config-sync diff` | What differs between the routers in the synchronised sections: `-` only here, `+` only on the peer; `GET /api/redundancy/config-sync/diff` |
@@ -535,13 +575,33 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ipv6 ospf route` | OSPFv3 routing table |
 | `show ip ospf vrf WORD` | The OSPF instance of a VRF; everything that follows `show ip ospf` above can follow (`% ospf not configured in vrf WORD` without one) |
 | `show ipv6 ospf vrf WORD` | The OSPFv3 instance of a VRF, with the subcommands of `show ipv6 ospf` |
+| `show ip ospf sham-links`, `show ipv6 ospf sham-links` | After `vrf WORD`: each sham link with its area, endpoints, cost, timers, neighbor and its state, how often it changed, why it is down; then how many prefixes are reached over sham links and which of them have no VPN route to forward them (`/api/ospf` and `/api/ospf6` fields `sham_links` and `sham_routes`) |
 | `clear ip ospf [vrf WORD] process` | Starts the OSPF process over: it withdraws its LSAs, drops every neighbor and its database, and the adjacencies form again. OSPF routes are gone meanwhile |
 | `clear ip ospf [vrf WORD] neighbor [A.B.C.D]` | Drops all neighbors, or one (router ID or address); the adjacency forms again from the next hello |
+| `show ospfv3` | Every OSPFv3 instance of the default table, IPv4 and IPv6 ([address families](routing.md#ospfv3-address-families)), those of `ipv6 router ospf` included |
+| `show ospfv3 neighbor` | Neighbors, one table per instance under `OSPFv3 1 address-family ipv4 (router-id A.B.C.D)` |
+| `show ospfv3 neighbor WORD` | Those on an interface |
+| `show ospfv3 neighbor detail` | With area, link-local address and the next hop of the routes through each |
+| `show ospfv3 neighbor WORD detail` | The same on an interface |
+| `show ospfv3 interface` | Interfaces: link-local address, area, process and instance ID, network type, cost, state, DR, timers |
+| `show ospfv3 interface WORD` | One interface |
+| `show ospfv3 interface brief` | One line per interface, `Nbrs F/C`: full and all neighbors |
+| `show ospfv3 database` | Database summary by LSA type and area; IPv4 prefixes in an IPv4 instance |
+| `show ip route ospfv3` | The IPv4 routes of OSPFv3 |
+
+`show ospfv3` narrows with `[N] [ipv4\|ipv6] [vrf NAME\|*]` before the subcommand, as on
+IOS: `show ospfv3 1 ipv4 vrf * neighbor`. `clear ospfv3 [N] [ipv4\|ipv6] [vrf NAME\|*]
+process\|force-spf\|redistribution` starts the instances over (every adjacency forms
+again), runs SPF now, or reads the redistributed routes again (`POST
+/api/ospfv3/clear?what=WORD`, with `process`, `af` and `vrf`).
 
 `show ip ospf` and `show ipv6 ospf` add `Originating a default route` while
 `default-information originate` advertises one, and both add `Originating
 router-LSAs with maximum metric` while `max-metric router-lsa` is in effect. The JSON of
 `GET /api/ospf` and `GET /api/ospf6` has `default_originate` and `max_metric`.
+
+In a VRF with a domain ID, domain tag or sham link both print `Connected to MPLS VPN
+Superbackbone`, the domain IDs, the tag and the number of VPN routes advertised as inter-area.
 
 Both also print the SPF schedule: with `timers throttle spf` the initial delay, hold and
 maximum wait (`Initial SPF schedule delay 50 msecs`, ...) and `Current SPF hold time` while
@@ -823,6 +883,11 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 | `show sysctl` | Configured kernel parameters: configured value, the kernel's current value, the original value removal restores, errors ([system.md](system.md#kernel-parameters-sysctl)); `GET /api/system/sysctl` |
 | `show tftp-server` | TFTP server: listening address, the VRFs it answers in, files with alias and access list, requests, transfers served, denied, not found, failed, bytes sent |
 | `show snmp` | Agent state, the VRFs it answers in, packet and USM counters, notification receivers (traps or informs), traps sent and failed, informs sent, acknowledged, failed, retried, dropped and pending, last error |
+| `show snmp view` | SNMP views: subtree as configured, included or excluded, in numbers; views that are used but not configured |
+| `show snmp group` | SNMPv3 groups: level, context (`*`: a prefix), read, write and notify view, access lists |
+| `show snmp community` | Communities: `ro` or `rw`, view, context, access lists. Below privilege 15 the strings are hidden |
+| `show snmp user` | SNMPv3 users: group, authentication and privacy protocol |
+| `show snmp context` | SNMP contexts and the VRF each one shows |
 | `show snmp engineID` | Engine ID, boots and engine time (configure SNMPv3 trap receivers with it) |
 | `show flow monitor` | Every flow monitor: record, template ID, exporters, interfaces, records exported; connections followed and whether conntrack accounting is on |
 | `show flow monitor cache` | The same with up to 200 followed connections (tuples, interfaces, bytes, packets, age) |
@@ -988,6 +1053,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/l2/clear-mac` | POST, `?vlan=N` or `?interface=IF`: flush learned MAC entries (`clear mac address-table dynamic`) |
 | `/api/neighbors/clear` | `POST ?family=ipv4\|ipv6[&interface=IF][&vrf=NAME]`: flush the dynamic entries |
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
+| `/api/spanning-tree` | Spanning trees in every mode: `mode`, `region` (MST) and per instance root, bridge, timers and ports with role, state, cost, inconsistency and BPDU counts |
+| `/api/spanning-tree/detect-protocols` | `POST [?interface=IF]`: `clear spanning-tree detected-protocols` (local socket only) |
 | `/api/lldp` | LLDP neighbors |
 | `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
 | `/api/lan-guard` | DHCP snooping, ARP inspection, source guard and IPv6 guards: `ports` (guards, `active`, `monitor`, `counters` by reason), `bindings`, `violations`, `config`, `error`; POST `/api/lan-guard/clear?what=bindings\|counters[&family=4\|6][&address=A][&interface=IF]` (local socket only) is the clear commands |
@@ -1019,10 +1086,16 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ospf/database` | LSAs with their contents: `?type=router` (the keywords of `show ip ospf database`), `&id=`, `&adv=`, `&self=1`, `&vrf=` |
 | `/api/ospf/border-routers` | Routes to border routers, `?vrf=` |
 | `/api/ospf/clear` | `POST ?what=process` or `?what=neighbor[&neighbor=A.B.C.D]`, `&vrf=`: `clear ip ospf` |
-| `/api/ospf6` | OSPFv3 state; `?vrf=NAME` as for `/api/ospf` |
+| `/api/ospf6` | OSPFv3 state, IPv6 family; `?vrf=NAME` as for `/api/ospf` |
+| `/api/ospfv3` | A list of OSPFv3 instances, each as `/api/ospf6` with `vrf`, `process` and `address_family`: `?process=N`, `?af=ipv4\|ipv6`, `?vrf=NAME` (`*` for all; default the default table). 404 when none matches |
+| `/api/ospfv3/clear` | `POST` with `?what=process\|force-spf\|redistribution` and the same filters: `clear ospfv3` |
 | `/api/isis` | IS-IS adjacencies, database, topology; `?vrf=NAME` as for `/api/ospf` |
 | `/api/bfd` | BFD sessions and counters |
-| `/api/ip-sla` | `ip sla` operations: type, target, VRF, state (`pending`, `active`, `finished`), latest RTT, return code and error, successes, failures, `life_left` (-1 forever) |
+| `/api/ip-sla` | `ip sla` operations: type, target, VRF, state (`pending`, `active`, `finished`), latest RTT, return code and error, successes, failures, `life_left` (-1 forever), and of the last operation `latest` (jitter, loss, one-way delay, MOS) and `path` |
+| `/api/ip-sla/aggregated` | `show ip sla statistics aggregated`: per operation its `hours` |
+| `/api/ip-sla/history` | `show ip sla history`: per operation the kept `entries` |
+| `/api/ip-sla/reactions` | `show ip sla reaction-configuration` |
+| `/api/ip-sla/responder` | `show ip sla responder` |
 | `/api/static` | Static route lines of a table (`?vrf=NAME`): each `line` as configured, `active`, and `down`, the reason it is not used |
 | `/api/pbr` | Policy routing: `bindings` (interface, VRF, family, route-map) and `clauses` per route-map entry, family and VRF (`set`, `state`, `next_hop`, `interface`, `table`, `mark`, `packets`, `bytes`), `rule_priority`, `error` |
 | `/api/vrf-leak` | Local route leaking between VRFs: per direction `from`, `to`, `route_targets`, `export_map`, `import_map`, and `routes`, the number of leaked routes in the importing VRF ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)) |
@@ -1037,7 +1110,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `POST /api/evpn/duplicates/clear?vni=N[&address=A]` | Lets duplicate addresses move again (`vni=0`: every VNI) |
 | `/api/evpn/es` | EVPN Ethernet segments, elections and next hop groups |
 | `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
-| `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |
+| `/api/pim` | PIM neighbors, RPs, bootstrap router, asserts, IGMP groups and multicast routes; `?vrf=NAME` for a VRF's instance (404 when PIM is off there) |
+| `/api/pim/rp-hash` | `?group=G[&vrf=NAME]`: the RP used for a group and its source (`static`, `auto-rp`, `bootstrap`) |
 | `/api/dhcp/leases` | DHCPv4 leases (404 without a DHCP server). The DNS service reads the active ones with a host name |
 | `/api/dhcp/pools` | DHCPv4 pools and their utilisation |
 | `/api/dhcp/conflicts` | Declined (quarantined) addresses |
@@ -1075,6 +1149,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dns/dnssec/test` | `GET ?name=N&type=T&vrf=V`: validate a name from scratch and return `state`, `reason`, `ede`, `rcode`, `answer` and `trace`. Local socket only (it sends queries upstream); 400 when validation is off |
 | `/api/ra` | Router advertisement status, or 404 when unconfigured; `managed` and `other` are the M and O flags |
 | `/api/firewall` | Firewall, NAT and port-forward state |
+| `/api/hsrp` | HSRP groups (`?vrf=NAME`): `interface`, `id`, `family`, `vrf`, `version`, `state` (Init, Learn, Listen, Speak, Standby, Active), `reason`, `address`, `learned`, `secondary`, `priority`, `effective_priority`, `preempt` and its delays, `hello_ms`, `hold_ms`, `authentication` (the kind, never the key), `active` and `standby` (`address`, `priority`, `expires_ms`, `local`), `mac`, `virtual_mac`, `name`, `follow`, `tracks`, `state_changes`, `active_transitions`, `last_change`, `messages_sent`, `messages_received`, `bad_authentication`, `split_brain` |
 | `/api/redundancy` | HA summary: `vrrp` (as `/api/vrrp`), `sync_groups` (`name`, `state`, `members`), `conntrack_sync` (as below), `vrrp_delays`, `boot_time`, `transitions` (`time`, `interface`, `id`, `family`, `vrf`, `from`, `to`, `reason`) |
 | `/api/redundancy/config-sync` | Configuration synchronisation: `state` (`in-sync`, `pending`, `held`, `waiting`, `conflict`, `refused`, `manual`, `peer-down`, `incomplete`), `detail`, `interface`, `vrf`, `peer`, `port`, `source`, `is_source`, `peer_up`, `peer_host`, `peer_version`, `peer_error`, `last_sync`, `sections[]` (`name`, `synchronised`, `why`, `status`, `saved`, `peer_saved`, `items`), `auth_failures`, `events[]`; 404 when unconfigured |
 | `/api/redundancy/config-sync/diff` | `GET ?section=NAME`: `diff`, the differing lines, secrets hidden (asks the peer) |
@@ -1139,6 +1214,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ip/forward-protocol` | UDP broadcast forwarding: ports, interfaces with helpers, counters (`show ip forward-protocol`) |
 | `/api/system/sysctl` | Configured kernel parameters with current and original values (`show sysctl`) |
 | `/api/tftp-server` | TFTP server files, listening address or start error, and counters (`show tftp-server`) |
+| `/api/snmp/access` | Views, groups, communities, users and contexts (`show snmp view`, `group`, `community`, `user`, `context`), and `missing_views` |
 | `/api/snmp` | SNMP agent status and counters (`show snmp`), with `informs` (`sent`, `acknowledged`, `failed`, `retries`, `dropped`, `pending`) once one was sent; 404 when no community or user is configured |
 | `/api/sflow` | `show sflow`: `running`, `collector`, `vrf`, `port`, `agent_ip`, `sampling_rate`, `poll_interval`, `max_header`, `datagrams`, `flow_samples`, `counter_samples`, `send_errors`, `error`, `data_sources` (`interface`, `ifindex`, `samples`, `error`) |
 | `/api/call-home` | `show call-home`: settings, `profiles` (with `problems`), `receivers` (counters, `queued`, `last_error`, `next_try`), `active` alerts; `configured` false without `call-home` |
@@ -1154,6 +1230,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/system/resources` | `?top=N`: uptime, load, CPU, the N busiest processes, memory, file systems, sensors, platform |
 | `/api/aaa/session` | POST, local socket only: the CLI registers its session (exec authorization and accounting); answers its ID, line, privilege. `/api/aaa/session/stop` ends it |
 | `/api/aaa/command` | POST `{"line","mode","seq"}`, local socket only: command authorization and accounting of one CLI line; `{"permitted":bool}` |
+| `/api/cli/open` | POST, local socket only: opens the CLI session of a restricted user inside the daemon; `/api/cli/line` (POST `{"id","line"}`) runs one line and streams its output, `/api/cli/interrupt`, `/api/cli/help` and `/api/cli/complete` are Ctrl-C, `?` and Tab. A session answers only the user and process that opened it ([roles.md](roles.md#how-it-works)) |
+| `/api/cli/run` | POST `{"lines":[...]}`: runs CLI lines with the caller's view and level; `{"output","failed"}` ([roles.md](roles.md#automation-and-the-web-ui)) |
+| `/api/roles` | `show parser view all`: `views`, `privileges` and the levels with an enable secret (never the secrets); privilege 15 |
 | `/api/aaa/sessions` | Management sessions (`show users`) |
 | `/api/aaa/clear` | POST `?line=vty+N` or `?user=NAME`: end sessions (`clear line`, `clear users`) |
 | `/api/aaa/servers` | RADIUS and TACACS+ server counters (`show aaa servers`) |

@@ -262,9 +262,9 @@ func writeIPProtocols(c *cliCtx, cfg *Config) error {
 				fmt.Fprintf(out, "  Redistributing: %s\n", strings.Join(o.Redistribute, ", "))
 			}
 		}
-		if o := in.OSPF6; o != nil {
+		for _, o := range in.ospf6s() {
 			any = true
-			fmt.Fprintf(out, "Routing Protocol is \"ospfv3 %s\"%s\n  Router ID %s\n", in.ospfProc(o.Process), vrfNote(in.VRF), orStr(o.RouterID, cfg.RouterID))
+			fmt.Fprintf(out, "Routing Protocol is \"ospfv3 %s\"%s\n  Address family %s unicast\n  Router ID %s\n", ospf6Proc(o), vrfNote(in.VRF), familyWord(o.v4), orStr(o.RouterID, cfg.RouterID))
 			var ifs []string
 			for _, i := range o.Interfaces {
 				ifs = append(ifs, i.Name)
@@ -282,9 +282,10 @@ func writeIPProtocols(c *cliCtx, cfg *Config) error {
 			}
 		}
 	}
-	if p := cfg.PIM; p != nil {
+	for _, in := range cfg.pimInstances() {
+		p := in.C
 		any = true
-		fmt.Fprintf(out, "Routing Protocol is \"pim sparse-mode\"\n  Interfaces: %d, static RPs: %d\n", len(p.Interfaces), len(p.RPs))
+		fmt.Fprintf(out, "Routing Protocol is \"pim sparse-mode\"%s\n  Interfaces: %d, static RPs: %d\n", vrfNote(in.VRF), len(p.Interfaces), len(p.RPs))
 	}
 	if n := len(cfg.StaticRoutes); n > 0 {
 		any = true
@@ -380,11 +381,7 @@ func (c *cliCtx) showTechSupport() error {
 // ---------------------------------------------------------------- nodes
 
 func ciscoTop() []*cliNode {
-	nop := func(*cliCtx, []string) error { return nil }
-	return []*cliNode{
-		kw("enable", "Turn on privileged commands").do(nop),
-		kw("disable", "Turn off privileged commands").do(nop),
-	}
+	return enableNodes() // cli_roles.go
 }
 
 var _ = time.Second
