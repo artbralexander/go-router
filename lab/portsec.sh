@@ -115,6 +115,7 @@ ip -n h1 link set eth0 up
 ip -n h1 link set eth0 address 02:00:00:00:01:03
 ip neigh flush dev vlan10
 wait_for 10 "a new address is learned after the link returns" pingr h1
+cli_addr() { bgprouter cli -c "show port-security address"; }; cli_addr | sed "s/^/    /" # which addresses hold the places
 
 echo "== live change and removal =="
 conf "interface p1" "switchport port-security maximum 3"

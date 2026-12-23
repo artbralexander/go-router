@@ -587,6 +587,12 @@ A port that port security shut down now also comes back with `shutdown` followed
 `clear port-security` did that. `show interfaces status err-disabled` lists such ports with
 those of storm control and UDLD. The configuration of port security is the same.
 
+### Commands on VPP ports with a name of their own
+
+`configure terminal` took a port of `dataplane vpp` that is not named like a physical one
+(`port wan ...`) for a virtual interface, and refused `switchport`, `lldp` and other
+commands of real ports there. It accepts them now, as it did on a port named `eth1`.
+
 ### LLDP settings of a port
 
 `no lldp transmit` and `no lldp receive`, the hostname and descriptions now take effect while

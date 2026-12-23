@@ -91,12 +91,23 @@ func (s *cfgSession) interfaceKind(block *cfgLine) string {
 		return "Ethernet tunnel"
 	case tunnelNameRE.MatchString(name) || has("tunnel "):
 		return "tunnel"
-	case ethNameRE.MatchString(name) || port != nil && port.Physical:
+	case ethNameRE.MatchString(name) || port != nil && port.Physical || s.vppPort(name):
 		return "physical"
 	case port != nil:
 		return "virtual"
 	}
 	return ""
+}
+
+// vppPort reports whether "dataplane vpp" defines the port: Linux only has a mirror of
+// it, a virtual device, but it is a real port whatever its name.
+func (s *cfgSession) vppPort(name string) bool {
+	return slices.ContainsFunc(s.tree, func(l *cfgLine) bool {
+		return l.text == "dataplane vpp" && slices.ContainsFunc(l.children, func(p *cfgLine) bool {
+			f := strings.Fields(p.text)
+			return len(f) > 2 && f[0] == "port" && linuxName(f[1]) == name
+		})
+	})
 }
 
 // notInFamily lists what "address-family ..." (the line that entered the mode) refuses.

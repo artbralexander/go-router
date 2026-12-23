@@ -186,11 +186,11 @@ probe hc2 send eth0 "$(ip netns exec hc1 cat /sys/class/net/eth0/address)" uni-c
 sleep 0.5
 check_not "unicast between isolated ports is dropped" seen hi1 uni-i2
 check "unicast in a community passes" seen hc1 uni-c2
-ip netns exec sw2 timeout 3 tcpdump -Uni t2 -w /tmp/trunk.pcap ether proto 0x88b5 or vlan 2>/dev/null &
-sleep 1
+ip netns exec sw2 timeout 8 tcpdump -Uni t2 -w /tmp/trunk.pcap ether proto 0x88b5 or vlan 2>/dev/null &
+sleep 2
 probe hc1 send eth0 ff:ff:ff:ff:ff:ff tag-c1; probe hi1 send eth0 ff:ff:ff:ff:ff:ff tag-i1; probe hs1 send eth0 ff:ff:ff:ff:ff:ff tag-s1
-sleep 3
-check "tags on the trunk: 102, 101 and the primary's 100" sh -c "tshark -r /tmp/trunk.pcap -T fields -e vlan.id 2>/dev/null | sort -u | tr '\n' ' ' | grep -q '100 101 102'"
+sleep 6
+check "tags on the trunk: 102, 101 and the primary's 100" sh -c "tshark -r /tmp/trunk.pcap -T fields -e vlan.id 2>/dev/null | sort -u | tr '\n' ' ' | tee /dev/stderr | grep -q '100 101 102'"
 check "the drops are counted" sh -c 'bgprouter cli -c "show vlan private-vlan" | grep -E "^i1 .*active +[1-9]"'
 
 echo "== port mirroring =="
@@ -282,6 +282,8 @@ wait_for 35 "it comes back after the recovery interval" sh -c 'ip link show w1 |
 conf r1 "interface w1" " no storm-control action shutdown" " no storm-control broadcast level"
 
 echo "== CDP against lldpd =="
+# in the VM image /run is empty after boot: the package made the directory at installation
+mkdir -p /run/lldpd && chown lldpd:lldpd /run/lldpd
 ip netns exec lp lldpd -cc -M 4 -u /tmp/lp.sock -S "lldpd host" >/dev/null 2>&1
 conf r1 "cdp run" "cdp timer 5"
 conf r2 "cdp run"

@@ -324,6 +324,7 @@ check "back in VPP, SSH through VRF mgmt still works" ssho mgr 10.9.0.2 10.9.0.1
 check "back in VPP, host6 reaches its gateway in VRF red" nsx host6 ping -c 1 -W 2 192.168.60.1
 
 echo "== Port mirroring, storm control and CDP (live): their ports to the kernel and back =="
+cfg "interface vpp6" "no ip address" >/dev/null # a mirror destination has no address
 out=$(cfg "monitor session 1 source interface vpp4" "monitor session 1 destination interface vpp6" "cdp run" "interface vpp2" "storm-control broadcast level pps 1000" "interface vpp3" "cdp enable")
 check "a mirror session, storm control and cdp enable added live" applied "$out"
 wait_for 30 "show dataplane names the mirrored port" bash -c 'mode vpp4 | grep -q "kernel (port mirroring source"'
@@ -333,10 +334,11 @@ check "... and the one with cdp enable" bash -c 'mode vpp3 | grep -q "kernel (CD
 check "cdp run alone leaves vpp1 in VPP" vppmode vpp1
 wait_for 20 "traffic of the mirrored port goes on" nsx srv ping -c 3 -W 2 203.0.113.1
 check "its frames are copied" bash -c 'cli "show monitor session 1 detail" | grep -Eq "Copies to vpp6 *: *[1-9][0-9]* frames, [0-9]+ bytes, 0 failed"'
-out=$(cfg "no monitor session 1" "no cdp run" "interface vpp2" "no storm-control broadcast level" "interface vpp3" "no cdp enable")
+out=$(cfg "no monitor session 1" "no cdp run" "interface vpp2" "no storm-control broadcast level" "interface vpp3" "no cdp enable" "interface vpp6" "ip address 192.168.60.1/24")
 check "removed again" applied "$out"
 for p in vpp2 vpp4 vpp6; do wait_for 30 "$p back in VPP" vppmode $p; done
 wait_for 20 "and it forwards" nsx srv ping -c 3 -W 2 203.0.113.1
+wait_for 20 "also the port that was the destination" nsx host6 ping -c 1 -W 2 192.168.60.1
 
 echo "== Multi-WAN stays refused on VPP =="
 out=$(cfg "wan uplink A" "interface vpp2" "ip next-hop 203.0.113.1")
