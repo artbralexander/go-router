@@ -313,6 +313,9 @@ func (d *dot1xRuntime) configure(c *Config) error {
 			p.link = d.be.Link(p.name)
 		}
 		d.restore()
+		for _, p := range d.ports {
+			d.probe(p)
+		}
 		d.be.Sweep(func() map[string]bool {
 			keep := map[string]bool{}
 			for n := range d.ports {
@@ -370,9 +373,6 @@ func (d *dot1xRuntime) drop(p *dot1xPortRT) {
 	}
 	if d.be != nil {
 		d.be.Detach(p.name)
-		if p.idx != 0 {
-			_ = d.be.Del(dmPort, dot1xPortKey(p.idx))
-		}
 	}
 	p.attached = false
 	if p.down {
@@ -382,6 +382,9 @@ func (d *dot1xRuntime) drop(p *dot1xPortRT) {
 		}
 	}
 	d.recover(p)
+	if d.be != nil && p.idx != 0 {
+		_ = d.be.Del(dmPort, dot1xPortKey(p.idx))
+	}
 	delete(d.ports, p.name)
 }
 
@@ -481,15 +484,20 @@ func (d *dot1xRuntime) sync(full bool) error {
 				d.end(s, radTermLostCarrier)
 			}
 			p.probing, p.silent = false, false
-			if l.Up && slices.Contains(p.conf.methods(d.system), dot1xMethod) && p.conf.Control == dot1xAuto {
-				p.probing, p.probes, p.probeAt = true, 0, d.now()
-			}
+			d.probe(p)
 		}
 	}
 	if changed {
 		d.publish()
 	}
 	return errors.Join(errs...)
+}
+
+// probe asks who is there when a port has no host yet.
+func (d *dot1xRuntime) probe(p *dot1xPortRT) {
+	if p.link.Up && len(p.hosts) == 0 && p.errdis.IsZero() && p.conf.Control == dot1xAuto && slices.Contains(p.conf.methods(d.system), dot1xMethod) {
+		p.probing, p.probes, p.probeAt = true, 0, d.now()
+	}
 }
 
 // tick runs twice a second.
@@ -817,9 +825,7 @@ func (d *dot1xRuntime) clear(iface, mac string, reauth bool) (int, error) {
 		}
 		if mac == "" && !reauth && p.link.Up && len(p.hosts) == 0 && p.conf.Control == dot1xAuto {
 			p.viols, p.violator, p.silent = 0, "", false
-			if slices.Contains(p.conf.methods(d.system), dot1xMethod) {
-				p.probing, p.probes, p.probeAt = true, 0, d.now()
-			}
+			d.probe(p)
 		}
 	}
 	if n == 0 && mac != "" {

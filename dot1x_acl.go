@@ -70,7 +70,10 @@ func dot1xInlineACL(g dot1xGrant) (_ *FirewallConfig, err error) {
 			b.WriteString(" " + strings.Join(w, " ") + "\n")
 		}
 	}
-	c, err := parseIOS(b.String())
+	c, err := iosToConfig(b.String())
+	if err == nil {
+		err = bindObjectGroups(c)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("inacl: %w", err)
 	}

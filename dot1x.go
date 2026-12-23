@@ -747,7 +747,7 @@ func (d *dot1xRuntime) authorize(s *dot1xSession, g dot1xGrant, special string) 
 	if err := d.syncACLs(); err != nil {
 		return undo("access list: " + err.Error())
 	}
-	if domain == dot1xData {
+	if domain == dot1xData || p.others(s, dot1xData) == 0 { // it may have been the data host until now
 		if err := d.moveVLAN(p, vlan); err != nil {
 			return undo(err.Error())
 		}
