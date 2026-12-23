@@ -185,7 +185,7 @@ ip dns blocklist BL1
  authentication bearer listsecret5
 `
 
-var secretValues = []string{"l2tppass1", "l2tpdigest1", "l2tpdigest2", "1234567801 1234567802", "1234567803", "webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "v3general", "v3family", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1",
+var secretValues = []string{"webpass1", "l2tppass1", "l2tpdigest1", "l2tpdigest2", "1234567801 1234567802", "1234567803", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "v3general", "v3family", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1",
 	"ipsecpsk-one", "ipsecpsk-two", "abcdef0123456789",
 	"listsecret1", "listsecret2", "listsecret3 more", "listsecret4", "listsecret5", "ZWFic2VjcmV0ZWFic2VjcmV0",
 	"mailsecret1", "hooksecret1", "hdrsecret1", "toksecret1"}

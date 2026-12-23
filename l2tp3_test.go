@@ -176,9 +176,12 @@ func TestL2TP3Session(t *testing.T) {
 func TestL2TP3HidesOnTheWire(t *testing.T) {
 	k := L2TPClassConfig{Name: "K", Password: "hidepw", Digests: []L2TPDigest{{Secret: "digestpw"}}, Hidden: true, CookieSize: 8}
 	f := func(w *l2tpWant) { w.Class = k }
-	n, a, b := l2tpPair(t, 1, f, f)
+	n := newL2TPNet(t, 1)
+	a, b := n.add(l2tpA), n.add(l2tpB)
 	var wire strings.Builder
 	n.seen = func(_, _ netip.Addr, p []byte) { wire.Write(p) }
+	a.set(l2tpTestWant(l2tpA, l2tpB, 100, f))
+	b.set(l2tpTestWant(l2tpB, l2tpA, 100, f))
 	n.until("up", 15*time.Second, func() bool { return a.up("vc100") && b.up("vc100") })
 	for _, x := range []*l2tpEnd{a, b} {
 		st := x.e.States()["vc100"]
@@ -466,7 +469,8 @@ func TestL2TP3Capture(t *testing.T) {
 		w.Class = L2TPClassConfig{Name: "K", Digests: []L2TPDigest{{Secret: "labdigest", Hash: hash}}, CookieSize: 8, Hello: 10}
 		w.SeqRx = true
 	}
-	n, a, b := l2tpPair(t, 1, f, f)
+	n := newL2TPNet(t, 1)
+	a, b := n.add(l2tpA), n.add(l2tpB)
 	pcap := binary.LittleEndian.AppendUint32(nil, 0xa1b2c3d4)
 	pcap = append(pcap, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 101, 0, 0, 0) // raw IP
 	types := map[uint16]bool{}
@@ -486,6 +490,8 @@ func TestL2TP3Capture(t *testing.T) {
 		pcap = binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(pcap, uint32(len(ip))), uint32(len(ip)))
 		pcap = append(pcap, ip...)
 	}
+	a.set(l2tpTestWant(l2tpA, l2tpB, 100, f))
+	b.set(l2tpTestWant(l2tpB, l2tpA, 100, f))
 	n.until("up", 15*time.Second, func() bool { return a.up("vc100") && b.up("vc100") })
 	n.run(15 * time.Second)
 	f2 := func(w *l2tpWant) { f(w); w.Active = false }

@@ -744,9 +744,9 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show mpls l2transport vc` | Same as `show l2vpn atom vc` |
 | `show mpls l2transport vc detail` | Same as `show l2vpn atom vc detail` |
 | `show l2tp` | L2TPv3 control connections and sessions, one line each |
-| `show l2tp tunnel [all]` | Control connections: IDs, peer, state, sessions; with `all` who opened it, the peer's name, digest, hello, queue, retransmissions, half-open and refused requests, failed digests and why it is down |
-| `show l2tp session [all]` | Sessions: IDs, peer, VC ID, circuit, state; with `all` as `show l2vpn atom vc detail`, which for L2TPv3 has cookie lengths, sequencing and the outer header instead of labels |
-| `show xconnect [all]` | Every `xconnect`: circuit, encapsulation, peer and VC ID, state and reason |
+| `show l2tp tunnel`, `show l2tp tunnel all` | Control connections: IDs, peer, state, sessions; with `all` who opened it, the peer's name, digest, hello, queue, retransmissions, half-open and refused requests, failed digests and why it is down |
+| `show l2tp session`, `show l2tp session all` | Sessions: IDs, peer, VC ID, circuit, state; with `all` as `show l2vpn atom vc detail`, which for L2TPv3 has cookie lengths, sequencing and the outer header instead of labels |
+| `show xconnect`, `show xconnect all` | Every `xconnect`: circuit, encapsulation, peer and VC ID, state and reason |
 | `clear l2tp all`, `clear l2tp remote ip A.B.C.D` | Closes the control connections, with their sessions; they are opened again after a second. `POST /api/l2tp/clear` |
 | `show l2vpn vfi` | Per VFI: VPN ID, signalling (manual LDP, BGP-AD with LDP, BGP), bridge domain, RD, route targets, VPLS ID or VE ID, VE range and label blocks; its pseudowires with peer, remote VE, labels, state and down reason |
 | `show l2vpn vfi name WORD` | One VFI |

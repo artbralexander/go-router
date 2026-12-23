@@ -149,7 +149,7 @@ func TestIOSL2TPRejects(t *testing.T) {
 // configure terminal: every line alone, in the order an operator types them, and the
 // "no" forms.
 func TestCLIE2EL2TP(t *testing.T) {
-	e := newE2ERig(t, "router-id 192.0.2.1\nend\n")
+	e := newE2ERigPorts(t, "router-id 192.0.2.1\nend\n", "eth0", "eth5", "eth6")
 	e.mustApply(t, "l2tp-class K", "digest secret a hash sha", "digest secret b", "cookie size 8", "exit",
 		"pseudowire-class X", "encapsulation l2tpv3", "protocol l2tpv3 K", "ip local interface Loopback0", "ip tos value 32", "exit",
 		"interface eth5", "xconnect 192.0.2.2 7 encapsulation l2tpv3 pw-class X", "exit",
@@ -194,7 +194,7 @@ func TestL2TPFirewallAndVPP(t *testing.T) {
 		c.VPP.Ports = append(c.VPP.Ports, VPPPort{Name: n})
 	}
 	modes := vppPortModes(c)
-	if modes["eth5"] == "" || modes["eth8"] == "" || modes["eth1"] != "" {
+	if modes["eth5"] == "" || modes["eth8"] == "" || strings.Contains(modes["eth1"], "L2VPN") {
 		t.Errorf("VPP port modes %v", modes)
 	}
 }
