@@ -167,6 +167,7 @@ type external6 struct {
 	E2     bool
 	Fwd    netip.Addr
 	Tag    uint32
+	DN     bool // some PE advertised it from the VPN (ospf6_pe.go)
 }
 
 func decodeExt6(b []byte) (e external6, ok bool) {
@@ -175,6 +176,7 @@ func decodeExt6(b []byte) (e external6, ok bool) {
 	if !ok {
 		return e, false
 	}
+	e.DN = pfx6DN(b)
 	if b[0]&ext6T != 0 {
 		off := 8 + (int(b[4])+31)/32*4
 		if b[0]&ext6F != 0 {

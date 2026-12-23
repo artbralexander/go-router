@@ -192,7 +192,7 @@ func (o *OSPF) grReformed(now time.Time) bool {
 
 func (o *OSPF) ifaceByAddr(a uint32) *ospfIface {
 	for _, i := range o.ifaces {
-		if i.virt == nil && addrToU32(i.ifc.Addr) == a {
+		if !i.virtual() && addrToU32(i.ifc.Addr) == a {
 			return i
 		}
 	}

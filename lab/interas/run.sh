@@ -58,7 +58,7 @@ fi
 rm -rf "$work/files"; mkdir -p "$work/files"
 docker run --rm -v "$src:/src:ro" -v "$work/files:/o" -w /src -e CGO_ENABLED=0 golang:1.24-alpine \
   go build -trimpath -ldflags="-s -w" -o /o/bgprouter .
-cp "$here"/vm/*.sh "$work/files/"
+cp "${SCRIPTS:-$here/vm}"/*.sh "$work/files/" # SCRIPTS=DIR: another lab in the same VM (lab/shamlink/vm.sh)
 echo $list | tr ' ' '\n' > "$work/files/scenarios"
 docker run --rm -v "$work:/work" alpine:3.21 sh -c \
   "apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s 96M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img"

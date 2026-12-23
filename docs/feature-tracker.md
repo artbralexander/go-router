@@ -37,7 +37,7 @@ unchanged. The change that finishes a feature updates its row here.
 | BGP roles (RFC 9234), ASPA, RTR version 2 | aspa | done; tested with RTRTR as the cache |
 | EVPN multihoming (ESI, types 1 and 4) | evpn-mh | done |
 | OSPFv3 address families (RFC 5838, `router ospfv3`) | ospf6-af | merging (batch 11) |
-| OSPFv2 and OSPFv3 sham links, domain ID, DN bit | ospf-sham | testing |
+| OSPFv2 and OSPFv3 sham links, domain ID, DN bit | ospf-sham | merging (batch 12) |
 | IPsec with IKEv2, `tunnel mode ipsec`, certificates | ipsec | done |
 | ACME certificates (`enrollment protocol acme`) | acme | done |
 | Traffic, load and session history with graphs | history | done |
