@@ -106,6 +106,7 @@ func TestIKEPointToPointGRE(t *testing.T) {
 // dmNet is a network of routers with IKE, NHRP and a kernel that carries GRE only as
 // xfrm_gre.go sets it up.
 type dmNet struct {
+	steps int
 	t     testing.TB
 	now   time.Time
 	rnd   *mrand.Rand
@@ -130,7 +131,8 @@ type dmGRE struct {
 }
 
 type dmNode struct {
-	*nhrpNode // neighbours, routes; its nbma is the router's own address
+	slow      int // ticks only every so many steps
+	*nhrpNode     // neighbours, routes; its nbma is the router's own address
 	net       *dmNet
 	name      string
 	pub       netip.Addr // of the NAT it is behind
@@ -269,7 +271,7 @@ func (n *dmNet) run(d time.Duration) {
 		}
 		n.now = next
 		for _, d := range n.nodes {
-			if !d.off {
+			if n.steps++; !d.off && (d.slow == 0 || n.steps/len(n.nodes)%d.slow == 0) {
 				d.ike.Tick()
 				d.e.tick(n.now) // every second in the router, and at once when an SA changes
 			}
@@ -571,6 +573,43 @@ func TestDMVPNRestarts(t *testing.T) {
 	if _, ok := s1.neigh[netip.MustParseAddr("10.255.0.3")]; ok && s1.neigh[netip.MustParseAddr("10.255.0.3")] == s2.nbma {
 		t.Error("the neighbour of a dead spoke stays")
 	}
+}
+
+// A spoke that registers late, as FRR does when its tunnel comes up after the SA: the hub
+// ends the SA nobody uses, and gives each later one the same time.
+func TestDMVPNLateRegistration(t *testing.T) {
+	n := newDM(t, 12, 2, true, true, nil)
+	hub, late := n.nodes[0], n.nodes[1]
+	hub.e.cfg.Auth, n.nodes[2].e.cfg.Auth = "k", "k"
+	n.run(5 * time.Minute)
+	if n.registered() || len(hub.neigh) != 1 {
+		t.Fatal("this test registers nothing late")
+	}
+	if ups := strings.Count(hub.log.String(), "msg=\"ike sa up\""); ups < 3 || ups > 8 {
+		t.Errorf("%d IKE SAs in 5 minutes", ups)
+	}
+	start, before := n.now, strings.Count(hub.log.String(), "msg=\"ike sa up\"")
+	// strongSwan connects again at once, while the hub still waits for the answer to its Delete
+	hub.slow = 5
+	eager := func() {
+		for _, c := range late.ike.conns {
+			if len(c.sas) == 0 {
+				c.next = time.Time{}
+			}
+		}
+	}
+	for ups := 0; ups < 3; ups = strings.Count(hub.log.String(), "msg=\"ike sa up\"") - before {
+		eager()
+		n.run(100 * time.Millisecond)
+		if n.now.Sub(start) > 5*time.Minute {
+			break
+		}
+	}
+	if d := n.now.Sub(start); d < 90*time.Second {
+		t.Errorf("3 more IKE SAs in %s: the later ones do not get their time", d)
+	}
+	late.e.cfg.Auth = "k"
+	n.until(90*time.Second, "registration", n.registered)
 }
 
 // Whatever happens in the network, everything comes back and nothing is left over.

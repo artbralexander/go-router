@@ -387,14 +387,20 @@ func TestIKERevocation(t *testing.T) {
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.cert)
 	for _, who := range []int{0, 1} { // which end checks: the initiator, the responder
-		state := errRevokePending
+		state, fetch := errRevokePending, false
 		n := newIKEPair(t, 11, func(_ int, c *ikeConnConf) { c.Disabled = true })
 		names := []string{"a.example.com", "b.example.com"}
 		for i := range n.ends {
 			key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 			s := &testCertStore{roots: pool, key: key, cert: ca.issue(t, key, names[i], nil)}
 			if i == who {
-				s.revoked = func() error { return state }
+				s.revoked = func() error {
+					if fetch {
+						fetch = false
+						return errRevokePending
+					}
+					return state
+				}
 			}
 			n.ends[i].e.certs = s
 			n.ends[i].configure(func(i int, c *ikeConnConf) {
@@ -418,8 +424,11 @@ func TestIKERevocation(t *testing.T) {
 		if !n.settled() {
 			t.Fatal("ended although the certificate is not known to be revoked")
 		}
+		// the answer that was kept has expired: the check starts a download and asks again
+		fetch = true
 		state = errRevoked
-		n.until(6*time.Minute, "down when revoked", func() bool { return !up() })
+		n.until(6*time.Minute, "asked", func() bool { return !fetch })
+		n.until(30*time.Second, "down when revoked", func() bool { return !up() })
 		n.run(time.Minute)
 		if up() || len(n.ends[who].k.sas) != 0 || !strings.Contains(n.ends[who].conn().lastErr, "revoked") {
 			t.Errorf("end %d: %d SAs, %q", who, len(n.ends[who].k.sas), n.ends[who].conn().lastErr)

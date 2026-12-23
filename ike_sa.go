@@ -28,6 +28,7 @@ const (
 	ikeNATTPort = 4500
 
 	ikeRecheck        = 5 * time.Minute  // whether the peer's certificate is revoked
+	ikeRecheckSoon    = 10 * time.Second // again, while the answer is being fetched
 	ikeParkTime       = 25 * time.Second // an initiator waits this long for the answer about a certificate
 	ikeHalfOpenTime   = 30 * time.Second // a responder waits this long for IKE_AUTH
 	ikeHalfOpenMax    = 32               // per connection: beyond it, new attempts are dropped
@@ -638,6 +639,8 @@ func (sa *ikeSA) tick(now time.Time) {
 				sa.conn.retry(sa.e, err.Error())
 				sa.close("the peer's certificate is revoked")
 				return
+			} else if errors.Is(err, errRevokePending) {
+				sa.recheckAt = now.Add(ikeRecheckSoon) // it has just begun to fetch the answer
 			}
 		}
 		if !sa.tickClient(now) {

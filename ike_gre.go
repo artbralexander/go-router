@@ -286,7 +286,7 @@ func (sa *ikeSA) settle() {
 			c.sas = slices.DeleteFunc(c.sas, func(x *ikeSA) bool { return x == sa })
 			sa.conn = o
 			o.sas = append(o.sas, sa)
-			o.peer = sa.peerID
+			o.peer, o.unwanted = sa.peerID, time.Time{} // the peer gets the full time to register
 			return
 		}
 		c.tentative = false
