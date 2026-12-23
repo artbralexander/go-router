@@ -424,6 +424,7 @@ func webRestartReason(old, new *Config) string {
 func (r *Router) updateWeb(c *Config) error {
 	if a := r.sys.webAuth.Load(); a != nil {
 		a.setConfig(c.Web, webAllow(c))
+		telemetryLogins.Add(1) // open event streams log in again (telemetry.go)
 	}
 	if b := r.webBind.Load(); b != nil {
 		b.set(c.Web.bind())

@@ -269,6 +269,8 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/history/clear": {Sum: "Forget the history, also on disk", Out: struct {
 		Cleared bool `json:"cleared"`
 	}{}},
+	"GET /api/telemetry":             {Sum: "Model-driven telemetry subscriptions and their receivers", Out: []TelemetryStatus{}},
+	"GET /api/restconf":              {Sum: "Whether RESTCONF answers", Out: RESTCONFStatus{}},
 	"GET /api/sflow":                 {Sum: "sFlow agent", Out: SFlowStatus{}},
 	"GET /api/tftp-server":           {Sum: "TFTP server", Out: TFTPStats{}},
 	"GET /api/event-manager":         {Sum: "Event manager applets", Out: []EEMStatus{}},
