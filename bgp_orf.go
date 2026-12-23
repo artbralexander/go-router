@@ -150,10 +150,14 @@ func appendORFEntry(b []byte, e orfEntry) []byte {
 
 // encodeORF builds the ROUTE-REFRESH messages that replace the neighbor's copy of the
 // list. A long one is split; only the last message asks for the routes (IMMEDIATE), the
-// others say DEFER.
+// others say DEFER. REMOVE-ALL has a message of its own: FRR (10.2.1) ignores whatever
+// follows it in the same message.
 func encodeORF(f afiSafi, list []orfEntry) [][]byte {
 	const room = bgpMaxLen - bgpHeaderLen - 4 - 1 - 3
 	chunks := [][]byte{{orfActionClear << 6}}
+	if len(list) > 0 {
+		chunks = append(chunks, nil)
+	}
 	for _, e := range list {
 		x := appendORFEntry(nil, e)
 		last := len(chunks) - 1

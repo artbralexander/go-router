@@ -13,7 +13,7 @@ bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 check() { local n=$1; shift; if "$@" >/dev/null 2>&1; then ok "$n"; else bad "$n"; fi; }
 wait_for() { local t=$1 n=$2; shift 2; local i; for ((i=0;i<t;i+=2)); do "$@" >/dev/null 2>&1 && { ok "$n"; return; }; sleep 2; done; bad "$n"; }
 go() { docker exec bx-go bgprouter cli -c "$1"; }
-goconf() { local o; o=$({ echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | docker exec -i bx-go bgprouter cli); echo "$o" | grep '^%' | grep -v '%SYS\|Soft\|Building' ; true; }
+goconf() { local o; o=$({ echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | docker exec -i bx-go bgprouter cli); echo "$o" | grep '^%' | grep -v 'running configuration differs' ; true; }
 frr() { local r=$1; shift; local a=(-c "conf t"); for l in "$@"; do a+=(-c "$l"); done; docker exec "bx-$r" vtysh "${a[@]}" >/dev/null 2>&1; }
 fshow() { docker exec "bx-$1" vtysh -c "$2"; }
 gosays() { go "$1" | grep -qE -- "$2"; }

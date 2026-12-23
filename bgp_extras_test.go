@@ -207,6 +207,9 @@ func TestORFCodec(t *testing.T) {
 			}
 			for _, o := range ops {
 				got = o.apply(got)
+				if o.action == orfActionClear && (k > 0 || len(ops) > 1) {
+					t.Fatal("REMOVE-ALL shares a message: FRR ignores what follows it")
+				}
 			}
 		}
 		if len(got) != len(list) || len(list) > 0 && !reflect.DeepEqual(got, list) {

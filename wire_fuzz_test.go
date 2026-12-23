@@ -35,8 +35,8 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 	prefixes := []netip.Prefix{pfx("2001:db8:1::/64"), pfx("2001:db8:2::/48")}
 	return map[string][][]byte{
 		"bgp open": {upd(encodeOpen(&bgpOpenMsg{ASN: 4200000001, HoldTime: 90, RouterID: ip("1.1.1.1"), Families: []afiSafi{famIPv4, famIPv6, famEVPN}, ExtNextHop: true, GRTime: 120, Roles: []uint8{3}}))},
-		"bgp orf": {encodeORF(famIPv4, []orfEntry{{Seq: 5, Prefix: v4[0], LE: 24}, {Seq: 10, Deny: true, Prefix: v4[1]}})[0][bgpHeaderLen+4:],
-			encodeORF(famIPv6, []orfEntry{{Seq: 5, Prefix: v6[0].Prefix, GE: 56, LE: 64}})[0][bgpHeaderLen+4:],
+		"bgp orf": {encodeORF(famIPv4, []orfEntry{{Seq: 5, Prefix: v4[0], LE: 24}, {Seq: 10, Deny: true, Prefix: v4[1]}})[1][bgpHeaderLen+4:],
+			encodeORF(famIPv6, []orfEntry{{Seq: 5, Prefix: v6[0].Prefix, GE: 56, LE: 64}})[1][bgpHeaderLen+4:],
 			appendORFCap(nil, map[afiSafi]uint8{famIPv4: 3, famIPv6: 1})[2:]},
 		"bgp aigp": {{1, 0, 11, 0, 0, 0, 0, 0, 0, 1, 0}, {2, 0, 4, 9, 1, 0, 11, 0, 0, 0, 0, 0, 0, 1, 0}},
 		"rtr": {rtrPDU(2, rtrCacheResponse, 1), rtrASPAPDU(true, 100, 1, 2), rtrASPAPDU(false, 100), rtrVRPPDU(2, true, pfx("192.0.2.0/24"), 1), rtrVRPPDU(1, true, pfx("2001:db8::/32"), 1),
