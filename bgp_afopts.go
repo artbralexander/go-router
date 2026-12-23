@@ -32,6 +32,9 @@ type BGPAFOptions struct {
 	DMZLinkBW          bool   `json:"dmzlink_bw,omitempty"`
 	TableMap           string `json:"table_map,omitempty"`
 	TableMapFilter     bool   `json:"table_map_filter,omitempty"`
+	// multipath limits, in a VRF only: the default instance has one pair for all families
+	MaximumPathsEBGP int `json:"maximum_paths_ebgp,omitempty"`
+	MaximumPathsIBGP int `json:"maximum_paths_ibgp,omitempty"`
 }
 
 // NeighborAFOptions is what "address-family ..." sets for a neighbor or peer group.
@@ -170,6 +173,12 @@ func (c *Config) settleBGPAFOptions() error {
 			if !slices.Contains(afoRouteFams, fam) && (o.DMZLinkBW || o.TableMap != "") {
 				return nil, fmt.Errorf("%sdmzlink-bw and table-map apply to IPv4 and IPv6 unicast", where)
 			}
+			if !vrf && (o.MaximumPathsEBGP != 0 || o.MaximumPathsIBGP != 0) {
+				return nil, fmt.Errorf("%saf_options: maximum_paths_ebgp and maximum_paths_ibgp are per address family only in a VRF", where)
+			}
+			if o.MaximumPathsEBGP < 0 || o.MaximumPathsEBGP > 64 || o.MaximumPathsIBGP < 0 || o.MaximumPathsIBGP > 64 {
+				return nil, fmt.Errorf("%smaximum-paths must be 1-64", where)
+			}
 			if o.TableMap == "" {
 				o.TableMapFilter = false
 			}
@@ -240,9 +249,6 @@ func (c *Config) settleBGPAFOptions() error {
 		}
 		if err := backdoor(where, vb.Backdoor); err != nil {
 			return err
-		}
-		if vb.MaximumPathsEBGP < 0 || vb.MaximumPathsEBGP > 64 || vb.MaximumPathsIBGP < 0 || vb.MaximumPathsIBGP > 64 {
-			return fmt.Errorf("%smaximum-paths must be 1-64", where)
 		}
 		for i := range vb.Neighbors {
 			n := &vb.Neighbors[i]
@@ -390,8 +396,8 @@ func bgpAFOptionsGrammar(g map[string]*cliNode) {
 	}
 	// a VRF's multipath limits; the default instance has them under router bgp
 	mergeNodes(g[modeBGPVRF], []*cliNode{kw("maximum-paths", "Forward packets over multiple paths",
-		param("<1-64>", "Number of paths").set(func(b *iosB, t []string) error { b.c.BGP.MaximumPathsEBGP = atoi(t[1]); return nil }),
-		kw("ibgp", "Paths from internal neighbors and other PEs", param("<1-64>", "Number of paths").set(func(b *iosB, t []string) error { b.c.BGP.MaximumPathsIBGP = atoi(t[2]); return nil })))})
+		param("<1-64>", "Number of paths").set(opt(func(o *BGPAFOptions, t []string) { o.MaximumPathsEBGP = atoi(t[1]) })),
+		kw("ibgp", "Paths from internal neighbors and other PEs", param("<1-64>", "Number of paths").set(opt(func(o *BGPAFOptions, t []string) { o.MaximumPathsIBGP = atoi(t[2]) }))))})
 
 	for _, mode := range []string{modeBGP, modeBGPAF, modeBGPVRF} {
 		for _, p := range childNamed(g[mode], "network").children {
@@ -489,6 +495,12 @@ func renderBGPAFOptions(o BGPAFOptions) []string {
 		}
 		out = append(out, l)
 	}
+	if o.MaximumPathsEBGP > 0 {
+		out = append(out, fmt.Sprintf("maximum-paths %d", o.MaximumPathsEBGP))
+	}
+	if o.MaximumPathsIBGP > 0 {
+		out = append(out, fmt.Sprintf("maximum-paths ibgp %d", o.MaximumPathsIBGP))
+	}
 	return out
 }
 
@@ -535,17 +547,6 @@ func renderBGPExtras(bg *BGPConfig) []string {
 	}
 	for _, l := range bg.SlowPeer.lines() {
 		out = append(out, "bgp "+l)
-	}
-	return out
-}
-
-func maximumPathsLines(ebgp, ibgp int) []string {
-	var out []string
-	if ebgp > 0 {
-		out = append(out, fmt.Sprintf("maximum-paths %d", ebgp))
-	}
-	if ibgp > 0 {
-		out = append(out, fmt.Sprintf("maximum-paths ibgp %d", ibgp))
 	}
 	return out
 }

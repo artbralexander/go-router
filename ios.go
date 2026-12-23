@@ -2210,13 +2210,13 @@ func (b *iosB) inVRFBGP(f func() error) error {
 	vb, save := v.BGP, b.c.BGP
 	b.c.BGP = &BGPConfig{ASN: save.ASN, Networks: vb.Networks, Redistribute: vb.Redistribute, Neighbors: vb.Neighbors,
 		NetworkRouteMap: vb.NetworkRouteMap, RedistRouteMap: vb.RedistRouteMap, Distance: vb.Distance,
-		AFOptions: vb.AFOptions, Backdoor: vb.Backdoor, MaximumPathsEBGP: vb.MaximumPathsEBGP, MaximumPathsIBGP: vb.MaximumPathsIBGP}
+		AFOptions: vb.AFOptions, Backdoor: vb.Backdoor}
 	err := f()
 	t := b.c.BGP
 	vb.Networks, vb.Redistribute, vb.Neighbors = t.Networks, t.Redistribute, t.Neighbors
 	vb.NetworkRouteMap, vb.RedistRouteMap = t.NetworkRouteMap, t.RedistRouteMap
 	vb.Distance = t.Distance
-	vb.AFOptions, vb.Backdoor, vb.MaximumPathsEBGP, vb.MaximumPathsIBGP = t.AFOptions, t.Backdoor, t.MaximumPathsEBGP, t.MaximumPathsIBGP // bgp_afopts.go
+	vb.AFOptions, vb.Backdoor = t.AFOptions, t.Backdoor // bgp_afopts.go
 	b.c.BGP = save
 	return err
 }
@@ -3432,9 +3432,6 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 			}
 			lines = append(lines, renderBackdoor(vb.Backdoor, fam)...) // bgp_afopts.go
 			lines = append(lines, renderBGPAFOptions(vb.AFOptions[fam])...)
-			if fam == "ipv4" {
-				lines = append(lines, maximumPathsLines(vb.MaximumPathsEBGP, vb.MaximumPathsIBGP)...)
-			}
 			if fam == "ipv4" || len(lines) > 0 {
 				for _, r := range vb.Redistribute {
 					lines = append(lines, withRM("redistribute "+r, vb.RedistRouteMap[r]))

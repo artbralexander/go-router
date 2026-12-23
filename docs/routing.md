@@ -713,7 +713,7 @@ router bgp 65000
 - `set extcommunity bandwidth MBPS` sets it by route-map, `cumulative` to the sum of the
   multiple paths, `num-multipaths` to their number. The community stays in the AS unless
   `transitive` is given. FRR makes it transitive unless told `non-transitive`.
-- `maximum-paths` also works in `address-family ipv4|ipv6 vrf NAME`.
+- `maximum-paths [ibgp] N` also works in `address-family ipv4|ipv6 vrf NAME`, per family.
 - Linux weights are whole numbers up to 256, so shares are rounded.
 
 ### Confederations

@@ -2530,7 +2530,8 @@ The neighbor commands also work on peer groups. What each does, and what can go 
 JSON: under `bgp`, `backdoor_networks` (prefixes), `bestpath_aigp_ignore`, `suppress_fib_pending`, `slow_peer`
 (`detection`: `on`, `threshold`, `split_update_group`, `permanent`) and `af_options`, keyed by family
 (`additional_paths_install`, `select_backup`, `select_best_external`, `dmzlink_bw`,
-`table_map`, `table_map_filter`); per neighbor `slow_peer` and `af_options`
+`table_map`, `table_map_filter`, and in a VRF's `af_options` `maximum_paths_ebgp` and
+`maximum_paths_ibgp`); per neighbor `slow_peer` and `af_options`
 (`orf_prefix_list`: `send`, `receive` or `both`, `aigp`, `aigp_send_med`,
 `advertise_best_external`, `dmzlink_bw`, `unsuppress_map`).
 

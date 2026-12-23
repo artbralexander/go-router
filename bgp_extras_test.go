@@ -129,7 +129,7 @@ func TestBGPExtrasIOSRoundTrip(t *testing.T) {
 		t.Fatalf("not inherited from the peer group: %+v %+v", n.AFOptions, n.SlowPeer)
 	}
 	v := c.vrfBGPConfig(&c.VRFs[0])
-	if !v.afOptions(famIPv4).Install || !v.afOptions(famIPv6).Install == v.afOptions(famIPv6).DMZLinkBW || v.MaximumPathsEBGP != 4 || v.MaximumPathsIBGP != 3 || !v.SuppressFIBPending {
+	if !v.afOptions(famIPv4).Install || !v.afOptions(famIPv6).Install == v.afOptions(famIPv6).DMZLinkBW || v.afOptions(famIPv4).MaximumPathsEBGP != 4 || v.afOptions(famIPv4).MaximumPathsIBGP != 3 || v.afOptions(famIPv6).MaximumPathsEBGP != 0 || !v.SuppressFIBPending {
 		t.Fatalf("vrf: %+v", v)
 	}
 	if strings.Contains(renderIOS(mustParse(t, "router-id 1.1.1.1\nrouter bgp 65000\n neighbor 192.0.2.2 remote-as 65002\n")), "additional-paths") {

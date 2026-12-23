@@ -783,9 +783,10 @@ func (b *BGP) multipaths(paths []*bgpPath, best *bgpPath) []*bgpPath {
 	if !best.forwardable() {
 		return nil
 	}
-	limit := b.cfg.MaximumPathsEBGP
+	o := b.cfg.afOptions(best.NLRI.Fam) // a VRF's limits are per address family
+	limit := max(b.cfg.MaximumPathsEBGP, o.MaximumPathsEBGP)
 	if best.internal() && (best.vpn == nil || !best.vpn.EBGP) {
-		limit = b.cfg.MaximumPathsIBGP
+		limit = max(b.cfg.MaximumPathsIBGP, o.MaximumPathsIBGP)
 	}
 	if limit <= 1 {
 		return nil
