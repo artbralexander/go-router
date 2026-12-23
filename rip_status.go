@@ -159,7 +159,7 @@ func (d *dvIGP) protocols() []string {
 	return out
 }
 
-func (r *Router) ripAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+func (r *Router) ripAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	serve := func(path string, pick func(*dvIGP) *RIP) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, req *http.Request) {
 			p, vrf := igpFor(r, req, pick(&r.dvIGP), func(h *vrfIGP) *RIP { return pick(&h.dv) })
