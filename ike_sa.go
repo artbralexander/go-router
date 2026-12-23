@@ -27,6 +27,8 @@ const (
 	ikePort     = 500
 	ikeNATTPort = 4500
 
+	ikeRecheck        = 5 * time.Minute  // whether the peer's certificate is revoked
+	ikeParkTime       = 25 * time.Second // an initiator waits this long for the answer about a certificate
 	ikeHalfOpenTime   = 30 * time.Second // a responder waits this long for IKE_AUTH
 	ikeHalfOpenMax    = 32               // per connection: beyond it, new attempts are dropped
 	ikeCookieAt       = 6                // half-open SAs from which a cookie is asked for
@@ -211,19 +213,23 @@ type ikeSA struct {
 	frag      bool // the peer reassembles fragments
 	sigHashes []uint16
 
-	offer    []ikeProposal
-	suite    ikeSuite
-	keys     ikeKeys
-	in, out  *skCipher
-	dh       *ikeDH
-	ni, nr   []byte
-	initMsg  []byte // our first message, which AUTH covers
-	peerInit []byte
-	cookie   []byte
-	restarts int
-	peerID   ikeID
-	peerAuth string
-	psk      *[2]secretBytes // from a template's keyring, until the peer has authenticated
+	offer     []ikeProposal
+	suite     ikeSuite
+	keys      ikeKeys
+	in, out   *skCipher
+	dh        *ikeDH
+	ni, nr    []byte
+	initMsg   []byte // our first message, which AUTH covers
+	peerInit  []byte
+	cookie    []byte
+	restarts  int
+	peerID    ikeID
+	peerAuth  string
+	recheck   func() error // whether the peer's certificate is revoked, asked at recheckAt
+	recheckAt time.Time
+	parked    func(now time.Time) // IKE_AUTH goes on here when a check has its answer
+	parkedAt  time.Time
+	psk       *[2]secretBytes // from a template's keyring, until the peer has authenticated
 
 	created, rekeyAt, expireAt time.Time
 	heard                      time.Time // last authenticated sign of life
@@ -562,7 +568,27 @@ func (sa *ikeSA) schedule(from time.Time) {
 	sa.rekeyAt = from.Add(sa.e.jitter(l - rekeyMargin(l)))
 }
 
+// park keeps an IKE_AUTH message whose check has no answer yet; tick tries again.
+func (sa *ikeSA) park(again func(now time.Time)) {
+	if sa.parkedAt.IsZero() {
+		sa.parkedAt = sa.e.env.Now()
+	}
+	sa.parked = again
+}
+
 func (sa *ikeSA) tick(now time.Time) {
+	if f := sa.parked; f != nil {
+		sa.parked = nil
+		f(now)
+		if sa.state == saDead {
+			return
+		}
+		if sa.parked != nil && sa.state == saAuthSent && now.Sub(sa.parkedAt) > ikeParkTime {
+			sa.conn.retry(sa.e, "the check of the peer's certificate takes too long")
+			sa.kill("no answer about the peer's certificate")
+			return
+		}
+	}
 	switch sa.state {
 	case saAuthWait:
 		if now.Sub(sa.created) > ikeHalfOpenTime {
@@ -586,6 +612,14 @@ func (sa *ikeSA) tick(now time.Time) {
 		if !sa.unusedAt.IsZero() && now.After(sa.unusedAt) && len(sa.children) == 0 {
 			sa.close("unused")
 			return
+		}
+		if sa.recheck != nil && now.After(sa.recheckAt) {
+			sa.recheckAt = now.Add(ikeRecheck)
+			if err := sa.recheck(); errors.Is(err, errRevoked) {
+				sa.conn.retry(sa.e, err.Error())
+				sa.close("the peer's certificate is revoked")
+				return
+			}
 		}
 		sa.tickChildren(now)
 		sa.tickAlive(now)
@@ -933,8 +967,8 @@ func (sa *ikeSA) serve(m *ikeMessage, ps []ikePayload, err error, now time.Time)
 	}
 	switch {
 	case sa.state == saAuthWait:
-		if exchange != ikeAuth {
-			sa.nextIn-- // ignored: IKE_AUTH must come first
+		if exchange != ikeAuth || sa.parked != nil {
+			sa.nextIn-- // ignored: IKE_AUTH must come first, and its answer
 			return
 		}
 		sa.authRequest(ps, ns, reply, now)
@@ -1404,9 +1438,11 @@ func (sa *ikeSA) verifyPeer(ps []ikePayload, idType uint8) error {
 	signed := append(append(slices.Clone(sa.peerInit), nonce...), ikePRF(sa.suite.PRF, skp, body)...)
 	method, proof := auth[0], auth[4:]
 	if isCertAuth(c.AuthRemote) {
-		if err := sa.e.certs.verify(c.TrustPoint, c.AuthRemote, id, ps, method, signed, proof, sa.e.env.Now()); err != nil {
+		recheck, err := sa.e.certs.verify(c.TrustPoint, c.AuthRemote, id, ps, method, signed, proof, sa.e.env.Now())
+		if err != nil {
 			return err
 		}
+		sa.recheck, sa.recheckAt = recheck, sa.e.env.Now().Add(ikeRecheck)
 	} else {
 		if method != ikeAuthShared {
 			return fmt.Errorf("the peer %s did not authenticate with a pre-shared key", id)
@@ -1462,6 +1498,10 @@ func (sa *ikeSA) authResponse(ps []ikePayload, x *childOffer) {
 	if err == nil {
 		err = sa.verifyPeer(ps, ikePIDr)
 	}
+	if errors.Is(err, errRevokePending) {
+		sa.park(func(time.Time) { sa.authResponse(ps, x) })
+		return
+	}
 	if err != nil {
 		sa.e.stats.AuthFailed++
 		sa.nextOut = 2
@@ -1482,7 +1522,10 @@ func (sa *ikeSA) authResponse(ps []ikePayload, x *childOffer) {
 
 func (sa *ikeSA) authRequest(ps []ikePayload, ns ikeNotifies, reply func([]ikePayload), now time.Time) {
 	c := sa.conn
-	if err := sa.verifyPeer(ps, ikePIDi); err != nil {
+	if err := sa.verifyPeer(ps, ikePIDi); errors.Is(err, errRevokePending) {
+		sa.park(func(now time.Time) { sa.authRequest(ps, ns, reply, now) })
+		return
+	} else if err != nil {
 		sa.e.stats.AuthFailed++
 		if c.lastErr != err.Error() {
 			sa.e.log(c).Warn("ikev2 peer refused", "err", err)

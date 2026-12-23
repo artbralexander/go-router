@@ -284,6 +284,8 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/crypto/ipsec":        {Sum: "IPsec tunnels with their IKE and ESP SAs", Out: IPsecStatus{}},
 	"POST /api/crypto/ipsec/clear": {Sum: "Delete SAs: what=sa keeps the IKE SAs", Query: "interface what", Out: map[string]bool{}},
 	"GET /api/pki/trustpoints":     {Sum: "Trustpoints and certificates", Out: []PKITrustPointStatus{}},
+	"GET /api/pki/crls":            {Sum: "Revocation lists and OCSP answers in the cache", Out: []PKIRevocation{}},
+	"POST /api/pki/crls/clear":     {Sum: "Forget revocation lists and OCSP answers", Query: "trustpoint", Out: map[string]int{}},
 	"GET /api/pki/keys":            {Sum: "RSA and EC key pairs, public parts", Out: []PKIKeyStatus{}},
 	"POST /api/pki/keys":           {Sum: "Generate a key pair (empty body) or import one", Query: "name! kind bits", Body: "pem", Out: storedKey{}},
 	"DELETE /api/pki/keys":         {Sum: "Remove a key pair", Query: "name!", Out: json.RawMessage{}},

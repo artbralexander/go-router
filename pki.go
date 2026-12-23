@@ -80,6 +80,12 @@ type TrustPoint struct {
 	// CAs that verify peers (base64 DER, rendered in hex as on IOS).
 	Certificate    string   `json:"certificate,omitempty"`
 	CACertificates []string `json:"ca_certificates,omitempty"`
+	// Revocation of the certificates of peers (pki_revoke.go): crl, ocsp, none, in the
+	// order they are tried. Empty: not checked.
+	Revocation []string `json:"revocation_check,omitempty"`
+	CRLURL     string   `json:"crl_url,omitempty"`  // instead of those in the certificates
+	OCSPURL    string   `json:"ocsp_url,omitempty"` // likewise
+	VRF        string   `json:"vrf,omitempty"`      // to fetch them in
 }
 
 func (tp TrustPoint) keyLabel() string {
@@ -296,6 +302,12 @@ func validateTrustPoint(c *Config, tp TrustPoint) error {
 		if _, err := parseSubject(tp.SubjectName); err != nil {
 			return err
 		}
+	}
+	if err := tp.validateRevocation(); err != nil {
+		return err
+	}
+	if tp.VRF != "" && !c.hasVRF(tp.VRF) {
+		return fmt.Errorf("vrf %s does not exist", tp.VRF)
 	}
 	for _, s := range tp.SubjectAltNames {
 		if !validSAN(s) {
@@ -869,6 +881,7 @@ func pkiSyslogTLS(cfg *tls.Config, name string, now time.Time) (*tls.Config, err
 		return nil, err
 	}
 	cfg.RootCAs = roots
+	pkiRevokeTLS(cfg, name)
 	tp, _, _ := pkiLookup(name)
 	if tp.Certificate != "" {
 		cert, err := pkiTLSCertificate(name, now)

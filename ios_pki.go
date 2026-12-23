@@ -8,6 +8,8 @@ package main
 //	 subject-alt-name router.example.net
 //	 subject-alt-name 192.0.2.1
 //	 validity 730
+//	 revocation-check crl ocsp none     (the first that answers counts)
+//	 ocsp url http://...   crl query http://...   vrf NAME
 //	 rsakeypair LABEL [2048|3072|4096]   or   eckeypair LABEL [256|384]
 //	crypto pki certificate chain NAME
 //	 certificate self-signed 01 | certificate SERIAL | certificate ca SERIAL
@@ -122,6 +124,26 @@ func addPKIGrammar(g map[string]*cliNode) {
 		kw("validity", "Days a certificate this router signs is valid (default 365)",
 			param("<1-36500>", "Days").set(set(func(tp *TrustPoint, t []string) error {
 				tp.ValidityDays = atoi(t[1])
+				return nil
+			}))),
+		kw("revocation-check", "Whether a peer's certificate has been revoked (default: not checked)",
+			param("WORD", "crl, ocsp or none (accept), in the order they are tried").set(set(func(tp *TrustPoint, t []string) error {
+				tp.Revocation = slices.Clone(t[1:])
+				return tp.validateRevocation()
+			})).key(1).repeat()),
+		kw("ocsp", "Online certificate status protocol",
+			kw("url", "Responder, instead of the one in the certificates", param("WORD", "http://...").set(set(func(tp *TrustPoint, t []string) error {
+				tp.OCSPURL = t[2]
+				return tp.validateRevocation()
+			})))),
+		kw("crl", "Certificate revocation list",
+			kw("query", "Where to get it, instead of what the certificates say", param("WORD", "http://...").set(set(func(tp *TrustPoint, t []string) error {
+				tp.CRLURL = t[2]
+				return tp.validateRevocation()
+			})))),
+		kw("vrf", "VRF in which revocation information is fetched",
+			param("WORD", "VRF name").set(set(func(tp *TrustPoint, t []string) error {
+				tp.VRF = t[1]
 				return nil
 			}))),
 		kw("rsakeypair", "RSA key pair of this trustpoint",
@@ -258,6 +280,18 @@ func renderPKI(c *Config, w func(int, string, ...any), sep func()) {
 				line += fmt.Sprintf(" %d", tp.KeySize)
 			}
 			w(1, "%s", line)
+		}
+		if len(tp.Revocation) > 0 {
+			w(1, "revocation-check %s", strings.Join(tp.Revocation, " "))
+		}
+		if tp.OCSPURL != "" {
+			w(1, "ocsp url %s", tp.OCSPURL)
+		}
+		if tp.CRLURL != "" {
+			w(1, "crl query %s", tp.CRLURL)
+		}
+		if tp.VRF != "" {
+			w(1, "vrf %s", tp.VRF)
 		}
 		sep()
 	}

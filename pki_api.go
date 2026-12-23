@@ -291,6 +291,10 @@ func (r *Router) registerPKIAPI(mux *apiMux) {
 	mux.HandleFunc("GET /api/pki/trustpoints", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, pkiStatus(r.config(), keys(), time.Now()))
 	})
+	mux.HandleFunc("GET /api/pki/crls", func(w http.ResponseWriter, _ *http.Request) { js(w, pkiRevocations.status()) })
+	mux.Handle("POST /api/pki/crls/clear", localOnly(func(w http.ResponseWriter, req *http.Request) {
+		js(w, map[string]int{"cleared": pkiRevocations.clear(req.URL.Query().Get("trustpoint"))})
+	}))
 	mux.HandleFunc("GET /api/pki/keys", func(w http.ResponseWriter, _ *http.Request) {
 		out := []PKIKeyStatus{}
 		for _, k := range pkiKeys(keys()) {

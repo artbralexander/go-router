@@ -3132,6 +3132,10 @@ crypto pki trustpoint WEB
  subject-alt-name gw.example.net       ! one line per DNS name or IP address
  subject-alt-name 192.0.2.1
 !
+crypto pki trustpoint CORP              ! CA of IPsec peers, imported with crypto pki import CORP ca
+ revocation-check crl ocsp none         ! in this order; default: not checked
+ crl query http://ca.example.com/ca.crl ! and "ocsp url URL": instead of the certificates' addresses
+!
 ip http secure-trustpoint WEB
 logging host 198.51.100.2 transport tls trustpoint WEB
 ```

@@ -229,6 +229,9 @@ func ipsecClearNode() *cliNode {
 		return kw("interface", "Of one tunnel", interfaceParam("Tunnel interface").do(do(what)))
 	}
 	return kw("crypto", "IPsec sessions",
+		kw("pki", "Public Key Infrastructure", kw("crls", "Forget CRLs and OCSP answers; they are fetched again when needed").do(func(c *cliCtx, _ []string) error {
+			return c.post("/api/pki/crls/clear")
+		})),
 		kw("ikev2", "IKEv2", kw("sa", "Delete the IKE SAs with their IPsec SAs; they are negotiated again", one("ike")).do(do("ike"))),
 		kw("sa", "Delete the IPsec SAs; new ones are negotiated", one("sa")).do(do("sa")),
 		kw("session", "The same as clear crypto ikev2 sa", one("ike")).do(do("ike")))

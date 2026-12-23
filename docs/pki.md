@@ -169,6 +169,51 @@ that expires within 30 days at warning level (`certificate expires soon`).
 `show crypto pki certificates` shows each certificate's status (`valid`, `expiring`,
 `expired`, `not yet valid`) and the days left.
 
+## Revocation
+
+`revocation-check` in a trustpoint says whether the certificates of others are checked for
+having been revoked: those of [IPsec](ipsec.md#certificates) peers, and that of a TLS
+syslog server. **It is off by default.**
+
+```
+crypto pki trustpoint CORP
+ revocation-check crl ocsp none
+```
+
+| Command | Meaning |
+|---|---|
+| `revocation-check crl\|ocsp\|none...` | the methods, in the order they are tried. The first that gives an answer counts. `none` accepts, and can only be the last |
+| `crl query URL` | the CA's revocation list, instead of the addresses in the certificates |
+| `ocsp url URL` | the CA's OCSP responder, likewise |
+| `vrf NAME` | the VRF in which both are reached |
+
+- **Without `none`, a certificate that cannot be checked is refused**: when the server is
+  down, no new IPsec session comes up. With `none` it is accepted then, so somebody who can
+  block the way to the server can use a revoked certificate. A certificate *known* to be
+  revoked is refused in both cases.
+- If the server can only be reached through the tunnel that needs the check, use `none` or
+  another way (`vrf`).
+- Every certificate below a CA certificate of the trustpoint is checked, with the list or
+  responder of its own issuer. The certificates in the trustpoint itself are not: delete
+  them there.
+- Lists and answers must be signed by the issuer (OCSP: or by a responder that the issuer
+  has certified for this), with SHA-2, and be within their dates, so the router's clock must be
+  right. Refused as well: delta and indirect CRLs, lists with unknown critical extensions, and a
+  list for other certificates than the one in question (partitioned CRLs).
+- They are fetched over HTTP or HTTPS, not LDAP: within 10 seconds per server, lists up to 32
+  MB. Plain HTTP is usual and safe, as they are signed; an observer sees whose certificate is
+  asked about with OCSP.
+- A list or answer is used until its next update, but asked for again after an hour if it is
+  in use. After a failure the server is left alone for a minute.
+- IPsec sessions that are up are checked every five minutes and closed when the certificate
+  turns out to be revoked. So it takes up to 65 minutes from the CA's publication
+  until the peer is locked out; `clear crypto pki crls` makes it 5. An unreachable server
+  does not end a session.
+- An OCSP answer without the request's nonce is accepted, as many responders have
+  prepared answers: somebody on the path can repeat an old answer until its next update.
+
+`show crypto pki crls` shows what is in the cache, until when, and the last error.
+
 ## Keys
 
 ```text
@@ -194,6 +239,7 @@ operations: the HTTP API answers them only on the local socket.
 | ` subject-alt-name NAME\|ADDRESS` | trustpoint | one alternative name per line |
 | ` validity DAYS` | trustpoint | lifetime of certificates the router signs (1-36500, default 365) |
 | ` rsakeypair LABEL [MODULUS]`, ` eckeypair LABEL [SIZE]` | trustpoint | the key pair; the label defaults to the trustpoint name |
+| ` revocation-check METHOD...`, ` crl query URL`, ` ocsp url URL`, ` vrf NAME` | trustpoint | [revocation](#revocation) of the certificates of others |
 | `crypto pki certificate chain NAME` | config | the trustpoint's certificates, written by enroll and import |
 | ` certificate [ca\|self-signed] SERIAL` then hex lines and `quit` | chain | one certificate |
 | `ip http secure-trustpoint NAME` | config | the web UI's certificate (with `ip http secure-server`) |
@@ -204,10 +250,11 @@ operations: the HTTP API answers them only on the local socket.
 | `crypto pki export NAME pem terminal` | exec | print the certificates |
 | `show crypto pki certificates [NAME]` | exec | certificates, expiry, fingerprints |
 | `show crypto pki trustpoints` | exec | enrollment, key pair state, users |
+| `show crypto pki crls`, `clear crypto pki crls` | exec | the cache of revocation lists and OCSP answers |
 
 JSON: `"pki": {"trustpoints": [{"name", "enrollment", "issuer", "subject_name",
 "subject_alt_names", "validity_days", "key_pair", "key_type", "key_size", "certificate",
-"ca_certificates"}]}` (certificates in base64 DER), `"web": {"trustpoint": NAME}`,
+"ca_certificates", "revocation_check", "crl_url", "ocsp_url", "vrf"}]}` (certificates in base64 DER), `"web": {"trustpoint": NAME}`,
 `"system": {"logging": {"hosts": [{"transport": "tls", "trustpoint": NAME}]}}`.
 
 ## Dataplanes
@@ -217,7 +264,7 @@ same on the kernel and the VPP dataplane.
 
 ## Limits
 
-- No revocation checking (CRL, OCSP) and no SCEP/EST/ACME enrollment.
+- No SCEP/EST/ACME enrollment. The local CA publishes no revocation list of its own.
 - One level of local CA; no intermediate CA signed by a local CA.
 - Encrypted PEM keys are refused; decrypt them before the import.
 - Certificates of BGP, RPKI and the WireGuard mesh do not come from trustpoints. Those of
