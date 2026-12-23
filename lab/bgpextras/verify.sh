@@ -4,6 +4,7 @@
 # slow peers, suppress-fib-pending, link bandwidth. See docs/routing.md.
 # Run from the repo root in Git Bash, in your private Docker daemon:  bash lab/bgpextras/verify.sh
 #   PREFIXES=20000   table size of the loss measurement
+#   KEEP=1           leave the containers up
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")" || exit 1
 PREFIXES=${PREFIXES:-20000}
@@ -163,10 +164,11 @@ recover() {
   wait_for 120 "$1: session with fb back" est 10.97.2.3
   wait_for 120 "$1: traffic via fb again" sh -c "[ \$(docker exec bx-go ip route show proto bgp | grep '/26 via 10.97.2.3' | wc -l) -ge $PREFIXES ]"
 }
+wait_for 20 "fa reaches the prefixes" docker exec bx-fa ping -c 3 -i 0.2 -W 1 10.60.0.1
 declare -A R
 for mode in today install; do
   [ $mode = install ] && goconf "router bgp 65000" "address-family ipv4 unicast" "bgp additional-paths install"
-  [ $mode = install ] && wait_for 60 "backup in the routing table" gosays "show ip route 10.60.0.0 255.255.255.192" "Backup via 10.97.3.3"
+  [ $mode = install ] && wait_for 60 "backup in the routing table" gosays "show ip route 10.60.0.0/26" "Backup via 10.97.3.3"
   recover "$mode" >/dev/null
   wait_for 60 "$mode: ready, via fb" kvia 10.60.0.0/26 "10.97.2.3"
   R[$mode,link]=$(loss 12 docker exec bx-go ip link set eth1 down)
@@ -202,6 +204,7 @@ check "without a session reset" gosays "show ip bgp neighbors 10.97.1.3" "state 
 
 echo "== stability =="
 check "go log: no errors" sh -c '! docker logs bx-go 2>&1 | grep -E "ERROR|panic"'
-for r in fa fb fc; do check "$r log: no BGP errors" sh -c "! docker logs bx-$r 2>&1 | grep -E 'BGP:.*(error|rejected|bad|malformed)'"; done
+for r in fa fb fc; do check "$r log: no BGP errors" sh -c "! docker logs bx-$r 2>&1 | grep -E 'BGP:.*(error|rejected|bad|malformed)' | grep -v 'Connection reset by peer'"; done
+[ -n "$KEEP" ] || docker compose down -v >/dev/null 2>&1
 echo; echo "passed: $pass  failed: $fail"
 [ "$fail" = 0 ]

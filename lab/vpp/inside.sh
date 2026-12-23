@@ -577,7 +577,7 @@ $UV -c "configure terminal" -c "router bgp 65008" -c "no bgp network import-chec
 bconf "neighbor 10.91.6.10 weight 50" "neighbor 10.91.6.10 fall-over bfd" "bgp suppress-fib-pending" "address-family ipv4 unicast" "bgp additional-paths install"
 wait_for 60 "BFD with the BGP neighbor behind vpp6" sh -c 'bgprouter cli -c "show bfd peers brief" | grep "10.91.6.10" | grep -qi up'
 wait_for 30 "the route goes through vpp6 in VPP" sh -c "$V show ip fib 198.18.20.0/24 | grep -q '10.91.6.10 host-veth6'"
-wait_for 30 "with a backup through vpp8" sh -c 'bgprouter cli -c "show ip route 198.18.20.0 255.255.255.0" | grep -q "Backup via"'
+wait_for 30 "with a backup through vpp8" sh -c 'bgprouter cli -c "show ip route 198.18.20.0/24" | grep -q "Backup via"'
 $FV -c "configure terminal" -c "router bgp 65004" -c "address-family ipv4 unicast" -c "network 198.18.21.0/24" >/dev/null 2>&1
 wait_for 30 "suppress-fib-pending: a route VPP has confirmed is advertised" sh -c "$UV -c 'show ip bgp' | grep -q 198.18.21.0/24 && $V show ip fib 198.18.21.0/24 | grep -q host-veth6"
 wait_for 30 "host1 reaches 198.18.20.1" ip netns exec host1 ping -c 2 -W 2 198.18.20.1

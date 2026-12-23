@@ -1023,7 +1023,8 @@ three FRR 10.2.1 routers: outbound route filtering both ways, `table-map`, `back
 `suppress-fib-pending` with a route the kernel refuses, and a neighbor that stops reading. It
 measures the longest outage of 16 flows spread over 20000 prefixes (`PREFIXES=N`), when the
 router's own link goes down and when BFD reports the neighbor, with and without
-`bgp additional-paths install`; the times are printed on the lines with `----`.
+`bgp additional-paths install`; the times are printed on the lines with `----`. `KEEP=1` leaves
+the containers up.
 
 ## BGP keys lab
 
