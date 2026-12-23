@@ -19,10 +19,10 @@ const (
 	pwTestVeth  = 9
 )
 
-// pwTestVM is an interpreter with the three maps and a FIB that resolves the next
+// pwTestVM is an interpreter with the maps and a FIB that resolves the next
 // hop 192.0.2.2 on interface 2 (or not, when neigh is false).
 func pwTestVM(neigh bool) *bpfVM {
-	vm := &bpfVM{maps: map[int]*vmMap{1: newVMHash(4, pwTxValueLen), 2: newVMHash(4, pwRxValueLen), 3: newVMHash(4, 4)}}
+	vm := &bpfVM{maps: map[int]*vmMap{1: newVMHash(4, pwTxValueLen), 2: newVMHash(4, pwRxValueLen), 3: newVMHash(4, 4), 4: newVMHash(8, pwRxValueLen)}}
 	vm.fib = func(p []byte, flags int64) int64 {
 		if p[0] != afInet || flags != bpfFibDirect|bpfFibOutput || !bytes.Equal(p[32:36], []byte{192, 0, 2, 2}) {
 			return 1

@@ -525,7 +525,7 @@ func (r *mhRig) sync() {
 					}
 				}
 				for n, p := range now {
-					sig := fmt.Sprint(p.Attrs.ExtCommunities, p.extra)
+					sig := fmt.Sprint(p.Attrs.ExtCommunities, p.Attrs.PMSI, p.extra)
 					if r.off[to] || seen[n] == sig {
 						continue
 					}

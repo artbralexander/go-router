@@ -106,7 +106,8 @@ type vmRun struct {
 	vlanTCI     uint16
 	vlanProto   uint16 // network order as the kernel keeps it
 	tcIndex     uint32
-	noClone     bool // bpf_clone_redirect fails
+	noClone     bool   // bpf_clone_redirect fails
+	hash        uint32 // bpf_get_hash_recalc
 }
 
 // vmClone is a copy bpf_clone_redirect sent.
@@ -122,6 +123,7 @@ type vmResult struct {
 	verdict  uint64
 	frame    []byte // the packet as the program left it
 	redirect int    // the device bpf_redirect named
+	mark     uint32 // skb->mark as the program left it
 	toHost   bool   // bpf_skb_change_type made it a packet for this host
 	vlanPop  bool   // bpf_skb_vlan_pop removed the accelerated tag
 	// the accelerated tag and skb->tc_index as the program left them
@@ -158,7 +160,7 @@ func (vm *bpfVM) runXDP(code []byte, frame []byte) (uint64, error) {
 // that uses one fails here as the verifier would refuse it.
 func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 	const headroom = 256
-	res := vmResult{vlanPresent: in.vlanPresent, vlanTCI: in.vlanTCI, tcIndex: in.tcIndex}
+	res := vmResult{vlanPresent: in.vlanPresent, vlanTCI: in.vlanTCI, tcIndex: in.tcIndex, mark: in.mark}
 	vm.steps = 0
 	buf := make([]byte, headroom+len(in.frame))
 	copy(buf[headroom:], in.frame)
@@ -190,7 +192,7 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 				case 0:
 					return vmVal{n: uint64(len(pkt.b))}, nil
 				case 8:
-					return vmVal{n: uint64(in.mark)}, nil
+					return vmVal{n: uint64(res.mark)}, nil
 				case 36:
 					return vmVal{n: uint64(in.iif)}, nil
 				case 40:
@@ -255,6 +257,10 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 	store := func(p vmVal, off int16, size int, v vmVal) error {
 		if p.mem == ctx && in.tc && p.off+int64(off) == 44 && size == 4 && v.mem == nil {
 			res.tcIndex = uint32(uint16(v.n)) // skb->tc_index has 16 bits
+			return nil
+		}
+		if p.mem == ctx && in.tc && p.off+int64(off) == 8 && size == 4 && v.mem == nil {
+			res.mark = uint32(v.n)
 			return nil
 		}
 		if p.mem == nil || p.mem == ctx {
@@ -573,6 +579,12 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 						v = 0
 					}
 					clobber(vmVal{n: v})
+					continue
+				case fnGetHashRecalc:
+					if !in.tc {
+						return res, fmt.Errorf("pc %d: bpf_get_hash_recalc in XDP", pc)
+					}
+					clobber(vmVal{n: uint64(in.hash)})
 					continue
 				case fnSkbPullData:
 					if !in.tc {

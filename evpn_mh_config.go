@@ -456,6 +456,9 @@ func evpnInterfaceLines(p L2Port) (out []string) {
 }
 
 func renderEVPNGlobals(w func(int, string, ...any), e *EVPNConfig) {
+	if e.RouterID != "" {
+		w(1, "router-id %s", e.RouterID)
+	}
 	if e.DelayRestore != nil {
 		w(1, "ethernet-segment delay-restore time %d", *e.DelayRestore)
 	}
