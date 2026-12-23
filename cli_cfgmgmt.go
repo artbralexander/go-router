@@ -86,8 +86,13 @@ func (c *cliCtx) identify(req *http.Request) {
 // readRunning reads the running configuration and remembers its hash as the base of
 // the candidate.
 func (c *cliCtx) readRunning() (string, error) {
-	cl, base := apiClient(c.api, cliGetTimeout)
-	resp, err := cl.Get(base + "/api/config/ios")
+	cl, base := c.client(cliGetTimeout)
+	req, err := http.NewRequest(http.MethodGet, base+"/api/config/ios", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set(hdrCandidate, "1") // role_guard.go
+	resp, err := cl.Do(req)
 	if err != nil {
 		return "", apiUnreachable(c.api, err)
 	}
@@ -144,7 +149,7 @@ func (c *cliCtx) sent(answer []byte) {
 // lasts, taking the configuration lock if asked or if the router wants exclusive
 // sessions. An older router without sessions is fine, unless a lock was asked for.
 func (c *cliCtx) openConfigSession(lock bool) (func(), error) {
-	cl, base := apiClient(c.api, 0)
+	cl, base := c.client(0)
 	path := "/api/config/session"
 	if lock {
 		path += "?lock=1"
@@ -400,7 +405,7 @@ func (c *cliCtx) copyAny(a []string) error {
 
 // cfgPost posts to the configuration API and decodes the answer.
 func (c *cliCtx) cfgPost(path string, body io.Reader, out any) error {
-	cl, base := apiClient(c.api, cliPostTimeout)
+	cl, base := c.client(cliPostTimeout)
 	req, err := http.NewRequest(http.MethodPost, base+path, body)
 	if err != nil {
 		return err

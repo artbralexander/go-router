@@ -14,7 +14,7 @@ import (
 
 // systemPost runs a system command and prints its progress.
 func (c *cliCtx) systemPost(path string, q url.Values) error {
-	cl, base := apiClient(c.api, 0) // downloads and installs take as long as they take
+	cl, base := c.client(0) // downloads and installs take as long as they take
 	req, err := http.NewRequest(http.MethodPost, base+path+"?"+q.Encode(), nil)
 	if err != nil {
 		return err

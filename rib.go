@@ -265,12 +265,17 @@ func (m *MainRIB) Delete(proto string, p netip.Prefix) {
 
 // Replace sets the full route set of proto, removing anything not present.
 func (m *MainRIB) Replace(proto string, routes map[netip.Prefix]*Route) {
+	m.replace(proto, routes, func(netip.Prefix) bool { return true })
+}
+
+// replace is Replace among the prefixes mine accepts.
+func (m *MainRIB) replace(proto string, routes map[netip.Prefix]*Route, mine func(netip.Prefix) bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	changed := false
 	var gone []netip.Prefix
 	for p := range m.byProto[proto] {
-		if routes[p] == nil {
+		if routes[p] == nil && mine(p) {
 			gone = append(gone, p)
 		}
 	}

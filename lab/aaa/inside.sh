@@ -63,6 +63,10 @@ alice Cleartext-Password := "wonderland"
 	Cisco-AVPair = "shell:priv-lvl=15"
 bob Cleartext-Password := "builder"
 	Service-Type = NAS-Prompt-User
+radview Cleartext-Password := "viewpw"
+	Cisco-AVPair = "shell:cli-view-name=OPERATOR"
+radlost Cleartext-Password := "viewpw"
+	Cisco-AVPair = "shell:cli-view-name=NOWHERE"
 EOC
 ip netns exec mgr radiusd -f -l /tmp/radius.log &
 radpid=$!
@@ -155,6 +159,8 @@ check "TACACS+ exec authorization asked" grep -q "ops service=shell cmd=" /tmp/t
 wait_for 10 "RADIUS exec accounting of the SSH session" sh -c 'grep -rqs "User-Name = \"ops\"" /var/log/radius/radacct/'
 check "show users over SSH lists the vty session" sh -c "ip netns exec mgr ssh $SSHOPT -i /tmp/k/ops ops@10.9.0.1 'show users' | grep -q vty"
 check "root on the socket is not subject to AAA" sh -c 'bgprouter cli -c "show privilege" | grep -q "level is 15"'
+
+. /lab/aaa/roles.sh
 
 echo "== web UI through TACACS+ =="
 conf "ip http authentication aaa login-authentication TACL"

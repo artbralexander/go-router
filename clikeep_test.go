@@ -96,9 +96,12 @@ func keepKnown(mode, first, then string) string {
 		{"config", `^ip ssh server`, "one SSH server: \"vrf\" is one of its options"},
 		{"config-if", `^zone-member security`, "an interface is in one zone"},
 		{"config-if", `^(ip address dhcp|ipv6 dhcp client pd) `, "the client with or without its option"},
+		{"config-if", `^ipv6 ospf \d+ area `, "one area per interface, with or without its instance"},
 		{"config-pmap-c", `^(pass|drop|reject) `, "one action per class, with or without its options"},
 		{"config-router-ospf", `^area \S+ (stub|nssa) `, "one type per area, with or without its options"},
 		{"config-rtr", `^area \S+ (stub|nssa) `, "one type per area, with or without its options"},
+		{modeOSPFv3, `^area \S+ (stub|nssa) `, "one type per area, with or without its options"},
+		{modeOSPFv3AF, `^area \S+ (stub|nssa) `, "one type per area, with or without its options"},
 		{"config-vrf-wg", `^tcp adjust-mss `, "one value, or the automatic one"},
 		{"config-fw", `^acceleration flowtable `, "with or without its option"},
 	} {

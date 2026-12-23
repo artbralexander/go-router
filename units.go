@@ -42,12 +42,16 @@ type unitState struct {
 	// reinstall: VPP's mirrors were recreated, and the kernel dropped every route
 	// through them; the next applyIfaces programs all routes again
 	reinstall bool
+	// the devices the routed interfaces are set up on (iface_keeper.go)
+	routed *portWatch
+	links  func() map[string]int
 }
 
 func newUnitState() *unitState {
 	return &unitState{stops: map[string]func(){}, vrfIdx: map[string]int{}, slots: map[string]int{},
 		ifaces: map[string]appliedIface{}, member: kernelMember{}, keepAddr: map[string]string{}, dad: map[string]string{}, hosts: newLocalHosts(), vrfStatic: map[string]*staticLinks{},
-		pppoe: map[string][]*pppoeWorker{}, pd: map[string]func(){}}
+		pppoe: map[string][]*pppoeWorker{}, pd: map[string]func(){},
+		routed: newPortWatch("interface"), links: linkIndexes}
 }
 
 func (s *unitState) slot(name string, preferred int) int {
@@ -501,12 +505,8 @@ func (r *Router) units(old, target *Config) []*unit {
 				Ifacs []InterfaceConf
 			}{c.L2, ics}
 		},
-		start: func(c *Config) error {
-			if err := applyL2(c); err != nil {
-				slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
-			}
-			return nil
-		}})
+		drift: r.l2Drift,
+		start: r.startL2}) // l2_keeper.go
 
 	// the bridges of VNIs the router has an address in, which the EVPN unit fills later
 	same(&unit{name: "evpn-svi", class: classResource, deps: []string{"layer2", "vpp"},
@@ -579,6 +579,7 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	// ---- routing
 
+	add(r.slaKeyUnit())
 	add(r.trackUnit()) // before what follows a track object (routing.go)
 
 	// protocols area: the key chains OSPF reads per packet (keychain.go)
@@ -850,7 +851,8 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	add(r.meshUnit())
 	add(r.ospfUnit())
-	add(r.ospf6Unit())
+	add(r.ospf6Unit("ospf6", &r.ospf6, false))
+	add(r.ospf6Unit(ospf6IPv4, &r.ospf6v4, true)) // OSPFv3's IPv4 address family
 	add(r.isisUnit())
 	for _, name := range vrfNames { // IGP instances in VRFs (igp_vrf.go)
 		for _, u := range r.vrfIGPUnits(name) {
@@ -1178,6 +1180,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		update: nil})
 
 	add(r.svcVRFUnit()) // before the services it guards (svc_vrf.go)
+	add(r.slaResponderUnit())
 
 	add(&unit{name: "tftp-server", class: classResource,
 		spec: func(c *Config) any {
@@ -1373,6 +1376,12 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		start: func(c *Config) error { aaaRT.configure(c); return nil },
 		stop:  func() { aaaRT.configure(nil) }}
 	aaaUnit.update = func(_, c *Config) error { return aaaUnit.start(c) }
+	// parser views, privilege levels of commands and enable secrets (roles.go)
+	roles := &unit{name: "roles", class: classUpdate, spec: rolesSpec,
+		start: func(c *Config) error { roleRT.Store(compileRoles(c)); return nil },
+		stop:  func() { roleRT.Store(nil) }}
+	roles.update = func(_, c *Config) error { return roles.start(c) }
+	add(roles)
 	add(aaaUnit)
 
 	web := &unit{name: "web", class: classResource,

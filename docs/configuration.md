@@ -176,6 +176,10 @@ logging level bgp debugging            ! per subsystem
 logging persistent url /var/log/bgprouter size 10485760 filesize 1048576
 username viewer privilege 1 secret PASSWORD   ! web UI user, read only below 15
 username ops ssh privilege 1           ! CLI privilege of an SSH user
+username olga ssh view OPERATOR        ! SSH user in a parser view (docs/roles.md)
+username peter view OPERATOR secret PW ! web login in a parser view
+enable secret PASSWORD                 ! for "enable"; also: enable secret level 7 PASSWORD
+privilege exec all level 7 clear ip bgp ! gives commands to levels below 15, or takes them away
 ip http access-class 10                ! web UI: standard ACL; ip http access-class ipv6 NAME
 ip http vrf mgmt                       ! web UI only in this VRF; repeatable, or "default"
 line vty 0 4
@@ -203,7 +207,7 @@ event manager applet VRRP-MASTER       ! IOS EEM applet: one event, actions in l
  action 3.0 wait 2
  action 4.0 script /config/scripts/master.sh eth1   ! extension: a program, run as root
 event manager applet UPLINK
- event track 1 state down              ! or: event none [maxrun S] (event manager run NAME)
+ event track 1 state down              ! or: event ipsla operation-id N [reaction-type ELEMENT], event none [maxrun S] (event manager run NAME)
  action 1 cli command "show wan uplinks"
 ```
 
@@ -229,6 +233,16 @@ snmp-server community s3cret ro 10              ! SNMPv1/v2c, read only, from li
 snmp-server group OPS v3 priv access 10         ! SNMPv3 group: noauth, auth or priv
 snmp-server user alice OPS v3 auth sha alicepass1 priv aes 128 aliceprivpw
 snmp-server user carol OPS v3 auth sha-256 carolpass1 priv aes 128 carolpriv1   ! sha-224|sha-256|sha-384|sha-512 (RFC 7860)
+snmp-server view NOC internet included          ! what a community or group sees
+snmp-server view NOC bgp excluded
+snmp-server view DESCR ifAlias included
+snmp-server community netops view NOC rw 10     ! read-write: contact, name, location, ifAdminStatus, ifAlias
+snmp-server group NOC v3 priv read NOC write DESCR notify NOC access 10
+snmp-server context cust-blue                   ! the MIBs of one VRF ("snmp context cust-blue" in it)
+snmp-server group BLUE v3 auth context cust-blue
+snmp-server group CUST v3 auth context cust- match prefix read NOC
+snmp-server community bluecomm ro
+snmp mib community-map bluecomm context cust-blue
 snmp-server engineID local 80001f8804626770726f75746572   ! optional
 snmp-server location Rack 4
 snmp-server contact noc@example.net
@@ -236,6 +250,7 @@ snmp-server vrf mgmt                            ! answer only in this VRF; repea
 snmp-server enable traps snmp linkdown linkup coldstart authentication
 snmp-server enable traps bgp
 snmp-server enable traps vrrp                   ! VRRPv3-MIB vrrpv3NewMaster
+snmp-server enable traps ipsla                  ! reactions of ip sla operations (rttMonNotification)
 snmp-server trap-source eth0
 snmp-server host 192.0.2.50 traps version 2c trapcomm udp-port 162
 snmp-server host 192.0.2.51 vrf mgmt traps version 3 priv alice
@@ -339,9 +354,12 @@ token are secrets and print as `********`. JSON: `call_home` (`sender_from`, `se
 
 SNMPv3 passwords and the community of a trap host are secrets: `show running-config` prints
 them as `********`. A `snmp-server community` line is shown as written, as on IOS, because its
-string is also the entry's name: `no snmp-server community NAME` must be able to name it. Restrict
+string is also the entry's name: `no snmp-server community NAME` must be able to name it. The
+string of a read-write community is hidden from users below privilege 15, who could otherwise
+change the router with it. Restrict
 who can read the configuration (privilege levels, access classes) and prefer SNMPv3 where the
-community must stay private. In JSON: `snmp` (`communities`, `groups`, `users`, `hosts`, `location`,
+community must stay private. In JSON: `snmp` (`communities`, `groups`, `users`, `views`,
+`contexts`, `community_maps`, `hosts`, `location`,
 `contact`, `engine_id`, `vrf`, `traps`, `trap_source`), `flow` (`records`, `exporters`,
 `monitors`, `interfaces`) and `metrics: {}`.
 
@@ -1009,6 +1027,47 @@ track 5 list boolean and                        ! or "or"
  object 2 not
 ```
 
+More operations, the responder and reactions ([policy-routing.md](policy-routing.md#udp-jitter)):
+
+```
+ip sla 10
+ udp-echo 192.0.2.10 5000 source-port 5001 control disable   ! control: ask the responder first (default)
+  request-data-size 200
+  tos 184                                       ! traffic-class for IPv6
+  verify-data
+  tag Branch 1
+  history hours-of-statistics-kept 24
+  history lives-kept 1
+  history buckets-kept 30
+  history filter failures                       ! none (default), all, overThreshold, failures
+ip sla 11
+ udp-jitter 2001:db8::10 5000 num-packets 50 interval 20
+ip sla 12
+ udp-jitter 192.0.2.10 5002 codec g729a codec-numpackets 500 codec-size 32 codec-interval 20 advantage-factor 5
+ip sla 13
+ icmp-jitter 192.0.2.10 num-packets 20 interval 50
+ip sla 14
+ path-echo 192.0.2.10
+ip sla 15
+ dns www.example.com name-server 192.0.2.53
+!
+ip sla reaction-configuration 11 react packetLossSD threshold-value 2 1 threshold-type xOfy 2 3 action-type trapAndTrigger
+ip sla reaction-configuration 11 react timeout threshold-type consecutive 3 action-type trapOnly
+ip sla reaction-trigger 11 14                   ! operation 14 must be pending
+ip sla key-chain SLA                            ! sign the control protocol; signed requests only
+ip sla responder                                ! answer other routers' UDP operations
+ip sla responder vrf blue                       ! only there; repeatable, or "default"
+ip sla responder udp-echo ipaddress 192.0.2.1 port 5000   ! always open
+ip sla responder tcp-connect port 5001 vrf blue
+```
+
+JSON: in `ip_sla` also `source_port`, `control_disabled`, `num_packets`, `interval_ms`, `codec`,
+`advantage_factor`, `name_server`, `request_data_size`, `tos`, `verify_data`, `tag`,
+`hours_of_statistics_kept`, `history_lives_kept`, `history_buckets_kept`, `history_filter`;
+`ip_sla_reactions` (`ip_sla`, `react`, `threshold_upper`, `threshold_lower`, `threshold_type`,
+`x`, `y`, `action_type`), `ip_sla_triggers` (`ip_sla`, `target`), `ip_sla_key_chain`,
+`ip_sla_responder` (`enabled`, `vrf`, `vrfs`, `ports` with `type`, `address`, `port`, `vrf`).
+
 Remove with `no ip sla N`, `no ip sla schedule N`, `no track N`, and inside a track
 `no delay`, `no object N`, `no ip vrf`. JSON: `ip_sla` (`id`, `type` = `icmp-echo`,
 `tcp-connect` or `http-get`, `target`, `port`, `source_ip`, `source_interface`, `vrf`,
@@ -1125,6 +1184,36 @@ form), and its settings with `no` in the group's mode. JSON: `vrrp[]` with `inte
 `advertise_ms`, `tracks` (`track`, `decrement`), `description`, `shutdown`, `virtual_mac`,
 `sync_group`.
 
+`fhrp version vrrp v2` (JSON `vrrp_version`) makes the IPv4 groups speak version 2; see
+[vrrp.md](vrrp.md#version-2).
+
+## HSRP
+
+Cisco's gateway redundancy protocol. The full guide, with every default, is
+[hsrp.md](hsrp.md).
+
+```
+interface eth0
+ standby version 2                              ! default 1; for all groups of the interface
+ standby delay minimum 10 reload 60             ! hold the groups back (default 1 and 5)
+ standby use-bia                                ! the interface's own MAC, no virtual one
+ standby 1 ip 192.0.2.1                         ! without an address: learned
+ standby 1 ip 192.0.2.9 secondary
+ standby 1 priority 110                         ! default 100
+ standby 1 preempt delay minimum 30 reload 60 sync 20   ! default: no preemption
+ standby 1 timers msec 300 msec 1000            ! hello and hold; default 3 and 10 seconds
+ standby 1 track 1 decrement 20                 ! default 10; or: track 1 shutdown
+ standby 1 authentication md5 key-string KEY timeout 60  ! or: md5 key-chain NAME, text WORD
+ standby 1 mac-address 0200.0000.0001
+ standby 1 name LAN
+ standby 2 ip 192.0.2.5
+ standby 2 follow LAN                           ! no election of its own
+ standby 6 ipv6 autoconfig                      ! or: ipv6 fe80::1
+ standby 6 ipv6 2001:db8:1::1/64
+```
+
+Remove a group with `no standby N`. JSON: `hsrp[]` and `hsrp_interfaces[]`.
+
 ## Conntrack synchronisation (HA pairs)
 
 Two NAT/firewall routers in a VRRP pair copy their connection tracking tables over a
@@ -1180,7 +1269,7 @@ The RIB of each VRF selects one route per prefix by distance. The lowest distanc
 | connected | 0 |
 | static | 1 (or as configured) |
 | eBGP | 20 |
-| OSPF | 110 |
+| OSPF, OSPFv3 | 110 (at the same distance OSPFv2 is preferred to OSPFv3's IPv4 routes) |
 | IS-IS | 115 |
 | iBGP, and VPN/EVPN routes imported into a VRF | 200 |
 | DHCP-learned default route | 254 |
@@ -1242,7 +1331,7 @@ router bgp 65001
   neighbor 10.91.1.3 prefix-list|route-map|filter-list NAME in|out   ! this family only (see below)
   network 172.16.0.0 mask 255.255.255.0 [route-map NAME]
   network 2001:db8:172::/64 [route-map NAME]
-  redistribute connected|static|ospf|isis|dhcp [route-map NAME]
+  redistribute connected|static|ospf|ospf6|isis|dhcp [route-map NAME]
  exit-address-family
  !
  address-family mdns                          ! see "multicast DNS reflection" below
@@ -1884,7 +1973,7 @@ router ospf 1
  hello-interval 10
  dead-interval 40
  passive-interface IF|ADDRESS
- redistribute connected|static|bgp|isis|dhcp
+ redistribute connected|static|bgp|ospf6|isis|dhcp   ! "ospfv3 N" is another way to write ospf6
  area 0.0.0.1 stub [no-summary]
  area 2 nssa [no-summary] [no-redistribution] [no-default-information]
         [default-information-originate [metric N] [metric-type 1|2]]
@@ -2290,7 +2379,7 @@ router isis [TAG] vrf NAME         ! needs its own net
  net 49.0002.0000.0000.0001.00
 router bgp ASN
  address-family ipv4 vrf NAME
-  redistribute ospf | ospf6 | isis ! the VRF's instance's routes
+  redistribute ospf | ospf6 | ospfv3 N | isis ! the VRF's instance's routes
 ```
 
 Each VRF can run one instance of each IGP. It runs only on the VRF's interfaces and
@@ -2344,7 +2433,7 @@ ipv6 router ospf 1
  area 0.0.0.1 range 2001:db8:9::/48 [not-advertise | cost N]
 
 interface eth0
- ipv6 ospf 1 area 0
+ ipv6 ospf 1 area 0 [instance 0-255]
  ipv6 ospf cost 10
  ipv6 ospf priority 1
  ipv6 ospf network point-to-point              ! default: broadcast
@@ -2354,8 +2443,105 @@ interface eth0
 ```
 
 The first area named becomes the process default. The JSON section is `ospf6` with
-`area`, `instance_id`, `interfaces` (`name` is an interface name or one of its
-addresses) and `areas` (ranges).
+`area`, `interfaces` (`name` is an interface name or one of its addresses, `instance_id`
+the interface's instance) and `areas` (ranges). An `instance_id` for the whole section,
+which older configurations may have, is moved to its interfaces when it is read.
+
+This form carries IPv6 routes only. OSPFv3 for IPv4, and both families in one process, is
+`router ospfv3`:
+
+### OSPFv3 address families
+
+`router ospfv3` runs OSPFv3 for IPv4 and IPv6 (RFC 5838), configured as on Cisco IOS XE.
+Each address family is an instance of its own, with its neighbors, database and routes,
+over the same links. How it works is in [routing.md](routing.md#ospfv3-address-families).
+
+```
+interface eth0
+ ip address 10.0.0.1 255.255.255.0
+ ospfv3 1 ipv4 area 0 [instance 64-95]     ! runs the family here; default instance 64
+ ospfv3 1 ipv6 area 0 [instance 0-31]      ! default instance 0
+ ospfv3 cost 20                            ! every process and family on the interface
+ ospfv3 1 hello-interval 5                 ! both families of process 1
+ ospfv3 1 ipv4 cost 30                     ! this family only
+
+router ospfv3 1
+ router-id 192.0.2.1                       ! for every family of the process
+ passive-interface default
+ no passive-interface eth0
+ area 0.0.0.1 stub
+ address-family ipv4 unicast
+  redistribute static metric 20
+  default-information originate
+  area 0.0.0.1 range 10.20.0.0 255.255.0.0 [not-advertise | cost N]
+ exit-address-family
+ address-family ipv6 unicast
+  redistribute connected
+  area 0.0.0.1 range 2001:db8:9::/48
+ exit-address-family
+ address-family ipv4 unicast vrf red
+ exit-address-family
+```
+
+**What enables it.** Only `ospfv3 N ipv4|ipv6 area A` on an interface starts a family
+there. It creates `router ospfv3 N` and the address family when they are missing, as IOS
+does; they stay when the interface line is removed. Every other `ospfv3` line, and an
+address family without interfaces, starts nothing. `ospfv3 1 area 0 ipv4` is accepted too
+and shown in the form above.
+
+**Interface settings.** Each can be given for the interface (`ospfv3 cost`), a process
+(`ospfv3 1 cost`) or a family (`ospfv3 1 ipv4 cost`); the most specific one wins:
+
+| `ospfv3 [N [ipv4\|ipv6]] ...` | |
+|---|---|
+| `cost 1-65535` | Default 10, or from `auto-cost reference-bandwidth` |
+| `network broadcast\|point-to-point` | Default broadcast |
+| `priority 0-255` | For the DR election, default 1 |
+| `hello-interval`, `dead-interval` | Seconds, default 10 and four hellos |
+| `bfd [disable]` | BFD with the neighbors; `disable` makes an exception to `bfd all-interfaces` |
+| `mtu-ignore [disable]` | As `ip ospf mtu-ignore` |
+| `authentication key-id N hash-algo ALG key SECRET` | RFC 7166 trailer, as for [`ipv6 ospf`](#ospfv3-authentication) |
+| `authentication key-chain NAME` | The same with a [key chain](#key-chains-and-ospf-hmac-sha-authentication): keys can be rolled over. It needs key ids 1-65535 and an `hmac-sha-` algorithm |
+| `authentication null` | None, whatever a wider scope says |
+
+**Router settings.** Under `router ospfv3 N` and, overriding it, in an address family:
+`router-id` (default: the router's), `passive-interface`, `auto-cost
+reference-bandwidth`, `bfd all-interfaces`, `timers throttle spf|lsa`, `timers lsa
+arrival`, `max-metric router-lsa`, `graceful-restart`, `area A stub|nssa|default-cost`.
+In address families only: `redistribute`, `default-information originate`, `distance`,
+`maximum-paths`, `area A range`. They mean what they do under `router ospf` and `ipv6 router ospf`.
+
+**VRFs.** An interface belongs to the family of the VRF it is in, so `ospfv3 1 ipv4 area
+0` on a member of `red` runs `address-family ipv4 unicast vrf red`. The restarting side of
+`graceful-restart` runs in the default table only: what the process says about it does not
+apply to VRFs, and `address-family ... vrf NAME` refuses it.
+
+**Limits.** One process per address family and routing table; IPv6 is configured with
+either `ipv6 router ospf` or `router ospfv3` in one table, not both (IPv4 with `router
+ospfv3` beside `ipv6 router ospf` is fine, and beside `router ospf` too). An instance ID
+outside the family's range is refused here. `ipv6 ospf 1 area 0 instance N` still takes
+0-255 and always runs IPv6: a log line says so when N is outside 0-31.
+
+**Different from IOS XE:**
+
+- `redistribute ospfv3 N` is accepted under `router bgp` (and its address families),
+  `router ospf` and `router isis`, with the options of the other protocols, and shown and
+  saved as `redistribute ospf6`, the form it has always had here. Both mean the OSPFv3 routes
+  of that routing table, IPv4 and IPv6 as the receiving protocol carries them. N selects
+  nothing, as a table has one process per family, but it must be the one that runs there:
+  `redistribute ospfv3 2` is refused while the process is 1. IOS's `match` and
+  `include-connected` options are missing.
+- Missing: `default-metric`, `summary-prefix`, `distribute-list`,
+  `log-adjacency-changes`, `queue-depth`, `interface-id`, the network types `manet`,
+  `non-broadcast` and `point-to-multipoint`, `demand-circuit`, `flood-reduction`,
+  `database-filter`, `retransmit-interval`, `transmit-delay`, IPsec authentication and
+  encryption, and authentication for a whole area.
+- `redistribute`, `distance`, `maximum-paths` and ranges are refused outside an address family.
+
+JSON: `ospfv3` with `processes` (`process`, the router settings, `address_families` with
+`family` and `vrf`) and `interfaces`, one entry per scope (`name`, `process`, `family`,
+then `area`, `instance_id`, `cost`, `network`, `priority`, `hello_interval`,
+`dead_interval`, `bfd`, `mtu_ignore`, `auth`, `auth_null`).
 
 ## IS-IS
 
@@ -2545,7 +2731,7 @@ graceful, as with [BGP graceful restart](#bgp-graceful-restart):
   link-local LSA type 9, opaque type 3, with the grace period, reason "software restart" and,
   on broadcast networks, the interface address; OSPFv3: LSA 0x000B), waits up to one second
   for the acknowledgements, and then changes nothing the neighbors can see;
-- the kernel keeps the OSPF routes, and a marker file `api.sock.gr-ospf` (or `.gr-ospf6`) next
+- the kernel keeps the OSPF routes, and a marker file `api.sock.gr-ospf` (`.gr-ospf6`, `.gr-ospf6-ipv4`) next
   to the API socket records the stop and the grace period;
 - the new process re-forms its adjacencies but neither originates LSAs nor computes routes; on
   a broadcast network it takes the DR and BDR its neighbors report instead of electing anew;
@@ -4034,6 +4220,37 @@ shows what runs; `show startup-config` shows what is saved. The web UI and the H
 to the one it was running, and to the saved one if that fails too; `configure terminal`
 reports the reason as `% Configuration rejected:`.
 
+## Role-based CLI
+
+Views, superviews and the privilege levels of commands are explained in
+[roles.md](roles.md). Without these lines nothing changes: levels 0 to 14 may look, level 15 may
+change everything.
+
+```
+enable secret [level 1-15] PASSWORD        ! stored as a $6$ hash; the default level is 15
+parser view NAME [superview]
+ secret PASSWORD                           ! for "enable view NAME"
+ commands MODE include|include-exclusive|exclude [all] COMMAND
+ view NAME                                 ! in a superview: one of its views
+privilege MODE [all] level N COMMAND
+username NAME ssh view VIEW
+username NAME view VIEW secret PASSWORD
+```
+
+MODE is `exec`, `configure`, `interface`, `router`, `vrf`, `vlan`, `route-map` or `line`. `no` in front of a
+line removes it; `no parser view NAME` is refused while a user or a superview refers to the view.
+
+```json
+"roles": {
+  "enable": [{"level": 7, "secret": "$6$..."}],
+  "views": [
+    {"name": "OPERATOR", "secret": "$6$...",
+     "commands": [{"mode": "exec", "action": "include", "all": true, "command": "show"}]},
+    {"name": "SHIFT", "superview": true, "views": ["OPERATOR"]}],
+  "privileges": [{"mode": "exec", "all": true, "level": 7, "command": "clear ip bgp"}]
+}
+```
+
 ## SSH server
 
 SSH uses the system's OpenSSH (`sshd`, e.g. `apk add openssh-server`); the VM image has it
@@ -4063,7 +4280,7 @@ VRFs; `ip ssh server vrf default` is the global table.
 ### Services in VRFs
 
 `ip ssh server vrf`, `ip dns server vrf`, `ntp vrf`, `ip http vrf`, `snmp-server vrf` and
-`tftp-server vrf` each take a VRF name or `default` and can be repeated. Without one, a
+`tftp-server vrf` and `ip sla responder vrf` each take a VRF name or `default` and can be repeated. Without one, a
 service answers everywhere. JSON: a single VRF is the field `vrf` of `ssh`, `web`, `snmp` and
 `tftp_server`, as in older releases; several, or `default`, are the list `vrfs` (always
 the list for `dns` and `system.ntp`). A VRF that does not exist yet is a warning, not an

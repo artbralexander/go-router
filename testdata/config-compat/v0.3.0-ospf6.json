@@ -1,0 +1,17 @@
+{
+  "router_id": "192.0.2.1",
+  "interfaces": [
+    {"name": "eth0", "addresses": ["2001:db8:1::1/64"]},
+    {"name": "eth1", "addresses": ["2001:db8:2::1/64"]}
+  ],
+  "ospf6": {
+    "area": "0.0.0.0",
+    "instance_id": 70,
+    "interfaces": [
+      {"name": "eth0", "cost": 20},
+      {"name": "eth1", "area": "0.0.0.1", "network": "point-to-point"}
+    ],
+    "areas": [{"id": "0.0.0.1", "type": "stub", "default_cost": 5}],
+    "redistribute": ["static"]
+  }
+}

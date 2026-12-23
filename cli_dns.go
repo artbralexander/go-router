@@ -188,7 +188,7 @@ func (c *cliCtx) clearDNSCache(name string) error {
 
 // postShow posts and prints the JSON answer.
 func (c *cliCtx) postShow(path string, f func(map[string]int)) error {
-	cl, base := apiClient(c.api, cliPostTimeout)
+	cl, base := c.client(cliPostTimeout)
 	req, err := http.NewRequest(http.MethodPost, base+c.apiPath(path), nil)
 	if err != nil {
 		return err

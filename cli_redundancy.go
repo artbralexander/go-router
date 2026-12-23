@@ -162,12 +162,19 @@ func (c *cliCtx) showRedundancy() error {
 		return err
 	}
 	fmt.Fprintf(c.out, "Router started %s\n", haAgo(s.BootTime))
-	if len(s.Groups) == 0 {
-		fmt.Fprintln(c.out, "No VRRP groups")
-	} else {
+	if len(s.Groups)+len(s.HSRP) == 0 {
+		fmt.Fprintln(c.out, "No VRRP or HSRP groups")
+	}
+	for _, groups := range [][]VRRPStatus{s.Groups, s.HSRP} { // VRRP, then HSRP
+		if len(groups) == 0 {
+			continue
+		}
+		if groups[0].Protocol != "" {
+			fmt.Fprintln(c.out, "HSRP:")
+		}
 		w := c.tab()
 		fmt.Fprintln(w, "Interface\tGrp\tA-F\tVRF\tPri\tState\tSince\tSync group\tFlags")
-		for _, g := range s.Groups {
+		for _, g := range groups {
 			var fl []string
 			if g.SplitBrain {
 				fl = append(fl, "split-brain")
@@ -228,11 +235,15 @@ func (c *cliCtx) showRedundancy() error {
 		w := c.tab()
 		for i := len(s.Transitions) - 1; i >= 0; i-- {
 			t := s.Transitions[i]
+			proto := ""
+			if t.Protocol != "" {
+				proto = t.Protocol + " "
+			}
 			r := ""
 			if t.Reason != "" {
 				r = "(" + t.Reason + ")"
 			}
-			fmt.Fprintf(w, "  %s\t%s %d %s\t%s -> %s\t%s\n", t.Time.Local().Format("2006-01-02 15:04:05"), t.Interface, t.ID,
+			fmt.Fprintf(w, "  %s\t%s%s %d %s\t%s -> %s\t%s\n", t.Time.Local().Format("2006-01-02 15:04:05"), proto, t.Interface, t.ID,
 				famShort(t.Family), t.From, t.To, r)
 		}
 		return w.Flush()

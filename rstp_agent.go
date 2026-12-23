@@ -17,6 +17,7 @@ import (
 type rstpPortInfo struct {
 	Name  string
 	No    int // kernel port number
+	Index int // of the device: another one under the same name is a new port
 	MAC   [6]byte
 	Up    bool
 	Speed int // Mb/s, 0 if unknown
@@ -158,6 +159,10 @@ func (r *RSTP) sync(ctx context.Context, br *rstpBridge) {
 		r.mu.Lock()
 		pc := r.conns[p.Name]
 		r.mu.Unlock()
+		if pc != nil && pc.info.Index != p.Index { // recreated and back in the bridge since the last tick
+			r.drop(br, p.Name)
+			pc = nil
+		}
 		if pc == nil {
 			conn, err := r.host.Open(p)
 			if err != nil {
@@ -182,13 +187,17 @@ func (r *RSTP) sync(ctx context.Context, br *rstpBridge) {
 	}
 	r.mu.Unlock()
 	for _, n := range gone {
-		r.mu.Lock()
-		pc := r.conns[n]
-		delete(r.conns, n)
-		r.mu.Unlock()
-		pc.conn.Close()
-		br.RemovePort(n)
+		r.drop(br, n)
 	}
+}
+
+func (r *RSTP) drop(br *rstpBridge, port string) {
+	r.mu.Lock()
+	pc := r.conns[port]
+	delete(r.conns, port)
+	r.mu.Unlock()
+	pc.conn.Close()
+	br.RemovePort(port)
 }
 
 func (r *RSTP) rx(ctx context.Context, br *rstpBridge, port string, conn rstpConn) {

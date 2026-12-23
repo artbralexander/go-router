@@ -107,6 +107,7 @@ const ctQuery = "family proto address source destination port sport dport zone n
 // apiParams explains the query parameters.
 var apiParams = map[string]string{
 	"address":       "Address",
+	"af":            "Address family: ipv4 or ipv6; without it both",
 	"all":           "1: everything, when no other parameter selects",
 	"at":            "Time of day, HH:MM",
 	"bits":          "Key size in bits",
@@ -189,6 +190,7 @@ var apiParams = map[string]string{
 	"unverified":    "1: also without a trusted signature",
 	"user":          "User name",
 	"vlan":          "VLAN ID",
+	"process":       "Process number; without it every process",
 	"vrf":           "VRF name; default or none: the global table",
 	"what":          "What to clear",
 	"zone":          "Conntrack zone",
@@ -258,6 +260,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/http-server":             {Sum: "Web listener", Out: HTTPServerStatus{}},
 	"GET /api/ssh":                     {Sum: "SSH server", Out: SSHStatus{}},
 	"GET /api/snmp":                    {Sum: "SNMP agent", Out: SNMPStatus{}},
+	"GET /api/snmp/access":             {Sum: "SNMP views, groups, communities, users and contexts", Out: SNMPAccessStatus{}},
 	"GET /api/flow":                    {Sum: "NetFlow and IPFIX export", Query: "cache", Out: FlowStatus{}},
 	"GET /api/history":                 {Sum: "Traffic, load and session history: what is kept, and how full it is", Out: HistoryStatus{}},
 	"GET /api/history/series":          {Sum: "The recorded series", Query: "group=Group_of_series object=What_is_measured,_such_as_an_interface metric=Metrics,_separated_by_commas interface vrf", Out: []HistorySeriesInfo{}},
@@ -293,6 +296,13 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/pki/enroll":         {Sum: "Issue a certificate or a signing request", Query: "trustpoint!", Out: PKIEnrollResult{}},
 	"POST /api/pki/import":         {Sum: "Import certificates", Query: "trustpoint! kind", Body: "pem", Out: []PKITrustPointStatus{}},
 	"GET /api/pki/acme":            {Sum: "ACME enrollment: certificate, renewal, last error", Out: []ACMEStatus{}},
+	"POST /api/cli/open":           {Sum: "Start the CLI of a restricted user in the daemon; output and prompts as JSON lines", Body: "json", In: CLIHostOpen{}, Out: CLIHostEvent{}},
+	"POST /api/cli/line":           {Sum: "Give that CLI a line; its output until it waits again, as JSON lines", Body: "json", In: CLIHostLine{}, Out: CLIHostEvent{}},
+	"POST /api/cli/interrupt":      {Sum: "Interrupt the command that CLI runs (Ctrl-C)", Out: ""},
+	"POST /api/cli/help":           {Sum: "What ? shows in that CLI", Body: "json", In: CLIHostLine{}, Out: CLIHostHelp{}},
+	"POST /api/cli/complete":       {Sum: "What Tab does in that CLI", Body: "json", In: CLIHostLine{}, Out: CLIHostHelp{}},
+	"POST /api/cli/run":            {Sum: "Run CLI lines with the rights of the caller and return the output", Body: "json", In: CLIRun{}, Out: CLIRunResult{}},
+	"GET /api/roles":               {Sum: "Parser views, privilege levels of commands, levels with an enable secret", Out: RolesStatus{}},
 
 	// interfaces and layer 2
 	"GET /api/interfaces":                 {Sum: "Interfaces with addresses, state and counters", Out: []ifaceView{}},
@@ -341,6 +351,8 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/ospf/clear":            {Sum: "Restart OSPFv2 or its adjacencies", Query: "what!=process_or_neighbor neighbor vrf", Out: json.RawMessage{}},
 	"GET /api/ospf":                   {Sum: "OSPFv2", Query: "vrf", Out: OSPFStatus{}},
 	"GET /api/ospf6":                  {Sum: "OSPFv3", Query: "vrf", Out: OSPF6Status{}},
+	"GET /api/ospfv3":                 {Sum: "OSPFv3 instances, one per address family", Query: "process af=ipv4_or_ipv6 vrf=VRF,_*_for_all", Out: []OSPFv3Instance{}},
+	"POST /api/ospfv3/clear":          {Sum: "Restart OSPFv3, its SPF or its redistribution", Query: "what!=process,_force-spf_or_redistribution process af vrf", Out: map[string]int{}},
 	"GET /api/isis":                   {Sum: "IS-IS", Query: "vrf", Out: ISISStatus{}},
 	"GET /api/bfd":                    {Sum: "BFD sessions", Out: BFDStatus{}},
 	"GET /api/pim":                    {Sum: "PIM and multicast routes", Out: PIMStatus{}},
@@ -353,6 +365,10 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/mpls/forwarding":        {Sum: "MPLS forwarding backend", Query: "labels", Out: MPLSAccelStatus{}},
 	"GET /api/dataplane":              {Sum: "VPP dataplane", Query: "show", Out: json.RawMessage{}},
 	"GET /api/ip/forward-protocol":    {Sum: "UDP broadcast forwarding", Out: UDPForwardStatus{}},
+	"GET /api/ip-sla/aggregated":      {Sum: "Statistics of the IP SLA operations by hour", Out: []SLAAggregated{}},
+	"GET /api/ip-sla/history":         {Sum: "Kept results of the IP SLA operations", Out: []SLAHistory{}},
+	"GET /api/ip-sla/reactions":       {Sum: "IP SLA reactions and their state", Out: []SLAReactionStatus{}},
+	"GET /api/ip-sla/responder":       {Sum: "The IP SLA responder: listeners, ports, senders and counters", Out: SLAResponderStatus{}},
 
 	// services
 	"GET /api/dhcp/leases":                   {Sum: "DHCPv4 leases", Out: []DHCPLeaseStatus{}},
@@ -390,6 +406,7 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/redundancy/config-sync/push":  {Sum: "Copy the shared configuration to the other router", Query: "section force=1:_also_over_changes_made_there dry-run", Out: apiSyncResult{}},
 	"POST /api/redundancy/config-sync/pull":  {Sum: "Copy the shared configuration from the other router", Query: "section force=1:_also_over_changes_made_here dry-run", Out: apiSyncResult{}},
 	"POST /api/redundancy/config-sync/clear": {Sum: "Forget what was synchronised with which router", Out: apiOK{}},
+	"GET /api/hsrp":                          {Sum: "HSRP groups", Query: "vrf", Out: []HSRPStatus{}},
 	"GET /api/vrrp":                          {Sum: "VRRP groups", Query: "vrf", Out: []VRRPStatus{}},
 	"GET /api/redundancy":                    {Sum: "High availability", Out: RedundancyStatus{}},
 

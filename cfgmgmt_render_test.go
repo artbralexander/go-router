@@ -40,6 +40,10 @@ func TestEveryConfigFieldIsRendered(t *testing.T) {
 			if !f.IsExported() || tag == "-" {
 				continue
 			}
+			if f.Anonymous && tag == "" { // its fields are the struct's own, in Go as in JSON
+				walk(f.Type)
+				continue
+			}
 			name := ty.Name() + "." + f.Name
 			if !read[f.Name] {
 				if _, ok := jsonOnlyFields[name]; !ok {

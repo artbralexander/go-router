@@ -164,6 +164,9 @@ func svcBindings(c *Config) []svcBinding {
 	if c.SNMP.enabled() {
 		add(svcBinding{name: "snmp", vrfs: c.SNMP.bind(), udp: []int{snmpAgentPort}, line: "snmp-server vrf"})
 	}
+	for _, b := range slaSvcBindings(c) {
+		add(b)
+	}
 	if t := c.TFTPServer; t != nil && len(t.Files) > 0 {
 		add(svcBinding{name: "tftp", vrfs: t.bind(), udp: []int{tftpPort}, line: "tftp-server vrf"})
 	}
@@ -234,7 +237,7 @@ func (s *cfgSession) svcVRFNote(before []string) {
 }
 
 // svcVRFLines are the commands that choose a service's VRFs.
-var svcVRFLines = []string{"ip ssh server vrf ", "ip dns server vrf ", "ntp vrf ", "ip http vrf ", "snmp-server vrf ", "tftp-server vrf "}
+var svcVRFLines = []string{"ip ssh server vrf ", "ip dns server vrf ", "ntp vrf ", "ip http vrf ", "snmp-server vrf ", "tftp-server vrf ", "ip sla responder vrf "}
 
 func svcVRFNotes(tree []*cfgLine) []string {
 	has := func(name string) bool {

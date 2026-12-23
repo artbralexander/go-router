@@ -145,6 +145,7 @@ func (e *aaaEngine) radiusLogin(ctx context.Context, g AAAGroup, s RadiusServer,
 	}
 	if r.OK {
 		r.Priv, r.HasPriv = radiusPrivilege(resp)
+		r.View = radiusView(resp)
 	}
 	return r, nil
 }

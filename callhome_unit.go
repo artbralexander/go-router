@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -59,16 +60,24 @@ func (r *Router) callHomeUnit() *unit {
 	return u
 }
 
+// chFHRP is what tells an HSRP group from the VRRP group of the same number.
+func chFHRP(protocol string) string {
+	if protocol == "" {
+		return ""
+	}
+	return "hsrp/"
+}
+
 // vrrpNote reports a transition: a new master, a master that no longer is, a fault.
 func (e *chEngine) vrrpNote(s VRRPStatus, was string) {
-	if s.State != "Master" && s.State != "Fault" && was != "Master" {
+	if !slices.Contains([]string{"Master", "Active", "Fault"}, s.State) && was != "Master" && was != "Active" {
 		return
 	}
-	p := chPoint{Group: "vrrp", Object: fmt.Sprintf("%s/%d/%s", s.Interface, s.ID, s.Family), Interface: s.Interface, Severity: sevNotice}
+	p := chPoint{Group: "vrrp", Object: fmt.Sprintf("%s%s/%d/%s", chFHRP(s.Protocol), s.Interface, s.ID, s.Family), Interface: s.Interface, Severity: sevNotice}
 	if s.VRF != "default" {
 		p.VRF = s.VRF
 	}
-	p.Text = fmt.Sprintf("VRRP group %d (%s) on %s is now %s, was %s", s.ID, s.Family, s.Interface, s.State, orStr(was, "Init"))
+	p.Text = fmt.Sprintf(orStr(s.Protocol, "VRRP")+" group %d (%s) on %s is now %s, was %s", s.ID, s.Family, s.Interface, s.State, orStr(was, "Init"))
 	if s.State == "Fault" {
 		p.Severity = sevError
 	}
