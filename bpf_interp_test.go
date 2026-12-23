@@ -229,6 +229,9 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 		if at < 0 || at+int64(size) > int64(len(p.mem.b)) {
 			return vmVal{}, fmt.Errorf("%s load at %d+%d out of bounds (%d)", p.mem.name, at, size, len(p.mem.b))
 		}
+		if p.mem.ptrs != nil && at%int64(size) != 0 { // the stack: the verifier refuses it
+			return vmVal{}, fmt.Errorf("misaligned stack load at %d+%d", at, size)
+		}
 		if size == 8 && p.mem.ptrs != nil {
 			if v, ok := p.mem.ptrs[at]; ok {
 				return v, nil
@@ -259,6 +262,9 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 		at := p.off + int64(off)
 		if at < 0 || at+int64(size) > int64(len(p.mem.b)) {
 			return fmt.Errorf("%s store at %d+%d out of bounds", p.mem.name, at, size)
+		}
+		if p.mem.ptrs != nil && at%int64(size) != 0 {
+			return fmt.Errorf("misaligned stack store at %d+%d", at, size)
 		}
 		if p.mem.ptrs != nil {
 			for k := range p.mem.ptrs {
