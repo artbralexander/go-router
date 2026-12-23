@@ -474,7 +474,7 @@ func spanERSPANDevice(s MonitorSession) spanTunnel {
 		a = append(a, "erspan_ver", "1") // index 0: iproute2 refuses to be told so
 	}
 	if s.Type == spanERSource {
-		a = append(a, "ttl", strconv.Itoa(orInt(e.TTL, 255)), "tos", strconv.Itoa(e.DSCP<<2), "nopmtudisc", "ignore-df")
+		a = append(a, "ttl", strconv.Itoa(orInt(e.TTL, 255)), "tos", fmt.Sprintf("0x%02x", e.DSCP<<2), "nopmtudisc", "ignore-df")
 	}
 	// the limit counts the VLAN tag as part of the frame's content
 	return spanTunnel{Name: spanDevice(s.ID), Args: a, MTU: orInt(e.MTU, 1500) + 4}

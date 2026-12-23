@@ -275,7 +275,7 @@ probe g1 send eth0 ff:ff:ff:ff:ff:ff after 10 0 20
 sleep 0.5
 check "the port forwards again after the storm" test "$(grep -c '^after ' /tmp/seen.g2)" = 10
 conf r1 "interface w1" " storm-control action shutdown" "errdisable recovery cause storm-control" "errdisable recovery interval 30"
-probe g1 send eth0 ff:ff:ff:ff:ff:ff storm2 1000 0 1000
+probe g1 send eth0 ff:ff:ff:ff:ff:ff storm2 1000 0 1000 2>/dev/null # ends when the port goes down
 wait_for 5 "action shutdown takes the port down" sh -c 'ip link show w1 | grep -q "state DOWN"'
 check "show interfaces status err-disabled" has r1 "show interfaces status err-disabled" "w1 .*err-disabled storm-control"
 wait_for 35 "it comes back after the recovery interval" sh -c 'ip link show w1 | grep -q "state UP"'
