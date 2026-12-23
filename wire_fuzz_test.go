@@ -141,9 +141,14 @@ func tryParser(parse func([]byte), b []byte) (bad string) {
 			bad = "panicked"
 		}
 	}()
-	start := time.Now()
-	parse(slices.Clone(b))
-	if d := time.Since(start); d > 5*time.Second {
+	// slow every time, or the machine only gave this process no CPU for a while
+	for range 3 {
+		start := time.Now()
+		parse(slices.Clone(b))
+		d := time.Since(start)
+		if d <= 5*time.Second {
+			return ""
+		}
 		bad = "took " + d.String()
 	}
 	return
