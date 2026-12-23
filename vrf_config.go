@@ -37,6 +37,11 @@ type VRFBGPConfig struct {
 	NetworkRouteMap map[string]string `json:"network_route_maps,omitempty"`
 	RedistRouteMap  map[string]string `json:"redistribute_route_maps,omitempty"`
 	Distance        *BGPDistance      `json:"distance,omitempty"` // distance bgp in the VRF's address families
+	// options of the VRF's address families, backdoor networks and multipath limits (bgp_afopts.go)
+	AFOptions        map[string]BGPAFOptions `json:"af_options,omitempty"`
+	Backdoor         []string                `json:"backdoor_networks,omitempty"`
+	MaximumPathsEBGP int                     `json:"maximum_paths_ebgp,omitempty"`
+	MaximumPathsIBGP int                     `json:"maximum_paths_ibgp,omitempty"`
 }
 
 // vrfParams are the effective (defaulted, parsed) settings of a VRF.
@@ -289,11 +294,16 @@ func (c *Config) vrfBGPConfig(v *VRFConfig) *BGPConfig {
 		bc.Networks, bc.Redistribute = b.Networks, b.Redistribute
 		bc.NetworkRouteMap, bc.RedistRouteMap = b.NetworkRouteMap, b.RedistRouteMap
 		bc.Distance = b.Distance
+		bc.Backdoor, bc.MaximumPathsEBGP, bc.MaximumPathsIBGP = b.Backdoor, b.MaximumPathsEBGP, b.MaximumPathsIBGP
+		bc.AFOptions = b.AFOptions
 		for _, n := range b.Neighbors {
 			n.Families, n.Deactivated = vrfFamilies(n), nil
 			bc.Neighbors = append(bc.Neighbors, n)
 		}
 	}
+	bc.AFOptions = c.vrfAFOptions(bc.AFOptions) // bgp_afopts.go
+	bc.SuppressFIBPending, bc.AIGPIgnore, bc.SlowPeer = c.BGP.SuppressFIBPending, c.BGP.AIGPIgnore, c.BGP.SlowPeer
+	bc.ASPathMultipathRelax = c.BGP.ASPathMultipathRelax
 	off := false
 	bc.DefaultIPv4Unicast = &off // Families is resolved: empty means no family (bgp_af.go)
 	return bc

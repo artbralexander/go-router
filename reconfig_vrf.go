@@ -220,6 +220,7 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 	}
 	v.mrib = newMainRIB(fib)
 	v.mrib.name = name
+	v.mrib.reach = r.mrib.Reaches // rib_pic.go
 	v.mrib.connected = func(ifn string) bool { return ifaceMaster(ifn) == name }
 	vctx, cancel := context.WithCancel(r.ctx)
 	done := make(chan struct{})

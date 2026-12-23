@@ -577,6 +577,9 @@ func (r *Router) apiHandler() http.Handler {
 		for i := range all {
 			nameAlt(&all[i].Route)
 			all[i].Iface = ifname(all[i].Route)
+			if b := all[i].Backup; b != nil {
+				all[i].BackupIface = ifname(*b)
+			}
 		}
 		js(w, all)
 	})
@@ -657,8 +660,12 @@ func (r *Router) apiHandler() http.Handler {
 			err = b.Clear(target)
 		case "soft", "in", "out":
 			err = b.ClearSoft(target, mode != "out", mode != "in")
+		case "slow":
+			err = b.ClearSlow(target) // bgp_slowpeer.go
+		case "prefix-filter":
+			err = b.ClearPrefixFilter(target) // bgp_orf.go
 		default:
-			err = fmt.Errorf("mode must be soft, in or out")
+			err = fmt.Errorf("mode must be soft, in, out, slow or prefix-filter")
 		}
 		if err != nil {
 			http.Error(w, err.Error(), 400)
@@ -715,6 +722,7 @@ func (r *Router) apiHandler() http.Handler {
 			js(w, st)
 		}
 	})
+	registerORFAPI(mux, bgpFor, js)                                                  // bgp_orf.go
 	registerASPAAPI(mux, bgpFor, js)                                                 // aspa.go
 	mux.HandleFunc("/api/bgp/rpki", func(w http.ResponseWriter, req *http.Request) { // bgp_rpki_multi.go
 		if b := bgpFor(w, req); b != nil {

@@ -357,6 +357,9 @@ func (b *BGP) sendEOR(s *session) {
 	}
 	slices.Sort(fams)
 	for _, f := range fams {
+		if s.orf.wait[f] {
+			continue // follows its routes (bgp_orf.go)
+		}
 		if f == famIPv4 {
 			s.enqueue(encodeUpdate(&bgpUpdateMsg{}, s.as4))
 		} else {
