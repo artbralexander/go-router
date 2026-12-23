@@ -110,8 +110,12 @@ for m in rstp mst rapid-pvst stp rstp stp rapid-pvst; do
   chk "mode $m: no loop" quiet
 done
 both "spanning-tree mode mst"; want 20 "mode mst before spanning tree goes" pings
+# one link is left, or the VLANs would loop. QEMU's link keeps its carrier when the far
+# end is shut, so a would go on sending to the MAC addresses it learned there: shut both.
 bconf "interface l2" "shutdown"; both "no spanning-tree mode"
-want 10 "without a spanning tree every VLAN forwards" pings "bridge -d vlan show; b bridge -d vlan show"
+echo "a's addresses on l2 while only b has shut it:"; bridge fdb show dev l2 | grep vlan | grep -v permanent
+conf "interface l2" "shutdown"
+want 10 "without a spanning tree every VLAN forwards" pings "bridge -d vlan show; b bridge -d vlan show; bridge fdb show | grep vlan; b 'bridge fdb show | grep vlan'"
 chk "no port or VLAN stays blocked" "! bridge -d vlan show | grep -q 'state blocking' && ! grep -q 4 /sys/class/net/l1/brport/state && ! b bridge -d vlan show | grep -q 'state blocking'"
 chk "the helper is gone, spanning tree is off" "[ ! -e /sbin/bridge-stp ] && [ \$(cat /sys/class/net/sw0/bridge/stp_state) = 0 ]"
 echo "--- warnings in the logs"

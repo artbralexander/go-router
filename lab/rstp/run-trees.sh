@@ -47,9 +47,9 @@ expect -i $A {
   -re {TREES DONE passed=[0-9]+ failed=[0-9]+} {}
   timeout { puts "\nTIMEOUT"; exit 2 }
 }
-send -i $A "poweroff\r"
-send -i $B "poweroff\r"
-sleep 2
+# the disks are snapshots: nothing to shut down. Expect's own exit has hung here.
+exec kill -9 [exp_pid -i $A] [exp_pid -i $B]
+exec kill -9 [pid]
 X
 data_disk "$work"
 qemu_expect "$work" "$img" trees.exp "$work/out.txt"
