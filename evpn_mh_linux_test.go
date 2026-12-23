@@ -1,0 +1,172 @@
+//go:build linux
+
+package main
+
+import (
+	"encoding/binary"
+	"net/netip"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+// TestEVPNMHKernel runs the Ethernet segment dataplane against a real kernel: the
+// verifier takes the filter, next hop groups and their FDB entries exist, and nothing
+// is left behind. Needs root, iproute2 and nftables:
+//
+//	docker run --rm --privileged -v "$(pwd -W):/src" -w /src golang:1.24 sh -c \
+//	  'apt-get -qq update; apt-get -qq install -y iproute2 nftables; go test -count=1 -run EVPNMHKernel -v .'
+func TestEVPNMHKernel(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root (run in a privileged container)")
+	}
+	for _, p := range []string{"ip", "tc", "bridge", "nft"} {
+		if _, err := exec.LookPath(p); err != nil {
+			t.Skip("needs " + p)
+		}
+	}
+	run := func(cmd string) string {
+		f := strings.Fields(cmd)
+		out, _ := exec.Command(f[0], f[1:]...).CombinedOutput()
+		return string(out)
+	}
+	if out := run("ip link add mhk0 type veth peer name mhk1"); out != "" {
+		t.Skip("cannot create devices: " + out)
+	}
+	defer run("ip link del mhk0")
+	for _, c := range []string{"ip link add mhbr type bridge", "ip link add mhvx type vxlan id 77 local 127.0.0.1 dstport 4790 nolearning",
+		"ip link set mhvx master mhbr", "ip link set mhk0 master mhbr", "ip link set mhk0 up", "ip link set mhk1 up", "ip link set mhvx up", "ip link set mhbr up"} {
+		if out := run(c); out != "" {
+			t.Fatalf("%s: %s", c, out)
+		}
+	}
+	defer run("ip link del mhbr")
+	defer run("ip link del mhvx")
+	dp, err := newEVPNDataplane()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := dp.(*linuxEVPNDataplane)
+	v := &evpnVNI{vni: 77, bridge: "mhbr", vxlan: "mhvx", ports: []string{"mhk0"}}
+	v.vxIdx, _ = ifIndex("mhvx")
+	v.brIdx, _ = ifIndex("mhbr")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantCmd := func(cmd string, has bool, parts ...string) {
+		t.Helper()
+		out := run(cmd)
+		for _, p := range parts {
+			if strings.Contains(out, p) != has {
+				t.Errorf("%s: %q present %v, want %v\n%s", cmd, p, !has, has, out)
+			}
+		}
+	}
+	must(d.StartMH(v.ports))
+	must(d.SetLearning(v, false))
+	wantCmd("bridge -d link show dev mhvx", true, "learning off")
+	must(d.SetLearning(v, true))
+	wantCmd("bridge -d link show dev mhvx", true, "learning on")
+
+	a, b := ip("10.0.0.1"), ip("10.0.0.2")
+	peers := map[netip.Addr]uint32{a: 0x5e01, b: 0x5e02}
+	must(d.SetFilter([]mhFilterPort{{"mhk0", "mhvx", false, []uint32{0x5e01, 0x5e02}}}, peers))
+	must(d.SetFilter([]mhFilterPort{{"mhk0", "mhvx", true, []uint32{0x5e02}}}, peers))
+	wantCmd("tc filter show dev mhk0 egress", true, "bgpr_evpn_mh", "pref 7", "direct-action")
+	wantCmd("nft list table ip bgprouter_evpnmh", true, "10.0.0.2 : 0x00005e02", "udp dport 4789")
+	idx, _ := ifIndex("mhk0")
+	val := d.portValue(idx)
+	if val == nil || val[mhPortDF] != 1 || binary.NativeEndian.Uint32(val) != uint32(v.vxIdx) {
+		t.Errorf("port value %x", val)
+	}
+
+	m1, m2 := hwaddr("02:00:00:00:00:01"), hwaddr("02:00:00:00:00:02")
+	must(d.SetGroup(mhGroupBase+1, []netip.Addr{a, b}))
+	must(d.AddRemoteMAC(v, m1, a))
+	must(d.DelRemoteMAC(v, m1, a)) // the kernel does not replace one kind with the other
+	must(d.AddGroupMAC(v, m1, mhGroupBase+1))
+	wantCmd("bridge fdb show dev mhvx", true, "02:00:00:00:00:01 nhid 1577058305 self", "02:00:00:00:00:01 extern_learn master mhbr")
+	must(d.SetGroup(mhGroupBase+1, []netip.Addr{b}))
+	if out := run("ip nexthop show"); strings.Count(out, "fdb") != 2 || strings.Contains(out, "10.0.0.1") {
+		t.Errorf("next hops after a VTEP left:\n%s", out)
+	}
+	must(d.AddSegmentMAC(v, "mhk0", m2))
+	macs, err := d.LocalFDB(v)
+	must(err)
+	// more than once: the kernel adds it for each VLAN of the port too. And the peer's own
+	found := false
+	for _, l := range macs {
+		if l.MAC.String() == m2.String() {
+			found = l.Ext && l.Port == "mhk0"
+		} else if l.Ext {
+			t.Errorf("not written: %+v", l)
+		}
+	}
+	if !found {
+		t.Errorf("local table %+v", macs)
+	}
+	must(d.SetKnown("mhk0", m2, true))
+	must(d.SetKnown("mhk0", m2, false))
+	must(d.DelSegmentMAC(v, "mhk0", m2))
+	must(d.DelGroupMAC(v, m1))
+	wantCmd("bridge fdb show", false, m1.String(), m2.String())
+
+	// a run that ended without cleaning up
+	must(d.AddGroupMAC(v, m1, mhGroupBase+1))
+	d2, err := newEVPNDataplane()
+	must(err)
+	must(d2.(*linuxEVPNDataplane).StartMH(v.ports))
+	wantCmd("ip nexthop show", false, "fdb")
+	wantCmd("tc filter show dev mhk0 egress", false, "bgpr_evpn_mh")
+	wantCmd("nft list tables", false, "bgprouter_evpnmh")
+	must(d2.(*linuxEVPNDataplane).SetFilter([]mhFilterPort{{"mhk0", "mhvx", true, []uint32{0x5e02}}}, peers))
+	d2.(*linuxEVPNDataplane).StopMH()
+	wantCmd("tc filter show dev mhk0 egress", false, "bgpr_evpn_mh")
+	wantCmd("nft list tables", false, "bgprouter_evpnmh")
+}
+
+// The bridge goes when EVPN moves to VPP, but only one that EVPN created and that holds
+// no other port. Needs root, as above.
+func TestEVPNMHKernelReleaseBridge(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root (run in a privileged container)")
+	}
+	run := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
+			t.Skipf("ip %v: %s", args, out)
+		}
+	}
+	dp, err := newEVPNDataplane()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := dp.(*linuxEVPNDataplane)
+	run("link", "add", "rbp0", "type", "dummy")
+	defer d.deleteLink("rbp0")
+	run("link", "add", "rbp1", "type", "dummy")
+	defer d.deleteLink("rbp1")
+	v := &evpnVNI{vni: 78, bridge: "br78", vxlan: "vxlan78", ports: []string{"rbp0"}}
+	defer d.deleteLink("br78")
+	defer d.deleteLink("vxlan78")
+	there := func() bool { _, err := ifIndex("br78"); return err == nil }
+	if err := d.EnsureVNI(v, netip.MustParseAddr("127.0.0.1")); err != nil {
+		t.Fatal(err)
+	}
+	run("link", "set", "rbp1", "master", "br78")
+	if err := d.ReleaseBridge(v); err == nil || !there() {
+		t.Errorf("a bridge with another port was removed (err %v)", err)
+	}
+	run("link", "set", "rbp1", "nomaster")
+	if err := d.ReleaseBridge(v); err != nil || there() {
+		t.Errorf("EVPN's own bridge stays: %v", err)
+	}
+	run("link", "add", "br78", "type", "bridge")
+	if err := d.ReleaseBridge(v); err == nil || !there() {
+		t.Errorf("somebody else's bridge was removed (err %v)", err)
+	}
+}

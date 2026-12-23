@@ -124,45 +124,77 @@ type rpkiCacheRun struct {
 	expires  time.Time
 	err      string
 	inactive bool
+	// aspa and the data's version and generation (rpki_rtr.go); max is the RTR version
+	// the session asks for
+	aspa     aspaTable
+	provs    int
+	ver, max byte
+	gen      uint64
+}
+
+// state is what a new session of the same cache starts from.
+func (r *rpkiCacheRun) state() rtrState {
+	return rtrState{table: r.table, aspa: r.aspa, session: r.session, serial: r.serial, count: r.count,
+		providers: r.provs, expires: r.expires, ver: r.ver, gen: r.gen}
 }
 
 type rpkiMgr struct {
+	cfg    sync.Mutex // serializes syncRPKI
 	pub    sync.Mutex // serializes publish, so tables reach BGP in order
 	mu     sync.Mutex
 	caches map[string]*rpkiCacheRun
 	active []string
+	used   string // which data BGP has: cache addresses and generations
 }
 
 // syncRPKI starts the sessions of new caches, stops those of removed ones and
 // publishes the result. A cache whose preference changes keeps its session.
 func (b *BGP) syncRPKI(ctx context.Context, bg *BGPConfig) {
 	m := b.rpki
+	m.cfg.Lock()
+	defer m.cfg.Unlock()
 	m.mu.Lock()
 	want := map[string]int{}
 	for _, c := range rpkiCaches(bg) {
 		want[c.addr] = c.pref
 	}
+	maxVer := byte(1)
+	if bg.aspaOn() { // ASPA records need version 2 (rpki_rtr.go)
+		maxVer = 2
+	}
 	var stops []func()
+	again := map[string]bool{} // caches whose session starts over in another version
 	for addr, r := range m.caches {
+		if _, ok := want[addr]; ok && r.max != maxVer {
+			stops = append(stops, r.cancel)
+			again[addr] = true
+		}
 		if _, ok := want[addr]; !ok {
 			stops = append(stops, r.cancel)
 			delete(m.caches, addr)
 			b.log.Info("RPKI cache removed", "cache", addr)
 		}
 	}
-	for addr, pref := range want {
-		if r := m.caches[addr]; r != nil {
-			r.pref = pref
-			continue
-		}
-		r := &rpkiCacheRun{addr: addr, pref: pref}
-		m.caches[addr] = r
-		r.cancel = newSupervisor(false).start(ctx, "rpki "+addr, func(c context.Context) error { b.runRTR(c, addr); return nil })
-	}
 	m.mu.Unlock()
 	for _, stop := range stops { // outside m.mu: a stopping session may be reporting
 		stop()
 	}
+	m.mu.Lock()
+	for addr, pref := range want {
+		r := m.caches[addr]
+		if r != nil && !again[addr] {
+			r.pref = pref
+			continue
+		}
+		if r == nil {
+			r = &rpkiCacheRun{addr: addr}
+			m.caches[addr] = r
+		}
+		r.pref, r.max, r.up = pref, maxVer, false // its data, if any, stays in use
+		from := r.state()
+		r.cancel = newSupervisor(false).start(ctx, "rpki "+addr, func(c context.Context) error { b.runRTR(c, addr, from, maxVer); return nil })
+	}
+	m.mu.Unlock()
 	b.publishRPKI()
 }
 
@@ -171,7 +203,7 @@ func (b *BGP) syncRPKI(ctx context.Context, bg *BGPConfig) {
 func (b *BGP) rpkiSynced(addr string, s *rtrState, err error) {
 	m := b.rpki
 	if m == nil {
-		b.installROAs(s.table)
+		b.installRPKI(s.table, s.aspa)
 		return
 	}
 	m.mu.Lock()
@@ -182,6 +214,7 @@ func (b *BGP) rpkiSynced(addr string, s *rtrState, err error) {
 	}
 	r.up = err == nil && s.table != nil
 	r.table, r.session, r.serial, r.count, r.expires = s.table, s.session, s.serial, s.count, s.expires
+	r.aspa, r.provs, r.ver, r.gen = s.aspa, s.providers, s.ver, s.gen
 	if err != nil {
 		r.err = err.Error()
 	} else {
@@ -246,22 +279,32 @@ func (b *BGP) publishRPKI() {
 	m.mu.Lock()
 	sel := rpkiSelect(m.caches, time.Now())
 	var tables []roaTable
+	var aspas []aspaTable
 	var active []string
+	used := "aspa "
 	for _, r := range m.caches {
 		r.inactive = true
 	}
 	for _, r := range sel {
 		r.inactive = false
 		tables = append(tables, r.table)
+		if r.aspa != nil {
+			aspas = append(aspas, r.aspa)
+		}
+		used += fmt.Sprintf("%s#%x ", r.addr, r.gen)
 		active = append(active, r.addr)
 	}
 	changed := !slices.Equal(active, m.active)
 	m.active = active
+	same := m.used == used
+	m.used = used
 	m.mu.Unlock()
 	if changed {
 		b.log.Info("RPKI caches in use", "caches", active)
 	}
-	b.installROAs(rpkiUnion(tables))
+	if !same { // a refresh without news needs no walk over the routes
+		b.installRPKI(rpkiUnion(tables), aspaUnion(aspas))
+	}
 }
 
 // RPKIServerStatus is one cache in GET /api/bgp/rpki.
@@ -273,6 +316,8 @@ type RPKIServerStatus struct {
 	Session    uint16 `json:"session_id"`
 	Serial     uint32 `json:"serial"`
 	Records    int    `json:"records"`
+	Version    int    `json:"rtr_version"`  // of the data; meaningful once synchronized
+	ASPA       int    `json:"aspa_records"` // customer ASes with an ASPA record
 	LastSync   string `json:"last_sync,omitempty"`
 	Expires    string `json:"expires,omitempty"`
 	Error      string `json:"error,omitempty"`
@@ -282,6 +327,9 @@ type RPKIServerStatus struct {
 type RPKIStatus struct {
 	Servers []RPKIServerStatus `json:"servers"`
 	VRPs    int                `json:"vrps"` // records BGP validates against
+	// ASPA records in use, and whether BGP validates paths with them (aspa.go)
+	ASPA        int  `json:"aspa_records"`
+	ASPAEnabled bool `json:"aspa_enabled"`
 }
 
 func (b *BGP) RPKIStatus() RPKIStatus {
@@ -294,7 +342,7 @@ func (b *BGP) RPKIStatus() RPKIStatus {
 		m.mu.Lock()
 		for _, r := range m.caches {
 			s := RPKIServerStatus{Address: r.addr, Preference: r.pref, InUse: !r.inactive && r.table != nil,
-				Session: r.session, Serial: r.serial, Records: r.count, Error: r.err}
+				Session: r.session, Serial: r.serial, Records: r.count, Error: r.err, Version: int(r.ver), ASPA: len(r.aspa)}
 			switch {
 			case r.up:
 				s.State = "synchronized"
@@ -326,12 +374,13 @@ func (b *BGP) RPKIStatus() RPKIStatus {
 	for _, vs := range b.roas {
 		st.VRPs += len(vs)
 	}
+	st.ASPA, st.ASPAEnabled = len(b.aspas), b.cfg.aspaOn()
 	b.mu.Unlock()
 	return st
 }
 
 func rpkiShowNode() *cliNode {
-	return kw("rpki", "RPKI origin validation", kw("servers", "RPKI caches and their state").do(func(c *cliCtx, _ []string) error {
+	return kw("rpki", "RPKI origin and path validation", aspaShowNode(), kw("servers", "RPKI caches and their state").do(func(c *cliCtx, _ []string) error {
 		var st RPKIStatus
 		if err := c.get("/api/bgp/rpki", &st); err != nil {
 			return err
@@ -351,11 +400,21 @@ func rpkiShowNode() *cliNode {
 				last = "never"
 			}
 			fmt.Fprintf(c.out, "%-28s %4d %-12s %-5s %10d %8d  %s\n", s.Address, s.Preference, s.State, use, s.Serial, s.Records, last)
+			if st.ASPAEnabled && s.LastSync != "" {
+				fmt.Fprintf(c.out, "  RTR version %d, %d ASPA records", s.Version, s.ASPA)
+				if s.Version < 2 {
+					fmt.Fprint(c.out, " (ASPA needs version 2)")
+				}
+				fmt.Fprintln(c.out)
+			}
 			if s.Error != "" {
 				fmt.Fprintf(c.out, "  last error: %s\n", s.Error)
 			}
 		}
 		fmt.Fprintf(c.out, "VRPs in use: %d\n", st.VRPs)
+		if st.ASPAEnabled {
+			fmt.Fprintf(c.out, "ASPA records in use: %d\n", st.ASPA)
+		}
 		return nil
 	}))
 }

@@ -26,8 +26,9 @@ type Router struct {
 	gr *grRestart // BGP graceful restart, restarting side (bgp_grrestart.go)
 	// fwdSaved: the kernel forwarding values from before the router turned
 	// forwarding on, restored when it is turned off (the "forwarding" unit).
-	fwdSaved  map[string]string
-	inventory func() ([]ifaceView, error) // optional inventory provider
+	fwdSaved    map[string]string
+	l3mdevSaved map[string]string           // l3mdev.go
+	inventory   func() ([]ifaceView, error) // optional inventory provider
 
 	started time.Time
 	cfg     *Config
@@ -518,7 +519,7 @@ func (r *Router) planConfig(cfg *Config) []unitChange {
 }
 
 func (r *Router) apiHandler() http.Handler {
-	mux := http.NewServeMux()
+	mux := newAPIMux()
 	js := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		enc := json.NewEncoder(w)
@@ -714,6 +715,7 @@ func (r *Router) apiHandler() http.Handler {
 			js(w, st)
 		}
 	})
+	registerASPAAPI(mux, bgpFor, js)                                                 // aspa.go
 	mux.HandleFunc("/api/bgp/rpki", func(w http.ResponseWriter, req *http.Request) { // bgp_rpki_multi.go
 		if b := bgpFor(w, req); b != nil {
 			js(w, b.RPKIStatus())
@@ -744,6 +746,7 @@ func (r *Router) apiHandler() http.Handler {
 	registerSFlowAPI(mux)    // monitoring: sFlow agent (sflow_unit.go)
 	registerEEMAPI(mux)      // monitoring: event manager applets (eem_unit.go)
 	registerCallHomeAPI(mux) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
+	registerHistoryAPI(mux)  // monitoring: history graphs (history_unit.go)
 	r.registerQoSAPI(mux)    // QoS area: policy-maps and their counters (cli_qos.go)
 	// monitoring: snmp, flow, metrics (mon_unit.go)
 	r.registerMonitoringAPI(mux)
@@ -899,6 +902,13 @@ func (r *Router) apiHandler() http.Handler {
 			flows = []FlowEntry{}
 		}
 		js(w, flows)
+	})
+	mux.HandleFunc("/api/evpn/es", func(w http.ResponseWriter, _ *http.Request) {
+		if r.evpn == nil {
+			http.Error(w, "evpn not configured", 404)
+			return
+		}
+		js(w, r.evpn.MHStatus())
 	})
 	mux.HandleFunc("/api/evpn", func(w http.ResponseWriter, _ *http.Request) {
 		if r.evpn == nil {

@@ -330,7 +330,7 @@ func (o *OSPF) ClearProcess() {
 	o.timers()
 }
 
-func (r *Router) registerOSPFShowAPI(mux *http.ServeMux) {
+func (r *Router) registerOSPFShowAPI(mux *apiMux) {
 	find := func(w http.ResponseWriter, req *http.Request) *OSPF {
 		p, vrf := igpFor(r, req, r.ospf, func(h *vrfIGP) *OSPF { return h.ospf })
 		if p == nil {

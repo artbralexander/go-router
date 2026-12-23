@@ -337,20 +337,6 @@ func (r *Router) svcVRFUnit() *unit {
 				slog.Warn("service bound to a vrf that does not exist", "line", w)
 			}
 			rules := svcVRFRules(c)
-			for _, b := range svcBindings(c) {
-				if b.vrfs.global() && len(b.vrfs) > 1 {
-					// the one unbound socket must get the packets of the chosen VRFs
-					for _, k := range []string{"net/ipv4/tcp_l3mdev_accept", "net/ipv4/udp_l3mdev_accept"} {
-						if v, err := readSysctl(k); err == nil && v == "1" {
-							continue
-						}
-						if err := writeSysctl(k, "1"); err != nil {
-							slog.Warn("sysctl", "key", k, "err", err)
-						}
-					}
-					break
-				}
-			}
 			if err := applySvcVRFRules(rules); err != nil {
 				if len(rules) == 0 {
 					slog.Debug("service vrf rules", "err", err)

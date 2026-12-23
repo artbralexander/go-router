@@ -235,7 +235,7 @@ func TestOSPFKeyChainLab(t *testing.T) {
 }
 
 func TestCLIShowKeyChain(t *testing.T) {
-	mux := http.NewServeMux()
+	mux := newAPIMux()
 	now := time.Now().UTC()
 	setKeyChains([]KeyChain{{Name: "K", Keys: []KeyChainKey{
 		{ID: 1, KeyString: "x", Algorithm: "hmac-sha-256", SendLifetime: &KeyLifetime{Start: now.Add(-time.Hour).Format(time.RFC3339), End: now.Add(-time.Minute).Format(time.RFC3339)}},

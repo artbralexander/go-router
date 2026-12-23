@@ -53,6 +53,27 @@ end
 	return c
 }
 
+func withSegment(c *Config) {
+	c.L2 = &L2Config{Ports: []L2Port{{Name: "po1", EthernetSegment: 1}}}
+	c.EVPN.Segments = []EVPNSegment{{ID: 1, SystemMAC: "02:00:00:00:0a:01"}}
+}
+
+// The VNIs' devices survive a restart of EVPN, but not its move between VPP and the
+// kernel, where another device needs their name.
+func TestVPPEVPNKeep(t *testing.T) {
+	inVPP, inKernel := evpnVPPConfig(t), evpnVPPConfig(t)
+	withSegment(inKernel)
+	for _, x := range []struct {
+		from bool
+		to   *Config
+		want []uint32
+	}{{true, inVPP, []uint32{10100}}, {false, inKernel, []uint32{10100}}, {true, inKernel, nil}, {false, inVPP, nil}, {true, nil, nil}} {
+		if got := evpnKeep(x.from, x.to); !slices.Equal(got, x.want) {
+			t.Errorf("from VPP %v: kept %v, want %v", x.from, got, x.want)
+		}
+	}
+}
+
 func TestVPPEVPNModes(t *testing.T) {
 	c := evpnVPPConfig(t)
 	if on, why := vppEVPN(c); !on {
@@ -84,6 +105,7 @@ func TestVPPEVPNModes(t *testing.T) {
 			func(c *Config) { c.PIM = &PIMConfig{Interfaces: []PIMIfaceConf{{Name: "vpp2"}}} }},
 		{"VTEP port in kernel mode", "VTEP 10.91.6.1 is not an address of a VPP-forwarded port",
 			func(c *Config) { c.PIM = &PIMConfig{Interfaces: []PIMIfaceConf{{Name: "vpp1"}}} }},
+		{"an Ethernet segment", "Ethernet segments (EVPN multihoming) need the kernel's bridge and bonding", withSegment},
 	} {
 		c := evpnVPPConfig(t)
 		tc.edit(c)

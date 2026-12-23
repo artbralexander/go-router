@@ -14,7 +14,7 @@ import (
 // past the first length field; a valid message with a few bytes changed reaches the code
 // behind it.
 func wireSeeds(t testing.TB) map[string][][]byte {
-	a := &pathAttrs{NextHop: ip("10.0.0.1"), ASPath: []asSegment{{Type: 2, ASNs: []uint32{65001, 65002}}}, HasLocalPref: true, LocalPref: 100, HasMED: true, MED: 5}
+	a := &pathAttrs{NextHop: ip("10.0.0.1"), OTC: 65001, HasOTC: true, ASPath: []asSegment{{Type: 2, ASNs: []uint32{65001, 65002}}}, HasLocalPref: true, LocalPref: 100, HasMED: true, MED: 5}
 	v4, v6 := []netip.Prefix{pfx("10.1.0.0/16"), pfx("10.2.3.0/24")}, []nlri{prefixNLRI(pfx("2001:db8:1::/48")), prefixNLRI(pfx("2001:db8:2::/64"))}
 	a6 := *a
 	a6.NextHop = ip("2001:db8::1")
@@ -34,7 +34,9 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 	pdu := (&dh6Msg{Type: dh6Solicit, XID: 7, Opts: []dh6Opt{{Code: 1, Data: []byte{0, 3, 0, 1, 2, 0, 0, 0, 0, 1}}, {Code: 25, Data: make([]byte, 12)}}}).encode()
 	prefixes := []netip.Prefix{pfx("2001:db8:1::/64"), pfx("2001:db8:2::/48")}
 	return map[string][][]byte{
-		"bgp open": {upd(encodeOpen(&bgpOpenMsg{ASN: 4200000001, HoldTime: 90, RouterID: ip("1.1.1.1"), Families: []afiSafi{famIPv4, famIPv6, famEVPN}, ExtNextHop: true, GRTime: 120}))},
+		"bgp open": {upd(encodeOpen(&bgpOpenMsg{ASN: 4200000001, HoldTime: 90, RouterID: ip("1.1.1.1"), Families: []afiSafi{famIPv4, famIPv6, famEVPN}, ExtNextHop: true, GRTime: 120, Roles: []uint8{3}}))},
+		"rtr": {rtrPDU(2, rtrCacheResponse, 1), rtrASPAPDU(true, 100, 1, 2), rtrASPAPDU(false, 100), rtrVRPPDU(2, true, pfx("192.0.2.0/24"), 1), rtrVRPPDU(1, true, pfx("2001:db8::/32"), 1),
+			encodeRTRError(2, &rtrError{rtrCorrupt, "text", []byte{1, 2, 3}})},
 		"bgp update": {upd(encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: v4, Withdrawn: v4[:1]}, true)),
 			upd(encodeMPUpdate(famIPv6, &a6, v6, nil, true, nil)), upd(encodeMPUpdate(famIPv6, nil, nil, v6, true, nil))},
 		"bgp update addpath": {upd(encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: v4, NLRIIDs: []uint32{1, 2}}, false)), upd(encodeMPUpdateAP(famIPv6, &a6, v6, []uint32{1, 2}, nil, nil, false, nil))},

@@ -385,6 +385,9 @@ type slaOp struct {
 	cancel  func()
 	done    chan struct{}
 	started time.Time // when the operation went active
+	// results since the history last read them, and what it read then (history_collect.go)
+	hist slaHist
+	held slaReading
 }
 
 type trackObj struct {
@@ -706,6 +709,7 @@ func (t *Tracker) record(op *slaOp, start time.Time, res slaResult) {
 	} else {
 		op.st.Failures++
 	}
+	op.hist.add(res)
 	t.mu.Unlock()
 	if prev != res.code {
 		t.log.Info("ip sla return code changed", "sla", op.cfg.ID, "target", op.cfg.Target, "code", res.code, "detail", res.err)

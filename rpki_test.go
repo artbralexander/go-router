@@ -103,11 +103,11 @@ func TestRPKIRTR(t *testing.T) {
 		}
 	}()
 	for i := 0; i < 2; i++ {
-		if e := s.query(c, i == 0); e != nil || s.count != 1-i || s.serial != uint32(i+1) {
+		if e := s.query(c, 1, i == 0); e != nil || s.count != 1-i || s.serial != uint32(i+1) {
 			t.Fatal(s, e)
 		}
 	}
-	if e := s.query(c, false); e != io.EOF || s.count != 0 || len(s.table) != 0 {
+	if e := s.query(c, 1, false); e != io.EOF || s.count != 0 || len(s.table) != 0 {
 		t.Fatal("partial batch committed", e)
 	}
 }

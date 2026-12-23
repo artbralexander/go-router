@@ -179,6 +179,18 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		}})
 
+	// whether sockets outside VRFs get what arrives in a VRF (l3mdev.go); before
+	// everything that listens
+	same(&unit{name: "l3mdev-accept", class: classResource,
+		spec: func(c *Config) any { return l3mdevNeeds(c) },
+		start: func(c *Config) error {
+			if r.l3mdevSaved == nil {
+				r.l3mdevSaved = map[string]string{}
+			}
+			l3mdevApply(l3mdevNeeds(c), r.l3mdevSaved, readSysctl, writeSysctl)
+			return nil
+		}})
+
 	// VPP forwards for its ports, which Linux sees as TAP mirrors: it starts
 	// before everything that configures interfaces, and a restart of it (any
 	// change to "dataplane vpp") rebuilds the mirrors, so those units follow it.
@@ -446,10 +458,6 @@ func (r *Router) units(old, target *Config) []*unit {
 			for _, v := range wgUnderlayVRFs(c) {
 				tables = append(tables, r.vrfTable(c, v))
 			}
-			// the unbound WireGuard sockets receive what arrives in a VRF
-			if err := writeSysctl("net/ipv4/udp_l3mdev_accept", "1"); err != nil {
-				slog.Warn("sysctl", "key", "net/ipv4/udp_l3mdev_accept", "err", err)
-			}
 			delete(r.st.stops, "wg-underlay")
 			r.onStop("wg-underlay", func() {
 				if !restarting.Load() { // devices outlive a restart, and so do their rules
@@ -582,18 +590,29 @@ func (r *Router) units(old, target *Config) []*unit {
 			if c.EVPN == nil || c.BGP == nil {
 				return nil
 			}
-			inVPP, _ := vppEVPN(c)
 			return struct {
-				E   *EVPNConfig
-				ASN uint32
-				ID  netip.Addr
-				VPP bool
-			}{c.EVPN, c.BGP.ASN, c.routerID, inVPP}
+				E  evpnBase
+				MH mhPlan
+			}{evpnBaseOf(c), planMH(c)}
+		},
+		// the segments change in place (evpn_mh.go)
+		restart: func(old, new *Config) string {
+			if !jsonEqual(evpnBaseOf(old), evpnBaseOf(new)) {
+				return "the VNIs or the VTEP changed"
+			}
+			return ""
+		},
+		update: func(_, c *Config) error {
+			if r.evpn != nil {
+				r.evpn.SetMH(planMH(c))
+			}
+			return nil
 		},
 		start: func(c *Config) error {
 			var dp evpnDataplane
 			var err error
-			if on, why := vppEVPN(c); on {
+			inVPP, why := vppEVPN(c)
+			if inVPP {
 				// VPP forwards the VNIs (vpp_evpn.go)
 				dp = &vppEVPNDataplane{d: r.vppdp, mac: vppL2BVIMAC(c.routerID)}
 			} else {
@@ -609,16 +628,19 @@ func (r *Router) units(old, target *Config) []*unit {
 			if err != nil {
 				return r.optional("evpn", fmt.Errorf("evpn: %w", err))
 			}
+			e.mh.setPlan(planMH(c))
 			r.evpn = e
 			r.onStop("evpn", func() {
-				var keep []uint32
-				// VNIs that stay configured keep their devices across the restart
-				if next := r.target; next != nil && next.EVPN != nil && next.BGP != nil {
-					for _, v := range next.EVPN.VNIs {
-						keep = append(keep, v.VNI)
-					}
+				if r.target == nil {
+					e.mh.leave() // the router stops: hand the segments to the other VTEPs
 				}
-				e.Withdraw(keep)
+				e.Withdraw(evpnKeep(inVPP, r.target))
+				if !inVPP && evpnChangesDP(inVPP, r.target) {
+					e.releaseBridges()
+				}
+				if next := r.target; next != nil && (next.EVPN == nil || next.BGP == nil) {
+					e.mh.releaseLinks()
+				}
 				r.evpn = nil
 			})
 			r.launch("evpn", "evpn", e.Run)
@@ -1293,6 +1315,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	// monitoring: sFlow agent (sflow_unit.go)
 	add(r.sflowUnit(old, target))
 	add(r.callHomeUnit()) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
+	add(r.historyUnit())  // monitoring: history graphs (history_unit.go)
 
 	// AAA area: the engine the web UI and the CLI sessions ask (aaa_session.go)
 	aaaUnit := &unit{name: "aaa", class: classUpdate, spec: aaaSpec,

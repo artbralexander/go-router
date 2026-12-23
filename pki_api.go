@@ -302,7 +302,7 @@ type PKIKeyStatus struct {
 	UsedBy    string `json:"used_by,omitempty"`
 }
 
-func (r *Router) registerPKIAPI(mux *http.ServeMux) {
+func (r *Router) registerPKIAPI(mux *apiMux) {
 	js := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)
@@ -392,7 +392,7 @@ func (r *Router) registerPKIAPI(mux *http.ServeMux) {
 // registerPKIChangeAPI registers enroll and import, which change the running
 // configuration: they sit beside the configuration API, outside the lock that API
 // readers hold (web.go).
-func (r *Router) registerPKIChangeAPI(mux *http.ServeMux) {
+func (r *Router) registerPKIChangeAPI(mux *apiMux) {
 	js := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)

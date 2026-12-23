@@ -102,15 +102,18 @@ func (e *EVPN) Withdraw(keep []uint32) {
 	e.bgp.mu.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for _, p := range e.progs {
-		e.unprogram(p)
-	}
-	clear(e.progs)
+	e.mh.stopAdverts()
 	for _, v := range e.sortedVNIs() {
-		for _, n := range v.local {
-			e.bgp.RemoveLocal(n)
+		for m := range v.local {
+			e.dropLocal(v, m)
 		}
-		clear(v.local)
+	}
+	for n, p := range e.progs {
+		delete(e.progs, n)
+		e.unprogram(n, p)
+	}
+	e.mh.stop()
+	for _, v := range e.sortedVNIs() {
 		e.bgp.RemoveLocal(e.imetNLRI(v))
 		if d, ok := e.dp.(interface{ DeleteVNI(*evpnVNI) error }); ok && !slices.Contains(keep, v.vni) {
 			if err := d.DeleteVNI(v); err != nil {

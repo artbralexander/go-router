@@ -1,0 +1,285 @@
+# Feature tracker
+
+The goal is the feature set of a Cisco IOS XE router, and of a Catalyst switch where Linux
+allows it, with IOS commands. This page lists what is missing next to IOS XE and who is
+next. What already works is described in the [README](../README.md); feature by feature
+comparisons with other routers are in [igp-parity.md](igp-parity.md) (FRR) and
+[vyos-parity.md](vyos-parity.md) (VyOS).
+
+The list was made on 2026-12-22 by searching the command grammar and the documents. Whoever
+starts a feature checks its row against the code first and corrects it.
+
+**Status**
+
+| Status | Meaning |
+|---|---|
+| done | in `main`, documented and tested |
+| merging | finished on its branch, in the coordinator's test run |
+| testing | written, its own tests or labs are not all passed |
+| building | somebody works on it |
+| wave N | not started; waves are worked through in order |
+| next | not started; the first new wave, after waves 1 and 2 are done and before wave 3 |
+| later | wanted, not scheduled |
+| no | not planned, with the reason |
+
+**A feature is done** when it has the IOS commands with rendering and `no`, a show command,
+unit tests, a lab with real packets (against another implementation where one exists), both
+dataplanes (or the reason in `show dataplane`), documentation, and old configurations load
+unchanged. The change that finishes a feature updates its row here.
+
+## In progress
+
+| Feature | Branch | Status |
+|---|---|---|
+| OSPFv2 area options, `summary-address`, timers, key rollover, detailed show commands | ospf-areas | done |
+| DNS blocklists | dns-blocklists | done |
+| Configuration sync between the routers of an HA pair | ha-config-sync | done |
+| BGP roles (RFC 9234), ASPA, RTR version 2 | aspa | done |
+| EVPN multihoming (ESI, types 1 and 4) | evpn-mh | done |
+| OSPFv3 address families (RFC 5838, `router ospfv3`) | ospf6-af | testing |
+| OSPFv2 and OSPFv3 sham links, domain ID, DN bit | ospf-sham | testing |
+| IPsec with IKEv2, `tunnel mode ipsec`, certificates | ipsec | testing |
+| ACME certificates (`enrollment protocol acme`) | acme | testing |
+| Traffic, load and session history with graphs | history | done |
+| Layer 2 ports that return after their device is recreated | l2-recreated-port | testing |
+| EVPN anycast gateway, symmetric IRB with type 2 host routes, ARP/ND suppression | evpn-irb | building |
+| OpenAPI description, configuration merge and check mode, Ansible collection ([automation.md](automation.md)) | automation | done |
+
+## Routing
+
+| Feature | IOS | Status |
+|---|---|---|
+| RIPv2 and RIPng | `router rip`, `ipv6 router rip` | wave 1 |
+| EIGRP (RFC 7868), classic and named mode | `router eigrp` | wave 1 |
+| Remaining OSPFv3 options: `summary-prefix`, `default-metric`, `distribute-list`, virtual links in address families, timers | `router ospfv3` | wave 1 |
+| Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, DSCP | `router ospf` | wave 1 |
+| IS-IS: multi-topology, `clear isis`, SPF back-off, purge originator, LDP sync, graceful restart | `router isis` | wave 1 |
+| Fast reroute: LFA, remote LFA, TI-LFA | `fast-reroute` | wave 2 |
+| BGP PIC: backup path installed in the forwarding table | `bgp additional-paths install` | wave 2 |
+| BGP outbound route filtering (RFC 5292) | `neighbor X capability orf prefix-list` | wave 2 |
+| BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | wave 2 |
+| BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | wave 2 |
+| BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | wave 2 |
+| Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | wave 3 |
+| SR policies, Flex-Algo | `segment-routing traffic-eng` | wave 3 |
+| SRv6 | `segment-routing srv6` | wave 3 |
+| BGP link state (RFC 9552) | `address-family link-state` | wave 3 |
+| MPLS traffic engineering with RSVP | `mpls traffic-eng` | later: segment routing covers most uses |
+| LISP | `router lisp` | later |
+| On-demand routing, IGRP | `router odr` | no: obsolete |
+
+## Multicast
+
+| Feature | IOS | Status |
+|---|---|---|
+| PIM assert, state refresh, DR priority: check and complete | `ip pim` | wave 1 |
+| Bootstrap router and Auto-RP, anycast RP | `ip pim bsr-candidate`, `rp-candidate` | wave 1 |
+| Multicast in VRFs | `ip multicast-routing vrf` | wave 1 |
+| IPv6 multicast routing: PIM6 and MLD | `ipv6 multicast-routing` | wave 1 |
+| MSDP | `ip msdp peer` | wave 2 |
+| Bidirectional PIM, IGMP proxy | `ip pim bidir-enable` | wave 2 |
+| Multicast VPN (MVPN), EVPN multicast | `mdt`, `address-family ipv4 mvpn` | wave 3 |
+
+## Gateway redundancy
+
+| Feature | IOS | Status |
+|---|---|---|
+| HSRP versions 1 and 2, IPv4 and IPv6 | `standby` | wave 1 |
+| GLBP | `glbp` | wave 1: the protocol is not published, so interoperability with IOS may not be reachable |
+| VRRPv2 | `fhrp version vrrp v2` | wave 1 |
+
+## Switching
+
+| Feature | IOS | Status |
+|---|---|---|
+| MSTP (802.1s) | `spanning-tree mode mst` | wave 2 |
+| Spanning tree per VLAN (PVST+) | `spanning-tree mode rapid-pvst` (today an alias of RSTP) | wave 2 |
+| Port mirroring, also remote | `monitor session`, ERSPAN | wave 2 |
+| Storm control | `storm-control` | wave 2 |
+| Private VLANs | `private-vlan` | wave 2 |
+| CDP, UDLD, voice VLAN | `cdp run`, `udld`, `switchport voice vlan` | wave 2 |
+| Loop and root protection beyond BPDU guard: loop guard, BPDU filter | `spanning-tree guard loop` | wave 2 |
+| Multichassis port-channel without EVPN | vPC, StackWise Virtual | later: EVPN multihoming does this |
+| Ethernet CFM, link OAM, ERPS | `ethernet cfm` | later |
+| VTP | `vtp` | no: a wrong revision deletes the VLANs of a whole network |
+
+## Security and VPN
+
+| Feature | IOS | Status |
+|---|---|---|
+| IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on mGRE | wave 1, after `ipsec` is merged |
+| Policing of traffic to the router | `control-plane`, `service-policy input` | wave 2 |
+| 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | wave 2 |
+| MACsec with MKA | `macsec`, `mka policy` | wave 2 |
+| IPsec remote access (IKEv2 with EAP), crypto maps, CRL and OCSP | FlexVPN, `crypto map` | wave 2 |
+| Role-based CLI views, `privilege exec level`: check and complete | `parser view` | wave 2 |
+| L2TPv3 and L2TP | `pseudowire-class`, `encapsulation l2tpv3` | wave 3 |
+| GETVPN | `crypto gdoi` | later |
+| SSL VPN (AnyConnect) | `webvpn` | no: closed client protocol; WireGuard and IKEv2 cover remote access |
+| Intrusion detection, application recognition | Snort, NBAR | later: needs signatures kept up to date; intrusion detection by connecting to Suricata, with no engine of our own |
+
+## Services, QoS and NAT
+
+| Feature | IOS | Status |
+|---|---|---|
+| `ip nat outside source` | the same | wave 2 |
+| IP SLA: UDP echo, UDP jitter, DNS, responder, reaction triggers | `ip sla responder`, `ip sla reaction-configuration` | wave 2 |
+| QoS: two-rate policer, match input interface, VLAN and 802.1p, shaping of received traffic | `police cir pir`, `match cos` | wave 2 |
+| Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | wave 3 |
+| IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | next (raised from wave 3 on 2026-12-23), with [464XLAT](#464xlat-customer-side-clat) |
+| Precision time (PTP) | `ptp` | later: needs hardware time stamps |
+| WCCP | `ip wccp` | no: obsolete |
+
+## Management
+
+| Feature | IOS | Status |
+|---|---|---|
+| RESTCONF and NETCONF with YANG, gNMI | `restconf`, `netconf-yang` | wave 3, after OpenAPI: RESTCONF first, it needs only HTTP and JSON |
+| Model-driven telemetry | `telemetry ietf subscription` | wave 3 |
+| SNMP views and write access | `snmp-server view` | wave 2 |
+| CLI macros | `macro name` | later |
+| In-service software upgrade with two supervisors | ISSU, NSF/SSO | no: one machine; graceful restart and HA pairs cover it |
+
+## Planned additions
+
+Asked for on 2026-12-23. Nobody works on them before waves 1 and 2 are done. "None found"
+under IOS XE means that a search of Cisco's documents showed no such command: look again
+when the work starts. The other plans are proposals too, until then.
+
+| Feature | Status | Size | Needs before or during the work |
+|---|---|---|---|
+| [UPnP IGD, NAT-PMP and PCP](#upnp-igd-nat-pmp-and-pcp) | next | L | decision |
+| [464XLAT, customer side](#464xlat-customer-side-clat) | next | M | - |
+| [Captive portal](#captive-portal-for-guest-networks) | later | M | decision |
+| [IPoE subscriber sessions with RADIUS policy](#ipoe-subscriber-sessions-with-radius-policy) | later | XL | decision, third-party software |
+| [Y.1731 performance measurement](#y1731-performance-measurement) | later | M | hardware, third-party software |
+| [TWAMP](#twamp) | later | S | third-party software, hardware for exact results |
+| [Babel](#babel) | later | M | - |
+| [Application hosting](#application-hosting) | later | L | decision, third-party software |
+
+Size: S is one protocol message exchange or a few commands; M a feature like VRRP; L one
+like multi-WAN with its labs; XL one like IPsec.
+
+### UPnP IGD, NAT-PMP and PCP
+
+Lets hosts on the LAN ask the router to open and forward ports, for games, calls and peer
+to peer programs. Off by default.
+
+- **IOS XE:** none found; IOS XR has a PCP server for DS-Lite. The commands will be our own.
+- **Standard:** UPnP IGD 1 and 2, NAT-PMP (RFC 6886), PCP (RFC 6887), UPnP to PCP
+  interworking (RFC 6970).
+- **Depends on:** NAT port forwards and the firewall. Mappings also have to survive a
+  ruleset reload and, later, a takeover in an HA pair.
+- **Dataplanes:** both. On VPP, NAT already puts the ports in kernel mode, so the kernel
+  forwards this traffic there too.
+- **Test against:** the clients of miniupnpc and libnatpmp, as packages in the lab image.
+- **Decision:** who may open which ports. Proposal: only on interfaces and for hosts named
+  in the configuration, only to the asking host's own address, ports 1024 and up, with a
+  limit per host and an expiry time.
+
+### 464XLAT, customer side (CLAT)
+
+Gives hosts that need IPv4 a way out through an uplink that has only IPv6: the router
+translates their packets to IPv6, and the provider's NAT64 translates them back. The
+provider side is the stateful [NAT64](nat64.md) that exists.
+
+- **IOS XE:** none found. Commands next to `nat64`.
+- **Standard:** RFC 6877; translation by RFC 7915; prefix discovery by RFC 7050 and RFC 8781.
+- **Depends on:** the RFC 7915 translator of NAT64, and an IPv6 prefix from the uplink.
+  Shares its work with DS-Lite and MAP (in [Services, QoS and NAT](#services-qos-and-nat)).
+- **Dataplanes:** the kernel with the existing translator and its eBPF fast path. VPP
+  26.10 has the plugins `map` and `dslite`; whether `map` can do a CLAT is to be checked,
+  otherwise the port runs in kernel mode.
+- **Test against:** TAYGA as the provider's translator, and our own NAT64.
+
+### Captive portal for guest networks
+
+Holds a guest's traffic until they accept the terms or log in on a web page.
+
+- **IOS XE:** `ip admission name NAME consent`, `parameter-map type consent` on routers;
+  `parameter-map type webauth` on wireless controllers.
+- **Standard:** RFC 8908 (portal API), RFC 8910 (announcing it by DHCP and router
+  advertisements).
+- **Depends on:** the DHCP server, router advertisements, the firewall, a web server apart
+  from the management UI, and a certificate that guests' devices trust. RADIUS for logins.
+- **Dataplanes:** both; on VPP the guest port runs in kernel mode, as with the firewall.
+- **Test against:** no counterpart to talk to: scripted HTTP and RFC 8908 clients, and
+  FreeRADIUS for logins. Phones and laptops need a check by hand.
+- **Decision:** which ways in (accept terms, voucher, account), and what is recorded about
+  guests and for how long.
+
+### IPoE subscriber sessions with RADIUS policy
+
+Treats each customer who connects by plain Ethernet as a session, with the address, speed
+and limits that RADIUS gives. The same policy should serve PPPoE sessions and L2TP (its row
+is in [Security and VPN](#security-and-vpn)).
+
+- **IOS XE:** ISG: `ip subscriber l2-connected`, `initiator dhcp`, `policy-map type control`,
+  `service-policy type control`.
+- **Standard:** RADIUS (RFC 2865, 2866), changes to a running session (RFC 5176). IPoE has
+  no protocol of its own: DHCP starts the session.
+- **Depends on:** the DHCP server and relay, the PPPoE server, QoS per session, RADIUS accounting
+  per subscriber, and RFC 5176. 802.1X in wave 2 brings both for switch ports.
+- **Dataplanes:** both; on VPP the subscriber port runs in kernel mode at first, which
+  limits the speed.
+- **Test against:** FreeRADIUS, and ordinary DHCP clients.
+- **Decision:** how much of ISG is wanted (its control policies are a language of their
+  own), and the number of subscribers to design for.
+
+### Y.1731 performance measurement
+
+Measures delay, its variation and frame loss between two ends of an Ethernet service. The
+fault detection it builds on (CFM) is in [Switching](#switching).
+
+- **IOS XE:** `ip sla` with `ethernet y1731 delay DMM` and `ethernet y1731 loss SLM`.
+- **Standard:** ITU-T G.8013/Y.1731.
+- **Depends on:** Ethernet CFM, and the IP SLA operations of wave 2.
+- **Dataplanes:** both; on VPP the port runs in kernel mode, as its frames must reach the
+  router.
+- **Test against:** Wireshark decodes the frames. A free implementation to measure against
+  is still to be found; a Cisco image would need a licence.
+- **Hardware:** exact delays need a network card with hardware time stamps. In software the
+  results include the delay of the kernel.
+
+### TWAMP
+
+Measures round trip delay and loss to any router or probe that speaks it.
+
+- **IOS XE:** `ip sla server twamp`, `ip sla responder twamp`. Cisco documents only the
+  responder; no command found for the sender.
+- **Standard:** RFC 5357, with its light mode; STAMP (RFC 8762) answers TWAMP Light.
+- **Depends on:** the IP SLA operations and the responder of wave 2.
+- **Dataplanes:** both, with no port in kernel mode: it is the router's own UDP traffic.
+- **Test against:** `twping` and `twampd` of perfSONAR, built or installed in the lab image.
+- **Hardware:** as for Y.1731, only for exact results.
+
+### Babel
+
+A distance-vector routing protocol that copes with lossy and wireless links, used in mesh
+networks.
+
+- **IOS XE:** none. Commands in the style of `router rip`.
+- **Standard:** RFC 8966; authentication (RFC 8967); IPv4 routes over IPv6 next hops
+  (RFC 9229).
+- **Depends on:** the RIB and redistribution only.
+- **Dataplanes:** both: routes go through the RIB, and hellos reach the router as those of
+  OSPFv3 do.
+- **Test against:** `babeld` in the FRR image that the labs use, and BIRD 2.
+
+### Application hosting
+
+Runs containers on the router, for small services next to the network. Off by default.
+
+- **IOS XE:** `iox`, `app-hosting appid NAME`, with `interface VirtualPortGroup`.
+- **Standard:** OCI image and runtime specifications.
+- **Depends on:** a container runtime in the VM image (an external program, as pppd is),
+  disk space that upgrades keep, and memory and CPU limits.
+- **Dataplanes:** both: a container's port is a kernel interface, so on VPP its traffic goes
+  through the kernel.
+- **Test against:** any OCI image; there is no protocol to compare.
+- **Decision:** which runtime, whether images may come from registries or only from files,
+  and whether a container may ever have more rights than a normal user.
+
+## Known defects next to these features
+
+None at the moment.
