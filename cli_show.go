@@ -159,19 +159,29 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 		col := len(routeFlags(e)) + 1 + len(e.Prefix.String()) + len(fmt.Sprintf(" [%d/%d]", e.Distance, e.Metric)) + 1
 		line += "\n  *" + strings.Repeat(" ", max(1, col-3)) + "via " + alt
 	}
-	if b := e.Backup; b != nil && e.Selected { // rib_pic.go
-		line += "\n   Backup via " + b.NextHop.String()
-		if e.BackupIface != "" {
-			line += ", " + e.BackupIface
-		}
-		if len(b.Labels) > 0 {
-			line += ", label " + labelsText(b.Labels)
-		}
-		if e.BackupActive {
-			line += ", in use"
-		}
+	if b := backupText(e); b != "" {
+		line += "\n   " + b
 	}
 	return line
+}
+
+// backupText describes the backup next hop of a selected route (rib_pic.go).
+func backupText(e RIBEntry) string {
+	b := e.Backup
+	if b == nil || !e.Selected {
+		return ""
+	}
+	s := "Backup via " + b.NextHop.String()
+	if e.BackupIface != "" {
+		s += ", " + e.BackupIface
+	}
+	if len(b.Labels) > 0 {
+		s += ", label " + labelsText(b.Labels)
+	}
+	if e.BackupActive {
+		s += ", in use"
+	}
+	return s
 }
 
 func orDash(s string) string {
@@ -261,7 +271,11 @@ func (c *cliCtx) showRouteDetail(fam, arg string) error {
 			}
 			fmt.Fprintf(c.out, "  %s directly connected, %s%s\n\n", fib, orDash(e.Iface), leak)
 		} else {
-			fmt.Fprintf(c.out, "  %s %s, via %s\n\n", fib, e.NextHop, orDash(e.Iface))
+			fmt.Fprintf(c.out, "  %s %s, via %s\n", fib, e.NextHop, orDash(e.Iface))
+			if b := backupText(e); b != "" {
+				fmt.Fprintf(c.out, "    %s\n", b)
+			}
+			fmt.Fprintln(c.out)
 		}
 	}
 	if !found {

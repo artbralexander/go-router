@@ -795,6 +795,7 @@ func TestCLIBGPExtras(t *testing.T) {
 	wantLines(t, cliRun(t, c, out, "show ip bgp 198.51.100.0/24"), "Accumulated IGP metric (AIGP): 130",
 		"installation in the forwarding table pending", "backup", "best-external")
 	wantLines(t, cliRun(t, c, out, "show ip route"), "via 192.0.2.34, eth1", "Backup via 192.0.2.50, eth2, in use")
+	wantLines(t, cliRun(t, c, out, "show ip route 198.51.100.0/24"), "Routing entry for 198.51.100.0/24", "    Backup via 192.0.2.50, eth2, in use")
 	cliRun(t, c, out, "clear ip bgp 192.0.2.2 in prefix-filter")
 	cliRun(t, c, out, "clear ip bgp * slow")
 	if !slices.Equal(cleared, []string{"192.0.2.2 prefix-filter", "* slow"}) {

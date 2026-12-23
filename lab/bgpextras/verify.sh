@@ -149,7 +149,7 @@ wait_for 120 "both paths for them" two
 goconf "bfd" "profile fast" "detect-multiplier 3" "receive-interval 100" "transmit-interval 100" "exit" "exit" "router bgp 65000" "neighbor 10.97.2.3 bfd profile fast" "neighbor 10.97.3.3 bfd profile fast"
 frr fb "bfd" "peer 10.97.2.2" "receive-interval 100" "transmit-interval 100" "detect-multiplier 3" "router bgp 65002" "neighbor 10.97.2.2 bfd"
 frr fc "bfd" "peer 10.97.3.2" "receive-interval 100" "transmit-interval 100" "detect-multiplier 3" "router bgp 65003" "neighbor 10.97.3.2 bfd"
-wait_for 60 "BFD session with fb up" sh -c 'docker exec bx-go bgprouter cli -c "show bfd neighbors" | grep 10.97.2.3 | grep -qi up'
+wait_for 60 "BFD session with fb up" sh -c 'docker exec bx-go bgprouter cli -c "show bfd peers brief" | grep 10.97.2.3 | grep -qi up'
 
 last=$((PREFIXES-1))
 # loss SECONDS CMD: 100 packets a second to 16 prefixes spread over the table; prints the
@@ -205,7 +205,7 @@ for i in 1 2 3; do go "clear ip bgp 10.97.1.3 soft out" >/dev/null; done
 check "its later updates wait and are merged" gosays "show ip bgp neighbors 10.97.1.3" "prefixes wait for the queue to drain, [1-9][0-9]* updates replaced"
 docker unpause bx-fa >/dev/null
 wait_for 60 "it recovers" gosays "show ip bgp summary slow" "No slow neighbors"
-wait_for 60 "and everything has been sent" sh -c '! docker exec bx-go bgprouter cli -c "show ip bgp neighbors 10.97.1.3" | grep -q "wait for the queue"'
+wait_for 60 "and everything has been sent" sh -c '! docker exec bx-go bgprouter cli -c "show ip bgp neighbors 10.97.1.3" | grep -q " [1-9][0-9]* prefixes wait for the queue"'
 check "without a session reset" gosays "show ip bgp neighbors 10.97.1.3" "state = Established"
 
 echo "== stability =="
