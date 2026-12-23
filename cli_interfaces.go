@@ -309,15 +309,15 @@ func (s *cfgSession) needsDefinition(l *cfgLine) bool {
 	return !(src && dst || transport && user)
 }
 
-// halfIPsec: "tunnel mode ipsec" and "tunnel protection" are only valid together, and are
-// typed one after the other.
+// halfIPsec: "tunnel mode ipsec" is not valid without "tunnel protection", and the two are
+// typed one after the other. The other way around it is a protected GRE tunnel.
 func halfIPsec(l *cfgLine) bool {
 	var mode, prot bool
 	for _, x := range l.children {
 		mode = mode || strings.HasPrefix(x.text, "tunnel mode ipsec ")
 		prot = prot || strings.HasPrefix(x.text, "tunnel protection ipsec ")
 	}
-	return mode != prot
+	return mode && !prot
 }
 
 // newIfaceParam is interfaceParam for "interface": it also completes the types that can be created.

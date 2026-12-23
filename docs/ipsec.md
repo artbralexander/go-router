@@ -278,6 +278,10 @@ protected](#what-is-and-is-not-protected) applies here too, and:
 - Over IPv4 the shield covers the tunnel's own key. Another tunnel from the same source
   with another key may be unprotected.
 
+A GRE tunnel whose `tunnel protection` line is not there yet, or was removed, is an ordinary
+tunnel in clear. When you type one in, begin with `shutdown`, or use a configuration session
+([config-management.md](config-management.md)).
+
 **Transport or tunnel mode.** Transport mode saves 20 bytes a packet (40 over IPv6) and is
 the usual choice, as on IOS. It is what works behind a NAT, with one exception below. Both
 ends should be set alike; if one wants tunnel mode, both use it, unless `require` refuses.
@@ -326,9 +330,10 @@ crypto ikev2 profile PARTNER
 ```
 
 Signatures are those of RFC 7427 with SHA-256, SHA-384 or SHA-512 (RSA PKCS#1 v1.5 is
-sent, PSS accepted too), or the ECDSA methods of RFC 4754. **Revocation is not checked**
-(no CRL, no OCSP): to lock out a certificate before it expires, change the `match
-identity remote` lines or the CA. A renewed certificate is used from the next negotiation.
+sent, PSS accepted too), or the ECDSA methods of RFC 4754. **Revocation is not checked
+unless the trustpoint says so**: `revocation-check crl ocsp` ([pki.md](pki.md#revocation)). Then
+a peer waits until the CA's answer is there, and a session whose certificate is revoked ends. A
+certificate that merely expires does not end a session. A renewed certificate is used from the next negotiation.
 
 ## NAT, MTU and fragments
 
@@ -500,4 +505,4 @@ itself. Other vendors are untested.
 - Policy-based tunnels (single networks as traffic selectors).
 - EAP, address assignment and other parts of remote access; MOBIKE.
 - A host name as `tunnel destination`; several peers for one point-to-point tunnel.
-- CRL and OCSP. IPsec in VPP. Hardware offload.
+- IPsec in VPP. Hardware offload.
