@@ -433,6 +433,20 @@ bgprouter cli -c "configure terminal" -c "no router rip" -c "no ipv6 router rip 
 ip netns exec peer ip link del dvrip
 wait_for 20 "RIP removed: the route is gone from VPP" sh -c "! $V show ip fib 198.51.100.0/24 | grep -q '^198.51.100.0/24'"
 
+echo "== EIGRP through the mirrors =="
+ip netns exec peer /usr/lib/frr/eigrpd -d -N peer -i /run/peer/eigrpd.pid --vty_socket /run/peer -z /run/peer/zserv.api 2>/dev/null
+ip netns exec peer sh -c 'ip link add dveigrp type dummy; ip link set dveigrp up; ip addr add 203.0.113.1/24 dev dveigrp'
+i=0; until vtysh --vty_socket /run/peer -c "configure terminal" -c "router eigrp 100" -c "network 10.91.2.0/24" -c "network 203.0.113.0/24" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
+bgprouter cli -c "configure terminal" -c "router eigrp 100" -c "network 10.91.0.0 0.0.3.255" -c "end" >/dev/null 2>&1
+wait_for 60 "EIGRP: neighbor FRR (224.0.0.10 and unicast protocol 88 punted to Linux)" sh -c 'bgprouter cli -c "show ip eigrp neighbors" | grep -qE "10.91.2.10 +vpp2"'
+wait_for 30 "EIGRP: route from FRR in the kernel" sh -c 'ip route show 203.0.113.0/24 | grep -qE "via 10.91.2.10 dev vpp2 proto (eigrp|192)"'
+wait_for 30 "EIGRP: bgprouter wrote the route to VPP" sh -c "$V show ip fib 203.0.113.0/24 | grep -q '10.91.2.10 host-veth2'"
+wait_for 30 "EIGRP: FRR learned vpp1's network" sh -c 'vtysh --vty_socket /run/peer -c "show ip eigrp topology" | grep -A1 "10.91.1.0/24" | grep -q "10.91.2.1 "'
+check "EIGRP: host1 reaches the prefix through VPP" ip netns exec host1 ping -c 3 -i 0.2 -W 2 203.0.113.1
+bgprouter cli -c "configure terminal" -c "no router eigrp 100" -c "end" >/dev/null 2>&1
+ip netns exec peer ip link del dveigrp
+wait_for 20 "EIGRP removed: the route is gone from VPP" sh -c "! $V show ip fib 203.0.113.0/24 | grep -q '^203.0.113.0/24'"
+
 echo "== Forwarding in VPP =="
 DIAG=diag
 # Linux answers ARP for a local address on every interface, so the kernel's side of
