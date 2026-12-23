@@ -171,7 +171,7 @@ func (r *Router) startNHRP(uname, name string, g GREConfig) {
 		}()
 		go func() {
 			buf := make([]byte, 2048)
-			nhrpReceive(ctx, name, func() error {
+			nhrpReceive(ctx, name, e.rewrite, func() error {
 				n, from, err := io.recv(buf)
 				if err == nil {
 					e.handle(buf[:n], from, time.Now())
@@ -182,7 +182,7 @@ func (r *Router) startNHRP(uname, name string, g GREConfig) {
 		if g.NHRP.Redirect {
 			go func() {
 				buf := make([]byte, 128)
-				nhrpReceive(ctx, name, func() error {
+				nhrpReceive(ctx, name, func() {}, func() error {
 					n, from, err := io.recvData(buf)
 					if err == nil {
 						e.forwarded(buf[:n], from, time.Now())
@@ -209,24 +209,41 @@ func (r *Router) startNHRP(uname, name string, g GREConfig) {
 
 // nhrpReceive calls read until the tunnel's NHRP stops. A packet socket reports once that
 // its device went down, which moving the tunnel into a VRF does as well, and works again
-// when the device is back: giving up there would leave the router deaf.
-func nhrpReceive(ctx context.Context, name string, read func() error) {
+// when the device is back: giving up there would leave the router deaf. back is called
+// when it is.
+func nhrpReceive(ctx context.Context, name string, back func(), read func() error) {
+	pause := func() bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(200 * time.Millisecond):
+			return true
+		}
+	}
 	for {
 		err := read()
 		switch {
 		case err == nil:
 			continue
-		case ctx.Err() != nil || errors.Is(err, os.ErrClosed):
+		case ctx.Err() != nil || errors.Is(err, os.ErrClosed) || !pause():
 			return
-		case !errors.Is(err, syscall.ENETDOWN):
+		case errors.Is(err, syscall.ENETDOWN):
+			for !nhrpLinkUp(name) {
+				if !pause() {
+					return
+				}
+			}
+			back()
+		default:
 			slog.Warn("nhrp: receive", "if", name, "err", err)
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(100 * time.Millisecond):
-		}
 	}
+}
+
+// nhrpLinkUp says whether the tunnel is up; tests replace it.
+var nhrpLinkUp = func(name string) bool {
+	dev, err := net.InterfaceByName(name)
+	return err == nil && dev.Flags&net.FlagUp != 0
 }
 
 // nhrpStatuses is GET /api/nhrp.

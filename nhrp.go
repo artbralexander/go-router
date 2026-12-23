@@ -329,6 +329,18 @@ func (e *nhrpEngine) setEntry(proto, nbma netip.Addr, typ string, expires, now t
 	old.NBMA, old.Type, old.Expires = nbma, typ, expires
 }
 
+// rewrite installs the neighbour entries again: the kernel drops them, permanent ones
+// included, when the tunnel goes down.
+func (e *nhrpEngine) rewrite() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for proto, en := range e.entries {
+		if err := e.env.neighSet(proto, en.NBMA); err != nil {
+			slog.Warn("nhrp: neighbour entry", "if", e.name, "addr", proto, "nbma", en.NBMA, "err", err)
+		}
+	}
+}
+
 func (e *nhrpEngine) newID() uint32 {
 	e.nextID++
 	return e.nextID
@@ -418,7 +430,9 @@ func (e *nhrpEngine) tick(now time.Time) {
 	}
 	if e.multipoint && len(e.nhs) > 0 {
 		for _, a := range e.env.unresolved() {
-			if _, known := e.entries[a]; !known && e.self.Contains(a) {
+			if en := e.entries[a]; en != nil {
+				_ = e.env.neighSet(a, en.NBMA) // the kernel lost it
+			} else if e.self.Contains(a) {
 				e.resolve(a, false, now)
 			}
 		}
