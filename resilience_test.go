@@ -182,6 +182,24 @@ func wireParsers() map[string]func([]byte) {
 			k := []byte("sync-key")
 			decodeCTS(sealCTS(append(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate}), b...), k), k)
 		},
+		"ikev2": func(b []byte) { // IPsec: a message, and what its payloads hold
+			m, err := parseIKE(b)
+			if err != nil {
+				return
+			}
+			_, _ = parseIKENotifies(m.Payloads)
+			_ = ikeDescribe(m.Payloads)
+		},
+		"ikev2 payloads": func(b []byte) { parseIKEPayloads(ikePSA, b) },
+		"ikev2 sa":       func(b []byte) { parseIKESA(b) }, "ikev2 ke": func(b []byte) { parseIKEKE(b) },
+		"ikev2 ts": func(b []byte) { parseIKETS(b) }, "ikev2 id": func(b []byte) {
+			if id, err := parseIKEID(b); err == nil {
+				_ = id.String()
+			}
+		},
+		"ikev2 delete": func(b []byte) { parseIKEDelete(b) }, "ikev2 notify": func(b []byte) { parseIKENotify(b) },
+		"kernel ipsec sa": func(b []byte) { parseXfrmSA(b) }, "kernel ipsec policy": func(b []byte) { parseXfrmPolicy(b) },
+		"kernel ipsec route":  func(b []byte) { ipsecRouteVia(b) },
 		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
 		"address list":        addrListParseAny, // lists from URLs
 		"dns blocklist":       blockParseAny,

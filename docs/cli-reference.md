@@ -661,6 +661,13 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 |---|---|
 | `show wireguard` | [WireGuard interfaces](wireguard.md): keys, ports, peers, handshakes and traffic; for a tunnel VPP carries, "forwarded by VPP" and per peer whether the session is established |
 | `show wireguard interface WORD` | One WireGuard interface |
+| `show crypto ikev2 sa` | [IPsec](ipsec.md): the IKE SAs: tunnel, addresses and ports, transport and inside VRF, state, role, algorithms, age |
+| `show crypto ikev2 sa detailed` | With identities, authentication, NAT, SPIs, time to rekeying, when the peer was last heard, dropped packets and the listeners |
+| `show crypto ipsec sa` | Per tunnel the ESP SAs: SPIs, algorithms, encapsulation, replay window, packets and bytes each way, lifetimes, the MTU |
+| `show crypto ipsec sa interface WORD` | Of one tunnel |
+| `show crypto session` | State of every protected tunnel, the peer's identity, and the last error with its age |
+| `clear crypto session [interface WORD]` | Delete the IKE SAs with their ESP SAs, here and at the peer; they are negotiated again (`clear crypto ikev2 sa` is the same) |
+| `clear crypto sa [interface WORD]` | Delete the ESP SAs only and negotiate new ones |
 | `show crypto key wireguard` | Stored WireGuard keys and their public keys |
 | `show crypto key mypubkey` | [PKI](pki.md) RSA and EC key pairs: type and size, SHA-256 fingerprint of the public key, the trustpoint that uses it, the public key in PEM; never the private key |
 | `show crypto key mypubkey rsa` | The RSA key pairs only |
@@ -982,6 +989,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/tunnels` | Tunnel interfaces as configured and their device state, and the TCP MSS clamping counters (`show tunnel`) |
 | `/api/nhrp` | NHRP per tunnel: role, mappings and shortcuts, the hubs' registration state, packet counters per type, authentication failures (`show ip nhrp`, `show dmvpn`) |
 | `/api/nhrp/clear` | POST, `?interface=NAME` optional: `clear ip nhrp` |
+| `/api/crypto/ipsec` | IPsec tunnels with their IKE and ESP SAs, counters and last errors, as the `show crypto` commands; no keys |
+| `/api/crypto/ipsec/clear` | POST, `?interface=NAME` optional, `?what=sa` for the ESP SAs only: `clear crypto` |
 | `/api/wireguard/keys` | Stored keys without their secrets. `POST ?name=N&kind=wireguard\|preshared` generates (empty body) or imports (base64 body) and `DELETE ?name=N` removes; both only from the router itself |
 | `/api/firewall/acceleration` | Firewall acceleration state, as `show firewall acceleration`; `?disasm=1` adds the XDP disassembly |
 | `/api/firewall/acceleration/flows` | Connections in the flowtable, read from conntrack |

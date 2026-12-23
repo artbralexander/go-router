@@ -421,7 +421,7 @@ interface Tunnel1
 |---|---|---|
 | `update-source NAME` | The interface's first address of the neighbor's family, looked up on each connection attempt | The session stays down, and the neighbor's last error says `update-source: NAME has no IPv4 address`. No other source is used |
 | `update-source ADDRESS` | That address | An address of the other family (a peer group with an IPv6 source that also holds IPv4 neighbors, or the reverse) is ignored for the neighbor: it connects from the default source, and the log says once `update-source is an address of the other family`. An interface name serves both families |
-| `tunnel source NAME` | The first IPv4 `ip address` in that interface's configuration; for a tunnel over IPv6 (`tunnel mode gre ipv6` or `ipv6`), its first global `ipv6 address` | The configuration is rejected. An address from DHCP or SLAAC, or set outside the router, does not count |
+| `tunnel source NAME` | The first IPv4 `ip address` in that interface's configuration; for a tunnel over IPv6 (`tunnel mode gre ipv6` or `ipv6`), its first global `ipv6 address` | The configuration is rejected. An address from DHCP or SLAAC, or set outside the router, does not count, except for [IPsec tunnels](ipsec.md), which read the interface's address at run time |
 
 A mesh neighbor (`transport overlay`) with `update-source Loopback0` uses the site ID, as
 before.
@@ -501,7 +501,7 @@ interfaces on the router and those already in the configuration. `interface NAME
 | `PARENT.N` | PARENT exists or is configured and is not a vlan interface; N is 1-4094 |
 | `LoopbackN`, `loN` | N is 0-9999999; see [loopback interfaces](#loopback-interfaces) |
 | `wgN` | New [WireGuard tunnel](wireguard.md); needs `wireguard private-key` |
-| `TunnelN`, `greN` | New GRE tunnel; needs `tunnel source` and `tunnel destination` (`gre0` is reserved) |
+| `TunnelN`, `greN` | New GRE, IP or [IPsec](ipsec.md) tunnel; needs `tunnel source` and `tunnel destination` (`gre0` is reserved) |
 | `dialN`, `dialerN`, `pppoeN`, `pppN` | New PPPoE client; needs `source interface` and `ppp chap hostname` |
 
 Anything else is refused with `% Invalid interface`, so a mistyped port name creates
@@ -624,6 +624,8 @@ tunnel device of the interface's name; the full guide is [tunnels.md](tunnels.md
 | `tunnel mode ipip` | IPv4 | IPv4, protocol 4 | `ipip` (mode ipip) |
 | `tunnel mode ipv6ip` | IPv6 (6in4, as a tunnel broker uses) | IPv4, protocol 41 | `sit` (mode ip6ip) |
 | `tunnel mode ipv6` | IPv4 and IPv6 | IPv6, next header 4 or 41 | `ip6tnl` (mode any) |
+| `tunnel mode ipsec ipv4` | IPv4 and IPv6, encrypted ([below](#ipsec-tunnels)) | IPv4, ESP | `xfrm` |
+| `tunnel mode ipsec ipv6` | IPv4 and IPv6, encrypted | IPv6, ESP | `xfrm` |
 
 ```
 interface Tunnel4
@@ -755,6 +757,51 @@ Create the private key first with `crypto key generate wireguard HOME`.
 packets through a VRF's table, for an Internet uplink that is in a VRF (the WireGuard
 mesh has `vrf NAME` in its block for the same). See [wireguard.md](wireguard.md) for
 every command, routing, keys, the underlay VRF and troubleshooting.
+
+## IPsec tunnels
+
+```
+crypto ikev2 keyring KEYS
+ peer partner
+  address 198.51.100.1
+  pre-shared-key TEXT
+!
+crypto ikev2 profile PARTNER
+ match identity remote address 198.51.100.1
+ authentication local pre-share
+ authentication remote pre-share
+ keyring local KEYS
+!
+crypto ipsec transform-set GCM esp-gcm 256
+!
+crypto ipsec profile PARTNER
+ set transform-set GCM
+ set ikev2-profile PARTNER
+!
+interface Tunnel1
+ ip address 10.0.0.1 255.255.255.252
+ tunnel source 192.0.2.1
+ tunnel destination 198.51.100.1
+ tunnel mode ipsec ipv4
+ tunnel protection ipsec profile PARTNER
+```
+
+| Command | Contains |
+|---|---|
+| `crypto ikev2 proposal NAME` | `encryption`, `integrity`, `prf`, `group`: algorithms of the IKE SA |
+| `crypto ikev2 policy NAME` | `match fvrf NAME\|any`, `match address local A`, `proposal NAME`: which proposals where |
+| `crypto ikev2 keyring NAME` | `peer NAME` with `address`, `identity`, `pre-shared-key [local\|remote] [hex] KEY` |
+| `crypto ikev2 profile NAME` | `match identity remote`, `identity local`, `authentication local\|remote`, `keyring local`, `pki trustpoint`, `lifetime`, `dpd`, `nat force-encap` |
+| `crypto ikev2 nat keepalive N`, `fragmentation mtu N`, `cookie-challenge N` | for all tunnels |
+| `crypto ipsec transform-set NAME ...` | `esp-gcm` or `esp-aes` with an HMAC; `esn`, `mode tunnel` |
+| `crypto ipsec profile NAME` | `set transform-set`, `set ikev2-profile`, `set pfs`, `set security-association ...`, `responder-only` |
+| `tunnel protection ipsec profile NAME` | on the tunnel; required by and only for `tunnel mode ipsec` |
+
+A block that no tunnel uses may be incomplete. A tunnel whose profile lacks something, or
+names something that does not exist, is refused. [ipsec.md](ipsec.md) has every option with
+its default, what is and is not protected, and what happens while the tunnel is down. In
+JSON the blocks are in `ipsec`, the tunnel's in `gre.protection` with the modes
+`ipsec-ipv4` and `ipsec-ipv6`.
 
 ## Static routes
 

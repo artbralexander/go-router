@@ -91,6 +91,9 @@ type Config struct {
 	// services: ip forward-protocol udp PORT (udp_forward.go)
 	UDPForwardPorts []int `json:"ip_forward_protocol_udp,omitempty"`
 
+	// IPsec: crypto ikev2, crypto ipsec (ipsec_config.go)
+	IPsec *IPsecConfig `json:"ipsec,omitempty"`
+
 	PKI          *PKIConfig `json:"pki,omitempty"`            // PKI: crypto pki trustpoint, certificate chain (pki.go)
 	PPPUsers     []PPPUser  `json:"ppp_users,omitempty"`      // PPPoE server: username NAME password (pppoe_server.go)
 	IPLocalPools []IPPool   `json:"ip_local_pools,omitempty"` // PPPoE server: ip local pool (pppoe_server.go)
@@ -889,6 +892,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validatePKI(c); err != nil { // pki.go
+		return err
+	}
+	if err := validateIPsec(c); err != nil { // ipsec_config.go
 		return err
 	}
 	if err := validatePPPServer(c); err != nil { // pppoe_server.go

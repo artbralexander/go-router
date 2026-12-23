@@ -42,8 +42,8 @@ that only note "unchanged" are left out). The progress log has the evidence for 
 
 Not done, by design or by decision:
 
-- **IPsec and OpenVPN** are separate projects (NOT APPLICABLE here). WireGuard covers
-  site-to-site and remote access today.
+- **OpenVPN** is a separate project (NOT APPLICABLE here). WireGuard covers site-to-site and
+  remote access, [IPsec with IKEv2](ipsec.md) site-to-site with other vendors.
 - **Deferred tunnel types:** ERSPAN, 6rd/6to4/ISATAP, L2TPv3, and WireGuard endpoints by host
   name and fwmark.
 - **Multi-WAN on VPP is refused** on purpose. VRRP and policy routing on VPP run through the
@@ -360,7 +360,7 @@ Owner: branch `vp-tunnels`.
 | IPv4/IPv6 over IPv6 | `encapsulation ip6ip6`, `ipip6` | MISSING | COMPLETE | P2 | yes | yes | yes | yes | `tunnel mode ipv6` (one `ip6tnl mode any` carries both). VPP: kernel |
 | Ethernet over GRE | `encapsulation gretap`, `ip6gretap` | MISSING | COMPLETE | P2 | yes | yes | yes | kernel | Wave B: `tunnel mode ethernet gre ipv4\|ipv6`, a bridge port (VLAN-aware bridges carry VLANs across, `lab/tunnels2/l2.sh`). VPP: kernel, named reason |
 | ERSPAN | `encapsulation erspan`, `ip6erspan` | MISSING | DEFERRED | P3 | - | - | - | - |  |
-| Multipoint GRE with NHRP (DMVPN) | `protocols nhrp` | MISSING | COMPLETE | P2 | yes | yes | yes | kernel | Wave B: `tunnel mode gre multipoint`, `ip nhrp` (network-id, authentication, holdtime, nhs, map, redirect, shortcut), phases 1-3, `show dmvpn`, `show ip nhrp`, `clear ip nhrp` ([dmvpn.md](dmvpn.md)). Interop with FRR 10.2.1 nhrpd verified both ways (`lab/tunnels2/frr-interop.sh`). No IPsec (`tunnel protection`): unencrypted, or over a WireGuard underlay. IPv4 only; no multicast replication, so no OSPF over mGRE; no NAT extension, purge, `registration no-unique`. VPP: kernel |
+| Multipoint GRE with NHRP (DMVPN) | `protocols nhrp` | MISSING | COMPLETE | P2 | yes | yes | yes | kernel | Wave B: `tunnel mode gre multipoint`, `ip nhrp` (network-id, authentication, holdtime, nhs, map, redirect, shortcut), phases 1-3, `show dmvpn`, `show ip nhrp`, `clear ip nhrp` ([dmvpn.md](dmvpn.md)). Interop with FRR 10.2.1 nhrpd verified both ways (`lab/tunnels2/frr-interop.sh`). No `tunnel protection` on GRE yet: unencrypted, or over a WireGuard underlay. IPv4 only; no multicast replication, so no OSPF over mGRE; no NAT extension, purge, `registration no-unique`. VPP: kernel |
 | 6rd, 6to4, ISATAP | `6rd-prefix` | MISSING | DEFERRED | P3 | - | - | - | - |  |
 | Tunnel key | `parameters ip key` | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes | GRE over IPv4 and IPv6; refused for other modes |
 | Outer TTL / hop limit | `parameters ip ttl`, `ipv6 hoplimit` | PARTIAL | COMPLETE | P1 | yes | yes | yes | yes | Before: GRE over IPv4 only. Refused on a tunnel VPP carries (VPP sends with TTL 254) |
@@ -383,7 +383,8 @@ Owner: branch `vp-tunnels`.
 | VXLAN with static peers or multicast, outside EVPN | `interfaces vxlan` | MISSING | COMPLETE | P2 | yes | yes | yes | kernel | Wave B: `interface vxlanN` with `vxlan vni`, `source`, `ingress-replication` (all-zero FDB), `mcast-group`, `udp-port`, `vrf`, `ttl`, `tos`, MTU, bridge membership; EVPN VNIs and L3VNIs refused. A peer change rebuilds the device. VPP: kernel |
 | GENEVE | `interfaces geneve` | MISSING | COMPLETE | P3 | yes | yes | yes | kernel | Wave B: `interface geneveN` with `geneve vni`, `destination`, `udp-port`, `ttl`, `tos`; bridge port. VPP: kernel |
 | L2TPv3 (static) | `interfaces l2tpv3` | MISSING | DEFERRED | P3 | - | - | - | - | Ethernet pseudowires over MPLS exist ([l2vpn.md](l2vpn.md)) |
-| IPsec, OpenVPN | `vpn ipsec`, `interfaces openvpn` | MISSING | NOT APPLICABLE | P0 | - | - | - | - | Separate projects, out of this scope |
+| IPsec site-to-site | `vpn ipsec` | MISSING | PARTIAL | P0 | yes | yes | yes | kernel | [ipsec.md](ipsec.md): IKEv2, route-based tunnels, pre-shared keys and certificates, NAT traversal, VRFs; verified against strongSwan (`lab/ipsec/run.sh`). Missing: IKEv1, policy-based tunnels, transport mode for GRE/DMVPN, remote access (EAP), CRL. VPP: kernel |
+| OpenVPN | `interfaces openvpn` | MISSING | NOT APPLICABLE | P0 | - | - | - | - | Separate project, out of this scope |
 
 Notes for vpn and tunnels: every new mode is a kernel device with the alias `bgprouter:gre`
 in the existing per-tunnel unit (`gre TunnelN`), so the JSON key stays `gre` (with `mode`).

@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,20 +21,22 @@ import (
 // unitState is what the units keep between changes. It is only touched by a
 // reconciliation (one at a time).
 type unitState struct {
-	stops     map[string]func() // how to stop each running unit
-	vrfIdx    map[string]int    // VRF devices
-	slots     map[string]int    // stable VRF number, for default tables and labels
-	ifaces    map[string]appliedIface
-	member    memberOps         // VRF membership in the kernel (vrf_member.go)
-	keepAddr  map[string]string // keep_addr_on_down before the router set it
-	static    *staticState
-	vrfStatic map[string]*staticLinks
-	vrfOwn    *ownSync     // the router's own addresses in other VRFs (vrf_own.go)
-	prevDHCP  *DHCPServer  // leases survive a restart of the DHCP server
-	prevDH6   []dh6Binding // DHCP area: DHCPv6 bindings survive a restart of the server
-	pppoe     map[string][]*pppoeWorker
-	pd        map[string]func() // the delegated prefixes per WAN and LAN interface, to replay (mwan_pd.go)
-	pdDown    map[string]bool   // WAN interfaces whose LAN prefixes are deprecated (mwan_pd.go)
+	stops        map[string]func() // how to stop each running unit
+	vrfIdx       map[string]int    // VRF devices
+	slots        map[string]int    // stable VRF number, for default tables and labels
+	ifaces       map[string]appliedIface
+	member       memberOps         // VRF membership in the kernel (vrf_member.go)
+	keepAddr     map[string]string // keep_addr_on_down before the router set it
+	static       *staticState
+	vrfStatic    map[string]*staticLinks
+	vrfOwn       *ownSync     // the router's own addresses in other VRFs (vrf_own.go)
+	prevDHCP     *DHCPServer  // leases survive a restart of the DHCP server
+	prevDH6      []dh6Binding // DHCP area: DHCPv6 bindings survive a restart of the server
+	pppoe        map[string][]*pppoeWorker
+	pd           map[string]func()           // the delegated prefixes per WAN and LAN interface, to replay (mwan_pd.go)
+	pdDown       map[string]bool             // WAN interfaces whose LAN prefixes are deprecated (mwan_pd.go)
+	ipsec        atomic.Pointer[ipsecRunner] // IKE and its SAs (ipsec_run.go)
+	ipsecProblem atomic.Value                // string: why there is none
 	// reinstall: VPP's mirrors were recreated, and the kernel dropped every route
 	// through them; the next applyIfaces programs all routes again
 	reinstall bool
@@ -278,7 +281,7 @@ func (r *Router) units(old, target *Config) []*unit {
 				r.onStop(uname, func() {
 					// a graceful BGP restart keeps the VRF's table (bgp_grrestart.go): deleting the
 					// device detaches its ports, and the kernel flushes their routes
-					if !grExiting.Load() {
+					if !grExiting.Load() && !ipsecHeld(name) { // or a protected tunnel in it (ipsec_run.go)
 						_ = dp.DeleteVRF(name)
 					}
 					delete(r.st.vrfIdx, name)
@@ -319,6 +322,12 @@ func (r *Router) units(old, target *Config) []*unit {
 				if ic == nil {
 					return nil
 				}
+				if isIPsecMode(ic.GRE.Mode) { // ipsec_run.go: the ipsec unit does the rest
+					return struct {
+						IfID uint32
+						FVRF string
+					}{ipsecIfIDs(c)[name], ic.GRE.VRF}
+				}
 				if c.VPP != nil && vppTunnelModes(c)[name] == "" {
 					// VPP carries it: what it gets, MTU included
 					return struct{ VPP *vppTunnel }{vppGRETunnel(c, *ic, func(vrf string) uint32 { return r.vrfTable(c, vrf) })}
@@ -338,6 +347,9 @@ func (r *Router) units(old, target *Config) []*unit {
 			},
 			start: func(c *Config) error {
 				ic := find(c)
+				if isIPsecMode(ic.GRE.Mode) {
+					return r.startIPsecLink(uname, c, ic)
+				}
 				if c.VPP != nil && vppTunnelModes(c)[name] == "" {
 					t := vppGRETunnel(c, *ic, func(vrf string) uint32 { return r.vrfTable(c, vrf) })
 					if err := r.vppdp.setTunnel(name, t); err != nil {
@@ -515,6 +527,8 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			return nil
 		}})
+
+	add(r.ipsecGuardUnit()) // before a protected tunnel is shut (ipsec_run.go)
 
 	// interfaces area: administrative state, MAC addresses, link speed and duplex after
 	// everything that creates or brings up devices; proxy ARP/ND and static neighbors
@@ -1303,6 +1317,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		spec:  func(c *Config) any { return c.PKI },
 		start: r.startPKI})
 	pki.update = func(_, c *Config) error { return r.startPKI(c) }
+	add(r.ipsecUnit())              // IPsec: IKEv2 and the ESP SAs (ipsec_run.go)
 	r.systemUnits(old, target, add) // system area: clock, NTP, logging, banners, resolver (system_unit.go)
 	r.haUnits(old, target, add)     // multi-WAN and HA: further WAN clients, multi-wan, vrrp (ha.go)
 	// monitoring: SNMP agent, flow export (mon_unit.go)

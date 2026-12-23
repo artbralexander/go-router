@@ -37,6 +37,9 @@ type GREConfig struct {
 	// NHRP runs NHRP on the tunnel (nhrp.go): DMVPN.
 	NHRP *NHRPConfig `json:"nhrp,omitempty"`
 
+	// Protection is "tunnel protection ipsec profile NAME" (ipsec_config.go).
+	Protection string `json:"protection,omitempty"`
+
 	mcastDev string // run time: the underlay device of a VXLAN group
 }
 
@@ -65,6 +68,8 @@ var tunnelModes = map[string]tunnelMode{
 	"gretap-ipv6":    {words: "ethernet gre ipv6", kind: "ip6gretap", outer6: true, inner4: true, inner6: true, proto: "47", overhead: 66, key: true, l2: true},
 	"gre-multipoint": {words: "gre multipoint", kind: "gre", inner4: true, inner6: true, proto: "47", overhead: 24, key: true, multipoint: true},
 	"vxlan":          {words: "vxlan", kind: "vxlan", inner4: true, inner6: true, overhead: 50, l2: true, udp: 4789},
+	"ipsec-ipv4":     {words: "ipsec ipv4", kind: "xfrm", inner4: true, inner6: true, overhead: 62}, // ipsec_run.go
+	"ipsec-ipv6":     {words: "ipsec ipv6", kind: "xfrm", outer6: true, inner4: true, inner6: true, overhead: 82},
 	"geneve":         {words: "geneve", kind: "geneve", inner4: true, inner6: true, overhead: 50, l2: true, udp: 6081},
 }
 
@@ -108,6 +113,9 @@ func validateGRE(c *Config) error {
 			family = "IPv6"
 		}
 		source, err := g.resolveSource(c.Interfaces)
+		if err != nil && isIPsecMode(g.Mode) && ipsecSourceIface(c, g.Source) {
+			source, err = "", nil // a DHCP or PPP address, read at run time
+		}
 		if err != nil {
 			return fmt.Errorf("interface %s: %w", ic.Name, err)
 		}
@@ -120,8 +128,10 @@ func validateGRE(c *Config) error {
 			ends = nil // tunnel_l2.go
 		case m.multipoint:
 			ends = ends[:1]
-		case g.hostDestination():
+		case g.hostDestination() && !isIPsecMode(g.Mode):
 			ends = ends[:1] // resolved at run time (tunnel_resolve.go)
+		case source == "" && isIPsecMode(g.Mode):
+			ends = ends[1:]
 		}
 		for _, s := range ends {
 			a, err := netip.ParseAddr(s)
@@ -217,9 +227,13 @@ func greGrammar() *cliNode {
 				kw("gre", "Ethernet over GRE",
 					kw("ipv4", "Over IPv4 (gretap)").set(mode("gretap")).key(2),
 					kw("ipv6", "Over IPv6 (ip6gretap)").set(mode("gretap-ipv6")).key(2))),
+			kw("ipsec", "IPsec tunnel (needs tunnel protection)",
+				kw("ipv4", "Over IPv4").set(mode("ipsec-ipv4")).key(2),
+				kw("ipv6", "Over IPv6").set(mode("ipsec-ipv6")).key(2)),
 			kw("ipip", "IPv4 over IPv4").set(mode("ipip")).key(2),
 			kw("ipv6ip", "IPv6 over IPv4 (6in4, protocol 41)").set(mode("ipv6ip")).key(2),
 			kw("ipv6", "IPv4 and IPv6 over IPv6").set(mode("ipv6")).key(2)),
+		tunnelProtectionNode(), // ios_ipsec.go
 		kw("vrf", "Outer routing table", param("WORD", "Transport VRF").set(apply(func(g *GREConfig, s string) { g.VRF = s }))),
 		kw("source", "Outer source", param("A.B.C.D", "Local address").set(apply(func(g *GREConfig, s string) { g.Source = s })),
 			param("X:X::X", "Local IPv6 address").set(apply(func(g *GREConfig, s string) { g.Source = netip.MustParseAddr(s).String() })),
@@ -266,6 +280,9 @@ func (g *GREConfig) lines() []string {
 	}
 	if g.MTU != 0 {
 		lines = append(lines, "tunnel mtu "+strconv.Itoa(g.MTU))
+	}
+	if g.Protection != "" {
+		lines = append(lines, "tunnel protection ipsec profile "+g.Protection)
 	}
 	if k := g.Keepalive; k != nil {
 		lines = append(lines, fmt.Sprintf("keepalive %d %d", k.Period, k.Retries))
