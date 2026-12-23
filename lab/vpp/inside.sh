@@ -658,7 +658,7 @@ sham() { cli "show $1 ospf vrf red sham-links" | grep -q "Adjacency State FULL";
 wait_for 90 "OSPF neighbor Full over the sham link" sham ip
 wait_for 60 "OSPFv3 neighbor Full over the sham link" sham ipv6
 [ $? = 0 ] && sham ip || { cli "show ip ospf vrf red sham-links"; cli "show ipv6 ospf vrf red sham-links"; pe2 "show ip ospf vrf red sham-links"; tail -5 /tmp/pe2.log; } | sed 's/^/    | /'
-wait_for 30 "BFD up between the endpoints" sh -c 'bgprouter cli -c "show bfd peers" | grep 10.83.0.2 | grep -qi up'
+wait_for 30 "BFD up between the endpoints" sh -c 'bgprouter cli -c "show bfd peers brief" | grep 10.83.0.2 | grep -qi up'
 wait_for 30 "the far site's prefix goes to VPP as the VPN route, not as OSPF's" sh -c "$V show ip fib table 1001 10.97.9.1/32 | grep -qi 'vxlan\|bvi\|loop' && bgprouter cli -c 'show ip route vrf red 10.97.9.1' | grep -qi bgp"
 wait_for 30 "host3 reaches it" ip netns exec host3 ping -c 3 -i 0.2 -W 2 10.97.9.1
 wait_for 30 "host3 reaches it over IPv6" ip netns exec host3 ping -6 -c 3 -i 0.2 -W 2 2001:db8:97:9::1
