@@ -550,6 +550,9 @@ EVPN runs in VPP when:
   otherwise be VPP-forwarded (no other feature needs it in kernel mode).
 - there is no [Ethernet segment](evpn-multihoming.md#with-a-vpp-dataplane): bonding with a shared
   LACP system ID and the filters for broadcasts need the kernel.
+- there is no anycast gateway, address learning, ARP suppression, advertised gateway or
+  `evpn host-routes` ([evpn-irb.md](evpn-irb.md#with-the-vpp-dataplane)): they need the
+  kernel's bridge and neighbour table.
 
 It is all or nothing, for every VNI at once. Once VPP has one VXLAN tunnel, it claims
 UDP 4789 for the router's addresses and drops a VXLAN packet from a VTEP it has no

@@ -1488,6 +1488,7 @@ vrf definition NAME
  rd ASN:NN | A.B.C.D:NN            ! enables VPNv4/VPNv6 export
  route-target both|import|export ASN:NN
  vni N                             ! EVPN L3VNI: type-5 routes (needs "l2vpn evpn" with a vtep)
+ evpn host-routes                  ! install the host routes of other VTEPs (evpn-irb.md)
  table N                           ! kernel table (default 1001, 1002, ...)
  mpls label N                      ! per-VRF VPN label (default 1000, 1001, ...)
  import map ROUTE-MAP
@@ -2728,12 +2729,35 @@ l2vpn evpn
  vni 10100
   route-target both 65000:10100      ! default ASN:VNI
   route-target import|export ...
+  rd 65000:77                        ! default router-id:VNI
   bridge NAME                        ! default br<VNI>
   vxlan-interface NAME               ! default vxlan<VNI>
   member interface h1                ! access ports
 ```
 
 The BGP neighbors also need `address-family l2vpn evpn` / `activate`. See [evpn.md](evpn.md).
+
+The router's own interface in a VNI is its bridge. An anycast gateway and what a VNI does with
+the addresses of its hosts, all off by default:
+
+```
+fabric forwarding anycast-gateway-mac 0200.5e00.0001   ! the same on every VTEP
+interface br10100
+ vrf forwarding red
+ ip address 192.168.100.1 255.255.255.0
+ fabric forwarding mode anycast-gateway
+l2vpn evpn
+ vni 10100
+  ip local-learning enable|disable   ! advertise the hosts' addresses (default: on with an
+                                     ! anycast gateway or suppress-arp)
+  suppress-arp                       ! answer ARP and ND for remote hosts here
+  advertise-svi-ip                   ! advertise this router's own address in the VNI
+  default-gateway advertise          ! the same, as the gateway of VTEPs that only bridge
+```
+
+JSON: `fabric.anycast_gateway_mac`; `anycast_gateway` on the interface; `rd`,
+`ip_local_learning`, `suppress_arp`, `advertise_svi_ip` and `default_gateway_advertise` on the
+VNI. See [evpn-irb.md](evpn-irb.md).
 
 A port-channel shared with other VTEPs (EVPN multihoming) is an Ethernet segment:
 

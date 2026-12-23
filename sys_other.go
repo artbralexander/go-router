@@ -311,3 +311,4 @@ func sflowOpen(string, int, int) (sflowSource, error) { return nil, errNotLinux 
 
 func openGuardBackend() (guardBackend, error) { return nil, errNotLinux } // languard_linux.go
 func guardCleanupStale()                      {}
+func makeSVI(string) (bool, error)            { return false, errNotLinux }

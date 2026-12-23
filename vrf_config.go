@@ -16,8 +16,9 @@ type VRFConfig struct {
 	RouteTargets []string      `json:"route_targets,omitempty"`
 	ImportRT     []string      `json:"import_rt,omitempty"`
 	ExportRT     []string      `json:"export_rt,omitempty"`
-	VNI          uint32        `json:"vni,omitempty"`   // L3VNI: EVPN type-5 routes, symmetric IRB
-	Label        uint32        `json:"label,omitempty"` // MPLS VPN label (default 1000 + position)
+	VNI          uint32        `json:"vni,omitempty"`              // L3VNI: EVPN type-5 routes, symmetric IRB
+	HostRoutes   bool          `json:"evpn_host_routes,omitempty"` // "evpn host-routes": install type-2 host routes (evpn_irb_config.go)
+	Label        uint32        `json:"label,omitempty"`            // MPLS VPN label (default 1000 + position)
 	ImportMap    string        `json:"import_map,omitempty"`
 	ExportMap    string        `json:"export_map,omitempty"`
 	StaticRoutes []StaticRoute `json:"static_routes,omitempty"`

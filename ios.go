@@ -637,6 +637,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("ospf", "Open Shortest Path First (OSPF)", igpRouterNodes("ospf", modeOSPF)...),
 			kw("isis", "ISO IS-IS", igpRouterNodes("isis", modeISIS)...).enter(modeISIS).set(func(b *iosB, t []string) error { b.enterIGP("isis", t); return nil }),
 		),
+		fabricMACNode(), // evpn_irb_config.go
 		kw("l2vpn", "Layer 2 VPN",
 			kw("evpn", "Ethernet VPN").enter(modeEVPN).set(func(b *iosB, _ []string) error {
 				if b.c.EVPN == nil {
@@ -1570,6 +1571,11 @@ func buildIOSGrammar() map[string]*cliNode {
 				v.VNI = uint32(atoi(t[1]))
 				return nil
 			}))),
+		kw("evpn", "EVPN of this VRF",
+			kw("host-routes", "Install the host routes of other VTEPs, also without an interface in their VNI").set(vrfSet(func(v *VRFConfig, _ []string) error {
+				v.HostRoutes = true
+				return nil
+			}))),
 		kw("table", "Kernel routing table",
 			param("<1-4294967295>", "Table ID").set(vrfSet(func(v *VRFConfig, t []string) error {
 				n, err := strconv.ParseUint(t[1], 10, 32)
@@ -1901,6 +1907,8 @@ func buildIOSGrammar() map[string]*cliNode {
 	addRAGrammar(g)
 	addDNSGrammar(g)
 	addObjGroupGrammar(g) // firewall: object groups
+	g[modeVNI].with(evpnVNINodes()...)
+	g[modeIf].with(fabricInterfaceNode())
 	addAddrListGrammar(g) // firewall: address lists from URLs (ios_addrlist.go)
 	addIfaceGrammar(g)    // interfaces area (ios_iface.go)
 	addTCPMSSGrammar(g)   // tunnels area (tcp_mss.go)
@@ -2377,6 +2385,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderHistory(w, sep, c)
 
 	renderL2Global(w, sep, c.L2)
+	renderFabric(w, sep, c)    // EVPN gateways (evpn_irb_config.go)
 	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)
 	for _, p := range c.PPPoE {
 		if p.Role == "server" {
@@ -3213,6 +3222,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			if v.VXLAN != "" {
 				w(2, "vxlan-interface %s", v.VXLAN)
 			}
+			for _, l := range irbVNILines(v) { // evpn_irb_config.go
+				w(2, "%s", l)
+			}
 			for _, p := range v.Ports {
 				w(2, "member interface %s", ifLabel(p.Name, p.Address))
 			}
@@ -3362,6 +3374,9 @@ func renderVRFDefs(w func(depth int, f string, a ...any), sep func(), vrfs []VRF
 		}
 		if v.VNI != 0 {
 			w(1, "vni %d", v.VNI)
+		}
+		if v.HostRoutes {
+			w(1, "evpn host-routes")
 		}
 		if v.Table != 0 {
 			w(1, "table %d", v.Table)
