@@ -196,6 +196,9 @@ func srMapEntries(ms []srMapping) []SRMapEntry {
 }
 
 func (s *SR) Status() SRStatus {
+	if s == nil { // a router whose units have not run yet
+		return SRStatus{State: "disabled"}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := SRStatus{State: "disabled"}
