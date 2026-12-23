@@ -283,5 +283,21 @@ nft list table inet bgprouter_flow >/dev/null 2>&1 && fail "nft table left behin
 if mgr snmpget -v2c -c labcomm -t1 -r0 192.0.2.1 1.3.6.1.2.1.1.5.0 >/dev/null 2>&1; then fail "the agent still answers"; fi
 code=$(mgr wget -S -qO- http://prom:scrape-me@192.0.2.1:8080/metrics 2>&1 | grep -o 'HTTP/1.1 [0-9]*' | tail -1 || true)
 case "$code" in *404*) ok "removal: no flow table, no agent, metrics 404" ;; *) fail "metrics after removal: $code" ;; esac
+
+# --- a receiver alone, as on IOS: traps go out, the query port stays closed
+udp161() { cat /proc/net/udp /proc/net/udp6 | awk '{print $2}' | grep -q ':00A1$'; }
+seen=$(grep -c 'coldStart\|1.3.6.1.6.3.1.1.5.1' /tmp/traps.log)
+{ cat /tmp/base.conf; echo 'snmp-server host 192.0.2.2 traps version 2c trapcomm'; echo 'snmp-server enable traps snmp coldstart'; } >/tmp/mon.conf
+kill -HUP "$pid"
+for i in $(seq 20); do [ "$(grep -c 'coldStart\|1.3.6.1.6.3.1.1.5.1' /tmp/traps.log)" -gt "$seen" ] && break; sleep 1; done
+[ "$(grep -c 'coldStart\|1.3.6.1.6.3.1.1.5.1' /tmp/traps.log)" -gt "$seen" ] && ok "a trap without snmp-server community" || { cli "show snmp"; fail "no trap without a community"; }
+cli "show snmp" | grep -q 'Notifications only' || fail "show snmp does not say notifications only"
+udp161 && fail "UDP 161 is open without a community"
+if mgr snmpget -v2c -c trapcomm -t1 -r0 192.0.2.1 1.3.6.1.2.1.1.5.0 >/dev/null 2>&1; then fail "the receiver's community reads the router"; fi
+ok "its port is closed"
+echo 'snmp-server community labcomm ro 10' >>/tmp/mon.conf
+kill -HUP "$pid"
+for i in $(seq 20); do udp161 && break; sleep 1; done
+mgr snmpget -v2c -c labcomm -t2 -r2 192.0.2.1 1.3.6.1.2.1.1.5.0 >/dev/null && ok "a community opens it" || fail "no answer after adding a community"
 grep -E 'ERROR|panic' /tmp/router.log && fail "errors in the router log"
 echo "passed: $passed  failed: 0"

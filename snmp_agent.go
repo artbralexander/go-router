@@ -738,6 +738,7 @@ type SNMPStatus struct {
 	Uptime      int64         `json:"uptime_seconds"`
 	VRF         string        `json:"vrf,omitempty"`
 	Listeners   []SvcListener `json:"listeners,omitempty"`
+	TrapsOnly   bool          `json:"traps_only,omitempty"` // no community or user: it answers no requests
 	Communities int           `json:"communities"`
 	Users       []string      `json:"users,omitempty"`
 	Hosts       []string      `json:"hosts,omitempty"`
@@ -770,6 +771,7 @@ func (a *snmpAgent) status() SNMPStatus {
 	var s SNMPStatus
 	s.EngineID, s.Boots, s.Uptime = hex.EncodeToString(a.engineID), a.boots, int64(time.Since(a.started)/time.Second)
 	s.VRF, s.Communities, s.Traps = a.cfg.VRF, len(a.cfg.Communities), a.cfg.Traps
+	s.TrapsOnly = !a.cfg.enabled()
 	for _, u := range a.cfg.Users {
 		s.Users = append(s.Users, u.Name)
 	}
