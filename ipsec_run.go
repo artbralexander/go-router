@@ -763,7 +763,7 @@ func (r *Router) ipsecUnit() *unit {
 
 // ---------------------------------------------------------------- API
 
-func (r *Router) registerIPsecAPI(mux *http.ServeMux) {
+func (r *Router) registerIPsecAPI(mux *apiMux) {
 	mux.HandleFunc("GET /api/crypto/ipsec", func(w http.ResponseWriter, _ *http.Request) {
 		st := IPsecStatus{Tunnels: []IPsecTunnelStatus{}}
 		if x := r.st.ipsec.Load(); x != nil {
