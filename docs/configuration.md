@@ -501,6 +501,7 @@ interfaces on the router and those already in the configuration. `interface NAME
 | `PARENT.N` | PARENT exists or is configured and is not a vlan interface; N is 1-4094 |
 | `LoopbackN`, `loN` | N is 0-9999999; see [loopback interfaces](#loopback-interfaces) |
 | `wgN` | New [WireGuard tunnel](wireguard.md); needs `wireguard private-key` |
+| `Virtual-TemplateN` | For [VPN clients](#vpn-clients); needs `tunnel source`, `tunnel mode ipsec` and `tunnel protection` |
 | `TunnelN`, `greN` | New GRE, IP or [IPsec](ipsec.md) tunnel; needs `tunnel source` and `tunnel destination` (`gre0` is reserved) |
 | `dialN`, `dialerN`, `pppoeN`, `pppN` | New PPPoE client; needs `source interface` and `ppp chap hostname` |
 
@@ -792,6 +793,7 @@ interface Tunnel1
 | `crypto ikev2 policy NAME` | `match fvrf NAME\|any`, `match address local A`, `proposal NAME`: which proposals where |
 | `crypto ikev2 keyring NAME` | `peer NAME` with `address`, `identity`, `pre-shared-key [local\|remote] [hex] KEY` |
 | `crypto ikev2 profile NAME` | `match identity remote`, `identity local`, `authentication local\|remote`, `keyring local`, `pki trustpoint`, `lifetime`, `dpd`, `nat force-encap` |
+| `crypto ikev2 authorization policy NAME` | what VPN clients get: `pool`, `ipv6 pool`, `dns`, `ipv6 dns`, `def-domain`, `split-dns`, `route set remote ipv4\|ipv6` ([below](#vpn-clients)) |
 | `crypto ikev2 nat keepalive N`, `fragmentation mtu N`, `cookie-challenge N` | for all tunnels |
 | `crypto ipsec transform-set NAME ...` | `esp-gcm` or `esp-aes` with an HMAC; `esn`, `mode tunnel`, `mode transport [require]` |
 | `crypto ipsec profile NAME` | `set transform-set`, `set ikev2-profile`, `set pfs`, `set security-association ...`, `responder-only` |
@@ -840,6 +842,46 @@ The tunnel stays GRE and sends nothing in clear, with or without a peer. On a po
 GRE tunnel the lines are the same, with a `tunnel destination`. `shared` lets tunnels
 between the same addresses, with different keys, use one IKE SA. See
 [ipsec.md](ipsec.md#gre-and-dmvpn) and [dmvpn.md](dmvpn.md#encryption).
+
+### VPN clients
+
+```
+aaa new-model
+aaa authentication login VPN local
+username alice password SECRET
+ip local pool CLIENTS 10.9.0.10 10.9.0.200
+!
+crypto ikev2 authorization policy CLIENTS
+ pool CLIENTS
+ dns 10.1.0.53
+ def-domain example.com
+ split-dns corp.example.com
+ route set remote ipv4 10.1.0.0 255.255.0.0
+!
+crypto ikev2 profile CLIENTS
+ match identity remote any
+ identity local fqdn vpn.example.com
+ authentication local rsa-sig
+ authentication remote eap query-identity
+ pki trustpoint VPN
+ aaa authentication eap VPN
+ aaa authorization group eap list default CLIENTS
+ virtual-template 1
+!
+crypto ipsec profile CLIENTS
+ set ikev2-profile CLIENTS
+!
+interface Virtual-Template1
+ ip unnumbered Loopback0
+ tunnel source 192.0.2.1
+ tunnel mode ipsec ipv4
+ tunnel protection ipsec profile CLIENTS
+```
+
+`interface Virtual-TemplateN` takes IKEv2 clients from any address and gives each an address
+of the pool. It has no `tunnel destination`; `interface Virtual-Template 1 type tunnel`, as
+IOS writes it, is accepted. The kernel's name of it is `vtemplateN`. Everything else is in
+[ipsec.md](ipsec.md#remote-access).
 
 ## Static routes
 
@@ -3346,6 +3388,8 @@ ipv6 dhcp pool far                               ! requests relayed from another
 ipv6 dhcp database /var/lib/bgprouter/dhcp6.json ! keeps delegations across restarts
 ```
 
+- With assigned length 128 (`ipv6 local pool NAME 2001:db8:9::/112 128`, /64 to /120) a pool is
+  for [VPN clients](#vpn-clients), not for prefix delegation.
 - `ipv6 local pool` hands out prefixes of the assigned length (up to /64) from the pool's
   prefix (/8 to /64). Pools must not overlap; several DHCPv6 pools can share one.
 - A pool named after an interface serves the routers on that link (an address range is

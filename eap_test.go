@@ -256,6 +256,31 @@ func TestEAPRadiusRefusesBadAccepts(t *testing.T) {
 	}
 }
 
+func TestEAPLockout(t *testing.T) {
+	c := &Config{PPPUsers: []PPPUser{{"alice", "wonderland"}}, AAA: &AAAConfig{NewModel: true, MaxFail: 3, Authentication: []AAAList{{Name: "L", Methods: []string{"local"}}}}}
+	e := newAAAEngine(c, nil, nil, nil)
+	try := func(user, pass string) bool {
+		r, _ := eapAsk(t, newEAPConv(func() ([]eapMethod, error) { return eapMethods(c, e, eapPeer{List: "L"}) }, func(f func()) { f() }, func() {}), user, pass)
+		return r.OK
+	}
+	for _, x := range []struct {
+		pass string
+		ok   bool
+	}{{"a", false}, {"b", false}, {"wonderland", true}, {"a", false}, {"b", false}, {"c", false}, {"wonderland", false}} {
+		if try("alice", x.pass) != x.ok {
+			t.Fatalf("%q: not %v", x.pass, x.ok)
+		}
+	}
+	try("mallory", "x")
+	if len(e.fails) != 1 || !e.fails["vpn/alice"].locked {
+		t.Errorf("%v", e.fails)
+	}
+	delete(e.fails, "vpn/alice")
+	if !try("alice", "wonderland") {
+		t.Error("still locked")
+	}
+}
+
 func TestEAPConversationSurvivesAnything(t *testing.T) {
 	for _, in := range [][]byte{nil, {2}, {2, 1, 0, 5, 1}, {1, 1, 0, 6, 1, 'a'}, {2, 1, 0, 6, 26, 2}, bytes.Repeat([]byte{2}, 300)} {
 		c := newEAPConv(func() ([]eapMethod, error) {

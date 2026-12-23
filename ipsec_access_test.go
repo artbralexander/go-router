@@ -151,9 +151,9 @@ func TestIPsecAccessRefuses(t *testing.T) {
 		{" tunnel mode ipsec ipv4\n", "", "tunnel mode ipsec"},
 		{"interface Virtual-Template1\n", "interface Tunnel1\n", ""},
 		{" tunnel source 192.0.2.2\n", " tunnel source 192.0.2.1\n", "share tunnel mode"},
-		{"interface Virtual-Template2\n", "interface Tunnel9\n ip nhrp network-id 1\n tunnel source 192.0.2.1\n tunnel mode gre multipoint\n tunnel protection ipsec profile GRE\n!\n" +
+		{"interface Virtual-Template2\n", "interface Tunnel9\n ip address 10.99.0.1 255.255.255.0\n ip nhrp network-id 1\n tunnel source 192.0.2.1\n tunnel mode gre multipoint\n tunnel protection ipsec profile GRE\n!\n" +
 			"crypto ikev2 profile GRE\n match identity remote any\n authentication local rsa-sig\n authentication remote rsa-sig\n pki trustpoint VPN\n!\n" +
-			"crypto ipsec profile GRE\n set transform-set T\n set ikev2-profile GRE\n!\ninterface Virtual-Template2\n", "at the same tunnel source"},
+			"crypto ipsec profile GRE\n set transform-set T\n set ikev2-profile GRE\n!\ninterface Virtual-Template2\n", "between the same addresses"},
 		{" dns 10.1.0.53 10.1.0.54\n", " dns 2001:db8::1\n", ""},
 		{" authentication remote rsa-sig\n", " authentication remote rsa-sig\n aaa authentication eap VPN\n", ""},
 		{" authentication remote rsa-sig\n", " authentication remote pre-share\n", ""},

@@ -12,6 +12,7 @@ behaves exactly as before.
 |---|---|---|---|
 | Web UI (with `ip http authentication aaa`) | login list: RADIUS (PAP), TACACS+ (ASCII or PAP), local web users | exec (privilege at login), commands: every change the web UI makes, as `api METHOD PATH` | exec start and stop, commands |
 | CLI of an SSH user | **local**: sshd checks the user's key or `$6$` password itself | exec at the start of the CLI (its privilege), commands: each line | exec start and stop, commands |
+| [VPN clients](ipsec.md#remote-access) (IKEv2 with EAP) | a named login list: RADIUS (EAP passed through), or `local`, which here means `username NAME password` | what the `crypto ikev2 authorization policy` gives | none |
 | CLI of root (console, `bgprouter cli` as root) | the operating system | none: never subject to AAA | none |
 
 **SSH logins stay local.** The image's OpenSSH is built without PAM, and without PAM sshd
@@ -165,7 +166,8 @@ Acct-Terminate-Cause. TACACS+ records carry `task_id`, `start_time`/`stop_time`,
 `aaa local authentication attempts max-fail N` locks a local user after N failed logins in
 a row, until `clear aaa local user lockout username NAME` (or `all`); `show aaa local user
 lockout` lists the counts. It applies to the `local` method of AAA logins. Root on the
-console is not a local AAA user and is never locked out. Independently, the web UI already
+console is not a local AAA user and is never locked out. VPN clients of the `local` method
+are counted apart, as `vpn/NAME`. Independently, the web UI already
 refuses a source address for a minute after 5 failed logins.
 
 ## Security of the protocols

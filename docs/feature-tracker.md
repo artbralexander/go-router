@@ -111,7 +111,7 @@ unchanged. The change that finishes a feature updates its row here.
 | 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | wave 2 |
 | MACsec with MKA | `macsec`, `mka policy` | wave 2 |
 | CRL and OCSP | `revocation-check` | ipsec-gre: code and unit tests done, lab to come |
-| IPsec remote access (IKEv2 with EAP) | FlexVPN | ipsec-gre: in work |
+| IPsec remote access (IKEv2 with EAP) | FlexVPN | ipsec-gre: code and unit tests done, lab to come |
 | Crypto maps (policy-based IPsec) | `crypto map` | wave 2 |
 | Role-based CLI views, `privilege exec level`: check and complete | `parser view` | wave 2 |
 | L2TPv3 and L2TP | `pseudowire-class`, `encapsulation l2tpv3` | wave 3 |

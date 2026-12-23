@@ -275,20 +275,6 @@ func validateAccess(c *Config, conns []ikeConnConf) error {
 	iface := func(name string) InterfaceConf {
 		return c.Interfaces[slices.IndexFunc(c.Interfaces, func(ic InterfaceConf) bool { return ic.Name == name })]
 	}
-	at := func(ic InterfaceConf) string { // where peers of any address arrive
-		s, err := ic.GRE.resolveSource(c.Interfaces)
-		if err != nil {
-			s = ic.GRE.Source // its address comes at run time
-		}
-		return fmt.Sprint(ic.GRE.VRF, "|", s, "|", ic.GRE.mode().outer6)
-	}
-	for i, x := range conns {
-		for _, o := range conns[:i] {
-			if (x.Access != nil || o.Access != nil) && x.Dynamic && o.Dynamic && !x.Disabled && !o.Disabled && at(iface(x.Name)) == at(iface(o.Name)) {
-				return fmt.Errorf("interfaces %s and %s accept peers of any address at the same tunnel source: a virtual-template needs a source address of its own", o.Name, x.Name)
-			}
-		}
-	}
 	for _, x := range conns {
 		if x.Access == nil {
 			continue
@@ -493,10 +479,12 @@ func eapMethods(c *Config, e *aaaEngine, p eapPeer) ([]eapMethod, error) {
 	var out []eapMethod
 	for _, m := range l.Methods {
 		if m == "local" {
-			out = append(out, newEAPLocal(orStr(c.Hostname, "bgprouter"), func(user string) (string, bool) {
+			l := newEAPLocal(orStr(c.Hostname, "bgprouter"), func(user string) (string, bool) {
 				u, ok := ipsecFind(c.PPPUsers, user, func(u PPPUser) string { return u.Name })
 				return u.Password, ok
-			}))
+			})
+			l.admits = e.eapAdmits
+			out = append(out, l)
 		} else if g, ok := e.cfg.group(strings.TrimPrefix(m, "group ")); ok && g.Type == "radius" {
 			out = append(out, &eapRadius{e: e, group: g, peer: p})
 		}

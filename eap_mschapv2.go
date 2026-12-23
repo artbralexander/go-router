@@ -114,6 +114,8 @@ type eapLocal struct {
 	name     string // the router's
 	password func(user string) (string, bool)
 	rand     io.Reader
+	// admits, if set, hears how a user's password was and may refuse him all the same
+	admits func(user string, right bool) error
 
 	id        byte
 	msid      byte
@@ -189,8 +191,15 @@ func (m *eapLocal) verify(in eapPacket) (eapResult, error) {
 	}
 	hash := ntPasswordHash(pw)
 	defer clear(hash[:])
-	if want := mschapNTResponse(m.challenge, peer, user, hash); subtle.ConstantTimeCompare(want, nt) != 1 || !ok {
-		m.err = fmt.Errorf("user %q: unknown, or wrong password", user)
+	right := subtle.ConstantTimeCompare(mschapNTResponse(m.challenge, peer, user, hash), nt) == 1 && ok
+	m.err = nil
+	if ok && m.admits != nil {
+		m.err = m.admits(user, right)
+	}
+	if !right || m.err != nil {
+		if m.err == nil {
+			m.err = fmt.Errorf("user %q: unknown, or wrong password", user)
+		}
 		r := m.request(mschapFailure, []byte("E=691 R=0 C="+strings.ToUpper(hex.EncodeToString(m.challenge))+" V=3 M=Authentication failed"))
 		r.Err = m.err // and the client has to acknowledge it
 		return r, nil
