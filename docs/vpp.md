@@ -264,10 +264,11 @@ ports' modes and re-applies them to VPP, as a restart would.
 | HSRP group (`standby N ...`) | its interface | the same: messages, virtual MAC and addresses use the kernel's interface ([hsrp.md](hsrp.md)) |
 | A further WAN DHCP client (multi-WAN) | its interface | the DHCP client runs on the kernel's interface |
 | `ip proxy-arp`, `ipv6 nd proxy`, `ip unnumbered`, a static `arp` or `ipv6 neighbor` entry | that port | the kernel answers the proxied requests, owns the /32 unnumbered addresses and the permanent neighbor entries ([interfaces.md](interfaces.md)) |
+| `ipv6 address NAME ...` from a [general prefix](tunnels.md#6rd) | that port | VPP is given the configured addresses only |
 | `ip tcp adjust-mss`, `ipv6 tcp adjust-mss` | that port | the clamping is an nftables rule ([tunnels.md](tunnels.md)) |
 | `service-policy input` or `output` | that port (reason `service-policy (QoS)`) | classification, policing and marking are nftables rules and the queues are the kernel's tc ([qos.md](qos.md)); VPP's policer is not programmed |
 | `control-plane` with `service-policy input` | nothing | VPP hands packets for the router to Linux, where the policy meets them; VPP's punt policer has one rate for all of them ([qos.md](qos.md#control-plane-policing)) |
-| A tunnel the kernel carries because of its mode (`gre ipv6`, `ipip`, `ipv6ip`, `ipv6`, `ethernet gre`, `gre multipoint`, `nat64 clat`, `ds-lite`), `keepalive`, `ip nhrp`, a host name as `tunnel destination`, or `tcp adjust-mss`; a VXLAN or GENEVE interface (`interface vxlanN`, `geneveN`: the kernel bridges them, see [tunnels.md](tunnels.md#layer-2-tunnels)) | the port whose address is its `tunnel source` | VPP would take the tunnel's packets for itself, or drop them in its `gre` plugin |
+| A tunnel the kernel carries because of its mode (`gre ipv6`, `ipip`, `ipv6ip`, `ipv6`, `ethernet gre`, `gre multipoint`, `nat64 clat`, `ds-lite`, `map-e`, `nat64 map-t`, `ipv6ip 6rd`), `keepalive`, `ip nhrp`, a host name as `tunnel destination`, or `tcp adjust-mss`; a VXLAN or GENEVE interface (`interface vxlanN`, `geneveN`: the kernel bridges them, see [tunnels.md](tunnels.md#layer-2-tunnels)) | the port whose address is its `tunnel source` | VPP would take the tunnel's packets for itself, or drop them in its `gre` plugin |
 | L2VPN with an xconnect or VFI | every `mpls ip` port | the pseudowire decapsulation runs on the kernel's core interfaces; VPP would drop the pseudowire labels it does not know |
 
 `shutdown` on a VPP port sets both VPP's interface and its Linux mirror administratively
@@ -383,7 +384,7 @@ GRE and WireGuard interfaces are forwarded by VPP when their source is VPP's:
 - A tunnel VPP does not carry stays a kernel device, and VPP hands the routes through it
   to the kernel. `show dataplane` lists the tunnels and which dataplane carries each.
 - VPP carries only `tunnel mode gre ip`. The other modes (`gre ipv6`, `ipip`, `ipv6ip`,
-  `ipv6`, [tunnels.md](tunnels.md)) and any tunnel with `ip`/`ipv6 tcp adjust-mss` stay
+  `ipv6`, `ipv6ip 6rd`, `nat64 clat`, `ds-lite`, `map-e`, `nat64 map-t`, [tunnels.md](tunnels.md)) and any tunnel with `ip`/`ipv6 tcp adjust-mss` stay
   in the kernel, and the port that owns their `tunnel source` address runs in kernel mode
   (reason `source of TunnelN: ...`), so that the outer packets reach Linux. VPP's GRE API
   takes IPv6 endpoints, so `gre ipv6` could move to VPP later; it has not been tested

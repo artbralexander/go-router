@@ -1,12 +1,15 @@
 # IPv4 through an IPv6-only provider
 
 Some providers give only IPv6. The hosts on the LAN still need IPv4, and the provider
-offers one of a few ways to carry it. Each is a mode of `interface TunnelN`:
+offers one of a few ways to carry it. Each is a mode of `interface TunnelN`. (The other way
+round, IPv6 through an IPv4-only provider, is [6rd](tunnels.md#6rd).)
 
 | The provider has | Configure | Who does the NAT |
 |---|---|---|
 | NAT64 (464XLAT, RFC 6877) | [`tunnel mode nat64 clat`](#464xlat-customer-side-clat) | the provider; with `autoconfig` this router too |
 | DS-Lite (RFC 6333) | [`tunnel mode ds-lite`](#ds-lite-b4) | the provider only |
+| MAP-E (RFC 7597) | [`tunnel mode map-e`](#map-e-and-map-t) | this router, limited to the ports the provider gives it |
+| MAP-T (RFC 7599) | [`tunnel mode nat64 map-t`](#map-e-and-map-t) | the same |
 
 Because it is an ordinary interface, everything else works as on any uplink: a static route
 sends IPv4 into it, `ip nat outside`, firewall zones and access groups apply to the IPv4
@@ -17,8 +20,8 @@ prefix delegated by DHCPv6, its MTU, and what the provider announces. While some
 missing the interface is **down**, its routes are withdrawn, and `show tunnel` says what is
 missing. A change is applied within two seconds, without making the interface anew.
 
-Nothing here is on by default. IOS XE has no command for either function, so these are
-bgprouter's own.
+Nothing here is on by default. IOS XE has only the provider's side of MAP-T; where it has a
+command, bgprouter uses it, and the rest are bgprouter's own.
 
 ## 464XLAT, customer side (CLAT)
 
@@ -139,6 +142,132 @@ RFC 6333 recommends fragmenting the IPv6 packet instead of the IPv4 packet. Linu
 IPv4 before the encapsulation when DF is clear, and answers "fragmentation needed" when it
 is set. An uplink MTU of 1540 avoids both, if the provider supports it.
 
+## MAP-E and MAP-T
+
+The customer's IPv6 prefix **contains** its IPv4 address and, where several customers share
+one address, the ports it may use. The provider keeps no state; this router does the NAT, to
+those ports only. MAP-E (RFC 7597) puts the IPv4 packets into IPv6, MAP-T (RFC 7599)
+translates them. The provider says which one it has.
+
+```
+interface wan0
+ ipv6 address autoconfig
+ ipv6 dhcp client pd hint ::/56
+!
+interface Tunnel1
+ tunnel mode map-e                 ! or: tunnel mode nat64 map-t
+ tunnel source wan0
+ tunnel map domain dhcp
+!
+ip route 0.0.0.0 0.0.0.0 Tunnel1
+```
+
+That is all when the provider sends its rules by DHCPv6 (RFC 7598: option 94 for MAP-E, 95
+for MAP-T). The router asks for them together with the delegated prefix, or with an
+Information-request when the uplink has no prefix delegation.
+
+Otherwise write the rules down as a **domain**. The commands are those of IOS XE's
+`nat64 map-t`; those marked (*) are bgprouter's own.
+
+```
+nat64 map-e domain 1
+ border-relay 2001:db8:cc::1
+ basic-mapping-rule
+  ipv6-prefix 2001:db8:100::/48
+  ipv4-prefix 192.0.2.16/28
+  port-parameters share-ratio 16 start-port 1024
+!
+interface Tunnel1
+ tunnel mode map-e
+ tunnel source wan0
+ tunnel map domain 1
+```
+
+With this rule the customer who has `2001:db8:100:3400::/56` gets 192.0.2.19 (the four bits
+`3`) and port set 4 (the four bits `4`): ports 1280-1343, 2304-2367 and so on, 4032 in all.
+
+| In a domain | Notes |
+|---|---|
+| `default-mapping-rule X:X::X/M` | MAP-T: the prefix the border relay stands for the IPv4 Internet with, of length 32, 40, 48, 56, 64 or 96 |
+| `border-relay X:X::X` (*) | MAP-E: the border relay's address |
+| `basic-mapping-rule` | The rule of this customer and its neighbours |
+| `forwarding-mapping-rule N` (*) | Customers to send to directly instead of through the border relay. Repeat the basic rule here to reach the neighbours under it. At most 256 |
+
+| In a rule | Default | Notes |
+|---|---|---|
+| `ipv6-prefix`, `ipv4-prefix` | required | What all customers of the rule have in common |
+| `port-parameters share-ratio R [start-port S]` | 1, 1024 | Customers per address, a power of two, and the first port given out: 0 or a power of two |
+| `ea-bits N` (*) | computed | How many bits after the `ipv6-prefix` say the customer's address and port set: the rest of the IPv4 address and log2 of the share ratio |
+| `psid N` (*) | none | The port set, for a rule without such bits (`ea-bits 0`, an `ipv4-prefix` of length 32) |
+
+| On the interface | Notes |
+|---|---|
+| `tunnel map domain N \| dhcp` | Where the rules come from |
+| `tunnel map end-user-prefix X:X::X/M` | This customer's prefix, when it is neither delegated by DHCPv6 nor the /64 of the uplink |
+| `tunnel map hub-and-spoke` | Send everything through the border relay, forwarding rules or not |
+| `tunnel map border-relay` | Be the [border relay](#border-relay) of the domain |
+| `tunnel mtu N` | The longest IPv4 packet: uplink MTU - 40 for MAP-E, - 20 for MAP-T |
+
+The interface takes its IPv4 address from the rule: give it none. It needs no `ip nat` line
+either: all that leaves is translated to the address and its ports. A customer who has an
+address of its own keeps all ports, and one with a whole IPv4 prefix has no NAT; number the
+LAN from that prefix.
+
+**Port forwards** work for ports of the set, which `show tunnel` lists:
+
+```
+interface lan0
+ ip nat inside
+interface Tunnel1
+ ip nat outside
+!
+ip nat inside source static tcp 192.168.1.10 443 interface Tunnel1 1280
+```
+
+### What to know
+
+- With a shared address only TCP, UDP and ICMP get through, for the others have no ports
+  (GRE, ESP, 6in4). IPsec with NAT traversal and WireGuard use UDP and work.
+- Customers who share this router's own IPv4 address cannot be reached: the address is local.
+- A small port set runs out: 1008 ports (share ratio 64) are 1008 connections **to the same
+  server and port**; more to different ones. The kernel picks a range at random for each
+  connection and drops the first packet of one that finds its range full; the retry gets
+  another.
+- When the prefix or the rules change, the address and ports change with them within two
+  seconds, and connections of the old address are cut. That cannot be avoided.
+- Fragments pass, also those without ports of their own: the router remembers where the
+  first one of a packet went, for at most 1024 packets. UDP without a checksum is dropped by
+  MAP-T unless the packet is whole.
+- Rules from DHCPv6 are checked like typed ones, and bounded: at most 64 per server, no
+  special addresses, and the customer's prefix must lie under one of them.
+
+### Border relay
+
+`tunnel map border-relay` makes the router the provider's side for a configured domain:
+
+```
+interface Tunnel1
+ tunnel mode nat64 map-t
+ tunnel source eth0
+ tunnel map domain 1
+ tunnel map border-relay
+```
+
+It routes the rules' IPv4 prefixes into the interface, checks that each customer uses only
+its own address and ports, and drops the rest (counted in `show tunnel`). The
+`border-relay` address must be an address of its own, routed to this router, not one of the
+interface's. Every packet goes through user space, so this fits a lab or a small network,
+not a large provider.
+
+### How packets move
+
+| Interface | Moved by |
+|---|---|
+| MAP-E, all traffic to the border relay (`hub-and-spoke`, or a configured domain without forwarding rules) | a Linux `ip6tnl` device |
+| MAP-E with forwarding rules or `domain dhcp` | user space |
+| MAP-T with one address | the eBPF program of 464XLAT; fragments, ICMP errors and direct traffic to neighbours in user space |
+| MAP-T with an IPv4 prefix; border relays | user space |
+
 ## Firewall
 
 - Zones, access groups and `forward-policy` see the **IPv4** packets, as traffic of
@@ -149,13 +278,17 @@ is set. An uplink MTU of 1540 avoids both, if the provider supports it.
   configured as an address, or on the uplink when its address is learned. The kernel
   drops what does not come from the AFTR in use. For `tunnel destination dhcp`, UDP port
   546 is accepted on the uplink.
+- MAP-E and MAP-T: the IPv6 packets between the interface and the uplink are accepted in the
+  forward chain (comments `map-e` and `map-t`), and with Linux's own device protocol 4 from the border
+  relay in the input chain. With `forward-policy drop`, let the LAN into the interface:
+  `rule forward accept in lan0 out Tunnel1`.
 
 ## An uplink without prefix delegation
 
 A mobile network often gives nothing but a /64 in router advertisements. `ipv6 address
 autoconfig` on the tunnel source is then enough, without `ipv6 dhcp client pd`: the router
 takes its address and default route from the advertisements. This works for the source of
-a tunnel in one of these two modes, when no other interface has a DHCP client. On any other
+a tunnel in one of these modes, when no other interface has a DHCP client. On any other
 interface `ipv6 address autoconfig` needs a DHCP client next to it.
 
 ## Several uplinks and VRFs
@@ -163,12 +296,12 @@ interface `ipv6 address autoconfig` needs a DHCP client next to it.
 - With [multi-WAN](multi-wan.md), use the tunnel as the IPv4 uplink. The IPv6 packets leave by the
   IPv6 routing table; the source rules that multi-WAN adds for each delegated prefix send
   them out by the uplink that delegated it.
-- CLAT: `vrf forwarding` on both the tunnel and the uplink puts everything into that VRF.
+- CLAT and MAP: `vrf forwarding` on both the tunnel and the uplink puts everything into that VRF.
 - DS-Lite: `tunnel vrf` is the uplink's VRF and `vrf forwarding` the LAN's; they may differ.
 
 ## VPP
 
-Under `dataplane vpp` both modes run in the kernel, and so does the uplink port they use;
+Under `dataplane vpp` all of them run in the kernel, and so does the uplink port they use;
 `show dataplane` names the reason. VPP's `map` and `dslite` plugins are not used.
 
 ## Watching it work
@@ -192,10 +325,17 @@ that brings the translated packets back with `N`.
 | `subnet id N does not fit in P` | The provider delegated a longer prefix than expected: use a lower number |
 | `the DHCPv6 server on IF has not named an AFTR` | The provider has no DS-Lite, or uses a fixed name: configure it |
 | `the AFTR's name N is not resolved yet` | The name often exists only in the provider's DNS |
+| `the DHCPv6 server on IF has not sent the mapping rules (option N)` | The provider sends none, or sends those of the other mode: configure a domain |
+| `no basic mapping rule fits the prefix P` | The delegated prefix is not under the rule's `ipv6-prefix`: a wrong rule, or a prefix from another provider |
+| `the prefix P is longer than the mapping rule's customer prefixes, ...` | Ask for the whole prefix (`ipv6 dhcp client pd hint`), or correct `ea-bits` |
 | `the tunnel source IF has no global IPv6 address yet` | The uplink has only a delegated prefix: use a LAN interface numbered from it as `tunnel source` |
 
+`show nat64 map-e` and `show nat64 map-t [domain N]` show the domains and what each interface
+made of them; `GET /api/nat64/map` is the same as JSON.
+
 If the interface is up and nothing comes back: for 464XLAT with `dhcp-pd`, check that the
-`subnet-id` is used nowhere else; for DS-Lite, that no NAT changes the packets.
+`subnet-id` is used nowhere else; for DS-Lite, that no NAT changes the packets; for MAP, that `ea-bits`, `share-ratio` and
+`start-port` are exactly the provider's: one wrong bit is another customer's address.
 
 ## How it works
 
@@ -205,9 +345,14 @@ device is a TUN device: [clat.go](../clat.go) maps the addresses, and the header
 and the eBPF generator are NAT64's ([nat64_xlat.go](../nat64_xlat.go),
 [nat64_bpf.go](../nat64_bpf.go)), without bindings. DS-Lite ([dslite.go](../dslite.go)) is a
 Linux `ip6tnl` device in mode `ipip6`, without the encapsulation limit option, which AFTRs do
-not expect. Everything learned from the network goes through bounded parsers that the fuzz
+not expect. MAP is in four files: [map_rule.go](../map_rule.go) has the arithmetic, tested with
+the examples of the RFCs, and the DHCPv6 options; [mapxlat.go](../mapxlat.go) the packets;
+[map_config.go](../map_config.go) the domains; [map_run.go](../map_run.go) the interface. The
+NAT is a table of its own (`ip bgprouter_map_TunnelN`), before the router's own NAT
+statements, because the ports are not theirs to choose. Everything learned from the network goes through bounded parsers that the fuzz
 tests cover.
 
 Lab: `bash lab/test.sh network:v4overv6` (Kea as the DHCPv6 server, dnsmasq as the provider's
 DNS, a Linux `ip6tnl` device as the AFTR, and as the NAT64 a second bgprouter and TAYGA;
-also with the uplink and the LAN in VRFs).
+also with the uplink and the LAN in VRFs; for MAP a second bgprouter as the border relay and a
+third as another customer; for 6rd Linux `sit` devices).

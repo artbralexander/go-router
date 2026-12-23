@@ -319,6 +319,8 @@ func ifaceVPPModes(c *Config, set func(name, why string)) {
 			set(ic.Name, "ipv6 nd proxy")
 		case ic.Unnumbered != "":
 			set(ic.Name, "ip unnumbered")
+		case len(ic.GeneralAddrs) > 0: // VPP gets the configured addresses only
+			set(ic.Name, "address from a general prefix")
 		}
 	}
 	for _, n := range c.Neighbors {
