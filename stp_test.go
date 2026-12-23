@@ -208,6 +208,23 @@ func TestMSTPWithRSTPNeighbor(t *testing.T) {
 	}
 }
 
+// The root's designated ports show the boundary too: they hear the neighbor's agreements.
+func TestMSTPBoundaryOfDesignatedPorts(t *testing.T) {
+	w := newSwNet(t)
+	a := w.mst("a", 1, swRegion("r", [3]uint16{4096, 4096, 4096}))
+	w.rstp("x", 9, 32768)
+	w.mst("b", 2, swRegion("r", [3]uint16{32768, 32768, 32768}))
+	w.link("a", "p1", "x", "p1")
+	w.link("a", "p2", "b", "p1")
+	w.up()
+	w.run(3, nil)
+	for port, want := range map[string]string{"p1": "RSTP", "p2": ""} {
+		if p := a.in(1, port); p.Role != "designated" || p.State != "forwarding" || p.Boundary != want {
+			t.Errorf("%+v", p)
+		}
+	}
+}
+
 func TestMSTPWithSTPNeighbor(t *testing.T) {
 	w := newSwNet(t)
 	a := w.mst("a", 1, swRegion("r", [3]uint16{32768, 32768, 32768}))

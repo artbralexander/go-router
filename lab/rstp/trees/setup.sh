@@ -30,5 +30,5 @@ for v in 10 20 30; do printf 'interface p%s\n switchport access vlan %s\n spanni
 bgprouter -config /tmp/r.cfg > /tmp/r.log 2>&1 &
 # VM b does what VM a sends to this port; a private link of the two test VMs
 [ "$side" = b ] && { nc -lk -p 9999 -e sh >/dev/null 2>&1 & }
-sleep 4
+i=0; while [ $i -lt 120 ] && ! bgprouter cli -c "show version" 2>/dev/null | grep -qv "^%"; do sleep 1; i=$((i+1)); done
 echo "SETUP DONE $side"

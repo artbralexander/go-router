@@ -1370,7 +1370,7 @@ func (b *mstpBridge) Status() []stpInstanceStatus {
 			case pt.rootIncons:
 				ps.Inconsistent = "root"
 			}
-			if p.t[0].infoIs == iReceived && !p.infoIntern {
+			if p.enabled() && (p.outside || p.t[0].infoIs == iReceived && !p.infoIntern) { // a designated port hears agreements only
 				ps.Boundary = map[bool]string{true: "STP", false: "RSTP"}[p.version == 0]
 				if p.version >= 3 {
 					ps.Boundary = "MST" // another region

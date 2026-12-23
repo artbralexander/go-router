@@ -11,8 +11,8 @@ want() {
 }
 b() { echo "$*" | nc 192.0.2.2 9999; }
 cli() { bgprouter cli -c "$*"; }
-conf() { { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | bgprouter cli 2>&1 | grep '^%'; true; }
-bconf() { local l t='configure terminal\n'; for l in "$@"; do t="$t$l\\n"; done; b "printf '${t}end\n' | bgprouter cli 2>&1 | grep ^%"; }
+conf() { { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | bgprouter cli 2>&1 | grep '^%' | grep -v 'differs from the saved'; true; }
+bconf() { local l t='configure terminal\n'; for l in "$@"; do t="$t$l\\n"; done; b "printf '${t}end\n' | bgprouter cli 2>&1 | grep ^%" | grep -v "differs from the saved"; true; }
 ping1() { ip netns exec h$1 ping -c1 -W1 10.10.$1.12; }
 pings() { ping1 10 && ping1 20 && ping1 30; }
 # kstate PORT VLAN: the kernel's state of a VLAN on a port of this VM
