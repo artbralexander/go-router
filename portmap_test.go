@@ -351,6 +351,25 @@ func TestPortMapRestart(t *testing.T) {
 	}
 }
 
+// "show firewall explain" knows the ports that are open now.
+func TestPortMapExplain(t *testing.T) {
+	x := newPMRig(t, pmBase)
+	old := portMaps
+	portMaps = x.e
+	defer func() { portMaps = old }()
+	c := mustIOS(t, pmBase)
+	k := FWPacket{In: "eth0", Out: "lan0", Proto: 6, Src: ip("198.51.100.1"), Dst: ip("10.0.0.5"), SPort: 1000, DPort: 80, ICMPType: -1, ICMPCode: -1}
+	if r, err := explainFirewall(c, k); err != nil || r.Verdict != "drop" {
+		t.Errorf("%+v %v", r, err)
+	}
+	if _, err := x.e.request(pmHost("10.0.0.5"), pmTCP(80, 5000)); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := explainFirewall(c, k); err != nil || r.Verdict != "accept" {
+		t.Errorf("%+v %v", r, err)
+	}
+}
+
 // A reload of the firewall gets the accept elements.
 func TestPortMapKeep(t *testing.T) {
 	x := newPMRig(t, pmBase)

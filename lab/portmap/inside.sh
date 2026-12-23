@@ -18,9 +18,13 @@ nsx wan ip addr add 203.0.113.9/24 dev eth0; nsx wan ip addr add 2001:db8:9::9/6
 nsx wan ip route add 2001:db8:1::/64 via 2001:db8:9::2
 nsx wan ip route add 10.0.0.0/24 via 203.0.113.2
 veth g0 g5; nsx g5 ip addr add 10.1.0.5/24 dev eth0; nsx g5 ip route add default via 10.1.0.1
+# VRF two has an inside and an outside of its own, with the addresses of the global table
+veth b0 h2; nsx h2 ip addr add 10.0.0.5/24 dev eth0; nsx h2 ip route add default via 10.0.0.1
+veth w2 wan2; nsx wan2 ip addr add 198.51.100.9/24 dev eth0
 cat >/tmp/r.conf <<'EOC'
 router-id 192.0.2.1
 vrf definition guest
+vrf definition two
 !
 interface br-lan
  ip address 10.0.0.1/24
@@ -36,6 +40,16 @@ interface g0
  ip address 10.1.0.1/24
  ip nat inside
  ip nat port-mapping
+!
+interface b0
+ vrf forwarding two
+ ip address 10.0.0.1/24
+ ip nat inside
+ ip nat port-mapping
+interface w2
+ vrf forwarding two
+ ip address 198.51.100.2/24
+ ip nat outside
 !
 ip access-list standard LAN
  permit 10.0.0.0/24
@@ -104,6 +118,15 @@ nsx h5 ip addr add 198.51.100.7/32 dev eth0; ip route add 198.51.100.7/32 dev br
 refuse "discovery from a source that is not on the subnet" nsx h5 $T ssdp 198.51.100.7
 refuse "PCP from a source that is not on the subnet" nsx h5 $T pcp 10.0.0.1 map source=198.51.100.7 port=80
 nsx h5 ip addr del 198.51.100.7/32 dev eth0; ip route del 198.51.100.7/32
+
+section "a VRF with an outside of its own"
+nsx h2 $T serve 10.0.0.5 80 h2 &
+nsx h2 upnpc -a 10.0.0.5 80 5000 tcp >/tmp/a 2>&1; check "its host opens a port of its own outside address" grep -q "external 198.51.100.2:5000" /tmp/a
+check "which leads to it" sh -c "ip netns exec wan2 $T ask tcp 198.51.100.2 5000 | grep -q '^h2 198.51.100.9 '"
+refuse "and is not open in the global table" out tcp 203.0.113.2 5000
+check "the list names the VRF" mapped '198.51.100.2:5000 .*vrf two'
+cli -c "clear ip nat port-mapping vrf two" >/dev/null
+refuse "closed" nsx wan2 $T ask tcp 198.51.100.2 5000
 
 section "NAT-PMP with natpmpc"
 nsx h6 natpmpc -g 10.0.0.1 >/tmp/n 2>&1; check "natpmpc gets the address" grep -q "Public IP address : 203.0.113.2" /tmp/n
@@ -221,7 +244,7 @@ cfg "interface br-lan" "no ip nat port-mapping" >/dev/null 2>&1
 wait_for 10 "the mappings go with the interface" sh -c "! ip netns exec wan $T ask tcp 203.0.113.2 5000"
 refuse "nothing answers" nsx h5 $T pmp 10.0.0.1 0000
 check "the static translation still works" outis h6 tcp 203.0.113.2 8080
-cfg "interface g0" "no ip nat port-mapping" "exit" "no ip nat port-mapping limit host" "no ip nat port-mapping ipv6-pinhole" >/dev/null 2>&1
+cfg "interface g0" "no ip nat port-mapping" "interface b0" "no ip nat port-mapping" "exit" "no ip nat port-mapping limit host" "no ip nat port-mapping ipv6-pinhole" >/dev/null 2>&1
 refuse "no table is left" nft list table ip bgprouter_portmap
 refuse "no state file" test -e /var/lib/bgprouter/port-mappings.json
 refuse "no line in the configuration" sh -c 'bgprouter cli -c "show running-config" | grep -q port-mapping'

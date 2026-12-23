@@ -624,6 +624,19 @@ func (e *pmEngine) of(p pmPeer) []pmMapping {
 	return out
 }
 
+// opened tells which mapping lets a forwarded packet in, for "show firewall explain":
+// with the inside address and port, as the filter sees it.
+func (e *pmEngine) opened(k FWPacket) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, m := range e.maps {
+		if m.Host == k.Dst && int(m.Proto) == k.Proto && int(m.Port) == k.DPort && (!m.Remote.IsValid() || m.Remote == k.Src) {
+			return fmt.Sprintf("%s port %d of %s, opened by the host with %s", pmProtoName(m.Proto), m.Port, m.Host, m.Source)
+		}
+	}
+	return ""
+}
+
 // clear removes mappings for the operator, with their connections.
 func (e *pmEngine) clear(match func(*pmMapping) bool) (int, error) {
 	e.op.Lock()
