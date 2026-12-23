@@ -21,7 +21,6 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
-	"strings"
 )
 
 // OSPFNSSAConf holds the options of an NSSA.
@@ -223,14 +222,6 @@ func ospfAreaOf(b *iosB, id string) *OSPFAreaConf {
 	return &o.Areas[len(o.Areas)-1]
 }
 
-func ospfNSSAOf(b *iosB, id string) *OSPFNSSAConf {
-	a := ospfAreaOf(b, id)
-	if a.NSSA == nil {
-		a.NSSA = &OSPFNSSAConf{}
-	}
-	return a.NSSA
-}
-
 // parseAreaRange reads what follows "range": a prefix and its options.
 func parseAreaRange(t []string) (OSPFRange, error) {
 	p, rest, err := prefixArgs(t)
@@ -304,34 +295,53 @@ func areaRangeNodes(k int, set func(b *iosB, t []string) error, substitute bool)
 	}
 }
 
+// nssaArea is where the "area ID nssa" lines of an area are kept, OSPFv2's or OSPFv3's.
+type nssaArea struct {
+	typ                *string
+	noSummary, defOrig *bool
+	opts               **OSPFNSSAConf
+}
+
+func (a nssaArea) conf() *OSPFNSSAConf {
+	if *a.opts == nil {
+		*a.opts = &OSPFNSSAConf{}
+	}
+	return *a.opts
+}
+
+func ospfNSSAArea(b *iosB, id string) nssaArea {
+	a := ospfAreaOf(b, id)
+	return nssaArea{&a.Type, &a.NoSummary, &a.DefaultOriginate, &a.NSSA}
+}
+
 // nssaLine applies "area ID nssa OPTIONS". Options only add up, as several nssa lines
 // for one area always have.
-func nssaLine(b *iosB, t []string) error {
-	a := ospfAreaOf(b, t[1])
-	a.Type = "nssa"
+func nssaLine(a nssaArea, t []string) {
+	*a.typ = "nssa"
 	for i := 3; i < len(t); i++ {
 		switch t[i] {
 		case "no-summary":
-			a.NoSummary = true
+			*a.noSummary = true
 		case "default-information-originate":
-			a.DefaultOriginate = true
+			*a.defOrig = true
 		case "metric":
 			i++
-			ospfNSSAOf(b, t[1]).DefaultMetric = atoi(t[i])
+			a.conf().DefaultMetric = atoi(t[i])
 		case "metric-type":
 			i++
-			ospfNSSAOf(b, t[1]).DefaultMetricType = atoi(t[i])
+			a.conf().DefaultMetricType = atoi(t[i])
 		case "no-redistribution":
-			ospfNSSAOf(b, t[1]).NoRedistribution = true
+			a.conf().NoRedistribution = true
 		case "no-default-information":
-			ospfNSSAOf(b, t[1]).NoDefault = true
+			a.conf().NoDefault = true
 		}
 	}
-	return nil
 }
 
-func nssaGrammar() *cliNode {
-	end := func(n *cliNode) *cliNode { return n.set(nssaLine).key(3) }
+// nssaGrammar is "nssa" after "area ID"; rng are the nodes after "nssa range".
+func nssaGrammar(area func(b *iosB, id string) nssaArea, rng func(set func(b *iosB, t []string) error) []*cliNode) *cliNode {
+	line := func(b *iosB, t []string) error { nssaLine(area(b, t[1]), t); return nil }
+	end := func(n *cliNode) *cliNode { return n.set(line).key(3) }
 	noSum := end(kw("no-summary", "Do not send summary LSA into NSSA"))
 	noRed := end(kw("no-redistribution", "No redistribution into this NSSA area"))
 	noDef := end(kw("no-default-information", "Do not inject a default route into this NSSA (a border router does by default)"))
@@ -348,7 +358,7 @@ func nssaGrammar() *cliNode {
 		n.children = append(append(n.children, metric, mtype), noSum, noRed, noDef)
 	}
 	tr := func(f func(n *OSPFNSSAConf)) func(b *iosB, t []string) error {
-		return func(b *iosB, t []string) error { f(ospfNSSAOf(b, t[1])); return nil }
+		return func(b *iosB, t []string) error { f(area(b, t[1]).conf()); return nil }
 	}
 	who := func(word, help string) *cliNode {
 		f := tr(func(n *OSPFNSSAConf) { n.Translate = word })
@@ -360,13 +370,13 @@ func nssaGrammar() *cliNode {
 				who("always", "Always translate LSAs"),
 				who("never", "Never translate LSAs"),
 				kw("suppress-fa", "Suppress forwarding address in translated LSAs").set(tr(func(n *OSPFNSSAConf) { n.SuppressFA = true })))),
-		kw("range", "Summarize the type 7 LSAs this border router translates", areaRangeNodes(4, func(b *iosB, t []string) error {
+		kw("range", "Summarize the type 7 LSAs this border router translates", rng(func(b *iosB, t []string) error {
 			r, err := parseAreaRange(t[4:])
 			if err == nil {
-				setAreaRange(&ospfNSSAOf(b, t[1]).Ranges, r)
+				setAreaRange(&area(b, t[1]).conf().Ranges, r)
 			}
 			return err
-		}, false)...))...))
+		})...))...))
 }
 
 // vlinkLine applies "area ID virtual-link ROUTER-ID OPTIONS"; lines add up.
@@ -467,7 +477,8 @@ func addOSPFAreaGrammar(g map[string]*cliNode) {
 		p.children = slices.DeleteFunc(p.children, func(n *cliNode) bool {
 			return n.word == "nssa" || n.word == "range" || n.word == "virtual-link"
 		})
-		p.children = append(p.children, nssaGrammar(), vlinkGrammar(),
+		p.children = append(p.children,
+			nssaGrammar(ospfNSSAArea, func(set func(b *iosB, t []string) error) []*cliNode { return areaRangeNodes(4, set, false) }), vlinkGrammar(),
 			kw("range", "Summarize routes matching address/mask (border routers only)", areaRangeNodes(3, rng, true)...),
 			kw("authentication", "Enable authentication on the interfaces of the area",
 				kw("message-digest", "Use message-digest authentication").set(authLine).key(3)).set(authLine).key(3))
@@ -486,38 +497,8 @@ func ospfAreaLines(a OSPFAreaConf) []string {
 		}
 		add(l)
 	case "nssa":
-		n := a.NSSA
-		if n == nil {
-			n = &OSPFNSSAConf{}
-		}
-		l := []string{"nssa"}
-		if a.NoSummary {
-			l = append(l, "no-summary")
-		}
-		if n.NoRedistribution {
-			l = append(l, "no-redistribution")
-		}
-		if n.NoDefault {
-			l = append(l, "no-default-information")
-		}
-		if a.DefaultOriginate {
-			l = append(l, "default-information-originate")
-		}
-		if n.DefaultMetric > 0 {
-			l = append(l, "metric "+strconv.Itoa(n.DefaultMetric))
-		}
-		if n.DefaultMetricType > 0 {
-			l = append(l, "metric-type "+strconv.Itoa(n.DefaultMetricType))
-		}
-		add(strings.Join(l, " "))
-		if n.Translate != "" {
-			add("nssa translate type7 " + n.Translate)
-		}
-		if n.SuppressFA {
-			add("nssa translate type7 suppress-fa")
-		}
-		for _, r := range n.Ranges {
-			add("nssa " + areaRangeLine(r))
+		for _, l := range nssaLines(a.NoSummary, a.DefaultOriginate, a.NSSA, false) {
+			add(l)
 		}
 	}
 	switch a.Authentication {
@@ -549,4 +530,36 @@ func ospfAreaLines(a OSPFAreaConf) []string {
 		add(areaRangeLine(r))
 	}
 	return append(out, ospfFilterLines(a)...) // ospf_filter.go
+}
+
+// nssaLines renders the "nssa" lines of an area, of OSPFv3 if v6 is set.
+func nssaLines(noSummary, defOrig bool, n *OSPFNSSAConf, v6 bool) []string {
+	if n == nil {
+		n = &OSPFNSSAConf{}
+	}
+	l := "nssa"
+	for _, x := range []struct {
+		on   bool
+		word string
+	}{{noSummary, "no-summary"}, {n.NoRedistribution, "no-redistribution"}, {n.NoDefault, "no-default-information"},
+		{defOrig, "default-information-originate"}, {n.DefaultMetric > 0, "metric " + strconv.Itoa(n.DefaultMetric)},
+		{n.DefaultMetricType > 0, "metric-type " + strconv.Itoa(n.DefaultMetricType)}} {
+		if x.on {
+			l += " " + x.word
+		}
+	}
+	out := []string{l}
+	if n.Translate != "" {
+		out = append(out, "nssa translate type7 "+n.Translate)
+	}
+	if n.SuppressFA {
+		out = append(out, "nssa translate type7 suppress-fa")
+	}
+	for _, r := range n.Ranges {
+		if v6 {
+			r.Prefix = iosPrefixArg(r.Prefix) // an IPv4 address family of OSPFv3
+		}
+		out = append(out, "nssa "+areaRangeLine(r))
+	}
+	return out
 }

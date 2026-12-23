@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"text/tabwriter"
 	"time"
 )
 
@@ -621,23 +622,7 @@ func (c *cliCtx) showOSPFBorderRouters() error {
 	if err := c.get("/api/ospf/border-routers", &rs); err != nil {
 		return err
 	}
-	fmt.Fprintln(c.out, "Codes: i - Intra-area route, I - Inter-area route")
-	fmt.Fprintln(c.out)
-	for _, r := range rs {
-		code, role := "i", "ABR"
-		if r.Route == "inter-area" {
-			code = "I"
-		}
-		switch {
-		case r.ABR && r.ASBR:
-			role = "ABR/ASBR"
-		case r.ASBR:
-			role = "ASBR"
-		}
-		for _, p := range r.Paths {
-			fmt.Fprintf(c.out, "%s %s [%d] via %s, %s, %s, Area %s\n", code, r.RouterID, r.Cost, p.Addr, orDash(p.Iface), role, r.Area)
-		}
-	}
+	printOSPFBorderRouters(c.out, rs) // cli_ospf6opts.go
 	return nil
 }
 
@@ -646,9 +631,12 @@ func (c *cliCtx) showOSPFSummaries() error {
 	if err := c.get("/api/ospf", &st); err != nil {
 		return err
 	}
-	w := c.tab()
+	return printOSPFSummaries(c.tab(), st.Summaries)
+}
+
+func printOSPFSummaries(w *tabwriter.Writer, sums []OSPFSummaryStatus) error {
 	fmt.Fprintln(w, "Summary\tConfigured by\tState\tOwn\tTranslated\tMetric\tTag")
-	for _, s := range st.Summaries {
+	for _, s := range sums {
 		state, metric := "inactive", "-"
 		switch {
 		case s.Own+s.Translated == 0:

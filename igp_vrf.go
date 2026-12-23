@@ -505,7 +505,7 @@ func (r *Router) vrfIGPUnits(vrf string) []*unit {
 			return newOSPFIn(vrf, cfg, effectiveRID(cfg.RouterID, c.routerID), rib)
 		},
 		func(o *OSPF, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
-		func(c *OSPFConfig) []string { return append(c.routeMaps(), ospfFilterLists(c)...) })
+		func(c *OSPFConfig) []string { return append(c.policyRefs(), ospfFilterLists(c)...) })
 	ospf6At := func(name string, field **OSPF6, v4 bool) *unit {
 		conf := vrfOSPF6Conf(vrf, v4)
 		return igpUnit(r, name+" vrf "+vrf, field, conf, ospf6RestartReason,
@@ -517,7 +517,7 @@ func (r *Router) vrfIGPUnits(vrf string) []*unit {
 				return newOSPF6In(vrf, conf(c), c.ospf6RouterID(vrf, v4), rib)
 			},
 			func(o *OSPF6, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
-			func(c *OSPF6Config) []string { return c.routeMaps() })
+			func(c *OSPF6Config) []string { return append(c.policyRefs(), c.filterLists()...) })
 	}
 	ospf6, ospf6v4 := ospf6At("ospf6", &h.ospf6, false), ospf6At(ospf6IPv4, &h.ospf6v4, true)
 	isis := igpUnit(r, "isis vrf "+vrf, &h.isis, vrfISISConf(vrf), isisRestartReason,

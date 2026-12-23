@@ -82,8 +82,10 @@ type labIf6 struct {
 	bcast     bool
 	prio      *int
 	auth      *OSPF6Auth
-	mtuIgnore bool // ipv6 ospf mtu-ignore
-	inst      int  // instance ID
+	mtuIgnore bool   // ipv6 ospf mtu-ignore
+	inst      int    // instance ID
+	net       string // network type, over bcast
+	opts      OSPF6IfaceOpts
 }
 
 func newOSPF6Lab(t *testing.T) *ospf6Lab {
@@ -120,6 +122,7 @@ func (l *ospf6Lab) router(name, rid string, cfg OSPF6Config, ifs ...labIf6) *OSP
 		if f.bcast {
 			ic.Network = ""
 		}
+		ic.Network, ic.OSPF6IfaceOpts = orStr(f.net, ic.Network), f.opts
 		cfg.Interfaces = append(cfg.Interfaces, ic)
 	}
 	o, err := newOSPF6(&cfg, netip.MustParseAddr(rid), newMainRIB(nil))

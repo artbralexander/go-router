@@ -191,7 +191,7 @@ func (i *ospf6Iface) fullNbrs() []*ospf6Nbr {
 // transit reports whether the broadcast interface is a transit link and the
 // DR's interface id.
 func (o *OSPF6) transit(i *ospf6Iface) (uint32, bool) {
-	if i.p2p || i.passive || i.dr == 0 {
+	if i.noDR() || i.passive || i.dr == 0 {
 		return 0, false
 	}
 	if i.dr == o.rid {
@@ -230,6 +230,13 @@ func (o *OSPF6) originateAll() {
 		var links []router6Link
 		var pfxs []pfx6
 		addPfx := func(i *ospf6Iface) {
+			if o.suppressed(i) { // prefix-suppression (ospf6_opts.go)
+				return
+			}
+			if i.p2mp && !i.passive {
+				pfxs = append(pfxs, o.hostPrefixes(i)...) // ospf6_ifopts.go
+				return
+			}
 			for _, a := range i.ifc.Addr6 {
 				if a.Addr().IsLinkLocalUnicast() {
 					continue
@@ -247,9 +254,9 @@ func (o *OSPF6) originateAll() {
 				continue
 			}
 			put(lsa6Key{lsa6Link, i.id, o.rid, i.id}, encodeLink6LSA(i.prio, o.areaOpts(a), o.linkAddr(i), o.linkPrefixes(i)))
-			if i.p2p {
+			if i.noDR() {
 				for _, n := range i.fullNbrs() {
-					links = append(links, router6Link{Type: link6P2P, Metric: i.cost, IfaceID: i.id, NbrIfaceID: n.ifID, NbrRouterID: n.rid})
+					links = append(links, router6Link{Type: link6P2P, Metric: i.linkCost(n), IfaceID: i.id, NbrIfaceID: n.ifID, NbrRouterID: n.rid})
 				}
 				addPfx(i)
 				continue
@@ -260,7 +267,7 @@ func (o *OSPF6) originateAll() {
 				continue
 			}
 			for _, h := range i.ifc.Addr6 {
-				if o.hostOnLink(i, h) {
+				if o.hostOnLink(i, h) && !o.suppressed(i) {
 					pfxs = append(pfxs, pfx6{Prefix: h, Metric: i.cost})
 				}
 			}
@@ -292,7 +299,9 @@ func (o *OSPF6) originateAll() {
 			sort.Slice(rs, func(x, y int) bool { return rs[x] < rs[y] })
 			put(lsa6Key{lsa6Network, i.id, o.rid, a.id}, encodeNetwork6LSA(o.areaOpts(a), rs))
 			sort.Slice(np, func(x, y int) bool { return np[x].Prefix.String() < np[y].Prefix.String() })
-			put(lsa6Key{lsa6IntraPfx, i.id, o.rid, a.id}, encodeIntraPfx6LSA(lsa6Network, i.id, o.rid, np))
+			if !o.suppressed(i) {
+				put(lsa6Key{lsa6IntraPfx, i.id, o.rid, a.id}, encodeIntraPfx6LSA(lsa6Network, i.id, o.rid, np))
+			}
 		}
 		sort.Slice(links, func(x, y int) bool {
 			if links[x].IfaceID != links[y].IfaceID {
@@ -306,6 +315,9 @@ func (o *OSPF6) originateAll() {
 		}
 		if asbr {
 			flags |= 0x02
+		}
+		if abr && a.opt.Translate == "always" {
+			flags |= 0x10 // Nt: translates whatever its router ID (RFC 3101 3.1)
 		}
 		put(lsa6Key{lsa6Router, 0, o.rid, a.id}, encodeRouter6LSA(flags, o.areaOpts(a), o.maxMetricLinks(links)))
 		if len(pfxs) > 0 {
@@ -329,7 +341,7 @@ func (o *OSPF6) originateAll() {
 			put(lsa6Key{lsa6External, o.idFor(lsa6External, p), o.rid, 0}, tagExternal6(encodeExternal6LSA(p, o.redist[p].Metric, !o.redist[p].e1, netip.Addr{}), o.redist[p].Tag))
 		}
 		for _, a := range o.areaList() {
-			if a.nssa && len(a.ifaces) > 0 && !(o.qol.defOrig && p.Bits() == 0) {
+			if a.nssa && len(a.ifaces) > 0 && !(abr && a.opt.NoRedistribution) && !(o.qol.defOrig && p.Bits() == 0) {
 				// an ABR that is also an ASBR clears the P-bit: it floods the type 5 itself
 				put(lsa6Key{lsa6NSSA, o.idFor(lsa6NSSA, p), o.rid, a.id}, tagExternal6(encodeNSSA6LSA(p, o.redist[p].Metric, !o.redist[p].e1, a.fwd6(), !abr && a.fwd6().IsValid()), o.redist[p].Tag))
 			}
@@ -340,11 +352,11 @@ func (o *OSPF6) originateAll() {
 			continue
 		}
 		def := o.defaultPfx()
-		cost := max(a.defCost, 1)
-		if abr && !a.noSummary {
-			put(lsa6Key{lsa6NSSA, o.idFor(lsa6NSSA, def), o.rid, a.id}, encodeNSSA6LSA(def, cost, false, netip.Addr{}, false))
+		cost, e2 := a.nssaDefault() // ospf6_opts.go
+		if abr && !a.noSummary && !a.opt.NoDefault {
+			put(lsa6Key{lsa6NSSA, o.idFor(lsa6NSSA, def), o.rid, a.id}, encodeNSSA6LSA(def, cost, e2, netip.Addr{}, false))
 		} else if !abr && a.defOrig {
-			put(lsa6Key{lsa6NSSA, o.idFor(lsa6NSSA, def), o.rid, a.id}, encodeNSSA6LSA(def, cost, false, netip.Addr{}, false))
+			put(lsa6Key{lsa6NSSA, o.idFor(lsa6NSSA, def), o.rid, a.id}, encodeNSSA6LSA(def, cost, e2, netip.Addr{}, false))
 		}
 	}
 	for k, l := range o.lsdb {
@@ -651,6 +663,8 @@ func (o *OSPF6) spf() {
 		}
 		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Onlink: onlink, Proto: "ospf6", Distance: o.cfg.routeDistance(r.kind == r6Intra, r.kind == r6Inter), Metric: metric, Tag: r.tag}
 	}
+	o.discardRoutes(tbl, routes)                       // ospf6_opts.go
+	o.cfg.distributeIn(routes, o.qol.pol, o.ifaceName) // ospf_redistopts.go
 	o.routes = routes
 	o.mrib.ReplaceFamily("ospf6", o.v4, routes)
 	o.originateSummaries(areas, tbl, rtrs)
@@ -667,6 +681,9 @@ func (o *OSPF6) isTranslator(a *ospf6Area) bool {
 	if a.tree == nil {
 		return false // SPF has not run yet
 	}
+	if a.opt.Translate != "" { // area ID nssa translate type7 always|never
+		return a.opt.Translate == "always"
+	}
 	for rid, r := range a.tree.rtrs {
 		if v := a.tree.v[vkey6{rid: rid}]; rid == o.rid || v == nil || !v.done {
 			continue
@@ -682,7 +699,7 @@ func (o *OSPF6) isTranslator(a *ospf6Area) bool {
 // AS-external LSAs, and withdraws the ones whose source is gone.
 func (o *OSPF6) translateNSSA(areas []*ospf6Area) {
 	want := map[lsa6Key][]byte{}
-	src := map[lsa6Key]uint32{}
+	src := map[netip.Prefix]xlat6{}
 	for _, a := range areas {
 		if !o.isTranslator(a) || a.tree == nil {
 			continue
@@ -702,13 +719,14 @@ func (o *OSPF6) translateNSSA(areas []*ospf6Area) {
 			if _, mine := o.redist[p]; mine {
 				continue
 			}
-			k := lsa6Key{lsa6External, o.idFor(lsa6External, p), o.rid, 0}
-			if s, dup := src[k]; dup && s < l.Adv {
+			if s, dup := src[p]; dup && s.adv < l.Adv {
 				continue // two sources: the lower router id wins, deterministically
 			}
-			src[k] = l.Adv
-			want[k] = tagExternal6(encodeExternal6LSA(p, e.Metric, e.E2, e.Fwd), e.Tag)
+			src[p] = xlat6{e, l.Adv, a}
 		}
+	}
+	for p, e := range o.summariseXlat(src) { // ospf6_opts.go
+		want[lsa6Key{lsa6External, o.idFor(lsa6External, p), o.rid, 0}] = tagExternal6(encodeExternal6LSA(p, e.Metric, e.E2, e.Fwd), e.Tag)
 	}
 	for k, body := range want {
 		if !o.originate(k, body) {
@@ -779,7 +797,7 @@ func (o *OSPF6) originateSummaries(areas []*ospf6Area, tbl map[netip.Prefix]*rou
 				if r.area == t.id || covered[p] || ((t.stub || t.nssa) && t.noSummary) {
 					continue
 				}
-				if r.kind == r6Intra || (r.kind == r6Inter && r.area == 0 && t.id != 0) {
+				if (r.kind == r6Intra || (r.kind == r6Inter && r.area == 0 && t.id != 0)) && o.summaryAllowed(p, o.areas[r.area], t) {
 					put(p, r.cost)
 				}
 			}
@@ -788,7 +806,7 @@ func (o *OSPF6) originateSummaries(areas []*ospf6Area, tbl map[netip.Prefix]*rou
 					continue
 				}
 				for _, rg := range o.areas[sa].ranges {
-					if c, ok := m[rg.pfx]; ok && !rg.noAdv {
+					if c, ok := m[rg.pfx]; ok && !rg.noAdv && o.summaryAllowed(rg.pfx, o.areas[sa], t) {
 						if rg.cost > 0 {
 							c = rg.cost
 						}
@@ -831,16 +849,21 @@ type OSPF6LSAStatus struct {
 	Self     bool   `json:"self"`
 	Scope    string `json:"scope,omitempty"`
 	OSPF6LSABody
+	Text []string `json:"contents,omitempty"` // with contents=1 (cli_ospf6opts.go)
 }
 
 // OSPF6IfaceStatus and OSPF6NeighborStatus add what only OSPFv3 has.
 type OSPF6IfaceStatus struct {
 	OSPFIfaceStatus
-	ID       uint32 `json:"interface_id"`
-	Instance int    `json:"instance"`
-	Priority uint8  `json:"router_priority"`
-	Hello    int    `json:"hello_seconds"`
-	Dead     int    `json:"dead_seconds"`
+	ID             uint32 `json:"interface_id"`
+	Instance       int    `json:"instance"`
+	Priority       uint8  `json:"router_priority"`
+	Hello          int    `json:"hello_seconds"`
+	Dead           int    `json:"dead_seconds"`
+	Retransmit     int    `json:"retransmit_seconds"`
+	TransmitDelay  int    `json:"transmit_delay_seconds"`
+	Suppressed     bool   `json:"prefix_suppression,omitempty"`
+	DatabaseFilter bool   `json:"database_filter,omitempty"`
 }
 
 type OSPF6NeighborStatus struct {
@@ -850,18 +873,20 @@ type OSPF6NeighborStatus struct {
 }
 
 type OSPF6Status struct {
-	RouterID   string                `json:"router_id"`
-	Area       string                `json:"area"`
-	Instance   int                   `json:"instance"`
-	Family     string                `json:"address_family"`    // ipv6 or ipv4 (ospf6_af.go)
-	Process    int                   `json:"process,omitempty"` // process ID, 0: 1
-	ABR        bool                  `json:"abr,omitempty"`
-	ASBR       bool                  `json:"asbr,omitempty"`
-	Interfaces []OSPF6IfaceStatus    `json:"interfaces"`
-	Neighbors  []OSPF6NeighborStatus `json:"neighbors"`
-	LSDB       []OSPF6LSAStatus      `json:"lsdb"`
-	Areas      []OSPFAreaStatus      `json:"areas,omitempty"`
-	Routes     []Route               `json:"routes"`
+	RouterID      string                `json:"router_id"`
+	Area          string                `json:"area"`
+	Instance      int                   `json:"instance"`
+	Family        string                `json:"address_family"`    // ipv6 or ipv4 (ospf6_af.go)
+	Process       int                   `json:"process,omitempty"` // process ID, 0: 1
+	ABR           bool                  `json:"abr,omitempty"`
+	ASBR          bool                  `json:"asbr,omitempty"`
+	Interfaces    []OSPF6IfaceStatus    `json:"interfaces"`
+	Neighbors     []OSPF6NeighborStatus `json:"neighbors"`
+	LSDB          []OSPF6LSAStatus      `json:"lsdb"`
+	Areas         []OSPFAreaStatus      `json:"areas,omitempty"`
+	Routes        []Route               `json:"routes"`
+	BorderRouters []OSPFBorderRouter    `json:"border_routers,omitempty"` // cli_ospf6opts.go
+	Summaries     []OSPFSummaryStatus   `json:"summaries,omitempty"`
 	// protocols area: default-information originate is in effect
 	DefaultOriginate bool           `json:"default_originate,omitempty"`
 	SPF              *OSPFSPFStatus `json:"spf,omitempty"`              // ospf_throttle.go
@@ -897,19 +922,14 @@ func (o *OSPF6) Status() OSPF6Status {
 	st := OSPF6Status{RouterID: u32ToAddr(o.rid).String(), Area: u32ToAddr(o.area).String(), Instance: o.instance(), Family: o.familyName(), Process: o.cfg.Process, SPF: o.thr.status(&o.cfg.IGPOptions), MaxMetric: o.mm.on,
 		ABR: o.isABR(), ASBR: len(o.redist) > 0, DefaultOriginate: o.qol.defOrig, GR: o.grStatus()}
 	for _, i := range o.ifaces {
-		t := "broadcast"
-		if i.p2p {
-			t = "point-to-point"
-		}
-		if i.passive {
-			t = "passive"
-		}
+		t := i.netTypeName() // ospf6_ifopts.go
 		addr := ""
 		if i.ifc.LL.IsValid() {
 			addr = i.ifc.LL.String()
 		}
 		is := OSPF6IfaceStatus{OSPFIfaceStatus: OSPFIfaceStatus{Name: i.ifc.Name, Address: addr, State: i.state, Type: t, Cost: i.cost, Nbrs: len(i.nbrs), Area: u32ToAddr(i.area).String()}, Instance: int(i.inst), ID: i.id, Priority: i.prio,
-			Hello: int(o.helloFor(i) / time.Second), Dead: int(o.deadFor(i) / time.Second)}
+			Hello: int(o.helloFor(i) / time.Second), Dead: int(o.deadFor(i) / time.Second),
+			Retransmit: int(i.rxmt() / time.Second), TransmitDelay: i.txDelay(), Suppressed: o.suppressed(i), DatabaseFilter: i.cfg.DatabaseFilter}
 		if i.dr != 0 {
 			is.DR = u32ToAddr(i.dr).String()
 		}
@@ -924,7 +944,7 @@ func (o *OSPF6) Status() OSPF6Status {
 			} else if n.rid == i.bdr {
 				role = "Backup"
 			}
-			if i.p2p {
+			if i.noDR() {
 				role = "-"
 			}
 			st.Neighbors = append(st.Neighbors, OSPF6NeighborStatus{IfaceID: n.ifID, NextHop: o.nextHopOf(n).String(), OSPFNeighborStatus: OSPFNeighborStatus{RouterID: u32ToAddr(n.rid).String(), Address: n.addr.String(),
@@ -933,13 +953,7 @@ func (o *OSPF6) Status() OSPF6Status {
 		}
 	}
 	for _, l := range o.lsdb {
-		sc := ""
-		switch lsa6Scope(l.Type) {
-		case lsa6ScopeArea:
-			sc = "area " + u32ToAddr(l.Scope).String()
-		case lsa6ScopeLink:
-			sc = fmt.Sprintf("if %d", l.Scope)
-		}
+		sc := lsa6ScopeText(l)
 		st.LSDB = append(st.LSDB, OSPF6LSAStatus{Type: lsa6TypeName(l.Type), Code: l.Type, ID: fmt.Sprint(l.ID), Adv: u32ToAddr(l.Adv).String(),
 			Age: l.Age(), Seq: fmt.Sprintf("%08x", uint32(l.Seq)), Checksum: fmt.Sprintf("%04x", l.Checksum), Self: l.Adv == o.rid, Scope: sc, OSPF6LSABody: o.lsaBody(l)})
 	}
@@ -961,6 +975,7 @@ func (o *OSPF6) Status() OSPF6Status {
 			st.Areas = append(st.Areas, OSPFAreaStatus{ID: u32ToAddr(a.id).String(), Type: "normal", Interfaces: len(a.ifaces), Ranges: len(a.ranges)})
 		}
 	}
+	o.moreStatus(&st) // cli_ospf6opts.go
 	for _, r := range o.routes {
 		st.Routes = append(st.Routes, *r)
 	}

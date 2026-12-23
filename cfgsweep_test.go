@@ -74,6 +74,9 @@ func sampleParam(n *cliNode) string {
 	case "A.B.C.D/M":
 		return "10.9.8.0/24"
 	case "X:X::X":
+		if strings.Contains(help, "link-local") {
+			return "fe80::7"
+		}
 		return "2001:db8:9::7"
 	case "X:X::X/M":
 		return "2001:db8:9::/64"

@@ -739,7 +739,8 @@ func (o *OSPF) spf() {
 		}
 		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf", Distance: o.cfg.routeDistance(r.kind == routeIntra, r.kind == routeInter), Metric: metric, Onlink: nhOnlink(r.nhs), Tag: r.tag}
 	}
-	o.discardRoutes(tbl, routes) // ospf_summary.go
+	o.discardRoutes(tbl, routes)                       // ospf_summary.go
+	o.cfg.distributeIn(routes, o.qol.pol, o.ifaceName) // ospf_redistopts.go
 	o.routes = routes
 	o.table, o.asbrs = tbl, asbrs
 	o.mrib.Replace("ospf", routes)

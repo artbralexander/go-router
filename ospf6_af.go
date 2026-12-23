@@ -272,6 +272,9 @@ func (o *OSPF6) hostOnLink(i *ospf6Iface, a netip.Prefix) bool {
 }
 
 func (o *OSPF6) linkPrefixes(i *ospf6Iface) []netip.Prefix {
+	if o.suppressed(i) {
+		return nil // the designated router must not announce them either (RFC 6860)
+	}
 	return slices.DeleteFunc(globalPrefixes(i), func(p netip.Prefix) bool { return o.hostOnLink(i, p) })
 }
 

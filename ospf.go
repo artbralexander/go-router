@@ -716,7 +716,7 @@ func (o *OSPF) setNbrState(n *ospfNbr, st int) {
 	if st >= nbrLoading {
 		n.guard.done()
 	}
-	o.log.Info("neighbor state", "if", n.ifc.Name(), "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
+	o.log.Log(context.Background(), o.cfg.adjLog(old, st), "neighbor state", "if", n.ifc.Name(), "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
 	if old == nbrFull || st == nbrFull {
 		o.dirty = true
 		o.bfdSync(n)

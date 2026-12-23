@@ -2668,7 +2668,12 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				if i.MTUIgnore {
 					add(i.Name, "ipv6 ospf mtu-ignore")
 				}
-				if a := i.Auth; a != nil {
+				for _, l := range i.OSPF6IfaceOpts.lines() { // ospf6_ifopts.go
+					add(i.Name, "ipv6 ospf "+l)
+				}
+				if a := i.Auth; a != nil && a.KeyChain != "" {
+					add(i.Name, "ipv6 ospf authentication key-chain "+a.KeyChain)
+				} else if a != nil {
 					add(i.Name, fmt.Sprintf("ipv6 ospf authentication key-id %d hash-algo %s key %s", a.KeyID, a.Algorithm, a.Key))
 				}
 			}
@@ -3056,7 +3061,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				}
 			}
 			renderIGPOptions(w, &o.IGPOptions) // protocols area (ios_protocols.go)
-			renderMaxMetric(w, o.MaxMetric)    // ospf6_maxmetric.go
+			renderOSPFRedistOpts(w, "ospf6", &o.IGPOptions)
+			renderOSPF6Options(w, &o.OSPF6Options)
+			renderMaxMetric(w, o.MaxMetric) // ospf6_maxmetric.go
 			for _, r := range o.Redistribute {
 				w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
 			}
