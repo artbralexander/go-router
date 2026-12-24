@@ -119,6 +119,7 @@ type vmRun struct {
 	ifindex int
 	iif     int // tc: skb->ingress_ifindex
 	mark    uint32
+	prio    uint32 // skb->priority
 	gso     bool
 	// an accelerated VLAN tag (skb->vlan_tci, outside the packet data)
 	vlanPresent bool
@@ -143,9 +144,11 @@ type vmResult struct {
 	verdict  uint64
 	frame    []byte // the packet as the program left it
 	redirect int    // the device bpf_redirect named
-	mark     uint32 // skb->mark as the program left it
-	toHost   bool   // bpf_skb_change_type made it a packet for this host
-	vlanPop  bool   // bpf_skb_vlan_pop removed the accelerated tag
+	ingress  bool   // and that the frame is to arrive there, not to leave
+	mark     uint32 // skb->mark and skb->priority as the program left them
+	prio     uint32
+	toHost   bool // bpf_skb_change_type made it a packet for this host
+	vlanPop  bool // bpf_skb_vlan_pop removed the accelerated tag
 	// the accelerated tag and skb->tc_index as the program left them
 	vlanPresent bool
 	vlanTCI     uint16
@@ -154,7 +157,6 @@ type vmResult struct {
 	// what the program gave to bpf_skb_set_tunnel_key
 	tunnel      []byte
 	tunnelFlags uint64
-	ingress     bool // bpf_redirect with BPF_F_INGRESS
 }
 
 type vmInsn struct {
@@ -184,7 +186,7 @@ func (vm *bpfVM) runXDP(code []byte, frame []byte) (uint64, error) {
 // that uses one fails here as the verifier would refuse it.
 func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 	const headroom = 256
-	res := vmResult{vlanPresent: in.vlanPresent, vlanTCI: in.vlanTCI, tcIndex: in.tcIndex, mark: in.mark}
+	res := vmResult{vlanPresent: in.vlanPresent, vlanTCI: in.vlanTCI, tcIndex: in.tcIndex, mark: in.mark, prio: in.prio}
 	vm.steps = 0
 	buf := make([]byte, headroom+len(in.frame))
 	copy(buf[headroom:], in.frame)
@@ -222,6 +224,8 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 						return vmVal{n: uint64(binary.LittleEndian.Uint16(pkt.b[12:]))}, nil
 					}
 					return vmVal{n: uint64(in.l3)}, nil
+				case 32:
+					return vmVal{n: uint64(res.prio)}, nil
 				case 36:
 					return vmVal{n: uint64(in.iif)}, nil
 				case 40:
@@ -288,9 +292,15 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 			res.tcIndex = uint32(uint16(v.n)) // skb->tc_index has 16 bits
 			return nil
 		}
-		if p.mem == ctx && in.tc && p.off+int64(off) == 8 && size == 4 && v.mem == nil {
-			res.mark = uint32(v.n)
-			return nil
+		if p.mem == ctx && in.tc && size == 4 && v.mem == nil {
+			switch p.off + int64(off) {
+			case 8:
+				res.mark = uint32(v.n)
+				return nil
+			case 32:
+				res.prio = uint32(v.n)
+				return nil
+			}
 		}
 		if p.mem == nil || p.mem == ctx {
 			return fmt.Errorf("store to %v", p.mem)
@@ -473,7 +483,7 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 					clobber(vmVal{n: uint64(vm.fib(p.mem.b[p.off:p.off+64], int64(r[4].n)))})
 					continue
 				case fnRedirect:
-					res.redirect, res.ingress = int(r[1].n), r[2].n&bpfFIngress != 0
+					res.redirect, res.ingress = int(r[1].n), in.tc && r[2].n&bpfFIngress != 0
 					v := uint64(xdpRedirect)
 					if in.tc {
 						v = tcActRedirect

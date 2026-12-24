@@ -20,8 +20,6 @@ const (
 	fnSkbGetTunnelKey = 20
 	fnSkbSetTunnelKey = 21
 
-	skbMark = 8
-
 	bpfFRecomputeCsum = 1
 	bpfFTunnelIPv6    = 1
 	bpfFZeroCsumTx    = 2

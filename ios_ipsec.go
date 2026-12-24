@@ -45,7 +45,10 @@ const (
 )
 
 // iosIPsec is the parser's position: the block whose lines are being read, as an index.
-type iosIPsec struct{ prop, pol, ring, peer, prof, ts, ip, author int }
+type iosIPsec struct {
+	prop, pol, ring, peer, prof, ts, ip, author int
+	cmap                                        iosCMap // ios_cmap.go
+}
 
 func (b *iosB) crypto() *IPsecConfig {
 	if b.c.IPsec == nil {
@@ -343,32 +346,11 @@ func addIPsecGrammar(g map[string]*cliNode) {
 		kw("esn", "Offer 64-bit sequence numbers").set(ts(func(t *TransformSet) { t.ESN = true })))
 
 	// ---- IPsec profile
-	ipp := func(f func(p *IPsecProfile, t []string)) func(*iosB, []string) error {
-		return func(b *iosB, t []string) error { f(&b.crypto().Profiles[b.ipsec.ip], t); return nil }
-	}
-	var groups []*cliNode
-	for _, n := range ikeGroupNumbers() {
-		groups = append(groups, kw(fmt.Sprintf("group%d", n), ikeGroups[uint16(n)].name).set(ipp(func(p *IPsecProfile, _ []string) { p.PFS = n })).key(2))
-	}
+	params := func(b *iosB) *IPsecParams { return &b.crypto().Profiles[b.ipsec.ip].IPsecParams }
 	g[modeIPsecProfile] = kw("", "",
-		kw("responder-only", "Never start a negotiation").set(ipp(func(p *IPsecProfile, _ []string) { p.ResponderOnly = true })),
-		kw("set", "Set values",
-			kw("transform-set", "Transform sets, the preferred first", param("WORD", "crypto ipsec transform-set name").
-				set(ipp(func(p *IPsecProfile, t []string) { p.TransformSets = slices.Clone(t[2:]) })).key(2).repeat()),
-			kw("ikev2-profile", "Who the peer is", param("WORD", "crypto ikev2 profile name").set(ipp(func(p *IPsecProfile, t []string) { p.IKEProfile = t[2] }))),
-			kw("pfs", "A key exchange of its own for every rekeyed SA", groups...),
-			kw("security-association", "Security associations",
-				kw("lifetime", "When to rekey",
-					kw("seconds", "By time", param("<120-2592000>", "Seconds (3600)").set(ipp(func(p *IPsecProfile, t []string) { p.Lifetime = atoi(t[4]) }))),
-					kw("kilobytes", "By volume (no limit by default)", param("<2560-4294967295>", "Kilobytes").set(ipp(func(p *IPsecProfile, t []string) {
-						p.Kilobytes, _ = strconv.ParseInt(t[4], 10, 64)
-					})))),
-				kw("replay", "Replay protection",
-					kw("window-size", "How far packets may be out of order", param("<32-4096>", "Packets (1024)").set(ipp(func(p *IPsecProfile, t []string) {
-						n := atoi(t[4])
-						p.Replay = &n
-					})).key(3)),
-					kw("disable", "Accept replayed packets").set(ipp(func(p *IPsecProfile, _ []string) { p.Replay = new(int) })).key(3)))))
+		kw("responder-only", "Never start a negotiation").set(func(b *iosB, _ []string) error { params(b).ResponderOnly = true; return nil }),
+		kw("set", "Set values", ipsecParamNodes(params)...)) // ios_cmap.go
+	addCryptoMapGrammar(g, crypto)
 }
 
 // keyAll and manyAll set how the lines below a node replace each other.
@@ -526,11 +508,7 @@ func renderIPsec(c *IPsecConfig, w func(int, string, ...any), sep func()) {
 		sep()
 	}
 	for _, t := range c.TransformSets {
-		line := t.Encryption[:strings.LastIndex(t.Encryption, "-")] + " " + t.Encryption[strings.LastIndex(t.Encryption, "-")+1:]
-		if t.Integrity != "" {
-			line += " " + t.Integrity
-		}
-		w(0, "crypto ipsec transform-set %s %s", t.Name, line)
+		w(0, "crypto ipsec transform-set %s %s", t.Name, t.words())
 		if t.Mode != "" {
 			w(1, "mode %s", strings.Replace(t.Mode, "-", " ", 1))
 		}
@@ -541,27 +519,8 @@ func renderIPsec(c *IPsecConfig, w func(int, string, ...any), sep func()) {
 	}
 	for _, p := range c.Profiles {
 		w(0, "crypto ipsec profile %s", p.Name)
-		list("set transform-set", p.TransformSets)
-		str(1, "set ikev2-profile %s", p.IKEProfile)
-		if p.PFS != 0 {
-			w(1, "set pfs group%d", p.PFS)
-		}
-		if p.Lifetime != 0 {
-			w(1, "set security-association lifetime seconds %d", p.Lifetime)
-		}
-		if p.Kilobytes != 0 {
-			w(1, "set security-association lifetime kilobytes %d", p.Kilobytes)
-		}
-		if r := p.Replay; r != nil {
-			if *r == 0 {
-				w(1, "set security-association replay disable")
-			} else {
-				w(1, "set security-association replay window-size %d", *r)
-			}
-		}
-		if p.ResponderOnly {
-			w(1, "responder-only")
-		}
+		renderIPsecParams(p.IPsecParams, w)
 		sep()
 	}
+	renderCryptoMaps(c, w, sep)
 }

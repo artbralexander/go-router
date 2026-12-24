@@ -138,6 +138,15 @@ from the `linux` shell:
 | `show dot1x statistics` | The same as `show dot1x all statistics` |
 | `clear authentication sessions [interface WORD\|mac H.H.H]` | End sessions; except with `mac` this also brings back up ports that port access control err-disabled |
 | `dot1x re-authenticate interface WORD` | Authenticate the hosts of a port again; they keep their access meanwhile |
+| `show macsec` | Ports with MACsec: secured or why not, cipher, traffic key, peers, counters ([macsec.md](macsec.md#show-and-clear)) |
+| `show macsec interface WORD` | One port |
+| `show macsec summary` | One line per port |
+| `show mka sessions` | Key agreement, one line per port and key: source, status, key server, peers |
+| `show mka sessions detail` | The same with member IDs and every peer |
+| `show mka sessions interface WORD` | The keys of one port |
+| `show mka sessions interface WORD detail` | The same with details |
+| `show mka statistics` | Key agreement messages sent, received and refused by reason, and traffic keys, per port |
+| `clear mka sessions [interface WORD]` | Start the key agreement again; a must-secure port is closed until it is done |
 | `show ip dhcp snooping` | DHCP snooping: VLANs, checks, ports with trust and rate limit ([lan-guard.md](lan-guard.md)) |
 | `show ip dhcp snooping binding` | Learned IPv4 bindings: address, MAC, lease, VLAN, port |
 | `show ip dhcp snooping binding interface WORD` | Those of one port |
@@ -682,7 +691,7 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 
 | Command | Shows |
 |---|---|
-| `show ip ospf` | OSPF information, including graceful restart (configured, in progress, last restart, neighbors helped) |
+| `show ip ospf` | OSPF information, including graceful restart (configured, in progress, last restart, neighbors helped) and the [OSPFv2 options](configuration.md#ospfv2-options) in effect: ABR type, RFC 1583, prefix suppression, `max-lsa` (LSAs now, time until OSPF starts again), redistribution limit. `/api/ospf`: `options`, and per interface `options` |
 | `show key chain` | Key chains: each key's algorithm, whether it has a key string, its send and accept lifetimes, whether they hold now, and the key a protocol sends with (`(sending)`); never the key strings |
 | `show key chain WORD` | One key chain |
 | `show ip ospf neighbor` | Neighbor list; on `non-broadcast` and `point-to-multipoint non-broadcast` interfaces a configured neighbor not heard from is listed as `Down` with router ID 0.0.0.0 |
@@ -779,6 +788,8 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show isis fast-reroute`, `show isis fast-reroute PREFIX`, `show isis fast-reroute prefix-summary` | Repair paths per level, as for `show ip ospf fast-reroute` |
 | `show isis hostname` | Dynamic hostname mappings |
 | `show isis route` | IS-IS routing table |
+| `clear isis [vrf WORD] *` | Starts the IS-IS process over: it purges its LSPs, drops every neighbor and its database, and the adjacencies form again. IS-IS routes are gone meanwhile |
+| `clear isis [vrf WORD] neighbors [WHO]` | Drops all neighbors, or one (system ID or hostname); the adjacency forms again from the next hello |
 | `show isis vrf WORD` | The IS-IS instance of a VRF: `summary`, `interface`, `neighbors`, `database`, `topology`, `hostname` and `route` follow as above |
 
 `show ip protocols` lists every instance; a VRF's carries its VRF and its own router ID
@@ -833,6 +844,11 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show l2vpn atom vc detail` | Per pseudowire: device, bridge domain, peer and VC ID, down reason, imposed label stack, out interface, next hop, last change, signalling and FEC, PW status (local/remote, Status TLV support), local and remote labels, MTU and PW type at both ends, control word, the peer's description and VCCV, packet/byte/drop counters |
 | `show mpls l2transport vc` | Same as `show l2vpn atom vc` |
 | `show mpls l2transport vc detail` | Same as `show l2vpn atom vc detail` |
+| `show l2tp` | L2TPv3 control connections and sessions, one line each |
+| `show l2tp tunnel`, `show l2tp tunnel all` | Control connections: IDs, peer, state, sessions; with `all` who opened it, the peer's name, digest, hello, queue, retransmissions, half-open and refused requests, failed digests and why it is down |
+| `show l2tp session`, `show l2tp session all` | Sessions: IDs, peer, VC ID, circuit, state; with `all` as `show l2vpn atom vc detail`, which for L2TPv3 has cookie lengths, sequencing and the outer header instead of labels |
+| `show xconnect`, `show xconnect all` | Every `xconnect`: circuit, encapsulation, peer and VC ID, state and reason |
+| `clear l2tp all`, `clear l2tp remote ip A.B.C.D` | Closes the control connections, with their sessions; they are opened again after a second. `POST /api/l2tp/clear` |
 | `show l2vpn vfi` | Per VFI: VPN ID, signalling (manual LDP, BGP-AD with LDP, BGP), bridge domain, RD, route targets, VPLS ID or VE ID, VE range and label blocks; its pseudowires with peer, remote VE, labels, state and down reason |
 | `show l2vpn vfi name WORD` | One VFI |
 | `show l2vpn mac` | MAC addresses learned in every bridge domain: port (an interface, or `pw PEER`), VLAN, age; `(local)` for the router's own |
@@ -906,10 +922,14 @@ See [lisp.md](lisp.md).
 | `show crypto ikev2 sa detailed` | With identities, authentication, NAT, SPIs, time to rekeying, when the peer was last heard, dropped packets and the listeners |
 | `show crypto ipsec sa` | Per tunnel the ESP SAs: SPIs, algorithms, encapsulation, replay window, packets and bytes each way, lifetimes, the MTU |
 | `show crypto ipsec sa interface WORD` | Of one tunnel |
+| `show crypto map` | [Crypto maps](ipsec.md#crypto-maps): each entry's list, peers and settings, the peer in use, and per pair of networks the state, SAs and packets |
+| `show crypto map interface WORD` | Those on one interface |
+| `show crypto map tag WORD` | One map |
 | `show crypto session` | State of every protected tunnel and VPN client (with user and assigned addresses), the peer's identity, and the last error with its age |
 | `clear crypto session [interface WORD]` | Delete the IKE SAs with their ESP SAs, here and at the peer; they are negotiated again (`clear crypto ikev2 sa` is the same) |
 | `clear crypto session username WORD` | Disconnect a [VPN client](ipsec.md#remote-access) by its user name, or its IKE identity if it has none |
 | `clear crypto sa [interface WORD]` | Delete the ESP SAs only and negotiate new ones |
+| `clear crypto sa map WORD`, `clear crypto sa peer A.B.C.D\|X:X::X` | Delete the ESP SAs of a crypto map, or of one peer; traffic makes new ones |
 | `clear crypto pki crls` | Forget revocation lists and OCSP answers; they are fetched again when a certificate is checked |
 | `show crypto key wireguard` | Stored WireGuard keys and their public keys |
 | `show crypto key mypubkey` | [PKI](pki.md) RSA and EC key pairs: type and size, SHA-256 fingerprint of the public key, the trustpoint that uses it, the public key in PEM; never the private key |
@@ -1083,6 +1103,11 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 | `show flow exporter statistics` | The same |
 | `show sflow` | sFlow agent: collector and VRF, agent address, sampling rate, poll interval, datagrams, flow and counter samples, send errors, and per data source its ifIndex and samples ([monitoring.md](monitoring.md#sflow)) |
 | `show restconf` | Whether RESTCONF answers and where, number of YANG modules, open event streams ([restconf.md](restconf.md)) |
+| `show netconf-yang status` | Whether NETCONF answers, its port and datastores ([netconf.md](netconf.md)) |
+| `show netconf-yang sessions` | NETCONF sessions: user, address, counters |
+| `show netconf-yang statistics` | Counters over all NETCONF sessions |
+| `show netconf-yang datastores` | NETCONF's locks, and whether the candidate has changes |
+| `clear netconf-yang session N` | Ends a NETCONF session: its locks are free, its unconfirmed commit is undone |
 | `show telemetry ietf subscription` | Telemetry subscriptions: state, update policy, receivers, filter ([restconf.md](restconf.md#model-driven-telemetry)) |
 | `show telemetry ietf subscription all` | The same |
 | `show telemetry ietf subscription all detail` | Every subscription with the reason if it is invalid, counters, last error and receivers |
@@ -1258,6 +1283,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/private-vlan` | `show vlan private-vlan`: `vlans`, `ports`, `svis` |
 | `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
 | `/api/dot1x` | Port access control: `system_auth_control`, `warnings`, `error`, `ports` (state, VLAN in effect, violations, `config`, `sessions` with user, method, grant, timers and counters), `dynamic_author`; POST `/api/dot1x/clear[?interface=IF\|mac=H.H.H]` and POST `/api/dot1x/reauthenticate?interface=IF` (local socket only) are the exec commands |
+| `/api/macsec` | MACsec: `ports` (`secured`, `access_control`, `cipher`, `key_id`, `problem`, `counters`, `mka_counters`, `sessions` with their peers), `error`; no keys. POST `/api/macsec/clear[?interface=IF]` (local socket only) is `clear mka sessions` |
 | `/api/lan-guard` | DHCP snooping, ARP inspection, source guard and IPv6 guards: `ports` (guards, `active`, `monitor`, `counters` by reason), `bindings`, `violations`, `config`, `error`; POST `/api/lan-guard/clear?what=bindings\|counters[&family=4\|6][&address=A][&interface=IF]` (local socket only) is the clear commands |
 | `/api/routes` | Routing table (all protocols) |
 | `/api/rib` | The RIB with candidates per protocol. `unresolved` marks a candidate that cannot be selected because its next hop is unreachable. |
@@ -1266,9 +1292,11 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/tunnels` | Tunnel interfaces as configured and their device state, and the TCP MSS clamping counters (`show tunnel`) |
 | `/api/nat64/map` | MAP domains, and the state of the `map-e` and `nat64 map-t` interfaces (`show nat64 map-e`, `show nat64 map-t`) |
 | `/api/nhrp` | NHRP per tunnel: role, mappings and shortcuts, the hubs' registration state, packet counters per type, authentication failures (`show ip nhrp`, `show dmvpn`) |
+| `/api/l2tp/clear` | POST, `?remote=A.B.C.D` optional: `clear l2tp` |
 | `/api/nhrp/clear` | POST, `?interface=NAME` optional: `clear ip nhrp` |
 | `/api/crypto/ipsec` | IPsec tunnels with their IKE and ESP SAs, counters and last errors, as the `show crypto` commands; no keys |
-| `/api/crypto/ipsec/clear` | POST, `?interface=NAME` optional, `?what=sa` for the ESP SAs only, `?user=NAME` for one VPN client: `clear crypto` |
+| `/api/crypto/ipsec/clear` | POST, `?interface=NAME` optional, `?what=sa` for the ESP SAs only, `?user=NAME` for one VPN client, `?map=NAME` and `?peer=ADDRESS` for crypto maps: `clear crypto` |
+| `/api/crypto/map` | Crypto maps with their entries, peers and the state of each pair of networks: `show crypto map` |
 | `/api/wireguard/keys` | Stored keys without their secrets. `POST ?name=N&kind=wireguard\|preshared` generates (empty body) or imports (base64 body) and `DELETE ?name=N` removes; both only from the router itself |
 | `/api/firewall/acceleration` | Firewall acceleration state, as `show firewall acceleration`; `?disasm=1` adds the XDP disassembly |
 | `/api/firewall/acceleration/flows` | Connections in the flowtable, read from conntrack |
@@ -1295,6 +1323,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ospfv3` | A list of OSPFv3 instances, each as `/api/ospf6` with `vrf`, `process` and `address_family`: `?process=N`, `?af=ipv4\|ipv6`, `?vrf=NAME` (`*` for all; default the default table). 404 when none matches |
 | `/api/ospfv3/clear` | `POST` with `?what=process\|force-spf\|redistribution` and the same filters: `clear ospfv3` |
 | `/api/isis` | IS-IS adjacencies, database, topology; `?vrf=NAME` as for `/api/ospf` |
+| `/api/isis/clear` | `POST ?what=process` or `?what=neighbor[&neighbor=ID\|NAME]`, `&vrf=`: `clear isis` |
 | `/api/bfd` | BFD sessions and counters |
 | `/api/ip-sla` | `ip sla` operations: type, target, VRF, state (`pending`, `active`, `finished`), latest RTT, return code and error, successes, failures, `life_left` (-1 forever), and of the last operation `latest` (jitter, loss, one-way delay, MOS) and `path` |
 | `/api/ip-sla/aggregated` | `show ip sla statistics aggregated`: per operation its `hours` |
@@ -1315,7 +1344,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/evpn/irb` | EVPN gateways, addresses of hosts and duplicates per VNI |
 | `POST /api/evpn/duplicates/clear?vni=N[&address=A]` | Lets duplicate addresses move again (`vni=0`: every VNI) |
 | `/api/evpn/es` | EVPN Ethernet segments, elections and next hop groups |
-| `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
+| `/api/l2vpn` | Pseudowires (labels or L2TPv3 session, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes, L2TPv3 control connections (`l2tp_tunnels`) and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
 | `/api/pim` | PIM neighbors, RPs, bootstrap router, asserts, IGMP groups and multicast routes; `?vrf=NAME` for a VRF's instance (404 when PIM is off there) |
 | `/api/pim/rpf` | `?address=A[&vrf=NAME]`: interface, neighbor and route used for RPF toward an address |
 | `/api/msdp` | MSDP peers and active sources; `?vrf=NAME` |
@@ -1442,6 +1471,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/snmp` | SNMP agent status and counters (`show snmp`), with `informs` (`sent`, `acknowledged`, `failed`, `retries`, `dropped`, `pending`) once one was sent; 404 when no community or user is configured |
 | `/api/sflow` | `show sflow`: `running`, `collector`, `vrf`, `port`, `agent_ip`, `sampling_rate`, `poll_interval`, `max_header`, `datagrams`, `flow_samples`, `counter_samples`, `send_errors`, `error`, `data_sources` (`interface`, `ifindex`, `samples`, `error`) |
 | `/api/restconf` | `show restconf`: `enabled`, `https`, `listen`, `yang_modules`, `open_streams`. RESTCONF itself is under `/restconf` ([restconf.md](restconf.md)) |
+| `/api/netconf` | `show netconf-yang`: `enabled`, `ssh_port`, `ssh_server`, `candidate_datastore`, `candidate_modified`, `sessions`, `locks`, `counters`, `capabilities` |
+| `POST /api/netconf/clear?session=N` | `clear netconf-yang session` |
+| `POST /api/netconf/session` | The session behind the SSH server: an upgraded connection, on the local socket only |
 | `/api/telemetry` | `show telemetry ietf subscription`: per subscription `id`, `state` (`Valid`, `Invalid`), `reason`, settings, `updates`, `updates_failed`, `last_build_ms`, `last_error`, `stream_clients`, `receivers` (`state`, `since`, `messages_sent`, `bytes_sent`, `messages_dropped`, `last_error`) |
 | `/api/call-home` | `show call-home`: settings, `profiles` (with `problems`), `receivers` (counters, `queued`, `last_error`, `next_try`), `active` alerts; `configured` false without `call-home` |
 | `/api/call-home/history` | `alerts` and `deliveries`, oldest first, at most 200 of each |

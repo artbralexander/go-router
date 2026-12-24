@@ -60,6 +60,9 @@ func (pbrKernel) SetRoute(r pbrRoute) error {
 		args = append(args, "via", r.Via.String())
 	}
 	args = append(args, "dev", r.Dev, "table", strconv.FormatUint(uint64(r.Table), 10))
+	if !r.V6 {
+		args = append(args, ipMTUArgs(r.Dev)...)
+	}
 	_, err := pbrIP(r.V6, args...)
 	return err
 }

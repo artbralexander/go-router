@@ -236,10 +236,10 @@ func (s *cfgSession) incompleteInterface() bool {
 	return (source || ppp) && !(source && user)
 }
 
-// isAFMode reports whether a mode is a BGP or OSPFv3 address family, which IOS leaves with
+// isAFMode reports whether a mode is a BGP, OSPFv3 or IS-IS address family, which IOS leaves with
 // exit-address-family as well as exit.
 func isAFMode(m string) bool {
-	return m == modeMDNS || m == modeBGPAF || m == modeBGPVRF || m == modeOSPFv3AF
+	return m == modeMDNS || m == modeBGPAF || m == modeBGPVRF || m == modeOSPFv3AF || m == modeISISAF
 }
 
 // handle runs one configuration-mode line; done ends the session.
@@ -498,6 +498,12 @@ func (s *cfgSession) leave() bool {
 func (s *cfgSession) resolve(line string, partial bool) (*cliNode, []string, error) {
 	var firstErr error
 	for depth := len(s.modes) - 1; depth >= 0; depth-- {
+		if m := s.modes[depth]; m == modeKeyChainKey || m == modeMACsecChainKey {
+			// "key 2" after "key 1" is the next key, not short for "key-string 2"
+			if w, _, _ := strings.Cut(line, " "); strings.EqualFold(w, "key") {
+				continue
+			}
+		}
 		g := iosGrammar()[s.modes[depth]]
 		var what string
 		if !partial { // "no" (partial) may remove anything

@@ -488,7 +488,7 @@ func aaaGuard(w http.ResponseWriter, req *http.Request) (*http.Request, bool) {
 	permitted := slices.Contains(s.permitted, seq)
 	aaaRT.mu.Unlock()
 	req = req.WithContext(withRole(req.Context(), s.Priv, s.User, orStr(s.view, roleRT.Load().sshView(s.User))))
-	if mutating && s.authorCmd[privAdmin] != "" && !permitted && !strings.HasPrefix(req.URL.Path, "/api/aaa/") && !cliHostPost(req) {
+	if mutating && s.authorCmd[privAdmin] != "" && !permitted && !strings.HasPrefix(req.URL.Path, "/api/aaa/") && !cliHostPost(req) && !netconfPost(req) {
 		http.Error(w, "command authorization failed", http.StatusForbidden)
 		return req, false
 	}

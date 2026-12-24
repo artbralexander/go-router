@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -24,6 +25,7 @@ type ospfSeg struct {
 type memMsg struct {
 	data     []byte
 	src, dst netip.Addr
+	ttl      int
 }
 
 type memPkt struct {
@@ -32,7 +34,12 @@ type memPkt struct {
 	ch   chan memMsg
 	done chan struct{}
 	once sync.Once
+	ttl  atomic.Int32 // SetTTL; 0 sends with 1
+	last int          // LastTTL
 }
+
+func (c *memPkt) SetTTL(ttl int) error { c.ttl.Store(int32(ttl)); return nil }
+func (c *memPkt) LastTTL() int         { return c.last }
 
 func (c *memPkt) Send(dst netip.Addr, pkt []byte) error {
 	c.seg.mu.Lock()
@@ -43,7 +50,7 @@ func (c *memPkt) Send(dst netip.Addr, pkt []byte) error {
 			continue
 		}
 		select {
-		case o.ch <- memMsg{append([]byte(nil), pkt...), c.addr, dst}:
+		case o.ch <- memMsg{append([]byte(nil), pkt...), c.addr, dst, max(1, int(c.ttl.Load()))}:
 		default:
 		}
 	}
@@ -54,6 +61,7 @@ func (c *memPkt) Recv(buf []byte) ([]byte, netip.Addr, netip.Addr, error) {
 	select {
 	case m := <-c.ch:
 		n := copy(buf, m.data)
+		c.last = m.ttl
 		return buf[:n], m.src, m.dst, nil
 	case <-c.done:
 		return nil, netip.Addr{}, netip.Addr{}, errors.New("closed")
