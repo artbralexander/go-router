@@ -46,9 +46,10 @@ set interface mtu 1500 host-nat0
 ip route add 198.51.100.0/24 via 203.0.113.1 host-nat0
 ip route add 2001:db8:100:3400::/56 via 2001:db8:7::2 host-acc
 C
+nomap() { for i in acc nat0; do vpp map interface host-$i del; vpp map interface host-$i map-t del; done >/dev/null 2>&1; }
 relay() { # relay map-t|map-e: VPP is the relay of that kind
   vpp map del domain index 0 >/dev/null 2>&1
-  for i in acc nat0; do vpp map interface host-$i del >/dev/null 2>&1; vpp map interface host-$i map-t del >/dev/null 2>&1; done
+  nomap
   local src=2001:db8:cc:1::/64 t=map-t
   [ $1 = map-e ] && src=2001:db8:cc::1/128 t=
   vpp map add domain ip4-pfx 203.0.114.0/28 ip6-pfx 2001:db8:100::/48 ip6-src $src ea-bits-len 8 psid-offset 6 psid-len 4
@@ -137,6 +138,7 @@ cfg "nat64 map-e domain 1" "forwarding-mapping-rule 1" "ipv6-prefix 2001:db8:200
 wait_for 20 "a forwarding rule makes it a TUN device" sh -c 'ip netns exec cpe ip -d link show dev Tunnel1 | grep -q tun'
 traffic "MAP-E (user space)"
 echo "== 6rd with VPP as the border relay =="
+nomap # it takes neighbour advertisements for packets to relay
 vpp create 6rd tunnel ip6-pfx 2001:db8:6000::/40 ip4-pfx 192.0.0.0/16 ip4-src 192.0.2.1 # with its route
 r=$(vpp show interface | grep -o '^ip6ip-6rd[0-9]*')
 echo "    VPP's interface: $r"
