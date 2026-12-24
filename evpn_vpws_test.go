@@ -127,6 +127,22 @@ func TestEVPNVPWSBasic(t *testing.T) {
 	r.nodes[vA].e.mpls.flush()
 	r.wantFar("path again", vA, "w1", vB+" w2")
 
+	// a route reflector that clears the label (FRR before 10.3)
+	m := r.nodes[vA].e.mpls
+	good := maps.Clone(m.wireRoutes)
+	for n, x := range good {
+		x.label = 0
+		m.wireRoutes[n] = x
+	}
+	m.syncWires()
+	r.wantFar("no label", vA, "w1")
+	if w := r.wireWhy(vA, a.ID); w != "the route of 10.0.0.2 has no label (label 0): check the route reflector" {
+		t.Error(w)
+	}
+	m.wireRoutes = good
+	m.syncWires()
+	r.wantFar("a label again", vA, "w1", vB+" w2")
+
 	// another service comes, and the first does not notice
 	n := r.ev[vA].pws[r.ev[vA].xcs["w1"]].RxLabel
 	r.wires(vA, none, evTestWire(vA, "z", 101, 201, "w9"), a)

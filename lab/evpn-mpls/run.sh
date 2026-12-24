@@ -64,7 +64,7 @@ cat > "$work/test.exp" <<X
 $login
 expect "# " { send "sh /mnt/test.sh\r" }
 expect {
-  -re {EVPN MPLS VM TEST DONE passed=\d+ failed=\d+} {}
+  -re {EVPN MPLS VM TEST DONE passed=\d+ failed=\d+\r} {}
   timeout { puts "\nTIMEOUT"; exit 2 }
 }
 send "poweroff\r"

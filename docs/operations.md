@@ -1300,7 +1300,8 @@ lines of [multihoming](evpn-multihoming.md).
 
 `bash lab/evpn-mpls/run.sh` (in your private Docker daemon) tests it in a VM with
 kernel MPLS: three PEs and FRR as P router and route reflector. It is `vmkernel:evpn-mpls` of
-`lab/test.sh`.
+`lab/test.sh`. `bash lab/evpnrtr/verify.sh` (`interop:evpnrtr`, no VM) has freeRtr as the other
+PE of a point-to-point service; the first run downloads and compiles it.
 
 ## Inter-AS MPLS lab
 
