@@ -28,6 +28,7 @@ func TestSwitchingKernelPrograms(t *testing.T) {
 		{"storm", stormMaps, stormProgs},
 		{"private VLAN", pvlanMaps, pvlanProgs},
 		{"cdp udld", snapMaps, snapProgs},
+		{"lisp", lispMaps[:], lispProgs},
 	} {
 		t.Run(set.name, func(t *testing.T) {
 			be, err := openTCBackend()
