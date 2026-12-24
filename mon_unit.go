@@ -127,6 +127,7 @@ func (r *Router) startSNMP(c *Config) error {
 	r.onStop("snmp", func() {
 		snmpLinkHook.Store(nil)
 		snmpVRRPHook.Store(nil)
+		snmpStormHook.Store(nil)
 		snmpSLAHook.Store(nil)
 		r.mon.mu.Lock()
 		r.mon.snmp, r.mon.snmpBind = nil, nil
@@ -149,8 +150,10 @@ func (r *Router) startSNMP(c *Config) error {
 	snmpLinkHook.Store(&hook)
 	vh := a.vrrpChanged
 	snmpVRRPHook.Store(&vh)
-	sh := a.slaReaction
-	snmpSLAHook.Store(&sh)
+	sh := a.stormDetected
+	snmpStormHook.Store(&sh)
+	ih := a.slaReaction
+	snmpSLAHook.Store(&ih)
 	a.notify("coldstart", oidColdStart)
 	return nil
 }
@@ -334,7 +337,7 @@ func (r *Router) monInterfaces(c *Config) []mibIface {
 		return nil
 	}
 	hidden := c.internalDevices()
-	views = slices.DeleteFunc(views, func(v ifaceView) bool { return hidden[v.Name] || isL2VPNDevice(v.Name) })
+	views = slices.DeleteFunc(views, func(v ifaceView) bool { return hidden[v.Name] || c.hiddenL2VPN(v.Name) })
 	applyVPPCounters(views, r.vppPortCounters())
 	desc := map[string]string{}
 	for _, ic := range c.Interfaces {
@@ -441,6 +444,9 @@ func (a *allowList) monitoring() {
 // export reads the kernel's connection tracking, which VPP's forwarding bypasses.
 func monitoringVPPModes(c *Config, set func(name, why string)) {
 	sflowVPPModes(c, set) // sFlow data sources (sflow.go)
+	spanVPPModes(c, set)  // port mirroring (span.go)
+	stormVPPModes(c, set) // storm control (storm.go)
+	snapVPPModes(c, set)  // CDP and UDLD (snap.go)
 	if c.Flow == nil {
 		return
 	}

@@ -37,10 +37,10 @@ type NATTranslation struct {
 	ID            uint32   `json:"id,omitempty"`
 }
 
-// natTranslation turns a translated connection into IOS's four addresses. There
-// is no outside NAT, so outside local and outside global are the same.
-func natTranslation(e *CTEntry) (NATTranslation, bool) {
-	il, ig, out, ok := e.natAddrs()
+// natTranslation turns a translated connection into IOS's four addresses. The outside
+// ones differ where "ip nat outside source" translates (v, nil without).
+func natTranslation(e *CTEntry, v *natOutView) (NATTranslation, bool) {
+	il, ig, out, og, ok := e.natAddrsOut(v)
 	if !ok {
 		return NATTranslation{}, false
 	}
@@ -50,7 +50,7 @@ func natTranslation(e *CTEntry) (NATTranslation, bool) {
 		}
 		return a.String()
 	}
-	return NATTranslation{Proto: e.Proto, InsideGlobal: ep(ig), InsideLocal: ep(il), OutsideLocal: ep(out), OutsideGlobal: ep(out),
+	return NATTranslation{Proto: e.Proto, InsideGlobal: ep(ig), InsideLocal: ep(il), OutsideLocal: ep(out), OutsideGlobal: ep(og),
 		Timeout: e.Timeout, State: e.State, Flags: e.Flags, Packets: e.OrigPackets + e.ReplyPackets, Bytes: e.OrigBytes + e.ReplyBytes,
 		Zone: e.zoneID(), VRF: e.VRF, ID: e.ID}, true
 }
@@ -109,6 +109,15 @@ func ifaceIPv4(name string) string {
 // nat64 translations".
 func natTranslations(f *FirewallConfig, es []CTEntry, flt CTFilter, addrOf func(string) string) []NATTranslation {
 	out := []NATTranslation{}
+	flt.outside = natOutViewOf(f)
+	if flt.Family == "ipv4" && flt.Proto == 0 && !flt.InsideLocal.IsValid() && !flt.InsideGlobal.IsValid() {
+		for _, t := range flt.outside.translations(flt.VRF) {
+			if flt.Outside.IsValid() && !natOutNames(t, flt.Outside) {
+				continue
+			}
+			out = append(out, t)
+		}
+	}
 	if flt.Family == "ipv4" && flt.Proto == 0 && !flt.InsideLocal.IsValid() && !flt.InsideGlobal.IsValid() && !flt.Outside.IsValid() {
 		out = append(out, staticTranslations(f, flt.VRF, addrOf)...)
 	}
@@ -121,7 +130,7 @@ func natTranslations(f *FirewallConfig, es []CTEntry, flt CTFilter, addrOf func(
 		if !flt.Match(e) {
 			continue
 		}
-		if t, ok := natTranslation(e); ok {
+		if t, ok := natTranslation(e, flt.outside); ok {
 			out = append(out, t)
 		}
 	}
@@ -148,7 +157,7 @@ type NATPoolStats struct {
 	Addresses int    `json:"addresses"`
 	InUse     int    `json:"in_use"` // addresses with a translation now
 	// one-to-one pools (without overload, nat_pool11.go)
-	Type      string       `json:"type,omitempty"` // "one-to-one"
+	Type      string       `json:"type,omitempty"` // "one-to-one", or "outside" (nat_outside_run.go)
 	Allocated int          `json:"allocated,omitempty"`
 	Misses    uint64       `json:"misses,omitempty"` // hosts refused: no address free
 	Bindings  []NATBinding `json:"bindings,omitempty"`
@@ -185,6 +194,8 @@ func natStatementText(f *FirewallConfig, id string) string {
 		renderNAT(&FirewallConfig{PortForwards: f.PortForwards[i : i+1]}, w, func() {})
 	case kind == "list" && i >= 0 && i < len(f.SourceNAT):
 		renderNAT(&FirewallConfig{SourceNAT: f.SourceNAT[i : i+1]}, w, func() {})
+	case kind == "det" && f.CGN != nil && i >= 0 && i < len(f.CGN.Deterministic):
+		return f.CGN.Deterministic[i].line()
 	case kind == "rule": // nat_rule.go: the block's first line and its translation
 		for _, r := range f.NATSourceRules {
 			if r.Rule == i+1 {
@@ -202,6 +213,8 @@ func natStatementText(f *FirewallConfig, id string) string {
 		}
 	case kind == "nat66" && i >= 0 && i < len(f.NAT66):
 		renderNAT(&FirewallConfig{NAT66: f.NAT66[i : i+1]}, w, func() {})
+	case kind == "outside" && i >= 0 && i < len(f.OutsideNAT):
+		return natOutsideLine(f.OutsideNAT[i])
 	case id == "hairpin":
 		return "ip nat hairpin"
 	case id == "nat64":
@@ -261,6 +274,9 @@ var natCountersFn = func() (map[string]uint64, error) {
 			return nil, err
 		}
 	}
+	if err := cgnCountersFn(out); err != nil { // carrier-grade NAT statements (cli_cgnat.go)
+		return nil, err
+	}
 	nptCounters(out) // checksum-neutral NAT66 counts in eBPF (npt.go)
 	// the NAT64 masquerade rules live in the ip table too, under "nat64"
 	if !found && lastErr != nil {
@@ -319,6 +335,17 @@ func natStatistics(c *Config, counters map[string]uint64, es []CTEntry) NATStati
 	st.Inside, st.Outside = append(st.Inside, f.LAN...), append(st.Outside, f.WAN...)
 	st.NAT66Inside, st.NAT66Outside, st.Hairpin = f.NAT66Inside, f.NAT66Outside, f.NATHairpin
 	st.Static = len(f.PortForwards)
+	view := natOutViewOf(f)
+	if view != nil {
+		for _, e := range view.ents {
+			if e.Static {
+				st.Static++
+			} else {
+				st.Active++
+				st.Dynamic++
+			}
+		}
+	}
 	var ids []string
 	for i := range f.PortForwards {
 		ids = append(ids, fmt.Sprintf("static %d", i+1))
@@ -326,11 +353,19 @@ func natStatistics(c *Config, counters map[string]uint64, es []CTEntry) NATStati
 	for i := range f.SourceNAT {
 		ids = append(ids, fmt.Sprintf("list %d", i+1))
 	}
+	if f.CGN != nil {
+		for i := range f.CGN.Deterministic {
+			ids = append(ids, fmt.Sprintf("det %d", i+1))
+		}
+	}
 	for _, r := range f.NATSourceRules { // nat_rule.go
 		ids = append(ids, fmt.Sprintf("rule %d", r.Rule))
 	}
 	for i := range f.NAT66 {
 		ids = append(ids, fmt.Sprintf("nat66 %d", i+1))
+	}
+	for i := range f.OutsideNAT { // nat_outside.go
+		ids = append(ids, fmt.Sprintf("outside %d", i+1))
 	}
 	if f.NATHairpin {
 		ids = append(ids, "hairpin")
@@ -381,7 +416,7 @@ func natStatistics(c *Config, counters map[string]uint64, es []CTEntry) NATStati
 		if e.Family != "ipv4" || nat64Range.Contains(e.Original.Src) {
 			continue
 		}
-		_, ig, _, ok := e.natAddrs()
+		_, ig, _, _, ok := e.natAddrsOut(view)
 		if !ok {
 			continue
 		}
@@ -406,6 +441,7 @@ func natStatistics(c *Config, counters map[string]uint64, es []CTEntry) NATStati
 		}
 	}
 	natBind.stats(st.Pools)
+	natOut.stats(st.Pools)
 	return st
 }
 
@@ -575,6 +611,12 @@ func (r *Router) apiNATClear(w http.ResponseWriter, req *http.Request) {
 	}
 	if f.Family == "ipv4" {
 		natBind.expire(true) // one-to-one bindings without connections now (nat_pool11.go)
+		if !f.InsideLocal.IsValid() && !f.InsideGlobal.IsValid() {
+			n += natOut.expire(true, func(vrf string, b *natOutBinding) bool {
+				return (f.VRF == "" || f.VRF == vrf || f.VRF == "default" && vrf == "") &&
+					(!f.Outside.IsValid() || f.Outside == b.ol || f.Outside == b.og) && (!f.OutsideGlobal.IsValid() || f.OutsideGlobal == b.og)
+			})
+		}
 	}
 	apiJSON(w, ctClearResult{n})
 }

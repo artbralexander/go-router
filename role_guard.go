@@ -46,14 +46,19 @@ func roleGuard(w http.ResponseWriter, req *http.Request) bool {
 	switch {
 	case cliHostPost(req), aaaSessionPost(req), p == "/api/system/session" && req.Method == http.MethodGet:
 		return true
-	case p != "/metrics" && !strings.HasPrefix(p, "/api"): // the files of the web page
+	case p != "/metrics" && !strings.HasPrefix(p, "/api") && !restconfPath(req): // the files of the web page
 		return true
 	}
 	what := fmt.Sprintf("privilege level %d", level)
 	if view != "" {
 		what = "parser view " + view
 	}
-	http.Error(w, "this user is limited to the commands of "+what+": use the CLI, or POST /api/cli/run", http.StatusForbidden)
+	why := "this user is limited to the commands of " + what + ": use the CLI, or POST /api/cli/run"
+	if netconfPost(req) {
+		ncRefuse(w, req, why, http.StatusForbidden)
+		return false
+	}
+	http.Error(w, why, http.StatusForbidden)
 	return false
 }
 

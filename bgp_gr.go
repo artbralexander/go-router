@@ -1,6 +1,9 @@
 package main
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // Graceful restart, helper side (RFC 4724). When a peer that advertised the
 // capability with the forwarding bit set for a family goes away, its routes
@@ -69,10 +72,9 @@ func (b *BGP) purgeStale(p *Peer, fams map[afiSafi]bool) {
 		if fams != nil && !fams[n.Fam] {
 			continue
 		}
-		for _, x := range d.paths {
+		for _, x := range slices.Clone(d.paths) { // several with ADD-PATH
 			if x.stale && x.src != nil && x.src.peer == p {
 				b.removePathID(n, x.src, x.rid)
-				break
 			}
 		}
 	}

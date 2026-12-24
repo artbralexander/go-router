@@ -53,6 +53,7 @@ type fakeXFRM struct {
 	sas      map[string]espSA
 	use      map[string]*espUsage
 	policies map[string]ipsecPolicies
+	maps     []cmapTable
 	seen     map[string]bool // every key ever installed
 	fail     error
 	gaps     int // times the last outbound SA went
@@ -103,7 +104,7 @@ func (k *fakeXFRM) DelSA(dst netip.Addr, spi uint32) error {
 	if !gone.In {
 		others, next := 0, time.Time{} // the first that came after it
 		for id, s := range k.sas {
-			if s.In || s.IfID != gone.IfID {
+			if s.In || s.IfID != gone.IfID || s.Reqid != gone.Reqid {
 				continue
 			}
 			others++
@@ -125,16 +126,37 @@ func (k *fakeXFRM) Usage(dst netip.Addr, spi uint32) (espUsage, error) {
 	}
 	return espUsage{}, errors.New("no such SA")
 }
-func (k *fakeXFRM) SetPolicies(p ipsecPolicies) error { k.policies[p.Tunnel] = p; return nil }
+func (k *fakeXFRM) SetCryptoMaps(l []cmapTable) error {
+	k.maps = l
+	return k.fail
+}
+func pkey(p ipsecPolicies) string {
+	if p.GRE { // one per peer
+		return p.Tunnel + "|" + p.Host.String()
+	}
+	if len(p.Hosts) > 0 { // one per client
+		return fmt.Sprint(p.Tunnel, "|", p.Reqid)
+	}
+	return p.Tunnel
+}
+func (k *fakeXFRM) SetPolicies(p ipsecPolicies) error { k.policies[pkey(p)] = p; return nil }
+func (k *fakeXFRM) hasPolicy(tunnel string) bool {
+	for _, p := range k.policies {
+		if p.Tunnel == tunnel {
+			return true
+		}
+	}
+	return false
+}
 func (k *fakeXFRM) DelPolicies(p ipsecPolicies) error {
-	c, ok := k.policies[p.Tunnel]
+	c, ok := k.policies[pkey(p)]
 	if !ok {
 		return errors.New("no policy")
 	}
 	c.V4, c.V6 = c.V4 && !p.V4, c.V6 && !p.V6
-	k.policies[p.Tunnel] = c
+	k.policies[pkey(p)] = c
 	if !c.V4 && !c.V6 {
-		delete(k.policies, p.Tunnel)
+		delete(k.policies, pkey(p))
 	}
 	return nil
 }
@@ -312,7 +334,7 @@ func (d *ikeEnd) outbound() (espSA, bool) {
 func (n *ikeNet) passes(from int) bool {
 	a, b := n.ends[from], n.ends[1-from]
 	out, ok := a.outbound()
-	if !ok || a.k.policies["Tunnel1"].Tunnel == "" || b.k.policies["Tunnel1"].Tunnel == "" {
+	if !ok || !a.k.hasPolicy("Tunnel1") || !b.k.hasPolicy("Tunnel1") {
 		return false
 	}
 	id := xkey(b.addr, out.SPI)
@@ -435,6 +457,68 @@ func TestIKERekeyOverBadNetwork(t *testing.T) {
 	}
 }
 
+// The IKE SA ends just after a child was rekeyed, and the next one is up before the
+// replaced outbound SA has gone: that one stays its second after the newest too.
+func TestIKEOldOutboundAfterReconnect(t *testing.T) {
+	for wait := 100 * time.Millisecond; wait < time.Second; wait += 200 * time.Millisecond {
+		n := newIKEPair(t, 1, func(i int, c *ikeConnConf) { c.Passive = i == 0 })
+		n.until(20*time.Second, "tunnel", n.settled)
+		d := n.ends[0]
+		sa := d.conn().sas[0]
+		old := sa.children[0].spiOut
+		sa.addTask(&ikeTask{kind: taskRekeyChild, child: sa.children[0]})
+		n.until(5*time.Second, "rekeyed", func() bool { c := sa.children; return len(c) == 1 && c[0].hasOut && c[0].spiOut != old })
+		n.run(wait)
+		n.ends[1].start()
+		n.ends[1].configure(func(i int, c *ikeConnConf) { c.Passive = i == 0 })
+		n.until(700*time.Millisecond, "a new IKE SA", func() bool {
+			s := d.conn().sas
+			return len(s) == 1 && s[0] != sa && len(s[0].children) == 1 && s[0].children[0].hasOut
+		})
+		n.run(3 * time.Second)
+		if d.k.hasty != 0 {
+			t.Errorf("%v after the rekey: an outbound SA went right after a newer one came", wait)
+		}
+		if _, there := d.k.sas[xkey(ikeB, old)]; there || !n.works() {
+			t.Error("the old SA stayed, or the tunnel does not work")
+		}
+	}
+}
+
+// A peer that rekeys about once a second: each replaced outbound SA still goes after its
+// second, and none goes early.
+func TestIKEFastRekeyLeavesNoOldSAs(t *testing.T) {
+	n := newIKEPair(t, 1, func(i int, c *ikeConnConf) { c.Passive = i == 0 })
+	n.until(20*time.Second, "tunnel", n.settled)
+	d := n.ends[0]
+	outs := func() (out int) {
+		for _, s := range d.k.sas {
+			if !s.In {
+				out++
+			}
+		}
+		return out
+	}
+	for i := range 30 {
+		sa := n.ends[1].conn().sas[0]
+		old := sa.children[0].spiIn
+		sa.addTask(&ikeTask{kind: taskRekeyChild, child: sa.children[0]})
+		n.until(800*time.Millisecond, "rekeyed", func() bool { return len(sa.children) == 1 && sa.children[0].spiIn != old })
+		n.run(100 * time.Millisecond)
+		if got := outs(); got > 4 {
+			t.Fatalf("%d outbound SAs after %d rekeyings", got, i+1)
+		}
+		n.run(500 * time.Millisecond)
+	}
+	if d.k.hasty != 0 || d.k.gaps != 0 {
+		t.Errorf("%d went early, %d gaps", d.k.hasty, d.k.gaps)
+	}
+	n.run(10 * time.Second)
+	if len(d.k.sas) != 2 {
+		t.Error(len(d.k.sas), "SAs at rest")
+	}
+}
+
 // Both ends start the same rekey in the same instant.
 func TestIKESimultaneousRekey(t *testing.T) {
 	for _, kind := range []int{taskRekeyChild, taskRekeyIKE} {
@@ -513,6 +597,23 @@ func TestIKENAT(t *testing.T) {
 	n.until(20*time.Second, "forced encapsulation", n.settled)
 	if out, _ := n.ends[1].outbound(); !out.Encap {
 		t.Error("the peer does not encapsulate")
+	}
+}
+
+// Both ends connect at once, and one obeys INITIAL_CONTACT to the letter, as strongSwan does:
+// it deletes every other SA, also the one it has just set up itself.
+func TestIKESimultaneousConnectInitialContact(t *testing.T) {
+	for seed := range int64(60) {
+		n := newIKEPair(t, seed, nil)
+		n.ends[seed%2].e.contactRecent = 0
+		n.delay = 200 * time.Millisecond
+		n.until(3*time.Second, "tunnel", n.settled)
+		for range 50 {
+			n.run(100 * time.Millisecond)
+			if !n.works() {
+				t.Fatalf("seed %d: traffic lost after %v\nA:\n%s\nB:\n%s", seed, n.now.Sub(time.Unix(1800000000, 0)), n.ends[0].log, n.ends[1].log)
+			}
+		}
 	}
 }
 

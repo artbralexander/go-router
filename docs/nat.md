@@ -156,6 +156,13 @@ ip nat inside source list 1 pool PUB
   route-map form, no allocation options on such a pool; outside hosts cannot open
   connections to a bound address (IOS allows it while the binding lasts).
 
+### Many subscribers (carrier-grade NAT)
+
+`ip nat settings mode cgn` with `ip nat settings pap ... bpa` gives each inside host one address
+of the pool and blocks of its ports, with one log line per block instead of one per
+connection; `ip nat inside source deterministic` computes both from the host's address. Limits
+per host and VRF, endpoint-independent mapping and the log are there too: [cgnat.md](cgnat.md).
+
 ### Access lists, exemptions and object groups
 
 The list may be a standard list (`access-list 1-99`, `ip access-list standard NAME`) or an
@@ -275,6 +282,112 @@ router's own inside address, so that the server's answer comes back through the 
 server therefore sees the router as the client. For a forward on an interface's address,
 a connection from the inside to any of the router's addresses other than the inside
 interface's own is hairpinned.
+
+### Ports that hosts open themselves
+
+`ip nat port-mapping` on an inside interface lets its hosts ask for port forwards with UPnP,
+NAT-PMP or PCP. It is off by default; the guide, with the policy and its limits, is
+[port-mapping.md](port-mapping.md). Static translations win over such mappings.
+
+## Translating outside hosts (`ip nat outside source`)
+
+`ip nat inside source` changes how the outside sees an inside host. `ip nat outside source`
+changes how the inside sees an outside host. It is for networks that use the same
+addresses as yours: a partner, a customer, a company you merged with.
+
+```
+interface eth1
+ ip address 10.0.0.1 255.255.255.0
+ ip nat inside
+interface eth0
+ ip address 203.0.113.2 255.255.255.0
+ ip nat outside
+!
+ip nat inside source static 10.0.0.2 198.51.100.2      ! how they see our 10.0.0.2
+ip nat outside source static 10.0.0.2 172.16.0.2       ! how we see their 10.0.0.2
+ip route 172.16.0.0 255.255.0.0 203.0.113.1
+```
+
+Our 10.0.0.2 talks to 172.16.0.2, their 10.0.0.2 to 198.51.100.2, and neither knows that the
+other has the same address ("twice NAT").
+
+| Statement | Translates |
+|---|---|
+| `ip nat outside source static GLOBAL LOCAL` | one outside host. *Outside global* is its own address, *outside local* the one the inside uses. The order is the reverse of the inside statement's, as on IOS |
+| `ip nat outside source static tcp\|udp GLOBAL GPORT LOCAL LPORT` | one service of it |
+| `ip nat outside source static network GLOBAL LOCAL MASK` (or `/24`) | a whole network, keeping the host part |
+| `ip nat outside source list ACL pool POOL` | each outside host the list permits gets an address of the pool to itself. The list sees outside global addresses |
+
+Options, in any order after the statement: `vrf NAME [match-in-vrf]` ([below](#outside-hosts-and-vrfs)),
+`add-route`, and `extendable` and `no-alias`, which IOS writes and which change nothing here.
+
+**Order of routing and translation.** As on IOS: a packet from the outside is translated
+before it is routed, one to the outside is routed first and translated last. So everything
+in the router uses the *outside local* address: the routing table, policy routing, access
+lists (on the outside interface too), zones, `show conntrack`. Only the wire and `monitor
+capture` on the outside interface have the outside global one.
+
+**The route.** Because of that order, the outside local address needs a route to the
+outside interface. `add-route` adds one, a host route to LOCAL with GLOBAL as its next hop
+(it is a static route with the name `nat-outside`; `show ip static route` lists it), and
+for a dynamic translation when it is made. The next hop is resolved in the routing table,
+so with overlapping networks, where GLOBAL is an inside address too, `add-route` would lead to the
+inside: write `ip route LOCAL... GATEWAY` there, as in the example. `show ip nat
+statistics` and the log warn when a local address is not routed to an outside interface.
+A `network` statement has no `add-route`; one `ip route` covers it.
+
+An outside local address inside the subnet of an inside interface works too: the router
+answers ARP for it there (for networks up to a /24), once it is routed to the outside.
+
+**Dynamic translations** are made when an outside host's first packet arrives. That packet
+is dropped, and the retransmission is translated (as for [pools without
+`overload`](#pools-without-overload-one-address-per-host)); a host that finds no free address
+is dropped and counted as a miss. The inside cannot open a connection to a host that has no
+translation yet. A translation is released `ip nat translation timeout` seconds after its
+last connection (24 hours by default) or by `clear ip nat translation`. A pool belongs to
+one statement. The list decides over every packet that enters the interface, also those of
+your gateway and routing neighbors: do not permit them, and avoid `permit any`.
+
+**The firewall** still decides who may open a connection. `ip nat outside` is the WAN zone,
+so an outside host reaches an inside one through a static inside translation, or through
+a `rule forward accept` that names the outside local address.
+
+**Everything is translated**, not only what goes to inside hosts: a ping from the router to
+the outside local address works, and a BGP neighbor behind a statement is configured by its
+outside local address.
+
+### Outside hosts and VRFs
+
+| Option | Outside interface | Inside hosts | `add-route` puts the route |
+|---|---|---|---|
+| none | global table | global table | in the global table |
+| `vrf NAME` | global table | in the VRF | in the VRF, next hop in the global table |
+| `vrf NAME match-in-vrf` | in the VRF | in the VRF | in the VRF |
+
+Statements whose outside interfaces are in the same table share one set of addresses: two
+statements for the same outside global (or local) address are refused there, and are
+independent between a VRF with `match-in-vrf` and the global table. With `vrf NAME` alone,
+the inside hosts normally also have an `ip nat inside source ... vrf NAME` statement, which
+brings the answers back into the VRF. With `match-in-vrf`, connection tracking has one
+table for all VRFs: two VRFs in which the same inside address speaks to the same outside
+local address *and* with the same ports disturb each other, so give them different local addresses.
+
+### How outside NAT works
+
+An eBPF program on the ingress and egress of the outside interfaces
+([nat_outside_bpf.go](../nat_outside_bpf.go)) replaces the address and corrects the
+checksums, for every packet and without state; nftables cannot translate both addresses on
+the right side of routing. ICMP errors are translated together with the packet they quote.
+Counters in the NAT table count connections per statement, as for the inside ones.
+
+- Later fragments carry no ports, so a port translation does not apply to them; address and network
+  translations do. The checksum of a TCP or UDP header quoted in an ICMP error is not
+  corrected; hosts do not check it.
+- There is no DNS translation (IOS rewrites A records): use a local zone of the
+  [DNS forwarder](dns.md) with the outside local addresses.
+- Protocols that carry addresses in their data (FTP, SIP) name the outside global address.
+- XDP access lists and hardware offload are not used where they would see the wrong
+  address ([firewall-acceleration.md](firewall-acceleration.md)); the software flowtable works.
 
 ## Inside hosts in VRFs
 
@@ -498,6 +611,9 @@ NAT timeouts, set the kernel's timeouts for **every** tracked connection:
 | `ip nat translation timeout S` | `nf_conntrack_generic_timeout` (other protocols) | 600 |
 | `ip nat translation max-entries N` | `nf_conntrack_max`, the size of the table | depends on memory |
 
+`max-entries all-host`, `host`, `all-vrf` and `vrf` limit the translations of hosts and VRFs
+instead: [cgnat.md](cgnat.md#limits).
+
 - Unset, the kernel's own values apply. The values found before the first change are kept
   in `/run/bgprouter/conntrack-sysctl.json`; `no ip nat translation ...` writes them back,
   also after a restart of the daemon.
@@ -600,10 +716,10 @@ attached to, and the connections they currently expect (`/proc/net/nf_conntrack_
 
 | Command | What it shows |
 |---|---|
-| `show ip nat translations` | Static translations, then every translated IPv4 connection in IOS's four columns: inside global, inside local, outside local and outside global (the two outside ones are the same: outside addresses are not translated) |
+| `show ip nat translations` | Static translations, then every translated IPv4 connection in IOS's four columns: inside global, inside local, outside local and outside global (the two outside ones differ for hosts of [`ip nat outside source`](#translating-outside-hosts-ip-nat-outside-source), whose dynamic translations are listed too) |
 | `show ip nat translations tcp\|udp\|icmp` | One protocol |
 | `show ip nat translations inside A.B.C.D` | The connections of one inside host (its inside local address) |
-| `show ip nat translations outside A.B.C.D` | The connections to one outside host |
+| `show ip nat translations outside A.B.C.D` | The translations and connections of one outside host, by its local or global address |
 | `show ip nat translations vrf NAME [verbose]` | The static translations and connections of one VRF's statements (`vrf default`: those of the global table) |
 | `... verbose` | Also the time left, TCP state, flags, packets, bytes, the conntrack id, and the zone and VRF of a VRF's translation |
 | `show ip nat statistics` | Active translations, inside and outside interfaces, per statement the translations made (inbound, outbound, hairpin) and the connections exempted by `deny` lines, pool use, the size of the connection table |
@@ -630,7 +746,7 @@ it) or since `clear ip nat statistics`.
 |---|---|
 | `clear ip nat translation *` | Deletes every translated IPv4 connection (not NAT64's, see [nat64.md](nat64.md)). The hosts open new connections, which are translated by the current statements |
 | `clear ip nat translation inside GLOBAL LOCAL [outside LOCAL GLOBAL]` | The connections of one inside host translated to one global address |
-| `clear ip nat translation outside LOCAL GLOBAL` | The connections to one outside host (local and global are the same) |
+| `clear ip nat translation outside LOCAL GLOBAL` | The connections to one outside host (local and global are the same without `ip nat outside source`), and its dynamic outside translation |
 | `clear ip nat translation vrf NAME` | Every translated connection of one VRF's statements |
 | `clear nat66 translation *` | Every translated IPv6 connection |
 | `clear ip nat statistics` | Resets the per-statement counters |
@@ -664,7 +780,7 @@ connections must take the new translation.
 
 ## Not supported
 
-`ip nat outside source`, pools without `overload` with `vrf` or a route-map, route-map `set` clauses and matches
+Pools without `overload` with `vrf` or a route-map, route-map `set` clauses and matches
 other than `match ip address` and `match interface` in route-map NAT,
 `vrf NAME` with an outside interface in another VRF than the global table for static
 translations, NAT66 per VRF, NPTv6 between prefixes of different lengths, and the
@@ -676,6 +792,8 @@ translation of addresses inside ICMPv6 error messages by NPTv6.
 |---|---|
 | Nothing is translated | `show ip nat statistics`: both an inside and an outside interface must be listed, and the statement's counter must grow. A statement whose list or pool does not exist, or whose interface is not `ip nat outside`, does nothing. `show firewall` shows the NAT table. |
 | A host is not translated | `show ip nat statistics`: a growing *Exempt* count means a `deny` line of the list matched. |
+| An outside host cannot be reached by its outside local address | `show ip nat statistics` warns when the address is not routed to an outside interface: add the route, or `add-route`. The log says `nat outside: translator attached` for each outside interface; `tc filter show dev IF ingress` lists `bgprouter_onat`. A dynamic translation exists only after the outside host has sent something (`show ip nat translations outside A.B.C.D`). |
+| An outside neighbor or gateway is unreachable since `ip nat outside source list` | The list permits its address, so it is translated: add a `deny` line. |
 | A host behind a pool without `overload` cannot reach anything | `show ip nat statistics`: *misses* growing means every pool address is bound to another host. Bindings are released `ip nat translation timeout` seconds after a host's last connection (24 hours by default); `clear ip nat translation *` releases idle ones at once. The log says `nat: one-to-one pool binding not installed` when nft refused a binding. |
 | A port forward does not answer from the outside | `show ip nat translations` must list it; `show conntrack destination OUTSIDE-ADDR port N` shows whether connections arrive. The server's default route must point at the router. |
 | A port forward works from outside but not from the LAN | Configure `ip nat hairpin`. |
@@ -702,6 +820,11 @@ translation into each, `show`/`clear ... vrf`), a TCP connection
 that keeps running through firewall, NAT and interface changes with the same conntrack
 entry, the show and clear commands, the timeouts and their restoration, a pool without
 `overload` (binding, exhaustion with nothing leaking, release by clear, reload), and removal.
+
+`bash lab/nat/outside.sh` checks outside NAT: two sites with the same subnet and hosts with
+the same address, in both directions with ICMP, TCP, UDP, fragments and ICMP errors; port
+and network translations, a pool (first packet, exhaustion, release), `add-route`, the same
+in VRFs with and without `match-in-vrf`, proxy ARP, show, counters, clear and removal.
 
 `bash lab/nat/vrf-return.sh` has the inside hosts and the uplink in two VRFs, with the uplink
 a veth and then a real PPPoE session: ICMP, TCP and UDP with the return route through the

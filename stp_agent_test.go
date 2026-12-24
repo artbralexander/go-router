@@ -286,28 +286,61 @@ func TestSTPAgentErrDisable(t *testing.T) {
 	h := newFakeRHost("a", 1, "eth1", "eth2")
 	r := newRSTP(stpTestConfig(t, "spanning-tree mode rstp\ninterface eth2\n switchport\n spanning-tree portfast\n spanning-tree bpduguard enable\n"), h)
 	r.tick = 10 * time.Millisecond
-	var mu sync.Mutex
-	var got []string
-	stpErrDisabled = func(p string) { mu.Lock(); got = append(got, p); mu.Unlock() }
-	defer func() { stpErrDisabled = nil }()
+	saved := errDisabled
+	defer func() { errDisabled = saved }()
+	downs := 0 // times the link was taken down
+	errDisabled = newErrDisable(func(p string, up bool) error {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		for i := range h.ports {
+			if h.ports[i].Name == p {
+				h.ports[i].Up = up
+			}
+		}
+		if !up {
+			downs++
+		}
+		return nil
+	})
+	errDisabled.onRecover(errBPDU, r.Recover)
+	downsNow := func() int { h.mu.Lock(); defer h.mu.Unlock(); return downs }
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- r.Run(ctx) }()
 	defer func() { cancel(); <-done }()
-	rstpWait(t, "edge port", func() bool { return h.state("eth2") == kForwarding })
-	h.mu.Lock()
-	c := h.conns["eth2"]
-	h.mu.Unlock()
-	c.in <- EncodeBPDU(&BPDU{Type: bpduRST, Version: 2, Flags: 0x0c, Root: makeBridgeID(4096, swMAC(9)), Bridge: makeBridgeID(4096, swMAC(9)), Port: 1, MaxAge: 20 << 8, Hello: 2 << 8, Fwd: 15 << 8})
-	rstpWait(t, "BPDU guard", func() bool { mu.Lock(); defer mu.Unlock(); return len(got) == 1 && h.state("eth2") == kDisabled })
-	time.Sleep(50 * time.Millisecond)
-	mu.Lock()
-	if !slices.Equal(got, []string{"eth2"}) {
-		t.Errorf("reported %v", got)
+	bpdu := func() {
+		h.mu.Lock()
+		c := h.conns["eth2"]
+		h.mu.Unlock()
+		c.in <- EncodeBPDU(&BPDU{Type: bpduRST, Version: 2, Flags: 0x0c, Root: makeBridgeID(4096, swMAC(9)), Bridge: makeBridgeID(4096, swMAC(9)), Port: 1, MaxAge: 20 << 8, Hello: 2 << 8, Fwd: 15 << 8})
 	}
-	mu.Unlock()
-	r.Recover("eth2")
-	rstpWait(t, "recovery", func() bool { return h.state("eth2") == kForwarding })
+	for n := 1; n <= 2; n++ { // a port that recovers and hears a BPDU goes down again
+		rstpWait(t, "edge port", func() bool { return h.state("eth2") == kForwarding })
+		bpdu()
+		rstpWait(t, "BPDU guard", func() bool {
+			return downsNow() == n && errDisabled.has("eth2", errBPDU) && h.state("eth2") == kDisabled
+		})
+		time.Sleep(50 * time.Millisecond)
+		if d := downsNow(); d != n {
+			t.Errorf("link taken down %d times, want %d", d, n)
+		}
+		if st := r.STP(); !slices.Equal(st.errDisabled(), []string{"eth2"}) {
+			t.Errorf("shown as err-disabled: %v", st.errDisabled())
+		}
+		if n == 1 {
+			if err := errDisabled.recover("eth2", true, "test", func(string, time.Time) bool { return true }); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// the guard stays on the port: a change of something else does not bring it back
+	guard := "spanning-tree mode rstp\ninterface eth2\n switchport\n spanning-tree portfast\n"
+	r.reconfigure(ctx, stpTestConfig(t, "spanning-tree priority 4096\n"+guard+" spanning-tree bpduguard enable\n"))
+	if !errDisabled.has("eth2", errBPDU) {
+		t.Error("released although BPDU guard is still configured")
+	}
+	r.reconfigure(ctx, stpTestConfig(t, guard))
+	rstpWait(t, "forwarding without the guard", func() bool { return h.state("eth2") == kForwarding && !errDisabled.has("eth2", errBPDU) })
 }
 
 // port settings of mode rstp follow the configuration without a restart of the tree

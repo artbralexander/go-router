@@ -12,25 +12,7 @@ set -u
 M=$(cd "$(dirname "$0")" && pwd)
 [ $# -gt 0 ] || set -- $(cat $M/sections 2>/dev/null)
 [ $# -gt 0 ] || set -- basic suites mtu nat rekey failures change cert vrf stop
-pass=0 fail=0
-ok() { pass=$((pass + 1)); echo "  PASS $1"; }
-bad() { fail=$((fail + 1)); echo "  FAIL $1"; [ -n "${2:-}" ] && echo "$2" | sed 's/^/       /'; }
-check() { n=$1; shift; if o=$("$@" 2>&1); then ok "$n"; else bad "$n" "$(echo "$o" | tail -5)"; fi; }
-wait_for() {
-  t=$1 n=$2; shift 2; end=$(($(date +%s) + t))
-  while ! "$@" >/dev/null 2>&1; do
-    if [ $(date +%s) -ge $end ]; then bad "$n (not within $t s)"; diag; return 1; fi
-    sleep 0.2
-  done
-  ok "$n"
-}
-ns() { n_=$1; shift; ip netns exec $n_ "$@"; }
-pinging() { # OPTIONS DESTINATION: pings from host1 in the background until quiet
-  ip netns exec host1 ping "$@" >/tmp/bg.out 2>&1 & }
-quiet() { pkill ping; sleep 0.2; }
-cli() { r_=$1; shift; ip netns exec $r_ bgprouter cli -a /run/bgprouter-$r_/api.sock "$@"; }
-conf() { # ROUTER: configuration lines on stdin
-  { echo "configure terminal"; cat; echo "end"; } | cli $1; }
+. $M/lib.sh
 diag() { cli r1 -c "show crypto session" 2>&1 | sed 's/^/       /'; grep -E 'proto=(ikev2|ipsec)' /tmp/r1.log | tail -4 | cut -c1-300 | sed 's/^/       /'; tail -4 /tmp/charon.log | sed 's/^/       /'; }
 ping1() { ns host1 ping -c1 -W1 ${2:-} $1; }   # through r1
 spis() { cli r1 -c "show crypto ipsec sa" | grep -o 'inbound spi.*'; }
@@ -121,15 +103,6 @@ firewall
 !
 end
 X
-}
-start() { # ROUTER
-  ip netns exec $1 bgprouter -config /etc/lab-$1/$1.cfg >>/tmp/$1.log 2>&1 </dev/null &
-  echo $! >/tmp/$1.pid
-  for i in $(seq 100); do cli $1 -c "show version" >/dev/null 2>&1 && return; sleep 0.1; done
-  bad "$1 starts" "$(tail -5 /tmp/$1.log)"
-}
-stop() { # ROUTER [SIGNAL]
-  p=$(cat /tmp/$1.pid); kill ${2:--TERM} $p; for i in $(seq 200); do kill -0 $p 2>/dev/null || return; sleep 0.1; done; bad "$1 stops"
 }
 halt() { # stop r1 for good, if it runs
   if [ -f /tmp/r1.pid ] && kill -0 $(cat /tmp/r1.pid) 2>/dev/null; then touch /run/bgprouter-r1/api.sock.full-stop; stop r1; fi
@@ -344,7 +317,13 @@ dropped for want of an SA: r1 $a1, strongSwan $a2"; fi
   a=$(spis)
   loss 40 "strongSwan rekeys ESP every 5 s and IKE every 9 s under traffic"
   [ "$a" != "$(spis)" ] && ok "the SPIs changed" || bad "the SPIs changed"
-  [ $(ip -n r1 xfrm state | grep -c '^src') -le 6 ] && ok "no SAs pile up" || bad "no SAs pile up" "$(ip -n r1 xfrm state | grep ^src)"
+  # strongSwan's times are random, down to a rekeying every second. What may be there is the
+  # current pair and what was replaced lately: inbound SAs stay 5 s, outbound ones 1 s.
+  states=$(ip -n r1 xfrm state); t=$(date +%s)
+  late() { awk -v t="$(date -u -d @$((t - $1)) +%FT%T)" '/msg="ipsec sa up"/ { sub(/^time=/, "", $1); n += $1 >= t } END { print n + 1 }' /tmp/r1.log; }
+  ins=$(echo "$states" | grep -c '^src 198.51.100.1 ') outs=$(echo "$states" | grep -c '^src 192.0.2.1 ')
+  [ $ins -le $(late 6) ] && [ $outs -le $(late 2) ] && ok "no SAs pile up ($ins in, $outs out)" || bad "no SAs pile up" "$ins in, $outs out, may be $(late 6) and $(late 2)
+$(echo "$states" | grep -A1 ^src; swanctl --list-sas; grep -E 'sa (up|deleted)|rekey|ike sa' /tmp/r1.log | tail -60)"
   SSX="rekey_time = 0" SSC="rekey_time = 0"; ESPP=aes256gcm16-ecp384
   r1cfg 4 | sed 's/^ dpd.*/&\n lifetime 120/; s/^ set ikev2-profile SS/&\n set pfs group20\n set security-association lifetime seconds 120/' | fresh
   wait_for 10 "tunnel up" up

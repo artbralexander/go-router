@@ -117,6 +117,7 @@ ip -n h1 link set eth0 address 02:00:00:00:01:03
 ip -n h1 link set eth0 up
 ip neigh flush dev vlan10
 wait_for 10 "a new address is learned after the link returns" pingr h1
+cli_addr() { bgprouter cli -c "show port-security address"; }; cli_addr | sed "s/^/    /" # which addresses hold the places
 
 echo "== together with the LAN guard on the same port =="
 # the guard (docs/lan-guard.md) sees a frame first, port security what it lets through

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"os"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -41,10 +43,53 @@ func applyL2(cfg *Config) error {
 	defer l2Mu.Unlock()
 	stpBeforeL2(cfg)
 	defer stpAfterL2(cfg)
+	defer keepBridgeMACs(sysfsBridges{}, execRunner) // before spanning tree reads them
 	return applyL2With(cfg, execRunner)
 }
 
+// bridgeInfo reads the kernel's bridges for keepBridgeMACs.
+type bridgeInfo interface {
+	names() []string              // of all interfaces
+	attr(dev, file string) string // /sys/class/net/DEV/FILE
+	ports(dev string) int
+}
+
+type sysfsBridges struct{}
+
+func (sysfsBridges) names() []string { return slices.Sorted(maps.Keys(linkIndexes())) }
+func (sysfsBridges) attr(dev, file string) string {
+	return readTrim("/sys/class/net/" + dev + "/" + file)
+}
+func (sysfsBridges) ports(dev string) int {
+	l, _ := os.ReadDir("/sys/class/net/" + dev + "/brif")
+	return len(l)
+}
+
+const netAddrSet = "3" // addr_assign_type of an address that somebody set
+
+// keepBridgeMACs fixes the MAC address of the switch and of the bridge groups. A bridge has
+// the lowest one of its ports, and another one when a port comes or goes; with it change the
+// VLAN interfaces, which are the hosts' gateways, and the bridge's ID in the spanning tree.
+// The address it has with its first ports is set as its own, which lasts until the bridge is
+// made again. That of a bridge without ports is random and not worth keeping.
+func keepBridgeMACs(b bridgeInfo, run l2Runner) {
+	for _, dev := range b.names() {
+		if dev != switchBridge && !bgIfRE.MatchString(dev) || b.attr(dev, "ifalias") != l2Alias ||
+			b.attr(dev, "addr_assign_type") == netAddrSet || b.ports(dev) == 0 {
+			continue
+		}
+		mac := b.attr(dev, "address")
+		if out, err := run("ip", "link", "set", "dev", dev, "address", mac); err != nil {
+			slog.Warn("the bridge's MAC address may change with its ports", "proto", "l2", "bridge", dev, "err", strings.TrimSpace(string(out)))
+			continue
+		}
+		slog.Info("bridge keeps its MAC address", "proto", "l2", "bridge", dev, "mac", mac)
+	}
+}
+
 func applyL2With(cfg *Config, run l2Runner) error {
+	dot1xL2.Lock() // port access control changes VLANs, errdisable.go links
+	defer dot1xL2.Unlock()
 	st, err := readL2State(run)
 	if err != nil {
 		if cfg.L2 == nil && !slices.ContainsFunc(cfg.Interfaces, func(ic InterfaceConf) bool {
@@ -55,13 +100,27 @@ func applyL2With(cfg *Config, run l2Runner) error {
 		}
 		return err // subinterfaces to create
 	}
-	st.Held = mhHeld(cfg)
-	st.UserSTPRefused = stpUserRefused()
-	cmds, err := planL2(cfg, st)
+	cmds, err := planL2Held(cfg, st, sysfsIfindex)
 	if err != nil {
 		return err
 	}
 	return runL2(cmds, run)
+}
+
+// planL2Held is planL2 with what is decided while the router runs: the VLANs of authorized
+// hosts, the private VLAN ports that are guarded, and the ports that must stay down. The
+// caller holds dot1xL2 until the commands have run.
+func planL2Held(cfg *Config, st l2State, index func(string) int) ([]l2Cmd, error) {
+	cfg = dot1xOverlay(cfg)
+	st.Held, st.Fenced = dot1xHeld(cfg, index, mhHeld(cfg)), pvlanFence.get()
+	for p := range errDisabled.held() { // errdisable.go
+		if st.Held == nil {
+			st.Held = map[string]bool{}
+		}
+		st.Held[p] = true
+	}
+	st.UserSTPRefused = stpUserRefused()
+	return planL2(cfg, st)
 }
 
 // runL2 runs every command; failures are collected so one bad port does not stop the rest.

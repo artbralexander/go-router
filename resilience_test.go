@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"math/rand"
 	"sync/atomic"
 	"testing"
@@ -130,15 +132,49 @@ func TestRecoverInput(t *testing.T) {
 // parser goes in here, and a valid message for it in wireSeeds (wire_fuzz_test.go).
 func wireParsers() map[string]func([]byte) {
 	return map[string]func([]byte){
-		"hsrp": func(b []byte) { decodeHSRP(b, false); decodeHSRP(b, true) },
+		"netconf frames": func(b []byte) {
+			for _, chunked := range []bool{false, true} {
+				f := &ncFrames{r: bufio.NewReader(bytes.NewReader(b)), w: io.Discard, chunked: chunked}
+				for range 100 {
+					if _, err := f.read(4096); err != nil {
+						break
+					}
+				}
+			}
+		},
+		"netconf hello": func(b []byte) { parseNCHello(string(b)) },
+		"netconf rpc": func(b []byte) {
+			rpc, err := parseNCRPC(string(b), yangSchemaOf())
+			if err != nil {
+				ncErrors(err)
+				return
+			}
+			tree := &yData{N: yangSchemaOf().root}
+			_ = (&ncEditor{ops: rpc.ops}).apply(tree, rpc.config, "merge")
+			if f := rpc.params.kid("filter"); f != nil {
+				ncFilter(f.Kids, tree, yangSchemaOf().mods)
+			}
+		},
+		"l2tp":                 l2tpParse,                          // l2tp_msg_test.go
+		"port mapping nat-pmp": pmFuzz, "port mapping pcp": pmFuzz, // portmap_test.go
+		"port mapping soap": func(b []byte) { _, _, _ = parseSOAP(b) },
+		"port mapping ssdp": func(b []byte) { parseSSDP(b) },
+		"port mapping gena": func(b []byte) { parseCallback(string(b), ip("10.0.0.5")) },
+		"hsrp":              func(b []byte) { decodeHSRP(b, false); decodeHSRP(b, true) },
 		"hsrp packet": func(b []byte) {
 			hsrpPayload(b, true, false)
 			hsrpPayload(b, true, true)
 			arpAnswer(b, nil, nil)
 			ndAnswer(b, nil, nil)
 		},
-		"vrrp2": func(b []byte) { decodeVRRP4v2(b, 7) },
-		"bfd":   func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
+		"vrrp2":       func(b []byte) { decodeVRRP4v2(b, 7) },
+		"pref64":      func(b []byte) { parsePREF64Options(b) }, // 464XLAT, DS-Lite
+		"aftr name":   func(b []byte) { parseAFTRName(b) },
+		"map-e rules": func(b []byte) { parseS46Domains(o6S46ContMAPE, b) }, // MAP, 6rd
+		"map-t rules": func(b []byte) { parseS46Domains(o6S46ContMAPT, b) },
+		"6rd option":  func(b []byte) { parse6RDOption(b) },
+		"clat packet": func(b []byte) { testCLAT(clatOwn, "", 1500).run(b) },
+		"bfd":         func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
 		"rtr": func(b []byte) { // rpki_rtr.go
 			if p, err := readRTR(bytes.NewReader(b)); err == nil {
 				s := rtrState{aspa: aspaTable{100: {5}}}
@@ -147,15 +183,20 @@ func wireParsers() map[string]func([]byte) {
 				parseRTRError(p)
 			}
 		},
-		"bgp update":         func(b []byte) { decodeUpdateAP(b, true, nil) },
-		"kernel route event": func(b []byte) { parseKernelEvent(rtmDelRoute, b) },
-		"kernel link event":  func(b []byte) { parseKernelEvent(rtmNewLink, b) },
-		"bgp update addpath": func(b []byte) { decodeUpdateAP(b, false, func(afiSafi) bool { return true }) },
-		"dhcp":               func(b []byte) { parseDHCP(b) }, "lan guard frame": func(b []byte) { parseGuardFrame(b) }, "lan guard bindings": func(b []byte) { decodeGuardBindings(b, time.Now()) },
+		"bgp link state":       lsFuzzShow, // bgp_ls_test.go
+		"link state databases": lsFuzzDBs,
+		"bgp orf":              func(b []byte) { decodeORF(b, true); decodeORF(b, false); decodeORFCap(b) },
+		"bgp aigp":             func(b []byte) { decodeAIGP(b) },
+		"bgp update":           func(b []byte) { decodeUpdateAP(b, true, nil) },
+		"kernel route event":   func(b []byte) { parseKernelEvent(rtmDelRoute, b) },
+		"kernel link event":    func(b []byte) { parseKernelEvent(rtmNewLink, b) },
+		"bgp update addpath":   func(b []byte) { decodeUpdateAP(b, false, func(afiSafi) bool { return true }) },
+		"dhcp":                 func(b []byte) { parseDHCP(b) }, "lan guard frame": func(b []byte) { parseGuardFrame(b) }, "lan guard bindings": func(b []byte) { decodeGuardBindings(b, time.Now()) },
 		"dns question": func(b []byte) { parseQuestion(b) },
 		"dns message":  func(b []byte) { parseDNSMsg(b) }, "dns records": func(b []byte) { lastRecord(b) }, "igmp": func(b []byte) { parseIGMP(b) },
-		"isis hello": func(b []byte) { parseHelloTLVs(b) }, "isis lsp": func(b []byte) { parseLSPOpt(b, false) },
+		"isis hello": func(b []byte) { parseHelloTLVs(b) }, "isis lsp": isisFuzzLSP, "isis restart": func(b []byte) { parseRestart(b) }, // isis_opts_test.go
 		"evpn arp": func(b []byte) { parseARP(b) }, "ldp": func(b []byte) { ldpParsePDU(b) }, "lldp": func(b []byte) { ParseLLDPDU(b) },
+		"cdp": func(b []byte) { ParseCDP(b); ParseCDP(snapResum(b)) }, "udld": func(b []byte) { ParseUDLD(b); ParseUDLD(snapResum(b)) }, "snap frame": func(b []byte) { parseSNAP(b) },
 		"mdns": func(b []byte) { parseMDNS(b) }, "ospf": func(b []byte) { parseOSPF(b) },
 		"ospf grace lsa": func(b []byte) { parseGrace(b) }, "igp kernel route": func(b []byte) { parseIGPRoute(b, 188, afINET) }, // igp_gr.go
 		"ospf hello": func(b []byte) { decodeHello(b) }, "ospf lsa": func(b []byte) { parseLSA(b) },
@@ -186,10 +227,20 @@ func wireParsers() map[string]func([]byte) {
 		"dhcp6 relay forward": func(b []byte) { parseDH6RelayChain(b, dh6RelayForw) },
 		"dhcp6 relay reply":   func(b []byte) { parseDH6RelayChain(append([]byte{dh6RelayRepl}, b...), dh6RelayRepl) },
 		"tunnel encap":        func(b []byte) { decodeTunnelEncap(b) }, "wg cert": func(b []byte) { parseCert(b) },
-		"wg endpoint":          func(b []byte) { parseWGEndpoint(b) },
-		"conntrack":            func(b []byte) { parseCTEntry(b) },
-		"snmp":                 func(b []byte) { decodeSNMP(b) },  // monitoring
-		"radius":               func(b []byte) { parseRadius(b) }, // AAA area
+		"wg endpoint": func(b []byte) { parseWGEndpoint(b) },
+		"conntrack":   func(b []byte) { parseCTEntry(b) },
+		"snmp":        func(b []byte) { decodeSNMP(b) },  // monitoring
+		"radius":      func(b []byte) { parseRadius(b) }, // AAA area
+		"eapol":       func(b []byte) { parseEAPOL(b) },
+		"mka":         func(b []byte) { parseMKPDU(b) },
+		"radius grant": func(b []byte) {
+			if p, err := parseRadius(b); err == nil {
+				dot1xReadAnswer(p)
+				if g, err := dot1xParseGrant(p); err == nil {
+					_, _ = dot1xACLProgs(&Config{}, g)
+				}
+			}
+		},
 		"tacacs+ authen reply": func(b []byte) { parseTacAuthenReply(b) }, "tacacs+ author": func(b []byte) { parseTacAuthorResponse(b) },
 		"tacacs+ acct reply": func(b []byte) { parseTacAcctReply(b) }, "tacacs+ request": func(b []byte) { parseTacRequest(b, true) },
 		"tacacs+ start": func(b []byte) { parseTacAuthenStart(b) }, "tacacs+ continue": func(b []byte) { parseTacAuthenContinue(b) },
@@ -217,11 +268,23 @@ func wireParsers() map[string]func([]byte) {
 			}
 		},
 		"ikev2 delete": func(b []byte) { parseIKEDelete(b) }, "ikev2 notify": func(b []byte) { parseIKENotify(b) },
+		"eap":             func(b []byte) { parseEAP(b) },
+		"xfrm acquire":    func(b []byte) { parseXfrmAcquire(b) },
+		"ikev2 cfg":       func(b []byte) { parseIKECfg(b) },
+		"radius mppe key": func(b []byte) { radiusMPPEKey(b, [16]byte{1}, []byte("secret")) },
+		"eap mschapv2": func(b []byte) { // the answer of a client to the challenge
+			m := newEAPLocal("vpn", func(string) (string, bool) { return "password", true })
+			_, _ = m.step(context.Background(), eapPacket{Code: eapResponse, Type: eapIdentity, Data: []byte("user")}, nil)
+			_, _ = m.step(context.Background(), eapPacket{Code: eapResponse, ID: 1, Type: eapMSCHAPv2, Data: b}, nil)
+		},
 		"kernel ipsec sa": func(b []byte) { parseXfrmSA(b) }, "kernel ipsec policy": func(b []byte) { parseXfrmPolicy(b) },
+		"kernel gre policy": func(b []byte) { ownGREPolicy(b) }, "ocsp answer": wireOCSP, "crl": wireCRL, "nhrp nat extension": func(b []byte) { decodeCIEs(b) },
 		"kernel ipsec route":  func(b []byte) { ipsecRouteVia(b) },
 		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
 		"acme answer":         acmeAnswers, // PKI
 		"acme chain":          func(b []byte) { _, _ = acmeParseChain(b) },
+		"nft set elements":    func(b []byte) { parseNftKeys(b) },
+		"cgnat state":         func(b []byte) { _, _ = decodeCGNState(b) },
 		"address list":        addrListParseAny, // lists from URLs
 		"dns blocklist":       blockParseAny,
 		"upgrade package": func(b []byte) { // upgrade_sign.go: the manifest, and the checks on it

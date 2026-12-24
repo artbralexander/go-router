@@ -191,6 +191,7 @@ type staticLinks struct {
 	tracker func() *Tracker
 	bfd     func() *BFD
 	ribOf   func(vrf string) *MainRIB
+	extra   func() []StaticRoute // routes of other components, treated like lines (nat_outside.go)
 
 	trackSubs map[int]func()
 	bfdUp     map[staticBFDKey]bool
@@ -310,14 +311,23 @@ func (s *staticLinks) sync() {
 	s.syncLocked()
 }
 
+// all is the configured lines and those of other components. s.mu is held.
+func (s *staticLinks) all() []StaticRoute {
+	if s.extra == nil {
+		return s.routes
+	}
+	return slices.Concat(s.routes, s.extra())
+}
+
 func (s *staticLinks) syncLocked() {
-	if slices.ContainsFunc(s.routes, func(sr StaticRoute) bool { return sr.NextHopVRF != "" }) {
+	routes := s.all()
+	if slices.ContainsFunc(routes, func(sr StaticRoute) bool { return sr.NextHopVRF != "" }) {
 		crossTable.Lock()
 		defer crossTable.Unlock()
 	}
 	byPrefix := map[netip.Prefix][]StaticRoute{}
 	var order []netip.Prefix
-	for _, sr := range s.routes {
+	for _, sr := range routes {
 		p := netip.MustParsePrefix(sr.Prefix).Masked()
 		if byPrefix[p] == nil {
 			order = append(order, p)
@@ -504,7 +514,7 @@ func (s *staticLinks) status() []lineView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []lineView
-	for _, sr := range s.routes {
+	for _, sr := range s.all() {
 		p := netip.MustParsePrefix(sr.Prefix).Masked()
 		for _, v := range s.lines[p] {
 			if v.Line == sr {
@@ -522,7 +532,7 @@ func (s *staticLinks) status() []lineView {
 func (s *staticLinks) watchTables(subs map[*MainRIB]func()) {
 	want := map[*MainRIB]bool{}
 	s.mu.Lock()
-	for _, sr := range s.routes {
+	for _, sr := range s.all() {
 		if sr.NextHopVRF != "" && sr.Interface == "" && s.ribOf != nil {
 			if m := s.ribOf(sr.NextHopVRF); m != nil {
 				want[m] = true
@@ -587,6 +597,9 @@ func (s *staticLinks) follow(ctx context.Context) (stop func()) {
 		cancel()
 		<-done
 		s.mrib.Unsubscribe(ribChanged)
+		s.mu.Lock()
+		s.extra = nil
+		s.mu.Unlock()
 		s.set(nil)
 	}
 }

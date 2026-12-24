@@ -486,7 +486,13 @@ ip pim vrf red rp-address 10.12.0.1 239.2.0.0/16"
 s_groups() {
 	section "static and joined groups, limits, accept-register, ip mroute: r1 frr, r2 (RP) and r3 go"
 	# access lists load a firewall ruleset; this image has no nft, and nothing here is filtered
-	command -v nft >/dev/null || { printf '#!/bin/sh\n[ "$1" = -f ] && cat >/dev/null\nexit 0\n' >/usr/bin/nft; chmod +x /usr/bin/nft; }
+	command -v nft >/dev/null || { cat >/usr/bin/nft <<-'EOF'; chmod +x /usr/bin/nft; }
+		#!/bin/sh
+		case " $* " in
+		*" list "*) echo "Error: No such file or directory" >&2; exit 1 ;;
+		*" -f "*) cat >/dev/null ;;
+		esac
+	EOF
 	triangle
 	ip -n hs addr add 10.1.0.66/24 dev eth0
 	extra[r1]=" rp 10.255.0.2"

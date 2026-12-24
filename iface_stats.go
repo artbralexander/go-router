@@ -258,9 +258,9 @@ func (s *ifStatsStore) decorate(views []ifaceView) {
 }
 
 // runIfStats samples the counters and follows the kernel's link notifications.
-// onDown, when set, hears of an interface that went down or away (BGP
-// fast-external-fallover, bgp_fallover.go).
-func runIfStats(ctx context.Context, views func() ([]ifaceView, error), onDown func(index int)) {
+// onLink, when set, hears whether the interface of each notification is up (backup paths
+// and BGP fast-external-fallover, bgp_fallover.go).
+func runIfStats(ctx context.Context, views func() ([]ifaceView, error), onLink func(index int, up bool)) {
 	events := make(chan linkEvent, 64)
 	go func() {
 		if err := readLinkEvents(ctx, events); err != nil && ctx.Err() == nil {
@@ -280,8 +280,8 @@ func runIfStats(ctx context.Context, views func() ([]ifaceView, error), onDown f
 		case <-ctx.Done():
 			return
 		case ev := <-events:
-			if onDown != nil && (ev.gone || !ev.admin || !ev.up) {
-				onDown(ev.index)
+			if onLink != nil {
+				onLink(ev.index, !ev.gone && ev.admin && ev.up)
 			}
 			if ev.gone {
 				ifStats.forget(ev.name)

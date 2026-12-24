@@ -50,8 +50,6 @@ type RSTP struct {
 	tick time.Duration
 	vs   *vlanStates // modes with a tree per VLAN or instance
 
-	errdis []string // ports BPDU guard holds down, as last seen by Run
-
 	syncMu sync.Mutex // one pass over the ports, or change of the settings, at a time
 
 	mu    sync.Mutex
@@ -172,6 +170,21 @@ func (r *RSTP) Run(ctx context.Context) error {
 		}
 	}()
 	r.sync(ctx, br)
+	// Looking at the ports waits for the kernel's network lock, which one interface that is
+	// coming up can hold for seconds. The hellos on the other ports must not wait with it:
+	// the neighbors would take this bridge for dead.
+	look := make(chan struct{}, 1)
+	var looker sync.WaitGroup
+	looker.Add(1)
+	go func() {
+		defer looker.Done()
+		for range look {
+			r.sync(ctx, br)
+			r.noteErrDisabled()
+		}
+	}()
+	defer looker.Wait() // before the ports are closed
+	defer close(look)
 	t := time.NewTicker(r.tick)
 	defer t.Stop()
 	for {
@@ -179,9 +192,11 @@ func (r *RSTP) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
-			r.sync(ctx, br)
+			select {
+			case look <- struct{}{}:
+			default: // still busy with the last look
+			}
 			br.Tick()
-			r.noteErrDisabled()
 		}
 	}
 }
@@ -326,6 +341,9 @@ func (r *RSTP) Status() *rstpStatus {
 		return nil
 	}
 	st := br.Status()
+	for i := range st.Ports {
+		st.Ports[i].ErrDisabled = st.Ports[i].ErrDisabled || errDisabled.has(st.Ports[i].Name, errBPDU)
+	}
 	return &st
 }
 

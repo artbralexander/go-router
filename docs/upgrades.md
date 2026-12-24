@@ -415,6 +415,10 @@ replaces the primary only, as on IOS. Before, the first secondary was lost as we
 configurations list the primary first and load as before. In a hand-written file whose
 `secondary` lines come before the primary, the first secondary is no longer dropped.
 
+Removing the primary address alone no longer turns the first secondary into the primary in
+the configuration: it stays `secondary`, and typing a primary again keeps it. A saved
+configuration with only `secondary` lines loads with the same addresses in the same order.
+
 ### Services in several VRFs
 
 `ip ssh server vrf`, `ip http vrf` and `snmp-server vrf` can now be repeated, with `default`
@@ -584,6 +588,15 @@ off until configured. Differences for a router that uses neither:
 - `POST /api/config`, `/replace` and `/rollback` answer more fields (`changed`, `diff`, `saved`).
 - `copy FILE running-config` no longer complains about `exit-address-family` and the like.
 
+`GET` is the only method of `/api/system` now (and `HEAD`); it only ever returned data, but answered
+any method. A script that used `POST` gets 405.
+
+### Web users without a web server
+
+`username NAME secret PASSWORD` is accepted without `ip http server`, and the users stay when
+the server is removed (JSON: `users`). Older configurations load as before. A configuration saved
+with users and no server does not load in an older release: remove the users before going back.
+
 ### OSPFv3 and address families
 
 **Changed after 0.3.0.** `ipv6 router ospf` and `ipv6 ospf` load, run and save as before.
@@ -594,6 +607,13 @@ belongs to another address family by now: it keeps running IPv6.
 
 An instance ID from JSON (`ospf6.instance_id`) was lost when the configuration was saved
 as IOS text. It is now `ipv6 ospf 1 area A instance N`, per interface.
+
+### OSPFv3 options
+
+**Changed after 0.3.0.** Everything under [OSPFv3 options](configuration.md#ospfv3-options), and
+OSPFv2's `default-metric`, `distribute-list` and `log-adjacency-changes`, is new and off without its line: an existing configuration
+keeps its LSAs, routes and log lines. New is only that a change of an OSPFv3 area's options
+(ranges, `no-summary`, `default-cost`) is applied in place instead of restarting the instance.
 
 ### OSPF in VRFs: PE-CE options
 
@@ -633,6 +653,56 @@ that one was withdrawn no default was left until the next redial.
   as documented; before, the kernel only had one there with `ppp default-route`.
 - Changing the route targets of a VRF without `rd` or `vni` no longer restarts the VRF, and a
   VRF that is rebuilt redials only the PPPoE sessions that use it, not all of them.
+
+### Err-disabled ports
+
+A port that port security shut down now also comes back with `shutdown` followed by
+`no shutdown`, and with `errdisable recovery cause psecure-violation`; before, only
+`clear port-security` did that. `show interfaces status err-disabled` lists such ports with
+those of storm control and UDLD. The configuration of port security is the same.
+
+BPDU guard now takes the link of the port down, as on IOS; before, the port only stopped
+forwarding and came back when the cable was pulled. The ways back are the same, with
+`errdisable recovery cause bpduguard`.
+
+### Link-local address of an interface with a mac-address
+
+The IPv6 link-local address of an interface with `mac-address` is now the one of that MAC
+address, as on IOS, from the start. Before, the interface had the address of the original
+MAC after a boot, the new one after its link went down and up, and both after a change of
+VRF. Hosts that use the router through router advertisements follow by themselves. **A
+neighbor that has the old link-local address in its configuration** (a BGP neighbor, a
+static route) must be changed. `show ipv6 interface IF` shows the address.
+
+### MAC address of the switch and the bridge groups
+
+`sw0`, `bgN` and the VLAN interfaces have the same MAC address after the upgrade as before.
+It no longer changes when a port is added or removed while the router runs
+([layer2.md](layer2.md#mac-address-of-the-switch)).
+
+### Commands on VPP ports with a name of their own
+
+`configure terminal` took a port of `dataplane vpp` that is not named like a physical one
+(`port wan ...`) for a virtual interface, and refused `switchport`, `lldp` and other
+commands of real ports there. It accepts them now, as it did on a port named `eth1`.
+
+### LLDP settings of a port
+
+`no lldp transmit` and `no lldp receive`, the hostname and descriptions now take effect while
+LLDP runs, without a restart of the router.
+
+### Extended communities and link bandwidth
+
+- Extended communities marked non-transitive are no longer sent to other ASes when they were
+  learned from a neighbor (RFC 4360, as FRR does). A route-map on the outbound side can still set one.
+- The link bandwidth community of a router with a 4-byte AS number now carries AS 23456; before,
+  the number was cut to its lower 16 bits, which named another AS.
+- A weighted next hop that is reached through several gateways splits its share among them;
+  before, each gateway got the whole weight and the next hop too much traffic.
+- When a neighbor that sends several paths per prefix (ADD-PATH) goes down, all its paths are
+  removed. Before, one per prefix was, and the others could stay in use.
+
+No configuration changes its meaning, and no session negotiates anything new.
 
 ### Secrets that contain an interface name
 
@@ -702,3 +772,20 @@ its groups.
   of a route now have their IOS meaning (`P` instead of `N`, `R` only for the shared tree).
 - `ip pim` on an interface of a VRF still runs in the default instance until
   `ip multicast-routing vrf NAME` is there.
+
+### OSPFv2: border routers without a neighbor in the backbone
+
+**Changed after 0.3.0.** Nothing is translated, and it matters only for a router in several areas:
+
+- A border router without a full neighbor in the backbone uses the summaries of its other areas
+  (RFC 3509), where it had no route to other areas before. With `ospf abr-type standard` it looks at the backbone only, as before.
+- Which path an external route takes has not changed: the rules of before are `compatible rfc1583`, which is
+  the default. FRR has the RFC 2328 rules by default: next to it in several areas, use
+  `no compatible rfc1583` here or `ospf rfc1583compatibility` there.
+
+### IS-IS: graceful restart helper
+
+**Changed after 0.3.0.** Nothing is translated, and everything new is off, with one exception: the
+router now helps a neighbor that restarts gracefully (RFC 8706), as IOS does. It keeps the
+adjacency of a neighbor whose hellos ask for it, for the neighbor's hold time. `nsf ietf helper
+disable` under `router isis` turns that off.

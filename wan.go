@@ -61,8 +61,8 @@ func (w *WANConfig) validate() error {
 		if err := w.validateDHCPClient(); err != nil {
 			return err
 		}
-		if !w.DHCPv6PD || w.Address != "" || w.Gateway != "" || w.Hostname != "" {
-			return fmt.Errorf("mode none requires dhcpv6_pd and takes no address, gateway or hostname")
+		if !w.DHCPv6PD && (w.AcceptRA == nil || !*w.AcceptRA) || w.Address != "" || w.Gateway != "" || w.Hostname != "" {
+			return fmt.Errorf("mode none requires dhcpv6_pd or accept_ra and takes no address, gateway or hostname")
 		}
 	case "pppoe":
 		if w.pppParent == "" || !w.DHCPv6PD || w.Address != "" || w.Gateway != "" || w.Hostname != "" {
@@ -165,6 +165,16 @@ type WAN struct {
 	// client, and learns of lease changes at once
 	noDefault atomic.Bool
 	onLease   func()
+
+	// tunnels that need DHCPv6 options (v6access.go): which, where the replies go, and
+	// a request to ask again now
+	codes6   func() []uint16
+	onReply6 func(*dh6Msg)
+	renewNow chan struct{}
+	// the same for DHCPv4; onLease4 gets nil when the lease is gone
+	codes4    func() []uint16
+	onLease4  func(map[byte][]byte)
+	renewNow4 chan struct{}
 }
 
 func (r *Router) newRouterWAN(c *Config) *WAN {
@@ -311,9 +321,11 @@ type dhcpClient struct {
 	mac       net.HardwareAddr
 	hostname  string
 	now       func() time.Time
-	clientID  []byte // option 61
-	vendor    string // option 60
-	classless bool   // ask for and accept option 121
+	clientID  []byte          // option 61
+	vendor    string          // option 60
+	classless bool            // ask for and accept option 121
+	codes     func() []uint16 // more options to ask for
+	onAck     func(map[byte][]byte)
 }
 
 func randXID() uint32 {
@@ -339,6 +351,11 @@ func (c *dhcpClient) request(typ uint8, xid uint32) *dhcpPacket {
 	params := []byte{optSubnetMask, optRouter, optDNS, optDomain, optLeaseTime, optT1, optT2}
 	if c.classless {
 		params = append([]byte{optClassless}, params...)
+	}
+	if c.codes != nil {
+		for _, x := range c.codes() {
+			params = append(params, byte(x))
+		}
 	}
 	p.setOpt(optParamList, params)
 	return p
@@ -412,6 +429,9 @@ func (c *dhcpClient) leaseFrom(ack *dhcpPacket) (*dhcpcLease, error) {
 		l.T2 = time.Duration(binary.BigEndian.Uint32(v)) * time.Second
 	}
 	l.T1, l.T2 = sanitizeT1T2(l.Lease, l.T1, l.T2)
+	if c.onAck != nil {
+		c.onAck(ack.Options)
+	}
 	return l, nil
 }
 
@@ -473,7 +493,7 @@ func (w *WAN) runDHCP4(ctx context.Context) error {
 		host, _ = os.Hostname()
 	}
 	c := &dhcpClient{conn: conn, mac: mac, hostname: host, now: w.now, vendor: w.cfg.VendorClass, classless: w.cfg.Classless,
-		clientID: w.cfg.clientIDBytes(mac, w.mac)}
+		clientID: w.cfg.clientIDBytes(mac, w.mac), codes: w.codes4, onAck: w.onLease4}
 	backoff := 4 * time.Second
 	prev := w.previousAddr() // INIT-REBOOT after a restart: ask for the address we had
 	defer func() {
@@ -545,7 +565,16 @@ func (w *WAN) maintain(ctx context.Context, c *dhcpClient, l *dhcpcLease) {
 				return
 			}
 		}
-		if !sleepCtx(ctx, min(wait, exp.Sub(now))) {
+		timer := time.NewTimer(min(wait, exp.Sub(now)))
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		case <-w.renewNow4: // before its time
+			x := *l
+			x.T1 = 0
+			l = &x
+		}
+		if timer.Stop(); ctx.Err() != nil {
 			return
 		}
 	}
@@ -618,6 +647,9 @@ func (w *WAN) bind(l *dhcpcLease) {
 }
 
 func (w *WAN) unbind(l *dhcpcLease) {
+	if w.onLease4 != nil {
+		w.onLease4(nil)
+	}
 	_ = w.delAddr(w.cfg.Interface, l.IP)
 	w.mu.Lock()
 	old := w.dhcpRoutes
@@ -831,6 +863,8 @@ type dhcp6Client struct {
 	iaid      uint32
 	hint      int
 	start     time.Time
+	codes     func() []uint16 // further options to ask for
+	onReply   func(*dh6Msg)
 }
 
 func duidLL(mac net.HardwareAddr) []byte {
@@ -845,8 +879,17 @@ func (c *dhcp6Client) msg(typ uint8, server []byte, ia *iaPD) *dh6Msg {
 	}
 	el := min(time.Since(c.start)/(10*time.Millisecond), 0xffff)
 	m.add(o6Elapsed, binary.BigEndian.AppendUint16(nil, uint16(el)))
+	var oro []byte
 	if !c.rejectDNS {
-		m.add(o6ORO, binary.BigEndian.AppendUint16(nil, o6DNS))
+		oro = binary.BigEndian.AppendUint16(nil, o6DNS)
+	}
+	if c.codes != nil {
+		for _, o := range c.codes() {
+			oro = binary.BigEndian.AppendUint16(oro, o)
+		}
+	}
+	if len(oro) > 0 {
+		m.add(o6ORO, oro)
 	}
 	m.add(o6IAPD, encodeIAPD(c.iaid, ia, c.hint))
 	return m
@@ -880,6 +923,9 @@ func (c *dhcp6Client) exchange(ctx context.Context, m *dh6Msg, timeout time.Dura
 		}
 		if data := r.get(o6IAPD); len(data) < 12 || binary.BigEndian.Uint32(data) != c.iaid {
 			continue
+		}
+		if c.onReply != nil && r.Type == dh6Reply && m.Type != dh6Release {
+			c.onReply(r)
 		}
 		return r, nil
 	}
@@ -1007,7 +1053,8 @@ func (w *WAN) runPDOn(ctx context.Context, zone string) {
 		w.setPD("error: "+err.Error(), nil, nil)
 		return
 	}
-	c := &dhcp6Client{conn: conn, ifname: zone, duid: duidLL(mac), iaid: 1, rejectDNS: w.cfg.rejectDNS, hint: w.cfg.PDLength}
+	c := &dhcp6Client{conn: conn, ifname: zone, duid: duidLL(mac), iaid: 1, rejectDNS: w.cfg.rejectDNS, hint: w.cfg.PDLength,
+		codes: w.codes6, onReply: w.onReply6}
 	backoff := time.Second
 	var last *iaPD // the delegation before a new Solicit
 	for ctx.Err() == nil {
@@ -1081,10 +1128,13 @@ func (w *WAN) maintainPD(ctx context.Context, c *dhcp6Client, ia *iaPD, server [
 			w.applyPD(ia, true)
 		}
 	}()
-	got := w.now()
+	got, asked := w.now(), false
 	for {
 		now := w.now()
 		t1, t2, exp := got.Add(ia.T1), got.Add(ia.T2), got.Add(ia.Valid)
+		if asked { // renew before its time
+			t1 = now
+		}
 		if !now.Before(exp) {
 			w.log.Warn("delegated prefix expired", "prefix", ia.Prefix)
 			w.applyPD(ia, true)
@@ -1092,7 +1142,14 @@ func (w *WAN) maintainPD(ctx context.Context, c *dhcp6Client, ia *iaPD, server [
 			return
 		}
 		if now.Before(t1) {
-			if !sleepCtx(ctx, t1.Sub(now)) {
+			timer := time.NewTimer(t1.Sub(now))
+			select {
+			case <-ctx.Done():
+			case <-timer.C:
+			case <-w.renewNow:
+				asked = true
+			}
+			if timer.Stop(); ctx.Err() != nil {
 				return
 			}
 			continue
@@ -1115,7 +1172,7 @@ func (w *WAN) maintainPD(ctx context.Context, c *dhcp6Client, ia *iaPD, server [
 					w.applyPD(ia, true)
 				}
 				server = rep.get(o6ServerID)
-				ia, got = nia, w.now()
+				ia, got, asked = nia, w.now(), false
 				w.bindPD(ia, dnsFromDH6(rep))
 				continue
 			}

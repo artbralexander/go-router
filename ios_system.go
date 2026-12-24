@@ -552,7 +552,11 @@ func renderSystem(w func(depth int, f string, a ...any), c *Config) {
 				w(0, "username %s view %s secret %s", u.Name, u.View, u.Password)
 				continue
 			}
-			w(0, "username %s privilege %d secret %s", u.Name, orInt(u.Privilege, privAdmin), u.Password)
+			if u.Privilege == 0 { // 15: the same text whichever user comes first
+				w(0, "username %s secret %s", u.Name, u.Password)
+				continue
+			}
+			w(0, "username %s privilege %d secret %s", u.Name, u.Privilege, u.Password)
 		}
 		if wc.AccessClass != "" {
 			w(0, "ip http access-class %s", wc.AccessClass)
@@ -614,33 +618,7 @@ func renderSystem(w func(depth int, f string, a ...any), c *Config) {
 			w(0, "ntp source %s", n.Source)
 		}
 		for _, sv := range n.Servers {
-			line := "ntp server "
-			if sv.VRF != "" {
-				line += "vrf " + sv.VRF + " "
-			}
-			line += sv.Host
-			if sv.Key != 0 {
-				line += fmt.Sprintf(" key %d", sv.Key)
-			}
-			if sv.Prefer {
-				line += " prefer"
-			}
-			if sv.Source != "" {
-				line += " source " + sv.Source
-			}
-			if sv.Version != 0 {
-				line += fmt.Sprintf(" version %d", sv.Version)
-			}
-			if sv.IBurst {
-				line += " iburst"
-			}
-			if sv.MinPoll != 0 {
-				line += fmt.Sprintf(" minpoll %d", sv.MinPoll)
-			}
-			if sv.MaxPoll != 0 {
-				line += fmt.Sprintf(" maxpoll %d", sv.MaxPoll)
-			}
-			w(0, "%s", line)
+			w(0, "%s", ntpServerLine(sv))
 		}
 		if n.ServeACL != "" {
 			w(0, "ntp access-group serve-only %s", n.ServeACL)
@@ -745,4 +723,35 @@ func renderSystem(w func(depth int, f string, a ...any), c *Config) {
 			}
 		}
 	}
+}
+
+// ntpServerLine is the configuration line of an NTP server.
+func ntpServerLine(sv NTPServer) string {
+	line := "ntp server "
+	if sv.VRF != "" {
+		line += "vrf " + sv.VRF + " "
+	}
+	line += sv.Host
+	if sv.Key != 0 {
+		line += fmt.Sprintf(" key %d", sv.Key)
+	}
+	if sv.Prefer {
+		line += " prefer"
+	}
+	if sv.Source != "" {
+		line += " source " + sv.Source
+	}
+	if sv.Version != 0 {
+		line += fmt.Sprintf(" version %d", sv.Version)
+	}
+	if sv.IBurst {
+		line += " iburst"
+	}
+	if sv.MinPoll != 0 {
+		line += fmt.Sprintf(" minpoll %d", sv.MinPoll)
+	}
+	if sv.MaxPoll != 0 {
+		line += fmt.Sprintf(" maxpoll %d", sv.MaxPoll)
+	}
+	return line
 }

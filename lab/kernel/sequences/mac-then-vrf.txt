@@ -1,0 +1,9 @@
+# With its own MAC address, an interface had two IPv6 link-local addresses after a change
+# of VRF, or after "shutdown" and "no shutdown" another one than after a boot (seed 43019).
+cfg: interface lan0 / mac-address 0200.5e10.0001
+cfg: vrf definition red
+cfg: interface lan0 / vrf forwarding red
+cfg: interface lan0 / shutdown
+cfg: interface lan0 / no shutdown
+cfg: interface lan0 / no vrf forwarding
+cfg: interface lan0 / no mac-address

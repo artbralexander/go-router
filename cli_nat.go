@@ -143,14 +143,15 @@ func natShowNode() *cliNode {
 			return c.showNATTranslations(url.Values{"vrf": {a[len(a)-1]}}, verb)
 		}
 	}
-	return kw("nat", "IP NAT information",
+	return kw("nat", "IP NAT information", append(cgnShowNodes(), // carrier-grade NAT (cli_cgnat.go)
 		kw("translations", "Translation entries", append(protos,
 			addr("inside", "inside-local", "Translations of an inside local address"),
-			addr("outside", "outside", "Translations to an outside address"),
+			addr("outside", "outside", "Translations to an outside address, local or global"),
 			kw("vrf", "Translations of a VRF's statements (default: of the global ones)", param("WORD", "VRF name",
 				kw("verbose", "With timeouts, state and counters").do(vrf(true))).do(vrf(false))),
 			verbose(nil))...).do(tr(nil)),
-		kw("statistics", "Translations, interfaces and per-statement counters").do(func(c *cliCtx, _ []string) error { return c.showNATStatistics() }))
+		portMapShowNode(), // cli_portmap.go
+		kw("statistics", "Translations, interfaces and per-statement counters").do(func(c *cliCtx, _ []string) error { return c.showNATStatistics() }))...)
 }
 
 // nat66ShowNode is "show nat66".
@@ -163,36 +164,26 @@ func nat66ShowNode() *cliNode {
 }
 
 // natClearNode is "clear ip nat". As on IOS: translation *, inside GLOBAL LOCAL
-// [outside LOCAL GLOBAL], or outside LOCAL GLOBAL. Outside addresses are never
-// translated here, so their local and global addresses must be the same.
+// [outside LOCAL GLOBAL], or outside LOCAL GLOBAL. Without "ip nat outside source"
+// for the host its local and global addresses are the same.
 func natClearNode() *cliNode {
-	sameOutside := func(a []string) error {
-		if a[0] != a[1] {
-			return fmt.Errorf("outside local %s and outside global %s differ: this router does not translate outside addresses", a[0], a[1])
-		}
-		return nil
-	}
 	inside := func(c *cliCtx, a []string) error {
 		q := url.Values{"inside-global": {a[0]}, "inside-local": {a[1]}}
 		if len(a) == 4 {
-			if err := sameOutside(a[2:]); err != nil {
-				return err
-			}
 			q.Set("outside", a[2])
+			q.Set("outside-global", a[3])
 		}
 		return c.clearNAT(q)
 	}
 	outside := func(c *cliCtx, a []string) error {
-		if err := sameOutside(a[len(a)-2:]); err != nil {
-			return err
-		}
-		return c.clearNAT(url.Values{"outside": {a[len(a)-2]}})
+		return c.clearNAT(url.Values{"outside": {a[len(a)-2]}, "outside-global": {a[len(a)-1]}})
 	}
 	outsideNode := func(run func(c *cliCtx, a []string) error) *cliNode {
 		return kw("outside", "Outside addresses", param("A.B.C.D", "Outside local address",
 			param("A.B.C.D", "Outside global address").do(run)))
 	}
 	return kw("nat", "Clear NAT",
+		portMapClearNode(), // cli_portmap.go
 		kw("translation", "Clear dynamic translation entries",
 			param("*", "Delete all translations").do(func(c *cliCtx, _ []string) error { return c.clearNAT(url.Values{"all": {"1"}}) }),
 			kw("inside", "Inside addresses", param("A.B.C.D", "Inside global address",
@@ -437,6 +428,12 @@ func (c *cliCtx) showNATStatistics() error {
 			fmt.Fprintf(c.out, "  type one-to-one, allocated %d (%d%%), misses %d\n", p.Allocated, p.Allocated*100/max(p.Addresses, 1), p.Misses)
 			for _, b := range p.Bindings {
 				fmt.Fprintf(c.out, "    %s -> %s, idle %ds\n", b.Inside, b.Global, b.Idle)
+			}
+		}
+		if p.Type == "outside" {
+			fmt.Fprintf(c.out, "  type outside, allocated %d (%d%%), misses %d\n", p.Allocated, p.Allocated*100/max(p.Addresses, 1), p.Misses)
+			for _, b := range p.Bindings {
+				fmt.Fprintf(c.out, "    outside %s -> local %s, idle %ds\n", b.Outside, b.Local, b.Idle)
 			}
 		}
 	}

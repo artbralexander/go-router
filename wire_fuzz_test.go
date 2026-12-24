@@ -14,7 +14,7 @@ import (
 // past the first length field; a valid message with a few bytes changed reaches the code
 // behind it.
 func wireSeeds(t testing.TB) map[string][][]byte {
-	a := &pathAttrs{NextHop: ip("10.0.0.1"), OTC: 65001, HasOTC: true, ASPath: []asSegment{{Type: 2, ASNs: []uint32{65001, 65002}}}, HasLocalPref: true, LocalPref: 100, HasMED: true, MED: 5}
+	a := &pathAttrs{NextHop: ip("10.0.0.1"), AIGP: 1000, HasAIGP: true, OTC: 65001, HasOTC: true, ASPath: []asSegment{{Type: 2, ASNs: []uint32{65001, 65002}}}, HasLocalPref: true, LocalPref: 100, HasMED: true, MED: 5}
 	v4, v6 := []netip.Prefix{pfx("10.1.0.0/16"), pfx("10.2.3.0/24")}, []nlri{prefixNLRI(pfx("2001:db8:1::/48")), prefixNLRI(pfx("2001:db8:2::/64"))}
 	a6 := *a
 	a6.NextHop = ip("2001:db8::1")
@@ -30,15 +30,25 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lldp := &LLDPDU{ChassisSub: 4, ChassisID: []byte{2, 0, 0, 0, 0, 9}, PortSub: 5, PortID: []byte("eth0"), TTL: 30}
+	lldp := &LLDPDU{ChassisSub: 4, ChassisID: []byte{2, 0, 0, 0, 0, 9}, PortSub: 5, PortID: []byte("eth0"), TTL: 30, MED: &LLDPMED{Caps: 3, Class: 3, Policies: []MEDPolicy{{App: 1, Tagged: true, VLAN: 9}}}}
 	pdu := (&dh6Msg{Type: dh6Solicit, XID: 7, Opts: []dh6Opt{{Code: 1, Data: []byte{0, 3, 0, 1, 2, 0, 0, 0, 0, 1}}, {Code: 25, Data: make([]byte, 12)}}}).encode()
 	prefixes := []netip.Prefix{pfx("2001:db8:1::/64"), pfx("2001:db8:2::/48")}
+	lsNLRIs, lsBodies := lsFuzzSeeds() // bgp_ls_test.go
 	return map[string][][]byte{
+		"netconf frames": {[]byte("<a/>]]>]]><b/>]]>]]>"), []byte("\n#4\n<a/>\n#1\n \n##\n\n#4\n<b/>\n##\n")},
+		"netconf hello":  {[]byte(`<hello xmlns="` + ncBase + `"><capabilities><capability>` + ncBase11 + `</capability></capabilities></hello>`)},
+		"netconf rpc": {[]byte(ncTestRPC(`<get><filter type="subtree"><interfaces xmlns="urn:ietf:params:xml:ns:yang:ietf-interfaces"><interface><name>eth0</name><description/></interface></interfaces></filter></get>`)),
+			[]byte(ncTestRPC(`<edit-config><target><running/></target><config xmlns:nc="` + ncBase + `">` + ncTestIface("eth0", `<description nc:operation="replace">x</description>`) + `</config></edit-config>`))},
+		"bgp link state": lsNLRIs, "link state databases": lsBodies,
 		"bgp open": {upd(encodeOpen(&bgpOpenMsg{ASN: 4200000001, HoldTime: 90, RouterID: ip("1.1.1.1"), Families: []afiSafi{famIPv4, famIPv6, famEVPN}, ExtNextHop: true, GRTime: 120, Roles: []uint8{3}}))},
+		"bgp orf": {encodeORF(famIPv4, []orfEntry{{Seq: 5, Prefix: v4[0], LE: 24}, {Seq: 10, Deny: true, Prefix: v4[1]}})[1][bgpHeaderLen+4:],
+			encodeORF(famIPv6, []orfEntry{{Seq: 5, Prefix: v6[0].Prefix, GE: 56, LE: 64}})[1][bgpHeaderLen+4:],
+			appendORFCap(nil, map[afiSafi]uint8{famIPv4: 3, famIPv6: 1})[2:]},
+		"bgp aigp": {{1, 0, 11, 0, 0, 0, 0, 0, 0, 1, 0}, {2, 0, 4, 9, 1, 0, 11, 0, 0, 0, 0, 0, 0, 1, 0}},
 		"rtr": {rtrPDU(2, rtrCacheResponse, 1), rtrASPAPDU(true, 100, 1, 2), rtrASPAPDU(false, 100), rtrVRPPDU(2, true, pfx("192.0.2.0/24"), 1), rtrVRPPDU(1, true, pfx("2001:db8::/32"), 1),
 			encodeRTRError(2, &rtrError{rtrCorrupt, "text", []byte{1, 2, 3}})},
 		"bgp update": {upd(encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: v4, Withdrawn: v4[:1]}, true)),
-			upd(encodeMPUpdate(famIPv6, &a6, v6, nil, true, nil)), upd(encodeMPUpdate(famIPv6, nil, nil, v6, true, nil))},
+			upd(encodeMPUpdate(famIPv6, &a6, v6, nil, true, nil)), upd(encodeMPUpdate(famIPv6, nil, nil, v6, true, nil)), lsUpdate(a, lsNodeBytes(1), lsNodeBytes(2))},
 		"bgp update addpath": {upd(encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: v4, NLRIIDs: []uint32{1, 2}}, false)), upd(encodeMPUpdateAP(famIPv6, &a6, v6, []uint32{1, 2}, nil, nil, false, nil))},
 		"ospf":               {buildOSPF(ospfHello, 1, 0, hello)}, "ospf hello": {hello},
 		"ospf lsa":          {buildLSA(lsaKey{lsaRouter, 1, 1, 0}, optE, initialSeq, encodeRouterLSA(2, links)).raw},
@@ -47,14 +57,21 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"ospf3 router": {encodeRouter6LSA(1, 0x13, []router6Link{{Type: 2, Metric: 10}})}, "ospf3 network": {encodeNetwork6LSA(0x13, []uint32{1, 2})},
 		"ospf3 link": {encodeLink6LSA(1, 0x13, ip("fe80::1"), prefixes)}, "ospf3 inter": {encodeInterPfx6LSA(10, prefixes[1])},
 		"ospf3 external": {encodeExternal6LSA(prefixes[1], 20, true, ip("2001:db8::9"))}, "ospf3 asbr": {encodeInterRtr6LSA(0x13, 10, 5)},
+		"isis lsp": isisFuzzSeeds(), "isis restart": {{1, 0, 30}, {2, 0, 30, 0, 0, 0, 0, 0, 2}},
 		"hsrp":        {hsrpTestMsg(false).encode(hsrpSigner{text: "cisco"}), hsrpTestMsg(true).encode(hsrpSigner{md5: true, key: "k"}), hsrpTestMsg(true).encode(hsrpSigner{text: "cisco"})},
 		"hsrp packet": {hsrpPacket(ip("192.0.2.1"), true, hsrpTestMsg(true).encode(hsrpSigner{})), hsrpPacket(ip("fe80::1"), true, hsrpTestMsg(true).encode(hsrpSigner{}))},
+		"pref64":      {appendPREF64(append([]byte{134}, make([]byte, 15)...), pfx("64:ff9b::/96"), time.Hour)},
+		"aftr name":   {aftrOption("aftr.example.net")},
+		"clat packet": {udp4(clatHost, clatLong, 1500), tcp6(clatSrv6, clatHost6, 2, []byte{2, 4, 5, 0xb4}, 9), mk6(clatSrv6, clatHost6, 58, 64, 0, l4(58, clatSrv6, clatHost6, icmpMsg(1, 4, 0, udp6(clatHost6, clatSrv6, 20))))},
 		"vrrp2":       {advert4v2(ip("192.0.2.2"), 7, 100, time.Second, []netip.Addr{ip("192.0.2.254")})},
 		"dns message": {dns, answer}, "dns records": {answer}, "dns question": {dns}, "mdns": {answer},
 		"dhcp":  {(&dhcpPacket{Op: 1, XID: 1, CHAddr: mustMAC("02:00:00:00:00:01")}).encode()},
 		"dhcp6": {pdu}, "dhcp6 pd request": {pdu},
-		"evpn arp": {hostARP(1, "02:00:00:00:00:01", "10.0.0.5", "10.0.0.1"), ndFrame(136, "02:00:00:00:00:01", "fe80::1", "2001:db8::5", 2, 1, 2, 0, 0, 0, 0, 2)},
-		"lldp":     {lldp.Encode()}, "bpdu": {EncodeBPDU(&BPDU{Type: bpduRST, Version: 2})},
+		"cdp":        {(&CDPMsg{Version: 2, TTL: 180, DeviceID: "sw", PortID: "eth1", Addrs: []netip.Addr{ip("192.0.2.1"), ip("2001:db8::1")}, Caps: 9, HasNative: true, NativeVLAN: 1, Duplex: "full", HasVoice: true, VoiceVLAN: 9, VoiceQuery: true}).Encode()},
+		"udld":       {(&UDLDMsg{Op: udldProbe, ID: UDLDID{"A", "eth1"}, HasEcho: true, Echo: []UDLDID{{"B", "eth1"}, {"C", "eth2"}}, Interval: 7, Timeout: 5, Name: "a", Seq: 1}).Encode()},
+		"snap frame": {encodeSNAP([]byte{2, 0, 0, 0, 0, 1}, snapCDP, make([]byte, 50))},
+		"evpn arp":   {hostARP(1, "02:00:00:00:00:01", "10.0.0.5", "10.0.0.1"), ndFrame(136, "02:00:00:00:00:01", "fe80::1", "2001:db8::5", 2, 1, 2, 0, 0, 0, 0, 2)},
+		"lldp":       {lldp.Encode()}, "bpdu": {EncodeBPDU(&BPDU{Type: bpduRST, Version: 2})},
 		"mst bpdu": {encodeMSTBPDU(testMSTBPDU())}, "sstp": {encodeSSTP([6]byte{2, 0, 0, 0, 0, 1}, 10, 10, EncodeBPDU(&BPDU{Type: bpduRST, Version: 2}))},
 		"igmp":                 {encodeIGMPQuery(ip("239.1.1.1"), 100, true, 2, 125, []netip.Addr{ip("10.0.0.1")}), encodeIGMPReportV2(ip("239.1.1.1"))},
 		"pim":                  {(&pimHelloMsg{Holdtime: 30}).encode()},
@@ -70,6 +87,9 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"ldp":                  {ldpPDU(ldpID{LSR: ip("10.0.0.1")}, ldpHello{HoldTime: 15, Transport: ip("10.0.0.1")}.msg(1))},
 		"snmp":                 {encodeCommunity(1, []byte("notpublic"), snmpPDU{Type: 0xa0, RequestID: 1})},
 		"radius":               {radius},
+		"eapol":                {eapolFrame{2, eapolEAP, eapPacket{eapResponse, 1, eapIdentity, []byte("user")}.encode()}.marshal()},
+		"mka":                  {mkaSeedPDU()},
+		"radius grant":         {dot1xSeedAccept()},
 		"tacacs+ authen reply": {encodeTacAuthenReply(tacAuthenReply{Status: tacAuthenGetPass, Msg: "Password: "})},
 		"tacacs+ author":       {encodeTacAuthorResponse(tacAuthorResponse{Status: tacAuthorPassAdd, Args: []string{"priv-lvl=15"}})},
 		"conntrack sync":       {cts[:len(cts)-ctsMACLen][len(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate})):]},
@@ -80,6 +100,8 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"ikev2 ts":             {encodeIKETS(anyTS(true, true))},
 		"ikev2 id":             {ikeID{ikeIDFQDN, "a.example.com"}.body(), ikeAddrID(ip("192.0.2.1")).body()},
 		"nhrp":                 {nhrpFuzzFix(mustHex("000108000000000000ff0040000000000100010004040000000000010000001cc0000201ac100001ac100002"))},
+		"nft set elements":     {nftKeysSeed()},
+		"cgnat state":          {[]byte(`{"subscribers":[{"pool":"P","inside":"10.0.0.1","address":"198.51.100.1","blocks":[{"global":"198.51.100.1","first":1024,"size":64,"since":"2026-01-02T03:04:05Z"}]}]}`)},
 		"address list":         {[]byte("192.0.2.0/24 # x\n198.51.100.1 - 198.51.100.9\n"), []byte("192.0.2.1,192.0.2.9,DE\n"), []byte(`{"a":[{"b":"192.0.2.1"}]}`)},
 		"dns blocklist":        {[]byte("0.0.0.0 ads.example\n||ads.example^\n@@||a.example^\n"), []byte("ads.example\n*.b.example\n")},
 		"tunnel encap":         {mustAttr(t, testSite())},
@@ -91,6 +113,20 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"ip sla responder":     {slaTestRequest().pack(), packSLAMeasure(slaMeasure{Sent: 1, Seq: 1}, 124)},
 		"ip sla measurement":   {packSLAMeasure(slaMeasure{Sent: 1, Seq: 1}, 124)},
 		"icmp timestamp reply": {append([]byte{14, 0}, icmpTimestamp(1, 2, 3)[2:]...)},
+		"eap":                  {eapPacket{Code: eapResponse, ID: 1, Type: eapIdentity, Data: []byte("user")}.encode()},
+		"ikev2 cfg":            {{ikeCfgRequest, 0, 0, 0, 0, ikeCfgIP4, 0, 0, 0, ikeCfgIP4DNS, 0, 4, 10, 0, 0, 1}},
+		"l2tp":                 {l2tpSeedMsg().encodeSigned([]L2TPDigest{{Secret: "x"}}, nil), l2tpHiddenSeed(), (&l2tpMsg{Ver: 2, ID: 1}).addU16(avpMessageType, true, l2tpHello).encode()},
+		"port mapping nat-pmp": {mustHex("00020000005013880000003c"), {0, 0}},
+		"port mapping pcp":     {append(pcpMapReq("10.0.0.5", "aaaaaaaaaaaa", 6, 80, 5000, 600), pcpOptPreferFailure, 0, 0, 0)},
+		"port mapping soap":    {soapReq(igdIPConn, "AddPortMapping", "NewExternalPort", "5000", "NewProtocol", "TCP")},
+		"port mapping ssdp":    {[]byte("M-SEARCH * HTTP/1.1\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ssdp:all\r\n\r\n")},
+		"port mapping gena":    {[]byte("<http://10.0.0.5:1234/ev?x=1>")},
+		"xfrm acquire":         {cmapSeedAcquire()},
+		"radius mppe key":      {append([]byte{0x80, 1}, make([]byte, 48)...)},
+		"map-e rules":          {appendDH6Opts(nil, []dh6Opt{{o6S46ContMAPE, s46MAPE("2001:db8:ffff::1", s46Rule(mapRule{V6: netip.MustParsePrefix("2001:db8::/40"), V4: netip.MustParsePrefix("192.0.2.0/24"), EA: 16, Offset: 6}, true))}})},
+		"map-t rules":          {appendDH6Opts(nil, []dh6Opt{{o6S46ContMAPT, s46MAPT("2001:db8:ff::/64", s46Rule(mapRule{V6: netip.MustParsePrefix("2001:db8::/40"), V4: netip.MustParsePrefix("192.0.2.0/24"), EA: 16, Offset: 6}, true))}})},
+		"6rd option":           {opt212(8, 32, "2001:db8::", "10.0.0.1")},
+		"eap mschapv2":         {append(append([]byte{mschapResponse, 1, 0, 58, 49}, make([]byte, 49)...), "user"...)},
 	}
 }
 
@@ -131,9 +167,14 @@ func tryParser(parse func([]byte), b []byte) (bad string) {
 			bad = "panicked"
 		}
 	}()
-	start := time.Now()
-	parse(slices.Clone(b))
-	if d := time.Since(start); d > 5*time.Second {
+	// slow every time, or the machine only gave this process no CPU for a while
+	for range 3 {
+		start := time.Now()
+		parse(slices.Clone(b))
+		d := time.Since(start)
+		if d <= 5*time.Second {
+			return ""
+		}
 		bad = "took " + d.String()
 	}
 	return

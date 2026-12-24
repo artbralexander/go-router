@@ -16,6 +16,7 @@ type shamNet struct {
 	conns map[netip.Addr]*shamPkt
 	drop  bool // packets are lost, but the routes stay
 	opens int
+	from  map[netip.Addr]netip.Addr // packets of this address arrive from another
 }
 
 type shamPkt struct {
@@ -24,7 +25,7 @@ type shamPkt struct {
 	*memPkt
 }
 
-func (n *shamNet) open(vrf string, k shamKey, _ int, _ func(int) bool) (pktConn, error) {
+func (n *shamNet) open(vrf string, k shamKey, _ func() int, _ func(int) bool) (pktConn, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.conns == nil {
@@ -38,14 +39,17 @@ func (n *shamNet) open(vrf string, k shamKey, _ int, _ func(int) bool) (pktConn,
 
 func (c *shamPkt) Send(dst netip.Addr, pkt []byte) error {
 	c.net.mu.Lock()
-	o := c.net.conns[dst]
+	o, src := c.net.conns[dst], c.addr
+	if a, ok := c.net.from[src]; ok {
+		src = a
+	}
 	if c.net.drop {
 		o = nil
 	}
 	c.net.mu.Unlock()
 	if o != nil {
 		select {
-		case o.ch <- memMsg{slices.Clone(pkt), c.addr, dst}:
+		case o.ch <- memMsg{data: slices.Clone(pkt), src: src, dst: dst}:
 		default:
 		}
 	}
@@ -205,12 +209,12 @@ func TestOSPFShamLink(t *testing.T) {
 			// a worse cost, live: the adjacency stays and the backdoor wins
 			opens := s.net.opens
 			for _, pe := range []*OSPF{s.pe1, s.pe2} {
-				shamReconfigure(pe, func(c *OSPFShamConf) { c.Cost = 500 })
+				shamReconfigure(pe, func(c *OSPFShamConf) { c.Cost, c.TTLHops, c.BFD = 500, 3, true })
 			}
 			s.wantPath(t, s.ce1, "10.22.0.1/32", "ce1 ce2")
 			s.wantPath(t, s.pe1, "10.22.0.1/32", "pe1 ce1 ce2")
 			if s.net.opens != opens || s.pe1.Status().ShamLinks[0].State != "Full" {
-				t.Error("changing the cost restarted the sham link")
+				t.Error("changing the cost, ttl-security and BFD restarted the sham link")
 			}
 			// removed: inter-area routes from the VPN, so the backdoor stays
 			shamReconfigure(s.pe1, nil)
@@ -410,12 +414,12 @@ func TestShamLinksConfigure(t *testing.T) {
 	if len(s.links) != 2 || s.links[0].name != "OSPF_SL0" || s.links[1].index != shamIndexBase+1 || s.links[0].why == "" {
 		t.Fatalf("%+v", s.links)
 	}
-	b.Cost, b.HelloInterval = 9, 3
+	b.Cost, b.HelloInterval, b.TTLHops, b.BFD = 9, 3, 2, true
 	conf(b, a)
-	if len(reset) != 0 || s.links[1].conf.Cost != 9 {
+	if len(reset) != 0 || s.links[1].conf.Cost != 9 || s.links[1].minTTL() != 253 {
 		t.Errorf("restarted %v, %+v", reset, s.links[1].conf)
 	}
-	b.TTLHops = 2
+	b.Auth6 = &OSPF6Auth{} // the socket differs
 	conf(b)
 	if fmt.Sprint(reset) != "[OSPF_SL1 OSPF_SL0]" || len(s.links) != 1 || s.links[0].name != "OSPF_SL1" {
 		t.Errorf("restarted %v, links %+v", reset, s.links)

@@ -321,6 +321,7 @@ func (r *RSTP) reconfigure(ctx context.Context, cfg *Config) {
 		r.configurePort(cfg, e, pc.info)
 	}
 	r.syncLocked(ctx, e)
+	releaseBPDUGuard(cfg)
 }
 
 // stpTrace is "debug spanning-tree bpdu".
@@ -360,20 +361,32 @@ func (r *RSTP) rxSSTP(ctx context.Context, e *pvstBridge, port string, conn sstp
 	}
 }
 
-// stpErrDisabled, when set, is told once of every port that BPDU guard takes down, and may
-// shut its link: the port is well again after the link bounces, or after Recover.
-var stpErrDisabled func(port string)
-
-// noteErrDisabled reports ports that BPDU guard took down since the last look.
+// noteErrDisabled hands ports that BPDU guard blocks to the err-disable registry
+// (errdisable.go), which takes their links down and brings them back: the engine forgets
+// its own block when the link goes.
 func (r *RSTP) noteErrDisabled() {
-	st := r.STP()
-	now := st.errDisabled()
-	for _, p := range now {
-		if !slices.Contains(r.errdis, p) && stpErrDisabled != nil {
-			stpErrDisabled(p)
+	st := r.engineStatus()
+	for _, p := range st.errDisabled() {
+		if errDisabled.has(p, errBPDU) {
+			continue
+		}
+		if err := errDisabled.disable(p, errBPDU, "a BPDU on a port with BPDU guard"); err != nil {
+			slog.Warn("spanning tree: the link of an err-disabled port stays up; the port is blocked", "proto", "stp", "port", p, "err", err)
 		}
 	}
-	r.errdis = now
+}
+
+// releaseBPDUGuard brings back the ports whose BPDU guard is no longer configured; cfg is
+// nil when the spanning tree stops.
+func releaseBPDUGuard(cfg *Config) {
+	for p := range errDisabled.held() {
+		if cfg != nil && cfg.L2.port(p) != nil && rstpPortConfFrom(cfg.L2, rstpPortInfo{Name: p}).BPDUGuard {
+			continue
+		}
+		if err := errDisabled.clear(p, errBPDU); err != nil {
+			slog.Warn("err-disabled port does not come up", "interface", p, "err", err)
+		}
+	}
 }
 
 // Recover brings back a port that BPDU guard took down.
@@ -401,6 +414,17 @@ func (r *RSTP) DetectProtocols(port string) {
 
 // STP is the status of every tree; Mode is empty when no engine runs.
 func (r *RSTP) STP() stpStatus {
+	st := r.engineStatus()
+	for i := range st.Instances {
+		for k := range st.Instances[i].Ports {
+			p := &st.Instances[i].Ports[k]
+			p.ErrDisabled = p.ErrDisabled || errDisabled.has(p.Name, errBPDU)
+		}
+	}
+	return st
+}
+
+func (r *RSTP) engineStatus() stpStatus {
 	r.mu.Lock()
 	e, cfg := r.br, r.cfg
 	r.mu.Unlock()

@@ -226,6 +226,12 @@ func explainFirewall(c *Config, k FWPacket) (*FWExplain, error) {
 	if hook == "input" {
 		x.Notes = append(x.Notes, "the router's own services (BGP, OSPF, BFD, DHCP, DNS, SSH, the web UI...) are accepted from their configured peers and interfaces before the zones and the input policy; this explanation does not evaluate those rules")
 	}
+	if pm := pmForwardOf(c); hook == "forward" && pm != nil && slices.Contains(pm.Out, k.In) {
+		if m := portMaps.opened(k); m != "" { // portmap_engine.go
+			step("forward: port mapping", m, "accept")
+			return x.afterOK("accept", pol, k, a, done)
+		}
+	}
 	if zbf.on() && (hook == "forward" || zbf.Self) {
 		if v, ok := x.zbfStep(zbf, f, k, a); ok {
 			return x.afterOK(v, pol, k, a, done)
@@ -233,6 +239,9 @@ func explainFirewall(c *Config, k FWPacket) (*FWExplain, error) {
 	}
 	if hook == "forward" && len(f.NATPools)+len(f.SourceNAT)+len(f.PortForwards) > 0 {
 		x.Notes = append(x.Notes, "NAT is not evaluated: give the addresses as the filter sees them (after destination NAT)")
+	}
+	if len(f.OutsideNAT) > 0 {
+		x.Notes = append(x.Notes, "outside NAT is not evaluated: every list sees an outside host by its outside local address, also on the outside interface")
 	}
 	in := func(list []string) bool { return k.In != "" && slices.Contains(list, k.In) }
 	if in(f.trustedLAN()) {

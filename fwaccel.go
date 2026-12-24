@@ -86,6 +86,12 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 	exclude := func(iface, backend, why string) {
 		plan.Excluded = append(plan.Excluded, AccelExclusion{iface, backend, why})
 	}
+	if plan.HWOffload && len(f.OutsideNAT) > 0 && len(f.WAN) > 0 {
+		plan.HWOffload = false
+		for _, w := range f.WAN {
+			exclude(w, "hardware offload", "\"ip nat outside source\" translates in the kernel, which offloaded packets pass by")
+		}
+	}
 	seen := map[string]bool{}
 	for _, ai := range f.AccelInterfaces {
 		if err := validIfname(ai.Name); err != nil {
@@ -101,7 +107,11 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 			return plan, fmt.Errorf("interface %s: bad XDP mode %q", ai.Name, ai.XDP)
 		}
 		if ai.Flowtable {
-			if why := ftIneligible(ai.Name, p, vrfOf, plan.Flowtable); why != "" {
+			why := ftIneligible(ai.Name, p, vrfOf, plan.Flowtable)
+			if why == "" && slices.Contains(f.cryptoMapIfs, ai.Name) {
+				why = "crypto map: offloaded packets would not be encrypted" // cmap_config.go
+			}
+			if why != "" {
 				exclude(ai.Name, "flowtable", why)
 			} else {
 				plan.FTMembers = append(plan.FTMembers, ai.Name)
@@ -125,10 +135,14 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 			switch {
 			case !plan.XDP:
 				exclude(ai.Name, "xdp", "\"acceleration xdp\" is not enabled under firewall")
+			case slices.Contains(f.MACsec, ai.Name):
+				exclude(ai.Name, "xdp", "MACsec decrypts after XDP: the lists would see encrypted frames")
 			case x.In4 == nil && x.In6 == nil:
 				exclude(ai.Name, "xdp", "no inbound access list with entries: nothing for XDP to drop")
 			case x.In6 != nil && nptOutside(f, ai.Name):
 				exclude(ai.Name, "xdp", "checksum-neutral NPTv6 translates after XDP: the IPv6 list would see the outside prefix")
+			case x.In4 != nil && len(f.OutsideNAT) > 0 && slices.Contains(f.WAN, ai.Name):
+				exclude(ai.Name, "xdp", "\"ip nat outside source\" translates after XDP: the IPv4 list would see the outside global address")
 			case n > xdpMaxWords*64:
 				exclude(ai.Name, "xdp", fmt.Sprintf("%d entries: XDP takes at most %d per family", n, xdpMaxWords*64))
 			default:
@@ -183,6 +197,7 @@ type fwCompileOpts struct {
 	// NoSynProxy: the kernel has no nft synproxy; synproxy entries permit
 	// without it (fw_synproxy.go)
 	NoSynProxy bool
+	Forward    []string // rules before the zones' in the forward chain (v6access.go)
 }
 
 // fwLinkPresent tells whether a device exists; a flowtable cannot name a

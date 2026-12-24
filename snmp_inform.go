@@ -350,3 +350,16 @@ func (a *snmpAgent) vrrpChanged(s VRRPStatus, from string) {
 		varBind{oidVRRPv3OperationsEntry.add(3).add(idx...), vBytes(addr)},
 		varBind{oidVRRPv3StatisticsEntry.add(2).add(idx...), vInt(vrrpNewMasterReason(from, s.Reason))})
 }
+
+// CISCO-PORT-STORM-CONTROL-MIB: cpscEventRev1 and cpscStatus.ifIndex.trafficType
+var (
+	oidStormEvent  = oid{1, 3, 6, 1, 4, 1, 9, 9, 362, 0, 2}
+	oidStormStatus = oid{1, 3, 6, 1, 4, 1, 9, 9, 362, 1, 2, 1, 1, 1}
+)
+
+// stormDetected is storm control's hook (storm.go).
+func (a *snmpAgent) stormDetected(iface string, index, kind, status int) {
+	a.notify("storm-control", oidStormEvent,
+		varBind{oidStormStatus.add(uint32(index), uint32(kind+1)), vInt(int64(status))},
+		varBind{oidIfEntry.add(2, uint32(index)), vStr(iface)})
+}

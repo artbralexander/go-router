@@ -29,7 +29,9 @@ func newIPsecKernel() (ipsecKernel, func(), error)                     { return 
 func listenIPsec(netip.AddrPort, string, bool) (net.PacketConn, error) { return nil, errNotLinux }
 func ipsecGuardRoutes(map[int]bool) ([]ipsecGuard, error)              { return nil, errNotLinux }
 func ipsecGuardsLeft() ([]ipsecGuard, error)                           { return nil, errNotLinux }
+func ipsecSetShield(ipsecShield, bool) error                           { return errNotLinux }
 func ipsecSetGuards([]ipsecGuard, bool) error                          { return errNotLinux }
+func ipsecAcquires(context.Context, func(uint32, cmapPkt)) error       { return errNotLinux }
 func cleanXFRM() (int, error)                                          { return 0, errNotLinux }
 func xfrmInUse() bool                                                  { return false }
 
@@ -43,7 +45,9 @@ func readKernelEvents(context.Context, chan<- kernelEvent) error { return errNot
 
 func openOSPFSocket(ifc *ifaceInfo) (pktConn, error) { return nil, errNotLinux }
 
-func openShamSocket(string, shamKey, int, func(int) bool) (pktConn, error) { return nil, errNotLinux }
+func openShamSocket(string, shamKey, func() int, func(int) bool) (pktConn, error) {
+	return nil, errNotLinux
+}
 
 func openISISSocket(ifc *ifaceInfo) (frameConn, error) { return nil, errNotLinux }
 
@@ -79,11 +83,17 @@ func listenSvcUDP(at netip.AddrPort, _ string, _ bool) (net.PacketConn, error) {
 	return net.ListenPacket("udp4", at.String())
 }
 
+func openSSDP(string, int, bool) (net.PacketConn, error) { return nil, errNotLinux }
+
 func reusePort(string) func(network, address string, c syscall.RawConn) error { return nil }
 
 func bindToDevice(string) func(network, address string, c syscall.RawConn) error { return nil }
 
 func nftSetApply([]nftSetOp) error { return errNotLinux }
+
+// cgnat_linux.go
+func runCGNEvents(context.Context, *cgnEngine) error { return errNotLinux }
+func (cgnKernel) asking(string) ([]uint32, error)    { return nil, errNotLinux }
 
 func newTableFIB(uint32) (FIB, error) { return nil, errNotLinux }
 
@@ -163,6 +173,7 @@ func applySSH(c *SSHConfig) error {
 func applySSHListen(*SSHConfig) error { return errNotLinux }
 func sshRunning() bool                { return false }
 
+func openSNAPConn(snapIface) (snapConn, error) { return nil, errNotLinux }
 func openLLDPConn(lldpIface) (lldpConn, error) { return nil, errNotLinux }
 
 func newRealRSTPHost(string) rstpHost { return nil }
@@ -200,7 +211,10 @@ func vppProcAttr() *syscall.SysProcAttr { return nil }
 
 func vppKillStale(string) error { return nil }
 
-func newL2Dataplane() (l2Dataplane, error) { return nil, errNotLinux }
+func newL2Dataplane() (l2Dataplane, error)           { return nil, errNotLinux }
+func newEVPNMPLSKernel(*evL2) (evpnDataplane, error) { return nil, errNotLinux }
+
+func openL2TPSocket(l2tpPath, func([]byte)) (l2tpSock, error) { return nil, errNotLinux }
 
 // connection tracking (ct_linux.go)
 func conntrackDump(string) ([]CTEntry, error)   { return nil, errNotLinux }
@@ -298,7 +312,20 @@ func (kernelTunnelOps) setUp(string, bool) error                 { return errNot
 func (kernelTunnelOps) setRemote(string, string, string) error   { return errNotLinux }
 func (kernelTunnelOps) resolve(string, bool) (netip.Addr, error) { return netip.Addr{}, errNotLinux }
 func (kernelTunnelOps) openKeepalive(string) (kaConn, error)     { return nil, errNotLinux }
-func openNHRPIO(string, int, bool) (nhrpIO, error)               { return nil, errNotLinux }
+
+// IPv4 through an IPv6-only provider (v6access_linux.go)
+type kernelAccess struct{}
+
+func (kernelAccess) uplink(string) (accessUplink, bool)          { return accessUplink{}, false }
+func (kernelAccess) isUp(string) (bool, int)                     { return false, 0 }
+func (kernelAccess) setUp(string, bool) error                    { return errNotLinux }
+func (kernelAccess) ip(...string) error                          { return errNotLinux }
+func (kernelAccess) nft(string) error                            { return errNotLinux }
+func (kernelAccess) flushNAT(netip.Addr)                         {}
+func (kernelAccess) sysctl(string, string) (string, error)       { return "", errNotLinux }
+func (kernelAccess) newCLATFast(int, clatSnap) (clatFast, error) { return nil, errNotLinux }
+
+func openNHRPIO(string, int, bool) (nhrpIO, error) { return nil, errNotLinux }
 
 // graceful restart, restarting side (bgp_gr_linux.go)
 func grKernelRoutes([]uint32) ([]grKey, error)  { return nil, errNotLinux }
@@ -317,6 +344,21 @@ func nptSync(spec nptSpec) error {
 	}
 	return nil
 }
+
+// outside NAT (nat_outside_linux.go)
+type natOutNone struct{}
+
+func newNATOutBackend() natOutBackend { return natOutNone{} }
+
+func (natOutNone) load(ctxs []natOutCtx, _ []*natOutMapper) error {
+	if len(ctxs) > 0 {
+		return errNotLinux
+	}
+	return nil
+}
+func (natOutNone) set(string, netip.Addr, netip.Addr, bool) error { return errNotLinux }
+func (natOutNone) attach()                                        {}
+
 func nptCounters(map[string]uint64) {}
 func nptAttached() []string         { return nil }
 
@@ -325,4 +367,15 @@ func sflowOpen(string, int, int) (sflowSource, error) { return nil, errNotLinux 
 
 func openGuardBackend() (guardBackend, error) { return nil, errNotLinux } // languard_linux.go
 func guardCleanupStale()                      {}
-func makeSVI(string) (bool, error)            { return false, errNotLinux }
+func openDot1xBackend() (dot1xBackend, error) { return nil, errNotLinux } // dot1x_linux.go
+func dot1xCleanupStale()                      {}
+
+func openMACsecBackend() (macsecBackend, error) { return nil, errNotLinux } // macsec_linux.go
+func macsecCleanupStale()                       {}
+
+func openTCBackend() (tcBackend, error) { return nil, errNotLinux } // tcprog_linux.go
+func tcCleanupStale(*Config)            {}
+func monotonicNS() int64                { return time.Now().UnixNano() }
+func makeSVI(string) (bool, error)      { return false, errNotLinux }
+
+func establishedTCP() []coppTCP { return nil } // copp_linux.go

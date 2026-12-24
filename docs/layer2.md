@@ -35,6 +35,11 @@ interface eth2
  switchport trunk allowed vlan 10,20,30-32     ! default: all VLANs
  switchport trunk native vlan 20               ! default 1; untagged frames use it
 !
+interface eth3
+ switchport mode access
+ switchport access vlan 10
+ switchport voice vlan 20                      ! an IP phone, with a PC behind it
+!
 interface vlan10                                ! SVI: the router's address in VLAN 10
  ip address 10.10.0.1 255.255.255.0
 ```
@@ -46,6 +51,8 @@ interface vlan10                                ! SVI: the router's address in V
   `switchport trunk allowed vlan LIST` line.
 - A bare `switchport` is an access port in VLAN 1. `switchport access vlan N` implies
   access mode and `switchport trunk ...` implies trunk mode.
+- `switchport voice vlan N` carries a second VLAN, tagged, on an access port, for an IP phone
+  with a PC behind it: [Voice VLAN](switching.md#voice-vlan).
 - The bridge has no implicit VLAN 1: a port carries exactly the VLANs configured. If a
   trunk's native VLAN is not in its allowed list, untagged frames are dropped.
 - A switch port cannot have an IP address; put it on the `vlanN` interface. SVIs route
@@ -180,6 +187,14 @@ and [rstp_linux.go](../rstp_linux.go)). No external program is needed.
 - **Topology changes.** A non-edge port that starts forwarding sets the TC flag for
   `hello-time + 1` seconds and flushes the MAC entries learned on the other ports; received
   TC flags are propagated the same way.
+- **Order.** A change is written to the kernel before the BPDUs that announce it are sent:
+  first the ports that stop forwarding, then those that start, then the flushes. What a port
+  learned is always flushed after it was blocked. The other way round, a frame that arrives
+  in between is learned behind the blocked port, and its host is unreachable until it speaks
+  through another port or the entry ages out.
+- **Hellos.** They go out on time whatever the kernel is doing. Link and port states are
+  read beside them, because the kernel can keep that waiting for seconds while one interface
+  comes up, and neighbors on the other links would take the bridge for dead.
 - **Legacy bridges.** A configuration BPDU (802.1D) from a neighbor puts that port in legacy
   mode for 3 seconds at a time: it sends configuration BPDUs and TCNs and uses the timers
   (`2 x forward-time` to forward), while the other ports stay rapid.
@@ -292,8 +307,10 @@ limits the BPDUs a port sends per second. The guards work in modes `rstp`, `mst`
 `rapid-pvst`, not in the kernel's `stp`. In `rapid-pvst` and `mst`, root and loop guard act
 per VLAN or instance.
 
-There is no automatic recovery from `*ERR_DISABLED`: remove the switch, then `shutdown` and
-`no shutdown`, or pull the cable.
+BPDU guard takes the port's link down (`*ERR_DISABLED`). Remove the switch, then bring the port
+back with `shutdown` and `no shutdown` or `clear errdisable interface IF`, or let
+`errdisable recovery cause bpduguard` do it after a time
+([switching.md](switching.md#err-disabled-ports)).
 
 ### Looking at it
 
@@ -394,7 +411,9 @@ description, capabilities (router, plus bridge on switch ports) and the first IP
 address. Neighbors are shown with `show lldp neighbors [detail|IFACE]`; `show lldp` shows
 timers and counters. LLDP runs on Ethernet interfaces except loopback, `sw0`, `bgN`,
 `vlanN` and `poN` (a bond's member ports speak LLDP). Interoperability is tested with
-`lldpd` in [lab/l2](../lab/l2).
+`lldpd` in [lab/l2](../lab/l2). On ports with a
+[voice VLAN](switching.md#voice-vlan), telephones get their VLAN through LLDP-MED. CDP and
+UDLD are in [switching.md](switching.md).
 
 ## Port security
 
@@ -422,9 +441,10 @@ interface eth1
 Addresses are learned from the first frames, up to the maximum, and never age; a port
 that loses its link forgets its learned addresses (the configured ones stay), and so does
 `clear port-security all|dynamic [interface IF]`, which also brings an err-disabled port
-back up. An err-disabled port stays down when its device is recreated or something else
-sets it up. IOS recovers err-disabled ports with `shutdown`/`no shutdown` or `errdisable
-recovery`; here only `clear port-security` does. A change to the port security lines
+back up. So do `clear errdisable interface IF`, `shutdown` and `no shutdown`, and
+`errdisable recovery cause psecure-violation` after a time
+([switching.md](switching.md#err-disabled-ports)). An err-disabled port stays
+down when its device is recreated or something else sets it up. A change to the port security lines
 reloads the table, so every port learns its addresses again.
 
 How it works: the table `bridge bgprouter_portsec` (hook bridge prerouting, priority -300,
@@ -450,6 +470,11 @@ address` the secure addresses (`SecureConfigured` or `SecureDynamic`). The API i
 DHCP snooping, dynamic ARP inspection, IP source guard, RA guard, DHCPv6 guard and ND
 inspection on switch and bridge-group ports: [lan-guard.md](lan-guard.md).
 
+## Who may use a port
+
+802.1X and MAC authentication against a RADIUS server close a port until its host is known,
+and can put the host into a VLAN: [dot1x.md](dot1x.md).
+
 ## Show commands
 
 `show vlan [brief|id N]`, `show interfaces switchport [IFACE]`, `show spanning-tree` ([its forms](#looking-at-it)),
@@ -462,6 +487,22 @@ Devices named `sw0`, `bgN`, `poN` and `vlanN` that it creates carry the interfac
 `bgprouter-l2`; on a configuration change it removes such devices that are no longer
 configured, and releases ports that left the configuration. Devices with those names that
 it did not create are never removed. Failed commands are logged as `layer 2 command failed`.
+
+### MAC address of the switch
+
+`sw0` takes the lowest MAC address of the ports it has when they first join it, and keeps
+it: ports that are added, removed or replaced later do not change it. The VLAN interfaces
+have the same address (hosts know their gateway by it) unless they have a `mac-address` of
+their own, and the bridge ID of the spanning tree contains it. Bridge groups (`bgN`) do the
+same. The log has `bridge keeps its MAC address`.
+
+- After a reboot, or when the last port and VLAN left the configuration and `sw0` was made
+  again, the lowest address of the ports there **at that time** counts: it differs if a port
+  with a lower one was added meanwhile. A restart of bgprouter alone changes nothing.
+- For an address that never changes, set `mac-address` on the VLAN interfaces, and
+  `spanning-tree priority` where the root bridge matters.
+- If the port the address came from leaves the switch and is cabled to the same network as a
+  routed port, two interfaces there have one address: give one of them a `mac-address`.
 
 ## Ports that disappear and come back
 
@@ -504,6 +545,6 @@ bridge-group port filter the frames entering the port, bridged or not, in table
 
 ## Not implemented
 
-VTP, 802.1X,
-sticky and aging secure addresses, per-VLAN port security limits, `errdisable recovery`,
-storm control, QinQ and private VLANs other than `switchport protected`.
+VTP, sticky and aging secure addresses, per-VLAN port security limits and QinQ. Port
+mirroring, storm control, private VLANs, CDP, UDLD and voice VLANs are in
+[switching.md](switching.md).

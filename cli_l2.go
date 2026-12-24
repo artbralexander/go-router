@@ -179,10 +179,13 @@ func (c *cliCtx) showSwitchport(name string) error {
 		if p.Mode == "trunk" {
 			mode = "trunk"
 		}
+		if kind, ok := strings.CutPrefix(p.Mode, "pvlan-"); ok {
+			mode = "private-vlan " + kind
+		}
 		fmt.Fprintf(c.out, "Administrative Mode: %s\n", mode)
 		oper := "static access"
-		if p.Mode == "trunk" {
-			oper = "trunk"
+		if p.Mode != "access" {
+			oper = mode
 		}
 		if !p.Up {
 			oper = "down"
@@ -365,6 +368,12 @@ func writeLLDPNeighbors(c *cliCtx, st LLDPStatus, detail bool, port string) erro
 		fmt.Fprintf(c.out, "System Capabilities: %s\n", strings.Join(nb.Capabilities, ","))
 		if nb.MgmtAddr != "" {
 			fmt.Fprintf(c.out, "Management Addresses:\n    IP: %s\n", nb.MgmtAddr)
+		}
+		if m := nb.MED; m != nil {
+			fmt.Fprintf(c.out, "MED Information:\n    Device type: %s\n", orStr(medClasses[m.Class], fmt.Sprintf("class %d", m.Class)))
+			for _, p := range m.Policies {
+				fmt.Fprintf(c.out, "    Network policy: %s\n", p.text())
+			}
 		}
 		fmt.Fprintln(c.out)
 	}

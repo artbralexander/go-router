@@ -78,16 +78,34 @@ func (r *Router) ospfv3API(mux *apiMux) {
 		if l := find(w, req); len(l) > 0 {
 			var out []OSPFv3Instance
 			for _, x := range l {
-				out = append(out, OSPFv3Instance{x.vrf, x.o.Status()})
+				st := x.o.Status()
+				if req.URL.Query().Get("contents") != "" {
+					x.o.addLSAText(&st) // cli_ospf6opts.go
+				}
+				out = append(out, OSPFv3Instance{x.vrf, st})
 			}
 			dnsJSON(w, out)
 		}
 	})
 	mux.HandleFunc("POST /api/ospfv3/clear", func(w http.ResponseWriter, req *http.Request) {
+		if q := req.URL.Query(); q.Get("what") == "neighbor" { // cli_ospf6opts.go
+			if l := find(w, req); len(l) > 0 {
+				n := 0
+				for _, x := range l {
+					n += x.o.ClearNeighbors(q.Get("neighbor"), q.Get("interface"))
+				}
+				if who := orStr(q.Get("neighbor"), q.Get("interface")); n == 0 && who != "" {
+					http.Error(w, "no OSPFv3 neighbor "+who, 404)
+					return
+				}
+				dnsJSON(w, map[string]int{"cleared": n})
+			}
+			return
+		}
 		do := map[string]func(*OSPF6){"process": (*OSPF6).ClearProcess, "force-spf": (*OSPF6).ForceSPF,
 			"redistribution": (*OSPF6).ClearRedistribution}[req.URL.Query().Get("what")]
 		if do == nil {
-			http.Error(w, "what must be process, force-spf or redistribution", 400)
+			http.Error(w, "what must be process, neighbor, force-spf or redistribution", 400)
 			return
 		}
 		if l := find(w, req); len(l) > 0 {
@@ -252,44 +270,53 @@ func ospfv3ShowNode() *cliNode {
 		show := func(f func(c *cliCtx, i OSPFv3Instance, args []string)) func(c *cliCtx, a []string) error {
 			return func(c *cliCtx, a []string) error {
 				v, rest := q(a)
-				var l []OSPFv3Instance
-				if err := c.get("/api/ospfv3?"+v.Encode(), &l); err != nil {
-					return err
-				}
-				for _, i := range l {
-					f(c, i, rest)
-				}
-				return nil
+				return c.ospfv3Each(v, rest, f)
+			}
+		}
+		contents := func(f func(c *cliCtx, i OSPFv3Instance, args []string)) func(c *cliCtx, a []string) error {
+			return func(c *cliCtx, a []string) error {
+				v, rest := q(a)
+				v.Set("contents", "1")
+				return c.ospfv3Each(v, rest, f)
 			}
 		}
 		nbr := func(detail bool) func(c *cliCtx, a []string) error {
 			return show(func(c *cliCtx, i OSPFv3Instance, a []string) { c.ospfv3Neighbors(i, strings.Join(a, ""), detail) })
 		}
 		detail := func() *cliNode { return kw("detail", "Detail of the neighbors").do(nbr(true)) }
-		return []*cliNode{
+		return append(ospfv3MoreShow(show), // cli_ospf6opts.go
+			frrShowNode(func(a []string) (url.Values, []string) { // igp_frr_show.go
+				v, rest := q(a)
+				v.Set("protocol", "ospf6")
+				return v, rest
+			}),
 			kw("", "").do(show(func(c *cliCtx, i OSPFv3Instance, _ []string) { c.ospfv3Summary(i) })),
 			kw("neighbor", "Neighbor list", detail(), interfaceParam("Interface name").with(detail()).do(nbr(false))).do(nbr(false)),
 			kw("interface", "Interface information",
 				kw("brief", "Brief summary of interface information").do(show(func(c *cliCtx, i OSPFv3Instance, _ []string) { c.ospfv3IfaceBrief(i) })),
 				interfaceParam("Interface name").do(show(func(c *cliCtx, i OSPFv3Instance, a []string) { c.ospfv3Ifaces(i, a[0]) })),
 			).do(show(func(c *cliCtx, i OSPFv3Instance, _ []string) { c.ospfv3Ifaces(i, "") })),
-			kw("database", "Database summary").do(show(func(c *cliCtx, i OSPFv3Instance, _ []string) { c.ospfv3Database(i) })),
-		}
+			kw("database", "Database summary", ospfv3DatabaseNodes(contents)).do(show(func(c *cliCtx, i OSPFv3Instance, _ []string) { c.ospfv3Database(i) })),
+		)
 	}))
 }
 
 func ospfv3ClearNode() *cliNode {
 	return ospfv3Node("OSPFv3 clear commands", ospfv3Scope(func(q func([]string) (url.Values, []string)) []*cliNode {
-		clear := func(what, help string) *cliNode {
-			return kw(what, help).do(func(c *cliCtx, a []string) error {
-				v, _ := q(a)
-				v.Set("what", what)
-				return c.post("/api/ospfv3/clear?" + v.Encode())
-			})
-		}
-		return []*cliNode{clear("process", "Reset the OSPFv3 process: every adjacency forms again"), clear("force-spf", "Run SPF for the OSPFv3 process"),
-			clear("redistribution", "Clear OSPFv3 route redistribution")}
+		return append(ospfv3ClearLeaves(q), ospfv3NeighborClear(q))
 	}))
+}
+
+func ospfv3ClearLeaves(q func([]string) (url.Values, []string)) []*cliNode {
+	clear := func(what, help string) *cliNode {
+		return kw(what, help).do(func(c *cliCtx, a []string) error {
+			v, _ := q(a)
+			v.Set("what", what)
+			return c.post("/api/ospfv3/clear?" + v.Encode())
+		})
+	}
+	return []*cliNode{clear("process", "Reset the OSPFv3 process: every adjacency forms again"), clear("force-spf", "Run SPF for the OSPFv3 process"),
+		clear("redistribution", "Clear OSPFv3 route redistribution")}
 }
 
 func (i OSPFv3Instance) pid() int { return cmp.Or(i.Process, 1) }
@@ -364,7 +391,14 @@ func (c *cliCtx) ospfv3Ifaces(i OSPFv3Instance, name string) {
 		if x.BDR != "" {
 			fmt.Fprintf(c.out, "  Backup Designated router (ID) %s\n", x.BDR)
 		}
-		fmt.Fprintf(c.out, "  Timer intervals configured, Hello %d, Dead %d\n", x.Hello, x.Dead)
+		fmt.Fprintf(c.out, "  Transmit Delay is %d sec\n", x.TransmitDelay)
+		fmt.Fprintf(c.out, "  Timer intervals configured, Hello %d, Dead %d, Retransmit %d\n", x.Hello, x.Dead, x.Retransmit)
+		if x.Suppressed {
+			fmt.Fprintln(c.out, "  Prefix-suppression is enabled")
+		}
+		if x.DatabaseFilter {
+			fmt.Fprintln(c.out, "  Database-filter all out")
+		}
 		fmt.Fprintf(c.out, "  Neighbor Count is %d\n", x.Nbrs)
 	}
 }

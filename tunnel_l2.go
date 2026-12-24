@@ -97,7 +97,7 @@ func (g *GREConfig) validateWaveB(c *Config, ic InterfaceConf, m tunnelMode, sou
 		if g.TTL == 0 && g.NoPMTUDisc {
 			return fmt.Errorf("tunnel mode gre multipoint: \"no tunnel path-mtu-discovery\" is not supported")
 		}
-	case !overlay && g.Destination == "":
+	case !overlay && g.Destination == "" && !isVTemplate(ic.Name):
 		return fmt.Errorf("tunnel mode %s needs a tunnel destination", m.words)
 	case !overlay && g.hostDestination():
 		if !validDNSName(g.Destination) {

@@ -219,6 +219,11 @@ func (a *allowList) protocols() {
 	if m := c.MPLS; m != nil && len(m.Interfaces) > 0 {
 		a.add("ldp", "%smeta l4proto { tcp, udp } th dport 646", a.ifaces(m.Interfaces))
 	}
+	for _, p := range c.L2VPN.l2tpPeers() { // L2TPv3 pseudowires: control and data (l2tp_run.go)
+		if m, ok := fromPeer(p); ok {
+			a.add("l2tpv3 peer", "%smeta l4proto 115", m)
+		}
+	}
 	if d := c.DHCP; d != nil && len(d.Interfaces) > 0 {
 		var names []string
 		relayed := false
@@ -316,9 +321,10 @@ func (a *allowList) protocols() {
 			a.add("tftp server", "%sudp dport 69", in)
 		}
 	}
-	if c.EVPN != nil || slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.VNI != 0 }) {
+	if c.vxlanEVPN() || slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.VNI != 0 }) {
 		a.add("vxlan", "%sudp dport 4789", a.notWAN())
 	}
+	a.cryptoMaps() // IPsec: crypto maps (cmap_config.go)
 	for _, ic := range c.Interfaces {
 		if w := ic.WireGuard; w != nil && w.ListenPort != 0 {
 			a.add("wireguard interface", "udp dport %d", w.ListenPort)
@@ -329,12 +335,22 @@ func (a *allowList) protocols() {
 			}
 		}
 		if ic.GRE != nil && isIPsecMode(ic.GRE.Mode) { // ipsec_run.go
-			if m, ok := fromPeer(ic.GRE.Destination); ok && !ic.Shutdown {
-				a.add("ipsec ikev2", "%sudp dport { 500, 4500 }", m)
-				a.add("ipsec esp", "%smeta l4proto 50", m)
-			}
+			a.ipsecPeer(ic)
 		} else if ic.GRE != nil {
+			if ic.GRE.greProtected() {
+				a.ipsecPeer(ic)
+			}
 			a.tunnelsWaveB(ic) // tunnels area: multipoint, host names, VXLAN, GENEVE (tunnel_fw.go)
+		}
+	}
+}
+
+// erspan opens the addresses ERSPAN destination sessions receive on (span.go).
+func (a *allowList) erspan() {
+	for i := range a.c.MonitorSessions {
+		s := &a.c.MonitorSessions[i]
+		if e := s.er(); s.Type == spanERDest && s.running() && e.Address != "" {
+			a.add("erspan destination", "ip daddr %s meta l4proto 47", e.Address)
 		}
 	}
 }
@@ -371,11 +387,14 @@ func controlPlaneRules(c *Config) []string {
 	}
 	a.bfd()
 	a.protocols()
+	a.erspan()
+	a.portMapping() // NAT: UPnP, NAT-PMP and PCP requests (portmap.go)
 	a.wireguard()
 	a.system() // system area: NTP server (system_unit.go)
 	// monitoring: SNMP agent (mon_unit.go)
 	a.monitoring()
 	a.conntrackSync() // HA: conntrack sync (ctsync_unit.go)
+	a.dynAuthor()     // AAA: radius dynamic-author (dot1x_unit.go)
 	a.acme()          // PKI: port 80 while an ACME challenge runs (acme_solve.go)
 	a.configSync()    // HA: config sync (cfgsync_unit.go)
 	return a.lines

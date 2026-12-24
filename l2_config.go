@@ -37,17 +37,24 @@ type L2Config struct {
 	// snooping"; "ip igmp snooping querier" makes the bridges send queries.
 	NoSnooping      bool `json:"no_igmp_snooping,omitempty"`
 	SnoopingQuerier bool `json:"igmp_snooping_querier,omitempty"`
+	// "private-vlan mapping" on VLAN interfaces (pvlan.go)
+	PVLANSVIs []PVLANSVI `json:"private_vlan_svis,omitempty"`
 }
 
 type VLANConf struct {
 	ID   int    `json:"id"`
 	Name string `json:"name,omitempty"`
+	// private VLANs (pvlan.go): primary, isolated or community, and a primary VLAN's
+	// secondaries
+	Private     string `json:"private,omitempty"`
+	Association string `json:"private_association,omitempty"`
 }
 
 // L2Port holds the layer 2 settings of one interface (a physical port or a port-channel).
 type L2Port struct {
 	Name string `json:"name"`
-	// Mode is "access" or "trunk" for a switch port; empty for other kinds.
+	// Mode is "access" or "trunk" for a switch port, or a private VLAN mode (pvlan.go);
+	// empty for other kinds.
 	Mode       string `json:"mode,omitempty"`
 	AccessVLAN int    `json:"access_vlan,omitempty"` // default 1
 	// Allowed is the trunk's VLAN list ("10,20,30-40"); empty means all.
@@ -55,7 +62,9 @@ type L2Port struct {
 	NativeVLAN int    `json:"native_vlan,omitempty"` // default 1
 	// Switchport is set by a bare "switchport" (an access port in VLAN 1).
 	Switchport bool `json:"switchport,omitempty"`
-	Protected  bool `json:"protected,omitempty"` // isolated from other protected ports
+	// VoiceVLAN is a VLAN ID, dot1p, untagged or none (voice.go)
+	VoiceVLAN string `json:"voice_vlan,omitempty"`
+	Protected bool   `json:"protected,omitempty"` // isolated from other protected ports
 	// BridgeGroup puts the port into classic bridge N.
 	BridgeGroup int `json:"bridge_group,omitempty"`
 	// ChannelGroup makes the port a member of port-channel N; ChannelMode is active,
@@ -74,6 +83,11 @@ type L2Port struct {
 	// an uplink whose loss takes the segments' links down
 	EthernetSegment int  `json:"ethernet_segment,omitempty"`
 	CoreTracking    bool `json:"evpn_core_tracking,omitempty"`
+	// private VLANs (pvlan.go), for the modes pvlan-host and pvlan-promiscuous
+	PVHostPrimary   int    `json:"private_host_primary,omitempty"`
+	PVHostSecondary int    `json:"private_host_secondary,omitempty"`
+	PVMapPrimary    int    `json:"private_mapping_primary,omitempty"`
+	PVMapping       string `json:"private_mapping,omitempty"`
 }
 
 // BridgeConf is a classic (VLAN-unaware) bridge group.
@@ -167,7 +181,14 @@ func (c *L2Config) port(name string) *L2Port {
 	return nil
 }
 
-func (p *L2Port) access() int { return orInt(p.AccessVLAN, 1) }
+// access is the VLAN of the port's untagged frames; for a private VLAN port that is the
+// primary VLAN, or 0 while none is configured.
+func (p *L2Port) access() int {
+	if p.pvlan() {
+		return p.pvPrimaryVLAN()
+	}
+	return orInt(p.AccessVLAN, 1)
+}
 func (p *L2Port) native() int { return orInt(p.NativeVLAN, 1) }
 
 // isSwitchport reports whether the port belongs to the switch bridge.
@@ -306,6 +327,9 @@ func formatVLANListOrNone(ids []int) string {
 // ---------------------------------------------------------------- validation
 
 func (c *L2Config) validate(cfg *Config) error {
+	if err := c.validatePrivate(); err != nil {
+		return err
+	}
 	seen := map[int]bool{}
 	for _, v := range c.VLANs {
 		if v.ID < 1 || v.ID > 4094 {
@@ -368,7 +392,7 @@ func (c *L2Config) validate(cfg *Config) error {
 			return fmt.Errorf("interface %s is a bridge or SVI and cannot be a switch port", p.Name)
 		}
 		switch p.Mode {
-		case "", "access", "trunk":
+		case "", "access", "trunk", modePVHost, modePVPromisc:
 		default:
 			return fmt.Errorf("interface %s: switchport mode must be access or trunk", p.Name)
 		}
@@ -385,6 +409,9 @@ func (c *L2Config) validate(cfg *Config) error {
 		}
 		if p.Mode != "access" && p.AccessVLAN != 0 {
 			return fmt.Errorf("interface %s: access vlan needs switchport mode access", p.Name)
+		}
+		if err := validateVoice(p); err != nil {
+			return err
 		}
 		roles := 0
 		if p.isSwitchport() {

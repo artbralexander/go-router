@@ -116,6 +116,7 @@ type cfgManager struct {
 	trial    *cfgTrial
 	sessions map[string]*cfgSessionInfo
 	lock     string // the session holding the exclusive lock
+	saveLock string // the NETCONF session that locked the startup configuration (netconf.go)
 	boot     bootReport
 
 	router atomic.Pointer[Router]
@@ -208,6 +209,9 @@ type changeMeta struct {
 	// Internal changes are the router's own (a rollback when a trial runs out): no lock
 	// or trial stops them.
 	Internal bool
+	// LockedBy is the session whose lock does not stop the change although it is made
+	// under another name (a NETCONF commit with "persist").
+	LockedBy string
 	// Allow refuses a change that a restricted session may not make (roleAllow).
 	Allow func(before, after string) error
 }
@@ -317,8 +321,12 @@ func (cm *cfgManager) change(r *Router, cfg *Config, body []byte, m changeMeta) 
 	}
 	slog.Info("configuration changed", "source", m.Source, "user", m.User, "revision", out.Revision, "saved", m.Save, "comment", m.Comment)
 	if newText != oldText {
+		netconfRT.changed("running", m) // NETCONF: notifications (netconf_notif.go)
 		callHome.note(chPoint{Group: "configuration", Object: "running-config", Severity: sevNotice,
 			Text: fmt.Sprintf("The configuration was changed by %s from %s, revision %d", orStr(m.User, "unknown"), orStr(m.Source, "the API"), out.Revision)})
+	}
+	if m.Save {
+		netconfRT.changed("startup", m)
 	}
 	if m.Confirm > 0 {
 		out.Trial = cm.arm(cfgTrialFrom(old, checkpoint, out.Revision, m))
@@ -344,10 +352,15 @@ func (cm *cfgManager) admit(m changeMeta, oldText string) error {
 	latest, haveLatest := cm.arch.latest()
 	cm.stateMu.Lock()
 	defer cm.stateMu.Unlock()
-	if cm.lock != "" && cm.lock != m.Session {
+	if cm.lock != "" && cm.lock != m.Session && cm.lock != m.LockedBy {
 		s := cm.sessions[cm.lock]
 		return &cfgError{code: http.StatusLocked, msg: fmt.Sprintf("the configuration is locked by %s (session %s, since %s); \"clear configuration lock\" releases it",
 			orUnknown(s.User), s.ID, s.Since.Format(time.DateTime))}
+	}
+	if m.Save {
+		if err := cm.saveLocked(m); err != nil {
+			return err
+		}
 	}
 	if t := cm.trial; t != nil {
 		if t.Session != m.Session {
@@ -366,6 +379,43 @@ func (cm *cfgManager) admit(m changeMeta, oldText string) error {
 		return &cfgError{code: http.StatusConflict, msg: msg, conflict: true}
 	}
 	return nil
+}
+
+// saveLocked refuses to write the startup configuration while a NETCONF session has locked
+// it. Called with stateMu held.
+func (cm *cfgManager) saveLocked(m changeMeta) error {
+	if cm.saveLock == "" || cm.saveLock == m.Session {
+		return nil
+	}
+	return &cfgError{code: http.StatusLocked, msg: fmt.Sprintf("the startup configuration is locked by session %s (show netconf-yang sessions); \"clear netconf-yang session\" ends it", cm.saveLock)}
+}
+
+// lockStartup takes the lock of the startup configuration, or says who has it.
+func (cm *cfgManager) lockStartup(session string) (holder string) {
+	cm.stateMu.Lock()
+	defer cm.stateMu.Unlock()
+	if cm.saveLock != "" && cm.saveLock != session {
+		return cm.saveLock
+	}
+	cm.saveLock = session
+	return ""
+}
+
+func (cm *cfgManager) unlockStartup(session string) {
+	cm.stateMu.Lock()
+	defer cm.stateMu.Unlock()
+	if cm.saveLock == session {
+		cm.saveLock = ""
+	}
+}
+
+// renameTrial gives a confirmed commit on trial to another session.
+func (cm *cfgManager) renameTrial(from, to string) {
+	cm.stateMu.Lock()
+	defer cm.stateMu.Unlock()
+	if cm.trial != nil && cm.trial.Session == from {
+		cm.trial.Session = to
+	}
 }
 
 func orUnknown(s string) string {
@@ -436,8 +486,11 @@ func (r *Router) writeMemory(m changeMeta) (revision, error) {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
 	cm.stateMu.Lock()
-	t := cm.trial
+	t, locked := cm.trial, cm.saveLocked(m)
 	cm.stateMu.Unlock()
+	if locked != nil {
+		return revision{}, locked
+	}
 	if t != nil {
 		return revision{}, &cfgError{code: http.StatusConflict, msg: "a confirmed commit is on trial: confirm it (configure confirm) before saving it"}
 	}
@@ -446,6 +499,7 @@ func (r *Router) writeMemory(m changeMeta) (revision, error) {
 		return revision{}, err
 	}
 	setPending(nil)
+	netconfRT.changed("startup", m) // NETCONF: notifications (netconf_notif.go)
 	cm.configure(r.config())
 	cm.router.Store(r)
 	go cm.backup.run("write-memory", true)
@@ -525,7 +579,9 @@ func (cm *cfgManager) expire(t *cfgTrial) {
 			t.timer = time.AfterFunc(10*time.Second, func() { cm.expire(t) })
 		}
 		cm.stateMu.Unlock()
+		return
 	}
+	netconfRT.trialTimeout(t) // NETCONF: notifications (netconf_notif.go)
 }
 
 // revert goes back to a trial's checkpoint.

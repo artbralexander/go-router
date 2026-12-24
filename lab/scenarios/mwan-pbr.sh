@@ -27,7 +27,7 @@ nsx h1 ip route add default via 10.10.0.1
 for i in 1 2; do
   nsx isp$i ip addr add 10.$i.0.2/24 dev eth0
   nsx isp$i ip addr add 198.51.100.10/32 dev lo
-  nsx isp$i socat -T2 TCP4-LISTEN:80,fork,reuseaddr SYSTEM:"echo isp$i peer=\$SOCAT_PEERADDR" >/dev/null 2>&1 &
+  nsx isp$i socat -T2 TCP4-LISTEN:80,fork,reuseaddr SYSTEM:"read l; echo isp$i peer=\$SOCAT_PEERADDR" >/dev/null 2>&1 &
 done
 
 cat >/tmp/rtr.conf <<'EOF'

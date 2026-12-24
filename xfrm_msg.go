@@ -90,7 +90,7 @@ func xfrmHashName(integ uint16) string {
 
 // xfrmSA is the body of NEWSA and UPDSA.
 func xfrmSA(s espSA) ([]byte, error) {
-	if s.Src.Is4() != s.Dst.Is4() || s.IfID == 0 || s.SPI < 256 || !s.V4 && !s.V6 {
+	if s.Src.Is4() != s.Dst.Is4() || s.IfID == 0 && s.Reqid == 0 || s.SPI < 256 || !s.V4 && !s.V6 {
 		return nil, errors.New("incomplete SA")
 	}
 	if len(s.Encr) != s.Suite.Encr.keyLen() || len(s.Integ) != integKeyLen(s.Suite.Integ) || s.Suite.Encr.aead() != (s.Suite.Integ == 0) {
@@ -114,15 +114,31 @@ func xfrmSA(s espSA) ([]byte, error) {
 	}
 	b := make([]byte, xfrmSAInfoLen)
 	copy(b, xfrmSelector(family))
+	reqid, mode := s.IfID, byte(xfrmModeTunnel)
+	if s.Reqid != 0 {
+		reqid = s.Reqid
+	}
+	if s.IfID == 0 { // a protected GRE tunnel (xfrm_gre.go), or a crypto map
+		if s.Transport {
+			mode = xfrmModeTransport
+		}
+		// the kernel checks what comes out against it: a peer cannot send for another
+		if s.Box.valid() { // a crypto map's (xfrm_cmap.go)
+			copy(b, s.Box.selector(s.In))
+		} else {
+			copy(b, greSelector(s.SelSrc, s.SelDst, nil))
+		}
+		flags &^= xfrmStateUnspec
+	}
 	copy(b[56:], s.Dst.AsSlice())
 	binary.BigEndian.PutUint32(b[72:], s.SPI)
 	b[76] = protoESP
 	copy(b[80:], s.Src.AsSlice())
 	xfrmInfinite(b[96:])
 	binary.NativeEndian.PutUint64(b[96+40:], uint64(s.Life.Seconds())) // hard_add_expires
-	binary.NativeEndian.PutUint32(b[208:], s.IfID)                     // reqid
+	binary.NativeEndian.PutUint32(b[208:], reqid)
 	binary.NativeEndian.PutUint16(b[212:], afOf(s.Dst))
-	b[214] = xfrmModeTunnel
+	b[214] = mode
 	b[216] = flags
 
 	bits := 8 * len(s.Encr)
@@ -156,7 +172,9 @@ func xfrmSA(s espSA) ([]byte, error) {
 		binary.BigEndian.PutUint16(e[4:], s.DPort)
 		b = rtattr(b, xfrmaEncap, e)
 	}
-	b = rtattr(b, xfrmaIfID, nlU32(s.IfID))
+	if s.IfID != 0 {
+		b = rtattr(b, xfrmaIfID, nlU32(s.IfID))
+	}
 	if !s.In {
 		// marks of the inner packet (policy routing, multi-WAN) must not route the outer
 		b = rtattr(b, xfrmaSetMark, nlU32(0))
@@ -177,9 +195,9 @@ func xfrmSAID(dst netip.Addr, spi uint32) []byte {
 
 // xfrmPolicy is the body of UPDPOLICY: everything of a family that leaves (or enters)
 // the tunnel interface must be ESP of this tunnel.
-func xfrmPolicy(p ipsecPolicies, dir uint8, family uint16) []byte {
+func xfrmPolicy(p ipsecPolicies, dir uint8, sel []byte) []byte {
 	b := make([]byte, xfrmPolInfoLen)
-	copy(b, xfrmSelector(family))
+	copy(b, sel)
 	xfrmInfinite(b[56:])
 	b[160] = dir
 	src, dst := p.Local, p.Remote
@@ -191,7 +209,11 @@ func xfrmPolicy(p ipsecPolicies, dir uint8, family uint16) []byte {
 	t[20] = protoESP
 	binary.NativeEndian.PutUint16(t[24:], afOf(dst))
 	copy(t[28:], src.AsSlice())
-	binary.NativeEndian.PutUint32(t[44:], p.IfID)
+	reqid := p.IfID
+	if p.Hosts != nil {
+		reqid = p.Reqid
+	}
+	binary.NativeEndian.PutUint32(t[44:], reqid)
 	t[48] = xfrmModeTunnel
 	for _, o := range []int{52, 56, 60} {
 		binary.NativeEndian.PutUint32(t[o:], ^uint32(0))
@@ -200,10 +222,45 @@ func xfrmPolicy(p ipsecPolicies, dir uint8, family uint16) []byte {
 	return rtattr(b, xfrmaIfID, nlU32(p.IfID))
 }
 
+// xfrmSelectors are the selectors of a tunnel's policies in one direction: everything of
+// each IP version, or, of a client, its address and each network it may reach.
+func xfrmSelectors(p ipsecPolicies, dir uint8) [][]byte {
+	var out [][]byte
+	if p.Hosts == nil {
+		if p.V4 {
+			out = append(out, xfrmSelector(afINET))
+		}
+		if p.V6 {
+			out = append(out, xfrmSelector(afINET6))
+		}
+		return out
+	}
+	for _, h := range p.Hosts {
+		if h.Is4() && !p.V4 || h.Is6() && !p.V6 {
+			continue
+		}
+		for _, n := range p.Nets {
+			if n.Addr().Is4() != h.Is4() {
+				continue
+			}
+			src, dst := n, netip.PrefixFrom(h, h.BitLen())
+			if dir != xfrmPolicyOut {
+				src, dst = dst, src
+			}
+			b := xfrmSelector(afOf(h))
+			copy(b, dst.Addr().AsSlice())
+			copy(b[16:], src.Addr().AsSlice())
+			b[42], b[43] = byte(dst.Bits()), byte(src.Bits())
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
 // xfrmPolicyID is the body of DELPOLICY.
-func xfrmPolicyID(ifID uint32, dir uint8, family uint16) []byte {
+func xfrmPolicyID(ifID uint32, dir uint8, sel []byte) []byte {
 	b := make([]byte, xfrmPolIDLen)
-	copy(b, xfrmSelector(family))
+	copy(b, sel)
 	b[60] = dir
 	return rtattr(b, xfrmaIfID, nlU32(ifID))
 }
@@ -227,14 +284,18 @@ type xfrmSAEntry struct {
 	Dst  netip.Addr
 	SPI  uint32
 	IfID uint32
+	Req  uint32
 	Use  espUsage
 }
+
+// own says whether the SA is this router's, perhaps of an earlier run.
+func (e xfrmSAEntry) own() bool { return isIPsecIfID(e.IfID) || e.IfID == 0 && isIPsecIfID(e.Req) }
 
 func parseXfrmSA(b []byte) (xfrmSAEntry, error) {
 	if len(b) < xfrmSAInfoLen {
 		return xfrmSAEntry{}, fmt.Errorf("short SA message: %d bytes", len(b))
 	}
-	e := xfrmSAEntry{SPI: binary.BigEndian.Uint32(b[72:]), IfID: xfrmIfID(b[xfrmSAInfoLen:]),
+	e := xfrmSAEntry{SPI: binary.BigEndian.Uint32(b[72:]), IfID: xfrmIfID(b[xfrmSAInfoLen:]), Req: binary.NativeEndian.Uint32(b[208:]),
 		Use: espUsage{Bytes: binary.NativeEndian.Uint64(b[160:]), Packets: binary.NativeEndian.Uint64(b[168:])}}
 	if binary.NativeEndian.Uint16(b[212:]) == afINET {
 		e.Dst = netip.AddrFrom4([4]byte(b[56:60]))
@@ -244,9 +305,9 @@ func parseXfrmSA(b []byte) (xfrmSAEntry, error) {
 	return e, nil
 }
 
-func parseXfrmPolicy(b []byte) (ifID uint32, dir uint8, family uint16, err error) {
+func parseXfrmPolicy(b []byte) (ifID uint32, dir uint8, sel []byte, err error) {
 	if len(b) < xfrmPolInfoLen {
-		return 0, 0, 0, fmt.Errorf("short policy message: %d bytes", len(b))
+		return 0, 0, nil, fmt.Errorf("short policy message: %d bytes", len(b))
 	}
-	return xfrmIfID(b[xfrmPolInfoLen:]), b[160], binary.NativeEndian.Uint16(b[40:]), nil
+	return xfrmIfID(b[xfrmPolInfoLen:]), b[160], b[:xfrmSelectorLen], nil
 }

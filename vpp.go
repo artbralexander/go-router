@@ -59,6 +59,7 @@ type VPPStatus struct {
 	// EVPN: whether VPP forwards it (EVPNKernel says why not) and each VNI's
 	// bridge domain
 	EVPNInVPP  bool            `json:"evpn_in_vpp,omitempty"`
+	CoPP       string          `json:"control_plane_policing,omitempty"` // who does it, and why
 	EVPNKernel string          `json:"evpn_kernel,omitempty"`
 	EVPN       []VPPEVPNStatus `json:"evpn,omitempty"`
 	FIB        *VPPFIBStatus   `json:"fib,omitempty"`
@@ -112,12 +113,13 @@ type vppRuntime struct {
 	version string
 	drivers map[string]string // PCI address -> kernel driver it had
 	ok      bool              // it has been up once
+	links   *vppLinks         // vpp_link.go
 }
 
 func newVPPRuntime(cfg *VPPConfig) *vppRuntime {
 	return &vppRuntime{cfg: cfg, paths: newVPPPaths(vppRunDir), exec: execRunner,
 		mirror:   func(name string) bool { _, err := net.InterfaceByName(name); return err == nil },
-		startErr: make(chan error, 1), drivers: map[string]string{}}
+		startErr: make(chan error, 1), drivers: map[string]string{}, links: newVPPLinks()}
 }
 
 // cli runs one VPP command through vppctl.
@@ -430,6 +432,8 @@ func (r *Router) startVPPUnit(c *Config) error {
 		if err := r.vppdp.connect(api); err != nil {
 			return err
 		}
+		rt.links.learn(vc.Ports)
+		rt.links.watch(rt.paths.API, r.vppdp.mirrorOf, r.portLinkChanged)
 		if n == 1 {
 			firstUp <- struct{}{}
 			return nil
@@ -440,6 +444,7 @@ func (r *Router) startVPPUnit(c *Config) error {
 		return nil
 	}
 	rt.down = func() {
+		rt.links.close()
 		r.vppdp.disconnect()
 		r.mfwd.setVPP(nil)
 	}
@@ -625,6 +630,9 @@ func (r *Router) handleVPP(w http.ResponseWriter, req *http.Request) {
 			st.Tunnels = append(st.Tunnels, VPPTunnelStatus{Name: name, Kind: kind, Kernel: why, VPP: fib.Tunnels[name]})
 		}
 		slices.SortFunc(st.Tunnels, func(a, b VPPTunnelStatus) int { return strings.Compare(a.Name, b.Name) })
+		if c.QoS != nil && c.QoS.ControlPlane != "" {
+			st.CoPP = coppVPPNote
+		}
 		access := map[string]uint32{}
 		if c.EVPN != nil {
 			st.EVPNInVPP, st.EVPNKernel = vppEVPN(c)

@@ -77,9 +77,10 @@ echo "--- BPDU guard"
 conf "interface m2" "spanning-tree bpduguard enable"
 want 10 "a BPDU disables the port" "cli show spanning-tree | grep m2 | grep -q ERR_DISABLED" "cli show spanning-tree"
 want 5 "it is blocked in the kernel" "[ \"\$(kstate m2 10)\" != forwarding ] || [ \$(cat /sys/class/net/m2/brport/state) = 0 ]" "bridge -d vlan show dev m2; cat /sys/class/net/m2/brport/state"
+want 5 "its link is down" "cli show interfaces status err-disabled | grep m2 | grep -q bpduguard && ip link show m2 | grep -q 'state DOWN'" "cli show interfaces status err-disabled; ip link show m2"
 conf "interface m2" "no spanning-tree bpduguard" "shutdown"; sleep 1; conf "interface m2" "no shutdown"
 want 15 "shutdown and no shutdown bring it back" "cli show spanning-tree mst 2 | grep -q 'm2 *Root  FWD'" "cli show spanning-tree mst"
 grep 'WARN\|ERROR' /tmp/m.log | grep -v 'bpduguard' | sort | uniq -c | head
-chk "no unexpected warnings" "! grep 'WARN\|ERROR' /tmp/m.log | grep -qv bpduguard"
+chk "no unexpected warnings" "! grep 'WARN\|ERROR' /tmp/m.log | grep -qv 'bpduguard\|BPDU guard'"
 save
 echo "=== TREES DONE passed=$pass failed=$fail"

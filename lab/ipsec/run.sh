@@ -3,7 +3,9 @@
 # the VM image: the WSL2 kernel of the Docker labs has no XFRM interfaces. Builds
 # bgprouter and a test image (the VM image plus strongSwan), boots it under QEMU in a
 # container and runs test.sh inside. Run it in a private Docker daemon (/dev/kvm makes it
-# fast): bash lab/ipsec/run.sh [options] [SECTION...]     sections: see test.sh
+# fast): bash lab/ipsec/run.sh [options] [SECTION...]     sections: see the scripts
+#   --vpn      vpn.sh instead: protected GRE and DMVPN, revocation, remote access
+#   --maps     cmap.sh instead: crypto maps
 #   --keep     reuse the image of the previous run (the binary is always built)
 #   --shell    boot the image with SSH on the container's port 22, for debugging
 set -eu
@@ -12,12 +14,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 command -v cygpath >/dev/null && { here=$(cygpath -m "$here"); root=$(cygpath -m "$root"); }
 work=${WORK:-$root/vm/stage/ipsec}
-keep= mode=test sections=
+keep= mode=test script=test.sh sections=
 while [ $# -gt 0 ]; do
   case $1 in
     --keep) keep=1 ;;
     --shell) mode=shell ;;
-    -*) echo "usage: run.sh [--keep] [--shell] [SECTION...]" >&2; exit 2 ;;
+    --vpn) script=vpn.sh ;;
+    --maps) script=cmap.sh ;;
+    -*) echo "usage: run.sh [--vpn|--maps] [--keep] [--shell] [SECTION...]" >&2; exit 2 ;;
     *) sections="$sections $1" ;;
   esac
   shift
@@ -29,11 +33,11 @@ docker run --rm -v "$root:/src:ro" -v "$work/in:/o" -w /src -e CGO_ENABLED=0 gol
 if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
   cp "$root"/vm/config.json "$root"/vm/routershell "$root"/vm/bgprouter.initd "$work/in/"
   mkdir -p "$work/in/iso" && cp "$root"/vm/iso/* "$work/in/iso/"
-  docker run --rm --privileged -e EXTRA_PKGS="strongswan iperf3 conntrack-tools" -v "$work/in:/in:ro" -v "$work/out:/out" \
+  docker run --rm --privileged -e EXTRA_PKGS="strongswan iperf3 conntrack-tools openssl busybox-extras frr freeradius freeradius-eap" -v "$work/in:/in:ro" -v "$work/out:/out" \
     -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh >/dev/null
 fi
 rm -rf "$work/files"; mkdir -p "$work/files"
-cp "$here/test.sh" "$work/in/bgprouter" "$work/files/"
+cp "$here/lib.sh" "$here/test.sh" "$here/vpn.sh" "$here/cmap.sh" "$work/in/bgprouter" "$work/files/"
 echo "$sections" > "$work/files/sections"
 docker run --rm -v "$work:/work" alpine:3.21 sh -c \
   'apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s 64M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img'
@@ -67,9 +71,9 @@ X
 fi
 cat > "$work/test.exp" <<X
 $login
-expect "# " { send "rc-service bgprouter stop; sh /mnt/test.sh\r" }
+expect "# " { send "rc-service bgprouter stop; sh /mnt/$script\r" }
 expect {
-  -re {IPSEC VM DONE passed=[0-9]+ failed=[0-9]+} {}
+  -re {IPSEC VM DONE passed=[0-9]+ failed=[0-9]+ ===} {}
   timeout { puts "\nTIMEOUT"; exit 2 }
 }
 send "poweroff\r"
@@ -78,4 +82,4 @@ X
 docker run --rm $kvm -e QEMU="$qemu" -v "$work:/work" alpine:3.21 \
   sh -c 'apk add -q qemu-system-x86_64 expect >/dev/null && expect /work/test.exp' > "$work/out.txt" 2>&1 || true
 tr -d '\r' < "$work/out.txt" | sed -n '/=== IPSEC VM START/,$p'
-grep -q "IPSEC VM DONE passed=[1-9][0-9]* failed=0" "$work/out.txt"
+grep -q "IPSEC VM DONE passed=[1-9][0-9]* failed=0 ===" "$work/out.txt"

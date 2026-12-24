@@ -5,6 +5,19 @@ import (
 	"strings"
 )
 
+// setDefault is "default COMMAND", as on IOS: the router behaves as if the command had never
+// been typed. For most that is "no COMMAND". Where "no" is a setting of its own ("no cdp
+// enable" keeps CDP off a port, "cdp enable" insists on it), both forms go.
+func (s *cfgSession) setDefault(line string) {
+	n, canon, err := s.resolve(line, true)
+	if line == "" || err != nil || !n.neg || n.apply == nil {
+		s.negate(line)
+		return
+	}
+	text, list := strings.Join(canon, " "), s.container()
+	*list = slices.DeleteFunc(*list, func(l *cfgLine) bool { return l.text == text || l.text == "no "+text })
+}
+
 // negateBGPShared removes the other lines that say the same as a removed BGP line. A VRF's
 // neighbor has one session for both address families, so its settings (and "redistribute")
 // are written in both blocks: left in the other one, the setting would come back. A peer

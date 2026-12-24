@@ -113,23 +113,25 @@ type vppDP struct {
 
 	mu      sync.Mutex
 	cond    *sync.Cond
-	ports   map[string]bool          // Linux names of the ports
-	routes  map[vppKey]*vppRouteWant // every installed route; nil: not through VPP
-	have    map[vppKey]*vppRouteWant // what VPP has
-	failed  map[vppKey]string        // why a route is not in VPP
-	ifs     map[string]vppIfWant     // wanted per port
-	ifsHave map[string]vppIfWant     // what VPP has
-	tables  map[uint32]bool          // IP tables created in VPP
-	dirty   map[vppKey]bool          // routes to write
-	ifDirty bool                     // interfaces to write
-	names   map[int]string           // ifindex -> name cache
-	api     vppClient                // nil: not connected
-	swIf    map[string]uint32        // mirror name -> VPP interface
-	tapIf   map[string]uint32        // mirror name -> VPP side of its tap
-	doors   map[uint32]string        // table -> door port, as written
-	layout  uint64                   // bumped when modes or doors change
-	global  bool                     // punts and ethertypes are set
-	osi     bool                     // VPP loads the osi plugin: punt IS-IS
+	ports   map[string]bool           // Linux names of the ports
+	routes  map[vppKey]*vppRouteWant  // every installed route; nil: not through VPP
+	have    map[vppKey]*vppRouteWant  // what VPP has
+	failed  map[vppKey]string         // why a route is not in VPP
+	ifs     map[string]vppIfWant      // wanted per port
+	ifsHave map[string]vppIfWant      // what VPP has
+	ifsConf map[string]vppIfWant      // ifs without the learned addresses
+	learned map[string][]netip.Prefix // addresses from leases and delegated prefixes (learned.go)
+	tables  map[uint32]bool           // IP tables created in VPP
+	dirty   map[vppKey]bool           // routes to write
+	ifDirty bool                      // interfaces to write
+	names   map[int]string            // ifindex -> name cache
+	api     vppClient                 // nil: not connected
+	swIf    map[string]uint32         // mirror name -> VPP interface
+	tapIf   map[string]uint32         // mirror name -> VPP side of its tap
+	doors   map[uint32]string         // table -> door port, as written
+	layout  uint64                    // bumped when modes or doors change
+	global  bool                      // punts and ethertypes are set
+	osi     bool                      // VPP loads the osi plugin: punt IS-IS
 	macOf   func(name string) net.HardwareAddr
 	prep    func(name string) // readies a door mirror in Linux
 	// tunnels (vpp_tunnel.go): wanted, in VPP, and why one failed
@@ -155,7 +157,10 @@ type vppDP struct {
 
 	writes, writeErrs uint64
 	lastErr           string
-	rec               struct {
+	// written tells BGP, per table, what the writer has dealt with (bgp_fibpending.go)
+	written map[uint32]func([]netip.Prefix)
+	wrote   []vppKey
+	rec     struct {
 		at                     time.Time
 		took                   time.Duration
 		added, removed, unchgd int
@@ -187,7 +192,7 @@ func (d *vppDP) configure(ports []string) {
 	d.enabled.Store(len(ports) > 0)
 	if len(ports) == 0 {
 		d.routes, d.have, d.failed, d.dirty = map[vppKey]*vppRouteWant{}, map[vppKey]*vppRouteWant{}, map[vppKey]string{}, map[vppKey]bool{}
-		d.ifs, d.ifsHave = map[string]vppIfWant{}, map[string]vppIfWant{}
+		d.ifs, d.ifsConf, d.ifsHave = map[string]vppIfWant{}, nil, map[string]vppIfWant{}
 		d.tuns, d.tunSt, d.tunErr = map[string]*vppTunnel{}, map[string]*vppTunState{}, map[string]string{}
 	}
 	d.names = map[int]string{}
@@ -372,11 +377,39 @@ func (d *vppDP) sync() {
 	d.waitLocked(d.gen)
 }
 
-// setIfaces sets the ports' tables, addresses and MTUs.
+// setIfaces sets the ports' tables, configured addresses and MTUs.
 func (d *vppDP) setIfaces(ifs map[string]vppIfWant) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for n, w := range ifs {
+	d.ifsConf = ifs
+	d.updateIfs()
+}
+
+// setLearned sets the addresses an interface has besides the configured ones. They are
+// kept for interfaces that are not ports too: one may become a port later.
+func (d *vppDP) setLearned(iface string, addrs []netip.Prefix) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.learned == nil {
+		d.learned = map[string][]netip.Prefix{}
+	}
+	if d.learned[iface] = addrs; len(addrs) == 0 {
+		delete(d.learned, iface)
+	}
+	d.updateIfs()
+}
+
+// updateIfs gives the writer what the ports should have, when that changed. Caller holds mu.
+func (d *vppDP) updateIfs() {
+	ifs := map[string]vppIfWant{}
+	for n, w := range d.ifsConf {
+		if w.Addrs = slices.Clone(w.Addrs); w.Kernel == "" && w.Bridge == 0 {
+			for _, a := range d.learned[n] {
+				if !slices.Contains(w.Addrs, a) {
+					w.Addrs = append(w.Addrs, a)
+				}
+			}
+		}
 		slices.SortFunc(w.Addrs, func(a, b netip.Prefix) int { return cmp.Compare(a.String(), b.String()) })
 		ifs[n] = w
 	}
@@ -465,7 +498,9 @@ func (d *vppDP) writer(kick, stop chan struct{}) {
 			return
 		case <-kick:
 		}
-		for d.flush() {
+		for more := true; more; {
+			more = d.flush()
+			d.tellWritten()
 		}
 	}
 }
@@ -496,6 +531,9 @@ func (d *vppDP) flush() bool {
 		}
 		delete(d.dirty, k)
 		n++
+		if d.written[k.Table] != nil {
+			d.wrote = append(d.wrote, k)
+		}
 		ops, after = d.routeOps(k, ops, after)
 	}
 	more := len(d.dirty) > 0 || d.ifDirty || tunMore
@@ -514,6 +552,44 @@ func (d *vppDP) flush() bool {
 	}
 	d.cond.Broadcast()
 	return more
+}
+
+func (d *vppDP) tellWritten() {
+	d.mu.Lock()
+	by := map[uint32][]netip.Prefix{}
+	for _, k := range d.wrote {
+		by[k.Table] = append(by[k.Table], k.Prefix)
+	}
+	d.wrote = nil
+	fs := maps.Clone(d.written)
+	d.mu.Unlock()
+	for t, ps := range by {
+		if f := fs[t]; f != nil {
+			f(ps)
+		}
+	}
+}
+
+// state is what became of the route for p.
+func (d *vppDP) state(table uint32, p netip.Prefix) fibState {
+	if !d.enabled.Load() {
+		return fibOK
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	k := vppKey{table, p.Masked()}
+	w := d.routes[k]
+	switch {
+	case w == nil:
+		return fibOK // not VPP's business
+	case d.dirty[k]:
+		return fibPending
+	case d.failed[k] != "":
+		return fibFailed
+	case !d.current(k, w):
+		return fibPending // with the writer
+	}
+	return fibOK
 }
 
 func (d *vppDP) fail(k vppKey, what string, err error) {
@@ -1099,6 +1175,9 @@ func (d *vppDP) reconcile() error {
 		if b, why := d.build(k, w); why == "" && vppSameRoute(b, r) {
 			d.have[k] = d.stamp(w)
 			delete(d.dirty, k)
+			if d.written[k.Table] != nil {
+				d.wrote = append(d.wrote, k)
+			}
 			same++
 			continue
 		}
@@ -1166,7 +1245,11 @@ func vppSameRoute(a, b *vppRoute) bool {
 			if nh.IsValid() && nh.IsUnspecified() {
 				nh = netip.Addr{}
 			}
-			s = append(s, fmt.Sprint(p.SwIfIndex, nh, p.Labels))
+			w := uint8(1)
+			if len(r.Paths) > 1 {
+				w = max(p.Weight, 1)
+			}
+			s = append(s, fmt.Sprint(p.SwIfIndex, nh, p.Labels, w))
 		}
 		slices.Sort(s)
 		return s
@@ -1226,6 +1309,21 @@ func (f *vppTeeFIB) Delete(r *Route) error {
 }
 
 // connected passes an interface subnet to VPP (the kernel has it already).
+func (f *vppTeeFIB) fibState(r *Route) fibState { return f.dp.state(f.table, r.Prefix) }
+
+func (f *vppTeeFIB) onWritten(fn func([]netip.Prefix)) {
+	f.dp.mu.Lock()
+	defer f.dp.mu.Unlock()
+	if fn == nil {
+		delete(f.dp.written, f.table)
+		return
+	}
+	if f.dp.written == nil {
+		f.dp.written = map[uint32]func([]netip.Prefix){}
+	}
+	f.dp.written[f.table] = fn
+}
+
 func (f *vppTeeFIB) connected(r *Route, on bool) {
 	f.dp.connected(f.table, r, on)
 }
@@ -1245,6 +1343,7 @@ func (f *vppTeeFIB) refreshMapped() {
 }
 
 func (f *vppTeeFIB) Close() error {
+	f.onWritten(nil)
 	if c, ok := f.inner.(interface{ Close() error }); ok {
 		return c.Close()
 	}
