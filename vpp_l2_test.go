@@ -587,3 +587,25 @@ func TestVPPL2Counters(t *testing.T) {
 		t.Errorf("%+v, %d reads within a second", c, reads)
 	}
 }
+
+// The interface of a bridge-domain in VPP is there only once VPP has made it: the start
+// does not fail over it, and it gets its VRF and address when it appears.
+func TestVPPL2InterfaceComesLater(t *testing.T) {
+	c := vppL2Conf(t, "vrf definition red\nl2vpn evpn instance 5 vlan-based\nbridge-domain 5\n member vpp2\n member evpn-instance 5\n"+
+		"interface BDI5\n vrf forwarding red\n ip address 192.0.2.1/24\n")
+	f := &fakeMember{names: map[int]string{7: "red"}, masters: map[string]string{"vpp1": ""}}
+	r := memberRouter(f)
+	if err := r.applyIfaces(c); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.take(); slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "l2bd5") }) {
+		t.Errorf("did %q without the interface", got)
+	}
+	f.masters["l2bd5"] = ""
+	if err := r.applyIfaces(c); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := f.take(), []string{"l2bd5 into [red] up", "l2bd5 add 192.0.2.1/24"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("did %q, want %q", got, want)
+	}
+}

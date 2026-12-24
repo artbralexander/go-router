@@ -158,12 +158,17 @@ rpid=$!
 
 echo "== Control plane =="
 wait_for 60 "r1 runs with VPP" bash -c '$V show version'
+if ! kill -0 $rpid; then echo "  FAIL  r1 does not start"; tail -5 /tmp/router.log; exit 1; fi
 wait_for 90 "LDP between r1 and p (FRR), through VPP's port" bash -c 'cli "show mpls ldp neighbor" | grep -q Oper'
 for n in 2 3; do
   wait_for 90 "pe$n: BGP with r1" bash -c "pe pe$n show bgp summary | grep '^10.255.0.1 ' | grep -qvE 'Idle|Active|Connect|Open'"
 done
 wait_for 60 "r1: both PEs of instance 10 have transport labels" bash -c '[ "$(cli "show l2vpn evpn evi 10 detail" | grep -c "transport labels [0-9]")" -ge 2 ]'
 
+if ! cli "show mpls ldp neighbor" | grep -q Oper; then # nothing below can work
+  tail -30 /tmp/router.log | cut -c1-240; cli "show dataplane"; cli "show ip ospf neighbor"; cat /tmp/p-*.log
+  vtysh --vty_socket /run/p -c "show ip ospf neighbor" -c "show mpls ldp neighbor"; exit 1
+fi
 echo "== Where each service runs =="
 check "vpp1, the core, is VPP's" bash -c 'mode vpp1 | grep -q " VPP" && ! mode vpp1 | grep -q kernel'
 check "vpp2 is in bridge-domain 10 in VPP" invpp vpp2 "bridge-domain 10"

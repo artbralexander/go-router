@@ -122,6 +122,11 @@ func (r *Router) applyIfaces(c *Config) error {
 
 // applyIface gives one interface its VRF and addresses.
 func (r *Router) applyIface(c *Config, dp vrfDataplane, name string, w appliedIface) error {
+	if c.VPP != nil && !r.st.member.exists(name) && slices.Contains(append(vppEVPNBridges(c), vppL2Mirrors(c)...), name) {
+		delete(r.st.ifaces, name) // VPP makes it later, and vppMirrorAdded comes here again
+		slog.Debug("interface is not there yet", "if", name)
+		return nil
+	}
 	if w.VRF != "" {
 		w.VRFIdx = r.st.vrfIdx[w.VRF]
 		// joining a VRF moves the addresses, so it comes before they are set
