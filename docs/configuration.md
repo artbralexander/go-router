@@ -3866,7 +3866,7 @@ ip access-list extended WAN-IN                 ! or: access-list 100-199|2000-26
  permit udp any any range 33434 33534
  deny   tcp any any neq 22 log                 ! also: lt N, gt N
  permit icmp any any echo-reply                ! echo, unreachable, time-exceeded, ...
- permit esp any any                            ! gre, esp, ahp, ospf, pim, igmp or <0-255>
+ permit esp any any                            ! gre, esp, ahp, ospf, eigrp, pim, igmp or <0-255>
 ipv6 access-list WAN6-IN
  permit icmp any any packet-too-big            ! nd-ns, nd-na, router-advertisement, ...
  permit tcp any 2001:db8:1::/64 eq 443

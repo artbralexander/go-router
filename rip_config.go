@@ -728,6 +728,18 @@ func (d dvIGP) coppPeers() (out []coppPeer) {
 		}
 		p.mu.Unlock()
 	}
+	for _, p := range []*EIGRP{d.eigrp, d.eigrp6} {
+		if p == nil {
+			continue
+		}
+		p.mu.Lock()
+		for k, n := range p.nbrs {
+			if n.up {
+				out = append(out, coppPeer{addr: k.Addr, proto: 88})
+			}
+		}
+		p.mu.Unlock()
+	}
 	return out
 }
 

@@ -47,7 +47,7 @@ object-group interface INSIDE
 | Group | Members |
 |---|---|
 | `network` | `host A`, `A.B.C.D MASK` (a subnet mask, not a wildcard), `A.B.C.D/M`, `X:X::X/M`, `range FIRST LAST`, `fqdn [v4\|v6] NAME` (see [DNS names](#dns-names-in-network-groups)), `address-list NAME` (see [lists from URLs](#address-lists-from-urls)). IPv4 and IPv6 may be mixed in one group (IOS XE keeps IPv6 in `v6-network` groups); a list of one family uses only that family's members. |
-| `service` | `tcp`, `udp` or `tcp-udp` with an optional `source OP PORT` and a destination `OP PORT` (`eq`, `neq`, `lt`, `gt`, `range A B`); `icmp [TYPE]` (IPv4), `icmpv6 [TYPE]` (IPv6); a protocol name (`gre`, `esp`, `ahp`, `ospf`, `pim`, `igmp`) or number. |
+| `service` | `tcp`, `udp` or `tcp-udp` with an optional `source OP PORT` and a destination `OP PORT` (`eq`, `neq`, `lt`, `gt`, `range A B`); `icmp [TYPE]` (IPv4), `icmpv6 [TYPE]` (IPv6); a protocol name (`gre`, `esp`, `ahp`, `ospf`, `eigrp`, `pim`, `igmp`) or number. |
 | `mac` | MAC addresses, `H.H.H` or `aa:bb:cc:dd:ee:ff`. |
 | `interface` | `interface NAME`. |
 
