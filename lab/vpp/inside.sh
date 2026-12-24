@@ -675,6 +675,26 @@ check "the kernel's L3VNI did not (l3vx5000 tx +$(( $(cat /sys/class/net/l3vx500
 wait_for 60 "type-5 IPv6: via the VTEP's IPv4-mapped address (::ffff:10.91.6.10) on the BVI" sh -c "$V show ip6 fib table 1001 2001:db8:98::/64 | grep -q '::ffff:a5b:60a bvi'"
 wait_for 30 "type-5 IPv6: host4 (VRF red) reaches host9" ip netns exec host4 ping -6 -c 3 -W 2 2001:db8:98::10
 check "show dataplane: both VNIs ready" sh -c 'o=$(bgprouter cli -c "show dataplane"); echo "$o" | grep -E "^5000 +L3 +1001" | grep -q ready && echo "$o" | grep -E "^10100 +L2" | grep -q ready'
+# a static MAC (evpn_mobility.go): in VPP's table before the host speaks, sticky for FRR
+printf 'configure terminal\nl2vpn evpn\nvni 10100\nmac-address static 02aa.0000.0017 interface vpp7\nend\n' | bgprouter cli >/dev/null
+wait_for 30 "a static MAC is a static entry on the port in VPP" sh -c "$V show l2fib all | grep 02:aa:00:00:00:17 | grep ' \* ' | grep -q host-veth7"
+wait_for 30 "FRR: its route is sticky" sh -c "$FV -c 'show bgp l2vpn evpn route type macip' | grep -A4 02:aa:00:00:00:17 | grep -qi sticky"
+printf 'configure terminal\nl2vpn evpn\nvni 10100\nno mac-address static 02aa.0000.0017 interface vpp7\nend\n' | bgprouter cli >/dev/null
+wait_for 30 "removed from VPP" sh -c "! $V show l2fib all | grep -q 02:aa:00:00:00:17"
+# a network behind host9, whose type-5 route names host9 as its gateway (evpn_gwip.go)
+ip netns exec host9 ip addr add 198.18.5.1/32 dev lo
+ip netns exec vtep ip route add 198.18.5.0/24 via 10.98.0.10 vrf red
+$FV -c "configure terminal" -c "router bgp 65004 vrf red" -c "address-family ipv4 unicast" -c "redistribute kernel" -c "exit-address-family" \
+  -c "address-family l2vpn evpn" -c "no advertise ipv4 unicast" -c "advertise ipv4 unicast gateway-ip" >/dev/null
+printf 'configure terminal\nrouter bgp 65001\naddress-family l2vpn evpn\nenable-resolve-overlay-index\nend\n' | bgprouter cli >/dev/null
+wait_for 30 "type-5 with a gateway: resolved in the VRF" sh -c 'bgprouter cli -c "show bgp l2vpn evpn" | grep "198.18.5.0" | grep -q "GW:10.98.0.10" && bgprouter cli -c "show ip bgp vrf red 198.18.5.0/24" | grep -q "10.98.0.10"'
+wait_for 30 "in VPP it leads to the gateway's VTEP" sh -c "$V show ip fib table 1001 198.18.5.0/24 | grep -q '10.91.6.10 bvi'"
+wait_for 30 "host3 reaches the network behind host9" ip netns exec host3 ping -c 2 -W 2 198.18.5.1
+printf 'configure terminal\nrouter bgp 65001\naddress-family l2vpn evpn\nno enable-resolve-overlay-index\nend\n' | bgprouter cli >/dev/null
+$FV -c "configure terminal" -c "router bgp 65004 vrf red" -c "address-family ipv4 unicast" -c "no redistribute kernel" -c "exit-address-family" \
+  -c "address-family l2vpn evpn" -c "no advertise ipv4 unicast" -c "advertise ipv4 unicast" >/dev/null
+ip netns exec vtep ip route del 198.18.5.0/24 vrf red
+wait_for 30 "type-5: host3 reaches host9 as before" ip netns exec host3 ping -c 2 -W 2 10.98.0.10
 
 echo "== BGP unnumbered on a VPP port =="
 wait_for 90 "session with FRR by interface (router advertisements punted)" sh -c 'bgprouter cli -c "show bgp neighbors vpp8" | grep -q "BGP state = Established"'
