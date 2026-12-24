@@ -51,7 +51,7 @@ unchanged. The change that finishes a feature updates its row here.
 |---|---|---|
 | RIPv2 and RIPng | `router rip`, `ipv6 router rip` | wave 1 |
 | EIGRP (RFC 7868), classic and named mode | `router eigrp` | wave 1 |
-| Remaining OSPFv3 options: `summary-prefix`, `default-metric`, `distribute-list`, `filter-list`, NSSA options, virtual links, point-to-multipoint and NBMA, prefix suppression, timers, PE settings and sham links in address families | `router ospfv3` | done (ospf6-parity) |
+| Remaining OSPFv3 options: `summary-prefix`, `default-metric`, `distribute-list`, `filter-list`, NSSA options, virtual links, point-to-multipoint and NBMA, prefix suppression, timers, PE settings and sham links in address families | `router ospfv3` | done |
 | OSPFv3 demand circuits and flood reduction (DoNotAge LSAs), `manet` networks, IPsec authentication (RFC 4552) | `ospfv3 demand-circuit`, `flood-reduction`, `authentication ipsec` | not planned: IPsec on the link does the last |
 | Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, DSCP | `router ospf` | wave 1 |
 | IS-IS: multi-topology, `clear isis`, SPF back-off, purge originator, LDP sync, graceful restart | `router isis` | wave 1 |
@@ -321,17 +321,21 @@ of their wave:
 | Crypto maps, then MOBIKE (RFC 4555) | crypto-map |
 | Segment routing with MPLS: IS-IS, OSPFv2, OSPFv3, BGP | segment-routing |
 | SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
-| NETCONF; gNMI if it is realistic without other software | netconf |
+| NETCONF, then gNMI | netconf, gnmi |
 | L2TPv3 pseudowires, then L2TP remote access | l2tp |
 | Babel, then TWAMP | babel |
+| MACsec with MKA | macsec |
+| LISP | lisp |
+| RIPv2 and RIPng, EIGRP | rip, eigrp |
+| OSPFv2 and IS-IS parity with FRR | ospf2-parity, isis-parity |
+| EVPN over MPLS, in the kernel and in VPP; EVPN over VXLAN: what is missing | evpn-mpls, evpn-mpls-vpp, evpn-vxlan-2 |
+| PIM6, MLD, MSDP and the rest of multicast (finished, next to be merged), then bidirectional PIM | multicast |
+| Fast reroute with LFA for OSPF and IS-IS (finished, next to be merged); OSPF and IS-IS react to a lost carrier at once | fast-reroute, igp-link-down |
 
 These follow when what they build on is merged, in this order:
 
 | Feature | Size | Needs before the work |
 |---|---|---|
-| MACsec with MKA | L | `dot1x` |
-| EVPN over MPLS and the rest of [EVPN](#evpn-over-mpls-and-what-vxlan-is-missing) | - | - |
-| Fast reroute with LFA for OSPF and IS-IS | L | OSPF and IS-IS parity branches, `bgp-extras` for the backup routes in the RIB |
 | TI-LFA, with MPLS labels and with SRv6 | L | `segment-routing`, `srv6`, fast reroute |
 | SR policies with colour and explicit paths, automatic steering of BGP routes, SR policies by BGP (RFC 9256, RFC 9830) | L | `segment-routing`, `srv6` |
 | Flex-Algo (RFC 9350), with both data planes | M | `segment-routing`, `srv6` |
