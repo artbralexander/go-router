@@ -38,6 +38,8 @@ wait_for 30 "IPv6 route from FRR in the kernel" sh -c "$R ip -6 route show 2001:
 wait_for 30 "VRF red route from FRR in the kernel" sh -c "$R ip route show vrf red 192.168.92.0/24 | grep -q 'proto bgp'"
 wait_for 30 "FRR has 10.20.0.0/24, 10.21.0.0/24 and 2001:db8:20::/64" sh -c \
   'ip route show 10.20.0.0/24 | grep -q 10.92.0.2 && ip route show 10.21.0.0/24 | grep -q 10.93.0.2 && ip -6 route show 2001:db8:20::/64 | grep -q "proto bgp"'
+wait_for 30 "FRR has the EVPN routes of VNI 10100 (type 3) and of VRF red (type 5)" sh -c \
+  "vtysh -c 'show bgp l2vpn evpn' | grep -q '\[3\]:' && vtysh -c 'show bgp l2vpn evpn' | grep -q '\[5\]:.*10.21.0.0'"
 check "h1 reaches FRR (IPv4)" nsx h1 ping -c1 -W2 192.168.92.1
 check "h1 reaches FRR (IPv6)" nsx h1 ping -c1 -W2 2001:db8:92::1
 check "h2 reaches FRR from VRF red" nsx h2 ping -c1 -W2 192.168.92.1
@@ -82,6 +84,12 @@ restart() {
       "$R ip route show 192.168.92.0/24 | grep -q 10.92.0.3 && $R ip -6 route show 2001:db8:92::/64 | grep -q fd00:92::3 && $R ip route show vrf red 192.168.92.0/24 | grep -q 10.93.0.3"
     check "$kind, while down: FRR keeps our routes as stale" sh -c \
       "vtysh -c 'show bgp ipv4 unicast 10.20.0.0/24' | grep -qi stale"
+    if [ "$kind" = planned ]; then
+      check "$kind, while down: the devices of the L3VNI stay, that of the L2 VNI is gone" sh -c \
+        "$R ip link show l3vx5000 && $R ip link show l3br5000 && ! $R ip -o link show type vxlan | grep -v l3vx5000 | grep ."
+      check "$kind, while down: FRR keeps type 5, and no route of the L2 VNI" sh -c \
+        "o=\$(vtysh -c 'show bgp l2vpn evpn'); echo \"\$o\" | grep -q '\[5\]:.*10.21.0.0' && ! echo \"\$o\" | grep '\[3\]:'"
+    fi
   else
     check "$kind, while down: the routes are gone from the kernel" sh -c "! $R ip route show 192.168.92.0/24 | grep -q ."
     wait_for 5 "$kind, while down: FRR flushed our routes at once" sh -c '! ip route show 10.20.0.0/24 | grep -q .'
