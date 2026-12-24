@@ -29,6 +29,7 @@ const (
 	labelOwnerBGPVPN = "bgp-vpn"
 	labelOwnerBGPLU  = "bgp-lu"
 	labelOwnerL2VPN  = "l2vpn"
+	labelOwnerEVPN   = "evpn"
 )
 
 // labelOwnerVRF is the owner of a VRF's VPN label.

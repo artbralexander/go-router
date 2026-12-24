@@ -316,7 +316,7 @@ func (a *allowList) protocols() {
 			a.add("tftp server", "%sudp dport 69", in)
 		}
 	}
-	if c.EVPN != nil || slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.VNI != 0 }) {
+	if c.vxlanEVPN() || slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.VNI != 0 }) {
 		a.add("vxlan", "%sudp dport 4789", a.notWAN())
 	}
 	for _, ic := range c.Interfaces {

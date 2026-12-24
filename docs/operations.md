@@ -605,11 +605,12 @@ leaves the lab up.
 
 ## EVPN multihoming lab
 
-`bash lab/evpnmh/verify.sh` (about 12 minutes, in your private Docker daemon after the lab
+`bash lab/evpnmh/verify.sh` (about 35 minutes, in your private Docker daemon after the lab
 image is built) runs a server with an LACP bond to two VTEPs, first two bgprouter VTEPs,
-then bgprouter and FRR, with a remote VTEP of each kind. It counts every flooded frame at every
+then bgprouter and FRR, with a remote VTEP of each kind; both again over an IPv6 underlay; and
+a switch without spanning tree on a single-active segment. It counts every flooded frame at every
 host and measures what numbered UDP flows lose when a link, an uplink or a VTEP fails
-and returns. `--section go|frr` runs one mix, `KEEP=1` leaves the lab up,
+and returns. `--section go,frr,go6,frr6,single` picks parts, `KEEP=1` leaves the lab up,
 `BIN=/path/bgprouter` uses another static binary. See
 [evpn-multihoming.md](evpn-multihoming.md#lab).
 
@@ -1353,6 +1354,37 @@ next hop has no ARP entry. If small frames pass but large ones do not, check GRO
 the AC (log) and the MTU of the core path, which must fit the frame plus 4 bytes per
 label, 4 for the control word and 14 for the inner Ethernet header.
 
+## EVPN over MPLS
+
+Start with `show l2vpn evpn summary` (dataplane errors are the lines with `%`) and `show l2vpn
+evpn evi detail` ([evpn-mpls.md](evpn-mpls.md)).
+
+| Symptom | What to check |
+|---|---|
+| An instance is `idle` | The line below the table says why: `no router bgp`, `not a member of any bridge-domain` (add `member evpn-instance N`), `no PE address` (`router-id` in `l2vpn evpn` names an interface without an IPv4 address), or a VNI with the same route distinguisher |
+| A PE is missing in `show l2vpn evpn evi N detail` | Its type 3 route: `show bgp l2vpn evpn`. Not there: the family is not activated on a session, or the route reflector does not pass it on. There: the route targets differ (the default is `ASN:N`, so it differs between ASes), or the route says VXLAN |
+| A PE is `down: no labelled path to the PE` | `show ip route` and `show mpls forwarding-table` for the next hop of its routes: LDP or BGP must give a label for exactly this /32, unless the PE is directly connected |
+| `the path to the PE has N labels, at most 2 are possible` | Too many transport labels (for example BGP labeled unicast over LDP with further tunnels) |
+| Small packets cross, large ones do not | The MTU of the core: 1600 for hosts with 1500 |
+| Counters of a PE rise on the sender, not on the receiver | The receiver's core interface: `Core interfaces` in the summary must list it (`mpls ip`, or a connected EVPN neighbor). `l2vpn: decapsulation on core interfaces` in the log: another XDP program is on it |
+| MACs are learned, but the hosts' packets arrive out of order | A P router spreads the flows of an instance by what it takes for an IP header: `control-word` on every PE |
+| Layer 2 works, routing between subnets does not | `show ip route vrf NAME` must have a route with labels. Missing: `advertise l2vpn evpn` in the VRF on **both** PEs, the VRF's `rd` and route targets. Present but not in the kernel: the kernel has no MPLS |
+| `show fabric forwarding anycast-gateway` has a line `routing over MPLS: ...` | The VRF has a `vni` (then it routes over VXLAN) or no `rd` |
+| A point-to-point service is down: `no PE advertises service N` | N is this end's target: the other end needs it as its source, the same route target, and its interface up |
+| `MTU mismatch: local A, PE has B` | Set the same `mtu` on the interfaces of both ends |
+| `no Ethernet A-D route of PE for its segment` | The segment is down at the other PE, or its route is filtered on the way |
+| `standby: PE is the designated forwarder` | Normal on the backup PE of a single-active segment. If the site hangs on this PE, look at the segment on the other one: `show evpn es detail` |
+| A single-active site loses half its packets | One bundle over both PEs: the standby PE drops what arrives. Use one link or bundle per PE |
+| `show evpn es`: `a segment is either in VXLAN or in MPLS instances` | A port of the segment is in a VNI and another in a bridge domain with an instance: use two segments |
+
+Log lines have `proto=evpn encapsulation=mpls`: `evpn instance up` with its labels, and the
+lines of [multihoming](evpn-multihoming.md).
+
+`bash lab/evpn-mpls/run.sh` (in your private Docker daemon) tests it in a VM with
+kernel MPLS: three PEs and FRR as P router and route reflector. It is `vmkernel:evpn-mpls` of
+`lab/test.sh`. `bash lab/evpnrtr/verify.sh` (`interop:evpnrtr`, no VM) has freeRtr as the other
+PE of a point-to-point service; the first run downloads and compiles it.
+
 ## Inter-AS MPLS lab
 
 [docs/interas.md](interas.md) explains the options and the topology. The lab runs in the
@@ -1752,7 +1784,11 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | The server bundles only the links to one VTEP | The LACP system ID differs: `show evpn es detail` on both, `cat /proc/net/bonding/bond0` on a Linux server. It comes from `identifier type 3 system-mac`, or `lacp system-mac`. |
 | Broadcasts (ARP) do not reach a multihomed server | `show evpn es-evi` on every VTEP of the segment: exactly one must be the forwarder. None: the algorithms differ (FRR blocks if any VTEP does not use `preference`). |
 | Broadcasts reach a multihomed server twice, or come back to it | More than one forwarder: the VTEPs do not see each other's type 4 routes (`show evpn es detail` must list both; check the ESI, and that the route reflector passes `l2vpn evpn` on). An error line in `show evpn es` says that the filter is not in place. FRR on plain Linux has no such filter ([limits](evpn-multihoming.md#limits)). |
-| Traffic to a multihomed server uses one VTEP only | `show evpn l2-nh` on the sending VTEP: one VTEP listed means that the other's type 1 routes are missing or have other route targets; `per MAC` means that the kernel has no FDB next hop groups. |
+| Traffic to a multihomed server uses one VTEP only | Normal with `redundancy single-active`. Else: `show evpn l2-nh` on the sending VTEP: one VTEP listed means that the other's type 1 routes are missing or have other route targets; `per MAC` means that the kernel has no FDB next hop groups. |
+| Nothing passes on one of the ports of a single-active segment | Normal on every VTEP that is not the designated forwarder: `show evpn es detail` says `blocked`. If **no** VTEP forwards, it is the first `df-election wait-time` seconds after a start, or the VTEPs disagree about who is in the election: compare the lists of VTEPs. |
+| Log line `single-active ethernet segment not blocked: frames can loop through the site` | The kernel refused the tc program that blocks the port (the error says why; `CONFIG_NET_CLS_BPF` and `clsact` are needed). Shut the port until it is fixed. |
+| Log line `routes of a vtep not used: its address is not of this vtep's address family`, or a VTEP is missing in `show evpn vni` | One of the two VTEPs has an IPv4 address and the other an IPv6 one. All VTEPs of a VNI must have the same family ([evpn.md](evpn.md#ipv6-underlay)). |
+| Large packets between hosts are lost with an IPv6 underlay, small ones pass | VXLAN over IPv6 adds 70 bytes, 20 more than over IPv4: the underlay's `mtu` must be 1570 or more for hosts with 1500. |
 | Hosts cannot reach their anycast gateway | `show fabric forwarding anycast-gateway`: the VNI must say `Anycast yes`; a line starting with `%` says what is missing. Hosts behind a VTEP without the gateway get no answer, because the other VTEPs keep theirs to themselves: configure it there too, or use `default-gateway advertise` ([evpn-irb.md](evpn-irb.md#a-central-gateway)). |
 | Host routes of other VTEPs are missing in a VRF | `show evpn arp-cache` on the VTEP of the host: is the address `local`? Not listed: `IP learning` is `no`, the address is outside the interface's subnets, or the host has never spoken. Listed: `show bgp l2vpn evpn` must show the route with the L3VNI and the VRF's route target; the receiving VRF needs `vni` and an interface in a VNI that learns, or `evpn host-routes`. |
 | Hosts of different VNIs reach each other one way only | Strict `rp_filter` on `br<VNI>` or the L3VNI's bridge, or a VTEP without the VRF's `redistribute connected`. |

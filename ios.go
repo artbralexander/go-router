@@ -118,6 +118,8 @@ type iosB struct {
 	addrList string       // firewall: current "address-list" (ios_addrlist.go)
 	roleView int          // current "parser view" (ios_roles.go)
 	eem      string       // monitoring: current event manager applet (ios_eem.go)
+	evpnEVI  int          // EVPN over MPLS: current instance (evpn_mpls_config.go)
+	evpnSvc  string       // and its service (evpn_vpws.go)
 	evpnES   int          // EVPN multihoming: current Ethernet segment (evpn_mh_config.go)
 	natRule  int          // NAT: current "nat source rule" (nat_rule.go)
 	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
@@ -627,7 +629,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					b.c.EVPN = &EVPNConfig{}
 				}
 				return nil
-			}).with(evpnSegmentNode())),
+			}).with(evpnSegmentNode(), evpnInstanceNode())),
 		kw("bfd", "Bidirectional Forwarding Detection").enter(modeBFD).set(func(b *iosB, _ []string) error {
 			if b.c.BFD == nil {
 				b.c.BFD = &BFDConfig{}
@@ -1806,7 +1808,12 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeEVPN] = kw("", "",
 		kw("vtep", "Local VXLAN tunnel endpoint",
 			kw("source", "VTEP source address",
-				param("A.B.C.D", "Address").set(func(b *iosB, t []string) error { b.c.EVPN.VTEP = t[2]; return nil }))),
+				param("A.B.C.D", "Address").set(func(b *iosB, t []string) error { b.c.EVPN.VTEP = t[2]; return nil }),
+				param("X:X::X", "IPv6 address: VXLAN over IPv6").set(func(b *iosB, t []string) error {
+					a, err := parseVTEP(t[2])
+					b.c.EVPN.VTEP = a.String()
+					return err
+				}))),
 		kw("vni", "Configure a VXLAN network identifier",
 			param("<1-16777215>", "VNI").enter(modeVNI).set(func(b *iosB, t []string) error {
 				v := uint32(atoi(t[1]))
@@ -1821,7 +1828,7 @@ func buildIOSGrammar() map[string]*cliNode {
 				return nil
 			})),
 	)
-	g[modeEVPN].with(evpnSegmentGlobals())
+	g[modeEVPN].with(evpnSegmentGlobals(), evpnRouterIDNode())
 	g[modeEVPNES] = evpnSegmentMode()
 	g[modeVNI] = kw("", "",
 		kw("route-target", "Route target",
@@ -3237,6 +3244,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 		sep()
 		renderEVPNSegments(w, sep, e)
+		renderEVPNInstances(w, sep, e)
 	}
 
 	renderPolicy(w, sep, c.Policy)

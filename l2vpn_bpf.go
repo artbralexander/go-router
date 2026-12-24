@@ -28,6 +28,8 @@ import (
 //	tx  ifindex of the outer veth end -> pwTxValue (encapsulation)
 //	rx  pseudowire label -> pwRxValue (decapsulation)
 //	xc  ifindex -> ifindex to redirect to
+//	rx2 two labels, of an EVPN instance's floods and of an Ethernet segment
+//	    (evpn_mpls_bpf.go) -> pwRxValue
 //
 // The generator is portable; bpf_interp_test.go runs the programs.
 
@@ -79,7 +81,8 @@ const (
 	pwAccel = -12 // an accelerated VLAN tag was moved out of the skb
 	pwTCI   = -16
 	pwProto = -20
-	pwFib   = -96 // struct bpf_fib_lookup (64 bytes)
+	pwKey2  = -336 // two labels
+	pwFib   = -96  // struct bpf_fib_lookup (64 bytes)
 
 	afInet = 2
 )
@@ -168,13 +171,6 @@ func le16(v uint16) int32 { return int32(v>>8 | v<<8&0xff00) }
 // pwEncProgram generates the encapsulation program (tc).
 func pwEncProgram(txMap int) *bpfAsm {
 	a := newBPFAsm()
-	const offData, offEnd = 76, 80
-	count := func(off int16) {
-		a.movK(r1, 1)
-		a.xadd(r9, off, r1)
-	}
-	drop := func() { a.movK(r0, tcActShot); a.exit() }
-
 	a.movX(r6, r1)
 	a.ldx(bpfW, r1, r6, 40) // ifindex
 	a.stx(bpfW, rFP, pwKey, r1)
@@ -183,8 +179,27 @@ func pwEncProgram(txMap int) *bpfAsm {
 	a.addK(r2, pwKey)
 	a.call(fnMapLookup)
 	a.jK(bpfJNE, r0, 0, "found")
-	drop() // not a pseudowire device
+	a.movK(r0, tcActShot) // not a pseudowire device
+	a.exit()
 	a.label("found")
+	pwEncRest(a, pwMaxLabels, true)
+	return a
+}
+
+// pwEncRest encapsulates and sends: r6 is the packet's context and r0 its pwTxValue.
+// push: the value may ask for a VLAN tag.
+func pwEncRest(a *bpfAsm, maxLabels int, push bool) {
+	const offData, offEnd = 76, 80
+	count := func(off int16) {
+		a.movK(r1, 1)
+		a.xadd(r9, off, r1)
+	}
+	drop := func() { a.movK(r0, tcActShot); a.exit() }
+	pushes := []bool{false, true}
+	if !push {
+		pushes = pushes[:1]
+	}
+
 	a.movX(r9, r0)
 	a.ldx(bpfW, r1, r6, 176) // gso_size: GRO should be off on the attachment circuits
 	a.jK(bpfJEQ, r1, 0, "notgso")
@@ -209,9 +224,9 @@ func pwEncProgram(txMap int) *bpfAsm {
 	a.ldx(bpfW, r2, r9, pwTxNLabels)
 	a.ldx(bpfW, r3, r9, pwTxFlags)
 	a.ldx(bpfW, r4, rFP, pwAccel)
-	for nl := 1; nl <= pwMaxLabels; nl++ {
+	for nl := 1; nl <= maxLabels; nl++ {
 		for _, cw := range []bool{false, true} {
-			for _, push := range []bool{false, true} {
+			for _, push := range pushes {
 				for _, accel := range []bool{false, true} {
 					name := pwBlockName("enc", nl, cw, push, accel)
 					next := a.unique("try")
@@ -230,9 +245,9 @@ func pwEncProgram(txMap int) *bpfAsm {
 	}
 	a.ja("dropother") // more labels than we support: userspace never writes that
 
-	for nl := 1; nl <= pwMaxLabels; nl++ {
+	for nl := 1; nl <= maxLabels; nl++ {
 		for _, cw := range []bool{false, true} {
-			for _, push := range []bool{false, true} {
+			for _, push := range pushes {
 				for _, accel := range []bool{false, true} {
 					a.label(pwBlockName("enc", nl, cw, push, accel))
 					tags := b2i(push) + b2i(accel)
@@ -330,11 +345,10 @@ func pwEncProgram(txMap int) *bpfAsm {
 	a.movK(r2, 0)
 	a.call(fnRedirect)
 	a.exit()
-	return a
 }
 
 // pwDecProgram generates the decapsulation program (XDP).
-func pwDecProgram(rxMap int) *bpfAsm {
+func pwDecProgram(rxMap, rx2Map int) *bpfAsm {
 	a := newBPFAsm()
 	pass := func() { a.movK(r0, xdpPass); a.exit() }
 	need := func(n int32, fail string) {
@@ -367,7 +381,7 @@ func pwDecProgram(rxMap int) *bpfAsm {
 	a.label("top")
 	a.movX(r3, r1)
 	a.andK(r3, 0x100)
-	a.jK(bpfJEQ, r3, 0, "pass") // not bottom of stack: not ours (no flow labels)
+	a.jK(bpfJEQ, r3, 0, "two") // not bottom of stack: perhaps a segment's label is under it
 	a.jK(bpfJLT, r2, 16, "pass")
 	a.stx(bpfW, rFP, pwKey, r2)
 	a.stx(bpfW, rFP, pwTCI, r5) // the header length, kept across the call
@@ -377,11 +391,37 @@ func pwDecProgram(rxMap int) *bpfAsm {
 	a.call(fnMapLookup)
 	a.jK(bpfJNE, r0, 0, "found")
 	pass()
+	a.label("two") // EVPN: the flood label over an Ethernet segment's
+	a.stx(bpfW, rFP, pwKey2, r2)
+	for _, hdr := range []int32{18, 22} {
+		next := a.unique("two")
+		a.jK(bpfJNE, r5, hdr, next)
+		need(hdr+4, "pass")
+		a.ldx(bpfW, r1, r7, int16(hdr))
+		a.movK(r5, hdr+4)
+		a.ja("second")
+		a.label(next)
+	}
+	pass()
+	a.label("second")
+	a.be(r1, 32)
+	a.movX(r3, r1)
+	a.andK(r3, 0x100)
+	a.jK(bpfJEQ, r3, 0, "pass")
+	a.rshK(r1, 12)
+	a.stx(bpfW, rFP, pwKey2+4, r1)
+	a.stx(bpfW, rFP, pwTCI, r5)
+	a.ldMapFD(r1, rx2Map)
+	a.movX(r2, rFP)
+	a.addK(r2, pwKey2)
+	a.call(fnMapLookup)
+	a.jK(bpfJNE, r0, 0, "found")
+	pass()
 	a.label("found")
 	a.movX(r9, r0)
 	a.ldx(bpfW, r5, rFP, pwTCI)
 	a.ldx(bpfW, r3, r9, pwRxFlags)
-	for _, hdr := range []int{18, 22} {
+	for _, hdr := range []int{18, 22, 26} {
 		for _, cw := range []bool{false, true} {
 			for _, pop := range []bool{false, true} {
 				next := a.unique("try")
@@ -397,7 +437,7 @@ func pwDecProgram(rxMap int) *bpfAsm {
 		}
 	}
 	a.ja("drop")
-	for _, hdr := range []int{18, 22} {
+	for _, hdr := range []int{18, 22, 26} {
 		for _, cw := range []bool{false, true} {
 			for _, pop := range []bool{false, true} {
 				a.label(pwDecBlock(hdr, cw, pop))
@@ -471,7 +511,7 @@ func pwDecProgram(rxMap int) *bpfAsm {
 // MPLS fast path) still see them. bpf_skb_adjust_room only works on IP packets,
 // so the header is removed by moving the inner frame to the front in chunks with
 // bpf_skb_load_bytes and bpf_skb_store_bytes, then cutting the tail.
-func pwDecTCProgram(rxMap int) *bpfAsm {
+func pwDecTCProgram(rxMap, rx2Map int) *bpfAsm {
 	a := newBPFAsm()
 	const (
 		sType  = -24 // 2 bytes: an ethertype
@@ -517,12 +557,30 @@ func pwDecTCProgram(rxMap int) *bpfAsm {
 	a.label("top")
 	a.movX(r3, r1)
 	a.andK(r3, 0x100)
-	a.jK(bpfJEQ, r3, 0, "pass")
+	a.jK(bpfJEQ, r3, 0, "two")
 	a.jK(bpfJLT, r2, 16, "pass")
 	a.stx(bpfW, rFP, pwKey, r2)
 	a.ldMapFD(r1, rxMap)
 	a.movX(r2, rFP)
 	a.addK(r2, pwKey)
+	a.call(fnMapLookup)
+	a.jK(bpfJNE, r0, 0, "found")
+	a.ja("pass")
+	a.label("two") // EVPN: the flood label over an Ethernet segment's
+	a.stx(bpfW, rFP, pwKey2, r2)
+	a.movX(r2, r8)
+	ld(sLSE, 4, "pass")
+	a.addK(r8, 4)
+	a.ldx(bpfW, r1, rFP, sLSE)
+	a.be(r1, 32)
+	a.movX(r3, r1)
+	a.andK(r3, 0x100)
+	a.jK(bpfJEQ, r3, 0, "pass")
+	a.rshK(r1, 12)
+	a.stx(bpfW, rFP, pwKey2+4, r1)
+	a.ldMapFD(r1, rx2Map)
+	a.movX(r2, rFP)
+	a.addK(r2, pwKey2)
 	a.call(fnMapLookup)
 	a.jK(bpfJNE, r0, 0, "found")
 	a.ja("pass")

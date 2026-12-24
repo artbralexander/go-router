@@ -274,6 +274,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | Flow export (`ip flow monitor`, `ipv6 flow monitor`) | the monitored port (the parent of a subinterface) | flow export reads the kernel's connection tracking (monitoring.md); VPP's flowprobe plugin is not used. SNMP and `/metrics` report VPP's own counters for VPP ports (`show interface` in VPP) |
 | `mpls ip` with a backend other than `vpp` | that port | the label table it uses is not VPP's |
 | L2VPN: an `xconnect` or a `bridge-domain` member, when an xconnect or VFI is configured | the attachment circuit's port (the parent of `PORT.N`) | pseudowires are eBPF programs on the kernel's devices ([l2vpn.md](l2vpn.md)) |
+| EVPN over MPLS: a member of a `bridge-domain` with an `evpn-instance`, and the core interfaces | those ports | labels are put on and taken off by eBPF programs on the kernel's devices ([evpn-mpls.md](evpn-mpls.md#with-the-vpp-dataplane)) |
 | VRRP group (`vrrp N address-family ...`) | its interface | advertisements and virtual addresses use the kernel's interface ([vrrp.md](vrrp.md)) |
 | HSRP group (`standby N ...`) | its interface | the same: messages, virtual MAC and addresses use the kernel's interface ([hsrp.md](hsrp.md)) |
 | A further WAN DHCP client (multi-WAN) | its interface | the DHCP client runs on the kernel's interface |
@@ -596,6 +597,8 @@ The vxlan plugin is loaded only when EVPN runs in VPP.
 - **One bridge domain per VNI**, with the VNI as its ID: flooding, unknown-unicast
   flooding, forwarding and learning on, MAC age 5 minutes. The access ports leave their
   L3 mode and join it (`show dataplane`: `VPP, VNI N bridge domain`).
+- **IPv4 or IPv6 underlay**: `vtep source` is an IPv4 or IPv6 address of a VPP port, and the tunnels
+  are of its family.
 - **One VXLAN tunnel per remote VTEP** (source the VTEP address, UDP 4789 both ways),
   added to the bridge domain with split-horizon group 1, so that what comes from one
   remote VTEP is never flooded to another (as ingress replication requires). Learning
@@ -630,9 +633,9 @@ do not accept. So each VRF's L3VNI is a layer-2 bridge domain like the others, w
 - per remote VTEP, a tunnel in the bridge domain, a static L2 FIB entry for the VTEP's
   router MAC into that tunnel, and static neighbours on the BVI that map the VTEP's
   address and its IPv4-mapped IPv6 address (`::ffff:VTEP`) to that MAC, with no FIB
-  entry of their own;
+  entry of their own. An IPv6 VTEP needs only its own address;
 - the VRF's type-5 routes in the VRF's table, via the VTEP (IPv4) or `::ffff:VTEP`
-  (IPv6) on the BVI.
+  (IPv6) on the BVI, or all via the VTEP's IPv6 address.
 
 A type-5 route whose L3VNI's BVI is not ready yet is pending (`show dataplane vpp fib`:
 `L3VNI N is not in VPP yet`) and is written once it is; a VXLAN route of a VRF with no

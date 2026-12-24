@@ -36,6 +36,9 @@ unchanged. The change that finishes a feature updates its row here.
 | Configuration sync between the routers of an HA pair | ha-config-sync | done |
 | BGP roles (RFC 9234), ASPA, RTR version 2 | aspa | done; tested with RTRTR as the cache |
 | EVPN multihoming (ESI, types 1 and 4) | evpn-mh | done |
+| EVPN over an IPv6 underlay, kernel and VPP, with multihoming | `vtep source X:X::X` ([evpn.md](evpn.md#ipv6-underlay)) | done; one address family per fabric |
+| EVPN: all host routes of a segment move when its Ethernet A-D route goes | automatic ([evpn-multihoming.md](evpn-multihoming.md#how-it-works)) | done |
+| EVPN single-active segments; HRW, lowest-preference, non-revertive and access-driven election (RFC 8584, RFC 9785) | `redundancy single-active`, `df-election ...` ([evpn-multihoming.md](evpn-multihoming.md#single-active-segments)) | done; FRR cannot share such a segment |
 | OSPFv3 address families (RFC 5838, `router ospfv3`) | ospf6-af | done |
 | OSPFv2 and OSPFv3 sham links, domain ID, DN bit | ospf-sham | done |
 | IPsec with IKEv2, `tunnel mode ipsec`, certificates | ipsec | done |
@@ -83,6 +86,9 @@ unchanged. The change that finishes a feature updates its row here.
 | MSDP: mesh groups, filters, limits, passwords, in VRFs | `ip msdp peer`, `mesh-group`, `sa-filter` | done |
 | IGMP and MLD proxy | `ip igmp proxy-service`, `mroute-proxy`, `ipv6 mld host-proxy` | done |
 | Bidirectional PIM | `ip pim bidir-enable` | wave 2 |
+| EVPN over MPLS: types 1 to 5 with labels, segments, symmetric IRB | `l2vpn evpn instance N vlan-based` ([evpn-mpls.md](evpn-mpls.md)) | done; not tested with another PE implementation |
+| EVPN-VPWS (RFC 8214), single- and all-active | `l2vpn evpn instance N point-to-point`, `vpws context` | done; single-homed service tested with freeRtr |
+| EVPN over VXLAN: IPv6 underlay, single-active segments with preference-based election (RFC 8584, RFC 9785), host routes of a segment that move at once | [evpn-multihoming.md](evpn-multihoming.md) | done |
 | Multicast VPN (MVPN), EVPN multicast | `mdt`, `address-family ipv4 mvpn` | wave 3 |
 
 ## Gateway redundancy
@@ -299,13 +305,8 @@ IRB, suppression and all-active multihoming are done over VXLAN ([evpn.md](evpn.
 
 | Feature | Size | Needs before the work |
 |---|---|---|
-| EVPN over MPLS (RFC 7432): MAC, multicast and Ethernet A-D routes with labels, on the data plane of [VPLS](l2vpn.md) over LDP or BGP labels, split horizon with the ESI label, IRB and type 5 routes over MPLS; against FRR where it can, else between our own routers | XL | - |
-| VPWS: point-to-point services with EVPN (RFC 8214) | M | EVPN over MPLS |
 | VPLS and EVPN interworking. In one MPLS network (RFC 8560): a PE speaks both for the same service, uses EVPN toward the PEs that have it and pseudowires toward the others, so that a VPLS moves to EVPN one PE at a time. Between networks: a gateway joins a VPLS to an EVPN over VXLAN. No loops or duplicate frames between the two, and a MAC address may move from one side to the other. All-active multihoming does not work across the VPLS side: RFC 8560 allows single-active there. IOS commands to be looked up; against FRR for the VPLS side | L | EVPN over MPLS |
 | Ethernet over MPLS forwarded in VPP: EVPN over MPLS, VPWS, and the pseudowires and VPLS that exist. VPP has the parts (MPLS tunnels for Ethernet, labels that end in a bridge domain, split horizon groups); without this the ports run in kernel mode. What VPP cannot do, such as the split horizon of Ethernet segments, stays in the kernel with its reason in `show dataplane` | L | EVPN over MPLS, VPWS |
-| IPv6 underlay: VTEPs with IPv6 addresses, on the kernel and VPP, with multihoming | L | - |
-| Faster convergence with multihoming: all host routes of a segment move at once when its Ethernet A-D route goes | M | - |
-| Single-active segments of our own, preference-based election everywhere (RFC 8584, RFC 9785) | M | - |
 | Gateway address in type 5 routes (RFC 9136) | M | - |
 | VNIs between sites: border gateways that pass type 2 and 5 routes on between two fabrics, also from VXLAN to an MPLS VPN | L | - |
 | Tunable duplicate detection, sticky MAC addresses of our own | S | - |
@@ -330,7 +331,7 @@ of their wave:
 | LISP | lisp |
 | RIPv2 and RIPng, EIGRP | rip, eigrp |
 | OSPFv2 and IS-IS parity with FRR | ospf2-parity, isis-parity |
-| EVPN over MPLS, in the kernel and in VPP; EVPN over VXLAN: what is missing | evpn-mpls, evpn-mpls-vpp, evpn-vxlan-2 |
+| EVPN over MPLS in VPP; EVPN over VXLAN: what is missing | evpn-mpls-vpp, evpn-vxlan-2 |
 | Bidirectional PIM, then multicast VPN | multicast-bidir, mvpn |
 | OSPF and IS-IS react to a lost carrier at once | igp-link-down |
 

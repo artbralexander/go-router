@@ -1421,6 +1421,7 @@ router bgp 65001
   neighbor 10.200.1.2 remote-as 65100   ! CE neighbors; active in the AFs they appear in
   network ...
   redistribute connected|static [route-map NAME]
+  advertise l2vpn evpn                  ! exchange type 5 routes with MPLS labels (evpn-mpls.md)
  exit-address-family
 ```
 
@@ -1997,6 +1998,7 @@ l2vpn vfi context NAME                  ! a VPLS instance
 bridge-domain ID                        ! 1-16384: a learning bridge
  member INTERFACE                       ! an attachment circuit (port or subinterface); repeat for more
  member vfi NAME                        ! at most one VFI
+ member evpn-instance N                 ! or an EVPN instance over MPLS (evpn-mpls.md)
  mac aging-time SECONDS                 ! 10-1000000, default 300
  no mac withdrawal                      ! do not send LDP MAC withdrawal when a circuit goes down
 !
@@ -3439,7 +3441,7 @@ addresses. JSON uses `pim6` with the same fields as `pim`, plus `enabled` and
 
 ```
 l2vpn evpn
- vtep source 10.91.4.2
+ vtep source 10.91.4.2               ! or an IPv6 address, for an IPv6 underlay
  vni 10100
   route-target both 65000:10100      ! default ASN:VNI
   route-target import|export ...
@@ -3487,14 +3489,62 @@ l2vpn evpn ethernet-segment 1
  identifier type 3 system-mac 4438.39ff.ff01      ! the same on every VTEP of the segment
  identifier type 0 00.11.22.33.44.55.66.77.88     ! or: nine octets of your choice
  lacp system-mac 4438.39ff.ff01      ! default: the type 3 system MAC
- df-election algorithm preference    ! or modulo; default preference
+ redundancy single-active            ! default all-active; one VTEP per VNI forwards
+ df-election algorithm preference    ! or lowest-preference, hrw, modulo; default preference
  df-election preference 200          ! default 32767, the highest wins
+ df-election non-revertive           ! default off: do not take the role back after a failure
+ df-election access-driven           ! default off: a candidate needs a port in the VNI
  df-election wait-time 3             ! default 3 s
 ```
 
 JSON: `evpn.ethernet_segments`, `evpn.es_delay_restore`, `evpn.es_mac_holdtime`, and
-`ethernet_segment` and `evpn_core_tracking` on the layer 2 port. See
+`ethernet_segment` and `evpn_core_tracking` on the layer 2 port; in a segment `redundancy`,
+`df_algorithm`, `df_preference`, `df_wait`, `df_non_revertive` and `df_access_driven`. See
 [evpn-multihoming.md](evpn-multihoming.md).
+
+## EVPN over MPLS
+
+```
+l2vpn evpn
+ router-id A.B.C.D|INTERFACE            ! PE address; default: l2vpn router-id, then the LDP router ID
+!
+l2vpn evpn instance 10 vlan-based       ! 1-65535, one bridge domain
+ encapsulation mpls                     ! the default and the only one
+ rd ASN:NN                              ! default PE-address:instance
+ route-target import|export|both ASN:NN ! default ASN:instance
+ control-word                           ! off by default
+!
+bridge-domain 10
+ member eth2                            ! ports, VLAN subinterfaces, port-channels with a segment
+ member evpn-instance 10
+!
+interface BDI10                         ! the router's address there; the same as "interface l2bd10"
+ vrf forwarding red
+ ip address 192.168.10.254 255.255.255.0
+ fabric forwarding mode anycast-gateway
+!
+router bgp 65000
+ address-family ipv4 vrf red
+  advertise l2vpn evpn                  ! type 5 routes with the VRF's MPLS label
+!
+l2vpn evpn instance 11 point-to-point   ! EVPN-VPWS: services between two interfaces
+ vpws context SITE-A                    ! rd, route-target, control-word as above
+  service target 200 source 100         ! 1-16777214; the other end has them the other way round
+  member eth3                           ! a port, port-channel or VLAN subinterface
+  shutdown                              ! withdraw it (default: no shutdown)
+!
+l2vpn evpn ethernet-segment 2
+ redundancy single-active               ! or all-active, the default
+```
+
+The BGP neighbors need `address-family l2vpn evpn` / `activate`, and the router a labelled path
+to every PE (LDP or BGP labels), or a direct link.
+
+JSON: `evpn.router_id`; `evpn.instances` with `id`, `rd`, `import_rt`, `export_rt`,
+`encapsulation`, `control_word`, `point_to_point` and `services` (`name`, `target`, `source`,
+`interface`, `shutdown`); `redundancy` in `evpn.ethernet_segments`; `evpn_instance` on an entry of `l2vpn.bridge_domains`;
+`advertise_l2vpn_evpn` in a VRF's `bgp.af_options.ipv4` or `ipv6`. See
+[evpn-mpls.md](evpn-mpls.md).
 
 ## WireGuard mesh
 
