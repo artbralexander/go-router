@@ -944,6 +944,9 @@ cat >/tmp/prov.cfg <<CFG
 hostname prov
 router-id 10.91.12.10
 api socket /run/prov.sock
+ipv6 local pool CUST 2001:db8:7000::/40 56
+ipv6 dhcp pool eth0
+ prefix-delegation pool CUST lifetime 900 600
 ip routing
 ipv6 unicast-routing
 $mapdom
@@ -1004,11 +1007,46 @@ printf '%s\n' "configure terminal" "ipv6 general-prefix ISP 6rd Tunnel68" "inter
 wait_for 20 "6rd: k5 has an address from the customer's prefix" sh -c 'ip -6 addr show dev k5 | grep -q 2001:db8:65b0:c011::1/64'
 ip netns exec host5 ip -6 addr add 2001:db8:65b0:c011::10/64 dev eth0 nodad
 wait_for 30 "6rd: host5 reaches an IPv6 host through the relay" ip netns exec host5 ping -6 -c 2 -W 2 -I 2001:db8:65b0:c011::10 2001:db8:12::7
+# the same prefix on a port of VPP: VPP gets the address and goes on forwarding the port
+printf '%s\n' "configure terminal" "interface vpp1" "ipv6 address ISP ::2:0:0:0:1/64" end | bgprouter cli >>/tmp/access.out 2>&1
+wait_for 20 "general prefix: vpp1's address is on the mirror" sh -c 'ip -6 addr show dev vpp1 | grep -q 2001:db8:65b0:c012::1/64'
+wait_for 10 "and in VPP" sh -c "$V show interface address | grep -q 2001:db8:65b0:c012::1/64"
+check "vpp1 is still forwarded by VPP" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp1 " | grep -qv kernel'
+printf '%s\n' "configure terminal" "interface vpp1" "no ipv6 address ISP ::2:0:0:0:1/64" end | bgprouter cli >>/tmp/access.out 2>&1
+wait_for 20 "removed: gone from the mirror and from VPP" sh -c "! ip -6 addr show dev vpp1 | grep -q 2001:db8:65b0 && ! $V show interface address | grep -q 2001:db8:65b0"
 [ -s /tmp/access.out ] && sed 's/^/    config: /' /tmp/access.out | grep -i "%\|error\|invalid" | head
 printf '%s\n' "configure terminal" "interface k5" "no ipv6 address ISP ::1:0:0:0:1/64" exit "no interface Tunnel64" "no interface Tunnel65" "no interface Tunnel66" "no interface Tunnel67" "no interface Tunnel68" \
   "no ipv6 general-prefix ISP" end | bgprouter cli >/dev/null 2>&1
 wait_for 30 "without the tunnels vpp12 is a port of VPP again" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp12 " | grep -qv kernel'
 check "and works" ping -c 2 -W 2 10.91.12.10
+
+echo "== Delegated prefix on a LAN port of VPP =="
+# prov delegates a /56 to the router on vpp12; vpp1, a port VPP forwards, takes subnet 7
+ip netns exec peer ip -6 route add 2001:db8:7000::/40 via 2001:db8:91:2::1
+printf '%s\n' "configure terminal" "interface vpp12" "ipv6 dhcp client pd hint ::/56" exit "interface vpp1" "ipv6 address dhcp-pd subnet-id 7" end | bgprouter cli
+pd_addr() { ip -6 addr show dev vpp1 | sed -n 's/.* \(2001:db8:70[0-9a-f:]*7::1\)\/64.*/\1/p'; }
+wait_for 40 "vpp1's mirror has the delegated address" sh -c 'ip -6 addr show dev vpp1 | grep -q "2001:db8:70.*7::1/64"'
+A=$(pd_addr); LANH=${A%1}10
+echo "    $A"
+check "vpp1 is still forwarded by VPP" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp1 " | grep -qv kernel'
+wait_for 10 "VPP has the address" sh -c "$V show interface address | grep -q '$A/64'"
+ip netns exec host1 ip -6 addr add "$LANH/64" dev eth0 nodad
+check "host1 reaches the router at it" ip netns exec host1 ping -6 -c 3 -W 2 -I "$LANH" "$A"
+wait_for 10 "peer reaches host1's delegated address" ip netns exec peer ping -6 -c 1 -W 2 "$LANH"
+kbefore=$(cat /sys/class/net/vpp1/statistics/tx_packets)
+check "50 pings into the delegated prefix" ip netns exec peer ping -6 -c 50 -i 0.05 -W 2 -q "$LANH"
+kafter=$(cat /sys/class/net/vpp1/statistics/tx_packets)
+check "the kernel did not forward them (mirror vpp1 tx +$((kafter - kbefore)), under 20)" [ $((kafter - kbefore)) -lt 20 ]
+kill -9 "$(pidof vpp)"
+wait_for 90 "VPP is killed and started again" sh -c 'bgprouter cli -c "show dataplane" | grep -q "Starts: 3"'
+wait_for 30 "the delegated address is back in VPP" sh -c "$V show interface address | grep -q '$A/64'"
+wait_for 30 "and on the mirror, with the rest of its lifetime" sh -c "ip -6 addr show dev vpp1 | grep -A1 '$A/64' | grep -q 'valid_lft [0-9]*sec'"
+wait_for 60 "peer reaches host1's delegated address again" ip netns exec peer ping -6 -c 2 -W 2 "$LANH"
+printf '%s\n' "configure terminal" "interface vpp1" "no ipv6 address dhcp-pd subnet-id 7" exit "interface vpp12" "no ipv6 dhcp client pd" end | bgprouter cli
+wait_for 30 "without the client the address is gone from the mirror and from VPP" sh -c "! ip -6 addr show dev vpp1 | grep -q '$A/64' && ! $V show interface address | grep -q '$A/64'"
+ip netns exec host1 ip -6 addr del "$LANH/64" dev eth0
+wait_for 30 "vpp12 is a port of VPP again" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp12 " | grep -qv kernel'
+wait_for 60 "and forwards" ip netns exec host1 ping -c 2 -W 2 10.99.0.1
 
 echo "== API against VPP 26.10 =="
 out=$(VPP_API_SOCK=/run/bgprouter/vpp/api.sock VPP_CLI_SOCK=/run/bgprouter/vpp/cli.sock VPP_LIVE_ROUTES=100000 \
