@@ -596,7 +596,7 @@ interfaces.
 The layer 2 commands are `switchport`, `bridge-group`, `channel-group`, `lacp`,
 `spanning-tree`, `storm-control`, `lldp`, `cdp` and `udld`; `private-vlan` is offered on VLAN
 interfaces only. In BGP, `address-family ipv4` takes only IPv4 `network`
-prefixes and `ipv6` only IPv6 ones; the `vpnv4`, `vpnv6`, `l2vpn evpn` and `l2vpn vpls`
+prefixes and `ipv6` only IPv6 ones; the `vpnv4`, `vpnv6`, `l2vpn evpn`, `l2vpn vpls` and `link-state`
 families take only `neighbor` commands. `no` is not limited, so a setting that arrived from a
 configuration file can always be removed. Files and API uploads are checked by the
 router's normal validation, not by these lists.
@@ -1355,7 +1355,7 @@ router bgp 65001
  aggregate-address PREFIX [as-set] [summary-only]
  no neighbor 10.91.1.3 send-community [standard|extended|large|both|all]
  !
- address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | l2vpn evpn | l2vpn vpls
+ address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | l2vpn evpn | l2vpn vpls | link-state link-state
   neighbor 10.91.1.3 activate                ! "no neighbor X activate": deactivate (see below)
   neighbor 10.91.1.3 prefix-list|route-map|filter-list NAME in|out   ! this family only (see below)
   network 172.16.0.0 mask 255.255.255.0 [route-map NAME]
@@ -1442,6 +1442,50 @@ affected; they wait for the hold timer or BFD. `no bgp fast-external-fallover` (
 across short link flaps. It changes in place. The reset is logged at info level
 (`interface down: resetting the directly connected eBGP session (fast-external-fallover)`).
 
+### BGP link state
+
+BGP link state (RFC 9552, "BGP-LS") carries the topology of the IGPs over BGP to a
+controller or a path computation element. Nothing is sent unless both parts are
+configured: an IGP that is distributed, and a neighbor active in the family.
+
+```
+router ospf 1
+ distribute link-state [instance-id N] [throttle SECONDS]
+!
+ipv6 router ospf 1                            ! and in the address families of "router ospfv3"
+ distribute link-state instance-id 2
+!
+router isis
+ distribute link-state instance-id 3          ! every level this router runs
+!
+router bgp 65000
+ neighbor 192.0.2.10 remote-as 65000
+ address-family link-state link-state
+  neighbor 192.0.2.10 activate
+ exit-address-family
+```
+
+| Option | Default | |
+|---|---|---|
+| `instance-id 0-18446744073709551615` | 0 | Names the IGP domain. Use the **same** number on every router that distributes one domain, and a **different** one for each other domain: a consumer takes routes with the same number for one network. |
+| `throttle 1-3600` | 5 | Least time in seconds between two updates of one database. The first change after a quiet time is sent at once. |
+
+- The family is off for every neighbor, whatever `bgp default ipv4-unicast` says.
+  Activating it on a running session resets the session, as for every family.
+- A router needs no IGP to pass on link-state routes from others: activate the family on
+  the neighbors, with `route-reflector-client` where it reflects.
+- `route-map`, `filter-list`, communities, `maximum-prefix`, `next-hop-self` and
+  `additional-paths` work on the family. Prefix lists and outbound route filters do not
+  apply: its routes have no prefix to compare. Use `maximum-prefix` as the limit towards a
+  neighbor you do not control.
+- `distribute link-state` works in the default instance only and is refused for an IGP in a VRF.
+  The IPv4 and IPv6 families of OSPFv3 are two databases and need different instance-ids.
+- Changing any of this does not touch the IGP's adjacencies.
+
+JSON: `distribute_link_state` (`instance_id` as a string, `throttle`) in `ospf`, `ospf6`,
+`isis` and the address families of `ospfv3`; `link-state` in a neighbor's `families`. What
+is advertised, and what is not, is in [routing.md](routing.md#bgp-link-state).
+
 ### BGP address-family activation
 
 The families a session carries follow IOS:
@@ -1450,7 +1494,7 @@ The families a session carries follow IOS:
   in IPv4 unicast unless `no neighbor X activate` is set under `address-family ipv4
   unicast`. The running configuration shows the activation under `address-family ipv4
   unicast`, as IOS does.
-- Every other family (IPv6 unicast, multicast, VPNv4/VPNv6, RTC, FlowSpec, EVPN, VPLS)
+- Every other family (IPv6 unicast, multicast, VPNv4/VPNv6, RTC, FlowSpec, EVPN, VPLS, link state)
   needs `neighbor X activate` in its address family. This includes IPv6 neighbors: an
   IPv6 session is active in IPv4 unicast too unless deactivated, as on IOS.
 - `no bgp default ipv4-unicast` turns the IPv4 default off: a neighbor carries only the
@@ -2540,7 +2584,7 @@ and shown in the form above.
 reference-bandwidth`, `bfd all-interfaces`, `timers throttle spf|lsa`, `timers lsa
 arrival`, `max-metric router-lsa`, `graceful-restart`, `area A stub|nssa|default-cost`.
 In address families only: `redistribute`, `default-information originate`, `distance`,
-`maximum-paths`, `area A range`. They mean what they do under `router ospf` and `ipv6 router ospf`.
+`maximum-paths`, `area A range`, [`distribute link-state`](#bgp-link-state). They mean what they do under `router ospf` and `ipv6 router ospf`.
 
 **VRFs.** An interface belongs to the family of the VRF it is in, so `ospfv3 1 ipv4 area
 0` on a member of `red` runs `address-family ipv4 unicast vrf red`. The restarting side of

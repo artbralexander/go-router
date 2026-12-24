@@ -154,13 +154,15 @@ func wireParsers() map[string]func([]byte) {
 				parseRTRError(p)
 			}
 		},
-		"bgp orf":            func(b []byte) { decodeORF(b, true); decodeORF(b, false); decodeORFCap(b) },
-		"bgp aigp":           func(b []byte) { decodeAIGP(b) },
-		"bgp update":         func(b []byte) { decodeUpdateAP(b, true, nil) },
-		"kernel route event": func(b []byte) { parseKernelEvent(rtmDelRoute, b) },
-		"kernel link event":  func(b []byte) { parseKernelEvent(rtmNewLink, b) },
-		"bgp update addpath": func(b []byte) { decodeUpdateAP(b, false, func(afiSafi) bool { return true }) },
-		"dhcp":               func(b []byte) { parseDHCP(b) }, "lan guard frame": func(b []byte) { parseGuardFrame(b) }, "lan guard bindings": func(b []byte) { decodeGuardBindings(b, time.Now()) },
+		"bgp link state":       lsFuzzShow, // bgp_ls_test.go
+		"link state databases": lsFuzzDBs,
+		"bgp orf":              func(b []byte) { decodeORF(b, true); decodeORF(b, false); decodeORFCap(b) },
+		"bgp aigp":             func(b []byte) { decodeAIGP(b) },
+		"bgp update":           func(b []byte) { decodeUpdateAP(b, true, nil) },
+		"kernel route event":   func(b []byte) { parseKernelEvent(rtmDelRoute, b) },
+		"kernel link event":    func(b []byte) { parseKernelEvent(rtmNewLink, b) },
+		"bgp update addpath":   func(b []byte) { decodeUpdateAP(b, false, func(afiSafi) bool { return true }) },
+		"dhcp":                 func(b []byte) { parseDHCP(b) }, "lan guard frame": func(b []byte) { parseGuardFrame(b) }, "lan guard bindings": func(b []byte) { decodeGuardBindings(b, time.Now()) },
 		"dns question": func(b []byte) { parseQuestion(b) },
 		"dns message":  func(b []byte) { parseDNSMsg(b) }, "dns records": func(b []byte) { lastRecord(b) }, "igmp": func(b []byte) { parseIGMP(b) },
 		"isis hello": func(b []byte) { parseHelloTLVs(b) }, "isis lsp": func(b []byte) { parseLSPOpt(b, false) },
