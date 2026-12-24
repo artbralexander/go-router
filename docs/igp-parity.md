@@ -87,7 +87,7 @@ have unit tests only.
 | Opaque LSAs | `capability opaque` | stored and flooded; only the grace LSA is originated | partial |
 | Traffic engineering, router information, PCE | `mpls-te`, `router-info`, `pce` | - | no |
 | Segment routing (MPLS) | `segment-routing ...` | - | no |
-| Fast reroute | `fast-reroute ti-lfa [node-protection]` | - | no |
+| Fast reroute | `fast-reroute ti-lfa [node-protection]` | `fast-reroute per-prefix ...` (LFA, RFC 5286), OSPFv2 and OSPFv3 | partial: no TI-LFA, which needs segment routing. FRR has no LFA for OSPF |
 | Restarting neighbors by hand | `clear ip ospf process\|neighbor` | `clear ip ospf process\|neighbor` | yes |
 | Logging adjacency changes | `log-adjacency-changes [detail]` | the same; every change without the line | yes |
 | Show: process, neighbors, interfaces, database, routes | `show ip ospf ...` | the same, with LSA contents, `border-routers`, `summary-address`, `virtual-links` | partial: no `reachable-routers`; JSON through `/api/ospf` |
@@ -157,7 +157,7 @@ have unit tests only.
 | BFD | `isis bfd [profile]` | `isis bfd` | partial: no profile per circuit |
 | LDP synchronization | `mpls ldp-sync` | - | no |
 | Graceful restart (RFC 8706) | not implemented | - | no |
-| Fast reroute | LFA, remote LFA, TI-LFA | - | no |
+| Fast reroute | LFA, remote LFA, TI-LFA | `fast-reroute per-prefix ...` (LFA) | partial: no remote LFA (it needs targeted LDP sessions set up on demand), no TI-LFA |
 | Traffic engineering | `mpls-te` | - | no |
 | Segment routing, SRv6, Flex-Algo | yes | - | no |
 | Clearing | `clear isis neighbor` | - | no |

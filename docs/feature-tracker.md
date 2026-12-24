@@ -55,7 +55,8 @@ unchanged. The change that finishes a feature updates its row here.
 | OSPFv3 demand circuits and flood reduction (DoNotAge LSAs), `manet` networks, IPsec authentication (RFC 4552) | `ospfv3 demand-circuit`, `flood-reduction`, `authentication ipsec` | not planned: IPsec on the link does the last |
 | Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, DSCP | `router ospf` | wave 1 |
 | IS-IS: multi-topology, `clear isis`, SPF back-off, purge originator, LDP sync, graceful restart | `router isis` | wave 1 |
-| Fast reroute: LFA, remote LFA, TI-LFA | `fast-reroute` | wave 2 |
+| Fast reroute: LFA (RFC 5286) for OSPFv2, OSPFv3 and IS-IS, kernel and VPP | `fast-reroute per-prefix` | done |
+| Remote LFA (RFC 7490) | `fast-reroute per-prefix remote-lfa tunnel mpls-ldp` | not planned: it needs targeted LDP sessions opened on demand toward the repair node and a label stack; TI-LFA covers every case it does without them |
 | BGP PIC: backup path installed in the forwarding table | `bgp additional-paths install` | done |
 | BGP outbound route filtering (RFC 5292) | `neighbor X capability orf prefix-list` | done |
 | BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | done |
@@ -329,8 +330,8 @@ of their wave:
 | RIPv2 and RIPng, EIGRP | rip, eigrp |
 | OSPFv2 and IS-IS parity with FRR | ospf2-parity, isis-parity |
 | EVPN over MPLS, in the kernel and in VPP; EVPN over VXLAN: what is missing | evpn-mpls, evpn-mpls-vpp, evpn-vxlan-2 |
-| PIM6, MLD, MSDP and the rest of multicast (finished, next to be merged), then bidirectional PIM | multicast |
-| Fast reroute with LFA for OSPF and IS-IS (finished, next to be merged); OSPF and IS-IS react to a lost carrier at once | fast-reroute, igp-link-down |
+| Bidirectional PIM, then multicast VPN | multicast-bidir, mvpn |
+| OSPF and IS-IS react to a lost carrier at once | igp-link-down |
 
 These follow when what they build on is merged, in this order:
 
