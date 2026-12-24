@@ -124,12 +124,21 @@ for part in open("/tmp/schema.out").read().split("]]>]]>"):
 EOP
 done
 check "get-schema gives the router's four modules" sh -c '[ "$(ls /tmp/own/*.yang | wc -l)" = 4 ]'
+# The published ietf-netconf-notifications has a mistake: the "when" of a "uses" is evaluated
+# from the notification itself (RFC 7950, 7.21.5), so its "../confirm-event" finds nothing and
+# every event with a user is invalid. Notifications are checked with the path corrected;
+# the check after them shows that the rule (a timeout names nobody) is still in force.
+mkdir -p /work/fixed
+for f in /yang/ietf-netconf-notifications@*.yang; do
+	sed "s|when \"../confirm-event != 'timeout'\"|when \"confirm-event != 'timeout'\"|" "$f" >/work/fixed/"${f##*/}"
+done
 cat >/work/lint.sh <<'EOP'
 cd /yang
+n=/yang; [ "$1" != nc-notif ] || n=/work/fixed
 exec yanglint -p /yang -p /tmp/own -F ietf-interfaces:if-mib -F ietf-ip: -F ietf-routing:router-id -F ietf-system:ntp,timezone-name \
 	/yang/ietf-interfaces@*.yang /yang/ietf-ip@*.yang /yang/iana-if-type@*.yang /yang/ietf-routing@*.yang /yang/ietf-ipv4-unicast-routing@*.yang \
 	/yang/ietf-ipv6-unicast-routing@*.yang /yang/ietf-system@*.yang /yang/ietf-restconf-monitoring@*.yang /yang/ietf-datastores@*.yang \
-	/yang/ietf-netconf-monitoring@*.yang /yang/ietf-netconf-notifications@*.yang /tmp/own/bgprouter-*.yang -t "$1" "$2"
+	/yang/ietf-netconf-monitoring@*.yang $n/ietf-netconf-notifications@*.yang /tmp/own/bgprouter-*.yang -t "$1" "$2"
 EOP
 # the last <data> of a file as a document without the envelope
 bare() {
@@ -145,6 +154,11 @@ check "libyang accepts <get>" sh /work/lint.sh data /tmp/get.xml
 check "and <get-config>" sh /work/lint.sh config /tmp/cfg.xml
 check "they are not empty" sh -c 'grep -q 203.0.113.0 /tmp/cfg.xml && grep -q "<session-id>" /tmp/get.xml && grep -q if-index /tmp/get.xml'
 check "libyang accepts the notifications" sh -c 'ls /tmp/notif-*.xml && for f in /tmp/notif-*.xml; do sh /work/lint.sh nc-notif $f >/tmp/lint.out 2>&1 || { grep -v "^libyang warn" /tmp/lint.out; cat $f; exit 1; }; done'
+cat >/tmp/bad.xml <<'EOP'
+<notification xmlns="urn:ietf:params:xml:ns:netconf:notification:1.0"><eventTime>2026-01-01T00:00:00Z</eventTime>
+<netconf-confirmed-commit xmlns="urn:ietf:params:xml:ns:yang:ietf-netconf-notifications"><username>u</username><session-id>1</session-id><confirm-event>timeout</confirm-event></netconf-confirmed-commit></notification>
+EOP
+check "and would refuse a timeout that names a user" sh -c '! sh /work/lint.sh nc-notif /tmp/bad.xml >/tmp/bad.out 2>&1 && grep -q "confirm-event != .timeout.. not satisfied" /tmp/bad.out'
 
 echo "== who may connect =="
 raw far 10.9.0.1 ops "-p 830" "$F" >/tmp/vrf.out 2>&1
