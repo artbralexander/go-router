@@ -228,7 +228,7 @@ func TestPIMAutoRP(t *testing.T) {
 
 func TestAutoRPCodec(t *testing.T) {
 	m := &autoRPMsg{Discovery: true, Holdtime: 181, RPs: []autoRPEntry{{ip("10.0.0.1"), []autoRPGroup{
-		{netip.MustParsePrefix("224.0.0.0/4"), false}, {netip.MustParsePrefix("239.0.0.0/8"), true}}}}}
+		{netip.MustParsePrefix("224.0.0.0/4"), false, false}, {netip.MustParsePrefix("239.0.0.0/8"), true, false}}}}}
 	b := m.encode()
 	if b[0] != 0x12 || b[1] != 1 || len(b) != 8+6+12 {
 		t.Errorf("% x", b)
