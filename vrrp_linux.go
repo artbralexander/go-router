@@ -36,7 +36,8 @@ func cleanVRRP() error {
 	return nil
 }
 
-func vrrpIP(args ...string) error {
+// vrrpIP runs ip. Tests replace it.
+var vrrpIP = func(args ...string) error {
 	out, err := execRunner(append([]string{"ip"}, args...)...)
 	if err != nil {
 		return fmt.Errorf("ip %s: %w %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))

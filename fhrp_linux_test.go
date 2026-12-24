@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -100,6 +101,100 @@ func TestFHRPOutlivesStuckKernel(t *testing.T) {
 			if n < 8 || gap > 850*time.Millisecond || state() != x.active {
 				t.Errorf("%d hellos, the longest silence %v, state %s", n, gap, state())
 			}
+		})
+	}
+}
+
+// A group that takes its addresses over waits until it has them: it must not tell anybody that
+// it is there before. The other groups send their hellos meanwhile.
+func TestFHRPOutlivesTakeoverOfAnother(t *testing.T) {
+	if _, err := exec.LookPath("ip"); os.Geteuid() != 0 || err != nil {
+		if os.Getenv("FHRP_KERNEL") != "" {
+			t.Fatal("needs root and iproute2")
+		}
+		t.Skip("needs root and iproute2")
+	}
+	_ = exec.Command("ip", "link", "del", "fha").Run()
+	if out, err := exec.Command("ip", "link", "add", "fha", "type", "veth", "peer", "name", "fhb").CombinedOutput(); err != nil {
+		t.Skip("no veth devices: ", string(out))
+	}
+	t.Cleanup(func() { _ = exec.Command("ip", "link", "del", "fha").Run() })
+	ipCmds(t, "addr add 192.0.2.1/24 dev fha\nlink set fha up\nlink set fhb up")
+	k := newStall(t)
+	was := vrrpIP
+	defer func() { vrrpIP = was }()
+	vrrpIP = func(args ...string) error {
+		if slices.Contains(args, "192.0.2.253/32") {
+			k.wait()
+		}
+		return was(args...)
+	}
+	for _, x := range []struct {
+		name, conf string
+		start      func(ctx context.Context, c *Config) (status func() []uint64, state func() []string, stop func())
+		active     string
+	}{
+		{"vrrp", "interface fha\n ip address 192.0.2.1/24\n vrrp 1 address-family ipv4\n  address 192.0.2.254\n  timers advertise 300\n vrrp 2 address-family ipv4\n  address 192.0.2.253\n  timers advertise 300\n",
+			func(ctx context.Context, c *Config) (func() []uint64, func() []string, func()) {
+				m := newVRRPManager(ctx, func(int) bool { return true })
+				m.configure(c)
+				return func() (n []uint64) {
+						for _, s := range m.status("") {
+							n = append(n, s.AdvertsSent)
+						}
+						return
+					}, func() (st []string) {
+						for _, s := range m.status("") {
+							st = append(st, s.State)
+						}
+						return
+					}, m.stop
+			}, "Master"},
+		{"hsrp", "interface fha\n ip address 192.0.2.1/24\n standby version 2\n standby 1 ip 192.0.2.254\n standby 1 timers msec 300 msec 900\n standby 2 ip 192.0.2.253\n standby 2 timers msec 300 msec 900\n",
+			func(ctx context.Context, c *Config) (func() []uint64, func() []string, func()) {
+				m := newHSRPManager(ctx, func(int) bool { return true })
+				m.configure(c)
+				return func() (n []uint64) {
+						for _, s := range m.status("") {
+							n = append(n, s.Sent)
+						}
+						return
+					}, func() (st []string) {
+						for _, s := range m.status("") {
+							st = append(st, s.State)
+						}
+						return
+					}, m.stop
+			}, "Active"},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			c, err := parseIOS("router-id 192.0.2.1\n" + x.conf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			k.stick()
+			defer k.release()
+			asked := k.asked.Load()
+			sent, state, stop := x.start(t.Context(), c)
+			defer stop()
+			defer k.release()
+			waitFor(t, 30*time.Second, "group 1 active, group 2 taking over", func() bool {
+				return state()[0] == x.active && k.asked.Load() > asked
+			})
+			last, at, gap := sent()[0], time.Now(), time.Duration(0)
+			for end := time.Now().Add(4 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+				if n := sent()[0]; n != last {
+					last, at = n, time.Now()
+				}
+				gap = max(gap, time.Since(at))
+			}
+			if gap > 850*time.Millisecond || state()[0] != x.active || state()[1] == x.active {
+				t.Errorf("the longest silence of group 1 is %v; states %v", gap, state())
+			}
+			start := time.Now()
+			k.release()
+			waitFor(t, 10*time.Second, "group 2 active", func() bool { return state()[1] == x.active })
+			t.Logf("group 2 active %v after the kernel went on", time.Since(start).Round(time.Millisecond))
 		})
 	}
 }
