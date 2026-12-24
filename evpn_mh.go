@@ -108,7 +108,8 @@ type mhSeg struct {
 	sent    map[nlri]string
 	df      map[uint32]mhDF
 	// the election (evpn_df.go, evpn_single.go)
-	stood    bool // it has announced itself
+	stood    bool // it has announced itself, at stoodAt
+	stoodAt  time.Time
 	inUse    bool // non-revertive: with usePref instead of the configured preference
 	usePref  uint16
 	met      map[netip.Addr]bool // single-active: the VTEPs that count

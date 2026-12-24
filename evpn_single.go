@@ -56,7 +56,9 @@ func (m *evpnMH) stage(s *mhSeg, cands []dfCandidate, now time.Time, soon func(t
 	// without any wait two VTEPs that come up together both forward until they have heard of
 	// each other
 	wait := time.Duration(max(s.Wait, 1)) * time.Second
-	in = soon(s.since.Add(wait))
+	// it counts from when the others can hear of this VTEP: non-revertive ones that start
+	// together say nothing at first
+	in = s.stood && soon(s.stoodAt.Add(wait))
 	cur := map[netip.Addr]bool{}
 	for _, c := range cands {
 		cur[c.Addr] = true

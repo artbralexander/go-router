@@ -248,7 +248,9 @@ func (m *evpnMH) elect() (changed bool, flips []mhKey, next time.Duration) {
 			// a non-revertive VTEP hears of the others before it says anything
 			if s.stood || !s.NonRev || len(cands) > 0 || !now.Before(s.waitEnd) {
 				m.yield(s, cands, !s.stood)
-				s.stood = true
+				if !s.stood {
+					s.stood, s.stoodAt = true, now
+				}
 			}
 		} else {
 			s.stood, s.inUse = false, false
