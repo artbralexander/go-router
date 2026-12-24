@@ -737,7 +737,7 @@ func (e *l2tp2Engine) Open(group, calling string, token any, local func(l2tp2Gro
 	}
 	var t *l2tp2Tun
 	for _, x := range e.tunnels {
-		if x.group == g && x.state != l2tp2Closing {
+		if x.group.Name == g.Name && x.state != l2tp2Closing {
 			t = x
 		}
 	}
