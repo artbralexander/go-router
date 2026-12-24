@@ -331,7 +331,7 @@ func testCMapKernel(t *testing.T, v6 bool) {
 	for _, n := range names {
 		ipCmds(t, "netns add "+n+"\n-n "+n+" link set lo up")
 	}
-	ipCmds(t, "link add eth0 netns cm-a type veth peer name eth0 netns cm-b")
+	ipCmds(t, "-n cm-a link add eth0 type veth peer name eth0 netns cm-b")
 	clock := &atomic.Int64{}
 	ends := make([]*cmapKEnd, 2)
 	for i, gw := range names[:2] {
@@ -340,7 +340,7 @@ func testCMapKernel(t *testing.T, v6 bool) {
 			t.Fatal(string(out))
 		}
 		nodad := map[bool]string{true: " nodad"}[v6]
-		ipCmds(t, fmt.Sprintf(`link add lan0 netns %[1]s type veth peer name lan0 netns %[2]s
+		ipCmds(t, fmt.Sprintf(`-n %[1]s link add lan0 type veth peer name lan0 netns %[2]s
 -n %[1]s addr add %[3]s/%[4]d dev lan0%[7]s
 -n %[2]s addr add %[5]s/%[4]d dev lan0%[7]s
 -n %[1]s addr add %[6]s/%[8]d dev eth0%[7]s
@@ -456,7 +456,8 @@ func testCMapKernel(t *testing.T, v6 bool) {
 	a.start(text(0, false))
 	flows("restart")
 
-	b.setEngine(nil) // the peer is gone
+	b.setEngine(nil) // the peer is gone, and its kernel too: ESP from it would be a sign of life
+	ipCmds(t, "-n cm-b xfrm state flush")
 	for end := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		clock.Add(int64(3 * time.Second))
 		up := false
@@ -515,7 +516,7 @@ func TestMobikeKernel(t *testing.T) {
 	defer k.Close()
 	at := netip.MustParseAddr
 	router, old, next := at("192.0.2.1"), at("198.51.100.7"), at("203.0.113.9")
-	for _, window := range []int{32, 1024} {
+	for _, window := range []int{0, 32, 1024} {
 		for _, in := range []bool{true, false} {
 			sa := espSA{Tunnel: "Virtual-Access1", IfID: 0x42000007, Reqid: 7, In: in, Src: router, Dst: old, SPI: 0x1234, Suite: ikeSuite{Encr: ikeEncr{encrAESGCM, 256}},
 				Encr: bytes.Repeat([]byte{9}, 36), V4: true, Replay: window, Life: time.Hour, Encap: true, SPort: 4500, DPort: 40001}
@@ -578,7 +579,7 @@ func TestMobikeKernel(t *testing.T) {
 				t.Errorf("usage %+v %v, times %x and %x", u, err, got.used[16:], was.used[16:])
 			}
 			out, _ := exec.Command("ip", "-n", "mob-a", "xfrm", "state").CombinedOutput()
-			if s := string(out); strings.Count(s, "src ") != 1 || !strings.Contains(s, next.String()) || !strings.Contains(s, "51000") || strings.Contains(s, old.String()) {
+			if s := string(out); strings.Count(s, "proto esp") != 1 || !strings.Contains(s, next.String()) || !strings.Contains(s, "51000") || strings.Contains(s, old.String()) {
 				t.Errorf("states:\n%s", s)
 			}
 			if err := k.DelSA(to.Dst, to.SPI); err != nil {
