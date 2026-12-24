@@ -13,6 +13,23 @@ import (
 	"time"
 )
 
+// Two runtimes share the kernel here, a router has one: the second must not take what the
+// first made for the remains of an earlier run.
+type msSecondBackend struct{ macsecBackend }
+
+func (msSecondBackend) Clean() {}
+
+type msSecondTC struct{ tcBackend }
+
+func (msSecondTC) Sweep(int, map[string]bool) {}
+
+// msKernelState is what the devices counted, for a failure's message.
+func msKernelState() string {
+	out, _ := exec.Command("sh", "-c", `for d in msa mo-msa mi-msa ms-msa msb mo-msb mi-msb ms-msb msbr msc msd; do
+		ip -s -d link show dev $d; command -v tc >/dev/null && { tc filter show dev $d ingress; tc filter show dev $d egress; }; done; ip macsec show 2>&1; ip -s macsec show 2>&1 | grep -v key`).CombinedOutput()
+	return string(out)
+}
+
 func TestMACsecKernel(t *testing.T) {
 	pwKernelRoot(t)
 	if _, err := exec.LookPath("ip"); err != nil {
@@ -50,6 +67,16 @@ func TestMACsecKernel(t *testing.T) {
 	var rs []*macsecRuntime
 	for _, p := range []string{"msa", "msb"} {
 		m := newMACsecRuntime(openMACsecBackend, openTCBackend)
+		if len(rs) > 0 {
+			m.open = func() (macsecBackend, error) {
+				be, err := openMACsecBackend()
+				return msSecondBackend{be}, err
+			}
+			m.tcs = func() (tcBackend, error) {
+				tc, err := openTCBackend()
+				return msSecondTC{tc}, err
+			}
+		}
 		m.raise = func(string) error { return nil }
 		if err := m.configure(msConfig(t, text(p, ""))); err != nil {
 			t.Fatalf("%s: the kernel refuses it: %v", p, err)
@@ -83,11 +110,11 @@ func TestMACsecKernel(t *testing.T) {
 			}
 		}
 		if !ok {
-			t.Fatalf("%s: nothing arrives behind the bridge\n%+v", when, rs[1].status())
+			t.Fatalf("%s: nothing arrives behind the bridge\n%+v\n%+v\n%s", when, rs[0].status(), rs[1].status(), msKernelState())
 		}
 		d.send(markedFrame([6]byte{2, 0, 0, 0, 9, 2}, 80, "from-d-"+when))
 		if !a.heard("from-d-"+when, 2*time.Second) {
-			t.Fatalf("%s: nothing arrives the other way\n%+v", when, rs[0].status())
+			t.Fatalf("%s: nothing arrives the other way\n%+v\n%+v\n%s", when, rs[0].status(), rs[1].status(), msKernelState())
 		}
 	}
 	try("start")
@@ -95,6 +122,18 @@ func TestMACsecKernel(t *testing.T) {
 	if st.Counters.InOK == 0 || st.Counters.OutEncrypted == 0 || st.NextPN < 2 || st.Counters.InNotValid != 0 {
 		t.Errorf("counters %+v", st)
 	}
+	// somebody deletes the devices beside the port: they are made again, with new keys
+	since := rs[0].status().Ports[0].Since
+	sh("ip link del mo-msa")
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		if p := rs[0].status().Ports[0]; p.Secured && p.Since != since && rs[1].status().Ports[0].Secured {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("not secured again after its devices were deleted\n%+v\n%+v\n%s", rs[0].status(), rs[1].status(), msKernelState())
+		}
+	}
+	try("devices-again")
 	// without MACsec on one side, what it sends does not get through
 	if err := rs[0].configure(msConfig(t, "hostname r\n")); err != nil {
 		t.Fatal(err)
