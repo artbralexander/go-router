@@ -1218,19 +1218,28 @@ BFD notices. Without fast reroute it also shuts the interface down and lets the 
 seconds, counting the SPF runs. On the kernel an FRR router then takes bgprouter's place. It prints the pings lost with and without fast reroute. `bash
 lab/vpp/verify.sh lfa` does the same with VPP forwarding.
 
-Traffic lost in one run each on the test VM (IPv4 / IPv6, in ms; BFD at its default of 3 x
-300 ms, dead interval and hold time 8 s):
+Traffic lost on the test VM (IPv4 / IPv6, in ms; three runs on the kernel, one on VPP; BFD at
+its default of 3 x 300 ms, dead interval and hold time 8 s). FRR 10.2.1 has bgprouter's place
+in the lab, with its defaults and also without fast reroute:
 
-| Dataplane, protocol | Failure | Without | With fast reroute |
-|---|---|---|---|
-| kernel, OSPFv2 / OSPFv3 | loss of carrier | 5220 / 4610 | 0 / 0 |
-| kernel, OSPFv2 / OSPFv3 | behind a switch, BFD | 480 / 1110 | 420 / 430 |
-| kernel, IS-IS | loss of carrier | 4340 / 4340 | 10 / 10 |
-| kernel, IS-IS | behind a switch, BFD | 690 / 680 | 430 / 410 |
-| VPP, OSPFv2 / OSPFv3 | loss of carrier | 3880 / 4510 | 10 / 10 |
-| VPP, OSPFv2 / OSPFv3 | behind a switch, BFD | 540 / 540 | 410 / 480 |
-| VPP, IS-IS | loss of carrier | 4470 / 4450 | 0 / 0 |
-| VPP, IS-IS | behind a switch, BFD | 620 / 610 | 440 / 440 |
+| Dataplane, protocol | Failure | Without fast reroute | With it | FRR |
+|---|---|---|---|---|
+| kernel, OSPFv2 / OSPFv3 | loss of carrier | 0-10 / 10-20 | 0-10 / 0-10 | 0-20 / 10-1540 |
+| kernel, OSPFv2 / OSPFv3 | behind a switch, BFD | 680-850 / 690-840 | 430-550 / 480-540 | |
+| kernel, IS-IS | loss of carrier | 10-20 / 0-30 | 0-10 / 0-10 | 470-520 / 470-530 |
+| kernel, IS-IS | behind a switch, BFD | 420-660 / 420-670 | 400-490 / 400-500 | |
+| VPP, OSPFv2 / OSPFv3 | loss of carrier | 10 / 80 | 0 / 0 | |
+| VPP, OSPFv2 / OSPFv3 | behind a switch, BFD | 830 / 850 | 510 / 520 | |
+| VPP, IS-IS | loss of carrier | 30 / 30 | 10 / 0 | |
+| VPP, IS-IS | behind a switch, BFD | 570 / 520 | 540 / 540 | |
+
+Until the IGPs followed the link ([routing.md](routing.md#a-link-that-goes-down)), a loss of
+carrier cost 3880 to 5220 ms without fast reroute.
+
+The lab lets the failure begin only when the answers already come back through the other
+router. Shortly after a start they may still use the failing link, because FRR waits five
+seconds between two versions of an LSA; three of four runs without that condition lost 1400
+to 1700 ms, although this router had switched within 10 ms.
 
 Behind a switch almost all of the loss is BFD's detection time, which fast reroute cannot
 shorten: use shorter BFD intervals for that. What it saves there is the SPF run and the
