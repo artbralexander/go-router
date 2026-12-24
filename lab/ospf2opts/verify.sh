@@ -26,6 +26,7 @@ gone() { ! has "$1" "$2"; }
 gbhas() { docker exec o2o-gb ip route show "$1" | grep "proto ospf"; }
 gbgone() { ! gbhas "$1"; }
 sum() { frr fa "show ip ospf database summary $1 adv-router 10.76.0.2"; }     # go's type 3 LSA
+rangecost() { has fa 10.76.30.0/24 | grep "metric $1,"; } # fa's cost: the summary's and 10; its LSA may have another ID (RFC 2328 appendix E)
 full() { go "show ip ospf neighbor" | grep "$1 .*FULL"; }                      # go's neighbor
 up() { frr "$1" "show ip ospf neighbor json" | tr -d ' \n' | grep -o '"upTimeInMsec":[0-9]*' | cut -d: -f2 | sort -n | tail -1; }
 FN
@@ -72,11 +73,15 @@ wait_for 30 "off: the usual metrics" bash -c 'sum 10.76.100.5 | grep -q "Metric:
 
 echo "== RFC 1583 =="
 conf go "router ospf 1" "area 0.0.0.1 range 10.76.30.0 255.255.255.0" >/dev/null
-wait_for 30 "a range has the highest cost of its parts" bash -c 'sum 10.76.30.0 | grep -q "Metric: 60"'
+wait_for 30 "a range has the highest cost of its parts" bash -c 'rangecost 70'
 conf go "router ospf 1" "compatible rfc1583" >/dev/null
-wait_for 30 "compatible rfc1583: the lowest" bash -c 'sum 10.76.30.0 | grep -q "Metric: 20"'
+wait_for 30 "compatible rfc1583: the lowest" bash -c 'rangecost 30'
 conf go "router ospf 1" "no compatible rfc1583" >/dev/null
-wait_for 30 "and back" bash -c 'sum 10.76.30.0 | grep -q "Metric: 60"'
+wait_for 30 "and back" bash -c 'rangecost 70'
+# FRR 10.2.1 as the far end of a virtual link crashes in its SPF (signal 11) when this range
+# covers its networks; without the virtual link, or without the range, it does not
+conf go "router ospf 1" "no area 0.0.0.1 range 10.76.30.0 255.255.255.0" >/dev/null
+wait_for 30 "without the range: its parts" bash -c 'gone fa 10.76.30.0/24 && has fa 10.76.30.0/25 && has fa 10.76.30.128/25'
 
 echo "== key chain on a virtual link =="
 check "area 3 is not reachable yet" gone fa 10.76.40.0/24
