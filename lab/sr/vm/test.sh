@@ -242,7 +242,7 @@ traffic() {
   ns p2 ip route add table 99 10.82.1.0/24 encap mpls 16001/$vpn via 10.80.2.1 dev eth1
   seen h1 eth0 icmp "ns p2 ping -c3 -i0.2 -W1 -I 192.0.2.3 10.82.1.10" > /tmp/s4
   check "our own label over a VPN label ($vpn): both are taken off" "grep '192.0.2.3 > 10.82.1.10: ICMP echo request' /tmp/s4"
-  ns p2 ip rule del pref 10
+  ns p2 ip rule del pref 10; ns p2 ip route flush table 99
 
   echo "== $IGP: changes on running routers =="
   up() { if [ $IGP = isis ]; then vty pe2 "show isis neighbor detail" | grep -c "State: Up"; else vty pe2 "show ip ospf neighbor" | grep -c Full; fi; }
@@ -274,15 +274,25 @@ traffic() {
   before=$(up)
   gconf pe1 "no segment-routing mpls" >/dev/null
   wait_for 20 "no segment-routing mpls: no labels left on pe1" "! kernel pe1 192.0.2.4 | grep mpls && ! ns pe1 ip -f mpls route show | grep -E '^16[0-9]{3} '"
+  wait_for 20 "and advertises no SID any more" "! if_sr_left"
   wait_for 20 "and p1 has forgotten its SID" "! labels p1 16001 | grep ."
   check "no adjacency was lost" "[ $before = 2 ] && [ \$(up) = 2 ] && ns pe1 ping -c2 -W1 -I 192.0.2.1 192.0.2.4"
+}
+
+if_sr_left() { # what FRR still has in pe1's advertisements; no LSP at all is no answer either
+  if [ $IGP = isis ]; then
+    vty p1 'show isis database detail 0000.0000.0001.00-00' > /tmp/left
+    grep -q 192.0.2.1/32 /tmp/left || { echo "no LSP of pe1"; return 0; }
+    grep -iE 'SID|Global Block' /tmp/left
+  else vty p1 'show ip ospf database opaque-area adv-router 192.0.2.1' | grep -iE 'Opaque-Type|SID'; fi
 }
 
 graceful() { # p2 restarts gracefully while it is the only way
   ns p1 ip link set eth2 down
   wait_for 30 "only p2 is left" "[ \"\$(sid pe1 192.0.2.4/32)\" = '16004 16004' ] && hping"
   gcli p2 "write memory" >/dev/null
-  ns h1 ping -n -i 0.1 10.82.2.10 > /tmp/gr.ping 2>&1 & _g=$!
+  # not through ns: the shell in between would ignore the interrupt
+  ip netns exec h1 ping -n -i 0.1 -w 300 10.82.2.10 > /tmp/gr.ping 2>&1 & _g=$!
   stop_go p2
   check "p2 stopped gracefully: its labels stay" "labels p2 16004 | grep . && hping"
   sleep 3; start_go p2 3

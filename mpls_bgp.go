@@ -199,6 +199,9 @@ func (r *Router) mplsInputLoop(ctx context.Context) error {
 	on := map[string]bool{}
 	defer func() {
 		c := r.config()
+		if grExiting.Load() {
+			on = nil // segment routing's labels stay in the kernel and must keep working (sr.go)
+		}
 		for n := range on {
 			if c.MPLS == nil || !slices.Contains(c.MPLS.Interfaces, n) {
 				_ = writeSysctl("net/mpls/conf/"+n+"/input", "0")
