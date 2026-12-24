@@ -236,11 +236,9 @@ func (a *allowList) lisp() {
 	if p == nil {
 		return
 	}
-	m := ""
-	if p.LocatorVRF != "" {
-		m = "iifname " + nftQuote(p.LocatorVRF) + " "
+	for _, m := range a.boundMatches(svcVRFs{orStr(p.LocatorVRF, svcVRFDefault)}) {
+		a.add("lisp control", "%sudp dport %d", m, lispControlPort)
 	}
-	a.add("lisp control", "%sudp dport %d", m, lispControlPort)
 }
 
 // ---------------------------------------------------------------- the API
