@@ -563,7 +563,7 @@ code is in [vpp_l2.go](../vpp_l2.go) (what VPP should have, and the writer) and
 
 | Object | For |
 |---|---|
-| A layer 2 MPLS tunnel per PE and label (`mpls_tunnel_add_del`) | sending: its paths carry the transport labels and the service label. New paths are added before old ones are removed. VPP 26.10 knows a path by its next hop only: of two PEs behind the same next hop (an Ethernet segment, seen from a PE with one link into the core) the tunnel sends to the first, and a path whose labels change goes before it returns, which takes one batch of messages (well under a millisecond) in which that tunnel drops |
+| A layer 2 MPLS tunnel per PE and label (`mpls_tunnel_add_del`) | sending: its paths carry the transport labels and the service label. New paths are added before old ones are removed. VPP 26.10 knows a path by its next hop only: of two PEs behind the same next hop (an Ethernet segment, seen from a PE with one link into the core) the tunnel sends to the first, and a path whose labels change goes before it returns, which takes a moment in which that tunnel drops |
 | An entry in the MPLS FIB for the label at the end of the stack, with a path of type `INTERFACE_RX` | receiving: the frame goes on as if that interface had received it, without its control word if there is one |
 | Two tunnels per EVPN instance that are down | the interfaces that the unicast and the flood label name. They only receive: a tunnel that is down sends nothing |
 | Bridge domain 16700000 + the `bridge-domain` number | attachment circuits, the receiving tunnels and the tunnels that are flooded to; everything toward the core is in split-horizon group 1. Core interfaces of an EVPN instance do not learn, those of a VPLS do |
