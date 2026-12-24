@@ -170,22 +170,32 @@ silent() { for x in s e; do ip link set br1-$x type bridge_slave isolated $1; do
 measure() {
 	nsx h1 ping -i 0.01 -c 1600 -W 1 203.0.113.1 >/tmp/p4 2>&1 & local p4=$!
 	nsx h1 ping -i 0.01 -c 1600 -W 1 2001:db8:d::1 >/tmp/p6 2>&1 & local p6=$!
+	switched=$(switches)
 	sleep 2
 	case $2 in
 	silent) silent on ;;
 	shut) cfg "interface ${I}1" "shutdown" >/dev/null ;;
 	*) ip link set br1-s down ;;
 	esac
-	sleep 0.3
-	cli -c "show ip route 203.0.113.1" > /tmp/route.after
 	wait $p4 $p6
 	l4=$(lost /tmp/p4); l6=$(lost /tmp/p6)
 	echo "    $1: $l4 IPv4 and $l6 IPv6 pings of 1600 lost, about $((l4 * 10)) and $((l6 * 10)) ms"
 }
+switches() { grep -c 'backup paths: forwarding changed.* up=false' /tmp/router.log; }
 lost() { sed -nE 's/^([0-9]+) packets transmitted, ([0-9]+) .*received.*/\1 \2/p' "$1" | { read -r t r; echo $((t - r)); }; }
 heal() {
 	ip link set br1-s up; silent off
-	wait_for 60 "$1: the link is used again" ready
+	wait_for 60 "$1: the link is used again" ready || state
+}
+state() { # what is wrong when the link is not used again
+	{
+		cli -c "show ip route 203.0.113.1" -c "show ipv6 route 2001:db8:d::1" -c "show isis neighbors" -c "show isis interface" -c "show ip ospf neighbor"
+		$S ip route get 203.0.113.1; $S ip -6 route get 2001:db8:d::1; $S ip neigh; $S ip -6 neigh
+		if [ "$DP" = vpp ]; then
+			V show ip fib 203.0.113.1/32; V show ip6 fib 2001:db8:d::1/128; V show ip neighbors; V show interface
+		fi
+		nsx h1 ping -c2 -W1 203.0.113.1; nsx h1 ping -c2 -W1 2001:db8:d::1
+	} 2>&1 | sed 's/^/    | /'
 }
 less() { [ "$l4" -le "$1" ] && [ "$l6" -le "$1" ]; }
 
@@ -200,7 +210,7 @@ spf_runs() { # CONFIG: runs so far, of all levels and both versions
 	if [ "$1" = isis_cfg ]; then
 		cli -c "show isis summary" | sed -nE 's/.* ([0-9]+) SPF runs.*/\1/p'
 	else
-		$S bgprouter api get /api/ospf | grep -oE '"spf_runs": ?[0-9]+' | grep -oE '[0-9]+$'
+		cli -c "api get /api/ospf" | grep -oE '"spf_runs": ?[0-9]+' | grep -oE '[0-9]+$'
 	fi | awk '{ n += $1 } END { print n + 0 }'
 }
 # The link flaps for 10 s: SPF runs are spaced by the back-off and the protocol's own tick
@@ -247,7 +257,7 @@ run() { # NAME CONFIG, then the lines that enable BFD and fast-reroute
 	sleep 5
 	measure "carrier lost" carrier
 	check "at most 0.2 s of traffic lost" less 20
-	check "the backup was in use before the protocol converged" grep -q "in use" /tmp/route.after
+	check "the repair paths were switched to" sh -c "[ $(switches) -gt $switched ]"
 	wait_for 20 "the protocol converged to the same path" sh -c '! bgprouter cli -c "show ip route 203.0.113.1" | grep -q Backup'
 	check "forwarded through a" fib ${I}2
 	heal "$name"
