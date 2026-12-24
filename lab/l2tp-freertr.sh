@@ -47,14 +47,13 @@ ip -n ce1 addr add 10.10.1.1/24 dev m1; ip -n ce1 addr add 2001:db8:1::1/64 dev 
 mkdir -p /run/bgprouter
 cat >/tmp/r1.conf <<X
 hostname r1
+router-id 192.0.2.1
 l2tp-class CORE
  hello 5
 pseudowire-class FR
  encapsulation l2tpv3
  protocol l2tpv3 CORE
  ip local interface e0
-interface Loopback0
- ip address 198.51.100.1 255.255.255.255
 interface e0
  ip address 192.0.2.1 255.255.255.0
 interface p1

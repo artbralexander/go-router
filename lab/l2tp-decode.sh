@@ -14,7 +14,7 @@ done
 docker run --rm -i -v "$out:/out" alpine:3.21 sh -s <<'Y'
 apk add -q tshark >/dev/null || exit 2
 pass=0 failed=0
-check() { n=$1; shift; if "$@" >/tmp/o 2>&1; then echo "  PASS $n"; pass=$((pass+1)); else echo "  FAIL $n"; sed 's/^/    | /' /tmp/o | tail -20; failed=$((failed+1)); fi; }
+check() { c=$1; shift; if "$@" >/tmp/o 2>&1; then echo "  PASS $c"; pass=$((pass+1)); else echo "  FAIL $c"; sed 's/^/    | /' /tmp/o | tail -20; failed=$((failed+1)); fi; }
 for h in md5 sha; do
   tshark -r /out/$h.pcap -o l2tp.shared_secret:labdigest -V >/tmp/$h.txt 2>/tmp/err
   tshark -r /out/$h.pcap -o l2tp.shared_secret:wrong -V >/tmp/$h.bad 2>/dev/null
