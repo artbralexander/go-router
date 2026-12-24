@@ -97,20 +97,6 @@ func esImportRT(e esiID) uint64 {
 	return c
 }
 
-func dfElectionEC(alg uint8, pref uint16) uint64 {
-	return uint64(ecDFElection)<<48 | uint64(alg&0x1f)<<40 | uint64(pref)
-}
-
-// dfFromEC reads the algorithm and preference; alg is the default without the community.
-func dfFromEC(cs []uint64) (alg uint8, pref uint16) {
-	for _, c := range cs {
-		if uint16(c>>48) == ecDFElection {
-			return uint8(c>>40) & 0x1f, uint16(c)
-		}
-	}
-	return dfAlgModulo, 0
-}
-
 func macMobilityEC(seq uint32, sticky bool) uint64 {
 	c := uint64(ecMACMobility)<<48 | uint64(seq)
 	if sticky {
@@ -158,11 +144,18 @@ func mhExtCommString(c uint64) string {
 		}
 		return "ES-Import-Rt:" + m.String()
 	case ecDFElection:
-		alg, pref := dfFromEC([]uint64{c})
-		if alg == dfAlgPref {
-			return fmt.Sprintf("DF:(alg: %d, pref: %d)", alg, pref)
+		x := dfFromEC([]uint64{c})
+		out := fmt.Sprintf("DF:(alg: %d", x.Alg)
+		if x.prefers() {
+			out += fmt.Sprintf(", pref: %d", x.Pref)
 		}
-		return fmt.Sprintf("DF:(alg: %d)", alg)
+		if x.DP {
+			out += ", dp"
+		}
+		if x.AC {
+			out += ", ac"
+		}
+		return out + ")"
 	}
 	var f []string
 	for _, x := range []struct {

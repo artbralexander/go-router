@@ -316,15 +316,41 @@ func (o *OSPF6) nextHopOf(n *ospf6Nbr) netip.Addr {
 	if !o.v4 {
 		return n.addr
 	}
-	l := o.lsdb[lsa6Key{lsa6Link, n.ifID, n.rid, n.ifc.id}]
-	if l == nil || l.Age() == ospf6MaxLSAAge {
-		return n.addr
-	}
-	ll, _ := decodeLink6LSA(l.body())
-	if a := o.familyAddr(ll); a.IsValid() && a.Is4() && !a.IsUnspecified() {
-		return a
+	if l := o.lsdb[lsa6Key{lsa6Link, n.ifID, n.rid, n.ifc.id}]; l != nil {
+		if a := o.linkLSAAddr(l); a.IsValid() {
+			return a
+		}
 	}
 	return n.addr
+}
+
+// linkLSAAddr is the address of the instance's family that a link LSA gives its router, or
+// the zero address.
+func (o *OSPF6) linkLSAAddr(l *lsa6) netip.Addr {
+	if l.Age() == ospf6MaxLSAAge {
+		return netip.Addr{}
+	}
+	ll, _ := decodeLink6LSA(l.body())
+	if a := o.familyAddr(ll); a.IsValid() && a.Is4() == o.v4 && !a.IsUnspecified() {
+		return a
+	}
+	return netip.Addr{}
+}
+
+// silentNextHop is the next hop to a router on a transit link that is not our neighbor: two
+// routers with priority 0 on a non-broadcast link never send each other hellos. Its address
+// is in its link LSA, which the DR floods (RFC 5340 section 4.8.2).
+func (o *OSPF6) silentNextHop(i *ospf6Iface, rid uint32) (nh ospf6NH, ok bool) {
+	var best *lsa6
+	for k, l := range o.lsdb {
+		if k.Type == lsa6Link && k.Adv == rid && k.Scope == i.id && (best == nil || k.ID < best.ID) && o.linkLSAAddr(l).IsValid() {
+			best = l
+		}
+	}
+	if best == nil {
+		return ospf6NH{}, false
+	}
+	return ospf6NH{o.linkLSAAddr(best), i}, true
 }
 
 // onlink reports whether the kernel needs telling that IPv4 next hop a is on the link,

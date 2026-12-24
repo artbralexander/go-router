@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -123,6 +124,20 @@ func (c *Config) kernelMTUs() map[string]int {
 			want[ic.Name] = ic.MTU
 		}
 	}
+	for _, p := range macsecPorts(c) { // room for the encryption (macsec_config.go)
+		if m := macsecMTU(c, p, want[p]); m != 0 {
+			want[p] = m
+		}
+		if !macsecRouted(c, p) {
+			continue
+		}
+		most := cmp.Or(want[p], ethMTU) - macsecOverhead // of a subinterface, a device of its own
+		for _, ic := range c.Interfaces {
+			if parent, _, ok := subInterface(ic.Name); ok && parent == p && (want[ic.Name] == 0 || want[ic.Name] > most) {
+				want[ic.Name] = most
+			}
+		}
+	}
 	return want
 }
 
@@ -209,13 +224,17 @@ func (k *mtuKeeper) apply(want map[string]int, selfManaged map[string]bool) {
 	for _, name := range mtuOrder(restore) {
 		k.set(name, restore[name])
 	}
+	// all of them first: the kernel lowers a subinterface with its parent
+	for name, mtu := range want {
+		cur, ok := k.get(name)
+		if old, had := k.before[name]; ok && (!had || old.index != cur.index) && !selfManaged[name] && cur.mtu != mtu {
+			k.before[name] = cur
+		}
+	}
 	for _, name := range mtuOrder(want) {
 		cur, ok := k.get(name)
 		if !ok {
 			continue
-		}
-		if old, ok := k.before[name]; (!ok || old.index != cur.index) && !selfManaged[name] && cur.mtu != want[name] {
-			k.before[name] = cur
 		}
 		if cur.mtu == want[name] {
 			delete(k.failed, name)
@@ -228,6 +247,25 @@ func (k *mtuKeeper) apply(want map[string]int, selfManaged map[string]bool) {
 			}
 		}
 		k.set(name, want[name])
+	}
+}
+
+// adoptMACsec is for a router that started again with MACsec: the ports have the MTU of the
+// earlier run, which must not be taken for their own. Nobody typed it, so without MACsec
+// they get the default back.
+func (k *mtuKeeper) adoptMACsec(c *Config) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	want := c.kernelMTUs()
+	for _, p := range macsecPorts(c) {
+		for name, mtu := range want {
+			if parent, _, sub := subInterface(name); name != p && (!sub || parent != p) {
+				continue
+			}
+			if cur, ok := k.get(name); ok && cur.mtu == mtu && mtu != ethMTU && k.before[name].index != cur.index {
+				k.before[name] = linkMTU{cur.index, ethMTU}
+			}
+		}
 	}
 }
 

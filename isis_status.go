@@ -23,6 +23,8 @@ type ISISAdjStatus struct {
 	Type      string `json:"type,omitempty"`  // p2p or lan
 	Priority  int    `json:"priority,omitempty"`
 	Area      string `json:"area,omitempty"`
+	Topology  string `json:"topologies,omitempty"` // with multi-topology
+	Helping   bool   `json:"graceful_restart_helper,omitempty"`
 }
 
 type ISISLSPStatus struct {
@@ -51,6 +53,8 @@ type ISISCircuitStatus struct {
 	Adjs     int    `json:"adjacencies"`
 	DIS      string `json:"dis,omitempty"` // "L1: r1.01 (self), L2: ..."
 	Address  string `json:"address,omitempty"`
+	Metric6  uint32 `json:"ipv6_metric,omitempty"` // with multi-topology, on interfaces with IPv6
+	LDPSync  string `json:"ldp_sync,omitempty"`
 }
 
 type ISISLevelStatus struct {
@@ -61,6 +65,7 @@ type ISISLevelStatus struct {
 	Routes   int    `json:"routes"`
 	Attached bool   `json:"attached"`
 	Auth     string `json:"auth,omitempty"`
+	SPFState string `json:"spf_state,omitempty"`
 }
 
 type ISISTopoStatus struct {
@@ -70,6 +75,7 @@ type ISISTopoStatus struct {
 	NextHop   string `json:"next_hop,omitempty"`
 	Interface string `json:"interface,omitempty"`
 	Parent    string `json:"parent,omitempty"`
+	Topology  string `json:"topology,omitempty"` // ipv6-unicast, "" for the standard one
 }
 
 type ISISRouteStatus struct {
@@ -93,6 +99,7 @@ type ISISStatus struct {
 	Routes      []Route             `json:"routes"`
 	LevelRoutes []ISISRouteStatus   `json:"level_routes,omitempty"`
 	Hostnames   map[string]string   `json:"hostnames,omitempty"`
+	ISISOptStatus
 }
 
 func levelName(mask uint8) string {
@@ -126,7 +133,8 @@ func (s *ISIS) Status() ISISStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := ISISStatus{SystemID: s.sys.String(), Hostname: s.hostname, Area: hex.EncodeToString(s.area),
-		IsType: isLevelName(s.rmask), MetricStyle: s.style, Overload: s.overloaded(), Hostnames: map[string]string{}}
+		IsType: isLevelName(s.rmask), MetricStyle: s.style, Overload: s.overloaded(), Hostnames: map[string]string{},
+		ISISOptStatus: s.optStatus()}
 	if !s.started.IsZero() {
 		st.Uptime = time.Since(s.started).Round(time.Second).String()
 	}
@@ -134,12 +142,16 @@ func (s *ISIS) Status() ISISStatus {
 		st.Hostnames[id.String()] = n
 	}
 	for _, c := range s.circuits {
-		cs := ISISCircuitStatus{Name: c.ifc.Name, State: "Up", Type: "p2p", Levels: levelName(c.levels), Metric: c.metric,
+		cs := ISISCircuitStatus{Name: c.ifc.Name, State: "Up", Type: "p2p", Levels: levelName(c.levels), Metric: s.circMetric(c),
 			Hello: int(c.helloInt / time.Second), Mult: c.mult, Priority: int(c.prio), ID: int(c.id), Auth: authName(c.auth),
 			Adjs: len(c.adjs), Address: c.ifc.Prefix.String()}
 		if c.passive {
 			cs.State = "Passive"
 		}
+		if s.mtOn() && c.v6() {
+			cs.Metric6 = c.metric6
+		}
+		_, cs.LDPSync = s.ldpSyncWanted(c, time.Now())
 		if c.lan {
 			cs.Type = "lan"
 			var parts []string
@@ -158,7 +170,13 @@ func (s *ISIS) Status() ISISStatus {
 		for _, a := range c.adjs {
 			as := ISISAdjStatus{System: s.name(a.sys), Interface: c.ifc.Name, State: adjStateNm[a.state],
 				Holdtime: (a.hold - time.Since(a.last)).Round(time.Second).String(), SNPA: a.mac.String(),
-				Level: levelName(a.mask), Type: cs.Type}
+				Level: levelName(a.mask), Type: cs.Type, Helping: a.helping}
+			if s.mtOn() {
+				as.Topology = mtName(0)
+				if a.mt6 && c.v6() {
+					as.Topology += ", " + mtName(mtIPv6)
+				}
+			}
 			if a.state == adjUp {
 				as.Uptime = time.Since(a.since).Round(time.Second).String()
 			}
@@ -183,7 +201,7 @@ func (s *ISIS) Status() ISISStatus {
 		if lv == nil {
 			continue
 		}
-		ls := ISISLevelStatus{Level: n, LSPs: len(lv.lsdb), SPFRuns: lv.spfRuns, Routes: len(lv.routes), Attached: lv.attached, Auth: authName(lv.auth)}
+		ls := ISISLevelStatus{Level: n, LSPs: len(lv.lsdb), SPFRuns: lv.spfRuns, Routes: len(lv.routes), Attached: lv.attached, Auth: authName(lv.auth), SPFState: s.spfState(lv)}
 		if !lv.spfAt.IsZero() {
 			ls.LastSPF = lv.spfAt.Format(time.RFC3339)
 		}
@@ -197,39 +215,8 @@ func (s *ISIS) Status() ISISStatus {
 				Checksum: fmt.Sprintf("0x%04x", l.checksum), Lifetime: l.remaining(), Self: sid == s.sys, Level: n,
 				Length: len(l.raw), Flags: fl, Detail: s.describeLSP(l)})
 		}
-		var nodes []isisNode
-		for node := range lv.tree {
-			nodes = append(nodes, node)
-		}
-		sort.Slice(nodes, func(a, b int) bool {
-			va, vb := lv.tree[nodes[a]], lv.tree[nodes[b]]
-			if va.dist != vb.dist {
-				return va.dist < vb.dist
-			}
-			return lessNode(nodes[a], nodes[b])
-		})
-		for _, node := range nodes {
-			v := lv.tree[node]
-			if !v.done {
-				continue
-			}
-			t := ISISTopoStatus{Level: n, Node: s.name(node.sys()), Metric: v.dist}
-			var ifs, nhs []string
-			for _, nh := range v.nhs {
-				ifs = append(ifs, nh.ifname)
-				if nh.v4.IsValid() {
-					nhs = append(nhs, nh.v4.String())
-				}
-			}
-			t.Interface, t.NextHop = strings.Join(ifs, ","), strings.Join(nhs, ",")
-			if node[6] != 0 {
-				t.Node += fmt.Sprintf(".%02x", node[6])
-			}
-			if node != nodeOf(s.sys, 0) {
-				t.Parent = s.name(v.parent.sys())
-			}
-			st.Topology = append(st.Topology, t)
-		}
+		st.Topology = append(st.Topology, s.treeStatus(n, lv.tree, 0)...)
+		st.Topology = append(st.Topology, s.treeStatus(n, lv.tree6, mtIPv6)...)
 		for _, p := range sortedPrefixes(lv.routes) {
 			st.LevelRoutes = append(st.LevelRoutes, ISISRouteStatus{Route: *lv.routes[p], Level: n})
 		}
@@ -248,6 +235,51 @@ func (s *ISIS) Status() ISISStatus {
 		st.Routes = append(st.Routes, *merged[p])
 	}
 	return st
+}
+
+// treeStatus lists the shortest path tree of one topology, nearest first.
+func (s *ISIS) treeStatus(level int, tree map[isisNode]*isisVertex, mt uint16) (out []ISISTopoStatus) {
+	var nodes []isisNode
+	for node := range tree {
+		nodes = append(nodes, node)
+	}
+	sort.Slice(nodes, func(a, b int) bool {
+		va, vb := tree[nodes[a]], tree[nodes[b]]
+		if va.dist != vb.dist {
+			return va.dist < vb.dist
+		}
+		return lessNode(nodes[a], nodes[b])
+	})
+	for _, node := range nodes {
+		v := tree[node]
+		if !v.done {
+			continue
+		}
+		t := ISISTopoStatus{Level: level, Node: s.name(node.sys()), Metric: v.dist}
+		if mt != 0 {
+			t.Topology = mtName(mt)
+		}
+		var ifs, nhs []string
+		for _, nh := range v.nhs {
+			ifs = append(ifs, nh.ifname)
+			a := nh.v4
+			if mt == mtIPv6 {
+				a = nh.v6
+			}
+			if a.IsValid() {
+				nhs = append(nhs, a.String())
+			}
+		}
+		t.Interface, t.NextHop = strings.Join(ifs, ","), strings.Join(nhs, ",")
+		if node[6] != 0 {
+			t.Node += fmt.Sprintf(".%02x", node[6])
+		}
+		if node != nodeOf(s.sys, 0) {
+			t.Parent = s.name(v.parent.sys())
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 func btoi(b bool) int {
@@ -364,6 +396,8 @@ func (s *ISIS) describeLSP(l *isisLSP) []string {
 			}
 		case tlvAuth:
 			out = append(out, "Authentication: present")
+		default:
+			out = append(out, s.describeOpt(l, t)...) // isis_opts.go
 		}
 	}
 	return out

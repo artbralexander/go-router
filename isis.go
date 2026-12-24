@@ -127,6 +127,10 @@ type isisLevel struct {
 	attached bool                  // L1: a reachable router has the ATT bit; L2: another area is reachable
 	down     map[netip.Prefix]bool // routes learned with the up/down bit set
 	lfa      *lfaResult            // fast-reroute, of the last SPF run (igp_lfa_proto.go)
+
+	tree6     map[isisNode]*isisVertex // the IPv6 topology's, with multi-topology (isis_mt.go)
+	attached6 bool                     // L2: another area is reachable in it
+	sched     isisSPFSched             // spf-interval and spf-delay-ietf (isis_spfdelay.go)
 }
 
 // isisNH is one first hop of a shortest path.
@@ -176,6 +180,11 @@ type ISIS struct {
 	pending   []pendingCircuit // interfaces that are missing and retried
 	lastWatch time.Time
 	links     igpLinks // igp_linkdown.go
+
+	sums [3]map[netip.Prefix]bool // active summaries per level (isis_summary.go)
+	wake chan struct{}            // an SPF run is due (isis_spfdelay.go)
+	ldps ospfLDPSync              // links that wait for LDP (isis_ldpsync.go)
+	gr   igpGR                    // graceful restart (isis_gr.go)
 }
 
 // pendingCircuit is a configured interface that is not up; it keeps its circuit ID.
@@ -228,6 +237,7 @@ type circLevel struct {
 	helloAt time.Time
 	csnpAt  time.Time
 	// broadcast circuits
+	gr     isisGRSync
 	dis    bool    // we are the designated IS
 	lanID  [7]byte // LAN ID of the elected DIS (zero when none)
 	pnSeen bool
@@ -242,6 +252,7 @@ type isisCircuit struct {
 	levels     uint8
 	id         byte // local circuit ID (pseudonode ID when we are the DIS)
 	metric     uint32
+	metric6    uint32 // in the IPv6 topology (isis_mt.go)
 	prio       uint8
 	helloInt   time.Duration
 	mult       int
@@ -272,8 +283,12 @@ type isisAdj struct {
 	areas   [][]byte
 	ctype   uint8
 	bfdStop []func()
-	seenUs  bool // broadcast: our MAC is listed in the neighbor's hello
-	tlv3way bool // point-to-point: its hellos have the three-way option, so extCirc is known
+	seenUs  bool      // broadcast: our MAC is listed in the neighbor's hello
+	mt6     bool      // the neighbor takes part in the IPv6 topology on this link (isis_mt.go)
+	helping bool      // it is restarting, and we keep the adjacency (isis_gr.go)
+	rrAt    time.Time // helping: its last request for the databases
+	ra      bool      // it confirmed our restart, or that one is planned
+	tlv3way bool      // point-to-point: its hellos have the three-way option, so extCirc is known
 }
 
 type tlv struct {
@@ -330,6 +345,7 @@ func newISIS(cfg *ISISConfig, routerID netip.Addr, mrib *MainRIB) (*ISIS, error)
 		names:    map[sysID]string{},
 		areas:    map[sysID][][]byte{},
 		rx:       make(chan isisRx, 256),
+		wake:     make(chan struct{}, 1),
 		openSock: openISISSocket,
 		resolve:  resolveIface,
 	}
@@ -367,6 +383,10 @@ func (s *ISIS) newCircuit(ic ISISIfaceConf, info *ifaceInfo, id byte) *isisCircu
 		ls: newCircuitLevels()}
 	if ic.Metric > 0 {
 		c.metric = uint32(ic.Metric)
+	}
+	c.metric6 = c.metric
+	if ic.Metric6 > 0 {
+		c.metric6 = uint32(ic.Metric6)
 	}
 	if ic.HelloInterval > 0 {
 		c.helloInt = time.Duration(ic.HelloInterval) * time.Second
@@ -475,7 +495,8 @@ func (s *ISIS) Run(ctx context.Context) error {
 		}
 	}
 	s.started = time.Now()
-	if d := s.cfg.OverloadOnStartup; d > 0 {
+	s.grBegin()                                                  // isis_gr.go
+	if d := s.cfg.OverloadOnStartup; d > 0 && !s.gr.restarting { // a graceful restart takes no traffic away
 		s.overload = s.started.Add(time.Duration(d) * time.Second)
 	}
 	s.mu.Unlock()
@@ -498,11 +519,18 @@ func (s *ISIS) Run(ctx context.Context) error {
 					c.conn.Close()
 				}
 			}
+			s.gr.abandon()
+			s.stopSPFTimers()
 			s.mu.Unlock()
 			return nil
 		case p := <-s.rx:
 			s.mu.Lock()
 			s.receive(p)
+			s.scheduleSPF(time.Now()) // isis_spfdelay.go
+			s.mu.Unlock()
+		case <-s.wake:
+			s.mu.Lock()
+			s.runSPFs(time.Now())
 			s.mu.Unlock()
 		case <-redistCh:
 			s.mu.Lock()
@@ -645,27 +673,18 @@ func (s *ISIS) timers() {
 	if s.cfg.LSPGen > 0 {
 		gen = time.Duration(s.cfg.LSPGen) * time.Second
 	}
+	s.ldpSyncTick(now) // isis_ldpsync.go
+	s.grTick(now)      // isis_gr.go
+	if s.gr.frozen() {
+		return
+	}
 	s.eachLevel(func(lv *isisLevel) {
 		s.refreshDue(lv, now) // isis_interop.go
 		if lv.dirty && now.Sub(lv.ownAt) > gen {
 			s.originate(lv)
 		}
 	})
-	spfGap := 0 * time.Second
-	if s.cfg.SPFInt > 0 {
-		spfGap = time.Duration(s.cfg.SPFInt) * time.Second
-	}
-	ran := false
-	s.eachLevel(func(lv *isisLevel) {
-		if lv.spfDirty && now.Sub(lv.spfAt) >= spfGap {
-			lv.spfDirty = false
-			s.spf(lv)
-			ran = true
-		}
-	})
-	if ran {
-		s.installRoutes()
-	}
+	s.runSPFs(now) // isis_spfdelay.go
 }
 
 func (s *ISIS) lspRefresh() time.Duration {

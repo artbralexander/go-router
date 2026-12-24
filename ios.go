@@ -101,9 +101,10 @@ type iosB struct {
 
 	wgPeer int // current "wireguard peer" index
 
-	pwClass string // current "pseudowire-class"
-	l2vfi   string // current "l2vpn vfi context"
-	bdomain int    // current "bridge-domain"
+	pwClass   string // current "pseudowire-class"
+	l2vfi     string // current "l2vpn vfi context"
+	l2tpClass string // current "l2tp-class" (ios_l2tp.go)
+	bdomain   int    // current "bridge-domain"
 
 	fwst     fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
 	rtg      iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
@@ -111,6 +112,7 @@ type iosB struct {
 	ha       iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
 	qosst    iosQoS       // QoS area: current class-map, policy-map, class (ios_qos.go)
 	kc       iosKC        // protocols area: current key chain and key (keychain.go)
+	ms       iosMS        // MACsec: current policy, key chain and key (macsec_config.go)
 	mon      iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
 	aaast    iosAAA       // AAA area: current server and server group (ios_aaa.go)
 	pki      iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
@@ -118,6 +120,8 @@ type iosB struct {
 	addrList string       // firewall: current "address-list" (ios_addrlist.go)
 	roleView int          // current "parser view" (ios_roles.go)
 	eem      string       // monitoring: current event manager applet (ios_eem.go)
+	evpnEVI  int          // EVPN over MPLS: current instance (evpn_mpls_config.go)
+	evpnSvc  string       // and its service (evpn_vpws.go)
 	evpnES   int          // EVPN multihoming: current Ethernet segment (evpn_mh_config.go)
 	natRule  int          // NAT: current "nat source rule" (nat_rule.go)
 	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
@@ -521,7 +525,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					}).key(2)))),
 		kw("ip", "Global IP configuration subcommands",
-			pimMulticastRouting(), pimGlobal(), // multicast (ios_pim.go)
+			pimMulticastRouting(), pimGlobal(), mrouteGlobal(), msdpGlobal(), // multicast (ios_pim.go)
 			kw("routing", "Enable IP forwarding").negatable().set(func(b *iosB, t []string) error {
 				v := t[0] != "no"
 				b.c.IPForwarding = &v
@@ -571,7 +575,8 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					}))),
 		),
-		kw("ipv6", "Global IPv6 configuration commands", dhcp6Global(), ipv6ACL, generalPrefixNode(), ctExcludeGrammar(true),
+		kw("ipv6", "Global IPv6 configuration commands", pim6MulticastRouting(), pim6Global(), mldGlobal(), // multicast (ios_pim6.go)
+			dhcp6Global(), ipv6ACL, generalPrefixNode(), ctExcludeGrammar(true),
 			kw("unicast-routing", "Enable unicast routing").negatable().set(func(b *iosB, t []string) error {
 				v := t[0] != "no"
 				b.c.IPForwarding = &v
@@ -626,7 +631,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					b.c.EVPN = &EVPNConfig{}
 				}
 				return nil
-			}).with(evpnSegmentNode())),
+			}).with(evpnSegmentNode(), evpnInstanceNode())),
 		kw("bfd", "Bidirectional Forwarding Detection").enter(modeBFD).set(func(b *iosB, _ []string) error {
 			if b.c.BFD == nil {
 				b.c.BFD = &BFDConfig{}
@@ -845,6 +850,7 @@ func buildIOSGrammar() map[string]*cliNode {
 		),
 		kw("isis", "IS-IS commands", isisIfNodes()...),
 		kw("ipv6", "IPv6 interface subcommands",
+			pim6Interface(), mldInterface(), // multicast (ios_pim6.go)
 			kw("address", "Configure IPv6 address on interface",
 				param("X:X::X/M", "IPv6 prefix").set(func(b *iosB, t []string) error {
 					ic := b.ifConf(b.iface)
@@ -1804,7 +1810,12 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeEVPN] = kw("", "",
 		kw("vtep", "Local VXLAN tunnel endpoint",
 			kw("source", "VTEP source address",
-				param("A.B.C.D", "Address").set(func(b *iosB, t []string) error { b.c.EVPN.VTEP = t[2]; return nil }))),
+				param("A.B.C.D", "Address").set(func(b *iosB, t []string) error { b.c.EVPN.VTEP = t[2]; return nil }),
+				param("X:X::X", "IPv6 address: VXLAN over IPv6").set(func(b *iosB, t []string) error {
+					a, err := parseVTEP(t[2])
+					b.c.EVPN.VTEP = a.String()
+					return err
+				}))),
 		kw("vni", "Configure a VXLAN network identifier",
 			param("<1-16777215>", "VNI").enter(modeVNI).set(func(b *iosB, t []string) error {
 				v := uint32(atoi(t[1]))
@@ -1819,7 +1830,7 @@ func buildIOSGrammar() map[string]*cliNode {
 				return nil
 			})),
 	)
-	g[modeEVPN].with(evpnSegmentGlobals())
+	g[modeEVPN].with(evpnSegmentGlobals(), evpnRouterIDNode())
 	g[modeEVPNES] = evpnSegmentMode()
 	g[modeVNI] = kw("", "",
 		kw("route-target", "Route target",
@@ -1913,6 +1924,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
 	addHistoryGrammar(g)                                                   // monitoring: history graphs (ios_history.go)
 	addTelemetryGrammar(g)                                                 // management: restconf, telemetry ietf subscription (ios_telemetry.go)
+	addNetconfGrammar(g)                                                   // management: netconf-yang (ios_netconf.go)
 	addNATRuleGrammar(g)                                                   // NAT: VyOS-style nat source rule (nat_rule.go)
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
@@ -1940,6 +1952,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
 	addDot1xGrammar(g)       // layer 2: port access control (ios_dot1x.go)
+	addMACsecGrammar(g)      // MACsec, after the key chains (macsec_config.go)
 	addLANGuardGrammar(g)    // layer 2: DHCP snooping, ARP inspection, IPv6 guards (ios_languard.go)
 	bgpAFOptionsGrammar(g)   // bgp_afopts.go
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
@@ -2302,6 +2315,10 @@ func renderWithPorts(c *Config, ports []ifaceView) string {
 }
 
 func renderIOSLinux(c *Config, ports []ifaceView) string {
+	if w := c.idleWeb(); w != nil && c.Web == nil { // users without a server (web_users.go)
+		x := *c
+		x.Web, c = w, &x
+	}
 	var b strings.Builder
 	w := func(depth int, f string, a ...any) {
 		b.WriteString(strings.Repeat(" ", depth))
@@ -2341,7 +2358,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	renderRoles(w, c) // parser views, privilege levels, enable secrets (ios_roles.go)
 	if c.Web != nil {
-		w(0, "ip http server %s", c.Web.Listen)
+		if c.Web.Listen != "" {
+			w(0, "ip http server %s", c.Web.Listen)
+		}
 		if c.Web.TLS {
 			w(0, "ip http secure-server")
 		}
@@ -2394,6 +2413,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	// monitoring: history graphs (ios_history.go)
 	renderHistory(w, sep, c)
 	renderTelemetry(w, sep, c) // management: restconf, telemetry (ios_telemetry.go)
+	renderNetconf(w, sep, c)   // management: netconf-yang (ios_netconf.go)
 
 	renderL2Global(w, sep, c.L2)
 	renderMonitor(w, sep, c) // layer 2: port mirroring (ios_span.go)
@@ -2562,8 +2582,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 	}
-	renderPortMapInterface(c, add) // NAT: ip nat port-mapping (ios_portmap.go)
-	renderPBRInterface(c, add)     // routing: ip policy route-map (ios_pbr.go)
+	renderCMapInterface(c.IPsec, add) // IPsec: crypto map (ios_cmap.go)
+	renderPortMapInterface(c, add)    // NAT: ip nat port-mapping (ios_portmap.go)
+	renderPBRInterface(c, add)        // routing: ip policy route-map (ios_pbr.go)
 	// HA: vrrp and the further DHCP uplinks of multi-WAN (ios_vrrp.go, ios_mwan.go)
 	renderVRRPInterface(c, add)
 	renderHSRPInterface(c, add) // standby (ios_hsrp.go)
@@ -2571,6 +2592,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderFlowInterface(c, add)
 	renderWANExtra(c, add)
 	renderPIMInterfaces(c, add) // multicast (ios_pim.go)
+	renderPIM6Interfaces(c, add)
 	for _, in := range c.igpInstances() {
 		if o := in.OSPF; o != nil {
 			for _, i := range o.Interfaces {
@@ -2738,11 +2760,14 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderVPP(w, sep, c.VPP)
 	xcIfs, xcLines := l2vpnInterfaceLines(c.L2VPN)
 	for i := range xcIfs {
-		add(xcIfs[i], xcLines[i])
+		for _, line := range xcLines[i] {
+			add(xcIfs[i], line)
+		}
 	}
 	dhcpInterfaceLines(c.DHCPRelay, add)
 	portSecInterfaceLines(c, add)     // layer 2: port security (ios_portsec.go)
 	dot1xInterfaceLines(c.Dot1x, add) // layer 2: port access control (ios_dot1x.go)
+	macsecInterfaceLines(c.MACsec, add)
 	stormInterfaceLines(c, add)
 	cdpInterfaceLines(c, add)
 	udldInterfaceLines(c, add)
@@ -3130,10 +3155,16 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			for _, r := range is.Redistribute {
 				w(1, "%s", isisRedistLine(is, r)) // protocols area (isis_redist.go, isis_levels.go)
 			}
+			for _, ln := range isisAFLines(is) { // isis_opts.go
+				w(1, "%s", ln)
+			}
 			sep()
 		}
 	}
 	if renderPIMGlobal(c, func(f string, a ...any) { w(0, f, a...) }) { // multicast (ios_pim.go)
+		sep()
+	}
+	if renderPIM6Global(c, func(f string, a ...any) { w(0, f, a...) }) {
 		sep()
 	}
 	if bf := c.BFD; bf != nil {
@@ -3231,6 +3262,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 		sep()
 		renderEVPNSegments(w, sep, e)
+		renderEVPNInstances(w, sep, e)
 	}
 
 	renderPolicy(w, sep, c.Policy)
@@ -3317,6 +3349,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	renderQoS(c.QoS, w, sep)             // QoS area (ios_qos.go)
 	renderKeyChains(c.KeyChains, w, sep) // protocols area (keychain.go)
+	renderMACsec(c.MACsec, w, sep)       // key chains and MKA policies (macsec_config.go)
 	renderPKI(c, w, sep)                 // PKI (ios_pki.go)
 	renderIPsec(c.IPsec, w, sep)         // IPsec (ios_ipsec.go)
 	renderPPPServer(c, w, sep)           // PPPoE server: users and pools (pppoe_server.go)

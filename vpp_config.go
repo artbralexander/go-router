@@ -293,7 +293,15 @@ func vppBaseModes(c *Config) map[string]string {
 	for _, p := range dot1xEnforced(c) { // the programs that close it are on the kernel's port (dot1x_bpf.go)
 		set(p, "port access control (802.1X, MAB)")
 	}
-	ifaceVPPModes(c, set)  // interfaces area: proxy ARP/ND, static neighbors, unnumbered (iface_config.go)
+	for _, p := range macsecPorts(c) { // VPP has no MACsec plugin (macsec.go)
+		set(p, "MACsec")
+	}
+	ifaceVPPModes(c, set) // interfaces area: proxy ARP/ND, static neighbors, unnumbered (iface_config.go)
+	if c.IPsec != nil {
+		for _, b := range c.IPsec.MapBindings {
+			set(b.Interface, "crypto map (IPsec runs in the kernel)") // cmap_config.go
+		}
+	}
 	tunnelVPPModes(c, set) // tunnels area: TCP MSS clamping, sources of kernel tunnels (tcp_mss.go)
 	qosVPPModes(c, set)    // QoS area: service-policy (qos_config.go)
 	// monitoring: flow monitors read kernel conntrack (mon_unit.go)
@@ -394,7 +402,7 @@ func vppBaseModes(c *Config) map[string]string {
 	// L2VPN's pseudowires are eBPF programs on the kernel's devices
 	// (l2vpn_bpf.go): the attachment circuits, and the decapsulation on every
 	// MPLS interface, which VPP would otherwise receive and drop
-	if l := c.L2VPN; l != nil && (len(l.Xconnects) > 0 || len(l.VFIs) > 0) {
+	if l := c.L2VPN; l != nil && (len(l.Xconnects) > 0 || len(l.VFIs) > 0 || c.evpnBridgesOnly()) {
 		ac := func(name string) {
 			if m := subIfaceRE.FindStringSubmatch(name); m != nil {
 				name = m[1]
@@ -409,9 +417,14 @@ func vppBaseModes(c *Config) map[string]string {
 				ac(n)
 			}
 		}
-		if m := c.MPLS; m != nil {
+		if m := c.MPLS; m != nil && l.usesMPLS() {
 			for _, name := range m.Interfaces {
 				set(name, "L2VPN pseudowire core (decapsulation in the kernel)")
+			}
+		}
+		if c.BGP != nil && len(c.evpnMPLSPorts()) > 0 {
+			for _, name := range c.evpnMPLSCore() {
+				set(name, "EVPN over MPLS core (decapsulation in the kernel)")
 			}
 		}
 	}

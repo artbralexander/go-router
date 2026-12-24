@@ -287,7 +287,12 @@ func (k *dot1xKernel) Close() {
 // for EAPOL only is served after the tc program, which has dropped the frame, and not at
 // all on a bridge port.
 func (k *dot1xKernel) Listen(port string, fn func(src [6]byte, pdu []byte)) (io.Closer, error) {
-	idx := k.Index(port)
+	return eapolListen(port, func(_, src [6]byte, pdu []byte) { fn(src, pdu) })
+}
+
+// eapolListen passes on what is sent to the port itself or to the group address.
+func eapolListen(port string, fn func(dst, src [6]byte, pdu []byte)) (io.Closer, error) {
+	idx := sysfsIfindex(port)
 	if idx == 0 {
 		return nil, errors.New("no such interface")
 	}
@@ -323,7 +328,7 @@ func (k *dot1xKernel) Listen(port string, fn func(src [6]byte, pdu []byte)) (io.
 	if err != nil {
 		return nil, err
 	}
-	mac := k.Link(port).MAC
+	mac := (&dot1xKernel{}).Link(port).MAC
 	go func() {
 		buf := make([]byte, 65536)
 		for {
@@ -338,17 +343,22 @@ func (k *dot1xKernel) Listen(port string, fn func(src [6]byte, pdu []byte)) (io.
 			if ll, ok := from.(*syscall.SockaddrLinklayer); !ok || ll.Pkttype == syscall.PACKET_OUTGOING || n < 14 {
 				continue
 			}
-			if dst := [6]byte(buf[:6]); dst != paeGroup && dst != mac {
+			dst := [6]byte(buf[:6])
+			if dst != paeGroup && dst != mac {
 				continue
 			}
-			fn([6]byte(buf[6:12]), append([]byte(nil), buf[14:n]...))
+			fn(dst, [6]byte(buf[6:12]), append([]byte(nil), buf[14:n]...))
 		}
 	}()
 	return s, nil
 }
 
 func (k *dot1xKernel) Send(port string, dst [6]byte, pdu []byte) error {
-	idx, mac := k.Index(port), k.Link(port).MAC
+	return eapolSend(k.out, port, k.Link(port).MAC, dst, pdu)
+}
+
+func eapolSend(out *sockFD, port string, mac, dst [6]byte, pdu []byte) error {
+	idx := sysfsIfindex(port)
 	if idx == 0 {
 		return errors.New("no such interface")
 	}
@@ -359,6 +369,6 @@ func (k *dot1xKernel) Send(port string, dst [6]byte, pdu []byte) error {
 	}
 	to := &syscall.SockaddrLinklayer{Protocol: htons(ethPPAE), Ifindex: idx, Halen: 6}
 	copy(to.Addr[:], dst[:])
-	err := k.out.write(func(fd int) error { return syscall.Sendto(fd, f, syscall.MSG_DONTWAIT, to) })
+	err := out.write(func(fd int) error { return syscall.Sendto(fd, f, syscall.MSG_DONTWAIT, to) })
 	return err
 }

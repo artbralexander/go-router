@@ -95,6 +95,13 @@ func (p *PIM) sendQuery(i *pimIface, group netip.Addr, sources []netip.Addr, sup
 
 // encodeQuery builds a query in the interface's version of IGMP or MLD.
 func (p *PIM) encodeQuery(g *igmpIface, group netip.Addr, resp time.Duration, sources []netip.Addr, suppress bool) (netip.Addr, []byte) {
+	qrv := byte(g.robust)
+	if suppress {
+		qrv |= 8
+	}
+	if p.v6 {
+		return g.encodeMLD(group, resp, sources, qrv)
+	}
 	dst := allHostsGroup
 	if group.IsValid() {
 		dst = group
@@ -103,20 +110,19 @@ func (p *PIM) encodeQuery(g *igmpIface, group netip.Addr, resp time.Duration, so
 	if g.version < 3 {
 		return dst, encodeIGMPQuery(group, min(tenths, 255), false, 0, 0, nil)
 	}
-	qrv := byte(g.robust)
-	if suppress {
-		qrv |= 8
-	}
 	return dst, encodeIGMPQuery(group, tenths, true, qrv, igmpFloatCode(int(g.qi.Seconds())), sources)
 }
 
 func (p *PIM) igmpTimers(i *pimIface, now time.Time) {
 	g := i.igmp
+	if i.cfg.ProxyService {
+		return // a host there, not a router
+	}
 	if !g.querier && now.After(g.otherExp) {
 		g.querier, g.other = true, netip.Addr{}
 		g.robust = igmpRobustness
 		g.nextQ = now
-		p.log.Info("igmp querier", "if", i.ifc.Name, "querier", "self")
+		p.log.Info(p.mproto()+" querier", "if", i.ifc.Name, "querier", "self")
 	}
 	if g.querier && !now.Before(g.nextQ) {
 		p.sendQuery(i, netip.Addr{}, nil, false)
@@ -254,7 +260,7 @@ func (p *PIM) igmpFromKernel(e mrEvent) {
 func (p *PIM) igmpReceive(r pimRx) {
 	i := r.ifc
 	g := i.igmp
-	if i.owns(r.src) || !p.igmpSourceOK(i, r.src) {
+	if i.owns(r.src) || i.cfg.ProxyService || !p.igmpSourceOK(i, r.src) {
 		return
 	}
 	m, err := p.parseMembership(r.data)
@@ -297,7 +303,27 @@ func (p *PIM) igmpSourceOK(i *pimIface, src netip.Addr) bool {
 	return src.IsUnspecified() || i.attached(src)
 }
 
-func (p *PIM) parseMembership(b []byte) (*igmpMsg, error) { return parseIGMP(b) }
+func (p *PIM) parseMembership(b []byte) (*igmpMsg, error) {
+	if p.v6 {
+		return parseMLD(b)
+	}
+	return parseIGMP(b)
+}
+
+// hostVersion is the version to show: MLDv2 is what IGMPv3 is for IPv4.
+func (p *PIM) hostVersion(v int) int {
+	if p.v6 {
+		return v - 1
+	}
+	return v
+}
+
+func (p *PIM) mproto() string {
+	if p.v6 {
+		return "mld"
+	}
+	return "igmp"
+}
 
 // recvQuery handles the query of another router: the lowest address is the querier, and
 // the others follow its timers.
@@ -308,7 +334,7 @@ func (p *PIM) recvQuery(i *pimIface, src netip.Addr, m *igmpMsg, now time.Time) 
 	}
 	if src.Compare(i.addr()) < 0 && (g.querier || src.Compare(g.other) <= 0) {
 		if g.querier || g.other != src {
-			p.log.Info("igmp querier", "if", i.ifc.Name, "querier", src)
+			p.log.Info(p.mproto()+" querier", "if", i.ifc.Name, "querier", src)
 		}
 		g.querier, g.other = false, src
 		g.robust = igmpRobustness
@@ -357,6 +383,10 @@ func (p *PIM) newGroup(i *pimIface, a netip.Addr, now time.Time) *igmpGroup {
 // igmpRecord is the state change table of RFC 3376 section 6.4.
 func (p *PIM) igmpRecord(i *pimIface, rec igmpRecord, from netip.Addr, now time.Time) {
 	g := i.igmp
+	rec, ok := p.admit(i, rec, now)
+	if !ok {
+		return
+	}
 	grp := g.groups[rec.Group]
 	if grp == nil {
 		if rec.Type == igmpBlockOld || rec.Type == igmpToInclude && len(rec.Sources) == 0 || rec.Type == igmpIsInclude && len(rec.Sources) == 0 {
@@ -453,12 +483,15 @@ func (p *PIM) igmpRecord(i *pimIface, rec igmpRecord, from netip.Addr, now time.
 // localStar reports whether a host on the interface wants the group from any source.
 func (i *pimIface) localStar(g netip.Addr) bool {
 	grp := i.igmp.groups[g]
-	return grp != nil && grp.exclude
+	return grp != nil && grp.exclude || i.member(netip.Addr{}, g)
 }
 
 // localSource: hosts on the interface asked for this source (INCLUDE mode).
 func (i *pimIface) localSource(g, s netip.Addr) bool {
 	grp := i.igmp.groups[g]
+	if i.member(s, g) {
+		return true
+	}
 	if grp == nil || grp.exclude {
 		return false
 	}
@@ -469,7 +502,7 @@ func (i *pimIface) localSource(g, s netip.Addr) bool {
 // localExclude: hosts want the group, but none of them this source.
 func (i *pimIface) localExclude(g, s netip.Addr) bool {
 	grp := i.igmp.groups[g]
-	return grp != nil && grp.exclude && grp.blocked[s]
+	return grp != nil && grp.exclude && grp.blocked[s] && !i.member(netip.Addr{}, g)
 }
 
 type IGMPGroupStatus struct {
