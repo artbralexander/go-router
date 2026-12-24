@@ -1648,9 +1648,13 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("stub", "Configure OSPF area as stub",
 				kw("no-summary", "Do not send summary LSA into stub area").set(func(b *iosB, t []string) error {
 					a := area6(b, t[1])
-					a.Type, a.NoSummary = "stub", true
+					a.Type, a.NoSummary, a.DefaultOriginate = "stub", true, false // an NSSA's option
 					return nil
-				})).set(func(b *iosB, t []string) error { area6(b, t[1]).Type = "stub"; return nil }),
+				})).set(func(b *iosB, t []string) error {
+				a := area6(b, t[1])
+				a.Type, a.DefaultOriginate = "stub", false
+				return nil
+			}),
 			kw("nssa", "Specify a NSSA area",
 				kw("no-summary", "Do not send summary LSA into NSSA",
 					kw("default-information-originate", "Originate Type 7 default into NSSA area").set(func(b *iosB, t []string) error {
