@@ -256,7 +256,10 @@ check "babeld on d2 is there to be killed" kill -9 "$(cat /run/babeld-d2.pid)"; 
 wait_for 25 "babeld on d2 killed: its loopback leaves us, and nobody comes to us for it" is '! r4 10.88.104.1 | grep -q via && for n in b1 d1 f; do ! h $n ip route show 10.88.104.1 | grep -q "via 10.88.1.9" || exit 1; done'
 # d1 may have told b1 of its own way before it noticed, and babeld does not retract that on the
 # LAN its best entry points to (split horizon): b1 keeps it until it expires, 28 s (3.5 updates)
-wait_for 35 "and everywhere else, at the latest when what d1 announced expires" is 'for n in b1 d1 f; do ! h $n ip route show 10.88.104.1 | grep -q via || exit 1; done'
+wait_for 35 "and b1 and d1, at the latest when what d1 announced expires" is 'for n in b1 d1; do ! h $n ip route show 10.88.104.1 | grep -q via || exit 1; done'
+# f may have b1's copy: FRR ignores BIRD's retraction, which has no router-id, and drops the
+# route only after a hold time of its own (4 x 8 s), when it next looks (every 22 to 45 s)
+wait_for 80 "and f (FRR), which ignores BIRD's retraction, when b1's announcement expires" is '! h f ip route show 10.88.104.1 | grep -q via'
 h d2 ip route flush proto 42; h d2 ip -6 route flush proto 42
 d2_up hmac-sha256 $hexkey
 wait_for 60 "started again: HMAC challenge, routes back" is 'r4 10.88.104.1 | grep -q "dev eth1"'
