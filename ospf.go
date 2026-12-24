@@ -92,6 +92,8 @@ type OSPF struct {
 	lastWatch time.Time
 	openSock  func(*ifaceInfo) (pktConn, error)
 	resolve   func(name, addr string) (*ifaceInfo, error)
+	links     lateIfaces[string, pktConn] // resolve and openSock, without waiting (late_iface.go)
+	scans     late[struct{}, []ifAddr]    // qol.scan
 }
 
 type ospfRx struct {
@@ -105,6 +107,7 @@ type ospfIface struct {
 	cfg     OSPFIfaceConf
 	ifc     *ifaceInfo
 	conn    pktConn
+	groups  lateWriter[netip.Addr] // joining and leaving AllDRouters
 	p2p     bool
 	passive bool
 	cost    uint16
@@ -200,20 +203,39 @@ func newOSPF(cfg *OSPFConfig, rid netip.Addr, mrib *MainRIB) (*OSPF, error) {
 
 // initIface resolves and opens one configured interface.
 func (o *OSPF) initIface(ctx context.Context, ic OSPFIfaceConf) (*ospfIface, error) {
-	info, err := o.resolve(ic.Name, ic.Address)
+	cfg := o.cfg
+	passive := func(info *ifaceInfo) bool {
+		return ic.Passive || info.Loop || cfg.passiveByDefault(info.Name, ic.Address)
+	}
+	info, conn, err := o.links.open(ospfKey(ic), func() (*ifaceInfo, error) { return o.resolve(ic.Name, ic.Address) },
+		func(info *ifaceInfo) (pktConn, error) {
+			if passive(info) {
+				return nil, nil
+			}
+			return o.openSock(info)
+		})
 	if err != nil {
 		return nil, err
+	}
+	fail := func(err error) (*ospfIface, error) {
+		if conn != nil {
+			lateClose(conn)
+		}
+		return nil, err
+	}
+	if passive(info) != (conn == nil) {
+		return fail(errNotYet) // that changed while the socket was being opened
 	}
 	aid := o.area
 	if ic.Area != "" {
 		a, err := netip.ParseAddr(ic.Area)
 		if err != nil {
-			return nil, fmt.Errorf("bad area %q", ic.Area)
+			return fail(fmt.Errorf("bad area %q", ic.Area))
 		}
 		aid = addrToU32(a)
 	}
 	i := &ospfIface{area: aid, ar: o.areaFor(aid), cfg: ic, ifc: info, cost: 10, prio: 1, nbrs: map[netip.Addr]*ospfNbr{}, authSeq: map[uint32]uint32{},
-		p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop || o.cfg.passiveByDefault(info.Name, ic.Address)}
+		p2p: ic.Network == "point-to-point", passive: passive(info)}
 	i.cost = ospfIfCost(ic.Cost, info.Name, o.cfg.RefBandwidth) // ospf_autocost.go
 	if i.unnum = !i.passive && isUnnumbered(info); i.unnum {
 		if ic.Network != "" && ic.Network != "point-to-point" {
@@ -236,11 +258,7 @@ func (o *OSPF) initIface(ctx context.Context, ic OSPFIfaceConf) (*ospfIface, err
 		i.waitEnd = time.Now().Add(o.deadFor(i))
 	}
 	if !i.passive {
-		c, err := o.openSock(info)
-		if err != nil {
-			return nil, err
-		}
-		i.conn = c
+		i.conn = conn
 		o.applyTTL(i) // ospf2_opts.go
 		go o.recvLoop(ctx, i)
 	}
@@ -251,7 +269,7 @@ func (o *OSPF) initIface(ctx context.Context, ic OSPFIfaceConf) (*ospfIface, err
 func (o *OSPF) detach(i *ospfIface) {
 	i.stopped.Store(true)
 	if i.conn != nil {
-		i.conn.Close()
+		lateClose(i.conn)
 	}
 	for _, n := range i.nbrs {
 		o.nbrDown(n)
@@ -278,7 +296,10 @@ func (o *OSPF) watchIfaces() {
 		if i.virtual() {
 			continue
 		}
-		info, err := o.resolve(i.cfg.Name, i.cfg.Address)
+		info, err := o.links.look(ospfKey(i.cfg), func() (*ifaceInfo, error) { return o.resolve(i.cfg.Name, i.cfg.Address) })
+		if err == errNotYet {
+			continue
+		}
 		if err == nil && info.Index == i.ifc.Index && info.Addr == i.ifc.Addr && info.Prefix == i.ifc.Prefix {
 			// the MTU can change under a running adjacency ("mtu" applied after OSPF
 			// started): database description packets carry it and check the
@@ -304,6 +325,9 @@ func (o *OSPF) watchIfaces() {
 	for _, ic := range o.pending {
 		i, err := o.initIface(o.ctx, ic)
 		if err != nil {
+			if err == errNotYet {
+				o.lastWatch = time.Time{} // see at the next tick
+			}
 			still = append(still, ic)
 			continue
 		}
@@ -312,6 +336,9 @@ func (o *OSPF) watchIfaces() {
 		o.log.Info("interface up", "if", i.ifc.Name, "addr", i.ifc.Addr, "state", i.state, "cost", i.cost)
 	}
 	o.pending = still
+	o.links.keep(func(k string) bool {
+		return slices.ContainsFunc(still, func(ic OSPFIfaceConf) bool { return ospfKey(ic) == k })
+	})
 }
 
 func (o *OSPF) Run(ctx context.Context) error {
@@ -322,7 +349,7 @@ func (o *OSPF) Run(ctx context.Context) error {
 	for _, ic := range o.cfg.Interfaces {
 		i, err := o.initIface(ctx, ic)
 		if err != nil {
-			o.log.Warn("interface not ready, will retry", "if", ifLabel(ic.Name, ic.Address), "err", err)
+			o.log.Log(context.Background(), notReadyLevel(err), "interface not ready, will retry", "if", ifLabel(ic.Name, ic.Address), "err", err)
 			o.pending = append(o.pending, ic)
 			continue
 		}
@@ -352,6 +379,7 @@ func (o *OSPF) Run(ctx context.Context) error {
 					i.conn.Close()
 				}
 			}
+			o.links.keep(nil)
 			o.mu.Unlock()
 			return nil
 		case p := <-o.rx:
@@ -891,10 +919,11 @@ func (o *OSPF) elect(i *ospfIface) {
 	}
 	wantDRm := i.state == "DR" || i.state == "Backup"
 	if wantDRm != i.isDRm && i.conn != nil {
+		conn, ifc := i.conn, *i.ifc
 		if wantDRm {
-			_ = i.conn.Join(i.ifc, allDRouters)
+			_ = i.groups.do(allDRouters, true, func() error { return conn.Join(&ifc, allDRouters) })
 		} else {
-			_ = i.conn.Leave(i.ifc, allDRouters)
+			_ = i.groups.do(allDRouters, false, func() error { return conn.Leave(&ifc, allDRouters) })
 		}
 		i.isDRm = wantDRm
 	}
