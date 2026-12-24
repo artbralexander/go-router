@@ -1189,6 +1189,15 @@ ip sla 14
  path-echo 192.0.2.10
 ip sla 15
  dns www.example.com name-server 192.0.2.53
+ip sla 16                                       ! between two MEPs of Ethernet CFM (ethernet-oam.md)
+ ethernet y1731 delay DMM domain CUSTOMER vlan 10 mpid 3 cos 5 source mpid 1
+  frame interval 100                            ! ms, default 1000
+  frame size 128                                ! octets, default 64
+  aggregate interval 60                         ! seconds, default 900
+  max-delay 1000                                ! ms, default 5000
+  clock sync                                    ! both clocks agree: one-way delay
+ip sla 17
+ ethernet y1731 loss SLM domain CUSTOMER vlan 10 mac-address 0200.0000.0001
 !
 ip sla reaction-configuration 11 react packetLossSD threshold-value 2 1 threshold-type xOfy 2 3 action-type trapAndTrigger
 ip sla reaction-configuration 11 react timeout threshold-type consecutive 3 action-type trapOnly
@@ -1202,7 +1211,9 @@ ip sla responder tcp-connect port 5001 vrf blue
 
 JSON: in `ip_sla` also `source_port`, `control_disabled`, `num_packets`, `interval_ms`, `codec`,
 `advantage_factor`, `name_server`, `request_data_size`, `tos`, `verify_data`, `tag`,
-`hours_of_statistics_kept`, `history_lives_kept`, `history_buckets_kept`, `history_filter`;
+`hours_of_statistics_kept`, `history_lives_kept`, `history_buckets_kept`, `history_filter`,
+`ethernet` (`domain`, `vlan`, `port`, `service`, `mpid`, `mac`, `cos`, `source_mpid`, `frame_interval`,
+`frame_size`, `aggregate_interval`, `max_delay`, `clock_sync`);
 `ip_sla_reactions` (`ip_sla`, `react`, `threshold_upper`, `threshold_lower`, `threshold_type`,
 `x`, `y`, `action_type`), `ip_sla_triggers` (`ip_sla`, `target`), `ip_sla_key_chain`,
 `ip_sla_responder` (`enabled`, `vrf`, `vrfs`, `ports` with `type`, `address`, `port`, `vrf`).
@@ -5215,7 +5226,7 @@ are off by default:
 | `monitor session N source interface IF\|vlan V [rx\|tx\|both]`, `... filter vlan LIST`, `... destination interface IF [encapsulation replicate]`, `... description TEXT` | `monitor_sessions` |
 | `monitor session N type erspan-source\|erspan-destination` with `source`, `filter vlan`, `header-type 3`, `destination` (`erspan-id`, `ip address`, `origin ip address`, `vrf`, `ip ttl`, `ip dscp`, `mtu`), `[no] shutdown` | the same, `erspan` |
 | on ports: `storm-control broadcast\|multicast\|unicast level [bps\|pps] RISING [FALLING]`, `storm-control action shutdown\|trap` | `storm_control` |
-| `errdisable recovery cause psecure-violation\|storm-control\|udld\|bpduguard\|security-violation\|coa-disable\|all`, `errdisable recovery interval S` | `errdisable` |
+| `errdisable recovery cause psecure-violation\|storm-control\|udld\|bpduguard\|security-violation\|coa-disable\|oam-remote-failure\|link-monitor-failure\|all`, `errdisable recovery interval S` | `errdisable` |
 | in `vlan N`: `private-vlan primary\|isolated\|community`, `private-vlan association LIST` | `l2.vlans[].private`, `private_association` |
 | on ports: `switchport mode private-vlan host\|promiscuous`, `switchport private-vlan host-association P S`, `switchport private-vlan mapping P LIST`; on `vlanN`: `private-vlan mapping LIST` | `l2.ports[]`, `l2.private_vlan_svis` |
 | `cdp run`, `cdp timer S`, `cdp holdtime S`, `no cdp advertise-v2`; on ports `[no] cdp enable` | `cdp` |

@@ -37,7 +37,8 @@ func (e slaElement) fits(op *IPSLAConfig) bool {
 func slaMS(us int64) int { return int((us + 500) / 1000) }
 
 var slaElements = func() map[string]slaElement {
-	udp, both := []string{"udp-jitter"}, []string{"udp-jitter", "icmp-jitter"}
+	udp, both := []string{"udp-jitter"}, []string{"udp-jitter", "icmp-jitter", slaEthDelay, slaEthLoss}
+	loss, oneWay := []string{"udp-jitter", slaEthLoss}, []string{"udp-jitter", slaEthDelay}
 	is := func(code string) func(*slaResult) (int, bool) {
 		return func(r *slaResult) (int, bool) {
 			if r.code == code {
@@ -83,22 +84,22 @@ var slaElements = func() map[string]slaElement {
 		"jitterAvg":           {help: "Average jitter, both directions, milliseconds", num: 10, upper: 100, lower: 100, types: both, value: mean((*SLAJitter).jitterAvg)},
 		"jitterSDAvg":         {help: "Average jitter from source to destination", num: 2, upper: 100, lower: 100, types: both, value: mean((*SLAJitter).jitterSD)},
 		"jitterDSAvg":         {help: "Average jitter from destination to source", num: 3, upper: 100, lower: 100, types: both, value: mean((*SLAJitter).jitterDS)},
-		"packetLossSD":        {help: "Packets lost from source to destination", num: 4, upper: 10000, lower: 10000, types: udp, value: cnt(func(x *SLAJitter) int64 { return x.LossSD })},
-		"packetLossDS":        {help: "Packets lost from destination to source", num: 5, upper: 10000, lower: 10000, types: udp, value: cnt(func(x *SLAJitter) int64 { return x.LossDS })},
+		"packetLossSD":        {help: "Packets lost from source to destination", num: 4, upper: 10000, lower: 10000, types: loss, value: cnt(func(x *SLAJitter) int64 { return x.LossSD })},
+		"packetLossDS":        {help: "Packets lost from destination to source", num: 5, upper: 10000, lower: 10000, types: loss, value: cnt(func(x *SLAJitter) int64 { return x.LossDS })},
 		"packetLoss":          {help: "Packets lost in all", num: 29, upper: 10000, lower: 10000, types: both, value: cnt(func(x *SLAJitter) int64 { return x.Sent - x.Received })},
 		"packetMIA":           {help: "Packets lost, direction unknown", num: 12, upper: 10000, lower: 10000, types: both, value: cnt(func(x *SLAJitter) int64 { return x.MIA })},
 		"packetLateArrival":   {help: "Packets that came after the timeout", num: 13, upper: 10000, lower: 10000, types: both, value: cnt(func(x *SLAJitter) int64 { return x.Late })},
-		"packetOutOfSequence": {help: "Packets out of order", num: 14, upper: 10000, lower: 10000, types: udp, value: cnt(func(x *SLAJitter) int64 { return x.SeqSD + x.SeqDS })},
+		"packetOutOfSequence": {help: "Packets out of order", num: 14, upper: 10000, lower: 10000, types: loss, value: cnt(func(x *SLAJitter) int64 { return x.SeqSD + x.SeqDS })},
 		"successivePacketLoss": {help: "Packets lost one after the other", num: 24, upper: 1000, lower: 1000, types: both,
 			value: cnt(func(x *SLAJitter) int64 { return x.MaxBurst })},
 		"maxOfPositiveSD": {help: "Largest positive jitter from source to destination", num: 15, upper: 10000, lower: 10000, types: both, value: agg(func(x *SLAJitter) SLAAgg { return x.PosSD }, true)},
 		"maxOfNegativeSD": {help: "Largest negative jitter from source to destination", num: 16, upper: 10000, lower: 10000, types: both, value: agg(func(x *SLAJitter) SLAAgg { return x.NegSD }, true)},
 		"maxOfPositiveDS": {help: "Largest positive jitter from destination to source", num: 17, upper: 10000, lower: 10000, types: both, value: agg(func(x *SLAJitter) SLAAgg { return x.PosDS }, true)},
 		"maxOfNegativeDS": {help: "Largest negative jitter from destination to source", num: 18, upper: 10000, lower: 10000, types: both, value: agg(func(x *SLAJitter) SLAAgg { return x.NegDS }, true)},
-		"maxOfLatencyDS":  {help: "Largest one-way delay from destination to source", num: 25, upper: 5000, lower: 3000, types: udp, value: agg(func(x *SLAJitter) SLAAgg { return x.OneWayDS }, true)},
-		"maxOfLatencySD":  {help: "Largest one-way delay from source to destination", num: 26, upper: 5000, lower: 3000, types: udp, value: agg(func(x *SLAJitter) SLAAgg { return x.OneWaySD }, true)},
-		"latencyDSAvg":    {help: "Average one-way delay from destination to source", num: 27, upper: 5000, lower: 3000, types: udp, value: agg(func(x *SLAJitter) SLAAgg { return x.OneWayDS }, false)},
-		"latencySDAvg":    {help: "Average one-way delay from source to destination", num: 28, upper: 5000, lower: 3000, types: udp, value: agg(func(x *SLAJitter) SLAAgg { return x.OneWaySD }, false)},
+		"maxOfLatencyDS":  {help: "Largest one-way delay from destination to source", num: 25, upper: 5000, lower: 3000, types: oneWay, value: agg(func(x *SLAJitter) SLAAgg { return x.OneWayDS }, true)},
+		"maxOfLatencySD":  {help: "Largest one-way delay from source to destination", num: 26, upper: 5000, lower: 3000, types: oneWay, value: agg(func(x *SLAJitter) SLAAgg { return x.OneWaySD }, true)},
+		"latencyDSAvg":    {help: "Average one-way delay from destination to source", num: 27, upper: 5000, lower: 3000, types: oneWay, value: agg(func(x *SLAJitter) SLAAgg { return x.OneWayDS }, false)},
+		"latencySDAvg":    {help: "Average one-way delay from source to destination", num: 28, upper: 5000, lower: 3000, types: oneWay, value: agg(func(x *SLAJitter) SLAAgg { return x.OneWaySD }, false)},
 		"mos":             {help: "Mean opinion score times 100 (codec operations)", num: 6, low: true, upper: 500, lower: 100, types: udp, codec: true, value: raw(func(x *SLAJitter) SLAAgg { return x.MOS })},
 		"icpif":           {help: "Calculated planning impairment factor (codec operations)", num: 11, upper: 93, lower: 93, types: udp, codec: true, value: raw(func(x *SLAJitter) SLAAgg { return x.ICPIF })},
 	}
@@ -279,7 +280,7 @@ func (t *Tracker) reactLocked(op *slaOp, res slaResult) []SLAReactEvent {
 		}
 		s.changed = t.now()
 		up, lo := s.cfg.thresholds()
-		ev := SLAReactEvent{SLAReaction: s.cfg, Tag: op.cfg.Tag, Target: op.cfg.Target, VRF: op.cfg.VRF, Occurred: s.occurred, Value: v, Upper: up, Lower: lo}
+		ev := SLAReactEvent{SLAReaction: s.cfg, Tag: op.cfg.Tag, Target: op.cfg.target(), VRF: op.cfg.VRF, Occurred: s.occurred, Value: v, Upper: up, Lower: lo}
 		if s.occurred {
 			s.count++
 			if s.cfg.triggers() {

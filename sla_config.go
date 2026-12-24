@@ -36,6 +36,8 @@ type SLAOptions struct {
 	LivesKept     int    `json:"history_lives_kept,omitempty"`
 	BucketsKept   int    `json:"history_buckets_kept,omitempty"`
 	HistoryFilter string `json:"history_filter,omitempty"`
+	// Ethernet is what the Ethernet operations measure (sla_ethernet.go)
+	Ethernet *SLAEthernet `json:"ethernet,omitempty"`
 }
 
 // SLAReaction is "ip sla reaction-configuration N react ELEMENT ...".
@@ -86,13 +88,17 @@ const (
 	slaMaxPackets      = 60000
 )
 
-func (s IPSLAConfig) isJitter() bool { return s.Type == "udp-jitter" || s.Type == "icmp-jitter" }
-func (s IPSLAConfig) isUDP() bool    { return s.Type == "udp-jitter" || s.Type == "udp-echo" }
+func (s IPSLAConfig) isJitter() bool {
+	return s.Type == "udp-jitter" || s.Type == "icmp-jitter" || s.isEthernet()
+}
+func (s IPSLAConfig) isUDP() bool { return s.Type == "udp-jitter" || s.Type == "udp-echo" }
 
 func (s IPSLAConfig) packets() int {
 	switch {
 	case !s.isJitter():
 		return 1
+	case s.Ethernet != nil:
+		return s.Ethernet.frames()
 	case s.NumPackets != 0:
 		return s.NumPackets
 	case s.Codec != "":
@@ -102,6 +108,9 @@ func (s IPSLAConfig) packets() int {
 }
 
 func (s IPSLAConfig) interval() time.Duration {
+	if s.Ethernet != nil {
+		return s.Ethernet.interval()
+	}
 	ms := s.Interval
 	if ms == 0 {
 		ms = slaDefaultInterval
@@ -187,6 +196,9 @@ func (s IPSLAConfig) checkType(where string) (v6 bool, err error) {
 }
 
 func (s IPSLAConfig) checkOptions(where string) error {
+	if s.Ethernet != nil && !s.isEthernet() {
+		return fmt.Errorf("%s: ethernet does not apply to %s", where, s.Type)
+	}
 	only := func(set bool, what string, types ...string) error {
 		if set && !slices.Contains(types, s.Type) {
 			return fmt.Errorf("%s: %s does not apply to %s", where, what, s.Type)

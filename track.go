@@ -28,7 +28,7 @@ import (
 type IPSLAConfig struct {
 	ID int `json:"id"`
 	// Type is "icmp-echo", "tcp-connect", "http-get", "udp-echo", "udp-jitter",
-	// "icmp-jitter", "path-echo" or "dns".
+	// "icmp-jitter", "path-echo", "dns", "ethernet-delay" or "ethernet-loss".
 	Type string `json:"type"`
 	// Target is the address probed, the URL for http-get, the name for dns.
 	Target string `json:"target"`
@@ -99,6 +99,9 @@ const (
 )
 
 func (s IPSLAConfig) frequency() time.Duration {
+	if s.Ethernet != nil {
+		return s.Ethernet.aggregate()
+	}
 	if s.Frequency == 0 {
 		return slaDefaultFrequency * time.Second
 	}
@@ -107,6 +110,9 @@ func (s IPSLAConfig) frequency() time.Duration {
 
 // timeout defaults to 5 s, or what the frequency leaves when that is shorter.
 func (s IPSLAConfig) timeout() time.Duration {
+	if s.Ethernet != nil {
+		return s.Ethernet.timeout()
+	}
 	if s.Timeout == 0 {
 		return min(slaDefaultTimeout*time.Millisecond, max(s.frequency()-s.stream(), time.Millisecond))
 	}
@@ -152,8 +158,12 @@ func (s IPSLAConfig) check() error {
 		if s.Port != 0 {
 			return fmt.Errorf("%s: give the port in the URL", where)
 		}
+	case slaEthDelay, slaEthLoss:
+		if err := s.checkEthernet(where); err != nil {
+			return err
+		}
 	case "":
-		return fmt.Errorf("%s: no operation type (icmp-echo, tcp-connect, http get, udp-echo, udp-jitter, icmp-jitter, path-echo or dns)", where)
+		return fmt.Errorf("%s: no operation type (icmp-echo, tcp-connect, http get, udp-echo, udp-jitter, icmp-jitter, path-echo, dns or ethernet y1731)", where)
 	default:
 		var err error
 		if v6, err = s.checkType(where); err != nil {
@@ -655,7 +665,7 @@ func sameTrackSource(a, b TrackConfig) bool {
 
 func (t *Tracker) newOp(s IPSLAConfig) *slaOp {
 	op := &slaOp{cfg: s}
-	op.st = SLAStatus{ID: s.ID, Type: s.Type, Target: s.Target, VRF: s.VRF, Tag: s.Tag, Port: s.Port, State: "pending", Code: slaUnknown,
+	op.st = SLAStatus{ID: s.ID, Type: s.Type, Target: s.target(), VRF: s.VRF, Tag: s.Tag, Port: s.Port, State: "pending", Code: slaUnknown,
 		Frequency: int(s.frequency().Seconds()), Timeout: int(s.timeout().Milliseconds()), Threshold: int(s.threshold().Milliseconds())}
 	return op
 }
@@ -757,7 +767,7 @@ func (t *Tracker) record(op *slaOp, start time.Time, res slaResult) {
 	t.mu.Unlock()
 	t.fire(fired)
 	if prev != res.code {
-		t.log.Info("ip sla return code changed", "sla", op.cfg.ID, "target", op.cfg.Target, "code", res.code, "detail", res.err)
+		t.log.Info("ip sla return code changed", "sla", op.cfg.ID, "target", op.cfg.target(), "code", res.code, "detail", res.err)
 	}
 	t.Evaluate()
 }

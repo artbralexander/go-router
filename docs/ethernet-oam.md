@@ -7,6 +7,7 @@ it is configured**.
 | Function | Command | Standard |
 |---|---|---|
 | [Connectivity fault management](#connectivity-fault-management) (CFM) | `ethernet cfm` | IEEE 802.1ag (802.1Q clauses 18-22), frames of ITU-T Y.1731 |
+| [Delay and loss of a service](#performance-measurement) | `ip sla` with `ethernet y1731` | ITU-T G.8013/Y.1731 (DMM/DMR, SLM/SLR) |
 
 They need a kernel with eBPF, as the [switching functions](switching.md) do. Without it the
 router runs, and the show commands say what is not in effect.
@@ -188,3 +189,65 @@ If the daemon crashes, the classifiers stay: levels go on ending where they shou
 leaks to the customer. The unit tests connect several bridges in memory, whose classifiers run in
 an eBPF interpreter (`cfm_test.go`). The lab, [lab/ethernetoam](../lab/ethernetoam/verify.sh), has
 three routers and dot1ag-utils as the other implementation.
+
+## Performance measurement
+
+Measures the delay, its variation and the frame loss between two MEPs of a
+[CFM service](#connectivity-fault-management), with the frames of ITU-T Y.1731. The operations are
+[IP SLA operations](policy-routing.md#ip-sla-operations): schedule, statistics, reactions, history
+and track objects work as for the others.
+
+```
+ip sla 1
+ ethernet y1731 delay DMM domain CUSTOMER vlan 10 mpid 3 cos 5
+  frame interval 100
+  aggregate interval 60
+ip sla 2
+ ethernet y1731 loss SLM domain CUSTOMER vlan 10 mpid 3
+ip sla schedule 1 life forever start-time now
+ip sla schedule 2 life forever start-time now
+ip sla reaction-configuration 2 react packetLossSD threshold-value 10 5 threshold-type immediate action-type trapOnly
+```
+
+`ethernet y1731 delay DMM|loss SLM domain D vlan V|port|service NAME mpid N|mac-address H.H.H
+[cos 0-7] [source mpid N]`. The other end needs nothing but its MEP: every MEP of this router
+answers, and so do those of other vendors that know Y.1731. With `mpid`, the remote MEP must send
+continuity checks, from which its address is known.
+
+| Command in the operation | Default | Meaning |
+|---|---|---|
+| `aggregate interval S` | 900 | How long one measurement takes (5-65535). Its result comes at the end, and the next one begins |
+| `frame interval MS` | 1000 | Time between two frames (10-60000) |
+| `frame size N` | 64 | Octets of a frame, 64-9000 |
+| `max-delay MS` | 5000, or half the aggregate interval | A later answer counts as lost. The last `max-delay` of each interval is for the answers: no frames are sent in it |
+| `clock sync` | off | (delay) Both ends have the same time: measure each direction. Without it there is the round trip, and the variation of each direction, which needs no common time |
+| `tag`, `history ...` | | as in every operation |
+
+- **Delay (DMM):** round trip without the time the other end needed, and the delay variation there
+  and back. With `clock sync` also the delay in each direction; if one of them comes out negative,
+  the clocks do not agree and none is shown.
+- **Loss (SLM):** the other end counts what it receives, which tells the two directions apart:
+  `Loss Source to Destination`, `Loss Destination to Source` and the two frame loss ratios. Frames lost
+  after the last answer count as `Direction unknown`. These are frames sent for the purpose;
+  the loss of the customer's own frames (LMM/LMR) is not measured.
+
+### How exact the times are
+
+They are **software time stamps**. An arriving frame gets its time from the kernel, when it is
+handed to the daemon's socket; a leaving one from the daemon, right before it gives the frame to the
+kernel. So a result contains what no wire is to blame for: the way of the frame through the kernel and
+the driver at both ends, its wait in the queues of the ports, and the moments in which the daemon had
+to wait for the processor. That is some tens of microseconds on an idle machine, and can be several
+milliseconds for single frames on a busy or a virtual one. Therefore
+
+- trust averages over many frames, and the minimum, more than the maximum;
+- use it for paths of milliseconds, not to check a promise in microseconds, which needs network
+  cards with time stamps in hardware;
+- one-way delays are only as good as the clocks: with NTP over a WAN, a few milliseconds.
+
+The [lab](../lab/ethernetoam/y1731.sh) prints what two routers on one machine measure over a link
+without any delay.
+
+Not there: one-way delay messages (1DM), `history interval`, distribution bins and availability
+counts, and on-demand `ip sla on-demand ethernet`. **VPP:** as for CFM, the port runs in kernel mode.
+The code is [sla_ethernet.go](../sla_ethernet.go).

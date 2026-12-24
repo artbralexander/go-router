@@ -132,6 +132,7 @@ func slaMoreOperations() []*cliNode {
 				kw("name-server", "The server to ask",
 					param("A.B.C.D", "IPv4 address", dnsOpts...).enter(modeSLADNS).set(dns),
 					param("X:X::X", "IPv6 address", dnsOpts...).enter(modeSLADNS).set(dns)))),
+		slaEthNode(),
 	}
 }
 
@@ -160,6 +161,8 @@ func (s IPSLAConfig) iosLine(src string) string {
 		return "path-echo " + s.Target + src
 	case "dns":
 		return "dns " + s.Target + " name-server " + s.NameServer + src
+	case slaEthDelay, slaEthLoss:
+		return s.ethLine()
 	}
 	return ""
 }
@@ -182,7 +185,7 @@ func slaOptionNodes(mode string, set func(f func(s *IPSLAConfig, v string)) func
 				kw("failures", "Those that failed").set(set(func(s *IPSLAConfig, v string) { s.HistoryFilter = v })).key(2))),
 	}
 	in := func(ms ...string) bool { return slices.Contains(ms, mode) }
-	if !in(modeSLAHTTP, modeSLADNS) {
+	if !in(modeSLAHTTP, modeSLADNS, modeSLAEthDelay, modeSLAEthLoss) {
 		n := set(func(s *IPSLAConfig, v string) { s.TOS = atoi(v) })
 		out = append(out, kw("tos", "Type of service of the packets", param("<0-255>", "TOS byte").set(n)),
 			kw("traffic-class", "IPv6 traffic class of the packets", param("<0-255>", "Traffic class byte").set(n)))
@@ -198,6 +201,7 @@ func slaOptionNodes(mode string, set func(f func(s *IPSLAConfig, v string)) func
 }
 
 func renderSLAOptions(s IPSLAConfig, w func(depth int, f string, a ...any)) {
+	s.Ethernet.render(w)
 	num := func(name string, v int) {
 		if v != 0 {
 			w(2, "%s %d", name, v)

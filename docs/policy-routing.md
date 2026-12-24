@@ -46,8 +46,9 @@ ip sla schedule 3 life 3600 start-time now
 | ICMP jitter | `icmp-jitter ADDRESS [source-ip A] [num-packets N] [interval MS]` | At least one answer. No responder is needed. See [below](#icmp-jitter-and-path-echo) |
 | Path echo | `path-echo ADDRESS [source-ip A]` | ADDRESS answers; the round trip time of every router on the way is measured too |
 | DNS | `dns NAME name-server A [source-ip A] [source-port P]` | The server answers with a record: `A` for a name, `PTR` when NAME is an address. An error code or an empty answer is `DNS query error` |
+| Ethernet delay and loss | `ethernet y1731 delay DMM\|loss SLM domain D vlan V\|port\|service NAME mpid N\|mac-address H.H.H [cos N] [source mpid N]` | At least one answer in the aggregate interval. No addresses, `frequency` or `timeout`: see [ethernet-oam.md](ethernet-oam.md#performance-measurement) |
 
-Every type works over IPv4 and IPv6, and in a VRF.
+Every type but the Ethernet ones works over IPv4 and IPv6, and in a VRF.
 
 Settings inside the operation (all optional):
 

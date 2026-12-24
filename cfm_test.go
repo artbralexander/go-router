@@ -19,7 +19,8 @@ type oamNet struct {
 	bridges map[string]*oamBridge
 	queue   []func()
 	hops    int
-	data    func(b *oamBridge, port string, f tcFrame) // frames that are not OAM's, where they leave
+	wire    func(from *oamBridge, f tcFrame) (delay time.Duration, lost bool) // what a link does
+	data    func(b *oamBridge, port string, f tcFrame)                        // frames that are not OAM's, where they leave
 }
 
 type oamBridge struct {
@@ -36,6 +37,7 @@ type oamBridge struct {
 	peer  map[string]oamEnd
 	host  []tcFrame // what reached the bridge itself
 	quit  chan struct{}
+	skew  time.Duration // how far the bridge's clock is ahead
 	alarm []cfmAlarm
 }
 
@@ -56,7 +58,7 @@ func (n *oamNet) bridge(name string, ports ...string) *oamBridge {
 	b.fp.ifs[oamDevName] = testOAMIndex
 	b.dev = &oamDevice{open: func() (oamIO, error) { return b, nil }}
 	b.rt = newCFMRuntime(b.dev, b.fp.open, b)
-	b.rt.now = func() time.Time { return n.now }
+	b.rt.now = func() time.Time { return n.now.Add(b.skew) }
 	b.rt.eng.clock = b.rt.now
 	n.bridges[name] = b
 	n.t.Cleanup(func() { close(b.quit) })
@@ -130,7 +132,7 @@ func untagTest(f []byte) tcFrame {
 func (b *oamBridge) punted(sent []tcSent) {
 	for _, s := range sent {
 		if s.port == oamDevName && s.rx {
-			b.dev.receive(slices.Clone(s.b), b.net.now)
+			b.dev.receive(slices.Clone(s.b), b.net.now.Add(b.skew))
 		}
 	}
 }
@@ -196,7 +198,17 @@ func (b *oamBridge) leave(port, from string, fr tcFrame) {
 	}
 	if o := b.peer[port]; o.b != nil {
 		fr.mark, fr.iif = 0, ""
-		b.net.queue = append(b.net.queue, func() { o.b.receive(o.port, fr) })
+		var d time.Duration
+		if b.net.wire != nil {
+			var lost bool
+			if d, lost = b.net.wire(b, fr); lost {
+				return
+			}
+		}
+		b.net.queue = append(b.net.queue, func() {
+			b.net.now = b.net.now.Add(d)
+			o.b.receive(o.port, fr)
+		})
 	}
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -144,6 +145,7 @@ func slaModes() map[string]*cliNode {
 	for _, m := range slaMoreModes {
 		out[m] = kw("", "", common()...)
 	}
+	maps.Copy(out, slaEthModes(set))
 	for m, n := range out {
 		n.with(slaOptionNodes(m, set)...)
 	}

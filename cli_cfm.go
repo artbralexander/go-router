@@ -321,8 +321,7 @@ func cfmAskOf(w []string) (q cfmAskReq, err error) {
 	case "port":
 		q.Port, w = true, w[1:]
 	default: // service
-		n := map[string]int{"vlan-id": 2, "vpn-id": 2, "icc": 3}[w[1]]
-		n = max(n, 1)
+		n := cfmServiceWords(w[1])
 		q.Service, w = strings.Join(w[1:1+n], " "), w[1+n:]
 	}
 	timeout := -1

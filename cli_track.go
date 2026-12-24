@@ -65,6 +65,7 @@ func (c *cliCtx) showIPSLAStats(only int, details bool) error {
 			fmt.Fprintf(c.out, "Latest error: %s\n", s.Detail)
 		}
 		c.slaJitterText(s.Latest, details)
+		c.slaLossText(s.Type, s.Latest)
 		c.slaPathText(s.Path)
 		fmt.Fprintf(c.out, "Number of successes: %d\n", s.Successes)
 		fmt.Fprintf(c.out, "Number of failures: %d\n", s.Failures)

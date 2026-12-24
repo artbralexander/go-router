@@ -1061,7 +1061,9 @@ removal. `bash lab/switching/vm.sh` (`lab/test.sh switching-vm`) runs it in the 
 a row with two CFM domains, in one container. Continuity checks, what tshark reads in them,
 loopback and linktrace through the router in between; a customer's port that goes down, a link
 that loses frames in one direction, wrong intervals; dot1ag-utils as the other implementation; a
-crashed, a restarted and a stopped daemon.
+crashed, a restarted and a stopped daemon. `y1731.sh` measures a link with a delay and a loss that
+the lab sets, and compares. Name a script to run only that one:
+`bash lab/ethernetoam/verify.sh y1731`.
 
 ## Loopback interfaces
 
@@ -1968,6 +1970,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `CFM: a continuity check does not belong here reason=...` (WARN) | Another service name, interval, MEP ID or level at the other end, or two services that are connected by mistake (`Cross-connected`). `show ethernet cfm errors` has the details |
 | `CFM: a configured remote MEP is missing` (WARN) | `continuity-check static rmep` is set and a MEP of `mep mpid` was never heard |
 | `CFM: fault alarm defect=D` (WARN), `CFM: fault cleared` | See the [table of defects](ethernet-oam.md#defects-and-alarms) |
+| An Ethernet SLA operation says `No connection` | The detail names the reason: no such domain or MEP here, or no continuity check from the MEP ID was heard yet (use `mac-address` if the other end sends none). The result comes at the end of the aggregate interval, 15 minutes by default |
 | A MEP hears nobody although the path works | `show ethernet cfm maintenance-points local`: is it idle, and why? Domain name (`id`), service name, level and interval must be the same at both ends. IOS names the domain and service in the frames as they are configured; a short service name that is a number is sent as a number |
 | `ethernet oam: cannot make the device oam0`, `ethernet cfm err=...` (WARN) | The kernel refused the dummy device or an eBPF program; nothing of CFM is in effect |
 | `show monitor` says *Operation: down* | The reason is behind it: no such interface, session shut down (ERSPAN sessions need `no shutdown`), an ERSPAN setting missing |

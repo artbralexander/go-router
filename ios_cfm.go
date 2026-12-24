@@ -60,6 +60,11 @@ func addOAMGrammar(g map[string]*cliNode) {
 		cfmInterfaceGrammar()))
 }
 
+// cfmServiceWords is how many words a service name has that begins with w.
+func cfmServiceWords(w string) int {
+	return max(map[string]int{"vlan-id": 2, "vpn-id": 2, "icc": 3}[w], 1)
+}
+
 // cfmServiceNames are the four ways to write a service name. leaf gets the node behind
 // which the rest of the line follows and the number of words of the name.
 func cfmServiceNames(leaf func(n *cliNode, words int) *cliNode) []*cliNode {

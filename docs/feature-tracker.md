@@ -170,7 +170,7 @@ when the work starts. The other plans are proposals too, until then.
 | [464XLAT, customer side](#464xlat-customer-side-clat) | done | M | - |
 | [Captive portal](#captive-portal-for-guest-networks) | later | M | decision |
 | [IPoE subscriber sessions with RADIUS policy](#ipoe-subscriber-sessions-with-radius-policy) | wave 5 | XL | decision, third-party software |
-| [Y.1731 performance measurement](#y1731-performance-measurement) | wave 4, after Ethernet CFM | M | hardware, third-party software |
+| [Y.1731 performance measurement](#y1731-performance-measurement) | done ([ethernet-oam.md](ethernet-oam.md#performance-measurement)), with time stamps in software | M | hardware for exact times |
 | [TWAMP](#twamp) | wave 4 | S | third-party software, hardware for exact results |
 | [Babel](#babel) | wave 4 | M | - |
 | [Application hosting](#application-hosting) | wave 5 | L | decision, third-party software |
