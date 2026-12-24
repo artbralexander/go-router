@@ -312,6 +312,9 @@ A Linux peer needs no XFRM interface for this: strongSwan with `mode = transport
 `local_ts = dynamic[gre]`, `remote_ts = dynamic[gre]`, and an ordinary `ip tunnel add ...
 mode gre` device.
 
+The same machinery protects L2TP: `l2tp security crypto-profile` in a `vpdn-group`, which
+covers UDP port 1701 instead of GRE ([l2tp.md](l2tp.md#with-ipsec)).
+
 ## Remote access
 
 Laptops and phones connect with the IKEv2 client of their operating system, or with
@@ -665,6 +668,8 @@ itself. Other vendors are untested.
 
 ## What is missing
 
+- IKEv1: the L2TP/IPsec clients built into phones and Windows need it. L2TP with an IKEv2
+  client is possible ([l2tp.md](l2tp.md#with-ipsec)).
 - Protection of the other tunnel modes (`ipip`, `ipv6ip`, `ethernet gre`, VXLAN), and of
   GRE over IPv6 as a multipoint tunnel.
 - Policy-based tunnels (single networks as traffic selectors).

@@ -41,6 +41,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/mpls.md](docs/mpls.md) | MPLS forwarding and LDP: what gets a label, push/swap/pop, the VM lab against FRR |
 | [docs/mpls-bgp.md](docs/mpls-bgp.md) | MPLS with BGP labels: inter-AS options B and C, transit labels, BGP-only MPLS without LDP or IGP |
 | [docs/l2vpn.md](docs/l2vpn.md) | Ethernet pseudowires (EoMPLS) and VPLS: signalling, label blocks, the eBPF dataplane, limits |
+| [docs/l2tp.md](docs/l2tp.md) | L2TP version 2: remote access server (LNS), PPPoE sessions forwarded to another one (LAC), with IPsec |
 | [docs/l2vpn-interop.md](docs/l2vpn-interop.md) | L2VPN test results against Cisco IOS XE and between bgprouter PEs |
 | [docs/mpls-ebpf.md](docs/mpls-ebpf.md) | Experimental eBPF MPLS fast path (tc, XDP, hybrid): design, fallback rules, commands |
 | [docs/vpp.md](docs/vpp.md) | Experimental VPP/DPDK dataplane: bgprouter programs VPP over its binary API; design, configuration, MPLS, limits, the lab |

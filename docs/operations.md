@@ -163,7 +163,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | MPLS | `show mpls ldp neighbor \| discovery \| bindings`, `show mpls forwarding-table`, `show mpls interfaces`, `show mpls label range`, `show mpls forwarding backend \| statistics`, `show mpls acceleration [errors]` |
 | Multicast | `show ip pim neighbor \| interface \| rp mapping \| rp-hash GROUP \| bsr-router \| assert`, `show ip mroute [GROUP]`, `show ip igmp groups [detail] \| interface`; `vrf NAME` after the first word for a VRF |
 | WireGuard mesh | `show wireguard mesh [paths \| sites]` |
-| Access and DHCPv6 | `show pppoe`, `show ipv6 dhcp binding`, `show ipv6 dhcp statistics`, `show ipv6 local pool`, `show ipv6 dhcp relay binding` |
+| Access and DHCPv6 | `show pppoe`, `show vpdn`, `show ipv6 dhcp binding`, `show ipv6 dhcp statistics`, `show ipv6 local pool`, `show ipv6 dhcp relay binding` |
 | Actions | `clear ip bgp (* \| ADDR \| IFNAME) [soft [in \| out] \| in [prefix-filter] \| out \| slow]`, `configure terminal` |
 
 Every `show` command is listed in the [CLI and API reference](cli-reference.md), which a test keeps
@@ -983,6 +983,15 @@ VM image, whose kernel has L2TP (Docker Desktop's has not): two routers across a
 port, VLAN, bridge domain, `pw-ether` and VRF pseudowires, the outer header, path MTU
 discovery, link and router failures, changes of the secret, a static session with the
 kernel's `ip l2tp`, a sender that is not a peer, and what is left after removal.
+
+### L2TP version 2 lab
+
+`bash lab/test.sh l2tp` (or `bash lab/ipsec/run.sh --l2tp`) boots the VM image with xl2tpd and
+strongSwan. Sections: `lns` (xl2tpd clients: tunnel and user passwords, IPv4 and IPv6, groups
+by name, users and tunnels in VRFs, a client that vanishes, live changes), `lac` (PPPoE clients
+through a bgprouter LAC to a bgprouter LNS and to xl2tpd), `ipsec` (IKEv2 transport mode with
+strongSwan, also behind NAT; packets in clear are refused). The network is recorded: nothing
+of the protected address may have gone out in clear.
 
 ### Layer 2 lab
 

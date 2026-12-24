@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -206,20 +205,31 @@ func (e *l2tp2Engine) SetGroups(groups []l2tp2Group, now time.Time) {
 	e.now = now
 	var out []*l2tp2Group
 	for i := range groups {
-		g := &groups[i]
-		if j := slices.IndexFunc(e.groups, func(o *l2tp2Group) bool { return o.Name == g.Name }); j >= 0 && reflect.DeepEqual(*e.groups[j], *g) {
-			g = e.groups[j]
-		}
-		out = append(out, g)
+		out = append(out, &groups[i])
 	}
 	for _, t := range e.tunnels {
-		if t.state != l2tp2Closing && !slices.Contains(out, t.group) {
-			e.stop(t, 6, 0, "configuration changed")
+		if t.state == l2tp2Closing {
+			continue
 		}
+		i := slices.IndexFunc(out, func(g *l2tp2Group) bool { return g.Name == t.group.Name && g.keeps(t) })
+		if i < 0 {
+			e.stop(t, 6, 0, "configuration changed")
+			continue
+		}
+		g := *out[i] // what this tunnel was opened with stays: both ends know it
+		g.Host, g.Secret, g.Auth, g.Hidden, g.Window = t.group.Host, t.group.Secret, t.group.Auth, t.group.Hidden, t.group.Window
+		t.group = &g
 	}
 	// a named peer before any peer, an address before every address
 	slices.SortStableFunc(out, func(a, b *l2tp2Group) int { return b.rank() - a.rank() })
 	e.groups = out
+}
+
+// keeps reports whether a tunnel of the group's earlier form may stay.
+func (g *l2tp2Group) keeps(t *l2tp2Tun) bool {
+	o := t.group
+	return g.Accept == o.Accept && g.VRF == o.VRF && g.Source == o.Source && strings.EqualFold(g.From, o.From) && g.Key == o.Key &&
+		(g.Accept || slices.Contains(g.To, t.path.Remote.Addr()))
 }
 
 func (g *l2tp2Group) rank() (n int) {
@@ -624,7 +634,7 @@ func (e *l2tp2Engine) refuseCall(t *l2tp2Tun, peer, code uint16, reason string) 
 
 func (e *l2tp2Engine) groupSessions(g *l2tp2Group) (n int) {
 	for _, t := range e.tunnels {
-		if t.group == g {
+		if t.group.Name == g.Name {
 			n += len(t.sess)
 		}
 	}

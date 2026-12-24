@@ -885,6 +885,10 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show pppoe` | Helper state, session IDs and peer MACs grouped by source Ethernet or VLAN port |
 | `show pppoe server sessions` | [PPPoE server](configuration.md#pppoe-server-users-pools-and-limits) subscriber sessions: PPP device, server port, user, address, peer MAC (when pppd's plugin exports it, else `-`) and uptime, from records the sessions' ip-up scripts write |
 | `clear pppoe session all\|device pppN\|username NAME` | Hangs up PPPoE server sessions (SIGTERM to their pppd, which sends LCP terminate and PADT); `POST /api/pppoe/sessions/clear?all=1\|device=pppN\|user=NAME` |
+| `show vpdn` | [L2TP version 2](l2tp.md): the groups, with the reason of one that does not run, refused tunnels, then tunnels and sessions |
+| `show vpdn tunnel` | Tunnels: IDs, the peer's name and address, our role (`LNS`, `LAC`), state, VRF, sessions, up time, group |
+| `show vpdn session` | Sessions: IDs, user and address (LNS), device or PPPoE session, state (`authenticating` until the user is accepted), up time |
+| `clear vpdn all`, `clear vpdn tunnel <1-65535>`, `clear vpdn tunnel <1-65535> session <1-65535>`, `clear vpdn username WORD` | Closes L2TP tunnels or sessions; `POST /api/vpdn/clear` |
 | `show tunnel` | [Tunnel interfaces](tunnels.md) (`interface TunnelN`, every `tunnel mode`): mode, resolved source, destination, transport VRF, key, TTL (`inherit`), TOS, path MTU discovery, the device's MTU and state, and the dataplane that carries it (`kernel` or `vpp`, with the reason under VPP); `missing` when the kernel has no such device. Then the `ip`/`ipv6 tcp adjust-mss` rules: interface, family, direction, MSS and the SYNs clamped so far. For [`nat64 clat`, `ds-lite`, `map-e`, `nat64 map-t`](ipv4-over-ipv6.md#watching-it-work) and [`ipv6ip 6rd`](tunnels.md#6rd): both ends and where they were learned, or why the interface is down, and the translation counters |
 | `show tunnel 6rd`, `show tunnel 6rd WORD` | [6rd](tunnels.md#6rd) tunnels: source, 6rd prefix, common IPv4 bits, border relays and the prefix of this customer |
 | `show tunnel 6rd destination X:X::X/M`, `show tunnel 6rd destination X:X::X/M WORD`, `show tunnel 6rd prefix A.B.C.D`, `show tunnel 6rd prefix A.B.C.D WORD` | The IPv4 address packets for an IPv6 address go to; the IPv6 prefix of the customer with an IPv4 address; of one tunnel or of all |
@@ -1278,6 +1282,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dhcp/relay` | DHCPv4 and DHCPv6 relay agents and their counters, and (`pd`) the prefixes delegated through the DHCPv6 relay agent (404 when no relay is configured) |
 | `/api/dhcp6/leases` | DHCPv6 address leases and delegated prefixes (`prefix`, `pool`, `via`, `vrf` set for a delegation) |
 | `/api/pppoe` | PPPoE workers and kernel sessions by source port |
+| `/api/vpdn` | L2TP version 2: `groups` (`problem`: why one does not run), `tunnels` with their `sessions`, `listen`, `counters` |
+| `/api/vpdn/clear` | `POST ?all=1`, `?tunnel=ID`, `?tunnel=ID&session=ID` or `?user=NAME`: closes them, answers `{"cleared": N}` |
 | `/api/pppoe/sessions` | PPPoE server sessions: `interface`, `device`, `user`, `address`, `mac`, `pid`, `since`, `uptime_seconds` |
 | `/api/pppoe/sessions/clear` | `POST ?all=1`, `?device=pppN` or `?user=NAME`: hangs the sessions up, answers `{"cleared": N}` |
 | `/api/pki/trustpoints` | Trustpoints with enrollment, key pair state, users and each certificate's subject, issuer, serial, dates, `days_left`, `status`, alternative names, key and fingerprint |

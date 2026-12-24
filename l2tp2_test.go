@@ -316,7 +316,15 @@ func TestL2TP2Groups(t *testing.T) {
 	if fmt.Sprint(got) != "[NAMED VPN]" {
 		t.Fatalf("groups %v", got)
 	}
+	// a new password and hello interval are for the next tunnels
 	any.Hello++
+	any.Secret, any.Sessions = "another", 1
+	lns.e.SetGroups([]l2tp2Group{any, named}, w.now)
+	w.run(200 * time.Second)
+	if len(lns.sess) != 2 || len(lac.sess) != 2 {
+		t.Fatalf("%d sessions left, want both", len(lns.sess))
+	}
+	any.Key = "other PPP settings"
 	lns.e.SetGroups([]l2tp2Group{any, named}, w.now)
 	w.run(5 * time.Second)
 	if len(lns.sess) != 1 || len(lac.sess) != 1 {

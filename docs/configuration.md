@@ -3708,6 +3708,9 @@ interface pppoe0
   `"idle_timeout"`, `"session_timeout_minutes"`, `"max_sessions_per_mac"`, `"ac_name"`,
   `"service_name"`; `"password"` in a client entry.
 
+- `pppoe server IF vpdn-group NAME` instead of the main line forwards the port's sessions to
+  an L2TP server ([below](#l2tp-version-2)).
+
 RADIUS authentication and accounting for PPP are not available: pppd's RADIUS plugin
 (Alpine's `ppp-radius`) is not in the images. Use local users.
 
@@ -3716,6 +3719,56 @@ Omit the IPv6 settings for IPv4-only service. On a dual-stack client,
 pool must be a canonical unicast network with at least one /64 per session.
 For example, a /56 can serve 256 simultaneous sessions. Route the pool to the
 server upstream. Use a prefix assigned to your network in production.
+
+### L2TP version 2
+
+[l2tp.md](l2tp.md) explains it: a server for L2TP clients (LNS), and PPPoE sessions
+forwarded to somebody's server (LAC). Off until `vpdn enable`.
+
+```text
+vpdn enable
+vpdn-group NAME
+ description TEXT
+ accept-dialin                          ! this router is the LNS
+  protocol l2tp
+  virtual-template N                    ! 1-200: interface Virtual-TemplateN
+ request-dialin                         ! or: this router is the LAC
+  protocol l2tp
+ initiate-to ip A.B.C.D                 ! LAC: the LNS; repeat for more, tried in turn
+ terminate-from hostname NAME           ! LNS: only the client that calls itself so
+ local name NAME                        ! our name; default: the host name
+ source-ip A.B.C.D                      ! our address; default: any
+ vpn vrf NAME                           ! the tunnel's own packets are in this VRF
+ session-limit N                        ! 1-4096
+ l2tp tunnel password [0] SECRET
+ no l2tp tunnel authentication          ! do without a password
+ l2tp tunnel hello SECONDS              ! 5-1000, default 60
+ l2tp tunnel receive-window N           ! 1-1024, default 64
+ l2tp hidden                            ! hide values in the messages with the password
+ l2tp security crypto-profile NAME      ! a "crypto ipsec profile"; needs source-ip
+!
+interface Virtual-TemplateN             ! without "tunnel mode"
+ ip unnumbered IF | ip address A.B.C.D MASK
+ vrf forwarding NAME                    ! the users' VRF
+ mtu N                                  ! default 1460, with IPsec 1380
+ peer default ip address pool NAME      ! ip local pool
+ peer default ipv6 pool NAME            ! ipv6 local pool that gives out /64
+ ppp authentication ms-chap-v2 chap pap ! one or more; default chap
+ ppp timeout idle SECONDS
+ ppp timeout absolute MINUTES
+ ppp ipcp dns A.B.C.D [A.B.C.D]
+!
+pppoe server IF vpdn-group NAME         ! LAC: forward the PPPoE sessions of this port
+```
+
+Users are `username NAME password [0] SECRET`, as for the PPPoE server. A group that lacks a
+line is accepted and does not run; `show vpdn` says why. JSON: `"vpdn": {"enable", "groups":
+[{"name", "description", "dialin": "accept"|"request", "protocol": "l2tp",
+"virtual_template", "initiate_to", "terminate_from", "local_name", "source_ip", "vrf",
+"session_limit", "password", "no_authentication", "hidden", "hello", "receive_window",
+"crypto_profile"}]}`; in an interface `"ppp": {"pool", "ipv6_pool", "authentication",
+"idle_timeout", "session_timeout_minutes", "dns"}`; in a `pppoe` server entry
+`"vpdn_group"`.
 
 ### DHCPv6 prefix delegation over PPPoE
 
