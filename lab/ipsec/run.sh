@@ -41,6 +41,10 @@ fi
 rm -rf "$work/files"; mkdir -p "$work/files"
 cp "$here/lib.sh" "$here/test.sh" "$here/vpn.sh" "$here/cmap.sh" "$here/l2tp.sh" "$work/in/bgprouter" "$work/files/"
 echo "$sections" > "$work/files/sections"
+# A subscriber with a newer pppd: that of Alpine up to 3.23 dies when it has to refuse an
+# LCP option after the MRU, as every PPPoE client refuses the asyncmap of an LNS (docs/l2tp.md).
+[ $script != l2tp.sh ] || docker run --rm alpine:3.24 sh -c \
+  'apk add -q ppp-pppoe >/dev/null && tar cz -C / bin sbin lib usr etc' > "$work/files/pppd.tgz"
 docker run --rm -v "$work:/work" alpine:3.21 sh -c \
   'apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s 64M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img'
 

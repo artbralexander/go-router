@@ -311,12 +311,14 @@ firewall
  input-policy drop
 end
 X
-  dial() { # NAMESPACE USER PASSWORD
-    ip netns exec $1 pppd debug plugin pppoe.so eth0 nodetach noauth user $2 password $3 ifname l2tp0 mtu 1460 mru 1460 defaultroute persist holdoff 2 >/tmp/x-$1.log 2>&1 </dev/null &
+  P=/tmp/pppd; mkdir -p $P/dev $P/proc $P/sys $P/run $P/var/run $P/tmp; tar xzf $M/pppd.tgz -C $P
+  mount --bind /dev $P/dev; mount --bind /proc $P/proc
+  dial() { # NAMESPACE USER PASSWORD [COMMAND]
+    ip netns exec $1 ${4:-} pppd debug plugin pppoe.so eth0 nodetach noauth user $2 password $3 ifname l2tp0 mtu 1460 mru 1460 defaultroute persist holdoff 2 >/tmp/x-$1.log 2>&1 </dev/null &
     echo $! >/tmp/$1.ppp
   }
   ns sub1 tcpdump -i eth0 -s 300 -U -w /tmp/s1.pcap >/dev/null 2>&1 &
-  dial sub1 alice alice-secret
+  dial sub1 alice alice-secret "chroot $P"
   wait_for 40 "a PPPoE client is authenticated by the LNS behind the LAC" got sub1 10.9.0.1
   check "it reaches the host behind the LNS" ns sub1 ping -c3 -i0.2 -W1 10.20.0.2
   check "a full packet passes" ns sub1 ping -c1 -W1 -M do -s 1432 10.20.0.2
@@ -329,7 +331,7 @@ X
   kill $(cat /tmp/sub1.ppp); sleep 3
   check "the client hangs up: the LAC and the LNS drop the session" sh -c "! xs lac show vpdn session | grep 's1 session'; ! xs lns show vpdn session | grep alice"
   check "the other session goes on" ns sub2 ping -c1 -W1 10.30.0.1
-  dial sub1 alice alice-secret
+  dial sub1 alice alice-secret "chroot $P"
   wait_for 40 "it dials again" got sub1 10.9.0.1
   xs lns clear vpdn all
   wait_for 10 "clear vpdn all at the LNS ends the client's session" sh -c "! ip -n sub1 -4 -o addr show dev l2tp0 2>/dev/null | grep inet"
