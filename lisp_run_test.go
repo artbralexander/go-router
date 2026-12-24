@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -192,5 +193,18 @@ func TestLISPNonceFile(t *testing.T) {
 	s.load() // a damaged file is no reason to stop
 	if ms.ms.last["x"] != 42 {
 		t.Errorf("%v", ms.ms.last)
+	}
+}
+
+// The tables that the router numbers itself are the ones the data plane uses.
+func TestLISPTables(t *testing.T) {
+	c, err := parseIOS("router-id 10.255.0.1\nvrf definition other\n!\nvrf definition red\n!\nvrf definition blue\n table 77\n!\nvrf definition under\n!\n" +
+		"router lisp\n locator-table vrf under\n instance-id 7\n  service ipv4\n   eid-table vrf red\n  exit-service-ipv4\n exit-instance-id\n" +
+		" instance-id 8\n  service ipv6\n   eid-table vrf blue\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := fmt.Sprint(lispTables(c)), "map[blue:77 red:1002 under:1004]"; got != want {
+		t.Errorf("tables %s, want %s", got, want)
 	}
 }

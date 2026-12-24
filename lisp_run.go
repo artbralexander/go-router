@@ -166,29 +166,13 @@ func (r *Router) lispUnit() *unit {
 		}
 		return c.LISP
 	}
-	tables := func(c *Config) map[string]uint32 { // of the VRFs LISP uses
-		m := map[string]uint32{}
-		for _, v := range c.VRFs {
-			for _, in := range c.LISP.Instances {
-				for _, s := range []*LISPService{in.IPv4, in.IPv6} {
-					if s != nil && s.Table == v.Name {
-						m[v.Name] = v.Table
-					}
-				}
-			}
-			if c.LISP.LocatorVRF == v.Name {
-				m[v.Name] = v.Table
-			}
-		}
-		return m
-	}
 	return &unit{name: "lisp", class: classProtocol,
 		spec: func(c *Config) any {
 			if l := on(c); l != nil {
 				return struct {
 					L *LISPConfig
 					T map[string]uint32
-				}{l, tables(c)}
+				}{l, lispTables(c)}
 			}
 			return nil
 		},
@@ -196,7 +180,7 @@ func (r *Router) lispUnit() *unit {
 			p := planLISP(on(c))
 			s := newLISPRunner(p)
 			if ops := newLISPOps(); ops != nil {
-				t := tables(c)
+				t := lispTables(c)
 				s.dp = newLISPDP(s.eng, ops, r.ribOf, func(v string) uint32 { return t[v] })
 			}
 			s.load()
@@ -222,7 +206,7 @@ func (r *Router) lispUnit() *unit {
 			if old.LISP.LocatorVRF != new.LISP.LocatorVRF {
 				return "the locator table changed"
 			}
-			if !maps.Equal(tables(old), tables(new)) {
+			if !maps.Equal(lispTables(old), lispTables(new)) {
 				return "a VRF's table changed"
 			}
 			return ""
@@ -800,4 +784,25 @@ func (r *Router) lispLig(req *http.Request) (*LISPLigResult, error) {
 	out := &LISPLigResult{EID: a.String(), Answer: e.entryStatus(x), From: res.From.String(), RTT: float64(res.RTT.Microseconds()) / 1000}
 	e.mu.Unlock()
 	return out, nil
+}
+
+// lispTables are the kernel tables of the VRFs LISP uses.
+func lispTables(c *Config) map[string]uint32 {
+	m := map[string]uint32{}
+	if c.LISP == nil {
+		return m
+	}
+	for i := range c.VRFs {
+		v := &c.VRFs[i]
+		used := c.LISP.LocatorVRF == v.Name
+		for _, in := range c.LISP.Instances {
+			for _, s := range []*LISPService{in.IPv4, in.IPv6} {
+				used = used || s != nil && s.Table == v.Name
+			}
+		}
+		if used {
+			m[v.Name] = v.tableID(i) // Table is 0 when the configuration leaves it to us
+		}
+	}
+	return m
 }

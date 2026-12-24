@@ -31,6 +31,8 @@ has() { local o p; o=$(c "$1" "$2"); shift 2; for p; do grep -Eq -- "$p" <<<"$o"
 run() { [ ${#want[@]} = 0 ] || [[ " ${want[*]} " = *" $1 "* ]]; }
 want=("$@")
 
+# there is no DNS server: the many sudo calls of lispers.net would each wait for one
+sed -i 's/^hosts:.*/hosts: files/' /etc/nsswitch.conf
 ip link add u type bridge mcast_snooping 0 && ip link set u up && ip addr add 192.0.2.254/24 dev u && ip -6 addr add 2001:db8:f::fe/64 dev u nodad
 site() { # NS HOST EID4 EID6
   ip netns add "$1"; ip link add "u$1" type veth peer name eth0 netns "$1"; ip link set "u$1" master u up
@@ -478,7 +480,9 @@ X
       i=$((i + 1)); printf 'lisp site {\n    site-name = site%d\n    authentication-key = labkey\n' $i
       for q in $p; do printf '    allowed-prefix {\n        eid-prefix = %s\n    }\n' "$q"; done; echo "}"
     done; } | lispers m
-  [ -d /run/l ] || lispersxtr sha2 no | lispers l
+  # its map server has to answer for its site: its ETR sends the answer to the source port of the
+  # outer header, which is the one its own map server happened to use, not to that of the request
+  [ -d /run/l ] || lispersxtr sha2 yes | lispers l
   for n in a b; do for f in 4 6; do conf $n "router lisp" "service ipv$f" "etr map-server 192.0.2.100 key labkey hash-function sha2" >/dev/null; done; done
   wait_for 90 "a registers with lispers.net (SHA-2), which acknowledges" sh -c "sleep 5; BGPROUTER_API=/run/a/api.sock bgprouter cli -c 'show lisp' | grep -E '192.0.2.100, registered, last acknowledged 00:0[01]'"
   wait_for 90 "b registers too" sh -c "sleep 5; BGPROUTER_API=/run/b/api.sock bgprouter cli -c 'show lisp' | grep -E '192.0.2.100, registered, last acknowledged 00:0[01]'"
