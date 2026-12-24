@@ -315,18 +315,8 @@ func (o *OSPF) ClearProcess() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.log.Warn("process cleared: adjacencies form again")
-	now := time.Now()
-	for k, l := range o.lsdb {
-		if k.Adv == o.rid && l.Age() < maxAge {
-			o.flushLSA(k, l)
-			o.seqs.flushed(k, l.Seq, now)
-		}
-	}
-	for _, i := range slices.Clone(o.ifaces) {
-		o.detach(i)
-	}
-	o.vlinks, o.lsdb, o.own, o.lastOrig = nil, map[lsaKey]*ospfLSA{}, map[lsaKey]*ospfLSA{}, map[lsaKey]time.Time{}
-	o.xlat, o.xlatPfx = map[lsaKey]bool{}, nil
+	o.lim = ospfLimits{}
+	o.stopInterfaces() // ospf2_opts.go
 	o.pending = slices.Clone(o.cfg.Interfaces)
 	o.lastWatch = time.Time{}
 	o.dirty, o.spfDirty = true, true

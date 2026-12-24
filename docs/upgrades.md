@@ -744,3 +744,16 @@ its groups.
   of a route now have their IOS meaning (`P` instead of `N`, `R` only for the shared tree).
 - `ip pim` on an interface of a VRF still runs in the default instance until
   `ip multicast-routing vrf NAME` is there.
+
+### OSPFv2: which path to an external route
+
+**Changed after 0.3.0.** Nothing is translated. Two choices follow the RFCs now, which matters only for a
+router in several areas:
+
+- With several paths to the same AS boundary router or forwarding address, an intra-area path through
+  another area than the backbone wins over the others whatever it costs, and an intra-area
+  path through the backbone and an inter-area one are compared by cost (RFC 2328 16.4.1). Before, every
+  intra-area path won over every inter-area one. FRR has these rules by default. On
+  IOS look at `show ip ospf`: with RFC 1583 compatibility there, configure `compatible rfc1583` here.
+- A border router without a full neighbor in the backbone uses the summaries of its other areas
+  (RFC 3509), where it had no route to other areas before. With `ospf abr-type standard` it looks at the backbone only, as before.

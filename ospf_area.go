@@ -162,6 +162,7 @@ type areaRoute struct {
 	tag  uint32 // external route tag
 	net  bool   // from a network LSA
 	t7   bool   // from a type 7 LSA
+	pref int    // of an external: the path to its ASBR or forwarding address (pathClass)
 }
 
 const (
@@ -246,7 +247,7 @@ func (o *OSPF) attachedABR() bool {
 		n++
 		backbone = backbone || id == 0
 	}
-	return n > 1 && backbone
+	return o.abrByType(n, backbone) // ospf2_opts.go
 }
 
 // ---------------------------------------------------------------- summary LSAs
@@ -318,7 +319,7 @@ func (o *OSPF) summariesInto(t *ospfArea, tbl map[netip.Prefix]*areaRoute, asbrs
 		ids := o.idsFor(lsaSummary, t.id, slices.Collect(maps.Keys(sums)))
 		for p, c := range sums {
 			if id, ok := ids[p]; ok && c < 0xffffff { // LSInfinity: unreachable
-				want[lsaKey{lsaSummary, id, o.rid, t.id}] = encodeSummaryLSA(addrToU32(maskOf(p.Bits())), c)
+				want[lsaKey{lsaSummary, id, o.rid, t.id}] = encodeSummaryLSA(addrToU32(maskOf(p.Bits())), o.maxed(c, maxSummary))
 			}
 		}
 	}()
@@ -345,11 +346,12 @@ func (o *OSPF) summariesInto(t *ospfArea, tbl map[netip.Prefix]*areaRoute, asbrs
 		if rg := matchRange(src.ranges, r.pfx); rg != nil {
 			covered[r.pfx] = rg
 			a := aggs[rg.pfx]
-			if a == nil {
+			first := a == nil
+			if first {
 				a = &agg{r: rg, src: src}
 				aggs[rg.pfx] = a
 			}
-			a.cost = max(a.cost, r.cost)
+			a.cost = o.rangeCost(a.cost, first, r.cost) // ospf2_opts.go
 		}
 	}
 	for p, a := range aggs {
@@ -393,7 +395,7 @@ func (o *OSPF) summariesInto(t *ospfArea, tbl map[netip.Prefix]*areaRoute, asbrs
 			if r.kind == routeInter && r.area != 0 {
 				continue
 			}
-			want[lsaKey{lsaASBRSum, rid, o.rid, t.id}] = encodeSummaryLSA(0, r.cost)
+			want[lsaKey{lsaASBRSum, rid, o.rid, t.id}] = encodeSummaryLSA(0, o.maxed(r.cost, maxSummary))
 		}
 	}
 }
@@ -567,6 +569,9 @@ func (c *areaRoute) better(cur *areaRoute) int {
 		}
 		return -1
 	}
+	if c.pref != cur.pref {
+		return cur.pref - c.pref // RFC 2328 16.4.1
+	}
 	switch {
 	case c.cost < cur.cost:
 		return 1
@@ -598,10 +603,10 @@ func (o *OSPF) spf() {
 	offerASBR := func(rid uint32, r *areaRoute) {
 		cur := asbrs[rid]
 		switch {
-		case cur == nil || r.better(cur) > 0:
+		case cur == nil || o.betterASBR(r, cur) > 0: // ospf2_opts.go
 			r.nhs = slices.Clip(r.nhs)
 			asbrs[rid] = r
-		case r.better(cur) == 0:
+		case o.betterASBR(r, cur) == 0:
 			for _, n := range r.nhs {
 				if !slices.Contains(cur.nhs, n) && len(cur.nhs) < ospfMaxPaths {
 					cur.nhs = append(cur.nhs, n)
@@ -643,6 +648,9 @@ func (o *OSPF) spf() {
 			}
 			if v.key.Type == lsaNetwork {
 				mask, _ := decodeNetworkLSA(v.lsa.body())
+				if mask == 0xffffffff {
+					continue // its DR suppresses the prefix (RFC 6860 2.2.1)
+				}
 				p := netip.PrefixFrom(u32ToAddr(v.key.ID&mask), maskBits(u32ToAddr(mask)))
 				offer(&areaRoute{pfx: p, cost: v.dist, kind: routeIntra, area: id, nhs: v.nhs, net: true})
 				continue
@@ -665,7 +673,7 @@ func (o *OSPF) spf() {
 	}
 
 	// inter-area routes (16.2): an ABR only looks at the backbone's summaries
-	abr := o.isABR()
+	abr := o.backboneOnly() // ospf2_opts.go
 	for _, id := range ids {
 		if abr && id != 0 {
 			continue
@@ -722,7 +730,7 @@ func (o *OSPF) spf() {
 				continue
 			}
 			if v := a.tree.routerVertex(k.Adv); v != nil {
-				asbr = &areaRoute{cost: v.dist, nhs: v.nhs, area: a.id}
+				asbr = &areaRoute{cost: v.dist, nhs: v.nhs, area: a.id, kind: routeIntra}
 			}
 		} else {
 			asbr = asbrs[k.Adv]
@@ -731,7 +739,7 @@ func (o *OSPF) spf() {
 			continue
 		}
 		r := &areaRoute{pfx: p, kind: routeExt1, nhs: asbr.nhs, area: asbr.area, tag: e.Tag, t7: k.Type == lsaNSSA}
-		r.cost = e.Metric + asbr.cost
+		r.cost, r.pref = e.Metric+asbr.cost, o.pathClass(asbr.kind, asbr.area)
 		if e.E2 {
 			r.kind, r.cost, r.e2 = routeExt2, asbr.cost, e.Metric
 		}

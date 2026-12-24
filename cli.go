@@ -1157,6 +1157,7 @@ func (c *cliCtx) showOSPF() error {
 	}
 	ospfQoLLines(c.out, st.DefaultOriginate, st.MaxMetric) // protocols area (ios_protocols.go)
 	ospfPELines(c, st.PE)                                  // ospf_pe.go
+	ospf2OptLines(c, st.Options)                           // ospf2_opts.go
 	igpGRLines(c.out, st.GR)                               // ios_igpgr.go
 	ospfSPFLines(c, st.SPF)                                // ospf_throttle.go
 	if len(st.Areas) == 0 {
@@ -1204,6 +1205,9 @@ func (c *cliCtx) showOSPFInterfaces(only string) error {
 			fmt.Fprintf(c.out, "  Timer intervals configured, Hello %s, Dead %s, Retransmit %s\n", i.Hello, i.Dead, i.Rxmt)
 		}
 		fmt.Fprintf(c.out, "  Neighbor Count is %d\n", i.Nbrs)
+		if i.Options != "" { // ospf2_opts.go
+			fmt.Fprintf(c.out, "  Options: %s\n", i.Options)
+		}
 		if i.Auth != "" { // ospf_keychain.go
 			fmt.Fprintf(c.out, "  %s\n", i.Auth)
 		}

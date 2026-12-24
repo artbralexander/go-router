@@ -455,6 +455,16 @@ wait_for 90 "OSPF route in the kernel" sh -c 'ip route show 10.99.0.1 | grep -q 
 wait_for 30 "FRR learned the network of vpp1's secondary address over OSPF" sh -c 'ip netns exec peer ip route show 10.91.11.0/24 | grep -q "via 10.91.2.1"'
 wait_for 60 "OSPF in VRF red: host4 Full (vrf instance, punted to Linux)" sh -c 'bgprouter cli -c "show ip ospf vrf red neighbor" | grep -qi "10.94.0.10 .*full"'
 check "OSPF in VRF red: the default instance does not see host4" no sh -c 'bgprouter cli -c "show ip ospf neighbor" | grep -q 10.94.0.10'
+# TTL security (ospf2_opts.go): FRR cannot send with TTL 255, nftables beside it can
+h4ospf() { bgprouter cli -c "show ip ospf vrf red neighbor" | grep -qi "10.94.0.10 .*full"; }
+ip netns exec host4 nft 'table ip gtsm { chain post { type filter hook postrouting priority 0; ip protocol 89 ip ttl set 255; }; }'
+bgprouter cli -c "configure terminal" -c "interface vpp4" -c "ip ospf ttl-security" -c "end" >/dev/null 2>&1
+sleep 12
+check "OSPF TTL security: packets with TTL 255 from a VPP port are accepted" h4ospf
+ip netns exec host4 nft delete table ip gtsm
+wait_for 20 "OSPF TTL security: packets with TTL 1 are not" no h4ospf
+bgprouter cli -c "configure terminal" -c "interface vpp4" -c "no ip ospf ttl-security" -c "end" >/dev/null 2>&1
+wait_for 60 "OSPF TTL security off: host4 Full again" h4ospf
 wait_for 30 "OSPF in VRF red: route in the VRF's kernel table" sh -c 'ip route show vrf red 10.97.5.1 | grep -q "via 10.94.0.10 dev vpp4"'
 check "OSPF in VRF red: not in the main table" no sh -c 'ip route show 10.97.5.1 | grep -q via'
 wait_for 30 "OSPF in VRF red: route in VPP table 1001" sh -c "$V show ip fib table 1001 10.97.5.1/32 | grep -q '10.94.0.10 host-veth4'"

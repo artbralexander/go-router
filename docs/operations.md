@@ -662,6 +662,14 @@ area authentication, MD5 key changes and fast hellos without losing an adjacency
 virtual link with its own timers and key, `maximum-paths`, the helper options, `show` and
 `clear`. `KEEP=1` leaves the lab up.
 
+## OSPFv2 options lab
+
+`bash lab/ospf2opts/verify.sh` (about 6 minutes, in your private Docker daemon after the lab image is
+built; suite `interop:ospf2opts`) puts go-router between two FRR routers and a second
+bgprouter: prefix suppression with either side as DR, `max-metric` options, range costs with
+`compatible rfc1583`, a key chain on a virtual link to FRR, `redistribute maximum-prefix`,
+`max-lsa`, TTL security, `database-filter` and `shutdown`. `KEEP=1` leaves the lab up.
+
 ## Sham link lab
 
 `bash lab/shamlink/verify.sh` (about 6 minutes, in your private Docker daemon after the lab
@@ -2028,7 +2036,11 @@ with the community, and FRR keeps ours as `llgr-stale` when this router is pause
 | Nobody translates an NSSA's externals | `show ip ospf database external` on a backbone router; `translate type7 never` on the border router with the highest router ID | The others still leave the translation to it: configure `translate type7 always` on one of them. |
 | An NSSA has a default route nobody asked for | `show ip ospf database nssa-external 0.0.0.0` names the border router | bgprouter injects one by default: `area A nssa no-default-information`. |
 | Adjacency lost after a key change | `show ip ospf interface` on both ends; `debug ip ospf` names the unknown key ID | Add the new key on every router of the link before removing the old one. |
-| Neighbor missing after `dead-interval minimal` | the same command on the neighbor (`hello timer mismatch` in the debug log) | Every router on the link needs the minimal dead interval. |
+| No neighbor after `ttl-security` | `debug ip ospf`: `drop packet ... ttl-security ttl=1` | The other end needs it too (it sends with TTL 1 otherwise); FRR cannot. `ip ospf ttl-security disable` on that interface. |
+| OSPF has no interfaces and no routes; log `max-lsa: OSPF stops until the ignore time is over` | `show ip ospf`: `Max-lsa exceeded` | Find the router that floods (`show ip ospf database`, by advertising router), or raise `max-lsa`; then `clear ip ospf process`. |
+| Some redistributed prefixes are not announced | `show ip ospf`: `Maximum limit of redistributed prefixes N, exceeded` | Raise `redistribute maximum-prefix`, or filter with a route-map. |
+| A link's network is missing on other routers | `show ip ospf`, `show ip ospf interface`: `prefix-suppression`, there and on the DR | That is what the command does: use the loopback addresses. |
+| A neighbor missing after `dead-interval minimal` | the same command on the neighbor (`hello timer mismatch` in the debug log) | Every router on the link needs the minimal dead interval. |
 
 In a VRF ([PE-CE](vrf-vpn.md#ospf-as-pe-ce-protocol), [sham links](vrf-vpn.md#sham-links)):
 

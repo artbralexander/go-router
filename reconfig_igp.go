@@ -35,6 +35,7 @@ func ospfCircuit(c OSPFIfaceConf) string {
 	// timers and keys are read per packet: a neighbor that does not follow is lost when its
 	// dead interval ends, one that does stays
 	c.HelloInterval, c.DeadInterval, c.HelloMultiplier, c.RetransmitInterval, c.TransmitDelay, c.Auth = 0, 0, 0, 0, 0, nil
+	c.OSPF2IfaceOpts = OSPF2IfaceOpts{} // ospf2_opts.go
 	return marshal(c)
 }
 
@@ -47,7 +48,11 @@ func (o *OSPF) reconfigure(cfg *OSPFConfig) {
 
 // reconfigureLocked applies cfg with its network statements expanded. Caller holds o.mu.
 func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
+	stop := cfg.Shutdown && !o.cfg.Shutdown
 	o.cfg = cfg
+	if stop {
+		o.stopInterfaces() // ospf2_opts.go
+	}
 	o.applyAreas(cfg) // ospf_areaopts.go
 	o.applyPE()       // ospf_sham.go
 	want := map[string]OSPFIfaceConf{}
@@ -62,6 +67,7 @@ func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 		ic, ok := want[ospfKey(i.cfg)]
 		if !ok {
 			o.log.Info("interface removed", "if", i.ifc.Name)
+			o.goodbye(i) // ospf2_opts.go
 			o.detach(i)
 			continue
 		}
@@ -75,6 +81,7 @@ func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 			i.helloAt = time.Time{} // tell the neighbors at once
 		}
 		i.cfg = ic
+		o.applyTTL(i)                                                         // ospf2_opts.go
 		i.cost, i.prio = ospfIfCost(ic.Cost, i.ifc.Name, cfg.RefBandwidth), 1 // ospf_autocost.go
 		if ic.Priority != nil {
 			i.prio = uint8(*ic.Priority)

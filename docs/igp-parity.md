@@ -60,8 +60,11 @@ have unit tests only.
 | Transmit delay | `ip ospf transmit-delay` | the same | yes |
 | Cost, reference bandwidth, priority, MTU check | `ip ospf cost`, `auto-cost`, `priority`, `mtu-ignore` | the same | yes |
 | Passive interfaces | `ip ospf passive`, `passive-interface default` | `passive-interface IF`, `passive-interface default` | yes |
-| DSCP of packets | `ip ospf dscp` (default CS6) | not set | no |
-| Prefix suppression, neighbor filter | `ip ospf prefix-suppression`, `neighbor-filter` | - | no |
+| DSCP of packets | `ip ospf dscp` (default CS6) | CS6, always | partial: fixed, as on IOS |
+| Prefix suppression | `ip ospf prefix-suppression` | the same, `disable`, and for the whole router | yes (more than FRR) |
+| Neighbor filter | `ip ospf neighbor-filter` | - | no: use an access list or keys |
+| TTL security, LSAs kept from a neighbor, `max-lsa`, `redistribute maximum-prefix`, `shutdown` | - | as on IOS | more than FRR |
+| Multi-area adjacency (RFC 5185) | - | - | no: IOS has `ip ospf multi-area` |
 | Authentication per interface | simple, MD5, `key-chain` | the same, `authentication null`, several MD5 keys with the IOS key change | yes |
 | Authentication per area | `area A authentication [message-digest]` | the same | yes |
 | Stub, totally stubby, NSSA, totally NSSA | `area A stub\|nssa [no-summary]` | the same | yes |
@@ -70,16 +73,16 @@ have unit tests only.
 | Area ranges | `area A range P [cost\|not-advertise\|substitute]` | the same; the discard route is opt-in | yes |
 | Summarising externals | `summary-address P [tag\|no-advertise]`, `aggregation timer` | `summary-address P [tag\|not-advertise]` | partial: no `aggregation timer` |
 | Inter-area filters | `filter-list prefix`, `export-list`, `import-list` | `filter-list prefix` | partial: no access-list forms |
-| Virtual links | `area A virtual-link R` with timers and authentication | the same | partial: no key chain on a virtual link, default instance only |
-| ABR types | `ospf abr-type cisco\|ibm\|shortcut\|standard` | behaves as `cisco` | no |
-| RFC 1583 preference | `ospf rfc1583compatibility` | RFC 2328 rules | no |
+| Virtual links | `area A virtual-link R` with timers and authentication | the same, with key chains | partial: default instance only |
+| ABR types | `ospf abr-type cisco\|ibm\|shortcut\|standard` | the same without `shortcut` | partial |
+| RFC 1583 preference | `ospf rfc1583compatibility` | `compatible rfc1583`; RFC 2328 rules without it | yes |
 | Redistribution | `redistribute P [metric] [metric-type] [route-map]` | the same | partial: no `table N`; `default-metric N` and `distribute-list prefix NAME in\|out` as on IOS |
 | Default route | `default-information originate [always] [metric] [metric-type] [route-map]` | the same | yes |
 | Forwarding address in own type 5 LSAs | set when the next hop is on an OSPF network | always 0.0.0.0 | partial: traffic may take one extra hop through this router |
 | Distances | `distance N`, `distance ospf ...` | the same | yes |
 | Multipath | `maximum-paths N` | `maximum-paths N`, default 8, up to 32 | yes |
 | SPF and LSA throttling | `timers throttle spf\|lsa`, `timers lsa min-arrival` | the same, `timers lsa arrival` | yes |
-| Stub router | `max-metric router-lsa [on-startup\|on-shutdown]` | permanent, `on-startup` | partial: no `on-shutdown` |
+| Stub router | `max-metric router-lsa [on-startup\|on-shutdown]` | permanent, `on-startup`, `include-stub`, `external-lsa`, `summary-lsa` | partial: no `on-shutdown`, no `wait-for-bgp` |
 | Graceful restart | `graceful-restart`, `prepare`, `hello-delay` | `graceful-restart`; planned stops prepare themselves | yes |
 | Graceful restart helper | `helper enable [R]`, `strict-lsa-checking`, `supported-grace-time`, `planned-only` | the same; on by default, `disable` | yes |
 | BFD | `ip ospf bfd [profile]` | `ip ospf bfd` | partial: no profile per interface |

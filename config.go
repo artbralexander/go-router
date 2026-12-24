@@ -422,13 +422,14 @@ type OSPFConfig struct {
 	// LDPSync advertises the maximum metric on LDP links until LDP is up there (ldp_igp_sync.go).
 	LDPSync bool `json:"mpls_ldp_sync,omitempty"`
 
-	IGPOptions                    // protocols area: redistribute options, default-information, passive default, distance (igp_policy.go)
-	MaxMetric  *OSPFMaxMetric     `json:"max_metric,omitempty"`        // protocols area (igp_policy.go)
-	Networks   []OSPFNetwork      `json:"networks,omitempty"`          // protocols area (ospf_network.go)
-	Neighbors  []OSPFNeighborConf `json:"neighbors,omitempty"`         // non-broadcast networks (ospf_p2mp.go)
-	GR         *OSPFGRConfig      `json:"graceful_restart,omitempty"`  // restarting side (igp_gr.go)
-	Summaries  []OSPFSummaryAddr  `json:"summary_addresses,omitempty"` // summary-address (ospf_summary.go)
-	Discard    *OSPFDiscard       `json:"discard_route,omitempty"`     // discard-route (ospf_summary.go)
+	IGPOptions                      // protocols area: redistribute options, default-information, passive default, distance (igp_policy.go)
+	MaxMetric    *OSPFMaxMetric     `json:"max_metric,omitempty"`        // protocols area (igp_policy.go)
+	Networks     []OSPFNetwork      `json:"networks,omitempty"`          // protocols area (ospf_network.go)
+	Neighbors    []OSPFNeighborConf `json:"neighbors,omitempty"`         // non-broadcast networks (ospf_p2mp.go)
+	GR           *OSPFGRConfig      `json:"graceful_restart,omitempty"`  // restarting side (igp_gr.go)
+	Summaries    []OSPFSummaryAddr  `json:"summary_addresses,omitempty"` // summary-address (ospf_summary.go)
+	Discard      *OSPFDiscard       `json:"discard_route,omitempty"`     // discard-route (ospf_summary.go)
+	OSPF2Options                    // ospf2_opts.go
 }
 
 type OSPFIfaceConf struct {
@@ -459,6 +460,7 @@ type OSPFIfaceConf struct {
 	// RetransmitInterval and TransmitDelay are seconds; 0 means 5 and 1 (ospf_ifopts.go).
 	RetransmitInterval int `json:"retransmit_interval,omitempty"`
 	TransmitDelay      int `json:"transmit_delay,omitempty"`
+	OSPF2IfaceOpts         // ospf2_opts.go
 }
 
 // ISISAuth is an IS-IS authentication key: cleartext (RFC 1195), HMAC-MD5
@@ -1231,6 +1233,9 @@ func validateOSPFBase(o *OSPFConfig) error {
 		o.DeadInterval = 4 * o.HelloInterval
 	}
 	if err := o.validateAreas(); err != nil {
+		return err
+	}
+	if err := o.OSPF2Options.validate(); err != nil { // ospf2_opts.go
 		return err
 	}
 	if err := o.validateNeighbors(); err != nil { // ospf_p2mp.go

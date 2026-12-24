@@ -2191,6 +2191,69 @@ under `areas[]`: `authentication` (`simple`, `md5`), `ranges[].substitute`, `nss
 
 FRR lab: `bash lab/ospfareas/verify.sh`.
 
+### OSPFv2 options
+
+```
+router ospf 1
+ prefix-suppression                           ! links between routers stay out of the LSAs
+ ttl-security all-interfaces hops 1
+ max-lsa 20000 80 ignore-time 5 ignore-count 5 reset-time 10
+ redistribute maximum-prefix 1000 75
+ max-metric router-lsa external-lsa include-stub on-startup 300 summary-lsa 16711680
+ compatible rfc1583
+ ospf abr-type cisco|ibm|standard
+ shutdown
+!
+interface eth1
+ ip ospf prefix-suppression [disable]
+ ip ospf database-filter all out
+ ip ospf ttl-security [hops 2 | disable]
+ ip ospf shutdown
+```
+
+All are off by default, changed in place, and work in a VRF's instance too.
+
+- **`prefix-suppression`** (RFC 6860) keeps the networks between routers out of the other
+  routers' tables: less to compute, and the links cannot be reached from afar. The
+  router-wide form covers every interface except loopbacks, passive interfaces and secondary
+  addresses; on an interface the command, or `prefix-suppression disable`, wins. On a
+  broadcast network the DR decides, so configure it on every router that may become DR. In an
+  NSSA keep a loopback in the area: type 7 LSAs need a forwarding address that the others
+  can reach. Tools that ping or trace link addresses stop working from other routers.
+- **`ttl-security`** (GTSM, RFC 5082) sends with TTL 255 and drops packets that crossed more
+  than `hops` routers (default 1), so nobody farther away can reach OSPF. Both ends need
+  it: a neighbor without it sends with TTL 1 and is dropped. FRR has no such command for OSPF.
+  Virtual links are exempt; sham links have their own `ttl-security`.
+- **`max-lsa N [PERCENT]`** protects the router from a database that grows without bound: it
+  logs a warning at PERCENT (default 75), and when other routers' LSAs exceed N for a minute, OSPF
+  **stops** for `ignore-time` minutes (default 5) and starts again. After `ignore-count`
+  times (default 5) it stays stopped until `clear ip ospf process`. The count starts over
+  after `reset-time` minutes (default 10) without trouble. `warning-only` only logs. Choose N well above
+  the normal size (`show ip ospf` shows the count).
+- **`redistribute maximum-prefix N [PERCENT] [warning-only]`** announces at most N
+  redistributed prefixes. Those already announced stay; the default route does not count.
+- **`max-metric router-lsa`** takes these options in any order: `include-stub` also gives stub
+  networks 65535, `external-lsa [M]` and `summary-lsa [M]` give this router's external and
+  summary LSAs the metric M (default 16711680), so that other exits are preferred too.
+- **`compatible rfc1583`**: see [the preference of paths](routing.md#ospfv2). Set it on every router
+  of the domain, or on none: a mix can loop.
+- **`ospf abr-type`** (FRR's syntax, IOS has none): what a router between areas does without a
+  neighbor in the backbone (RFC 3509). `cisco`, the default, then uses the summaries of its
+  other areas for its own traffic; `ibm` also counts as border router while the
+  backbone interfaces are down; `standard` (RFC 2328) is one with any two areas and only
+  ever uses the backbone's summaries. FRR's `shortcut` does not exist.
+- **`database-filter all out`** sends no LSA to the neighbors of the interface. They must learn
+  the routes another way.
+- **`shutdown`** of the process withdraws its LSAs and routes and keeps the configuration;
+  `ip ospf shutdown` does it for one interface. Neighbors are told at once.
+
+Not available: `ip ospf multi-area`, demand circuits, `max-metric ... wait-for-bgp`. JSON, under
+`ospf`: `prefix_suppression`, `compatible_rfc1583`, `abr_type`, `max_lsa`,
+`redistribute_maximum_prefix`, `ttl_security_hops`, `shutdown`, and in `max_metric`
+`include_stub`, `external_lsa`, `summary_lsa`; per interface `prefix_suppression`,
+`database_filter_all_out`, `ttl_security_hops` (0 disables), `shutdown`. FRR lab:
+`bash lab/ospf2opts/verify.sh`.
+
 ### OSPF over unnumbered links
 
 ```
@@ -2352,7 +2415,7 @@ router ospf 1
  default-information originate [always] [metric N] [metric-type 1|2] [route-map NAME]
  distance 115
  distance ospf intra-area 90 inter-area 100 external 150   ! per route type, each optional
- max-metric router-lsa [on-startup 300]
+ max-metric router-lsa [on-startup 300]       ! more options: see OSPFv2 options
  auto-cost reference-bandwidth 100000         ! Mbit/s; cost = reference / link speed
  timers throttle spf 50 200 5000              ! ms: initial delay, hold, maximum wait
  timers throttle lsa 0 100 5000               ! ms: per LSA
@@ -2854,6 +2917,7 @@ router ospf 1
  area 0.0.0.1 virtual-link 10.9.0.2 authentication [message-digest | null]
  area 0.0.0.1 virtual-link 10.9.0.2 authentication-key PASSWORD
  area 0.0.0.1 virtual-link 10.9.0.2 message-digest-key ID md5 KEY
+ area 0.0.0.1 virtual-link 10.9.0.2 authentication key-chain NAME
 ```
 
 Joins this router to the backbone through transit area 0.0.0.1 and the area border router
@@ -2868,10 +2932,10 @@ the timers of `router ospf` and the authentication of area 0 (`area 0 authentica
 ends need the same hello and dead intervals and keys. Several MD5 keys work as on an
 interface. Links and options change in place, and only the virtual link's own adjacency can
 drop. `show ip ospf virtual-links` shows the state. A [key
-chain](#key-chains-and-ospf-hmac-sha-authentication) is not supported here. JSON:
+chain](#key-chains-and-ospf-hmac-sha-authentication) works as on an interface, and on sham links too. JSON:
 `virtual_links` (router IDs) and `virtual_link_options` (by router ID: `hello_interval`,
 `dead_interval`, `retransmit_interval`, `transmit_delay`, `auth`) on an entry of
-`ospf.areas`. Verified against FRR in `lab/ospfvl` and `lab/ospfareas`.
+`ospf.areas`. Verified against FRR in `lab/ospfvl`, `lab/ospfareas` and `lab/ospf2opts`.
 
 ## OSPF domain ID and PE-CE options
 
