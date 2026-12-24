@@ -841,6 +841,23 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show mpls acceleration` | The eBPF fast path: TTL mode, VPN pop, table use and capacity, map memory, programs and their size, per-reason counters, egress devices |
 | `show mpls acceleration errors` | Why the fast path, an interface or a label is not accelerated; forwarding errors; recent events |
 
+## LISP
+
+See [lisp.md](lisp.md).
+
+| Command | Description |
+|---|---|
+| `show lisp`, `show lisp instance-id <0-16777215>` | Locator table, roles of each instance, map resolvers, map servers with the state of the registration, probed locators |
+| `show lisp service ipv4`, `show lisp service ipv6`, `show lisp instance-id <0-16777215> ipv4`, `show lisp instance-id <0-16777215> ipv6`, `show ip lisp`, `show ipv6 lisp` | The same for one address family, or one instance |
+| `show ip lisp database`, `show ipv6 lisp database`, `show ip lisp database instance-id <0-16777215>`, `show ipv6 lisp database instance-id <0-16777215>`, `show lisp service ipv4 database`, `show lisp instance-id <0-16777215> ipv4 database`, `show lisp service ipv6 database`, `show lisp instance-id <0-16777215> ipv6 database` | Our EID prefixes, their locator set and the state of each locator |
+| `show ip lisp map-cache`, `show ipv6 lisp map-cache`, `show ip lisp map-cache instance-id <0-16777215>`, `show ipv6 lisp map-cache instance-id <0-16777215>`, `show lisp service ipv4 map-cache`, `show lisp instance-id <0-16777215> ipv4 map-cache`, `show lisp service ipv6 map-cache`, `show lisp instance-id <0-16777215> ipv6 map-cache` | Mappings of other sites: age, expiry, origin, locators or the action of a negative entry |
+| `show lisp statistics`, `show ip lisp statistics`, `show ipv6 lisp statistics`, `show lisp service ipv4 statistics`, `show lisp instance-id <0-16777215> ipv4 statistics`, `show lisp service ipv6 statistics`, `show lisp instance-id <0-16777215> ipv6 statistics` | Counters of the control messages, errors and rate limits |
+| `show lisp site` | Map server: each configured or registered prefix, its last registration and who sent it |
+| `show lisp site WORD`, `show lisp site detail` | One site, or all, with every registration: ETR, xTR-ID, algorithm, expiry, locators |
+| `lig A.B.C.D [instance-id N] [to RESOLVER]`, `lig X:X::X`, `lig self ipv4`, `lig self ipv6` | Ask the mapping system where an EID is, and print the answer; the map cache stays as it is |
+| `clear ip lisp map-cache [instance-id N]`, `clear ipv6 lisp map-cache`, `clear lisp map-cache` | Forget learned mappings (instance 0 without a number; every instance with `clear lisp`) |
+| `clear lisp site WORD`, `clear lisp site *` | Map server: forget registrations. The ETRs repeat them within a minute |
+
 ## WireGuard mesh and PPPoE
 
 | Command | Shows |
@@ -1317,6 +1334,12 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/nat/cgn` | Carrier-grade NAT: pools, deterministic statements, limits, drops, log |
 | `/api/nat/port-blocks` | Port blocks of subscribers: `?inside=A`, `?global=A[&port=N]`, `?vrf=NAME` |
 | `/api/nat/statistics/clear` | POST: reset the per-statement counters |
+| `/api/lisp` | LISP: roles, own prefixes, map servers, probed locators, counters ([lisp.md](lisp.md)) |
+| `/api/lisp/map-cache` | Mappings of other sites, per instance and family |
+| `/api/lisp/sites` | Sites of the map server and their registrations |
+| `/api/lisp/map-cache/clear` | POST: forget learned mappings: all, or `?instance=N&family=ipv4` (or `ipv6`), `&prefix=P` |
+| `/api/lisp/sites/clear` | POST: forget registrations: all, or `?site=NAME` |
+| `/api/lisp/lig` | POST, local socket only: ask the mapping system: `?eid=A` or `?self=1&family=ipv4`, `&instance=N`, `&resolver=A` |
 | `/api/nat/port-mapping` | Port mapping: policy, interfaces, outside addresses, mappings with host, protocol and expiry, counters ([port-mapping.md](port-mapping.md)) |
 | `/api/nat/port-mapping/clear` | POST: close mappings and their connections: `?all=1`, or any of `host`, `proto` (tcp, udp), `port` (outside) and `vrf`; answers `{"deleted": N}` |
 | `/api/conntrack` | Connection table entries. Filters: `family`, `proto`, `address`, `source`, `destination`, `port`, `sport`, `dport`, `zone`, `nat` (`nat`, `snat`, `dnat`), `inside-local`, `inside-global`, `outside` (local or global), `outside-global`, `vrf` (the zone of a VRF's NAT statements; `default`: zone 0); an unknown filter is an error. Entries carry `zone` and `reply_zone` (directional zones) and `vrf` |

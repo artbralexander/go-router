@@ -3281,6 +3281,60 @@ JSON: `confederation_id` and `confederation_peers` under `bgp`. `bgp dampening [
 [REUSE SUPPRESS MAX]]` enables route flap dampening (`dampening` object in JSON). See
 [routing.md](routing.md#confederations).
 
+## LISP
+
+`router lisp` maps the addresses of a site (EIDs) to the locators it is reached through, with
+a map server that knows all sites. Nothing is on by default. All commands, the roles and the
+security limits are in [lisp.md](lisp.md).
+
+```
+router lisp
+ locator-table default                                   ! or: locator-table vrf NAME
+ loc-reach-algorithm rloc-probing                        ! ask the locators in the map cache regularly
+ locator-set WAN
+  192.0.2.1 priority 1 weight 100                        ! lowest priority first, equal ones share by weight
+  IPv6-interface eth1 priority 2 weight 100              ! the address of an interface; also IPv4-interface
+ exit-locator-set
+ service ipv4                                            ! for all instances
+  itr map-resolver 192.0.2.100
+  itr
+  etr map-server 192.0.2.100 key s3cret hash-function sha2   ! sha1, sha2 (default) or hkdf
+  etr map-server 192.0.2.100 proxy-reply                 ! the map server answers for us
+  etr map-cache-ttl 1440
+  etr
+  map-cache-limit 1000
+  use-petr 192.0.2.200                                   ! what is in no LISP site goes there
+ exit-service-ipv4
+ instance-id 0
+  service ipv4
+   eid-table default                                     ! or: eid-table vrf NAME
+   database-mapping 10.1.0.0/16 locator-set WAN
+   map-cache 10.0.0.0/8 map-request                      ! or native-forward, drop, or a locator with priority and weight
+  exit-service-ipv4
+ exit-instance-id
+exit-router-lisp
+```
+
+Proxies and the mapping system:
+
+```
+router lisp
+ service ipv4
+  proxy-itr 192.0.2.200                                  ! our locator; a second one for IPv6
+  proxy-etr
+  map-server
+  map-resolver
+ exit-service-ipv4
+ site BRANCH1
+  description First branch
+  authentication-key s3cret
+  eid-record 10.1.0.0/16 accept-more-specifics
+  eid-record instance-id 7 10.1.0.0/16
+  nonce-check strict                                     ! only when all routers of the site increase their nonces
+ exit-site
+exit-router-lisp
+```
+
 ## Multicast (PIM and IGMP)
 
 ```
