@@ -365,7 +365,9 @@ and opens it when another one fails. It does what spanning tree does, for rings 
 within a fraction of a second after a link is lost.
 
 ```
-vlan 10,20,99
+vlan 10
+vlan 20
+vlan 99
 interface eth1
  switchport mode trunk
 interface eth2

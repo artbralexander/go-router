@@ -630,7 +630,8 @@ func TestCFMReconfigure(t *testing.T) {
 
 func TestCFMPlan(t *testing.T) {
 	c := mustIOS(t, `router-id 1.1.1.1
-vlan 10,20
+vlan 10
+vlan 20
 ethernet cfm global
 ethernet cfm domain HIGH level 6
  service h10 vlan 10
@@ -684,6 +685,17 @@ interface eth4
 	}
 	if again := mustIOS(t, renderIOS(c)); renderIOS(again) != renderIOS(c) {
 		t.Errorf("does not come back:\n%s", renderIOS(c))
+	}
+}
+
+// A domain that makes no MIPs does not hide the higher one that does.
+func TestCFMAutoMIPs(t *testing.T) {
+	var got []string
+	for _, p := range planCFM(mustIOS(t, "router-id 1.1.1.1\n"+cfmTestB)) {
+		got = append(got, fmt.Sprintf("%s l%d %s", p.Port, p.Level, p.direction()))
+	}
+	if want := []string{"eth1 l2 Down", "eth1 l5 MIP", "eth2 l5 MIP"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 

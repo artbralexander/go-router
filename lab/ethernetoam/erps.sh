@@ -20,7 +20,9 @@ ring() { # NODE ROLE-LINE
 hostname r$1
 router-id 10.255.0.$1
 api socket /run/r$1/api.sock
-vlan 10,98,99
+vlan 10
+vlan 98
+vlan 99
 interface c1
  switchport mode access
  switchport access vlan 10

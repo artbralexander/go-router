@@ -628,7 +628,7 @@ func planCFM(c *Config) []cfmPoint {
 }
 
 // cfmAutoMIPs makes the MIPs of "mip auto-create": on a port, for a VLAN, the lowest
-// domain above the port's MEPs, if its service or domain wants MIPs.
+// domain above the port's MEPs whose service or domain wants MIPs.
 func cfmAutoMIPs(c *Config, highest func(string, int) int, has func(string, int) bool, add func(cfmPoint)) {
 	cf := c.CFM
 	if c.L2 == nil {
@@ -673,7 +673,8 @@ func cfmAutoMIPs(c *Config, highest func(string, int) int, has func(string, int)
 			cs := by[v]
 			slices.SortFunc(cs, func(a, b cand) int { return a.d.Level - b.d.Level })
 			for k := range cs {
-				if cs[k].d.Level > h {
+				// a domain without MIPs of its own does not stand in the way of a higher one
+				if how := orStr(cs[k].s.MIPAuto, cs[k].d.MIPAuto); cs[k].d.Level > h && how != "" && how != cfmMIPNone {
 					best = &cs[k]
 					below = k > 0 && cs[k-1].d.Level == h
 					break

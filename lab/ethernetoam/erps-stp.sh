@@ -44,12 +44,12 @@ access='interface c1
  switchport mode access
  switchport access vlan 10'
 {
-	printf 'hostname r1\nrouter-id 10.255.0.1\napi socket /run/r1.sock\nvlan 10,99\nspanning-tree mode rapid-pvst\n%s\n' "$access"
+	printf 'hostname r1\nrouter-id 10.255.0.1\napi socket /run/r1.sock\nvlan 10\nvlan 99\nspanning-tree mode rapid-pvst\n%s\n' "$access"
 	for p in e1 e2 t1 t2; do trunk $p; done
 	ringconf e1 e2 "rpl port0 owner"
 } >/tmp/r1.conf
-{ printf 'hostname r2\nrouter-id 10.255.0.2\napi socket /run/r2.sock\nvlan 10,99\n'; trunk p0; trunk p1; ringconf p0 p1 "rpl port0 neighbor"; } >/tmp/r2.conf
-{ printf 'hostname r3\nrouter-id 10.255.0.3\napi socket /run/r3.sock\nvlan 10,99\n%s\n' "$access"; trunk p0; trunk p1; ringconf p0 p1 ""; } >/tmp/r3.conf
+{ printf 'hostname r2\nrouter-id 10.255.0.2\napi socket /run/r2.sock\nvlan 10\nvlan 99\n'; trunk p0; trunk p1; ringconf p0 p1 "rpl port0 neighbor"; } >/tmp/r2.conf
+{ printf 'hostname r3\nrouter-id 10.255.0.3\napi socket /run/r3.sock\nvlan 10\nvlan 99\n%s\n' "$access"; trunk p0; trunk p1; ringconf p0 p1 ""; } >/tmp/r3.conf
 bgprouter -config /tmp/r1.conf >/tmp/r1.log 2>&1 </dev/null &
 for r in r2 r3; do ip netns exec $r bgprouter -config /tmp/$r.conf >/tmp/$r.log 2>&1 </dev/null & done
 ping_() { ip netns exec h1 ping -c3 -i0.2 -W1 10.10.0.3; }

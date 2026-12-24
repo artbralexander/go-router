@@ -45,7 +45,7 @@ for p in "p0 r1 10.30.0.2" "p1 h1 10.10.0.2"; do
 	set -- $p
 	echo "== remote loopback on $1 =="
 	check "ping before" ping_ "$2" "$3"
-	sh_ r1 "ethernet oam remote-loopback start interface $1"
+	echo | sh_ r1 "ethernet oam remote-loopback start interface $1"
 	wait_for 5 "the other end sends back" has r1 "show ethernet oam discovery interface $1" "the other end sends back"
 	check "nothing gets through" noping "$2" "$3"
 	check "all test frames come back" has r1 "ethernet oam remote-loopback test interface $1 count 200 size 512" "200 frames sent, 200 came back \(100 percent\), 0 damaged"
@@ -56,7 +56,7 @@ for p in "p0 r1 10.30.0.2" "p1 h1 10.10.0.2"; do
 done
 
 echo "== a daemon that dies during a loopback =="
-sh_ r1 "ethernet oam remote-loopback start interface p0"
+echo | sh_ r1 "ethernet oam remote-loopback start interface p0"
 wait_for 5 "loopback" has r2 "show ethernet oam discovery interface p0" "this port sends back"
 stop r2 KILL
 sleep 6

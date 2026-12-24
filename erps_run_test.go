@@ -90,7 +90,10 @@ func newERPSNet(t testing.TB, names ...string) *erpsNet {
 	return n
 }
 
-const erpsSwitchText = `vlan 10,20,30,99
+const erpsSwitchText = `vlan 10
+vlan 20
+vlan 30
+vlan 99
 interface eth1
  switchport mode trunk
  switchport trunk allowed vlan 10,20,30,99
@@ -372,7 +375,9 @@ func TestERPSTrack(t *testing.T) {
 }
 
 func TestERPSPlan(t *testing.T) {
-	base := `vlan 10,20,99
+	base := `vlan 10
+vlan 20
+vlan 99
 interface eth1
  switchport mode trunk
  switchport trunk allowed vlan 10,20,99

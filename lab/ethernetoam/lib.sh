@@ -38,6 +38,12 @@ start() { # ROUTER: /tmp/ROUTER.conf
 stop() { # ROUTER [SIGNAL]
 	eval "kill -${2:-TERM} \$pid_$1; wait \$pid_$1" 2>/dev/null
 }
+# sound FILE: what tshark -V wrote has frames, and none is malformed. A sender ID TLV does not
+# count: tshark 4.4 takes the subtype for a part of the chassis ID's length (802.1Q
+# 21.5.3.2 does not) and then reads past the end. The TLVs in front of it must be there.
+sound() {
+	awk 'BEGIN { RS = "" } { n++ } tolower($0) ~ /malformed/ && !(/Sender ID TLV/ && /Interface Status value/) { print; bad = 1 } END { exit bad || !n }' "$1"
+}
 finish() {
 	if [ "$failed" -gt 0 ]; then
 		for f in /tmp/r[0-9]*.log; do echo "--- $f"; grep -E 'WARN|ERROR|panic' "$f" | tail -15; done

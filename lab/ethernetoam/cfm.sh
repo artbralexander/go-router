@@ -91,7 +91,7 @@ echo "== the frames, read by tshark =="
 ip netns exec r2 timeout 4 tshark -i t2 -f 'vlan and ether proto 0x8902' -w /tmp/t2.pcap >/dev/null 2>&1
 tshark -r /tmp/t2.pcap -V 2>/dev/null >/tmp/t2.txt
 check "a CCM of level 5 with the names" sh -c 'grep -q "MD Level: 5\|CFM MD Level: 5" /tmp/t2.txt && grep -q "CUST" /tmp/t2.txt && grep -q "S10" /tmp/t2.txt'
-check "nothing is malformed" sh -c 'test -s /tmp/t2.txt && ! grep -i malformed /tmp/t2.txt'
+check "nothing is malformed" sound /tmp/t2.txt
 check "the operator's level does not leave r2" sh -c '! grep "MD Level: 2" /tmp/t2.txt'
 
 echo "== loopback and linktrace =="
