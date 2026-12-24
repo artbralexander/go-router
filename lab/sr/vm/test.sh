@@ -285,6 +285,9 @@ traffic() {
   wait_for 20 "sr-label-preferred: the SID toward both" "[ \$(kernel pe1 192.0.2.4 | grep -o 'encap mpls *16004' | wc -l) = 2 ]"
   gconf pe1 "segment-routing mpls" "set-attributes" "address-family ipv4" "no sr-label-preferred" "interface eth1" "no mpls ip" >/dev/null
   wait_for 40 "LDP off: the SID again" "[ \$(kernel pe1 192.0.2.4 | grep -o 'encap mpls *16004' | wc -l) = 2 ] && hping"
+  # and off in FRR: pe2 would go on using p1's label for pe1, which leads nowhere without pe1's LDP
+  for r in p1 pe2; do vtysh -N $r -c "configure terminal" -c "no mpls ldp" >/dev/null; done
+  wait_for 40 "LDP off everywhere: no LDP label in pe2" "vty pe2 'show mpls table' > /tmp/tab && ! grep LDP /tmp/tab"
 
   before=$(up)
   gconf pe1 "no segment-routing mpls" >/dev/null
