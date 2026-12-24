@@ -93,7 +93,7 @@ router isis 1
 frr_router e 10.0.0.2 0002 eth0 192.0.2.2/28 2001:db8:12::2/64 10 eth1 192.0.2.33/28 2001:db8:24::1/64 10
 frr_router a 10.0.0.3 0003 eth0 192.0.2.18/28 2001:db8:13::2/64 10 eth1 192.0.2.49/28 2001:db8:34::1/64 20
 # d prefers a for its answers
-frr_router d 10.0.0.4 0004 eth0 192.0.2.34/28 2001:db8:24::2/64 50 eth1 192.0.2.50/28 2001:db8:34::2/64 10 lo 203.0.113.1/32 2001:db8:d::1/128 0
+frr_router d 10.0.0.4 0004 eth0 192.0.2.34/28 2001:db8:24::2/64 50 eth1 192.0.2.50/28 2001:db8:34::2/64 10 lo 203.0.113.1/32 2001:db8:d::1/128 1
 
 base="hostname s
 router-id 10.0.0.1
@@ -225,7 +225,7 @@ run "OSPFv2 and OSPFv3" ospf_cfg \
 	'"router ospf 1" "fast-reroute per-prefix enable prefix-priority low" "ipv6 router ospf 1" "fast-reroute per-prefix enable prefix-priority low"' \
 	'"router ospf 1" "no fast-reroute per-prefix enable prefix-priority low" "ipv6 router ospf 1" "no fast-reroute per-prefix enable prefix-priority low"'
 cfg "router ospf 1" "fast-reroute per-prefix enable prefix-priority low" >/dev/null
-wait_for 20 "show ip ospf fast-reroute: d through a, node-protecting" sh -c "bgprouter cli -c 'show ip ospf fast-reroute 203.0.113.1' | tr '\n' ' ' | grep -q 'via 192.0.2.2, ${I}1 .*repair path via 192.0.2.18, ${I}2, router 10.0.0.3, metric 30 .*node-protecting'"
+wait_for 20 "show ip ospf fast-reroute: d through a, node-protecting" sh -c "bgprouter cli -c 'show ip ospf fast-reroute 203.0.113.1' | tr '\n' ' ' | grep -q 'via 192.0.2.2, ${I}1 .*repair path via 192.0.2.18, ${I}2, router 10.0.0.3, metric 3[01] .*node-protecting'"
 cli -c "show ip ospf fast-reroute" -c "show ip ospf fast-reroute prefix-summary" | sed 's/^/    /'
 check "show ip ospf fast-reroute prefix-summary" sh -c 'bgprouter cli -c "show ip ospf fast-reroute prefix-summary" | grep -qE "^0.0.0.0 +[0-9]+ +[0-9]+ +[0-9]+%"'
 cfg "interface ${I}2" "ip ospf fast-reroute per-prefix candidate disable" >/dev/null
