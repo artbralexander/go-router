@@ -217,7 +217,7 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 		if inner, err := newTableFIB(p.table); err != nil {
 			m.log.Warn("vrf route installation disabled", "vrf", name, "err", err)
 		} else {
-			fib = &vrfFIB{inner: r.vppTee(inner, p.table), global: r.mrib, on: &r.mplsOn, name: name}
+			fib = &vrfFIB{inner: r.vppTee(newLateFIB(inner), p.table), global: r.mrib, on: &r.mplsOn, name: name}
 		}
 	}
 	v.mrib = newMainRIB(fib)

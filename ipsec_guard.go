@@ -29,8 +29,8 @@ func (m *MainRIB) widerRoute(p netip.Prefix) (netip.Prefix, []PathNH, bool) {
 			break
 		}
 		if e := m.table[w]; e != nil && e.sel != nil {
-			if e.inst == nil || e.inst.Type != "" {
-				return w, nil, false // connected, a discard route, or not in the kernel
+			if !m.inKernel(w, e) || e.inst.Type != "" {
+				return w, nil, false // connected, a discard route, or not in the kernel (yet)
 			}
 			return w, e.inst.paths(), true
 		}

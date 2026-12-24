@@ -111,11 +111,14 @@ must not wait with them: the neighbors would take the router for dead.
   most 20 ms, which is far more than a free kernel needs, and then goes on with the last known
   answer. The new one counts from the next time on.
 - **Orders** (`lateWriter`): routes, labels and memberships are written in the order they were
-  given, and the caller goes on when one takes long. A refusal that comes late is reported to
-  whoever gave the order, as an early one is.
+  given, and the caller goes on when one takes long. For routes and labels it also goes on
+  after waiting for 32 orders in the same second: a full table is computed while the kernel
+  writes it. A refusal that comes late is reported to whoever gave the order, as an early one
+  is.
 
 | Protocol | What goes through it |
 |---|---|
+| All routing protocols | The routes the RIB writes to the kernel ([fib_late.go](../fib_late.go)) |
 | OSPF, OSPFv3, IS-IS, PIM, IGMP, MLD | Looking at interfaces, opening and closing sockets, group memberships ([late_iface.go](../late_iface.go)); PIM also the forwarding entries ([pim_late.go](../pim_late.go)) |
 | LDP | Interfaces, addresses, hello sockets, the label table ([ldp_late.go](../ldp_late.go)) |
 | VRRP, HSRP | The checks of the interface once a second, and the subnets a message may come from (`fhrpWatch`) |
@@ -134,4 +137,13 @@ What does wait, because the next step is wrong without it:
 - a MACsec port that gets a new key;
 - spanning tree when a port changes its state: the port must block before another bridge is told
   that it does;
-- a change of the configuration.
+- a change of the configuration, and the end of the router: the routes a unit has given up are
+  out of the kernel before the next step removes the device or the VRF they lead to.
+
+**Routes on their way.** The queue of [fib_late.go](../fib_late.go) keeps the order of the writes
+for each prefix. A newer route takes the place of one that has not been written yet, so what
+waits is bounded by the size of the table, however often it changes: about two orders a prefix.
+The RIB compares the next route with what it has ordered; everybody who needs to know what the
+kernel has gets that: the `*` of `show ip route`, `bgp suppress-fib-pending`, the guard routes of
+IPsec. The sweep of a graceful restart leaves a prefix alone from the moment its route is
+ordered. On VPP the same queue waits for VPP to give a route up before the kernel does.

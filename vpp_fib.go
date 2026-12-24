@@ -124,6 +124,7 @@ type vppDP struct {
 	tables  map[uint32]bool           // IP tables created in VPP
 	dirty   map[vppKey]bool           // routes to write
 	ifDirty bool                      // interfaces to write
+	writing bool                      // a batch is on its way: VPP may have more than have says
 	names   map[int]string            // ifindex -> name cache
 	api     vppClient                 // nil: not connected
 	swIf    map[string]uint32         // mirror name -> VPP interface
@@ -296,9 +297,10 @@ func (d *vppDP) replace(table uint32, r *Route) {
 // connected records the subnet of an interface (on) or forgets it: the RIB
 // installs no kernel route for it, but VPP needs one for the subnets that are
 // not on its own ports.
-func (d *vppDP) connected(table uint32, r *Route, on bool) {
+// It returns the generation to await before the subnet is gone, 0 for none.
+func (d *vppDP) connected(table uint32, r *Route, on bool) (gen uint64) {
 	if !d.enabled.Load() {
-		return
+		return 0
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -306,45 +308,52 @@ func (d *vppDP) connected(table uint32, r *Route, on bool) {
 	old, had := d.routes[k]
 	if !on {
 		if !had || old == nil || !old.Connected {
-			return
+			return 0
 		}
 		delete(d.routes, k)
-		if d.have[k] == nil && !d.dirty[k] {
+		if d.have[k] == nil && !d.dirty[k] && !d.writing {
 			delete(d.failed, k)
-			return
+			return 0
 		}
 		d.mark(k)
-		d.waitLocked(d.gen)
-		return
+		return d.gen
 	}
 	n := d.name(r.Ifindex)
 	w := &vppRouteWant{Connected: true, Paths: []vppPathWant{{Port: n, Kernel: n == ""}}}
 	if had && old.same(w) {
-		return
+		return 0
 	}
 	d.routes[k] = w
 	d.mark(k)
+	return 0
 }
 
-// remove forgets a route and waits until VPP no longer has it, so the kernel
-// removes it after VPP.
-func (d *vppDP) remove(table uint32, p netip.Prefix) {
+// remove forgets a route. The kernel must keep it until VPP no longer has it, which await
+// tells.
+func (d *vppDP) remove(table uint32, p netip.Prefix) (gen uint64) {
 	if !d.enabled.Load() {
-		return
+		return 0
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	k := vppKey{table, p.Masked()}
 	if _, ok := d.routes[k]; !ok {
-		return
+		return 0
 	}
 	delete(d.routes, k)
-	if d.have[k] == nil && !d.dirty[k] {
+	if d.have[k] == nil && !d.dirty[k] && !d.writing {
 		delete(d.failed, k)
-		return
+		return 0
 	}
 	d.mark(k)
-	d.waitLocked(d.gen)
+	return d.gen
+}
+
+// await waits until generation g is in VPP, or VPP is gone.
+func (d *vppDP) await(g uint64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.waitLocked(g)
 }
 
 // mark queues a route. Caller holds mu.
@@ -537,12 +546,14 @@ func (d *vppDP) flush() bool {
 		ops, after = d.routeOps(k, ops, after)
 	}
 	more := len(d.dirty) > 0 || d.ifDirty || tunMore
+	d.writing = true
 	d.mu.Unlock()
 
 	errs := api.Batch(ops)
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.writing = false
 	for i, err := range errs {
 		after[i](err)
 	}
@@ -1303,15 +1314,46 @@ func (f *vppTeeFIB) Replace(r *Route) error {
 	return nil
 }
 
+// Delete takes the route out of VPP and then out of the kernel. VPP may have a full table to
+// write first: the RIB does not wait for that either.
 func (f *vppTeeFIB) Delete(r *Route) error {
-	f.dp.remove(f.table, r.Prefix)
+	gen := f.dp.remove(f.table, r.Prefix)
+	if l, ok := f.inner.(*lateFIB); ok {
+		return l.deleteAfter(r, func() { f.dp.await(gen) })
+	}
+	f.dp.await(gen)
 	return f.inner.Delete(r)
 }
 
 // connected passes an interface subnet to VPP (the kernel has it already).
-func (f *vppTeeFIB) fibState(r *Route) fibState { return f.dp.state(f.table, r.Prefix) }
+func (f *vppTeeFIB) fibState(r *Route) fibState {
+	if a, ok := f.inner.(asyncFIB); ok && a.fibState(r) == fibPending { // fib_late.go
+		return fibPending
+	}
+	return f.dp.state(f.table, r.Prefix)
+}
+
+func (f *vppTeeFIB) onEnded(fn func(netip.Prefix, func() bool, error)) {
+	if l, ok := f.inner.(lateTeller); ok {
+		l.onEnded(fn)
+	}
+}
+
+func (f *vppTeeFIB) unwritten(p netip.Prefix) bool { // fib_late.go
+	l, ok := f.inner.(interface{ unwritten(netip.Prefix) bool })
+	return ok && l.unwritten(p)
+}
+
+func (f *vppTeeFIB) flush() {
+	if l, ok := f.inner.(interface{ flush() }); ok {
+		l.flush()
+	}
+}
 
 func (f *vppTeeFIB) onWritten(fn func([]netip.Prefix)) {
+	if a, ok := f.inner.(asyncFIB); ok {
+		a.onWritten(fn)
+	}
 	f.dp.mu.Lock()
 	defer f.dp.mu.Unlock()
 	if fn == nil {
@@ -1325,7 +1367,14 @@ func (f *vppTeeFIB) onWritten(fn func([]netip.Prefix)) {
 }
 
 func (f *vppTeeFIB) connected(r *Route, on bool) {
-	f.dp.connected(f.table, r, on)
+	gen := f.dp.connected(f.table, r, on)
+	if l, ok := f.inner.(*lateFIB); ok {
+		if gen != 0 { // one more order, for flush
+			_ = l.w.do(r.Prefix, false, func() error { f.dp.await(gen); return nil })
+		}
+		return
+	}
+	f.dp.await(gen)
 }
 
 // kernelTable lets the kernel monitor (fibwatch.go) see through the tee.

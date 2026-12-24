@@ -533,6 +533,23 @@ func (f *vrfFIB) onWritten(fn func([]netip.Prefix)) {
 	}
 }
 
+func (f *vrfFIB) onEnded(fn func(netip.Prefix, func() bool, error)) { // fib_late.go
+	if l, ok := f.inner.(lateTeller); ok {
+		l.onEnded(fn)
+	}
+}
+
+func (f *vrfFIB) unwritten(p netip.Prefix) bool {
+	l, ok := f.inner.(interface{ unwritten(netip.Prefix) bool })
+	return ok && l.unwritten(p)
+}
+
+func (f *vrfFIB) flush() {
+	if l, ok := f.inner.(interface{ flush() }); ok {
+		l.flush()
+	}
+}
+
 // Close closes the table's own socket.
 func (f *vrfFIB) Close() error {
 	if c, ok := f.inner.(io.Closer); ok {
