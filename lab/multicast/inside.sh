@@ -566,7 +566,9 @@ s_proxy() {
 
 # shellcheck source=/dev/null
 . /v6.sh
-[ $# -gt 0 ] || set -- rp bsr hash autorp anycast msdp assert vrf groups proxy rp6 bsr6 embedded6 vrf6
+# shellcheck source=/dev/null
+. /bidir.sh
+[ $# -gt 0 ] || set -- rp bsr hash autorp anycast msdp assert vrf groups proxy rp6 bsr6 embedded6 vrf6 bidir bidir6
 for x in "$@"; do "s_$x"; done
 echo "passed: $pass  failed: $fail"
 [ $fail = 0 ]

@@ -80,7 +80,7 @@ unchanged. The change that finishes a feature updates its row here.
 | Dense mode with state refresh | `ip pim dense-mode` | no: obsolete |
 | MSDP: mesh groups, filters, limits, passwords, in VRFs | `ip msdp peer`, `mesh-group`, `sa-filter` | testing |
 | IGMP and MLD proxy | `ip igmp proxy-service`, `mroute-proxy`, `ipv6 mld host-proxy` | testing |
-| Bidirectional PIM | `ip pim bidir-enable` | wave 2 |
+| Bidirectional PIM, IPv4 and IPv6 | `ip pim bidir-enable`, `rp-address ... bidir` | testing |
 | Multicast VPN (MVPN), EVPN multicast | `mdt`, `address-family ipv4 mvpn` | wave 3 |
 
 ## Gateway redundancy

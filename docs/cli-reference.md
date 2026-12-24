@@ -162,6 +162,8 @@ from the `linux` shell:
 | `show ip pim neighbor WORD` | Neighbors on one interface |
 | `show ip pim interface` | PIM interfaces: neighbors, hello interval, DR, message counters, and configured interfaces that do not run, with the reason |
 | `show ip pim interface WORD` | One interface |
+| `show ip pim interface df` | Bidirectional PIM: the designated forwarder per interface and RP (`*`: this router), its metric, and the state of the election (Win, Lose, Offer, Backoff; `RP link`: none there) |
+| `show ip pim interface df A.B.C.D` | The same for one RP |
 | `show ip pim rp` | The RP of each active group |
 | `show ip pim rp mapping` | Every group range with its RPs: static, bootstrap and Auto-RP, with source, priority and expiry |
 | `show ip pim rp-hash A.B.C.D` | The RP this router uses for a group, and where it comes from |
@@ -185,6 +187,8 @@ from the `linux` shell:
 | `show ipv6 pim neighbor WORD` | Neighbors on one interface |
 | `show ipv6 pim interface` | IPv6 PIM interfaces, and those that do not run, with the reason |
 | `show ipv6 pim interface WORD` | One interface |
+| `show ipv6 pim interface df` | Designated forwarders of bidirectional PIM, as for IPv4 |
+| `show ipv6 pim interface df X:X::X` | The same for one RP |
 | `show ipv6 pim group-map` | Group ranges with their RPs: static, bootstrap, embedded |
 | `show ipv6 pim group-map X:X::X` | The RP used for one group |
 | `show ipv6 pim bsr election` | The bootstrap router and this router's candidate roles |

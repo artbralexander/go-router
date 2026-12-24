@@ -567,13 +567,16 @@ bash lab/firewall/vm.sh                                            # in your pri
 
 ## IGP-in-VRF lab
 
-`bash lab/multicast/verify.sh [rp|bsr|hash|autorp|anycast|msdp|assert|vrf|groups|proxy|rp6|bsr6|embedded6|vrf6]` (about 30 minutes for all,
+`bash lab/multicast/verify.sh [rp|bsr|hash|autorp|anycast|msdp|assert|vrf|groups|proxy|rp6|bsr6|embedded6|vrf6|bidir|bidir6]` (about 35 minutes for all,
 the BSR scenario waits for real timeouts) runs multicast routing with numbered streams against
 FRR's pimd, each router, host and link a namespace in one container: a static RP on either
 implementation, SSM, a bootstrap router that dies, Auto-RP, anycast RP, asserts with exactly
 one copy on the shared LAN, a VRF with the same addresses and groups as the default table, static
 and joined groups with limits and filters, and the same for IPv6 against `pim6d` (names ending in
-`6`). When packets are missing or repeated, the check says which ones and which router sent them.
+`6`). `bidir` and `bidir6` run bidirectional PIM: streams in both directions, the first packets, a
+forwarder that loses its way and one that dies, a sparse group beside it, and for IPv6 mixed
+networks with `pimbd`, which is built from a fixed version (skipped without internet).
+When packets are missing or repeated, the check says which ones and which router sent them.
 
 `bash lab/igpvrf/verify.sh` (about 3 minutes, in your private Docker daemon after the lab
 image is built) runs go-router between two FRR routers: `core` in the default table and
@@ -1455,6 +1458,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A host's join is ignored | `show ip igmp interface` (or `show ipv6 mld interface`): the refusals count joins stopped by `ip igmp limit` or `ip igmp access-group`. The limit also counts groups of hosts that left without saying so, until they time out (about 260 s). |
 | A source's stream never reaches receivers behind the RP, its Registers are stopped | `ip pim accept-register` on the RP refuses it. |
 | IPv6 groups of ff70::/12 have an RP nobody configured | That is the RP in the group's address: `show ipv6 pim group-map GROUP` says `embedded`. `no ipv6 pim rp embedded` ignores it. If the RP is this router, it also needs `ipv6 pim rp-address` with that address. |
+| A bidirectional group is not forwarded, or only in one direction | `show ip pim rp-hash GROUP` must say `bidirectional` with the same RP on every router (`ip pim bidir-enable` missing: the RP is ignored). `show ip pim interface df` must show one forwarder per link, the same on all its routers; `none` means that nobody there has a unicast route to the RP address over another PIM interface. The RP's own network needs PIM on the interface of the router next to it. |
+| Log: `neighbor without bidirectional PIM` | That neighbor's Hellos lack the capability: enable bidirectional PIM there too, or take the link out of the domain. |
 | `show ip pim interface` says an interface is `not running` | The reason is behind it: no address, link down, or not in this VRF. It starts by itself when that is solved. |
 | Some groups of a range work and others do not, with several candidate RPs | The routers hash differently (`show ip pim rp-hash GROUP` here, `show ip pim rp-info` on FRR): FRR hashes the range, not the group. Give the candidates different priorities or use hash length 0. |
 | Routers have different RPs for a group | A static RP hides a learned one: compare `show ip pim rp mapping`. With a BSR, all must show the same one in `show ip pim bsr-router`: `ip pim bsr-border` or a missing RPF route to its address stops the messages. With Auto-RP, a router between without `ip pim autorp listener` does not pass 224.0.1.39 and 224.0.1.40 on. |
