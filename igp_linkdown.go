@@ -23,7 +23,9 @@ package main
 // own tick when that comes first.
 
 import (
+	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"slices"
@@ -49,10 +51,21 @@ type igpLinks struct {
 	lost   map[uint32]time.Time // attached interfaces lost, by their link data in the router LSA
 }
 
+var errNoLink = errors.New("has no link")
+
+// missLevel is the log level for a missing interface: a link that is down is no fault of the
+// configuration, and the link monitor reports it as well.
+func missLevel(err error) slog.Level {
+	if errors.Is(err, errNoLink) {
+		return slog.LevelInfo
+	}
+	return slog.LevelWarn
+}
+
 // check turns a found interface without link into a missing one.
 func (l *igpLinks) check(i *ifaceInfo, err error) (*ifaceInfo, error) {
 	if err == nil && i.Index > 0 && (i.Index == l.failed || l.up != nil && !l.up(i.Index)) {
-		return nil, fmt.Errorf("%s has no link", i.Name)
+		return nil, fmt.Errorf("%s %w", i.Name, errNoLink)
 	}
 	return i, err
 }

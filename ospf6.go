@@ -311,7 +311,7 @@ func (o *OSPF6) watchIfaces() {
 			}
 			continue
 		}
-		o.log.Warn("interface changed or gone", "if", i.ifc.Name, "err", err)
+		o.log.Log(context.Background(), missLevel(err), "interface changed or gone", "if", i.ifc.Name, "err", err)
 		o.detach(i)
 		o.pending = append(o.pending, i.cfg)
 	}
@@ -337,7 +337,7 @@ func (o *OSPF6) Run(ctx context.Context) error {
 	for _, ic := range o.cfg.Interfaces {
 		i, err := o.initIface(ctx, ic)
 		if err != nil {
-			o.log.Warn("interface not ready, will retry", "if", ic.Name, "err", err)
+			o.log.Log(context.Background(), missLevel(err), "interface not ready, will retry", "if", ic.Name, "err", err)
 			o.pending = append(o.pending, ic)
 			continue
 		}

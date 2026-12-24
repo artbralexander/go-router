@@ -439,7 +439,7 @@ func (s *ISIS) watchIfaces() {
 			}
 			continue
 		}
-		s.log.Warn("interface changed or gone", "if", c.ifc.Name, "err", err)
+		s.log.Log(context.Background(), missLevel(err), "interface changed or gone", "if", c.ifc.Name, "err", err)
 		c.stopped.Store(true)
 		if c.conn != nil {
 			c.conn.Close()
@@ -470,7 +470,7 @@ func (s *ISIS) Run(ctx context.Context) error {
 	s.pending = nil // a change before this has queued every interface, and they open below
 	for i, ic := range s.cfg.Interfaces {
 		if _, err := s.openCircuit(ctx, ic, byte(i+1)); err != nil {
-			s.log.Warn("interface not ready, will retry", "if", ifLabel(ic.Name, ic.Address), "err", err)
+			s.log.Log(context.Background(), missLevel(err), "interface not ready, will retry", "if", ifLabel(ic.Name, ic.Address), "err", err)
 			s.pending = append(s.pending, pendingCircuit{ic, byte(i + 1)})
 		}
 	}
