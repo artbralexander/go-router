@@ -128,6 +128,10 @@ func macsecPass(fds []int) *bpfAsm {
 	a.jK(bpfJNE, r2, msMark, "pass")
 	a.ldx(bpfW, r2, r1, skbProtocol)
 	a.jK(bpfJNE, r2, int32(htons16(msEtherType)), "pass")
+	// a veth in the same namespace keeps the mark: the other end would take the frame for
+	// one that it decrypted itself
+	a.movK(r2, 0)
+	a.stx(bpfW, r1, skbMark, r2)
 	msVerdict(a, "wire", tcActOK) // no other classifier: they have seen it unencrypted
 	msVerdict(a, "pass", tcActUnspec)
 	return a

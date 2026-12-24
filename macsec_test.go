@@ -249,7 +249,7 @@ func (n *msNode) hook(port string, egress bool, fr msFrame) {
 	case egress:
 		n.wire = append(n.wire, fr)
 		if n.peer != nil && !n.w.cut {
-			n.peer.hook(port, false, msFrame{b: fr.b, vlan: fr.vlan})
+			n.peer.hook(port, false, msFrame{b: fr.b, vlan: fr.vlan, mark: fr.mark}) // as a veth does
 		}
 	case kind == "ms" || kind == "mo":
 		t.Fatalf("a frame ends at %s: the router's own stack would see it", port)
