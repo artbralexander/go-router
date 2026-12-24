@@ -298,6 +298,8 @@ IRB, suppression and all-active multihoming are done over VXLAN ([evpn.md](evpn.
 |---|---|---|
 | EVPN over MPLS (RFC 7432): MAC, multicast and Ethernet A-D routes with labels, on the data plane of [VPLS](l2vpn.md) over LDP or BGP labels, split horizon with the ESI label, IRB and type 5 routes over MPLS; against FRR where it can, else between our own routers | XL | - |
 | VPWS: point-to-point services with EVPN (RFC 8214) | M | EVPN over MPLS |
+| VPLS and EVPN interworking. In one MPLS network (RFC 8560): a PE speaks both for the same service, uses EVPN toward the PEs that have it and pseudowires toward the others, so that a VPLS moves to EVPN one PE at a time. Between networks: a gateway joins a VPLS to an EVPN over VXLAN. No loops or duplicate frames between the two, and a MAC address may move from one side to the other. All-active multihoming does not work across the VPLS side: RFC 8560 allows single-active there. IOS commands to be looked up; against FRR for the VPLS side | L | EVPN over MPLS |
+| Ethernet over MPLS forwarded in VPP: EVPN over MPLS, VPWS, and the pseudowires and VPLS that exist. VPP has the parts (MPLS tunnels for Ethernet, labels that end in a bridge domain, split horizon groups); without this the ports run in kernel mode. What VPP cannot do, such as the split horizon of Ethernet segments, stays in the kernel with its reason in `show dataplane` | L | EVPN over MPLS, VPWS |
 | IPv6 underlay: VTEPs with IPv6 addresses, on the kernel and VPP, with multihoming | L | - |
 | Faster convergence with multihoming: all host routes of a segment move at once when its Ethernet A-D route goes | M | - |
 | Single-active segments of our own, preference-based election everywhere (RFC 8584, RFC 9785) | M | - |
