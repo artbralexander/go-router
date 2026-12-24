@@ -438,7 +438,17 @@ func lispRxProgram(fds []int, l3 int32) *bpfAsm {
 	a.ldx(bpfB, r1, rFP, udp+8)
 	a.movX(r2, r1)
 	a.andK(r2, 4)
-	a.jK(bpfJNE, r2, 0, "pass") // LISP-GPE (RFC 9305): the device understands it
+	a.jK(bpfJEQ, r2, 0, "plain")
+	// LISP-GPE (RFC 9305): only IP, no OAM. The header is written anew as well, because the
+	// device wants the I bit, which VPP leaves out for instance 0.
+	a.ldx(bpfB, r2, rFP, udp+11)
+	a.jK(bpfJEQ, r2, 1, "gpe")
+	a.jK(bpfJNE, r2, 2, "bad")
+	a.label("gpe")
+	a.movX(r2, r1)
+	a.andK(r2, 1)
+	a.jK(bpfJNE, r2, 0, "bad")
+	a.label("plain")
 	a.movX(r2, r1)
 	a.andK(r2, 3)
 	a.jK(bpfJNE, r2, 0, "encrypted")

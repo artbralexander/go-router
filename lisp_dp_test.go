@@ -420,6 +420,20 @@ func TestLISPDataPlane(t *testing.T) {
 			t.Errorf("%s: %s, want %s", x.name, got, x.want)
 		}
 	}
+	// LISP-GPE says what is inside; VPP sends it without the I bit
+	for _, x := range []struct {
+		flags, proto byte
+		iid          uint32
+		inner        []byte
+		want         string
+	}{{0x04, 1, 0, first, "lisp0"}, {0x0c, 1, 0, first, "lisp0"}, {0x04, 2, 0, six, "lisp0"}, {0x0c, 1, 7, first, "unknown-instance"},
+		{0x04, 3, 0, first, "bad-packet"}, {0x04, 0, 0, first, "bad-packet"}, {0x05, 1, 0, first, "bad-packet"}, {0x04, 1, 0, make([]byte, 40), "bad-packet"}} {
+		f := lispOnWire("192.0.2.1", "192.0.2.2", x.flags, x.iid, false, x.inner)
+		f[43], f[44], f[45] = 0, 0, x.proto
+		if got, p := wb.in(f); got != x.want || got == "lisp0" && string(p) != string(x.inner) {
+			t.Errorf("GPE flags %#x, protocol %d: %s, want %s", x.flags, x.proto, got, x.want)
+		}
+	}
 	// other traffic is not touched
 	f := lispOnWire("192.0.2.1", "192.0.2.2", 0, 0, false, first)
 	f[37] = 53
@@ -439,7 +453,7 @@ func TestLISPDataPlane(t *testing.T) {
 	if c := vals[lispEID{0, pfx("10.2.0.0/16")}]; c != [2]uint64{2, 56} || st.Interfaces[0].OutPackets != 3 {
 		t.Errorf("counters %v, %+v", c, st.Interfaces)
 	}
-	if st, _ := wb.dp.status(); st.Interfaces[0].InPackets != 6 || st.Dropped["not-our-eid"] != 2 {
+	if st, _ := wb.dp.status(); st.Interfaces[0].InPackets != 9 || st.Dropped["not-our-eid"] != 2 {
 		t.Errorf("counters %+v", st)
 	}
 	b.mu.Lock()
