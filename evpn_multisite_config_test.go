@@ -15,9 +15,6 @@ import (
 const msConfigText = `hostname gw1
 l2vpn router-id 10.0.0.1
 !
-interface eth1
- no switchport
-!
 router bgp 65000
  bgp router-id 10.0.0.1
  neighbor 10.0.0.9 remote-as 65000
