@@ -146,6 +146,9 @@ came from a PE goes to another one, on whichever way it came. When all PEs have 
 - A host that moves from an EVPN PE to a VPLS PE is found again when it sends a frame that is
   flooded, or when its old route is withdrawn (the MAC address ages out there, 300 seconds by
   default).
+- A host that moves from an EVPN PE to a VPLS PE and back, before its PE has noticed, sends no new
+  route. A third PE that heard it over a pseudowire meanwhile goes on using the pseudowire, until the host sends a
+  flooded frame or the entry ages out there: up to 300 seconds without traffic from that PE.
 
 ## Check it
 
