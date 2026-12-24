@@ -61,6 +61,7 @@ type eDest struct {
 	prefix netip.Prefix
 	paths  map[ePeer]*ePath
 	succ   ePeer  // the successor, when dist is finite
+	gone   bool   // the adjacency with it ended; set until there is a successor again
 	fd     uint64 // feasible distance
 	dist   uint64 // the distance neighbors are told
 	rep    ePath  // what they are told: the successor's path at that time
@@ -165,7 +166,7 @@ func (d *dual) event(kind int, from ePeer, p netip.Prefix, h *ePath) {
 	d.dirty[p] = true
 	if e.active {
 		switch {
-		case kind == dualQuery && from == e.succ:
+		case kind == dualQuery && from == e.succ && !e.gone:
 			// it lost its way too: it gets its answer when this router has one
 			e.owed[from] = true
 			e.origin = "Successor Origin"
@@ -193,7 +194,7 @@ func (d *dual) passive(e *eDest, query bool, from ePeer) {
 		e.take(by, dist)
 	case dist >= eigrpInfDist && e.dist >= eigrpInfDist:
 		// not reachable before and not now
-	case query && from == e.succ:
+	case query && from == e.succ && !e.gone:
 		d.start(e, map[ePeer]bool{from: true}, "Successor Origin")
 		return
 	default:
@@ -207,7 +208,7 @@ func (d *dual) passive(e *eDest, query bool, from ePeer) {
 
 // take makes a feasible neighbor the successor.
 func (e *eDest) take(by ePeer, dist uint64) {
-	e.succ, e.dist, e.rep = by, dist, *e.paths[by]
+	e.succ, e.gone, e.dist, e.rep = by, false, dist, *e.paths[by]
 	e.fd = min(e.fd, dist)
 }
 
@@ -274,6 +275,7 @@ func (d *dual) peerDown(k ePeer) {
 	d.queries, d.replies = slices.DeleteFunc(d.queries, keep), slices.DeleteFunc(d.replies, keep)
 	for p, e := range d.dests {
 		if e.active {
+			e.forsake(k)
 			delete(e.owed, k)
 			_, asked := e.waiting[k]
 			delete(e.waiting, k)
@@ -290,7 +292,15 @@ func (d *dual) peerDown(k ePeer) {
 		if e.paths[k] != nil {
 			d.event(dualUpdate, k, p, nil)
 		}
+		e.forsake(k)
 	}
+}
+
+// forsake: a neighbor that is gone is no successor any more. If it comes back and asks while
+// the route is active, it must get its answer at once: it leads nowhere from here, and may
+// itself be among those that this router waits for.
+func (e *eDest) forsake(k ePeer) {
+	e.gone = e.gone || e.succ == k
 }
 
 // feasible lists the neighbors that may carry traffic to a passive destination, the
@@ -301,7 +311,7 @@ func (e *eDest) feasible(variance, paths int) []ePeer {
 		return nil
 	}
 	out := []ePeer{e.succ}
-	if e.paths[e.succ] == nil {
+	if e.paths[e.succ] == nil || e.gone {
 		return nil // lost during the computation
 	}
 	if e.active {

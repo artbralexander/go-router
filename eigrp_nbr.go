@@ -499,6 +499,15 @@ func (r *EIGRP) reliable(n *eNbr, p *ePacket) {
 			r.nbrDown(n, "peer restarted", false)
 			r.gotHello(i, from, nil, &ePacket{HasParam: true, K: r.m.K, Hold: uint16(old.hold / time.Second), Version: old.version, IsStub: old.isStub, Stub: old.stub})
 			n = r.nbrs[ePeer{i.Name, from}]
+			// Another INIT only when it has to begin again too. Two routers that answer
+			// every INIT with an INIT never stop.
+			switch {
+			case !old.up: // this router's is on its way, and nothing was told since
+				n.initSeq, n.q = old.initSeq, old.q
+			case p.Ack != 0 && int32(p.Ack-old.initSeq) >= 0: // it answers this router's
+				n.initSeq, n.q = old.initSeq, nil
+				defer r.nbrUp(n)
+			}
 		}
 		n.gotInit = true
 	}

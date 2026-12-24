@@ -393,3 +393,30 @@ func TestDUALStateMachine(t *testing.T) {
 		t.Errorf("unknown destination: %v", r)
 	}
 }
+
+// TestDUALSuccessorReturns: the successor's adjacency is lost, the route goes active, and
+// the neighbor comes back and asks before the others have replied. It gets its answer at once;
+// to let it wait closed a ring of routers that all waited for each other.
+func TestDUALSuccessorReturns(t *testing.T) {
+	p, k, x := pfx("10.9.0.0/16"), ePeer{"eth0", ip("10.0.0.2")}, ePeer{"eth1", ip("10.1.0.2")}
+	up := []ePeer{k, x}
+	d := newDual(func() []ePeer { return up }, time.Now)
+	d.event(dualUpdate, k, p, &ePath{rd: 10, dist: 20})
+	if e := d.dests[p]; e.active || e.succ != k {
+		t.Fatalf("%+v", e)
+	}
+	up = []ePeer{x}
+	d.peerDown(k)
+	if e := d.dests[p]; !e.active || e.waiting[x] == nil {
+		t.Fatalf("not active: %+v", e)
+	}
+	up = []ePeer{k, x}
+	d.event(dualQuery, k, p, nil)
+	if want := []eQuery{{k, p}}; !slices.Equal(d.replies, want) || len(d.dests[p].owed) > 0 {
+		t.Errorf("replies %v, owed %v", d.replies, d.dests[p].owed)
+	}
+	d.event(dualReply, x, p, nil)
+	if e := d.dests[p]; e != nil && e.active {
+		t.Errorf("still active: %+v", e)
+	}
+}

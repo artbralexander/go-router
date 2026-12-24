@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -110,6 +111,28 @@ type eigrpNet struct {
 	queue []func()
 	loss  float64
 	after func() // called after every packet
+	sent  []eigrpSent
+}
+
+// eigrpSent is a packet other than a plain hello, for the report of a failure.
+type eigrpSent struct {
+	at       time.Time
+	from, to *eigrpNode
+	i        string
+	lost     bool
+	b        []byte
+}
+
+// between lists the last packets that two routers exchanged.
+func (w *eigrpNet) between(a, b *eigrpNode, last int) (out []string) {
+	for _, s := range w.sent {
+		if s.from == a && s.to == b || s.from == b && s.to == a {
+			h := s.b
+			out = append(out, fmt.Sprintf("    %s %s>%s %s op %d flags %x seq %d ack %d lost %v %x", s.at.Format("04:05.0"), s.from.name, s.to.name, s.i,
+				h[1], h[7], binary.BigEndian.Uint32(h[8:]), binary.BigEndian.Uint32(h[12:]), s.lost, h[20:min(len(h), 90)]))
+		}
+	}
+	return out[max(0, len(out)-last):]
 }
 
 type eigrpNode struct {
@@ -212,7 +235,11 @@ func (c *eigrpFakeConn) Send(src, dst netip.Addr, b []byte) error {
 		}
 		c.net.queue = append(c.net.queue, func() {
 			i := e.n.EIGRP.ifs[d.Name]
-			if !c.link.up || i == nil || c.net.rng.Float64() < c.net.loss || c.link.drop != nil && c.link.drop(c.n, b) {
+			lost := !c.link.up || i == nil || c.net.rng.Float64() < c.net.loss || c.link.drop != nil && c.link.drop(c.n, b)
+			if len(b) >= 20 && (b[1] != eigrpHello || binary.BigEndian.Uint32(b[12:]) != 0) {
+				c.net.sent = append(c.net.sent, eigrpSent{c.net.now, c.n, e.n, d.Name, lost, b})
+			}
+			if lost {
 				return
 			}
 			e.n.receive(eRx{i: i, from: src, data: b})
@@ -449,6 +476,34 @@ func TestEIGRPNoInitBack(t *testing.T) {
 	if early || !taken || kept || !n.gotInit {
 		t.Errorf("taken before the INIT %v, after it %v, kept after the neighbor's %v, INIT seen %v", early, taken, kept, n.gotInit)
 	}
+}
+
+// TestEIGRPInitWar: both routers begin again at the same time, and both have seen an INIT of
+// the other already. They must not answer INIT with INIT for ever.
+func TestEIGRPInitWar(t *testing.T) {
+	w := newEIGRPNet(t, 1)
+	eigrpChain(w, classicRun(), classicRun())
+	w.start()
+	w.run(20 * time.Second)
+	for _, x := range w.nodes {
+		x.EIGRP.mu.Lock()
+		n := x.sortedNbrs()[0]
+		x.nbrDown(n, "test", false)
+		x.gotHello(n.i, n.Addr, nil, &ePacket{HasParam: true, K: x.m.K, Hold: 15, Version: n.version})
+		x.nbrs[n.ePeer].gotInit = true
+		x.EIGRP.mu.Unlock()
+	}
+	from := len(w.sent)
+	for _, x := range w.nodes {
+		x.flush()
+	}
+	w.deliver()
+	w.run(2 * time.Second)
+	if k := len(w.sent) - from; k > 30 {
+		t.Errorf("%d packets", k)
+	}
+	w.nodes[0].want(t, "10.255.0.1/32", "eigrp 90/130816 10.1.0.2")
+	w.nodes[1].want(t, "10.255.0.0/32", "eigrp 90/130816 10.1.0.1")
 }
 
 // TestEIGRPLostInit: a's INIT never arrived when a begins again on its own. b, which had
@@ -699,7 +754,13 @@ func eigrpRandomNetwork(t *testing.T, seed int64) {
 			e := nd.d.dests[lo(b)]
 			_, ok := nd.rib.selectedExact(lo(b))
 			if want := dist[a] < inf; ok != want || (e != nil && e.active) {
-				t.Errorf("seed %d: %s to r%d: route %v, want %v (%+v)", seed, nd.name, b, ok, want, e)
+				t.Errorf("seed %d: %s to r%d: route %v, want %v\n%s", seed, nd.name, b, ok, want, nd.explain(lo(b), w.now))
+				if e != nil {
+					for k, q := range e.waiting {
+						x := w.nodes[owner[k.Addr.WithZone("")]]
+						t.Logf("waits since %s for %s\n%s\n%s", q.since.Format("04:05.0"), x.name, x.explain(lo(b), w.now), strings.Join(w.between(nd, x, 60), "\n"))
+					}
+				}
 				continue
 			} else if !want {
 				continue
