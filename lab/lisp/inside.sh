@@ -1,0 +1,360 @@
+#!/bin/bash
+# LISP sites on one underlay (192.0.2.0/24 and 2001:db8:f::/64), each in a namespace:
+#
+#   a  bgprouter   .1  EIDs 10.1.0.0/16 2001:db8:a::/48
+#   b  bgprouter   .2  EIDs 10.2.0.0/16 2001:db8:b::/48
+#   o  OOR         .3  EIDs 10.3.0.0/16 2001:db8:c::/48
+#   l  lispers.net .4  EIDs 10.4.0.0/16 2001:db8:d::/48
+#   m  the map server and resolver at .100: bgprouter, OOR or lispers.net, one at a time
+set -u
+pass=0
+failed=0
+ok() { echo "  PASS  $1"; pass=$((pass + 1)); }
+bad() { echo "  FAIL  $1"; failed=$((failed + 1)); [ -z "${2:-}" ] || sed 's/^/        | /' <<<"$2" | tail -n 12; }
+section() { echo "== $1 =="; }
+check() { n=$1; shift; if x=$("$@" 2>&1); then ok "$n"; else bad "$n" "$x"; fi; }
+wait_for() {
+  t=$((SECONDS + $1)); n=$2; shift 2
+  while :; do
+    x=$("$@" 2>&1) && { ok "$n"; return; }
+    [ $SECONDS -lt $t ] || { bad "$n" "$x"; return; }
+    sleep 1
+  done
+}
+h() { local n=$1; shift; ip netns exec "$n" "$@"; }
+# c NS LINE...: exec commands on the bgprouter of NS
+c() { local n=$1 l a=(); shift; for l in "$@"; do a+=(-c "$l"); done; BGPROUTER_API=/run/$n/api.sock bgprouter cli "${a[@]}"; }
+conf() { local n=$1; shift; c "$n" "configure terminal" "$@" end; }
+# has NS COMMAND PATTERN...: the output has every pattern
+has() { local o p; o=$(c "$1" "$2"); shift 2; for p; do grep -Eq -- "$p" <<<"$o" || { echo "no \"$p\" in:"; echo "$o"; return 1; }; done; }
+run() { [ ${#want[@]} = 0 ] || [[ " ${want[*]} " = *" $1 "* ]]; }
+want=("$@")
+
+ip link add u type bridge mcast_snooping 0 && ip link set u up && ip addr add 192.0.2.254/24 dev u && ip -6 addr add 2001:db8:f::fe/64 dev u nodad
+site() { # NS HOST EID4 EID6
+  ip netns add "$1"; ip link add "u$1" type veth peer name eth0 netns "$1"; ip link set "u$1" master u up
+  h "$1" sh -c "ip link set lo up; ip link set eth0 up; ip addr add 192.0.2.$2/24 dev eth0; ip -6 addr add 2001:db8:f::$2/64 dev eth0 nodad
+    ip route add default via 192.0.2.254; ip -6 route add default via 2001:db8:f::fe
+    sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0"
+  [ -z "${3:-}" ] || h "$1" sh -c "ip link add host type dummy; ip link set host up; ip addr add $3 dev host; ip -6 addr add $4 dev host nodad"
+}
+site a 1; site b 2; site o 3 10.3.0.1/16 2001:db8:c::1/48; site l 4 10.4.0.1/16 2001:db8:d::1/48; site m 100
+
+router() { # NS ID; the configuration on stdin
+  mkdir -p "/run/$1/var"
+  { printf 'hostname %s\nrouter-id 10.255.0.%s\napi socket /run/%s/api.sock\nip routing\nipv6 unicast-routing\n!\n' "$1" "$2" "$1"; cat; } >"/run/$1/startup.conf"
+  h "$1" unshare -m sh -c "mkdir -p /var/lib/bgprouter; mount --bind /run/$1/var /var/lib/bgprouter; exec bgprouter -debug -config /run/$1/startup.conf" >"/run/$1/log" 2>&1 &
+}
+xtr() { # EID4 EID6 HASH LOCATOR-LINES
+  cat <<X
+interface Loopback0
+ ip address ${1%.0.0/16}.0.1 255.255.255.255
+ ipv6 address ${2%/48}1/128
+!
+router lisp
+ locator-set L
+$4
+ exit-locator-set
+ service ipv4
+  itr map-resolver 192.0.2.100
+  itr
+  etr map-server 192.0.2.100 key labkey hash-function $3
+  etr
+ exit-service-ipv4
+ service ipv6
+  itr map-resolver 192.0.2.100
+  itr
+  etr map-server 192.0.2.100 key labkey hash-function $3
+  etr
+ exit-service-ipv6
+ instance-id 0
+  service ipv4
+   eid-table default
+   database-mapping $1 locator-set L
+  exit-service-ipv4
+  service ipv6
+   eid-table default
+   database-mapping $2 locator-set L
+  exit-service-ipv6
+ exit-instance-id
+exit-router-lisp
+X
+}
+oor() { # NS; the configuration on stdin
+  mkdir -p "/run/$1"; cat >"/run/$1/oor.conf"
+  # -D would send it to the background
+  h "$1" unshare -m sh -c "mkdir -p /run/oor; exec oor -d 3 -f /run/$1/oor.conf" >"/run/$1/log" 2>&1 &
+}
+lispers() { # NS; lisp.config on stdin
+  rm -rf "/run/$1"; cp -r /lispers "/run/$1"; mkdir "/run/$1/logs"
+  { echo "#"; cat; } >"/run/$1/lisp.config"
+  h "$1" unshare -pf --mount-proc sh -c "cd /run/$1; export LISP_ADDR_SELECT=eth0 LISP_PCAP_THREADS=1 LISP_WORKER_THREADS=0 LISP_ECDH_25519=1 LISP_USE_CHACHA=1 LISP_USE_POLY=1 LISP_GEO_ZOOM_LEVEL=10; exec python3 -O ./lisp-core.pyc 8080" >"/run/$1/log" 2>&1 &
+}
+lispersxtr() { # HASH PROXY-REPLY
+  cat <<X
+lisp enable {
+    itr = yes
+    etr = yes
+    rtr = no
+    map-server = no
+    map-resolver = no
+    ddt-node = no
+}
+lisp debug {
+    itr = yes
+    etr = yes
+}
+lisp xtr-parameters {
+    rloc-probing = no
+    data-plane-security = no
+    nat-traversal = no
+}
+lisp map-resolver {
+    address = 192.0.2.100
+}
+lisp map-server {
+    address = 192.0.2.100
+    authentication-type = $1
+    authentication-key = labkey
+    proxy-reply = $2
+}
+lisp database-mapping {
+    prefix {
+        eid-prefix = 10.4.0.0/16
+    }
+    prefix {
+        eid-prefix = 2001:db8:d::/48
+    }
+    rloc {
+        address = 192.0.2.4
+        priority = 1
+        weight = 100
+    }
+}
+X
+}
+oorxtr() {
+  cat <<X
+debug = 3
+map-request-retries = 2
+operating-mode = xTR
+encapsulation = LISP
+rloc-probing {
+    rloc-probe-interval = 0
+}
+map-resolver = { 192.0.2.100 }
+map-server {
+    address = 192.0.2.100
+    key-type = 1
+    key = labkey
+    proxy-reply = off
+}
+database-mapping {
+    eid-prefix = 10.3.0.0/16
+    iid = 0
+    ttl = 10
+    rloc-iface {
+        interface = eth0
+        ip_version = 4
+        priority = 1
+        weight = 100
+    }
+}
+database-mapping {
+    eid-prefix = 2001:db8:c::/48
+    iid = 0
+    ttl = 10
+    rloc-iface {
+        interface = eth0
+        ip_version = 4
+        priority = 1
+        weight = 100
+    }
+}
+X
+}
+stopm() { ip netns pids m | xargs -r kill 2>/dev/null; sleep 1; ip netns pids m | xargs -r kill -9 2>/dev/null; rm -rf /run/m; }
+# tunnelled FROM TO SECONDS CMD...: while CMD runs, the underlay carries a LISP data packet
+tunnelled() {
+  local s=$1 d=$2 t=$3 p o; shift 3
+  timeout "$t" tcpdump -c1 -lnni u "src $s and dst $d and udp dst port 4341" >/tmp/cap 2>/dev/null & p=$!
+  sleep 0.5; "$@" >/dev/null 2>&1; wait $p; o=$?
+  [ $o = 0 ] || { echo "no packet from $s to $d"; return 1; }
+}
+lig() { # NS EID RLOC FROM: the mapping of EID has the locator and came from there
+  has "$1" "lig $2" "Mapping information for EID $2 from $4 " "^  $3 .* up "
+}
+
+loc_a='  192.0.2.1 priority 1 weight 100
+  2001:db8:f::1 priority 2 weight 100'
+xtr 10.1.0.0/16 2001:db8:a::/48 sha2 "$loc_a" | router a 1
+xtr 10.2.0.0/16 2001:db8:b::/48 hkdf "  2001:db8:f::2 priority 1 weight 100" | router b 2
+
+if run ours; then
+  section "bgprouter is the map server and resolver"
+  router m 100 <<'X'
+router lisp
+ service ipv4
+  map-server
+  map-resolver
+ exit-service-ipv4
+ service ipv6
+  map-server
+  map-resolver
+ exit-service-ipv6
+ site A
+  authentication-key labkey
+  eid-record 10.1.0.0/16 accept-more-specifics
+  eid-record 2001:db8:a::/48
+ exit-site
+ site B
+  authentication-key labkey
+  eid-record 10.2.0.0/16
+  eid-record 2001:db8:b::/48
+ exit-site
+ site O
+  authentication-key labkey
+  eid-record 10.3.0.0/16
+  eid-record 2001:db8:c::/48
+ exit-site
+ site L
+  authentication-key labkey
+  eid-record 10.4.0.0/16
+  eid-record 2001:db8:d::/48
+ exit-site
+exit-router-lisp
+X
+  oorxtr | oor o
+  lispersxtr sha2 yes | lispers l
+  wait_for 30 "a registers with SHA-2" has m "show lisp site A" "10.1.0.0/16 instance" "2001:db8:a::/48 instance" "ETR 192.0.2.1, .*sha2" "192.0.2.1 +1/100" "2001:db8:f::1 +2/100"
+  wait_for 30 "b registers with HKDF" has m "show lisp site B" "ETR .*hkdf" "2001:db8:f::2 +1/100"
+  wait_for 90 "OOR registers its IPv4 and IPv6 EIDs with SHA-1" has m "show lisp site O" "10.3.0.0/16 .*configured" "2001:db8:c::/48 .*configured" "ETR 192.0.2.3, .*proxy-reply no, sha1" "192.0.2.3 +1/100"
+  wait_for 90 "lispers.net registers its IPv4 and IPv6 EIDs with SHA-2" has m "show lisp site L" "ETR 192.0.2.4, .*proxy-reply yes, sha2" "192.0.2.4 +1/100"
+  check "no site is without a registration" sh -c "! BGPROUTER_API=/run/m/api.sock bgprouter cli -c 'show lisp site' | grep ' never '"
+  check "a: the map server acknowledged" has a "show lisp" "192.0.2.100, registered, last acknowledged"
+  wait_for 20 "a asks for b, which answers over IPv6" lig a 10.2.0.1 2001:db8:f::2 "(2001:db8:f::2|192.0.2.2)"
+  wait_for 20 "a asks for an IPv4 EID of OOR, which answers" lig a 10.3.0.1 192.0.2.3 192.0.2.3
+  wait_for 20 "a asks for an IPv6 EID of OOR" lig a 2001:db8:c::1 192.0.2.3 192.0.2.3
+  wait_for 20 "a asks for an EID of lispers.net: the map server answers for it" lig a 10.4.0.1 192.0.2.4 192.0.2.100
+  wait_for 20 "a asks lispers.net itself" has a "lig 10.4.0.1 to 192.0.2.4" "10.4.0.0/16" "192.0.2.4 .* up"
+  check "nobody is outside the sites" has a "lig 198.51.100.1" "from 192.0.2.100" "natively-forward"
+  wait_for 40 "OOR finds a and sends through the tunnel" tunnelled 192.0.2.3 192.0.2.1 5 h o ping -c3 -W1 -I 10.3.0.1 10.1.0.1
+  wait_for 40 "OOR does the same for IPv6 EIDs" tunnelled 192.0.2.3 192.0.2.1 5 h o ping -c3 -W1 -I 2001:db8:c::1 2001:db8:a::1
+  wait_for 40 "lispers.net finds a and sends through the tunnel" tunnelled 192.0.2.4 192.0.2.1 5 h l ping -c3 -W1 -I 10.4.0.1 10.1.0.1
+  wait_for 40 "lispers.net does the same for IPv6 EIDs" tunnelled 192.0.2.4 192.0.2.1 5 h l ping -c3 -W1 -I 2001:db8:d::1 2001:db8:a::1
+
+  conf a "router lisp" "loc-reach-algorithm rloc-probing" "instance-id 0" "service ipv4" "map-cache 10.3.0.0/16 192.0.2.3 priority 1 weight 1" "map-cache 10.4.0.0/16 192.0.2.4 priority 1 weight 1" "map-cache 10.99.0.0/16 192.0.2.99 priority 1 weight 1" >/dev/null
+  wait_for 90 "OOR answers our RLOC probes" has a "show lisp" "192.0.2.3 up .*rtt"
+  wait_for 90 "lispers.net answers our RLOC probes" has a "show lisp" "192.0.2.4 up .*rtt"
+  wait_for 240 "a locator that is not there goes down" has a "show lisp" "192.0.2.99 down"
+
+  h a ip addr add 192.0.2.11/24 dev eth0
+  conf a "router lisp" "locator-set L" "192.0.2.11 priority 1 weight 100" "192.0.2.1 priority 5 weight 100" >/dev/null
+  wait_for 40 "a new locator is registered at once" has m "show lisp site A" "192.0.2.11 +1/100" "192.0.2.1 +5/100"
+  wait_for 40 "SMR: OOR asks again and uses the new locator" tunnelled 192.0.2.3 192.0.2.11 5 h o ping -c3 -W1 -I 10.3.0.1 10.1.0.1
+  wait_for 40 "SMR: lispers.net asks again and uses the new locator" tunnelled 192.0.2.4 192.0.2.11 5 h l ping -c3 -W1 -I 10.4.0.1 10.1.0.1
+  conf a "router lisp" "locator-set L" "192.0.2.1 priority 1 weight 100" "no 192.0.2.11" >/dev/null
+  conf a "router lisp" "instance-id 0" "service ipv4" "no database-mapping 10.1.0.0/16" >/dev/null
+  wait_for 20 "a prefix that is gone is withdrawn" has m "show lisp site A" "10.1.0.0/16 instance-id 0 .*" "Not registered"
+  conf a "router lisp" "instance-id 0" "service ipv4" "database-mapping 10.1.0.0/16 locator-set L" >/dev/null
+  wait_for 20 "and comes back" sh -c "! BGPROUTER_API=/run/m/api.sock bgprouter cli -c 'show lisp site A' | grep 'Not registered'"
+  conf m "router lisp" "site B" "authentication-key other" >/dev/null
+  c m "clear lisp site B" >/dev/null
+  c b "clear lisp map-cache" >/dev/null
+  wait_for 90 "a wrong key is refused" has m "show lisp statistics" "Authentication failures: +[1-9]"
+  check "and nothing is registered" has m "show lisp site B" "Not registered"
+  conf m "router lisp" "site B" "authentication-key labkey" >/dev/null
+  wait_for 90 "the right key is accepted again" has m "show lisp site B" "ETR .*hkdf"
+  check "no message was malformed" has m "show lisp statistics" "Malformed messages: +0$"
+  stopm
+fi
+
+if run oor; then
+  section "Open Overlay Router is the map server"
+  oor m <<'X'
+debug = 3
+operating-mode = MS
+control-iface = eth0
+lisp-site {
+    eid-prefix = 10.1.0.0/16
+    key-type = 1
+    key = labkey
+    iid = 0
+    accept-more-specifics = false
+}
+lisp-site {
+    eid-prefix = 2001:db8:a::/48
+    key-type = 1
+    key = labkey
+    iid = 0
+    accept-more-specifics = false
+}
+lisp-site {
+    eid-prefix = 10.3.0.0/16
+    key-type = 1
+    key = labkey
+    iid = 0
+    accept-more-specifics = false
+}
+lisp-site {
+    eid-prefix = 10.2.0.0/16
+    key-type = 1
+    key = labkey
+    iid = 0
+    accept-more-specifics = false
+    proxy-reply = true
+}
+X
+  [ -d /run/o ] || oorxtr | oor o
+  for n in a b; do for f in 4 6; do conf $n "router lisp" "service ipv$f" "etr map-server 192.0.2.100 key labkey hash-function sha1" >/dev/null; done; done
+  c a "clear lisp map-cache" >/dev/null
+  wait_for 90 "a registers with OOR, which acknowledges" sh -c "sleep 5; BGPROUTER_API=/run/a/api.sock bgprouter cli -c 'show lisp' | grep -E '192.0.2.100, registered, last acknowledged 00:0[01]'"
+  wait_for 90 "a finds OOR's site through it" lig a 10.3.0.1 192.0.2.3 192.0.2.3
+  wait_for 90 "a finds b: OOR answers for it" lig a 10.2.0.1 2001:db8:f::2 192.0.2.100
+  wait_for 90 "OOR's site finds a through it" tunnelled 192.0.2.3 192.0.2.1 5 h o ping -c3 -W1 -I 10.3.0.1 10.1.0.1
+  wait_for 90 "b finds a, which answers a request that OOR forwarded" has b "lig 10.1.0.1" "10.1.0.0/16" "192.0.2.1 .* up"
+  stopm
+fi
+
+if run lispers; then
+  section "lispers.net is the map server and resolver"
+  { cat <<'X'
+lisp enable {
+    itr = no
+    etr = no
+    rtr = no
+    map-server = yes
+    map-resolver = yes
+    ddt-node = no
+}
+lisp debug {
+    map-server = yes
+    map-resolver = yes
+}
+X
+    i=0; for p in "10.1.0.0/16 2001:db8:a::/48" "10.2.0.0/16 2001:db8:b::/48" "10.3.0.0/16 2001:db8:c::/48" "10.4.0.0/16 2001:db8:d::/48"; do
+      i=$((i + 1)); printf 'lisp site {\n    site-name = site%d\n    authentication-key = labkey\n' $i
+      for q in $p; do printf '    allowed-prefix {\n        eid-prefix = %s\n    }\n' "$q"; done; echo "}"
+    done; } | lispers m
+  [ -d /run/o ] || oorxtr | oor o
+  [ -d /run/l ] || lispersxtr sha2 no | lispers l
+  for f in 4 6; do
+    conf a "router lisp" "service ipv$f" "etr map-server 192.0.2.100 key labkey hash-function sha2" >/dev/null
+    conf b "router lisp" "service ipv$f" "etr map-server 192.0.2.100 key labkey hash-function sha1" >/dev/null
+  done
+  wait_for 90 "a registers with lispers.net (SHA-2), which acknowledges" sh -c "sleep 5; BGPROUTER_API=/run/a/api.sock bgprouter cli -c 'show lisp' | grep -E '192.0.2.100, registered, last acknowledged 00:0[01]'"
+  wait_for 90 "b registers with SHA-1" sh -c "sleep 5; BGPROUTER_API=/run/b/api.sock bgprouter cli -c 'show lisp' | grep -E '192.0.2.100, registered, last acknowledged 00:0[01]'"
+  wait_for 90 "a finds lispers.net's site through it" has a "lig 10.4.0.1" "10.4.0.0/16" "192.0.2.4 .* up"
+  wait_for 90 "a finds OOR's site through it" has a "lig 10.3.0.1" "10.3.0.0/16" "192.0.2.3 .* up"
+  wait_for 90 "a finds b through it, for IPv6 EIDs" has a "lig 2001:db8:b::1" "2001:db8:b::/48" "2001:db8:f::2 .* up"
+  wait_for 90 "b finds a through it" has b "lig 10.1.0.1" "10.1.0.0/16" "192.0.2.1 .* up"
+  wait_for 90 "lispers.net's site finds a through it" tunnelled 192.0.2.4 192.0.2.1 5 h l ping -c3 -W1 -I 10.4.0.1 10.1.0.1
+  check "it says that nobody is outside the sites" has a "lig 198.51.100.1" "Negative cache entry"
+  stopm
+fi
+
+section "Logs"
+for n in a b; do check "$n: no panic, no error" sh -c "! grep -E 'panic|ERROR|level=WARN.*lisp' /run/$n/log"; done
+echo "passed: $pass  failed: $failed"
+if [ -n "${HOLD:-}" ]; then sleep infinity; fi
+[ "$failed" = 0 ]

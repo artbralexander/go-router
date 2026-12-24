@@ -1,0 +1,10 @@
+#!/bin/bash
+# LISP against Open Overlay Router and lispers.net. Run from the repo root in Git Bash, in
+# your private Docker daemon, after the lab image is built (docker compose build):
+#   bash lab/lisp/verify.sh [SECTION...]      sections: ours oor lispers
+# HOLD=1 keeps the container running after the checks. See docs/operations.md.
+export MSYS_NO_PATHCONV=1
+dir=$(cd "$(dirname "$0")" && pwd)
+docker build -q -t bgplab-lisp "$dir" >/dev/null || { echo "cannot build bgplab-lisp (is bgplab-gorouter built?)"; exit 2; }
+docker rm -f qa-lisp >/dev/null 2>&1
+exec docker run --rm --name qa-lisp -e HOLD --privileged --network none -v "$dir:/lab:ro" --entrypoint bash bgplab-lisp /lab/inside.sh "$@"
