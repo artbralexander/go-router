@@ -280,12 +280,11 @@ type splitL2DP struct {
 	core    []string
 	coreVPP bool            // some core interface is VPP's
 	hand    map[uint32]bool // labels VPP hands to the kernel
-	groups  map[uint32][]uint32
 }
 
 func newSplitL2DP(k l2Dataplane, d *vppDP, mac func() [6]byte) *splitL2DP {
 	s := &splitL2DP{k: k, d: d, mac: mac, pws: map[string]l2PWPlan{}, bridges: map[int]l2BridgePlan{}, xcs: map[string]string{},
-		hand: map[uint32]bool{}, groups: map[uint32][]uint32{}}
+		hand: map[uint32]bool{}}
 	s.kev, _ = k.(evOps)
 	d.mu.Lock()
 	d.l2.moved = s.recore
@@ -439,6 +438,9 @@ func (s *splitL2DP) del(p l2PWPlan) error {
 	}
 	if p.RxLabel != 0 && !s.hand[p.RxLabel] {
 		s.d.l2SetLabel(p.RxLabel, nil)
+	}
+	if p.EV == evMain { // the engine may remove what was behind it later, or not at all
+		s.d.l2DelMACs(vppL2BDBase + uint32(p.Bridge))
 	}
 	return s.d.l2SetPort(p.Name, nil)
 }
@@ -643,13 +645,6 @@ func (s *splitL2DP) SetNexthop(id uint32, v *pwTxValue) error {
 }
 
 func (s *splitL2DP) SetNHGroup(id uint32, members []uint32) error {
-	s.mu.Lock()
-	if members == nil {
-		delete(s.groups, id)
-	} else {
-		s.groups[id] = slices.Clone(members)
-	}
-	s.mu.Unlock()
 	s.d.l2SetGroup(id, members)
 	if s.kev == nil {
 		return errNoEVOps
@@ -657,24 +652,12 @@ func (s *splitL2DP) SetNHGroup(id uint32, members []uint32) error {
 	return s.kev.SetNHGroup(id, members)
 }
 
-// NexthopCounters: VPP counts what goes to a group as a whole, shown at its first member.
+// NexthopCounters are the kernel's: VPP has none for what it sends.
 func (s *splitL2DP) NexthopCounters(id uint32) l2PWCounters {
-	c := s.d.l2Count(vppL2NHPort(id))
-	s.mu.Lock()
-	var of []uint32
-	for g, m := range s.groups {
-		if len(m) > 0 && m[0] == id {
-			of = append(of, g)
-		}
+	if s.kev == nil {
+		return l2PWCounters{}
 	}
-	s.mu.Unlock()
-	for _, g := range of {
-		c.addTx(s.d.l2Count(vppL2NHPort(g)))
-	}
-	if s.kev != nil {
-		c.addTx(s.kev.NexthopCounters(id))
-	}
-	return c
+	return s.kev.NexthopCounters(id)
 }
 
 // domain is the VPP bridge domain of an instance; not ok: the kernel has it.

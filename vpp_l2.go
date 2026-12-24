@@ -261,6 +261,19 @@ func (d *vppDP) l2DelMAC(bd uint32, mac []byte) {
 	})
 }
 
+func (d *vppDP) l2DelMACs(bd uint32) {
+	d.l2Set(func(s *vppL2State) {
+		for k, id := range s.macs {
+			if k.BD == bd {
+				delete(s.macs, k)
+				delete(s.again, k)
+				delete(s.errs, "mac "+k.String())
+				d.l2Unref(id)
+			}
+		}
+	})
+}
+
 func (d *vppDP) l2Unref(id uint32) {
 	if d.l2.refs[id]--; d.l2.refs[id] <= 0 {
 		delete(d.l2.refs, id)
@@ -763,8 +776,8 @@ func (d *vppDP) l2Count(name string) l2PWCounters {
 	c := l2PWCounters{}
 	if st := d.l2.st[name]; st != nil {
 		c = d.l2.counts[st.sw]
+		c.NoTx = true
 	}
-	c.NoTx = true
 	return c
 }
 

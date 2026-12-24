@@ -139,6 +139,13 @@ func newVPPL2Rig(t *testing.T) *vppL2Rig {
 	return r
 }
 
+// kernelCore: the writer's goroutine may be setting it again
+func (r *vppL2Rig) kernelCore() []string {
+	r.k.fakeL2DP.mu.Lock()
+	defer r.k.fakeL2DP.mu.Unlock()
+	return r.k.fakeL2DP.core
+}
+
 func (r *vppL2Rig) ifs() {
 	m := map[string]vppIfWant{}
 	for n, w := range r.ac {
@@ -234,8 +241,8 @@ func TestVPPL2Instance(t *testing.T) {
 		}
 	}
 	check("created")
-	if len(r.k.fakeL2DP.pws)+len(r.k.fakeL2DP.bridges) != 0 || len(r.k.fakeL2DP.core) != 0 {
-		t.Errorf("the kernel has %v %v core %v", r.k.fakeL2DP.pws, r.k.fakeL2DP.bridges, r.k.fakeL2DP.core)
+	if len(r.k.fakeL2DP.pws)+len(r.k.fakeL2DP.bridges) != 0 || len(r.kernelCore()) != 0 {
+		t.Errorf("the kernel has %v %v core %v", r.k.fakeL2DP.pws, r.k.fakeL2DP.bridges, r.kernelCore())
 	}
 	if st := r.d.Status(); st.L2 == nil || st.L2.Tunnels != 5 || st.L2.Labels != 2 || st.L2.MACs != 1 || st.Ports["l2bd5"] == 0 {
 		t.Errorf("status %+v %v", st.L2, st.Ports)
@@ -348,8 +355,8 @@ func TestVPPL2KernelBeside(t *testing.T) {
 		r.d.sync()
 	}
 	wire(true, "l2pw0", "vpp2", 1001)
-	if len(r.k.fakeL2DP.core) != 0 {
-		t.Errorf("kernel core %v without a service there", r.k.fakeL2DP.core)
+	if len(r.kernelCore()) != 0 {
+		t.Errorf("kernel core %v without a service there", r.kernelCore())
 	}
 	wire(false, "l2pw1", "vpp3", 1002)
 	r.settled()
@@ -363,8 +370,8 @@ func TestVPPL2KernelBeside(t *testing.T) {
 			t.Errorf("label %s goes to %+v, want the door's tap", k, e)
 		}
 	}
-	if !slices.Equal(r.k.fakeL2DP.core, []string{"vpp1"}) || r.k.fakeL2DP.xc["vpp3"] != "l2pw1" || r.f.xc[3] != 13 {
-		t.Errorf("kernel: core %v xc %v, cross-connect %v", r.k.fakeL2DP.core, r.k.fakeL2DP.xc, r.f.xc)
+	if !slices.Equal(r.kernelCore(), []string{"vpp1"}) || r.k.fakeL2DP.xc["vpp3"] != "l2pw1" || r.f.xc[3] != 13 {
+		t.Errorf("kernel: core %v xc %v, cross-connect %v", r.kernelCore(), r.k.fakeL2DP.xc, r.f.xc)
 	}
 	// they change places
 	wire(false, "l2pw0", "vpp2", 1001)
@@ -383,8 +390,8 @@ func TestVPPL2KernelBeside(t *testing.T) {
 	// nothing in the kernel any more: its program comes off
 	wire(true, "l2pw0", "vpp2", 1001)
 	r.settled()
-	if len(r.k.fakeL2DP.core) != 0 || r.f.mpls["1001/false"] != nil {
-		t.Errorf("kernel core %v labels %v", r.k.fakeL2DP.core, r.f.mpls)
+	if len(r.kernelCore()) != 0 || r.f.mpls["1001/false"] != nil {
+		t.Errorf("kernel core %v labels %v", r.kernelCore(), r.f.mpls)
 	}
 	r.s.Close()
 	r.ac["vpp2"], r.ac["vpp3"] = vppIfWant{}, vppIfWant{}
@@ -506,15 +513,6 @@ func TestVPPL2Random(t *testing.T) {
 		r.f.mu.Unlock()
 		r.s.Close()
 		r.d.sync()
-		r.d.mu.Lock()
-		for k := range r.d.l2.macs { // the engine removes them first; here some are left
-			delete(r.d.l2.macs, k)
-		}
-		clear(r.d.l2.refs)
-		clear(r.d.l2.ports)
-		r.d.l2Change(func(*vppL2State) {})
-		r.d.l2Park()
-		r.d.mu.Unlock()
 		r.settled()
 		r.empty(fmt.Sprint("seed ", seed))
 		r.d.disconnect()
