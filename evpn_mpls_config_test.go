@@ -418,3 +418,21 @@ func TestEVPNMPLSHosts(t *testing.T) {
 		t.Errorf("after the move: %q", got)
 	}
 }
+
+// The router's interface in a bridge domain can be typed before the bridge domain.
+func TestCLIE2EBDI(t *testing.T) {
+	e := newE2ERig(t, "router-id 10.0.0.1\nend\n")
+	e.mustApply(t, "interface BDI10", "ip address 192.168.10.254 255.255.255.0", "end")
+	if e.r.config().ifaceByName("l2bd10") == nil {
+		t.Fatalf("no interface:\n%s", e.r.runningIOS())
+	}
+	e.mustApply(t, "no interface BDI10", "end")
+	if e.r.config().ifaceByName("l2bd10") != nil {
+		t.Error("still there")
+	}
+	for name, want := range map[string]bool{"l2bd1": true, "l2bd16384": true, "l2bd16385": false, "l2bd0": false, "l2bd": false, "l2bd99999999999999999999": false, "l2ev10i": false} {
+		if validNewInterface(name, nil) != want {
+			t.Errorf("%s: want %v", name, want)
+		}
+	}
+}

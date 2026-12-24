@@ -219,6 +219,9 @@ func validNewInterface(name string, known map[string]bool) bool {
 	if m := sviRE.FindStringSubmatch(name); m != nil {
 		return m[1][0] != '0' && atoi(m[1]) <= 4094
 	}
+	if id, ok := strings.CutPrefix(name, "l2bd"); ok { // BDI, before or after its bridge-domain
+		return isL2VPNDevice(name) && id[0] != '0' && len(id) <= 5 && atoi(id) <= 16384
+	}
 	if parent, id, sub := subInterface(name); sub {
 		tag := name[len(parent)+1:]
 		return known[parent] && !sviRE.MatchString(parent) && tag[0] != '0' && id <= 4094
