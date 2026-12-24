@@ -87,6 +87,13 @@ func (c *cliCtx) showIKESAs(detail bool) error {
 				fmt.Fprintf(c.out, "  Remote identity: %s, authenticated by: %s\n  Local authentication: %s\n", s.RemoteID, orStr(s.RemoteAuth, "-"), orStr(s.LocalAuth, "-"))
 			}
 			fmt.Fprintf(c.out, "  NAT: %s, fragmentation: %s\n", orStr(s.NAT, "none detected"), yesNo(s.Fragments))
+			if s.Mobike {
+				testing := ""
+				if s.Testing != "" {
+					testing = ", testing " + s.Testing
+				}
+				fmt.Fprintf(c.out, "  MOBIKE: in use, changes of address: %d%s\n", s.Moves, testing)
+			}
 			fmt.Fprintf(c.out, "  Age: %s, rekey in: %s, expires in: %s, peer last heard: %s ago\n", c.since(s.Created), c.span(s.Rekey), c.span(s.Expires), c.since(s.Heard))
 		}
 	}

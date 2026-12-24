@@ -27,6 +27,8 @@ const (
 	xfrmaAEAD      = 18
 	xfrmaAuthTrunc = 20
 	xfrmaReplayESN = 23
+	xfrmaLifeCur   = 9
+	xfrmaReplayVal = 10
 	xfrmaSetMark   = 29
 	xfrmaSetMarkM  = 30
 	xfrmaIfID      = 31
@@ -156,7 +158,10 @@ func xfrmSA(s espSA) ([]byte, error) {
 			window = 32 // unused, but the kernel wants one
 		}
 	}
-	if window > 0 {
+	if s.carry != nil {
+		b = rtattr(b, s.carry.replayType, s.carry.replay)
+		b = rtattr(b, xfrmaLifeCur, s.carry.used)
+	} else if window > 0 {
 		words := (window + 31) / 32
 		r := make([]byte, 24+4*words)
 		binary.NativeEndian.PutUint32(r[0:], uint32(words))

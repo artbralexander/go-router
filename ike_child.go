@@ -40,6 +40,8 @@ type espSA struct {
 	Transport      bool
 	SelSrc, SelDst netip.Addr // the only addresses that GRE may have inside
 	Box            cmapBox    // of a crypto map: the only traffic inside
+
+	carry *espCarry // of an SA that takes over from one with other addresses
 }
 
 // ipsecPolicies are a tunnel's policies: what leaves the tunnel interface is encrypted,
@@ -74,6 +76,8 @@ type espUsage struct{ Packets, Bytes uint64 }
 type ipsecKernel interface {
 	AddSA(espSA) error
 	UpdateSA(espSA) error // new UDP ports
+	// MoveSA replaces an SA by one with other addresses that goes on where it was
+	MoveSA(dst netip.Addr, spi uint32, to espSA) error
 	DelSA(dst netip.Addr, spi uint32) error
 	Usage(dst netip.Addr, spi uint32) (espUsage, error)
 	SetPolicies(ipsecPolicies) error
@@ -474,6 +478,7 @@ const (
 	taskNewChild
 	taskRekeyChild
 	taskDeleteChild
+	taskPath // ike_mobike.go
 )
 
 // ikeTask is a request waiting for its turn: only one may be outstanding.
@@ -571,6 +576,8 @@ func (sa *ikeSA) run(t *ikeTask) {
 		sa.runChild(t, ask)
 	case taskRekeyIKE:
 		sa.runRekey(t, ask)
+	case taskPath:
+		sa.runPath(ask)
 	}
 }
 
@@ -1103,7 +1110,7 @@ func (sa *ikeSA) answerChild(ps []ikePayload, ns ikeNotifies, first bool, old *c
 // heir is the SA that replaces sa, with the same peer, addresses and capabilities.
 func (sa *ikeSA) heir(initiator bool, spiI, spiR ikeSPI, suite ikeSuite, ni, nr, shared []byte) *ikeSA {
 	n := &ikeSA{e: sa.e, conn: sa.conn, initiator: initiator, spiI: spiI, spiR: spiR, suite: suite, ni: ni, nr: nr,
-		local: sa.local, remote: sa.remote, natLocal: sa.natLocal, natRemote: sa.natRemote, frag: sa.frag,
+		local: sa.local, remote: sa.remote, natLocal: sa.natLocal, natRemote: sa.natRemote, frag: sa.frag, mobike: sa.mobike,
 		sigHashes: sa.sigHashes, peerID: sa.peerID, peerAuth: sa.peerAuth, recheck: sa.recheck, recheckAt: sa.recheckAt}
 	seed := ikePRF(sa.suite.PRF, sa.keys.D, shared, ni, nr)
 	clear(shared)
@@ -1131,6 +1138,12 @@ func (sa *ikeSA) moveTo(n *ikeSA) {
 	for _, t := range sa.tasks { // work on the children goes along
 		if t.kind == taskDeleteChild || t.kind == taskRekeyChild || t.kind == taskNewChild {
 			n.tasks = append(n.tasks, t)
+		}
+	}
+	if sa.mobike { // it may have moved since n was made
+		n.remote, n.natLocal, n.natRemote, n.moves = sa.remote, sa.natLocal, sa.natRemote, sa.moves
+		if n.trying = sa.trying; n.trying != nil {
+			n.testPath()
 		}
 	}
 	sa.children, sa.tasks = nil, nil

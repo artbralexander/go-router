@@ -115,6 +115,7 @@ unchanged. The change that finishes a feature updates its row here.
 | MACsec with MKA | `macsec`, `mka policy` | wave 2 |
 | CRL and OCSP | `revocation-check` | merging |
 | IPsec remote access (IKEv2 with EAP) | FlexVPN | merging |
+| MOBIKE for remote access clients (RFC 4555) | FlexVPN | merging |
 | Crypto maps (policy-based IPsec) | `crypto map`; IKEv2 only | merging |
 | [Role-based CLI views](roles.md), `privilege exec level`, `enable secret` | `parser view` | done |
 | L2TPv3 and L2TP | `pseudowire-class`, `encapsulation l2tpv3` | wave 3 |

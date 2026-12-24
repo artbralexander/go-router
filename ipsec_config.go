@@ -86,6 +86,7 @@ type IKEProfile struct {
 	DPDRetry    int      `json:"dpd_retry,omitempty"` // 0: 5
 	DPDOnDemand bool     `json:"dpd_on_demand,omitempty"`
 	ForceEncap  bool     `json:"nat_force_encap,omitempty"`
+	Mobike      bool     `json:"mobike,omitempty"`
 
 	// remote access (ipsec_access.go); AuthRemote may be "eap" then
 	QueryIdentity   bool   `json:"eap_query_identity,omitempty"`
@@ -452,7 +453,7 @@ func (out *ikeConnConf) ikeParams(c *Config, k IKEProfile, src string, template 
 	if k.NoDPD {
 		out.Life.DPD = 0
 	}
-	out.Life.OnDemand, out.ForceEncap = k.DPDOnDemand, k.ForceEncap
+	out.Life.OnDemand, out.ForceEncap, out.Mobike = k.DPDOnDemand, k.ForceEncap, k.Mobike
 	out.AuthLocal, out.AuthRemote = k.AuthLocal, k.AuthRemote
 	if k.AuthLocal == "" || k.AuthRemote == "" {
 		return fail("authentication local and authentication remote are both needed")

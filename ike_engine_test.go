@@ -95,6 +95,18 @@ func (k *fakeXFRM) UpdateSA(s espSA) error {
 	k.sas[id] = old
 	return nil
 }
+func (k *fakeXFRM) MoveSA(dst netip.Addr, spi uint32, s espSA) error {
+	id, to := xkey(dst, spi), xkey(s.Dst, s.SPI)
+	old, ok := k.sas[id]
+	if _, dup := k.sas[to]; !ok || dup && to != id || old.In != s.In || !bytes.Equal(old.Encr, s.Encr) || old.Reqid != s.Reqid {
+		k.t.Errorf("cannot move %s to %s", id, to)
+		return errors.New("cannot move")
+	}
+	use, born := k.use[id], k.born[id]
+	delete(k.sas, id)
+	k.sas[to], k.use[to], k.born[to] = s, use, born
+	return nil
+}
 func (k *fakeXFRM) DelSA(dst netip.Addr, spi uint32) error {
 	if _, ok := k.sas[xkey(dst, spi)]; !ok {
 		return errors.New("no such SA")

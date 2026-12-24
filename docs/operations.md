@@ -1124,8 +1124,21 @@ is refused), `dmvpn` (phases 1 to 3 in front-door and inside VRFs, a spoke behin
 between spokes come and go, routers killed and restarted), `dmvpn-nat` (two spokes behind
 one address), `frr` (FRR's nhrpd with strongSwan as a spoke), `revoke` (an HTTP server with
 the CA's list, OpenSSL's OCSP responder), `access` (strongSwan clients behind one NAT: EAP,
-certificates, addresses, spoofing, lockout, rekeying) and `radius` (FreeRADIUS: MSCHAPv2,
+certificates, addresses, spoofing, lockout, rekeying), `mobike` (a client changes between two
+networks, with and without NAT, under traffic) and `radius` (FreeRADIUS: MSCHAPv2,
 EAP-TLS, Session-Timeout). No router may have sent GRE or an inner packet in clear.
+
+Three Go tests need root and a kernel with XFRM, and skip elsewhere: `TestIPsecGREKernel`,
+`TestCMapKernel` (two gateways with crypto maps under constant traffic through start, policy
+changes, crash, restart, loss of the peer and of the link: no packet may leave in clear) and
+`TestMobikeKernel` (an SA that moves keeps its counters). `GRE_KERNEL=1` makes a missing
+requirement a failure:
+
+```sh
+docker run --rm --privileged -v "$PWD:/src" -w /src golang:1.24 sh -c \
+  'apt-get -qq update; apt-get -qqy install nftables iproute2 iputils-ping
+   GRE_KERNEL=1 go test -count=1 -run "TestIPsecGREKernel|TestCMapKernel|TestMobikeKernel" .'
+```
 
 ## MPLS forwarding backends
 
