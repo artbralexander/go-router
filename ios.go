@@ -79,7 +79,7 @@ type iosB struct {
 	pdLAN     []PDLANConf
 
 	nameServers []string
-	sshOn       bool      // "ip ssh server" present: SSH settings without it are ignored
+	sshOn       bool      // "ip ssh server" present: without it only the users are kept
 	dnsb        *dnsBuild // DNS and dynamic DNS lines (ios_dns.go)
 
 	vlan    int // current "vlan N"
@@ -2270,7 +2270,7 @@ func (b *iosB) finish() error {
 		sort.SliceStable(c.L2.Ports, func(i, j int) bool { return ifaceLess(c.L2.Ports[i].Name, c.L2.Ports[j].Name) })
 	}
 	if !b.sshOn {
-		c.SSH = nil // the other ssh lines are accepted and do nothing: docs/configuration.md
+		b.idleSSHUsers() // ssh_users.go
 	}
 	if err := b.finishDNS(); err != nil {
 		return err
@@ -2392,13 +2392,13 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if s.NoPassword {
 			w(0, "no ip ssh password-authentication")
 		}
-		for _, u := range s.Users {
-			if u.Secret != "" {
-				w(0, "username %s ssh secret %s", u.Name, u.Secret)
-			}
-			for _, k := range u.Keys {
-				w(0, "username %s ssh public-key %s", u.Name, k)
-			}
+	}
+	for _, u := range c.sshUsers() {
+		if u.Secret != "" {
+			w(0, "username %s ssh secret %s", u.Name, u.Secret)
+		}
+		for _, k := range u.Keys {
+			w(0, "username %s ssh public-key %s", u.Name, k)
 		}
 	}
 	renderSystem(w, c)  // system area (ios_system.go)

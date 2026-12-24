@@ -405,9 +405,6 @@ func csMerge(c *Config, texts map[string]string) (*Config, error) {
 		if !sent {
 			return nil, fmt.Errorf("it would also change section %s, which is not part of it (%s)", item, d)
 		}
-		if item == "users" && c.SSH == nil && strings.Contains(want, " ssh ") {
-			return nil, &csUnreadable{map[string]string{item: "SSH users need \"ip ssh server\", which is missing there"}}
-		}
 		return nil, &csUnreadable{map[string]string{item: "this version writes it differently (" + d + ")"}}
 	}
 	if a, b := renderCfgTree(have.rest), renderCfgTree(got.rest); a != b {

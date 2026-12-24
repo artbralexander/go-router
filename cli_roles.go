@@ -234,11 +234,9 @@ func rolesStatus(c *Config) RolesStatus {
 				s.Users = append(s.Users, u.Name)
 			}
 		}
-		if c.SSH != nil {
-			for _, u := range c.SSH.Users {
-				if u.View == v.Name {
-					s.Users = append(s.Users, u.Name+" (ssh)")
-				}
+		for _, u := range c.sshUsers() {
+			if u.View == v.Name {
+				s.Users = append(s.Users, u.Name+" (ssh)")
 			}
 		}
 		st.Views = append(st.Views, s)

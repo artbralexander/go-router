@@ -5083,7 +5083,7 @@ installed. bgprouter writes `sshd_config`, creates one Linux account per `userna
 line with the router CLI as its login shell, and restarts the service.
 
 ```
-ip ssh server                       ! enables SSH (without it the lines below do nothing)
+ip ssh server                       ! enables SSH (without it the other "ip ssh" lines do nothing)
 ip ssh port 2222                    ! default 22
 ip ssh listen-address 10.0.0.1      ! repeatable; default all addresses
 ip ssh authentication-retries 3     ! 1-6
@@ -5095,7 +5095,11 @@ username admin ssh public-key ssh-ed25519 AAAA... comment
 
 `show ip ssh` shows the state. At least one user is required. The accounts are members of
 the group `bgprouter`, which is what lets their CLI use the daemon's API socket. Root cannot log in over SSH;
-`no ip ssh server` stops the service and removes the accounts bgprouter created. The
+`no ip ssh server` stops the service and removes the accounts bgprouter created. The users
+stay in the configuration (JSON: `ssh_users`), and users may be typed before `ip ssh server`:
+nobody can log in with them until the server is there. A user that is not valid (no secret or
+key, a bad name or key, a parser view that does not exist, a secret that is too short) is not
+kept without the server; `configure terminal` warns, and the log says so when a file is loaded. The
 existing `username NAME secret PASSWORD` (no `ssh`) is the web UI login and is unchanged.
 
 `ip ssh server vrf NAME` runs sshd only in a VRF (the management VRF): it listens on that

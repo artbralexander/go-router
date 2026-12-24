@@ -294,17 +294,17 @@ func (s *cfgSession) handle(line string) (bool, error) {
 		return errors.Is(err, errExit), nil
 	case "no":
 		s.record(line)
-		notes := svcVRFNotes(s.tree)
+		notes := sessionNotes(s.tree)
 		s.negate(s.c.nameLine(rest))
-		s.svcVRFNote(notes)
+		s.sessionNote(notes)
 	case "default":
 		s.record(line)
 		s.setDefault(s.c.nameLine(rest))
 	default:
 		s.record(line)
-		notes := svcVRFNotes(s.tree)
+		notes := sessionNotes(s.tree)
 		s.set(s.c.nameLine(line))
-		s.svcVRFNote(notes)
+		s.sessionNote(notes)
 	}
 	s.after()
 	s.settle()
