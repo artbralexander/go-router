@@ -112,6 +112,37 @@ func (l *vppLinks) over(index int, all []int) []int {
 	return out
 }
 
+// resetSubnet sets the address of a port again after the deletion of a route to the port's
+// own subnet: while the link was down, a protocol had found the subnet through another port.
+// When such a route goes and the subnet is the port's again, VPP (26.10) sends ARP requests
+// from the network address instead of the port's own. It drops the answers, and so all traffic
+// to the neighbors there, until a neighbor happens to ask first. Caller holds d.mu.
+func (d *vppDP) resetSubnet(k vppKey, ops []vppOp, after []func(error)) ([]vppOp, []func(error)) {
+	for name, h := range d.ifsHave {
+		sw, ok := d.swIf[name]
+		if !ok || h.Table != k.Table || h.Kernel != "" {
+			continue
+		}
+		for _, a := range h.Addrs {
+			if a.Masked() != k.Prefix || a.IsSingleIP() {
+				continue
+			}
+			for _, add := range []bool{false, true} {
+				desc := fmt.Sprintf("address reset %s %s add=%v", name, a, add)
+				ops = append(ops, vppOp{Desc: desc, Msg: vppMsgAddDelAddress, Reply: vppMsgAddDelAddressReply,
+					Build: func(id uint16, c, ctx uint32) []byte { return vppAddressMsg(id, c, ctx, sw, add, false, a) }})
+				after = append(after, func(err error) {
+					if err != nil {
+						d.lastErr = desc + ": " + err.Error()
+						slog.Warn("vpp address", "proto", "vpp", "port", name, "address", a, "err", err)
+					}
+				})
+			}
+		}
+	}
+	return ops, after
+}
+
 // deviceUp reports whether a kernel device is up and has carrier.
 func deviceUp(index int) bool {
 	i, err := net.InterfaceByIndex(index)
