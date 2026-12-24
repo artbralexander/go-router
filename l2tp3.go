@@ -516,10 +516,11 @@ func (e *l2tp3Engine) run() {
 	}
 }
 
+// ack is a message without a body (RFC 3931 section 6.15), which encodeSigned makes an
+// explicit ACK when there is a digest to carry. Both acknowledge the same, but there are
+// peers (freeRtr) that count an explicit ACK as a message in the sequence, and lose step.
 func (e *l2tp3Engine) ack(c *l2tpConn) *l2tpMsg {
-	m := l2tp3Msg(l2tpACK)
-	m.Ns, m.Nr = c.ch.ns, c.ch.nr
-	return m
+	return &l2tpMsg{Ver: 3, Ns: c.ch.ns, Nr: c.ch.nr}
 }
 
 func (e *l2tp3Engine) push(c *l2tpConn, m *l2tpMsg) {

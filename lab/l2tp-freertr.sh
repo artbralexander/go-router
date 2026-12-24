@@ -87,8 +87,10 @@ int bvi1
 X
 }
 freertr() { # freertr SW-CONFIG
-  ip netns exec fr /freertr/rawInt f0 26021 127.0.0.1 26011 127.0.0.1 </dev/null >/tmp/raw.log 2>&1 & raw=$!
   ip netns exec fr java -Xmx256m -cp /freertr org.freertr.router routersc /tmp/hw "$1" </dev/null >/tmp/java.log 2>&1 & jv=$!
+  # rawInt ends at the first packet that nobody listens for, so it starts after freeRtr
+  wait_for 60 "freeRtr runs" sh -c 'ip netns exec fr ss -Hlnu | grep -E ":26011 " || ip netns exec fr ss -Hanu | grep -E ":26011 "'
+  ip netns exec fr /freertr/rawInt f0 26021 127.0.0.1 26011 127.0.0.1 </dev/null >/tmp/raw.log 2>&1 & raw=$!
 }
 ip netns exec r1 bgprouter -config /tmp/r1.conf >/tmp/r1.log 2>&1 & bp=$!
 raw= jv=

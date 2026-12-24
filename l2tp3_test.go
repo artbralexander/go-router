@@ -173,6 +173,39 @@ func TestL2TP3Session(t *testing.T) {
 	}
 }
 
+// Without a digest a message is acknowledged by one without a body, which every peer
+// understands; with a digest only the explicit ACK is allowed (RFC 3931 section 6.15).
+func TestL2TP3Acknowledges(t *testing.T) {
+	for _, digest := range []bool{false, true} {
+		f := func(w *l2tpWant) {
+			if digest {
+				w.Class = L2TPClassConfig{Name: "K", Digests: []L2TPDigest{{Secret: "s1"}}}
+			}
+		}
+		n := newL2TPNet(t, 1)
+		a, b := n.add(l2tpA), n.add(l2tpB)
+		empty, explicit := 0, 0
+		n.seen = func(_, _ netip.Addr, p []byte) {
+			m, err := l2tpDecode(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(m.AVPs) == 0 {
+				empty++
+			} else if m.isAck() {
+				explicit++
+			}
+		}
+		a.set(l2tpTestWant(l2tpA, l2tpB, 100, f))
+		b.set(l2tpTestWant(l2tpB, l2tpA, 100, f))
+		n.until("up", 15*time.Second, func() bool { return a.up("vc100") && b.up("vc100") })
+		n.run(3 * time.Minute)
+		if digest && (empty > 0 || explicit == 0) || !digest && (empty == 0 || explicit > 0) {
+			t.Errorf("digest %v: %d empty messages, %d explicit ACKs", digest, empty, explicit)
+		}
+	}
+}
+
 // No secret and, with hidden AVPs, no cookie or session ID goes over the wire in clear.
 func TestL2TP3HidesOnTheWire(t *testing.T) {
 	k := L2TPClassConfig{Name: "K", Password: "hidepw", Digests: []L2TPDigest{{Secret: "digestpw"}}, Hidden: true, CookieSize: 8}

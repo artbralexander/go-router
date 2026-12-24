@@ -1,7 +1,7 @@
 #!/bin/bash
 # The L2TPv3 control messages of bgprouter read by Wireshark's dissector, an independent
-# implementation, which also computes the message digests (MD5 and SHA-1). No package
-# with an L2TPv3 signalling daemon exists to run against.
+# implementation, which also computes the message digests (MD5 and SHA-1). The
+# sessions with another implementation are in lab/l2tp-freertr.sh.
 # Run it in your private Docker daemon: bash lab/l2tp-decode.sh
 set -eu
 export MSYS_NO_PATHCONV=1
