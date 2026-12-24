@@ -4592,6 +4592,29 @@ interface eth2
  dot1x pae authenticator
 ```
 
+MACsec ([macsec.md](macsec.md)): `key chain NAME macsec` with `key HEX` and in it
+`key-string HEX`, `cryptographic-algorithm aes-128-cmac|aes-256-cmac` and `lifetime START END`;
+`mka policy NAME` with `key-server priority N`, `macsec-cipher-suite gcm-aes-128|gcm-aes-256`,
+`sak-rekey interval SECONDS`, `include-icv-indicator` and `confidentiality-offset 0`; on
+interfaces `macsec`, `mka policy NAME`,
+`mka pre-shared-key key-chain NAME [fallback-key-chain NAME]`,
+`macsec access-control must-secure|should-secure` and
+`macsec replay-protection window-size N`:
+
+```
+key chain WAN macsec
+ key 1000
+  key-string 0123456789abcdef0123456789abcdef
+mka policy FAST
+ macsec-cipher-suite gcm-aes-256
+interface eth1
+ mka policy FAST
+ mka pre-shared-key key-chain WAN
+ macsec
+```
+
+In JSON it is `macsec` with `mka_policies`, `key_chains` and `ports`.
+
 A static active-backup channel with ARP monitoring:
 
 ```
