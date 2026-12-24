@@ -55,6 +55,7 @@ unchanged. The change that finishes a feature updates its row here.
 | OSPFv3 demand circuits and flood reduction (DoNotAge LSAs), `manet` networks, IPsec authentication (RFC 4552) | `ospfv3 demand-circuit`, `flood-reduction`, `authentication ipsec` | not planned: IPsec on the link does the last |
 | Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, DSCP | `router ospf` | wave 1 |
 | IS-IS: multi-topology, `clear isis`, SPF back-off, purge originator, LDP sync, graceful restart | `router isis` | wave 1 |
+| OSPF, OSPFv3 and IS-IS act on a lost link at once, kernel and VPP | always on | merging (igp-link-down) |
 | Fast reroute: LFA (RFC 5286) for OSPFv2, OSPFv3 and IS-IS, kernel and VPP | `fast-reroute per-prefix` | merging (fast-reroute) |
 | Remote LFA (RFC 7490) | `fast-reroute per-prefix remote-lfa tunnel mpls-ldp` | not planned: it needs targeted LDP sessions opened on demand toward the repair node and a label stack; TI-LFA covers every case it does without them |
 | BGP PIC: backup path installed in the forwarding table | `bgp additional-paths install` | done |

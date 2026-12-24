@@ -215,8 +215,9 @@ whether VPP runs or not:
   link. bgprouter subscribes to VPP's interface events (`want_interface_events`, on a
   connection of its own), and for an AF_PACKET port watches the kernel device behind it
   ([vpp_link.go](../vpp_link.go)). A lost link then switches backup paths and repair paths
-  and resets directly connected eBGP sessions (`bgp fast-external-fallover`), as on a kernel
-  port. `show interfaces` still shows the mirror's own state. DPDK polls the link state of
+  takes the port and its subinterfaces out of OSPF and IS-IS
+  ([routing.md](routing.md#a-link-that-goes-down)), and resets directly connected eBGP sessions
+  (`bgp fast-external-fallover`), as on a kernel port. `show interfaces` still shows the mirror's own state. DPDK polls the link state of
   most NICs, so VPP can report it seconds late: configure BFD where that matters.
 - **Reconcile.** When the API connects (VPP has started or restarted), bgprouter maps
   the ports to VPP interfaces (`lcp_itf_pair_get`), sets the ports, dumps the IPv4 and

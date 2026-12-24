@@ -1205,6 +1205,7 @@ route. `KEEP=1` leaves the containers up. `lab/vpp/verify.sh` has the check on V
 | A prefix has no repair path | `show ip ospf fast-reroute PREFIX` (`show isis fast-reroute PREFIX`) gives the reason | `no loop-free alternate`: every other neighbor would send the packets back. Lower the metric between that neighbor and the destination, raise the one of its link to this router, or add a link. |
 | `show ... fast-reroute` lists nothing | `Fast reroute is not enabled` for the area or level, or `prefix-priority high` without a route-map, which protects host routes only | Add the `fast-reroute per-prefix` line; use `prefix-priority low` for every prefix |
 | Traffic stops for the dead interval although there is a repair path | The log line `backup paths: forwarding changed` is missing; `show bfd peers` | Nobody noticed the failure: the link stayed up. Configure BFD with the IGP neighbor. |
+| OSPF or IS-IS does not run on an interface, or its network is not advertised | `show ip ospf interface` or `show isis interface` says down; the log has `interface changed or gone` or `interface not ready` with `has no link` | The interface has no carrier or is shut down. A bridge or VLAN interface needs an active port. |
 | Loss after a switch, longer than expected | `show ip route PREFIX`: `in use`, and the other router's route for the prefix | The way back may fail over the same link: the router at the other end needs fast reroute and BFD too |
 
 ## Fast reroute lab
@@ -1212,8 +1213,9 @@ route. `KEEP=1` leaves the containers up. `lab/vpp/verify.sh` has the check on V
 `bash lab/fastreroute/verify.sh` (in the private daemon, after `docker compose build
 gorouter`; also `bash lab/test.sh network:fastreroute`; about 8 minutes) runs OSPFv2 with
 OSPFv3, then IS-IS, against three FRR 10.2.1 routers and pings every 10 ms, IPv4 and IPv6,
-while the link to the next hop fails: once with a loss of carrier, once behind a switch, where only
-BFD notices. It prints the pings lost with and without fast reroute. `bash
+while the link to the next hop fails: with a loss of carrier, and behind a switch, where only
+BFD notices. Without fast reroute it also shuts the interface down and lets the link flap for ten
+seconds, counting the SPF runs. On the kernel an FRR router then takes bgprouter's place. It prints the pings lost with and without fast reroute. `bash
 lab/vpp/verify.sh lfa` does the same with VPP forwarding.
 
 Traffic lost in one run each on the test VM (IPv4 / IPv6, in ms; BFD at its default of 3 x
