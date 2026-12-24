@@ -619,7 +619,7 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, out)
 	})
-	mux.HandleFunc("/api/system", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/system", func(w http.ResponseWriter, _ *http.Request) {
 		host, _ := os.Hostname()
 		if r.config().Hostname != "" {
 			host = r.config().Hostname

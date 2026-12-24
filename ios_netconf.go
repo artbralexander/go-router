@@ -22,8 +22,8 @@ func addNetconfGrammar(g map[string]*cliNode) {
 				kw("candidate-datastore", "Changes are collected in a candidate and take effect with <commit>").set(func(b *iosB, _ []string) error {
 					b.netconf().Candidate = true
 					return nil
-				}))).
-			set(func(b *iosB, _ []string) error { b.netconf().Enabled = true; return nil }))
+														}))).
+			set(func(b *iosB, _ []string) error { b.netconf().Enabled = true; return nil }).many()) // many: typed after its options, it keeps them
 }
 
 func renderNetconf(w func(depth int, f string, a ...any), sep func(), c *Config) {

@@ -55,9 +55,17 @@ As on IOS XE, one line decides how the configuration changes:
 
 Changing the line ends the open sessions, because what they were told is no longer true.
 
-**Changes are not saved.** `running` is what the router runs, `startup` is what it boots.
-`copy-config` from `running` to `startup`, or the operation `save-config` of `bgprouter-operations`, is
-`write memory`. This differs from RESTCONF, which has no `startup` and saves every change.
+## Changes are not saved
+
+> **NETCONF does not save: after a restart, a change is gone unless it was saved. RESTCONF saves
+> every change at once.** The protocols are defined that way: NETCONF has the datastore `startup`
+> (capability `:startup`, as on IOS XE), RESTCONF has not ([restconf.md](restconf.md#changing-the-configuration)).
+
+`running` is what the router runs, `startup` is what it boots. End a series of changes with
+`copy-config` from `running` to `startup`, or the operation `save-config` of `bgprouter-operations`:
+both are `write memory`. A RESTCONF change by somebody else also saves what NETCONF left unsaved.
+
+Rules of an edit:
 
 - An edit is applied as a whole or not at all, whatever `error-option` says
   (`continue-on-error` is refused). `test-option` can be `test-only`.

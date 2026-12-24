@@ -100,6 +100,8 @@ for name, r, code in (("an unknown endpoint", ask("GET", "/api/no/such"), 404), 
     check("%s: %d as text" % (name, code), ok, (r[0], r[2]["Content-Type"], r[1]))
 r = ask("DELETE", "/api/netconf")
 check("a method that an endpoint does not have: refused as text", r[0] in (404, 405) and plain(r), r[:2])
+r = ask("DELETE", "/api/system")
+check("/api/system only reads", r[0] == 405 and plain(r), r[:2])
 r = ask("GET", "/restconf/data/no:such")
 check("RESTCONF's errors keep their form", "ietf-restconf:errors" in r[1], r[:2])
 check("no secret in what the page reads", all(x not in ask("GET", p)[1] for x in ("peerpass", "adminpass") for p in ("/api/config", "/api/config/ios")))

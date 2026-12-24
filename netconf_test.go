@@ -805,3 +805,15 @@ func TestNetconfInsertOrder(t *testing.T) {
 		}
 	}
 }
+
+// The options may be typed before the command that turns NETCONF on.
+func TestNetconfTypedInAnyOrder(t *testing.T) {
+	lines := []string{"netconf-yang", "netconf-yang ssh port 2830", "netconf-yang feature candidate-datastore"}
+	for i := range lines {
+		g := newModelRig(t, "router-id 1.1.1.1\n", "eth0")
+		g.mustApply(t, append(append(append([]string{}, lines[i:]...), lines[:i]...), "end")...)
+		if n := g.r.config().Netconf; n == nil || *n != (NetconfConfig{Enabled: true, Port: 2830, Candidate: true}) {
+			t.Errorf("from line %d: %+v", i, n)
+		}
+	}
+}

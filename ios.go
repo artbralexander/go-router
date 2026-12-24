@@ -2296,6 +2296,10 @@ func renderWithPorts(c *Config, ports []ifaceView) string {
 }
 
 func renderIOSLinux(c *Config, ports []ifaceView) string {
+	if w := c.idleWeb(); w != nil && c.Web == nil { // users without a server (web_users.go)
+		x := *c
+		x.Web, c = w, &x
+	}
 	var b strings.Builder
 	w := func(depth int, f string, a ...any) {
 		b.WriteString(strings.Repeat(" ", depth))
@@ -2335,7 +2339,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	renderRoles(w, c) // parser views, privilege levels, enable secrets (ios_roles.go)
 	if c.Web != nil {
-		w(0, "ip http server %s", c.Web.Listen)
+		if c.Web.Listen != "" {
+			w(0, "ip http server %s", c.Web.Listen)
+		}
 		if c.Web.TLS {
 			w(0, "ip http secure-server")
 		}
