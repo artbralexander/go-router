@@ -104,6 +104,15 @@ func (c *cliCtx) esDetail(st MHStatus) {
 				fmt.Fprintf(c.out, " for %s", time.Since(s.Since).Round(time.Second))
 			}
 			fmt.Fprintf(c.out, "\n  LACP system ID %s\n", orStr(s.LACPMAC, "the port-channel's own (set \"lacp system-mac\", the same on every VTEP)"))
+			if s.Single {
+				fmt.Fprintln(c.out, "  Single-active: only the designated forwarder of a VNI forwards for the site")
+			}
+			if s.ConfPref != nil {
+				fmt.Fprintf(c.out, "  Non-revertive: configured preference %d is not announced while another VTEP has the role\n", *s.ConfPref)
+			}
+			if s.Warning != "" {
+				fmt.Fprintf(c.out, "  Warning: %s\n", s.Warning)
+			}
 			if s.WaitLeft > 0 {
 				fmt.Fprintf(c.out, "  First election within %d s\n", s.WaitLeft)
 			}
@@ -118,13 +127,21 @@ func (c *cliCtx) esDetail(st MHStatus) {
 			df := "no Ethernet segment route: not in the election"
 			if v.ES {
 				df = "algorithm " + v.Alg
-				if v.Alg == "preference" {
+				if strings.HasSuffix(v.Alg, "preference") {
 					df += fmt.Sprintf(", preference %d", v.Pref)
+				}
+				if v.DP {
+					df += ", non-revertive"
+				}
+				if v.AC {
+					df += ", access-driven"
 				}
 			}
 			fwd := "forwards"
 			if !v.AD {
 				fwd = "does not forward (no Ethernet A-D route)"
+			} else if v.Single {
+				fwd = "single-active"
 			}
 			fmt.Fprintf(c.out, "  VTEP %s%s: %s; %s\n", v.Address, who, df, fwd)
 		}
@@ -134,7 +151,10 @@ func (c *cliCtx) esDetail(st MHStatus) {
 				fmt.Fprintf(c.out, "port %s, %s, ", v.Port, dfText(v))
 			}
 			fmt.Fprintf(c.out, "%d MACs, other VTEPs %s\n", v.MACs, orStr(strings.Join(v.VTEPs, ", "), "none"))
-			if s.Local {
+			if v.Blocked {
+				fmt.Fprintln(c.out, "    the port is blocked in both directions")
+			}
+			if s.Local && !s.Single {
 				fmt.Fprintf(c.out, "    flooded frames kept off the segment: %d as not DF, %d by split horizon\n", v.DropNotDF, v.DropHorizon)
 			}
 		}

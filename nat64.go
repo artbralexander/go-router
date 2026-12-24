@@ -104,6 +104,7 @@ type nat64Plan struct {
 	Pool    [2]netip.Addr
 	Static  [][2]netip.Addr // IPv6, IPv4
 	List    string          // for show
+	NoFast  string          // why the packets must go through the kernel's IP stack
 }
 
 func (p *nat64Plan) snap() *nat64Snap {
@@ -255,6 +256,9 @@ func planNAT64(c *Config) ([]nat64Plan, error) {
 			continue
 		}
 		p.Prefix = pfx
+		if c.IPsec != nil && slices.ContainsFunc(c.IPsec.MapBindings, func(b CryptoMapBinding) bool { return c.vrfOf(b.Interface) == vrf }) {
+			p.NoFast = "an interface has a crypto map, whose packets the kernel must see" // cmap_config.go
+		}
 		if d, ok := dyn[vrf]; ok {
 			acl, aclOK := acls[d.List]
 			pool, poolOK := pools[d.Pool]
@@ -500,6 +504,15 @@ func (in *nat64Inst) stop() {
 // startFast attaches the kernel fast path, or says why there is none: the
 // translator then handles every packet.
 func (in *nat64Inst) startFast() {
+	if in.plan.NoFast != "" {
+		if in.fast != nil {
+			in.x.setFast(nil)
+			in.fast.close()
+			in.fast = nil
+		}
+		in.noFast = in.plan.NoFast
+		return
+	}
 	if in.fast != nil {
 		if err := in.fast.load(&in.plan); err != nil {
 			slog.Warn("nat64: cannot reload the eBPF fast path", "device", in.plan.Device, "err", err)

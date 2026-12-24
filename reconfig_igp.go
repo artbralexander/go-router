@@ -35,6 +35,8 @@ func ospfCircuit(c OSPFIfaceConf) string {
 	// timers and keys are read per packet: a neighbor that does not follow is lost when its
 	// dead interval ends, one that does stays
 	c.HelloInterval, c.DeadInterval, c.HelloMultiplier, c.RetransmitInterval, c.TransmitDelay, c.Auth = 0, 0, 0, 0, 0, nil
+	c.OSPF2IfaceOpts = OSPF2IfaceOpts{} // ospf2_opts.go
+	c.FRRIface = FRRIface{}             // read by SPF
 	return marshal(c)
 }
 
@@ -47,7 +49,11 @@ func (o *OSPF) reconfigure(cfg *OSPFConfig) {
 
 // reconfigureLocked applies cfg with its network statements expanded. Caller holds o.mu.
 func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
+	stop := cfg.Shutdown && !o.cfg.Shutdown
 	o.cfg = cfg
+	if stop {
+		o.stopInterfaces() // ospf2_opts.go
+	}
 	o.applyAreas(cfg) // ospf_areaopts.go
 	o.applyPE()       // ospf_sham.go
 	want := map[string]OSPFIfaceConf{}
@@ -62,6 +68,7 @@ func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 		ic, ok := want[ospfKey(i.cfg)]
 		if !ok {
 			o.log.Info("interface removed", "if", i.ifc.Name)
+			o.goodbye(i) // ospf2_opts.go
 			o.detach(i)
 			continue
 		}
@@ -75,6 +82,7 @@ func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 			i.helloAt = time.Time{} // tell the neighbors at once
 		}
 		i.cfg = ic
+		o.applyTTL(i)                                                         // ospf2_opts.go
 		i.cost, i.prio = ospfIfCost(ic.Cost, i.ifc.Name, cfg.RefBandwidth), 1 // ospf_autocost.go
 		if ic.Priority != nil {
 			i.prio = uint8(*ic.Priority)
@@ -119,14 +127,16 @@ func ospf6RestartReason(old, new *OSPF6Config) string {
 		return "the router ID changed"
 	case old.Area != new.Area:
 		return "the default area changed"
-	case !jsonEqual(ospf6AreasFixed(old.Areas), ospf6AreasFixed(new.Areas)): // sham links change in place
+	case !jsonEqual(ospf6AreasFixed(old.Areas), ospf6AreasFixed(new.Areas)): // the rest changes in place (ospf6_opts.go)
 		return "area settings changed"
 	}
 	return ""
 }
 
 func ospf6Circuit(c OSPF6IfaceConf) string {
-	c.Cost, c.Priority, c.BFD, c.MTUIgnore, c.InstanceID = 0, nil, false, false, 0 // the instance ID in effect is compared apart
+	c.Cost, c.Priority, c.BFD, c.MTUIgnore, c.InstanceID = 0, nil, false, false, 0
+	c.RetransmitInterval, c.TransmitDelay, c.PrefixSuppression, c.Neighbors = 0, 0, nil, nil // the instance ID in effect is compared apart
+	c.FRRIface = FRRIface{}
 	return marshal(c)
 }
 
@@ -135,14 +145,15 @@ func (o *OSPF6) reconfigure(cfg *OSPF6Config) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.cfg = cfg
-	o.applyPE() // ospf6_sham.go
+	o.applyAreas(cfg) // ospf6_opts.go
+	o.applyPE()       // ospf6_sham.go
 	want := map[string]OSPF6IfaceConf{}
 	for _, ic := range cfg.Interfaces {
 		want[ic.Name] = ic
 	}
 	have := map[string]bool{}
 	for _, i := range slices.Clone(o.ifaces) {
-		if i.sham != nil {
+		if i.virtual() {
 			continue
 		}
 		ic, ok := want[i.cfg.Name]
@@ -214,7 +225,7 @@ func isisKey(c ISISIfaceConf) string { return c.Name + "|" + c.Address }
 
 func isisCircuitFixed(c ISISIfaceConf) string {
 	c.Metric, c.Priority, c.BFD, c.HelloInterval, c.HelloMultiplier, c.CSNPInterval = 0, nil, false, 0, 0, 0
-	c.HelloPadding, c.PrefixSuppress = nil, false
+	c.HelloPadding, c.PrefixSuppress, c.Metric6, c.FRR = nil, false, 0, nil
 	return marshal(c)
 }
 
@@ -248,7 +259,7 @@ func (s *ISIS) reconfigure(cfg *ISISConfig) {
 		}
 		have[isisKey(ic)], used[c.id] = true, true
 		n := s.newCircuit(ic, c.ifc, c.id)
-		c.cfg, c.metric, c.prio, c.helloInt, c.mult, c.csnpInt, c.padding = ic, n.metric, n.prio, n.helloInt, n.mult, n.csnpInt, n.padding
+		c.cfg, c.metric, c.metric6, c.prio, c.helloInt, c.mult, c.csnpInt, c.padding = ic, n.metric, n.metric6, n.prio, n.helloInt, n.mult, n.csnpInt, n.padding
 		for _, a := range c.adjs {
 			if !ic.BFD {
 				for _, stop := range a.bfdStop {
@@ -360,7 +371,7 @@ func (r *Router) ospfUnit() *unit {
 			return newOSPF(c.OSPF, c.routerID, r.mrib)
 		},
 		func(o *OSPF, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
-		func(c *OSPFConfig) []string { return append(c.routeMaps(), ospfFilterLists(c)...) })
+		func(c *OSPFConfig) []string { return append(c.policyRefs(), ospfFilterLists(c)...) })
 }
 
 func (r *Router) ospf6Unit(name string, field **OSPF6, v4 bool) *unit {
@@ -372,7 +383,7 @@ func (r *Router) ospf6Unit(name string, field **OSPF6, v4 bool) *unit {
 			return newOSPF6(cfg, c.ospf6RouterID("", v4), r.mrib)
 		},
 		func(o *OSPF6, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
-		func(c *OSPF6Config) []string { return c.routeMaps() })
+		func(c *OSPF6Config) []string { return append(c.policyRefs(), c.filterLists()...) })
 }
 
 func (r *Router) isisUnit() *unit {

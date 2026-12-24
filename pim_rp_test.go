@@ -311,7 +311,7 @@ end
 	if err != nil {
 		t.Fatal(err)
 	}
-	red := c.pimConf("red")
+	red := c.pimConf(false, "red")
 	if red == nil || len(red.Interfaces) != 1 || red.Interfaces[0].Name != "eth1" || red.RPs[0].Address != "10.8.8.8" || len(c.PIM.Interfaces) != 1 {
 		t.Fatalf("default %+v red %+v", c.PIM, red)
 	}
@@ -324,7 +324,7 @@ end
 		t.Fatal(err)
 	}
 	for g, want := range map[string]bool{"239.1.1.1": true, "239.255.1.1": false, "225.1.1.1": false} {
-		if _, ok := p.staticRP(ip(g)); ok != want {
+		if _, _, ok := p.staticRP(ip(g)); ok != want {
 			t.Errorf("%s has a static RP: %v", g, ok)
 		}
 	}
@@ -345,7 +345,7 @@ end
 	}
 	// a VRF member without multicast routing in its VRF stays where it always was
 	c, err = parseIOS("router-id 1.1.1.1\nvrf definition red\ninterface eth1\n vrf forwarding red\n ip address 10.0.0.1 255.255.255.0\n ip pim sparse-mode\nend\n")
-	if err != nil || c.pimConf("red") != nil || c.PIM == nil || len(c.PIM.Interfaces) != 1 {
+	if err != nil || c.pimConf(false, "red") != nil || c.PIM == nil || len(c.PIM.Interfaces) != 1 {
 		t.Errorf("%v %+v", err, c.PIM)
 	}
 }

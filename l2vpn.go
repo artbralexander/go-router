@@ -30,6 +30,7 @@ import (
 //	vfi, manual members     LDP FEC 128 (PW ID = VPN ID), RFC 4762
 //	vfi, autodiscovery ldp  BGP auto-discovery (RFC 6074) + LDP FEC 129
 //	vfi, autodiscovery bgp  BGP label blocks (RFC 4761)
+//	encapsulation l2tpv3    L2TPv3 control connections (l2tp_run.go), or none
 //
 // Lock order: L2VPN.mu is never held while calling LDP, BGP or the RIB, except
 // that BGP calls onVPLS with its own lock held, which only takes remoteMu.
@@ -43,12 +44,17 @@ type L2VPN struct {
 	// blocks. The RIB and LDP, replaced in tests.
 	transport func(netip.Addr) []PathNH
 	alloc     labelAllocator
+	// l2tp signals the L2TPv3 pseudowires; localAddr finds their local address
+	l2tp      *l2tpRunner
+	localAddr func(ifname string) (a netip.Addr, problem string)
 
 	syncMu      sync.Mutex // one sync at a time
 	mu          sync.Mutex
 	cfg         *L2VPNConfig
 	asn         uint32
 	ifMTU       map[string]int // configured interface MTUs: a pw-ether's is its pseudowire's
+	ifVRF       map[string]string
+	host        string
 	rid         netip.Addr
 	core        []string
 	pws         map[string]*l2pw // by l2pw.ID
@@ -130,13 +136,15 @@ type l2pw struct {
 	plan        l2PWPlan
 	planned     bool
 	pushVLAN    uint16
+	l2tp        *l2pwL2TP // nil: MPLS (l2tp_run.go)
 }
 
 func newL2VPN(cfg *Config, ldp *LDP, bgp *BGP, rib *MainRIB, dp l2Dataplane, log *slog.Logger) *L2VPN {
 	l := &L2VPN{log: log, ldp: ldp, bgp: bgp, rib: rib, dp: dp,
 		pws: map[string]*l2pw{}, names: map[string]bool{}, blocks: map[string][]*vplsBlock{},
 		local: map[nlri]localRoute{}, acUp: map[string]bool{}, bridges: map[int]l2BridgePlan{}, xcs: map[string]string{},
-		errs: map[string]string{}, remote: map[nlri]*vplsRemote{}, kick: make(chan struct{}, 1)}
+		errs: map[string]string{}, remote: map[nlri]*vplsRemote{}, kick: make(chan struct{}, 1), localAddr: localIPv4}
+	l.l2tp = newL2TPRunner(log, l.Kick)
 	if rib != nil {
 		l.transport = rib.Transport
 	}
@@ -161,7 +169,13 @@ func (l *L2VPN) configure(cfg *Config) {
 		l.asn = cfg.BGP.ASN
 	}
 	l.rid = l.cfg.routerIDOf(cfg)
-	l.ifMTU = map[string]int{}
+	l.host = l2tpHostname(cfg)
+	l.ifMTU, l.ifVRF = map[string]int{}, map[string]string{}
+	for _, k := range l.cfg.Classes {
+		if v := cfg.vrfOf(k.LocalInterface); k.LocalInterface != "" && v != "" {
+			l.ifVRF[k.LocalInterface] = v
+		}
+	}
 	for _, ic := range cfg.Interfaces {
 		if ic.MTU != 0 {
 			l.ifMTU[ic.Name] = ic.MTU
@@ -208,6 +222,9 @@ func (l *L2VPN) Run(ctx context.Context) error {
 	}
 	t := time.NewTicker(3 * time.Second)
 	defer t.Stop()
+	l2tpDone := make(chan struct{})
+	go func() { defer close(l2tpDone); l.l2tp.Run(ctx) }()
+	defer func() { <-l2tpDone }()
 	l.sync()
 	for {
 		select {
@@ -224,6 +241,7 @@ func (l *L2VPN) Run(ctx context.Context) error {
 
 // Stop withdraws everything: routes, pseudowires and dataplane state.
 func (l *L2VPN) Stop() {
+	l.l2tp.Close()
 	if l.bgp != nil {
 		l.mu.Lock()
 		local := l.local
@@ -331,7 +349,11 @@ func (l *L2VPN) want(remote map[nlri]*vplsRemote) (map[string]*l2pw, map[nlri]lo
 		class := l.cfg.class(x.Class)
 		p := &l2pw{ID: "xc:" + x.Interface, Kind: "xconnect", Owner: x.Interface, Peer: netip.MustParseAddr(x.Peer),
 			Signal: "ldp-128", VCID: x.VCID, MTU: x.mtu(), vpp: l.homes.ac(x.Interface)}
-		ldpSpec(p, class, pwFEC{ID: x.VCID, HasID: true}, p.MTU)
+		if x.Encap == "l2tpv3" {
+			l.setL2TP(p, class, x.Manual)
+		} else {
+			ldpSpec(p, class, pwFEC{ID: x.VCID, HasID: true}, p.MTU)
+		}
 		if p.spec.FEC.Type == pwTypeEthVLAN {
 			p.pushVLAN = vlanOf(x.Interface)
 		}
@@ -339,7 +361,9 @@ func (l *L2VPN) want(remote map[nlri]*vplsRemote) (map[string]*l2pw, map[nlri]lo
 			p.local = true
 			if x.MTU == 0 && l.ifMTU[x.Interface] != 0 {
 				p.MTU = l.ifMTU[x.Interface]
-				ldpSpec(p, class, pwFEC{ID: x.VCID, HasID: true}, p.MTU)
+				if !p.isL2TP() {
+					ldpSpec(p, class, pwFEC{ID: x.VCID, HasID: true}, p.MTU)
+				}
 			}
 		}
 		add(p)
@@ -362,7 +386,11 @@ func (l *L2VPN) want(remote map[nlri]*vplsRemote) (map[string]*l2pw, map[nlri]lo
 			peer := netip.MustParseAddr(m.Peer)
 			p := &l2pw{ID: "vfi:" + v.Name + ":" + m.Peer, Kind: "vfi", Owner: v.Name, Bridge: bridge, Peer: peer,
 				Signal: "ldp-128", VCID: v.VPNID, MTU: v.mtu(), vpp: l.homes.bd(bridge)}
-			ldpSpec(p, class, pwFEC{ID: v.VPNID, HasID: true}, p.MTU)
+			if m.Encap == "l2tpv3" {
+				l.setL2TP(p, class, nil)
+			} else {
+				ldpSpec(p, class, pwFEC{ID: v.VPNID, HasID: true}, p.MTU)
+			}
 			add(p)
 		}
 		switch v.Autodiscovery {
@@ -599,7 +627,7 @@ func (l *L2VPN) sync() {
 	want, routes := l.want(remote)
 	specs := map[string]PWSpec{}
 	for _, p := range want {
-		if p.Signal == "bgp" {
+		if !p.isLDP() {
 			continue
 		}
 		if p.Kind == "xconnect" && !l.acUp[p.Owner] {
@@ -607,6 +635,8 @@ func (l *L2VPN) sync() {
 		}
 		specs[p.ldpID] = p.spec
 	}
+	l2tpWants, l2tpReserved := l.l2tpWants(want)
+	rid, host := l.rid, l.host
 	oldLocal := l.local
 	l.local = routes
 	l.mu.Unlock()
@@ -615,6 +645,8 @@ func (l *L2VPN) sync() {
 	if l.ldp != nil {
 		l.ldp.SetPseudowires(specs)
 	}
+	l.l2tp.Set(l2tpWants, l2tpReserved, rid, host)
+	l2tpStates, l2tpErrs := l.l2tp.States()
 	if l.bgp != nil {
 		// only what changed: setting a route makes BGP select and advertise
 		// it again and call onVPLS, which would start another pass
@@ -635,7 +667,7 @@ func (l *L2VPN) sync() {
 	}
 	transport := map[netip.Addr][]PathNH{}
 	for _, p := range want {
-		if _, ok := transport[p.Peer]; !ok && l.transport != nil {
+		if _, ok := transport[p.Peer]; !ok && l.transport != nil && !p.isL2TP() {
 			transport[p.Peer] = l.transport(p.Peer)
 		}
 	}
@@ -671,7 +703,11 @@ func (l *L2VPN) sync() {
 	}
 	for id, p := range want {
 		old := l.pws[id]
-		l.resolve(p, states, transport[p.Peer])
+		if p.isL2TP() {
+			l.resolveL2TP(p, l2tpStates, l2tpErrs)
+		} else {
+			l.resolve(p, states, transport[p.Peer])
+		}
 		if old != nil {
 			p.planned, p.plan = old.planned, old.plan
 			p.Since = old.Since
@@ -736,8 +772,8 @@ func (l *L2VPN) sync() {
 	}
 	l.xcs = xcs
 	core := l.core
-	if len(l.pws) == 0 {
-		core = nil // no pseudowires: leave the core interfaces alone
+	if !slices.ContainsFunc(slices.Collect(maps.Values(l.pws)), func(p *l2pw) bool { return !p.isL2TP() }) {
+		core = nil // no pseudowires over MPLS: leave the core interfaces alone
 	}
 	// SetCore is idempotent and cheap, so it runs on every pass while there
 	// are pseudowires: a VLAN subinterface created on a core interface later
@@ -788,11 +824,11 @@ func (l *L2VPN) sync() {
 				continue
 			}
 			for _, p := range l.pws {
-				if p.Owner == b.VFI && p.Signal != "bgp" && p.Up {
+				if p.Owner == b.VFI && p.isLDP() && p.Up {
 					go l.ldp.SendMACWithdraw(p.ldpID, macs)
 				}
 			}
-			l.log.Info("l2vpn: attachment circuit down, MAC withdrawal sent", "interface", ac, "bridge-domain", b.ID, "macs", len(macs))
+			l.log.Info("l2vpn: attachment circuit down, MAC withdrawal sent (LDP pseudowires)", "interface", ac, "bridge-domain", b.ID, "macs", len(macs))
 		}
 	}
 	l.snapshotACMACs()
@@ -847,6 +883,11 @@ func ifnameOf(idx int) string {
 // planPW is the dataplane state of a pseudowire. Caller holds mu.
 func (l *L2VPN) planPW(p *l2pw) l2PWPlan {
 	plan := l2PWPlan{VPP: p.vpp, Name: p.Name, Local: p.local, Bridge: p.Bridge, MTU: p.MTU, RxLabel: p.LocalLabel}
+	if p.isL2TP() {
+		plan.RxLabel = 0
+		p.planL2TP(&plan)
+		return plan
+	}
 	vlanPW := p.spec.FEC.Type == pwTypeEthVLAN && p.pushVLAN != 0
 	plan.Rx = pwRxValue{CW: p.CW, PopVLAN: vlanPW}
 	if p.Up && p.RemoteLabel != 0 && len(p.Transport) < pwMaxLabels {
@@ -863,7 +904,7 @@ func (l *L2VPN) planPW(p *l2pw) l2PWPlan {
 func planEqual(a, b l2PWPlan) bool {
 	return a.VPP == b.VPP && a.Name == b.Name && a.Local == b.Local && a.Bridge == b.Bridge && a.MTU == b.MTU && a.RxLabel == b.RxLabel && a.Rx == b.Rx &&
 		a.Up == b.Up && a.Tx.OutIf == b.Tx.OutIf && a.Tx.NextHop == b.Tx.NextHop && slices.Equal(a.Tx.Labels, b.Tx.Labels) &&
-		a.Tx.CW == b.Tx.CW && a.Tx.PushTCI == b.Tx.PushTCI && a.Tx.TTL == b.Tx.TTL
+		l2tpPlanEqual(a.L2TP, b.L2TP) && a.Tx.CW == b.Tx.CW && a.Tx.PushTCI == b.Tx.PushTCI && a.Tx.TTL == b.Tx.TTL
 }
 
 // ---------------------------------------------------------------- status
@@ -877,39 +918,42 @@ type L2VPNStatus struct {
 	Errors        map[string]string   `json:"errors,omitempty"`
 	Routes        []L2VPNRouteStatus  `json:"bgp_routes,omitempty"`
 	LastSync      time.Time           `json:"last_sync"`
+	L2TPTunnels   []L2TPTunnelStatus  `json:"l2tp_tunnels,omitempty"`
 }
 
 type L2VPNPWStatus struct {
-	ID           string        `json:"id"`
-	Kind         string        `json:"kind"`
-	Owner        string        `json:"owner"` // attachment circuit or VFI
-	BridgeDomain int           `json:"bridge_domain,omitempty"`
-	Peer         string        `json:"peer"`
-	Signal       string        `json:"signalling"`
-	VCID         uint32        `json:"vc_id"`
-	RemoteVE     uint16        `json:"remote_ve,omitempty"`
-	Device       string        `json:"device"`
-	Up           bool          `json:"up"`
-	Reason       string        `json:"reason,omitempty"`
-	Since        time.Time     `json:"since"`
-	LocalLabel   uint32        `json:"local_label,omitempty"`
-	RemoteLabel  uint32        `json:"remote_label,omitempty"`
-	CW           bool          `json:"control_word"`
-	MTU          int           `json:"mtu"`
-	Type         string        `json:"pw_type"`
-	Transport    []uint32      `json:"transport_labels,omitempty"`
-	OutIf        string        `json:"out_interface,omitempty"`
-	NextHop      string        `json:"next_hop,omitempty"`
-	LocalStatus  string        `json:"local_status,omitempty"`
-	RemoteStatus string        `json:"remote_status,omitempty"`
-	RemoteMTU    uint16        `json:"remote_mtu,omitempty"`
-	RemoteType   string        `json:"remote_pw_type,omitempty"`
-	RemoteDesc   string        `json:"remote_description,omitempty"`
-	RemoteVCCV   string        `json:"remote_vccv,omitempty"`
-	StatusTLV    bool          `json:"remote_status_tlv,omitempty"`
-	Released     string        `json:"released,omitempty"`
-	FEC          string        `json:"fec,omitempty"`
-	Counters     *l2PWCounters `json:"counters,omitempty"`
+	ID           string             `json:"id"`
+	Kind         string             `json:"kind"`
+	Owner        string             `json:"owner"` // attachment circuit or VFI
+	BridgeDomain int                `json:"bridge_domain,omitempty"`
+	Peer         string             `json:"peer"`
+	Signal       string             `json:"signalling"`
+	VCID         uint32             `json:"vc_id"`
+	RemoteVE     uint16             `json:"remote_ve,omitempty"`
+	Device       string             `json:"device"`
+	Up           bool               `json:"up"`
+	Reason       string             `json:"reason,omitempty"`
+	Since        time.Time          `json:"since"`
+	LocalLabel   uint32             `json:"local_label,omitempty"`
+	RemoteLabel  uint32             `json:"remote_label,omitempty"`
+	CW           bool               `json:"control_word"`
+	MTU          int                `json:"mtu"`
+	Type         string             `json:"pw_type"`
+	Transport    []uint32           `json:"transport_labels,omitempty"`
+	OutIf        string             `json:"out_interface,omitempty"`
+	NextHop      string             `json:"next_hop,omitempty"`
+	LocalStatus  string             `json:"local_status,omitempty"`
+	RemoteStatus string             `json:"remote_status,omitempty"`
+	RemoteMTU    uint16             `json:"remote_mtu,omitempty"`
+	RemoteType   string             `json:"remote_pw_type,omitempty"`
+	RemoteDesc   string             `json:"remote_description,omitempty"`
+	RemoteVCCV   string             `json:"remote_vccv,omitempty"`
+	StatusTLV    bool               `json:"remote_status_tlv,omitempty"`
+	Released     string             `json:"released,omitempty"`
+	FEC          string             `json:"fec,omitempty"`
+	Counters     *l2PWCounters      `json:"counters,omitempty"`
+	Encap        string             `json:"encapsulation"` // mpls or l2tpv3
+	L2TP         *L2TPSessionStatus `json:"l2tp,omitempty"`
 }
 
 type L2VPNVFIStatus struct {
@@ -964,10 +1008,11 @@ func (l *L2VPN) Status(withMACs bool) L2VPNStatus {
 	}
 	l.remoteMu.Unlock()
 	sort.Slice(routes, func(i, j int) bool { return routes[i].Route < routes[j].Route })
+	tunnels := l.l2tp.eng.Tunnels()
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	st := L2VPNStatus{RouterID: l.rid.String(), Routes: routes, LastSync: l.lastSync}
+	st := L2VPNStatus{RouterID: l.rid.String(), Routes: routes, LastSync: l.lastSync, L2TPTunnels: tunnels}
 	if len(l.errs) > 0 {
 		st.Errors = map[string]string{}
 		for k, v := range l.errs {
@@ -978,11 +1023,14 @@ func (l *L2VPN) Status(withMACs bool) L2VPNStatus {
 		ps := L2VPNPWStatus{ID: p.ID, Kind: p.Kind, Owner: p.Owner, BridgeDomain: p.Bridge, Peer: p.Peer.String(),
 			Signal: p.Signal, VCID: p.VCID, RemoteVE: p.RemoteVE, Device: p.Name, Up: p.Up, Reason: p.Reason, Since: p.Since,
 			LocalLabel: p.LocalLabel, RemoteLabel: p.RemoteLabel, CW: p.CW, MTU: p.MTU, Transport: p.Transport,
-			OutIf: p.OutIf, Type: pwTypeName(pwTypeEth)}
+			OutIf: p.OutIf, Type: pwTypeName(pwTypeEth), Encap: "mpls"}
 		if p.NextHop.IsValid() {
 			ps.NextHop = p.NextHop.String()
 		}
-		if p.Signal != "bgp" {
+		if p.isL2TP() {
+			ps.Type = pwTypeName(p.spec.FEC.Type)
+			p.statusL2TP(&ps)
+		} else if p.Signal != "bgp" {
 			ps.Type = pwTypeName(p.spec.FEC.Type)
 			ps.FEC = p.spec.FEC.String()
 			r := p.Remote

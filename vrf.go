@@ -99,6 +99,7 @@ type VRFs struct {
 	mu      sync.Mutex
 	rmacRef map[rmacKey]int
 	hosts   map[netip.Addr]map[nlri]*bgpPath // MAC/IP routes of other VTEPs with an L3VNI
+	segs    vrfSegments                      // their Ethernet segments (evpn_massmove.go)
 	local   *localHosts                      // hosts that are here (evpn_irb.go)
 
 	qmu   sync.Mutex
@@ -112,7 +113,7 @@ type VRFs struct {
 
 func newVRFs(global *BGP, pol *routePolicy, dp vrfDataplane, vtep netip.Addr) *VRFs {
 	m := &VRFs{global: global, byName: map[string]*VRF{}, dp: dp, pol: pol, vtep: vtep,
-		log: slog.With("proto", "vrf"), rmacRef: map[rmacKey]int{}, hosts: map[netip.Addr]map[nlri]*bgpPath{}, qsig: make(chan struct{}, 1)}
+		log: slog.With("proto", "vrf"), rmacRef: map[rmacKey]int{}, hosts: map[netip.Addr]map[nlri]*bgpPath{}, segs: newVRFSegments(), qsig: make(chan struct{}, 1)}
 	if global != nil {
 		global.mu.Lock()
 		global.onVPN = func(n nlri, best *bgpPath) { m.enqueue(leakEvent{n: n, best: best}) }
@@ -314,6 +315,12 @@ func (m *VRFs) importRoute(n nlri, best *bgpPath, backup bool) {
 		}
 		return
 	}
+	if n.Fam == famEVPN && segmentAD(n) {
+		if !backup {
+			m.segmentRoute(n, best)
+		}
+		return
+	}
 	m.importTo(n, best, nil, backup)
 }
 
@@ -370,7 +377,8 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 		if want && evpn {
 			if v.cfg.VNI == 0 {
 				want = m.wantsMPLS(v, best, prefix, field, host)
-			} else if want = vni != 0 && rmac != nil && rtMatch(best.Attrs.ExtCommunities, v.p.evpnImportRT); want && host != nil {
+			} else if want = vni != 0 && rmac != nil && !otherVTEP(m.vtep, best.Attrs.NextHop.Unmap()) &&
+				rtMatch(best.Attrs.ExtCommunities, v.p.evpnImportRT); want && host != nil {
 				want = v.hostRoutes && vni == v.cfg.VNI && !m.local.has(v.name, prefix.Addr())
 			}
 		} else if want {

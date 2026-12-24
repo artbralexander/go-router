@@ -41,6 +41,7 @@ func (h *vppL2Homes) get(id int) (string, bool) {
 
 const (
 	vppNoCWAdd  = "a control word, which VPP can remove but not add"
+	vppNoL2TP   = "L2TPv3, which VPP has over IPv6 only"
 	vppPeerCWEr = "the PE asks for a control word, which VPP cannot add: with control-word on this instance the kernel forwards it"
 )
 
@@ -103,6 +104,9 @@ func (c *Config) vppL2Homes() *vppL2Homes {
 		}
 		if i := slices.IndexFunc(l.VFIs, func(v VFIConfig) bool { return v.Name == b.VFI }); b.VFI != "" && i >= 0 {
 			v := &l.VFIs[i]
+			if slices.ContainsFunc(v.Members, func(m VFIMember) bool { return m.Encap == "l2tpv3" }) {
+				why = vppNoL2TP // whatever the MPLS core is
+			}
 			cw := v.ControlWord == "include"
 			for _, m := range v.Members {
 				cw = cw || l.class(m.Class).ControlWord == "include"
@@ -121,6 +125,9 @@ func (c *Config) vppL2Homes() *vppL2Homes {
 	}
 	for _, x := range l.Xconnects {
 		why := port(x.Interface)
+		if x.Encap == "l2tpv3" {
+			why = vppNoL2TP
+		}
 		if l.class(x.Class).ControlWord == "include" {
 			why = orStr(why, vppNoCWAdd)
 		}
@@ -202,7 +209,7 @@ func vppL2Modes(c *Config, set func(name, why string)) {
 	if h.Core == "" {
 		return
 	}
-	if l := c.L2VPN; l != nil && len(l.Xconnects)+len(l.VFIs) > 0 && c.MPLS != nil {
+	if l := c.L2VPN; l != nil && l.usesMPLS() && c.MPLS != nil {
 		for _, n := range c.MPLS.Interfaces {
 			set(n, "L2VPN pseudowire core (decapsulation in the kernel: "+h.Core+")")
 		}

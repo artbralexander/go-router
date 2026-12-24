@@ -101,6 +101,8 @@ func (a *OSPFAuth) lines() []string {
 	switch a.Type {
 	case "null":
 		return []string{"authentication null"}
+	case "key-chain":
+		return []string{"authentication key-chain " + a.KeyChain}
 	case "md5":
 		out := []string{"authentication message-digest"}
 		for _, k := range a.md5Keys() {
@@ -176,7 +178,7 @@ func (o *OSPF) helloTimers(i *ospfIface, now time.Time) {
 		o.nbrDown(n)
 		delete(i.nbrs, a)
 		if !i.noDR() {
-			o.elect(i)
+			o.neighborChange(i)
 		}
 	}
 }
@@ -223,7 +225,7 @@ func (ic *OSPFIfaceConf) validateTimers() error {
 			return fmt.Errorf("%s: retransmit-interval and transmit-delay are 1-65535 seconds", where)
 		}
 	}
-	return nil
+	return ic.OSPF2IfaceOpts.validate(where) // ospf2_opts.go
 }
 
 func (ic *OSPFIfaceConf) timerLines() []string {
@@ -237,7 +239,7 @@ func (ic *OSPFIfaceConf) timerLines() []string {
 	if ic.TransmitDelay > 0 {
 		out = append(out, fmt.Sprintf("transmit-delay %d", ic.TransmitDelay))
 	}
-	return out
+	return append(out, ic.OSPF2IfaceOpts.lines()...) // ospf2_opts.go
 }
 
 // ---- grammar
@@ -251,6 +253,7 @@ func addOSPFIfaceGrammar(g map[string]*cliNode) {
 	}
 	ospf := childNamed(childNamed(g[modeIf], "ip"), "ospf")
 	ospf.children = append(ospf.children,
+		frrIfNode(func(b *iosB, _ []string) *FRRIface { return &b.ospfIf(b.iface).FRRIface }),
 		secs("retransmit-interval", "Time between retransmitting lost link state advertisements", func(i *OSPFIfaceConf, v int) { i.RetransmitInterval = v }),
 		secs("transmit-delay", "Link state transmit delay", func(i *OSPFIfaceConf, v int) { i.TransmitDelay = v }))
 	dead := childNamed(ospf, "dead-interval")

@@ -675,3 +675,22 @@ func TestVPPL2KernelKeepsMAC(t *testing.T) {
 		t.Errorf("the kernel's bridge gets %v", b.MAC)
 	}
 }
+
+// L2TPv3 stays in the kernel, and only its own ports: the MPLS core and the services beside
+// it are VPP's.
+func TestVPPL2TPv3StaysInTheKernel(t *testing.T) {
+	const l2tp = "pseudowire-class L3\n encapsulation l2tpv3\n ip local interface vpp1\n" +
+		"interface vpp2\n xconnect 10.0.0.9 60 encapsulation l2tpv3 pw-class L3\n"
+	c := vppL2Conf(t, l2tp+"interface vpp3\n xconnect 10.0.0.2 70 encapsulation mpls\n")
+	m := vppPortModes(c)
+	if want := "L2VPN attachment circuit (" + vppNoL2TP + ")"; m["vpp2"] != want || m["vpp1"] != "" || m["vpp3"] != "" {
+		t.Errorf("modes %q", m)
+	}
+	if h := c.vppL2Homes(); h.ac("vpp2") || !h.ac("vpp3") {
+		t.Errorf("homes %+v", h)
+	}
+	c = mustParse(t, "router-id 10.0.0.1\ndataplane vpp\n port vpp1 af-packet eth9\n port vpp2 af-packet eth8\ninterface vpp1\n ip address 10.0.0.1/24\n"+l2tp)
+	if m := vppPortModes(c); m["vpp1"] != "" || !strings.Contains(m["vpp2"], vppNoL2TP) {
+		t.Errorf("without MPLS: %q", m)
+	}
+}

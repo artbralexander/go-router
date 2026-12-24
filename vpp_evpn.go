@@ -680,7 +680,7 @@ func (b *vppBD) neighborIPs(a netip.Addr) []netip.Addr {
 	if b.MPLS {
 		return []netip.Addr{a}
 	}
-	return []netip.Addr{a, netip.AddrFrom16(a.As16())}
+	return vtepNextHops(a)
 }
 
 // bdMembers: an access port is still in the domain. Caller holds mu.

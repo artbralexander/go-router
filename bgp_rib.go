@@ -297,13 +297,14 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 		"mp_reach", u.MPReach != nil, "mp_unreach", u.MPUnreach != nil, "malformed", u.Malformed) // "debug ip bgp"
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.lsReceived(s, u) // bgp_ls.go
 	if s.families[famRTC] {
 		s.rtc.batch = true
 		defer b.rtcFlush(s)
 	}
 	if len(u.Withdrawn) == 0 && len(u.NLRI) == 0 && u.MPReach == nil {
 		switch {
-		case u.MPUnreach != nil && len(u.MPUnreach.NLRI) == 0:
+		case u.MPUnreach != nil && len(u.MPUnreach.NLRI) == 0 && u.MPUnreach.skipped.n == 0:
 			b.endOfRIB(s.peer, u.MPUnreach.Fam.ribFamily()) // End-of-RIB (RFC 4724)
 			b.grEOR(s, u.MPUnreach.Fam)
 		case u.MPUnreach == nil && u.Attrs == nil:
@@ -1315,6 +1316,8 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	}
 	if nhSelf {
 		switch fam {
+		case famLS:
+			a.NextHop, a.LinkLocal = s.lsNextHop() // bgp_ls.go
 		case famRTC:
 			a.NextHop, a.LinkLocal = s.local4, netip.Addr{}
 			if !a.NextHop.IsValid() {
@@ -1373,6 +1376,12 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 			}
 		} else {
 			a.LinkLocal = netip.Addr{}
+		}
+	}
+	if fam == famLS && !nhSelf {
+		a.LinkLocal = netip.Addr{} // means nothing on another link
+		if !a.NextHop.IsValid() {
+			a.NextHop, a.LinkLocal = s.lsNextHop()
 		}
 	}
 	if isVPN(fam) && !a.NextHop.IsValid() {
@@ -1483,14 +1492,24 @@ const updateRoom = bgpHeaderLen + 4 + 4 + 5 + 32 + 64
 // bytes). One that does not, say from a long AS path or thousands of communities, is
 // not advertised: a longer message makes the neighbor reset the session.
 func (b *BGP) attrsFit(s *session, n nlri, a *pathAttrs) bool {
-	if len(encodeAttrs(a, s.as4, a.NextHop.Is4()))+updateRoom <= bgpMaxLen {
+	room := updateRoom
+	if n.Fam == famLS {
+		room += len(n.EVPN)
+	}
+	if len(encodeAttrs(a, s.as4, a.NextHop.Is4()))+room <= bgpMaxLen {
 		return true
+	}
+	if n.Fam == famLS && a.LinkState != nil {
+		b.lsShrink(s, n, a) // bgp_ls.go
+		if len(encodeAttrs(a, s.as4, a.NextHop.Is4()))+room <= bgpMaxLen {
+			return true
+		}
 	}
 	s.peer.oversize.Add(1)
 	if now := time.Now(); now.Sub(s.oversizeLog) >= time.Minute {
 		s.oversizeLog = now
 		b.log.Warn("route not advertised: its path attributes do not fit in a BGP message",
-			"peer", s.peer.name(), "prefix", n.Prefix, "as_path_length", a.asPathLen(),
+			"peer", s.peer.name(), "prefix", n.String(), "as_path_length", a.asPathLen(),
 			"communities", len(a.Communities)+len(a.ExtCommunities)+len(a.LargeCommunities), "total", s.peer.oversize.Load())
 	}
 	return false
@@ -1520,6 +1539,7 @@ type BGPNeighborStatus struct {
 	Discarded uint64 `json:"discarded_attributes,omitempty"`
 	// routes not advertised because their attributes do not fit in a message
 	Oversize  uint64 `json:"oversize_routes,omitempty"`
+	LSIgnored uint64 `json:"malformed_link_state,omitempty"` // malformed link-state NLRI (bgp_ls.go)
 	LastError string `json:"last_error,omitempty"`
 	// InboundRefused is why connections the neighbor opens cannot be verified, with a key
 	InboundRefused string            `json:"inbound_refused,omitempty"`
@@ -1639,7 +1659,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 		p.mu.Lock()
 		st := BGPNeighborStatus{
 			Address: p.name(), RemoteAS: p.remoteAS(), State: p.state, Type: "ebgp",
-			MsgIn: p.msgIn.Load(), MsgOut: p.msgOut.Load(), Malformed: p.malformed.Load(), Discarded: p.discarded.Load(), Oversize: p.oversize.Load(), LastError: p.lastError, Description: p.cfg.Description,
+			MsgIn: p.msgIn.Load(), MsgOut: p.msgOut.Load(), Malformed: p.malformed.Load(), Discarded: p.discarded.Load(), Oversize: p.oversize.Load(), LSIgnored: p.lsBad.Load(), LastError: p.lastError, Description: p.cfg.Description,
 			SoftIn: p.cfg.SoftReconfigIn,
 		}
 		if p.confed {

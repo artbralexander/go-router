@@ -167,27 +167,16 @@ func (c *Config) validateVPWS() error {
 			return fmt.Errorf("evpn ethernet-segment %d: redundancy must be all-active or single-active", s.ID)
 		}
 	}
-	single := map[string]int{}
 	if c.L2 != nil {
 		for _, p := range c.L2.Ports {
 			if u := ac[p.Name]; u != "" && !evpnACPort(p) {
 				return fmt.Errorf("%s: interface %s is also a switch port", u, p.Name)
-			}
-			if s := c.EVPN.segment(p.EthernetSegment); s != nil && s.Redundancy == "single-active" {
-				single[p.Name] = s.ID
 			}
 		}
 	}
 	used := func(port, by string) error {
 		if u := ac[port]; u != "" {
 			return fmt.Errorf("%s: interface %s is used by %s", u, port, by)
-		}
-		parent, _, sub := subInterface(port)
-		if !sub {
-			parent = port
-		}
-		if id := single[parent]; id != 0 {
-			return fmt.Errorf("evpn ethernet-segment %d: redundancy single-active is for point-to-point instances, and %s is in %s", id, port, by)
 		}
 		return nil
 	}
@@ -445,9 +434,9 @@ func (m *evpnMPLS) wireRole(w *evWire, s *mhSeg) uint16 {
 		return 0
 	}
 	cands, _ := m.e.mh.peersOf(s.ESI)
-	cands = append(cands, dfCandidate{m.e.vtep, s.Alg, s.Pref})
+	cands = append(cands, m.e.mh.self(s))
 	cands = slices.DeleteFunc(cands, func(c dfCandidate) bool { return c.Addr == d.Winner })
-	if next, _ := electDF(cands, s.tag(w.plan.ID)); next.Addr == m.e.vtep {
+	if next, _ := electDF(cands, s.ESI, s.tag(w.plan.ID)); next.Addr == m.e.vtep {
 		return l2AttrB
 	}
 	return 0

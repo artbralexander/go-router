@@ -80,31 +80,20 @@ func TestEVPNMHRouteCodec(t *testing.T) {
 func TestEVPNMHExtCommunities(t *testing.T) {
 	esi := esiType3(hwaddr("44:38:39:ff:ff:01"), 1)
 	for c, want := range map[uint64]string{
-		esImportRT(esi):                "ES-Import-Rt:44:38:39:ff:ff:01",
-		esiLabelEC(false):              "ESI-label-Rt:AA",
-		esiLabelEC(true):               "ESI-label-Rt:SA",
-		dfElectionEC(dfAlgPref, 50000): "DF:(alg: 2, pref: 50000)",
-		dfElectionEC(dfAlgModulo, 0):   "DF:(alg: 0)",
-		macMobilityEC(7, false):        "MM:7",
-		macMobilityEC(7, true):         "MM:7, sticky MAC",
-		ndProxyEC():                    "ND:Proxy",
+		esImportRT(esi):         "ES-Import-Rt:44:38:39:ff:ff:01",
+		esiLabelEC(false):       "ESI-label-Rt:AA",
+		esiLabelEC(true):        "ESI-label-Rt:SA",
+		macMobilityEC(7, false): "MM:7",
+		macMobilityEC(7, true):  "MM:7, sticky MAC",
+		ndProxyEC():             "ND:Proxy",
 	} {
 		if got := extCommString(c); got != want {
 			t.Errorf("%016x: %q, want %q", c, got, want)
 		}
 	}
 	// octets as RFC 7432, 8584 and 9785 lay them out
-	if c := dfElectionEC(dfAlgPref, 0x1234); c != 0x0606020000001234 {
-		t.Errorf("DF election community %016x", c)
-	}
 	if c := esImportRT(esi); c != 0x0602443839ffff01 {
 		t.Errorf("ES-import %016x", c)
-	}
-	if alg, pref := dfFromEC([]uint64{encapVXLAN(), dfElectionEC(2, 9)}); alg != 2 || pref != 9 {
-		t.Errorf("alg %d pref %d", alg, pref)
-	}
-	if alg, _ := dfFromEC(nil); alg != dfAlgModulo {
-		t.Errorf("no community is algorithm %d", alg)
 	}
 	if s, st := mobilityFromEC([]uint64{macMobilityEC(4000000000, true)}); s != 4000000000 || !st {
 		t.Errorf("mobility %d %v", s, st)
@@ -129,7 +118,9 @@ func TestEVPNMHNexthopMessages(t *testing.T) {
 // ---------------------------------------------------------------- election
 
 func TestEVPNMHElection(t *testing.T) {
-	c := func(a string, alg uint8, pref uint16) dfCandidate { return dfCandidate{ip(a), alg, pref} }
+	c := func(a string, alg uint8, pref uint16) dfCandidate {
+		return dfCandidate{Addr: ip(a), Alg: alg, Pref: pref}
+	}
 	for _, x := range []struct {
 		name  string
 		cands []dfCandidate
@@ -146,7 +137,7 @@ func TestEVPNMHElection(t *testing.T) {
 		{"addresses in numeric order", []dfCandidate{c("10.0.0.10", 0, 0), c("10.0.0.9", 0, 0)}, 2, "10.0.0.9", "modulo"},
 		{"no agreement", []dfCandidate{c("10.0.0.1", 2, 1), c("10.0.0.2", 0, 0)}, 3, "10.0.0.2", "the VTEPs announce different algorithms"},
 	} {
-		w, rule := electDF(x.cands, x.vni)
+		w, rule := electDF(x.cands, mhTestESI, x.vni)
 		if w.Addr != ip(x.want) || !strings.Contains(rule, x.rule) {
 			t.Errorf("%s: %s (%s)", x.name, w.Addr, rule)
 		}
@@ -156,11 +147,11 @@ func TestEVPNMHElection(t *testing.T) {
 	for i := 0; i < 500; i++ {
 		var cs []dfCandidate
 		for j := 0; j < 1+rnd.Intn(5); j++ {
-			cs = append(cs, dfCandidate{netip.AddrFrom4([4]byte{10, 0, 0, byte(j + 1)}), uint8(2 * rnd.Intn(2)), uint16(rnd.Intn(3))})
+			cs = append(cs, dfCandidate{Addr: netip.AddrFrom4([4]byte{10, 0, 0, byte(j + 1)}), Alg: uint8(2 * rnd.Intn(2)), Pref: uint16(rnd.Intn(3))})
 		}
-		first, _ := electDF(cs, uint32(i))
+		first, _ := electDF(cs, mhTestESI, uint32(i))
 		rnd.Shuffle(len(cs), func(a, b int) { cs[a], cs[b] = cs[b], cs[a] })
-		if again, _ := electDF(cs, uint32(i)); again != first {
+		if again, _ := electDF(cs, mhTestESI, uint32(i)); again != first {
 			t.Fatalf("%v: %v then %v", cs, first, again)
 		}
 	}
@@ -351,7 +342,10 @@ type mhBridge struct {
 	known  map[string]bool
 	links  map[string]bool
 	noNH   bool
-	now    func() time.Time
+
+	blocked   map[string]bool
+	announced []string
+	now       func() time.Time
 
 	// neighbour table and gateway (evpn_irb_test.go)
 	neigh    map[netip.Addr]hostNeigh
@@ -425,6 +419,26 @@ func (d *mhBridge) SetKnown(_ string, m net.HardwareAddr, on bool) error {
 	return nil
 }
 func (d *mhBridge) FilterDrops(string) (uint64, uint64) { return 0, 0 }
+func (d *mhBridge) SetBlocked(ps []mhBlock) error {
+	d.blocked = map[string]bool{}
+	for _, p := range ps {
+		d.blocked[p.Port] = true
+		for _, t := range d.table { // flushed
+			for m, l := range t {
+				if l.Port == p.Port && !l.Ext {
+					delete(t, m)
+				}
+			}
+		}
+	}
+	return nil
+}
+func (d *mhBridge) AnnounceMACs(port string, macs []net.HardwareAddr) error {
+	for _, m := range macs {
+		d.announced = append(d.announced, port+" "+m.String())
+	}
+	return nil
+}
 func (d *mhBridge) SetLinks(names []string, up bool) error {
 	for _, n := range names {
 		d.links[n] = up
@@ -463,7 +477,7 @@ func newMHRig(t *testing.T, vteps []string, on map[string]mhSegPlan) *mhRig {
 		n := &mhNode{up: map[string]bool{"po1": true, "s1": true}, seen: map[string]map[nlri]string{}}
 		n.dp = &mhBridge{fakeDP: newFakeDP(), table: map[uint32]map[string]localMAC{mhVNI: {}}, born: map[string]time.Time{}, groups: map[uint32][]netip.Addr{},
 			byNH: map[string]uint32{}, known: map[string]bool{}, links: map[string]bool{}, now: now}
-		e, err := newEVPN(&EVPNConfig{VTEP: a, VNIs: []EVPNVNIConf{{VNI: mhVNI, RouteTarget: "65000:10100", Ports: []IfaceRef{{Name: "po1"}, {Name: "s1"}}}}}, b, ip(a), n.dp)
+		e, err := newEVPN(&EVPNConfig{VTEP: a, VNIs: []EVPNVNIConf{{VNI: mhVNI, RouteTarget: "65000:10100", Ports: []IfaceRef{{Name: "po1"}, {Name: "s1"}}}}}, b, rigID(a), n.dp)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -489,6 +503,14 @@ func newMHRig(t *testing.T, vteps []string, on map[string]mhSegPlan) *mhRig {
 	}
 	r.sync()
 	return r
+}
+
+// rigID is the router ID of a VTEP: its address, or one made from an IPv6 address.
+func rigID(a string) netip.Addr {
+	if x := ip(a); x.Is6() {
+		return netip.AddrFrom4([4]byte{10, 0, 6, x.As16()[15]})
+	}
+	return ip(a)
 }
 
 var mhTestESI = esiType3(hwaddr("44:38:39:ff:ff:01"), 1)
@@ -627,6 +649,11 @@ const vA, vB, vC = "10.0.0.1", "10.0.0.2", "10.0.0.3"
 func prefSeg(p uint16) mhSegPlan { return mhSegPlan{Alg: dfAlgPref, Pref: p} }
 
 func TestEVPNMHAliasingAndFailover(t *testing.T) {
+	t.Run("ipv4", func(t *testing.T) { testMHFailover(t, vA, vB, vC) })
+	t.Run("ipv6", func(t *testing.T) { testMHFailover(t, v6A, v6B, v6C) })
+}
+
+func testMHFailover(t *testing.T, vA, vB, vC string) {
 	r := newMHRig(t, []string{vA, vB, vC}, map[string]mhSegPlan{vA: prefSeg(100), vB: prefSeg(200)})
 	if d := r.df(); !slices.Equal(d, []string{vB}) {
 		t.Fatalf("DF %v", d)
@@ -906,6 +933,12 @@ func TestCLIEVPNMultihoming(t *testing.T) {
 	wantLines(t, cliRun(t, c, out, "show evpn es"), "03:44:38:39:ff:ff:01:00:00:01", "po1", "up", vB)
 	wantLines(t, cliRun(t, c, out, "show evpn es detail"), "algorithm preference, preference 200; forwards", "not DF: 10.0.0.2 is (highest preference 200)")
 	wantLines(t, cliRun(t, c, out, "show evpn es-evi"), "highest preference 200")
+	r2 := newMHRig(t, []string{vA, vB}, map[string]mhSegPlan{vA: {Alg: dfAlgLowest, Pref: 9, NonRev: true, AC: true, Single: true}, vB: {Alg: dfAlgLowest, Pref: 1, AC: true}})
+	r2.poll(4 * time.Second)
+	r, r1 := r2, r
+	wantLines(t, cliRun(t, c, out, "show evpn es detail"), "Single-active: only", "algorithm lowest-preference, preference 9, non-revertive, access-driven; single-active",
+		"Warning: redundancy differs: 10.0.0.2 is all-active", "the port is blocked in both directions")
+	r = r1
 	node = vC
 	wantLines(t, cliRun(t, c, out, "show evpn l2-nh"), vA+", "+vB, "per flow")
 	wantLines(t, cliRun(t, c, out, "show l2vpn evpn ethernet-segment"), "remote")

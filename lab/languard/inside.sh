@@ -270,12 +270,20 @@ client=$!
 sleep 3
 left() { cli "show ip dhcp snooping binding" | awk -v a="$h1a" '$2==a {print $3}'; }
 sleep 8
-a=$(left)
-kill -USR1 $client # renew now: a unicast exchange, which only the router and h1 see
-sleep 3
-b=$(left)
-echo "  ---- lease of the binding: $a s, after the renewal $b s"
-check "a unicast renewal renews the binding" test "${b:-0}" -gt "${a:-999}"
+# renew now: a unicast exchange, which only the router and h1 see. udhcpc misses the answer
+# now and then and broadcasts a second later: that round does not count
+renewed=
+for i in 1 2 3; do
+	a=$(left); n=$(grep -c 'broadcasting renew' /tmp/udhcpc.h1)
+	kill -USR1 $client
+	sleep 3
+	b=$(left)
+	echo "  ---- lease of the binding: $a s, after the renewal $b s"
+	[ "${b:-0}" -gt "${a:-999}" ] && [ "$(grep -c 'broadcasting renew' /tmp/udhcpc.h1)" = "$n" ] && { renewed=1; break; }
+	sleep 5
+done
+check "a unicast renewal renews the binding" test -n "$renewed"
+[ -n "$renewed" ] || { cat /tmp/udhcpc.h1; cli "show logging" | tail -15; }
 kill $client; wait $client 2>/dev/null
 ip -n h1 addr replace "$h1a/24" dev eth0
 

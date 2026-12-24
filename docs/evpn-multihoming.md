@@ -6,6 +6,10 @@ fraction of a second. The VTEPs need no link between them and no shared state ot
 BGP EVPN routes (RFC 7432 section 8, RFC 8365 section 8). FRR and switches with standard
 EVPN multihoming can be the other VTEP.
 
+A site that cannot bundle its links over two VTEPs, such as a switch with one cable to each,
+is connected [single-active](#single-active-segments): one VTEP forwards for it, another
+takes over.
+
 The port-channels that lead to one server, one per VTEP, are an **Ethernet segment**. It
 has a 10-octet identifier (ESI) that is the same on all of them.
 
@@ -44,10 +48,12 @@ The server runs an ordinary 802.3ad bond over both links. Check the result with
 | ` identifier type 3 system-mac MAC` | none | ESI from a MAC address and N: `03:MAC:00:00:N`. N and the MAC must be equal on all VTEPs of the segment |
 | ` identifier type 0 V.V.V.V.V.V.V.V.V` | none | ESI from 9 octets of your choice, with dots or colons |
 | ` lacp system-mac MAC` | the type 3 system MAC | LACP system ID. The server bundles links only if every VTEP has the same one. Needed with a type 0 identifier |
-| ` df-election algorithm preference\|modulo` | `preference` | How the designated forwarder is chosen |
-| ` df-election preference 0-65535` | 32767 | The highest one wins; equal preferences: the lowest VTEP address |
-| ` df-election wait-time 0-300` | 3 | Seconds to wait for other VTEPs' routes when a segment comes up, if none is known |
-| ` redundancy all-active\|single-active` | `all-active` | `single-active` is only for [point-to-point services over MPLS](evpn-mpls.md#point-to-point-services-evpn-vpws) |
+| ` df-election algorithm preference\|lowest-preference\|hrw\|modulo` | `preference` | How the designated forwarder is chosen ([below](#which-algorithm)) |
+| ` df-election preference 0-65535` | 32767 | The highest one wins, with `lowest-preference` the lowest; equal preferences: the lowest VTEP address |
+| ` df-election non-revertive` | off | A VTEP that returns does not take the role back (RFC 9785 section 4.3). With the two preference algorithms |
+| ` df-election access-driven` | off | A VTEP is a candidate for a VNI only while it has a port in it (RFC 8584 section 4). Needed on all VTEPs of the segment |
+| ` df-election wait-time 0-300` | 3 | Seconds to wait for other VTEPs' routes when a segment comes up, if none is known. On a single-active segment always, and again for every VTEP that joins, and at least 1 s |
+| ` redundancy all-active\|single-active` | `all-active` | Whether all VTEPs forward for the site, or [one per VNI](#single-active-segments) |
 | `ethernet-segment delay-restore time 0-3600` (in `l2vpn evpn`) | 180 | Seconds the segments' member links stay down after the daemon starts, or after the last uplink returns |
 | `ethernet-segment mac-holdtime 0-86400` (in `l2vpn evpn`) | 1080 | Seconds a MAC of a segment stays after no VTEP hears it any more |
 | `evpn multihoming core-tracking` (on an uplink) | off | When every tracked uplink is down, the segments' member links go down too |
@@ -66,6 +72,7 @@ apart from the port has a place for its election and LACP settings. FRR's terms:
 | `identifier type 3 system-mac M`, segment N | `evpn mh es-id N`, `evpn mh es-sys-mac M` | the same (IOS XE); `ethernet-segment N`, `system-mac M` (NX-OS) |
 | `identifier type 0 ...` | `evpn mh es-id 00:...` | the same |
 | `df-election preference N` | `evpn mh es-df-pref N` | differs between releases; many only have `modulo` |
+| `redundancy single-active` | none | the same (IOS XE) |
 | `ethernet-segment delay-restore time N` | `evpn mh startup-delay N` | `delay restore time N` (NX-OS) |
 | `ethernet-segment mac-holdtime N` | `evpn mh mac-holdtime N` | none |
 | `evpn multihoming core-tracking` | `evpn mh uplink` | `evpn multihoming core-tracking` (NX-OS) |
@@ -75,10 +82,27 @@ apart from the port has a place for its election and LACP settings. FRR's terms:
 
 All VTEPs of a segment must use the same one. FRR has only `preference`, and if it hears
 another algorithm it forwards no broadcasts at all, so keep the default with FRR.
-`modulo` (RFC 7432 section 8.5, the default of many switches) shares the work out per
-VNI: VTEP number `VNI mod count` in the order of their addresses. If the VTEPs announce
-different algorithms, bgprouter uses `modulo`, as RFC 8584 demands, and
-`show evpn es-evi` says so.
+
+| Algorithm | Number | Chooses |
+|---|---|---|
+| `preference` | 2 (RFC 9785) | The highest `df-election preference`, one VTEP for all VNIs |
+| `lowest-preference` | 3 (RFC 9785) | The lowest one |
+| `hrw` | 1 (RFC 8584) | Highest random weight: a hash of VTEP address, VNI and ESI, so each VNI has its own winner, and only the VNIs of a VTEP that is lost move |
+| `modulo` | 0 (RFC 7432 section 8.5) | VTEP number `VNI mod count` in the order of their addresses; the default of many switches. A lost VTEP moves most VNIs |
+
+If the VTEPs announce different algorithms, or one says nothing, bgprouter uses `modulo`, as
+RFC 8584 demands, and `show evpn es-evi` says so. `access-driven` counts only if every VTEP
+announces it.
+
+**Non-revertive.** With `df-election non-revertive`, a VTEP whose link returns announces the
+preference of the VTEP in charge, together with the "don't preempt" flag, which loses against
+it. The configured preference counts again when no other VTEP is left, or when you change it.
+`show evpn es detail` says `configured preference 200 is not announced` meanwhile. It saves the
+second interruption of a failure, most useful with single-active segments. Configure it on all
+VTEPs of the segment.
+
+For planned work on a VTEP, lower its `df-election preference` below the other's: the role moves
+while both are there.
 
 ## How it works
 
@@ -100,6 +124,11 @@ Linux 5.8), or VPP forwards, each MAC uses one of the VTEPs instead.
 type 4 routes. The others take it out of the group: one route and one kernel operation,
 whatever the number of MACs. The VTEP itself reaches the server through the others.
 
+The hosts' addresses in the VRFs move just as fast. The type 1 route per segment carries the
+route targets of the VRFs too, and a VTEP that sees it withdrawn stops using that VTEP for every host
+route of the segment, as long as another VTEP of the segment advertises the host. The type 2 routes
+themselves are withdrawn one by one afterwards, with nothing left to change.
+
 **MACs known to one VTEP only.** The server's bond may send all frames of a MAC over one
 link, so only one VTEP learns it. The other one puts the MAC on its own port-channel when
 it receives the type 2 route, and advertises it too, with the proxy flag
@@ -119,7 +148,7 @@ does not matter here.
 **The filter.** Both rules are a small eBPF program at the egress of the port-channel (tc,
 `bgpr_evpn_mh`, priority 7). It needs to know which VTEP a frame came from, which the
 kernel forgets when it removes the VXLAN header, so an nftables rule (table
-`ip bgprouter_evpnmh`) sets the packet mark (`0x5e01` to `0x5eff`) from the outer source
+`ip bgprouter_evpnmh`, `ip6` with an [IPv6 underlay](evpn.md#ipv6-underlay)) sets the packet mark (`0x5e01` to `0x5eff`) from the outer source
 address first. The mark of a VXLAN packet from a VTEP that shares a segment is therefore
 not available for anything else. An unknown unicast frame was flooded too, but does not
 say so: the program treats every unicast address as flooded that the control plane has
@@ -136,6 +165,59 @@ left. When the daemon stops and another VTEP can serve the segment, it takes the
 down first. A short `delay-restore` speeds up the return, but must be longer than BGP
 needs to converge.
 
+## Single-active segments
+
+```
+interface eth1                              ! toward the site; the other cable is on the other VTEP
+ channel-group 1 mode on
+interface po1
+ evpn ethernet-segment 1
+l2vpn evpn ethernet-segment 1
+ identifier type 3 system-mac 4438.39ff.ff01
+ redundancy single-active
+ df-election preference 200                 ! the other VTEP: 100
+```
+
+The site has **separate** links, not one bundle over both VTEPs: use `channel-group N mode on`,
+or LACP with a different `lacp system-mac` on each VTEP. The site can be a switch
+without spanning tree; its two uplinks are one broadcast domain.
+
+- **One VTEP per VNI forwards**, the designated forwarder. The others block the VNI on
+  their port in both directions (tc program `bgpr_evpn_sa`, priority 6), so there is no loop
+  through the site. The link stays up. VLAN subinterfaces of the port-channel are blocked each on
+  their own; with `hrw` or `modulo` the VNIs are shared out over the VTEPs.
+- **Other VTEPs** send to the forwarder only. The ESI label community of the type 1 route has the
+  single-active flag; only the forwarder advertises the type 1 route per VNI, because a VTEP
+  that does not know the flag, like FRR, spreads flows over all that do. (`access-driven` needs that
+  route from everybody, so do not use it here with FRR in the fabric.)
+- **When the forwarder is lost** (its link, its uplink with core tracking, its power), the next in the
+  election opens its port at once. It knows the site's MACs from the routes it had until then,
+  puts them on its port and advertises them. To the site it sends one frame (RARP) from every host
+  behind the tunnels and from the anycast gateway, so that the site's switch finds the
+  new way without waiting for traffic.
+- **When a VTEP joins**, it stays blocked for `df-election wait-time`, in which the one in charge hears
+  of it and gives the role up; the winner then opens its port 250 ms after its routes say so.
+  Both are there so that two VTEPs never forward at once. A non-revertive VTEP that finds
+  nobody waits twice as long: first to hear of others, then for others to hear of it.
+  Configure the same wait time on all VTEPs of the segment: with a shorter one a VTEP opens
+  its port before the other has given up.
+- The block outlives a crash or restart of the daemon. It goes when the segment is removed from
+  the port, or when the daemon is stopped for good and takes the links down.
+
+The same works for a `bridge-domain` [over MPLS](evpn-mpls.md).
+
+Things that can go wrong:
+
+- **VTEPs that cannot see each other both forward**: each thinks the other is gone. If the site
+  joins its two links, that is a loop. `evpn multihoming core-tracking` on the uplinks
+  prevents the common case, a VTEP that is cut off from the fabric. A BGP session that
+  fails while the underlay works is not covered: use two route reflectors.
+- **All VTEPs must have the same `redundancy`.** If not, `show evpn es` warns; bgprouter keeps doing what
+  is configured on it.
+- **A server with an active-backup bond** may pick the link whose VTEP is blocked, as the carrier
+  is up on both. Let it use ARP monitoring, or bundle with LACP, all-active.
+- **FRR cannot share the segment**: it has no single-active mode. It can be any other VTEP.
+
 ## With a VPP dataplane
 
 VPP cannot do bonding with a shared LACP system ID and the filter. With a segment
@@ -149,27 +231,25 @@ flows, over the VTEPs.
 | Command | Shows |
 |---|---|
 | `show evpn es` | Segments, their state, whether this router is the designated forwarder, the VTEPs. Also as `show l2vpn evpn ethernet-segment` |
-| `show evpn es detail` | Why a segment is down; per VTEP its algorithm and preference; per VNI who is the forwarder and by which rule; frames the filter dropped |
+| `show evpn es detail` | Why a segment is down; per VTEP its algorithm, preference and flags; per VNI who is the forwarder and by which rule, and whether the port is blocked; frames the filter dropped |
 | `show evpn es-evi` | The election per VNI and segment, with the reason |
 | `show evpn l2-nh` | Next hop groups, their VTEPs, and whether the kernel balances per flow |
 | `show evpn mac` | MACs, with the segment they are behind |
 | `show bgp l2vpn evpn` | The routes: `[1]:[tag]:[ESI]`, `[4]:[ESI]:...` |
 
 In the kernel: `ip nexthop`, `bridge fdb show dev vxlan10100` (`nhid`),
-`tc -s filter show dev po1 egress`, `nft list table ip bgprouter_evpnmh`.
+`tc -s filter show dev po1 egress` (`ingress` too for a blocked port), `nft list table ip
+bgprouter_evpnmh` (`ip6` with an IPv6 underlay).
 
 Route-maps can match the new types: `match evpn route-type ead` and
 `match evpn route-type es`.
 
 ## Limits
 
-- **All-active only.** Single-active segments of other VTEPs are understood (traffic goes
-  to the VTEP that advertises the MAC); bgprouter's own segments are always all-active.
 - **IP addresses of hosts** are synchronised between the VTEPs of a segment where the VNI
   learns them ([evpn-irb.md](evpn-irb.md#servers-on-two-vteps)), otherwise only their MACs.
-- **Host routes** of a segment go one by one when a VTEP loses its link, not all at once with
-  the withdrawal of its Ethernet A-D route.
-- **IPv4 underlay**, as for all of EVPN here.
+- **One address family per segment**: all VTEPs of a segment have IPv4 addresses, or all have IPv6
+  addresses ([evpn.md](evpn.md#ipv6-underlay)). Segments over MPLS are IPv4.
 - **Unknown unicast can arrive twice for a moment** when both VTEPs of a segment know a MAC
   that a remote VTEP does not know yet: both take the flooded frame for a known one. It
   ends when the remote VTEP has the type 2 route.
@@ -189,9 +269,10 @@ Route-maps can match the new types: `match evpn route-type ead` and
 `bash lab/evpnmh/verify.sh` (in your private Docker daemon, or
 `bash lab/test.sh interop:evpnmh`) runs a server with a bond to two VTEPs, once two
 bgprouter VTEPs and once bgprouter and FRR 10.2.1, with a bgprouter and an FRR VTEP
-without multihoming as remotes. It counts every flooded frame at every host, checks that
+without multihoming as remotes; the same over an IPv6 underlay (with FRR 10.7.1); and a
+single-active segment with a switch without spanning tree as the site. It counts every flooded frame at every host, checks that
 flows use both VTEPs, and measures what numbered UDP flows lose when a link, an uplink or
-a VTEP fails and returns. `--section go` or `--section frr` runs one mix.
+a VTEP fails and returns. `--section go`, `frr`, `go6`, `frr6` or `single` runs one part.
 
 What one run measured (containers on one busy machine, 50 packets a second per flow, so
 nothing below 20 ms is seen). The time is the longest silence of any flow:
@@ -204,3 +285,14 @@ nothing below 20 ms is seen). The time is the longest silence of any flow:
 | Uplink returns | below 20 ms | 4.3 s: FRR gives the server its link back before BGP has converged |
 | Power fails | 80 ms | 80 ms |
 | VTEP returns | 40 ms | 220 ms |
+
+Over an IPv6 underlay the times are the same. A single-active segment of two bgprouter VTEPs,
+measured the same way:
+
+| Event | Longest silence |
+|---|---|
+| The forwarder's link fails | 160 ms |
+| It returns and takes the role back | 200 ms (none with `non-revertive`) |
+| The forwarder's uplink fails | 80 ms |
+| The forwarder's power fails | 80 ms |
+| Anything at the other VTEP | none |

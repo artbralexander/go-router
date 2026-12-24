@@ -78,6 +78,9 @@ func sampleParam(n *cliNode) string {
 	case "A.B.C.D/M":
 		return "10.9.8.0/24"
 	case "X:X::X":
+		if strings.Contains(help, "link-local") {
+			return "fe80::7"
+		}
 		return "2001:db8:9::7"
 	case "X:X::X/M":
 		return "2001:db8:9::/64"
@@ -348,19 +351,22 @@ var sweepKnown = []struct{ match, why string }{
 	{`^NO-LEAVES config-if: (ip|ipv6) ospf `, "an OSPF interface parameter puts the interface in area 0 and starts the process"},
 	{`^NO-LEAVES config-if: ospfv3 .* area `, "enabling OSPFv3 creates the process and the address family, which stay, as on IOS"},
 	{`^NO-LEAVES config-(router-ospf|rtr|router-ospfv3|router-ospfv3-af): area \S+ (nssa|stub) `, "removing an option of a stub area or NSSA keeps the area type, as on IOS"},
-	{`^NO-LEAVES config-router-ospf: area \S+ virtual-link A.B.C.D (authentication null|\S+-(interval|delay))[ :]`, "removing an option of a virtual link keeps the link, as on IOS"},
-	{`^ACCEPTED-INVISIBLE config-router-ospf: discard-route external`, "the default"},
+	{`^NO-LEAVES config-(router-ospf|rtr|router-ospfv3-af): area \S+ virtual-link A.B.C.D (authentication null|\S+-(interval|delay))[ :]`, "removing an option of a virtual link keeps the link, as on IOS"},
+	{`^ACCEPTED-INVISIBLE config-(router-ospf|rtr|router-ospfv3-af): discard-route external`, "the default"},
 	{`^NO-LEAVES config-rtr: passive-interface`, "passive-interface creates the interface in area 0"},
 	{`^NO-LEAVES config-if: (isis |ip router isis)`, "an IS-IS interface parameter enables IS-IS on the interface and the process"},
 	{`^NO-LEAVES config-if: ip (pim|igmp) `, "a PIM or IGMP parameter enables PIM on the interface and multicast routing"},
+	{`^NO-LEAVES config-if: ipv6 pim( |:|$)`, "ipv6 multicast-routing turns PIM on everywhere: \"no ipv6 pim\" is the setting that takes an interface out"},
 	{`^NO-LEAVES config-if: ipv6 nd `, "an RA parameter turns router advertisements on"},
-	{`^NO-LEAVES config: ip pim `, "a PIM parameter turns multicast routing on"},
+	{`^NO-LEAVES config: ip (pim|msdp|mroute|igmp) `, "a PIM, MSDP or IGMP parameter turns multicast routing on"},
 	{`^NO-LEAVES config: lldp `, "an LLDP timer turns LLDP on"},
 	{`^NO-LEAVES config: spanning-tree `, "a spanning-tree parameter turns RSTP on"},
 	{`^NO-LEAVES config-wg-mesh: direct-peering `, "a direct-peering parameter turns direct peering on"},
 	// accepted, and the router is as before
 	{`^ACCEPTED-INVISIBLE config-if: (negotiation auto|speed auto|duplex auto|mpls ldp igp sync|switchport port-security violation shutdown)`, "the default"},
-	{`^ACCEPTED-INVISIBLE config: ip igmp snooping`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-pw-class: (encapsulation mpls|protocol l2tpv3)$`, "the default"},
+	{`^ACCEPTED-INVISIBLE config: (ip igmp snooping|ipv6 pim (vrf \S+ )?rp embedded)`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-if: authentication (port-control force-authorized|control-direction both|host-mode single-host|violation shutdown)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-ca-trustpoint|^ACCEPTED-INVISIBLE [a-z-]+: (enrollment terminal|rsakeypair)`, "the default; the sample key pair has the trustpoint's name"},
 	{`^ACCEPTED-INVISIBLE config-if: switchport trunk allowed vlan (add|remove|except)`, "changes a list that the sample port does not have"},
 	{`^ACCEPTED-INVISIBLE config: (ip|ipv6) access-list resequence`, "an action, not a setting"},
@@ -370,11 +376,13 @@ var sweepKnown = []struct{ match, why string }{
 	{`^NO-REFUSED config-line: `, "the sample line vty 5 is shown as line vty 0 4: the VTY lines share their settings"},
 	{`^NO-LEAVES config-if: zone-member security`, "creates the zone it names"},
 	{`^NO-LEAVES config-router-ospf(v3|v3-af)?: passive-interface`, "\"no passive-interface\" is a setting of its own"},
+	{`^NO-LEAVES config-(router-ospf|rtr|router-ospfv3|router-ospfv3-af): log-adjacency-changes`, "\"no log-adjacency-changes\" is a setting of its own"},
 	{`^NO-LEAVES config: ip ssh server vrf`, "bug: it replaces \"ip ssh server\" (area of branch svc-vrf)"},
 	{`^ACCEPTED-INVISIBLE config-vrf-wg: `, "the default of an overlay that the entry created"},
 	{`^ACCEPTED-INVISIBLE config(-router-isis)?: (fib-install|mpls ip propagate-ttl|service interface-naming linux|is-type level-2-only|metric-style wide)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: (bfd|ip routing|ipv6 unicast-routing|interface WORD)$`, "what the base configuration has"},
 	{`^ACCEPTED-INVISIBLE config-ip-sla[a-zA-Z-]*: history (filter none|lives-kept <0-2>)`, "the default (the sample is 0)"},
+	{`^ACCEPTED-INVISIBLE config-router-ospf: (ospf abr-type cisco|compatible rfc1583)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: ip dhcp relay information check`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-if: lldp (transmit|receive)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: (api listen|dataplane vpp)`, "takes effect at the next restart, which the unit model does not run"},

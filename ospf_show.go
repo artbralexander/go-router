@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"text/tabwriter"
 	"time"
 )
 
@@ -220,6 +221,7 @@ type OSPFVLinkStatus struct {
 	Peer      string `json:"router_id"`
 	Transit   string `json:"transit_area"`
 	Up        bool   `json:"up"`
+	Why       string `json:"reason,omitempty"` // it is down (OSPFv3)
 	Interface string `json:"interface,omitempty"`
 	PeerAddr  string `json:"peer_address,omitempty"`
 	Cost      uint16 `json:"cost,omitempty"`
@@ -313,18 +315,8 @@ func (o *OSPF) ClearProcess() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.log.Warn("process cleared: adjacencies form again")
-	now := time.Now()
-	for k, l := range o.lsdb {
-		if k.Adv == o.rid && l.Age() < maxAge {
-			o.flushLSA(k, l)
-			o.seqs.flushed(k, l.Seq, now)
-		}
-	}
-	for _, i := range slices.Clone(o.ifaces) {
-		o.detach(i)
-	}
-	o.vlinks, o.lsdb, o.own, o.lastOrig = nil, map[lsaKey]*ospfLSA{}, map[lsaKey]*ospfLSA{}, map[lsaKey]time.Time{}
-	o.xlat, o.xlatPfx = map[lsaKey]bool{}, nil
+	o.lim = ospfLimits{}
+	o.stopInterfaces() // ospf2_opts.go
 	o.pending = slices.Clone(o.cfg.Interfaces)
 	o.lastWatch = time.Time{}
 	o.dirty, o.spfDirty = true, true
@@ -439,6 +431,7 @@ func ospfShowNodes() []*cliNode {
 		kw("database", "Database summary", types...).do(func(c *cliCtx, _ []string) error { return c.showOSPFDatabase() }),
 		kw("route", "OSPF routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "ospf") }),
 		kw("border-routers", "Border and Boundary Router Information").do(func(c *cliCtx, _ []string) error { return c.showOSPFBorderRouters() }),
+		frrShowNode(frrQuery("ospf", "")), // igp_frr_show.go
 		kw("summary-address", "Summary-address redistribution Information").do(func(c *cliCtx, _ []string) error { return c.showOSPFSummaries() }),
 		kw("virtual-links", "Virtual link information").do(func(c *cliCtx, _ []string) error { return c.showOSPFVLinks() }),
 		kw("sham-links", "Sham link information").do(func(c *cliCtx, _ []string) error { return c.showOSPFShamLinks() }),
@@ -623,23 +616,7 @@ func (c *cliCtx) showOSPFBorderRouters() error {
 	if err := c.get("/api/ospf/border-routers", &rs); err != nil {
 		return err
 	}
-	fmt.Fprintln(c.out, "Codes: i - Intra-area route, I - Inter-area route")
-	fmt.Fprintln(c.out)
-	for _, r := range rs {
-		code, role := "i", "ABR"
-		if r.Route == "inter-area" {
-			code = "I"
-		}
-		switch {
-		case r.ABR && r.ASBR:
-			role = "ABR/ASBR"
-		case r.ASBR:
-			role = "ASBR"
-		}
-		for _, p := range r.Paths {
-			fmt.Fprintf(c.out, "%s %s [%d] via %s, %s, %s, Area %s\n", code, r.RouterID, r.Cost, p.Addr, orDash(p.Iface), role, r.Area)
-		}
-	}
+	printOSPFBorderRouters(c.out, rs) // cli_ospf6opts.go
 	return nil
 }
 
@@ -648,9 +625,12 @@ func (c *cliCtx) showOSPFSummaries() error {
 	if err := c.get("/api/ospf", &st); err != nil {
 		return err
 	}
-	w := c.tab()
+	return printOSPFSummaries(c.tab(), st.Summaries)
+}
+
+func printOSPFSummaries(w *tabwriter.Writer, sums []OSPFSummaryStatus) error {
 	fmt.Fprintln(w, "Summary\tConfigured by\tState\tOwn\tTranslated\tMetric\tTag")
-	for _, s := range st.Summaries {
+	for _, s := range sums {
 		state, metric := "inactive", "-"
 		switch {
 		case s.Own+s.Translated == 0:
@@ -673,18 +653,22 @@ func (c *cliCtx) showOSPFVLinks() error {
 	if err := c.get("/api/ospf", &st); err != nil {
 		return err
 	}
-	for _, v := range st.VirtualLinks {
+	printOSPFVLinks(c.out, st.VirtualLinks)
+	return nil
+}
+
+func printOSPFVLinks(w io.Writer, vs []OSPFVLinkStatus) {
+	for _, v := range vs {
 		if !v.Up {
-			fmt.Fprintf(c.out, "Virtual Link to router %s is down: not reachable through area %s\n", v.Peer, v.Transit)
+			fmt.Fprintf(w, "Virtual Link to router %s is down: %s (area %s)\n", v.Peer, orStr(v.Why, "not reachable through the transit area"), v.Transit)
 		} else {
-			fmt.Fprintf(c.out, "Virtual Link to router %s is up\n", v.Peer)
-			fmt.Fprintf(c.out, "  Transit area %s, via interface %s, address %s, Cost %d\n", v.Transit, v.Interface, v.PeerAddr, v.Cost)
-			fmt.Fprintf(c.out, "  Adjacency State %s\n", strings.ToUpper(v.Neighbor))
+			fmt.Fprintf(w, "Virtual Link to router %s is up\n", v.Peer)
+			fmt.Fprintf(w, "  Transit area %s, via interface %s, address %s, Cost %d\n", v.Transit, v.Interface, v.PeerAddr, v.Cost)
+			fmt.Fprintf(w, "  Adjacency State %s\n", strings.ToUpper(v.Neighbor))
 		}
-		fmt.Fprintf(c.out, "  Timer intervals configured, Hello %s, Dead %s, Retransmit %s, Transmit Delay %d sec\n", v.Hello, v.Dead, v.Rxmt, v.Delay)
+		fmt.Fprintf(w, "  Timer intervals configured, Hello %s, Dead %s, Retransmit %s, Transmit Delay %d sec\n", v.Hello, v.Dead, v.Rxmt, v.Delay)
 		if v.Auth != "" {
-			fmt.Fprintf(c.out, "  %s\n", v.Auth)
+			fmt.Fprintf(w, "  %s\n", v.Auth)
 		}
 	}
-	return nil
 }

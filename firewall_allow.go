@@ -198,7 +198,16 @@ func (a *allowList) protocols() {
 	if names := c.pimIfaceNames(); len(names) > 0 {
 		a.add("pim, igmp", "%smeta l4proto { 2, 103 }", a.ifaces(names))
 	}
+	if names := c.pim6IfaceNames(); len(names) > 0 {
+		a.add("pim for ipv6", "%smeta nfproto ipv6 meta l4proto 103", a.ifaces(names))
+		a.add("mld", "%sicmpv6 type { 130, 131, 132, 143 }", a.ifaces(names))
+	}
 	for _, in := range c.pimInstances() { // Auto-RP (pim_autorp.go)
+		for _, x := range in.C.MSDP.active() {
+			if m, ok := fromPeer(x.Address); ok {
+				a.add("msdp", "%stcp dport 639", m)
+			}
+		}
 		if in.C.AutoRP != nil && len(in.C.Interfaces) > 0 {
 			var names []string
 			for _, i := range in.C.Interfaces {
@@ -209,6 +218,11 @@ func (a *allowList) protocols() {
 	}
 	if m := c.MPLS; m != nil && len(m.Interfaces) > 0 {
 		a.add("ldp", "%smeta l4proto { tcp, udp } th dport 646", a.ifaces(m.Interfaces))
+	}
+	for _, p := range c.L2VPN.l2tpPeers() { // L2TPv3 pseudowires: control and data (l2tp_run.go)
+		if m, ok := fromPeer(p); ok {
+			a.add("l2tpv3 peer", "%smeta l4proto 115", m)
+		}
 	}
 	if d := c.DHCP; d != nil && len(d.Interfaces) > 0 {
 		var names []string
@@ -310,6 +324,7 @@ func (a *allowList) protocols() {
 	if c.vxlanEVPN() || slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.VNI != 0 }) {
 		a.add("vxlan", "%sudp dport 4789", a.notWAN())
 	}
+	a.cryptoMaps() // IPsec: crypto maps (cmap_config.go)
 	for _, ic := range c.Interfaces {
 		if w := ic.WireGuard; w != nil && w.ListenPort != 0 {
 			a.add("wireguard interface", "udp dport %d", w.ListenPort)
@@ -373,11 +388,13 @@ func controlPlaneRules(c *Config) []string {
 	a.bfd()
 	a.protocols()
 	a.erspan()
+	a.portMapping() // NAT: UPnP, NAT-PMP and PCP requests (portmap.go)
 	a.wireguard()
 	a.system() // system area: NTP server (system_unit.go)
 	// monitoring: SNMP agent (mon_unit.go)
 	a.monitoring()
 	a.conntrackSync() // HA: conntrack sync (ctsync_unit.go)
+	a.dynAuthor()     // AAA: radius dynamic-author (dot1x_unit.go)
 	a.acme()          // PKI: port 80 while an ACME challenge runs (acme_solve.go)
 	a.configSync()    // HA: config sync (cfgsync_unit.go)
 	return a.lines

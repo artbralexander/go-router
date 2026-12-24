@@ -84,6 +84,7 @@ func (r *Router) applyIfaces(c *Config) error {
 			return err
 		}
 	}
+	r.learned.restore(r.st.member.addrs) // what a new mirror of VPP or a VRF change lost
 	r.st.routed.note(want, r.st.links()) // iface_keeper.go
 	// routes through the router's own links may have gone with a link that was rebuilt
 	var own []netip.Prefix
@@ -132,7 +133,7 @@ func (r *Router) applyIface(c *Config, dp vrfDataplane, name string, w appliedIf
 		// joining a VRF moves the addresses, so it comes before they are set
 		// (a recreated device has left the VRF even though nothing here changed)
 		if had := r.st.ifaces[name]; had.VRF != w.VRF || had.VRFIdx != w.VRFIdx || r.st.member.exists(name) && r.st.member.master(name) != w.VRF {
-			if err := r.moveMember(dp, name, w.VRFIdx, w.Addrs, !c.ifaceShutdown(name)); err != nil {
+			if err := r.moveMember(dp, name, w.VRFIdx, w.Addrs, r.mayRaise(c, name)); err != nil {
 				return fmtVRFIface(w.VRF, name, err)
 			}
 		}
@@ -144,6 +145,13 @@ func (r *Router) applyIface(c *Config, dp vrfDataplane, name string, w appliedIf
 	}
 	r.st.ifaces[name] = w
 	return nil
+}
+
+// mayRaise tells whether an interface may be brought up: not one that is shut or
+// err-disabled, nor one that port access control has not closed yet, which it brings up
+// itself (dot1xHeld).
+func (r *Router) mayRaise(c *Config, name string) bool {
+	return !c.ifaceShutdown(name) && !errDisabled.held()[name] && !dot1xHeld(c, func(port string) int { return r.st.links()[port] }, nil)[name]
 }
 
 func (r *Router) vrfDPIfNeeded(want map[string]appliedIface) (vrfDataplane, error) {

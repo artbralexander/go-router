@@ -101,6 +101,7 @@ func (e *EVPN) SetIRB(p irbPlan) {
 	if e.irb.started {
 		e.irb.apply()
 	}
+	e.mh.poke() // the segments' routes carry the route targets of the VRFs
 }
 
 func (i *evpnIRB) vni(v *evpnVNI) irbVNI { return i.plan.VNIs[v.vni] }

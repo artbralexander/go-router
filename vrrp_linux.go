@@ -136,7 +136,7 @@ func vrrpServe(ctx context.Context, r *vrrpRun) error {
 	defer r.resigned() // the deferred release takes the addresses
 	var sent, rcvd uint64
 	for ctx.Err() == nil {
-		n, from, err := syscall.Recvfrom(rx, buf, 0)
+		n, from, err := portRecvfrom(rx, buf, l.parent.Name)
 		now = time.Now()
 		if err != nil && err != syscall.EAGAIN && err != syscall.EINTR {
 			return err
@@ -160,6 +160,9 @@ func vrrpServe(ctx context.Context, r *vrrpRun) error {
 		if err == nil && n > 14 {
 			if ll, ok := from.(*syscall.SockaddrLinklayer); ok && ll.Pkttype == syscall.PACKET_OUTGOING {
 				n = 0 // our own
+			}
+			if n > 0 && !dot1xAdmitsFrame(l.parent.Name, buf[:n]) {
+				n = 0 // the socket hears closed ports too: nobody there takes the addresses over
 			}
 		}
 		if err == nil && n > 14 {
