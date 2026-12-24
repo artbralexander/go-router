@@ -257,7 +257,7 @@ func parserShowNode() *cliNode {
 			}
 			fmt.Fprintf(c.out, "Current view is '%s'\n", orStr(view, rootView))
 			return nil
-		}))
+		}), macroShowNode()) // climacro.go
 }
 
 func (c *cliCtx) showParserViews() error {

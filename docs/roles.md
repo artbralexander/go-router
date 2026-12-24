@@ -72,7 +72,7 @@ In a view, `show running-config` and `show startup-config` show only the lines t
 may configure, and never a secret. What shows or replaces the configuration as a whole does not
 work there even when it is included: `configure replace`, `rollback`, copying files, `more`, `show archive`,
 the support archive, `monitor capture NAME export` and `api`. `exit`, `enable`, `disable`, `show privilege` and `show parser view`
-always work.
+always work. A [macro](macros.md) gives a view nothing: each line is checked when it is applied.
 
 A name in `username ... view` must exist, and a view that a user has cannot be removed.
 

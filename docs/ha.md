@@ -333,7 +333,7 @@ API: `GET /api/redundancy/config-sync`, `GET /api/redundancy/config-sync/diff?se
 | `users` | yes | `username` |
 | `interface-policy` | yes | On interfaces that both routers have configured under the same name: `ip access-group`, `ipv6 traffic-filter`, `mac access-group`, `ip nat`, `nat66`, `nat64`, `zone-member`, `firewall`, `service-policy`, `ip policy`, `ip verify`, `ip helper-address`, `ip tcp adjust-mss`, `ip dns` |
 | `aaa` | no | AAA, RADIUS, TACACS+ |
-| `automation` | no | Event manager applets, kron |
+| `automation` | no | Event manager applets, kron, CLI macros |
 | `bgp` | no | `router bgp`, without `bgp router-id` and `bgp cluster-id` |
 | `logging` | no | `logging`, `service timestamps` |
 | `management` | no | Lines, banners, login protection, `ip ssh` without its listen addresses and VRFs |

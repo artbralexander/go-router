@@ -525,7 +525,7 @@ func (r *Router) units(old, target *Config) []*unit {
 		spec: func(c *Config) any {
 			ics := slices.Clone(c.Interfaces)
 			for i := range ics {
-				ics[i].Description = ""
+				ics[i].Description, ics[i].MacroDescription = "", ""
 			}
 			return struct {
 				L2    *L2Config

@@ -128,7 +128,7 @@ var csRules = map[string]string{
 	"ip dns": "dns", "ip host": "dns", "ip domain": "dns", "ip name-server": "dns", "ip dns listen": "system",
 	"username": "users",
 	"aaa":      "aaa", "radius": "aaa", "tacacs": "aaa", "ip radius": "aaa", "ip tacacs": "aaa",
-	"event": "automation", "kron": "automation",
+	"event": "automation", "kron": "automation", "macro": "automation", "macro global": "system",
 	"router bgp": "bgp",
 	"logging":    "logging", "service timestamps": "logging",
 	"line": "management", "banner": "management", "login": "management", "security": "management", "ip ssh": "management",

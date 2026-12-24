@@ -398,7 +398,7 @@ func alwaysAllowed(t []roleTok) bool {
 	case "exit", "quit", "logout", "enable", "disable":
 		return true
 	case "show":
-		return len(t) == 2 && t[1].word == "privilege" || len(t) >= 2 && len(t) <= 3 && t[1].word == "parser"
+		return len(t) == 2 && t[1].word == "privilege" || len(t) == 3 && t[1].word == "parser" && t[2].word == "view"
 	}
 	return false
 }

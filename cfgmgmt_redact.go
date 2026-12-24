@@ -129,7 +129,7 @@ func redactLine(line string) (string, bool) { return redactLineIn(line, "") }
 // unknown): "key N" in a "key chain" block is a key id, not an AAA server key.
 func redactLineIn(line, top string) (string, bool) {
 	trimmed := strings.TrimLeft(line, " \t")
-	if isKeyID(top, trimmed) { // keychain.go
+	if isKeyID(top, trimmed) || strings.HasPrefix(top, macroHead) { // keychain.go; a macro has no secrets (climacro.go)
 		return line, false
 	}
 	for _, re := range secretLineRE {
@@ -167,7 +167,7 @@ func redactedLines(text string) []string {
 	for _, l := range strings.Split(text, "\n") {
 		top = topLine(top, l)
 		trimmed := strings.TrimSpace(l)
-		if isKeyID(top, trimmed) { // keychain.go
+		if isKeyID(top, trimmed) || strings.HasPrefix(top, macroHead) { // keychain.go, climacro.go
 			continue
 		}
 		for _, re := range secretLineRE {
