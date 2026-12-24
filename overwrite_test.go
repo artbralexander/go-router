@@ -315,6 +315,8 @@ var overwriteRules = []struct{ match, why string }{
 	{` / ospfv3 (\d+ (ipv[46] )?)?neighbor \S+ .* // .* / ospfv3 (\d+ (ipv[46] )?)?neighbor `, "one line per neighbor"},
 	{` / default-information originate .* // .* / default-information originate`, "one line"},
 	{` / distance ospf .* // .* / distance ospf `, "one line"},
+	{`router ospf 1 / area \S+ (stub\b.* // .* / area \S+ nssa|nssa\b.* // .* / area \S+ stub)`, "an area has one type"},
+	{`router ospf 1 / nsf ietf // .* / graceful-restart (grace-period|restart-interval) `, "two spellings of one line, which now has the interval"},
 	{` / standby (\d+ )?preempt delay .* // .* / standby (\d+ )?preempt delay `, "one line"},
 	{` / vrrp delay .* // .* / vrrp delay `, "one line: minimum and reload"},
 	{` / network 10\.9\.8\.0.* // .* / network 10\.9\.8\.0`, "one line per prefix"},
