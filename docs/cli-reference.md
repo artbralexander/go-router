@@ -217,15 +217,40 @@ from the `linux` shell:
 | `show ip mroute A.B.C.D` | The entries of one group (or source) |
 | `show ip mroute A.B.C.D A.B.C.D` | One group and source, in either order |
 | `show ip mroute count` | Packets forwarded per source and group |
+| `show ip mroute static` | The `ip mroute` lines, and whether each is usable |
+| `show ip rpf A.B.C.D` | Where multicast from an address is expected: interface, neighbor, and the route that decides (static, multicast BGP, unicast); `show ip rpf vrf NAME A.B.C.D` |
+| `show ip msdp summary` | MSDP peers, one line each: AS, state, uptime, resets, sources learned. `vrf NAME` after `msdp` for a VRF |
+| `show ip msdp peer` | MSDP peers in detail: state, last error, mesh group, filters, limit, message counters |
+| `show ip msdp peer A.B.C.D` | One peer |
+| `show ip msdp sa-cache` | Active sources: learned from peers, and our own (`local`); `joined` when this router has receivers for them |
+| `show ip msdp sa-cache A.B.C.D` | Those of one group or source |
 | `show ip igmp groups` | IGMP group membership |
 | `show ip igmp groups detail` | With sources, blocked sources and timers |
-| `show ip igmp interface` | IGMP interface information |
+| `show ip igmp interface` | IGMP interface information, with the memberships against the limit and how many were refused |
+| `show ipv6 pim neighbor` | IPv6 PIM neighbors. `show ipv6 pim`, `mroute`, `mld` and `rpf` take `vrf NAME` after that word |
+| `show ipv6 pim neighbor WORD` | Neighbors on one interface |
+| `show ipv6 pim interface` | IPv6 PIM interfaces, and those that do not run, with the reason |
+| `show ipv6 pim interface WORD` | One interface |
+| `show ipv6 pim group-map` | Group ranges with their RPs: static, bootstrap, embedded |
+| `show ipv6 pim group-map X:X::X` | The RP used for one group |
+| `show ipv6 pim bsr election` | The bootstrap router and this router's candidate roles |
+| `show ipv6 pim bsr rp-cache` | The candidate RPs known from the bootstrap router |
+| `show ipv6 pim assert` | Assert winners and losers per interface |
+| `show ipv6 mroute` | IPv6 multicast routing table |
+| `show ipv6 mroute X:X::X` | The entries of one group (or source) |
+| `show ipv6 mroute X:X::X X:X::X` | One group and source |
+| `show ipv6 mroute count` | Packets forwarded per source and group |
+| `show ipv6 mld groups` | MLD group membership |
+| `show ipv6 mld groups detail` | With sources, blocked sources and timers |
+| `show ipv6 mld interface` | MLD interface information, limits and refusals |
+| `show ipv6 rpf X:X::X` | Where multicast from an address is expected |
 | `show ip arp` | IP ARP table of the default VRF: address, MAC, kernel state (`PERMANENT` for `arp` entries, `REACHABLE`, `STALE`, `FAILED`, ...) and interface. `show ip arp vrf NAME` for a VRF |
 | `show ip arp WORD` | Only this interface |
 | `show ip route` | IP routing table. The letters are explained above the routes; `L` is the router's own address in another VRF ([vrf-vpn.md](vrf-vpn.md#the-routers-own-addresses)) |
 | `show ip route A.B.C.D` | Network in the routing table (longest match) |
 | `show ip route A.B.C.D/M` | Exact prefix |
 | `show ip route summary` | Summary of all routes |
+| `show ip route repair-paths`, `show ip route repair-paths PREFIX` | Routes with a repair path (`Backup via ...`, `in use` while it forwards): from [fast reroute](routing.md#fast-reroute) or [BGP](routing.md#backup-paths-pic); one prefix, or the longest match of an address |
 | `show ip route connected` | Connected routes |
 | `show ip route static` | Static routes |
 | `show ip route pppoe` | Default routes of PPPoE clients (`P`; `show ipv6 route pppoe` too) |
@@ -260,6 +285,7 @@ from the `linux` shell:
 | `show ipv6 route X:X::X` | Network in the routing table (longest match) |
 | `show ipv6 route X:X::X/M` | Exact prefix |
 | `show ipv6 route summary` | Summary of all routes |
+| `show ipv6 route repair-paths`, `show ipv6 route repair-paths PREFIX` | The same for IPv6 |
 | `show ipv6 route connected` | Connected routes |
 | `show ipv6 route static` | Static routes |
 | `show ipv6 route bgp` | Bgp routes |
@@ -666,6 +692,8 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ip ospf interface IFNAME` | One interface |
 | `show ip ospf interface brief` | One line per interface: area, address, cost, state, neighbors full/all |
 | `show ip ospf border-routers` | Routes to area border and AS boundary routers: cost, next hops, role, area |
+| `show ip ospf fast-reroute`, `show ip ospf fast-reroute PREFIX` | Per prefix: metric, next hops, the [repair path](routing.md#fast-reroute) with its router, metric and attributes (what it protects against), or why there is none |
+| `show ip ospf fast-reroute prefix-summary` | Per area: prefixes, how many are protected, with priority high, node-protected; time of the computation |
 | `show ip ospf summary-address` | Every `summary-address` and `area A nssa range`: whether it is advertised, how many own and translated externals it covers, its metric |
 | `show ip ospf virtual-links` | Virtual links: state, transit area, interface, cost, timers, authentication |
 | `show ip ospf database router`, `show ip ospf database router A.B.C.D`, `show ip ospf database router adv-router A.B.C.D`, `show ip ospf database router self-originate`, `show ip ospf database router A.B.C.D adv-router A.B.C.D`, `show ip ospf database router A.B.C.D self-originate` | Router LSAs with flags and links: all, one link state ID, those of one advertising router, or this router's own |
@@ -687,6 +715,7 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ipv6 ospf database` | Database summary |
 | `show ipv6 ospf route` | OSPFv3 routing table |
 | `show ipv6 ospf border-routers`, `show ospfv3 border-routers` | Border routers (ABR) and ASBRs with area, cost and next hops |
+| `show ipv6 ospf fast-reroute`, `show ipv6 ospf fast-reroute PREFIX`, `show ipv6 ospf fast-reroute prefix-summary`, `show ospfv3 fast-reroute`, `show ospfv3 fast-reroute PREFIX`, `show ospfv3 fast-reroute prefix-summary` | Repair paths of OSPFv3, as for `show ip ospf fast-reroute` |
 | `show ipv6 ospf summary-prefix`, `show ospfv3 summary-prefix` | Each `summary-prefix` and `nssa range`, how many routes it covers, metric and tag |
 | `show ipv6 ospf virtual-links`, `show ospfv3 virtual-links` | Each virtual link: transit area, address and interface toward the far end, cost, neighbor state, timers, and why it is down |
 | `show ipv6 ospf database detail`, `show ipv6 ospf database detail adv-router A.B.C.D`, `show ipv6 ospf database detail self-originate` | The contents of the LSAs, of all or one router |
@@ -747,6 +776,7 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show isis database level-2` | Level-2 database |
 | `show isis database level-2 detail` | Decoded LSP contents |
 | `show isis topology` | SPF tree of each level |
+| `show isis fast-reroute`, `show isis fast-reroute PREFIX`, `show isis fast-reroute prefix-summary` | Repair paths per level, as for `show ip ospf fast-reroute` |
 | `show isis hostname` | Dynamic hostname mappings |
 | `show isis route` | IS-IS routing table |
 | `show isis vrf WORD` | The IS-IS instance of a VRF: `summary`, `interface`, `neighbors`, `database`, `topology`, `hostname` and `route` follow as above |
@@ -771,7 +801,7 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show evpn mac` | MAC addresses |
 | `show evpn mac vni all` | All VNIs |
 | `show evpn es` | Ethernet segments: identifier, port, state, designated forwarder, other VTEPs ([evpn-multihoming.md](evpn-multihoming.md)) |
-| `show evpn es detail` | Why a segment is down, each VTEP's algorithm and preference, who forwards broadcasts per VNI and why, frames the filter dropped |
+| `show evpn es detail` | Why a segment is down, whether it is all-active or single-active, each VTEP's algorithm, preference and election flags, who is the forwarder per VNI and why, whether the port is blocked, frames the filter dropped |
 | `show evpn es-evi` | The designated forwarder per segment and VNI, with the reason |
 | `show evpn l2-nh` | Next hop groups toward the VTEPs of segments |
 | `show evpn arp-cache` | IP addresses of the hosts of every VNI: MAC, port or VTEP, sequence number ([evpn-irb.md](evpn-irb.md)) |
@@ -782,6 +812,14 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `clear evpn dup-addr vni all`, `clear evpn dup-addr vni <1-16777215> [mac H.H.H \| ip ADDR]` | Follows addresses found to be duplicates again |
 | `show l2vpn evpn ethernet-segment` | The same as `show evpn es` |
 | `show l2vpn evpn ethernet-segment detail` | The same as `show evpn es detail` |
+| `show l2vpn evpn summary` | EVPN over MPLS ([evpn-mpls.md](evpn-mpls.md)): PE address, instances, remote PEs, MAC addresses, core interfaces, dataplane errors |
+| `show l2vpn evpn evi` | One line per instance: bridge domain, state, RD, labels, number of PEs and MACs, and why an instance is idle |
+| `show l2vpn evpn evi all` | The same as `show l2vpn evpn evi` |
+| `show l2vpn evpn evi <1-65535>` | One instance |
+| `show l2vpn evpn evi detail`, `show l2vpn evpn evi all detail`, `show l2vpn evpn evi <1-65535> detail` | Route targets, control word, interfaces, counters, and per PE the flood label, next hop and transport labels, or why it cannot be reached |
+| `show l2vpn evpn vc` | Point-to-point services (EVPN-VPWS): interface, target and source, state, PEs of the other end, and why one is down |
+| `show l2vpn evpn mac` | MAC addresses of the instances: ESI, sequence number, port or PEs, and labels |
+| `show l2vpn evpn mac evi <1-65535>` | Those of one instance |
 
 ## L2VPN
 
@@ -1234,6 +1272,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ospf` | OSPFv2 neighbors, interfaces, database, routes; `?vrf=NAME` for a VRF's instance (404 `ospf not configured in vrf NAME` without one) |
 | `/api/ospf/database` | LSAs with their contents: `?type=router` (the keywords of `show ip ospf database`), `&id=`, `&adv=`, `&self=1`, `&vrf=` |
 | `/api/ospf/border-routers` | Routes to border routers, `?vrf=` |
+| `/api/fast-reroute` | Repair paths of an IGP: `?protocol=ospf\|ospf6\|isis`, `?vrf=`, for `ospf6` also `process` and `af` |
 | `/api/ospf/clear` | `POST ?what=process` or `?what=neighbor[&neighbor=A.B.C.D]`, `&vrf=`: `clear ip ospf` |
 | `/api/ospf6` | OSPFv3 state, IPv6 family; `?vrf=NAME` as for `/api/ospf` |
 | `/api/ospfv3` | A list of OSPFv3 instances, each as `/api/ospf6` with `vrf`, `process` and `address_family`: `?process=N`, `?af=ipv4\|ipv6`, `?vrf=NAME` (`*` for all; default the default table). 404 when none matches |
@@ -1255,11 +1294,18 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
+| `/api/evpn/mpls` | EVPN over MPLS: instances, labels, PEs, MACs, segments, dataplane errors |
 | `/api/evpn/irb` | EVPN gateways, addresses of hosts and duplicates per VNI |
 | `POST /api/evpn/duplicates/clear?vni=N[&address=A]` | Lets duplicate addresses move again (`vni=0`: every VNI) |
 | `/api/evpn/es` | EVPN Ethernet segments, elections and next hop groups |
 | `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
 | `/api/pim` | PIM neighbors, RPs, bootstrap router, asserts, IGMP groups and multicast routes; `?vrf=NAME` for a VRF's instance (404 when PIM is off there) |
+| `/api/pim/rpf` | `?address=A[&vrf=NAME]`: interface, neighbor and route used for RPF toward an address |
+| `/api/msdp` | MSDP peers and active sources; `?vrf=NAME` |
+| `POST /api/msdp/clear` | `?what=peer[&peer=A]` resets sessions, `?what=sa-cache` forgets the learned sources |
+| `/api/pim6` | As `/api/pim`, for IPv6 (PIM and MLD) |
+| `/api/pim6/rp-hash` | As `/api/pim/rp-hash`, for IPv6; the source can also be `embedded` |
+| `/api/pim6/rpf` | As `/api/pim/rpf`, for IPv6 |
 | `/api/pim/rp-hash` | `?group=G[&vrf=NAME]`: the RP used for a group and its source (`static`, `auto-rp`, `bootstrap`) |
 | `/api/dhcp/leases` | DHCPv4 leases (404 without a DHCP server). The DNS service reads the active ones with a host name |
 | `/api/dhcp/pools` | DHCPv4 pools and their utilisation |

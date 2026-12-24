@@ -974,6 +974,9 @@ func (b *BGP) recompute(n nlri) {
 		if b.onEVPN != nil {
 			b.onEVPN(n, best)
 		}
+		if b.onEVPNMPLS != nil {
+			b.onEVPNMPLS(n, best)
+		}
 		if b.onVPN != nil && leaksToVRFs(n) {
 			b.onVPN(n, best)
 		}
@@ -1349,6 +1352,12 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 			if !a.NextHop.IsValid() {
 				return nil
 			}
+		}
+	}
+	if fam == famEVPN && best.src == nil && !a.NextHop.IsValid() {
+		// a type 5 route with a VRF's MPLS label: our address, as in VPN routes
+		if a.NextHop, a.LinkLocal = s.local4, (netip.Addr{}); !a.NextHop.IsValid() {
+			return nil
 		}
 	}
 	// A link-local next hop belongs to the link it was learned on: an internal
@@ -1823,7 +1832,7 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 	}
 	if n.Fam == famEVPN {
 		if er, err := evpnFromKey(n.EVPN, x.extra); err == nil && len(er.Labels) > 0 {
-			r.Labels = strconv.FormatUint(uint64(er.Labels[0]), 10)
+			r.Labels = strconv.FormatUint(uint64(evpnLabelShown(er.Labels[0], x.Attrs.ExtCommunities)), 10)
 		}
 	}
 	return r

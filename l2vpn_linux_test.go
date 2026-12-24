@@ -66,13 +66,23 @@ func pwKernelLoad(t *testing.T, typ uint32, a *bpfAsm, name string) int {
 	return fd
 }
 
+func pwKernelPairs(t *testing.T) int {
+	t.Helper()
+	fd, err := bpfMapNew(bpfMapHash, 8, pwRxValueLen, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { syscall.Close(fd) })
+	return fd
+}
+
 // TestPWKernelVerifier loads the three programs: the interpreter does not run the
 // kernel's verifier.
 func TestPWKernelVerifier(t *testing.T) {
 	pwKernelRoot(t)
 	tx, rx, xc := pwKernelMaps(t)
 	pwKernelLoad(t, bpfProgSchedCl, pwEncProgram(tx), pwEncName)
-	pwKernelLoad(t, bpfProgXDP, pwDecProgram(rx), pwDecName)
+	pwKernelLoad(t, bpfProgXDP, pwDecProgram(rx, pwKernelPairs(t)), pwDecName)
 	pwKernelLoad(t, bpfProgSchedCl, pwXCProgram(xc), pwXCName)
 }
 
@@ -81,7 +91,7 @@ func TestPWKernelVerifier(t *testing.T) {
 func TestPWKernelDecapTestRun(t *testing.T) {
 	pwKernelRoot(t)
 	_, rx, _ := pwKernelMaps(t)
-	fd := pwKernelLoad(t, bpfProgXDP, pwDecProgram(rx), pwDecName)
+	fd := pwKernelLoad(t, bpfProgXDP, pwDecProgram(rx, pwKernelPairs(t)), pwDecName)
 	set := func(label uint32, v pwRxValue) {
 		k := make([]byte, 4)
 		binary.NativeEndian.PutUint32(k, label)
@@ -669,8 +679,8 @@ func TestL2VPNLinuxCoreConflict(t *testing.T) {
 func TestPWKernelDecapTC(t *testing.T) {
 	pwKernelRoot(t)
 	_, rx, _ := pwKernelMaps(t)
-	fd := pwKernelLoad(t, bpfProgSchedCl, pwDecTCProgram(rx), pwDecTCName)
-	xdp := pwDecProgram(2)
+	fd := pwKernelLoad(t, bpfProgSchedCl, pwDecTCProgram(rx, pwKernelPairs(t)), pwDecTCName)
+	xdp := pwDecProgram(2, 4)
 	xcode, err := xdp.assemble()
 	if err != nil {
 		t.Fatal(err)

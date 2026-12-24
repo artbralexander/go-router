@@ -35,6 +35,8 @@ type BGPAFOptions struct {
 	// multipath limits, in a VRF only: the default instance has one pair for all families
 	MaximumPathsEBGP int `json:"maximum_paths_ebgp,omitempty"`
 	MaximumPathsIBGP int `json:"maximum_paths_ibgp,omitempty"`
+	// in a VRF only: exchange its routes as EVPN type 5 routes with an MPLS label (evpn_mpls_l3.go)
+	AdvertiseEVPN bool `json:"advertise_l2vpn_evpn,omitempty"`
 }
 
 // NeighborAFOptions is what "address-family ..." sets for a neighbor or peer group.
@@ -178,6 +180,9 @@ func (c *Config) settleBGPAFOptions() error {
 			}
 			if o.MaximumPathsEBGP < 0 || o.MaximumPathsEBGP > 64 || o.MaximumPathsIBGP < 0 || o.MaximumPathsIBGP > 64 {
 				return nil, fmt.Errorf("%smaximum-paths must be 1-64", where)
+			}
+			if !vrf && o.AdvertiseEVPN {
+				return nil, fmt.Errorf("%saf_options: advertise_l2vpn_evpn belongs to the address families of a VRF", where)
 			}
 			if o.TableMap == "" {
 				o.TableMapFilter = false
@@ -397,7 +402,9 @@ func bgpAFOptionsGrammar(g map[string]*cliNode) {
 	// a VRF's multipath limits; the default instance has them under router bgp
 	mergeNodes(g[modeBGPVRF], []*cliNode{kw("maximum-paths", "Forward packets over multiple paths",
 		param("<1-64>", "Number of paths").set(opt(func(o *BGPAFOptions, t []string) { o.MaximumPathsEBGP = atoi(t[1]) })),
-		kw("ibgp", "Paths from internal neighbors and other PEs", param("<1-64>", "Number of paths").set(opt(func(o *BGPAFOptions, t []string) { o.MaximumPathsIBGP = atoi(t[2]) }))))})
+		kw("ibgp", "Paths from internal neighbors and other PEs", param("<1-64>", "Number of paths").set(opt(func(o *BGPAFOptions, t []string) { o.MaximumPathsIBGP = atoi(t[2]) })))),
+		kw("advertise", "Exchange the routes of the VRF in another address family too",
+			kw("l2vpn", "Layer 2 VPN", kw("evpn", "EVPN prefix routes (type 5) with the VRF's MPLS label").set(opt(func(o *BGPAFOptions, _ []string) { o.AdvertiseEVPN = true }))))})
 
 	for _, mode := range []string{modeBGP, modeBGPAF, modeBGPVRF} {
 		for _, p := range childNamed(g[mode], "network").children {
@@ -483,7 +490,8 @@ func renderBGPAFOptions(o BGPAFOptions) []string {
 		on   bool
 		text string
 	}{{o.SelectBackup, "bgp additional-paths select backup"}, {o.SelectBestExternal, "bgp additional-paths select best-external"},
-		{o.Install, "bgp additional-paths install"}, {o.DMZLinkBW, "bgp dmzlink-bw"}} {
+		{o.Install, "bgp additional-paths install"}, {o.DMZLinkBW, "bgp dmzlink-bw"},
+		{o.AdvertiseEVPN, "advertise l2vpn evpn"}} {
 		if l.on {
 			out = append(out, l.text)
 		}

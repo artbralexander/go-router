@@ -22,6 +22,7 @@ import (
 // ============================================================================
 
 type OSPF6 struct {
+	lfa      *lfaResult       // fast-reroute, of the last SPF run (igp_lfa_proto.go)
 	xlat     map[lsa6Key]bool // type 5 LSAs this router makes from type 7 ones
 	xlatASBR bool             // it translates something, so it is an ASBR
 	cfg      *OSPF6Config
@@ -688,6 +689,9 @@ func (o *OSPF6) recvHello(i *ospf6Iface, h ospf6Header, body []byte, src netip.A
 		n.last = time.Now() // helping it restart: no state change until helper mode ends (RFC 5187)
 		return
 	}
+	if n.addr != src || n.ifID != hp.IfaceID {
+		o.spfDirty = true // next hops come from the neighbors: no LSA changes when one is back
+	}
 	oldPrio, oldDR, oldBDR := n.prio, n.dr, n.bdr
 	n.addr, n.ifID, n.prio, n.dr, n.bdr, n.last = src, hp.IfaceID, hp.Priority, hp.DR, hp.BDR, time.Now()
 	if n.state == nbrDown {
@@ -773,6 +777,9 @@ func (o *OSPF6) bfdSync(n *ospf6Nbr) {
 		}
 		return
 	}
+	if n.bfdStop == nil {
+		o.mrib.FailNeighbor(n.ifc.ifc.Index, o.nextHopOf(n), false) // full again (rib_pic.go)
+	}
 	if o.bfd == nil || !n.ifc.cfg.BFD || n.bfdStop != nil || !n.addr.IsValid() {
 		return
 	}
@@ -780,7 +787,9 @@ func (o *OSPF6) bfdSync(n *ospf6Nbr) {
 	if n.ifc.sham != nil {
 		dev, multi = o.vrf, true
 	}
+	index, addr := n.ifc.ifc.Index, o.nextHopOf(n)
 	n.bfdStop = o.bfd.Watch(n.addr, n.ifc.ifc.LL, dev, multi, "", func(up bool) {
+		o.mrib.FailNeighbor(index, addr, !up) // fast-reroute, before SPF (rib_pic.go)
 		if up {
 			return
 		}

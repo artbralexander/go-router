@@ -337,7 +337,7 @@ func (r *Router) monInterfaces(c *Config) []mibIface {
 		return nil
 	}
 	hidden := c.internalDevices()
-	views = slices.DeleteFunc(views, func(v ifaceView) bool { return hidden[v.Name] || isL2VPNDevice(v.Name) })
+	views = slices.DeleteFunc(views, func(v ifaceView) bool { return hidden[v.Name] || c.hiddenL2VPN(v.Name) })
 	applyVPPCounters(views, r.vppPortCounters())
 	desc := map[string]string{}
 	for _, ic := range c.Interfaces {
