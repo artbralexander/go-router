@@ -4977,6 +4977,7 @@ Port access control ([dot1x.md](dot1x.md)): `dot1x system-auth-control`, `dot1x 
 `authentication event fail [retry N] action authorize vlan ID|next-method`,
 `authentication event no-response action authorize vlan ID`,
 `authentication event server dead action authorize [vlan ID|voice]`,
+`authentication event server dead action reinitialize vlan ID`,
 `authentication event server alive action reinitialize`, `mab`, `dot1x pae authenticator`,
 `dot1x timeout tx-period|quiet-period|supp-timeout|server-timeout SECONDS`, `dot1x max-req N`,
 `dot1x max-reauth-req N`. Phones use [`switchport voice vlan`](switching.md#voice-vlan):

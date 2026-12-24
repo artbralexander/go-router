@@ -340,6 +340,32 @@ the [LAN guard](lan-guard.md), then [port security](layer2.md#port-security) and
 - Port security is rarely useful in addition: `single-host` does the same with
   authentication.
 
+## From an IBNS 2.0 policy
+
+IOS XE can write port access control as `policy-map type control subscriber` with
+`access-session` commands. The router has the `authentication` commands only; both say the
+same (on IOS XE, `authentication display legacy` shows a configuration that was not
+changed yet in this form). What the usual parts of a policy become:
+
+| Policy or interface command | Here |
+|---|---|
+| `access-session port-control auto` | `authentication port-control auto` |
+| `access-session closed` | Nothing: a port is closed here. **Without** this line the port is open on IOS XE: `authentication open` |
+| `access-session host-mode MODE` | `authentication host-mode MODE` |
+| `access-session control-direction in` | `authentication control-direction in` |
+| `event session-started`: `authenticate using dot1x priority 10`, and `using mab` when it fails | `dot1x pae authenticator` and `mab` (the default order) |
+| The same with MAB first | `authentication order mab dot1x`, `authentication priority dot1x mab` |
+| `event agent-found`: `terminate mab`, `authenticate using dot1x` | `authentication priority dot1x mab` |
+| `authentication-failure`, class `DOT1X_NO_RESP`: `activate service-template GUEST` with a VLAN | `authentication event no-response action authorize vlan ID` |
+| `authentication-failure`, class `DOT1X_FAILED`: a template with a VLAN | `authentication event fail action authorize vlan ID` |
+| `authentication-failure`, class `AAA_SVR_DOWN_UNAUTHD_HOST`: `activate service-template CRITICAL`, `authorize` | `authentication event server dead action authorize vlan ID` |
+| `CRITICAL_VOICE` template with `voice vlan` | `authentication event server dead action authorize voice` |
+| `event aaa-available`, class `IN_CRITICAL_AUTH`: `clear-session` | `authentication event server alive action reinitialize` |
+| `authentication-restart 60` | `authentication timer restart 60` |
+| `event violation`: `restrict`, `protect` or `replace` | `authentication violation ...` |
+| `event inactivity-timeout`: `clear-session` | `authentication timer inactivity SECONDS` |
+| `event session-started`: `authenticate using dot1x` and `using mab` at once (`do-all`) | Not possible: one method after the other. `order mab dot1x` lets known addresses in without a wait |
+
 ## Show and clear
 
 ```
