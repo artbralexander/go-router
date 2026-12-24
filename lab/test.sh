@@ -163,7 +163,8 @@ ensure_dind() { # creates the private daemon and copies the source; sets $src
     if docker ps -a --format '{{.Names}}' | grep -qx "$dind"; then docker start "$dind" >/dev/null || return 2
     else
       echo "creating the private Docker daemon $dind"
-      docker run -d --name "$dind" --privileged -e DOCKER_TLS_CERTDIR= docker:dind >/dev/null || { infra "cannot start $dind"; return 2; }
+      # FRR reserves memory for as many files as it may open: without a limit it does not start
+      docker run -d --name "$dind" --privileged --ulimit nofile=1048576:1048576 -e DOCKER_TLS_CERTDIR= docker:dind >/dev/null || { infra "cannot start $dind"; return 2; }
     fi
   fi
   local i; for i in $(seq 60); do docker exec "$dind" docker info >/dev/null 2>&1 && break; sleep 2; done
