@@ -789,6 +789,10 @@ restarting side (RFC 4724, with the N bit of RFC 8538); configuration and operat
   neighbor removed, reset) are sent as Cease/Hard Reset (subcode 9) whose data is the
   inner error code, subcode and data. FRR 10.2.1's bgpd aborts on a Hard Reset whose data
   is shorter than code and subcode, so the encoding matters.
+- **A stop is final.** From the moment a full stop has closed the sessions, no session comes
+  up any more, from either side, while the rest of the router stops. Such a session would
+  announce the routes again and end without a NOTIFICATION, and the neighbor would keep
+  forwarding to a router that is gone until the restart time is over.
 
 ### Long-lived graceful restart
 
