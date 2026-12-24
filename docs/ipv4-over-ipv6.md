@@ -204,7 +204,7 @@ With this rule the customer who has `2001:db8:100:3400::/56` gets 192.0.2.19 (th
 |---|---|
 | `tunnel map domain N \| dhcp` | Where the rules come from |
 | `tunnel map end-user-prefix X:X::X/M` | This customer's prefix, when it is neither delegated by DHCPv6 nor the /64 of the uplink |
-| `tunnel map hub-and-spoke` | Send everything through the border relay, forwarding rules or not |
+| `tunnel map hub-and-spoke` | Send everything through the border relay, forwarding rules or not. Customers of one domain must agree: one that expects its neighbours' packets from the relay drops those sent directly |
 | `tunnel map border-relay` | Be the [border relay](#border-relay) of the domain |
 | `tunnel mtu N` | The longest IPv4 packet: uplink MTU - 40 for MAP-E, - 20 for MAP-T |
 

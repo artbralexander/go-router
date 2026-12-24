@@ -9,7 +9,7 @@ cd /lab/scenarios || exit 1
 ISP() { BGPROUTER_API=/run/isp/api.sock bgprouter cli "$@"; }
 ispcfg() { local a=(-c "configure terminal") l; for l in "$@"; do a+=(-c "$l"); done; ISP "${a[@]}" -c end; }
 link() { # link A NSA B NSB: a veth pair; "" is this namespace
-  ip link add "$1" ${2:+netns $2} type veth peer name "$3" ${4:+netns $4}
+  ip ${2:+-n $2} link add "$1" type veth peer name "$3" netns ${4:-$$}
   ${2:+ip netns exec $2} ip link set "$1" up
   ${4:+ip netns exec $4} ip link set "$3" up
 }

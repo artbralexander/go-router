@@ -147,6 +147,7 @@ inset() { # inset ADDRESS PSID: 40 connections all come from the address and the
   [ $n = 40 ]
 }
 traffic() { # traffic NAME ADDRESS MTU
+  nsx lan ip route flush cache # what it learned from the mode before
   wait_for 20 "$1: ping an IPv4 host" ping4
   check "$1: 40 connections come from $2 and the port set" inset $2 4
   check "$1: UDP" udp 500
@@ -183,7 +184,9 @@ cfg "interface Tunnel1" "tunnel map domain 1" "tunnel map hub-and-spoke" >/tmp/c
 wait_for 20 "the device is an ip6tnl" sh -c "ip -d link show dev Tunnel1 | tr '\n' ' ' | grep -q 'ip6tnl ipip6 remote 2001:db8:cc::1 local 2001:db8:100:3400:0:c000:213:4'"
 check "its address is on the uplink, and no source for anything else" sh -c 'ip -6 addr show dev wan0 | grep "2001:db8:100:3400:0:c000:213:4/128" | grep -q deprecated'
 traffic "MAP-E, kernel" 192.0.2.19 1460
-check "another customer through the relay" peer
+# a customer that answers directly would not be believed: both have to do the same
+C2 -c "configure terminal" -c "interface Tunnel1" -c "tunnel map hub-and-spoke" -c end >/dev/null
+wait_for 20 "another customer through the relay" peer
 
 section "MAP-T: a configured domain"
 cfg "interface Tunnel1" "no tunnel map hub-and-spoke" "tunnel mode nat64 map-t" >/tmp/cfg.out
@@ -215,6 +218,7 @@ wait_for 20 "the new prefix is another address and port set" tun "IPv4 192.0.2.4
 wait_for 20 "traffic goes on" ping4
 check "with the new ports" inset 192.0.2.4 5
 check "the old address is gone" sh -c '! ip addr show dev Tunnel1 | grep -q 192.0.2.3/'
+cli -c "write memory" >/dev/null
 kill -9 $rpid; wait $rpid 2>/dev/null
 check "a crash leaves the NAT table" sh -c 'nft list tables | grep -q bgprouter_map_Tunnel1'
 bgprouter -config /tmp/r.conf >>/tmp/r.log 2>&1 &

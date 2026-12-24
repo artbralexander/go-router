@@ -2,13 +2,13 @@
 # 6rd (RFC 5969): the router under test as a customer, Linux sit devices as the border relay
 # and as another customer, dnsmasq handing out DHCP option 212.
 #
-#  lan --lan0-- [router] --wan0 (IPv4 only)-- isp --+-- br (sit) --+-- inet  2001:db8:99::7
+#  lan --lan0-- [router] --wan0 (IPv4 only)-- isp --+-- br (sit) --+-- inet  3fff:99::7
 #                                                  +-- ce2 (sit)  2001:db8:6465:200::/56
 cd /lab/scenarios || exit 1
 . ./lib.sh
-link() { ip link add "$1" ${2:+netns $2} type veth peer name "$3" ${4:+netns $4}
+link() { ip ${2:+-n $2} link add "$1" type veth peer name "$3" netns ${4:-$$}
   ${2:+ip netns exec $2} ip link set "$1" up; ${4:+ip netns exec $4} ip link set "$3" up; }
-S6=2001:db8:99::7 P=2001:db8:6464:200
+S6=3fff:99::7 P=2001:db8:6464:200 L=2001:db8:6464:201
 ip link set lo up
 for ns in lan isp br inet ce2; do ip netns add $ns; nsx $ns ip link set lo up
   nsx $ns sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.default.accept_dad=0; done
@@ -27,9 +27,9 @@ nsx br ip addr add 10.0.0.9/24 dev eth0
 nsx br ip route add default via 10.0.0.254
 nsx ce2 ip addr add 10.100.101.2/24 dev eth0
 nsx ce2 ip route add default via 10.100.101.1
-nsx br ip -6 addr add 2001:db8:99::1/64 dev nat0 nodad
+nsx br ip -6 addr add 3fff:99::1/64 dev nat0 nodad
 nsx inet ip -6 addr add $S6/64 dev eth0 nodad
-nsx inet ip -6 route add default via 2001:db8:99::1
+nsx inet ip -6 route add default via 3fff:99::1
 relay() { # relay ADDRESS: the border relay is there
   nsx br ip link del rd 2>/dev/null
   nsx br ip link add rd type sit mode ip6ip local $1 6rd-prefix 2001:db8::/32 6rd-relay_prefix 10.0.0.0/8 ttl 64
@@ -103,18 +103,19 @@ wait_for 90 "the option comes with the next renewal" tun "uplink wan0, IPv4 sour
 check "the customer's prefix" tun "delegated prefix $P::/56"
 check "show tunnel 6rd" sh -c 'bgprouter cli -c "show tunnel 6rd" | grep -q "V4 Common Prefix Length: 8, Value: 10.0.0.0"'
 check "show tunnel 6rd destination" sh -c 'bgprouter cli -c "show tunnel 6rd destination 2001:db8:6465:200::/56" | grep -q "Destination: 10.100.101.2"'
-wait_for 10 "the LAN is numbered" sh -c "ip -6 addr show dev lan0 | grep -q '$(echo $P | sed s/200/201/)::1/64'"
-wait_for 20 "and advertised" sh -c "ip netns exec lan ip -6 addr show dev eth0 | grep -q '$(echo $P | sed s/200/201/):'"
+wait_for 10 "the LAN is numbered" sh -c "ip -6 addr show dev lan0 | grep -q '$L::1/64'"
+wait_for 20 "and advertised" sh -c "ip netns exec lan ip -6 addr show dev eth0 | grep -q '$L:'"
 check "the rest of the prefix is unreachable" sh -c "ip -6 route show type unreachable | grep -q $P::/56"
 
 section "6rd: traffic"
 wait_for 20 "ping through the border relay" ping6 $S6
 check "UDP" udp 500
-check "UDP in fragments" udp 4000
 check "3 MB download intact" download
 check "3 MB upload intact" upload
 check "the longest packet passes" ping6 -M do -s 1432 $S6
 check "the host learns the MTU" sh -c "ip netns exec lan ping -6 -M do -s 1433 -c1 -W2 $S6 2>&1 | grep -qi 'mtu.*1480' || ip netns exec lan ip -6 route get $S6 | grep -q 'mtu 1480'"
+# IPv6 hosts fragment themselves, so the MTU has to be known: a first datagram would be lost
+check "UDP in fragments" udp 4000
 nsx br ip link set rd down
 check "another customer directly, without the relay" ping6 2001:db8:6465:200::1
 nsx br ip link set rd up; nsx br ip -6 route replace 2001:db8::/32 dev rd
@@ -126,11 +127,11 @@ seen() { nsx lan timeout 4 tcpdump -c1 -ni eth0 "ip6 src $1" 2>/dev/null | grep 
 LANH=$(nsx lan ip -6 -o addr show dev eth0 scope global | sed -n 's/.*inet6 \([^/]*\).*/\1/p' | head -1)
 nsx ce2 ip link add fake type sit mode ip6ip local 10.100.101.2 remote 10.100.100.2 ttl 64
 nsx ce2 ip link set fake up
-nsx ce2 ip -6 addr add 2001:db8:99::66/128 dev lo
+nsx ce2 ip -6 addr add 3fff:99::66/128 dev lo
 nsx ce2 ip -6 addr add 2001:db8:6466:200::1/128 dev lo
 nsx ce2 ip -6 route add $LANH/128 dev fake
-seen 2001:db8:99::66 & p=$!; sleep 1
-nsx ce2 ping -6 -c2 -W1 -I 2001:db8:99::66 $LANH >/dev/null
+seen 3fff:99::66 & p=$!; sleep 1
+nsx ce2 ping -6 -c2 -W1 -I 3fff:99::66 $LANH >/dev/null
 refuse "a customer cannot send for the Internet" wait $p
 check "it is counted" [ "$(dropped)" -ge 2 ]
 seen 2001:db8:6466:200::1 & p=$!; sleep 1
@@ -156,6 +157,7 @@ cfg "ip route 10.0.0.0 255.0.0.0 10.100.100.1" >>/tmp/cfg.out
 wait_for 20 "a new IPv4 address is a new prefix" tun "delegated prefix 2001:db8:6464:4d00::/56"
 wait_for 20 "the LAN is renumbered" sh -c 'ip -6 addr show dev lan0 | grep -q 2001:db8:6464:4d01::1/64 && ! ip -6 addr show dev lan0 | grep -q 2001:db8:6464:201::1'
 wait_for 30 "hosts have the new prefix, and traffic" sh -c "ip netns exec lan ip -6 addr show dev eth0 | grep -q 2001:db8:6464:4d01: && ip netns exec lan ping -6 -c1 -W2 $S6"
+cli -c "write memory" >/dev/null
 kill -9 $rpid; wait $rpid 2>/dev/null
 start
 wait_for 60 "traffic after a crash" ping6 $S6
