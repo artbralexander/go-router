@@ -336,6 +336,7 @@ run_each() {
     echo "== $s =="
     clean_lab
     ( eval "$s" ); r=$?
+    [ $r -eq 77 ] && continue # it said SKIP and why
     [ $r -ne 0 ] && echo "  FAIL  $s (exit $r)"
     [ $r -ne 0 ] && [ $rc -ne 2 ] && rc=1
   done
@@ -451,7 +452,7 @@ s_vmkernel() {
       firewall) list+=("bash lab/firewall/vm.sh") ;;
       mpls-bgp) list+=("bash lab/mpls-bgp/run.sh") ;;
       shamlink-vm) list+=("bash lab/shamlink/vm.sh") ;;
-      l2tp) list+=("bash lab/l2tp-decode.sh" "SCRIPT=l2tp.sh bash lab/qos-vm.sh") ;;
+      l2tp) list+=("bash lab/l2tp-decode.sh" "bash lab/l2tp-freertr.sh" "SCRIPT=l2tp.sh bash lab/qos-vm.sh") ;;
       *) echo "unknown VM lab: $l"; return 3 ;;
     esac
   done
