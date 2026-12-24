@@ -172,7 +172,7 @@ func (r *Router) lispUnit() *unit {
 				return struct {
 					L *LISPConfig
 					T map[string]uint32
-				}{l, lispTables(c)}
+				}{l, lispTables(c, r.st)}
 			}
 			return nil
 		},
@@ -180,7 +180,7 @@ func (r *Router) lispUnit() *unit {
 			p := planLISP(on(c))
 			s := newLISPRunner(p)
 			if ops := newLISPOps(); ops != nil {
-				t := lispTables(c)
+				t := lispTables(c, r.st)
 				s.dp = newLISPDP(s.eng, ops, r.ribOf, func(v string) uint32 { return t[v] })
 			}
 			s.load()
@@ -206,7 +206,7 @@ func (r *Router) lispUnit() *unit {
 			if old.LISP.LocatorVRF != new.LISP.LocatorVRF {
 				return "the locator table changed"
 			}
-			if !maps.Equal(lispTables(old), lispTables(new)) {
+			if !maps.Equal(lispTables(old, r.st), lispTables(new, r.st)) {
 				return "a VRF's table changed"
 			}
 			return ""
@@ -786,8 +786,9 @@ func (r *Router) lispLig(req *http.Request) (*LISPLigResult, error) {
 	return out, nil
 }
 
-// lispTables are the kernel tables of the VRFs LISP uses.
-func lispTables(c *Config) map[string]uint32 {
+// lispTables are the kernel tables of the VRFs LISP uses. A VRF keeps the number it got when
+// another one before it is removed (unitState.slot).
+func lispTables(c *Config, st *unitState) map[string]uint32 {
 	m := map[string]uint32{}
 	if c.LISP == nil {
 		return m
@@ -801,7 +802,7 @@ func lispTables(c *Config) map[string]uint32 {
 			}
 		}
 		if used {
-			m[v.Name] = v.tableID(i) // Table is 0 when the configuration leaves it to us
+			m[v.Name] = v.tableID(st.slot(v.Name, i)) // Table is 0 when the configuration leaves it to us
 		}
 	}
 	return m
