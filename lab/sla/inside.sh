@@ -250,6 +250,7 @@ conf $S1 "no ip sla 40" >/dev/null
 check "no ip sla takes its schedule, reactions and triggers along" sh -c '! bgprouter cli --api '$S1' -c "show running-config" | tee /dev/stderr | grep -E "^ip sla.* 40( |\$)"'
 conf $S2 "no ip sla responder" "no ip sla responder udp-echo port 5500" "no ip sla responder tcp-connect port 5501" >/dev/null
 wait_for 10 "no socket of the responder is left" sh -c '! ip netns exec r2 ss -lnutH | tee /dev/stderr | grep -E ":(1167|5000|5010|5500|5501) "'
+[ "$failed" = 0 ] || { echo "---- r1's log"; grep -avE 'level=INFO msg="(configuration change|firewall)' /tmp/r1.log | tail -60; echo "---- counters"; r1 "show logging" | head -20; }
 check "no errors in the logs" sh -c '! grep -hE "level=ERROR|panic" /tmp/r1.log /tmp/r2.log'
 grep -hE 'level=WARN' /tmp/r1.log /tmp/r2.log | grep -v 'ip sla' | tail -10
 echo "passed: $pass  failed: $failed"
