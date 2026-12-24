@@ -70,6 +70,9 @@ type PIMConfig struct {
 	RPCandidates []PIMRPCandConf  `json:"rp_candidates,omitempty"`
 	AutoRP       *PIMAutoRPConf   `json:"auto_rp,omitempty"`
 	AnycastRP    []PIMAnycastConf `json:"anycast_rp,omitempty"`
+	// BidirEnable turns on bidirectional PIM (pim_bidir.go). Without it, bidirectional RPs
+	// are ignored, configured and learned ones.
+	BidirEnable bool `json:"bidir_enable,omitempty"`
 
 	// AcceptRegister is the access list of sources that may register with this RP.
 	AcceptRegister string `json:"accept_register,omitempty"`
@@ -90,6 +93,7 @@ type PIMRPConf struct {
 	Address string `json:"address"`
 	PIMGroups
 	Override bool `json:"override,omitempty"`
+	Bidir    bool `json:"bidir,omitempty"` // the groups have a bidirectional tree
 }
 
 type PIMIfaceConf struct {
@@ -195,6 +199,7 @@ type pimNbr struct {
 	hasLAN     bool
 	lanDelay   uint16
 	overrideMS uint16
+	bidir      bool // it announced to be capable of bidirectional PIM
 	greeted    bool // it was sent a Hello since it came up: it accepts our Joins
 }
 
@@ -220,6 +225,8 @@ type pimIface struct {
 	jpRx     uint64
 	assertTx uint64
 	assertRx uint64
+	dfTx     uint64
+	dfRx     uint64
 	members  []sgKey             // static and joined groups
 	joined   map[sgKey]io.Closer // what the router itself is a member of
 	proxied  map[sgKey]io.Closer // joined for the hosts behind us (pim_proxy.go)
@@ -339,11 +346,13 @@ type PIM struct {
 	asserts   map[asKey]*pimAssertState
 	sent      map[jpEntry]jpKey // the Joins and Prunes the upstream neighbors have
 	overrides map[jpEntry]jpOverride
+	df        map[netip.Addr]*dfRP // elections per bidirectional RP address
 	rawUni    pimUniConn
 	regTx     uint64
 	regRx     uint64
 
 	dirty    bool // settle() has work
+	bidirWas bool // what the last Hellos said
 	nextJP   time.Time
 	nextPoll time.Time
 	nextScan time.Time
@@ -368,6 +377,7 @@ func newPIMAF(v6 bool, cfg *PIMConfig, rid netip.Addr, mrib *MainRIB) (*PIM, err
 		openPIM: openPIMSocket, openIGMP: openIGMPSocket, joinGroup: openGroupMember,
 		stars: map[netip.Addr]*pimStar{}, sgs: map[sgKey]*pimSG{}, mfc: map[sgKey]mfcEntry{},
 		asserts: map[asKey]*pimAssertState{}, sent: map[jpEntry]jpKey{}, overrides: map[jpEntry]jpOverride{},
+		df:       map[netip.Addr]*dfRP{},
 		notReady: map[string]string{}, wake: time.NewTimer(time.Hour), wakes: map[int64]bool{},
 	}
 	p.bsr, p.auto, p.openAuto = newBSRState(), newAutoRPState(), openAutoRPSocket
@@ -801,6 +811,9 @@ func (p *PIM) removeIface(i *pimIface, why string) {
 	p.ifaces = slices.DeleteFunc(p.ifaces, func(x *pimIface) bool { return x == i })
 	delete(p.byName, i.ifc.Name)
 	delete(p.byVif, i.vif)
+	for _, d := range p.df {
+		delete(d.ifs, i)
+	}
 	for _, s := range p.stars {
 		delete(s.down, i)
 		delete(s.oifUp, i)
@@ -855,6 +868,7 @@ func (p *PIM) sendHello(i *pimIface, hold uint16) {
 	}
 	h := &pimHelloMsg{Holdtime: hold, DRPriority: i.drPrio, HasDRPrio: true, GenID: i.genID, HasGenID: true,
 		HasLAN: true, LANDelay: uint16((pimPruneDelay - pimOverrideDelay) / time.Millisecond), OverrideMS: uint16(pimOverrideDelay / time.Millisecond)}
+	h.Bidir = p.bidirOn()
 	more := i.ifc.Secondary
 	if p.v6 {
 		more = i.ifc.Addr6 // next hops of routes may be any of them
@@ -914,6 +928,10 @@ func (p *PIM) receive(r pimRx) {
 		}
 	case pimBootstrap:
 		p.recvBSM(r.ifc, r.src, r.dst, r.data[1], body)
+	case pimDFElection:
+		if m, err := parsePIMDF(r.data[1], body); err == nil {
+			p.recvDF(r.ifc, r.src, m)
+		}
 	case pimAssert:
 		if m, err := parsePIMAssert(body); err == nil {
 			p.recvAssert(r.ifc, r.src, m)
@@ -956,6 +974,13 @@ func (p *PIM) recvHello(i *pimIface, src netip.Addr, h *pimHelloMsg) {
 		n.greeted = false
 		p.dropAsserts(i, src)
 		p.forgetSent(i, src) // it lost our Joins: send them again
+		p.dfNbrLost(i, src)
+	}
+	if h.Bidir != n.bidir || isNew {
+		n.bidir = h.Bidir
+		if !h.Bidir && len(p.df) > 0 {
+			p.log.Warn("neighbor without bidirectional PIM: it may lose or loop packets of bidirectional groups", "if", i.ifc.Name, "nbr", src)
+		}
 	}
 	if isNew || genChanged {
 		// answer promptly so that it learns about us (RFC 7761 4.3.1)
@@ -963,6 +988,7 @@ func (p *PIM) recvHello(i *pimIface, src netip.Addr, h *pimHelloMsg) {
 			i.nextHel = at
 		}
 		p.primeNeighbor(i, n)
+		p.dfNbrNew(i)
 		p.recompute()
 	}
 	p.electDR(i)
@@ -982,6 +1008,7 @@ func (p *PIM) nbrDown(i *pimIface, n *pimNbr, why string) {
 	p.log.Info("neighbor down", "if", i.ifc.Name, "nbr", n.addr, "reason", why)
 	p.dropAsserts(i, n.addr)
 	p.forgetSent(i, n.addr)
+	p.dfNbrLost(i, n.addr)
 	p.electDR(i)
 	p.recompute()
 }
@@ -1037,6 +1064,12 @@ func (p *PIM) timers(now time.Time) {
 	if !now.Before(p.nextScan) {
 		p.scanIfaces(now)
 	}
+	if p.cfg.BidirEnable != p.bidirWas { // the neighbors learn it from a Hello
+		p.bidirWas = p.cfg.BidirEnable
+		for _, i := range p.ifaces {
+			i.nextHel = now
+		}
+	}
 	for _, i := range p.ifaces {
 		if now.After(i.nextHel) || now.Equal(i.nextHel) {
 			p.sendHello(i, i.holdtime())
@@ -1075,6 +1108,7 @@ type PIMNeighborStatus struct {
 	Expires   string `json:"expires"`
 	DRPrio    uint32 `json:"dr_priority"`
 	GenID     uint32 `json:"generation_id"`
+	Bidir     bool   `json:"bidir_capable,omitempty"`
 }
 
 type PIMIfaceStatus struct {
@@ -1089,6 +1123,8 @@ type PIMIfaceStatus struct {
 	JoinPruneRx uint64 `json:"join_prune_rx"`
 	AssertTx    uint64 `json:"assert_tx,omitempty"`
 	AssertRx    uint64 `json:"assert_rx,omitempty"`
+	DFTx        uint64 `json:"df_election_tx,omitempty"`
+	DFRx        uint64 `json:"df_election_rx,omitempty"`
 	HelloEvery  int    `json:"hello_interval,omitempty"`
 	IGMPVersion int    `json:"igmp_version"`
 	Querier     string `json:"igmp_querier"`
@@ -1109,6 +1145,8 @@ type PIMStatus struct {
 	Groups     []IGMPGroupStatus   `json:"igmp_groups"`
 	Mroutes    []MrouteStatus      `json:"mroutes"`
 	Asserts    []PIMAssertStatus   `json:"asserts,omitempty"`
+	Bidir      bool                `json:"bidir_enabled,omitempty"`
+	Forwarders []PIMDFStatus       `json:"designated_forwarders,omitempty"`
 	BSR        *PIMBSRStatus       `json:"bsr,omitempty"`
 	NotReady   map[string]string   `json:"not_ready,omitempty"`
 	Static     []PIMMroute         `json:"static_mroutes,omitempty"`
@@ -1122,6 +1160,7 @@ func (p *PIM) Status() PIMStatus {
 	now := time.Now()
 	st := PIMStatus{SSMRange: p.ssm.String(), Asserts: p.assertStatus(now), RegisterTx: p.regTx, RegisterRx: p.regRx}
 	st.Static = p.cfg.sortedMroutes()
+	st.Bidir, st.Forwarders = p.bidirOn(), p.dfStatus(now)
 	if len(p.notReady) > 0 {
 		st.NotReady = maps.Clone(p.notReady)
 	}
@@ -1132,7 +1171,7 @@ func (p *PIM) Status() PIMStatus {
 	for _, i := range p.ifaces {
 		is := PIMIfaceStatus{Name: i.ifc.Name, Address: i.ifc.Addr.String(), DR: i.dr.String(), DRPriority: i.drPrio,
 			Neighbors: len(i.nbrs), HelloTx: i.helloTx, HelloRx: i.helloRx, JoinPruneTx: i.jpTx, JoinPruneRx: i.jpRx,
-			AssertTx: i.assertTx, AssertRx: i.assertRx, HelloEvery: int(i.hello.Seconds()),
+			AssertTx: i.assertTx, AssertRx: i.assertRx, DFTx: i.dfTx, DFRx: i.dfRx, HelloEvery: int(i.hello.Seconds()),
 			IGMPVersion: p.hostVersion(i.igmp.version), Querier: i.igmp.querierAddr(i.ifc.Addr).String(),
 			States: i.states(), GroupLimit: i.cfg.GroupLimit, Refused: i.refused}
 		p.proxyStatus(i, &is)
@@ -1140,7 +1179,7 @@ func (p *PIM) Status() PIMStatus {
 		for _, n := range i.nbrs {
 			st.Neighbors = append(st.Neighbors, PIMNeighborStatus{Interface: i.ifc.Name, Address: n.addr.String(),
 				Uptime: now.Sub(n.up).Round(time.Second).String(), Expires: n.expires.Sub(now).Round(time.Second).String(),
-				DRPrio: n.drPrio, GenID: n.genID})
+				DRPrio: n.drPrio, GenID: n.genID, Bidir: n.bidir})
 		}
 		for _, g := range i.igmp.status(i.ifc.Name, now) {
 			g.Version = p.hostVersion(g.Version)
