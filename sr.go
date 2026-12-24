@@ -406,6 +406,22 @@ func (s *SR) finish() {
 	}
 }
 
+// shut takes the configuration away after Run has ended, and tells the IGPs, which Run
+// no longer does: they withdraw their SIDs, or the neighbors would go on using labels
+// this router does not take any more. A graceful stop leaves what was advertised.
+func (s *SR) shut() {
+	s.configure(nil, nil, nil)
+	if grExiting.Load() {
+		return
+	}
+	s.mu.Lock()
+	tell := slices.Collect(maps.Values(s.clients))
+	s.mu.Unlock()
+	for _, f := range tell {
+		f()
+	}
+}
+
 func (s *SR) expireAdjs(now time.Time) {
 	for k, a := range s.adjs {
 		if !a.gone.IsZero() && now.Sub(a.gone) > s.adjKeep {

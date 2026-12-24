@@ -172,6 +172,8 @@ start_frr() { # NAME N
   sleep 2; vtysh -N $1 -f /etc/frr/$1/frr.conf >/var/log/vtysh-$1.log 2>&1 || { bad "FRR takes the configuration of $1"; grep -v "^Waiting\|processing failure" /var/log/vtysh-$1.log | head -8; }
 }
 teardown() {
+  # with nsf a stop is a restart: the labels would stay for the next process
+  [ $IGP = ospf ] && gconf p2 "router ospf 1" "no nsf ietf" >/dev/null
   for r in pe1 p2; do stop_go $r; done
   for r in pe1 p2; do
     check "$r leaves no labels and no labelled routes after a clean stop" "! { ns $r ip -f mpls route show; ns $r ip route show table all | grep 'encap mpls'; } 2>/dev/null | grep ."

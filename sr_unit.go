@@ -61,7 +61,7 @@ func (r *Router) srUnit() *unit {
 		start: func(c *Config) error {
 			apply(c)
 			r.onStop("segment-routing", func() {
-				r.sr.configure(nil, nil, nil)
+				r.sr.shut()
 				if t := r.target; r.mplsOn.Load() && (t == nil || t.MPLS == nil || !t.MPLS.ExplicitNull) && !grExiting.Load() {
 					_ = writeSysctl("net/mpls/conf/lo/input", "0")
 				}

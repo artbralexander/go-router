@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -396,6 +397,24 @@ func TestSRAdjacencyLabelSurvivesFlap(t *testing.T) {
 	s.mu.Unlock()
 	if o, held := a.Owner(l); held {
 		t.Errorf("label %d still held by %s", l, o)
+	}
+}
+
+// TestSRStopTellsIGPs: "no segment-routing mpls" ends Run before the configuration goes.
+func TestSRStopTellsIGPs(t *testing.T) {
+	s, _, _ := testSR(newMainRIB(nil))
+	var last atomic.Pointer[bool] // whether segment routing was on when the IGP was last told
+	s.attach("isis", func() { on := s.current() != nil; last.Store(&on) })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); s.Run(ctx) }()
+	s.configure(testSRParams(), nil, nil)
+	eventually(t, 10*time.Second, "the IGP is told that it is on", func() bool { p := last.Load(); return p != nil && *p })
+	cancel()
+	<-done
+	s.shut()
+	if *last.Load() {
+		t.Error("the IGP does not know that segment routing is off and goes on advertising SIDs")
 	}
 }
 
