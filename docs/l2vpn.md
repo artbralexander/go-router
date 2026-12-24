@@ -372,6 +372,13 @@ Tested against a Cisco IOS XE router in all three VPLS modes and with an EoMPLS
 pseudowire: [l2vpn-interop.md](l2vpn-interop.md) has the results, and
 [lab/l2vpn](../lab/l2vpn/README.md) the setup and configurations.
 
+L2TPv3 is tested against the Linux kernel (`ip l2tp`, static sessions with cookies and
+sequencing) and against freeRtr (signalled sessions, opened from either side), and
+Wireshark checks the messages and digests. freeRtr has no digests and no cookies, so
+these are tested in signalling only between bgprouters. Its client (`vpdn`) cannot give way
+when both routers connect at the same moment: such a session needs up to a minute to come up, or
+use its `server l2tp3`, which is up at once. It has not been tested against Cisco IOS.
+
 ## Limitations
 
 - At most two transport labels under the pseudowire label.
@@ -383,7 +390,7 @@ pseudowire: [l2vpn-interop.md](l2vpn-interop.md) has the results, and
   `ip tos reflect`; no RFC 2661 style `authentication` (use `digest`); no BGP or LDP
   auto-discovery. In a VRF the kernel chooses the source address of the data by the route,
   so the local interface must be the one toward the peer; a loopback in a VRF is refused with a
-  reason. L2TPv3 signalling was tested between bgprouters only.
+  reason.
 - PW type 4 on a port (not a subinterface) carries the CE's tags unchanged. The router
   adds or removes no tag.
 - The decapsulation program is an XDP program. It cannot share an interface with

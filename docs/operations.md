@@ -944,8 +944,11 @@ vmkernel:portsec`), on VPP's mirrors, also after a VPP restart, in `lab/vpp/insi
 
 ### L2TPv3 lab
 
-`bash lab/test.sh vmkernel:l2tp` runs two scripts. `lab/l2tp-decode.sh` has Wireshark read
-the control messages and compute their digests, as an independent check. `lab/l2tp.sh` runs in the
+`bash lab/test.sh vmkernel:l2tp` runs three scripts. `lab/l2tp-decode.sh` has Wireshark read
+the control messages and compute their digests, as an independent check.
+`lab/l2tp-freertr.sh` builds freeRtr from a pinned commit of its source and sets up a session
+with it, with traffic, once as the end that opens the connection and once as the end that answers;
+it is skipped where the kernel has no L2TP. `lab/l2tp.sh` runs in the
 VM image, whose kernel has L2TP (Docker Desktop's has not): two routers across a third one with
 port, VLAN, bridge domain, `pw-ether` and VRF pseudowires, the outer header, path MTU
 discovery, link and router failures, changes of the secret, a static session with the

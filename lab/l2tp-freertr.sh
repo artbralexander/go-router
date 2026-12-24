@@ -124,7 +124,8 @@ cli -c "show l2tp tunnel"
 echo "== removal =="
 ip netns exec r1 timeout 10 tcpdump -Uni e0 -w /tmp/cdn.pcap ip proto 115 2>/dev/null & t2=$!
 sleep 1; printf 'configure terminal\ninterface p1\nno xconnect\nend\n' | cli >/tmp/o 2>&1; wait $t2
-check "freeRtr is told (CDN)" sh -c 'tshark -r /tmp/cdn.pcap -V 2>/dev/null | grep -i "Call.Disconnect"'
+# the last pseudowire takes the control connection with it, which a StopCCN (4) ends
+check "freeRtr is told (StopCCN)" sh -c 'tshark -r /tmp/cdn.pcap -Y "ip.src==192.0.2.1 && l2tp.avp.message_type==4" 2>/dev/null | grep .'
 kill $td; wait $td 2>/dev/null
 tshark -r /tmp/all.pcap -V >/tmp/all.txt 2>/dev/null
 check "Wireshark: nothing malformed" sh -c '[ -s /tmp/all.txt ] && ! grep -i malformed /tmp/all.txt'
