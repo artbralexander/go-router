@@ -30,9 +30,9 @@ api-segment { prefix maplab }
 buffers { buffers-per-numa 8192 }
 plugins { plugin default { disable } plugin af_packet_plugin.so { enable } plugin map_plugin.so { enable } }
 C
-vpp -c /tmp/vpp.conf >/tmp/vpp.out 2>&1 &
+command vpp -c /tmp/vpp.conf >/tmp/vpp.out 2>&1 &
 for i in $(seq 30); do vpp show version >/dev/null 2>&1 && break; sleep 1; done
-while read -r l; do [ -n "$l" ] && { o=$(vpp $l 2>&1); echo "$o" | grep -v '^host-' | sed "s/^/    vpp $l: /" | grep -v ': $'; }; done <<'C'
+while read -r l; do [ -n "$l" ] && { o=$(vpp $l 2>&1); echo "$o" | grep -v '^host-' | sed "s|^|    vpp $l: |" | grep -v ': $'; }; done <<'C'
 create host-interface name acc
 create host-interface name nat0
 set interface state host-acc up
