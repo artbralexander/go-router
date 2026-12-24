@@ -192,6 +192,53 @@ loc_a='  192.0.2.1 priority 1 weight 100
 xtr 10.1.0.0/16 2001:db8:a::/48 sha2 "$loc_a" | router a 1
 xtr 10.2.0.0/16 2001:db8:b::/48 hkdf "  2001:db8:f::2 priority 1 weight 100" | router b 2
 
+if run freertr; then
+  section "The LISP tunnel of freeRtr"
+  # freeRtr has the encapsulation only: a tunnel between two fixed addresses. It has its own
+  # IP stack, and rawInt carries the frames between eth0 and its UDP ports.
+  site f 6; h f ip addr flush dev eth0; h f ip link set eth0 promisc on
+  # its socket only hears packets from port 4341; RFC 9300 lets the sender choose the port
+  nft -f - <<'X'
+table bridge freertr {
+	chain out { type filter hook postrouting priority 0; oifname "uf" ip daddr 192.0.2.6 udp dport 4341 udp sport set 4341; }
+}
+X
+  mkdir -p /run/f
+  echo 'int eth1 eth 0200.0000.0006 127.0.0.1 26011 127.0.0.1 26021' >/run/f/hw.txt
+  cat >/run/f/sw.txt <<'X'
+hostname freertr
+vrf def v1
+ rd 1:1
+ exit
+vrf def eid
+ rd 1:2
+ exit
+int eth1
+ vrf for v1
+ ipv4 addr 192.0.2.6 255.255.255.0
+ exit
+int tun1
+ tunnel vrf v1
+ tunnel mode lisp
+ tunnel source eth1
+ tunnel destination 192.0.2.1
+ vrf for eid
+ ipv4 addr 10.5.0.1 255.255.0.0
+ ipv6 addr 2001:db8:e::1 ffff:ffff:ffff::
+ exit
+ipv4 route eid 10.1.0.0 255.255.0.0 10.5.0.2
+ipv6 route eid 2001:db8:a:: ffff:ffff:ffff:: 2001:db8:e::2
+X
+  h f sh -c "while :; do /rawInt eth0 26021 127.0.0.1 26011 127.0.0.1 >/dev/null 2>&1 </dev/null; sleep 1; done" &
+  h f java -Xmx256m -jar /rtr.jar routers /run/f/hw.txt /run/f/sw.txt >/run/f/log 2>&1 </dev/null &
+  conf a "router lisp" "instance-id 0" "service ipv4" "map-cache 10.5.0.0/16 192.0.2.6 priority 1 weight 1" "service ipv6" "map-cache 2001:db8:e::/48 192.0.2.6 priority 1 weight 1" >/dev/null
+  wait_for 60 "freeRtr answers through the tunnel: IPv4" png a 10.1.0.1 10.5.0.1
+  wait_for 20 "freeRtr answers through the tunnel: IPv6" png a 2001:db8:a::1 2001:db8:e::1
+  check "and large packets" h a ping -c3 -i0.2 -W1 -s 1400 -I 10.1.0.1 10.5.0.1
+  conf a "router lisp" "instance-id 0" "service ipv4" "no map-cache 10.5.0.0/16" "service ipv6" "no map-cache 2001:db8:e::/48" >/dev/null
+  ip netns pids f | xargs -r kill -9 2>/dev/null
+fi
+
 if run ours; then
   section "bgprouter is the map server and resolver"
   router m 100 <<'X'
