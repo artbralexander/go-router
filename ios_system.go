@@ -552,7 +552,11 @@ func renderSystem(w func(depth int, f string, a ...any), c *Config) {
 				w(0, "username %s view %s secret %s", u.Name, u.View, u.Password)
 				continue
 			}
-			w(0, "username %s privilege %d secret %s", u.Name, orInt(u.Privilege, privAdmin), u.Password)
+			if u.Privilege == 0 { // 15: the same text whichever user comes first
+				w(0, "username %s secret %s", u.Name, u.Password)
+				continue
+			}
+			w(0, "username %s privilege %d secret %s", u.Name, u.Privilege, u.Password)
 		}
 		if wc.AccessClass != "" {
 			w(0, "ip http access-class %s", wc.AccessClass)

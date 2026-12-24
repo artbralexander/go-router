@@ -349,7 +349,7 @@ func TestYANGModuleTextIsServed(t *testing.T) {
 	y := &yangData{r: &Router{started: time.Now()}}
 	c, _ := parseIOS("router-id 1.1.1.1\n")
 	root := &yData{N: s.root}
-	s.library(root, "https://r")
+	s.library(root, "https://r", nil)
 	if err := json.Unmarshal([]byte(yJSON(root.Kids)), &v); err != nil {
 		t.Error(err)
 	}

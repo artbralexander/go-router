@@ -135,9 +135,13 @@ api listen ADDR:PORT              ! obsolete: accepted and ignored, the API has 
 ip http server ADDR:PORT          ! web UI
 ip http secure-server             ! serve it over HTTPS (self-signed certificate, kept)
 ip http secure-trustpoint NAME    ! or: the certificate of a PKI trustpoint (see "PKI" below)
-ip http secure-trustpoint NAME    ! or: the certificate of a PKI trustpoint (see "PKI" below)
 username NAME secret PASSWORD     ! web UI login, required; stored as a $6$ hash
 ```
+
+Define the `username` first, then `ip http server`: a server that is not on loopback is
+refused without a user. Users without a server are accepted and kept, also after
+`no ip http server`; nobody can log in with them until there is a server. The other `ip http` lines
+need the server.
 
 Forwarding is on by default when the configuration has a WAN, a DHCP server or a firewall,
 and otherwise off. Off means the router leaves the kernel's forwarding settings as they are:
@@ -334,6 +338,18 @@ telemetry ietf subscription 101
 A receiver is known by its address and port: a line with the same ones replaces it.
 JSON: `telemetry`, a list of `id`, `encoding`, `filter_xpath`, `stream`, `period`, `on_change`,
 `source_address`, `source_vrf` and `receivers` (`address`, `port`, `protocol`, `profile`, `path`).
+
+### NETCONF
+
+[netconf.md](netconf.md) explains it. It needs `ip ssh server` and an SSH user.
+
+```
+netconf-yang                                   ! the SSH subsystem netconf, and port 830
+netconf-yang ssh port 2830                     ! another port than 830
+netconf-yang feature candidate-datastore       ! changes go through a candidate and commit
+```
+
+JSON: `netconf` with `enabled`, `ssh_port` (0: 830) and `candidate_datastore`.
 
 ### Alerts by webhook and e-mail
 
@@ -902,6 +918,48 @@ names something that does not exist, is refused. [ipsec.md](ipsec.md) has every 
 its default, what is and is not protected, and what happens while the tunnel is down. In
 JSON the blocks are in `ipsec`, the tunnel's in `gre.protection` with the modes
 `ipsec-ipv4` and `ipsec-ipv6`.
+
+### Crypto maps
+
+IPsec chosen by an access list on the outside interface, for peers that want it that way.
+IKEv2 only: `crypto isakmp` does not exist.
+
+```
+ip access-list extended TO-PARTNER
+ permit ip 10.1.0.0 0.0.255.255 10.2.0.0 0.0.255.255
+!
+crypto dynamic-map ROAMING 10
+ match address BRANCHES
+ set ikev2-profile BRANCHES
+ reverse-route
+!
+crypto map VPN local-address Loopback0
+crypto map VPN 10 ipsec-isakmp
+ match address TO-PARTNER
+ set peer 198.51.100.1 default
+ set peer 203.0.113.1
+ set transform-set GCM
+ set ikev2-profile PARTNER
+ set pfs group20
+ set security-association idle-time 3600
+ reverse-route static
+crypto map VPN 65000 ipsec-isakmp dynamic ROAMING
+!
+interface eth0
+ crypto map VPN
+```
+
+| Command | Contains |
+|---|---|
+| `crypto map [ipv6] NAME SEQ ipsec-isakmp [dynamic NAME]` | an entry: `match address`, `set peer A [default]`, `set transform-set`, `set ikev2-profile`, `set pfs`, `set security-association lifetime\|idle-time\|replay`, `set reverse-route distance\|tag`, `reverse-route [remote-peer A] [static]`, `responder-only`, `description` |
+| `crypto map [ipv6] NAME local-address IF` | the address of another interface for IKE and ESP |
+| `crypto dynamic-map NAME SEQ` | an entry for peers with unknown addresses: the same without `set peer` |
+| `crypto map NAME`, `ipv6 crypto map NAME` | on the interface: use the map for IPv4, for IPv6 |
+
+What a list permits never leaves that interface in clear. An entry without a peer or profile
+drops its traffic until it is complete. Read [ipsec.md](ipsec.md#crypto-maps) about NAT,
+which comes before the map, and about routes that lead out of another interface. In JSON:
+`ipsec.crypto_maps`, `ipsec.crypto_dynamic_maps` and `ipsec.crypto_map_interfaces`.
 
 ### Protected GRE and DMVPN
 
@@ -1964,14 +2022,15 @@ design: [mpls-ebpf.md](mpls-ebpf.md), [mpls-ebpf-bench.md](mpls-ebpf-bench.md). 
 
 Ethernet pseudowires (EoMPLS, RFC 4447/4448) and VPLS (RFC 4761, 4762, 6074) run over the
 MPLS core that the `mpls` commands above build. Every L2VPN command needs `mpls ip` on the
-core interfaces and an LDP router ID; VFIs with auto-discovery also need `router bgp`. The
-grammar follows IOS XE.
+core interfaces and an LDP router ID, except pseudowires with `encapsulation l2tpv3`, which
+run over plain IP ([below](#l2tpv3-pseudowires)); VFIs with auto-discovery also need
+`router bgp`. The grammar follows IOS XE.
 
 ```
 l2vpn router-id A.B.C.D                 ! PE address in BGP auto-discovery and FEC 129 (default: the LDP router ID)
 !
 pseudowire-class NAME                   ! settings shared by several pseudowires
- encapsulation mpls                     ! the only encapsulation; accepted and always shown
+ encapsulation mpls|l2tpv3              ! default mpls; always shown
  control-word                           ! require the control word; "no control-word" never uses it
  vc type ethernet|vlan                  ! PW type 5 (port, the default) or 4 (VLAN tag carried)
  no status                              ! signal faults by withdrawing the label, not with the PW Status TLV
@@ -2061,7 +2120,7 @@ is used; MAC withdrawal is sent; RD, route targets and VPLS ID are `ASN:VPN-ID` 
 
 What the configuration check refuses, with the line it names:
 
-- any L2VPN command without MPLS (`needs MPLS`);
+- a pseudowire over MPLS without MPLS (`needs MPLS`);
 - an attachment circuit that is also a core (`mpls ip`) interface, a switch port, or used
   twice (by two `xconnect`s, two bridge domains, or both);
 - two pseudowires to the same peer with the same ID: an `xconnect` VC ID that equals the
@@ -2087,12 +2146,76 @@ accepted, but route targets and the Layer2 Info community are always sent in thi
 family.
 
 In JSON this is the `l2vpn` object: `router_id`; `pseudowire_classes` (each `name`,
-`control_word` (`include`/`exclude`), `vc_type`, `no_status_tlv`); `xconnects` (each
+`control_word` (`include`/`exclude`), `vc_type`, `no_status_tlv`, and what
+[L2TPv3](#l2tpv3-pseudowires) adds); `xconnects` (each
 `interface`, `peer`, `vc_id`, `pw_class`, `mtu`); `vfis` (each `name`, `vpn_id`, `members`
 (`peer`, `pw_class`), `autodiscovery` (`ldp`/`bgp`), `rd`, `import_rt`, `export_rt`,
 `vpls_id`, `ve_id`, `ve_range`, `control_word`, `mtu`); `bridge_domains` (each `id`,
 `interfaces`, `vfi`, `mac_aging`, `no_mac_withdraw`). BGP neighbors carry the family as
 `vpls` in `families`.
+
+### L2TPv3 pseudowires
+
+Pseudowires over IPv4 without MPLS; [l2vpn.md](l2vpn.md#l2tpv3-pseudowires) explains them.
+
+```
+l2tp-class NAME                         ! the control connection to a peer; all optional
+ hostname WORD                          ! name sent to the peer (default: the host name)
+ digest [secret WORD] [hash md5|sha]    ! sign control messages; md5 is the default. Two lines to change the secret
+ password WORD                          ! secret of hidden AVPs, and of a digest without its own
+ hidden                                 ! hide session IDs and cookies in control messages
+ cookie size 4|8                        ! cookie in the data packets (default none; 8 is recommended)
+ hello SECONDS                          ! keepalive, 0-1000, default 60; 0 turns it off
+ receive-window N                       ! 1-5000, default 512
+ retransmit retries N                   ! 5-1000, default 15
+ retransmit timeout min|max SECONDS     ! 1-8, default 1 and 8
+ retransmit initial retries N           ! of the first message, 1-1000, default 2
+ retransmit initial timeout min|max SECONDS
+ timeout setup SECONDS                  ! 60-6000, default 300
+!
+pseudowire-class NAME
+ encapsulation l2tpv3
+ protocol l2tpv3 [L2TP-CLASS]           ! the default, without a class
+ protocol none                          ! no signalling: only for "xconnect ... manual"
+ ip local interface INTERFACE           ! required: the source address, and the VRF
+ ip pmtu                                ! DF bit in the outer header, fragment to the learned path MTU
+ ip dfbit set                           ! the same
+ ip tos value N                         ! 1-255, default 0
+ ip ttl N                               ! 1-255, default the system's
+ sequencing transmit|receive|both       ! sequence numbers; late packets are dropped
+ vc type ethernet|vlan                  ! as with MPLS
+!
+interface eth1
+ xconnect A.B.C.D VCID encapsulation l2tpv3 pw-class NAME [mtu N]
+ xconnect A.B.C.D VCID pw-class NAME [mtu N]      ! the same: the class gives the encapsulation
+interface eth2
+ xconnect A.B.C.D VCID encapsulation l2tpv3 manual pw-class NAME [mtu N]
+  l2tp id LOCAL REMOTE                  ! session IDs, 1-4294967295
+  l2tp cookie local 4|8 LOW [HIGH]      ! what the peer must send; decimal, 32 bits each
+  l2tp cookie remote 4|8 LOW [HIGH]     ! what we send
+  l2tp hello L2TP-CLASS                 ! a control connection as the keepalive
+!
+l2vpn vfi context NAME
+ vpn id N
+ member A.B.C.D encapsulation l2tpv3 pw-class NAME
+```
+
+A `pw-class` is needed, because `ip local interface` is there. The encapsulation of the
+line and of its class must be the same; a class or an `l2tp-class` that is not defined, and a
+session ID used twice, are refused. A line that is still missing something (`ip local
+interface`, `l2tp id`) is accepted, and the pseudowire stays down with the reason. An
+`xconnect` line typed again replaces the pseudowire together with the lines below it. With
+`input-policy drop` the firewall lets protocol 115 in from the configured peers by itself.
+
+JSON: `l2tp_classes` (`name`, `hostname`, `password`, `digests` (`secret`, `hash`),
+`hidden`, `cookie_size`, `hello_interval`, `no_hello`, `receive_window`,
+`retransmit_retries`, `retransmit_timeout_min`, `retransmit_timeout_max`,
+`retransmit_initial_retries`, `retransmit_initial_timeout_min`,
+`retransmit_initial_timeout_max`, `setup_timeout`) in the `l2vpn` object; `encapsulation`,
+`protocol`, `l2tp_class`, `local_interface`, `path_mtu_discovery`, `df_bit`, `tos`, `ttl` and
+`sequencing` in a pseudowire class; `encapsulation` and `manual` (`local_session`,
+`remote_session`, `local_cookie` and `remote_cookie` (`size`, `value`), `hello_class`) in an
+xconnect; `encapsulation` in a VFI member.
 
 ## OSPF
 
@@ -5171,6 +5294,29 @@ interface eth2
  mab
  dot1x pae authenticator
 ```
+
+MACsec ([macsec.md](macsec.md)): `key chain NAME macsec` with `key HEX` and in it
+`key-string HEX`, `cryptographic-algorithm aes-128-cmac|aes-256-cmac` and `lifetime START END`;
+`mka policy NAME` with `key-server priority N`, `macsec-cipher-suite gcm-aes-128|gcm-aes-256`,
+`sak-rekey interval SECONDS`, `include-icv-indicator` and `confidentiality-offset 0`; on
+interfaces `macsec`, `mka policy NAME`,
+`mka pre-shared-key key-chain NAME [fallback-key-chain NAME]`,
+`macsec access-control must-secure|should-secure` and
+`macsec replay-protection window-size N`:
+
+```
+key chain WAN macsec
+ key 1000
+  key-string 0123456789abcdef0123456789abcdef
+mka policy FAST
+ macsec-cipher-suite gcm-aes-256
+interface eth1
+ mka policy FAST
+ mka pre-shared-key key-chain WAN
+ macsec
+```
+
+In JSON it is `macsec` with `mka_policies`, `key_chains` and `ports`.
 
 A static active-backup channel with ARP monitoring:
 

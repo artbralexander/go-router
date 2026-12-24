@@ -784,7 +784,16 @@ in [ansible/](../ansible/); see [automation.md](automation.md#testing-it). About
 `bash lab/test.sh management:restconf` checks [RESTCONF and telemetry](restconf.md) with clients
 that share no code with the router: curl and Python for the protocol, libyang (`yanglint`)
 and pyang for the router's modules and answers against the published modules, and Telegraf's
-`cisco_telemetry_mdt` as the telemetry collector, also over TLS. About 3 minutes.
+`cisco_telemetry_mdt` as the telemetry collector, also over TLS. It also goes through the web
+interface without a browser: login, page, requests of other sites, command line, errors. About 3 minutes.
+
+## NETCONF lab
+
+`bash lab/test.sh management:netconf` checks [NETCONF](netconf.md) over the router's real SSH
+server: with ncclient (edits, locks, candidate, confirmed commit, a client that dies during
+one, notifications), with OpenSSH's client on both ports, and with libyang for what `get`,
+`get-config` and the notifications hold. It also checks who may connect: VRF, access class, privilege levels and
+parser views. About 3 minutes; it builds the RESTCONF lab's image first.
 
 ## QA scenarios
 
@@ -992,6 +1001,18 @@ restart. `bash lab/languard/vm.sh` (`lab/test.sh languard-vm`) runs it in the VM
 The guard together with port security on one port is in `lab/portsec.sh` (`lab/test.sh
 vmkernel:portsec`), on VPP's mirrors, also after a VPP restart, in `lab/vpp/inside.sh`.
 
+### L2TPv3 lab
+
+`bash lab/test.sh vmkernel:l2tp` runs three scripts. `lab/l2tp-decode.sh` has Wireshark read
+the control messages and compute their digests, as an independent check.
+`lab/l2tp-freertr.sh` builds freeRtr from a pinned commit of its source and sets up a session
+with it, with traffic, once as the end that opens the connection and once as the end that answers;
+it is skipped where the kernel has no L2TP. `lab/l2tp.sh` runs in the
+VM image, whose kernel has L2TP (Docker Desktop's has not): two routers across a third one with
+port, VLAN, bridge domain, `pw-ether` and VRF pseudowires, the outer header, path MTU
+discovery, link and router failures, changes of the secret, a static session with the
+kernel's `ip l2tp`, a sender that is not a peer, and what is left after removal.
+
 ### Layer 2 lab
 
 `bash lab/l2/verify.sh` (`bash lab/test.sh l2`) runs three switches, hosts and an `lldpd`
@@ -1012,6 +1033,17 @@ nothing. The router is killed, stopped and started under running traffic: no pac
 authorized host may be lost, no stranger may get in, and a port whose router stays away
 closes after two minutes. `bash lab/dot1x/vm.sh` (`lab/test.sh vmkernel:dot1x`) runs it in
 the VM image, with port security on top.
+
+### MACsec lab
+
+`bash lab/macsec/verify.sh` (or `bash lab/test.sh containers:macsec`) runs two routers and
+`wpa_supplicant`, the other implementation of MACsec Key Agreement, in one container: a routed
+link with OSPF and a VLAN, a trunk, a port-channel, and wpa_supplicant as key server and as
+client, and a host that logs in with 802.1X at FreeRADIUS (EAP-TLS, PEAP) for its key. A capture on the cable must hold nothing readable; injected, recorded and changed
+frames must be refused; traffic keys, a key with a lifetime and the fallback key must change
+without losing a ping; and a stopped, crashed or cleared router must never open the port.
+It needs a kernel with MACsec, which WSL2 does not have: there it says SKIP.
+`bash lab/macsec/vm.sh` (`lab/test.sh vmkernel:macsec`) runs it on the kernel of the VM image.
 
 ### Switching lab
 
@@ -1165,6 +1197,17 @@ and group in both roles against strongSwan), `mtu`, `nat` (either end behind one
 IPv6 outside in a front-door VRF, BGP inside) and `stop` (daemon stopped, killed, full stop,
 with a default route that would take the traffic out in clear). The router's outside link is
 recorded for the whole run: at the end the recording may hold nothing but IKE and ESP.
+
+```sh
+bash lab/ipsec/run.sh --maps          # or: bash lab/test.sh ipsec-maps
+```
+
+runs `cmap.sh`: [crypto maps](ipsec.md#crypto-maps) against strongSwan and between two bgprouters.
+Sections: `basic` (on demand, IPv4 and IPv6, rekeying), `nat`, `selectors` (a peer that
+narrows, deny lines, ports), `change` (configuration changes, policies flushed by hand, an
+interface made anew, clear traffic from the peer), `stop` (restarts and kills), `failover`,
+`dynamic` (also behind a NAT), `pair`, `tunnels` (beside a tunnel interface) and `vrf`.
+Traffic runs through all of it, and the recorded Internet may hold none of it in clear.
 
 ```sh
 bash lab/ipsec/run.sh --vpn           # or: bash lab/test.sh ipsec-vpn
@@ -1333,6 +1376,8 @@ Log lines (all start with `l2vpn:`):
 | `l2vpn: attachment circuit down, MAC withdrawal sent` | INFO | An AC of a bridge domain went down; the LDP pseudowires of its VFI were told |
 | `l2vpn: program pseudowire` / `remove pseudowire` / `program bridge-domain` / `remove bridge-domain` / `cross-connect` | WARN | The kernel refused a dataplane change. It is also in `show l2vpn` under `Dataplane errors` and is retried on the next pass |
 | `l2vpn: decapsulation on core interfaces` | WARN | The receive program could not be attached to an `mpls ip` interface, usually because another XDP program (the MPLS XDP fast path) is there |
+| `l2tp: control connection up` / `down` | INFO | L2TPv3, with `path` (local and remote address, VRF) and the reason |
+| `l2tp: control socket` | WARN | The socket of a peer cannot be opened (no route, address missing); tried again every 3 seconds |
 | `l2vpn: MAC flush` | WARN | Flushing MACs from a bridge failed |
 | `l2vpn: out of labels for a VPLS label block` | WARN | The label range has no room for a block (`mpls label range`) |
 | `l2vpn: cannot turn GRO off` / `cannot turn LRO off` | WARN | The AC's driver keeps aggregating frames. Frames above the MTU are dropped, so large TCP transfers stall |
@@ -1351,6 +1396,15 @@ Log lines (all start with `l2vpn:`):
 | `PW type mismatch: local ..., remote ...` | `vc type ethernet` or `vlan` must be the same on both PEs. |
 | `control word mismatch: ...` / `control word negotiation: ...` | One end requires the control word and the other has none. Remove `control-word` / `no control-word` on one side (negotiate), or set both the same. With BGP signalling the flag must match. |
 | `no labelled path to the peer` | `show mpls forwarding-table` and `show ip route PEER`: there must be an LDP (or labelled BGP) path to the peer's router ID, a /32. |
+| `no control connection to the peer: ...` (L2TPv3) | `the peer does not answer`: check that the peer has a pseudowire back to our `ip local interface` address, the route, and that protocol 115 passes on the way. `the peer's digest does not match` / `the peer requires a digest`: `digest secret` must be equal in both `l2tp-class`es. `cleared` or `being shut down`: opened again by itself. |
+| `no session: ...` (L2TPv3) | `no such circuit at the peer`: the peer has no pseudowire with this VC ID to our address yet; tried again for up to a minute. `interface MTU mismatch` / `MTU mismatch`, `pseudowire type not supported` / `PW type mismatch`: as below and above. |
+| `another pseudowire to this peer uses l2tp-class X` | One control connection serves all pseudowires between two addresses: use the same class, or another `ip local interface`. |
+| `the pseudowire-class has no "ip local interface"`, `no session IDs (l2tp id LOCAL REMOTE)`, `protocol none: ...` | The configuration is not complete. |
+| `remote attachment circuit down` | L2TPv3: the peer's port is down. |
+| `the kernel has no L2TPv3` in `show l2vpn` (`Dataplane errors`) | The kernel lacks `l2tp_eth`, `l2tp_ip` or `l2tp_netlink` (Docker Desktop's WSL2 kernel does). The VM image has them. |
+| `in a VRF the kernel sends from A` | `ip local interface` must be the interface toward the peer when it is in a VRF. |
+| L2TPv3 up, `receive` stays 0 or `transit packet drops` rises | Manual sessions: the IDs or cookies are not the peer's the other way round, or one side has `sequencing` (an L2-specific sublayer) and the other has not. Linux needs `l2spec_type none` without `sequencing`. |
+| L2TPv3 to a Linux `ip l2tp` peer: small frames pass, full-size ones do not | The peer's l2tp device has an MTU below 1500, and Linux drops larger frames on receipt: `ip link set l2 mtu 1500` there. |
 | `attachment circuit down` | The xconnect's port or subinterface is down (`show interfaces`). |
 | `local fault ...` / `remote fault: ...` | Status signalled in the PW Status TLV or by label withdrawal; the remote text says which side (AC or PSN) is faulty. |
 | `VE ID collision: PE uses our VE ID` / `VE ID used by more than one PE` | Two sites of the VFI share a `ve id`. Every PE needs its own. |
@@ -1671,6 +1725,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | An IPsec tunnel is down | `show crypto session`: the state and the last error; [ipsec.md](ipsec.md#checking-and-troubleshooting) says what each means. No answer: UDP 500 and 4500 on the path. `AUTHENTICATION_FAILED`: key or identity, the peer's log says which |
 | An IPsec tunnel is up and carries nothing | `show crypto ipsec sa`: packets out but none in means the path drops ESP (try `nat force-encap`) or the peer has no route back; none out means no route leads into the tunnel (`show ip route`) |
 | `it cannot be checked whether the certificate ... is revoked` | The CA's list or responder cannot be reached or gives no valid answer: `show crypto pki crls` has the error. Check the route and `vrf` of the trustpoint, DNS and the clock; `revocation-check ... none` accepts in this case ([pki.md](pki.md#revocation)) |
+| Traffic of a crypto map does not pass | `show crypto map`: `DOWN` without traffic is normal; an incomplete entry drops its traffic; no packets counted out means the packet does not match: NAT changed its source first ([exempt it](ipsec.md#nat-firewall-routing-and-vrfs)), or its route leads out of another interface. `NEGOTIATING`: `show crypto session` has the error |
+| `ipsec policies of the crypto maps not installed` | The kernel refused them: the message has the reason. The traffic of the maps is dropped by the table `inet bgprouter_cmap` until it works |
 | A VPN client cannot connect | The log line `ikev2 client refused` has its address, user and the reason. No line at all: UDP 500 and 4500, or `NO_PROPOSAL_CHOSEN` with `debug crypto ikev2` (Windows needs [other algorithms](ipsec.md#remote-access)). The client itself refuses when the certificate does not name the host it connects to |
 | A VPN client is connected and reaches nothing | The network must be in `route set`, and hosts there need a route back to the pool; for the Internet, NAT with `ip nat inside` on the Virtual-Template |
 | Large packets stall in an IPsec tunnel | The path's MTU is smaller than the outer interface's: set `tunnel mtu`, and `ip tcp adjust-mss` |
@@ -1857,6 +1913,10 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | The collector receives no sFlow, `show sflow` counts send errors | No route to the collector in its table (`sflow collector-ip A vrf V`: the VRF), or a firewall drops UDP 6343. `ping vrf V A` from the router. |
 | sFlow sample counts look low or high | The rate is 1 in N of the packets the data source *receives*; traffic leaving through it is not sampled. Collectors scale by the sampling rate in each sample. |
 | RESTCONF answers 403 or 404 to everything | `show restconf`: it needs `restconf` and `ip http secure-server`. A user with a parser view, or whose level `privilege` changes, cannot use it. |
+| NETCONF clients cannot connect to port 830 | `show netconf-yang status`: it needs `netconf-yang`, `ip ssh server` and an SSH user, and a firewall rule for the port where SSH needs one. More in [netconf.md](netconf.md#when-it-does-not-work). |
+| `write memory` or a change is refused: locked by session `netconf-N` | A NETCONF client holds the lock. `show netconf-yang sessions`; `clear netconf-yang session N` ends it. |
+| `netconf: session refused` (WARN, with `user` and `reason`) | The user logged in but gets no NETCONF: it is off, the user has a parser view, or 16 sessions are open. The client only sees the connection close. |
+| `netconf: a client does not read its notifications, session ended` (WARN) | The client subscribed and stopped reading. It has to connect and subscribe again. |
 | `telemetry: receiver lost` (WARN, with `err`), `show telemetry ietf subscription N receiver` shows *Disconnected* | The collector cannot be reached, ended the call or refused the data. `gRPC status 12`: it does not have the service `gRPCMdtDialout`. `x509: ...`: `profile` must name a trustpoint with the CA, and the certificate must have the receiver's address. Another VRF needs `source-vrf`. The router tries again after at most a minute. |
 | A telemetry subscription is *Invalid* | The reason is in `show telemetry ietf subscription N detail`: no filter or update policy, or a path that is not in the models of [restconf.md](restconf.md#models). |
 | Telemetry messages are dropped | The receiver reads more slowly than the period sends: a longer period or a narrower filter. |
@@ -1908,6 +1968,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | UDLD does nothing on a port | `udld enable` covers fibre ports only; use `udld port`. The other end needs UDLD too: `show udld` then stays at *Unknown* |
 | A telephone does not get its voice VLAN | It learns it from CDP or LLDP-MED: is `cdp run` or `lldp run` configured, and allowed on the port? `show cdp neighbors IF detail` and `show lldp neighbors detail` show whether the telephone is heard |
 | A device behind a secure port stops working after another was plugged in | The learned addresses do not age: the first ones stay until the link drops or `clear port-security dynamic interface IF`. |
+| A port with [MACsec](macsec.md) passes nothing, `show macsec` says `Not secured, closed` | The line `Problem` names what is missing. Without one, `show mka sessions`: `Init` means that no peer answers: is MACsec configured there, with a key of the same name (CKN), and does everything between the two pass EAPOL (Ethernet type 0x888e to 01:80:c2:00:00:03; most switches do not)? |
+| `show mka statistics` counts `bad integrity check` or `unknown key name` | The key (CAK) differs, or its name (CKN) |
+| `dot1x: no key for MACsec why=...` (WARN) | The login was accepted, but the RADIUS server sent no key or did not name it: see [what the server needs](macsec.md#hosts-keys-from-8021x). EAP-MD5 never has a key |
+| `macsec: ports that must be secure are kept closed` (ERROR) | The kernel refused, mostly because it has no MACsec (`CONFIG_MACSEC`); `show macsec` has the reason. The ports are closed on purpose and are tried again every second |
+| MACsec is secured, small packets pass and large ones do not | The link does not carry frames that are 32 octets larger: see [MTU](macsec.md#mtu) |
+| `show macsec` counts many `replayed or late` frames | Something between the ends reorders frames (a provider's network, several queues): raise `macsec replay-protection window-size` |
 | `dot1x: host authorized` / `dot1x: host no longer authorized cause=N` (INFO) | A session of [port access control](dot1x.md) began or ended. The cause is the RADIUS Acct-Terminate-Cause: 1 logoff, 2 link lost, 4 no traffic, 5 session time over, 6 cleared or ended by the server, 20 login failed, 21 settings changed or the host moved, 22 port disabled |
 | `dot1x: authentication failed why="rejected by the server"` (INFO), `show authentication sessions` says `Unauth` | The server's log has the reason. For MAB the user name and the password are the MAC address in lower case without separators |
 | `dot1x: authorization failed why=...` (WARN) | The server accepted the host but named something that this router cannot give it: a VLAN or access list that does not exist here, bad entries. The host stays out. Create it, or correct the server |

@@ -10,14 +10,14 @@ pass=0
 failed=0
 ok() { echo "PASS: $1"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $1"; failed=$((failed + 1)); }
-check() { name=$1; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi; }
+check() { name=$1; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; why "$@"; fi; }
 wait_for() {
   t=$1 name=$2; shift 2
   while [ "$t" -gt 0 ]; do
     if "$@" >/dev/null 2>&1; then ok "$name"; return; fi
     sleep 1; t=$((t - 1))
   done
-  bad "$name"
+  bad "$name"; why "$@"
 }
 isp() { ip netns exec isp "$@"; }
 cli() { bgprouter cli "$@"; }
@@ -26,6 +26,14 @@ conf() {
   bgprouter cli -c "configure terminal" "$@" -c end
 }
 # only FAMILY DEVICE [vrf NAME]: exactly one default route, and it uses the device
+# why CHECK: the routes, when a check of a default route failed
+why() {
+  [ "$1" = only ] || return 0
+  ip "$2" route show table all default | sed 's/^/    | /'
+  ip "$2" route show ${5:+vrf "$5"} | sed 's/^/    # /'
+  ip addr show dev "$3" | sed 's/^/    : /'
+  cli -c "show ipv6 route vrf ${5:-WAN}" -c "show ip route vrf ${5:-WAN}" | grep -E '/0 ' | sed 's/^/    > /'
+}
 only() {
   fam=$1 dev=$2; shift 2
   r=$(ip "$fam" route show default "$@")
