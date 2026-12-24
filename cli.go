@@ -553,7 +553,7 @@ func cliTree() *cliNode {
 				nhrpClearNode(), // tunnels area (cli_nhrp.go)
 				ospfClearNode(), // ospf_show.go
 			),
-			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode()), // firewall (cli_fw.go), DHCP area
+			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode(), clearIPv6OSPFNode()), // firewall (cli_fw.go), DHCP area
 			clearACLNodes()[0], clearACLNodes()[1],
 			ospfv3ClearNode(), // cli_ospfv3.go
 			dnsClearNode(),

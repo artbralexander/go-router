@@ -682,11 +682,20 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ipv6 ospf` | OSPFv3 information, including graceful restart |
 | `show ipv6 ospf neighbor` | Neighbor list |
 | `show ipv6 ospf interface` | Interface information |
+| `show ipv6 ospf interface WORD` | One interface, with its timers and options |
+| `show ipv6 ospf interface brief` | One line per interface, `Nbrs F/C`: full and all neighbors |
 | `show ipv6 ospf database` | Database summary |
 | `show ipv6 ospf route` | OSPFv3 routing table |
+| `show ipv6 ospf border-routers`, `show ospfv3 border-routers` | Border routers (ABR) and ASBRs with area, cost and next hops |
+| `show ipv6 ospf summary-prefix`, `show ospfv3 summary-prefix` | Each `summary-prefix` and `nssa range`, how many routes it covers, metric and tag |
+| `show ipv6 ospf virtual-links`, `show ospfv3 virtual-links` | Each virtual link: transit area, address and interface toward the far end, cost, neighbor state, timers, and why it is down |
+| `show ipv6 ospf database detail`, `show ipv6 ospf database detail adv-router A.B.C.D`, `show ipv6 ospf database detail self-originate` | The contents of the LSAs, of all or one router |
+| `show ospfv3 database detail`, `show ospfv3 database detail adv-router A.B.C.D`, `show ospfv3 database detail self-originate` | The same per address family |
+| `clear ipv6 ospf [vrf WORD] process`, `clear ipv6 ospf [vrf WORD] force-spf`, `clear ipv6 ospf [vrf WORD] redistribution` | As `clear ospfv3`, for the IPv6 instance |
+| `clear ipv6 ospf [vrf WORD] neighbor [A.B.C.D\|IF]` | Drops all neighbors, one (router ID) or those of an interface; the adjacency forms again from the next hello |
 | `show ip ospf vrf WORD` | The OSPF instance of a VRF; everything that follows `show ip ospf` above can follow (`% ospf not configured in vrf WORD` without one) |
 | `show ipv6 ospf vrf WORD` | The OSPFv3 instance of a VRF, with the subcommands of `show ipv6 ospf` |
-| `show ip ospf sham-links`, `show ipv6 ospf sham-links` | After `vrf WORD`: each sham link with its area, endpoints, cost, timers, neighbor and its state, how often it changed, why it is down; then how many prefixes are reached over sham links and which of them have no VPN route to forward them (`/api/ospf` and `/api/ospf6` fields `sham_links` and `sham_routes`) |
+| `show ip ospf sham-links`, `show ipv6 ospf sham-links`, `show ospfv3 sham-links` | After `vrf WORD`: each sham link with its area, endpoints, cost, timers, neighbor and its state, how often it changed, why it is down; then how many prefixes are reached over sham links and which of them have no VPN route to forward them (`/api/ospf` and `/api/ospf6` fields `sham_links` and `sham_routes`) |
 | `clear ip ospf [vrf WORD] process` | Starts the OSPF process over: it withdraws its LSAs, drops every neighbor and its database, and the adjacencies form again. OSPF routes are gone meanwhile |
 | `clear ip ospf [vrf WORD] neighbor [A.B.C.D]` | Drops all neighbors, or one (router ID or address); the adjacency forms again from the next hello |
 | `show ospfv3` | Every OSPFv3 instance of the default table, IPv4 and IPv6 ([address families](routing.md#ospfv3-address-families)), those of `ipv6 router ospf` included |
@@ -702,9 +711,9 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 
 `show ospfv3` narrows with `[N] [ipv4\|ipv6] [vrf NAME\|*]` before the subcommand, as on
 IOS: `show ospfv3 1 ipv4 vrf * neighbor`. `clear ospfv3 [N] [ipv4\|ipv6] [vrf NAME\|*]
-process\|force-spf\|redistribution` starts the instances over (every adjacency forms
-again), runs SPF now, or reads the redistributed routes again (`POST
-/api/ospfv3/clear?what=WORD`, with `process`, `af` and `vrf`).
+process\|force-spf\|redistribution\|neighbor` starts the instances over (every adjacency forms
+again), runs SPF now, reads the redistributed routes again, or drops neighbors (`neighbor
+[A.B.C.D\|IF]`) (`POST /api/ospfv3/clear?what=WORD`, with `process`, `af` and `vrf`).
 
 `show ip ospf` and `show ipv6 ospf` add `Originating a default route` while
 `default-information originate` advertises one, and both add `Originating

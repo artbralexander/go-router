@@ -19,20 +19,6 @@ func (c *OSPF6Config) shams() map[uint32][]OSPFShamConf {
 	return out
 }
 
-// ospf6AreasFixed is the area configuration a running instance cannot change.
-func ospf6AreasFixed(as []OSPF6AreaConf) []OSPF6AreaConf {
-	var out []OSPF6AreaConf
-	for _, a := range as {
-		only := len(a.ShamLinks) > 0
-		a.ShamLinks = nil
-		if only && jsonEqual(a, OSPF6AreaConf{ID: a.ID}) {
-			continue
-		}
-		out = append(out, a)
-	}
-	return out
-}
-
 func (o *OSPF6) applyPE() {
 	o.pe.configure(o.vrf, o.cfg.PE)
 	links := o.sham.configure(o.cfg.shams(), func(l *shamLink) {
@@ -135,13 +121,4 @@ func (o *OSPF6) shamStatus(st *OSPF6Status) {
 		st.ShamLinks = append(st.ShamLinks, s)
 	}
 	st.ShamRoutes = o.sham.routes(o.mrib)
-}
-
-func (c *cliCtx) showOSPF6ShamLinks() error {
-	var st OSPF6Status
-	if err := c.get("/api/ospf6", &st); err != nil {
-		return err
-	}
-	writeShamLinks(c.out, st.ShamLinks, st.ShamRoutes)
-	return nil
 }
