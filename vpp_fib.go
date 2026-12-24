@@ -113,23 +113,25 @@ type vppDP struct {
 
 	mu      sync.Mutex
 	cond    *sync.Cond
-	ports   map[string]bool          // Linux names of the ports
-	routes  map[vppKey]*vppRouteWant // every installed route; nil: not through VPP
-	have    map[vppKey]*vppRouteWant // what VPP has
-	failed  map[vppKey]string        // why a route is not in VPP
-	ifs     map[string]vppIfWant     // wanted per port
-	ifsHave map[string]vppIfWant     // what VPP has
-	tables  map[uint32]bool          // IP tables created in VPP
-	dirty   map[vppKey]bool          // routes to write
-	ifDirty bool                     // interfaces to write
-	names   map[int]string           // ifindex -> name cache
-	api     vppClient                // nil: not connected
-	swIf    map[string]uint32        // mirror name -> VPP interface
-	tapIf   map[string]uint32        // mirror name -> VPP side of its tap
-	doors   map[uint32]string        // table -> door port, as written
-	layout  uint64                   // bumped when modes or doors change
-	global  bool                     // punts and ethertypes are set
-	osi     bool                     // VPP loads the osi plugin: punt IS-IS
+	ports   map[string]bool           // Linux names of the ports
+	routes  map[vppKey]*vppRouteWant  // every installed route; nil: not through VPP
+	have    map[vppKey]*vppRouteWant  // what VPP has
+	failed  map[vppKey]string         // why a route is not in VPP
+	ifs     map[string]vppIfWant      // wanted per port
+	ifsHave map[string]vppIfWant      // what VPP has
+	ifsConf map[string]vppIfWant      // ifs without the learned addresses
+	learned map[string][]netip.Prefix // addresses from leases and delegated prefixes (learned.go)
+	tables  map[uint32]bool           // IP tables created in VPP
+	dirty   map[vppKey]bool           // routes to write
+	ifDirty bool                      // interfaces to write
+	names   map[int]string            // ifindex -> name cache
+	api     vppClient                 // nil: not connected
+	swIf    map[string]uint32         // mirror name -> VPP interface
+	tapIf   map[string]uint32         // mirror name -> VPP side of its tap
+	doors   map[uint32]string         // table -> door port, as written
+	layout  uint64                    // bumped when modes or doors change
+	global  bool                      // punts and ethertypes are set
+	osi     bool                      // VPP loads the osi plugin: punt IS-IS
 	macOf   func(name string) net.HardwareAddr
 	prep    func(name string) // readies a door mirror in Linux
 	// tunnels (vpp_tunnel.go): wanted, in VPP, and why one failed
@@ -190,7 +192,7 @@ func (d *vppDP) configure(ports []string) {
 	d.enabled.Store(len(ports) > 0)
 	if len(ports) == 0 {
 		d.routes, d.have, d.failed, d.dirty = map[vppKey]*vppRouteWant{}, map[vppKey]*vppRouteWant{}, map[vppKey]string{}, map[vppKey]bool{}
-		d.ifs, d.ifsHave = map[string]vppIfWant{}, map[string]vppIfWant{}
+		d.ifs, d.ifsConf, d.ifsHave = map[string]vppIfWant{}, nil, map[string]vppIfWant{}
 		d.tuns, d.tunSt, d.tunErr = map[string]*vppTunnel{}, map[string]*vppTunState{}, map[string]string{}
 	}
 	d.names = map[int]string{}
@@ -375,11 +377,39 @@ func (d *vppDP) sync() {
 	d.waitLocked(d.gen)
 }
 
-// setIfaces sets the ports' tables, addresses and MTUs.
+// setIfaces sets the ports' tables, configured addresses and MTUs.
 func (d *vppDP) setIfaces(ifs map[string]vppIfWant) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for n, w := range ifs {
+	d.ifsConf = ifs
+	d.updateIfs()
+}
+
+// setLearned sets the addresses an interface has besides the configured ones. They are
+// kept for interfaces that are not ports too: one may become a port later.
+func (d *vppDP) setLearned(iface string, addrs []netip.Prefix) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.learned == nil {
+		d.learned = map[string][]netip.Prefix{}
+	}
+	if d.learned[iface] = addrs; len(addrs) == 0 {
+		delete(d.learned, iface)
+	}
+	d.updateIfs()
+}
+
+// updateIfs gives the writer what the ports should have, when that changed. Caller holds mu.
+func (d *vppDP) updateIfs() {
+	ifs := map[string]vppIfWant{}
+	for n, w := range d.ifsConf {
+		if w.Addrs = slices.Clone(w.Addrs); w.Kernel == "" && w.Bridge == 0 {
+			for _, a := range d.learned[n] {
+				if !slices.Contains(w.Addrs, a) {
+					w.Addrs = append(w.Addrs, a)
+				}
+			}
+		}
 		slices.SortFunc(w.Addrs, func(a, b netip.Prefix) int { return cmp.Compare(a.String(), b.String()) })
 		ifs[n] = w
 	}

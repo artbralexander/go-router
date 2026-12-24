@@ -518,13 +518,13 @@ func (t *accessTunnel) syncLANs(want map[sixrdLAN]bool, now time.Time) {
 func (r *Router) numberLAN(tunnel, iface string, a netip.Prefix, valid, pref time.Duration) error {
 	pd := r.delegatedFrom("6rd "+tunnel, r.config().WAN == nil || !r.config().WAN.DHCPv6PD)
 	if valid == 0 {
-		err := addrDelete(iface, a)
+		err := r.learned.remove(iface, a)
 		if a.Bits() == 64 {
 			pd(iface, a.Masked(), 0, 0)
 		}
 		return err
 	}
-	if err := addrReplace(iface, a, uint32(valid/time.Second), uint32(pref/time.Second)); err != nil {
+	if err := r.learned.replace(iface, a, uint32(valid/time.Second), uint32(pref/time.Second)); err != nil {
 		return err
 	}
 	if a.Bits() == 64 && iface != tunnel {
