@@ -19,7 +19,12 @@ SECTIONS="$*"
 R=lns
 diag() {
   cli $R -c "show vpdn" -c "show crypto session" 2>&1 | head -40 | sed 's/^/       /'
-  for f in /tmp/$R.log /tmp/x-*.log /tmp/ss-*/charon.log; do [ -f $f ] && { echo "       == $f"; tail -8 $f | cut -c1-300 | sed 's/^/       /'; }; done
+  for f in /tmp/$R.log /tmp/x-*.log /tmp/ss-*/charon.log; do [ -f $f ] && { echo "       == $f"; tail -14 $f | cut -c1-300 | sed 's/^/       /'; }; done
+  dmesg | grep -iE 'trap|segfault|ppp' | tail -5 | sed 's/^/       /'
+  for r in lns ike; do ip -n $r -s xfrm state 2>/dev/null | grep -vE 'aead|auth|enc' | head -30 | sed "s/^/       $r /"; grep -vE '[[:space:]]0$' /proc/$(ip netns pids $r | head -1)/net/xfrm_stat 2>/dev/null | sed "s/^/       $r /"; done
+  ip netns exec lns nft list ruleset 2>/dev/null | grep -E 'l4proto 50|1701|500' | sed 's/^/       /'
+  [ -f /tmp/s1.pcap ] && tcpdump -r /tmp/s1.pcap -n -e -xx pppoes 2>/dev/null | head -40 | cut -c1-200 | sed 's/^/       /'
+  tcpdump -r /tmp/wan.pcap -n -e host 198.51.100.13 2>/dev/null | tail -12 | cut -c1-200 | sed 's/^/       /'
   grep -E 'pppd|pppoe' /var/log/messages 2>/dev/null | tail -12 | cut -c1-200 | sed 's/^/       /'
 }
 want() { case " $SECTIONS " in *" $1 "*) echo "== $1"; return 0 ;; esac; return 1; }
@@ -183,7 +188,7 @@ debug state = yes
 lns = $2
 hostname = $3
 name = $4
-$([ -z "$6" ] || echo "challenge = yes")
+$([ -z "$6" ] || [ "$6" = wrong-secret ] || echo "challenge = yes")
 pppoptfile = $d/ppp
 length bit = yes
 X
@@ -215,7 +220,7 @@ if want lns; then
   wait_for 25 "IPv6: a prefix from the ipv6 local pool" sh -c "ip -n c1 -6 addr show dev l2tp0 scope global | grep -q 2001:db8:9:"
   check "show vpdn session has the user, the device and the address" sh -c "xs lns show vpdn session | grep alice | grep -q 'vt1-0 *10.9.0.10 *established'"
   check "show vpdn tunnel has the client" sh -c "xs lns show vpdn tunnel | grep 198.51.100.11:1701 | grep c1.example.com | grep -q established"
-  check "the user's address is a connected route" sh -c "for i in 1 2 3 4 5 6; do xs lns show ip route | grep -E '^C .*10.9.0.10' && exit; sleep 1; done; exit 1"
+  check "the user's address is a connected route" sh -c "for i in 1 2 3 4 5 6; do xs lns show ip route | grep -E '^C>.*10.9.0.10/32' && exit; sleep 1; done; exit 1"
   c_=$(ip -n lns -s link show vt1-0 | awk '/RX:/ {getline; print $2}')
   check "the kernel carries the data ($c_ packets on vt1-0)" [ "${c_:-0}" -gt 3 ]
   ns c1 ping -i 0.1 -c 150 -W1 10.20.0.2 >/tmp/hello.out 2>&1
@@ -305,9 +310,10 @@ firewall
 end
 X
   dial() { # NAMESPACE USER PASSWORD
-    ip netns exec $1 pppd plugin pppoe.so eth0 nodetach noauth user $2 password $3 ifname l2tp0 mtu 1460 mru 1460 defaultroute persist holdoff 2 >/tmp/x-$1.log 2>&1 </dev/null &
+    ip netns exec $1 pppd debug plugin pppoe.so eth0 nodetach noauth user $2 password $3 ifname l2tp0 mtu 1460 mru 1460 defaultroute persist holdoff 2 >/tmp/x-$1.log 2>&1 </dev/null &
     echo $! >/tmp/$1.ppp
   }
+  ns sub1 tcpdump -i eth0 -s 300 -U -w /tmp/s1.pcap >/dev/null 2>&1 &
   dial sub1 alice alice-secret
   wait_for 40 "a PPPoE client is authenticated by the LNS behind the LAC" got sub1 10.9.0.1
   check "it reaches the host behind the LNS" ns sub1 ping -c3 -i0.2 -W1 10.20.0.2

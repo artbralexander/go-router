@@ -161,7 +161,7 @@ type vpdnPlan struct {
 	Idle    map[string]string
 	Names   []string
 	Shields []ipsecShield
-	VRFs    []string
+	VRFs    []string // the VRF devices to listen on; "" is the global table
 }
 
 type vpdnTmplPlan struct {
@@ -194,7 +194,7 @@ func planVPDN(c *Config) *vpdnPlan {
 			e.Key += string(b)
 		}
 		p.Groups = append(p.Groups, e)
-		p.VRFs = appendUnique(p.VRFs, orStr(g.VRF, svcVRFDefault))
+		p.VRFs = appendUnique(p.VRFs, g.VRF)
 	}
 	for _, ic := range c.vpdnProtected() {
 		s := ipsecShield{Port: l2tpPort}
@@ -266,7 +266,12 @@ func (x *vpdnRunner) apply(p *vpdnPlan) error {
 			o.stop()
 		}
 	}
-	x.binder.set(p.VRFs)
+	// a socket for each VRF, also next to the global table's: no unbound one that hears
+	// VRFs no group is in; and none at all without a group, where svcVRFs means everywhere
+	x.binder.mu.Lock()
+	x.binder.want = p.VRFs
+	x.binder.mu.Unlock()
+	_ = x.binder.sync()
 	for k, s := range x.shields {
 		if !slices.ContainsFunc(p.Shields, func(o ipsecShield) bool { return o.String() == k }) {
 			if err := ipsecShieldOp(s, false); err != nil {
@@ -697,7 +702,7 @@ func (r *Router) registerVPDNAPI(mux *apiMux) {
 		if x := r.st.vpdn.Load(); x != nil {
 			st = x.status()
 			st.Enabled = true
-			st.Listen = x.binder.listeners(x.bound())
+			st.Listen = x.listeners()
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(st)
@@ -736,12 +741,16 @@ func (r *Router) registerVPDNAPI(mux *apiMux) {
 	})
 }
 
-// bound are the VRFs the runner listens in.
-func (x *vpdnRunner) bound() (out svcVRFs) {
+// listeners is where the runner listens, for the show command.
+func (x *vpdnRunner) listeners() (out []SvcListener) {
 	x.binder.mu.Lock()
 	defer x.binder.mu.Unlock()
 	for _, d := range x.binder.want {
-		out = append(out, orStr(d, svcVRFDefault))
+		l := SvcListener{VRF: orStr(d, svcVRFDefault), State: "not listening"}
+		if s := x.binder.socks[d]; s != nil {
+			l.State = orStr(s.err, "listening")
+		}
+		out = append(out, l)
 	}
 	return out
 }
