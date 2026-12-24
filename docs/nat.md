@@ -425,6 +425,11 @@ ip nat inside source static 192.168.1.20 203.0.113.20 vrf red
   first.
 - The VRF's table id must be 1-65535 (the default, 1001 and up, is): it is also the
   conntrack zone.
+- When hosts of two VRFs open a connection with the same address, port and destination in the
+  same instant, Linux may choose the same outside port for both, and then drops the first
+  packet of one. The next packet of that host gets a port of its own. Measured with nothing
+  but such pairs: 5 packets lost in 3500 pairs. `insert_failed` in
+  `/proc/net/stat/nf_conntrack` counts them.
 
 ### An uplink in a VRF of its own
 
