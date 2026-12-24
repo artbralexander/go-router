@@ -137,7 +137,7 @@ and reads the session and adjacency counters on the FRR side. Four flows send a 
 | Change | What was reset | Packets lost |
 |---|---|---|
 | About 40 changes: hostname, description, static route, neighbor add and remove, redistribution, route-map, OSPF cost, IS-IS metric, BFD timers, DHCP, DNS, firewall, web UI, SSH, GRE, WireGuard interface, VRF add and remove | Nothing. No route left a kernel table, no BGP TCP connection opened or closed. | 0 |
-| BFD with strict mode added to the EVPN neighbor, its profile changed, BFD removed on FRR and then here | Nothing. No BGP TCP connection opened or closed. | 0 |
+| BFD with strict mode added to the EVPN neighbor, removed, added again; up with FRR, its profile changed | Nothing. No BGP TCP connection opened or closed. | 0 |
 | Password on the EVPN neighbor, then removed | That BGP session | About 50 (5 s) on the two EVPN flows, 0 on the others |
 | OSPF interface in area 1 made passive and back | That adjacency | 0 |
 | IS-IS LAN circuit made point-to-point and back | The adjacencies on that circuit | 0 |
@@ -162,9 +162,10 @@ measured under traffic.
 - **Mode** (`single-hop`, `multi-hop`): another BFD session starts and the old one ends.
 - **Removed:** the router says AdminDown before it drops the BFD session, unless another
   client still uses it. For BGP on the other side this is no failure (RFC 5882 section 4.2),
-  and bgprouter treats a neighbor's AdminDown that way. FRR (seen with 10.2.1) does not: it
-  sends a Cease (BFD Down) and the session comes back after some seconds. Remove `bfd` on the
-  FRR side first, then here.
+  and bgprouter treats a neighbor's AdminDown that way. FRR (seen with 10.2.1) does not:
+  it sends a Cease (BFD Down). When FRR removes its own `bfd` line, it says plain Down, which
+  looks like a failure to this router. So once BFD was up with FRR, the session is reset once
+  when either side removes it, and comes back after some seconds.
 
 ## Limitations
 
