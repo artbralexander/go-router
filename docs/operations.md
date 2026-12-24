@@ -609,6 +609,15 @@ addresses, a network behind a moving host, a static MAC and a VTEP that fails. S
 `gateway`, `routes`, `moves`, `silent`, `suppression`, `central`, `segment`, `gatewayip`, `static`, `duplicate`, `vtepfail`, `config`. `KEEP=1` and `BIN=`
 as above. See [evpn-irb.md](evpn-irb.md#lab).
 
+## EVPN border gateway lab
+
+`bash lab/evpngw/verify.sh` (in your private Docker daemon after the lab image is built; suite
+`interop:evpngw`) runs two bgprouters between two VXLAN fabrics and an MPLS VPN, each with an FRR router:
+prefixes and traffic in every direction, routes that come back through the other gateway, a
+link and a gateway that fail, and the lines taken back. Sections: `fabrics`, `loop`, `vpn`, `failure`,
+`config`. Without kernel MPLS (WSL2) the traffic to the MPLS VPN is skipped. See
+[vrf-vpn.md](vrf-vpn.md#border-gateways).
+
 ## IGP interoperability lab
 
 `bash lab/igpinterop/verify.sh` (about 3 minutes, in your private Docker daemon after the
@@ -1704,6 +1713,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Log line `a mac that is static at another vtep was heard here` or `another vtep has learned a static mac of this one` | A second host has the address of a [static MAC](evpn.md#static-mac-addresses), there is a loop, or the host was moved without its `mac-address static` line. The line names the VTEP. Until it is fixed the frames go to the configured port. |
 | Log line `a static mac is configured at two vteps` | Remove `mac-address static` from one of them, unless both ports are the same Ethernet segment. |
 | A static MAC is not advertised | Its interface must be a `member interface` of the VNI and up. On a single-active segment only the forwarder advertises it. |
+| A border gateway does not send a VRF's route on to the other domain | `show ip bgp vrf NAME PREFIX`: only the best path is sent on, and not when `Domain path` has one of this router's own `domain identifier`s: it has come back. Otherwise check `import ... re-originate` or `peer-type fabric-external`, the VRF's `rd` and route targets, and its export map ([vrf-vpn.md](vrf-vpn.md#border-gateways)). |
+| Behind a `fabric-external` neighbor hosts of the same subnet are not reached | Only layer 3 crosses a border gateway: MAC routes are not exchanged with it. |
 | A type 5 route with `GW:` in `show bgp l2vpn evpn` is not in the VRF's table | With `enable-resolve-overlay-index` its gateway must be reachable in the VRF: `show ip route vrf NAME GATEWAY`. The host route comes from the type 2 route with the L3VNI of the VTEP the gateway is behind ([vrf-vpn.md](vrf-vpn.md#a-gateway-address-in-type-5-routes)). |
 | Type-5 traffic not flowing | `ip neigh show dev l3br<VNI>` (router MAC entries), `bridge fdb show dev l3vx<VNI>`, and `ip route show vrf NAME`. |
 | A WireGuard mesh site is missing or marked stale | `show wireguard mesh sites` (is its certificate near expiry, is it stale?), `show wireguard mesh paths` (handshakes, probes), and the log for `discovery route rejected` (the reason says which check failed). A stale site is one no anchor vouches for: it stays only while a direct session to it is established. |

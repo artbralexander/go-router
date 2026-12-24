@@ -1349,6 +1349,12 @@ router bgp 65001
  !
  address-family l2vpn evpn
   enable-resolve-overlay-index          ! route to the gateway named in type 5 routes (vrf-vpn.md)
+  neighbor 192.0.2.2 peer-type fabric-external ! a neighbor in another fabric (border gateway, vrf-vpn.md)
+  import vpnv4 unicast re-originate     ! send the VRFs' MPLS VPN routes into the fabric (vpnv6: IPv6)
+  domain identifier 65001:1             ! our fabric in D-PATH; "... remote": the other fabrics
+ address-family vpnv4
+  import l2vpn evpn re-originate        ! send the VRFs' EVPN routes into the MPLS VPN (also in vpnv6)
+  domain identifier 65001:3             ! the MPLS VPN in D-PATH
  exit-address-family
 ```
 

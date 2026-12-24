@@ -769,6 +769,9 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 		if r.AIGP != nil {
 			fmt.Fprintf(c.out, "      Accumulated IGP metric (AIGP): %d\n", *r.AIGP)
 		}
+		if r.DomainPath != "" {
+			fmt.Fprintf(c.out, "      Domain path: %s\n", r.DomainPath)
+		}
 		if r.Best && r.FIB != "" { // bgp_fibpending.go
 			fmt.Fprintf(c.out, "      Not advertised: installation in the forwarding table %s\n", r.FIB)
 		}

@@ -41,6 +41,13 @@ type BGPAFOptions struct {
 	ExportGatewayIP bool `json:"export_gateway_ip,omitempty"`
 	// of address family l2vpn evpn only: use the gateway of received type 5 routes
 	ResolveOverlayIndex bool `json:"resolve_overlay_index,omitempty"`
+	// a gateway between domains (evpn_border.go): what the VRFs took from one family is
+	// sent on in this one, and the domains' identifiers for D-PATH
+	ImportEVPN   bool   `json:"import_l2vpn_evpn,omitempty"` // of vpnv4 and vpnv6
+	ImportVPNv4  bool   `json:"import_vpnv4,omitempty"`      // of l2vpn evpn
+	ImportVPNv6  bool   `json:"import_vpnv6,omitempty"`
+	Domain       string `json:"domain_identifier,omitempty"`
+	DomainRemote string `json:"domain_identifier_remote,omitempty"` // of l2vpn evpn
 }
 
 // NeighborAFOptions is what "address-family ..." sets for a neighbor or peer group.
@@ -51,6 +58,7 @@ type NeighborAFOptions struct {
 	BestExternal  bool   `json:"advertise_best_external,omitempty"`
 	DMZLinkBW     bool   `json:"dmzlink_bw,omitempty"`
 	UnsuppressMap string `json:"unsuppress_map,omitempty"`
+	PeerType      string `json:"peer_type,omitempty"` // of l2vpn evpn: fabric-external (evpn_border.go)
 }
 
 func (o NeighborAFOptions) empty() bool { return o == NeighborAFOptions{} }
@@ -62,6 +70,9 @@ func (o NeighborAFOptions) merge(g NeighborAFOptions) NeighborAFOptions {
 	}
 	if o.UnsuppressMap == "" {
 		o.UnsuppressMap = g.UnsuppressMap
+	}
+	if o.PeerType == "" {
+		o.PeerType = g.PeerType
 	}
 	o.AIGP = o.AIGP || g.AIGP
 	o.AIGPSendMED = o.AIGPSendMED || g.AIGPSendMED
@@ -173,9 +184,12 @@ func (c *Config) settleBGPAFOptions() error {
 		out := map[string]BGPAFOptions{}
 		for k, o := range m {
 			fam := canonFamily(k)
+			if err := o.checkBorder(where, fam, vrf); err != nil {
+				return nil, err
+			}
 			if !vrf && fam == "evpn" {
-				if o != (BGPAFOptions{ResolveOverlayIndex: o.ResolveOverlayIndex}) {
-					return nil, fmt.Errorf("%saf_options: evpn has resolve_overlay_index only", where)
+				if o.withoutBorder() != (BGPAFOptions{ResolveOverlayIndex: o.ResolveOverlayIndex}) {
+					return nil, fmt.Errorf("%saf_options: evpn has resolve_overlay_index and the options of a border gateway only", where)
 				}
 				out[fam] = o
 				continue
@@ -209,6 +223,16 @@ func (c *Config) settleBGPAFOptions() error {
 		out := map[string]NeighborAFOptions{}
 		for k, o := range n.AFOptions {
 			fam := canonFamily(k)
+			if fam == "evpn" && !vrf {
+				if o != (NeighborAFOptions{PeerType: o.PeerType}) || o.PeerType != "" && o.PeerType != peerFabricExternal {
+					return fmt.Errorf("%s: af_options: evpn has peer_type only, which is %s", where, peerFabricExternal)
+				}
+				out[fam] = o
+				continue
+			}
+			if o.PeerType != "" {
+				return fmt.Errorf("%s: peer-type belongs to address family l2vpn evpn", where)
+			}
 			if !slices.Contains(afoPathFams, fam) || vrf && !slices.Contains(afoRouteFams, fam) {
 				return fmt.Errorf("%s: af_options: no options for address family %q", where, k)
 			}
@@ -238,6 +262,9 @@ func (c *Config) settleBGPAFOptions() error {
 	var err error
 	if bg := c.BGP; bg != nil {
 		if bg.AFOptions, err = settle("bgp: ", bg.AFOptions, false); err != nil {
+			return err
+		}
+		if err := bg.checkDomains(); err != nil {
 			return err
 		}
 		if err := backdoor("bgp: ", bg.Backdoor); err != nil {
@@ -413,6 +440,7 @@ func bgpAFOptionsGrammar(g map[string]*cliNode) {
 			mergeNodes(p, neighbor())
 		}
 	}
+	addBorderGrammar(g, opt, nopt) // evpn_border.go
 	// a VRF's multipath limits; the default instance has them under router bgp
 	mergeNodes(g[modeBGPVRF], []*cliNode{kw("maximum-paths", "Forward packets over multiple paths",
 		param("<1-64>", "Number of paths").set(opt(func(o *BGPAFOptions, t []string) { o.MaximumPathsEBGP = atoi(t[1]) })),
@@ -526,7 +554,7 @@ func renderBGPAFOptions(o BGPAFOptions) []string {
 	if o.MaximumPathsIBGP > 0 {
 		out = append(out, fmt.Sprintf("maximum-paths ibgp %d", o.MaximumPathsIBGP))
 	}
-	return out
+	return append(out, renderBorder(o)...)
 }
 
 func renderNeighborAFOptions(name string, o NeighborAFOptions) []string {
@@ -541,6 +569,7 @@ func renderNeighborAFOptions(name string, o NeighborAFOptions) []string {
 	add(o.AIGP, "aigp")
 	add(o.AIGPSendMED, "aigp send med")
 	add(o.DMZLinkBW, "dmzlink-bw")
+	add(o.PeerType != "", "peer-type "+o.PeerType)
 	add(o.UnsuppressMap != "", "unsuppress-map "+o.UnsuppressMap)
 	return out
 }

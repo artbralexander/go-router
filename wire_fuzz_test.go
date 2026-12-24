@@ -14,7 +14,7 @@ import (
 // past the first length field; a valid message with a few bytes changed reaches the code
 // behind it.
 func wireSeeds(t testing.TB) map[string][][]byte {
-	a := &pathAttrs{NextHop: ip("10.0.0.1"), AIGP: 1000, HasAIGP: true, OTC: 65001, HasOTC: true, ASPath: []asSegment{{Type: 2, ASNs: []uint32{65001, 65002}}}, HasLocalPref: true, LocalPref: 100, HasMED: true, MED: 5}
+	a := &pathAttrs{NextHop: ip("10.0.0.1"), AIGP: 1000, HasAIGP: true, OTC: 65001, HasOTC: true, DPath: []byte{1, 0, 0, 0, 1, 0, 1, 70}, ASPath: []asSegment{{Type: 2, ASNs: []uint32{65001, 65002}}}, HasLocalPref: true, LocalPref: 100, HasMED: true, MED: 5}
 	v4, v6 := []netip.Prefix{pfx("10.1.0.0/16"), pfx("10.2.3.0/24")}, []nlri{prefixNLRI(pfx("2001:db8:1::/48")), prefixNLRI(pfx("2001:db8:2::/64"))}
 	a6 := *a
 	a6.NextHop = ip("2001:db8::1")

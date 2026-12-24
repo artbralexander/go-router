@@ -39,6 +39,7 @@ unchanged. The change that finishes a feature updates its row here.
 | EVPN over an IPv6 underlay, kernel and VPP, with multihoming | `vtep source X:X::X` ([evpn.md](evpn.md#ipv6-underlay)) | done; one address family per fabric |
 | EVPN: all host routes of a segment move when its Ethernet A-D route goes | automatic ([evpn-multihoming.md](evpn-multihoming.md#how-it-works)) | done |
 | EVPN gateway address in type 5 routes (RFC 9136) | `export-gateway-ip`, `enable-resolve-overlay-index` ([vrf-vpn.md](vrf-vpn.md#a-gateway-address-in-type-5-routes)) | done; ESI as overlay index not |
+| EVPN border gateways, layer 3: between VXLAN fabrics, and VXLAN to MPLS VPN, with D-PATH (RFC 10039) | `peer-type fabric-external`, `import ... re-originate`, `domain identifier` ([vrf-vpn.md](vrf-vpn.md#border-gateways)) | done for layer 3; stretched VNIs, stitching route targets and L3VNIs that differ not |
 | EVPN static (sticky) MACs, limits of duplicate detection | `mac-address static`, `mac\|ip duplication` ([evpn.md](evpn.md#static-mac-addresses)) | done for VNIs; the limits also over MPLS |
 | EVPN single-active segments; HRW, lowest-preference, non-revertive and access-driven election (RFC 8584, RFC 9785) | `redundancy single-active`, `df-election ...` ([evpn-multihoming.md](evpn-multihoming.md#single-active-segments)) | done; FRR cannot share such a segment |
 | OSPFv3 address families (RFC 5838, `router ospfv3`) | ospf6-af | done |

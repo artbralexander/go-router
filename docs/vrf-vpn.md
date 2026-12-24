@@ -392,6 +392,74 @@ a VNI, but goes on using the VNI. FRR 10.2.1 between two VTEPs (a spine or route
 passes the route on **without** its gateway, whatever its own settings: use sessions between the VTEPs, or a
 route reflector that keeps it. NX-OS has `export-gateway-ip`.
 
+### Border gateways
+
+A VRF takes routes from EVPN and from VPNv4/VPNv6, and gives neither back: a VTEP or PE is the end
+of the network, not a way through it. A **border gateway** joins two domains: two VXLAN fabrics, or a
+VXLAN fabric and an MPLS VPN (RFC 10039). It sends the routes that a VRF took from one domain to the
+other as its own, with its next hop, RD, and VNI and router MAC or label. Each domain only needs a way
+to the gateway, not to the VTEPs and PEs behind it, and packets are routed in the VRF from one tunnel into
+the other.
+
+```
+vrf definition red
+ rd 65001:11
+ route-target both 65001:1
+ vni 5000
+!
+router bgp 65001
+ neighbor 10.0.0.1 remote-as 65001          ! a leaf or route reflector of our fabric
+ neighbor 192.0.2.2 remote-as 65002         ! the gateway or spine of another fabric
+ neighbor 10.0.1.1 remote-as 65001          ! a PE or route reflector of the MPLS VPN
+ address-family l2vpn evpn
+  neighbor 10.0.0.1 activate
+  neighbor 192.0.2.2 activate
+  neighbor 192.0.2.2 peer-type fabric-external
+  import vpnv4 unicast re-originate         ! MPLS VPN -> EVPN (vpnv6: IPv6)
+  domain identifier 65001:1                 ! our fabric
+  domain identifier 65001:2 remote          ! the fabrics behind fabric-external neighbors
+ address-family vpnv4
+  neighbor 10.0.1.1 activate
+  import l2vpn evpn re-originate            ! EVPN -> MPLS VPN
+  domain identifier 65001:3
+```
+
+Nothing of this is on by default, and it changes in place. The names are those of IOS XE (`import ...
+re-originate`) and NX-OS (`peer-type fabric-external`).
+
+- **Between fabrics** `peer-type fabric-external` is all that is needed; it can be set on a peer group. EVPN
+  routes are then not passed on between a neighbor of our fabric and an external one: they get the type 5
+  routes of the VRFs from this router. Only layer 3 crosses. An external neighbor gets no MAC, multicast
+  or segment routes, and those it sends are ignored, so a VNI is not stretched over the gateway.
+- **Host routes** of our fabric that the VRF has ([evpn-irb.md](evpn-irb.md)) are sent on as /32 and /128
+  prefixes. To send only the subnets, filter them with the VRF's export map or an outbound route-map.
+- **Between EVPN and MPLS VPN** the VRF needs an `rd`, and kernel MPLS ([mpls-bgp.md](mpls-bgp.md)).
+- The two sides use the VRF's route targets and its one L3VNI. If the domains have different route
+  targets, import and export both. The other fabric must use the same L3VNI for the VRF.
+- The VRF's import and export maps apply to what is sent on, in this order.
+
+**Two gateways need domain identifiers.** Each gateway hears the other's routes from the far side, and
+would send them back into the domain they came from. The D-PATH attribute lists the domains a route has left:
+
+- a gateway puts the identifier of the domain it took the route from in front. All gateways of a domain
+  use the same one, and different domains have different ones (vpnv4 and vpnv6 may share theirs);
+- a route with one of the gateway's own identifiers in it is not sent on. It can still be used, for example
+  through the other gateway when the link to a fabric fails;
+- in a VRF, after the local preference, the path with fewer domains is better, so an original wins over its echo.
+  Without the attribute the number is 0, and nothing changes for VRFs that never see it.
+
+Without identifiers there is only BGP's AS path to stop such a loop, which does nothing between iBGP
+neighbors. `show ip bgp vrf NAME PREFIX` prints `Domain path: 65001:2 (EVPN)`, and `best (Domain Path)` where it
+decided. JSON: `import_l2vpn_evpn`, `import_vpnv4`, `import_vpnv6`, `domain_identifier` and
+`domain_identifier_remote` in `af_options` of `bgp`, `peer_type` in `af_options.evpn` of a neighbor.
+
+D-PATH belongs to EVPN and VPN routes: it is never sent with others, and a malformed one, or one
+on a unicast route, makes the routes count as withdrawn. Routers that do not know the attribute, FRR 10.2.1 for example, pass
+it on unchanged.
+
+Not supported: stretching a VNI between fabrics (multi-site layer 2), `route-target ... stitching`, and a different
+L3VNI in each fabric. The lab is `bash lab/evpngw/verify.sh`.
+
 ### MPLS VPN
 
 An imported VPN route becomes `PREFIX encap mpls [TRANSPORT/]VPN via NEXT-HOP` in the VRF

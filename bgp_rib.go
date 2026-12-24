@@ -43,6 +43,8 @@ type bgpPath struct {
 
 // vpnImport is the data plane information of an imported VPN route.
 type vpnImport struct {
+	Fam       afiSafi // of the route it was; External: from another EVPN fabric (evpn_border.go)
+	External  bool
 	WireGuard bool
 	From      string     // the VPN route it came from (RD:prefix)
 	RD        routeDist  // its route distinguisher
@@ -673,6 +675,9 @@ func (b *BGP) betterWhy(x, y *bgpPath) (bool, string) {
 	if lx, ly := lp(x), lp(y); lx != ly {
 		return lx > ly, "Local Pref"
 	}
+	if c := b.compareDPath(x, y); c != 0 { // evpn_border.go
+		return c < 0, "Domain Path"
+	}
 	if c := b.aigpCompare(x, y); c != 0 { // bgp_aigp.go
 		return c < 0, "AIGP"
 	}
@@ -800,7 +805,7 @@ func (b *BGP) multipaths(paths []*bgpPath, best *bgpPath) []*bgpPath {
 	}
 	var out []*bgpPath
 	for _, x := range paths {
-		if x == best || !x.forwardable() || !sameTunnel(x, best) || b.aigpCompare(x, best) != 0 || x.internal() != best.internal() || x.weight != best.weight || x.igp != best.igp {
+		if x == best || !x.forwardable() || !sameTunnel(x, best) || b.compareDPath(x, best) != 0 || b.aigpCompare(x, best) != 0 || x.internal() != best.internal() || x.weight != best.weight || x.igp != best.igp {
 			continue
 		}
 		xa, ba := x.Attrs, best.Attrs
@@ -1265,6 +1270,9 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	if s.peer.cfg.discovery() {
 		return nil
 	}
+	if best.NLRI.Fam == famEVPN && !s.fabricSends(best) { // evpn_border.go
+		return nil
+	}
 	if s.peer.cfg.overlay() {
 		if !s.peer.cfg.vpnFamily(best.NLRI.Fam) || b.mesh == nil || !b.mesh.allowExport(best, s) {
 			return nil
@@ -1309,6 +1317,9 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	}
 	a := best.Attrs.clone()
 	fam := best.NLRI.Fam
+	if !dpathFamily(fam) {
+		a.DPath = nil
+	}
 	if !b.otcOut(s, fam, a) { // RFC 9234 (bgp_role.go)
 		return nil
 	}
@@ -1592,6 +1603,7 @@ type BGPRouteStatus struct {
 	BestExternal bool    `json:"best_external,omitempty"`
 	Multipath    bool    `json:"multipath,omitempty"`
 	AIGP         *uint64 `json:"aigp,omitempty"`         // accumulated IGP metric (bgp_aigp.go)
+	DomainPath   string  `json:"domain_path,omitempty"`  // D-PATH: the domains it has left (evpn_border.go)
 	FIB          string  `json:"fib_suppress,omitempty"` // "pending" or "failed": not advertised (bgp_fibpending.go)
 }
 
@@ -1806,6 +1818,7 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 	if !x.learned.IsZero() {
 		r.Age = time.Since(x.learned).Round(time.Second).String()
 	}
+	r.DomainPath = dpathString(x.Attrs.DPath)
 	if x.Attrs.HasAIGP {
 		v := x.Attrs.AIGP
 		r.AIGP = &v

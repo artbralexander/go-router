@@ -71,6 +71,7 @@ type vrfSpec struct {
 	MPLS  []string // interfaces that accept labelled packets
 	Hosts bool     // vrfHostRoutes
 	GW    vrfGateways
+	Bord  borderPlan
 }
 
 func (r *Router) vrfSpecOf(c *Config, name string) *vrfSpec {
@@ -78,7 +79,7 @@ func (r *Router) vrfSpecOf(c *Config, name string) *vrfSpec {
 	if i < 0 {
 		return nil
 	}
-	s := &vrfSpec{V: c.VRFs[i], ID: c.routerID, Pol: c.Policy, Hosts: c.vrfHostRoutes(name), GW: c.vrfGateways(name)}
+	s := &vrfSpec{V: c.VRFs[i], ID: c.routerID, Pol: c.Policy, Hosts: c.vrfHostRoutes(name), GW: c.vrfGateways(name), Bord: c.borderPlan()}
 	s.V.OSPF, s.V.OSPF6, s.V.ISIS = nil, nil, nil // their own units (igp_vrf.go)
 	if c.BGP != nil {
 		s.ASN, s.BGP = c.BGP.ASN, c.vrfBGPConfig(&c.VRFs[i])
@@ -156,7 +157,7 @@ func (r *Router) vrfUnit(name string) *unit {
 			r.vrfs.global.rtcVRF(v.p.importRT, -1)
 		}
 		r.vrfs.mu.Lock()
-		v.cfg, v.p, v.hostRoutes, v.gw = &vc, p, c.vrfHostRoutes(name), c.vrfGateways(name)
+		v.cfg, v.p, v.hostRoutes, v.gw, v.border = &vc, p, c.vrfHostRoutes(name), c.vrfGateways(name), c.borderPlan()
 		r.vrfs.mu.Unlock()
 		r.vrfStaticBFD(r.st.vrfStatic[name], c)
 		r.st.vrfStatic[name].set(vc.StaticRoutes)
@@ -197,7 +198,7 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 		}
 	}()
 	idx := r.st.vrfIdx[name]
-	v := &VRF{cfg: &vc, p: p, name: name, idx: idx, rmac: routerMAC(c.routerID), hostRoutes: c.vrfHostRoutes(name), gw: c.vrfGateways(name)}
+	v := &VRF{cfg: &vc, p: p, name: name, idx: idx, rmac: routerMAC(c.routerID), hostRoutes: c.vrfHostRoutes(name), gw: c.vrfGateways(name), border: c.borderPlan()}
 	if vc.VNI != 0 {
 		var vtep netip.Addr
 		if c.EVPN != nil {

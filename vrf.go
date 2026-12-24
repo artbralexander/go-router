@@ -60,6 +60,7 @@ type VRF struct {
 	imported   map[string]importedRoute // guarded by VRFs.mu
 	hostRoutes bool                     // install the host routes of type 2 routes (guarded by VRFs.mu)
 	gw         vrfGateways              // guarded by VRFs.mu
+	border     borderPlan               // guarded by VRFs.mu (evpn_border.go)
 
 	exported map[nlri]bool // prefixes given to the default instance as VPN or type 5 routes (guarded by VRFs.mu)
 	type5s   map[nlri]bool // those given as type 5 routes with an MPLS label (evpn_mpls_l3.go)
@@ -266,11 +267,21 @@ func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
 	}
 	// imported paths are not exported again (no transit between PEs); paths
 	// leaked from another local VRF are, as before they carried their attributes
-	if best == nil || best.importKey != "" && (best.vpn == nil || best.vpn.SrcVRF == "") {
+	toVPN, toEVPN, transit := true, true, false
+	var attrs *pathAttrs
+	if best != nil && best.importKey != "" && (best.vpn == nil || best.vpn.SrcVRF == "") {
+		// unless this router is a gateway between them (evpn_border.go)
+		toVPN, toEVPN, attrs = v.onward(n, best)
+		transit = true
+	} else if best != nil {
+		attrs = best.Attrs.clone()
+		attrs.fabric = fabricAny
+	}
+	if best == nil || !toVPN && !toEVPN {
 		withdraw()
 		return
 	}
-	r := &polRoute{n: n, a: best.Attrs.clone(), weight: best.weight}
+	r := &polRoute{n: n, a: attrs, weight: best.weight}
 	if best.src != nil {
 		r.peer = best.src.peer.addr
 	}
@@ -281,20 +292,27 @@ func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
 	r.a.HasLocalPref = false
 	withOSPFInfo(r.a) // ospf_pe.go
 	v.exported[n] = true
-	if v.p.vpn && len(v.p.exportRT) > 0 {
+	if v.p.vpn && !toVPN {
+		m.global.RemoveLocal(v.vpnNLRI(n))
+	} else if v.p.vpn && len(v.p.exportRT) > 0 {
 		a := r.a.clone()
 		setRouteTargets(a, v.p.exportRT)
 		m.global.SetLocal(v.vpnNLRI(n), a, mplsLabelField(v.p.label, true))
 	}
-	if v.cfg.VNI != 0 && m.vtep.IsValid() {
+	if v.cfg.VNI != 0 && !toEVPN {
+		m.global.RemoveLocal(t5)
+	} else if v.cfg.VNI != 0 && m.vtep.IsValid() {
 		a := r.a.clone()
 		setRouteTargets(a, v.p.evpnExportRT)
 		a.ExtCommunities = append(a.ExtCommunities, encapVXLAN(), routerMACComm(v.rmac))
 		a.NextHop, a.LinkLocal = m.vtep, netip.Addr{}
-		if gw := v.gatewayOf(n, best); gw.IsValid() {
+		if gw := v.gatewayOf(n, best); !transit && gw.IsValid() {
 			t5, t5extra = v.type5Via(n.Prefix, gw)
 		}
 		m.global.SetLocal(t5, a, t5extra)
+	}
+	if !toEVPN {
+		r.a = nil
 	}
 	m.exportType5(v, n, r.a)
 }
@@ -422,6 +440,7 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 			continue
 		}
 		info := &vpnImport{From: n.String(), RD: rd, Peer: best.src.peer, PE: best.Attrs.NextHop, Labels: labels, VNI: vni,
+			Fam: n.Fam, External: evpn && best.src.peer.externalFabric(),
 			Ifindex: v.brIdx, PeerID: best.src.remoteID, PeerAddr: best.src.peer.addr,
 			EBGP: !best.src.peer.ibgp}
 		if host != nil {
