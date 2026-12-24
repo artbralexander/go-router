@@ -387,7 +387,8 @@ Both are off by default and change in place.
 `show bgp l2vpn evpn` prints `GW:ADDRESS` with the route, and `show ip bgp vrf NAME PREFIX`
 the line `Gateway in the VRF`. JSON: `export_gateway_ip` in `af_options` of the VRF's
 BGP, `resolve_overlay_index` in `af_options.evpn` of `bgp`. FRR calls the two `advertise ipv4 unicast
-gateway-ip` and `enable-resolve-overlay-index`. FRR 10.2.1 between two VTEPs (a spine or route reflector)
+gateway-ip` and `enable-resolve-overlay-index`. In our lab FRR 10.2.1 accepts a gateway in a route with
+a VNI, but goes on using the VNI. FRR 10.2.1 between two VTEPs (a spine or route reflector)
 passes the route on **without** its gateway, whatever its own settings: use sessions between the VTEPs, or a
 route reflector that keeps it. NX-OS has `export-gateway-ip`.
 

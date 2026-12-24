@@ -3,6 +3,7 @@
 package main
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -87,5 +88,36 @@ func TestEVPNStaticMACKernel(t *testing.T) {
 	speak()
 	if w := where(); !strings.Contains(w, "dev smp2") || strings.Contains(w, "static") {
 		t.Errorf("after the removal %q", w)
+	}
+}
+
+// The L3VNI's bridge has no address, so even the loose reverse path filter would drop
+// packets there. Needs root, like the test above.
+func TestEVPNL3VNIReversePathKernel(t *testing.T) {
+	const def = "/proc/sys/net/ipv4/conf/default/rp_filter"
+	was, err := os.ReadFile(def)
+	if err != nil || os.WriteFile(def, []byte("2"), 0o644) != nil {
+		t.Skip("cannot write sysctls")
+	}
+	defer os.WriteFile(def, was, 0o644)
+	x, err := newEVPNDataplane()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dp := x.(*linuxEVPNDataplane)
+	if out, err := exec.Command("ip", "link", "add", "rpvrf", "type", "vrf", "table", "4242").CombinedOutput(); err != nil {
+		t.Skipf("cannot create a VRF: %s", out)
+	}
+	defer exec.Command("ip", "link", "del", "rpvrf").Run()
+	vrf, err := ifIndex("rpvrf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dp.DeleteL3VNI(4242)
+	if _, _, err := dp.EnsureL3VNI(vrf, 4242, 4242, ip("127.0.0.1"), hwaddr("02:00:00:00:00:01")); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile("/proc/sys/net/ipv4/conf/l3br4242/rp_filter"); err != nil || strings.TrimSpace(string(b)) != "0" {
+		t.Errorf("rp_filter of the bridge: %q %v", b, err)
 	}
 }

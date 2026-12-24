@@ -267,14 +267,15 @@ section gatewayip "a network behind a host that moves (type 5 with a gateway add
   conf v1 "router bgp 65001" "address-family l2vpn evpn" "enable-resolve-overlay-index" >/dev/null
   x f3 vtysh -c "configure terminal" -c "router bgp 65003" -c "address-family l2vpn evpn" -c "enable-resolve-overlay-index" >/dev/null
   wait_for 20 "v1 sends it to its own host" kern v1 "^203.0.113.0/24 .*via 192.168.100.50 dev br10100" "ip route show vrf red"
-  frrnet() { x f3 vtysh -c "show ip route vrf red" | grep -A2 "$1" | look "$2"; }
-  wait_for 20 "FRR resolves the gateway we sent" frrnet 203.0.113.0/24 192.168.100.50
-  wait_for 20 "and finds v1" kern f3 "^203.0.113.0/24 .*via 10.0.0.1 " "ip route show vrf red"
+  # FRR 10.2.1 accepts the gateway, but goes on using the VNI of the route
+  wait_for 20 "FRR has the route we sent" kern f3 "^203.0.113.0/24 .*via 10.0.0.2 " "ip route show vrf red"
   x f3 vtysh -c "configure terminal" -c "vrf red" -c "ip route 198.51.100.0/24 192.168.100.50" -c "exit-vrf" -c "router bgp 65003 vrf red" -c "address-family ipv4 unicast" -c "redistribute static" \
     -c "exit-address-family" -c "address-family l2vpn evpn" -c "no advertise ipv4 unicast" -c "advertise ipv4 unicast gateway-ip" >/dev/null
   wait_for 20 "v1 follows the gateway FRR sends" kern v1 "^198.51.100.0/24 .*via 192.168.100.50 dev br10100" "ip route show vrf red"
   for h in h1 g2 g3; do wait_for 20 "$h reaches the network behind hm" ping4 $h 203.0.113.1; done
-  HMADDR=203.0.113.1 event "hm moves from v1 to f3, with its networks" 3000 8 "h1:hm g2:hm g3:hm" use 3
+  # FRR learns the address of a host that has moved only when the host speaks
+  use3() { use 3; x hm ping -c1 -W1 192.168.100.1; }
+  HMADDR=203.0.113.1 event "hm moves from v1 to f3, with its networks" 3000 8 "h1:hm g2:hm g3:hm" use3
   wait_for 10 "v1: both networks are behind f3 now" sh -c '[ "$(docker exec eib-v1 ip route show vrf red | grep -E "^(203.0.113|198.51.100).0/24 .*via 10.0.0.3 " | tee /dev/stderr | wc -l)" = 2 ]'
   HMADDR=203.0.113.1 event "and to v2" 1000 8 "h1:hm g3:hm" use 2
   wait_for 10 "v1: behind v2" kern v1 "^203.0.113.0/24 .*via 10.0.0.2 " "ip route show vrf red"

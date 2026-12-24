@@ -192,7 +192,8 @@ address, for monitoring for example.
   address, not always the one that asked. There is no option for another source address
   yet, so use a DHCP server in the VNI, or one VTEP with the VNI as relay.
 - **Reverse path filter.** Traffic between two VNIs can come back another way than it went. With
-  strict `rp_filter` on `br<VNI>` or the L3VNI's bridge the kernel drops it.
+  strict `rp_filter` on `br<VNI>` the kernel drops it. The router turns the filter off on the L3VNI's
+  bridge; `net.ipv4.conf.all.rp_filter` must be 0 too, as in the VM image.
 - **Large fabrics.** Each remote host is an entry in the kernel's neighbour table. The kernel's
   limit is 1024 by default (`net.ipv4.neigh.default.gc_thresh3`, and the same for
   `ipv6`); raise it with `sysctl` for more hosts. The log then says `neighbour table overflow` in

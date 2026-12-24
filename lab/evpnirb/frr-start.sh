@@ -37,6 +37,11 @@ if [ "$ROLE" != core ]; then
 	# the L3VNI only after bgpd has the VRF (see lab/frr-evpn/setup.sh)
 	(
 		until vtysh -c "show bgp vrfs" 2>/dev/null | grep -q " red "; do sleep 0.5; done
+		# and once it has the VNI in its configuration: on a busy machine the line is lost at
+		# the start, and the VNI becomes one that only bridges
+		until vtysh -c "show running-config" | grep -q "^ vni 5000"; do
+			vtysh -c "configure terminal" -c "vrf red" -c "vni 5000"; sleep 0.5
+		done
 		vni 5000 500
 		ip link add vlan500 link br0 type vlan id 500
 		bridge vlan add dev br0 vid 500 self

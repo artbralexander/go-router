@@ -395,6 +395,12 @@ func (d *linuxEVPNDataplane) EnsureL3VNI(vrfIdx int, _, vni uint32, vtep netip.A
 	if err := d.setMasterUp(vxIdx, brIdx); err != nil {
 		return 0, 0, fmt.Errorf("enslave %s: %w", vx, err)
 	}
+	// The bridge has no address, and there even the loose reverse path filter drops what
+	// another interface leads back to: the answers of a host behind a gateway in a VNI, for
+	// example. The interface's value is not enough when "all" is set.
+	if err := writeSysctl("net/ipv4/conf/"+br+"/rp_filter", "0"); err != nil {
+		slog.Warn("cannot turn the reverse path filter off: packets that return another way are dropped", "proto", "evpn", "interface", br, "err", err)
+	}
 	return brIdx, vxIdx, nil
 }
 
