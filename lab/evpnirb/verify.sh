@@ -249,7 +249,17 @@ section gatewayip "a network behind a host that moves (type 5 with a gateway add
   # hm is the way to two networks; v2 and f3 have the static routes, wherever hm is
   use() { sh_ hm "ip link set bond0 type bond active_slave m-$1"; }
   sh_ hm 'ip addr add 203.0.113.1/32 dev lo; ip addr add 198.51.100.1/32 dev lo'
-  use 1; wait_for 30 "hm is behind v1" cache v2 "192.168.100.50 .*remote.*10.0.0.1"
+  hm_at() { x hm ping -c1 -W1 192.168.100.1 >/dev/null; cache "$1" "192.168.100.50 .*remote.*$2"; } # it may have been silent
+  use 1; wait_for 30 "hm is behind v1" hm_at v2 10.0.0.1
+  # sessions between the VTEPs: FRR 10.2.1 (core) passes type 5 routes on without their gateway
+  peer_f3() { x f3 vtysh -c "configure terminal" -c "router bgp 65003" -c "neighbor $2 remote-as $1" -c "neighbor $2 ebgp-multihop 5" -c "neighbor $2 update-source lo" \
+    -c "neighbor $2 timers 3 9" -c "neighbor $2 timers connect 2" -c "address-family l2vpn evpn" -c "neighbor $2 activate" >/dev/null; }
+  peer_() { local n=$1 as=$2 l=() p; shift 2; for p; do l+=("neighbor ${p#*:} remote-as ${p%:*}" "neighbor ${p#*:} ebgp-multihop 5" "neighbor ${p#*:} update-source Loopback0"); done
+    l+=("address-family l2vpn evpn"); for p; do l+=("neighbor ${p#*:} activate"); done; conf $n "router bgp $as" "${l[@]}" >/dev/null; }
+  peer_f3 65001 10.0.0.1; peer_f3 65002 10.0.0.2
+  peer_ v1 65001 65002:10.0.0.2 65003:10.0.0.3; peer_ v2 65002 65001:10.0.0.1 65003:10.0.0.3
+  direct() { x f3 vtysh -c "show bgp l2vpn evpn summary" | tee /dev/stderr | grep -cE "^10.0.0.[12] .* 00:.* [1-9][0-9]* +[1-9]" | grep -qx 2; }
+  wait_for 60 "f3 has sessions with v1 and v2" direct
   conf v2 "ip route vrf red 203.0.113.0 255.255.255.0 192.168.100.50" "router bgp 65002" "address-family ipv4 vrf red" "redistribute static" >/dev/null
   wait_for 20 "without a gateway v1 sends everything to v2" kern v1 "^203.0.113.0/24 .*via 10.0.0.2 " "ip route show vrf red"
   conf v2 "router bgp 65002" "address-family ipv4 vrf red" "export-gateway-ip" >/dev/null
@@ -277,6 +287,8 @@ section gatewayip "a network behind a host that moves (type 5 with a gateway add
   wait_for 20 "off again: to the VTEP that sent it" kern v1 "^203.0.113.0/24 .*via 10.0.0.2 " "ip route show vrf red"
   conf v2 "no ip route vrf red 203.0.113.0 255.255.255.0 192.168.100.50" >/dev/null
   wait_for 20 "the route goes" nokern v1 "^203.0.113.0/24 " "ip route show vrf red"
+  for n in v1:65001 v2:65002; do conf ${n%:*} "router bgp ${n#*:}" "no neighbor 10.0.0.1" "no neighbor 10.0.0.2" "no neighbor 10.0.0.3" >/dev/null; done
+  x f3 vtysh -c "configure terminal" -c "router bgp 65003" -c "no neighbor 10.0.0.1" -c "no neighbor 10.0.0.2" >/dev/null
 }
 section static "a MAC address that never moves" && {
   h1mac=$(sh_ h1 'cat /sys/class/net/eth0/address'); h2mac=$(sh_ h2 'cat /sys/class/net/eth0/address')
