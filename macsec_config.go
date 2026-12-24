@@ -289,8 +289,17 @@ func macsecWarnings(c *Config, now time.Time) map[string]string {
 		p := m.port(name)
 		ch := m.chain(p.KeyChain)
 		switch {
+		case p.KeyChain == "" && macsecEAP(c, name):
+			for i := range c.Dot1x.Ports {
+				if d := &c.Dot1x.Ports[i]; d.Interface == name && macsecEAPMode(d.hostMode()) != "" {
+					out[name] = macsecEAPMode(d.hostMode())
+				}
+			}
+			if out[name] == "" && p.Policy != "" && m.policy(p.Policy) == nil {
+				out[name] = "mka policy " + p.Policy + " is not defined; the defaults are used"
+			}
 		case p.KeyChain == "":
-			out[name] = "no key: \"mka pre-shared-key key-chain NAME\" is missing"
+			out[name] = "no key: neither \"mka pre-shared-key key-chain NAME\" nor 802.1X on the port"
 		case ch == nil:
 			out[name] = "key chain " + p.KeyChain + " macsec is not defined"
 		case len(ch.valid(now, false)) == 0 && len(m.chain(p.Fallback).valid(now, true)) == 0:

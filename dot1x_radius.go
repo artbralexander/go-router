@@ -69,6 +69,7 @@ type dot1xAsk struct {
 	State   []byte
 	Server  string // the server that sent State; "" for the first question
 	Timeout time.Duration
+	Key     bool // a key for MACsec is wanted (macsec_eap.go)
 }
 
 // dot1xAnswer is what came back.
@@ -83,6 +84,11 @@ type dot1xAnswer struct {
 	Msg    string // Reply-Message
 	// Timeout is the Session-Timeout of a Challenge: how long to wait for the host
 	Timeout int
+	// the session key of an accepted login and its name, for MACsec, or why there is none.
+	// They stay in memory
+	MSK     secretBytes
+	KeyName []byte
+	KeyErr  string
 }
 
 // dot1xGrant is what an Access-Accept says about the session.
@@ -158,6 +164,9 @@ func dot1xRequest(q dot1xAsk, nas string, local netip.Addr, secret []byte) ([]by
 		}
 		if q.State != nil {
 			p.add(radState, q.State)
+		}
+		if q.Key {
+			p.add(radEAPKeyName, []byte{0}) // RFC 7268 section 2.2: a question for it
 		}
 	}
 	b, err := radiusSign(p, secret)
@@ -495,8 +504,13 @@ func (c *dot1xClient) ask(q dot1xAsk) dot1xAnswer {
 	}
 	var last error
 	for _, x := range list {
+		var auth [16]byte // of the request, which hides the keys in the answer
 		resp, err := e.radiusExchange(ctx, x.g, x.s, x.s.authPort(), func(local netip.Addr) ([]byte, *radiusPacket, error) {
-			return dot1xRequest(q, e.nas, local, []byte(x.s.Key))
+			b, p, err := dot1xRequest(q, e.nas, local, []byte(x.s.Key))
+			if err == nil {
+				auth = p.Auth
+			}
+			return b, p, err
 		})
 		if err != nil {
 			last = fmt.Errorf("%s: %w", x.s.Name, err)
@@ -509,6 +523,11 @@ func (c *dot1xClient) ask(q dot1xAsk) dot1xAnswer {
 		c.mark(x.dead, false)
 		r := dot1xReadAnswer(resp)
 		r.Server = x.key
+		if q.Key && r.Code == radAccessAccept {
+			if r.MSK, r.KeyName, err = macsecReadKey(resp, auth, []byte(x.s.Key)); err != nil {
+				r.KeyErr = err.Error()
+			}
+		}
 		return r
 	}
 	return dot1xAnswer{Dead: true, Err: last.Error()}

@@ -26,7 +26,7 @@ docker build -q -t bgplab-macsec "$here" >/dev/null
 c=$(docker create bgplab-macsec)
 docker export "$c" > "$work/rootfs.tar"
 docker rm "$c" >/dev/null
-cp "$here/inside.sh" "$work/inside.sh"
+cp "$here/inside.sh" "$here/radiusd.conf" "$work/"
 cat > "$work/run.sh" <<'END_OF_RUN'
 rc-service bgprouter stop >/dev/null 2>&1
 sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
@@ -41,7 +41,7 @@ sleep 1; kill $tl
 echo "=== MACSEC VM DONE passed=$(grep -c '  PASS' /tmp/vm.log) failed=$(grep -c '  FAIL' /tmp/vm.log) ==="
 END_OF_RUN
 docker run --rm -v "$work:/work" alpine:3.21 sh -c \
-  'apk add -q e2fsprogs tar >/dev/null && mkdir -p /r/lab && tar xf /work/rootfs.tar -C /r && cp /work/inside.sh /r/lab/ && cp /work/run.sh /r/ &&
+  'apk add -q e2fsprogs tar >/dev/null && mkdir -p /r/lab && tar xf /work/rootfs.tar -C /r && cp /work/inside.sh /work/radiusd.conf /r/lab/ && cp /work/run.sh /r/ &&
    rm -f /work/data.img /work/rootfs.tar && truncate -s 1G /work/data.img && mkfs.ext4 -q -F -d /r /work/data.img'
 
 kvm=; [ -e /dev/kvm ] && kvm="--device /dev/kvm"

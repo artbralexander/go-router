@@ -8,6 +8,8 @@
 #   r1:c1,c2 ------- r2:c1,c2 port-channel 1 (LACP), 10.1.5.0/24, MACsec on each member
 #   r1:w1 ---------- wp      wpa_supplicant, 10.1.3.0/24
 #   r1:s1 ---------- sh      should-secure, 10.1.4.0/24
+#   r1:l1 ---------- lh      802.1X: wpa_supplicant logs in at FreeRADIUS; VLAN 40, 10.40.0.0/24
+#   r1:rs ---------- srv     FreeRADIUS, 10.9.0.2
 set -u
 pass=0
 failed=0
@@ -74,6 +76,9 @@ host ha a1
 host hb b1 ns2
 host wp w1
 host sh s1
+host lh l1
+host srv rs
+ip -n srv addr add 10.9.0.2/24 dev eth0
 ip -n ha addr add 10.10.0.11/24 dev eth0
 ip -n hb addr add 10.10.0.12/24 dev eth0
 ip -n sh addr add 10.1.4.2/24 dev eth0
@@ -118,6 +123,15 @@ X
 { cat <<X; common 5; cat <<Y; } >/tmp/r1.conf
 hostname r1
 router-id 10.255.0.1
+aaa new-model
+radius server R1
+ address ipv4 10.9.0.2
+ key radkey
+ timeout 1
+aaa authentication dot1x default group radius
+aaa authorization network default group radius
+dot1x system-auth-control
+vlan 40
 X
 interface e1
  ip address 10.1.1.1 255.255.255.0
@@ -138,6 +152,19 @@ interface w1
  ip address 10.1.3.1 255.255.255.0
  mka policy FAST
  mka pre-shared-key key-chain HOST
+ macsec
+interface rs
+ ip address 10.9.0.1 255.255.255.0
+interface vlan40
+ ip address 10.40.0.1 255.255.255.0
+interface l1
+ switchport mode access
+ switchport access vlan 40
+ authentication port-control auto
+ authentication timer restart 5
+ dot1x pae authenticator
+ dot1x timeout tx-period 2
+ dot1x timeout quiet-period 5
  macsec
 interface s1
  ip address 10.1.4.1 255.255.255.0
@@ -341,6 +368,64 @@ ip -n sh addr add 10.1.4.3/24 dev mv
 ip -n sh link set mv up
 check_not "a second host without it is refused now" nsping sh -I mv 10.1.4.1
 
+echo "== keys from 802.1X =="
+wpastop
+R=/tmp/rad
+mkdir -p $R/run
+printf '$INCLUDE /usr/share/freeradius/dictionary\n' >$R/dictionary
+printf 'alice Cleartext-Password := "wonderland"\n' >$R/users
+cp "${LAB:-/lab}/radiusd.conf" $R/
+(
+	cd $R || exit
+	openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=lab CA" -keyout ca.key -out ca.pem
+	for n in server laptop; do
+		openssl req -newkey rsa:2048 -nodes -subj "/CN=$n" -keyout $n.key -out $n.csr
+		openssl x509 -req -in $n.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 30 -out $n.pem
+	done
+) >/tmp/openssl.log 2>&1
+ip netns exec srv freeradius -f -d $R >/tmp/radiusd.out 2>&1 &
+rad=$!
+sleep 2
+kill -0 $rad 2>/dev/null || { echo "INFRASTRUCTURE: FreeRADIUS does not start"; cat /tmp/radiusd.out $R/radius.log; exit 2; }
+login() { # NAME METHOD-LINES: a host that logs in and wants MACsec
+	wpastop
+	{
+		printf 'ctrl_interface=/tmp/wpa/ctrl\neapol_version=3\nap_scan=0\nnetwork={\n key_mgmt=IEEE8021X\n eapol_flags=0\n macsec_policy=1\n ca_cert="%s/ca.pem"\n' $R
+		printf '%s\n}\n' "$2"
+	} >"/tmp/wpa/$1.conf"
+	ip netns exec lh wpa_supplicant -B -t -P /tmp/wpa/pid -i eth0 -D macsec_linux -c "/tmp/wpa/$1.conf" -f "/tmp/wpa/$1.log" >/tmp/wpa/start 2>&1 || cat /tmp/wpa/start
+}
+# wpa_supplicant makes its device again with each login, without the address
+(while sleep 0.2; do ip -n lh addr replace 10.40.0.9/24 dev macsec0 && ip -n lh link set macsec0 up; done) >/dev/null 2>&1 &
+ip -n lh addr add 10.40.0.8/24 dev eth0
+check_not "before a login nothing passes" nsping lh 10.40.0.1
+check "and the port says what it waits for" has r1 "show macsec interface l1" 'Problem : no host has logged in with 802.1X'
+ip -n lh addr del 10.40.0.8/24 dev eth0
+login tls " eap=TLS
+ identity=\"laptop\"
+ client_cert=\"$R/laptop.pem\"
+ private_key=\"$R/laptop.key\""
+wait_for 30 "a login with EAP-TLS secures the link" secured r1 l1
+check "with the key of the login, and the router as key server" has r1 "show mka sessions interface l1" 'l1 802.1X Secured YES'
+check "the session shows it" has r1 "show authentication sessions interface l1 details" 'MACsec: key from this login'
+wait_for 10 "traffic" nsping lh 10.40.0.1
+key=$(keyid r1 l1)
+r1 "dot1x re-authenticate interface l1" >/dev/null
+ip netns exec lh ping -i0.05 -c500 -W1 10.40.0.1 >/tmp/flood.out 2>&1
+echo "       another login while a ping runs: $(grep loss /tmp/flood.out)"
+wait_for 10 "after another login the link is secured" secured r1 l1
+check "with another key" [ "$key" != "$(keyid r1 l1)" ]
+wait_for 20 "traffic" nsping lh 10.40.0.1
+login peap " eap=PEAP
+ identity=\"alice\"
+ password=\"wonderland\"
+ phase2=\"auth=MSCHAPV2\""
+wait_for 40 "PEAP as well" secured r1 l1
+wait_for 20 "traffic" nsping lh 10.40.0.1
+r1 "clear authentication sessions interface l1" >/dev/null
+sleep 1
+wait_for 60 "the host logs in again" secured r1 l1
+
 echo "== restarts =="
 c0=$(clear_frames)
 kill "$(cat /tmp/r2.pid)"; sleep 3
@@ -353,6 +438,8 @@ start1
 wait_for 40 "secured after r1 crashed" secured r1 e1
 wait_for 20 "traffic" png 10.1.1.2
 wait_for 60 "the trunk too" nsping ha 10.10.0.12
+wait_for 60 "the host with 802.1X logged in again for a key" secured r1 l1
+wait_for 20 "and has traffic" nsping lh 10.40.0.1
 ip link set e1 down; sleep 2; ip link set e1 up
 wait_for 30 "after the link was down" png 10.1.1.2
 r1 "clear mka sessions interface e1" >/dev/null

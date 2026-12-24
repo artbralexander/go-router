@@ -74,6 +74,7 @@ type macsecPortRT struct {
 	lis    io.Closer
 	err    string
 	warn   string
+	wait   string // keys from 802.1X: why there is none
 	opened bool
 	raised int // the interface index it was brought up with
 	// counters of devices that are gone: a new cipher suite needs a new one
@@ -94,24 +95,27 @@ type macsecRuntime struct {
 	tcs   func() (tcBackend, error)
 	now   func() time.Time
 	raise func(port string) error
-	be    macsecBackend
-	tc    tcBackend
-	cfg   *Config
-	ports map[string]*macsecPortRT
-	at    [5]tcPorts
-	table tcTable
-	err   string
-	next  time.Time // of the slow part of a tick
-	stop  chan struct{}
-	done  chan struct{}
-	view  atomic.Pointer[macsecView]
+	// logins is what port access control published last: keys from 802.1X
+	logins func() *dot1xView
+	seen   *dot1xView
+	be     macsecBackend
+	tc     tcBackend
+	cfg    *Config
+	ports  map[string]*macsecPortRT
+	at     [5]tcPorts
+	table  tcTable
+	err    string
+	next   time.Time // of the slow part of a tick
+	stop   chan struct{}
+	done   chan struct{}
+	view   atomic.Pointer[macsecView]
 }
 
 var macsecRT = newMACsecRuntime(openMACsecBackend, openTCBackend)
 
 func newMACsecRuntime(open func() (macsecBackend, error), tcs func() (tcBackend, error)) *macsecRuntime {
 	m := &macsecRuntime{open: open, tcs: tcs, now: time.Now, ports: map[string]*macsecPortRT{},
-		raise: func(p string) error { return errDisabled.raise(p) }}
+		raise: func(p string) error { return errDisabled.raise(p) }, logins: func() *dot1xView { return dot1xRT.view.Load() }}
 	for i := range m.at {
 		m.at[i].prog = i
 	}
@@ -445,10 +449,15 @@ func (p *macsecPortRT) keys(c *Config, now time.Time) {
 	p.mka.policy = ms.policy(p.conf.Policy).resolve()
 	cas := ms.chain(p.conf.KeyChain).valid(now, false)
 	cas = append(cas, ms.chain(p.conf.Fallback).valid(now, true)...)
+	waiting := ""
+	if macsecEAP(c, p.name) {
+		cas, waiting = p.eapKeys(now)
+	}
 	if !p.up {
 		cas = nil
 	}
 	p.mka.setKeys(cas, now)
+	p.wait = waiting
 	w := macsecWarnings(c, now)[p.name]
 	if w != p.warn && w != "" {
 		slog.Warn("macsec: "+w, "interface", p.name)
@@ -475,8 +484,15 @@ func (m *macsecRuntime) step(slow bool) {
 		}
 		m.sync()
 	}
+	fresh := false // a login gave a key, or ended: at once
+	if v := m.logins(); v != m.seen {
+		m.seen, fresh = v, true
+	}
 	for _, n := range slices.Sorted(maps.Keys(m.ports)) {
 		if p := m.ports[n]; p.mka != nil && p.up {
+			if fresh && macsecEAP(m.cfg, n) {
+				p.keys(m.cfg, m.now())
+			}
 			p.mka.tick(m.now())
 		}
 	}
@@ -650,7 +666,7 @@ func (p *macsecPortRT) status() MACsecStatus {
 		st.Problem = "the link is down"
 	}
 	if st.Problem == "" {
-		st.Problem = k.problem
+		st.Problem = orStr(p.wait, k.problem)
 	}
 	st.SCI, st.Secured, st.MKA = k.sci.String(), k.open, k.stats
 	if k.open {
@@ -730,6 +746,7 @@ type macsecSpec struct {
 	M     *MACsecConfig
 	Ports []L2Port
 	Shut  []string
+	EAP   []string // ports with keys from 802.1X
 }
 
 func (r *Router) macsecUnit() *unit {
@@ -739,7 +756,7 @@ func (r *Router) macsecUnit() *unit {
 			if len(names) == 0 {
 				return nil
 			}
-			s := macsecSpec{M: c.MACsec}
+			s := macsecSpec{M: c.MACsec, EAP: macsecEAPPorts(c)}
 			for _, n := range names {
 				if p := c.L2.port(n); p != nil {
 					s.Ports = append(s.Ports, *p)

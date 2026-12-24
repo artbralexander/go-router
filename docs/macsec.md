@@ -4,12 +4,13 @@ MACsec (IEEE 802.1AE) encrypts and authenticates every frame on an Ethernet link
 two routers or switches over a fibre somebody else runs, or between a port and the host on
 it. It works below IP, so it covers ARP, routing protocols, VLAN tags and everything else.
 The two ends agree on the keys with MACsec Key Agreement (MKA, IEEE 802.1X-2020), from a key
-that both have configured.
+that both have configured, or, for a host on an access port, from its 802.1X login.
 
 Nothing of this is on by default. The commands are those of IOS XE.
 
 - [Quick start](#quick-start)
 - [Commands](#commands)
+- [Hosts: keys from 802.1X](#hosts-keys-from-8021x)
 - [What passes and what does not](#what-passes-and-what-does-not)
 - [Changing keys](#changing-keys)
 - [MTU](#mtu)
@@ -92,6 +93,47 @@ loopbacks: configure the port below them.
 A key chain or policy that does not exist (yet) is not an error: `show macsec` names the
 problem, and the port stays closed.
 
+## Hosts: keys from 802.1X
+
+On a port with [802.1X](dot1x.md) and without a `mka pre-shared-key` line, each login makes the
+key. Without MACsec, whoever puts a hub between a host and the port gets in with the host's MAC
+address; with it, only the host that logged in has the key.
+
+```
+interface eth2
+ switchport mode access
+ switchport access vlan 10
+ authentication port-control auto
+ dot1x pae authenticator
+ macsec
+```
+
+- The EAP method must make a session key: EAP-TLS, PEAP, TTLS do, EAP-MD5 does not.
+- **The RADIUS server must send the name of the login** next to the key (MS-MPPE-Recv-Key and
+  MS-MPPE-Send-Key, which it sends anyway). FreeRADIUS does it with these lines in the
+  `post-auth` section of its site (they are there as a comment):
+
+  ```
+  if (&reply:EAP-Session-Id) {
+      update reply {
+          EAP-Key-Name := &reply:EAP-Session-Id
+      }
+  }
+  ```
+- On the host, `wpa_supplicant` needs the driver `macsec_linux`, and `macsec_policy=1` in a
+  network with `key_mgmt=IEEE8021X`.
+- Host mode `single-host` (the default) or `multi-host`: a link has one key. With
+  `multi-domain` and `multi-auth` there is no key.
+- The router is always the key server here. Every new login (`authentication periodic`)
+  makes a new key, and the old one is kept for 30 seconds for the change.
+- A device without 802.1X that gets in by its MAC address (`mab`), or in the guest VLAN, has no
+  key. It needs `macsec access-control should-secure`, where the port passes unencrypted
+  frames until a host with a key logs in. IOS calls this choice `authentication linksec policy`.
+- The keys are in memory only. After a restart of the router the hosts are asked to log in
+  again, which takes a second or two.
+
+`show authentication sessions details` says whether a login gave a key, and why not.
+
 ## What passes and what does not
 
 | | `must-secure` (default) | `should-secure` |
@@ -151,7 +193,9 @@ MACsec adds 32 octets to every frame.
 
 - Addresses, VRF, switch port settings, access lists, NAT, QoS, `monitor session`,
   storm control and the rest stay on the port and see the traffic unencrypted.
-- [Port access control](dot1x.md) works on the same port: MACsec is the layer below.
+- [Port access control](dot1x.md) works on the same port, with a key of the login or a
+  configured one: MACsec is the layer below, and the host's MAC address is checked in what was
+  decrypted.
 - XDP programs would see encrypted frames. [Firewall acceleration](firewall-acceleration.md)
   leaves ports with MACsec to nftables, and [MPLS](mpls-ebpf.md) uses its `tc` program.
 - **VPP:** a port with MACsec is forwarded by the kernel; `show dataplane` gives the reason
@@ -220,6 +264,9 @@ bridge cannot carry a MACsec device itself. The three devices are hidden from
 Packet sockets see frames before any program. The router's own (LLDP, STP, CDP, VRRP, ARP
 inspection and others) ask the kernel for the mark and ignore what came in clear on a
 must-secure port. This needs Linux 5.19.
+
+With 802.1X, both ends derive the key of the key agreement from the login's session key, its
+session ID and the two MAC addresses (`macsec_eap.go`).
 
 The key agreement (`mka.go`) runs one participant per valid key and port, with a message
 every 2 seconds; a peer is gone after 6. The key server makes a traffic key when a member
