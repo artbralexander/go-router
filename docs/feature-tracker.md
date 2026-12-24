@@ -357,7 +357,7 @@ What [port access control](dot1x.md) does not have yet, and what of it is worth 
 
 | Feature | IOS | Status |
 |---|---|---|
-| Downloadable access lists by name: the server names a list, the router fetches it with a request of its own and keeps it while a host uses it | `ACS:CiscoSecure-Defined-ACL` (ISE sends every list this way) | planned, first |
+| Downloadable access lists by name: the server names a list, the router fetches it with a request of its own and keeps it while a host uses it | `ACS:CiscoSecure-Defined-ACL` (ISE sends every list this way) | merging: [dot1x.md](dot1x.md#downloadable-access-lists) |
 | An access list for hosts before they authenticate, which the server's list replaces (low-impact mode) | `ip access-group` with `authentication open` | planned |
 | Hosts that are in go to the critical VLAN too when the servers die | `authentication event server dead action reinitialize vlan` | planned |
 | Hosts leave the critical VLAN one after the other when a server is back, so that it is not flooded | `authentication critical recovery delay` | planned |

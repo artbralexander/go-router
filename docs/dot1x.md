@@ -167,6 +167,7 @@ the port has.
 | `Tunnel-Type` VLAN, `Tunnel-Medium-Type` 802, `Tunnel-Private-Group-Id` | The VLAN, by number or by the name of `vlan N` / `name`. It must exist here: defined with `vlan N`, used by an access port, or with an interface `vlanN`. Not a private VLAN. |
 | `Filter-Id` | The name of an access list of this router, extended or IPv6 or both. A suffix `.in` is taken off. |
 | `Cisco-AVPair = "ip:inacl#N=ENTRY"`, `"ipv6:inacl#N=ENTRY"` | The entries themselves, in the order of N, in the syntax of `ip access-list extended` and `ipv6 access-list`. |
+| `Cisco-AVPair = "ACS:CiscoSecure-Defined-ACL=NAME"` | A [downloadable access list](#downloadable-access-lists): the router fetches the entries of NAME from the server. |
 | `Cisco-AVPair = "device-traffic-class=voice"` | A voice device. |
 | `Session-Timeout`, `Termination-Action`, `Idle-Timeout` | With `authentication timer ... server`. |
 | `User-Name` | The name shown and accounted, in place of the one the host gave. |
@@ -177,13 +178,41 @@ server meant: a VLAN that does not exist, a list that does not exist or is empty
 entries that do not parse, `Filter-Id` with `.out`, `ip:outacl`, a VLAN for a routed port,
 another VLAN than its own for a [private VLAN](switching.md#private-vlans) port (the pair of
 VLANs decides whom its hosts may reach, so the server cannot move it),
-and Cisco's downloadable lists (`ACS:CiscoSecure-Defined-ACL`). The log says
+and a downloadable list that cannot be fetched in full. The log says
 `dot1x: authorization failed` with the reason.
 
 An access list filters what the host sends, and **only its own address family**: with an IPv4
 list alone, IPv6 passes unfiltered. Name an IPv6 list too (the same name in `Filter-Id` can
 be both) or none of the VLAN's hosts should have IPv6. ARP is not filtered. A frame of such
 a host with a further VLAN tag inside is dropped.
+
+### Downloadable access lists
+
+Cisco ISE sends its access lists ("dACL") by name. The Access-Accept has
+`ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-Employees-5f3a9c1b`, and the router asks the server
+that sent it for this name: an Access-Request with the name as `User-Name`,
+`aaa:service=ip_admission` and `aaa:event=acl-download`, without a password. The server
+answers with the entries (`ip:inacl#N=`, `ipv6:inacl#N=`), over several rounds of
+Access-Challenge when they do not fit into one packet. `remark` lines are skipped. Nothing
+has to be configured on the router beyond `aaa authorization network default`; one list for
+IPv4 and one for IPv6 are possible per host.
+
+- The host waits until the list is there. If the server does not have it, does not answer,
+  or sends an entry that does not parse, the host is refused, and tried again after
+  `authentication timer restart`.
+- A name that begins with `#ACSACL#-` ends in a version, which the server changes with the
+  list. The router keeps such a list for an hour after its last use. Any other name is
+  fetched at every login.
+- `show authentication sessions interface IF details` shows the name.
+
+FreeRADIUS can do the same, with these entries in `mods-config/files/authorize`:
+
+```
+alice   Cleartext-Password := "wonderland"
+        Cisco-AVPair = "ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-WEB-1"
+DEFAULT User-Name == "#ACSACL#-IP-WEB-1", Cisco-AVPair == "aaa:event=acl-download", Auth-Type := Accept
+        Cisco-AVPair = "ip:inacl#1=permit tcp any any eq 443", Cisco-AVPair += "ip:inacl#2=deny ip any any"
+```
 
 The router sends: `User-Name`, `Service-Type` (`Framed`, for MAB `Call-Check`),
 `NAS-Identifier` and address, `NAS-Port-Type` Ethernet, `NAS-Port`, `NAS-Port-Id` (the
@@ -209,7 +238,7 @@ The firewall lets the clients in by itself, in their VRF.
 | Request | Effect |
 |---|---|
 | Disconnect-Request | Ends the session. The host may authenticate again. |
-| CoA with a VLAN, `Filter-Id`, `inacl` entries, `Session-Timeout`, `Idle-Timeout` | Changes the running session; what the request does not mention stays. |
+| CoA with a VLAN, `Filter-Id`, `inacl` entries, a downloadable list, `Session-Timeout`, `Idle-Timeout` | Changes the running session; what the request does not mention stays. |
 | CoA `subscriber:command=reauthenticate` | Authenticates the host again; with `subscriber:reauthenticate-type=rerun` from the first method on. |
 | CoA `subscriber:command=bounce-host-port` | Link down for 10 seconds, so that the host asks for a new address. |
 | CoA `subscriber:command=disable-host-port` | [Err-disables](switching.md#err-disabled-ports) the port, cause `coa-disable`: a cause of its own, so that `errdisable recovery cause security-violation` does not undo what the server ordered. |
@@ -306,7 +335,7 @@ eth2         0200.0000.0115   mab     DATA    Unauth            BA47ED3406238335
   session ends. IOS needs `authentication mac-move permit` for that.
 - An access list from the server works without a static list on the port.
 - Not available: web authentication, `authentication event linksec`, IBNS 2.0 policy maps
-  (`access-session`), downloadable ACLs by name, security group tags, the supplicant role
+  (`access-session`), security group tags, the supplicant role
   (`dot1x pae supplicant`), pre-authentication access lists.
 - Not on trunks, members of a port-channel, subinterfaces, tunnels, bridges and VLAN
   interfaces, loopbacks and MPLS interfaces: the configuration is refused.
@@ -341,7 +370,7 @@ root only and gone after a reboot.
 | File | Part |
 |---|---|
 | `dot1x_config.go`, `ios_dot1x.go`, `cli_dot1x.go` | Model and validation, grammar, show commands |
-| `eapol_msg.go`, `dot1x_radius.go` | EAPOL and EAP; the RADIUS attributes and the client |
+| `eapol_msg.go`, `dot1x_radius.go`, `dot1x_dacl.go` | EAPOL and EAP; the RADIUS attributes and the client; downloadable lists |
 | `dot1x.go` | The state machine of a host |
 | `dot1x_ports.go`, `dot1x_unit.go` | Ports, links, VLANs, saved sessions; units and API |
 | `dot1x_bpf.go`, `dot1x_acl.go`, `dot1x_linux.go` | The kernel programs, the access lists, the kernel side |

@@ -182,7 +182,7 @@ func (d *dot1xRuntime) syncACLs() error {
 	var hosts []dot1xACLHost
 	for _, p := range d.ports {
 		for _, s := range p.hosts {
-			if g := &s.grant; s.authz && p.idx != 0 && (g.Filter != "" || len(g.ACL4)+len(g.ACL6) > 0) {
+			if g := &s.grant; s.authz && p.idx != 0 && g.filtered() {
 				progs, err := dot1xACLProgs(d.cfg, *g)
 				if err != nil {
 					return err
@@ -309,7 +309,7 @@ func (d *dot1xRuntime) configure(c *Config) error {
 	d.err = ""
 	for _, p := range d.ports {
 		for _, s := range d.sorted(p) {
-			if g := &s.grant; s.authz && (g.Filter != "" || len(g.ACL4)+len(g.ACL6) > 0) {
+			if g := &s.grant; s.authz && g.filtered() {
 				if _, err := dot1xACLProgs(c, *g); err != nil {
 					slog.Warn("dot1x: a host's access list is gone", "interface", p.name, "mac", s.macText(), "err", err)
 					d.end(s, radTermAdminReset)
@@ -1060,6 +1060,9 @@ func (d *dot1xRuntime) status() Dot1xStatus {
 				InPackets: s.count.InPackets, InBytes: s.count.InBytes, OutPackets: s.count.OutPackets, OutBytes: s.count.OutBytes}
 			if len(s.grant.ACL4)+len(s.grant.ACL6) > 0 {
 				x.ACL = "from the server"
+			}
+			if len(s.grant.DACL) > 0 {
+				x.ACL = chPrintable(strings.Join(s.grant.DACL, ", ")) + " (downloaded)"
 			}
 			switch {
 			case s.authz:

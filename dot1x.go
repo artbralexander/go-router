@@ -701,7 +701,7 @@ func (d *dot1xRuntime) authorize(s *dot1xSession, g dot1xGrant, special string) 
 			p.warned = d.now()
 			slog.Warn("dot1x: the server's VLAN and access list are ignored without \"aaa authorization network default group radius\"", "interface", p.name)
 		}
-		g.VLAN, g.Filter, g.ACL4, g.ACL6, g.Voice = "", "", nil, nil, false
+		g.VLAN, g.Filter, g.ACL4, g.ACL6, g.DACL, g.Voice = "", "", nil, nil, nil, false
 	}
 	domain := dot1xData
 	if g.Voice && (mode == dot1xMultiDomain || mode == dot1xMultiAuth) {
@@ -756,7 +756,7 @@ func (d *dot1xRuntime) authorize(s *dot1xSession, g dot1xGrant, special string) 
 		d.publish()
 		return why
 	}
-	if g.Filter != "" || len(g.ACL4)+len(g.ACL6) > 0 {
+	if g.filtered() {
 		if _, err := dot1xACLProgs(d.cfg, g); err != nil {
 			return undo(err.Error())
 		}

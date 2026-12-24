@@ -71,6 +71,7 @@ ip -n h5 route add default via 10.50.0.1
 ip -n h6 addr add 10.40.0.16/24 dev eth0
 ip -n h7 addr add 10.20.0.17/24 dev eth0
 ip -n h8 addr add 10.40.0.18/24 dev eth0
+ip -n h8 addr add 10.40.0.19/24 dev eth0
 ip netns add h4b
 ip -n h4 link add mv1 link eth0 type macvlan mode bridge
 ip -n h4 link set mv1 netns h4b
@@ -105,6 +106,11 @@ laptop	Cleartext-Password := "unused"
 020000000015	Cleartext-Password := "020000000015"
 	Filter-Id = "ICMPONLY"
 020000000016	Cleartext-Password := "020000000016"
+	Cisco-AVPair = "ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-NOT19-1"
+DEFAULT	User-Name == "#ACSACL#-IP-NOT19-1", Cisco-AVPair == "aaa:event=acl-download", Auth-Type := Accept
+	Cisco-AVPair = "ip:inacl#1=remark all but one", Cisco-AVPair += "ip:inacl#2=deny ip any host 10.40.0.19", Cisco-AVPair += "ip:inacl#3=permit ip any any"
+DEFAULT	User-Name == "#ACSACL#-IP-NOH7-1", Auth-Type := Accept
+	Cisco-AVPair = "ip:inacl#1=deny ip any host 10.20.0.17", Cisco-AVPair += "ip:inacl#2=permit ip any any"
 0200000000aa	Cleartext-Password := "0200000000aa"
 	Cisco-AVPair = "device-traffic-class=voice"
 X
@@ -486,6 +492,8 @@ wait_for 60 "... but does on an open one" active Standby
 kill $r2; wait $r2 2>/dev/null
 conf "interface p5" "no standby 1" "no authentication violation" "authentication port-control auto"
 wait_for 20 "bridge group: the known host gets in" ping1 h6 10.40.0.18
+check_not "... with a downloadable access list, which refuses one address" ping1 h6 10.40.0.19
+check "... and is shown by its name" has "show authentication sessions interface p6 details" 'ACSACL#-IP-NOT19-1 .downloaded'
 ip -n h6 link set eth0 down; ip -n h6 link set eth0 address "$(mac 76)"; ip -n h6 link set eth0 up
 sleep 3
 check_not "an unknown one does not" ping1 h6 10.40.0.18
@@ -538,6 +546,16 @@ Tunnel-Medium-Type = IEEE-802
 Tunnel-Private-Group-Id = \"77\"")
 check "a VLAN that does not exist is refused" sh -c "echo '$out' | grep -q CoA-NAK"
 check "... and changes nothing" vlan_is h1 20
+check "before a new access list the host reaches h7" ping1 h1 10.20.0.17
+out=$(coa coa coakey "$h1id
+Cisco-AVPair = \"ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-NOH7-1\"")
+check "a downloadable access list is accepted" sh -c "echo '$out' | grep -q CoA-ACK"
+check_not "... and in force" ping1 h1 10.20.0.17
+check "... with the rest open" vlan_is h1 20
+out=$(coa coa coakey "$h1id
+Cisco-AVPair = \"ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-NONE-1\"")
+check "one that the server does not have is refused" sh -c "echo '$out' | grep -q CoA-NAK"
+check_not "... and the one before stays" ping1 h1 10.20.0.17
 out=$(coa disconnect coakey 'Calling-Station-Id = "02-00-00-00-00-99"')
 check "an unknown host: no session" sh -c "echo '$out' | grep -q 'Session-Context-Not-Found\|Error-Cause = 503'"
 out=$(coa disconnect wrongkey "$h1id")

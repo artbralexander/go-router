@@ -144,6 +144,7 @@ type sentEAPOL struct {
 }
 
 type dot1xRig struct {
+	loads  int // downloadable lists asked for
 	t      testing.TB
 	d      *dot1xRuntime
 	f      *fakeDot1x
@@ -165,7 +166,15 @@ type dot1xRig struct {
 func (r *dot1xRig) Ask(q dot1xAsk, done func(dot1xAnswer)) {
 	r.asks = append(r.asks, func() { done(r.server(q)) })
 }
-func (r *dot1xRig) Authorizes() bool      { return r.nets }
+func (r *dot1xRig) Authorizes() bool { return r.nets }
+func (r *dot1xRig) Download(g *dot1xGrant) error {
+	r.loads++
+	if g.DACL[0] != "#ACSACL#-IP-WEB-1" {
+		return errors.New("the server does not have it")
+	}
+	g.ACL4 = []string{"remark web only", "permit tcp any any eq 443"}
+	return nil
+}
 func (r *dot1xRig) Account(x dot1xRecord) { r.acct = append(r.acct, x) }
 func (r *dot1xRig) Update() (int, bool)   { return r.upd, r.info }
 func (r *dot1xRig) setLink(p string, up bool) error {
@@ -1292,6 +1301,16 @@ func TestDot1xDynamicAuthor(t *testing.T) {
 		t.Fatal(c, e)
 	}
 	if c, e := do(43, mac, radiusAttr{radFilterID, []byte("NONE")}); c != 45 || e != radErrInvalidRequest || !strings.Contains(r.f.acls, "WEB") {
+		t.Fatal(c, e)
+	}
+	// a downloadable list, and one that cannot be had: the host keeps what it has
+	if c, e := do(43, mac, av("ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-WEB-1")); c != 44 || !strings.Contains(r.f.acls, "443") || strings.Contains(r.f.acls, "WEB implicit") {
+		t.Fatal(c, e, r.f.acls)
+	}
+	if js, _ := json.Marshal(r.d.status()); !strings.Contains(string(js), "#ACSACL#-IP-WEB-1 (downloaded)") {
+		t.Errorf("%s", js)
+	}
+	if c, e := do(43, mac, av("ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-GONE-1")); c != 45 || e != radErrInvalidValue || !strings.Contains(r.f.acls, "443") {
 		t.Fatal(c, e)
 	}
 	r.wantOpen("eth1", h, true)
