@@ -7,14 +7,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -147,6 +150,10 @@ func (r *Router) startNHRP(uname, name string, g GREConfig) {
 		}
 		env := &kernelNHRPEnv{io: io, dev: name, ifindex: dev.Index, self: self, rib: func() *MainRIB { return r.ribOf(vrf) }}
 		e := newNHRPEngine(name, *g.NHRP, self, nbma, m.multipoint, dest, env, time.Now())
+		var wake chan struct{}
+		if g.greProtected() {
+			wake = e.protect(ctx, r) // nhrp_secure.go
+		}
 		nhrpEngines.Lock()
 		nhrpEngines.m[name] = e
 		nhrpEngines.Unlock()
@@ -164,24 +171,24 @@ func (r *Router) startNHRP(uname, name string, g GREConfig) {
 		}()
 		go func() {
 			buf := make([]byte, 2048)
-			for {
+			nhrpReceive(ctx, name, e.rewrite, func() error {
 				n, from, err := io.recv(buf)
-				if err != nil {
-					return
+				if err == nil {
+					e.handle(buf[:n], from, time.Now())
 				}
-				e.handle(buf[:n], from, time.Now())
-			}
+				return err
+			})
 		}()
 		if g.NHRP.Redirect {
 			go func() {
 				buf := make([]byte, 128)
-				for {
+				nhrpReceive(ctx, name, func() {}, func() error {
 					n, from, err := io.recvData(buf)
-					if err != nil {
-						return
+					if err == nil {
+						e.forwarded(buf[:n], from, time.Now())
 					}
-					e.forwarded(buf[:n], from, time.Now())
-				}
+					return err
+				})
 			}()
 		}
 		t := time.NewTicker(time.Second)
@@ -193,9 +200,50 @@ func (r *Router) startNHRP(uname, name string, g GREConfig) {
 				return nil
 			case now := <-t.C:
 				e.tick(now)
+			case <-wake:
+				e.tick(time.Now())
 			}
 		}
 	})
+}
+
+// nhrpReceive calls read until the tunnel's NHRP stops. A packet socket reports once that
+// its device went down, which moving the tunnel into a VRF does as well, and works again
+// when the device is back: giving up there would leave the router deaf. back is called
+// when it is.
+func nhrpReceive(ctx context.Context, name string, back func(), read func() error) {
+	pause := func() bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(200 * time.Millisecond):
+			return true
+		}
+	}
+	for {
+		err := read()
+		switch {
+		case err == nil:
+			continue
+		case ctx.Err() != nil || errors.Is(err, os.ErrClosed) || !pause():
+			return
+		case errors.Is(err, syscall.ENETDOWN):
+			for !nhrpLinkUp(name) {
+				if !pause() {
+					return
+				}
+			}
+			back()
+		default:
+			slog.Warn("nhrp: receive", "if", name, "err", err)
+		}
+	}
+}
+
+// nhrpLinkUp says whether the tunnel is up; tests replace it.
+var nhrpLinkUp = func(name string) bool {
+	dev, err := net.InterfaceByName(name)
+	return err == nil && dev.Flags&net.FlagUp != 0
 }
 
 // nhrpStatuses is GET /api/nhrp.
@@ -237,7 +285,7 @@ func clearNHRP(name string) int {
 		n++
 		e.mu.Lock()
 		for a, en := range e.entries {
-			if en.Type == "dynamic" || en.Type == "resolved" {
+			if en.Type == "dynamic" || en.Type == "resolved" || en.Type == nhrpViaHub {
 				delete(e.entries, a)
 				_ = e.env.neighDel(a)
 			}
@@ -245,7 +293,7 @@ func clearNHRP(name string) int {
 		for p := range e.shortcuts {
 			e.env.routeDel(p)
 		}
-		e.shortcuts = map[netip.Prefix]*nhrpShortcut{}
+		e.shortcuts, e.waits = map[netip.Prefix]*nhrpShortcut{}, map[netip.Addr]*nhrpWait{}
 		for _, s := range e.nhs {
 			s.next = time.Time{}
 		}

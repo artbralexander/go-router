@@ -13,6 +13,7 @@ import (
 //	eth1.100   GigabitEthernet0/0/1.100
 //	po3        Port-channel3          (Po3)
 //	vlan10     Vlan10
+//	vtemplate1 Virtual-Template1
 //
 // Loopback interfaces are "LoopbackN" under both schemes (lo0, loopback0).
 // Other names (lan0, wan, lo, p1) are left alone.
@@ -35,24 +36,28 @@ var (
 
 	// a word of configuration text, and one that is an interface name in any spelling
 	ifaceTokenRE = regexp.MustCompile(`[^\s,%"]+`)
-	ifaceWordRE  = regexp.MustCompile(`(?i)^(?:(?:gigabitethernet|gig|gi|g)0/0/\d+(?:\.\d+)?|eth\d+(?:\.\d+)?|(?:port-channel|po)\d+(?:\.\d+)?|vlan\d+|(?:loopback|lo)\d+)$`)
+	ifaceWordRE  = regexp.MustCompile(`(?i)^(?:(?:gigabitethernet|gig|gi|g)0/0/\d+(?:\.\d+)?|eth\d+(?:\.\d+)?|(?:port-channel|po)\d+(?:\.\d+)?|vlan\d+|(?:loopback|lo)\d+|(?:virtual-template|vtemplate)\d+)$`)
 	// what older releases made of eth0 or po3 inside a longer word when they saved with
 	// "interface-naming cisco"
 	savedLongRE = regexp.MustCompile(`\b(?:GigabitEthernet0/0/|Port-channel)\d+(?:\.\d+)?\b`)
 
 	// whole JSON string values that are interface names
-	jsonIfaceRE = regexp.MustCompile(`"(eth\d+(?:\.\d+)?|po\d+(?:\.\d+)?|vlan\d+)"`)
+	jsonIfaceRE = regexp.MustCompile(`"(eth\d+(?:\.\d+)?|po\d+(?:\.\d+)?|vlan\d+|vtemplate\d+)"`)
 	// a subinterface: parent device, dot, VLAN id
 	subIfaceRE = regexp.MustCompile(`^([a-z][a-z0-9_-]*[0-9])\.([0-9]{1,4})$`)
 )
 
-func joinLoopback(line string) string { return spacedLoRE.ReplaceAllString(line, "${1}Loopback$2") }
+func joinLoopback(line string) string {
+	line = typedVTRE.ReplaceAllString(line, "${1}Virtual-Template$2") // ipsec_access.go
+	return spacedLoRE.ReplaceAllString(line, "${1}Loopback$2")
+}
 
 // linuxName turns any accepted spelling of an interface name into the kernel's.
 func linuxName(s string) string {
 	s = ciscoGigRE.ReplaceAllString(s, "eth$1$2")
 	s = ciscoLoRE.ReplaceAllString(s, "Loopback$1")
 	s = ciscoPoRE.ReplaceAllString(s, "po$1$2")
+	s = ciscoVTRE.ReplaceAllString(s, "vtemplate$1")
 	return ciscoVlanRE.ReplaceAllString(s, "vlan$1")
 }
 
@@ -60,6 +65,7 @@ func linuxName(s string) string {
 func ciscoName(s string) string {
 	s = linuxEthRE.ReplaceAllString(s, "GigabitEthernet0/0/$1$2")
 	s = linuxPoRE.ReplaceAllString(s, "Port-channel$1$2")
+	s = linuxVTRE.ReplaceAllString(s, "Virtual-Template$1")
 	return linuxVlanRE.ReplaceAllString(s, "Vlan$1")
 }
 

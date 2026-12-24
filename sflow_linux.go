@@ -58,6 +58,9 @@ func (k *sflowSock) Read() ([]byte, int, error) {
 			n, oobn, _, _, e = syscall.Recvmsg(fd, k.buf, k.oob, 0)
 			return e
 		})
+		if err == syscall.ENETDOWN || err == syscall.EINTR {
+			continue // the link went down: reported once, the socket works on when it is up
+		}
 		if err != nil {
 			return nil, 0, err
 		}

@@ -68,6 +68,10 @@ func (f *fakeLinks) moveLinkLocal(name, from, to string) error {
 	}
 	return nil
 }
+func (f *fakeLinks) followMAC(name, from, to string) error {
+	f.log = append(f.log, name+" follows from "+from+" to "+to)
+	return nil
+}
 func (f *fakeLinks) take() []string { l := f.log; f.log = nil; return l }
 
 func TestLinkKeeper(t *testing.T) {
@@ -75,7 +79,7 @@ func TestLinkKeeper(t *testing.T) {
 	k := newLinkKeeper(f)
 	k.set(map[string]linkWant{"eth1": {Down: true, MAC: "02:00:00:00:00:01", Speed: 100, Duplex: "full"}, "eth9": {Down: true}}, nil, nil)
 	k.apply()
-	want := []string{"eth1 mac 02:00:00:00:00:01", "eth1 eth speed=100 duplex=1 autoneg=0", "eth1 up=false"}
+	want := []string{"eth1 mac 02:00:00:00:00:01", "eth1 follows from 52:54:00:00:00:01 to 02:00:00:00:00:01", "eth1 eth speed=100 duplex=1 autoneg=0", "eth1 up=false"}
 	if got := f.take(); !reflect.DeepEqual(got, want) {
 		t.Errorf("first pass %q, want %q", got, want)
 	}
@@ -113,6 +117,38 @@ func TestLinkKeeper(t *testing.T) {
 	k.apply()
 	if got := f.take(); len(got) != 0 {
 		t.Errorf("recreated device was touched: %q", got)
+	}
+}
+
+// The link-local address goes with the MAC address, there and back, while the link is up;
+// a link that is down gets it from the kernel later, and gateways have their own way.
+func TestLinkKeeperLinkLocalFollowsMAC(t *testing.T) {
+	const a, b = "52:54:00:00:00:01", "02:00:5e:10:00:01"
+	for _, tc := range []struct {
+		up, gateway bool
+		set, unset  []string
+	}{
+		{true, false, []string{"eth1 mac " + b, "eth1 follows from " + a + " to " + b}, []string{"eth1 mac " + a, "eth1 follows from " + b + " to " + a}},
+		{false, false, []string{"eth1 mac " + b}, []string{"eth1 mac " + a}},
+		{true, true, []string{"eth1 mac " + b, "eth1 link-local of " + a + " to " + b}, []string{"eth1 mac " + a, "eth1 link-local of " + b + " to " + a}},
+	} {
+		f := newFakeLinks()
+		f.links["eth1"].up = tc.up
+		k := newLinkKeeper(f)
+		k.set(map[string]linkWant{"eth1": {MAC: b, Gateway: tc.gateway}}, nil, nil)
+		k.apply()
+		if got := f.take(); !slices.Equal(got, tc.set) {
+			t.Errorf("%+v: set %q", tc, got)
+		}
+		k.apply()
+		if got := f.take(); len(got) != 0 {
+			t.Errorf("%+v: a second pass did %q", tc, got)
+		}
+		k.set(nil, nil, nil)
+		k.apply()
+		if got := f.take(); !slices.Equal(got, tc.unset) {
+			t.Errorf("%+v: unset %q", tc, got)
+		}
 	}
 }
 

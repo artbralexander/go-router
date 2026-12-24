@@ -221,6 +221,9 @@ func hsrpServe(ctx context.Context, r *hsrpRun) error {
 		if ll, ok := from.(*syscall.SockaddrLinklayer); err != nil || ok && ll.Pkttype == syscall.PACKET_OUTGOING {
 			n = 0
 		}
+		if n > 0 && !dot1xAdmitsFrame(l.parent.Name, buf[:n]) {
+			n = 0 // the socket hears closed ports too: nobody there takes the group over
+		}
 		if n > 14 && l.held {
 			hsrpAnswer(l, buf[:n])
 		}

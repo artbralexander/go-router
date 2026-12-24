@@ -158,9 +158,10 @@ func (c *portMapConn) WriteTo(b []byte, to net.Addr) (int, error) {
 }
 
 type testCertStore struct {
-	roots *x509.CertPool
-	key   crypto.Signer
-	cert  *x509.Certificate
+	roots   *x509.CertPool
+	key     crypto.Signer
+	cert    *x509.Certificate
+	revoked func() error
 }
 
 func (s *testCertStore) request(string) []byte { return []byte{4} }
@@ -171,15 +172,19 @@ func (s *testCertStore) sign(_, kind string, signed []byte, hashes []uint16) ([]
 	m, sig, err := ikeSign(s.key, signed, hashes)
 	return [][]byte{s.cert.Raw}, m, sig, err
 }
-func (s *testCertStore) verify(_, kind string, id ikeID, ps []ikePayload, method uint8, signed, sig []byte, now time.Time) error {
-	leaf, err := verifyIKECert(s.roots, id, ps, now)
+func (s *testCertStore) verify(_, kind string, id ikeID, ps []ikePayload, method uint8, signed, sig []byte, now time.Time) (func() error, error) {
+	chains, err := verifyIKECert(s.roots, id, ps, now)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	leaf := chains[0][0]
 	if ikeKeyKind(leaf.PublicKey) != kind {
-		return errors.New("wrong kind of key")
+		return nil, errors.New("wrong kind of key")
 	}
-	return ikeVerify(leaf.PublicKey, method, signed, sig)
+	if err := ikeVerify(leaf.PublicKey, method, signed, sig); err != nil || s.revoked == nil {
+		return nil, err
+	}
+	return s.revoked, s.revoked()
 }
 func (s *testCertStore) subject(string) (ikeID, error) {
 	return ikeID{Type: ikeIDDN, Data: string(s.cert.RawSubject)}, nil
@@ -195,7 +200,7 @@ func TestIKECertificates(t *testing.T) {
 	pool := x509.NewCertPool()
 	pool.AddCert(good.cert)
 	store := func(ca *ikeTestCA, k crypto.Signer, name string) *testCertStore {
-		return &testCertStore{pool, k, ca.issue(t, k, name, nil)}
+		return &testCertStore{roots: pool, key: k, cert: ca.issue(t, k, name, nil)}
 	}
 	fqdn := func(s string) ikeID { return ikeID{ikeIDFQDN, s} }
 	for _, tc := range []struct {
@@ -515,7 +520,7 @@ crypto ipsec profile P
 		}
 		if bad := refusals(g.session(t, "interface Tunnel1", "no "+prot, "end")); len(bad) == 0 {
 			t.Error("a tunnel without protection was accepted")
-		} else if !strings.Contains(strings.Join(bad, " "), "only valid together") {
+		} else if !strings.Contains(strings.Join(bad, " "), "needs \"tunnel protection") {
 			t.Errorf("refused with %v", bad)
 		}
 	}

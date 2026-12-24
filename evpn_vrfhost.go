@@ -40,7 +40,7 @@ func (m *VRFs) hostRoute(n nlri, best *bgpPath) {
 		}
 		m.hosts[r.IP][n] = best
 	} else if _, ok := m.hosts[r.IP][n]; ok {
-		m.importTo(n, nil, &hostImport{})
+		m.importTo(n, nil, &hostImport{}, false)
 		if delete(m.hosts[r.IP], n); len(m.hosts[r.IP]) == 0 {
 			delete(m.hosts, r.IP)
 		}
@@ -77,7 +77,7 @@ func (m *VRFs) importHost(a netip.Addr) {
 		if c.h.vni == 0 || c.seq < top[c.h.vni] {
 			best = nil
 		}
-		m.importTo(c.n, best, &c.h)
+		m.importTo(c.n, best, &c.h, false)
 	}
 }
 

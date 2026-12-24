@@ -230,6 +230,7 @@ type sflowAgent struct {
 	mu       sync.Mutex
 	cfg      *SFlowConfig
 	open     func(iface string, rate, snap int) (sflowSource, error)
+	ifindex  func(iface string) uint32 // 0: no such interface
 	dial     func(c *SFlowConfig) (net.Conn, error)
 	counters func(iface string) (sflowIfCounters, error)
 	conn     net.Conn
@@ -280,7 +281,7 @@ type SFlowSourceStat struct {
 	Error     string `json:"error,omitempty"`
 }
 
-var sflow = &sflowAgent{open: sflowOpen, dial: sflowDial, counters: sflowReadCounters}
+var sflow = &sflowAgent{open: sflowOpen, ifindex: sflowIfindex, dial: sflowDial, counters: sflowReadCounters}
 
 func sflowDial(c *SFlowConfig) (net.Conn, error) {
 	addr, err := netip.ParseAddr(c.Collector)
@@ -369,24 +370,52 @@ func (a *sflowAgent) configure(c *Config) {
 	a.srcs = map[string]*sflowDS{}
 	a.stop = make(chan struct{})
 	for _, name := range cp.Interfaces {
-		ds := &sflowDS{name: name}
-		a.srcs[name] = ds
-		if ifc, err := net.InterfaceByName(name); err == nil {
-			ds.index = uint32(ifc.Index)
-		}
-		ds.pool0 = sysfsU64(name, "statistics/rx_packets")
-		src, err := a.open(name, cp.rate(), cp.header())
-		if err != nil {
-			ds.err = err.Error()
-			slog.Warn("sflow: cannot sample", "interface", name, "err", err)
-			continue
-		}
-		ds.src = src
-		a.wg.Add(1)
-		go a.read(ds, src)
+		a.startLocked(&sflowDS{name: name}, a.ifindex(name))
 	}
 	a.wg.Add(1)
 	go a.tick(a.stop, cp.poll())
+}
+
+func sflowIfindex(name string) uint32 {
+	ifc, err := net.InterfaceByName(name)
+	if err != nil {
+		return 0
+	}
+	return uint32(ifc.Index)
+}
+
+// startLocked makes ds the data source of its interface and starts sampling.
+func (a *sflowAgent) startLocked(ds *sflowDS, index uint32) {
+	a.srcs[ds.name] = ds
+	ds.index = index
+	ds.pool0 = sysfsU64(ds.name, "statistics/rx_packets") - uint64(ds.poolSeen)
+	src, err := a.open(ds.name, a.cfg.rate(), a.cfg.header())
+	if err != nil {
+		if ds.err != err.Error() { // tried every second: say it once
+			slog.Warn("sflow: cannot sample", "interface", ds.name, "err", err)
+		}
+		ds.err = err.Error()
+		return
+	}
+	ds.src, ds.err = src, ""
+	a.wg.Add(1)
+	go a.read(ds, src)
+}
+
+// followLocked opens the sockets of interfaces that appeared, were deleted and
+// created again, or whose socket failed. The numbers of the samples continue.
+func (a *sflowAgent) followLocked() {
+	for _, ds := range a.srcs {
+		index := a.ifindex(ds.name)
+		if index == 0 || ds.src != nil && index == ds.index {
+			continue
+		}
+		if ds.src != nil {
+			ds.src.Close()
+		}
+		// a new data source: the old one's reader sees that it was replaced
+		a.startLocked(&sflowDS{name: ds.name, samples: ds.samples, ctrSeq: ds.ctrSeq, poolSeen: ds.poolSeen, err: ds.err}, index)
+	}
 }
 
 func (a *sflowAgent) shutdown() {
@@ -418,6 +447,13 @@ func (a *sflowAgent) read(ds *sflowDS, src sflowSource) {
 	for {
 		hdr, orig, err := src.Read()
 		if err != nil {
+			a.mu.Lock()
+			if a.stop != nil && a.srcs[ds.name] == ds {
+				slog.Warn("sflow: sampling failed, opening the socket again", "interface", ds.name, "err", err)
+				src.Close()
+				ds.src, ds.err = nil, err.Error()
+			}
+			a.mu.Unlock()
 			return
 		}
 		a.mu.Lock()
@@ -452,6 +488,11 @@ func (a *sflowAgent) tick(stop chan struct{}, poll int) {
 		}
 		n++
 		a.mu.Lock()
+		if a.stop != stop { // stopping
+			a.mu.Unlock()
+			return
+		}
+		a.followLocked()
 		if poll > 0 && n%poll == 0 {
 			names := make([]string, 0, len(a.srcs))
 			for k := range a.srcs {

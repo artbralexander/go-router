@@ -1,0 +1,200 @@
+package main
+
+// Backup next hops in the main RIB (prefix independent convergence, "bgp
+// additional-paths install"). A BGP route may bring a second route for the same prefix,
+// Route.Backup, through another exit. The RIB selects the route as always, and forwards
+// through the backup while the route itself cannot forward:
+//
+//   - its next hop no longer resolves (the IGP or a connected network went away);
+//   - every gateway toward it leaves through a link reported down (FailLink), which the
+//     kernel tells long before the subnet or the BGP session goes;
+//   - BFD says the neighbor that sent it is gone (Peer.dead, FailPaths);
+//   - for a VPN route in a VRF, no label switched path or VTEP route to the remote PE is
+//     left in the default table (reach).
+//
+// The switch needs no best path selection, no session teardown and no message: one pass
+// over the routes with a backup, each an atomic replace in the kernel. BGP converges
+// afterwards at its own speed and usually finds the kernel already right.
+//
+// The pass writes each prefix, so its time grows with their number. The kernel has
+// nexthop objects that many routes can share, but it deletes such an object together
+// with every route that uses it when the interface goes down, which is the very event
+// this is for; so they are not used. VPP gets the same writes, in batches.
+
+import (
+	"net/netip"
+	"slices"
+)
+
+// forwards reports whether r can carry traffic now. Unlike usable it knows of links and
+// neighbors that have just failed. Caller holds mu.
+func (m *MainRIB) forwards(r *Route) bool {
+	return slices.ContainsFunc(r.paths(), func(h PathNH) bool { return m.pathForwards(r, h) })
+}
+
+func (m *MainRIB) pathForwards(r *Route, h PathNH) bool {
+	if h.from != nil && h.from.dead.Load() {
+		return false
+	}
+	switch r.Encap {
+	case "mpls", "vxlan":
+		return m.reach == nil || m.reach(h.Addr, r.Encap == "mpls")
+	case "wireguard":
+		return true
+	}
+	if h.Ifindex != 0 && m.deadIf[h.Ifindex] {
+		return false
+	}
+	if !r.needsResolve() || !h.Addr.IsValid() {
+		return true
+	}
+	return m.alive(m.resolvePath(r, h))
+}
+
+// alive reports whether a resolution has a gateway over a link that is up.
+func (m *MainRIB) alive(rs *resolved) bool {
+	if !rs.ok {
+		return false
+	}
+	if len(m.deadIf) == 0 {
+		return true
+	}
+	if rs.direct {
+		return !m.deadIf[rs.ifindex]
+	}
+	return slices.ContainsFunc(rs.hops, func(x resHop) bool { return !m.deadIf[m.hopIfindex(x.PathNH)] })
+}
+
+func (m *MainRIB) hopIfindex(h PathNH) int {
+	if h.Ifindex == 0 && h.Addr.IsValid() {
+		return m.resolve(h.Addr, nil, true).ifindex
+	}
+	return h.Ifindex
+}
+
+// active is the route that forwards for r: r itself, or its backup while only that can.
+// Caller holds mu.
+func (m *MainRIB) active(r *Route) *Route {
+	if r == nil || r.Backup == nil || m.forwards(r) {
+		return r
+	}
+	if m.forwards(r.Backup) || !m.resolves(r) && m.resolves(r.Backup) {
+		return r.Backup
+	}
+	return r
+}
+
+// resolves is usable without the backup.
+func (m *MainRIB) resolves(r *Route) bool {
+	if !r.needsResolve() {
+		return true
+	}
+	return slices.ContainsFunc(r.paths(), func(h PathNH) bool { return m.resolvePath(r, h).ok })
+}
+
+// fibRoute is r as the kernel gets it: without what only the RIB needs, so that a new
+// backup or another neighbor with the same next hop writes nothing.
+func (r *Route) fibRoute() *Route {
+	if r == nil || r.Backup == nil && r.from == nil && !slices.ContainsFunc(r.Alt, func(h PathNH) bool { return h.from != nil }) {
+		return r
+	}
+	cp := *r
+	cp.Backup, cp.from = nil, nil
+	cp.Alt = slices.Clone(r.Alt)
+	for i := range cp.Alt {
+		cp.Alt[i].from = nil
+	}
+	return &cp
+}
+
+// livePaths leaves out the paths of a multipath route that have failed, while others
+// have not. Only for routes under the care of additional-paths install.
+func (m *MainRIB) livePaths(r *Route) *Route {
+	if r.from == nil || len(r.Alt) == 0 {
+		return r
+	}
+	var live []PathNH
+	hops := r.paths()
+	for _, h := range hops {
+		if m.pathForwards(r, h) {
+			live = append(live, h)
+		}
+	}
+	if len(live) == 0 || len(live) == len(hops) {
+		return r
+	}
+	cp := *r
+	cp.NextHop, cp.Ifindex, cp.Labels, cp.Weight, cp.from, cp.Alt = live[0].Addr, live[0].Ifindex, live[0].Labels, live[0].Weight, live[0].from, live[1:]
+	return &cp
+}
+
+// FailLink marks a link down, or up again, and switches the routes concerned. It returns
+// how many prefixes changed.
+func (m *MainRIB) FailLink(ifindex int, down bool) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ifindex <= 0 || m.deadIf[ifindex] == down {
+		return 0
+	}
+	if down {
+		if m.deadIf == nil {
+			m.deadIf = map[int]bool{}
+		}
+		m.deadIf[ifindex] = true
+	} else {
+		delete(m.deadIf, ifindex)
+	}
+	return m.switchover()
+}
+
+// FailPaths looks again at every route with a backup: a neighbor failed (Peer.dead), or
+// the default table changed under a VRF.
+func (m *MainRIB) FailPaths() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.switchover()
+}
+
+func (m *MainRIB) switchover() int {
+	if m.npic == 0 {
+		return 0
+	}
+	n := 0
+	var todo []netip.Prefix
+	for p, r := range m.selSet["bgp"] {
+		if r.Backup == nil && (r.from == nil || len(r.Alt) == 0) {
+			continue
+		}
+		e := m.table[p]
+		if act := m.livePaths(m.active(r)); !act.same(e.act) {
+			todo = append(todo, p)
+		}
+	}
+	for _, p := range todo {
+		m.reselect(p)
+		n++
+	}
+	if n > 0 {
+		m.notify()
+	}
+	return n
+}
+
+// Reaches reports whether this (the default) table leads to a, over a label switched
+// path for mpls, through a link that is up. The VRF RIBs ask it, holding their own lock.
+func (m *MainRIB) Reaches(a netip.Addr, mpls bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !mpls {
+		return m.alive(m.resolve(a.Unmap(), nil, false))
+	}
+	return slices.ContainsFunc(m.transport(a.Unmap(), 0), func(h PathNH) bool { return !m.deadIf[m.hopIfindex(h)] })
+}
+
+// BackupActive reports whether p forwards through its backup now.
+func (m *MainRIB) BackupActive(p netip.Prefix) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.table[p]
+	return e != nil && e.sel != nil && e.sel.Backup != nil && m.active(e.sel) != e.sel
+}

@@ -3,7 +3,9 @@
 Route-based IPsec tunnels to other vendors' routers, other companies and cloud VPNs:
 `interface TunnelN` with `tunnel mode ipsec ipv4|ipv6` and `tunnel protection ipsec
 profile NAME`. Such a tunnel is an interface like any other: static routes, BGP, OSPF,
-the firewall, NAT, QoS and VRFs work on it. The commands are those of Cisco IOS.
+the firewall, NAT, QoS and VRFs work on it. The same `tunnel protection` line encrypts
+[GRE tunnels and DMVPNs](#gre-and-dmvpn), and laptops and phones can
+[connect to the router](#remote-access). The commands are those of Cisco IOS.
 Nothing is on by default.
 
 > **This implementation has had no external security review.** IKEv2 (RFC 7296) is
@@ -16,6 +18,8 @@ Nothing is on by default.
 - [A tunnel in ten lines](#a-tunnel-in-ten-lines)
 - [What is and is not protected](#what-is-and-is-not-protected)
 - [Commands](#commands)
+- [GRE and DMVPN](#gre-and-dmvpn)
+- [Remote access](#remote-access)
 - [Certificates](#certificates)
 - [NAT, MTU and fragments](#nat-mtu-and-fragments)
 - [VRFs](#vrfs)
@@ -196,7 +200,7 @@ crypto ipsec profile PARTNER
 | `crypto ipsec transform-set NAME esp-gcm [128\|256]` | | AES-GCM with a 16-byte tag |
 | `crypto ipsec transform-set NAME esp-aes [128\|256] esp-sha256-hmac\|esp-sha384-hmac\|esp-sha512-hmac` | | AES-CBC with HMAC. Without a number the key has 128 bits, as on IOS |
 | ` esn` (in the transform set) | off | offer 64-bit sequence numbers |
-| ` mode tunnel` | always | accepted for IOS configurations; transport mode does not exist yet |
+| ` mode tunnel` \| ` mode transport [require]` | tunnel | only for [GRE tunnels](#gre-and-dmvpn); `tunnel mode ipsec` always uses tunnel mode. `transport` asks for transport mode and takes tunnel mode from a peer that declines; with `require` it does not |
 | `set transform-set NAME...` | AES-GCM-256, then AES-CBC-256 with SHA-256 | the preferred first |
 | `set ikev2-profile NAME` | | needed |
 | `set pfs groupN` (14, 15, 16, 19, 20, 21, 31: `group14`, `group15`, `group16`, `group19`, `group20`, `group21`, `group31`) | none | a key exchange for every rekeyed SA. Both ends must agree |
@@ -221,7 +225,7 @@ do not touch them.
 | `tunnel destination ADDRESS` | an address, no host name |
 | `tunnel vrf NAME` | the front-door VRF: the table of the outside |
 | `vrf forwarding NAME` | the inside VRF |
-| `tunnel protection ipsec profile NAME` | needed |
+| `tunnel protection ipsec profile NAME [shared]` | needed. `shared` is for [GRE tunnels](#gre-and-dmvpn) |
 | `tunnel mtu N`, `mtu N` | instead of the computed MTU |
 | `no tunnel path-mtu-discovery` | clear the outer DF bit instead of copying it (IPv4) |
 | `shutdown` | ends the SAs, at the peer as well |
@@ -237,6 +241,229 @@ with an `ipv6 address` as well, and both without any. The traffic selectors are 
 | `crypto ikev2 nat keepalive N` | 20 | seconds between the packets that keep a NAT's mapping alive |
 | `crypto ikev2 fragmentation mtu N` | 1280 | split larger IKE messages (RFC 7383) if the peer can too; `no crypto ikev2 fragmentation` turns it off |
 | `crypto ikev2 cookie-challenge N` | 6 | from this many half-open negotiations on, ask for a cookie first |
+
+## GRE and DMVPN
+
+`tunnel protection ipsec profile NAME` also encrypts tunnels of the modes `gre ip`
+(the default), `gre ipv6` and `gre multipoint`. The tunnel stays GRE, with keys,
+multicast and routing protocols; IPsec encrypts what it sends.
+
+```
+crypto ipsec transform-set T esp-gcm 256
+ mode transport
+crypto ipsec profile PARTNER
+ set transform-set T
+ set ikev2-profile PARTNER
+!
+interface Tunnel1
+ ip address 10.0.0.1 255.255.255.252
+ tunnel source 192.0.2.1
+ tunnel destination 198.51.100.1
+ tunnel protection ipsec profile PARTNER
+```
+
+On `tunnel mode gre multipoint` NHRP names the peers, and each gets its own IKE SA and
+ESP SAs, which come and go with the NHRP mapping: see
+[dmvpn.md](dmvpn.md#encryption).
+
+**What is protected.** The GRE packets between the two outer addresses, whole. From before
+the tunnel's device exists until after it is gone, a block policy in the kernel (the
+*shield*) refuses every GRE packet of the tunnel, out and in, that IPsec does not cover:
+without SAs the tunnel drops, and GRE that arrives in clear is not taken. The shield
+stays if the daemon dies. Everything under [what is not
+protected](#what-is-and-is-not-protected) applies here too, and:
+
+- Transport mode shows the same to an observer as tunnel mode: the outer addresses.
+- Over IPv6 the shield closes *all* GRE from the tunnel's destination to its source,
+  whatever its key, because the kernel cannot be relied on to see the key there. So a
+  second, unprotected `gre ipv6` tunnel between the same two addresses is refused.
+- Over IPv4 the shield covers the tunnel's own key. Another tunnel from the same source
+  with another key may be unprotected.
+
+A GRE tunnel whose `tunnel protection` line is not there yet, or was removed, is an ordinary
+tunnel in clear. When you type one in, begin with `shutdown`, or use a configuration session
+([config-management.md](config-management.md)).
+
+**Transport or tunnel mode.** Transport mode saves 20 bytes a packet (40 over IPv6) and is
+the usual choice, as on IOS. It is what works behind a NAT, with one exception below. Both
+ends should be set alike; if one wants tunnel mode, both use it, unless `require` refuses.
+
+| Behind a NAT | Transport mode | Tunnel mode |
+|---|---|---|
+| Point-to-point: one end | works; the other end's `tunnel destination` is the NAT's address | refused |
+| DMVPN: one spoke | works | works |
+| DMVPN: several spokes behind **one** address | only the last one works: their GRE packets look alike after decryption, and the router logs a warning | works: each is known by its own private address, which must differ between spokes |
+| DMVPN: direct path between two spokes, one behind a NAT | works | works |
+| DMVPN: direct path between two spokes, both behind NATs | no: their traffic stays on the way through the hub | no, the same |
+
+**`shared`.** Two tunnels between the same addresses with different `tunnel key`s (two
+DMVPNs over one uplink, say) can use one IKE SA: give both the same profile and the word
+`shared`. Without it they are refused.
+
+**Refused:** `keepalive` on a protected tunnel (the profile's `dpd` does that), a host name
+as destination, other tunnel modes, and a tunnel with the same source and key as a
+protected one that is unprotected or in another transport VRF.
+
+**The MTU** is computed like that of other IPsec tunnels, less 24 bytes for GRE (28 with
+a key, 52 to 56 over IPv6): 1414 for `esp-gcm` over IPv4. Set `tunnel mtu` alike on
+all routers of a DMVPN.
+
+A Linux peer needs no XFRM interface for this: strongSwan with `mode = transport` and
+`local_ts = dynamic[gre]`, `remote_ts = dynamic[gre]`, and an ordinary `ip tunnel add ...
+mode gre` device.
+
+## Remote access
+
+Laptops and phones connect with the IKEv2 client of their operating system, or with
+strongSwan, and get an address from a pool. This is what Cisco calls FlexVPN remote access:
+an `interface Virtual-TemplateN` takes connections from any address.
+
+```
+aaa new-model
+aaa authentication login VPN local
+username alice password SECRET
+!
+ip local pool CLIENTS 10.9.0.10 10.9.0.200
+ipv6 local pool CLIENTS6 2001:db8:9::/112 128
+!
+crypto ikev2 authorization policy CLIENTS
+ pool CLIENTS
+ ipv6 pool CLIENTS6
+ dns 10.1.0.53
+ route set remote ipv4 10.1.0.0 255.255.0.0
+ route set remote ipv6 2001:db8:1::/48
+!
+crypto ikev2 profile CLIENTS
+ match identity remote any
+ identity local fqdn vpn.example.com
+ authentication local rsa-sig
+ authentication remote eap query-identity
+ pki trustpoint VPN
+ aaa authentication eap VPN
+ aaa authorization group eap list default CLIENTS
+ virtual-template 1
+!
+crypto ipsec profile CLIENTS
+ set ikev2-profile CLIENTS
+!
+interface Virtual-Template1
+ ip unnumbered Loopback0
+ tunnel source 192.0.2.1
+ tunnel mode ipsec ipv4
+ tunnel protection ipsec profile CLIENTS
+```
+
+The certificate in trustpoint `VPN` must name the router as the clients do: a DNS
+alternative name `vpn.example.com`, equal to `identity local`. Clients that use another CA
+than the public ones need that CA's certificate installed.
+
+**Who may connect.** Three ways, one for each Virtual-Template:
+
+| `authentication remote` | The client shows | `aaa authorization group` |
+|---|---|---|
+| `eap [query-identity]` | user name and password (EAP-MSCHAPv2), or whatever a RADIUS server asks for (EAP-TLS, PEAP, ...). The router itself must use a certificate (`authentication local rsa-sig` or `ecdsa-sig`): the client has to know whom it gives its password | `eap` |
+| `rsa-sig`, `ecdsa-sig` | a certificate of the trustpoint's CA, for the identity it claims; `match identity remote` narrows it | `cert` |
+| `pre-share` | the key that the keyring holds for its identity | `psk` |
+
+- `aaa authentication eap LIST` names an `aaa authentication login` list. `local` checks
+  `username NAME password TEXT` with EAP-MSCHAPv2; `group radius` or a RADIUS group passes
+  EAP through to the server, which must return the session keys (MS-MPPE-Send-Key and
+  -Recv-Key; servers do so for every method that makes keys). As at a login, the next
+  method is used only when no server answers, not when one refuses. TACACS+ has no EAP.
+- `query-identity` asks the client for its user name. Most clients (Windows, Apple,
+  Android) need it: without it the IKE identity is the user name, often a private address.
+- `match identity remote` is a filter, not a proof, for EAP clients: the IKE identity is
+  only what the client says. The user name is what counts.
+- `username NAME password` is the list that the [PPPoE server](configuration.md#pppoe-server-users-pools-and-limits)
+  uses too: a subscriber there can connect here. Use RADIUS to keep them apart.
+
+**What a client gets** is in `crypto ikev2 authorization policy NAME`:
+
+| Command | Meaning |
+|---|---|
+| `pool NAME`, `ipv6 pool NAME` | an `ip local pool`, and an `ipv6 local pool NAME PREFIX/LEN 128` (/64 to /120). At least one. Use addresses of their own, not part of a LAN: the pool is routed to the Virtual-Template |
+| `dns A [B]`, `ipv6 dns A [B]` | DNS servers |
+| `def-domain NAME` | default domain (Cisco's attribute; few other clients know it) |
+| `split-dns NAME` | ask those servers only for names below it (RFC 8598); repeat |
+| `route set remote ipv4 NET MASK`, `route set remote ipv6 PREFIX` | networks that clients may reach; repeat. Without one: everything, the Internet included, which then needs [NAT](nat.md) with the Virtual-Template as `ip nat inside` |
+
+`route set` is enforced by the router's IPsec policies, not only told to the client. Most
+clients ignore the list and send either everything or a route of their own (Windows: turn
+off "use default gateway on remote network" and add the route); what is outside of it is
+dropped. Further restrictions belong in an `ip access-group` or a zone on the interface.
+
+A client keeps its address when it comes back, as long as nobody else needed it. When all
+are in use a client is refused (`INTERNAL_ADDRESS_FAILURE`). An address that the client asks
+for is not honoured.
+
+**Every template needs its own** tunnel source address (two that take peers from any
+address, a protected `gre multipoint` tunnel included, could not be told apart), its own
+pool and its own IKEv2 profile. A client whose public address is the `tunnel destination` of
+a point-to-point tunnel at the same source is taken for that tunnel's peer: put clients on
+another address if a site and its users share a NAT.
+
+**Protection between clients.** Each client has policies for its own address only: it
+cannot send with the address of another one, nor read what goes there. Traffic from client
+to client goes through the router, if `route set` allows it, and through its firewall.
+Packets for a pool address that nobody has are dropped on the interface; they do not follow
+the default route. While the interface is shut or being made, guard routes do the same.
+
+**Guessing passwords.** A refusal takes two seconds, an address may have 16 unfinished
+negotiations, a client two minutes for its login. With `aaa local authentication attempts
+max-fail N` a local user is locked out after N wrong passwords, until `clear aaa local user
+lockout username vpn/NAME`; the count is apart from that of logins to the router. Anyone who knows a
+user name can lock it that way, so long passwords or certificates are the better answer.
+A RADIUS server has limits of its own. The log has every refusal with address and user name.
+
+**EAP-MSCHAPv2 is old.** It uses MD4 and DES. Within IKEv2 it runs inside the encrypted
+session, after the client has checked the router's certificate, and that alone protects it:
+a client that is told to ignore the certificate gives an impostor an answer from which the
+password can be computed. Certificates for clients, or EAP-TLS over RADIUS, do not have
+this weakness. To check the answer the router must know the password itself, which is
+therefore in the saved configuration in clear.
+
+`show crypto session` lists every client with user and address. `clear crypto session
+username NAME` disconnects a user; removing the `username` line or changing the password
+does not, it only stops the next login. A change of the DNS lines applies to the next
+connection; a change of pool, networks or profile disconnects the clients. RADIUS
+`Session-Timeout` ends a session after that time.
+
+Clients on strongSwan (`swanctl.conf`):
+
+```
+connections {
+  office {
+    remote_addrs = vpn.example.com
+    vips = 0.0.0.0, ::
+    local {
+      auth = eap-mschapv2
+      eap_id = alice
+    }
+    remote {
+      auth = pubkey
+      id = vpn.example.com
+    }
+    children { office { remote_ts = 10.1.0.0/16, 2001:db8:1::/48 } }
+  }
+}
+secrets {
+  eap-alice {
+    id = alice
+    secret = "SECRET"
+  }
+}
+```
+
+For EAP-TLS through a RADIUS server: `auth = eap-tls`, `certs = own.pem`, and `aaa_id =
+radius.example.com`, the name in the **RADIUS server's** certificate. Without `aaa_id`
+strongSwan expects the VPN router's name there and ends the TLS handshake (FreeRADIUS logs
+`fatal access_denied`).
+
+Windows offers only weak algorithms unless told otherwise, and they are refused here:
+`Set-VpnConnectionIPsecConfiguration -EncryptionMethod GCMAES256 -IntegrityCheckMethod
+SHA256 -DHGroup ECP256 -CipherTransformConstants GCMAES256 -AuthenticationTransformConstants
+GCMAES256 -PfsGroup None` on the client. Only strongSwan is tested as a client; Windows,
+Apple and Android are not.
 
 ## Certificates
 
@@ -258,9 +485,10 @@ crypto ikev2 profile PARTNER
 ```
 
 Signatures are those of RFC 7427 with SHA-256, SHA-384 or SHA-512 (RSA PKCS#1 v1.5 is
-sent, PSS accepted too), or the ECDSA methods of RFC 4754. **Revocation is not checked**
-(no CRL, no OCSP): to lock out a certificate before it expires, change the `match
-identity remote` lines or the CA. A renewed certificate is used from the next negotiation.
+sent, PSS accepted too), or the ECDSA methods of RFC 4754. **Revocation is not checked
+unless the trustpoint says so**: `revocation-check crl ocsp` ([pki.md](pki.md#revocation)). Then
+a peer waits until the CA's answer is there, and a session whose certificate is revoked ends. A
+certificate that merely expires does not end a session. A renewed certificate is used from the next negotiation.
 
 ## NAT, MTU and fragments
 
@@ -304,7 +532,9 @@ tunnel. Two remedies:
 **Stopping the router.** When the daemon stops for a restart or upgrade, or a tunnel's
 device has to be made again, the tunnel interfaces (and the VRFs they are in) stay, without
 SAs, and `unreachable` routes ("guards", `ip route show proto 171`) stand behind every
-route through a tunnel until three minutes after the start. If the daemon dies, its routes
+route through a tunnel until three minutes after the start. A guard goes earlier when a
+wider route already leads into a protected tunnel: the wider route then gets the guard, so
+the traffic is not blocked meanwhile and still cannot leave in clear. If the daemon dies, its routes
 and interfaces stay in the kernel, and the SAs expire by themselves at the end of their
 lifetime. A full stop (`rc-service bgprouter stop`) removes everything, guards included:
 the machine is no longer a router then, but if something else gives it a default route
@@ -335,10 +565,14 @@ or contents.
 | `UP-IDLE` | authenticated, but no ESP SA: the transform sets or PFS groups differ |
 | `DOWN-NEGOTIATING` | trying |
 | `DOWN` | waiting: for the next attempt, for the peer (`responder-only`) or for a source address |
+| `LISTENING` | a multipoint tunnel itself: it waits for peers, which are listed on their own |
 | `ADMIN-DOWN` | `shutdown` |
 
 | Last error | Look at |
 |---|---|
+| "unknown, or wrong password" | remote access: the user name in the log, `username NAME password` or the RADIUS server |
+| "does not authenticate with EAP" | the client is set to certificates or a pre-shared key, the profile to `eap` |
+| "no free IPv4 address in the pool" | `ip local pool`: more addresses, or `clear crypto session username` |
 | no answer | UDP 500 and 4500 on the path and at the peer; the peer's address |
 | `NO_PROPOSAL_CHOSEN` in IKE_SA_INIT | the IKE proposals: encryption, hash and group must have one combination in common |
 | `NO_PROPOSAL_CHOSEN` for the IPsec SA | the transform sets; PFS (a peer may accept the first SA and refuse the rekeying) |
@@ -348,15 +582,16 @@ or contents.
 | `TS_UNACCEPTABLE` | the peer is policy-based: it wants single networks as traffic selectors, which is [missing](#what-is-missing) |
 
 The firewall lets UDP 500, UDP 4500 and ESP in from the tunnel destinations by itself when
-`input-policy drop` is set. Traffic inside the tunnel is subject to the firewall like that
+`input-policy drop` is set, and from anywhere to the source of a Virtual-Template. Traffic inside the tunnel is subject to the firewall like that
 of any interface: with `ip access-group` or zones on the tunnel.
 
 On `dataplane vpp` the tunnels run in the kernel: the port that holds the tunnel source is
 put in kernel mode, and `show dataplane` says "IPsec runs in the kernel".
 
-The kernel needs `CONFIG_XFRM_INTERFACE`, `INET_ESP` and `INET6_ESP`, which the VM image
+For `tunnel mode ipsec` the kernel needs `CONFIG_XFRM_INTERFACE`, `INET_ESP` and `INET6_ESP`, which the VM image
 and most distributions have. The WSL2 kernel (Docker Desktop) does not: there the tunnel
-unit fails with "the kernel needs CONFIG_XFRM_INTERFACE".
+unit fails with "the kernel needs CONFIG_XFRM_INTERFACE". Protected GRE tunnels do not
+need XFRM interfaces and work on WSL2.
 
 ## Peers of other vendors
 
@@ -394,6 +629,21 @@ itself. Other vendors are untested.
   which its SAs and policies carry. That is how the daemon recognises its own after a
   crash; SAs and policies of others are never touched. Kernel devices carry the alias
   `bgprouter:ipsec`.
+- **Protected GRE** ([xfrm_gre.go](../xfrm_gre.go), [ike_gre.go](../ike_gre.go)) has no
+  interface ID. Per peer, an outbound and an inbound policy select GRE by address and key
+  and name the peer's SAs by reqid; per tunnel, the shield is a block policy of the lowest
+  precedence. Reqids and priorities start with 0x42, by which the daemon finds its own.
+  The kernel takes policies with equal selectors for one, whatever their priorities, so
+  the shield also sets the selector's user field, which nothing matches against.
+- **IPv6 GRE keys are not used inbound.** When an extension header precedes GRE (Linux adds
+  one, the encapsulation limit), Linux 6.6 reads the key of the policy lookup from the
+  wrong place. A shield for one key let clear GRE with such a header in; the kernel test
+  `TestIPsecGREKernel` holds that shut.
+- **Remote access** ([ike_access.go](../ike_access.go)): the template holds no SA; each client
+  is a connection made from it, with a reqid of its own and policies for its address and
+  the permitted networks, on the template's one XFRM interface. So the kernel tells clients
+  behind one NAT apart. EAP ([eap.go](../eap.go)) runs beside the engine, which never waits
+  for a RADIUS server.
 - **Rekeying loses nothing.** The new inbound SA is installed before the peer can use it.
   The end that answers a rekey goes on sending on the old SA until it has evidence that
   the other end has the new one (a delete of the old, or traffic). If both ends rekey at
@@ -415,8 +665,11 @@ itself. Other vendors are untested.
 
 ## What is missing
 
-- Transport mode: protection of GRE and DMVPN tunnels ([dmvpn.md](dmvpn.md)).
+- Protection of the other tunnel modes (`ipip`, `ipv6ip`, `ethernet gre`, VXLAN), and of
+  GRE over IPv6 as a multipoint tunnel.
 - Policy-based tunnels (single networks as traffic selectors).
-- EAP, address assignment and other parts of remote access; MOBIKE.
-- A host name as `tunnel destination`; several peers for one tunnel.
-- CRL and OCSP. IPsec in VPP. Hardware offload.
+- For remote access: MOBIKE (a client that changes networks connects anew), the router as a
+  client, accounting (RADIUS), a fixed address per user (Framed-IP-Address), attributes per
+  user from RADIUS, `route set access-list`.
+- A host name as `tunnel destination`; several peers for one point-to-point tunnel.
+- IPsec in VPP. Hardware offload.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"reflect"
@@ -147,6 +148,59 @@ func TestFQDNSetsFollowTheCache(t *testing.T) {
 	p, _ := lookupACL(c.Firewall, "OUT", false)
 	if ruleCovers(&p.Rules[0], &aclRule{Src: p.Rules[0].Src, Dst: netip.MustParsePrefix("192.0.2.10/32"), Proto: 6, DPort: []portRange{{443, 443}}, ICMPType: -1, ICMPCode: -1, DSCP: -1, RTType: -1}, false) {
 		t.Error("a group with DNS names covers a host")
+	}
+}
+
+// At startup the resolver runs before the forwarder. The system's servers know nothing of
+// a local name: it must wait for the forwarder instead of believing them.
+func TestFQDNWaitsForTheForwarder(t *testing.T) {
+	t.Cleanup(fqdnCache.reset)
+	oldList := nftListSets
+	t.Cleanup(func() { nftListSets = oldList })
+	nftListSets = func() ([]string, error) { return nil, nil }
+	c := aclConfig(t, "router-id 192.0.2.1\nip dns server\nip host web.lab 10.1.0.2\nobject-group network WEB\n fqdn v4 web.lab\n")
+	f := &fqdnResolver{wake: make(chan struct{}, 1)}
+	r := &Router{}
+	f.exchange = r.fqdnExchange(f)
+	f.configure(c)
+	if _, err := f.exchange(context.Background(), nil); !errors.Is(err, errFQDNNoForwarder) {
+		t.Fatalf("without the forwarder: %v", err)
+	}
+	fqdnRes.Lock()
+	fqdnRes.r = f
+	fqdnRes.Unlock()
+	defer func() { fqdnRes.Lock(); fqdnRes.r = nil; fqdnRes.Unlock() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { f.run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	until := func(want string) {
+		t.Helper()
+		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if fmt.Sprint(fqdnCache.addrs("web.lab", false)) == want {
+				return
+			}
+		}
+		t.Fatalf("web.lab is %v, want %s", fqdnCache.addrs("web.lab", false), want)
+	}
+	p, err := compileDNS(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := newDNSServerPlan(p)
+	r.setService(func() { r.dns = d })
+	fqdnRecheck() // startDNS
+	until("[10.1.0.2]")
+	c = aclConfig(t, "router-id 192.0.2.1\nip dns server\nip host web.lab 10.1.0.3\nobject-group network WEB\n fqdn v4 web.lab\n")
+	if err := r.updateDNS(nil, c); err != nil {
+		t.Fatal(err)
+	}
+	until("[10.1.0.3]")
+
+	now := time.Now() // "no such name" is asked again soon, whatever the zone's TTL
+	fqdnCache.set("web.lab", nil, 86400, now)
+	if _, next := fqdnCache.due([]string{"web.lab"}, now); next.Sub(now) > fqdnMaxNegative {
+		t.Errorf("next lookup after a negative answer in %s", next.Sub(now))
 	}
 }
 

@@ -19,7 +19,7 @@ func (b *BGP) originateRedist(r Route) {
 		b.setLocal(n, a, nil)
 		return
 	}
-	pr := &polRoute{n: n, a: a, weight: weightLocal, proto: r.Proto, tag: r.Tag}
+	pr := &polRoute{n: n, a: a, weight: weightLocal, proto: r.Proto, tag: r.Tag, igp: r.Metric}
 	if !b.pol.Apply(rm, pr) {
 		b.removePath(n, nil)
 		return
@@ -72,11 +72,7 @@ func (b *BGP) distanceChanged(old, cfg *BGPConfig) {
 	if reflect.DeepEqual(old.Distance, cfg.Distance) {
 		return
 	}
-	for n, d := range b.dests {
-		if (n.Fam == famIPv4 || n.Fam == famIPv6) && d.best != nil {
-			b.syncMainRIB(n.Prefix, d.best, d.multi)
-		}
-	}
+	b.syncRIBRoutes() // bgp_ribpolicy.go
 }
 
 // bgpDistanceGrammar is "distance bgp E I L" in router bgp and its address families.

@@ -98,8 +98,8 @@ of the URL replaces the certificate.
 | ` enrollment protocol acme eab KEY-ID KEY` | External account binding, which some CAs hand out with an account. The key is a secret and hidden like the others | none |
 | ` enrollment protocol acme ca-trustpoint NAME` | CA certificates that verify the ACME server itself, for a private CA | the system's |
 | ` auto-enroll [PERCENT]` | Enroll and renew by itself, after PERCENT (10-95) of the certificate's lifetime | off; 66 without a number |
-| ` vrf NAME` | VRF of the connections to the CA, of its DNS updates, and of the port 80 listener | global table |
-| ` source interface IF` | Whose address the connections to the CA use | by route |
+| ` vrf NAME` | VRF of the connections to the CA, of its DNS updates, and of the port 80 listener; also of [CRL and OCSP](#revocation) requests | global table |
+| ` source interface IF` | Whose address the connections to the CA (and for CRLs and OCSP) use | by route |
 
 The names are the `subject-alt-name` lines, or without any the `CN` of `subject-name`. The
 rest of the subject is not sent: public CAs ignore it. An IP address can be certified with
@@ -332,6 +332,51 @@ that expires within 30 days at warning level (`certificate expires soon`).
 `show crypto pki certificates` shows each certificate's status (`valid`, `expiring`,
 `expired`, `not yet valid`) and the days left.
 
+## Revocation
+
+`revocation-check` in a trustpoint says whether the certificates of others are checked for
+having been revoked: those of [IPsec](ipsec.md#certificates) peers, and that of a TLS
+syslog server. **It is off by default.**
+
+```
+crypto pki trustpoint CORP
+ revocation-check crl ocsp none
+```
+
+| Command | Meaning |
+|---|---|
+| `revocation-check crl\|ocsp\|none...` | the methods, in the order they are tried. The first that gives an answer counts. `none` accepts, and can only be the last |
+| `crl query URL` | the CA's revocation list, instead of the addresses in the certificates |
+| `ocsp url URL` | the CA's OCSP responder, likewise |
+| `vrf NAME` | the VRF in which both are reached; `source interface IF` sets the address used. The same settings as for [ACME](#acme-lets-encrypt) |
+
+- **Without `none`, a certificate that cannot be checked is refused**: when the server is
+  down, no new IPsec session comes up. With `none` it is accepted then, so somebody who can
+  block the way to the server can use a revoked certificate. A certificate *known* to be
+  revoked is refused in both cases.
+- If the server can only be reached through the tunnel that needs the check, use `none` or
+  another way (`vrf`).
+- Every certificate below a CA certificate of the trustpoint is checked, with the list or
+  responder of its own issuer. The certificates in the trustpoint itself are not: delete
+  them there.
+- Lists and answers must be signed by the issuer (OCSP: or by a responder that the issuer
+  has certified for this), with SHA-2, and be within their dates, so the router's clock must be
+  right. Refused as well: delta and indirect CRLs, lists with unknown critical extensions, and a
+  list for other certificates than the one in question (partitioned CRLs).
+- They are fetched over HTTP or HTTPS, not LDAP: within 10 seconds per server, lists up to 32
+  MB. Plain HTTP is usual and safe, as they are signed; an observer sees whose certificate is
+  asked about with OCSP.
+- A list or answer is used until its next update, but asked for again after an hour if it is
+  in use. After a failure the server is left alone for a minute.
+- IPsec sessions that are up are checked every five minutes and closed when the certificate
+  turns out to be revoked. So it takes up to 65 minutes from the CA's publication
+  until the peer is locked out; `clear crypto pki crls` makes it 5. An unreachable server
+  does not end a session.
+- An OCSP answer without the request's nonce is accepted, as many responders have
+  prepared answers: somebody on the path can repeat an old answer until its next update.
+
+`show crypto pki crls` shows what is in the cache, until when, and the last error.
+
 ## Keys
 
 ```text
@@ -358,6 +403,7 @@ operations: the HTTP API answers them only on the local socket.
 | ` subject-alt-name NAME\|ADDRESS` | trustpoint | one alternative name per line |
 | ` validity DAYS` | trustpoint | lifetime of certificates the router signs (1-36500, default 365) |
 | ` rsakeypair LABEL [MODULUS]`, ` eckeypair LABEL [SIZE]` | trustpoint | the key pair; the label defaults to the trustpoint name |
+| ` revocation-check METHOD...`, ` crl query URL`, ` ocsp url URL` | trustpoint | [revocation](#revocation) of the certificates of others |
 | `crypto pki certificate chain NAME` | config | the trustpoint's certificates, written by enroll and import; `no crypto pki trustpoint NAME` removes them too |
 | ` certificate [ca\|self-signed] SERIAL` then hex lines and `quit` | chain | one certificate |
 | `ip http secure-trustpoint NAME` | config | the web UI's certificate (with `ip http secure-server`) |
@@ -369,10 +415,11 @@ operations: the HTTP API answers them only on the local socket.
 | `show crypto pki certificates [NAME]` | exec | certificates, expiry, fingerprints |
 | `show crypto pki acme [NAME]` | exec | ACME: certificate, next attempt and why, last error |
 | `show crypto pki trustpoints` | exec | enrollment, key pair state, users |
+| `show crypto pki crls`, `clear crypto pki crls` | exec | the cache of revocation lists and OCSP answers |
 
 JSON: `"pki": {"trustpoints": [{"name", "enrollment", "issuer", "subject_name",
 "subject_alt_names", "validity_days", "key_pair", "key_type", "key_size", "certificate",
-"ca_certificates", "acme":
+"ca_certificates", "revocation_check", "crl_url", "ocsp_url", "acme":
 {"url", "authentication", "ddns_method", "dns_delay", "contact", "terms_agreed", "eab_key_id",
 "eab_key", "ca_trustpoint"}, "auto_enroll", "vrf", "source_interface"}]}` (`"enrollment": "acme"`) (certificates in base64 DER), `"web": {"trustpoint": NAME}`,
 `"system": {"logging": {"hosts": [{"transport": "tls", "trustpoint": NAME}]}}`.
@@ -387,7 +434,7 @@ checked on the kernel dataplane only (`lab/acme/verify.sh`); they use no port of
 
 ## Limits
 
-- No revocation checking (CRL, OCSP) and no SCEP or EST enrollment.
+- No SCEP or EST enrollment. The local CA publishes no revocation list of its own.
 - ACME: the key pair stays the same at a renewal; `tls-alpn-01`, renewal information (RFC
   9773), revocation and closing an account are not there. A `_acme-challenge` name that is a
   CNAME into another zone is not followed: the update goes to the method's zone under the

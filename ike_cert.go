@@ -7,7 +7,8 @@ package main
 //
 // A peer's certificate must chain to the CA certificates of the trustpoint, be valid
 // now, carry the identity the peer claims, and that identity must match the profile.
-// Revocation is not checked.
+// The trustpoint says whether revocation is checked (pki_revoke.go): when the peer has
+// proven everything else, and again while the SA is up.
 
 import (
 	"bytes"
@@ -34,7 +35,9 @@ type ikeCertStore interface {
 	// request is the body of a CERTREQ payload, nil if there is nothing to ask for
 	request(trustpoint string) []byte
 	sign(trustpoint, kind string, signed []byte, hashes []uint16) (certs [][]byte, method uint8, sig []byte, err error)
-	verify(trustpoint, kind string, id ikeID, ps []ikePayload, method uint8, signed, sig []byte, now time.Time) error
+	// verify may answer errRevokePending: ask again. recheck says later on whether the
+	// certificate has been revoked meanwhile
+	verify(trustpoint, kind string, id ikeID, ps []ikePayload, method uint8, signed, sig []byte, now time.Time) (recheck func() error, err error)
 	// subject is the identity used when none is configured
 	subject(trustpoint string) (ikeID, error)
 }
@@ -239,8 +242,9 @@ func certHasID(c *x509.Certificate, id ikeID) bool {
 	return false
 }
 
-// verifyIKECert checks a peer's certificate chain against the trusted ones.
-func verifyIKECert(roots *x509.CertPool, id ikeID, ps []ikePayload, now time.Time) (*x509.Certificate, error) {
+// verifyIKECert checks a peer's certificate chain against the trusted ones; it returns the
+// ways to them, each beginning with the peer's certificate.
+func verifyIKECert(roots *x509.CertPool, id ikeID, ps []ikePayload, now time.Time) ([][]*x509.Certificate, error) {
 	var certs []*x509.Certificate
 	for _, p := range ps {
 		if p.Type != ikePCert || len(p.Body) < 2 || p.Body[0] != 4 {
@@ -261,7 +265,8 @@ func verifyIKECert(roots *x509.CertPool, id ikeID, ps []ikePayload, now time.Tim
 	for _, c := range certs[1:] {
 		inter.AddCert(c)
 	}
-	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: inter, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err != nil {
+	chains, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: inter, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+	if err != nil {
 		return nil, fmt.Errorf("the peer's certificate is not accepted: %v", err)
 	}
 	if leaf.KeyUsage != 0 && leaf.KeyUsage&(x509.KeyUsageDigitalSignature|x509.KeyUsageContentCommitment) == 0 {
@@ -270,7 +275,7 @@ func verifyIKECert(roots *x509.CertPool, id ikeID, ps []ikePayload, now time.Tim
 	if !certHasID(leaf, id) {
 		return nil, fmt.Errorf("the peer's certificate was not issued to %s", id)
 	}
-	return leaf, nil
+	return chains, nil
 }
 
 // ---------------------------------------------------------------- trustpoints
@@ -322,19 +327,25 @@ func (pkiCertStore) sign(name, kind string, signed []byte, hashes []uint16) ([][
 	return certs, method, sig, nil
 }
 
-func (pkiCertStore) verify(name, kind string, id ikeID, ps []ikePayload, method uint8, signed, sig []byte, now time.Time) error {
+func (pkiCertStore) verify(name, kind string, id ikeID, ps []ikePayload, method uint8, signed, sig []byte, now time.Time) (func() error, error) {
 	roots, err := pkiRoots(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	leaf, err := verifyIKECert(roots, id, ps, now)
+	chains, err := verifyIKECert(roots, id, ps, now)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	leaf := chains[0][0]
 	if ikeKeyKind(leaf.PublicKey) != kind {
-		return fmt.Errorf("the peer's certificate is not for authentication remote %s", kind)
+		return nil, fmt.Errorf("the peer's certificate is not for authentication remote %s", kind)
 	}
-	return ikeVerify(leaf.PublicKey, method, signed, sig)
+	if err := ikeVerify(leaf.PublicKey, method, signed, sig); err != nil {
+		return nil, err
+	}
+	// only now: nothing is fetched for somebody who shows another's certificate
+	check := func() error { return pkiRevoked(name, chains) }
+	return check, check()
 }
 
 func (pkiCertStore) subject(name string) (ikeID, error) {

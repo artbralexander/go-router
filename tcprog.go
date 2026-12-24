@@ -9,12 +9,16 @@ import "time"
 //
 // The order on a port, by priority:
 //
-//	ingress  0x0500 mirror                         egress  7      EVPN multihoming
+//	ingress  5      port access control            egress  5      port access control
+//	         0x0500 mirror                                 7      EVPN multihoming
 //	         0x0580 mirror destination (drops)             0x4e50 NPTv6
 //	         0x0600 storm control                          0x8000 private VLANs
 //	         0x0700 CDP and UDLD frames                    0xf000 mirror
 //	         0x0800 private VLANs                          0xf100 mirror destination
 //	         0x0b67 LAN guard, then the others
+//
+// Port access control (dot1x_bpf.go) comes first, so what a closed port refuses is not
+// mirrored, not counted as a storm and not marked; mirroring sees what really leaves.
 //
 // Every program answers tcActUnspec for a frame it lets pass: anything else would end
 // the classification, and the programs behind it would not see the frame.

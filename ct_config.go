@@ -100,6 +100,7 @@ func natTranslationGrammar() *cliNode {
 				return nil
 			})))
 	}
+	ch[len(ch)-1].with(cgnMaxEntriesGrammar()...) // max-entries of hosts and VRFs (ios_cgnat.go)
 	return kw("translation", "NAT translation and connection tracking timeouts and limits", ch...)
 }
 

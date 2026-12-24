@@ -302,9 +302,14 @@ type RouteMapSet struct {
 	ExtCommunityRT      []string `json:"extcommunity_rt,omitempty"`
 	ExtCommunitySoO     []string `json:"extcommunity_soo,omitempty"`
 	ExtBandwidth        uint32   `json:"extcommunity_bandwidth,omitempty"` // Mbit/s
-	ExtCommunityNone    bool     `json:"extcommunity_none,omitempty"`
-	NextHop             string   `json:"next_hop,omitempty"` // A.B.C.D | peer-address | unchanged
-	NextHop6            string   `json:"next_hop_v6,omitempty"`
+	// instead of a number: "cumulative" or "num-multipaths" (bgp_linkbw.go)
+	ExtBandwidthOf         string `json:"extcommunity_bandwidth_of,omitempty"`
+	ExtBandwidthTransitive bool   `json:"extcommunity_bandwidth_transitive,omitempty"`
+	// AIGP is "set aigp-metric": a number or igp-metric (bgp_aigp.go)
+	AIGP             string `json:"aigp_metric,omitempty"`
+	ExtCommunityNone bool   `json:"extcommunity_none,omitempty"`
+	NextHop          string `json:"next_hop,omitempty"` // A.B.C.D | peer-address | unchanged
+	NextHop6         string `json:"next_hop_v6,omitempty"`
 	// MPLSLabel is "set mpls-label": the route is advertised to labeled unicast
 	// neighbors (bgp_labels.go)
 	MPLSLabel bool `json:"mpls_label,omitempty"`
@@ -805,6 +810,11 @@ type polRoute struct {
 	tag        uint32 // route tag (match tag, set tag)
 	metricType string // set metric-type
 	valid      pathValidation
+	// for the outbound "set extcommunity bandwidth cumulative|num-multipaths" and "set
+	// aigp-metric igp-metric"
+	bwSum   float64
+	bwPaths int
+	igp     uint32
 }
 
 func (p *routePolicy) matches(e *rmEntry, r *polRoute) bool {
@@ -1024,15 +1034,8 @@ func (p *routePolicy) applySets(e *rmEntry, r *polRoute) {
 	}
 	replaceSub(ecSubRT, e.rt)
 	replaceSub(ecSubSoO, e.soo)
-	if s.ExtBandwidth > 0 {
-		var keep []uint64
-		for _, c := range a.ExtCommunities {
-			if !(extType(c)&0x3f == 0 && extSubtype(c) == 0x04) {
-				keep = append(keep, c)
-			}
-		}
-		a.ExtCommunities = append(keep, linkBandwidth(p.localAS, s.ExtBandwidth))
-	}
+	s.setBandwidth(a, r, p.localAS) // bgp_linkbw.go
+	s.setAIGP(a, r)                 // bgp_aigp.go
 	if s.MPLSLabel {
 		a.mplsLabel = true // bgp_labels.go
 	}
@@ -1165,7 +1168,8 @@ func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
 		return nil
 	}
 	if cfg.RouteMapOut != "" {
-		r := &polRoute{n: n, a: a, peer: s.peer.addr, ebgpOut: !s.peer.ibgp, valid: best.valid()}
+		r := &polRoute{n: n, a: a, peer: s.peer.addr, ebgpOut: !s.peer.ibgp, valid: best.valid(), igp: best.igp}
+		r.bwSum, r.bwPaths, _ = b.multiBW(best) // bgp_linkbw.go
 		if !b.pol.Apply(cfg.RouteMapOut, r) {
 			return nil
 		}

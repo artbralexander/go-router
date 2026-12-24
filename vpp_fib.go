@@ -155,7 +155,10 @@ type vppDP struct {
 
 	writes, writeErrs uint64
 	lastErr           string
-	rec               struct {
+	// written tells BGP, per table, what the writer has dealt with (bgp_fibpending.go)
+	written map[uint32]func([]netip.Prefix)
+	wrote   []vppKey
+	rec     struct {
 		at                     time.Time
 		took                   time.Duration
 		added, removed, unchgd int
@@ -465,7 +468,9 @@ func (d *vppDP) writer(kick, stop chan struct{}) {
 			return
 		case <-kick:
 		}
-		for d.flush() {
+		for more := true; more; {
+			more = d.flush()
+			d.tellWritten()
 		}
 	}
 }
@@ -496,6 +501,9 @@ func (d *vppDP) flush() bool {
 		}
 		delete(d.dirty, k)
 		n++
+		if d.written[k.Table] != nil {
+			d.wrote = append(d.wrote, k)
+		}
 		ops, after = d.routeOps(k, ops, after)
 	}
 	more := len(d.dirty) > 0 || d.ifDirty || tunMore
@@ -514,6 +522,44 @@ func (d *vppDP) flush() bool {
 	}
 	d.cond.Broadcast()
 	return more
+}
+
+func (d *vppDP) tellWritten() {
+	d.mu.Lock()
+	by := map[uint32][]netip.Prefix{}
+	for _, k := range d.wrote {
+		by[k.Table] = append(by[k.Table], k.Prefix)
+	}
+	d.wrote = nil
+	fs := maps.Clone(d.written)
+	d.mu.Unlock()
+	for t, ps := range by {
+		if f := fs[t]; f != nil {
+			f(ps)
+		}
+	}
+}
+
+// state is what became of the route for p.
+func (d *vppDP) state(table uint32, p netip.Prefix) fibState {
+	if !d.enabled.Load() {
+		return fibOK
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	k := vppKey{table, p.Masked()}
+	w := d.routes[k]
+	switch {
+	case w == nil:
+		return fibOK // not VPP's business
+	case d.dirty[k]:
+		return fibPending
+	case d.failed[k] != "":
+		return fibFailed
+	case !d.current(k, w):
+		return fibPending // with the writer
+	}
+	return fibOK
 }
 
 func (d *vppDP) fail(k vppKey, what string, err error) {
@@ -1099,6 +1145,9 @@ func (d *vppDP) reconcile() error {
 		if b, why := d.build(k, w); why == "" && vppSameRoute(b, r) {
 			d.have[k] = d.stamp(w)
 			delete(d.dirty, k)
+			if d.written[k.Table] != nil {
+				d.wrote = append(d.wrote, k)
+			}
 			same++
 			continue
 		}
@@ -1166,7 +1215,11 @@ func vppSameRoute(a, b *vppRoute) bool {
 			if nh.IsValid() && nh.IsUnspecified() {
 				nh = netip.Addr{}
 			}
-			s = append(s, fmt.Sprint(p.SwIfIndex, nh, p.Labels))
+			w := uint8(1)
+			if len(r.Paths) > 1 {
+				w = max(p.Weight, 1)
+			}
+			s = append(s, fmt.Sprint(p.SwIfIndex, nh, p.Labels, w))
 		}
 		slices.Sort(s)
 		return s
@@ -1226,6 +1279,21 @@ func (f *vppTeeFIB) Delete(r *Route) error {
 }
 
 // connected passes an interface subnet to VPP (the kernel has it already).
+func (f *vppTeeFIB) fibState(r *Route) fibState { return f.dp.state(f.table, r.Prefix) }
+
+func (f *vppTeeFIB) onWritten(fn func([]netip.Prefix)) {
+	f.dp.mu.Lock()
+	defer f.dp.mu.Unlock()
+	if fn == nil {
+		delete(f.dp.written, f.table)
+		return
+	}
+	if f.dp.written == nil {
+		f.dp.written = map[uint32]func([]netip.Prefix){}
+	}
+	f.dp.written[f.table] = fn
+}
+
 func (f *vppTeeFIB) connected(r *Route, on bool) {
 	f.dp.connected(f.table, r, on)
 }
@@ -1245,6 +1313,7 @@ func (f *vppTeeFIB) refreshMapped() {
 }
 
 func (f *vppTeeFIB) Close() error {
+	f.onWritten(nil)
 	if c, ok := f.inner.(interface{ Close() error }); ok {
 		return c.Close()
 	}

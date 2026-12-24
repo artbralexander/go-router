@@ -12,7 +12,13 @@ package main
 // in /etc/resolv.conf. A name is resolved again when the shortest TTL of its
 // answer runs out (at least every fqdnMinRefresh, at most every
 // fqdnMaxRefresh). The answer replaces the name's addresses; a failed lookup
-// keeps the previous ones and is retried after fqdnRetry.
+// keeps the previous ones and is retried after fqdnRetry. An answer without
+// addresses holds for fqdnMaxNegative at most.
+//
+// Where the configuration has a forwarder, only the forwarder is asked: at startup
+// the resolver runs before it, and the system's servers would answer that a local
+// name does not exist. Names are looked up again as soon as the forwarder starts or
+// changes (fqdnRecheck).
 //
 // The addresses become members of every nftables set the group is declared as
 // (og4_NAME and og6_NAME, in the firewall's table and in any other bgprouter
@@ -28,6 +34,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -38,15 +45,20 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
-	fqdnMaxRefresh = time.Hour
-	fqdnRetry      = 30 * time.Second
+	fqdnMaxRefresh  = time.Hour
+	fqdnMaxNegative = 5 * time.Minute
+	fqdnRetry       = 30 * time.Second
 )
 
 var fqdnMinRefresh = 5 * time.Second // variable for tests
+
+// errFQDNNoForwarder: the router's own forwarder is configured but does not run (yet).
+var errFQDNNoForwarder = errors.New("the DNS forwarder is not running")
 
 // fqdnRef is one DNS name of a group and the families it contributes.
 type fqdnRef struct {
@@ -137,7 +149,11 @@ func (s *fqdnStore) set(name string, addrs []netip.Addr, ttl uint32, now time.Ti
 	e := s.entry(name)
 	changed := !slices.Equal(e.Addrs, addrs)
 	e.Addrs, e.Resolved, e.TTL, e.Err = addrs, now, ttl, ""
-	e.Next = now.Add(min(max(time.Duration(ttl)*time.Second, fqdnMinRefresh), fqdnMaxRefresh))
+	longest := fqdnMaxRefresh
+	if len(addrs) == 0 {
+		longest = fqdnMaxNegative
+	}
+	e.Next = now.Add(min(max(time.Duration(ttl)*time.Second, fqdnMinRefresh), longest))
 	e.Lookups++
 	return changed
 }
@@ -149,6 +165,15 @@ func (s *fqdnStore) fail(name string, err error, now time.Time) {
 	e.Err, e.Next = err.Error(), now.Add(fqdnRetry)
 	e.Lookups++
 	e.Failures++
+}
+
+// recheck makes every name due, with the addresses kept until the answer.
+func (s *fqdnStore) recheck() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.m {
+		e.Next = time.Time{}
+	}
 }
 
 func (s *fqdnStore) entry(name string) *fqdnEntry {
@@ -356,6 +381,8 @@ type fqdnResolver struct {
 	names  []string
 	groups *ogSet
 	wake   chan struct{}
+	// forwarder: the configuration has "ip dns server"
+	forwarder atomic.Bool
 	// exchange resolves through the router's forwarder, or the system's servers
 	exchange func(context.Context, []byte) ([]byte, error)
 }
@@ -370,7 +397,12 @@ func (f *fqdnResolver) configure(c *Config) {
 	f.mu.Lock()
 	f.names, f.groups = fqdnNames(c), ogs
 	f.mu.Unlock()
+	f.forwarder.Store(c.DNS != nil)
 	fqdnCache.forget(fqdnNames(c))
+	f.poke()
+}
+
+func (f *fqdnResolver) poke() {
 	select {
 	case f.wake <- struct{}{}:
 	default:
@@ -393,6 +425,10 @@ func (f *fqdnResolver) run(ctx context.Context) error {
 				}
 				if err != nil {
 					fqdnCache.fail(n, err, time.Now())
+					if errors.Is(err, errFQDNNoForwarder) { // its start wakes the resolver
+						slog.Debug("fqdn lookup waits", "name", n, "err", err)
+						continue
+					}
 					slog.Warn("fqdn lookup failed; keeping the previous addresses", "name", n, "err", err)
 					continue
 				}
@@ -497,17 +533,24 @@ func fqdnPushSets(groups *ogSet) error {
 	return nil
 }
 
-// startFQDN starts the resolver (the fqdn-groups unit).
-func (r *Router) startFQDN(c *Config) error {
-	f := &fqdnResolver{wake: make(chan struct{}, 1)}
-	f.exchange = func(ctx context.Context, q []byte) ([]byte, error) {
+// fqdnExchange asks the router's forwarder; without one in the configuration, the system's servers.
+func (r *Router) fqdnExchange(f *fqdnResolver) func(context.Context, []byte) ([]byte, error) {
+	return func(ctx context.Context, q []byte) ([]byte, error) {
 		if d := r.dnsServer(); d != nil {
 			if b := d.Resolve(ctx, q, dnsClient{Addr: netip.MustParseAddr("127.0.0.1")}); b != nil {
 				return b, nil
 			}
+		} else if f.forwarder.Load() {
+			return nil, errFQDNNoForwarder
 		}
 		return systemExchange(ctx, q)
 	}
+}
+
+// startFQDN starts the resolver (the fqdn-groups unit).
+func (r *Router) startFQDN(c *Config) error {
+	f := &fqdnResolver{wake: make(chan struct{}, 1)}
+	f.exchange = r.fqdnExchange(f)
 	f.configure(c)
 	fqdnRes.Lock()
 	fqdnRes.r = f
@@ -537,7 +580,21 @@ func fqdnSpec(c *Config) any {
 	if len(fqdnNames(c)) == 0 {
 		return nil
 	}
-	return c.ObjectGroups
+	return struct {
+		Groups    any
+		Forwarder bool
+	}{c.ObjectGroups, c.DNS != nil}
+}
+
+// fqdnRecheck looks every name up again: the forwarder started, or its records changed.
+func fqdnRecheck() {
+	fqdnRes.Lock()
+	f := fqdnRes.r
+	fqdnRes.Unlock()
+	if f != nil {
+		fqdnCache.recheck()
+		f.poke()
+	}
 }
 
 // FQDNStatus is one name in "show object-group fqdn".
