@@ -593,6 +593,8 @@ The vxlan plugin is loaded only when EVPN runs in VPP.
   gets a tunnel in the bridge domain, which floods to every member.
 - **Type-2 routes become static L2 FIB entries**, MAC to the tunnel of the route's VTEP.
   A tunnel exists for every VTEP that a type-2 or a type-3 route names.
+- **Static MACs** (`mac-address static`) are static L2 FIB entries on the access port, written once the
+  port is in the domain. VPP does not tell of a lost carrier: only `shutdown` withdraws them.
 - **Local learning comes from VPP.** VPP learns source MACs on the access ports. Every 2
   seconds EVPN reads the learned entries of each bridge domain (`l2_fib_table_dump`),
   in place of the kernel's FDB, and advertises them as type-2 routes, as it does with

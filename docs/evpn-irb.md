@@ -136,7 +136,16 @@ the old route had.
 Two hosts with one address make it move for ever. After 5 moves to this VTEP in 180 seconds the
 router logs `duplicate ip address` and leaves the address where the other VTEP says it is for
 180 seconds. `show evpn duplicate` lists moving and frozen addresses, `clear evpn dup-addr`
-releases them earlier.
+releases them earlier. `ip duplication limit N time S [freeze S|permanent]` in `l2vpn evpn`
+[changes the limits](evpn.md#mac-moves).
+
+### A network behind a host that moves
+
+A virtual router or firewall in the VNI, with networks behind it, can move between VTEPs like any
+host. Its networks are static routes (or BGP routes) on some VTEP, and their type 5 routes lead to
+that VTEP, wherever the virtual router is. With a gateway address in the route (RFC 9136), the
+other VTEPs send straight to where it is now: see
+[gateway address in type 5 routes](vrf-vpn.md#a-gateway-address-in-type-5-routes).
 
 ### Servers on two VTEPs
 
@@ -243,10 +252,10 @@ FRR 10.2.1 and NX-OS 10; `-` where we have not checked.
 | Addresses advertised without a line | no | yes | yes, with an SVI |
 | ARP and ND suppression | `suppress-arp` | bridge port flag in Linux | `suppress-arp` |
 | Host moves, sequence numbers | MAC and address | MAC and address | MAC and address |
-| Duplicate detection | MAC and address, 5 in 180 s, frozen 180 s, fixed values | tunable (`dup-addr-detection`), only logs unless `freeze` is set | tunable |
+| Duplicate detection | MAC and address, 5 in 180 s, frozen 180 s; [tunable](evpn.md#mac-moves), also `freeze permanent` | tunable (`dup-addr-detection`), only logs unless `freeze` is set | tunable |
 | Clear duplicates | yes | yes | yes |
 | Sticky (static) MACs of others | obeyed | obeyed | obeyed |
-| Own sticky MACs | no: a static bridge entry is not advertised as sticky | yes | yes |
+| Own sticky MACs | [`mac-address static`](evpn.md#static-mac-addresses) | yes, from static bridge entries | yes |
 | Own SVI address | `advertise-svi-ip` | `advertise-svi-ip` | - |
 | Default gateway community | `default-gateway advertise` (the form of IOS XE) | `advertise-default-gw` | - |
 | RD and RT per VNI | yes | yes | yes |
@@ -254,17 +263,14 @@ FRR 10.2.1 and NX-OS 10; `-` where we have not checked.
 | Host routes on several VTEPs of a segment | equal cost, automatic | equal cost, with next hop groups | equal cost |
 | BUM traffic | ingress replication | ingress replication, or PIM | both |
 | IPv6 underlay | [yes](evpn.md#ipv6-underlay) | yes, since 10.6 | yes, on some models |
-| Type 5 with a gateway address (RFC 9136 overlay index) | sent as 0, ignored on receipt | yes (`enable-resolve-overlay-index`) | yes, with some releases |
+| Type 5 with a gateway address (RFC 9136 overlay index) | [`export-gateway-ip`, `enable-resolve-overlay-index`](vrf-vpn.md#a-gateway-address-in-type-5-routes) | yes (`gateway-ip`, `enable-resolve-overlay-index`) | yes, with some releases |
 | Type 6, 7, 8 (IGMP proxy) | no | no | yes, on some models |
 | VLAN-aware bundle service | no | no | no |
 
 What is missing and why:
 
-- **Tunable duplicate detection, own sticky MACs**: small; nobody has needed them here yet.
 - **Multicast underlay**: replaces ingress replication in fabrics with many VTEPs and needs PIM
   between them; ingress replication serves the sizes a software router is used in.
-- **Gateway address in type 5 routes**: useful for virtual routers that move between VTEPs. It needs
-  next hop resolution in the VNI.
 - **Types 6 to 8**: only with multicast receivers behind many VTEPs.
 
 ## Lab
@@ -273,7 +279,8 @@ What is missing and why:
 `bash lab/test.sh interop:evpnirb`): two bgprouter VTEPs and an FRR 10.2.1 one with the same gateway,
 routing between VNIs in IPv4 and IPv6, a host that moves between all three while flows
 are measured, a silent host, suppression checked on the hosts' wires, a central gateway, a
-server on two VTEPs, two hosts with one address, a VTEP that loses its power, and the
+server on two VTEPs, a network behind the moving host (gateway address in type 5 routes, sent and
+resolved by both sides), a static MAC, two hosts with one address, a VTEP that loses its power, and the
 removal of the configuration.
 
 Longest silence of any flow, measured there with 100 packets per second in each of 8 flows per pair of

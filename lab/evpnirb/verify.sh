@@ -39,6 +39,7 @@ vty() { local n=$1 re=$2; shift 2; x "$n" vtysh -c "$*" | look "$re"; }
 kern() { local n=$1 re=$2; shift 2; sh_ "$n" "$*" | look "$re"; }
 nokern() { local n=$1 re=$2; shift 2; sh_ "$n" "$*" | none "$re"; }
 cache() { cli "$1" "show evpn arp-cache vni ${3:-10100}" | look "$2"; }
+cache_gone() { cli "$1" "show evpn arp-cache vni 10100" | none "$2 "; }
 macips() { x "$1" vtysh -c "show bgp l2vpn evpn route type macip"; }
 logs() { docker logs "eib-$1" 2>&1; }
 conf() { local n=$1; shift; { echo "configure terminal"; printf '%s\n' "$@"; echo end; } | docker exec -i "eib-$n" bgprouter cli; }
@@ -100,7 +101,7 @@ diag() {
 runs=0; run=
 new_run() { runs=$((runs + 1)); run=$LAB_OUT/measured/$runs; mkdir -p "$run"; }
 ready() { local f i; for f; do for i in $(seq 100); do grep -q ready "$f" && break; sleep 0.1; done; done; }
-addr() { case $1 in h1) echo 192.168.100.11 ;; h2) echo 192.168.100.12 ;; h3) echo 192.168.100.13 ;; hm) echo 192.168.100.50 ;; srv) echo 192.168.100.60 ;; g2) echo 192.168.200.12 ;; g3) echo 192.168.200.13 ;; esac; }
+addr() { case $1 in h1) echo 192.168.100.11 ;; h2) echo 192.168.100.12 ;; h3) echo 192.168.100.13 ;; hm) echo "${HMADDR:-192.168.100.50}" ;; srv) echo 192.168.100.60 ;; g2) echo 192.168.200.12 ;; g3) echo 192.168.200.13 ;; esac; }
 # event NAME LIMIT-MS SECONDS "FROM:TO..." COMMAND...: 8 flows per pair of 100 packets/s
 # while COMMAND runs; no flow may be silent for longer than the limit
 event() {
@@ -244,7 +245,72 @@ section segment "a server on two VTEPs" && {
   event "the server's link to v2 fails" 1000 8 "$flows" sh_ srv 'ip link set s-2 down'
   event "and returns, v2" 1000 14 "$flows" sh_ srv 'ip link set s-2 up'
 }
+section gatewayip "a network behind a host that moves (type 5 with a gateway address)" && {
+  # hm is the way to two networks; v2 and f3 have the static routes, wherever hm is
+  use() { sh_ hm "ip link set bond0 type bond active_slave m-$1"; }
+  sh_ hm 'ip addr add 203.0.113.1/32 dev lo; ip addr add 198.51.100.1/32 dev lo'
+  use 1; wait_for 30 "hm is behind v1" cache v2 "192.168.100.50 .*remote.*10.0.0.1"
+  conf v2 "ip route vrf red 203.0.113.0 255.255.255.0 192.168.100.50" "router bgp 65002" "address-family ipv4 vrf red" "redistribute static" >/dev/null
+  wait_for 20 "without a gateway v1 sends everything to v2" kern v1 "^203.0.113.0/24 .*via 10.0.0.2 " "ip route show vrf red"
+  conf v2 "router bgp 65002" "address-family ipv4 vrf red" "export-gateway-ip" >/dev/null
+  wait_for 20 "the route names its gateway" has v1 "GW:192.168.100.50" "show bgp l2vpn evpn"
+  conf v1 "router bgp 65001" "address-family l2vpn evpn" "enable-resolve-overlay-index" >/dev/null
+  x f3 vtysh -c "configure terminal" -c "router bgp 65003" -c "address-family l2vpn evpn" -c "enable-resolve-overlay-index" >/dev/null
+  wait_for 20 "v1 sends it to its own host" kern v1 "^203.0.113.0/24 .*via 192.168.100.50 dev br10100" "ip route show vrf red"
+  frrnet() { x f3 vtysh -c "show ip route vrf red" | grep -A2 "$1" | look "$2"; }
+  wait_for 20 "FRR resolves the gateway we sent" frrnet 203.0.113.0/24 192.168.100.50
+  wait_for 20 "and finds v1" kern f3 "^203.0.113.0/24 .*via 10.0.0.1 " "ip route show vrf red"
+  x f3 vtysh -c "configure terminal" -c "vrf red" -c "ip route 198.51.100.0/24 192.168.100.50" -c "exit-vrf" -c "router bgp 65003 vrf red" -c "address-family ipv4 unicast" -c "redistribute static" \
+    -c "exit-address-family" -c "address-family l2vpn evpn" -c "no advertise ipv4 unicast" -c "advertise ipv4 unicast gateway-ip" >/dev/null
+  wait_for 20 "v1 follows the gateway FRR sends" kern v1 "^198.51.100.0/24 .*via 192.168.100.50 dev br10100" "ip route show vrf red"
+  for h in h1 g2 g3; do wait_for 20 "$h reaches the network behind hm" ping4 $h 203.0.113.1; done
+  HMADDR=203.0.113.1 event "hm moves from v1 to f3, with its networks" 3000 8 "h1:hm g2:hm g3:hm" use 3
+  wait_for 10 "v1: both networks are behind f3 now" sh -c '[ "$(docker exec eib-v1 ip route show vrf red | grep -E "^(203.0.113|198.51.100).0/24 .*via 10.0.0.3 " | tee /dev/stderr | wc -l)" = 2 ]'
+  HMADDR=203.0.113.1 event "and to v2" 1000 8 "h1:hm g3:hm" use 2
+  wait_for 10 "v1: behind v2" kern v1 "^203.0.113.0/24 .*via 10.0.0.2 " "ip route show vrf red"
+  wait_for 10 "v1: the network FRR has the route of, too" kern v1 "^198.51.100.0/24 .*via 10.0.0.2 " "ip route show vrf red"
+  sh_ hm 'ip link set bond0 down'
+  wait_for 90 "nobody has the gateway: v1 has the subnet only" cache_gone v1 192.168.100.50
+  check "but keeps the routes, whose gateway is in its subnet" kern v1 "^203.0.113.0/24 " "ip route show vrf red"
+  sh_ hm 'ip link set bond0 up'; ip_ hm bond0 100 50 2>/dev/null; use 1
+  conf v1 "router bgp 65001" "address-family l2vpn evpn" "no enable-resolve-overlay-index" >/dev/null
+  wait_for 20 "off again: to the VTEP that sent it" kern v1 "^203.0.113.0/24 .*via 10.0.0.2 " "ip route show vrf red"
+  conf v2 "no ip route vrf red 203.0.113.0 255.255.255.0 192.168.100.50" >/dev/null
+  wait_for 20 "the route goes" nokern v1 "^203.0.113.0/24 " "ip route show vrf red"
+}
+section static "a MAC address that never moves" && {
+  h1mac=$(sh_ h1 'cat /sys/class/net/eth0/address'); h2mac=$(sh_ h2 'cat /sys/class/net/eth0/address')
+  sticky() { macips f3 | grep -A5 "$h1mac" | look "sticky"; }
+  plain() { macips f3 | grep -A5 "$h1mac" | none "sticky"; }
+  check "h1 has no sticky route yet" plain
+  conf v1 "l2vpn evpn" "vni 10100" "mac-address static $h1mac interface eth1" >/dev/null
+  wait_for 10 "v1: a static entry in the bridge" kern v1 "$h1mac dev eth1 .*sticky.*static" "bridge fdb show br br10100"
+  wait_for 10 "FRR: the route says that the MAC is sticky" sticky
+  sh_ h2 "ip link set eth0 address $h1mac"
+  for i in 1 2 3 4; do x h2 ping -c2 -i0.5 -W1 192.168.100.13 >/dev/null; done
+  heard() { logs v2 | look "static at another vtep.*$h1mac"; }
+  check "v2 logs that it has heard h1's address" heard
+  check "v1 keeps h1" kern v1 "$h1mac dev eth1 .*static" "bridge fdb show br br10100"
+  stays() { x f3 vtysh -c "show evpn mac vni 10100" | look "$h1mac +remote .*10.0.0.1"; }
+  check "f3 still sends to v1" stays
+  check "h3 reaches h1" ping4 h3 192.168.100.11
+  sh_ h2 "ip link set eth0 address $h2mac"
+  wait_for 20 "h2 is back" ping4 h2 192.168.100.13
+  sh_ h1 'ip link set eth0 down'
+  noroute() { macips f3 | none "$h1mac"; }
+  wait_for 20 "h1's cable is out: no route" noroute
+  sh_ h1 'ip link set eth0 up'
+  wait_for 20 "it is back, before h1 has said anything" sticky
+  ip_ h1 eth0 100 11 2>/dev/null
+  wait_for 20 "h1 reaches g3" ping4 h1 192.168.200.13
+  conf v1 "l2vpn evpn" "vni 10100" "no mac-address static $h1mac interface eth1" >/dev/null
+  unstick() { x h1 ping -c1 -W1 192.168.100.13 >/dev/null; sticky_gone; }
+  sticky_gone() { macips f3 | grep -A5 "$h1mac" | none "sticky"; }
+  wait_for 20 "an ordinary MAC again" unstick
+  check "v1: no static entry left" nokern v1 "$h1mac dev eth1 .*static" "bridge fdb show br br10100"
+}
 section duplicate "two hosts with one address" && {
+  for n in v1 v2; do conf $n "l2vpn evpn" "ip duplication limit 3 time 60 freeze permanent" >/dev/null; done
   sh_ h1 'ip addr add 192.168.100.77/24 dev eth0'; sh_ h2 'ip addr add 192.168.100.77/24 dev eth0'
   for i in 1 2 3 4 5 6 7 8; do for h in h1 h2; do x $h python3 /wire.py gw eth0 192.168.100.77 192.168.100.1 >/dev/null; done; done
   dups() { for n in v1 v2; do cli $n "show evpn duplicate"; done; }
@@ -252,12 +318,15 @@ section duplicate "two hosts with one address" && {
   thawed() { dups | none "not followed"; }
   duplog() { { logs v1; logs v2; } | grep 'duplicate ip' | look 192.168.100.77; }
   wait_for 10 "the VTEPs stop following it" frozen
+  forever() { dups | look "192.168.100.77 .*until cleared"; }
+  check "until somebody clears it, as configured" forever
   check "logged" duplog
   sh_ h1 'ip addr del 192.168.100.77/24 dev eth0'
   for n in v1 v2; do cli $n "clear evpn dup-addr vni all" >/dev/null; done
   check "cleared" thawed
   left() { x h2 python3 /wire.py gw eth0 192.168.100.77 192.168.100.1; cache v1 "192.168.100.77 .*remote.*10.0.0.2"; }
   wait_for 20 "the host that is left has it" left
+  for n in v1 v2; do conf $n "l2vpn evpn" "no ip duplication" >/dev/null; done
   sh_ h2 'ip addr del 192.168.100.77/24 dev eth0'
 }
 section vtepfail "a VTEP fails" && {

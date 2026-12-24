@@ -38,6 +38,8 @@ unchanged. The change that finishes a feature updates its row here.
 | EVPN multihoming (ESI, types 1 and 4) | evpn-mh | done |
 | EVPN over an IPv6 underlay, kernel and VPP, with multihoming | `vtep source X:X::X` ([evpn.md](evpn.md#ipv6-underlay)) | done; one address family per fabric |
 | EVPN: all host routes of a segment move when its Ethernet A-D route goes | automatic ([evpn-multihoming.md](evpn-multihoming.md#how-it-works)) | done |
+| EVPN gateway address in type 5 routes (RFC 9136) | `export-gateway-ip`, `enable-resolve-overlay-index` ([vrf-vpn.md](vrf-vpn.md#a-gateway-address-in-type-5-routes)) | done; ESI as overlay index not |
+| EVPN static (sticky) MACs, limits of duplicate detection | `mac-address static`, `mac\|ip duplication` ([evpn.md](evpn.md#static-mac-addresses)) | done for VNIs; the limits also over MPLS |
 | EVPN single-active segments; HRW, lowest-preference, non-revertive and access-driven election (RFC 8584, RFC 9785) | `redundancy single-active`, `df-election ...` ([evpn-multihoming.md](evpn-multihoming.md#single-active-segments)) | done; FRR cannot share such a segment |
 | OSPFv3 address families (RFC 5838, `router ospfv3`) | ospf6-af | done |
 | OSPFv2 and OSPFv3 sham links, domain ID, DN bit | ospf-sham | done |

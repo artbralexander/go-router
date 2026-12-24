@@ -121,7 +121,7 @@ router bgp 65000
 |---|---|---|
 | `address-family vpnv4 unicast` | AFI 1 / SAFI 128 | label, RD, IPv4 prefix (RFC 4364, RFC 8277) |
 | `address-family vpnv6 unicast` | AFI 2 / SAFI 128 | label, RD, IPv6 prefix (RFC 4659) |
-| `address-family l2vpn evpn` | AFI 25 / SAFI 70 | type-5: RD, prefix, gateway IP 0, label = L3VNI (RFC 9136) |
+| `address-family l2vpn evpn` | AFI 25 / SAFI 70 | type-5: RD, prefix, [gateway IP](#a-gateway-address-in-type-5-routes) (default 0), label = L3VNI (RFC 9136) |
 
 The VPN next hop carries a zero RD. Over an IPv4 session, a VPNv6 next hop is sent
 IPv4-mapped (24 bytes). Withdrawals carry the label `0x800000`.
@@ -346,6 +346,48 @@ as FRR does. Neighbor and FDB entries are reference-counted per (VRF, VTEP, rout
 Type 2 routes with an IP address and the L3VNI as second label add a /32 or /128 for the host
 in the same way, when the VRF has an interface in a VNI that learns addresses, or `evpn
 host-routes` ([evpn-irb.md](evpn-irb.md)). A host on this VTEP's own ports gets none.
+
+#### A gateway address in type 5 routes
+
+A route whose next hop in the VRF is a machine in a VNI (a virtual router that may move) can name
+that machine in its type 5 route, as RFC 9136's gateway IP overlay index. A VTEP that resolves it
+sends to the VTEP the machine is behind now, not to the one that has the route:
+
+```
+router bgp 65001
+ address-family ipv4 vrf red
+  redistribute static
+  export-gateway-ip                      ! sending; also in "ipv6 vrf NAME"
+ address-family l2vpn evpn
+  neighbor 10.91.4.1 activate
+  enable-resolve-overlay-index           ! receiving, for all VRFs
+```
+
+Both are off by default and change in place.
+
+- **Sending.** The route gets a gateway when it has one next hop of its own address family, inside a
+  subnet of a VNI whose hosts are advertised (an anycast gateway or `ip local-learning enable`),
+  and the next hop is not this router. The VNI and the router MAC stay in the route, so a VTEP that
+  does not resolve gateways uses it as before. Routes with several next hops, and routes sent over
+  MPLS, go without one.
+- **Receiving.** The route's next hop is the gateway, resolved in the VRF's table: the host route
+  (type 2) of the gateway leads to its VTEP, a gateway on this router's own ports is reached
+  directly, and otherwise the gateway's subnet decides. When the gateway moves, only its host route
+  changes and the prefixes follow. The VRF needs the host routes, so an interface in the VNI or
+  `evpn host-routes`; without them it sends to the VTEP that advertises the subnet.
+- A gateway that nothing leads to makes the route unusable until something does.
+- Without `enable-resolve-overlay-index` a route with a gateway and a VNI is used through its
+  VNI. One without a VNI has only its gateway, and is always resolved.
+- Several VTEPs that advertise the prefix with the same gateway are one path; different gateways
+  are equal-cost paths.
+- A route with an ESI and a gateway, or with a multicast or link-local gateway, is treated as
+  withdrawn, as the RFC asks.
+- Routes resolved through a gateway are not leaked to other VRFs.
+
+`show bgp l2vpn evpn` prints `GW:ADDRESS` with the route, and `show ip bgp vrf NAME PREFIX`
+the line `Gateway in the VRF`. JSON: `export_gateway_ip` in `af_options` of the VRF's
+BGP, `resolve_overlay_index` in `af_options.evpn` of `bgp`. FRR calls the two `advertise ipv4 unicast
+gateway-ip` and `enable-resolve-overlay-index`; NX-OS has `export-gateway-ip`.
 
 ### MPLS VPN
 

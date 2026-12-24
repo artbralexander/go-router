@@ -1344,6 +1344,11 @@ router bgp 65001
   network ...
   redistribute connected|static [route-map NAME]
   advertise l2vpn evpn                  ! exchange type 5 routes with MPLS labels (evpn-mpls.md)
+  export-gateway-ip                     ! name the route's next hop in its type 5 route (vrf-vpn.md)
+ exit-address-family
+ !
+ address-family l2vpn evpn
+  enable-resolve-overlay-index          ! route to the gateway named in type 5 routes (vrf-vpn.md)
  exit-address-family
 ```
 
@@ -3134,6 +3139,16 @@ l2vpn evpn
   suppress-arp                       ! answer ARP and ND for remote hosts here
   advertise-svi-ip                   ! advertise this router's own address in the VNI
   default-gateway advertise          ! the same, as the gateway of VTEPs that only bridge
+```
+
+Addresses that move, and one that never does ([evpn.md](evpn.md#mac-moves)):
+
+```
+l2vpn evpn
+ mac duplication limit 5 time 180 [freeze 180|permanent]   ! the defaults
+ ip duplication limit 5 time 180 [freeze 180|permanent]
+ vni 10100
+  mac-address static 0200.0000.00aa interface eth1         ! sticky in its type 2 route
 ```
 
 JSON: `fabric.anycast_gateway_mac`; `anycast_gateway` on the interface; `rd`,

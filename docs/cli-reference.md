@@ -725,7 +725,7 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show evpn arp-cache` | IP addresses of the hosts of every VNI: MAC, port or VTEP, sequence number ([evpn-irb.md](evpn-irb.md)) |
 | `show evpn arp-cache vni <1-16777215>` | The same for one VNI |
 | `show evpn arp-cache vni all` | The same as `show evpn arp-cache` |
-| `show evpn duplicate` | MAC and IP addresses that keep moving, and those not followed for a while |
+| `show evpn duplicate` | MAC and IP addresses that keep moving, with the limits in force, and those not followed for a while or until cleared |
 | `show fabric forwarding anycast-gateway` | Gateway MAC; per VNI its interface, VRF, L3VNI, anycast gateway, address learning, ARP suppression and host counts; lines without effect, with the reason |
 | `clear evpn dup-addr vni all`, `clear evpn dup-addr vni <1-16777215> [mac H.H.H \| ip ADDR]` | Follows addresses found to be duplicates again |
 | `show l2vpn evpn ethernet-segment` | The same as `show evpn es` |
