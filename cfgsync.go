@@ -135,7 +135,7 @@ var csRules = map[string]string{
 	"ip ssh listen-address": "system", "ip ssh vrf": "system", "ip ssh server vrf": "system",
 	"mdns":        "mdns",
 	"snmp-server": "monitoring", "snmp": "monitoring", "flow": "monitoring", "sflow": "monitoring", "call-home": "monitoring", "history": "monitoring", "telemetry": "monitoring",
-	"restconf": "system",
+	"restconf": "system", "netconf-yang": "system",
 	"ip route": "static-routes", "ipv6 route": "static-routes",
 	"ntp": "time", "clock": "time",
 	"enable": "users", "parser": "users", "privilege": "users",

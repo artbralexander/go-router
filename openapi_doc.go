@@ -272,6 +272,9 @@ var apiDocs = map[string]apiDoc{
 		Cleared bool `json:"cleared"`
 	}{}},
 	"GET /api/telemetry":             {Sum: "Model-driven telemetry subscriptions and their receivers", Out: []TelemetryStatus{}},
+	"GET /api/netconf":               {Sum: "NETCONF server: sessions, locks and counters", Out: NetconfStatus{}},
+	"POST /api/netconf/clear":        {Sum: "End a NETCONF session", Query: "session"},
+	"POST /api/netconf/session":      {Sum: "The NETCONF session behind the SSH server (an upgraded connection, local socket only)"},
 	"GET /api/restconf":              {Sum: "Whether RESTCONF answers", Out: RESTCONFStatus{}},
 	"GET /api/sflow":                 {Sum: "sFlow agent", Out: SFlowStatus{}},
 	"GET /api/tftp-server":           {Sum: "TFTP server", Out: TFTPStats{}},

@@ -138,6 +138,7 @@ type Config struct {
 	// management: RESTCONF on the web server (restconf.go), model-driven telemetry (telemetry.go)
 	RESTCONF  bool           `json:"restconf,omitempty"`
 	Telemetry []TelemetrySub `json:"telemetry,omitempty"`
+	Netconf   *NetconfConfig `json:"netconf,omitempty"` // NETCONF over SSH (netconf.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -965,6 +966,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.CallHome.validate(); err != nil { // monitoring: alerts (callhome.go)
+		return err
+	}
+	if err := c.Netconf.validate(); err != nil { // management: NETCONF (netconf.go)
 		return err
 	}
 	if err := c.validateTelemetry(); err != nil { // management: model-driven telemetry (telemetry.go)

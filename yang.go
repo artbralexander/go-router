@@ -47,6 +47,7 @@ type yModule struct {
 	Features              []string
 	Submodules            [][2]string // name, revision
 	ImportOnly            bool
+	Netconf               bool // implemented only while NETCONF is on
 	Own                   bool // the router's own: its text is served
 }
 
@@ -326,6 +327,8 @@ type yError struct {
 	Path string
 	Msg  string
 	App  bool // the application refused it, not the protocol
+	// what NETCONF says about it besides (netconf_msg.go)
+	Type, Elem, Attr, BadNS, Session string
 }
 
 func (e *yError) Error() string { return e.Msg }
@@ -523,7 +526,9 @@ func yChild(parent *yNode, name string, qualified bool) (*yNode, error) {
 		if n != nil {
 			what = "this router does not support"
 		}
-		return nil, yErr(400, "unknown-element", parent.path(), "%s %.80q in %s", what, name, orStr(parent.path(), "the datastore"))
+		e := yErr(400, "unknown-element", parent.path(), "%s %.80q in %s", what, name, orStr(parent.path(), "the datastore"))
+		e.Elem = local
+		return nil, e
 	}
 	return n, nil
 }
@@ -628,7 +633,9 @@ func (d *yData) checkKeys() error {
 	}
 	for _, k := range d.N.Keys {
 		if d.kid(k) == nil {
-			return yErr(400, "missing-element", d.N.path(), "%s: an entry needs its key %s", d.N.Name, k)
+			e := yErr(400, "missing-element", d.N.path(), "%s: an entry needs its key %s", d.N.Name, k)
+			e.Elem = k
+			return e
 		}
 	}
 	return nil
