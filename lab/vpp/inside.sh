@@ -903,9 +903,11 @@ echo "configure terminal|ip route 10.84.0.0 255.255.255.0 10.91.9.10|ip access-l
   tr '|' '\n' | bgprouter cli | grep '%.*reject'
 wait_for 30 "show dataplane names the reason" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp11" | grep -q "kernel (crypto map (IPsec runs in the kernel)"'
 wait_for 30 "host1, behind a VPP port, reaches the peer's network" ip netns exec host1 ping -c 2 -W 1 10.84.0.1
-timeout 5 tcpdump -i veth11 -nn -c 20 'esp or net 10.84.0.0/24' >/tmp/cm.txt 2>/dev/null & cmt=$!; sleep 1
+timeout 5 tcpdump -i veth11 -nn -c 20 'esp or net 10.84.0.0/24' >/tmp/cm.txt 2>/tmp/cm.err & cmt=$!
+for i in $(seq 50); do grep -q 'listening on' /tmp/cm.err && break; sleep 0.1; done
 ip netns exec host1 ping -c 5 -i 0.2 -W 1 10.84.0.1 >/dev/null; wait $cmt
 check "encrypted on the wire" sh -c 'grep -q "10.91.9.1 > 10.91.9.10: ESP" /tmp/cm.txt && ! grep -q "10.91.1.10 > 10.84.0.1" /tmp/cm.txt'
+grep -q "10.91.9.1 > 10.91.9.10: ESP" /tmp/cm.txt && ! grep -q "10.91.1.10 > 10.84.0.1" /tmp/cm.txt || cat /tmp/cm.err /tmp/cm.txt
 check "the other end can begin" sh -c 'bgprouter cli -c "clear crypto sa map CM"; for i in 1 2 3 4 5; do ip netns exec pe2 ping -c 1 -W 1 -I 10.84.0.1 10.91.1.10 && exit 0; done; exit 1'
 printf 'configure terminal\ninterface vpp11\nno crypto map\nend\n' | bgprouter cli >/dev/null
 wait_for 60 "without the map the port is VPP's again" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp11" | grep -qv kernel'
