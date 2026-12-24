@@ -90,6 +90,10 @@ when it fails. Both routers need the same global block.
 **Migrating from LDP.** Turn on segment routing on all routers next to LDP. Nothing changes
 in the paths, as LDP's labels are still used. Check `show isis segment-routing`, then set
 `sr-label-preferred` router by router, then remove `mpls ip`.
+Keep LDP on every link of the paths until then. A neighbor whose own next hop has no LDP may
+announce implicit null for the prefix (FRR does): plain IP still passes, but a VPN packet
+reaches that neighbor with only the VPN's label and is lost. `show mpls ldp bindings` shows
+`imp-null` from a neighbor that is not the destination; `sr-label-preferred` avoids it.
 
 **Routers without segment routing** (LDP only). Two things join the parts of the network:
 

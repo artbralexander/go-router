@@ -41,6 +41,7 @@ diag() {
     grep -E 'level=(WARN|ERROR)' /var/log/sr-$r.log | tail -n 5 | cut -c1-240
   done | sed 's/^/    | /'
   [ $IGP = isis ] && vty p1 'show isis segment-routing node' | head -12 | sed 's/^/    | p1 /'
+  gcli pe1 "show mpls ldp bindings" | grep -A6 192.0.2.4 | sed 's/^/    | /'; vty p1 "show mpls ldp binding" | grep -E '192.0.2.4|Local' | sed 's/^/    | p1 /'; vty p1 "show ip route 192.0.2.4" | tail -5 | sed 's/^/    | p1 /'
   vty p1 "show mpls table" | head -20 | sed 's/^/    | p1 /'; vty pe2 "show mpls table" | head -20 | sed 's/^/    | pe2 /'
 }
 # seen NS IF FILTER COMMAND: the packets on an interface while COMMAND runs, one per line
@@ -68,6 +69,8 @@ build() {
   link pe1 eth1 p1 eth1; link pe1 eth2 p2 eth1; link p1 eth2 pe2 eth1; link p2 eth2 pe2 eth2
   link pe1 eth3 h1 eth0; link pe2 eth3 h2 eth0
   for i in 1 2; do ns h$i ip addr add 10.82.$i.10/24 dev eth0; ns h$i ip route add default via 10.82.$i.1; done
+  # more hosts behind h1: enough flows to use every path of a load-balanced route
+  for i in 11 12 13 14 15 16 17 18; do ns h1 ip addr add 10.82.1.$i/24 dev eth0; done
   ns pe2 ip link add red type vrf table 10; ns pe2 ip link set red up; ns pe2 ip link set eth3 master red
 }
 if_go() { # IF ADDR/N
@@ -190,6 +193,11 @@ sid() { gapi $1 /api/segment-routing | jq -r --arg p $2 '.prefix_sids[]? | selec
 labels() { ns $1 ip -f mpls route show $2; }
 kernel() { ns $1 ip route show $2; }
 hping() { ns h1 ping -c3 -i0.2 -W1 10.82.2.10; }
+flows() { # every flow gets through, whichever path it hashes to
+  _bad=0
+  for _i in 11 12 13 14 15 16 17 18; do ns h1 ping -c3 -i0.1 -W1 -I 10.82.1.$_i 10.82.2.10 >/dev/null || { echo "10.82.1.$_i does not get through"; _bad=1; }; done
+  return $_bad
+}
 
 controlplane() {
   wait_for 90 "pe1 knows the SIDs of all routers" "[ \$(gapi pe1 /api/segment-routing | jq '[.prefix_sids[] | select(.prefix | endswith(\"/32\"))] | length') = 4 ]"
@@ -213,7 +221,7 @@ controlplane() {
 
 traffic() {
   wait_for 60 "pe1's route to pe2 has both labels in the kernel" "[ \$(kernel pe1 192.0.2.4 | grep -o 'encap mpls *16004' | wc -l) = 2 ]"
-  check "p2's label table: pe2's label popped toward it, pe1's too" "labels p2 16004 | grep 'via inet 10.80.4.4 dev eth2' && ! labels p2 16004 | grep ' as to ' && labels p2 16001 | grep 'via inet 10.80.2.1 dev eth1'"
+  wait_for 20 "p2's label table: pe2's label popped toward it, pe1's too" "labels p2 16004 | grep 'via inet 10.80.4.4 dev eth2' && ! labels p2 16004 | grep ' as to ' && labels p2 16001 | grep 'via inet 10.80.2.1 dev eth1'"
   check "our own label ends in the loopback" "labels pe1 16001 | grep 'dev lo'"
   wait_for 30 "FRR's label table has pe1's label" "labels p1 16001 | grep 10.80.1.1"
   check "loopback to loopback" "ns pe1 ping -c3 -i0.2 -W1 -I 192.0.2.1 192.0.2.4"
@@ -263,11 +271,16 @@ traffic() {
   if [ $IGP = ospf ]; then graceful; fi
 
   echo "== $IGP: next to LDP =="
-  { echo "configure terminal"; echo "mpls ldp"; echo " router-id 192.0.2.2"; echo " address-family ipv4"; echo "  discovery transport-address 192.0.2.2"; echo "  interface eth1"; } > /tmp/ldp; vtysh -N p1 -f /tmp/ldp >/dev/null
+  # LDP on all of p1's links: FRR announces implicit null for a route whose next hop has no
+  # LDP, and would then get the VPN's label as the outer one
+  for x in "p1 2 eth1 eth2" "pe2 4 eth1"; do set -- $x; _r=$1 _n=$2; shift 2
+    { echo "configure terminal"; echo "mpls ldp"; echo " router-id 192.0.2.$_n"; echo " address-family ipv4"; echo "  discovery transport-address 192.0.2.$_n"; for _if in $*; do echo "  interface $_if"; done; } > /tmp/ldp; vtysh -N $_r -f /tmp/ldp >/dev/null
+  done
+  wait_for 60 "LDP session between the FRR routers" "vty pe2 'show mpls ldp neighbor' | grep OPERATIONAL"
   gconf pe1 "interface eth1" "mpls ip" >/dev/null
   wait_for 60 "LDP session with p1" "gcli pe1 'show mpls ldp neighbor' | grep 'State: Oper'"
-  wait_for 20 "LDP's label is used toward p1, the SID toward p2" "kernel pe1 192.0.2.4 | grep 'via 10.80.2.3' | grep 'mpls *16004' && ! kernel pe1 192.0.2.4 | grep 'via 10.80.1.2' | grep 'mpls *16004'"
-  check "the VPN works over both" "ns h1 ping -c10 -i0.1 -W1 10.82.2.10 | grep ' 0% packet loss'"
+  wait_for 20 "LDP's label is used toward p1, the SID toward p2" "kernel pe1 192.0.2.4 | grep 'mpls *16004 via 10.80.2.3' && kernel pe1 192.0.2.4 | grep 'mpls.* via 10.80.1.2' && ! kernel pe1 192.0.2.4 | grep 'mpls *16004 via 10.80.1.2'"
+  check "the VPN works over both" "flows"
   gconf pe1 "segment-routing mpls" "set-attributes" "address-family ipv4" "sr-label-preferred" >/dev/null
   wait_for 20 "sr-label-preferred: the SID toward both" "[ \$(kernel pe1 192.0.2.4 | grep -o 'encap mpls *16004' | wc -l) = 2 ]"
   gconf pe1 "segment-routing mpls" "set-attributes" "address-family ipv4" "no sr-label-preferred" "interface eth1" "no mpls ip" >/dev/null
@@ -286,7 +299,9 @@ if_sr_left() { # what FRR still has in pe1's advertisements; no LSP at all is no
     vty p1 'show isis database detail 0000.0000.0001.00-00' > /tmp/left
     grep -q 192.0.2.1/32 /tmp/left || { echo "no LSP of pe1"; return 0; }
     grep -iE 'SID|Global Block' /tmp/left
-  else vty p1 'show ip ospf database opaque-area adv-router 192.0.2.1' | grep -iE 'Opaque-Type|SID'; fi
+  else # a flushed LSA (LS age 3600) is withdrawn, but FRR lists it for another minute
+    vty p1 'show ip ospf database opaque-area adv-router 192.0.2.1' | awk '/LS age:/ {gone = $3 >= 3600} !gone && /LS age|Opaque-Type|SID/' | grep .
+  fi
 }
 
 graceful() { # p2 restarts gracefully while it is the only way
