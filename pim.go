@@ -316,6 +316,11 @@ type PIM struct {
 	mr     mrouteDP
 	regVif int
 
+	// questions to the kernel that nothing waits for, see pim_late.go
+	links     lateIfaces[pimIfKey, pimSocks]
+	owns      late[struct{}, map[netip.Addr]bool]
+	autoOpens late[*pimIface, autoOpened]
+
 	// test hooks
 	resolve    func(name, addr string) (*ifaceInfo, error)
 	openPIM    func(*ifaceInfo) (pktConn, error)
@@ -547,7 +552,7 @@ func (p *PIM) woken(now time.Time) {
 func (p *PIM) Run(ctx context.Context, dp mrouteDP) error {
 	p.mu.Lock()
 	p.ctx = ctx
-	p.mr = dp
+	p.mr = newLateMroute(dp, p.log)
 	p.regVif = maxVIFs - 1
 	if err := p.mr.AddVIF(p.regVif, &ifaceInfo{Name: "pimreg"}, true); err != nil {
 		p.log.Warn("register vif", "err", err)
@@ -571,7 +576,7 @@ func (p *PIM) Run(ctx context.Context, dp mrouteDP) error {
 			p.bsrGoodbye(time.Now())
 			p.msdpStop()
 			for _, c := range p.auto.conns {
-				c.Close()
+				lateClose(c)
 			}
 			for len(p.ifaces) > 0 {
 				p.removeIface(p.ifaces[0], "stopped")
@@ -580,8 +585,11 @@ func (p *PIM) Run(ctx context.Context, dp mrouteDP) error {
 				p.rawUni.Close()
 				p.rawUni = nil
 			}
+			p.links.keep(nil)
+			p.autoOpens.forget(nil, autoOpened.close)
+			mr := p.mr
 			p.mu.Unlock()
-			dp.Close()
+			mr.Close()
 			return nil
 		case r := <-p.rx:
 			p.mu.Lock()
@@ -641,7 +649,10 @@ func (p *PIM) handle(r pimRx) {
 // back when it can run again.
 func (p *PIM) scanIfaces(now time.Time) {
 	p.nextScan = now.Add(pimScanEvery)
-	if own := p.localAddrs(); !maps.Equal(own, p.own) {
+	p.links.keep(func(k pimIfKey) bool {
+		return slices.ContainsFunc(p.cfg.Interfaces, func(ic PIMIfaceConf) bool { return ic.Name == k.name && ic.Address == k.addr })
+	})
+	if own, ok := p.owns.ask(struct{}{}, p.localAddrs); ok && !maps.Equal(own, p.own) {
 		p.own = own
 		p.recompute()
 	}
@@ -666,8 +677,13 @@ func (p *PIM) scanIfaces(now time.Time) {
 			}
 		}
 		label := ifLabel(ic.Name, ic.Address)
-		info, err := p.resolve(ic.Name, ic.Address)
+		key, resolve := pimIfKey{ic.Name, ic.Address}, p.resolver(ic.Name, ic.Address)
 		if cur != nil {
+			info, err := p.links.look(key, resolve)
+			if err == errNotYet {
+				p.setIfaceConf(cur, ic, now)
+				continue
+			}
 			if err == nil && info.Index == cur.ifc.Index && info.Addr == cur.ifc.Addr && (p.v6 || slices.Equal(p.netsOf(info), cur.nets)) {
 				if nets := p.netsOf(info); !slices.Equal(nets, cur.nets) || p.v6 && !slices.Equal(info.Addr6, cur.ifc.Addr6) {
 					cur.nets, cur.nextHel = nets, now // another global address
@@ -683,8 +699,13 @@ func (p *PIM) scanIfaces(now time.Time) {
 			}
 			p.removeIface(cur, why)
 		}
+		info, socks, err := p.links.open(key, resolve, p.openSocks())
+		if err == errNotYet {
+			p.nextScan = now // at the next tick
+			continue
+		}
 		if err == nil {
-			err = p.addIface(ic, info)
+			err = p.addIface(ic, info, socks)
 		}
 		switch {
 		case err == nil:
@@ -710,7 +731,13 @@ func (p *PIM) netsOf(info *ifaceInfo) []netip.Prefix {
 	return append([]netip.Prefix{info.Prefix}, info.secondaryNets()...)
 }
 
-func (p *PIM) addIface(ic PIMIfaceConf, info *ifaceInfo) error {
+// addIface starts an interface, which owns the sockets from then on.
+func (p *PIM) addIface(ic PIMIfaceConf, info *ifaceInfo, socks pimSocks) (err error) {
+	defer func() {
+		if err != nil {
+			lateClose(socks)
+		}
+	}()
 	if p.byName[info.Name] != nil {
 		return fmt.Errorf("%s runs already", info.Name)
 	}
@@ -721,21 +748,11 @@ func (p *PIM) addIface(ic PIMIfaceConf, info *ifaceInfo) error {
 	if vif >= maxVIFs-1 {
 		return fmt.Errorf("too many interfaces for the kernel (%d)", maxVIFs-1)
 	}
-	conn, err := p.openPIM(info)
-	if err != nil {
-		return err
-	}
-	iconn, err := p.openIGMP(info)
-	if err != nil {
-		conn.Close()
-		return err
-	}
+	conn, iconn := socks.pim, socks.igmp
 	i := &pimIface{cfg: ic, ifc: info, nets: p.netsOf(info), conn: conn, iconn: iconn, vif: vif,
 		genID: p.rnd.Uint32(), nbrs: map[netip.Addr]*pimNbr{}, dr: info.Addr, igmp: newIGMPIface(ic)}
 	i.drPrio, i.hello = ic.drPriority(), ic.helloEvery()
 	if err := p.mr.AddVIF(i.vif, info, false); err != nil {
-		conn.Close()
-		iconn.Close()
 		return fmt.Errorf("add vif: %w", err)
 	}
 	p.ifaces = append(p.ifaces, i)
@@ -794,8 +811,7 @@ func (p *PIM) removeIface(i *pimIface, why string) {
 	p.sendHello(i, 0) // goodbye: the neighbors elect a new DR at once
 	i.gone = true
 	i.stopped.Store(true)
-	i.conn.Close()
-	i.iconn.Close()
+	lateClose(pimSocks{i.conn, i.iconn})
 	i.leaveGroups()
 	_ = p.mr.DelVIF(i.vif)
 	p.ifaces = slices.DeleteFunc(p.ifaces, func(x *pimIface) bool { return x == i })
@@ -1034,6 +1050,7 @@ func (i *pimIface) nbrFor(a netip.Addr) *pimNbr {
 // ---------------------------------------------------------------- timers
 
 func (p *PIM) timers(now time.Time) {
+	p.lateRefusals()
 	if !now.Before(p.nextScan) {
 		p.scanIfaces(now)
 	}
