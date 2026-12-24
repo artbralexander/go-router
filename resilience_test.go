@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"io"
 	"math/rand"
 	"sync/atomic"
 	"testing"
@@ -241,10 +242,13 @@ func wireParsers() map[string]func([]byte) {
 		"eap":             func(b []byte) { parseEAP(b) },
 		"ikev2 cfg":       func(b []byte) { parseIKECfg(b) },
 		"radius mppe key": func(b []byte) { radiusMPPEKey(b, [16]byte{1}, []byte("secret")) },
-		"eap client": func(b []byte) { // two requests of a server, the first starts TLS
+		"eap client": func(b []byte) { // fragments of a server; TLS itself (slow) is in TestEAPClientRandom
 			ca := &x509.CertPool{}
 			c := &eapClient{conf: eapClientConf{User: "u", Password: "p", Methods: []byte{eapPEAP}, Now: time.Now, Roots: func() (*x509.CertPool, error) { return ca, nil }}}
-			c.step(eapPacket{Code: eapRequest, ID: 9, Type: eapPEAP, Data: []byte{eapTLSStart}}.encode())
+			tun := c.newTunnel(eapPEAP)
+			tun.run = func(io.ReadWriter) error { _, err := io.Copy(io.Discard, tun.conn); return err }
+			c.method, c.answered, c.tun = eapPEAP, true, tun
+			c.step(eapPacket{Code: eapRequest, ID: 9, Type: eapPEAP, Data: []byte{0}}.encode())
 			c.step(b)
 			c.step(append([]byte(nil), b...))
 			c.close()
