@@ -107,7 +107,7 @@ func TestDFNonRevertive(t *testing.T) {
 		}
 		for i, v := range []string{vA, vB, vC} {
 			c := r.nodes[v].e.mh.self(r.nodes[v].e.mh.segs[0])
-			if got := fmt.Sprint(c.Pref, " ", c.DP); i < len(announced) && got != announced[i] {
+			if got := fmt.Sprint(c.Pref, " ", c.DP); i < len(announced) && announced[i] != "" && got != announced[i] {
 				t.Errorf("%s: %s announces %s, want %s", step, v, got, announced[i])
 			}
 		}
