@@ -440,7 +440,8 @@ func TestFastRerouteISIS(t *testing.T) {
 
 // ---- configuration
 
-const frrConfigText = `interface eth0
+const frrConfigText = `router-id 192.0.2.1
+interface eth0
  ip address 192.0.2.1 255.255.255.0
  ip router isis
  isis fast-reroute candidate level-2 disable
@@ -457,7 +458,6 @@ ip prefix-list IMPORTANT seq 5 permit 203.0.113.0/24
 route-map HIGH permit 10
  match ip address prefix-list IMPORTANT
 router ospf 1
- router-id 192.0.2.1
  fast-reroute per-prefix enable prefix-priority low
  fast-reroute per-prefix enable area 0.0.0.1 prefix-priority high
  fast-reroute per-prefix tie-break node-protecting required index 10
@@ -496,7 +496,7 @@ func TestFastRerouteConfig(t *testing.T) {
 			t.Errorf("accepted %q", bad[1])
 		}
 	}
-	if c := mustIOS(t, "interface eth0\n ip address 192.0.2.1 255.255.255.0\n ip ospf 1 area 0\nrouter ospf 1\n router-id 192.0.2.1\n"); c.OSPF.FastReroute != nil {
+	if c := mustIOS(t, "router-id 192.0.2.1\ninterface eth0\n ip address 192.0.2.1 255.255.255.0\n ip ospf 1 area 0\nrouter ospf 1\n"); c.OSPF.FastReroute != nil {
 		t.Error("on without being configured")
 	}
 }
