@@ -1,0 +1,188 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const msConfigText = `hostname gw1
+l2vpn router-id 10.0.0.1
+!
+interface eth1
+ no switchport
+!
+router bgp 65000
+ bgp router-id 10.0.0.1
+ neighbor 10.0.0.9 remote-as 65000
+ address-family l2vpn evpn
+  neighbor 10.0.0.9 activate
+!
+l2vpn evpn
+ vtep source 10.0.0.1
+ vni 10100
+  route-target both 65000:10100
+!
+l2vpn evpn instance 10 vlan-based
+ route-target both 65000:10
+!
+l2vpn vfi context SITES
+ vpn id 30
+ member 10.0.3.1 encapsulation mpls
+!
+bridge-domain 10
+ member eth1
+ member vni 10100
+ member evpn-instance 10
+ member vfi SITES
+!
+evpn multisite border-gateway 281474976710655
+`
+
+func TestMultisiteConfig(t *testing.T) {
+	c := mustParse(t, msConfigText)
+	if c.EVPN.Site != multisiteMaxID {
+		t.Fatalf("site %d", c.EVPN.Site)
+	}
+	text := renderIOS(c)
+	wantLines(t, text, "evpn multisite border-gateway 281474976710655", " member vni 10100", " member evpn-instance 10", " member vfi SITES")
+	if again := renderIOS(mustParse(t, text)); again != text {
+		t.Fatalf("not the same after loading:\n%s\n---\n%s", text, again)
+	}
+	ps := planGateways(c)
+	if len(ps) != 1 || ps[0].VNI != 10100 || ps[0].BD != 10 || ps[0].EVI != 10 || !ps[0].PWs || !slices.Equal(ps[0].ACs, []string{"eth1"}) {
+		t.Fatalf("plan %+v", ps)
+	}
+	if c.vniBridges() {
+		t.Fatal("the instance makes the bridge")
+	}
+	if i := slices.IndexFunc(c.evpnVNIs(), func(v EVPNVNIConf) bool { return v.Bridge == "l2bd10" }); i != 0 {
+		t.Fatalf("bridge of the vni: %+v", c.evpnVNIs())
+	}
+	if c.EVPN.VNIs[0].Bridge != "" {
+		t.Fatal("the configuration itself was changed")
+	}
+
+	acc := strings.Replace(strings.Replace(msConfigText, "member vfi", "member access-vfi", 1), " member evpn-instance 10\n", "", 1)
+	c = mustParse(t, acc)
+	if !strings.Contains(renderIOS(c), " member access-vfi SITES") || !c.vniBridges() {
+		t.Fatalf("access-vfi:\n%s", renderIOS(c))
+	}
+	for name, bad := range map[string]string{
+		"access-vfi with an instance": strings.Replace(msConfigText, "member vfi", "member access-vfi", 1),
+		"two bridge domains":          msConfigText + "bridge-domain 11\n member vni 10100\n",
+		"ports of the vni":            strings.Replace(msConfigText, "  route-target both 65000:10100\n", "  member interface eth2\n", 1),
+	} {
+		if _, err := parseIOS(bad); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestMultisiteIdle(t *testing.T) {
+	for cut, want := range map[string]string{
+		" vni 10100\n  route-target both 65000:10100\n":                    "vni 10100 is not configured",
+		" vtep source 10.0.0.1\n":                                          "no vtep source",
+		"l2vpn evpn instance 10 vlan-based\n route-target both 65000:10\n": "evpn-instance 10 is not configured",
+	} {
+		if !strings.Contains(msConfigText, cut) {
+			t.Fatal(cut)
+		}
+		c, err := parseIOS(strings.Replace(msConfigText, cut, "", 1))
+		if err != nil {
+			t.Errorf("without %q: %v", cut, err)
+			continue
+		}
+		if st := multisiteStatus(nil, c); len(st.Idle) != 1 || !strings.Contains(st.Idle[0].Why, want) {
+			t.Errorf("without %q: %+v, want %q", cut, st.Idle, want)
+		}
+	}
+	if st := multisiteStatus(nil, mustParse(t, msConfigText)); len(st.Idle) != 0 {
+		t.Errorf("complete, but idle: %+v", st.Idle)
+	}
+}
+
+func TestMultisiteProbe(t *testing.T) {
+	for _, p := range []gwProbe{
+		{Site: multisiteMaxID, Router: ip("10.0.0.1"), VTEP: ip("10.0.0.1"), Side: gwSideM, Bye: true},
+		{Router: ip("10.0.0.2"), VTEP: ip("2001:db8::2")},
+	} {
+		b := p.frame()
+		if len(b) != gwFrameLen || !isProbeMAC(hwText(b[6:12])) {
+			t.Fatalf("% x", b)
+		}
+		if got, ok := parseProbe(b); !ok || got != p {
+			t.Fatalf("%+v, want %+v", got, p)
+		}
+		for i := range b[:42] {
+			parseProbe(b[:i])
+			c := bytes.Clone(b)
+			c[i] ^= 0xff
+			parseProbe(c)
+		}
+	}
+	if e := multisiteESI(100); e.String() != "03:00:00:00:00:00:64:00:03:09" {
+		t.Fatalf("esi %s", e)
+	}
+}
+
+func TestMultisiteGates(t *testing.T) {
+	g := newBDGates()
+	kicks, wakes := 0, 0
+	g.watch(func() { wakes++ })
+	if !g.confirmed(10) || g.canForward(10) {
+		t.Fatal("without a manager nothing forwards")
+	}
+	g.attach(func() { kicks++ })
+	g.set(10, true)
+	g.set(10, true)
+	if kicks != 1 || g.confirmed(10) {
+		t.Fatalf("closed: %d kicks", kicks)
+	}
+	old := map[int]bdGate{} // a pass that began before
+	g.done(old, nil)
+	if g.confirmed(10) {
+		t.Fatal("confirmed by a pass that did not know")
+	}
+	wakes = 0
+	g.done(g.view(), map[int]int{10: 1})
+	if !g.confirmed(10) || !g.canForward(10) || wakes != 1 {
+		t.Fatalf("not confirmed, or not told (%d)", wakes)
+	}
+	pe := ip("10.0.2.1")
+	g.set(10, false)
+	g.setPEs(10, map[netip.Addr]bool{pe: true})
+	v := g.view()[10]
+	if v.why(pe) == "" || v.why(ip("10.0.3.1")) != "" || g.confirmed(10) {
+		t.Fatalf("%+v", v)
+	}
+}
+
+func TestMultisiteShow(t *testing.T) {
+	w := newMSNet(t, 1, msModes("mpls"))
+	defer w.close()
+	w.place()
+	w.pass(20 * time.Second)
+	w.announce()
+	w.pass(4 * time.Second)
+	st := w.nodes[gA].x.MultisiteStatus()
+	if len(st.Domains) != 1 || !st.Domains[0].Forwards || st.Domains[0].VTEPs != 2 || st.Domains[0].PEs != 2 || len(st.Domains[0].MACs) != len(w.names)-1 {
+		t.Fatalf("%+v", st)
+	}
+	st.Idle = []MultisiteIdle{{BD: 11, VNI: 10111, Why: "no router bgp"}}
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) { json.NewEncoder(rw).Encode(st) }))
+	defer srv.Close()
+	out := &strings.Builder{}
+	c := &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: out, host: "gw1", clock: time.Now}
+	text := cliRun(t, c, out, "show evpn multisite")
+	wantLines(t, text, "Site: 100, segment 03:00:00:00:00:00:64:00:03:09, ready", "Other gateways: 10.0.0.2",
+		"Bridge-domain 10: vni 10100 - evpn-instance 10100", "Role: forwards", "MTU: vxlan 1450, mpls 1500", "% Warning: the sides have different MTUs", "idle: no router bgp")
+	text = cliRun(t, c, out, "show evpn multisite mac")
+	wantLines(t, text, "vxlan", "mpls", "local")
+}

@@ -3819,7 +3819,7 @@ evpn multisite border-gateway 100       ! 1-281474976710655: one of two or more 
 ```
 
 Without the last line this router must be the only gateway between the two sides; `no evpn
-multisite border-gateway` is the default. JSON: `evpn.site`; `vni` and `access_vfi` on an entry of
+multisite border-gateway` is the default. JSON: `evpn.multisite_site`; `vni` and `access_vfi` on an entry of
 `l2vpn.bridge_domains`. See [evpn-multisite.md](evpn-multisite.md).
 
 ## EVPN over MPLS

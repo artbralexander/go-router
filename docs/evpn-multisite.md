@@ -126,7 +126,7 @@ bridge-domain 10
 ```
 
 All PEs keep their pseudowires. Two PEs that both have the instance find each other by the type 3
-routes and stop using the pseudowire between them: its state is `standby` with the reason `the
+routes and stop using the pseudowire between them: it is down with the reason `the
 peer is in the EVPN instance of the bridge domain`. Toward the others the pseudowires go on. Nothing that
 came from a PE goes to another one, on whichever way it came. When all PEs have the instance, remove
 `member vfi`.
