@@ -146,7 +146,7 @@ func (b *BFD) receiveEcho(data []byte, in bfdArrival) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if s := b.byDisc[disc]; s != nil && s.echoActive {
-		if ok, _ := b.takes(s, in, time.Now()); !ok {
+		if ok, _ := b.takes(s, in); !ok {
 			return // a packet of another VRF
 		}
 		s.echoRxCnt++

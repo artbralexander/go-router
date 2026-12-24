@@ -1357,6 +1357,12 @@ second, long before a BGP hold timer (90 s by default) or an OSPF dead interval 
 It runs as its own engine (`bfd.go`, `bfd_pkt.go`) and BGP, OSPFv2, OSPFv3 and IS-IS use
 it as clients.
 
+Sending and receiving never wait for the kernel's list of links. The engine asks which VRF an
+interface is in, and opens the sockets of other sessions, in the background, and uses the last
+answer until the new one is there: the kernel can take more than a second for it while links are
+created or changed, also by containers beside the router. So an interface that moves to another
+VRF is noticed about a second later.
+
 - **Session types:** single hop (RFC 5881, UDP 3784, directly connected, also IPv6
   link-local with an interface) and multihop (RFC 5883, UDP 4784, needs `local-address`).
   Packets leave with TTL/hop limit 255 from a source port in 49152-65535.
