@@ -19,8 +19,8 @@ ip link add lan0 netns cpe type veth peer name eth0 netns lan
 ip link add acc type veth peer name wan0 netns cpe
 ip link add nat0 type veth peer name eth0 netns inet
 at cpe ip link set lan0 up
-for x in "lan eth0" "cpe wan0" "inet eth0"; do at ${x% *} ip link set ${x#* } up; at ${x% *} ethtool -K ${x#* } tx off gso off tso off gro off >/dev/null 2>&1; done
-for x in acc nat0; do ip link set $x up; ethtool -K $x tx off gso off tso off gro off >/dev/null 2>&1; done
+for x in "lan eth0" "cpe wan0" "inet eth0"; do at ${x% *} ip link set ${x#* } up; at ${x% *} ethtool -K ${x#* } tx off >/dev/null 2>&1; done
+for x in acc nat0; do ip link set $x up; ethtool -K $x tx off >/dev/null 2>&1; done
 at lan sh -c 'ip addr add 192.168.1.10/24 dev eth0; ip route add default via 192.168.1.1; ip -6 addr add 2001:db8:6002:201::10/64 dev eth0; ip -6 route add default via 2001:db8:6002:201::1'
 S=198.51.100.7
 at inet sh -c "ip addr add 203.0.113.1/24 dev eth0; ip addr add $S/32 dev lo; ip route add default via 203.0.113.2; ip -6 addr add 2001:db8:9::1/64 dev eth0; ip -6 route add default via 2001:db8:9::2"
@@ -28,7 +28,7 @@ cat >/tmp/vpp.conf <<'C'
 unix { nodaemon cli-listen /run/vpp-map.sock log /tmp/vpp.log }
 api-segment { prefix maplab }
 buffers { buffers-per-numa 8192 }
-plugins { plugin default { disable } plugin af_packet_plugin.so { enable } plugin map_plugin.so { enable } }
+plugins { plugin default { disable } plugin af_packet_plugin.so { enable } plugin map_plugin.so { enable } plugin ipip_plugin.so { enable } }
 C
 command vpp -c /tmp/vpp.conf >/tmp/vpp.out 2>&1 &
 for i in $(seq 30); do vpp show version >/dev/null 2>&1 && break; sleep 1; done
@@ -41,6 +41,8 @@ set interface ip address host-acc 192.0.2.1/24
 set interface ip address host-acc 2001:db8:7::1/64
 set interface ip address host-nat0 203.0.113.2/24
 set interface ip address host-nat0 2001:db8:9::2/64
+set interface mtu 1500 host-acc
+set interface mtu 1500 host-nat0
 ip route add 198.51.100.0/24 via 203.0.113.1 host-nat0
 ip route add 2001:db8:100:3400::/56 via 2001:db8:7::2 host-acc
 C
@@ -104,7 +106,7 @@ head -c 2000000 /dev/urandom >/tmp/blob; sum=$(md5sum </tmp/blob)
 at inet sh -c 'while true; do nc -l -p 81 -N </tmp/blob; done' >/dev/null 2>&1 &
 at inet sh -c 'while true; do nc -l -p 82 </dev/null >/tmp/up.part; mv /tmp/up.part /tmp/up; done' >/dev/null 2>&1 &
 at inet socat TCP4-LISTEN:83,fork,reuseaddr SYSTEM:'echo $SOCAT_PEERADDR $SOCAT_PEERPORT' >/dev/null 2>&1 &
-at inet socat UDP4-LISTEN:5000,fork EXEC:cat >/dev/null 2>&1 &
+at inet socat UDP4-LISTEN:5000,bind=$S,fork EXEC:cat >/dev/null 2>&1 &
 ping4() { at lan ping -c2 -W2 $S; }
 udp() { [ "$(echo hello | at lan socat -t3 - UDP4:$S:5000,shut-none)" = hello ]; }
 download() { [ "$(at lan timeout 60 nc -w 5 $S 81 </dev/null | md5sum)" = "$sum" ]; }
@@ -128,14 +130,15 @@ relay map-t
 traffic MAP-T
 echo "== MAP-E with VPP as the border relay =="
 relay map-e
-cfg "interface Tunnel1" "tunnel mode map-e" >/tmp/cfg.out
+# the MSS as docs/ipv4-over-ipv6.md recommends: VPP does not answer what is too long for MAP-E
+cfg "interface Tunnel1" "tunnel mode map-e" "ip tcp adjust-mss 1420" >/tmp/cfg.out
 traffic "MAP-E (kernel device)"
 cfg "nat64 map-e domain 1" "forwarding-mapping-rule 1" "ipv6-prefix 2001:db8:200::/48" "ipv4-prefix 203.0.115.0/28" "port-parameters share-ratio 16" >/tmp/cfg.out
 wait_for 20 "a forwarding rule makes it a TUN device" sh -c 'ip netns exec cpe ip -d link show dev Tunnel1 | grep -q tun'
 traffic "MAP-E (user space)"
 echo "== 6rd with VPP as the border relay =="
-echo "    $(vpp create 6rd tunnel ip6-pfx 2001:db8:6000::/40 ip4-pfx 192.0.0.0/16 ip4-src 192.0.2.1 2>&1)"
-r=$(vpp show interface | grep -o '^ip[a-z0-9]*6rd[a-z0-9]*\|^ipip[0-9]*\|^6rd[a-z0-9-]*' | head -1)
+r=$(vpp create 6rd tunnel ip6-pfx 2001:db8:6000::/40 ip4-pfx 192.0.0.0/16 ip4-src 192.0.2.1 | tail -1 | tr -d '\r ')
+echo "    VPP's interface: $r"
 vpp set interface state $r up; vpp set interface unnumbered $r use host-nat0; vpp ip route add 2001:db8:6000::/40 via $r
 wait_for 30 "6rd: the LAN reaches an IPv6 host" at lan ping -6 -c2 -W2 2001:db8:9::1
 at inet sh -c 'while true; do nc -6 -l -p 91 -N </tmp/blob; done' >/dev/null 2>&1 &
