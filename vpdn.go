@@ -228,12 +228,13 @@ func validateVPDN(c *Config) error {
 			continue
 		}
 		// what arrives at one address is protected or not: the kernel's policy decides
-		// before anybody knows which group it is for
+		// before anybody knows which group it is for, and it knows no VRF. A group
+		// without an address receives at those of its own VRF.
 		for j := range c.VPDN.Groups {
 			o := &c.VPDN.Groups[j]
 			if o == g || g.SourceIP == "" || // without an address the group is idle
 				o.Dialin != vpdnAccept || g.Dialin != vpdnAccept || o.CryptoProfile == g.CryptoProfile && o.VRF == g.VRF ||
-				o.SourceIP != "" && o.SourceIP != g.SourceIP {
+				o.SourceIP != "" && o.SourceIP != g.SourceIP || o.SourceIP == "" && o.VRF != g.VRF {
 				continue
 			}
 			return bad("vpdn-group %s receives at the same address without the same \"l2tp security crypto-profile\" and vrf: give the two different source-ip addresses", o.Name)

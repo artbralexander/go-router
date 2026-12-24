@@ -592,3 +592,37 @@ func TestIKEL2TPSelectors(t *testing.T) {
 		}
 	}
 }
+
+func TestVPDNProtectedAddressPerVRF(t *testing.T) {
+	text := "vrf definition RED\n" + vpdnCryptoText + strings.Replace(vpdnLNSText, " l2tp hidden\n", " l2tp security crypto-profile L2TP\n", 1) +
+		"vpdn-group OTHER\n accept-dialin\n  protocol l2tp\n  virtual-template 2\n vpn vrf RED\n l2tp tunnel password 0 x\n"
+	if p := planVPDN(vpdnParse(t, text)); len(p.Groups) != 2 {
+		t.Fatalf("idle: %v", p.Idle)
+	}
+	if _, err := parseIOS(vpdnBase + text + " source-ip 192.0.2.2\n"); err == nil {
+		t.Fatal("the same address in another VRF: accepted, and the policy would block it")
+	}
+}
+
+// The routers of lab/ipsec/l2tp.sh: a mistake in them should not need the VM to show.
+func TestVPDNLabConfigurations(t *testing.T) {
+	b, err := os.ReadFile("lab/ipsec/l2tp.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for start, groups := range map[string]int{"lnsconf() { cat <<X\n": 4, "begin lac <<X\n": 2} {
+		_, text, ok := strings.Cut(string(b), start)
+		text, _, ok2 := strings.Cut(text, "\nX\n")
+		if !ok || !ok2 {
+			t.Fatalf("no %q in the script", start)
+		}
+		c, err := parseIOS(strings.ReplaceAll(text, "$KEY", "lab-key") + "\n")
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		if p := planVPDN(c); len(p.Groups) != groups {
+			t.Errorf("%s: %d groups run, idle: %v", start, len(p.Groups), p.Idle)
+		}
+	}
+}
