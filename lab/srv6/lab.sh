@@ -217,7 +217,7 @@ wait_for 30 "FRR reads r1's locator, End and End.X SIDs" fhas "show isis databas
 G r1 "show isis segment-routing srv6 locators"; F "show isis database detail" | grep -iE "srv6|sid|^r[13]|locator" | head -60
 
 section "L3VPN over SRv6 with FRR and between bgprouters"
-wait_for 60 "r1: BGP to FRR" has r1 "show bgp summary" "2001:db8:ffff::2 .*[0-9]$|Established"
+wait_for 60 "r1: BGP to FRR" has r1 "show bgp summary" "2001:db8:ffff::2 .* [0-9:]+:[0-9]{2} +[1-9]"
 wait_for 60 "r1: FRR's route in the kernel, with its SID" sh_in r1 "ip route show vrf red 10.2.0.0/24 | grep 'encap ip6 .*dst fc00:0:2:.*dev srv6'"
 wait_for 30 "r1 -> FRR, red, IPv4" is a1 10.2.0.2 a2
 wait_for 30 "r1 -> FRR, blue (same addresses)" is b1 10.2.0.2 b2
@@ -240,7 +240,7 @@ N a1 ping -c3 -i0.3 -W1 10.2.0.2 >/dev/null; wait $!
 check "one IPv6 header, source and SID as configured, no routing header" sh -c 'cat /tmp/wire; grep -q "2001:db8:ffff::1 > fc00:0:2:.*" /tmp/wire && grep -q "next-header IPIP (4)" /tmp/wire && ! grep -qi "srcrt\|RT6" /tmp/wire'
 
 section "MTU"
-N a1 ping -c2 -W1 -M do -s 1460 10.2.0.2 > /tmp/m4; N a1 ping -c2 -W1 -M do -s 1460 fd02::2 > /tmp/m6
+N a1 ping -c2 -W1 -M do -s 1460 10.2.0.2 > /tmp/m4; N a1 ping -c2 -W1 -M do -s 1440 fd02::2 > /tmp/m6
 check "IPv4: fragmentation needed, mtu 1460" grep -E "mtu ?= ?1460" /tmp/m4
 check "IPv6: packet too big, mtu 1460" grep -E "mtu ?= ?1460" /tmp/m6
 check "1460 bytes pass" N a1 ping -c2 -W1 -M do -s 1432 10.2.0.2
@@ -315,7 +315,7 @@ N r1 nft -f - <<'X'
 table inet t {
   chain f {
     type filter hook forward priority 0;
-    iifname "eth1" oifname "srv6" counter comment "out"
+    iifname "red" oifname "srv6" counter comment "out"
     iifname "red" oifname "eth1" counter comment "in"
   }
 }
@@ -331,13 +331,14 @@ conf r1 "interface eth0" "segment-routing srv6" >/dev/null 2>&1
 wait_for 30 "back in the domain" is a1 10.2.0.2 a2
 conf r1 "no segment-routing srv6" > /tmp/c 2>&1; cat /tmp/c; sleep 3
 check "no segment-routing srv6: nothing is left in the kernel" sh_in r1 "ip link show srv6 2>&1; ip -6 rule; ip -6 route show table 1000320 2>&1; nft list tables; sysctl net.vrf.strict_mode; ! ip link show srv6 2>/dev/null && ! ip -6 rule | grep -q 1000320 && [ -z \"\$(ip -6 route show table 1000320 2>/dev/null)\" ] && ! nft list tables | grep -q bgprouter_srv6 && [ \$(sysctl -n net.vrf.strict_mode) = 0 ]"
-wait_for 20 "FRR loses the SID routes of r1" sh -c '! vtysh -N r2 -c "show bgp vrf red ipv4 unicast" | grep -q 10.1.0.0/24'
+wait_for 20 "FRR no longer has a SID for r1's routes (they carry the MPLS label instead)" sh -c 'vtysh -N r2 -c "show bgp ipv4 vpn 10.1.0.0/24" | tee /tmp/has; grep -q "Remote label" /tmp/has && ! grep -q "Remote SID" /tmp/has && ! ip -n r2 route show vrf red 10.1.0.0/24 | grep -q seg6'
 kill $(cat /tmp/r1.pid); wait $(cat /tmp/r1.pid) 2>/dev/null; cp /etc/go/r1.cfg /etc/go/r1/router.cfg; start_go r1
 wait_for 60 "r1 with its configuration again" is a1 10.2.0.2 a2
 check "with the same SID as before" [ "$(sid r1 End.DT46 'vrf red')" = "$S1" ]
 kill -9 $(cat /tmp/r1.pid); sleep 1; start_go r1
-wait_for 60 "after a crash" is a1 10.2.0.2 a2
-check "with the same SID" [ "$(sid r1 End.DT46 'vrf red')" = "$S1" ]
+same_sid() { local s=$(sid r1 End.DT46 'vrf red'); echo "now $s, before $S1"; [ "$s" = "$S1" ]; }
+wait_for 60 "after a crash the daemon has the same SID" same_sid
+wait_for 60 "and traffic works" is a1 10.2.0.2 a2
 refute "and the border" seen a1 10.66.6.6 shoot x 10.1.0.2 encap seg6 mode encap segs $S1 via 192.0.2.1 dev e0
 kill $(cat /tmp/r1.pid); wait $(cat /tmp/r1.pid) 2>/dev/null
 check "a clean stop leaves no SID" sh_in r1 "! ip link show srv6 2>/dev/null && ! ip -6 rule | grep -q 1000320 && ! nft list tables | grep -q bgprouter_srv6"
