@@ -317,7 +317,7 @@ dropped for want of an SA: r1 $a1, strongSwan $a2"; fi
   a=$(spis)
   loss 40 "strongSwan rekeys ESP every 5 s and IKE every 9 s under traffic"
   [ "$a" != "$(spis)" ] && ok "the SPIs changed" || bad "the SPIs changed"
-  [ $(ip -n r1 xfrm state | grep -c '^src') -le 6 ] && ok "no SAs pile up" || bad "no SAs pile up" "$(ip -n r1 xfrm state | grep ^src)"
+  [ $(ip -n r1 xfrm state | grep -c '^src') -le 6 ] && ok "no SAs pile up" || bad "no SAs pile up" "$(ip -n r1 xfrm state | grep -A1 ^src; swanctl --list-sas; grep -E 'sa (up|deleted)|rekey|ike sa' /tmp/r1.log | tail -60)"
   SSX="rekey_time = 0" SSC="rekey_time = 0"; ESPP=aes256gcm16-ecp384
   r1cfg 4 | sed 's/^ dpd.*/&\n lifetime 120/; s/^ set ikev2-profile SS/&\n set pfs group20\n set security-association lifetime seconds 120/' | fresh
   wait_for 10 "tunnel up" up

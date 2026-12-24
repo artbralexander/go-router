@@ -303,6 +303,31 @@ func TestCMapNarrowing(t *testing.T) {
 	}
 }
 
+// A peer that agrees to less than a packet needs must not be asked again at once: each time
+// it would give the same SA again. Another host, for which it would agree, still gets through.
+func TestCMapNarrowedSAsDoNotPileUp(t *testing.T) {
+	n := newCMapNet(t, 11)
+	a := n.add("192.0.2.1", cmapNodeConf("192.0.2.1", siteA, mapA))
+	n.add("198.51.100.1", cmapNodeConf("198.51.100.1", "ip access-list extended TO-A\n permit ip host 10.2.1.1 10.1.0.0 0.0.255.255\n permit ip host 10.2.2.1 10.1.0.0 0.0.255.255\n", mapB))
+	x, y, z := testPkt("10.1.0.1", "10.2.1.1", 1, 0, 0), testPkt("10.1.0.1", "10.2.2.1", 1, 0, 0), testPkt("10.1.0.1", "10.2.3.1", 1, 0, 0)
+	n.until(time.Minute, "the first host", func() bool { return a.forward(x) == "esp 198.51.100.1" })
+	ups := func() int { return strings.Count(a.log.String(), "ipsec sa up") }
+	was := ups()
+	for range 600 { // two minutes
+		if got := a.forward(z); got != "drop" {
+			t.Fatal(got)
+		}
+		n.run(200 * time.Millisecond)
+	}
+	if got := ups() - was; got == 0 || got > 10 {
+		t.Errorf("%d more SAs in two minutes", got)
+	}
+	n.until(45*time.Second, "another host", func() bool { return a.forward(y) == "esp 198.51.100.1" })
+	if a.forward(x) != "esp 198.51.100.1" {
+		t.Error("the first host lost its SA")
+	}
+}
+
 func TestCMapFailover(t *testing.T) {
 	n := newCMapNet(t, 4)
 	entry := "crypto map M 10 ipsec-isakmp\n match address TO-B\n set peer 198.51.100.2\n set peer 198.51.100.1 default\n set ikev2-profile P\n"

@@ -27,6 +27,7 @@ const (
 	cmapInitTries    = 3                // of IKE_SA_INIT, before the next peer has its turn
 	cmapMaxChildren  = 256              // of one peer
 	cmapSyncEvery    = time.Second
+	cmapMissRetry    = 30 * time.Second // at most, after an SA that the peer made too narrow
 )
 
 // cmapFlow is one pair of networks with SAs of its own.
@@ -40,6 +41,7 @@ type cmapFlow struct {
 
 	want   time.Time // until then a packet wants it
 	packet cmapPkt   // the one that did
+	asked  cmapPkt   // the one the last request was for
 	next   time.Time // when to ask for an SA again
 	fails  int
 }
@@ -300,6 +302,9 @@ func (m *cmapState) tick(now time.Time) {
 func (x *childOffer) offerFlow(sa *ikeSA, f *cmapFlow, old *childSA) {
 	x.flow, x.box = f, f.box
 	x.v4, x.v6 = !f.box.v6(), f.box.v6()
+	if old == nil {
+		f.asked = f.packet
+	}
 	if old != nil {
 		x.box = old.box
 	} else if f.box.has(f.packet) {
@@ -413,7 +418,14 @@ func (m *cmapState) forget(p *cmapFlow) {
 // flowUp takes over what a new child SA says: the entry's peer is the one it came from.
 func (sa *ikeSA) flowUp(ch *childSA) {
 	f := ch.flow
-	f.fails, f.next = 0, time.Time{}
+	if !f.asked.Src.IsValid() || ch.box.has(f.asked) {
+		f.fails, f.next = 0, time.Time{}
+	} else if t := sa.e.env.Now().Add(sa.e.jitter(cmapMissRetry)); f.next.After(t) {
+		// The peer agreed to less than the list has, and the packet that needed an SA is still
+		// without one. Asking again at once would give the same SA again, without end; but
+		// another packet, for which the peer would agree, must not wait for long either.
+		f.next = t
+	}
 	if f.owner != nil {
 		if !slices.Contains(f.m.peers, f) {
 			f.m.peers = append(f.m.peers, f)
