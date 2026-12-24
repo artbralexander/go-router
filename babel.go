@@ -184,6 +184,8 @@ type Babel struct {
 	kick chan struct{}
 
 	started              bool
+	quiet                bool // just started, see startQuiet
+	quietUntil, quietEnd time.Time
 	lastScan, nextCoarse time.Time
 	warned               map[string]bool
 	epoch                time.Time // of the timestamps
@@ -278,9 +280,39 @@ func (r *Babel) wake() {
 func (r *Babel) begin() {
 	r.epoch = r.now().Add(-time.Hour)
 	r.setID()
-	r.started = true
+	r.started, r.quiet, r.quietUntil = true, true, time.Time{}
 	r.watchIfaces()
 	r.updateLocal()
+}
+
+// babelQuiet is how long a starting router listens before it uses or announces a route, and
+// babelQuietMax how long interfaces that come up later can draw that out.
+const babelQuiet, babelQuietMax = 2 * time.Second, 6 * time.Second
+
+// startQuiet begins the quiet time when an interface opens. A router that crashed has
+// forgotten how near it has claimed to be to each prefix, so the feasibility condition does
+// not protect it, and neighbors that have not noticed the crash still send packets through
+// it: a route learned now could lead back here through them, or through others behind them.
+// RFC 8966 has the neighbors forget the router when its Hello numbers jump, but says nothing
+// about what the router does until they have. So it repeats, often enough to survive
+// losses, that it is new and that nothing it said before holds, and waits.
+func (r *Babel) startQuiet(now time.Time) {
+	if !r.quiet {
+		return
+	}
+	if r.quietUntil.IsZero() {
+		r.quietEnd = now.Add(babelQuietMax)
+	}
+	if r.quietUntil = now.Add(babelQuiet); r.quietUntil.After(r.quietEnd) {
+		r.quietUntil = r.quietEnd
+	}
+}
+
+func (r *Babel) endQuiet() {
+	r.quiet = false
+	for p, e := range r.table {
+		r.choose(p, e)
+	}
 }
 
 // work does what is due and returns when to call again.
@@ -297,6 +329,13 @@ func (r *Babel) work() time.Time {
 		r.coarse(now)
 	}
 	next := r.nextCoarse
+	if r.quiet && !r.quietUntil.IsZero() {
+		if !now.Before(r.quietUntil) {
+			r.endQuiet()
+		} else if r.quietUntil.Before(next) {
+			next = r.quietUntil
+		}
+	}
 	for _, i := range r.sortedIfs() {
 		r.ifTimers(i, now)
 	}
@@ -424,7 +463,7 @@ func (r *Babel) usable(p netip.Prefix, t *babelRoute) bool {
 // current is what the prefix is advertised with.
 func (r *Babel) current(e *babelEntry) (id babelID, seqno, metric uint16, ok bool) {
 	switch {
-	case e == nil:
+	case e == nil || r.quiet:
 	case e.local != nil:
 		return r.id, r.seqno, e.local.Metric, true
 	case e.sel != nil:
@@ -436,6 +475,9 @@ func (r *Babel) current(e *babelEntry) (id babelID, seqno, metric uint16, ok boo
 // choose selects the route of a prefix and tells whoever must know. It must run after
 // every change to the prefix's routes, their neighbors' costs or its own origin.
 func (r *Babel) choose(p netip.Prefix, e *babelEntry) {
+	if r.quiet {
+		return // endQuiet comes back
+	}
 	now := r.now()
 	var best *babelRoute
 	e.unsettled = false
@@ -1241,6 +1283,7 @@ func (r *Babel) watchIfaces() {
 			}
 			i.burst, i.nextHello, i.nextUpdate = 2, now, now.Add(i.par.Update)
 			i.full, i.wantAll = true, true
+			r.startQuiet(now)
 			r.soon(i, babelUrgentIn)
 		}
 	}

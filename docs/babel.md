@@ -154,6 +154,17 @@ starting router begins with a number taken from the clock, and with a new router
 one is configured. Without a clock (no RTC and no NTP yet) a configured `router-id` can make
 its prefixes unreachable for up to three minutes after a restart: leave it out there.
 
+A router that crashed has forgotten how near to each prefix it has claimed to be, and a
+neighbor that has not noticed the crash still sends packets through it. A route learned in
+that moment could lead back through that neighbor. RFC 8966 has the neighbors forget a router
+whose Hello numbers jump, but does not say what the router does until they have. This one
+listens first: for two seconds after its first interface is ready (up to six, when others
+follow) it repeats that nothing it said before holds, and it neither uses nor announces a
+route. So every start costs two seconds. What remains: a neighbor that receives
+none of these messages (ten or more per interface), or an interface that becomes ready later
+than that on a link that never went down, can still give a short loop, which ends with the
+next Hello that arrives.
+
 A router that is stopped retracts its routes. Retractions carry a router-id and, on
 interfaces with an IPv4 address, a next hop, which RFC 8966 does not ask for: FRR's babeld
 ignores one without them and would keep the dead route until it expires. `show ip protocols` lists the instance, `clear
@@ -197,6 +208,8 @@ babel neighbors [IF]` forgets the neighbors and finds them again.
 
 `TestBabelRandomNetworks` runs networks of 5 to 10 routers in virtual time with random
 topologies, costs, loss, crashes and restarts, looks for a loop after every single event,
-and compares the tables at rest with a shortest path calculation. `TestBabelStarvation` has the
+and compares the tables at rest with a shortest path calculation. `TestBabelQuickRestarts` does so
+with routers that crash and are back within two seconds (`LAB_ITER=N` for more networks).
+`TestBabelStarvation` has the
 example of RFC 8966 section 2.6. `bash lab/babel/verify.sh`
 ([operations.md](operations.md#babel-lab)) runs against babeld, BIRD 2 and FRR.

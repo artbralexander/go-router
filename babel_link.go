@@ -339,6 +339,9 @@ func (r *Babel) sayHello(i *babelIf, now time.Time) {
 	i.nextHello = now.Add(r.jitter(i.par.Hello*3/4, i.par.Hello))
 	often := i.burst > 0 || i.par.Type == babelWireless || i.par.Penalty > 0 || i.hellos%3 == 0
 	i.hellos++
+	if r.quiet {
+		i.nextHello = now.Add(r.jitter(100*time.Millisecond, 200*time.Millisecond))
+	}
 	if i.burst > 0 {
 		i.burst--
 		if i.burst > 0 {
@@ -362,6 +365,9 @@ func (r *Babel) sayHello(i *babelIf, now time.Time) {
 				stamps = []uint32{n.hisTx, n.hisRx}
 			}
 			p.ihu(a, n.rxcost, babelCS(3*i.par.Hello), stamps)
+		}
+		if r.quiet && r.quietUntil.Sub(now) > 50*time.Millisecond { // not where it could overtake the first updates
+			p.tlv(babelUpdate, []byte{0, 0, 0, 0}, be16s(i.updateCS(), r.seqno, babelInfinity))
 		}
 	})
 }

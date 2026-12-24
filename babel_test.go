@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -224,6 +226,7 @@ type babelNode struct {
 	run  *babelRun
 	next time.Time
 	up   bool
+	born time.Time
 }
 
 type babelWire struct {
@@ -339,7 +342,7 @@ func (n *babelNode) start() {
 	b.open = func(d *babelLink) (babelConn, error) {
 		return &babelFakeConn{n: n, ifn: d.Name, wire: n.on[d.Name], open: true}, nil
 	}
-	n.up = true
+	n.up, n.born = true, w.now
 	b.begin()
 	n.step()
 }
@@ -404,6 +407,24 @@ func (n *babelNode) via(p netip.Prefix) *babelNode {
 	return nil
 }
 
+// describe tells what each router of a loop knows, from x round to x.
+func (w *babelNet) describe(x *babelNode, p netip.Prefix) (out string) {
+	for n := x; ; {
+		to := n.via(p)
+		out += fmt.Sprintf("\n  %s (up %v) -> %s", n.name, w.now.Sub(n.born), to.name)
+		if e := n.table[p]; e != nil && e.sel != nil {
+			t := e.sel
+			out += fmt.Sprintf(" id %v seqno %d metric %d+%d, neighbor since %v", t.id, t.seqno, t.ref, t.nbr.cost, w.now.Sub(t.nbr.since))
+			if s := n.src[babelKey{p, t.id}]; s != nil {
+				out += fmt.Sprintf(", feasibility distance %d/%d", s.metric, s.seqno)
+			}
+		}
+		if n = to; n == x {
+			return out
+		}
+	}
+}
+
 func (w *babelNet) noLoop(n *babelNode) {
 	for _, o := range w.nodes {
 		p := o.loop()
@@ -411,11 +432,7 @@ func (w *babelNet) noLoop(n *babelNode) {
 		for x := n; x != nil && x.up; x = x.via(p) {
 			if seen[x] {
 				if w.loops++; w.loops < 5 {
-					var path []string
-					for k := range seen {
-						path = append(path, k.name)
-					}
-					w.t.Errorf("%v: routing loop for %s among %v", w.now.Sub(time.Unix(1_800_000_000, 0)), p, path)
+					w.t.Errorf("%v: routing loop for %s:%s", w.now.Sub(time.Unix(1_800_000_000, 0)), p, w.describe(x, p))
 				}
 				return
 			}
@@ -623,6 +640,42 @@ func TestBabelRandomNetworks(t *testing.T) {
 			}
 			if switches != 0 {
 				t.Errorf("%d route changes at rest", switches)
+			}
+		})
+	}
+}
+
+// TestBabelQuickRestarts: routers that crash and are back before their neighbors have
+// noticed. They have forgotten their feasibility distances, and a neighbor may still send
+// packets through them.
+func TestBabelQuickRestarts(t *testing.T) {
+	seeds := int64(40)
+	if n, _ := strconv.Atoi(os.Getenv("LAB_ITER")); n > 0 {
+		seeds = int64(n)
+	}
+	for seed := range seeds {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			t.Parallel()
+			w := newBabelNet(t, 1000+seed)
+			w.loss = []float64{0, 0.05, 0.25}[seed%3]
+			for range 4 + w.rng.Intn(5) {
+				w.node()
+			}
+			for k, n := range w.nodes[1:] {
+				w.wire(babelCostOf(1+w.rng.Intn(300)), n, w.nodes[w.rng.Intn(k+1)])
+			}
+			for range len(w.nodes) {
+				p := w.rng.Perm(len(w.nodes))
+				w.wire(babelCostOf(1+w.rng.Intn(300)), w.nodes[p[0]], w.nodes[p[1]])
+			}
+			w.startAll()
+			w.run(20 * time.Second)
+			for range 30 {
+				n := w.nodes[w.rng.Intn(len(w.nodes))]
+				n.crash()
+				w.run(time.Duration(w.rng.Int63n(int64(2 * time.Second))))
+				n.start()
+				w.run(time.Duration(w.rng.Int63n(int64(20 * time.Second))))
 			}
 		})
 	}
