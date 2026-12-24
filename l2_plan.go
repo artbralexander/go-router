@@ -441,7 +441,7 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 		sd := outers[name]
 		dev = sd.name
 		mkVLAN(sd)
-		if !shut[sd.parent] {
+		if !shut[sd.parent] && !st.Held[sd.parent] {
 			soft("ip", "link", "set", sd.parent, "up")
 		}
 		run("ip", "link", "set", sd.name, "up")
@@ -449,7 +449,7 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 	for _, sd := range subs {
 		dev = sd.name
 		mkVLAN(sd)
-		if _, qinq := outers[sd.parent]; !qinq && !shut[sd.parent] {
+		if _, qinq := outers[sd.parent]; !qinq && !shut[sd.parent] && !st.Held[sd.parent] {
 			soft("ip", "link", "set", sd.parent, "up")
 		}
 		up(sd.name)

@@ -170,12 +170,13 @@ type nat64Xlat struct {
 	size uint32 // addresses in nat64Range; tests make it smaller
 
 	stats nat64Counters
-	ipID  atomic.Uint32
+	siit
 }
 
 func newNAT64Xlat(s *nat64Snap) *nat64Xlat {
 	x := &nat64Xlat{now: time.Now, by6: map[netip.Addr]*nat64Binding{}, by4: map[netip.Addr]*nat64Binding{}, next: 2,
 		size: 1 << (32 - nat64Range.Bits())}
+	x.siit.m = x
 	x.snap.Store(s)
 	return x
 }
@@ -407,6 +408,79 @@ func clampMSS(tcp []byte, mss uint16) {
 }
 
 // ---------------------------------------------------------------------------
+// the header translation, for any mapping of addresses
+
+// siit translates packets as RFC 7915 describes; its mapper supplies the addresses.
+// Stateful NAT64 (nat64Xlat) and the customer side of 464XLAT (clat.go) use it.
+type siit struct {
+	m    xlatMapper
+	ipID atomic.Uint32
+}
+
+// xlatMapper translates the addresses of a packet, or refuses it.
+type xlatMapper interface {
+	map64(src, dst netip.Addr, m xlatMsg) (src4, dst4 netip.Addr, ok bool)
+	map46(src, dst netip.Addr, m xlatMsg) (src6, dst6 netip.Addr, ok bool)
+	// maxMSS is the largest TCP MSS a translated SYN may carry, 0 for no limit.
+	maxMSS(from6 bool) uint16
+}
+
+// xlatMsg is what a mapper may need to know about a packet besides its addresses.
+type xlatMsg struct {
+	inner   bool   // the packet quoted in an ICMP error: it travelled the other way
+	icmpErr bool   // an ICMP error, which any router on the way may have sent
+	proto   byte   // upper-layer protocol, as this family numbers it
+	l4      []byte // the upper layer from its header, nil in a later fragment
+	frag    bool   // a fragment, of the packet with this identification
+	fragID  uint32
+}
+
+func (x *nat64Xlat) maxMSS(from6 bool) uint16 {
+	if from6 {
+		return nat64MSS
+	}
+	return 0
+}
+
+func (x *nat64Xlat) map64(src, dst netip.Addr, m xlatMsg) (src4, dst4 netip.Addr, ok bool) {
+	s := x.snap.Load()
+	if m.inner {
+		if src4, ok = s.remoteTo4(src); ok {
+			dst4, ok = x.hostTo4(s, dst, src, false)
+		}
+		return src4, dst4, ok
+	}
+	if dst4, ok = s.remoteTo4(dst); ok {
+		src4, ok = x.hostTo4(s, src, dst, true)
+	}
+	return src4, dst4, ok
+}
+
+func (x *nat64Xlat) map46(src, dst netip.Addr, m xlatMsg) (src6, dst6 netip.Addr, ok bool) {
+	s := x.snap.Load()
+	if m.inner {
+		if src6, ok = x.hostTo6(s, src); ok {
+			dst6, ok = s.remoteTo6(dst)
+		}
+		return src6, dst6, ok
+	}
+	if dst6, ok = x.hostTo6(s, dst); !ok {
+		if !s.static4[dst].IsValid() {
+			x.stats.noBinding.Add(1)
+		}
+		return src6, dst6, false
+	}
+	if src6, ok = s.remoteTo6(src); !ok && m.icmpErr && unicast4(src) && !s.static4[src].IsValid() {
+		// An error from a router with a private address (often the router
+		// itself: "fragmentation needed" on a narrow uplink). RFC 6791 leaves
+		// its IPv6 source to the operator; embedding it, even under the
+		// well-known prefix, keeps path MTU discovery and traceroute working.
+		src6, ok = nat64Embed(s.prefix, src), true
+	}
+	return src6, dst6, ok
+}
+
+// ---------------------------------------------------------------------------
 // IPv6 -> IPv4
 
 // from6 translates a packet read from the device that the kernel routed to the
@@ -417,7 +491,7 @@ func (x *nat64Xlat) from6(p, out []byte) []byte {
 		return nil
 	}
 	x.stats.in6.Add(1)
-	r := x.xlat6(x.snap.Load(), p, out, false)
+	r := x.xlat6(p, out, false)
 	if r == nil {
 		x.stats.dropped.Add(1)
 		return nil
@@ -428,7 +502,7 @@ func (x *nat64Xlat) from6(p, out []byte) []byte {
 
 // xlat6 translates an IPv6 packet; inner is set for the packet quoted in an ICMPv6
 // error, whose source is the remote end and which may be truncated.
-func (x *nat64Xlat) xlat6(s *nat64Snap, p, out []byte, inner bool) []byte {
+func (x *siit) xlat6(p, out []byte, inner bool) []byte {
 	if len(p) < 40 || p[0]>>4 != 6 || len(out) < len(p) {
 		return nil
 	}
@@ -465,18 +539,13 @@ walk:
 	if off > len(p) || nh == 51 || nh == 50 && inner {
 		return nil
 	}
-	var src4, dst4 netip.Addr
-	var ok1, ok2 bool
-	if inner {
-		src4, ok1 = s.remoteTo4(src)
-		dst4, ok2 = x.hostTo4(s, dst, src, false)
-	} else {
-		dst4, ok2 = s.remoteTo4(dst)
-		if ok2 {
-			src4, ok1 = x.hostTo4(s, src, dst, true)
-		}
+	msg := xlatMsg{inner: inner, proto: nh, frag: frag, fragID: fragID}
+	if fragOff == 0 {
+		msg.l4 = p[off:]
+		msg.icmpErr = nh == 58 && !frag && len(p) > off && p[off] < 128
 	}
-	if !ok1 || !ok2 {
+	src4, dst4, ok := x.m.map64(src, dst, msg)
+	if !ok {
 		return nil
 	}
 	proto := nh
@@ -515,7 +584,7 @@ walk:
 		if frag {
 			return nil
 		}
-		m := x.icmp6to4(s, payload, out[20:], inner)
+		m := x.icmp6to4(payload, out[20:], inner)
 		if m < 0 {
 			return nil
 		}
@@ -529,8 +598,8 @@ walk:
 		if fragOff == 0 {
 			l4 := out[20:n]
 			fixL4(proto, l4, addrSum(src, dst), addrSum(src4, dst4))
-			if proto == 6 && !inner {
-				clampMSS(l4, nat64MSS)
+			if mss := x.m.maxMSS(true); proto == 6 && !inner && mss != 0 {
+				clampMSS(l4, mss)
 			}
 		}
 	}
@@ -539,7 +608,7 @@ walk:
 }
 
 // icmp6to4 translates an ICMPv6 message into out; it returns the length, or -1 to drop.
-func (x *nat64Xlat) icmp6to4(s *nat64Snap, m, out []byte, inner bool) int {
+func (x *siit) icmp6to4(m, out []byte, inner bool) int {
 	if len(m) < 8 {
 		return -1
 	}
@@ -580,7 +649,7 @@ func (x *nat64Xlat) icmp6to4(s *nat64Snap, m, out []byte, inner bool) int {
 		if inner {
 			return -1 // an error about an error
 		}
-		q := x.xlat6(s, m[8:], out[8:], true)
+		q := x.xlat6(m[8:], out[8:], true)
 		if q == nil {
 			return -1
 		}
@@ -598,7 +667,7 @@ func (x *nat64Xlat) icmp6to4(s *nat64Snap, m, out []byte, inner bool) int {
 // static address. It returns the IPv6 packet, written into out, or nil to drop it.
 func (x *nat64Xlat) from4(p, out []byte) []byte {
 	x.stats.in4.Add(1)
-	r := x.xlat4(x.snap.Load(), p, out, false)
+	r := x.xlat4(p, out, false)
 	if r == nil {
 		x.stats.dropped.Add(1)
 		return nil
@@ -617,7 +686,7 @@ func icmp4Error(p []byte, ihl int) bool {
 	return t == 3 || t == 11 || t == 12
 }
 
-func (x *nat64Xlat) xlat4(s *nat64Snap, p, out []byte, inner bool) []byte {
+func (x *siit) xlat4(p, out []byte, inner bool) []byte {
 	if len(p) < 20 || p[0]>>4 != 4 {
 		return nil
 	}
@@ -638,26 +707,12 @@ func (x *nat64Xlat) xlat4(s *nat64Snap, p, out []byte, inner bool) []byte {
 	proto := p[9]
 	src := netip.AddrFrom4([4]byte(p[12:16]))
 	dst := netip.AddrFrom4([4]byte(p[16:20]))
-	var src6, dst6 netip.Addr
-	var ok1, ok2 bool
-	if inner {
-		src6, ok1 = x.hostTo6(s, src)
-		dst6, ok2 = s.remoteTo6(dst)
-	} else {
-		dst6, ok2 = x.hostTo6(s, dst)
-		if !ok2 && !s.static4[dst].IsValid() {
-			x.stats.noBinding.Add(1)
-		}
-		src6, ok1 = s.remoteTo6(src)
-		if !ok1 && icmp4Error(p, ihl) && unicast4(src) && !s.static4[src].IsValid() {
-			// An error from a router with a private address (often the router
-			// itself: "fragmentation needed" on a narrow uplink). RFC 6791 leaves
-			// its IPv6 source to the operator; embedding it, even under the
-			// well-known prefix, keeps path MTU discovery and traceroute working.
-			src6, ok1 = nat64Embed(s.prefix, src), true
-		}
+	msg := xlatMsg{inner: inner, proto: proto, icmpErr: icmp4Error(p, ihl), frag: frag, fragID: uint32(binary.BigEndian.Uint16(p[4:]))}
+	if fragOff == 0 {
+		msg.l4 = p[ihl:]
 	}
-	if !ok1 || !ok2 {
+	src6, dst6, ok := x.m.map46(src, dst, msg)
+	if !ok {
 		return nil
 	}
 	nh := proto
@@ -691,7 +746,7 @@ func (x *nat64Xlat) xlat4(s *nat64Snap, p, out []byte, inner bool) []byte {
 		if frag {
 			return nil
 		}
-		m := x.icmp4to6(s, payload, out[n:], inner, src6, dst6)
+		m := x.icmp4to6(payload, out[n:], inner, src6, dst6)
 		if m < 0 {
 			return nil
 		}
@@ -716,6 +771,9 @@ func (x *nat64Xlat) xlat4(s *nat64Snap, p, out []byte, inner bool) []byte {
 			} else {
 				fixL4(proto, l4, addrSum(src, dst), addrSum(src6, dst6))
 			}
+			if mss := x.m.maxMSS(false); proto == 6 && !inner && mss != 0 {
+				clampMSS(l4, mss)
+			}
 		}
 	}
 	if plen > 0xffff {
@@ -726,7 +784,7 @@ func (x *nat64Xlat) xlat4(s *nat64Snap, p, out []byte, inner bool) []byte {
 }
 
 // icmp4to6 translates an ICMPv4 message into out; it returns the length, or -1.
-func (x *nat64Xlat) icmp4to6(s *nat64Snap, m, out []byte, inner bool, src6, dst6 netip.Addr) int {
+func (x *siit) icmp4to6(m, out []byte, inner bool, src6, dst6 netip.Addr) int {
 	if len(m) < 8 {
 		return -1
 	}
@@ -771,7 +829,7 @@ func (x *nat64Xlat) icmp4to6(s *nat64Snap, m, out []byte, inner bool, src6, dst6
 		if inner {
 			return -1
 		}
-		q := x.xlat4(s, m[8:], out[8:], true)
+		q := x.xlat4(m[8:], out[8:], true)
 		if q == nil {
 			return -1
 		}

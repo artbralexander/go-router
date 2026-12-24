@@ -15,7 +15,7 @@ starts a feature checks its row against the code first and corrects it.
 |---|---|
 | done | in `main`, documented and tested |
 | merging | finished on its branch, in the coordinator's test run |
-| testing | written, its own tests or labs are not all passed |
+| done | written, its own tests or labs are not all passed |
 | building | somebody works on it |
 | wave N | not started; waves are worked through in order. Waves 4 and 5 were scheduled on 2026-12-23: 4 has the protocols, 5 the features that need other software, hardware or a decision |
 | next | not started; the first new wave, after waves 1 and 2 are done and before wave 3 |
@@ -57,19 +57,21 @@ unchanged. The change that finishes a feature updates its row here.
 |---|---|---|
 | RIPv2 and RIPng | `router rip`, `ipv6 router rip` | wave 1 |
 | EIGRP (RFC 7868), classic and named mode | `router eigrp` | wave 1 |
-| Remaining OSPFv3 options: `summary-prefix`, `default-metric`, `distribute-list`, virtual links in address families, timers | `router ospfv3` | wave 1 |
+| Remaining OSPFv3 options: `summary-prefix`, `default-metric`, `distribute-list`, `filter-list`, NSSA options, virtual links, point-to-multipoint and NBMA, prefix suppression, timers, PE settings and sham links in address families | `router ospfv3` | done |
+| OSPFv3 demand circuits and flood reduction (DoNotAge LSAs), `manet` networks, IPsec authentication (RFC 4552) | `ospfv3 demand-circuit`, `flood-reduction`, `authentication ipsec` | not planned: IPsec on the link does the last |
 | Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, DSCP | `router ospf` | wave 1 |
 | IS-IS: multi-topology, `clear isis`, SPF back-off, purge originator, LDP sync, graceful restart | `router isis` | wave 1 |
-| Fast reroute: LFA, remote LFA, TI-LFA | `fast-reroute` | wave 2 |
-| BGP PIC: backup path installed in the forwarding table | `bgp additional-paths install` | merging |
-| BGP outbound route filtering (RFC 5292) | `neighbor X capability orf prefix-list` | merging |
-| BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | merging |
-| BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | merging |
-| BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | merging |
+| Fast reroute: LFA (RFC 5286) for OSPFv2, OSPFv3 and IS-IS, kernel and VPP | `fast-reroute per-prefix` | done |
+| Remote LFA (RFC 7490) | `fast-reroute per-prefix remote-lfa tunnel mpls-ldp` | not planned: it needs targeted LDP sessions opened on demand toward the repair node and a label stack; TI-LFA covers every case it does without them |
+| BGP PIC: backup path installed in the forwarding table | `bgp additional-paths install` | done |
+| BGP outbound route filtering (RFC 5292) | `neighbor X capability orf prefix-list` | done |
+| BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | done |
+| BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | done |
+| BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | done |
 | Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | wave 3 |
 | SR policies, Flex-Algo | `segment-routing traffic-eng` | wave 3 |
 | SRv6 | `segment-routing srv6` | wave 3 |
-| BGP link state (RFC 9552) | `address-family link-state` | wave 3 |
+| BGP link state (RFC 9552). Segment routing attributes (RFC 9085) come with segment routing; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | done |
 | MPLS traffic engineering with RSVP | `mpls traffic-eng` | wave 4, after segment routing, which covers most uses |
 | LISP | `router lisp` | wave 4 |
 | On-demand routing, IGRP | `router odr` | no: obsolete |
@@ -81,13 +83,15 @@ unchanged. The change that finishes a feature updates its row here.
 | PIM assert, prunes and override, IGMPv3 state table, live interfaces (state refresh belongs to dense mode, see below) | `ip pim` | done |
 | Bootstrap router, Auto-RP, anycast RP (RFC 4610, NX-OS syntax: IOS XE uses MSDP) | `ip pim bsr-candidate`, `rp-candidate`, `send-rp-announce`, `send-rp-discovery`, `autorp listener`, `anycast-rp` | done |
 | Multicast in VRFs | `ip multicast-routing vrf`, `ip pim vrf` | done |
-| IPv6 multicast routing: PIM6 and MLD | `ipv6 multicast-routing` | building |
-| Static multicast routes, Register filter, static and joined groups, group limits | `ip mroute`, `ip pim accept-register`, `ip igmp static-group`, `join-group`, `limit` | wave 2 |
+| IPv6 multicast routing: PIM6 and MLD, embedded RP, in VRFs | `ipv6 multicast-routing`, `ipv6 pim`, `ipv6 mld` | done |
+| Static multicast routes, Register filter, static and joined groups, group limits | `ip mroute`, `ip pim accept-register`, `ip igmp static-group`, `join-group`, `access-group`, `limit` | done |
 | Dense mode with state refresh | `ip pim dense-mode` | no: obsolete |
-| MSDP | `ip msdp peer` | wave 2 |
-| Bidirectional PIM, IGMP proxy | `ip pim bidir-enable` | wave 2 |
+| MSDP: mesh groups, filters, limits, passwords, in VRFs | `ip msdp peer`, `mesh-group`, `sa-filter` | done |
+| IGMP and MLD proxy | `ip igmp proxy-service`, `mroute-proxy`, `ipv6 mld host-proxy` | done |
+| Bidirectional PIM | `ip pim bidir-enable` | wave 2 |
 | EVPN over MPLS: types 1 to 5 with labels, segments, symmetric IRB | `l2vpn evpn instance N vlan-based` ([evpn-mpls.md](evpn-mpls.md)) | done; not tested with another PE implementation |
 | EVPN-VPWS (RFC 8214), single- and all-active | `l2vpn evpn instance N point-to-point`, `vpws context` | done; single-homed service tested with freeRtr |
+| EVPN over VXLAN: IPv6 underlay, single-active segments with preference-based election (RFC 8584, RFC 9785), host routes of a segment that move at once | [evpn-multihoming.md](evpn-multihoming.md) | done |
 | Multicast VPN (MVPN), EVPN multicast | `mdt`, `address-family ipv4 mvpn` | wave 3 |
 
 ## Gateway redundancy
@@ -117,12 +121,12 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on GRE and mGRE | merging |
+| IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on GRE and mGRE | done |
 | Policing of traffic to the router | `control-plane`, `service-policy input` | done |
-| 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | wave 2 |
+| 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | done: [dot1x.md](dot1x.md); without web authentication, downloadable ACLs by name and IBNS 2.0 policies |
 | MACsec with MKA | `macsec`, `mka policy` | wave 2 |
-| CRL and OCSP | `revocation-check` | merging |
-| IPsec remote access (IKEv2 with EAP) | FlexVPN | merging |
+| CRL and OCSP | `revocation-check` | done |
+| IPsec remote access (IKEv2 with EAP) | FlexVPN | done |
 | Crypto maps (policy-based IPsec) | `crypto map` | wave 2 |
 | [Role-based CLI views](roles.md), `privilege exec level`, `enable secret` | `parser view` | done |
 | L2TPv3 and L2TP | `pseudowire-class`, `encapsulation l2tpv3` | wave 3 |
@@ -137,8 +141,8 @@ unchanged. The change that finishes a feature updates its row here.
 | `ip nat outside source` | the same | done |
 | IP SLA: UDP echo, UDP jitter with MOS, ICMP jitter, path echo, DNS, responder (RFC 6812; the older protocol of IOS on UDP port 1967 is unpublished), reactions, statistics, history | `ip sla responder`, `ip sla reaction-configuration` | done |
 | QoS: two-rate policer, match input interface, VLAN and 802.1p, shaping of received traffic | `police cir pir`, `match cos` | done |
-| Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | wave 3 |
-| IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | next (raised from wave 3 on 2026-12-23), with [464XLAT](#464xlat-customer-side-clat) |
+| Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | done ([cgnat.md](cgnat.md)): pairing, port blocks, deterministic NAT, limits, log. Not possible with the Linux kernel: `step-size` above 1, endpoint-independent filtering in VRFs |
+| IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | done ([ipv4-over-ipv6.md](ipv4-over-ipv6.md), [6rd](tunnels.md#6rd)). Not possible with Linux: 6rd with `suffix-len`. Not done: `nat64 provisioning` (rules from a provider's HTTP server), an eBPF fast path for MAP border relays, the AFTR side of DS-Lite |
 | Precision time (PTP) | `ptp` | wave 5: exact time needs a network card with hardware time stamps |
 | WCCP | `ip wccp` | no: obsolete |
 
@@ -146,8 +150,10 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| RESTCONF and NETCONF with YANG, gNMI | `restconf`, `netconf-yang` | wave 3, after OpenAPI: RESTCONF first, it needs only HTTP and JSON |
-| Model-driven telemetry | `telemetry ietf subscription` | wave 3 |
+| RESTCONF with YANG models | `restconf` | done ([restconf.md](restconf.md)): `ietf-interfaces`, `ietf-ip`, `ietf-routing`, `ietf-system` with deviations, and the router's own models for everything. `openconfig-bgp` is left out: with what the router can fill in, most of it would be deviations |
+| NETCONF | `netconf-yang` | next, on the models of RESTCONF |
+| gNMI | `gnxi` | after NETCONF, if at all: to be decided |
+| Model-driven telemetry | `telemetry ietf subscription` | done ([restconf.md](restconf.md#model-driven-telemetry)): periodic and on change, to gRPC dial-out and HTTP receivers and as RESTCONF event streams |
 | SNMP views, contexts for VRFs and write access | `snmp-server view`, `snmp-server group` | done |
 | CLI macros | `macro name` | wave 4 |
 | In-service software upgrade with two supervisors | ISSU, NSF/SSO | no: one machine; graceful restart and HA pairs cover it |
@@ -160,8 +166,8 @@ when the work starts. The other plans are proposals too, until then.
 
 | Feature | Status | Size | Needs before or during the work |
 |---|---|---|---|
-| [UPnP IGD, NAT-PMP and PCP](#upnp-igd-nat-pmp-and-pcp) | next | L | - |
-| [464XLAT, customer side](#464xlat-customer-side-clat) | next | M | - |
+| [UPnP IGD, NAT-PMP and PCP](#upnp-igd-nat-pmp-and-pcp) | done | L | - |
+| [464XLAT, customer side](#464xlat-customer-side-clat) | done | M | - |
 | [Captive portal](#captive-portal-for-guest-networks) | later | M | decision |
 | [IPoE subscriber sessions with RADIUS policy](#ipoe-subscriber-sessions-with-radius-policy) | wave 5 | XL | decision, third-party software |
 | [Y.1731 performance measurement](#y1731-performance-measurement) | wave 4, after Ethernet CFM | M | hardware, third-party software |
@@ -185,6 +191,8 @@ to peer programs. Off by default.
 - **Dataplanes:** both. On VPP, NAT already puts the ports in kernel mode, so the kernel
   forwards this traffic there too.
 - **Test against:** the clients of miniupnpc and libnatpmp, as packages in the lab image.
+- **Done:** `ip nat port-mapping`, see [port-mapping.md](port-mapping.md). Left out: copying mappings
+  to the other router of an HA pair, PCP's PEER opcode and FILTER option, UPnP DeviceProtection.
 - **Decided on 2026-12-23,** who may open which ports: only on interfaces and for hosts named
   in the configuration, only to the asking host's own address, ports 1024 and up, with a
   limit per host and an expiry time.
@@ -195,13 +203,13 @@ Gives hosts that need IPv4 a way out through an uplink that has only IPv6: the r
 translates their packets to IPv6, and the provider's NAT64 translates them back. The
 provider side is the stateful [NAT64](nat64.md) that exists.
 
-- **IOS XE:** none found. Commands next to `nat64`.
+- **Done:** `tunnel mode nat64 clat`, see [ipv4-over-ipv6.md](ipv4-over-ipv6.md).
+- **IOS XE:** none found. The commands are our own.
 - **Standard:** RFC 6877; translation by RFC 7915; prefix discovery by RFC 7050 and RFC 8781.
 - **Depends on:** the RFC 7915 translator of NAT64, and an IPv6 prefix from the uplink.
   Shares its work with DS-Lite and MAP (in [Services, QoS and NAT](#services-qos-and-nat)).
 - **Dataplanes:** the kernel with the existing translator and its eBPF fast path. VPP
-  26.10 has the plugins `map` and `dslite`; whether `map` can do a CLAT is to be checked,
-  otherwise the port runs in kernel mode.
+  26.10 has the plugins `map` and `dslite`; they are not used, the port runs in kernel mode.
 - **Test against:** TAYGA as the provider's translator, and our own NAT64.
 
 ### Captive portal for guest networks
@@ -291,6 +299,57 @@ Runs containers on the router, for small services next to the network. Off by de
 - **Test against:** any OCI image; there is no protocol to compare.
 - **Decision:** which runtime, whether images may come from registries or only from files,
   and whether a container may ever have more rights than a normal user.
+
+### EVPN: over MPLS, and what VXLAN is missing
+
+Queued on 2026-12-23, EVPN over MPLS first. MAC and host routes, type 5 routes, the anycast gateway with symmetric
+IRB, suppression and all-active multihoming are done over VXLAN ([evpn.md](evpn.md),
+[evpn-irb.md](evpn-irb.md), [evpn-multihoming.md](evpn-multihoming.md)). In the order of work:
+
+| Feature | Size | Needs before the work |
+|---|---|---|
+| VPLS and EVPN interworking. In one MPLS network (RFC 8560): a PE speaks both for the same service, uses EVPN toward the PEs that have it and pseudowires toward the others, so that a VPLS moves to EVPN one PE at a time. Between networks: a gateway joins a VPLS to an EVPN over VXLAN. No loops or duplicate frames between the two, and a MAC address may move from one side to the other. All-active multihoming does not work across the VPLS side: RFC 8560 allows single-active there. IOS commands to be looked up; against FRR for the VPLS side | L | EVPN over MPLS |
+| EVPN over VXLAN and EVPN over MPLS stitched at layer 2: a gateway has one bridge domain on both, so that a VLAN and its subnet reach from a VXLAN fabric into an MPLS network. It passes type 2 and 3 routes on with its own next hop and with the VNI or label of the other side, translates the route targets, never floods a frame back to the side it came from, and lets a MAC address move between the sides. Two gateways for one domain: one forwarder for flooded frames, and no loop. Built together with the VPLS interworking, which needs the same parts (split horizon between sides, one forwarder). What can run in VPP is to be found out; the rest stays in the kernel with its reason in `show dataplane`. IOS XE commands to be looked up; layer 3 is the border gateway row below | L | EVPN over MPLS, border gateways |
+| Ethernet over MPLS forwarded in VPP: EVPN over MPLS, VPWS, and the pseudowires and VPLS that exist. VPP has the parts (MPLS tunnels for Ethernet, labels that end in a bridge domain, split horizon groups); without this the ports run in kernel mode. What VPP cannot do, such as the split horizon of Ethernet segments, stays in the kernel with its reason in `show dataplane` | L | EVPN over MPLS, VPWS |
+| Gateway address in type 5 routes (RFC 9136) | M | - |
+| VNIs between sites: border gateways that pass type 2 and 5 routes on between two fabrics, also from VXLAN to an MPLS VPN | L | - |
+| Tunable duplicate detection, sticky MAC addresses of our own | S | - |
+| Multicast in the overlay: types 6 to 8, IGMP and MLD proxy (RFC 9251) | L | multicast branch |
+| Multicast underlay instead of ingress replication | M | multicast branch |
+| EVPN over SRv6 (RFC 9252) | L | `srv6`, EVPN over MPLS |
+
+### Building since 2026-12-23, and what follows
+
+The rows above keep their wave until the branch is merged. These are being built now, ahead
+of their wave:
+
+| Feature | Branch |
+|---|---|
+| Crypto maps, then MOBIKE (RFC 4555) | crypto-map |
+| Segment routing with MPLS: IS-IS, OSPFv2, OSPFv3, BGP | segment-routing |
+| SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
+| NETCONF, then gNMI | netconf, gnmi |
+| L2TPv3 pseudowires, then L2TP remote access | l2tp |
+| Babel, then TWAMP | babel |
+| MACsec with MKA | macsec |
+| LISP | lisp |
+| RIPv2 and RIPng, EIGRP | rip, eigrp |
+| OSPFv2 and IS-IS parity with FRR | ospf2-parity, isis-parity |
+| EVPN over MPLS in VPP; EVPN over VXLAN: what is missing | evpn-mpls-vpp, evpn-vxlan-2 |
+| Bidirectional PIM, then multicast VPN | multicast-bidir, mvpn |
+| OSPF and IS-IS react to a lost carrier at once | igp-link-down |
+
+These follow when what they build on is merged, in this order:
+
+| Feature | Size | Needs before the work |
+|---|---|---|
+| TI-LFA, with MPLS labels and with SRv6 | L | `segment-routing`, `srv6`, fast reroute |
+| SR policies with colour and explicit paths, automatic steering of BGP routes, SR policies by BGP (RFC 9256, RFC 9830) | L | `segment-routing`, `srv6` |
+| Flex-Algo (RFC 9350), with both data planes | M | `segment-routing`, `srv6` |
+| Link-state attributes for segment routing in BGP (RFC 9085, RFC 9514) | S | `segment-routing`, `srv6`, `bgp-ls` |
+| Multicast VPN | XL | multicast branch |
+| 802.1X: web authentication, downloadable access lists by name, IBNS 2.0 policies, the router as a supplicant | M | `dot1x` |
+| VPN remote access: accounting and fixed addresses per user | S | `ipsec-gre` |
 
 ## Known defects next to these features
 

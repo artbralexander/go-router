@@ -215,7 +215,7 @@ func listenPort(port string, done <-chan struct{}, heard func(arpHeard)) {
 				if ll, ok := from.(*syscall.SockaddrLinklayer); ok && ll.Pkttype == packetOutgoing {
 					continue
 				}
-				if h, ok := parseARP(buf[:n]); ok {
+				if h, ok := parseARP(buf[:n]); ok && dot1xAdmitsFrame(port, buf[:n]) { // port access control
 					heard(h)
 				}
 			}

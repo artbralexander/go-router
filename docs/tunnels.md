@@ -9,7 +9,8 @@ VXLAN with BGP signalling comes with EVPN ([vrf-vpn.md](vrf-vpn.md)). Multipoint
 with NHRP (DMVPN) has its own document: [dmvpn.md](dmvpn.md), and so have the encrypted
 tunnels, `tunnel mode ipsec ipv4|ipv6`: [ipsec.md](ipsec.md). GRE itself is not encrypted;
 [`tunnel protection`](ipsec.md#gre-and-dmvpn) encrypts `gre ip`, `gre ipv6` and
-`gre multipoint`.
+`gre multipoint`. IPv4 through a provider that has only IPv6 (464XLAT, DS-Lite, MAP-E, MAP-T) is in
+[ipv4-over-ipv6.md](ipv4-over-ipv6.md).
 
 ## Modes
 
@@ -22,6 +23,10 @@ tunnels, `tunnel mode ipsec ipv4|ipv6`: [ipsec.md](ipsec.md). GRE itself is not 
 | `ipv6` | IPv4 and IPv6 over an IPv6 underlay (IOS "generic packet tunnelling in IPv6", RFC 2473), interoperable with Linux `ip6tnl mode any` | IPv4, IPv6 | IPv6, next header 4 or 41 | `ip6tnl`, mode any |
 | `ethernet gre ipv4` | Bridging two sites: the tunnel is an Ethernet port (`switchport`, `bridge-group`) | Ethernet frames | IPv4, protocol 47 (0x6558) | `gretap` |
 | `ethernet gre ipv6` | The same over IPv6 | Ethernet frames | IPv6, next header 47 | `ip6gretap` |
+| `nat64 clat` | 464XLAT customer side ([ipv4-over-ipv6.md](ipv4-over-ipv6.md#464xlat-customer-side-clat)) | IPv4 | translated to IPv6 | `tun` |
+| `ds-lite` | DS-Lite customer side ([ipv4-over-ipv6.md](ipv4-over-ipv6.md#ds-lite-b4)) | IPv4 | IPv6, next header 4 | `ip6tnl`, mode ipip6 |
+| `map-e`, `nat64 map-t` | MAP customer edge or border relay ([ipv4-over-ipv6.md](ipv4-over-ipv6.md#map-e-and-map-t)) | IPv4 | IPv6, next header 4, or translated | `ip6tnl` or `tun` |
+| `ipv6ip 6rd` | IPv6 through an IPv4-only provider ([below](#6rd)) | IPv6 | IPv4, protocol 41 | `sit` |
 | `gre multipoint` | DMVPN hubs and spokes ([dmvpn.md](dmvpn.md)) | IPv4, IPv6 | IPv4, protocol 47, no fixed destination | `gre` without `remote` |
 
 ```
@@ -246,6 +251,74 @@ is kept down; when the address changes, the device's destination is changed in p
 address stays in use and `show tunnel` reports the error. The name is looked up in the
 default VRF, through the system resolver.
 
+## 6rd
+
+`tunnel mode ipv6ip 6rd` (RFC 5969) gets IPv6 from a provider whose network has only IPv4. The
+customer's IPv6 prefix is the provider's 6rd prefix followed by the customer's IPv4 address, so
+nothing is delegated. The commands are those of IOS; `tunnel 6rd dhcp` is bgprouter's own.
+
+```
+ipv6 general-prefix ISP 6rd Tunnel1
+!
+interface eth0
+ ip address dhcp
+!
+interface Tunnel1
+ ipv6 address ISP ::1/128
+ tunnel mode ipv6ip 6rd
+ tunnel source eth0
+ tunnel 6rd dhcp
+!
+interface eth1
+ ipv6 address ISP ::1:0:0:0:1/64
+ ipv6 nd ra
+!
+ipv6 route ::/0 Tunnel1
+```
+
+| Command | Notes |
+|---|---|
+| `tunnel source INTERFACE \| A.B.C.D` | Its IPv4 address becomes a part of the prefix. A new address is a new prefix |
+| `tunnel 6rd dhcp` | Take the rest from DHCP option 212. Instead of: |
+| `tunnel 6rd prefix X:X::X/M` | The provider's 6rd prefix |
+| `tunnel 6rd ipv4 prefix-len N` | Leading bits that all customers' IPv4 addresses share, and that are left out (default 0). `suffix-len` can only be 0 |
+| `tunnel 6rd br A.B.C.D` | The border relay. Without one only other customers are reached |
+| `tunnel mtu N` | Default: MTU of the source - 20, at least 1280 |
+| `tunnel vrf`, `tunnel ttl`, `tunnel tos` | As for the other modes |
+| `ipv6 general-prefix NAME 6rd TunnelN` | Gives the customer's prefix a name |
+| `ipv6 address NAME X:X::X/M` | On any interface: the bits after the prefix. With 6rd prefix 2001:db8::/32, `prefix-len 8` and address 10.100.100.2 the prefix is 2001:db8:6464:200::/56, and `::1:0:0:0:1/64` gives 2001:db8:6464:201::1/64. A /64 is announced to hosts where `ipv6 nd ra` is on |
+
+The 6rd prefix and the IPv4 bits together must not be longer than 64 bits. Routes into the
+interface go to the border relay, and traffic for another customer goes straight to that
+customer. The rest of the own prefix, which no LAN has, is `unreachable`, so it cannot go round
+in circles.
+
+**Spoofing.** A packet from another customer must carry an IPv6 source that belongs to the IPv4
+address it came from; one from outside the 6rd prefix must come from the border relay. The
+kernel checks the first, the nftables table `ip bgprouter_6rd_TunnelN` the second and counts
+what it drops. With `input-policy drop` or a WAN zone, protocol 41 is accepted on the tunnel
+source by itself.
+
+When the address, the relay or the option changes, the interface follows within two seconds and
+the LANs are renumbered; hosts get the new prefix at once and the old one with lifetime 0. While
+something is missing the interface is down and `show tunnel` says why.
+
+```
+router# show tunnel 6rd
+Interface Tunnel1:
+  Tunnel Source: 10.100.100.2
+  6RD: Operational, V6 Prefix: 2001:db8::/32
+       V4 Common Prefix Length: 8, Value: 10.0.0.0
+       V4 Common Suffix Length: 0, Value: 0.0.0.0
+       Border Relay address: 10.0.0.1
+       General Prefix: 2001:db8:6464:200::/56
+```
+
+`show tunnel 6rd destination X:X::X/M` tells where packets for an IPv6 address go, and `show
+tunnel 6rd prefix A.B.C.D` which prefix a customer has. The router can be a customer or, with its
+own address as `tunnel 6rd br`, the border relay. Lab: `lab/v4overv6/sixrd.sh`, against Linux
+`sit` devices.
+
 ## Statistics
 
 `show interfaces TunnelN` adds IOS's tunnel lines (source, destination, protocol and
@@ -254,7 +327,7 @@ out, errors and drops, read from the kernel device).
 
 ## Not implemented
 
-- ERSPAN; automatic 6to4, 6rd and ISATAP tunnels; L2TPv3.
+- ERSPAN; automatic 6to4 and ISATAP tunnels; L2TPv3.
 - `tunnel tos` or TTL inherited per packet beyond Linux's defaults, and the IPv6
   encapsulation limit option, which stays at Linux's default (4).
 - GRE keepalives over IPv6 transport (IOS has them only for `gre ip` too).

@@ -185,6 +185,7 @@ func isisIfNodes() []*cliNode {
 			kw("disable", "Do not pad hellos").set(func(b *iosB, _ []string) error { f := false; ic(b).HelloPadding = &f; return nil }),
 			kw("enable", "Pad hellos (default)").set(func(b *iosB, _ []string) error { ic(b).HelloPadding = nil; return nil })),
 		flagNode("prefix-suppression", "Do not advertise the interface prefix (RFC 6860 style)", func(b *iosB, on bool) { ic(b).PrefixSuppress = on }),
+		isisFRRIfNode(ic),
 	}
 }
 
@@ -213,6 +214,9 @@ func isisRouterLines(is *ISISConfig) []string {
 	if is.DefaultOriginate {
 		l = append(l, "default-information originate")
 	}
+	if is.LinkState != nil {
+		l = append(l, is.LinkState.line()) // bgp_ls.go
+	}
 	if is.AreaAuth != nil {
 		l = append(l, authLine("area-password", is.AreaAuth))
 	}
@@ -238,7 +242,7 @@ func isisRouterLines(is *ISISConfig) []string {
 			l = append(l, f.line)
 		}
 	}
-	return l
+	return append(l, is.FastReroute.lines()...) // igp_frr.go
 }
 
 // isisIfLines renders the "isis ..." interface commands (without ip router isis).
@@ -253,6 +257,7 @@ func isisIfLines(i ISISIfaceConf) []string {
 	if i.Network == "broadcast" {
 		l = append(l, "isis network broadcast")
 	}
+	l = append(l, i.FRR.lines()...) // igp_frr.go
 	if i.BFD {
 		l = append(l, "isis bfd")
 	}

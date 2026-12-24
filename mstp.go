@@ -218,6 +218,7 @@ type mstpBridge struct {
 	ports map[string]*mstpPort
 	names []string // sorted
 	now   func() time.Time
+	flush []mstpFlush // to flush when the states are written (applyKernel)
 }
 
 func newMSTPBridge(name string, conf mstpConf, mac [6]byte, io stpTreeIO) *mstpBridge {
@@ -761,11 +762,11 @@ func (b *mstpBridge) run() {
 			break
 		}
 	}
+	b.rootGuard()
+	b.applyKernel()
 	for _, n := range b.names {
 		b.transmit(b.ports[n])
 	}
-	b.rootGuard()
-	b.applyKernel()
 }
 
 // rootGuard notes the ports that root guard holds back. A guarded port is never selected as
@@ -1183,7 +1184,7 @@ func (b *mstpBridge) tcm(p *mstpPort, i int, pt *mstpPT) bool {
 		case !active && !pt.learn:
 			pt.tc = tcInactive
 			pt.tcWhile = 0
-			b.io.Flush(p.name, b.trees[i].id)
+			b.flush = append(b.flush, mstpFlush{p.name, b.trees[i].id})
 		}
 	case tcActive:
 		switch {
@@ -1198,7 +1199,7 @@ func (b *mstpBridge) tcm(p *mstpPort, i int, pt *mstpPT) bool {
 		case pt.tcProp:
 			pt.tcProp = false
 			b.newTcWhile(p, i, pt)
-			b.io.Flush(p.name, b.trees[i].id)
+			b.flush = append(b.flush, mstpFlush{p.name, b.trees[i].id})
 		}
 	}
 	if pt.forward != pt.wasFwd {
@@ -1320,7 +1321,26 @@ func (pt *mstpPT) flags() uint8 {
 	return f.Flags
 }
 
+// applyKernel writes the states and flushes, in the order that rstpBridge.applyKernel explains.
 func (b *mstpBridge) applyKernel() {
+	b.setStates(false)
+	b.setStates(true)
+	done := map[mstpFlush]bool{}
+	for _, f := range b.flush {
+		if !done[f] {
+			done[f] = true
+			b.io.Flush(f.port, f.inst)
+		}
+	}
+	b.flush = nil
+}
+
+type mstpFlush struct {
+	port string
+	inst int
+}
+
+func (b *mstpBridge) setStates(forward bool) {
 	for _, n := range b.names {
 		p := b.ports[n]
 		for i, pt := range p.t {
@@ -1333,7 +1353,11 @@ func (b *mstpBridge) applyKernel() {
 			case pt.learn:
 				want = kLearning
 			}
-			if want != pt.kstate {
+			if want != pt.kstate && (want == kForwarding) == forward {
+				if (pt.kstate == kForwarding || pt.kstate == kLearning) && !forward {
+					// also when the state machines have started again (SetConf)
+					b.flush = append(b.flush, mstpFlush{p.name, b.trees[i].id})
+				}
 				pt.kstate = want
 				b.io.SetState(p.name, b.trees[i].id, want)
 			}

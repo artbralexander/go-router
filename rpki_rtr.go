@@ -380,6 +380,31 @@ const (
 	rtrReconnectMax = time.Minute
 )
 
+// rtrBackoff decides how long to wait before the next connection to a cache.
+type rtrBackoff struct{ lost time.Duration } // the wait after the next lost connection
+
+// next returns the wait after a connection that was held for some time and ended. synced: it
+// brought records; answered: the cache is there and does not serve us; desync: the data was
+// dropped as corrupt. When that is the first answer, the cache only does not know our session
+// any more, and the next query does not ask about it.
+func (w *rtrBackoff) next(held, retry time.Duration, synced, answered, desync bool) time.Duration {
+	// It worked in between, unless it ends right after each answer: then the waits still grow.
+	if held > rtrReconnectMax || synced && held > w.lost {
+		w.lost = rtrReconnectMin
+	}
+	switch {
+	case desync && !synced:
+		return min(retry, rtrReconnectMin) // whatever the wait had grown to: the cache is back
+	case answered && !desync:
+		// The Retry Interval of the cache, often ten minutes, is for queries it did not answer
+		// well. A cache that only restarts is back in seconds.
+		return retry
+	}
+	d := min(retry, max(w.lost, rtrReconnectMin))
+	w.lost = min(2*max(w.lost, rtrReconnectMin), rtrReconnectMax)
+	return d
+}
+
 // rtrAnswered tells a cache that answered, with an error report or with something wrong,
 // from one that cannot be reached or went away.
 func rtrAnswered(err error) bool {
@@ -402,13 +427,11 @@ func (b *BGP) runRTR(ctx context.Context, addr string, s rtrState, maxVer byte) 
 		s.retry = 30 * time.Second
 	}
 	ver := maxVer
-	lost := rtrReconnectMin // the wait after the next lost connection
+	var back rtrBackoff
 	for ctx.Err() == nil {
-		start := time.Now()
+		start, before := time.Now(), s.expires
 		err := b.rtrSession(ctx, addr, &s, ver)
-		if time.Since(start) > rtrReconnectMax {
-			lost = rtrReconnectMin // it worked in between; not so one that ends right after each answer
-		}
+		held, synced := time.Since(start), s.expires != before
 		if ctx.Err() != nil {
 			return
 		}
@@ -420,22 +443,16 @@ func (b *BGP) runRTR(ctx context.Context, addr string, s rtrState, maxVer byte) 
 		}
 		ver = maxVer
 		b.log.Warn("RPKI cache unavailable", "cache", addr, "error", err)
-		slow := rtrAnswered(err)
+		desync := false
 		if rtrFatal(err) && s.table != nil {
 			// A cache that restarted has a new session ID and answers a query of the old session
 			// with "corrupt data" (RFC 8210, 5.1). The next query asks for everything.
-			slow = !rtrIsCorrupt(err)
+			desync = rtrIsCorrupt(err)
 			b.log.Warn("RPKI data dropped after a fatal protocol error", "cache", addr)
 			s = rtrState{retry: s.retry}
 		}
 		b.rpkiSynced(addr, &s, err)
-		// The Retry Interval of the cache, often ten minutes, is for queries it did not answer
-		// well. A cache that only restarts is back in seconds.
-		wait := s.retry
-		if !slow {
-			wait = min(wait, lost)
-			lost = min(2*lost, rtrReconnectMax)
-		}
+		wait := back.next(held, s.retry, synced, rtrAnswered(err), desync)
 		select {
 		case <-ctx.Done():
 			return

@@ -13,10 +13,12 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/reconfiguration.md](docs/reconfiguration.md) | What each configuration change interrupts, commit mode, rollback |
 | [docs/config-management.md](docs/config-management.md) | Configuration archive and revisions, comparing, rollback and `configure replace`, confirmed changes, locking, backups, secrets, startup recovery, factory reset |
 | [docs/automation.md](docs/automation.md) | Managing the router from tools: merging lines with check mode and differences, the OpenAPI description, the Ansible collection, `api get/post` over SSH |
+| [docs/restconf.md](docs/restconf.md) | RESTCONF (RFC 8040) with YANG models, model-driven telemetry over gRPC, HTTP and event streams |
 | [docs/interfaces.md](docs/interfaces.md) | Interface settings: shutdown, MAC address, speed/duplex, unnumbered, QinQ, proxy ARP/ND, static ARP/ND, counters and link monitoring |
 | [docs/layer2.md](docs/layer2.md) | VLANs, trunks, bridging, spanning tree, port-channels, LLDP |
 | [docs/switching.md](docs/switching.md) | Port mirroring and ERSPAN, storm control, err-disable recovery, private VLANs, CDP, UDLD, voice VLAN |
 | [docs/lan-guard.md](docs/lan-guard.md) | Rogue hosts on the LAN: DHCP snooping, ARP inspection, source guard, RA guard, DHCPv6 guard, ND inspection |
+| [docs/dot1x.md](docs/dot1x.md) | Port access control: 802.1X and MAC authentication with RADIUS, host modes, VLAN and access list from the server, CoA |
 | [docs/routing.md](docs/routing.md) | RIB and distances; BGP best path, advertisement, communities and policy; OSPF; IS-IS |
 | [docs/feature-tracker.md](docs/feature-tracker.md) | What is missing next to Cisco IOS XE, what is being built and what comes next |
 | [docs/igp-parity.md](docs/igp-parity.md) | OSPF, OSPFv3 and IS-IS feature by feature next to FRR: what is there, what is missing |
@@ -53,6 +55,9 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/firewall.md](docs/firewall.md) | Firewall operator guide: object groups, access lists, policies, and how to see what the firewall decides |
 | [docs/firewall-acceleration.md](docs/firewall-acceleration.md) | Extended access lists (`ip access-group`), and the optional nftables flowtable and XDP backends: eligibility, security properties, `show firewall acceleration`, measured results |
 | [docs/nat.md](docs/nat.md) | NAT operator guide: overload, multi-WAN, exemptions, port forwards and ranges, hairpin, NAT66, connection tracking timeouts, show and clear commands, troubleshooting |
+| [docs/port-mapping.md](docs/port-mapping.md) | Port mapping: LAN hosts open ports themselves with UPnP IGD, NAT-PMP and PCP (off by default): policy, limits, security, troubleshooting |
+| [docs/cgnat.md](docs/cgnat.md) | Carrier-grade NAT: address pairing, port blocks, deterministic NAT, limits per subscriber, endpoint-independent mapping, logging |
+| [docs/ipv4-over-ipv6.md](docs/ipv4-over-ipv6.md) | IPv4 through an IPv6-only provider: 464XLAT customer side (CLAT), DS-Lite (B4), MAP-E and MAP-T |
 | [docs/nat64.md](docs/nat64.md) | Stateful NAT64 for IPv6-only networks, in VRFs too: configuration, the eBPF kernel fast path, troubleshooting |
 | [docs/vm.md](docs/vm.md#install-on-hardware) | Installing on hardware from the bootable ISO (USB stick or DVD, BIOS or UEFI) |
 | [docs/upgrades.md](docs/upgrades.md) | Upgrading the VM from a URL or USB stick, fallback and rollback |
@@ -76,7 +81,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | Policy | Prefix-lists. Standard, expanded, large and extended community lists. AS-path lists. Route-maps with on-match/goto/call. Every FRR community type. Policy changes are applied live, with no session reset. |
 | IGPs | OSPFv2 (multi-area, ABR, NSSA, virtual links, graceful restart as helper and restarting router (RFC 3623), summarisation, authentication) and OSPFv3 for IPv6 and IPv4 (RFC 5340, address families RFC 5838, multi-area, stub and NSSA areas, ECMP, graceful restart RFC 5187). IS-IS Level 1/2 with broadcast and point-to-point circuits, authentication, attached bit, ECMP, IPv4 and IPv6. Interfaces that vanish and return are picked up again. |
 | Layer 2 | VLANs with access/trunk ports and SVIs, classic bridge groups, 802.1D spanning tree, and RSTP, MSTP and Rapid PVST+ (implemented natively) with root, loop and BPDU guard, LACP and static port-channels, MAC table, LLDP (tested against lldpd). IOS commands; see [docs/layer2.md](docs/layer2.md). |
-| Multicast | PIM sparse mode (static RPs, bootstrap router, Auto-RP, anycast RP, SSM, asserts, SPT switchover) with IGMPv2/v3, in the default table and in VRFs, kernel forwarding, and IPv4/IPv6 multicast BGP address families. Interoperates with FRR pimd. |
+| Multicast | PIM sparse mode (static RPs, bootstrap router, Auto-RP, anycast RP, MSDP, SSM, asserts, SPT switchover) with IGMPv2/v3, the same for IPv6 with MLD and embedded RPs, static groups, limits, static multicast routes and an IGMP/MLD proxy, in the default table and in VRFs, kernel forwarding, and IPv4/IPv6 multicast BGP address families. Interoperates with FRR pimd and pim6d. |
 | BFD | RFC 5880/5881/5883 sessions (single hop and multihop, IPv4 and IPv6) with BGP, OSPFv2, OSPFv3, IS-IS and static-route clients. Interoperates with FRR bfdd. |
 | MPLS / LDP | LDP (RFC 5036) with link and targeted sessions and TCP MD5; label push, swap and penultimate hop popping; BGP-free core; VPNv4/VPNv6 (6VPE) over LDP transport, as PE or P. Tested against FRR ldpd; see [docs/mpls.md](docs/mpls.md). |
 | L2VPN | Ethernet pseudowires (`xconnect`, RFC 4447/4448) on ports and VLAN subinterfaces, and VPLS: manual LDP members (RFC 4762), BGP auto-discovery with LDP FEC 129 (RFC 6074) or BGP signalling (RFC 4761). Bridge domains with MAC withdrawal and split horizon; an eBPF dataplane over the kernel bridge. See [docs/l2vpn.md](docs/l2vpn.md). |

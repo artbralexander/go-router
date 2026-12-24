@@ -93,9 +93,12 @@ ip access-list extended TO-PARTNERS
   `/etc/resolv.conf`. It asks for A and AAAA records and follows CNAMEs.
 - It asks again when the shortest TTL of the answer runs out: at least every 5 seconds, at
   most every hour. A negative answer (NXDOMAIN, no records) empties the name's addresses
-  until the next lookup, after the SOA's TTL. A failed lookup (timeout, SERVFAIL) keeps
+  until the next lookup, after the SOA's TTL and 5 minutes at most. A failed lookup (timeout, SERVFAIL) keeps
   the previous addresses and is retried every 30 seconds, so a DNS outage does not cut
   traffic that was allowed.
+- With `ip dns server`, only the router's own forwarder is asked, never the servers in
+  `/etc/resolv.conf`. Every name is looked up again when the forwarder starts and when its
+  configuration changes, so a new `ip host` applies at once.
 - Each answer replaces the name's addresses. A name whose servers hand out a rotating
   subset of a large pool matches only the subset of the last answer.
 - After each round of lookups the resolver rewrites the group's sets (`og4_NAME`,
@@ -695,7 +698,7 @@ Rules:
   A zone-pair to `self` therefore does not cut BGP, OSPF or the other protocols the
   configuration itself runs. Those allowances ([firewall_allow.go](../firewall_allow.go))
   are: ICMP and ICMPv6 to the router from anywhere; BGP and BFD from configured
-  neighbors; OSPF, OSPFv3, PIM, IGMP and LDP on the interfaces that run them; the DHCP
+  neighbors; OSPF, OSPFv3, PIM, IGMP, MLD, MSDP and LDP on the interfaces that run them; the DHCP
   and DHCPv6 server on pool interfaces; the DHCP clients on the WAN interface; WireGuard
   and GRE endpoints; and, when configured, VXLAN and multi-hop BFD from any interface
   that is not `ip nat outside`. A zone-pair to `self` cannot drop these (ping to the router

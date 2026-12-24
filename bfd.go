@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -128,14 +129,7 @@ type bfdSession struct {
 	dialErr        error
 	dialWarned     bool // dialErr is in the log
 	dialAt         time.Time
-
-	// what the kernel last said about the session's place (bfd_vrf.go)
-	vrf   string // the VRF of the device in the key
-	vrfOK bool
-	vrfAt time.Time
-	via   string // the VRF of the interface toward the peer
-	viaOK bool
-	viaAt time.Time
+	dialing        bool // a goroutine is opening the socket
 
 	clients map[int]func(up bool)
 
@@ -149,7 +143,11 @@ type BFD struct {
 	cfg *BFDConfig
 	log *slog.Logger
 
+	// mu is held for every packet sent and received: nothing done under it may ask the
+	// kernel about devices, which takes seconds while something else changes them. Sockets
+	// are opened (redial) and devices looked up (facts) in goroutines of their own.
 	mu       sync.Mutex
+	running  bool // Run is serving; before that, everything is done in place
 	sessions map[bfdKey]*bfdSession
 	byDisc   map[uint32]*bfdSession
 	nextDisc uint32
@@ -165,10 +163,11 @@ type BFD struct {
 	srcFor   func(peer netip.Addr, vrf string) netip.Addr
 
 	// VRFs (bfd_vrf.go): the VRF of a device, and the interface toward a peer
-	vrfOf    func(dev string) (string, bool)
-	egress   func(peer netip.Addr, vrf string) string
-	arrivals arrivalCache
-	warned   map[bfdWarnKey]time.Time
+	vrfOf   func(dev string) (string, bool)
+	egress  func(peer netip.Addr, vrf string) string
+	facts   bfdFacts
+	waiting atomic.Int32 // packets that wait for an answer about their interface
+	warned  map[bfdWarnKey]time.Time
 }
 
 func newBFD(cfg *BFDConfig) *BFD {
@@ -316,14 +315,78 @@ func (b *BFD) newSession(k bfdKey, mult uint8, rx, tx uint32, passive, shut bool
 	b.byDisc[s.myDisc] = s
 	s.txAt = time.Now()
 	b.redial(s, time.Now())
+	if b.running {
+		b.sessionVRF(s) // asks now, so that the first packet finds the answer
+	}
 	return s
 }
 
-// redial (re)creates the session's socket; b.mu must be held.
+// bfdOpened is what opening a session's sockets brought.
+type bfdOpened struct {
+	sender  bfdSender
+	err     error
+	echoer  bfdEchoer
+	echoErr error
+}
+
+func (o bfdOpened) close() {
+	if o.sender != nil {
+		o.sender.Close()
+	}
+	if o.echoer != nil {
+		o.echoer.Close()
+	}
+}
+
+// open opens the sockets of a session. It may take long.
+func (b *BFD) open(k bfdKey, echo bool) (o bfdOpened) {
+	if o.sender, o.err = b.dial(k.peer, k.local, k.iface, k.multi); o.err != nil {
+		return bfdOpened{err: o.err}
+	}
+	if echo && b.dialEcho != nil {
+		local := k.local
+		if !local.IsValid() {
+			local = o.sender.LocalAddr()
+		}
+		if o.echoer, o.echoErr = b.dialEcho(k.peer, local, k.iface); o.echoErr != nil {
+			o.echoer = nil
+		}
+	}
+	return o
+}
+
+// redial (re)creates the session's socket, and its echo transmitter when it has none; b.mu
+// must be held. While the engine runs that happens in the background, because the other
+// sessions must go on sending.
 func (b *BFD) redial(s *bfdSession, now time.Time) {
+	if s.dialing {
+		return // it starts when b.mu is free, so it sees what the caller changes now
+	}
 	s.dialAt = now
-	sd, err := b.dial(s.key.peer, s.key.local, s.key.iface, s.key.multi)
-	if err != nil {
+	if !b.running {
+		b.opened(s, b.open(s.key, s.echoOn && s.echoer == nil), now)
+		return
+	}
+	s.dialing = true
+	go func() {
+		b.mu.Lock()
+		echo := s.echoOn && s.echoer == nil
+		b.mu.Unlock()
+		o := b.open(s.key, echo)
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		s.dialing = false
+		if !b.running || b.sessions[s.key] != s {
+			o.close()
+			return
+		}
+		b.opened(s, o, time.Now())
+	}()
+}
+
+// opened takes over the sockets of a session; b.mu must be held.
+func (b *BFD) opened(s *bfdSession, o bfdOpened, now time.Time) {
+	if err := o.err; err != nil {
 		if b.mayWarn(s.key, bfdErrKind(err), now) {
 			b.log.Warn("cannot open session socket, retrying every second", "peer", s.key.peer, "local", s.key.local, "iface", s.key.iface, "err", err)
 			s.dialWarned = true
@@ -334,18 +397,18 @@ func (b *BFD) redial(s *bfdSession, now time.Time) {
 	if s.dialWarned {
 		b.log.Info("session socket open again", "peer", s.key.peer, "iface", s.key.iface)
 	}
-	s.dialErr, s.dialWarned, s.sender = nil, false, sd
-	if s.echoOn && s.echoer == nil && b.dialEcho != nil {
-		local := s.key.local
-		if !local.IsValid() {
-			local = sd.LocalAddr()
-		}
-		if e, err := b.dialEcho(s.key.peer, local, s.key.iface); err != nil {
-			if b.mayWarn(s.key, "echo: "+bfdErrKind(err), now) {
-				b.log.Warn("echo unavailable for this session, using control packets only", "peer", s.key.peer, "iface", s.key.iface, "err", err)
-			}
+	if s.sender != nil {
+		s.sender.Close()
+	}
+	s.dialErr, s.dialWarned, s.sender = nil, false, o.sender
+	if err := o.echoErr; err != nil && b.mayWarn(s.key, "echo: "+bfdErrKind(err), now) {
+		b.log.Warn("echo unavailable for this session, using control packets only", "peer", s.key.peer, "iface", s.key.iface, "err", err)
+	}
+	if o.echoer != nil {
+		if s.echoOn && s.echoer == nil {
+			s.echoer = o.echoer
 		} else {
-			s.echoer = e
+			o.echoer.Close() // switched off meanwhile
 		}
 	}
 }
@@ -433,7 +496,7 @@ func (b *BFD) setState(s *bfdSession, st, diag uint8, now time.Time) []func() {
 	}
 	was := s.state
 	s.state, s.diag = st, diag
-	b.log.Info("session state", "peer", s.key.peer, "iface", s.key.iface, "from", bfdStateName(was), "to", bfdStateName(st), "diag", bfdDiagName(diag))
+	b.log.Info("session state", "peer", s.key.peer, "iface", s.key.iface, "from", bfdStateName(was), "to", bfdStateName(st), "diag", bfdDiagName(diag), "remoteDiag", bfdDiagName(s.remoteDiag))
 	var out []func()
 	switch {
 	case st == bfdUp:
@@ -498,7 +561,7 @@ func (b *BFD) receiveIn(data []byte, src netip.Addr, multi bool, ttl int, in bfd
 			s = nil
 		}
 		if s != nil {
-			if ok, _ := b.takes(s, in, now); !ok {
+			if ok, _ := b.takes(s, in); !ok {
 				s = nil // a packet of another VRF
 			}
 		}
@@ -517,7 +580,7 @@ func (b *BFD) receiveIn(data []byte, src netip.Addr, multi bool, ttl int, in bfd
 			if multi && in.dst.IsValid() && c.key.local.IsValid() && c.key.local != in.dst {
 				continue // RFC 5883: the address pair names a multihop session
 			}
-			ok, own := b.takes(c, in, now)
+			ok, own := b.takes(c, in)
 			if !ok {
 				continue
 			}
@@ -680,6 +743,9 @@ func (b *BFD) init() {
 
 func (b *BFD) Run(ctx context.Context) error {
 	b.init()
+	b.mu.Lock()
+	b.running = true
+	b.mu.Unlock()
 	for _, port := range []int{bfdPortSingle, bfdPortMulti, bfdPortEcho} {
 		ln, err := b.listen(port)
 		if err != nil {
@@ -692,16 +758,14 @@ func (b *BFD) Run(ctx context.Context) error {
 				if err != nil {
 					return
 				}
-				in, ok := b.arrival(to.ifindex)
-				if !ok {
-					continue
-				}
-				in.dst = to.addr
-				if port == bfdPortEcho {
-					b.receiveEcho(d, in)
-					continue
-				}
-				b.receiveIn(d, src, port == bfdPortMulti, ttl, in)
+				b.accept(to.ifindex, func(in bfdArrival) {
+					in.dst = to.addr
+					if port == bfdPortEcho {
+						b.receiveEcho(d, in)
+						return
+					}
+					b.receiveIn(d, src, port == bfdPortMulti, ttl, in)
+				})
 			}
 		}()
 		defer ln.Close()
@@ -712,6 +776,7 @@ func (b *BFD) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			b.mu.Lock()
+			b.running = false
 			for _, s := range b.sessions {
 				if s.sender != nil {
 					s.sender.Close()
@@ -771,7 +836,7 @@ func (b *BFD) Status() BFDStatus {
 		ps.EchoRxMs, ps.EchoTxMs = float64(s.cfgEchoRx)/1000, float64(s.cfgEchoTx)/1000
 		ps.EchoSent, ps.EchoReceived = s.echoTx, s.echoRxCnt
 		ps.RemoteEchoRxMs = float64(s.remoteEchoRx) / 1000
-		if ps.VRF, _ = b.sessionVRF(s, time.Now()); ps.VRF == s.key.iface {
+		if ps.VRF, _ = b.sessionVRF(s); ps.VRF == s.key.iface {
 			ps.Interface = "" // bound to the VRF, not to an interface
 		}
 		if s.key.local.IsValid() {

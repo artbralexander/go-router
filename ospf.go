@@ -47,6 +47,7 @@ const (
 )
 
 type OSPF struct {
+	lfa  *lfaResult // fast-reroute, of the last SPF run (igp_lfa_proto.go)
 	cfg  *OSPFConfig
 	rid  uint32
 	area uint32
@@ -683,15 +684,17 @@ func (o *OSPF) recvHello(i *ospfIface, h ospfHeader, body []byte, src netip.Addr
 	}
 	if !i.noDR() {
 		o.grHello(i, hp) // ospf_gr.go
-		if i.state == "Waiting" && (hp.BDR == src || (hp.DR == src && hp.BDR.IsUnspecified())) {
+		// BackupSeen counts only with communication in both directions (RFC 2328 9.2): until
+		// then the neighbor is no candidate, and this router would elect itself
+		if i.state == "Waiting" && n.state >= nbrTwoWay && (hp.BDR == src || (hp.DR == src && hp.BDR.IsUnspecified())) {
 			o.elect(i) // BackupSeen
 			needElect = false
 		}
 		if oldPrio != n.prio || (oldDR == src) != (n.dr == src) || (oldBDR == src) != (n.bdr == src) {
 			needElect = true
 		}
-		if needElect && i.state != "Waiting" {
-			o.elect(i)
+		if needElect {
+			o.neighborChange(i)
 		}
 	}
 	o.adjOK(i)
@@ -728,7 +731,7 @@ func (o *OSPF) setNbrState(n *ospfNbr, st int) {
 	if st >= nbrLoading {
 		n.guard.done()
 	}
-	o.log.Info("neighbor state", "if", n.ifc.Name(), "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
+	o.log.Log(context.Background(), o.cfg.adjLog(old, st), "neighbor state", "if", n.ifc.Name(), "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
 	if old == nbrFull || st == nbrFull {
 		o.dirty = true
 		o.bfdSync(n)
@@ -746,6 +749,9 @@ func (o *OSPF) bfdSync(n *ospfNbr) {
 		}
 		return
 	}
+	if n.bfdStop == nil {
+		o.mrib.FailNeighbor(n.ifc.ifc.Index, n.addr, false) // full again (rib_pic.go)
+	}
 	if o.bfd == nil || !n.ifc.cfg.BFD || n.bfdStop != nil {
 		return
 	}
@@ -753,7 +759,9 @@ func (o *OSPF) bfdSync(n *ospfNbr) {
 	if n.ifc.sham != nil {
 		dev, multi = o.vrf, true
 	}
+	index, addr := n.ifc.ifc.Index, n.addr
 	n.bfdStop = o.bfd.Watch(n.addr, n.ifc.ifc.Addr, dev, multi, "", func(up bool) {
+		o.mrib.FailNeighbor(index, addr, !up) // fast-reroute, before SPF (rib_pic.go)
 		if up {
 			return
 		}
@@ -778,6 +786,16 @@ func (o *OSPF) clearLists(n *ospfNbr) {
 	n.rxmt = map[lsaKey]*ospfLSA{}
 	n.lastSent = nil
 	n.lastRx.valid = false
+}
+
+// neighborChange holds the election again after a change among the neighbors. While the
+// interface is Waiting there is none: only the end of the wait and BackupSeen end that state
+// (RFC 2328 section 9.3). Electing earlier would make this router the DR of a LAN whose DR
+// it has not heard yet, and with the higher router ID it would take the role from it.
+func (o *OSPF) neighborChange(i *ospfIface) {
+	if i.state != "Waiting" {
+		o.elect(i)
+	}
 }
 
 // elect runs the DR/BDR election (RFC 2328 9.4).
@@ -981,7 +999,7 @@ func (o *OSPF) recvDBD(n *ospfNbr, b []byte) {
 	if n.state == nbrInit {
 		o.setNbrState(n, nbrTwoWay)
 		if !n.ifc.noDR() {
-			o.elect(n.ifc)
+			o.neighborChange(n.ifc)
 		}
 		o.adjOK(n.ifc)
 	}

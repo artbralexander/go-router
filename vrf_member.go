@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log/slog"
 	"maps"
 	"net"
@@ -203,6 +204,26 @@ func parseIfInet6(text, dev string) (out []netip.Prefix) {
 func linkLocalAddrs(dev string) []netip.Prefix {
 	b, _ := os.ReadFile("/proc/net/if_inet6")
 	return parseIfInet6(string(b), dev)
+}
+
+// addrTentative reports whether duplicate address detection still runs for an address, or
+// failed: nothing can be sent from it.
+func addrTentative(dev string, a netip.Addr) bool {
+	b, _ := os.ReadFile("/proc/net/if_inet6")
+	return tentativeIn(string(b), dev, a)
+}
+
+func tentativeIn(text, dev string, a netip.Addr) bool {
+	const dadFailed, optimistic, tentative = 0x08, 0x04, 0x40 // IFA_F_*
+	for _, line := range strings.Split(text, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 6 || f[5] != dev || f[0] != fmt.Sprintf("%x", a.AsSlice()) {
+			continue
+		}
+		flags, err := strconv.ParseUint(f[4], 16, 32)
+		return err == nil && (flags&dadFailed != 0 || flags&tentative != 0 && flags&optimistic == 0)
+	}
+	return false
 }
 
 // noAddrGen reports whether the kernel makes no link-local addresses for a device

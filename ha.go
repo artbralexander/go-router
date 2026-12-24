@@ -191,6 +191,7 @@ func (r *Router) haUnits(old, target *Config, add func(*unit) *unit) {
 					rib = r.vrfs.lookup(v).mrib
 				}
 				w := newWAN(cfg, rib)
+				w.setAddr, w.delAddr = r.learned.replace, r.learned.remove
 				w.noDefault.Store(true)
 				w.onDNS = func([]netip.Addr) { r.refreshUpstreams() }
 				w.onPD = r.delegatedFrom(iface, false) // mwan_pd.go
@@ -200,6 +201,7 @@ func (r *Router) haUnits(old, target *Config, add func(*unit) *unit) {
 					}
 				}
 				w.release = func() bool { return r.ctx.Err() == nil }
+				w.follow(&r.access) // v6access.go
 				h := r.haState()
 				h.mu.Lock()
 				h.extra[iface] = w
@@ -209,6 +211,7 @@ func (r *Router) haUnits(old, target *Config, add func(*unit) *unit) {
 					delete(h.extra, iface)
 					h.mu.Unlock()
 					r.forgetPD(iface)
+					r.learned.forgetIPv4(iface)
 					r.refreshUpstreams()
 				})
 				r.launch("wan-uplink "+iface, "wan "+iface, w.Run)

@@ -26,6 +26,17 @@ var webFiles embed.FS
 const redacted = "********"
 
 func (r *Router) webHandler(auth *WebConfig) http.Handler {
+	next := r.restconfHandler(r.webMux()) // RESTCONF is answered from the same endpoints (restconf.go)
+	if auth != nil {                      // system area: logins and access classes change in place (mgmt.go)
+		login := newWebAuth(auth)
+		r.sys.webAuth.Store(login)
+		return secureHandlerWith(next, login)
+	}
+	return secureHandler(next, auth)
+}
+
+// webMux are the endpoints and the web page, without the login and its checks.
+func (r *Router) webMux() http.Handler {
 	mux := newAPIMux()
 	mux.Handle("/api/", r.apiHandler())
 	static, _ := fs.Sub(webFiles, "webui")
@@ -74,12 +85,7 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 	r.registerCLIHostAPI(mux)   // roles: the CLI of restricted users (cli_host.go)
 	r.registerAAAAPI(mux)       // AAA area: sessions, servers, lockouts (aaa_session.go)
 	registerOpenAPI(mux)        // the description of all of them (openapi.go)
-	if auth != nil {            // system area: logins and access classes change in place (mgmt.go)
-		login := newWebAuth(auth)
-		r.sys.webAuth.Store(login)
-		return secureHandlerWith(mux, login)
-	}
-	return secureHandler(mux, auth)
+	return mux
 }
 
 func secureHandler(next http.Handler, auth *WebConfig) http.Handler {
@@ -99,6 +105,9 @@ func secureHandlerWith(next http.Handler, login *webAuth) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-store")
+		if restconfPath(req) { // its clients expect errors in their format (restconf.go)
+			w = newRestconfErrors(w, req)
+		}
 		// the web listener always asks for the password; the local API socket (auth nil)
 		// is guarded by its file permissions
 		if hc := hostedOf(req); hc != nil { // roles: a command of a session inside the daemon (role_guard.go)
@@ -128,7 +137,12 @@ func secureHandlerWith(next http.Handler, login *webAuth) http.Handler {
 			http.Error(w, "privilege level 15 is required to change the router", http.StatusForbidden)
 			return
 		}
-		if req.Method != http.MethodGet && req.Method != http.MethodHead && req.Header.Get("X-Requested-With") != "bgprouter" {
+		if restconfPath(req) {
+			if restconfForged(req) {
+				http.Error(w, "request from another site", http.StatusForbidden)
+				return
+			}
+		} else if req.Method != http.MethodGet && req.Method != http.MethodHead && req.Header.Get("X-Requested-With") != "bgprouter" {
 			http.Error(w, "missing X-Requested-With header", http.StatusForbidden)
 			return
 		}

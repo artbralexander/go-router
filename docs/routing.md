@@ -793,6 +793,10 @@ restarting side (RFC 4724, with the N bit of RFC 8538); configuration and operat
   neighbor removed, reset) are sent as Cease/Hard Reset (subcode 9) whose data is the
   inner error code, subcode and data. FRR 10.2.1's bgpd aborts on a Hard Reset whose data
   is shorter than code and subcode, so the encoding matters.
+- **A stop is final.** From the moment a full stop has closed the sessions, no session comes
+  up any more, from either side, while the rest of the router stops. Such a session would
+  announce the routes again and end without a NOTIFICATION, and the neighbor would keep
+  forwarding to a router that is gone until the restart time is over.
 
 ### Long-lived graceful restart
 
@@ -871,6 +875,72 @@ list or map permits (a route-map's sets applied to the copy shown).
 - A plain `clear ip bgp X` resets the session.
 - Changing only policy in the configuration triggers a soft reset of every session; no
   session goes down.
+
+### Fast reroute
+
+```
+router ospf 1
+ fast-reroute per-prefix enable prefix-priority low
+ipv6 router ospf 1
+ fast-reroute per-prefix enable prefix-priority low
+router isis
+ fast-reroute per-prefix level-2 all
+```
+
+Loop-free alternates (LFA, RFC 5286) for OSPFv2, OSPFv3 and IS-IS, off by default. After
+each SPF run the router computes, for each prefix, another neighbor that can take the
+traffic when the next hop fails: one whose own shortest path does not lead back through this
+router. The routing table keeps it beside the route and switches to it by itself, before the
+protocol has noticed the failure. The protocol converges afterwards at its own speed.
+All options are in [configuration.md](configuration.md#fast-reroute).
+
+- **What triggers the switch:** the link to the next hop loses its carrier or goes down,
+  or BFD reports the neighbor (`ip ospf bfd`, `ipv6 ospf bfd`, `isis bfd`). Configure BFD
+  wherever a neighbor can disappear while the link stays up, behind a switch for example.
+  Otherwise the dead interval or hold time decides, as without fast reroute.
+- **Equal-cost paths** need no alternate: with fast reroute, a path over a failed link or to
+  a lost neighbor is left out at once and the others carry on.
+- **Which alternate:** the policy of IOS as far as it applies: a path that is a shortest path
+  itself, then one through another interface, then the lowest metric, then one that avoids the
+  next hop router, then one that avoids its LAN. `tie-break` lines replace this list.
+- **Which routes:** those inside the area, from other areas and external ones. The alternate
+  is a neighbor in the area the route is computed in. An external route whose AS boundary
+  router is reached through several areas gets none, because a neighbor may prefer another
+  area. Routes over virtual links and sham links get none either.
+- `show ip route PREFIX` prints `Backup via ...`, with `in use` after a switch. `show ip
+  route repair-paths` lists the routes that have one. `show ip ospf fast-reroute`, `show ipv6
+  ospf fast-reroute` and `show isis fast-reroute` say what an alternate protects against, or
+  why a prefix has none.
+- Traffic that LDP label switches through this router follows the alternate too, if the
+  alternate has sent a label for the prefix.
+
+What to expect:
+
+- **Not every prefix has an alternate.** It depends on the topology and the metrics. In a
+  ring, the routers opposite the destination often have none. `show ... fast-reroute
+  prefix-summary` gives the share. Remote LFA (RFC 7490) and TI-LFA, which reach further, are
+  not implemented.
+- An alternate that is not `node-protecting` may fail with the primary if the whole next hop
+  router is gone, not only the link to it. Prefer node protection with `tie-break
+  node-protecting index 1`, or insist on it with `required`.
+- The distances the choice is based on are those before the failure. While the network
+  converges, routers can disagree for a moment and loop packets, as after any change; fast
+  reroute does not prevent this.
+- The computation takes one SPF run per neighbor after each own run.
+- Changing it does not touch adjacencies.
+
+**Measured** in `bash lab/fastreroute/verify.sh`: see
+[operations.md](operations.md#fast-reroute-lab).
+
+Internals: [igp_lfa.go](../igp_lfa.go) has the computation, which knows no protocol: a
+graph, adjacencies, and per route the nodes that attach the prefix.
+[igp_lfa_proto.go](../igp_lfa_proto.go) fills it from each protocol's SPF tree,
+[igp_frr.go](../igp_frr.go) has the configuration, and the switch is the one of the
+[BGP backup paths](#backup-paths-pic) ([rib_pic.go](../rib_pic.go)). A route knows only the
+nodes that attach its prefix at this router's best cost, so the distance computed for a
+neighbor is an upper bound; it stands on the smaller side of every inequality, which keeps
+the result loop-free. `lfaCalc.beyond` is asked when no neighbor will do, and
+`lfaRepair.labels` carries a label stack: that is where TI-LFA fits in.
 
 ### IGP graceful restart
 
@@ -962,6 +1032,13 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   non-broadcast types every packet goes by unicast to the neighbors of `router ospf`
   `neighbor` lines, which are polled at `poll-interval` while silent, and on NBMA a router
   that cannot become DR sends hellos only to the DR candidates (RFC 2328 9.5.1).
+- **Joining a LAN.** An interface that comes up on a broadcast or NBMA network first listens
+  for the dead interval (40 seconds by default), in state `Waiting`. The wait ends early when
+  the backup DR answers, or a DR that has no backup, so joining a running network is quick. No
+  election takes place before that: a router with a higher router ID does not take the role
+  from the DR. On a LAN where every router starts at once, adjacencies form only after the
+  wait; use `ip ospf network point-to-point` (`ipv6 ospf network point-to-point`) on links
+  with two routers, or a shorter dead interval. OSPFv3 behaves the same.
 - The full adjacency state machine runs: Hello, database description, LS request,
   update and acknowledgement, with reliable flooding.
 - **Areas.** Each area has its own link state database. A router with interfaces in the
@@ -1078,8 +1155,8 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   chain with HMAC-SHA-1/256/384/512 (RFC 5709) or MD5 keys, selected by lifetime
   ([ospf_keychain.go](../ospf_keychain.go), [keychain.go](../keychain.go)). FRR lab:
   `bash lab/ospfauth/verify.sh` (also checks SPF/LSA throttling).
-- Not implemented: demand circuits, traffic engineering, segment routing, loop-free
-  alternates. [igp-parity.md](igp-parity.md) compares every feature with FRR.
+- Loop-free alternates: [fast reroute](#fast-reroute).
+- Not implemented: demand circuits, traffic engineering, segment routing. [igp-parity.md](igp-parity.md) compares every feature with FRR.
 
 ## OSPFv3
 
@@ -1114,10 +1191,29 @@ OSPFv3 (RFC 5340) is in [ospf6.go](../ospf6.go) (neighbors, DR election, floodin
   from or listed for a stub area; the ABR originates a default inter-area prefix (`::/0`,
   cost 1 or the default cost), and with `no-summary` (totally stubby) nothing else, no
   inter-area routers either. Verified against FRR with `bash lab/ospf6stub/verify.sh`.
-  Virtual links are not implemented.
 - **LSA types this router does not know** are stored and flooded in the scope their type
   names when their U-bit is set, else only on the link (RFC 5340 section 4.5.2), so a
   neighbor with extensions forms an adjacency ([ospf6_interop.go](../ospf6_interop.go)).
+- **Virtual links** ([ospf6_vlink.go](../ospf6_vlink.go)): a backbone link through a transit
+  area, a type 4 link in the router LSA. After each SPF run the link is created, moved or
+  removed according to the path to the far router inside the transit area, whose length is its
+  cost. Its packets go between global addresses: each end announces one in the transit area as
+  a /128 with the LA-bit, whatever prefix suppression says, and takes the other's lowest such
+  address. The interface IDs start at 2^29, which no kernel interface has. AS-external LSAs do
+  not go over the link, because the transit area has them. Routes over the link leave through the
+  next hops of that path and are not announced back into the transit area. As in OSPFv2, a shorter path
+  through the transit area to something behind another border router (RFC 2328 16.3) is not looked for.
+- **Point-to-multipoint and NBMA** ([ospf6_ifopts.go](../ospf6_ifopts.go)): as in OSPFv2, with
+  neighbors configured by link-local address on the interface. A point-to-multipoint interface
+  announces its addresses as host prefixes with metric 0 and the LA-bit instead of the link's
+  prefix (RFC 5340 4.4.3.9), because not all routers on it hear each other.
+- **Prefix suppression** (RFC 6860): the prefixes are left out of the intra-area-prefix LSA of
+  a point-to-point link and, on a broadcast link, out of the link LSA (so that no designated router
+  announces them) and of the network's prefix LSA. The topology does not need them in OSPFv3.
+- **Area and external options** ([ospf6_opts.go](../ospf6_opts.go)): summaries, NSSA options,
+  filter lists and discard routes share the code of OSPFv2 where the formats allow it. The
+  settings are copied into the running areas; only a change of the area type restarts the
+  instance, because the type is in every hello.
 - **Router bits:** a router with the R-bit clear (FRR `stub-router administrative`) is
   reached but not used as transit, one with the V6-bit clear is left out. All router LSAs
   of a router with several are read.
@@ -1140,7 +1236,7 @@ OSPFv3 (RFC 5340) is in [ospf6.go](../ospf6.go) (neighbors, DR election, floodin
   RIB with protocol `ospf6` (distance 110) and show as `O` in `show ipv6 route`.
 - **Instances:** an instance ID per interface (`ipv6 ospf 1 area 0 instance N`, default 0).
 
-Show commands: `show ipv6 ospf`, `show ipv6 ospf neighbor|interface|database|route`, and
+Show commands: `show ipv6 ospf`, `show ipv6 ospf neighbor|interface|database|route|border-routers|summary-prefix|virtual-links`, and
 `show ospfv3` for every instance.
 
 ### OSPFv3 address families
@@ -1248,7 +1344,8 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
   `metric N` of their `redistribute` line; a `route-map` there filters them and can set the
   metric ([isis_redist.go](../isis_redist.go)).
 - Not implemented: multi-topology IPv6, segment routing, graceful restart (RFC 8706; FRR's
-  isisd, the interop reference, has neither side), LFA.
+  isisd, the interop reference, has neither side). Loop-free alternates:
+  [fast reroute](#fast-reroute).
 
 Show commands: `show isis summary|interface [detail]|neighbors [detail]|database
 [level-1|level-2] [detail]|topology|hostname|route`.
@@ -1259,6 +1356,12 @@ Bidirectional Forwarding Detection (RFC 5880) finds a dead neighbor in a fractio
 second, long before a BGP hold timer (90 s by default) or an OSPF dead interval (40 s).
 It runs as its own engine (`bfd.go`, `bfd_pkt.go`) and BGP, OSPFv2, OSPFv3 and IS-IS use
 it as clients.
+
+Sending and receiving never wait for the kernel's list of links. The engine asks which VRF an
+interface is in, and opens the sockets of other sessions, in the background, and uses the last
+answer until the new one is there: the kernel can take more than a second for it while links are
+created or changed, also by containers beside the router. So an interface that moves to another
+VRF is noticed about a second later.
 
 - **Session types:** single hop (RFC 5881, UDP 3784, directly connected, also IPv6
   link-local with an interface) and multihop (RFC 5883, UDP 4784, needs `local-address`).
@@ -1354,9 +1457,34 @@ and `ip pim sparse-mode` on each interface. Off by default.
 - **RPF:** the IPv4 multicast BGP table (SAFI 2) is consulted first (default table only),
   then the unicast RIB. Among equal-cost paths the first one with a PIM neighbor is used.
 - **Not implemented:** bidirectional PIM (its ranges in bootstrap messages are ignored),
-  MSDP, dense mode and with it state refresh, join suppression (every router sends its own
-  periodic Joins, which RFC 7761 allows), `ip mroute`, `ip pim accept-register`,
-  `ip igmp join-group` and `static-group`, and IPv6 (PIM6/MLD).
+  dense mode and with it state refresh, and join suppression (every router sends its own
+  periodic Joins, which RFC 7761 allows).
+
+### Groups without hosts, limits and filters
+
+- **`ip igmp static-group G [source S]`** forwards the group onto the interface as if a host
+  had asked; use it for receivers that do not speak IGMP. Only the DR of the link pulls the
+  stream. **`ip igmp join-group`** does the same and also makes the router itself a member, so
+  that its kernel answers pings to the group and reports the membership to snooping
+  switches. The packets then reach the CPU: prefer `static-group` for real streams.
+- **`ip igmp access-group ACL`** decides what hosts may join. A standard list names groups; an
+  extended one also the sources (`permit ip host SOURCE GROUP WILDCARD`); an IGMPv2 join counts
+  as source 0.0.0.0. Static and joined groups are not filtered. As on IOS, a list that does
+  not exist permits everything.
+- **`ip igmp limit N [except ACL]`** on an interface, and globally for the instance, caps the
+  memberships of hosts: a group, or each source of an SSM group, is one. What is there stays,
+  what comes later is refused until one goes. Groups of the `except` list are neither counted
+  nor refused. `show ip igmp interface` has the count and the refusals.
+- **`ip pim accept-register list ACL`** on the RP: an extended list of (source, group) that may
+  register. A refused source gets a Register-Stop and its packets are dropped; a changed list
+  applies to running sources at once. It filters Registers only: a source on a link of the RP
+  itself never registers.
+- **`ip mroute SOURCE MASK {NEIGHBOR | INTERFACE} [DISTANCE]`** sets where multicast from these
+  sources is expected (RPF), and so which way the Joins go, without touching unicast routing.
+  It also applies to the address of an RP. The longest prefix wins among static lines, and a
+  static route wins over multicast BGP and unicast routes while its distance (default 0) is not
+  higher than theirs. A line whose interface is down is passed over. Sources on a connected
+  link always use that link. `show ip rpf ADDRESS` tells which route decides.
 
 ### How a group gets its RP
 
@@ -1410,10 +1538,68 @@ ip pim anycast-rp 10.9.9.9 10.0.0.1      ! one line per member, this router incl
 ip pim anycast-rp 10.9.9.9 10.0.0.2
 ```
 
-The syntax is NX-OS's; IOS XE has no such command and uses MSDP instead. A Register from a
+The syntax is NX-OS's; IOS XE has no such command and uses [MSDP](#msdp) instead, which works here too. A Register from a
 member is never passed on again, so the lists must name every member. When a member dies,
 the unicast routing moves its routers to another one, and their next Joins and Registers go
 there.
+
+### IGMP and MLD proxy
+
+An Internet provider's IPTV usually expects a host, not a PIM router. With the proxy (RFC 4605)
+the router joins the groups on the upstream interface that hosts behind it ask for, and
+forwards the streams to them. No RP and no PIM neighbor is needed:
+
+```
+ip multicast-routing
+ip mroute 0.0.0.0 0.0.0.0 eth0           ! only when the sources are not routed over eth0
+interface eth0
+ ip igmp proxy-service                   ! upstream: a host, no PIM hellos, no queries
+interface eth1
+ ip igmp mroute-proxy eth0               ! downstream
+ ip igmp access-group IPTV               ! keep local groups (UPnP, 239.255.255.250) at home
+```
+
+For IPv6 one line on the upstream interface is enough: `ipv6 mld host-proxy`, for the members on
+every other interface. The words are IOS's, but there `ip igmp proxy-service` belongs to
+unidirectional links and goes on a loopback; here it goes on the upstream interface. Memberships of
+downstream PIM routers count as well. `show ip igmp interface` lists what is joined upstream.
+A firewall must let the streams in: a rule for UDP to the groups from the upstream
+interface, since nothing went out that they would answer.
+
+### MSDP
+
+With MSDP (RFC 3618) RPs tell each other which sources are active. Use it to receive from
+another PIM domain that has its own RP, or between the members of an anycast RP set that
+includes Cisco routers. IPv4 only, over TCP port 639; the router with the lower address opens
+the session, and the firewall's automatic rules admit the configured peers.
+
+```
+interface Loopback0
+ ip address 10.0.0.1 255.255.255.255
+ ip pim sparse-mode
+ip pim rp-address 10.0.0.1
+ip msdp peer 192.0.2.2 connect-source Loopback0 remote-as 65002
+```
+
+An RP announces the sources that registered with it or are attached to it: at once, then every
+60 s. A peer keeps them for 150 s after the last announcement, and also while the session is down. When it has
+receivers for the group on its shared tree, it joins the source's own tree; PIM and a unicast
+route to the source are needed all the way. Source-specific and Auto-RP groups are never announced.
+
+**Which peer is believed.** To keep announcements from circling, those of an RP are accepted only
+from the peer on the way to that RP: the RP itself, the next hop of the route to it, the BGP
+neighbor or BGP next hop of that route, or, with `remote-as`, the peer in the first AS of its path.
+A router with a single peer accepts everything from it, and so does `ip msdp default-peer`.
+Everything accepted is passed on to the other peers. In a **mesh group** every member has a session
+with every other one; nothing is passed on inside it, and there is no such check.
+
+**Anycast RP with MSDP:** every member has the shared address as its RP, a session to each other
+member from its own loopback, a mesh group, and `ip msdp originator-id` with that loopback. Without the
+last line all members announce with the same RP address, and each takes the others' messages for its own.
+
+Limits: 20000 learned sources per instance, fewer per peer with `ip msdp sa-limit`. Data
+packets inside announcements are ignored, so a source that sends one packet every few minutes
+does not reach other domains. An access list that does not exist permits everything.
 
 ### Multicast in VRFs
 
@@ -1432,6 +1618,35 @@ bsr-router | assert`, `show ip mroute [vrf NAME] [GROUP [SOURCE] | count]`,
 `show ip igmp [vrf NAME] groups [detail] | interface`. The flags of `show ip mroute` are
 those of IOS. `lab/multicast` runs all of this with real streams against FRR's pimd.
 
+### IPv6 multicast: PIM and MLD
+
+`ipv6 multicast-routing` starts PIM sparse mode for IPv6 and MLDv2 (with MLDv1 hosts) on every
+interface that has an IPv6 address, except loopbacks; `ipv6 multicast-routing vrf NAME` does it
+for a VRF, with an instance of its own. Off by default. It is the same engine as for IPv4:
+trees, asserts, registers, the DR, the bootstrap router, anycast RP, groups without hosts,
+limits and filters behave as described above. What differs:
+
+- PIM neighbors are link-local addresses. A router's hello lists its other addresses, so a
+  unicast next hop that is a global address is matched to its neighbor.
+- **Source-specific groups** are ff3x::/32; there is no command to change the range.
+- **Embedded RP** (RFC 3956): a group of ff70::/12 carries its RP in the address
+  (`ff7e:140:2001:db8::1` means the RP `2001:db8::1`), so no router needs configuration for it.
+  On by default as on IOS. It wins over other RPs, except a static one for a range inside
+  ff70::/12. The RP itself must have its address as `ipv6 pim rp-address`, or it does not act as
+  RP. `no ipv6 pim rp embedded` turns it off, on every router of the domain.
+- Candidates name an address of the router instead of an interface:
+  `ipv6 pim bsr candidate bsr ADDRESS`, `ipv6 pim bsr candidate rp ADDRESS`.
+- Auto-RP does not exist for IPv6. There is no static multicast route for IPv6 (IOS:
+  `ipv6 route ... multicast`), and Joins are always sent every 60 s.
+
+FRR's `pim6d` 10.2.1 interoperates as first hop, last hop and RP; the lab runs the bootstrap
+router and embedded RPs on bgprouter. The kernel needs `CONFIG_IPV6_MROUTE`, and
+`CONFIG_IPV6_MROUTE_MULTIPLE_TABLES` for VRFs.
+
+Show commands: `show ipv6 pim [vrf NAME] neighbor | interface | group-map [GROUP] |
+bsr election | bsr rp-cache | assert`, `show ipv6 mroute [vrf NAME] [GROUP [SOURCE] | count]`,
+`show ipv6 mld [vrf NAME] groups [detail] | interface`, `show ipv6 rpf [vrf NAME] ADDRESS`.
+
 ### BFD startup for BGP
 
 Explicit single-hop and multi-hop override GTSM and AS-based selection. Strict mode advertises capability 74. After exchanging OPEN, it waits for BFD Up before sending KEEPALIVE, even with legacy peers. It checks again before entering Established. The wait is limited to the negotiated hold time or 30 seconds, whichever is shorter (30 seconds for zero hold). In automatic dual mode either watcher can satisfy startup. Loss of an Up watcher resets the BGP session and bypasses graceful restart retention. A Cease/BFD Down notification is attempted with a bounded close delay.
@@ -1444,7 +1659,7 @@ For received IPv4 and IPv6 unicast routes, including labeled unicast, the router
 
 With several caches (`bgp rpki server`), each has its own session and its own records. BGP validates against the union of the synchronized caches of the best (lowest) preference, so two caches of equal preference back each other up without either one's withdrawals hiding the other's records; when all of them are down the next preference is used, and when no cache is connected the best preference with unexpired data. The switch is immediate and only routes whose state changes are imported again. The log line `RPKI caches in use` names the caches after each change.
 
-A cache that closes the connection or cannot be reached is tried again after 1 second, then after 2, 4 and so on up to a minute, so one that restarts is used again at once. A cache that lost its session (after a restart it answers `corrupt data` to the old session ID) is asked for the whole table just as soon; its records are not used until they have arrived. After any other error report or malformed answer the router waits for the cache's Retry Interval (30 seconds before the first answer).
+A cache that closes the connection or cannot be reached is tried again after 1 second, then after 2, 4 and so on up to a minute, so one that restarts is used again at once. The waits start again at 1 second once a connection has brought records and lasted longer than the last wait. A cache that lost its session (after a restart it answers `corrupt data` to the old session ID) is asked for the whole table after 1 second, however long the waits had become; its records are not used until they have arrived. After any other error report or malformed answer the router waits for the cache's Retry Interval (30 seconds before the first answer).
 
 A completed End-of-Data replaces the active records. Serial queries and notifications update them. Incomplete batches never replace the current snapshot. A lost connection leaves the data in use until its Expire Interval; a protocol error (malformed or inconsistent records, or an Error Report of the cache) ends its use at once, and the cache is sent an Error Report. A route-map can match the state with `match rpki valid|invalid|not-found`. The router retains the received paths (including ADD-PATH IDs) for revalidation, so allow memory for a second route index, even for rejected paths. VPN and EVPN routes are outside the validation scope.
 
@@ -1622,6 +1837,68 @@ ignores the list and removes the record.
 IPv4 and IPv6 SAFI 133 use MP_REACH with no next hop and a zero traffic-rate-bytes community for discard. The router accepts destination, optional source, protocol, destination or source port, either-port equality, ICMP type and code, packet length and DSCP. Numeric tests allow comparisons joined with AND. Unsupported components such as TCP flags, fragment conditions, IPv6 nonzero offsets or OR chains invalidate the whole rule. Rate limiting, marking and redirects are unsupported. These rules do not program IP routes or survive graceful restart.
 
 Best-path changes wake a worker that compiles a complete eBPF classifier and replaces one tc filter. A matching packet is discarded. Other traffic continues to the next classifier. The classifier reads Ethernet IPv4/IPv6 directly. Transport tests require ordinary headers, TCP/UDP or ICMP as appropriate, and no noninitial IPv4 fragment. Tagged frames, IPv4 options and IPv6 extension chains can bypass transport matches. No reassembly is performed. Use separate firewall policy for traffic requiring complete coverage.
+
+### BGP link state
+
+The router can put the topology of OSPFv2, OSPFv3 and IS-IS into BGP (RFC 9552, AFI 16388,
+SAFI 71), and pass on such routes from others. Configuration:
+[configuration.md](configuration.md#bgp-link-state). It is control plane only, so it is the
+same with the kernel and with VPP: link-state routes never reach the routing table.
+
+**What an IGP becomes.** Each database is read once a second, as a copy, and the difference
+to what was advertised is sent.
+
+| Object | OSPFv2 | OSPFv3 | IS-IS |
+|---|---|---|---|
+| Node: routers and the pseudonode of each LAN | Router and network LSAs. Flags for ABR and ASBR, the hostname from the router information LSA, the TE router address | The same, with the R and V6 bits | LSPs: overload and attached flags, hostname, areas, topologies, TE router IDs |
+| Link | Point-to-point (numbered or not) and transit links with their addresses or interface indexes; metrics and SRLGs from TE LSAs | Links named by interface IDs | Extended reachability with its addresses, link IDs, TE sub-TLVs; narrow metrics only when a router has no wide ones; links of other topologies with their MT-ID |
+| Prefix | Stub networks, LAN prefixes, summaries, externals, NSSA, with route type, metric, tag and forwarding address | The same, with the NU, LA and P options | IPv4 and IPv6 reachability with metric, down flag and tags; other topologies with their MT-ID |
+
+- A link is reported only when both ends report it, and an object only when its node can be reached
+  from this router. The rest may be left over from a router that is gone, and RFC 9552
+  (section 5.9) wants it withdrawn.
+- Every router of an area derives the same routes from the same database, byte for byte. So two
+  routers can distribute one domain, with the same `instance-id`, for redundancy.
+- A router reports the areas and levels it is in. To see all areas, distribute on a router in
+  each, or on the ABRs.
+- Virtual links count for the reachability but are not reported. Type 4 LSAs have no object either.
+- The link from an OSPF LAN's pseudonode to a router carries the router's address on that LAN
+  (OSPFv3: its interface ID) as the neighbor address, from the router's own LSA. So a router with two
+  interfaces on one LAN has two links.
+- A link has no descriptors when the IGP says nothing about its addresses: links of an IS-IS
+  pseudonode, and IS-IS links of routers that do not advertise them. RFC 9552 (section 5.2.2) allows that, but
+  FRR 10.7.1 does not: it answers with a NOTIFICATION and the session comes and goes. Do not
+  send IS-IS link state to such an FRR.
+- This router's own IS-IS does not put addresses into its LSPs' link entries. Parallel links between two
+  such routers have the same description and appear as one link, with the lowest metric.
+
+**Passing on.** Routes from neighbors are kept as they are. NLRI types, TLVs and values this
+router does not know are sent on unchanged, segment routing among them. Between iBGP
+neighbors the usual rules hold (route reflection, ADD-PATH when negotiated: useful for a consumer that wants
+the view of every producer). A next hop that this router sets is its address on the session.
+Route refresh, soft reconfiguration, graceful restart and long-lived graceful restart work as for
+the other families.
+When this router restarts, its neighbors keep its link-state routes until the session is back (with graceful
+restart). It then has to read its databases again, so a consumer misses this router's own objects until
+the IGPs have converged. A second producer of the same domain closes that gap.
+
+**Errors.** Following RFC 7606 and section 8.2.2 of RFC 9552, only the syntax is checked:
+
+| What is wrong | Effect |
+|---|---|
+| TLVs of an NLRI out of order, a node sub-TLV twice, lengths inside the NLRI | That NLRI is ignored, the others are used. Counted as `Malformed link-state routes ignored` in `show ip bgp neighbors` |
+| The BGP-LS attribute's lengths or flags | The attribute is dropped, the object stays |
+| The NLRI field cannot be split into NLRI | The family is ignored until the session is reset, and what came from the neighbor is removed. A session with no other family is reset |
+| A route is too large for a message after its AS path or communities grew | It is sent without the BGP-LS attribute. A consumer sees an object without properties and knows that something was lost |
+
+**Not there:** segment routing attributes (RFC 9085; those of others are passed on), link state in VPNs
+(SAFI 72) and of IGPs in VRFs, direct and static routes as a source, SRLGs from IS-IS,
+extended messages (RFC 8654), the BGP-LS identifier (deprecated, shown when others send it) and
+egress peer engineering (RFC 9086).
+
+**In the code:** [bgp_ls_msg.go](../bgp_ls_msg.go) has the wire format, [bgp_ls_db.go](../bgp_ls_db.go) the
+interface to the databases and where segment routing belongs, and [bgp_ls.go](../bgp_ls.go) the
+producer. An IGP's lock is held only while its database is copied, never while BGP is called.
 
 ### BGP Monitoring Protocol
 

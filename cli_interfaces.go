@@ -321,7 +321,17 @@ func (s *cfgSession) needsDefinition(l *cfgLine) bool {
 	if isVTemplate(linuxName(name)) { // ipsec_access.go
 		return !src || !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "tunnel mode ipsec ") })
 	}
-	return !(src && dst || transport && user)
+	if slices.ContainsFunc(l.children, func(x *cfgLine) bool { return x.text == "tunnel mode gre multipoint" }) {
+		// no destination: NHRP finds the far ends (nhrp.go), and needs an address for it
+		return !src || !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "ip nhrp network-id ") }) ||
+			!slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "ip address ") })
+	}
+	// v6access.go: these have no destination
+	clat := slices.ContainsFunc(l.children, func(x *cfgLine) bool {
+		m := strings.TrimPrefix(x.text, "tunnel mode ")
+		return slices.ContainsFunc([]string{modeCLAT, modeMAPT, modeMAPE, mode6RD}, func(k string) bool { return tunnelModes[k].words == m })
+	})
+	return !(src && (dst || clat) || transport && user)
 }
 
 // halfIPsec: "tunnel mode ipsec" is not valid without "tunnel protection", and the two are
