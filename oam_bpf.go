@@ -206,6 +206,7 @@ func oamPunt(a *bpfAsm, base bpfReg, idx, slot int16) {
 // oamInject sends what the daemon wrote to oam0 to the port it named.
 func oamInject() *bpfAsm {
 	a := newBPFAsm()
+	a.movX(r6, r1)
 	a.ldx(bpfW, r7, r1, skbPriority)
 	a.movK(r2, 7) // TC_PRIO_CONTROL
 	a.stx(bpfW, r1, skbPriority, r2)
@@ -219,7 +220,7 @@ func oamInject() *bpfAsm {
 	a.movK(r0, tcActShot)
 	a.exit()
 	a.label("over") // the port's classifiers take it for any frame of the bridge
-	a.stx(bpfW, r1, skbMark, r2)
+	a.stx(bpfW, r6, skbMark, r2)
 	a.label("send")
 	a.call(fnRedirect)
 	a.exit()
