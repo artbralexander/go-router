@@ -1015,6 +1015,9 @@ out=$(VPP_API_SOCK=/run/bgprouter/vpp/api.sock VPP_CLI_SOCK=/run/bgprouter/vpp/c
   vpptest -test.run 'TestVPPAPILive$' -test.v -test.count=1 2>&1)
 echo "$out" | grep -E 'API:|vppctl:|lcp pairs' | sed 's/^/    /'
 check "codec and client against real VPP (100000 routes, MPLS)" sh -c "echo '$out' | grep -q '^--- PASS: TestVPPAPILive'"
+out=$(VPP_API_SOCK=/run/bgprouter/vpp/api.sock VPP_CLI_SOCK=/run/bgprouter/vpp/cli.sock vpptest -test.run 'TestVPPLinkEventsLive$' -test.v -test.count=1 2>&1)
+echo "$out" | grep -E 'vpp_live_test' | sed 's/^/    /'
+check "link events of real VPP" sh -c "echo '$out' | grep -q '^--- PASS: TestVPPLinkEventsLive'"
 
 echo "== Logs =="
 check "no router errors before the forced VPP restart" no sh -c "head -n $logn /tmp/router.log | grep -E 'level=ERROR'"
