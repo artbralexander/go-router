@@ -461,7 +461,7 @@ func TestVPDNSharedTemplate(t *testing.T) {
 		t.Fatal("two templates")
 	}
 	a, _ := n.router(t, "192.0.2.1", vpdnParse(t, vpdnLACText))
-	b, _ := n.router(t, "192.0.2.9", vpdnParse(t, strings.Replace(vpdnLACText, "hostname lac", "hostname lac.example.com", 1)))
+	b, _ := n.router(t, "192.0.2.9", vpdnParse(t, strings.Replace(vpdnLACText, " initiate-to ip 192.0.2.3\n", " local name lac.example.com\n", 1)))
 	for i, x := range []*vpdnRunner{a, b} {
 		go x.forward("ISP", &vpdnCall{Iface: "eth1", SID: uint16(i + 1), MAC: net.HardwareAddr{2, 0, 0, 0, 0, byte(i)}}, nil)
 	}
