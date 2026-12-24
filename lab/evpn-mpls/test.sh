@@ -112,6 +112,17 @@ capture pe3/eth0 "arp or mpls" "ns sa arping -c3 -I eth0 192.168.10.254 || true"
 wait_for 1 "ARP for the anycast gateway stays at its PE" "! grep -q '192.168.10.254' /tmp/w"
 
 echo "== point-to-point services (EVPN-VPWS)"
+# FRR before 10.3 reflects type 1 routes with the label 0, so the PEs also talk to each other
+if vtysh -N p -c "show version" | grep -qE 'FRRouting ([0-9]\.|10\.[0-2])'; then
+  wait_for 30 "a type 1 route that lost its label at the route reflector: pe3 says so" "has pe3 'has no label .label 0.: check the route reflector' show l2vpn evpn vc"
+fi
+for pe in 1 2 3; do for o in 1 2 3; do
+  [ $pe = $o ] || configure pe$pe "router bgp 65000" "neighbor 10.255.0.$o remote-as 65000" "neighbor 10.255.0.$o update-source Loopback0" \
+    "address-family l2vpn evpn" "neighbor 10.255.0.$o activate" >/dev/null
+done; done
+for pe in 1 2 3; do
+  wait_for 60 "pe$pe: sessions with the other PEs" "[ \$(cli pe$pe show bgp summary | grep -E '^10.255.0.[123] ' | grep -vE 'Idle|Active|Connect|Open' | cut -d' ' -f1 | sort -u | wc -l) = 2 ]"
+done
 wait_for 60 "pe3: the three services are up" "[ \$(cli pe3 show l2vpn evpn vc | grep -c '^30 .* up ') = 3 ]"
 cli pe3 show l2vpn evpn vc | sed 's/^/    /'
 wait_for 30 "SOLO: w1 -> w2" "ns w1 ping -c2 -W1 192.168.40.2"
@@ -124,7 +135,7 @@ ns w1 python3 $here/probe.py count eth0 STP >/tmp/stp 2>&1 & sleep 2
 ns w2 python3 $here/probe.py send eth0 01:80:c2:00:00:00 STP 20 50; sleep 1; pkill -TERM -f "probe.py count eth0 STP"; sleep 1
 wait_for 1 "SOLO: frames to the spanning tree address cross, once" "grep -q 'STP got=20 dup=0' /tmp/stp"
 capture h1/eth0 "net 192.168.40.0/24 or net 192.168.50.0/24" "ns w1 ping -c3 -W1 192.168.40.99; ns srv ping -c3 -W1 192.168.50.99" >/tmp/w
-wait_for 1 "nothing of a service reaches a bridge domain" "[ ! -s /tmp/w ]"
+wait_for 1 "nothing of a service reaches a bridge domain" "! grep -q . /tmp/w"
 flows "ALL steady, w3 to srv" 200 5 w3 srv 192.168.50.1 true
 flows "ALL, link to pe1 fails" 1500 8 w3 srv 192.168.50.1 "ns srv ip link set s-a down"
 flows "ALL, link to pe1 returns" 1500 12 w3 srv 192.168.50.1 "ns srv ip link set s-a up"

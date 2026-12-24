@@ -196,7 +196,7 @@ func gwFilterProgram(mac net.HardwareAddr, addrs []netip.Addr) (*bpfAsm, error) 
 	a.movK(r0, tcActShot)
 	a.exit()
 	a.label("pass")
-	a.movK(r0, tcActOK)
+	a.movK(r0, tcActUnspec) // others follow: bgpr_ev_src marks the segment a frame came from
 	a.exit()
 	return a, nil
 }

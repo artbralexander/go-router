@@ -296,7 +296,7 @@ func (m *evpnMPLS) wireRouteOf(n nlri, best *bgpPath) (wireRoute, bool) {
 	if f, mtu, ok := l2AttrFromEC(a.ExtCommunities); ok {
 		x.flags, x.mtu = f, mtu
 	}
-	if !x.pe.Is4() || x.pe == m.e.vtep || x.label < mplsLabelMin || x.flags&(l2AttrP|l2AttrB) == l2AttrP|l2AttrB {
+	if !x.pe.Is4() || x.pe == m.e.vtep || x.flags&(l2AttrP|l2AttrB) == l2AttrP|l2AttrB {
 		return wireRoute{}, false // both flags: treated as withdrawn (RFC 8214 section 3.1)
 	}
 	for _, c := range a.ExtCommunities {
@@ -466,6 +466,11 @@ func (m *evpnMPLS) pickWire(w *evWire) (out []wireRoute, why string) {
 	single := false
 	for _, r := range m.wireRoutes {
 		if r.tag != w.plan.Target || !slices.ContainsFunc(r.rts, func(c uint64) bool { return slices.Contains(w.plan.Imp, c) }) {
+			continue
+		}
+		if r.label < mplsLabelMin {
+			// FRR before 10.3 as route reflector clears the label of type 1 routes
+			why = fmt.Sprintf("the route of %s has no label (label %d): check the route reflector", r.pe, r.label)
 			continue
 		}
 		if r.mtu != 0 && int(r.mtu) != w.plan.MTU {

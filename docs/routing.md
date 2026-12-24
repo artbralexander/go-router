@@ -348,6 +348,10 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
   doubling at each further flap up to 2 minutes (RFC 4271 peer oscillation damping).
   Otherwise a peer whose UPDATEs are rejected, or that rejects ours, would reconnect and
   fail many times a second.
+- When the router stops, the sessions end first (Cease/Administrative Shutdown), and from then
+  on every connection is refused (`rejecting connection ... this router is stopping`) while
+  the rest stops. A neighbor that connected again in that second would otherwise get a session
+  that dies silently, and keep the routes until its hold timer expires.
 - **maximum-prefix N [warning-only] [restart MIN]:** exceeding the limit sends
   Cease/Maximum Prefixes (6/1), or only logs with `warning-only`. `restart` keeps the
   neighbor down for that many minutes.

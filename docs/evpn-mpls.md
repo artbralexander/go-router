@@ -281,12 +281,28 @@ the kernel's programs know.
 - Transport uses one of several equal paths, and at most two labels.
 - No multicast routes (types 6 to 8): multicast is flooded.
 - FRR has no EVPN with MPLS labels. It works as P router and as route reflector, which the lab
-  checks, but not as a PE. Interoperability with another PE implementation is therefore **not
-  tested**; the encodings are checked against the RFCs in unit tests only.
+  checks, but not as a PE.
+- FRR before 10.3 as route reflector clears the label of type 1 routes. Point-to-point services
+  then stay down with `the route of PE has no label (label 0): check the route reflector`; use a
+  newer FRR, or sessions between the PEs. In bridge domains only aliasing suffers: a PE of a
+  segment gets traffic for a MAC only when it advertises a MAC of that segment itself.
+- With another implementation as PE, only point-to-point services are tested (freeRtr, below).
+  **Not tested** against one: bridged instances, segments and type 5 routes with labels, whose
+  encodings are checked against the RFCs in unit tests only. freeRtr cannot be the partner there:
+  - its bridged instances use the instance number as Ethernet Tag (the VLAN-aware service of RFC
+    7432, section 6.3); ours are VLAN-based, with the tag 0 (section 6.1);
+  - its type 5 routes carry the address size as prefix length and the mask in the gateway
+    field, not the prefix length that RFC 9136, section 3.1, asks for. A /24 of its arrives as a /32;
+  - it has no Ethernet segments.
 
 ## Lab
 
 `bash lab/evpn-mpls/run.sh` (in the private Docker daemon) boots a VM whose kernel has MPLS,
 with three PEs and an FRR router between them that is also the route reflector. It
 counts flooded frames at every host, and measures flows while a link or a PE fails.
+
+`bash lab/evpnrtr/verify.sh` runs a point-to-point service between bgprouter and
+[freeRtr](http://www.freertr.org/), with frames both ways, and takes the service down and up from
+both ends. It needs no kernel MPLS, and compiles freeRtr from a fixed commit of its source once.
+
 `TestEVPNMPLSKernel` and `TestEVPNVPWSKernel` (they need root, no kernel MPLS) send frames through the programs in a real kernel.
