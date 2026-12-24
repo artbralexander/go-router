@@ -34,7 +34,8 @@ import (
 //     connected, static or IGP default route does count;
 //   - the default route of a PPPoE session, unless another default stands behind it
 //     (carrierOf in pppoe_route.go);
-//   - any BGP route, when the address is on a connected network: it is a neighbor;
+//   - any BGP route, when the address is on a connected network: it is a neighbor. For the
+//     gateway of a type 5 route the EVPN route of the host does count (evpn_gwip.go);
 //   - any BGP route, for a labelled packet (labeled unicast, VPN transport): the router
 //     at the other end of a plain BGP route has not allocated the label. The LU route
 //     itself does carry the next hops of plain routes, with its label.
@@ -209,6 +210,10 @@ func (x *resolver) hop(a netip.Addr, igp bool) resolved {
 		cover = append(cover, r)
 	}
 	if neighbor >= 0 {
+		// a host of a connected subnet may be behind another VTEP: its own route says so
+		if at := slices.IndexFunc(cover[:neighbor], func(r *Route) bool { return x.overlay && r.Encap == "vxlan" }); at >= 0 {
+			neighbor = at
+		}
 		cover = cover[neighbor:]
 	}
 	for _, r := range cover {

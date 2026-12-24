@@ -60,7 +60,7 @@ func TestEVPNGatewayFollowsHost(t *testing.T) {
 	r.follow()
 	r.kernel("behind a", net, "vxlan "+a)
 	// it moves: only the MAC/IP route changes
-	r.host(b, esiID{}, fw, 1)
+	h2 := r.host(b, esiID{}, fw, 1)
 	r.follow()
 	r.kernel("behind b", net, "vxlan "+b)
 	r.drop(h)
@@ -71,10 +71,17 @@ func TestEVPNGatewayFollowsHost(t *testing.T) {
 	r.type5(c, "192.168.101.0/24", "", 5000, esiID{})
 	r.type5(c, "10.9.0.0/16", "192.168.101.7", 0, esiID{})
 	r.kernel("through a subnet", "10.9.0.0/16", "vxlan "+c)
-	// it comes to this VTEP: the connected subnet
+	// this VTEP has the gateway's subnet too: still where the gateway is
 	testConnected(r.v.mrib, "192.168.100.0/24")
 	r.follow()
-	r.kernel("connected", net, fw)
+	r.kernel("connected, but behind b", net, "vxlan "+b)
+	// it comes to this VTEP, which has no route for a host of its own
+	r.drop(h2)
+	r.follow()
+	r.kernel("here", net, fw)
+	r.host(b, esiID{}, fw, 2)
+	r.follow()
+	r.kernel("and back behind b", net, "vxlan "+b)
 }
 
 func TestEVPNGatewayDefaults(t *testing.T) {
