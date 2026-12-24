@@ -426,6 +426,66 @@ func TestOSPF6NonBroadcast(t *testing.T) {
 	}
 }
 
+// Two routers with priority 0 on a non-broadcast link never send each other hellos, and still
+// reach each other directly: the next hop is in the other one's link LSA.
+func TestOSPF6NonBroadcastSpokes(t *testing.T) {
+	t.Parallel()
+	l := newOSPF6Lab(t)
+	mk := func(n, prio int, nbrs ...OSPF6NbrConf) *OSPF6 {
+		s := fmt.Sprint(n)
+		return l.router("r"+s, s+"."+s+"."+s+"."+s, OSPF6Config{},
+			labIf6{seg: "s", addr: "2001:db8:100::" + s + "/64", ll: "fe80::" + s, cost: 10, net: ospfNetNBMA, prio: &prio, opts: OSPF6IfaceOpts{Neighbors: nbrs}},
+			labIf6{addr: "2001:db8:" + s + "::1/128", loop: true})
+	}
+	mk(1, 1, OSPF6NbrConf{Address: "fe80::2", PollInterval: 1}, OSPF6NbrConf{Address: "fe80::3", PollInterval: 1})
+	r2, r3 := mk(2, 0), mk(3, 0)
+	if r := ospf6WantRoute(t, r2, "2001:db8:3::1/128", 10); r.NextHop != ip("fe80::3") {
+		t.Errorf("next hop %v", r.NextHop)
+	}
+	if r := ospf6WantRoute(t, r3, "2001:db8:2::1/128", 10); r.NextHop != ip("fe80::2") {
+		t.Errorf("next hop %v", r.NextHop)
+	}
+	if n := len(r2.Status().Neighbors); n != 1 {
+		t.Errorf("a spoke has %d neighbors", n)
+	}
+}
+
+// A neighbor that was silent while SPF ran, and is back with the same LSAs, brings its routes
+// back: nothing else would run SPF again.
+func TestOSPF6NeighborBackRunsSPF(t *testing.T) {
+	t.Parallel()
+	l := newOSPF6Lab(t)
+	mk := func(n int) *OSPF6 {
+		s := fmt.Sprint(n)
+		return l.router("r"+s, s+"."+s+"."+s+"."+s, OSPF6Config{},
+			labIf6{seg: "s", addr: "2001:db8:100::" + s + "/64", ll: "fe80::" + s, cost: 10},
+			labIf6{addr: "2001:db8:" + s + "::1/128", loop: true})
+	}
+	r1, _, _ := mk(1), mk(2), mk(3)
+	ospf6WantRoute(t, r1, "2001:db8:2::1/128", 10)
+	ospf6WantRoute(t, r1, "2001:db8:3::1/128", 10)
+	r1.mu.Lock()
+	for _, i := range r1.ifaces {
+		for _, n := range i.nbrs {
+			n.addr = netip.Addr{} // as if not heard yet
+		}
+	}
+	for k := range r1.lsdb {
+		if k.Type == lsa6Link {
+			delete(r1.lsdb, k)
+		}
+	}
+	r1.spf()
+	n := len(r1.routes)
+	r1.spfDirty = false
+	r1.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d routes without neighbors", n)
+	}
+	ospf6WantRoute(t, r1, "2001:db8:2::1/128", 10)
+	ospf6WantRoute(t, r1, "2001:db8:3::1/128", 10)
+}
+
 // ospf6 clear, and what show has of border routers, contents and silent neighbors.
 func TestOSPF6ClearNeighborAndShow(t *testing.T) {
 	t.Parallel()

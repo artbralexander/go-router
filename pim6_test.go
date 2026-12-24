@@ -186,7 +186,9 @@ func newPIM6Line(t *testing.T, cfg PIMConfig) *pimLine {
 		pimLabIf{seg: "l23", addr: "2001:db8:23::3/64"}, pimLabIf{seg: "rcv", addr: "2001:db8:3::3/64"})
 	x.src = l.host("src", "fe80::100")
 	x.rcv = l.host("rcv", "fe80::200")
-	waitFor(t, 10*time.Second, "neighbors", func() bool { return len(x.r2.status().Neighbors) == 2 && len(x.r3.status().Neighbors) == 1 })
+	waitFor(t, 10*time.Second, "neighbors", func() bool {
+		return len(x.r1.status().Neighbors) == 1 && len(x.r2.status().Neighbors) == 2 && len(x.r3.status().Neighbors) == 1
+	})
 	return x
 }
 

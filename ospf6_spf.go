@@ -519,6 +519,8 @@ func (o *OSPF6) spfArea(a *ospf6Area) *tree6 {
 					nhs = append(nhs, nh)
 				} else if x, ok := o.nhTo(nh.ifc, r); ok {
 					nhs = append(nhs, x)
+				} else if x, ok := o.silentNextHop(nh.ifc, r); ok {
+					nhs = append(nhs, x)
 				}
 			}
 			relax(vkey6{rid: r}, v.dist, nhs)
