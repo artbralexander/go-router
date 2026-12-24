@@ -427,7 +427,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	}
 	defer m.noteFIB(p) // bgp_fibpending.go
 	inst := e.inst
-	if best != nil && best.from != nil {
+	if best != nil && best.guarded() {
 		best = m.livePaths(m.active(best)) // rib_pic.go
 	}
 	want := best

@@ -106,7 +106,7 @@ func (m *MainRIB) ResyncMPLS() {
 			continue
 		}
 		act := e.sel
-		if act.from != nil { // may have to change to its backup, or back (rib_pic.go)
+		if act.guarded() { // may have to change to its backup, or back (rib_pic.go)
 			if act = m.livePaths(m.active(act)); !act.same(e.act) {
 				switched = append(switched, p)
 				continue

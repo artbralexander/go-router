@@ -40,6 +40,9 @@ type PathKey struct {
 // FailNeighbor says that a neighbor of an IGP is gone, or back, and switches the routes
 // with fast-reroute through it. It returns how many prefixes changed.
 func (m *MainRIB) FailNeighbor(ifindex int, a netip.Addr, dead bool) int {
+	if m == nil {
+		return 0
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := PathKey{a, ifindex}
