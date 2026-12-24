@@ -123,6 +123,7 @@ type iosB struct {
 	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
 	telID    int          // management: current telemetry subscription (ios_telemetry.go)
 	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
+	lispst   iosLISP      // router lisp: current block (ios_lisp.go)
 	v3       iosV3        // router ospfv3: current process and address family (ios_ospfv3.go)
 }
 
@@ -1944,6 +1945,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	bgpAFOptionsGrammar(g)   // bgp_afopts.go
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
+	addLISPGrammar(g)        // router lisp (ios_lisp.go)
 	addOSPFv3Grammar(g)      // router ospfv3 and interface ospfv3, after every ipv6 router ospf command (ios_ospfv3.go)
 	addOSPFv3Redist(g)       // redistribute ospfv3 N, after every option of redistribute ospf6 (ospfv3_redist.go)
 	return g
@@ -2069,7 +2071,7 @@ func parseCfgTree(text string) []*cfgLine {
 		if trimmed == "" || strings.HasPrefix(trimmed, "!") || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if trimmed == "end" || trimmed == "exit" || trimmed == "exit-address-family" || trimmed == "exit-vni" || trimmed == "exit-peer-session" || trimmed == "exit-peer-policy" {
+		if trimmed == "end" || trimmed == "exit" || trimmed == "exit-address-family" || trimmed == "exit-vni" || trimmed == "exit-peer-session" || trimmed == "exit-peer-policy" || isLISPExitLine(trimmed) {
 			continue
 		}
 		indent := len(raw) - len(strings.TrimLeft(raw, " \t"))
@@ -3070,6 +3072,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 	}
 	renderOSPFv3(w, sep, c.OSPFv3) // ios_ospfv3.go
+	renderLISP(w, sep, c.LISP)     // ios_lisp.go
 	for _, in := range c.igpInstances() {
 		if o := in.OSPF; o != nil {
 			w(0, "%s", in.routerLine("router ospf"))
