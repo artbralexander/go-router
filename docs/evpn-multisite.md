@@ -1,0 +1,192 @@
+# Joining VXLAN, EVPN over MPLS and VPLS at layer 2
+
+A bridge domain can have several sides at once: a VNI of EVPN over VXLAN, an EVPN instance over
+MPLS, and VPLS pseudowires. The router is then a gateway: a VLAN and its subnet reach from a
+VXLAN fabric into an MPLS network (RFC 9014), or a VPLS is joined to a fabric or moved to EVPN
+one PE at a time (RFC 8560). Two gateways can share the work, and one of them forwards.
+Nothing of this is on by default.
+
+The sides themselves are in [evpn.md](evpn.md), [evpn-mpls.md](evpn-mpls.md) and
+[l2vpn.md](l2vpn.md). Gateways at layer 3, between VRFs, are another feature: see
+[vrf-vpn.md](vrf-vpn.md).
+
+## Configure it
+
+```
+l2vpn evpn
+ vtep source Loopback0
+ vni 10100                                ! no "member interface": the ports are in the bridge domain
+  route-target both 65000:10100
+!
+l2vpn evpn instance 10 vlan-based
+ route-target both 65000:10
+!
+bridge-domain 10
+ member vni 10100
+ member evpn-instance 10
+!
+evpn multisite border-gateway 100         ! with two gateways, on both
+```
+
+| Command | Meaning |
+|---|---|
+| `member vni VNI` (in `bridge-domain`) | The VXLAN side. At most one; the `vni` block of `l2vpn evpn` has its route targets and RD |
+| `member evpn-instance N` | EVPN over MPLS |
+| `member vfi NAME` | Pseudowires. Together with an instance they are **in its split horizon group** (seamless migration, below) |
+| `member access-vfi NAME` | Pseudowires as a side of their own, as on IOS XE. Not together with an instance |
+| `evpn multisite border-gateway SITE` | This router is one of the gateways between the same two sides. 1 to 281474976710655, the same number on each (NX-OS) |
+
+What a bridge domain may have:
+
+| Members | What it is |
+|---|---|
+| `vni` + `evpn-instance` | a gateway between a VXLAN fabric and EVPN over MPLS |
+| `vni` + `vfi` | a gateway between a VXLAN fabric and a VPLS |
+| `evpn-instance` + `vfi` | a PE of a VPLS that moves to EVPN |
+| all three | the last one, joined to a fabric too |
+
+The lines can come in any order. While something is missing, the bridge domain does not join its
+sides, and `show evpn multisite` says what. Interfaces are members of the bridge domain, not of the
+VNI. One on an [Ethernet segment](evpn-multihoming.md) is refused in a bridge domain with a VNI.
+
+The route targets of the two sides are independent: the ones in the `vni` block are used
+toward VTEPs, those of the instance toward PEs. A gateway passes no route on as it is, so nothing
+needs a `stitching` route target.
+
+## What a gateway does
+
+- **Flooding.** The gateway sends its own type 3 route on each side. A frame flooded by a VTEP goes
+  to the PEs and to the local ports; it never goes back to a VTEP. One from a PE or a pseudowire goes
+  to the VTEPs and the local ports, never to a PE or another pseudowire.
+- **MAC addresses.** An address behind a VTEP is advertised to the PEs as if it were on the gateway,
+  and the other way round: with its next hop, its VNI or label, and the route targets of that side.
+  Addresses learned on a pseudowire are advertised to the VTEPs. IP addresses of hosts and the
+  router flag go with the MAC address.
+- **Moves.** The mobility number is kept, so a host that moves from one side to the other takes the
+  next one and both sides agree. A sticky address (static on its VTEP) keeps its flag and does not
+  move.
+- **Duplicates.** An address that keeps changing sides (5 times in 180 seconds, as between
+  VTEPs) exists twice or there is a loop. The gateway leaves it where it is for 180 seconds, does
+  not raise its number any more, and `show evpn multisite mac` shows `duplicate`.
+- **MTU.** The two sides usually differ: a VXLAN device has 1450 bytes over an Ethernet of 1500, a
+  bridge domain over MPLS 1500. A longer frame is dropped at the gateway, without a message to the host,
+  because a bridge has no address to send one from. `show evpn multisite` shows both and warns. Give the hosts of the
+  stretched subnet the smaller MTU, or the underlay of the fabric 50 bytes more.
+
+## Two gateways
+
+Two routers that join the same two sides are a loop, unless only one forwards. Both need `evpn
+multisite border-gateway` with the same number. The gateways are then on one Ethernet segment, whose
+identifier is made of the number (`03`, 6 octets of the number, `00:03:09`, as NX-OS does).
+For each bridge domain one of them forwards (single-active); the other is out of both sides and
+advertises nothing for it but that it is ready.
+
+- **Who.** The election of RFC 7432 (VNI modulo the number of gateways, by address), among
+  those that can do it. Several bridge domains are therefore spread over the gateways.
+- **Seen over both sides.** The routes for the election (type 4 and type 1) go over every BGP
+  session with the EVPN family, so the gateways know of each other as long as one path is left.
+- **Start.** A gateway that starts, or has lost all sessions, waits until its neighbors have sent all
+  routes (End-of-RIB) and 3 seconds more, on standby.
+- **Handover.** The gateway that gives the role up stops first and then says so; the other one
+  starts when it has heard it. When a gateway fails, the other one starts as soon as BGP
+  withdraws its routes: use [BFD](routing.md) on the sessions.
+- **A lost side.** A gateway that sees no VTEP, or no PE, for 3 seconds gives the role up. It is a
+  candidate again when the side was back for 10 seconds. If that is true for all gateways, the
+  elected one stays: nothing would be gained.
+
+### When the gateways cannot hear each other
+
+If *all* BGP paths between two gateways are lost but both still reach both sides, neither knows of the other,
+and both would forward: a loop. As a safety net a forwarding gateway sends a small frame into both
+sides every 500 ms (to `01:80:c2:00:00:0e`, EtherType `0x88b5`; no host receives it, bridges do not pass it on).
+
+- A gateway on standby that receives them does not take over.
+- Of two that forward, the one with the higher VTEP address stops when it receives the
+  other's frames, logs an error and stays blocked for 10 seconds, longer each time, up to 300.
+
+**What remains:** until the first frame arrives, both can forward, for about half a second. If the
+frames are lost too (a VTEP or PE that drops them, or the gateways do not have each other as
+VTEP or PE), the loop is not noticed. A BGP session directly between
+the gateways, besides those to the route reflectors, makes this case unlikely.
+
+### Without the command
+
+A gateway without `evpn multisite border-gateway` always forwards. That is right when it is the only
+one. It still sends and hears the frames above; when another router joins the same two sides and is
+not of the same site, both log an error and `show evpn multisite` warns that frames loop. It
+does not stop by itself, because without a common number neither router knows that the other one can take over.
+
+## Moving a VPLS to EVPN (RFC 8560)
+
+```
+bridge-domain 10
+ member eth2
+ member vfi SITES                         ! as before
+ member evpn-instance 10                  ! new, PE by PE
+```
+
+All PEs keep their pseudowires. Two PEs that both have the instance find each other by the type 3
+routes and stop using the pseudowire between them: its state is `standby` with the reason `the
+peer is in the EVPN instance of the bridge domain`. Toward the others the pseudowires go on. Nothing that
+came from a PE goes to another one, on whichever way it came. When all PEs have the instance, remove
+`member vfi`.
+
+- An address that is learned on a pseudowire is **not** advertised to the PEs of the instance: they
+  have their own pseudowire to it (RFC 8560 section 3.2).
+- An Ethernet segment with all links in use does not work across the VPLS side. RFC 8560
+  allows single-active there.
+- A host that moves from an EVPN PE to a VPLS PE is found again when it sends a frame that is
+  flooded, or when its old route is withdrawn (the MAC address ages out there, 300 seconds by
+  default).
+
+## Check it
+
+```
+show evpn multisite                   role, reason, sides, MTU, warnings
+show evpn multisite mac               addresses and the side they are on
+show l2vpn evpn evi 10 detail
+show evpn vni
+show bridge-domain
+show l2vpn
+```
+
+`/api/evpn/multisite` has the same. [operations.md](operations.md#gateways-between-vxlan-and-mpls)
+has a table for when something does not work.
+
+## Limits and deviations
+
+- **Single-active only.** RFC 9014 has gateways that all forward known unicast; here one does
+  everything for a bridge domain. Use several bridge domains to spread the load.
+- **Toward VTEPs the segment identifier is 0** in the type 2 routes, where RFC 9014 asks for the
+  interconnect segment. With it, a VTEP would spread traffic over both gateways (aliasing), and the one on
+  standby would drop its part. Toward PEs the identifier is set.
+- The number of `evpn multisite border-gateway` is not the AS number, and `peer-type
+  fabric-external` and `multisite border-gateway interface` of NX-OS do not exist here: this is a gateway
+  to MPLS. Two VXLAN fabrics cannot be joined at layer 2.
+- A VPLS signalled with BGP (RFC 4761) has no status per pseudowire and no MAC withdrawal. After a
+  handover its PEs send to the old gateway until the MAC address is heard from the new one or ages out. LDP
+  has both.
+- With `dataplane vpp`, the kernel forwards these bridge domains; `show dataplane` says why. The
+  other bridge domains stay in VPP.
+- `suppress-arp`, `advertise-svi-ip`, `default-gateway` and `ip local-learning` of a VNI
+  in a bridge domain have no effect.
+
+## How it works
+
+The engines of EVPN over VXLAN and over MPLS stay what they are and share one lock. An `evpnGW` ties a
+VNI to the instance: the VXLAN device becomes one port of the bridge `l2bd<ID>`, where the ports toward
+PEs and pseudowires are isolated from each other already, and that is the split horizon. With both sides open, one
+function (`evpnGW.selectMAC`) decides where an address is and tells the other side. The pseudowire
+manager and EVPN do not call each other: `bdGates` holds what each needs to know, and a gateway on standby
+joins its VNI only when the manager has confirmed that no pseudowire forwards.
+
+The role is in the L2 attributes community (RFC 8214) of the type 1 route of the VNI:
+P for "forwards", B for "could".
+
+Files: [evpn_multisite_config.go](../evpn_multisite_config.go) (model, plan, grammar, the safety
+frame), [evpn_multisite.go](../evpn_multisite.go) (role, election, routes),
+[evpn_multisite_mac.go](../evpn_multisite_mac.go) (where addresses are),
+[evpn_multisite_gate.go](../evpn_multisite_gate.go) (pseudowires),
+[evpn_multisite_linux.go](../evpn_multisite_linux.go), [evpn_multisite_show.go](../evpn_multisite_show.go).
+`evpn_multisite_test.go` runs whole networks with a model of the bridges and checks in random
+sequences that no frame arrives twice (`LAB_FULL=1` for more, `MS_SEED=N` for one).

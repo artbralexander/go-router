@@ -1456,6 +1456,25 @@ kernel MPLS: three PEs and FRR as P router and route reflector. It is `vmkernel:
 `lab/test.sh`. `bash lab/evpnrtr/verify.sh` (`interop:evpnrtr`, no VM) has freeRtr as the other
 PE of a point-to-point service; the first run downloads and compiles it.
 
+## Gateways between VXLAN and MPLS
+
+Start with `show evpn multisite` ([evpn-multisite.md](evpn-multisite.md)).
+
+| Symptom | What to check |
+|---|---|
+| A bridge domain is `idle` | The reason is on the line: the VNI has no block in `l2vpn evpn`, the instance or the VFI is not complete |
+| `Role: standby`, `waiting for a BGP session and its routes` | No session with the `l2vpn evpn` family is up, or a neighbor has not sent End-of-RIB (at most 30 seconds) |
+| `Role: standby` on every gateway | `Elected gateway` must be the same on all. `taking over from X, which still forwards`: X has not said yet that it stopped; look there |
+| `here no other VTEP` or `here no PE` | This gateway has no type 3 route of that side: route targets, sessions, or the labelled path to the PEs |
+| `blocked: frames of gateway X, which forwards too, arrived here` | The gateways do not see each other in BGP: `show bgp l2vpn evpn` must have the type 4 route of the other. It tries again after the time in the log |
+| Warning `joins the same two sides, frames loop` | A second router joins them without the same `evpn multisite border-gateway` number |
+| Large packets do not cross | `MTU` of both sides: the hosts need the smaller one |
+| An address is `duplicate` in `show evpn multisite mac` | Two hosts with one MAC address, or a loop outside the gateways. It stays where it is for 180 seconds. `clear evpn dup-addr` ends that at once |
+| A pseudowire is down with `the peer is in the EVPN instance of the bridge domain` | Normal: the two PEs use EVPN between them |
+
+Log lines: `evpn multisite: role of this gateway`, `vni joins its bridge domain`, `vni leaves its
+bridge domain`.
+
 ## Inter-AS MPLS lab
 
 [docs/interas.md](interas.md) explains the options and the topology. The lab runs in the

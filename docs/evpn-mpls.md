@@ -10,8 +10,8 @@ replace pseudowires in the same way. Nothing is on by default.
 EVPN over VXLAN is in [evpn.md](evpn.md), Ethernet segments in
 [evpn-multihoming.md](evpn-multihoming.md), gateways and host routes in
 [evpn-irb.md](evpn-irb.md), VPLS in [l2vpn.md](l2vpn.md), the MPLS core in [mpls.md](mpls.md)
-and [mpls-bgp.md](mpls-bgp.md). Both encapsulations can run on one router, but one bridge
-domain uses one of them.
+and [mpls-bgp.md](mpls-bgp.md). Both encapsulations can run on one router. One bridge
+domain can also join them, with each other and with a VPLS: [evpn-multisite.md](evpn-multisite.md).
 
 ## Configure it
 

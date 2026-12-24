@@ -315,6 +315,9 @@ never go out on another pseudowire of the same VFI. The router enforces this wit
 Linux bridge: the inner end of every pseudowire is an *isolated* bridge port, and an
 isolated port forwards only to ports that are not isolated (the attachment circuits).
 
+A bridge domain with pseudowires can also have an EVPN instance or a VNI:
+[evpn-multisite.md](evpn-multisite.md) moves a VPLS to EVPN, or joins it to a VXLAN fabric.
+
 ## Dataplane
 
 Linux MPLS forwarding carries only IP, so two small eBPF programs put Ethernet frames
