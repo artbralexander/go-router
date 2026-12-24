@@ -251,6 +251,9 @@ clear cdp table | clear cdp counters
   that VPP forwards announces the router and hears nobody (`show cdp interface` says so).
   `cdp enable` on the interface moves the port to the kernel.
 
+- `cdp enable` and `no cdp enable` are both settings of the port and shown in the
+  configuration. `default cdp enable` removes either: the port follows `cdp run` again.
+
 API: `/api/cdp`.
 
 ## UDLD

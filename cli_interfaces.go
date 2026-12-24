@@ -318,6 +318,11 @@ func (s *cfgSession) needsDefinition(l *cfgLine) bool {
 	if isVTemplate(linuxName(name)) { // ipsec_access.go
 		return !src || !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "tunnel mode ipsec ") })
 	}
+	if slices.ContainsFunc(l.children, func(x *cfgLine) bool { return x.text == "tunnel mode gre multipoint" }) {
+		// no destination: NHRP finds the far ends (nhrp.go), and needs an address for it
+		return !src || !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "ip nhrp network-id ") }) ||
+			!slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "ip address ") })
+	}
 	return !(src && dst || transport && user)
 }
 

@@ -73,6 +73,9 @@ In `configure terminal`:
   The CLI reports rejected edits and restores the previous configuration.
 - `end`, `exit` (at the top level) and Ctrl-Z only leave the mode. If the running
   configuration differs from the saved one, a note says to use `write memory`.
+- `default COMMAND` takes a command back as if it had never been typed. For most commands
+  that is `no COMMAND`; where `no` is a setting of its own (`no cdp enable`), it removes
+  either form. The word cannot be abbreviated.
 - `do write memory` (or `do write`) saves from inside configuration mode; other `do`
   commands see everything entered so far.
 - Pasted input is applied in one go once the pasted lines have been read, and so is a
