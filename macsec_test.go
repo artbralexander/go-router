@@ -386,7 +386,7 @@ func TestMACsecKeyChange(t *testing.T) {
 
 func TestMACsecShouldSecure(t *testing.T) {
 	should := msPort + " macsec access-control should-secure\n"
-	w, ns := newMSWorld(t, should, "interface eth1\n no shutdown\n")
+	w, ns := newMSWorld(t, should, "interface eth1\n description plain\n")
 	if ok, clear := ns[0].passes(msFrame{b: msData(0x0800, "plain"), vlan: -1}); !ok || !clear {
 		t.Error("should-secure does not talk to a neighbor without MACsec")
 	}
@@ -412,7 +412,7 @@ func TestMACsecComesAndGoes(t *testing.T) {
 	w, ns := newMSWorld(t, msPort)
 	w.run(8*time.Second, ns, nil)
 	n := ns[0]
-	if err := n.m.configure(msConfig(t, "interface eth1\n no shutdown\n")); err != nil {
+	if err := n.m.configure(msConfig(t, "interface eth1\n description plain\n")); err != nil {
 		t.Fatal(err)
 	}
 	if got := n.f.attached(); len(got) != 0 {
@@ -495,7 +495,7 @@ func TestMACsecConfig(t *testing.T) {
  key ab
   cryptographic-algorithm aes-256-cmac
   key-string 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-  lifetime 00:00:00 1 January 2026 infinite
+  lifetime 00:00:00 Jan 1 2026 infinite
 key chain WAN macsec
  key 1000
   key-string 0123456789abcdef0123456789abcdef
