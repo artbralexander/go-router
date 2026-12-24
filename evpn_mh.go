@@ -349,19 +349,28 @@ func (m *evpnMH) route(n nlri, best *bgpPath) {
 func (e *EVPN) resolveES(n nlri, best *bgpPath) (mhRoute, bool) {
 	r, err := evpnFromKey(n.EVPN, best.extra)
 	a := best.Attrs
-	if err != nil || esiID(r.ESI).isZero() || !a.NextHop.IsValid() || a.NextHop == e.vtep {
+	if err != nil || esiID(r.ESI).isZero() || !a.NextHop.IsValid() {
 		return mhRoute{}, false
 	}
-	out := mhRoute{typ: r.Type, esi: r.ESI, vtep: a.NextHop}
+	vtep := a.NextHop.Unmap()
+	if r.Type == evpnES {
+		vtep = r.IP
+	}
+	if vtep == e.vtep {
+		return mhRoute{}, false
+	}
+	if e.mpls == nil && otherVTEP(e.vtep, vtep) { // logged with its other routes
+		return mhRoute{}, false
+	}
+	out := mhRoute{typ: r.Type, esi: r.ESI, vtep: vtep}
 	imports := func(v *evpnVNI) bool {
 		return slices.ContainsFunc(a.ExtCommunities, func(c uint64) bool { return isRouteTarget(c) && v.importRT[c] })
 	}
 	switch {
 	case r.Type == evpnES:
-		out.vtep = r.IP
 		out.df.Addr = r.IP
 		out.df.Alg, out.df.Pref = dfFromEC(a.ExtCommunities)
-		return out, r.IP != e.vtep && slices.Contains(a.ExtCommunities, esImportRT(r.ESI))
+		return out, slices.Contains(a.ExtCommunities, esImportRT(r.ESI))
 	case r.EthTag == ethTagES:
 		for _, c := range a.ExtCommunities {
 			if uint16(c>>48) == ecESILabel {
@@ -842,7 +851,12 @@ func (m *evpnMH) adverts(s *mhSeg) (out []mhAdvert) {
 			continue
 		}
 		add(&evpnRoute{Type: evpnEthAD, RD: v.rd, ESI: s.ESI, Labels: []uint32{v.labelField()}}, slices.Clone(v.exportRT))
-		for _, rt := range v.exportRT {
+		all := v.exportRT
+		if p := e.irb.vni(v); p.L3VNI|p.L3Label != 0 {
+			// for routers that have the VRF but not the VNI (evpn_massmove.go)
+			all = append(slices.Clone(all), p.L3RT...)
+		}
+		for _, rt := range all {
 			if !slices.Contains(rts, rt) {
 				rts = append(rts, rt)
 			}

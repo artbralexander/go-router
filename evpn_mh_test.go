@@ -463,7 +463,7 @@ func newMHRig(t *testing.T, vteps []string, on map[string]mhSegPlan) *mhRig {
 		n := &mhNode{up: map[string]bool{"po1": true, "s1": true}, seen: map[string]map[nlri]string{}}
 		n.dp = &mhBridge{fakeDP: newFakeDP(), table: map[uint32]map[string]localMAC{mhVNI: {}}, born: map[string]time.Time{}, groups: map[uint32][]netip.Addr{},
 			byNH: map[string]uint32{}, known: map[string]bool{}, links: map[string]bool{}, now: now}
-		e, err := newEVPN(&EVPNConfig{VTEP: a, VNIs: []EVPNVNIConf{{VNI: mhVNI, RouteTarget: "65000:10100", Ports: []IfaceRef{{Name: "po1"}, {Name: "s1"}}}}}, b, ip(a), n.dp)
+		e, err := newEVPN(&EVPNConfig{VTEP: a, VNIs: []EVPNVNIConf{{VNI: mhVNI, RouteTarget: "65000:10100", Ports: []IfaceRef{{Name: "po1"}, {Name: "s1"}}}}}, b, rigID(a), n.dp)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -489,6 +489,14 @@ func newMHRig(t *testing.T, vteps []string, on map[string]mhSegPlan) *mhRig {
 	}
 	r.sync()
 	return r
+}
+
+// rigID is the router ID of a VTEP: its address, or one made from an IPv6 address.
+func rigID(a string) netip.Addr {
+	if x := ip(a); x.Is6() {
+		return netip.AddrFrom4([4]byte{10, 0, 6, x.As16()[15]})
+	}
+	return ip(a)
 }
 
 var mhTestESI = esiType3(hwaddr("44:38:39:ff:ff:01"), 1)
@@ -627,6 +635,11 @@ const vA, vB, vC = "10.0.0.1", "10.0.0.2", "10.0.0.3"
 func prefSeg(p uint16) mhSegPlan { return mhSegPlan{Alg: dfAlgPref, Pref: p} }
 
 func TestEVPNMHAliasingAndFailover(t *testing.T) {
+	t.Run("ipv4", func(t *testing.T) { testMHFailover(t, vA, vB, vC) })
+	t.Run("ipv6", func(t *testing.T) { testMHFailover(t, v6A, v6B, v6C) })
+}
+
+func testMHFailover(t *testing.T, vA, vB, vC string) {
 	r := newMHRig(t, []string{vA, vB, vC}, map[string]mhSegPlan{vA: prefSeg(100), vB: prefSeg(200)})
 	if d := r.df(); !slices.Equal(d, []string{vB}) {
 		t.Fatalf("DF %v", d)

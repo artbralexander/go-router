@@ -139,6 +139,8 @@ type EVPN struct {
 	id    netip.Addr
 	now   func() time.Time
 
+	others map[netip.Addr]bool // VTEPs of the other address family (evpn_underlay.go)
+
 	qmu   sync.Mutex
 	queue []evpnEvent
 	qsig  chan struct{}
@@ -159,9 +161,9 @@ func newEVPNVNI(vni uint32) *evpnVNI {
 }
 
 func newEVPN(cfg *EVPNConfig, b *BGP, routerID netip.Addr, dp evpnDataplane) (*EVPN, error) {
-	vtep, err := netip.ParseAddr(cfg.VTEP)
-	if err != nil || !vtep.Is4() {
-		return nil, fmt.Errorf("evpn.vtep_ip must be an IPv4 address, got %q", cfg.VTEP)
+	vtep, err := parseVTEP(cfg.VTEP)
+	if err != nil {
+		return nil, err
 	}
 	e := newEVPNEngine(cfg, b, vtep, routerID, dp)
 	for _, vc := range cfg.VNIs {
@@ -340,7 +342,7 @@ func (e *EVPN) resolve(n nlri, best *bgpPath) []evpnProg {
 	if e.mpls != nil {
 		return e.mpls.resolve(r, best)
 	}
-	vtep := best.Attrs.NextHop
+	vtep := best.Attrs.NextHop.Unmap()
 	var vni uint32
 	switch r.Type {
 	case evpnIMET:
@@ -349,8 +351,8 @@ func (e *EVPN) resolve(n nlri, best *bgpPath) []evpnProg {
 			return nil
 		}
 		vni = readLabel(p[2:5])
-		if len(p) == 9 {
-			vtep = addr4(p[5:9])
+		if a, ok := pmsiEndpoint(p); ok {
+			vtep = a
 		}
 	case evpnMACIP:
 		if len(r.Labels) == 0 {
@@ -370,7 +372,7 @@ func (e *EVPN) resolve(n nlri, best *bgpPath) []evpnProg {
 			match = true
 		}
 	}
-	if !match {
+	if !match || e.foreign(vtep) {
 		return nil
 	}
 	p := evpnProg{vni: vni, kind: r.Type, vtep: vtep}

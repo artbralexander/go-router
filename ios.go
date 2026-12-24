@@ -1792,7 +1792,12 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeEVPN] = kw("", "",
 		kw("vtep", "Local VXLAN tunnel endpoint",
 			kw("source", "VTEP source address",
-				param("A.B.C.D", "Address").set(func(b *iosB, t []string) error { b.c.EVPN.VTEP = t[2]; return nil }))),
+				param("A.B.C.D", "Address").set(func(b *iosB, t []string) error { b.c.EVPN.VTEP = t[2]; return nil }),
+				param("X:X::X", "IPv6 address: VXLAN over IPv6").set(func(b *iosB, t []string) error {
+					a, err := parseVTEP(t[2])
+					b.c.EVPN.VTEP = a.String()
+					return err
+				}))),
 		kw("vni", "Configure a VXLAN network identifier",
 			param("<1-16777215>", "VNI").enter(modeVNI).set(func(b *iosB, t []string) error {
 				v := uint32(atoi(t[1]))
