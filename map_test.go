@@ -642,6 +642,9 @@ func TestMAPBorderRelay(t *testing.T) {
 	if len(r.k.nfts) != 0 {
 		t.Error("a relay does no NAT")
 	}
+	if v, ok := r.k.sys["net/ipv4/conf/Tunnel1/rp_filter"]; !ok || v != "0" {
+		t.Errorf("reverse path filter: %v", r.k.sys)
+	}
 	r, _ = newMAPRig(t, mapIOS, GREConfig{Mode: modeMAPE, Source: "eth0", MAP: &MAPTunnel{Domain: 1, Relay: true}})
 	r.check(t, "MAP-E", "")
 	if len(r.fib.routes) != 3 || r.fib.routes[pfxOf("2001:db8:ffff::1/128")].Ifindex != 9 {

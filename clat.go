@@ -220,6 +220,10 @@ func (x *clatXlat) mayError() bool {
 }
 
 // icmp4TooBig is the "fragmentation needed" for a packet, or nil when there must be none.
+// It comes from the packet's destination. This router's own address would do as well for
+// the sender, but the kernel receives the error on the tunnel, and with rp_filter (2 by
+// default on Debian) it drops a source that has no route through there. The destination
+// has one: the packet took it.
 func icmp4TooBig(p []byte, mtu int) []byte {
 	ihl := int(p[0]&0x0f) * 4
 	if ihl < 20 || len(p) < ihl+8 || binary.BigEndian.Uint16(p[6:])&0x1fff != 0 || icmp4Error(p, ihl) {
@@ -229,8 +233,7 @@ func icmp4TooBig(p []byte, mtu int) []byte {
 	b := make([]byte, 28+len(q))
 	b[0], b[8], b[9] = 0x45, 64, 1
 	binary.BigEndian.PutUint16(b[2:], uint16(len(b)))
-	d := xlatDummy.As4()
-	copy(b[12:], d[:])
+	copy(b[12:16], p[16:20])
 	copy(b[16:20], p[12:16])
 	binary.BigEndian.PutUint16(b[10:], ^fold(sum16(b[:20])))
 	b[20], b[21] = 3, 4

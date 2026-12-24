@@ -290,6 +290,14 @@ func (t *accessTunnel) applyMAP(p *mapPlan, index int) error {
 			return err
 		}
 	}
+	if d.br {
+		// the interface has no address, and then the kernel's reverse path filter drops what
+		// has no route back through it: 192.0.0.8, the routers on the way. Customers' own
+		// packets are checked against the rule before they get here
+		if _, err := t.ops.sysctl("net/ipv4/conf/"+t.name+"/rp_filter", "0"); err != nil {
+			t.log.Warn("the reverse path filter stays on: traceroute does not show routers inside the IPv6 network", "err", err)
+		}
+	}
 	if !d.br && d.v4.Bits() == 32 {
 		if err := t.ops.ip("addr", "replace", d.v4.Addr().String()+"/32", "dev", t.name); err != nil {
 			return err

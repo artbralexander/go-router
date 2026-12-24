@@ -105,7 +105,11 @@ router advertisement. Configure the prefix where that matters.
 - Fragmented ICMP, such as a `ping` larger than the MTU, is not translated: RFC 7915 cannot
   recompute its checksum. Fragmented UDP is.
 - Routers inside the IPv6 network have no IPv4 address. In a `traceroute` they appear as
-  192.0.0.8 (RFC 7600).
+  192.0.0.8 (RFC 7600). With `net.ipv4.conf.*.rp_filter` on (2 is Debian's default) the
+  kernel drops what they say unless the router has a route to 192.0.0.8, such as a default
+  route; with 1 that route must go through the tunnel.
+- The router's own "fragmentation needed" has the destination of the packet as its source,
+  so that no reverse path filter drops it.
 - Only packets between the router's own and the NAT64 prefix are translated. Under the
   well-known prefix `64:ff9b::/96`, private IPv4 destinations are refused (RFC 6052).
 
@@ -238,6 +242,9 @@ ip nat inside source static tcp 192.168.1.10 443 interface Tunnel1 1280
 - Fragments pass, also those without ports of their own: the router remembers where the
   first one of a packet went, for at most 1024 packets. UDP without a checksum is dropped by
   MAP-T unless the packet is whole.
+- MAP-T lowers the MSS of TCP connections to what fits, MAP-E does not: set
+  `ip tcp adjust-mss 1420` on the interface (for an MTU of 1460) as with DS-Lite, or TCP
+  depends on ICMP errors that some networks drop.
 - Rules from DHCPv6 are checked like typed ones, and bounded: at most 64 per server, no
   special addresses, and the customer's prefix must lie under one of them.
 
