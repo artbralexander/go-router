@@ -46,7 +46,11 @@ func makeSVI(name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return true, nl.request(syscall.RTM_NEWLINK, 0, linkAliasBody(idx, evpnBridgeAlias))
+	alias := evpnBridgeAlias
+	if isL2VPNDevice(name) { // a bridge domain's
+		alias = l2vpnAlias
+	}
+	return true, nl.request(syscall.RTM_NEWLINK, 0, linkAliasBody(idx, alias))
 }
 
 func gwTCInfo() uint32 { return gwTCPrio<<16 | uint32(htons(0x0003)) }

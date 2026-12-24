@@ -132,7 +132,7 @@ func (o *OSPF6) viaForwarding(tbl map[netip.Prefix]*route6, r *route6, e externa
 	if len(nhs) == 0 {
 		return false
 	}
-	r.nhs, r.cost = nhs, rt.cost
+	r.nhs, r.cost, r.lfa = nhs, rt.cost, rt.lfa
 	if !e.E2 {
 		r.cost += e.Metric
 	}

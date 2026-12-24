@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -42,9 +44,7 @@ func newVRFBFD(t *testing.T, cfg *BFDConfig) *vrfBFD {
 
 // forget drops the remembered answers about devices, as a second passing does.
 func (b *vrfBFD) forget() {
-	for _, s := range b.sessions {
-		s.vrfAt, s.viaAt = time.Time{}, time.Time{}
-	}
+	b.facts.m = nil
 }
 
 func (b *vrfBFD) in(vrf string) bfdArrival { return bfdArrival{vrf: vrf, known: true} }
@@ -411,5 +411,116 @@ func TestBFDLinkLocalPeersInVRFs(t *testing.T) {
 				t.Errorf("packet on %s: session on %s received %d", link, k.iface, got)
 			}
 		}
+	}
+}
+
+// stuckKernel is a wire between two engines of which one asks a kernel that stops answering
+// questions about devices, as it does while something else changes links.
+func stuckKernel(t *testing.T) (a, b *BFD, stick func(), asked *atomic.Int32) {
+	w := newBFDWire()
+	mk := func(addr string) *BFD {
+		e := newBFD(nil)
+		e.log = discardLogger()
+		e.srcFor = func(netip.Addr, string) netip.Addr { return netip.Addr{} }
+		e.dial = func(peer, _ netip.Addr, _ string, multi bool) (bfdSender, error) {
+			return &bfdMemSender{w: w, local: ip(addr), peer: peer, multi: multi}, nil
+		}
+		e.listen = func(int) (bfdListener, error) { return &bfdIdleListener{ch: make(chan struct{})}, nil }
+		e.profiles["fast"] = BFDProfile{Name: "fast", MinRx: 50, MinTx: 50, DetectMult: 4}
+		w.mgrs[ip(addr)] = e
+		return e
+	}
+	a, b = mk("192.0.2.1"), mk("192.0.2.2")
+	stuck, never := &atomic.Bool{}, make(chan struct{})
+	t.Cleanup(func() { close(never) })
+	asked = &atomic.Int32{}
+	a.vrfOf = func(string) (string, bool) {
+		if stuck.Load() {
+			asked.Add(1)
+			<-never
+		}
+		return "", true
+	}
+	dial := a.dial
+	a.dial = func(peer, local netip.Addr, iface string, multi bool) (bfdSender, error) {
+		if stuck.Load() {
+			asked.Add(1)
+			<-never
+		}
+		return dial(peer, local, iface, multi)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go a.Run(ctx)
+	go b.Run(ctx)
+	return a, b, func() { stuck.Store(true) }, asked
+}
+
+// Sessions stay up while the kernel does not answer: the questions about devices, and the
+// sockets of other sessions, must not hold up what is sent and received.
+func TestBFDSessionsOutliveStuckKernel(t *testing.T) {
+	t.Parallel()
+	a, b, stick, asked := stuckKernel(t)
+	var downs atomic.Int32
+	note := func(up bool) {
+		if !up {
+			downs.Add(1)
+		}
+	}
+	a.Watch(ip("192.0.2.2"), netip.Addr{}, "eth0", false, "fast", note)
+	b.Watch(ip("192.0.2.1"), netip.Addr{}, "", false, "fast", note)
+	bfdWaitState(t, a, "192.0.2.2", "Up", 15*time.Second)
+	bfdWaitState(t, b, "192.0.2.1", "Up", 15*time.Second)
+
+	stick()
+	a.Watch(ip("192.0.2.9"), netip.Addr{}, "eth9", false, "fast", func(bool) {}) // its socket never opens
+	disc := bfdPeer(b, "192.0.2.1").LocalDisc
+	pkt := (&bfdPacket{Version: 1, State: bfdUp, DetectMult: 4, MyDisc: disc, DesiredMinTx: 50000, RequiredMinRx: 50000}).encode()
+	for end := time.Now().Add(2500 * time.Millisecond); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		a.receiveIn(pkt, ip("192.0.2.2"), false, 255, bfdArrival{known: true}) // asks where eth0 is
+	}
+	if asked.Load() < 2 {
+		t.Fatalf("the test asked the stuck kernel only %d times", asked.Load())
+	}
+	if n := downs.Load(); n != 0 {
+		t.Errorf("%d sessions went down", n)
+	}
+	if s := bfdState(a, "192.0.2.9"); s != "Down" {
+		t.Errorf("the session without a socket: %s", s)
+	}
+}
+
+// The first packets of a new interface wait for the answer about it, and only they do.
+func TestBFDFirstPacketOfInterfaceWaits(t *testing.T) {
+	b := newBFD(nil)
+	b.log = discardLogger()
+	b.running = true
+	answer := make(chan string)
+	b.vrfOf = func(string) (string, bool) { return <-answer, true }
+	b.facts.m = map[bfdQuestion]*bfdFact{}
+	q := bfdQuestion{about: "index", idx: 7}
+	ask := func(bfdFact) (a bfdFact) { a.name = "eth7"; a.vrf, a.ok = b.vrfOf("eth7"); return a }
+	b.facts.fact(q, false, ask) // what arrival asks, without a real interface
+
+	got := make(chan bfdArrival, 200)
+	start := time.Now()
+	for range 100 {
+		b.accept(7, func(in bfdArrival) { got <- in })
+	}
+	b.accept(0, func(in bfdArrival) { got <- in })
+	if in := <-got; in.known || time.Since(start) > time.Second {
+		t.Fatalf("a packet without an interface waited: %+v", in)
+	}
+	if len(got) != 0 {
+		t.Fatal("a packet was accepted before its interface was known")
+	}
+	answer <- "red"
+	for range 64 {
+		if in := <-got; in.vrf != "red" || !in.known {
+			t.Fatalf("arrived in %+v", in)
+		}
+	}
+	if len(got) != 0 {
+		t.Errorf("%d packets too many were kept", len(got))
 	}
 }

@@ -198,7 +198,16 @@ func (a *allowList) protocols() {
 	if names := c.pimIfaceNames(); len(names) > 0 {
 		a.add("pim, igmp", "%smeta l4proto { 2, 103 }", a.ifaces(names))
 	}
+	if names := c.pim6IfaceNames(); len(names) > 0 {
+		a.add("pim for ipv6", "%smeta nfproto ipv6 meta l4proto 103", a.ifaces(names))
+		a.add("mld", "%sicmpv6 type { 130, 131, 132, 143 }", a.ifaces(names))
+	}
 	for _, in := range c.pimInstances() { // Auto-RP (pim_autorp.go)
+		for _, x := range in.C.MSDP.active() {
+			if m, ok := fromPeer(x.Address); ok {
+				a.add("msdp", "%stcp dport 639", m)
+			}
+		}
 		if in.C.AutoRP != nil && len(in.C.Interfaces) > 0 {
 			var names []string
 			for _, i := range in.C.Interfaces {
@@ -307,7 +316,7 @@ func (a *allowList) protocols() {
 			a.add("tftp server", "%sudp dport 69", in)
 		}
 	}
-	if c.EVPN != nil || slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.VNI != 0 }) {
+	if c.vxlanEVPN() || slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.VNI != 0 }) {
 		a.add("vxlan", "%sudp dport 4789", a.notWAN())
 	}
 	for _, ic := range c.Interfaces {

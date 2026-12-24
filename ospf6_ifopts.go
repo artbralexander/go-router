@@ -39,6 +39,7 @@ type OSPF6IfaceOpts struct {
 	DatabaseFilter     bool           `json:"database_filter_all_out,omitempty"`
 	PrefixSuppression  *bool          `json:"prefix_suppression,omitempty"` // nil: as the instance says
 	Neighbors          []OSPF6NbrConf `json:"neighbors,omitempty"`
+	FRRIface                          // igp_frr.go
 }
 
 // override applies the settings of a narrower scope.
@@ -50,6 +51,7 @@ func (o *OSPF6IfaceOpts) override(s OSPF6IfaceOpts) {
 		o.TransmitDelay = s.TransmitDelay
 	}
 	o.DatabaseFilter = o.DatabaseFilter || s.DatabaseFilter
+	o.NoCandidate, o.NoProtection = o.NoCandidate || s.NoCandidate, o.NoProtection || s.NoProtection
 	if s.PrefixSuppression != nil {
 		o.PrefixSuppression = s.PrefixSuppression
 	}
@@ -258,6 +260,7 @@ func (o *OSPF6IfaceOpts) lines() (out []string) {
 	} else if v != nil {
 		add("prefix-suppression disable")
 	}
+	out = append(out, o.FRRIface.lines()...)
 	for _, n := range o.Neighbors {
 		l := "neighbor " + n.Address
 		if n.Priority > 0 {
@@ -318,6 +321,7 @@ func ospf6IfOptNodes(at int, of func(b *iosB, t []string) *OSPF6IfaceOpts) []*cl
 		}
 	}
 	return []*cliNode{
+		frrIfNode(func(b *iosB, t []string) *FRRIface { return &of(b, t).FRRIface }), // igp_frr.go
 		kw("retransmit-interval", "Time between retransmitting lost link state advertisements",
 			param("<1-65535>", "Seconds (default 5)").set(set(func(o *OSPF6IfaceOpts, v []string) { o.RetransmitInterval = atoi(v[0]) }))),
 		kw("transmit-delay", "Link state transmit delay",

@@ -31,7 +31,8 @@ func isisShowNodes() []*cliNode {
 			do(func(c *cliCtx, _ []string) error { return c.showISISDatabase(0, false) }),
 		kw("topology", "SPF tree of each level").do(func(c *cliCtx, _ []string) error { return c.showISISTopology() }),
 		kw("hostname", "Dynamic hostname mappings").do(func(c *cliCtx, _ []string) error { return c.showISISHostnames() }),
-		isisSRv6ShowNode(), // cli_srv6.go
+		isisSRv6ShowNode(),                // cli_srv6.go
+		frrShowNode(frrQuery("isis", "")), // igp_frr_show.go
 		kw("route", "IS-IS routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "isis") }),
 	}
 }

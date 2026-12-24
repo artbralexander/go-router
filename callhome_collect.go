@@ -356,7 +356,7 @@ func (k *chCollector) links(s *chSnapshot, c *Config) {
 	}
 	hidden := c.internalDevices()
 	for _, l := range ifStats.linkStates() {
-		if n := l.Name; !l.Admin || hidden[n] || isL2VPNDevice(n) || !watched(n) {
+		if n := l.Name; !l.Admin || hidden[n] || c.hiddenL2VPN(n) || !watched(n) {
 			continue
 		}
 		who, vrf := "Interface "+l.Name, c.interfaceVRF(l.Name)

@@ -177,7 +177,7 @@ func addOSPFv3Grammar(g map[string]*cliNode) {
 	g[modeOSPFv3] = kw("", "", append(copies(common...), area(false), bfd(),
 		kw("address-family", "Enter address family configuration mode", family("ipv4"), family("ipv6")))...)
 	g[modeOSPFv3AF] = kw("", "", append(copies(append(common, "redistribute", "default-information", "distance", "maximum-paths",
-		"default-metric", "distribute-list", "summary-prefix", "discard-route", "domain-id", "capability", "distribute")...), area(true), bfd())...)
+		"default-metric", "distribute-list", "fast-reroute", "prefix-priority", "summary-prefix", "discard-route", "domain-id", "capability", "distribute")...), area(true), bfd())...)
 
 	g[modeIf].children = append(g[modeIf].children, ospfv3IfNode())
 }

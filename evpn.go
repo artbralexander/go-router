@@ -28,6 +28,9 @@ type EVPNConfig struct {
 	Segments     []EVPNSegment `json:"ethernet_segments,omitempty"`
 	DelayRestore *int          `json:"es_delay_restore,omitempty"`
 	MACHold      *int          `json:"es_mac_holdtime,omitempty"`
+	// EVPN over MPLS (evpn_mpls_config.go)
+	RouterID  string         `json:"router_id,omitempty"` // PE address, or the interface that has it
+	Instances []EVPNInstance `json:"instances,omitempty"`
 }
 
 type EVPNVNIConf struct {
@@ -79,12 +82,14 @@ type evpnVNI struct {
 	routes   map[string]map[nlri]*evpnProg // MAC -> type-2 routes of other VTEPs
 	fdb      map[string]evpnFDB            // MAC -> what is in the dataplane for it
 	moves    map[string]*evpnMoves
+	lately   map[esiID]map[string]mhLately // evpn_single.go
 	floods   map[netip.Addr]int
 	// addresses of hosts (evpn_host.go)
 	hosts   map[netip.Addr]*evpnHost          // here
 	hroutes map[netip.Addr]map[nlri]*evpnProg // type-2 routes of other VTEPs
 	neighs  map[netip.Addr]evpnNeigh          // entries in the kernel's neighbour table
 	macIPs  map[string]map[netip.Addr]bool    // MAC -> addresses in any of the three
+	mpls    *evInst                           // the MPLS side (evpn_mpls.go); nil with VXLAN
 }
 
 // evpnProg is what a received route asks for.
@@ -100,6 +105,17 @@ type evpnProg struct {
 	proxy  bool // the VTEP has the MAC from another VTEP of the segment
 	ip     netip.Addr
 	router bool // ND: the host is a router
+	// MPLS (evpn_mpls.go): the label to send with, and of an IMET route whether the
+	// other end wants a control word
+	label uint32
+	cw    bool
+}
+
+// progKey is a route as one VNI uses it: with MPLS its route targets decide, and may
+// match several instances.
+type progKey struct {
+	n   nlri
+	vni uint32
 }
 
 type evpnEvent struct {
@@ -116,33 +132,47 @@ type EVPN struct {
 
 	mu    sync.Mutex
 	vnis  map[uint32]*evpnVNI
-	progs map[nlri]evpnProg
-	mh    *evpnMH  // Ethernet segments (evpn_mh.go)
-	irb   *evpnIRB // gateways and hosts (evpn_irb.go)
+	progs map[progKey]evpnProg
+	used  map[nlri][]uint32 // the VNIs in progs
+	mh    *evpnMH           // Ethernet segments (evpn_mh.go)
+	irb   *evpnIRB          // gateways and hosts (evpn_irb.go)
+	mpls  *evpnMPLS         // the instance runs over MPLS (evpn_mpls.go)
 	id    netip.Addr
 	now   func() time.Time
+
+	others map[netip.Addr]bool // VTEPs of the other address family (evpn_underlay.go)
 
 	qmu   sync.Mutex
 	queue []evpnEvent
 	qsig  chan struct{}
 }
 
-func newEVPN(cfg *EVPNConfig, b *BGP, routerID netip.Addr, dp evpnDataplane) (*EVPN, error) {
-	vtep, err := netip.ParseAddr(cfg.VTEP)
-	if err != nil || !vtep.Is4() {
-		return nil, fmt.Errorf("evpn.vtep_ip must be an IPv4 address, got %q", cfg.VTEP)
-	}
+func newEVPNEngine(cfg *EVPNConfig, b *BGP, vtep, id netip.Addr, dp evpnDataplane) *EVPN {
 	e := &EVPN{cfg: cfg, bgp: b, dp: dp, vtep: vtep, log: slog.With("proto", "evpn"),
-		vnis: map[uint32]*evpnVNI{}, progs: map[nlri]evpnProg{}, qsig: make(chan struct{}, 1), id: routerID, now: time.Now}
+		vnis: map[uint32]*evpnVNI{}, progs: map[progKey]evpnProg{}, used: map[nlri][]uint32{}, qsig: make(chan struct{}, 1), id: id, now: time.Now}
 	e.mh = newEVPNMH(e)
 	e.irb = newEVPNIRB(e)
+	return e
+}
+
+func newEVPNVNI(vni uint32) *evpnVNI {
+	return &evpnVNI{vni: vni, importRT: map[uint64]bool{}, local: map[string]*evpnLocal{}, routes: map[string]map[nlri]*evpnProg{},
+		fdb: map[string]evpnFDB{}, moves: map[string]*evpnMoves{}, floods: map[netip.Addr]int{},
+		hosts: map[netip.Addr]*evpnHost{}, hroutes: map[netip.Addr]map[nlri]*evpnProg{}, neighs: map[netip.Addr]evpnNeigh{}, macIPs: map[string]map[netip.Addr]bool{}}
+}
+
+func newEVPN(cfg *EVPNConfig, b *BGP, routerID netip.Addr, dp evpnDataplane) (*EVPN, error) {
+	vtep, err := parseVTEP(cfg.VTEP)
+	if err != nil {
+		return nil, err
+	}
+	e := newEVPNEngine(cfg, b, vtep, routerID, dp)
 	for _, vc := range cfg.VNIs {
 		if vc.VNI == 0 || vc.VNI > 0xffffff {
 			return nil, fmt.Errorf("evpn: bad vni %d", vc.VNI)
 		}
-		v := &evpnVNI{vni: vc.VNI, rd: rdIP(routerID, uint16(vc.VNI)), importRT: map[uint64]bool{},
-			bridge: vc.Bridge, vxlan: vc.VXLAN, local: map[string]*evpnLocal{}, routes: map[string]map[nlri]*evpnProg{}, fdb: map[string]evpnFDB{}, moves: map[string]*evpnMoves{}, floods: map[netip.Addr]int{},
-			hosts: map[netip.Addr]*evpnHost{}, hroutes: map[netip.Addr]map[nlri]*evpnProg{}, neighs: map[netip.Addr]evpnNeigh{}, macIPs: map[string]map[netip.Addr]bool{}}
+		v := newEVPNVNI(vc.VNI)
+		v.rd, v.bridge, v.vxlan = rdIP(routerID, uint16(vc.VNI)), vc.Bridge, vc.VXLAN
 		if vc.RD != "" {
 			if v.rd, err = parseRD(vc.RD); err != nil {
 				return nil, fmt.Errorf("evpn vni %d: %w", vc.VNI, err)
@@ -209,7 +239,22 @@ func (e *EVPN) enqueue(n nlri, best *bgpPath) {
 
 func (e *EVPN) Run(ctx context.Context) error {
 	e.mu.Lock()
+	var rib <-chan struct{}
+	if e.mpls != nil {
+		for _, v := range e.sortedVNIs() {
+			e.mpls.start(v)
+		}
+		e.mpls.tick()
+		if e.mpls.subscribe != nil {
+			var end func()
+			rib, end = e.mpls.subscribe()
+			defer end()
+		}
+	}
 	for _, v := range e.sortedVNIs() {
+		if e.mpls != nil {
+			break
+		}
 		if err := e.dp.EnsureVNI(v, e.vtep); err != nil {
 			e.mu.Unlock()
 			return fmt.Errorf("evpn vni %d: %w", v.vni, err)
@@ -234,6 +279,15 @@ func (e *EVPN) Run(ctx context.Context) error {
 				keep.KeepPorts(e.sortedVNIs())
 			}
 			e.pollLocal()
+			if e.mpls != nil {
+				e.mu.Lock()
+				e.mpls.tick()
+				e.mu.Unlock()
+			}
+		case <-rib:
+			e.mu.Lock()
+			e.mpls.flush()
+			e.mu.Unlock()
 		case <-e.irb.sig: // a host spoke (evpn_irb.go)
 			e.pollLocal()
 		case <-e.mh.wake:
@@ -270,6 +324,9 @@ func (e *EVPN) imetNLRI(v *evpnVNI) nlri {
 }
 
 func (e *EVPN) attrs(v *evpnVNI, imet bool) *pathAttrs {
+	if e.mpls != nil {
+		return e.mpls.attrs(v, imet)
+	}
 	a := &pathAttrs{Origin: originIGP, NextHop: e.vtep, ExtCommunities: append(append([]uint64(nil), v.exportRT...), encapVXLAN())}
 	if imet {
 		a.PMSI = pmsiIngressReplication(v.vni, e.vtep)
@@ -278,12 +335,15 @@ func (e *EVPN) attrs(v *evpnVNI, imet bool) *pathAttrs {
 }
 
 // resolve decides what (if anything) a remote EVPN route should program.
-func (e *EVPN) resolve(n nlri, best *bgpPath) *evpnProg {
+func (e *EVPN) resolve(n nlri, best *bgpPath) []evpnProg {
 	r, err := evpnFromKey(n.EVPN, best.extra)
 	if err != nil {
 		return nil
 	}
-	vtep := best.Attrs.NextHop
+	if e.mpls != nil {
+		return e.mpls.resolve(r, best)
+	}
+	vtep := best.Attrs.NextHop.Unmap()
 	var vni uint32
 	switch r.Type {
 	case evpnIMET:
@@ -292,8 +352,8 @@ func (e *EVPN) resolve(n nlri, best *bgpPath) *evpnProg {
 			return nil
 		}
 		vni = readLabel(p[2:5])
-		if len(p) == 9 {
-			vtep = addr4(p[5:9])
+		if a, ok := pmsiEndpoint(p); ok {
+			vtep = a
 		}
 	case evpnMACIP:
 		if len(r.Labels) == 0 {
@@ -313,24 +373,29 @@ func (e *EVPN) resolve(n nlri, best *bgpPath) *evpnProg {
 			match = true
 		}
 	}
-	if !match {
+	if !match || e.foreign(vtep) {
 		return nil
 	}
-	p := &evpnProg{vni: vni, kind: r.Type, vtep: vtep}
+	p := evpnProg{vni: vni, kind: r.Type, vtep: vtep}
 	if r.Type == evpnMACIP {
 		if e.irb.ownRoute(vni, r) {
 			return nil
 		}
-		p.ip = r.IP
-		p.router = ndFlagsFromEC(best.Attrs.ExtCommunities)&ndRouter != 0
-		p.mac = r.MAC.String()
-		p.esi = r.ESI
-		p.seq, p.sticky = mobilityFromEC(best.Attrs.ExtCommunities)
-		p.proxy = proxyFromEC(best.Attrs.ExtCommunities)
-		// the gateway of another VTEP does not move
-		p.sticky = p.sticky || slices.Contains(best.Attrs.ExtCommunities, defaultGatewayEC)
+		p.macIP(r, best.Attrs.ExtCommunities)
 	}
-	return p
+	return []evpnProg{p}
+}
+
+// macIP takes what a type 2 route says about its host.
+func (p *evpnProg) macIP(r *evpnRoute, ecs []uint64) {
+	p.ip = r.IP
+	p.router = ndFlagsFromEC(ecs)&ndRouter != 0
+	p.mac = r.MAC.String()
+	p.esi = r.ESI
+	p.seq, p.sticky = mobilityFromEC(ecs)
+	p.proxy = proxyFromEC(ecs)
+	// the gateway of another VTEP does not move
+	p.sticky = p.sticky || slices.Contains(ecs, defaultGatewayEC)
 }
 
 func (e *EVPN) process(ev evpnEvent) {
@@ -339,37 +404,57 @@ func (e *EVPN) process(ev evpnEvent) {
 		if !remote {
 			ev.best = nil
 		}
+		if e.mpls != nil {
+			e.mpls.wire(ev.n, ev.best) // point-to-point services (evpn_vpws.go)
+		}
 		e.mh.route(ev.n, ev.best)
 		return
 	}
-	var want *evpnProg
+	var want []evpnProg
 	if remote {
 		want = e.resolve(ev.n, ev.best)
 	}
-	old, had := e.progs[ev.n]
-	if had == (want != nil) && (!had || *want == old) {
+	for _, vni := range e.used[ev.n] {
+		if !slices.ContainsFunc(want, func(p evpnProg) bool { return p.vni == vni }) {
+			k := progKey{ev.n, vni}
+			old := e.progs[k]
+			delete(e.progs, k)
+			e.unprogram(ev.n, old)
+		}
+	}
+	if len(want) == 0 {
+		delete(e.used, ev.n)
 		return
 	}
-	if want != nil {
-		e.progs[ev.n] = *want
-	} else {
-		delete(e.progs, ev.n)
+	var vnis []uint32
+	for _, p := range want {
+		vnis = append(vnis, p.vni)
+		k := progKey{ev.n, p.vni}
+		old, had := e.progs[k]
+		if had && old == p {
+			continue
+		}
+		e.progs[k] = p
+		// a changed MAC route is one step, so that the MAC is never without an entry
+		if had && old.kind != evpnMACIP {
+			e.unprogram(ev.n, old)
+		}
+		e.program(ev.n, p)
 	}
-	// a changed MAC route is one step, so that the MAC is never without an entry
-	if had && (want == nil || old.kind != evpnMACIP || want.vni != old.vni) {
-		e.unprogram(ev.n, old)
-	}
-	if want != nil {
-		e.program(ev.n, *want)
-	}
+	e.used[ev.n] = vnis
 }
 
 func (e *EVPN) program(n nlri, p evpnProg) {
 	v := e.vnis[p.vni]
 	switch p.kind {
 	case evpnIMET:
+		if e.mpls != nil {
+			e.mpls.imet(v, n, &p)
+			return
+		}
 		v.floods[p.vtep]++
 		if v.floods[p.vtep] == 1 {
+			e.mh.vtepChanged(p.vtep)
 			e.log.Info("remote vtep added", "vni", p.vni, "vtep", p.vtep)
 			if err := e.dp.AddFlood(v, p.vtep); err != nil {
 				e.log.Warn("flood add", "err", err)
@@ -390,9 +475,14 @@ func (e *EVPN) unprogram(n nlri, p evpnProg) {
 	v := e.vnis[p.vni]
 	switch p.kind {
 	case evpnIMET:
+		if e.mpls != nil {
+			e.mpls.imet(v, n, nil)
+			return
+		}
 		v.floods[p.vtep]--
 		if v.floods[p.vtep] <= 0 {
 			delete(v.floods, p.vtep)
+			e.mh.vtepChanged(p.vtep)
 			e.log.Info("remote vtep removed", "vni", p.vni, "vtep", p.vtep)
 			if err := e.dp.DelFlood(v, p.vtep); err != nil {
 				e.log.Warn("flood del", "err", err)

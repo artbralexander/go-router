@@ -143,6 +143,7 @@ func pimGlobalLines(skip int) []*cliNode {
 	}
 	spt := pimCmd(func(c *PIMConfig, t []string) error { c.SPTThreshold = t[1]; return nil })
 	return []*cliNode{
+		acceptRegister(pimCmd),
 		kw("rp-address", "Configure static RP address for multicast groups",
 			param("A.B.C.D", "IP address of the RP",
 				append(list("Group prefix (A.B.C.D/M) or standard access list", rp, override()),
@@ -241,18 +242,19 @@ func pimInterface() *cliNode {
 }
 
 func igmpInterface() *cliNode {
-	return kw("igmp", "IGMP interface commands",
+	return kw("igmp", "IGMP interface commands", append(memberNodes(false),
 		kw("version", "IGMP version",
 			param("<2-3>", "Version").set(func(b *iosB, t []string) error { b.pimIf(b.iface).IGMPVersion = atoi(t[3]); return nil })),
 		kw("query-interval", "IGMP host query interval",
 			param("<1-18000>", "Seconds").set(func(b *iosB, t []string) error { b.pimIf(b.iface).QueryInterval = atoi(t[3]); return nil })),
 		kw("query-max-response-time", "Time hosts have to answer a query",
 			param("<1-25>", "Seconds").set(func(b *iosB, t []string) error { b.pimIf(b.iface).MaxResponse = atoi(t[3]); return nil })),
-	)
+	)...)
 }
 
 // movePIMIfaces puts the interface lines of VRF members into their VRF's instance.
 func (b *iosB) movePIMIfaces() {
+	b.tidyPIM6()
 	p := b.c.PIM
 	if p == nil {
 		return
@@ -315,6 +317,7 @@ func renderPIMInterfaces(c *Config, add func(ref, line string)) {
 			num("ip igmp version", i.IGMPVersion)
 			num("ip igmp query-interval", i.QueryInterval)
 			num("ip igmp query-max-response-time", i.MaxResponse)
+			renderMembers("ip igmp", "source", i, func(s string) { add(ref, s) })
 		}
 	}
 }
@@ -393,6 +396,14 @@ func renderPIMGlobal(c *Config, w func(string, ...any)) bool {
 		for _, a := range pc.AnycastRP {
 			w("%s anycast-rp %s %s", head, a.RP, a.Peer)
 		}
+		if pc.AcceptRegister != "" {
+			w("%s accept-register list %s", head, pc.AcceptRegister)
+		}
+		renderMroutes(in, w)
+		renderMSDP(pc.MSDP, "ip msdp"+head[len("ip pim"):], w)
+		if pc.GroupLimit != 0 {
+			w("ip igmp%s limit %d", head[len("ip pim"):], pc.GroupLimit)
+		}
 		if pc.SPTThreshold != "" {
 			w("%s spt-threshold %s", head, pc.SPTThreshold)
 		}
@@ -469,6 +480,7 @@ func (c *Config) pimResolved(pc *PIMConfig, v6 bool) (*PIMConfig, map[string][]P
 		return nil, nil
 	}
 	out, used := *pc, map[string][]PIMRange{}
+	c.resolveFilters(&out, v6)
 	fill := func(g *PIMGroups) {
 		if g.List != "" {
 			g.lines = c.mcastRanges(g.List, v6)

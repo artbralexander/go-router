@@ -62,7 +62,9 @@ func (c *Config) hasPrefixList(name string, v4 bool) bool {
 	return c.Policy.PrefixLists6[name] != nil
 }
 
-func (o *IGPOptions) policyRefs() []string { return append(o.routeMaps(), o.Distribute.lists()...) }
+func (o *IGPOptions) policyRefs() []string {
+	return append(append(o.routeMaps(), o.Distribute.lists()...), o.FastReroute.routeMaps()...)
+}
 
 func (o *IGPOptions) validateRedistOpts(c *Config, proto string) error {
 	if o.DefaultMetric != nil && *o.DefaultMetric > 16777214 {
@@ -247,6 +249,9 @@ func renderOSPFRedistOpts(w func(depth int, f string, a ...any), proto string, o
 				w(1, "%s", strings.TrimSpace(fmt.Sprintf("distribute-list %s %s %s %s", ospfDistWord(proto), x.m[k], x.dir, k)))
 			}
 		}
+	}
+	for _, l := range o.FastReroute.lines() { // igp_frr.go
+		w(1, "%s", l)
 	}
 	switch o.LogAdjacency {
 	case ospfLogBrief:

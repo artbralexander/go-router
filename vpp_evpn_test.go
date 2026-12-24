@@ -154,7 +154,11 @@ func (f *fakeVPP) vxlanSw(dst netip.Addr, vni uint32) uint32 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for sw, k := range f.vxlans {
-		if k == fmt.Sprintf("%s>%s vni %d", src, dst, vni) {
+		from := src
+		if dst.Is6() {
+			from = ip(v6A)
+		}
+		if k == fmt.Sprintf("%s>%s vni %d", from, dst, vni) {
 			return sw
 		}
 	}

@@ -35,6 +35,7 @@ func ospfCircuit(c OSPFIfaceConf) string {
 	// timers and keys are read per packet: a neighbor that does not follow is lost when its
 	// dead interval ends, one that does stays
 	c.HelloInterval, c.DeadInterval, c.HelloMultiplier, c.RetransmitInterval, c.TransmitDelay, c.Auth = 0, 0, 0, 0, 0, nil
+	c.FRRIface = FRRIface{} // read by SPF
 	return marshal(c)
 }
 
@@ -128,6 +129,7 @@ func ospf6RestartReason(old, new *OSPF6Config) string {
 func ospf6Circuit(c OSPF6IfaceConf) string {
 	c.Cost, c.Priority, c.BFD, c.MTUIgnore, c.InstanceID = 0, nil, false, false, 0
 	c.RetransmitInterval, c.TransmitDelay, c.PrefixSuppression, c.Neighbors = 0, 0, nil, nil // the instance ID in effect is compared apart
+	c.FRRIface = FRRIface{}
 	return marshal(c)
 }
 
@@ -216,7 +218,7 @@ func isisKey(c ISISIfaceConf) string { return c.Name + "|" + c.Address }
 
 func isisCircuitFixed(c ISISIfaceConf) string {
 	c.Metric, c.Priority, c.BFD, c.HelloInterval, c.HelloMultiplier, c.CSNPInterval = 0, nil, false, 0, 0, 0
-	c.HelloPadding, c.PrefixSuppress = nil, false
+	c.HelloPadding, c.PrefixSuppress, c.FRR = nil, false, nil
 	return marshal(c)
 }
 

@@ -597,6 +597,9 @@ func (b *BGP) admitConn(ctx context.Context, l *bgpListener, conn net.Conn, ra n
 		return nil, err
 	}
 	if p.quiet() {
+		if p.bgp.stopping.Load() {
+			return nil, errors.New("this router is stopping")
+		}
 		if p.cfg.Shutdown {
 			return nil, errors.New("neighbor shut down")
 		}

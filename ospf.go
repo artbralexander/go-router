@@ -47,6 +47,7 @@ const (
 )
 
 type OSPF struct {
+	lfa  *lfaResult // fast-reroute, of the last SPF run (igp_lfa_proto.go)
 	cfg  *OSPFConfig
 	rid  uint32
 	area uint32
@@ -748,6 +749,9 @@ func (o *OSPF) bfdSync(n *ospfNbr) {
 		}
 		return
 	}
+	if n.bfdStop == nil {
+		o.mrib.FailNeighbor(n.ifc.ifc.Index, n.addr, false) // full again (rib_pic.go)
+	}
 	if o.bfd == nil || !n.ifc.cfg.BFD || n.bfdStop != nil {
 		return
 	}
@@ -755,7 +759,9 @@ func (o *OSPF) bfdSync(n *ospfNbr) {
 	if n.ifc.sham != nil {
 		dev, multi = o.vrf, true
 	}
+	index, addr := n.ifc.ifc.Index, n.addr
 	n.bfdStop = o.bfd.Watch(n.addr, n.ifc.ifc.Addr, dev, multi, "", func(up bool) {
+		o.mrib.FailNeighbor(index, addr, !up) // fast-reroute, before SPF (rib_pic.go)
 		if up {
 			return
 		}

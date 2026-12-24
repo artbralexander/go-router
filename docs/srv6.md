@@ -150,6 +150,9 @@ More that follows from it:
 - SIDs are taken from BGP neighbors in other ASes only with `encapsulation-type srv6`, and
   not sent to them without it (RFC 9252 section 9). A customer's route never brings a SID
   into the VPN: the attribute is removed at the VRF.
+- With [fast reroute](routing.md#fast-reroute), a repair path over an interface outside the
+  domain carries no SRv6 packets: they are dropped until the IGP has converged. Put every
+  core interface that may be a repair path into the domain.
 - The function of a SID stays reserved for its VRF after the VRF is gone, so that packets
   still on their way never end in another VRF.
 

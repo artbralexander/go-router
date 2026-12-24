@@ -630,7 +630,7 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 				continue
 			}
 			more = true
-			for _, ip := range []netip.Addr{vtep, netip.AddrFrom16(vtep.As16())} {
+			for _, ip := range vtepNextHops(vtep) {
 				add(op(fmt.Sprintf("neighbor del %d %s", vni, ip), vppMsgNeighbor, vppMsgNeighborReply,
 					func(id uint16, c, ctx uint32) []byte { return vppNeighborMsg(id, c, ctx, false, bvi, m[:], ip) }), ignore)
 			}
@@ -642,8 +642,7 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 				continue
 			}
 			more = true
-			// IPv4 routes go via the VTEP, IPv6 routes via its IPv4-mapped form
-			for _, ip := range []netip.Addr{vtep, netip.AddrFrom16(vtep.As16())} {
+			for _, ip := range vtepNextHops(vtep) {
 				add(op(fmt.Sprintf("neighbor add %d %s", vni, ip), vppMsgNeighbor, vppMsgNeighborReply,
 					func(id uint16, c, ctx uint32) []byte { return vppNeighborMsg(id, c, ctx, true, bvi, m[:], ip) }), func(err error) {
 					if err != nil {

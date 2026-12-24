@@ -59,6 +59,8 @@ type IGPOptions struct {
 	PE *OSPFPEConf `json:"pe_ce,omitempty"`
 	// LinkState is "distribute link-state" (bgp_ls.go)
 	LinkState *LSDistribute `json:"distribute_link_state,omitempty"`
+	// FastReroute is "fast-reroute per-prefix" (igp_frr.go)
+	FastReroute *FRRConfig `json:"fast_reroute,omitempty"`
 }
 
 // passiveByDefault reports whether "passive-interface default" makes the
@@ -110,6 +112,9 @@ func (o *IGPOptions) validate(proto string, c *Config) error {
 		return fmt.Errorf("%s: %v", proto, err)
 	}
 	if err := o.validateRedistOpts(c, proto); err != nil { // ospf_redistopts.go
+		return fmt.Errorf("%s: %w", proto, err)
+	}
+	if err := o.FastReroute.validate(c, proto); err != nil { // igp_frr.go
 		return fmt.Errorf("%s: %w", proto, err)
 	}
 	for p, r := range o.RedistOptions {
