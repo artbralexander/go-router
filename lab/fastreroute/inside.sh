@@ -39,15 +39,14 @@ nsx h1 ip addr add 198.51.100.10/24 dev eth0; nsx h1 ip route add default via 19
 nsx h1 ip -6 addr add 2001:db8:1::10/64 dev eth0 nodad; nsx h1 ip -6 route add default via 2001:db8:1::1
 
 frr_router() { # NAME ROUTER-ID SYSTEM-ID, then per interface: NAME IPV4 IPV6 COST
-	local n=$1 rid=$2 sys=$3 f=/etc/frr/$1/frr.conf p d; shift 3
+	local n=$1 rid=$2 sys=$3 f=/etc/frr/$1/frr.conf d; shift 3
 	mkdir -p /etc/frr/$n /var/run/frr/$n /var/lib/frr/$n
 	{
 		echo "hostname $n"
 		while [ $# -gt 0 ]; do
-			p="ip ospf network point-to-point"
+			# FRR 10 sets addresses through mgmtd, which does not run here
+			nsx $n ip addr add $2 dev $1; nsx $n ip -6 addr add $3 dev $1 nodad
 			echo "interface $1
- ip address $2
- ipv6 address $3
  ip ospf area 0
  ip ospf cost $4
  ip ospf hello-interval 2
