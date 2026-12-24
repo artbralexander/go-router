@@ -789,6 +789,10 @@ restarting side (RFC 4724, with the N bit of RFC 8538); configuration and operat
   neighbor removed, reset) are sent as Cease/Hard Reset (subcode 9) whose data is the
   inner error code, subcode and data. FRR 10.2.1's bgpd aborts on a Hard Reset whose data
   is shorter than code and subcode, so the encoding matters.
+- **A stop is final.** From the moment a full stop has closed the sessions, no session comes
+  up any more, from either side, while the rest of the router stops. Such a session would
+  announce the routes again and end without a NOTIFICATION, and the neighbor would keep
+  forwarding to a router that is gone until the restart time is over.
 
 ### Long-lived graceful restart
 
@@ -958,6 +962,13 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   non-broadcast types every packet goes by unicast to the neighbors of `router ospf`
   `neighbor` lines, which are polled at `poll-interval` while silent, and on NBMA a router
   that cannot become DR sends hellos only to the DR candidates (RFC 2328 9.5.1).
+- **Joining a LAN.** An interface that comes up on a broadcast or NBMA network first listens
+  for the dead interval (40 seconds by default), in state `Waiting`. The wait ends early when
+  the backup DR answers, or a DR that has no backup, so joining a running network is quick. No
+  election takes place before that: a router with a higher router ID does not take the role
+  from the DR. On a LAN where every router starts at once, adjacencies form only after the
+  wait; use `ip ospf network point-to-point` (`ipv6 ospf network point-to-point`) on links
+  with two routers, or a shorter dead interval. OSPFv3 behaves the same.
 - The full adjacency state machine runs: Hello, database description, LS request,
   update and acknowledgement, with reliable flooding.
 - **Areas.** Each area has its own link state database. A router with interfaces in the

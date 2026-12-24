@@ -122,7 +122,14 @@ curl -u netops --cacert web.crt -X PATCH -H 'Content-Type: application/yang-data
 | `DELETE` | Removes it; 404 if it is not there |
 
 - **A change is saved to the startup configuration at once**, as RFC 8040 requires of a
-  server with this datastore. That also saves what somebody else changed and had not saved.
+  server with this datastore. **What is saved is the whole running configuration, so changes
+  that somebody else made and had not saved (no `write memory` yet) are saved with it** and
+  survive a restart.
+- To keep RESTCONF out while you try something, work in a session with
+  `configure terminal lock`: until the session ends, every RESTCONF change is refused with 409
+  `in-use` and nothing is saved by one. The first change after that saves what you
+  left unsaved. The lock does not stop `write memory` or the operation `save-config`: these
+  change nothing, but they save what is running.
 - One request is one change: it is validated as a whole, applied, or refused with nothing
   changed. It takes the configuration lock and is in the archive with the source `restconf`
   ([config-management.md](config-management.md)), so it can be rolled back.

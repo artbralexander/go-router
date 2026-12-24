@@ -34,6 +34,7 @@ type swNode struct {
 	carries func(port string, vlan int) bool
 	states  map[string]map[int]int
 	flushes map[string]map[int]int
+	learned map[swTree]bool // stopped forwarding and not flushed since
 	peers   map[string]swEnd
 	mute    map[string]bool // ports whose frames get lost on the way out
 	tx      map[string]int
@@ -75,10 +76,30 @@ func (n *swNode) SetState(port string, tree, st int) {
 	if n.states[port] == nil {
 		n.states[port] = map[int]int{}
 	}
+	if n.states[port][tree] == kForwarding && st != kForwarding {
+		n.learned[swTree{port, tree}] = true
+	}
 	n.states[port][tree] = st
 }
 
+type swTree struct {
+	port string
+	tree int
+}
+
+// forgets checks that a port which became an alternate or a backup was flushed after it was
+// blocked: until then a frame that arrives teaches the bridge an address behind it.
+func (n *swNode) forgets() {
+	for x := range n.learned {
+		if r := n.in(x.tree, x.port).Role; r == "alternate" || r == "backup" {
+			n.net.t.Errorf("%s: port %s, tree %d is %s and was not flushed after it was blocked", n.name, x.port, x.tree, r)
+		}
+		delete(n.learned, x)
+	}
+}
+
 func (n *swNode) Flush(port string, tree int) {
+	delete(n.learned, swTree{port, tree})
 	if n.flushes[port] == nil {
 		n.flushes[port] = map[int]int{}
 	}
@@ -86,7 +107,7 @@ func (n *swNode) Flush(port string, tree int) {
 }
 
 func (w *swNet) node(name string) *swNode {
-	n := &swNode{net: w, name: name, states: map[string]map[int]int{}, flushes: map[string]map[int]int{}, peers: map[string]swEnd{}, mute: map[string]bool{}, tx: map[string]int{},
+	n := &swNode{net: w, name: name, states: map[string]map[int]int{}, flushes: map[string]map[int]int{}, learned: map[swTree]bool{}, peers: map[string]swEnd{}, mute: map[string]bool{}, tx: map[string]int{},
 		carries: func(string, int) bool { return true }}
 	w.nodes[name] = n
 	w.names = append(w.names, name)
@@ -182,6 +203,9 @@ func (w *swNet) pump() {
 		case ok:
 			p.ReceiveSSTP(f.to.port, f.tag, f.vlan, f.bpdu)
 		}
+	}
+	for _, n := range w.nodes {
+		n.forgets()
 	}
 }
 

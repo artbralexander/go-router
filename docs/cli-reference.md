@@ -122,6 +122,22 @@ from the `linux` shell:
 | `show port-security address` | The secure MAC addresses, configured or learned, per port |
 | `clear spanning-tree detected-protocols [interface WORD]` | Try the rapid protocol again on ports that fell back to 802.1D |
 | `clear port-security all\|dynamic [interface WORD]` | Forget learned secure addresses and bring err-disabled ports back up |
+| `show authentication sessions` | Hosts on the ports with access control: MAC, method (`dot1x`, `mab`), domain, status, session ID ([dot1x.md](dot1x.md#show-and-clear)) |
+| `show authentication sessions details` | The same with user, VLAN, access list, timers, server, counters, and why a host is refused |
+| `show authentication sessions interface WORD` | The hosts of one port |
+| `show authentication sessions interface WORD details` | The same with details |
+| `show authentication sessions mac H.H.H` | One host, with details |
+| `show authentication sessions mac H.H.H details` | The same |
+| `show dot1x` | Whether 802.1X is on, the CoA listener and its counters, settings that leave a port open or closed for good |
+| `show dot1x all` | Every port with access control: mode, state, VLAN in effect, violations, timers |
+| `show dot1x all details` | The same with the hosts of each port |
+| `show dot1x all statistics` | EAPOL counters of every port |
+| `show dot1x interface WORD` | One port: mode, state, VLAN in effect, violations, timers |
+| `show dot1x interface WORD details` | The same with its hosts |
+| `show dot1x interface WORD statistics` | Its EAPOL counters |
+| `show dot1x statistics` | The same as `show dot1x all statistics` |
+| `clear authentication sessions [interface WORD\|mac H.H.H]` | End sessions; except with `mac` this also brings back up ports that port access control err-disabled |
+| `dot1x re-authenticate interface WORD` | Authenticate the hosts of a port again; they keep their access meanwhile |
 | `show ip dhcp snooping` | DHCP snooping: VLANs, checks, ports with trust and rate limit ([lan-guard.md](lan-guard.md)) |
 | `show ip dhcp snooping binding` | Learned IPv4 bindings: address, MAC, lease, VLAN, port |
 | `show ip dhcp snooping binding interface WORD` | Those of one port |
@@ -864,7 +880,9 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show pppoe` | Helper state, session IDs and peer MACs grouped by source Ethernet or VLAN port |
 | `show pppoe server sessions` | [PPPoE server](configuration.md#pppoe-server-users-pools-and-limits) subscriber sessions: PPP device, server port, user, address, peer MAC (when pppd's plugin exports it, else `-`) and uptime, from records the sessions' ip-up scripts write |
 | `clear pppoe session all\|device pppN\|username NAME` | Hangs up PPPoE server sessions (SIGTERM to their pppd, which sends LCP terminate and PADT); `POST /api/pppoe/sessions/clear?all=1\|device=pppN\|user=NAME` |
-| `show tunnel` | [Tunnel interfaces](tunnels.md) (`interface TunnelN`, every `tunnel mode`): mode, resolved source, destination, transport VRF, key, TTL (`inherit`), TOS, path MTU discovery, the device's MTU and state, and the dataplane that carries it (`kernel` or `vpp`, with the reason under VPP); `missing` when the kernel has no such device. Then the `ip`/`ipv6 tcp adjust-mss` rules: interface, family, direction, MSS and the SYNs clamped so far. For [`nat64 clat` and `ds-lite`](ipv4-over-ipv6.md#watching-it-work): both ends and where they were learned, or why the interface is down, and the translation counters |
+| `show tunnel` | [Tunnel interfaces](tunnels.md) (`interface TunnelN`, every `tunnel mode`): mode, resolved source, destination, transport VRF, key, TTL (`inherit`), TOS, path MTU discovery, the device's MTU and state, and the dataplane that carries it (`kernel` or `vpp`, with the reason under VPP); `missing` when the kernel has no such device. Then the `ip`/`ipv6 tcp adjust-mss` rules: interface, family, direction, MSS and the SYNs clamped so far. For [`nat64 clat`, `ds-lite`, `map-e`, `nat64 map-t`](ipv4-over-ipv6.md#watching-it-work) and [`ipv6ip 6rd`](tunnels.md#6rd): both ends and where they were learned, or why the interface is down, and the translation counters |
+| `show tunnel 6rd`, `show tunnel 6rd WORD` | [6rd](tunnels.md#6rd) tunnels: source, 6rd prefix, common IPv4 bits, border relays and the prefix of this customer |
+| `show tunnel 6rd destination X:X::X/M`, `show tunnel 6rd destination X:X::X/M WORD`, `show tunnel 6rd prefix A.B.C.D`, `show tunnel 6rd prefix A.B.C.D WORD` | The IPv4 address packets for an IPv6 address go to; the IPv6 prefix of the customer with an IPv4 address; of one tunnel or of all |
 | `show dmvpn` | [DMVPN](dmvpn.md): per multipoint or NHRP tunnel, its role (hub or spoke) and one line per peer: NBMA address, tunnel address, state, up time, attributes (`S` static, `D` dynamic, `T1` a shortcut route uses it). With `tunnel protection` also the IPsec state; `IPSEC` is a peer that waits for its SA |
 | `show ip nhrp` | Every NHRP mapping and shortcut, IOS layout: tunnel address, interface, age, expiry, type (`static`, `nhs`, `dynamic` = registered with us, `resolved`, `shortcut`) and NBMA address |
 | `show ip nhrp brief` | The same, one line per entry |
@@ -926,6 +944,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show conntrack statistics` | Entries against `nf_conntrack_max`, by protocol and TCP state, translated count, and each connection tracking setting as the kernel has it, configured value and refusal; `GET /api/conntrack/statistics` |
 | `show nat64 translations` | NAT64 bindings: each IPv6 host and the IPv4 address it is translated to, static or dynamic, age and idle time ([nat64.md](nat64.md#watching-it-work)) |
 | `show nat64 statistics` | Per VRF: NAT64 device, prefix, overload target, whether the eBPF kernel fast path is attached, and packet and drop counters for both paths |
+| `show nat64 map-t`, `show nat64 map-e`, `show nat64 map-t domain <1-128>`, `show nat64 map-e domain <1-128>` | [MAP](ipv4-over-ipv6.md#map-e-and-map-t) domains with their rules, and what each tunnel interface made of them: IPv4 address, port set, IPv6 address, border relay, or why it is down |
 | `show wan` | WAN address, gateway, DNS and delegated prefix state when configured |
 | `show dns` | DNS forwarder status: domain, listeners, upstream servers with health, views, view-list warnings, ACL, statistics, hosts files ([dns.md](dns.md#status-and-troubleshooting)) |
 | `show dns cache` | Cached answers: name, type, view, remaining TTL, rcode, records |
@@ -1183,12 +1202,14 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/errdisable`, `POST /api/errdisable/clear?interface=` | Err-disabled `ports` with `cause` and `recovers_in`; bring one up (local socket) |
 | `/api/private-vlan` | `show vlan private-vlan`: `vlans`, `ports`, `svis` |
 | `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
+| `/api/dot1x` | Port access control: `system_auth_control`, `warnings`, `error`, `ports` (state, VLAN in effect, violations, `config`, `sessions` with user, method, grant, timers and counters), `dynamic_author`; POST `/api/dot1x/clear[?interface=IF\|mac=H.H.H]` and POST `/api/dot1x/reauthenticate?interface=IF` (local socket only) are the exec commands |
 | `/api/lan-guard` | DHCP snooping, ARP inspection, source guard and IPv6 guards: `ports` (guards, `active`, `monitor`, `counters` by reason), `bindings`, `violations`, `config`, `error`; POST `/api/lan-guard/clear?what=bindings\|counters[&family=4\|6][&address=A][&interface=IF]` (local socket only) is the clear commands |
 | `/api/routes` | Routing table (all protocols) |
 | `/api/rib` | The RIB with candidates per protocol. `unresolved` marks a candidate that cannot be selected because its next hop is unreachable. |
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
 | `/api/qos` | QoS class-maps, policy-maps and, per attached policy, the class counters and queue statistics and the control plane's policy (`show policy-map`, `show class-map`, `show policy-map interface`, `show policy-map control-plane`) |
 | `/api/tunnels` | Tunnel interfaces as configured and their device state, and the TCP MSS clamping counters (`show tunnel`) |
+| `/api/nat64/map` | MAP domains, and the state of the `map-e` and `nat64 map-t` interfaces (`show nat64 map-e`, `show nat64 map-t`) |
 | `/api/nhrp` | NHRP per tunnel: role, mappings and shortcuts, the hubs' registration state, packet counters per type, authentication failures (`show ip nhrp`, `show dmvpn`) |
 | `/api/nhrp/clear` | POST, `?interface=NAME` optional: `clear ip nhrp` |
 | `/api/crypto/ipsec` | IPsec tunnels with their IKE and ESP SAs, counters and last errors, as the `show crypto` commands; no keys |

@@ -90,7 +90,8 @@ func nat64Grammar() *cliNode {
 	target := func() []*cliNode {
 		return []*cliNode{overload(), kw("vrf", "VRF the translation is in", param("WORD", "VRF name", overload()))}
 	}
-	return kw("nat64", "Stateful NAT64 (IPv6 hosts reaching IPv4)",
+	return kw("nat64", "Stateful NAT64 (IPv6 hosts reaching IPv4), and MAP domains",
+		mapDomainNodes()[0], mapDomainNodes()[1], // map_config.go
 		kw("prefix", "NAT64 prefix",
 			kw("stateful", "Prefix for stateful translation",
 				param("X:X::X/M", "IPv6 prefix of length 32, 40, 48, 56, 64 or 96",

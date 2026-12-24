@@ -243,7 +243,7 @@ func l2KeeperRig(t *testing.T) (*l2Kernel, *l2Keeper) {
 		t.Fatal(err)
 	}
 	p := newL2Keeper(c)
-	p.links, p.master, p.run = k.links, k.master, k.run
+	p.links, p.master, p.run, p.info = k.links, k.master, k.run, nil
 	p.alias = func(n string) string {
 		if d := k.devs[n]; d != nil {
 			return d.alias
@@ -461,5 +461,99 @@ func TestL2PortChannelAcrossChanges(t *testing.T) {
 		if now, want := state(k, false), fresh(s); !reflect.DeepEqual(now, want) {
 			t.Errorf("after the change:\nnow  %+v\nwant %+v", now, want)
 		}
+	}
+}
+
+// macBridges gives the devices of an l2Kernel MAC addresses as Linux does: a bridge has the
+// lowest one of its ports until an address is set.
+type macBridges struct {
+	k     *l2Kernel
+	macs  map[string]string // of ports
+	set   map[string]string // of bridges
+	calls int
+}
+
+func (m *macBridges) names() []string { return slices.Sorted(maps.Keys(m.k.devs)) }
+func (m *macBridges) ports(dev string) (n int) {
+	for _, d := range m.k.devs {
+		if d.master == dev {
+			n++
+		}
+	}
+	return n
+}
+func (m *macBridges) attr(dev, file string) string {
+	switch {
+	case file == "ifalias":
+		return m.k.devs[dev].alias
+	case file == "addr_assign_type" && m.set[dev] != "":
+		return netAddrSet
+	case file == "addr_assign_type":
+		return "1"
+	}
+	if m.set[dev] != "" {
+		return m.set[dev]
+	}
+	low := "zz"
+	for n, d := range m.k.devs {
+		if d.master == dev {
+			low = min(low, m.macs[n])
+		}
+	}
+	return low
+}
+func (m *macBridges) run(a ...string) ([]byte, error) {
+	if len(a) == 7 && a[5] == "address" {
+		m.calls++
+		m.set[a[4]] = a[6]
+		return nil, nil
+	}
+	return m.k.run(a...)
+}
+
+// The switch keeps the MAC address of its first ports: the VLAN interfaces and the spanning
+// tree's bridge ID do not change when a port comes or goes.
+func TestL2BridgeKeepsMAC(t *testing.T) {
+	c, err := parseIOS("router-id 192.0.2.1\nvlan 10\nbridge 3 protocol ieee\ninterface vlan10\n ip address 192.0.2.1 255.255.255.0\n" +
+		"interface eth1\n switchport mode access\ninterface eth2\n switchport mode access\ninterface eth3\n bridge-group 3\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := newL2Kernel()
+	m := &macBridges{k: k, set: map[string]string{}, macs: map[string]string{"eth1": "02:00:00:00:00:01", "eth2": "02:00:00:00:00:05", "eth3": "02:00:00:00:00:03"}}
+	p := newL2Keeper(c)
+	p.links, p.master, p.run, p.info = k.links, k.master, m.run, m
+	p.alias = func(n string) string { return m.attr(n, "ifalias") }
+	// no port is there yet: nothing to keep
+	if err := applyL2With(c, m.run); err != nil {
+		t.Log(err)
+	}
+	keepBridgeMACs(m, m.run)
+	if m.calls != 0 {
+		t.Fatalf("a random address was kept: %v", m.set)
+	}
+	p.applied()
+	k.add("eth2")
+	k.add("eth3")
+	if p.pass(); m.set["sw0"] != "02:00:00:00:00:05" || m.set["bg3"] != "02:00:00:00:00:03" {
+		t.Fatalf("after the first ports: %v", m.set)
+	}
+	// a port with a lower address, and the first one gone
+	k.add("eth1")
+	p.pass()
+	k.del("eth2")
+	p.pass()
+	if err := applyL2With(c, m.run); err != nil {
+		t.Log(err)
+	}
+	keepBridgeMACs(m, m.run)
+	if got := m.attr("sw0", "address"); got != "02:00:00:00:00:05" || m.calls != 2 {
+		t.Fatalf("%s after %d changes", got, m.calls)
+	}
+	// somebody else's bridge
+	k.add("bg9").kind = "bridge"
+	k.add("eth9").master = "bg9"
+	if keepBridgeMACs(m, m.run); m.set["bg9"] != "" {
+		t.Fatal("touched a bridge the router did not make")
 	}
 }

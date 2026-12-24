@@ -500,6 +500,23 @@ func (r *Router) units(old, target *Config) []*unit {
 			return syncWGUnderlay(tables, runIP)
 		}})
 
+	// parser views, privilege levels of commands and enable secrets (roles.go)
+	roles := &unit{name: "roles", class: classUpdate, spec: rolesSpec,
+		start: func(c *Config) error { roleRT.Store(compileRoles(c)); telemetryLogins.Add(1); return nil },
+		stop:  func() { roleRT.Store(nil) }}
+	roles.update = func(_, c *Config) error { return roles.start(c) }
+	add(roles)
+	// AAA area: the engine the web UI, the CLI sessions and port access control ask
+	// (aaa_session.go). It opens nothing itself; port access control needs its lists when
+	// it takes the sessions of the previous run over.
+	aaaUnit := &unit{name: "aaa", class: classUpdate, spec: aaaSpec,
+		start: func(c *Config) error { aaaRT.configure(c); return nil },
+		stop:  func() { aaaRT.configure(nil) }}
+	aaaUnit.update = func(_, c *Config) error { return aaaUnit.start(c) }
+	add(aaaUnit)
+
+	add(r.dot1xUnit()) // before the ports join the switch (dot1x_unit.go)
+
 	same(&unit{name: "layer2", class: classResource, deps: append([]string{"vpp"}, l2TunnelUnits(old, target)...), // after the tunnels that are bridge ports (tunnel_l2.go)
 		spec: func(c *Config) any {
 			ics := slices.Clone(c.Interfaces)
@@ -1358,6 +1375,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		},
 		start: func(c *Config) error {
 			w := r.newRouterWAN(c)
+			w.setAddr, w.delAddr = r.learned.replace, r.learned.remove
 			w.onDNS = func([]netip.Addr) { r.refreshUpstreams() } // with the other WAN clients' (ha.go)
 			w.noDefault.Store(mwanDHCP(c, c.WAN.Interface))       // multi-WAN installs the default route (ha.go)
 			w.onPD = r.delegatedFrom(c.WAN.Interface, true)
@@ -1371,6 +1389,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				w.mrib.Flush("dhcp")
 				r.wan = nil
 				r.forgetPD(w.cfg.Interface)
+				r.learned.forgetIPv4(w.cfg.Interface)
 			})
 			r.launch("wan", "wan", w.Run)
 			return nil
@@ -1396,25 +1415,15 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.monitorUnit(old, target)) // layer 2: port mirroring (span.go)
 	// layer 2: LAN guard (languard.go)
 	add(r.lanGuardUnit())
+	// AAA: RFC 5176 requests (dot1x_unit.go)
+	add(r.dot1xRunUnit())
+	add(r.dynAuthorUnit())
 	// monitoring: sFlow agent (sflow_unit.go)
 	add(r.sflowUnit(old, target))
 	add(r.callHomeUnit()) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
 	add(r.historyUnit())  // monitoring: history graphs (history_unit.go)
 	add(restconfUnit())   // management: RESTCONF, model-driven telemetry (telemetry_unit.go)
 	add(r.telemetryUnit(old, target))
-
-	// AAA area: the engine the web UI and the CLI sessions ask (aaa_session.go)
-	aaaUnit := &unit{name: "aaa", class: classUpdate, spec: aaaSpec,
-		start: func(c *Config) error { aaaRT.configure(c); return nil },
-		stop:  func() { aaaRT.configure(nil) }}
-	aaaUnit.update = func(_, c *Config) error { return aaaUnit.start(c) }
-	// parser views, privilege levels of commands and enable secrets (roles.go)
-	roles := &unit{name: "roles", class: classUpdate, spec: rolesSpec,
-		start: func(c *Config) error { roleRT.Store(compileRoles(c)); telemetryLogins.Add(1); return nil },
-		stop:  func() { roleRT.Store(nil) }}
-	roles.update = func(_, c *Config) error { return roles.start(c) }
-	add(roles)
-	add(aaaUnit)
 
 	web := &unit{name: "web", class: classResource,
 		spec:  func(c *Config) any { return c.Web },

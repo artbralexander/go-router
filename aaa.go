@@ -258,10 +258,12 @@ func (e *aaaEngine) groupLogin(ctx context.Context, name string, q aaaRequest) (
 	return aaaResult{}, last
 }
 
+// radiusServer finds a server that can be asked: one without an address or a key is as
+// good as down, and the next one or the next method is used.
 func (e *aaaEngine) radiusServer(n string) (RadiusServer, bool) {
 	for _, s := range e.cfg.Radius {
 		if s.Name == n {
-			return s, true
+			return s, s.lacks() == ""
 		}
 	}
 	return RadiusServer{}, false
@@ -270,7 +272,7 @@ func (e *aaaEngine) radiusServer(n string) (RadiusServer, bool) {
 func (e *aaaEngine) tacacsServer(n string) (TacacsServer, bool) {
 	for _, s := range e.cfg.Tacacs {
 		if s.Name == n {
-			return s, true
+			return s, s.lacks() == ""
 		}
 	}
 	return TacacsServer{}, false

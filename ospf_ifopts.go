@@ -178,7 +178,7 @@ func (o *OSPF) helloTimers(i *ospfIface, now time.Time) {
 		o.nbrDown(n)
 		delete(i.nbrs, a)
 		if !i.noDR() {
-			o.elect(i)
+			o.neighborChange(i)
 		}
 	}
 }

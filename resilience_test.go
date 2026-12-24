@@ -144,6 +144,9 @@ func wireParsers() map[string]func([]byte) {
 		"vrrp2":       func(b []byte) { decodeVRRP4v2(b, 7) },
 		"pref64":      func(b []byte) { parsePREF64Options(b) }, // 464XLAT, DS-Lite
 		"aftr name":   func(b []byte) { parseAFTRName(b) },
+		"map-e rules": func(b []byte) { parseS46Domains(o6S46ContMAPE, b) }, // MAP, 6rd
+		"map-t rules": func(b []byte) { parseS46Domains(o6S46ContMAPT, b) },
+		"6rd option":  func(b []byte) { parse6RDOption(b) },
 		"clat packet": func(b []byte) { testCLAT(clatOwn, "", 1500).run(b) },
 		"bfd":         func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
 		"rtr": func(b []byte) { // rpki_rtr.go
@@ -191,10 +194,19 @@ func wireParsers() map[string]func([]byte) {
 		"dhcp6 relay forward": func(b []byte) { parseDH6RelayChain(b, dh6RelayForw) },
 		"dhcp6 relay reply":   func(b []byte) { parseDH6RelayChain(append([]byte{dh6RelayRepl}, b...), dh6RelayRepl) },
 		"tunnel encap":        func(b []byte) { decodeTunnelEncap(b) }, "wg cert": func(b []byte) { parseCert(b) },
-		"wg endpoint":          func(b []byte) { parseWGEndpoint(b) },
-		"conntrack":            func(b []byte) { parseCTEntry(b) },
-		"snmp":                 func(b []byte) { decodeSNMP(b) },  // monitoring
-		"radius":               func(b []byte) { parseRadius(b) }, // AAA area
+		"wg endpoint": func(b []byte) { parseWGEndpoint(b) },
+		"conntrack":   func(b []byte) { parseCTEntry(b) },
+		"snmp":        func(b []byte) { decodeSNMP(b) },  // monitoring
+		"radius":      func(b []byte) { parseRadius(b) }, // AAA area
+		"eapol":       func(b []byte) { parseEAPOL(b) },
+		"radius grant": func(b []byte) {
+			if p, err := parseRadius(b); err == nil {
+				dot1xReadAnswer(p)
+				if g, err := dot1xParseGrant(p); err == nil {
+					_, _ = dot1xACLProgs(&Config{}, g)
+				}
+			}
+		},
 		"tacacs+ authen reply": func(b []byte) { parseTacAuthenReply(b) }, "tacacs+ author": func(b []byte) { parseTacAuthorResponse(b) },
 		"tacacs+ acct reply": func(b []byte) { parseTacAcctReply(b) }, "tacacs+ request": func(b []byte) { parseTacRequest(b, true) },
 		"tacacs+ start": func(b []byte) { parseTacAuthenStart(b) }, "tacacs+ continue": func(b []byte) { parseTacAuthenContinue(b) },
