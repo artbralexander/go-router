@@ -43,7 +43,7 @@ type igpLinks struct {
 	up     func(index int) bool // nil: every interface has link
 	failed int                  // the interface whose link just went, during linkEvent
 	back   backoff
-	timer  *time.Timer // runs the pending work when the back-off allows it
+	timer  *time.Timer          // runs the pending work when the back-off allows it
 	lost   map[uint32]time.Time // attached interfaces lost, by their link data in the router LSA
 }
 
