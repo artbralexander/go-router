@@ -7,6 +7,7 @@ export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")" || exit 1
 docker build -q -t bgplab-sr . >/dev/null || { echo "the lab's image does not build"; exit 2; }
 out=$(mktemp)
+docker rm -f sr-lab >/dev/null 2>&1 # of a run that was stopped
 docker run --rm --name sr-lab --privileged --network none bgplab-sr 2>&1 | tee "$out"
 pass=$(grep -c '^  PASS' "$out"); fail=$(grep -c '^  FAIL' "$out")
 grep -q 'SR TEST DONE' "$out" || { echo "  FAIL  the lab did not run to its end"; fail=$((fail+1)); }
