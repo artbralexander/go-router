@@ -5,6 +5,7 @@ package main
 import (
 	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -53,7 +54,23 @@ func TestEVPNStaticMACKernel(t *testing.T) {
 		t.Errorf("entry %q", w)
 	}
 	// a frame with its address on the other port
-	run("ip link set smh2 address " + mac + "; ip addr add 192.0.2.1/24 dev smh2; ping -c1 -W1 192.0.2.9")
+	speak := func() {
+		t.Helper()
+		idx, err := ifIndex("smh2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer syscall.Close(fd)
+		frame := append(append(hwaddr("ff:ff:ff:ff:ff:ff"), hwaddr(mac)...), 0x88, 0xb5)
+		if err := syscall.Sendto(fd, append(frame, make([]byte, 46)...), 0, &syscall.SockaddrLinklayer{Ifindex: idx}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	speak()
 	if w := where(); !strings.Contains(w, "dev smp1") {
 		t.Errorf("moved: %q", w)
 	}
@@ -67,7 +84,7 @@ func TestEVPNStaticMACKernel(t *testing.T) {
 	if err := dp.DelStaticMAC(v, "smp1", hwaddr(mac)); err != nil {
 		t.Fatal(err)
 	}
-	run("ping -c1 -W1 192.0.2.9")
+	speak()
 	if w := where(); !strings.Contains(w, "dev smp2") || strings.Contains(w, "static") {
 		t.Errorf("after the removal %q", w)
 	}

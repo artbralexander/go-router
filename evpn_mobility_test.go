@@ -151,7 +151,10 @@ func TestEVPNStaticMACOnSegment(t *testing.T) {
 	// the host's traffic comes over the other link
 	r.hear(vB, "po1", mhHost)
 	r.poll(4 * time.Second)
-	r.want("traffic at the other VTEP", map[string]string{vA: "po1 (static)", vB: "po1", vC: both})
+	r.want("traffic at the other VTEP", map[string]string{vA: "po1 (static)", vB: "po1 (synced)", vC: both})
+	if l := r.nodes[vB].e.vnis[mhVNI].local[mhHost]; !l.active {
+		t.Error("the traffic was not noticed")
+	}
 	r.setStatic(vA, "")
 	r.adverts("removed", vB, 0, false)
 	r.adverts("removed", vA, 0, false)

@@ -221,7 +221,7 @@ func (e *EVPN) learn(v *evpnVNI, macs []localMAC) {
 				e.log.Info("local mac aged out", "vni", v.vni, "mac", k)
 				e.dropLocal(v, k)
 			} else {
-				l.dynamic, l.active = false, false
+				l.dynamic, l.active, l.static = false, false, false
 			}
 		}
 		e.selectMAC(v, k)
