@@ -18,6 +18,8 @@ x-frr: &frr
   sysctls:
     - net.ipv4.ip_forward=1
     - net.ipv4.conf.all.rp_filter=0
+    # Debian's 2 (loose) drops what arrives on an interface without an IPv4 address, as wg6
+    - net.ipv4.conf.default.rp_filter=0
     - net.ipv6.conf.all.disable_ipv6=0
     - net.ipv6.conf.all.forwarding=1
 

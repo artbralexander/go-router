@@ -71,6 +71,7 @@ type iosB struct {
 	listenLim int                        // bgp listen limit
 	bgpAF     string                     // current address family (ipv4, ipv6, evpn)
 	pool      int                        // current "ip dhcp pool" index
+	mapst     iosMAP                     // current MAP domain (map_config.go)
 	vni       int                        // current "vni" index
 	dialers   map[string]int
 	pdHint    int
@@ -118,9 +119,12 @@ type iosB struct {
 	addrList string       // firewall: current "address-list" (ios_addrlist.go)
 	roleView int          // current "parser view" (ios_roles.go)
 	eem      string       // monitoring: current event manager applet (ios_eem.go)
+	evpnEVI  int          // EVPN over MPLS: current instance (evpn_mpls_config.go)
+	evpnSvc  string       // and its service (evpn_vpws.go)
 	evpnES   int          // EVPN multihoming: current Ethernet segment (evpn_mh_config.go)
 	natRule  int          // NAT: current "nat source rule" (nat_rule.go)
 	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
+	telID    int          // management: current telemetry subscription (ios_telemetry.go)
 	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
 	v3       iosV3        // router ospfv3: current process and address family (ios_ospfv3.go)
 }
@@ -462,6 +466,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	ipv6ACL, ipv6ACLSub := ipv6ACLGrammar()
 	ipv6ACL.children = append(ipv6ACL.children, aclResequenceGrammar(true)) // acl_reseq.go
 	g[modeIPv6ACL] = ipv6ACLSub
+	addMAPGrammar(g) // map_config.go
 	matchWords := []*cliNode{param("_SERVICE._tcp", "Service type, for example _http._tcp").set(mdnsMatch).many()}
 	for _, a := range mdnsAliases {
 		matchWords = append(matchWords, kw(a.name, a.help).set(mdnsMatch).many())
@@ -519,7 +524,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					}).key(2)))),
 		kw("ip", "Global IP configuration subcommands",
-			pimMulticastRouting(), pimGlobal(), // multicast (ios_pim.go)
+			pimMulticastRouting(), pimGlobal(), mrouteGlobal(), msdpGlobal(), // multicast (ios_pim.go)
 			kw("routing", "Enable IP forwarding").negatable().set(func(b *iosB, t []string) error {
 				v := t[0] != "no"
 				b.c.IPForwarding = &v
@@ -569,7 +574,8 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					}))),
 		),
-		kw("ipv6", "Global IPv6 configuration commands", dhcp6Global(), ipv6ACL, ctExcludeGrammar(true),
+		kw("ipv6", "Global IPv6 configuration commands", pim6MulticastRouting(), pim6Global(), mldGlobal(), // multicast (ios_pim6.go)
+			dhcp6Global(), ipv6ACL, generalPrefixNode(), ctExcludeGrammar(true),
 			kw("unicast-routing", "Enable unicast routing").negatable().set(func(b *iosB, t []string) error {
 				v := t[0] != "no"
 				b.c.IPForwarding = &v
@@ -624,7 +630,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					b.c.EVPN = &EVPNConfig{}
 				}
 				return nil
-			}).with(evpnSegmentNode())),
+			}).with(evpnSegmentNode(), evpnInstanceNode())),
 		kw("bfd", "Bidirectional Forwarding Detection").enter(modeBFD).set(func(b *iosB, _ []string) error {
 			if b.c.BFD == nil {
 				b.c.BFD = &BFDConfig{}
@@ -776,6 +782,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("nat", "NAT interface commands",
 				kw("inside", "Inside interface (LAN: trusted)").set(natSide(true)),
 				kw("outside", "Outside interface (WAN: unsolicited traffic dropped)").set(natSide(false)),
+				portMapIfNode(), // portmap.go
 			),
 			kw("ospf", "OSPF interface commands",
 				param("<1-65535>", "Process ID",
@@ -842,12 +849,14 @@ func buildIOSGrammar() map[string]*cliNode {
 		),
 		kw("isis", "IS-IS commands", isisIfNodes()...),
 		kw("ipv6", "IPv6 interface subcommands",
+			pim6Interface(), mldInterface(), // multicast (ios_pim6.go)
 			kw("address", "Configure IPv6 address on interface",
 				param("X:X::X/M", "IPv6 prefix").set(func(b *iosB, t []string) error {
 					ic := b.ifConf(b.iface)
 					ic.Addresses = appendUnique(ic.Addresses, netip.MustParsePrefix(t[2]).String())
 					return nil
 				}).many(),
+				generalAddrNode(), // sixrd.go
 				kw("autoconfig", "Learn the IPv6 default route from router advertisements (WAN)").set(func(b *iosB, _ []string) error {
 					b.autocfg[b.iface] = true
 					return nil
@@ -1383,6 +1392,7 @@ func buildIOSGrammar() map[string]*cliNode {
 				kw("flowspec", "Flow Specification").enter(modeBGPAF).set(af("ipv6-flowspec")), kw("multicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6-multicast")), afVRF("ipv6")).enter(modeBGPAF).set(af("ipv6")),
 			kw("l2vpn", "Address family", kw("evpn", "Address Family modifier").enter(modeBGPAF).set(af("evpn")),
 				kw("vpls", "Virtual Private LAN Service (BGP auto-discovery and signalling)").enter(modeBGPAF).set(af("vpls"))),
+			kw("link-state", "Address family", kw("link-state", "Link state of the IGPs (RFC 9552)").enter(modeBGPAF).set(af("link-state"))).enter(modeBGPAF).set(af("link-state")),
 			kw("rtfilter", "Route Target membership", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("rtfilter"))).enter(modeBGPAF).set(af("rtfilter")),
 			kw("vpnv4", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4-vpn"))).enter(modeBGPAF).set(af("ipv4-vpn")),
 			kw("vpnv6", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6-vpn"))).enter(modeBGPAF).set(af("ipv6-vpn")),
@@ -1650,9 +1660,13 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("stub", "Configure OSPF area as stub",
 				kw("no-summary", "Do not send summary LSA into stub area").set(func(b *iosB, t []string) error {
 					a := area6(b, t[1])
-					a.Type, a.NoSummary = "stub", true
+					a.Type, a.NoSummary, a.DefaultOriginate = "stub", true, false // an NSSA's option
 					return nil
-				})).set(func(b *iosB, t []string) error { area6(b, t[1]).Type = "stub"; return nil }),
+				})).set(func(b *iosB, t []string) error {
+				a := area6(b, t[1])
+				a.Type, a.DefaultOriginate = "stub", false
+				return nil
+			}),
 			kw("nssa", "Specify a NSSA area",
 				kw("no-summary", "Do not send summary LSA into NSSA",
 					kw("default-information-originate", "Originate Type 7 default into NSSA area").set(func(b *iosB, t []string) error {
@@ -1795,7 +1809,12 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeEVPN] = kw("", "",
 		kw("vtep", "Local VXLAN tunnel endpoint",
 			kw("source", "VTEP source address",
-				param("A.B.C.D", "Address").set(func(b *iosB, t []string) error { b.c.EVPN.VTEP = t[2]; return nil }))),
+				param("A.B.C.D", "Address").set(func(b *iosB, t []string) error { b.c.EVPN.VTEP = t[2]; return nil }),
+				param("X:X::X", "IPv6 address: VXLAN over IPv6").set(func(b *iosB, t []string) error {
+					a, err := parseVTEP(t[2])
+					b.c.EVPN.VTEP = a.String()
+					return err
+				}))),
 		kw("vni", "Configure a VXLAN network identifier",
 			param("<1-16777215>", "VNI").enter(modeVNI).set(func(b *iosB, t []string) error {
 				v := uint32(atoi(t[1]))
@@ -1810,7 +1829,7 @@ func buildIOSGrammar() map[string]*cliNode {
 				return nil
 			})),
 	)
-	g[modeEVPN].with(evpnSegmentGlobals())
+	g[modeEVPN].with(evpnSegmentGlobals(), evpnRouterIDNode())
 	g[modeEVPNES] = evpnSegmentMode()
 	g[modeVNI] = kw("", "",
 		kw("route-target", "Route target",
@@ -1903,6 +1922,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
 	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
 	addHistoryGrammar(g)                                                   // monitoring: history graphs (ios_history.go)
+	addTelemetryGrammar(g)                                                 // management: restconf, telemetry ietf subscription (ios_telemetry.go)
 	addNATRuleGrammar(g)                                                   // NAT: VyOS-style nat source rule (nat_rule.go)
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
@@ -2253,6 +2273,9 @@ func (b *iosB) finish() error {
 	if err := b.finishDNS(); err != nil {
 		return err
 	}
+	if c.WAN == nil && len(b.pdLAN) == 0 {
+		c.WAN = accessRAClient(c, b.autocfg) // v6access.go
+	}
 	if w := c.WAN; w != nil {
 		v := b.autocfg[w.Interface]
 		w.AcceptRA = &v
@@ -2381,6 +2404,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderCallHome(w, c) // monitoring: alerts (ios_callhome.go)
 	// monitoring: history graphs (ios_history.go)
 	renderHistory(w, sep, c)
+	renderTelemetry(w, sep, c) // management: restconf, telemetry (ios_telemetry.go)
 
 	renderL2Global(w, sep, c.L2)
 	renderMonitor(w, sep, c) // layer 2: port mirroring (ios_span.go)
@@ -2472,6 +2496,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				add(ic.Name, "ipv6 address "+p.String())
 			}
 		}
+		for _, a := range ic.GeneralAddrs { // sixrd.go
+			add(ic.Name, "ipv6 address "+a.String())
+		}
 		for _, l := range ifaceSettingLines(ic) { // interfaces area (ios_iface.go)
 			add(ic.Name, l)
 		}
@@ -2546,7 +2573,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 	}
-	renderPBRInterface(c, add) // routing: ip policy route-map (ios_pbr.go)
+	renderPortMapInterface(c, add) // NAT: ip nat port-mapping (ios_portmap.go)
+	renderPBRInterface(c, add)     // routing: ip policy route-map (ios_pbr.go)
 	// HA: vrrp and the further DHCP uplinks of multi-WAN (ios_vrrp.go, ios_mwan.go)
 	renderVRRPInterface(c, add)
 	renderHSRPInterface(c, add) // standby (ios_hsrp.go)
@@ -2554,6 +2582,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderFlowInterface(c, add)
 	renderWANExtra(c, add)
 	renderPIMInterfaces(c, add) // multicast (ios_pim.go)
+	renderPIM6Interfaces(c, add)
 	for _, in := range c.igpInstances() {
 		if o := in.OSPF; o != nil {
 			for _, i := range o.Interfaces {
@@ -2585,6 +2614,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				}
 				if i.MTUIgnore {
 					add(ref, "ip ospf mtu-ignore")
+				}
+				for _, l := range i.FRRIface.lines() { // igp_frr.go
+					add(ref, "ip ospf "+l)
 				}
 				switch a := i.Auth; {
 				case a == nil:
@@ -2632,7 +2664,12 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				if i.MTUIgnore {
 					add(i.Name, "ipv6 ospf mtu-ignore")
 				}
-				if a := i.Auth; a != nil {
+				for _, l := range i.OSPF6IfaceOpts.lines() { // ospf6_ifopts.go
+					add(i.Name, "ipv6 ospf "+l)
+				}
+				if a := i.Auth; a != nil && a.KeyChain != "" {
+					add(i.Name, "ipv6 ospf authentication key-chain "+a.KeyChain)
+				} else if a != nil {
 					add(i.Name, fmt.Sprintf("ipv6 ospf authentication key-id %d hash-algo %s key %s", a.KeyID, a.Algorithm, a.Key))
 				}
 			}
@@ -2893,7 +2930,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			renderNeighbor(w, n)
 		}
-		for _, fam := range []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "evpn", "vpls"} {
+		for _, fam := range []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "evpn", "vpls", "link-state"} {
 			var lines []string
 			meshLines := func(name string, n NeighborConfig) {
 				if mode := n.SendLabel[fam]; mode != "" {
@@ -2977,7 +3014,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				continue
 			}
 			w(1, "!")
-			w(1, "address-family %s", map[string]string{"ipv4": "ipv4 unicast", "ipv6": "ipv6 unicast", "ipv4-multicast": "ipv4 multicast", "ipv6-multicast": "ipv6 multicast", "evpn": "l2vpn evpn", "vpls": "l2vpn vpls",
+			w(1, "address-family %s", map[string]string{"ipv4": "ipv4 unicast", "ipv6": "ipv6 unicast", "ipv4-multicast": "ipv4 multicast", "ipv6-multicast": "ipv6 multicast", "evpn": "l2vpn evpn", "vpls": "l2vpn vpls", "link-state": "link-state link-state",
 				"ipv4-flowspec": "ipv4 flowspec", "ipv6-flowspec": "ipv6 flowspec", "rtfilter": "rtfilter unicast", "ipv4-vpn": "vpnv4 unicast", "ipv6-vpn": "vpnv6 unicast"}[fam])
 			for _, l := range lines {
 				w(2, "%s", l)
@@ -3038,7 +3075,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				}
 			}
 			renderIGPOptions(w, &o.IGPOptions) // protocols area (ios_protocols.go)
-			renderMaxMetric(w, o.MaxMetric)    // ospf6_maxmetric.go
+			renderOSPFRedistOpts(w, "ospf6", &o.IGPOptions)
+			renderOSPF6Options(w, &o.OSPF6Options)
+			renderMaxMetric(w, o.MaxMetric) // ospf6_maxmetric.go
 			for _, r := range o.Redistribute {
 				w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
 			}
@@ -3108,6 +3147,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 	}
 	if renderPIMGlobal(c, func(f string, a ...any) { w(0, f, a...) }) { // multicast (ios_pim.go)
+		sep()
+	}
+	if renderPIM6Global(c, func(f string, a ...any) { w(0, f, a...) }) {
 		sep()
 	}
 	if bf := c.BFD; bf != nil {
@@ -3205,6 +3247,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 		sep()
 		renderEVPNSegments(w, sep, e)
+		renderEVPNInstances(w, sep, e)
 	}
 
 	renderPolicy(w, sep, c.Policy)
@@ -3213,7 +3256,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	// HA: conntrack sync (ios_ha.go)
 	renderFHRP(c, w, sep) // fhrp version vrrp (fhrp.go)
 	renderRedundancy(c, w, sep)
-	renderTFTP(c, w, sep) // services: tftp-server (tftp.go)
+	renderPortMap(c, w, sep) // NAT: ip nat port-mapping (ios_portmap.go)
+	renderTFTP(c, w, sep)    // services: tftp-server (tftp.go)
 	// services: sysctl, ip forward-protocol (sysctl.go, udp_forward.go)
 	renderSysctls(c, w, sep)
 	renderUDPForward(c, w, sep)
@@ -3240,6 +3284,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderObjectGroups(c, w, sep) // firewall: object groups
 	// NAT and firewall
 	renderConntrack(c.Conntrack, w, sep)
+	renderMAPDomains(c, w, sep) // map_config.go
 	if f := c.Firewall; f != nil {
 		renderTimeRanges(f, w, sep)
 		renderExtACLs(f, w, sep)
@@ -3283,7 +3328,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "%s", line)
 			}
 		}
-		if len(f.SourceNAT)+len(f.OutsideNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) || fwModeUsed(f) {
+		if len(f.SourceNAT)+len(f.OutsideNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.CGN != nil || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) || fwModeUsed(f) {
 			sep()
 		}
 	}

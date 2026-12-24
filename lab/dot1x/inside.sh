@@ -404,7 +404,8 @@ ip -n h1 link set eth0 down; sleep 1; ip -n h1 link set eth0 up
 check "a new link closes the port" nowhere h1
 sleep 8
 check "a wrong password stays out" nowhere h1
-check "... and the reason shows" has "show authentication sessions interface p1 details" "Refused because: rejected by the server|Authc Failed"
+# the host is refused again every 6 s; while it tries, the session says Running
+wait_for 12 "... and the reason shows" has "show authentication sessions interface p1 details" "Refused because: rejected by the server|Authc Failed"
 sup MD5 carol nowhere
 wait_for 25 "a VLAN that does not exist refuses the host" grep -q "authorization failed.*user=carol.*77" /tmp/router.log
 check "... and it stays out" nowhere h1

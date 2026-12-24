@@ -131,3 +131,51 @@ func TestVPPAPILive(t *testing.T) {
 	}
 	a.Batch([]vppOp{mplsRouteOp(false, r), mplsEnableOp("", sw, false)})
 }
+
+// TestVPPLinkEventsLive reads the link events of a real VPP: a loopback made for it has its
+// link go up and down with the administrative state.
+func TestVPPLinkEventsLive(t *testing.T) {
+	sock, cli := os.Getenv("VPP_API_SOCK"), os.Getenv("VPP_CLI_SOCK")
+	if sock == "" || cli == "" {
+		t.Skip("VPP_API_SOCK or VPP_CLI_SOCK not set")
+	}
+	ctl := func(args ...string) string {
+		out, err := exec.Command("vppctl", append([]string{"-s", cli}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("vppctl %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	name := ctl("create", "loopback", "interface")
+	defer func() { ctl("delete", "loopback", "interface", "intfc", name) }()
+	type event struct {
+		sw uint32
+		up bool
+	}
+	stop, events, ended := make(chan struct{}), make(chan event, 100), make(chan error, 1)
+	defer close(stop)
+	go func() { ended <- vppLinkEvents(sock, stop, func(sw uint32, up bool) { events <- event{sw, up} }) }()
+	time.Sleep(time.Second) // the subscription is not acknowledged to the caller
+	var sw uint32
+	for i, up := range []bool{true, false} {
+		ctl("set", "interface", "state", name, map[bool]string{true: "up", false: "down"}[up])
+		for deadline := time.After(5 * time.Second); ; {
+			select {
+			case e := <-events:
+				if e.up != up {
+					continue // the administrative state is told on its own
+				}
+				if i > 0 && e.sw != sw {
+					t.Fatalf("event for interface %d, then %d", sw, e.sw)
+				}
+				sw = e.sw
+			case err := <-ended:
+				t.Fatalf("connection ended: %v", err)
+			case <-deadline:
+				t.Fatalf("no event with link up=%v for %s", up, name)
+			}
+			break
+		}
+	}
+	t.Logf("%s is interface %d", name, sw)
+}

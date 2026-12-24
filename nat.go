@@ -117,6 +117,7 @@ type natRules struct {
 	// zones (prerouting, priority raw) and routing (prerouting, priority
 	// mangle) serve the statements with a VRF (nat_vrf.go)
 	zones, routing []string
+	cgn            cgnCompiled // statements that table ip bgprouter_cgn translates (cgnat.go)
 }
 
 // natRule is one translation rule: what it matches, a counter, the verdict, and a
@@ -256,6 +257,9 @@ func (s StaticNAT) lastPort() int {
 // pool it names does not exist.
 func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 	var out natRules
+	if err := c.validateCGN(); err != nil {
+		return out, err
+	}
 	set := func(names []string) (string, []string, error) {
 		if len(names) == 0 {
 			return "", nil, nil
@@ -481,6 +485,10 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 			continue
 		}
 		var match, action string
+		cgn, listsTo, groupsTo := c.cgnStatement(r), &out.lists, &groups
+		if cgn { // carrier-grade NAT has a table of its own (cgnat.go)
+			listsTo, groupsTo = &out.cgn.lists, &out.cgn.groups
+		}
 		if r.Interface != "" {
 			if !slices.Contains(c.WAN, r.Interface) {
 				continue
@@ -492,6 +500,9 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 				continue
 			}
 			match, action = "oifname "+wan, fmt.Sprintf("snat to %s-%s", addrs[0], addrs[len(addrs)-1])+poolFlags(c.NATPools, r.Pool)
+			if cgn {
+				action = "goto " + out.cgn.view(cgnView{ID: cgnViewID(r.Pool, r.VRF, c.CGN.PAP.BPA), Pool: r.Pool, VRF: r.VRF, Zone: uint16(vrf.table)})
+			}
 			if r.NoOverload { // nat_pool11.go
 				idx := slices.IndexFunc(c.NATPools, func(p NATPool) bool { return p.Name == r.Pool })
 				action = "jump " + natPoolMap(idx)
@@ -504,11 +515,11 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 		id := fmt.Sprintf("list %d", i+1)
 		name := fmt.Sprintf("list_%d", i+1)
 		if r.RouteMap != "" {
-			chains, err := c.natRouteMapChains(i, r.RouteMap, action, &groups)
+			chains, err := c.natRouteMapChains(i, r.RouteMap, action, groupsTo)
 			if err != nil {
 				return out, err
 			}
-			out.lists = append(out.lists, chains...)
+			*listsTo = append(*listsTo, chains...)
 		}
 		chain := []string{"chain " + name + " {"}
 		if r.RouteMap != "" {
@@ -519,18 +530,30 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 			if !e.Permit {
 				verdict, kind = "return", " exempt"
 			}
-			for _, m := range natACLMatches(e, &groups) {
+			for _, m := range natACLMatches(e, groupsTo) {
 				chain = append(chain, "  "+natRule(m, verdict, id+kind))
 			}
 		}
 		if r.RouteMap == "" {
-			out.lists = append(out.lists, strings.Join(append(chain, "}"), "\n    "))
+			*listsTo = append(*listsTo, strings.Join(append(chain, "}"), "\n    "))
 		}
 		if r.VRF != "" {
 			if err := vz.use(vrf, wan); err != nil {
 				return out, err
 			}
-			vz.snat = append(vz.snat, fmt.Sprintf("ct original zone %s %s jump %s", vrf.zone(), match, name))
+			rule := fmt.Sprintf("ct original zone %s %s jump %s", vrf.zone(), match, name)
+			if cgn {
+				out.cgn.vrf = append(out.cgn.vrf, rule)
+			} else {
+				vz.snat = append(vz.snat, rule)
+			}
+			continue
+		}
+		if cgn {
+			out.cgn.hair = append(out.cgn.hair, "jump "+name)
+			if err := fromInside(&out.cgn.post, c.LAN, insideMark, match+" jump "+name); err != nil {
+				return out, err
+			}
 			continue
 		}
 		if err := fromInside(&out.snat4, c.LAN, insideMark, match+" jump "+name); err != nil {
@@ -538,6 +561,18 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 		}
 	}
 
+	if err := c.compileDet(&out.cgn, wan, // ip nat inside source deterministic (cgnat.go)
+		func(rest string) error { return fromInside(&out.cgn.post, c.LAN, insideMark, rest) },
+		func(name, rest string) (uint16, bool, error) {
+			vrf, err := c.natVRFOf(name)
+			if err != nil || len(vrf.inside) == 0 {
+				return 0, false, err
+			}
+			out.cgn.vrf = append(out.cgn.vrf, "ct original zone "+vrf.zone()+" "+rest)
+			return uint16(vrf.table), true, vz.use(vrf, wan)
+		}); err != nil {
+		return out, err
+	}
 	vz.finish(&out)
 	if err := c.natOutRules(&out, &groups); err != nil { // outside NAT (nat_outside.go)
 		return out, err
@@ -602,6 +637,11 @@ func natGlobals(c *Config) map[string]string {
 				a, _ := poolAddrs(p)
 				addrs = append(addrs, a...)
 			}
+		}
+	}
+	if f.CGN != nil { // ip nat inside source deterministic (cgnat.go)
+		for _, d := range f.CGN.Deterministic {
+			addrs = append(addrs, f.natPoolAddrs(d.Pool)...)
 		}
 	}
 	// HA: a VRRP virtual address answers ARP on the master only (vrrp_ha.go)

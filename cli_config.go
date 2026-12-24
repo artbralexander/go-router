@@ -790,15 +790,17 @@ func (s *cfgSession) negate(line string) {
 		_, vrf, _ := strings.Cut(text, " vrf ")
 		vrf, _, _ = strings.Cut(vrf, " ")
 		uses := func(l *cfgLine) bool {
-			if vrf != "" {
-				return tokensHavePrefix(l.text, []string{"ip", "pim", "vrf", vrf})
+			for _, word := range []string{"pim", "igmp", "msdp", "mroute"} {
+				if vrf != "" && tokensHavePrefix(l.text, []string{"ip", word, "vrf", vrf}) ||
+					vrf == "" && tokensHavePrefix(l.text, []string{"ip", word}) && !tokensHavePrefix(l.text, []string{"ip", word, "vrf"}) {
+					return true
+				}
 			}
-			return tokensHavePrefix(l.text, []string{"ip", "pim"}) && !tokensHavePrefix(l.text, []string{"ip", "pim", "vrf"}) ||
-				tokensHavePrefix(l.text, []string{"ip", "igmp"})
+			return false
 		}
 		for _, l := range *list {
 			if uses(l) || strings.HasPrefix(l.text, "interface ") && slices.ContainsFunc(l.children, uses) {
-				fmt.Fprintf(s.c.out, "%% Multicast routing stays on while \"ip pim\" or \"ip igmp\" is configured (%s): remove those lines first\n", l.text)
+				fmt.Fprintf(s.c.out, "%% Multicast routing stays on while \"ip pim\", \"ip igmp\", \"ip msdp\" or \"ip mroute\" is configured (%s): remove those lines first\n", l.text)
 				return
 			}
 		}

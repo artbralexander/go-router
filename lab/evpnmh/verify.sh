@@ -12,8 +12,13 @@
 # both VTEPs, and measures what numbered UDP flows lose when a link, an uplink or a VTEP
 # fails and when it returns.
 #
+# The same again over an IPv6 underlay (sections go6 and frr6; there the FRR routers are a
+# version that has IPv6 VTEPs), and with a single-active segment: then the site is not a bond
+# but a switch without spanning tree with one cable to each VTEP, so that two forwarders at
+# once would be a loop.
+#
 # Run from the repo root in your private Docker daemon, after the lab image is built:
-#   bash lab/evpnmh/verify.sh [--section go,frr] [--list]
+#   bash lab/evpnmh/verify.sh [--section go,frr,go6,frr6,single] [--list]
 # KEEP=1 leaves it up; BIN=/path/to/bgprouter runs that static binary instead of the
 # image's.
 export MSYS_NO_PATHCONV=1
@@ -23,9 +28,27 @@ pass=0; fail=0; skipped=0
 lab_begin evpnmh "$@"
 nodes="core va vb r1 r2 srv sa h1 h2"
 FRR=quay.io/frrouting/frr:10.2.1
+FRR6=quay.io/frrouting/frr:10.7.1 # VTEPs with IPv6 addresses came with 10.6
 ESI=03:44:38:39:ff:ff:01:00:00:01
 here=$PWD
 
+conf=$(mktemp -d)
+# underlay 4|6 [single]: the configurations of this run in $conf, made from the files here
+underlay() {
+  local f
+  UL=$1; FAM=ip; BITS=32; V1=10.0.0.1; V2=10.0.0.2; IMG=$FRR
+  if [ "$1" = 6 ]; then FAM=ip6; BITS=128; V1=2001:db8::1; V2=2001:db8::2; IMG=$FRR6; fi
+  for f in *.conf *.frr; do
+    if [ "$1" = 6 ]; then
+      sed -E -e 's/^ ip address 10\.0\.0\.([0-9]+)( 255.*|\/32)$/ ipv6 address 2001:db8::\1\/128/' \
+        -e 's/^ ip address 10\.100\.([0-9])\.([12])( 255.*|\/30)$/ ipv6 address 2001:db8:100:\1::\2\/64/' \
+        -e 's/neighbor 10\.100\.([0-9])\.([12]) /neighbor 2001:db8:100:\1::\2 /' -e 's/address-family ipv4 unicast/address-family ipv6 unicast/' \
+        -e 's/network 10\.0\.0\.([0-9]+)( mask.*|\/32)$/network 2001:db8::\1\/128/' -e 's/vtep source 10\.0\.0\./vtep source 2001:db8::/' "$f"
+    else cat "$f"; fi | if [ "${2:-}" = single ]; then
+      sed -e 's/channel-group 1 mode active/channel-group 1 mode on/' -e '/lacp rate/d' -e 's/^ identifier type 3 .*/&\n redundancy single-active/'
+    else cat; fi > "$conf/$f"
+  done
+}
 x() { local n=$1; shift; docker exec "emh-$n" "$@"; }
 sh_() { local n=$1; shift; docker exec "emh-$n" sh -c "$*"; }
 cli() { local n=$1; shift; docker exec "emh-$n" bgprouter cli -c "$*"; }
@@ -39,14 +62,14 @@ wire() { # NODE IF NODE IF: a cable (made under another name: the daemon has an 
 }
 go_() { # NAME LAST-INTERFACE
   docker run -d --name "emh-$1" --hostname "$1" --network none --privileged ${BIN:+-v "$BIN:/usr/local/bin/bgprouter:ro"} \
-    -v "$here/$1.conf:/r.conf:ro" --entrypoint sh bgplab-gorouter -c \
+    -v "$conf/$1.conf:/r.conf:ro" --entrypoint sh bgplab-gorouter -c \
     "until ip link show $2 >/dev/null 2>&1; do sleep 0.1; done; ip link set lo up; ip link set eth0 up
      sysctl -qw net.ipv4.fib_multipath_hash_policy=1; mkdir -p /var/lib/bgprouter; cp /r.conf /var/lib/bgprouter/r.conf
      exec bgprouter -config /var/lib/bgprouter/r.conf" >/dev/null
 }
 frr_() { # NAME ROLE ID
-  docker run -d --name "emh-$1" --hostname "$1" --network none --privileged -e "ROLE=$2" -e "ID=$3" \
-    -v "$here/$1.frr:/lab/frr.conf:ro" -v "$here/frr-start.sh:/lab/start.sh:ro" --entrypoint sh $FRR /lab/start.sh >/dev/null
+  docker run -d --name "emh-$1" --hostname "$1" --network none --privileged -e "ROLE=$2" -e "ID=$3" -e "UL=$UL" \
+    -v "$conf/$1.frr:/lab/frr.conf:ro" -v "$here/frr-start.sh:/lab/start.sh:ro" --entrypoint sh $IMG /lab/start.sh >/dev/null
 }
 host_() { # NAME IP
   docker run -d --name "emh-$1" --hostname "$1" --network none --privileged -v "$here/probe.py:/probe.py:ro" --entrypoint sh $FRR -c "exec sleep infinity" >/dev/null
@@ -63,7 +86,8 @@ up() {
   docker run -d --name emh-wire --privileged --pid host --network host --entrypoint sleep bgplab-gorouter infinity >/dev/null
   frr_ core core 0; go_ va eth2; go_ r1 eth1; frr_ r2 vtep 4
   local h; for h in srv sa h1 h2; do host_ $h; done
-  sh_ srv 'ip link add bond0 type bond mode 802.3ad miimon 100 lacp_rate fast xmit_hash_policy layer3+4'
+  if [ "$SITE" = switch ]; then sh_ srv 'ip link add bond0 type bridge'
+  else sh_ srv 'ip link add bond0 type bond mode 802.3ad miimon 100 lacp_rate fast xmit_hash_policy layer3+4'; fi
   wire va eth0 core eth1; wire va eth1 srv s-a; wire va eth2 sa eth0
   wire r1 eth0 core eth3; wire r1 eth1 h1 eth0
   wire r2 eth0 core eth4; wire r2 eth1 h2 eth0
@@ -102,11 +126,13 @@ bum() {
   out=
   for h in srv sa h1 h2; do
     c=$(grep "^$tag" "$tmp/$h"); out="$out $h: ${c#* };"
-    if [ $h = "$from" ]; then [ "$c" = "$tag got=0 dup=0" ] || bad=1; else [ "$c" = "$tag got=300 dup=0" ] || bad=1; fi
+    if [ $h = "$from" ] || [[ -n "${only:-}" && " $only " != *" $h "* ]]; then [ "$c" = "$tag got=0 dup=0" ] || bad=1; else [ "$c" = "$tag got=300 dup=0" ] || bad=1; fi
   done
   if [ -z "$bad" ]; then ok "$name"; else echo "$out" > "$_lab_cap"; _lab_failed "$name" 1 0 "" counted "$out"; echo "        counted:$out"; fi
 }
 BC=ff:ff:ff:ff:ff:ff MC=01:00:5e:01:02:03 UU=02:00:00:00:77:77
+# bum1 NAME FROM DSTMAC HOSTS: only HOSTS get them
+bum1() { only=$4 bum "$1" "$2" "$3"; }
 bums() { # LABEL [no unknown unicast]
   local h
   for h in h1 h2 sa srv; do bum "$1: broadcast from $h: everyone once, nobody twice, none back" $h $BC; done
@@ -173,17 +199,17 @@ run_mix() {
   local both="both VTEPs"
   up
   wait_for 90 "the server's bond has one LACP partner on both links, after the start-up delay" bundled 2
-  wait_for 60 "va: the segment is up, with vb in the election" has va "10.0.0.2 +yes +yes|10.0.0.2.*preference 100" "show evpn es detail"
+  wait_for 60 "va: the segment is up, with vb in the election" has va "$V2 +yes +yes|$V2.*preference 100" "show evpn es detail"
   wait_for 60 "traffic between the server and every other host" pings
   if [ "$MIX" = frr ]; then
-    check "FRR vb: va is a VTEP of the segment, preference 200, va is the forwarder" sh -c "o=\$(docker exec emh-vb vtysh -c 'show evpn es $ESI'); echo \"\$o\"; echo \"\$o\" | grep -q 'DF status: non-df' && echo \"\$o\" | grep -q '10.0.0.1.*df_pref: 200'"
-    check "FRR core: Ethernet segment and A-D routes of va and vb" sh -c "o=\$(docker exec emh-core vtysh -c 'show bgp l2vpn evpn route type es' -c 'show bgp l2vpn evpn route type ead'); echo \"\$o\"; [ \$(echo \"\$o\" | grep -oE '\\[4\\]:\\[$ESI\\]:\\[32\\]:\\[10.0.0.[12]\\]' | sort -u | wc -l) = 2 ]"
+    check "FRR vb: va is a VTEP of the segment, preference 200, va is the forwarder" sh -c "o=\$(docker exec emh-vb vtysh -c 'show evpn es $ESI'); echo \"\$o\"; echo \"\$o\" | grep -q 'DF status: non-df' && echo \"\$o\" | grep -q '$V1.*df_pref: 200'"
+    check "FRR core: Ethernet segment and A-D routes of va and vb" sh -c "o=\$(docker exec emh-core vtysh -c 'show bgp l2vpn evpn route type es' -c 'show bgp l2vpn evpn route type ead'); echo \"\$o\"; [ \$(echo \"\$o\" | grep -oE '\\[4\\]:\\[$ESI\\]:\\[$BITS\\]:\\[${V1%1}[12]\\]' | sort -u | wc -l) = 2 ]"
   fi
   wait_for 20 "va is the designated forwarder (preference 200)" has va "10100 .*yes" "show evpn es-evi"
-  [ "$MIX" = go ] && wait_for 20 "vb is not, and says why" has vb "not DF: 10.0.0.1 is .highest preference 200" "show evpn es detail"
-  wait_for 20 "r1: the server's MAC points at a next hop group of both VTEPs" has r1 "10.0.0.1, 10.0.0.2" "show evpn l2-nh"
+  [ "$MIX" = go ] && wait_for 20 "vb is not, and says why" has vb "not DF: $V1 is .highest preference 200" "show evpn es detail"
+  wait_for 20 "r1: the server's MAC points at a next hop group of both VTEPs" has r1 "$V1, $V2" "show evpn l2-nh"
   wait_for 20 "r1 kernel: the VXLAN entry has a next hop id, the group two members" sh -c "docker exec emh-r1 sh -c 'bridge fdb show dev vxlan10100 | grep nhid && ip nexthop show | grep group.*/'"
-  wait_for 20 "r2 (FRR): the segment has both VTEPs" vty r2 "10.0.0.1.*10.0.0.2|10.0.0.2.*10.0.0.1" "show evpn es"
+  wait_for 20 "r2 (FRR): the segment has both VTEPs" vty r2 "$V1.*$V2|$V2.*$V1" "show evpn es"
 
   echo "-- flooded frames, counted"
   # FRR has no filter for flooded unicast that these rules could do for it
@@ -194,11 +220,11 @@ run_mix() {
 
   echo "-- one link of the server"
   event "link to vb fails" 1000 8 sh_ srv 'ip link set s-b down'
-  wait_for 20 "r1: only va is left behind the segment" hasnt r1 "10.0.0.1, 10.0.0.2" "show evpn l2-nh"
+  wait_for 20 "r1: only va is left behind the segment" hasnt r1 "$V1, $V2" "show evpn l2-nh"
   bums "one link" "$([ "$MIX" = frr ] && echo skip)"
   event "link to vb returns" "$(limit 500 4000)" 10 sh_ srv 'ip link set s-b up'
   wait_for 40 "both links bundled again" bundled 2
-  wait_for 30 "r1: both VTEPs again" has r1 "10.0.0.1, 10.0.0.2" "show evpn l2-nh"
+  wait_for 30 "r1: both VTEPs again" has r1 "$V1, $V2" "show evpn l2-nh"
   event "link to va (the forwarder) fails" 1000 8 sh_ srv 'ip link set s-a down'
   if [ "$MIX" = go ]; then wait_for 10 "vb is the designated forwarder now" has vb "10100 .*yes" "show evpn es-evi"; fi
   bum "forwarder's link down: broadcast from h1" h1 $BC
@@ -216,12 +242,12 @@ run_mix() {
   wait_for 40 "both links bundled again" bundled 2
 
   echo "-- a whole VTEP"
-  wait_for 30 "r1: both VTEPs" has r1 "10.0.0.1, 10.0.0.2" "show evpn l2-nh"
+  wait_for 30 "r1: both VTEPs" has r1 "$V1, $V2" "show evpn l2-nh"
   event "vb loses its power" 1500 8 power_off
   bum "one VTEP: broadcast from the server" srv $BC
   event "vb returns" "$(limit 500 8000)" 30 start_vb
   wait_for 60 "both links bundled again" bundled 2
-  wait_for 30 "r1: both VTEPs again" has r1 "10.0.0.1, 10.0.0.2" "show evpn l2-nh"
+  wait_for 30 "r1: both VTEPs again" has r1 "$V1, $V2" "show evpn l2-nh"
   bums "after all of it" "$([ "$MIX" = frr ] && echo skip)"
   balance h1
 
@@ -233,11 +259,102 @@ interface po1
 no evpn ethernet-segment 1
 end
 X
-  wait_for 20 "segment removed from va: no filter, no marks, no segment routes" sh -c "docker exec emh-va sh -c '! tc filter show dev po1 egress | grep bgpr_evpn_mh && ! nft list table ip bgprouter_evpnmh' && ! docker exec emh-core vtysh -c 'show bgp l2vpn evpn route type es' | grep -F ':[32]:[10.0.0.1]'"
+  wait_for 20 "segment removed from va: no filter, no marks, no segment routes" sh -c "docker exec emh-va sh -c '! tc filter show dev po1 egress | grep bgpr_evpn_mh && ! nft list table $FAM bgprouter_evpnmh' && ! docker exec emh-core vtysh -c 'show bgp l2vpn evpn route type es' | grep -F ':[$BITS]:[$V1]'"
   [ -n "$KEEP" ] || down
 }
 
-section go "two bgprouter VTEPs" && { MIX=go; run_mix; }
-section frr "bgprouter and FRR on one segment" && { MIX=frr; run_mix; }
-rm -rf "$tmp"
+# forwards VTEP: it is the designated forwarder and its port is open; the other's is blocked
+forwards() {
+  local o=vb; [ "$1" = vb ] && o=va
+  has "$1" "10100 .*yes" "show evpn es-evi" && ! sh_ "$1" 'tc filter show dev po1 ingress' | grep -q bgpr_evpn_sa || return 1
+  sh_ $o 'tc filter show dev po1 ingress; tc filter show dev po1 egress' | grep -c bgpr_evpn_sa | grep -qx 2
+}
+# quiet: frames on the site's cables in one second with nobody sending; a loop has thousands
+quiet() { local a b; a=$(sh_ srv 'cat /sys/class/net/s-?/statistics/rx_packets | paste -sd+ | sed "s/$/\n/"'); sleep 1; b=$(sh_ srv 'cat /sys/class/net/s-?/statistics/rx_packets | paste -sd+'); [ $((b - a)) -lt 200 ] || { echo "$((b - a)) packets in a second"; return 1; }; }
+run_single() {
+  up
+  wait_for 60 "va forwards for the site (preference 200), vb is blocked" forwards va
+  wait_for 60 "traffic between the site and every other host" pings
+  check "vb says so" has vb "the port is blocked in both directions" "show evpn es detail"
+  check "only va's Ethernet A-D route for the VNI is there" sh -c "o=\$(docker exec emh-core vtysh -c 'show bgp l2vpn evpn route type ead'); echo \"\$o\"; [ \$(echo \"\$o\" | grep -cE '\[1\]:\[0\]:\[$ESI\]') = 1 ]"
+  check "r1: the server is behind va alone" has r1 "$V1" "show evpn mac"
+  wait_for 20 "r2 (FRR): the server is behind va alone" sh -c "docker exec emh-r2 bridge fdb show dev vxlan10100 | grep -v 00:00:00:00:00:00 | grep -E 'dst $V1|nhid'"
+  bums "single-active"
+  check "no loop" quiet
+  event "steady" 100 5 true
+
+  echo "-- the forwarder's cable"
+  event "cable to va fails" 1000 8 sh_ srv 'ip link set s-a down'
+  wait_for 10 "vb forwards now" forwards vb
+  bums "on vb"
+  event "cable to va returns" 1000 12 sh_ srv 'ip link set s-a up'
+  wait_for 10 "va forwards again" forwards va
+  check "no loop" quiet
+  bums "on va again"
+
+  echo "-- the other cable changes nothing"
+  event "cable to vb fails" 100 6 sh_ srv 'ip link set s-b down'
+  event "cable to vb returns" 100 8 sh_ srv 'ip link set s-b up'
+  check "va still forwards" forwards va
+
+  echo "-- the uplink of the forwarder"
+  # sa hangs on va and is cut off with it
+  local all=$pairs; pairs="h1:srv:9101 srv:h1:9102 h2:srv:9103 srv:h2:9104"
+  event "uplink of va fails" 1500 8 sh_ core 'ip link set eth1 down'
+  pairs=$all
+  bum1 "uplink of va down: broadcast from h1" h1 $BC "h2 srv"
+  sh_ core 'ip link set eth1 up'
+  wait_for 40 "va forwards again after its delay" forwards va
+  bums "after it"
+
+  echo "-- election"
+  docker exec -i emh-va bgprouter cli >/dev/null 2>&1 <<X
+configure terminal
+l2vpn evpn ethernet-segment 1
+df-election preference 50
+end
+X
+  wait_for 10 "maintenance: a lower preference hands the site to vb" forwards vb
+  check "no loop" quiet
+  for n in va vb; do docker exec -i emh-$n bgprouter cli >/dev/null 2>&1 <<X
+configure terminal
+l2vpn evpn ethernet-segment 1
+df-election preference $([ $n = va ] && echo 200 || echo 100)
+df-election non-revertive
+end
+X
+  done
+  wait_for 15 "va again, now non-revertive" forwards va
+  sh_ srv 'ip link set s-a down'
+  wait_for 10 "its cable fails: vb" forwards vb
+  event "cable of a non-revertive va returns" 100 8 sh_ srv 'ip link set s-a up'
+  check "vb keeps the role, and va announces vb's preference" sh -c 'docker exec emh-va bgprouter cli -c "show evpn es detail" | tee /dev/stderr | grep -q "configured preference 200 is not announced"'
+  check "vb still forwards" forwards vb
+  power_off_vb() { power_off; }
+  event "vb loses its power" 1500 8 power_off_vb
+  wait_for 10 "va forwards, with its own preference" has va "$V1 .this router.: algorithm preference, preference 200" "show evpn es detail"
+
+  echo "-- it returns, and is blocked until it is known"
+  start_vb
+  wait_for 60 "vb is back and blocked" forwards va
+  check "no loop" quiet
+  check "va log: no errors" sh -c '! docker logs emh-va 2>&1 | grep -E "level=ERROR|panic|level=WARN.*(fdb|next hop|filter|learning|segment)"'
+  for n in va vb; do docker exec -i emh-$n bgprouter cli >/dev/null 2>&1 <<X
+configure terminal
+interface po1
+no evpn ethernet-segment 1
+end
+X
+  done
+  wait_for 20 "segment removed: no port is blocked" sh -c "! docker exec emh-va tc filter show dev po1 ingress | grep bgpr_evpn_sa && ! docker exec emh-vb tc filter show dev po1 ingress | grep bgpr_evpn_sa"
+  [ -n "$KEEP" ] || down
+}
+
+SITE=bond
+section go "two bgprouter VTEPs" && { MIX=go; underlay 4; run_mix; }
+section frr "bgprouter and FRR on one segment" && { MIX=frr; underlay 4; run_mix; }
+section go6 "two bgprouter VTEPs, IPv6 underlay" && { MIX=go; underlay 6; run_mix; }
+section frr6 "bgprouter and FRR on one segment, IPv6 underlay" && { MIX=frr; underlay 6; run_mix; }
+section single "a single-active segment" && { MIX=go; SITE=switch; underlay 4 single; run_single; }
+rm -rf "$tmp" "$conf"
 lab_end

@@ -45,7 +45,7 @@ var sysctlManaged = []struct{ pattern, owner string }{
 	{"net/ipv4/ip_forward", "ip routing"},
 	{"net/ipv4/conf/*/forwarding", "ip routing"},
 	{"net/ipv6/conf/*/forwarding", "ipv6 unicast-routing"},
-	{"net/ipv4/conf/*/rp_filter", "VRF and VPP door interfaces"},
+	{"net/ipv4/conf/*/rp_filter", "VRF, VPP door and MAP border relay interfaces"},
 	{"net/ipv4/conf/*/accept_local", "VRF interfaces"},
 	{"net/ipv4/conf/*/proxy_arp", "ip proxy-arp"},
 	{"net/ipv4/conf/*/arp_ignore", "VRRP, anycast gateways"},

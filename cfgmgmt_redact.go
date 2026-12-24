@@ -36,11 +36,12 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^password (.+)$`),            // BGP peer-session template (bgp_template.go)
 	regexp.MustCompile(`^tcp-ao \S+ \d+ \d+ (\S+)$`), // BGP peer-session template
 	regexp.MustCompile(`^mpls ldp neighbor \S+ password (.+)$`),
+	regexp.MustCompile(`^ip msdp (?:vrf \S+ )?password peer \S+ (.+)$`),
 	regexp.MustCompile(`^ip ospf authentication-key (.+)$`),
 	regexp.MustCompile(`^ip ospf message-digest-key \d+ md5 (.+)$`),
 	regexp.MustCompile(`^area \S+ (?:virtual-link \S+|sham-link \S+ \S+) (?:.* )?authentication-key (\S+)$`),
 	regexp.MustCompile(`^area \S+ (?:virtual-link \S+|sham-link \S+ \S+) (?:.* )?message-digest-key \d+ md5 (\S+)$`),
-	regexp.MustCompile(`^area \S+ sham-link \S+ \S+ (?:.* )?authentication key-id \d+ hash-algo \S+ key (\S+)$`),
+	regexp.MustCompile(`^area \S+ (?:virtual-link \S+|sham-link \S+ \S+) (?:.* )?authentication key-id \d+ hash-algo \S+ key (\S+)$`),
 	regexp.MustCompile(`^ipv6 ospf authentication key-id \d+ hash-algo \S+ key (\S+)$`),
 	regexp.MustCompile(`^ospfv3 (?:\d+ )?(?:ipv[46] )?authentication key-id \d+ hash-algo \S+ key (\S+)$`), // ios_ospfv3.go
 	regexp.MustCompile(`^(?:area-password|domain-password|isis password) \S+ (\S+)(?: key-id \d+)?$`),
@@ -81,6 +82,7 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(NeighborConfig{}): {"Password"},
 	reflect.TypeOf(WebConfig{}):      {"Password"},
 	reflect.TypeOf(LDPNeighbor{}):    {"Password"},
+	reflect.TypeOf(MSDPPeer{}):       {"Password"},
 	reflect.TypeOf(TCPAOConfig{}):    {"Key"},
 	reflect.TypeOf(OSPFAuth{}):       {"Key"},
 	reflect.TypeOf(OSPFMD5Key{}):     {"Key"},

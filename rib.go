@@ -54,6 +54,7 @@ type Route struct {
 	// neighbor that sent the route, set with "bgp additional-paths install" only.
 	Backup *Route `json:"backup,omitempty"`
 	from   *Peer
+	repair bool // an IGP route under fast-reroute: paths over a failed link or neighbor are left out (igp_lfa.go)
 
 	via    []ribKey       // a route through another table: what it stands on there (rib_resolve.go)
 	wgPeer netip.Addr     // signed site owning this prefix on the WireGuard device
@@ -99,7 +100,7 @@ func (r *Route) same(o *Route) bool {
 		r.wgPeer == o.wgPeer && r.Encap == o.Encap && r.Onlink == o.Onlink && r.VNI == o.VNI && slices.Equal(r.Labels, o.Labels) &&
 		r.Type == o.Type && r.Weight == o.Weight && r.Tag == o.Tag && r.Name == o.Name && r.LeakFrom == o.LeakFrom &&
 		r.lu == o.lu && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
-		r.from == o.from && (r.Backup == nil) == (o.Backup == nil) && (r.Backup == nil || r.Backup.same(o.Backup)) &&
+		r.from == o.from && r.repair == o.repair && (r.Backup == nil) == (o.Backup == nil) && (r.Backup == nil || r.Backup.same(o.Backup)) &&
 		slices.EqualFunc(r.Alt, o.Alt, func(a, b PathNH) bool {
 			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight && a.from == b.from
 		})
@@ -166,6 +167,7 @@ type MainRIB struct {
 	// is called with mu held and locks that table)
 	deadIf map[int]bool
 	npic   int
+	deadNb map[PathKey]bool // IGP neighbors BFD reported gone (FailNeighbor)
 	reach  func(pe netip.Addr, mpls bool) bool
 
 	fibTrack // bgp_fibpending.go
@@ -339,7 +341,7 @@ func (m *MainRIB) setSelected(e *ribEntry, p netip.Prefix, best *Route) {
 	if old := e.sel; old != nil {
 		delete(m.selSet[old.Proto], p)
 		m.nsel--
-		if old.from != nil {
+		if old.guarded() {
 			m.npic--
 		}
 		m.nlen[fam][p.Bits()]--
@@ -353,7 +355,7 @@ func (m *MainRIB) setSelected(e *ribEntry, p netip.Prefix, best *Route) {
 		}
 		sm[p] = best
 		m.nsel++
-		if best.from != nil {
+		if best.guarded() {
 			m.npic++
 		}
 		m.nlen[fam][p.Bits()]++
@@ -386,7 +388,7 @@ func (m *MainRIB) selectOne(p netip.Prefix) bool {
 	best := m.bestOf(e, "")
 	carrier := m.carrierOf(e, best) // pppoe_route.go
 	act := best
-	if best != nil && best.from != nil {
+	if best != nil && best.guarded() {
 		act = m.livePaths(m.active(best)) // rib_pic.go
 		if carrier == best {
 			carrier = act
@@ -395,7 +397,7 @@ func (m *MainRIB) selectOne(p netip.Prefix) bool {
 	old := e.sel
 	m.setSelected(e, p, best)
 	changed := !(best == nil && old == nil) && (best == nil || !best.same(old)) || (carrier == nil) != (e.carrier == nil) ||
-		best != nil && best.from != nil && !act.same(e.act)
+		best != nil && best.guarded() && !act.same(e.act)
 	e.carrier, e.act = carrier, act
 	if changed && len(m.watched(p)) > 0 {
 		m.resGen++ // some resolution may come out differently now
@@ -425,7 +427,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	}
 	defer m.noteFIB(p) // bgp_fibpending.go
 	inst := e.inst
-	if best != nil && best.from != nil {
+	if best != nil && best.guarded() {
 		best = m.livePaths(m.active(best)) // rib_pic.go
 	}
 	want := best
@@ -433,7 +435,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 		if want.Ifindex == 0 || m.wgIndex != want.Ifindex || !want.wgPeer.IsValid() || m.wgAllowed[p] != want.wgPeer {
 			want = nil
 		}
-	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && want.Type == "" && !((want.Proto == "static" || want.Proto == "leak" || want.Proto == "wan" || want.Proto == protoPPPoE || want.Proto == protoIKEv2 || want.Proto == ownProto) && want.Ifindex != 0)) {
+	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && want.Type == "" && !((want.Proto == "static" || want.Proto == "leak" || want.Proto == "wan" || want.Proto == protoPPPoE || want.Proto == protoIKEv2 || want.Proto == protoAccess || want.Proto == ownProto) && want.Ifindex != 0)) {
 		want = nil
 	}
 	overBGP := false

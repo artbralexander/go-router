@@ -11,6 +11,14 @@ import "log/slog"
 
 // linkChanged is called by the link monitor with every report about an interface.
 func (r *Router) linkChanged(index int, up bool) {
+	if rt := r.vpp.Load(); rt != nil {
+		index, up = rt.links.translate(index, up) // vpp_link.go
+	}
+	r.portLinkChanged(index, up)
+}
+
+// portLinkChanged is linkChanged for the interface that counts.
+func (r *Router) portLinkChanged(index int, up bool) {
 	n := 0
 	for _, m := range r.ribs() { // the default table first: the VRFs' tunnels stand on it
 		if m != nil {

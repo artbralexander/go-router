@@ -191,6 +191,13 @@ func natVRFTables(c *Config) []uint32 {
 			add(r.VRF)
 		}
 	}
+	if f.CGN != nil {
+		for _, d := range f.CGN.Deterministic {
+			if d.VRF != "" && f.natPoolAddrs(d.Pool) != nil {
+				add(d.VRF)
+			}
+		}
+	}
 	for _, s := range f.PortForwards {
 		if s.VRF != "" {
 			add(s.VRF)

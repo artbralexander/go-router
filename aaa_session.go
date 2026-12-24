@@ -129,6 +129,7 @@ func aaaSpec(c *Config) any {
 // lockouts survive a change of configuration.
 func (rt *aaaRuntime) configure(c *Config) {
 	rt.gen.Add(1)
+	telemetryLogins.Add(1) // open event streams log in again (telemetry.go)
 	if c == nil || c.AAA == nil || !c.AAA.NewModel {
 		rt.eng.Store(nil)
 		return

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -16,6 +17,10 @@ type Config struct {
 	// MDNSLists are the "mdns service-list" filters.
 	MDNSLists []MDNSServiceList `json:"mdns_service_lists,omitempty"`
 	Hostname  string            `json:"hostname,omitempty"`
+	// MAPDomains are the "nat64 map-t|map-e domain" blocks (map_config.go), GeneralPrefixes
+	// the "ipv6 general-prefix" lines (sixrd.go).
+	MAPDomains      []MAPDomain     `json:"map_domains,omitempty"`
+	GeneralPrefixes []GeneralPrefix `json:"general_prefixes,omitempty"`
 	// InterfaceNaming is "cisco" (GigabitEthernet0/0/1) or "linux" (eth1, the default) for
 	// how the configuration and the CLI spell interface names; both are accepted as input.
 	InterfaceNaming string `json:"interface_naming,omitempty"`
@@ -36,6 +41,7 @@ type Config struct {
 	ospfv3Eff map[ospf6Table]*OSPF6Config
 	BFD       *BFDConfig  `json:"bfd,omitempty"`
 	PIM       *PIMConfig  `json:"pim,omitempty"`
+	PIM6      *PIMConfig  `json:"pim6,omitempty"` // IPv6 multicast (ios_pim6.go)
 	EVPN      *EVPNConfig `json:"evpn"`
 	MPLS      *MPLSConfig `json:"mpls,omitempty"`
 	// MPLSBGPForwarding lists the interfaces with "mpls bgp forwarding": they
@@ -102,8 +108,9 @@ type Config struct {
 	Redundancy *HAConfig  `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
 	KeyChains  []KeyChain `json:"key_chains,omitempty"` // protocols area: key chain (keychain.go)
 
-	TFTPServer *TFTPServerConfig `json:"tftp_server,omitempty"` // services: read-only TFTP server (tftp.go)
-	Sysctls    []SysctlSetting   `json:"sysctls,omitempty"`     // services: sysctl NAME VALUE (sysctl.go)
+	TFTPServer *TFTPServerConfig `json:"tftp_server,omitempty"`  // services: read-only TFTP server (tftp.go)
+	Sysctls    []SysctlSetting   `json:"sysctls,omitempty"`      // services: sysctl NAME VALUE (sysctl.go)
+	PortMap    *PortMapConfig    `json:"port_mapping,omitempty"` // NAT: ip nat port-mapping (portmap.go)
 	// services: ip forward-protocol udp PORT (udp_forward.go)
 	UDPForwardPorts []int `json:"ip_forward_protocol_udp,omitempty"`
 
@@ -138,6 +145,9 @@ type Config struct {
 	CallHome *CallHomeConfig `json:"call_home,omitempty"`
 	// monitoring: history graphs (history.go)
 	History *HistoryConfig `json:"history,omitempty"`
+	// management: RESTCONF on the web server (restconf.go), model-driven telemetry (telemetry.go)
+	RESTCONF  bool           `json:"restconf,omitempty"`
+	Telemetry []TelemetrySub `json:"telemetry,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -458,6 +468,7 @@ type OSPFIfaceConf struct {
 	// RetransmitInterval and TransmitDelay are seconds; 0 means 5 and 1 (ospf_ifopts.go).
 	RetransmitInterval int `json:"retransmit_interval,omitempty"`
 	TransmitDelay      int `json:"transmit_delay,omitempty"`
+	FRRIface               // igp_frr.go
 }
 
 // ISISAuth is an IS-IS authentication key: cleartext (RFC 1195), HMAC-MD5
@@ -505,6 +516,8 @@ type ISISConfig struct {
 	Interfaces     []ISISIfaceConf `json:"interfaces"`
 	// RedistOptions: per protocol "metric N" and "route-map NAME" (protocols area, isis_redist.go).
 	RedistOptions map[string]IGPRedist `json:"redistribute_options,omitempty"`
+	LinkState     *LSDistribute        `json:"distribute_link_state,omitempty"`             // bgp_ls.go
+	FastReroute   *FRRConfig           `json:"fast_reroute,omitempty"`                      // igp_frr.go
 	RedistLevels  map[string]string    `json:"redistribute_levels,omitempty"`               // protocol -> level-1|level-2|level-1-2 (isis_levels.go)
 	LeakRouteMap  string               `json:"leak_level2_into_level1_route_map,omitempty"` // filters the L2-into-L1 leak (isis_levels.go)
 }
@@ -527,7 +540,8 @@ type ISISIfaceConf struct {
 	// HelloPadding false disables padding hellos to the MTU.
 	HelloPadding *bool `json:"hello_padding,omitempty"`
 	// PrefixSuppress keeps the circuit's subnet out of the LSP (RFC 6860 style).
-	PrefixSuppress bool `json:"prefix_suppression,omitempty"`
+	PrefixSuppress bool     `json:"prefix_suppression,omitempty"`
+	FRR            *ISISFRR `json:"fast_reroute,omitempty"` // igp_frr.go
 }
 
 // StaticRoute is a manually configured route (administrative distance 1 by default).
@@ -571,6 +585,8 @@ type InterfaceConf struct {
 	// VLANID is the dot1q tag of a subinterface (eth1.100); 0 means the name's suffix.
 	VLANID int        `json:"vlan_id,omitempty"`
 	GRE    *GREConfig `json:"gre,omitempty"`
+	// GeneralAddrs are numbered from a learned prefix (sixrd.go).
+	GeneralAddrs []GeneralAddr `json:"general_addresses,omitempty"`
 	// MDNSGroup reflects multicast DNS among the interfaces (and BGP sessions)
 	// with the same group number; 0 is off ("mdns group N").
 	MDNSGroup int `json:"mdns_group,omitempty"`
@@ -720,10 +736,13 @@ func parseConfig(data []byte) (*Config, error) {
 			return nil, err
 		}
 	}
-	if c.EVPN != nil && c.BGP == nil {
+	if c.EVPN != nil && c.BGP == nil && c.vxlanEVPN() {
 		return nil, fmt.Errorf("evpn requires bgp")
 	}
 	if err := c.validateIRB(); err != nil { // EVPN gateways (evpn_irb_config.go)
+		return nil, err
+	}
+	if err := c.validateEVPNInstances(); err != nil { // EVPN over MPLS (evpn_mpls_config.go)
 		return nil, err
 	}
 	if err := c.validateMH(); err != nil { // EVPN multihoming (evpn_mh_config.go)
@@ -764,6 +783,9 @@ func parseConfig(data []byte) (*Config, error) {
 			return nil, err
 		}
 	}
+	if err := c.validatePIM6(); err != nil {
+		return nil, err
+	}
 	if err := c.settleOSPFv3(); err != nil { // router ospfv3 (ospfv3_config.go)
 		return nil, err
 	}
@@ -772,6 +794,11 @@ func parseConfig(data []byte) (*Config, error) {
 	}
 	if err := c.validateISISRedist(); err != nil { // protocols area (isis_redist.go)
 		return nil, err
+	}
+	if c.ISIS != nil {
+		if err := c.ISIS.FastReroute.validate(&c, "isis"); err != nil { // igp_frr.go
+			return nil, fmt.Errorf("isis: %w", err)
+		}
 	}
 	if err := c.validateISISLevels(); err != nil { // isis_levels.go
 		return nil, err
@@ -825,6 +852,12 @@ func (c *Config) validateServices() error {
 	default:
 		return fmt.Errorf("interface_naming must be cisco or linux, got %q", c.InterfaceNaming)
 	}
+	if err := validateMAPDomains(c); err != nil {
+		return err
+	}
+	if err := validateGeneralPrefixes(c); err != nil {
+		return err
+	}
 	if err := validateGRE(c); err != nil {
 		return err
 	}
@@ -832,6 +865,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateIGPOptions(c); err != nil { // protocols area (igp_policy.go)
+		return err
+	}
+	if err := validateLinkState(c); err != nil { // bgp_ls.go
 		return err
 	}
 	if err := validateIGPGR(c); err != nil { // IGP graceful restart (igp_gr.go)
@@ -924,6 +960,12 @@ func (c *Config) validateServices() error {
 		if _, err := planNAT64(c); err != nil {
 			return err
 		}
+		if g := c.Firewall.CGN; g != nil && reflect.DeepEqual(*g, CGNConfig{}) {
+			c.Firewall.CGN = nil // every line of it was removed
+		}
+		if _, err := planCGN(c); err != nil { // carrier-grade NAT (cgnat.go)
+			return err
+		}
 	}
 	if err := c.Conntrack.validate(); err != nil {
 		return err
@@ -968,6 +1010,13 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.CallHome.validate(); err != nil { // monitoring: alerts (callhome.go)
+		return err
+	}
+	settlePortMap(c) // ios_portmap.go
+	if err := c.PortMap.validate(); err != nil {
+		return err
+	}
+	if err := c.validateTelemetry(); err != nil { // management: model-driven telemetry (telemetry.go)
 		return err
 	}
 	if err := c.TFTPServer.validate(c); err != nil {

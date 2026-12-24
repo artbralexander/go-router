@@ -91,7 +91,7 @@ func (o *OSPF6) routers6(a *ospf6Area) map[uint32]*router6 {
 func (r *router6) linksBack(rid, id uint32) bool {
 	return slices.ContainsFunc(r.links, func(l router6Link) bool {
 		if id == 0 {
-			return l.Type == link6P2P && l.NbrRouterID == rid
+			return (l.Type == link6P2P || l.Type == link6Virtual) && l.NbrRouterID == rid
 		}
 		return l.Type == link6Transit && l.NbrRouterID == rid && l.NbrIfaceID == id
 	})
@@ -132,7 +132,7 @@ func (o *OSPF6) viaForwarding(tbl map[netip.Prefix]*route6, r *route6, e externa
 	if len(nhs) == 0 {
 		return false
 	}
-	r.nhs, r.cost = nhs, rt.cost
+	r.nhs, r.cost, r.lfa = nhs, rt.cost, rt.lfa
 	if !e.E2 {
 		r.cost += e.Metric
 	}

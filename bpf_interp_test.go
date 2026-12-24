@@ -107,7 +107,8 @@ type vmRun struct {
 	vlanTCI     uint16
 	vlanProto   uint16 // network order as the kernel keeps it
 	tcIndex     uint32
-	noClone     bool // bpf_clone_redirect fails
+	noClone     bool   // bpf_clone_redirect fails
+	hash        uint32 // bpf_get_hash_recalc
 }
 
 // vmClone is a copy bpf_clone_redirect sent.
@@ -594,6 +595,12 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 						v = 0
 					}
 					clobber(vmVal{n: v})
+					continue
+				case fnGetHashRecalc:
+					if !in.tc {
+						return res, fmt.Errorf("pc %d: bpf_get_hash_recalc in XDP", pc)
+					}
+					clobber(vmVal{n: uint64(in.hash)})
 					continue
 				case fnSkbPullData:
 					if !in.tc {

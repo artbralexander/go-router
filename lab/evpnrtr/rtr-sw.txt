@@ -1,0 +1,31 @@
+hostname rtr
+vrf def v1
+ rd 65000:1
+ exit
+bridge 1
+ rd 65000:7
+ rt-both 65000:7
+ mac-learn
+ exit
+int eth1
+ vrf for v1
+ ipv4 addr 10.9.0.2 255.255.255.0
+ mpls enable
+ no shut
+ exit
+int eth2
+ bridge-gr 1
+ no shut
+ exit
+router bgp4 1
+ vrf v1
+ address evpn
+ local-as 65000
+ router-id 10.9.0.2
+ neigh 10.9.0.1 remote-as 65000
+ neigh 10.9.0.1 send-comm both
+ neigh 10.9.0.1 pmsi
+ afi-evpn 101 bridge 1
+ afi-evpn 101 encap vpws
+ afi-evpn 101 update eth1
+ exit
