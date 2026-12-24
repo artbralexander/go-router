@@ -206,6 +206,9 @@ func TestCLIE2EEVPNMPLS(t *testing.T) {
 	if c.EVPN != nil && len(c.EVPN.Instances) != 0 || c.L2VPN != nil && len(c.L2VPN.BridgeDomains) != 0 {
 		t.Errorf("left: %+v %+v", c.EVPN, c.L2VPN)
 	}
+	if c.vxlanEVPN() { // the unit would ask for a VTEP and the change be rolled back
+		t.Error("EVPN over VXLAN is to start without a VNI")
+	}
 }
 
 // "interface BDI10" is the bridge; nothing else that contains the letters is touched.

@@ -252,7 +252,7 @@ func TestVPPL2Instance(t *testing.T) {
 	r.f.take()
 	r.ok(r.s.SetPW(l2PWPlan{VPP: true, Name: "l2et0", EV: evFloodTx, EVI: 5, Bridge: 5, Up: true, Tx: txVia("10.0.0.9", 202)}))
 	r.settled()
-	if o := strings.Join(r.f.take(), ","); !strings.Contains(o, "paths add l2et0,mpls tunnel paths del l2et0") {
+	if o := strings.Join(r.f.take(), ","); !strings.Contains(o, "path add l2et0,mpls tunnel path del l2et0") {
 		t.Errorf("operations %s", o)
 	}
 	r.ok(r.s.SetPW(l2PWPlan{VPP: true, Name: "l2et0", EV: evFloodTx, EVI: 5, Bridge: 5, Up: true, Tx: txVia("10.0.0.2", 77, 202)}))
@@ -607,5 +607,71 @@ func TestVPPL2InterfaceComesLater(t *testing.T) {
 	}
 	if got, want := f.take(), []string{"l2bd5 into [red] up", "l2bd5 add 192.0.2.1/24"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("did %q, want %q", got, want)
+	}
+}
+
+// Every way from one set of paths to another goes past what crashes VPP: a path the tunnel
+// has already, no path at all, and more than the first of several paths taken away.
+func TestVPPL2PathSteps(t *testing.T) {
+	rnd := rand.New(rand.NewSource(7))
+	set := func() (out []vppPath) {
+		for i := range byte(3) {
+			if rnd.Intn(2) == 0 {
+				out = append(out, vppPath{SwIfIndex: 1, Proto: vppNHIP4, NextHop: netip.AddrFrom4([4]byte{10, 0, 0, i + 1}), Labels: []uint32{uint32(16 + rnd.Intn(2))}})
+			}
+		}
+		if len(out) == 0 {
+			out = []vppPath{vppL2NoPath()}
+		}
+		return out
+	}
+	for range 2000 {
+		have, want := set(), set()
+		now := slices.Clone(have)
+		for _, s := range vppL2PathSteps(have, want) {
+			i := slices.IndexFunc(now, func(p vppPath) bool { return vppL2PathSame(p, s.Path) })
+			switch {
+			case s.Add && i >= 0:
+				t.Fatalf("%v to %v: %v added twice", have, want, s.Path)
+			case s.Add:
+				now = append(now, s.Path)
+			case i < 0 || !vppL2PathEqual(now[i], s.Path):
+				t.Fatalf("%v to %v: %v is not there to remove", have, want, s.Path)
+			default:
+				now = slices.Delete(now, i, i+1)
+			}
+			if len(now) == 0 {
+				t.Fatalf("%v to %v: VPP deletes the tunnel", have, want)
+			}
+		}
+		if len(now) != len(want) || slices.ContainsFunc(want, func(p vppPath) bool {
+			return !slices.ContainsFunc(now, func(o vppPath) bool { return vppL2PathEqual(o, p) })
+		}) {
+			t.Fatalf("%v to %v: ends with %v", have, want, now)
+		}
+	}
+	if vppL2NoPath().Weight == (vppPath{}).Weight || vppL2NoPath().Weight == 1 {
+		t.Error("the path of a tunnel without one has the weight of the real paths")
+	}
+}
+
+// A PE that gives a service other labels behind the same next hop, and two PEs behind one.
+func TestVPPL2OtherLabels(t *testing.T) {
+	r := newVPPL2Rig(t)
+	r.instance(true, false)
+	r.ok(r.s.SetPW(l2PWPlan{VPP: true, Name: "l2et0", EV: evFloodTx, EVI: 5, Bridge: 5, Up: true, Tx: txVia("10.0.0.2", 88, 203)}))
+	r.settled()
+	if _, tn := r.tunnel("l2et0"); len(tn.paths) != 1 || !slices.Equal(tn.paths[0].Labels, []uint32{88, 203}) {
+		t.Errorf("tunnel %+v", tn)
+	}
+}
+
+func TestVPPL2KernelKeepsMAC(t *testing.T) {
+	r := newVPPL2Rig(t)
+	r.instance(true, true)
+	r.settled()
+	r.ok(r.s.SetBridge(l2BridgePlan{ID: 5, Routed: true, Interfaces: []string{"eth2"}}))
+	if b := r.k.fakeL2DP.bridges[5]; b.MAC == [6]byte{} || b.MAC != r.s.mac() {
+		t.Errorf("the kernel's bridge gets %v", b.MAC)
 	}
 }

@@ -78,7 +78,8 @@ type l2BridgePlan struct {
 	Routed     bool // the router has an interface on it (evpn_mpls_l3.go)
 	ID         int
 	Interfaces []string
-	Aging      int // seconds
+	Aging      int     // seconds
+	MAC        [6]byte // of the interface, unless it has one; zero: any
 }
 
 // l2PWCounters are a pseudowire's packet counters, from the eBPF maps.

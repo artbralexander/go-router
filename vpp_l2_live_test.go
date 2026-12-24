@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -55,27 +56,42 @@ func TestVPPL2Live(t *testing.T) {
 	via := func(nh string, labels ...uint32) vppPath {
 		return vppPath{SwIfIndex: port, Proto: vppNHIP4, NextHop: netip.MustParseAddr(nh), Labels: labels}
 	}
-	drop := vppPath{SwIfIndex: vppNoIf, Type: vppPathDrop, Proto: vppNHIP4, NextHop: netip.IPv4Unspecified(), Labels: []uint32{16}}
 	run("mpls table", vppOp{Msg: vppMsgMPLSTableAddDel, Reply: vppMsgMPLSTableReply,
 		Build: func(id uint16, c, ctx uint32) []byte { return vppMPLSTableMsg(id, c, ctx, true, 0) }})
-	sw := tunnel(true, vppNoIf, drop)
-	t.Logf("dropping:\n%s", show("mpls", "tunnel"))
-	tunnel(true, sw, via("10.91.2.10", 77, 201))
-	tunnel(false, sw, drop)
-	t.Logf("one path:\n%s", show("mpls", "tunnel"))
-	tunnel(true, sw, via("10.91.2.10", 77, 301))
-	two := show("mpls", "tunnel")
-	t.Logf("two labels, one next hop:\n%s", two)
-	for _, l := range []string{"[201:64", "[301:64"} {
-		if !strings.Contains(two, l) {
-			t.Errorf("two PEs behind one next hop: no %s in the tunnel", l)
+	// twice: what the first pass leaves behind in VPP would show in the second
+	for range 2 {
+		have := []vppPath{vppL2NoPath()}
+		sw := tunnel(true, vppNoIf, have...)
+		for _, st := range []struct {
+			what   string
+			want   []vppPath
+			labels []string
+		}{
+			{"a path", []vppPath{via("10.1.1.2", 77, 201)}, []string{"201"}},
+			{"other labels", []vppPath{via("10.1.1.2", 78, 301)}, []string{"301"}},
+			{"two PEs", []vppPath{via("10.1.1.2", 78, 301), via("10.1.1.6", 401)}, []string{"301", "401"}},
+			{"one gets other labels", []vppPath{via("10.1.1.2", 79, 302), via("10.1.1.6", 401)}, []string{"302", "401"}},
+			{"both others", []vppPath{via("10.1.1.10", 501), via("10.1.1.14", 601)}, []string{"501", "601"}},
+			{"no path", []vppPath{vppL2NoPath()}, nil},
+			{"a path again", []vppPath{via("10.1.1.2", 77, 201)}, []string{"201"}},
+		} {
+			for _, step := range vppL2PathSteps(have, st.want) {
+				tunnel(step.Add, sw, step.Path)
+			}
+			have = st.want
+			got := show("mpls", "tunnel")
+			for _, l := range []string{"201", "301", "302", "401", "501", "601"} {
+				if strings.Contains(got, "["+l+":") != slices.Contains(st.labels, l) {
+					t.Errorf("%s: want labels %v in the tunnel:\n%s", st.what, st.labels, got)
+				}
+			}
+			if t.Failed() {
+				return
+			}
 		}
-	}
-	tunnel(true, sw, drop)
-	tunnel(false, sw, via("10.91.2.10", 77, 201), via("10.91.2.10", 77, 301))
-	t.Logf("dropping again:\n%s", show("mpls", "tunnel"))
-	tunnel(false, sw, drop)
-	if s := show("mpls", "tunnel"); strings.Contains(s, "sw_if_index") {
-		t.Errorf("the tunnel stays:\n%s", s)
+		tunnel(false, sw, have...)
+		if s := show("mpls", "tunnel"); strings.Contains(s, "sw_if_index") {
+			t.Fatalf("the tunnel stays:\n%s", s)
+		}
 	}
 }

@@ -464,6 +464,9 @@ func (s *splitL2DP) SetBridge(b l2BridgePlan) error {
 	}
 	s.bridges[b.ID] = b
 	if !b.VPP {
+		if b.Routed { // the hosts keep the router's address when the instance moves
+			b.MAC = s.mac()
+		}
 		return s.k.SetBridge(b)
 	}
 	bd := vppBD{MPLS: true, Aging: uint8(min(max((b.Aging+59)/60, 1), 255))}

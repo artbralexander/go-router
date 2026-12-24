@@ -180,8 +180,21 @@ func (f *fakeVPP) apply(msg string, b []byte) error {
 		}
 		f.reply = binary.BigEndian.AppendUint32(nil, sw)
 		if add {
-			t.paths = append(t.paths, paths...)
+			for _, p := range paths {
+				for _, o := range t.paths {
+					if vppL2PathSame(o, p) {
+						panic("mpls tunnel given a path it has: VPP crashes at the next change")
+					}
+					if o.Type != p.Type && o.Weight == p.Weight {
+						panic("mpls tunnel with a dropping and a real path of one weight: VPP crashes")
+					}
+				}
+				t.paths = append(t.paths, p)
+			}
 			return nil
+		}
+		if len(paths) > 1 && len(paths) < len(t.paths) {
+			panic("several paths taken from a mpls tunnel at once: VPP keeps the labels of all but the first")
 		}
 		for _, p := range paths {
 			i := slices.IndexFunc(t.paths, func(o vppPath) bool { return vppL2PathEqual(o, p) })

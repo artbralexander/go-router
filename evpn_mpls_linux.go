@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
+	"strings"
 	"syscall"
 )
 
@@ -377,8 +379,9 @@ func (d *linuxL2DP) gatewayFilter(st *l2pwState, prog int) error {
 }
 
 // routedBridge gives the bridge of a bridge domain with an interface IPv6 and a MAC
-// address that does not follow its ports; without one, IPv6 goes.
-func routedBridge(nl *nlSock, idx int, on bool) error {
+// address that does not follow its ports: mac if there is one and nobody has set another
+// (NET_ADDR_SET); without an interface, IPv6 goes.
+func routedBridge(nl *nlSock, idx int, on bool, mac [6]byte) error {
 	ifc, err := net.InterfaceByIndex(idx)
 	if err != nil {
 		return err
@@ -387,10 +390,14 @@ func routedBridge(nl *nlSock, idx int, on bool) error {
 		l2NoIPv6(nl, idx)
 		return nil
 	}
+	addr := ifc.HardwareAddr
+	if b, err := os.ReadFile("/sys/class/net/" + ifc.Name + "/addr_assign_type"); mac != [6]byte{} && err == nil && strings.TrimSpace(string(b)) != "3" {
+		addr = mac[:]
+	}
 	_ = writeSysctl("net/ipv6/conf/"+ifc.Name+"/disable_ipv6", "0")
 	in6 := rtattr(nil, iflaInet6AddrGenMode, []byte{0})
 	_ = nl.request(syscall.RTM_NEWLINK, 0, rtattr(ifInfoMsg(idx, 0, 0), iflaAfSpec|nlaFNested, rtattr(nil, afINET6|nlaFNested, in6)))
-	return nl.request(syscall.RTM_NEWLINK, 0, rtattr(ifInfoMsg(idx, 0, 0), iflaAddress, ifc.HardwareAddr))
+	return nl.request(syscall.RTM_NEWLINK, 0, rtattr(ifInfoMsg(idx, 0, 0), iflaAddress, addr))
 }
 
 // ---------------------------------------------------------------- Ethernet segments

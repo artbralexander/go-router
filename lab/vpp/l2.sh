@@ -184,7 +184,7 @@ check "vpp2 is in bridge-domain 10 in VPP" invpp vpp2 "bridge-domain 10"
 check "vpp3 (VPWS) and vpp4 (xconnect) are point-to-point services in VPP" bash -c 'invpp vpp3 "point-to-point service" && invpp vpp4 "point-to-point service"'
 check "vpp5 (VPLS) is in bridge-domain 60 in VPP" invpp vpp5 "bridge-domain 60"
 check "vpp7 is in the kernel, because of the control word" kmode vpp7 "a control word, which VPP can remove but not add"
-check "the kernel of r1 has devices of instance 40 only" bash -c 'ip -o link | grep -q "l2ev40[:@]" && ! ip -o link | grep -qE "l2(ev|eb|bd)(10|60)[:@]|l2pw[0-9]"'
+check "the kernel of r1 has devices of instance 40 only" bash -c 'ip -o link | grep -q "l2ev40[:@]" && ! ip -o link | grep -qE "(l2(ev|eb)(10|60)|l2bd60)[:@]|l2pw[0-9]"'
 
 traffic() { # LABEL SECONDS: every service, both ways
   wait_for $2 "$1 EVPN: h1 -> h2" p2 h1 192.168.10.12
@@ -284,7 +284,7 @@ cfg "no bridge-domain 10" "no bridge-domain 40" "no bridge-domain 60" "no l2vpn 
   "no interface BDI10" "interface vpp4" "no xconnect" >/tmp/removed
 wait_for 30 "VPP has no tunnel, no bridge domain and no address left" bash -c '! $V show mpls tunnel | grep -q mpls-tunnel && ! $V show bridge-domain | grep -qE "^ *16[0-9]{6}" && ! $V show l2fib all | grep -q 02:aa'
 wait_for 10 "the kernel has none of the devices" bash -c '! ip -o link | grep -qE "l2(ev|eb|bd|pw|et|es)[0-9]"'
-grep -q '^%' /tmp/removed && sed 's/^/    cli: /' /tmp/removed
+check "the configuration was accepted" bash -c 'cat /tmp/removed; ! grep -q "^% Configuration rejected" /tmp/removed'
 
 echo "== API against VPP 26.10 =="
 out=$(VPP_API_SOCK=/run/bgprouter/vpp/api.sock VPP_CLI_SOCK=/run/bgprouter/vpp/cli.sock vpptest -test.run 'TestVPPL2Live$' -test.v -test.count=1 2>&1)

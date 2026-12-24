@@ -113,7 +113,7 @@ func newVPPBDState(cfg vppBD) *vppBDState {
 // vppEVPN says whether EVPN runs in VPP and, if not, why it stays in the
 // kernel. Both need "dataplane vpp" and "evpn".
 func vppEVPN(c *Config) (bool, string) {
-	if c.VPP == nil || c.EVPN == nil {
+	if c.VPP == nil || !c.vxlanEVPN() {
 		return false, ""
 	}
 	vtep, err := netip.ParseAddr(c.EVPN.VTEP)

@@ -192,9 +192,9 @@ func planEVPNMPLS(c *Config) (*evMPLSPlan, []evIdle) {
 }
 
 // vxlanEVPN: the EVPN instance over VXLAN runs. "l2vpn evpn" with nothing but MPLS
-// instances needs no VTEP.
+// instances needs no VTEP, and neither does one whose last instance is gone.
 func (c *Config) vxlanEVPN() bool {
-	return c.EVPN != nil && (c.EVPN.VTEP != "" || len(c.EVPN.VNIs) > 0 || len(c.EVPN.Instances) == 0)
+	return c.EVPN != nil && (c.EVPN.VTEP != "" || len(c.EVPN.VNIs) > 0)
 }
 
 // evpnBridge: the bridge domain belongs to a running EVPN instance and not to the

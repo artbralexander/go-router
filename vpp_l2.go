@@ -341,24 +341,77 @@ func (d *vppDP) l2SetHost(bd uint32, a netip.Addr, mac net.HardwareAddr) {
 
 // ---------------------------------------------------------------- the writer
 
-// vppL2NoPath is the path of a tunnel that has none.
+// vppL2NoPath is the path of a tunnel that has none. Its weight is not that of the real
+// paths on purpose: VPP 26.10 takes a path that drops for the same as any other path of its
+// weight when it looks up the labels, and crashes when both are in one tunnel.
 func vppL2NoPath() vppPath {
-	return vppPath{SwIfIndex: vppNoIf, Type: vppPathDrop, Proto: vppNHIP4, NextHop: netip.IPv4Unspecified(), Labels: []uint32{mplsLabelMin}}
+	return vppPath{SwIfIndex: vppNoIf, Weight: 2, Type: vppPathDrop, Proto: vppNHIP4, NextHop: netip.IPv4Unspecified(), Labels: []uint32{mplsLabelMin}}
 }
 
 func vppL2PathEqual(a, b vppPath) bool {
-	return a.SwIfIndex == b.SwIfIndex && a.Type == b.Type && a.NextHop == b.NextHop && slices.Equal(a.Labels, b.Labels)
+	return vppL2PathSame(a, b) && slices.Equal(a.Labels, b.Labels)
+}
+
+// vppL2PathSame reports whether two paths are one for VPP, which does not look at labels: a
+// tunnel has one path per next hop.
+func vppL2PathSame(a, b vppPath) bool {
+	return a.SwIfIndex == b.SwIfIndex && a.Type == b.Type && a.NextHop == b.NextHop
+}
+
+// vppL2PathStep adds one path to a tunnel or removes one.
+type vppL2PathStep struct {
+	Add  bool
+	Path vppPath
+}
+
+// vppL2PathSteps leads a tunnel from the paths it has to those it should have. New paths
+// come first, so that the tunnel stays (VPP deletes one without paths) and keeps sending. A
+// path whose labels change has to go before it returns: VPP 26.10 frees the tunnel's path
+// list when it is given a path it has, and crashes at the next change.
+func vppL2PathSteps(have, want []vppPath) (steps []vppL2PathStep) {
+	find := func(l []vppPath, p vppPath) int {
+		return slices.IndexFunc(l, func(o vppPath) bool { return vppL2PathSame(o, p) })
+	}
+	do := func(add bool, p vppPath) { steps = append(steps, vppL2PathStep{add, p}) }
+	n := len(have)
+	for _, p := range want {
+		if find(have, p) < 0 {
+			do(true, p)
+			n++
+		}
+	}
+	for _, p := range want {
+		i := find(have, p)
+		if i < 0 || vppL2PathEqual(have[i], p) {
+			continue
+		}
+		if n == 1 {
+			do(true, vppL2NoPath())
+		}
+		do(false, have[i])
+		do(true, p)
+		if n == 1 {
+			do(false, vppL2NoPath())
+		}
+	}
+	for _, p := range have {
+		if find(want, p) < 0 {
+			do(false, p)
+		}
+	}
+	return steps
 }
 
 // l2Paths are the paths of a tunnel as VPP gets them. A path out of a port that VPP does
-// not forward for is left out (l2PathError says so). Caller holds mu.
+// not forward for is left out (l2PathError says so), and so is a second PE behind the same
+// next hop: VPP cannot tell them apart in one tunnel. Caller holds mu.
 func (d *vppDP) l2Paths(p *vppL2Port) (out []vppPath) {
 	add := func(w vppPathWant) {
 		if !d.vppPort(w.Port) {
 			return
 		}
 		v := vppPath{SwIfIndex: d.swIf[w.Port], Type: vppPathNormal, Proto: vppNHIP4, NextHop: w.NextHop, Labels: w.Labels}
-		if len(v.Labels) > 0 && !slices.ContainsFunc(out, func(o vppPath) bool { return vppL2PathEqual(o, v) }) {
+		if len(v.Labels) > 0 && !slices.ContainsFunc(out, func(o vppPath) bool { return vppL2PathSame(o, v) }) {
 			out = append(out, v)
 		}
 	}
@@ -529,19 +582,15 @@ func (d *vppDP) l2Ops(ops []vppOp, after []func(error)) ([]vppOp, []func(error),
 			})
 			continue
 		}
-		// paths: the new ones first, so that the tunnel never is without
-		has := func(l []vppPath, p vppPath) bool {
-			return slices.ContainsFunc(l, func(o vppPath) bool { return vppL2PathEqual(o, p) })
-		}
-		plus := slices.DeleteFunc(slices.Clone(paths), func(p vppPath) bool { return has(st.paths, p) })
-		minus := slices.DeleteFunc(slices.Clone(st.paths), func(p vppPath) bool { return has(paths, p) })
-		if len(plus) > 0 {
-			add("mpls tunnel paths add "+name, vppMsgMPLSTunnel, vppMsgMPLSTunnelReply,
-				func(id uint16, c, ctx uint32) []byte { return vppMPLSTunnelMsg(id, c, ctx, true, st.sw, name, plus) }, failed(key))
-		}
-		if len(minus) > 0 {
-			add("mpls tunnel paths del "+name, vppMsgMPLSTunnel, vppMsgMPLSTunnelReply,
-				func(id uint16, c, ctx uint32) []byte { return vppMPLSTunnelMsg(id, c, ctx, false, st.sw, name, minus) }, failed(key))
+		for _, step := range vppL2PathSteps(st.paths, paths) {
+			what := "del "
+			if step.Add {
+				what = "add "
+			}
+			add("mpls tunnel path "+what+name, vppMsgMPLSTunnel, vppMsgMPLSTunnelReply,
+				func(id uint16, c, ctx uint32) []byte {
+					return vppMPLSTunnelMsg(id, c, ctx, step.Add, st.sw, name, []vppPath{step.Path})
+				}, failed(key))
 		}
 		st.paths = paths
 		if st.bd != 0 && (st.bd != p.BD || !d.bdCreated(st.bd)) {
