@@ -181,8 +181,10 @@ l2vpn evpn instance 11 point-to-point
   member po2
 ```
 
-A segment can carry services and, on other subinterfaces, bridge domains, but a single-active one
-only services.
+A segment can carry services and, on other subinterfaces, bridge domains. For bridge domains
+`single-active` works as [described for VNIs](evpn-multihoming.md#single-active-segments): the
+designated forwarder of the instance forwards, the ports of the others are blocked. All PEs
+send their Ethernet A-D route per instance there, with the flag in the per-segment one.
 
 `show l2vpn evpn vc` lists the services; `show l2vpn evpn evi N detail` has the role of
 this PE, the labels and the counters.
@@ -275,8 +277,6 @@ the kernel's programs know.
 
 ## Limits
 
-- In bridge domains segments are all-active; a single-active segment of another PE is not treated as one there (tracked
-  with the rest of the EVPN queue in [feature-tracker.md](feature-tracker.md)).
 - PE addresses are IPv4. Hosts and VRFs have IPv4 and IPv6.
 - Transport uses one of several equal paths, and at most two labels.
 - No multicast routes (types 6 to 8): multicast is flooded.

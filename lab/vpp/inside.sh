@@ -8,7 +8,8 @@
 # vpp5, a port in kernel mode; static nexthop-vrf routes leak between the main
 # table and VRF red; BFD (UDP) with FRR. A GRE tunnel (with OSPF across it) and
 # a WireGuard tunnel to kernel tunnels in the peer's namespace, both carried by
-# VPP. EVPN in VPP against FRR with kernel VXLAN (namespace vtep, behind vpp6):
+# VPP. EVPN in VPP over IPv6 against a bgprouter with the kernel dataplane (pe2), and
+# over IPv4 against FRR with kernel VXLAN (namespace vtep, behind vpp6):
 # L2 VNI 10100 between host7 (access port vpp7) and host8, and VRF red's L3VNI
 # 5000 (type-5) between host3/host4 and host9. BGP unnumbered with FRR (namespace
 # unnum, behind vpp8): IPv4 and IPv6 over a link without addresses. BIRD in host1's
@@ -812,6 +813,41 @@ wait_for 30 "the far site's prefix goes to VPP as the VPN route, not as OSPF's" 
 wait_for 30 "host3 reaches it" ip netns exec host3 ping -c 3 -i 0.2 -W 2 10.97.9.1
 wait_for 30 "host3 reaches it over IPv6" ip netns exec host3 ping -6 -c 3 -i 0.2 -W 2 2001:db8:97:9::1
 wait_for 30 "host4 (FRR) has it as an intra-area route" sh -c 'vtysh --vty_socket /run/h4 -c "show ip ospf route" | grep -q "^N  *10.97.9.1/32"'
+
+echo "== EVPN in VPP over an IPv6 underlay, to a bgprouter with the kernel dataplane =="
+# the VTEP address changes on the running router, and back again afterwards
+ip netns add host12
+ip netns exec host12 sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0
+ip link add h12 netns pe2 type veth peer name eth0 netns host12
+ip netns exec host12 sh -c 'ip link set lo up; ip link set eth0 address 02:aa:00:00:00:12 mtu 1430 up; ip addr add 10.150.0.12/24 dev eth0; ip -6 addr add 2001:db8:150::12/64 dev eth0 nodad; ethtool -K eth0 tx off >/dev/null'
+ip netns exec pe2 ethtool -K h12 tx off >/dev/null
+vtep_is() { # OURS PE2'S
+  printf '%s\n' "configure terminal" "interface vpp11" "ipv6 address 2001:db8:91:9::1/64" "l2vpn evpn" "vtep source $1" "end" | bgprouter cli | grep '%'
+  printf '%s\n' "configure terminal" "l2vpn evpn" "vtep source $2" "vni 10100" "route-target both 65000:10100" "member interface h12" "end" |
+    ip netns exec pe2 bgprouter cli -a /run/pe2.sock | grep '%'
+}
+vtep_is 2001:db8:91:9::1 2001:db8:91:9::10
+check "EVPN is still in VPP" sh -c 'bgprouter cli -c "show dataplane" | grep -q "^EVPN: VPP"'
+wait_for 60 "a VXLAN tunnel in VPP between the IPv6 addresses" sh -c "$V show vxlan tunnel | grep 'src 2001:db8:91:9::1 dst 2001:db8:91:9::10 ' | grep -q 'vni 10100 '"
+check "none of an IPv4 VTEP is left" sh -c "! $V show vxlan tunnel | grep 'dst 10\\.'"
+wait_for 60 "L2: host7 reaches host12" ip netns exec host7 ping -c 2 -W 2 10.150.0.12
+vx6() { echo "vxlan_tunnel$($V show vxlan tunnel | sed -n "s/^\[\([0-9]*\)\].*dst 2001:db8:91:9::10 .* vni $1 .*/\1/p" | head -1)"; }
+t=$(vx6 10100); before=$(txc "$t"); rbefore=$(rxc "$t")
+check "L2: 20 pings host7 -> host12" ip netns exec host7 ping -c 20 -i 0.05 -W 2 10.150.0.12
+check "VPP encapsulated them ($t tx +$(( $(txc "$t") - before )))" [ $(( $(txc "$t") - before )) -ge 20 ]
+check "VPP decapsulated the replies ($t rx +$(( $(rxc "$t") - rbefore )))" [ $(( $(rxc "$t") - rbefore )) -ge 20 ]
+check "IPv6 L2: host7 reaches host12" ip netns exec host7 ping -6 -c 3 -W 2 2001:db8:150::12
+wait_for 60 "type-5: IPv4 route via the IPv6 VTEP on the BVI" sh -c "$V show ip fib table 1001 10.97.9.1/32 | grep -q '2001:db8:91:9::10 bvi'"
+wait_for 30 "type-5: IPv6 route via the IPv6 VTEP on the BVI" sh -c "$V show ip6 fib table 1001 2001:db8:97:9::1/128 | grep -q '2001:db8:91:9::10 bvi'"
+wait_for 60 "type-5: host3 reaches the far site" ip netns exec host3 ping -c 3 -i 0.2 -W 2 10.97.9.1
+wait_for 30 "type-5: and over IPv6" ip netns exec host3 ping -6 -c 3 -i 0.2 -W 2 2001:db8:97:9::1
+check "show dataplane: both VNIs ready" sh -c 'o=$(bgprouter cli -c "show dataplane"); echo "$o" | grep -E "^5000 +L3 +1001" | grep -q ready && echo "$o" | grep -E "^10100 +L2" | grep -q ready'
+grep "routes of a vtep not used" /tmp/router.log | tail -1 | sed 's/^/    | /'
+check "the log names the VTEP with an IPv4 address" sh -c 'grep "routes of a vtep not used" /tmp/router.log | grep -q "vtep=10.91.6.10"'
+vtep_is 10.91.6.1 10.91.9.10
+wait_for 60 "IPv4 again: host7 reaches host8 and host12" sh -c 'ip netns exec host7 ping -c 2 -W 2 10.150.0.8 && ip netns exec host7 ping -c 2 -W 2 10.150.0.12'
+wait_for 90 "and the sham links are back" sh -c 'for f in ip ipv6; do bgprouter cli -c "show $f ospf vrf red sham-links" | grep -q FULL || exit 1; done'
+wait_for 60 "type-5: host3 reaches FRR's side" ip netns exec host3 ping -c 2 -W 2 10.98.0.10
 
 echo "== Route churn =="
 base=$(fib "Routes in VPP")

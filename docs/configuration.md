@@ -3106,7 +3106,7 @@ as `pim` of a VRF. A configured RP comes before a learned one, unlike on IOS. Th
 
 ```
 l2vpn evpn
- vtep source 10.91.4.2
+ vtep source 10.91.4.2               ! or an IPv6 address, for an IPv6 underlay
  vni 10100
   route-target both 65000:10100      ! default ASN:VNI
   route-target import|export ...
@@ -3154,13 +3154,17 @@ l2vpn evpn ethernet-segment 1
  identifier type 3 system-mac 4438.39ff.ff01      ! the same on every VTEP of the segment
  identifier type 0 00.11.22.33.44.55.66.77.88     ! or: nine octets of your choice
  lacp system-mac 4438.39ff.ff01      ! default: the type 3 system MAC
- df-election algorithm preference    ! or modulo; default preference
+ redundancy single-active            ! default all-active; one VTEP per VNI forwards
+ df-election algorithm preference    ! or lowest-preference, hrw, modulo; default preference
  df-election preference 200          ! default 32767, the highest wins
+ df-election non-revertive           ! default off: do not take the role back after a failure
+ df-election access-driven           ! default off: a candidate needs a port in the VNI
  df-election wait-time 3             ! default 3 s
 ```
 
 JSON: `evpn.ethernet_segments`, `evpn.es_delay_restore`, `evpn.es_mac_holdtime`, and
-`ethernet_segment` and `evpn_core_tracking` on the layer 2 port. See
+`ethernet_segment` and `evpn_core_tracking` on the layer 2 port; in a segment `redundancy`,
+`df_algorithm`, `df_preference`, `df_wait`, `df_non_revertive` and `df_access_driven`. See
 [evpn-multihoming.md](evpn-multihoming.md).
 
 ## EVPN over MPLS
@@ -3195,7 +3199,7 @@ l2vpn evpn instance 11 point-to-point   ! EVPN-VPWS: services between two interf
   shutdown                              ! withdraw it (default: no shutdown)
 !
 l2vpn evpn ethernet-segment 2
- redundancy single-active               ! or all-active, the default; for services only
+ redundancy single-active               ! or all-active, the default
 ```
 
 The BGP neighbors need `address-family l2vpn evpn` / `activate`, and the router a labelled path
