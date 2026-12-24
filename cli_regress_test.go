@@ -255,3 +255,17 @@ func TestCLINoOfAnotherSpelling(t *testing.T) {
 		}
 	}
 }
+
+// A multipoint tunnel has no destination: typed line by line it waits for its source,
+// NHRP and an address, not for a destination that never comes.
+func TestCLINewMultipointTunnel(t *testing.T) {
+	lines := []string{"tunnel mode gre multipoint", "tunnel source 192.0.2.2", "tunnel key 42", "ip nhrp network-id 1", "ip address 10.255.0.2 255.255.255.0"}
+	for i := range lines {
+		g := newModelRig(t, "router-id 1.1.1.1\n", "eth0")
+		order := append(append([]string{"interface Tunnel0"}, lines[i:]...), lines[:i]...)
+		g.mustApply(t, append(order, "end")...)
+		if s := runningText(g.r.config()); !strings.Contains(s, "tunnel mode gre multipoint") || !strings.Contains(s, "ip nhrp network-id 1") {
+			t.Errorf("order %q: %s", order, s)
+		}
+	}
+}
