@@ -53,7 +53,7 @@ func lispFuzz(b []byte) {
 }
 
 func lispCfg(text string) *LISPConfig {
-	c, err := parseIOS("router-id 10.255.0.1\n" + text)
+	c, err := parseIOS("router-id 10.255.0.1\nvrf definition red\nvrf definition under\n!\n" + text)
 	if err != nil {
 		panic(err)
 	}

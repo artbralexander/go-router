@@ -482,6 +482,9 @@ func (d *lispDP) sync(check bool) {
 			d.problem("unavailable", fmt.Errorf("eBPF programs: %w", err))
 			return
 		}
+		for i := range lispStatNames { // the programs only add to what is there
+			fail("counters", be.Put(lmStat, binary.NativeEndian.AppendUint32(nil, uint32(i)), make([]byte, 8)))
+		}
 		d.be, d.ports = be, nil
 		for i := range lispProgs {
 			d.ports = append(d.ports, tcPorts{prog: i})

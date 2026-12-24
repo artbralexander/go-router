@@ -5,6 +5,6 @@
 # HOLD=1 keeps the container running after the checks. See docs/operations.md.
 export MSYS_NO_PATHCONV=1
 dir=$(cd "$(dirname "$0")" && pwd)
-docker build -q -t bgplab-lisp "$dir" >/dev/null || { echo "cannot build bgplab-lisp (is bgplab-gorouter built?)"; exit 2; }
+out=$(docker build --progress plain -t bgplab-lisp "$dir" 2>&1) || { tail -n 60 <<<"$out"; echo "cannot build bgplab-lisp (is bgplab-gorouter built?)"; exit 2; }
 docker rm -f qa-lisp >/dev/null 2>&1
 exec docker run --rm --name qa-lisp -e HOLD --privileged --network none -v "$dir:/lab:ro" --entrypoint bash bgplab-lisp /lab/inside.sh "$@"
