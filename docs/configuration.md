@@ -547,7 +547,7 @@ interfaces on the router and those already in the configuration. `interface NAME
 | `LoopbackN`, `loN` | N is 0-9999999; see [loopback interfaces](#loopback-interfaces) |
 | `wgN` | New [WireGuard tunnel](wireguard.md); needs `wireguard private-key` |
 | `Virtual-TemplateN` | For [VPN clients](#vpn-clients); needs `tunnel source`, `tunnel mode ipsec` and `tunnel protection` |
-| `TunnelN`, `greN` | New GRE, IP or [IPsec](ipsec.md) tunnel; needs `tunnel source` and `tunnel destination`, or `tunnel mode nat64 clat` (`gre0` is reserved) |
+| `TunnelN`, `greN` | New GRE, IP or [IPsec](ipsec.md) tunnel; needs `tunnel source` and `tunnel destination`, or one of the modes that find the far end themselves (`nat64 clat`, `ds-lite`, `map-e`, `nat64 map-t`, `ipv6ip 6rd`; `gre0` is reserved) |
 | `dialN`, `dialerN`, `pppoeN`, `pppN` | New PPPoE client; needs `source interface` and `ppp chap hostname` |
 
 Anything else is refused with `% Invalid interface`, so a mistyped port name creates
@@ -673,6 +673,9 @@ tunnel device of the interface's name; the full guide is [tunnels.md](tunnels.md
 | `tunnel mode ipv6` | IPv4 and IPv6 | IPv6, next header 4 or 41 | `ip6tnl` (mode any) |
 | `tunnel mode nat64 clat` | IPv4, translated by the provider's NAT64 ([464XLAT](ipv4-over-ipv6.md)) | IPv6 | `tun` |
 | `tunnel mode ds-lite` | IPv4 to the provider's AFTR ([DS-Lite](ipv4-over-ipv6.md#ds-lite-b4)) | IPv6, next header 4 | `ip6tnl` (mode ipip6) |
+| `tunnel mode map-e` | IPv4 to the provider's border relay, with a shared address and a port set ([MAP](ipv4-over-ipv6.md#map-e-and-map-t)) | IPv6, next header 4 | `ip6tnl` or `tun` |
+| `tunnel mode nat64 map-t` | The same, translated instead of encapsulated | IPv6 | `tun` |
+| `tunnel mode ipv6ip 6rd` | IPv6, through an IPv4-only provider ([6rd](tunnels.md#6rd)) | IPv4, protocol 41 | `sit` |
 | `tunnel mode ipsec ipv4` | IPv4 and IPv6, encrypted ([below](#ipsec-tunnels)) | IPv4, ESP | `xfrm` |
 | `tunnel mode ipsec ipv6` | IPv4 and IPv6, encrypted | IPv6, ESP | `xfrm` |
 
@@ -709,6 +712,8 @@ ipv6 route ::/0 Tunnel4
 | `tunnel destination dhcp` | - | `ds-lite` only: the AFTR that DHCPv6 option 64 names |
 | `tunnel nat64 prefix X:X::X/M` | discovered | `nat64 clat` only: the provider's NAT64 prefix |
 | `tunnel clat source dhcp-pd [subnet-id N] \| autoconfig \| X:X::X/M` | none | `nat64 clat` only: the IPv6 addresses IPv4 hosts appear under ([ipv4-over-ipv6.md](ipv4-over-ipv6.md#464xlat-customer-side-clat)) |
+| `tunnel map domain N \| dhcp`, `border-relay`, `hub-and-spoke`, `end-user-prefix X:X::X/M` | none | `map-e` and `nat64 map-t` only: the mapping rules and this router's part in them ([below](#map-domains)) |
+| `tunnel 6rd dhcp`, or `prefix X:X::X/M`, `ipv4 prefix-len N`, `br A.B.C.D` | none | `ipv6ip 6rd` only: the provider's 6rd domain, from DHCP option 212 or typed ([tunnels.md](tunnels.md#6rd)) |
 | `tunnel vrf NAME` | global table | Outer lookup in VRF NAME, for every mode |
 | `tunnel key N` | none | GRE modes only |
 | `tunnel ttl <1-255>` | inherit the inner TTL (IPv4 transport); hop limit 64 (IPv6 transport) | |
@@ -721,8 +726,50 @@ ipv6 route ::/0 Tunnel4
 A mode that carries one family refuses the other's addresses (`ipip` has no `ipv6
 address`, `ipv6ip` no `ip address`). Two tunnels of the same mode may not share both
 endpoints (and key). In JSON the mode, TOS and path MTU discovery are `gre.mode`
-(`""`, `gre-ipv6`, `ipip`, `ipv6ip`, `ipv6`), `gre.tos` and `gre.no_path_mtu_discovery`;
+(`""`, `gre-ipv6`, `ipip`, `ipv6ip`, `ipv6`, ...), `gre.tos` and `gre.no_path_mtu_discovery`;
 MSS clamping is the interface's `tcp_adjust_mss` and `tcp_adjust_mss6`.
+
+#### MAP domains
+
+The mapping rules of a provider that does not send them by DHCPv6
+([MAP-E and MAP-T](ipv4-over-ipv6.md#map-e-and-map-t)). A domain does nothing until a tunnel
+interface names it.
+
+```
+nat64 map-t domain 1
+ default-mapping-rule 2001:db8:cc:1::/64       ! MAP-T
+ basic-mapping-rule
+  ipv6-prefix 2001:db8:100::/48
+  ipv4-prefix 192.0.2.0/28
+  port-parameters share-ratio 16 start-port 1024
+ forwarding-mapping-rule 1                     ! customers to reach directly
+  ipv6-prefix 2001:db8:200::/48
+  ipv4-prefix 198.51.100.7/32
+  port-parameters share-ratio 16 start-port 1024
+  ea-bits 0                                    ! with a psid: one customer per rule
+  psid 5
+!
+nat64 map-e domain 1
+ border-relay 2001:db8:cc::1                   ! MAP-E
+ basic-mapping-rule
+  ipv6-prefix 2001:db8:100::/48
+  ipv4-prefix 192.0.2.16/28
+  port-parameters share-ratio 16 start-port 1024
+```
+
+#### General prefixes
+
+`ipv6 general-prefix NAME 6rd TunnelN` names the prefix a [6rd](tunnels.md#6rd) tunnel gives, and
+`ipv6 address NAME X:X::X/M` numbers an interface from it. The address given is the part after
+the prefix. Interfaces are renumbered when the prefix changes.
+
+```
+ipv6 general-prefix ISP 6rd Tunnel1
+!
+interface eth1
+ ipv6 address ISP ::1:0:0:0:1/64
+ ipv6 nd ra
+```
 
 #### Layer 2 tunnels, VXLAN, GENEVE, keepalives and DMVPN
 

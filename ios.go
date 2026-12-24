@@ -71,6 +71,7 @@ type iosB struct {
 	listenLim int                        // bgp listen limit
 	bgpAF     string                     // current address family (ipv4, ipv6, evpn)
 	pool      int                        // current "ip dhcp pool" index
+	mapst     iosMAP                     // current MAP domain (map_config.go)
 	vni       int                        // current "vni" index
 	dialers   map[string]int
 	pdHint    int
@@ -462,6 +463,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	ipv6ACL, ipv6ACLSub := ipv6ACLGrammar()
 	ipv6ACL.children = append(ipv6ACL.children, aclResequenceGrammar(true)) // acl_reseq.go
 	g[modeIPv6ACL] = ipv6ACLSub
+	addMAPGrammar(g) // map_config.go
 	matchWords := []*cliNode{param("_SERVICE._tcp", "Service type, for example _http._tcp").set(mdnsMatch).many()}
 	for _, a := range mdnsAliases {
 		matchWords = append(matchWords, kw(a.name, a.help).set(mdnsMatch).many())
@@ -569,7 +571,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					}))),
 		),
-		kw("ipv6", "Global IPv6 configuration commands", dhcp6Global(), ipv6ACL, ctExcludeGrammar(true),
+		kw("ipv6", "Global IPv6 configuration commands", dhcp6Global(), ipv6ACL, generalPrefixNode(), ctExcludeGrammar(true),
 			kw("unicast-routing", "Enable unicast routing").negatable().set(func(b *iosB, t []string) error {
 				v := t[0] != "no"
 				b.c.IPForwarding = &v
@@ -849,6 +851,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					ic.Addresses = appendUnique(ic.Addresses, netip.MustParsePrefix(t[2]).String())
 					return nil
 				}).many(),
+				generalAddrNode(), // sixrd.go
 				kw("autoconfig", "Learn the IPv6 default route from router advertisements (WAN)").set(func(b *iosB, _ []string) error {
 					b.autocfg[b.iface] = true
 					return nil
@@ -1652,9 +1655,13 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("stub", "Configure OSPF area as stub",
 				kw("no-summary", "Do not send summary LSA into stub area").set(func(b *iosB, t []string) error {
 					a := area6(b, t[1])
-					a.Type, a.NoSummary = "stub", true
+					a.Type, a.NoSummary, a.DefaultOriginate = "stub", true, false // an NSSA's option
 					return nil
-				})).set(func(b *iosB, t []string) error { area6(b, t[1]).Type = "stub"; return nil }),
+				})).set(func(b *iosB, t []string) error {
+				a := area6(b, t[1])
+				a.Type, a.DefaultOriginate = "stub", false
+				return nil
+			}),
 			kw("nssa", "Specify a NSSA area",
 				kw("no-summary", "Do not send summary LSA into NSSA",
 					kw("default-information-originate", "Originate Type 7 default into NSSA area").set(func(b *iosB, t []string) error {
@@ -2478,6 +2485,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				add(ic.Name, "ipv6 address "+p.String())
 			}
 		}
+		for _, a := range ic.GeneralAddrs { // sixrd.go
+			add(ic.Name, "ipv6 address "+a.String())
+		}
 		for _, l := range ifaceSettingLines(ic) { // interfaces area (ios_iface.go)
 			add(ic.Name, l)
 		}
@@ -3254,6 +3264,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderObjectGroups(c, w, sep) // firewall: object groups
 	// NAT and firewall
 	renderConntrack(c.Conntrack, w, sep)
+	renderMAPDomains(c, w, sep) // map_config.go
 	if f := c.Firewall; f != nil {
 		renderTimeRanges(f, w, sep)
 		renderExtACLs(f, w, sep)

@@ -11,6 +11,8 @@ package main
 //
 //   tunnel mode nat64 clat   464XLAT customer side (clat.go)
 //   tunnel mode ds-lite      DS-Lite B4 (dslite.go)
+//   tunnel mode nat64 map-t  MAP-T, tunnel mode map-e  MAP-E (map_run.go)
+//   tunnel mode ipv6ip 6rd   the other way round, IPv6 through an IPv4 network (sixrd.go)
 // ============================================================================
 
 import (
@@ -44,11 +46,19 @@ const (
 
 const accessLookupMax = 5 * time.Minute
 
-// protoAccess is the RIB protocol of the routes that bring translated packets back.
+// protoAccess is the RIB protocol of the routes that bring translated packets back, and of
+// the 6rd prefixes.
 const protoAccess = "nat64"
 
 // access reports a mode whose ends follow the uplink.
-func (g *GREConfig) access() bool { return g != nil && (g.Mode == modeCLAT || g.Mode == modeDSLite) }
+func (g *GREConfig) access() bool {
+	return g != nil && (g.Mode == modeCLAT || g.Mode == modeDSLite || g.Mode == mode6RD || g.isMAP())
+}
+
+// accessTUN reports whether the router itself moves the packets, over a TUN device.
+func (g *GREConfig) accessTUN(c *Config) bool {
+	return g.Mode == modeCLAT || g.isMAP() && !g.mapKernelDevice(c)
+}
 
 // accessUplink is the state of the interface a tunnel stands on.
 type accessUplink struct {
@@ -58,6 +68,7 @@ type accessUplink struct {
 	MTU       int
 	MAC       net.HardwareAddr
 	Addrs     []netip.Prefix // global IPv6 addresses of the tunnel source, the configured first
+	Addrs4    []netip.Addr   // its IPv4 addresses
 	Delegated netip.Prefix
 }
 
@@ -78,7 +89,7 @@ func accessUplinkName(c *Config, source string) string {
 // before these tunnels existed: the line does nothing without a DHCP client.
 func accessRAClient(c *Config, autocfg map[string]bool) *WANConfig {
 	for _, ic := range c.Interfaces {
-		if g := ic.GRE; g != nil && (g.Mode == modeCLAT || g.Mode == modeDSLite) && autocfg[g.Source] {
+		if g := ic.GRE; g.access() && g.Mode != mode6RD && autocfg[g.Source] {
 			return &WANConfig{Interface: g.Source, Mode: "none"}
 		}
 	}
@@ -88,6 +99,9 @@ func accessRAClient(c *Config, autocfg map[string]bool) *WANConfig {
 // validateAccess checks a tunnel of these modes; validateGRE has checked the name.
 func (g *GREConfig) validateAccess(c *Config, ic InterfaceConf) error {
 	words := g.mode().words
+	if g.Mode == mode6RD {
+		return g.validate6RD(ic)
+	}
 	isAddr := false
 	if a, err := netip.ParseAddr(g.Source); err == nil {
 		isAddr = true
@@ -106,7 +120,7 @@ func (g *GREConfig) validateAccess(c *Config, ic InterfaceConf) error {
 		return fmt.Errorf("tunnel mode %s always does path MTU discovery", words)
 	case g.Keepalive != nil || g.NHRP != nil || g.VNI != 0 || len(g.Peers) > 0 || g.Group != "" || g.Port != 0:
 		return fmt.Errorf("tunnel mode %s has no keepalive, NHRP or VNI", words)
-	case g.Mode == modeCLAT && ic.MTU != 0:
+	case g.Mode != modeDSLite && ic.MTU != 0:
 		return fmt.Errorf("tunnel mode %s: use \"tunnel mtu\" instead of \"mtu\"", words)
 	case g.Protection != "":
 		return fmt.Errorf("tunnel mode %s has no tunnel protection", words)
@@ -134,6 +148,21 @@ func (g *GREConfig) validateAccess(c *Config, ic InterfaceConf) error {
 			return fmt.Errorf("tunnel mode %s translates the headers: tunnel ttl and tunnel tos do not apply", words)
 		}
 		return g.validateCLAT()
+	}
+	if g.isMAP() {
+		switch {
+		case isAddr:
+			return fmt.Errorf("tunnel mode %s: the source is the uplink interface; the address follows from the mapping rule", words)
+		case g.Destination != "":
+			return fmt.Errorf("tunnel mode %s has no tunnel destination: the mapping domain names the far end", words)
+		case g.VRF != "" && g.VRF != ic.VRF || c.interfaceVRF(g.Source) != ic.VRF:
+			return fmt.Errorf("tunnel mode %s: the interface and its source must be in the same VRF", words)
+		case g.TTL != 0 || g.TOS != 0:
+			return fmt.Errorf("tunnel mode %s copies TTL and TOS: tunnel ttl and tunnel tos do not apply", words)
+		case len(ic.Addresses) > 0:
+			return fmt.Errorf("tunnel mode %s: the mapping rule gives the IPv4 address: remove \"ip address\"", words)
+		}
+		return g.validateMAP()
 	}
 	return g.validateDSLite(isAddr)
 }
@@ -199,7 +228,13 @@ func (a *accessDHCP) learned(iface string, m *dh6Msg) {
 		for _, c := range append(codes, o6DNS) {
 			n := 0
 			for _, o := range m.Opts {
-				if o.Code == c {
+				if o.Code == c && (c == o6S46ContMAPE || c == o6S46ContMAPT) {
+					// one per domain (RFC 7598 section 4): kept as options
+					if got[c] = appendDH6Opts(got[c], []dh6Opt{o}); len(got[c]) > 1<<14 {
+						delete(got, c)
+						break
+					}
+				} else if o.Code == c {
 					got[c] = slices.Clone(o.Data)
 					n++
 				}
@@ -209,8 +244,34 @@ func (a *accessDHCP) learned(iface string, m *dh6Msg) {
 			}
 		}
 	}
+	a.store(iface, got)
+}
+
+// dhcp4Key is an interface's place in accessDHCP for the options of DHCPv4.
+func dhcp4Key(iface string) string { return "4:" + iface }
+
+// learned4 is learned for a DHCPv4 lease; nil when it is gone.
+func (a *accessDHCP) learned4(iface string, opts map[byte][]byte) {
+	key := dhcp4Key(iface)
+	codes := a.codes(key)
+	if len(codes) == 0 {
+		return
+	}
+	got := map[uint16][]byte{}
+	for _, c := range codes {
+		if v := opts[byte(c)]; v != nil {
+			got[c] = slices.Clone(v)
+		}
+	}
+	a.store(key, got)
+}
+
+func (a *accessDHCP) store(iface string, got map[uint16][]byte) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.want[iface] == nil {
+		return // released meanwhile
+	}
 	a.opts[iface] = got
 	for _, ch := range a.subs {
 		select {
@@ -324,6 +385,8 @@ type accessOps interface {
 	ip(args ...string) error
 	sysctl(key, val string) (old string, err error)
 	newCLATFast(index int, s clatSnap) (clatFast, error)
+	nft(script string) error
+	flushNAT(a netip.Addr) // connections translated to an address
 }
 
 // clatFast is the eBPF program of a CLAT device.
@@ -341,6 +404,9 @@ type accessEnv struct {
 	option    func(iface string, code uint16) []byte                       // DHCPv6
 	lookup    func(ctx context.Context, host string) ([]netip.Addr, error) // AAAA records
 	rib       func(vrf string) *MainRIB
+	config    func() *Config
+	general   func(tunnel string, p netip.Prefix) map[sixrdLAN]bool // sixrd.go
+	number    func(iface string, a netip.Prefix, valid, pref time.Duration) error
 }
 
 // accessTunnel runs one interface.
@@ -362,9 +428,13 @@ type accessTunnel struct {
 
 	cur     clatPlan // applied
 	curDS   dsPlan
+	curMAP  *mapPlan
+	cur6    *sixrdPlan
+	lans    map[sixrdLAN]time.Time // 6rd: when numbered
+	bounce  bool                   // set the device down and up: its routes have changed
 	index   int
-	route   accessBack // in the RIB
-	want    accessBack
+	routes  []accessBack // in the RIB
+	want    []accessBack
 	proxied accessProxy
 	noFast  string
 }
@@ -373,6 +443,7 @@ type accessBack struct {
 	VRF    string
 	Prefix netip.Prefix
 	Index  int
+	Type   string // as Route.Type
 }
 
 type accessProxy struct {
@@ -392,6 +463,10 @@ type accessStatus struct {
 	MTU         int               `json:"ipv4_mtu,omitempty"`
 	FastPath    string            `json:"fast_path,omitempty"`
 	LookupError string            `json:"lookup_error,omitempty"`
+	IPv4        string            `json:"ipv4,omitempty"`      // MAP: the address, shared or not, or prefix
+	Ports       string            `json:"ports,omitempty"`     // MAP: the port set
+	Delegated   string            `json:"delegated,omitempty"` // MAP: the prefix the rule was read with; 6rd: the customer's prefix
+	SixRD       *sixrdStatus      `json:"six_rd,omitempty"`
 	Counters    map[string]uint64 `json:"counters,omitempty"`
 }
 
@@ -439,9 +514,14 @@ func (t *accessTunnel) step(now time.Time) {
 		return
 	}
 	g := ic.GRE
-	name := t.env.uplink(g.Source)
+	name := g.Source
+	if g.Mode != mode6RD { // which stands on the IPv4 side
+		name = t.env.uplink(g.Source)
+	}
 	up, ok := t.ops.uplink(name)
-	up.Name = name
+	if !ok {
+		up.Name = name
+	}
 	if src := g.Source; ok && src != name { // numbered from the delegated prefix
 		s, sok := t.ops.uplink(src)
 		if up.Addrs = s.Addrs; !sok {
@@ -452,16 +532,21 @@ func (t *accessTunnel) step(now time.Time) {
 	up.Delegated = t.env.delegated(name)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.st.Uplink = name
+	t.st.Uplink = up.Name
 	problem := ""
 	isUp, index := t.ops.isUp(t.name)
 	if index == 0 {
 		t.st.Problem = "the device is missing"
 		return
 	}
-	if g.Mode == modeCLAT {
+	switch {
+	case g.Mode == modeCLAT:
 		problem = t.stepCLAT(ic, up, index, now)
-	} else {
+	case g.isMAP():
+		problem = t.stepMAP(ic, up, index)
+	case g.Mode == mode6RD:
+		problem = t.step6RD(ic, up, index, now)
+	default:
 		problem = t.stepDSLite(ic, up)
 	}
 	if problem != t.st.Problem {
@@ -474,15 +559,21 @@ func (t *accessTunnel) step(now time.Time) {
 	t.st.Problem = problem
 	want := problem == "" && !ic.Shutdown
 	if !want {
-		t.syncRoute(accessBack{})
+		t.syncRoutes(nil)
 	}
+	if want && isUp && t.bounce {
+		if err := t.ops.setUp(t.name, false); err == nil {
+			isUp = false
+		}
+	}
+	t.bounce = false
 	if want != isUp {
 		if err := t.ops.setUp(t.name, want); err != nil {
 			t.log.Warn("tunnel line protocol", "err", err)
 		}
 	}
 	if want { // the kernel takes the route only when the device is up
-		t.syncRoute(t.want)
+		t.syncRoutes(t.want)
 	}
 }
 
@@ -509,7 +600,7 @@ func (t *accessTunnel) stepCLAT(ic InterfaceConf, up accessUplink, index int, no
 		}
 	}
 	p := planCLAT(t.name, ic.GRE, firstIPv4(ic), up, plat)
-	t.want = accessBack{ic.VRF, p.Snap.own, index}
+	t.want = []accessBack{{VRF: ic.VRF, Prefix: p.Snap.own, Index: index}}
 	t.syncProxy(p.ProxyND, up.Name)
 	if p.Problem != "" {
 		t.x.snap.Store(nil)
@@ -547,7 +638,7 @@ func (t *accessTunnel) loadFast(index int, s clatSnap) {
 		if err := t.fast.load(s); err == nil {
 			return
 		} else {
-			t.log.Warn("464XLAT: cannot reload the eBPF fast path", "err", err)
+			t.log.Warn("cannot reload the eBPF fast path", "err", err)
 		}
 	}
 	if t.fast != nil {
@@ -557,7 +648,7 @@ func (t *accessTunnel) loadFast(index int, s clatSnap) {
 	f, err := t.ops.newCLATFast(index, s)
 	if err != nil {
 		if t.noFast != err.Error() {
-			t.log.Warn("464XLAT: no eBPF fast path, translating every packet in user space", "err", err)
+			t.log.Warn("no eBPF fast path, translating every packet in user space", "err", err)
 		}
 		t.noFast = err.Error()
 		return
@@ -565,23 +656,26 @@ func (t *accessTunnel) loadFast(index int, s clatSnap) {
 	t.fast, t.noFast = f, ""
 }
 
-// syncRoute keeps the route that brings the translated packets back.
-func (t *accessTunnel) syncRoute(w accessBack) {
-	if w == t.route {
-		return
-	}
-	if t.route.Prefix.IsValid() {
-		if m := t.env.rib(t.route.VRF); m != nil {
-			m.Delete(protoAccess, t.route.Prefix)
+// syncRoutes keeps the routes into the interface, and those it needs otherwise.
+func (t *accessTunnel) syncRoutes(want []accessBack) {
+	keep := t.routes[:0:0]
+	for _, o := range t.routes {
+		if slices.Contains(want, o) {
+			keep = append(keep, o)
+		} else if m := t.env.rib(o.VRF); m != nil {
+			m.Delete(protoAccess, o.Prefix)
 		}
-		t.route = accessBack{}
 	}
-	if w.Prefix.IsValid() {
+	for _, w := range want {
+		if slices.Contains(keep, w) || slices.ContainsFunc(keep, func(o accessBack) bool { return o.VRF == w.VRF && o.Prefix == w.Prefix }) {
+			continue
+		}
 		if m := t.env.rib(w.VRF); m != nil {
-			m.Set(&Route{Prefix: w.Prefix, Ifindex: w.Index, Proto: protoAccess, Distance: 1})
-			t.route = w
+			m.Set(&Route{Prefix: w.Prefix, Ifindex: w.Index, Proto: protoAccess, Distance: 1, Type: w.Type})
+			keep = append(keep, w)
 		}
 	}
+	t.routes = keep
 }
 
 // syncProxy answers neighbor discovery for an address in the uplink's own /64.
@@ -604,7 +698,7 @@ func (t *accessTunnel) syncProxy(a netip.Addr, iface string) {
 		err = t.ops.ip("-6", "neigh", "replace", "proxy", a.String(), "dev", iface)
 	}
 	if err != nil {
-		t.log.Warn("464XLAT: the uplink does not answer for the translated address", "address", a, "err", err)
+		t.log.Warn("the uplink does not answer for the tunnel's address", "address", a, "err", err)
 		return
 	}
 	t.proxied = accessProxy{a, iface, old}
@@ -614,6 +708,9 @@ func (t *accessTunnel) syncProxy(a netip.Addr, iface string) {
 func (t *accessTunnel) wantsLookup() (host string, every time.Duration) {
 	ic, ok := t.env.conf()
 	if !ok || !ic.GRE.access() {
+		return "", 0
+	}
+	if ic.GRE.isMAP() || ic.GRE.Mode == mode6RD {
 		return "", 0
 	}
 	if ic.GRE.Mode == modeCLAT {
@@ -664,8 +761,10 @@ func (t *accessTunnel) run(ctx context.Context) error {
 		accessTunnels.Unlock()
 		t.mu.Lock()
 		defer t.mu.Unlock()
-		t.syncRoute(accessBack{})
+		t.syncRoutes(nil)
 		t.syncProxy(netip.Addr{}, "")
+		t.undoMAP()
+		t.undo6RD()
 	}()
 	var done sync.WaitGroup
 	defer done.Wait()
@@ -795,14 +894,23 @@ func (s *accessStatus) lines() []string {
 	if s.Problem != "" {
 		out = append(out, "line protocol down: "+s.Problem)
 	} else {
-		l := fmt.Sprintf("uplink %s, IPv6 source %s, far end %s", s.Uplink, s.Local, s.Remote)
+		what, mtu := "IPv6 source", "IPv4 MTU"
+		if s.SixRD != nil {
+			what, mtu = "IPv4 source", "IPv6 MTU"
+		}
+		l := fmt.Sprintf("uplink %s, %s %s, far end %s", s.Uplink, what, s.Local, orStr(s.Remote, "none"))
 		if s.RemoteName != "" {
 			l += " (" + s.RemoteName + ")"
 		}
 		if s.LearnedFrom != "" {
 			l += " from " + s.LearnedFrom
 		}
-		out = append(out, l+fmt.Sprintf(", IPv4 MTU %d", s.MTU))
+		out = append(out, l+fmt.Sprintf(", %s %d", mtu, s.MTU))
+	}
+	if s.IPv4 != "" {
+		out = append(out, strings.TrimSuffix(fmt.Sprintf("IPv4 %s from the prefix %s, %s", s.IPv4, s.Delegated, s.Ports), ", "))
+	} else if s.Delegated != "" {
+		out = append(out, "delegated prefix "+s.Delegated)
 	}
 	if s.LookupError != "" {
 		out = append(out, "last lookup: "+s.LookupError)
@@ -827,10 +935,20 @@ func (g *GREConfig) accessSpec(c *Config) any {
 	type spec struct {
 		Mode, VRF, DHCP string
 		TTL, TOS        int
+		Kernel, Relay   bool // MAP
 	}
 	s := spec{Mode: g.Mode, VRF: g.VRF, TTL: g.TTL, TOS: g.TOS}
 	if g.Mode == modeDSLite && g.Destination == aftrFromDHCP {
 		s.DHCP = accessUplinkName(c, g.Source)
+	}
+	if g.isMAP() {
+		m := g.mapTunnel()
+		if s.Kernel, s.Relay = g.mapKernelDevice(c), m.Relay; m.DHCP {
+			s.DHCP = accessUplinkName(c, g.Source)
+		}
+	}
+	if g.Mode == mode6RD && g.sixRD().FromLease {
+		s.DHCP = g.Source
 	}
 	return s
 }
@@ -841,6 +959,9 @@ func (w *WAN) follow(a *accessDHCP) {
 	w.codes6 = func() []uint16 { return a.codes(iface) }
 	w.onReply6 = func(m *dh6Msg) { a.learned(iface, m) }
 	w.renewNow = make(chan struct{}, 1)
+	w.codes4 = func() []uint16 { return a.codes(dhcp4Key(iface)) }
+	w.onLease4 = func(opts map[byte][]byte) { a.learned4(iface, opts) }
+	w.renewNow4 = make(chan struct{}, 1)
 }
 
 // askAgain renews a running delegation now.
@@ -851,11 +972,43 @@ func (w *WAN) askAgain() {
 	}
 }
 
+// askAgain4 renews a running DHCPv4 lease now.
+func (w *WAN) askAgain4() {
+	select {
+	case w.renewNow4 <- struct{}{}:
+	default:
+	}
+}
+
 // accessTunnel opens the input policy for a tunnel: IPv4 in IPv6 from the AFTR (its
 // address is in the "gre tunnel" rule when it is configured as one), and the answers to
 // the DHCPv6 client that asks for its name.
 func (a *allowList) accessTunnel(ic InterfaceConf) {
 	g := ic.GRE
+	if g.Mode == mode6RD { // from other customers and the relay, whom the kernel and guard6RD check
+		in := ""
+		if src, err := netip.ParseAddr(g.Source); err == nil {
+			if in, err = nftPrefixMatch("daddr", src.String()); err != nil {
+				return
+			}
+			in += " "
+		} else {
+			in = a.ifaces([]string{g.Source})
+		}
+		a.add("6rd", "%smeta nfproto ipv4 meta l4proto 41", in)
+		return
+	}
+	learned := g.Destination == aftrFromDHCP || g.isMAP() && g.mapTunnel().DHCP
+	if g.isMAP() {
+		up := a.ifaces([]string{accessUplinkName(a.c, g.Source)})
+		if g.mapKernelDevice(a.c) {
+			a.add("map-e, the border relay", "%smeta nfproto ipv6 meta l4proto 4", up)
+		}
+		if learned {
+			a.add("dhcpv6 client", "%sudp dport 546", up)
+		}
+		return
+	}
 	if g.Mode != modeDSLite || !g.hostDestination() {
 		return
 	}
@@ -870,7 +1023,7 @@ func (a *allowList) accessTunnel(ic InterfaceConf) {
 		in = a.ifaces([]string{up})
 	}
 	a.add("ds-lite, the AFTR given by name", "%smeta nfproto ipv6 meta l4proto 4", in)
-	if g.Destination == aftrFromDHCP {
+	if learned {
 		a.add("dhcpv6 client", "%sudp dport 546", in)
 	}
 }
@@ -895,6 +1048,11 @@ func (r *Router) startAccess(uname, name string, g GREConfig) error {
 		delegated: r.pdPrefixOf,
 		option:    r.access.option,
 		rib:       r.ribOf,
+		config:    r.config,
+		general:   func(tunnel string, p netip.Prefix) map[sixrdLAN]bool { return r.config().generalAddrs(tunnel, p) },
+		number: func(iface string, a netip.Prefix, valid, pref time.Duration) error {
+			return r.numberLAN(name, iface, a, valid, pref)
+		},
 	}
 	env.lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
 		c := r.config()
@@ -910,7 +1068,7 @@ func (r *Router) startAccess(uname, name string, g GREConfig) error {
 	}
 	t := newAccessTunnel(name, env, kernelAccess{})
 	var dev io.ReadWriteCloser
-	if g.Mode == modeCLAT {
+	if g.accessTUN(r.target) {
 		var err error
 		if dev, err = accessTUN(name); err != nil {
 			return err
@@ -920,6 +1078,12 @@ func (r *Router) startAccess(uname, name string, g GREConfig) error {
 			dev.Close()
 			return err
 		}
+	} else if g.Mode == mode6RD {
+		if err := g.create6RD(name, execRunner); err != nil {
+			return err
+		}
+		// LAN prefixes hang on the device: its addresses stay when the uplink goes
+		_ = writeSysctl("net/ipv6/conf/"+name+"/keep_addr_on_down", "1")
 	} else if err := g.createDSLite(name, execRunner); err != nil {
 		return err
 	}
@@ -940,13 +1104,26 @@ func (r *Router) startAccess(uname, name string, g GREConfig) error {
 	})
 	if dev != nil {
 		go pumpCLAT(t.x, dev, t.log)
+	}
+	if g.Mode == modeCLAT {
 		r.launch(uname, "464xlat discovery "+name, func(ctx context.Context) error {
 			t.listenRAs(ctx, realND)
 			return nil
 		})
-	} else if g.Destination == aftrFromDHCP {
-		iface := accessUplinkName(r.target, g.Source)
-		r.access.require(name, iface, []uint16{o6AFTR}, t.wake)
+	}
+	if g.Mode == mode6RD && g.sixRD().FromLease {
+		r.access.require(name, dhcp4Key(g.Source), []uint16{opt6RD}, t.wake)
+		r.onStop(uname, func() { r.access.release(name) })
+		if w := r.wanOf(g.Source); w != nil {
+			w.askAgain4()
+		}
+	}
+	if m := g.isMAP() && g.mapTunnel().DHCP; m || g.Mode == modeDSLite && g.Destination == aftrFromDHCP {
+		iface, code := accessUplinkName(r.target, g.Source), uint16(o6AFTR)
+		if m {
+			code = mapContainer(g.Mode)
+		}
+		r.access.require(name, iface, []uint16{code}, t.wake)
 		r.onStop(uname, func() { r.access.release(name) })
 		if w := r.wanOf(iface); w != nil {
 			w.askAgain() // the client runs already and did not ask for the option
@@ -970,7 +1147,7 @@ func pumpCLAT(x *clatXlat, dev io.ReadWriter, log *slog.Logger) {
 		}
 		x.handle(buf[:n], out, func(p []byte) {
 			if _, err := dev.Write(p); err != nil {
-				log.Debug("464XLAT: write", "err", err)
+				log.Debug("tunnel: write", "err", err)
 			}
 		})
 	}
@@ -1033,21 +1210,25 @@ func (d *DNSServer) lookupAAAA(ctx context.Context, vrf, host string) ([]netip.A
 	return out, nil
 }
 
-// accessForwardRules let the IPv6 side of a CLAT through the forward chain: the policy
-// sees the IPv4 side, as traffic of the tunnel interface. The translator refuses what is
+// accessForwardRules let the IPv6 side of a CLAT or MAP interface, which the router
+// translates or encapsulates itself, through the forward chain: the policy sees the IPv4 side, as traffic of the tunnel interface. The translator refuses what is
 // not between the router's own and the NAT64 prefix.
 func accessForwardRules(c *Config) []string {
 	var out []string
 	for _, ic := range c.Interfaces {
-		if ic.GRE == nil || ic.GRE.Mode != modeCLAT {
+		if ic.GRE == nil || !ic.GRE.accessTUN(c) {
 			continue
+		}
+		what := "464xlat"
+		if ic.GRE.isMAP() {
+			what = ic.GRE.Mode
 		}
 		in, dev := "iifname", nftQuote(ic.Name)
 		if ic.VRF != "" {
 			in = "meta sdifname" // past routing, iifname is the VRF device
 		}
-		out = append(out, fmt.Sprintf("oifname %s meta nfproto ipv6 counter accept comment \"464xlat\"", dev),
-			fmt.Sprintf("%s %s meta nfproto ipv6 counter accept comment \"464xlat\"", in, dev))
+		out = append(out, fmt.Sprintf("oifname %s meta nfproto ipv6 counter accept comment %q", dev, what),
+			fmt.Sprintf("%s %s meta nfproto ipv6 counter accept comment %q", in, dev, what))
 	}
 	return out
 }

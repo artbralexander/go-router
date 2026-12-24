@@ -111,6 +111,9 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"port mapping ssdp":    {[]byte("M-SEARCH * HTTP/1.1\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ssdp:all\r\n\r\n")},
 		"port mapping gena":    {[]byte("<http://10.0.0.5:1234/ev?x=1>")},
 		"radius mppe key":      {append([]byte{0x80, 1}, make([]byte, 48)...)},
+		"map-e rules":          {appendDH6Opts(nil, []dh6Opt{{o6S46ContMAPE, s46MAPE("2001:db8:ffff::1", s46Rule(mapRule{V6: netip.MustParsePrefix("2001:db8::/40"), V4: netip.MustParsePrefix("192.0.2.0/24"), EA: 16, Offset: 6}, true))}})},
+		"map-t rules":          {appendDH6Opts(nil, []dh6Opt{{o6S46ContMAPT, s46MAPT("2001:db8:ff::/64", s46Rule(mapRule{V6: netip.MustParsePrefix("2001:db8::/40"), V4: netip.MustParsePrefix("192.0.2.0/24"), EA: 16, Offset: 6}, true))}})},
+		"6rd option":           {opt212(8, 32, "2001:db8::", "10.0.0.1")},
 		"eap mschapv2":         {append(append([]byte{mschapResponse, 1, 0, 58, 49}, make([]byte, 49)...), "user"...)},
 	}
 }

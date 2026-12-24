@@ -104,6 +104,7 @@ ip netns exec host6 ethtool -K eth0 tx off >/dev/null; ethtool -K veth5 tx off >
 # host8 on its VNI 10100 and host9 in its VRF red (L3VNI 5000); host7 behind
 # access port vpp7 on the router's side of VNI 10100
 mk vtep 6 10.91.6.10/24 "" 2001:db8:91:6::10/64
+mk prov 12 10.91.12.10/24 10.91.12.1 2001:db8:91:12::10/64 2001:db8:91:12::1
 mk pe2 11 10.91.9.10/24 10.91.9.1 2001:db8:91:9::10/64
 mk host7 7 10.150.0.7/24 "" 2001:db8:150::7/64
 ip netns exec host7 ip link set eth0 address 02:aa:00:00:00:07
@@ -271,6 +272,7 @@ dataplane vpp
  port vpp9 af-packet veth9
  port vpp10 af-packet veth10
  port vpp11 af-packet veth11
+ port vpp12 af-packet veth12
 !
 vlan 30
 ip dhcp pool LAN30
@@ -291,6 +293,10 @@ interface vlan30
 !
 interface vpp11
  ip address 10.91.9.1/24
+!
+interface vpp12
+ ip address 10.91.12.1/24
+ ipv6 address 2001:db8:91:12::1/64
 !
 interface vpp6
  ip address 10.91.6.1/24
@@ -906,6 +912,103 @@ wait_for 30 "host10 works without a new lease" reach host10
 spoofing "after the restart"
 
 DIAG=
+
+echo "== IPv4 over IPv6 and 6rd: tunnels of the kernel =="
+# prov is a provider: NAT64 and MAP border relay (bgprouter), AFTR (ip6tnl), 6rd relay (sit);
+# behind it inet4 with 198.51.100.1-4 and 2001:db8:12::7
+ip netns add inet4
+ip link add n0 netns prov type veth peer name eth0 netns inet4
+ip netns exec prov sh -c 'ip addr add 203.0.114.1/24 dev n0; ip -6 addr add 2001:db8:12:1::1/64 dev n0 nodad; ip link set n0 up
+  ip link add aftr type ip6tnl mode ipip6 local 2001:db8:91:12::10 remote 2001:db8:91:12::1 encaplimit none && ip link set aftr up && ip route add 10.91.1.0/24 dev aftr
+  ip link add rd type sit mode ip6ip local 10.91.12.10 6rd-prefix 2001:db8:6000::/36 6rd-relay_prefix 10.0.0.0/8 ttl 64 && ip link set rd up && ip -6 route add 2001:db8:6000::/36 dev rd
+  ip route add 198.51.100.0/24 via 203.0.114.10; ip -6 route add 2001:db8:12::7/128 via 2001:db8:12:1::10
+  sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1'
+ip netns exec inet4 sh -c 'sysctl -qw net.ipv6.conf.all.disable_ipv6=0; ip link set lo up; ip addr add 203.0.114.10/24 dev eth0; ip -6 addr add 2001:db8:12:1::10/64 dev eth0 nodad; ip link set eth0 up
+  for i in 1 2 3 4; do ip addr add 198.51.100.$i/32 dev lo; done; ip -6 addr add 2001:db8:12::7/128 dev lo
+  ip route add default via 203.0.114.1; ip -6 route add default via 2001:db8:12:1::1'
+printf 'accesslab %.0s' $(seq 300000) >/tmp/blob
+ip netns exec inet4 sh -c 'while true; do nc -l -p 81 -N </tmp/blob; done' >/dev/null 2>&1 &
+mapdom='nat64 map-t domain 1
+ default-mapping-rule 2001:db8:cc:1::/64
+ basic-mapping-rule
+  ipv6-prefix 2001:db8:100::/48
+  ipv4-prefix 192.0.3.0/28
+  port-parameters share-ratio 16 start-port 1024
+nat64 map-e domain 1
+ border-relay 2001:db8:cc::1
+ basic-mapping-rule
+  ipv6-prefix 2001:db8:100::/48
+  ipv4-prefix 192.0.3.16/28
+  port-parameters share-ratio 16 start-port 1024'
+cat >/tmp/prov.cfg <<CFG
+hostname prov
+router-id 10.91.12.10
+api socket /run/prov.sock
+ip routing
+ipv6 unicast-routing
+$mapdom
+interface eth0
+ ip address 10.91.12.10/24
+ ipv6 address 2001:db8:91:12::10/64
+ nat64 enable
+interface n0
+ ip address 203.0.114.1/24
+ ipv6 address 2001:db8:12:1::1/64
+ nat64 enable
+interface Tunnel1
+ tunnel mode nat64 map-t
+ tunnel source eth0
+ tunnel map domain 1
+ tunnel map border-relay
+interface Tunnel2
+ tunnel mode map-e
+ tunnel source eth0
+ tunnel map domain 1
+ tunnel map border-relay
+!
+ipv6 access-list CUST
+ permit ipv6 2001:db8::/32 any
+!
+nat64 prefix stateful 2001:db8:64::/96
+nat64 v6v4 list CUST interface n0 overload
+ip route 198.51.100.0/24 203.0.114.10
+ipv6 route ::/0 2001:db8:91:12::1
+end
+CFG
+ip netns exec prov bgprouter -config /tmp/prov.cfg >/tmp/prov.log 2>&1 &
+kmode() { cli "show dataplane" | grep "^vpp12 " | grep -q "$1"; }
+fetch() { [ "$(ip netns exec host1 timeout 30 nc -w 5 "$1" 81 </dev/null | md5sum)" = "$(md5sum </tmp/blob)" ]; }
+wait_for 10 "vpp12 is a port of VPP" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp12 " | grep -qv kernel'
+printf '%s\n' "configure terminal" "interface Tunnel64" "ip address 192.0.0.1 255.255.255.255" "tunnel mode nat64 clat" "tunnel source vpp12" \
+  "tunnel nat64 prefix 2001:db8:64::/96" "tunnel clat source 2001:db8:c1a7::/96" exit "ip route 198.51.100.1 255.255.255.255 Tunnel64" \
+  "ipv6 route 2001:db8:64::/96 2001:db8:91:12::10" end | bgprouter cli >/tmp/access.out 2>&1
+wait_for 20 "464XLAT: its source port goes to kernel mode, with the reason" kmode "source of Tunnel64: tunnel mode nat64 clat (runs in the kernel)"
+wait_for 60 "464XLAT: host1, on a port of VPP, reaches an IPv4 host" ip netns exec host1 ping -c 2 -W 2 198.51.100.1
+check "464XLAT: 3 MB of TCP, intact" fetch 198.51.100.1
+printf '%s\n' "configure terminal" "interface Tunnel65" "tunnel mode ds-lite" "tunnel source vpp12" "tunnel destination 2001:db8:91:12::10" \
+  exit "ip route 198.51.100.2 255.255.255.255 Tunnel65" end | bgprouter cli >>/tmp/access.out 2>&1
+wait_for 30 "DS-Lite: host1 reaches an IPv4 host" ip netns exec host1 ping -c 2 -W 2 198.51.100.2
+check "DS-Lite: 3 MB of TCP, intact" fetch 198.51.100.2
+{ echo "configure terminal"; echo "$mapdom"; printf '%s\n' exit exit "interface Tunnel66" "tunnel mode nat64 map-t" "tunnel source vpp12" "tunnel map domain 1" \
+  "tunnel map end-user-prefix 2001:db8:100:3400::/56" exit "interface Tunnel67" "tunnel mode map-e" "tunnel source vpp12" "tunnel map domain 1" \
+  "tunnel map end-user-prefix 2001:db8:100:3400::/56" exit "ip route 198.51.100.3 255.255.255.255 Tunnel66" "ip route 198.51.100.4 255.255.255.255 Tunnel67" \
+  "ipv6 route 2001:db8:cc::/48 2001:db8:91:12::10" end; } | bgprouter cli >>/tmp/access.out 2>&1
+wait_for 30 "MAP-T: host1 reaches an IPv4 host" ip netns exec host1 ping -c 2 -W 2 198.51.100.3
+check "MAP-T: 3 MB of TCP, intact" fetch 198.51.100.3
+wait_for 30 "MAP-E: host1 reaches an IPv4 host" ip netns exec host1 ping -c 2 -W 2 198.51.100.4
+check "MAP-E: 3 MB of TCP, intact" fetch 198.51.100.4
+printf '%s\n' "configure terminal" "ipv6 general-prefix ISP 6rd Tunnel68" "interface Tunnel68" "tunnel mode ipv6ip 6rd" "tunnel source vpp12" \
+  "tunnel 6rd prefix 2001:db8:6000::/36" "tunnel 6rd ipv4 prefix-len 8" "tunnel 6rd br 10.91.12.10" exit "interface k5" "ipv6 address ISP ::1:0:0:0:1/64" \
+  exit "ipv6 route 2001:db8:12::7/128 Tunnel68" end | bgprouter cli >>/tmp/access.out 2>&1
+# 2001:db8:6000::/36 and 91.12.1: 2001:db8:65b0:c010::/60
+wait_for 20 "6rd: k5 has an address from the customer's prefix" sh -c 'ip -6 addr show dev k5 | grep -q 2001:db8:65b0:c011::1/64'
+ip netns exec host5 ip -6 addr add 2001:db8:65b0:c011::10/64 dev eth0 nodad
+wait_for 30 "6rd: host5 reaches an IPv6 host through the relay" ip netns exec host5 ping -6 -c 2 -W 2 -I 2001:db8:65b0:c011::10 2001:db8:12::7
+[ -s /tmp/access.out ] && sed 's/^/    config: /' /tmp/access.out | grep -i "%\|error\|invalid" | head
+printf '%s\n' "configure terminal" "interface k5" "no ipv6 address ISP ::1:0:0:0:1/64" exit "no interface Tunnel64" "no interface Tunnel65" "no interface Tunnel66" "no interface Tunnel67" "no interface Tunnel68" \
+  "no ipv6 general-prefix ISP" end | bgprouter cli >/dev/null 2>&1
+wait_for 30 "without the tunnels vpp12 is a port of VPP again" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp12 " | grep -qv kernel'
+check "and works" ping -c 2 -W 2 10.91.12.10
 
 echo "== API against VPP 26.10 =="
 out=$(VPP_API_SOCK=/run/bgprouter/vpp/api.sock VPP_CLI_SOCK=/run/bgprouter/vpp/cli.sock VPP_LIVE_ROUTES=100000 \

@@ -449,6 +449,7 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/nat/clear":                  {Sum: "Delete translations", Query: "all " + ctQuery, Out: ctClearResult{}},
 	"GET /api/nat/port-mapping":            {Sum: "Port mapping: interfaces, outside addresses, mappings and counters", Out: PortMapStatus{}},
 	"POST /api/nat/port-mapping/clear":     {Sum: "Delete port mappings and their connections", Query: "all host proto=tcp_or_udp port=Outside_port vrf", Out: ctClearResult{}},
+	"GET /api/nat64/map":                   {Sum: "MAP-E and MAP-T: configured domains, and what each interface got from them", Out: mapReport{}},
 	"GET /api/nat/cgn":                     {Sum: "Carrier-grade NAT: pools, limits and log", Out: CGNStatus{}},
 	"GET /api/nat/port-blocks":             {Sum: "Which subscriber has which outside address and ports", Query: "inside global port vrf", Out: []CGNPortBlock{}},
 	"GET /api/nat64":                       {Sum: "NAT64", Out: []NAT64Status{}},
