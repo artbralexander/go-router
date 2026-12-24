@@ -115,6 +115,9 @@ func (c *ikeConn) initiates() bool {
 	if c.conf.Passive || c.conf.Dynamic {
 		return false
 	}
+	if c.conf.CMap != "" { // when a packet wants it
+		return c.tmpl == nil && c.cmap != nil && c.cmap.wanted(c, c.cmap.e.env.Now()) != nil
+	}
 	if c.tmpl == nil {
 		return true
 	}
@@ -124,7 +127,7 @@ func (c *ikeConn) initiates() bool {
 
 // fromTemplate makes the connection of one peer.
 func (e *ikeEngine) fromTemplate(t *ikeConn, remote netip.Addr, tentative bool, now time.Time) *ikeConn {
-	c := &ikeConn{conf: t.conf, tmpl: t, tentative: tentative, local: t.local, checked: now, next: now, reqid: e.newReqid()}
+	c := &ikeConn{conf: t.conf, tmpl: t, tentative: tentative, local: t.local, checked: now, next: now, reqid: e.newReqid(), cmap: t.cmap}
 	c.conf.Dynamic, c.conf.Remote = false, remote
 	e.connSeq++
 	e.conns[fmt.Sprintf("%s|%d", t.conf.Name, e.connSeq)] = c
@@ -136,7 +139,7 @@ func (e *ikeEngine) newReqid() uint32 {
 	for {
 		e.reqSeq++
 		id := ipsecIfIDBase | e.reqSeq&^ipsecIfIDMask
-		used := id == ipsecIfIDBase
+		used := id == ipsecIfIDBase || e.reqids[id] != nil
 		for _, c := range e.conns {
 			used = used || c.reqid == id || c.conf.IfID == id
 		}

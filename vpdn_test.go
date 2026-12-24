@@ -654,3 +654,33 @@ func TestVPDNListens(t *testing.T) {
 		}
 	}
 }
+
+// L2TP with IPsec and crypto maps share the engine: at two addresses they live beside each
+// other, at one nobody could tell whose an unknown peer is.
+func TestVPDNBesideCryptoMap(t *testing.T) {
+	lns := vpdnCryptoText + strings.Replace(vpdnLNSText, " l2tp hidden\n", " no l2tp tunnel authentication\n l2tp security crypto-profile L2TP\n", 1)
+	cmap := `ip access-list extended ROAMING
+ permit ip 10.1.0.0 0.0.255.255 10.128.0.0 0.127.255.255
+crypto dynamic-map ROAM 10
+ match address ROAMING
+ set ikev2-profile L2TP
+crypto map VPN 65000 ipsec-isakmp dynamic ROAM
+interface eth7
+ ip address %s 255.255.255.0
+ crypto map VPN
+`
+	c := vpdnParse(t, lns+fmt.Sprintf(cmap, "198.51.100.1"))
+	if len(c.vpdnProtected()) != 1 {
+		t.Fatalf("the group is idle: %v", planVPDN(c).Idle)
+	}
+	script, _ := cmapShieldSpec(c).(string)
+	for _, own := range []string{"192.0.2.2", "198.51.100.1"} {
+		if !strings.Contains(script, own) {
+			t.Errorf("the shield of the map does not let IKE and ESP of %s pass:\n%s", own, script)
+		}
+	}
+	_, err := parseIOS(vpdnBase + lns + fmt.Sprintf(cmap, "192.0.2.2"))
+	if err == nil || !strings.Contains(err.Error(), "vpdn-group REMOTE") || !strings.Contains(err.Error(), "same local address") {
+		t.Errorf("two that accept unknown peers at one address: %v", err)
+	}
+}

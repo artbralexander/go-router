@@ -310,7 +310,7 @@ func cliTree() *cliNode {
 			kw("tech-support", "Show system information for Tech-Support", techArchiveNode()).do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
 			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }).preferred(),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
-		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(telemetryShowNodes()...).with(portSecShowNodes()...).with(monitorShowNode(), stormShowNode(), errDisableShowNode(), cdpShowNode(), udldShowNode()).with(dot1xShowNodes()...).with(parserShowNode()).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
+		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(telemetryShowNodes()...).with(netconfShowNode()).with(portSecShowNodes()...).with(monitorShowNode(), stormShowNode(), errDisableShowNode(), cdpShowNode(), udldShowNode()).with(dot1xShowNodes()...).with(macsecShowNodes()...).with(parserShowNode()).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				kw("status", "Line status",
@@ -352,7 +352,7 @@ func cliTree() *cliNode {
 				kw("key", "Keys in the key store",
 					kw("wireguard", "WireGuard keys").do(func(c *cliCtx, _ []string) error { return c.showWireGuardKeys() }),
 					pkiMyPubKeyNode()), // PKI (cli_pki.go)
-				ipsecShowNodes()[0], ipsecShowNodes()[1], ipsecShowNodes()[2], // IPsec (cli_ipsec.go)
+				ipsecShowNodes()[0], ipsecShowNodes()[1], ipsecShowNodes()[2], cryptoMapShowNode(), // IPsec (cli_ipsec.go, cli_cmap.go)
 				pkiShowNodes()),
 			kw("wireguard", "WireGuard information", wireGuardShowNode(),
 				kw("mesh", "Check local site advertisement", kw("paths", "Show WireGuard path health and AllowedIPs").do(func(c *cliCtx, _ []string) error { return c.showWGPaths() }), kw("sites", "Show every known site with certificate expiry").do(func(c *cliCtx, _ []string) error { return c.showWGSites() })).do(func(c *cliCtx, _ []string) error { return c.showWGMesh() })).do(func(c *cliCtx, _ []string) error { return c.showWireGuard("") }),
@@ -548,12 +548,14 @@ func cliTree() *cliNode {
 			pppoeClearNode(),   // PPPoE server (cli_pki.go)
 			// port security (cli_portsec.go)
 			portSecClearNode(),
+			mkaClearNode(),        // MACsec (cli_macsec.go)
 			dot1xClearNode(),      // port access control (cli_dot1x.go)
 			errDisableClearNode(), // errdisable.go
 			cdpClearNode(),        // cdp.go
 			stpClearNode(),
 			ipsecClearNode(), // IPsec (cli_ipsec.go)
 			evpnClearNode(),  // cli_evpn_irb.go
+			isisClearNode(),  // isis_opts.go
 			l2tpClearNode(),  // cli_l2tp.go
 			vpdnClearNode(),  // cli_vpdn.go
 			kw("ip", "IP",
@@ -673,6 +675,9 @@ func parseCanon(root *cliNode, line string, partial bool) (*cliNode, []string, [
 		m := matchChildren(n, t.s)
 		switch {
 		case len(m) == 0:
+			if err := noIKEv1(canon, t.s); err != nil {
+				return nil, nil, nil, err
+			}
 			return nil, nil, nil, &cliError{"% Invalid input detected at '^' marker.", t.pos}
 		case len(m) > 1:
 			return nil, nil, nil, &cliError{fmt.Sprintf("%% Ambiguous command:  \"%s\"", strings.TrimSpace(line)), -1}
@@ -760,10 +765,17 @@ func runCLI(args []string) int {
 		}
 	}
 	c := &cliCtx{api: api, out: os.Stdout, host: "router"}
+	netconf := len(cmds) == 1 && cmds[0] == ncShellCommand // sshd's subsystem (netconf_unit.go)
+	if netconf {
+		c.out = os.Stderr // only NETCONF may be on standard output
+	}
 	if !c.aaaStart() { // AAA area: exec authorization and accounting (cli_aaa.go)
 		return 1
 	}
 	defer c.aaaStop()
+	if netconf {
+		return c.runNetconfSession(os.Stdin, os.Stdout)
+	}
 	if cliAAA.hosted.Load() { // roles: the daemon runs this user's CLI (cli_attach.go)
 		return c.runAttached(cmds)
 	}
@@ -1169,6 +1181,7 @@ func (c *cliCtx) showOSPF() error {
 	}
 	ospfQoLLines(c.out, st.DefaultOriginate, st.MaxMetric) // protocols area (ios_protocols.go)
 	ospfPELines(c, st.PE)                                  // ospf_pe.go
+	ospf2OptLines(c, st.Options)                           // ospf2_opts.go
 	igpGRLines(c.out, st.GR)                               // ios_igpgr.go
 	ospfSPFLines(c, st.SPF)                                // ospf_throttle.go
 	if len(st.Areas) == 0 {
@@ -1216,6 +1229,9 @@ func (c *cliCtx) showOSPFInterfaces(only string) error {
 			fmt.Fprintf(c.out, "  Timer intervals configured, Hello %s, Dead %s, Retransmit %s\n", i.Hello, i.Dead, i.Rxmt)
 		}
 		fmt.Fprintf(c.out, "  Neighbor Count is %d\n", i.Nbrs)
+		if i.Options != "" { // ospf2_opts.go
+			fmt.Fprintf(c.out, "  Options: %s\n", i.Options)
+		}
 		if i.Auth != "" { // ospf_keychain.go
 			fmt.Fprintf(c.out, "  %s\n", i.Auth)
 		}

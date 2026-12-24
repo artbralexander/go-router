@@ -49,7 +49,7 @@ func (c *shamPkt) Send(dst netip.Addr, pkt []byte) error {
 	c.net.mu.Unlock()
 	if o != nil {
 		select {
-		case o.ch <- memMsg{slices.Clone(pkt), src, dst}:
+		case o.ch <- memMsg{data: slices.Clone(pkt), src: src, dst: dst}:
 		default:
 		}
 	}

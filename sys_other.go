@@ -46,6 +46,7 @@ func ipsecGuardRoutes(map[int]bool) ([]ipsecGuard, error)              { return 
 func ipsecGuardsLeft() ([]ipsecGuard, error)                           { return nil, errNotLinux }
 func ipsecSetShield(ipsecShield, bool) error                           { return errNotLinux }
 func ipsecSetGuards([]ipsecGuard, bool) error                          { return errNotLinux }
+func ipsecAcquires(context.Context, func(uint32, cmapPkt)) error       { return errNotLinux }
 func cleanXFRM() (int, error)                                          { return 0, errNotLinux }
 func xfrmInUse() bool                                                  { return false }
 
@@ -383,6 +384,9 @@ func openGuardBackend() (guardBackend, error) { return nil, errNotLinux } // lan
 func guardCleanupStale()                      {}
 func openDot1xBackend() (dot1xBackend, error) { return nil, errNotLinux } // dot1x_linux.go
 func dot1xCleanupStale()                      {}
+
+func openMACsecBackend() (macsecBackend, error) { return nil, errNotLinux } // macsec_linux.go
+func macsecCleanupStale()                       {}
 
 func openTCBackend() (tcBackend, error) { return nil, errNotLinux } // tcprog_linux.go
 func tcCleanupStale(*Config)            {}

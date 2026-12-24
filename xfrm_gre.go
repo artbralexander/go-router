@@ -28,7 +28,6 @@ const (
 	xfrmShieldUser    = 0x42
 	xfrmActionBlock   = 1
 	protoGRE          = 47
-	protoUDP          = 17
 	xfrmModeTransport = 0
 )
 

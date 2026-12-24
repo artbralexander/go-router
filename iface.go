@@ -75,7 +75,7 @@ func resolveIfaceIn(name, addr string, keep func(string) bool) (*ifaceInfo, erro
 			info := &ifaceInfo{
 				Name:   ifc.Name,
 				Index:  ifc.Index,
-				MTU:    ifc.MTU,
+				MTU:    ifaceIPMTU(ifc.Name, ifc.MTU),
 				MAC:    ifc.HardwareAddr,
 				Addr:   ip,
 				Prefix: netip.PrefixFrom(ip, ones).Masked(),
@@ -309,7 +309,7 @@ func pendingIface6(name string) (*ifaceInfo, error) {
 	if e != nil {
 		return nil, e
 	}
-	info = &ifaceInfo{Name: ifc.Name, Index: ifc.Index, MTU: ifc.MTU, MAC: ifc.HardwareAddr}
+	info = &ifaceInfo{Name: ifc.Name, Index: ifc.Index, MTU: ifaceIPMTU(ifc.Name, ifc.MTU), MAC: ifc.HardwareAddr}
 	info.Addr6, info.LL = ipv6Addrs(addrs)
 	return info, nil
 }
@@ -345,7 +345,7 @@ func resolveIface6In(name string, keep func(string) bool) (*ifaceInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	info := &ifaceInfo{Name: ifc.Name, Index: ifc.Index, MTU: ifc.MTU, MAC: ifc.HardwareAddr, Loop: ifc.Flags&net.FlagLoopback != 0 || isLoopback(ifc.Name)}
+	info := &ifaceInfo{Name: ifc.Name, Index: ifc.Index, MTU: ifaceIPMTU(ifc.Name, ifc.MTU), MAC: ifc.HardwareAddr, Loop: ifc.Flags&net.FlagLoopback != 0 || isLoopback(ifc.Name)}
 	info.Addr6, info.LL = ipv6Addrs(addrs)
 	if !info.LL.IsValid() && !info.Loop {
 		return nil, fmt.Errorf("interface %q has no IPv6 link-local address", name)

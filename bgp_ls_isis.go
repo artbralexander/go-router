@@ -1,8 +1,8 @@
 package main
 
 // IS-IS's databases as BGP link state, one per level (RFC 9552; the shared part is in
-// bgp_ls_db.go). This router's own IS-IS has a single topology, but the LSPs of others may
-// describe more (RFC 5120): their links and prefixes are reported with their MT-ID.
+// bgp_ls_db.go). Links and prefixes of other topologies than the standard one (RFC 5120,
+// isis_mt.go) are reported with their MT-ID.
 
 import (
 	"encoding/binary"

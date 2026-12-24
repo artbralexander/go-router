@@ -39,6 +39,7 @@ type unitState struct {
 	pdDown       map[string]bool             // WAN interfaces whose LAN prefixes are deprecated (mwan_pd.go)
 	ipsec        atomic.Pointer[ipsecRunner] // IKE and its SAs (ipsec_run.go)
 	vpdn         atomic.Pointer[vpdnRunner]  // L2TP version 2 (vpdn_run.go)
+	cmapShield   atomic.Pointer[cmapShield]  // nftables behind crypto maps (cmap_shield.go)
 	ipsecProblem atomic.Value                // string: why there is none
 	// reinstall: VPP's mirrors were recreated, and the kernel dropped every route
 	// through them; the next applyIfaces programs all routes again
@@ -155,6 +156,8 @@ func (r *Router) units(old, target *Config) []*unit {
 	})
 
 	// ---- kernel links
+
+	add(r.cmapShieldUnit()) // before anything is up that may have a crypto map (cmap_shield.go)
 
 	// Forwarding off means "leave it as the system has it", at boot and live:
 	// turning it off restores the values from before the router first turned
@@ -516,7 +519,8 @@ func (r *Router) units(old, target *Config) []*unit {
 	aaaUnit.update = func(_, c *Config) error { return aaaUnit.start(c) }
 	add(aaaUnit)
 
-	add(r.dot1xUnit()) // before the ports join the switch (dot1x_unit.go)
+	add(r.dot1xUnit())  // before the ports join the switch (dot1x_unit.go)
+	add(r.macsecUnit()) // likewise (macsec.go)
 
 	same(&unit{name: "layer2", class: classResource, deps: append([]string{"vpp"}, l2TunnelUnits(old, target)...), // after the tunnels that are bridge ports (tunnel_l2.go)
 		spec: func(c *Config) any {
@@ -566,6 +570,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			r.stopUnit("mtu")
 			mtus, own := c.kernelMTUs(), c.selfManaged()
+			kernelMTU.adoptMACsec(c)
 			kernelMTU.apply(mtus, own)
 			r.syncVPPIfaces(c)
 			if len(mtus) > 0 {
@@ -706,9 +711,6 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			r.evpn = e
 			r.onStop("evpn", func() {
-				if r.target == nil {
-					e.mh.leave() // the router stops: hand the segments to the other VTEPs
-				}
 				e.Withdraw(evpnKeep(inVPP, r.target))
 				if !inVPP && evpnChangesDP(inVPP, r.target) {
 					e.releaseBridges()
@@ -1289,7 +1291,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				return struct {
 					S      *SSHConfig
 					Banner bool
-				}{s, s.LoginBanner}
+					NC     int
+				}{s, s.LoginBanner, s.Netconf}
 			}
 			return struct{ S *SSHConfig }{nil}
 		},
@@ -1438,6 +1441,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.historyUnit())  // monitoring: history graphs (history_unit.go)
 	add(restconfUnit())   // management: RESTCONF, model-driven telemetry (telemetry_unit.go)
 	add(r.telemetryUnit(old, target))
+	add(r.netconfUnit()) // management: NETCONF over the SSH server (netconf_unit.go)
 
 	web := &unit{name: "web", class: classResource,
 		spec:  func(c *Config) any { return c.Web },

@@ -455,6 +455,17 @@ func keyChainShowNode() *cliNode {
 		).do(func(c *cliCtx, _ []string) error { return c.showKeyChain("") }))
 }
 
+// isKeyID tells whether a line inside the top-level block top is the "key ID" line of a
+// key chain, or the "key CKN" line of a MACsec key chain: names, not secrets.
+func isKeyID(top, line string) bool {
+	if !strings.HasPrefix(top, "key chain ") {
+		return false
+	}
+	return keyChainKeyLine.MatchString(line) || strings.HasSuffix(top, " macsec") && macsecKeyLine.MatchString(line)
+}
+
+var macsecKeyLine = regexp.MustCompile(`^key [0-9a-fA-F]{2,64}$`)
+
 // keyChainKeyLine is "key N" inside "key chain": a key id, not a secret (cfgmgmt_redact.go).
 var keyChainKeyLine = regexp.MustCompile(`^key \d+$`)
 

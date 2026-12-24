@@ -22,12 +22,12 @@ func (c *cliCtx) ipsecStatus(iface string) (IPsecStatus, error) {
 	if iface != "" {
 		var keep []IPsecTunnelStatus
 		for _, t := range st.Tunnels {
-			if t.Name == linuxName(iface) || slices.Contains(t.Shared, linuxName(iface)) {
+			if t.Name == linuxName(iface) || slices.Contains(t.MapIfaces, linuxName(iface)) || slices.Contains(t.Shared, linuxName(iface)) {
 				keep = append(keep, t)
 			}
 		}
 		if st.Tunnels = keep; keep == nil {
-			fmt.Fprintf(c.out, "%% %s is not an IPsec tunnel\n", iface)
+			fmt.Fprintf(c.out, "%% %s is not an IPsec tunnel and has no crypto map\n", iface)
 		}
 	} else if len(st.Tunnels) == 0 && st.Problem == "" {
 		fmt.Fprintln(c.out, "No IPsec tunnels are configured")
@@ -113,13 +113,19 @@ func (c *cliCtx) showIPsecSAs(iface string) error {
 		return err
 	}
 	for _, t := range st.Tunnels {
-		fmt.Fprintf(c.out, "interface: %s\n", displayName(t.Name, c.cisco))
+		if t.Map != "" {
+			fmt.Fprintf(c.out, "interface: %s\n    Crypto map tag: %s, local addr %s\n", strings.Join(c.names(t.MapIfaces), ", "), t.Map, orStr(t.Local, "none"))
+		} else {
+			fmt.Fprintf(c.out, "interface: %s\n", displayName(t.Name, c.cisco))
+		}
 		fmt.Fprintf(c.out, "  profile: %s, fvrf/ivrf: %s, state: %s\n", t.Profile, ipsecVRFs(t), t.State)
 		fmt.Fprintf(c.out, "  local crypto endpt.: %s, remote crypto endpt.: %s\n", orStr(t.Local, "-"), t.Remote)
 		if len(t.Assigned) > 0 {
 			fmt.Fprintf(c.out, "  user: %s, assigned: %s\n", orStr(t.User, "-"), strings.Join(t.Assigned, " "))
 		}
-		if t.Protects == "remote access" {
+		if t.Map != "" {
+			// each SA says what it protects
+		} else if t.Protects == "remote access" {
 			fmt.Fprintf(c.out, "  clients of remote access, ip mtu %d, interface id %#x\n", t.MTU, t.IfID)
 		} else if t.Protects == "L2TP" { // a vpdn-group, no interface
 			fmt.Fprintf(c.out, "  protects: L2TP (vpdn-group)\n")
@@ -146,6 +152,9 @@ func (c *cliCtx) showIPsecSAs(iface string) error {
 				if ch.Replay > 0 {
 					replay = fmt.Sprintf("replay window %d", ch.Replay)
 				}
+				if ch.LocalIdent != "" {
+					fmt.Fprintf(c.out, "    local  ident (addr/mask/prot/port): (%s)\n    remote ident (addr/mask/prot/port): (%s)\n    entry %d\n", ch.LocalIdent, ch.RemoteIdent, ch.Entry)
+				}
 				fmt.Fprintf(c.out, "    %s, %s, %s mode, carries %s, %s, status %s\n", ch.Suite, ch.Encap, orStr(ch.Mode, "tunnel"), ch.Carries, replay, state)
 				fmt.Fprintf(c.out, "      #pkts encaps: %d (%d bytes), #pkts decaps: %d (%d bytes)\n", ch.OutPackets, ch.OutBytes, ch.InPackets, ch.InBytes)
 				out := "none"
@@ -155,6 +164,12 @@ func (c *cliCtx) showIPsecSAs(iface string) error {
 				fmt.Fprintf(c.out, "      inbound spi: 0x%08X, outbound spi: %s\n", ch.SPIIn, out)
 				fmt.Fprintf(c.out, "      age %s, rekey in %s, expires in %s\n", c.since(ch.Created), c.span(ch.Rekey), c.span(ch.Expires))
 			}
+		}
+		if t.Map != "" {
+			if n == 0 {
+				fmt.Fprintln(c.out, "    no SAs: they are negotiated when traffic needs them, until then it is dropped")
+			}
+			continue
 		}
 		if t.State == "LISTENING" {
 			if t.Protects == "remote access" {
@@ -173,11 +188,14 @@ func (c *cliCtx) greShared(t IPsecTunnelStatus) string {
 	if len(t.Shared) == 0 {
 		return ""
 	}
-	var names []string
-	for _, n := range t.Shared {
-		names = append(names, displayName(n, c.cisco))
+	return ", shared with " + strings.Join(c.names(t.Shared), ", ")
+}
+
+func (c *cliCtx) names(list []string) (out []string) {
+	for _, n := range list {
+		out = append(out, displayName(n, c.cisco))
 	}
-	return ", shared with " + strings.Join(names, ", ")
+	return out
 }
 
 func (c *cliCtx) showCryptoSession() error {
@@ -186,7 +204,11 @@ func (c *cliCtx) showCryptoSession() error {
 		return err
 	}
 	for _, t := range st.Tunnels {
-		fmt.Fprintf(c.out, "Interface: %s\n", displayName(t.Name, c.cisco))
+		if t.Map != "" {
+			fmt.Fprintf(c.out, "Interface: %s\nCrypto map: %s\n", strings.Join(c.names(t.MapIfaces), ", "), t.Map)
+		} else {
+			fmt.Fprintf(c.out, "Interface: %s\n", displayName(t.Name, c.cisco))
+		}
 		fmt.Fprintf(c.out, "Profile: %s\n", t.Profile)
 		if t.Up {
 			fmt.Fprintf(c.out, "Session status: %s\nUptime: %s\n", t.State, c.since(t.Since))
@@ -250,7 +272,7 @@ func ipsecClearNode() *cliNode {
 			return c.post("/api/pki/crls/clear")
 		})),
 		kw("ikev2", "IKEv2", kw("sa", "Delete the IKE SAs with their IPsec SAs; they are negotiated again", one("ike")).do(do("ike"))),
-		kw("sa", "Delete the IPsec SAs; new ones are negotiated", one("sa")).do(do("sa")),
+		kw("sa", "Delete the IPsec SAs; new ones are negotiated", append(cryptoMapClearNodes(), one("sa"))...).do(do("sa")),
 		kw("session", "The same as clear crypto ikev2 sa", one("ike"),
 			kw("username", "Disconnect a VPN client", param("WORD", "User name, or IKE identity without one").do(func(c *cliCtx, a []string) error {
 				return c.post("/api/crypto/ipsec/clear?" + url.Values{"user": {a[0]}}.Encode())

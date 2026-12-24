@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"math/rand"
 	"sync/atomic"
 	"testing"
@@ -130,6 +132,29 @@ func TestRecoverInput(t *testing.T) {
 // parser goes in here, and a valid message for it in wireSeeds (wire_fuzz_test.go).
 func wireParsers() map[string]func([]byte) {
 	return map[string]func([]byte){
+		"netconf frames": func(b []byte) {
+			for _, chunked := range []bool{false, true} {
+				f := &ncFrames{r: bufio.NewReader(bytes.NewReader(b)), w: io.Discard, chunked: chunked}
+				for range 100 {
+					if _, err := f.read(4096); err != nil {
+						break
+					}
+				}
+			}
+		},
+		"netconf hello": func(b []byte) { parseNCHello(string(b)) },
+		"netconf rpc": func(b []byte) {
+			rpc, err := parseNCRPC(string(b), yangSchemaOf())
+			if err != nil {
+				ncErrors(err)
+				return
+			}
+			tree := &yData{N: yangSchemaOf().root}
+			_ = (&ncEditor{ops: rpc.ops}).apply(tree, rpc.config, "merge")
+			if f := rpc.params.kid("filter"); f != nil {
+				ncFilter(f.Kids, tree, yangSchemaOf().mods)
+			}
+		},
 		"l2tp":                 l2tpParse,                          // l2tp_msg_test.go
 		"port mapping nat-pmp": pmFuzz, "port mapping pcp": pmFuzz, // portmap_test.go
 		"port mapping soap": func(b []byte) { _, _, _ = parseSOAP(b) },
@@ -169,7 +194,7 @@ func wireParsers() map[string]func([]byte) {
 		"dhcp":                 func(b []byte) { parseDHCP(b) }, "lan guard frame": func(b []byte) { parseGuardFrame(b) }, "lan guard bindings": func(b []byte) { decodeGuardBindings(b, time.Now()) },
 		"dns question": func(b []byte) { parseQuestion(b) },
 		"dns message":  func(b []byte) { parseDNSMsg(b) }, "dns records": func(b []byte) { lastRecord(b) }, "igmp": func(b []byte) { parseIGMP(b) },
-		"isis hello": func(b []byte) { parseHelloTLVs(b) }, "isis lsp": func(b []byte) { parseLSPOpt(b, false) },
+		"isis hello": func(b []byte) { parseHelloTLVs(b) }, "isis lsp": isisFuzzLSP, "isis restart": func(b []byte) { parseRestart(b) }, // isis_opts_test.go
 		"evpn arp": func(b []byte) { parseARP(b) }, "ldp": func(b []byte) { ldpParsePDU(b) }, "lldp": func(b []byte) { ParseLLDPDU(b) },
 		"cdp": func(b []byte) { ParseCDP(b); ParseCDP(snapResum(b)) }, "udld": func(b []byte) { ParseUDLD(b); ParseUDLD(snapResum(b)) }, "snap frame": func(b []byte) { parseSNAP(b) },
 		"mdns": func(b []byte) { parseMDNS(b) }, "ospf": func(b []byte) { parseOSPF(b) },
@@ -202,6 +227,7 @@ func wireParsers() map[string]func([]byte) {
 		"snmp":        func(b []byte) { decodeSNMP(b) },  // monitoring
 		"radius":      func(b []byte) { parseRadius(b) }, // AAA area
 		"eapol":       func(b []byte) { parseEAPOL(b) },
+		"mka":         func(b []byte) { parseMKPDU(b) },
 		"radius grant": func(b []byte) {
 			if p, err := parseRadius(b); err == nil {
 				dot1xReadAnswer(p)
@@ -238,6 +264,7 @@ func wireParsers() map[string]func([]byte) {
 		},
 		"ikev2 delete": func(b []byte) { parseIKEDelete(b) }, "ikev2 notify": func(b []byte) { parseIKENotify(b) },
 		"eap":             func(b []byte) { parseEAP(b) },
+		"xfrm acquire":    func(b []byte) { parseXfrmAcquire(b) },
 		"ikev2 cfg":       func(b []byte) { parseIKECfg(b) },
 		"radius mppe key": func(b []byte) { radiusMPPEKey(b, [16]byte{1}, []byte("secret")) },
 		"eap mschapv2": func(b []byte) { // the answer of a client to the challenge

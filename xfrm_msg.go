@@ -118,19 +118,22 @@ func xfrmSA(s espSA) ([]byte, error) {
 	if s.Reqid != 0 {
 		reqid = s.Reqid
 	}
-	if s.IfID == 0 { // a protected GRE tunnel (xfrm_gre.go)
+	if s.IfID == 0 { // a protected GRE tunnel (xfrm_gre.go), or a crypto map
 		if s.Transport {
 			mode = xfrmModeTransport
 		}
 		// the kernel checks what comes out against it: a peer cannot send for another
-		copy(b, greSelector(s.SelSrc, s.SelDst, nil))
-		if s.Port != 0 { // L2TP: our port, at the end that is us
-			dir := uint8(xfrmPolicyOut)
-			local, remote := s.SelSrc, s.SelDst
+		switch {
+		case s.Box.valid(): // a crypto map's (xfrm_cmap.go)
+			copy(b, s.Box.selector(s.In))
+		case s.Port != 0: // L2TP: our port, at the end that is us
+			dir, local, remote := uint8(xfrmPolicyOut), s.SelSrc, s.SelDst
 			if s.In {
 				dir, local, remote = xfrmPolicyIn, s.SelDst, s.SelSrc
 			}
 			copy(b, portSelector(local, remote, s.Port, dir))
+		default:
+			copy(b, greSelector(s.SelSrc, s.SelDst, nil))
 		}
 		flags &^= xfrmStateUnspec
 	}

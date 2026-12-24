@@ -665,6 +665,23 @@ area authentication, MD5 key changes and fast hellos without losing an adjacency
 virtual link with its own timers and key, `maximum-paths`, the helper options, `show` and
 `clear`. `KEEP=1` leaves the lab up.
 
+## OSPFv2 options lab
+
+`bash lab/ospf2opts/verify.sh` (about 6 minutes, in your private Docker daemon after the lab image is
+built; suite `interop:ospf2opts`) puts go-router between two FRR routers and a second
+bgprouter: prefix suppression with either side as DR, `max-metric` options, the cost of a range,
+the preference of paths with and without `compatible rfc1583` on both sides, a key chain on a virtual link to FRR, `redistribute maximum-prefix`,
+`max-lsa`, TTL security, `database-filter` and `shutdown`. `KEEP=1` leaves the lab up.
+
+## IS-IS options lab
+
+`bash lab/isisopts/verify.sh` (about 5 minutes, in your private Docker daemon after the lab image is
+built; suite `interop:isisopts`) runs three bgprouters and FRR's isisd in namespaces of one
+container: multi-topology with FRR, also with a link that has no IPv6 on the shortest path,
+the change over with `transition`, summaries and distance, LDP synchronization, SPF back-off, purge
+originator, `clear isis`, and a graceful restart with a ping running through the router.
+`HOLD=1` keeps the container.
+
 ## Sham link lab
 
 `bash lab/shamlink/verify.sh` (about 6 minutes, in your private Docker daemon after the lab
@@ -767,7 +784,16 @@ in [ansible/](../ansible/); see [automation.md](automation.md#testing-it). About
 `bash lab/test.sh management:restconf` checks [RESTCONF and telemetry](restconf.md) with clients
 that share no code with the router: curl and Python for the protocol, libyang (`yanglint`)
 and pyang for the router's modules and answers against the published modules, and Telegraf's
-`cisco_telemetry_mdt` as the telemetry collector, also over TLS. About 3 minutes.
+`cisco_telemetry_mdt` as the telemetry collector, also over TLS. It also goes through the web
+interface without a browser: login, page, requests of other sites, command line, errors. About 3 minutes.
+
+## NETCONF lab
+
+`bash lab/test.sh management:netconf` checks [NETCONF](netconf.md) over the router's real SSH
+server: with ncclient (edits, locks, candidate, confirmed commit, a client that dies during
+one, notifications), with OpenSSH's client on both ports, and with libyang for what `get`,
+`get-config` and the notifications hold. It also checks who may connect: VRF, access class, privilege levels and
+parser views. About 3 minutes; it builds the RESTCONF lab's image first.
 
 ## QA scenarios
 
@@ -1017,6 +1043,17 @@ authorized host may be lost, no stranger may get in, and a port whose router sta
 closes after two minutes. `bash lab/dot1x/vm.sh` (`lab/test.sh vmkernel:dot1x`) runs it in
 the VM image, with port security on top.
 
+### MACsec lab
+
+`bash lab/macsec/verify.sh` (or `bash lab/test.sh containers:macsec`) runs two routers and
+`wpa_supplicant`, the other implementation of MACsec Key Agreement, in one container: a routed
+link with OSPF and a VLAN, a trunk, a port-channel, and wpa_supplicant as key server and as
+client, and a host that logs in with 802.1X at FreeRADIUS (EAP-TLS, PEAP) for its key. A capture on the cable must hold nothing readable; injected, recorded and changed
+frames must be refused; traffic keys, a key with a lifetime and the fallback key must change
+without losing a ping; and a stopped, crashed or cleared router must never open the port.
+It needs a kernel with MACsec, which WSL2 does not have: there it says SKIP.
+`bash lab/macsec/vm.sh` (`lab/test.sh vmkernel:macsec`) runs it on the kernel of the VM image.
+
 ### Switching lab
 
 `bash lab/switching/verify.sh` (or `bash lab/test.sh containers:switching`) runs two routers
@@ -1169,6 +1206,17 @@ and group in both roles against strongSwan), `mtu`, `nat` (either end behind one
 IPv6 outside in a front-door VRF, BGP inside) and `stop` (daemon stopped, killed, full stop,
 with a default route that would take the traffic out in clear). The router's outside link is
 recorded for the whole run: at the end the recording may hold nothing but IKE and ESP.
+
+```sh
+bash lab/ipsec/run.sh --maps          # or: bash lab/test.sh ipsec-maps
+```
+
+runs `cmap.sh`: [crypto maps](ipsec.md#crypto-maps) against strongSwan and between two bgprouters.
+Sections: `basic` (on demand, IPv4 and IPv6, rekeying), `nat`, `selectors` (a peer that
+narrows, deny lines, ports), `change` (configuration changes, policies flushed by hand, an
+interface made anew, clear traffic from the peer), `stop` (restarts and kills), `failover`,
+`dynamic` (also behind a NAT), `pair`, `tunnels` (beside a tunnel interface) and `vrf`.
+Traffic runs through all of it, and the recorded Internet may hold none of it in clear.
 
 ```sh
 bash lab/ipsec/run.sh --vpn           # or: bash lab/test.sh ipsec-vpn
@@ -1686,6 +1734,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | An IPsec tunnel is down | `show crypto session`: the state and the last error; [ipsec.md](ipsec.md#checking-and-troubleshooting) says what each means. No answer: UDP 500 and 4500 on the path. `AUTHENTICATION_FAILED`: key or identity, the peer's log says which |
 | An IPsec tunnel is up and carries nothing | `show crypto ipsec sa`: packets out but none in means the path drops ESP (try `nat force-encap`) or the peer has no route back; none out means no route leads into the tunnel (`show ip route`) |
 | `it cannot be checked whether the certificate ... is revoked` | The CA's list or responder cannot be reached or gives no valid answer: `show crypto pki crls` has the error. Check the route and `vrf` of the trustpoint, DNS and the clock; `revocation-check ... none` accepts in this case ([pki.md](pki.md#revocation)) |
+| Traffic of a crypto map does not pass | `show crypto map`: `DOWN` without traffic is normal; an incomplete entry drops its traffic; no packets counted out means the packet does not match: NAT changed its source first ([exempt it](ipsec.md#nat-firewall-routing-and-vrfs)), or its route leads out of another interface. `NEGOTIATING`: `show crypto session` has the error |
+| `ipsec policies of the crypto maps not installed` | The kernel refused them: the message has the reason. The traffic of the maps is dropped by the table `inet bgprouter_cmap` until it works |
 | A VPN client cannot connect | The log line `ikev2 client refused` has its address, user and the reason. No line at all: UDP 500 and 4500, or `NO_PROPOSAL_CHOSEN` with `debug crypto ikev2` (Windows needs [other algorithms](ipsec.md#remote-access)). The client itself refuses when the certificate does not name the host it connects to |
 | A VPN client is connected and reaches nothing | The network must be in `route set`, and hosts there need a route back to the pool; for the Internet, NAT with `ip nat inside` on the Virtual-Template |
 | Large packets stall in an IPsec tunnel | The path's MTU is smaller than the outer interface's: set `tunnel mtu`, and `ip tcp adjust-mss` |
@@ -1796,6 +1846,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `default-information originate` advertises nothing | Without `always` the RIB needs a default route from another protocol (`show ip route 0.0.0.0`). A route-map that denies the default withdraws it. `show ip ospf` prints `Originating a default route` while it is advertised. NSSAs need `area N nssa default-information-originate`. |
 | Neighbours route around the router after a restart | `max-metric router-lsa on-startup N` is in effect for N seconds (`show ip ospf`: `Originating router-LSAs with maximum metric`; the log says `max-metric router-lsa active=false` when it ends). |
 | BGP routes from (or to) a neighbor vanish after `neighbor X filter-list NAME in\|out` | The as-path access list denies every path that matches no `permit` entry, as on IOS: end it with `permit .*` to filter only what the `deny` entries name. `show ip bgp filter-list NAME` lists the paths it permits. A change is applied by a soft reset (route refresh or the stored routes), not by resetting the session. |
+| IS-IS neighbor up, but its IPv6 routes are missing | `show isis summary` and the neighbor's LSP in `show isis database detail`: IPv6 prefixes in the IPv6 topology on one router only. Both need `multi-topology` (FRR: `topology ipv6-unicast`), or neither; `transition` while you change over. |
+| IS-IS with multi-topology: IPv6 does not use a link | The link needs an IPv6 link-local address on both ends (`show ipv6 interface IF`). `isis ipv6 metric` sets its cost, `isis metric` only without it. |
+| Traffic avoids an IS-IS link after `mpls ldp sync` | The link has metric 16777214 until LDP is up across it: `show mpls ldp neighbor`, `show isis interface detail`. `mpls ldp igp sync holddown MS` limits the wait. |
+| `another router purged this router's LSP` again and again | Two routers with one system ID (`net`), or one that corrupts LSPs. `originator` names it when that router sends the purge originator (`purge-originator`). |
+| IS-IS drops during a planned restart although `nsf ietf` is configured | The neighbor must be a helper (bgprouter without `nsf ietf helper disable`, IOS); FRR is none. |
+| FRR's `ospfd` crashes (`Received signal 11 ... ospf_spf_calculate_schedule_worker`) at the far end of a virtual link | A bug of FRR (10.2.1), which happens between two FRR routers as well: the router at the near end has an `area N range` that covers networks behind that FRR router, in the area the virtual link crosses. Remove the range, or replace the virtual link. |
 | OSPF converges slowly after `timers throttle spf` or `timers throttle lsa` | During churn the back-off holds SPF (or an LSA) for up to MAX ms. `show ip ospf` shows `Current SPF hold time` and `SPF scheduled to run in`; the hold returns to START/HOLD after twice MAX without a run. Lower MAX if that is too long. |
 | A neighbour's LSAs are retransmitted over and over | `timers lsa arrival` on this router is larger than the neighbour's LSA hold time: copies arriving sooner are dropped. Keep the arrival time below the neighbours' `timers throttle lsa` HOLD (FRR: `timers throttle lsa all`). |
 | OSPF adjacency on a `key-chain` interface does not come up | `show key chain NAME`: a key must be `(sending)` and the neighbour's key id must be `[valid now]` for accepting on both routers; ids, strings and algorithms must match. `show ip ospf interface` says `no key valid for sending` when every send lifetime has ended (the interface then sends nothing). Lifetimes are UTC. The debug log names the reason a packet was dropped (`no key N valid for accepting`, `bad digest`, `authentication length`). |
@@ -1866,6 +1922,10 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | The collector receives no sFlow, `show sflow` counts send errors | No route to the collector in its table (`sflow collector-ip A vrf V`: the VRF), or a firewall drops UDP 6343. `ping vrf V A` from the router. |
 | sFlow sample counts look low or high | The rate is 1 in N of the packets the data source *receives*; traffic leaving through it is not sampled. Collectors scale by the sampling rate in each sample. |
 | RESTCONF answers 403 or 404 to everything | `show restconf`: it needs `restconf` and `ip http secure-server`. A user with a parser view, or whose level `privilege` changes, cannot use it. |
+| NETCONF clients cannot connect to port 830 | `show netconf-yang status`: it needs `netconf-yang`, `ip ssh server` and an SSH user, and a firewall rule for the port where SSH needs one. More in [netconf.md](netconf.md#when-it-does-not-work). |
+| `write memory` or a change is refused: locked by session `netconf-N` | A NETCONF client holds the lock. `show netconf-yang sessions`; `clear netconf-yang session N` ends it. |
+| `netconf: session refused` (WARN, with `user` and `reason`) | The user logged in but gets no NETCONF: it is off, the user has a parser view, or 16 sessions are open. The client only sees the connection close. |
+| `netconf: a client does not read its notifications, session ended` (WARN) | The client subscribed and stopped reading. It has to connect and subscribe again. |
 | `telemetry: receiver lost` (WARN, with `err`), `show telemetry ietf subscription N receiver` shows *Disconnected* | The collector cannot be reached, ended the call or refused the data. `gRPC status 12`: it does not have the service `gRPCMdtDialout`. `x509: ...`: `profile` must name a trustpoint with the CA, and the certificate must have the receiver's address. Another VRF needs `source-vrf`. The router tries again after at most a minute. |
 | A telemetry subscription is *Invalid* | The reason is in `show telemetry ietf subscription N detail`: no filter or update policy, or a path that is not in the models of [restconf.md](restconf.md#models). |
 | Telemetry messages are dropped | The receiver reads more slowly than the period sends: a longer period or a narrower filter. |
@@ -1917,6 +1977,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | UDLD does nothing on a port | `udld enable` covers fibre ports only; use `udld port`. The other end needs UDLD too: `show udld` then stays at *Unknown* |
 | A telephone does not get its voice VLAN | It learns it from CDP or LLDP-MED: is `cdp run` or `lldp run` configured, and allowed on the port? `show cdp neighbors IF detail` and `show lldp neighbors detail` show whether the telephone is heard |
 | A device behind a secure port stops working after another was plugged in | The learned addresses do not age: the first ones stay until the link drops or `clear port-security dynamic interface IF`. |
+| A port with [MACsec](macsec.md) passes nothing, `show macsec` says `Not secured, closed` | The line `Problem` names what is missing. Without one, `show mka sessions`: `Init` means that no peer answers: is MACsec configured there, with a key of the same name (CKN), and does everything between the two pass EAPOL (Ethernet type 0x888e to 01:80:c2:00:00:03; most switches do not)? |
+| `show mka statistics` counts `bad integrity check` or `unknown key name` | The key (CAK) differs, or its name (CKN) |
+| `dot1x: no key for MACsec why=...` (WARN) | The login was accepted, but the RADIUS server sent no key or did not name it: see [what the server needs](macsec.md#hosts-keys-from-8021x). EAP-MD5 never has a key |
+| `macsec: ports that must be secure are kept closed` (ERROR) | The kernel refused, mostly because it has no MACsec (`CONFIG_MACSEC`); `show macsec` has the reason. The ports are closed on purpose and are tried again every second |
+| MACsec is secured, small packets pass and large ones do not | The link does not carry frames that are 32 octets larger: see [MTU](macsec.md#mtu) |
+| `show macsec` counts many `replayed or late` frames | Something between the ends reorders frames (a provider's network, several queues): raise `macsec replay-protection window-size` |
 | `dot1x: host authorized` / `dot1x: host no longer authorized cause=N` (INFO) | A session of [port access control](dot1x.md) began or ended. The cause is the RADIUS Acct-Terminate-Cause: 1 logoff, 2 link lost, 4 no traffic, 5 session time over, 6 cleared or ended by the server, 20 login failed, 21 settings changed or the host moved, 22 port disabled |
 | `dot1x: authentication failed why="rejected by the server"` (INFO), `show authentication sessions` says `Unauth` | The server's log has the reason. For MAB the user name and the password are the MAC address in lower case without separators |
 | `dot1x: authorization failed why=...` (WARN) | The server accepted the host but named something that this router cannot give it: a VLAN or access list that does not exist here, bad entries. The host stays out. Create it, or correct the server |
@@ -2077,8 +2143,8 @@ restart:`. Things to know:
   neighbors (and without listen ranges or the WireGuard mesh) does not wait at all.
 - The other kernel state already survives a restart: nftables rules and conntrack
   (NAT bindings), VRF devices and addresses. OSPF routes survive too when OSPF restarts
-  gracefully as well (`nsf ietf`, see [OSPF graceful restart](#ospf-graceful-restart)); IS-IS
-  and static routes are removed and written again, as before.
+  gracefully as well (`nsf ietf`, see [OSPF graceful restart](#ospf-graceful-restart)), and so do IS-IS
+  routes with `nsf ietf` under `router isis`; static routes are removed and written again, as before.
 - On VPP the dataplane restarts with the daemon, so forwarding is interrupted anyway; the
   router then says so to the neighbors (no forwarding bit) and they flush at once.
 
@@ -2168,7 +2234,11 @@ with the community, and FRR keeps ours as `llgr-stale` when this router is pause
 | Nobody translates an NSSA's externals | `show ip ospf database external` on a backbone router; `translate type7 never` on the border router with the highest router ID | The others still leave the translation to it: configure `translate type7 always` on one of them. |
 | An NSSA has a default route nobody asked for | `show ip ospf database nssa-external 0.0.0.0` names the border router | bgprouter injects one by default: `area A nssa no-default-information`. |
 | Adjacency lost after a key change | `show ip ospf interface` on both ends; `debug ip ospf` names the unknown key ID | Add the new key on every router of the link before removing the old one. |
-| Neighbor missing after `dead-interval minimal` | the same command on the neighbor (`hello timer mismatch` in the debug log) | Every router on the link needs the minimal dead interval. |
+| No neighbor after `ttl-security` | `debug ip ospf`: `drop packet ... ttl-security ttl=1` | The other end needs it too (it sends with TTL 1 otherwise); FRR cannot. `ip ospf ttl-security disable` on that interface. |
+| OSPF has no interfaces and no routes; log `max-lsa: OSPF stops until the ignore time is over` | `show ip ospf`: `Max-lsa exceeded` | Find the router that floods (`show ip ospf database`, by advertising router), or raise `max-lsa`; then `clear ip ospf process`. |
+| Some redistributed prefixes are not announced | `show ip ospf`: `Maximum limit of redistributed prefixes N, exceeded` | Raise `redistribute maximum-prefix`, or filter with a route-map. |
+| A link's network is missing on other routers | `show ip ospf`, `show ip ospf interface`: `prefix-suppression`, there and on the DR | That is what the command does: use the loopback addresses. |
+| A neighbor missing after `dead-interval minimal` | the same command on the neighbor (`hello timer mismatch` in the debug log) | Every router on the link needs the minimal dead interval. |
 
 In a VRF ([PE-CE](vrf-vpn.md#ospf-as-pe-ce-protocol), [sham links](vrf-vpn.md#sham-links)):
 
@@ -2237,7 +2307,10 @@ Things to know:
   drop the adjacency after the dead interval, as before.
 - Graceful stop waits up to one second for the neighbors to acknowledge the grace LSAs.
 - On VPP the dataplane restarts with the daemon, so forwarding stops anyway.
-- IS-IS has no graceful restart.
+- IS-IS restarts the same way with `nsf ietf` under `router isis` (marker `api.sock.gr-isis`): the log says
+  `graceful restart: neighbors told` at the stop, and `show isis summary` shows how the last
+  restart ended (`databases synchronized`, or `grace period expired` when a neighbor did not
+  help or did not come back). FRR's isisd is no helper.
 
 | Symptom | Check | Action |
 |---|---|---|

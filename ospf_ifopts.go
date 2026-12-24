@@ -101,6 +101,8 @@ func (a *OSPFAuth) lines() []string {
 	switch a.Type {
 	case "null":
 		return []string{"authentication null"}
+	case "key-chain":
+		return []string{"authentication key-chain " + a.KeyChain}
 	case "md5":
 		out := []string{"authentication message-digest"}
 		for _, k := range a.md5Keys() {
@@ -223,7 +225,7 @@ func (ic *OSPFIfaceConf) validateTimers() error {
 			return fmt.Errorf("%s: retransmit-interval and transmit-delay are 1-65535 seconds", where)
 		}
 	}
-	return nil
+	return ic.OSPF2IfaceOpts.validate(where) // ospf2_opts.go
 }
 
 func (ic *OSPFIfaceConf) timerLines() []string {
@@ -237,7 +239,7 @@ func (ic *OSPFIfaceConf) timerLines() []string {
 	if ic.TransmitDelay > 0 {
 		out = append(out, fmt.Sprintf("transmit-delay %d", ic.TransmitDelay))
 	}
-	return out
+	return append(out, ic.OSPF2IfaceOpts.lines()...) // ospf2_opts.go
 }
 
 // ---- grammar
