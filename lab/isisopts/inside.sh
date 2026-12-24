@@ -56,6 +56,7 @@ $(iface eth1 10.76.13.1 2001:db8:76:13::1/64)
 $(iface eth2 10.76.14.1 2001:db8:76:14::1/64)
 router isis
  net 49.0001.0000.0000.0001.00
+ hostname go
  purge-originator
  nsf ietf
  nsf t3 manual 60
@@ -66,12 +67,14 @@ $(iface eth0 10.76.12.2)
 $(iface eth1 10.76.23.2 2001:db8:76:23::2/64)
 router isis
  net 49.0001.0000.0000.0002.00
+ hostname gb
 $mt
 X
 router gc 4 <<X
 $(iface eth0 10.76.14.4 2001:db8:76:14::4/64)
 router isis
  net 49.0001.0000.0000.0004.00
+ hostname gc
 $mt
 X
 h fa ip addr add 10.76.13.3/24 dev eth0; h fa ip addr add 2001:db8:76:13::3/64 dev eth0 nodad
@@ -89,6 +92,7 @@ router isis X
  is-type level-2-only
  topology ipv6-unicast
  purge-originator
+ lsp-gen-interval 1
 X
 chown -R frr:frr /run/fa
 for d in zebra isisd; do h fa /usr/lib/frr/$d -d -i /run/fa/$d.pid --vty_socket /run/fa -z /run/fa/zserv.api -f /run/fa/frr.conf 2>/dev/null; done
