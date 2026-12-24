@@ -156,6 +156,13 @@ ip nat inside source list 1 pool PUB
   route-map form, no allocation options on such a pool; outside hosts cannot open
   connections to a bound address (IOS allows it while the binding lasts).
 
+### Many subscribers (carrier-grade NAT)
+
+`ip nat settings mode cgn` with `ip nat settings pap ... bpa` gives each inside host one address
+of the pool and blocks of its ports, with one log line per block instead of one per
+connection; `ip nat inside source deterministic` computes both from the host's address. Limits
+per host and VRF, endpoint-independent mapping and the log are there too: [cgnat.md](cgnat.md).
+
 ### Access lists, exemptions and object groups
 
 The list may be a standard list (`access-list 1-99`, `ip access-list standard NAME`) or an
@@ -597,6 +604,9 @@ NAT timeouts, set the kernel's timeouts for **every** tracked connection:
 | `ip nat translation syn-timeout S` | `nf_conntrack_tcp_timeout_syn_sent`, `_syn_recv` | 120, 60 |
 | `ip nat translation timeout S` | `nf_conntrack_generic_timeout` (other protocols) | 600 |
 | `ip nat translation max-entries N` | `nf_conntrack_max`, the size of the table | depends on memory |
+
+`max-entries all-host`, `host`, `all-vrf` and `vrf` limit the translations of hosts and VRFs
+instead: [cgnat.md](cgnat.md#limits).
 
 - Unset, the kernel's own values apply. The values found before the first change are kept
   in `/run/bgprouter/conntrack-sysctl.json`; `no ip nat translation ...` writes them back,

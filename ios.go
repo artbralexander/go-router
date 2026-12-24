@@ -2248,6 +2248,9 @@ func (b *iosB) finish() error {
 	if err := b.finishDNS(); err != nil {
 		return err
 	}
+	if c.WAN == nil && len(b.pdLAN) == 0 {
+		c.WAN = accessRAClient(c, b.autocfg) // v6access.go
+	}
 	if w := c.WAN; w != nil {
 		v := b.autocfg[w.Interface]
 		w.AcceptRA = &v
@@ -3276,7 +3279,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "%s", line)
 			}
 		}
-		if len(f.SourceNAT)+len(f.OutsideNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) || fwModeUsed(f) {
+		if len(f.SourceNAT)+len(f.OutsideNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.CGN != nil || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) || fwModeUsed(f) {
 			sep()
 		}
 	}

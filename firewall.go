@@ -67,6 +67,8 @@ type FirewallConfig struct {
 	MACAccessGroups []MACAccessGroup `json:"mac_access_groups,omitempty"`
 	// NATSourceRules are VyOS-style "nat source rule N" blocks (nat_rule.go)
 	NATSourceRules []NATSourceRule `json:"nat_source_rules,omitempty"`
+	// CGN is carrier-grade NAT: "ip nat settings" and what belongs to it (cgnat.go)
+	CGN *CGNConfig `json:"cgn,omitempty"`
 	// l2Ports are the layer 2 ports, by kind, bound before compiling (fw_bridge.go)
 	l2Ports map[string]string
 
@@ -378,6 +380,7 @@ func compileRouterFirewallOpts(c *Config, opts fwCompileOpts) (string, *fwPolicy
 	if err != nil {
 		return "", nil, err
 	}
+	opts.Forward = accessForwardRules(c)
 	return compileRulesetOpts(c.Firewall, c.DHCP6, controlPlaneRules(c), c.vrfOf, n64, opts)
 }
 
@@ -537,6 +540,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 		return "", nil, err
 	}
 	tr.snat4 = append(tr.snat4, snat64...)
+	fwd64 = append(fwd64, opts.Forward...)
 	w("  chain forward {")
 	w("    type filter hook forward priority filter; policy %s;", fwdPol)
 	if c.MSSClamp {
@@ -594,7 +598,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	w("}")
 	// NAT: IPv4 and IPv6 need their own tables, loaded only when used
 	nat := func(family string, lists, dnat, snat []string) {
-		if len(dnat)+len(snat) == 0 {
+		if len(dnat)+len(snat) == 0 && (family != "ip" || len(tr.zones) == 0) {
 			return
 		}
 		w("table %s bgprouter_nat {", family)
@@ -798,6 +802,10 @@ func firewallStatus() (string, error) {
 				out = append(out, more...)
 			}
 		}
+	}
+	// carrier-grade NAT's, without the elements: a subscriber has several
+	if more, err := exec.Command("nft", "-t", "list", "table", "ip", cgnTable).Output(); err == nil {
+		out = append(out, more...)
 	}
 	return string(out), nil
 }

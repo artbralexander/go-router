@@ -143,14 +143,14 @@ func natShowNode() *cliNode {
 			return c.showNATTranslations(url.Values{"vrf": {a[len(a)-1]}}, verb)
 		}
 	}
-	return kw("nat", "IP NAT information",
+	return kw("nat", "IP NAT information", append(cgnShowNodes(), // carrier-grade NAT (cli_cgnat.go)
 		kw("translations", "Translation entries", append(protos,
 			addr("inside", "inside-local", "Translations of an inside local address"),
 			addr("outside", "outside", "Translations to an outside address, local or global"),
 			kw("vrf", "Translations of a VRF's statements (default: of the global ones)", param("WORD", "VRF name",
 				kw("verbose", "With timeouts, state and counters").do(vrf(true))).do(vrf(false))),
 			verbose(nil))...).do(tr(nil)),
-		kw("statistics", "Translations, interfaces and per-statement counters").do(func(c *cliCtx, _ []string) error { return c.showNATStatistics() }))
+		kw("statistics", "Translations, interfaces and per-statement counters").do(func(c *cliCtx, _ []string) error { return c.showNATStatistics() }))...)
 }
 
 // nat66ShowNode is "show nat66".

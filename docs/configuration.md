@@ -544,7 +544,7 @@ interfaces on the router and those already in the configuration. `interface NAME
 | `LoopbackN`, `loN` | N is 0-9999999; see [loopback interfaces](#loopback-interfaces) |
 | `wgN` | New [WireGuard tunnel](wireguard.md); needs `wireguard private-key` |
 | `Virtual-TemplateN` | For [VPN clients](#vpn-clients); needs `tunnel source`, `tunnel mode ipsec` and `tunnel protection` |
-| `TunnelN`, `greN` | New GRE, IP or [IPsec](ipsec.md) tunnel; needs `tunnel source` and `tunnel destination` (`gre0` is reserved) |
+| `TunnelN`, `greN` | New GRE, IP or [IPsec](ipsec.md) tunnel; needs `tunnel source` and `tunnel destination`, or `tunnel mode nat64 clat` (`gre0` is reserved) |
 | `dialN`, `dialerN`, `pppoeN`, `pppN` | New PPPoE client; needs `source interface` and `ppp chap hostname` |
 
 Anything else is refused with `% Invalid interface`, so a mistyped port name creates
@@ -668,6 +668,8 @@ tunnel device of the interface's name; the full guide is [tunnels.md](tunnels.md
 | `tunnel mode ipip` | IPv4 | IPv4, protocol 4 | `ipip` (mode ipip) |
 | `tunnel mode ipv6ip` | IPv6 (6in4, as a tunnel broker uses) | IPv4, protocol 41 | `sit` (mode ip6ip) |
 | `tunnel mode ipv6` | IPv4 and IPv6 | IPv6, next header 4 or 41 | `ip6tnl` (mode any) |
+| `tunnel mode nat64 clat` | IPv4, translated by the provider's NAT64 ([464XLAT](ipv4-over-ipv6.md)) | IPv6 | `tun` |
+| `tunnel mode ds-lite` | IPv4 to the provider's AFTR ([DS-Lite](ipv4-over-ipv6.md#ds-lite-b4)) | IPv6, next header 4 | `ip6tnl` (mode ipip6) |
 | `tunnel mode ipsec ipv4` | IPv4 and IPv6, encrypted ([below](#ipsec-tunnels)) | IPv4, ESP | `xfrm` |
 | `tunnel mode ipsec ipv6` | IPv4 and IPv6, encrypted | IPv6, ESP | `xfrm` |
 
@@ -701,6 +703,9 @@ ipv6 route ::/0 Tunnel4
 | Command | Default | Notes |
 |---|---|---|
 | `tunnel source`, `tunnel destination` | required | Addresses of the mode's transport family; `tunnel source` may name an interface |
+| `tunnel destination dhcp` | - | `ds-lite` only: the AFTR that DHCPv6 option 64 names |
+| `tunnel nat64 prefix X:X::X/M` | discovered | `nat64 clat` only: the provider's NAT64 prefix |
+| `tunnel clat source dhcp-pd [subnet-id N] \| autoconfig \| X:X::X/M` | none | `nat64 clat` only: the IPv6 addresses IPv4 hosts appear under ([ipv4-over-ipv6.md](ipv4-over-ipv6.md#464xlat-customer-side-clat)) |
 | `tunnel vrf NAME` | global table | Outer lookup in VRF NAME, for every mode |
 | `tunnel key N` | none | GRE modes only |
 | `tunnel ttl <1-255>` | inherit the inner TTL (IPv4 transport); hop limit 64 (IPv6 transport) | |
@@ -3851,6 +3856,15 @@ ip nat inside source static tcp 192.168.1.5 443 interface eth0 9443 vrf red ! al
 ip nat translation tcp-timeout 86400                                 ! conntrack timeouts in seconds, for all connections:
 ip nat translation udp-timeout 300                                   !  also icmp-timeout, finrst-timeout, syn-timeout,
 ip nat translation max-entries 262144                                !  timeout (other protocols); max-entries: table size
+ip nat translation max-entries all-host 1000                         !  translations of each inside host (carrier-grade NAT, cgnat.md);
+ip nat translation max-entries host 10.0.0.9 5000                    !  also "all-vrf N" and "vrf NAME N"
+ip nat settings mode cgn                                             ! carrier-grade NAT (cgnat.md): "pool ... overload" statements
+ip nat settings pap limit 120 bpa set-size 512 max-sets 4            !  pair each host with an address and give it port blocks;
+                                                                     !  limit 30|60|120|250|500|1000, set-size 64 to 2048, step-size 1, single-set
+no ip nat settings support mapping outside                           ! endpoint-independent mapping and filtering
+ip nat inside source deterministic 100.64.0.0/20 pool DET            ! address and ports computed (RFC 7422); [vrf NAME] [set-size N]
+ip nat log translations syslog                                       ! port blocks and other translations in the log
+ip nat log translations flow-export ipfix udp destination 192.0.2.50 4739 vrf MGMT source eth3 ! or v9
 ip conntrack exclude access-list NOTRACK                             ! extension: what the list permits is not tracked (notrack)
 ipv6 conntrack exclude access-list NOTRACK6                          !  no NAT and no state for it (nat.md)
 nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64            ! with nat66 inside|outside on interfaces

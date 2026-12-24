@@ -53,6 +53,9 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"ospf3 external": {encodeExternal6LSA(prefixes[1], 20, true, ip("2001:db8::9"))}, "ospf3 asbr": {encodeInterRtr6LSA(0x13, 10, 5)},
 		"hsrp":        {hsrpTestMsg(false).encode(hsrpSigner{text: "cisco"}), hsrpTestMsg(true).encode(hsrpSigner{md5: true, key: "k"}), hsrpTestMsg(true).encode(hsrpSigner{text: "cisco"})},
 		"hsrp packet": {hsrpPacket(ip("192.0.2.1"), true, hsrpTestMsg(true).encode(hsrpSigner{})), hsrpPacket(ip("fe80::1"), true, hsrpTestMsg(true).encode(hsrpSigner{}))},
+		"pref64":      {appendPREF64(append([]byte{134}, make([]byte, 15)...), pfx("64:ff9b::/96"), time.Hour)},
+		"aftr name":   {aftrOption("aftr.example.net")},
+		"clat packet": {udp4(clatHost, clatLong, 1500), tcp6(clatSrv6, clatHost6, 2, []byte{2, 4, 5, 0xb4}, 9), mk6(clatSrv6, clatHost6, 58, 64, 0, l4(58, clatSrv6, clatHost6, icmpMsg(1, 4, 0, udp6(clatHost6, clatSrv6, 20))))},
 		"vrrp2":       {advert4v2(ip("192.0.2.2"), 7, 100, time.Second, []netip.Addr{ip("192.0.2.254")})},
 		"dns message": {dns, answer}, "dns records": {answer}, "dns question": {dns}, "mdns": {answer},
 		"dhcp":  {(&dhcpPacket{Op: 1, XID: 1, CHAddr: mustMAC("02:00:00:00:00:01")}).encode()},
@@ -83,6 +86,8 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"ikev2 ts":             {encodeIKETS(anyTS(true, true))},
 		"ikev2 id":             {ikeID{ikeIDFQDN, "a.example.com"}.body(), ikeAddrID(ip("192.0.2.1")).body()},
 		"nhrp":                 {nhrpFuzzFix(mustHex("000108000000000000ff0040000000000100010004040000000000010000001cc0000201ac100001ac100002"))},
+		"nft set elements":     {nftKeysSeed()},
+		"cgnat state":          {[]byte(`{"subscribers":[{"pool":"P","inside":"10.0.0.1","address":"198.51.100.1","blocks":[{"global":"198.51.100.1","first":1024,"size":64,"since":"2026-01-02T03:04:05Z"}]}]}`)},
 		"address list":         {[]byte("192.0.2.0/24 # x\n198.51.100.1 - 198.51.100.9\n"), []byte("192.0.2.1,192.0.2.9,DE\n"), []byte(`{"a":[{"b":"192.0.2.1"}]}`)},
 		"dns blocklist":        {[]byte("0.0.0.0 ads.example\n||ads.example^\n@@||a.example^\n"), []byte("ads.example\n*.b.example\n")},
 		"tunnel encap":         {mustAttr(t, testSite())},
@@ -138,9 +143,14 @@ func tryParser(parse func([]byte), b []byte) (bad string) {
 			bad = "panicked"
 		}
 	}()
-	start := time.Now()
-	parse(slices.Clone(b))
-	if d := time.Since(start); d > 5*time.Second {
+	// slow every time, or the machine only gave this process no CPU for a while
+	for range 3 {
+		start := time.Now()
+		parse(slices.Clone(b))
+		d := time.Since(start)
+		if d <= 5*time.Second {
+			return ""
+		}
 		bad = "took " + d.String()
 	}
 	return
