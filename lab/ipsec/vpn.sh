@@ -87,7 +87,8 @@ X
   rm -f /var/run/charon.pid "$v"; : >$d/charon.log
   STRONGSWAN_CONF=$d/strongswan.conf ip netns exec $1 /usr/lib/strongswan/charon >/dev/null 2>&1 &
   echo $! >$d/pid
-  for i in $(seq 50); do [ -S $v ] && sw $1 --stats >/dev/null 2>&1 && return; sleep 0.1; done
+  # the first start reads all plugins from the disk: 3 s on an idle host, 0.1 s afterwards
+  for i in $(seq 300); do [ -S $v ] && sw $1 --stats >/dev/null 2>&1 && return; sleep 0.1; done
   bad "strongSwan starts in $1" "$(tail -5 $d/charon.log)"
 }
 ssstop() { [ -f /tmp/ss-$1/pid ] && kill -9 $(cat /tmp/ss-$1/pid) 2>/dev/null; sleep 0.2; ip -n $1 xfrm state flush; ip -n $1 xfrm policy flush; ip -n $1 route flush table 220 2>/dev/null; }
