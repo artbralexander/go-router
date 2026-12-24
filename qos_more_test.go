@@ -660,8 +660,11 @@ func TestCoPPPeersOfEveryInstance(t *testing.T) {
 	pim := func(addr string) *PIM {
 		return &PIM{ifaces: []*pimIface{{nbrs: map[netip.Addr]*pimNbr{netip.MustParseAddr(addr): {}}}}}
 	}
-	r := &Router{st: newUnitState(), ospf6: o6("fe80::1"), ospf6v4: o6("fe80::2"),
-		vrfIGPs: map[string]*vrfIGP{"red": {ospf6: o6("fe80::3"), ospf6v4: o6("fe80::4")}},
+	babel := func(addr string) *Babel { // and one neighbor that does not hear us
+		return &Babel{ifs: map[string]*babelIf{"eth0": {nbrs: map[netip.Addr]*babelNbr{netip.MustParseAddr(addr): {cost: 96}, netip.MustParseAddr("fe80::bad"): {cost: babelInfinity}}}}}
+	}
+	r := &Router{st: newUnitState(), ospf6: o6("fe80::1"), ospf6v4: o6("fe80::2"), babel: babel("fe80::5"),
+		vrfIGPs: map[string]*vrfIGP{"red": {ospf6: o6("fe80::3"), ospf6v4: o6("fe80::4"), babel: babel("fe80::6")}},
 		pims:    pimRunning{"": pim("192.0.2.1"), "red": pim("192.0.2.2")}}
 	h := &hsrpRun{st: HSRPStatus{Active: &HSRPPeerStatus{Address: "192.0.2.3"}, Standby: &HSRPPeerStatus{Address: "192.0.2.9", Local: true}}}
 	h.cfg.Store(&hsrpSpec{})
@@ -671,7 +674,7 @@ func TestCoPPPeersOfEveryInstance(t *testing.T) {
 	t.Cleanup(func() { coppTCPSessions = saved })
 	coppTCPSessions = func() []coppTCP { return nil }
 	got, _ := r.coppElements(false)
-	want := []string{"cp_ip4 192.0.2.1 . 103", "cp_ip4 192.0.2.2 . 103", "cp_ip6 fe80::1 . 89", "cp_ip6 fe80::2 . 89", "cp_ip6 fe80::3 . 89", "cp_ip6 fe80::4 . 89", "cp_udp4 192.0.2.3 . 1985"}
+	want := []string{"cp_ip4 192.0.2.1 . 103", "cp_ip4 192.0.2.2 . 103", "cp_ip6 fe80::1 . 89", "cp_ip6 fe80::2 . 89", "cp_ip6 fe80::3 . 89", "cp_ip6 fe80::4 . 89", "cp_udp4 192.0.2.3 . 1985", "cp_udp6 fe80::5 . 6696", "cp_udp6 fe80::6 . 6696"}
 	if !slices.Equal(sortedKeys(got), want) {
 		t.Errorf("elements %q", sortedKeys(got))
 	}

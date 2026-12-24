@@ -242,6 +242,30 @@ func (r *Router) babelAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	})
 }
 
+// babelCoPPPeers are the neighbors that control plane policing must not cut off: those we
+// exchange routes with, both ways (coppPeerSources).
+func babelCoPPPeers(r *Router) (out []coppPeer) {
+	add := func(b *Babel) {
+		if b == nil {
+			return
+		}
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		for _, i := range b.ifs {
+			for a, n := range i.nbrs {
+				if n.cost != babelInfinity {
+					out = append(out, coppPeer{addr: a, port: babelPort})
+				}
+			}
+		}
+	}
+	add(r.babel)
+	for _, h := range r.vrfIGPs {
+		add(h.babel)
+	}
+	return out
+}
+
 // babel opens the port on the interfaces that run the protocol, to their own links.
 func (a *allowList) babel() {
 	var names []string
