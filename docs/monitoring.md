@@ -679,11 +679,14 @@ scrape_configs:
 | `bgprouter_interface_info` | `interface`, `ifindex`, `description`, `dataplane` (`kernel` or `vpp`) |
 | `bgprouter_interface_{admin,oper}_up`, `_mtu_bytes`, `_speed_bits_per_second` | `interface` |
 | `bgprouter_interface_{receive,transmit}_{bytes,packets,errors,drops}_total` | `interface` (VPP's counters on VPP ports) |
+| `bgprouter_bgp_neighbor_slow` (1 while a [slow peer](routing.md#slow-peers)), `_queue_bytes` | `vrf`, `neighbor`, `remote_as`; while slow peer handling is configured or messages wait |
 | `bgprouter_bgp_neighbor_up`, `_state` (1 idle .. 6 established), `_messages_{received,sent}_total`, `_prefixes_{received,sent}` | `vrf`, `neighbor`, `remote_as`, `family` |
 | `bgprouter_ospf_neighbor_full`, `_state` (1 down .. 8 full) | `version` (2 or 3), `neighbor`, `interface`; `address_family="ipv4"` for OSPFv3 neighbors of the IPv4 family |
 | `bgprouter_isis_adjacency_up` | `system`, `interface`, `level` |
 | `bgprouter_rib_routes` | `vrf`, `protocol` (selected routes) |
 | `bgprouter_conntrack_entries`, `bgprouter_conntrack_max` | |
+| `bgprouter_cgnat_subscribers`, `_port_blocks`, `_port_blocks_used`, `_refused_total`, `_exhausted_total` | `pool`: [carrier-grade NAT](cgnat.md). Alert when `_refused_total` grows |
+| `bgprouter_cgnat_log_lost_total` | log records dropped |
 | `bgprouter_dhcp_leases` | `pool` (active DHCPv4 leases) |
 | `bgprouter_load_average`, `_cpu_utilization_percent`, `_memory_{total,available}_bytes`, `_process_heap_bytes`, `_goroutines`, `_system_uptime_seconds`, `_filesystem_{size,free}_bytes` | `minutes`, `mount` |
 | `bgprouter_snmp_{requests,bad_community,usm_errors,traps_sent,trap_errors}_total` | when the agent runs |

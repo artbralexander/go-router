@@ -357,8 +357,12 @@ func TestOSPFGracefulRestart(t *testing.T) {
 				labIf{seg: "s", addr: "10.0.0.1/24", cost: 10, bcast: tc.bcast}, labIf{addr: "10.1.1.1/32", loop: true})
 			var during atomic.Bool
 			go func() { // r1b computes no routes before the restart ends
-				for r1b.Status().GR.Restarting {
-					if len(r1b.Status().Routes) > 0 {
+				for {
+					st := r1b.Status() // one snapshot: the restart may end between two
+					if !st.GR.Restarting {
+						return
+					}
+					if len(st.Routes) > 0 {
 						during.Store(true)
 					}
 					time.Sleep(20 * time.Millisecond)

@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -21,7 +22,7 @@ func (c *cliCtx) ipsecStatus(iface string) (IPsecStatus, error) {
 	if iface != "" {
 		var keep []IPsecTunnelStatus
 		for _, t := range st.Tunnels {
-			if t.Name == linuxName(iface) {
+			if t.Name == linuxName(iface) || slices.Contains(t.Shared, linuxName(iface)) {
 				keep = append(keep, t)
 			}
 		}
@@ -115,7 +116,19 @@ func (c *cliCtx) showIPsecSAs(iface string) error {
 		fmt.Fprintf(c.out, "interface: %s\n", displayName(t.Name, c.cisco))
 		fmt.Fprintf(c.out, "  profile: %s, fvrf/ivrf: %s, state: %s\n", t.Profile, ipsecVRFs(t), t.State)
 		fmt.Fprintf(c.out, "  local crypto endpt.: %s, remote crypto endpt.: %s\n", orStr(t.Local, "-"), t.Remote)
-		fmt.Fprintf(c.out, "  ip mtu %d, interface id %#x\n", t.MTU, t.IfID)
+		if len(t.Assigned) > 0 {
+			fmt.Fprintf(c.out, "  user: %s, assigned: %s\n", orStr(t.User, "-"), strings.Join(t.Assigned, " "))
+		}
+		if t.Protects == "remote access" {
+			fmt.Fprintf(c.out, "  clients of remote access, ip mtu %d, interface id %#x\n", t.MTU, t.IfID)
+		} else if t.Protects != "" {
+			fmt.Fprintf(c.out, "  protects: %s%s, ip mtu %d\n", t.Protects, c.greShared(t), t.MTU)
+		} else {
+			fmt.Fprintf(c.out, "  ip mtu %d, interface id %#x\n", t.MTU, t.IfID)
+		}
+		if t.Host != "" {
+			fmt.Fprintf(c.out, "  the peer is behind a NAT, its GRE address: %s\n", t.Host)
+		}
 		n := 0
 		for _, s := range t.IKE {
 			for _, ch := range s.Children {
@@ -131,7 +144,7 @@ func (c *cliCtx) showIPsecSAs(iface string) error {
 				if ch.Replay > 0 {
 					replay = fmt.Sprintf("replay window %d", ch.Replay)
 				}
-				fmt.Fprintf(c.out, "    %s, %s, carries %s, %s, status %s\n", ch.Suite, ch.Encap, ch.Carries, replay, state)
+				fmt.Fprintf(c.out, "    %s, %s, %s mode, carries %s, %s, status %s\n", ch.Suite, ch.Encap, orStr(ch.Mode, "tunnel"), ch.Carries, replay, state)
 				fmt.Fprintf(c.out, "      #pkts encaps: %d (%d bytes), #pkts decaps: %d (%d bytes)\n", ch.OutPackets, ch.OutBytes, ch.InPackets, ch.InBytes)
 				out := "none"
 				if ch.SPIOut != 0 {
@@ -141,11 +154,28 @@ func (c *cliCtx) showIPsecSAs(iface string) error {
 				fmt.Fprintf(c.out, "      age %s, rekey in %s, expires in %s\n", c.since(ch.Created), c.span(ch.Rekey), c.span(ch.Expires))
 			}
 		}
-		if n == 0 {
+		if t.State == "LISTENING" {
+			if t.Protects == "remote access" {
+				fmt.Fprintln(c.out, "    waits for clients")
+				continue
+			}
+			fmt.Fprintln(c.out, "    waits for peers; GRE without encryption is dropped in both directions")
+		} else if n == 0 {
 			fmt.Fprintln(c.out, "    no SAs: what is routed into the tunnel is dropped")
 		}
 	}
 	return nil
+}
+
+func (c *cliCtx) greShared(t IPsecTunnelStatus) string {
+	if len(t.Shared) == 0 {
+		return ""
+	}
+	var names []string
+	for _, n := range t.Shared {
+		names = append(names, displayName(n, c.cisco))
+	}
+	return ", shared with " + strings.Join(names, ", ")
 }
 
 func (c *cliCtx) showCryptoSession() error {
@@ -162,6 +192,12 @@ func (c *cliCtx) showCryptoSession() error {
 			fmt.Fprintf(c.out, "Session status: %s\n", t.State)
 		}
 		fmt.Fprintf(c.out, "Peer: %s, fvrf/ivrf: %s\n", t.Remote, ipsecVRFs(t))
+		if len(t.Assigned) > 0 {
+			fmt.Fprintf(c.out, "User: %s, assigned address: %s\n", orStr(t.User, "-"), strings.Join(t.Assigned, " "))
+		}
+		if !t.Until.IsZero() {
+			fmt.Fprintf(c.out, "Session ends in: %s\n", c.span(t.Until))
+		}
 		for _, s := range t.IKE {
 			if s.RemoteID != "" {
 				fmt.Fprintf(c.out, "  Phase1_id: %s\n", s.RemoteID)
@@ -208,9 +244,15 @@ func ipsecClearNode() *cliNode {
 		return kw("interface", "Of one tunnel", interfaceParam("Tunnel interface").do(do(what)))
 	}
 	return kw("crypto", "IPsec sessions",
+		kw("pki", "Public Key Infrastructure", kw("crls", "Forget CRLs and OCSP answers; they are fetched again when needed").do(func(c *cliCtx, _ []string) error {
+			return c.post("/api/pki/crls/clear")
+		})),
 		kw("ikev2", "IKEv2", kw("sa", "Delete the IKE SAs with their IPsec SAs; they are negotiated again", one("ike")).do(do("ike"))),
 		kw("sa", "Delete the IPsec SAs; new ones are negotiated", one("sa")).do(do("sa")),
-		kw("session", "The same as clear crypto ikev2 sa", one("ike")).do(do("ike")))
+		kw("session", "The same as clear crypto ikev2 sa", one("ike"),
+			kw("username", "Disconnect a VPN client", param("WORD", "User name, or IKE identity without one").do(func(c *cliCtx, a []string) error {
+				return c.post("/api/crypto/ipsec/clear?" + url.Values{"user": {a[0]}}.Encode())
+			}))).do(do("ike")))
 }
 
 // ikeDescribe lists the payloads of a message for "debug crypto ikev2": types and

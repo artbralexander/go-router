@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"io"
 	"net"
 	"net/netip"
 	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -110,7 +112,8 @@ func TestGRRestartSweepOnlyUnwritten(t *testing.T) {
 	defer g.stop()
 	grNote.Store(g)
 	b1, _, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
-	b2, _, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
+	b2, se2, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
+	b2.peers = map[netip.Addr]*Peer{se2.peer.addr: se2.peer} // somebody to wait for
 	b1.cfg.GracefulRestart, b2.cfg.GracefulRestart = true, true
 	g.join(b1)
 	g.join(b2)
@@ -444,4 +447,74 @@ func TestGRHelperKeepsListedFamilies(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 	b.stale[se.peer].timer.Stop()
+}
+
+// An instance without neighbors has nobody to wait for: the sweep does not wait for the
+// select-defer timer. With a listen range a neighbor may still come.
+func TestGRRestartNoNeighbors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		prep func(b *BGP, p *Peer)
+		wait bool
+	}{
+		{"none", func(b *BGP, p *Peer) {}, false},
+		{"shut", func(b *BGP, p *Peer) { p.cfg.Shutdown = true; b.peers[p.addr] = p }, false},
+		{"neighbor", func(b *BGP, p *Peer) { b.peers[p.addr] = p }, true},
+		{"listen range", func(b *BGP, p *Peer) { b.cfg.ListenRanges = []ListenRange{{}} }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := &recordDeletes{}
+			g := newGRRestart(&Config{BGP: &BGPConfig{GracefulRestart: true}}, true, []grKey{{254, pfx("10.7.0.0/16")}}, k.fn)
+			defer g.stop()
+			b, se, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
+			b.cfg.GracefulRestart = true
+			b.peers = map[netip.Addr]*Peer{}
+			tc.prep(b, se.peer)
+			g.join(b)
+			g.seal()
+			if tc.wait {
+				time.Sleep(50 * time.Millisecond)
+				if g.status().Converged || len(k.list()) != 0 {
+					t.Fatalf("swept: %+v", g.status())
+				}
+				return
+			}
+			waitFor(t, 5*time.Second, "sweep", func() bool { return g.status().Converged && len(k.list()) == 1 })
+		})
+	}
+}
+
+// A full stop closes the sessions long before the instance is cancelled: neither side's
+// reconnection may bring one up in between. It would announce the routes again and then
+// vanish without a NOTIFICATION, and the neighbor would keep them as stale.
+func TestGRFullStopStaysDown(t *testing.T) {
+	t.Parallel()
+	pa, pb := freePort(t, "127.0.0.1"), freePort(t, "127.0.0.2")
+	ribA, ribB := loopRIB(), loopRIB()
+	a, err := newBGP(&BGPConfig{ASN: 65001, Listen: "127.0.0.1:" + strconv.Itoa(pa), HoldTime: 9, ConnectRetry: 1,
+		GracefulRestart: true, Networks: []string{"10.10.0.0/16"},
+		Neighbors: []NeighborConfig{{Address: "127.0.0.2", RemoteAS: 65002, Port: pb, LocalAddress: "127.0.0.1"}}}, ip("1.1.1.1"), ribA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := newBGP(&BGPConfig{ASN: 65002, Listen: "127.0.0.2:" + strconv.Itoa(pb), HoldTime: 9, ConnectRetry: 1,
+		GracefulRestart: true,
+		Neighbors:       []NeighborConfig{{Address: "127.0.0.1", RemoteAS: 65001, Port: pa, LocalAddress: "127.0.0.2"}}}, ip("2.2.2.2"), ribB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.log, b.log = discardLogger(), discardLogger()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go a.Run(ctx)
+	go b.Run(ctx)
+	waitFor(t, 15*time.Second, "the route from A", func() bool { return selected(ribB, "10.10.0.0/16") != nil })
+
+	a.Shutdown()
+	waitFor(t, 5*time.Second, "B to flush the route", func() bool { return selected(ribB, "10.10.0.0/16") == nil })
+	for end := time.Now().Add(2500 * time.Millisecond); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if selected(ribB, "10.10.0.0/16") != nil {
+			t.Fatal("the stopping router announced its routes again")
+		}
+	}
 }

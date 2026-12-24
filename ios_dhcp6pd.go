@@ -74,7 +74,7 @@ func addDHCP6PDGrammar(g map[string]*cliNode) {
 		kw("pool", "IPv6 local prefix pool (for prefix delegation)",
 			param("WORD", "Pool name",
 				param("X:X::X/M", "Prefix of the pool",
-					param("<8-64>", "Length of each delegated prefix").set(func(b *iosB, t []string) error {
+					param("<8-128>", "Length of each delegated prefix (8-64), or 128: single addresses for VPN clients").set(func(b *iosB, t []string) error {
 						d := b.dhcp6()
 						n, _ := strconv.Atoi(t[5])
 						for i := range d.LocalPools {

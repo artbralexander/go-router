@@ -189,6 +189,10 @@ func tunnelKernelReason(ic InterfaceConf) string {
 	switch {
 	case ic.GRE != nil && isIPsecMode(ic.GRE.Mode):
 		return "tunnel mode " + ic.GRE.mode().words + " (IPsec runs in the kernel)" // ipsec_run.go
+	case ic.GRE.access():
+		return "tunnel mode " + ic.GRE.mode().words + " (runs in the kernel)" // v6access.go
+	case ic.GRE.greProtected():
+		return ic.GRE.kernelOnly() // ipsec_gre.go
 	case ic.GRE != nil && ic.GRE.Mode != "":
 		return "tunnel mode " + ic.GRE.mode().words + " (VPP carries GRE over IPv4 only)"
 	case ic.GRE != nil && ic.GRE.kernelOnly() != "": // tunnels area, wave B (tunnel_fw.go)
@@ -210,6 +214,13 @@ func tunnelVPPModes(c *Config, set func(name, why string)) {
 		why := tunnelKernelReason(ic)
 		if ic.GRE == nil || why == "" {
 			continue
+		}
+		if ic.GRE.access() { // both the port the address is on and the one towards the provider
+			for _, p := range []string{ic.GRE.Source, accessUplinkName(c, ic.GRE.Source)} {
+				if _, err := netip.ParseAddr(p); err != nil {
+					set(p, "source of "+ic.Name+": "+why)
+				}
+			}
 		}
 		src, err := ic.GRE.resolveSource(c.Interfaces)
 		if err != nil {

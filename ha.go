@@ -200,6 +200,7 @@ func (r *Router) haUnits(old, target *Config, add func(*unit) *unit) {
 					}
 				}
 				w.release = func() bool { return r.ctx.Err() == nil }
+				w.follow(&r.access) // v6access.go
 				h := r.haState()
 				h.mu.Lock()
 				h.extra[iface] = w

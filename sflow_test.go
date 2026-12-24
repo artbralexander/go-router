@@ -200,7 +200,8 @@ func TestSFlowAgent(t *testing.T) {
 			}
 			return src, nil
 		},
-		dial: func(c *SFlowConfig) (net.Conn, error) { return net.DialUDP("udp", nil, ln.LocalAddr().(*net.UDPAddr)) },
+		ifindex: func(string) uint32 { return 0 },
+		dial:    func(c *SFlowConfig) (net.Conn, error) { return net.DialUDP("udp", nil, ln.LocalAddr().(*net.UDPAddr)) },
 		counters: func(iface string) (sflowIfCounters, error) {
 			return sflowIfCounters{Index: 42, Type: 6, InOctets: 1000, Status: 3}, nil
 		},
@@ -247,4 +248,61 @@ func TestSFlowAgent(t *testing.T) {
 	if st := a.status(); st.Running {
 		t.Error("still running")
 	}
+}
+
+// A data source whose interface appears late, is recreated, or whose socket fails is
+// sampled again, with the sample numbers going on.
+func TestSFlowFollowsInterface(t *testing.T) {
+	var opened []*fakeSFlowSrc
+	index := uint32(0)
+	a := &sflowAgent{
+		open: func(string, int, int) (sflowSource, error) {
+			if index == 0 {
+				return nil, errors.New("no such device")
+			}
+			s := &fakeSFlowSrc{ch: make(chan []byte, 10)}
+			opened = append(opened, s)
+			return s, nil
+		},
+		ifindex:  func(string) uint32 { return index },
+		dial:     func(*SFlowConfig) (net.Conn, error) { return nil, errors.New("none") },
+		counters: func(string) (sflowIfCounters, error) { return sflowIfCounters{}, errors.New("none") },
+	}
+	a.configure(&Config{SFlow: &SFlowConfig{Collector: "127.0.0.1", SamplingRate: 10, Interfaces: []string{"lo0x"}}})
+	defer a.configure(&Config{})
+	// set changes the interface and waits until n sockets were opened
+	set := func(idx uint32, n int) *fakeSFlowSrc {
+		t.Helper()
+		a.mu.Lock()
+		index = idx
+		a.mu.Unlock()
+		var s *fakeSFlowSrc
+		eventually(t, 5*time.Second, "socket opened", func() bool {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if len(opened) == n {
+				s = opened[n-1]
+			}
+			return s != nil
+		})
+		return s
+	}
+	sample := func(s *fakeSFlowSrc, idx, want uint32) {
+		t.Helper()
+		s.ch <- []byte("frame")
+		eventually(t, 5*time.Second, "sample counted", func() bool {
+			x := a.status().Sources[0]
+			return x.Samples == want && x.IfIndex == idx && x.Error == ""
+		})
+	}
+	if x := a.status().Sources[0]; x.Error == "" {
+		t.Fatalf("no error for a missing interface: %+v", x)
+	}
+	sample(set(7, 1), 7, 1) // it appears
+	sample(set(8, 2), 8, 2) // it is deleted and created again
+	a.mu.Lock()
+	s := opened[1]
+	a.mu.Unlock()
+	s.Close() // its socket fails
+	sample(set(8, 3), 8, 3)
 }

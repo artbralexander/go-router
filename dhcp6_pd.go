@@ -59,8 +59,14 @@ func (p *DHCP6IfaceConf) pdLifetimes() (valid, pref uint32) {
 func parseLocalPool(lp IPv6LocalPool) (netip.Prefix, error) {
 	pfx, err := netip.ParsePrefix(lp.Prefix)
 	if err != nil || !pfx.Addr().Is6() || pfx.Addr().Is4In6() || pfx.Addr().Zone() != "" || pfx != pfx.Masked() ||
-		!pfx.Addr().IsGlobalUnicast() || pfx.Bits() < 8 || pfx.Bits() > 64 {
+		!pfx.Addr().IsGlobalUnicast() || pfx.Bits() < 8 || pfx.Bits() > 64 && lp.Assigned != 128 {
 		return netip.Prefix{}, fmt.Errorf("ipv6 local pool %s: expected a global IPv6 prefix /8 to /64 such as 2001:db8:100::/40, got %q", lp.Name, lp.Prefix)
+	}
+	if lp.Assigned == 128 { // single addresses for VPN clients (ipsec_access.go)
+		if pfx.Bits() < 64 || pfx.Bits() > 120 {
+			return netip.Prefix{}, fmt.Errorf("ipv6 local pool %s: a pool of single addresses (128) is a prefix /64 to /120, got %s", lp.Name, pfx)
+		}
+		return pfx, nil
 	}
 	if lp.Assigned < pfx.Bits() || lp.Assigned > 64 {
 		return netip.Prefix{}, fmt.Errorf("ipv6 local pool %s: assigned length %d must be between %d and 64", lp.Name, lp.Assigned, pfx.Bits())
@@ -96,6 +102,9 @@ func (d *DHCP6Config) validatePD(c *Config) error {
 		if p.PDPool != "" {
 			if _, ok := local[p.PDPool]; !ok {
 				return fmt.Errorf("%s: prefix-delegation pool %s: no such ipv6 local pool", p.Name, p.PDPool)
+			}
+			if slices.ContainsFunc(d.LocalPools, func(lp IPv6LocalPool) bool { return lp.Name == p.PDPool && lp.Assigned == 128 }) {
+				return fmt.Errorf("%s: prefix-delegation pool %s holds single addresses (128)", p.Name, p.PDPool)
 			}
 		}
 		if p.PDValid != 0 || p.PDPreferred != 0 {
@@ -207,7 +216,7 @@ func (s *dh6PDState) configure(cfg *DHCP6Config) {
 		return
 	}
 	for _, lp := range cfg.LocalPools {
-		if pfx, err := parseLocalPool(lp); err == nil {
+		if pfx, err := parseLocalPool(lp); err == nil && lp.Assigned != 128 {
 			s.local[lp.Name] = dh6LocalPool{pfx, lp.Assigned}
 		}
 	}

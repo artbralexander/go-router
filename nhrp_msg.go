@@ -101,6 +101,72 @@ func addrLen(a netip.Addr) byte {
 	return 4
 }
 
+func encodeCIEs(cies []nhrpCIE) []byte {
+	var b []byte
+	for _, c := range cies {
+		b = append(b, c.Code, c.PrefixLen, 0, 0)
+		b = binary.BigEndian.AppendUint16(b, c.MTU)
+		b = binary.BigEndian.AppendUint16(b, c.Holdtime)
+		b = append(b, addrLen(c.NBMA), 0, addrLen(c.Proto), c.Pref)
+		b = append(b, nhrpAddr(c.NBMA)...)
+		b = append(b, nhrpAddr(c.Proto)...)
+	}
+	return b
+}
+
+// decodeCIEs reads client information entries: a packet's, or an extension's.
+func decodeCIEs(m []byte) ([]nhrpCIE, error) {
+	var out []nhrpCIE
+	take := func(n int) ([]byte, error) {
+		if n > len(m) {
+			return nil, errNHRPShort
+		}
+		v := m[:n]
+		m = m[n:]
+		return v, nil
+	}
+	addr := func(n int) (netip.Addr, error) {
+		v, err := take(n)
+		if err != nil || n == 0 {
+			return netip.Addr{}, err
+		}
+		if n != 4 {
+			return netip.Addr{}, fmt.Errorf("nhrp: address length %d", n)
+		}
+		a, _ := netip.AddrFromSlice(v)
+		return a, nil
+	}
+	for len(m) > 0 {
+		hdr, err := take(12)
+		if err != nil {
+			return nil, err
+		}
+		c := nhrpCIE{Code: hdr[0], PrefixLen: hdr[1], MTU: binary.BigEndian.Uint16(hdr[4:]), Holdtime: binary.BigEndian.Uint16(hdr[6:]), Pref: hdr[11]}
+		if c.NBMA, err = addr(int(hdr[8] & 0x3f)); err != nil {
+			return nil, err
+		}
+		if _, err = take(int(hdr[9] & 0x3f)); err != nil {
+			return nil, err
+		}
+		if c.Proto, err = addr(int(hdr[10])); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// nhrpNextHop is a received packet made ready to be passed on.
+func nhrpNextHop(raw []byte, hops uint8) []byte {
+	b := append([]byte(nil), raw...)
+	if len(b) >= nhrpFixedLen {
+		b[9] = hops
+		binary.BigEndian.PutUint16(b[12:], 0)
+		binary.BigEndian.PutUint16(b[12:], ipChecksum(b[:binary.BigEndian.Uint16(b[10:])]))
+	}
+	return b
+}
+
 // encode builds the packet; the checksum and the lengths are computed here.
 func (p *nhrpPacket) encode() []byte {
 	b := make([]byte, nhrpFixedLen, 128)
@@ -117,14 +183,7 @@ func (p *nhrpPacket) encode() []byte {
 	b = append(b, nhrpAddr(p.SrcNBMA)...)
 	b = append(b, nhrpAddr(p.SrcProto)...)
 	b = append(b, nhrpAddr(p.DstProto)...)
-	for _, c := range p.CIEs {
-		b = append(b, c.Code, c.PrefixLen, 0, 0)
-		b = binary.BigEndian.AppendUint16(b, c.MTU)
-		b = binary.BigEndian.AppendUint16(b, c.Holdtime)
-		b = append(b, addrLen(c.NBMA), 0, addrLen(c.Proto), c.Pref)
-		b = append(b, nhrpAddr(c.NBMA)...)
-		b = append(b, nhrpAddr(c.Proto)...)
-	}
+	b = append(b, encodeCIEs(p.CIEs)...)
 	b = append(b, p.Payload...)
 	if p.HasAuth || len(p.Exts) > 0 {
 		binary.BigEndian.PutUint16(b[14:], uint16(len(b)))
@@ -222,22 +281,8 @@ func decodeNHRP(b []byte) (p *nhrpPacket, err error) {
 	case nhrpErrorIndication, nhrpTrafficIndication:
 		p.Payload = append([]byte(nil), m...)
 	default:
-		for len(m) > 0 {
-			hdr, err := take(12)
-			if err != nil {
-				return nil, err
-			}
-			c := nhrpCIE{Code: hdr[0], PrefixLen: hdr[1], MTU: binary.BigEndian.Uint16(hdr[4:]), Holdtime: binary.BigEndian.Uint16(hdr[6:]), Pref: hdr[11]}
-			if c.NBMA, err = addr(int(hdr[8] & 0x3f)); err != nil {
-				return nil, err
-			}
-			if _, err = take(int(hdr[9] & 0x3f)); err != nil {
-				return nil, err
-			}
-			if c.Proto, err = addr(int(hdr[10])); err != nil {
-				return nil, err
-			}
-			p.CIEs = append(p.CIEs, c)
+		if p.CIEs, err = decodeCIEs(m); err != nil {
+			return nil, err
 		}
 	}
 	if extOff == 0 {

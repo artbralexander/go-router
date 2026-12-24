@@ -62,7 +62,7 @@ kstate() {
     ip -6 route show table all | sed "s/^/6 /"
     ip rule | sed "s/^/rule4 /"; ip -6 rule | sed "s/^/rule6 /"' |
     grep -v ' dev \(red\|blue\) ' |
-    sed -E 's/fe80::[0-9a-f:]+/LL/; s/ (linkdown|tentative|dadfailed)//g; s/[[:space:]]+$//' | sort
+    sed -E 's/fe80::[0-9a-f:]+/LL/; s/ (linkdown|tentative|dadfailed|proto kernel_ll)//g; s/[[:space:]]+$//' | sort
 }
 
 # like_boot NAME: the kernel is what a boot of the running configuration makes

@@ -436,13 +436,14 @@ func routeMapGrammar() *cliNode {
 			kw("large-comm-list", "Set BGP large community list (for deletion)",
 				param("WORD", "Large community-list name",
 					kw("delete", "Delete matching large communities").set(rm(func(e *RouteMapEntry, t []string) error { e.Set.LargeCommListDelete = t[2]; return nil })).key(2))),
+			aigpSetNode(), // bgp_aigp.go
 			kw("extcommunity", "BGP extended community attribute",
 				kw("rt", "Route Target extended community",
 					param("LINE", "ASN:NN, ASN4:NN or A.B.C.D:NN").set(extVals("rt", func(e *RouteMapEntry, v []string) { e.Set.ExtCommunityRT = v }))),
 				kw("soo", "Site-of-Origin extended community",
 					param("LINE", "ASN:NN, ASN4:NN or A.B.C.D:NN").set(extVals("soo", func(e *RouteMapEntry, v []string) { e.Set.ExtCommunitySoO = v }))),
 				kw("bandwidth", "Link bandwidth extended community",
-					param("<1-25600000>", "Bandwidth in Mbps").set(lastWord(func(e *RouteMapEntry, v string) { e.Set.ExtBandwidth = uint32(atoi(v)) }))),
+					bandwidthForms()...), // bgp_linkbw.go
 				kw("none", "No extended community attribute").set(rm(func(e *RouteMapEntry, _ []string) error { e.Set.ExtCommunityNone = true; return nil }))),
 			kw("ip", "IP information",
 				kw("next-hop", "Next hop address",
@@ -726,6 +727,9 @@ func routeMapLines(e RouteMapEntry) []string {
 	if s.Metric != "" {
 		add("set metric %s", s.Metric)
 	}
+	if s.AIGP != "" {
+		add("set aigp-metric %s", s.AIGP)
+	}
 	if s.Weight != nil {
 		add("set weight %d", *s.Weight)
 	}
@@ -782,7 +786,9 @@ func routeMapLines(e RouteMapEntry) []string {
 		add("set extcommunity soo %s", strings.Join(s.ExtCommunitySoO, " "))
 	}
 	if s.ExtBandwidth > 0 {
-		add("set extcommunity bandwidth %d", s.ExtBandwidth)
+		add("set extcommunity bandwidth %d%s", s.ExtBandwidth, transitiveWord(s.ExtBandwidthTransitive))
+	} else if s.ExtBandwidthOf != "" {
+		add("set extcommunity bandwidth %s%s", s.ExtBandwidthOf, transitiveWord(s.ExtBandwidthTransitive))
 	}
 	if s.NextHop != "" {
 		add("set ip next-hop %s", s.NextHop)

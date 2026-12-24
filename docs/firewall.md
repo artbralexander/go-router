@@ -93,9 +93,12 @@ ip access-list extended TO-PARTNERS
   `/etc/resolv.conf`. It asks for A and AAAA records and follows CNAMEs.
 - It asks again when the shortest TTL of the answer runs out: at least every 5 seconds, at
   most every hour. A negative answer (NXDOMAIN, no records) empties the name's addresses
-  until the next lookup, after the SOA's TTL. A failed lookup (timeout, SERVFAIL) keeps
+  until the next lookup, after the SOA's TTL and 5 minutes at most. A failed lookup (timeout, SERVFAIL) keeps
   the previous addresses and is retried every 30 seconds, so a DNS outage does not cut
   traffic that was allowed.
+- With `ip dns server`, only the router's own forwarder is asked, never the servers in
+  `/etc/resolv.conf`. Every name is looked up again when the forwarder starts and when its
+  configuration changes, so a new `ip host` applies at once.
 - Each answer replaces the name's addresses. A name whose servers hand out a rotating
   subset of a large pool matches only the subset of the last answer.
 - After each round of lookups the resolver rewrites the group's sets (`og4_NAME`,

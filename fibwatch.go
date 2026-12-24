@@ -146,6 +146,7 @@ func (m *MainRIB) failInstall(p netip.Prefix) {
 		m.failed = map[netip.Prefix]struct{}{}
 	}
 	m.failed[p] = struct{}{}
+	m.noteFIB(p) // bgp_fibpending.go
 }
 
 // KernelLost handles the kernel's report that a route for p with protocol id proto

@@ -57,20 +57,32 @@ docker unpause bvf-fa >/dev/null
 wait_for 90 "red's sessions return" ups "3 3 3"
 
 echo "== a packet in one VRF does not reach another VRF's session =="
-# fb says Down with the discriminator of red's (and the default table's) session, and with none
+# fb says Down with the discriminators of red's and the default table's sessions. These packets
+# say "Path Down" as their reason, which FRR never does, and the router logs the neighbor's
+# reason with every change of a session. So a session that changed because of one of them is
+# told apart from one that went down in the same seconds because its own neighbor stood still
+# (a loaded machine).
 send() { # send ROUTER PORT YOUR_DISC
 	local h; h=$(printf '%08x' "$3")
 	docker exec "bvf-$1" sh -c "echo 255 > /proc/sys/net/ipv4/ip_default_ttl
-		printf '\\x20\\x40\\x03\\x18\\x00\\x00\\x00\\x63\\x${h:0:2}\\x${h:2:2}\\x${h:4:2}\\x${h:6:2}\\x00\\x0f\\x42\\x40\\x00\\x0f\\x42\\x40\\x00\\x00\\x00\\x00' | nc -u -w1 $4 10.96.${5:-0}.1 $2"
+		printf '\\x25\\x40\\x03\\x18\\x00\\x00\\x00\\x63\\x${h:0:2}\\x${h:2:2}\\x${h:4:2}\\x${h:6:2}\\x00\\x0f\\x42\\x40\\x00\\x0f\\x42\\x40\\x00\\x00\\x00\\x00' | nc -u -w1 $4 10.96.${5:-0}.1 $2"
 }
-r=$(downs red); d=$(downs default)
+forged() { docker logs bvf-go 2>&1 | grep 'msg="session state"' | grep 'remoteDiag="Path Down"'; }
+export -f forged
+r=$(downs red); d=$(downs default); ids=
 for v in red default; do
-	for i in 1 2 3; do send fb 3784 "$(id $v 10.96.0.2)"; send fb 4784 "$(id $v 10.96.10.2)" "-s 10.96.10.2" 10; done
+	a=$(id $v 10.96.0.2); m=$(id $v 10.96.10.2); ids="$ids ${a:-none} ${m:-none}"
+	for i in 1 2 3; do send fb 3784 "${a:-0}"; send fb 4784 "${m:-0}" "-s 10.96.10.2" 10; done
 done
-check "Down packets from blue with red's and the default table's discriminators: ignored" [ "$(downs red) $(downs default)" = "$r $d" ]
-b=$(downs blue)
+check "the four discriminators of red and the default table are known and differ ($ids )" sh -c '[ "$(printf "%s\n" $1 | grep -v none | sort -u | wc -l)" = 4 ]' - "$ids"
+check "Down packets from blue with red's and the default table's discriminators: ignored" sh -c '! bash -c forged'
+[ "$(downs red) $(downs default)" = "$r $d" ] || {
+	echo "        note: sessions of red or the default table went down meanwhile, for their own reasons:"
+	docker logs bvf-go 2>&1 | grep 'msg="session state"' | tail -n 12 | sed 's/^/          | /'
+}
+wait_for 60 "all sessions are up" ups "3 3 3"
 send fb 3784 "$(id blue 10.96.0.2)"
-check "(the same packet with blue's own discriminator takes blue's session down)" [ "$(downs blue)" -gt "$b" ]
+check "(the same packet with blue's own discriminator takes blue's session down)" sh -c 'bash -c forged | grep -q "from=Up to=Down"'
 wait_for 60 "and it returns" ups "3 3 3"
 
 echo "== interfaces and VRFs that go and return =="
