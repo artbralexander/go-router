@@ -138,9 +138,30 @@ func TestOSPFDatabaseFilterAndShutdown(t *testing.T) {
 	if n := len(r1.Status().Interfaces); n != 0 {
 		t.Errorf("%d interfaces run after shutdown", n)
 	}
-	r1.change(func(c *OSPFConfig) { c.Shutdown, c.Interfaces[0].DatabaseFilter = false, true })
-	ospfWantRoute(t, r1, "10.2.2.2/32", 10)
-	ospfWantNoRoute(t, r2, "10.1.1.1/32")
+	r1.change(func(c *OSPFConfig) { c.Shutdown = false })
+	ospfWantRoute(t, r2, "10.1.1.1/32", 10)
+
+	// the filter of r3 keeps its LSAs from r4, which never had them, and lets r4's in
+	l = newOSPFLab(t)
+	l.prep = func(o *OSPF) {
+		if o.rid == 0x03030303 {
+			o.cfg.Interfaces[0].DatabaseFilter = true
+		}
+	}
+	r3 := l.router("r3", "3.3.3.3", OSPFConfig{}, labIf{seg: "a", addr: "10.0.12.1/24", cost: 10}, labIf{addr: "10.1.1.1/32", loop: true})
+	r4 := l.router("r4", "4.4.4.4", OSPFConfig{}, labIf{seg: "a", addr: "10.0.12.2/24", cost: 10}, labIf{addr: "10.2.2.2/32", loop: true})
+	ospfWantFull(t, r3, 1)
+	ospfWantFull(t, r4, 1)
+	time.Sleep(time.Second)
+	r3.mu.Lock()
+	got := r3.lsdb[lsaKey{lsaRouter, 0x04040404, 0x04040404, 0}] != nil
+	r3.mu.Unlock()
+	r4.mu.Lock()
+	leaked := r4.lsdb[lsaKey{lsaRouter, 0x03030303, 0x03030303, 0}] != nil
+	r4.mu.Unlock()
+	if !got || leaked {
+		t.Errorf("r3 has r4's LSA: %v; r4 has r3's: %v", got, leaked)
+	}
 }
 
 func TestOSPFTTLSecurity(t *testing.T) {

@@ -1228,7 +1228,7 @@ func (o *OSPF) recvLSU(n *ospfNbr, b []byte) {
 				acks = append(acks, l.header())
 			}
 		default:
-			if ours.Age() == maxAge && ours.Seq == maxSeq {
+			if ours.Age() == maxAge && ours.Seq == maxSeq || n.ifc.cfg.DatabaseFilter {
 				continue
 			}
 			o.sendLSU(n.ifc, n.addr, []*ospfLSA{ours})

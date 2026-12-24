@@ -2232,7 +2232,7 @@ All are off by default, changed in place, and work in a VRF's instance too.
   the normal size (`show ip ospf` shows the count).
 - **`redistribute maximum-prefix N [PERCENT] [warning-only]`** announces at most N
   redistributed prefixes. Those already announced stay; the default route does not count.
-- **`max-metric router-lsa`** takes these options in any order: `include-stub` also gives stub
+- **`max-metric router-lsa`** takes these options in any order, on one line that replaces the last: `include-stub` also gives stub
   networks 65535, `external-lsa [M]` and `summary-lsa [M]` give this router's external and
   summary LSAs the metric M (default 16711680), so that other exits are preferred too.
 - **`compatible rfc1583`**: see [the preference of paths](routing.md#ospfv2). Set it on every router

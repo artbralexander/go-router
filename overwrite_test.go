@@ -301,6 +301,8 @@ var overwriteRules = []struct{ match, why string }{
 	{` / storm-control (broadcast level .* // .* / storm-control broadcast|multicast level .* // .* / storm-control multicast|unicast level .* // .* / storm-control unicast) level `, "one level per kind of traffic"},
 	{` / area \S+ nssa default-information-originate .* // .* / area \S+ nssa default-information-originate`, "one line"},
 	{` / area \S+ range 10\.9\.8\..* // .* / area \S+ range 10\.9\.8\.`, "one line per range"},
+	{` / max-metric router-lsa .* // .* / max-metric router-lsa `, "one line with all its options"},
+	{` / max-lsa .* // .* / max-lsa `, "one line with all its options"},
 	{` / isis password .* // .* / isis password `, "one password"},
 	{` / neighbor \S+ local-role .* // .* / neighbor \S+ local-role `, "one role per neighbor"},
 	{` / neighbor \S+ (fall-over )?bfd\b.* // .* / neighbor \S+ (fall-over )?bfd\b`, "one BFD line per neighbor"},
