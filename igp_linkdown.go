@@ -17,8 +17,8 @@ package main
 // before the first router LSA with the link in it.
 //
 // Storms: SPF after a link event runs at once only when the back-off allows it: the one of
-// "timers throttle spf", else linkBackoff. Otherwise it waits for the instance's own tick,
-// as every other change does.
+// "timers throttle spf", else linkBackoff. Otherwise it waits for that, or for the instance's
+// own tick when that comes first.
 
 import (
 	"fmt"
@@ -43,6 +43,7 @@ type igpLinks struct {
 	up     func(index int) bool // nil: every interface has link
 	failed int                  // the interface whose link just went, during linkEvent
 	back   backoff
+	timer  *time.Timer // runs the pending work when the back-off allows it
 	lost   map[uint32]time.Time // attached interfaces lost, by their link data in the router LSA
 }
 
@@ -54,9 +55,13 @@ func (l *igpLinks) check(i *ifaceInfo, err error) (*ifaceInfo, error) {
 	return i, err
 }
 
-// ready reports whether SPF may run at once for a link event, and counts the run.
-func (l *igpLinks) ready(now time.Time) bool {
-	if l.back.delay(&linkBackoff, now) > 0 {
+// ready reports whether SPF may run at once for a link event, and counts the run. If not,
+// later is called when it may, without the instance's lock.
+func (l *igpLinks) ready(now time.Time, later func()) bool {
+	if d := l.back.delay(&linkBackoff, now); d > 0 {
+		if l.timer == nil && later != nil {
+			l.timer = time.AfterFunc(d, later)
+		}
 		return false
 	}
 	l.back.ran(&linkBackoff, now)
@@ -137,7 +142,17 @@ func (o *OSPF) linkEvent(index int, name string, up bool) {
 		}
 	}
 	o.ldpSyncTick(now)
-	if o.cfg.SPFThrottle != nil || o.links.ready(now) {
+	if o.cfg.SPFThrottle != nil || o.links.ready(now, o.linkWake) {
+		o.runPending()
+	}
+}
+
+// linkWake runs what link events left pending.
+func (o *OSPF) linkWake() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.links.timer = nil
+	if now := time.Now(); o.ctx.Err() == nil && (o.dirty || o.spfDirty) && o.links.ready(now, o.linkWake) {
 		o.runPending()
 	}
 }
@@ -177,7 +192,16 @@ func (o *OSPF6) linkEvent(index int, name string, up bool) {
 			i.helloAt = now.Add(o.helloFor(i))
 		}
 	}
-	if o.cfg.SPFThrottle != nil || o.links.ready(now) {
+	if o.cfg.SPFThrottle != nil || o.links.ready(now, o.linkWake) {
+		o.runPending()
+	}
+}
+
+func (o *OSPF6) linkWake() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.links.timer = nil
+	if now := time.Now(); o.ctx.Err() == nil && (o.dirty || o.spfDirty) && o.links.ready(now, o.linkWake) {
 		o.runPending()
 	}
 }
@@ -207,9 +231,24 @@ func (s *ISIS) linkEvent(index int, name string, up bool) {
 			s.helloTimers(c, now) // sends only what is due: the first hello of a new circuit
 		}
 	}
-	if s.links.ready(now) {
-		s.timers() // originates the LSP and runs SPF,
-		s.timers() // and floods what the first pass originated
+	if s.links.ready(now, s.linkWake) {
+		s.runLinkEvent()
+	}
+}
+
+func (s *ISIS) runLinkEvent() {
+	s.timers() // originates the LSP and runs SPF,
+	s.timers() // and floods what the first pass originated
+}
+
+func (s *ISIS) linkWake() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.links.timer = nil
+	pending := false
+	s.eachLevel(func(lv *isisLevel) { pending = pending || lv.dirty || lv.spfDirty })
+	if now := time.Now(); s.ctx.Err() == nil && pending && s.links.ready(now, s.linkWake) {
+		s.runLinkEvent()
 	}
 }
 

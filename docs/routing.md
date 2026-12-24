@@ -895,8 +895,8 @@ it. When an interface loses its carrier, is shut down or is deleted
 - **A failure behind a switch** leaves the carrier up. Only BFD or the dead interval sees it.
 - **A flapping link** does not cause a storm of SPF runs. The first event runs SPF at once; the
   following ones wait as `timers throttle spf` says. Without that command they use a hold time
-  of 200 ms that doubles up to 5 seconds, and between those runs changes wait for the
-  protocol's own tick: once a second for OSPF, twice for IS-IS. LSAs keep their minimum
+  of 200 ms that doubles up to 5 seconds, or the protocol's own tick when that comes first:
+  once a second for OSPF, twice for IS-IS. LSAs keep their minimum
   interval. There is no `carrier-delay` command.
 - **Graceful restart:** a router that helps a neighbor stops when the link to it goes down.
   A router that restarts itself waits up to 10 seconds for a link that goes away meanwhile:

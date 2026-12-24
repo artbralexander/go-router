@@ -257,7 +257,7 @@ func TestLinkBackoff(t *testing.T) {
 	t0 := time.Now()
 	runs := 0
 	for ms := 0; ms < 60000; ms += 10 {
-		if l.ready(t0.Add(time.Duration(ms) * time.Millisecond)) {
+		if l.ready(t0.Add(time.Duration(ms)*time.Millisecond), nil) {
 			runs++
 		}
 	}
@@ -265,8 +265,26 @@ func TestLinkBackoff(t *testing.T) {
 	if runs < 14 || runs > 17 {
 		t.Errorf("%d runs in a minute of events every 10 ms", runs)
 	}
-	if !l.ready(t0.Add(90 * time.Second)) {
+	if !l.ready(t0.Add(90*time.Second), nil) {
 		t.Error("after a quiet time a run must not wait")
+	}
+}
+
+// Two links that fail together: the second does not wait for the instance's tick.
+func TestSecondLinkDownWaitsForBackoffOnly(t *testing.T) {
+	var l igpLinks
+	now := time.Now()
+	woken := make(chan bool, 2)
+	if !l.ready(now, func() { woken <- true }) || l.ready(now, func() { woken <- true }) {
+		t.Fatal("the first run is at once, the second is not")
+	}
+	select {
+	case <-woken:
+	case <-time.After(30 * time.Second):
+		t.Fatal("nothing runs what is pending")
+	}
+	if !l.ready(now.Add(200*time.Millisecond), nil) {
+		t.Error("the hold time has passed")
 	}
 }
 
