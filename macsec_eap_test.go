@@ -251,7 +251,10 @@ func TestMACsecEAPConfig(t *testing.T) {
 			t.Errorf("warning %q for\n%s", w, text)
 		}
 	}
-	c, _ := parseIOS("interface eth1\n macsec\n dot1x pae authenticator\n authentication port-control auto\n")
+	c, err := parseIOS("router-id 192.0.2.1\ninterface eth1\n macsec\n dot1x pae authenticator\n authentication port-control auto\n")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if macsecEAP(c, "eth1") {
 		t.Error("802.1X is off (dot1x system-auth-control)")
 	}

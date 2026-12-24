@@ -28,7 +28,7 @@ mka policy FAST
 
 func msConfig(t *testing.T, text string) *Config {
 	t.Helper()
-	c, err := parseIOS("hostname r\n" + text)
+	c, err := parseIOS("hostname r\nrouter-id 192.0.2.1\n" + text)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, text)
 	}
@@ -538,7 +538,7 @@ interface eth1
 		"key chain X macsec\n key 123\n", "key chain X macsec\n key zz\n", "key chain X macsec\n key 12\n  key-string 1234\n",
 		"interface loopback0\n macsec\n", "interface vlan10\n macsec\n", "interface eth1.10\n macsec\n", "mka policy P\n confidentiality-offset 30\n",
 	} {
-		if _, err := parseIOS(bad); err == nil {
+		if _, err := parseIOS("router-id 192.0.2.1\n" + bad); err == nil {
 			t.Errorf("accepted: %s", bad)
 		}
 	}

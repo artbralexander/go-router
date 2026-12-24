@@ -56,8 +56,8 @@ var macsecProgs = []tcProg{
 	{name: "bgprouter_ms_in", prio: 4, build: macsecIngress},
 	{name: "bgprouter_ms_ok", egress: true, prio: 4, build: macsecPass},
 	{name: "bgprouter_ms_ou", egress: true, prio: 0xf200, build: macsecEgress},
-	{name: "bgprouter_ms_en", prio: 4, build: macsecEncrypted},
-	{name: "bgprouter_ms_de", prio: 4, build: macsecDecrypted},
+	{name: "bgprouter_ms_en", prio: 3, build: macsecEncrypted},
+	{name: "bgprouter_ms_de", prio: 2, build: macsecDecrypted},
 }
 
 func msPortVal(flags uint32, crypt, outer int) []byte {
