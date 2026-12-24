@@ -257,7 +257,8 @@ session when the process ends, however it ends.
 
 With VPP, L2TPv3 stays in the kernel: the ports of the attachment circuits run in kernel mode
 (`show dataplane`: `L2VPN attachment circuit`), and the core ports stay in VPP, which hands packets for the router's
-own addresses to Linux. The VPP `l2tp` plugin does L2TPv3 over IPv6 only, so it is not used.
+own addresses (IP protocol 115, fragments put together) to Linux. `lab/vpp/services.sh` checks this with traffic, over a
+core port that VPP forwards and over one in kernel mode. The VPP `l2tp` plugin does L2TPv3 over IPv6 only, so it is not used.
 
 ## Pseudowire options
 
