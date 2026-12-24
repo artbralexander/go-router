@@ -329,7 +329,6 @@ ensure_image() {
   # run first where the load would disturb the lab's timing.
   local tested=(--build-arg TESTED=code)
   case $LAB_SUITE in reconfig) tested=() ;; esac
-  [ ${#tested[@]} -eq 0 ] || image_tests "$1"
   if ! docker compose build "${tested[@]}" $(bash lab/images.sh arg runtime) > "$1/image-build.log" 2>&1; then
     tail -n 40 "$1/image-build.log"
     if go_failure "$1/image-build.log"; then
@@ -337,7 +336,9 @@ ensure_image() {
     fi
     infra "the router image does not build; see image-build.log"; return 2
   fi
-  [ ${#tested[@]} -gt 0 ] || [ ! -f /.dockerenv ] || : > .image-tested
+  if [ ${#tested[@]} -gt 0 ]; then
+    image_tests "$1" # not earlier: two compilers at once need 6 GB
+  elif [ -f /.dockerenv ]; then : > .image-tested; fi
   local t; for t in pppoe-codex-lab mtu-lab vrf-access-test; do docker tag bgplab-gorouter $t; done
   [ -f /.dockerenv ] && : > .image-built
   _image=1
