@@ -144,7 +144,7 @@ raw mgr 10.8.0.1 ops "-p 830" "$F" >/tmp/cfg.out 2>&1; bare /tmp/cfg.out /tmp/cf
 check "libyang accepts <get>" sh /work/lint.sh data /tmp/get.xml
 check "and <get-config>" sh /work/lint.sh config /tmp/cfg.xml
 check "they are not empty" sh -c 'grep -q 203.0.113.0 /tmp/cfg.xml && grep -q "<session-id>" /tmp/get.xml && grep -q if-index /tmp/get.xml'
-check "libyang accepts the notifications" sh -c 'ls /tmp/notif-*.xml && for f in /tmp/notif-*.xml; do sh /work/lint.sh nc-notif $f || exit 1; done'
+check "libyang accepts the notifications" sh -c 'ls /tmp/notif-*.xml && for f in /tmp/notif-*.xml; do sh /work/lint.sh nc-notif $f >/tmp/lint.out 2>&1 || { grep -v "^libyang warn" /tmp/lint.out; cat $f; exit 1; }; done'
 
 echo "== who may connect =="
 raw far 10.9.0.1 ops "-p 830" "$F" >/tmp/vrf.out 2>&1
@@ -156,15 +156,16 @@ check "it answers in the VRF" grep -q "<hostname>" /tmp/vrf.out
 refuse "and not outside" m nc -z -w 3 10.8.0.1 830
 conf "no ip ssh server vrf mgmt" "ip ssh server" >/dev/null
 wait_for 20 "back in the default VRF" m nc -z -w 3 10.8.0.1 830
-conf "access-list 10 permit host 10.8.0.2" "line vty" "access-class 10 in" >/dev/null
+conf "access-list 10 permit host 10.8.0.2" "line vty 0 4" "access-class 10 in" >/dev/null
+wait_for 20 "access-class has a rule for the port" sh -c 'nft list table inet bgprouter_mgmt | grep -q "dport 830"'
 check "access-class lets a permitted host in" m nc -z -w 3 10.8.0.1 830
 refuse "and stops others on port 830" m nc -z -w 3 -s 10.8.0.3 10.8.0.1 830
-conf "line vty" "no access-class 10 in" >/dev/null
+conf "line vty 0 4" "no access-class 10 in" >/dev/null
 
 conf "aaa new-model" "enable secret e" "parser view OPS" "secret s" "commands exec include show version" "exit" "username limited ssh view OPS" >/dev/null
 raw mgr 10.8.0.1 limited "-p 830" "$F" >/tmp/lim.out 2>&1
 check "a user of a parser view gets nothing" sh -c '! grep -q "<hostname>" /tmp/lim.out'
-check "and is told why" grep -qiE "view|limited|not allowed|CLI" /tmp/lim.out
+check "and the log has the reason" sh -c 'bgprouter cli -c "show logging" | grep "session refused" | grep limited | grep -q "parser view OPS"'
 
 echo "== the port, and off again =="
 conf "netconf-yang ssh port 2830" >/dev/null

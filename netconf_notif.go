@@ -186,6 +186,7 @@ func (rt *ncRuntime) post(name, in string, who, more map[string]string) {
 // trialTimeout is called when nobody confirmed a commit in time (cfgmgmt.go).
 func (rt *ncRuntime) trialTimeout(t *cfgTrial) {
 	if strings.HasPrefix(t.Session, ncSessionPrefix) {
-		rt.post("netconf-confirmed-commit", "", map[string]string{"username": strings.TrimPrefix(t.User, "netconf:")}, map[string]string{"confirm-event": "timeout"})
+		// RFC 6470: a timeout names no user, session or host
+		rt.post("netconf-confirmed-commit", "", nil, map[string]string{"confirm-event": "timeout"})
 	}
 }

@@ -158,13 +158,21 @@ func (s *ncSession) end(why string) {
 
 // ---------------------------------------------------------------- a session
 
+// ncRefuse answers a session that cannot start. sshd throws away what a subsystem writes
+// to standard error, so the client only sees the connection close: the log has the reason.
+func ncRefuse(w http.ResponseWriter, req *http.Request, why string, code int) {
+	_, user := requestPrivilege(req)
+	slog.Warn("netconf: session refused", "user", user, "reason", why)
+	http.Error(w, why, code)
+}
+
 // serveNetconf takes over the connection of "bgprouter cli -c netconf-session".
 func (r *Router) serveNetconf(w http.ResponseWriter, req *http.Request) {
 	rt := netconfRT
 	c := r.config()
 	switch {
 	case !c.Netconf.on():
-		http.Error(w, "NETCONF is off (netconf-yang)", http.StatusNotFound)
+		ncRefuse(w, req, "NETCONF is off (netconf-yang)", http.StatusNotFound)
 		return
 	case !strings.EqualFold(req.Header.Get("Upgrade"), "netconf"):
 		http.Error(w, "use the SSH subsystem netconf", http.StatusBadRequest)
@@ -179,13 +187,13 @@ func (r *Router) serveNetconf(w http.ResponseWriter, req *http.Request) {
 		s.aaa = a
 		s.From = orStr(a.Remote, s.From)
 	} else if s.uid > 0 {
-		http.Error(w, "this request does not belong to a session", http.StatusForbidden)
+		ncRefuse(w, req, "this request does not belong to a session", http.StatusForbidden)
 		return
 	}
 	rt.mu.Lock()
 	if len(rt.sessions) >= ncMaxSessions {
 		rt.mu.Unlock()
-		http.Error(w, fmt.Sprintf("%d NETCONF sessions are open, no more are possible", ncMaxSessions), http.StatusServiceUnavailable)
+		ncRefuse(w, req, fmt.Sprintf("%d NETCONF sessions are open, no more are possible", ncMaxSessions), http.StatusServiceUnavailable)
 		return
 	}
 	rt.next++

@@ -85,7 +85,7 @@ def running():
     check("delete of what is not there", refused("data-missing", lambda: m.edit_config(target="running", config=cfg(
         '<interfaces xmlns="%s"><interface nc:operation="delete"><name>Loopback7</name></interface></interfaces>' % IF))))
     check("half an edit is no edit", refused("invalid-value", lambda: m.edit_config(target="running", config=cfg(
-        '<system xmlns="%s"><hostname>half</hostname></system><native xmlns="%s"><router-id>nonsense</router-id></native>' % (SYS, NAT)))))
+        '<system xmlns="%s"><hostname>half</hostname></system><native xmlns="%s"><router_id>nonsense</router_id></native>' % (SYS, NAT)))))
     check("nothing of it stayed", lambda: hostname(m) == "lab1")
     n = connect()
     check("lock", lambda: m.lock("running"))
@@ -104,7 +104,7 @@ def running():
     whole = n.get_config("running", filter=("subtree", '<native xmlns="%s"/>' % NAT)).data_ele
     body = "".join(etree.tostring(k).decode() for k in whole)
     check("a whole configuration goes back unchanged", lambda: n.copy_config(
-        source=etree.fromstring("<config xmlns='%s'>%s</config>" % (NC, body)), target="running"))
+        source=etree.fromstring("<source xmlns='%s'><config>%s</config></source>" % (NC, body)), target="running"))
     check("with its secrets", lambda: "peerpass" in open("/work/router.conf").read() and "writer" in subprocess.run(
         ["bgprouter", "cli", "-c", "show running-config"], capture_output=True, text=True).stdout)
     check("dispatch of save-config", lambda: n.dispatch(etree.fromstring('<save-config xmlns="urn:bgprouter:yang:operations"/>')))

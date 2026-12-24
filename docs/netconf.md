@@ -139,7 +139,7 @@ Limits: 16 sessions, 8 MB a message, 2 minutes for a message to arrive, 60 secon
 | Symptom | Cause |
 |---|---|
 | Connection refused on port 830 | `show netconf-yang status`: no `ip ssh server`, no SSH user, or `ip ssh server vrf` names another VRF |
-| Connected, then closed at once with `NETCONF is off` or `limited to CLI commands` on standard error | `netconf-yang` is missing, or the user has a parser view |
+| Logged in, then closed at once without a `<hello>` | `show logging` has `netconf: session refused` with the user and the reason: `netconf-yang` is missing, the user has a parser view, or 16 sessions are open. The client cannot show the reason, because sshd drops what a subsystem writes to standard error |
 | `lock-denied` with session 0 | The CLI's `configure terminal lock`, a confirmed commit on trial, or a candidate with changes. The text says which |
 | `operation-failed`: changed by somebody else since this candidate was begun | `discard-changes`, then edit again |
 | Vendor clients set edits aside that need two steps | The candidate must be valid after every edit: send both in one |
