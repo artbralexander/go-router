@@ -39,6 +39,7 @@ reconfig|3|lab|1500|live configuration changes on the converged lab (lab/reconfi
 scenarios|3|lab|2400|whole-router QA scenarios with real packets (lab/scenarios); scenarios:NAME runs one
 firewall|3|lab|1800|firewall labs: IPv4, IPv6, VRF zones, acceleration (XDP)
 nat|3|lab|2400|NAT44/NAT66 (nat and firewall labs), NAT between VRFs, carrier-grade NAT, stateful NAT64
+portmap|3|lab|1200|port mapping: UPnP, NAT-PMP and PCP with miniupnpc and libnatpmp, traffic, refusals, restarts
 wireguard|3|lab|600|plain WireGuard interfaces through the CLI
 wgmesh|3|lab|2400|WireGuard mesh; wgmesh:V6|CACHE|DIRECT|SHARED|ROTATE|FRR picks a variant, wgmesh:all runs all
 ha|3|lab|2400|HA pairs: VRRP, conntrack and configuration synchronisation; ha:config runs the last one
@@ -377,6 +378,7 @@ one_container() { # script: runs it in a disposable privileged router container
 }
 s_firewall() { ensure_image "$1" || return 2; run_each ${2:-"bash lab/firewall/verify.sh" "bash lab/firewall/verify6.sh" "bash lab/fwaccel/verify.sh"}; }
 s_nat() { ensure_image "$1" || return 2; run_each "bash lab/nat64/verify.sh" "bash lab/nat/verify.sh" "bash lab/nat/outside.sh" "bash lab/nat/vrf-return.sh" "bash lab/cgnat/verify.sh" "bash lab/firewall/verify.sh"; }
+s_portmap() { ensure_image "$1" || return 2; run_each "SKIP_BUILD=1 bash lab/portmap/verify.sh"; }
 s_wireguard() { ensure_image "$1" || return 2; clean_lab; one_container wireguard.sh; }
 s_wgmesh() {
   ensure_image "$1" || return 2

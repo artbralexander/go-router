@@ -44,7 +44,8 @@ type Router struct {
 	bfd        *BFD
 	pims       pimRunning // multicast instances (pim_unit.go)
 	pppoe      []*pppoeWorker
-	pppWake    wakeSet // wakes the PPPoE default routes on interface events (pppoe_route.go)
+	portMap    *pmServer // NAT: port mapping, under svcMu (portmap_run.go)
+	pppWake    wakeSet   // wakes the PPPoE default routes on interface events (pppoe_route.go)
 	lldp       *LLDP
 	tftp       atomic.Pointer[tftpServer]   // services: read-only TFTP server (tftp.go)
 	cliHandler atomic.Pointer[http.Handler] // what the API socket serves, for CLI sessions inside the daemon (cli_host.go)
@@ -912,10 +913,11 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.dhcp6.bindings())
 	})
-	r.ospfv3API(mux)   // router ospfv3: every instance, clear (cli_ospfv3.go)
-	r.dhcpAPI(mux)     // DHCP area: leases, pools, conflicts, statistics, relay, clear
-	r.fwAPI(mux, js)   // firewall (fw_api.go)
-	r.tftpAPI(mux, js) // services: tftp-server (tftp.go)
+	r.ospfv3API(mux)      // router ospfv3: every instance, clear (cli_ospfv3.go)
+	r.dhcpAPI(mux)        // DHCP area: leases, pools, conflicts, statistics, relay, clear
+	r.fwAPI(mux, js)      // firewall (fw_api.go)
+	r.portMapAPI(mux, js) // NAT: ip nat port-mapping (portmap_run.go)
+	r.tftpAPI(mux, js)    // services: tftp-server (tftp.go)
 	// services: sysctl (sysctl.go), ip forward-protocol (udp_forward.go)
 	r.sysctlAPI(mux, js)
 	r.udpForwardAPI(mux, js)

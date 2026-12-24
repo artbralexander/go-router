@@ -312,6 +312,7 @@ var overwriteRules = []struct{ match, why string }{
 	{` / ospfv3 \d+ (ipv6 area \S+|area \S+ ipv6)( .*)? // .* / ospfv3 \d+ (ipv6 area|area \S+ ipv6)`, "one area per interface and address family"},
 	{` / default-information originate .* // .* / default-information originate`, "one line"},
 	{` / distance ospf .* // .* / distance ospf `, "one line"},
+	{` / standby (\d+ )?preempt delay .* // .* / standby (\d+ )?preempt delay `, "one line"},
 	{` / vrrp delay .* // .* / vrrp delay `, "one line: minimum and reload"},
 	{` / network 10\.9\.8\.0.* // .* / network 10\.9\.8\.0`, "one line per prefix"},
 	{` / area \S+ range (\S+)\b.* // .* / area \S+ range `, "one line per prefix"},

@@ -772,6 +772,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("nat", "NAT interface commands",
 				kw("inside", "Inside interface (LAN: trusted)").set(natSide(true)),
 				kw("outside", "Outside interface (WAN: unsolicited traffic dropped)").set(natSide(false)),
+				portMapIfNode(), // portmap.go
 			),
 			kw("ospf", "OSPF interface commands",
 				param("<1-65535>", "Process ID",
@@ -2546,7 +2547,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 	}
-	renderPBRInterface(c, add) // routing: ip policy route-map (ios_pbr.go)
+	renderPortMapInterface(c, add) // NAT: ip nat port-mapping (ios_portmap.go)
+	renderPBRInterface(c, add)     // routing: ip policy route-map (ios_pbr.go)
 	// HA: vrrp and the further DHCP uplinks of multi-WAN (ios_vrrp.go, ios_mwan.go)
 	renderVRRPInterface(c, add)
 	renderHSRPInterface(c, add) // standby (ios_hsrp.go)
@@ -3210,7 +3212,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	// HA: conntrack sync (ios_ha.go)
 	renderFHRP(c, w, sep) // fhrp version vrrp (fhrp.go)
 	renderRedundancy(c, w, sep)
-	renderTFTP(c, w, sep) // services: tftp-server (tftp.go)
+	renderPortMap(c, w, sep) // NAT: ip nat port-mapping (ios_portmap.go)
+	renderTFTP(c, w, sep)    // services: tftp-server (tftp.go)
 	// services: sysctl, ip forward-protocol (sysctl.go, udp_forward.go)
 	renderSysctls(c, w, sep)
 	renderUDPForward(c, w, sep)

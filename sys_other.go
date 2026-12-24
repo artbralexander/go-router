@@ -82,6 +82,8 @@ func listenSvcUDP(at netip.AddrPort, _ string, _ bool) (net.PacketConn, error) {
 	return net.ListenPacket("udp4", at.String())
 }
 
+func openSSDP(string, int, bool) (net.PacketConn, error) { return nil, errNotLinux }
+
 func reusePort(string) func(network, address string, c syscall.RawConn) error { return nil }
 
 func bindToDevice(string) func(network, address string, c syscall.RawConn) error { return nil }

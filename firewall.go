@@ -72,6 +72,9 @@ type FirewallConfig struct {
 	// l2Ports are the layer 2 ports, by kind, bound before compiling (fw_bridge.go)
 	l2Ports map[string]string
 
+	// portMap is what port mapping needs of the ruleset, bound before compiling (portmap.go)
+	portMap *pmForward
+
 	// groups are the configuration's object groups (Config.ObjectGroups), bound by
 	// bindObjectGroups before the firewall is compiled
 	groups *ogSet
@@ -376,6 +379,7 @@ func compileRouterFirewallOpts(c *Config, opts fwCompileOpts) (string, *fwPolicy
 	}
 	bindNATVRFs(c)
 	c.Firewall.l2Ports = l2FilterPorts(c)
+	c.Firewall.portMap = pmForwardOf(c)
 	n64, err := planNAT64(c)
 	if err != nil {
 		return "", nil, err
@@ -492,6 +496,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	}
 	pol.ExtraGroups = ctExcludeGroups(c)
 	fwGroupDecls(pol, zbf, w)
+	c.portMap.decls(w)
 	// the zone firewall's chains, and the jumps into them
 	zbfIn, zbfFwd, zbfOut := zbf.chains(w, vrfOf)
 	w("  chain input {")
@@ -555,6 +560,9 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	}
 	for _, l := range chains["forward"] {
 		w("    %s", l)
+	}
+	if err := c.portMap.rules(from, inVRF); err != nil {
+		return "", nil, err
 	}
 	for _, l := range fwd64 {
 		w("    %s", l)
@@ -651,6 +659,7 @@ func syncFirewall(c *Config) error {
 			bridgeTableRemove()
 		}
 		fwAccel.reset()
+		portMaps.noFirewall()
 	} else if err := loadFirewall(c); err != nil {
 		return err
 	}
@@ -697,7 +706,8 @@ func loadFirewall(c *Config) error {
 			script = keepCounters(script, fwParseCounters(data))
 			script = dynKeepMembers(script, c, dynParseSets(data))
 		}
-		script = natBind.keep(script) // one-to-one NAT pools (nat_pool11.go)
+		script = natBind.keep(script)  // one-to-one NAT pools (nat_pool11.go)
+		script = portMaps.keep(script) // port mappings (portmap_engine.go)
 		err = fibHint(runNft(script))
 		if err != nil && pol.hasSynProxy() && !opts.NoSynProxy && strings.Contains(err.Error(), "synproxy") {
 			opts.NoSynProxy = true
@@ -795,7 +805,7 @@ func firewallStatus() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("nft: %s", strings.TrimSpace(string(out)))
 	}
-	for _, t := range []string{"bgprouter_nat", "bgprouter_rpf"} {
+	for _, t := range []string{"bgprouter_nat", "bgprouter_rpf", pmTable} {
 		for _, family := range []string{"ip", "ip6"} {
 			// the NAT and reverse-path tables only exist when used
 			if more, err := exec.Command("nft", nftListArgs("list", "table", family, t)...).Output(); err == nil {

@@ -3850,6 +3850,7 @@ interface lan0
  ip address 192.168.1.1 255.255.255.0
  ipv6 address dhcp-pd subnet-id 1     ! number this LAN from the delegated prefix
  ip nat inside
+ ip nat port-mapping                  ! hosts here may open ports with UPnP, NAT-PMP or PCP (off by default)
  ipv6 nd ra                           ! send router advertisements, plus optional lines:
  ipv6 nd ra interval S | ipv6 nd ra lifetime S | ipv6 nd ra mtu N
  ipv6 nd ra dns server X:X::X | ipv6 nd ra no-default-route
@@ -3888,6 +3889,16 @@ ip nat outside source static tcp 10.0.0.6 8080 172.16.0.6 80         ! one servi
 ip nat outside source list 7 pool PARTNER                            ! an address of the pool per outside host the list permits
 ip nat outside source static 10.0.0.5 172.16.0.5 vrf red match-in-vrf ! options: vrf NAME, match-in-vrf, add-route; extendable, no-alias ignored
 ip nat hairpin                                                       ! inside hosts reach forwards by the public address
+ip nat port-mapping access-list CONSOLES                             ! hosts open ports themselves (UPnP, NAT-PMP, PCP): port-mapping.md
+ip nat port-mapping ports 1024 65535                                 !  "ip nat port-mapping" on an inside interface turns it on;
+ip nat port-mapping lease 86400                                      !  every global line is optional, these are the defaults
+ip nat port-mapping limit host 32
+ip nat port-mapping limit total 512
+ip nat port-mapping outside eth0                                     !  default: every outside interface of the same table
+ip nat port-mapping protocol pcp                                     !  upnp, nat-pmp, pcp; default: all three
+ip nat port-mapping ipv6-pinhole                                     !  IPv6 hosts open ports of their own address; default: off
+ip nat port-mapping upnp version 2
+ip nat port-mapping upnp port 2869
 nat source rule 10                                                   ! extension, VyOS-style source rule: no inside/outside needed
  outbound-interface pppoe0                                           !  (or "outbound-interface name pppoe0")
  source address 10.100.0.0/16                                        !  also destination address, !PREFIX, source|destination port

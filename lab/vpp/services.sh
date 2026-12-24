@@ -358,6 +358,18 @@ check "port forward: the ISP reaches srv:8080 at 203.0.113.2:2222" bash -c 'ip n
 check "show ip nat translations lists srv" bash -c 'cli "show ip nat translations" | grep -q 192.168.20.5'
 check "VRRP survived the mode change: r1 master" bash -c '[ "$(state r1)" = MASTER ]'
 check "VRF red still isolated under the kernel" no nsx host6 ping -c 2 -W 1 192.168.20.5
+out=$(cfg "interface vpp4" "ip nat port-mapping")
+check "port mapping accepted" applied "$out"
+# NAT-PMP: TCP port 8080 as 2323 for 600 s; the answer has code 0 and the port
+natpmp() { printf "$1" | nsx "$2" socat -T2 - UDP4:"$3":5351 | od -An -tx1 | tr -d ' \n'; }
+pmpmap() { natpmp '\0\002\0\0\037\220\011\023\0\0\002\130' srv 192.168.20.1 | grep -Eq '^00820000.{8}1f90091300000258$'; }
+wait_for 15 "srv opens a port with NAT-PMP" pmpmap
+check "the ISP reaches srv:8080 at 203.0.113.2:2323" bash -c 'ip netns exec isp curl -s --http0.9 -m 3 http://203.0.113.2:2323/ | grep -q "^srv$"'
+check "discovery (SSDP multicast) is answered" bash -c 'printf "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: upnp:rootdevice\r\n\r\n" | ip netns exec srv socat -T3 - UDP4-DATAGRAM:239.255.255.250:1900,bind=192.168.20.5 | grep -qi "^location: http://192.168.20.1:2869/"'
+check "nothing is answered on the uplink" no bash -c 'printf "\0\0" | ip netns exec isp socat -T2 - UDP4:203.0.113.2:5351 | grep -q .'
+out=$(cfg "interface vpp4" "no ip nat port-mapping")
+check "port mapping removed" applied "$out"
+check "the port is closed" no nsx isp nc -z -w 2 203.0.113.2 2323
 out=$(cfg "no ip nat inside source static tcp 192.168.20.5 8080 interface vpp2 2222" \
   "no ip nat inside source list 1 interface vpp2 overload" \
   "interface vpp2" "no ip nat outside" "exit" "interface vpp4" "no ip nat inside" "exit" "no access-list 1")
