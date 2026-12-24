@@ -53,7 +53,7 @@ func lispFuzz(b []byte) {
 }
 
 func lispCfg(text string) *LISPConfig {
-	c, err := parseIOS(text)
+	c, err := parseIOS("router-id 10.255.0.1\n" + text)
 	if err != nil {
 		panic(err)
 	}
@@ -123,7 +123,7 @@ router lisp
 `
 
 func TestLISPConfigRoundTrip(t *testing.T) {
-	c, err := parseIOS(lispTextAll)
+	c, err := parseIOS("router-id 10.255.0.1\n" + lispTextAll)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestLISPConfigRefused(t *testing.T) {
 		" site A\n  eid-record 10.0.0.0/8\n site B\n  eid-record 10.0.0.0/8",
 		" service ipv4\n  proxy-itr 192.0.2.1 192.0.2.2",
 	} {
-		if _, err := parseIOS("router lisp\n" + l + "\n"); err == nil {
+		if _, err := parseIOS("router-id 10.255.0.1\nrouter lisp\n" + l + "\n"); err == nil {
 			t.Errorf("accepted:\n%s", l)
 		}
 	}

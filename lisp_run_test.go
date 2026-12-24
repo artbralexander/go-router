@@ -137,7 +137,7 @@ func TestLISPLigWords(t *testing.T) {
 func TestLISPFirewallAndCoPP(t *testing.T) {
 	text := "firewall\n input-policy drop\n!\nvrf definition red\n!\n"
 	rules := func(more string) string {
-		c, err := parseIOS(text + more)
+		c, err := parseIOS("router-id 10.255.0.1\n" + text + more)
 		if err != nil {
 			t.Fatal(err)
 		}
