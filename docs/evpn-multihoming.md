@@ -197,9 +197,10 @@ without spanning tree; its two uplinks are one broadcast domain.
   new way without waiting for traffic.
 - **When a VTEP joins**, it stays blocked for `df-election wait-time`, in which the one in charge hears
   of it and gives the role up; the winner then opens its port 250 ms after its routes say so.
-  Both are there so that two VTEPs never forward at once. A
-  non-revertive VTEP that finds nobody waits twice as long: first to hear of others, then for
-  others to hear of it. Configure the same wait time on all VTEPs of the segment: with a shorter one a VTEP opens its port before the other has given up.
+  Both are there so that two VTEPs never forward at once. A non-revertive VTEP that finds
+  nobody waits twice as long: first to hear of others, then for others to hear of it.
+  Configure the same wait time on all VTEPs of the segment: with a shorter one a VTEP opens
+  its port before the other has given up.
 - The block outlives a crash or restart of the daemon. It goes when the segment is removed from
   the port, or when the daemon is stopped for good and takes the links down.
 
@@ -284,3 +285,14 @@ nothing below 20 ms is seen). The time is the longest silence of any flow:
 | Uplink returns | below 20 ms | 4.3 s: FRR gives the server its link back before BGP has converged |
 | Power fails | 80 ms | 80 ms |
 | VTEP returns | 40 ms | 220 ms |
+
+Over an IPv6 underlay the times are the same. A single-active segment of two bgprouter VTEPs,
+measured the same way:
+
+| Event | Longest silence |
+|---|---|
+| The forwarder's link fails | 160 ms |
+| It returns and takes the role back | 200 ms (none with `non-revertive`) |
+| The forwarder's uplink fails | 80 ms |
+| The forwarder's power fails | 80 ms |
+| Anything at the other VTEP | none |

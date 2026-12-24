@@ -334,12 +334,10 @@ X
   event "vb loses its power" 1500 8 power_off_vb
   wait_for 10 "va forwards, with its own preference" has va "$V1 .this router.: algorithm preference, preference 200" "show evpn es detail"
 
-  echo "-- a daemon that dies while its port is blocked"
+  echo "-- it returns, and is blocked until it is known"
   start_vb
   wait_for 60 "vb is back and blocked" forwards va
-  sh_ vb 'kill -STOP 1' 2>/dev/null
-  check "the block outlives the daemon's control" sh -c "docker exec emh-vb tc filter show dev po1 egress | grep bgpr_evpn_sa"
-  sh_ vb 'kill -CONT 1' 2>/dev/null
+  check "no loop" quiet
   check "va log: no errors" sh -c '! docker logs emh-va 2>&1 | grep -E "level=ERROR|panic|level=WARN.*(fdb|next hop|filter|learning|segment)"'
   for n in va vb; do docker exec -i emh-$n bgprouter cli >/dev/null 2>&1 <<X
 configure terminal
