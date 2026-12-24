@@ -365,13 +365,13 @@ func TestLinkEventScope(t *testing.T) {
 	}
 	o.log, o.ctx = discardLogger(), t.Context()
 	o.resolve = func(string, string) (*ifaceInfo, error) { return &ifaceInfo{Name: "eth0", Index: 7}, nil }
-	vl := &ospfIface{ifc: &ifaceInfo{Name: "eth0", Index: 7, Addr: ip("10.0.0.1")}, virt: &ospfVLink{}, state: "Point-To-Point", nbrs: map[netip.Addr]*ospfNbr{}, helloAt: time.Now().Add(time.Hour)}
+	vl := &ospfIface{ifc: &ifaceInfo{Name: "eth0", Index: 7, Addr: ip("10.0.0.1"), Prefix: pfx("10.0.0.0/24"), Bits: 24}, virt: &ospfVLink{}, state: "Point-To-Point", nbrs: map[netip.Addr]*ospfNbr{}, helloAt: time.Now().Add(time.Hour)}
 	o.attach(vl, 0)
 	o.linkEvent(7, "eth0", false)
 	if !slices.Contains(o.ifaces, vl) {
 		t.Error("a virtual link depends on the route to its end, not on an interface")
 	}
-	un := &ospfIface{ifc: &ifaceInfo{Name: "eth1", Index: 8, Addr: ip("10.0.0.1")}, cfg: OSPFIfaceConf{Name: "eth1"}, unnum: true, p2p: true,
+	un := &ospfIface{ifc: &ifaceInfo{Name: "eth1", Index: 8, Addr: ip("10.0.0.1"), Prefix: pfx("10.0.0.1/32"), Bits: 32}, cfg: OSPFIfaceConf{Name: "eth1"}, unnum: true, p2p: true,
 		state: "Point-To-Point", nbrs: map[netip.Addr]*ospfNbr{}, helloAt: time.Now().Add(time.Hour)}
 	o.attach(un, 0)
 	o.ldps.since = map[string]time.Time{"eth1": time.Now().Add(-time.Hour)}
@@ -405,7 +405,7 @@ func TestLinkEventReachesVRFs(t *testing.T) {
 			t.Fatal(err)
 		}
 		o.log, o.ctx = discardLogger(), t.Context()
-		o.attach(&ospfIface{ifc: &ifaceInfo{Name: "gone0", Index: 1 << 30}, cfg: OSPFIfaceConf{Name: "gone0"}, passive: true, nbrs: map[netip.Addr]*ospfNbr{}}, 0)
+		o.attach(&ospfIface{ifc: &ifaceInfo{Name: "gone0", Index: 1 << 30, Addr: ip("10.0.0.1"), Prefix: pfx("10.0.0.0/24"), Bits: 24}, cfg: OSPFIfaceConf{Name: "gone0"}, passive: true, nbrs: map[netip.Addr]*ospfNbr{}}, 0)
 		return o
 	}
 	r.ospf, r.vrfIGPs["red"] = mk(), &vrfIGP{ospf: mk()}
