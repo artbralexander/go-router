@@ -93,6 +93,12 @@ func (s *cfgSession) negateCascade(canon []string) {
 	case len(canon) == 4 && canon[0] == "crypto" && canon[1] == "pki" && canon[2] == "trustpoint":
 		// the certificates belong to the trustpoint: a chain without one is refused
 		s.tree = slices.DeleteFunc(s.tree, func(l *cfgLine) bool { return l.text == "crypto pki certificate chain "+canon[3] })
+	case canon[0] == "ip" && canon[1] == "msdp": // every line about the peer goes with it, as on IOS
+		if i := slices.Index(canon, "peer"); i > 0 && canon[i-1] != "password" && len(canon) > i+1 {
+			s.tree = slices.DeleteFunc(s.tree, func(l *cfgLine) bool {
+				return tokensHavePrefix(l.text, canon[:i]) && slices.Contains(strings.Fields(l.text), canon[i+1])
+			})
+		}
 	case canon[0] == "lldp" && canon[1] == "run":
 		global("lldp ")
 	case canon[0] == "spanning-tree" && canon[1] == "mode":

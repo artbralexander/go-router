@@ -273,6 +273,7 @@ func addL2VPNGrammar(g map[string]*cliNode) {
 	)
 
 	// bridge-domain ID
+	addEVPNInstanceGrammar(g)
 	bd := func(f func(d *BridgeDomainConfig, t []string)) func(b *iosB, t []string) error {
 		return func(b *iosB, t []string) error { f(b.bdomainDef(b.bdomain), t); return nil }
 	}
@@ -280,6 +281,8 @@ func addL2VPNGrammar(g map[string]*cliNode) {
 		kw("member", "Attach to the bridge domain",
 			kw("vfi", "A VPLS instance (at most one)",
 				param("WORD", "VFI name").set(bd(func(d *BridgeDomainConfig, t []string) { d.VFI = t[2] }))),
+			kw("evpn-instance", "An EVPN instance over MPLS (at most one)",
+				param("<1-65535>", "Instance number (l2vpn evpn instance)").set(bd(func(d *BridgeDomainConfig, t []string) { d.EVPNInstance = atoi(t[2]) }))),
 			interfaceParam("Attachment circuit (port or VLAN subinterface)").set(bd(func(d *BridgeDomainConfig, t []string) {
 				d.Interfaces = appendUnique(d.Interfaces, t[1])
 			})).many()),
@@ -396,6 +399,9 @@ func renderL2VPN(w func(depth int, f string, a ...any), sep func(), l *L2VPNConf
 		}
 		if d.VFI != "" {
 			w(1, "member vfi %s", d.VFI)
+		}
+		if d.EVPNInstance != 0 {
+			w(1, "member evpn-instance %d", d.EVPNInstance)
 		}
 		sep()
 	}

@@ -113,7 +113,7 @@ func addIfaceGrammar(g map[string]*cliNode) {
 	// global: IGMP/MLD snooping on the switch and bridge groups
 	for _, c := range g[modeGlobal].children {
 		if c.word == "ip" {
-			c.children = append(c.children, kw("igmp", "Global IGMP configuration",
+			c.children = append(c.children, kw("igmp", "Global IGMP configuration", igmpGlobal(), igmpGlobalVRF(), // the latter: ios_pimgroups.go
 				kw("snooping", "Snoop IGMP and MLD membership on the switch and bridge groups (on by default)",
 					kw("querier", "Send IGMP and MLD queries when no multicast router does").set(func(b *iosB, _ []string) error {
 						b.l2().SnoopingQuerier = true

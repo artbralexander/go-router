@@ -344,7 +344,7 @@ type l2vpnSpec struct {
 }
 
 func l2vpnSpecOf(c *Config) l2vpnSpec {
-	s := l2vpnSpec{L: c.L2VPN, VRF: map[string]string{}, MTU: map[string]int{}}
+	s := l2vpnSpec{L: c.pseudowires(), VRF: map[string]string{}, MTU: map[string]int{}}
 	if c.L2VPN.usesL2TP() {
 		s.Host = c.Hostname
 	}

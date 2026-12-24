@@ -157,7 +157,7 @@ func newL2VPN(cfg *Config, ldp *LDP, bgp *BGP, rib *MainRIB, dp l2Dataplane, log
 func (l *L2VPN) configure(cfg *Config) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.cfg = cfg.L2VPN
+	l.cfg = cfg.pseudowires()
 	if l.cfg == nil {
 		l.cfg = &L2VPNConfig{}
 	}

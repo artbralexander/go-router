@@ -53,6 +53,8 @@ type Router struct {
 	webBind    atomic.Pointer[vrfBinder]    // the web UI's sockets (svc_vrf.go)
 	rstp       *RSTP
 	evpn       *EVPN
+	evpnMPLS   *EVPN   // the instances over MPLS (evpn_mpls_unit.go)
+	l2share    l2Share // the dataplane of l2vpn and evpnMPLS (l2vpn_share.go)
 	ldp        *LDP
 	l2vpn      *L2VPN
 	mfwd       *mplsFwd    // the label table and the forwarding backend
@@ -783,6 +785,7 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, p.Status())
 	})
 	r.registerOSPFShowAPI(mux) // ospf_show.go
+	r.registerFRRAPI(mux)      // igp_frr_show.go
 	r.registerWireGuard(mux)
 	r.registerTunnels(mux)   // tunnels area: tunnel interfaces, TCP MSS clamping (cli_tunnel.go)
 	r.registerNHRP(mux)      // tunnels area: NHRP / DMVPN (nhrp_run.go)
@@ -873,7 +876,8 @@ func (r *Router) apiHandler() http.Handler {
 		st.Listeners = sshListenState(c, st.Running, vrfDeviceIndex, svcCanBind)
 		js(w, st)
 	})
-	r.registerPIMAPI(mux) // multicast (pim_unit.go)
+	r.registerPIMAPI(mux)  // multicast (pim_unit.go)
+	r.registerMSDPAPI(mux) // multicast (pim_unit.go)
 	mux.HandleFunc("/api/dataplane", r.handleVPP)
 	mux.HandleFunc("/api/mpls/forwarding", func(w http.ResponseWriter, req *http.Request) {
 		if !r.mplsConfigured() {
@@ -963,12 +967,14 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, flows)
 	})
 	mux.HandleFunc("/api/evpn/es", func(w http.ResponseWriter, _ *http.Request) {
-		if r.evpn == nil {
+		st, ok := r.mhStatus()
+		if !ok {
 			http.Error(w, "evpn not configured", 404)
 			return
 		}
-		js(w, r.evpn.MHStatus())
+		js(w, st)
 	})
+	r.registerEVPNMPLSAPI(mux)
 	mux.HandleFunc("GET /api/evpn/irb", func(w http.ResponseWriter, _ *http.Request) {
 		if r.evpn == nil {
 			http.Error(w, "evpn not configured", 404)

@@ -67,9 +67,17 @@ type l2PWPlan struct {
 	Tx pwTxValue
 	// L2TP: an L2TPv3 pseudowire (l2tp_linux.go); the label fields are not used.
 	L2TP *l2tpDPPlan
+	// A device of an EVPN instance (evpn_mpls.go): what it is for, the segment's label
+	// under RxLabel, and the encapsulation of frames from each local segment
+	EV    evPort
+	EVI   uint32
+	RxESI uint32
+	ESITx map[uint32]pwTxValue
+	NHs   []uint32 // evWirePort: the next hops flows are spread over
 }
 
 type l2BridgePlan struct {
+	Routed     bool // the router has an interface on it (evpn_mpls_l3.go)
 	ID         int
 	Interfaces []string
 	Aging      int // seconds
@@ -95,12 +103,17 @@ func l2BridgeName(id int) string { return fmt.Sprintf("l2bd%d", id) }
 // l2vpnDeviceRE matches the internal devices of L2VPN: the two ends of a
 // pseudowire's veth pair, a bridge domain's bridge, and the hidden outer end of a
 // pw-ether interface.
-var l2vpnDeviceRE = regexp.MustCompile(`^(l2pw[0-9]+[iot]|l2bd[0-9]+|pw-ether[0-9]+o)$`)
+var l2vpnDeviceRE = regexp.MustCompile(`^(l2pw[0-9]+[iot]|l2e[vbtsw][0-9]+[io]|l2bd[0-9]+|pw-ether[0-9]+o)$`)
 
 // isL2VPNDevice reports whether name is one of the L2VPN dataplane's own devices.
 // They are internal, like a VRF's devices: never listed as interfaces, so never
 // written into the configuration.
 func isL2VPNDevice(name string) bool { return l2vpnDeviceRE.MatchString(name) }
+
+// hiddenL2VPN leaves out the bridge of a bridge domain that the router has an interface on.
+func (c *Config) hiddenL2VPN(name string) bool {
+	return isL2VPNDevice(name) && c.ifaceByName(name) == nil
+}
 
 // fakeL2DP is an in-memory dataplane for tests.
 type fakeL2DP struct {

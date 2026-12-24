@@ -394,7 +394,7 @@ func vppBaseModes(c *Config) map[string]string {
 	// L2VPN's pseudowires are eBPF programs on the kernel's devices
 	// (l2vpn_bpf.go): the attachment circuits, and the decapsulation on every
 	// MPLS interface, which VPP would otherwise receive and drop
-	if l := c.L2VPN; l != nil && (len(l.Xconnects) > 0 || len(l.VFIs) > 0) {
+	if l := c.L2VPN; l != nil && (len(l.Xconnects) > 0 || len(l.VFIs) > 0 || c.evpnBridgesOnly()) {
 		ac := func(name string) {
 			if m := subIfaceRE.FindStringSubmatch(name); m != nil {
 				name = m[1]
@@ -412,6 +412,11 @@ func vppBaseModes(c *Config) map[string]string {
 		if m := c.MPLS; m != nil && l.usesMPLS() {
 			for _, name := range m.Interfaces {
 				set(name, "L2VPN pseudowire core (decapsulation in the kernel)")
+			}
+		}
+		if c.BGP != nil && len(c.evpnMPLSPorts()) > 0 {
+			for _, name := range c.evpnMPLSCore() {
+				set(name, "EVPN over MPLS core (decapsulation in the kernel)")
 			}
 		}
 	}
