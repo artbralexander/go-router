@@ -300,12 +300,22 @@ counted (`show lisp statistics`) and dropped.
 
 ## Peers it was tested with
 
-`lab/lisp/verify.sh` runs bgprouter with Open Overlay Router and lispers.net, each as xTR and as
-map server: registrations with SHA-1 and SHA-2 and their acknowledgement, requests through each
-map server, answers in both directions, proxy replies, probing, SMR and negative answers.
+`lab/lisp/verify.sh` runs bgprouter against four implementations. None of them covers everything:
+
+| Peer | Tested with it | What it does differently |
+|---|---|---|
+| Open Overlay Router | Both roles, as xTR and as map server: registration, requests, proxy replies, probing, SMR, negative answers, packets both ways | SHA-1 only |
+| lispers.net | Both roles, with SHA-2; packets both ways | Its map server stops when a SHA-1 registration arrives. It refuses authentication codes cut as in the RFC, so bgprouter falls back to whole ones. Its registrations always use the same nonce (see [Security](#security)). It does not act on an SMR, so it keeps an old mapping until the TTL ends |
+| freeRtr | The tunnel only: it has no control plane, so its side is a static `map-cache` entry | Accepts packets only from source port 4341 |
+| VPP's LISP plugin | An xTR at bgprouter's map server | Sends LISP-GPE headers from source port 4341, without an instance ID |
+
 These parts have only been tested between bgprouter routers, for lack of a peer: `hash-function
-hkdf`, authentication codes cut as in the RFC, merged registrations of several routers and
-`nonce-check strict`.
+hkdf`, authentication codes cut as in the RFC, merged registrations of several routers,
+`nonce-check strict`, and instances whose EID table is a VRF. SMR has been tested with one
+other implementation, Open Overlay Router.
+
+There is no layer 2 LISP (`service ethernet`): Open Overlay Router and freeRtr do not have it,
+and no other peer was found that a test could run against.
 
 ## Troubleshooting
 
