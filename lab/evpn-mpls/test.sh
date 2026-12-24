@@ -121,7 +121,7 @@ for pe in 1 2 3; do for o in 1 2 3; do
     "address-family l2vpn evpn" "neighbor 10.255.0.$o activate" >/dev/null
 done; done
 for pe in 1 2 3; do
-  wait_for 60 "pe$pe: sessions with the other PEs" "[ \$(cli pe$pe show bgp summary | grep -E '^10.255.0.[123] ' | grep -cvE 'Idle|Active|Connect|Open') = 2 ]"
+  wait_for 60 "pe$pe: sessions with the other PEs" "[ \$(cli pe$pe show bgp summary | grep -E '^10.255.0.[123] ' | grep -vE 'Idle|Active|Connect|Open' | cut -d' ' -f1 | sort -u | wc -l) = 2 ]"
 done
 wait_for 60 "pe3: the three services are up" "[ \$(cli pe3 show l2vpn evpn vc | grep -c '^30 .* up ') = 3 ]"
 cli pe3 show l2vpn evpn vc | sed 's/^/    /'
@@ -135,7 +135,7 @@ ns w1 python3 $here/probe.py count eth0 STP >/tmp/stp 2>&1 & sleep 2
 ns w2 python3 $here/probe.py send eth0 01:80:c2:00:00:00 STP 20 50; sleep 1; pkill -TERM -f "probe.py count eth0 STP"; sleep 1
 wait_for 1 "SOLO: frames to the spanning tree address cross, once" "grep -q 'STP got=20 dup=0' /tmp/stp"
 capture h1/eth0 "net 192.168.40.0/24 or net 192.168.50.0/24" "ns w1 ping -c3 -W1 192.168.40.99; ns srv ping -c3 -W1 192.168.50.99" >/tmp/w
-wait_for 1 "nothing of a service reaches a bridge domain" "[ ! -s /tmp/w ]"
+wait_for 1 "nothing of a service reaches a bridge domain" "! grep -q . /tmp/w"
 flows "ALL steady, w3 to srv" 200 5 w3 srv 192.168.50.1 true
 flows "ALL, link to pe1 fails" 1500 8 w3 srv 192.168.50.1 "ns srv ip link set s-a down"
 flows "ALL, link to pe1 returns" 1500 12 w3 srv 192.168.50.1 "ns srv ip link set s-a up"

@@ -52,6 +52,8 @@ type BGP struct {
 	redist    map[netip.Prefix]Route
 	// onEVPN is called (with mu held) whenever the best path of an EVPN route changes.
 	onEVPN func(n nlri, best *bgpPath)
+	// ending is set once Shutdown has begun: no session comes up any more.
+	ending atomic.Bool
 	// onEVPNMPLS is the same for the instance over MPLS (evpn_mpls.go).
 	onEVPNMPLS func(n nlri, best *bgpPath)
 	// onVPLS is called (with mu held) whenever the best path of a VPLS route changes.
@@ -354,8 +356,12 @@ func (b *BGP) dynamicPeer(ctx context.Context, ra netip.Addr) *Peer {
 	return p
 }
 
-// Shutdown sends Cease to every established peer.
+// Shutdown sends Cease to every established peer. The rest of the router stops after it, so
+// neighbors that connect again meanwhile are refused: such a session would end without a
+// NOTIFICATION, perhaps after our address has gone, and they would keep our routes until the
+// hold timer expires.
 func (b *BGP) Shutdown() {
+	b.ending.Store(true)
 	b.mu.Lock()
 	ss := make([]*session, 0, len(b.sessions))
 	for s := range b.sessions {
@@ -765,7 +771,7 @@ func (p *Peer) holdOff(d time.Duration) {
 func (p *Peer) quiet() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.cfg.Shutdown || time.Now().Before(p.quietUntil) || p.noFamily
+	return p.bgp.ending.Load() || p.cfg.Shutdown || time.Now().Before(p.quietUntil) || p.noFamily
 }
 
 // holdTime is the hold time proposed to this neighbor, in seconds.
@@ -1290,6 +1296,9 @@ func (s *session) run() error {
 	go s.writer()
 	p.peerDead(false)
 	b.sessionUp(s)
+	if b.ending.Load() { // Shutdown may not have seen this session
+		return s.fail(notif(6, 2))
+	}
 
 	for {
 		typ, body, err := s.read(s.hold)
