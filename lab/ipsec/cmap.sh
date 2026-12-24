@@ -416,7 +416,7 @@ if want stop; then
   stop hub -KILL; ssstart ss; peer ss 198.18.5.1 192.0.2.1 10.6.0.0/24 10.1.0.0/24; start hub
   ip -n hub xfrm state | grep -q 'spi 0x00000000' && ok "it is still there after the restart" || bad "it is still there after the restart" "$(ip -n hub xfrm state)"
   wait_for 8 "and does not delay the first packet's SA" srv 10.6.0.1
-  full hub; clean hub
+  full hub; clean hub; ssstop ss
 fi
 
 if want failover; then
