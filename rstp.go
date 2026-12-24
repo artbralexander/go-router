@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -205,6 +206,7 @@ type rstpBridge struct {
 	conf  rstpConf
 	id    bridgeID
 	io    rstpIO
+	flush []string // ports to flush when the states are written (applyKernel)
 	ports map[string]*rstpPort
 
 	rootPV    pvec
@@ -464,7 +466,7 @@ func (b *rstpBridge) topologyChangeFrom(from *rstpPort) {
 			continue
 		}
 		b.newTcWhile(q)
-		b.io.Flush(q.name)
+		b.flush = append(b.flush, q.name)
 	}
 }
 
@@ -574,10 +576,10 @@ func (b *rstpBridge) run() {
 			break
 		}
 	}
+	b.applyKernel(names)
 	for _, n := range names {
 		b.transmit(b.ports[n])
 	}
-	b.applyKernel(names)
 }
 
 // updtRolesTree selects the root port and every port's role.
@@ -834,7 +836,7 @@ func (b *rstpBridge) pst(p *rstpPort) bool {
 	} else if !p.forwarding && p.wasFwd {
 		p.wasFwd = false
 		slog.Info("rstp: port left forwarding", "proto", "stp", "bridge", b.name, "port", p.name, "role", p.role.String())
-		b.io.Flush(p.name)
+		b.flush = append(b.flush, p.name)
 	}
 	return ch
 }
@@ -917,7 +919,22 @@ func (b *rstpBridge) transmit(p *rstpPort) {
 	b.io.Send(p.name, EncodeBPDU(bp))
 }
 
+// applyKernel writes the states: first the ports that stop forwarding, then those that
+// start, so that there is no loop in between. It comes before the BPDUs, since an agreement
+// promises that the other ports block, and what ports learned is flushed last: a frame that
+// arrives between a flush and the block teaches the bridge an address behind a port that no
+// longer forwards, and the host is lost until the entry ages out.
 func (b *rstpBridge) applyKernel(names []string) {
+	b.setStates(names, false)
+	b.setStates(names, true)
+	slices.Sort(b.flush)
+	for _, n := range slices.Compact(b.flush) {
+		b.io.Flush(n)
+	}
+	b.flush = nil
+}
+
+func (b *rstpBridge) setStates(names []string, forward bool) {
 	for _, n := range names {
 		p := b.ports[n]
 		want := kBlocking
@@ -929,7 +946,7 @@ func (b *rstpBridge) applyKernel(names []string) {
 		case p.learning:
 			want = kLearning
 		}
-		if want != p.kstate {
+		if want != p.kstate && (want == kForwarding) == forward {
 			p.kstate = want
 			b.io.SetState(p.name, want)
 		}
