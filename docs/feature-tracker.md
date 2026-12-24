@@ -125,7 +125,7 @@ unchanged. The change that finishes a feature updates its row here.
 | MACsec with MKA | `macsec`, `mka policy` | merging: [macsec.md](macsec.md), pre-shared keys and keys from 802.1X logins (one host per port). Not possible in Linux: a confidentiality offset of 30 or 50 (it encrypts whole frames). Not in VPP (no plugin): the kernel forwards those ports. Without extended packet numbers and delay protection |
 | CRL and OCSP | `revocation-check` | done |
 | IPsec remote access (IKEv2 with EAP) | FlexVPN | done |
-| Crypto maps (policy-based IPsec) | `crypto map` | wave 2 |
+| Crypto maps (policy-based IPsec) | `crypto map` | merging: [ipsec.md](ipsec.md#crypto-maps), static and dynamic maps with IKEv2; no IKEv1, inside and outside in the same VRF |
 | [Role-based CLI views](roles.md), `privilege exec level`, `enable secret` | `parser view` | done |
 | L2TPv3 and L2TP | `pseudowire-class`, `encapsulation l2tpv3` | wave 3 |
 | GETVPN | `crypto gdoi` | wave 4 |

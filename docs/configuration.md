@@ -919,6 +919,48 @@ its default, what is and is not protected, and what happens while the tunnel is 
 JSON the blocks are in `ipsec`, the tunnel's in `gre.protection` with the modes
 `ipsec-ipv4` and `ipsec-ipv6`.
 
+### Crypto maps
+
+IPsec chosen by an access list on the outside interface, for peers that want it that way.
+IKEv2 only: `crypto isakmp` does not exist.
+
+```
+ip access-list extended TO-PARTNER
+ permit ip 10.1.0.0 0.0.255.255 10.2.0.0 0.0.255.255
+!
+crypto dynamic-map ROAMING 10
+ match address BRANCHES
+ set ikev2-profile BRANCHES
+ reverse-route
+!
+crypto map VPN local-address Loopback0
+crypto map VPN 10 ipsec-isakmp
+ match address TO-PARTNER
+ set peer 198.51.100.1 default
+ set peer 203.0.113.1
+ set transform-set GCM
+ set ikev2-profile PARTNER
+ set pfs group20
+ set security-association idle-time 3600
+ reverse-route static
+crypto map VPN 65000 ipsec-isakmp dynamic ROAMING
+!
+interface eth0
+ crypto map VPN
+```
+
+| Command | Contains |
+|---|---|
+| `crypto map [ipv6] NAME SEQ ipsec-isakmp [dynamic NAME]` | an entry: `match address`, `set peer A [default]`, `set transform-set`, `set ikev2-profile`, `set pfs`, `set security-association lifetime\|idle-time\|replay`, `set reverse-route distance\|tag`, `reverse-route [remote-peer A] [static]`, `responder-only`, `description` |
+| `crypto map [ipv6] NAME local-address IF` | the address of another interface for IKE and ESP |
+| `crypto dynamic-map NAME SEQ` | an entry for peers with unknown addresses: the same without `set peer` |
+| `crypto map NAME`, `ipv6 crypto map NAME` | on the interface: use the map for IPv4, for IPv6 |
+
+What a list permits never leaves that interface in clear. An entry without a peer or profile
+drops its traffic until it is complete. Read [ipsec.md](ipsec.md#crypto-maps) about NAT,
+which comes before the map, and about routes that lead out of another interface. In JSON:
+`ipsec.crypto_maps`, `ipsec.crypto_dynamic_maps` and `ipsec.crypto_map_interfaces`.
+
 ### Protected GRE and DMVPN
 
 ```

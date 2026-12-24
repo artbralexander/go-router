@@ -1187,6 +1187,17 @@ with a default route that would take the traffic out in clear). The router's out
 recorded for the whole run: at the end the recording may hold nothing but IKE and ESP.
 
 ```sh
+bash lab/ipsec/run.sh --maps          # or: bash lab/test.sh ipsec-maps
+```
+
+runs `cmap.sh`: [crypto maps](ipsec.md#crypto-maps) against strongSwan and between two bgprouters.
+Sections: `basic` (on demand, IPv4 and IPv6, rekeying), `nat`, `selectors` (a peer that
+narrows, deny lines, ports), `change` (configuration changes, policies flushed by hand, an
+interface made anew, clear traffic from the peer), `stop` (restarts and kills), `failover`,
+`dynamic` (also behind a NAT), `pair`, `tunnels` (beside a tunnel interface) and `vrf`.
+Traffic runs through all of it, and the recorded Internet may hold none of it in clear.
+
+```sh
 bash lab/ipsec/run.sh --vpn           # or: bash lab/test.sh ipsec-vpn
 ```
 
@@ -1691,6 +1702,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | An IPsec tunnel is down | `show crypto session`: the state and the last error; [ipsec.md](ipsec.md#checking-and-troubleshooting) says what each means. No answer: UDP 500 and 4500 on the path. `AUTHENTICATION_FAILED`: key or identity, the peer's log says which |
 | An IPsec tunnel is up and carries nothing | `show crypto ipsec sa`: packets out but none in means the path drops ESP (try `nat force-encap`) or the peer has no route back; none out means no route leads into the tunnel (`show ip route`) |
 | `it cannot be checked whether the certificate ... is revoked` | The CA's list or responder cannot be reached or gives no valid answer: `show crypto pki crls` has the error. Check the route and `vrf` of the trustpoint, DNS and the clock; `revocation-check ... none` accepts in this case ([pki.md](pki.md#revocation)) |
+| Traffic of a crypto map does not pass | `show crypto map`: `DOWN` without traffic is normal; an incomplete entry drops its traffic; no packets counted out means the packet does not match: NAT changed its source first ([exempt it](ipsec.md#nat-firewall-routing-and-vrfs)), or its route leads out of another interface. `NEGOTIATING`: `show crypto session` has the error |
+| `ipsec policies of the crypto maps not installed` | The kernel refused them: the message has the reason. The traffic of the maps is dropped by the table `inet bgprouter_cmap` until it works |
 | A VPN client cannot connect | The log line `ikev2 client refused` has its address, user and the reason. No line at all: UDP 500 and 4500, or `NO_PROPOSAL_CHOSEN` with `debug crypto ikev2` (Windows needs [other algorithms](ipsec.md#remote-access)). The client itself refuses when the certificate does not name the host it connects to |
 | A VPN client is connected and reaches nothing | The network must be in `route set`, and hosts there need a route back to the pool; for the Internet, NAT with `ip nat inside` on the Virtual-Template |
 | Large packets stall in an IPsec tunnel | The path's MTU is smaller than the outer interface's: set `tunnel mtu`, and `ip tcp adjust-mss` |

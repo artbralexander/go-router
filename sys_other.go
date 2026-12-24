@@ -31,6 +31,7 @@ func ipsecGuardRoutes(map[int]bool) ([]ipsecGuard, error)              { return 
 func ipsecGuardsLeft() ([]ipsecGuard, error)                           { return nil, errNotLinux }
 func ipsecSetShield(ipsecShield, bool) error                           { return errNotLinux }
 func ipsecSetGuards([]ipsecGuard, bool) error                          { return errNotLinux }
+func ipsecAcquires(context.Context, func(uint32, cmapPkt)) error       { return errNotLinux }
 func cleanXFRM() (int, error)                                          { return 0, errNotLinux }
 func xfrmInUse() bool                                                  { return false }
 

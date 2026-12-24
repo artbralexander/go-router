@@ -266,6 +266,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | `macsec` | that port, routed ones too (reason `MACsec`) | VPP has no MACsec plugin; the kernel encrypts, and `tc` classifiers lead the traffic through it ([macsec.md](macsec.md)) |
 | Port mirroring, storm control, `udld port`, an explicit `cdp enable` | sources and destinations of a session; the port | tc classifiers and packet sockets on the kernel's interface ([switching.md](switching.md)). `cdp run` alone moves no port: VPP's ports announce the router and hear nobody |
 | EVPN access port, when EVPN runs in the kernel | that port | the kernel's VXLAN bridge (see [EVPN](#evpn)) |
+| A [crypto map](ipsec.md#crypto-maps), a tunnel with `tunnel protection` or `tunnel mode ipsec` | the port with the map; the port with the tunnel source | ESP and its policies are the kernel's (XFRM) |
 | PIM (IPv4 and IPv6) | its interfaces | multicast forwarding is the kernel's |
 | DHCP server | an interface pool's interface, and each interface in a network pool's VRF with an address in its subnet (a network pool with no such interface only serves relayed requests, unicast to the router) | broadcast requests to the router |
 | DHCP relay, DHCPv6 relay, UDP broadcast forwarding | interfaces with `ip helper-address` or `ipv6 dhcp relay destination` | client broadcasts and multicasts for the relay agent and `ip forward-protocol udp` |
