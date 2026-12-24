@@ -58,6 +58,9 @@ func (mwanKernel) SetRoute(v6 bool, table uint32, gw netip.Addr, dev string) err
 		args = append(args, "via", gw.String())
 	}
 	args = append(args, "dev", dev, "table", strconv.FormatUint(uint64(table), 10))
+	if !v6 {
+		args = append(args, ipMTUArgs(dev)...)
+	}
 	if _, err := pbrIP(v6, args...); err != nil {
 		if !gw.IsValid() {
 			return err

@@ -77,12 +77,12 @@ nsx isp dnsmasq --conf-file=/dev/null --keep-in-foreground --log-facility=/tmp/d
   --enable-ra --dhcp-range=2001:db8:f::,ra-only,64 --ra-param=isp0,10,1800 \
   --host-record=www.example.net,198.51.100.10,2001:db8:ffff::10 --log-queries &
 # the "internet": TCP 80 answers with the address it was reached from
-nsx isp socat TCP4-LISTEN:80,bind=198.51.100.10,fork,reuseaddr SYSTEM:'echo peer=$SOCAT_PEERADDR' &
-nsx isp socat TCP6-LISTEN:80,bind=[2001:db8:ffff::10],fork,reuseaddr SYSTEM:'echo peer=$SOCAT_PEERADDR' &
+nsx isp socat TCP4-LISTEN:80,bind=198.51.100.10,fork,reuseaddr SYSTEM:'read l; echo peer=$SOCAT_PEERADDR' &
+nsx isp socat TCP6-LISTEN:80,bind=[2001:db8:ffff::10],fork,reuseaddr SYSTEM:'read l; echo peer=$SOCAT_PEERADDR' &
 # LAN web server behind the port forward, on lan1's static .50
 nsx lan1 ip addr add 192.168.10.50/24 dev eth0
-nsx lan1 socat TCP-LISTEN:80,fork,reuseaddr SYSTEM:'echo lan1-web peer=$SOCAT_PEERADDR' &
-nsx lan1 socat TCP6-LISTEN:80,fork,reuseaddr,ipv6only=1 SYSTEM:'echo lan1-web6' &
+nsx lan1 socat TCP-LISTEN:80,fork,reuseaddr SYSTEM:'read l; echo lan1-web peer=$SOCAT_PEERADDR' &
+nsx lan1 socat TCP6-LISTEN:80,fork,reuseaddr,ipv6only=1 SYSTEM:'read l; echo lan1-web6' &
 
 cat >/tmp/router.conf <<'EOF'
 hostname qa-home

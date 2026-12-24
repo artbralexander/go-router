@@ -199,7 +199,7 @@ func (p *PIM) sendAssert(i *pimIface, s, g netip.Addr, m assertMetric) {
 		s = p.anyAddr()
 	}
 	msg := &pimAssertMsg{Group: g, Source: s, RPT: m.rpt, Pref: m.pref, Metric: m.metric}
-	_ = i.conn.Send(p.allRouters(), msg.encode())
+	p.multicastPIM(i, msg.encode())
 	i.assertTx++
 }
 

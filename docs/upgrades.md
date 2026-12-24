@@ -588,6 +588,15 @@ off until configured. Differences for a router that uses neither:
 - `POST /api/config`, `/replace` and `/rollback` answer more fields (`changed`, `diff`, `saved`).
 - `copy FILE running-config` no longer complains about `exit-address-family` and the like.
 
+`GET` is the only method of `/api/system` now (and `HEAD`); it only ever returned data, but answered
+any method. A script that used `POST` gets 405.
+
+### Web users without a web server
+
+`username NAME secret PASSWORD` is accepted without `ip http server`, and the users stay when
+the server is removed (JSON: `users`). Older configurations load as before. A configuration saved
+with users and no server does not load in an older release: remove the users before going back.
+
 ### OSPFv3 and address families
 
 **Changed after 0.3.0.** `ipv6 router ospf` and `ipv6 ospf` load, run and save as before.
@@ -598,6 +607,13 @@ belongs to another address family by now: it keeps running IPv6.
 
 An instance ID from JSON (`ospf6.instance_id`) was lost when the configuration was saved
 as IOS text. It is now `ipv6 ospf 1 area A instance N`, per interface.
+
+### OSPFv3 options
+
+**Changed after 0.3.0.** Everything under [OSPFv3 options](configuration.md#ospfv3-options), and
+OSPFv2's `default-metric`, `distribute-list` and `log-adjacency-changes`, is new and off without its line: an existing configuration
+keeps its LSAs, routes and log lines. New is only that a change of an OSPFv3 area's options
+(ranges, `no-summary`, `default-cost`) is applied in place instead of restarting the instance.
 
 ### OSPF in VRFs: PE-CE options
 
@@ -756,3 +772,20 @@ its groups.
   of a route now have their IOS meaning (`P` instead of `N`, `R` only for the shared tree).
 - `ip pim` on an interface of a VRF still runs in the default instance until
   `ip multicast-routing vrf NAME` is there.
+
+### OSPFv2: border routers without a neighbor in the backbone
+
+**Changed after 0.3.0.** Nothing is translated, and it matters only for a router in several areas:
+
+- A border router without a full neighbor in the backbone uses the summaries of its other areas
+  (RFC 3509), where it had no route to other areas before. With `ospf abr-type standard` it looks at the backbone only, as before.
+- Which path an external route takes has not changed: the rules of before are `compatible rfc1583`, which is
+  the default. FRR has the RFC 2328 rules by default: next to it in several areas, use
+  `no compatible rfc1583` here or `ospf rfc1583compatibility` there.
+
+### IS-IS: graceful restart helper
+
+**Changed after 0.3.0.** Nothing is translated, and everything new is off, with one exception: the
+router now helps a neighbor that restarts gracefully (RFC 8706), as IOS does. It keeps the
+adjacency of a neighbor whose hellos ask for it, for the neighbor's hold time. `nsf ietf helper
+disable` under `router isis` turns that off.

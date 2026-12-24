@@ -515,3 +515,29 @@ func TestRTRReconnectsAfterRestart(t *testing.T) {
 		}
 	}
 }
+
+// A cache that was restarted several times and is back must not be left waiting for the time
+// the earlier restarts added up to: meanwhile a less preferred cache, or none, is in use.
+func TestRTRBackoff(t *testing.T) {
+	const retry, ms = 10 * time.Minute, time.Millisecond
+	var w rtrBackoff
+	want := func(what string, got, exp time.Duration) {
+		t.Helper()
+		if got != exp {
+			t.Fatalf("%s: waits %v, want %v", what, got, exp)
+		}
+	}
+	for _, exp := range []time.Duration{1, 2, 4, 8, 16, 32, 60, 60} {
+		want("unreachable", w.next(ms, retry, false, false, false), exp*time.Second)
+	}
+	want("back, with a new session", w.next(ms, retry, false, true, true), time.Second)
+	want("ends right after each answer", w.next(ms, retry, true, false, false), time.Minute)
+	want("again a new session: once a second at most", w.next(ms, retry, false, true, true), time.Second)
+	want("sends records, then something malformed", w.next(ms, retry, true, true, true), time.Minute)
+	want("refuses us", w.next(ms, retry, false, true, false), retry)
+	want("worked longer than the last wait", w.next(61*time.Second, retry, true, false, false), time.Second)
+	want("then lost", w.next(ms, retry, false, false, false), 2*time.Second)
+	want("worked for five seconds", w.next(5*time.Second, retry, true, false, false), time.Second)
+	want("hung without an answer for ten", w.next(10*time.Second, retry, false, false, false), 2*time.Second)
+	want("a short retry interval of the cache", w.next(ms, 2*time.Second, false, false, false), 2*time.Second)
+}

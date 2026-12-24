@@ -81,9 +81,10 @@ func (c *Config) mplsBGPNeighbors() []netip.Addr {
 		return nil
 	}
 	var out []netip.Addr
+	l3 := c.evpnMPLSRouting() // evpn_mpls_l3.go
 	for _, n := range c.BGP.Neighbors {
 		e := c.BGP.effective(n)
-		if !labelNeighbor(e) || e.EBGPMultihop > 1 {
+		if !labelNeighbor(e) && !(l3 && slices.Contains(e.Families, "evpn")) || e.EBGPMultihop > 1 {
 			continue
 		}
 		if a, err := netip.ParseAddr(e.Address); err == nil {

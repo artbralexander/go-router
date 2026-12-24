@@ -34,7 +34,7 @@ func (r *Router) interfaceViews() ([]ifaceView, error) {
 			}
 		}
 	}
-	out := slices.DeleteFunc(all, func(v ifaceView) bool { return hidden[v.Name] || isL2VPNDevice(v.Name) })
+	out := slices.DeleteFunc(all, func(v ifaceView) bool { return hidden[v.Name] || r.config().hiddenL2VPN(v.Name) })
 	vrfs := map[string]string{}
 	for _, ic := range r.config().Interfaces {
 		if ic.VRF != "" {
@@ -219,6 +219,9 @@ func validNewInterface(name string, known map[string]bool) bool {
 	if m := sviRE.FindStringSubmatch(name); m != nil {
 		return m[1][0] != '0' && atoi(m[1]) <= 4094
 	}
+	if id, ok := strings.CutPrefix(name, "l2bd"); ok { // BDI, before or after its bridge-domain
+		return isL2VPNDevice(name) && id[0] != '0' && len(id) <= 5 && atoi(id) <= 16384
+	}
 	if parent, id, sub := subInterface(name); sub {
 		tag := name[len(parent)+1:]
 		return known[parent] && !sviRE.MatchString(parent) && tag[0] != '0' && id <= 4094
@@ -323,8 +326,11 @@ func (s *cfgSession) needsDefinition(l *cfgLine) bool {
 		return !src || !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "ip nhrp network-id ") }) ||
 			!slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "ip address ") })
 	}
-	// v6access.go: the NAT64 prefix is the far end
-	clat := slices.ContainsFunc(l.children, func(x *cfgLine) bool { return x.text == "tunnel mode nat64 clat" })
+	// v6access.go: these have no destination
+	clat := slices.ContainsFunc(l.children, func(x *cfgLine) bool {
+		m := strings.TrimPrefix(x.text, "tunnel mode ")
+		return slices.ContainsFunc([]string{modeCLAT, modeMAPT, modeMAPE, mode6RD}, func(k string) bool { return tunnelModes[k].words == m })
+	})
 	return !(src && (dst || clat) || transport && user)
 }
 

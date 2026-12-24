@@ -12,6 +12,7 @@ type isisNodeInfo struct {
 	prefixes map[netip.Prefix]reachInfo
 	overload bool
 	att      bool
+	mt       isisMTInfo // what it says about the IPv6 topology (isis_mt.go)
 }
 
 // parseNodes groups the live LSP fragments of a level per node and extracts
@@ -52,6 +53,8 @@ func (s *ISIS) parseNodes(lv *isisLevel) map[isisNode]*isisNodeInfo {
 		}
 		for _, t := range l.tlvs() {
 			switch t.t {
+			case tlvMTs, tlvMTISReach, tlvMTIPv6Reach:
+				ni.mt.read(t, id[7] == 0) // isis_mt.go
 			case tlvExtISReach:
 				for v := t.v; len(v) >= 11; {
 					m := uint32(v[7])<<16 | uint32(v[8])<<8 | uint32(v[9])
@@ -173,30 +176,54 @@ func (s *ISIS) maxPaths() int {
 func (s *ISIS) spf(lv *isisLevel) {
 	lv.spfAt = timeNow()
 	lv.spfRuns++
+	lv.lfa = nil // each topology adds its alternates
 	nodes := s.parseNodes(lv)
+	res := s.spfTree(lv, s.topoView(nodes, 0), 0)
+	lv.tree6 = nil
+	if s.multiTopology() { // IPv6 has its own tree (isis_mt.go)
+		res6 := s.spfTree(lv, s.topoView(nodes, mtIPv6), mtIPv6)
+		res.merge(res6)
+		lv.tree6 = res6.tree
+	}
+	oldLeak, oldRoutes := lv.leakUp, lv.routes
+	lv.routes, lv.down, lv.tree, lv.leakUp = res.routes, res.down, res.tree, res.leak
+	if lv.n == 1 {
+		lv.attached = res.attached
+		if !equalLeak(oldLeak, res.leak) && s.lv[2] != nil {
+			s.lv[2].dirty = true
+		}
+	}
+	if lv.n == 2 {
+		att, att6 := s.l2Attached(), s.attachedIn(lv.tree6)
+		if (att != lv.attached || att6 != lv.attached6) && s.lv[1] != nil {
+			s.lv[1].dirty = true
+		}
+		lv.attached, lv.attached6 = att, att6
+		if s.cfg.LeakL2L1 && s.lv[1] != nil && !sameRoutes(oldRoutes, res.routes) {
+			s.lv[1].dirty = true
+		}
+	}
+}
+
+// isisSPFResult is what one topology's shortest path tree gives.
+type isisSPFResult struct {
+	tree     map[isisNode]*isisVertex
+	routes   map[netip.Prefix]*Route
+	down     map[netip.Prefix]bool
+	leak     map[netip.Prefix]uint32
+	attached bool // Level 1: a reachable router has the attached bit
+}
+
+// spfTree computes the shortest path tree over nodes, the view of topology mt, and the
+// routes that follow from it.
+func (s *ISIS) spfTree(lv *isisLevel, nodes map[isisNode]*isisNodeInfo, mt uint16) (res isisSPFResult) {
 	root := nodeOf(s.sys, 0)
 	routes := map[netip.Prefix]*Route{}
 	down := map[netip.Prefix]bool{}
 	leak := map[netip.Prefix]uint32{}
 	tree := map[isisNode]*isisVertex{}
 	defer func() {
-		oldLeak := lv.leakUp
-		oldRoutes := lv.routes
-		lv.routes, lv.down, lv.tree = routes, down, tree
-		lv.leakUp = leak
-		if lv.n == 1 && !equalLeak(oldLeak, leak) && s.lv[2] != nil {
-			s.lv[2].dirty = true
-		}
-		if lv.n == 2 {
-			att := s.l2Attached()
-			if att != lv.attached && s.lv[1] != nil {
-				s.lv[1].dirty = true
-			}
-			lv.attached = att
-			if s.cfg.LeakL2L1 && s.lv[1] != nil && !sameRoutes(oldRoutes, routes) {
-				s.lv[1].dirty = true
-			}
-		}
+		res.tree, res.routes, res.down, res.leak = tree, routes, down, leak
 	}()
 	if nodes[root] == nil {
 		return
@@ -236,10 +263,10 @@ func (s *ISIS) spf(lv *isisLevel) {
 			case u == root && nb[6] == 0:
 				// point-to-point neighbor: every circuit at the cheapest cost
 				for _, c := range s.circuits {
-					if c.lan || !c.hasLevel(lv.n) || s.linkMetric(c) != m {
+					if c.lan || !c.hasLevel(lv.n) || s.topoMetric(c, mt) != m {
 						continue
 					}
-					for _, a := range c.upAdjs(lv.n) {
+					for _, a := range c.topoAdjs(lv.n, mt) {
 						if nodeOf(a.sys, 0) == nb {
 							nhs = append(nhs, s.nhVia(a, c))
 						}
@@ -255,7 +282,7 @@ func (s *ISIS) spf(lv *isisLevel) {
 					continue
 				}
 				c := uv.nhs[0].circ
-				for _, a := range c.upAdjs(lv.n) {
+				for _, a := range c.topoAdjs(lv.n, mt) {
 					if nodeOf(a.sys, 0) == nb {
 						nhs = []isisNH{s.nhVia(a, c)}
 					}
@@ -276,6 +303,7 @@ func (s *ISIS) spf(lv *isisLevel) {
 	type cand struct {
 		ri    reachInfo
 		paths []PathNH
+		lfa   lfaEnds // igp_lfa_proto.go
 	}
 	cands := map[netip.Prefix]*cand{}
 	for n, v := range tree {
@@ -300,8 +328,9 @@ func (s *ISIS) spf(lv *isisLevel) {
 			o := cands[p]
 			switch {
 			case o == nil || (o.ri.down && !ri.down) || (o.ri.down == ri.down && cost < o.ri.metric):
-				cands[p] = &cand{reachInfo{cost, ri.down}, paths}
+				cands[p] = &cand{reachInfo{cost, ri.down}, paths, endAt(n, ri.metric)}
 			case o.ri.down == ri.down && cost == o.ri.metric:
+				o.lfa.join(endAt(n, ri.metric))
 				for _, x := range paths {
 					if !slicesContainsPath(o.paths, x) {
 						o.paths = append(o.paths, x)
@@ -310,7 +339,9 @@ func (s *ISIS) spf(lv *isisLevel) {
 			}
 		}
 	}
+	ends := map[netip.Prefix]lfaEnds{}
 	for p, cd := range cands {
+		ends[p] = cd.lfa
 		sort.Slice(cd.paths, func(a, b int) bool {
 			if cd.paths[a].Ifindex != cd.paths[b].Ifindex {
 				return cd.paths[a].Ifindex < cd.paths[b].Ifindex
@@ -321,7 +352,7 @@ func (s *ISIS) spf(lv *isisLevel) {
 			cd.paths = cd.paths[:s.maxPaths()]
 		}
 		routes[p] = &Route{Prefix: p, NextHop: cd.paths[0].Addr, Ifindex: cd.paths[0].Ifindex, Proto: "isis",
-			Distance: distISIS, Metric: cd.ri.metric}
+			Distance: s.distance(p), Metric: cd.ri.metric}
 		if len(cd.paths) > 1 {
 			routes[p].Alt = cd.paths[1:]
 		}
@@ -332,22 +363,23 @@ func (s *ISIS) spf(lv *isisLevel) {
 	}
 	// Level-1 default route towards the closest attached Level-1/Level-2 router(s)
 	if lv.n == 1 {
-		lv.attached = false
 		var best []*isisVertex
+		var at lfaEnds
 		for n, v := range tree {
 			if n == root || !v.done || n[6] != 0 || !nodes[n].att {
 				continue
 			}
-			lv.attached = true
+			res.attached = true
 			switch {
 			case len(best) == 0 || v.dist < best[0].dist:
-				best = []*isisVertex{v}
+				best, at = []*isisVertex{v}, endAt(n, 0)
 			case v.dist == best[0].dist:
 				best = append(best, v)
+				at.join(endAt(n, 0))
 			}
 		}
 		if len(best) > 0 && s.rmask&2 == 0 && !s.cfg.IgnoreAttached {
-			for _, p := range []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")} {
+			for _, p := range s.topoDefaults(mt) {
 				var paths []PathNH
 				for _, v := range best {
 					for _, nh := range v.nhs {
@@ -366,14 +398,16 @@ func (s *ISIS) spf(lv *isisLevel) {
 				if len(paths) > s.maxPaths() {
 					paths = paths[:s.maxPaths()]
 				}
-				routes[p] = &Route{Prefix: p, NextHop: paths[0].Addr, Ifindex: paths[0].Ifindex, Proto: "isis", Distance: distISIS, Metric: best[0].dist}
+				routes[p] = &Route{Prefix: p, NextHop: paths[0].Addr, Ifindex: paths[0].Ifindex, Proto: "isis", Distance: s.distance(p), Metric: best[0].dist}
 				if len(paths) > 1 {
 					routes[p].Alt = paths[1:]
 				}
-				down[p] = true
+				down[p], ends[p] = true, at
 			}
 		}
 	}
+	s.fastReroute(lv, mt, nodes, tree, ends, routes) // igp_lfa_proto.go
+	return res
 }
 
 func slicesContainsPath(ps []PathNH, x PathNH) bool {
@@ -429,6 +463,7 @@ func (s *ISIS) installRoutes() {
 			merged[p] = r
 		}
 	}
+	s.summaryDiscards(merged) // isis_summary.go
 	s.mrib.Replace("isis", merged)
 }
 

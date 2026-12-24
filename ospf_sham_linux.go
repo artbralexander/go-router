@@ -74,7 +74,7 @@ func openShamSocket(vrf string, k shamKey, minTTL func() int, fromSite func(ifin
 	if v6 {
 		return &shamConn6{&rawIP6Conn{sock: sock, ll: k.src}, minTTL, fromSite}, nil
 	}
-	return &shamConn{&rawIPConn{sock}, minTTL, fromSite}, nil
+	return &shamConn{&rawIPConn{sock: sock}, minTTL, fromSite}, nil
 }
 
 // shamRecv receives one packet with its interface index and, for IPv6, destination and hop limit.

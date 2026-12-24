@@ -166,6 +166,7 @@ func aaaCLI(root *cliNode) *cliNode {
 			kw("local", "Local database", kw("user", "Local users", kw("lockout", "Users locked out after failed logins").
 				do(func(c *cliCtx, _ []string) error { return c.showLockout() })))))
 	clr := childNamed(root, "clear")
+	clr.children = append(clr.children, netconfClearNode()) // netconf_unit.go
 	lineNo := func(kind string) *cliNode {
 		return param("<0-999>", "Line number").do(func(c *cliCtx, a []string) error {
 			return c.clearSessions(url.Values{"line": {kind + " " + a[len(a)-1]}})

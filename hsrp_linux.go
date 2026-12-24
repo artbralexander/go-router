@@ -199,7 +199,7 @@ func hsrpServe(ctx context.Context, r *hsrpRun) error {
 	check, repeat := time.Now().Add(time.Second), time.Time{}
 	timeout := 20 * time.Millisecond
 	for ctx.Err() == nil {
-		n, from, err := syscall.Recvfrom(rx, buf, 0)
+		n, from, err := portRecvfrom(rx, buf, l.parent.Name)
 		now := time.Now()
 		if err != nil && err != syscall.EAGAIN && err != syscall.EINTR {
 			return err

@@ -142,12 +142,20 @@ type fakeAccess struct {
 	loaded []clatSnap
 	noBPF  error
 	closed int
+
+	nfts    []string
+	flushed []netip.Addr
 }
 
 func (f *fakeAccess) uplink(n string) (accessUplink, bool) { u, ok := f.ups[n]; return u, ok }
 func (f *fakeAccess) isUp(string) (bool, int)              { return f.up, 9 }
 func (f *fakeAccess) setUp(_ string, up bool) error        { f.up = up; return nil }
 func (f *fakeAccess) ip(a ...string) error                 { f.cmds = append(f.cmds, strings.Join(a, " ")); return nil }
+func (f *fakeAccess) nft(s string) error {
+	f.nfts = append(f.nfts, s)
+	return nil
+}
+func (f *fakeAccess) flushNAT(a netip.Addr) { f.flushed = append(f.flushed, a) }
 func (f *fakeAccess) sysctl(k, v string) (string, error) {
 	old := f.sys[k]
 	f.sys[k] = v

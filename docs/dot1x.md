@@ -311,8 +311,8 @@ eth2         0200.0000.0115   mab     DATA    Unauth            BA47ED3406238335
 - Not on trunks, members of a port-channel, subinterfaces, tunnels, bridges and VLAN
   interfaces, loopbacks and MPLS interfaces: the configuration is refused.
 - **802.1X checks who is there when the link comes up, not every frame.** Who can put a hub
-  between a host and the port and copies its MAC address gets in with it. Only MACsec
-  prevents that. MAB is weaker still: a MAC address is printed on the device.
+  between a host and the port and copies its MAC address gets in with it. Only
+  [MACsec with a key from the login](macsec.md#hosts-keys-from-8021x) prevents that. MAB is weaker still: a MAC address is printed on the device.
 - The traffic of a controlled port goes through the kernel, also with `dataplane vpp`
   ([vpp.md](vpp.md)); `show dataplane` gives the reason.
 

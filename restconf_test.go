@@ -285,10 +285,10 @@ func TestRESTCONFNoInjection(t *testing.T) {
 }
 
 func TestRESTCONFEditNative(t *testing.T) {
-	g := newRCRig(t, "ip http server 127.0.0.1:8080\nip prefix-list P seq 5 permit 192.0.2.0/24\nroute-map R permit 10\n match ip address prefix-list P\n!\nusername bob privilege 15 secret bobs-password\nsnmp-server community hidden-string ro\n")
+	g := newRCRig(t, "ip http server 127.0.0.1:8080\nip prefix-list P seq 5 permit 192.0.2.0/24\nroute-map R permit 10\n match ip address prefix-list P\n!\nusername bob privilege 15 secret bobs-password\nsnmp-server community hidden-string ro\nkey chain WAN macsec\n key 1000\n  key-string 00112233445566778899aabbccddeeff\n")
 	nat := rcData + "/bgprouter-native:native"
 	a := g.want(200, "GET", nat, "")
-	for _, secret := range []string{"bobs-password", "$6$"} {
+	for _, secret := range []string{"bobs-password", "$6$", "00112233445566778899aabbccddeeff"} {
 		if strings.Contains(a.body, secret) {
 			t.Errorf("%s is shown", secret)
 		}
@@ -335,6 +335,28 @@ func TestRESTCONFConditionsAndLocks(t *testing.T) {
 	g.want(413, "PUT", host, `{"ietf-system:hostname": "`+strings.Repeat("a", rcMaxBody)+`"}`)
 	g.want(400, "PUT", host, "")
 	g.want(414, "GET", rcData+"/"+strings.Repeat("a", rcMaxURL+1), "")
+
+	// "configure terminal lock" of somebody else stops changes, and with them the saving
+	cm := cfgMgr(g.r.cfgPath)
+	saved := cm.startupText()
+	s, err := cm.openSession("locker", "bob", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range [][2]string{{"PUT", `{"ietf-system:hostname": "r4"}`}, {"DELETE", ""}} {
+		if a := g.want(409, x[0], host, x[1]); !strings.Contains(a.body, "in-use") || !strings.Contains(a.body, "bob") {
+			t.Error(a.body)
+		}
+	}
+	g.has("hostname r2")
+	if cm.startupText() != saved {
+		t.Error("a refused change saved the configuration")
+	}
+	cm.closeSession(s)
+	g.want(204, "PUT", host, `{"ietf-system:hostname": "r4"}`)
+	if !strings.Contains(cm.startupText(), "hostname r4") {
+		t.Error("a change is not saved")
+	}
 }
 
 func TestRESTCONFAccess(t *testing.T) {

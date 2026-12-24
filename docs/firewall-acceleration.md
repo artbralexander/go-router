@@ -180,6 +180,8 @@ enforced by nftables.
 
 The program has two verdicts:
 
+A port with [MACsec](macsec.md) is left to nftables: XDP would see encrypted frames.
+
 - `XDP_DROP` when the list denies the packet, including by the implicit deny.
 - `XDP_PASS` in every other case. A passed packet continues into the normal stack,
   where nftables, conntrack and the same list in the `raw` chain see it.

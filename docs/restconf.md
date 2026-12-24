@@ -121,8 +121,18 @@ curl -u netops --cacert web.crt -X PATCH -H 'Content-Type: application/yang-data
 | `PATCH` | Merges into it |
 | `DELETE` | Removes it; 404 if it is not there |
 
+> **RESTCONF saves every change at once. NETCONF does not**: there a change is lost at the next
+> restart unless `copy-config` or `save-config` saves it ([netconf.md](netconf.md#changes-are-not-saved)).
+
 - **A change is saved to the startup configuration at once**, as RFC 8040 requires of a
-  server with this datastore. That also saves what somebody else changed and had not saved.
+  server with this datastore. **What is saved is the whole running configuration, so changes
+  that somebody else made and had not saved (no `write memory` yet) are saved with it** and
+  survive a restart.
+- To keep RESTCONF out while you try something, work in a session with
+  `configure terminal lock`: until the session ends, every RESTCONF change is refused with 409
+  `in-use` and nothing is saved by one. The first change after that saves what you
+  left unsaved. The lock does not stop `write memory` or the operation `save-config`: these
+  change nothing, but they save what is running.
 - One request is one change: it is validated as a whole, applied, or refused with nothing
   changed. It takes the configuration lock and is in the archive with the source `restconf`
   ([config-management.md](config-management.md)), so it can be rolled back.
@@ -221,7 +231,6 @@ path with its module.
 
 | | |
 |---|---|
-| NETCONF | Planned; `netconf-yang` is not a command yet |
 | `ietf-subscribed-notifications` over RESTCONF | Subscriptions are configured, not made by clients |
 | Replay of streams, NMDA datastores (RFC 8527), YANG patch as an edit (RFC 8072) | Not supported, and not in the capabilities |
 | `config-false` conditions beyond equality, `or`, `*`, functions in a filter | Use several subscriptions |

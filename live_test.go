@@ -109,11 +109,15 @@ func TestBGPLive(t *testing.T) {
 
 	// B goes away gracefully: A must withdraw everything learned from it
 	b.Shutdown()
-	cancelB()
 	waitFor(t, 10*time.Second, "withdrawal", func() bool {
 		return selected(ribA, "10.20.0.0/16") == nil && selected(ribA, "2001:db8:20::/48") == nil
 	})
-	_ = netip.Addr{}
+	// the rest of B is still stopping: A connects again, and must not get a session
+	for end := time.Now().Add(2500 * time.Millisecond); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if selected(ribA, "10.20.0.0/16") != nil {
+			t.Fatal("a session came up with a router that is stopping")
+		}
+	}
 }
 
 type fakeDP struct {

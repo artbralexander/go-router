@@ -126,7 +126,6 @@ func isisRouterNodes(extra ...*cliNode) []*cliNode {
 		numNode("lsp-refresh-interval", "Set LSP refresh interval", "<1-65535>", func(b *iosB, v int) { is(b).LSPRefresh = v }),
 		numNode("max-lsp-lifetime", "Set maximum LSP lifetime", "<350-65535>", func(b *iosB, v int) { is(b).LSPLife = v }),
 		numNode("lsp-gen-interval", "Minimum interval between regenerating our LSP", "<1-120>", func(b *iosB, v int) { is(b).LSPGen = v }),
-		numNode("spf-interval", "Minimum interval between SPF runs", "<1-120>", func(b *iosB, v int) { is(b).SPFInt = v }),
 		numNode("maximum-paths", "Maximum number of equal-cost paths per route", "<1-64>", func(b *iosB, v int) { is(b).MaxPaths = v }),
 		kw("advertise", "Advertise prefixes",
 			kw("passive-only", "Advertise only prefixes of passive interfaces").negatable().set(func(b *iosB, t []string) error {
@@ -185,6 +184,7 @@ func isisIfNodes() []*cliNode {
 			kw("disable", "Do not pad hellos").set(func(b *iosB, _ []string) error { f := false; ic(b).HelloPadding = &f; return nil }),
 			kw("enable", "Pad hellos (default)").set(func(b *iosB, _ []string) error { ic(b).HelloPadding = nil; return nil })),
 		flagNode("prefix-suppression", "Do not advertise the interface prefix (RFC 6860 style)", func(b *iosB, on bool) { ic(b).PrefixSuppress = on }),
+		isisFRRIfNode(ic),
 	}
 }
 
@@ -226,7 +226,7 @@ func isisRouterLines(is *ISISConfig) []string {
 		name string
 		v    int
 	}{{"lsp-mtu", is.LSPMTU}, {"lsp-refresh-interval", is.LSPRefresh}, {"max-lsp-lifetime", is.LSPLife},
-		{"lsp-gen-interval", is.LSPGen}, {"spf-interval", is.SPFInt}, {"maximum-paths", is.MaxPaths}} {
+		{"lsp-gen-interval", is.LSPGen}, {"maximum-paths", is.MaxPaths}} {
 		if n.v != 0 {
 			l = append(l, fmt.Sprintf("%s %d", n.name, n.v))
 		}
@@ -241,7 +241,7 @@ func isisRouterLines(is *ISISConfig) []string {
 			l = append(l, f.line)
 		}
 	}
-	return l
+	return append(append(l, isisOptLines(is)...), is.FastReroute.lines()...) // isis_opts.go, igp_frr.go
 }
 
 // isisIfLines renders the "isis ..." interface commands (without ip router isis).
@@ -250,12 +250,16 @@ func isisIfLines(i ISISIfaceConf) []string {
 	if i.Metric != 0 {
 		l = append(l, fmt.Sprintf("isis metric %d", i.Metric))
 	}
+	if i.Metric6 != 0 {
+		l = append(l, fmt.Sprintf("isis ipv6 metric %d", i.Metric6))
+	}
 	if i.CircuitType != "" {
 		l = append(l, "isis circuit-type "+i.CircuitType)
 	}
 	if i.Network == "broadcast" {
 		l = append(l, "isis network broadcast")
 	}
+	l = append(l, i.FRR.lines()...) // igp_frr.go
 	if i.BFD {
 		l = append(l, "isis bfd")
 	}

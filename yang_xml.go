@@ -14,6 +14,7 @@ type yXMLReader struct {
 	dec *xml.Decoder
 	ns  map[string]string // namespace -> module
 	n   int
+	ops map[*yData]ncOp // NETCONF: what the attributes of the elements say (netconf_msg.go)
 }
 
 // parseYXML reads a body of one element that is a child of parent.
@@ -82,10 +83,12 @@ func (r *yXMLReader) element(parent *yNode, t xml.StartElement, pfx map[string]s
 	}
 	mod := r.ns[t.Name.Space]
 	if mod == "" {
-		return nil, yErr(400, "unknown-namespace", parent.path(), "%.60s: unknown namespace %.120q", t.Name.Local, t.Name.Space)
+		e := yErr(400, "unknown-namespace", parent.path(), "%.60s: unknown namespace %.120q", t.Name.Local, t.Name.Space)
+		e.Elem, e.BadNS = t.Name.Local, t.Name.Space
+		return nil, e
 	}
 	for _, a := range t.Attr {
-		if a.Name.Space != "xmlns" && a.Name.Local != "xmlns" {
+		if r.ops == nil && a.Name.Space != "xmlns" && a.Name.Local != "xmlns" {
 			return nil, yErr(400, "unknown-attribute", parent.path(), "%.60s: the attribute %.60s is not supported", t.Name.Local, a.Name.Local)
 		}
 	}
@@ -94,9 +97,21 @@ func (r *yXMLReader) element(parent *yNode, t xml.StartElement, pfx map[string]s
 		return nil, err
 	}
 	d := &yData{N: n}
+	var op ncOp
+	if r.ops != nil {
+		if op, err = ncAttributes(n, t, pfx); err != nil {
+			return nil, err
+		}
+		if op.op != "" || op.insert != "" {
+			r.ops[d] = op
+		}
+	}
 	kids, text, err := r.content(n, pfx, depth+1)
 	if err != nil {
 		return nil, err
+	}
+	if n.Kind == yLeaf && (op.op == "delete" || op.op == "remove") && strings.TrimSpace(text) == "" {
+		return d, nil // which value it has does not matter
 	}
 	if n.Kind == yContainer || n.Kind == yList {
 		d.Kids = kids

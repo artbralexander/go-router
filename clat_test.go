@@ -119,7 +119,7 @@ func TestCLATSizes(t *testing.T) {
 		t.Errorf("length %d", len(p))
 	}
 	e := one(t, "too big", x.run(df(1480-27)))
-	if e[0]>>4 != 4 || e[9] != 1 || e[20] != 3 || e[21] != 4 || binary.BigEndian.Uint16(e[26:]) != 1480 || !bytes.Equal(e[16:20], clatHost.AsSlice()) {
+	if e[0]>>4 != 4 || e[9] != 1 || e[20] != 3 || e[21] != 4 || binary.BigEndian.Uint16(e[26:]) != 1480 || !bytes.Equal(e[12:16], df(100)[16:20]) || !bytes.Equal(e[16:20], clatHost.AsSlice()) {
 		t.Errorf("not a fragmentation-needed for 1480: % x", e)
 	}
 	// without DF: fragments that fit, and that put together again are the packet

@@ -186,11 +186,14 @@ probe hc2 send eth0 "$(ip netns exec hc1 cat /sys/class/net/eth0/address)" uni-c
 sleep 0.5
 check_not "unicast between isolated ports is dropped" seen hi1 uni-i2
 check "unicast in a community passes" seen hc1 uni-c2
-ip netns exec sw2 timeout 8 tcpdump -Uni t2 -w /tmp/trunk.pcap ether proto 0x88b5 or vlan 2>/dev/null &
-sleep 2
+ip netns exec sw2 timeout 60 tcpdump -Uni t2 -w /tmp/trunk.pcap ether proto 0x88b5 or vlan 2>/tmp/trunk.err & dump=$!
+for i in $(seq 100); do grep -q 'listening on' /tmp/trunk.err && break; sleep 0.1; done
 probe hc1 send eth0 ff:ff:ff:ff:ff:ff tag-c1; probe hi1 send eth0 ff:ff:ff:ff:ff:ff tag-i1; probe hs1 send eth0 ff:ff:ff:ff:ff:ff tag-s1
-sleep 6
-check "tags on the trunk: 102, 101 and the primary's 100" sh -c "tshark -r /tmp/trunk.pcap -T fields -e vlan.id 2>/dev/null | sort -u | tr '\n' ' ' | tee /dev/stderr | grep -q '100 101 102'"
+trunk_tags() { tshark -r /tmp/trunk.pcap -T fields -e vlan.id 2>/dev/null | sort -u | tr '\n' ' '; }
+trunk_tagged() { trunk_tags | grep -q '100 101 102'; }
+wait_for 15 "tags on the trunk: 102, 101 and the primary's 100" trunk_tagged
+trunk_tagged || { echo "  ---- tags: $(trunk_tags)"; cat /tmp/trunk.err; }
+kill $dump 2>/dev/null
 check "the drops are counted" sh -c 'bgprouter cli -c "show vlan private-vlan" | grep -E "^i1 .*active +[1-9]"'
 
 echo "== port mirroring =="
