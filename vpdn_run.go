@@ -90,7 +90,6 @@ type vpdnTmpl struct {
 	conf    PPPoEConfig
 	options string
 	dir     string // session records
-	slots   map[netip.Addr]bool
 	stop    func()
 }
 
@@ -117,7 +116,8 @@ type vpdnRunner struct {
 	tunnels  map[uint16]vpdnTunnel
 	paths    map[l2tp2Path]uint16
 	sess     map[l2tp2ID]*vpdnSess
-	tmpls    map[string]*vpdnTmpl // by group
+	tmpls    map[string]*vpdnTmpl // by group; groups may share one
+	used     map[string]bool      // devices and addresses ("VRF/ADDRESS") that a pppd has
 	idle     map[string]string    // groups that do not run, and why
 	names    []string             // all groups
 	shields  map[string]ipsecShield
@@ -127,7 +127,7 @@ type vpdnRunner struct {
 
 func newVPDNRunner(ctx context.Context, k vpdnKernel, dir string) *vpdnRunner {
 	x := &vpdnRunner{kernel: k, ctx: ctx, dir: dir, listen: map[string]vpdnListener{}, tunnels: map[uint16]vpdnTunnel{}, paths: map[l2tp2Path]uint16{},
-		sess: map[l2tp2ID]*vpdnSess{}, tmpls: map[string]*vpdnTmpl{}, shields: map[string]ipsecShield{}}
+		sess: map[l2tp2ID]*vpdnSess{}, tmpls: map[string]*vpdnTmpl{}, used: map[string]bool{}, shields: map[string]ipsecShield{}}
 	x.engine = newL2TP2Engine(x, slog.With("proto", "l2tp"))
 	x.binder = newVRFBinder("l2tp", nil, x.open)
 	x.binder.want = nil
@@ -228,7 +228,19 @@ func (x *vpdnRunner) apply(p *vpdnPlan) error {
 	old := x.tmpls
 	x.mu.Unlock()
 	for name, t := range p.Tmpls {
-		if o := old[name]; o != nil && jsonEqual(o.plan(), t) {
+		same := func(m map[string]*vpdnTmpl) *vpdnTmpl {
+			for _, o := range m {
+				if jsonEqual(o.plan(), t) {
+					return o
+				}
+			}
+			return nil
+		}
+		if o := same(next); o != nil {
+			next[name] = o
+			continue
+		}
+		if o := same(old); o != nil {
 			next[name] = o
 			continue
 		}
@@ -244,8 +256,13 @@ func (x *vpdnRunner) apply(p *vpdnPlan) error {
 	x.mu.Lock()
 	x.tmpls, x.idle, x.names = next, p.Idle, p.Names
 	x.mu.Unlock()
-	for name, o := range old {
-		if next[name] != o {
+	kept := map[*vpdnTmpl]bool{}
+	for _, o := range next {
+		kept[o] = true
+	}
+	for _, o := range old {
+		if !kept[o] {
+			kept[o] = true
 			o.stop()
 		}
 	}
@@ -268,7 +285,7 @@ func (t *vpdnTmpl) plan() vpdnTmplPlan {
 func (x *vpdnRunner) newTemplate(p vpdnTmplPlan) (*vpdnTmpl, error) {
 	x.tmplSeq++
 	base := filepath.Join(x.dir, strconv.Itoa(x.tmplSeq))
-	t := &vpdnTmpl{num: p.Num, conf: p.Conf, slots: map[netip.Addr]bool{}, dir: base + "-sessions"}
+	t := &vpdnTmpl{num: p.Num, conf: p.Conf, dir: base + "-sessions"}
 	opts, err := x.kernel.Prepare(p.Conf, base)
 	if err != nil {
 		return nil, err
@@ -304,10 +321,7 @@ func (x *vpdnRunner) close() {
 	x.engine.Stop(0, "the router stops", time.Now())
 	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		x.mu.Lock()
-		n := 0
-		for _, t := range x.tmpls {
-			n += len(t.slots)
-		}
+		n := len(x.used)
 		x.mu.Unlock()
 		if n == 0 {
 			break
@@ -404,16 +418,25 @@ func (x *vpdnRunner) SessionUp(s l2tp2SessInfo) error {
 	if pending >= vpdnMaxPending {
 		return errors.New("too many sessions of this address wait for authentication")
 	}
-	slot := slices.IndexFunc(m.conf.poolAddrs, func(a netip.Addr) bool { return !m.slots[a] })
+	device := func(slot int) string { return fmt.Sprintf("vt%d-%d", m.num, slot) }
+	owns := func(a netip.Addr) string { return m.conf.VRF + "/" + a.String() }
+	slot := -1
+	for i, a := range m.conf.poolAddrs {
+		if !x.used[owns(a)] && !x.used[device(i)] {
+			slot = i
+			break
+		}
+	}
 	if slot < 0 {
 		return fmt.Errorf("ip local pool %s has no address left", m.conf.Pool)
 	}
-	v.tmpl, v.address, v.device = m, m.conf.poolAddrs[slot], fmt.Sprintf("vt%d-%d", m.num, slot)
+	v.tmpl, v.address, v.device = m, m.conf.poolAddrs[slot], device(slot)
 	args := []string{"ifname", v.device, "remotenumber", s.Path.Remote.Addr().String(), "file", m.options, m.conf.Local + ":" + v.address.String()}
 	id := s.l2tp2ID
 	stop, err := t.PPP(s, args, func(err error) {
 		x.mu.Lock()
-		delete(m.slots, v.address)
+		delete(x.used, owns(v.address))
+		delete(x.used, v.device)
 		x.mu.Unlock()
 		why := "the PPP session ended"
 		if err != nil {
@@ -425,7 +448,7 @@ func (x *vpdnRunner) SessionUp(s l2tp2SessInfo) error {
 		slog.Error("l2tp: pppd not started", "err", err)
 		return err
 	}
-	m.slots[v.address] = true
+	x.used[owns(v.address)], x.used[v.device] = true, true
 	v.stop = stop
 	x.sess[id] = v
 	return nil

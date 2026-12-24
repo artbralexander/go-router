@@ -407,8 +407,11 @@ func (c *Config) vpdnTemplate(g *VPDNGroup) (PPPoEConfig, error) {
 	out = PPPoEConfig{Role: "server", Interface: name, Local: addrs[0].Addr().String(), Pool: p.Pool, poolAddrs: subs, Sessions: len(subs), VRF: ic.VRF,
 		Auth: p.Auth, IdleTimeout: p.Idle, SessionTimeout: p.Absolute, DNS: p.DNS, MTU: ic.MTU}
 	if out.MTU == 0 {
-		if out.MTU = vpdnMTU; g.CryptoProfile != "" {
-			out.MTU = vpdnCryptoMTU
+		out.MTU = vpdnMTU
+		for _, o := range c.VPDN.Groups { // the groups of one template share its settings
+			if o.VirtualTemplate == g.VirtualTemplate && o.CryptoProfile != "" {
+				out.MTU = vpdnCryptoMTU
+			}
 		}
 	}
 	if p.IPv6Pool != "" {

@@ -71,7 +71,8 @@ the user's. (With `tunnel mode ipsec` the same interface serves
 A tunnel is given to a group whose `terminate-from hostname`
 is the name that the client gives, and otherwise to one without that line. Address
 (`source-ip`) and VRF (`vpn vrf`) must match in both cases. So one address can serve users
-with different templates, secrets or VRFs.
+with different templates, secrets or VRFs. Groups may share a template: they then share its
+pool, and its default MTU is the one for IPsec if any of them uses that.
 
 `terminate-from` is a name that the client claims. The tunnel password proves it.
 

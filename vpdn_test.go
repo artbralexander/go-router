@@ -412,7 +412,7 @@ func TestVPDNRunner(t *testing.T) {
 	close(a.gone)
 	vpdnWait(t, "hang-up", func() bool { _, p, _ := lf.count(); return p == 2 })
 	<-a.end
-	vpdnWait(t, "free address", func() bool { lns.mu.Lock(); defer lns.mu.Unlock(); return len(lns.tmpls["REMOTE"].slots) == 2 })
+	vpdnWait(t, "free address", func() bool { lns.mu.Lock(); defer lns.mu.Unlock(); return len(lns.used) == 4 })
 	d := dial(5)
 	vpdnWait(t, "the next caller", func() bool { _, p, _ := lf.count(); return p == 3 })
 	// pppd ends by itself: the LAC hears of it
@@ -449,6 +449,28 @@ func TestVPDNRunner(t *testing.T) {
 		_, _, br := cf.count()
 		return tun == 0 && p == 0 && br == 0
 	})
+}
+
+// Groups with the same template share its addresses and devices.
+func TestVPDNSharedTemplate(t *testing.T) {
+	t.Parallel()
+	n := &vpdnFakeNet{at: map[netip.Addr]*vpdnFake{}}
+	text := vpdnLNSText + "vpdn-group OTHER\n accept-dialin\n  protocol l2tp\n  virtual-template 2\n source-ip 192.0.2.2\n l2tp tunnel password 0 tunnel-secret\n"
+	lns, lf := n.router(t, "192.0.2.2", vpdnParse(t, text))
+	if lf.opts != 1 || lns.tmpls["REMOTE"] == nil || lns.tmpls["REMOTE"] != lns.tmpls["OTHER"] {
+		t.Fatal("two templates")
+	}
+	a, _ := n.router(t, "192.0.2.1", vpdnParse(t, vpdnLACText))
+	b, _ := n.router(t, "192.0.2.9", vpdnParse(t, strings.Replace(vpdnLACText, "hostname lac", "hostname lac.example.com", 1)))
+	for i, x := range []*vpdnRunner{a, b} {
+		go x.forward("ISP", &vpdnCall{Iface: "eth1", SID: uint16(i + 1), MAC: net.HardwareAddr{2, 0, 0, 0, 0, byte(i)}}, nil)
+	}
+	vpdnWait(t, "two sessions", func() bool { _, p, _ := lf.count(); return p == 2 })
+	lf.mu.Lock()
+	defer lf.mu.Unlock()
+	if x, y := lf.args[0], lf.args[1]; x[1] == y[1] || x[len(x)-1] == y[len(y)-1] {
+		t.Fatalf("%v and %v", x, y)
+	}
 }
 
 // A host that opens sessions and never authenticates gets a few, not the whole pool.

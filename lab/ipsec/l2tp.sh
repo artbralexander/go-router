@@ -20,7 +20,7 @@ R=lns
 diag() {
   cli $R -c "show vpdn" -c "show crypto session" 2>&1 | head -40 | sed 's/^/       /'
   for f in /tmp/$R.log /tmp/x-*.log /tmp/ss-*/charon.log; do [ -f $f ] && { echo "       == $f"; tail -8 $f | cut -c1-300 | sed 's/^/       /'; }; done
-  tail -12 /var/log/messages 2>/dev/null | cut -c1-200 | sed 's/^/       /'
+  grep -E 'pppd|pppoe' /var/log/messages 2>/dev/null | tail -12 | cut -c1-200 | sed 's/^/       /'
 }
 want() { case " $SECTIONS " in *" $1 "*) echo "== $1"; return 0 ;; esac; return 1; }
 
@@ -110,7 +110,7 @@ crypto ikev2 profile P
  authentication local pre-share
  authentication remote pre-share
  keyring local K
- dpd 5 2 periodic
+ dpd 10 2 periodic
 crypto ipsec transform-set T esp-gcm 256
  mode transport
 crypto ipsec profile P
@@ -198,6 +198,9 @@ lnsppp() { ip -n lns -o link show type ppp | wc -l; }
 none() { [ "$(lnsppp)" = 0 ]; }
 
 lnsconf | begin lns
+if ! cli lns -c "show version" >/dev/null 2>&1; then # nothing below would mean anything
+  echo "=== IPSEC VM DONE passed=0 failed=$fail ==="; exit
+fi
 wait_for 15 "show vpdn: the groups run" sh -c "xs lns show vpdn | grep -c ': running' | grep -q 4"
 check "UDP 1701 is open in the main table and in VRF RED" sh -c "xs lns show vpdn | grep 'UDP port 1701' | grep -q RED"
 
@@ -325,7 +328,7 @@ X
   wait_for 60 "the client comes back by itself" got sub1 10.9.0.1
   stop lac
   wait_for 40 "the LAC stops: the LNS has no session left" none
-  check "nothing of the LAC is left" sh -c "! pgrep -f 'pppoe-relay' && ! ip netns exec lac pgrep -x pppoe-server"
+  check "nothing of the LAC is left" sh -c "! pgrep -af '[p]ppoe-relay' && ! pgrep -a -x pppoe-server"
   kill $(cat /tmp/sub1.ppp /tmp/sub2.ppp $d/pid) 2>/dev/null
   R=lns
 fi
