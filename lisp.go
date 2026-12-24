@@ -212,6 +212,7 @@ type lispEngine struct {
 
 	queue   []lispSend
 	dirty   bool
+	snap    *lispSnapshot // what forwarding returned, until something changes
 	ready   map[lispKey][][]byte
 	started time.Time
 }
@@ -235,6 +236,9 @@ func newLISPEngine(env lispEnv) *lispEngine {
 // flush ends every method that took the lock.
 func (e *lispEngine) flush() {
 	q, dirty, ready := e.queue, e.dirty, e.ready
+	if dirty {
+		e.snap = nil
+	}
 	e.queue, e.dirty = nil, false
 	if len(ready) > 0 {
 		e.ready = map[lispKey][][]byte{}

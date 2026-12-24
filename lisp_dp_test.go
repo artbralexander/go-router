@@ -526,6 +526,7 @@ func TestLISPForwardingChoice(t *testing.T) {
 	// a locator that does not answer probes is not used
 	e.mu.Lock()
 	e.paths[ip("192.0.2.10")] = &lispPath{}
+	e.dirty = true
 	e.mu.Unlock()
 	w.dp.sync(false)
 	w.ports.vm.flowHash = 0

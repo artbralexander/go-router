@@ -84,10 +84,12 @@ type lispFwdEntry struct {
 	Native bool
 }
 
+// lispSnapshot does not change any more once it is made.
 type lispSnapshot struct {
 	LocatorVRF string
 	Insts      []lispFwdInst
 	Entries    map[lispEID]lispFwdEntry
+	Native     map[lispKey][]netip.Prefix // of Entries
 	Own        []netip.Addr
 	Underlay   []string // interfaces with an address in the locator table
 	RLOCIfs    []string // those that have one of our locators
@@ -96,8 +98,11 @@ type lispSnapshot struct {
 func (e *lispEngine) forwarding() *lispSnapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	s := &lispSnapshot{Entries: map[lispEID]lispFwdEntry{}}
-	if e.plan == nil {
+	if e.snap != nil && !e.dirty {
+		return e.snap
+	}
+	s := &lispSnapshot{Entries: map[lispEID]lispFwdEntry{}, Native: map[lispKey][]netip.Prefix{}}
+	if e.snap = s; e.plan == nil {
 		return s
 	}
 	s.LocatorVRF = e.plan.LocatorVRF
@@ -124,7 +129,10 @@ func (e *lispEngine) forwarding() *lispSnapshot {
 	for _, eid := range e.cache.keys() {
 		x, _ := e.cache.get(eid)
 		if in := e.insts[lispKeyOf(eid)]; in != nil && !x.Implied {
-			s.Entries[eid] = e.forwardingEntry(in, x)
+			f := e.forwardingEntry(in, x)
+			if s.Entries[eid] = f; f.Native && eid.Prefix.Bits() > 0 {
+				s.Native[lispKeyOf(eid)] = append(s.Native[lispKeyOf(eid)], eid.Prefix)
+			}
 		}
 	}
 	for a, up := range e.own {
@@ -249,11 +257,9 @@ func planLISPRoutes(s *lispSnapshot, tables map[string]uint32, members func(stri
 				out.Routes[f] = append(out.Routes[f], fmt.Sprintf("throw %s table %d", p, t))
 			}
 		}
-		for eid, x := range s.Entries {
-			if lispKeyOf(eid) == in.Key && x.Native && eid.Prefix.Bits() > 0 {
-				if !slices.Contains(in.DB, eid.Prefix) {
-					out.Routes[f] = append(out.Routes[f], fmt.Sprintf("throw %s table %d", eid.Prefix, t))
-				}
+		for _, p := range s.Native[in.Key] {
+			if !slices.Contains(in.DB, p) {
+				out.Routes[f] = append(out.Routes[f], fmt.Sprintf("throw %s table %d", p, t))
 			}
 		}
 		if in.Table == lispDefaultTable {
@@ -332,6 +338,8 @@ type lispDP struct {
 	be      tcBackend
 	ports   []tcPorts
 	tabs    map[int]*tcTable
+	mapped  *lispSnapshot         // what the maps hold
+	members map[string][]string   // of the VRFs, as of the last check
 	cache   [2]map[lispEID]string // what was written
 	tuns    map[string]*lispTUN
 	encap   int
@@ -388,7 +396,7 @@ var lispStatNames = [lispStatCount]string{"encrypted", "bad-packet", "unknown-in
 
 func newLISPDP(eng *lispEngine, ops lispOps, rib func(string) *MainRIB, tables func(string) uint32) *lispDP {
 	d := &lispDP{eng: eng, ops: ops, rib: rib, tables: tables, wake: make(chan struct{}, 1), tuns: map[string]*lispTUN{},
-		tabs: map[int]*tcTable{}, ribs: map[lispRIBKey]int{}, used: map[lispEID]uint64{}, heard: map[string]uint64{}, vals: map[lispEID][2]uint64{}}
+		tabs: map[int]*tcTable{}, ribs: map[lispRIBKey]int{}, used: map[lispEID]uint64{}, members: map[string][]string{}, heard: map[string]uint64{}, vals: map[lispEID][2]uint64{}}
 	d.cache = [2]map[lispEID]string{{}, {}}
 	d.st = LISPForwarding{State: "off", Interfaces: []LISPInterface{}}
 	return d
@@ -487,7 +495,12 @@ func (d *lispDP) sync(check bool) {
 	if !d.nftDone {
 		d.nftDone = !fail("nftables", d.ops.nft(lispNftScript()))
 	}
-	fail("maps", d.syncMaps(s))
+	if d.mapped != s {
+		d.mapped = nil
+		if !fail("maps", d.syncMaps(s)) {
+			d.mapped = s
+		}
+	}
 	for i, want := range d.wantPorts(s) {
 		for port, err := range d.ports[i].sync(d.be, want, check) {
 			if err != errNoIface {
@@ -495,7 +508,13 @@ func (d *lispDP) sync(check bool) {
 			}
 		}
 	}
-	fail("routes", d.syncRoutes(planLISPRoutes(s, d.tableMap(s), d.ops.members)))
+	members := func(vrf string) []string {
+		if _, ok := d.members[vrf]; !ok || check {
+			d.members[vrf] = d.ops.members(vrf)
+		}
+		return d.members[vrf]
+	}
+	fail("routes", d.syncRoutes(planLISPRoutes(s, d.tableMap(s), members)))
 	d.syncRIB(s)
 	d.syncReleased(s)
 	if d.slow++; check && d.slow >= 5 {
@@ -551,7 +570,7 @@ func (d *lispDP) syncDevices(s *lispSnapshot) error {
 		if err := d.ops.ip("link", "set", lispEncapDev, "up"); err != nil {
 			return err
 		}
-		d.encap = i
+		d.encap, d.mapped = i, nil
 		d.forgetRoutes(lispEncapDev)
 	}
 	want := map[string]lispFwdInst{}
@@ -574,7 +593,7 @@ func (d *lispDP) syncDevices(s *lispSnapshot) error {
 				return err
 			}
 			t = &lispTUN{f: rw, index: d.be.Index(n), table: lispDefaultTable}
-			d.tuns[n] = t
+			d.tuns[n], d.mapped = t, nil
 			_ = d.ops.ip("link", "set", n, "addrgenmode", "none")
 			_ = d.ops.ip("link", "set", n, "txqueuelen", "1000")
 			// a packet from another site comes from where no route of the table leads
@@ -978,7 +997,7 @@ func (d *lispDP) stop() {
 		_ = d.ops.nft("table inet bgprouter_lisp\ndelete table inet bgprouter_lisp\n")
 	}
 	d.be.Close()
-	d.be, d.ports, d.encap, d.nftDone, d.routes, d.clean = nil, nil, 0, false, lispRoutes{}, [2]bool{}
+	d.be, d.ports, d.encap, d.nftDone, d.routes, d.clean, d.mapped = nil, nil, 0, false, lispRoutes{}, [2]bool{}, nil
 	d.tabs, d.cache = map[int]*tcTable{}, [2]map[lispEID]string{{}, {}}
 	clear(d.used)
 	clear(d.heard)
