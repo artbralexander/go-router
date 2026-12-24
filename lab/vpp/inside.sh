@@ -822,9 +822,9 @@ ip link add h12 netns pe2 type veth peer name eth0 netns host12
 ip netns exec host12 sh -c 'ip link set lo up; ip link set eth0 address 02:aa:00:00:00:12 mtu 1430 up; ip addr add 10.150.0.12/24 dev eth0; ip -6 addr add 2001:db8:150::12/64 dev eth0 nodad; ethtool -K eth0 tx off >/dev/null'
 ip netns exec pe2 ethtool -K h12 tx off >/dev/null
 vtep_is() { # OURS PE2'S
-  printf '%s\n' "configure terminal" "interface vpp11" "ipv6 address 2001:db8:91:9::1/64" "l2vpn evpn" "vtep source $1" "end" | bgprouter cli | grep '%'
+  printf '%s\n' "configure terminal" "interface vpp11" "ipv6 address 2001:db8:91:9::1/64" "l2vpn evpn" "vtep source $1" "end" | bgprouter cli | grep "%" | grep -v "write memory"
   printf '%s\n' "configure terminal" "l2vpn evpn" "vtep source $2" "vni 10100" "route-target both 65000:10100" "member interface h12" "end" |
-    ip netns exec pe2 bgprouter cli -a /run/pe2.sock | grep '%'
+    ip netns exec pe2 bgprouter cli -a /run/pe2.sock | grep "%" | grep -v "write memory"
 }
 vtep_is 2001:db8:91:9::1 2001:db8:91:9::10
 check "EVPN is still in VPP" sh -c 'bgprouter cli -c "show dataplane" | grep -q "^EVPN: VPP"'
