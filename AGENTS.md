@@ -247,7 +247,7 @@ others before you finish.
 - **No root or kernel needed.** Unit tests never touch the kernel: RIBs use `fakeFIB`
   (or `nil`), and the VRF leaker runs with a nil dataplane. Kernel behaviour is only
   verified in the lab.
-- **The Docker image build** also runs `go vet` and `go test`. If either fails,
+- **The Docker image build** also runs `go vet` and `go test`, beside the compiler. If either fails,
   `docker compose up --build` fails with the test output.
 
 ### General tests that find new bugs by themselves
