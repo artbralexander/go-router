@@ -6,8 +6,7 @@
 #                                                  +-- ce2 (sit)  2001:db8:6465:200::/56
 cd /lab/scenarios || exit 1
 . ./lib.sh
-link() { ip link add "$1" type veth peer name "$3"
-  [ -n "$2" ] && ip link set "$1" netns "$2"; [ -n "$4" ] && ip link set "$3" netns "$4"
+link() { ip link add "$1" ${2:+netns $2} type veth peer name "$3" ${4:+netns $4}
   ${2:+ip netns exec $2} ip link set "$1" up; ${4:+ip netns exec $4} ip link set "$3" up; }
 S6=2001:db8:99::7 P=2001:db8:6464:200
 ip link set lo up
