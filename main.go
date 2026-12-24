@@ -867,7 +867,8 @@ func (r *Router) apiHandler() http.Handler {
 		st.Listeners = sshListenState(c, st.Running, vrfDeviceIndex, svcCanBind)
 		js(w, st)
 	})
-	r.registerPIMAPI(mux) // multicast (pim_unit.go)
+	r.registerPIMAPI(mux)  // multicast (pim_unit.go)
+	r.registerMSDPAPI(mux) // multicast (pim_unit.go)
 	mux.HandleFunc("/api/dataplane", r.handleVPP)
 	mux.HandleFunc("/api/mpls/forwarding", func(w http.ResponseWriter, req *http.Request) {
 		if !r.mplsConfigured() {

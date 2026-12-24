@@ -198,7 +198,16 @@ func (a *allowList) protocols() {
 	if names := c.pimIfaceNames(); len(names) > 0 {
 		a.add("pim, igmp", "%smeta l4proto { 2, 103 }", a.ifaces(names))
 	}
+	if names := c.pim6IfaceNames(); len(names) > 0 {
+		a.add("pim for ipv6", "%smeta nfproto ipv6 meta l4proto 103", a.ifaces(names))
+		a.add("mld", "%sicmpv6 type { 130, 131, 132, 143 }", a.ifaces(names))
+	}
 	for _, in := range c.pimInstances() { // Auto-RP (pim_autorp.go)
+		for _, x := range in.C.MSDP.active() {
+			if m, ok := fromPeer(x.Address); ok {
+				a.add("msdp", "%stcp dport 639", m)
+			}
+		}
 		if in.C.AutoRP != nil && len(in.C.Interfaces) > 0 {
 			var names []string
 			for _, i := range in.C.Interfaces {
