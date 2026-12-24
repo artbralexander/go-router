@@ -771,7 +771,7 @@ func (p *Peer) holdOff(d time.Duration) {
 func (p *Peer) quiet() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.bgp.ending.Load() || p.cfg.Shutdown || time.Now().Before(p.quietUntil) || p.noFamily
+	return p.bgp != nil && p.bgp.ending.Load() || p.cfg.Shutdown || time.Now().Before(p.quietUntil) || p.noFamily
 }
 
 // holdTime is the hold time proposed to this neighbor, in seconds.
