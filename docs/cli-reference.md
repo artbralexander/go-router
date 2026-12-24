@@ -191,6 +191,11 @@ from the `linux` shell:
 | `ethernet oam remote-loopback start\|stop interface IF` | Let the other end of the link send everything back: **the link carries no traffic until `stop`** |
 | `ethernet oam remote-loopback test interface IF [count <1-10000> [size <60-1514>]]` | Frames that come back during the loopback |
 | `clear ethernet oam statistics [interface IF]` | Counters and events of link OAM |
+| `show ethernet ring g8032 brief\|status\|statistics [WORD [instance <1-64>]]` | [Ring protection](ethernet-oam.md#ring-protection): state and ports of each instance; timers and VLANs; counters |
+| `show ethernet ring g8032 profile [WORD]` | Timer profiles |
+| `ethernet ring g8032 force-switch\|manual-switch WORD instance <1-64> port0\|port1` | Close a ring port of this node instead of the protection link |
+| `ethernet ring g8032 clear WORD instance <1-64>` | End that, or go back to normal without waiting |
+| `clear ethernet ring g8032 statistics [WORD [instance <1-64>]]` | Counters of the rings |
 | `clear ethernet cfm errors [domain WORD]`, `clear ethernet cfm maintenance-points remote [domain WORD]`, `clear ethernet cfm statistics\|traceroute-cache` | Forget errors, remote MEPs, counters or traceroutes |
 | `ping ethernet mpid <1-8191>\|H.H.H\|multicast domain WORD vlan <1-4094>\|port\|service NAME [source <1-8191>] [repeat N] [size N] [timeout N] [interval N]` | CFM loopback |
 | `traceroute ethernet mpid <1-8191>\|H.H.H domain WORD vlan <1-4094>\|port\|service NAME [source <1-8191>] [ttl N] [timeout N]` | CFM linktrace |
@@ -1277,6 +1282,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/cfm`, `POST /api/cfm/clear?what=errors\|remote\|statistics\|traceroute-cache[&domain=]` | `show ethernet cfm ...`: `domains`, `points`, `remote`, `errors`, `traceroute_cache`; clear (local socket) |
 | `/api/link-oam`, `POST /api/link-oam/clear[?interface=]` | `show ethernet oam ...`: per port `state`, `local`, `remote`, `counters`, `monitors`, `events`; clear (local socket) |
 | `POST /api/link-oam/loopback` | `ethernet oam remote-loopback` (local socket). Body: `interface`, `action` (`start`, `stop`, `test`), for a test `count` and `size`; answers `sent`, `received`, `bad` |
+| `/api/ethernet-ring` | `show ethernet ring g8032 ...`: `rings[]` with `note` (why it does not run), `blocked_vlans`, and per instance `state`, `role`, timers, counters and `ports` |
+| `POST /api/ethernet-ring/command` | `ethernet ring g8032 ...` and `clear ethernet ring g8032 statistics` (local socket). Body: `ring`, `instance`, `action` (`force-switch`, `manual-switch`, `clear`, `clear-statistics`), `port` (`port0`, `port1`) |
 | `POST /api/cfm/ping`, `POST /api/cfm/traceroute` | `ping ethernet` (a line of JSON per answer) and `traceroute ethernet` (local socket). Body: `domain`, `service`, `vlan` or `port`, `mpid` or `mac`, `source_mpid`, `repeat`, `size`, `timeout`, `interval`, `ttl` |
 | `/api/monitor` | `show monitor`: the sessions with `up`, `reason` and `copies` per destination |
 | `/api/storm-control` | `show storm-control`: per port and traffic `level`, `state`, `current`, `dropped`, `storms` |

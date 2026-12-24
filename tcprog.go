@@ -15,6 +15,7 @@ import "time"
 //	         0x0500 mirror                                 7      EVPN multihoming
 //	         0x0580 mirror destination (drops)             0x4e50 NPTv6
 //	         0x05c0 Ethernet CFM                           0x8000 private VLANs
+//	         0x05e0 ring protection                        0xb000 ring protection
 //	         0x0600 storm control                          0xb800 Ethernet CFM
 //	         0x0700 CDP and UDLD frames                    0xf000 mirror
 //	         0x0800 private VLANs                          0xf100 mirror destination

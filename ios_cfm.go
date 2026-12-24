@@ -43,6 +43,8 @@ func init() {
 // iosOAM is the current block of the Ethernet OAM area.
 type iosOAM struct {
 	domain, service string
+	ring            string // ios_erps.go
+	instance, port  int
 }
 
 func (b *iosB) cfm() *CFMConfig {
@@ -55,7 +57,7 @@ func (b *iosB) cfm() *CFMConfig {
 // addOAMGrammar adds the commands that begin with "ethernet".
 func addOAMGrammar(g map[string]*cliNode) {
 	g[modeGlobal].children = append(g[modeGlobal].children, kw("ethernet", "Ethernet operations, administration and maintenance",
-		cfmGlobalGrammar(g)))
+		cfmGlobalGrammar(g), erpsGrammar(g)))
 	g[modeIf].children = append(g[modeIf].children, kw("ethernet", "Ethernet operations, administration and maintenance",
 		cfmInterfaceGrammar(), linkOAMGrammar()))
 }

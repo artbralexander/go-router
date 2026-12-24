@@ -138,7 +138,7 @@ func linkOAMExecNode() *cliNode {
 		fmt.Fprintf(c.out, "%d frames sent, %d came back (%d percent), %d damaged\n", res.Sent, res.Received, 100*res.Received/max(res.Sent, 1), res.Bad)
 		return nil
 	}
-	return kw("ethernet", "Ethernet operations, administration and maintenance",
+	return kw("ethernet", "Ethernet operations, administration and maintenance", erpsExecNode(),
 		kw("oam", "Link OAM (IEEE 802.3ah)", kw("remote-loopback", "Let the other end of a link send everything back",
 			kw("start", "Begin. The link carries no traffic until \"stop\"", kw("interface", "On a port", interfaceParam("Interface name").do(func(c *cliCtx, a []string) error {
 				ans, ok := c.ask("This link carries no traffic while it is in loopback. Do you want to start remote loopback? [confirm]")

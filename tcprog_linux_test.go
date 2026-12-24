@@ -32,6 +32,7 @@ func TestSwitchingKernelPrograms(t *testing.T) {
 		{"Ethernet CFM", cfmMaps, cfmProgs},
 		{"OAM send", nil, oamProgs},
 		{"link OAM loopback", linkOAMMaps, linkOAMProgs},
+		{"ring protection", erpsMaps, erpsProgs},
 	} {
 		t.Run(set.name, func(t *testing.T) {
 			be, err := openTCBackend()

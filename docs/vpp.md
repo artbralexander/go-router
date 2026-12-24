@@ -267,6 +267,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | Port mirroring, storm control, `udld port`, an explicit `cdp enable` | sources and destinations of a session; the port | tc classifiers and packet sockets on the kernel's interface ([switching.md](switching.md)). `cdp run` alone moves no port: VPP's ports announce the router and hear nobody |
 | Ethernet CFM (`ethernet cfm mep`, `ethernet cfm mip`) | the port with the maintenance point (the parent of a subinterface) | VPP has no CFM and cannot hand over frames by their level; the classifiers are the kernel's ([ethernet-oam.md](ethernet-oam.md)) |
 | Link OAM (`ethernet oam`) | the port | VPP drops the frames, and could not send received ones back during a loopback and end that by itself when the daemon is gone ([ethernet-oam.md](ethernet-oam.md#link-oam)) |
+| Ring protection (`ethernet ring g8032`) | the ring ports | VPP has no G.8032, and the switch is the kernel's bridge anyway; the programs that close a port are the kernel's ([ethernet-oam.md](ethernet-oam.md#ring-protection)) |
 | EVPN access port, when EVPN runs in the kernel | that port | the kernel's VXLAN bridge (see [EVPN](#evpn)) |
 | A [crypto map](ipsec.md#crypto-maps), a tunnel with `tunnel protection` or `tunnel mode ipsec` | the port with the map; the port with the tunnel source | ESP and its policies are the kernel's (XFRM) |
 | PIM (IPv4 and IPv6) | its interfaces | multicast forwarding is the kernel's |

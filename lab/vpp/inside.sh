@@ -1205,6 +1205,12 @@ wait_for 30 "both ends have a session" sh -c 'bgprouter cli -c "show ethernet oa
 printf 'configure terminal\ninterface vpp11\nno ethernet oam\nend\n' | bgprouter cli >/dev/null
 wait_for 60 "without it the port is VPP's again" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp11" | grep -qv kernel'
 
+echo "== ring protection puts its ports in kernel mode =="
+printf 'configure terminal\nethernet ring g8032 R\nport0 interface vpp11\nend\n' | bgprouter cli | grep '%.*reject'
+wait_for 30 "show dataplane names the reason" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp11" | grep -q "kernel (ring protection"'
+printf 'configure terminal\nno ethernet ring g8032 R\nend\n' | bgprouter cli >/dev/null
+wait_for 60 "without it the port is VPP's again" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp11" | grep -qv kernel'
+
 # HOLD=1 keeps the lab up after the checks, for debugging:
 # docker run -d --privileged --network none -e HOLD=1 bgplab-vpp, then docker exec
 if [ -n "$HOLD" ]; then sleep infinity; fi

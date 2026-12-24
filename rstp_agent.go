@@ -217,7 +217,11 @@ func (r *RSTP) syncLocked(ctx context.Context, br stpEngine) {
 		return
 	}
 	seen, up := map[string]bool{}, map[string]int{}
+	rings := cfg.ERPS.ports()
 	for _, p := range ports {
+		if rings[p.Name] {
+			continue // the ring protection has it (erps_run.go)
+		}
 		seen[p.Name] = true
 		r.mu.Lock()
 		pc := r.conns[p.Name]

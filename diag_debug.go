@@ -43,6 +43,7 @@ var debugTopics = []debugTopic{
 	{"cdp", "CDP and UDLD sockets", []string{"cdp"}},
 	{"ethernet cfm", "Ethernet CFM: classifiers and frames that could not be sent", []string{"cfm"}},
 	{"ethernet oam", "Link OAM (802.3ah): sessions, failures of the other end, loopback", []string{"oam"}},
+	{"ethernet ring", "Ring protection (G.8032): messages that could not be sent, flushes", []string{"erps"}},
 	{"udld", "UDLD neighbors and decisions", []string{"udld"}},
 }
 

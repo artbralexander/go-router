@@ -376,10 +376,13 @@ func dot1xCleanupStale()                      {}
 func openMACsecBackend() (macsecBackend, error) { return nil, errNotLinux } // macsec_linux.go
 func macsecCleanupStale()                       {}
 
-func openTCBackend() (tcBackend, error) { return nil, errNotLinux } // tcprog_linux.go
-func openOAM() (oamIO, error)           { return nil, errNotLinux } // oam_linux.go
-func tcCleanupStale(*Config)            {}
-func monotonicNS() int64                { return time.Now().UnixNano() }
-func makeSVI(string) (bool, error)      { return false, errNotLinux }
+func openTCBackend() (tcBackend, error)   { return nil, errNotLinux } // tcprog_linux.go
+func (sysERPS) Forwarding(string) error   { return errNotLinux }      // erps_linux.go
+func (sysERPS) Flush(string, []int) error { return errNotLinux }
+
+func openOAM() (oamIO, error)      { return nil, errNotLinux } // oam_linux.go
+func tcCleanupStale(*Config)       {}
+func monotonicNS() int64           { return time.Now().UnixNano() }
+func makeSVI(string) (bool, error) { return false, errNotLinux }
 
 func establishedTCP() []coppTCP { return nil } // copp_linux.go

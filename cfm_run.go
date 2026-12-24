@@ -202,7 +202,7 @@ func (sysOAMView) Port(name string) (oamPort, bool) {
 func (sysOAMView) Status(name string, vlan int) (up, fwd bool) {
 	up = snapSysfs(name, "carrier") == "1"
 	st := snapSysfs(name, "brport/state")
-	return up, st == "" || st == strconv.Itoa(kForwarding) && (vlan == 0 || !stpVLANBlocked(name, vlan))
+	return up, st == "" || st == strconv.Itoa(kForwarding) && (vlan == 0 || !stpVLANBlocked(name, vlan) && !erpsVLANBlocked(name, vlan))
 }
 
 func (sysOAMView) FDB(bridge string, vlan int, mac mac6) (string, bool) {

@@ -15,11 +15,11 @@ import (
 
 // oamShowNode is "show ethernet", oamClearNode "clear ethernet".
 func oamShowNode() *cliNode {
-	return kw("ethernet", "Ethernet operations, administration and maintenance", cfmShowNode(), linkOAMShowNode())
+	return kw("ethernet", "Ethernet operations, administration and maintenance", cfmShowNode(), linkOAMShowNode(), erpsShowNode())
 }
 
 func oamClearNode() *cliNode {
-	return kw("ethernet", "Ethernet operations, administration and maintenance", cfmClearNode(), linkOAMClearNode())
+	return kw("ethernet", "Ethernet operations, administration and maintenance", cfmClearNode(), linkOAMClearNode(), erpsClearNode())
 }
 
 func cfmShowNode() *cliNode {

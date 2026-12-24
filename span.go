@@ -907,6 +907,9 @@ func tcStalePrograms(c *Config) []tcProg {
 	if c.CFM == nil || !c.CFM.Enabled {
 		out = append(out, cfmProgs...)
 	}
+	if len(c.ERPS.ports()) == 0 {
+		out = append(out, erpsProgs...)
+	}
 	if !c.LinkOAM.running() {
 		out = append(out, linkOAMProgs...)
 	}

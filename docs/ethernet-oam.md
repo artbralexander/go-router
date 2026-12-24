@@ -1,4 +1,4 @@
-# Ethernet OAM: connectivity fault management
+# Ethernet OAM: fault management, performance measurement, ring protection
 
 Finds out whether an Ethernet service works from end to end, and where it does not: the
 fault that leaves every link up and still loses the frames. Everything here is **off until
@@ -9,6 +9,7 @@ it is configured**.
 | [Connectivity fault management](#connectivity-fault-management) (CFM) | `ethernet cfm` | IEEE 802.1ag (802.1Q clauses 18-22), frames of ITU-T Y.1731 |
 | [Delay and loss of a service](#performance-measurement) | `ip sla` with `ethernet y1731` | ITU-T G.8013/Y.1731 (DMM/DMR, SLM/SLR) |
 | [State of a link](#link-oam), errors, loopback test | `ethernet oam` | IEEE 802.3 clause 57 (802.3ah) |
+| [Ring protection](#ring-protection) (ERPS) | `ethernet ring g8032` | ITU-T G.8032 (03/2020), version 2 |
 
 They need a kernel with eBPF, as the [switching functions](switching.md) do. Without it the
 router runs, and the show commands say what is not in effect.
@@ -355,3 +356,155 @@ The model and the state machine are in [linkoam.go](../linkoam.go), frames in
 [linkoam_msg.go](../linkoam_msg.go), sockets and the loopback programs in [linkoam_run.go](../linkoam_run.go).
 The tests join routers by simulated links that lose frames and routers that crash during a
 loopback (`linkoam_test.go`); the lab is [oam.sh](../lab/ethernetoam/oam.sh).
+
+## Ring protection
+
+Switches in a ring have a second way for every link, and a loop if all links forward. Ring
+protection (ERPS, ITU-T G.8032 version 2) keeps one link closed, the **ring protection link** (RPL),
+and opens it when another one fails. It does what spanning tree does, for rings only, and
+within a fraction of a second after a link is lost.
+
+```
+vlan 10,20,99
+interface eth1
+ switchport mode trunk
+interface eth2
+ switchport mode trunk
+ethernet ring g8032 profile FAST
+ timer wtr 1
+ethernet ring g8032 METRO
+ port0 interface eth1
+ port1 interface eth2
+ instance 1
+  profile FAST
+  rpl port1 owner                 ! on one node only; the node at the other end: neighbor
+  inclusion-list vlan-ids 10,20
+  aps-channel
+   vlan 99                        ! the same on every node, and nothing else uses it
+```
+
+| Command | Default | Meaning |
+|---|---|---|
+| `ethernet ring g8032 RING` | none | A ring this switch is part of. The name is only for this switch |
+| `port0 interface IF`, `port1 interface IF\|none` | none | The two ring ports: trunks or port channels, each in one ring. `none`: an open ring ends here |
+| `monitor track N` below a port | none | The port has also failed when this [track object](policy-routing.md) is down |
+| `open-ring` | closed | This is a [sub-ring](#sub-rings); on every node of it |
+| `tcn-propagation` | off | Tell the ring this sub-ring hangs on when the sub-ring changes |
+| `exclusion-list vlan-ids LIST` | none | VLANs that always pass the ring ports, **without any protection** |
+| `instance N` (1-64) | none | VLANs that are blocked and opened together |
+| `rpl port0\|port1 owner\|neighbor` | neither | The port to the protection link, on the two nodes at its ends |
+| `inclusion-list vlan-ids LIST` | none | The VLANs of the instance. The one of the messages is always one of them |
+| `aps-channel` with `vlan N`, `level N` | none, 7 | Where the messages of the ring (R-APS) go. Without a VLAN the instance does not run |
+| `profile NAME` | defaults | Timers |
+| `ethernet ring g8032 profile NAME` with `timer guard MS` | 500 | Old messages are ignored for so long after a failure has ended (10-2000) |
+| `timer hold-off S` | 0 | How long a failure must last before the ring reacts (0-10) |
+| `timer wtr MIN` | 5 | How long the ring waits after a failure before it goes back (1-12) |
+| `non-revertive` | reverts | Stay on the new way until `ethernet ring g8032 clear` at the owner |
+
+Two instances with half of the VLANs each, and their protection links in different places,
+use all links while the ring is whole.
+
+IOS XE names the VLANs of the R-APS channel and of the ports by service instances
+(`service instance`, `monitor service instance`), which this router does not have: here it is `vlan N` and `monitor track N`.
+
+### What passes a ring port
+
+The rule is that a ring port passes only what an instance or the exclusion list names, and
+nothing when there is doubt:
+
+- A VLAN of a trunk that is in no instance and not excluded is **blocked** on both ring ports.
+  `show ethernet ring g8032 status` lists them.
+- A ring that cannot run (one port is no trunk, a port is in two rings) closes both of its ports for
+  all VLANs. An instance that cannot run closes its VLANs. The show commands name the reason.
+- When this starts, and when a port's device comes back, the port gets its VLANs only after the
+  programs that block are in place. If the kernel refuses them, it gets none.
+- A port is always blocked before another one is opened.
+- A failed port stays closed after its link is back, until the owner has closed the protection link.
+
+**Traffic stops for a moment** when the daemon of a node starts: it begins with one blocked port, and
+opens it when it hears that the ring is closed elsewhere, at most 5 seconds later. A daemon that stops or crashes
+leaves the ports as they are: a node that is not next to the failure forwards on.
+
+### Beside spanning tree
+
+A port has one owner. Ring ports belong to the ring: spanning tree does not run on them in any mode, sends no
+BPDUs there, and those of others end there. On the other ports of the switch it works as before.
+So spanning tree does not see the ring, and **a second way between two nodes that is no
+part of a ring is a loop that neither of them finds**. Make such a way a sub-ring.
+
+**Before you take the ring off a switch, shut one of the ring's links** (`shutdown` on the interface), and bring it
+back only when no node has the ring any more and spanning tree runs, or the way is no loop. The port becomes an ordinary trunk. If a spanning tree runs on this
+switch, the port goes through it like a new one; but the nodes that still have the ring drop its BPDUs, so it cannot see
+a loop through them. The same care is needed for a VLAN that moves to the exclusion list, or to another instance while the nodes do not agree yet.
+
+[Storm control](switching.md#storm-control) for multicast on a ring port counts the messages of the ring too: leave
+room for them (a few a second).
+
+### Sub-rings
+
+A ring that is closed by another ring: its two ends are nodes of that other ring, and have `port1 none`. All its nodes have
+`open-ring`. It has instances, a protection link and an R-APS VLAN of its own; the VLANs it protects are the same.
+
+```
+ethernet ring g8032 BRANCH
+ open-ring
+ tcn-propagation                  ! at the two ends
+ port0 interface eth3
+ port1 none
+ instance 1
+  inclusion-list vlan-ids 10,20
+  aps-channel
+   vlan 98
+```
+
+The messages of a sub-ring stay in it (G.8032 calls this *without a virtual channel*). A neighbor of another make must
+be set to that too.
+
+### Operating it
+
+| Command | What it does |
+|---|---|
+| `show ethernet ring g8032 brief [RING [instance N]]` | A line per instance: role, state, and what is the matter with each port |
+| `show ethernet ring g8032 status [RING [instance N]]` | Ports, last message of the others, timers, VLANs that do not pass |
+| `show ethernet ring g8032 statistics [RING [instance N]]`, `clear ethernet ring g8032 statistics ...` | State changes, flushes, messages, frames dropped at the ring ports |
+| `show ethernet ring g8032 profile [NAME]` | Timers |
+| `ethernet ring g8032 manual-switch RING instance N port0\|port1` | Close this port instead of the protection link, for work on its link. A failure ends it |
+| `ethernet ring g8032 force-switch RING instance N port0\|port1` | The same, but a failure does not end it, and may cut the ring in two |
+| `ethernet ring g8032 clear RING instance N` | End the switch of this node; at the owner in state `Pending`: go back to normal without waiting |
+
+| State | Meaning |
+|---|---|
+| `Idle` | The ring is whole, the protection link is closed |
+| `Protection` | A link has failed, the protection link is open |
+| `Pending` | It has recovered, or a node has started; the owner waits for its timer |
+| `Manual Switch`, `Forced Switch` | An operator closed a port, here or at another node |
+
+A change of the state is logged; `Protection`, and the way back to `Idle`, go to [`call-home`](monitoring.md#alerts). CFM
+reports a port that the ring blocks as `Blocked`. There is no SNMP for it.
+
+**How fast.** The loss of a carrier is seen within 10 ms. Then the neighbors of the failure close their ports, tell the others, and
+all forget the addresses they learned on the ring ports; every node is a hop through its daemon and its bridge. A failure that leaves
+the link up (a media converter, a radio) is only found by a track object, for example of a
+[continuity check](#connectivity-fault-management) on the link. The lab measures the interruption; it depends on the load of the machine.
+
+**Not there:** a virtual channel for sub-rings, more than one ring ID (it is always 1), the
+role *RPL next neighbor*, version 1 neighbors, and the DNF bit for a second failure (the ring forgets its addresses once more than it needs to).
+No free implementation was found to test against: the frames were compared with the standard and are read by tshark.
+
+**VPP:** the ring ports run in kernel mode (`ring protection (ethernet ring g8032)` in `show dataplane`). VPP has no
+ring protection, and Linux bridges its switch ports anyway.
+
+### How it works
+
+[erps.go](../erps.go) is the model and says what can run (`planERPS`), [erps_engine.go](../erps_engine.go) the state
+machine of G.8032 table 10-2, without I/O. [erps_run.go](../erps_run.go) polls the links every 10 ms, because the kernel's own
+notification comes up to a second late, and gives the frames and the time to the state machines. The blocking is in two tc
+programs per ring port ([erps_bpf.go](../erps_bpf.go)) with three maps: which VLANs a port has, to
+which state each belongs, and what each state lets pass; what is missing is dropped. One write opens or closes all VLANs of an instance. The
+programs copy R-APS messages to the daemon through `oam0`, as those of CFM do.
+
+`TestERPSRandom` runs rings and sub-rings through random failures, commands and restarts and looks for a loop
+after every single change of a port; `erps_run_test.go` does it with the real programs in the interpreter and frames that go
+round if they can. The lab is [erps.sh](../lab/ethernetoam/erps.sh); [erps-stp.sh](../lab/ethernetoam/erps-stp.sh) runs a ring
+beside Rapid PVST+ and MSTP in the VM image (`SCRIPT=ethernetoam/erps-stp.sh bash lab/qos-vm.sh`), because in a container the
+kernel does not leave the port states to the router.

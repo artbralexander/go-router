@@ -476,7 +476,8 @@ func stpSpec(c *Config) any {
 		STP   STPConf
 		VLANs []int
 		Ports []port
-	}{STP: *c.L2.STP}
+		Rings map[string]bool
+	}{STP: *c.L2.STP, Rings: c.ERPS.ports()}
 	if s.STP.Mode == "rapid-pvst" {
 		s.VLANs = stpVLANs(c)
 	}

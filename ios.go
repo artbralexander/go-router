@@ -2422,6 +2422,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderErrDisable(w, sep, c)
 	renderCDP(w, sep, c.CDP)
 	renderUDLD(w, sep, c.UDLD)
+	renderERPS(w, sep, c.ERPS)
 	renderCFM(w, sep, c.CFM)   // Ethernet OAM (ios_cfm.go)
 	renderFabric(w, sep, c)    // EVPN gateways (evpn_irb_config.go)
 	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)

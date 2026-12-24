@@ -39,6 +39,14 @@ type oamBridge struct {
 	quit  chan struct{}
 	skew  time.Duration // how far the bridge's clock is ahead
 	alarm []cfmAlarm
+	vlans map[string]map[int]vlanFlags // what the ports really have, for those in it (erps_run_test.go)
+}
+
+func (b *oamBridge) portVLANs(port string) map[int]vlanFlags {
+	if v, ok := b.vlans[port]; ok {
+		return v
+	}
+	return cfmPortVLANs(b.cfg, port)
 }
 
 type oamEnd struct {
@@ -150,7 +158,7 @@ func (b *oamBridge) receive(port string, fr tcFrame) {
 	if fr.mark != 0 {
 		b.net.t.Fatalf("%s: a frame enters the bridge with mark %#x", b.name, fr.mark)
 	}
-	vlans := cfmPortVLANs(b.cfg, port)
+	vlans := b.portVLANs(port)
 	v := fr.vlan
 	if v < 0 {
 		for id, f := range vlans {
@@ -172,7 +180,7 @@ func (b *oamBridge) receive(port string, fr tcFrame) {
 		out = b.fdb[fmt.Sprint(v, dst)]
 	}
 	for _, p := range slices.Sorted(maps.Keys(b.fp.ifs)) {
-		f, ok := cfmPortVLANs(b.cfg, p)[v]
+		f, ok := b.portVLANs(p)[v]
 		if p == port || !ok || b.block[p] || out != "" && p != out {
 			continue
 		}
@@ -184,7 +192,7 @@ func (b *oamBridge) receive(port string, fr tcFrame) {
 }
 
 func (b *oamBridge) leave(port, from string, fr tcFrame) {
-	if f, ok := cfmPortVLANs(b.cfg, port)[fr.vlan]; ok && f.Untagged && from != "" {
+	if f, ok := b.portVLANs(port)[fr.vlan]; ok && f.Untagged && from != "" {
 		fr.vlan = -1 // the bridge took the tag off before the classifiers
 	}
 	fr.iif = from

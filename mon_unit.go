@@ -452,6 +452,7 @@ func monitoringVPPModes(c *Config, set func(name, why string)) {
 	snapVPPModes(c, set)  // CDP and UDLD (snap.go)
 	cfmVPPModes(c, set)   // Ethernet CFM (cfm_run.go)
 	linkOAMVPPModes(c, set)
+	erpsVPPModes(c, set)
 	if c.Flow == nil {
 		return
 	}

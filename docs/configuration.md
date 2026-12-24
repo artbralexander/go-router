@@ -5293,6 +5293,27 @@ interface eth1
  ethernet oam remote-failure dying-gasp action error-disable-interface
 ```
 
+[Ring protection](ethernet-oam.md#ring-protection) (G.8032) is `ethernet_ring`. VLANs of the ring ports that no line names do not pass:
+
+| Command | JSON |
+|---|---|
+| `ethernet ring g8032 profile NAME`; in it `timer guard MS`, `timer hold-off S`, `timer wtr MIN`, `non-revertive` | `profiles[]`: `guard_ms`, `hold_off_ms`, `wtr_minutes`, `non_revertive` |
+| `ethernet ring g8032 RING`; in it `open-ring`, `tcn-propagation`, `exclusion-list vlan-ids LIST` | `rings[]`: `open_ring`, `tcn_propagation`, `exclusion_vlans` |
+| in a ring `port0 interface IF`, `port1 interface IF\|none`; below a port `monitor track N` | `port0`, `port1`: `interface`, `none`, `track` |
+| in a ring `instance N`; in it `description TEXT`, `profile NAME`, `rpl port0\|port1 owner\|neighbor`, `inclusion-list vlan-ids LIST` | `instances[]`: `description`, `profile`, `rpl_port`, `rpl_role`, `vlans` |
+| in an instance `aps-channel`; in it `vlan N`, `level N` | `aps_vlan`, `aps_level` |
+
+```
+ethernet ring g8032 METRO
+ port0 interface eth1
+ port1 interface eth2
+ instance 1
+  rpl port1 owner
+  inclusion-list vlan-ids 10,20
+  aps-channel
+   vlan 99
+```
+
 Protection against rogue hosts on switch and bridge-group ports, described in
 [lan-guard.md](lan-guard.md): `ip dhcp snooping [vlan|bridge LIST]`,
 `ip dhcp snooping information option allow-untrusted`, `no ip dhcp snooping verify mac-address`,

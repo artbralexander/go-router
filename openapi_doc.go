@@ -340,6 +340,8 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/cfm/clear":                 {Sum: "Clear CFM errors, remote MEPs, statistics or the traceroute cache", Query: "what! domain", Out: ""},
 	"POST /api/cfm/ping":                  {Sum: "Ethernet loopback", Body: "json", In: cfmAskReq{}, Out: apiLines{}},
 	"POST /api/cfm/traceroute":            {Sum: "Ethernet linktrace", Body: "json", In: cfmAskReq{}, Out: CFMTrace{}},
+	"GET /api/ethernet-ring":              {Sum: "Ethernet ring protection (G.8032): rings, states, ports", Out: ERPSStatus{}},
+	"POST /api/ethernet-ring/command":     {Sum: "Forced or manual switch, clear it, or clear the statistics", Body: "json", In: erpsReq{}},
 	"GET /api/link-oam":                   {Sum: "Link OAM (802.3ah): sessions, events, counters", Out: LinkOAMStatus{}},
 	"POST /api/link-oam/clear":            {Sum: "Clear the link OAM counters and events", Query: "interface", Out: ""},
 	"POST /api/link-oam/loopback":         {Sum: "Start, stop or test a remote loopback", Body: "json", In: linkOAMLoopReq{}, Out: LinkOAMTest{}},

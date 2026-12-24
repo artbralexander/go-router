@@ -57,6 +57,7 @@ type l2State struct {
 	PortVLANs map[string]map[int]vlanFlags // bridge ports, from "bridge vlan show"
 	Held      map[string]bool              // member links EVPN multihoming keeps down (evpn_mh_config.go)
 	Fenced    map[string]int               // private VLAN ports that are guarded (pvlan.go)
+	Rings     map[string]int               // ring ports that are guarded, with their native VLAN (erps_run.go)
 	StaticFDB map[string]bool              // "mac|vlan|dev" of static entries on managed bridges
 	// UserSTPRefused: this kernel keeps the spanning tree to itself (a container)
 	UserSTPRefused bool
@@ -497,6 +498,7 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 	}
 
 	// ---- per-port VLANs, spanning-tree and isolation settings
+	rings := cfg.ERPS.ports()
 	for i := range l.Ports {
 		p := &l.Ports[i]
 		m := roles[p.Name]
@@ -511,6 +513,11 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			}
 			if p.pvlan() && (st.Fenced[p.Name] == 0 || st.Fenced[p.Name] != p.access()) {
 				want = nil // until the port's classifiers are in place (pvlan.go)
+			}
+			if rings[p.Name] {
+				if native, ok := st.Rings[p.Name]; !ok || native != nativeOf(want) {
+					want = nil // likewise (erps_run.go)
+				}
 			}
 			have := st.PortVLANs[p.Name]
 			var del []int

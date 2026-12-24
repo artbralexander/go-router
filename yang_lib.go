@@ -78,7 +78,7 @@ func yRevision() string {
 // configuration again, asks for parameters, or can be as large as a full BGP table.
 var yStateEndpoints = []string{
 	"system", "processes", "system/resources", "system/clock", "ntp", "logging", "aaa/sessions", "keychains", "crypto/ipsec",
-	"interfaces", "neighbors", "l2", "lldp", "cdp", "udld", "cfm", "link-oam", "port-security", "storm-control", "errdisable", "monitor",
+	"interfaces", "neighbors", "l2", "lldp", "cdp", "udld", "cfm", "link-oam", "ethernet-ring", "port-security", "storm-control", "errdisable", "monitor",
 	"tunnels", "nhrp", "wireguard", "static", "pbr", "track", "ip-sla", "vrfs", "bgp/neighbors", "bgp/rpki", "ospf", "ospf6", "isis",
 	"bfd", "pim", "evpn/es", "l2vpn", "mpls", "dhcp/leases", "dhcp/pools", "dhcp/stats", "dhcp6/leases", "wan", "wan/uplinks", "multi-wan",
 	"ra", "pppoe", "pppoe/sessions", "dns", "ddns", "dns/blocklists", "hsrp", "vrrp", "redundancy", "firewall/zones", "nat/statistics",

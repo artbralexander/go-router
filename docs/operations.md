@@ -1063,7 +1063,10 @@ loopback and linktrace through the router in between; a customer's port that goe
 that loses frames in one direction, wrong intervals; dot1ag-utils as the other implementation; a
 crashed, a restarted and a stopped daemon. `y1731.sh` measures a link with a delay and a loss that
 the lab sets, and compares. `oam.sh` runs link OAM with a remote loopback on a routed link and between
-two switches, and kills the daemon that sends the frames back. Name a script to run only that one:
+two switches, and kills the daemon that sends the frames back. `erps.sh` runs a ring of four switches
+with a sub-ring: how long traffic stops when a link fails and comes back, switches by the operator, crashed and
+restarted daemons, wrong configurations; a watcher counts frames all the time, so that a loop of a moment is
+found too. Name a script to run only that one:
 `bash lab/ethernetoam/verify.sh y1731`.
 
 ## Loopback interfaces
@@ -1975,6 +1978,11 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A MEP hears nobody although the path works | `show ethernet cfm maintenance-points local`: is it idle, and why? Domain name (`id`), service name, level and interval must be the same at both ends. IOS names the domain and service in the frames as they are configured; a short service name that is a number is sent as a number |
 | `link oam: session down why=...` (WARN), `link oam: remote failure` (WARN) | The other end fell silent, or says what is wrong with it: `show ethernet oam statistics` has the events. `active send local` in `show ethernet oam summary` means that nobody answers: link OAM is off there, or both ends are passive (`passive wait`) |
 | `link oam: errors on the link` (WARN) | The port receives damaged frames: cable, plug or transceiver, or a duplex mismatch. `link oam: the other end reports errors` is the same for the frames this router sends |
+| `ring protection: state Protection` (WARN) | A link of the ring has failed: `show ethernet ring g8032 status` on the nodes; `F` in `brief` marks the port |
+| `ring protection not fully in effect; the ports concerned carry no traffic` (WARN) | The kernel refused a program or a VLAN, `err` has the reason. It is tried again every few seconds |
+| A VLAN does not pass a ring, or only on one node | It is in no instance's `inclusion-list` there: `show ethernet ring g8032 status` lists VLANs that do not pass, and why a ring or an instance does not run |
+| A ring stays in `Pending` | The owner's wait-to-restore timer runs (5 minutes by default), the ring is `non-revertive`, or no node is `rpl ... owner`. Or its messages get lost: the VLAN of the `aps-channel` must be on every ring port of every node, with the same `level` |
+| `another node owns the ring protection link` | Two nodes have `rpl ... owner`. Each blocks its port, so the ring is cut in two: leave one |
 | A port carries no traffic, `show ethernet oam discovery` says *this port sends back what it receives* | The other end started a remote loopback. It ends there, or here with `no ethernet oam remote-loopback supported` |
 | `ethernet oam: cannot make the device oam0`, `ethernet cfm err=...` (WARN) | The kernel refused the dummy device or an eBPF program; nothing of CFM is in effect |
 | `show monitor` says *Operation: down* | The reason is behind it: no such interface, session shut down (ERSPAN sessions need `no shutdown`), an ERSPAN setting missing |
