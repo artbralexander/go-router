@@ -46,7 +46,7 @@ ha|3|lab|2400|HA pairs: VRRP, conntrack and configuration synchronisation; ha:co
 l2|3|lab|900|VLANs, trunks, SVIs, LACP, LLDP in one container
 services|3|lab|1800|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
 containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, the LAN guard, switching (mirroring, storm control, private VLANs, CDP, UDLD), alerts, history graphs, IP SLA; containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist languard switching alerts history sla)
-network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HSRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, DNS blocklists, tunnels, DMVPN, WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
+network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HSRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, DNS blocklists, tunnels, DMVPN, fast reroute (LFA), WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
 management|3|lab|3600|AAA, port access control (802.1X, MAB), automation (Ansible), configuration management, diagnostics, PKI, ACME, RESTCONF, system services, sFlow; management:NAME runs one (aaa acme dot1x automation cfgmgmt diag pki restconf system sflow)
 interop|3|lab|5400|small FRR labs: addpath aspa bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpnirb evpnmh igpinterop igpsecondary igpvrf multicast ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink stayrtr vpnexport; interop:NAME runs one
 labnet|4|lab|2400|12-node Go+FRR network with route reflectors and failure scenarios
@@ -430,9 +430,9 @@ s_network() {
   ensure_image "$1" || return 2; qa_image || return 2
   local l list=() box='docker run --rm --privileged --network none' router='-v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter'
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-mwan vrrp hsrp vrrp2 ha gr gr-igp pppoe-default pppoe-server dhcp dhcp-dns pd pd-renumber dns dnssec dnsblock tunnels tunnels-l2 v4overv6 dmvpn dmvpn-frr udp-forward wg-vrf secondary-addr qos qos-more}; do
+  for l in ${2:-mwan vrrp hsrp vrrp2 ha gr gr-igp pppoe-default pppoe-server dhcp dhcp-dns pd pd-renumber dns dnssec dnsblock tunnels tunnels-l2 v4overv6 fastreroute dmvpn dmvpn-frr udp-forward wg-vrf secondary-addr qos qos-more}; do
     case $l in
-      mwan|vrrp|hsrp|ha|gr|dns|dnssec|dnsblock|v4overv6) list+=("bash lab/$l/verify.sh") ;;
+      mwan|vrrp|hsrp|ha|gr|dns|dnssec|dnsblock|v4overv6|fastreroute) list+=("bash lab/$l/verify.sh") ;;
       gr-igp) list+=("bash lab/gr/igp.sh") ;;
       vrrp2) list+=("bash lab/vrrp/v2-frr.sh") ;;
       pppoe-server) list+=("bash lab/pppoe-server.sh") ;;
@@ -505,7 +505,7 @@ s_labnet() {
   ( cd labnet && python3 gen.py "${LABNET_ROUTES:-2000}" >/dev/null && docker compose up -d --force-recreate > "$1/compose.log" 2>&1 ) || { infra "labnet did not start"; tail -n 20 "$1/compose.log"; return 2; }
   ( cd labnet && LAB_OUT=$1 bash verify.sh )
 }
-s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh" "bash lab/vpp/verify.sh services" "bash lab/vpp/verify.sh map"; }
+s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh" "bash lab/vpp/verify.sh services" "bash lab/vpp/verify.sh map" "bash lab/vpp/verify.sh lfa"; }
 s_race() { docker run --rm -v "$PWD:/src" -w /src golang:1.24 go test -race -count=1 ${2:+-run "$2"} . ; }
 s_root() {
   # the tests that skip without root or a kernel feature say so; a skip is reported, never hidden
