@@ -29,6 +29,7 @@ import (
 // Timers are variables so that tests can run them quickly.
 var (
 	pimTick          = time.Second
+	pimWakeStep      = 10 * time.Millisecond // wakeAt's precision
 	pimHelloEvery    = 30 * time.Second
 	pimJPEvery       = 60 * time.Second
 	pimKeepalive     = 210 * time.Second
@@ -349,7 +350,7 @@ type PIM struct {
 	fullNote time.Time
 	notReady map[string]string // interfaces that cannot run yet, and why
 	wake     *time.Timer
-	wakeT    time.Time
+	wakes    map[int64]bool // times the run loop has to look at the timers, in pimWakeStep
 }
 
 func newPIM(cfg *PIMConfig, rid netip.Addr, mrib *MainRIB) (*PIM, error) {
@@ -367,7 +368,7 @@ func newPIMAF(v6 bool, cfg *PIMConfig, rid netip.Addr, mrib *MainRIB) (*PIM, err
 		openPIM: openPIMSocket, openIGMP: openIGMPSocket, joinGroup: openGroupMember,
 		stars: map[netip.Addr]*pimStar{}, sgs: map[sgKey]*pimSG{}, mfc: map[sgKey]mfcEntry{},
 		asserts: map[asKey]*pimAssertState{}, sent: map[jpEntry]jpKey{}, overrides: map[jpEntry]jpOverride{},
-		notReady: map[string]string{}, wake: time.NewTimer(time.Hour),
+		notReady: map[string]string{}, wake: time.NewTimer(time.Hour), wakes: map[int64]bool{},
 	}
 	p.bsr, p.auto, p.openAuto = newBSRState(), newAutoRPState(), openAutoRPSocket
 	p.msdp = newMSDPState()
@@ -515,13 +516,32 @@ func (p *PIM) isLocal(a netip.Addr) bool {
 // ---------------------------------------------------------------- run loop
 
 // wakeAt makes the run loop look at the timers at t; the regular tick is too coarse for
-// the delays between routers on a link.
+// some of them. Every time asked for is kept, in steps of pimWakeStep: one that got lost
+// because an earlier one was pending would wait for the tick, and an override that late
+// comes after the upstream router has stopped forwarding.
 func (p *PIM) wakeAt(t time.Time) {
-	if !p.wakeT.IsZero() && p.wakeT.Before(t) {
+	k := t.UnixNano()/int64(pimWakeStep) + 1
+	if p.wakes[k] {
 		return
 	}
-	p.wakeT = t
-	p.wake.Reset(max(time.Until(t), 0) + time.Millisecond)
+	p.wakes[k] = true
+	p.armWake()
+}
+
+// armWake sets the timer for the first time still to come.
+func (p *PIM) armWake() {
+	if len(p.wakes) == 0 {
+		return
+	}
+	first := slices.Min(slices.Collect(maps.Keys(p.wakes)))
+	p.wake.Reset(max(time.Until(time.Unix(0, first*int64(pimWakeStep))), 0))
+}
+
+// woken forgets the times that have come and sets the timer for the next one.
+func (p *PIM) woken(now time.Time) {
+	n := now.UnixNano() / int64(pimWakeStep)
+	maps.DeleteFunc(p.wakes, func(k int64, _ bool) bool { return k <= n })
+	p.armWake()
 }
 
 func (p *PIM) Run(ctx context.Context, dp mrouteDP) error {
@@ -590,8 +610,9 @@ func (p *PIM) Run(ctx context.Context, dp mrouteDP) error {
 			p.recompute()
 		case <-p.wake.C:
 			p.mu.Lock()
-			p.wakeT = time.Time{}
-			p.treeTimers(time.Now())
+			now := time.Now()
+			p.woken(now)
+			p.treeTimers(now)
 		case <-tick.C:
 			p.mu.Lock()
 			p.timers(time.Now())
