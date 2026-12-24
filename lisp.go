@@ -748,12 +748,13 @@ func (e *lispEngine) lig(ctx context.Context, k lispKey, a, resolver netip.Addr)
 		return lispLig{Err: errors.New("too many requests are waiting for an answer")}
 	}
 	now := e.now()
-	p := &lispPend{key: k, eid: lispHost(k.IID, a), nonce: e.rand(), max: 3, started: now, via: resolver, done: make(chan lispLig, 1)}
+	done := make(chan lispLig, 1) // the answer may take p.done away before we wait for it
+	p := &lispPend{key: k, eid: lispHost(k.IID, a), nonce: e.rand(), max: 3, started: now, via: resolver, done: done}
 	e.pend[p.nonce] = p
 	e.sendRequest(in, p, now)
 	e.flush()
 	select {
-	case r := <-p.done:
+	case r := <-done:
 		return r
 	case <-ctx.Done():
 		e.mu.Lock()
