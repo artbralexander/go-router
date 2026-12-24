@@ -63,7 +63,7 @@ func (b *iosB) finishOSPFv3() {
 	for _, x := range b.v3.blocks {
 		o, c := b.ospfv3(), &x.cfg
 		s := OSPFv3Settings{RouterID: c.RouterID, Redistribute: c.Redistribute, Areas: c.Areas, BFD: x.bfd,
-			GRHelperDisable: c.GRHelperDisable, GR: c.GR, MaxMetric: c.MaxMetric, IGPOptions: c.IGPOptions}
+			GRHelperDisable: c.GRHelperDisable, GR: c.GR, MaxMetric: c.MaxMetric, IGPOptions: c.IGPOptions, OSPF6Options: c.OSPF6Options}
 		for _, i := range c.Interfaces {
 			if i.Passive {
 				s.Passive = append(s.Passive, i.Name)
@@ -129,11 +129,18 @@ func addOSPFv3Grammar(g map[string]*cliNode) {
 		n := cloneNodes([]*cliNode{childNamed(g[modeOSPF6], "area")}, map[*cliNode]*cliNode{})[0]
 		for _, id := range n.children {
 			id.children = slices.DeleteFunc(id.children, func(c *cliNode) bool {
-				return c.word == "range" || c.word == "sham-link" // no PE settings here (ospf_pe.go)
+				return c.word == "range" || (c.word == "sham-link" || c.word == "virtual-link") && !ranges // of one address family
 			})
 			if ranges {
 				id.children = append(id.children, ospfv3RangeNode())
+			} else { // of one address family (ios_ospf6opts.go)
+				id.children = slices.DeleteFunc(id.children, func(c *cliNode) bool { return c.word == "filter-list" })
+				nssa := childNamed(id, "nssa")
+				nssa.children = slices.DeleteFunc(nssa.children, func(c *cliNode) bool { return c.word == "range" })
 			}
+			id.children = append(id.children, kw("authentication", "Authentication trailer of the interfaces of the area",
+				kw("key-chain", "Use a key-chain for cryptographic authentication keys",
+					param("WORD", "Name of key-chain").set(func(b *iosB, t []string) error { ospf6AreaOf(b, t[1]).AuthKeyChain = t[4]; return nil }))))
 		}
 		return n
 	}
@@ -148,7 +155,7 @@ func addOSPFv3Grammar(g map[string]*cliNode) {
 		return kw("bfd", "BFD configuration commands",
 			kw("all-interfaces", "Enable BFD on all interfaces").set(func(b *iosB, _ []string) error { b.v3.cur.bfd = true; return nil }))
 	}
-	common := []string{"router-id", "auto-cost", "passive-interface", "timers", "max-metric", "graceful-restart"}
+	common := []string{"router-id", "auto-cost", "passive-interface", "timers", "max-metric", "graceful-restart", "log-adjacency-changes", "prefix-suppression"}
 	family := func(fam string) *cliNode {
 		enter := func(b *iosB, t []string) error {
 			vrf := ""
@@ -169,7 +176,8 @@ func addOSPFv3Grammar(g map[string]*cliNode) {
 	}
 	g[modeOSPFv3] = kw("", "", append(copies(common...), area(false), bfd(),
 		kw("address-family", "Enter address family configuration mode", family("ipv4"), family("ipv6")))...)
-	g[modeOSPFv3AF] = kw("", "", append(copies(append(common, "redistribute", "default-information", "distance", "maximum-paths", "distribute")...), area(true), bfd())...)
+	g[modeOSPFv3AF] = kw("", "", append(copies(append(common, "redistribute", "default-information", "distance", "maximum-paths",
+		"default-metric", "distribute-list", "summary-prefix", "discard-route", "domain-id", "capability", "distribute")...), area(true), bfd())...)
 
 	g[modeIf].children = append(g[modeIf].children, ospfv3IfNode())
 }
@@ -260,13 +268,18 @@ func ospfv3IfNode() *cliNode {
 		network := func(word, help string) *cliNode {
 			return kw(word, help).set(conf(func(i *OSPFv3Iface, _ []string) { i.Network = word })).key(at + 1)
 		}
-		return []*cliNode{
+		return append(ospf6IfOptNodes(at, func(b *iosB, t []string) *OSPF6IfaceOpts { // ospf6_ifopts.go
+			process, fam, _ := scope(t)
+			return &b.ospfv3().iface(b.iface, process, fam).OSPF6IfaceOpts
+		}),
 			num("cost", "Interface cost", "<1-65535>", "Cost", func(i *OSPFv3Iface, n int) { i.Cost = n }),
 			num("priority", "Router priority", "<0-255>", "Priority", func(i *OSPFv3Iface, n int) { i.Priority = &n }),
 			num("hello-interval", "Time between HELLO packets", "<1-65535>", "Seconds", func(i *OSPFv3Iface, n int) { i.HelloInterval = n }),
 			num("dead-interval", "Interval after which a neighbor is declared dead", "<1-65535>", "Seconds", func(i *OSPFv3Iface, n int) { i.DeadInterval = n }),
 			kw("network", "Network type", network("broadcast", "Specify OSPFv3 broadcast multi-access network"),
-				network("point-to-point", "Specify OSPFv3 point-to-point network")),
+				network("point-to-point", "Specify OSPFv3 point-to-point network")).with(ospf6NetworkNodes(at+1, func(v string) func(b *iosB, t []string) error {
+				return conf(func(i *OSPFv3Iface, _ []string) { i.Network = v })
+			})...),
 			onOff("bfd", "Fast failure detection with BFD", "No BFD here, whatever \"bfd all-interfaces\" says", func(i *OSPFv3Iface, v *bool) { i.BFD = v }),
 			onOff("mtu-ignore", "Ignore the MTU in DBD packets", "Check the MTU here, whatever a wider scope says", func(i *OSPFv3Iface, v *bool) { i.MTUIgnore = v }),
 			kw("authentication", "Authentication trailer (RFC 7166)",
@@ -279,8 +292,7 @@ func ospfv3IfNode() *cliNode {
 					kw("hash-algo", "Cryptographic algorithm", param("hmac-sha-1|hmac-sha-256|hmac-sha-384|hmac-sha-512", "Algorithm",
 						kw("key", "Authentication key", param("WORD", "Key string").set(conf(func(i *OSPFv3Iface, v []string) {
 							i.Auth, i.AuthNull = &OSPF6Auth{KeyID: atoi(v[1]), Algorithm: v[3], Key: v[5]}, false
-						})).key(at+1))))))),
-		}
+						})).key(at+1))))))))
 	}
 	// "ospfv3 1 ipv4 area 0 [instance N]", and "ospfv3 1 area 0 ipv4 [instance N]"
 	enable := func(b *iosB, t []string) error {
@@ -408,6 +420,9 @@ func (i OSPFv3Iface) lines() (out []string) {
 	}
 	onOff("bfd", i.BFD)
 	onOff("mtu-ignore", i.MTUIgnore)
+	for _, l := range i.OSPF6IfaceOpts.lines() { // ospf6_ifopts.go
+		add("%s", l)
+	}
 	switch a := i.Auth; {
 	case i.AuthNull:
 		add("authentication null")
@@ -454,6 +469,8 @@ func renderOSPFv3Settings(w func(depth int, f string, a ...any), s *OSPFv3Settin
 		w(1, "passive-interface %s", i)
 	}
 	renderIGPOptions(w, &s.IGPOptions)
+	renderOSPFRedistOpts(w, "ospf6", &s.IGPOptions)
+	renderOSPF6Options(w, &s.OSPF6Options)
 	renderMaxMetric(w, s.MaxMetric)
 	for _, r := range s.Redistribute {
 		w(1, "%s", igpRedistLine(r, s.RedistOptions[r]))
@@ -463,20 +480,23 @@ func renderOSPFv3Settings(w func(depth int, f string, a ...any), s *OSPFv3Settin
 
 func renderAreas6(w func(depth int, f string, a ...any), areas []OSPF6AreaConf) {
 	for _, a := range areas {
-		if a.Type == "stub" || a.Type == "nssa" {
-			l := "area " + a.ID + " " + a.Type
+		var lines []string
+		switch a.Type {
+		case "stub":
+			lines = []string{"stub"}
 			if a.NoSummary {
-				l += " no-summary"
+				lines[0] += " no-summary"
 			}
-			if a.DefaultOriginate {
-				l += " default-information-originate"
-			}
-			w(1, "%s", l)
+		case "nssa":
+			lines = nssaLines(a.NoSummary, a.DefaultOriginate, a.NSSA, true) // ospf_areaopts.go
+		}
+		for _, l := range append(lines, ospf6AreaOptLines(a)...) {
+			w(1, "area %s %s", a.ID, l)
 		}
 		if a.DefaultCost > 0 {
 			w(1, "area %s default-cost %d", a.ID, a.DefaultCost)
 		}
-		for _, l := range shamLineTexts(a.ID, a.ShamLinks) { // ospf_sham.go
+		for _, l := range append(vlink6Texts(a), shamLineTexts(a.ID, a.ShamLinks)...) { // ospf6_vlink.go, ospf_sham.go
 			w(1, "%s", l)
 		}
 		for _, r := range a.Ranges {

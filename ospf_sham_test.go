@@ -16,6 +16,7 @@ type shamNet struct {
 	conns map[netip.Addr]*shamPkt
 	drop  bool // packets are lost, but the routes stay
 	opens int
+	from  map[netip.Addr]netip.Addr // packets of this address arrive from another
 }
 
 type shamPkt struct {
@@ -38,14 +39,17 @@ func (n *shamNet) open(vrf string, k shamKey, _ func() int, _ func(int) bool) (p
 
 func (c *shamPkt) Send(dst netip.Addr, pkt []byte) error {
 	c.net.mu.Lock()
-	o := c.net.conns[dst]
+	o, src := c.net.conns[dst], c.addr
+	if a, ok := c.net.from[src]; ok {
+		src = a
+	}
 	if c.net.drop {
 		o = nil
 	}
 	c.net.mu.Unlock()
 	if o != nil {
 		select {
-		case o.ch <- memMsg{slices.Clone(pkt), c.addr, dst}:
+		case o.ch <- memMsg{slices.Clone(pkt), src, dst}:
 		default:
 		}
 	}

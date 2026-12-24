@@ -431,6 +431,8 @@ type xlatMsg struct {
 	icmpErr bool   // an ICMP error, which any router on the way may have sent
 	proto   byte   // upper-layer protocol, as this family numbers it
 	l4      []byte // the upper layer from its header, nil in a later fragment
+	frag    bool   // a fragment, of the packet with this identification
+	fragID  uint32
 }
 
 func (x *nat64Xlat) maxMSS(from6 bool) uint16 {
@@ -537,7 +539,7 @@ walk:
 	if off > len(p) || nh == 51 || nh == 50 && inner {
 		return nil
 	}
-	msg := xlatMsg{inner: inner, proto: nh}
+	msg := xlatMsg{inner: inner, proto: nh, frag: frag, fragID: fragID}
 	if fragOff == 0 {
 		msg.l4 = p[off:]
 		msg.icmpErr = nh == 58 && !frag && len(p) > off && p[off] < 128
@@ -705,7 +707,7 @@ func (x *siit) xlat4(p, out []byte, inner bool) []byte {
 	proto := p[9]
 	src := netip.AddrFrom4([4]byte(p[12:16]))
 	dst := netip.AddrFrom4([4]byte(p[16:20]))
-	msg := xlatMsg{inner: inner, proto: proto, icmpErr: icmp4Error(p, ihl)}
+	msg := xlatMsg{inner: inner, proto: proto, icmpErr: icmp4Error(p, ihl), frag: frag, fragID: uint32(binary.BigEndian.Uint16(p[4:]))}
 	if fragOff == 0 {
 		msg.l4 = p[ihl:]
 	}

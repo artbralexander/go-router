@@ -40,7 +40,7 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^ip ospf message-digest-key \d+ md5 (.+)$`),
 	regexp.MustCompile(`^area \S+ (?:virtual-link \S+|sham-link \S+ \S+) (?:.* )?authentication-key (\S+)$`),
 	regexp.MustCompile(`^area \S+ (?:virtual-link \S+|sham-link \S+ \S+) (?:.* )?message-digest-key \d+ md5 (\S+)$`),
-	regexp.MustCompile(`^area \S+ sham-link \S+ \S+ (?:.* )?authentication key-id \d+ hash-algo \S+ key (\S+)$`),
+	regexp.MustCompile(`^area \S+ (?:virtual-link \S+|sham-link \S+ \S+) (?:.* )?authentication key-id \d+ hash-algo \S+ key (\S+)$`),
 	regexp.MustCompile(`^ipv6 ospf authentication key-id \d+ hash-algo \S+ key (\S+)$`),
 	regexp.MustCompile(`^ospfv3 (?:\d+ )?(?:ipv[46] )?authentication key-id \d+ hash-algo \S+ key (\S+)$`), // ios_ospfv3.go
 	regexp.MustCompile(`^(?:area-password|domain-password|isis password) \S+ (\S+)(?: key-id \d+)?$`),

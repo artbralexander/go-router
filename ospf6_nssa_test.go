@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -140,5 +141,20 @@ func TestOSPF6NSSAConfig(t *testing.T) {
 	back, err := parseIOS(renderIOS(c))
 	if err != nil || renderIOS(back) != renderIOS(c) {
 		t.Fatalf("round trip: %v\n%s", err, renderIOS(c))
+	}
+}
+
+// An NSSA typed over with "stub" loses the NSSA's option, which a stub area cannot have.
+func TestOSPF6StubAfterNSSA(t *testing.T) {
+	c, err := parseIOS("router-id 192.0.2.1\nipv6 router ospf 1\n area 0.0.0.7 nssa no-summary default-information-originate\n area 0.0.0.7 stub\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := renderIOS(c)
+	if strings.Contains(out, "default-information-originate") || !strings.Contains(out, "area 0.0.0.7 stub") {
+		t.Errorf("got:\n%s", out)
+	}
+	if _, err := parseIOS(out); err != nil {
+		t.Error(err)
 	}
 }

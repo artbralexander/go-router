@@ -84,6 +84,7 @@ func (r *Router) applyIfaces(c *Config) error {
 			return err
 		}
 	}
+	r.learned.restore(r.st.member.addrs) // what a new mirror of VPP or a VRF change lost
 	r.st.routed.note(want, r.st.links()) // iface_keeper.go
 	// routes through the router's own links may have gone with a link that was rebuilt
 	var own []netip.Prefix

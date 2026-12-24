@@ -48,6 +48,10 @@ type GREConfig struct {
 	CLATSource  string `json:"clat_source,omitempty"`
 	CLATSubnet  uint32 `json:"clat_subnet,omitempty"` // with clatFromPD: which /64
 
+	// MAP is "tunnel map ..." (map_config.go), SixRD "tunnel 6rd ..." (sixrd.go).
+	MAP   *MAPTunnel   `json:"map,omitempty"`
+	SixRD *SixRDTunnel `json:"six_rd,omitempty"`
+
 	mcastDev string // run time: the underlay device of a VXLAN group
 }
 
@@ -80,6 +84,9 @@ var tunnelModes = map[string]tunnelMode{
 	"ipsec-ipv6":     {words: "ipsec ipv6", kind: "xfrm", outer6: true, inner4: true, inner6: true, overhead: 82},
 	modeCLAT:         {words: "nat64 clat", kind: "tun", outer6: true, inner4: true, overhead: 20},             // clat.go
 	modeDSLite:       {words: "ds-lite", kind: "ip6tnl", outer6: true, inner4: true, proto: "4", overhead: 40}, // dslite.go
+	modeMAPT:         {words: "nat64 map-t", kind: "tun", outer6: true, inner4: true, overhead: 20},            // map_run.go
+	modeMAPE:         {words: "map-e", kind: "ip6tnl", outer6: true, inner4: true, proto: "4", overhead: 40},
+	mode6RD:          {words: "ipv6ip 6rd", kind: "sit", inner6: true, proto: "41", overhead: 20}, // sixrd.go
 	"geneve":         {words: "geneve", kind: "geneve", inner4: true, inner6: true, overhead: 50, l2: true, udp: 6081},
 }
 
@@ -268,9 +275,12 @@ func greGrammar() *cliNode {
 				kw("ipv4", "Over IPv4").set(mode("ipsec-ipv4")).key(2),
 				kw("ipv6", "Over IPv6").set(mode("ipsec-ipv6")).key(2)),
 			kw("ipip", "IPv4 over IPv4").set(mode("ipip")).key(2),
-			kw("ipv6ip", "IPv6 over IPv4 (6in4, protocol 41)").set(mode("ipv6ip")).key(2),
+			kw("ipv6ip", "IPv6 over IPv4 (6in4, protocol 41)",
+				kw("6rd", "Rapid deployment: the provider's 6rd prefix and border relay").set(mode(mode6RD)).key(2)).set(mode("ipv6ip")).key(2),
 			kw("nat64", "Stateless translation to IPv6",
-				kw("clat", "464XLAT customer side: IPv4 through the provider's NAT64").set(mode(modeCLAT)).key(2)),
+				kw("clat", "464XLAT customer side: IPv4 through the provider's NAT64").set(mode(modeCLAT)).key(2),
+				kw("map-t", "MAP-T: a shared IPv4 address by stateless translation").set(mode(modeMAPT)).key(2)),
+			kw("map-e", "MAP-E: a shared IPv4 address, IPv4 over IPv6").set(mode(modeMAPE)).key(2),
 			kw("ds-lite", "IPv4 over IPv6 to the provider's AFTR (DS-Lite B4)").set(mode(modeDSLite)).key(2),
 			kw("ipv6", "IPv4 and IPv6 over IPv6").set(mode("ipv6")).key(2)),
 		kw("nat64", "Stateless translation (tunnel mode nat64 clat)",
@@ -283,6 +293,8 @@ func greGrammar() *cliNode {
 					return apply(func(g *GREConfig, _ string) { g.NAT64Prefix = p.Masked().String() })(b, t)
 				}))),
 		kw("clat", "464XLAT customer side (tunnel mode nat64 clat)", clatSourceNode(apply)),
+		mapTunnelNode(apply),   // map_config.go
+		sixrdNode(apply),       // sixrd.go
 		tunnelProtectionNode(), // ios_ipsec.go
 		kw("vrf", "Outer routing table", param("WORD", "Transport VRF").set(apply(func(g *GREConfig, s string) { g.VRF = s }))),
 		kw("source", "Outer source", param("A.B.C.D", "Local address").set(apply(func(g *GREConfig, s string) { g.Source = s })),
@@ -322,6 +334,7 @@ func (g *GREConfig) lines() []string {
 	case g.CLATSource != "":
 		lines = append(lines, "tunnel clat source "+g.CLATSource)
 	}
+	lines = append(append(lines, g.MAP.lines()...), g.SixRD.lines()...)
 	if g.VRF != "" {
 		lines = append(lines, "tunnel vrf "+g.VRF)
 	}

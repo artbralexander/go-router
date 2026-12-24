@@ -46,7 +46,7 @@ func TestOSPFFloodCompletesLoading(t *testing.T) {
 	i := &ospfIface{ifc: &ifaceInfo{Name: "eth0"}, nbrs: map[netip.Addr]*ospfNbr{}}
 	n := &ospfNbr{ifc: i, state: nbrLoading, lsReq: map[lsaKey]*ospfLSA{k: {lsaKey: k, Seq: 5}}, rxmt: map[lsaKey]*ospfLSA{}}
 	i.nbrs[netip.MustParseAddr("10.0.0.2")] = n
-	o := &OSPF{log: discardLogger(), ifaces: []*ospfIface{i}}
+	o := &OSPF{log: discardLogger(), cfg: &OSPFConfig{}, ifaces: []*ospfIface{i}}
 	o.flood(&ospfLSA{lsaKey: k, Seq: 5}, nil)
 	if n.state != nbrFull || len(n.lsReq) != 0 {
 		t.Fatalf("state %s, %d requests", nbrStateNames[n.state], len(n.lsReq))
@@ -67,7 +67,7 @@ func TestOSPF6LastRequestAnsweredByAnother(t *testing.T) {
 		n := &ospf6Nbr{ifc: i, rid: 4, state: nbrLoading, lsReq: map[lsa6Key]*lsa6{k: {lsa6Key: k, Seq: 2}}, rxmt: map[lsa6Key]*lsa6{}}
 		from := &ospf6Nbr{ifc: other, rid: 1, state: nbrFull, lsReq: map[lsa6Key]*lsa6{}, rxmt: map[lsa6Key]*lsa6{}}
 		i.nbrs, other.nbrs = map[uint32]*ospf6Nbr{4: n}, map[uint32]*ospf6Nbr{1: from}
-		o := &OSPF6{log: discardLogger(), ifaces: []*ospf6Iface{i, other}}
+		o := &OSPF6{log: discardLogger(), cfg: &OSPF6Config{}, ifaces: []*ospf6Iface{i, other}}
 		o.flood(&lsa6{lsa6Key: k, Seq: c.got, raw: make([]byte, 24)}, from)
 		if n.state != c.want || len(n.rxmt) != c.rxmt {
 			t.Errorf("%s: state %s, %d to send on; want %s, %d", c.name, nbrStateNames[n.state], len(n.rxmt), nbrStateNames[c.want], c.rxmt)

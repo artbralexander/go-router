@@ -56,7 +56,7 @@ check "pool: translated, and the router answers ARP for it" sh -c 'ip netns exec
 cfg -c "ip nat inside source static 10.1.0.4 10.2.0.60"
 check "static one-to-one: outbound uses its global address" seen 10.1.0.4 10.2.0.60
 check "static one-to-one: inbound reaches the host" ip netns exec wan ping -c2 -W2 10.2.0.60
-ip netns exec lan sh -c 'while true; do echo web | nc -l -p 80; done' >/dev/null 2>&1 &
+ip netns exec lan nc -lk -p 80 -e /bin/cat >/dev/null 2>&1 & # -k: always listening, also right after a probe
 sleep 1
 cfg -c "ip nat inside source static tcp 10.1.0.2 80 10.2.0.61 8080" -c "ip nat inside source static tcp 10.1.0.2 80 interface wan0 8443"
 check "port forward on a global address" ip netns exec wan nc -w 3 -z 10.2.0.61 8080

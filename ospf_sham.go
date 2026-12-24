@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -309,8 +308,8 @@ func (c *Config) eachSham(f func(vrf string, l OSPFShamConf)) {
 				}
 			}
 		}
-		if in.OSPF6 != nil {
-			for _, a := range in.OSPF6.Areas {
+		for _, o := range in.ospf6s() {
+			for _, a := range o.Areas {
 				for _, l := range a.ShamLinks {
 					f(in.VRF, l)
 				}
@@ -350,20 +349,6 @@ func canonAddr(s string) string {
 		return a.String()
 	}
 	return s // refused by the validation
-}
-
-func ospf6AreaOf(b *iosB, id string) *OSPF6AreaConf {
-	if v, err := strconv.ParseUint(id, 10, 32); err == nil {
-		id = u32ToAddr(uint32(v)).String()
-	}
-	o := b.ospf6()
-	for i := range o.Areas {
-		if o.Areas[i].ID == id {
-			return &o.Areas[i]
-		}
-	}
-	o.Areas = append(o.Areas, OSPF6AreaConf{ID: id})
-	return &o.Areas[len(o.Areas)-1]
 }
 
 // shamLine applies "area ID sham-link SOURCE DESTINATION OPTIONS"; lines add up.

@@ -109,11 +109,8 @@ func (c *cliCtx) showOSPF6Database() error {
 
 // ospf6ShowNodes are the commands under "show ipv6 ospf [vrf NAME]".
 func ospf6ShowNodes() []*cliNode {
-	return []*cliNode{
+	return append(ospf6MoreShow(), // cli_ospf6opts.go
 		kw("neighbor", "Neighbor list").do(func(c *cliCtx, _ []string) error { return c.showOSPF6Neighbors() }),
-		kw("interface", "Interface information").do(func(c *cliCtx, _ []string) error { return c.showOSPF6Interfaces() }),
-		kw("database", "Database summary").do(func(c *cliCtx, _ []string) error { return c.showOSPF6Database() }),
 		kw("route", "OSPFv3 routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "ospf6") }),
-		kw("sham-links", "Sham link information").do(func(c *cliCtx, _ []string) error { return c.showOSPF6ShamLinks() }),
-	}
+	)
 }

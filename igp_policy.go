@@ -51,6 +51,10 @@ type IGPOptions struct {
 	LSAArrival  *int                `json:"timers_lsa_arrival,omitempty"`
 	// MaximumPaths is "maximum-paths" (0 = 8; ospf_ifopts.go)
 	MaximumPaths int `json:"maximum_paths,omitempty"`
+	// ospf_redistopts.go
+	DefaultMetric *uint32         `json:"default_metric,omitempty"`
+	Distribute    *OSPFDistribute `json:"distribute_list,omitempty"`
+	LogAdjacency  string          `json:"log_adjacency_changes,omitempty"` // "" or detail: all; brief; off
 	// PE holds domain-id, domain-tag and capability vrf-lite (ospf_pe.go)
 	PE *OSPFPEConf `json:"pe_ce,omitempty"`
 	// LinkState is "distribute link-state" (bgp_ls.go)
@@ -104,6 +108,9 @@ func (o *IGPOptions) validate(proto string, c *Config) error {
 	}
 	if err := o.validateThrottle(); err != nil { // ospf_throttle.go
 		return fmt.Errorf("%s: %v", proto, err)
+	}
+	if err := o.validateRedistOpts(c, proto); err != nil { // ospf_redistopts.go
+		return fmt.Errorf("%s: %w", proto, err)
 	}
 	for p, r := range o.RedistOptions {
 		if !slices.Contains(redistProtos, p) || p == proto {
@@ -178,6 +185,9 @@ func validateIGPOptions(c *Config) error {
 		if err := c.OSPF6.IGPOptions.validate("ospf6", c); err != nil {
 			return err
 		}
+		if err := validateOSPF6Opts(c, c.OSPF6); err != nil { // ospf6_opts.go
+			return err
+		}
 		if m := c.OSPF6.MaxMetric; m != nil && (m.OnStartup != 0 && (m.OnStartup < 5 || m.OnStartup > 86400) || !m.Administrative && m.OnStartup == 0) {
 			return fmt.Errorf("ospf6: max-metric router-lsa on-startup must be 5-86400 seconds")
 		}
@@ -219,8 +229,15 @@ func (x igpExternal) sameExt(y igpExternal) bool {
 func igpExternals(set map[netip.Prefix]Route, opts *IGPOptions, pol *routePolicy, defMetric func(Route) uint32) map[netip.Prefix]igpExternal {
 	out := make(map[netip.Prefix]igpExternal, len(set))
 	for p, r := range set {
+		if !opts.redistributes(r.Proto, p, pol) { // distribute-list out (ospf_redistopts.go)
+			continue
+		}
+		def := defMetric(r)
+		if opts.DefaultMetric != nil {
+			def = *opts.DefaultMetric
+		}
 		o := opts.RedistOptions[r.Proto]
-		x, ok := igpApply(r, o.Metric, o.MetricType, o.RouteMap, pol, defMetric(r))
+		x, ok := igpApply(r, o.Metric, o.MetricType, o.RouteMap, pol, def)
 		if ok {
 			out[p] = x
 		}
@@ -391,8 +408,8 @@ func (o *OSPF6) externals(set map[netip.Prefix]Route) map[netip.Prefix]igpExtern
 	if ok {
 		ext[dflt] = x
 	}
-	o.peExternals(ext) // ospf6_pe.go
-	return ext
+	o.peExternals(ext)      // ospf6_pe.go
+	return o.summarise(ext) // summary-prefix (ospf6_opts.go)
 }
 
 // setPolicy: IS-IS has no route-maps; it satisfies igpUnit.

@@ -198,7 +198,12 @@ func TestBPFNAT64LeavesTheRestToUserSpace(t *testing.T) {
 	r.slow("GRE", mk6(host6, srv6, 47, 64, 0, []byte{0, 0, 8, 0, 1, 2, 3, 4}))
 	opt := udp4(srv4, bound4, 10)
 	r.slow("IPv4 options", append(append([]byte{0x46}, opt[1:20]...), append([]byte{1, 1, 1, 0}, opt[20:]...)...))
-	r.slow("short", []byte{0x60, 0, 0, 0})
+	short := []byte{0x60, 0, 0, 0}
+	if _, _, err := bpfTestRun(r.prog, ether(short)); errors.Is(err, syscall.EINVAL) {
+		t.Log("this kernel refuses to test frames without a whole IP header: the short packet is not tested")
+		return
+	}
+	r.slow("short", short)
 }
 
 func TestBPFNAT64OtherPrefixLengthsUseUserSpace(t *testing.T) {

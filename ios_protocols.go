@@ -138,6 +138,7 @@ func renderOSPFv2(w func(depth int, f string, a ...any), o *OSPFConfig) {
 		p := netip.MustParsePrefix(n.Prefix)
 		w(1, "network %s %s area %s", p.Addr(), wildcardOf(p), n.Area)
 	}
+	renderOSPFRedistOpts(w, "ospf", &o.IGPOptions)
 	renderOSPFNeighbors(w, o) // ospf_p2mp.go
 	renderOSPFSummaries(w, o) // ospf_summary.go
 	switch m := o.MaxMetric; {
@@ -264,10 +265,12 @@ func addProtocolGrammar(g map[string]*cliNode) {
 			param("A.B.C.D/M", "OSPF network prefix", areaNodes())))
 
 	g[modeBGP].children = append(g[modeBGP].children, bgpDistanceGrammar())
-	bgpGshutGrammar(g)   // bgp_gshut.go
-	isisRedistGrammar(g) // isis_redist.go
-	isisLevelGrammar(g)  // isis_levels.go
-	ospfFilterGrammar(g) // ospf_filter.go
+	bgpGshutGrammar(g)          // bgp_gshut.go
+	addOSPFRedistOptsGrammar(g) // ospf_redistopts.go
+	addOSPF6OptsGrammar(g)      // ios_ospf6opts.go
+	isisRedistGrammar(g)        // isis_redist.go
+	isisLevelGrammar(g)         // isis_levels.go
+	ospfFilterGrammar(g)        // ospf_filter.go
 	g[modeISIS].children = append(g[modeISIS].children, lsDistributeNode(func(b *iosB) **LSDistribute { return &b.isis().LinkState }))
 	addOSPFAreaGrammar(g)    // ospf_areaopts.go
 	addOSPFSummaryGrammar(g) // ospf_summary.go

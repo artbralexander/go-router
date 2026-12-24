@@ -187,6 +187,14 @@ and [rstp_linux.go](../rstp_linux.go)). No external program is needed.
 - **Topology changes.** A non-edge port that starts forwarding sets the TC flag for
   `hello-time + 1` seconds and flushes the MAC entries learned on the other ports; received
   TC flags are propagated the same way.
+- **Order.** A change is written to the kernel before the BPDUs that announce it are sent:
+  first the ports that stop forwarding, then those that start, then the flushes. What a port
+  learned is always flushed after it was blocked. The other way round, a frame that arrives
+  in between is learned behind the blocked port, and its host is unreachable until it speaks
+  through another port or the entry ages out.
+- **Hellos.** They go out on time whatever the kernel is doing. Link and port states are
+  read beside them, because the kernel can keep that waiting for seconds while one interface
+  comes up, and neighbors on the other links would take the bridge for dead.
 - **Legacy bridges.** A configuration BPDU (802.1D) from a neighbor puts that port in legacy
   mode for 3 seconds at a time: it sends configuration BPDUs and TCNs and uses the timers
   (`2 x forward-time` to forward), while the other ports stay rapid.

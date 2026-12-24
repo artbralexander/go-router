@@ -6,6 +6,7 @@
 #   bash lab/vpp/verify.sh home   # home-router services on VPP (home.sh)
 #   bash lab/vpp/verify.sh services  # VRRP, DHCP relay, SSH access classes, firewall,
 #                                    # NAT, VRF isolation, live changes (services.sh)
+#   bash lab/vpp/verify.sh map   # VPP as the provider: MAP and 6rd border relay (map.sh)
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/../.." || exit 1
 docker build -q -f lab/vpp/Dockerfile -t bgplab-vpp . >/dev/null || exit 1
@@ -13,6 +14,8 @@ if [ "$1" = home ]; then
   out=$(docker run --rm --privileged --network none --entrypoint bash bgplab-vpp /usr/local/bin/vpp-home 2>&1)
 elif [ "$1" = services ]; then
   out=$(docker run --rm --privileged --network none --entrypoint bash bgplab-vpp /usr/local/bin/vpp-services 2>&1)
+elif [ "$1" = map ]; then
+  out=$(docker run --rm --privileged --network none --entrypoint bash bgplab-vpp /usr/local/bin/vpp-map 2>&1)
 else
   out=$(docker run --rm --privileged --network none bgplab-vpp 2>&1)
 fi

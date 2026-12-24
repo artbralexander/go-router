@@ -11,6 +11,7 @@ func nat64ShowNode() *cliNode {
 	return kw("nat64", "NAT64 information",
 		kw("translations", "IPv6 hosts and the IPv4 addresses they are translated to").do(func(c *cliCtx, _ []string) error { return c.showNAT64(false) }),
 		kw("statistics", "NAT64 devices, fast path and counters").do(func(c *cliCtx, _ []string) error { return c.showNAT64(true) }),
+		mapShowNode(modeMAPT, "MAP-T domains and interfaces"), mapShowNode(modeMAPE, "MAP-E domains and interfaces"), // map_config.go
 	)
 }
 

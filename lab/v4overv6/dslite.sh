@@ -69,6 +69,10 @@ bgprouter -config /tmp/r.conf >>/tmp/r.log 2>&1 &
 wait_router
 nsx aftr ip link set b4 type ip6tnl local 2001:db8:a::3 remote $CPE6
 wait_for 60 "and comes back after a restart" ping4
+cfg "interface Tunnel1" "tunnel source $CPE6" >/tmp/cfg.out
+sleep 3
+check "the source may be an address" tun "uplink wan0, IPv6 source $CPE6"
+wait_for 20 "traffic goes on" ping4
 cfg "no interface Tunnel1" >/dev/null
 check "removal takes the device" sh -c '! ip link show dev Tunnel1'
 check "no errors in the log" sh -c '! grep -E "level=ERROR|panic" /tmp/r.log'

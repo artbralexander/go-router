@@ -95,6 +95,9 @@ ip -n isp route add 10.10.0.0/24 via 192.0.2.1
 ip -n lan link set lo up
 ip -n lan link set host up
 ip -n lan addr add 10.10.0.2/24 dev host
+# packets as a network card sends them: the veth would pass segments of 64 KB, a policer
+# drops each as a whole, and TCP then waits for its timer instead of recovering
+ip -n lan link set host gso_max_segs 1
 ip -n lan route add default via 10.10.0.1
 ip -n isp addr add 2001:db8:2::2/64 dev up0 nodad
 ip -n isp route add 2001:db8:1::/64 via 2001:db8:2::1

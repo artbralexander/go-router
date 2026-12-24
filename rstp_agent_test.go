@@ -18,6 +18,7 @@ type fakeRHost struct {
 	ports   []rstpPortInfo
 	states  map[string]int
 	flushed map[string]int
+	stall   chan struct{} // not nil: reading the ports waits until it is closed
 	conns   map[string]*fakeRConn
 	peer    map[string]string // port -> "host/port" key of the other end
 	hosts   map[string]*fakeRHost
@@ -28,6 +29,7 @@ type fakeRConn struct {
 	h      *fakeRHost
 	port   string
 	in     chan []byte
+	got    uint64 // BPDUs that arrived
 	closed bool
 }
 
@@ -42,6 +44,12 @@ func newFakeRHost(name string, mac byte, ports ...string) *fakeRHost {
 func (h *fakeRHost) BridgeMAC() ([6]byte, error) { return h.mac, nil }
 func (h *fakeRHost) UserSTP() bool               { return h.userSTP }
 func (h *fakeRHost) Ports() ([]rstpPortInfo, error) {
+	h.mu.Lock()
+	stall := h.stall
+	h.mu.Unlock()
+	if stall != nil {
+		<-stall
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return append([]rstpPortInfo(nil), h.ports...), nil
@@ -102,6 +110,7 @@ func (c *fakeRConn) Send(b []byte) error {
 	if pc := ph.conns[pn]; pc != nil && !pc.closed {
 		select {
 		case pc.in <- append([]byte(nil), b...):
+			pc.got++
 		default:
 		}
 	}
@@ -176,6 +185,42 @@ func TestRSTPAgentTwoSwitches(t *testing.T) {
 	a.ports = a.ports[:1]
 	a.mu.Unlock()
 	rstpWait(t, "port removed", func() bool { return len(ra.Status().Ports) == 1 })
+}
+
+// The kernel does not answer questions about the ports while an interface comes up slowly.
+// The hellos go on: the neighbor must not take the root for dead.
+func TestRSTPAgentHellosWhileKernelBusy(t *testing.T) {
+	a := newFakeRHost("a", 1, "eth1", "eth2")
+	b := newFakeRHost("b", 2, "eth1")
+	a.hosts, b.hosts = map[string]*fakeRHost{"a": a, "b": b}, map[string]*fakeRHost{"a": a, "b": b}
+	a.peer["eth1"], b.peer["eth1"] = "b/eth1", "a/eth1"
+	ra, rb := newRSTP(rstpTestConfig(4096), a), newRSTP(rstpTestConfig(32768), b)
+	ra.tick, rb.tick = 20*time.Millisecond, 20*time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	for _, r := range []*RSTP{ra, rb} {
+		wg.Add(1)
+		go func(r *RSTP) { defer wg.Done(); r.Run(ctx) }(r)
+	}
+	defer func() { cancel(); wg.Wait() }()
+	rstpWait(t, "both ends forwarding", func() bool { return a.state("eth1") == kForwarding && b.state("eth1") == kForwarding })
+
+	stall := make(chan struct{})
+	a.mu.Lock()
+	a.stall = stall
+	a.mu.Unlock()
+	defer close(stall) // runs before the wait for the agents
+	hellos := func() uint64 {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.conns["eth1"].got
+	}
+	// information lives for three hellos of two ticks: count twice that
+	start := hellos()
+	rstpWait(t, "hellos while the kernel is busy", func() bool { return hellos() >= start+6 })
+	if st := rb.Status(); st.RootPort != "eth1" {
+		t.Errorf("B took the root for dead: %+v", st)
+	}
 }
 
 func TestRSTPAgentKernelRefusesUserSTP(t *testing.T) {
