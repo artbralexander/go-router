@@ -397,6 +397,30 @@ func TestOSPF6PointToMultipoint(t *testing.T) {
 	}
 }
 
+// The next hop of a route over a LAN is the neighbor's address, known from its hellos. The
+// database can be complete before the first of them: SPF runs again when it comes.
+func TestOSPF6NextHopHeardLate(t *testing.T) {
+	t.Parallel()
+	l := newOSPF6Lab(t)
+	mk := func(s string) *OSPF6 {
+		return l.router("r"+s, s+"."+s+"."+s+"."+s, OSPF6Config{}, labIf6{seg: "s", ll: "fe80::" + s, cost: 10, bcast: true},
+			labIf6{addr: "2001:db8:" + s + "::1/128", loop: true})
+	}
+	r1, _ := mk("1"), mk("2")
+	ospf6WantRoute(t, r1, "2001:db8:2::1/128", 10)
+	time.Sleep(time.Second)
+	r1.mu.Lock()
+	for _, n := range r1.ifaces[0].nbrs {
+		n.addr = netip.Addr{}
+	}
+	r1.spf()
+	r1.mu.Unlock()
+	if _, ok := r1.route("2001:db8:2::1/128"); ok {
+		t.Fatal("a route without the neighbor's address")
+	}
+	ospf6WantRoute(t, r1, "2001:db8:2::1/128", 10)
+}
+
 // NBMA: the routers find each other by unicast and elect a designated router.
 func TestOSPF6NonBroadcast(t *testing.T) {
 	t.Parallel()

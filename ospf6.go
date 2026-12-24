@@ -690,6 +690,9 @@ func (o *OSPF6) recvHello(i *ospf6Iface, h ospf6Header, body []byte, src netip.A
 		n.last = time.Now() // helping it restart: no state change until helper mode ends (RFC 5187)
 		return
 	}
+	if n.addr != src {
+		o.spfDirty = true // next hops are neighbors' addresses: SPF may have run without this one
+	}
 	oldPrio, oldDR, oldBDR := n.prio, n.dr, n.bdr
 	n.addr, n.ifID, n.prio, n.dr, n.bdr, n.last = src, hp.IfaceID, hp.Priority, hp.DR, hp.BDR, time.Now()
 	if n.state == nbrDown {
