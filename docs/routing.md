@@ -904,6 +904,7 @@ it. When an interface loses its carrier, is shut down or is deleted
 - **Order:** backup paths ([PIC](#backup-paths-pic), fast reroute) switch first, then the IGPs
   act and end the BFD sessions of the neighbors they drop. With `mpls ldp sync`, the first
   router LSA with the returned link already has the metric that LDP's state asks for.
+  None of this waits for a configuration change that is being applied.
 
 `show ip ospf interface`, `show ipv6 ospf interface` and `show isis interface` show such an
 interface as down. An event that gets lost is noticed within two seconds, by the check that
