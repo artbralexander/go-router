@@ -125,10 +125,16 @@ func (c *Config) kernelMTUs() map[string]int {
 		}
 	}
 	for _, p := range macsecPorts(c) { // room for the encryption (macsec_config.go)
-		want[p] = macsecMTU(c, p, want[p])
-		for _, ic := range c.Interfaces { // a subinterface cannot exceed it
-			if parent, _, ok := subInterface(ic.Name); ok && parent == p && (want[ic.Name] == 0 || want[ic.Name] > want[p]) {
-				want[ic.Name] = min(want[p], cmp.Or(ic.MTU, ethMTU))
+		if m := macsecMTU(c, p, want[p]); m != 0 {
+			want[p] = m
+		}
+		if !macsecRouted(c, p) {
+			continue
+		}
+		most := cmp.Or(want[p], ethMTU) - macsecOverhead // of a subinterface, a device of its own
+		for _, ic := range c.Interfaces {
+			if parent, _, ok := subInterface(ic.Name); ok && parent == p && (want[ic.Name] == 0 || want[ic.Name] > most) {
+				want[ic.Name] = most
 			}
 		}
 	}

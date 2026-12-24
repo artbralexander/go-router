@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"io"
 	"maps"
+	"net/netip"
 	"reflect"
 	"slices"
 	"strings"
@@ -558,8 +559,8 @@ interface eth1
 
 func TestMACsecMTU(t *testing.T) {
 	for text, want := range map[string]int{
-		"interface eth1\n macsec\n":                                                         1468,
-		"interface eth1\n mtu 9000\n macsec\n":                                              8968,
+		"interface eth1\n macsec\n":                                                         0, // its own: only packets get smaller
+		"interface eth1\n mtu 9000\n macsec\n":                                              9000,
 		"interface eth1\n switchport mode access\n macsec\n":                                1532,
 		"interface eth1\n switchport mode access\n mtu 9000\n macsec\n":                     9032,
 		"interface eth1\n channel-group 1 mode active\n macsec\ninterface po1\n mtu 9000\n": 9032,
@@ -568,16 +569,22 @@ func TestMACsecMTU(t *testing.T) {
 			t.Errorf("MTU %d, want %d for\n%s", got, want, text)
 		}
 	}
-	m := msConfig(t, "interface eth1\n macsec\ninterface eth1.10\n encapsulation dot1q 10\n ip address 192.0.2.1 255.255.255.0\n").kernelMTUs()
-	if m["eth1.10"] != 1468 {
-		t.Errorf("subinterface: %v", m)
+	const sub = "interface eth1.10\n encapsulation dot1q 10\n ip address 192.0.2.1 255.255.255.0\n"
+	for text, want := range map[string]int{
+		"interface eth1\n macsec\n" + sub:                            1468,
+		"interface eth1\n mtu 9000\n macsec\n" + sub:                 8968,
+		"interface eth1\n mtu 9000\n macsec\n" + sub + " mtu 1500\n": 1500,
+	} {
+		if got := msConfig(t, text).kernelMTUs()["eth1.10"]; got != want {
+			t.Errorf("subinterface: MTU %d, want %d for\n%s", got, want, text)
+		}
 	}
 }
 
 // After a restart the ports still have the MTU of the earlier run.
 func TestMACsecMTUAfterRestart(t *testing.T) {
-	c := msConfig(t, "interface eth1\n macsec\ninterface eth1.10\n encapsulation dot1q 10\n ip address 192.0.2.1 255.255.255.0\ninterface eth2\n mtu 9000\n")
-	f := &fakeMTUs{links: map[string]linkMTU{"eth1": {2, 1468}, "eth1.10": {3, 1468}, "eth2": {4, 9000}}}
+	c := msConfig(t, "interface eth1\n macsec\ninterface eth1.10\n encapsulation dot1q 10\n ip address 192.0.2.1 255.255.255.0\ninterface eth2\n mtu 9000\ninterface eth3\n switchport mode access\n macsec\n")
+	f := &fakeMTUs{links: map[string]linkMTU{"eth1": {2, 1500}, "eth1.10": {3, 1468}, "eth2": {4, 9000}, "eth3": {5, 1532}}}
 	k := f.keeper()
 	k.adoptMACsec(c)
 	k.apply(c.kernelMTUs(), nil)
@@ -586,16 +593,126 @@ func TestMACsecMTUAfterRestart(t *testing.T) {
 		t.Errorf("a restart changes MTUs: %v", f.cmds)
 	}
 	k.apply(msConfig(t, "interface eth2\n mtu 9000\n").kernelMTUs(), nil)
-	if f.links["eth1"].mtu != 1500 || f.links["eth1.10"].mtu != 1500 || f.links["eth2"].mtu != 9000 {
+	if f.links["eth1"].mtu != 1500 || f.links["eth1.10"].mtu != 1500 || f.links["eth2"].mtu != 9000 || f.links["eth3"].mtu != 1500 {
 		t.Errorf("without MACsec: %v", f.links)
 	}
 	// one that had another MTU of its own gets that back
-	f.links["eth1"] = linkMTU{2, 1400}
+	f.links["eth3"] = linkMTU{5, 1400}
 	k.adoptMACsec(c)
 	k.apply(c.kernelMTUs(), nil)
 	k.apply(map[string]int{}, nil)
-	if f.links["eth1"].mtu != 1400 {
+	if f.links["eth3"].mtu != 1400 {
 		t.Errorf("the port's own MTU is lost: %v", f.links)
+	}
+}
+
+// Packets on a routed port are 32 octets smaller than its MTU: IPv6 by the interface's own
+// setting, IPv4 by the routes.
+func TestMACsecIPMTU(t *testing.T) {
+	defer ipMTUs.Store(nil)
+	links := map[string]ipMTULink{"eth1": {index: 7, mtu: 1500, up: true, addrs: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/24")}}}
+	const attached = "192.0.2.0/24 scope link src 192.0.2.1"
+	routes := map[string]string{"kernel": attached, "boot": "default via 192.0.2.9 table 1000001"}
+	same := attached
+	var did []string
+	var again []map[int]bool
+	k := &macsecIP{
+		link:   func(p string) (ipMTULink, bool) { l, ok := links[p]; return l, ok },
+		sysctl: func(p, v string) error { did = append(did, p+"="+v); return nil },
+		run: func(a ...string) ([]byte, error) {
+			s := strings.Join(a, " ")
+			if i := slices.Index(a, "proto"); i > 0 && strings.Contains(s, "route show") {
+				return []byte(routes[a[i+1]] + "\n"), nil
+			} else if strings.Contains(s, "show exact 192") {
+				return []byte(same + "\n"), nil
+			} else if strings.Contains(s, "show exact") {
+				return []byte("one\n"), nil
+			}
+			did = append(did, s)
+			return nil, nil
+		},
+		changed: func(m map[int]bool) { again = append(again, m) },
+	}
+	flaps := 1
+	changes := func(string) int { return flaps }
+	want := func(when string, cmds ...string) {
+		t.Helper()
+		if !slices.Equal(did, cmds) {
+			t.Errorf("%s:\n got %q\nwant %q", when, did, cmds)
+		}
+		did = nil
+	}
+	set := []string{"net/ipv6/conf/eth1/mtu=1468", "ip -4 route change 192.0.2.0/24 scope link src 192.0.2.1 dev eth1 proto kernel mtu 1468",
+		"ip -4 route change default via 192.0.2.9 table 1000001 dev eth1 proto boot mtu 1468"}
+	k.sync([]string{"eth1", "missing"}, changes)
+	want("new", set...)
+	k.sync([]string{"eth1"}, changes)
+	want("nothing changed")
+	if len(again) != 1 || !again[0][7] {
+		t.Errorf("the RIB's routes are not written again: %v", again)
+	}
+	if ifaceIPMTU("eth1", 1500) != 1468 || ifaceIPMTU("eth1", 1400) != 1400 || ifaceIPMTU("eth2", 1500) != 1500 {
+		t.Error("the MTU protocols see")
+	}
+	if a := ipMTUArgs("eth1"); len(a) != 2 || a[1] != "1468" || ipMTUArgs("eth2") != nil {
+		t.Error(a)
+	}
+	gw := netip.MustParseAddr("192.0.2.9")
+	pfx := netip.MustParsePrefix("198.51.100.0/24")
+	metric := string(rtattr(nil, rtaMetrics|nlaFNested, rtattr(nil, rtaxMTU, nlU32(1468))))
+	for _, x := range []struct {
+		r    *Route
+		want bool
+	}{
+		{&Route{Prefix: pfx, NextHop: gw, Ifindex: 7}, true},
+		{&Route{Prefix: pfx, NextHop: gw}, true}, // the kernel finds the interface
+		{&Route{Prefix: pfx, NextHop: gw, Ifindex: 8, Alt: []PathNH{{Addr: gw, Ifindex: 7}}}, true},
+		{&Route{Prefix: pfx, NextHop: gw, Ifindex: 8}, false},
+		{&Route{Prefix: netip.MustParsePrefix("2001:db8::/32"), NextHop: netip.MustParseAddr("fe80::1"), Ifindex: 7}, false},
+	} {
+		if got := strings.Contains(string(routeMsg(rtmNewRoute, x.r, rtTableMain)), metric); got != x.want {
+			t.Errorf("MTU in the route %v: %+v", got, x.r)
+		}
+		if strings.Contains(string(routeMsg(rtmDelRoute, x.r, rtTableMain)), metric) {
+			t.Error("MTU in a delete")
+		}
+	}
+	// a flap: the kernel made its route again, without the MTU
+	flaps++
+	k.sync([]string{"eth1"}, changes)
+	want("after a flap", set...)
+	// two interfaces in one subnet: the other's route is not touched
+	same += "\n" + attached
+	flaps++
+	k.sync([]string{"eth1"}, changes)
+	want("subnet attached twice", set[0], set[2])
+	same = attached
+	routes["kernel"] += " mtu 1468"
+	routes["boot"] += " mtu 1468"
+	k.sync(nil, nil)
+	want("without MACsec", "net/ipv6/conf/eth1/mtu=1500", "ip -4 route change 192.0.2.0/24 scope link src 192.0.2.1 dev eth1 proto kernel",
+		"ip -4 route change default via 192.0.2.9 table 1000001 dev eth1 proto boot")
+	if ipMTUs.Load() != nil || len(again) != 2 {
+		t.Errorf("left: %v %v", ipMTUs.Load(), again)
+	}
+}
+
+// "key 2" typed after the lines of key 1 is the next key, not short for "key-string 2".
+func TestKeyAfterKey(t *testing.T) {
+	e := newE2ERig(t, mergeBase)
+	for _, x := range [][2]string{
+		{"key chain A\nkey 1\nkey-string one\nkey 2\nkey-string two\nkey 1\nkey-string three\nkey chain B\nkey 7\nkey-string b\n",
+			"key chain A\n key 1\n  key-string three\n key 2\n  key-string two\nkey chain B\n key 7\n  key-string b\n"},
+		{"key chain M macsec\nkey 1000\nkey-string 00112233445566778899aabbccddeeff\nkey 2000\nkey-string ffeeddccbbaa99887766554433221100\n",
+			"key chain M macsec\n key 1000\n  key-string 00112233445566778899aabbccddeeff\n key 2000\n  key-string ffeeddccbbaa99887766554433221100\n"},
+		{"key chain A\nkey 1\nno key 2\n", "key chain A\n key 1\n  key-string three\nkey chain B\n"},
+	} {
+		if code, a := e.post(t, "/api/config/merge", x[0]); code != 200 || !a.OK {
+			t.Fatalf("%q: %d %+v", x[0], code, a)
+		}
+		if s := runningText(e.r.config()); !strings.Contains(s, x[1]) {
+			t.Errorf("typed\n%s\ngives\n%s", x[0], s)
+		}
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"syscall"
 )
 
@@ -139,8 +140,21 @@ func macsecClean(nl *nlSock) {
 	if err != nil {
 		return
 	}
+	var names, outer []string
+	for _, i := range ifs {
+		names = append(names, i.Name)
+	}
+	defer func() {
+		k := newMACsecIP()
+		for _, o := range outer {
+			staleIPMTU(o, names, k)
+		}
+	}()
 	for _, i := range ifs {
 		if ownedDevice(i.Name, macsecAlias) {
+			if strings.HasPrefix(i.Name, "mo-") {
+				outer = append(outer, i.Name)
+			}
 			_ = nl.request(syscall.RTM_DELLINK, 0, ifInfoMsg(i.Index, 0, 0))
 		}
 	}

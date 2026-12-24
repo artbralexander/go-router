@@ -235,10 +235,17 @@ check "the lower priority is the key server" has r1 "show mka sessions interface
 check "and the other is not" has r2 "show mka sessions interface e1" 'e1 pre-shared Secured NO'
 check "the peer is shown in detail" has r1 "show mka sessions detail" 'live, priority 50'
 wait_for 10 "ping" png 10.1.1.2
-check "packets of the interface's MTU pass unfragmented" png -s 1440 -M do 10.1.1.2
+check "packets as large as the link allows pass unfragmented" png -s 1440 -M do 10.1.1.2
+check "the port receives full frames all the same" [ "$(cat /sys/class/net/e1/mtu)" = 1500 ]
+check_not "a larger packet is not sent" png -s 1441 -M do 10.1.1.2
+check "the attached subnet has the smaller MTU" sh -c "ip route show 10.1.1.0/24 | grep 'mtu 1468'"
+check "and IPv6 on the port" [ "$(cat /proc/sys/net/ipv6/conf/e1/mtu)" = 1468 ]
 check "large packets pass in fragments" png -s 4000 10.1.1.2
 check "a VLAN subinterface on the port" png 10.1.30.2
 wait_for 60 "OSPF: multicast passes" has r1 "show ip ospf neighbor" '10.255.0.2.*FULL'
+conf r2 "interface Loopback9" "ip address 10.99.0.2 255.255.255.255" "router ospf 1" "network 10.99.0.0 0.0.0.255 area 0"
+wait_for 30 "a route from OSPF has it too" sh -c "ip route show 10.99.0.2 | grep 'mtu 1468'"
+check "and carries large packets" png -s 4000 10.99.0.2
 check "nothing readable is on the cable" secured_since "$c0"
 check "the counters count" has r1 "show macsec interface e1" 'Received : [1-9][0-9]* packets ok'
 
@@ -359,7 +366,7 @@ wait_for 10 "traffic" png 10.1.3.2
 check "the other way, unfragmented" nsping wp -s 1440 -M do 10.1.3.1
 wpa client 200 $K3
 wait_for 30 "the router is the key server" has r1 "show mka sessions interface w1" 'Secured YES'
-wait_for 10 "traffic" png 10.1.3.2
+wait_for 10 "traffic" png 10.1.3.2 || { ip -n wp -s -d link show macsec0; ip -n wp macsec show; r1 "show macsec interface w1"; tail -60 /tmp/wpa/client.log; }
 key=$(keyid r1 w1)
 ping -i0.05 -c800 -W1 10.1.3.2 >/tmp/flood.out 2>&1
 check "40 s through a new traffic key: $(grep loss /tmp/flood.out)" grep -q ' 0% packet loss' /tmp/flood.out
@@ -379,10 +386,13 @@ ip -n sh addr del 10.1.4.2/24 dev eth0
 wpa should 200 $K3 sh 10.1.4.2/24
 wait_for 30 "once the host has MACsec, the link is secured" secured r1 s1
 wait_for 10 "traffic" png 10.1.4.2
-ip -n sh link add mv link eth0 type macvlan mode bridge
-ip -n sh addr add 10.1.4.3/24 dev mv
-ip -n sh link set mv up
-check_not "a second host without it is refused now" nsping sh -I mv 10.1.4.1
+refused() { field r1 "$1" Refused | sed 's/.*, \([0-9]*\) unencrypted/\1/'; }
+before=$(refused s1) e0=$(echos)
+ip netns exec sh python3 /tmp/raw.py eth0 plain "$(cat /sys/class/net/s1/address)" # around the MACsec device
+sleep 1
+after=$(refused s1) e1=$(echos)
+check "unencrypted packets are refused now ($before, $after)" [ "$after" -ge $((before + 5)) ]
+check "and never reach the router ($e0, $e1 echo requests)" [ "$e0" = "$e1" ]
 
 echo "== keys from 802.1X =="
 wpastop
@@ -440,7 +450,11 @@ wait_for 40 "PEAP as well" secured r1 l1
 wait_for 20 "traffic" nsping lh 10.40.0.1
 r1 "clear authentication sessions interface l1" >/dev/null
 sleep 1
-wait_for 60 "the host logs in again" secured r1 l1
+wait_for 60 "the host logs in again" secured r1 l1 || {
+	grep dot1x /tmp/r1.log | tail -15
+	r1 "show authentication sessions interface l1 details"
+	tail -60 /tmp/wpa/peap.log
+}
 
 echo "== restarts =="
 c0=$(clear_frames)
@@ -470,7 +484,7 @@ conf r2 "interface e1" "no macsec"
 wait_for 10 "without MACsec on both sides, plain traffic" png -s 1472 -M do 10.1.1.2
 check_not "no devices are left" sh -c "ip link show ms-e1 || ip link show mo-e1"
 check_not "no classifiers either" sh -c "{ tc filter show dev e1 ingress; tc filter show dev e1 egress; } | grep bgprouter_ms"
-check "the MTU is back" sh -c '[ "$(cat /sys/class/net/e1/mtu)" = 1500 ]'
+check "the MTUs are back" sh -c '[ "$(cat /sys/class/net/e1/mtu) $(cat /proc/sys/net/ipv6/conf/e1/mtu) $(cat /sys/class/net/e1.30/mtu)" = "1500 1500 1500" ] && ! ip route show 10.1.1.0/24 | grep mtu'
 for l in /tmp/r1.log /tmp/r2.log; do check_not "no panic in $l" grep -E 'panic|goroutine ' $l; done
 echo
 echo "passed: $pass  failed: $failed"

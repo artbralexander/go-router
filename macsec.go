@@ -106,6 +106,7 @@ type macsecRuntime struct {
 	at     [5]tcPorts
 	table  tcTable
 	err    string
+	ip     *macsecIP // nil in tests that have no kernel
 	next   time.Time // of the slow part of a tick
 	stop   chan struct{}
 	done   chan struct{}
@@ -172,6 +173,7 @@ func (m *macsecRuntime) configure(c *Config) error {
 		if m.tc != nil {
 			m.sync()
 		}
+		m.ipMTU()
 		m.publish()
 		return nil
 	}
@@ -331,6 +333,20 @@ func (m *macsecRuntime) sync() {
 			}
 		}
 	}
+}
+
+// ipMTU gives the routed ports the smaller MTU for packets (macsec_mtu.go).
+func (m *macsecRuntime) ipMTU() {
+	if m.ip == nil {
+		return
+	}
+	var ports []string
+	for n := range m.ports {
+		if macsecRouted(m.cfg, n) {
+			ports = append(ports, n)
+		}
+	}
+	m.ip.sync(ports, func(n string) int { return int(m.be.Link(n).Changes) })
 }
 
 func (m *macsecRuntime) publish() {
@@ -496,6 +512,7 @@ func (m *macsecRuntime) step(slow bool) {
 			m.follow(m.ports[n])
 		}
 		m.sync()
+		m.ipMTU()
 	}
 	fresh := false // a login gave a key, or ended: at once
 	if v := m.logins(); v != m.seen {
@@ -582,6 +599,12 @@ func (m *macsecRuntime) shutdown(keep bool) {
 		if m.tc != nil {
 			m.sync()
 		}
+	}
+	if m.ip != nil { // a port that stays closed needs none, and the next run sets it again
+		if keep { // the routes stay as they are
+			m.ip.changed = func(map[int]bool) {}
+		}
+		m.ip.sync(nil, nil)
 	}
 	m.publish()
 	if m.be != nil {
@@ -749,6 +772,7 @@ func (m *macsecRuntime) clear(iface string) (n int, err error) {
 // ---------------------------------------------------------------- unit and API
 
 func init() {
+	macsecRT.ip = newMACsecIP()
 	errDisabled.mayUp = func(name string) bool {
 		i := sysfsIfindex(name)
 		return dot1xRT.mayUp(name, i) && macsecRT.mayUp(name, i)
@@ -781,6 +805,13 @@ func (r *Router) macsecUnit() *unit {
 			return s
 		},
 		start: func(c *Config) error {
+			macsecRT.setRoutesChanged(func(ifaces map[int]bool) {
+				go func() { // the RIBs may be waiting for this change of configuration
+					for _, m := range r.ribs() {
+						m.InterfacesChanged(ifaces)
+					}
+				}()
+			})
 			// a kernel that cannot do it must not stop the router: the ports stay down
 			if err := macsecRT.configure(c); err != nil {
 				slog.Error("macsec: ports that must be secure are kept closed", "err", err)
@@ -796,6 +827,14 @@ func (r *Router) macsecUnit() *unit {
 		return nil
 	}
 	return u
+}
+
+func (m *macsecRuntime) setRoutesChanged(fn func(map[int]bool)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ip != nil {
+		m.ip.changed = fn
+	}
 }
 
 func registerMACsecAPI(mux *apiMux) {

@@ -22,6 +22,7 @@ package main
 // ============================================================================
 
 import (
+	"cmp"
 	"encoding/hex"
 	"fmt"
 	"slices"
@@ -311,24 +312,27 @@ func macsecWarnings(c *Config, now time.Time) map[string]string {
 	return out
 }
 
-// macsecMTU is what a port with MACsec needs in the kernel. A routed port sends smaller
-// packets, so that they fit into the frames of the link; a switch port and a member of a
-// port-channel must carry frames of full size, so the link's frames get larger.
-func macsecMTU(c *Config, name string, mtu int) int {
+// macsecRouted tells whether a port's packets are the router's own to size. A switch port
+// and a member of a port-channel must carry frames of full size.
+func macsecRouted(c *Config, name string) bool {
 	p := c.L2.port(name)
-	if p != nil && p.ChannelGroup != 0 { // the port-channel's packets, whatever it is
+	return p == nil || !p.isSwitchport() && p.BridgeGroup == 0 && p.ChannelGroup == 0
+}
+
+// macsecMTU is the MTU a port with MACsec needs in the kernel, 0 for the one it has. The
+// frames of a routed port stay as large as before, because IP sends smaller packets
+// (macsec_mtu.go); on the others the frames get larger.
+func macsecMTU(c *Config, name string, mtu int) int {
+	if macsecRouted(c, name) {
+		return mtu
+	}
+	if p := c.L2.port(name); p.ChannelGroup != 0 { // the port-channel's packets, whatever it is
 		mtu = 0
 		if ic := c.ifaceByName(fmt.Sprintf("po%d", p.ChannelGroup)); ic != nil {
 			mtu = ic.MTU
 		}
 	}
-	if mtu == 0 {
-		mtu = ethMTU
-	}
-	if p != nil && (p.isSwitchport() || p.BridgeGroup != 0 || p.ChannelGroup != 0) {
-		return mtu + macsecOverhead
-	}
-	return mtu - macsecOverhead
+	return cmp.Or(mtu, ethMTU) + macsecOverhead
 }
 
 // ---------------------------------------------------------------- grammar

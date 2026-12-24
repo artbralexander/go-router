@@ -920,6 +920,11 @@ func (d *dot1xRuntime) step(p *dot1xPortRT, now time.Time) {
 	if p.probing && !now.Before(p.probeAt) {
 		if p.probes > orInt(p.conf.MaxReauthReq, dot1xMaxReauthReq) {
 			p.probing, p.silent = false, true
+			if macsecEAP(d.cfg, p.name) {
+				// the frames of a host that still encrypts are refused before anybody
+				// notices the host: go on asking
+				p.probing, p.probes, p.probeAt = true, 0, now.Add(time.Duration(orInt(p.conf.Restart, dot1xRestart))*time.Second)
+			}
 		} else {
 			p.probeID++
 			d.sendIdentity(p, paeGroup, p.probeID)

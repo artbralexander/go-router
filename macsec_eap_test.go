@@ -311,3 +311,21 @@ func TestMACsecEAPSecures(t *testing.T) {
 		t.Error("the port stays open after the session")
 	}
 }
+
+// A host that still encrypts cannot be noticed by its traffic, which is refused before
+// anybody sees it: the port goes on asking who is there.
+func TestMACsecEAPKeepsAsking(t *testing.T) {
+	for more, forever := range map[string]bool{"": false, " macsec\n": true} {
+		r := newDot1xRig(t, "interface eth1\n switchport mode access\n switchport access vlan 40\n authentication port-control auto\n authentication timer restart 5\n dot1x pae authenticator\n dot1x timeout tx-period 2\n"+more)
+		r.pass(30 * time.Second)
+		p := r.d.ports["eth1"]
+		was := p.txEAPOL
+		r.pass(30 * time.Second)
+		if got := p.txEAPOL > was; got != forever {
+			t.Errorf("%q: still asking %v", more, got)
+		}
+		if !p.silent {
+			t.Errorf("%q: nobody answered, and the port does not know", more)
+		}
+	}
+}

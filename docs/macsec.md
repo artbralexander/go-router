@@ -126,6 +126,9 @@ interface eth2
   `multi-domain` and `multi-auth` there is no key.
 - The router is always the key server here. Every new login (`authentication periodic`)
   makes a new key, and the old one is kept for 30 seconds for the change.
+- The router cannot notice a host by its encrypted frames when it has no key for them, for
+  example after `clear authentication sessions`. The port therefore goes on asking for a
+  login, every `authentication timer restart` seconds.
 - A device without 802.1X that gets in by its MAC address (`mab`), or in the guest VLAN, has no
   key. It needs `macsec access-control should-secure`, where the port passes unencrypted
   frames until a host with a key logs in. IOS calls this choice `authentication linksec policy`.
@@ -178,11 +181,13 @@ secured only as long as no key of the first chain has a peer.
 
 MACsec adds 32 octets to every frame.
 
-- **Routed port:** the interface's MTU in the kernel is 32 lower than configured, 1468 by
-  default, so that the frames on the cable are not larger than before. Protocols
-  that compare MTUs, such as OSPF, need the same on both sides; `ip ospf mtu-ignore` or a
-  configured `mtu` helps with a peer that counts differently. When the link carries larger
-  frames, `mtu 1532` gives packets of 1500.
+- **Routed port:** the interface keeps its MTU, so that it receives full frames, but packets
+  are 32 octets smaller: 1468 by default. IPv6 has this as the interface's IPv6 MTU, IPv4 as
+  the `mtu` of every route through the port (`ip route` in the kernel shows it), and OSPF,
+  OSPFv3 and IS-IS announce and use it. Protocols that compare MTUs need the same on both
+  sides; `ip ospf mtu-ignore` or a configured `mtu` helps with a peer that counts
+  differently. When the link carries larger frames, `mtu 1532` gives packets of 1500. A
+  subinterface is a device of its own and gets the smaller MTU itself.
 - **Switch ports, bridge groups and members of a port-channel:** hosts send frames of full size, so the frames on the
   cable get 32 octets larger, and the port's MTU is raised by that. The link and
   the adapter must carry frames of 1532 octets (plus the VLAN tag).
