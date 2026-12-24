@@ -75,7 +75,7 @@ echo "== cost of a range =="
 conf go "router ospf 1" "area 0.0.0.1 range 10.76.30.0 255.255.255.0" >/dev/null
 wait_for 30 "a range has the highest cost of its parts" bash -c 'rangecost 70'
 # FRR 10.2.1 as the far end of a virtual link crashes in its SPF (signal 11) when this range
-# covers its networks; without the virtual link, or without the range, it does not
+# covers its networks, with FRR in place of go-router too (2 of 3 runs): FRR's bug
 conf go "router ospf 1" "no area 0.0.0.1 range 10.76.30.0 255.255.255.0" >/dev/null
 wait_for 30 "without the range: its parts" bash -c 'gone fa 10.76.30.0/24 && has fa 10.76.30.0/25 && has fa 10.76.30.128/25'
 
@@ -143,6 +143,8 @@ wait_for 60 "Full over both links" bash -c '[ $(go "show ip ospf neighbor" | gre
 govia() { docker exec o2o-go ip route show 203.0.113.0/26 | grep "via $1 "; }
 favia() { has fa 192.0.2.0/26 && frr fa "show ip route 192.0.2.0/26" | grep "\* $1,"; }
 export -f govia favia
+wait_for 30 "FRR fa, whose default is the RFC 2328 rule, takes area 1: its LSAs are there (precondition)" favia 10.76.9.2
+sleep 3
 wait_for 30 "go: compatible rfc1583 is the default: the cheaper path, through the backbone" govia 10.76.1.3
 check "show ip ospf says so" bash -c 'go "show ip ospf" | grep -q "RFC1583 compatibility enabled"'
 frrconf fa "router ospf" "ospf rfc1583compatibility" >/dev/null

@@ -386,6 +386,13 @@ func (s *ISIS) fastReroute(lv *isisLevel, mt uint16, nodes map[isisNode]*isisNod
 			if !ok || s.topoMetric(c, mt) == isisMaxLinkMetric {
 				continue
 			}
+			back := root
+			if c.lan {
+				back = isisNode(c.ls[lv.n].lanID)
+			}
+			if _, two := nodes[nodeOf(ad.sys, 0)].nbrs[back]; !two {
+				continue // its LSP does not have the link yet: its way through this router would not show
+			}
 			nh := s.nhVia(ad, c)
 			adjs = append(adjs, lfaAdj{node: i, cost: s.topoMetric(c, mt), ifindex: c.ifc.Index, lan: lan, v4: nh.v4, v6: nh.v6,
 				noCand: fr.NoCandidate || g.noTransit[i], noProt: fr.NoProtection})
