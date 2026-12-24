@@ -1,0 +1,340 @@
+package main
+
+// An IGP sees an interface without link (carrier lost, shut down, deleted) as one that is
+// not there: its neighbors go down, it leaves the router LSA or LSP, and routes through it
+// go, without waiting for the dead interval or the hold time (RFC 2328 9.3, InterfaceDown).
+//
+// Every instance looks its interfaces up again every two seconds (watchIfaces) and takes
+// down what is missing. Two things are added here:
+//   - followLinks makes that lookup fail for an interface without link, so an interface that
+//     starts without one, or an event that got lost, is handled as well;
+//   - linkEvent, called with the reports of the link monitor (portLinkChanged,
+//     bgp_fallover.go: kernel and VPP), makes the instance look at once.
+//
+// Order of events: the RIB hears about a link first (it switches to the repair paths), then
+// the IGPs, whose neighbors' BFD sessions end with the neighbors. LDP publishes its state on
+// its own; an interface that returns gets the metric LDP's snapshot asks for (ldpSyncTick)
+// before the first router LSA with the link in it.
+//
+// Storms: SPF after a link event runs at once only when the back-off allows it: the one of
+// "timers throttle spf", else linkBackoff. Otherwise it waits for the instance's own tick,
+// as every other change does.
+
+import (
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"time"
+)
+
+// linkBackoff spaces the SPF runs that link events start at once, when "timers throttle
+// spf" is not configured: IOS XE's hold time and maximum.
+var linkBackoff = OSPFThrottleTimers{Start: 0, Hold: 200, Max: 5000}
+
+// grLinkWait is how long a gracefully restarting router waits for a link that went away
+// during the restart: one that only flaps must not end it, one that stays away must not
+// keep the routing frozen for the grace period.
+var grLinkWait = 10 * time.Second
+
+// igpLinks is what an instance knows about the links of its interfaces; guarded by the
+// instance's lock.
+type igpLinks struct {
+	up     func(index int) bool // nil: every interface has link
+	failed int                  // the interface whose link just went, during linkEvent
+	back   backoff
+	lost   map[uint32]time.Time // attached interfaces lost, by their link data in the router LSA
+}
+
+// check turns a found interface without link into a missing one.
+func (l *igpLinks) check(i *ifaceInfo, err error) (*ifaceInfo, error) {
+	if err == nil && i.Index > 0 && (i.Index == l.failed || l.up != nil && !l.up(i.Index)) {
+		return nil, fmt.Errorf("%s has no link", i.Name)
+	}
+	return i, err
+}
+
+// ready reports whether SPF may run at once for a link event, and counts the run.
+func (l *igpLinks) ready(now time.Time) bool {
+	if l.back.delay(&linkBackoff, now) > 0 {
+		return false
+	}
+	l.back.ran(&linkBackoff, now)
+	return true
+}
+
+func (l *igpLinks) lose(key uint32) {
+	if l.lost == nil {
+		l.lost = map[uint32]time.Time{}
+	}
+	l.lost[key] = time.Now()
+}
+
+// gone reports that the link with this key was lost, and whether it may still return.
+func (l *igpLinks) gone(key uint32, now time.Time) (lost, wait bool) {
+	t, ok := l.lost[key]
+	return ok, ok && now.Sub(t) < grLinkWait
+}
+
+func (o *OSPF) followLinks(up func(index int) bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	find := o.resolve
+	o.links.up = up
+	o.resolve = func(name, addr string) (*ifaceInfo, error) { return o.links.check(find(name, addr)) }
+}
+
+func (o *OSPF6) followLinks(up func(index int) bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	find := o.resolve
+	o.links.up = up
+	o.resolve = func(name string) (*ifaceInfo, error) { return o.links.check(find(name)) }
+}
+
+func (s *ISIS) followLinks(up func(index int) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	find := s.resolve
+	s.links.up = up
+	s.resolve = func(name, addr string) (*ifaceInfo, error) { return s.links.check(find(name, addr)) }
+}
+
+// linkEvent handles a report about the link of interface index, called name.
+func (o *OSPF) linkEvent(index int, name string, up bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	hit := false
+	if up {
+		hit = slices.ContainsFunc(o.pending, func(ic OSPFIfaceConf) bool { return pendingIface(ic.Name, ic.Address, name) })
+	} else {
+		for _, i := range o.ifaces {
+			if i.virtual() || i.ifc.Index != index {
+				continue
+			}
+			hit = true
+			o.links.lose(i.linkData())
+			delete(o.ldps.since, i.ifc.Name) // the LDP holddown starts again with the link
+			for _, n := range i.nbrs {
+				o.exitHelper(n, "interface down")
+			}
+		}
+	}
+	if !hit || o.ctx == nil {
+		return
+	}
+	now := time.Now()
+	if !up {
+		o.links.failed = index // although the link may be back by now: the neighbors saw it go
+		o.spfDirty = true      // its routes go even while the router LSA is rate limited
+	}
+	o.lastWatch = time.Time{}
+	o.watchIfaces()
+	o.links.failed = 0
+	for _, i := range o.ifaces {
+		if !i.passive && i.helloAt.IsZero() {
+			o.helloTimers(i, now)
+		}
+	}
+	o.ldpSyncTick(now)
+	if o.cfg.SPFThrottle != nil || o.links.ready(now) {
+		o.runPending()
+	}
+}
+
+func (o *OSPF6) linkEvent(index int, name string, up bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	hit := false
+	if up {
+		hit = slices.ContainsFunc(o.pending, func(ic OSPF6IfaceConf) bool { return pendingIface(ic.Name, "", name) })
+	} else {
+		for _, i := range o.ifaces {
+			if i.virtual() || i.ifc.Index != index {
+				continue
+			}
+			hit = true
+			o.links.lose(i.id)
+			for _, n := range i.nbrs {
+				o.exitHelper6(n, "interface down")
+			}
+		}
+	}
+	if !hit || o.ctx == nil {
+		return
+	}
+	now := time.Now()
+	if !up {
+		o.links.failed = index
+		o.spfDirty = true
+	}
+	o.lastWatch = time.Time{}
+	o.watchIfaces()
+	o.links.failed = 0
+	for _, i := range o.ifaces {
+		if !i.passive && i.helloAt.IsZero() {
+			o.sendHello(i)
+			i.helloAt = now.Add(o.helloFor(i))
+		}
+	}
+	if o.cfg.SPFThrottle != nil || o.links.ready(now) {
+		o.runPending()
+	}
+}
+
+func (s *ISIS) linkEvent(index int, name string, up bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if up {
+		if !slices.ContainsFunc(s.pending, func(p pendingCircuit) bool { return pendingIface(p.cfg.Name, p.cfg.Address, name) }) {
+			return
+		}
+	} else if !slices.ContainsFunc(s.circuits, func(c *isisCircuit) bool { return c.ifc.Index == index }) {
+		return
+	}
+	if s.ctx == nil {
+		return
+	}
+	now := time.Now()
+	if !up {
+		s.links.failed = index
+	}
+	s.lastWatch = time.Time{}
+	s.watchIfaces()
+	s.links.failed = 0
+	for _, c := range s.circuits {
+		if !c.passive {
+			s.helloTimers(c, now) // sends only what is due: the first hello of a new circuit
+		}
+	}
+	if s.links.ready(now) {
+		s.timers() // originates the LSP and runs SPF,
+		s.timers() // and floods what the first pass originated
+	}
+}
+
+// pendingIface reports whether an interface that an instance waits for can be name: one
+// given by address can be any.
+func pendingIface(conf, addr, name string) bool {
+	if conf == "" {
+		return addr != ""
+	}
+	_, err := netip.ParseAddr(conf)
+	return conf == name || err == nil
+}
+
+// linkData is what names this interface in the links of the router LSA (areaLinks).
+func (i *ospfIface) linkData() uint32 {
+	if i.unnum {
+		return uint32(i.ifc.Index)
+	}
+	return addrToU32(i.ifc.Addr)
+}
+
+// grLinkGone tells a restarting router about a link of its old router LSA whose interface
+// was lost during the restart: gone means that there is nothing to wait for any more.
+func (o *OSPF) grLinkGone(data uint32, now time.Time) (lost, wait bool) {
+	if slices.ContainsFunc(o.ifaces, func(i *ospfIface) bool { return !i.virtual() && i.linkData() == data }) {
+		return false, false
+	}
+	return o.links.gone(data, now)
+}
+
+func (o *OSPF6) grLinkGone(id uint32, now time.Time) (lost, wait bool) {
+	if o.ifaceByID(id) != nil {
+		return false, false
+	}
+	return o.links.gone(id, now)
+}
+
+// downIfaces are the interfaces that the instance runs on and that are missing or have no
+// link, for show.
+func (o *OSPF) downIfaces() []OSPFIfaceStatus {
+	var out []OSPFIfaceStatus
+	for _, ic := range o.pending {
+		out = append(out, OSPFIfaceStatus{Name: orStr(ic.Name, ic.Address), Address: orStr(ic.Address, "-"), State: "Down",
+			Area: orStr(ic.Area, u32ToAddr(o.area).String()), Cost: ospfIfCost(ic.Cost, ic.Name, o.cfg.RefBandwidth)})
+	}
+	return out
+}
+
+func (o *OSPF6) downIfaces() []OSPF6IfaceStatus {
+	var out []OSPF6IfaceStatus
+	for _, ic := range o.pending {
+		out = append(out, OSPF6IfaceStatus{OSPFIfaceStatus: OSPFIfaceStatus{Name: ic.Name, Address: "-", State: "Down",
+			Area: orStr(ic.Area, u32ToAddr(o.area).String()), Cost: ospfIfCost(ic.Cost, ic.Name, o.cfg.RefBandwidth)},
+			Instance: o.cfg.instanceOf(ic)})
+	}
+	return out
+}
+
+// ospfDownIface prints an interface of downIfaces as IOS does, and reports whether it is one.
+func (c *cliCtx) ospfDownIface(i OSPFIfaceStatus, area string) bool {
+	if i.State != "Down" {
+		return false
+	}
+	fmt.Fprintf(c.out, "%s is down, line protocol is down\n  Area %s, Cost: %d, State DOWN\n", i.Name, area, i.Cost)
+	return true
+}
+
+func (s *ISIS) downCircuits() []ISISCircuitStatus {
+	var out []ISISCircuitStatus
+	for _, p := range s.pending {
+		out = append(out, ISISCircuitStatus{Name: orStr(p.cfg.Name, p.cfg.Address), State: "Down", Type: "-", Levels: "-", ID: int(p.id), Address: "-"})
+	}
+	return out
+}
+
+// ---- the router's side
+
+// linkFollower is an IGP instance as the link monitor sees it.
+type linkFollower interface {
+	followLinks(up func(index int) bool)
+	linkEvent(index int, name string, up bool)
+}
+
+// linkIsUp reports whether interface index can carry traffic: up, with carrier, and on VPP
+// with the port's link, which the mirror does not show (vpp_link.go).
+func (r *Router) linkIsUp(index int) bool {
+	if rt := r.vpp.Load(); rt != nil && rt.links.isDown(index) {
+		return false
+	}
+	return deviceUp(index)
+}
+
+// igps lists the running IGP instances, those in VRFs included.
+func (r *Router) igps() []linkFollower {
+	r.stateMu.RLock()
+	defer r.stateMu.RUnlock()
+	var out []linkFollower
+	add := func(o *OSPF, s *ISIS, v3 ...*OSPF6) {
+		if o != nil {
+			out = append(out, o)
+		}
+		for _, x := range v3 {
+			if x != nil {
+				out = append(out, x)
+			}
+		}
+		if s != nil {
+			out = append(out, s)
+		}
+	}
+	add(r.ospf, r.isis, r.ospf6, r.ospf6v4)
+	for _, h := range r.vrfIGPs {
+		add(h.ospf, h.isis, h.ospf6, h.ospf6v4)
+	}
+	return out
+}
+
+// igpLinkChanged tells the IGPs about a link. An interface that is gone has no name; its
+// index is enough to take it down.
+func (r *Router) igpLinkChanged(index int, up bool) {
+	name := ""
+	if i, err := net.InterfaceByIndex(index); err == nil {
+		name = i.Name
+	}
+	for _, p := range r.igps() {
+		p.linkEvent(index, name, up)
+	}
+}

@@ -175,6 +175,7 @@ type ISIS struct {
 	ctx       context.Context
 	pending   []pendingCircuit // interfaces that are missing and retried
 	lastWatch time.Time
+	links     igpLinks // igp_linkdown.go
 }
 
 // pendingCircuit is a configured interface that is not up; it keeps its circuit ID.

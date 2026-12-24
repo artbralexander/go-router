@@ -66,6 +66,7 @@ type OSPF6 struct {
 	lastWatch time.Time
 	openSock  func(*ifaceInfo) (pktConn, error)
 	resolve   func(name string) (*ifaceInfo, error)
+	links     igpLinks // igp_linkdown.go
 }
 
 type ospf6Rx struct {

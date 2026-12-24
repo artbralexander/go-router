@@ -91,6 +91,7 @@ type OSPF struct {
 	lastWatch time.Time
 	openSock  func(*ifaceInfo) (pktConn, error)
 	resolve   func(name, addr string) (*ifaceInfo, error)
+	links     igpLinks // igp_linkdown.go
 }
 
 type ospfRx struct {
@@ -1773,6 +1774,7 @@ func (o *OSPF) Status() OSPFStatus {
 		}
 		st.Neighbors = append(st.Neighbors, o.nbmaDownStatus(i)...) // ospf_p2mp.go
 	}
+	st.Interfaces = append(st.Interfaces, o.downIfaces()...) // igp_linkdown.go
 	for _, l := range o.lsdb {
 		st.LSDB = append(st.LSDB, o.lsaStatus(l)) // ospf_show.go
 	}

@@ -1011,6 +1011,7 @@ func (o *OSPF6) Status() OSPF6Status {
 				DeadIn: (o.deadFor(i) - time.Since(n.last)).Round(time.Second).String(), Rxmt: len(n.rxmt), Req: len(n.lsReq)}})
 		}
 	}
+	st.Interfaces = append(st.Interfaces, o.downIfaces()...) // igp_linkdown.go
 	for _, l := range o.lsdb {
 		sc := lsa6ScopeText(l)
 		st.LSDB = append(st.LSDB, OSPF6LSAStatus{Type: lsa6TypeName(l.Type), Code: l.Type, ID: fmt.Sprint(l.ID), Adv: u32ToAddr(l.Adv).String(),

@@ -145,6 +145,11 @@ func (o *OSPF6) grReformed(now time.Time) bool {
 		}
 		_, _, links := decodeRouter6LSA(pre.body())
 		for _, ln := range links {
+			if lost, wait := o.grLinkGone(ln.IfaceID, now); wait {
+				return false
+			} else if lost {
+				continue // its link went away during the restart (igp_linkdown.go)
+			}
 			switch ln.Type {
 			case linkP2P:
 				if n := o.grNbr(ln.NbrRouterID); n == nil || n.state != nbrFull {

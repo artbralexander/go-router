@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +28,8 @@ const (
 // vppLinks knows which ports have lost their link.
 type vppLinks struct {
 	index func(dev string) int // of a kernel device, 0: none
+	lower func(index int) int  // what a VLAN subinterface runs over, 0: no subinterface
+	alive func(index int) bool // a kernel device's own state
 
 	mu      sync.Mutex
 	down    map[int]bool // mirrors, by ifindex
@@ -39,7 +43,7 @@ func newVPPLinks() *vppLinks {
 			return i.Index
 		}
 		return 0
-	}, down: map[int]bool{}, devices: map[int]int{}}
+	}, lower: vlanLower, alive: deviceUp, down: map[int]bool{}, devices: map[int]int{}}
 }
 
 // learn notes the ports' devices. VPP makes new mirrors when it starts.
@@ -53,6 +57,7 @@ func (l *vppLinks) learn(ports []VPPPort) {
 		}
 		if d, m := l.index(p.AFPacket), l.index(p.Name); d != 0 && m != 0 {
 			l.devices[d] = m
+			l.set(m, l.alive(d)) // it may never have had a link, and then no event tells
 		}
 	}
 }
@@ -67,7 +72,65 @@ func (l *vppLinks) translate(index int, up bool) (int, bool) {
 		l.set(m, up)
 		return m, up
 	}
-	return index, up && !l.down[index]
+	return index, up && !l.noLink(index)
+}
+
+// isDown reports whether the port behind a mirror, or behind the mirror a subinterface is
+// on, has lost its link.
+func (l *vppLinks) isDown(index int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.noLink(index)
+}
+
+// noLink is isDown with l.mu held.
+func (l *vppLinks) noLink(index int) bool {
+	if len(l.down) == 0 {
+		return false
+	}
+	for n := 0; index != 0 && n < 4; n++ { // QinQ: a subinterface of a subinterface
+		if l.down[index] {
+			return true
+		}
+		index = l.lower(index)
+	}
+	return false
+}
+
+// over lists the subinterfaces on a mirror. VPP reports the port only, and the mirror keeps
+// its carrier, so neither says anything about them.
+func (l *vppLinks) over(index int, all []int) []int {
+	var out []int
+	for _, i := range all {
+		for n, x := 0, l.lower(i); x != 0 && n < 4; n, x = n+1, l.lower(x) {
+			if x == index {
+				out = append(out, i)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// deviceUp reports whether a kernel device is up and has carrier.
+func deviceUp(index int) bool {
+	i, err := net.InterfaceByIndex(index)
+	return err == nil && i.Flags&net.FlagUp != 0 && i.Flags&net.FlagRunning != 0
+}
+
+// vlanLower is the ifindex of the device a VLAN device is on, 0 for any other device.
+func vlanLower(index int) int {
+	i, err := net.InterfaceByIndex(index)
+	if err != nil {
+		return 0
+	}
+	dir := "/sys/class/net/" + i.Name
+	if b, err := os.ReadFile(dir + "/uevent"); err != nil || !strings.Contains(string(b), "DEVTYPE=vlan") {
+		return 0
+	}
+	b, _ := os.ReadFile(dir + "/iflink")
+	n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	return n
 }
 
 func (l *vppLinks) set(mirror int, up bool) {
