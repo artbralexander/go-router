@@ -259,10 +259,8 @@ func addSupplicantGrammar(g map[string]*cliNode) {
 			return nil
 		}))))
 	pw := func(b *iosB, t []string) error {
-		if t[1] == "0" && len(t) > 2 {
-			t = t[1:]
-		}
-		b.suppCred().Password = strings.Join(t[1:], " ")
+		// LINE is one token: "0 SECRET" says that SECRET is in clear
+		b.suppCred().Password = strings.TrimPrefix(t[1], "0 ")
 		return nil
 	}
 	g[modeDot1xCred] = kw("", "",

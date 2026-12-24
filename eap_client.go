@@ -65,7 +65,8 @@ type eapClient struct {
 
 	req, resp []byte // the last request and the answer to it, for a repetition
 	method    byte
-	answered  bool // something that a Failure can be about
+	unable    []byte // methods this router cannot start: what they need is missing
+	answered  bool   // something that a Failure can be about
 	tun       *eapTunnel
 	err       error // why this login cannot succeed
 }
@@ -117,7 +118,7 @@ func (c *eapClient) answer(p eapPacket) eapPacket {
 	switch {
 	case p.Type == eapIdentity:
 		c.close()
-		c.answered, c.err = false, nil
+		c.answered, c.err, c.unable = false, nil, nil
 		r.Data = []byte(c.conf.Outer)
 		if len(r.Data) == 0 {
 			r.Data = []byte(c.conf.User)
@@ -125,14 +126,12 @@ func (c *eapClient) answer(p eapPacket) eapPacket {
 		return r
 	case p.Type == 2: // notification: a text for the user
 		return r
+	case slices.Contains(c.unable, p.Type): // c.err says why
+		return c.nak(p.ID)
 	case !slices.Contains(c.conf.Methods, p.Type) || c.method != 0 && p.Type != c.method:
 		c.answered = true
 		c.err = fmt.Errorf("the server asks for %s, which the eap profile does not have", eapMethodName(p.Type))
-		r.Type, r.Data = eapNak, c.conf.Methods
-		if len(r.Data) == 0 {
-			r.Data = []byte{0}
-		}
-		return r
+		return c.nak(p.ID)
 	}
 	c.answered = true
 	if c.method == 0 {
@@ -152,6 +151,25 @@ func (c *eapClient) answer(p eapPacket) eapPacket {
 	r.Data = c.tun.step(p.Data)
 	if c.tun.err != nil {
 		c.err = c.tun.err
+	}
+	if c.tun.unable { // tell the server now: it may have a method that works
+		c.unable = append(c.unable, p.Type)
+		c.close()
+		return c.nak(p.ID)
+	}
+	return r
+}
+
+// nak refuses the server's method and names those that are left, 0 for none.
+func (c *eapClient) nak(id byte) eapPacket {
+	r := eapPacket{Code: eapResponse, ID: id, Type: eapNak}
+	for _, m := range c.conf.Methods {
+		if !slices.Contains(c.unable, m) {
+			r.Data = append(r.Data, m)
+		}
+	}
+	if len(r.Data) == 0 {
+		r.Data = []byte{0}
 	}
 	return r
 }
@@ -190,6 +208,7 @@ type eapTunnel struct {
 	begun  bool
 	over   bool // the goroutine is gone
 	done   bool // everything this side has to see was right
+	unable bool // it could not even start; set by the goroutine
 	err    error
 	Server string // subject of the server's certificate
 	TLS    string // version
@@ -234,6 +253,7 @@ func (c *eapClient) newTunnel(method byte) *eapTunnel {
 		defer recoverInput("eap tls", &err)
 		tc, err := conf.tls(method, t)
 		if err != nil {
+			t.unable = true
 			return err
 		}
 		s := tls.Client(t.conn, tc)
@@ -250,6 +270,7 @@ func (c *eapClient) newTunnel(method byte) *eapTunnel {
 				return err
 			}
 			if b[0] != 0 {
+				_ = s.Close()
 				return errors.New("the server sent something else than its confirmation")
 			}
 		}
@@ -390,8 +411,15 @@ func (t *eapTunnel) fragment() []byte {
 // ---------------------------------------------------------------- inside PEAP
 
 // peapInner is the second phase: EAP packets, one in a TLS record. Version 0 leaves the
-// header of most of them out.
+// header of most of them out. When this side gives up it closes TLS: an empty answer
+// would look like an acknowledgement, and the server would wait for more.
 func peapInner(s io.ReadWriter, conf eapClientConf) error {
+	giveUp := func(err error) error {
+		if c, ok := s.(io.Closer); ok {
+			_ = c.Close()
+		}
+		return err
+	}
 	m := &mschapPeer{user: conf.User, password: conf.Password, rand: rand.Reader}
 	buf := make([]byte, 1<<14)
 	for {
@@ -401,7 +429,7 @@ func peapInner(s io.ReadWriter, conf eapClientConf) error {
 		}
 		p, full := peapRequest(buf[:n])
 		if p.Code == eapSuccess || p.Code == eapFailure {
-			return errors.New("the server ended the login inside the tunnel without its result")
+			return giveUp(errors.New("the server ended the login inside the tunnel without its result"))
 		}
 		r := eapPacket{Code: eapResponse, ID: p.ID, Type: p.Type}
 		var end error
@@ -411,12 +439,12 @@ func peapInner(s io.ReadWriter, conf eapClientConf) error {
 			r.Data = []byte(conf.User)
 		case eapMSCHAPv2:
 			if r.Data, err = m.step(p.Data); err != nil {
-				return err
+				return giveUp(err)
 			}
 		case eapTLV:
 			ok, err := peapResult(p.Data)
 			if err != nil {
-				return err
+				return giveUp(err)
 			}
 			over = true
 			status := byte(1)

@@ -278,6 +278,18 @@ func TestEAPClient(t *testing.T) {
 		})
 	}
 
+	// without a certificate the login goes on with the other method, if the server has it
+	c0 := &eapClient{conf: suppTestConf(ca, eapTLS, eapPEAP)}
+	defer c0.close()
+	c0.step(eapPacket{Code: eapRequest, ID: 1, Type: eapIdentity}.encode())
+	out0, _ := c0.step(eapPacket{Code: eapRequest, ID: 2, Type: eapTLS, Data: []byte{eapTLSStart}}.encode())
+	if p, _ := parseEAP(out0); p.Type != eapNak || string(p.Data) != string([]byte{eapPEAP}) {
+		t.Fatalf("% x", out0)
+	}
+	if ev := eapTalk(t, c0, server(good, eapPEAP, 0)); ev != eapLoggedIn || c0.err != nil {
+		t.Fatal(ev, c0.err)
+	}
+
 	// what nobody asked for changes nothing, a forged Success ends no login
 	c := &eapClient{conf: suppTestConf(ca, eapPEAP)}
 	defer c.close()
@@ -359,7 +371,8 @@ func (f *fakeSupp) Send(_ string, pdu []byte) error {
 	return err
 }
 
-const suppText = `crypto pki trustpoint LAB
+const suppText = `router-id 192.0.2.1
+crypto pki trustpoint LAB
  enrollment terminal
 dot1x credentials UPLINK
  username router1
@@ -506,6 +519,12 @@ func TestSupplicantConfig(t *testing.T) {
 	if d := mustIOS(t, text); renderIOS(d) != text {
 		t.Fatalf("round trip:\n%s", renderIOS(d))
 	}
+	for _, pw := range []string{"0", "0 1", "7 x", "a b"} {
+		c.Supplicant.Credentials[0].Password = pw
+		if got := mustIOS(t, renderIOS(c)).Supplicant.Credentials[0].Password; got != pw {
+			t.Fatalf("password %q comes back as %q", pw, got)
+		}
+	}
 	if r := redactIOS(text); strings.Contains(r, "s3cret") {
 		t.Fatalf("the password shows:\n%s", r)
 	}
@@ -529,8 +548,8 @@ func TestSupplicantConfig(t *testing.T) {
 		t.Fatal("on both ends")
 	}
 	for _, bad := range []string{"interface vlan10\n dot1x pae supplicant\n", "eap profile X\n server-name a..b\n"} {
-		if _, err := parseIOS(bad); err == nil {
-			t.Errorf("%q is accepted", bad)
+		if _, err := parseIOS("router-id 192.0.2.1\n" + bad); err == nil || strings.Contains(err.Error(), "router_id") {
+			t.Errorf("%q: %v", bad, err)
 		}
 	}
 }

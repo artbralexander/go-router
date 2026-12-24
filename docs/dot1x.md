@@ -396,7 +396,7 @@ EAP-TLS write `method tls` and give the trustpoint a certificate for the router 
 | Command | Effect |
 |---|---|
 | `dot1x credentials NAME` | `username NAME`, `password [0] TEXT`, `anonymous-id NAME` (sent instead of the username before the connection is encrypted). |
-| `eap profile NAME` | `method tls` and/or `method peap`: the first is preferred, the server chooses. `pki-trustpoint NAME`: its CAs must have signed the server's certificate; for EAP-TLS its certificate is the router's. `server-name DNS-NAME`: the name the server's certificate must have (not in IOS). |
+| `eap profile NAME` | `method tls` and/or `method peap`: the first is preferred, the server chooses; a method that cannot start (no certificate, for example) is declined, and the server may offer the other. `pki-trustpoint NAME`: its CAs must have signed the server's certificate; for EAP-TLS its certificate is the router's. `server-name DNS-NAME`: the name the server's certificate must have (not in IOS). |
 | `dot1x pae supplicant` | Log in on this interface: a physical port, routed or not. |
 | `dot1x credentials NAME`, `dot1x supplicant eap profile NAME` | On the interface: what to log in with. |
 | `dot1x timeout start-period SECONDS` | Between two EAPOL-Starts while nobody answers (default 30). |

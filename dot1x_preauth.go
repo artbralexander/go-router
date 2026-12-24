@@ -36,9 +36,12 @@ func dot1xOwnElement(port string, mac [6]byte) string {
 
 // dot1xOpenPorts are the ports whose access list is for hosts without one of their own.
 func dot1xOpenPorts(c *Config) map[string]bool {
-	out := map[string]bool{}
+	var out map[string]bool // nil without any: a compiled configuration equals a parsed one
 	for _, n := range dot1xEnforced(c) {
 		if p := c.Dot1x.port(n); p != nil && p.Open {
+			if out == nil {
+				out = map[string]bool{}
+			}
 			out[n] = true
 		}
 	}
