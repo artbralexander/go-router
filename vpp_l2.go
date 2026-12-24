@@ -33,7 +33,6 @@ import (
 	"net"
 	"net/netip"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -100,7 +99,6 @@ type vppL2State struct {
 	cli    func(string) (string, error)
 	readAt time.Time
 	counts map[uint32]l2PWCounters // by interface, as VPP says now
-	before map[uint32]l2PWCounters // what it said before a counter started again
 }
 
 func (s *vppL2State) init() {
@@ -114,7 +112,7 @@ func (s *vppL2State) forget() {
 	s.dirty, s.table = true, false
 	s.st, s.labelHave, s.macHave = map[string]*vppL2PortState{}, map[uint32][]*vppMPLSRoute{}, map[vppL2MAC]uint32{}
 	s.coreHave, s.errs = map[string]uint32{}, map[string]string{}
-	s.counts, s.before = map[uint32]l2PWCounters{}, map[uint32]l2PWCounters{}
+	s.counts = map[uint32]l2PWCounters{}
 }
 
 func (s *vppL2State) used() bool { return len(s.ports)+len(s.labels)+len(s.core) > 0 }
@@ -477,7 +475,6 @@ func (d *vppDP) l2Ops(ops []vppOp, after []func(error)) ([]vppOp, []func(error),
 			}, failed("removal of "+name))
 		delete(s.st, name)
 		delete(s.counts, st.sw)
-		delete(s.before, st.sw)
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(s.ports)) {
@@ -734,35 +731,27 @@ func (d *vppDP) l2Neighbors(bd uint32) ([]vppNeigh, error) {
 
 const vppL2CountAge = time.Second
 
-var (
-	vppTunnelRE   = regexp.MustCompile(`^\[@\d+\] \S+ sw_if_index:(\d+)`)
-	vppTunnelToRE = regexp.MustCompile(`dpo-load-balance: .* to:\[(\d+):(\d+)\]`)
-)
-
-// l2Count gives a tunnel's counters: received is what came in as if from it, sent what
-// its paths took. VPP counts the latter per set of paths, so they are added up here.
+// l2Count gives a tunnel's counters: received is what came in as if from it. VPP counts
+// nothing of what a layer 2 MPLS tunnel sends: it hands the frame to the path's labels
+// without the interface's output node, and load-balance objects count for layer 3 only.
 func (d *vppDP) l2Count(name string) l2PWCounters {
 	d.mu.Lock()
 	cli, at := d.l2.cli, d.l2.readAt
 	d.mu.Unlock()
 	if cli != nil && time.Since(at) > vppL2CountAge {
-		ifs, err1 := cli("show interface")
-		tuns, err2 := cli("show mpls tunnel")
-		if err1 == nil && err2 == nil {
+		if ifs, err := cli("show interface"); err == nil {
 			d.mu.Lock()
-			d.l2.readAt = time.Now()
-			d.l2.takeCounts(parseVPPL2Counters(ifs, tuns))
+			d.l2.readAt, d.l2.counts = time.Now(), parseVPPL2Counters(ifs)
 			d.mu.Unlock()
 		}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	st := d.l2.st[name]
-	if st == nil {
-		return l2PWCounters{}
+	c := l2PWCounters{}
+	if st := d.l2.st[name]; st != nil {
+		c = d.l2.counts[st.sw]
 	}
-	c, b := d.l2.counts[st.sw], d.l2.before[st.sw]
-	c.addTx(b)
+	c.NoTx = true
 	return c
 }
 
@@ -772,19 +761,8 @@ func (d *vppDP) l2SetCLI(f func(string) (string, error)) {
 	d.l2.cli = f
 }
 
-func (s *vppL2State) takeCounts(now map[uint32]l2PWCounters) {
-	for sw, c := range now {
-		if old := s.counts[sw]; c.TxPackets < old.TxPackets { // new paths, new counters
-			b := s.before[sw]
-			b.addTx(old)
-			s.before[sw] = b
-		}
-		s.counts[sw] = c
-	}
-}
-
-// parseVPPL2Counters reads "show interface" and "show mpls tunnel", by sw_if_index.
-func parseVPPL2Counters(ifs, tuns string) map[uint32]l2PWCounters {
+// parseVPPL2Counters reads the tunnels in "show interface", by sw_if_index.
+func parseVPPL2Counters(ifs string) map[uint32]l2PWCounters {
 	out := map[uint32]l2PWCounters{}
 	byName := parseVPPInterfaces(ifs)
 	for _, line := range strings.Split(ifs, "\n") {
@@ -794,19 +772,6 @@ func parseVPPL2Counters(ifs, tuns string) map[uint32]l2PWCounters {
 		}
 		c := byName[f[0]]
 		out[uint32(atoi(f[1]))] = l2PWCounters{RxPackets: c.RxPackets, RxBytes: c.RxBytes, TxDropped: c.Drops}
-	}
-	sw := uint32(0)
-	for _, line := range strings.Split(tuns, "\n") {
-		if m := vppTunnelRE.FindStringSubmatch(line); m != nil {
-			sw = uint32(atoi(m[1]))
-		}
-		if m := vppTunnelToRE.FindStringSubmatch(line); m != nil && sw != 0 {
-			c := out[sw]
-			fmt.Sscan(m[1], &c.TxPackets)
-			fmt.Sscan(m[2], &c.TxBytes)
-			out[sw] = c
-			sw = 0 // the first load balance is the tunnel's own
-		}
 	}
 	return out
 }

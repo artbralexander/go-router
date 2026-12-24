@@ -1029,6 +1029,7 @@ func (c *l2PWCounters) addTx(o l2PWCounters) {
 	c.TxBytes += o.TxBytes
 	c.TxNoNeigh += o.TxNoNeigh
 	c.TxDropped += o.TxDropped
+	c.NoTx = c.NoTx || o.NoTx
 }
 
 func (m *evpnMPLS) macs(v *evpnVNI) (out []EVIMACStatus) {

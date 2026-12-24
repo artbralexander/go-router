@@ -231,6 +231,9 @@ in kernel mode; VPP hands the kernel the packets with their labels:
 - An attachment circuit that is a VLAN subinterface, a `pw-ether` interface or a port outside
   `dataplane vpp`, or that has a feature of the kernel.
 
+VPP does not count what it sends into a pseudowire: `show l2vpn atom vc detail` says so
+instead of giving a number.
+
 ## Interoperability
 
 Tested against a Cisco IOS XE router in all three VPLS modes and with an EoMPLS

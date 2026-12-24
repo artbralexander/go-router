@@ -193,8 +193,8 @@ func (c *cliCtx) pwDetail(p L2VPNPWStatus) {
 	}
 	if k := p.Counters; k != nil {
 		fmt.Fprintln(o, "  VC statistics:")
-		fmt.Fprintf(o, "    transit packet totals: receive %d, send %d\n", k.RxPackets, k.TxPackets)
-		fmt.Fprintf(o, "    transit byte totals:   receive %d, send %d\n", k.RxBytes, k.TxBytes)
+		fmt.Fprintf(o, "    transit packet totals: receive %d, send %s\n", k.RxPackets, k.sent(k.TxPackets))
+		fmt.Fprintf(o, "    transit byte totals:   receive %d, send %s\n", k.RxBytes, k.sent(k.TxBytes))
 		fmt.Fprintf(o, "    transit packet drops:  receive %d, send %d, no neighbour %d\n", k.RxDropped, k.TxDropped, k.TxNoNeigh)
 	}
 }

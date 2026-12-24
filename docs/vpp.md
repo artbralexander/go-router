@@ -579,9 +579,9 @@ label, so each path has one.
 off); a second label below the service label cannot decide which ports get a frame (the split
 horizon of Ethernet segments), and there is no designated forwarder.
 
-**Counters** come from `show interface` (received) and `show mpls tunnel` (sent), read at
-most once a second: the binary API has no message for the second. VPP counts sent frames per
-set of paths, and starts again when the paths change; bgprouter adds them up.
+**Counters** of received frames come from `show interface`, read at most once a second. VPP does not count
+what a layer 2 MPLS tunnel sends, so the show commands say `(not counted by VPP)` (the API: `tx_not_counted`).
+The counters of the attachment circuit and of the core port include those frames.
 
 **After a VPP restart** everything is written again from the wanted state. Hosts on VPP's
 ports are learned again when they send.

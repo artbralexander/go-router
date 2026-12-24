@@ -279,8 +279,8 @@ kernel the packets with the labels of that service:
   forwards: `show l2vpn evpn evi 10 detail` says why. Configure `control-word` here too, or on neither PE.
 - **Moving between VPP and the kernel**, for example when a segment is configured, interrupts
   the service for a few seconds. It keeps its labels.
-- **Counters** of a MAC address behind several PEs are counted for all of them together.
-  What was sent to a PE that has been removed is not in the sum.
+- **Counters**: VPP counts received frames per instance, but not what it sends into MPLS;
+  the show commands say so.
 
 How it is built is in [vpp.md](vpp.md#ethernet-over-mpls).
 

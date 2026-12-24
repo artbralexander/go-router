@@ -680,7 +680,7 @@ func (c *cliCtx) showServices(l []EVIServiceStatus) {
 			fmt.Fprintf(c.out, "    PE %s, labels %s\n", pe, orStr(labelStack(s.Labels[i]), "none: no labelled path to the PE"))
 		}
 		k := s.Counters
-		fmt.Fprintf(c.out, "    Sent %d packets %d bytes, received %d packets %d bytes, dropped %d out %d in\n", k.TxPackets, k.TxBytes, k.RxPackets, k.RxBytes, k.TxDropped+k.TxNoNeigh, k.RxDropped)
+		fmt.Fprintf(c.out, "    Sent %s packets %s bytes, received %d packets %d bytes, dropped %d out %d in\n", k.sent(k.TxPackets), k.sent(k.TxBytes), k.RxPackets, k.RxBytes, k.TxDropped+k.TxNoNeigh, k.RxDropped)
 	}
 }
 

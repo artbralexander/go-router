@@ -268,7 +268,7 @@ func (c *cliCtx) showEVI(id int, detail bool) error {
 			fmt.Fprintf(c.out, "  Control-Word:      %s\n  Bridge Domain:     %d\n  Interfaces:        %s\n  Per-EVI Label:     %d (unicast), %d (flooded)\n",
 				map[bool]string{true: "enabled", false: "disabled"}[i.ControlWord], i.BridgeDomain, orStr(strings.Join(i.Interfaces, ", "), "none"), i.Label, i.FloodLabel)
 			cnt := func(name string, x l2PWCounters) {
-				fmt.Fprintf(c.out, "  %-18s sent %d packets %d bytes, received %d packets %d bytes, dropped %d out %d in\n", name+":", x.TxPackets, x.TxBytes, x.RxPackets, x.RxBytes, x.TxDropped+x.TxNoNeigh, x.RxDropped)
+				fmt.Fprintf(c.out, "  %-18s sent %s packets %s bytes, received %d packets %d bytes, dropped %d out %d in\n", name+":", x.sent(x.TxPackets), x.sent(x.TxBytes), x.RxPackets, x.RxBytes, x.TxDropped+x.TxNoNeigh, x.RxDropped)
 			}
 			cnt("Known unicast", i.Unicast)
 			cnt("Flooded", i.Flooded)
@@ -285,7 +285,7 @@ func (c *cliCtx) showEVI(id int, detail bool) error {
 				for _, l := range p.Transport {
 					ls = append(ls, strconv.Itoa(int(l)))
 				}
-				fmt.Fprintf(c.out, ", via %s %s, transport labels %s, %d packets sent\n", p.NextHop, p.Interface, orStr(strings.Join(ls, "/"), "none"), p.Counters.TxPackets)
+				fmt.Fprintf(c.out, ", via %s %s, transport labels %s, %s packets sent\n", p.NextHop, p.Interface, orStr(strings.Join(ls, "/"), "none"), p.Counters.sent(p.Counters.TxPackets))
 			}
 		}
 		w.Flush()

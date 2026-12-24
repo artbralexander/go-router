@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 const vppL2Head = "router-id 10.0.0.1\ndataplane vpp\n port vpp1 af-packet eth9\n port vpp2 af-packet eth8\n port vpp3 af-packet eth7\n port vpp4 af-packet eth6\n" +
@@ -579,32 +578,14 @@ func TestVPPL2Counters(t *testing.T) {
 		"mpls-tunnel0                      4     down         9000/0/0/0     rx packets                     7\n" +
 		"                                                                    rx bytes                     700\n" +
 		"mpls-tunnel1                      5      up          9000/0/0/0     drops                          3\n"
-	tuns := "[@0] mpls-tunnel0: sw_if_index:4 hw_if_index:4 \n forwarding: ethernet\n [@0]: dpo-load-balance: [proto:ethernet index:19 buckets:1 uRPF:-1 to:[0:0]]\n" +
-		"[@1] mpls-tunnel1: sw_if_index:5 hw_if_index:5 \n forwarding: ethernet\n [@0]: dpo-load-balance: [proto:ethernet index:23 buckets:2 uRPF:-1 to:[12:1200]]\n    [0] [@1]: dpo-load-balance: [proto:mpls index:9 to:[99:9900]]\n"
-	c := parseVPPL2Counters(ifs, tuns)
-	if c[4].RxPackets != 7 || c[4].RxBytes != 700 || c[5].TxPackets != 12 || c[5].TxBytes != 1200 || c[5].TxDropped != 3 {
-		t.Fatalf("%+v", c)
-	}
-	// new paths have new counters: the sum goes on
 	d := newVPPDP()
 	reads := 0
-	d.l2.cli = func(cmd string) (string, error) {
-		if cmd == "show interface" {
-			return ifs, nil
-		}
-		reads++
-		return tuns, nil
+	d.l2.cli = func(string) (string, error) { reads++; return ifs, nil }
+	d.l2.st["l2ev5"], d.l2.st["l2et0"] = &vppL2PortState{sw: 4}, &vppL2PortState{sw: 5}
+	if c := d.l2Count("l2ev5"); c.RxPackets != 7 || c.RxBytes != 700 || !c.NoTx || c.sent(c.TxPackets) != "(not counted by VPP)" {
+		t.Errorf("%+v", c)
 	}
-	d.l2.st["l2et0"] = &vppL2PortState{sw: 5}
-	if got := d.l2Count("l2et0"); got.TxPackets != 12 {
-		t.Errorf("%+v", got)
-	}
-	tuns = strings.Replace(tuns, "to:[12:1200]", "to:[2:200]", 1)
-	if d.l2Count("l2et0"); reads != 1 {
-		t.Errorf("%d reads within a second", reads)
-	}
-	d.l2.readAt = time.Time{}
-	if got := d.l2Count("l2et0"); got.TxPackets != 14 || got.TxBytes != 1400 {
-		t.Errorf("after new paths %+v", got)
+	if c := d.l2Count("l2et0"); c.TxDropped != 3 || reads != 1 {
+		t.Errorf("%+v, %d reads within a second", c, reads)
 	}
 }

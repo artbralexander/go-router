@@ -85,6 +85,16 @@ type l2BridgePlan struct {
 type l2PWCounters struct {
 	TxPackets, TxBytes, TxNoNeigh, TxDropped uint64
 	RxPackets, RxBytes, RxDropped            uint64
+	// NoTx: VPP forwards it, which does not count what it sends into a pseudowire
+	NoTx bool `json:"tx_not_counted,omitempty"`
+}
+
+// sent is a counter of what was sent, as text.
+func (c *l2PWCounters) sent(n uint64) string {
+	if c.NoTx {
+		return "(not counted by VPP)"
+	}
+	return fmt.Sprint(n)
 }
 
 // L2VPNMAC is a learned MAC address of a bridge domain.
