@@ -87,7 +87,7 @@ nbrs() { [ "$(sh_ "$1" show ip pim neighbor | grep -cE '10\.[0-9]+\.[0-9]+\.[0-9
 stop() { ip netns pids "$1" | xargs -r kill "-$2" 2>/dev/null; }
 
 # ---- streams
-send() { ip netns exec "$1" python3 /mc.py send "$3" "$2" "${4:-s}" "${5:-20}" & tx=$!; } # NODE IF GROUP [LABEL]
+send() { ip netns exec "$1" python3 /mc.py send "$3" "$2" "${4:-s}" "${5:-20}" ${6:-} & tx=$!; } # NODE IF GROUP [LABEL [RATE [SOURCE]]]
 join() { ip netns exec "$1" python3 /mc.py recv "/tmp/rx-$1-$3${5:-}" "$3" "$2" ${4:-} & rx=$!; } # NODE IF GROUP [SOURCE [TAG]]
 leave() { kill "$1" 2>/dev/null; wait "$1" 2>/dev/null; }
 got() { wc -l <"/tmp/rx-$1" 2>/dev/null || echo 0; }
@@ -280,6 +280,22 @@ stream_ok() { # GROUP
 
 s_anycast() {
 	section "anycast RP: r2 and r3 (go) share 10.9.9.9; the source's router r1 and the receiver's r4 are frr"
+	local n
+	chain4
+	for n in r1 r4; do extra[$n]=" rp 10.9.9.9"; done
+	for n in r2 r3; do extra[$n]="ip pim rp-address 10.9.9.9"$'\n'"ip pim anycast-rp 10.9.9.9 10.255.0.2"$'\n'"ip pim anycast-rp 10.9.9.9 10.255.0.3"; done
+	chain4_start go go
+	join hr eth0 239.1.1.1; local r=$rx
+	wait_for 30 "the join stays at r3" has r3 "\*, 239.1.1.1" show ip mroute
+	send hs eth0 239.1.1.1; local s=$tx
+	wait_for 30 "the source registered with r2, the receiver at r3 gets the stream" more hr-239.1.1.1
+	once "each packet once" hr eth0 239.1.1.1
+	leave $r; leave $s
+	teardown
+}
+
+# hs - r1 (frr) - r2 - r3 - r4 (frr) - hr: r2 is the nearest RP of the source, r3 the receiver's.
+chain4() {
 	local l n
 	for l in src l12 l23 l34 rcv; do lan $l; done
 	host hs; host hr; for n in r1 r2 r3 r4; do node $n; done
@@ -292,17 +308,59 @@ s_anycast() {
 	routes[r1]="0.0.0.0/0 10.12.0.2"; routes[r4]="0.0.0.0/0 10.34.0.3"
 	routes[r2]="10.1.0.0/24 10.12.0.1;10.3.0.0/24 10.23.0.3;10.34.0.0/24 10.23.0.3;10.255.0.3/32 10.23.0.3"
 	routes[r3]="10.1.0.0/24 10.23.0.2;10.12.0.0/24 10.23.0.2;10.3.0.0/24 10.34.0.4;10.255.0.2/32 10.23.0.2"
-	for n in r1 r4; do extra[$n]=" rp 10.9.9.9"; done
-	for n in r2 r3; do extra[$n]="ip pim rp-address 10.9.9.9"$'\n'"ip pim anycast-rp 10.9.9.9 10.255.0.2"$'\n'"ip pim anycast-rp 10.9.9.9 10.255.0.3"; done
-	router r1 frr src l12; router r2 go l12 l23 lo; router r3 go l23 l34 lo; router r4 frr l34 rcv
+}
+chain4_start() { # KIND KIND: of r2 and r3
+	router r1 frr src l12; router r2 "$1" l12 l23 lo; router r3 "$2" l23 l34 lo; router r4 frr l34 rcv
 	wait_for 40 "neighbors" nbrs r2 2; wait_for 40 "neighbors" nbrs r3 2
-	join hr eth0 239.1.1.1; local r=$rx
-	wait_for 30 "the join stays at r3" has r3 "\*, 239.1.1.1" show ip mroute
-	send hs eth0 239.1.1.1; local s=$tx
-	wait_for 30 "the source registered with r2, the receiver at r3 gets the stream" more hr-239.1.1.1
-	once "each packet once" hr eth0 239.1.1.1
-	leave $r; leave $s
-	teardown
+}
+
+# Two domains, each with its own RP, that learn each other's sources over MSDP; then the same
+# RP address on both.
+s_msdp() {
+	local combo n me peer r s
+	for combo in "go go" "go frr" "frr go" "any go go"; do
+		chain4
+		if [ "${combo%% *}" = any ]; then
+			section "MSDP between the members of an anycast RP: r2 and r3 (go) share 10.9.9.9"
+			extra[r1]=" rp 10.9.9.9"; extra[r4]=" rp 10.9.9.9"
+			for n in 2 3; do extra[r$n]="ip pim rp-address 10.9.9.9
+ip msdp peer 10.255.0.$((5 - n)) connect-source lo
+ip msdp mesh-group M 10.255.0.$((5 - n))
+ip msdp originator-id lo"; done
+			set -- go go
+		else
+			set -- $combo
+			section "MSDP between two domains: RP r2 $1 (source), RP r3 $2 (receiver)"
+			extra[r1]=" rp 10.255.0.2"; extra[r4]=" rp 10.255.0.3"
+			for n in 2 3; do
+				me=10.255.0.$n peer=10.255.0.$((5 - n))
+				if [ "$1" = go ]; then extra[r$n]="ip pim rp-address $me
+ip msdp peer $peer connect-source lo"
+				else extra[r$n]=" rp $me
+ msdp peer $peer source $me"; fi
+				shift
+			done
+			set -- $combo
+		fi
+		chain4_start "$1" "$2"
+		wait_for 60 "the session is up" msdp_up "$1" "$2"
+		join hr eth0 239.1.1.1; r=$rx
+		send hs eth0 239.1.1.1; s=$tx
+		if [ "$2" = go ]; then wait_for 70 "r3 learned the source" has r3 "10.1.0.100, 239.1.1.1.*RP 10.255.0.2" show ip msdp sa-cache
+		else wait_for 70 "r3 learned the source" has r3 "10.1.0.100 *239.1.1.1 *10.255.0.2" show ip msdp sa; fi
+		wait_for 40 "the receiver gets the stream" more hr-239.1.1.1
+		once "each packet once" hr eth0 239.1.1.1
+		leave $s
+		# protocol timers in a row: (S,G) state at r1 (210 s), register state at the RP (185 s), SA cache (150 s)
+		if [ "$combo" = "go go" ]; then wait_for $((210 + 185 + 150 + 15)) "the source stops: r3 forgets it" bash -c "$(declare -f sh_ has G F); $(declare -p kind); ! has r3 '10.1.0.100, 239.1.1.1' show ip msdp sa-cache"; fi
+		evidence r2 r3
+		leave $r
+		teardown
+	done
+}
+msdp_up() { # KIND KIND of r2 and r3
+	if [ "$1" = go ]; then has r2 "10.255.0.3 .* Up " show ip msdp summary; else has r2 "10.255.0.3 .* established " show ip msdp peer; fi || return
+	if [ "$2" = go ]; then has r3 "10.255.0.2 .* Up " show ip msdp summary; else has r3 "10.255.0.2 .* established " show ip msdp peer; fi
 }
 
 # Two routers from the source LAN to a LAN with two more routers, whose routes to the source
@@ -423,7 +481,98 @@ ip pim vrf red rp-address 10.12.0.1 239.2.0.0/16"
 	teardown
 }
 
-[ $# -gt 0 ] || set -- rp bsr hash autorp anycast assert vrf
+# Groups without hosts, groups hosts may not have, sources that may not register, and a static
+# multicast route, on r2 (the RP) and r3; the first hop is FRR.
+s_groups() {
+	section "static and joined groups, limits, accept-register, ip mroute: r1 frr, r2 (RP) and r3 go"
+	# access lists load a firewall ruleset; this image has no nft, and nothing here is filtered
+	command -v nft >/dev/null || { cat >/usr/bin/nft <<-'EOF'; chmod +x /usr/bin/nft; }
+		#!/bin/sh
+		case " $* " in
+		*" list "*) echo "Error: No such file or directory" >&2; exit 1 ;;
+		*" -f "*) cat >/dev/null ;;
+		esac
+	EOF
+	triangle
+	ip -n hs addr add 10.1.0.66/24 dev eth0
+	extra[r1]=" rp 10.255.0.2"
+	extra[r2]="ip pim rp-address 10.255.0.2
+ip access-list extended REG
+ deny ip host 10.1.0.66 any
+ permit ip any any
+ip pim accept-register list REG"
+	extra[r3]="ip pim rp-address 10.255.0.2
+ip access-list standard GRP
+ deny 239.66.0.0 0.0.255.255
+ permit 239.0.0.0 0.255.255.255
+ permit 232.0.0.0 0.255.255.255
+ip mroute 10.1.0.0 255.255.255.0 10.23.0.2"
+	lines[r3.rcv]=" ip igmp static-group 239.3.3.3
+ ip igmp static-group 232.3.3.3 source 10.1.0.100
+ ip igmp join-group 239.4.4.4
+ ip igmp access-group GRP
+ ip igmp limit 3"
+	tri_start frr go go
+	local g pids=()
+	for g in 239.3.3.3 232.3.3.3 239.4.4.4 239.66.1.1; do send hs eth0 $g s 20 10.1.0.100; pids+=($tx); done
+	for g in 239.3.3.3 232.3.3.3 239.4.4.4; do
+		wait_for 30 "$g is on the link without a host asking" bash -c "$(declare -f wire val); [ \$(val \"\$(wire hr eth0 $g 1)\" packets) -ge 10 ]"
+		once "$g: each packet once" hr eth0 $g
+	done
+	check "the router itself is a member of the joined group" sh -c 'ip -n r3 maddr show dev rcv | grep -q 239.4.4.4'
+	check "and not of the static one" sh -c '! ip -n r3 maddr show dev rcv | grep -q 239.3.3.3'
+	check "show ip rpf names the static route" has r3 "static mroute" show ip rpf 10.1.0.100
+	once "the static multicast route leads the stream over r2" r3 l23 232.3.3.3
+	never "and not over the direct link" r3 l13 232.3.3.3
+	join hr eth0 239.66.1.1; pids+=($rx); sleep 5
+	never "a group the access list denies" hr eth0 239.66.1.1
+	for g in 1 2 3; do join hr eth0 239.7.7.$g; pids+=($rx); done
+	wait_for 10 "three groups are within the limit" has r3 "rcv .* 3/3 " show ip igmp interface
+	join hr eth0 239.7.7.4; pids+=($rx); sleep 2
+	check "the fourth is refused" bash -c "! BGPROUTER_API=/run/bgp-r3/api.sock bgprouter cli -c 'show ip igmp groups' | grep -q 239.7.7.4"
+	send hs eth0 239.7.7.1 good 20 10.1.0.100; pids+=($tx)
+	send hs eth0 239.7.7.1 bad 20 10.1.0.66; pids+=($tx)
+	wait_for 30 "a source that may register arrives" more hr-239.7.7.1
+	sleep 5
+	g=$(python3 /mc.py report /tmp/rx-hr-239.7.7.1)
+	if grep -q "from=10.1.0.100:good$" <<<"$g"; then ok "the refused one does not ($g)"; else bad "the refused one does not" "$g"; fi
+	evidence r1 r2 r3
+	for g in "${pids[@]}"; do leave $g; done
+	teardown
+}
+
+# A provider's router (r1, frr) that knows only hosts on its link, and r2 (go) as IGMP proxy.
+s_proxy() {
+	section "IGMP proxy: r2 (go) is a host toward r1 (frr), without PIM and RP"
+	local l r s
+	for l in src wan rcv; do lan $l; done
+	host hs; host hr; node r1; node r2
+	port hs eth0 src 10.1.0.100/24; port hr eth0 rcv 10.3.0.100/24
+	port r1 src src 10.1.0.1/24; port r1 wan wan 10.2.0.1/24
+	port r2 wan wan 10.2.0.2/24; port r2 rcv rcv 10.3.0.2/24
+	ip -n r1 addr add 10.255.0.1/32 dev lo
+	extra[r1]=" rp 10.255.0.1"; routes[r1]=""; routes[r2]="0.0.0.0/0 10.2.0.1"
+	lines[r2.wan]=" ip igmp proxy-service"
+	lines[r2.rcv]=" ip igmp mroute-proxy wan"
+	router r1 frr src wan lo; router r2 go wan rcv
+	wait_for 30 "r2 runs on both links" has r2 "rcv " show ip igmp interface
+	send hs eth0 239.5.5.5; s=$tx
+	join hr eth0 239.5.5.5; r=$rx
+	wait_for 30 "the stream reaches the host" more hr-239.5.5.5
+	once "each packet once" hr eth0 239.5.5.5
+	check "r1 has the membership of r2" has r1 "wan .*239.5.5.5" show ip igmp groups
+	check "r2 is no PIM neighbor" bash -c "! vtysh -N r1 -c 'show ip pim neighbor' | grep -q 10.2.0.2"
+	check "show ip igmp interface names the group" has r2 "wan is the proxy.*239.5.5.5" show ip igmp interface
+	leave $r
+	wait_for 30 "the host left: nothing on the provider's link" quiet r2 wan 239.5.5.5
+	evidence r1 r2
+	leave $s
+	teardown
+}
+
+# shellcheck source=/dev/null
+. /v6.sh
+[ $# -gt 0 ] || set -- rp bsr hash autorp anycast msdp assert vrf groups proxy rp6 bsr6 embedded6 vrf6
 for x in "$@"; do "s_$x"; done
 echo "passed: $pass  failed: $fail"
 [ $fail = 0 ]

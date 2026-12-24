@@ -75,6 +75,9 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"mst bpdu": {encodeMSTBPDU(testMSTBPDU())}, "sstp": {encodeSSTP([6]byte{2, 0, 0, 0, 0, 1}, 10, 10, EncodeBPDU(&BPDU{Type: bpduRST, Version: 2}))},
 		"igmp":                 {encodeIGMPQuery(ip("239.1.1.1"), 100, true, 2, 125, []netip.Addr{ip("10.0.0.1")}), encodeIGMPReportV2(ip("239.1.1.1"))},
 		"pim":                  {(&pimHelloMsg{Holdtime: 30}).encode()},
+		"pim6":                 {pimSeal6(ip("fe80::1"), ip("ff02::d"), (&pimHelloMsg{Holdtime: 30}).encode())},
+		"msdp":                 {encodeMSDPSA(ip("10.0.0.1"), []sgKey{{ip("10.0.0.2"), ip("239.1.1.1")}})[3:]},
+		"mld":                  {encodeMLDQuery(ip("ff1e::1"), time.Second, true, 2, 125, []netip.Addr{ip("2001:db8::1")}), encodeMLDReport(icmp6MLDReport, ip("ff1e::1")), encodeMLDReportV2([]igmpRecord{{Type: 1, Group: ip("ff1e::1"), Sources: []netip.Addr{ip("2001:db8::1")}}})},
 		"pim bootstrap":        {pimSeedBSM().encode(false)[4:]},
 		"pim candidate rp":     {(&crpAdv{Holdtime: 150, RP: ip("10.0.0.1"), Groups: []netip.Prefix{netip.MustParsePrefix("239.0.0.0/8")}}).encode()[4:]},
 		"pim assert":           {(&pimAssertMsg{Group: ip("239.1.1.1"), Source: ip("10.0.0.1"), Pref: 110, Metric: 20}).encode()[4:]},
@@ -116,6 +119,9 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"port mapping ssdp":    {[]byte("M-SEARCH * HTTP/1.1\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ssdp:all\r\n\r\n")},
 		"port mapping gena":    {[]byte("<http://10.0.0.5:1234/ev?x=1>")},
 		"radius mppe key":      {append([]byte{0x80, 1}, make([]byte, 48)...)},
+		"map-e rules":          {appendDH6Opts(nil, []dh6Opt{{o6S46ContMAPE, s46MAPE("2001:db8:ffff::1", s46Rule(mapRule{V6: netip.MustParsePrefix("2001:db8::/40"), V4: netip.MustParsePrefix("192.0.2.0/24"), EA: 16, Offset: 6}, true))}})},
+		"map-t rules":          {appendDH6Opts(nil, []dh6Opt{{o6S46ContMAPT, s46MAPT("2001:db8:ff::/64", s46Rule(mapRule{V6: netip.MustParsePrefix("2001:db8::/40"), V4: netip.MustParsePrefix("192.0.2.0/24"), EA: 16, Offset: 6}, true))}})},
+		"6rd option":           {opt212(8, 32, "2001:db8::", "10.0.0.1")},
 		"eap mschapv2":         {append(append([]byte{mschapResponse, 1, 0, 58, 49}, make([]byte, 49)...), "user"...)},
 	}
 }

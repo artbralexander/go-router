@@ -322,7 +322,11 @@ func TestEVPNGatewayFilter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", x.name, err)
 		}
-		if (res.verdict == tcActOK) != x.pass {
+		want := int64(tcActShot)
+		if x.pass {
+			want = tcActUnspec // the port's other classifiers come next
+		}
+		if int64(int32(res.verdict)) != want {
 			t.Errorf("%s: verdict %d", x.name, res.verdict)
 		}
 	}

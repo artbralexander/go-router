@@ -276,6 +276,7 @@ func (s *ISIS) spf(lv *isisLevel) {
 	type cand struct {
 		ri    reachInfo
 		paths []PathNH
+		lfa   lfaEnds // igp_lfa_proto.go
 	}
 	cands := map[netip.Prefix]*cand{}
 	for n, v := range tree {
@@ -300,8 +301,9 @@ func (s *ISIS) spf(lv *isisLevel) {
 			o := cands[p]
 			switch {
 			case o == nil || (o.ri.down && !ri.down) || (o.ri.down == ri.down && cost < o.ri.metric):
-				cands[p] = &cand{reachInfo{cost, ri.down}, paths}
+				cands[p] = &cand{reachInfo{cost, ri.down}, paths, endAt(n, ri.metric)}
 			case o.ri.down == ri.down && cost == o.ri.metric:
+				o.lfa.join(endAt(n, ri.metric))
 				for _, x := range paths {
 					if !slicesContainsPath(o.paths, x) {
 						o.paths = append(o.paths, x)
@@ -310,7 +312,9 @@ func (s *ISIS) spf(lv *isisLevel) {
 			}
 		}
 	}
+	ends := map[netip.Prefix]lfaEnds{}
 	for p, cd := range cands {
+		ends[p] = cd.lfa
 		sort.Slice(cd.paths, func(a, b int) bool {
 			if cd.paths[a].Ifindex != cd.paths[b].Ifindex {
 				return cd.paths[a].Ifindex < cd.paths[b].Ifindex
@@ -334,6 +338,7 @@ func (s *ISIS) spf(lv *isisLevel) {
 	if lv.n == 1 {
 		lv.attached = false
 		var best []*isisVertex
+		var at lfaEnds
 		for n, v := range tree {
 			if n == root || !v.done || n[6] != 0 || !nodes[n].att {
 				continue
@@ -341,9 +346,10 @@ func (s *ISIS) spf(lv *isisLevel) {
 			lv.attached = true
 			switch {
 			case len(best) == 0 || v.dist < best[0].dist:
-				best = []*isisVertex{v}
+				best, at = []*isisVertex{v}, endAt(n, 0)
 			case v.dist == best[0].dist:
 				best = append(best, v)
+				at.join(endAt(n, 0))
 			}
 		}
 		if len(best) > 0 && s.rmask&2 == 0 && !s.cfg.IgnoreAttached {
@@ -370,10 +376,11 @@ func (s *ISIS) spf(lv *isisLevel) {
 				if len(paths) > 1 {
 					routes[p].Alt = paths[1:]
 				}
-				down[p] = true
+				down[p], ends[p] = true, at
 			}
 		}
 	}
+	s.fastReroute(lv, nodes, tree, ends, routes) // igp_lfa_proto.go
 }
 
 func slicesContainsPath(ps []PathNH, x PathNH) bool {

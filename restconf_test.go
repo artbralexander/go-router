@@ -335,6 +335,28 @@ func TestRESTCONFConditionsAndLocks(t *testing.T) {
 	g.want(413, "PUT", host, `{"ietf-system:hostname": "`+strings.Repeat("a", rcMaxBody)+`"}`)
 	g.want(400, "PUT", host, "")
 	g.want(414, "GET", rcData+"/"+strings.Repeat("a", rcMaxURL+1), "")
+
+	// "configure terminal lock" of somebody else stops changes, and with them the saving
+	cm := cfgMgr(g.r.cfgPath)
+	saved := cm.startupText()
+	s, err := cm.openSession("locker", "bob", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range [][2]string{{"PUT", `{"ietf-system:hostname": "r4"}`}, {"DELETE", ""}} {
+		if a := g.want(409, x[0], host, x[1]); !strings.Contains(a.body, "in-use") || !strings.Contains(a.body, "bob") {
+			t.Error(a.body)
+		}
+	}
+	g.has("hostname r2")
+	if cm.startupText() != saved {
+		t.Error("a refused change saved the configuration")
+	}
+	cm.closeSession(s)
+	g.want(204, "PUT", host, `{"ietf-system:hostname": "r4"}`)
+	if !strings.Contains(cm.startupText(), "hostname r4") {
+		t.Error("a change is not saved")
+	}
 }
 
 func TestRESTCONFAccess(t *testing.T) {

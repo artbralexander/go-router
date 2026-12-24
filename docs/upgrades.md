@@ -599,6 +599,13 @@ belongs to another address family by now: it keeps running IPv6.
 An instance ID from JSON (`ospf6.instance_id`) was lost when the configuration was saved
 as IOS text. It is now `ipv6 ospf 1 area A instance N`, per interface.
 
+### OSPFv3 options
+
+**Changed after 0.3.0.** Everything under [OSPFv3 options](configuration.md#ospfv3-options), and
+OSPFv2's `default-metric`, `distribute-list` and `log-adjacency-changes`, is new and off without its line: an existing configuration
+keeps its LSAs, routes and log lines. New is only that a change of an OSPFv3 area's options
+(ranges, `no-summary`, `default-cost`) is applied in place instead of restarting the instance.
+
 ### OSPF in VRFs: PE-CE options
 
 **Changed after 0.3.0.** `domain-id`, `domain-tag`, `capability vrf-lite` and `area A sham-link`

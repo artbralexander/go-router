@@ -126,6 +126,7 @@ type isisLevel struct {
 	tree     map[isisNode]*isisVertex
 	attached bool                  // L1: a reachable router has the ATT bit; L2: another area is reachable
 	down     map[netip.Prefix]bool // routes learned with the up/down bit set
+	lfa      *lfaResult            // fast-reroute, of the last SPF run (igp_lfa_proto.go)
 }
 
 // isisNH is one first hop of a shortest path.

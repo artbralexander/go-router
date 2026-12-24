@@ -35,7 +35,7 @@ type tunnelStatus struct {
 	Port      int            `json:"port,omitempty"`
 	Keepalive *GREKeepalive  `json:"keepalive,omitempty"`
 	Runtime   *tunnelRuntime `json:"runtime,omitempty"`
-	Access    *accessStatus  `json:"access,omitempty"` // 464XLAT and DS-Lite (v6access.go)
+	Access    *accessStatus  `json:"access,omitempty"` // 464XLAT, DS-Lite, MAP and 6rd (v6access.go)
 }
 
 type tunnelsReport struct {
@@ -72,11 +72,13 @@ func tunnelsStatus(c *Config, counters func() ([]tcpMSSCounter, error)) tunnelsR
 		st := tunnelStatus{Interface: ic.Name, Mode: m.words, Kind: m.kind, Destination: g.Destination, VRF: g.VRF,
 			Key: g.Key, TTL: g.TTL, TOS: g.TOS, PMTUD: !g.NoPMTUDisc, Dataplane: "kernel"}
 		st.Source, _ = g.resolveSource(c.Interfaces)
-		if st.Source == "" && (isIPsecMode(g.Mode) || g.access()) {
+		if (st.Source == "" || g.Mode == mode6RD) && (isIPsecMode(g.Mode) || g.access()) {
 			st.Source = g.Source // an address from DHCP or PPP
 		}
 		if st.Access = accessStatusOf(ic.Name); g.access() {
-			st.Kind = map[string]string{modeCLAT: "tun", modeDSLite: "ip6tnl"}[g.Mode]
+			if st.Kind = m.kind; g.accessTUN(c) {
+				st.Kind = "tun"
+			}
 		}
 		st.VNI, st.Peers, st.Group, st.Keepalive = g.VNI, g.Peers, g.Group, g.Keepalive
 		if m.udp != 0 {

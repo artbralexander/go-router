@@ -213,6 +213,7 @@ func (f *netlinkFIB) Replace(r *Route) error {
 	if grExiting.Load() {
 		return nil // a graceful stop leaves the kernel as it is (bgp_grrestart.go)
 	}
+	r = sixrdLinks.route(r) // sixrd.go
 	noteKernelWrite(f.table, r.Prefix)
 	if err := f.nl.request(syscall.RTM_NEWROUTE, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, routeMsg(syscall.RTM_NEWROUTE, r, f.table)); err != nil {
 		return err

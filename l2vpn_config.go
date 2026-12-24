@@ -84,6 +84,8 @@ type BridgeDomainConfig struct {
 	ID         int      `json:"id"`
 	Interfaces []string `json:"interfaces,omitempty"`
 	VFI        string   `json:"vfi,omitempty"`
+	// EVPNInstance is the EVPN instance over MPLS of the bridge (evpn_mpls_config.go).
+	EVPNInstance int `json:"evpn_instance,omitempty"`
 	// MACAging is the MAC address ageing time in seconds (default 300).
 	MACAging int `json:"mac_aging,omitempty"`
 	// NoMACWithdraw stops LDP MAC withdrawal (RFC 4762 section 6.1) when an
@@ -229,7 +231,8 @@ func (c *Config) validateL2VPN() error {
 	if l == nil {
 		return nil
 	}
-	if c.MPLS == nil {
+	// a bridge domain alone needs none: EVPN has its labels from BGP
+	if c.MPLS == nil && (len(l.Xconnects)+len(l.VFIs)+len(l.Classes) > 0 || len(l.BridgeDomains) == 0 && l.RouterID == "") {
 		return fmt.Errorf("l2vpn: needs MPLS (mpls ip on the core interfaces and an LDP router ID)")
 	}
 	if l.RouterID != "" {
@@ -270,7 +273,7 @@ func (c *Config) validateL2VPN() error {
 		if prev, ok := ac[name]; ok {
 			return fmt.Errorf("interface %s is attached to both %s and %s", name, prev, user)
 		}
-		if contains(c.MPLS.Interfaces, name) {
+		if c.MPLS != nil && contains(c.MPLS.Interfaces, name) {
 			return fmt.Errorf("%s: interface %s is a core interface (mpls ip)", user, name)
 		}
 		ac[name] = user
@@ -419,10 +422,13 @@ func (c *Config) validateL2VPN() error {
 			return fmt.Errorf("%s: mac aging-time %d out of range 10-1000000", user, b.MACAging)
 		}
 	}
+	if err := c.validateEVPNBridges(); err != nil {
+		return err
+	}
 	// a configured port cannot also be a layer 2 bridge port or a WAN
 	if c.L2 != nil {
 		for _, p := range c.L2.Ports {
-			if user, ok := ac[p.Name]; ok {
+			if user, ok := ac[p.Name]; ok && !evpnACPort(p) {
 				return fmt.Errorf("%s: interface %s is also a switch port", user, p.Name)
 			}
 		}

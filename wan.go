@@ -171,6 +171,10 @@ type WAN struct {
 	codes6   func() []uint16
 	onReply6 func(*dh6Msg)
 	renewNow chan struct{}
+	// the same for DHCPv4; onLease4 gets nil when the lease is gone
+	codes4    func() []uint16
+	onLease4  func(map[byte][]byte)
+	renewNow4 chan struct{}
 }
 
 func (r *Router) newRouterWAN(c *Config) *WAN {
@@ -317,9 +321,11 @@ type dhcpClient struct {
 	mac       net.HardwareAddr
 	hostname  string
 	now       func() time.Time
-	clientID  []byte // option 61
-	vendor    string // option 60
-	classless bool   // ask for and accept option 121
+	clientID  []byte          // option 61
+	vendor    string          // option 60
+	classless bool            // ask for and accept option 121
+	codes     func() []uint16 // more options to ask for
+	onAck     func(map[byte][]byte)
 }
 
 func randXID() uint32 {
@@ -345,6 +351,11 @@ func (c *dhcpClient) request(typ uint8, xid uint32) *dhcpPacket {
 	params := []byte{optSubnetMask, optRouter, optDNS, optDomain, optLeaseTime, optT1, optT2}
 	if c.classless {
 		params = append([]byte{optClassless}, params...)
+	}
+	if c.codes != nil {
+		for _, x := range c.codes() {
+			params = append(params, byte(x))
+		}
 	}
 	p.setOpt(optParamList, params)
 	return p
@@ -418,6 +429,9 @@ func (c *dhcpClient) leaseFrom(ack *dhcpPacket) (*dhcpcLease, error) {
 		l.T2 = time.Duration(binary.BigEndian.Uint32(v)) * time.Second
 	}
 	l.T1, l.T2 = sanitizeT1T2(l.Lease, l.T1, l.T2)
+	if c.onAck != nil {
+		c.onAck(ack.Options)
+	}
 	return l, nil
 }
 
@@ -479,7 +493,7 @@ func (w *WAN) runDHCP4(ctx context.Context) error {
 		host, _ = os.Hostname()
 	}
 	c := &dhcpClient{conn: conn, mac: mac, hostname: host, now: w.now, vendor: w.cfg.VendorClass, classless: w.cfg.Classless,
-		clientID: w.cfg.clientIDBytes(mac, w.mac)}
+		clientID: w.cfg.clientIDBytes(mac, w.mac), codes: w.codes4, onAck: w.onLease4}
 	backoff := 4 * time.Second
 	prev := w.previousAddr() // INIT-REBOOT after a restart: ask for the address we had
 	defer func() {
@@ -551,7 +565,16 @@ func (w *WAN) maintain(ctx context.Context, c *dhcpClient, l *dhcpcLease) {
 				return
 			}
 		}
-		if !sleepCtx(ctx, min(wait, exp.Sub(now))) {
+		timer := time.NewTimer(min(wait, exp.Sub(now)))
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		case <-w.renewNow4: // before its time
+			x := *l
+			x.T1 = 0
+			l = &x
+		}
+		if timer.Stop(); ctx.Err() != nil {
 			return
 		}
 	}
@@ -624,6 +647,9 @@ func (w *WAN) bind(l *dhcpcLease) {
 }
 
 func (w *WAN) unbind(l *dhcpcLease) {
+	if w.onLease4 != nil {
+		w.onLease4(nil)
+	}
 	_ = w.delAddr(w.cfg.Interface, l.IP)
 	w.mu.Lock()
 	old := w.dhcpRoutes

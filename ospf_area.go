@@ -158,10 +158,11 @@ type areaRoute struct {
 	kind int // routeIntra, routeInter, routeExt1, routeExt2
 	area uint32
 	nhs  []ospfNH
-	e2   uint32 // type 2 external metric (compared first)
-	tag  uint32 // external route tag
-	net  bool   // from a network LSA
-	t7   bool   // from a type 7 LSA
+	e2   uint32  // type 2 external metric (compared first)
+	tag  uint32  // external route tag
+	net  bool    // from a network LSA
+	t7   bool    // from a type 7 LSA
+	lfa  lfaEnds // with fast-reroute (igp_lfa_proto.go)
 }
 
 const (
@@ -587,6 +588,7 @@ func (o *OSPF) spf() {
 			r.nhs = slices.Clip(r.nhs) // it may be a vertex's slice: merging must not write into it
 			tbl[r.pfx] = r
 		case r.better(cur) == 0:
+			cur.lfa.join(r.lfa)
 			cur.tag = min(cur.tag, r.tag)
 			for _, n := range r.nhs {
 				if !slices.Contains(cur.nhs, n) && len(cur.nhs) < ospfMaxPaths {
@@ -597,11 +599,13 @@ func (o *OSPF) spf() {
 	}
 	offerASBR := func(rid uint32, r *areaRoute) {
 		cur := asbrs[rid]
+		r.lfa.areas(cur != nil && (cur.lfa.multi || cur.area != r.area))
 		switch {
 		case cur == nil || r.better(cur) > 0:
 			r.nhs = slices.Clip(r.nhs)
 			asbrs[rid] = r
 		case r.better(cur) == 0:
+			cur.lfa.join(r.lfa)
 			for _, n := range r.nhs {
 				if !slices.Contains(cur.nhs, n) && len(cur.nhs) < ospfMaxPaths {
 					cur.nhs = append(cur.nhs, n)
@@ -644,17 +648,17 @@ func (o *OSPF) spf() {
 			if v.key.Type == lsaNetwork {
 				mask, _ := decodeNetworkLSA(v.lsa.body())
 				p := netip.PrefixFrom(u32ToAddr(v.key.ID&mask), maskBits(u32ToAddr(mask)))
-				offer(&areaRoute{pfx: p, cost: v.dist, kind: routeIntra, area: id, nhs: v.nhs, net: true})
+				offer(&areaRoute{pfx: p, cost: v.dist, kind: routeIntra, area: id, nhs: v.nhs, net: true, lfa: endAt(v, 0)})
 				continue
 			}
 			fl, links := decodeRouterLSA(v.lsa.body())
 			if fl&0x02 != 0 { // E: AS boundary router
-				offerASBR(v.key.Adv, &areaRoute{cost: v.dist, kind: routeIntra, area: id, nhs: v.nhs})
+				offerASBR(v.key.Adv, &areaRoute{cost: v.dist, kind: routeIntra, area: id, nhs: v.nhs, lfa: endAt(v, 0)})
 			}
 			for _, lk := range links {
 				if lk.Type == linkStub {
 					p := netip.PrefixFrom(u32ToAddr(lk.ID&lk.Data), maskBits(u32ToAddr(lk.Data)))
-					offer(&areaRoute{pfx: p, cost: v.dist + uint32(lk.Metric), kind: routeIntra, area: id, nhs: v.nhs})
+					offer(&areaRoute{pfx: p, cost: v.dist + uint32(lk.Metric), kind: routeIntra, area: id, nhs: v.nhs, lfa: endAt(v, uint32(lk.Metric))})
 				}
 			}
 		}
@@ -691,14 +695,14 @@ func (o *OSPF) spf() {
 				continue
 			}
 			if k.Type == lsaASBRSum {
-				offerASBR(k.ID, &areaRoute{cost: v.dist + metric, kind: routeInter, area: id, nhs: nhs})
+				offerASBR(k.ID, &areaRoute{cost: v.dist + metric, kind: routeInter, area: id, nhs: nhs, lfa: endAt(v, metric)})
 				continue
 			}
 			p := netip.PrefixFrom(u32ToAddr(k.ID&mask), maskBits(u32ToAddr(mask)))
 			if intra[p] {
 				continue
 			}
-			offer(&areaRoute{pfx: p, cost: v.dist + metric, kind: routeInter, area: id, nhs: nhs})
+			offer(&areaRoute{pfx: p, cost: v.dist + metric, kind: routeInter, area: id, nhs: nhs, lfa: endAt(v, metric)})
 		}
 	}
 
@@ -722,7 +726,7 @@ func (o *OSPF) spf() {
 				continue
 			}
 			if v := a.tree.routerVertex(k.Adv); v != nil {
-				asbr = &areaRoute{cost: v.dist, nhs: v.nhs, area: a.id}
+				asbr = &areaRoute{cost: v.dist, nhs: v.nhs, area: a.id, lfa: endAt(v, 0)}
 			}
 		} else {
 			asbr = asbrs[k.Adv]
@@ -730,13 +734,16 @@ func (o *OSPF) spf() {
 		if asbr == nil {
 			continue
 		}
-		r := &areaRoute{pfx: p, kind: routeExt1, nhs: asbr.nhs, area: asbr.area, tag: e.Tag, t7: k.Type == lsaNSSA}
+		r := &areaRoute{pfx: p, kind: routeExt1, nhs: asbr.nhs, area: asbr.area, tag: e.Tag, t7: k.Type == lsaNSSA, lfa: asbr.lfa}
 		r.cost = e.Metric + asbr.cost
 		if e.E2 {
 			r.kind, r.cost, r.e2 = routeExt2, asbr.cost, e.Metric
 		}
 		if !o.viaForwarding(tbl, r, k, e) || !usable(r.nhs) { // ospf_external.go
 			continue
+		}
+		if !e.E2 {
+			r.lfa = r.lfa.shift(e.Metric)
 		}
 		offer(r)
 	}
@@ -764,7 +771,9 @@ func (o *OSPF) spf() {
 		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf", Distance: o.cfg.routeDistance(r.kind == routeIntra, r.kind == routeInter), Metric: metric, Onlink: nhOnlink(r.nhs), Tag: r.tag,
 			ospf: info}
 	}
-	o.discardRoutes(tbl, routes) // ospf_summary.go
+	o.discardRoutes(tbl, routes)                       // ospf_summary.go
+	o.cfg.distributeIn(routes, o.qol.pol, o.ifaceName) // ospf_redistopts.go
+	o.fastReroute(tbl, routes)                         // igp_lfa_proto.go
 	o.routes = routes
 	o.table, o.asbrs = tbl, asbrs
 	moved := !maps.Equal(via, o.sham.via)

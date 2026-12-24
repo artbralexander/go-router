@@ -125,22 +125,28 @@ func mhFilterProgram(ports, peers, known int) *bpfAsm {
 	return a
 }
 
-const mhNFTTable = "bgprouter_evpnmh"
+const mhNFTTable = "bgprouter_evpnmh" // family ip or ip6, the underlay's
 
 // mhRules is the nftables script that marks VXLAN packets with the VTEP they came
 // from. The mark replaces what the outer packet had: it has reached this router, so
 // nothing looks at that any more. Without peers the table goes.
 func mhRules(peers map[netip.Addr]uint32) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "table ip %s {}\ndelete table ip %s\n", mhNFTTable, mhNFTTable)
+	for _, fam := range []string{"ip", "ip6"} {
+		fmt.Fprintf(&b, "table %s %s {}\ndelete table %s %s\n", fam, mhNFTTable, fam, mhNFTTable)
+	}
 	if len(peers) == 0 {
 		return b.String()
 	}
 	var el []string
+	fam, typ := "ip", "ipv4_addr"
 	for _, a := range slices.SortedFunc(maps.Keys(peers), netip.Addr.Compare) {
 		el = append(el, fmt.Sprintf("%s : 0x%x", a, peers[a]))
+		if a.Is6() { // the others have the family of this VTEP
+			fam, typ = "ip6", "ipv6_addr"
+		}
 	}
-	fmt.Fprintf(&b, "table ip %s {\n\tmap vteps {\n\t\ttype ipv4_addr : mark\n\t\telements = { %s }\n\t}\n", mhNFTTable, strings.Join(el, ", "))
-	b.WriteString("\tchain input {\n\t\ttype filter hook input priority -300; policy accept;\n\t\tudp dport 4789 meta mark set ip saddr map @vteps\n\t}\n}\n")
+	fmt.Fprintf(&b, "table %s %s {\n\tmap vteps {\n\t\ttype %s : mark\n\t\telements = { %s }\n\t}\n", fam, mhNFTTable, typ, strings.Join(el, ", "))
+	fmt.Fprintf(&b, "\tchain input {\n\t\ttype filter hook input priority -300; policy accept;\n\t\tudp dport 4789 meta mark set %s saddr map @vteps\n\t}\n}\n", fam)
 	return b.String()
 }

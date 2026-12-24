@@ -41,7 +41,10 @@ type nat64ProgSpec struct {
 	// clat4. prefix is then the provider's, and map6 and map4 are not used.
 	clat  netip.Prefix
 	clat4 netip.Addr
-	mtu4  int32 // clat: longer IPv4 packets are left to the translator, which answers or fragments
+	// mapd makes it a MAP-T customer (map_run.go): only the ports of its set, and no
+	// traffic for customers with rules of their own.
+	mapd *mapDomain
+	mtu4 int32 // clat: longer IPv4 packets are left to the translator, which answers or fragments
 }
 
 const (
@@ -65,12 +68,13 @@ func jmp32K(a *bpfAsm, op uint8, dst bpfReg, imm int32, to string) {
 	a.emit(bpfInsn{op: 0x06 | op | bpfK, dst: dst, imm: imm, jump: to}) // BPF_JMP32
 }
 
-// nat64Program generates the fast path. Only /96 prefixes are translated in the
-// kernel; for others it leaves every packet to the translator.
+// nat64Program generates the fast path. Only /96 prefixes, and as the clat's provider
+// prefix /64, are translated in the kernel; for others it leaves every packet to the translator.
 func nat64Program(s nat64ProgSpec) *bpfAsm {
 	a := newBPFAsm()
 	clat := s.clat.IsValid()
-	if s.prefix.Bits() != 96 || clat && s.clat.Bits() != 96 && s.clat.Bits() != 128 {
+	wide := clat && s.prefix.Bits() == 64 // the address is in bytes 9-12 (RFC 6052)
+	if s.prefix.Bits() != 96 && !wide || clat && s.clat.Bits() != 96 && s.clat.Bits() != 128 {
 		a.movK(r0, tcActOK)
 		a.exit()
 		return a
@@ -143,6 +147,11 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 		if s.prefix == nat64WKP {
 			nets = append(nets, nonGlobal4...)
 		}
+		if s.mapd != nil {
+			for _, r := range s.mapd.fwd {
+				nets = append(nets, r.V4)
+			}
+		}
 		for _, p := range nets {
 			mask := make([]byte, 4)
 			for i := 0; i < p.Bits(); i++ {
@@ -198,6 +207,29 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 		}
 	}
 
+	// portset leaves a packet to the translator, which drops it, unless its port at
+	// fp+port, or echo identifier at fp+id, is one of the customer's
+	portset := func(port, id int16, icmp int32) {
+		if s.mapd == nil || s.mapd.rule.PSIDLen == 0 {
+			return
+		}
+		r := &s.mapd.rule
+		echo, have := a.unique("id"), a.unique("have")
+		a.jK(bpfJEQ, r7, icmp, echo)
+		a.ldx(bpfH, r1, rFP, port)
+		a.ja(have)
+		a.label(echo)
+		a.ldx(bpfH, r1, rFP, id)
+		a.label(have)
+		a.be(r1, 16)
+		if r.Offset > 0 {
+			a.jK(bpfJLT, r1, 1<<(16-r.Offset), "pass")
+		}
+		a.rshK(r1, int32(16-r.Offset-r.PSIDLen))
+		a.andK(r1, 1<<r.PSIDLen-1)
+		a.jK(bpfJNE, r1, int32(s.mapd.psid), "pass")
+	}
+
 	a.movX(r6, r1)
 	load(l3, 28, sBuf)
 	a.ldx(bpfB, r1, rFP, sBuf)
@@ -213,13 +245,23 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 	a.ldx(bpfW, r2, r6, skbLen)
 	a.jX(bpfJNE, r1, r2, "pass")
 	if clat {
-		under(sBuf+8, pfx[:12])
+		under(sBuf+8, pfx[:s.prefix.Bits()/8])
 		under(sBuf+24, own[:s.clat.Bits()/8])
 		if s.clat.Bits() == 96 {
 			a.ldx(bpfW, r1, rFP, sBuf+36)
 			unicast()
 		}
 		a.ldx(bpfW, r8, rFP, sBuf+20)
+		if wide {
+			a.movX(r1, r8)
+			a.rshK(r1, 8)
+			a.jK(bpfJNE, r1, 0, "pass")
+			a.ldx(bpfW, r1, rFP, sBuf+16)
+			a.jK(bpfJSET, r1, 0xff, "pass")
+			a.rshK(r1, 8)
+			a.lshK(r8, 24)
+			a.orX(r8, r1)
+		}
 	} else {
 		under(sBuf+24, pfx[:12])
 		a.ldx(bpfW, r8, rFP, sBuf+36)
@@ -238,6 +280,7 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 	a.ldx(bpfB, r1, rFP, sKey)
 	a.jK(bpfJSET, r1, 0x02, "pass") // SYN: the translator lowers the MSS
 	a.label("v6ok")
+	portset(sBuf+42, sBuf+44, 58)
 	if !clat {
 		a.ldMapFD(r1, s.map6)
 		fp(r2, sBuf+8)
@@ -405,6 +448,7 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 		a.jK(bpfJSET, r1, 0x02, "pass") // SYN: the translator lowers the MSS
 	}
 	a.label("v4ok")
+	portset(sBuf+20, sBuf+24, 1)
 	if !clat {
 		a.ldMapFD(r1, s.map4)
 		fp(r2, sBuf+16)
@@ -450,7 +494,13 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 			a.ldx(bpfW, r1, rFP, sBuf+12)
 			a.stx(bpfW, rFP, sOut+20, r1)
 		}
-		put6(sOut+24, pfx[:12])
+		put6(sOut+24, pfx[:s.prefix.Bits()/8])
+		if wide {
+			a.movX(r1, r8)
+			a.lshK(r1, 8)
+			a.stx(bpfW, rFP, sOut+32, r1)
+			a.rshK(r8, 24)
+		}
 		a.stx(bpfW, rFP, sOut+36, r8)
 	} else {
 		put6(sOut+8, pfx[:12])

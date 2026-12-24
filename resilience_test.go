@@ -146,6 +146,9 @@ func wireParsers() map[string]func([]byte) {
 		"vrrp2":       func(b []byte) { decodeVRRP4v2(b, 7) },
 		"pref64":      func(b []byte) { parsePREF64Options(b) }, // 464XLAT, DS-Lite
 		"aftr name":   func(b []byte) { parseAFTRName(b) },
+		"map-e rules": func(b []byte) { parseS46Domains(o6S46ContMAPE, b) }, // MAP, 6rd
+		"map-t rules": func(b []byte) { parseS46Domains(o6S46ContMAPT, b) },
+		"6rd option":  func(b []byte) { parse6RDOption(b) },
 		"clat packet": func(b []byte) { testCLAT(clatOwn, "", 1500).run(b) },
 		"bfd":         func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
 		"rtr": func(b []byte) { // rpki_rtr.go
@@ -184,7 +187,9 @@ func wireParsers() map[string]func([]byte) {
 		"ospf3 asbr": func(b []byte) { decodeInterRtr6LSA(b) }, "ospf3 external": func(b []byte) { decodeExt6(b) },
 		"pim bootstrap": func(b []byte) { parseBSM(b) }, "pim candidate rp": func(b []byte) { parseCRPAdv(b) },
 		"pim assert": func(b []byte) { parsePIMAssert(b) }, "auto-rp": func(b []byte) { parseAutoRP(b) },
-		"pim": func(b []byte) { pimParse(b) }, "pim hello": func(b []byte) { parsePIMHello(b) },
+		"pim":  func(b []byte) { pimParse(b) },
+		"msdp": func(b []byte) { parseMSDPSA(b) },
+		"pim6": func(b []byte) { pimParse6(ip("fe80::1"), ip("ff02::d"), b) }, "mld": func(b []byte) { parseMLD(b) }, "mrt6 upcall": func(b []byte) { parseMRT6Msg(b) }, "pim hello": func(b []byte) { parsePIMHello(b) },
 		"pim join": func(b []byte) { parsePIMJoinPrune(b) }, "pim register": func(b []byte) { parsePIMRegister(b) },
 		"pim stop": func(b []byte) { parsePIMRegisterStop(b) }, "dhcp6": func(b []byte) { parseDH6(b) },
 		"dhcp6 pd": func(b []byte) { parseIAPD(b) }, "bpdu": func(b []byte) { DecodeBPDU(b) },

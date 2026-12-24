@@ -161,7 +161,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | Layer 2 | `show vlan [brief]`, `show spanning-tree`, `show mac address-table`, `show etherchannel [summary]`, `show lldp neighbors [detail]`, `show port-security`, `show first-hop-security`, `show ip dhcp snooping binding` |
 | BFD | `show bfd peers [brief \| counters]` |
 | MPLS | `show mpls ldp neighbor \| discovery \| bindings`, `show mpls forwarding-table`, `show mpls interfaces`, `show mpls label range`, `show mpls forwarding backend \| statistics`, `show mpls acceleration [errors]` |
-| Multicast | `show ip pim neighbor \| interface \| rp mapping \| rp-hash GROUP \| bsr-router \| assert`, `show ip mroute [GROUP]`, `show ip igmp groups [detail] \| interface`; `vrf NAME` after the first word for a VRF |
+| Multicast | `show ip pim neighbor \| interface \| rp mapping \| rp-hash GROUP \| bsr-router \| assert`, `show ip mroute [GROUP]`, `show ip igmp groups [detail] \| interface`; `vrf NAME` after the first word for a VRF; `show ip rpf ADDRESS`, `show ip msdp summary \| peer \| sa-cache`. IPv6: `show ipv6 pim neighbor \| interface \| group-map \| bsr election`, `show ipv6 mroute`, `show ipv6 mld groups \| interface`, `show ipv6 rpf ADDRESS` |
 | WireGuard mesh | `show wireguard mesh [paths \| sites]` |
 | Access and DHCPv6 | `show pppoe`, `show ipv6 dhcp binding`, `show ipv6 dhcp statistics`, `show ipv6 local pool`, `show ipv6 dhcp relay binding` |
 | Actions | `clear ip bgp (* \| ADDR \| IFNAME) [soft [in \| out] \| in [prefix-filter] \| out \| slow]`, `configure terminal` |
@@ -611,11 +611,13 @@ network access for the first build it ends with `INFRASTRUCTURE` and exit code 2
 
 ## IGP-in-VRF lab
 
-`bash lab/multicast/verify.sh [rp|bsr|hash|autorp|anycast|assert|vrf]` (about 30 minutes for all,
+`bash lab/multicast/verify.sh [rp|bsr|hash|autorp|anycast|msdp|assert|vrf|groups|proxy|rp6|bsr6|embedded6|vrf6]` (about 30 minutes for all,
 the BSR scenario waits for real timeouts) runs multicast routing with numbered streams against
 FRR's pimd, each router, host and link a namespace in one container: a static RP on either
 implementation, SSM, a bootstrap router that dies, Auto-RP, anycast RP, asserts with exactly
-one copy on the shared LAN, and a VRF with the same addresses and groups as the default table.
+one copy on the shared LAN, a VRF with the same addresses and groups as the default table, static
+and joined groups with limits and filters, and the same for IPv6 against `pim6d` (names ending in
+`6`). When packets are missing or repeated, the check says which ones and which router sent them.
 
 `bash lab/igpvrf/verify.sh` (about 3 minutes, in your private Docker daemon after the lab
 image is built) runs go-router between two FRR routers: `core` in the default table and
@@ -628,11 +630,12 @@ leaves the lab up.
 
 ## EVPN multihoming lab
 
-`bash lab/evpnmh/verify.sh` (about 12 minutes, in your private Docker daemon after the lab
+`bash lab/evpnmh/verify.sh` (about 35 minutes, in your private Docker daemon after the lab
 image is built) runs a server with an LACP bond to two VTEPs, first two bgprouter VTEPs,
-then bgprouter and FRR, with a remote VTEP of each kind. It counts every flooded frame at every
+then bgprouter and FRR, with a remote VTEP of each kind; both again over an IPv6 underlay; and
+a switch without spanning tree on a single-active segment. It counts every flooded frame at every
 host and measures what numbered UDP flows lose when a link, an uplink or a VTEP fails
-and returns. `--section go|frr` runs one mix, `KEEP=1` leaves the lab up,
+and returns. `--section go,frr,go6,frr6,single` picks parts, `KEEP=1` leaves the lab up,
 `BIN=/path/bgprouter` uses another static binary. See
 [evpn-multihoming.md](evpn-multihoming.md#lab).
 
@@ -666,6 +669,16 @@ keeps its adjacency, an FRR neighbor on instance 64 without the AF-bit, next hop
 a common subnet and without IPv4, a graceful restart under traffic, clean removal, and no
 routes left when the IPv4 family is removed from the configuration during a graceful stop.
 `HOLD=1` keeps the container (`qa-ospf6af`).
+
+## OSPFv3 options lab
+
+`bash lab/ospf6parity/verify.sh` (about 6 minutes, in your private Docker daemon after the lab
+image is built; suite `interop:ospf6parity`) runs go-router, FRR and BIRD 2 in namespaces of one container. It
+checks in their databases and routing tables, and with traffic: summaries, NSSA options and
+ranges, filter lists, distribute lists, prefix suppression, point-to-multipoint with FRR and
+BIRD, NBMA with BIRD, a virtual link to BIRD through an FRR transit router, key chains, clearing
+one neighbor, and that no change loses an adjacency. `HOLD=1` keeps the container
+(`qa-ospf6parity`).
 
 ## OSPF areas lab
 
@@ -1213,6 +1226,43 @@ that restarts or changes its address, a third router on the link, configuration 
 that leave the other sessions alone, and that a plain host on such a link gets no default
 route. `KEEP=1` leaves the containers up. `lab/vpp/verify.sh` has the check on VPP.
 
+### Fast reroute
+
+| Symptom | Check | Action |
+|---|---|---|
+| A prefix has no repair path | `show ip ospf fast-reroute PREFIX` (`show isis fast-reroute PREFIX`) gives the reason | `no loop-free alternate`: every other neighbor would send the packets back. Lower the metric between that neighbor and the destination, raise the one of its link to this router, or add a link. |
+| `show ... fast-reroute` lists nothing | `Fast reroute is not enabled` for the area or level, or `prefix-priority high` without a route-map, which protects host routes only | Add the `fast-reroute per-prefix` line; use `prefix-priority low` for every prefix |
+| Traffic stops for the dead interval although there is a repair path | The log line `backup paths: forwarding changed` is missing; `show bfd peers` | Nobody noticed the failure: the link stayed up. Configure BFD with the IGP neighbor. |
+| Loss after a switch, longer than expected | `show ip route PREFIX`: `in use`, and the other router's route for the prefix | The way back may fail over the same link: the router at the other end needs fast reroute and BFD too |
+
+## Fast reroute lab
+
+`bash lab/fastreroute/verify.sh` (in the private daemon, after `docker compose build
+gorouter`; also `bash lab/test.sh network:fastreroute`; about 8 minutes) runs OSPFv2 with
+OSPFv3, then IS-IS, against three FRR 10.2.1 routers and pings every 10 ms, IPv4 and IPv6,
+while the link to the next hop fails: once with a loss of carrier, once behind a switch, where only
+BFD notices. It prints the pings lost with and without fast reroute. `bash
+lab/vpp/verify.sh lfa` does the same with VPP forwarding.
+
+Traffic lost in one run each on the test VM (IPv4 / IPv6, in ms; BFD at its default of 3 x
+300 ms, dead interval and hold time 8 s):
+
+| Dataplane, protocol | Failure | Without | With fast reroute |
+|---|---|---|---|
+| kernel, OSPFv2 / OSPFv3 | loss of carrier | 5220 / 4610 | 0 / 0 |
+| kernel, OSPFv2 / OSPFv3 | behind a switch, BFD | 480 / 1110 | 420 / 430 |
+| kernel, IS-IS | loss of carrier | 4340 / 4340 | 10 / 10 |
+| kernel, IS-IS | behind a switch, BFD | 690 / 680 | 430 / 410 |
+| VPP, OSPFv2 / OSPFv3 | loss of carrier | 3880 / 4510 | 10 / 10 |
+| VPP, OSPFv2 / OSPFv3 | behind a switch, BFD | 540 / 540 | 410 / 480 |
+| VPP, IS-IS | loss of carrier | 4470 / 4450 | 0 / 0 |
+| VPP, IS-IS | behind a switch, BFD | 620 / 610 | 440 / 440 |
+
+Behind a switch almost all of the loss is BFD's detection time, which fast reroute cannot
+shorten: use shorter BFD intervals for that. What it saves there is the SPF run and the
+update of the routes, which is little in a network of four routers. In one of the runs made while the
+lab was written, IS-IS on VPP lost 520 ms without it and 530 ms with it.
+
 ## BGP options lab
 
 `bash lab/bgpextras/verify.sh` (in the private daemon, after `docker compose build`; about
@@ -1328,6 +1378,37 @@ core interface (`show l2vpn`, `Dataplane errors`). A rising `no neighbour` count
 next hop has no ARP entry. If small frames pass but large ones do not, check GRO/LRO on
 the AC (log) and the MTU of the core path, which must fit the frame plus 4 bytes per
 label, 4 for the control word and 14 for the inner Ethernet header.
+
+## EVPN over MPLS
+
+Start with `show l2vpn evpn summary` (dataplane errors are the lines with `%`) and `show l2vpn
+evpn evi detail` ([evpn-mpls.md](evpn-mpls.md)).
+
+| Symptom | What to check |
+|---|---|
+| An instance is `idle` | The line below the table says why: `no router bgp`, `not a member of any bridge-domain` (add `member evpn-instance N`), `no PE address` (`router-id` in `l2vpn evpn` names an interface without an IPv4 address), or a VNI with the same route distinguisher |
+| A PE is missing in `show l2vpn evpn evi N detail` | Its type 3 route: `show bgp l2vpn evpn`. Not there: the family is not activated on a session, or the route reflector does not pass it on. There: the route targets differ (the default is `ASN:N`, so it differs between ASes), or the route says VXLAN |
+| A PE is `down: no labelled path to the PE` | `show ip route` and `show mpls forwarding-table` for the next hop of its routes: LDP or BGP must give a label for exactly this /32, unless the PE is directly connected |
+| `the path to the PE has N labels, at most 2 are possible` | Too many transport labels (for example BGP labeled unicast over LDP with further tunnels) |
+| Small packets cross, large ones do not | The MTU of the core: 1600 for hosts with 1500 |
+| Counters of a PE rise on the sender, not on the receiver | The receiver's core interface: `Core interfaces` in the summary must list it (`mpls ip`, or a connected EVPN neighbor). `l2vpn: decapsulation on core interfaces` in the log: another XDP program is on it |
+| MACs are learned, but the hosts' packets arrive out of order | A P router spreads the flows of an instance by what it takes for an IP header: `control-word` on every PE |
+| Layer 2 works, routing between subnets does not | `show ip route vrf NAME` must have a route with labels. Missing: `advertise l2vpn evpn` in the VRF on **both** PEs, the VRF's `rd` and route targets. Present but not in the kernel: the kernel has no MPLS |
+| `show fabric forwarding anycast-gateway` has a line `routing over MPLS: ...` | The VRF has a `vni` (then it routes over VXLAN) or no `rd` |
+| A point-to-point service is down: `no PE advertises service N` | N is this end's target: the other end needs it as its source, the same route target, and its interface up |
+| `MTU mismatch: local A, PE has B` | Set the same `mtu` on the interfaces of both ends |
+| `no Ethernet A-D route of PE for its segment` | The segment is down at the other PE, or its route is filtered on the way |
+| `standby: PE is the designated forwarder` | Normal on the backup PE of a single-active segment. If the site hangs on this PE, look at the segment on the other one: `show evpn es detail` |
+| A single-active site loses half its packets | One bundle over both PEs: the standby PE drops what arrives. Use one link or bundle per PE |
+| `show evpn es`: `a segment is either in VXLAN or in MPLS instances` | A port of the segment is in a VNI and another in a bridge domain with an instance: use two segments |
+
+Log lines have `proto=evpn encapsulation=mpls`: `evpn instance up` with its labels, and the
+lines of [multihoming](evpn-multihoming.md).
+
+`bash lab/evpn-mpls/run.sh` (in your private Docker daemon) tests it in a VM with
+kernel MPLS: three PEs and FRR as P router and route reflector. It is `vmkernel:evpn-mpls` of
+`lab/test.sh`. `bash lab/evpnrtr/verify.sh` (`interop:evpnrtr`, no VM) has freeRtr as the other
+PE of a point-to-point service; the first run downloads and compiles it.
 
 ## Inter-AS MPLS lab
 
@@ -1461,12 +1542,13 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 |---|---|
 | `show policy-map interface` says `% queues not in place` | The reason follows. `Specified qdisc kind is unknown`: the kernel lacks the module (`sch_cake` for `fair-queue cake`, `sch_htb`, `sch_red`). `Cannot find device`: the interface does not exist yet; the keeper retries every 10 s. `the speed of IF is unknown`: percentages at the top of the policy on a virtual device; use `shape average` in bit/s. |
 | Shaping is applied but latency under load stays high | The shaper must be below the real bottleneck (shape to about 90-95% of the line rate), and the class needs `fair-queue` (or a short `queue-limit`); a plain class-default is a long FIFO. Download bufferbloat needs a shaper in an input policy of the uplink, or on the LAN interface's output. |
+| An OSPF or OSPFv3 interface stays in `Waiting`, its neighbors in `2-Way` | It listens for a designated router for the dead interval (40 seconds by default) before it holds an election. Normal on a LAN whose routers all started together; on a link with two routers use the network type `point-to-point`, see [routing.md](routing.md). |
 | A new BGP or OSPF neighbor does not come up after `control-plane` got a policy | Only sessions that are up are accepted before the policy. `show policy-map control-plane`: a class that drops the connection attempts or hellos counts them as exceeded. Give the routing protocols a class of their own ([qos.md](qos.md#control-plane-policing)). |
 | The router's own downloads or DNS are slow with a control plane policy | Their answers are addressed to the router and take `class-default`: raise its rate or give them a class. |
 | A QoS class counts no packets | `show policy-map interface IF`: the classified counters come from `nft list table inet bgprouter_qos`. Classes are tried in order, so an earlier class (or `match any`) can take the packets; DSCP set by an input policy is seen by the output policy's classification. |
 | A policed class bursts above its CIR after being idle | nftables' byte limiter allows one second at the CIR plus `bc` at once; the long-term rate is the CIR ([qos.md](qos.md#limits-and-differences-from-ios)). |
 | A tunnel is `missing` in `show tunnel`, or the router logs `GRE: ip link add ...` | The kernel refused the device. `File exists`: another tunnel of the same kind has the same endpoints (and key), or a device of that name exists without the alias `bgprouter:gre`. `Unknown device type`: the kernel lacks the module (`ip6_gre`, `ipip`, `sit`, `ip6_tunnel`). |
-| `show tunnel` says `line protocol down:` for a `nat64 clat` or `ds-lite` interface | The reason follows: no NAT64 prefix, delegated prefix or AFTR is known yet. [ipv4-over-ipv6.md](ipv4-over-ipv6.md#watching-it-work) has what to do for each. |
+| `show tunnel` says `line protocol down:` for a `nat64 clat`, `ds-lite`, `map-e`, `nat64 map-t` or `ipv6ip 6rd` interface | The reason follows: no NAT64 prefix, delegated prefix, AFTR, mapping rule or DHCP option is known yet. For 6rd see [tunnels.md](tunnels.md#6rd). [ipv4-over-ipv6.md](ipv4-over-ipv6.md#watching-it-work) has what to do for each. |
 | A tunnel is up but nothing comes back | Tunnels have no keepalive: `up` only says the device exists. Check that the peer has the endpoints reversed and the same mode and key; with `input-policy drop`, the router opens the mode's protocol (47, 4 or 41) from the destination only. A 6in4 tunnel broker needs the router's public address as `tunnel source`; behind NAT it does not work. |
 | Large TCP transfers stall through a tunnel | Path MTU: add `ip tcp adjust-mss` / `ipv6 tcp adjust-mss` on the tunnel (tunnel MTU minus 40 or 60). `show tunnel` shows whether SYNs are being clamped. `no tunnel path-mtu-discovery` lets IPv4 outer packets fragment instead. |
 | `show clock` starts with `*` though `ntp server` is configured | No server is usable. `show ntp associations detail` gives each server's last error: no reply (routing, VRF, firewall on the server's side), `authentication failed` (key or `ntp trusted-key`), `kiss code DENY` (the server refuses us; asked again after an hour), `server is not synchronised`. `show ntp status` shows `clock error` when the kernel refused the change (a container without `CAP_SYS_TIME`). |
@@ -1558,6 +1640,13 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `show interfaces IF` says `Not in effect: link settings ...` | The driver refused `speed`/`duplex`/`no negotiation auto` (virtual NICs often have no settable speed, and some drivers need autonegotiation for 1G and above). The rest of the configuration is applied; remove the setting or pick one the NIC supports. |
 | A port-channel with `link-monitor arp` keeps all members down | No `arp-target` answers ARP through the channel: the targets must be on the channel's subnet and reachable. `show etherchannel detail` shows the link failure count per member; switch to `link-monitor mii` to confirm the links themselves are up. |
 | A multicast group is not forwarded | From the receiver back: `show ip igmp groups` (the membership; none: the host or a snooping switch), `show ip pim rp-hash GROUP` (an RP; it must be the same on every router), `show ip mroute GROUP`: an incoming interface `Null` means that there is no unicast route to the RP or source, an RPF neighbor `0.0.0.0` on a remote source that the next hop is no PIM neighbor (`show ip pim neighbor`). Flag `P` is normal without receivers. |
+| IGMP proxy: the provider sends, the TV shows nothing | `show ip igmp interface`: is the group joined upstream? `show ip mroute GROUP`: incoming interface `Null` or another one means the route to the source does not lead upstream: `ip mroute SOURCE MASK INTERFACE`. Then the firewall: the stream is new inbound UDP. |
+| An MSDP peer does not come up | `show ip msdp peer`: the last error. Both sides must name each other's address (`connect-source`), and passwords must match: with a wrong one the connection just times out. The side with the higher address shows `Listen` and waits. |
+| An MSDP peer is up but sources are missing | `show ip msdp peer`: `refused` counts what the filter, a limit or the RPF check stopped, and the log says which (`msdp: sources refused`). Not on the way to the RP: set `remote-as`, a mesh group or `ip msdp default-peer`. On the sending side the source must be `local` in `show ip msdp sa-cache`: only the RP it registers with announces it. |
+| MSDP lists a source, the receivers get nothing | `show ip mroute GROUP` on the RP: the (S,G) entry needs an incoming interface with an RPF neighbor, so a route to the source and PIM on the link. |
+| A host's join is ignored | `show ip igmp interface` (or `show ipv6 mld interface`): the refusals count joins stopped by `ip igmp limit` or `ip igmp access-group`. The limit also counts groups of hosts that left without saying so, until they time out (about 260 s). |
+| A source's stream never reaches receivers behind the RP, its Registers are stopped | `ip pim accept-register` on the RP refuses it. |
+| IPv6 groups of ff70::/12 have an RP nobody configured | That is the RP in the group's address: `show ipv6 pim group-map GROUP` says `embedded`. `no ipv6 pim rp embedded` ignores it. If the RP is this router, it also needs `ipv6 pim rp-address` with that address. |
 | `show ip pim interface` says an interface is `not running` | The reason is behind it: no address, link down, or not in this VRF. It starts by itself when that is solved. |
 | Some groups of a range work and others do not, with several candidate RPs | The routers hash differently (`show ip pim rp-hash GROUP` here, `show ip pim rp-info` on FRR): FRR hashes the range, not the group. Give the candidates different priorities or use hash length 0. |
 | Routers have different RPs for a group | A static RP hides a learned one: compare `show ip pim rp mapping`. With a BSR, all must show the same one in `show ip pim bsr-router`: `ip pim bsr-border` or a missing RPF route to its address stops the messages. With Auto-RP, a router between without `ip pim autorp listener` does not pass 224.0.1.39 and 224.0.1.40 on. |
@@ -1690,6 +1779,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Routes redistributed inside an OSPFv3 NSSA do not leave the area | On the ASBR, `show ipv6 interface`: a global address on an interface of the area | Without a global address the type 7 LSA has no forwarding address, and border routers do not translate it. Give a loopback in the area one. |
 | Log line `LSP is larger than the interface can send` | `lsp-mtu` (default 1492) of the router named in `lsp`, and the interface's MTU | Set `lsp-mtu` to at most the smallest link MTU minus 3 on every IS-IS router. Until then the neighbor misses the routes in that LSP. |
 | `ospfv3 N ipv4 area A` is configured, and no neighbor appears | `show ospfv3 ipv4 interface IF` must list the interface; `debug ipv6 ospf` names what is dropped | The interface needs IPv6 (a link-local address, `show ipv6 interface IF`), and the neighbor an IPv4 address family with the same instance ID (64 unless set). FRR has none. A router that uses instance 64 for plain OSPFv3 does not set the AF-bit and is ignored. |
+| An OSPFv3 virtual link stays down | `show ipv6 ospf virtual-links` gives the reason; `show ipv6 ospf database detail adv-router PEER` must show a /128 with `LA` in the transit area | `not reachable through the transit area`: no path inside that area. `no global address`: give this router one on an interface in the transit area. `announces no address`: the far end has no `virtual-link` with our router ID, or no global address there. Up without a neighbor: the timers or keys differ. |
+| Routes from an OSPFv3 NSSA vanish elsewhere after `filter-list` or `prefix-suppression` | `show ipv6 route ADDRESS` for the forwarding address (`show ipv6 ospf database detail`) | The forwarding address must be reachable (RFC 5340 4.8.5). Permit it, or set `area N nssa translate type7 suppress-fa` on the border router. |
 | OSPFv3 IPv4 neighbor Full, but the other router does not install our routes | `show ip interface brief`: an IPv4 address on the link | Our link LSA has no next hop for it then. Give the interface an address, or `ip unnumbered`. |
 | `show ip route` has a prefix through OSPF, although OSPFv3 has it with a lower metric | `show ip route PREFIX` | OSPFv2 wins at the same distance: set `distance` in the OSPFv3 address family below 110, or under `router ospf` above it. |
 | OSPF neighbor stuck with `dbd mtu mismatch` | The two ends of the link have different MTUs (`ours=` is the MTU the router uses now, `theirs=` the neighbor's). Set the same `mtu` on both. On the Cisco side OSPF uses `ip mtu`, which can differ from `mtu`. Where they must differ (a configuration from VyOS or FRR with `mtu-ignore`), set `ip ospf mtu-ignore` / `ipv6 ospf mtu-ignore` on the interface: one end is enough, because the router then advertises MTU 0. After an `mtu` change the log shows `interface MTU changed` within 2 seconds; before this release OSPF kept the MTU it started with until the interface left OSPF and came back. |
@@ -1718,7 +1809,11 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | The server bundles only the links to one VTEP | The LACP system ID differs: `show evpn es detail` on both, `cat /proc/net/bonding/bond0` on a Linux server. It comes from `identifier type 3 system-mac`, or `lacp system-mac`. |
 | Broadcasts (ARP) do not reach a multihomed server | `show evpn es-evi` on every VTEP of the segment: exactly one must be the forwarder. None: the algorithms differ (FRR blocks if any VTEP does not use `preference`). |
 | Broadcasts reach a multihomed server twice, or come back to it | More than one forwarder: the VTEPs do not see each other's type 4 routes (`show evpn es detail` must list both; check the ESI, and that the route reflector passes `l2vpn evpn` on). An error line in `show evpn es` says that the filter is not in place. FRR on plain Linux has no such filter ([limits](evpn-multihoming.md#limits)). |
-| Traffic to a multihomed server uses one VTEP only | `show evpn l2-nh` on the sending VTEP: one VTEP listed means that the other's type 1 routes are missing or have other route targets; `per MAC` means that the kernel has no FDB next hop groups. |
+| Traffic to a multihomed server uses one VTEP only | Normal with `redundancy single-active`. Else: `show evpn l2-nh` on the sending VTEP: one VTEP listed means that the other's type 1 routes are missing or have other route targets; `per MAC` means that the kernel has no FDB next hop groups. |
+| Nothing passes on one of the ports of a single-active segment | Normal on every VTEP that is not the designated forwarder: `show evpn es detail` says `blocked`. If **no** VTEP forwards, it is the first `df-election wait-time` seconds after a start, or the VTEPs disagree about who is in the election: compare the lists of VTEPs. |
+| Log line `single-active ethernet segment not blocked: frames can loop through the site` | The kernel refused the tc program that blocks the port (the error says why; `CONFIG_NET_CLS_BPF` and `clsact` are needed). Shut the port until it is fixed. |
+| Log line `routes of a vtep not used: its address is not of this vtep's address family`, or a VTEP is missing in `show evpn vni` | One of the two VTEPs has an IPv4 address and the other an IPv6 one. All VTEPs of a VNI must have the same family ([evpn.md](evpn.md#ipv6-underlay)). |
+| Large packets between hosts are lost with an IPv6 underlay, small ones pass | VXLAN over IPv6 adds 70 bytes, 20 more than over IPv4: the underlay's `mtu` must be 1570 or more for hosts with 1500. |
 | Hosts cannot reach their anycast gateway | `show fabric forwarding anycast-gateway`: the VNI must say `Anycast yes`; a line starting with `%` says what is missing. Hosts behind a VTEP without the gateway get no answer, because the other VTEPs keep theirs to themselves: configure it there too, or use `default-gateway advertise` ([evpn-irb.md](evpn-irb.md#a-central-gateway)). |
 | Host routes of other VTEPs are missing in a VRF | `show evpn arp-cache` on the VTEP of the host: is the address `local`? Not listed: `IP learning` is `no`, the address is outside the interface's subnets, or the host has never spoken. Listed: `show bgp l2vpn evpn` must show the route with the L3VNI and the VRF's route target; the receiving VRF needs `vni` and an interface in a VNI that learns, or `evpn host-routes`. |
 | Hosts of different VNIs reach each other one way only | Strict `rp_filter` on `br<VNI>` or the L3VNI's bridge, or a VTEP without the VRF's `redistribute connected`. |

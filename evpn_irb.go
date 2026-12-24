@@ -101,6 +101,7 @@ func (e *EVPN) SetIRB(p irbPlan) {
 	if e.irb.started {
 		e.irb.apply()
 	}
+	e.mh.poke() // the segments' routes carry the route targets of the VRFs
 }
 
 func (i *evpnIRB) vni(v *evpnVNI) irbVNI { return i.plan.VNIs[v.vni] }
@@ -170,20 +171,32 @@ func (i *evpnIRB) apply() {
 	i.advertiseSVIs()
 }
 
+// forget undoes what the dataplane was told about a VNI.
+func (i *evpnIRB) forget(v *evpnVNI) {
+	had := i.set[v.vni]
+	i.silence(v)
+	if had.gateway != "" {
+		i.e.warn("anycast gateway filter", i.dp.Gateway(v, nil, nil))
+	}
+	if had.suppress {
+		i.e.warn("arp suppression", i.dp.Suppress(v, false))
+	}
+	delete(i.set, v.vni)
+}
+
+// silence stops listening on a VNI's ports; apply starts again.
+func (i *evpnIRB) silence(v *evpnVNI) {
+	if had := i.set[v.vni]; had.stop != nil {
+		had.stop()
+		had.stop = nil
+		i.set[v.vni] = had
+	}
+}
+
 // stop undoes everything; the received routes are gone by now.
 func (i *evpnIRB) stop() {
 	for _, v := range i.e.sortedVNIs() {
-		had := i.set[v.vni]
-		if had.stop != nil {
-			had.stop()
-		}
-		if had.gateway != "" {
-			i.e.warn("anycast gateway filter", i.dp.Gateway(v, nil, nil))
-		}
-		if had.suppress {
-			i.e.warn("arp suppression", i.dp.Suppress(v, false))
-		}
-		delete(i.set, v.vni)
+		i.forget(v)
 	}
 	for n := range i.svi {
 		i.e.bgp.RemoveLocal(n)
@@ -208,7 +221,7 @@ func (i *evpnIRB) advertiseSVIs() {
 			continue // the next poll
 		}
 		for _, a := range p.Addrs {
-			n, extra := (&evpnRoute{Type: evpnMACIP, RD: v.rd, MAC: mac, IP: a.Addr(), Labels: []uint32{v.vni}}).nlri()
+			n, extra := (&evpnRoute{Type: evpnMACIP, RD: v.rd, MAC: mac, IP: a.Addr(), Labels: []uint32{v.labelField()}}).nlri()
 			at := e.attrs(v, false)
 			if p.DefGW {
 				at.ExtCommunities = append(at.ExtCommunities, macMobilityEC(0, true), defaultGatewayEC)
@@ -371,6 +384,7 @@ type IRBVNIStatus struct {
 	Bridge     string          `json:"bridge"`
 	VRF        string          `json:"vrf,omitempty"`
 	L3VNI      uint32          `json:"l3vni,omitempty"`
+	L3Label    uint32          `json:"l3_label,omitempty"` // over MPLS
 	Addresses  []string        `json:"addresses,omitempty"`
 	Gateway    bool            `json:"anycast_gateway"`
 	Learn      bool            `json:"ip_local_learning"`
@@ -395,7 +409,7 @@ func (e *EVPN) IRBStatus() IRBStatus {
 	now := e.now()
 	for _, v := range e.sortedVNIs() {
 		p := e.irb.vni(v)
-		s := IRBVNIStatus{VNI: v.vni, Bridge: v.bridge, VRF: p.VRF, L3VNI: p.L3VNI, Gateway: p.Gateway, Learn: p.Learn,
+		s := IRBVNIStatus{VNI: v.vni, Bridge: v.bridge, VRF: p.VRF, L3VNI: p.L3VNI, L3Label: p.L3Label, Gateway: p.Gateway, Learn: p.Learn,
 			Suppress: p.Suppress, Advertise: p.SVI, DefGW: p.DefGW, Hosts: []IRBHostStatus{}}
 		for _, a := range p.Addrs {
 			s.Addresses = append(s.Addresses, a.String())

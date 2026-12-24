@@ -33,6 +33,39 @@ netlink).
 
 A received route is used only if one of its route targets is in the VNI's import list.
 
+## IPv6 underlay
+
+`vtep source` takes an IPv4 or an IPv6 address:
+
+```
+interface Loopback0
+ ipv6 address 2001:db8:0:ff::1/128
+router bgp 65001
+ neighbor 2001:db8:1::1 remote-as 65100
+ address-family ipv6 unicast
+  neighbor 2001:db8:1::1 activate
+  network 2001:db8:0:ff::1/128
+ address-family l2vpn evpn
+  neighbor 2001:db8:1::1 activate
+l2vpn evpn
+ vtep source 2001:db8:0:ff::1
+ vni 10100
+  member interface eth2
+```
+
+Everything works as over IPv4: VNIs, type 5 routes and symmetric IRB (IPv4 and IPv6 routes of the
+VRFs then have the VTEP's IPv6 address as gateway), Ethernet segments, and VPP. What to know:
+
+- **One family per fabric.** A VTEP has one address. Routes of VTEPs of the other family are not
+  used, with one log line per VTEP: `routes of a vtep not used`. To change a fabric, change all
+  VTEPs of a VNI in one go; a new `vtep source` rebuilds the VXLAN devices.
+- **70 bytes of overhead** instead of 50: hosts with an MTU of 1500 need 1570 in the underlay.
+- The address must be global or unique local, not link-local. The BGP sessions can still be
+  [unnumbered](routing.md#bgp-unnumbered).
+- **UDP checksums** are sent, and packets with a zero checksum are accepted too, as RFC 7348 asks and
+  hardware VTEPs send them.
+- FRR can do it from release 10.6; the lab uses 10.7.1.
+
 ## How local MACs are learned
 
 Every 2 seconds the router reads the bridge FDB. MACs learned on access ports are
@@ -46,6 +79,9 @@ it with the MAC mobility community and a sequence number one higher (RFC 7432 se
 15). The old VTEP sees the higher number and withdraws its own route. With equal numbers
 the lower VTEP address wins, so all VTEPs agree. `show bgp l2vpn evpn` shows the number
 as `MM:N`. A route marked *sticky* (a static MAC of another VTEP) is never overridden.
+
+**A segment that fails** takes the MACs and host routes behind it along with one message; see
+[mass withdrawal](evpn-multihoming.md#how-it-works).
 
 **Duplicate addresses.** If a MAC moves to this VTEP more than 5 times in 180 seconds,
 two hosts use one address or there is a loop. The router logs `duplicate mac` and leaves

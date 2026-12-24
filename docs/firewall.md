@@ -698,7 +698,7 @@ Rules:
   A zone-pair to `self` therefore does not cut BGP, OSPF or the other protocols the
   configuration itself runs. Those allowances ([firewall_allow.go](../firewall_allow.go))
   are: ICMP and ICMPv6 to the router from anywhere; BGP and BFD from configured
-  neighbors; OSPF, OSPFv3, PIM, IGMP and LDP on the interfaces that run them; the DHCP
+  neighbors; OSPF, OSPFv3, PIM, IGMP, MLD, MSDP and LDP on the interfaces that run them; the DHCP
   and DHCPv6 server on pool interfaces; the DHCP clients on the WAN interface; WireGuard
   and GRE endpoints; and, when configured, VXLAN and multi-hop BFD from any interface
   that is not `ip nat outside`. A zone-pair to `self` cannot drop these (ping to the router

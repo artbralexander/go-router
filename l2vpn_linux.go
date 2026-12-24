@@ -48,9 +48,13 @@ const (
 type l2pwState struct {
 	outer, inner int
 	rxLabel      uint32
-	local        bool   // a pw-ether pair: not ours to delete
-	txSaved      []byte // the tx counters while the pseudowire is down
-	rxSaved      []byte // the rx counters while it has no label
+	local        bool      // a pw-ether pair: not ours to delete
+	rx2          [2]uint32 // EVPN: the flood label and a segment's (evpn_mpls_linux.go)
+	evi          uint32
+	esi          []uint32 // EVPN: the segments with an encapsulation of their own
+	txSaved      []byte   // the tx counters while the pseudowire is down
+	rxSaved      []byte   // the rx counters while it has no label
+	wire         int      // evWirePort: the group in the map
 }
 
 type l2xcState struct {
@@ -63,6 +67,8 @@ type linuxL2DP struct {
 	mu            sync.Mutex
 	nl            *nlSock
 	tx, rx, xc    int
+	rx2           int      // two labels: EVPN and Ethernet segments
+	ev            *linuxEV // maps and programs of EVPN (evpn_mpls_linux.go)
 	enc, dec, xcp int
 	dtc           int // the tc decapsulation program
 	decID         uint32
@@ -70,6 +76,7 @@ type linuxL2DP struct {
 	coreTC        map[string]int // core interfaces with VLAN subinterfaces: tc, not XDP
 	pws           map[string]*l2pwState
 	bridges       map[int]bool
+	routed        map[int]bool // bridge domains with an interface
 	xcs           map[string]*l2xcState
 }
 
@@ -77,8 +84,8 @@ type linuxL2DP struct {
 // earlier run left behind.
 func newL2Dataplane() (l2Dataplane, error) {
 	l2vpnCleanupStale()
-	d := &linuxL2DP{tx: -1, rx: -1, xc: -1, enc: -1, dec: -1, xcp: -1, dtc: -1,
-		core: map[string]int{}, coreTC: map[string]int{}, pws: map[string]*l2pwState{}, bridges: map[int]bool{}, xcs: map[string]*l2xcState{}}
+	d := &linuxL2DP{rx2: -1, tx: -1, rx: -1, xc: -1, enc: -1, dec: -1, xcp: -1, dtc: -1,
+		core: map[string]int{}, coreTC: map[string]int{}, pws: map[string]*l2pwState{}, bridges: map[int]bool{}, routed: map[int]bool{}, xcs: map[string]*l2xcState{}}
 	err := d.init()
 	if err != nil {
 		d.closeFDs()
@@ -98,6 +105,9 @@ func (d *linuxL2DP) init() error {
 	if d.rx, err = bpfMapNewNamed(bpfMapHash, 4, pwRxValueLen, l2vpnMapSize, 0, "bgpr_pw_rx"); err != nil {
 		return err
 	}
+	if d.rx2, err = bpfMapNewNamed(bpfMapHash, 8, pwRxValueLen, l2vpnMapSize, 0, "bgpr_pw_rx2"); err != nil {
+		return err
+	}
 	if d.xc, err = bpfMapNewNamed(bpfMapHash, 4, 4, l2vpnMapSize, 0, "bgpr_pw_xc"); err != nil {
 		return err
 	}
@@ -115,13 +125,13 @@ func (d *linuxL2DP) init() error {
 	if d.enc, err = load(bpfProgSchedCl, pwEncProgram(d.tx), pwEncName); err != nil {
 		return err
 	}
-	if d.dec, err = load(bpfProgXDP, pwDecProgram(d.rx), pwDecName); err != nil {
+	if d.dec, err = load(bpfProgXDP, pwDecProgram(d.rx, d.rx2), pwDecName); err != nil {
 		return err
 	}
 	if d.xcp, err = load(bpfProgSchedCl, pwXCProgram(d.xc), pwXCName); err != nil {
 		return err
 	}
-	if d.dtc, err = load(bpfProgSchedCl, pwDecTCProgram(d.rx), pwDecTCName); err != nil {
+	if d.dtc, err = load(bpfProgSchedCl, pwDecTCProgram(d.rx, d.rx2), pwDecTCName); err != nil {
 		return err
 	}
 	if d.decID, _, err = bpfProgInfo(d.dec); err != nil {
@@ -131,7 +141,7 @@ func (d *linuxL2DP) init() error {
 }
 
 func (d *linuxL2DP) closeFDs() {
-	for _, fd := range []*int{&d.enc, &d.dec, &d.xcp, &d.dtc, &d.tx, &d.rx, &d.xc} {
+	for _, fd := range []*int{&d.enc, &d.dec, &d.xcp, &d.dtc, &d.tx, &d.rx, &d.rx2, &d.xc} {
 		if *fd >= 0 {
 			syscall.Close(*fd)
 			*fd = -1
@@ -337,7 +347,14 @@ func (d *linuxL2DP) SetPW(p l2PWPlan) error {
 			return fmt.Errorf("l2vpn: %s isolated: %w", innerName, err)
 		}
 	}
-	if err := tcAttachIngress(d.nl, outer, d.enc, pwEncName); err != nil {
+	prog, name, err := d.evProgram(&p) // for a pseudowire: d.enc
+	if err != nil {
+		return fmt.Errorf("l2vpn: %s: %w", outerName, err)
+	}
+	if err := d.evDevice(st, &p); err != nil {
+		return err
+	}
+	if err := tcAttachIngress(d.nl, outer, prog, name); err != nil {
 		return fmt.Errorf("l2vpn: %s: %w", outerName, err)
 	}
 	if err := d.setRx(st, p, outer); err != nil {
@@ -359,6 +376,9 @@ func (d *linuxL2DP) SetPW(p l2PWPlan) error {
 
 // setRx points the pseudowire's label at its outer end (decapsulation).
 func (d *linuxL2DP) setRx(st *l2pwState, p l2PWPlan, outer int) error {
+	if p.RxESI != 0 {
+		return d.setRx2(st, p, outer)
+	}
 	if st.rxLabel != 0 && st.rxLabel != p.RxLabel {
 		st.rxSaved = d.lookup(d.rx, st.rxLabel, pwRxValueLen)
 		_ = bpfMapOp(bpfMapDelete, d.rx, l2key(st.rxLabel), nil)
@@ -386,6 +406,9 @@ func (d *linuxL2DP) setRx(st *l2pwState, p l2PWPlan, outer int) error {
 // setTx installs the encapsulation, or removes it while the pseudowire is down
 // (keeping its counters).
 func (d *linuxL2DP) setTx(st *l2pwState, p l2PWPlan, outer int) error {
+	if p.EV == evMain || p.EV == evFlood || p.EV == evWirePort {
+		return nil // its next hops are per MAC; it has none
+	}
 	if p.Up {
 		v := p.Tx.bytes()
 		old := d.lookup(d.tx, uint32(outer), pwTxValueLen)
@@ -481,6 +504,7 @@ func (d *linuxL2DP) DelPW(name string) error {
 		}
 		_ = bpfMapOp(bpfMapDelete, d.tx, l2key(uint32(st.outer)), nil)
 		_ = bpfMapOp(bpfMapDelete, d.xc, l2key(uint32(st.inner)), nil)
+		d.evForget(st)
 		delete(d.pws, name)
 	}
 	if isPWEther(name) {
@@ -530,6 +554,7 @@ func (d *linuxL2DP) Counters(pw string) (l2PWCounters, bool) {
 		rx = st.rxSaved
 	}
 	c.RxPackets, c.RxBytes, c.RxDropped = pwRxCounters(rx)
+	d.evCounters(st, &c)
 	return c, true
 }
 
@@ -578,6 +603,12 @@ func (d *linuxL2DP) SetBridge(b l2BridgePlan) error {
 	if err != nil {
 		return err
 	}
+	if b.Routed != d.routed[b.ID] { // evpn_mpls_linux.go
+		if err := routedBridge(d.nl, br, b.Routed); err != nil {
+			return fmt.Errorf("l2vpn: bridge-domain %d: %w", b.ID, err)
+		}
+		d.routed[b.ID] = b.Routed
+	}
 	want := map[string]bool{}
 	var errs []error
 	for _, ac := range b.Interfaces {
@@ -614,6 +645,7 @@ func (d *linuxL2DP) DelBridge(id int) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.bridges, id)
+	delete(d.routed, id)
 	return l2DeleteOwned(d.nl, l2BridgeName(id))
 }
 
@@ -867,6 +899,7 @@ func (d *linuxL2DP) Close() {
 	for ac := range d.xcs {
 		_ = d.delXconnect(ac)
 	}
+	d.evClose()
 	for name, idx := range d.core {
 		d.detachDec(idx)
 		delete(d.core, name)
@@ -921,6 +954,9 @@ func l2vpnCleanupStale() {
 		}
 		_ = l2tcDetach(nl, ifc.Index, pwXCName)
 		_ = l2tcDetach(nl, ifc.Index, pwDecTCName)
+		if l2tcHasAt(nl, ifc.Index, tcEgressParent, evSplitName) { // evpn_mpls_linux.go
+			_ = nl.request(syscall.RTM_DELTFILTER, 0, tcMsg(ifc.Index, 1, tcEgressParent, mhTCInfo()))
+		}
 	}
 }
 

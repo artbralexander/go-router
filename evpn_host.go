@@ -254,16 +254,18 @@ func (e *EVPN) advertiseHost(v *evpnVNI, a netip.Addr, h *evpnHost) {
 	l := v.local[h.mac]
 	p := e.irb.vni(v)
 	mac, _ := net.ParseMAC(h.mac)
-	r := &evpnRoute{Type: evpnMACIP, RD: v.rd, ESI: l.esi, MAC: mac, IP: a, Labels: []uint32{v.vni}}
+	r := &evpnRoute{Type: evpnMACIP, RD: v.rd, ESI: l.esi, MAC: mac, IP: a, Labels: []uint32{v.labelField()}}
 	at := e.attrs(v, false)
-	if p.L3VNI != 0 && p.subnet(a) {
-		r.Labels = append(r.Labels, p.L3VNI)
+	if l3 := p.L3VNI | p.L3Label<<4; l3 != 0 && p.subnet(a) {
+		r.Labels = append(r.Labels, l3)
 		for _, rt := range p.L3RT {
 			if !slices.Contains(at.ExtCommunities, rt) {
 				at.ExtCommunities = append(at.ExtCommunities, rt)
 			}
 		}
-		at.ExtCommunities = append(at.ExtCommunities, routerMACComm(routerMAC(e.id)))
+		if p.L3VNI != 0 {
+			at.ExtCommunities = append(at.ExtCommunities, routerMACComm(routerMAC(e.id)))
+		}
 	}
 	if l.seq > 0 {
 		at.ExtCommunities = append(at.ExtCommunities, macMobilityEC(l.seq, false))
