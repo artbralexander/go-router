@@ -164,9 +164,8 @@ func TestISISMultiTopologyFastReroute(t *testing.T) {
 			}
 			wantBackup(t, x.with, get(x.with), x.via)
 			wantRoute(t, r[0], x.without, map[string]string{v4: "10.0.12.2", v6: "fe80::2"}[x.without])
-			if y, _ := get(x.without)(); y.Backup != nil {
-				t.Errorf("%s would loop through %s: %+v", x.without, x.loop, *y.Backup)
-			}
+			// (until r3's LSP has its link to r1, r3 looks as if it had no way back)
+			eventually(t, 10*time.Second, x.without+" would loop through "+x.loop, func() bool { y, ok := get(x.without)(); return ok && y.Backup == nil })
 			seen := map[string]int{}
 			for _, st := range r[0].s.FRRStatus() {
 				for _, v := range st.Routes {
