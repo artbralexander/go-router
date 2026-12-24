@@ -40,8 +40,8 @@ wait_for() { s=$1 n=$2 i=0; shift 2; while :; do "$@" >/tmp/o 2>&1 && { ok "$n (
 cli() { ip netns exec r1 bgprouter cli "$@"; }
 says() { cli -c "show l2vpn atom vc detail" | tee /tmp/o2 | grep -E "$1" || { cat /tmp/o2; false; }; }
 for n in r1 fr ce1; do ip netns add $n; ip -n $n link set lo up; done
-ip link add e0 netns r1 type veth peer name f0 netns fr; ip -n fr link set f0 up
-ip link add p1 netns r1 type veth peer name m1 netns ce1; ip -n ce1 link set m1 up
+ip link add e0 netns r1 type veth peer name f0 netns fr; ip -n fr link set f0 up; ip -n r1 link set e0 up
+ip link add p1 netns r1 type veth peer name m1 netns ce1; ip -n ce1 link set m1 up; ip -n r1 link set p1 up
 ip netns exec fr sysctl -qw net.ipv6.conf.f0.disable_ipv6=1
 ip -n ce1 addr add 10.10.1.1/24 dev m1; ip -n ce1 addr add 2001:db8:1::1/64 dev m1 nodad
 mkdir -p /run/bgprouter
@@ -110,6 +110,7 @@ freertr /tmp/sw1
 traffic "freeRtr as server"
 cli -c "show l2tp tunnel" -c "show l2tp session all"
 echo "== the peer disappears =="
+check "up before the failure" says "VC status: up"
 kill $jv $raw; wait $jv $raw 2>/dev/null
 wait_for 90 "a dead peer: down" says "VC status: down"
 echo "== freeRtr opens as a client, too =="
