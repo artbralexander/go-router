@@ -602,21 +602,23 @@ func TestSRISISNetwork(t *testing.T) {
 		}
 	}
 	// the topology for later users: a sees b's three links with their SIDs, and the LAN
-	v := net[0].sr.view("isis")
-	labels, lans := 0, 0
-	for _, x := range v.Nodes {
-		if x.Name == "b" {
-			for _, l := range x.Links {
-				labels += len(l.Labels)
+	// (a's copy follows b's, and the LAN's designated router may still be changing)
+	var v *srView
+	eventually(t, 20*time.Second, "a's view of b's adjacency SIDs and of the LAN", func() bool {
+		v = net[0].sr.view("isis")
+		labels, lans := 0, 0
+		for _, x := range v.Nodes {
+			if x.Name == "b" {
+				for _, l := range x.Links {
+					labels += len(l.Labels)
+				}
+			}
+			if x.Pseudo && len(x.Links) == 3 {
+				lans++
 			}
 		}
-		if x.Pseudo && len(x.Links) == 3 {
-			lans++
-		}
-	}
-	if labels != 3 || lans != 1 {
-		t.Errorf("a's view of b: %d adjacency SIDs, %d LANs", labels, lans)
-	}
+		return labels == 3 && lans == 1
+	})
 	if s := v.nodeSIDs("0000.0000.0005"); len(s) != 1 || s[0].Index != 5 {
 		t.Errorf("node SID of e: %+v", s)
 	}
@@ -874,4 +876,16 @@ func TestSRShow(t *testing.T) {
 		}
 	}
 	t.Log("\n" + text)
+}
+
+func TestSRFailuresByReason(t *testing.T) {
+	f := map[uint32]string{17: "busy"}
+	for l := uint32(16001); l <= 16010; l++ {
+		f[l] = "no MPLS"
+	}
+	got := srFailures(f)
+	want := []string{"label 17: busy", "label 16001, 16002, 16003, 16004, 16005, 16006, 16007, 16008, and 2 more: no MPLS"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q", got)
+	}
 }

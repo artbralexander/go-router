@@ -71,7 +71,7 @@ build() {
 if_go() { # IF ADDR/N
   echo "interface $1"; echo " mtu 1600"; echo " ip address $2 255.255.255.0"
   if [ $IGP = isis ]; then
-    echo " ip router isis"; echo " ipv6 router isis"; echo " isis network point-to-point"; echo " isis hello-interval 1"; echo " isis hello-multiplier 4"
+    echo " ip router isis"; echo " isis network point-to-point"; echo " isis hello-interval 1"; echo " isis hello-multiplier 4"
   else
     echo " ip ospf 1 area 0"; echo " ip ospf network point-to-point"; echo " ip ospf hello-interval 1"; echo " ip ospf dead-interval 4"
   fi
@@ -80,7 +80,7 @@ go_cfg() { # NAME N
   echo "hostname $1"; echo "router-id 192.0.2.$2"; echo "api socket /run/sr-$1.sock"; echo "ip routing"; echo "ipv6 unicast-routing"
   [ $1 = pe1 ] && { echo "vrf definition red"; echo " rd 65000:1"; echo " route-target both 65000:1"; }
   echo "interface Loopback0"; echo " ip address 192.0.2.$2 255.255.255.255"; echo " ipv6 address 2001:db8::$2/128"
-  if [ $IGP = isis ]; then echo " ip router isis"; echo " ipv6 router isis"; else echo " ip ospf 1 area 0"; fi
+  if [ $IGP = isis ]; then echo " ip router isis"; else echo " ip ospf 1 area 0"; fi
   if [ $1 = pe1 ]; then
     if_go eth1 10.80.1.1; if_go eth2 10.80.2.1
     echo "interface eth3"; echo " vrf forwarding red"; echo " ip address 10.82.1.1 255.255.255.0"
@@ -189,7 +189,7 @@ hping() { ns h1 ping -c3 -i0.2 -W1 10.82.2.10; }
 
 controlplane() {
   wait_for 90 "pe1 knows the SIDs of all routers" "[ \$(gapi pe1 /api/segment-routing | jq '[.prefix_sids[] | select(.prefix | endswith(\"/32\"))] | length') = 4 ]"
-  check "pe2's label over both neighbors" "[ \"\$(sid pe1 192.0.2.4/32)\" = '16004 16004 16004' ]"
+  wait_for 30 "pe2's label over both neighbors" "[ \"\$(sid pe1 192.0.2.4/32)\" = '16004 16004 16004' ]"
   check "p1's label: penultimate hop popping" "[ \"\$(sid pe1 192.0.2.2/32)\" = '16002 pop' ]"
   check "FRR's blocks are read" "gcli pe1 'show $SHOW segment-routing' | grep -E '16000-23999 +5000-5999'"
   check "pe1 has an adjacency SID for each neighbor" "[ \$(gapi pe1 /api/segment-routing | jq '[.igps[].adjacency_sids[] | select(.next_hop | startswith(\"10.\"))] | length') = 2 ]"

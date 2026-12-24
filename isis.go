@@ -529,7 +529,7 @@ func (s *ISIS) markDirty() { s.eachLevel(func(lv *isisLevel) { lv.dirty = true }
 func (s *ISIS) markSPF()   { s.eachLevel(func(lv *isisLevel) { lv.spfDirty = true }) }
 
 func (s *ISIS) recvLoop(ctx context.Context, c *isisCircuit) {
-	buf := make([]byte, 9000)
+	buf := make([]byte, 16384) // a hello may be padded to a jumbo MTU
 	for {
 		pdu, src, err := c.conn.Recv(buf)
 		if err != nil {

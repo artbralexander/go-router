@@ -44,6 +44,7 @@ have unit tests only.
 | IS-IS | The up/down bit of narrow prefixes was ignored; metrics above the RFC 5305 limits were used | Honoured; such links and prefixes are not used |
 | IS-IS | `no ip router isis` did nothing on an interface with another `isis ...` line | Stops IS-IS there and removes those lines |
 | IS-IS | CSNP ranges left gaps, and CSNPs and PSNPs did not fit links with an MTU below 1500 | Contiguous ranges, sized to the circuit |
+| IS-IS (`lab/sr`) | No adjacency on a link with an MTU above 1500 with a neighbor that pads its hellos to the MTU (FRR): long LLC frames (type 0x8870) were dropped | They are received, and sent for a PDU that needs one |
 
 ## OSPFv2
 

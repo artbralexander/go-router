@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -144,7 +145,9 @@ func (s *SR) addMPLSStatus(st *MPLSStatus) {
 	defer s.mu.Unlock()
 	for l, e := range s.res.Load().lfib {
 		e.Paths = slices.Clone(e.Paths)
-		e.Reason = s.failed[l]
+		if st.Kernel { // else the kernel has no label at all, which "show mpls" says once
+			e.Reason = s.failed[l]
+		}
 		st.Forwarding = append(st.Forwarding, e)
 	}
 	slices.SortStableFunc(st.Forwarding, func(a, b lfibEntry) int { return cmp.Compare(a.Label, b.Label) })
@@ -254,10 +257,26 @@ func (s *SR) Status() SRStatus {
 		}
 		st.IGPs = append(st.IGPs, g)
 	}
-	for _, l := range slices.Sorted(maps.Keys(s.failed)) {
-		st.Failed = append(st.Failed, fmt.Sprintf("label %d: %s", l, s.failed[l]))
-	}
+	st.Failed = srFailures(s.failed)
 	return st
+}
+
+// srFailures lists the labels the kernel refused, one line for each reason: without MPLS
+// in the kernel it refuses all of them.
+func srFailures(failed map[uint32]string) []string {
+	by := map[string][]string{}
+	for _, l := range slices.Sorted(maps.Keys(failed)) {
+		by[failed[l]] = append(by[failed[l]], strconv.FormatUint(uint64(l), 10))
+	}
+	var out []string
+	for _, why := range slices.Sorted(maps.Keys(by)) {
+		ls := by[why]
+		if n := len(ls); n > 8 {
+			ls = append(ls[:8:8], fmt.Sprintf("and %d more", n-8))
+		}
+		out = append(out, fmt.Sprintf("label %s: %s", strings.Join(ls, ", "), why))
+	}
+	return out
 }
 
 func (r *Router) registerSRAPI(mux *apiMux) {
