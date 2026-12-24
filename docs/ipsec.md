@@ -386,6 +386,9 @@ entries are still tried, and what no entry permits is sent as it is.
   rate limits, time ranges or names, so a list with such a line is refused.
 - **A peer may narrow.** If its list is smaller, the SA is for the common part, and a
   packet outside it asks for another SA. If the peer has none for it, it is dropped.
+  The line then waits before it asks again, 5 seconds at first and up to 30, so that such
+  packets do not fill the router with SAs. A new host behind that line may wait as long
+  for its SA, while the SAs that exist go on. Make the two lists equal to avoid it.
 - Neighbor discovery (IPv6) and the router's own IKE and ESP are never encrypted by a map.
 - `permit ip any any` works, but puts everything that leaves by the interface into the
   tunnel, the router's own DNS, NTP and BGP too. Use a tunnel interface for that.
