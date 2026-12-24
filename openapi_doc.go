@@ -196,6 +196,8 @@ var apiParams = map[string]string{
 	"trustpoint":     "Trustpoint name",
 	"type":           "DNS record type",
 	"unverified":     "1: also without a trusted signature",
+	"session":        "Local ID of a session in the tunnel",
+	"tunnel":         "Local tunnel ID",
 	"user":           "User name",
 	"vlan":           "VLAN ID",
 	"vrf":            "VRF name; default or none: the global table",

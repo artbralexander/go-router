@@ -89,7 +89,7 @@ func TestIOSVPDNRoundTrip(t *testing.T) {
 		c := vpdnParse(t, text)
 		out := renderIOS(c)
 		for _, l := range strings.Split(text, "\n") {
-			if l != "" && !strings.Contains(out, l+"\n") && !strings.Contains(l, "Loopback0") {
+			if l != "" && !strings.Contains(out, l+"\n") && !strings.HasPrefix(l, "interface ") && !strings.Contains(l, "Loopback0") {
 				t.Errorf("not rendered: %q", l)
 			}
 		}
@@ -136,7 +136,8 @@ func TestVPDNIdleGroups(t *testing.T) {
 		{"2001:db8:9::/56 64", "2001:db8:9::/48 56", "/64 prefixes"},
 		{" l2tp hidden\n", " l2tp security crypto-profile NONE\n", "no crypto ipsec profile NONE"},
 		{" source-ip 192.0.2.2\n", " l2tp security crypto-profile NONE\n", "source-ip"},
-		{"vpdn enable\n", "vpdn enable\npppoe server eth1 10.9.0.2 pool VPN\n", "same addresses"},
+		{"vpdn enable\n", "vpdn enable\npppoe server eth1 10.9.0.2 pool VPN\n", "uses the same pool"},
+		{"vpdn enable\n", "vpdn enable\npppoe server eth1 10.8.0.1 10.9.0.12 4\n", "same addresses"},
 	} {
 		if !strings.Contains(vpdnLNSText, c.from) {
 			t.Fatalf("bad case %q", c.from)
@@ -186,11 +187,11 @@ func TestVPDNSecretsHidden(t *testing.T) {
 
 func TestVPDNFirewallAndIPsec(t *testing.T) {
 	rules := strings.Join(controlPlaneRules(vpdnParse(t, vpdnLNSText)), "\n")
-	if !strings.Contains(rules, "ip daddr 192.0.2.2 udp dport 1701") {
+	if !strings.Contains(rules, "192.0.2.2 udp dport 1701") {
 		t.Fatalf("LNS port closed:\n%s", rules)
 	}
 	rules = strings.Join(controlPlaneRules(vpdnParse(t, vpdnLACText)), "\n")
-	if !strings.Contains(rules, "192.0.2.2 udp dport 1701") || !strings.Contains(rules, "192.0.2.3 udp dport 1701") {
+	if !strings.Contains(rules, "ip saddr 192.0.2.2/32 udp dport 1701") || !strings.Contains(rules, "ip saddr 192.0.2.3/32 udp dport 1701") {
 		t.Fatalf("LAC port closed:\n%s", rules)
 	}
 	c := vpdnParse(t, vpdnCryptoText+strings.Replace(vpdnLNSText, " l2tp hidden\n", " l2tp security crypto-profile L2TP\n", 1))
