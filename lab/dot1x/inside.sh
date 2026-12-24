@@ -440,6 +440,23 @@ check "... which shows" has "show authentication sessions interface p3" "0200.00
 ip -n h3 link set eth0 down; ip -n h3 link set eth0 address "$(mac 13)"; ip -n h3 link set eth0 up
 wait_for 30 "the known one again" vlan_is h3 10
 
+echo "== an open port with an access list for hosts that are not logged in =="
+conf "ip access-list extended PRE" "permit icmp any host 10.10.0.12" "interface p3" "authentication open" "ip access-group PRE in"
+wait_for 40 "a host with a list from the server is held to that one only" vlan_is h3 10
+check_not "... which still stops what it names" ping1 h3 10.10.0.12
+conf "ip access-list extended OTHER" "permit ip any any"
+check "... also after the firewall is loaded again" vlan_is h3 10
+ip -n h3 link set eth0 down; ip -n h3 link set eth0 address "$(mac 73)"; ip -n h3 link set eth0 up
+wait_for 40 "a host without one is in the guest VLAN" has "show authentication sessions interface p3" "0200.0000.0073 .*Auth \(guest\)"
+check_not "... and held to the port's list" vlan_is h3 99
+check "... which counts it" sh -c "nft list table bridge bgprouter | grep 'bridge ip PRE implicit deny' | grep -Eq 'packets [1-9]'"
+conf "interface p3" "no ip access-group PRE in"
+wait_for 40 "without the list it gets through" vlan_is h3 99
+conf "interface p3" "no authentication open" "no ip access-list extended PRE" "no ip access-list extended OTHER"
+ip -n h3 link set eth0 down; ip -n h3 link set eth0 address "$(mac 13)"; ip -n h3 link set eth0 up
+wait_for 40 "a closed port again" vlan_is h3 10
+check_not "no set of hosts is left" sh -c "nft list ruleset | grep -q dot1x4"
+
 echo "== many hosts on a port, access list entries from the server =="
 ip -n h4 link set eth0 up
 wait_for 30 "the known host gets in" vlan_is h4 10

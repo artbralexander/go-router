@@ -4961,6 +4961,7 @@ interface eth2
 ```
 
 Port access control ([dot1x.md](dot1x.md)): `dot1x system-auth-control`, `dot1x critical eapol`,
+`dot1x guest-vlan supplicant`, `authentication critical recovery delay MS`,
 `aaa authentication dot1x default group G`, `aaa authorization network default group G`,
 `aaa accounting dot1x default start-stop|stop-only group G`,
 `aaa accounting update [newinfo] [periodic MINUTES]`, and

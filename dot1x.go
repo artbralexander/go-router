@@ -77,6 +77,7 @@ type dot1xBackend interface {
 	Send(port string, dst [6]byte, pdu []byte) error
 	SetVLAN(port string, vlan, voice int) error // the port's untagged and voice VLAN
 	LoadACLs(script string) error               // "" removes the table
+	OwnLists(hosts [2][]string) error           // the hosts a port's own list leaves out (dot1x_preauth.go)
 	Close()
 }
 
@@ -204,7 +205,8 @@ type dot1xRuntime struct {
 	cfg    *Config
 	system bool
 	ports  map[string]*dot1xPortRT
-	acls   string // the loaded access list script
+	acls   string      // the loaded access list script
+	own    [2][]string // hosts the ports' own lists leave out, per family (dot1x_preauth.go)
 	err    string
 	fresh  bool // the saved sessions have been read
 	dirty  bool

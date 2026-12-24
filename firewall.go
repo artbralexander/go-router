@@ -72,6 +72,8 @@ type FirewallConfig struct {
 	CGN *CGNConfig `json:"cgn,omitempty"`
 	// l2Ports are the layer 2 ports, by kind, bound before compiling (fw_bridge.go)
 	l2Ports map[string]string
+	// dot1xOpen are those with "authentication open" (dot1x_preauth.go)
+	dot1xOpen map[string]bool
 
 	// portMap is what port mapping needs of the ruleset, bound before compiling (portmap.go)
 	portMap *pmForward
@@ -379,7 +381,7 @@ func compileRouterFirewallOpts(c *Config, opts fwCompileOpts) (string, *fwPolicy
 		return "", nil, err
 	}
 	bindNATVRFs(c)
-	c.Firewall.l2Ports = l2FilterPorts(c)
+	c.Firewall.l2Ports, c.Firewall.dot1xOpen = l2FilterPorts(c), dot1xOpenPorts(c)
 	c.Firewall.portMap = pmForwardOf(c)
 	n64, err := planNAT64(c)
 	if err != nil {
@@ -661,6 +663,7 @@ func syncFirewall(c *Config) error {
 		}
 		fwAccel.reset()
 		portMaps.noFirewall()
+		dot1xOwn.noFirewall()
 	} else if err := loadFirewall(c); err != nil {
 		return err
 	}
@@ -709,6 +712,7 @@ func loadFirewall(c *Config) error {
 		}
 		script = natBind.keep(script)  // one-to-one NAT pools (nat_pool11.go)
 		script = portMaps.keep(script) // port mappings (portmap_engine.go)
+		script = dot1xOwn.keep(script) // hosts with their own list (dot1x_preauth.go)
 		err = fibHint(runNft(script))
 		if err != nil && pol.hasSynProxy() && !opts.NoSynProxy && strings.Contains(err.Error(), "synproxy") {
 			opts.NoSynProxy = true

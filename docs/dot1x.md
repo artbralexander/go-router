@@ -115,7 +115,7 @@ the source interface of a group.
 | `dot1x pae authenticator` | Offer 802.1X. |
 | `mab` | Offer MAC authentication bypass. |
 | `authentication host-mode MODE` | See [below](#host-modes). |
-| `authentication open` | Everything passes before authentication too; the access list of the server applies to a host once it has one. For testing. |
+| `authentication open` | Everything passes before authentication too; the access list of the server applies to a host once it has one. For testing, or with an access list on the port ([below](#access-before-the-login)). |
 | `authentication order dot1x\|mab ...` | Which method is tried first (default: `dot1x mab`). |
 | `authentication priority dot1x\|mab ...` | Which method may replace the other for a host that is already in (default: the order). With `order mab dot1x` and `priority dot1x mab` a host gets in fast by its address and is upgraded when it starts 802.1X. |
 | `authentication control-direction both\|in` | `in`: what the network sends to the port passes before authentication too, for example to wake a sleeping PC. |
@@ -222,6 +222,36 @@ The router sends: `User-Name`, `Service-Type` (`Framed`, for MAB `Call-Check`),
 interface), `Called-Station-Id` (its MAC address), `Calling-Station-Id` (the host's),
 `Framed-MTU`, the EAP message, and `Cisco-AVPair = "audit-session-id=..."`. Every request
 is signed with a Message-Authenticator, and an answer without a valid one is ignored.
+
+### Access before the login
+
+A PC that starts from the network, or a phone that fetches its configuration, needs a few
+services before it can log in. IOS calls this low-impact mode: the port is open, and its own
+access list says what passes until the server gives the host a list.
+
+```
+ip access-list extended PRE-AUTH
+ permit udp any any eq 67
+ permit udp any any eq 53
+ permit udp any any eq 69
+interface GigabitEthernet0/3
+ switchport mode access
+ ip access-group PRE-AUTH in
+ authentication open
+ authentication port-control auto
+ dot1x pae authenticator
+ mab
+```
+
+- On a port with `authentication open`, a host with a list from the server (Filter-Id,
+  `inacl` or downloadable) is held to that list **instead of** the port's, for the address
+  family the list is for. `ipv6 traffic-filter` works the same way.
+- **A host that logs in without a list stays under the port's list.** Let the server send
+  `permit ip any any` to hosts that may do everything.
+- On a port without `authentication open`, and on routed ports, both lists apply.
+- The port must be a layer 2 port. `show access-lists` counts what the port's list matched;
+  the hosts that are exempt are in the sets `dot1x4` and `dot1x6` of
+  `nft list table bridge bgprouter`.
 
 ## Requests from the server: CoA and Disconnect
 

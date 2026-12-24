@@ -29,6 +29,8 @@ type fakeDot1x struct {
 	attached map[string]bool
 	vlans    map[string]int
 	acls     string
+	own      [2][]string
+	noOwn    error
 	noLoad   error
 	noAttach error
 	noVLAN   error
@@ -133,6 +135,14 @@ func (f *fakeDot1x) LoadACLs(s string) error {
 	}
 	f.acls = s
 	f.log = append(f.log, "acl")
+	return nil
+}
+func (f *fakeDot1x) OwnLists(h [2][]string) error {
+	if f.noOwn != nil {
+		return f.noOwn
+	}
+	f.own = h
+	f.log = append(f.log, "own")
 	return nil
 }
 func (f *fakeDot1x) Close() {}
