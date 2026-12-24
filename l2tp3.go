@@ -176,6 +176,7 @@ const (
 	l2tpBackoffMin    = 2 * time.Second
 	l2tpBackoffMax    = 60 * time.Second
 	l2tpRaceWindow    = 10 * time.Second // two connections completed this close are a tie
+	l2tpPeerFirst     = 6 * time.Second  // for the calls of the end that opened the connection; freeRtr takes 5 s
 	l2tpClosedLinger  = 10 * time.Second // to acknowledge the peer's repeated StopCCN
 	l2tpVendorNameTxt = "bgprouter"
 	l2tpBadDigest     = "the peer's digest does not match"
@@ -679,7 +680,7 @@ func (e *l2tp3Engine) established(c *l2tpConn) {
 	for _, pw := range p.pws {
 		pw.backoff, pw.retryAt = 0, e.now
 		if !c.initiator { // the peer goes first: fewer ties
-			pw.retryAt = e.now.Add(l2tpJitter(time.Second))
+			pw.retryAt = e.now.Add(l2tpJitter(l2tpPeerFirst))
 		}
 	}
 	e.log.Info("l2tp: control connection up", "path", p.path, "peer", c.host)

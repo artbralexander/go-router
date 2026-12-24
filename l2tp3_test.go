@@ -206,6 +206,32 @@ func TestL2TP3Acknowledges(t *testing.T) {
 	}
 }
 
+// The end that answered the control connection leaves the calls to the other for a while:
+// there are peers that call after 5 s and cannot lose a tie.
+func TestL2TP3PeerCallsFirst(t *testing.T) {
+	for seed := range uint64(5) {
+		n := newL2TPNet(t, seed)
+		a, b := n.add(l2tpA), n.add(l2tpB)
+		calls := map[netip.Addr]time.Time{}
+		n.seen = func(from, _ netip.Addr, p []byte) {
+			if m, err := l2tpDecode(p); err == nil && m.typ() == l2tpICRQ && calls[from].IsZero() {
+				calls[from] = n.now
+			}
+		}
+		// neither end has the other's pseudowire, so each must call for its own
+		a.set(l2tpTestWant(l2tpA, l2tpB, 100, nil))
+		b.set(l2tpTestWant(l2tpB, l2tpA, 200, nil))
+		n.until("both called", 30*time.Second, func() bool { return len(calls) == 2 })
+		opener, other := a, b
+		if !a.e.Tunnels()[0].Initiator {
+			opener, other = b, a
+		}
+		if d := calls[other.addr].Sub(calls[opener.addr]); d < 5500*time.Millisecond || d > 10*time.Second {
+			t.Errorf("seed %d: the answering end called %s after the opener", seed, d)
+		}
+	}
+}
+
 // No secret and, with hidden AVPs, no cookie or session ID goes over the wire in clear.
 func TestL2TP3HidesOnTheWire(t *testing.T) {
 	k := L2TPClassConfig{Name: "K", Password: "hidepw", Digests: []L2TPDigest{{Secret: "digestpw"}}, Hidden: true, CookieSize: 8}

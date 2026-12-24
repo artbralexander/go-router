@@ -99,7 +99,7 @@ wait_for 15 "the router runs" cli -c "show version"
 [ $failed -eq 0 ] || { cat /tmp/r1.log; exit 1; }
 ip netns exec r1 tcpdump -Uni e0 -w /tmp/all.pcap ip proto 115 2>/dev/null & td=$!
 traffic() {
-  wait_for 60 "$1: pseudowire up" says "VC status: up"
+  wait_for $2 "$1: pseudowire up" says "VC status: up"
   wait_for 20 "$1: IPv4" ip netns exec ce1 ping -c3 -i0.3 -W1 10.10.1.2
   wait_for 20 "$1: IPv6" ip netns exec ce1 ping -c3 -i0.3 -W1 2001:db8:1::2
   sleep 20
@@ -109,7 +109,7 @@ traffic() {
 echo "== bgprouter opens, freeRtr answers =="
 { common; printf 'server l2tp3 l2tp\n bridge 1\n vrf v1\n exit\n'; } >/tmp/sw1
 freertr /tmp/sw1
-traffic "freeRtr as server"
+traffic "freeRtr as server" 60
 cli -c "show l2tp tunnel" -c "show l2tp session all"
 echo "== the peer disappears =="
 check "up before the failure" says "VC status: up"
@@ -118,7 +118,8 @@ wait_for 90 "a dead peer: down" says "VC status: down"
 echo "== freeRtr opens as a client, too =="
 { common; printf 'vpdn l2tp\n bridge-group 1\n proxy p1\n target 192.0.2.1\n vcid 1234\n direction outgoing\n pwtype ethernet\n protocol l2tp3\n exit\n'; } >/tmp/sw2
 freertr /tmp/sw2
-traffic "freeRtr as client"
+# both ends open a connection at first; freeRtr gives its lost attempt up after 55 s
+traffic "freeRtr as client" 150
 cli -c "show l2tp tunnel"
 echo "== removal =="
 ip netns exec r1 timeout 10 tcpdump -Uni e0 -w /tmp/cdn.pcap ip proto 115 2>/dev/null & t2=$!
@@ -129,7 +130,7 @@ tshark -r /tmp/all.pcap -V >/tmp/all.txt 2>/dev/null
 check "Wireshark: nothing malformed" sh -c '[ -s /tmp/all.txt ] && ! grep -i malformed /tmp/all.txt'
 check "no error in our log" sh -c '! grep -E "level=ERROR|panic" /tmp/r1.log'
 if [ $failed -gt 0 ]; then echo "--- r1"; tail -30 /tmp/r1.log; echo "--- freeRtr"; tail -40 /tmp/java.log /tmp/fr.log 2>/dev/null; tail -3 /tmp/raw.log
-  tshark -r /tmp/all.pcap 2>/dev/null | head -60; fi
+  tshark -r /tmp/all.pcap -Y l2tp.Ns -T fields -e frame.time_relative -e ip.src -e l2tp.ccid -e l2tp.Ns -e l2tp.Nr -e l2tp.avp.message_type -e l2tp.result_code 2>/dev/null | head -150; fi
 echo "passed: $pass  failed: $failed"
 [ $failed -eq 0 ]
 Y
