@@ -46,7 +46,7 @@ func roleGuard(w http.ResponseWriter, req *http.Request) bool {
 	switch {
 	case cliHostPost(req), aaaSessionPost(req), p == "/api/system/session" && req.Method == http.MethodGet:
 		return true
-	case p != "/metrics" && !strings.HasPrefix(p, "/api"): // the files of the web page
+	case p != "/metrics" && !strings.HasPrefix(p, "/api") && !restconfPath(req): // the files of the web page
 		return true
 	}
 	what := fmt.Sprintf("privilege level %d", level)

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -135,6 +136,9 @@ type Config struct {
 	CallHome *CallHomeConfig `json:"call_home,omitempty"`
 	// monitoring: history graphs (history.go)
 	History *HistoryConfig `json:"history,omitempty"`
+	// management: RESTCONF on the web server (restconf.go), model-driven telemetry (telemetry.go)
+	RESTCONF  bool           `json:"restconf,omitempty"`
+	Telemetry []TelemetrySub `json:"telemetry,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -923,6 +927,12 @@ func (c *Config) validateServices() error {
 		if _, err := planNAT64(c); err != nil {
 			return err
 		}
+		if g := c.Firewall.CGN; g != nil && reflect.DeepEqual(*g, CGNConfig{}) {
+			c.Firewall.CGN = nil // every line of it was removed
+		}
+		if _, err := planCGN(c); err != nil { // carrier-grade NAT (cgnat.go)
+			return err
+		}
 	}
 	if err := c.Conntrack.validate(); err != nil {
 		return err
@@ -961,6 +971,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.CallHome.validate(); err != nil { // monitoring: alerts (callhome.go)
+		return err
+	}
+	if err := c.validateTelemetry(); err != nil { // management: model-driven telemetry (telemetry.go)
 		return err
 	}
 	if err := c.TFTPServer.validate(c); err != nil {

@@ -27,6 +27,7 @@ type Router struct {
 	// fwdSaved: the kernel forwarding values from before the router turned
 	// forwarding on, restored when it is turned off (the "forwarding" unit).
 	fwdSaved    map[string]string
+	access      accessDHCP                  // v6access.go
 	l3mdevSaved map[string]string           // l3mdev.go
 	inventory   func() ([]ifaceView, error) // optional inventory provider
 
@@ -782,12 +783,13 @@ func (r *Router) apiHandler() http.Handler {
 	registerStormAPI(mux)
 	registerSnapAPI(mux)
 	registerPVLANAPI(mux)
-	registerMonitorAPI(mux)  // layer 2: port mirroring (span.go)
-	registerSFlowAPI(mux)    // monitoring: sFlow agent (sflow_unit.go)
-	registerEEMAPI(mux)      // monitoring: event manager applets (eem_unit.go)
-	registerCallHomeAPI(mux) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
-	registerHistoryAPI(mux)  // monitoring: history graphs (history_unit.go)
-	r.registerQoSAPI(mux)    // QoS area: policy-maps and their counters (cli_qos.go)
+	registerMonitorAPI(mux)     // layer 2: port mirroring (span.go)
+	registerSFlowAPI(mux)       // monitoring: sFlow agent (sflow_unit.go)
+	registerEEMAPI(mux)         // monitoring: event manager applets (eem_unit.go)
+	registerCallHomeAPI(mux)    // monitoring: alerts by webhook and e-mail (callhome_unit.go)
+	registerHistoryAPI(mux)     // monitoring: history graphs (history_unit.go)
+	r.registerTelemetryAPI(mux) // management: RESTCONF and telemetry status (telemetry_unit.go)
+	r.registerQoSAPI(mux)       // QoS area: policy-maps and their counters (cli_qos.go)
 	// monitoring: snmp, flow, metrics (mon_unit.go)
 	r.registerMonitoringAPI(mux)
 	// protocols area: key chains (keychain.go)
@@ -827,6 +829,8 @@ func (r *Router) apiHandler() http.Handler {
 	mux.HandleFunc("/api/nat/statistics", r.apiNATStatistics)
 	mux.HandleFunc("/api/nat/statistics/clear", r.apiNATStatsClear)
 	mux.HandleFunc("/api/nat/clear", r.apiNATClear)
+	mux.HandleFunc("/api/nat/cgn", r.apiCGN) // carrier-grade NAT (cli_cgnat.go)
+	mux.HandleFunc("/api/nat/port-blocks", r.apiCGNBlocks)
 	mux.HandleFunc("/api/conntrack", r.apiConntrack)
 	mux.HandleFunc("/api/conntrack/statistics", r.apiConntrackStats)
 	mux.HandleFunc("/api/conntrack/clear", r.apiConntrackClear)

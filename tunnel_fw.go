@@ -15,6 +15,8 @@ func (a *allowList) tunnelsWaveB(ic InterfaceConf) {
 	g := ic.GRE
 	m := g.mode()
 	switch {
+	case g.access():
+		a.accessTunnel(ic) // v6access.go
 	case m.multipoint:
 		if src, err := g.resolveSource(a.c.Interfaces); err == nil {
 			if dm, err := nftPrefixMatch("daddr", src); err == nil {

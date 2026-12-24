@@ -152,6 +152,10 @@ The firewall accepts the sync messages (`udp dport 3780` on the sync interface) 
   routers need the same `table` for each VRF with NAT statements (set `table N` in the
   `vrf definition` on both). The sync link may be in a VRF of its own.
 
+- **Carrier-grade NAT.** Port blocks are not synchronised. The router that takes over gives
+  each subscriber the block that its connections use, and logs that; deterministic NAT needs
+  nothing. See [cgnat.md](cgnat.md#together-with-other-features).
+
 ## Split brain, delays, tracking
 
 - **Split brain** is both routers master at once: hosts and switches send to either, and

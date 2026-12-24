@@ -9,7 +9,8 @@ VXLAN with BGP signalling comes with EVPN ([vrf-vpn.md](vrf-vpn.md)). Multipoint
 with NHRP (DMVPN) has its own document: [dmvpn.md](dmvpn.md), and so have the encrypted
 tunnels, `tunnel mode ipsec ipv4|ipv6`: [ipsec.md](ipsec.md). GRE itself is not encrypted;
 [`tunnel protection`](ipsec.md#gre-and-dmvpn) encrypts `gre ip`, `gre ipv6` and
-`gre multipoint`.
+`gre multipoint`. IPv4 through a provider that has only IPv6 (464XLAT, DS-Lite) is in
+[ipv4-over-ipv6.md](ipv4-over-ipv6.md).
 
 ## Modes
 
@@ -22,6 +23,8 @@ tunnels, `tunnel mode ipsec ipv4|ipv6`: [ipsec.md](ipsec.md). GRE itself is not 
 | `ipv6` | IPv4 and IPv6 over an IPv6 underlay (IOS "generic packet tunnelling in IPv6", RFC 2473), interoperable with Linux `ip6tnl mode any` | IPv4, IPv6 | IPv6, next header 4 or 41 | `ip6tnl`, mode any |
 | `ethernet gre ipv4` | Bridging two sites: the tunnel is an Ethernet port (`switchport`, `bridge-group`) | Ethernet frames | IPv4, protocol 47 (0x6558) | `gretap` |
 | `ethernet gre ipv6` | The same over IPv6 | Ethernet frames | IPv6, next header 47 | `ip6gretap` |
+| `nat64 clat` | 464XLAT customer side ([ipv4-over-ipv6.md](ipv4-over-ipv6.md#464xlat-customer-side-clat)) | IPv4 | translated to IPv6 | `tun` |
+| `ds-lite` | DS-Lite customer side ([ipv4-over-ipv6.md](ipv4-over-ipv6.md#ds-lite-b4)) | IPv4 | IPv6, next header 4 | `ip6tnl`, mode ipip6 |
 | `gre multipoint` | DMVPN hubs and spokes ([dmvpn.md](dmvpn.md)) | IPv4, IPv6 | IPv4, protocol 47, no fixed destination | `gre` without `remote` |
 
 ```

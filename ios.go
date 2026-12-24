@@ -120,6 +120,7 @@ type iosB struct {
 	evpnES   int          // EVPN multihoming: current Ethernet segment (evpn_mh_config.go)
 	natRule  int          // NAT: current "nat source rule" (nat_rule.go)
 	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
+	telID    int          // management: current telemetry subscription (ios_telemetry.go)
 	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
 	srv6Loc  string       // segment-routing srv6: current locator (srv6_config.go)
 	v3       iosV3        // router ospfv3: current process and address family (ios_ospfv3.go)
@@ -1899,6 +1900,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
 	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
 	addHistoryGrammar(g)                                                   // monitoring: history graphs (ios_history.go)
+	addTelemetryGrammar(g)                                                 // management: restconf, telemetry ietf subscription (ios_telemetry.go)
 	addNATRuleGrammar(g)                                                   // NAT: VyOS-style nat source rule (nat_rule.go)
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
@@ -2248,6 +2250,9 @@ func (b *iosB) finish() error {
 	if err := b.finishDNS(); err != nil {
 		return err
 	}
+	if c.WAN == nil && len(b.pdLAN) == 0 {
+		c.WAN = accessRAClient(c, b.autocfg) // v6access.go
+	}
 	if w := c.WAN; w != nil {
 		v := b.autocfg[w.Interface]
 		w.AcceptRA = &v
@@ -2376,6 +2381,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderCallHome(w, c) // monitoring: alerts (ios_callhome.go)
 	// monitoring: history graphs (ios_history.go)
 	renderHistory(w, sep, c)
+	renderTelemetry(w, sep, c) // management: restconf, telemetry (ios_telemetry.go)
 
 	renderL2Global(w, sep, c.L2)
 	renderMonitor(w, sep, c) // layer 2: port mirroring (ios_span.go)
@@ -3277,7 +3283,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "%s", line)
 			}
 		}
-		if len(f.SourceNAT)+len(f.OutsideNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) || fwModeUsed(f) {
+		if len(f.SourceNAT)+len(f.OutsideNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.CGN != nil || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) || fwModeUsed(f) {
 			sep()
 		}
 	}

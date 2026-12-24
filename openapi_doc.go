@@ -138,6 +138,8 @@ var apiParams = map[string]string{
 	"iif":            "Incoming interface",
 	"in":             "Incoming interface, or a delay for a reload",
 	"inside-global":  "Translated inside address",
+	"inside":         "Inside address of a subscriber",
+	"global":         "Outside address of subscribers",
 	"inside-local":   "Inside address before translation",
 	"interface":      "Interface, in the kernel's spelling (eth0)",
 	"kind":           "Kind of key or import",
@@ -269,6 +271,8 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/history/clear": {Sum: "Forget the history, also on disk", Out: struct {
 		Cleared bool `json:"cleared"`
 	}{}},
+	"GET /api/telemetry":             {Sum: "Model-driven telemetry subscriptions and their receivers", Out: []TelemetryStatus{}},
+	"GET /api/restconf":              {Sum: "Whether RESTCONF answers", Out: RESTCONFStatus{}},
 	"GET /api/sflow":                 {Sum: "sFlow agent", Out: SFlowStatus{}},
 	"GET /api/tftp-server":           {Sum: "TFTP server", Out: TFTPStats{}},
 	"GET /api/event-manager":         {Sum: "Event manager applets", Out: []EEMStatus{}},
@@ -441,6 +445,8 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/nat/statistics":              {Sum: "NAT statistics", Out: NATStatistics{}},
 	"POST /api/nat/statistics/clear":       {Sum: "Clear NAT counters", Out: ""},
 	"POST /api/nat/clear":                  {Sum: "Delete translations", Query: "all " + ctQuery, Out: ctClearResult{}},
+	"GET /api/nat/cgn":                     {Sum: "Carrier-grade NAT: pools, limits and log", Out: CGNStatus{}},
+	"GET /api/nat/port-blocks":             {Sum: "Which subscriber has which outside address and ports", Query: "inside global port vrf", Out: []CGNPortBlock{}},
 	"GET /api/nat64":                       {Sum: "NAT64", Out: []NAT64Status{}},
 	"GET /api/conntrack":                   {Sum: "Connection table", Query: ctQuery, Out: []CTEntry{}},
 	"GET /api/conntrack/statistics":        {Sum: "Connection table size and settings", Out: ConntrackStatistics{}},

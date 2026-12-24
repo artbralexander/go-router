@@ -58,6 +58,7 @@ func b2f(b bool) float64 {
 // metricsInput is everything the exposition reports; tests fill it by hand.
 type metricsInput struct {
 	Interfaces []mibIface
+	CGN        *CGNStatus
 	VPPPorts   map[string]bool
 	BGP        map[string][]BGPNeighborStatus // by VRF ("default" for the global table)
 	OSPF       []OSPFNeighborStatus
@@ -156,6 +157,9 @@ func renderMetrics(in metricsInput) string {
 	}
 	if in.CTMax > 0 {
 		p.m("bgprouter_conntrack_max", "gauge", "Connection tracking table limit", float64(in.CTMax))
+	}
+	if in.CGN != nil { // carrier-grade NAT (cli_cgnat.go)
+		in.CGN.metrics(&p)
 	}
 	for _, pool := range sortedKeys(in.DHCPLeases) {
 		p.m("bgprouter_dhcp_leases", "gauge", "Active DHCPv4 leases by pool", float64(in.DHCPLeases[pool]), "pool", pool)
@@ -274,6 +278,10 @@ func (r *Router) metricsInput() metricsInput {
 		in.ISIS = r.isis.Status().Adjacency
 	}
 	in.CTCount, in.CTMax = conntrackLimits()
+	if !cgn.idle() {
+		st := cgn.status(nil)
+		in.CGN = &st
+	}
 	if r.dhcp != nil {
 		for _, l := range r.dhcp.Leases() {
 			if l.State == "active" {

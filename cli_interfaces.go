@@ -318,7 +318,9 @@ func (s *cfgSession) needsDefinition(l *cfgLine) bool {
 	if isVTemplate(linuxName(name)) { // ipsec_access.go
 		return !src || !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "tunnel mode ipsec ") })
 	}
-	return !(src && dst || transport && user)
+	// v6access.go: the NAT64 prefix is the far end
+	clat := slices.ContainsFunc(l.children, func(x *cfgLine) bool { return x.text == "tunnel mode nat64 clat" })
+	return !(src && (dst || clat) || transport && user)
 }
 
 // halfIPsec: "tunnel mode ipsec" is not valid without "tunnel protection", and the two are
