@@ -69,6 +69,7 @@ type Router struct {
 	bgpLabelKick chan struct{}
 	bgpLFIBRef   atomic.Pointer[bgpLFIB]
 	vpp          atomic.Pointer[vppRuntime] // "dataplane vpp", while VPP runs
+	learned      *learnedAddrs              // addresses from leases and prefixes (learned.go)
 	vppdp        *vppDP                     // what VPP's interfaces and FIB should hold
 	// ICMP time exceeded sent for labelled packets
 	ttlReplies atomic.Uint64
@@ -397,6 +398,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd(), labels: newLabelSpace(),
 		bgpLabelKick: make(chan struct{}, 1)}
 	vppdp.mirrorAdded = r.vppMirrorAdded
+	r.learned = newLearnedAddrs(vppdp)
 	var cancel context.CancelFunc
 	// not cancelled by the signal itself: a graceful stop still sends its grace LSAs
 	// (igp_gr.go) before r.stop ends the components

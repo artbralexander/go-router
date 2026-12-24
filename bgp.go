@@ -28,6 +28,7 @@ type BGP struct {
 	rpki        *rpkiMgr  // caches (bgp_rpki_multi.go); set by Run
 	mdns        atomic.Pointer[mdnsRelay]
 	lis         bgpListener // this instance's listening socket (bgp_listen.go)
+	stopping    atomic.Bool // set by Shutdown: no session comes up any more
 
 	redistKick chan struct{}
 	mesh       *wgMesh
@@ -352,16 +353,31 @@ func (b *BGP) dynamicPeer(ctx context.Context, ra netip.Addr) *Peer {
 	return p
 }
 
-// Shutdown sends Cease to every established peer.
+// Shutdown sends Cease to every established peer, and lets no new session come up: the
+// rest of the router takes a moment to stop, and a session made in it would announce the
+// routes again and end without a NOTIFICATION, so that the neighbor keeps them as stale.
 func (b *BGP) Shutdown() {
+	b.stopping.Store(true)
+	est := map[*session]bool{}
 	b.mu.Lock()
-	ss := make([]*session, 0, len(b.sessions))
 	for s := range b.sessions {
-		ss = append(ss, s)
+		est[s] = true
 	}
 	b.mu.Unlock()
+	for _, p := range b.peerMap() {
+		p.mu.Lock()
+		if p.est != nil {
+			est[p.est] = true
+		}
+		for s := range p.sessions {
+			if s != p.est {
+				s.close() // run() lets it become established no more
+			}
+		}
+		p.mu.Unlock()
+	}
 	graceful := grExiting.Load() && b.cfg.GracefulRestart
-	for _, s := range ss {
+	for s := range est {
 		if graceful && s.grPeer {
 			s.close() // no NOTIFICATION: the helper keeps our routes (RFC 4724)
 			continue
@@ -759,12 +775,12 @@ func (p *Peer) holdOff(d time.Duration) {
 }
 
 // quiet reports whether connections must be refused or not attempted: the
-// neighbor is shut down, maximum-prefix is holding it off, or it is active in no
+// router stops, the neighbor is shut down, maximum-prefix is holding it off, or it is active in no
 // address family (an OPEN without multiprotocol capabilities would mean IPv4 unicast).
 func (p *Peer) quiet() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.cfg.Shutdown || time.Now().Before(p.quietUntil) || p.noFamily
+	return p.cfg.Shutdown || p.bgp != nil && p.bgp.stopping.Load() || time.Now().Before(p.quietUntil) || p.noFamily
 }
 
 // holdTime is the hold time proposed to this neighbor, in seconds.
@@ -823,8 +839,8 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 	}
 	p.sessions[s] = struct{}{}
 	p.mu.Unlock()
-	if p.removed.Load() {
-		s.close() // removed while this connection was being made
+	if p.removed.Load() || p.bgp.stopping.Load() {
+		s.close() // removed, or the router stopping, while this connection was being made
 	}
 
 	err := s.run()
@@ -1271,6 +1287,10 @@ func (s *session) run() error {
 		p.mu.Unlock()
 		_ = s.write(encodeNotification(notif(6, 7)))
 		return errCollision
+	}
+	if p.bgp.stopping.Load() {
+		p.mu.Unlock()
+		return s.fail(notif(6, 2))
 	}
 	if !p.bfdReady() {
 		p.mu.Unlock()
