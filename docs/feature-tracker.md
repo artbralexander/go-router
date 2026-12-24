@@ -122,12 +122,12 @@ unchanged. The change that finishes a feature updates its row here.
 | IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on GRE and mGRE | done |
 | Policing of traffic to the router | `control-plane`, `service-policy input` | done |
 | 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | done: [dot1x.md](dot1x.md); without web authentication, downloadable ACLs by name and IBNS 2.0 policies |
-| MACsec with MKA | `macsec`, `mka policy` | merging: [macsec.md](macsec.md), pre-shared keys and keys from 802.1X logins (one host per port). Not possible in Linux: a confidentiality offset of 30 or 50 (it encrypts whole frames). Not in VPP (no plugin): the kernel forwards those ports. Without extended packet numbers and delay protection |
+| MACsec with MKA | `macsec`, `mka policy` | done: [macsec.md](macsec.md), pre-shared keys and keys from 802.1X logins (one host per port). Not possible in Linux: a confidentiality offset of 30 or 50 (it encrypts whole frames). Not in VPP (no plugin): the kernel forwards those ports. Without extended packet numbers and delay protection |
 | CRL and OCSP | `revocation-check` | done |
 | IPsec remote access (IKEv2 with EAP) | FlexVPN | done |
-| Crypto maps (policy-based IPsec) | `crypto map` | merging: [ipsec.md](ipsec.md#crypto-maps), static and dynamic maps with IKEv2; no IKEv1, inside and outside in the same VRF |
+| Crypto maps (policy-based IPsec) | `crypto map` | done: [ipsec.md](ipsec.md#crypto-maps), static and dynamic maps with IKEv2; no IKEv1, inside and outside in the same VRF |
 | [Role-based CLI views](roles.md), `privilege exec level`, `enable secret` | `parser view` | done |
-| [L2TPv3 pseudowires](l2vpn.md#l2tpv3-pseudowires), signalled and manual | `l2tp-class`, `pseudowire-class`, `encapsulation l2tpv3` | merging |
+| [L2TPv3 pseudowires](l2vpn.md#l2tpv3-pseudowires), signalled and manual | `l2tp-class`, `pseudowire-class`, `encapsulation l2tpv3` | done |
 | L2TPv2 (LNS, client) | `vpdn-group` | wave 3 |
 | GETVPN | `crypto gdoi` | wave 4 |
 | SSL VPN (AnyConnect) | `webvpn` | no: closed client protocol; WireGuard and IKEv2 cover remote access |
@@ -324,16 +324,18 @@ of their wave:
 
 | Feature | Branch |
 |---|---|
-| Crypto maps, then MOBIKE (RFC 4555) | crypto-map |
+| MOBIKE (RFC 4555) | mobike |
 | Segment routing with MPLS: IS-IS, OSPFv2, OSPFv3, BGP | segment-routing |
 | SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
-| NETCONF, then gNMI | netconf, gnmi |
-| L2TPv3 pseudowires, then L2TP remote access | l2tp |
+| gNMI | gnmi |
+| L2TPv2 remote access | l2tpv2 |
 | Babel, then TWAMP | babel |
-| MACsec with MKA | macsec |
+| 802.1X: access lists by name, critical, guest and restricted VLAN | dot1x-more |
+| Ethernet CFM, Y.1731, link OAM, ERPS | ethernet-oam |
+| CLI macros | cli-macros |
+| VPLS and EVPN interworking; EVPN over VXLAN and MPLS stitched at layer 2 | evpn-interwork |
 | LISP | lisp |
 | RIPv2 and RIPng, EIGRP | rip, eigrp |
-| OSPFv2 and IS-IS parity with FRR | ospf2-parity, isis-parity |
 | EVPN over MPLS in VPP; EVPN over VXLAN: what is missing | evpn-mpls-vpp, evpn-vxlan-2 |
 | Bidirectional PIM, then multicast VPN | multicast-bidir, mvpn |
 | OSPF and IS-IS react to a lost carrier at once | igp-link-down |
