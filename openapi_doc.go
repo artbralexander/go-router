@@ -397,6 +397,7 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/evpn/duplicates/clear": {Sum: "Use addresses again that were frozen because they kept moving", Query: "vni=VNI,_0_for_all address=One_address_only", Out: map[string]int{}},
 	"GET /api/evpn/mpls":              {Sum: "EVPN instances over MPLS: labels, PEs, MAC addresses, segments", Out: EVPNMPLSStatus{}},
 	"GET /api/evpn/es":                {Sum: "EVPN Ethernet segments (multihoming)", Out: MHStatus{}},
+	"GET /api/evpn/multisite":         {Sum: "Bridge domains that join a VNI to MPLS: role, sides, MAC addresses", Out: MultisiteStatus{}},
 	"GET /api/evpn":                   {Sum: "EVPN VNIs, routes and MAC addresses", Out: []EVPNVNIStatus{}},
 	"GET /api/l2vpn":                  {Sum: "Pseudowires and VPLS", Query: "macs", Out: L2VPNStatus{}},
 	"GET /api/mpls":                   {Sum: "LDP and the label table", Query: "prefix", Out: MPLSStatus{}},

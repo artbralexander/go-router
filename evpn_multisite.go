@@ -96,7 +96,6 @@ type evpnGW struct {
 
 	side map[string]uint8 // where a MAC was, for equal numbers
 	held map[string]bool  // stays where it is, because it moves too often
-	busy bool
 }
 
 // gwSide follows whether a side has anyone on it, without flapping.
