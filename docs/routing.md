@@ -907,6 +907,9 @@ All options are in [configuration.md](configuration.md#fast-reroute).
   is a neighbor in the area the route is computed in. An external route whose AS boundary
   router is reached through several areas gets none, because a neighbor may prefer another
   area. Routes over virtual links and sham links get none either.
+- **Not before the neighbor's LSA or LSP shows its link to this router.** Until then its way
+  back through this router would not be seen. After an adjacency comes up, alternates
+  through it therefore come with the neighbor's next LSA, usually within seconds.
 - **IS-IS multi-topology:** IPv6 alternates come from the IPv6 topology with its own metrics, IPv4
   ones from the IPv4 topology. With `multi-topology transition` or without it there is one graph for both.
 - `show ip route PREFIX` prints `Backup via ...`, with `in use` after a switch. `show ip
