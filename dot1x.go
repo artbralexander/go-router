@@ -121,6 +121,8 @@ type dot1xSession struct {
 	interim  time.Time
 	probe    time.Time // critical: the next question
 	probing  bool
+	keys     []mkaCA // for MACsec, the newest first (macsec_eap.go)
+	keyWhy   string  // why the login gave none
 }
 
 func (s *dot1xSession) macText() string { return guardMACText(s.mac) }
@@ -221,6 +223,7 @@ type dot1xView struct {
 	closed map[string]map[[6]byte]bool
 	open   map[string]bool // closed ports that let every host in now
 	gated  map[string]int  // ports with the programs on them, and their interface index
+	macsec map[string]macsecEAPPort
 }
 
 func newDot1x(open func() (dot1xBackend, error), aaa dot1xAAA) *dot1xRuntime {
@@ -380,6 +383,7 @@ func (d *dot1xRuntime) question(s *dot1xSession, q dot1xAsk) {
 	q.Port, q.NASPort, q.MAC, q.PortMAC, q.Session = p.name, p.idx, s.mac, p.link.MAC, s.id
 	q.State, q.Server = s.radius, s.server
 	q.Timeout = time.Duration(p.conf.ServerTimeout) * time.Second
+	q.Key = q.EAP != nil && macsecEAP(d.cfg, p.name)
 	d.gen++
 	s.state, s.gen, s.ask = dsServer, d.gen, q
 	gen := s.gen
@@ -395,6 +399,9 @@ func (d *dot1xRuntime) question(s *dot1xSession, q dot1xAsk) {
 // eapolIn is an EAPOL frame from a port.
 func (d *dot1xRuntime) eapolIn(port string, src [6]byte, pdu []byte) {
 	f, err := parseEAPOL(pdu)
+	if err == nil && f.Type == eapolMKA {
+		return // MACsec's (macsec.go)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	p := d.ports[port]
@@ -557,6 +564,7 @@ func (d *dot1xRuntime) answer(s *dot1xSession, a dot1xAnswer) {
 		}
 		s.failure = 0
 		s.status[m] = "Authc Success"
+		d.macsecLogin(s, a)
 		if m == dot1xMethod {
 			d.sendResult(s, eapSuccess)
 		}
@@ -650,6 +658,9 @@ func (d *dot1xRuntime) serverDead(s *dot1xSession, why string) {
 		if s.authz { // it stays as it is until the servers are back
 			d.gen++
 			s.gen, s.state, s.probe = d.gen, dsAuthorized, d.now().Add(dot1xProbe)
+			if len(s.keys) == 0 {
+				s.keyWhy = "no RADIUS server answered"
+			}
 			s.reauthAt = time.Time{}
 			return
 		}
@@ -838,6 +849,7 @@ func (d *dot1xRuntime) deauth(s *dot1xSession, cause uint32) {
 	}
 	slog.Info("dot1x: host no longer authorized", "interface", p.name, "mac", s.macText(), "user", s.user, "cause", cause)
 	s.grant, s.special, s.vlan, s.method = dot1xGrant{}, "", 0, ""
+	s.keys, s.keyWhy = nil, ""
 	s.reauthAt, s.probe = time.Time{}, time.Time{}
 	if s.domain == dot1xData && p.others(s, dot1xData) == 0 {
 		if err := d.moveVLAN(p, 0); err != nil {
@@ -908,6 +920,11 @@ func (d *dot1xRuntime) step(p *dot1xPortRT, now time.Time) {
 	if p.probing && !now.Before(p.probeAt) {
 		if p.probes > orInt(p.conf.MaxReauthReq, dot1xMaxReauthReq) {
 			p.probing, p.silent = false, true
+			if macsecEAP(d.cfg, p.name) {
+				// the frames of a host that still encrypts are refused before anybody
+				// notices the host: go on asking
+				p.probing, p.probes, p.probeAt = true, 0, now.Add(time.Duration(orInt(p.conf.Restart, dot1xRestart))*time.Second)
+			}
 		} else {
 			p.probeID++
 			d.sendIdentity(p, paeGroup, p.probeID)
@@ -954,6 +971,8 @@ func (d *dot1xRuntime) stepHost(s *dot1xSession, now time.Time) {
 	case dsAuthorized:
 		update, _ := d.aaa.Update()
 		switch {
+		case d.macsecKeyless(s):
+			d.reauthenticate(s)
 		case !s.reauthAt.IsZero() && !now.Before(s.reauthAt):
 			if !s.reauth {
 				d.end(s, radTermSessTimeout)

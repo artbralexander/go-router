@@ -164,6 +164,9 @@ func (c *cliCtx) showAuthSessions(iface, mac string, details bool) error {
 			if s.ACL != "" {
 				line("Access list", "%s", s.ACL)
 			}
+			if s.MACsec != "" {
+				line("MACsec", "%s", s.MACsec)
+			}
 			line("Common Session ID", "%s", s.SessionID)
 			line("Acct Session ID", "%s", orStr(s.AcctID, "-"))
 			if s.Server != "" {
