@@ -351,6 +351,50 @@ func TestEIGRPLine(t *testing.T) {
 	}
 }
 
+// TestEIGRPCoPPPeers: control plane policing knows the neighbors, and access lists the protocol.
+func TestEIGRPCoPPPeers(t *testing.T) {
+	w := newEIGRPNet(t, 1)
+	eigrpChain(w, classicRun(), classicRun())
+	w.start()
+	w.run(20 * time.Second)
+	saved := coppTCPSessions
+	t.Cleanup(func() { coppTCPSessions = saved })
+	coppTCPSessions = func() []coppTCP { return nil }
+	r := &Router{st: newUnitState(), dvIGP: dvIGP{eigrp: w.nodes[0].EIGRP}, vrfIGPs: map[string]*vrfIGP{"red": {dv: dvIGP{eigrp: w.nodes[1].EIGRP}}}}
+	got, whole := r.coppElements(false)
+	if want := []string{"cp_ip4 10.1.0.1 . 88", "cp_ip4 10.1.0.2 . 88"}; !whole || !slices.Equal(sortedKeys(got), want) {
+		t.Errorf("guard %q, want %q", sortedKeys(got), want)
+	}
+	const acl = "router-id 1.1.1.1\nip access-list extended CP-ROUTING\n 10 permit eigrp any any\n"
+	c, err := parseIOS(acl)
+	if err != nil || !strings.Contains(renderIOS(c), " permit eigrp any any\n") {
+		t.Errorf("permit eigrp: %v", err)
+	}
+}
+
+// TestEIGRPOldAdjacency: a router that lost its neighbor, but not the other way round, takes
+// no routes before the neighbor begins again too. They would stay in the new adjacency, and
+// the neighbor may raise its distance without asking a router that is not up: a loop.
+func TestEIGRPOldAdjacency(t *testing.T) {
+	w := newEIGRPNet(t, 1)
+	eigrpChain(w, classicRun(), classicRun())
+	w.start()
+	w.run(20 * time.Second)
+	a, b := w.nodes[0], w.nodes[1]
+	a.nbrDown(a.sortedNbrs()[0], "test", false)
+	a.flush()
+	w.links[0].drop = func(from *eigrpNode, p []byte) bool { return from == a && p[1] != eigrpHello } // b does not notice
+	b.addIf("lo1", "10.255.9.9/32")
+	w.run(8 * time.Second)
+	if n := a.sortedNbrs(); len(n) != 1 || n[0].up || b.up() != 1 {
+		t.Fatal("the adjacency should be up at b only")
+	}
+	a.want(t, "10.255.9.9/32", "")
+	w.links[0].drop = nil
+	w.run(20 * time.Second)
+	a.want(t, "10.255.9.9/32", "eigrp 90/130816 10.1.0.2")
+}
+
 // TestEIGRPSilentLoss: a neighbor that vanishes, or that is heard but does not hear.
 func TestEIGRPSilentLoss(t *testing.T) {
 	w := newEIGRPNet(t, 3)
@@ -412,6 +456,25 @@ func TestEIGRPRandomNetworks(t *testing.T) {
 			return
 		}
 	}
+}
+
+// explain is what a router and its neighbors believe about a destination.
+func (n *eigrpNode) explain(p netip.Prefix, now time.Time) string {
+	e := n.d.dests[p]
+	if e == nil {
+		return n.name + ": not in the table"
+	}
+	s := fmt.Sprintf("%s: dist %d fd %d active %v succ %s waiting %d", n.name, e.dist, e.fd, e.active, e.succ.If, len(e.waiting))
+	for _, x := range n.sortedNbrs() {
+		s += fmt.Sprintf("\n    %s %s up %v age %v queue %d", x.If, x.Addr, x.up, now.Sub(x.created), len(x.q))
+		if h := e.paths[x.ePeer]; h != nil {
+			s += fmt.Sprintf(" reports %d, distance %d", h.rd, h.dist)
+		}
+		if a, ok := x.sent[p]; ok {
+			s += fmt.Sprintf(", was told delay %d", a.rt.Vec.Delay)
+		}
+	}
+	return s
 }
 
 func eigrpRandomNetwork(t *testing.T, seed int64) {
@@ -479,6 +542,9 @@ func eigrpRandomNetwork(t *testing.T, seed int64) {
 							t.Errorf("seed %d: unknown next hop %s", seed, h.Addr)
 						} else if state[next] == 1 {
 							t.Errorf("seed %d: a loop to r%d through r%d and r%d", seed, dst, k, next)
+							for x := range w.nodes {
+								t.Log(w.nodes[x].explain(lo(dst), w.now))
+							}
 						} else if state[next] == 0 {
 							walk(next)
 						}

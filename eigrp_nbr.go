@@ -460,6 +460,14 @@ func (r *EIGRP) gotHello(i *eIf, from netip.Addr, n *eNbr, p *ePacket) {
 
 // reliable takes an update, query or reply: in order, once, acknowledged.
 func (r *EIGRP) reliable(n *eNbr, p *ePacket) {
+	first := p.Flags&eigrpFlagInit != 0 && p.Flags&eigrpFlagRS == 0
+	if !first && !n.gotInit {
+		// Of the adjacency that this router lost and the neighbor still believes in. Its
+		// routes must not count in the new one: the neighbor makes them worse without
+		// asking, once it has begun again too, and the old distance would give a loop. It
+		// begins with INIT and sends everything again, so nothing is lost.
+		return
+	}
 	if p.Flags&eigrpFlagCR != 0 {
 		if !n.cr {
 			return // it comes again by unicast, after what is still missing
@@ -467,7 +475,6 @@ func (r *EIGRP) reliable(n *eNbr, p *ePacket) {
 		n.cr = false
 	}
 	ack := func() { r.transmit(n.i, n.Addr, eigrpHello, 0, 0, p.Seq, nil) }
-	first := p.Flags&eigrpFlagInit != 0 && p.Flags&eigrpFlagRS == 0
 	if n.lastSeq != 0 && (p.Seq == n.lastSeq || !first && int32(p.Seq-n.lastSeq) < 0) {
 		ack() // its acknowledgment was lost
 		return
