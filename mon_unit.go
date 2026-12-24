@@ -451,6 +451,7 @@ func monitoringVPPModes(c *Config, set func(name, why string)) {
 	stormVPPModes(c, set) // storm control (storm.go)
 	snapVPPModes(c, set)  // CDP and UDLD (snap.go)
 	cfmVPPModes(c, set)   // Ethernet CFM (cfm_run.go)
+	linkOAMVPPModes(c, set)
 	if c.Flow == nil {
 		return
 	}

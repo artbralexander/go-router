@@ -8,6 +8,7 @@ it is configured**.
 |---|---|---|
 | [Connectivity fault management](#connectivity-fault-management) (CFM) | `ethernet cfm` | IEEE 802.1ag (802.1Q clauses 18-22), frames of ITU-T Y.1731 |
 | [Delay and loss of a service](#performance-measurement) | `ip sla` with `ethernet y1731` | ITU-T G.8013/Y.1731 (DMM/DMR, SLM/SLR) |
+| [State of a link](#link-oam), errors, loopback test | `ethernet oam` | IEEE 802.3 clause 57 (802.3ah) |
 
 They need a kernel with eBPF, as the [switching functions](switching.md) do. Without it the
 router runs, and the show commands say what is not in effect.
@@ -251,3 +252,106 @@ without any delay.
 Not there: one-way delay messages (1DM), `history interval`, distribution bins and availability
 counts, and on-demand `ip sla on-demand ethernet`. **VPP:** as for CFM, the port runs in kernel mode.
 The code is [sla_ethernet.go](../sla_ethernet.go).
+
+## Link OAM
+
+For one link, without addresses, between the two devices at its ends: do they hear each other, what
+does the other end say about errors, and does it get the frames? Mostly used on access lines
+(Ethernet in the first mile). The frames never leave the link: no switch passes them on.
+
+```
+interface eth1
+ ethernet oam
+ ethernet oam link-monitor frame threshold high 100
+ ethernet oam link-monitor high-threshold action error-disable-interface
+ ethernet oam remote-loopback supported
+```
+
+| Command on the interface | Default | Meaning |
+|---|---|---|
+| `ethernet oam` | off | Run it on this port. Physical Ethernet ports only, as for LLDP; members of a port channel each on their own |
+| `ethernet oam mode active\|passive` | active | A passive end does not begin and cannot ask for a loopback. Two passive ends never find each other |
+| `ethernet oam min-rate S`, `max-rate N` | 1, 10 | One OAMPDU at least every S seconds (1-10), at most N a second (1-10) |
+| `ethernet oam timeout S` | 5 | Silence that ends the session (2-30) |
+| `no ethernet oam link-monitor on` | on | Do not look at the port's errors |
+| `ethernet oam link-monitor KIND window N`, `threshold low N`, `threshold high N\|none` | see below | When errors are an event |
+| `ethernet oam link-monitor high-threshold action error-disable-interface` | off | Shut the port down at the high threshold (`link-monitor-failure`) |
+| `ethernet oam remote-failure critical-event\|dying-gasp\|link-fault action error-disable-interface` | off | Shut the port down when the other end reports this (`oam-remote-failure`) |
+| `ethernet oam remote-loopback supported` | off | Allow a [remote loopback](#remote-loopback), from here and from there |
+| `ethernet oam remote-loopback timeout S` | 2 | How long to wait for the other end to begin (1-10) |
+
+Ports that were shut down come back with [`errdisable recovery`](switching.md), `clear errdisable
+interface`, `shutdown` and `no shutdown`, or when the action is taken off.
+
+**Discovery.** The session is up (`operational`) when each end has heard that the other one is
+content. The start and the end of a session are logged. A session that ends does not take
+the port down.
+
+**Remote failures.** The other end can say `link-fault` (it receives nothing), `dying-gasp` (it is
+about to go down) and `critical-event`. They are logged, sent by
+[`call-home`](monitoring.md#alerts) and kept in `show ethernet oam statistics`. This router sends a dying gasp
+when it reboots with `reload`, and a critical event before it shuts a port down at the high threshold.
+It cannot send a dying gasp when the power fails, and sends none for `shutdown` of an interface or
+when only the daemon restarts, during which the port forwards on.
+
+**Link monitoring.** The kernel's counters of the port are compared once a second:
+
+| Kind | Window | Default | Low | Counts |
+|---|---|---|---|---|
+| `frame` | 10-600 x 100 ms | 100 (10 s) | 1 | frames received with an error (`rx_errors`) |
+| `frame-period` | 1-65535 x 10000 frames | 1000 | 1 | the same, among a number of frames |
+| `frame-seconds` | 100-9000 x 100 ms | 600 (1 minute) | 1 | seconds with such a frame |
+| `receive-crc` | 10-1800 x 100 ms | 100 (10 s) | 10 | wrong checksums (`rx_crc_errors`); only for this end, the protocol has no message for it |
+
+At the low threshold the event is logged, sent by call-home and told to the other end (not
+`receive-crc`). What counts as an error is up to the network card's driver, and virtual ports count none.
+Events of the other end are shown and logged as well, errored symbols included, which this
+router cannot count itself.
+
+### Remote loopback
+
+One end asks, and the other sends back everything it receives. Test frames then show whether the
+line loses or damages frames.
+
+```
+router# ethernet oam remote-loopback start interface eth1
+This link carries no traffic while it is in loopback. Do you want to start remote loopback? [confirm]
+router# ethernet oam remote-loopback test interface eth1 count 1000 size 1500
+1000 frames sent, 1000 came back (100 percent), 0 damaged
+router# ethernet oam remote-loopback stop interface eth1
+```
+
+**The link carries no traffic during that time**, and protocols on it go down (spanning tree, routing). It is made so
+that no frame can circulate, and so that it ends:
+
+- Both ends must have `remote-loopback supported`, and the one that asks must be active.
+- Two eBPF programs, on the port only during a loopback, are the first to see a frame. The end that sends back gives
+  nothing to its bridge and lets nothing else out; the one that asked lets only its test frames
+  out and takes nothing in. If the programs cannot be attached, there is no loopback.
+- They hold a time that the daemon moves on five times a second. If the daemon crashes or hangs, the port
+  is an ordinary one again after 5 seconds.
+- When the session ends, because the other end fell silent or the link went down, so does the loopback.
+- If the configuration line is removed, or the daemon stops, it ends as well.
+
+A port that is not in a bridge gets only frames for its own address or for groups from its network card,
+so it cannot send back those of an external tester that uses other addresses.
+On a port with [MACsec](macsec.md) do not use it: the encrypted frames are not seen.
+
+### Show and clear
+
+| Command | Shows |
+|---|---|
+| `show ethernet oam summary` | A line per port: the other end, its abilities, the state |
+| `show ethernet oam discovery [interface IF]` | Both ends, and whether there is a loopback |
+| `show ethernet oam statistics [interface IF]` | OAMPDUs by kind, and the last 50 events with their time |
+| `show ethernet oam status [interface IF]` | Settings, and events per kind of error |
+| `clear ethernet oam statistics [interface IF]` | Counters and events |
+
+Not there: MIB retrieval (variable requests), unidirectional operation, `ethernet oam template` and SNMP.
+**VPP:** the port runs in kernel mode (`link OAM (ethernet oam)` in `show dataplane`), because VPP drops
+the frames and has no way to send received ones back under such conditions.
+
+The model and the state machine are in [linkoam.go](../linkoam.go), frames in
+[linkoam_msg.go](../linkoam_msg.go), sockets and the loopback programs in [linkoam_run.go](../linkoam_run.go).
+The tests join routers by simulated links that lose frames and routers that crash during a
+loopback (`linkoam_test.go`); the lab is [oam.sh](../lab/ethernetoam/oam.sh).

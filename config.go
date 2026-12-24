@@ -132,6 +132,7 @@ type Config struct {
 	ErrDisable   *ErrDisableConfig  `json:"errdisable,omitempty"`
 	CDP          *CDPConfig         `json:"cdp,omitempty"`          // cdp.go
 	UDLD         *UDLDConfig        `json:"udld,omitempty"`         // udld.go
+	LinkOAM      *LinkOAMConfig     `json:"ethernet_oam,omitempty"` // Ethernet OAM: 802.3ah (linkoam.go)
 	CFM          *CFMConfig         `json:"ethernet_cfm,omitempty"` // Ethernet OAM: connectivity fault management (cfm.go)
 	// layer 2: DHCP snooping, ARP inspection, source guard, RA guard (languard_config.go)
 	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
@@ -1000,6 +1001,12 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.UDLD.validate(); err != nil {
+		return err
+	}
+	if c.LinkOAM != nil && c.LinkOAM.settle() {
+		c.LinkOAM = nil
+	}
+	if err := c.LinkOAM.validate(); err != nil {
 		return err
 	}
 	if c.CFM != nil && c.CFM.empty() {

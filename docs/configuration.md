@@ -5272,6 +5272,27 @@ interface eth1
  ethernet cfm mep domain CUSTOMER mpid 1 vlan 10
 ```
 
+[Link OAM](ethernet-oam.md#link-oam) (802.3ah) on an interface is `ethernet_oam`, with one entry in `ports` per interface:
+
+| Command | JSON |
+|---|---|
+| `ethernet oam` | `enabled` |
+| `ethernet oam mode active\|passive` | `passive` |
+| `ethernet oam max-rate N`, `ethernet oam min-rate S`, `ethernet oam timeout S` | `max_rate`, `min_rate`, `timeout` |
+| `no ethernet oam link-monitor on` | `no_monitor` |
+| `ethernet oam link-monitor frame\|frame-period\|frame-seconds\|receive-crc window N`, `... threshold low N`, `... threshold high N\|none` | `frame`, `frame_period`, `frame_seconds`, `receive_crc`, each with `window`, `low`, `high` |
+| `ethernet oam link-monitor high-threshold action error-disable-interface` | `high_threshold_disable` |
+| `ethernet oam remote-failure critical-event\|dying-gasp\|link-fault action error-disable-interface` | `remote_failure_disable` |
+| `ethernet oam remote-loopback supported`, `ethernet oam remote-loopback timeout S` | `remote_loopback`, `remote_loopback_timeout` |
+
+```
+interface eth1
+ ethernet oam
+ ethernet oam link-monitor frame threshold high 100
+ ethernet oam link-monitor high-threshold action error-disable-interface
+ ethernet oam remote-failure dying-gasp action error-disable-interface
+```
+
 Protection against rogue hosts on switch and bridge-group ports, described in
 [lan-guard.md](lan-guard.md): `ip dhcp snooping [vlan|bridge LIST]`,
 `ip dhcp snooping information option allow-untrusted`, `no ip dhcp snooping verify mac-address`,

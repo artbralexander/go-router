@@ -1062,7 +1062,8 @@ a row with two CFM domains, in one container. Continuity checks, what tshark rea
 loopback and linktrace through the router in between; a customer's port that goes down, a link
 that loses frames in one direction, wrong intervals; dot1ag-utils as the other implementation; a
 crashed, a restarted and a stopped daemon. `y1731.sh` measures a link with a delay and a loss that
-the lab sets, and compares. Name a script to run only that one:
+the lab sets, and compares. `oam.sh` runs link OAM with a remote loopback on a routed link and between
+two switches, and kills the daemon that sends the frames back. Name a script to run only that one:
 `bash lab/ethernetoam/verify.sh y1731`.
 
 ## Loopback interfaces
@@ -1963,7 +1964,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `interface came back but cannot be set up, will retry` (WARN) | The kernel refused the VRF or the link state; `err` has the reason. It is tried again every few seconds. |
 | Hosts behind a port-channel are unreachable after an unrelated configuration change, `bridge vlan show dev poN` is empty or `poN` has no members | Releases up to 0.3.0 made every LACP port-channel again with each layer 2 or interface change, without its members and VLANs. Upgrade; until then one more change of an interface repairs it, and the one after that breaks it again. |
 | `port security not enforced` (WARN), `show port-security` starts with `% Port security is not enforced` | The table `bridge bgprouter_portsec` could not be loaded; usually the kernel has no nftables bridge family (`CONFIG_NF_TABLES_BRIDGE`, missing in Docker Desktop's WSL2 kernel). Frames are not limited. |
-| `port err-disabled interface=IF cause=C reason=...` (WARN) | Port security, storm control, UDLD, BPDU guard (`bpduguard`) or port access control (`security-violation`, `coa-disable`) shut the port down. Remove the reason, then `clear errdisable interface IF`; or let it recover by itself: `errdisable recovery cause C` ([switching.md](switching.md#err-disabled-ports)) |
+| `port err-disabled interface=IF cause=C reason=...` (WARN) | Port security, storm control, UDLD, BPDU guard (`bpduguard`) or port access control (`security-violation`, `coa-disable`) or link OAM (`oam-remote-failure`, `link-monitor-failure`) shut the port down. Remove the reason, then `clear errdisable interface IF`; or let it recover by itself: `errdisable recovery cause C` ([switching.md](switching.md#err-disabled-ports)) |
 | `storm detected interface=IF traffic=T` (WARN) | More of that traffic than the `storm-control` level: a loop, a broken NIC, or a level that is too low. `show storm-control` shows the current rate. Neighbor discovery and routing protocols count as multicast |
 | `port mirroring not in effect`, `storm control not in effect`, `private VLANs not in effect; their ports carry no traffic`, `cdp/udld err="CDP and UDLD frames are bridged as well ..."`, or `not fully in effect` (WARN) | The kernel refused an eBPF program or a tc filter: the message says which. The kernel needs `CONFIG_NET_CLS_BPF` and `CONFIG_NET_CLS_ACT` |
 | `CFM: remote MEP down, its continuity checks stopped` (WARN) | The remote MEP was heard and is not any more: the path from it is broken, or its device restarted. `traceroute ethernet mpid N ...` shows how far the frames get |
@@ -1972,6 +1973,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `CFM: fault alarm defect=D` (WARN), `CFM: fault cleared` | See the [table of defects](ethernet-oam.md#defects-and-alarms) |
 | An Ethernet SLA operation says `No connection` | The detail names the reason: no such domain or MEP here, or no continuity check from the MEP ID was heard yet (use `mac-address` if the other end sends none). The result comes at the end of the aggregate interval, 15 minutes by default |
 | A MEP hears nobody although the path works | `show ethernet cfm maintenance-points local`: is it idle, and why? Domain name (`id`), service name, level and interval must be the same at both ends. IOS names the domain and service in the frames as they are configured; a short service name that is a number is sent as a number |
+| `link oam: session down why=...` (WARN), `link oam: remote failure` (WARN) | The other end fell silent, or says what is wrong with it: `show ethernet oam statistics` has the events. `active send local` in `show ethernet oam summary` means that nobody answers: link OAM is off there, or both ends are passive (`passive wait`) |
+| `link oam: errors on the link` (WARN) | The port receives damaged frames: cable, plug or transceiver, or a duplex mismatch. `link oam: the other end reports errors` is the same for the frames this router sends |
+| A port carries no traffic, `show ethernet oam discovery` says *this port sends back what it receives* | The other end started a remote loopback. It ends there, or here with `no ethernet oam remote-loopback supported` |
 | `ethernet oam: cannot make the device oam0`, `ethernet cfm err=...` (WARN) | The kernel refused the dummy device or an eBPF program; nothing of CFM is in effect |
 | `show monitor` says *Operation: down* | The reason is behind it: no such interface, session shut down (ERSPAN sessions need `no shutdown`), an ERSPAN setting missing |
 | The analyzer sees ERSPAN fragments, or half the frames | A copy with its headers exceeds the path's MTU: `mtu 1400` or less in the session's `destination`, or a larger MTU on the path |

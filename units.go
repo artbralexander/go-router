@@ -1420,6 +1420,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.pvlanUnit())              // layer 2: private VLANs (pvlan.go)
 	add(r.errDisableUnit())         // layer 2: err-disabled ports (errdisable.go)
 	add(r.stormUnit())              // layer 2: storm control (storm.go)
+	add(r.linkOAMUnit())            // Ethernet OAM: 802.3ah (linkoam_run.go)
 	add(r.cfmUnit())                // Ethernet OAM: connectivity fault management (cfm_run.go)
 	add(r.snapUnit())               // layer 2: CDP and UDLD (snap.go)
 	add(r.monitorUnit(old, target)) // layer 2: port mirroring (span.go)

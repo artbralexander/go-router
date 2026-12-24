@@ -2775,6 +2775,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	cdpInterfaceLines(c, add)
 	udldInterfaceLines(c, add)
 	cfmInterfaceLines(c.CFM, add) // Ethernet OAM (ios_cfm.go)
+	linkOAMLines(c.LinkOAM, add)
 	if c.L2 != nil {
 		for _, s := range c.L2.PVLANSVIs { // pvlan.go
 			add(s.Interface, "private-vlan mapping "+s.Secondary)

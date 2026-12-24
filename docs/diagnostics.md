@@ -268,6 +268,7 @@ level SUBSYSTEM debugging` ([system.md](system.md#logging)).
 | `cdp` | CDP and UDLD socket problems |
 | `udld` | UDLD neighbors and decisions |
 | `ethernet cfm` | CFM frames that could not be sent, classifiers that could not be attached |
+| `ethernet oam` | Link OAM frames that could not be sent, loopback programs |
 | `all` | Every debug message of every component (verbose) |
 
 JSON: `GET /api/diag/debug`; `POST /api/diag/debug?topic=ip+bgp&on=true|false`.

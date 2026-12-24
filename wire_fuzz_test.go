@@ -71,6 +71,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"udld":         {(&UDLDMsg{Op: udldProbe, ID: UDLDID{"A", "eth1"}, HasEcho: true, Echo: []UDLDID{{"B", "eth1"}, {"C", "eth2"}}, Interval: 7, Timeout: 5, Name: "a", Seq: 1}).Encode()},
 		"snap frame":   {encodeSNAP([]byte{2, 0, 0, 0, 0, 1}, snapCDP, make([]byte, 50))},
 		"ethernet oam": oamSeeds(),
+		"link oam":     linkOAMSeeds(),
 		"evpn arp":     {hostARP(1, "02:00:00:00:00:01", "10.0.0.5", "10.0.0.1"), ndFrame(136, "02:00:00:00:00:01", "fe80::1", "2001:db8::5", 2, 1, 2, 0, 0, 0, 0, 2)},
 		"lldp":         {lldp.Encode()}, "bpdu": {EncodeBPDU(&BPDU{Type: bpduRST, Version: 2})},
 		"mst bpdu": {encodeMSTBPDU(testMSTBPDU())}, "sstp": {encodeSSTP([6]byte{2, 0, 0, 0, 0, 1}, 10, 10, EncodeBPDU(&BPDU{Type: bpduRST, Version: 2}))},

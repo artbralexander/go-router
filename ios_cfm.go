@@ -57,7 +57,7 @@ func addOAMGrammar(g map[string]*cliNode) {
 	g[modeGlobal].children = append(g[modeGlobal].children, kw("ethernet", "Ethernet operations, administration and maintenance",
 		cfmGlobalGrammar(g)))
 	g[modeIf].children = append(g[modeIf].children, kw("ethernet", "Ethernet operations, administration and maintenance",
-		cfmInterfaceGrammar()))
+		cfmInterfaceGrammar(), linkOAMGrammar()))
 }
 
 // cfmServiceWords is how many words a service name has that begins with w.

@@ -211,6 +211,22 @@ func (f *fakePorts) run(port string, egress bool, fr tcFrame) (tcFrame, bool, []
 		case tcActUnspec:
 		case tcActShot:
 			return fr, false, sent
+		case tcActRedirect:
+			out := f.name(res.redirect)
+			if res.ingress {
+				return fr, false, append(sent, tcSent{out, true, fr})
+			}
+			fr.iif = port
+			cf, ok, more := f.run(out, true, fr)
+			if ok {
+				sent = append(sent, tcSent{out, false, cf})
+			}
+			return fr, false, append(sent, more...)
+		case tcActOK:
+			if p.name == "bgpr_lkoam_out" { // a frame of a loopback leaves at once
+				return fr, true, sent
+			}
+			f.t.Fatalf("%s on %s keeps the next classifiers from running", p.name, port)
 		default:
 			f.t.Fatalf("%s on %s: verdict %d keeps the next classifiers from running", p.name, port, int32(res.verdict))
 		}

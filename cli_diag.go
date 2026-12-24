@@ -557,6 +557,7 @@ func diagExecNodes() []*cliNode {
 		kw("test", "Test subsystems",
 			diagCommand("tcp", "Open a TCP connection to a port", tcpOpts, (*cliCtx).testTCP, nil, true),
 			dnssecTestNode()), // dns_dnssec_api.go
+		linkOAMExecNode(),
 	)
 }
 

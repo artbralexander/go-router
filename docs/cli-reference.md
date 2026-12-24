@@ -186,6 +186,11 @@ from the `linux` shell:
 | `show ethernet cfm errors` | Lost, wrong and cross-connected continuity checks |
 | `show ethernet cfm statistics` | Frames per maintenance point |
 | `show ethernet cfm traceroute-cache` | Results of earlier traceroutes |
+| `show ethernet oam summary` | Link OAM (802.3ah): the other end of each link, its abilities, the state ([ethernet-oam.md](ethernet-oam.md#link-oam)) |
+| `show ethernet oam discovery\|statistics\|status [interface IF]` | Both ends of a link; OAMPDU counters and events; settings and thresholds |
+| `ethernet oam remote-loopback start\|stop interface IF` | Let the other end of the link send everything back: **the link carries no traffic until `stop`** |
+| `ethernet oam remote-loopback test interface IF [count <1-10000> [size <60-1514>]]` | Frames that come back during the loopback |
+| `clear ethernet oam statistics [interface IF]` | Counters and events of link OAM |
 | `clear ethernet cfm errors [domain WORD]`, `clear ethernet cfm maintenance-points remote [domain WORD]`, `clear ethernet cfm statistics\|traceroute-cache` | Forget errors, remote MEPs, counters or traceroutes |
 | `ping ethernet mpid <1-8191>\|H.H.H\|multicast domain WORD vlan <1-4094>\|port\|service NAME [source <1-8191>] [repeat N] [size N] [timeout N] [interval N]` | CFM loopback |
 | `traceroute ethernet mpid <1-8191>\|H.H.H domain WORD vlan <1-4094>\|port\|service NAME [source <1-8191>] [ttl N] [timeout N]` | CFM linktrace |
@@ -1270,6 +1275,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/cdp`, `POST /api/cdp/clear?what=table\|counters` | `show cdp ...`: `interval`, `holdtime`, counters, `ports`, `neighbors`; clear (local socket) |
 | `/api/udld`, `POST /api/udld/reset` | `show udld`: per port `mode`, `state`, `phase`, `neighbors` with their `echo` lists; `udld reset` (local socket) |
 | `/api/cfm`, `POST /api/cfm/clear?what=errors\|remote\|statistics\|traceroute-cache[&domain=]` | `show ethernet cfm ...`: `domains`, `points`, `remote`, `errors`, `traceroute_cache`; clear (local socket) |
+| `/api/link-oam`, `POST /api/link-oam/clear[?interface=]` | `show ethernet oam ...`: per port `state`, `local`, `remote`, `counters`, `monitors`, `events`; clear (local socket) |
+| `POST /api/link-oam/loopback` | `ethernet oam remote-loopback` (local socket). Body: `interface`, `action` (`start`, `stop`, `test`), for a test `count` and `size`; answers `sent`, `received`, `bad` |
 | `POST /api/cfm/ping`, `POST /api/cfm/traceroute` | `ping ethernet` (a line of JSON per answer) and `traceroute ethernet` (local socket). Body: `domain`, `service`, `vlan` or `port`, `mpid` or `mac`, `source_mpid`, `repeat`, `size`, `timeout`, `interval`, `ttl` |
 | `/api/monitor` | `show monitor`: the sessions with `up`, `reason` and `copies` per destination |
 | `/api/storm-control` | `show storm-control`: per port and traffic `level`, `state`, `current`, `dropped`, `storms` |
