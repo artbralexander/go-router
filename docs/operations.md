@@ -665,6 +665,23 @@ area authentication, MD5 key changes and fast hellos without losing an adjacency
 virtual link with its own timers and key, `maximum-paths`, the helper options, `show` and
 `clear`. `KEEP=1` leaves the lab up.
 
+## OSPFv2 options lab
+
+`bash lab/ospf2opts/verify.sh` (about 6 minutes, in your private Docker daemon after the lab image is
+built; suite `interop:ospf2opts`) puts go-router between two FRR routers and a second
+bgprouter: prefix suppression with either side as DR, `max-metric` options, the cost of a range,
+the preference of paths with and without `compatible rfc1583` on both sides, a key chain on a virtual link to FRR, `redistribute maximum-prefix`,
+`max-lsa`, TTL security, `database-filter` and `shutdown`. `KEEP=1` leaves the lab up.
+
+## IS-IS options lab
+
+`bash lab/isisopts/verify.sh` (about 5 minutes, in your private Docker daemon after the lab image is
+built; suite `interop:isisopts`) runs three bgprouters and FRR's isisd in namespaces of one
+container: multi-topology with FRR, also with a link that has no IPv6 on the shortest path,
+the change over with `transition`, summaries and distance, LDP synchronization, SPF back-off, purge
+originator, `clear isis`, and a graceful restart with a ping running through the router.
+`HOLD=1` keeps the container.
+
 ## Sham link lab
 
 `bash lab/shamlink/verify.sh` (about 6 minutes, in your private Docker daemon after the lab
@@ -1775,6 +1792,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `default-information originate` advertises nothing | Without `always` the RIB needs a default route from another protocol (`show ip route 0.0.0.0`). A route-map that denies the default withdraws it. `show ip ospf` prints `Originating a default route` while it is advertised. NSSAs need `area N nssa default-information-originate`. |
 | Neighbours route around the router after a restart | `max-metric router-lsa on-startup N` is in effect for N seconds (`show ip ospf`: `Originating router-LSAs with maximum metric`; the log says `max-metric router-lsa active=false` when it ends). |
 | BGP routes from (or to) a neighbor vanish after `neighbor X filter-list NAME in\|out` | The as-path access list denies every path that matches no `permit` entry, as on IOS: end it with `permit .*` to filter only what the `deny` entries name. `show ip bgp filter-list NAME` lists the paths it permits. A change is applied by a soft reset (route refresh or the stored routes), not by resetting the session. |
+| IS-IS neighbor up, but its IPv6 routes are missing | `show isis summary` and the neighbor's LSP in `show isis database detail`: IPv6 prefixes in the IPv6 topology on one router only. Both need `multi-topology` (FRR: `topology ipv6-unicast`), or neither; `transition` while you change over. |
+| IS-IS with multi-topology: IPv6 does not use a link | The link needs an IPv6 link-local address on both ends (`show ipv6 interface IF`). `isis ipv6 metric` sets its cost, `isis metric` only without it. |
+| Traffic avoids an IS-IS link after `mpls ldp sync` | The link has metric 16777214 until LDP is up across it: `show mpls ldp neighbor`, `show isis interface detail`. `mpls ldp igp sync holddown MS` limits the wait. |
+| `another router purged this router's LSP` again and again | Two routers with one system ID (`net`), or one that corrupts LSPs. `originator` names it when that router sends the purge originator (`purge-originator`). |
+| IS-IS drops during a planned restart although `nsf ietf` is configured | The neighbor must be a helper (bgprouter without `nsf ietf helper disable`, IOS); FRR is none. |
+| FRR's `ospfd` crashes (`Received signal 11 ... ospf_spf_calculate_schedule_worker`) at the far end of a virtual link | A bug of FRR (10.2.1), which happens between two FRR routers as well: the router at the near end has an `area N range` that covers networks behind that FRR router, in the area the virtual link crosses. Remove the range, or replace the virtual link. |
 | OSPF converges slowly after `timers throttle spf` or `timers throttle lsa` | During churn the back-off holds SPF (or an LSA) for up to MAX ms. `show ip ospf` shows `Current SPF hold time` and `SPF scheduled to run in`; the hold returns to START/HOLD after twice MAX without a run. Lower MAX if that is too long. |
 | A neighbour's LSAs are retransmitted over and over | `timers lsa arrival` on this router is larger than the neighbour's LSA hold time: copies arriving sooner are dropped. Keep the arrival time below the neighbours' `timers throttle lsa` HOLD (FRR: `timers throttle lsa all`). |
 | OSPF adjacency on a `key-chain` interface does not come up | `show key chain NAME`: a key must be `(sending)` and the neighbour's key id must be `[valid now]` for accepting on both routers; ids, strings and algorithms must match. `show ip ospf interface` says `no key valid for sending` when every send lifetime has ended (the interface then sends nothing). Lifetimes are UTC. The debug log names the reason a packet was dropped (`no key N valid for accepting`, `bad digest`, `authentication length`). |
@@ -2062,8 +2085,8 @@ restart:`. Things to know:
   neighbors (and without listen ranges or the WireGuard mesh) does not wait at all.
 - The other kernel state already survives a restart: nftables rules and conntrack
   (NAT bindings), VRF devices and addresses. OSPF routes survive too when OSPF restarts
-  gracefully as well (`nsf ietf`, see [OSPF graceful restart](#ospf-graceful-restart)); IS-IS
-  and static routes are removed and written again, as before.
+  gracefully as well (`nsf ietf`, see [OSPF graceful restart](#ospf-graceful-restart)), and so do IS-IS
+  routes with `nsf ietf` under `router isis`; static routes are removed and written again, as before.
 - On VPP the dataplane restarts with the daemon, so forwarding is interrupted anyway; the
   router then says so to the neighbors (no forwarding bit) and they flush at once.
 
@@ -2153,7 +2176,11 @@ with the community, and FRR keeps ours as `llgr-stale` when this router is pause
 | Nobody translates an NSSA's externals | `show ip ospf database external` on a backbone router; `translate type7 never` on the border router with the highest router ID | The others still leave the translation to it: configure `translate type7 always` on one of them. |
 | An NSSA has a default route nobody asked for | `show ip ospf database nssa-external 0.0.0.0` names the border router | bgprouter injects one by default: `area A nssa no-default-information`. |
 | Adjacency lost after a key change | `show ip ospf interface` on both ends; `debug ip ospf` names the unknown key ID | Add the new key on every router of the link before removing the old one. |
-| Neighbor missing after `dead-interval minimal` | the same command on the neighbor (`hello timer mismatch` in the debug log) | Every router on the link needs the minimal dead interval. |
+| No neighbor after `ttl-security` | `debug ip ospf`: `drop packet ... ttl-security ttl=1` | The other end needs it too (it sends with TTL 1 otherwise); FRR cannot. `ip ospf ttl-security disable` on that interface. |
+| OSPF has no interfaces and no routes; log `max-lsa: OSPF stops until the ignore time is over` | `show ip ospf`: `Max-lsa exceeded` | Find the router that floods (`show ip ospf database`, by advertising router), or raise `max-lsa`; then `clear ip ospf process`. |
+| Some redistributed prefixes are not announced | `show ip ospf`: `Maximum limit of redistributed prefixes N, exceeded` | Raise `redistribute maximum-prefix`, or filter with a route-map. |
+| A link's network is missing on other routers | `show ip ospf`, `show ip ospf interface`: `prefix-suppression`, there and on the DR | That is what the command does: use the loopback addresses. |
+| A neighbor missing after `dead-interval minimal` | the same command on the neighbor (`hello timer mismatch` in the debug log) | Every router on the link needs the minimal dead interval. |
 
 In a VRF ([PE-CE](vrf-vpn.md#ospf-as-pe-ce-protocol), [sham links](vrf-vpn.md#sham-links)):
 
@@ -2222,7 +2249,10 @@ Things to know:
   drop the adjacency after the dead interval, as before.
 - Graceful stop waits up to one second for the neighbors to acknowledge the grace LSAs.
 - On VPP the dataplane restarts with the daemon, so forwarding stops anyway.
-- IS-IS has no graceful restart.
+- IS-IS restarts the same way with `nsf ietf` under `router isis` (marker `api.sock.gr-isis`): the log says
+  `graceful restart: neighbors told` at the stop, and `show isis summary` shows how the last
+  restart ended (`databases synchronized`, or `grace period expired` when a neighbor did not
+  help or did not come back). FRR's isisd is no helper.
 
 | Symptom | Check | Action |
 |---|---|---|

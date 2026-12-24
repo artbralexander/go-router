@@ -431,13 +431,14 @@ type OSPFConfig struct {
 	// LDPSync advertises the maximum metric on LDP links until LDP is up there (ldp_igp_sync.go).
 	LDPSync bool `json:"mpls_ldp_sync,omitempty"`
 
-	IGPOptions                    // protocols area: redistribute options, default-information, passive default, distance (igp_policy.go)
-	MaxMetric  *OSPFMaxMetric     `json:"max_metric,omitempty"`        // protocols area (igp_policy.go)
-	Networks   []OSPFNetwork      `json:"networks,omitempty"`          // protocols area (ospf_network.go)
-	Neighbors  []OSPFNeighborConf `json:"neighbors,omitempty"`         // non-broadcast networks (ospf_p2mp.go)
-	GR         *OSPFGRConfig      `json:"graceful_restart,omitempty"`  // restarting side (igp_gr.go)
-	Summaries  []OSPFSummaryAddr  `json:"summary_addresses,omitempty"` // summary-address (ospf_summary.go)
-	Discard    *OSPFDiscard       `json:"discard_route,omitempty"`     // discard-route (ospf_summary.go)
+	IGPOptions                      // protocols area: redistribute options, default-information, passive default, distance (igp_policy.go)
+	MaxMetric    *OSPFMaxMetric     `json:"max_metric,omitempty"`        // protocols area (igp_policy.go)
+	Networks     []OSPFNetwork      `json:"networks,omitempty"`          // protocols area (ospf_network.go)
+	Neighbors    []OSPFNeighborConf `json:"neighbors,omitempty"`         // non-broadcast networks (ospf_p2mp.go)
+	GR           *OSPFGRConfig      `json:"graceful_restart,omitempty"`  // restarting side (igp_gr.go)
+	Summaries    []OSPFSummaryAddr  `json:"summary_addresses,omitempty"` // summary-address (ospf_summary.go)
+	Discard      *OSPFDiscard       `json:"discard_route,omitempty"`     // discard-route (ospf_summary.go)
+	OSPF2Options                    // ospf2_opts.go
 }
 
 type OSPFIfaceConf struct {
@@ -468,6 +469,7 @@ type OSPFIfaceConf struct {
 	// RetransmitInterval and TransmitDelay are seconds; 0 means 5 and 1 (ospf_ifopts.go).
 	RetransmitInterval int `json:"retransmit_interval,omitempty"`
 	TransmitDelay      int `json:"transmit_delay,omitempty"`
+	OSPF2IfaceOpts         // ospf2_opts.go
 	FRRIface               // igp_frr.go
 }
 
@@ -520,6 +522,7 @@ type ISISConfig struct {
 	FastReroute   *FRRConfig           `json:"fast_reroute,omitempty"`                      // igp_frr.go
 	RedistLevels  map[string]string    `json:"redistribute_levels,omitempty"`               // protocol -> level-1|level-2|level-1-2 (isis_levels.go)
 	LeakRouteMap  string               `json:"leak_level2_into_level1_route_map,omitempty"` // filters the L2-into-L1 leak (isis_levels.go)
+	ISISOptions                        // isis_opts.go
 }
 
 type ISISIfaceConf struct {
@@ -541,6 +544,7 @@ type ISISIfaceConf struct {
 	HelloPadding *bool `json:"hello_padding,omitempty"`
 	// PrefixSuppress keeps the circuit's subnet out of the LSP (RFC 6860 style).
 	PrefixSuppress bool     `json:"prefix_suppression,omitempty"`
+	Metric6        int      `json:"ipv6_metric,omitempty"`  // in the IPv6 topology; 0: Metric (isis_mt.go)
 	FRR            *ISISFRR `json:"fast_reroute,omitempty"` // igp_frr.go
 }
 
@@ -1271,6 +1275,9 @@ func validateOSPFBase(o *OSPFConfig) error {
 		o.DeadInterval = 4 * o.HelloInterval
 	}
 	if err := o.validateAreas(); err != nil {
+		return err
+	}
+	if err := o.OSPF2Options.validate(); err != nil { // ospf2_opts.go
 		return err
 	}
 	if err := o.validateNeighbors(); err != nil { // ospf_p2mp.go
