@@ -123,7 +123,7 @@ func (c *cliCtx) pkiKeyAdd(name, kind, bits, text string) error {
 }
 
 func (c *cliCtx) pkiKeyDelete(name string) error {
-	cl, base := c.client(5 * time.Second)
+	cl, base := c.client(cliTimeout)
 	req, err := http.NewRequest(http.MethodDelete, base+pkiQuery("/api/pki/keys", "name", name), nil)
 	if err != nil {
 		return err
