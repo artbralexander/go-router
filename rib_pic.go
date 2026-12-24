@@ -1,7 +1,7 @@
 package main
 
 // Backup next hops in the main RIB (prefix independent convergence, "bgp
-// additional-paths install"). A BGP route may bring a second route for the same prefix,
+// additional-paths install", and "fast-reroute" of OSPF and IS-IS, igp_lfa.go). A route may bring a second route for the same prefix,
 // Route.Backup, through another exit. The RIB selects the route as always, and forwards
 // through the backup while the route itself cannot forward:
 //
@@ -9,6 +9,7 @@ package main
 //   - every gateway toward it leaves through a link reported down (FailLink), which the
 //     kernel tells long before the subnet or the BGP session goes;
 //   - BFD says the neighbor that sent it is gone (Peer.dead, FailPaths);
+//   - BFD says so of the IGP neighbor that is its next hop (FailNeighbor);
 //   - for a VPN route in a VRF, no label switched path or VTEP route to the remote PE is
 //     left in the default table (reach).
 //
@@ -26,6 +27,36 @@ import (
 	"slices"
 )
 
+// guarded reports whether the RIB watches the route's paths: additional-paths install, or
+// fast-reroute of an IGP.
+func (r *Route) guarded() bool { return r.from != nil || r.repair }
+
+// PathKey names a neighbor on a link.
+type PathKey struct {
+	Addr    netip.Addr
+	Ifindex int
+}
+
+// FailNeighbor says that a neighbor of an IGP is gone, or back, and switches the routes
+// with fast-reroute through it. It returns how many prefixes changed.
+func (m *MainRIB) FailNeighbor(ifindex int, a netip.Addr, dead bool) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := PathKey{a, ifindex}
+	if m.deadNb[k] == dead {
+		return 0
+	}
+	if dead {
+		if m.deadNb == nil {
+			m.deadNb = map[PathKey]bool{}
+		}
+		m.deadNb[k] = true
+	} else {
+		delete(m.deadNb, k)
+	}
+	return m.switchover()
+}
+
 // forwards reports whether r can carry traffic now. Unlike usable it knows of links and
 // neighbors that have just failed. Caller holds mu.
 func (m *MainRIB) forwards(r *Route) bool {
@@ -33,7 +64,7 @@ func (m *MainRIB) forwards(r *Route) bool {
 }
 
 func (m *MainRIB) pathForwards(r *Route, h PathNH) bool {
-	if h.from != nil && h.from.dead.Load() {
+	if h.from != nil && h.from.dead.Load() || r.repair && m.deadNb[PathKey{h.Addr, h.Ifindex}] {
 		return false
 	}
 	switch r.Encap {
@@ -95,11 +126,11 @@ func (m *MainRIB) resolves(r *Route) bool {
 // fibRoute is r as the kernel gets it: without what only the RIB needs, so that a new
 // backup or another neighbor with the same next hop writes nothing.
 func (r *Route) fibRoute() *Route {
-	if r == nil || r.Backup == nil && r.from == nil && !slices.ContainsFunc(r.Alt, func(h PathNH) bool { return h.from != nil }) {
+	if r == nil || r.Backup == nil && !r.guarded() && !slices.ContainsFunc(r.Alt, func(h PathNH) bool { return h.from != nil }) {
 		return r
 	}
 	cp := *r
-	cp.Backup, cp.from = nil, nil
+	cp.Backup, cp.from, cp.repair = nil, nil, false
 	cp.Alt = slices.Clone(r.Alt)
 	for i := range cp.Alt {
 		cp.Alt[i].from = nil
@@ -108,9 +139,9 @@ func (r *Route) fibRoute() *Route {
 }
 
 // livePaths leaves out the paths of a multipath route that have failed, while others
-// have not. Only for routes under the care of additional-paths install.
+// have not. Only for routes under the care of additional-paths install or fast-reroute.
 func (m *MainRIB) livePaths(r *Route) *Route {
-	if r.from == nil || len(r.Alt) == 0 {
+	if !r.guarded() || len(r.Alt) == 0 {
 		return r
 	}
 	var live []PathNH
@@ -160,19 +191,22 @@ func (m *MainRIB) switchover() int {
 		return 0
 	}
 	n := 0
-	var todo []netip.Prefix
-	for p, r := range m.selSet["bgp"] {
-		if r.Backup == nil && (r.from == nil || len(r.Alt) == 0) {
-			continue
+	// the IGPs first: BGP's next hops stand on them
+	for _, proto := range []string{"ospf", "ospf6", "isis", "bgp"} {
+		var todo []netip.Prefix
+		for p, r := range m.selSet[proto] {
+			if r.Backup == nil && (!r.guarded() || len(r.Alt) == 0) {
+				continue
+			}
+			e := m.table[p]
+			if act := m.livePaths(m.active(r)); !act.same(e.act) {
+				todo = append(todo, p)
+			}
 		}
-		e := m.table[p]
-		if act := m.livePaths(m.active(r)); !act.same(e.act) {
-			todo = append(todo, p)
+		for _, p := range todo {
+			m.reselect(p)
+			n++
 		}
-	}
-	for _, p := range todo {
-		m.reselect(p)
-		n++
 	}
 	if n > 0 {
 		m.notify()

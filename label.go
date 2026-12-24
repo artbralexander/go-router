@@ -278,6 +278,9 @@ func (m *MainRIB) ForwardingRoutes() []ForwardingRoute {
 		for _, r := range set {
 			fr := ForwardingRoute{Route: *r}
 			hops := r.paths()
+			if r.guarded() {
+				hops = m.livePaths(m.active(r)).paths() // rib_pic.go: transit traffic follows a repair
+			}
 			for _, h := range hops {
 				if proto == "connected" || !h.Addr.IsValid() {
 					continue
