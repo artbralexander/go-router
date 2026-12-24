@@ -40,17 +40,17 @@ X
 is() { sh -c ". /run/f.sh; $1"; }
 conf() { { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | bgprouter cli; }
 export HOLD
-# every router's view of the loopbacks behind d2 and of ours, printed when a check of them fails
+# every router's view of d2's loopback, of ours and of our static, printed when a wait fails
 views() {
-  for a in 10.88.104.1 10.88.109.1; do
+  for a in 10.88.104.1 10.88.109.1 192.0.2.0; do
     echo "-- $a in the kernels:"
-    echo "   go: $(r4 $a)"
-    for n in b1 d1 f d2; do echo "   $n: $(h $n ip route show $a)"; done
+    echo "   go: $(r4 to match $a)"
+    for n in b1 d1 f d2; do echo "   $n: $(h $n ip route show to match $a)"; done
     echo "-- $a in d1 (babeld), b1 (BIRD), f (FRR), go-router:"
-    bd d1 | grep -E "(route|xroute) .*$a/32"
-    b b1 show babel entries | grep "$a/32"; b b1 show babel routes | grep "$a/32"
-    h f sh -c '. /run/f.sh; vty "show babel route"' | grep "$a/32"
-    cli "show babel topology" | grep -A4 "$a/32"
+    bd d1 | grep -E "(route|xroute) .*$a/"
+    b b1 show babel entries | grep "$a/"; b b1 show babel routes | grep "$a/"
+    h f sh -c '. /run/f.sh; vty "show babel route"' | grep "$a/"
+    cli "show babel topology" | grep -A4 "$a/"
   done
   bd d1 | grep neighbour
 }
