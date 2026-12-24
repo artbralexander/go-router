@@ -15,6 +15,12 @@ import (
 const msConfigText = `hostname gw1
 l2vpn router-id 10.0.0.1
 !
+interface eth0
+ ip address 10.1.1.1 255.255.255.0
+ mpls ip
+!
+mpls ldp router-id 10.0.0.1
+!
 router bgp 65000
  bgp router-id 10.0.0.1
  neighbor 10.0.0.9 remote-as 65000
@@ -169,7 +175,7 @@ func TestMultisiteShow(t *testing.T) {
 	w.announce()
 	w.pass(4 * time.Second)
 	st := w.nodes[gA].x.MultisiteStatus()
-	if len(st.Domains) != 1 || !st.Domains[0].Forwards || st.Domains[0].VTEPs != 2 || st.Domains[0].PEs != 2 || len(st.Domains[0].MACs) != len(w.names)-1 {
+	if len(st.Domains) != 1 || !st.Domains[0].Forwards || st.Domains[0].VTEPs != 2 || st.Domains[0].PEs != 3 || len(st.Domains[0].MACs) != len(w.names) {
 		t.Fatalf("%+v", st)
 	}
 	st.Idle = []MultisiteIdle{{BD: 11, VNI: 10111, Why: "no router bgp"}}

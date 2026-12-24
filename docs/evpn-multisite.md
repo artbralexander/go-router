@@ -89,8 +89,9 @@ the other side is a VPLS, an ordinary VTEP that blocks its pseudowires (LDP stat
 - **Start.** A gateway that starts, or has lost all sessions, waits until its neighbors have sent all
   routes (End-of-RIB) and 3 seconds more, on standby.
 - **Handover.** The gateway that gives the role up stops first and then says so; the other one
-  starts when it has heard it. When a gateway fails, the other one starts as soon as BGP
-  withdraws its routes: use [BFD](routing.md) on the sessions.
+  starts when it has heard it. When a gateway fails, the other one starts when BGP
+  has withdrawn its routes and nothing was heard of it on the sides (below) for a second. Use
+  [BFD](routing.md) on the sessions.
 - **A lost side.** A gateway that sees no VTEP, or no PE, for 3 seconds gives the role up. It is a
   candidate again when the side was back for 10 seconds. If that is true for all gateways, the
   elected one stays: nothing would be gained.
@@ -99,7 +100,7 @@ the other side is a VPLS, an ordinary VTEP that blocks its pseudowires (LDP stat
 
 If *all* BGP paths between two gateways are lost but both still reach both sides, neither knows of the other,
 and both would forward: a loop. As a safety net a forwarding gateway sends a small frame into both
-sides every 500 ms (to `01:80:c2:00:00:0e`, EtherType `0x88b5`; no host receives it, bridges do not pass it on).
+sides every 300 ms (to `01:80:c2:00:00:0e`, EtherType `0x88b5`; no host receives it, bridges do not pass it on).
 
 - A gateway on standby that receives them does not take over.
 - Of two that forward, the one with the higher VTEP address stops when it receives the
@@ -109,7 +110,7 @@ sides every 500 ms (to `01:80:c2:00:00:0e`, EtherType `0x88b5`; no host receives
 VTEP or PE sends to that gateway any more, so nothing loops, but flooded frames of hosts on its *own* interfaces can
 arrive twice for that time.
 
-**What remains:** until the first frame arrives, both can forward, for about half a second. If the
+**What remains:** until the first frame arrives, both can forward, for about 300 ms. If the
 frames are lost too (a VTEP or PE that drops them, or the gateways do not have each other as
 VTEP or PE), the loop is not noticed. A BGP session directly between
 the gateways, besides those to the route reflectors, makes this case unlikely.

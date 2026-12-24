@@ -45,8 +45,8 @@ import (
 
 const (
 	gwWait       = 3 * time.Second // for the routes of the others, once BGP has sent all
-	gwProbeEvery = 500 * time.Millisecond
-	gwProbeHold  = 1700 * time.Millisecond
+	gwProbeEvery = 300 * time.Millisecond
+	gwProbeHold  = time.Second
 	gwLostAfter  = 3 * time.Second // a side without VTEPs or PEs counts as lost
 	gwBackAfter  = 10 * time.Second
 	gwBlockMin   = 10 * time.Second

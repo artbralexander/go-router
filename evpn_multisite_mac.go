@@ -357,6 +357,13 @@ func (e *EVPN) learnPW(v *evpnVNI, macs []localMAC) (rest []localMAC) {
 		if k := c.MAC.String(); !isPWPort(c.Port) {
 			rest = append(rest, c)
 		} else if !c.Ext && !isProbeMAC(k) {
+			if b := e.bestRoute(v, k); b != nil && b.sticky {
+				// a static address does not move, whoever sends with it
+				delete(v.pw, k)
+				e.forgetFDB(v, k)
+				e.selectMAC(v, k)
+				continue
+			}
 			seen[k] = true
 			if v.pw[k] == nil {
 				v.pw[k] = &evpnLocal{port: c.Port, dynamic: true, active: true}

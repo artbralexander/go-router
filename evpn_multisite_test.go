@@ -71,6 +71,7 @@ type msMsg struct {
 	n    nlri
 	path *bgpPath // nil: withdrawn
 	end  bool     // End-of-RIB
+	at   time.Time
 }
 
 type msNet struct {
@@ -494,7 +495,7 @@ func (w *msNet) connect(name string, up bool) {
 			if o != name && w.reach(w.nodes[o], n) {
 				w.pump(o)
 				n.waiting[o] = true
-				n.queue[o] = append(n.queue[o], msMsg{end: true})
+				n.queue[o] = append(n.queue[o], msMsg{end: true, at: w.clock})
 			}
 		}
 	}
@@ -564,13 +565,13 @@ func (w *msNet) pump(from string) {
 		for _, x := range w.shuffled(q) {
 			if now[x] == nil {
 				delete(q, x)
-				n.queue[from] = append(n.queue[from], msMsg{n: x})
+				n.queue[from] = append(n.queue[from], msMsg{n: x, at: w.clock})
 			}
 		}
 		for _, x := range w.shuffled(sig) {
 			if q[x] != sig[x] {
 				q[x] = sig[x]
-				n.queue[from] = append(n.queue[from], msMsg{n: x, path: now[x]})
+				n.queue[from] = append(n.queue[from], msMsg{n: x, path: now[x], at: w.clock})
 			}
 		}
 	}
@@ -662,6 +663,21 @@ func (w *msNet) deliverAll() {
 		}
 		if i > 200 {
 			w.fail("the routers never settle: they keep sending each other routes")
+		}
+	}
+}
+
+// deliverLate: a route takes a second, not longer.
+func (w *msNet) deliverLate() {
+	for _, from := range w.names {
+		for _, to := range w.names {
+			k := 0
+			for _, m := range w.nodes[to].queue[from] {
+				k += int(b2i(w.clock.Sub(m.at) >= time.Second))
+			}
+			if k > 0 {
+				w.deliver(from, to, k)
+			}
 		}
 	}
 }
@@ -822,8 +838,9 @@ func TestMultisiteFailover(t *testing.T) {
 			w.nodes[gA].alive = false
 			w.connect(gA, false)
 			w.deliverAll()
+			w.pass(1500 * time.Millisecond)
 			w.wantOpen("lost", gB)
-			w.pass(3 * time.Second)
+			w.pass(2 * time.Second)
 			w.announce()
 			w.pass(4 * time.Second)
 			w.check("lost")
@@ -990,7 +1007,7 @@ func testMultisiteRandom(t *testing.T, kind string, seed int64) {
 						for _, o := range w.names {
 							if o != g.name && w.reach(w.nodes[o], g) {
 								g.waiting[o] = true
-								g.queue[o] = append(g.queue[o], msMsg{end: true})
+								g.queue[o] = append(g.queue[o], msMsg{end: true, at: w.clock})
 							}
 						}
 					}
@@ -1010,6 +1027,7 @@ func testMultisiteRandom(t *testing.T, kind string, seed int64) {
 				if w.rnd.Intn(3) == 0 {
 					w.deliverAll()
 				}
+				w.deliverLate()
 			}
 		}
 		w.note("round %d ends", round)
