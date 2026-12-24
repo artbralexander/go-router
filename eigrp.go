@@ -817,10 +817,11 @@ func (r *EIGRP) flush() {
 		if n.up {
 			byIf[n.If] = append(byIf[n.If], n)
 		} else if ps := replies[n.ePeer]; len(ps) > 0 {
-			// It is up on its side already and waits: the answer follows the INIT packet
-			// that opens the queue. Without it the route would be stuck in active there.
-			for _, b := range r.tell(n, ps, r.summariesOf(n.i), true) {
-				n.q = append(n.q, &eOut{op: eigrpReply, seq: r.nextSeq(), tlvs: b})
+			// It is up on its side already and waits: nbrUp answers. Not now: it is not
+			// asked yet when this router's distance grows, so the answer would be a
+			// distance that no longer holds when it arrives, and make a loop.
+			for _, p := range ps {
+				n.asks[p] = true
 			}
 		}
 	}

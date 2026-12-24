@@ -42,7 +42,8 @@ type eNbr struct {
 	i       *eIf
 	handle  int
 	up      bool
-	gotInit bool // its INIT flag was seen for this adjacency
+	gotInit bool   // its INIT flag was seen for this adjacency
+	initSeq uint32 // of the INIT it was sent
 	created time.Time
 	upSince time.Time
 	hold    time.Duration
@@ -50,6 +51,7 @@ type eNbr struct {
 
 	in   map[netip.Prefix]eRoute // what it advertised, before any filter
 	sent map[netip.Prefix]eAdv   // what it was told
+	asks map[netip.Prefix]bool   // its queries from before this side was up, to be answered then
 
 	lastSeq uint32
 	cr      bool // the next packet with the CR flag is for this router
@@ -310,6 +312,12 @@ func (r *EIGRP) acked(n *eNbr, seq uint32) {
 func (r *EIGRP) nbrUp(n *eNbr) {
 	n.up, n.upSince = true, r.now()
 	r.log.Info("neighbor up", "nbr", n.Addr, "if", n.If)
+	if ps := slices.SortedFunc(maps.Keys(n.asks), comparePrefix); len(ps) > 0 {
+		for _, b := range r.tell(n, ps, r.summariesOf(n.i), true) {
+			n.q = append(n.q, &eOut{op: eigrpReply, seq: r.nextSeq(), tlvs: b})
+		}
+		clear(n.asks)
+	}
 	out := r.tell(n, slices.SortedFunc(maps.Keys(r.d.dests), comparePrefix), r.summariesOf(n.i), false)
 	if len(out) == 0 {
 		out = [][]byte{nil}
@@ -448,12 +456,13 @@ func (r *EIGRP) gotHello(i *eIf, from netip.Addr, n *eNbr, p *ePacket) {
 	hold := time.Duration(max(p.Hold, 1)) * time.Second
 	if n == nil {
 		n = &eNbr{ePeer: ePeer{i.Name, from}, i: i, handle: r.handles, created: r.now(), wide: wide, stub: p.Stub, isStub: p.IsStub,
-			in: map[netip.Prefix]eRoute{}, sent: map[netip.Prefix]eAdv{}, rto: eigrpFirstRTO}
+			in: map[netip.Prefix]eRoute{}, sent: map[netip.Prefix]eAdv{}, asks: map[netip.Prefix]bool{}, rto: eigrpFirstRTO}
 		r.handles++
 		r.nbrs[n.ePeer] = n
 		r.log.Info("neighbor found", "nbr", from, "if", i.Name)
 		r.hello(i) // it may not have heard this router yet
-		n.q = []*eOut{{op: eigrpUpdate, flags: eigrpFlagInit, seq: r.nextSeq()}}
+		n.initSeq = r.nextSeq()
+		n.q = []*eOut{{op: eigrpUpdate, flags: eigrpFlagInit, seq: n.initSeq}}
 	}
 	n.hold, n.expires, n.version = hold, r.now().Add(hold), p.Version
 }
@@ -461,11 +470,13 @@ func (r *EIGRP) gotHello(i *eIf, from netip.Addr, n *eNbr, p *ePacket) {
 // reliable takes an update, query or reply: in order, once, acknowledged.
 func (r *EIGRP) reliable(n *eNbr, p *ePacket) {
 	first := p.Flags&eigrpFlagInit != 0 && p.Flags&eigrpFlagRS == 0
-	if !first && !n.gotInit {
+	if !first && !n.gotInit && (p.Ack == 0 || int32(p.Ack-n.initSeq) < 0) {
 		// Of the adjacency that this router lost and the neighbor still believes in. Its
 		// routes must not count in the new one: the neighbor makes them worse without
-		// asking, once it has begun again too, and the old distance would give a loop. It
-		// begins with INIT and sends everything again, so nothing is lost.
+		// asking, once it has begun again too, and the old distance would give a loop.
+		// The neighbor sends everything again when it has this router's INIT. freeRtr does
+		// so without an INIT of its own; the acknowledgment in the packet then tells that
+		// it was sent afterwards (that some acknowledgment came does not: packets overtake).
 		return
 	}
 	if p.Flags&eigrpFlagCR != 0 {
@@ -480,8 +491,9 @@ func (r *EIGRP) reliable(n *eNbr, p *ePacket) {
 		return
 	}
 	if first {
-		if n.gotInit {
-			// it began again without this router noticing
+		if n.gotInit || n.lastSeq != 0 || n.up && p.Ack == 0 {
+			// it began again without this router noticing (without an acknowledgment, although
+			// it has sent one: of an adjacency whose INIT never arrived)
 			i, from := n.i, n.Addr
 			old := *n
 			r.nbrDown(n, "peer restarted", false)
@@ -533,7 +545,7 @@ func (r *EIGRP) gotRoute(n *eNbr, op uint8, rt eRoute) {
 		} else {
 			r.d.event(dualUpdate, n.ePeer, q, h)
 		}
-		if e != nil && e.active && e.owed[n.ePeer] { // still working on it
+		if e != nil && e.active && e.owed[n.ePeer] && n.up { // still working on it
 			a := r.advert(n, q, r.summariesOf(n.i)).rt
 			a.Active = true
 			n.q = append(n.q, &eOut{op: eigrpSIAReply, seq: r.nextSeq(), tlvs: encodeERoute(a, n.wide)})

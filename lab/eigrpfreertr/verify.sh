@@ -63,11 +63,15 @@ wait_for 10 "and back (IPv6)" has via k6 go 2001:db8:88::3
 
 echo "== freeRtr as a stub =="
 free "configure terminal" "router eigrp4 1" "stub conn" end >/dev/null
-wait_for 20 "go shows the stub" has 'Stub Peer Advertising \(.*CONNECTED' on go "show ip eigrp neighbors detail"
-wait_for 20 "peer's route no longer comes through it" hasnt via k4 go 10.88.0.3
-check "its own does" has 'via 10.89.5.9' k4 go 10.88.9.9
-free "configure terminal" "router eigrp4 1" "no stub" end >/dev/null
-wait_for 20 "no stub: peer's route is back" has 'via 10.89.5.9' k4 go 10.88.0.3
+wait_for 20 "go shows the stub, in a new adjacency" has 'Stub Peer Advertising \(.*CONNECTED' on go "show ip eigrp neighbors detail"
+# freeRtr sends its routes again after an INIT, but no INIT of its own. As a stub it only says
+# so in its hellos: what it advertises stays the same.
+wait_for 20 "and its routes come again" has 'via 10.89.5.9' k4 go 10.88.9.9
+free "configure terminal" "router eigrp4 1" "no stub conn" end >/dev/null
+wait_for 20 "no stub" hasnt 'Stub Peer' on go "show ip eigrp neighbors detail"
+wait_for 20 "the routes are back" has 'via 10.89.5.9' k4 go 10.88.0.3
+on go "clear ip eigrp neighbors" >/dev/null
+wait_for 20 "and after clear ip eigrp neighbors" sh -c 'docker exec eigrpfree-go bgprouter cli -c "show ip eigrp neighbors detail" | grep -qE "Prefixes: [1-9]"'
 
 echo "== restart =="
 docker pause eigrpfree-rtr >/dev/null

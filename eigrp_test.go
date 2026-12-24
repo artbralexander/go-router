@@ -372,6 +372,37 @@ func TestEIGRPCoPPPeers(t *testing.T) {
 	}
 }
 
+// TestEIGRPStaleReply: the answer to such a query is the distance of the time when it is
+// sent. b loses the route while a waits; a must never hear that b has one.
+func TestEIGRPStaleReply(t *testing.T) {
+	w := newEIGRPNet(t, 13)
+	eigrpChain(w, classicRun(), classicRun())
+	a, b := w.nodes[0], w.nodes[1]
+	hold := true
+	w.links[0].drop = func(from *eigrpNode, p []byte) bool { return hold && from == b && p[1] == eigrpUpdate }
+	p := pfx("10.255.7.7/32")
+	ka, kb := a.addIf("lo7", p.String()), b.addIf("lo7", p.String())
+	w.start()
+	w.run(3 * time.Second)
+	a.ifs[ka].V4 = nil
+	w.run(3 * time.Second)
+	if e := a.d.dests[p]; e == nil || !e.active || b.d.dests[p] == nil {
+		t.Fatalf("a should wait for b, which has the route: %+v", e)
+	}
+	b.ifs[kb].V4 = nil
+	w.run(3 * time.Second)
+	w.after = func() {
+		if e := a.d.dests[p]; e != nil && len(e.paths) > 0 {
+			t.Fatalf("a was told an old distance: %+v", e)
+		}
+	}
+	hold = false
+	w.run(20 * time.Second)
+	if e := a.d.dests[p]; e != nil && e.active {
+		t.Errorf("no reply: %+v", e)
+	}
+}
+
 // TestEIGRPOldAdjacency: a router that lost its neighbor, but not the other way round, takes
 // no routes before the neighbor begins again too. They would stay in the new adjacency, and
 // the neighbor may raise its distance without asking a router that is not up: a loop.
@@ -392,6 +423,56 @@ func TestEIGRPOldAdjacency(t *testing.T) {
 	a.want(t, "10.255.9.9/32", "")
 	w.links[0].drop = nil
 	w.run(20 * time.Second)
+	a.want(t, "10.255.9.9/32", "eigrp 90/130816 10.1.0.2")
+}
+
+// TestEIGRPNoInitBack: freeRtr answers an INIT with its routes, but without an INIT of its
+// own. One that comes after all starts the adjacency again, without the routes from before.
+func TestEIGRPNoInitBack(t *testing.T) {
+	w := newEIGRPNet(t, 1)
+	eigrpChain(w, classicRun(), classicRun())
+	w.start()
+	w.run(20 * time.Second)
+	a := w.nodes[0]
+	n := a.sortedNbrs()[0]
+	n.gotInit, n.lastSeq = false, 0
+	rt := eRoute{Prefix: pfx("10.255.7.7/32"), Vec: eVec{BW: 1_000_000, Delay: 10 * eigrpTens, MTU: 1500, Rel: 255}}
+	a.EIGRP.mu.Lock()
+	a.reliable(n, &ePacket{Op: eigrpUpdate, Seq: 8999, Ack: n.initSeq - 1, Routes: []eRoute{rt}})
+	_, early := n.in[rt.Prefix]
+	a.reliable(n, &ePacket{Op: eigrpUpdate, Seq: 9000, Ack: n.initSeq, Routes: []eRoute{rt}})
+	_, taken := n.in[rt.Prefix]
+	a.reliable(n, &ePacket{Op: eigrpUpdate, Seq: 9001, Flags: eigrpFlagInit})
+	n = a.nbrs[n.ePeer]
+	_, kept := n.in[rt.Prefix]
+	a.EIGRP.mu.Unlock()
+	if early || !taken || kept || !n.gotInit {
+		t.Errorf("taken before the INIT %v, after it %v, kept after the neighbor's %v, INIT seen %v", early, taken, kept, n.gotInit)
+	}
+}
+
+// TestEIGRPLostInit: a's INIT never arrived when a begins again on its own. b, which had
+// sent it everything, has to do so again.
+func TestEIGRPLostInit(t *testing.T) {
+	w := newEIGRPNet(t, 1)
+	eigrpChain(w, classicRun(), classicRun())
+	a, b := w.nodes[0], w.nodes[1]
+	lost := true
+	w.links[0].drop = func(from *eigrpNode, p []byte) bool { return lost && from == a && p[1] == eigrpUpdate }
+	b.addIf("lo1", "10.255.9.9/32")
+	w.start()
+	w.run(8 * time.Second)
+	n := b.sortedNbrs()
+	if len(n) != 1 || !n[0].up || n[0].gotInit {
+		t.Fatal("the adjacency should be up at b, without a's INIT")
+	}
+	a.want(t, "10.255.9.9/32", "eigrp 90/130816 10.1.0.2")
+	a.EIGRP.mu.Lock()
+	a.nbrDown(a.sortedNbrs()[0], "test", false)
+	a.EIGRP.mu.Unlock()
+	a.flush()
+	lost = false
+	w.run(30 * time.Second)
 	a.want(t, "10.255.9.9/32", "eigrp 90/130816 10.1.0.2")
 }
 
@@ -447,7 +528,8 @@ func TestEIGRPLANClassicAndNamed(t *testing.T) {
 }
 
 // TestEIGRPRandomNetworks: with links that come and go and packets that are lost, there is
-// never a loop between the routing tables, and in the end every route is a shortest one.
+// never a loop between the routing tables of routers that are neighbors on both sides, and
+// in the end every route is a shortest one.
 func TestEIGRPRandomNetworks(t *testing.T) {
 	t.Parallel()
 	for seed := int64(1); seed <= int64(envInt("LAB_ITER", 30)); seed++ {
@@ -520,6 +602,18 @@ func eigrpRandomNetwork(t *testing.T, seed int64) {
 		return w.nodes[k].ifs[0].V4[0]
 	}
 	owner := map[netip.Addr]int{}
+	over := map[netip.Addr]*eigrpLink{}
+	for _, l := range w.links {
+		for _, e := range l.ends {
+			d := &e.n.ifs[e.ix]
+			for _, p := range d.V4 {
+				over[p.Addr()] = l
+			}
+			if d.LL.IsValid() {
+				over[d.LL] = l
+			}
+		}
+	}
 	for k, nd := range w.nodes {
 		for _, d := range nd.ifs {
 			for _, p := range d.V4 {
@@ -540,6 +634,14 @@ func eigrpRandomNetwork(t *testing.T, seed int64) {
 					for _, h := range r.paths() {
 						if next, ok := owner[h.Addr.WithZone("")]; !ok {
 							t.Errorf("seed %d: unknown next hop %s", seed, h.Addr)
+						} else if l := over[h.Addr.WithZone("")]; !l.up {
+							// no packet gets there: the router has not noticed yet
+						} else if !slices.ContainsFunc(w.nodes[next].sortedNbrs(), func(x *eNbr) bool {
+							a := x.Addr.WithZone("")
+							return x.up && owner[a] == k && over[a] == l
+						}) {
+							// next has ended the adjacency and k has not heard of it: next can
+							// neither ask k nor tell it, so DUAL promises nothing for this hop
 						} else if state[next] == 1 {
 							t.Errorf("seed %d: a loop to r%d through r%d and r%d", seed, dst, k, next)
 							for x := range w.nodes {

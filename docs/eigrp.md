@@ -123,6 +123,12 @@ successor). Otherwise the route becomes *active*: all neighbors are asked and th
 only used again when all have replied. Queries travel until they meet a router that has
 another way, a stub or a summary. Large networks need stubs and summaries for that reason.
 
+This holds between routers that are neighbors on both sides. When only one of two routers has
+ended an adjacency (its hold time expired, it gave up retransmitting) and its goodbye was
+lost, the other one still uses the old routes until it hears the new INIT or its own hold time
+expires, and packets can loop between them for that time. Every EIGRP router has this window;
+BFD on the interface makes it short.
+
 ### Stuck in active
 
 A neighbor that does not reply within half the active time is asked whether it still works on
