@@ -630,12 +630,12 @@ func TestVPDNLabConfigurations(t *testing.T) {
 // The port is open in the VRFs of the groups that run and nowhere else: every VRF has a
 // socket of its own also next to the global table's, and without a group there is none.
 func TestVPDNListens(t *testing.T) {
-	const lns = "router-id 192.0.2.1\nvrf definition RED\ninterface Virtual-Template1\n ip address 10.9.0.1 255.255.255.255\n peer default ip address pool P\nip local pool P 10.9.0.2 10.9.0.9\n%svpdn-group A\n accept-dialin\n  virtual-template 1\n%s"
+	const lns = "router-id 192.0.2.1\nvrf definition RED\ninterface Virtual-Template1\n ip address 10.9.0.1 255.255.255.255\n peer default ip address pool P\nip local pool P 10.9.0.2 10.9.0.9\n%svpdn-group A\n no l2tp tunnel authentication\n accept-dialin\n  protocol l2tp\n  virtual-template 1\n%s"
 	for _, tc := range []struct {
 		enable, more, want string
 	}{
 		{"vpdn enable\n", "", "default listening"},
-		{"vpdn enable\n", "vpdn-group B\n accept-dialin\n  virtual-template 1\n vpn vrf RED\n", "default listening, RED listening"},
+		{"vpdn enable\n", "vpdn-group B\n no l2tp tunnel authentication\n accept-dialin\n  protocol l2tp\n  virtual-template 1\n vpn vrf RED\n", "default listening, RED listening"},
 		{"vpdn enable\n", " vpn vrf RED\n", "RED listening"},
 		{"", "", ""},
 	} {
@@ -650,7 +650,7 @@ func TestVPDNListens(t *testing.T) {
 			got = append(got, l.VRF+" "+l.State)
 		}
 		if s := strings.Join(got, ", "); s != tc.want {
-			t.Errorf("%q%q: listens in %q, want %q", tc.enable, tc.more, s, tc.want)
+			t.Errorf("%q%q: listens in %q, want %q; idle: %v", tc.enable, tc.more, s, tc.want, planVPDN(c).Idle)
 		}
 	}
 }

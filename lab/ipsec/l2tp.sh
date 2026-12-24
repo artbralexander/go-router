@@ -22,6 +22,8 @@ diag() {
   for f in /tmp/$R.log /tmp/x-*.log /tmp/ss-*/charon.log; do [ -f $f ] && { echo "       == $f"; tail -14 $f | cut -c1-300 | sed 's/^/       /'; }; done
   dmesg | grep -iE 'trap|segfault|ppp' | tail -5 | sed 's/^/       /'
   for r in lns ike; do ip -n $r -s xfrm state 2>/dev/null | grep -vE 'aead|auth|enc' | head -30 | sed "s/^/       $r /"; grep -vE '[[:space:]]0$' /proc/$(ip netns pids $r | head -1)/net/xfrm_stat 2>/dev/null | sed "s/^/       $r /"; done
+  ip -n ike xfrm policy 2>/dev/null | head -30 | sed 's/^/       ike /'; ip -n ike route get 198.51.100.3 ipproto udp sport 1701 dport 1701 2>&1 | sed 's/^/       ike /'
+  ns ike ss -uanpe 2>/dev/null | sed 's/^/       ike /'
   ip netns exec lns nft list ruleset 2>/dev/null | grep -E 'l4proto 50|1701|500' | sed 's/^/       /'
   [ -f /tmp/s1.pcap ] && tcpdump -r /tmp/s1.pcap -n -e -xx pppoes 2>/dev/null | head -40 | cut -c1-200 | sed 's/^/       /'
   tcpdump -r /tmp/wan.pcap -n -e host 198.51.100.13 2>/dev/null | tail -12 | cut -c1-200 | sed 's/^/       /'
@@ -352,6 +354,7 @@ charon {
   load_modular = yes
   plugins {
     include /etc/strongswan.d/charon/*.conf
+    bypass-lan { load = no } # it exempts the network of the LNS from IPsec
     vici { socket = unix://$d/charon.vici }
     resolve { file = $d/resolv.conf }
   }
