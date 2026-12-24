@@ -451,16 +451,35 @@ func babelSorted(m map[netip.Prefix]bool) []netip.Prefix {
 	return slices.SortedFunc(maps.Keys(m), babelCmp)
 }
 
-// flush sends what is due on an interface.
+// flush sends what is due on an interface. A sequence number request goes after the update of
+// its prefix: a neighbor that still routes through this router when the request arrives has to
+// pass it to another neighbor than the one it will use, and babeld then takes the request for
+// under way, however often it is repeated, although the origin never gets it.
 func (r *Babel) flush(i *babelIf, now time.Time) {
 	if i.conn == nil {
 		return
 	}
+	var due []*babelNbr
 	for _, a := range slices.SortedFunc(maps.Keys(i.nbrs), netip.Addr.Compare) {
-		if n := i.nbrs[a]; !n.q.due.IsZero() && !now.Before(n.q.due) {
-			r.flushTo(n, now)
+		n := i.nbrs[a]
+		if n.q.due.IsZero() || now.Before(n.q.due) {
+			continue
+		}
+		due = append(due, n)
+		for k := range n.q.reqs {
+			if i.pending[k.p] {
+				i.flushAt = now
+			}
 		}
 	}
+	r.flushGroup(i, now)
+	for _, n := range due {
+		r.flushTo(n, now)
+	}
+}
+
+// flushGroup sends the updates that are due to all neighbors on an interface.
+func (r *Babel) flushGroup(i *babelIf, now time.Time) {
 	if i.flushAt.IsZero() || now.Before(i.flushAt) {
 		return
 	}

@@ -139,7 +139,9 @@ A router uses a route only if the neighbor is nearer to the origin than this rou
 itself ever claimed to be, for the same sequence number of the origin (*feasible*).
 `show babel topology` marks feasible routes with `f` and shows the feasibility distance.
 When a link fails and only unfeasible routes are left, the router asks the origin for a new
-sequence number, along the way of the route. This takes a round trip, not a timeout.
+sequence number, along the way of the route. This takes a round trip, not a timeout. The request
+follows the retraction of the lost route: babeld would otherwise pass it to a neighbor that
+sends it back, and the origin would not get it.
 
 **Lost prefixes.** When a prefix is lost altogether, an `unreachable` route with distance 254
 takes its place until the neighbors have acknowledged that, at most three and a half update

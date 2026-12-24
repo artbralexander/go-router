@@ -721,6 +721,48 @@ func TestBabelStarvation(t *testing.T) {
 	}
 }
 
+// TestBabelRetractionBeforeRequest: a neighbor must hear that our route is gone before it is
+// asked for a sequence number, or it may pass the request to somebody who sends it back.
+func TestBabelRetractionBeforeRequest(t *testing.T) {
+	asked := 0
+	for seed := range int64(30) {
+		w := newBabelNet(t, 500+seed)
+		o, g, d, b := w.node(), w.node(), w.node(), w.node()
+		og := w.wire(nil, o, g)
+		w.wire(babelCostOf(1000), o, d)
+		lan := w.wire(nil, g, d, b)
+		w.startAll()
+		w.run(30 * time.Second)
+		p, last := o.loop(), uint16(0)
+		w.tap = func(on *babelWire, from *babelNode, raw []byte) {
+			if on != lan || from != g {
+				return
+			}
+			m, err := parseBabel(raw, ip("fe80::1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, v := range m.TLVs {
+				switch {
+				case v.Prefix != p:
+				case v.Type == babelUpdate:
+					last = v.Metric
+				case v.Type == babelSeqnoReq:
+					if asked++; last != babelInfinity {
+						t.Errorf("seed %d: a request while the neighbors have our route with metric %d", seed, last)
+					}
+				}
+			}
+		}
+		og.up = false
+		w.run(3 * time.Second)
+		w.want("after the failure")
+	}
+	if asked < 30 {
+		t.Errorf("%d requests", asked)
+	}
+}
+
 // TestBabelHold: a lost prefix must not fall back to a shorter one that leads to a router
 // that still uses the lost route.
 func TestBabelHold(t *testing.T) {

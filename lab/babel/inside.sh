@@ -279,7 +279,9 @@ routes "after a restart"
 
 echo "== live changes =="
 conf "router babel" "distribute-list prefix NOSTATIC out" >/dev/null
-wait_for 5 "distribute-list out: our static leaves b1 and d1, f does not come to us for it" is '! h f ip route show 192.0.2.0/24 | grep -q "via 10.88.1.9" && ! h b1 ip route show 192.0.2.0/24 | grep -q via && ! h d1 ip route show 192.0.2.0/24 | grep -q via'
+wait_for 5 "distribute-list out: nobody comes to us for our static" is 'for n in b1 d1 f; do ! h $n ip route show 192.0.2.0/24 | grep -q "via 10.88.1.9" || exit 1; done'
+# d1 may have told b1 of a way through d2 before d2 lost it too, and does not retract it (as above)
+wait_for 35 "it leaves b1 and d1" is 'for n in b1 d1; do ! h $n ip route show 192.0.2.0/24 | grep -q via || exit 1; done'
 conf "router babel" "no distribute-list prefix NOSTATIC out" "default-information originate always metric 7" "distance 90" >/dev/null
 wait_for 5 "and returns, with a default route" is 'h b1 ip route show 192.0.2.0/24 | grep -q via && h d1 ip route show default | grep -q "via 10.88.1.9"'
 check "distance 90" is 'cli "show ip route babel" | grep "10.88.101.1/32" | grep -q "\[90/96\]"'
