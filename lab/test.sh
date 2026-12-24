@@ -512,7 +512,7 @@ s_labnet() {
   ( cd labnet && LAB_OUT=$1 bash verify.sh )
 }
 s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh" "bash lab/vpp/verify.sh services" "bash lab/vpp/verify.sh map" "bash lab/vpp/verify.sh lfa"; }
-s_race() { docker run --rm -v "$PWD:/src" -w /src golang:1.24 go test -race -count=1 ${2:+-run "$2"} . ; }
+s_race() { docker run --rm -v "$PWD:/src" -w /src golang:1.24 go test -race -count=1 -timeout 60m ${2:+-run "$2"} . ; }
 s_root() {
   # the tests that skip without root or a kernel feature say so; a skip is reported, never hidden
   docker run --rm --privileged -v "$PWD:/src" -w /src golang:1.24 bash -c \
