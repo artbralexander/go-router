@@ -48,6 +48,11 @@ type mhDataplane interface {
 	SetKnown(port string, mac net.HardwareAddr, known bool) error
 	FilterDrops(port string) (notDF, horizon uint64)
 	SetLinks(names []string, up bool) error
+	// SetBlocked makes the blocked ports those given (evpn_single.go). The first call also
+	// removes what an earlier run left behind.
+	SetBlocked(ports []mhBlock) error
+	// AnnounceMACs sends a frame from each MAC out of a port.
+	AnnounceMACs(port string, macs []net.HardwareAddr) error
 }
 
 // mhFilterPort is the filter of one access port of a segment.
@@ -102,12 +107,19 @@ type mhSeg struct {
 	waitEnd time.Time // no election before
 	sent    map[nlri]string
 	df      map[uint32]mhDF
+	// the election (evpn_df.go, evpn_single.go)
+	stood    bool // it has announced itself
+	inUse    bool // non-revertive: with usePref instead of the configured preference
+	usePref  uint16
+	met      map[netip.Addr]bool // single-active: the VTEPs that count
+	newcomer time.Time           // since when there is one that does not
 }
 
 type mhDF struct {
 	DF     bool
 	Winner netip.Addr
 	Why    string
+	gain   time.Time // single-active: when it becomes DF
 }
 
 type evpnMH struct {
@@ -133,6 +145,8 @@ type evpnMH struct {
 	filter   string
 	filterEr string
 	hold     string // why the member links are down
+	blocked  bool   // ports are blocked, or may be
+	blockErr string
 	timer    *time.Timer
 	wake     chan struct{}
 
@@ -202,6 +216,8 @@ func (m *evpnMH) start() {
 		}
 		m.e.warn("evpn multihoming", m.dp.StartMH(ports))
 		clear(m.learnOff) // not known: set it
+		m.blocked = true  // left behind, perhaps
+		m.syncBlocks()
 		m.syncFilter()
 	}
 	m.run()
@@ -260,7 +276,7 @@ func (m *evpnMH) onPort(vni uint32, port string) *mhSeg {
 
 // portOf is this VTEP's working port of a segment in a VNI ("": none).
 func (m *evpnMH) portOf(esi esiID, vni uint32) string {
-	if s := m.byESI[esi]; s != nil && s.up && m.dp != nil {
+	if s := m.byESI[esi]; s != nil && s.up && m.dp != nil && s.forwards(vni) {
 		return s.Access[vni]
 	}
 	return ""
@@ -273,7 +289,8 @@ func (m *evpnMH) usable(v *evpnVNI, r *evpnProg) bool {
 		return true
 	}
 	g := m.groups[mhKey{r.esi, v.vni}]
-	return g != nil && len(g.vteps) > 0
+	// single-active: the VTEP that has the MAC, or the only other one (RFC 7432 section 14.1.1)
+	return g != nil && len(g.vteps) > 0 && (!g.single || slices.Contains(g.vteps, r.vtep) || len(g.vteps) == 1)
 }
 
 // segmentFDB is the entry of a MAC behind a segment of other VTEPs.
@@ -282,6 +299,12 @@ func (m *evpnMH) segmentFDB(v *evpnVNI, mac string, r *evpnProg) evpnFDB {
 	switch {
 	case g.single && slices.Contains(g.vteps, r.vtep):
 		return evpnFDB{kind: fdbVTEP, vtep: r.vtep, label: r.label} // only the active VTEP forwards
+	case g.single:
+		f := evpnFDB{kind: fdbVTEP, vtep: g.vteps[0]}
+		if len(g.labels) > 0 {
+			f.label = g.labels[0]
+		}
+		return f
 	case !g.set:
 		return evpnFDB{kind: fdbVTEP, vtep: pickVTEP(mac, g.vteps)}
 	}
@@ -368,8 +391,8 @@ func (e *EVPN) resolveES(n nlri, best *bgpPath) (mhRoute, bool) {
 	}
 	switch {
 	case r.Type == evpnES:
+		out.df = dfFromEC(a.ExtCommunities)
 		out.df.Addr = r.IP
-		out.df.Alg, out.df.Pref = dfFromEC(a.ExtCommunities)
 		return out, slices.Contains(a.ExtCommunities, esImportRT(r.ESI))
 	case r.EthTag == ethTagES:
 		for _, c := range a.ExtCommunities {
@@ -417,7 +440,13 @@ func (m *evpnMH) run() {
 		m.settle(esi)
 	}
 	clear(m.dirty)
-	if m.elect() || changed {
+	elected, flips, soon := m.elect()
+	if soon > 0 && (next == 0 || soon < next) {
+		next = soon
+	}
+	m.syncBlocks() // before the MACs move, and before a gained role is announced
+	m.flipped(flips)
+	if elected || changed {
 		m.syncFilter()
 	}
 	for _, s := range m.segs {
@@ -576,6 +605,9 @@ func (m *evpnMH) releaseLinks() {
 			}
 		}
 	}
+	if m.dp != nil {
+		m.e.warn("single-active ethernet segments", m.dp.SetBlocked(nil))
+	}
 	if m.dp != nil && len(up) > 0 {
 		m.e.warn("ethernet segment links", m.dp.SetLinks(up, true))
 	}
@@ -643,7 +675,7 @@ func (m *evpnMH) settle(esi esiID) {
 		var vteps []netip.Addr
 		for a := range perES {
 			// a VTEP that sends no route per VNI is known by its MAC routes
-			if perVNI[k][a] || m.macs[k][a] > 0 {
+			if perVNI[k][a] || m.macs[k][a] > 0 || single && v.floods[a] > 0 { // evpn_single.go
 				vteps = append(vteps, a)
 			}
 		}
@@ -721,41 +753,6 @@ func (m *evpnMH) peersOf(esi esiID) (cands []dfCandidate, all []netip.Addr) {
 	return cands, all
 }
 
-// elect runs the election for every segment and VNI and reports whether one changed.
-func (m *evpnMH) elect() (changed bool) {
-	now := m.e.now()
-	for _, s := range m.segs {
-		cands, _ := m.peersOf(s.ESI)
-		if len(cands) > 0 {
-			s.waitEnd = time.Time{} // heard of the others: losing them later is no reason to wait
-		}
-		all := append(cands, dfCandidate{m.e.vtep, s.Alg, s.Pref})
-		df := map[uint32]mhDF{}
-		for vni := range s.Access {
-			var d mhDF
-			switch {
-			case !s.up:
-				d.Why = orStr(m.hold, "port-channel "+s.Port+" is down or has no LACP partner")
-			case len(cands) == 0 && now.Before(s.waitEnd):
-				d.Why = "waiting to hear of other VTEPs (df-election wait-time)"
-			default:
-				w, rule := electDF(all, s.tag(vni))
-				d = mhDF{w.Addr == m.e.vtep, w.Addr, rule}
-			}
-			if old := s.df[vni]; old != d {
-				changed = true
-				if old.DF != d.DF {
-					m.e.log.Info("designated forwarder", "segment", s.ID, "vni", vni, "df", d.DF, "winner", d.Winner, "reason", d.Why)
-				}
-			}
-			df[vni] = d
-		}
-		changed = changed || len(df) != len(s.df)
-		s.df = df
-	}
-	return changed
-}
-
 // setLearning turns learning from the tunnels off where it would be wrong. A frame of a
 // host on a segment also arrives through the tunnel, flooded by another VTEP: learning
 // from it would move the host away from the port here. And the frames of an anycast
@@ -784,6 +781,9 @@ func (m *evpnMH) syncFilter() {
 	peers := map[netip.Addr]uint32{}
 	var ports []mhFilterPort
 	for _, s := range m.segs {
+		if s.Single {
+			continue // the ports are blocked or open, and no other VTEP sends to the segment
+		}
 		_, vteps := m.peersOf(s.ESI)
 		var marks []uint32
 		for _, a := range vteps {
@@ -850,7 +850,9 @@ func (m *evpnMH) adverts(s *mhSeg) (out []mhAdvert) {
 		if s.Access[v.vni] == "" {
 			continue
 		}
-		add(&evpnRoute{Type: evpnEthAD, RD: v.rd, ESI: s.ESI, Labels: []uint32{v.labelField()}}, slices.Clone(v.exportRT))
+		if s.forwards(v.vni) || e.mpls != nil || s.AC { // evpn_single.go
+			add(&evpnRoute{Type: evpnEthAD, RD: v.rd, ESI: s.ESI, Labels: []uint32{v.labelField()}}, slices.Clone(v.exportRT))
+		}
 		all := v.exportRT
 		if p := e.irb.vni(v); p.L3VNI|p.L3Label != 0 {
 			// for routers that have the VRF but not the VNI (evpn_massmove.go)
@@ -879,9 +881,12 @@ func (m *evpnMH) adverts(s *mhSeg) (out []mhAdvert) {
 		rts = rts[len(c):]
 		add(&evpnRoute{Type: evpnEthAD, RD: rdIP(e.id, i), ESI: s.ESI, EthTag: ethTagES}, append(slices.Clone(c), esiLabelEC(s.Single)|m.e.esiLabel(s.ESI)))
 	}
+	if !s.stood {
+		return out // it waits to hear which preference to announce (evpn_df.go)
+	}
 	ecs := []uint64{esImportRT(s.ESI)}
-	if s.Alg != dfAlgModulo {
-		ecs = append(ecs, dfElectionEC(s.Alg, s.Pref))
+	if s.Alg != dfAlgModulo || s.AC {
+		ecs = append(ecs, dfElectionEC(m.self(s)))
 	}
 	add(&evpnRoute{Type: evpnES, RD: rdIP(e.id, 1), ESI: s.ESI, IP: e.vtep}, ecs)
 	return out
@@ -973,6 +978,9 @@ type MHVTEPStatus struct {
 	AD      bool   `json:"ead_route"` // sent an Ethernet A-D per ES route: forwards for the segment
 	Alg     string `json:"df_algorithm,omitempty"`
 	Pref    int    `json:"df_preference,omitempty"`
+	DP      bool   `json:"df_non_revertive,omitempty"`
+	AC      bool   `json:"df_access_driven,omitempty"`
+	Single  bool   `json:"single_active,omitempty"`
 }
 
 type MHVNIStatus struct {
@@ -984,6 +992,7 @@ type MHVNIStatus struct {
 	Why     string   `json:"reason,omitempty"`
 	VTEPs   []string `json:"vteps,omitempty"` // other VTEPs forwarding for the segment
 	MACs    int      `json:"macs"`
+	Blocked bool     `json:"blocked,omitempty"` // single-active, and not the designated forwarder
 	// frames from the tunnels the filter kept off the segment
 	DropNotDF   uint64 `json:"dropped_not_df"`
 	DropHorizon uint64 `json:"dropped_split_horizon"`
@@ -1000,6 +1009,9 @@ type MHSegmentStatus struct {
 	Members  []string       `json:"members,omitempty"`
 	LACPMAC  string         `json:"lacp_system_mac,omitempty"`
 	WaitLeft int            `json:"df_wait_left,omitempty"`
+	Single   bool           `json:"single_active,omitempty"`
+	ConfPref *int           `json:"df_preference_configured,omitempty"` // while another one is announced
+	Warning  string         `json:"warning,omitempty"`
 	VTEPs    []MHVTEPStatus `json:"vteps"`
 	VNIs     []MHVNIStatus  `json:"vnis"`
 }
@@ -1032,14 +1044,11 @@ func addrStrings(as []netip.Addr) (out []string) {
 	return out
 }
 
-func dfAlgName(a uint8) string {
-	switch a {
-	case dfAlgModulo:
-		return "modulo"
-	case dfAlgPref:
-		return "preference"
+func (x *MHVTEPStatus) describe(c dfCandidate) {
+	x.ES, x.Alg, x.Pref, x.DP, x.AC = true, dfAlgName(c.Alg), 0, c.DP, c.AC
+	if c.prefers() {
+		x.Pref = int(c.Pref)
 	}
-	return strconv.Itoa(int(a))
 }
 
 // MHStatus is /api/evpn/es.
@@ -1048,7 +1057,7 @@ func (e *EVPN) MHStatus() MHStatus {
 	defer e.mu.Unlock()
 	m := e.mh
 	st := MHStatus{Segments: []MHSegmentStatus{}, Groups: []MHGroupStatus{}, Idle: m.plan.Idle, Uplinks: map[string]bool{},
-		Hold: m.hold, Delay: m.plan.Delay, MACHold: m.plan.Hold, Error: m.filterEr}
+		Hold: m.hold, Delay: m.plan.Delay, MACHold: m.plan.Hold, Error: orStr(m.blockErr, m.filterEr)}
 	if m.dp == nil && len(m.segs) > 0 {
 		st.Error = "this dataplane does not support ethernet segments"
 	}
@@ -1081,9 +1090,9 @@ func (e *EVPN) MHStatus() MHStatus {
 			}
 			switch {
 			case r.typ == evpnES:
-				x.ES, x.Alg, x.Pref = true, dfAlgName(r.df.Alg), int(r.df.Pref)
+				x.describe(r.df)
 			case r.vni == 0:
-				x.AD = true
+				x.AD, x.Single = true, r.single
 			}
 		}
 		out := []MHVTEPStatus{}
@@ -1107,14 +1116,24 @@ func (e *EVPN) MHStatus() MHStatus {
 		} else if d := s.waitEnd.Sub(e.now()); d > 0 {
 			x.WaitLeft = int(d.Seconds()) + 1
 		}
-		self := MHVTEPStatus{Address: e.vtep.String(), Self: true, ES: s.up, AD: s.up && len(s.Access) > 0, Alg: dfAlgName(s.Alg)}
-		if s.Alg == dfAlgPref {
-			self.Pref = int(s.Pref)
+		self := MHVTEPStatus{Address: e.vtep.String(), Self: true, AD: s.up && len(s.Access) > 0, Single: s.Single}
+		self.describe(m.self(s))
+		self.ES = s.up && s.stood
+		x.Single = s.Single
+		if s.inUse {
+			p := int(s.Pref)
+			x.ConfPref = &p
 		}
 		x.VTEPs = append([]MHVTEPStatus{self}, vteps(s.ESI)...)
+		for _, o := range x.VTEPs[1:] {
+			if o.AD && o.Single != s.Single {
+				x.Warning = "redundancy differs: " + o.Address + " is " + map[bool]string{true: "single-active", false: "all-active"}[o.Single]
+			}
+		}
 		for vni, port := range s.Access {
 			d := s.df[vni]
-			vs := MHVNIStatus{VNI: vni, Port: port, DF: d.DF, Why: d.Why, VTEPs: group(mhKey{s.ESI, vni}), MACs: macs[mhKey{s.ESI, vni}]}
+			vs := MHVNIStatus{VNI: vni, Port: port, DF: d.DF, Why: d.Why, VTEPs: group(mhKey{s.ESI, vni}), MACs: macs[mhKey{s.ESI, vni}],
+				Blocked: s.Single && !d.DF && e.vnis[vni] != nil}
 			if e.mpls != nil && e.mpls.wires[vni] != nil {
 				w := e.mpls.wires[vni]
 				vs.VNI, vs.Service = w.plan.EVI, w.plan.Name

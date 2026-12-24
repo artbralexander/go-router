@@ -413,15 +413,17 @@ func TestIOSEVPNVPWS(t *testing.T) {
 	if got := c.evpnMPLSPorts(); !slices.Equal(got, []string{"eth4", "po1.20"}) {
 		t.Error(got)
 	}
+	if _, err := parseIOS(strings.Replace(evWireConfig, "end\n", "bridge-domain 5\n member po1.30\n member evpn-instance 12\nend\n", 1)); err != nil {
+		t.Errorf("a bridge domain on a single-active segment: %v", err)
+	}
 	for name, x := range map[string]struct{ old, new, err string }{
-		"port twice":        {"member po1.20", "member eth4", "eth4 is used by"},
-		"source twice":      {"source 101", "source 100", "has the source 100 already"},
-		"bridge domain":     {"end\n", "bridge-domain 5\n member eth4\nend\n", "eth4 is used by bridge-domain 5"},
-		"xconnect":          {" mtu 9000\n", " mtu 9000\n xconnect 10.0.0.7 5 encapsulation mpls\n", "used by an xconnect"},
-		"single and bridge": {"end\n", "bridge-domain 5\n member po1.30\n member evpn-instance 12\nend\n", "redundancy single-active is for point-to-point"},
-		"kind":              {"end\n", "l2vpn evpn instance 11 vlan-based\nend\n", "instance 11 is point-to-point"},
-		"vlan-based":        {"instance 11 point-to-point", "instance 11 vlan-based", "needs a point-to-point instance"},
-		"switch port":       {" mtu 9000\n", " switchport mode access\n", "eth4 is also a switch port"},
+		"port twice":    {"member po1.20", "member eth4", "eth4 is used by"},
+		"source twice":  {"source 101", "source 100", "has the source 100 already"},
+		"bridge domain": {"end\n", "bridge-domain 5\n member eth4\nend\n", "eth4 is used by bridge-domain 5"},
+		"xconnect":      {" mtu 9000\n", " mtu 9000\n xconnect 10.0.0.7 5 encapsulation mpls\n", "used by an xconnect"},
+		"kind":          {"end\n", "l2vpn evpn instance 11 vlan-based\nend\n", "instance 11 is point-to-point"},
+		"vlan-based":    {"instance 11 point-to-point", "instance 11 vlan-based", "needs a point-to-point instance"},
+		"switch port":   {" mtu 9000\n", " switchport mode access\n", "eth4 is also a switch port"},
 	} {
 		text := strings.Replace(evWireConfig, x.old, x.new, 1)
 		if text == evWireConfig {

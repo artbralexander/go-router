@@ -131,6 +131,7 @@ func (e *EVPN) pollLocal() {
 			continue
 		}
 		e.learn(v, macs)
+		e.mh.forgetLately(v)
 		if !e.irb.started || e.irb.dp == nil || !e.irb.vni(v).Learn {
 			continue
 		}
@@ -169,7 +170,7 @@ func (e *EVPN) learn(v *evpnVNI, macs []localMAC) {
 		}
 		var esi esiID
 		if seg != nil {
-			if !seg.up {
+			if !seg.up || !seg.forwards(v.vni) {
 				continue
 			}
 			esi = seg.ESI
@@ -241,6 +242,9 @@ func (e *EVPN) macRoute(v *evpnVNI, n nlri, mac string, p *evpnProg) {
 	rs := v.routes[mac]
 	if old := rs[n]; old != nil {
 		e.mh.macVTEP(v.vni, old, -1)
+		if p == nil {
+			e.mh.withdrawn(v, mac, old)
+		}
 	}
 	if p != nil {
 		if rs == nil {
