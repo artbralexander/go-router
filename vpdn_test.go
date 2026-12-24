@@ -504,3 +504,68 @@ func TestVPDNDeviceNames(t *testing.T) {
 		}
 	}
 }
+
+// IKE for L2TP: the selectors are UDP 1701, also behind a NAT and across rekeying.
+func TestIKEL2TP(t *testing.T) {
+	for _, nat := range []string{"", "203.0.113.7"} {
+		edit := greEdit(func(i int, c *ikeConnConf) {
+			c.Port, c.Keys, c.Passive = l2tpPort, nil, i == 1
+			c.Life.Child, c.Life.IKE = 3*time.Minute, 10*time.Minute
+		})
+		n := newIKEPair(t, 11, func(_ int, c *ikeConnConf) { c.Disabled = true })
+		if nat != "" {
+			n.nat = netip.MustParseAddr(nat)
+		}
+		n.ends[0].configure(edit)
+		n.ends[1].configure(edit)
+		n.until(20*time.Second, "one SA and traffic", n.settled)
+		for range 900 {
+			n.run(time.Second)
+			if !n.works() {
+				t.Fatalf("interrupted\n%s", n.ends[0].log)
+			}
+		}
+		for i := range n.ends {
+			if p, s := n.grePolicy(i), func() espSA { s, _ := n.ends[i].outbound(); return s }(); p.Port != l2tpPort || s.Port != l2tpPort || !s.Transport || p.Host != n.ends0(1-i) {
+				t.Errorf("end %d: policy %+v, SA %+v", i, p, s)
+			}
+		}
+	}
+	// a GRE tunnel at the other end is not taken for L2TP
+	n := newIKEPair(t, 12, greEdit(func(i int, c *ikeConnConf) {
+		if c.Passive = i == 1; c.Passive {
+			c.Port = l2tpPort
+		}
+	}))
+	n.run(30 * time.Second)
+	if e := n.ends[1].conn().lastErr; !strings.Contains(e, "do not hold L2TP") || len(n.ends[1].k.sas) != 0 {
+		t.Fatal(e)
+	}
+}
+
+// A client may send from any port (RFC 3193 section 4), but only to ours.
+func TestIKEL2TPSelectors(t *testing.T) {
+	a := netip.MustParseAddr("192.0.2.9")
+	ts := func(proto uint8, from, to uint16) []ikeTS {
+		return []ikeTS{{Proto: proto, PortA: from, PortB: to, From: a, To: a}}
+	}
+	for _, c := range []struct {
+		ts   []ikeTS
+		own  bool
+		want string
+	}{
+		{ts(17, 1701, 1701), true, "1701-1701"}, {ts(17, 0, 65535), true, "1701-1701"}, {ts(0, 0, 65535), true, "1701-1701"},
+		{ts(17, 1702, 1702), true, ""}, {ts(6, 0, 65535), true, ""}, {ts(47, 0, 65535), true, ""},
+		{ts(17, 0, 65535), false, "0-65535"}, {ts(0, 0, 65535), false, "0-65535"}, {ts(17, 40000, 40000), false, "40000-40000"}, {ts(47, 0, 65535), false, ""},
+	} {
+		got := ""
+		if s, ok := tsHost(l2tpPort, c.ts, a, c.own); ok {
+			if got = fmt.Sprintf("%d-%d", s.PortA, s.PortB); s.Proto != 17 {
+				t.Errorf("%v: protocol %d", c.ts, s.Proto)
+			}
+		}
+		if got != c.want {
+			t.Errorf("%v own=%v: %q, want %q", c.ts, c.own, got, c.want)
+		}
+	}
+}
