@@ -86,6 +86,7 @@ type doomedSA struct {
 	dst  netip.Addr
 	spi  uint32
 	at   time.Time
+	out  bool
 }
 
 const (
@@ -213,6 +214,13 @@ func (sa *ikeSA) installOut(ch *childSA) {
 	ch.hasOut = true
 	sa.e.outs++
 	ch.outNo = sa.e.outs
+	// an older one that waits to be removed stays its moment after this one too: the IKE SA
+	// may have ended meanwhile, and with it the SA that had replaced the older one
+	for i := range sa.e.doomed {
+		if d := &sa.e.doomed[i]; d.out && d.conn == sa.conn {
+			d.at = sa.e.env.Now().Add(ikeOldOutbound)
+		}
+	}
 	defer sa.e.changed(sa.conn)
 	if old := ch.replaces; old != nil {
 		old.dropOut()
@@ -238,7 +246,7 @@ func (ch *childSA) dropOut() {
 	for _, sa := range ch.sa.conn.sas {
 		for _, x := range sa.children {
 			if x.hasOut && !x.closing && x.outNo > ch.outNo && x.covers(ch) {
-				e.doomed = append(e.doomed, doomedSA{ch.sa.conn, dst, ch.spiOut, e.env.Now().Add(ikeOldOutbound)})
+				e.doomed = append(e.doomed, doomedSA{ch.sa.conn, dst, ch.spiOut, e.env.Now().Add(ikeOldOutbound), true})
 				return
 			}
 		}
@@ -258,7 +266,7 @@ func (sa *ikeSA) removeChild(ch *childSA, late bool) {
 	ch.dropOut()
 	if ch.hasIn {
 		ch.hasIn = false
-		d := doomedSA{sa.conn, sa.local.Addr(), ch.spiIn, sa.e.env.Now().Add(ikeOldInbound)}
+		d := doomedSA{sa.conn, sa.local.Addr(), ch.spiIn, sa.e.env.Now().Add(ikeOldInbound), false}
 		if late {
 			sa.e.doomed = append(sa.e.doomed, d)
 		} else {

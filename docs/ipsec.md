@@ -879,6 +879,7 @@ itself. Other vendors are untested.
   with both virtual CPUs on one core, which makes the window as wide as it gets: deleting
   the old SA right after adding the new one lost 1940 packets in 8000 swaps; deleting it
   50 ms later lost none in 8000 swaps and 7 million packets.
+  The second starts again if a still newer SA comes, from the next IKE SA for example.
 - **The outer packet has mark 0**, so rules for policy routing or multi-WAN that mark the
   inner packet do not route the outer one.
 - An SA in the kernel expires five minutes after its lifetime even without a daemon.

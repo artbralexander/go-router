@@ -457,6 +457,31 @@ func TestIKERekeyOverBadNetwork(t *testing.T) {
 	}
 }
 
+// The IKE SA ends just after a child was rekeyed, and the next one is up before the
+// replaced outbound SA has gone: that one stays its second after the newest too.
+func TestIKEOldOutboundAfterReconnect(t *testing.T) {
+	for wait := 100 * time.Millisecond; wait < time.Second; wait += 200 * time.Millisecond {
+		n := newIKEPair(t, 1, func(i int, c *ikeConnConf) { c.Passive = i == 0 })
+		n.until(20*time.Second, "tunnel", n.settled)
+		d := n.ends[0]
+		sa := d.conn().sas[0]
+		old := sa.children[0].spiOut
+		sa.addTask(&ikeTask{kind: taskRekeyChild, child: sa.children[0]})
+		n.until(5*time.Second, "rekeyed", func() bool { c := sa.children; return len(c) == 1 && c[0].hasOut && c[0].spiOut != old })
+		n.run(wait)
+		n.ends[1].start()
+		n.ends[1].configure(func(i int, c *ikeConnConf) { c.Passive = i == 0 })
+		n.until(700*time.Millisecond, "a new IKE SA", func() bool { s := d.conn().sas; return len(s) == 1 && s[0] != sa && len(s[0].children) == 1 && s[0].children[0].hasOut })
+		n.run(3 * time.Second)
+		if d.k.hasty != 0 {
+			t.Errorf("%v after the rekey: an outbound SA went right after a newer one came", wait)
+		}
+		if _, there := d.k.sas[xkey(ikeB, old)]; there || !n.works() {
+			t.Error("the old SA stayed, or the tunnel does not work")
+		}
+	}
+}
+
 // Both ends start the same rekey in the same instant.
 func TestIKESimultaneousRekey(t *testing.T) {
 	for _, kind := range []int{taskRekeyChild, taskRekeyIKE} {
