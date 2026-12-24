@@ -43,9 +43,9 @@ func TestOSPFLinkDown(t *testing.T) {
 			l.prep = func(o *OSPF) { o.followLinks(links.up) }
 			eventually(t, 10*time.Second, "r2 runs", func() bool { return len(r2.Status().Interfaces) == 3 })
 			r1 := l.router("r1", "3.3.3.3", OSPFConfig{}, labIf{seg: "x", addr: "10.0.1.1/24", cost: 10, bcast: bcast},
-				labIf{seg: "y", addr: "10.0.2.1/24", cost: 50}, labIf{addr: "10.1.1.1/32", loop: true}, labIf{addr: "10.9.0.1/24", loop: true})
+				labIf{seg: "y", addr: "10.0.2.1/24", cost: 50}, labIf{addr: "10.1.1.1/32", loop: true}, labIf{addr: "10.9.0.1/32", loop: true})
 			ospfWantRoute(t, r1, "10.2.2.2/32", 10)
-			ospfWantRoute(t, r2, "10.9.0.0/24", 10)
+			ospfWantRoute(t, r2, "10.9.0.1/32", 10)
 			if bcast {
 				eventually(t, 20*time.Second, "r1 is the DR", func() bool { return r1.Status().Interfaces[0].State == "DR" })
 			}
@@ -88,7 +88,7 @@ func TestOSPFLinkDown(t *testing.T) {
 			links.set(13, false)
 			r1.linkEvent(13, "r1-d", false)
 			eventually(t, 10*time.Second, "r2 without the passive interface's network", func() bool {
-				_, gone := r2.route("10.9.0.0/24")
+				_, gone := r2.route("10.9.0.1/32")
 				_, kept := r2.route("10.1.1.1/32")
 				return !gone && kept
 			})
@@ -292,6 +292,8 @@ func TestSecondLinkDownWaitsForBackoffOnly(t *testing.T) {
 func TestLinkDownEndsHelper(t *testing.T) {
 	t.Parallel()
 	l := newOSPFLab(t)
+	links := &testLinks{}
+	l.prep = func(o *OSPF) { o.followLinks(links.up) }
 	r1 := l.router("r1", "1.1.1.1", OSPFConfig{}, labIf{seg: "x", addr: "10.0.1.1/24"})
 	r2 := l.router("r2", "2.2.2.2", OSPFConfig{}, labIf{seg: "x", addr: "10.0.1.2/24"}, labIf{addr: "10.2.2.2/32", loop: true})
 	ospfWantRoute(t, r1, "10.2.2.2/32", 0)
