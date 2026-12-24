@@ -287,6 +287,7 @@ func TestMACsecEAPSecures(t *testing.T) {
 	if ok, clear := ns[0].passes(msFrame{b: msData(0x0800, "early"), vlan: -1}); ok || clear {
 		t.Error("open without a login")
 	}
+	r.relogin = func(string) { t.Error("a host that uses its key is asked to log in again") }
 	k1 := key(1, w.now)
 	view = &dot1xView{macsec: map[string]macsecEAPPort{"eth1": {keys: []mkaCA{k1}}}}
 	w.run(8*time.Second, ns, nil)
@@ -309,6 +310,28 @@ func TestMACsecEAPSecures(t *testing.T) {
 	w.run(400*time.Millisecond, ns, nil)
 	if ok, clear := ns[0].passes(msFrame{b: msData(0x0800, "gone"), vlan: -1}); ok || clear {
 		t.Error("the port stays open after the session")
+	}
+}
+
+// A host that logged in and then does not take part in the key agreement is asked again,
+// but not all the time.
+func TestMACsecEAPUnusedKey(t *testing.T) {
+	for more, want := range map[string]int{"": 3, " macsec access-control should-secure\n": 0} {
+		w, ns := newMSWorld(t, dot1xTestHead+access1xMACsec+more, "hostname other\n")
+		k := mkaCA{CKN: []byte{1}, CAK: bytes.Repeat([]byte{1}, 16), EAP: true, Start: w.now}
+		view := &dot1xView{macsec: map[string]macsecEAPPort{"eth1": {keys: []mkaCA{k}}}}
+		r := ns[0].m
+		r.logins = func() *dot1xView { return view }
+		var at []time.Duration
+		r.relogin = func(p string) { at = append(at, w.now.Sub(k.Start).Round(time.Second)) }
+		w.run(15*time.Second, ns, nil)
+		if len(at) != 0 {
+			t.Errorf("asked too early: %v", at)
+		}
+		w.run(135*time.Second, ns, nil) // at 20, 80 and 140 s
+		if len(at) != want {
+			t.Errorf("%q: asked at %v", more, at)
+		}
 	}
 }
 

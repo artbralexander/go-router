@@ -23,6 +23,10 @@ const (
 	macsecEAPKeySize = 16 // the hosts' implementations use 128-bit keys
 	// macsecEAPOverlap is how long the key of the login before stays usable
 	macsecEAPOverlap = 30 * time.Second
+	// a host that does not use the key of its login within the first of these is asked to
+	// log in again, and then once in the second
+	macsecEAPUnused = 20 * time.Second
+	macsecEAPAgain  = time.Minute
 )
 
 // macsecEAPPort is what port access control has for a port: the keys, the newest first, or
@@ -154,4 +158,28 @@ func (p *macsecPortRT) eapKeys(now time.Time) (out []mkaCA, why string) {
 		why = orStr(e.why, "no host has logged in with 802.1X")
 	}
 	return out, why
+}
+
+// unusedKey tells whether it is time to ask a port's host for another login, because it does
+// not use the key it has: its side of the key agreement failed or is gone, and it will not
+// begin again by itself. (wpa_supplicant ends up there when a login follows another within
+// seconds.) A port that also passes unencrypted frames can do without.
+func (p *macsecPortRT) unusedKey(now time.Time) bool {
+	if p.mka == nil || !p.up || p.conf.Access == macsecShould || !macsecEAP(p.rt.cfg, p.name) {
+		return false
+	}
+	keys := p.rt.logins().macsec[p.name].keys
+	if len(keys) == 0 {
+		return false
+	}
+	i := slices.IndexFunc(p.mka.parts, func(x *mkaPart) bool { return x.ca.same(keys[0]) })
+	if i < 0 || len(p.mka.parts[i].live()) > 0 {
+		p.askAt = time.Time{}
+		return false
+	}
+	if now.Sub(keys[0].Start) < macsecEAPUnused || now.Before(p.askAt) {
+		return false
+	}
+	p.askAt = now.Add(macsecEAPAgain)
+	return true
 }

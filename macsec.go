@@ -76,7 +76,8 @@ type macsecPortRT struct {
 	warn   string
 	wait   string // keys from 802.1X: why there is none
 	opened bool
-	raised int // the interface index it was brought up with
+	askAt  time.Time // keys from 802.1X: when to ask for another login at the earliest
+	raised int       // the interface index it was brought up with
 	// counters of devices that are gone: a new cipher suite needs a new one
 	past MACsecCounters
 }
@@ -99,25 +100,34 @@ type macsecRuntime struct {
 	// logins is what port access control published last: keys from 802.1X
 	logins func() *dot1xView
 	seen   *dot1xView
-	be     macsecBackend
-	tc     tcBackend
-	cfg    *Config
-	ports  map[string]*macsecPortRT
-	at     [5]tcPorts
-	table  tcTable
-	err    string
-	ip     *macsecIP // nil in tests that have no kernel
-	next   time.Time // of the slow part of a tick
-	stop   chan struct{}
-	done   chan struct{}
-	view   atomic.Pointer[macsecView]
+	// relogin asks the hosts of a port to log in again
+	relogin func(port string)
+	be      macsecBackend
+	tc      tcBackend
+	cfg     *Config
+	ports   map[string]*macsecPortRT
+	at      [5]tcPorts
+	table   tcTable
+	err     string
+	ip      *macsecIP // nil in tests that have no kernel
+	next    time.Time // of the slow part of a tick
+	stop    chan struct{}
+	done    chan struct{}
+	view    atomic.Pointer[macsecView]
 }
 
 var macsecRT = newMACsecRuntime(openMACsecBackend, openTCBackend)
 
 func newMACsecRuntime(open func() (macsecBackend, error), tcs func() (tcBackend, error)) *macsecRuntime {
 	m := &macsecRuntime{open: open, tcs: tcs, now: time.Now, ports: map[string]*macsecPortRT{},
-		raise: func(p string) error { return errDisabled.raise(p) }, lower: func(p string) error { return setLinkState(p, false) }, logins: func() *dot1xView { return dot1xRT.view.Load() }}
+		raise: func(p string) error { return errDisabled.raise(p) }, lower: func(p string) error { return setLinkState(p, false) }, logins: func() *dot1xView { return dot1xRT.view.Load() },
+		relogin: func(p string) {
+			go func() { // never one runtime's lock inside the other's
+				if _, err := dot1xRT.clear(p, "", true); err != nil {
+					slog.Debug("macsec: another login", "interface", p, "err", err)
+				}
+			}()
+		}}
 	for i := range m.at {
 		m.at[i].prog = i
 	}
@@ -524,6 +534,10 @@ func (m *macsecRuntime) step(slow bool) {
 				p.keys(m.cfg, m.now())
 			}
 			p.mka.tick(m.now())
+			if p.unusedKey(m.now()) {
+				slog.Info("macsec: the host does not use the key of its login, asking for another", "interface", n)
+				m.relogin(n)
+			}
 		}
 	}
 }

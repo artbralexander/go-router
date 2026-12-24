@@ -59,6 +59,10 @@ network={
 }
 ```
 
+When the router is the key server for `wpa_supplicant` 2.10, leave the cipher at
+`gcm-aes-128`: that version makes its MACsec device for 128 bits, its kernel then refuses a
+256-bit key, and the link shows as secured on the router while nothing passes.
+
 ## Commands
 
 | Command | Meaning, default |
@@ -129,6 +133,10 @@ interface eth2
 - The router cannot notice a host by its encrypted frames when it has no key for them, for
   example after `clear authentication sessions`. The port therefore goes on asking for a
   login, every `authentication timer restart` seconds.
+- A host that logged in but does not use its key within 20 seconds is asked to log in again,
+  then once a minute. `wpa_supplicant` 2.10 needs that at times: when a login follows another
+  within seconds, it can fail to set up its receive channel (`Can't create SC, discard peer`
+  in its log), and traffic stops until the next login.
 - A device without 802.1X that gets in by its MAC address (`mab`), or in the guest VLAN, has no
   key. It needs `macsec access-control should-secure`, where the port passes unencrypted
   frames until a host with a key logs in. IOS calls this choice `authentication linksec policy`.

@@ -124,6 +124,9 @@ X
 { cat <<X; common 5; cat <<Y; } >/tmp/r1.conf
 hostname r1
 router-id 10.255.0.1
+mka policy HOST
+ key-server priority 5
+ sak-rekey interval 30
 aaa new-model
 radius server R1
  address ipv4 10.9.0.2
@@ -151,7 +154,7 @@ interface vlan20
  ip address 10.20.0.1 255.255.255.0
 interface w1
  ip address 10.1.3.1 255.255.255.0
- mka policy FAST
+ mka policy HOST
  mka pre-shared-key key-chain HOST
  macsec
 interface rs
@@ -441,7 +444,8 @@ ip netns exec lh ping -i0.05 -c500 -W1 10.40.0.1 >/tmp/flood.out 2>&1
 echo "       another login while a ping runs: $(grep loss /tmp/flood.out)"
 wait_for 10 "after another login the link is secured" secured r1 l1
 check "with another key" [ "$key" != "$(keyid r1 l1)" ]
-wait_for 20 "traffic" nsping lh 10.40.0.1
+# wpa_supplicant can fail at a login that follows another so soon; the router asks again
+wait_for 60 "traffic" nsping lh 10.40.0.1
 login peap " eap=PEAP
  identity=\"alice\"
  password=\"wonderland\"
