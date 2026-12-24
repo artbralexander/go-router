@@ -307,7 +307,7 @@ counted (`show lisp statistics`) and dropped.
 | Open Overlay Router | Both roles, as xTR and as map server: registration, requests, proxy replies, probing, SMR, negative answers, packets both ways | SHA-1 only |
 | lispers.net | Both roles, with SHA-2; packets both ways | Its map server stops when a SHA-1 registration arrives. It refuses authentication codes cut as in the RFC, so bgprouter falls back to whole ones. Its registrations always use the same nonce (see [Security](#security)). It does not act on an SMR, so it keeps an old mapping until the TTL ends |
 | freeRtr | The tunnel only: it has no control plane, so its side is a static `map-cache` entry | Accepts packets only from source port 4341 |
-| VPP's LISP plugin | An xTR at bgprouter's map server | Sends LISP-GPE headers from source port 4341, without an instance ID |
+| VPP's LISP plugin | Packets both ways, its requests through bgprouter's map resolver, probing | Its registrations in VPP 26.10 carry a wrong authentication code (the plugin gives the crypto engine no data to compute it over), so a map server refuses them and its prefixes have to be a static `map-cache` entry or registered by somebody else. Sends LISP-GPE headers from source port 4341, without an instance ID |
 
 These parts have only been tested between bgprouter routers, for lack of a peer: `hash-function
 hkdf`, authentication codes cut as in the RFC, merged registrations of several routers,

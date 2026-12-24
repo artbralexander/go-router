@@ -39,7 +39,9 @@ site() { # NS HOST EID4 EID6
   ip netns add "$1"; ip link add "u$1" type veth peer name eth0 netns "$1"; ip link set "u$1" master u up
   h "$1" sh -c "ip link set lo up; ip link set eth0 up; ip addr add 192.0.2.$2/24 dev eth0; ip -6 addr add 2001:db8:f::$2/64 dev eth0 nodad
     ip route add default via 192.0.2.254; ip -6 route add default via 2001:db8:f::fe
-    sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0"
+    sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
+    # ask for the gateway with the locator: nobody answers an ARP request that comes from an EID
+    sysctl -qw net.ipv4.conf.all.arp_announce=2"
   [ -z "${3:-}" ] || h "$1" sh -c "ip link add host type dummy; ip link set host up; ip addr add $3 dev host; ip -6 addr add $4 dev host nodad"
 }
 site a 1; site b 2; site o 3 10.3.0.1/16 2001:db8:c::1/48; site l 4 10.4.0.1/16 2001:db8:d::1/48; site m 100
@@ -320,7 +322,7 @@ if run ours; then
   timeout 200 tcpdump -lnni u 'host 192.0.2.4 and udp port 4342' >/tmp/l-ctl 2>/dev/null &
   wait_for 60 "lispers.net finds a and sends through the tunnel" tunnelled 192.0.2.4 192.0.2.1 5 h l ping -c3 -W1 -I 10.4.0.1 10.1.0.1
   wait_for 40 "lispers.net does the same for IPv6 EIDs" tunnelled 192.0.2.4 192.0.2.1 5 h l ping -c3 -W1 -I 2001:db8:d::1 2001:db8:a::1
-  [ "$failed" = 0 ] || { tail -n 40 /tmp/l-ctl; grep -a '10\.1\.0\|egative\|filters\|Capturing' /run/l/logs/lisp-itr.log | head -n 60; h l sh -c 'iptables -t raw -S; iptables -t raw -L -vn; ip route get 10.1.0.1 from 10.4.0.1'; } 2>&1 | cut -c1-260 | sed 's/^/        . /'
+  [ "$failed" = 0 ] || { tail -n 40 /tmp/l-ctl; grep -a '10\.1\.0\|egative\|filters\|Capturing' /run/l/logs/lisp-itr.log | head -n 60; h l sh -c 'iptables -t raw -S; iptables -t raw -L -vn; ip route get 10.1.0.1 from 10.4.0.1; ip neigh'; } 2>&1 | cut -c1-260 | sed 's/^/        . /'
 
   section "Packets between bgprouter and the others"
   for x in "OOR 10.3.0.1 2001:db8:c::1" "lispers.net 10.4.0.1 2001:db8:d::1" "bgprouter 10.2.0.1 2001:db8:b::1"; do
@@ -437,7 +439,7 @@ api-segment { prefix lisplab }
 socksvr { socket-name /run/v/api.sock }
 statseg { socket-name /run/v/stats.sock }
 buffers { buffers-per-numa 8192 page-size 4k }
-plugins { plugin default { disable } plugin af_packet_plugin.so { enable } plugin lisp_plugin.so { enable } plugin crypto_native_plugin.so { enable } plugin crypto_openssl_plugin.so { enable } }
+plugins { plugin default { disable } plugin af_packet_plugin.so { enable } plugin lisp_plugin.so { enable } }
 X
   cat >/run/v/setup.vpp <<'X'
 create host-interface name eth0
@@ -458,18 +460,22 @@ lisp map-register enable
 X
   h v vpp -c /run/v/startup.conf >/run/v/log 2>&1 &
   for f in 4 6; do conf a "router lisp" "service ipv$f" "etr map-server 192.0.2.100 key labkey hash-function sha2" >/dev/null; done
-  wait_for 90 "VPP registers its IPv4 and IPv6 EIDs with SHA-2" has m "show lisp site V" "10.6.0.0/16 instance" "2001:db8:66::/48 instance" "ETR 192.0.2.7, .*sha2" "192.0.2.7 +1/1"
   wait_for 90 "a registers" has m "show lisp site A" "ETR 192.0.2.1, .*sha2"
-  wait_for 60 "a finds VPP's site" has a "lig 10.6.0.1" "10.6.0.0/16" "192.0.2.7 .* up"
+  # VPP 26.10 computes the code over nothing (its plugin sets op->src, the crypto engines read
+  # op->auth_src), so no map server can accept its registrations: a gets VPP's site by hand
+  wait_for 90 "VPP's registrations, whose code is wrong, are refused" has m "show lisp statistics" "Authentication failures: +[1-9]"
+  check "and nothing of them is in the table" sh -c "! BGPROUTER_API=/run/m/api.sock bgprouter cli -c 'show lisp site V' | grep 192.0.2.7"
+  conf a "router lisp" "loc-reach-algorithm rloc-probing" "instance-id 0" "service ipv4" "map-cache 10.6.0.0/16 192.0.2.7 priority 1 weight 1" "service ipv6" "map-cache 2001:db8:66::/48 192.0.2.7 priority 1 weight 1" >/dev/null
+  wait_for 90 "VPP answers our RLOC probes" has a "show lisp" "192.0.2.7 up .*rtt"
   wait_for 60 "a to the host behind VPP and back: IPv4 EIDs" png a 10.1.0.1 10.6.0.9
   wait_for 60 "a to the host behind VPP and back: IPv6 EIDs" png a 2001:db8:a::1 2001:db8:66::9
-  c a "clear lisp map-cache" >/dev/null
   wait_for 60 "the host behind VPP to a and back: IPv4 EIDs" png vh 10.6.0.9 10.1.0.1
   wait_for 60 "the host behind VPP to a and back: IPv6 EIDs" png vh 2001:db8:66::9 2001:db8:a::1
   check "large packets" h vh ping -c3 -i0.2 -W1 -s 1400 10.1.0.1
   [ "$failed" = 0 ] || { tail -n 20 /run/v/log /run/v/vpp.log; for l in "show interface" "show lisp status" "show lisp eid-table" "show lisp adjacencies" "show lisp map-resolvers" "show errors"; do echo "vpp# $l"; vppctl -s /run/v/cli.sock $l; done
     timeout 5 tcpdump -c 12 -lnnXi u 'host 192.0.2.7' & png vh 10.6.0.9 10.1.0.1; wait $!; } 2>&1 | cut -c1-200 | sed 's/^/        . /'
   ip netns pids v | xargs -r kill 2>/dev/null
+  conf a "router lisp" "no loc-reach-algorithm rloc-probing" "instance-id 0" "service ipv4" "no map-cache 10.6.0.0/16" "service ipv6" "no map-cache 2001:db8:66::/48" >/dev/null
   stopm
 fi
 
