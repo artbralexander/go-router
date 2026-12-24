@@ -445,9 +445,24 @@ func TestMACsecComesAndGoes(t *testing.T) {
 
 func TestMACsecKernelRefuses(t *testing.T) {
 	w, ns := newMSWorld(t, msPort)
-	bad := newMACsecRuntime(func() (macsecBackend, error) { return nil, io.ErrUnexpectedEOF }, ns[0].f.open)
-	if err := bad.configure(msConfig(t, msPort)); err == nil || bad.status().Error == "" || bad.mayUp("eth1", 10) {
-		t.Errorf("without a kernel the port is not kept down: %v", err)
+	// a kernel without classifiers: the port is down
+	lowered := ""
+	bad := newMACsecRuntime(func() (macsecBackend, error) { return ns[0], nil }, func() (tcBackend, error) { return nil, io.ErrUnexpectedEOF })
+	bad.lower = func(p string) error { lowered += p; return nil }
+	if err := bad.configure(msConfig(t, msPort)); err == nil || bad.status().Error == "" || bad.mayUp("eth1", 10) || lowered != "eth1" {
+		t.Errorf("without classifiers the port is not kept down: %v, %q", err, lowered)
+	}
+	// a kernel without MACsec: up, and closed
+	f := newFakePorts(t, "eth1")
+	alone := &msNode{w: w, f: f, peer: &msNode{w: w, f: newFakePorts(t, "eth1")}}
+	alone.peer.peer = alone
+	bad = newMACsecRuntime(func() (macsecBackend, error) { return nil, io.ErrUnexpectedEOF }, f.open)
+	bad.raise = func(string) error { return nil }
+	if err := bad.configure(msConfig(t, msPort)); err == nil || bad.status().Error == "" {
+		t.Errorf("the kernel's refusal is not told: %v", err)
+	}
+	if ok, clear := alone.passes(msFrame{b: msData(0x0800, "plain"), vlan: -1}); ok || clear {
+		t.Error("without MACsec in the kernel the port is open")
 	}
 	if !macsecRefusesIn(bad, "eth1", 0) || macsecRefusesIn(bad, "eth1", msMark) || macsecRefusesIn(bad, "eth2", 0) {
 		t.Error("packet sockets")

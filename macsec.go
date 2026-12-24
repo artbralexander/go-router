@@ -95,6 +95,7 @@ type macsecRuntime struct {
 	tcs   func() (tcBackend, error)
 	now   func() time.Time
 	raise func(port string) error
+	lower func(port string) error
 	// logins is what port access control published last: keys from 802.1X
 	logins func() *dot1xView
 	seen   *dot1xView
@@ -115,7 +116,7 @@ var macsecRT = newMACsecRuntime(openMACsecBackend, openTCBackend)
 
 func newMACsecRuntime(open func() (macsecBackend, error), tcs func() (tcBackend, error)) *macsecRuntime {
 	m := &macsecRuntime{open: open, tcs: tcs, now: time.Now, ports: map[string]*macsecPortRT{},
-		raise: func(p string) error { return errDisabled.raise(p) }, logins: func() *dot1xView { return dot1xRT.view.Load() }}
+		raise: func(p string) error { return errDisabled.raise(p) }, lower: func(p string) error { return setLinkState(p, false) }, logins: func() *dot1xView { return dot1xRT.view.Load() }}
 	for i := range m.at {
 		m.at[i].prog = i
 	}
@@ -186,22 +187,25 @@ func (m *macsecRuntime) configure(c *Config) error {
 	return nil
 }
 
+// load opens the kernel. The classifiers come first: they keep the ports closed also when
+// the kernel has no MACsec. Without them the ports that must be secure are taken down.
 func (m *macsecRuntime) load() error {
-	if m.be == nil {
-		be, err := m.open()
-		if err != nil {
-			return err
-		}
-		be.Clean()
-		m.be = be
-	}
 	if m.tc == nil {
 		tc, err := m.tcs()
-		if err != nil {
-			return err
+		if err == nil {
+			if err = tc.Load(macsecMaps, macsecProgs); err != nil {
+				tc.Close()
+			}
 		}
-		if err := tc.Load(macsecMaps, macsecProgs); err != nil {
-			tc.Close()
+		if err != nil {
+			for n, p := range m.ports {
+				if p.conf.Access != macsecShould {
+					p.raised = 0
+					if e := m.lower(n); e != nil {
+						slog.Debug("macsec: link", "interface", n, "err", e)
+					}
+				}
+			}
 			return err
 		}
 		keep := map[string]bool{}
@@ -212,6 +216,15 @@ func (m *macsecRuntime) load() error {
 			tc.Sweep(i, keep)
 		}
 		m.tc = tc
+	}
+	if m.be == nil {
+		be, err := m.open()
+		if err != nil {
+			m.sync()
+			return err
+		}
+		be.Clean()
+		m.be = be
 	}
 	return nil
 }
@@ -770,7 +783,7 @@ func (r *Router) macsecUnit() *unit {
 		start: func(c *Config) error {
 			// a kernel that cannot do it must not stop the router: the ports stay down
 			if err := macsecRT.configure(c); err != nil {
-				slog.Error("macsec: ports that must be secure are kept down", "err", err)
+				slog.Error("macsec: ports that must be secure are kept closed", "err", err)
 			}
 			macsecRT.start()
 			r.onStop("macsec", func() { macsecRT.shutdown(r.target == nil || restarting.Load()) })
@@ -778,7 +791,7 @@ func (r *Router) macsecUnit() *unit {
 		}}
 	u.update = func(_, c *Config) error {
 		if err := macsecRT.configure(c); err != nil {
-			slog.Error("macsec: ports that must be secure are kept down", "err", err)
+			slog.Error("macsec: ports that must be secure are kept closed", "err", err)
 		}
 		return nil
 	}
