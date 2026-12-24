@@ -365,6 +365,7 @@ run_each() {
     echo "== $s =="
     clean_lab
     ( eval "$s" ); r=$?
+    [ $r -eq 77 ] && continue # the lab said SKIP, and why
     [ $r -ne 0 ] && echo "  FAIL  $s (exit $r)"
     [ $r -ne 0 ] && [ $rc -ne 2 ] && rc=1
   done

@@ -5,6 +5,7 @@
 #                            "wire" is a bridge that sees what is on the cable
 #   r1:t1 ---------- r2:t1   trunk, VLANs 10 and 20;  ha --r1:a1, hb --r2:b1 in VLAN 10;
 #                            vlan20: r1 10.20.0.1, r2 10.20.0.2
+#   r1:c1,c2 ------- r2:c1,c2 port-channel 1 (LACP), 10.1.5.0/24, MACsec on each member
 #   r1:w1 ---------- wp      wpa_supplicant, 10.1.3.0/24
 #   r1:s1 ---------- sh      should-secure, 10.1.4.0/24
 set -u
@@ -61,6 +62,8 @@ ip -n wire link add br type bridge group_fwd_mask 8 mcast_snooping 0 # 802.1X's 
 for d in x1 x2; do ip -n wire link set $d master br up; done
 ip -n wire link set br up
 cable t1 t1 ns2
+cable c1 c1 ns2
+cable c2 c2 ns2
 host() { # NS PORT [ROUTER'S NS]
 	ip netns add "$1"
 	ip -n "$1" link set lo up
@@ -100,6 +103,14 @@ interface t1
  switchport mode trunk
  mka pre-shared-key key-chain WAN
  macsec
+interface c1
+ channel-group 1 mode active
+ mka pre-shared-key key-chain WAN
+ macsec
+interface c2
+ channel-group 1 mode active
+ mka pre-shared-key key-chain WAN
+ macsec
 router ospf 1
  network 10.1.1.0 0.0.0.255 area 0
 X
@@ -113,6 +124,8 @@ interface e1
  mka policy FAST
  mka pre-shared-key key-chain WAN fallback-key-chain BACKUP
  macsec
+interface po1
+ ip address 10.1.5.1 255.255.255.0
 interface e1.30
  encapsulation dot1q 30
  ip address 10.1.30.1 255.255.255.0
@@ -143,6 +156,8 @@ interface e1
  mka policy FAST
  mka pre-shared-key key-chain WAN fallback-key-chain BACKUP
  macsec
+interface po1
+ ip address 10.1.5.2 255.255.255.0
 interface e1.30
  encapsulation dot1q 30
  ip address 10.1.30.2 255.255.255.0
@@ -261,6 +276,14 @@ check "the default cipher" has r1 "show macsec interface t1" 'Cipher : GCM-AES-1
 wait_for 40 "hosts in VLAN 10 reach each other" nsping ha 10.10.0.12
 check "with packets of full size" nsping ha -s 1472 -M do 10.10.0.12
 wait_for 10 "the routers' VLAN interfaces" png 10.20.0.2
+
+echo "== a port-channel =="
+wait_for 20 "both members are secured" sh -c 'bgprouter cli -c "show macsec summary" | grep -Ec "^c[12] +Secured" | grep -q 2'
+wait_for 60 "LACP goes through it, and traffic" png 10.1.5.2
+wait_for 15 "with packets of full size" png -s 1472 -M do 10.1.5.2
+ip link set c1 down
+wait_for 15 "one member is enough" png 10.1.5.2
+ip link set c1 up
 
 echo "== wpa_supplicant =="
 wpastop() { if [ -f /tmp/wpa/pid ]; then kill "$(cat /tmp/wpa/pid)"; sleep 1; rm -f /tmp/wpa/pid; fi; }

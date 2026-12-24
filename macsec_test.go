@@ -543,10 +543,11 @@ interface eth1
 
 func TestMACsecMTU(t *testing.T) {
 	for text, want := range map[string]int{
-		"interface eth1\n macsec\n":                                     1468,
-		"interface eth1\n mtu 9000\n macsec\n":                          8968,
-		"interface eth1\n switchport mode access\n macsec\n":            1532,
-		"interface eth1\n switchport mode access\n mtu 9000\n macsec\n": 9032,
+		"interface eth1\n macsec\n":                                                         1468,
+		"interface eth1\n mtu 9000\n macsec\n":                                              8968,
+		"interface eth1\n switchport mode access\n macsec\n":                                1532,
+		"interface eth1\n switchport mode access\n mtu 9000\n macsec\n":                     9032,
+		"interface eth1\n channel-group 1 mode active\n macsec\ninterface po1\n mtu 9000\n": 9032,
 	} {
 		if got := msConfig(t, text).kernelMTUs()["eth1"]; got != want {
 			t.Errorf("MTU %d, want %d for\n%s", got, want, text)

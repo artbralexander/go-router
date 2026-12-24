@@ -303,13 +303,20 @@ func macsecWarnings(c *Config, now time.Time) map[string]string {
 }
 
 // macsecMTU is what a port with MACsec needs in the kernel. A routed port sends smaller
-// packets, so that they fit into the frames of the link; a switch port must carry frames of
-// full size, so the link's frames get larger.
+// packets, so that they fit into the frames of the link; a switch port and a member of a
+// port-channel must carry frames of full size, so the link's frames get larger.
 func macsecMTU(c *Config, name string, mtu int) int {
+	p := c.L2.port(name)
+	if p != nil && p.ChannelGroup != 0 { // the port-channel's packets, whatever it is
+		mtu = 0
+		if ic := c.ifaceByName(fmt.Sprintf("po%d", p.ChannelGroup)); ic != nil {
+			mtu = ic.MTU
+		}
+	}
 	if mtu == 0 {
 		mtu = ethMTU
 	}
-	if p := c.L2.port(name); p != nil && (p.isSwitchport() || p.BridgeGroup != 0) {
+	if p != nil && (p.isSwitchport() || p.BridgeGroup != 0 || p.ChannelGroup != 0) {
 		return mtu + macsecOverhead
 	}
 	return mtu - macsecOverhead
