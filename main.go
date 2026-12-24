@@ -473,6 +473,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 }
 
 func (r *Router) stop() {
+	r.leaveSegments() // while BGP still tells which other routers have them
 	if r.bgp != nil {
 		r.bgp.Shutdown()
 	}

@@ -943,3 +943,37 @@ func TestCLIEVPNMultihoming(t *testing.T) {
 	wantLines(t, cliRun(t, c, out, "show evpn l2-nh"), vA+", "+vB, "per flow")
 	wantLines(t, cliRun(t, c, out, "show l2vpn evpn ethernet-segment"), "remote")
 }
+
+// linkLog notes whether BGP was closing its sessions when links were changed.
+type linkLog struct {
+	*mhBridge
+	bgp  *BGP
+	late bool
+}
+
+func (d *linkLog) SetLinks(names []string, up bool) error {
+	d.late = d.late || d.bgp.stopping.Load()
+	return d.mhBridge.SetLinks(names, up)
+}
+
+// A router that stops takes the links of its segments down before it closes the BGP
+// sessions. Afterwards it may have lost the routes that name the other VTEP: then the links
+// stayed up, and the server's frames went to a router that forwards nothing.
+func TestEVPNMHStopLeavesSegmentsFirst(t *testing.T) {
+	for _, kind := range []string{"vxlan", "mpls"} {
+		r := newMHRig(t, []string{vA, vB}, map[string]mhSegPlan{vA: prefSeg(200), vB: prefSeg(100)})
+		n := r.nodes[vA]
+		dp := &linkLog{mhBridge: n.dp, bgp: n.e.bgp}
+		n.e.mh.dp = dp
+		rt := &Router{bgp: n.e.bgp, mrib: newMainRIB(nil), rec: newReconciler(func(_, _ *Config) []*unit { return nil }), cancel: func() {}, gr: &grRestart{}}
+		if kind == "vxlan" {
+			rt.evpn = n.e
+		} else {
+			rt.evpnMPLS = n.e
+		}
+		rt.stop()
+		if up, set := dp.links["m-"+vA]; !set || up || dp.late {
+			t.Errorf("%s: member link set %v, up %v, after BGP stopped %v", kind, set, up, dp.late)
+		}
+	}
+}
