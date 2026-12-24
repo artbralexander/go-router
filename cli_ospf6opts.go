@@ -326,7 +326,7 @@ func ospf6MoreShow() []*cliNode {
 			}
 		}
 	}
-	return append(ospfv3MoreShow(q(false)),
+	return append(ospfv3MoreShow(q(false)), frrShowNode(frrQuery("ospf6", "ipv6")),
 		kw("interface", "Interface information",
 			kw("brief", "Brief summary of interface information").do(q(false)(func(c *cliCtx, i OSPFv3Instance, _ []string) { c.ospfv3IfaceBrief(i) })),
 			interfaceParam("Interface name").do(q(false)(func(c *cliCtx, i OSPFv3Instance, a []string) { c.ospfv3Ifaces(i, a[0]) })),

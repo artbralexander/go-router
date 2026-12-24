@@ -25,7 +25,6 @@ import (
 	"container/heap"
 	"net/netip"
 	"slices"
-	"strings"
 )
 
 const lfaInf = ^uint64(0) >> 1
@@ -268,14 +267,28 @@ func (c *lfaCalc) repair(ends []lfaEnd, prim []int, v6 bool) (lfaRepair, bool) {
 	}), true
 }
 
+// lfaHop is a next hop with the name of its interface.
+type lfaHop struct {
+	Addr  netip.Addr `json:"address"`
+	Iface string     `json:"interface,omitempty"`
+}
+
+func (h lfaHop) String() string {
+	if h.Iface == "" {
+		return h.Addr.String()
+	}
+	return h.Addr.String() + ", " + h.Iface
+}
+
 // lfaView is what the show commands print about one prefix.
 type lfaView struct {
 	Prefix    string   `json:"prefix"`
 	Area      string   `json:"area,omitempty"`
 	Metric    uint32   `json:"metric"`
 	High      bool     `json:"high_priority,omitempty"`
-	Via       []string `json:"via"`
-	Repair    string   `json:"repair,omitempty"`
+	Via       []lfaHop `json:"via"`
+	Repair    *lfaHop  `json:"repair,omitempty"`
+	ECMP      bool     `json:"repaired_by_other_paths,omitempty"`
 	Labels    []uint32 `json:"repair_labels,omitempty"`
 	RepairVia string   `json:"repair_router,omitempty"`
 	RMetric   uint64   `json:"repair_metric,omitempty"`
@@ -286,7 +299,7 @@ type lfaView struct {
 // protect gives route r its repair path and says what it did. ends attach the prefix; via
 // names an interface for the show commands.
 func (c *lfaCalc) protect(r *Route, ends []lfaEnd, name func(ifindex int) string, permits func(PathNH) bool) lfaView {
-	hop := func(h PathNH) string { return strings.TrimSpace(h.Addr.String() + ", " + name(h.Ifindex)) }
+	hop := func(h PathNH) lfaHop { return lfaHop{h.Addr, name(h.Ifindex)} }
 	v := lfaView{Prefix: r.Prefix.String(), Metric: r.Metric}
 	v6 := r.NextHop.Is6()
 	var prim []int
@@ -306,8 +319,7 @@ func (c *lfaCalc) protect(r *Route, ends []lfaEnd, name func(ifindex int) string
 	}
 	r.repair = true // the RIB may leave out paths that failed
 	if len(ifs) > 1 {
-		v.Attrs = []string{"primary-path"}
-		v.Repair = "the other paths"
+		v.ECMP = true
 		return v
 	}
 	rp, ok := c.repair(ends, prim, v6)
@@ -324,6 +336,7 @@ func (c *lfaCalc) protect(r *Route, ends []lfaEnd, name func(ifindex int) string
 	b := *r
 	b.NextHop, b.Ifindex, b.Labels, b.Alt, b.Onlink, b.Metric = h.Addr, h.Ifindex, h.Labels, nil, a.onlink, uint32(min(rp.metric, uint64(^uint32(0))))
 	r.Backup = &b
-	v.Repair, v.RepairVia, v.RMetric, v.Labels, v.Attrs = hop(h), c.g.names[a.node], rp.metric, rp.labels, rp.attrs()
+	rh := hop(h)
+	v.Repair, v.RepairVia, v.RMetric, v.Labels, v.Attrs = &rh, c.g.names[a.node], rp.metric, rp.labels, rp.attrs()
 	return v
 }

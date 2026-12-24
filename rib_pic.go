@@ -1,9 +1,9 @@
 package main
 
-// Backup next hops in the main RIB (prefix independent convergence, "bgp
-// additional-paths install", and "fast-reroute" of OSPF and IS-IS, igp_lfa.go). A route may bring a second route for the same prefix,
-// Route.Backup, through another exit. The RIB selects the route as always, and forwards
-// through the backup while the route itself cannot forward:
+// Backup next hops in the main RIB: prefix independent convergence ("bgp additional-paths
+// install"), and "fast-reroute" of OSPF and IS-IS (igp_lfa.go). A route may bring a second
+// route for the same prefix, Route.Backup, through another exit. The RIB selects the route
+// as always, and forwards through the backup while the route itself cannot forward:
 //
 //   - its next hop no longer resolves (the IGP or a connected network went away);
 //   - every gateway toward it leaves through a link reported down (FailLink), which the

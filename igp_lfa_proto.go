@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -108,7 +107,7 @@ func lfaRun(as []*lfaArea, routes map[netip.Prefix]*Route, ends func(p netip.Pre
 		if at := a.ends(e); e.multi || at == nil {
 			v = lfaView{Prefix: p.String(), Metric: r.Metric, Why: "reached through several areas"}
 			for _, h := range r.paths() {
-				v.Via = append(v.Via, strings.TrimSpace(h.Addr.String()+", "+name(h.Ifindex)))
+				v.Via = append(v.Via, lfaHop{h.Addr, name(h.Ifindex)})
 			}
 		} else {
 			v = a.calc.protect(r, at, name, func(h PathNH) bool { return permits == nil || permits(p, h) })
