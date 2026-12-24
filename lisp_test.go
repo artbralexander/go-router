@@ -238,7 +238,7 @@ func TestLISPCodecRoundTrip(t *testing.T) {
 	}
 	// addresses that are not understood do not end the message
 	b = []byte{0x20, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 9, 3, 8, 0x10, 0, 0, 0, 0, 1, 10, 0, 0, 0}
-	b = append(b, 1, 1, 0, 0, 0, 1, 0x40, 3, 0, 0, 7, 0, 0, 3, 1, 2, 3)                   // NAT traversal
+	b = append(b, 1, 1, 0, 0, 0, 1, 0x40, 3, 0, 0, 7, 0, 0, 3, 1, 2, 3)                               // NAT traversal
 	b = append(b, 1, 1, 0, 0, 0, 1, 0x40, 3, 0, 0, 1, 0, 0, 10, 0, 17, 'x', 0, 0, 1, 198, 51, 100, 1) // a list: a name and an address
 	b = append(b, 1, 1, 0, 0, 0, 1, 0, 1, 192, 0, 2, 9)
 	r, err = parseLISPMapReply(b)

@@ -53,9 +53,10 @@ type lispMS struct {
 	count int
 	// seen holds the nonces of accepted registrations, so that a recorded one is not
 	// taken again; last the highest of each router, for sites with "nonce-check strict"
-	seen map[lispNonceKey]time.Time
-	last map[string]uint64
-	warn time.Time
+	seen    map[lispNonceKey]time.Time
+	last    map[string]uint64
+	warn    time.Time
+	unsaved bool // last changed
 }
 
 func (ms *lispMS) init() {
@@ -127,7 +128,7 @@ func (ms *lispMS) replayed(s *LISPSite, m *lispRegister, fixed string, now time.
 		if m.Nonce <= ms.last[k] {
 			return true
 		}
-		ms.last[k] = m.Nonce
+		ms.last[k], ms.unsaved = m.Nonce, true
 	}
 	k := lispNonceKey{s.Name, m.Nonce}
 	if _, ok := ms.seen[k]; ok {

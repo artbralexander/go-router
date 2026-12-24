@@ -373,6 +373,7 @@ func controlPlaneRules(c *Config) []string {
 	a.bfd()
 	a.protocols()
 	a.erspan()
+	a.lisp()        // router lisp (lisp_run.go)
 	a.portMapping() // NAT: UPnP, NAT-PMP and PCP requests (portmap.go)
 	a.wireguard()
 	a.system() // system area: NTP server (system_unit.go)

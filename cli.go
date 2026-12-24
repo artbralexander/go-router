@@ -371,7 +371,9 @@ func cliTree() *cliNode {
 				kw("detail", "Display detailed information").do(func(c *cliCtx, _ []string) error { return c.showClock(true) }),
 			).do(func(c *cliCtx, _ []string) error { return c.showClock(false) }), // system area (cli_system.go)
 			kw("arp", "ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
+			lispShowNode(), // cli_lisp.go
 			kw("ip", "IP information",
+				lispIPShowNode("ipv4"),
 				ddnsShowNode(),
 				nhrpShowNode(),   // tunnels area (cli_nhrp.go)
 				dnssecShowNode(), // dns_dnssec_api.go
@@ -412,6 +414,7 @@ func cliTree() *cliNode {
 					param("WORD", "Peer address").do(func(c *cliCtx, t []string) error { return c.showBFDPeers(t[len(t)-1]) })),
 			),
 			kw("ipv6", "IPv6 information",
+				lispIPShowNode("ipv6"),
 				dhcp6ShowNode(),     // DHCP area: bindings, statistics, relay (cli_dhcp6pd.go)
 				localPoolShowNode(), // DHCP area: ipv6 local pool
 				kw("interface", "IPv6 interface status and configuration", // iface_ipv6.go
@@ -554,10 +557,12 @@ func cliTree() *cliNode {
 				natClearNode(),
 				nhrpClearNode(), // tunnels area (cli_nhrp.go)
 				ospfClearNode(), // ospf_show.go
+				lispClearCacheNode("ipv4"),
 			),
-			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode(), clearIPv6OSPFNode()), // firewall (cli_fw.go), DHCP area
+			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode(), clearIPv6OSPFNode(), lispClearCacheNode("ipv6")), // firewall (cli_fw.go), DHCP area
 			clearACLNodes()[0], clearACLNodes()[1],
 			ospfv3ClearNode(), // cli_ospfv3.go
+			lispClearNode(),   // cli_lisp.go
 			dnsClearNode(),
 			nat66ClearNode(),
 			objectGroupClearNode(),
@@ -569,6 +574,7 @@ func cliTree() *cliNode {
 		clockExecNode(),
 		ciscoTop()[0], ciscoTop()[1],
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
+		ligNode(), // cli_lisp.go
 		apiNode(), // tools over SSH (cli_api.go)
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
