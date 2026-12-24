@@ -61,7 +61,6 @@ func lispCfg(text string) *LISPConfig {
 }
 
 const lispTextAll = `vrf definition red
- address-family ipv4
 !
 router lisp
  loc-reach-algorithm rloc-probing
@@ -622,7 +621,8 @@ func TestLISPRegistrationsRefused(t *testing.T) {
 	count(0, "more specific without accept-more-specifics")
 	send("k", 4, 1, "10.1.1.0/24", "10.3.0.0/16")
 	count(1, "a prefix of a site with another key")
-	send("k", 4, 1, "10.2.0.0/16")
+	send("k", 4, 1, "10.1.1.0/24", "10.3.0.0/16")
+	send("k", 4, 1, "10.1.2.0/24")
 	count(1, "the same nonce again")
 	send("k", 3000, 1, "10.2.0.0/16")
 	send("k", 5, 2, "10.2.0.0/16")
@@ -635,7 +635,7 @@ func TestLISPRegistrationsRefused(t *testing.T) {
 	count(0, "an older nonce with nonce-check strict")
 	send("strict", 101, 1, "10.5.0.0/16")
 	count(1, "a newer nonce")
-	if ms.stats.Replays != 2 {
+	if ms.stats.Replays != 3 {
 		t.Errorf("%+v", ms.stats)
 	}
 }

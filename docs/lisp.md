@@ -126,12 +126,14 @@ requests get a Solicit-Map-Request (SMR), so that they ask again.
 
 ```
 router# show ip lisp map-cache
-LISP IPv4 Mapping Cache for EID-table default (IID 0), 2 entries
+LISP IPv4 Mapping Cache for EID-table default (IID 0), 3 entries
+0.0.0.0/0, uptime: 00:00:08, expires: never, via static-send-map-request
+  Negative cache entry, action: send-map-request
 10.2.0.0/16, uptime: 00:00:05, expires: 23:59:55, via map-reply, complete
   Locator          Uptime    State      Pri/Wgt
   192.0.2.2        00:00:05  up           1/100
   2001:db8::2      00:00:05  up           2/100
-198.0.0.0/8, uptime: 00:00:05, expires: 00:14:55, via map-reply, complete
+128.0.0.0/1, uptime: 00:00:05, expires: 00:14:55, via map-reply, complete
   Negative cache entry, action: natively-forward
 ```
 

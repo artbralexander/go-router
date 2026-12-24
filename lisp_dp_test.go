@@ -616,7 +616,7 @@ throw 172.16.0.0/12 table 1275068416`); got != want {
 	w.gone(lispEncapDev)
 	w.dp.sync(true)
 	w.ok()
-	if !w.routes[0]["0.0.0.0/0 dev lisp-encap table 10 metric 4278198271"] || !w.ports.Attached(0, "x") && w.ports.on[tcAt{lispEncapDev, "bgpr_lisp_decap", false}] == nil {
+	if !w.routes[0]["0.0.0.0/0 dev lisp-encap table 10 metric 4278198271"] || w.ports.on[tcAt{lispEncapDev, "bgpr_lisp_decap", false}] == nil {
 		t.Errorf("after losing %s: %v %v", lispEncapDev, w.routes[0], w.ports.attached())
 	}
 	// a command that fails is tried again

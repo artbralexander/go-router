@@ -314,7 +314,7 @@ X
   section "An instance in a VRF"
   for x in "a 1 10.7.1 2001:db8:71" "b 2 10.7.2 2001:db8:72"; do
     set -- $x
-    conf $1 "vrf definition red" "address-family ipv4" "address-family ipv6" >/dev/null
+    conf $1 "vrf definition red" >/dev/null
     h $1 sh -c "ip netns add $1h; ip link add lan type veth peer name eth0 netns $1h; ip -n $1h link set eth0 up; ip -n $1h addr add $3.9/24 dev eth0; ip -n $1h -6 addr add $4::9/64 dev eth0 nodad; ip -n $1h route add default via $3.1; ip -n $1h -6 route add default via $4::1"
     conf $1 "interface lan" "vrf forwarding red" "ip address $3.1 255.255.255.0" "ipv6 address $4::1/64" "no shutdown" >/dev/null
     conf $1 "router lisp" "instance-id 7" "service ipv4" "eid-table vrf red" "database-mapping $3.0/24 locator-set L" "service ipv6" "eid-table vrf red" "database-mapping $4::/64 locator-set L" >/dev/null

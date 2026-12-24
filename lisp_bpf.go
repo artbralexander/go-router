@@ -97,6 +97,7 @@ const (
 const (
 	lispTxPrio    = 1
 	lispRxPrio    = 0x4e00
+	lispRx3Prio   = 0x4e01 // not the same: a filter replaces another one of its priority
 	lispDecapPrio = 1
 )
 
@@ -111,7 +112,7 @@ const (
 var lispProgs = []tcProg{
 	lpTx:    {"bgpr_lisp_tx", true, lispTxPrio, lispTxProgram},
 	lpRx:    {"bgpr_lisp_rx", false, lispRxPrio, func(fds []int) *bpfAsm { return lispRxProgram(fds, 14) }},
-	lpRx3:   {"bgpr_lisp_rx3", false, lispRxPrio, func(fds []int) *bpfAsm { return lispRxProgram(fds, 0) }},
+	lpRx3:   {"bgpr_lisp_rx3", false, lispRx3Prio, func(fds []int) *bpfAsm { return lispRxProgram(fds, 0) }},
 	lpDecap: {"bgpr_lisp_decap", false, lispDecapPrio, lispDecapProgram},
 }
 

@@ -33,7 +33,8 @@ func TestLISPShow(t *testing.T) {
 	n.run(5 * time.Second)
 	run := lispCLI(t, n, a)
 	wantLines(t, run("show ip lisp map-cache"),
-		"LISP IPv4 Mapping Cache for EID-table default (IID 0), 2 entries",
+		"LISP IPv4 Mapping Cache for EID-table default (IID 0), 3 entries",
+		"0.0.0.0/0, uptime: 00:00:08, expires: never, via static-send-map-request",
 		"10.2.0.0/16, uptime: 00:00:05, expires: 23:59:55, via map-reply, complete",
 		"  Locator          Uptime    State      Pri/Wgt",
 		"  192.0.2.2        00:00:05  up           1/100",
