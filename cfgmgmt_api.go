@@ -565,6 +565,12 @@ func (r *Router) saveStartup(cfg *Config, body []byte, m changeMeta) error {
 	if t := cm.trialInfo(); t != nil {
 		return &cfgError{code: http.StatusConflict, msg: "a confirmed commit is on trial: confirm it (configure confirm) first"}
 	}
+	cm.stateMu.Lock()
+	locked := cm.saveLocked(m)
+	cm.stateMu.Unlock()
+	if locked != nil {
+		return locked
+	}
 	if old := cm.startupText(); old != "" {
 		if l, ok := cm.arch.latest(); !ok || l.Hash != configHash(old) {
 			cm.record(old, changeMeta{Source: m.Source, User: m.User, Session: m.Session, Save: true,
@@ -580,6 +586,7 @@ func (r *Router) saveStartup(cfg *Config, body []byte, m changeMeta) error {
 	} else {
 		setPending(nil)
 	}
+	netconfRT.changed("startup", m) // NETCONF: notifications (netconf_notif.go)
 	m.Save = true
 	cm.record(runningText(cfg), m)
 	return nil

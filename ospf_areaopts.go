@@ -102,9 +102,6 @@ func (v *OSPFVLinkConf) validate(w string) error {
 	if err := v.Auth.validate(w); err != nil {
 		return err
 	}
-	if v.Auth != nil && v.Auth.Type == "key-chain" {
-		return fmt.Errorf("%s: a key chain is not supported on this link", w)
-	}
 	for _, x := range []int{v.HelloInterval, v.DeadInterval, v.RetransmitInterval, v.TransmitDelay} {
 		if x < 0 || x > 65535 {
 			return fmt.Errorf("%s: timers are 1-65535 seconds", w)
@@ -429,6 +426,10 @@ func (v *OSPFVLinkConf) option(t []string) int {
 			auth().setType(map[string]string{"message-digest": "md5", "null": "null"}[t[1]])
 			return 2
 		}
+		if len(t) > 2 && t[1] == "key-chain" {
+			v.Auth = &OSPFAuth{Type: "key-chain", KeyChain: t[2]}
+			return 3
+		}
 		auth().setType("simple")
 		return 1
 	case "authentication-key":
@@ -484,8 +485,9 @@ func linkOptions(set func(b *iosB, t []string) error, k int) (opts, ends []*cliN
 	dkey := end(param("WORD", "The OSPF password (key)"), k+2)
 	opts = append(opts, auth, kw("authentication-key", "Set authentication key", key),
 		kw("message-digest-key", "Set message digest key", param("<0-255>", "Key ID", kw("md5", "Use MD5 algorithm", dkey))))
-	auth.children = append(auth.children, md, null)
-	return opts, append(ends, md, null, auth) // a key ends the line, so a line holds one secret
+	chain := end(param("WORD", "Name of key-chain"), k+1)
+	auth.children = append(auth.children, md, null, kw("key-chain", "Use a key-chain for cryptographic authentication keys", chain))
+	return opts, append(ends, md, null, auth, chain) // a key ends the line, so a line holds one secret
 }
 
 // addOSPFAreaGrammar replaces the nssa, range and virtual-link commands of "area ID".

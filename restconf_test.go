@@ -285,10 +285,10 @@ func TestRESTCONFNoInjection(t *testing.T) {
 }
 
 func TestRESTCONFEditNative(t *testing.T) {
-	g := newRCRig(t, "ip http server 127.0.0.1:8080\nip prefix-list P seq 5 permit 192.0.2.0/24\nroute-map R permit 10\n match ip address prefix-list P\n!\nusername bob privilege 15 secret bobs-password\nsnmp-server community hidden-string ro\n")
+	g := newRCRig(t, "ip http server 127.0.0.1:8080\nip prefix-list P seq 5 permit 192.0.2.0/24\nroute-map R permit 10\n match ip address prefix-list P\n!\nusername bob privilege 15 secret bobs-password\nsnmp-server community hidden-string ro\nkey chain WAN macsec\n key 1000\n  key-string 00112233445566778899aabbccddeeff\n")
 	nat := rcData + "/bgprouter-native:native"
 	a := g.want(200, "GET", nat, "")
-	for _, secret := range []string{"bobs-password", "$6$"} {
+	for _, secret := range []string{"bobs-password", "$6$", "00112233445566778899aabbccddeeff"} {
 		if strings.Contains(a.body, secret) {
 			t.Errorf("%s is shown", secret)
 		}

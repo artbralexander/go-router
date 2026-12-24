@@ -659,7 +659,7 @@ func prefixLess(a, b netip.Prefix) bool {
 
 // needsResolve reports whether the next hop may be several hops away.
 func (r *Route) needsResolve() bool {
-	if (r.Proto != "bgp" && r.Proto != "static") || r.Onlink || r.Encap != "" {
+	if (r.Proto != "bgp" && r.Proto != "static" && r.Proto != protoIKEv2) || r.Onlink || r.Encap != "" {
 		return false
 	}
 	if r.Proto == "bgp" && onLink(PathNH{Addr: r.NextHop, Ifindex: r.Ifindex}) {

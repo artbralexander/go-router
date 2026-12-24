@@ -59,8 +59,9 @@ unchanged. The change that finishes a feature updates its row here.
 | EIGRP (RFC 7868), classic and named mode | `router eigrp` | wave 1 |
 | Remaining OSPFv3 options: `summary-prefix`, `default-metric`, `distribute-list`, `filter-list`, NSSA options, virtual links, point-to-multipoint and NBMA, prefix suppression, timers, PE settings and sham links in address families | `router ospfv3` | done |
 | OSPFv3 demand circuits and flood reduction (DoNotAge LSAs), `manet` networks, IPsec authentication (RFC 4552) | `ospfv3 demand-circuit`, `flood-reduction`, `authentication ipsec` | not planned: IPsec on the link does the last |
-| Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, DSCP | `router ospf` | wave 1 |
-| IS-IS: multi-topology, `clear isis`, SPF back-off, purge originator, LDP sync, graceful restart | `router isis` | wave 1 |
+| Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, TTL security, `max-lsa`, `redistribute maximum-prefix`, `max-metric` options, `database-filter`, `shutdown`, key chains on virtual links | `router ospf` | done (ospf2-parity) |
+| OSPFv2 multi-area adjacency (RFC 5185), virtual links in a VRF | `ip ospf multi-area` | not scheduled |
+| IS-IS: multi-topology, `clear isis`, SPF back-off, purge originator, LDP sync, graceful restart, summaries, distance | `router isis` | done (isis-parity) |
 | Fast reroute: LFA (RFC 5286) for OSPFv2, OSPFv3 and IS-IS, kernel and VPP | `fast-reroute per-prefix` | done |
 | Remote LFA (RFC 7490) | `fast-reroute per-prefix remote-lfa tunnel mpls-ldp` | not planned: it needs targeted LDP sessions opened on demand toward the repair node and a label stack; TI-LFA covers every case it does without them |
 | BGP PIC: backup path installed in the forwarding table | `bgp additional-paths install` | done |
@@ -124,12 +125,13 @@ unchanged. The change that finishes a feature updates its row here.
 | IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on GRE and mGRE | done |
 | Policing of traffic to the router | `control-plane`, `service-policy input` | done |
 | 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | done: [dot1x.md](dot1x.md); without web authentication, downloadable ACLs by name and IBNS 2.0 policies |
-| MACsec with MKA | `macsec`, `mka policy` | wave 2 |
+| MACsec with MKA | `macsec`, `mka policy` | done: [macsec.md](macsec.md), pre-shared keys and keys from 802.1X logins (one host per port). Not possible in Linux: a confidentiality offset of 30 or 50 (it encrypts whole frames). Not in VPP (no plugin): the kernel forwards those ports. Without extended packet numbers and delay protection |
 | CRL and OCSP | `revocation-check` | done |
 | IPsec remote access (IKEv2 with EAP) | FlexVPN | done |
-| Crypto maps (policy-based IPsec) | `crypto map` | wave 2 |
+| Crypto maps (policy-based IPsec) | `crypto map` | done: [ipsec.md](ipsec.md#crypto-maps), static and dynamic maps with IKEv2; no IKEv1, inside and outside in the same VRF |
 | [Role-based CLI views](roles.md), `privilege exec level`, `enable secret` | `parser view` | done |
-| L2TPv3 and L2TP | `pseudowire-class`, `encapsulation l2tpv3` | wave 3 |
+| [L2TPv3 pseudowires](l2vpn.md#l2tpv3-pseudowires), signalled and manual | `l2tp-class`, `pseudowire-class`, `encapsulation l2tpv3` | done |
+| L2TPv2 (LNS, client) | `vpdn-group` | wave 3 |
 | GETVPN | `crypto gdoi` | wave 4 |
 | SSL VPN (AnyConnect) | `webvpn` | no: closed client protocol; WireGuard and IKEv2 cover remote access |
 | Intrusion detection, application recognition | Snort, NBAR | wave 5: needs signatures kept up to date; intrusion detection by connecting to Suricata, with no engine of our own |
@@ -151,8 +153,8 @@ unchanged. The change that finishes a feature updates its row here.
 | Feature | IOS | Status |
 |---|---|---|
 | RESTCONF with YANG models | `restconf` | done ([restconf.md](restconf.md)): `ietf-interfaces`, `ietf-ip`, `ietf-routing`, `ietf-system` with deviations, and the router's own models for everything. `openconfig-bgp` is left out: with what the router can fill in, most of it would be deviations |
-| NETCONF | `netconf-yang` | next, on the models of RESTCONF |
-| gNMI | `gnxi` | after NETCONF, if at all: to be decided |
+| NETCONF | `netconf-yang` | done ([netconf.md](netconf.md)): over SSH, candidate datastore, confirmed commit, locks, validate, notifications, `get-schema`. No XPath filters, no NACM |
+| gNMI | `gnxi` | next: Get, Set and Subscribe |
 | Model-driven telemetry | `telemetry ietf subscription` | done ([restconf.md](restconf.md#model-driven-telemetry)): periodic and on change, to gRPC dial-out and HTTP receivers and as RESTCONF event streams |
 | SNMP views, contexts for VRFs and write access | `snmp-server view`, `snmp-server group` | done |
 | CLI macros | `macro name` | wave 4 |
@@ -325,16 +327,18 @@ of their wave:
 
 | Feature | Branch |
 |---|---|
-| Crypto maps, then MOBIKE (RFC 4555) | crypto-map |
+| MOBIKE (RFC 4555) | mobike |
 | Segment routing with MPLS: IS-IS, OSPFv2, OSPFv3, BGP | segment-routing |
 | SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
-| NETCONF, then gNMI | netconf, gnmi |
-| L2TPv3 pseudowires, then L2TP remote access | l2tp |
+| gNMI | gnmi |
+| L2TPv2 remote access | l2tpv2 |
 | Babel, then TWAMP | babel |
-| MACsec with MKA | macsec |
+| 802.1X: access lists by name, critical, guest and restricted VLAN | dot1x-more |
+| Ethernet CFM, Y.1731, link OAM, ERPS | ethernet-oam |
+| CLI macros | cli-macros |
+| VPLS and EVPN interworking; EVPN over VXLAN and MPLS stitched at layer 2 | evpn-interwork |
 | LISP | lisp |
 | RIPv2 and RIPng, EIGRP | rip, eigrp |
-| OSPFv2 and IS-IS parity with FRR | ospf2-parity, isis-parity |
 | EVPN over MPLS in VPP; EVPN over VXLAN: what is missing | evpn-mpls-vpp, evpn-vxlan-2 |
 | Bidirectional PIM, then multicast VPN | multicast-bidir, mvpn |
 | OSPF and IS-IS react to a lost carrier at once | igp-link-down |

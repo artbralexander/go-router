@@ -47,7 +47,11 @@ go_() { # NAME
     -v "$here/$1.conf:/r.conf:ro" --entrypoint sh bgplab-gorouter -c \
     "until ip link show eth2 >/dev/null 2>&1; do sleep 0.1; done; ip link set lo up; for i in 0 1 2; do ip link set eth\$i up; done
      sysctl -qw net.ipv4.conf.all.rp_filter=0; mkdir -p /var/lib/bgprouter; cp /r.conf /var/lib/bgprouter/r.conf
-     exec bgprouter -config /var/lib/bgprouter/r.conf" >/dev/null
+     while :; do # a daemon that ends takes the container along, unless the lab has stopped it (/hold)
+       bgprouter -config /var/lib/bgprouter/r.conf; e=\$?
+       [ -e /hold ] || exit \$e
+       while [ -e /hold ]; do sleep 0.1; done
+     done" >/dev/null
 }
 frr_() { # NAME N
   docker run -d --name "egw-$1" --hostname "$1" --network none --privileged --sysctl net.ipv6.conf.all.disable_ipv6=0 -e "N=$2" \
@@ -135,6 +139,14 @@ section failure "a gateway fails" && {
   x g1 ip link set eth1 up
   wait_for 60 "it is back" kern g1 "10.2.0.0/24 .*via 10.0.0.2 " "ip route show vrf red"
   wait_for 60 "for a too" vty a "10.0.0.11[, ]" "show ip route vrf red 10.2.0.0/24"
+  # its links stay up: only BGP tells the neighbors (their hold time is 9 s)
+  stop_g2() { sh_ g2 'touch /hold; pkill -TERM -x bgprouter'; sleep 3; x a vtysh -c "show ip route vrf red 10.2.0.0/24" > "$LAB_OUT/a-after-stop.txt"; x pe vtysh -c "show ip route vrf red 10.1.0.0/24" > "$LAB_OUT/pe-after-stop.txt"; }
+  event "g2 stops" 100 a b stop_g2
+  left() { cat "$LAB_OUT/$1-after-stop.txt"; grep -q "$2" "$LAB_OUT/$1-after-stop.txt" && ! grep -q "$3" "$LAB_OUT/$1-after-stop.txt"; }
+  check "a had left it within three seconds" left a "10.0.0.11[, ]" "10.0.0.12[, ]"
+  check "and pe" left pe "10.100.31.2[, ]" "10.100.32.2[, ]"
+  sh_ g2 'rm /hold'
+  wait_for 60 "a uses g2 again after its start" vty a "10.0.0.12[, ]" "show ip route vrf red 10.2.0.0/24"
   event "g2 is killed" 1100 a b docker rm -f -v egw-g2
   wait_for 20 "a's host reaches b's through g1" ping4 a b
 }

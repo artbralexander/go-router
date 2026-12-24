@@ -89,7 +89,13 @@ func (c *Config) validateISIS() error {
 	if err := i.DomainAuth.validate("domain-password"); err != nil {
 		return err
 	}
+	if err := i.validateOptions(); err != nil { // isis_opts.go
+		return err
+	}
 	for _, ic := range i.Interfaces {
+		if err := rng("ipv6 metric", ic.Metric6, 1, 16777214); err != nil {
+			return err
+		}
 		m, err := levelMask(ic.CircuitType)
 		if err != nil {
 			return fmt.Errorf("isis interface %s circuit-type: %w", ic.Name, err)

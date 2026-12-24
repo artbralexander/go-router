@@ -93,7 +93,7 @@ func networkFor(nets []netip.Prefix, areas []string, a netip.Addr) (string, bool
 // first secondary that does, which IOS would not run OSPF on), and the area of
 // matching explicit interfaces that name none filled in. It returns cfg itself
 // when there are no network statements.
-func expandNetworks(cfg *OSPFConfig, addrs []ifAddr) *OSPFConfig {
+func expandNetworkStatements(cfg *OSPFConfig, addrs []ifAddr) *OSPFConfig {
 	if len(cfg.Networks) == 0 {
 		if !slices.ContainsFunc(cfg.Interfaces, func(ic OSPFIfaceConf) bool { return ic.Inactive }) {
 			return cfg

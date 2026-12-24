@@ -107,7 +107,11 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 			return plan, fmt.Errorf("interface %s: bad XDP mode %q", ai.Name, ai.XDP)
 		}
 		if ai.Flowtable {
-			if why := ftIneligible(ai.Name, p, vrfOf, plan.Flowtable); why != "" {
+			why := ftIneligible(ai.Name, p, vrfOf, plan.Flowtable)
+			if why == "" && slices.Contains(f.cryptoMapIfs, ai.Name) {
+				why = "crypto map: offloaded packets would not be encrypted" // cmap_config.go
+			}
+			if why != "" {
 				exclude(ai.Name, "flowtable", why)
 			} else {
 				plan.FTMembers = append(plan.FTMembers, ai.Name)
@@ -131,6 +135,8 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 			switch {
 			case !plan.XDP:
 				exclude(ai.Name, "xdp", "\"acceleration xdp\" is not enabled under firewall")
+			case slices.Contains(f.MACsec, ai.Name):
+				exclude(ai.Name, "xdp", "MACsec decrypts after XDP: the lists would see encrypted frames")
 			case x.In4 == nil && x.In6 == nil:
 				exclude(ai.Name, "xdp", "no inbound access list with entries: nothing for XDP to drop")
 			case x.In6 != nil && nptOutside(f, ai.Name):

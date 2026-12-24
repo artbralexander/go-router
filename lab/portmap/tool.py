@@ -25,9 +25,21 @@ def serve(addr, port, name):
     while True:
         c, a = t.accept(); c.sendall(f"{name} {a[0]} {a[1]}\n".encode()); c.close()
 
+def request(s, m, wait):
+    """Send m and again while nothing comes, as clients do (RFC 6886 3.1, RFC 6887 8.1.1).
+    A slow answer is told: the router should not need that on an idle machine."""
+    t0 = time.time()
+    for w in wait:
+        s.settimeout(w); s.send(m)
+        try: b = s.recv(1500)
+        except socket.timeout: continue
+        if time.time() - t0 > 2: print(f"answer after {time.time() - t0:.1f} s", file=sys.stderr)
+        return b
+    sys.exit("no answer")
+
 def ask(proto, addr, port):
     s = socket.socket(fam(addr), socket.SOCK_STREAM if proto == 'tcp' else socket.SOCK_DGRAM)
-    s.settimeout(2); s.connect((addr, int(port)))
+    s.settimeout(4); s.connect((addr, int(port)))
     if proto == 'udp': s.send(b'x')
     b = s.recv(200)
     if not b: sys.exit(1)
@@ -35,7 +47,7 @@ def ask(proto, addr, port):
 
 def pcp(server, op, *kv):
     k = dict(x.split('=', 1) for x in kv)
-    s = socket.socket(fam(server), socket.SOCK_DGRAM); s.settimeout(2)
+    s = socket.socket(fam(server), socket.SOCK_DGRAM)
     if 'source' in k: s.bind((k['source'], 0))
     s.connect((server, 5351))
     v16 = lambda a: socket.inet_pton(socket.AF_INET6, a if ':' in a else '::ffff:' + a)
@@ -46,14 +58,14 @@ def pcp(server, op, *kv):
         m += struct.pack('!B3xHH', int(k.get('proto', 6)), int(k.get('port', 0)), int(k.get('outside', 0))) + v16('0.0.0.0')
     if 'third' in k: m += struct.pack('!BxH', 1, 16) + v16(k['third'])
     if 'prefer' in k: m += struct.pack('!BxH', 2, 0)
-    s.send(m); b = s.recv(1500)
+    b = request(s, m, (2, 4))
     code, life, epoch = b[3], *struct.unpack('!II', b[4:12])
     out = struct.unpack('!H', b[42:44])[0] if len(b) >= 60 else 0
     print(f"code {code} port {out} life {life} epoch {epoch}")
 
 def pmp(server, hexes):
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(2)
-    s.connect((server, 5351)); s.send(bytes.fromhex(hexes)); print(s.recv(1500).hex())
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.connect((server, 5351)); print(request(s, bytes.fromhex(hexes), (0.5, 1, 2, 4)).hex())
 
 def libnatpmp(server, op, proto='tcp', private=0, public=0, life=0):
     """NAT-PMP through libnatpmp: "address", or "map PROTO PRIVATE PUBLIC LIFETIME". Its
@@ -67,7 +79,7 @@ def libnatpmp(server, op, proto='tcp', private=0, public=0, life=0):
     if op == 'address': n = lib.sendpublicaddressrequest(p)
     else: n = lib.sendnewportmappingrequest(p, {'udp': 1, 'tcp': 2}[proto], c.c_uint16(int(private)), c.c_uint16(int(public)), c.c_uint32(int(life)))
     if n < 0: sys.exit('send %d' % n)
-    end = time.time() + 5
+    end = time.time() + 8
     while (e := lib.readnatpmpresponseorretry(p, c.byref(r))) == -100 and time.time() < end: time.sleep(0.02)
     if e != 0: sys.exit('answer %d' % e)
     if op == 'address': print('address', socket.inet_ntoa(bytes(r.u[:4])))

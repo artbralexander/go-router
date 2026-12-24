@@ -30,6 +30,10 @@ func (c *Config) internalDevices() map[string]bool {
 			out[br], out[vx] = true, true
 		}
 	}
+	for _, p := range macsecPorts(c) { // macsec.go
+		n := macsecDevices(p)
+		out[n.Outer], out[n.Inner], out[n.Crypt] = true, true, true
+	}
 	for _, s := range c.MonitorSessions { // ERSPAN devices (span.go)
 		if s.Type != "" {
 			out[spanDevice(s.ID)] = true

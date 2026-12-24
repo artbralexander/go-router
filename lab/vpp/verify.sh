@@ -10,7 +10,12 @@
 #   bash lab/vpp/verify.sh map   # VPP as the provider: MAP and 6rd border relay (map.sh)
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/../.." || exit 1
-docker build -q -f lab/vpp/Dockerfile -t bgplab-vpp . >/dev/null || exit 1
+# a package mirror that stops answering would hang the build, and every later one, for hours
+for try in 1 2 3; do
+  timeout 900 docker build -q -f lab/vpp/Dockerfile -t bgplab-vpp . >/dev/null && break
+  [ $try = 3 ] && { echo "INFRASTRUCTURE: the image bgplab-vpp does not build"; exit 1; }
+  echo "building bgplab-vpp failed or took over 15 minutes: again"
+done
 if [ "$1" = home ]; then
   out=$(docker run --rm --privileged --network none --entrypoint bash bgplab-vpp /usr/local/bin/vpp-home 2>&1)
 elif [ "$1" = services ]; then
