@@ -469,7 +469,7 @@ func (o *OSPF6) timers() {
 				o.nbrDown(n)
 				delete(i.nbrs, rid)
 				if !i.p2p {
-					o.elect(i)
+					o.neighborChange(i)
 				}
 				o.dirty = true
 				continue
@@ -688,14 +688,15 @@ func (o *OSPF6) recvHello(i *ospf6Iface, h ospf6Header, body []byte, src netip.A
 	}
 	if !i.p2p {
 		o.grHello(i, hp) // ospf6_gr.go
-		if i.state == "Waiting" && (hp.BDR == n.rid || (hp.DR == n.rid && hp.BDR == 0)) {
-			needElect = true
+		if i.state == "Waiting" && n.state >= nbrTwoWay && (hp.BDR == n.rid || (hp.DR == n.rid && hp.BDR == 0)) {
+			o.elect(i) // BackupSeen
+			needElect = false
 		}
 		if oldPrio != n.prio || (oldDR == n.rid) != (n.dr == n.rid) || (oldBDR == n.rid) != (n.bdr == n.rid) {
 			needElect = true
 		}
-		if needElect && n.state >= nbrTwoWay {
-			o.elect(i)
+		if needElect {
+			o.neighborChange(i)
 		}
 	}
 	if seen {
@@ -778,6 +779,16 @@ func (o *OSPF6) clearLists(n *ospf6Nbr) {
 	n.rxmt = map[lsa6Key]*lsa6{}
 	n.lastSent = nil
 	n.lastRx.valid = false
+}
+
+// neighborChange holds the election again after a change among the neighbors. While the
+// interface is Waiting there is none: only the end of the wait and BackupSeen end that state
+// (RFC 2328 section 9.3). Electing earlier would make this router the DR of a LAN whose DR
+// it has not heard yet, and with the higher router ID it would take the role from it.
+func (o *OSPF6) neighborChange(i *ospf6Iface) {
+	if i.state != "Waiting" {
+		o.elect(i)
+	}
 }
 
 // elect runs the DR/BDR election by router id (RFC 2328 9.4, RFC 5340 4.2.1).
@@ -983,7 +994,7 @@ func (o *OSPF6) recvDBD(n *ospf6Nbr, b []byte) {
 	if n.state == nbrInit {
 		o.setNbrState(n, nbrTwoWay)
 		if !n.ifc.p2p {
-			o.elect(n.ifc)
+			o.neighborChange(n.ifc)
 		}
 		o.adjOK(n.ifc)
 	}
