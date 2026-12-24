@@ -116,6 +116,25 @@ func TestISISMultiTopologyMetric(t *testing.T) {
 	wantRoute(t, r[0], "2001:db8::2/128", "fe80::2")
 }
 
+// A neighbor's new address is the next hop at once: no LSP changes with it.
+func TestISISNeighborAddressChange(t *testing.T) {
+	t.Parallel()
+	for _, network := range []string{"", "broadcast"} {
+		t.Run(orStr(network, "p2p"), func(t *testing.T) {
+			t.Parallel()
+			n, r := mtTriangle(t, network, "", "", "")
+			r[1].v6("eth0", "fe80::2")
+			n.start()
+			wantRoute(t, r[0], "2001:db8::2/128", "fe80::2")
+			time.Sleep(2 * time.Second) // nothing else is left to compute
+			r[1].s.mu.Lock()
+			r[1].v6("eth0", "fe80::22")
+			r[1].s.mu.Unlock()
+			wantRoute(t, r[0], "2001:db8::2/128", "fe80::22")
+		})
+	}
+}
+
 // Each topology's alternates come from its own graph. In a triangle r3 is an alternate toward
 // r2 only while its own link to r2 is cheap: where that link is dear it sends the packets
 // back to r1.

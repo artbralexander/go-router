@@ -250,6 +250,7 @@ func (s *ISIS) recvP2PHello(c *isisCircuit, b []byte, mac net.HardwareAddr) {
 	oldMask := a.mask
 	mtChanged := a.mt6 != h.mt6
 	a.mt6 = h.mt6
+	s.newNextHop(a, h, mask)
 	a.mask, a.ctype, a.tlv3way = mask, ctype, h.has3way
 	a.hold, a.last, a.ipv4, a.ipv6, a.mac, a.extCirc, a.areas = h.hold, time.Now(), h.ipv4, h.ipv6, mac, h.rExt, h.areas
 	s.recordAreas(nsys, h.areas)
@@ -287,6 +288,15 @@ func (s *ISIS) recvP2PHello(c *isisCircuit, b []byte, mac net.HardwareAddr) {
 		s.markDirty()
 		s.markSPF()
 	}
+}
+
+// newNextHop runs the SPF when hello h brings other addresses of a neighbor that is up: they
+// are the next hops, and no LSP changes with them.
+func (s *ISIS) newNextHop(a *isisAdj, h *helloInfo, mask uint8) {
+	if a.state != adjUp || slices.Equal(a.ipv4, h.ipv4) && slices.Equal(a.ipv6, h.ipv6) {
+		return
+	}
+	s.eachLevel(func(lv *isisLevel) { lv.spfDirty = lv.spfDirty || mask&(1<<(lv.n-1)) != 0 })
 }
 
 // bfdSync watches an adjacency's IPv4 and link-local IPv6 addresses with BFD
@@ -381,6 +391,7 @@ func (s *ISIS) recvLANHello(c *isisCircuit, level int, b []byte, mac net.Hardwar
 	}
 	mtChanged := a.mt6 != h.mt6
 	a.mt6 = h.mt6
+	s.newNextHop(a, h, a.mask)
 	prio, lan := b[19]&0x7f, [7]byte(b[20:27])
 	changed := a.prio != prio || a.lanID != lan || !bytes.Equal(a.mac, mac)
 	a.hold, a.last = time.Duration(binary.BigEndian.Uint16(b[15:17]))*time.Second, time.Now()

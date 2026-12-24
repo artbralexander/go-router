@@ -351,3 +351,30 @@ func TestOSPF2OptionsShown(t *testing.T) {
 	wantLines(t, b.String(), "ABR type ibm", "RFC1583 compatibility enabled", "Prefix-suppression is enabled",
 		"non self-generated LSA allowed 9", `until "clear ip ospf process"`, "redistributed prefixes 3, exceeded")
 }
+
+// A point-to-point neighbor with a new address is the next hop there, although no LSA changes
+// and its old address has not timed out yet.
+func TestOSPFNeighborAddressChange(t *testing.T) {
+	t.Parallel()
+	l := newOSPFLab(t)
+	r1 := l.router("r1", "1.1.1.1", OSPFConfig{}, labIf{seg: "s12", addr: "10.0.12.1/24", cost: 10})
+	l.router("r2", "2.2.2.2", OSPFConfig{}, labIf{seg: "s12", addr: "10.0.12.2/24", cost: 10}, labIf{addr: "10.2.2.2/32", loop: true})
+	ospfWantRoute(t, r1, "10.2.2.2/32", 10)
+	r1.mu.Lock()
+	defer r1.mu.Unlock()
+	i := r1.areas[0].ifaces[0]
+	old := i.nbrs[ip("10.0.12.2")]
+	moved := *old
+	moved.addr, moved.state = ip("10.0.12.9"), nbrLoading
+	i.nbrs[moved.addr] = &moved
+	r1.spfDirty = false
+	r1.setNbrState(&moved, nbrFull)
+	if !r1.spfDirty {
+		t.Error("no SPF for the new address")
+	}
+	for range 20 { // whatever the order of the map
+		if nhs := r1.spfArea(r1.areas[0]).routerVertex(addrToU32(ip("2.2.2.2"))).nhs; len(nhs) != 1 || nhs[0].addr != moved.addr {
+			t.Fatalf("next hops %v", nhs)
+		}
+	}
+}

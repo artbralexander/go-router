@@ -744,7 +744,9 @@ func (o *OSPF) setNbrState(n *ospfNbr, st int) {
 	}
 	o.log.Log(context.Background(), o.cfg.adjLog(old, st), "neighbor state", "if", n.ifc.Name(), "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
 	if old == nbrFull || st == nbrFull {
-		o.dirty = true
+		// SPF takes the next hop of a point-to-point link from the neighbor, and the router
+		// LSA stays the same when it returns at once or with another address
+		o.dirty, o.spfDirty = true, true
 		o.bfdSync(n)
 	}
 }

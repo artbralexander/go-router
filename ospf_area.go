@@ -451,10 +451,14 @@ func (o *OSPF) spfArea(a *ospfArea) *areaTree {
 				return
 			}
 			if typ == lsaRouter { // point-to-point neighbor
+				var nb *ospfNbr // while its old address times out, it is there twice
 				for _, n := range nhI.nbrs {
-					if n.rid == id {
-						nhA = n.addr
+					if n.rid == id && (nb == nil || cmp.Or(cmp.Compare(n.state, nb.state), n.since.Compare(nb.since)) > 0) {
+						nb = n
 					}
+				}
+				if nb != nil {
+					nhA = nb.addr
 				}
 				if !nhA.IsValid() {
 					return
