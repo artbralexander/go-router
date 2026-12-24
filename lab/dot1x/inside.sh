@@ -666,8 +666,8 @@ conf "no ip dhcp snooping" "no ip dhcp snooping vlan 10" "no ip arp inspection v
 echo "== a private VLAN port =="
 conf "vlan 100" "private-vlan primary" "private-vlan association 101" "vlan 101" "private-vlan isolated" \
 	"interface vlan100" "ip address 10.100.0.1 255.255.255.0" "private-vlan mapping 101" \
-	"interface p7" "switchport mode private-vlan host" "switchport private-vlan host-association 100 101" \
-	"interface p3" "switchport mode private-vlan host" "switchport private-vlan host-association 100 101"
+	"interface p7" "no switchport access vlan" "switchport mode private-vlan host" "switchport private-vlan host-association 100 101" \
+	"interface p3" "no switchport access vlan" "switchport mode private-vlan host" "switchport private-vlan host-association 100 101"
 ip -n h3 addr add 10.100.0.13/24 dev eth0
 ip -n h7 addr add 10.100.0.17/24 dev eth0
 wait_for 20 "the uncontrolled port reaches the gateway" ping1 h7 10.100.0.1
