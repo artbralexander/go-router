@@ -248,6 +248,9 @@ func spanBadDest(c *Config, name string) string {
 			return "has the subinterface " + ic.Name
 		}
 	}
+	if p := c.Dot1x.port(name); p != nil && p.Control != "" {
+		return "has authentication port-control, which would keep the copies back"
+	}
 	if p := c.L2.port(name); p != nil {
 		switch {
 		case p.isSwitchport():

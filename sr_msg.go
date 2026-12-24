@@ -67,7 +67,6 @@ func srLabelOf(rs []SRBlock, i uint32) (uint32, bool) {
 const (
 	tlvRouterCap    = 242
 	tlvSRBinding    = 149
-	tlvMTISReach    = 222
 	isisSubSRCap    = 2  // of 242
 	isisSubSRAlgo   = 19 // of 242
 	isisSubSRLB     = 22 // of 242

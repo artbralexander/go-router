@@ -92,6 +92,7 @@ const (
 const (
 	tcActOK        = 0
 	tcActShot      = 2
+	tcActStolen    = 4
 	tcActRedirect  = 7
 	bpfFPseudoHdr  = 1 << 4
 	bpfFMangled0   = 1 << 5

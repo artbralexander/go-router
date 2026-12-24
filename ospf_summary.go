@@ -111,39 +111,46 @@ type ospfSumState struct {
 // never part of one. Caller holds o.mu.
 func (o *OSPF) summarise(ext map[netip.Prefix]igpExternal) map[netip.Prefix]igpExternal {
 	old := o.extSums
-	o.extSums = map[netip.Prefix]ospfSumState{}
+	if o.extSums = summariseExt(ext, o.sumAddrs, o.pe.tag()); !sameSums(old, o.extSums) {
+		o.spfDirty = true // the discard routes follow
+	}
+	return ext
+}
+
+// summariseExt replaces the externals in ext that a summary covers and returns the
+// summaries that are active. OSPFv3 uses it too (summary-prefix, ospf6_opts.go).
+// A summary of routes from the VPN has the tag dnTag.
+func summariseExt(ext map[netip.Prefix]igpExternal, addrs []areaRange, dnTag uint32) map[netip.Prefix]ospfSumState {
+	sums := map[netip.Prefix]ospfSumState{}
 	for p, x := range ext {
-		r := matchRange(o.sumAddrs, p)
+		r := matchRange(addrs, p)
 		if r == nil || p.Bits() == 0 {
 			continue
 		}
 		m := extMetric{x.Metric, !x.e1}
-		if s, ok := o.extSums[r.pfx]; ok {
+		if s, ok := sums[r.pfx]; ok {
 			m = s.metric.add(m)
 		}
-		o.extSums[r.pfx] = ospfSumState{o.extSums[r.pfx].n + 1, r.noAdv, m, o.extSums[r.pfx].dn || x.dn}
+		sums[r.pfx] = ospfSumState{sums[r.pfx].n + 1, r.noAdv, m, sums[r.pfx].dn || x.dn}
 		if p != r.pfx || r.noAdv {
 			delete(ext, p)
 		}
 	}
-	for p, s := range o.extSums {
+	for p, s := range sums {
 		if s.noAdv {
 			continue
 		}
-		r := matchRange(o.sumAddrs, p)
+		r := matchRange(addrs, p)
 		x := igpExternal{Route: Route{Prefix: p, Metric: s.metric.metric, Tag: r.tag}, e1: !s.metric.e2, dn: s.dn}
 		if s.dn && x.Tag == 0 {
-			x.Tag = o.pe.tag()
+			x.Tag = dnTag
 		}
 		if own, ok := ext[p]; ok && s.n == 1 && r.tag == 0 {
 			x = own // the summary is a route of its own and nothing else
 		}
 		ext[p] = x
 	}
-	if !sameSums(old, o.extSums) {
-		o.spfDirty = true // the discard routes follow
-	}
-	return ext
+	return sums
 }
 
 // sameSums reports whether the two sets need the same discard routes.
@@ -297,7 +304,7 @@ func addOSPFSummaryGrammar(g map[string]*cliNode) {
 		kw("summary-address", "Summarize the external routes this router originates",
 			param("A.B.C.D", "IP summary address", param("A.B.C.D", "Summary mask", opts(3)...).set(set).many().key(3)),
 			param("A.B.C.D/M", "IP summary prefix", opts(2)...).set(set).many().key(2)),
-		discardGrammar())
+		discardGrammar(func(b *iosB) **OSPFDiscard { return &b.ospf().Discard }))
 }
 
 // prefixArgs reads "A.B.C.D/M" or "A.B.C.D MASK" and returns what follows it.
@@ -317,13 +324,13 @@ func prefixArgs(t []string) (netip.Prefix, []string, error) {
 	return netip.PrefixFrom(a, bits).Masked(), t[2:], nil
 }
 
-func discardGrammar() *cliNode {
+func discardGrammar(of func(b *iosB) **OSPFDiscard) *cliNode {
 	conf := func(b *iosB) *OSPFDiscard {
-		o := b.ospf()
-		if o.Discard == nil {
-			o.Discard = &OSPFDiscard{}
+		d := of(b)
+		if *d == nil {
+			*d = &OSPFDiscard{}
 		}
-		return o.Discard
+		return *d
 	}
 	internal := func(b *iosB, t []string) error {
 		d := conf(b)
@@ -344,7 +351,7 @@ func discardGrammar() *cliNode {
 			d.ExternalDistance = atoi(t[2])
 		}
 		if *d == (OSPFDiscard{}) {
-			b.ospf().Discard = nil // the default
+			*of(b) = nil // the default
 		}
 		return nil
 	}
@@ -365,7 +372,10 @@ func renderOSPFSummaries(w func(depth int, f string, a ...any), o *OSPFConfig) {
 		}
 		w(1, "%s", l)
 	}
-	d := o.Discard
+	renderDiscard(w, o.Discard)
+}
+
+func renderDiscard(w func(depth int, f string, a ...any), d *OSPFDiscard) {
 	if d == nil {
 		return
 	}

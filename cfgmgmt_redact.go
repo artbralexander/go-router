@@ -40,7 +40,7 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^ip ospf message-digest-key \d+ md5 (.+)$`),
 	regexp.MustCompile(`^area \S+ (?:virtual-link \S+|sham-link \S+ \S+) (?:.* )?authentication-key (\S+)$`),
 	regexp.MustCompile(`^area \S+ (?:virtual-link \S+|sham-link \S+ \S+) (?:.* )?message-digest-key \d+ md5 (\S+)$`),
-	regexp.MustCompile(`^area \S+ sham-link \S+ \S+ (?:.* )?authentication key-id \d+ hash-algo \S+ key (\S+)$`),
+	regexp.MustCompile(`^area \S+ (?:virtual-link \S+|sham-link \S+ \S+) (?:.* )?authentication key-id \d+ hash-algo \S+ key (\S+)$`),
 	regexp.MustCompile(`^ipv6 ospf authentication key-id \d+ hash-algo \S+ key (\S+)$`),
 	regexp.MustCompile(`^ospfv3 (?:\d+ )?(?:ipv[46] )?authentication key-id \d+ hash-algo \S+ key (\S+)$`), // ios_ospfv3.go
 	regexp.MustCompile(`^(?:area-password|domain-password|isis password) \S+ (\S+)(?: key-id \d+)?$`),
@@ -71,6 +71,9 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^destination address http [a-z]+://[^/\s]+/(\S+)$`),
 	regexp.MustCompile(`^destination http-header \S+ (.+)$`),
 	regexp.MustCompile(`^destination token (\S+)$`),
+	// AAA: radius dynamic-author (ios_dot1x.go)
+	regexp.MustCompile(`^client \S+ (?:vrf \S+ )?server-key (\S+)$`),
+	regexp.MustCompile(`^server-key (\S+)$`),
 }
 
 // secretFields are the same secrets in the model, by struct type and field.
@@ -106,6 +109,9 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(EnableSecret{}):   {"Secret"},                       // roles
 	reflect.TypeOf(ParserView{}):     {"Secret"},                       // roles
 	reflect.TypeOf(HSRPGroup{}):      {"AuthKey"},                      // HSRP (hsrp.go)
+
+	reflect.TypeOf(RadiusDynAuthor{}): {"Key"}, // AAA: dot1x_coa.go
+	reflect.TypeOf(RadiusDynClient{}): {"Key"},
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.

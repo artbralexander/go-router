@@ -433,7 +433,7 @@ func (b *BFD) setState(s *bfdSession, st, diag uint8, now time.Time) []func() {
 	}
 	was := s.state
 	s.state, s.diag = st, diag
-	b.log.Info("session state", "peer", s.key.peer, "iface", s.key.iface, "from", bfdStateName(was), "to", bfdStateName(st), "diag", bfdDiagName(diag))
+	b.log.Info("session state", "peer", s.key.peer, "iface", s.key.iface, "from", bfdStateName(was), "to", bfdStateName(st), "diag", bfdDiagName(diag), "remoteDiag", bfdDiagName(s.remoteDiag))
 	var out []func()
 	switch {
 	case st == bfdUp:

@@ -259,7 +259,7 @@ func emptyTable(family, table string, objs []nftObject, keep func(name string) b
 				continue
 			}
 			n++
-			if kind == "set" && keep(o.Name) {
+			if (kind == "set" || kind == "map") && keep(o.Name) {
 				continue
 			}
 			fmt.Fprintf(&b, "delete %s %s %s %s\n", kind, family, table, o.Name)

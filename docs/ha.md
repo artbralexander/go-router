@@ -152,6 +152,10 @@ The firewall accepts the sync messages (`udp dport 3780` on the sync interface) 
   routers need the same `table` for each VRF with NAT statements (set `table N` in the
   `vrf definition` on both). The sync link may be in a VRF of its own.
 
+- **Carrier-grade NAT.** Port blocks are not synchronised. The router that takes over gives
+  each subscriber the block that its connections use, and logs that; deterministic NAT needs
+  nothing. See [cgnat.md](cgnat.md#together-with-other-features).
+
 ## Split brain, delays, tracking
 
 - **Split brain** is both routers master at once: hosts and switches send to either, and
@@ -341,6 +345,8 @@ API: `GET /api/redundancy/config-sync`, `GET /api/redundancy/config-sync/diff?se
 | `vrf` | no | VRF definitions without the route distinguisher |
 | everything else | never | Host name, router ID, interfaces and their addresses, VRRP, IGPs, MPLS, `redundancy`, certificates, key chains, WireGuard, dataplane, web listener, sysctls, archive, uplinks |
 
+- Ports that hosts open with [`ip nat port-mapping`](port-mapping.md#vrfs-several-uplinks-and-ha-pairs)
+  are not copied: only the active router answers, and the hosts ask it again after a takeover.
 - Interface names in the shared sections (`ip nat inside source list 1 interface wan
   overload`) mean the same interface on both: give the interfaces of both routers the same
   names. An interface only one router has is listed and left alone.

@@ -177,6 +177,27 @@ docker exec $L bgprouter cli -c 'configure terminal' -c 'interface x1' -c 'no de
 wait_for 12 "until the next configuration change" in_master p2 sw0
 docker exec $L ip link del br-lab
 
+echo "== the switch keeps its MAC address =="
+mac() { docker exec $L cat "/sys/class/net/$1/address"; }
+sw=$(mac sw0) svi=$(mac vlan10)
+root=$(docker exec $L bgprouter cli -c 'show spanning-tree' | grep -A3 'Bridge ID')
+docker exec $L sh -c 'ip link add low0 address 02:00:00:00:00:01 type veth peer name low1 && ip link set low1 up'
+# p2 has just come back into the switch: it forwards only once spanning tree lets it
+wait_for 60 "h2 reaches its gateway before the change" ping1 h2 10.10.0.1
+docker exec $L ip netns exec h2 ping -i 0.1 -c 120 -W1 10.10.0.1 >/tmp/l2-mac.$$ 2>&1 & pinger=$!
+docker exec $L bgprouter cli -c 'configure terminal' -c 'interface low0' -c 'switchport mode access' -c 'switchport access vlan 10' -c 'end' >/dev/null
+wait_for 12 "a port with a lower MAC address joins" in_master low0 sw0
+sleep 2
+check "sw0 has the address it had ($sw)" [ "$(mac sw0)" = "$sw" ]
+check "the VLAN interface too ($svi)" [ "$(mac vlan10)" = "$svi" ]
+check "the bridge ID of the spanning tree is the same" [ "$(docker exec $L bgprouter cli -c 'show spanning-tree' | grep -A3 'Bridge ID')" = "$root" ]
+docker exec $L ip link del low0
+wait $pinger
+echo "  ----  $(grep loss /tmp/l2-mac.$$); missing: $(for i in $(seq 120); do grep -q "seq=$i .*time=" /tmp/l2-mac.$$ || printf '%s ' $i; done)"
+check "h2 loses no packet to its gateway" grep -q ' 0% packet loss' /tmp/l2-mac.$$
+rm -f /tmp/l2-mac.$$
+check "sw0 has it still without that port" [ "$(mac sw0)" = "$sw" ]
+
 echo "== logs =="
 check "DUT log: no unexpected warnings or errors" sh -c "! docker logs $L 2>&1 | grep -E 'level=(ERROR|WARN)' | grep -vE 'sysctl|ssh server|layer 2 command failed.*(mstpctl|rc-service)|bfd|session down|configuration archive: revisions are not being written|layer 2 port is in use elsewhere'"
 check "sw2 log: no errors" sh -c "! docker exec $L cat /var/log/lab/sw2.log | grep -E 'level=(ERROR)'"
