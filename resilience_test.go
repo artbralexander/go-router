@@ -156,6 +156,7 @@ func wireParsers() map[string]func([]byte) {
 		"dns message":  func(b []byte) { parseDNSMsg(b) }, "dns records": func(b []byte) { lastRecord(b) }, "igmp": func(b []byte) { parseIGMP(b) },
 		"isis hello": func(b []byte) { parseHelloTLVs(b) }, "isis lsp": func(b []byte) { parseLSPOpt(b, false) },
 		"evpn arp": func(b []byte) { parseARP(b) }, "ldp": func(b []byte) { ldpParsePDU(b) }, "lldp": func(b []byte) { ParseLLDPDU(b) },
+		"cdp": func(b []byte) { ParseCDP(b); ParseCDP(snapResum(b)) }, "udld": func(b []byte) { ParseUDLD(b); ParseUDLD(snapResum(b)) }, "snap frame": func(b []byte) { parseSNAP(b) },
 		"mdns": func(b []byte) { parseMDNS(b) }, "ospf": func(b []byte) { parseOSPF(b) },
 		"ospf grace lsa": func(b []byte) { parseGrace(b) }, "igp kernel route": func(b []byte) { parseIGPRoute(b, 188, afINET) }, // igp_gr.go
 		"ospf hello": func(b []byte) { decodeHello(b) }, "ospf lsa": func(b []byte) { parseLSA(b) },
@@ -168,10 +169,13 @@ func wireParsers() map[string]func([]byte) {
 		"ospf3 network": func(b []byte) { decodeNetwork6LSA(b) }, "ospf3 link": func(b []byte) { decodeLink6LSA(b) },
 		"ospf3 intra": func(b []byte) { decodeIntraPfx6LSA(b) }, "ospf3 inter": func(b []byte) { decodeInterPfx6LSA(b) },
 		"ospf3 asbr": func(b []byte) { decodeInterRtr6LSA(b) }, "ospf3 external": func(b []byte) { decodeExt6(b) },
+		"pim bootstrap": func(b []byte) { parseBSM(b) }, "pim candidate rp": func(b []byte) { parseCRPAdv(b) },
+		"pim assert": func(b []byte) { parsePIMAssert(b) }, "auto-rp": func(b []byte) { parseAutoRP(b) },
 		"pim": func(b []byte) { pimParse(b) }, "pim hello": func(b []byte) { parsePIMHello(b) },
 		"pim join": func(b []byte) { parsePIMJoinPrune(b) }, "pim register": func(b []byte) { parsePIMRegister(b) },
 		"pim stop": func(b []byte) { parsePIMRegisterStop(b) }, "dhcp6": func(b []byte) { parseDH6(b) },
 		"dhcp6 pd": func(b []byte) { parseIAPD(b) }, "bpdu": func(b []byte) { DecodeBPDU(b) },
+		"mst bpdu": func(b []byte) { decodeMSTBPDU(b) }, "sstp": func(b []byte) { decodeSSTP(b) },
 		"dhcp6 pd request": func(b []byte) { parseDH6PDReq(b) }, "dhcp6 pd grants": func(b []byte) { dh6PDGrants(b) }, // DHCP area
 		"dhcp6 relay forward": func(b []byte) { parseDH6RelayChain(b, dh6RelayForw) },
 		"dhcp6 relay reply":   func(b []byte) { parseDH6RelayChain(append([]byte{dh6RelayRepl}, b...), dh6RelayRepl) },

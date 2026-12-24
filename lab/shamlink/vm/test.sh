@@ -177,9 +177,10 @@ stream_start() {
 }
 dups() { cat /tmp/st.h* | grep -c 'DUP!'; }
 # While the routers converge, one of them can forward by the new topology and its neighbor
-# still by the old one. loops prints how long each such loop held, in packets (0.1 s).
-loops() { for _f in /tmp/st.h*; do sed -nE 's/.*icmp_seq=([0-9]+).*(Time to live|Hop limit|Time exceeded).*/\1/p' $_f | sort -nu |
-  awk 'NR == 1 {p = $1; n = 1; next} $1 <= p + 2 {n += $1 - p; p = $1; next} {print n; n = 1; p = $1} END {if (n) print n}'; done | sort -rn; }
+# still by the old one. loops prints how long each such loop held, in packets (0.1 s), and
+# when it began.
+loops() { for _f in /tmp/st.h*; do sed -nE 's/^\[([0-9]+)\.[0-9]*\].*icmp_seq=([0-9]+).*(Time to live|Hop limit|Time exceeded).*/\2 \1/p' $_f | sort -nu -k1,1 |
+  awk 'NR == 1 {p = $1; n = 1; t = $2; next} $1 <= p + 2 {n += $1 - p; p = $1; next} {print n, t; n = 1; p = $1; t = $2} END {if (n) print n, t}'; done | sort -rn; }
 worst_loop() { # what the routers did around the longest loop
   _w=$(for _f in /tmp/st.h*; do sed -nE 's/^\[([0-9]+)\.[0-9]*\].*icmp_seq=([0-9]+).*(Time to live|Hop limit|Time exceeded).*/\1 \2/p' $_f |
     awk -v f=$_f 'NR == 1 || $2 > p + 2 {t = $1; b = $2} {p = $2; print p - b + 1, t, $1, f}'; done | sort -rn | head -1)
@@ -336,10 +337,12 @@ event "backdoor cut"
 ns ce1 ip link set eth2 up; ns ce1 ip -6 addr add 2001:db8:81:12::1/64 dev eth2 nodad 2>/dev/null
 wait_for 60 "the backdoor is back" "nbr_up ce1 2"
 event "backdoor back"
+clear_from=$(date +%s)
 gcli pe1 "clear ip ospf vrf red process" >/dev/null
 wait_for 60 "clear ip ospf process: Full again" "sham4 pe1 | grep FULL"
 path "and the VPN is used" 40 $VPN4 $VPN6
 event "clear ip ospf process"
+clear_to=$(date +%s)
 gcli pe1 "write memory" >/dev/null; stop_go pe1
 path "pe1 stopped: the backdoor" 40 $BACK4 $BACK6
 event "pe1 stopped"
@@ -369,10 +372,16 @@ path "pe1's VRF deleted: the backdoor" 40 $BACK4 $BACK6
 check "nothing of the VRF is left in pe1's kernel" "! ns pe1 ip link show red && ! ns pe1 ip route show table 1001 | grep ."
 event "VRF deleted"
 kill $(cat /tmp/st.pids) 2>/dev/null; sleep 1; logs
-n=$(dups); l=$(loops | tr '\n' ' '); worst=${l%% *}; t=$(cat /tmp/st.h* | grep -c 'bytes from')
+n=$(dups); all=$(loops); l=$(echo "$all" | cut -d' ' -f1 | tr '\n' ' ')
+worst=$(echo "$all" | awk -v a=$clear_from -v b=$clear_to '$2 < a || $2 > b {print $1; exit}')
+cleared=$(echo "$all" | awk -v a=$clear_from -v b=$clear_to '$2 >= a && $2 <= b {print $1; exit}')
+ t=$(cat /tmp/st.h* | grep -c 'bytes from')
 [ "$n" = 0 ] && [ "$t" -gt 1000 ] && ok "no duplicate at any time ($t answers)" || bad "no duplicate at any time ($n of $t answers)"
 echo "  ----  loops while converging, in packets of 0.1 s: ${l:-none}"
-[ "${worst:-0}" -le 20 ] && ok "no loop lasts longer than a convergence (2 s)" || { bad "no loop lasts longer than a convergence (2 s)"; worst_loop | sed 's/^/    | /'; }
+# A cleared process makes each CE change its router LSA twice, and FRR sends the second at the
+# earliest 5 s after the first (MinLSInterval): that event alone gets 7 s
+[ "${cleared:-0}" -le 70 ] && ok "a cleared process: no loop longer than FRR's 5 s between two LSAs (7 s)" || { bad "a cleared process: no loop longer than FRR's 5 s between two LSAs (7 s)"; worst_loop | sed 's/^/    | /'; }
+[ "${worst:-0}" -le 20 ] && ok "otherwise no loop lasts longer than a convergence (2 s)" || { bad "otherwise no loop lasts longer than a convergence (2 s)"; worst_loop | sed 's/^/    | /'; }
 e=$(grep -hE 'level=ERROR|panic' /var/log/sl-*.log | sort | uniq -c | head -5); [ -z "$e" ] && ok "no errors in the PEs' logs" || { bad "no errors in the PEs' logs"; echo "$e" | cut -c1-300; }
 echo "=== SHAM LINK TEST DONE ($MODE)"
 [ $MODE = mpls ] && echo "=== INTERAS VM TEST DONE passed=$pass failed=$fail"

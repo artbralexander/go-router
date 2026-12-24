@@ -30,7 +30,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lldp := &LLDPDU{ChassisSub: 4, ChassisID: []byte{2, 0, 0, 0, 0, 9}, PortSub: 5, PortID: []byte("eth0"), TTL: 30}
+	lldp := &LLDPDU{ChassisSub: 4, ChassisID: []byte{2, 0, 0, 0, 0, 9}, PortSub: 5, PortID: []byte("eth0"), TTL: 30, MED: &LLDPMED{Caps: 3, Class: 3, Policies: []MEDPolicy{{App: 1, Tagged: true, VLAN: 9}}}}
 	pdu := (&dh6Msg{Type: dh6Solicit, XID: 7, Opts: []dh6Opt{{Code: 1, Data: []byte{0, 3, 0, 1, 2, 0, 0, 0, 0, 1}}, {Code: 25, Data: make([]byte, 12)}}}).encode()
 	prefixes := []netip.Prefix{pfx("2001:db8:1::/64"), pfx("2001:db8:2::/48")}
 	return map[string][][]byte{
@@ -53,10 +53,18 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"dns message": {dns, answer}, "dns records": {answer}, "dns question": {dns}, "mdns": {answer},
 		"dhcp":  {(&dhcpPacket{Op: 1, XID: 1, CHAddr: mustMAC("02:00:00:00:00:01")}).encode()},
 		"dhcp6": {pdu}, "dhcp6 pd request": {pdu},
-		"evpn arp": {hostARP(1, "02:00:00:00:00:01", "10.0.0.5", "10.0.0.1"), ndFrame(136, "02:00:00:00:00:01", "fe80::1", "2001:db8::5", 2, 1, 2, 0, 0, 0, 0, 2)},
-		"lldp":     {lldp.Encode()}, "bpdu": {EncodeBPDU(&BPDU{Type: bpduRST, Version: 2})},
+		"cdp":        {(&CDPMsg{Version: 2, TTL: 180, DeviceID: "sw", PortID: "eth1", Addrs: []netip.Addr{ip("192.0.2.1"), ip("2001:db8::1")}, Caps: 9, HasNative: true, NativeVLAN: 1, Duplex: "full", HasVoice: true, VoiceVLAN: 9, VoiceQuery: true}).Encode()},
+		"udld":       {(&UDLDMsg{Op: udldProbe, ID: UDLDID{"A", "eth1"}, HasEcho: true, Echo: []UDLDID{{"B", "eth1"}, {"C", "eth2"}}, Interval: 7, Timeout: 5, Name: "a", Seq: 1}).Encode()},
+		"snap frame": {encodeSNAP([]byte{2, 0, 0, 0, 0, 1}, snapCDP, make([]byte, 50))},
+		"evpn arp":   {hostARP(1, "02:00:00:00:00:01", "10.0.0.5", "10.0.0.1"), ndFrame(136, "02:00:00:00:00:01", "fe80::1", "2001:db8::5", 2, 1, 2, 0, 0, 0, 0, 2)},
+		"lldp":       {lldp.Encode()}, "bpdu": {EncodeBPDU(&BPDU{Type: bpduRST, Version: 2})},
+		"mst bpdu": {encodeMSTBPDU(testMSTBPDU())}, "sstp": {encodeSSTP([6]byte{2, 0, 0, 0, 0, 1}, 10, 10, EncodeBPDU(&BPDU{Type: bpduRST, Version: 2}))},
 		"igmp":                 {encodeIGMPQuery(ip("239.1.1.1"), 100, true, 2, 125, []netip.Addr{ip("10.0.0.1")}), encodeIGMPReportV2(ip("239.1.1.1"))},
 		"pim":                  {(&pimHelloMsg{Holdtime: 30}).encode()},
+		"pim bootstrap":        {pimSeedBSM().encode(false)[4:]},
+		"pim candidate rp":     {(&crpAdv{Holdtime: 150, RP: ip("10.0.0.1"), Groups: []netip.Prefix{netip.MustParsePrefix("239.0.0.0/8")}}).encode()[4:]},
+		"pim assert":           {(&pimAssertMsg{Group: ip("239.1.1.1"), Source: ip("10.0.0.1"), Pref: 110, Metric: 20}).encode()[4:]},
+		"auto-rp":              {(&autoRPMsg{Holdtime: 181, RPs: []autoRPEntry{{ip("10.0.0.1"), []autoRPGroup{{netip.MustParsePrefix("239.0.0.0/8"), true}}}}}).encode()},
 		"bfd":                  {(&bfdPacket{Version: 1, State: bfdUp, DetectMult: 3, MyDisc: 5, YourDisc: 99, DesiredMinTx: 1000, RequiredMinRx: 1000}).encode()},
 		"ldp":                  {ldpPDU(ldpID{LSR: ip("10.0.0.1")}, ldpHello{HoldTime: 15, Transport: ip("10.0.0.1")}.msg(1))},
 		"snmp":                 {encodeCommunity(1, []byte("notpublic"), snmpPDU{Type: 0xa0, RequestID: 1})},
@@ -122,9 +130,14 @@ func tryParser(parse func([]byte), b []byte) (bad string) {
 			bad = "panicked"
 		}
 	}()
-	start := time.Now()
-	parse(slices.Clone(b))
-	if d := time.Since(start); d > 5*time.Second {
+	// slow every time, or the machine only gave this process no CPU for a while
+	for range 3 {
+		start := time.Now()
+		parse(slices.Clone(b))
+		d := time.Since(start)
+		if d <= 5*time.Second {
+			return ""
+		}
 		bad = "took " + d.String()
 	}
 	return

@@ -195,13 +195,16 @@ func (a *allowList) protocols() {
 	if len(ospf6) > 0 {
 		a.add("ospfv3", "%smeta nfproto ipv6 meta l4proto 89", a.ifaces(ospf6))
 	}
-	if p := c.PIM; p != nil {
-		var names []string
-		for _, i := range p.Interfaces {
-			names = append(names, i.Name)
-		}
-		if len(names) > 0 {
-			a.add("pim, igmp", "%smeta l4proto { 2, 103 }", a.ifaces(names))
+	if names := c.pimIfaceNames(); len(names) > 0 {
+		a.add("pim, igmp", "%smeta l4proto { 2, 103 }", a.ifaces(names))
+	}
+	for _, in := range c.pimInstances() { // Auto-RP (pim_autorp.go)
+		if in.C.AutoRP != nil && len(in.C.Interfaces) > 0 {
+			var names []string
+			for _, i := range in.C.Interfaces {
+				names = append(names, i.Name)
+			}
+			a.add("auto-rp", "%sip daddr { 224.0.1.39, 224.0.1.40 } udp dport 496", a.ifaces(names))
 		}
 	}
 	if m := c.MPLS; m != nil && len(m.Interfaces) > 0 {
@@ -327,6 +330,16 @@ func (a *allowList) protocols() {
 	}
 }
 
+// erspan opens the addresses ERSPAN destination sessions receive on (span.go).
+func (a *allowList) erspan() {
+	for i := range a.c.MonitorSessions {
+		s := &a.c.MonitorSessions[i]
+		if e := s.er(); s.Type == spanERDest && s.running() && e.Address != "" {
+			a.add("erspan destination", "ip daddr %s meta l4proto 47", e.Address)
+		}
+	}
+}
+
 // wireguard opens the mesh's UDP ports and the sessions that run inside its tunnels.
 func (a *allowList) wireguard() {
 	m := a.c.WGMesh
@@ -359,6 +372,7 @@ func controlPlaneRules(c *Config) []string {
 	}
 	a.bfd()
 	a.protocols()
+	a.erspan()
 	a.wireguard()
 	a.system() // system area: NTP server (system_unit.go)
 	// monitoring: SNMP agent (mon_unit.go)

@@ -22,17 +22,17 @@ const (
 
 type shamConn struct {
 	*rawIPConn
-	minTTL   int
+	minTTL   func() int
 	fromSite func(ifindex int) bool
 }
 
 type shamConn6 struct {
 	*rawIP6Conn
-	minTTL   int
+	minTTL   func() int
 	fromSite func(ifindex int) bool
 }
 
-func openShamSocket(vrf string, k shamKey, minTTL int, fromSite func(ifindex int) bool) (pktConn, error) {
+func openShamSocket(vrf string, k shamKey, minTTL func() int, fromSite func(ifindex int) bool) (pktConn, error) {
 	v6 := k.src.Is6()
 	fam := syscall.AF_INET
 	var sa syscall.Sockaddr = &syscall.SockaddrInet4{}
@@ -118,7 +118,7 @@ func (c *shamConn) Recv(buf []byte) ([]byte, netip.Addr, netip.Addr, error) {
 			continue
 		}
 		ihl := int(buf[0]&0x0f) * 4
-		if n < ihl || int(buf[8]) < c.minTTL || c.fromSite(ifindex) {
+		if n < ihl || int(buf[8]) < c.minTTL() || c.fromSite(ifindex) {
 			continue
 		}
 		return buf[ihl:n], addr4(buf[12:16]), addr4(buf[16:20]), nil
@@ -132,7 +132,7 @@ func (c *shamConn6) Recv(buf []byte) ([]byte, netip.Addr, netip.Addr, error) {
 			return nil, netip.Addr{}, netip.Addr{}, err
 		}
 		sa, _ := from.(*syscall.SockaddrInet6)
-		if sa == nil || hops < c.minTTL || c.fromSite(ifindex) {
+		if sa == nil || hops < c.minTTL() || c.fromSite(ifindex) {
 			continue
 		}
 		return buf[:n], netip.AddrFrom16(sa.Addr), dst, nil

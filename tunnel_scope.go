@@ -17,6 +17,12 @@ func init() {
 		}
 	}
 	other := slices.Concat(pppoeWords, []string{"wireguard", "encapsulation", "xconnect", "channel-group", "keepalive", "ip nhrp"})
+	for kind, words := range notInterface { // pvlan.go: on VLAN interfaces only
+		if kind != "vlan" {
+			notInterface[kind] = append(words, "private-vlan")
+		}
+	}
+	other = append(other, "private-vlan", "cdp", "udld")
 	notInterface["VXLAN"] = slices.Concat(other, []string{"tunnel", "geneve"})
 	notInterface["GENEVE"] = slices.Concat(other, []string{"tunnel", "vxlan"})
 	notInterface["Ethernet tunnel"] = slices.Concat(other, []string{"vxlan", "geneve"})

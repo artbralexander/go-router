@@ -121,10 +121,7 @@ func (nb *natBinder) sync(c *Config) {
 		}
 	}
 	nb.pools = want
-	nb.timeout = 24 * time.Hour
-	if ct := c.Conntrack; ct != nil && ct.Timeout > 0 {
-		nb.timeout = time.Duration(ct.Timeout) * time.Second
-	}
+	nb.timeout = natIdleTimeout(c)
 	switch {
 	case len(want) > 0 && nb.stop == nil:
 		nb.stop = make(chan struct{})
@@ -282,9 +279,12 @@ func (nb *natBinder) expire(force bool) {
 
 // NATBinding is one host's address of a one-to-one pool.
 type NATBinding struct {
-	Inside string `json:"inside"`
-	Global string `json:"global"`
-	Idle   int    `json:"idle_seconds"` // since its last connection ended (0 while in use)
+	Inside string `json:"inside,omitempty"`
+	Global string `json:"global,omitempty"`
+	// of a pool of "ip nat outside source list" (nat_outside_run.go)
+	Outside string `json:"outside,omitempty"` // the host's own address
+	Local   string `json:"local,omitempty"`   // the pool's address
+	Idle    int    `json:"idle_seconds"`      // since its last connection ended (0 while in use)
 }
 
 // stats fills the one-to-one fields of the pools' statistics.

@@ -141,10 +141,13 @@ vmac() { ns $1 tc filter show dev $2 ingress 2>/dev/null | grep -q bgprouter_vma
 flow() { ip netns exec $1 ping -i 0.05 -W 1 "$2" >/tmp/flow.$1 2>&1 & eval "flow_$1=\$!"; sleep 1; }
 lost() { # NS: ends the ping, prints what was lost
 	eval "kill -INT \$flow_$1; wait \$flow_$1" 2>/dev/null
+	# wait can return before ping has written its summary
+	for n in $(seq 30); do grep -q 'packets transmitted' /tmp/flow.$1 && break; sleep 0.1; done
 	awk '/packets transmitted/ {print $1 - $4}' /tmp/flow.$1
 }
 loss_below() { # NAME NS LIMIT
 	l=$(lost $2)
+	[ -n "$l" ] || { echo "    ping of $2 ended without a summary:"; tail -n 5 /tmp/flow.$2 | cut -c1-200 | sed 's/^/      /'; }
 	echo "    $1: $l packets lost at one every 50 ms, about $((${l:-9999} * 50)) ms"
 	check "$1: below $(($3 * 50)) ms" [ "${l:-9999}" -lt "$3" ]
 }

@@ -76,7 +76,7 @@ func (o *OSPF6) refreshShams() {
 		if l.v6 != nil {
 			continue
 		}
-		conn, err := o.sham.open(o.vrf, l.shamKey, l.conf.minTTL(), o.sham.fromSite)
+		conn, err := o.sham.open(o.vrf, l.shamKey, l.minTTL, o.sham.fromSite)
 		if err == nil && l.conf.Auth6 != nil {
 			if cs, ok := conn.(interface{ DisableChecksum() error }); ok {
 				if err = cs.DisableChecksum(); err != nil {

@@ -286,6 +286,28 @@ hop, as on IOS and FRR. Up to 0.3.0 it rewrote reflected routes as well.
   their originating client as the next hop; the client needs a route to it (IGP or static).
 - Changing `next-hop-self` no longer resets the session; the routes are sent again.
 
+### Spanning tree
+
+**Changed after 0.3.0.**
+
+- `spanning-tree mode rapid-pvst` now can mean a tree per VLAN
+  ([Rapid PVST+](layer2.md#rapid-pvst-mode-rapid-pvst)). Older releases read it as another
+  name for `rstp`, and saved it as `mode rstp`. An old file keeps that meaning: without the
+  line `spanning-tree extend system-id`, which no older release accepted, it is read as `mode
+  rstp`, and the log says so once. The next save writes `mode rstp`.
+- Going back to 0.3.0 from a configuration with `mode mst`, `mode rapid-pvst` with
+  `extend system-id`, or the new guards: the old release refuses these lines. Remove them first.
+- In mode `rstp`, a change of a cost, priority or guard applies to the running engine; it no
+  longer restarts it. Up to 0.3.0 some port settings only took effect after such a restart.
+- `guard root` in mode `rstp` now blocks the port for every BPDU that would make it a root or
+  alternate port. Before, it only looked for a better root, so a guarded port could still
+  become the way to the root when the other one failed.
+- `/sbin/bridge-stp`, written by the router, now answers for the switch bridge only and is
+  removed when no engine of bgprouter runs. Before, it stayed after `mode rstp` was
+  removed, and the kernel's 802.1D in mode `stp` and on bridge groups then ran in no one's
+  hands: ports stayed blocked or loops went unnoticed. If you relied on the file for another
+  program, install your own; the router replaces it only while it runs an engine.
+
 ### local-as
 
 **Changed after 0.3.0.** With `neighbor X local-as N`, the OPEN now carries N, not the `router bgp` AS,
@@ -619,6 +641,28 @@ that one was withdrawn no default was left until the next redial.
 - Changing the route targets of a VRF without `rd` or `vni` no longer restarts the VRF, and a
   VRF that is rebuilt redials only the PPPoE sessions that use it, not all of them.
 
+### Err-disabled ports
+
+A port that port security shut down now also comes back with `shutdown` followed by
+`no shutdown`, and with `errdisable recovery cause psecure-violation`; before, only
+`clear port-security` did that. `show interfaces status err-disabled` lists such ports with
+those of storm control and UDLD. The configuration of port security is the same.
+
+BPDU guard now takes the link of the port down, as on IOS; before, the port only stopped
+forwarding and came back when the cable was pulled. The ways back are the same, with
+`errdisable recovery cause bpduguard`.
+
+### Commands on VPP ports with a name of their own
+
+`configure terminal` took a port of `dataplane vpp` that is not named like a physical one
+(`port wan ...`) for a virtual interface, and refused `switchport`, `lldp` and other
+commands of real ports there. It accepts them now, as it did on a port named `eth1`.
+
+### LLDP settings of a port
+
+`no lldp transmit` and `no lldp receive`, the hostname and descriptions now take effect while
+LLDP runs, without a restart of the router.
+
 ### Secrets that contain an interface name
 
 **Fixed after 0.3.0.** Password hashes, keys and passwords are no longer changed when they
@@ -668,3 +712,22 @@ more than the CLI shows. This is closed; saved configurations are not affected.
 configured ([roles.md](roles.md)). With `privilege` lines that raise a command, users below that
 level lose the web UI and the HTTP API, through which the command's output could be read. An older
 release refuses a configuration with these lines: remove them before going back.
+
+### Multicast: learned RPs, asserts and prunes
+
+**Changed after 0.3.0.** Nothing is translated, and a configured RP is still the one used for
+its groups.
+
+- A PIM router now takes part in the bootstrap router protocol without configuration, as on
+  IOS and FRR: it floods bootstrap messages, and **groups without a static RP get the RP** that a
+  bootstrap router in the network announces. They had none before. `ip pim bsr-border` on an
+  interface keeps the messages out.
+- Two routers that forward onto one link now settle with an Assert who does, and a Prune is
+  sent when the last receiver leaves instead of waiting for the state to run out.
+- An interface that is missing or down at the start no longer keeps multicast routing from
+  starting: it joins when it is there.
+- `show ip mroute`, `show ip pim ...` and `show ip igmp groups` print the IOS layout. Scripts
+  that read the text need a look; `/api/pim` only got new fields, but the letters in the `flags`
+  of a route now have their IOS meaning (`P` instead of `N`, `R` only for the shared tree).
+- `ip pim` on an interface of a VRF still runs in the default instance until
+  `ip multicast-routing vrf NAME` is there.

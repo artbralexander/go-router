@@ -40,7 +40,7 @@ type Router struct {
 	isis       *ISIS
 	vrfIGPs    map[string]*vrfIGP // IGP instances in VRFs (igp_vrf.go)
 	bfd        *BFD
-	pim        *PIM
+	pims       pimRunning // multicast instances (pim_unit.go)
 	pppoe      []*pppoeWorker
 	pppWake    wakeSet // wakes the PPPoE default routes on interface events (pppoe_route.go)
 	lldp       *LLDP
@@ -410,6 +410,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	if cfg.LANGuard == nil {
 		guardCleanupStale() // languard_linux.go
 	}
+	tcCleanupStale(cfg) // mirroring, storm control, private VLANs, CDP and UDLD (tcprog_linux.go)
 	if runtime.GOOS == "linux" {
 		ipsecStartup(cfg) // SAs, tunnels and guard routes of an earlier run (ipsec_run.go)
 		if err := cleanGRE(execRunner); err != nil {
@@ -635,7 +636,7 @@ func (r *Router) apiHandler() http.Handler {
 		if r.ldp != nil {
 			protos = append(protos, "ldp")
 		}
-		if r.pim != nil {
+		if r.pims.any() {
 			protos = append(protos, "pim")
 		}
 		js(w, map[string]any{"Hostname": host, "RouterID": r.config().routerID.String(), "Version": version,
@@ -764,6 +765,11 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerSystemAPI(mux) // system area: clock, NTP, logging, resources, reload schedule (system_unit.go)
 	registerLANGuardAPI(mux) // layer 2: DHCP snooping, ARP inspection, IPv6 first hop security (languard.go)
 	registerPortSecAPI(mux)  // layer 2: port security (portsec.go)
+	registerErrDisableAPI(mux)
+	registerStormAPI(mux)
+	registerSnapAPI(mux)
+	registerPVLANAPI(mux)
+	registerMonitorAPI(mux)  // layer 2: port mirroring (span.go)
 	registerSFlowAPI(mux)    // monitoring: sFlow agent (sflow_unit.go)
 	registerEEMAPI(mux)      // monitoring: event manager applets (eem_unit.go)
 	registerCallHomeAPI(mux) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
@@ -820,11 +826,16 @@ func (r *Router) apiHandler() http.Handler {
 	})
 	mux.HandleFunc("/api/l2", func(w http.ResponseWriter, _ *http.Request) {
 		st := collectL2(r.config(), realL2Source())
-		if r.rstp != nil {
-			overlayRSTP(&st, r.rstp.Status())
+		if s := r.rstp; s != nil {
+			if rs := s.Status(); rs != nil {
+				overlayRSTP(&st, rs)
+			} else {
+				overlaySTP(&st, s.STP())
+			}
 		}
 		js(w, st)
 	})
+	r.registerSTPAPI(mux) // spanning tree of every mode (cli_stp.go)
 	mux.HandleFunc("/api/http-server", func(w http.ResponseWriter, _ *http.Request) { js(w, r.httpServerStatus()) })
 	mux.HandleFunc("/api/ssh", func(w http.ResponseWriter, _ *http.Request) {
 		c := r.config().SSH
@@ -832,13 +843,7 @@ func (r *Router) apiHandler() http.Handler {
 		st.Listeners = sshListenState(c, st.Running, vrfDeviceIndex, svcCanBind)
 		js(w, st)
 	})
-	mux.HandleFunc("/api/pim", func(w http.ResponseWriter, _ *http.Request) {
-		if r.pim == nil {
-			http.Error(w, "pim not configured", 404)
-			return
-		}
-		js(w, r.pim.Status())
-	})
+	r.registerPIMAPI(mux) // multicast (pim_unit.go)
 	mux.HandleFunc("/api/dataplane", r.handleVPP)
 	mux.HandleFunc("/api/mpls/forwarding", func(w http.ResponseWriter, req *http.Request) {
 		if !r.mplsConfigured() {
@@ -1069,20 +1074,4 @@ func ifaceNamer() func(Route) string {
 		}
 		return names[idx]
 	}
-}
-
-// pimRPF resolves the reverse path for PIM: the BGP multicast table first, then
-// the unicast routing table.
-func (r *Router) pimRPF(a netip.Addr) (Route, bool) {
-	if b := r.bgpRef.Load(); b != nil {
-		if nh, ok := b.mcastRPF(a); ok {
-			if rt, ok := r.mrib.Lookup(nh); ok {
-				if !rt.NextHop.IsValid() || rt.NextHop.IsUnspecified() {
-					rt.NextHop = nh // the BGP next hop is on-link
-				}
-				return rt, true
-			}
-		}
-	}
-	return r.mrib.Lookup(a)
 }

@@ -60,7 +60,7 @@ In `configure terminal`:
   `router bgp` while `bgp default ipv4-unicast` activates neighbors there. `no neighbor X
   activate` is itself a setting (an explicit deactivation, see
   [address-family activation](#bgp-address-family-activation)).
-- `no ip multicast-routing` is refused while an `ip pim` or `ip igmp` line is
+- `no ip multicast-routing [vrf NAME]` is refused while an `ip pim` or `ip igmp` line is
   configured, because those lines turn multicast routing on by themselves; remove them
   first.
 - A WireGuard mesh key rotation (`next-identity key` and `next-certificate`) is held
@@ -558,7 +558,7 @@ same words exist in global mode.
 | Interface | Not offered |
 |---|---|
 | Physical port | `tunnel`, `source`, `ppp`, `encapsulation` |
-| Port-channel | `tunnel`, `source`, `ppp`, `encapsulation`, `channel-group`, `lldp` |
+| Port-channel | `tunnel`, `source`, `ppp`, `encapsulation`, `channel-group`, `lldp`, `cdp`, `udld` |
 | Subinterface | `tunnel`, `source`, `ppp` and the layer 2 commands |
 | VLAN, bridge, other virtual link | the above and `encapsulation` |
 | Tunnel | `source`, `ppp`, `encapsulation` and the layer 2 commands |
@@ -570,7 +570,8 @@ and other virtual links: not on loopbacks, tunnels, WireGuard, PPPoE, VLAN or br
 interfaces.
 
 The layer 2 commands are `switchport`, `bridge-group`, `channel-group`, `lacp`,
-`spanning-tree` and `lldp`. In BGP, `address-family ipv4` takes only IPv4 `network`
+`spanning-tree`, `storm-control`, `lldp`, `cdp` and `udld`; `private-vlan` is offered on VLAN
+interfaces only. In BGP, `address-family ipv4` takes only IPv4 `network`
 prefixes and `ipv6` only IPv6 ones; the `vpnv4`, `vpnv6`, `l2vpn evpn` and `l2vpn vpls`
 families take only `neighbor` commands. `no` is not limited, so a setting that arrived from a
 configuration file can always be removed. Files and API uploads are checked by the
@@ -3041,23 +3042,43 @@ JSON: `confederation_id` and `confederation_peers` under `bgp`. `bgp dampening [
 ## Multicast (PIM and IGMP)
 
 ```
-ip multicast-routing
-ip pim rp-address 10.9.9.9
-ip pim rp-address 10.8.8.8 group-list 239.8.0.0/16
+ip multicast-routing                               ! "distributed" is accepted
+ip multicast-routing vrf red                       ! an instance of its own for a VRF
+ip pim rp-address 10.9.9.9                         ! for every group
+ip pim rp-address 10.8.8.8 group-list 239.8.0.0/16 ! or a standard access list, also without "group-list"
+ip pim vrf red rp-address 10.7.7.7                 ! every "ip pim" line takes "vrf NAME"
 ip pim ssm range 232.0.0.0/8
 ip pim join-prune-interval 60
 ip pim keep-alive-timer 210
-interface eth0
+ip pim spt-threshold 0 | infinity                  ! infinity: stay on the shared tree
+!
+ip pim bsr-candidate Loopback0 30 100              ! hash mask length (default 0), priority (default 0, highest wins)
+ip pim rp-candidate Loopback0 group-list RPGROUPS interval 60 priority 0   ! lowest priority wins
+ip pim send-rp-announce Loopback0 scope 16 group-list RPGROUPS interval 60 ! Auto-RP: candidate RP
+ip pim send-rp-discovery Loopback0 scope 16 interval 60                    ! Auto-RP: mapping agent
+ip pim autorp listener                             ! learn from Auto-RP, flood its two groups
+ip pim anycast-rp 10.9.9.9 10.0.0.1                ! one line per member that shares 10.9.9.9
+!
+ip access-list standard RPGROUPS
+ deny 239.255.0.0 0.0.255.255
+ permit 239.0.0.0 0.255.255.255
+!
+interface eth1
  ip pim sparse-mode
  ip pim dr-priority 10
- ip pim query-interval 30
+ ip pim query-interval 30                          ! hellos
+ ip pim bsr-border                                 ! no bootstrap messages in or out
  ip igmp version 3
  ip igmp query-interval 125
+ ip igmp query-max-response-time 10
 ```
 
-`ip pim sparse-mode` on an interface also turns on IGMP there. JSON uses a top-level `pim`
-object with `interfaces`, `rp_addresses`, `ssm_range`, `join_prune_interval` and
-`keepalive_time`. The BGP `address-family ipv4 multicast` table feeds RPF lookups. See
+`ip pim sparse-mode` on an interface also turns on IGMP there. A candidate names an interface
+of the instance; the candidacy waits while the interface has no address. JSON uses a top-level
+`pim` object (`interfaces`, `rp_addresses`, `ssm_range`, `join_prune_interval`, `keepalive_time`,
+`spt_threshold`, `bsr_candidate`, `rp_candidates`, `auto_rp`, `anycast_rp`), and the same object
+as `pim` of a VRF. A configured RP comes before a learned one, unlike on IOS. The BGP
+`address-family ipv4 multicast` table feeds RPF lookups. See
 [routing.md](routing.md#multicast-pim-sparse-mode-and-igmp).
 
 ## EVPN (layer 2)
@@ -3765,6 +3786,10 @@ route-map NAT permit 10                                              ! policy NA
  match ip address NAT-OUT                                            !  permit translates, deny exempts; only match ip address
  match interface eth1                                                !  and match interface are allowed (nat.md)
 ip nat inside source route-map NAT interface eth1 overload
+ip nat outside source static 10.0.0.5 172.16.0.5 add-route           ! outside host 10.0.0.5 is 172.16.0.5 for the inside (nat.md)
+ip nat outside source static tcp 10.0.0.6 8080 172.16.0.6 80         ! one service; then "network GLOBAL LOCAL /24" for a whole network
+ip nat outside source list 7 pool PARTNER                            ! an address of the pool per outside host the list permits
+ip nat outside source static 10.0.0.5 172.16.0.5 vrf red match-in-vrf ! options: vrf NAME, match-in-vrf, add-route; extendable, no-alias ignored
 ip nat hairpin                                                       ! inside hosts reach forwards by the public address
 nat source rule 10                                                   ! extension, VyOS-style source rule: no inside/outside needed
  outbound-interface pppoe0                                           !  (or "outbound-interface name pppoe0")
@@ -4158,16 +4183,19 @@ a policy-map is attached with `service-policy`.
 | `class-map [match-any\|match-all] NAME` | global | a class; `match-all` (the default) needs every `match` line |
 | `match [not] any\|dscp V...\|precedence V...\|protocol ip\|ipv6\|packet length [min N] [max N]` | class-map | DSCP and precedence take up to 8 values, numbers or names |
 | `match access-group name NAME`, `match access-group N` | class-map | packets the IPv4 and/or IPv6 access list of that name permits |
+| `match input-interface IF`, `match vlan V...`, `match cos V...` | class-map | the port a packet arrived on; VLANs of a trunk (`10 20-29`); the 802.1p priority of received frames |
 | `policy-map NAME`, `class NAME`, `class class-default` | global, policy-map | a policy and its classes, in order |
 | `bandwidth KBPS`, `bandwidth percent N`, `bandwidth remaining percent N` | policy-map class | guaranteed share |
 | `priority KBPS [BURST]`, `priority percent N [BURST]` | policy-map class | low-latency queue capped at its rate |
 | `shape average BPS`, `shape average percent N` | policy-map class | ceiling in bit/s; a lone shaped `class-default` shapes the interface |
-| `police [cir] BPS [bc BYTES] [conform-action A] [exceed-action A]` | policy-map class | policer; `A`: `transmit`, `drop`, `set-dscp-transmit DSCP` |
-| `set dscp V`, `set precedence V` | policy-map class | marking |
+| `police [cir] BPS [bc BYTES] [pir BPS] [be BYTES] [conform-action A] [exceed-action A] [violate-action A]` | policy-map class | policer with two or [three colours](qos.md#three-colour-policers); `A`: `transmit`, `drop`, `set-dscp-transmit DSCP`, `set-prec-transmit P` |
+| `police rate N pps [burst N packets] [peak-rate N pps] [peak-burst N packets] [...-action A]` | policy-map class | the same in packets per second |
+| `set dscp V`, `set precedence V`, `set cos V` | policy-map class | marking; `set cos` on sent dot1q frames |
 | `fair-queue`, `fair-queue cake` | policy-map class | fq_codel, or cake (extension) |
 | `queue-limit N [packets]`, `random-detect` | policy-map class | FIFO length; RED |
-| `service-policy NAME` | policy-map class | child policy (two levels at most) |
-| `service-policy input NAME`, `service-policy output NAME` | interface | attach a policy; input polices and marks only |
+| `service-policy NAME` | policy-map class | child policy (three levels at most) |
+| `service-policy input NAME`, `service-policy output NAME` | interface | attach a policy; an input policy with queues [shapes received traffic](qos.md#shaping-received-traffic) |
+| `control-plane`, then `service-policy input NAME` | global, control-plane | police [traffic to the router itself](qos.md#control-plane-policing) |
 
 ```
 class-map match-any VOICE
@@ -4201,11 +4229,11 @@ In JSON the section is `qos`:
 ```
 
 Other keys: `match`: `not`, `any`, `precedence`, `access_group`, `protocol`,
-`length_min`, `length_max`; class: `bandwidth_kbps`, `bandwidth_percent`,
+`length_min`, `length_max`, `input_interface`, `vlans`, `cos`; class: `bandwidth_kbps`, `bandwidth_percent`,
 `bandwidth_remaining`, `priority_percent`, `priority_burst`, `shape_percent`, `police`
-(`cir`, `bc`, `conform`, `conform_dscp`, `exceed`, `exceed_dscp`), `set_dscp`,
-`set_precedence`, `queue_limit`, `random_detect`; interface: `input`. Changing the QoS
-section replaces the nftables table at once and rebuilds the queues of the interfaces
+(`cir`, `bc`, `conform`, `conform_dscp`, `exceed`, `exceed_dscp`, `pir`, `be`,
+`violate`, `violate_dscp`, `pps`), `set_dscp`, `set_cos`, `set_precedence`, `queue_limit`, `random_detect`; interface: `input`; the
+control plane's policy is `control_plane`. Changing the QoS section replaces the nftables table at once and rebuilds the queues of the interfaces
 whose plan changed, nothing else.
 
 ## VPP dataplane
@@ -4415,8 +4443,65 @@ shutdown|restrict|protect|mac-address H.H.H]` (see
 `port-channel N lacp rate`, `port-channel load-balance`, `port-channel N mode`,
 `port-channel N min-links`, `port-channel N link-monitor mii|arp`, `port-channel N arp-target`,
 `port-channel N primary`, `lacp system-priority`, `no ip igmp snooping`,
-`ip igmp snooping querier`, `spanning-tree ...`,
+`ip igmp snooping querier`,
+`spanning-tree mode stp|rstp|mst|rapid-pvst`, `spanning-tree mst configuration`,
+`spanning-tree mst|vlan LIST priority N`, `spanning-tree portfast [bpduguard|bpdufilter] default`,
+`spanning-tree loopguard default` (all in [layer2.md](layer2.md#spanning-tree)),
 `mac address-table ...`, `lldp run|timer|holdtime`, `no lldp transmit|receive`.
+
+Two switches that share the load of two trunks with MSTP, each the root for half of the
+VLANs (the second one has `mst 2 priority 4096` and `mst 1 priority 8192`):
+
+```
+vlan 10
+vlan 20
+spanning-tree mode mst
+spanning-tree portfast bpduguard default
+spanning-tree mst configuration
+ name campus
+ revision 1
+ instance 1 vlan 10-19
+ instance 2 vlan 20-29
+spanning-tree mst 0-1 priority 4096
+spanning-tree mst 2 priority 8192
+interface eth1
+ switchport mode trunk
+interface eth2
+ switchport mode trunk
+interface eth3
+ switchport access vlan 10
+ spanning-tree portfast
+```
+
+Port mirroring, storm control, err-disable recovery, private VLANs, CDP, UDLD and voice
+VLANs are described, with their defaults and limits, in [switching.md](switching.md). All
+are off by default:
+
+| Command | JSON |
+|---|---|
+| `monitor session N source interface IF\|vlan V [rx\|tx\|both]`, `... filter vlan LIST`, `... destination interface IF [encapsulation replicate]`, `... description TEXT` | `monitor_sessions` |
+| `monitor session N type erspan-source\|erspan-destination` with `source`, `filter vlan`, `header-type 3`, `destination` (`erspan-id`, `ip address`, `origin ip address`, `vrf`, `ip ttl`, `ip dscp`, `mtu`), `[no] shutdown` | the same, `erspan` |
+| on ports: `storm-control broadcast\|multicast\|unicast level [bps\|pps] RISING [FALLING]`, `storm-control action shutdown\|trap` | `storm_control` |
+| `errdisable recovery cause psecure-violation\|storm-control\|udld\|bpduguard\|all`, `errdisable recovery interval S` | `errdisable` |
+| in `vlan N`: `private-vlan primary\|isolated\|community`, `private-vlan association LIST` | `l2.vlans[].private`, `private_association` |
+| on ports: `switchport mode private-vlan host\|promiscuous`, `switchport private-vlan host-association P S`, `switchport private-vlan mapping P LIST`; on `vlanN`: `private-vlan mapping LIST` | `l2.ports[]`, `l2.private_vlan_svis` |
+| `cdp run`, `cdp timer S`, `cdp holdtime S`, `no cdp advertise-v2`; on ports `[no] cdp enable` | `cdp` |
+| `udld enable\|aggressive`, `udld message time S`; on ports `udld port [aggressive\|disable]` | `udld` |
+| on ports: `switchport voice vlan N\|dot1p\|untagged\|none` | `l2.ports[].voice_vlan` |
+
+```
+monitor session 1 source interface eth1
+monitor session 1 destination interface eth8
+errdisable recovery cause storm-control
+cdp run
+interface eth1
+ switchport mode access
+ switchport access vlan 10
+ switchport voice vlan 20
+ storm-control broadcast level pps 1k
+ storm-control action shutdown
+ udld port
+```
 
 Protection against rogue hosts on switch and bridge-group ports, described in
 [lan-guard.md](lan-guard.md): `ip dhcp snooping [vlan|bridge LIST]`,

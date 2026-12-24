@@ -206,7 +206,7 @@ func (o *OSPF6) refreshVLinks() {
 			if o.ctx == nil {
 				continue
 			}
-			conn, err := o.sham.open(o.vrf, shamKey{src: src, dst: dst}, 0, func(int) bool { return false })
+			conn, err := o.sham.open(o.vrf, shamKey{src: src, dst: dst}, func() int { return 0 }, func(int) bool { return false })
 			if err == nil && c.Auth != nil {
 				if cs, ok := conn.(interface{ DisableChecksum() error }); ok {
 					if err = cs.DisableChecksum(); err != nil {

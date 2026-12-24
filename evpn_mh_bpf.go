@@ -120,7 +120,7 @@ func mhFilterProgram(ports, peers, known int) *bpfAsm {
 	a.jK(bpfJNE, r1, 0, "pass")
 	drop(mhPortNotDF)
 	a.label("pass")
-	a.movK(r0, tcActOK)
+	a.movK(r0, tcActUnspec) // the port's other classifiers come next (tcprog.go)
 	a.exit()
 	return a
 }

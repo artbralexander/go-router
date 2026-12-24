@@ -66,7 +66,10 @@ type shamLink struct {
 	changes int
 	v4      *ospfIface // while it is up
 	v6      *ospf6Iface
+	ttl     atomic.Int32 // conf.minTTL, read by the receive loop
 }
+
+func (l *shamLink) minTTL() int { return int(l.ttl.Load()) }
 
 // shamLinks are the sham links of an instance, guarded by its lock.
 type shamLinks struct {
@@ -77,7 +80,7 @@ type shamLinks struct {
 	// own are the interfaces the instance runs on: a sham link packet that arrives on one
 	// of them came from the site, not from the VPN. Read by the receive loops.
 	own  atomic.Pointer[map[int]bool]
-	open func(vrf string, k shamKey, minTTL int, fromSite func(ifindex int) bool) (pktConn, error)
+	open func(vrf string, k shamKey, minTTL func() int, fromSite func(ifindex int) bool) (pktConn, error)
 }
 
 func (s *shamLinks) fromSite(ifindex int) bool {
@@ -99,7 +102,7 @@ func (c *OSPFShamConf) cost() uint16 { return uint16(max(c.Cost, 1)) }
 
 // shamCircuit is what a running link cannot change without starting over.
 func shamCircuit(c OSPFShamConf) string {
-	c.Cost, c.BFD, c.OSPFVLinkConf = 0, false, OSPFVLinkConf{}
+	c.Cost, c.BFD, c.TTLHops, c.OSPFVLinkConf = 0, false, 0, OSPFVLinkConf{}
 	return marshal(c)
 }
 
@@ -126,6 +129,7 @@ func (s *shamLinks) configure(areas map[uint32][]OSPFShamConf, reset func(*shamL
 				s.next++
 			}
 			l.conf = c
+			l.ttl.Store(int32(c.minTTL()))
 			links = append(links, l)
 		}
 	}
@@ -596,7 +600,7 @@ func (o *OSPF) refreshShams() {
 		if l.v4 != nil {
 			continue
 		}
-		conn, err := o.sham.open(o.vrf, l.shamKey, l.conf.minTTL(), o.sham.fromSite)
+		conn, err := o.sham.open(o.vrf, l.shamKey, l.minTTL, o.sham.fromSite)
 		if err != nil {
 			l.setWhy(err.Error()) // tried again at the next tick
 			continue

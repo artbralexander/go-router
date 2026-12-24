@@ -298,7 +298,11 @@ var overwriteRules = []struct{ match, why string }{
 	// one session per neighbor address and VRF, whatever families it carries
 	{`address-family ipv4 vrf X1 / neighbor \S+ (remote-as|local-as|password|port|timers|ebgp-multihop|ttl-security|update-source|next-hop-ipv6|bfd|fall-over) .* // .*address-family ipv6 vrf X1`, "a setting of the session, which both families share"},
 	// one line with options: the second form replaces the first
+	{` / storm-control (broadcast level .* // .* / storm-control broadcast|multicast level .* // .* / storm-control multicast|unicast level .* // .* / storm-control unicast) level `, "one level per kind of traffic"},
+	{` / area \S+ nssa default-information-originate .* // .* / area \S+ nssa default-information-originate`, "one line"},
+	{` / area \S+ range 10\.9\.8\..* // .* / area \S+ range 10\.9\.8\.`, "one line per range"},
 	{` / isis password .* // .* / isis password `, "one password"},
+	{` / neighbor \S+ local-role .* // .* / neighbor \S+ local-role `, "one role per neighbor"},
 	{` / neighbor \S+ (fall-over )?bfd\b.* // .* / neighbor \S+ (fall-over )?bfd\b`, "one BFD line per neighbor"},
 	{` / neighbor \S+ remote-as \S+ // .* / neighbor \S+ interface (v6only )?remote-as `, "one remote AS per neighbor, also in the interface form"},
 	{` / neighbor \S+ advertise-map .* // .* / neighbor \S+ advertise-map `, "one advertise-map per neighbor"},
