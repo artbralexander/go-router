@@ -394,6 +394,7 @@ func mplsPopToVRF(label uint32, vrfIdx int, add bool) error {
 
 type rawIPConn struct {
 	sock *sockFD
+	ttl  int // of the last packet received
 }
 
 func openOSPFSocket(ifc *ifaceInfo) (pktConn, error) {
@@ -429,7 +430,7 @@ func newRawIPConn(fd int) (pktConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &rawIPConn{sock}, nil
+	return &rawIPConn{sock: sock}, nil
 }
 
 func ipv4Membership(fd, opt int, ifc *ifaceInfo, group netip.Addr) error {
@@ -439,6 +440,22 @@ func ipv4Membership(fd, opt int, ifc *ifaceInfo, group netip.Addr) error {
 
 func (c *rawIPConn) Join(ifc *ifaceInfo, group netip.Addr) error {
 	return c.sock.control(func(fd int) error { return ipv4Membership(fd, syscall.IP_ADD_MEMBERSHIP, ifc, group) })
+}
+
+// LastTTL and SetTTL are for TTL security (ttlConn, ospf2_opts.go).
+func (c *rawIPConn) LastTTL() int { return c.ttl }
+
+func (c *rawIPConn) SetTTL(ttl int) error {
+	uni, multi := ttl, ttl
+	if ttl == 0 {
+		uni, multi = -1, 1 // -1: the kernel's default
+	}
+	return c.sock.control(func(fd int) error {
+		if err := syscall.SetsockoptInt(fd, syscall.IPPROTO_IP, syscall.IP_TTL, uni); err != nil {
+			return err
+		}
+		return syscall.SetsockoptInt(fd, syscall.IPPROTO_IP, syscall.IP_MULTICAST_TTL, multi)
+	})
 }
 
 func (c *rawIPConn) Leave(ifc *ifaceInfo, group netip.Addr) error {
@@ -466,6 +483,7 @@ func (c *rawIPConn) Recv(buf []byte) ([]byte, netip.Addr, netip.Addr, error) {
 		if n < ihl {
 			continue
 		}
+		c.ttl = int(buf[8])
 		return buf[ihl:n], addr4(buf[12:16]), addr4(buf[16:20]), nil
 	}
 }

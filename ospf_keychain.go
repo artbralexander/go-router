@@ -28,6 +28,9 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -143,12 +146,23 @@ func validateOSPFKeyChains(c *Config) error {
 	if c.OSPF == nil {
 		return nil
 	}
+	auths := map[string]*OSPFAuth{}
 	for _, i := range c.OSPF.Interfaces {
-		a := i.Auth
+		auths[strings.TrimSpace("ospf interface "+i.Name+" "+i.Address)] = i.Auth
+	}
+	for _, a := range c.OSPF.Areas {
+		for p, v := range a.VirtualLinkOptions {
+			auths["ospf area "+a.ID+" virtual-link "+p] = v.Auth
+		}
+		for _, s := range a.ShamLinks {
+			auths["ospf area "+a.ID+" sham-link "+s.Source+" "+s.Destination] = s.Auth
+		}
+	}
+	for _, where := range slices.Sorted(maps.Keys(auths)) {
+		a := auths[where]
 		if a == nil || a.Type != "key-chain" {
 			continue
 		}
-		where := "ospf interface " + i.Name
 		kc := keyChainOf(c.KeyChains, a.KeyChain)
 		if kc == nil {
 			return fmt.Errorf("%s: key chain %q is not defined", where, a.KeyChain)

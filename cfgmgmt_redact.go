@@ -72,6 +72,8 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^destination address http [a-z]+://[^/\s]+/(\S+)$`),
 	regexp.MustCompile(`^destination http-header \S+ (.+)$`),
 	regexp.MustCompile(`^destination token (\S+)$`),
+	regexp.MustCompile(`^digest secret (\S+)(?: hash \S+)?$`),        // l2tp-class (ios_l2tp.go)
+	regexp.MustCompile(`^l2tp cookie (?:local|remote) [48] (\S.*)$`), // xconnect ... manual
 	// AAA: radius dynamic-author (ios_dot1x.go)
 	regexp.MustCompile(`^client \S+ (?:vrf \S+ )?server-key (\S+)$`),
 	regexp.MustCompile(`^server-key (\S+)$`),
@@ -116,6 +118,9 @@ var secretFields = map[reflect.Type][]string{
 
 	reflect.TypeOf(RadiusDynAuthor{}): {"Key"}, // AAA: dot1x_coa.go
 	reflect.TypeOf(RadiusDynClient{}): {"Key"},
+	reflect.TypeOf(L2TPClassConfig{}): {"Password"}, // l2tp-class (l2tp_config.go)
+	reflect.TypeOf(L2TPDigest{}):      {"Secret"},
+	reflect.TypeOf(L2TPCookie{}):      {"Value"},
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.
@@ -316,6 +321,11 @@ func restoreJSONSecrets(posted []byte, running *Config) ([]byte, error) {
 	var have Config
 	if b, err := json.Marshal(running); err == nil {
 		_ = json.Unmarshal(b, &have)
+	}
+	if strict.Web != nil && have.Web == nil { // the users move when a web server comes or goes (web_users.go)
+		have.Web = have.idleWeb()
+	} else if len(strict.Users) > 0 && have.Web != nil {
+		have.Users = append(have.Users, webUsersOf(have.Web)...)
 	}
 	restoreSecretsIn(reflect.ValueOf(&strict).Elem(), reflect.ValueOf(&have).Elem())
 	return json.MarshalIndent(&strict, "", "  ")

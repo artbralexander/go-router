@@ -408,9 +408,12 @@ aaa accounting dot1x default start-stop group G
 		t.Fatal("the second server got the middle of a conversation")
 	}
 	// a new one goes to the server that lives, at once
-	at := time.Now()
-	if r := cl.ask(q); r.Code != radAccessChallenge || r.Server != "G/B" || time.Since(at) > 900*time.Millisecond {
-		t.Fatalf("%+v after %v", r, time.Since(at))
+	a.take()
+	if r := cl.ask(q); r.Code != radAccessChallenge || r.Server != "G/B" {
+		t.Fatalf("%+v", r)
+	}
+	if n := len(a.take()); n != 0 {
+		t.Fatalf("the server that does not answer was asked first (%d requests)", n)
 	}
 	// MAB: Call-Check with the address as name and password
 	q.EAP, q.User = nil, "020000000101"

@@ -466,6 +466,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 }
 
 func (r *Router) stop() {
+	r.leaveSegments() // while BGP still tells which other routers have them
 	if r.bgp != nil {
 		r.bgp.Shutdown()
 	}
@@ -627,7 +628,7 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, out)
 	})
-	mux.HandleFunc("/api/system", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/system", func(w http.ResponseWriter, _ *http.Request) {
 		host, _ := os.Hostname()
 		if r.config().Hostname != "" {
 			host = r.config().Hostname
@@ -808,6 +809,7 @@ func (r *Router) apiHandler() http.Handler {
 	// protocols area: key chains (keychain.go)
 	registerKeyChainAPI(mux, js)
 	r.registerPKIAPI(mux)       // PKI (pki_api.go)
+	r.registerCryptoMapAPI(mux) // crypto maps (cmap_run.go)
 	r.registerIPsecAPI(mux)     // IPsec: SAs and "clear crypto" (ipsec_run.go)
 	r.registerPPPServerAPI(mux) // PPPoE server sessions (pppoe_server.go)
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
@@ -1008,6 +1010,7 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, l.Status(q.URL.Query().Get("macs") != ""))
 	})
 	r.routingAPI(mux, js) // routing area: ip sla, track (routing.go)
+	r.l2tpAPI(mux)        // cli_l2tp.go
 	r.haAPI(mux, js)      // multi-WAN and HA: /api/multi-wan, /api/vrrp (ha.go)
 	r.ifaceAPI(mux, js)   // interfaces area: counters, ARP/ND tables (iface_api.go)
 	r.diagAPI(mux, js)    // diagnostics: ping, traceroute, capture, debug, tech-support (diag_api.go)
@@ -1019,6 +1022,7 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, p.Status())
 	})
+	r.registerISISAPI(mux) // isis_opts.go
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// a long-running request (ping, traceroute, tech-support) holds no lock: a
 		// configuration change would wait for it, and every request behind that

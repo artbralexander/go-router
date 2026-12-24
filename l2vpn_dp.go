@@ -21,6 +21,8 @@ import (
 //	                target of the decapsulation redirect; the inner end is a
 //	                bridge port (isolated: split horizon) or cross-connected to
 //	                an attachment circuit.
+//	<pw>t           an L2TPv3 pseudowire's kernel session, cross-connected to the
+//	                outer end, which then carries no encapsulation program.
 type l2Dataplane interface {
 	// SetCore attaches the decapsulation program to the interfaces that accept
 	// labelled packets ("mpls ip"), and detaches it from the others.
@@ -63,6 +65,8 @@ type l2PWPlan struct {
 	// Tx: the encapsulation; Up false removes it so frames are dropped.
 	Up bool
 	Tx pwTxValue
+	// L2TP: an L2TPv3 pseudowire (l2tp_linux.go); the label fields are not used.
+	L2TP *l2tpDPPlan
 	// A device of an EVPN instance (evpn_mpls.go): what it is for, the segment's label
 	// under RxLabel, and the encapsulation of frames from each local segment
 	EV    evPort
@@ -99,7 +103,7 @@ func l2BridgeName(id int) string { return fmt.Sprintf("l2bd%d", id) }
 // l2vpnDeviceRE matches the internal devices of L2VPN: the two ends of a
 // pseudowire's veth pair, a bridge domain's bridge, and the hidden outer end of a
 // pw-ether interface.
-var l2vpnDeviceRE = regexp.MustCompile(`^(l2pw[0-9]+[io]|l2e[vbtsw][0-9]+[io]|l2bd[0-9]+|pw-ether[0-9]+o)$`)
+var l2vpnDeviceRE = regexp.MustCompile(`^(l2pw[0-9]+[iot]|l2e[vbtsw][0-9]+[io]|l2bd[0-9]+|pw-ether[0-9]+o)$`)
 
 // isL2VPNDevice reports whether name is one of the L2VPN dataplane's own devices.
 // They are internal, like a VRF's devices: never listed as interfaces, so never

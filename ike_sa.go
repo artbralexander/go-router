@@ -149,7 +149,9 @@ type ikeConnConf struct {
 	Ring          []ikeRingKey
 
 	Access *ikeAccess // a Virtual-Template: Dynamic, for remote access (ike_access.go)
-	Outer6 bool       // of a Virtual-Template: clients come over IPv6
+	Outer6 bool       // of a Virtual-Template or a dynamic crypto map: peers come over IPv6
+
+	CMap string // the crypto map (cmapConf.Name) whose peer this is (ike_cmap.go)
 
 	Life ikeLife
 }
@@ -194,6 +196,8 @@ type ikeConn struct {
 
 	client *ikeClient  // of a Virtual-Template, once authenticated (ike_access.go)
 	pool   ikeAddrPool // of a Virtual-Template itself
+
+	cmap *cmapState // the crypto map whose peer this is (ike_cmap.go)
 }
 
 const (
@@ -297,6 +301,13 @@ type ikeEngine struct {
 	stats   ikeStats
 	certs   ikeCertStore
 
+	// crypto maps (ike_cmap.go)
+	maps   []*cmapState
+	reqids map[uint32]*cmapFlow
+	mapped bool // the kernel may have policies of maps
+	mapsAt time.Time
+	mapErr string
+
 	contactRecent time.Duration // see welcome; 0 in tests: a peer that obeys at once
 }
 
@@ -310,9 +321,13 @@ type ikeStats struct {
 }
 
 func newIKEEngine(env ikeEnv) *ikeEngine {
-	e := &ikeEngine{env: env, conns: map[string]*ikeConn{}, sas: map[ikeSPI]*ikeSA{}}
+	e := &ikeEngine{env: env, conns: map[string]*ikeConn{}, sas: map[ikeSPI]*ikeSA{}, reqids: map[uint32]*cmapFlow{}}
 	e.certs, e.contactRecent = pkiCertStore{}, ikeContactRecent
 	e.glob = ikeGlobals{CookieAt: ikeCookieAt, Keepalive: ikeNATKeepalive, FragSize: ikeDefaultFrag}
+	// The kernel keeps an acquire's state for 30 s, also after this program has ended, and
+	// asks for no SA with the same reqid and peer meanwhile. So a start uses other numbers
+	// than the one before it.
+	e.reqSeq = binary.BigEndian.Uint32(e.random(4))
 	return e
 }
 
@@ -508,6 +523,10 @@ func (e *ikeEngine) Tick() {
 		e.secAt = now
 	}
 	e.reap(func(d doomedSA) bool { return !now.Before(d.at) })
+	for _, m := range e.maps {
+		m.tick(now)
+	}
+	defer e.syncMaps(now, false)
 	for name, c := range e.conns {
 		for _, sa := range slices.Clone(c.sas) {
 			sa.tick(now)
@@ -573,6 +592,9 @@ func (c *ikeConn) retry(e *ikeEngine, why string) {
 	c.lastErr, c.errAt = why, now
 	c.next = now.Add(e.jitter(min(time.Second<<min(c.fails, 6), time.Minute)))
 	c.fails++
+	if c.cmap != nil {
+		c.cmap.peerFailed(c)
+	}
 }
 
 // rekeyMargin is how long before the end of a lifetime the rekeying starts at the latest:
@@ -629,6 +651,10 @@ func (sa *ikeSA) tick(now time.Time) {
 		}
 		if now.After(sa.rekeyAt) {
 			sa.rekeyAt = sa.expireAt.Add(time.Hour)
+			if sa.conn.cmap != nil && len(sa.children) == 0 {
+				sa.close("nothing uses it")
+				return
+			}
 			sa.addTask(&ikeTask{kind: taskRekeyIKE})
 		}
 		if !sa.unusedAt.IsZero() && now.After(sa.unusedAt) && len(sa.children) == 0 {
@@ -703,6 +729,9 @@ func (sa *ikeSA) unanswered() {
 		sa.e.log(c).Warn("ipsec peer does not answer", "exchange", ikeExchangeNames[sa.pending.exchange])
 		c.lastErr, c.errAt = "the peer stopped answering", sa.e.env.Now()
 		c.next = sa.e.env.Now()
+		if c.cmap != nil {
+			defer c.cmap.peerFailed(c)
+		}
 	}
 	sa.kill("no answer")
 }
@@ -1107,6 +1136,9 @@ func (sa *ikeSA) sendInit() {
 	sa.initMsg = encodeIKEClear(sa.header(ikeSAInit, 0, false), ps)
 	sa.nextOut = 0
 	sa.start(ikeSAInit, [][]byte{sa.initMsg}, nil)
+	if m := sa.conn.cmap; m != nil && m.alternatives(sa.conn) {
+		sa.pending.max = cmapInitTries
+	}
 }
 
 // initResponse handles the answer to IKE_SA_INIT. It is not authenticated, so an error
@@ -1528,7 +1560,11 @@ func (sa *ikeSA) sendAuth(c *ikeConn, now time.Time) {
 	if sa.firstContact() {
 		ps = append(ps, ikeNotify{Type: ikeNInitialContact}.payload())
 	}
-	x := sa.e.newChildOffer(sa, nil)
+	x := sa.e.newChildOffer(sa, nil, nil, nil)
+	if x == nil {
+		sa.kill("no traffic wants it any more")
+		return
+	}
 	ps = append(ps, x.payloads(nil)...)
 	sa.nextOut = 1
 	sa.request(ikeAuth, ps, func(ps []ikePayload) { sa.authResponse(ps, x) })

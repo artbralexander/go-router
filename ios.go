@@ -101,9 +101,10 @@ type iosB struct {
 
 	wgPeer int // current "wireguard peer" index
 
-	pwClass string // current "pseudowire-class"
-	l2vfi   string // current "l2vpn vfi context"
-	bdomain int    // current "bridge-domain"
+	pwClass   string // current "pseudowire-class"
+	l2vfi     string // current "l2vpn vfi context"
+	l2tpClass string // current "l2tp-class" (ios_l2tp.go)
+	bdomain   int    // current "bridge-domain"
 
 	fwst     fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
 	rtg      iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
@@ -1924,6 +1925,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
 	addHistoryGrammar(g)                                                   // monitoring: history graphs (ios_history.go)
 	addTelemetryGrammar(g)                                                 // management: restconf, telemetry ietf subscription (ios_telemetry.go)
+	addNetconfGrammar(g)                                                   // management: netconf-yang (ios_netconf.go)
 	addNATRuleGrammar(g)                                                   // NAT: VyOS-style nat source rule (nat_rule.go)
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
@@ -2315,6 +2317,10 @@ func renderWithPorts(c *Config, ports []ifaceView) string {
 }
 
 func renderIOSLinux(c *Config, ports []ifaceView) string {
+	if w := c.idleWeb(); w != nil && c.Web == nil { // users without a server (web_users.go)
+		x := *c
+		x.Web, c = w, &x
+	}
 	var b strings.Builder
 	w := func(depth int, f string, a ...any) {
 		b.WriteString(strings.Repeat(" ", depth))
@@ -2354,7 +2360,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	renderRoles(w, c) // parser views, privilege levels, enable secrets (ios_roles.go)
 	if c.Web != nil {
-		w(0, "ip http server %s", c.Web.Listen)
+		if c.Web.Listen != "" {
+			w(0, "ip http server %s", c.Web.Listen)
+		}
 		if c.Web.TLS {
 			w(0, "ip http secure-server")
 		}
@@ -2407,6 +2415,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	// monitoring: history graphs (ios_history.go)
 	renderHistory(w, sep, c)
 	renderTelemetry(w, sep, c) // management: restconf, telemetry (ios_telemetry.go)
+	renderNetconf(w, sep, c)   // management: netconf-yang (ios_netconf.go)
 
 	renderL2Global(w, sep, c.L2)
 	renderMonitor(w, sep, c) // layer 2: port mirroring (ios_span.go)
@@ -2575,8 +2584,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 	}
-	renderPortMapInterface(c, add) // NAT: ip nat port-mapping (ios_portmap.go)
-	renderPBRInterface(c, add)     // routing: ip policy route-map (ios_pbr.go)
+	renderCMapInterface(c.IPsec, add) // IPsec: crypto map (ios_cmap.go)
+	renderPortMapInterface(c, add)    // NAT: ip nat port-mapping (ios_portmap.go)
+	renderPBRInterface(c, add)        // routing: ip policy route-map (ios_pbr.go)
 	// HA: vrrp and the further DHCP uplinks of multi-WAN (ios_vrrp.go, ios_mwan.go)
 	renderVRRPInterface(c, add)
 	renderHSRPInterface(c, add) // standby (ios_hsrp.go)
@@ -2752,7 +2762,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderVPP(w, sep, c.VPP)
 	xcIfs, xcLines := l2vpnInterfaceLines(c.L2VPN)
 	for i := range xcIfs {
-		add(xcIfs[i], xcLines[i])
+		for _, line := range xcLines[i] {
+			add(xcIfs[i], line)
+		}
 	}
 	dhcpInterfaceLines(c.DHCPRelay, add)
 	portSecInterfaceLines(c, add)     // layer 2: port security (ios_portsec.go)
@@ -3146,6 +3158,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			for _, r := range is.Redistribute {
 				w(1, "%s", isisRedistLine(is, r)) // protocols area (isis_redist.go, isis_levels.go)
+			}
+			for _, ln := range isisAFLines(is) { // isis_opts.go
+				w(1, "%s", ln)
 			}
 			sep()
 		}
