@@ -27,7 +27,7 @@ ups() { [ "$(up red) $(up blue) $(up default)" = "$1" ]; }
 # downs VRF: how often its sessions went down
 downs() { cli "show bfd peers counters" | awk -v v="$1" '/^\tpeer/ {in_v = (v == "default") ? !/ vrf / : $0 ~ " vrf " v "( |$)"} /down events/ && in_v {n += $NF} END {print n+0}'; }
 bgp_up() { [ "$(cli "show ip bgp${1:+ vrf $1} summary" | grep -c "^10.96")" = 2 ] && ! cli "show ip bgp${1:+ vrf $1} summary" | grep "^10.96" | grep -qE "Active|Idle|Connect"; }
-id() { cli "show bfd peers" | awk -v p="$2" -v v="$1" '/^\tpeer/ {hit = ($2 == p) && ((v == "default") ? !/ vrf / : $0 ~ " vrf " v "( |$)")} /\tID:/ && hit {print $2; exit}'; }
+id() { cli "show bfd peers" | awk -v p="$2" -v v="$1" '/^\tpeer/ {hit = ($2 == p) && $0 ~ " vrf " v "( |$)"} /\tID:/ && hit {print $2; exit}'; }
 export -f cli up downs id bgp_up
 docker compose up -d --force-recreate >/dev/null 2>&1
 
