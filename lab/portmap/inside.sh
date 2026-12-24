@@ -275,6 +275,7 @@ for i in range(5):
     except OSError: pass" >/tmp/o 2>&1
 p=$(awk '{print $3}' /tmp/o); check "the host's other connections use the same block (${p:-none})" test "${p:-0}" -ge "$lo5" -a "${p:-0}" -le "$hi5"
 cli -c "clear ip nat translation *" >/dev/null
+cli -c "write memory" >/dev/null; check "the configuration is saved" grep -q "pool SUBS overload" /tmp/r.conf
 stop -TERM; start
 wait_for 20 "a restart: the mapping works" outis h5 tcp $G "$p5"
 wait_for 10 "the host has the same block" test "$(block 5)" = "$lo5 $hi5"
