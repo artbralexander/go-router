@@ -92,9 +92,8 @@ func TestISISMultiTopologyTransition(t *testing.T) {
 	if _, ok := r[2].route("2001:db8::2/128"); ok {
 		t.Error("r3 is not in transition and must not use the standard topology for IPv6")
 	}
-	if _, ok := r[0].route("2001:db8::2/128"); ok {
-		t.Error("one tree: the shortest path has no IPv6")
-	}
+	// one tree, whose shortest path has no IPv6 (a route over r3 until the direct link is up)
+	eventually(t, 10*time.Second, "no route to r2", func() bool { _, ok := r[0].route("2001:db8::2/128"); return !ok })
 }
 
 // The IPv6 metric counts in the IPv6 topology only.
@@ -461,7 +460,9 @@ func TestISISGracefulRestartNoHelper(t *testing.T) {
 }
 
 func TestISISOptionsRoundTrip(t *testing.T) {
-	text := `interface eth0
+	text := `router-id 10.0.0.1
+!
+interface eth0
  ip address 10.0.0.1 255.255.255.0
  ip router isis
  isis metric 20
@@ -507,12 +508,15 @@ router isis
 	if o := c.ISIS; o.MultiTopology != "on" || o.Interfaces[0].Metric6 != 30 || len(o.Summaries) != 3 || o.GR.GracePeriod != 300 {
 		t.Errorf("parsed: %+v", o)
 	}
+	if _, err := parseIOS("router-id 10.0.0.1\nrouter isis\n net 49.0001.0000.0000.0001.00\n"); err != nil {
+		t.Fatal(err)
+	}
 	for _, bad := range []string{" address-family ipv6\n  summary-prefix ::/0", " summary-address 0.0.0.0 0.0.0.0"} {
-		if _, err := parseIOS("router isis\n net 49.0001.0000.0000.0001.00\n" + bad + "\n"); err == nil {
+		if _, err := parseIOS("router-id 10.0.0.1\nrouter isis\n net 49.0001.0000.0000.0001.00\n" + bad + "\n"); err == nil {
 			t.Errorf("%q is accepted", bad)
 		}
 	}
-	if _, err := parseIOS("vrf definition red\n!\nrouter isis X vrf red\n net 49.0001.0000.0000.0001.00\n nsf ietf\n"); err == nil {
+	if _, err := parseIOS("router-id 10.0.0.1\nvrf definition red\n!\nrouter isis X vrf red\n net 49.0001.0000.0000.0001.00\n nsf ietf\n"); err == nil {
 		t.Error("nsf ietf in a vrf is accepted")
 	}
 }

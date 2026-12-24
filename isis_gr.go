@@ -215,10 +215,17 @@ func (s *ISIS) grCircuitSynced(c *isisCircuit, lv *isisLevel, now time.Time) boo
 	}
 	cl := c.ls[lv.n]
 	complete := cl.gr.start && cl.gr.end
-	if !complete && cl.dis { // helpers that do not know RFC 8706 leave the CSNPs to us
+	if !complete && (cl.dis || !c.lan) {
+		// A neighbor without RFC 8706 leaves the CSNPs to the DIS, and on a point-to-point
+		// circuit sends one, once, perhaps before the adjacency is Up here. It answers ours
+		// with what it lacks here.
+		wait := 2 * isisGRRetry
+		if c.lan {
+			wait = c.csnpInt + isisGRRetry
+		}
 		complete = true
 		for _, a := range ups {
-			complete = complete && !a.ra && now.Sub(a.since) > c.csnpInt+isisGRRetry
+			complete = complete && !a.ra && now.Sub(a.since) > wait
 		}
 	}
 	return complete && lv.holds(&cl.gr)
