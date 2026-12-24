@@ -121,6 +121,8 @@ func (c *cliCtx) showIPsecSAs(iface string) error {
 		}
 		if t.Protects == "remote access" {
 			fmt.Fprintf(c.out, "  clients of remote access, ip mtu %d, interface id %#x\n", t.MTU, t.IfID)
+		} else if t.Protects == "L2TP" { // a vpdn-group, no interface
+			fmt.Fprintf(c.out, "  protects: L2TP (vpdn-group)\n")
 		} else if t.Protects != "" {
 			fmt.Fprintf(c.out, "  protects: %s%s, ip mtu %d\n", t.Protects, c.greShared(t), t.MTU)
 		} else {

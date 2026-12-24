@@ -141,6 +141,7 @@ type ikeConnConf struct {
 
 	// a protected GRE tunnel (ike_gre.go)
 	GRE           bool
+	Port          uint16   // not GRE but UDP to this port of the LNS: L2TP (vpdn.go)
 	Transport     bool     // ask for and accept transport mode
 	NeedTransport bool     // and accept nothing else
 	Keys          []uint32 // GRE keys, one per tunnel

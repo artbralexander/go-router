@@ -104,6 +104,7 @@ type iosB struct {
 	pwClass   string // current "pseudowire-class"
 	l2vfi     string // current "l2vpn vfi context"
 	l2tpClass string // current "l2tp-class" (ios_l2tp.go)
+	vpdnName  string // current "vpdn-group" (vpdn.go)
 	bdomain   int    // current "bridge-domain"
 
 	fwst     fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
@@ -1925,6 +1926,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addIPsecGrammar(g)                                                     // IPsec: crypto ikev2, crypto ipsec (ios_ipsec.go)
 	addRoleGrammar(g)                                                      // parser views, privilege levels (ios_roles.go)
 	addPPPServerGrammar(g)                                                 // PPPoE server: username password, ip local pool (pppoe_server.go)
+	addVPDNGrammar(g)                                                      // L2TP version 2: vpdn-group, PPP Virtual-Template (vpdn.go)
 
 	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
 	// services: sysctl (sysctl.go)
@@ -2405,7 +2407,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)
 	for _, p := range c.PPPoE {
 		if p.Role == "server" {
-			w(0, "%s", p.serverLine())
+			if p.VPDNGroup == "" { // else there is nothing on it (vpdn.go)
+				w(0, "%s", p.serverLine())
+			}
 			for _, l := range p.serverOptionLines() { // pppoe_server.go
 				w(0, "%s", l)
 			}
@@ -2448,6 +2452,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			for _, line := range ic.GRE.lines() {
 				add(ic.Name, line)
 			}
+		}
+		for _, line := range ic.PPP.lines() { // vpdn.go
+			add(ic.Name, line)
 		}
 		if ic.WireGuard != nil {
 			for _, line := range ic.WireGuard.lines() {
@@ -3320,6 +3327,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderPKI(c, w, sep)                 // PKI (ios_pki.go)
 	renderIPsec(c.IPsec, w, sep)         // IPsec (ios_ipsec.go)
 	renderPPPServer(c, w, sep)           // PPPoE server: users and pools (pppoe_server.go)
+	renderVPDN(c.VPDN, w, sep)           // L2TP version 2 (vpdn.go)
 	w(0, "end")
 	return b.String()
 }

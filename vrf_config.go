@@ -278,7 +278,13 @@ func (c *Config) interfaceVRF(name string) string {
 	return ""
 }
 
+// dialDevice says whether pppd makes and configures a device: a PPPoE dialer, or a
+// template of PPP sessions, which has no device of its own (vpdn.go).
 func (c *Config) dialDevice(name string) bool {
+	return c.dialDevicePPPoE(name) || c.pppTemplate(name)
+}
+
+func (c *Config) dialDevicePPPoE(name string) bool {
 	for _, p := range c.PPPoE {
 		if p.Role == "client" && p.Device == name {
 			return true

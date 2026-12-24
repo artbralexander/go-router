@@ -20,7 +20,7 @@ var ethNameRE = regexp.MustCompile(`^eth[0-9]+$`)
 var (
 	l2Words = []string{"switchport", "bridge-group", "channel-group", "lacp", "spanning-tree", "lldp", "evpn",
 		"storm-control", "cdp", "udld", "authentication", "dot1x", "mab"}
-	pppoeWords  = []string{"source", "ppp"}
+	pppoeWords  = []string{"source", "ppp", "peer"}
 	routedOnly  = slices.Concat(l2Words, pppoeWords, []string{"tunnel", "wireguard"}) // plus encapsulation
 	notLoopback = slices.Concat(routedOnly, []string{"encapsulation", "mpls", "mdns", "xconnect",
 		"ip nat", "nat66", "nat64", "ip igmp", "ipv6 dhcp", "ipv6 nd", "fabric"})
@@ -29,12 +29,15 @@ var (
 		"port-channel": slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "channel-group", "lldp", "cdp", "udld", "authentication", "dot1x", "mab", "fabric"}),
 		"subinterface": slices.DeleteFunc(slices.Concat(routedOnly, []string{"fabric"}), // a subinterface can be a bridge-group port, as on IOS
 			func(w string) bool { return w == "bridge-group" }),
-		"vlan":            slices.Concat(routedOnly, []string{"encapsulation", "xconnect", "fabric"}),
-		"bridge":          slices.Concat(routedOnly, []string{"encapsulation", "xconnect"}),
-		"tunnel":          slices.Concat(l2Words, pppoeWords, []string{"wireguard", "encapsulation", "xconnect", "fabric"}),
-		"WireGuard":       slices.Concat(l2Words, pppoeWords, []string{"tunnel", "encapsulation", "xconnect", "fabric"}),
-		"PPPoE":           slices.Concat(l2Words, []string{"tunnel", "wireguard", "encapsulation", "ip address", "xconnect", "fabric"}),
-		"virtual":         slices.Concat(routedOnly, []string{"encapsulation"}),
+		"vlan":      slices.Concat(routedOnly, []string{"encapsulation", "xconnect", "fabric"}),
+		"bridge":    slices.Concat(routedOnly, []string{"encapsulation", "xconnect"}),
+		"tunnel":    slices.Concat(l2Words, pppoeWords, []string{"wireguard", "encapsulation", "xconnect", "fabric"}),
+		"WireGuard": slices.Concat(l2Words, pppoeWords, []string{"tunnel", "encapsulation", "xconnect", "fabric"}),
+		"PPPoE": slices.Concat(l2Words, []string{"tunnel", "wireguard", "encapsulation", "ip address", "xconnect", "fabric", "peer",
+			"ppp authentication", "ppp timeout", "ppp ipcp"}),
+		"virtual": slices.Concat(routedOnly, []string{"encapsulation"}),
+		"PPP template": slices.Concat(l2Words, []string{"source", "ppp chap", "ppp ipv6", "ppp default-route", "ppp reject-dns", "wireguard", "encapsulation",
+			"xconnect", "fabric", "mpls", "mdns"}),
 		"loopback":        notLoopback,
 		"system loopback": slices.Concat(notLoopback, []string{"vrf"}),
 	}
@@ -80,7 +83,7 @@ func (s *cfgSession) interfaceKind(block *cfgLine) string {
 		return "port-channel"
 	case bgIfRE.MatchString(name):
 		return "bridge"
-	case dialDevice || pppNameRE.MatchString(name) || has("source interface ", "ppp "):
+	case dialDevice || pppNameRE.MatchString(name) || !isVTemplate(name) && has("source interface ", "ppp "):
 		return "PPPoE"
 	case wgIfNameRE.MatchString(name) || has("wireguard "):
 		return "WireGuard"
@@ -90,6 +93,8 @@ func (s *cfgSession) interfaceKind(block *cfgLine) string {
 		return "GENEVE"
 	case has("tunnel mode ethernet "):
 		return "Ethernet tunnel"
+	case isVTemplate(name) && !has("tunnel "): // it may still become one for IKEv2 clients
+		return "PPP template"
 	case tunnelNameRE.MatchString(name) || isVTemplate(name) || has("tunnel "):
 		return "tunnel"
 	case ethNameRE.MatchString(name) || port != nil && port.Physical || s.vppPort(name):

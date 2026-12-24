@@ -310,7 +310,7 @@ func (e *ikeEngine) claimHost(sa *ikeSA, ch *childSA) error {
 			continue
 		}
 		if c.tmpl == nil || o.tmpl == nil || ch.host != sa.remote.Addr() && o.peer != c.peer {
-			return fmt.Errorf("GRE to %s belongs to the peer %s already", ch.host, o.peer)
+			return fmt.Errorf("%s belongs to the peer %s already", ch.host, o.peer)
 		}
 		if o.peer != c.peer {
 			e.log(c).Warn("ipsec: another peer has this address now: with several behind one NAT, only tunnel mode works", "was", o.peer.String(), "is", c.peer.String())
@@ -323,7 +323,7 @@ func (e *ikeEngine) claimHost(sa *ikeSA, ch *childSA) error {
 
 // grePolicies are the policies of the newest child SA.
 func (c *ikeConn) grePolicies() ipsecPolicies {
-	p := ipsecPolicies{Tunnel: c.conf.Name, GRE: true, Reqid: c.reqid, Local: c.local, Remote: c.conf.Remote, Keys: c.conf.Keys}
+	p := ipsecPolicies{Tunnel: c.conf.Name, GRE: true, Port: c.conf.Port, Reqid: c.reqid, Local: c.local, Remote: c.conf.Remote, Keys: c.conf.Keys}
 	var best *childSA
 	for _, sa := range c.sas {
 		for _, ch := range sa.children {
@@ -342,6 +342,32 @@ func (c *ikeConn) grePolicies() ipsecPolicies {
 
 func greTS(a netip.Addr) ikeTS { return ikeTS{Proto: protoGRE, PortB: 65535, From: a, To: a} }
 
+// protectTS is what one end of a protected tunnel sends: GRE, or with a port UDP, which
+// for L2TP is 1701 at our end always, and at the peer's when we asked for the tunnel.
+func protectTS(port uint16, a netip.Addr) ikeTS {
+	if port == 0 {
+		return greTS(a)
+	}
+	return ikeTS{Proto: protoUDP, PortA: port, PortB: port, From: a, To: a}
+}
+
+// fitTS says whether a selector holds a tunnel's packets for one end. The port of a
+// peer that connects to us is its own choice (RFC 3193 section 4), so any will do.
+func fitTS(port uint16, t ikeTS, own bool) bool {
+	if port == 0 {
+		return tsGRE(t)
+	}
+	return (t.Proto == 0 || t.Proto == protoUDP) && t.PortA <= t.PortB && (!own || t.PortA <= port && port <= t.PortB)
+}
+
+// narrowTS1 is a fitting selector cut down to one address and the tunnel's packets.
+func narrowTS1(port uint16, t ikeTS, a netip.Addr, own bool) ikeTS {
+	if port == 0 || own {
+		return protectTS(port, a)
+	}
+	return ikeTS{Proto: protoUDP, PortA: t.PortA, PortB: t.PortB, From: a, To: a}
+}
+
 func greTSPayloads(tsi, tsr ikeTS, transport bool) []ikePayload {
 	var ps []ikePayload
 	if transport {
@@ -355,20 +381,24 @@ func tsGRE(t ikeTS) bool {
 	return (t.Proto == 0 || t.Proto == protoGRE) && t.PortA == 0 && t.PortB == 65535
 }
 
-func tsHost(list []ikeTS, a netip.Addr) bool {
-	return slices.ContainsFunc(list, func(t ikeTS) bool {
-		return tsGRE(t) && t.From.Is4() == a.Is4() && t.From.Compare(a) <= 0 && a.Compare(t.To) <= 0
-	})
-}
-
-// tsSingle is the first selector of one address.
-func tsSingle(list []ikeTS, like netip.Addr) (netip.Addr, bool) {
+// tsHost finds the selector that holds a tunnel's packets for an address, narrowed.
+func tsHost(port uint16, list []ikeTS, a netip.Addr, own bool) (ikeTS, bool) {
 	for _, t := range list {
-		if tsGRE(t) && t.From == t.To && t.From.Is4() == like.Is4() {
-			return t.From, true
+		if fitTS(port, t, own) && t.From.Is4() == a.Is4() && t.From.Compare(a) <= 0 && a.Compare(t.To) <= 0 {
+			return narrowTS1(port, t, a, own), true
 		}
 	}
-	return netip.Addr{}, false
+	return ikeTS{}, false
+}
+
+// tsSingle is the first selector of one address, narrowed.
+func tsSingle(port uint16, list []ikeTS, like netip.Addr, own bool) (ikeTS, bool) {
+	for _, t := range list {
+		if fitTS(port, t, own) && t.From == t.To && t.From.Is4() == like.Is4() {
+			return narrowTS1(port, t, t.From, own), true
+		}
+	}
+	return ikeTS{}, false
 }
 
 type greAgreed struct {
@@ -382,38 +412,48 @@ type greAgreed struct {
 func (sa *ikeSA) greRequest(tsi, tsr []ikeTS, asked bool) (greAgreed, error) {
 	c := &sa.conn.conf
 	remote, local := sa.remote.Addr(), sa.local.Addr()
-	g := greAgreed{transport: asked && c.Transport, host: remote, tsi: greTS(remote), tsr: greTS(local)}
+	g := greAgreed{transport: asked && c.Transport, host: remote}
+	what := "GRE"
+	if c.Port != 0 {
+		what = "L2TP"
+	}
 	if c.NeedTransport && !g.transport {
 		return g, errors.New("the peer asks for tunnel mode, and the transform set requires transport mode")
 	}
-	if tsHost(tsi, remote) && tsHost(tsr, local) {
+	hi, okI := tsHost(c.Port, tsi, remote, false)
+	hr, okR := tsHost(c.Port, tsr, local, true)
+	if okI && okR {
+		g.tsi, g.tsr = hi, hr
 		return g, nil
 	}
 	if !sa.natLocal && !sa.natRemote {
-		return g, fmt.Errorf("the peer's traffic selectors %v and %v do not hold GRE from %s to %s", tsi, tsr, remote, local)
+		return g, fmt.Errorf("the peer's traffic selectors %v and %v do not hold %s from %s to %s", tsi, tsr, what, remote, local)
 	}
-	a, ok1 := tsSingle(tsi, remote)
-	b, ok2 := tsSingle(tsr, local)
+	ti, ok1 := tsSingle(c.Port, tsi, remote, false)
+	tr, ok2 := tsSingle(c.Port, tsr, local, true)
 	if g.transport {
 		// addresses as seen before a NAT: they mean the IKE SA's (RFC 7296 2.23.1), and
 		// the peer wants to read its own in the answer
-		if tsHost(tsi, remote) {
-			a, ok1 = remote, true
+		if okI {
+			ti, ok1 = hi, true
 		}
-		if tsHost(tsr, local) {
-			b, ok2 = local, true
+		if okR {
+			tr, ok2 = hr, true
 		}
 		if !ok1 || !ok2 {
-			return g, fmt.Errorf("the peer's traffic selectors %v and %v are not GRE between two addresses", tsi, tsr)
+			return g, fmt.Errorf("the peer's traffic selectors %v and %v are not %s between two addresses", tsi, tsr, what)
 		}
-		g.tsi, g.tsr = greTS(a), greTS(b)
+		g.tsi, g.tsr = ti, tr
 		return g, nil
 	}
+	a := ti.From
 	switch {
-	case !tsHost(tsr, local):
-		return g, fmt.Errorf("the peer sends GRE to %v, behind a NAT: that needs transport mode (\"mode transport\" in the transform set)", tsr)
+	case !okR:
+		return g, fmt.Errorf("the peer sends %s to %v, behind a NAT: that needs transport mode (\"mode transport\" in the transform set)", what, tsr)
 	case !ok1 || !a.IsGlobalUnicast() || a == local:
-		return g, fmt.Errorf("the peer's traffic selector %v is not GRE from one address", tsi)
+		return g, fmt.Errorf("the peer's traffic selector %v is not %s from one address", tsi, what)
+	case c.Port != 0:
+		return g, errors.New("the peer is behind a NAT and asks for tunnel mode: L2TP needs transport mode then (\"mode transport\" in the transform set)")
 	case sa.conn.tmpl == nil:
 		return g, fmt.Errorf("the peer sends GRE from %s, behind a NAT: a point-to-point tunnel needs transport mode for that (\"mode transport\" in the transform set)", a)
 	}
@@ -422,7 +462,7 @@ func (sa *ikeSA) greRequest(tsi, tsr []ikeTS, asked bool) (greAgreed, error) {
 			return g, fmt.Errorf("the peer behind a NAT claims %s, which NHRP has for another", a)
 		}
 	}
-	g.host, g.tsi = a, greTS(a)
+	g.host, g.tsi, g.tsr = a, ti, hr
 	return g, nil
 }
 
@@ -432,12 +472,16 @@ func (x *childOffer) greAnswer(sa *ikeSA, tsi, tsr []ikeTS, transport bool) erro
 		return errors.New("the peer declined transport mode, which the transform set requires")
 	}
 	if len(tsi) == 1 && len(tsr) == 1 {
-		if tsi[0] == greTS(x.me) && tsr[0] == greTS(x.peer) {
+		if tsi[0] == protectTS(x.port, x.me) && tsr[0] == protectTS(x.port, x.peer) {
 			return nil
 		}
-		if a, b := tsi[0], tsr[0]; transport && (sa.natLocal || sa.natRemote) && a == greTS(a.From) && b == greTS(b.From) {
+		if a, b := tsi[0], tsr[0]; transport && (sa.natLocal || sa.natRemote) && a == protectTS(x.port, a.From) && b == protectTS(x.port, b.From) {
 			return nil // each end has its own view of a translated address
 		}
 	}
-	return fmt.Errorf("the peer narrowed the traffic selectors to %v and %v; GRE between %s and %s was asked for", tsi, tsr, x.me, x.peer)
+	what := "GRE"
+	if x.port != 0 {
+		what = "L2TP"
+	}
+	return fmt.Errorf("the peer narrowed the traffic selectors to %v and %v; %s between %s and %s was asked for", tsi, tsr, what, x.me, x.peer)
 }

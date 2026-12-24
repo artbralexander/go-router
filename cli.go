@@ -506,6 +506,7 @@ func cliTree() *cliNode {
 			vppShowNode(),
 			l2vpnShowNode(),
 			l2tpShowNode(), xconnectShowNode(), // cli_l2tp.go
+			vpdnShowNode(), // cli_vpdn.go
 			bridgeDomainShowNode(),
 			fabricShowNode(), // cli_evpn_irb.go
 			kw("evpn", "EVPN information",
@@ -550,6 +551,7 @@ func cliTree() *cliNode {
 			ipsecClearNode(), // IPsec (cli_ipsec.go)
 			evpnClearNode(),  // cli_evpn_irb.go
 			l2tpClearNode(),  // cli_l2tp.go
+			vpdnClearNode(),  // cli_vpdn.go
 			kw("ip", "IP",
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),

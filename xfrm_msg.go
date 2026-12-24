@@ -124,6 +124,14 @@ func xfrmSA(s espSA) ([]byte, error) {
 		}
 		// the kernel checks what comes out against it: a peer cannot send for another
 		copy(b, greSelector(s.SelSrc, s.SelDst, nil))
+		if s.Port != 0 { // L2TP: our port, at the end that is us
+			dir := uint8(xfrmPolicyOut)
+			local, remote := s.SelSrc, s.SelDst
+			if s.In {
+				dir, local, remote = xfrmPolicyIn, s.SelDst, s.SelSrc
+			}
+			copy(b, portSelector(local, remote, s.Port, dir))
+		}
 		flags &^= xfrmStateUnspec
 	}
 	copy(b[56:], s.Dst.AsSlice())

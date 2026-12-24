@@ -73,6 +73,7 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^destination token (\S+)$`),
 	regexp.MustCompile(`^digest secret (\S+)(?: hash \S+)?$`),        // l2tp-class (ios_l2tp.go)
 	regexp.MustCompile(`^l2tp cookie (?:local|remote) [48] (\S.*)$`), // xconnect ... manual
+	regexp.MustCompile(`^l2tp tunnel password (?:0 )?(\S+)$`),        // vpdn-group (vpdn.go)
 	// AAA: radius dynamic-author (ios_dot1x.go)
 	regexp.MustCompile(`^client \S+ (?:vrf \S+ )?server-key (\S+)$`),
 	regexp.MustCompile(`^server-key (\S+)$`),
@@ -104,6 +105,7 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(PPPUser{}):        {"Password"},                     // PPPoE server users (pppoe_server.go)
 	reflect.TypeOf(IKEPeer{}):        {"Key", "KeyLocal", "KeyRemote"}, // IPsec: crypto ikev2 keyring (ipsec_config.go)
 	reflect.TypeOf(PPPoEConfig{}):    {"Password"},                     // PPPoE client secret (pppoe_server.go)
+	reflect.TypeOf(VPDNGroup{}):      {"Password"},                     // l2tp tunnel password (vpdn.go)
 	reflect.TypeOf(CHMailServer{}):   {"Password"},                     // alerts (callhome.go)
 	reflect.TypeOf(CHHTTP{}):         {"Path", "Token"},                // alerts: a webhook's path is its credential
 	reflect.TypeOf(CHHeader{}):       {"Value"},                        // alerts

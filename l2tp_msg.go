@@ -233,7 +233,7 @@ func l2tp3Msg(typ uint16) *l2tpMsg {
 // the standard ones that say the same.
 func (m *l2tpMsg) unknownMandatory() string {
 	for _, a := range m.AVPs {
-		known := a.Vendor == 0 && l2tpKnownAVPs[a.Type] && !a.Unknown
+		known := a.Vendor == 0 && !a.Unknown && (l2tpKnownAVPs[a.Type] || m.Ver == 2 && a.Type <= avpSequencingReq) // RFC 2661 ends there
 		if a.Mandatory && !known && a.Vendor != l2tpVendorCisco {
 			return fmt.Sprintf("vendor %d attribute %d", a.Vendor, a.Type)
 		}
@@ -313,7 +313,8 @@ func l2tpObscure(b []byte, typ uint16, key, rv []byte, decrypt bool) []byte {
 
 // l2tpMayHide lists the AVPs worth hiding, of those that may be: what an observer
 // could use to inject data into a session.
-var l2tpMayHide = map[uint16]bool{avpLocalSession: true, avpRemoteSession: true, avpAssignedCookie: true, avpRemoteEndID: true}
+var l2tpMayHide = map[uint16]bool{avpLocalSession: true, avpRemoteSession: true, avpAssignedCookie: true, avpRemoteEndID: true,
+	avpAssignedTunnel: true, avpAssignedSession: true, avpCallingNumber: true}
 
 // hide obscures the sensitive AVPs, with a random vector in front of them.
 func (m *l2tpMsg) hide(secret string) {

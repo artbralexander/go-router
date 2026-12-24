@@ -409,6 +409,8 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/multi-wan":                     {Sum: "Multi-WAN uplinks", Out: MWANStatus{}},
 	"GET /api/ra":                            {Sum: "Router advertisements", Out: []RAStatus{}},
 	"GET /api/pppoe":                         {Sum: "PPPoE clients and kernel sessions", Out: []pppoeView{}},
+	"GET /api/vpdn":                          {Sum: "L2TP version 2: groups, tunnels and sessions", Out: VPDNStatus{}},
+	"POST /api/vpdn/clear":                   {Sum: "Close L2TP tunnels or sessions", Query: "all user tunnel session", Out: apiCleared{}},
 	"GET /api/pppoe/sessions":                {Sum: "PPPoE server sessions", Out: []PPPSession{}},
 	"POST /api/pppoe/sessions/clear":         {Sum: "Hang PPPoE sessions up", Query: "all device user", Out: apiCleared{}},
 	"GET /api/dns":                           {Sum: "DNS forwarder", Out: DNSStatus{}},

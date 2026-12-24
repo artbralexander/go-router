@@ -115,6 +115,9 @@ func (e *ikeEngine) Status() ([]IPsecTunnelStatus, ikeStats) {
 		if c.conf.Dynamic {
 			s.Protects, s.Remote = "multipoint GRE", "any"
 		}
+		if c.conf.Port != 0 {
+			s.Protects = "L2TP"
+		}
 		if c.conf.Access != nil {
 			s.Protects = "remote access"
 		}
@@ -205,6 +208,9 @@ func (sa *ikeSA) status() IKESAStatus {
 		switch {
 		case sa.conn.conf.GRE:
 			x.Carries = "GRE"
+			if sa.conn.conf.Port != 0 {
+				x.Carries = "L2TP"
+			}
 		case ch.v4 && ch.v6:
 			x.Carries = "IPv4 and IPv6"
 		case ch.v4:
