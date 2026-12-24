@@ -965,7 +965,7 @@ func TestEVPNMHStopLeavesSegmentsFirst(t *testing.T) {
 		n := r.nodes[vA]
 		dp := &linkLog{mhBridge: n.dp, bgp: n.e.bgp}
 		n.e.mh.dp = dp
-		rt := &Router{bgp: n.e.bgp, mrib: newMainRIB(nil), rec: newReconciler(func(_, _ *Config) []*unit { return nil }), cancel: func() {}, gr: &grRestart{}}
+		rt := &Router{bgp: n.e.bgp, mrib: newMainRIB(nil), rec: newReconciler(func(_, _ *Config) []*unit { return nil }), cancel: func() {}}
 		if kind == "vxlan" {
 			rt.evpn = n.e
 		} else {
