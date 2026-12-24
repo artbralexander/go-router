@@ -268,7 +268,7 @@ traffic() {
   wait_for 20 "back to the default block" "kernel pe1 192.0.2.4 | grep 'encap mpls *16004' && hping"
   ns p1 ip link set eth2 up
   wait_for 40 "p1's link is back: both paths" "[ \"\$(sid pe1 192.0.2.4/32)\" = '16004 16004 16004' ]"
-  if [ $IGP = ospf ]; then graceful; fi
+  if [ $IGP = ospf ]; then graceful; else multitopology; fi
 
   echo "== $IGP: next to LDP =="
   # LDP on all of p1's links: FRR announces implicit null for a route whose next hop has no
@@ -305,6 +305,16 @@ if_sr_left() { # what FRR still has in pe1's advertisements; no LSP at all is no
   else # a flushed LSA (LS age 3600) is withdrawn, but FRR lists it for another minute
     vty p1 'show ip ospf database opaque-area adv-router 192.0.2.1' | awk '/LS age:/ {gone = $3 >= 3600} !gone && /LS age|Opaque-Type|SID/' | grep .
   fi
+}
+
+multitopology() { # IPv6 SIDs in a topology of their own (RFC 5120)
+  for r in p1 pe2; do vtysh -N $r -c "configure terminal" -c "router isis 1" -c "topology ipv6-unicast" >/dev/null; done
+  for r in pe1 p2; do gconf $r "router isis" "address-family ipv6" "multi-topology" >/dev/null; done
+  wait_for 60 "multi-topology: FRR's IPv6 SIDs from the IPv6 topology" "gcli pe1 'show isis topology' | grep 'IPv6 (multi-topology)' && [ \"\$(sid pe1 2001:db8::4/128)\" = '16104 16104 16104' ] && [ \"\$(sid p2 2001:db8::4/128)\" = '16104 pop' ]"
+  check "the IPv6 prefix SID is only in the IPv6 topology of our LSP" "vty p1 'show isis database detail pe1.00-00' > /tmp/mt && grep -A3 'MT IPv6 Reachability: 2001:db8::1/128' /tmp/mt | grep 'Index: 101' && ! grep '^ *IPv6 Reachability' /tmp/mt"
+  wait_for 30 "FRR forwards our IPv6 SID in the IPv6 topology" "labels p1 16101 | grep 'dev eth1' && ns pe2 ip -6 route show 2001:db8::1 | grep 'encap mpls *16101'"
+  check "IPv6 over it: loopback to loopback" "ns pe1 ping -c3 -i0.2 -W1 -I 2001:db8::1 2001:db8::4"
+  check "IPv4 is as before" "[ \"\$(sid pe1 192.0.2.4/32)\" = '16004 16004 16004' ] && hping"
 }
 
 graceful() { # p2 restarts gracefully while it is the only way
