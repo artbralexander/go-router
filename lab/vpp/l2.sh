@@ -17,9 +17,18 @@
 #   c*   EVPN instance 40 with "control-word", which VPP cannot add: the kernel has it, and
 #        VPP hands it the labels
 # Prints PASS/FAIL, or SKIP without MPLS in the kernel.
-check() { n=$1; shift; if "$@" >/tmp/check.out 2>&1; then echo "  PASS  $n"; else echo "  FAIL  $n"; tail -8 /tmp/check.out | sed 's/^/    /'; fi; }
+check() { n=$1; shift; if "$@" >/tmp/check.out 2>&1; then echo "  PASS  $n"; else echo "  FAIL  $n"; failed=1; tail -8 /tmp/check.out | sed 's/^/    /'; fi; }
 wait_for() { s=$1 n=$2; shift 2; e=$((SECONDS + s)); while [ $SECONDS -lt $e ]; do "$@" >/dev/null 2>&1 && break; sleep 1; done; check "$n" "$@"; }
 no() { ! "$@"; }
+# state prints what the parts of the path know, once after a failure
+failed=
+state() {
+  [ -n "$failed" ] || return 0; failed=
+  { cli "show dataplane"; for x in "l2vpn evpn evi 10 detail" "l2vpn evpn evi 40 detail" "l2vpn evpn mac" "l2vpn evpn vc" "l2vpn atom vc" "ip route"; do echo "r1# $x"; cli "show $x"; done
+    echo "pe2:"; pe pe2 show l2vpn evpn evi 10 detail; pe pe2 show l2vpn atom vc
+    $V show bridge-domain 16700010 detail; $V show l2fib all; $V show mpls tunnel; $V show mpls fib | tail -120; $V show interface; $V show errors; ip -br link
+    tail -40 /tmp/router.log; } 2>&1 | cut -c1-220 | sed 's/^/    | /'
+}
 V="vppctl -s /run/bgprouter/vpp/cli.sock"
 nsx() { local n=$1; shift; ip netns exec "$n" "$@"; }
 cli() { bgprouter cli -c "$1" 2>&1; }
@@ -203,6 +212,7 @@ forwarded "xconnect" x1 192.168.50.2 vpp4
 forwarded "VPLS" v1 192.168.60.3 vpp5
 check "the router's counters have what was received" bash -c 'cli "show l2vpn atom vc detail" >/tmp/vc; grep "transit packet totals" /tmp/vc; awk "/transit packet totals/ {r = \$5 + 0; if (r > 100 && /not counted by VPP/) n++} END {exit n < 2}" /tmp/vc'
 
+state
 echo "== Flooding, once to each and not back into the core =="
 flood() { # NAME FROM ADDRESS
   o=$(nsx $2 busybox arping -b -c 10 -w 12 -I eth0 $3 2>&1)
@@ -258,6 +268,7 @@ nsx pe2 bgprouter cli -a /run/pe2.sock -c "configure terminal" -c "l2vpn evpn in
 wait_for 60 "h1 -> h2 again" p2 h1 192.168.10.12
 wait_for 20 "h2 -> the gateway again" p2 h2 192.168.10.1
 
+state
 echo "== VPP is killed =="
 errs=$(grep -c 'level=ERROR' /tmp/router.log); grep 'level=ERROR' /tmp/router.log | head -5 | cut -c1-240 | sed 's/^/    log: /'
 check "no errors in r1's log until now" [ "$errs" = 0 ]
@@ -267,6 +278,7 @@ wait_for 90 "LDP is back" bash -c 'cli "show mpls ldp neighbor" | grep -q Oper'
 traffic "after it," 120
 wait_for 30 "after it, h2 -> red, routed by r1" p2 h2 192.168.30.10
 
+state
 echo "== Everything removed =="
 cfg "no bridge-domain 10" "no bridge-domain 40" "no bridge-domain 60" "no l2vpn vfi context CUST" "no l2vpn evpn instance 10" "no l2vpn evpn instance 30" "no l2vpn evpn instance 40" \
   "no interface BDI10" "interface vpp4" "no xconnect" >/tmp/removed
