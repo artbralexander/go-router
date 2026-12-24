@@ -666,8 +666,8 @@ virtual link with its own timers and key, `maximum-paths`, the helper options, `
 
 `bash lab/ospf2opts/verify.sh` (about 6 minutes, in your private Docker daemon after the lab image is
 built; suite `interop:ospf2opts`) puts go-router between two FRR routers and a second
-bgprouter: prefix suppression with either side as DR, `max-metric` options, range costs with
-`compatible rfc1583`, a key chain on a virtual link to FRR, `redistribute maximum-prefix`,
+bgprouter: prefix suppression with either side as DR, `max-metric` options, the cost of a range,
+the preference of paths with and without `compatible rfc1583` on both sides, a key chain on a virtual link to FRR, `redistribute maximum-prefix`,
 `max-lsa`, TTL security, `database-filter` and `shutdown`. `KEEP=1` leaves the lab up.
 
 ## Sham link lab

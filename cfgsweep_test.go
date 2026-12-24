@@ -379,7 +379,7 @@ var sweepKnown = []struct{ match, why string }{
 	{`^ACCEPTED-INVISIBLE config(-router-isis)?: (fib-install|mpls ip propagate-ttl|service interface-naming linux|is-type level-2-only|metric-style wide)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: (bfd|ip routing|ipv6 unicast-routing|interface WORD)$`, "what the base configuration has"},
 	{`^ACCEPTED-INVISIBLE config-ip-sla[a-zA-Z-]*: history (filter none|lives-kept <0-2>)`, "the default (the sample is 0)"},
-	{`^ACCEPTED-INVISIBLE config-router-ospf: ospf abr-type cisco`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-router-ospf: (ospf abr-type cisco|compatible rfc1583)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: ip dhcp relay information check`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-if: lldp (transmit|receive)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: (api listen|dataplane vpp)`, "takes effect at the next restart, which the unit model does not run"},

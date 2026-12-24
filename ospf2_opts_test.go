@@ -33,7 +33,7 @@ router ospf 1
  area 0.0.0.1 virtual-link 192.0.2.9 authentication key-chain KC
  max-metric router-lsa external-lsa 100 include-stub on-startup 60 summary-lsa
  ospf abr-type ibm
- compatible rfc1583
+ no compatible rfc1583
  prefix-suppression
  ttl-security all-interfaces
  max-lsa 1000 80 ignore-time 3 ignore-count 2 reset-time 9
@@ -218,21 +218,21 @@ func TestOSPFPathPreference(t *testing.T) {
 	route := func(kind int, area, cost uint32) *areaRoute { return &areaRoute{kind: kind, area: area, cost: cost} }
 	for _, c := range []struct {
 		a, b *areaRoute
-		old  bool // rfc1583
+		old  bool // compatible rfc1583
 		want int
 	}{
 		{route(routeIntra, 1, 90), route(routeIntra, 0, 10), false, 1}, // through another area first
-		{route(routeIntra, 1, 90), route(routeIntra, 0, 10), true, -1},
-		{route(routeIntra, 0, 90), route(routeInter, 0, 10), false, -1}, // equal preference: the cost
+		{route(routeIntra, 1, 90), route(routeIntra, 0, 10), true, -1}, // the cost
+		{route(routeIntra, 1, 90), route(routeInter, 0, 10), true, 1},  // intra-area first, as ever
+		{route(routeInter, 0, 10), route(routeInter, 0, 20), true, 1},
+		{route(routeIntra, 0, 90), route(routeInter, 2, 10), false, -1}, // equal preference: the cost
+		{route(routeIntra, 0, 90), route(routeInter, 0, 10), false, 1},  // in one area
 		{route(routeIntra, 1, 90), route(routeInter, 0, 10), false, 1},
 		{route(routeIntra, 1, 10), route(routeIntra, 2, 10), false, 0},
 	} {
-		o := &OSPF{cfg: &OSPFConfig{OSPF2Options: OSPF2Options{RFC1583: c.old}}}
+		o := &OSPF{cfg: &OSPFConfig{OSPF2Options: OSPF2Options{NoRFC1583: !c.old}}}
 		if got := o.betterASBR(c.a, c.b); got != c.want {
 			t.Errorf("%+v against %+v (rfc1583 %v): %d, want %d", c.a, c.b, c.old, got, c.want)
-		}
-		if o.rangeCost(5, true, 5) != 5 || (o.rangeCost(5, false, 9) == 5) != c.old {
-			t.Error("range cost")
 		}
 	}
 	if (&areaRoute{pref: 0, cost: 9}).better(&areaRoute{pref: 1, cost: 1}) <= 0 {
@@ -344,7 +344,7 @@ func TestOSPFRedistMaximum(t *testing.T) {
 }
 
 func TestOSPF2OptionsShown(t *testing.T) {
-	o := &OSPF{cfg: &OSPFConfig{OSPF2Options: OSPF2Options{PrefixSuppression: true, RFC1583: true, ABRType: "ibm", MaxLSA: &OSPFMaxLSA{Max: 9}, RedistMax: &OSPFRedistMax{Max: 3}}}}
+	o := &OSPF{cfg: &OSPFConfig{OSPF2Options: OSPF2Options{PrefixSuppression: true, ABRType: "ibm", MaxLSA: &OSPFMaxLSA{Max: 9}, RedistMax: &OSPFRedistMax{Max: 3}}}}
 	o.lim.ignoring, o.lim.redistFull = true, true
 	var b strings.Builder
 	ospf2OptLines(&cliCtx{out: &b}, o.optStatus())

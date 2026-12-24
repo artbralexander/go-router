@@ -1074,11 +1074,14 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   chain with HMAC-SHA-1/256/384/512 (RFC 5709) or MD5 keys, selected by lifetime
   ([ospf_keychain.go](../ospf_keychain.go), [keychain.go](../keychain.go)). FRR lab:
   `bash lab/ospfauth/verify.sh` (also checks SPF/LSA throttling).
-- **Preference of paths** (RFC 2328 16.4.1): between several ways to an AS boundary router
-  or a forwarding address, intra-area paths through another area than the backbone win over
-  all others, whatever they cost; among the rest the cost decides. An area range has the highest
-  cost of its parts. `compatible rfc1583` compares the costs only and uses the lowest cost of a range.
-  An external route's metric type and type 2 metric still come first.
+- **Preference of paths**: between several ways to an AS boundary router or a forwarding address,
+  intra-area paths win over inter-area ones, and then the cost decides. This is `compatible rfc1583`,
+  on by default as on IOS. With `no compatible rfc1583` (RFC 2328 16.4.1), intra-area paths through
+  another area than the backbone win over all others whatever they cost, and among the rest,
+  intra-area through the backbone or inter-area, the cost decides. An external route's metric
+  type and type 2 metric come first in both. An area range has the highest cost of its parts either way,
+  where IOS and FRR in RFC 1583 mode take the lowest: give it one with `area ID range ... cost N`.
+  OSPFv3 has the default rules only.
 - **Border routers** (RFC 3509): a router with an interface in the backbone and in another area is one,
   and uses only the backbone's summaries while it has a full neighbor there (virtual links
   count). Without one it uses those of its other areas for itself and passes none on.

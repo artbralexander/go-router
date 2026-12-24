@@ -2200,7 +2200,7 @@ router ospf 1
  max-lsa 20000 80 ignore-time 5 ignore-count 5 reset-time 10
  redistribute maximum-prefix 1000 75
  max-metric router-lsa external-lsa include-stub on-startup 300 summary-lsa 16711680
- compatible rfc1583
+ no compatible rfc1583
  ospf abr-type cisco|ibm|standard
  shutdown
 !
@@ -2235,8 +2235,9 @@ All are off by default, changed in place, and work in a VRF's instance too.
 - **`max-metric router-lsa`** takes these options in any order, on one line that replaces the last: `include-stub` also gives stub
   networks 65535, `external-lsa [M]` and `summary-lsa [M]` give this router's external and
   summary LSAs the metric M (default 16711680), so that other exits are preferred too.
-- **`compatible rfc1583`**: see [the preference of paths](routing.md#ospfv2). Set it on every router
-  of the domain, or on none: a mix can loop.
+- **`compatible rfc1583`** is on by default, as on IOS; `no compatible rfc1583` gives the rules of RFC 2328.
+  See [the preference of paths](routing.md#ospfv2). Use the same on every router
+  of the domain: a mix can loop. FRR has the RFC 2328 rules by default (`ospf rfc1583compatibility`).
 - **`ospf abr-type`** (FRR's syntax, IOS has none): what a router between areas does without a
   neighbor in the backbone (RFC 3509). `cisco`, the default, then uses the summaries of its
   other areas for its own traffic; `ibm` also counts as border router while the
@@ -2248,7 +2249,7 @@ All are off by default, changed in place, and work in a VRF's instance too.
   `ip ospf shutdown` does it for one interface. Neighbors are told at once.
 
 Not available: `ip ospf multi-area`, demand circuits, `max-metric ... wait-for-bgp`. JSON, under
-`ospf`: `prefix_suppression`, `compatible_rfc1583`, `abr_type`, `max_lsa`,
+`ospf`: `prefix_suppression`, `no_compatible_rfc1583`, `abr_type`, `max_lsa`,
 `redistribute_maximum_prefix`, `ttl_security_hops`, `shutdown`, and in `max_metric`
 `include_stub`, `external_lsa`, `summary_lsa`; per interface `prefix_suppression`,
 `database_filter_all_out`, `ttl_security_hops` (0 disables), `shutdown`. FRR lab:

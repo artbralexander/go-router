@@ -346,12 +346,11 @@ func (o *OSPF) summariesInto(t *ospfArea, tbl map[netip.Prefix]*areaRoute, asbrs
 		if rg := matchRange(src.ranges, r.pfx); rg != nil {
 			covered[r.pfx] = rg
 			a := aggs[rg.pfx]
-			first := a == nil
-			if first {
+			if a == nil {
 				a = &agg{r: rg, src: src}
 				aggs[rg.pfx] = a
 			}
-			a.cost = o.rangeCost(a.cost, first, r.cost) // ospf2_opts.go
+			a.cost = max(a.cost, r.cost)
 		}
 	}
 	for p, a := range aggs {

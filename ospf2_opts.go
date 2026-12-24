@@ -27,10 +27,10 @@ package main
 // while it has no full neighbor in the backbone; an ibm one is a border router even while
 // its backbone interfaces are down. Such routes are never passed on to other areas.
 //
-// Path preference (RFC 2328 16.4.1): between routes to a border router or a forwarding
-// address, intra-area ones through other areas than the backbone win, whatever they cost;
-// "compatible rfc1583" compares the costs only, and gives an area range the lowest cost
-// of its parts instead of the highest.
+// Path preference: between routes to a border router or a forwarding address, intra-area
+// ones win and then the cost decides ("compatible rfc1583", the default as on IOS). With
+// "no compatible rfc1583" the rules of RFC 2328 16.4.1 hold: intra-area routes through other
+// areas than the backbone win whatever they cost, and all others are equal but for the cost.
 
 import (
 	"cmp"
@@ -45,7 +45,7 @@ import (
 // OSPF2Options are the router settings of this file.
 type OSPF2Options struct {
 	PrefixSuppression bool           `json:"prefix_suppression,omitempty"`
-	RFC1583           bool           `json:"compatible_rfc1583,omitempty"`
+	NoRFC1583         bool           `json:"no_compatible_rfc1583,omitempty"`
 	ABRType           string         `json:"abr_type,omitempty"` // "" (cisco), ibm or standard
 	MaxLSA            *OSPFMaxLSA    `json:"max_lsa,omitempty"`
 	RedistMax         *OSPFRedistMax `json:"redistribute_maximum_prefix,omitempty"`
@@ -214,7 +214,7 @@ func (o *OSPF) abrByType(n int, backbone bool) bool {
 
 // pathClass is the preference of an intra-AS path (RFC 2328 16.4.1); lower wins.
 func (o *OSPF) pathClass(kind int, area uint32) int {
-	if !o.cfg.RFC1583 && kind == routeIntra && area != 0 {
+	if o.cfg.NoRFC1583 && kind == routeIntra && area != 0 {
 		return 0
 	}
 	return 1
@@ -222,15 +222,10 @@ func (o *OSPF) pathClass(kind int, area uint32) int {
 
 // betterASBR compares two routes to an AS boundary router: positive if c is better.
 func (o *OSPF) betterASBR(c, cur *areaRoute) int {
-	return cmp.Or(o.pathClass(cur.kind, cur.area)-o.pathClass(c.kind, c.area), cmp.Compare(cur.cost, c.cost))
-}
-
-// rangeCost adds a component to the cost of an area range.
-func (o *OSPF) rangeCost(old uint32, first bool, c uint32) uint32 {
-	if o.cfg.RFC1583 && !first {
-		return min(old, c)
+	if !o.cfg.NoRFC1583 || c.area == cur.area { // within an area intra-area routes always win (16.2)
+		return c.better(cur)
 	}
-	return max(old, c)
+	return cmp.Or(o.pathClass(cur.kind, cur.area)-o.pathClass(c.kind, c.area), cmp.Compare(cur.cost, c.cost))
 }
 
 // ---- TTL security
@@ -544,8 +539,8 @@ func (o *OSPF2Options) lines() (out []string) {
 	if o.ABRType != "" {
 		add("ospf abr-type %s", o.ABRType)
 	}
-	if o.RFC1583 {
-		add("compatible rfc1583")
+	if o.NoRFC1583 {
+		add("no compatible rfc1583")
 	}
 	if o.PrefixSuppression {
 		add("prefix-suppression")
@@ -648,7 +643,10 @@ func addOSPF2OptsGrammar(g map[string]*cliNode) {
 		word(1, "prefix-suppression", "Leave the prefixes between routers out of the LSAs", func(o *OSPF2Options) { o.PrefixSuppression = true }),
 		word(1, "shutdown", "Stop OSPF and keep its configuration", func(o *OSPF2Options) { o.Shutdown = true }),
 		kw("compatible", "OSPF router compatibility list",
-			word(1, "rfc1583", "Compatible with RFC 1583 (path preference and range costs)", func(o *OSPF2Options) { o.RFC1583 = true })),
+			kw("rfc1583", "Compatible with RFC 1583 in the preference of paths (default)").negatable().set(func(b *iosB, t []string) error {
+				b.ospf().NoRFC1583 = t[0] == "no"
+				return nil
+			}).key(1)),
 		kw("ospf", "OSPF specific commands", kw("abr-type", "OSPF ABR type",
 			word(2, "cisco", "Cisco's: uses other areas without a neighbor in the backbone (default)", func(o *OSPF2Options) { o.ABRType = "" }),
 			word(2, "ibm", "IBM's: a border router even while the backbone is down", func(o *OSPF2Options) { o.ABRType = ospfABRIBM }),
@@ -690,7 +688,7 @@ func addOSPF2OptsGrammar(g map[string]*cliNode) {
 // OSPF2OptStatus is what "show ip ospf" tells about this file's settings.
 type OSPF2OptStatus struct {
 	Suppressed bool   `json:"prefix_suppression,omitempty"`
-	RFC1583    bool   `json:"compatible_rfc1583,omitempty"`
+	RFC1583    bool   `json:"compatible_rfc1583"`
 	ABRType    string `json:"abr_type,omitempty"`
 	Shutdown   bool   `json:"shutdown,omitempty"`
 	LSAs       int    `json:"foreign_lsas,omitempty"`
@@ -704,7 +702,7 @@ type OSPF2OptStatus struct {
 
 func (o *OSPF) optStatus() *OSPF2OptStatus {
 	c := &o.cfg.OSPF2Options
-	s := &OSPF2OptStatus{Suppressed: c.PrefixSuppression, RFC1583: c.RFC1583, ABRType: c.ABRType, Shutdown: c.Shutdown,
+	s := &OSPF2OptStatus{Suppressed: c.PrefixSuppression, RFC1583: !c.NoRFC1583, ABRType: c.ABRType, Shutdown: c.Shutdown,
 		Ignoring: o.lim.ignoring, Ignored: o.lim.count, RedistFull: o.lim.redistFull}
 	if c.MaxLSA != nil {
 		s.MaxLSA, s.LSAs = c.MaxLSA.Max, o.foreignLSAs()
@@ -714,9 +712,6 @@ func (o *OSPF) optStatus() *OSPF2OptStatus {
 	}
 	if o.lim.ignoring && !o.lim.until.IsZero() {
 		s.IgnoreLeft = time.Until(o.lim.until).Round(time.Second).String()
-	}
-	if *s == (OSPF2OptStatus{}) {
-		return nil
 	}
 	return s
 }
@@ -734,6 +729,8 @@ func ospf2OptLines(c *cliCtx, s *OSPF2OptStatus) {
 	}
 	if s.RFC1583 {
 		p("RFC1583 compatibility enabled")
+	} else {
+		p("RFC1583 compatibility disabled")
 	}
 	if s.Suppressed {
 		p("Prefix-suppression is enabled")
