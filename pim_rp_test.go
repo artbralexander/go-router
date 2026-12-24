@@ -99,7 +99,7 @@ func TestPIMBSMFragments(t *testing.T) {
 		p.followBSR(got, msg[4:], time.Now())
 	}
 	for g := 0; g < 5; g++ {
-		if n := len(p.bsr.set[m.Groups[g].Prefix]); n != 100 {
+		if n := len(p.bsr.set[bsrRange{Prefix: m.Groups[g].Prefix}]); n != 100 {
 			t.Errorf("range %d has %d RPs", g, n)
 		}
 	}
