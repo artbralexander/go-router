@@ -129,7 +129,7 @@ unchanged. The change that finishes a feature updates its row here.
 | `ip nat outside source` | the same | done |
 | IP SLA: UDP echo, UDP jitter with MOS, ICMP jitter, path echo, DNS, responder (RFC 6812; the older protocol of IOS on UDP port 1967 is unpublished), reactions, statistics, history | `ip sla responder`, `ip sla reaction-configuration` | done |
 | QoS: two-rate policer, match input interface, VLAN and 802.1p, shaping of received traffic | `police cir pir`, `match cos` | done |
-| Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | wave 3 |
+| Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | done ([cgnat.md](cgnat.md)): pairing, port blocks, deterministic NAT, limits, log. Not possible with the Linux kernel: `step-size` above 1, endpoint-independent filtering in VRFs |
 | IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | done on branches `v4-over-v6` and `map-6rd` ([ipv4-over-ipv6.md](ipv4-over-ipv6.md), [6rd](tunnels.md#6rd)). Not possible with Linux: 6rd with `suffix-len`. Not done: `nat64 provisioning` (rules from a provider's HTTP server), an eBPF fast path for MAP border relays, the AFTR side of DS-Lite |
 | Precision time (PTP) | `ptp` | wave 5: exact time needs a network card with hardware time stamps |
 | WCCP | `ip wccp` | no: obsolete |
@@ -283,6 +283,59 @@ Runs containers on the router, for small services next to the network. Off by de
 - **Test against:** any OCI image; there is no protocol to compare.
 - **Decision:** which runtime, whether images may come from registries or only from files,
   and whether a container may ever have more rights than a normal user.
+
+### EVPN: over MPLS, and what VXLAN is missing
+
+Queued on 2026-12-23, EVPN over MPLS first. MAC and host routes, type 5 routes, the anycast gateway with symmetric
+IRB, suppression and all-active multihoming are done over VXLAN ([evpn.md](evpn.md),
+[evpn-irb.md](evpn-irb.md), [evpn-multihoming.md](evpn-multihoming.md)). In the order of work:
+
+| Feature | Size | Needs before the work |
+|---|---|---|
+| EVPN over MPLS (RFC 7432): MAC, multicast and Ethernet A-D routes with labels, on the data plane of [VPLS](l2vpn.md) over LDP or BGP labels, split horizon with the ESI label, IRB and type 5 routes over MPLS; against FRR where it can, else between our own routers | XL | - |
+| VPWS: point-to-point services with EVPN (RFC 8214) | M | EVPN over MPLS |
+| IPv6 underlay: VTEPs with IPv6 addresses, on the kernel and VPP, with multihoming | L | - |
+| Faster convergence with multihoming: all host routes of a segment move at once when its Ethernet A-D route goes | M | - |
+| Single-active segments of our own, preference-based election everywhere (RFC 8584, RFC 9785) | M | - |
+| Gateway address in type 5 routes (RFC 9136) | M | - |
+| VNIs between sites: border gateways that pass type 2 and 5 routes on between two fabrics, also from VXLAN to an MPLS VPN | L | - |
+| Tunable duplicate detection, sticky MAC addresses of our own | S | - |
+| Multicast in the overlay: types 6 to 8, IGMP and MLD proxy (RFC 9251) | L | multicast branch |
+| Multicast underlay instead of ingress replication | M | multicast branch |
+| EVPN over SRv6 (RFC 9252) | L | `srv6`, EVPN over MPLS |
+
+### Building since 2026-12-23, and what follows
+
+The rows above keep their wave until the branch is merged. These are being built now, ahead
+of their wave:
+
+| Feature | Branch |
+|---|---|
+| UPnP IGD, NAT-PMP and PCP | port-mapping |
+| 464XLAT and DS-Lite, then MAP-E, MAP-T and 6rd | v4-over-v6 |
+| Crypto maps, then MOBIKE (RFC 4555) | crypto-map |
+| Segment routing with MPLS: IS-IS, OSPFv2, OSPFv3, BGP | segment-routing |
+| SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
+| BGP link state | bgp-ls |
+| RESTCONF and telemetry, then NETCONF; gNMI if it is realistic without other software | restconf |
+| Carrier-grade NAT | cgnat |
+| L2TPv3 pseudowires, then L2TP remote access | l2tp |
+| Babel, then TWAMP | babel |
+
+These follow when what they build on is merged, in this order:
+
+| Feature | Size | Needs before the work |
+|---|---|---|
+| MACsec with MKA | L | `dot1x` |
+| EVPN over MPLS and the rest of [EVPN](#evpn-over-mpls-and-what-vxlan-is-missing) | - | - |
+| Fast reroute with LFA for OSPF and IS-IS | L | OSPF and IS-IS parity branches, `bgp-extras` for the backup routes in the RIB |
+| TI-LFA, with MPLS labels and with SRv6 | L | `segment-routing`, `srv6`, fast reroute |
+| SR policies with colour and explicit paths, automatic steering of BGP routes, SR policies by BGP (RFC 9256, RFC 9830) | L | `segment-routing`, `srv6` |
+| Flex-Algo (RFC 9350), with both data planes | M | `segment-routing`, `srv6` |
+| Link-state attributes for segment routing in BGP (RFC 9085, RFC 9514) | S | `segment-routing`, `srv6`, `bgp-ls` |
+| Multicast VPN | XL | multicast branch |
+| 802.1X: web authentication, downloadable access lists by name, IBNS 2.0 policies, the router as a supplicant | M | `dot1x` |
+| VPN remote access: accounting and fixed addresses per user | S | `ipsec-gre` |
 
 ## Known defects next to these features
 

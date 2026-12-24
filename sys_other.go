@@ -88,6 +88,10 @@ func bindToDevice(string) func(network, address string, c syscall.RawConn) error
 
 func nftSetApply([]nftSetOp) error { return errNotLinux }
 
+// cgnat_linux.go
+func runCGNEvents(context.Context, *cgnEngine) error { return errNotLinux }
+func (cgnKernel) asking(string) ([]uint32, error)    { return nil, errNotLinux }
+
 func newTableFIB(uint32) (FIB, error) { return nil, errNotLinux }
 
 func mplsAvailable() bool { return false }

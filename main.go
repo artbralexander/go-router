@@ -824,6 +824,8 @@ func (r *Router) apiHandler() http.Handler {
 	mux.HandleFunc("/api/nat/statistics", r.apiNATStatistics)
 	mux.HandleFunc("/api/nat/statistics/clear", r.apiNATStatsClear)
 	mux.HandleFunc("/api/nat/clear", r.apiNATClear)
+	mux.HandleFunc("/api/nat/cgn", r.apiCGN) // carrier-grade NAT (cli_cgnat.go)
+	mux.HandleFunc("/api/nat/port-blocks", r.apiCGNBlocks)
 	mux.HandleFunc("/api/conntrack", r.apiConntrack)
 	mux.HandleFunc("/api/conntrack/statistics", r.apiConntrackStats)
 	mux.HandleFunc("/api/conntrack/clear", r.apiConntrackClear)

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -927,6 +928,12 @@ func (c *Config) validateServices() error {
 			return fmt.Errorf("firewall: %w", err)
 		}
 		if _, err := planNAT64(c); err != nil {
+			return err
+		}
+		if g := c.Firewall.CGN; g != nil && reflect.DeepEqual(*g, CGNConfig{}) {
+			c.Firewall.CGN = nil // every line of it was removed
+		}
+		if _, err := planCGN(c); err != nil { // carrier-grade NAT (cgnat.go)
 			return err
 		}
 	}

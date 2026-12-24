@@ -479,6 +479,9 @@ bash lab/nat/outside.sh      # ip nat outside source: overlapping networks on bo
 bash lab/nat/vrf-return.sh   # inside hosts and uplink (veth, then PPPoE) in two VRFs
 ```
 
+[lab/cgnat/verify.sh](../lab/cgnat/verify.sh) does the same for carrier-grade NAT with up to
+10000 subscribers ([cgnat.md](cgnat.md#lab)).
+
 The conntrack netlink code has a test against a real kernel, `TestConntrackKernel`
 (root and nft; the command is in [ct_linux_test.go](../ct_linux_test.go)).
 
@@ -496,6 +499,11 @@ Operational notes for NAT and connection tracking ([nat.md](nat.md)):
   when a device is recreated; the log says `nat outside: translator attached`. It goes away
   with the statements and when the router stops. `nat: outside translation` logs each
   dynamic translation.
+- Carrier-grade NAT ([cgnat.md](cgnat.md)) has a table of its own, `ip bgprouter_cgn`, which
+  stays when the router stops, and saves its port blocks in `/var/lib/bgprouter/cgnat.json`.
+  `cgnat: no address left for a new subscriber` and `cgnat: no free port block left on the
+  subscriber's address` mean that the pool is too small; `show ip nat cgn` has the numbers.
+  List the table with `nft -t` only: it can hold a million elements.
 - `ip nat translation ...` writes kernel sysctls. The router logs
   `conntrack: kernel refused setting` (with the sysctl) when it cannot, and
   `show conntrack statistics` marks it *not applied*. The original values are kept in
@@ -1565,6 +1573,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Two sites with the same addresses must talk, or an `ip nat outside source` host is unreachable | [nat.md](nat.md#translating-outside-hosts-ip-nat-outside-source): the outside local address needs a route to the outside interface (`show ip nat statistics` warns), and a dynamic translation exists only once the outside host has sent. |
 | LAN hosts are not translated, or a port forward does not answer | `show ip nat statistics` (both interface lists, the statement's counters, *Exempt*) and `show ip nat translations`; the full table is in [nat.md](nat.md#troubleshooting). |
 | A port forward works from the internet but not from the LAN | Configure `ip nat hairpin`. |
+| New subscribers have no connection with `ip nat settings mode cgn` | `show ip nat cgn`; the pool has no address or port block left ([cgnat.md](cgnat.md#troubleshooting)) |
 | New connections fail; the kernel logs `nf_conntrack: table full` | `show conntrack statistics`; raise `ip nat translation max-entries` or shorten the timeouts. |
 | The router logs `conntrack: kernel refused setting` | `/proc/sys` is read-only (container) or the setting exists only in the host's namespace (`nf_conntrack_max`); `show conntrack statistics` shows which. |
 | NAT logs `cannot answer ARP` or `cannot remove host route` | Check the outside interface, `ip neigh show proxy` and `ip route show table all dev bgprouter-nat`. The next firewall update retries failed route deletions. |
