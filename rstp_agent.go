@@ -4,15 +4,18 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// The RSTP agent connects an rstpBridge to the system: it watches the ports of the switch
-// bridge, opens a BPDU socket on each, feeds link changes and BPDUs to the engine, ticks
-// its timers once a second and writes the port states it decides into the kernel.
+// The spanning tree agent connects an engine (RSTP, Rapid PVST+ or MSTP) to the system: it
+// watches the ports of the switch bridge, opens a BPDU socket on each, feeds link changes and
+// BPDUs to the engine, ticks its timers once a second and writes the port states it decides
+// into the kernel. What only trees per VLAN need is in stp_agent.go.
 
 type rstpPortInfo struct {
 	Name  string
@@ -22,6 +25,7 @@ type rstpPortInfo struct {
 	Up    bool
 	Speed int // Mb/s, 0 if unknown
 	Full  bool
+	State string // the kernel's port state as sysfs gives it, "" if unknown
 }
 
 type rstpConn interface {
@@ -42,22 +46,27 @@ type rstpHost interface {
 }
 
 type RSTP struct {
-	cfg  *Config
 	host rstpHost
 	tick time.Duration
+	vs   *vlanStates // modes with a tree per VLAN or instance
+
+	syncMu sync.Mutex // one pass over the ports, or change of the settings, at a time
 
 	mu    sync.Mutex
-	br    *rstpBridge
+	cfg   *Config
+	br    stpEngine
 	conns map[string]*rstpPortConn
+	want  map[string]int // mode rstp: the port states the engine decided
 }
 
 type rstpPortConn struct {
 	info rstpPortInfo
 	conn rstpConn
+	sstp sstpConn // mode rapid-pvst
 }
 
 func newRSTP(cfg *Config, host rstpHost) *RSTP {
-	return &RSTP{cfg: cfg, host: host, tick: time.Second, conns: map[string]*rstpPortConn{}}
+	return &RSTP{cfg: cfg, host: host, tick: time.Second, conns: map[string]*rstpPortConn{}, want: map[string]int{}}
 }
 
 // rstpConfFrom turns the configuration into engine settings.
@@ -66,6 +75,7 @@ func rstpConfFrom(l *L2Config) rstpConf {
 	if s := l.STP; s != nil {
 		c.Priority = uint16(s.Priority)
 		c.Hello, c.Fwd, c.MaxAge = s.HelloTime, s.ForwardTime, s.MaxAge
+		c.TxHold, c.ShortCost = s.TxHold, s.ShortCost
 	}
 	c.defaults()
 	return c
@@ -73,10 +83,12 @@ func rstpConfFrom(l *L2Config) rstpConf {
 
 func rstpPortConfFrom(l *L2Config, p rstpPortInfo) rstpPortConf {
 	pc := rstpPortConf{No: p.No}
-	if cp := l.port(p.Name); cp != nil {
+	cp := l.port(p.Name)
+	if cp != nil {
 		pc.Priority, pc.Cost = cp.STPPriority, cp.STPCost
 		pc.AdminEdge, pc.BPDUGuard, pc.RootGuard = cp.PortFast, cp.BPDUGuard, cp.RootGuard
 	}
+	l.stpPortDefaults(&pc, cp)
 	return pc
 }
 
@@ -88,6 +100,7 @@ func (io rstpAgentIO) Send(port string, bpdu []byte) {
 	pc := io.r.conns[port]
 	io.r.mu.Unlock()
 	if pc != nil {
+		stpTrace("sent", port, 0, bpdu)
 		if err := pc.conn.Send(bpdu); err != nil {
 			slog.Debug("rstp: send failed", "proto", "stp", "port", port, "err", err)
 		}
@@ -95,6 +108,9 @@ func (io rstpAgentIO) Send(port string, bpdu []byte) {
 }
 
 func (io rstpAgentIO) SetState(port string, state int) {
+	io.r.mu.Lock()
+	io.r.want[port] = state
+	io.r.mu.Unlock()
 	if err := io.r.host.SetState(port, state); err != nil {
 		slog.Warn("rstp: could not set port state", "proto", "stp", "port", port, "state", kstateNames[state], "err", err)
 	}
@@ -105,8 +121,7 @@ func (io rstpAgentIO) Flush(port string) { _ = io.r.host.Flush(port) }
 // Run blocks until ctx ends. If the kernel does not hand BPDUs to user space it logs why
 // and leaves the bridge to the kernel's 802.1D.
 func (r *RSTP) Run(ctx context.Context) error {
-	l := r.cfg.L2
-	if l == nil || l.STP == nil || l.STP.Mode != "rstp" {
+	if !r.config().L2.engineSTP() {
 		<-ctx.Done()
 		return nil
 	}
@@ -120,18 +135,39 @@ func (r *RSTP) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	br := newRSTPBridge(switchBridge, rstpConfFrom(l), mac, rstpAgentIO{r})
+	r.syncMu.Lock()
+	cfg := r.config()
+	mode := cfg.L2.STP.Mode
+	vh, _ := r.host.(stpVLANHost)
+	if cfg.L2.perVLANSTP() {
+		if vh == nil {
+			r.syncMu.Unlock()
+			return fmt.Errorf("spanning-tree mode %s: this system has no port states per VLAN", mode)
+		}
+		r.vs = newVLANStates(vh, r.host.SetState, vlanTree(cfg))
+	}
+	if mode == "rapid-pvst" {
+		if err := vh.DropSSTP(true); err != nil {
+			slog.Warn("spanning tree: the bridge will also forward other switches' SSTP BPDUs: they cannot be dropped", "proto", "stp", "err", err)
+		}
+		defer func() { _ = vh.DropSSTP(false) }()
+	}
+	br := r.newEngine(cfg, mac)
 	r.mu.Lock()
 	r.br = br
 	r.mu.Unlock()
-	slog.Info("rstp started", "proto", "stp", "bridge", switchBridge, "id", br.id.String())
+	r.syncMu.Unlock()
+	slog.Info(mode+" started", "proto", "stp", "bridge", switchBridge, "id", makeBridgeID(rstpConfFrom(cfg.L2).Priority, mac).String())
 	defer func() {
+		r.syncMu.Lock()
+		defer r.syncMu.Unlock()
 		r.mu.Lock()
-		for _, pc := range r.conns {
-			pc.conn.Close()
-		}
-		r.conns = map[string]*rstpPortConn{}
+		conns := r.conns
+		r.br, r.conns = nil, map[string]*rstpPortConn{}
 		r.mu.Unlock()
+		for _, pc := range conns {
+			pc.close()
+		}
 	}()
 	r.sync(ctx, br)
 	t := time.NewTicker(r.tick)
@@ -143,17 +179,25 @@ func (r *RSTP) Run(ctx context.Context) error {
 		case <-t.C:
 			r.sync(ctx, br)
 			br.Tick()
+			r.noteErrDisabled()
 		}
 	}
 }
 
 // sync reconciles the engine's ports and link states with the kernel's.
-func (r *RSTP) sync(ctx context.Context, br *rstpBridge) {
+func (r *RSTP) sync(ctx context.Context, br stpEngine) {
+	r.syncMu.Lock()
+	defer r.syncMu.Unlock()
+	r.syncLocked(ctx, br)
+}
+
+func (r *RSTP) syncLocked(ctx context.Context, br stpEngine) {
+	cfg := r.config()
 	ports, err := r.host.Ports()
 	if err != nil {
 		return
 	}
-	seen := map[string]bool{}
+	seen, up := map[string]bool{}, map[string]int{}
 	for _, p := range ports {
 		seen[p.Name] = true
 		r.mu.Lock()
@@ -170,14 +214,30 @@ func (r *RSTP) sync(ctx context.Context, br *rstpBridge) {
 				continue
 			}
 			pc = &rstpPortConn{info: p, conn: conn}
+			pvst, _ := br.(*pvstBridge)
+			if pvst != nil {
+				if pc.sstp, err = r.vs.host.OpenSSTP(p); err != nil {
+					slog.Warn("spanning tree: cannot open a socket for SSTP BPDUs", "proto", "stp", "port", p.Name, "err", err)
+				}
+			}
+			if r.vs != nil {
+				r.vs.open(p.Name)
+			}
 			r.mu.Lock()
 			r.conns[p.Name] = pc
 			r.mu.Unlock()
-			br.AddPort(p.Name, rstpPortConfFrom(r.cfg.L2, p))
+			r.configurePort(cfg, br, p)
 			go r.rx(ctx, br, p.Name, conn)
+			if pc.sstp != nil {
+				go r.rxSSTP(ctx, pvst, p.Name, pc.sstp)
+			}
+		}
+		if s, ok := kstateOf[p.State]; ok && p.Up {
+			up[p.Name] = s
 		}
 		br.LinkChange(p.Name, p.Up, p.Speed, p.Full)
 	}
+	r.settle(up)
 	r.mu.Lock()
 	var gone []string
 	for n := range r.conns {
@@ -191,16 +251,52 @@ func (r *RSTP) sync(ctx context.Context, br *rstpBridge) {
 	}
 }
 
-func (r *RSTP) drop(br *rstpBridge, port string) {
+func (r *RSTP) drop(br stpEngine, port string) {
 	r.mu.Lock()
 	pc := r.conns[port]
 	delete(r.conns, port)
+	delete(r.want, port)
 	r.mu.Unlock()
-	pc.conn.Close()
+	pc.close()
+	if r.vs != nil {
+		r.vs.close(port)
+	}
 	br.RemovePort(port)
 }
 
-func (r *RSTP) rx(ctx context.Context, br *rstpBridge, port string, conn rstpConn) {
+// settle corrects the port states the kernel changed by itself: a link that bounced
+// between two looks leaves its port blocking although the engine saw nothing.
+func (r *RSTP) settle(up map[string]int) {
+	if r.vs != nil {
+		r.vs.reconcile(up)
+		return
+	}
+	for _, port := range slices.Sorted(maps.Keys(up)) {
+		r.mu.Lock()
+		want, ok := r.want[port]
+		r.mu.Unlock()
+		if ok && want != up[port] {
+			_ = r.host.SetState(port, want)
+		}
+	}
+}
+
+var kstateOf = map[string]int{"0": kDisabled, "2": kLearning, "3": kForwarding, "4": kBlocking}
+
+func (pc *rstpPortConn) close() {
+	pc.conn.Close()
+	if pc.sstp != nil {
+		pc.sstp.Close()
+	}
+}
+
+func (r *RSTP) config() *Config {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cfg
+}
+
+func (r *RSTP) rx(ctx context.Context, br stpEngine, port string, conn rstpConn) {
 	for {
 		raw, err := conn.Recv()
 		if err != nil {
@@ -216,19 +312,21 @@ func (r *RSTP) rx(ctx context.Context, br *rstpBridge, port string, conn rstpCon
 			time.Sleep(200 * time.Millisecond) // a link flap makes a packet socket fail once
 			continue
 		}
+		stpTrace("received", port, 0, raw)
 		br.Receive(port, raw)
 	}
 }
 
-// Status returns the engine's view, or nil if RSTP is not running.
+// Status returns the RSTP engine's view, or nil if mode rstp is not running.
 func (r *RSTP) Status() *rstpStatus {
-	r.mu.Lock()
-	br := r.br
-	r.mu.Unlock()
-	if br == nil {
+	br, ok := r.engine().(*rstpBridge)
+	if !ok {
 		return nil
 	}
 	st := br.Status()
+	for i := range st.Ports {
+		st.Ports[i].ErrDisabled = st.Ports[i].ErrDisabled || errDisabled.has(st.Ports[i].Name, errBPDU)
+	}
 	return &st
 }
 

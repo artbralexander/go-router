@@ -18,14 +18,15 @@ var ethNameRE = regexp.MustCompile(`^eth[0-9]+$`)
 
 // Command words (or "word argument" paths) that each kind of interface does not take.
 var (
-	l2Words     = []string{"switchport", "bridge-group", "channel-group", "lacp", "spanning-tree", "lldp", "evpn"}
+	l2Words = []string{"switchport", "bridge-group", "channel-group", "lacp", "spanning-tree", "lldp", "evpn",
+		"storm-control", "cdp", "udld"}
 	pppoeWords  = []string{"source", "ppp"}
 	routedOnly  = slices.Concat(l2Words, pppoeWords, []string{"tunnel", "wireguard"}) // plus encapsulation
 	notLoopback = slices.Concat(routedOnly, []string{"encapsulation", "mpls", "mdns", "xconnect",
 		"ip nat", "nat66", "nat64", "ip igmp", "ipv6 dhcp", "ipv6 nd", "fabric"})
 	notInterface = map[string][]string{
 		"physical":     slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "evpn ethernet-segment", "fabric"}),
-		"port-channel": slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "channel-group", "lldp", "fabric"}),
+		"port-channel": slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "channel-group", "lldp", "cdp", "udld", "fabric"}),
 		"subinterface": slices.DeleteFunc(slices.Concat(routedOnly, []string{"fabric"}), // a subinterface can be a bridge-group port, as on IOS
 			func(w string) bool { return w == "bridge-group" }),
 		"vlan":            slices.Concat(routedOnly, []string{"encapsulation", "xconnect", "fabric"}),
@@ -91,12 +92,23 @@ func (s *cfgSession) interfaceKind(block *cfgLine) string {
 		return "Ethernet tunnel"
 	case tunnelNameRE.MatchString(name) || has("tunnel "):
 		return "tunnel"
-	case ethNameRE.MatchString(name) || port != nil && port.Physical:
+	case ethNameRE.MatchString(name) || port != nil && port.Physical || s.vppPort(name):
 		return "physical"
 	case port != nil:
 		return "virtual"
 	}
 	return ""
+}
+
+// vppPort reports whether "dataplane vpp" defines the port: Linux only has a mirror of
+// it, a virtual device, but it is a real port whatever its name.
+func (s *cfgSession) vppPort(name string) bool {
+	return slices.ContainsFunc(s.tree, func(l *cfgLine) bool {
+		return l.text == "dataplane vpp" && slices.ContainsFunc(l.children, func(p *cfgLine) bool {
+			f := strings.Fields(p.text)
+			return len(f) > 2 && f[0] == "port" && linuxName(f[1]) == name
+		})
+	})
 }
 
 // notInFamily lists what "address-family ..." (the line that entered the mode) refuses.

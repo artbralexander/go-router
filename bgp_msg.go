@@ -592,7 +592,10 @@ type rawAttr struct {
 type pathAttrs struct {
 	// mplsLabel: a route-map's "set mpls-label" chose the route for labeled
 	// unicast (bgp_labels.go). Never on the wire.
-	mplsLabel        bool
+	mplsLabel bool
+	// ospf: redistributed from an OSPF instance of a PE; its communities go on the VPN
+	// route only (ospf_pe.go). Never on the wire here, never changed in place.
+	ospf             *ospfRouteInfo
 	Origin           uint8
 	ASPath           []asSegment
 	NextHop          netip.Addr // NEXT_HOP, or the MP_REACH next hop for other families

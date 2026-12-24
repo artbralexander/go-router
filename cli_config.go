@@ -500,8 +500,8 @@ func (s *cfgSession) resolve(line string, partial bool) (*cliNode, []string, err
 			if err := s.redistOSPFv3(depth, canon); err != nil { // ospfv3_redist.go
 				return nil, nil, err
 			}
-			// ios_ospfv3.go, ospf_cli.go, fhrp.go
-			if t := standbySpelling(s.modes[depth], ospfSpelling(s.modes[depth], orSame(ospfv3Spelling(s.modes[depth], canon), canon))); !slices.Equal(t, canon) {
+			// ios_ospfv3.go, ospf_cli.go, fhrp.go, ios_stp.go
+			if t := stpSpelling(s.modes[depth], standbySpelling(s.modes[depth], ospfSpelling(s.modes[depth], orSame(ospfv3Spelling(s.modes[depth], canon), canon)))); !slices.Equal(t, canon) {
 				if n2, c2, _, err := parseCanon(g, strings.Join(t, " "), partial); err == nil {
 					n, canon = n2, c2
 				}
@@ -613,6 +613,12 @@ func (s *cfgSession) set(line string) {
 		}
 	}
 	if ok, _, err := s.guardListEdit(canon, false); ok { // ios_languard.go
+		if err != nil {
+			s.report(line, err)
+		}
+		return
+	}
+	if ok, _, err := s.stpEdit(canon, false); ok { // ios_stp.go
 		if err != nil {
 			s.report(line, err)
 		}
@@ -743,6 +749,14 @@ func (s *cfgSession) negate(line string) {
 		}
 		return
 	}
+	if ok, removed, err := s.stpEdit(canon, true); ok { // ios_stp.go
+		if err != nil {
+			s.report("no "+line, err)
+		} else if removed == 0 {
+			fmt.Fprintf(s.c.out, "%% Nothing to remove: \"%s\" is not configured here\n", text)
+		}
+		return
+	}
 	if n.neg && n.apply != nil {
 		// "no ip routing" is itself a setting
 		var keep []*cfgLine
@@ -754,11 +768,17 @@ func (s *cfgSession) negate(line string) {
 		*list = append(keep, &cfgLine{text: "no " + text})
 		return
 	}
-	if s.mode() == modeGlobal && text == "ip multicast-routing" {
+	if s.mode() == modeGlobal && strings.HasPrefix(text, "ip multicast-routing") {
 		// PIM and IGMP lines turn multicast routing on by themselves: with them in place
 		// this would do nothing, and say nothing
+		_, vrf, _ := strings.Cut(text, " vrf ")
+		vrf, _, _ = strings.Cut(vrf, " ")
 		uses := func(l *cfgLine) bool {
-			return tokensHavePrefix(l.text, []string{"ip", "pim"}) || tokensHavePrefix(l.text, []string{"ip", "igmp"})
+			if vrf != "" {
+				return tokensHavePrefix(l.text, []string{"ip", "pim", "vrf", vrf})
+			}
+			return tokensHavePrefix(l.text, []string{"ip", "pim"}) && !tokensHavePrefix(l.text, []string{"ip", "pim", "vrf"}) ||
+				tokensHavePrefix(l.text, []string{"ip", "igmp"})
 		}
 		for _, l := range *list {
 			if uses(l) || strings.HasPrefix(l.text, "interface ") && slices.ContainsFunc(l.children, uses) {

@@ -419,7 +419,7 @@ func TestCLINATClear(t *testing.T) {
 	got := cliRun(t, c, out, "clear ip nat translation inside 203.0.113.2 10.1.0.2 outside 198.51.100.7 198.51.100.7")
 	wantLines(t, got, "1 translations cleared")
 	got = cliRun(t, c, out, "clear ip nat translation outside 192.0.2.9 192.0.2.8")
-	wantLines(t, got, "outside local 192.0.2.9 and outside global 192.0.2.8 differ")
+	wantLines(t, got, "0 translations cleared") // without outside NAT no host has two addresses
 	got = cliRun(t, c, out, "clear ip nat translation outside 192.0.2.9 192.0.2.9")
 	wantLines(t, got, "1 translations cleared")
 	got = cliRun(t, c, out, "clear ip nat translation *")
@@ -428,7 +428,7 @@ func TestCLINATClear(t *testing.T) {
 	wantLines(t, got, "2 connections")
 	got = cliRun(t, c, out, "clear conntrack protocol udp")
 	wantLines(t, got, "2 connections cleared")
-	if len(*deletes) != 4 || (*deletes)[2].NAT != "nat" || (*deletes)[2].Family != "ipv4" || !(*deletes)[2].NotSrc.IsValid() {
+	if len(*deletes) != 5 || (*deletes)[3].NAT != "nat" || (*deletes)[3].Family != "ipv4" || !(*deletes)[3].NotSrc.IsValid() {
 		t.Errorf("deletes: %+v", *deletes)
 	}
 	got = cliRun(t, c, out, "clear conntrack all")

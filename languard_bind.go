@@ -289,6 +289,9 @@ func (g *lanGuard) frame(port string, tagged bool, tci uint16, own bool, data []
 	tag := uint32(guardUntagged)
 	if tagged && tci&0xfff != 0 {
 		tag = uint32(tci & 0xfff)
+		if p := g.private[int(tag)]; p[0] != 0 && !own {
+			tag = uint32(p[0]) // a trunk's tag of a secondary VLAN (pvlan.go)
+		}
 	}
 	var x *guardCtx
 	if own { // sent by the router into a bridge

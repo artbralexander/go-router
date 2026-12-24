@@ -37,6 +37,9 @@ func (c *cliCtx) showDataplane() error {
 		fmt.Fprintf(c.out, "  Last error: %s\n", st.LastError)
 	}
 	fmt.Fprintf(c.out, "  Startup file: %s\n  CLI socket: %s\n", st.Startup, st.CLISocket)
+	if st.CoPP != "" {
+		fmt.Fprintf(c.out, "  Control plane policy: %s\n", st.CoPP)
+	}
 	w := c.tab()
 	fmt.Fprintln(w, "Port\tDriver\tDevice\tVPP interface\tMirror\tTable\tForwarding\tNote")
 	for _, p := range st.Ports {

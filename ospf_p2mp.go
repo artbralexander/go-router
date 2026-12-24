@@ -57,6 +57,8 @@ func (i *ospfIface) netTypeName() string {
 	switch {
 	case i.passive:
 		return "passive"
+	case i.sham != nil:
+		return "sham-link"
 	case i.p2p:
 		return "point-to-point"
 	case i.cfg.Network == ospfNetP2MP || i.cfg.Network == ospfNetP2MPNB || i.cfg.Network == ospfNetNBMA:

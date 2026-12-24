@@ -149,7 +149,7 @@ func attrsSame(a, b *pathAttrs) bool {
 	}
 	// field by field: encoding would need the family (an IPv6 next hop has no
 	// NEXT_HOP attribute) and skips fields that never go on the wire
-	return a.mplsLabel == b.mplsLabel && a.Origin == b.Origin &&
+	return a.mplsLabel == b.mplsLabel && sameOSPFInfo(a.ospf, b.ospf) && a.Origin == b.Origin &&
 		a.NextHop == b.NextHop && a.LinkLocal == b.LinkLocal &&
 		a.MED == b.MED && a.HasMED == b.HasMED && a.LocalPref == b.LocalPref && a.HasLocalPref == b.HasLocalPref &&
 		a.AtomicAggregate == b.AtomicAggregate && a.AggregatorAS == b.AggregatorAS && a.AggregatorAddr == b.AggregatorAddr &&

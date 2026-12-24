@@ -147,7 +147,7 @@ func TestComplete(t *testing.T) {
 		in, want string
 		cands    []string
 	}{
-		{"", "", []string{"address-list", "api", "archive", "call-home", "clear", "clock", "configure", "copy", "crypto", "debug", "delete", "dir", "disable", "dns", "enable", "erase", "event", "exit", "install", "monitor", "more", "mtr", "ping", "quit", "redundancy", "reload", "rollback", "show", "terminal", "test", "traceroute", "undebug", "verify", "write"}},
+		{"", "", []string{"address-list", "api", "archive", "call-home", "clear", "clock", "configure", "copy", "crypto", "debug", "delete", "dir", "disable", "dns", "enable", "erase", "event", "exit", "install", "monitor", "more", "mtr", "ping", "quit", "redundancy", "reload", "rollback", "show", "terminal", "test", "traceroute", "udld", "undebug", "verify", "write"}},
 		{"co", "co", []string{"configure", "copy"}},
 		{"conf", "configure ", nil},
 		{"s", "show ", nil},

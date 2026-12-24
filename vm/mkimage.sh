@@ -14,7 +14,7 @@ VERSION=${VERSION:-unknown}
 BOOT_MB=${BOOT_MB:-512}
 SLOT_MB=${SLOT_MB:-640}
 R=/rootfs
-apk add --no-cache e2fsprogs dosfstools mtools syslinux qemu-img openssl grub grub-efi xorriso squashfs-tools >/dev/null
+apk add --no-cache e2fsprogs dosfstools mtools syslinux strace qemu-img openssl grub grub-efi xorriso squashfs-tools >/dev/null
 
 mkdir -p $R/etc/apk
 cp -r /etc/apk/keys $R/etc/apk/
@@ -48,6 +48,8 @@ N
 # the bonding module otherwise creates an unconfigured bond0
 mkdir -p $R/etc/modprobe.d
 echo 'options bonding max_bonds=0' > $R/etc/modprobe.d/bonding.conf
+# shaping of received traffic makes its own ifb devices: no idle ifb0 and ifb1 beside them
+echo 'options ifb numifbs=0' > $R/etc/modprobe.d/ifb.conf
 cat > $R/etc/fstab <<'N'
 /dev/sda2 / ext4 defaults,noatime 0 1
 /dev/sda1 /boot vfat defaults 0 2
@@ -127,7 +129,10 @@ echo "$VERSION" > /tmp/version
 mmd -i $IMG@@$BOOT_OFFSET ::a ::b ::images
 mcopy -i $IMG@@$BOOT_OFFSET /tmp/vmlinuz /tmp/initramfs /tmp/version ::a/
 mcopy -i $IMG@@$BOOT_OFFSET /tmp/bootfiles/syslinux.cfg ::syslinux.cfg
-syslinux --offset $BOOT_OFFSET --install $IMG
+# syslinux ends with sync(2), which writes out every file system of the machine that builds:
+# it stalls whatever else runs there, and never returns when one of them does not answer
+# (a dead FUSE mount in Docker Desktop). A file in a container does not need it.
+strace -f -qq -o /dev/null -e trace=sync -e inject=sync:retval=0 syslinux --offset $BOOT_OFFSET --install $IMG
 # the installer changes the boot sector but not FAT32's backup copy of it, which
 # fsck.vfat reports at every boot
 dd if=$IMG of=$IMG bs=512 skip=$BOOT_START seek=$((BOOT_START+6)) count=1 conv=notrunc 2>/dev/null

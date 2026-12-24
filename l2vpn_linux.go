@@ -1036,6 +1036,11 @@ func tcAttachIngress(nl *nlSock, ifindex, prog int, name string) error {
 // l2tcAttach makes prog the direct-action classifier for a protocol on the
 // device's ingress, at a priority, replacing the one there.
 func l2tcAttach(nl *nlSock, ifindex, prog int, name string, prio uint16, proto uint16) error {
+	return l2tcAttachAt(nl, ifindex, tcIngressParent, prog, name, prio, proto)
+}
+
+// l2tcAttachAt does it on the device's ingress or egress (tcIngressParent, tcEgressParent).
+func l2tcAttachAt(nl *nlSock, ifindex int, parent uint32, prog int, name string, prio uint16, proto uint16) error {
 	q := rtattr(tcMsg(ifindex, 0xffff0000, 0xfffffff1, 0), 1, []byte("clsact\x00"))
 	if err := nl.request(syscall.RTM_NEWQDISC, syscall.NLM_F_CREATE|syscall.NLM_F_EXCL, q); err != nil && !errors.Is(err, syscall.EEXIST) {
 		return fmt.Errorf("clsact qdisc: %w", err)
@@ -1044,7 +1049,7 @@ func l2tcAttach(nl *nlSock, ifindex, prog int, name string, prio uint16, proto u
 	opts = rtattr(opts, 6, nlU32(uint32(prog)))
 	opts = rtattr(opts, tcaBPFName, []byte(name+"\x00"))
 	opts = rtattr(opts, 8, nlU32(1)) // direct action
-	f := tcMsg(ifindex, 1, tcIngressParent, uint32(prio)<<16|uint32(htons(proto)))
+	f := tcMsg(ifindex, 1, parent, uint32(prio)<<16|uint32(htons(proto)))
 	f = rtattr(f, tcaKind, []byte("bpf\x00"))
 	f = rtattr(f, tcaOptions|nlaFNested, opts)
 	if err := nl.request(syscall.RTM_NEWTFILTER, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, f); err != nil {
@@ -1055,7 +1060,11 @@ func l2tcAttach(nl *nlSock, ifindex, prog int, name string, prio uint16, proto u
 
 // l2tcHas reports whether a classifier of that name is on the device's ingress.
 func l2tcHas(nl *nlSock, ifindex int, name string) bool {
-	fs, _ := l2tcFilters(nl, ifindex)
+	return l2tcHasAt(nl, ifindex, tcIngressParent, name)
+}
+
+func l2tcHasAt(nl *nlSock, ifindex int, parent uint32, name string) bool {
+	fs, _ := l2tcFiltersAt(nl, ifindex, parent)
 	for _, f := range fs {
 		if f.Name == name {
 			return true
@@ -1080,7 +1089,11 @@ func l2tcIngressFilters(ifindex int) ([]l2tcFilter, error) {
 }
 
 func l2tcFilters(nl *nlSock, ifindex int) ([]l2tcFilter, error) {
-	msgs, err := nl.dump(rtmGetTFilter, tcMsg(ifindex, 0, tcIngressParent, 0))
+	return l2tcFiltersAt(nl, ifindex, tcIngressParent)
+}
+
+func l2tcFiltersAt(nl *nlSock, ifindex int, parent uint32) ([]l2tcFilter, error) {
+	msgs, err := nl.dump(rtmGetTFilter, tcMsg(ifindex, 0, parent, 0))
 	if err != nil {
 		if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOENT) {
 			return nil, nil // no clsact
@@ -1108,7 +1121,11 @@ func l2tcFilters(nl *nlSock, ifindex int) ([]l2tcFilter, error) {
 
 // l2tcDetach removes the classifiers with the name from a device's ingress.
 func l2tcDetach(nl *nlSock, ifindex int, name string) error {
-	fs, err := l2tcFilters(nl, ifindex)
+	return l2tcDetachAt(nl, ifindex, tcIngressParent, name)
+}
+
+func l2tcDetachAt(nl *nlSock, ifindex int, parent uint32, name string) error {
+	fs, err := l2tcFiltersAt(nl, ifindex, parent)
 	if err != nil {
 		return err
 	}
@@ -1117,7 +1134,7 @@ func l2tcDetach(nl *nlSock, ifindex int, name string) error {
 		if f.Name != name {
 			continue
 		}
-		err := nl.request(syscall.RTM_DELTFILTER, 0, tcMsg(ifindex, f.Handle, tcIngressParent, f.Info))
+		err := nl.request(syscall.RTM_DELTFILTER, 0, tcMsg(ifindex, f.Handle, parent, f.Info))
 		if err != nil && !errors.Is(err, syscall.ENOENT) {
 			errs = append(errs, err)
 		}

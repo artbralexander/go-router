@@ -411,7 +411,7 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 			if err := vz.use(vrf, wan); err != nil {
 				return out, err
 			}
-			if err := vz.staticZone(vrf, zoneIf, zoneOut, zoneLocal); err != nil {
+			if err := vz.staticZone(vrf, zoneIf, zoneOut, zoneLocal, c.natOutZoneLocals(s.VRF)); err != nil {
 				return out, err
 			}
 			vz.snat = append(vz.snat, "ct original zone "+vrf.zone()+" "+back)
@@ -539,6 +539,9 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 	}
 
 	vz.finish(&out)
+	if err := c.natOutRules(&out, &groups); err != nil { // outside NAT (nat_outside.go)
+		return out, err
+	}
 
 	if len(groups) > 0 {
 		// the sets go first in the table, with the list chains
@@ -608,7 +611,9 @@ func natGlobals(c *Config) map[string]string {
 			out[a.String()+" "+i] = c.vrfOf(i)
 		}
 	}
-	nat64Globals(c, func(a netip.Addr, iface, vrf string) { out[a.String()+" "+iface] = vrf })
+	add := func(a netip.Addr, iface, vrf string) { out[a.String()+" "+iface] = vrf }
+	nat64Globals(c, add)
+	natOutProxy(c, add) // outside local addresses, on the inside (nat_outside.go)
 	return out
 }
 
@@ -662,6 +667,9 @@ func syncProxyARP(c *Config) {
 	}
 	needed := map[natHostRoute]bool{}
 	routed := nat64Routed(c)
+	if c.Firewall != nil { // outside local addresses are routed to the outside
+		natOutProxy(c, func(a netip.Addr, _, vrf string) { routed[natHostRoute{a.String(), vrf}] = true })
+	}
 	for k, vrf := range want {
 		addr, iface, _ := strings.Cut(k, " ")
 		route := natHostRoute{addr, vrf}

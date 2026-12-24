@@ -768,10 +768,11 @@ func (t *Tracker) Evaluate() {
 			routes = append(routes, o.cfg)
 		}
 	}
+	link := t.link
 	t.mu.Unlock()
 	linkUp := map[string]bool{}
 	for _, n := range ifs {
-		_, up := t.link(n)
+		_, up := link(n)
 		linkUp[n] = up
 	}
 	routeUp := map[int]bool{}

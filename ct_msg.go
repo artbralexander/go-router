@@ -340,7 +340,11 @@ type CTFilter struct {
 	// names of their addresses (see natAddrs).
 	InsideLocal  netip.Addr
 	InsideGlobal netip.Addr
-	Outside      netip.Addr
+	Outside      netip.Addr // the outside local or global address
+	// OutsideGlobal selects by the outside global address; outside names the
+	// translations of "ip nat outside source" (nat_outside.go)
+	OutsideGlobal netip.Addr
+	outside       *natOutView
 	// NotSrc leaves out connections whose originator it holds (not a query
 	// parameter: NAT uses it to leave NAT64's internal range alone).
 	NotSrc netip.Prefix
@@ -410,7 +414,7 @@ func (f *CTFilter) Match(e *CTEntry) bool {
 	}
 	switch f.NAT {
 	case "nat":
-		if !e.SNAT() && !e.DNAT() {
+		if _, _, _, _, ok := e.natAddrsOut(f.outside); !ok {
 			return false
 		}
 	case "snat":
@@ -422,10 +426,11 @@ func (f *CTFilter) Match(e *CTEntry) bool {
 			return false
 		}
 	}
-	if f.InsideLocal.IsValid() || f.InsideGlobal.IsValid() || f.Outside.IsValid() {
-		il, ig, out, ok := e.natAddrs()
+	if f.InsideLocal.IsValid() || f.InsideGlobal.IsValid() || f.Outside.IsValid() || f.OutsideGlobal.IsValid() {
+		il, ig, out, og, ok := e.natAddrsOut(f.outside)
 		if !ok || f.InsideLocal.IsValid() && f.InsideLocal != il.Addr() ||
-			f.InsideGlobal.IsValid() && f.InsideGlobal != ig.Addr() || f.Outside.IsValid() && f.Outside != out.Addr() {
+			f.InsideGlobal.IsValid() && f.InsideGlobal != ig.Addr() || f.Outside.IsValid() && f.Outside != out.Addr() && f.Outside != og.Addr() ||
+			f.OutsideGlobal.IsValid() && f.OutsideGlobal != og.Addr() {
 			return false
 		}
 	}
@@ -434,7 +439,7 @@ func (f *CTFilter) Match(e *CTEntry) bool {
 
 // ctFilterKeys are the query parameters parseCTFilter reads; "vrf" and
 // "verbose" belong to the endpoints.
-var ctFilterKeys = []string{"family", "proto", "address", "source", "destination", "port", "sport", "dport", "zone", "nat", "inside-local", "inside-global", "outside", "vrf", "verbose"}
+var ctFilterKeys = []string{"family", "proto", "address", "source", "destination", "port", "sport", "dport", "zone", "nat", "inside-local", "inside-global", "outside", "outside-global", "vrf", "verbose"}
 
 // parseCTFilter reads a filter from an API query. Unknown keys are an error, so
 // that a misspelt filter does not select (and clear) everything.
@@ -539,6 +544,9 @@ func parseCTFilter(q url.Values) (CTFilter, error) {
 		return f, err
 	}
 	if f.Outside, err = addr("outside"); err != nil {
+		return f, err
+	}
+	if f.OutsideGlobal, err = addr("outside-global"); err != nil {
 		return f, err
 	}
 	return f, nil

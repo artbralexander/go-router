@@ -5,7 +5,8 @@
 # qos.sh inside. Run it in a private Docker daemon (/dev/kvm makes it fast):
 #   bash lab/qos-vm.sh [--keep]     --keep reuses the image of the previous run
 # SCRIPT=portsec.sh runs another single-router lab of lab/ the same way (port security
-# needs the nftables bridge family, which the WSL2 kernel lacks too).
+# needs the nftables bridge family, which the WSL2 kernel lacks too); so do qos-more.sh and
+# nat/outside-inside.sh, to test them with this kernel.
 set -eu
 export MSYS_NO_PATHCONV=1
 here=$(cd "$(dirname "$0")" && pwd)

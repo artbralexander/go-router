@@ -104,6 +104,7 @@ type ospfSumState struct {
 	n      int
 	noAdv  bool
 	metric extMetric
+	dn     bool // a component came from the VPN (ospf_pe.go)
 }
 
 // summarise replaces the externals that a summary-address covers. The default route is
@@ -120,7 +121,7 @@ func (o *OSPF) summarise(ext map[netip.Prefix]igpExternal) map[netip.Prefix]igpE
 		if s, ok := o.extSums[r.pfx]; ok {
 			m = s.metric.add(m)
 		}
-		o.extSums[r.pfx] = ospfSumState{o.extSums[r.pfx].n + 1, r.noAdv, m}
+		o.extSums[r.pfx] = ospfSumState{o.extSums[r.pfx].n + 1, r.noAdv, m, o.extSums[r.pfx].dn || x.dn}
 		if p != r.pfx || r.noAdv {
 			delete(ext, p)
 		}
@@ -130,7 +131,10 @@ func (o *OSPF) summarise(ext map[netip.Prefix]igpExternal) map[netip.Prefix]igpE
 			continue
 		}
 		r := matchRange(o.sumAddrs, p)
-		x := igpExternal{Route: Route{Prefix: p, Metric: s.metric.metric, Tag: r.tag}, e1: !s.metric.e2}
+		x := igpExternal{Route: Route{Prefix: p, Metric: s.metric.metric, Tag: r.tag}, e1: !s.metric.e2, dn: s.dn}
+		if s.dn && x.Tag == 0 {
+			x.Tag = o.pe.tag()
+		}
 		if own, ok := ext[p]; ok && s.n == 1 && r.tag == 0 {
 			x = own // the summary is a route of its own and nothing else
 		}
@@ -185,7 +189,7 @@ func (o *OSPF) summariseXlat(src map[netip.Prefix]xlatSource) map[netip.Prefix]e
 		if have, ok := sums[r.pfx]; ok {
 			m = have.metric.add(m)
 		}
-		sums[r.pfx] = ospfSumState{sums[r.pfx].n + 1, r.noAdv, m}
+		sums[r.pfx] = ospfSumState{sums[r.pfx].n + 1, r.noAdv, m, sums[r.pfx].dn || s.e.DN}
 		tags[r.pfx], costs[r.pfx] = r.tag, r.cost
 	}
 	for p, s := range sums {
@@ -202,7 +206,7 @@ func (o *OSPF) summariseXlat(src map[netip.Prefix]xlatSource) map[netip.Prefix]e
 		if _, own := o.redist[p]; own {
 			continue // our own external for the same summary covers it
 		}
-		e := externalLSA{Mask: addrToU32(maskOf(p.Bits())), E2: s.metric.e2, Metric: s.metric.metric, Tag: tags[p]}
+		e := externalLSA{Mask: addrToU32(maskOf(p.Bits())), E2: s.metric.e2, Metric: s.metric.metric, Tag: tags[p], DN: s.dn}
 		if e.E2 {
 			e.Metric = min(e.Metric+1, 0xfffffe)
 		}

@@ -542,6 +542,9 @@ func extCommString(c uint64) string {
 		}
 		return "Rmac:" + m.String()
 	}
+	if s, ok := ospfCommString(c); ok { // ospf_pe.go
+		return s
+	}
 	return fmt.Sprintf("0x%016x", c)
 }
 

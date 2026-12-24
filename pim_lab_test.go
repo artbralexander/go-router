@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"net"
 	"net/netip"
 	"sync"
 	"testing"
@@ -124,6 +125,7 @@ type pimLabRouter struct {
 type pimSegment struct {
 	pim, igmp *ospfSeg
 	hosts     []*pimHost
+	auto      []*labAuto
 	data      map[sgKey]int // packets that reached the segment's wire
 }
 
@@ -158,6 +160,10 @@ func init() {
 	pimRegSuppress, pimRegProbe, pimPruneDelay = 2500*time.Millisecond, 600*time.Millisecond, 300*time.Millisecond
 	igmpQueryEvery, igmpMaxResp, pimOverrideDelay = 2*time.Second, 200*time.Millisecond, 300*time.Millisecond
 	igmpLastMember = 200 * time.Millisecond
+	pimPollEvery, pimScanEvery, pimHelloDelay = 200*time.Millisecond, 500*time.Millisecond, 500*time.Millisecond
+	pimAssertTime, pimAssertOverride = 3*time.Second, 500*time.Millisecond
+	pimBSPeriod, pimBSTimeout, pimBSMinEvery = 600*time.Millisecond, 1500*time.Millisecond, 200*time.Millisecond
+	pimBSUnit, pimCRPEvery, autoRPEvery = 40*time.Millisecond, 400*time.Millisecond, 400*time.Millisecond
 }
 
 func newPIMLab(t *testing.T) *pimLab {
@@ -231,6 +237,15 @@ func (l *pimLab) router(name, rid string, cfg PIMConfig, routes []pimRoute, ifs 
 			return c, nil
 		}
 	}
+	p.localAddrs = func() map[netip.Addr]bool { return nil }
+	p.openAuto = func(info *ifaceInfo) (autoRPConn, error) {
+		c := &labAuto{lab: l, rt: r, ifn: info.Name, ch: make(chan memMsg, 64), done: make(chan struct{})}
+		s := l.seg(r.seg[info.Name])
+		l.mu.Lock()
+		s.auto = append(s.auto, c)
+		l.mu.Unlock()
+		return c, nil
+	}
 	p.openPIM, p.openIGMP = open(false), open(true)
 	p.lookup = func(a netip.Addr) (Route, bool) {
 		best, bits := pimRoute{}, -1
@@ -244,10 +259,10 @@ func (l *pimLab) router(name, rid string, cfg PIMConfig, routes []pimRoute, ifs 
 		}
 		return Route{Prefix: best.pfx, NextHop: best.nh, Ifindex: r.ifs[best.ifname].Index}, true
 	}
-	p.sendRaw = func(dst netip.Addr, data []byte) error {
-		var from netip.Addr
+	p.sendRaw = func(from, dst netip.Addr, data []byte) error {
+		chosen := from.IsValid()
 		for _, i := range r.ifs {
-			if !from.IsValid() || i.Addr.Less(from) {
+			if !chosen && (!from.IsValid() || i.Addr.Less(from)) {
 				from = i.Addr
 			}
 		}
@@ -298,6 +313,37 @@ func (l *pimLab) unicast(from *pimLabRouter, src, dst netip.Addr, data []byte) {
 	}
 }
 
+// labAuto is a router's Auto-RP socket on an interface. What it sends goes through the
+// multicast forwarding of the other routers.
+type labAuto struct {
+	lab  *pimLab
+	rt   *pimLabRouter
+	ifn  string
+	ch   chan memMsg
+	done chan struct{}
+	once sync.Once
+}
+
+func (c *labAuto) Send(from, dst netip.Addr, _ int, data []byte) error {
+	pkt := append(dataPacket(from, dst), data...)
+	c.lab.wg.Add(1)
+	go func() { defer c.lab.wg.Done(); c.lab.dataOn(c.rt, c.ifn, from, dst, pkt, 0) }()
+	return nil
+}
+
+func (c *labAuto) Recv([]byte) ([]byte, netip.Addr, error) {
+	select {
+	case m := <-c.ch:
+		return m.data, m.src, nil
+	case <-c.done:
+		return nil, netip.Addr{}, net.ErrClosed
+	case <-c.lab.ctx.Done():
+		return nil, netip.Addr{}, net.ErrClosed
+	}
+}
+
+func (c *labAuto) Close() error { c.once.Do(func() { close(c.done) }); return nil }
+
 // dataOn puts a data packet on a segment: other routers see it arrive, and
 // hosts that joined the group receive it.
 func (l *pimLab) dataOn(from *pimLabRouter, ifname string, s, g netip.Addr, pkt []byte, hops int) {
@@ -313,7 +359,16 @@ func (l *pimLab) deliverSeg(from *pimLabRouter, segName string, s, g netip.Addr,
 		rs = append(rs, r)
 	}
 	hosts := append([]*pimHost(nil), seg.hosts...)
+	auto := append([]*labAuto(nil), seg.auto...)
 	l.mu.Unlock()
+	for _, c := range auto {
+		if c.rt != from && (g == autoRPAnnounce || g == autoRPDiscovery) {
+			select {
+			case c.ch <- memMsg{data: pkt[28:], src: s}:
+			default:
+			}
+		}
+	}
 	for _, h := range hosts {
 		h.mu.Lock()
 		if sub, ok := h.subs[g]; ok && (len(sub.sources) == 0 || contains2(sub.sources, s)) {

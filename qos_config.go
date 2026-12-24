@@ -32,6 +32,8 @@ type QoSConfig struct {
 	ClassMaps  []QoSClassMap  `json:"class_maps,omitempty"`
 	PolicyMaps []QoSPolicyMap `json:"policy_maps,omitempty"`
 	Interfaces []QoSInterface `json:"interfaces,omitempty"`
+	// ControlPlane is "control-plane / service-policy input NAME" (copp.go)
+	ControlPlane string `json:"control_plane,omitempty"`
 }
 
 // QoSClassMap is "class-map [match-any|match-all] NAME". IOS's default is match-all.
@@ -51,6 +53,10 @@ type QoSMatch struct {
 	Protocol    string `json:"protocol,omitempty"`     // ip or ipv6
 	LengthMin   int    `json:"length_min,omitempty"`   // "match packet length min N max M"
 	LengthMax   int    `json:"length_max,omitempty"`
+	// qos_vlan.go
+	InputInterface string `json:"input_interface,omitempty"` // "match input-interface IF"
+	VLANs          []int  `json:"vlans,omitempty"`           // "match vlan N N-M", sorted
+	CoS            []int  `json:"cos,omitempty"`             // "match cos N...": 802.1p of the received frame
 }
 
 // QoSPolicyMap is "policy-map NAME". Default is "class class-default", which takes
@@ -79,18 +85,29 @@ type QoSClass struct {
 	Police             *QoSPolice `json:"police,omitempty"`
 	SetDSCP            *int       `json:"set_dscp,omitempty"`
 	SetPrecedence      *int       `json:"set_precedence,omitempty"`
+	SetCoS             *int       `json:"set_cos,omitempty"`        // 802.1p of the sent frame (qos_vlan.go)
 	ServicePolicy      string     `json:"service_policy,omitempty"` // child policy
 }
 
-// QoSPolice is "police cir BPS [bc BYTES] conform-action A exceed-action A".
-// Actions: transmit, drop, set-dscp-transmit (with the DSCP value).
+// QoSPolice is "police cir BPS [bc BYTES] [pir BPS] [be BYTES] conform-action A
+// exceed-action A [violate-action A]", or in packets "police rate N pps [burst N
+// packets] [peak-rate N pps] [peak-burst N packets] ..." (qos_police.go).
+// Actions: transmit, drop, set-dscp-transmit and set-prec-transmit (both keep the
+// DSCP value; a precedence is the class selector of eight times its value).
 type QoSPolice struct {
-	CIR         uint64 `json:"cir"`          // bits per second
-	Bc          uint64 `json:"bc,omitempty"` // bytes; default max(1500, CIR/8/4)
+	CIR uint64 `json:"cir,omitempty"` // bits per second, or packets per second with PPS
+	Bc  uint64 `json:"bc,omitempty"`  // bytes; default max(1500, CIR/8/4); packets with PPS
+	// PIR makes it the two-rate policer of RFC 2698; without it, Be or Violate
+	// make it the single-rate three-colour policer of RFC 2697.
+	PIR         uint64 `json:"pir,omitempty"`
+	Be          uint64 `json:"be,omitempty"` // excess burst, or peak burst with PIR
+	PPS         bool   `json:"pps,omitempty"`
 	Conform     string `json:"conform,omitempty"`
 	ConformDSCP int    `json:"conform_dscp,omitempty"`
 	Exceed      string `json:"exceed,omitempty"`
 	ExceedDSCP  int    `json:"exceed_dscp,omitempty"`
+	Violate     string `json:"violate,omitempty"` // "" is the exceed action, as on IOS
+	ViolateDSCP int    `json:"violate_dscp,omitempty"`
 }
 
 // QoSInterface is "service-policy input|output NAME" on an interface.
@@ -179,13 +196,19 @@ func validatePoliceAction(what, a string, dscp int) error {
 		return nil
 	case "set-dscp-transmit":
 		return validDSCP(dscp)
+	case "set-prec-transmit":
+		if dscp%8 != 0 {
+			return fmt.Errorf("%s set-prec-transmit: DSCP %d is not a precedence (a multiple of 8)", what, dscp)
+		}
+		return validDSCP(dscp)
 	}
-	return fmt.Errorf("%s %q: transmit, drop or set-dscp-transmit", what, a)
+	return fmt.Errorf("%s %q: transmit, drop, set-dscp-transmit or set-prec-transmit", what, a)
 }
 
 func validateQoSMatch(c *Config, cm *QoSClassMap, m QoSMatch) error {
 	n := 0
-	for _, set := range []bool{m.Any, len(m.DSCP) > 0, len(m.Precedence) > 0, m.AccessGroup != "", m.Protocol != "", m.LengthMin != 0 || m.LengthMax != 0} {
+	for _, set := range []bool{m.Any, len(m.DSCP) > 0, len(m.Precedence) > 0, m.AccessGroup != "", m.Protocol != "", m.LengthMin != 0 || m.LengthMax != 0,
+		m.InputInterface != "", len(m.VLANs) > 0, len(m.CoS) > 0} {
 		if set {
 			n++
 		}
@@ -227,6 +250,9 @@ func validateQoSMatch(c *Config, cm *QoSClassMap, m QoSMatch) error {
 		if _, err := qosACLRules(c, m.AccessGroup); err != nil {
 			return err
 		}
+	}
+	if err := validateQoSMatchL2(m); err != nil { // qos_vlan.go
+		return err
 	}
 	if m.Any && m.Not {
 		return errors.New("match not any matches nothing")
@@ -281,16 +307,16 @@ func validateQoSClass(q *QoSConfig, pm *QoSPolicyMap, cl QoSClass) error {
 		return fmt.Errorf("%s: queue-limit must be 1-65535 packets", where)
 	}
 	if p := cl.Police; p != nil {
-		if p.CIR < 8000 {
-			return fmt.Errorf("%s: police cir must be at least 8000 bit/s", where)
-		}
-		if p.Bc != 0 && p.Bc < 1000 {
-			return fmt.Errorf("%s: police bc must be at least 1000 bytes", where)
+		if err := p.validateRates(); err != nil { // qos_police.go
+			return fmt.Errorf("%s: %w", where, err)
 		}
 		if err := validatePoliceAction("conform-action", p.Conform, p.ConformDSCP); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
 		}
 		if err := validatePoliceAction("exceed-action", p.Exceed, p.ExceedDSCP); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
+		}
+		if err := validatePoliceAction("violate-action", p.Violate, p.ViolateDSCP); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
 		}
 	}
@@ -305,21 +331,17 @@ func validateQoSClass(q *QoSConfig, pm *QoSPolicyMap, cl QoSClass) error {
 	if cl.SetPrecedence != nil && (*cl.SetPrecedence < 0 || *cl.SetPrecedence > 7) {
 		return fmt.Errorf("%s: set precedence must be 0-7", where)
 	}
+	if cl.SetCoS != nil && (*cl.SetCoS < 0 || *cl.SetCoS > 7) {
+		return fmt.Errorf("%s: set cos must be 0-7", where)
+	}
 	if cl.ServicePolicy != "" {
 		ch := q.policyMap(cl.ServicePolicy)
 		switch {
 		case ch == nil:
 			return fmt.Errorf("%s: service-policy %s is not configured", where, cl.ServicePolicy)
-		case ch.Name == pm.Name:
-			return fmt.Errorf("%s: a policy cannot contain itself", where)
 		}
-		for _, c2 := range ch.all() {
-			if c2.ServicePolicy != "" {
-				return fmt.Errorf("%s: service-policy %s has a child policy itself (two levels at most)", where, ch.Name)
-			}
-		}
-		if q.queuing(ch) && cl.ShapeBps == 0 && cl.ShapePercent == 0 {
-			return fmt.Errorf("%s: a child policy with queuing actions needs \"shape average\" in the parent class", where)
+		if q.queuing(ch) && cl.ShapeBps == 0 && cl.ShapePercent == 0 && cl.BandwidthKbps == 0 && cl.BandwidthPercent == 0 && cl.BandwidthRemaining == 0 {
+			return fmt.Errorf("%s: a child policy with queuing actions needs \"shape average\" or \"bandwidth\" in the parent class", where)
 		}
 		if cl.FairQueue != "" || cl.RandomDetect || cl.QueueLimit != 0 {
 			return fmt.Errorf("%s: a class with a child policy has no queue of its own (move fair-queue, random-detect and queue-limit into the child)", where)
@@ -363,22 +385,22 @@ func validatePolicyRates(pm *QoSPolicyMap) error {
 	return nil
 }
 
-// validateInputPolicy refuses what a policy on input cannot do: Linux has no
-// queue on input, as IOS has none.
-func (q *QoSConfig) validateInputPolicy(pm *QoSPolicyMap) error {
+// qosMaxLevels is how deep policies nest, as on IOS.
+const qosMaxLevels = 3
+
+// levels is the depth of a policy tree, qosMaxLevels+1 when it is deeper (or a
+// loop). It runs before everything that walks the tree.
+func (q *QoSConfig) levels(pm *QoSPolicyMap, limit int) int {
+	if limit == 0 {
+		return 1
+	}
+	n := 0
 	for _, cl := range pm.all() {
-		if cl.queuing() {
-			return fmt.Errorf("service-policy input %s: class %s: only police, set and child policies work on input (no queuing)", pm.Name, cl.Class)
-		}
-		if cl.ServicePolicy != "" {
-			if ch := q.policyMap(cl.ServicePolicy); ch != nil {
-				if err := q.validateInputPolicy(ch); err != nil {
-					return err
-				}
-			}
+		if ch := q.policyMap(cl.ServicePolicy); ch != nil {
+			n = max(n, q.levels(ch, limit-1))
 		}
 	}
-	return nil
+	return n + 1
 }
 
 func (q *QoSConfig) treeSize(pm *QoSPolicyMap) int {
@@ -425,6 +447,17 @@ func validateQoS(c *Config) error {
 		}
 		if !cm.MatchAny && acls > 1 {
 			return fmt.Errorf("class-map %s: a match-all class-map takes one access-group", cm.Name)
+		}
+	}
+	for i := range q.PolicyMaps { // before what walks the trees
+		pm := &q.PolicyMaps[i]
+		for _, cl := range pm.all() {
+			if cl.ServicePolicy == pm.Name {
+				return fmt.Errorf("policy-map %s class %s: a policy cannot contain itself", pm.Name, cl.Class)
+			}
+		}
+		if q.levels(pm, qosMaxLevels) > qosMaxLevels {
+			return fmt.Errorf("policy-map %s: its child policies are nested too deeply (three levels at most)", pm.Name)
 		}
 	}
 	seen = map[string]bool{}
@@ -489,13 +522,14 @@ func validateQoS(c *Config) error {
 				return fmt.Errorf("interface %s: service-policy %s: policy-map is not configured", qi.Name, p)
 			}
 		}
-		if qi.Input != "" {
-			if err := q.validateInputPolicy(q.policyMap(qi.Input)); err != nil {
-				return fmt.Errorf("interface %s: %w", qi.Name, err)
-			}
+		if err := q.validateDirection(qi.Name, qi.Input, "input"); err != nil { // qos_vlan.go
+			return err
+		}
+		if err := q.validateDirection(qi.Name, qi.Output, "output"); err != nil {
+			return err
 		}
 	}
-	return nil
+	return q.validateControlPlane() // copp.go
 }
 
 // qosVPPModes puts the ports with a service-policy in kernel mode: the queues,
