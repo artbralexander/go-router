@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"fmt"
 	"log/slog"
 	mrand "math/rand"
@@ -502,5 +503,22 @@ func TestCMapTransport(t *testing.T) {
 	}
 	if got := a.forward(testPkt("192.0.2.1", "198.51.100.1", 6, 179, 4000)); got != "clear" {
 		t.Error("the other direction's port:", got)
+	}
+}
+
+// The kernel keeps the request of a daemon that is gone, and is silent about the same reqid.
+func TestIKEReqidsDifferAfterRestart(t *testing.T) {
+	env := ikeEnv{Now: time.Now, Rand: rand.Reader}
+	seen := map[uint32]bool{}
+	for range 20 {
+		e := newIKEEngine(env)
+		id := e.newReqid()
+		if !isIPsecIfID(id) || id == ipsecIfIDBase || id == e.newReqid() {
+			t.Fatalf("reqid %#x", id)
+		}
+		seen[id] = true
+	}
+	if len(seen) < 18 {
+		t.Fatalf("20 starts used only %d different first reqids", len(seen))
 	}
 }

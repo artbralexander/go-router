@@ -324,6 +324,10 @@ func newIKEEngine(env ikeEnv) *ikeEngine {
 	e := &ikeEngine{env: env, conns: map[string]*ikeConn{}, sas: map[ikeSPI]*ikeSA{}, reqids: map[uint32]*cmapFlow{}}
 	e.certs, e.contactRecent = pkiCertStore{}, ikeContactRecent
 	e.glob = ikeGlobals{CookieAt: ikeCookieAt, Keepalive: ikeNATKeepalive, FragSize: ikeDefaultFrag}
+	// The kernel keeps an acquire's state for 30 s, also after this program has ended, and
+	// asks for no SA with the same reqid and peer meanwhile. So a start uses other numbers
+	// than the one before it.
+	e.reqSeq = binary.BigEndian.Uint32(e.random(4))
 	return e
 }
 

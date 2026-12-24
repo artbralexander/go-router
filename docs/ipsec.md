@@ -856,7 +856,10 @@ itself. Other vendors are untested.
   not know the interface when it looks for a policy, so there is one that accepts anything
   with or without ESP, per IP version; each SA's own selector limits what comes out of
   it, and the shield refuses what should have come encrypted. The kernel's acquire
-  messages start the negotiation. It does not look at policies bound to an interface for
+  messages start the negotiation. The kernel remembers a request for 30 s and sends no
+  second one for the same reqid and peer meanwhile, so the reqids start at a random number
+  with each start of the daemon: what the previous one left does not delay the first
+  traffic after a restart. The kernel does not look at policies bound to an interface for
   IPv6 packets of the router itself, so an nftables route hook flips a bit in their mark
   (0x80000000), which makes it route them again, and then it does. IKE's sockets bypass all
   policies. Priorities start with 0x43. A list with ports has fragments reassembled by
