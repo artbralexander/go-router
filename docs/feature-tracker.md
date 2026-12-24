@@ -359,9 +359,9 @@ What [port access control](dot1x.md) does not have yet, and what of it is worth 
 |---|---|---|
 | Downloadable access lists by name: the server names a list, the router fetches it with a request of its own and keeps it while a host uses it | `ACS:CiscoSecure-Defined-ACL` (ISE sends every list this way) | merging: [dot1x.md](dot1x.md#downloadable-access-lists) |
 | An access list for hosts before they authenticate, which the server's list replaces (low-impact mode) | `ip access-group` with `authentication open` | planned |
-| Hosts that are in go to the critical VLAN too when the servers die | `authentication event server dead action reinitialize vlan` | planned |
-| Hosts leave the critical VLAN one after the other when a server is back, so that it is not flooded | `authentication critical recovery delay` | planned |
-| A host that spoke 802.1X once does not get into the guest VLAN, unless this is set | `dot1x guest-vlan supplicant` | to be checked against what the router does now |
+| Hosts that are in go to the critical VLAN too when the servers die | `authentication event server dead action reinitialize vlan` | merging |
+| Hosts leave the critical VLAN one after the other when a server is back, so that it is not flooded | `authentication critical recovery delay` | merging |
+| A host that spoke 802.1X once does not get into the guest VLAN, unless this is set | `dot1x guest-vlan supplicant` | merging: the router always kept such hosts out; the command that lets them in is new |
 | The router logs in at the switch it is connected to | `dot1x pae supplicant`, `dot1x credentials`, `eap profile` | planned, last: EAP-TLS and PEAP with MSCHAPv2 |
 
 Not planned, with the reason:

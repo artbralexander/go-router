@@ -96,6 +96,8 @@ answers and the log show who would have been refused.
 |---|---|
 | `dot1x system-auth-control` | Turns 802.1X on. Without it `dot1x pae authenticator` does nothing, as on IOS: a port with `port-control auto` is then **open**, unless it also has `mab`. |
 | `dot1x critical eapol` | Sends EAP-Success to hosts that are let in because no server answers. |
+| `dot1x guest-vlan supplicant` | Hosts that have spoken 802.1X and then stay silent may get into the guest VLAN too. Without it a port whose hosts speak 802.1X has no guests until its link goes down. |
+| `authentication critical recovery delay MS` | When a RADIUS server is back, let the critical hosts authenticate again one after the other, this many milliseconds apart (1-10000), instead of each as soon as it notices. For `event server alive action reinitialize`. |
 | `aaa authentication dot1x default group radius\|NAME ...` | The servers that decide. Without it no host gets in. Up to four groups; the next one is asked when no server of the one before answers. TACACS+ and `local` cannot carry EAP. |
 | `aaa authorization network default group radius\|NAME` | Follow the VLAN and the access list in the server's answer. **Without it they are ignored**, as on IOS, and a warning is logged. |
 | `aaa accounting dot1x default start-stop\|stop-only group radius\|NAME` | Accounting records for the sessions. |
@@ -127,6 +129,7 @@ the source interface of a group.
 | `authentication event no-response action authorize vlan ID` | The guest VLAN, for hosts that do not speak 802.1X and that MAB, if it is on, does not know. |
 | `authentication event server dead action authorize [vlan ID]` | Let hosts in when no RADIUS server answers (critical authentication), in this VLAN or the port's own. |
 | `authentication event server dead action authorize voice` | The same for devices that send in the voice VLAN. |
+| `authentication event server dead action reinitialize vlan ID` | Hosts that **are** in go to this VLAN as well when no RADIUS server answers. The router finds out when any host has to be asked about; then the hosts of every port with this line move at once, and lose the access list the server gave them. Voice devices stay as they are. Without this line a host that is in keeps its access until the servers are back. Hosts that come new need `action authorize` too. |
 | `authentication event server alive action reinitialize` | Authenticate the critical hosts when a server answers again. The router asks every 30 seconds. |
 | `dot1x timeout tx-period SECONDS` | Between identity requests (default 30). |
 | `dot1x timeout quiet-period SECONDS` | Pause after a rejected login (default 60). |

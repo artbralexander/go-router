@@ -39,6 +39,7 @@ interface eth1
  authentication event fail retry 1 action authorize vlan 30
  authentication event server dead action authorize vlan 30
  authentication event server dead action authorize voice
+ authentication event server dead action reinitialize vlan 30
  authentication event no-response action authorize vlan 30
  authentication event server alive action reinitialize
  authentication host-mode multi-domain
@@ -70,6 +71,8 @@ interface eth3
  authentication port-control force-unauthorized
 dot1x system-auth-control
 dot1x critical eapol
+dot1x guest-vlan supplicant
+authentication critical recovery delay 500
 `
 
 func TestIOSDot1xRoundTrip(t *testing.T) {
