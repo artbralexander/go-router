@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,7 +81,7 @@ func yNative(n *yNode, t reflect.Type, state bool) {
 	}
 	for i := range t.NumField() {
 		f := t.Field(i)
-		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		name, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
 		if f.Tag.Get("json") == "-" {
 			continue
 		}
@@ -101,7 +102,10 @@ func yNative(n *yNode, t reflect.Type, state bool) {
 			name = f.Name
 		}
 		if !have(name) {
-			yField(n, name, f.Type, state)
+			k := yField(n, name, f.Type, state)
+			if k != nil && k.Kind == yLeaf && slices.Contains(strings.Split(opts, ","), "string") {
+				k.Type.Quoted = true
+			}
 		}
 	}
 	for _, lt := range later {
@@ -400,6 +404,9 @@ func toYNativeJSON(kids []*yData, skip string) map[string]any {
 func yNativeValue(ds []*yData) any {
 	n := ds[0].N
 	scalar := func(d *yData) any {
+		if n.Type.Quoted {
+			return d.V
+		}
 		switch n.Type.Base {
 		case "boolean":
 			return d.V == "true"

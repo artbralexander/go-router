@@ -56,6 +56,8 @@ type yType struct {
 	Enum []string // enumeration, or the identities ("module:name") of an identityref
 	Min  int64    // with Max: the range of an integer type
 	Max  int64
+	// Quoted: bgprouter's own JSON holds the number as a string (the json tag's ",string")
+	Quoted bool
 }
 
 // yNode is a schema node.
