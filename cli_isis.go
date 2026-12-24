@@ -61,6 +61,9 @@ func (c *cliCtx) showISISSummary() error {
 		if l.Auth != "" {
 			fmt.Fprintf(c.out, ", authentication %s", l.Auth)
 		}
+		if l.SPFState != "" {
+			fmt.Fprintf(c.out, ", SPF %s", l.SPFState)
+		}
 		fmt.Fprintln(c.out)
 	}
 	up := 0
@@ -70,6 +73,7 @@ func (c *cliCtx) showISISSummary() error {
 		}
 	}
 	fmt.Fprintf(c.out, "  Circuits: %d, adjacencies up: %d\n", len(st.Circuits), up)
+	isisOptSummary(c.out, st.ISISOptStatus) // isis_opts.go
 	return nil
 }
 
@@ -89,6 +93,12 @@ func (c *cliCtx) showISISInterfaces(detail bool) error {
 	for _, i := range st.Circuits {
 		fmt.Fprintf(c.out, "Interface %s, state %s, circuit id 0x%02x\n", i.Name, i.State, i.ID)
 		fmt.Fprintf(c.out, "  Type: %s, level: %s, metric: %d, address %s\n", i.Type, i.Levels, i.Metric, i.Address)
+		if i.Metric6 != 0 {
+			fmt.Fprintf(c.out, "  Metric in the ipv6-unicast topology: %d\n", i.Metric6)
+		}
+		if i.LDPSync != "" {
+			fmt.Fprintf(c.out, "  %s\n", i.LDPSync)
+		}
 		fmt.Fprintf(c.out, "  Hello interval %ds, multiplier %d", i.Hello, i.Mult)
 		if i.Type == "lan" {
 			fmt.Fprintf(c.out, ", priority %d", i.Priority)
@@ -126,6 +136,12 @@ func (c *cliCtx) showISISNeighbors(detail bool) error {
 			fmt.Fprintf(c.out, ", priority %d", a.Priority)
 		}
 		fmt.Fprintln(c.out)
+		if a.Topology != "" {
+			fmt.Fprintf(c.out, "    Topologies: %s\n", a.Topology)
+		}
+		if a.Helping {
+			fmt.Fprintln(c.out, "    Graceful restart: helping this neighbor")
+		}
 	}
 	return nil
 }
@@ -175,17 +191,21 @@ func (c *cliCtx) showISISTopology() error {
 	if err != nil {
 		return err
 	}
-	for n := 1; n <= 2; n++ {
+	for i := 0; i < 4; i++ { // the standard topology of both levels, then IPv6's
+		n, mt, speak := i%2+1, "", "IP"
+		if i > 1 {
+			mt, speak = mtName(mtIPv6), "IPv6 (multi-topology)"
+		}
 		var rows []ISISTopoStatus
 		for _, t := range st.Topology {
-			if t.Level == n {
+			if t.Level == n && t.Topology == mt {
 				rows = append(rows, t)
 			}
 		}
 		if len(rows) == 0 {
 			continue
 		}
-		fmt.Fprintf(c.out, "\nIS-IS paths to level-%d routers that speak IP\n", n)
+		fmt.Fprintf(c.out, "\nIS-IS paths to level-%d routers that speak %s\n", n, speak)
 		w := c.tab()
 		fmt.Fprintln(w, "Vertex\tMetric\tNext-Hop\tInterface\tParent")
 		for _, t := range rows {

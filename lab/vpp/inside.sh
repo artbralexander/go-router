@@ -228,6 +228,29 @@ protocol ospf v3 o4 { ipv4 { import all; export none; }; area 0 { interface "eth
 protocol ospf v3 o6 { ipv6 { import all; export none; }; area 0 { interface "eth0" { hello 2; dead 8; }; interface "dum0" { stub; }; }; }
 BIRD
 ip netns exec host1 bird -c /tmp/bird.conf -s /run/bird1.ctl -P /run/bird1.pid
+# and FRR's isisd, with IPv6 in a topology of its own (isis_mt.go), announcing 10.96.9.1 and
+# 2001:db8:96:9::1
+ip netns exec host1 sh -c 'ip link add dum1 type dummy; ip link set dum1 up; ip addr add 10.96.9.1/32 dev dum1; ip -6 addr add 2001:db8:96:9::1/128 dev dum1 nodad'
+mkdir -p /run/h1 && chown frr:frr /run/h1
+cat >/run/h1/frr.conf <<CFG
+hostname host1
+interface eth0
+ ip router isis 1
+ ipv6 router isis 1
+ isis network point-to-point
+interface dum1
+ ip router isis 1
+ ipv6 router isis 1
+ isis passive
+router isis 1
+ net 49.0001.0000.0000.0009.00
+ is-type level-2-only
+ topology ipv6-unicast
+CFG
+chown frr:frr /run/h1/frr.conf
+for dm in zebra isisd; do
+  ip netns exec host1 /usr/lib/frr/$dm -d -N h1 -i /run/h1/$dm.pid --vty_socket /run/h1 -z /run/h1/zserv.api -f /run/h1/frr.conf 2>/dev/null
+done
 
 # an OSPF neighbour in VRF red: FRR in host4's namespace, behind vpp4, announcing
 # 10.97.5.1 to the router's OSPF instance in the VRF (igp_vrf.go)
@@ -311,6 +334,8 @@ interface vpp1
  ospfv3 dead-interval 8
  ipv6 ospf hello-interval 2
  ipv6 ospf dead-interval 8
+ ip router isis
+ isis network point-to-point
 !
 interface vpp2
  ip address 10.91.2.1/24
@@ -410,6 +435,12 @@ router bgp 65001
   neighbor 192.0.2.2 activate
  exit-address-family
 !
+router isis
+ net 49.0001.0000.0000.0001.00
+ address-family ipv6
+  multi-topology
+ exit-address-family
+!
 l2vpn evpn
  vtep source 10.91.6.1
  vni 10100
@@ -492,6 +523,8 @@ wait_for 30 "OSPFv3 summary-prefix: VPP drops what the summaries cover" sh -c "$
 bgprouter cli -c "configure terminal" -c "no ip route 198.19.5.0 255.255.255.0 Null0" -c "no ipv6 route 2001:db8:77:5::/64 Null0" -c "router ospfv3 1" -c "address-family ipv4 unicast" -c "no summary-prefix 198.19.0.0 255.255.0.0" -c "exit-address-family" \
   -c "ipv6 router ospf 1" -c "no redistribute static" -c "no summary-prefix 2001:db8:77::/48" -c "end" | grep '%'
 wait_for 30 "OSPFv3 summary-prefix removed: gone from VPP" sh -c "! $V show ip fib 198.19.0.0/16 | grep -q '^198.19.0.0/16' && ! $V show ip6 fib 2001:db8:77::/48 | grep -q '^2001:db8:77::/48'"
+wait_for 60 "IS-IS over a VPP port: IPv4 route from FRR in VPP" sh -c "$V show ip fib 10.96.9.1/32 | grep -q '10.91.1.10 host-veth1'"
+wait_for 30 "IS-IS multi-topology: route of the IPv6 topology in VPP" sh -c "$V show ip6 fib 2001:db8:96:9::1/128 | grep -q 'fe80::.*host-veth1'"
 wait_for 30 "IPv6 VRF static route in VPP table 1001" sh -c "$V show ip6 fib table 1001 2001:db8:97::/64 | grep -q '2001:db8:94::10 host-veth4'"
 
 echo "== Forwarding in VPP =="

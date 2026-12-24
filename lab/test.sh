@@ -48,7 +48,7 @@ services|3|lab|1800|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
 containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, the LAN guard, switching (mirroring, storm control, private VLANs, CDP, UDLD), alerts, history graphs, IP SLA; containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist languard switching alerts history sla)
 network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HSRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, DNS blocklists, tunnels, DMVPN, WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
 management|3|lab|2400|AAA, automation (Ansible), configuration management, diagnostics, PKI, ACME, RESTCONF, system services, sFlow; management:NAME runs one (aaa acme automation cfgmgmt diag pki restconf system sflow)
-interop|3|lab|5400|small FRR labs: addpath aspa bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpnirb evpnmh igpinterop igpsecondary igpvrf multicast ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink stayrtr vpnexport; interop:NAME runs one
+interop|3|lab|5400|small FRR labs: addpath aspa bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpnirb evpnmh igpinterop igpsecondary igpvrf isisopts multicast ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink stayrtr vpnexport; interop:NAME runs one
 labnet|4|lab|2400|12-node Go+FRR network with route reflectors and failure scenarios
 mpls|4|vm|3600|MPLS/LDP/L3VPN against FRR on a kernel with MPLS; mpls:BACKEND, mpls:all runs every backend
 ipsec-vpn|4|vm|5400|IPsec: protected GRE and DMVPN (strongSwan, FRR nhrpd, NAT, VRFs), CRL and OCSP, remote access with EAP and RADIUS, in the VM (lab/ipsec/vpn.sh); ipsec-vpn:SECTION runs one
@@ -492,7 +492,7 @@ s_interop() {
   ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-addpath aspa bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpnirb evpnmh igpinterop igpsecondary igpvrf multicast ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink stayrtr vpnexport}; do
+  for l in ${2:-addpath aspa bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpnirb evpnmh igpinterop igpsecondary igpvrf isisopts multicast ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink stayrtr vpnexport}; do
     # its routers find each other with router advertisements, which the daemon's bridge filter would drop
     [ "$l" = bgp-unnumbered ] && sysctl -qw net.bridge.bridge-nf-call-ip6tables=0 2>/dev/null
     list+=("bash lab/$l/verify.sh")

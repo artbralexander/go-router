@@ -757,3 +757,10 @@ router in several areas:
   IOS look at `show ip ospf`: with RFC 1583 compatibility there, configure `compatible rfc1583` here.
 - A border router without a full neighbor in the backbone uses the summaries of its other areas
   (RFC 3509), where it had no route to other areas before. With `ospf abr-type standard` it looks at the backbone only, as before.
+
+### IS-IS: graceful restart helper
+
+**Changed after 0.3.0.** Nothing is translated, and everything new is off, with one exception: the
+router now helps a neighbor that restarts gracefully (RFC 8706), as IOS does. It keeps the
+adjacency of a neighbor whose hellos ask for it, for the neighbor's hold time. `nsf ietf helper
+disable` under `router isis` turns that off.

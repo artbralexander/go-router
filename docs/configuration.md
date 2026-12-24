@@ -1880,7 +1880,8 @@ the wait: after that the normal metric is used even without LDP. `no mpls ldp ig
 an interface excludes it. Interfaces without `mpls ip`, and every interface while LDP does
 not run, are not affected. JSON: `mpls_ldp_sync` in `ospf`; `igp_sync_holddown` and
 `igp_sync_disabled` (interface names) in `mpls`. All three change in place, without
-restarting LDP or OSPF. Only OSPFv2 waits; IS-IS and OSPFv3 do not.
+restarting LDP or OSPF. IS-IS does the same with `mpls ldp sync` under
+`router isis` ([below](#is-is-ldp-synchronization)); OSPFv3 does not wait.
 
 ### MPLS forwarding backend (experimental)
 
@@ -2790,17 +2791,31 @@ router isis
  default-information originate
  area-password clear|md5|hmac-sha-1|hmac-sha-256|hmac-sha-384|hmac-sha-512 KEY [key-id N]
  domain-password ...                           ! same forms; Level-2
- lsp-mtu N | lsp-refresh-interval S | max-lsp-lifetime S | lsp-gen-interval S | spf-interval S
+ lsp-mtu N | lsp-refresh-interval S | max-lsp-lifetime S | lsp-gen-interval S
+ spf-interval S [INITIAL-MS SECOND-MS]         ! two more numbers: exponential back-off
+ spf-delay-ietf init-delay MS short-delay MS long-delay MS holddown MS time-to-learn MS   ! RFC 8405
  maximum-paths N                               ! default 8
  advertise passive-only
  set-attached-bit | ignore-attached-bit | ignore-lsp-errors
  redistribute isis [ip] level-2 into level-1 [route-map NAME]   ! leak L2 routes into L1
  passive-interface IF|ADDRESS
+ purge-originator                              ! name the originator in purges (RFC 6232)
+ mpls ldp sync                                 ! largest metric until LDP is up on the link
+ nsf ietf                                      ! graceful restart (RFC 8706)
+ nsf t3 manual 60                              ! how long the neighbors wait (default 120 s)
+ nsf ietf helper disable                       ! do not help neighbors that restart
+ distance N                                    ! IPv4 routes; default 115
+ summary-address 10.1.0.0 255.255.0.0 [level-1|level-1-2|level-2] [metric N]
  redistribute connected|static|bgp|ospf|dhcp [level-1|level-2|level-1-2] [metric 0-16777215] [route-map NAME]
+ address-family ipv6
+  multi-topology [transition]                  ! IPv6 in a topology of its own (RFC 5120)
+  distance N                                   ! IPv6 routes; default 115
+  summary-prefix 2001:db8:1::/48 [level-1|level-1-2|level-2] [metric N]
 !
 interface eth3
  ip router isis
  isis metric 10
+ isis ipv6 metric 30                           ! in the IPv6 topology; default: isis metric
  isis circuit-type level-1|level-1-2|level-2-only
  isis network point-to-point|broadcast
  isis hello-interval S | isis hello-multiplier N | isis csnp-interval S
@@ -2829,6 +2844,101 @@ metric the Level-1 LSP carries. A route the map denies, or one that matches no e
 not leaked. IOS's `distribute-list ACL` form is not supported: use a route-map with a
 prefix list. JSON: `leak_level2_into_level1_route_map`. Both apply in place (our LSPs are
 regenerated, adjacencies stay up).
+
+None of the settings in the sections below is on unless it is configured, except the
+graceful restart helper. The JSON names are fields of `isis`. Checked against FRR and
+between bgprouters in `lab/isisopts`.
+
+### IS-IS multi-topology
+
+By default IS-IS computes one tree, and IPv6 prefixes follow it. A link without IPv6 on the
+shortest path then loses IPv6 traffic, and a neighbor that uses multi-topology (`topology
+ipv6-unicast` on FRR, `multi-topology` on IOS) offers IPv6 prefixes only in a form that belongs
+to another topology, so they are not used. `multi-topology` under `address-family ipv6` gives
+IPv6 its own topology (RFC 5120, MT-ID 2): its own links, tree and metrics. IPv4 stays in the
+standard topology.
+
+- A link is in the IPv6 topology when it has an IPv6 link-local address and, on a
+  point-to-point link, the neighbor announces the topology as well.
+- `isis ipv6 metric N` on an interface sets the metric there; without it the link has its
+  `isis metric`. It has no effect without `multi-topology`.
+- **All routers of an area (or of the Level-2 backbone) must agree.** A router without
+  multi-topology does not see the IPv6 prefixes of one with it. To change a running network
+  over, configure `multi-topology transition` on every router first: they announce both forms
+  and keep computing one tree. Then remove `transition` router by router.
+- `metric-style narrow` has no effect on this topology: its metrics are always wide.
+
+JSON: `multi_topology` (`on` or `transition`), and `ipv6_metric` of an interface.
+
+### IS-IS SPF timers
+
+Without a setting, SPF runs within half a second after a change. `spf-interval S` keeps S
+seconds between two runs. The two others react at once and slow down while the network is
+unstable:
+
+- `spf-interval 5 50 200` (IOS): the first run 50 ms after a change, the next at least 200 ms
+  later, then 400, 800 ms and so on up to 5 s; back to 50 ms after 10 quiet seconds.
+- `spf-delay-ietf init-delay 50 short-delay 200 long-delay 5000 holddown 10000 time-to-learn
+  500` (RFC 8405, FRR's syntax): `init-delay` for the first change, `short-delay` for those in the
+  next `time-to-learn` ms, `long-delay` after that, until there was no change for `holddown`
+  ms. Configure the same values on all routers of an area, so that they compute at about the
+  same time. It takes precedence over `spf-interval`.
+
+JSON: `spf_interval` with `spf_initial_wait` and `spf_second_wait` (ms); `spf_delay_ietf`.
+
+### IS-IS purge originator
+
+With `purge-originator` a purge (an LSP that is removed from all databases) names the router
+that sent it, and a purge received without a name gets this router's and its neighbor's. `show
+isis database detail` prints them. When another router purges an LSP of this one, the log has
+a warning with the name, with or without this setting. Routers that authenticate LSPs strictly by RFC 5304 drop
+purges with content: use it only where all follow RFC 6233. JSON: `purge_originator`.
+
+### IS-IS LDP synchronization
+
+`mpls ldp sync` under `router isis` announces a link with metric 16777214 (63 with narrow or
+transition metrics) while LDP is not up across it, as
+[for OSPF](#ldp-igp-synchronization-ospfv2): `mpls ldp igp sync holddown` and
+`no mpls ldp igp sync` on an interface apply to both. The metric in the IPv6 topology does not
+change, since LDP has labels for IPv4 only. In the default table only: in a VRF the line is
+refused. JSON: `mpls_ldp_sync`.
+
+### IS-IS summaries and distance
+
+`summary-address` and, for IPv6, `summary-prefix` replace the more specific prefixes in this
+router's own LSP of a level (Level 2 without a word), whether they come from the other level,
+from redistribution or from its interfaces. The summary is announced only while there is one
+of them, with their lowest metric or with the configured `metric`. A Null0 route for it drops
+traffic to a missing part, which would otherwise follow a default route back. Prefixes that
+other routers of the level announce are not changed: summarize on the border router.
+
+`distance N` changes the administrative distance (115) of the IPv4 routes of the instance, and
+in `address-family ipv6` of the IPv6 routes. 255 keeps them out of the routing table.
+JSON: `summaries`, `distance`, `ipv6_distance`.
+
+### IS-IS graceful restart
+
+With `nsf ietf` a planned stop of the daemon keeps traffic flowing (RFC 8706):
+
+- before it stops, the router tells its neighbors in its hellos to keep the adjacency for the
+  time of `nsf t3 manual` (default 120 s) and waits up to one second for their answer; the kernel
+  keeps the IS-IS routes;
+- the new process asks the neighbors for their databases and changes nothing meanwhile: it
+  sends no LSPs of its own and computes no routes;
+- when every neighbor from before is adjacent again and the databases are complete, or when
+  the time is over, it sends its LSPs, computes the routes and deletes the kernel routes
+  that are not used any more.
+
+A crash, `rc-service bgprouter stop` and a start after the time has passed are not graceful, as
+[for OSPF](#ospf-graceful-restart).
+
+**The neighbors must be helpers.** bgprouter is one by default (`nsf ietf helper disable` turns it
+off); IOS calls it "NSF-aware" and needs no configuration. FRR's isisd does not support it: it drops the
+adjacency as soon as the new process says hello, and traffic through it is interrupted.
+
+The SA bit is not sent: a router that starts without a restart can attract traffic before it
+knows all routes. `set-overload-bit on-startup S` prevents that. In a VRF `nsf ietf` is refused.
+JSON: `graceful_restart` (`restart`, `grace_period`), `graceful_restart_helper_disable`.
 
 ## BFD
 
@@ -3054,8 +3164,8 @@ ask for at most S seconds, and `helper enable A.B.C.D` (FRR) helps one router wh
 OSPFv3 has the same helper mode (RFC 5187): a link-scope Grace-LSA (type 0x000b) from a full
 neighbor keeps the adjacency and routes for the grace period.
 
-IS-IS graceful restart (RFC 8706, the restart TLV of RFC 5306) is not implemented: FRR's
-isisd, the reference this router is tested against, supports neither side.
+IS-IS has its own graceful restart, `nsf ietf` under `router isis`: see
+[IS-IS graceful restart](#is-is-graceful-restart).
 
 ## OSPFv3 stub area
 

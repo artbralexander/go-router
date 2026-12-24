@@ -139,7 +139,7 @@ have unit tests only.
 | NET | several `net` lines | one | partial: no area migration with several NETs |
 | Levels | `is-type`, `isis circuit-type` | the same | yes |
 | Address families on a circuit | `ip router isis`, `ipv6 router isis` | `ip router isis` carries both | partial: needs an IPv4 address, no IPv6-only circuit |
-| Multi-topology (RFC 5120) | `topology ipv6-unicast ...` | single topology | no: with an FRR router that uses it, IPv6 routes are missing |
+| Multi-topology (RFC 5120) | `topology ipv6-unicast` and others | `address-family ipv6`, `multi-topology [transition]`; `isis ipv6 metric` | yes for IPv6 unicast; no multicast, management or dst-src topologies |
 | Metric styles | `metric-style` | the same | yes |
 | Circuit settings | metric, hello, multiplier, CSNP, priority, **per level** | the same, for both levels | partial: not per level, no `psnp-interval`, no metric 0 |
 | Three-way handshake | `no isis three-way-handshake` | always sent; not required of the neighbor | partial: cannot be turned off |
@@ -149,21 +149,23 @@ have unit tests only.
 | Overload bit | `set-overload-bit [on-startup S]` | the same | yes |
 | Attached bit | `attached-bit receive ignore\|send` | `set-attached-bit`, `ignore-attached-bit` | yes |
 | LSP and SPF timers | per level | for both levels | partial: not per level |
-| SPF back-off (RFC 8405), prefix priority | `spf-delay-ietf`, `spf prefix-priority` | - | no |
+| SPF back-off (RFC 8405) | `spf-delay-ietf` | the same, and IOS's `spf-interval MAX INITIAL SECOND` | yes |
+| Prefix priority | `spf prefix-priority` | - | no |
 | Default route | `default-information originate ipv4\|ipv6 LEVEL [always] [metric] [route-map]` | `default-information originate` | partial: both families, always, metric 0 |
 | Redistribution | per family and level, metric, route-map | per level, metric, route-map | partial: not per family, no `table N` |
 | Route leaking | not implemented | `redistribute isis level-2 into level-1 [route-map]` | yes |
-| Summaries | not implemented | - | no (IOS has `summary-address`) |
-| Distance | not implemented for a whole instance | - | no (IOS has `distance`) |
+| Summaries | not implemented | `summary-address`, `summary-prefix` | yes |
+| Distance | not implemented for a whole instance | `distance`, per family | yes |
 | Multipath | as built (no command) | `maximum-paths N`, default 8 | yes |
-| Purge originator (RFC 6232), `log-pdu-drops`, `advertise-high-metrics` | yes | - | no |
+| Purge originator (RFC 6232) | `purge-originator` | the same | yes |
+| `log-pdu-drops`, `advertise-high-metrics` | yes | - | no |
 | BFD | `isis bfd [profile]` | `isis bfd` | partial: no profile per circuit |
-| LDP synchronization | `mpls ldp-sync` | - | no |
-| Graceful restart (RFC 8706) | not implemented | - | no |
+| LDP synchronization | `mpls ldp-sync` | `mpls ldp sync` | yes |
+| Graceful restart (RFC 8706) | not implemented | `nsf ietf`, helper on by default | yes, but for the SA bit |
 | Fast reroute | LFA, remote LFA, TI-LFA | - | no |
 | Traffic engineering | `mpls-te` | - | no |
 | Segment routing, SRv6, Flex-Algo | yes | - | no |
-| Clearing | `clear isis neighbor` | - | no |
+| Clearing | `clear isis neighbor` | `clear isis *`, `clear isis neighbors [WHO]` | yes |
 | Show | `show isis ...` | the same | partial: no database of one LSP, no `vrf all`; JSON through `/api/isis` |
 | Debugging | 14 topics | `debug isis` | partial: one topic |
 

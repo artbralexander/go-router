@@ -223,7 +223,7 @@ func isisKey(c ISISIfaceConf) string { return c.Name + "|" + c.Address }
 
 func isisCircuitFixed(c ISISIfaceConf) string {
 	c.Metric, c.Priority, c.BFD, c.HelloInterval, c.HelloMultiplier, c.CSNPInterval = 0, nil, false, 0, 0, 0
-	c.HelloPadding, c.PrefixSuppress = nil, false
+	c.HelloPadding, c.PrefixSuppress, c.Metric6 = nil, false, 0
 	return marshal(c)
 }
 
@@ -257,7 +257,7 @@ func (s *ISIS) reconfigure(cfg *ISISConfig) {
 		}
 		have[isisKey(ic)], used[c.id] = true, true
 		n := s.newCircuit(ic, c.ifc, c.id)
-		c.cfg, c.metric, c.prio, c.helloInt, c.mult, c.csnpInt, c.padding = ic, n.metric, n.prio, n.helloInt, n.mult, n.csnpInt, n.padding
+		c.cfg, c.metric, c.metric6, c.prio, c.helloInt, c.mult, c.csnpInt, c.padding = ic, n.metric, n.metric6, n.prio, n.helloInt, n.mult, n.csnpInt, n.padding
 		for _, a := range c.adjs {
 			if !ic.BFD {
 				for _, stop := range a.bfdStop {

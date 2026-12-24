@@ -367,6 +367,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/ospf/database":          {Sum: "OSPFv2 link state database", Query: "vrf type=LSA_type,_such_as_router id=Link_state_ID adv=Advertising_router self=1:_only_our_own", Out: []OSPFLSADetail{}},
 	"GET /api/ospf/border-routers":    {Sum: "OSPFv2 routes to border routers", Query: "vrf", Out: []OSPFBorderRouter{}},
 	"POST /api/ospf/clear":            {Sum: "Restart OSPFv2 or its adjacencies", Query: "what!=process_or_neighbor neighbor vrf", Out: json.RawMessage{}},
+	"POST /api/isis/clear":            {Sum: "Restart IS-IS or its adjacencies", Query: "what!=process_or_neighbor neighbor vrf", Out: json.RawMessage{}},
 	"GET /api/ospf":                   {Sum: "OSPFv2", Query: "vrf", Out: OSPFStatus{}},
 	"GET /api/ospf6":                  {Sum: "OSPFv3", Query: "vrf", Out: OSPF6Status{}},
 	"GET /api/ospfv3":                 {Sum: "OSPFv3 instances, one per address family", Query: "process af=ipv4_or_ipv6 vrf=VRF,_*_for_all contents=1", Out: []OSPFv3Instance{}},

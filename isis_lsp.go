@@ -84,6 +84,9 @@ func (s *ISIS) recvLSP(c *isisCircuit, level int, b []byte, src net.HardwareAddr
 	}
 	switch {
 	case cmp > 0:
+		if l.remaining() == 0 {
+			l = s.receivedPurge(lv, c, l, src) // isis_purge.go
+		}
 		if ours == nil || !bytes.Equal(ours.raw[26:], l.raw[26:]) || (ours.remaining() == 0) != (l.remaining() == 0) {
 			lv.spfDirty = true
 		}
@@ -131,6 +134,13 @@ func (s *ISIS) recvOwnLSP(lv *isisLevel, c *isisCircuit, cl *circLevel, l, ours 
 	if l.seq > lv.seqs[l.id] {
 		lv.seqs[l.id] = l.seq
 	}
+	if s.gr.restarting { // it is taken back when the restart is over (isis_gr.go)
+		s.grKeepOwn(lv, c, cl, l)
+		return
+	}
+	if l.remaining() == 0 {
+		s.logPurge(l) // isis_purge.go
+	}
 	if ours == nil || ours.remaining() == 0 {
 		if l.remaining() > 0 {
 			s.purgeOwn(lv, l.id, l.seq) // a fragment or pseudonode we no longer generate
@@ -144,7 +154,7 @@ func (s *ISIS) recvOwnLSP(lv *isisLevel, c *isisCircuit, cl *circLevel, l, ours 
 
 func (s *ISIS) recordLSP(l *isisLSP) {
 	id := sysOfLSP(l.id)
-	if l.id[6] != 0 || l.id[7] != 0 {
+	if l.id[6] != 0 || l.id[7] != 0 || l.life == 0 { // a purge has the name of who made it
 		return
 	}
 	for _, t := range l.tlvs() {
@@ -186,6 +196,9 @@ func (s *ISIS) recvSNP(c *isisCircuit, level int, b []byte, complete bool, src n
 	}
 	cl := c.ls[level]
 	listed := map[lspID]bool{}
+	if complete && s.gr.restarting {
+		cl.grSNP(b[:pl]) // isis_gr.go
+	}
 	for _, t := range parseTLVs(b[hl:pl]) {
 		if t.t != tlvLSPEntries {
 			continue
@@ -434,6 +447,7 @@ func (s *ISIS) reachability(lv *isisLevel) map[netip.Prefix]reachInfo {
 			add(netip.MustParsePrefix("::/0"), reachInfo{})
 		}
 	}
+	s.summarize(lv.n, r) // isis_summary.go
 	return r
 }
 
@@ -450,6 +464,9 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 		appendTLV(nil, tlvProtocols, []byte{0xcc, 0x8e}), appendTLV(nil, tlvHostname, []byte(s.hostname)))
 	rid := s.routerID.As4()
 	fixed = append(fixed, appendTLV(nil, tlvIPIfAddr, rid[:]))
+	if s.mtOn() {
+		fixed = append(fixed, s.mtTLV(lv)) // isis_mt.go
+	}
 
 	var wideIS, narrowIS [][]byte
 	addIS := func(n [7]byte, m uint32) {
@@ -463,12 +480,12 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 		}
 		if c.lan {
 			if cl := c.ls[lv.n]; cl.lanID != ([7]byte{}) {
-				addIS(cl.lanID, c.metric)
+				addIS(cl.lanID, s.circMetric(c))
 			}
 			continue
 		}
 		for _, a := range c.upAdjs(lv.n) {
-			addIS(nodeOf(a.sys, 0), c.metric)
+			addIS(nodeOf(a.sys, 0), s.circMetric(c))
 		}
 	}
 	if s.style != "narrow" {
@@ -512,7 +529,12 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 	if s.style != "wide" {
 		items = append(items, packTLVs(tlvIPIntReach, nil, narrowIP)...)
 	}
-	items = append(items, packTLVs(tlvIPv6Reach, nil, ip6)...)
+	if !s.multiTopology() {
+		items = append(items, packTLVs(tlvIPv6Reach, nil, ip6)...)
+	}
+	if s.mtOn() {
+		items = append(items, s.mtReach(lv, ip6)...) // isis_mt.go
+	}
 	return fixed, items
 }
 
@@ -533,11 +555,15 @@ func (s *ISIS) lspFlags(lv *isisLevel) byte {
 
 // l2Attached is true when the Level-2 topology reaches another area.
 func (s *ISIS) l2Attached() bool {
-	l2 := s.lv[2]
-	if l2 == nil {
+	if s.lv[2] == nil {
 		return false
 	}
-	for n, v := range l2.tree {
+	return s.attachedIn(s.lv[2].tree)
+}
+
+// attachedIn is l2Attached for the Level-2 tree of one topology.
+func (s *ISIS) attachedIn(tree map[isisNode]*isisVertex) bool {
+	for n, v := range tree {
 		if !v.done || n.sys() == s.sys || n[6] != 0 {
 			continue
 		}
@@ -667,7 +693,7 @@ func (s *ISIS) purgeOwn(lv *isisLevel, id lspID, seq uint32) {
 	}
 	seq++
 	lv.seqs[id] = seq
-	lv.lsdb[id] = s.makeLSP(lv, id, seq, 0, 0, nil)
+	lv.lsdb[id] = s.makeLSP(lv, id, seq, 0, 0, s.purgeTLVs()) // isis_purge.go
 	lv.spfDirty = true
 	s.flood(lv, id)
 }

@@ -53,6 +53,9 @@ func (s *ISIS) helloCommon(c *isisCircuit, b []byte) []byte {
 	if c.ifc.LL.IsValid() {
 		b = appendTLV(b, tlvIPv6IfAddr, c.ifc.LL.AsSlice())
 	}
+	if s.mtOn() {
+		b = appendTLV(b, tlvMTs, s.helloMTs(c)) // isis_mt.go
+	}
 	return b
 }
 
@@ -77,8 +80,8 @@ func (s *ISIS) sendP2PHello(c *isisCircuit) {
 	b := isisHeader(isisP2PHello, 20)
 	b = append(b, c.levels)
 	b = append(b, s.sys[:]...)
-	b = binary.BigEndian.AppendUint16(b, c.holdTime())
-	b = append(b, 0, 0, c.id) // pdu length (patched), local circuit id
+	b = binary.BigEndian.AppendUint16(b, s.grHold(c.holdTime())) // isis_gr.go
+	b = append(b, 0, 0, c.id)                                    // pdu length (patched), local circuit id
 	b = s.helloCommon(c, b)
 	state := byte(adjDown)
 	v := []byte{0}
@@ -93,6 +96,9 @@ func (s *ISIS) sendP2PHello(c *isisCircuit) {
 	}
 	v[0] = state
 	b = appendTLV(b, tlvP2P3Way, v)
+	if v := s.restartTLV(c, 0); v != nil {
+		b = appendTLV(b, tlvRestart, v) // isis_gr.go
+	}
 	s.send(c, 1, s.helloFinish(c, b, 20))
 }
 
@@ -104,7 +110,7 @@ func (s *ISIS) sendLANHello(c *isisCircuit, level int) {
 	if c.ls[level].dis {
 		hold = uint16(c.lanHelloInterval(level)/time.Second) * uint16(c.mult)
 	}
-	b = binary.BigEndian.AppendUint16(b, hold)
+	b = binary.BigEndian.AppendUint16(b, s.grHold(hold))
 	b = append(b, 0, 0, c.prio)
 	lan := c.ls[level].lanID
 	if lan == ([7]byte{}) {
@@ -123,6 +129,9 @@ func (s *ISIS) sendLANHello(c *isisCircuit, level int) {
 		b = appendTLV(b, tlvISNeighbor, nbrs[:n])
 		nbrs = nbrs[n:]
 	}
+	if v := s.restartTLV(c, level); v != nil {
+		b = appendTLV(b, tlvRestart, v) // isis_gr.go
+	}
 	s.send(c, level, s.helloFinish(c, b, 27))
 }
 
@@ -139,6 +148,8 @@ type helloInfo struct {
 	macs    []net.HardwareAddr
 	hold    time.Duration
 	nsys    sysID
+	mt6     bool         // takes part in the IPv6 topology (isis_mt.go)
+	restart *isisRestart // graceful restart (isis_gr.go)
 }
 
 func parseHelloTLVs(b []byte) *helloInfo {
@@ -171,6 +182,10 @@ func parseHelloTLVs(b []byte) *helloInfo {
 			for i := 0; i+4 <= len(t.v); i += 4 {
 				h.ipv4 = append(h.ipv4, addr4(t.v[i:]))
 			}
+		case tlvMTs:
+			h.mt6 = h.mt6 || hasMT(t.v, mtIPv6)
+		case tlvRestart:
+			h.restart = parseRestart(t.v)
 		case tlvIPv6IfAddr:
 			for i := 0; i+16 <= len(t.v); i += 16 {
 				h.ipv6 = append(h.ipv6, netip.AddrFrom16([16]byte(t.v[i:i+16])))
@@ -228,13 +243,18 @@ func (s *ISIS) recvP2PHello(c *isisCircuit, b []byte, mac net.HardwareAddr) {
 		a = &isisAdj{sys: nsys, state: adjDown}
 		c.adjs = []*isisAdj{a}
 	}
+	if s.helpRestart(c, a, h, 0) { // isis_gr.go
+		return
+	}
 	oldMask := a.mask
+	mtChanged := a.mt6 != h.mt6
+	a.mt6 = h.mt6
 	a.mask, a.ctype, a.tlv3way = mask, ctype, h.has3way
 	a.hold, a.last, a.ipv4, a.ipv6, a.mac, a.extCirc, a.areas = h.hold, time.Now(), h.ipv4, h.ipv6, mac, h.rExt, h.areas
 	s.recordAreas(nsys, h.areas)
 	old := a.state
 	rState := h.rState
-	if !h.has3way {
+	if !h.has3way || s.grAccept(h) {
 		a.state = adjUp // no three-way handshake: hearing the neighbor is enough (RFC 5303 3.2)
 	} else if h.rNbr != nil && *h.rNbr != s.sys {
 		a.state = adjDown
@@ -262,7 +282,7 @@ func (s *ISIS) recvP2PHello(c *isisCircuit, b []byte, mac net.HardwareAddr) {
 			s.sendP2PHello(c)
 		}
 	}
-	if old != a.state && (old == adjUp || a.state == adjUp) || (a.state == adjUp && oldMask != mask) {
+	if old != a.state && (old == adjUp || a.state == adjUp) || (a.state == adjUp && (oldMask != mask || mtChanged)) {
 		s.markDirty()
 		s.markSPF()
 	}
@@ -289,7 +309,7 @@ func (s *ISIS) bfdSync(c *isisCircuit, a *isisAdj) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			for _, x := range c.adjs {
-				if x == a && a.state == adjUp {
+				if x == a && a.state == adjUp && !a.helping {
 					s.log.Warn("bfd down, dropping adjacency", "if", c.ifc.Name, "nbr", s.name(a.sys))
 					s.adjDown(c, a)
 				}
@@ -345,6 +365,11 @@ func (s *ISIS) recvLANHello(c *isisCircuit, level int, b []byte, mac net.Hardwar
 		c.adjs = append(c.adjs, a)
 		s.logAdj(c, a, adjDown)
 	}
+	if s.helpRestart(c, a, h, level) { // isis_gr.go
+		return
+	}
+	mtChanged := a.mt6 != h.mt6
+	a.mt6 = h.mt6
 	prio, lan := b[19]&0x7f, [7]byte(b[20:27])
 	changed := a.prio != prio || a.lanID != lan || !bytes.Equal(a.mac, mac)
 	a.hold, a.last = time.Duration(binary.BigEndian.Uint16(b[15:17]))*time.Second, time.Now()
@@ -375,7 +400,7 @@ func (s *ISIS) recvLANHello(c *isisCircuit, level int, b []byte, mac net.Hardwar
 			}
 		}
 	}
-	if (old == adjUp) != (a.state == adjUp) {
+	if (old == adjUp) != (a.state == adjUp) || a.state == adjUp && mtChanged {
 		// even when the DIS stays: its pseudonode LSP lists the neighbors
 		s.markDirty()
 		s.markSPF()

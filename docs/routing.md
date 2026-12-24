@@ -1257,6 +1257,19 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
   (RFC 5310 with key id) on hellos (per interface), and on LSPs and SNPs (`area-password`
   for Level 1, `domain-password` for Level 2). Packets with a missing or wrong digest are
   dropped.
+- **Topologies:** one for both families by default. With `multi-topology` IPv6 has its own
+  (RFC 5120): hellos and the first LSP fragment list the topologies (TLV 229), links are in TLV
+  222 and prefixes in TLV 237 instead of 236, and SPF runs once per topology
+  ([isis_mt.go](../isis_mt.go)). Overload and attached bits are per topology.
+- **SPF scheduling:** on the engine's half-second tick, or event driven with a back-off
+  ([isis_spfdelay.go](../isis_spfdelay.go)).
+- **Graceful restart** (RFC 8706, restarting router and helper, [isis_gr.go](../isis_gr.go)):
+  the marker file, the kept kernel routes and the sweep are the ones of all IGPs. The planned
+  stop uses the PR bit; a neighbor that ignores it still sees a long hold time, but a
+  new process then has to form a new adjacency. The SA bit is not implemented.
+- **Other options:** purge originator (RFC 6232, [isis_purge.go](../isis_purge.go)), LDP
+  synchronization ([isis_ldpsync.go](../isis_ldpsync.go)), summaries with a Null0 route, and the
+  distance per family ([isis_summary.go](../isis_summary.go)).
 - **ECMP:** equal-cost paths are installed as one multipath route (`maximum-paths`,
   default 8; 1 turns it off). Routes with `Alt` paths use `RTA_MULTIPATH`.
 - **Other:** `default-information originate`, `advertise passive-only`, per-interface
@@ -1274,8 +1287,8 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
 - Redistributed prefixes are carried at the redistribution level with metric 10, or the
   `metric N` of their `redistribute` line; a `route-map` there filters them and can set the
   metric ([isis_redist.go](../isis_redist.go)).
-- Not implemented: multi-topology IPv6, segment routing, graceful restart (RFC 8706; FRR's
-  isisd, the interop reference, has neither side), LFA.
+- Not implemented: segment routing, LFA, topologies other than IPv4 and IPv6 unicast, per-level
+  circuit settings.
 
 Show commands: `show isis summary|interface [detail]|neighbors [detail]|database
 [level-1|level-2] [detail]|topology|hostname|route`.

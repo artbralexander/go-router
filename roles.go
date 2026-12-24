@@ -66,7 +66,7 @@ var roleModes = []struct {
 	{"exec", "Exec mode", nil},
 	{"configure", "Global configuration mode", []string{modeGlobal}},
 	{"interface", "Interface configuration mode", []string{modeIf}},
-	{"router", "Router configuration mode and its address families", []string{modeBGP, modeBGPAF, modeBGPVRF, modeOSPF, modeOSPF6, modeISIS, modeMDNS}},
+	{"router", "Router configuration mode and its address families", []string{modeBGP, modeBGPAF, modeBGPVRF, modeOSPF, modeOSPF6, modeISIS, modeISISAF, modeMDNS}},
 	{"vrf", "VRF configuration mode", []string{modeVRF}},
 	{"vlan", "VLAN configuration mode", []string{modeVLAN}},
 	{"route-map", "Route map configuration mode", []string{modeRouteMap}},

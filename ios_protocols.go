@@ -269,6 +269,7 @@ func addProtocolGrammar(g map[string]*cliNode) {
 	addOSPF6OptsGrammar(g)      // ios_ospf6opts.go
 	isisRedistGrammar(g)        // isis_redist.go
 	isisLevelGrammar(g)         // isis_levels.go
+	addISISOptsGrammar(g)       // isis_opts.go
 	ospfFilterGrammar(g)        // ospf_filter.go
 	g[modeISIS].children = append(g[modeISIS].children, lsDistributeNode(func(b *iosB) **LSDistribute { return &b.isis().LinkState }))
 	addOSPFAreaGrammar(g)    // ospf_areaopts.go
