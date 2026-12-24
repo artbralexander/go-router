@@ -749,7 +749,8 @@ in [ansible/](../ansible/); see [automation.md](automation.md#testing-it). About
 `bash lab/test.sh management:restconf` checks [RESTCONF and telemetry](restconf.md) with clients
 that share no code with the router: curl and Python for the protocol, libyang (`yanglint`)
 and pyang for the router's modules and answers against the published modules, and Telegraf's
-`cisco_telemetry_mdt` as the telemetry collector, also over TLS. About 3 minutes.
+`cisco_telemetry_mdt` as the telemetry collector, also over TLS. It also goes through the web
+interface without a browser: login, page, requests of other sites, command line, errors. About 3 minutes.
 
 ## NETCONF lab
 

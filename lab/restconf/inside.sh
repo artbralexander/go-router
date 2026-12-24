@@ -219,12 +219,23 @@ check "the stream begins with everything" grep -q '"second"' /tmp/stream.out
 check "and goes on with the change" grep -q 'push-change-update.*' /tmp/stream.out
 check "in the form of server-sent events" sh -c '! grep -v "^data: \|^: \|^$" /tmp/stream.out'
 
+echo "== the web interface, without a browser =="
+conf "aaa new-model" "enable secret enablepw" "parser view OPS" "secret s" "commands exec include show version" "exit" \
+	"username opsweb view OPS secret opspass12" >/dev/null
+m python3 /lab/restconf/web.py /tmp/router.crt >/tmp/web.out 2>&1
+cat /tmp/web.out
+pass=$((pass + $(grep -c '^  PASS' /tmp/web.out))); failed=$((failed + $(grep -c '^  FAIL' /tmp/web.out)))
+check "the client ran to its end" grep -q '^done$' /tmp/web.out
+
 echo "== clean removal =="
 conf "no telemetry ietf subscription 101" "no telemetry ietf subscription 102" "no telemetry ietf subscription 103" "no telemetry ietf subscription 104" "no restconf" >/dev/null
 sleep 2
 # -p: a closed connection whose peer does not close (57009) stays in the kernel for a while, without a process
 check "no connection to a collector is left" sh -c '! ss -tnpH | grep -E ":(57000|57001|57009|8080) .*bgprouter"'
 refuse "RESTCONF is off again" get $U/data
+m python3 /lab/restconf/web.py /tmp/router.crt guess >/tmp/web.out 2>&1 # last: it blocks this address
+cat /tmp/web.out
+pass=$((pass + $(grep -c '^  PASS' /tmp/web.out))); failed=$((failed + $(grep -c '^  FAIL' /tmp/web.out)))
 check "the router log has no panic" sh -c '! grep -i "panic\|model does not hold" /tmp/router.log'
 
 echo "passed: $pass  failed: $failed"
