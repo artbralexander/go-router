@@ -145,18 +145,30 @@ func TestPIMBidirTree(t *testing.T) {
 	if s := r[3].star(bidirGrp); strings.Contains(strings.Join(s.Outgoing, ","), "R3-a") || !strings.Contains(s.Flags, "B") {
 		t.Errorf("R3 %+v", s)
 	}
-	// both directions at once, from hosts on receiving links and a link without receivers
+	// Both directions at once, from hosts on receiving links and a link without receivers. The
+	// simulated kernel drops a packet that has no entry yet (Linux queues it), so each router
+	// on the way costs one: count from the moment both directions work.
+	waitFor(t, 10*time.Second, "both hear each other", func() bool {
+		l.source("h1", "10.1.0.60", bidirGrp)
+		l.source("h4", "10.4.0.60", bidirGrp)
+		return h4.got("10.1.0.60", bidirGrp) > 0 && h1.got("10.4.0.60", bidirGrp) > 0
+	})
 	const n = 5
+	count := func() [5]int {
+		return [5]int{h4.got("10.1.0.60", bidirGrp), h1.got("10.4.0.60", bidirGrp), l.wire("h4", "10.1.0.60", bidirGrp),
+			l.wire("h1", "10.4.0.60", bidirGrp), l.wire("rpl", "10.1.0.60", bidirGrp)}
+	}
+	before := count()
 	for k := 0; k < n; k++ {
 		l.source("h1", "10.1.0.60", bidirGrp)
 		l.source("h4", "10.4.0.60", bidirGrp)
 		time.Sleep(60 * time.Millisecond)
 	}
-	waitFor(t, 5*time.Second, "both hear each other", func() bool { return h4.got("10.1.0.60", bidirGrp) >= n-1 && h1.got("10.4.0.60", bidirGrp) >= n-1 })
-	a, b, up := l.wire("h4", "10.1.0.60", bidirGrp), l.wire("h1", "10.4.0.60", bidirGrp), l.wire("rpl", "10.1.0.60", bidirGrp)
-	time.Sleep(200 * time.Millisecond)
-	if a > n || b > n || up > n || up < n-1 {
-		t.Errorf("of %d packets, %d and %d arrived, %d reached the RP's link", n, a, b, up)
+	after := count()
+	for k, name := range []string{"h4 heard", "h1 heard", "on h4's link", "on h1's link", "on the RP's link"} {
+		if d := after[k] - before[k]; d != n {
+			t.Errorf("%s: %d packets of %d", name, d, n)
+		}
 	}
 	if w := l.wire("l13", "10.1.0.60", bidirGrp); w != 0 {
 		t.Errorf("R1 is not the forwarder and sent %d packets", w)
