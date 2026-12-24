@@ -267,6 +267,7 @@ type lispNet struct {
 	now   time.Time
 	at    map[netip.Addr]*lispEngine
 	names map[*lispEngine]string
+	mu    sync.Mutex
 	queue []lispFlight
 	drop  func(from *lispEngine, to netip.AddrPort, b []byte) bool
 	log   []string
@@ -291,6 +292,8 @@ func (n *lispNet) router(name, text string, addrs ...string) *lispEngine {
 	}
 	e = newLISPEngine(lispEnv{
 		send: func(q []lispSend) {
+			n.mu.Lock() // the data plane's reader asks from its own goroutine
+			defer n.mu.Unlock()
 			for _, s := range q {
 				n.queue = append(n.queue, lispFlight{e, s})
 			}
@@ -319,13 +322,21 @@ func (n *lispNet) router(name, text string, addrs ...string) *lispEngine {
 	return e
 }
 
+func (n *lispNet) sent() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return len(n.queue)
+}
+
 func (n *lispNet) deliver() {
-	for i := 0; len(n.queue) > 0; i++ {
+	for i := 0; n.sent() > 0; i++ {
 		if i > 10000 {
 			n.t.Fatal("messages without end")
 		}
+		n.mu.Lock()
 		f := n.queue[0]
 		n.queue = n.queue[1:]
+		n.mu.Unlock()
 		n.log = append(n.log, fmt.Sprintf("%s>%s:%d", n.names[f.from], f.To, f.Data[0]>>4))
 		if !f.Local.IsValid() || n.at[f.Local] != f.from {
 			n.t.Errorf("%s sends type %d from %s", n.names[f.from], f.Data[0]>>4, f.Local)
@@ -748,5 +759,44 @@ func TestLISPInstancesApart(t *testing.T) {
 	}
 	if x := n.ask(a, 0, "10.2.0.1"); len(x.Locs) != 0 || x.Act != lispActNative {
 		t.Errorf("instance 0 sees the prefix of instance 7: %+v", x)
+	}
+}
+
+// Registrations of both families go to one map server, whose answers must each find the
+// registration they confirm, for hours.
+func TestLISPRegistersForHours(t *testing.T) {
+	n, a, b, ms := lispThree(t)
+	for range 60 {
+		n.run(2 * time.Minute)
+		for _, e := range []*lispEngine{a, b} {
+			for k, in := range e.insts {
+				for _, r := range in.regs {
+					if n.now.Sub(r.acked) > 62*time.Second || r.lastErr != "" {
+						t.Fatalf("%s %v: acknowledged %v ago, %q", n.names[e], k, n.now.Sub(r.acked), r.lastErr)
+					}
+				}
+			}
+		}
+		if ms.ms.count != 4 {
+			t.Fatalf("%d registrations", ms.ms.count)
+		}
+	}
+	if ms.stats.Replays+ms.stats.AuthFailures+a.stats.UnknownNonce > 0 {
+		t.Errorf("%+v", ms.stats)
+	}
+}
+
+// Two routers of one site that count from the same number are no replay of each other.
+func TestLISPSameNonces(t *testing.T) {
+	n := newLISPNet(t)
+	ms := n.router("ms", lispMSText, "192.0.2.100")
+	for i := range 2 {
+		at := fmt.Sprintf("192.0.2.%d", i+1)
+		e := n.router(at, lispXTRText("  "+at+" priority 1 weight 100\n", "10.1.0.0/16", "2001:db8:a::/48", ""), at)
+		e.nonce = 1000
+	}
+	n.run(5 * time.Second)
+	if ms.ms.count != 4 || ms.stats.Replays != 0 {
+		t.Errorf("%d registrations, %d replays", ms.ms.count, ms.stats.Replays)
 	}
 }

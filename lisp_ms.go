@@ -130,7 +130,7 @@ func (ms *lispMS) replayed(s *LISPSite, m *lispRegister, fixed string, now time.
 		}
 		ms.last[k], ms.unsaved = m.Nonce, true
 	}
-	k := lispNonceKey{s.Name, m.Nonce}
+	k := lispNonceKey{s.Name + " " + fixed, m.Nonce}
 	if _, ok := ms.seen[k]; ok {
 		return true
 	}

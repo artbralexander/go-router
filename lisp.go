@@ -235,13 +235,14 @@ func newLISPEngine(env lispEnv) *lispEngine {
 
 // flush ends every method that took the lock.
 func (e *lispEngine) flush() {
-	q, dirty, ready := e.queue, e.dirty, e.ready
+	q, dirty := e.queue, e.dirty
 	if dirty {
 		e.snap = nil
 	}
 	e.queue, e.dirty = nil, false
-	if len(ready) > 0 {
-		e.ready = map[lispKey][][]byte{}
+	var ready map[lispKey][][]byte // an empty one stays with the lock's next owner
+	if len(e.ready) > 0 {
+		ready, e.ready = e.ready, map[lispKey][][]byte{}
 	}
 	e.mu.Unlock()
 	if len(q) > 0 && e.env.send != nil {
@@ -271,7 +272,9 @@ func (e *lispEngine) configure(p *lispPlan) {
 	now := e.now()
 	if e.started.IsZero() {
 		e.started = now
-		e.nonce = uint64(now.Unix()) << 24 // increases over restarts, as map servers may ask
+		// increases over restarts, as map servers may ask; two routers started in the same
+		// second do not use the same numbers
+		e.nonce = uint64(now.Unix())<<24 | e.rand()&(1<<22-1)
 	}
 	e.plan = p
 	old := e.insts
@@ -1052,24 +1055,34 @@ func (e *lispEngine) sendRegister(in *lispInst, r *lispReg, recs []lispRecord, w
 func (e *lispEngine) notified(m *lispRegister, from netip.Addr, local netip.Addr, now time.Time) {
 	e.stats.NotifiesIn++
 	known := false
+	// several instances register with one server: first the one whose answer this is
 	for _, in := range e.insts {
-		for a, r := range in.regs {
-			if !r.outstanding[m.Nonce] && a != from {
+		for _, r := range in.regs {
+			if !r.outstanding[m.Nonce] {
 				continue
 			}
 			known = true
 			if ok, _ := m.check(r.srv.Key); !ok {
 				continue
 			}
-			if r.outstanding[m.Nonce] {
-				if delete(r.outstanding, m.Nonce); len(r.outstanding) == 0 {
-					every := time.Minute
-					if now.Before(r.quick) {
-						every = 20 * time.Second
-					}
-					r.acked, r.wait, r.next, r.lastErr = now, time.Second, r.sent.Add(every), ""
+			if delete(r.outstanding, m.Nonce); len(r.outstanding) == 0 {
+				every := time.Minute
+				if now.Before(r.quick) {
+					every = 20 * time.Second
 				}
-				return
+				r.acked, r.wait, r.next, r.lastErr = now, time.Second, r.sent.Add(every), ""
+			}
+			return
+		}
+	}
+	for _, in := range e.insts {
+		for a, r := range in.regs {
+			if a != from {
+				continue
+			}
+			known = true
+			if ok, _ := m.check(r.srv.Key); !ok {
+				continue
 			}
 			// not an answer: the map server repeats it until it is acknowledged
 			ack := &lispRegister{Type: lispMapNotifyAck, Nonce: m.Nonce, KeyID: m.KeyID, Alg: m.Alg, Records: m.Records}

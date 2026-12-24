@@ -356,7 +356,7 @@ func TestLISPDataPlane(t *testing.T) {
 		t.Fatalf("first packet: %s", to)
 	}
 	wa.dp.tuns["lisp0"].f.(*lispFakeTUN).in <- first
-	for i := 0; i < 200 && func() bool { a.mu.Lock(); defer a.mu.Unlock(); return len(a.pend) == 0 }(); i++ {
+	for i := 0; i < 1000 && n.sent() == 0; i++ {
 		time.Sleep(5 * time.Millisecond)
 	}
 	n.deliver()

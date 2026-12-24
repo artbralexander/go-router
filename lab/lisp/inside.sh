@@ -173,7 +173,15 @@ database-mapping {
 }
 X
 }
-stopm() { ip netns pids m | xargs -r kill 2>/dev/null; sleep 1; ip netns pids m | xargs -r kill -9 2>/dev/null; rm -rf /run/m; }
+# notes NS...: what a program said, for the failures
+notes() {
+  [ "$failed" = 0 ] && return
+  for n; do
+    echo "        --- $n"; ls "/run/$n/"
+    if [ -S "/run/$n/api.sock" ]; then c "$n" "show lisp" "show lisp site" "show lisp statistics"; grep -Ei 'lisp' "/run/$n/log" | grep -v 'http' | tail -n 40; else tail -n 25 "/run/$n/log"; tail -qn 25 "/run/$n"/logs/*.log 2>/dev/null; fi
+  done 2>&1 | cut -c1-240 | sed 's/^/        . /'
+}
+stopm() { notes m; ip netns pids m | xargs -r kill 2>/dev/null; sleep 1; ip netns pids m | xargs -r kill -9 2>/dev/null; rm -rf /run/m; }
 # tunnelled FROM TO SECONDS CMD...: while CMD runs, the underlay carries a LISP data packet
 tunnelled() {
   local s=$1 d=$2 t=$3 p o; shift 3
@@ -236,6 +244,7 @@ X
   wait_for 20 "freeRtr answers through the tunnel: IPv6" png a 2001:db8:a::1 2001:db8:e::1
   check "and large packets" h a ping -c3 -i0.2 -W1 -s 1400 -I 10.1.0.1 10.5.0.1
   conf a "router lisp" "instance-id 0" "service ipv4" "no map-cache 10.5.0.0/16" "service ipv6" "no map-cache 2001:db8:e::/48" >/dev/null
+  notes f
   ip netns pids f | xargs -r kill -9 2>/dev/null
 fi
 
@@ -315,7 +324,8 @@ X
   for x in "a 1 10.7.1 2001:db8:71" "b 2 10.7.2 2001:db8:72"; do
     set -- $x
     conf $1 "vrf definition red" >/dev/null
-    h $1 sh -c "ip netns add $1h; ip link add lan type veth peer name eth0 netns $1h; ip -n $1h link set eth0 up; ip -n $1h addr add $3.9/24 dev eth0; ip -n $1h -6 addr add $4::9/64 dev eth0 nodad; ip -n $1h route add default via $3.1; ip -n $1h -6 route add default via $4::1"
+    ip netns add $1h; ip link add eth0 netns $1h type veth peer name lan netns $1
+    sh -c "ip -n $1h link set eth0 up; ip -n $1h addr add $3.9/24 dev eth0; ip -n $1h -6 addr add $4::9/64 dev eth0 nodad; ip -n $1h route add default via $3.1; ip -n $1h -6 route add default via $4::1"
     conf $1 "interface lan" "vrf forwarding red" "ip address $3.1 255.255.255.0" "ipv6 address $4::1/64" "no shutdown" >/dev/null
     conf $1 "router lisp" "instance-id 7" "service ipv4" "eid-table vrf red" "database-mapping $3.0/24 locator-set L" "service ipv6" "eid-table vrf red" "database-mapping $4::/64 locator-set L" >/dev/null
   done
@@ -332,10 +342,10 @@ X
 
   section "A proxy for the rest of the world"
   # x is no LISP site: it reaches EIDs through the proxy ITR p, and sites reach it through the proxy ETR p
-  site p 5; ip netns add x
-  ip link add ux type veth peer name eth0 netns x; ip link set ux netns p; ip -n p link set ux up; ip -n p addr add 198.51.100.1/24 dev ux
+  site px 5; ip netns add x
+  ip link add ux type veth peer name eth0 netns x; ip link set ux netns px; ip -n px link set ux up; ip -n px addr add 198.51.100.1/24 dev ux
   ip -n x link set eth0 up; ip -n x addr add 198.51.100.9/24 dev eth0; ip -n x route add default via 198.51.100.1
-  router p 5 <<'X'
+  router px 5 <<'X'
 router lisp
  instance-id 0
   service ipv4
@@ -349,7 +359,7 @@ router lisp
 exit-router-lisp
 X
   conf a "router lisp" "instance-id 0" "service ipv4" "use-petr 192.0.2.5" >/dev/null
-  wait_for 30 "the proxy ITR has a route to the EIDs" has p "show ip route" "^l .*10.0.0.0/8 .*lisp0"
+  wait_for 30 "the proxy ITR has a route to the EIDs" has px "show ip route" "^l>\* 10.0.0.0/8 .*lisp0"
   h x tcpdump -c3 -lnni eth0 icmp >/tmp/x 2>/dev/null &
   wait_for 60 "x reaches a's EID through the proxies" png x 198.51.100.9 10.1.0.1
   check "a sends to the proxy ETR" tunnelled 192.0.2.1 192.0.2.5 5 png x 198.51.100.9 10.1.0.1
@@ -467,11 +477,12 @@ X
   stopm
 fi
 
+notes a b l
 section "Taking it back"
 conf a "no router lisp" >/dev/null
 wait_for 20 "nothing is left in the kernel" sh -c "! ip netns exec a sh -c 'ip link; ip rule; ip -6 rule; nft list tables; tc filter show dev eth0 ingress' | grep -Ei 'lisp|lookup 12750|from 10\\.'"
 section "Logs"
-for n in a b p; do [ -d /run/$n ] || continue; check "$n: no panic, no error" sh -c "! grep -E 'panic|ERROR|level=WARN.*lisp' /run/$n/log"; done
+for n in a b px; do [ -d /run/$n ] || continue; check "$n: no panic, no error" sh -c "! grep -E 'panic|ERROR|level=WARN.*lisp' /run/$n/log"; done
 echo "passed: $pass  failed: $failed"
 if [ -n "${HOLD:-}" ]; then sleep infinity; fi
 [ "$failed" = 0 ]
