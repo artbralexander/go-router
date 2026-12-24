@@ -22,6 +22,10 @@ else
 	# the L3VNI only after bgpd has the VRF (see lab/frr-evpn/setup.sh)
 	(
 		until vtysh -c "show bgp vrfs" 2>/dev/null | grep -q " red "; do sleep 0.5; done
+		# FRR 10.2.1 can lose the line at the start on a busy machine
+		until vtysh -c "show running-config" | grep -q "^ vni 5000"; do
+			vtysh -c "configure terminal" -c "vrf red" -c "vni 5000"; sleep 0.5
+		done
 		ip link add l3 type bridge; ip link set l3 master red addrgenmode none
 		ip link add vx type vxlan id 5000 local 10.0.0.$N dstport 4789 nolearning
 		ip link set vx master l3 addrgenmode none; bridge link set dev vx learning off
