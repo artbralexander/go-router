@@ -296,21 +296,50 @@ clean_lab() { # everything in a private daemon is ours: start each suite from no
   docker network prune -f >/dev/null 2>&1
   return 0
 }
+# a failed go vet, go build or go test in a build's log is about the code, a failed download is not
+go_failure() { grep -qE -- '--- FAIL: |^#[0-9]+ [0-9.]+ (FAIL|panic:|vet:)|[.]go:[0-9]+:[0-9]+: ' "$1"; }
+image_tests() { # starts the tests of the image's source beside the suite, once per source copy
+  [ -z "${tests_pid:-}" ] && [ ! -f .image-tested ] || return 0
+  echo "  ----  go vet and go test run beside the lab"
+  docker build --progress=plain --target tests . > "$1/image-tests.log" 2>&1 &
+  tests_pid=$!
+}
+# wait_tests DIR RC: the suite's exit status, with that of the tests started beside it
+wait_tests() {
+  [ -n "${tests_pid:-}" ] || return "$2"
+  local r
+  wait "$tests_pid"; r=$?
+  if [ $r -eq 0 ]; then
+    echo "  PASS  go vet and go test"
+    [ -f /.dockerenv ] && : > .image-tested
+    return "$2"
+  fi
+  tail -n 60 "$1/image-tests.log"
+  if go_failure "$1/image-tests.log"; then echo "  FAIL  go vet or go test; see image-tests.log"; return 1; fi
+  infra "go vet and go test did not run; see image-tests.log"
+  [ "$2" -eq 0 ] && return 2 || return "$2"
+}
 ensure_image() {
   [ -n "${_image:-}" ] && return 0
   # one build per source copy: the copy never changes
-  if [ -f .image-built ] && docker image inspect bgplab-gorouter >/dev/null 2>&1; then _image=1; return 0; fi
-  if [ -n "$keep" ] && docker image inspect bgplab-gorouter >/dev/null 2>&1; then _image=1; return 0; fi
-  echo "  ----  building the router image (runs go vet and go test)"
-  if ! docker compose build $(bash lab/images.sh arg runtime) > "$1/image-build.log" 2>&1; then
+  if { [ -f .image-built ] || [ -n "$keep" ]; } && docker image inspect bgplab-gorouter >/dev/null 2>&1; then
+    _image=1; image_tests "$1"; return 0
+  fi
+  echo "  ----  building the router image"
+  # go vet and go test run beside the lab (image_tests) and count as part of the suite. They
+  # run first where the load would disturb the lab's timing.
+  local tested=(--build-arg TESTED=code)
+  case $LAB_SUITE in reconfig) tested=() ;; esac
+  if ! docker compose build "${tested[@]}" $(bash lab/images.sh arg runtime) > "$1/image-build.log" 2>&1; then
     tail -n 40 "$1/image-build.log"
-    # the build runs go vet and go test: their failure is about the code, a failed
-    # download is not
-    if grep -qE -- '--- FAIL: |^#[0-9]+ [0-9.]+ (FAIL|vet:)|[.]go:[0-9]+:[0-9]+: ' "$1/image-build.log"; then
+    if go_failure "$1/image-build.log"; then
       echo "  FAIL  the router image does not build: go vet, go build or go test failed in it"; return 1
     fi
     infra "the router image does not build; see image-build.log"; return 2
   fi
+  if [ ${#tested[@]} -gt 0 ]; then
+    image_tests "$1" # not earlier: two compilers at once need 6 GB
+  elif [ -f /.dockerenv ]; then : > .image-tested; fi
   local t; for t in pppoe-codex-lab mtu-lab vrf-access-test; do docker tag bgplab-gorouter $t; done
   [ -f /.dockerenv ] && : > .image-built
   _image=1
@@ -536,7 +565,7 @@ run_inner() { # suite scenario dir: runs the suite function here, with a time li
   limit=${timeout_all:-$(suite_field "$s" 4)}
   export LAB_SUITE=$s LAB_REPRO="bash lab/test.sh --seed $LAB_SEED $s${sc:+:$sc}"
   # the function runs in a subshell under a watchdog: timeout(1) cannot run a function
-  ( "s_$s" "$d" "$sc" ) &
+  ( "s_$s" "$d" "$sc"; wait_tests "$d" $? ) &
   local pid=$! t0=$SECONDS
   while kill -0 $pid 2>/dev/null; do
     if [ "$limit" -gt 0 ] && [ $((SECONDS-t0)) -ge "$limit" ]; then
