@@ -25,7 +25,7 @@ h() { local n=$1; shift; ip netns exec "$n" "$@"; }
 # c NS LINE...: exec commands on the bgprouter of NS
 c() { local n=$1 l a=(); shift; for l in "$@"; do a+=(-c "$l"); done; BGPROUTER_API=/run/$n/api.sock bgprouter cli "${a[@]}"; }
 # what the router refuses is shown, also when the caller drops the output
-conf() { local n=$1 o; shift; o=$(c "$n" "configure terminal" "$@" end 2>&1); echo "$o"; grep '^ *%' <<<"$o" | sed "s/^/        | $n: /" >&2; }
+conf() { local n=$1 o; shift; o=$(c "$n" "configure terminal" "$@" end 2>&1); echo "$o"; grep '^ *%' <<<"$o" | grep -v 'differs from the saved' | sed "s/^/        | $n: /" >&2; }
 # has NS COMMAND PATTERN...: the output has every pattern
 has() { local o p; o=$(c "$1" "$2"); shift 2; for p; do grep -Eq -- "$p" <<<"$o" || { echo "no \"$p\" in:"; echo "$o"; return 1; }; done; }
 run() { [ ${#want[@]} = 0 ] || [[ " ${want[*]} " = *" $1 "* ]]; }
@@ -245,9 +245,10 @@ if run freertr; then
   # IP stack, and rawInt carries the frames between eth0 and its UDP ports.
   site f 6; h f ip addr flush dev eth0; h f ip link set eth0 promisc on
   # its socket only hears packets from port 4341; RFC 9300 lets the sender choose the port
+  # (nft adjusts the checksum also where 0 says that there is none, so it is set again)
   nft -f - <<'X'
 table bridge freertr {
-	chain out { type filter hook postrouting priority 0; oifname "uf" ip daddr 192.0.2.6 udp dport 4341 udp sport set 4341; }
+	chain out { type filter hook postrouting priority 0; oifname "uf" ip daddr 192.0.2.6 udp dport 4341 udp sport set 4341 udp checksum set 0; }
 }
 X
   mkdir -p /run/f
