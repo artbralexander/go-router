@@ -1051,6 +1051,7 @@ wait_for 60 "and forwards" ip netns exec host1 ping -c 2 -W 2 10.99.0.1
 echo "== LISP beside VPP =="
 # the kernel encapsulates and decapsulates (lisp_dp.go): the ports of the EIDs and of the
 # locators go to it. host1's network is the site here, 10.77.0.0/24 the one of prov
+ip netns exec prov ip route del 10.91.1.0/24 # the way back of DS-Lite: a specific route goes before LISP
 lispsite() { # LOCATOR SITE OTHER-SITE OTHER-LOCATOR
   printf '%s\n' "configure terminal" "router lisp" "locator-set L" "$1 priority 1 weight 1" exit "instance-id 0" "service ipv4" "eid-table default" itr etr \
     "database-mapping $2 locator-set L" "map-cache $3 $4 priority 1 weight 1" end
@@ -1063,7 +1064,7 @@ wait_for 60 "host1 reaches the other site" ip netns exec host1 ping -c 2 -W 2 10
 wait_for 20 "through the tunnel" sh -c "bgprouter cli -c 'show ip lisp map-cache' | grep -A9 '^10.77.0.0/24' | grep -q 'Encapsulated: [1-9]'"
 printf '%s\n' "configure terminal" "no router lisp" end | bgprouter cli
 wait_for 60 "without LISP vpp1 and vpp12 are ports of VPP again" sh -c 'o=$(bgprouter cli -c "show dataplane"); echo "$o" | grep "^vpp1 " | grep -qv kernel && echo "$o" | grep "^vpp12 " | grep -qv kernel'
-wait_for 60 "and VPP forwards" ip netns exec host1 ping -c 2 -W 2 10.91.12.10
+wait_for 60 "and VPP forwards" ip netns exec host1 ping -c 2 -W 2 10.99.0.1
 
 echo "== API against VPP 26.10 =="
 out=$(VPP_API_SOCK=/run/bgprouter/vpp/api.sock VPP_CLI_SOCK=/run/bgprouter/vpp/cli.sock VPP_LIVE_ROUTES=100000 \
