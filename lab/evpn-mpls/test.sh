@@ -25,7 +25,7 @@ capture() { # NS/IF FILTER COMMAND
   ip netns exec ${1%/*} tcpdump -p -lnev -i ${1#*/} "$2" >/tmp/cap 2>/dev/null & pid=$!
   sleep 2; eval "$3" >/dev/null 2>&1; sleep 1
   kill -INT $pid 2>/dev/null; wait $pid 2>/dev/null
-  awk '/^[0-9]/ {if (l) print l; l=$0; next} {l=l " " $0} END {print l}' /tmp/cap
+  awk '/^[0-9]/ {if (l) print l; l=$0; next} l {l=l " " $0} END {if (l) print l}' /tmp/cap
 }
 start() { ns $1 bgprouter -config /etc/$1/pe.cfg >>/var/log/$1.log 2>&1 </dev/null & echo $! >/tmp/$1.pid; }
 ifs() { if [ $1 = srv ]; then echo s-a,s-b; else echo eth0; fi; }
@@ -134,8 +134,8 @@ wait_for 5 "SINGLE: pe3 uses pe1 only, pe2 is the backup" "cli pe3 show l2vpn ev
 ns w1 python3 $here/probe.py count eth0 STP >/tmp/stp 2>&1 & sleep 2
 ns w2 python3 $here/probe.py send eth0 01:80:c2:00:00:00 STP 20 50; sleep 1; pkill -TERM -f "probe.py count eth0 STP"; sleep 1
 wait_for 1 "SOLO: frames to the spanning tree address cross, once" "grep -q 'STP got=20 dup=0' /tmp/stp"
-capture h1/eth0 "net 192.168.40.0/24 or net 192.168.50.0/24" "ns w1 ping -c3 -W1 192.168.40.99; ns srv ping -c3 -W1 192.168.50.99" >/tmp/w
-wait_for 1 "nothing of a service reaches a bridge domain" "! grep -q . /tmp/w"
+capture h1/eth0 "net 192.168.40.0/24 or net 192.168.50.0/24 or (vlan and (net 192.168.40.0/24 or net 192.168.50.0/24))" "ns w1 ping -c3 -W1 192.168.40.99; ns srv ping -c3 -W1 192.168.50.99" >/tmp/w
+wait_for 1 "nothing of a service reaches a bridge domain" "! grep . /tmp/w"
 flows "ALL steady, w3 to srv" 200 5 w3 srv 192.168.50.1 true
 flows "ALL, link to pe1 fails" 1500 8 w3 srv 192.168.50.1 "ns srv ip link set s-a down"
 flows "ALL, link to pe1 returns" 1500 12 w3 srv 192.168.50.1 "ns srv ip link set s-a up"
