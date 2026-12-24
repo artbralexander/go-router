@@ -8,8 +8,8 @@
 #
 # s forwards to d through e and has a as loop-free alternate. d answers through a, so only
 # s's part of the path fails. br1 stands for a switch: taking its port to s down is a loss
-# of carrier on s, taking its port to e down is a failure only BFD (or the dead interval)
-# notices. h1 pings d every 10 ms meanwhile.
+# of carrier on s; when it stops forwarding between its ports, both sides keep their
+# carrier and only BFD (or the dead interval) notices. h1 pings d every 10 ms meanwhile.
 . /lib.sh
 DP=${1:-kernel} I=eth
 S="ip netns exec s"
@@ -162,14 +162,16 @@ dev6() { $S ip -6 route get 2001:db8:d::1 | grep -q "dev $1 "; }
 ready() { fib ${I}1 && nsx h1 ping -c1 -W1 203.0.113.1 && nsx h1 ping -c1 -W1 2001:db8:d::1; }
 repaired() { cli -c "show ip route repair-paths" | grep -q "Backup via 192.0.2.18, ${I}2" && cli -c "show ipv6 route repair-paths" | grep -q "Backup via .*, ${I}2"; }
 
-# measure NAME PORT MAX: h1 pings while PORT of br1 goes down; sets l4 and l6, the pings lost.
+silent() { for x in s e; do ip link set br1-$x type bridge_slave isolated $1; done; }
+
+# measure NAME carrier|silent: h1 pings while br1 fails that way; sets l4 and l6, the pings lost.
 # 1600 pings 10 ms apart: the dead interval of 8 s fits in
 measure() {
 	nsx h1 ping -i 0.01 -c 1600 -W 1 203.0.113.1 >/tmp/p4 2>&1 & local p4=$!
 	nsx h1 ping -i 0.01 -c 1600 -W 1 2001:db8:d::1 >/tmp/p6 2>&1 & local p6=$!
 	sleep 2
-	ip link set br1-$2 down
-	sleep 1
+	if [ "$2" = silent ]; then silent on; else ip link set br1-s down; fi
+	sleep 0.3
 	cli -c "show ip route 203.0.113.1" > /tmp/route.after
 	wait $p4 $p6
 	l4=$(lost /tmp/p4); l6=$(lost /tmp/p6)
@@ -177,7 +179,7 @@ measure() {
 }
 lost() { sed -nE 's/^([0-9]+) packets transmitted, ([0-9]+) .*received.*/\1 \2/p' "$1" | { read -r t r; echo $((t - r)); }; }
 heal() {
-	ip link set br1-s up; ip link set br1-e up
+	ip link set br1-s up; silent off
 	wait_for 60 "$1: the link is used again" ready
 }
 less() { [ "$l4" -le "$1" ] && [ "$l6" -le "$1" ]; }
@@ -189,12 +191,12 @@ run() { # NAME CONFIG, then the lines that enable BFD and fast-reroute
 	start "$2"
 	wait_for 90 "routes to d through e, h1 reaches d" ready
 	check "no repair path" sh -c '! bgprouter cli -c "show ip route repair-paths" -c "show ipv6 route repair-paths" | grep -q Backup'
-	measure "carrier lost" s
+	measure "carrier lost" carrier
 	check "the traffic waits for the dead interval (precondition: more than 1 s)" more 100
 	heal "$name"
 	cfg "${bfd[@]}" >/dev/null
 	sleep 5
-	measure "failure behind a switch, BFD" e
+	measure "failure behind a switch, BFD" silent
 	b4=$l4; b6=$l6
 	heal "$name"
 
@@ -202,7 +204,7 @@ run() { # NAME CONFIG, then the lines that enable BFD and fast-reroute
 	cfg "${on[@]}" >/dev/null
 	wait_for 20 "the repair path through a, for IPv4 and IPv6" repaired
 	sleep 5
-	measure "carrier lost" s
+	measure "carrier lost" carrier
 	check "at most 0.2 s of traffic lost" less 20
 	check "the backup was in use before the protocol converged" grep -q "in use" /tmp/route.after
 	wait_for 20 "the protocol converged to the same path" sh -c '! bgprouter cli -c "show ip route 203.0.113.1" | grep -q Backup'
@@ -210,7 +212,7 @@ run() { # NAME CONFIG, then the lines that enable BFD and fast-reroute
 	heal "$name"
 	wait_for 20 "the repair path is back" repaired
 	sleep 5
-	measure "failure behind a switch, BFD" e
+	measure "failure behind a switch, BFD" silent
 	check "at most the detection time of BFD (0.9 s) and 0.4 s lost" less 130
 	echo "    (without fast-reroute it was $b4 and $b6)"
 	heal "$name"
