@@ -21,10 +21,10 @@ import (
 )
 
 // afOrder is the order families are resolved, rendered and shown in.
-var afOrder = []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "evpn", "vpls"}
+var afOrder = []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "evpn", "vpls", "link-state"}
 
 var afConfName = map[afiSafi]string{famIPv4: "ipv4", famIPv6: "ipv6", famIPv4M: "ipv4-multicast", famIPv6M: "ipv6-multicast",
-	famVPNv4: "ipv4-vpn", famVPNv6: "ipv6-vpn", famRTC: "rtfilter", famFlow4: "ipv4-flowspec", famFlow6: "ipv6-flowspec", famEVPN: "evpn", famVPLS: "vpls"}
+	famVPNv4: "ipv4-vpn", famVPNv6: "ipv6-vpn", famRTC: "rtfilter", famFlow4: "ipv4-flowspec", famFlow6: "ipv6-flowspec", famEVPN: "evpn", famVPLS: "vpls", famLS: "link-state"}
 
 // canonFamily is the configuration name of a family ("ipv4-unicast" and "ipv4" are
 // both "ipv4"); an unknown name is returned unchanged for validation to report.

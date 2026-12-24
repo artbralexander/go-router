@@ -19,10 +19,10 @@ const (
 	pwTestVeth  = 9
 )
 
-// pwTestVM is an interpreter with the three maps and a FIB that resolves the next
+// pwTestVM is an interpreter with the maps and a FIB that resolves the next
 // hop 192.0.2.2 on interface 2 (or not, when neigh is false).
 func pwTestVM(neigh bool) *bpfVM {
-	vm := &bpfVM{maps: map[int]*vmMap{1: newVMHash(4, pwTxValueLen), 2: newVMHash(4, pwRxValueLen), 3: newVMHash(4, 4)}}
+	vm := &bpfVM{maps: map[int]*vmMap{1: newVMHash(4, pwTxValueLen), 2: newVMHash(4, pwRxValueLen), 3: newVMHash(4, 4), 4: newVMHash(8, pwRxValueLen)}}
 	vm.fib = func(p []byte, flags int64) int64 {
 		if p[0] != afInet || flags != bpfFibDirect|bpfFibOutput || !bytes.Equal(p[32:36], []byte{192, 0, 2, 2}) {
 			return 1
@@ -179,7 +179,7 @@ func TestPWEncapDrops(t *testing.T) {
 }
 
 func TestPWDecap(t *testing.T) {
-	dec := assemblePW(t, pwDecProgram(2))
+	dec := assemblePW(t, pwDecProgram(2, 4))
 	r := rand.New(rand.NewSource(4))
 	for _, cw := range []bool{false, true} {
 		for _, pop := range []bool{false, true} {
@@ -225,7 +225,7 @@ func TestPWDecap(t *testing.T) {
 }
 
 func TestPWDecapPasses(t *testing.T) {
-	dec := assemblePW(t, pwDecProgram(2))
+	dec := assemblePW(t, pwDecProgram(2, 4))
 	vm := pwTestVM(true)
 	vm.maps[2].hash[pwKeyBytes(500)] = (&pwRxValue{Ifindex: pwTestVeth, CW: true}).bytes()
 	eth := append(append([]byte(nil), pwTestDMAC...), pwTestSMAC...)
@@ -269,7 +269,7 @@ func TestPWDecapPasses(t *testing.T) {
 // Encapsulation on one PE and decapsulation on the other give back the frame.
 func TestPWEncapDecapRoundTrip(t *testing.T) {
 	enc := assemblePW(t, pwEncProgram(1))
-	dec := assemblePW(t, pwDecProgram(2))
+	dec := assemblePW(t, pwDecProgram(2, 4))
 	r := rand.New(rand.NewSource(5))
 	for i := range 300 {
 		vm := pwTestVM(true)
@@ -310,8 +310,8 @@ func TestPWCrossConnect(t *testing.T) {
 // The tc decapsulation program does what the XDP one does, frame for frame and
 // counter for counter, and leaves frames with an accelerated VLAN tag alone.
 func TestPWDecapTCMatchesXDP(t *testing.T) {
-	xdp := assemblePW(t, pwDecProgram(2))
-	tc := assemblePW(t, pwDecTCProgram(2))
+	xdp := assemblePW(t, pwDecProgram(2, 4))
+	tc := assemblePW(t, pwDecTCProgram(2, 4))
 	const unspec = uint64(1<<64 - 1)
 	tcVerdict := map[uint64]uint64{xdpRedirect: tcActRedirect, xdpPass: unspec, xdpDrop: tcActShot}
 	eth := append(append([]byte(nil), pwTestDMAC...), pwTestSMAC...)

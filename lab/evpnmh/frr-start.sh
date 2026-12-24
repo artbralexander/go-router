@@ -1,17 +1,21 @@
 #!/bin/sh
 # An FRR router: waits for its links, sets up the kernel for its role, starts FRR.
+# UL=6 makes the underlay IPv6.
 #   ROLE=core | vtep (one access port eth1) | mhvtep (eth1 in a bond shared with va)
 last=eth1; [ "$ROLE" = core ] && last=eth4
 until ip link show $last >/dev/null 2>&1; do sleep 0.2; done
 printf 'zebra=yes\nbgpd=yes\nvtysh_enable=yes\nzebra_options="  -A 127.0.0.1 -s 90000000"\nbgpd_options="   -A 127.0.0.1"\n' > /etc/frr/daemons
 cp /lab/frr.conf /etc/frr/frr.conf; : > /etc/frr/vtysh.conf; chown -R frr:frr /etc/frr
+V=10.0.0. proto=ip
+[ "$UL" = 6 ] && V=2001:db8:: proto=ipv6
+sysctl -qw net.ipv6.conf.all.forwarding=1 net.ipv6.fib_multipath_hash_policy=1
 sysctl -qw net.ipv4.ip_forward=1 net.ipv4.fib_multipath_hash_policy=1
 for i in $(ls /sys/class/net); do [ $i = lo ] || ip link set $i mtu 1600 up; done
 if [ "$ROLE" != core ]; then
-	ip addr add 10.0.0.$ID/32 dev lo
+	if [ "$UL" = 6 ]; then ip addr add $V$ID/128 dev lo; else ip addr add $V$ID/32 dev lo; fi
 	ip link set eth1 mtu 1500
 	ip link add br0 type bridge vlan_filtering 1 vlan_default_pvid 0
-	ip link add vxlan10100 type vxlan id 10100 local 10.0.0.$ID dstport 4789 nolearning
+	ip link add vxlan10100 type vxlan id 10100 local $V$ID dstport 4789 nolearning
 	port=eth1
 	if [ "$ROLE" = mhvtep ]; then
 		port=bond1
@@ -30,8 +34,8 @@ if [ "$ROLE" = mhvtep ]; then
 	# the VTEP they came from and flooded ones are dropped on the bond: from va always
 	# (split horizon), from the others while FRR is not the designated forwarder.
 	tc qdisc add dev eth0 clsact; tc qdisc add dev bond1 clsact
-	tc filter add dev eth0 ingress prio 1 protocol ip flower ip_proto udp dst_port 4789 src_ip 10.0.0.1 action skbedit mark 1
-	tc filter add dev eth0 ingress prio 2 protocol ip flower ip_proto udp dst_port 4789 action skbedit mark 2
+	tc filter add dev eth0 ingress prio 1 protocol $proto flower ip_proto udp dst_port 4789 src_ip ${V}1 action skbedit mark 1
+	tc filter add dev eth0 ingress prio 2 protocol $proto flower ip_proto udp dst_port 4789 action skbedit mark 2
 	tc filter add dev bond1 egress prio 1 protocol all handle 1 fw action goto chain 1
 	tc filter add dev bond1 egress chain 1 prio 1 protocol all flower dst_mac 01:00:00:00:00:00/01:00:00:00:00:00 action drop
 	tc filter add dev bond1 egress chain 2 prio 1 protocol all flower dst_mac 01:00:00:00:00:00/01:00:00:00:00:00 action drop
@@ -49,7 +53,7 @@ if [ "$ROLE" = mhvtep ]; then
 		done
 	) &
 fi
-# FRR 10.2.1 can lose interface blocks while it starts ("Current configuration object was
+# FRR can lose interface blocks while it starts ("Current configuration object was
 # deleted by another process"): then the uplink has no address, or the bond no segment.
 # Load the file again when a line of them is missing, and say so.
 (
@@ -57,7 +61,7 @@ fi
 		sleep 1
 		run=$(vtysh -c 'show running-config' 2>/dev/null) || continue
 		echo "$run" | grep -q '^router bgp' || continue
-		missing=$(grep -E '^ (ip address|evpn mh es-)' /lab/frr.conf | while read -r l; do echo "$run" | grep -qF " $l" || echo "$l;"; done)
+		missing=$(grep -E '^ (ip address|ipv6 address|evpn mh es-)' /lab/frr.conf | while read -r l; do echo "$run" | grep -qF " $l" || echo "$l;"; done)
 		[ -z "$missing" ] && exit
 		echo "lab: FRR lost a part of its configuration while starting, loading it again:" $missing
 		vtysh -f /lab/frr.conf

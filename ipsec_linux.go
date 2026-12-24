@@ -4,6 +4,8 @@ package main
 // ESP in UDP, and the guard routes (ipsec_status.go).
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,7 +22,10 @@ const (
 	xfrmModuleDir = "/sys/module/xfrm_user"
 )
 
-type linuxXFRM struct{ nl *nlSock }
+type linuxXFRM struct {
+	nl   *nlSock
+	maps map[string][]byte // the policies of crypto maps in the kernel (xfrm_cmap.go)
+}
 
 func newLinuxXFRM() (*linuxXFRM, error) {
 	nl, err := newNLSockProto(netlinkXFRM)
@@ -151,6 +156,95 @@ func (k *linuxXFRM) DelPolicies(p ipsecPolicies) error {
 	return errors.Join(errs...)
 }
 
+// SetCryptoMaps has the kernel's policies of crypto maps be those of list.
+func (k *linuxXFRM) SetCryptoMaps(list []cmapTable) error {
+	want, order := cmapWanted(list, ifindexOf)
+	if k.maps == nil {
+		k.maps = map[string][]byte{}
+	}
+	for _, key := range order {
+		if bytes.Equal(k.maps[key], want[key]) {
+			continue
+		}
+		if err := k.nl.request(xfrmUpdPolicy, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, want[key]); err != nil {
+			return xfrmErr(err)
+		}
+		k.maps[key] = want[key]
+	}
+	for key := range k.maps {
+		if want[key] == nil {
+			if err := k.delSelector([]byte(key[1:]), key[0]); err != nil {
+				return err
+			}
+			delete(k.maps, key)
+		}
+	}
+	return nil
+}
+
+// ipsecAcquires calls f for every packet that waits for an SA, until ctx ends.
+func ipsecAcquires(ctx context.Context, f func(reqid uint32, k cmapPkt)) error {
+	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, netlinkXFRM)
+	if err != nil {
+		return fmt.Errorf("ipsec acquire: netlink socket: %w", err)
+	}
+	if err := syscall.Bind(fd, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK, Groups: xfrmGroupAcquire}); err != nil {
+		syscall.Close(fd)
+		return fmt.Errorf("ipsec acquire: netlink bind: %w", err)
+	}
+	s, err := newSockFD(fd)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	defer context.AfterFunc(ctx, func() { s.Close() })()
+	buf := make([]byte, 65536)
+	for {
+		n, from, err := s.recvfrom(buf)
+		switch {
+		case ctx.Err() != nil:
+			return nil
+		case errors.Is(err, syscall.ENOBUFS), errors.Is(err, syscall.EINTR):
+			continue // the packets come again
+		case err != nil:
+			return fmt.Errorf("ipsec acquire: %w", err)
+		}
+		if sa, ok := from.(*syscall.SockaddrNetlink); !ok || sa.Pid != 0 {
+			continue // only the kernel's
+		}
+		msgs, err := syscall.ParseNetlinkMessage(buf[:n])
+		if err != nil {
+			continue
+		}
+		for _, m := range msgs {
+			if m.Header.Type != xfrmMsgAcquire {
+				continue
+			}
+			if reqid, k, err := parseXfrmAcquire(m.Data); err == nil {
+				f(reqid, k)
+			}
+		}
+	}
+}
+
+// bypassIPsec keeps the packets of an IKE socket out of every policy.
+func bypassIPsec(pc net.PacketConn, v6 bool) error {
+	raw, err := pc.(*svcConn).UDPConn.SyscallConn()
+	if err != nil {
+		return err
+	}
+	family, level, opt := uint16(afINET), syscall.IPPROTO_IP, 17 // IP_XFRM_POLICY
+	if v6 {
+		family, level, opt = afINET6, syscall.IPPROTO_IPV6, 35 // IPV6_XFRM_POLICY
+	}
+	b := xfrmPolicyBody(xfrmSelector(family), xfrmPolicyOut, 0)
+	var serr error
+	if err := raw.Control(func(fd uintptr) { serr = syscall.SetsockoptString(int(fd), level, opt, string(b)) }); err != nil {
+		return err
+	}
+	return serr
+}
+
 // cleanXFRM removes the SAs and policies an earlier run of the daemon left. Nobody
 // else's are touched: ours have interface IDs, or reqids and priorities, with our top byte.
 func cleanXFRM() (int, error) {
@@ -178,7 +272,11 @@ func cleanXFRM() (int, error) {
 		return n, err
 	}
 	for _, m := range msgs {
-		if del, ok := ownGREPolicy(m.Data); ok {
+		del, ok := ownGREPolicy(m.Data)
+		if !ok {
+			del, ok = ownCMapPolicy(m.Data)
+		}
+		if ok {
 			if err := k.nl.request(xfrmDelPolicy, 0, del); err != nil && !errors.Is(err, syscall.ENOENT) {
 				return n, err
 			}
@@ -218,6 +316,9 @@ func listenIPsec(at netip.AddrPort, dev string, encap bool) (net.PacketConn, err
 	pc, err := listenSvcUDP(at, dev, false)
 	if err != nil {
 		return nil, err
+	}
+	if err := bypassIPsec(pc, at.Addr().Is6()); err != nil {
+		slog.Debug("ipsec: ike socket has no policy of its own", "err", err)
 	}
 	if !encap {
 		return pc, nil

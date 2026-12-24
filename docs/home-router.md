@@ -60,7 +60,8 @@ a different prefix after redial. To number subscriber LANs, add a separate
 
 Enable IPv6 on the host and allow ICMPv6. On a forwarding client, bgprouter
 sets `accept_ra=2` and `accept_ra_defrtr=0` on the dial interface so the
-router controls the default route. In containers with read-only sysctls, set
+router controls the default route, and removes one that the kernel learned from an
+advertisement before that. In containers with read-only sysctls, set
 `net.ipv6.conf.default.accept_ra=2` and
 `net.ipv6.conf.default.accept_ra_defrtr=0` at startup so new PPP links
 inherit them. Check `ip -6 addr show dev dial0` and `ip -6 route`.
@@ -137,7 +138,7 @@ subscribers and hosts on their LANs before and after a server reload.
 - **Static mode** (JSON `wan.mode: "static"`): a fixed address and gateway.
 - **IPv6 only:** `ipv6 dhcp client pd` without `ip address dhcp` requests a prefix and
   does nothing for IPv4: no DHCPv4 client and no default route (JSON `wan.mode: "none"`,
-  which needs `dhcpv6_pd`). `show wan` reports the state `ipv6-only` next to the
+  which needs `dhcpv6_pd` or `accept_ra`). `show wan` reports the state `ipv6-only` next to the
   delegation state. Add `ipv6 address autoconfig` for the IPv6 default route.
 - **IPv6:**
   - `ipv6 address autoconfig` accepts the ISP's router advertisements for the default

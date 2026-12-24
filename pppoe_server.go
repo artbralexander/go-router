@@ -205,6 +205,9 @@ func (c *Config) WebUsers() []string {
 			out = append(out, u.Name)
 		}
 	}
+	for _, u := range c.Users { // web_users.go
+		out = append(out, u.Name)
+	}
 	return out
 }
 

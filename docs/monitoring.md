@@ -686,6 +686,8 @@ scrape_configs:
 | `bgprouter_babel_neighbor_up`, `bgprouter_babel_neighbor_cost`, `bgprouter_babel_neighbor_rtt_seconds` | `vrf`, `neighbor`, `interface` |
 | `bgprouter_rib_routes` | `vrf`, `protocol` (selected routes) |
 | `bgprouter_conntrack_entries`, `bgprouter_conntrack_max` | |
+| `bgprouter_cgnat_subscribers`, `_port_blocks`, `_port_blocks_used`, `_refused_total`, `_exhausted_total` | `pool`: [carrier-grade NAT](cgnat.md). Alert when `_refused_total` grows |
+| `bgprouter_cgnat_log_lost_total` | log records dropped |
 | `bgprouter_dhcp_leases` | `pool` (active DHCPv4 leases) |
 | `bgprouter_load_average`, `_cpu_utilization_percent`, `_memory_{total,available}_bytes`, `_process_heap_bytes`, `_goroutines`, `_system_uptime_seconds`, `_filesystem_{size,free}_bytes` | `minutes`, `mount` |
 | `bgprouter_snmp_{requests,bad_community,usm_errors,traps_sent,trap_errors}_total` | when the agent runs |

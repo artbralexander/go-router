@@ -165,20 +165,14 @@ quotes a refused line as it was given.
 | `the router did not answer` over SSH | The login shell is not the CLI: set `bgprouter_cli` |
 | `refused the login` | The user has no `secret` (SSH keys do not work over HTTPS), or is locked out |
 
-## Why not NETCONF, RESTCONF or gNMI yet
+## Standard protocols
 
-The router is written with Go's standard library alone, which decides the cost.
+[RESTCONF](restconf.md) serves the configuration and state as YANG data, in published
+models and the router's own, and telemetry pushes it to collectors. The API on this page
+can do more (check mode, differences, confirmed changes) and stays the one for scripts and Ansible.
 
-| | What it takes | What it gives |
-|---|---|---|
-| NETCONF | An sshd subsystem, XML framing and RFC 6241's operations with candidate, validate and confirmed commit, which exist already: about 1,500 lines. Then YANG models | Clients expect `ietf-` or OpenConfig models. With only our own model it is this API in XML |
-| gNMI | HTTP/2 is in the standard library, but gRPC framing, a protobuf codec and OpenConfig paths would be written by hand | Streaming telemetry, the one thing missing here. Until then: Prometheus metrics, SNMP and sFlow ([monitoring.md](monitoring.md)) |
-| RESTCONF | HTTP and JSON are there | The cheapest of the three, for the same YANG models |
-
-The work in all three is mapping the configuration to standard YANG models, not the protocol.
-What exists now covers the same operations (merge, replace, validate, confirmed commit, lock,
-structured state) for any tool that speaks HTTP or SSH. If a management system needs a
-standard protocol, start with RESTCONF and the `ietf-interfaces` and `ietf-routing` models.
+[NETCONF](netconf.md) has the same data over SSH, with a candidate and confirmed commits.
+gNMI is not there. The [tracker](feature-tracker.md) says what is planned.
 
 ## Testing it
 

@@ -61,6 +61,7 @@ type OSPFv3Settings struct {
 	GR              *OSPFGRConfig   `json:"graceful_restart,omitempty"`
 	MaxMetric       *OSPFMaxMetric  `json:"max_metric,omitempty"`
 	IGPOptions
+	OSPF6Options // ospf6_opts.go
 }
 
 // OSPFv3Iface is the "ospfv3" lines of one interface with one scope: Process 0 means
@@ -72,15 +73,16 @@ type OSPFv3Iface struct {
 	Area       string `json:"area,omitempty"` // enables the family; needs Process and Family
 	InstanceID *int   `json:"instance_id,omitempty"`
 
-	Network       string     `json:"network,omitempty"` // broadcast or point-to-point
-	Cost          int        `json:"cost,omitempty"`
-	Priority      *int       `json:"priority,omitempty"`
-	HelloInterval int        `json:"hello_interval,omitempty"`
-	DeadInterval  int        `json:"dead_interval,omitempty"`
-	BFD           *bool      `json:"bfd,omitempty"`
-	MTUIgnore     *bool      `json:"mtu_ignore,omitempty"`
-	Auth          *OSPF6Auth `json:"auth,omitempty"`
-	AuthNull      bool       `json:"auth_null,omitempty"` // no authentication, whatever a wider scope says
+	Network        string     `json:"network,omitempty"` // as OSPF6IfaceConf.Network
+	Cost           int        `json:"cost,omitempty"`
+	Priority       *int       `json:"priority,omitempty"`
+	HelloInterval  int        `json:"hello_interval,omitempty"`
+	DeadInterval   int        `json:"dead_interval,omitempty"`
+	BFD            *bool      `json:"bfd,omitempty"`
+	MTUIgnore      *bool      `json:"mtu_ignore,omitempty"`
+	Auth           *OSPF6Auth `json:"auth,omitempty"`
+	AuthNull       bool       `json:"auth_null,omitempty"` // no authentication, whatever a wider scope says
+	OSPF6IfaceOpts            // ospf6_ifopts.go
 }
 
 // secretID tells the entries of one interface apart (matchElem in cfgmgmt_redact.go).
@@ -202,7 +204,7 @@ func (c *Config) settleOSPFv3() error {
 		}
 	}
 	o.Interfaces = slices.DeleteFunc(o.Interfaces, func(i OSPFv3Iface) bool {
-		return i == OSPFv3Iface{Name: i.Name, Process: i.Process, Family: i.Family}
+		return marshal(i) == marshal(OSPFv3Iface{Name: i.Name, Process: i.Process, Family: i.Family})
 	})
 	slices.SortStableFunc(o.Interfaces, func(a, b OSPFv3Iface) int {
 		if a.Name != b.Name {
@@ -283,14 +285,17 @@ func (i *OSPFv3Iface) validate() error {
 		return fmt.Errorf("%s: area needs a process id and an address family", where)
 	case i.InstanceID != nil && i.Area == "":
 		return fmt.Errorf("%s: instance_id needs an area", where)
-	case i.Network != "" && i.Network != "broadcast" && i.Network != "point-to-point":
-		return fmt.Errorf("%s: network must be broadcast or point-to-point", where)
+	case !validOSPFNetwork(i.Network):
+		return fmt.Errorf("%s: unknown network type %q", where, i.Network)
 	case i.Cost < 0 || i.Cost > 65535 || i.HelloInterval < 0 || i.HelloInterval > 65535 || i.DeadInterval < 0 || i.DeadInterval > 65535:
 		return fmt.Errorf("%s: bad cost or timer", where)
 	case i.Priority != nil && (*i.Priority < 0 || *i.Priority > 255):
 		return fmt.Errorf("%s: priority must be 0-255", where)
 	case i.Auth != nil && i.AuthNull:
 		return fmt.Errorf("%s: authentication is both set and null", where)
+	}
+	if err := i.OSPF6IfaceOpts.check(); err != nil {
+		return fmt.Errorf("%s: %w", where, err)
 	}
 	if i.Area != "" {
 		if a, err := netip.ParseAddr(i.Area); err != nil || !a.Is4() {
@@ -317,7 +322,7 @@ func (c *Config) resolveOSPFv3(p *OSPFv3Process, a *OSPFv3AF) *OSPF6Config {
 	v4 := a.Family == "ipv4"
 	e := &OSPF6Config{v3: true, v4: v4, Process: p.Process, Area: "0.0.0.0",
 		RouterID: orStr(a.RouterID, p.RouterID), GRHelperDisable: p.GRHelperDisable || a.GRHelperDisable,
-		Redistribute: slices.Clone(p.Redistribute), IGPOptions: p.IGPOptions.under(a.IGPOptions),
+		Redistribute: slices.Clone(p.Redistribute), IGPOptions: p.IGPOptions.under(a.IGPOptions), OSPF6Options: p.OSPF6Options.under(a.OSPF6Options),
 		GR: p.GR, MaxMetric: p.MaxMetric}
 	for _, r := range a.Redistribute {
 		e.Redistribute = appendUnique(e.Redistribute, r)
@@ -336,7 +341,11 @@ func (c *Config) resolveOSPFv3(p *OSPFv3Process, a *OSPFv3AF) *OSPF6Config {
 		e.MaxMetric = a.MaxMetric
 	}
 	for _, ar := range p.Areas {
-		ar.Ranges = nil // of one family
+		ar.Ranges, ar.FilterIn, ar.FilterOut = nil, "", "" // of one family
+		if ar.NSSA != nil {
+			n := *ar.NSSA
+			n.Ranges, ar.NSSA = nil, &n
+		}
 		e.Areas = append(e.Areas, ar)
 	}
 	for _, ar := range a.Areas {
@@ -347,12 +356,14 @@ func (c *Config) resolveOSPFv3(p *OSPFv3Process, a *OSPFv3AF) *OSPF6Config {
 		}
 		x := &e.Areas[i]
 		if ar.Type != "" {
-			x.Type, x.NoSummary, x.DefaultOriginate = ar.Type, ar.NoSummary, ar.DefaultOriginate
+			x.Type, x.NoSummary, x.DefaultOriginate, x.NSSA = ar.Type, ar.NoSummary, ar.DefaultOriginate, ar.NSSA
 		}
 		if ar.DefaultCost != 0 {
 			x.DefaultCost = ar.DefaultCost
 		}
-		x.Ranges = ar.Ranges
+		x.Ranges, x.FilterIn, x.FilterOut, x.ShamLinks = ar.Ranges, ar.FilterIn, ar.FilterOut, ar.ShamLinks
+		x.VirtualLinks = ar.VirtualLinks
+		x.AuthKeyChain = orStr(ar.AuthKeyChain, x.AuthKeyChain)
 	}
 	for _, i := range c.OSPFv3.Interfaces {
 		if i.Area == "" || i.Process != p.Process || i.Family != a.Family {
@@ -369,7 +380,14 @@ func (c *Config) resolveOSPFv3(p *OSPFv3Process, a *OSPFv3AF) *OSPF6Config {
 		}
 		ic := OSPF6IfaceConf{Name: i.Name, Area: i.Area, Network: m.Network, Cost: m.Cost, Priority: m.Priority,
 			HelloInterval: m.HelloInterval, DeadInterval: m.DeadInterval, Auth: m.Auth, MTUIgnore: m.MTUIgnore != nil && *m.MTUIgnore,
-			BFD: p.BFD || a.BFD, Passive: passiveIn(&a.OSPFv3Settings, &p.OSPFv3Settings, i.Name)}
+			BFD: p.BFD || a.BFD, OSPF6IfaceOpts: m.OSPF6IfaceOpts, Passive: passiveIn(&a.OSPFv3Settings, &p.OSPFv3Settings, i.Name)}
+		if m.Auth == nil && !m.AuthNull {
+			for _, ar := range e.Areas {
+				if ar.AuthKeyChain != "" && ar.ID == ic.Area {
+					ic.Auth = &OSPF6Auth{KeyChain: ar.AuthKeyChain}
+				}
+			}
+		}
 		if m.BFD != nil {
 			ic.BFD = *m.BFD
 		}
@@ -389,8 +407,9 @@ func (i *OSPFv3Iface) override(s OSPFv3Iface) {
 	i.HelloInterval, i.DeadInterval = cmp.Or(s.HelloInterval, i.HelloInterval), cmp.Or(s.DeadInterval, i.DeadInterval)
 	i.Priority, i.BFD, i.MTUIgnore = cmp.Or(s.Priority, i.Priority), cmp.Or(s.BFD, i.BFD), cmp.Or(s.MTUIgnore, i.MTUIgnore)
 	if s.Auth != nil || s.AuthNull {
-		i.Auth = s.Auth
+		i.Auth, i.AuthNull = s.Auth, s.AuthNull
 	}
+	i.OSPF6IfaceOpts.override(s.OSPF6IfaceOpts)
 }
 
 // passiveIn asks the settings, the narrowest first, whether an interface is passive.
@@ -418,9 +437,12 @@ func (o IGPOptions) under(a IGPOptions) IGPOptions {
 		}
 		o.RedistOptions = m
 	}
-	o.PassiveDefault, o.NonPassive = false, nil
+	o.PassiveDefault, o.NonPassive, o.PE = false, nil, a.PE // ospf_pe.go: address families only
 	o.DefaultInfo, o.DistanceOSPF = cmp.Or(a.DefaultInfo, o.DefaultInfo), cmp.Or(a.DistanceOSPF, o.DistanceOSPF)
-	o.MaximumPaths = cmp.Or(a.MaximumPaths, o.MaximumPaths)
+	o.MaximumPaths, o.LinkState = cmp.Or(a.MaximumPaths, o.MaximumPaths), cmp.Or(a.LinkState, o.LinkState)
+	o.FastReroute = cmp.Or(a.FastReroute, o.FastReroute)
+	o.DefaultMetric, o.LogAdjacency = cmp.Or(a.DefaultMetric, o.DefaultMetric), cmp.Or(a.LogAdjacency, o.LogAdjacency)
+	o.Distribute = o.Distribute.under(a.Distribute)
 	o.Distance, o.RefBandwidth = cmp.Or(a.Distance, o.Distance), cmp.Or(a.RefBandwidth, o.RefBandwidth)
 	o.SPFThrottle, o.LSAThrottle, o.LSAArrival = cmp.Or(a.SPFThrottle, o.SPFThrottle), cmp.Or(a.LSAThrottle, o.LSAThrottle), cmp.Or(a.LSAArrival, o.LSAArrival)
 	return o
@@ -436,8 +458,7 @@ func (c *Config) validateResolved(e *OSPF6Config, vrf string) error {
 	}
 	v := *c
 	v.OSPF, v.ISIS, v.BGP, v.OSPF6, v.ospfv3Eff = nil, nil, nil, e, nil
-	for _, f := range []func() error{v.validateOSPF6, func() error { return validateIGPOptions(&v) }, func() error { return validateIGPGR(&v) },
-		func() error { return validateOSPF6KeyChains(&v, e) }} {
+	for _, f := range []func() error{v.validateOSPF6, func() error { return validateIGPOptions(&v) }, func() error { return validateIGPGR(&v) }} {
 		if err := f(); err != nil {
 			return err
 		}
@@ -448,7 +469,13 @@ func (c *Config) validateResolved(e *OSPF6Config, vrf string) error {
 // validateOSPF6KeyChains checks that every key chain the interfaces name exists and that
 // its keys suit the authentication trailer.
 func validateOSPF6KeyChains(c *Config, o *OSPF6Config) error {
-	for _, i := range o.Interfaces {
+	ifs := slices.Clone(o.Interfaces)
+	for _, a := range o.Areas {
+		for _, v := range a.VirtualLinks {
+			ifs = append(ifs, v.iface())
+		}
+	}
+	for _, i := range ifs {
 		if i.Auth == nil || i.Auth.KeyChain == "" {
 			continue
 		}

@@ -248,6 +248,9 @@ func spanBadDest(c *Config, name string) string {
 			return "has the subinterface " + ic.Name
 		}
 	}
+	if p := c.Dot1x.port(name); p != nil && p.Control != "" {
+		return "has authentication port-control, which would keep the copies back"
+	}
 	if p := c.L2.port(name); p != nil {
 		switch {
 		case p.isSwitchport():
@@ -900,6 +903,9 @@ func tcStalePrograms(c *Config) []tcProg {
 	}
 	if !c.CDP.running() && !c.UDLD.running() {
 		out = append(out, snapProgs...)
+	}
+	if len(macsecPorts(c)) == 0 {
+		out = append(out, macsecProgs...)
 	}
 	if !c.L2.hasPrivate() {
 		out = append(out, pvlanProgs...)

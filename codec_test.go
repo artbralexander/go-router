@@ -290,7 +290,7 @@ func TestOSPFLSA(t *testing.T) {
 }
 
 func TestOSPFDRElection(t *testing.T) {
-	o := &OSPF{rid: 0x01010101, log: discardLogger()}
+	o := &OSPF{rid: 0x01010101, log: discardLogger(), cfg: &OSPFConfig{}}
 	i := &ospfIface{ifc: &ifaceInfo{Name: "eth0", Addr: ip("10.0.0.1")}, prio: 1, state: "Waiting", nbrs: map[netip.Addr]*ospfNbr{}}
 	add := func(a string, rid uint32, prio uint8) *ospfNbr {
 		n := &ospfNbr{ifc: i, addr: ip(a), rid: rid, prio: prio, state: nbrTwoWay,

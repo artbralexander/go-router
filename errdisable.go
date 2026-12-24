@@ -1,8 +1,8 @@
 package main
 
 // Err-disabled ports (IOS "errdisable"). A feature that shuts a port down because of
-// what it saw there (port security, storm control, UDLD, BPDU guard) does so through this registry,
-// so that two causes on one port do not undo each other, "show interfaces status
+// what it saw there (port security, storm control, UDLD, BPDU guard, port access control)
+// does so through this registry, so that two causes on one port do not undo each other, "show interfaces status
 // err-disabled" shows every such port, and "errdisable recovery" brings them back.
 //
 // A port comes up again when its last cause is gone: by the recovery timer, "clear
@@ -26,6 +26,8 @@ const (
 	errStorm   = "storm-control"
 	errUDLD    = "udld"
 	errBPDU    = "bpduguard"
+	errDot1x   = "security-violation"
+	errCoA     = "coa-disable"
 
 	errDisDefaultInterval = 300
 )
@@ -35,6 +37,8 @@ var errDisCauses = []struct{ name, help string }{
 	{errStorm, "Storm control threshold exceeded, with \"storm-control action shutdown\""},
 	{errUDLD, "Unidirectional link found by UDLD"},
 	{errBPDU, "BPDU received on a port with BPDU guard"},
+	{errDot1x, "802.1X or MAB: more devices on the port than it admits"},
+	{errCoA, "Port disabled by the RADIUS server (CoA disable-host-port)"},
 }
 
 // ErrDisableConfig is "errdisable recovery ...".
@@ -58,9 +62,13 @@ func (e *ErrDisableConfig) validate() error {
 	return nil
 }
 
+// errDisable: whoever changes something here holds dot1xL2 first, which keeps the layer 2
+// planner out. Its commands are made from the ports held down when it began, so an "up" of
+// it could undo a shutdown, and a "down" a recovery. The planner only calls held.
 type errDisable struct {
 	mu       sync.Mutex
 	link     func(iface string, up bool) error
+	mayUp    func(iface string) bool // nil: always (see raise)
 	now      func() time.Time
 	after    func(d time.Duration, f func()) func() // returns how to cancel it
 	cancel   func()
@@ -97,8 +105,27 @@ func (e *errDisable) onRecover(cause string, f func(iface string)) {
 	e.mu.Unlock()
 }
 
+// raise brings up a port that no cause holds down. A port that port access control has not
+// closed yet stays down: that raises it itself (dot1x_ports.go).
+func (e *errDisable) raise(iface string) error {
+	dot1xL2.Lock()
+	defer dot1xL2.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.up(iface)
+}
+
+func (e *errDisable) up(iface string) error {
+	if len(e.ports[iface]) > 0 || e.mayUp != nil && !e.mayUp(iface) {
+		return nil
+	}
+	return e.link(iface, true)
+}
+
 // disable shuts a port down for a cause.
 func (e *errDisable) disable(iface, cause, why string) error {
+	dot1xL2.Lock()
+	defer dot1xL2.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.ports[iface] == nil {
@@ -115,6 +142,8 @@ func (e *errDisable) disable(iface, cause, why string) error {
 
 // clear is the feature taking its cause back (it is no longer configured on the port).
 func (e *errDisable) clear(iface, cause string) error {
+	dot1xL2.Lock()
+	defer dot1xL2.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	p := e.ports[iface]
@@ -126,7 +155,7 @@ func (e *errDisable) clear(iface, cause string) error {
 		return nil
 	}
 	delete(e.ports, iface)
-	return e.link(iface, true)
+	return e.up(iface)
 }
 
 // has reports whether a cause holds a port down.
@@ -151,6 +180,7 @@ func (e *errDisable) held() map[string]bool {
 // recover ends the causes for which want says so. up is false for a port that was shut
 // down by the configuration: "no shutdown" brings that one up.
 func (e *errDisable) recover(iface string, up bool, how string, want func(cause string, since time.Time) bool) error {
+	dot1xL2.Lock()
 	e.mu.Lock()
 	var told []func(string)
 	ended := false
@@ -168,11 +198,12 @@ func (e *errDisable) recover(iface string, up bool, how string, want func(cause 
 	if ended && len(e.ports[iface]) == 0 {
 		delete(e.ports, iface)
 		if up {
-			err = e.link(iface, true)
+			err = e.up(iface)
 		}
 	}
 	e.arm()
 	e.mu.Unlock()
+	dot1xL2.Unlock()
 	for _, f := range told {
 		f(iface)
 	}

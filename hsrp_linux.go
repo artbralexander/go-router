@@ -199,7 +199,7 @@ func hsrpServe(ctx context.Context, r *hsrpRun) error {
 	check, repeat := time.Now().Add(time.Second), time.Time{}
 	timeout := 20 * time.Millisecond
 	for ctx.Err() == nil {
-		n, from, err := syscall.Recvfrom(rx, buf, 0)
+		n, from, err := portRecvfrom(rx, buf, l.parent.Name)
 		now := time.Now()
 		if err != nil && err != syscall.EAGAIN && err != syscall.EINTR {
 			return err
@@ -220,6 +220,9 @@ func hsrpServe(ctx context.Context, r *hsrpRun) error {
 		}
 		if ll, ok := from.(*syscall.SockaddrLinklayer); err != nil || ok && ll.Pkttype == syscall.PACKET_OUTGOING {
 			n = 0
+		}
+		if n > 0 && !dot1xAdmitsFrame(l.parent.Name, buf[:n]) {
+			n = 0 // the socket hears closed ports too: nobody there takes the group over
 		}
 		if n > 14 && l.held {
 			hsrpAnswer(l, buf[:n])

@@ -89,7 +89,7 @@ func TestBGPAFEveryFamily(t *testing.T) {
 	for _, af := range []struct{ mode, fam string }{
 		{"ipv4 unicast", "ipv4"}, {"ipv6 unicast", "ipv6"}, {"ipv4 multicast", "ipv4-multicast"}, {"ipv6 multicast", "ipv6-multicast"},
 		{"vpnv4 unicast", "ipv4-vpn"}, {"vpnv6 unicast", "ipv6-vpn"}, {"rtfilter unicast", "rtfilter"},
-		{"ipv4 flowspec", "ipv4-flowspec"}, {"ipv6 flowspec", "ipv6-flowspec"}, {"l2vpn evpn", "evpn"}, {"l2vpn vpls", "vpls"},
+		{"ipv4 flowspec", "ipv4-flowspec"}, {"ipv6 flowspec", "ipv6-flowspec"}, {"l2vpn evpn", "evpn"}, {"l2vpn vpls", "vpls"}, {"link-state link-state", "link-state"},
 	} {
 		c := afParse(t, "router-id 1.1.1.1\nrouter bgp 65000\n no bgp default ipv4-unicast\n neighbor 10.0.0.2 remote-as 65000\n address-family "+af.mode+"\n  neighbor 10.0.0.2 activate\n")
 		wantFams(t, af.mode, afFams(t, c, "10.0.0.2"), af.fam)

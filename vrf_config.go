@@ -32,6 +32,8 @@ type VRFConfig struct {
 	Babel *BabelConfig `json:"babel,omitempty"` // babel_config.go
 	// Multicast routing in the VRF (pim_unit.go)
 	PIM *PIMConfig `json:"pim,omitempty"`
+	// PIM6 has the IPv6 instance's global settings; interface lines are in Config.PIM6.
+	PIM6 *PIMConfig `json:"pim6,omitempty"`
 }
 
 // VRFBGPConfig is "address-family ipv4|ipv6 vrf NAME" under router bgp.

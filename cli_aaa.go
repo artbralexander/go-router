@@ -166,6 +166,7 @@ func aaaCLI(root *cliNode) *cliNode {
 			kw("local", "Local database", kw("user", "Local users", kw("lockout", "Users locked out after failed logins").
 				do(func(c *cliCtx, _ []string) error { return c.showLockout() })))))
 	clr := childNamed(root, "clear")
+	clr.children = append(clr.children, netconfClearNode()) // netconf_unit.go
 	lineNo := func(kind string) *cliNode {
 		return param("<0-999>", "Line number").do(func(c *cliCtx, a []string) error {
 			return c.clearSessions(url.Values{"line": {kind + " " + a[len(a)-1]}})
@@ -240,7 +241,10 @@ func (c *cliCtx) showAAAServers() error {
 		return nil
 	}
 	for _, s := range ss {
-		fmt.Fprintf(c.out, "%s server %s, address %s, ports %s\n", strings.ToUpper(s.Type), s.Name, s.Address, s.Ports)
+		fmt.Fprintf(c.out, "%s server %s, address %s, ports %s\n", strings.ToUpper(s.Type), s.Name, orStr(s.Address, "none"), s.Ports)
+		if s.Lacks != "" {
+			fmt.Fprintf(c.out, "  %% not used: %s\n", s.Lacks)
+		}
 		fmt.Fprintf(c.out, "  requests %d, accepts %d, rejects %d, timeouts %d, errors %d\n", s.Requests, s.Accepts, s.Rejects, s.Timeouts, s.Errors)
 		fmt.Fprintf(c.out, "  accounting requests %d, responses %d\n", s.AcctRequests, s.AcctResponses)
 		if !s.LastAnswer.IsZero() {

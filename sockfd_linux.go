@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"os"
 	"syscall"
 )
@@ -15,6 +16,49 @@ import (
 type sockFD struct {
 	f  *os.File
 	rc syscall.RawConn
+	// port is set on packet sockets that take every protocol: such a socket sees a frame
+	// before the port's classifiers refuse it, so a port that must be secured with MACsec
+	// needs the check here (macsecRefuses)
+	port string
+}
+
+// onPort makes recvfrom pass over the frames that MACsec refuses on a port.
+func (s *sockFD) onPort(port string) {
+	if s.control(wantMark) == nil {
+		s.port = port
+	}
+}
+
+// wantMark asks for the mark of each frame, which portRecvfrom needs: Linux 5.19. A socket
+// without it sees the refused frames, as it did before.
+func wantMark(fd int) error {
+	const soRcvMark = 75
+	return syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, soRcvMark, 1)
+}
+
+// portRecvfrom reads a frame from a packet socket of a port; n is 0 for one that MACsec
+// refuses there.
+func portRecvfrom(fd int, p []byte, port string) (n int, from syscall.Sockaddr, err error) {
+	var oob [64]byte
+	n, oobn, _, from, err := syscall.Recvmsg(fd, p, oob[:], 0)
+	if err != nil {
+		return n, from, err
+	}
+	if portRefuses(port, oob[:oobn]) {
+		n = 0
+	}
+	return n, from, nil
+}
+
+// portRefuses judges a frame by the mark in its control messages.
+func portRefuses(port string, oob []byte) bool {
+	msgs, _ := syscall.ParseSocketControlMessage(oob)
+	for _, m := range msgs {
+		if m.Header.Level == syscall.SOL_SOCKET && m.Header.Type == syscall.SO_MARK && len(m.Data) >= 4 {
+			return macsecRefuses(port, binary.NativeEndian.Uint32(m.Data))
+		}
+	}
+	return false
 }
 
 // newSockFD takes over fd, which it closes if it fails.
@@ -63,9 +107,17 @@ func (s *sockFD) sendto(p []byte, to syscall.Sockaddr) error {
 }
 
 func (s *sockFD) recvfrom(p []byte) (n int, from syscall.Sockaddr, err error) {
-	err = s.read(func(fd int) (e error) {
-		n, from, e = syscall.Recvfrom(fd, p, 0)
-		return e
-	})
-	return n, from, err
+	for {
+		err = s.read(func(fd int) (e error) {
+			if s.port != "" {
+				n, from, e = portRecvfrom(fd, p, s.port)
+			} else {
+				n, from, e = syscall.Recvfrom(fd, p, 0)
+			}
+			return e
+		})
+		if err != nil || n > 0 || s.port == "" {
+			return n, from, err
+		}
+	}
 }

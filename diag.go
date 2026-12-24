@@ -83,6 +83,10 @@ func defaultDiagEnv(vrfs func() []string) diagEnv {
 // diagLookup resolves a name with the router's resolver; in a VRF its queries leave
 // through the VRF.
 func diagLookup(ctx context.Context, vrf, host string) ([]netip.Addr, error) {
+	if h := strings.ToLower(strings.TrimSuffix(host, ".")); vrf == "" && h == "localhost" {
+		// never a question for a DNS server (RFC 6761 section 6.3), whatever /etc/hosts has
+		return []netip.Addr{netip.AddrFrom4([4]byte{127, 0, 0, 1}), netip.IPv6Loopback()}, nil
+	}
 	r := net.DefaultResolver
 	if vrf != "" {
 		r = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {

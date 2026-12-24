@@ -170,3 +170,80 @@ func TestEVPNMHKernelReleaseBridge(t *testing.T) {
 		t.Errorf("somebody else's bridge was removed (err %v)", err)
 	}
 }
+
+// The devices of an IPv6 underlay: local address, next hop groups, marks, router MACs, and
+// a device that is made again when the VTEP address changes. Needs root, as above.
+func TestEVPNMHKernelIPv6(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root (run in a privileged container)")
+	}
+	for _, p := range []string{"ip", "tc", "bridge", "nft"} {
+		if _, err := exec.LookPath(p); err != nil {
+			t.Skip("needs " + p)
+		}
+	}
+	out := func(cmd string) string {
+		f := strings.Fields(cmd)
+		b, _ := exec.Command(f[0], f[1:]...).CombinedOutput()
+		return string(b)
+	}
+	if o := out("ip link add u6p type dummy"); o != "" {
+		t.Skip("cannot create devices: " + o)
+	}
+	dp, err := newEVPNDataplane()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := dp.(*linuxEVPNDataplane)
+	defer d.deleteLink("u6p")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(cmd string, parts ...string) {
+		t.Helper()
+		o := out(cmd)
+		for _, p := range parts {
+			if !strings.Contains(o, p) {
+				t.Errorf("%s: no %q in\n%s", cmd, p, o)
+			}
+		}
+	}
+	v := &evpnVNI{vni: 79, bridge: "br79", vxlan: "vxlan79", ports: []string{"u6p"}}
+	defer d.deleteLink("br79")
+	defer d.deleteLink("vxlan79")
+	must(d.EnsureVNI(v, ip("10.0.0.1")))
+	want("ip -d link show vxlan79", "local 10.0.0.1")
+	first := v.vxIdx
+	must(d.EnsureVNI(v, ip(v6A))) // "vtep source" was changed
+	want("ip -d link show vxlan79", "id 79 local 2001:db8::1", "master br79")
+	// the name depends on the version of iproute2
+	if o := out("ip -d link show vxlan79"); !strings.Contains(o, "udp6zerocsumrx") && !strings.Contains(o, "udp_zero_csum6_rx") {
+		t.Errorf("a zero UDP checksum is not accepted:\n%s", o)
+	}
+	if v.vxIdx == first {
+		t.Error("the device was not made again")
+	}
+	first = v.vxIdx
+	must(d.EnsureVNI(v, ip(v6A)))
+	if v.vxIdx != first {
+		t.Error("the device was made again without a reason")
+	}
+	must(d.StartMH(v.ports))
+	defer d.StopMH()
+	m1, m2 := hwaddr("02:00:00:00:00:01"), hwaddr("02:00:00:00:00:02")
+	must(d.AddFlood(v, ip(v6B)))
+	must(d.AddRemoteMAC(v, m1, ip(v6B)))
+	must(d.SetGroup(mhGroupBase+1, []netip.Addr{ip(v6B), ip(v6C)}))
+	must(d.AddGroupMAC(v, m2, mhGroupBase+1))
+	want("bridge fdb show dev vxlan79", "00:00:00:00:00:00 dst 2001:db8::2 self permanent", "02:00:00:00:00:01 dst 2001:db8::2 self", "02:00:00:00:00:02 nhid")
+	want("ip nexthop show", "via 2001:db8::2", "fdb")
+	must(d.SetFilter([]mhFilterPort{{"u6p", "vxlan79", true, []uint32{0x5e01}}}, map[netip.Addr]uint32{ip(v6B): 0x5e01}))
+	want("nft list table ip6 bgprouter_evpnmh", "2001:db8::2 : 0x00005e01", "ip6 saddr map @vteps")
+	must(d.AddRMAC(v.brIdx, v.vxIdx, ip(v6C), hwaddr("02:00:0a:00:06:03")))
+	want("ip -6 neigh show dev br79", "2001:db8::3 lladdr 02:00:0a:00:06:03 ", "PERMANENT")
+	must(d.DelRMAC(v.brIdx, v.vxIdx, ip(v6C), hwaddr("02:00:0a:00:06:03")))
+	must(d.DelGroupMAC(v, m2))
+}

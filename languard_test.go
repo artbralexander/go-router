@@ -271,6 +271,10 @@ func (r *guardRig) verdict(port string, tci int, frame []byte) bool {
 		if errors.Is(err, syscall.ENODEV) { // a port the test recreated
 			return res.verdict != tcActShot
 		}
+		// newer kernels refuse to test an IP frame without a whole IP header
+		if et := binary.BigEndian.Uint16(frame[12:]); errors.Is(err, syscall.EINVAL) && (et == 0x0800 && len(frame) < 14+20 || et == 0x86dd && len(frame) < 14+40) {
+			return res.verdict != tcActShot
+		}
 		if err != nil {
 			r.t.Fatalf("test run: %v (%d bytes)", err, len(frame))
 		}

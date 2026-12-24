@@ -205,32 +205,44 @@ func (c *PIMConfig) staticRPs(v6 bool) []pimRP {
 }
 
 // staticRP is the configured RP with the longest matching group range.
-func (p *PIM) staticRP(g netip.Addr) (netip.Addr, bool) {
+func (p *PIM) staticRP(g netip.Addr) (netip.Addr, int, bool) {
 	best, bits := netip.Addr{}, -1
 	for _, r := range p.rps {
 		if n, ok := matchRanges(r.ranges, g); ok && n > bits {
 			best, bits = r.addr, n
 		}
 	}
-	return best, bits >= 0
+	return best, bits, bits >= 0
 }
 
 // rpFor returns the RP for a group. A configured RP comes before a learned one: a
 // router set up with static RPs must not follow whoever claims to be a bootstrap router.
 func (p *PIM) rpFor(g netip.Addr) (netip.Addr, bool) {
-	if a, ok := p.staticRP(g); ok {
-		return a, true
+	a, _, ok := p.rpAndSource(g)
+	return a, ok
+}
+
+// rpAndSource also says where the RP comes from. An RP embedded in the group address
+// gives way to a static one only when that is configured for these very groups.
+func (p *PIM) rpAndSource(g netip.Addr) (netip.Addr, string, bool) {
+	static, bits, ok := p.staticRP(g)
+	if e, emb := p.embedded(g); emb && (!ok || bits < 12) {
+		return e, "embedded", true
+	}
+	if ok {
+		return static, "static", true
 	}
 	if a, ok := p.autoRP(g); ok {
-		return a, true
+		return a, "auto-rp", true
 	}
-	return p.bsr.set.rp(g, p.bsr.hash)
+	a, ok := p.bsr.set.rp(g, p.bsr.hash)
+	return a, "bootstrap", ok
 }
 
 // PIMGroupRP is the answer of "show ip pim rp-hash".
 type PIMGroupRP struct {
 	RP      string `json:"rp,omitempty"`
-	Source  string `json:"source,omitempty"` // static, auto-rp, bootstrap
+	Source  string `json:"source,omitempty"` // static, embedded, auto-rp, bootstrap
 	From    string `json:"from,omitempty"`
 	HashLen int    `json:"hash_mask_length,omitempty"`
 	Hash    uint32 `json:"hash,omitempty"`
@@ -239,17 +251,13 @@ type PIMGroupRP struct {
 func (p *PIM) groupRP(g netip.Addr) (a PIMGroupRP) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	rp, ok := p.rpFor(g)
+	rp, from, ok := p.rpAndSource(g)
 	if !ok {
 		return a
 	}
-	a.RP = rp.String()
-	if _, ok := p.staticRP(g); ok {
-		a.Source = "static"
-	} else if _, ok := p.autoRP(g); ok {
-		a.Source = "auto-rp"
-	} else {
-		a.Source, a.HashLen, a.Hash = "bootstrap", p.bsr.hash, rpHash(g, p.bsr.hash, rp)
+	a.RP, a.Source = rp.String(), from
+	if from == "bootstrap" {
+		a.HashLen, a.Hash = p.bsr.hash, rpHash(g, p.bsr.hash, rp)
 		if p.bsr.addr.IsValid() {
 			a.From = p.bsr.addr.String()
 		}

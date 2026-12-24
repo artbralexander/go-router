@@ -30,8 +30,9 @@ docker compose up -d --force-recreate >/dev/null 2>&1
 for r in fb fc; do docker exec bx-$r sh -c 'ip route add local 10.50.0.0/16 dev lo; ip route add local 10.60.0.0/14 dev lo; ip route add local 10.64.0.0/12 dev lo; sysctl -qw net.ipv4.icmp_ratelimit=0' ; done
 
 # the measured traffic comes from this address: Docker drops packets to a container's own
-# address that come in through another network
-docker exec bx-fa ip addr add 10.98.0.1/32 dev lo
+# address that come in through another network. It must not be an address of another lab's
+# network: bridged packets from an address of the Docker host itself are dropped as martians
+docker exec bx-fa ip addr add 10.97.99.1/32 dev lo
 
 echo "== sessions =="
 for n in 10.97.1.3 10.97.2.3 10.97.3.3; do wait_for 90 "session with $n" est $n; done
@@ -157,21 +158,26 @@ last=$((PREFIXES-1))
 loss() {
   local secs=$1; shift
   docker exec bx-fa sh -c 'rm -f /tmp/p.*'
-  docker exec -d bx-fa sh -c "for k in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do i=\$((k*$last/15)); ping -I 10.98.0.1 -q -i 0.01 -w $secs 10.\$((60+i/1024)).\$((i/4%256)).\$((i%4*64+1)) > /tmp/p.\$k 2>&1 & done; wait; touch /tmp/p.done"
+  docker exec -d bx-fa sh -c "for k in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do i=\$((k*$last/15)); ping -I 10.97.99.1 -q -i 0.01 -w $secs 10.\$((60+i/1024)).\$((i/4%256)).\$((i%4*64+1)) > /tmp/p.\$k 2>&1 & done; wait; touch /tmp/p.done"
   sleep 2; "$@"
   for _ in $(seq 1 60); do docker exec bx-fa test -f /tmp/p.done && break; sleep 1; done
   docker exec bx-fa sh -c 'cat /tmp/p.[0-9]*' | awk '/packets transmitted/{l=($1-$4)*10; s+=l; n++; if(l>m)m=l} END{if(n!=16) print "error error"; else printf "%d %d\n", m, s/n}'
 }
 recover() {
-  docker exec bx-fb ip link set eth0 up; docker exec bx-fb ip route replace 10.98.0.1 via 10.97.2.2 2>/dev/null
+  docker exec bx-fb ip link set eth0 up; docker exec bx-fb ip route replace 10.97.99.1 via 10.97.2.2 2>/dev/null
   docker exec bx-go ip link set eth1 up
   wait_for 120 "$1: session with fb back" est 10.97.2.3
   wait_for 120 "$1: traffic via fb again" sh -c "[ \$(docker exec bx-go ip route show proto bgp | grep '/26 via 10.97.2.3' | wc -l) -ge $PREFIXES ]"
 }
-wait_for 20 "fa reaches the prefixes" docker exec bx-fa ping -I 10.98.0.1 -c 3 -i 0.2 -W 1 10.60.0.1
+# the profile above restarted both sessions: every prefix has to be back, not only the first
+wait_for 120 "all prefixes via fb again" sh -c "[ \$(docker exec bx-go ip route show proto bgp | grep '/26 via 10.97.2.3' | wc -l) -ge $PREFIXES ]"
+wait_for 120 "and in fa's kernel" sh -c "[ \$(docker exec bx-fa ip route show proto bgp | grep -cE '^10\.(6|7)[0-9]\..*/26') -ge $PREFIXES ]"
+wait_for 20 "fa reaches the prefixes" docker exec bx-fa ping -I 10.97.99.1 -c 3 -i 0.2 -W 1 10.60.0.1
 declare -A R
 base=$(loss 5 true)
-check "all 16 flows arrive when nothing fails (longest outage ${base%% *} ms)" [ "${base%% *}" -lt 200 ]
+check "all 16 flows arrive when nothing fails (longest outage ${base%% *} ms, mean ${base#* } ms)" [ "${base%% *}" -lt 200 ]
+[ "${base%% *}" -lt 200 ] 2>/dev/null ||
+  docker logs --since 20s bx-go 2>&1 | tail -20 | cut -c1-220 | sed 's/^/     | /'
 for mode in today install; do
   [ $mode = install ] && goconf "router bgp 65000" "address-family ipv4 unicast" "bgp additional-paths install"
   [ $mode = install ] && wait_for 60 "backup in the routing table" gosays "show ip route 10.60.0.0/26" "Backup via 10.97.3.3"

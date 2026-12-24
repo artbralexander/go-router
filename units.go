@@ -38,6 +38,7 @@ type unitState struct {
 	pd           map[string]func()           // the delegated prefixes per WAN and LAN interface, to replay (mwan_pd.go)
 	pdDown       map[string]bool             // WAN interfaces whose LAN prefixes are deprecated (mwan_pd.go)
 	ipsec        atomic.Pointer[ipsecRunner] // IKE and its SAs (ipsec_run.go)
+	cmapShield   atomic.Pointer[cmapShield]  // nftables behind crypto maps (cmap_shield.go)
 	ipsecProblem atomic.Value                // string: why there is none
 	// reinstall: VPP's mirrors were recreated, and the kernel dropped every route
 	// through them; the next applyIfaces programs all routes again
@@ -154,6 +155,8 @@ func (r *Router) units(old, target *Config) []*unit {
 	})
 
 	// ---- kernel links
+
+	add(r.cmapShieldUnit()) // before anything is up that may have a crypto map (cmap_shield.go)
 
 	// Forwarding off means "leave it as the system has it", at boot and live:
 	// turning it off restores the values from before the router first turned
@@ -328,6 +331,9 @@ func (r *Router) units(old, target *Config) []*unit {
 				if ic == nil {
 					return nil
 				}
+				if ic.GRE.access() { // v6access.go: the runner follows the rest of the configuration
+					return ic.GRE.accessSpec(c)
+				}
 				if isIPsecMode(ic.GRE.Mode) { // ipsec_run.go: the ipsec unit does the rest
 					return struct {
 						IfID uint32
@@ -353,6 +359,9 @@ func (r *Router) units(old, target *Config) []*unit {
 			},
 			start: func(c *Config) error {
 				ic := find(c)
+				if ic.GRE.access() {
+					return r.startAccess(uname, name, *ic.GRE)
+				}
 				if isIPsecMode(ic.GRE.Mode) {
 					return r.startIPsecLink(uname, c, ic)
 				}
@@ -494,6 +503,24 @@ func (r *Router) units(old, target *Config) []*unit {
 			return syncWGUnderlay(tables, runIP)
 		}})
 
+	// parser views, privilege levels of commands and enable secrets (roles.go)
+	roles := &unit{name: "roles", class: classUpdate, spec: rolesSpec,
+		start: func(c *Config) error { roleRT.Store(compileRoles(c)); telemetryLogins.Add(1); return nil },
+		stop:  func() { roleRT.Store(nil) }}
+	roles.update = func(_, c *Config) error { return roles.start(c) }
+	add(roles)
+	// AAA area: the engine the web UI, the CLI sessions and port access control ask
+	// (aaa_session.go). It opens nothing itself; port access control needs its lists when
+	// it takes the sessions of the previous run over.
+	aaaUnit := &unit{name: "aaa", class: classUpdate, spec: aaaSpec,
+		start: func(c *Config) error { aaaRT.configure(c); return nil },
+		stop:  func() { aaaRT.configure(nil) }}
+	aaaUnit.update = func(_, c *Config) error { return aaaUnit.start(c) }
+	add(aaaUnit)
+
+	add(r.dot1xUnit())  // before the ports join the switch (dot1x_unit.go)
+	add(r.macsecUnit()) // likewise (macsec.go)
+
 	same(&unit{name: "layer2", class: classResource, deps: append([]string{"vpp"}, l2TunnelUnits(old, target)...), // after the tunnels that are bridge ports (tunnel_l2.go)
 		spec: func(c *Config) any {
 			ics := slices.Clone(c.Interfaces)
@@ -542,6 +569,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			r.stopUnit("mtu")
 			mtus, own := c.kernelMTUs(), c.selfManaged()
+			kernelMTU.adoptMACsec(c)
 			kernelMTU.apply(mtus, own)
 			r.syncVPPIfaces(c)
 			if len(mtus) > 0 {
@@ -624,7 +652,7 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	add(&unit{name: "evpn", class: classProtocol, deps: []string{"bgp", "vpp"},
 		spec: func(c *Config) any {
-			if c.EVPN == nil || c.BGP == nil {
+			if !c.vxlanEVPN() || c.BGP == nil {
 				return nil
 			}
 			return struct {
@@ -682,14 +710,11 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			r.evpn = e
 			r.onStop("evpn", func() {
-				if r.target == nil {
-					e.mh.leave() // the router stops: hand the segments to the other VTEPs
-				}
 				e.Withdraw(evpnKeep(inVPP, r.target))
 				if !inVPP && evpnChangesDP(inVPP, r.target) {
 					e.releaseBridges()
 				}
-				if next := r.target; next != nil && (next.EVPN == nil || next.BGP == nil) {
+				if next := r.target; next != nil && (!next.vxlanEVPN() || next.BGP == nil) {
 					e.mh.releaseLinks()
 				}
 				r.evpn = nil
@@ -698,6 +723,8 @@ func (r *Router) units(old, target *Config) []*unit {
 			r.bgp.ReplayEVPN()
 			return nil
 		}})
+
+	add(r.evpnMPLSUnit())
 
 	add(&unit{name: "mpls", class: classProtocol, deps: []string{"mpls-kernel"},
 		spec: func(c *Config) any {
@@ -751,20 +778,21 @@ func (r *Router) units(old, target *Config) []*unit {
 	ldpAlloc.update = func(_, c *Config) error { return ldpAlloc.start(c) }
 	add(ldpAlloc)
 
-	// L2VPN: pseudowires and VPLS over the MPLS core. Restarted with LDP or BGP,
-	// updated in place otherwise.
+	// L2VPN: pseudowires and VPLS over the MPLS core, and L2TPv3 pseudowires over IP,
+	// which need neither MPLS nor LDP. Restarted with LDP or BGP, updated in place
+	// otherwise.
 	add(&unit{name: "l2vpn", class: classProtocol, deps: []string{"mpls", "bgp", "pw-ether"},
 		spec: func(c *Config) any {
-			if c.L2VPN == nil || c.MPLS == nil {
+			if c.L2VPN == nil || c.MPLS == nil && !c.L2VPN.usesL2TP() || c.evpnBridgesOnly() {
 				return nil
 			}
-			return c.L2VPN
+			return l2vpnSpecOf(c)
 		},
 		start: func(c *Config) error {
-			if r.ldp == nil {
+			if r.ldp == nil && c.L2VPN.usesMPLS() {
 				return r.optional("l2vpn", fmt.Errorf("l2vpn: LDP is not running"))
 			}
-			dp, err := newL2Dataplane()
+			dp, err := r.l2share.open()
 			if err != nil {
 				return r.optional("l2vpn", fmt.Errorf("l2vpn dataplane: %w", err))
 			}
@@ -855,6 +883,7 @@ func (r *Router) units(old, target *Config) []*unit {
 	add(r.ospf6Unit(ospf6IPv4, &r.ospf6v4, true)) // OSPFv3's IPv4 address family
 	add(r.isisUnit())
 	add(r.babelUnit(""))            // babel_config.go
+	add(r.linkStateUnit())          // their databases as BGP routes (bgp_ls.go)
 	for _, name := range vrfNames { // IGP instances in VRFs (igp_vrf.go)
 		for _, u := range append(r.vrfIGPUnits(name), r.babelUnit(name)) {
 			add(u)
@@ -889,6 +918,10 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	// NAT area: logs statements whose answers have no way back (nat_check.go)
 	add(&unit{name: "nat-check", class: classResource, spec: natCheckSpec, start: r.startNATCheck})
+
+	// NAT area: carrier-grade NAT (cgnat_run.go); after the firewall, whose NAT table has
+	// the zones and marks of VRFs
+	add(r.cgnUnit())
 
 	// NAT area: checksum-neutral NPTv6 (npt.go), eBPF on the nat66 outside interfaces
 	add(&unit{name: "nptv6", class: classResource, spec: nptUnitSpec,
@@ -1184,6 +1217,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 
 	add(r.svcVRFUnit()) // before the services it guards (svc_vrf.go)
 	add(r.slaResponderUnit())
+	add(r.portMapUnit()) // NAT: after the firewall, whose sets it fills (portmap_run.go)
 
 	add(&unit{name: "tftp-server", class: classResource,
 		spec: func(c *Config) any {
@@ -1248,7 +1282,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				return struct {
 					S      *SSHConfig
 					Banner bool
-				}{s, s.LoginBanner}
+					NC     int
+				}{s, s.LoginBanner, s.Netconf}
 			}
 			return struct{ S *SSHConfig }{nil}
 		},
@@ -1347,10 +1382,12 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		},
 		start: func(c *Config) error {
 			w := r.newRouterWAN(c)
+			w.setAddr, w.delAddr = r.learned.replace, r.learned.remove
 			w.onDNS = func([]netip.Addr) { r.refreshUpstreams() } // with the other WAN clients' (ha.go)
 			w.noDefault.Store(mwanDHCP(c, c.WAN.Interface))       // multi-WAN installs the default route (ha.go)
 			w.onPD = r.delegatedFrom(c.WAN.Interface, true)
 			w.release = func() bool { return r.ctx.Err() == nil } // DHCP area: release when removed, not at shutdown
+			w.follow(&r.access)                                   // v6access.go
 			r.wan = w
 			r.onStop("wan", func() {
 				if w.cfg.Mode == "static" {
@@ -1359,6 +1396,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				w.mrib.Flush("dhcp")
 				r.wan = nil
 				r.forgetPD(w.cfg.Interface)
+				r.learned.forgetIPv4(w.cfg.Interface)
 			})
 			r.launch("wan", "wan", w.Run)
 			return nil
@@ -1384,23 +1422,16 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.monitorUnit(old, target)) // layer 2: port mirroring (span.go)
 	// layer 2: LAN guard (languard.go)
 	add(r.lanGuardUnit())
+	// AAA: RFC 5176 requests (dot1x_unit.go)
+	add(r.dot1xRunUnit())
+	add(r.dynAuthorUnit())
 	// monitoring: sFlow agent (sflow_unit.go)
 	add(r.sflowUnit(old, target))
 	add(r.callHomeUnit()) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
 	add(r.historyUnit())  // monitoring: history graphs (history_unit.go)
-
-	// AAA area: the engine the web UI and the CLI sessions ask (aaa_session.go)
-	aaaUnit := &unit{name: "aaa", class: classUpdate, spec: aaaSpec,
-		start: func(c *Config) error { aaaRT.configure(c); return nil },
-		stop:  func() { aaaRT.configure(nil) }}
-	aaaUnit.update = func(_, c *Config) error { return aaaUnit.start(c) }
-	// parser views, privilege levels of commands and enable secrets (roles.go)
-	roles := &unit{name: "roles", class: classUpdate, spec: rolesSpec,
-		start: func(c *Config) error { roleRT.Store(compileRoles(c)); return nil },
-		stop:  func() { roleRT.Store(nil) }}
-	roles.update = func(_, c *Config) error { return roles.start(c) }
-	add(roles)
-	add(aaaUnit)
+	add(restconfUnit())   // management: RESTCONF, model-driven telemetry (telemetry_unit.go)
+	add(r.telemetryUnit(old, target))
+	add(r.netconfUnit()) // management: NETCONF over the SSH server (netconf_unit.go)
 
 	web := &unit{name: "web", class: classResource,
 		spec:  func(c *Config) any { return c.Web },

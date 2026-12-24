@@ -11,7 +11,7 @@ import (
 //
 //	l2vpn router-id 10.0.0.1
 //	pseudowire-class PW
-//	 encapsulation mpls
+//	 encapsulation mpls                 (or l2tpv3: ios_l2tp.go)
 //	 control-word
 //	 vc type vlan
 //	 no status
@@ -129,16 +129,20 @@ func addL2VPNGrammar(g map[string]*cliNode) {
 	}
 	g[modePWClass] = kw("", "",
 		kw("encapsulation", "Pseudowire encapsulation",
-			kw("mpls", "MPLS (the only one)").set(func(b *iosB, _ []string) error { return nil })),
+			kw("mpls", "MPLS (the default)").set(cls(func(k *PWClassConfig, _ []string) { k.Encap = "" })).key(1),
+			kw("l2tpv3", "L2TPv3, over an IP core (l2tp_config.go)").set(cls(func(k *PWClassConfig, _ []string) { k.Encap = "l2tpv3" })).key(1)),
 		kw("control-word", "Require the control word (\"no\": never use it)").negatable().set(cls(func(k *PWClassConfig, t []string) { k.ControlWord = cw(t) })),
 		kw("vc", "Virtual circuit settings",
 			kw("type", "Pseudowire type",
 				kw("ethernet", "Ethernet port (type 5, the default)").set(cls(func(k *PWClassConfig, _ []string) { k.VCType = "ethernet" })).key(2),
 				kw("vlan", "Ethernet VLAN (type 4)").set(cls(func(k *PWClassConfig, _ []string) { k.VCType = "vlan" })).key(2))),
 		kw("status", "Signal faults with the PW Status TLV (\"no\": withdraw the label instead)").negatable().set(cls(func(k *PWClassConfig, t []string) { k.NoStatusTLV = t[0] == "no" })),
-	)
+	).with(l2tpPWClassNodes(cls)...)
+	addL2TPGrammar(g)
 
-	// interface: xconnect A.B.C.D VCID encapsulation mpls [pw-class NAME] [mtu N]
+	// interface: xconnect A.B.C.D VCID encapsulation mpls [pw-class NAME] [mtu N],
+	// encapsulation l2tpv3 [manual] pw-class NAME [mtu N], or pw-class NAME [mtu N]
+	// with the encapsulation of the class
 	xc := func(b *iosB, t []string) error {
 		name, _ := ifRef(b.iface)
 		if name == "" {
@@ -149,8 +153,13 @@ func addL2VPNGrammar(g map[string]*cliNode) {
 			return err
 		}
 		x := XconnectConfig{Interface: name, Peer: t[1], VCID: id}
-		for i := 5; i+1 < len(t); i += 2 {
+		for i := 3; i+1 < len(t); i += 2 {
 			switch t[i] {
+			case "encapsulation":
+				x.Encap = t[i+1]
+			case "manual":
+				x.Manual = &L2TPManual{}
+				i-- // a word without a value
 			case "pw-class":
 				x.Class = t[i+1]
 			case "mtu":
@@ -165,6 +174,7 @@ func addL2VPNGrammar(g map[string]*cliNode) {
 		return nil
 	}
 	xcMTU := kw("mtu", "MTU signalled to the peer (default 1500)", param("<64-9216>", "Bytes").set(xc).key(1))
+	xcManualMTU := kw("mtu", "MTU of the attachment circuit (default 1500)", param("<64-9216>", "Bytes").enter(modeXconn).set(xc).key(1))
 	g[modeIf].children = append(g[modeIf].children,
 		kw("xconnect", "Cross-connect this port to a pseudowire",
 			param("A.B.C.D", "Remote PE",
@@ -172,14 +182,19 @@ func addL2VPNGrammar(g map[string]*cliNode) {
 					kw("encapsulation", "Pseudowire encapsulation",
 						kw("mpls", "MPLS",
 							kw("pw-class", "Pseudowire class", param("WORD", "Class name", xcMTU).set(xc).key(1)),
-							xcMTU).set(xc).key(1))))))
+							xcMTU).set(xc).key(1),
+						kw("l2tpv3", "L2TPv3 over IP",
+							kw("pw-class", "Pseudowire class", param("WORD", "Class name", xcMTU).set(xc).key(1)),
+							kw("manual", "Session IDs and cookies configured here, no signalling",
+								kw("pw-class", "Pseudowire class", param("WORD", "Class name", xcManualMTU).enter(modeXconn).set(xc).key(1))))),
+					kw("pw-class", "Pseudowire class, which gives the encapsulation", param("WORD", "Class name", xcMTU).set(xc).key(1))))))
 
 	// l2vpn vfi context NAME
 	vfi := func(f func(v *VFIConfig, t []string) error) func(b *iosB, t []string) error {
 		return func(b *iosB, t []string) error { return f(b.vfiDef(b.l2vfi), t) }
 	}
 	member := vfi(func(v *VFIConfig, t []string) error {
-		m := VFIMember{Peer: t[1]}
+		m := VFIMember{Peer: t[1], Encap: t[3]}
 		if len(t) > 5 {
 			m.Class = t[5]
 		}
@@ -203,12 +218,14 @@ func addL2VPNGrammar(g map[string]*cliNode) {
 					v.VPNID, err = l2vpnU32(t[2])
 					return err
 				})))),
-		kw("member", "Neighbor PE signalled with LDP (FEC 128, VC ID = VPN ID)",
+		kw("member", "Neighbor PE signalled with LDP (FEC 128, VC ID = VPN ID) or L2TPv3",
 			param("A.B.C.D", "Neighbor PE",
 				kw("encapsulation", "Pseudowire encapsulation",
 					kw("mpls", "MPLS",
 						kw("pw-class", "Pseudowire class", param("WORD", "Class name").set(member).key(2).many()),
-					).set(member).key(2).many()))),
+					).set(member).key(2).many(),
+					kw("l2tpv3", "L2TPv3 over IP",
+						kw("pw-class", "Pseudowire class", param("WORD", "Class name").set(member).key(2).many()))))),
 		kw("mtu", "MTU signalled to the other PEs (default 1500)",
 			param("<64-9216>", "Bytes").set(vfi(func(v *VFIConfig, t []string) error { v.MTU = atoi(t[1]); return nil }))),
 		kw("control-word", "Require the control word (\"no\": never use it)").negatable().set(vfi(func(v *VFIConfig, t []string) error {
@@ -256,6 +273,7 @@ func addL2VPNGrammar(g map[string]*cliNode) {
 	)
 
 	// bridge-domain ID
+	addEVPNInstanceGrammar(g)
 	bd := func(f func(d *BridgeDomainConfig, t []string)) func(b *iosB, t []string) error {
 		return func(b *iosB, t []string) error { f(b.bdomainDef(b.bdomain), t); return nil }
 	}
@@ -263,6 +281,8 @@ func addL2VPNGrammar(g map[string]*cliNode) {
 		kw("member", "Attach to the bridge domain",
 			kw("vfi", "A VPLS instance (at most one)",
 				param("WORD", "VFI name").set(bd(func(d *BridgeDomainConfig, t []string) { d.VFI = t[2] }))),
+			kw("evpn-instance", "An EVPN instance over MPLS (at most one)",
+				param("<1-65535>", "Instance number (l2vpn evpn instance)").set(bd(func(d *BridgeDomainConfig, t []string) { d.EVPNInstance = atoi(t[2]) }))),
 			interfaceParam("Attachment circuit (port or VLAN subinterface)").set(bd(func(d *BridgeDomainConfig, t []string) {
 				d.Interfaces = appendUnique(d.Interfaces, t[1])
 			})).many()),
@@ -305,9 +325,13 @@ func renderL2VPN(w func(depth int, f string, a ...any), sep func(), l *L2VPNConf
 		w(0, "l2vpn router-id %s", l.RouterID)
 		sep()
 	}
+	renderL2TPClasses(w, sep, l)
 	for _, k := range l.Classes {
 		w(0, "pseudowire-class %s", k.Name)
-		w(1, "encapsulation mpls")
+		w(1, "encapsulation %s", encapName(k.Encap))
+		for _, line := range l2tpPWClassLines(&k) {
+			w(1, "%s", line)
+		}
 		cwLine(1, k.ControlWord)
 		if k.VCType != "" {
 			w(1, "vc type %s", k.VCType)
@@ -328,9 +352,9 @@ func renderL2VPN(w func(depth int, f string, a ...any), sep func(), l *L2VPNConf
 		cwLine(1, v.ControlWord)
 		for _, m := range v.Members {
 			if m.Class != "" {
-				w(1, "member %s encapsulation mpls pw-class %s", m.Peer, m.Class)
+				w(1, "member %s encapsulation %s pw-class %s", m.Peer, encapName(m.Encap), m.Class)
 			} else {
-				w(1, "member %s encapsulation mpls", m.Peer)
+				w(1, "member %s encapsulation %s", m.Peer, encapName(m.Encap))
 			}
 		}
 		if v.Autodiscovery != "" {
@@ -376,24 +400,42 @@ func renderL2VPN(w func(depth int, f string, a ...any), sep func(), l *L2VPNConf
 		if d.VFI != "" {
 			w(1, "member vfi %s", d.VFI)
 		}
+		if d.EVPNInstance != 0 {
+			w(1, "member evpn-instance %d", d.EVPNInstance)
+		}
 		sep()
 	}
 }
 
-// l2vpnInterfaceLines returns the xconnect line of each attachment circuit.
-func l2vpnInterfaceLines(l *L2VPNConfig) (ifaces, lines []string) {
+func encapName(s string) string {
+	if s == "" {
+		return "mpls"
+	}
+	return s
+}
+
+// l2vpnInterfaceLines returns the xconnect line of each attachment circuit, with those
+// below it.
+func l2vpnInterfaceLines(l *L2VPNConfig) (ifaces []string, lines [][]string) {
 	if l == nil {
 		return nil, nil
 	}
 	for _, x := range l.Xconnects {
-		line := fmt.Sprintf("xconnect %s %d encapsulation mpls", x.Peer, x.VCID)
+		line := fmt.Sprintf("xconnect %s %d encapsulation %s", x.Peer, x.VCID, encapName(x.Encap))
+		if x.Manual != nil {
+			line += " manual"
+		}
 		if x.Class != "" {
 			line += " pw-class " + x.Class
 		}
 		if x.MTU != 0 {
 			line += fmt.Sprintf(" mtu %d", x.MTU)
 		}
-		ifaces, lines = append(ifaces, x.Interface), append(lines, line)
+		block := []string{line}
+		for _, s := range l2tpManualLines(x.Manual) {
+			block = append(block, " "+s)
+		}
+		ifaces, lines = append(ifaces, x.Interface), append(lines, block)
 	}
 	return ifaces, lines
 }

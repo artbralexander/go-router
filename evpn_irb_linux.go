@@ -46,7 +46,11 @@ func makeSVI(name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return true, nl.request(syscall.RTM_NEWLINK, 0, linkAliasBody(idx, evpnBridgeAlias))
+	alias := evpnBridgeAlias
+	if isL2VPNDevice(name) { // a bridge domain's
+		alias = l2vpnAlias
+	}
+	return true, nl.request(syscall.RTM_NEWLINK, 0, linkAliasBody(idx, alias))
 }
 
 func gwTCInfo() uint32 { return gwTCPrio<<16 | uint32(htons(0x0003)) }
@@ -211,7 +215,7 @@ func listenPort(port string, done <-chan struct{}, heard func(arpHeard)) {
 				if ll, ok := from.(*syscall.SockaddrLinklayer); ok && ll.Pkttype == packetOutgoing {
 					continue
 				}
-				if h, ok := parseARP(buf[:n]); ok {
+				if h, ok := parseARP(buf[:n]); ok && dot1xAdmitsFrame(port, buf[:n]) { // port access control
 					heard(h)
 				}
 			}
@@ -253,5 +257,9 @@ func openARPSock(port string) (*sockFD, error) {
 		syscall.Close(fd)
 		return nil, err
 	}
-	return newSockFD(fd)
+	s, err := newSockFD(fd)
+	if err == nil {
+		s.onPort(port)
+	}
+	return s, err
 }

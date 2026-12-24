@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"io"
 	"net"
 	"net/netip"
 	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -479,5 +481,40 @@ func TestGRRestartNoNeighbors(t *testing.T) {
 			}
 			waitFor(t, 5*time.Second, "sweep", func() bool { return g.status().Converged && len(k.list()) == 1 })
 		})
+	}
+}
+
+// A full stop closes the sessions long before the instance is cancelled: neither side's
+// reconnection may bring one up in between. It would announce the routes again and then
+// vanish without a NOTIFICATION, and the neighbor would keep them as stale.
+func TestGRFullStopStaysDown(t *testing.T) {
+	t.Parallel()
+	pa, pb := freePort(t, "127.0.0.1"), freePort(t, "127.0.0.2")
+	ribA, ribB := loopRIB(), loopRIB()
+	a, err := newBGP(&BGPConfig{ASN: 65001, Listen: "127.0.0.1:" + strconv.Itoa(pa), HoldTime: 9, ConnectRetry: 1,
+		GracefulRestart: true, Networks: []string{"10.10.0.0/16"},
+		Neighbors: []NeighborConfig{{Address: "127.0.0.2", RemoteAS: 65002, Port: pb, LocalAddress: "127.0.0.1"}}}, ip("1.1.1.1"), ribA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := newBGP(&BGPConfig{ASN: 65002, Listen: "127.0.0.2:" + strconv.Itoa(pb), HoldTime: 9, ConnectRetry: 1,
+		GracefulRestart: true,
+		Neighbors:       []NeighborConfig{{Address: "127.0.0.1", RemoteAS: 65001, Port: pa, LocalAddress: "127.0.0.2"}}}, ip("2.2.2.2"), ribB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.log, b.log = discardLogger(), discardLogger()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go a.Run(ctx)
+	go b.Run(ctx)
+	waitFor(t, 15*time.Second, "the route from A", func() bool { return selected(ribB, "10.10.0.0/16") != nil })
+
+	a.Shutdown()
+	waitFor(t, 5*time.Second, "B to flush the route", func() bool { return selected(ribB, "10.10.0.0/16") == nil })
+	for end := time.Now().Add(2500 * time.Millisecond); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if selected(ribB, "10.10.0.0/16") != nil {
+			t.Fatal("the stopping router announced its routes again")
+		}
 	}
 }

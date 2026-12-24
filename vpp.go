@@ -113,12 +113,13 @@ type vppRuntime struct {
 	version string
 	drivers map[string]string // PCI address -> kernel driver it had
 	ok      bool              // it has been up once
+	links   *vppLinks         // vpp_link.go
 }
 
 func newVPPRuntime(cfg *VPPConfig) *vppRuntime {
 	return &vppRuntime{cfg: cfg, paths: newVPPPaths(vppRunDir), exec: execRunner,
 		mirror:   func(name string) bool { _, err := net.InterfaceByName(name); return err == nil },
-		startErr: make(chan error, 1), drivers: map[string]string{}}
+		startErr: make(chan error, 1), drivers: map[string]string{}, links: newVPPLinks()}
 }
 
 // cli runs one VPP command through vppctl.
@@ -431,6 +432,8 @@ func (r *Router) startVPPUnit(c *Config) error {
 		if err := r.vppdp.connect(api); err != nil {
 			return err
 		}
+		rt.links.learn(vc.Ports)
+		rt.links.watch(rt.paths.API, r.vppdp.mirrorOf, r.portLinkChanged)
 		if n == 1 {
 			firstUp <- struct{}{}
 			return nil
@@ -441,6 +444,7 @@ func (r *Router) startVPPUnit(c *Config) error {
 		return nil
 	}
 	rt.down = func() {
+		rt.links.close()
 		r.vppdp.disconnect()
 		r.mfwd.setVPP(nil)
 	}

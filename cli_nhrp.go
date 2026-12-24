@@ -194,6 +194,8 @@ func tunnelDestText(t tunnelStatus) string {
 		return t.Group
 	case t.Runtime != nil && t.Runtime.Resolved != "":
 		return t.Destination + "=" + t.Runtime.Resolved
+	case t.Access != nil && t.Access.Remote != "" && t.Access.Remote != t.Destination:
+		return strings.TrimPrefix(t.Destination+"="+t.Access.Remote, "=")
 	}
 	return t.Destination
 }
@@ -222,6 +224,9 @@ func tunnelExtraLines(t tunnelStatus) []string {
 		if !rt.LineProtocolUp {
 			out = append(out, "line protocol down")
 		}
+	}
+	if t.Access != nil {
+		out = append(out, t.Access.lines()...) // v6access.go
 	}
 	return out
 }
