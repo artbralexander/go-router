@@ -184,7 +184,9 @@ check "vpp2 is in bridge-domain 10 in VPP" invpp vpp2 "bridge-domain 10"
 check "vpp3 (VPWS) and vpp4 (xconnect) are point-to-point services in VPP" bash -c 'invpp vpp3 "point-to-point service" && invpp vpp4 "point-to-point service"'
 check "vpp5 (VPLS) is in bridge-domain 60 in VPP" invpp vpp5 "bridge-domain 60"
 check "vpp7 is in the kernel, because of the control word" kmode vpp7 "a control word, which VPP can remove but not add"
-check "the kernel of r1 has devices of instance 40 only" bash -c 'ip -o link | grep -q "l2ev40[:@]" && ! ip -o link | grep -qE "(l2(ev|eb)(10|60)|l2bd60)[:@]|l2pw[0-9]"'
+# l2bd10 is the mirror of VPP's interface BDI10; a device is a pair, NAMEi and NAMEo
+kdevs() { ip -o link | grep -oE '^[0-9]+: l2[a-z]+[0-9]+' | sed 's/.*: //; s/^l2et.*/l2et/; s/^l2pw.*/l2pw/' | sort -u | tr '\n' ' '; }
+check "the kernel of r1 has devices of instance 40 only" bash -c 'echo "devices: $1"; [ "$1" = "l2bd10 l2bd40 l2eb40 l2et l2ev40 " ]' - "$(kdevs)"
 
 traffic() { # LABEL SECONDS: every service, both ways
   wait_for $2 "$1 EVPN: h1 -> h2" p2 h1 192.168.10.12
