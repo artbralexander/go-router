@@ -253,5 +253,9 @@ func openARPSock(port string) (*sockFD, error) {
 		syscall.Close(fd)
 		return nil, err
 	}
-	return newSockFD(fd)
+	s, err := newSockFD(fd)
+	if err == nil {
+		s.onPort(port)
+	}
+	return s, err
 }

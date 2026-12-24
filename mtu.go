@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -123,6 +124,14 @@ func (c *Config) kernelMTUs() map[string]int {
 			want[ic.Name] = ic.MTU
 		}
 	}
+	for _, p := range macsecPorts(c) { // room for the encryption (macsec_config.go)
+		want[p] = macsecMTU(c, p, want[p])
+		for _, ic := range c.Interfaces { // a subinterface cannot exceed it
+			if parent, _, ok := subInterface(ic.Name); ok && parent == p && (want[ic.Name] == 0 || want[ic.Name] > want[p]) {
+				want[ic.Name] = min(want[p], cmp.Or(ic.MTU, ethMTU))
+			}
+		}
+	}
 	return want
 }
 
@@ -209,13 +218,17 @@ func (k *mtuKeeper) apply(want map[string]int, selfManaged map[string]bool) {
 	for _, name := range mtuOrder(restore) {
 		k.set(name, restore[name])
 	}
+	// all of them first: the kernel lowers a subinterface with its parent
+	for name, mtu := range want {
+		cur, ok := k.get(name)
+		if old, had := k.before[name]; ok && (!had || old.index != cur.index) && !selfManaged[name] && cur.mtu != mtu {
+			k.before[name] = cur
+		}
+	}
 	for _, name := range mtuOrder(want) {
 		cur, ok := k.get(name)
 		if !ok {
 			continue
-		}
-		if old, ok := k.before[name]; (!ok || old.index != cur.index) && !selfManaged[name] && cur.mtu != want[name] {
-			k.before[name] = cur
 		}
 		if cur.mtu == want[name] {
 			delete(k.failed, name)

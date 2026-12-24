@@ -48,6 +48,7 @@ func openSNAPConn(i snapIface) (snapConn, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.onPort(i.Name)
 	return &snapPacket{s, i.Index}, nil
 }
 

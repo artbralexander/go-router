@@ -58,7 +58,7 @@ func dot1xHeld(c *Config, index func(string) int, held map[string]bool) map[stri
 			held[p] = true
 		}
 	}
-	return held
+	return macsecHeld(c, index, held) // ports with MACsec, likewise (macsec.go)
 }
 
 // dot1xAdmits tells whether a host may use a port now. Packet sockets see the frames of

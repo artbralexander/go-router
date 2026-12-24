@@ -159,6 +159,11 @@ func (d *linuxL2DP) SetCore(ifaces []string) error {
 	var errs []error
 	want := map[string]bool{}
 	parents := l2vlanParents(d.nl)
+	for name := range macsecRT.view.Load().ports { // XDP would see the packets encrypted
+		if idx, err := ifIndex(name); err == nil {
+			parents[idx] = true
+		}
+	}
 	for _, name := range ifaces {
 		want[name] = true
 		idx, err := ifIndex(name)

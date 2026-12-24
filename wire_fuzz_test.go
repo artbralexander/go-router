@@ -74,6 +74,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"snmp":                 {encodeCommunity(1, []byte("notpublic"), snmpPDU{Type: 0xa0, RequestID: 1})},
 		"radius":               {radius},
 		"eapol":                {eapolFrame{2, eapolEAP, eapPacket{eapResponse, 1, eapIdentity, []byte("user")}.encode()}.marshal()},
+		"mka":                  {mkaSeedPDU()},
 		"radius grant":         {dot1xSeedAccept()},
 		"tacacs+ authen reply": {encodeTacAuthenReply(tacAuthenReply{Status: tacAuthenGetPass, Msg: "Password: "})},
 		"tacacs+ author":       {encodeTacAuthorResponse(tacAuthorResponse{Status: tacAuthorPassAdd, Args: []string{"priv-lvl=15"}})},

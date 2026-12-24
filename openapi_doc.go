@@ -453,6 +453,8 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/address-lists/lookup":        {Sum: "The address lists that hold an address", Query: "address!", Out: []AddressListMatch{}},
 	"POST /api/address-lists/refresh":      {Sum: "Fetch address lists now", Query: "name force", Out: apiFetching{}},
 	"GET /api/lan-guard":                   {Sum: "DHCP snooping, ARP inspection, IP source guard and RA guard", Out: LANGuardStatus{}},
+	"GET /api/macsec":                      {Sum: "MACsec ports, their keys, key agreement sessions and counters", Out: MACsecReport{}},
+	"POST /api/macsec/clear":               {Sum: "Start the key agreement again", Query: "interface", Out: apiCleared{}},
 	"GET /api/dot1x":                       {Sum: "Port access control: 802.1X, MAB, sessions, dynamic authorization", Out: Dot1xStatus{}},
 	"POST /api/dot1x/clear":                {Sum: "End port access control sessions and recover err-disabled ports", Query: "interface mac", Out: apiCleared{}},
 	"POST /api/dot1x/reauthenticate":       {Sum: "Authenticate hosts again", Query: "interface mac", Out: apiCleared{}},

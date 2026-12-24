@@ -17,7 +17,6 @@ var dynAuthorRT atomic.Pointer[dynAuthor]
 
 func init() {
 	dot1xRT.relearn = lanGuardRT.reapply
-	errDisabled.mayUp = func(name string) bool { return dot1xRT.mayUp(name, sysfsIfindex(name)) }
 	errDisabled.onRecover(errDot1x, dot1xRT.recovered)
 	errDisabled.onRecover(errCoA, dot1xRT.recovered)
 }
