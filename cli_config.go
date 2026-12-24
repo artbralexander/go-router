@@ -115,6 +115,7 @@ func (s *cfgSession) root() *cliNode {
 	negatable := ch
 	ch = append(ch,
 		kw("no", "Negate a command or set its defaults", negatable...),
+		kw("default", "Set a command to its defaults", negatable...),
 		kw("exit", "Exit from the current mode"),
 		kw("end", "Exit configuration mode"),
 		kw("do", "Run an exec command", s.exec.children...),
@@ -261,6 +262,9 @@ func (s *cfgSession) handle(line string) (bool, error) {
 			break
 		}
 	}
+	if strings.EqualFold(first, "default") { // not abbreviated: "de" is a description
+		word = "default"
+	}
 	// a real grammar keyword wins over a session-word abbreviation ("e" could be anything)
 	if word != "" && word != first && len(matchChildren(iosGrammar()[s.mode()], first)) > 0 {
 		word = ""
@@ -293,6 +297,9 @@ func (s *cfgSession) handle(line string) (bool, error) {
 		notes := svcVRFNotes(s.tree)
 		s.negate(s.c.nameLine(rest))
 		s.svcVRFNote(notes)
+	case "default":
+		s.record(line)
+		s.setDefault(s.c.nameLine(rest))
 	default:
 		s.record(line)
 		notes := svcVRFNotes(s.tree)
@@ -402,6 +409,9 @@ func (s *cfgSession) apply(text string) error {
 		if len(l.children) > 0 && s.needsDefinition(l) {
 			if halfIPsec(l) {
 				return fmt.Errorf("%s: \"tunnel mode ipsec ipv4|ipv6\" needs \"tunnel protection ipsec profile NAME\"", l.text)
+			}
+			if slices.ContainsFunc(l.children, func(x *cfgLine) bool { return x.text == "tunnel mode gre multipoint" }) {
+				return fmt.Errorf("%s: \"tunnel mode gre multipoint\" needs a tunnel source, an IPv4 address and \"ip nhrp network-id\"", l.text)
 			}
 			return fmt.Errorf("%s requires tunnel source and destination, PPPoE source and CHAP identity, or a WireGuard private key and a public key for each peer", l.text)
 		}

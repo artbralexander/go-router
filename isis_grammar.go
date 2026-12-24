@@ -213,6 +213,9 @@ func isisRouterLines(is *ISISConfig) []string {
 	if is.DefaultOriginate {
 		l = append(l, "default-information originate")
 	}
+	if is.LinkState != nil {
+		l = append(l, is.LinkState.line()) // bgp_ls.go
+	}
 	if is.AreaAuth != nil {
 		l = append(l, authLine("area-password", is.AreaAuth))
 	}

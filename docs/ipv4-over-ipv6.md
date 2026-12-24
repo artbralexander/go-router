@@ -110,7 +110,8 @@ router advertisement. Configure the prefix where that matters.
 
 IPv4 packets travel unchanged inside IPv6 to the provider's AFTR, which does the NAT for all
 its customers. Do **not** configure NAT for this interface: LAN addresses go to the AFTR as
-they are. Port forwards are not possible, except by what the provider offers.
+they are. Port forwards are not possible, except by what the provider offers; requests of hosts
+for ports (UPnP, NAT-PMP, PCP) are [refused with that reason](port-mapping.md#uplinks-without-an-ipv4-address-of-their-own).
 
 ```
 interface Tunnel1

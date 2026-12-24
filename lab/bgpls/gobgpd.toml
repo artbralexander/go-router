@@ -1,0 +1,10 @@
+[global.config]
+  as = 65009
+  router-id = "10.88.3.9"
+[[neighbors]]
+  [neighbors.config]
+    neighbor-address = "10.88.3.2"
+    peer-as = 65000
+  [[neighbors.afi-safis]]
+    [neighbors.afi-safis.config]
+      afi-safi-name = "ls"

@@ -19,14 +19,14 @@ var ethNameRE = regexp.MustCompile(`^eth[0-9]+$`)
 // Command words (or "word argument" paths) that each kind of interface does not take.
 var (
 	l2Words = []string{"switchport", "bridge-group", "channel-group", "lacp", "spanning-tree", "lldp", "evpn",
-		"storm-control", "cdp", "udld"}
+		"storm-control", "cdp", "udld", "authentication", "dot1x", "mab"}
 	pppoeWords  = []string{"source", "ppp"}
 	routedOnly  = slices.Concat(l2Words, pppoeWords, []string{"tunnel", "wireguard"}) // plus encapsulation
 	notLoopback = slices.Concat(routedOnly, []string{"encapsulation", "mpls", "mdns", "xconnect",
 		"ip nat", "nat66", "nat64", "ip igmp", "ipv6 dhcp", "ipv6 nd", "fabric"})
 	notInterface = map[string][]string{
 		"physical":     slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "evpn ethernet-segment", "fabric"}),
-		"port-channel": slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "channel-group", "lldp", "cdp", "udld", "fabric"}),
+		"port-channel": slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "channel-group", "lldp", "cdp", "udld", "authentication", "dot1x", "mab", "fabric"}),
 		"subinterface": slices.DeleteFunc(slices.Concat(routedOnly, []string{"fabric"}), // a subinterface can be a bridge-group port, as on IOS
 			func(w string) bool { return w == "bridge-group" }),
 		"vlan":            slices.Concat(routedOnly, []string{"encapsulation", "xconnect", "fabric"}),

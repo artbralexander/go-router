@@ -130,7 +130,11 @@ func TestRecoverInput(t *testing.T) {
 // parser goes in here, and a valid message for it in wireSeeds (wire_fuzz_test.go).
 func wireParsers() map[string]func([]byte) {
 	return map[string]func([]byte){
-		"hsrp": func(b []byte) { decodeHSRP(b, false); decodeHSRP(b, true) },
+		"port mapping nat-pmp": pmFuzz, "port mapping pcp": pmFuzz, // portmap_test.go
+		"port mapping soap": func(b []byte) { _, _, _ = parseSOAP(b) },
+		"port mapping ssdp": func(b []byte) { parseSSDP(b) },
+		"port mapping gena": func(b []byte) { parseCallback(string(b), ip("10.0.0.5")) },
+		"hsrp":              func(b []byte) { decodeHSRP(b, false); decodeHSRP(b, true) },
 		"hsrp packet": func(b []byte) {
 			hsrpPayload(b, true, false)
 			hsrpPayload(b, true, true)
@@ -150,8 +154,10 @@ func wireParsers() map[string]func([]byte) {
 				parseRTRError(p)
 			}
 		},
-		"bgp orf":  func(b []byte) { decodeORF(b, true); decodeORF(b, false); decodeORFCap(b) },
-		"bgp aigp": func(b []byte) { decodeAIGP(b) },
+		"bgp link state":       lsFuzzShow, // bgp_ls_test.go
+		"link state databases": lsFuzzDBs,
+		"bgp orf":              func(b []byte) { decodeORF(b, true); decodeORF(b, false); decodeORFCap(b) },
+		"bgp aigp":             func(b []byte) { decodeAIGP(b) },
 		"bgp prefix-sid": func(b []byte) { // srv6_bgp.go
 			checkPrefixSID(b)
 			a := &pathAttrs{PrefixSID: b}
@@ -201,10 +207,19 @@ func wireParsers() map[string]func([]byte) {
 		"dhcp6 relay forward": func(b []byte) { parseDH6RelayChain(b, dh6RelayForw) },
 		"dhcp6 relay reply":   func(b []byte) { parseDH6RelayChain(append([]byte{dh6RelayRepl}, b...), dh6RelayRepl) },
 		"tunnel encap":        func(b []byte) { decodeTunnelEncap(b) }, "wg cert": func(b []byte) { parseCert(b) },
-		"wg endpoint":          func(b []byte) { parseWGEndpoint(b) },
-		"conntrack":            func(b []byte) { parseCTEntry(b) },
-		"snmp":                 func(b []byte) { decodeSNMP(b) },  // monitoring
-		"radius":               func(b []byte) { parseRadius(b) }, // AAA area
+		"wg endpoint": func(b []byte) { parseWGEndpoint(b) },
+		"conntrack":   func(b []byte) { parseCTEntry(b) },
+		"snmp":        func(b []byte) { decodeSNMP(b) },  // monitoring
+		"radius":      func(b []byte) { parseRadius(b) }, // AAA area
+		"eapol":       func(b []byte) { parseEAPOL(b) },
+		"radius grant": func(b []byte) {
+			if p, err := parseRadius(b); err == nil {
+				dot1xReadAnswer(p)
+				if g, err := dot1xParseGrant(p); err == nil {
+					_, _ = dot1xACLProgs(&Config{}, g)
+				}
+			}
+		},
 		"tacacs+ authen reply": func(b []byte) { parseTacAuthenReply(b) }, "tacacs+ author": func(b []byte) { parseTacAuthorResponse(b) },
 		"tacacs+ acct reply": func(b []byte) { parseTacAcctReply(b) }, "tacacs+ request": func(b []byte) { parseTacRequest(b, true) },
 		"tacacs+ start": func(b []byte) { parseTacAuthenStart(b) }, "tacacs+ continue": func(b []byte) { parseTacAuthenContinue(b) },

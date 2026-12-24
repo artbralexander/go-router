@@ -284,6 +284,9 @@ func (g *lanGuard) frame(port string, tagged bool, tci uint16, own bool, data []
 	if err != nil {
 		return
 	}
+	if !own && !dot1xAdmits(port, f.src) {
+		return // the frame of a host that is not authorized goes nowhere
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	tag := uint32(guardUntagged)

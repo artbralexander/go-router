@@ -31,6 +31,15 @@ type AAAConfig struct {
 	AcctExec       []AAAList `json:"accounting_exec,omitempty"`        // aaa accounting exec NAME start-stop
 	AcctCommands   []AAAList `json:"accounting_commands,omitempty"`    // aaa accounting commands N NAME stop-only|start-stop
 
+	// port access control (dot1x_config.go); these lists are always named "default"
+	Dot1x         []AAAList `json:"authentication_dot1x,omitempty"`      // aaa authentication dot1x default
+	AuthorNetwork []AAAList `json:"authorization_network,omitempty"`     // aaa authorization network default
+	AcctDot1x     []AAAList `json:"accounting_dot1x,omitempty"`          // aaa accounting dot1x default start-stop
+	AcctNewInfo   bool      `json:"accounting_update_newinfo,omitempty"` // aaa accounting update newinfo
+	AcctUpdate    int       `json:"accounting_update_minutes,omitempty"` // aaa accounting update periodic N
+	// DynAuthor is "aaa server radius dynamic-author" (dot1x_coa.go)
+	DynAuthor *RadiusDynAuthor `json:"dynamic_author,omitempty"`
+
 	// HTTP is "ip http authentication aaa ...": the web UI logs in through a method list
 	HTTP *AAAHTTP `json:"http,omitempty"`
 	// VTY are the named lists "line vty" uses instead of the default ones
@@ -111,6 +120,22 @@ func init() { aaaSecond.Store(int64(time.Second)) }
 func aaaWait(seconds int) time.Duration {
 	return time.Duration(seconds) * time.Duration(aaaSecond.Load())
 }
+
+// aaaServerLacks says why a server cannot be asked yet, "" when it can.
+func aaaServerLacks(addr, key string) string {
+	switch {
+	case addr == "" && key == "":
+		return "no address and no key"
+	case addr == "":
+		return "no address"
+	case key == "":
+		return "no key"
+	}
+	return ""
+}
+
+func (s RadiusServer) lacks() string { return aaaServerLacks(s.Address, s.Key) }
+func (s TacacsServer) lacks() string { return aaaServerLacks(s.Address, s.Key) }
 
 func (s RadiusServer) authPort() int { return orInt(s.AuthPort, aaaRadiusAuthPort) }
 func (s RadiusServer) acctPort() int { return orInt(s.AcctPort, aaaRadiusAcctPort) }
@@ -248,8 +273,9 @@ func (a *AAAConfig) validate(c *Config) error {
 			}
 		}
 	}
-	lists := len(a.Authentication) + len(a.AuthorExec) + len(a.AuthorCommands) + len(a.AcctExec) + len(a.AcctCommands)
-	if !a.NewModel && (lists > 0 || a.HTTP != nil || a.VTY != nil || a.MaxFail != 0) {
+	lists := len(a.Authentication) + len(a.AuthorExec) + len(a.AuthorCommands) + len(a.AcctExec) + len(a.AcctCommands) +
+		len(a.Dot1x) + len(a.AuthorNetwork) + len(a.AcctDot1x)
+	if !a.NewModel && (lists > 0 || a.HTTP != nil || a.VTY != nil || a.MaxFail != 0 || a.DynAuthor != nil) {
 		return fmt.Errorf("aaa method lists need \"aaa new-model\"")
 	}
 	type kind struct {
@@ -260,6 +286,7 @@ func (a *AAAConfig) validate(c *Config) error {
 		tacOnl bool
 		acct   bool
 		levels bool
+		radius bool // RADIUS groups only, and only the default list (port access control)
 	}
 	for _, k := range []kind{
 		{what: "aaa authentication login", lists: a.Authentication, local: true},
@@ -267,6 +294,9 @@ func (a *AAAConfig) validate(c *Config) error {
 		{what: "aaa authorization commands", lists: a.AuthorCommands, local: true, extra: []string{"if-authenticated", "none"}, tacOnl: true, levels: true},
 		{what: "aaa accounting exec", lists: a.AcctExec, acct: true},
 		{what: "aaa accounting commands", lists: a.AcctCommands, acct: true, tacOnl: true, levels: true},
+		{what: "aaa authentication dot1x", lists: a.Dot1x, radius: true},
+		{what: "aaa authorization network", lists: a.AuthorNetwork, radius: true},
+		{what: "aaa accounting dot1x", lists: a.AcctDot1x, radius: true, acct: true},
 	} {
 		names := map[string]bool{}
 		for _, l := range k.lists {
@@ -278,6 +308,9 @@ func (a *AAAConfig) validate(c *Config) error {
 				return fmt.Errorf("%s %s: defined twice", k.what, l.Name)
 			}
 			names[id] = true
+			if k.radius && l.Name != "default" {
+				return fmt.Errorf("%s %s: the only list is default", k.what, l.Name)
+			}
 			if l.Level < 0 || l.Level > privAdmin || !k.levels && l.Level != 0 {
 				return fmt.Errorf("%s %s: level must be 0-15", k.what, l.Name)
 			}
@@ -299,6 +332,9 @@ func (a *AAAConfig) validate(c *Config) error {
 					}
 					if k.tacOnl && grp.Type != "tacacs+" {
 						return fmt.Errorf("%s %s: group %s: only TACACS+ authorizes and accounts commands", k.what, l.Name, g)
+					}
+					if k.radius && grp.Type != "radius" {
+						return fmt.Errorf("%s %s: group %s: port access control needs RADIUS", k.what, l.Name, g)
 					}
 					continue
 				}
@@ -336,6 +372,12 @@ func (a *AAAConfig) validate(c *Config) error {
 			a.VTY = nil
 		}
 	}
+	if a.AcctUpdate < 0 || a.AcctUpdate > 71582 {
+		return fmt.Errorf("aaa accounting update periodic must be 1-71582 minutes")
+	}
+	if err := a.DynAuthor.validate(c); err != nil {
+		return fmt.Errorf("aaa server radius dynamic-author: %w", err)
+	}
 	if a.MaxFail < 0 || a.MaxFail > 65535 {
 		return fmt.Errorf("aaa local authentication attempts max-fail must be 1-65535")
 	}
@@ -350,11 +392,9 @@ func aaaCheckServer(what, name, addr, key string, seen map[string]bool) error {
 		return fmt.Errorf("%s %s: defined twice", what, name)
 	}
 	seen[name] = true
-	if _, err := netip.ParseAddr(addr); err != nil {
+	// without an address or a key it is not used: a server is typed line by line
+	if _, err := netip.ParseAddr(addr); err != nil && addr != "" {
 		return fmt.Errorf("%s %s: address %q is not an IP address", what, name, addr)
-	}
-	if key == "" {
-		return fmt.Errorf("%s %s: a key is required", what, name)
 	}
 	if len(key) > 128 || strings.ContainsAny(key, " \t\r\n") {
 		return fmt.Errorf("%s %s: the key is one word of at most 128 characters", what, name)

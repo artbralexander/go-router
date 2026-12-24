@@ -63,6 +63,8 @@ type cgnEngine struct {
 	// while a listing of the table is under way: what began and ended meanwhile
 	began, ended map[cgnConnKey]bool
 
+	gen uint64 // changes when the pools are made anew: reservations of ports are gone (portmap_cgn.go)
+
 	zoneConns map[uint16]int
 	zoneFull  map[uint16]bool // what the kernel's sets say
 	refill    bool            // the maps have to be written from nothing
@@ -91,6 +93,7 @@ func newCGNEngine(b cgnBackend) *cgnEngine {
 }
 
 func (g *cgnEngine) reset() {
+	g.gen++
 	g.pools, g.byAddr, g.det = map[string]*cgnPool{}, map[uint32]*cgnPool{}, map[uint32]bool{}
 	g.conns, g.zoneConns, g.zoneFull = map[cgnConnKey]cgnConn{}, map[uint16]int{}, map[uint16]bool{}
 }

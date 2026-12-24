@@ -93,6 +93,7 @@ func (r *Router) startDNS(c *Config) error {
 	r.setService(func() { r.dns = d })
 	r.onStop("dns", func() { r.setService(func() { r.dns = nil }) })
 	r.launch("dns", "dns", d.Serve)
+	fqdnRecheck() // DNS names in object groups wait for the forwarder (fw_fqdn.go)
 	return nil
 }
 
@@ -103,6 +104,7 @@ func (r *Router) updateDNS(_, c *Config) error {
 	}
 	if d := r.dnsServer(); d != nil {
 		d.Reconfigure(p)
+		fqdnRecheck()
 	}
 	return nil
 }

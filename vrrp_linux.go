@@ -161,6 +161,9 @@ func vrrpServe(ctx context.Context, r *vrrpRun) error {
 			if ll, ok := from.(*syscall.SockaddrLinklayer); ok && ll.Pkttype == syscall.PACKET_OUTGOING {
 				n = 0 // our own
 			}
+			if n > 0 && !dot1xAdmitsFrame(l.parent.Name, buf[:n]) {
+				n = 0 // the socket hears closed ports too: nobody there takes the addresses over
+			}
 		}
 		if err == nil && n > 14 {
 			var a vrrpAdvert

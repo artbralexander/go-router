@@ -736,7 +736,8 @@ func (p *cgnPlan) compile(f *FirewallConfig, o *cgnCompiled, zones []uint16) err
 				// before "ip nat hairpin" gives the connection the router's own address
 				chain("hairpin", "nat hook postrouting priority srcnat - 1", hair)
 			}
-			chain("pre", "nat hook prerouting priority dstnat + 1", pre)
+			// after the ports that hosts have opened (portmap_engine.go, dstnat + 5)
+			chain("pre", "nat hook prerouting priority dstnat + 6", pre)
 		}
 	}
 	var track []string

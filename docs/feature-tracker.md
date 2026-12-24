@@ -65,7 +65,7 @@ unchanged. The change that finishes a feature updates its row here.
 | SRv6: locators, micro-SIDs, L3VPN (RFC 9252), IS-IS (RFC 9352), closed border ([srv6.md](srv6.md)) | `segment-routing srv6` | testing (branch srv6) |
 | SRv6: OSPFv3 (RFC 9513), EVPN over SRv6 | `segment-routing srv6` | next, after the row above |
 | SRv6: global unicast in the default table | `segment-routing srv6` | no: the kernel's End.DT4 needs a VRF device; use a VRF |
-| BGP link state (RFC 9552) | `address-family link-state` | wave 3 |
+| BGP link state (RFC 9552). Segment routing attributes (RFC 9085) come with segment routing; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | merging |
 | MPLS traffic engineering with RSVP | `mpls traffic-eng` | wave 4, after segment routing, which covers most uses |
 | LISP | `router lisp` | wave 4 |
 | On-demand routing, IGRP | `router odr` | no: obsolete |
@@ -113,7 +113,7 @@ unchanged. The change that finishes a feature updates its row here.
 |---|---|---|
 | IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on GRE and mGRE | merging |
 | Policing of traffic to the router | `control-plane`, `service-policy input` | done |
-| 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | wave 2 |
+| 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | merging: [dot1x.md](dot1x.md); without web authentication, downloadable ACLs by name and IBNS 2.0 policies |
 | MACsec with MKA | `macsec`, `mka policy` | wave 2 |
 | CRL and OCSP | `revocation-check` | merging |
 | IPsec remote access (IKEv2 with EAP) | FlexVPN | merging |
@@ -156,7 +156,7 @@ when the work starts. The other plans are proposals too, until then.
 
 | Feature | Status | Size | Needs before or during the work |
 |---|---|---|---|
-| [UPnP IGD, NAT-PMP and PCP](#upnp-igd-nat-pmp-and-pcp) | next | L | - |
+| [UPnP IGD, NAT-PMP and PCP](#upnp-igd-nat-pmp-and-pcp) | done | L | - |
 | [464XLAT, customer side](#464xlat-customer-side-clat) | done on branch `v4-over-v6` | M | - |
 | [Captive portal](#captive-portal-for-guest-networks) | later | M | decision |
 | [IPoE subscriber sessions with RADIUS policy](#ipoe-subscriber-sessions-with-radius-policy) | wave 5 | XL | decision, third-party software |
@@ -181,6 +181,8 @@ to peer programs. Off by default.
 - **Dataplanes:** both. On VPP, NAT already puts the ports in kernel mode, so the kernel
   forwards this traffic there too.
 - **Test against:** the clients of miniupnpc and libnatpmp, as packages in the lab image.
+- **Done:** `ip nat port-mapping`, see [port-mapping.md](port-mapping.md). Left out: copying mappings
+  to the other router of an HA pair, PCP's PEER opcode and FILTER option, UPnP DeviceProtection.
 - **Decided on 2026-12-23,** who may open which ports: only on interfaces and for hosts named
   in the configuration, only to the asking host's own address, ports 1024 and up, with a
   limit per host and an expiry time.
@@ -298,6 +300,8 @@ IRB, suppression and all-active multihoming are done over VXLAN ([evpn.md](evpn.
 |---|---|---|
 | EVPN over MPLS (RFC 7432): MAC, multicast and Ethernet A-D routes with labels, on the data plane of [VPLS](l2vpn.md) over LDP or BGP labels, split horizon with the ESI label, IRB and type 5 routes over MPLS; against FRR where it can, else between our own routers | XL | - |
 | VPWS: point-to-point services with EVPN (RFC 8214) | M | EVPN over MPLS |
+| VPLS and EVPN interworking. In one MPLS network (RFC 8560): a PE speaks both for the same service, uses EVPN toward the PEs that have it and pseudowires toward the others, so that a VPLS moves to EVPN one PE at a time. Between networks: a gateway joins a VPLS to an EVPN over VXLAN. No loops or duplicate frames between the two, and a MAC address may move from one side to the other. All-active multihoming does not work across the VPLS side: RFC 8560 allows single-active there. IOS commands to be looked up; against FRR for the VPLS side | L | EVPN over MPLS |
+| Ethernet over MPLS forwarded in VPP: EVPN over MPLS, VPWS, and the pseudowires and VPLS that exist. VPP has the parts (MPLS tunnels for Ethernet, labels that end in a bridge domain, split horizon groups); without this the ports run in kernel mode. What VPP cannot do, such as the split horizon of Ethernet segments, stays in the kernel with its reason in `show dataplane` | L | EVPN over MPLS, VPWS |
 | IPv6 underlay: VTEPs with IPv6 addresses, on the kernel and VPP, with multihoming | L | - |
 | Faster convergence with multihoming: all host routes of a segment move at once when its Ethernet A-D route goes | M | - |
 | Single-active segments of our own, preference-based election everywhere (RFC 8584, RFC 9785) | M | - |
