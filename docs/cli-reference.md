@@ -682,11 +682,20 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ipv6 ospf` | OSPFv3 information, including graceful restart |
 | `show ipv6 ospf neighbor` | Neighbor list |
 | `show ipv6 ospf interface` | Interface information |
+| `show ipv6 ospf interface WORD` | One interface, with its timers and options |
+| `show ipv6 ospf interface brief` | One line per interface, `Nbrs F/C`: full and all neighbors |
 | `show ipv6 ospf database` | Database summary |
 | `show ipv6 ospf route` | OSPFv3 routing table |
+| `show ipv6 ospf border-routers`, `show ospfv3 border-routers` | Border routers (ABR) and ASBRs with area, cost and next hops |
+| `show ipv6 ospf summary-prefix`, `show ospfv3 summary-prefix` | Each `summary-prefix` and `nssa range`, how many routes it covers, metric and tag |
+| `show ipv6 ospf virtual-links`, `show ospfv3 virtual-links` | Each virtual link: transit area, address and interface toward the far end, cost, neighbor state, timers, and why it is down |
+| `show ipv6 ospf database detail`, `show ipv6 ospf database detail adv-router A.B.C.D`, `show ipv6 ospf database detail self-originate` | The contents of the LSAs, of all or one router |
+| `show ospfv3 database detail`, `show ospfv3 database detail adv-router A.B.C.D`, `show ospfv3 database detail self-originate` | The same per address family |
+| `clear ipv6 ospf [vrf WORD] process`, `clear ipv6 ospf [vrf WORD] force-spf`, `clear ipv6 ospf [vrf WORD] redistribution` | As `clear ospfv3`, for the IPv6 instance |
+| `clear ipv6 ospf [vrf WORD] neighbor [A.B.C.D\|IF]` | Drops all neighbors, one (router ID) or those of an interface; the adjacency forms again from the next hello |
 | `show ip ospf vrf WORD` | The OSPF instance of a VRF; everything that follows `show ip ospf` above can follow (`% ospf not configured in vrf WORD` without one) |
 | `show ipv6 ospf vrf WORD` | The OSPFv3 instance of a VRF, with the subcommands of `show ipv6 ospf` |
-| `show ip ospf sham-links`, `show ipv6 ospf sham-links` | After `vrf WORD`: each sham link with its area, endpoints, cost, timers, neighbor and its state, how often it changed, why it is down; then how many prefixes are reached over sham links and which of them have no VPN route to forward them (`/api/ospf` and `/api/ospf6` fields `sham_links` and `sham_routes`) |
+| `show ip ospf sham-links`, `show ipv6 ospf sham-links`, `show ospfv3 sham-links` | After `vrf WORD`: each sham link with its area, endpoints, cost, timers, neighbor and its state, how often it changed, why it is down; then how many prefixes are reached over sham links and which of them have no VPN route to forward them (`/api/ospf` and `/api/ospf6` fields `sham_links` and `sham_routes`) |
 | `clear ip ospf [vrf WORD] process` | Starts the OSPF process over: it withdraws its LSAs, drops every neighbor and its database, and the adjacencies form again. OSPF routes are gone meanwhile |
 | `clear ip ospf [vrf WORD] neighbor [A.B.C.D]` | Drops all neighbors, or one (router ID or address); the adjacency forms again from the next hello |
 | `show ospfv3` | Every OSPFv3 instance of the default table, IPv4 and IPv6 ([address families](routing.md#ospfv3-address-families)), those of `ipv6 router ospf` included |
@@ -702,9 +711,9 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 
 `show ospfv3` narrows with `[N] [ipv4\|ipv6] [vrf NAME\|*]` before the subcommand, as on
 IOS: `show ospfv3 1 ipv4 vrf * neighbor`. `clear ospfv3 [N] [ipv4\|ipv6] [vrf NAME\|*]
-process\|force-spf\|redistribution` starts the instances over (every adjacency forms
-again), runs SPF now, or reads the redistributed routes again (`POST
-/api/ospfv3/clear?what=WORD`, with `process`, `af` and `vrf`).
+process\|force-spf\|redistribution\|neighbor` starts the instances over (every adjacency forms
+again), runs SPF now, reads the redistributed routes again, or drops neighbors (`neighbor
+[A.B.C.D\|IF]`) (`POST /api/ospfv3/clear?what=WORD`, with `process`, `af` and `vrf`).
 
 `show ip ospf` and `show ipv6 ospf` add `Originating a default route` while
 `default-information originate` advertises one, and both add `Originating
@@ -871,7 +880,9 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show pppoe` | Helper state, session IDs and peer MACs grouped by source Ethernet or VLAN port |
 | `show pppoe server sessions` | [PPPoE server](configuration.md#pppoe-server-users-pools-and-limits) subscriber sessions: PPP device, server port, user, address, peer MAC (when pppd's plugin exports it, else `-`) and uptime, from records the sessions' ip-up scripts write |
 | `clear pppoe session all\|device pppN\|username NAME` | Hangs up PPPoE server sessions (SIGTERM to their pppd, which sends LCP terminate and PADT); `POST /api/pppoe/sessions/clear?all=1\|device=pppN\|user=NAME` |
-| `show tunnel` | [Tunnel interfaces](tunnels.md) (`interface TunnelN`, every `tunnel mode`): mode, resolved source, destination, transport VRF, key, TTL (`inherit`), TOS, path MTU discovery, the device's MTU and state, and the dataplane that carries it (`kernel` or `vpp`, with the reason under VPP); `missing` when the kernel has no such device. Then the `ip`/`ipv6 tcp adjust-mss` rules: interface, family, direction, MSS and the SYNs clamped so far. For [`nat64 clat` and `ds-lite`](ipv4-over-ipv6.md#watching-it-work): both ends and where they were learned, or why the interface is down, and the translation counters |
+| `show tunnel` | [Tunnel interfaces](tunnels.md) (`interface TunnelN`, every `tunnel mode`): mode, resolved source, destination, transport VRF, key, TTL (`inherit`), TOS, path MTU discovery, the device's MTU and state, and the dataplane that carries it (`kernel` or `vpp`, with the reason under VPP); `missing` when the kernel has no such device. Then the `ip`/`ipv6 tcp adjust-mss` rules: interface, family, direction, MSS and the SYNs clamped so far. For [`nat64 clat`, `ds-lite`, `map-e`, `nat64 map-t`](ipv4-over-ipv6.md#watching-it-work) and [`ipv6ip 6rd`](tunnels.md#6rd): both ends and where they were learned, or why the interface is down, and the translation counters |
+| `show tunnel 6rd`, `show tunnel 6rd WORD` | [6rd](tunnels.md#6rd) tunnels: source, 6rd prefix, common IPv4 bits, border relays and the prefix of this customer |
+| `show tunnel 6rd destination X:X::X/M`, `show tunnel 6rd destination X:X::X/M WORD`, `show tunnel 6rd prefix A.B.C.D`, `show tunnel 6rd prefix A.B.C.D WORD` | The IPv4 address packets for an IPv6 address go to; the IPv6 prefix of the customer with an IPv4 address; of one tunnel or of all |
 | `show dmvpn` | [DMVPN](dmvpn.md): per multipoint or NHRP tunnel, its role (hub or spoke) and one line per peer: NBMA address, tunnel address, state, up time, attributes (`S` static, `D` dynamic, `T1` a shortcut route uses it). With `tunnel protection` also the IPsec state; `IPSEC` is a peer that waits for its SA |
 | `show ip nhrp` | Every NHRP mapping and shortcut, IOS layout: tunnel address, interface, age, expiry, type (`static`, `nhs`, `dynamic` = registered with us, `resolved`, `shortcut`) and NBMA address |
 | `show ip nhrp brief` | The same, one line per entry |
@@ -933,6 +944,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show conntrack statistics` | Entries against `nf_conntrack_max`, by protocol and TCP state, translated count, and each connection tracking setting as the kernel has it, configured value and refusal; `GET /api/conntrack/statistics` |
 | `show nat64 translations` | NAT64 bindings: each IPv6 host and the IPv4 address it is translated to, static or dynamic, age and idle time ([nat64.md](nat64.md#watching-it-work)) |
 | `show nat64 statistics` | Per VRF: NAT64 device, prefix, overload target, whether the eBPF kernel fast path is attached, and packet and drop counters for both paths |
+| `show nat64 map-t`, `show nat64 map-e`, `show nat64 map-t domain <1-128>`, `show nat64 map-e domain <1-128>` | [MAP](ipv4-over-ipv6.md#map-e-and-map-t) domains with their rules, and what each tunnel interface made of them: IPv4 address, port set, IPv6 address, border relay, or why it is down |
 | `show wan` | WAN address, gateway, DNS and delegated prefix state when configured |
 | `show dns` | DNS forwarder status: domain, listeners, upstream servers with health, views, view-list warnings, ACL, statistics, hosts files ([dns.md](dns.md#status-and-troubleshooting)) |
 | `show dns cache` | Cached answers: name, type, view, remaining TTL, rcode, records |
@@ -1197,6 +1209,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
 | `/api/qos` | QoS class-maps, policy-maps and, per attached policy, the class counters and queue statistics and the control plane's policy (`show policy-map`, `show class-map`, `show policy-map interface`, `show policy-map control-plane`) |
 | `/api/tunnels` | Tunnel interfaces as configured and their device state, and the TCP MSS clamping counters (`show tunnel`) |
+| `/api/nat64/map` | MAP domains, and the state of the `map-e` and `nat64 map-t` interfaces (`show nat64 map-e`, `show nat64 map-t`) |
 | `/api/nhrp` | NHRP per tunnel: role, mappings and shortcuts, the hubs' registration state, packet counters per type, authentication failures (`show ip nhrp`, `show dmvpn`) |
 | `/api/nhrp/clear` | POST, `?interface=NAME` optional: `clear ip nhrp` |
 | `/api/crypto/ipsec` | IPsec tunnels with their IKE and ESP SAs, counters and last errors, as the `show crypto` commands; no keys |

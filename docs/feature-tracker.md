@@ -51,7 +51,8 @@ unchanged. The change that finishes a feature updates its row here.
 |---|---|---|
 | RIPv2 and RIPng | `router rip`, `ipv6 router rip` | wave 1 |
 | EIGRP (RFC 7868), classic and named mode | `router eigrp` | wave 1 |
-| Remaining OSPFv3 options: `summary-prefix`, `default-metric`, `distribute-list`, virtual links in address families, timers | `router ospfv3` | wave 1 |
+| Remaining OSPFv3 options: `summary-prefix`, `default-metric`, `distribute-list`, `filter-list`, NSSA options, virtual links, point-to-multipoint and NBMA, prefix suppression, timers, PE settings and sham links in address families | `router ospfv3` | done |
+| OSPFv3 demand circuits and flood reduction (DoNotAge LSAs), `manet` networks, IPsec authentication (RFC 4552) | `ospfv3 demand-circuit`, `flood-reduction`, `authentication ipsec` | not planned: IPsec on the link does the last |
 | Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, DSCP | `router ospf` | wave 1 |
 | IS-IS: multi-topology, `clear isis`, SPF back-off, purge originator, LDP sync, graceful restart | `router isis` | wave 1 |
 | Fast reroute: LFA, remote LFA, TI-LFA | `fast-reroute` | wave 2 |
@@ -130,7 +131,7 @@ unchanged. The change that finishes a feature updates its row here.
 | IP SLA: UDP echo, UDP jitter with MOS, ICMP jitter, path echo, DNS, responder (RFC 6812; the older protocol of IOS on UDP port 1967 is unpublished), reactions, statistics, history | `ip sla responder`, `ip sla reaction-configuration` | done |
 | QoS: two-rate policer, match input interface, VLAN and 802.1p, shaping of received traffic | `police cir pir`, `match cos` | done |
 | Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | done ([cgnat.md](cgnat.md)): pairing, port blocks, deterministic NAT, limits, log. Not possible with the Linux kernel: `step-size` above 1, endpoint-independent filtering in VRFs |
-| IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | DS-Lite (B4) done ([ipv4-over-ipv6.md](ipv4-over-ipv6.md#ds-lite-b4)); MAP-E, MAP-T and 6rd next |
+| IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | done ([ipv4-over-ipv6.md](ipv4-over-ipv6.md), [6rd](tunnels.md#6rd)). Not possible with Linux: 6rd with `suffix-len`. Not done: `nat64 provisioning` (rules from a provider's HTTP server), an eBPF fast path for MAP border relays, the AFTR side of DS-Lite |
 | Precision time (PTP) | `ptp` | wave 5: exact time needs a network card with hardware time stamps |
 | WCCP | `ip wccp` | no: obsolete |
 
@@ -317,21 +318,24 @@ of their wave:
 
 | Feature | Branch |
 |---|---|
-| MAP-E, MAP-T and 6rd | map-6rd |
 | Crypto maps, then MOBIKE (RFC 4555) | crypto-map |
 | Segment routing with MPLS: IS-IS, OSPFv2, OSPFv3, BGP | segment-routing |
 | SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
-| NETCONF; gNMI if it is realistic without other software | netconf |
+| NETCONF, then gNMI | netconf, gnmi |
 | L2TPv3 pseudowires, then L2TP remote access | l2tp |
 | Babel, then TWAMP | babel |
+| MACsec with MKA | macsec |
+| LISP | lisp |
+| RIPv2 and RIPng, EIGRP | rip, eigrp |
+| OSPFv2 and IS-IS parity with FRR | ospf2-parity, isis-parity |
+| EVPN over MPLS, in the kernel and in VPP; EVPN over VXLAN: what is missing | evpn-mpls, evpn-mpls-vpp, evpn-vxlan-2 |
+| PIM6, MLD, MSDP and the rest of multicast (finished, next to be merged), then bidirectional PIM | multicast |
+| Fast reroute with LFA for OSPF and IS-IS (finished, next to be merged); OSPF and IS-IS react to a lost carrier at once | fast-reroute, igp-link-down |
 
 These follow when what they build on is merged, in this order:
 
 | Feature | Size | Needs before the work |
 |---|---|---|
-| MACsec with MKA | L | `dot1x` |
-| EVPN over MPLS and the rest of [EVPN](#evpn-over-mpls-and-what-vxlan-is-missing) | - | - |
-| Fast reroute with LFA for OSPF and IS-IS | L | OSPF and IS-IS parity branches, `bgp-extras` for the backup routes in the RIB |
 | TI-LFA, with MPLS labels and with SRv6 | L | `segment-routing`, `srv6`, fast reroute |
 | SR policies with colour and explicit paths, automatic steering of BGP routes, SR policies by BGP (RFC 9256, RFC 9830) | L | `segment-routing`, `srv6` |
 | Flex-Algo (RFC 9350), with both data planes | M | `segment-routing`, `srv6` |

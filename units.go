@@ -1375,6 +1375,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		},
 		start: func(c *Config) error {
 			w := r.newRouterWAN(c)
+			w.setAddr, w.delAddr = r.learned.replace, r.learned.remove
 			w.onDNS = func([]netip.Addr) { r.refreshUpstreams() } // with the other WAN clients' (ha.go)
 			w.noDefault.Store(mwanDHCP(c, c.WAN.Interface))       // multi-WAN installs the default route (ha.go)
 			w.onPD = r.delegatedFrom(c.WAN.Interface, true)
@@ -1388,6 +1389,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				w.mrib.Flush("dhcp")
 				r.wan = nil
 				r.forgetPD(w.cfg.Interface)
+				r.learned.forgetIPv4(w.cfg.Interface)
 			})
 			r.launch("wan", "wan", w.Run)
 			return nil

@@ -962,6 +962,13 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   non-broadcast types every packet goes by unicast to the neighbors of `router ospf`
   `neighbor` lines, which are polled at `poll-interval` while silent, and on NBMA a router
   that cannot become DR sends hellos only to the DR candidates (RFC 2328 9.5.1).
+- **Joining a LAN.** An interface that comes up on a broadcast or NBMA network first listens
+  for the dead interval (40 seconds by default), in state `Waiting`. The wait ends early when
+  the backup DR answers, or a DR that has no backup, so joining a running network is quick. No
+  election takes place before that: a router with a higher router ID does not take the role
+  from the DR. On a LAN where every router starts at once, adjacencies form only after the
+  wait; use `ip ospf network point-to-point` (`ipv6 ospf network point-to-point`) on links
+  with two routers, or a shorter dead interval. OSPFv3 behaves the same.
 - The full adjacency state machine runs: Hello, database description, LS request,
   update and acknowledgement, with reliable flooding.
 - **Areas.** Each area has its own link state database. A router with interfaces in the
@@ -1114,10 +1121,29 @@ OSPFv3 (RFC 5340) is in [ospf6.go](../ospf6.go) (neighbors, DR election, floodin
   from or listed for a stub area; the ABR originates a default inter-area prefix (`::/0`,
   cost 1 or the default cost), and with `no-summary` (totally stubby) nothing else, no
   inter-area routers either. Verified against FRR with `bash lab/ospf6stub/verify.sh`.
-  Virtual links are not implemented.
 - **LSA types this router does not know** are stored and flooded in the scope their type
   names when their U-bit is set, else only on the link (RFC 5340 section 4.5.2), so a
   neighbor with extensions forms an adjacency ([ospf6_interop.go](../ospf6_interop.go)).
+- **Virtual links** ([ospf6_vlink.go](../ospf6_vlink.go)): a backbone link through a transit
+  area, a type 4 link in the router LSA. After each SPF run the link is created, moved or
+  removed according to the path to the far router inside the transit area, whose length is its
+  cost. Its packets go between global addresses: each end announces one in the transit area as
+  a /128 with the LA-bit, whatever prefix suppression says, and takes the other's lowest such
+  address. The interface IDs start at 2^29, which no kernel interface has. AS-external LSAs do
+  not go over the link, because the transit area has them. Routes over the link leave through the
+  next hops of that path and are not announced back into the transit area. As in OSPFv2, a shorter path
+  through the transit area to something behind another border router (RFC 2328 16.3) is not looked for.
+- **Point-to-multipoint and NBMA** ([ospf6_ifopts.go](../ospf6_ifopts.go)): as in OSPFv2, with
+  neighbors configured by link-local address on the interface. A point-to-multipoint interface
+  announces its addresses as host prefixes with metric 0 and the LA-bit instead of the link's
+  prefix (RFC 5340 4.4.3.9), because not all routers on it hear each other.
+- **Prefix suppression** (RFC 6860): the prefixes are left out of the intra-area-prefix LSA of
+  a point-to-point link and, on a broadcast link, out of the link LSA (so that no designated router
+  announces them) and of the network's prefix LSA. The topology does not need them in OSPFv3.
+- **Area and external options** ([ospf6_opts.go](../ospf6_opts.go)): summaries, NSSA options,
+  filter lists and discard routes share the code of OSPFv2 where the formats allow it. The
+  settings are copied into the running areas; only a change of the area type restarts the
+  instance, because the type is in every hello.
 - **Router bits:** a router with the R-bit clear (FRR `stub-router administrative`) is
   reached but not used as transit, one with the V6-bit clear is left out. All router LSAs
   of a router with several are read.
@@ -1140,7 +1166,7 @@ OSPFv3 (RFC 5340) is in [ospf6.go](../ospf6.go) (neighbors, DR election, floodin
   RIB with protocol `ospf6` (distance 110) and show as `O` in `show ipv6 route`.
 - **Instances:** an instance ID per interface (`ipv6 ospf 1 area 0 instance N`, default 0).
 
-Show commands: `show ipv6 ospf`, `show ipv6 ospf neighbor|interface|database|route`, and
+Show commands: `show ipv6 ospf`, `show ipv6 ospf neighbor|interface|database|route|border-routers|summary-prefix|virtual-links`, and
 `show ospfv3` for every instance.
 
 ### OSPFv3 address families
@@ -1444,7 +1470,7 @@ For received IPv4 and IPv6 unicast routes, including labeled unicast, the router
 
 With several caches (`bgp rpki server`), each has its own session and its own records. BGP validates against the union of the synchronized caches of the best (lowest) preference, so two caches of equal preference back each other up without either one's withdrawals hiding the other's records; when all of them are down the next preference is used, and when no cache is connected the best preference with unexpired data. The switch is immediate and only routes whose state changes are imported again. The log line `RPKI caches in use` names the caches after each change.
 
-A cache that closes the connection or cannot be reached is tried again after 1 second, then after 2, 4 and so on up to a minute, so one that restarts is used again at once. A cache that lost its session (after a restart it answers `corrupt data` to the old session ID) is asked for the whole table just as soon; its records are not used until they have arrived. After any other error report or malformed answer the router waits for the cache's Retry Interval (30 seconds before the first answer).
+A cache that closes the connection or cannot be reached is tried again after 1 second, then after 2, 4 and so on up to a minute, so one that restarts is used again at once. The waits start again at 1 second once a connection has brought records and lasted longer than the last wait. A cache that lost its session (after a restart it answers `corrupt data` to the old session ID) is asked for the whole table after 1 second, however long the waits had become; its records are not used until they have arrived. After any other error report or malformed answer the router waits for the cache's Retry Interval (30 seconds before the first answer).
 
 A completed End-of-Data replaces the active records. Serial queries and notifications update them. Incomplete batches never replace the current snapshot. A lost connection leaves the data in use until its Expire Interval; a protocol error (malformed or inconsistent records, or an Error Report of the cache) ends its use at once, and the cache is sent an Error Report. A route-map can match the state with `match rpki valid|invalid|not-found`. The router retains the received paths (including ADD-PATH IDs) for revalidation, so allow memory for a second route index, even for rejected paths. VPN and EVPN routes are outside the validation scope.
 

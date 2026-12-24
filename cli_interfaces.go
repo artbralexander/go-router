@@ -323,8 +323,11 @@ func (s *cfgSession) needsDefinition(l *cfgLine) bool {
 		return !src || !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "ip nhrp network-id ") }) ||
 			!slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "ip address ") })
 	}
-	// v6access.go: the NAT64 prefix is the far end
-	clat := slices.ContainsFunc(l.children, func(x *cfgLine) bool { return x.text == "tunnel mode nat64 clat" })
+	// v6access.go: these have no destination
+	clat := slices.ContainsFunc(l.children, func(x *cfgLine) bool {
+		m := strings.TrimPrefix(x.text, "tunnel mode ")
+		return slices.ContainsFunc([]string{modeCLAT, modeMAPT, modeMAPE, mode6RD}, func(k string) bool { return tunnelModes[k].words == m })
+	})
 	return !(src && (dst || clat) || transport && user)
 }
 

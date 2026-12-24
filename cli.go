@@ -174,6 +174,8 @@ func paramValid(word, tok string) bool {
 		return err == nil && p.Addr().Is6()
 	case "HOSTNAME": // a DNS name, never an address (tunnels area, tunnel_l2.go)
 		return validDNSName(tok)
+	case "PREFIX-NAME": // a general prefix (sixrd.go)
+		return !strings.ContainsAny(tok, "/:")
 	case "PEER-GROUP":
 		_, err := netip.ParseAddr(tok)
 		return err != nil
@@ -355,7 +357,7 @@ func cliTree() *cliNode {
 			kw("pppoe", "PPPoE workers and kernel sessions",
 				kw("server", "PPPoE server", kw("sessions", "Subscriber sessions: user, address, MAC, uptime").do(func(c *cliCtx, _ []string) error { return c.showPPPSessions() }))).do(showPPPoE), // pppoe_server.go
 
-			kw("tunnel", "Tunnel interfaces and TCP MSS clamping").do(func(c *cliCtx, _ []string) error { return c.showTunnels() }), // tunnels area (cli_tunnel.go)
+			kw("tunnel", "Tunnel interfaces and TCP MSS clamping", sixrdShowNode()).do(func(c *cliCtx, _ []string) error { return c.showTunnels() }), // tunnels area (cli_tunnel.go)
 			dmvpnShowNode(), // tunnels area (cli_nhrp.go)
 			kw("processes", "Router components and their health", processNodes()...).do(func(c *cliCtx, _ []string) error { return c.showProcesses() }),
 			kw("lldp", "LLDP information",
@@ -553,7 +555,7 @@ func cliTree() *cliNode {
 				nhrpClearNode(), // tunnels area (cli_nhrp.go)
 				ospfClearNode(), // ospf_show.go
 			),
-			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode()), // firewall (cli_fw.go), DHCP area
+			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode(), clearIPv6OSPFNode()), // firewall (cli_fw.go), DHCP area
 			clearACLNodes()[0], clearACLNodes()[1],
 			ospfv3ClearNode(), // cli_ospfv3.go
 			dnsClearNode(),

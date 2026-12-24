@@ -547,7 +547,7 @@ interfaces on the router and those already in the configuration. `interface NAME
 | `LoopbackN`, `loN` | N is 0-9999999; see [loopback interfaces](#loopback-interfaces) |
 | `wgN` | New [WireGuard tunnel](wireguard.md); needs `wireguard private-key` |
 | `Virtual-TemplateN` | For [VPN clients](#vpn-clients); needs `tunnel source`, `tunnel mode ipsec` and `tunnel protection` |
-| `TunnelN`, `greN` | New GRE, IP or [IPsec](ipsec.md) tunnel; needs `tunnel source` and `tunnel destination`, or `tunnel mode nat64 clat` (`gre0` is reserved) |
+| `TunnelN`, `greN` | New GRE, IP or [IPsec](ipsec.md) tunnel; needs `tunnel source` and `tunnel destination`, or one of the modes that find the far end themselves (`nat64 clat`, `ds-lite`, `map-e`, `nat64 map-t`, `ipv6ip 6rd`; `gre0` is reserved) |
 | `dialN`, `dialerN`, `pppoeN`, `pppN` | New PPPoE client; needs `source interface` and `ppp chap hostname` |
 
 Anything else is refused with `% Invalid interface`, so a mistyped port name creates
@@ -673,6 +673,9 @@ tunnel device of the interface's name; the full guide is [tunnels.md](tunnels.md
 | `tunnel mode ipv6` | IPv4 and IPv6 | IPv6, next header 4 or 41 | `ip6tnl` (mode any) |
 | `tunnel mode nat64 clat` | IPv4, translated by the provider's NAT64 ([464XLAT](ipv4-over-ipv6.md)) | IPv6 | `tun` |
 | `tunnel mode ds-lite` | IPv4 to the provider's AFTR ([DS-Lite](ipv4-over-ipv6.md#ds-lite-b4)) | IPv6, next header 4 | `ip6tnl` (mode ipip6) |
+| `tunnel mode map-e` | IPv4 to the provider's border relay, with a shared address and a port set ([MAP](ipv4-over-ipv6.md#map-e-and-map-t)) | IPv6, next header 4 | `ip6tnl` or `tun` |
+| `tunnel mode nat64 map-t` | The same, translated instead of encapsulated | IPv6 | `tun` |
+| `tunnel mode ipv6ip 6rd` | IPv6, through an IPv4-only provider ([6rd](tunnels.md#6rd)) | IPv4, protocol 41 | `sit` |
 | `tunnel mode ipsec ipv4` | IPv4 and IPv6, encrypted ([below](#ipsec-tunnels)) | IPv4, ESP | `xfrm` |
 | `tunnel mode ipsec ipv6` | IPv4 and IPv6, encrypted | IPv6, ESP | `xfrm` |
 
@@ -709,6 +712,8 @@ ipv6 route ::/0 Tunnel4
 | `tunnel destination dhcp` | - | `ds-lite` only: the AFTR that DHCPv6 option 64 names |
 | `tunnel nat64 prefix X:X::X/M` | discovered | `nat64 clat` only: the provider's NAT64 prefix |
 | `tunnel clat source dhcp-pd [subnet-id N] \| autoconfig \| X:X::X/M` | none | `nat64 clat` only: the IPv6 addresses IPv4 hosts appear under ([ipv4-over-ipv6.md](ipv4-over-ipv6.md#464xlat-customer-side-clat)) |
+| `tunnel map domain N \| dhcp`, `border-relay`, `hub-and-spoke`, `end-user-prefix X:X::X/M` | none | `map-e` and `nat64 map-t` only: the mapping rules and this router's part in them ([below](#map-domains)) |
+| `tunnel 6rd dhcp`, or `prefix X:X::X/M`, `ipv4 prefix-len N`, `br A.B.C.D` | none | `ipv6ip 6rd` only: the provider's 6rd domain, from DHCP option 212 or typed ([tunnels.md](tunnels.md#6rd)) |
 | `tunnel vrf NAME` | global table | Outer lookup in VRF NAME, for every mode |
 | `tunnel key N` | none | GRE modes only |
 | `tunnel ttl <1-255>` | inherit the inner TTL (IPv4 transport); hop limit 64 (IPv6 transport) | |
@@ -721,8 +726,50 @@ ipv6 route ::/0 Tunnel4
 A mode that carries one family refuses the other's addresses (`ipip` has no `ipv6
 address`, `ipv6ip` no `ip address`). Two tunnels of the same mode may not share both
 endpoints (and key). In JSON the mode, TOS and path MTU discovery are `gre.mode`
-(`""`, `gre-ipv6`, `ipip`, `ipv6ip`, `ipv6`), `gre.tos` and `gre.no_path_mtu_discovery`;
+(`""`, `gre-ipv6`, `ipip`, `ipv6ip`, `ipv6`, ...), `gre.tos` and `gre.no_path_mtu_discovery`;
 MSS clamping is the interface's `tcp_adjust_mss` and `tcp_adjust_mss6`.
+
+#### MAP domains
+
+The mapping rules of a provider that does not send them by DHCPv6
+([MAP-E and MAP-T](ipv4-over-ipv6.md#map-e-and-map-t)). A domain does nothing until a tunnel
+interface names it.
+
+```
+nat64 map-t domain 1
+ default-mapping-rule 2001:db8:cc:1::/64       ! MAP-T
+ basic-mapping-rule
+  ipv6-prefix 2001:db8:100::/48
+  ipv4-prefix 192.0.2.0/28
+  port-parameters share-ratio 16 start-port 1024
+ forwarding-mapping-rule 1                     ! customers to reach directly
+  ipv6-prefix 2001:db8:200::/48
+  ipv4-prefix 198.51.100.7/32
+  port-parameters share-ratio 16 start-port 1024
+  ea-bits 0                                    ! with a psid: one customer per rule
+  psid 5
+!
+nat64 map-e domain 1
+ border-relay 2001:db8:cc::1                   ! MAP-E
+ basic-mapping-rule
+  ipv6-prefix 2001:db8:100::/48
+  ipv4-prefix 192.0.2.16/28
+  port-parameters share-ratio 16 start-port 1024
+```
+
+#### General prefixes
+
+`ipv6 general-prefix NAME 6rd TunnelN` names the prefix a [6rd](tunnels.md#6rd) tunnel gives, and
+`ipv6 address NAME X:X::X/M` numbers an interface from it. The address given is the part after
+the prefix. Interfaces are renumbered when the prefix changes.
+
+```
+ipv6 general-prefix ISP 6rd Tunnel1
+!
+interface eth1
+ ipv6 address ISP ::1:0:0:0:1/64
+ ipv6 nd ra
+```
 
 #### Layer 2 tunnels, VXLAN, GENEVE, keepalives and DMVPN
 
@@ -2065,6 +2112,9 @@ router ospf 1
  discard-route internal [DISTANCE]
  no discard-route external
  maximum-paths 8                    ! 1-32, also under ipv6 router ospf
+ default-metric 50                  ! of redistributed routes whose line names no metric
+ distribute-list prefix NAME in [IF] | out [PROTOCOL]
+ log-adjacency-changes [detail]
 !
 interface eth2
  ip ospf 1 area 0.0.0.0              ! each interface names its area
@@ -2264,7 +2314,7 @@ the type restarts the interface's adjacencies, as on IOS.
 Every router on the link must use the same type: a broadcast or point-to-point router does
 not form an adjacency with a point-to-multipoint one (different hello rules, and FRR rejects
 the mismatch). The non-broadcast types need the neighbors listed on each side, or at least
-on the side that can become DR. OSPFv3 has broadcast and point-to-point only. JSON:
+on the side that can become DR. OSPFv3 has the same types ([options](#ospfv3-options)). JSON:
 `ospf.interfaces[].network` (`point-to-multipoint`, `point-to-multipoint non-broadcast`,
 `non-broadcast`) and `ospf.neighbors` (`address`, `priority`, `poll_interval`).
 
@@ -2387,6 +2437,18 @@ ipv6 router ospf 1
   and `set tag N`. The route's tag goes into the type 5/7 LSA (OSPFv2 and OSPFv3), and
   the tag of a received external is on the route (`match tag`, `show ip route PREFIX`).
   `match source-protocol` and `match tag` select by origin.
+- **`default-metric N`** (0-16777214, OSPFv2 and OSPFv3) is the metric of every redistributed
+  route, connected ones included, whose `redistribute` line and route-map set none.
+- **`distribute-list prefix NAME out [PROTOCOL]`** (OSPFv2 and OSPFv3; OSPFv3 writes it
+  `distribute-list prefix-list NAME`, as IOS does) redistributes only what the prefix list
+  permits, of one protocol or of all; with both lines a route must pass both. The route of
+  `default-information originate` is not filtered. **`... in [INTERFACE]`** keeps routes out of
+  this router's routing table: all of them, or next hops through that interface. It changes
+  nothing in the database, so the other routers still send traffic for those prefixes here:
+  filter where a dropped packet is what you want, else use `filter-list` on the border router.
+- **`log-adjacency-changes`** (OSPFv2 and OSPFv3) logs a neighbor going up or down only,
+  `log-adjacency-changes detail` every state change, which is also what happens without the
+  line. `no log-adjacency-changes` keeps them out of the log (they stay at debug level).
 - **`default-information originate`** advertises a type 5 default (0.0.0.0/0 or ::/0)
   while the RIB has a default route from another protocol, or always with `always`.
   Metric 1 and type 2 by default. A route-map is applied to that default route (or to
@@ -2520,6 +2582,8 @@ interface eth0
  ipv6 ospf mtu-ignore                          ! as ip ospf mtu-ignore (see OSPF)
 ```
 
+More router and interface commands are under [OSPFv3 options](#ospfv3-options).
+
 The first area named becomes the process default. The JSON section is `ospf6` with
 `area`, `interfaces` (`name` is an interface name or one of its addresses, `instance_id`
 the interface's instance) and `areas` (ranges). An `instance_id` for the whole section,
@@ -2573,7 +2637,8 @@ and shown in the form above.
 | `ospfv3 [N [ipv4\|ipv6]] ...` | |
 |---|---|
 | `cost 1-65535` | Default 10, or from `auto-cost reference-bandwidth` |
-| `network broadcast\|point-to-point` | Default broadcast |
+| `network broadcast\|point-to-point\|point-to-multipoint [non-broadcast]\|non-broadcast` | Default broadcast; the others under [options](#ospfv3-options) |
+| `neighbor`, `retransmit-interval`, `transmit-delay`, `database-filter all out`, `prefix-suppression` | See [options](#ospfv3-options) |
 | `priority 0-255` | For the DR election, default 1 |
 | `hello-interval`, `dead-interval` | Seconds, default 10 and four hellos |
 | `bfd [disable]` | BFD with the neighbors; `disable` makes an exception to `bfd all-interfaces` |
@@ -2585,9 +2650,13 @@ and shown in the form above.
 **Router settings.** Under `router ospfv3 N` and, overriding it, in an address family:
 `router-id` (default: the router's), `passive-interface`, `auto-cost
 reference-bandwidth`, `bfd all-interfaces`, `timers throttle spf|lsa`, `timers lsa
-arrival`, `max-metric router-lsa`, `graceful-restart`, `area A stub|nssa|default-cost`.
+arrival`, `max-metric router-lsa`, `graceful-restart`, `area A stub|nssa|default-cost`,
+`area A authentication key-chain NAME` (of the area's interfaces without a line of their own),
+`log-adjacency-changes`, `prefix-suppression`.
 In address families only: `redistribute`, `default-information originate`, `distance`,
-`maximum-paths`, `area A range`, [`distribute link-state`](#bgp-link-state). They mean what they do under `router ospf` and `ipv6 router ospf`.
+`maximum-paths`, `default-metric`, `distribute-list`, `summary-prefix`, `discard-route`,
+`area A range|filter-list|virtual-link|sham-link`, `area A nssa range`, `domain-id`,
+`capability vrf-lite`, [`distribute link-state`](#bgp-link-state). They mean what they do under `router ospf` and `ipv6 router ospf`.
 
 **VRFs.** An interface belongs to the family of the VRF it is in, so `ospfv3 1 ipv4 area
 0` on a member of `red` runs `address-family ipv4 unicast vrf red`. The restarting side of
@@ -2609,17 +2678,92 @@ outside the family's range is refused here. `ipv6 ospf 1 area 0 instance N` stil
   nothing, as a table has one process per family, but it must be the one that runs there:
   `redistribute ospfv3 2` is refused while the process is 1. IOS's `match` and
   `include-connected` options are missing.
-- Missing: `default-metric`, `summary-prefix`, `distribute-list`,
-  `log-adjacency-changes`, `queue-depth`, `interface-id`, the network types `manet`,
-  `non-broadcast` and `point-to-multipoint`, `demand-circuit`, `flood-reduction`,
-  `database-filter`, `retransmit-interval`, `transmit-delay`, IPsec authentication and
-  encryption, and authentication for a whole area.
+- Missing: `queue-depth`, `interface-id` (it is the kernel's interface index), the network
+  type `manet`, `demand-circuit`, `flood-reduction`, `summary-prefix ... nssa-only`, IPsec
+  authentication and encryption.
 - `redistribute`, `distance`, `maximum-paths` and ranges are refused outside an address family.
 
 JSON: `ospfv3` with `processes` (`process`, the router settings, `address_families` with
 `family` and `vrf`) and `interfaces`, one entry per scope (`name`, `process`, `family`,
 then `area`, `instance_id`, `cost`, `network`, `priority`, `hello_interval`,
 `dead_interval`, `bfd`, `mtu_ignore`, `auth`, `auth_null`).
+
+### OSPFv3 options
+
+These work under `ipv6 router ospf` and in the address families of `router ospfv3`, and on
+interfaces as `ipv6 ospf ...` and `ospfv3 [N [ipv4|ipv6]] ...`. An IPv4 family writes prefixes
+as address and mask.
+
+```
+ipv6 router ospf 1
+ summary-prefix 2001:db8:a::/48 [not-advertise | tag N]
+ discard-route internal [DISTANCE]
+ no discard-route external
+ default-metric 50
+ distribute-list prefix-list NAME in [IF] | out [PROTOCOL]
+ log-adjacency-changes [detail]
+ prefix-suppression
+ area 1 filter-list prefix NAME in|out
+ area 2 nssa [no-summary] [no-redistribution] [no-default-information]
+        [default-information-originate [metric N] [metric-type 1|2]]
+ area 2 nssa translate type7 always|never|suppress-fa
+ area 2 nssa range 2001:db8:b::/48 [not-advertise | cost N]
+ area 1 virtual-link 192.0.2.9 [hello-interval N] [dead-interval N] [retransmit-interval N]
+        [transmit-delay N] [authentication key-chain NAME | authentication key-id N hash-algo ALG key SECRET]
+!
+interface eth0
+ ipv6 ospf network point-to-multipoint [non-broadcast] | non-broadcast
+ ipv6 ospf neighbor fe80::2 [priority N] [poll-interval S] [cost N]
+ ipv6 ospf retransmit-interval 5
+ ipv6 ospf transmit-delay 1
+ ipv6 ospf database-filter all out
+ ipv6 ospf prefix-suppression [disable]
+ ipv6 ospf authentication key-chain NAME
+```
+
+- **Summaries, discard routes, NSSA options and filter lists** do what the OSPFv2 commands of
+  the same name do ([areas and summaries](#ospf-areas-summaries-and-timers));
+  `summary-prefix` is OSPFv2's `summary-address`. The prefix lists are `ipv6 prefix-list`s, in
+  an IPv4 family `ip prefix-list`s; one that does not exist is refused. Mind the forwarding
+  address of routes from an NSSA: if a filter or a suppression takes the route to it away,
+  the other areas cannot use them (`translate type7 suppress-fa` avoids that).
+- **`prefix-suppression`** (RFC 6860) leaves the prefixes of the links between routers out of
+  the LSAs: smaller tables, and nobody can reach the links from afar. Loopbacks and passive
+  interfaces are announced still. On an interface the command, or `prefix-suppression
+  disable`, decides for it alone. Set it on every router of a broadcast link, because each may
+  become the designated router, which announces the link. Traceroute answers from suppressed
+  addresses cannot be pinged.
+- **Network types.** Neighbors are configured on the interface, by link-local address, as on
+  IOS. `non-broadcast` and `point-to-multipoint non-broadcast` send everything by unicast and
+  need the neighbors listed on at least one side; plain `point-to-multipoint` finds them by
+  multicast, and a listed one only gets its `cost`. A point-to-multipoint link announces the
+  router's own addresses as /128 (/32) instead of the link's prefix. The timers stay hello 10,
+  dead 40 on every type; IOS uses 30 and 120 on the last three: set `hello-interval 30` toward it.
+- **`database-filter all out`** sends no LSA to the neighbors of the interface, as on IOS. They
+  are adjacent and know nothing of what is behind this router, so give them a static route.
+- **Virtual links** join an area without its own link to the backbone, or a split backbone,
+  through a normal transit area, as in [OSPFv2](#ospf-virtual-links). Configure both ends, with the other's
+  router ID. The packets go between global addresses, so each end needs one on an interface
+  in the transit area; it is announced there as a /128 for this purpose, a loopback's if the
+  area has one. The transit area must be neither stub nor NSSA. IPv6 only: the IPv4 family
+  refuses the command (RFC 5838 has no virtual links for it). FRR 10.2 floods
+  the LSAs but does not compute routes over virtual links: an FRR router inside the backbone
+  gets no route to what is behind one. BIRD 2.15 cannot
+  authenticate virtual links (its kernel checksum breaks the trailer): leave `authentication`
+  out toward it. `show ipv6 ospf virtual-links`
+  gives the state and, when a link is down, the reason.
+
+All of them change in place, without losing an adjacency, except the network type of an
+interface and, on a virtual link, its timers, which must be the same at both ends.
+
+JSON, in `ospf6` and in the settings of `ospfv3`: `summary_prefixes` (`prefix`,
+`not_advertise`, `tag`), `discard_route`, `prefix_suppression`, `default_metric`,
+`distribute_list` (`in` and `out`, objects from interface or protocol, `""` for all, to a list),
+`log_adjacency_changes` (`brief`, `detail`, `off`); in `areas`: `nssa`, `filter_list_in`,
+`filter_list_out`, `virtual_links` (`router_id`, timers, `auth`), `sham_links`,
+`authentication_key_chain` (`ospfv3`); on interfaces: `retransmit_interval`,
+`transmit_delay`, `database_filter_all_out`, `prefix_suppression`, `neighbors` (`address`,
+`priority`, `poll_interval`, `cost`).
 
 ## IS-IS
 
@@ -2743,6 +2887,9 @@ is covered by unit tests only; echo is verified against FRR in `lab/bfdecho`.
 interface eth0
  ipv6 ospf authentication key-id 7 hash-algo hmac-sha-256 key SECRET
 ```
+
+`ipv6 ospf authentication key-chain NAME` takes the keys from a
+[key chain](#key-chains-and-ospf-hmac-sha-authentication) instead, so that they can be rolled over.
 
 Algorithms: `hmac-sha-1`, `hmac-sha-256`, `hmac-sha-384`, `hmac-sha-512`. JSON: an `auth`
 object (`algorithm`, `key_id`, `key`) on the `ospf6.interfaces` entry.
@@ -2923,7 +3070,8 @@ highest router id translates, unless another reachable one says that it always d
 A type 7 LSA carries a global address of the ASBR in the area as forwarding address (a
 loopback's first): give an NSSA ASBR one, or other border routers (FRR, IOS) do not
 translate its routes. An ASBR that is not an ABR sends a type 7 default only with
-`default-information-originate`. JSON: `type: "nssa"`, `no_summary`, `default_originate`.
+`default-information-originate`. More options are under
+[OSPFv3 options](#ospfv3-options). JSON: `type: "nssa"`, `no_summary`, `default_originate`.
 Verified against FRR ospf6d in `lab/ospf6nssa`.
 
 ## BGP ADD-PATH

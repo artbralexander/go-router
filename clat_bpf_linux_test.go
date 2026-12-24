@@ -113,3 +113,89 @@ func TestBPFCLATDifferential(t *testing.T) {
 		}
 	}
 }
+
+// The program of a MAP-T customer: a /64 for the Internet, one address and its ports.
+func TestBPFMAPTDifferential(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root (run in a privileged container)")
+	}
+	n := newMapNet(t, false, true)
+	d := *n.ce1.snap.Load().mapd
+	other := mustMapRule(t, mapRule{V6: pfxOf("2001:db8:5::/48"), V4: pfxOf("198.51.100.0/25")})
+	d.fwd = []mapRule{other}
+	self := d.rule.addr(d.v4.Addr(), d.psid)
+	s := clatSnap{plat: d.dmr, own: netip.PrefixFrom(self, 128), own4: n.a1, mtu6: 1500, mapd: &d}
+	x := newCLATXlat()
+	x.snap.Store(&s)
+	stats, err := bpfMapNew(bpfMapArray, 4, 8, 2)
+	if err != nil {
+		t.Skipf("no eBPF maps here: %v", err)
+	}
+	defer syscall.Close(stats)
+	code, err := nat64Program(nat64ProgSpec{l3: 14, prefix: s.plat, clat: s.own, clat4: s.own4, mapd: s.mapd, mtu4: int32(s.mtu4()), ifindex: 1, stats: stats}).assemble()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd, err := bpfProgNew(bpfProgSchedCl, code, "clat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	rng, fast := rand.New(rand.NewSource(9)), 0
+	for i := range 12000 {
+		var b [4]byte
+		rng.Read(b[:])
+		far := netip.AddrFrom4(b)
+		if rng.Intn(10) == 0 {
+			far = netip.AddrFrom4([4]byte{198, 51, 100, b[3]}) // half of them have a rule
+		}
+		port, rport, size := n.p1+uint16(rng.Intn(4)), uint16(1+rng.Intn(65535)), rng.Intn(1400)
+		if rng.Intn(5) == 0 {
+			port = uint16(rng.Intn(65536))
+		}
+		f6 := nat64Embed(s.plat, far)
+		var p []byte
+		switch rng.Intn(6) {
+		case 0:
+			p = withPorts(tcp4(n.a1, far, 0x10, size), port, rport)
+		case 1:
+			p = withPorts(udp4(n.a1, far, size), port, rport)
+		case 2:
+			p = setPort(ping4(n.a1, far, 8, size), 4, port)
+		case 3:
+			p = withPorts(tcp6(f6, self, 0x18, nil, size), rport, port)
+		case 4:
+			p = withPorts(udp6(f6, self, size), rport, port)
+		default:
+			p = setPort(ping6(f6, self, 129, size), 4, port)
+		}
+		if i%4 == 0 {
+			p[rng.Intn(min(len(p), 60))] = byte(rng.Intn(256))
+			if _, err := checkPkt(p); err != nil {
+				continue
+			}
+		}
+		ret, out, err := bpfTestRun(fd, ether(p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ret == tcActOK {
+			if !bytes.Equal(out[14:], p) {
+				t.Fatalf("passed on, but changed\n in % x\nout % x", p, out[14:])
+			}
+			continue
+		}
+		want := x.run(p)
+		if ret != tcActRedirect || len(want) != 1 {
+			t.Fatalf("program returned %d, user space %d packets, for\n% x", ret, len(want), p)
+		}
+		if !bytes.Equal(normal(out[14:]), normal(want[0])) {
+			t.Fatalf("kernel and user space differ\n  in % x\nkern % x\nuser % x", p, out[14:], want[0])
+		}
+		fast++
+	}
+	t.Logf("%d of 12000 packets took the fast path", fast)
+	if fast < 5000 { // a quarter is mutated, a fifth has a wrong port, an eighth goes to no unicast address
+		t.Errorf("only %d packets took the fast path", fast)
+	}
+}
