@@ -187,6 +187,16 @@ queries for prefixes it does not know (the adjacency is reset when that lasts lo
 the active time), and its digests of updates differ from those of IOS. bgprouter has not been
 tested against a real Cisco router.
 
+[freeRtr](https://github.com/mc36/freeRtr) is the second implementation it is tested with
+(`lab/eigrpfreertr`), for IPv4 and IPv6 and from classic and named mode: adjacencies, internal
+and external routes in both directions and across freeRtr, withdrawals and queries, and freeRtr
+as a stub. What could not be compared, because freeRtr lacks it or does it differently: wide metrics,
+authentication, metrics (it writes a bandwidth as it is instead of the scaled inverse, so its
+routes look far too good), and the tag and origin of external routes that it sends: it writes
+them before the next hop, although RFC 7868 has them after it and freeRtr itself reads them
+there, so they arrive as other numbers. It also announces its link-local prefix, which
+bgprouter ignores and logs once as `malformed route`.
+
 Three faults of FRR 10.2.1, seen on the wire in the lab, matter where its eigrpd runs next to
 bgprouter:
 

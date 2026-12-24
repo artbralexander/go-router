@@ -591,6 +591,11 @@ HMAC-SHA-256 in VRF `red`), because eigrpd lacks most of the protocol; see
 after a loss, summaries, variance, stub, authentication and removal. `KEEP=1` leaves the lab
 up. EIGRP's own troubleshooting table is in [eigrp.md](eigrp.md#troubleshooting).
 
+`bash lab/eigrpfreertr/verify.sh` (about 3 minutes, and a few more for the first build) puts
+freeRtr, built from a pinned commit of its source, between a bgprouter in classic mode and one
+in named mode: IPv4 and IPv6, external routes, queries, stub and loss of the neighbor. Without
+network access for the first build it ends with `INFRASTRUCTURE` and exit code 2.
+
 ## IGP-in-VRF lab
 
 `bash lab/multicast/verify.sh [rp|bsr|hash|autorp|anycast|assert|vrf]` (about 30 minutes for all,
