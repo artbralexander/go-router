@@ -131,10 +131,19 @@ func TestMobikeProof(t *testing.T) {
 		},
 	} {
 		r, v := mobikeRig(t)
-		old := v.at.Addr()
+		old, tests := v.at.Addr(), 0
 		v.onInfo = func(ps []ikePayload) []ikePayload {
-			if _, ok := r.k.sas[xkey(old, v.child.in)]; !ok {
-				t.Errorf("%s: ESP moved before the proof", name)
+			if _, ok := r.k.sas[xkey(v.at.Addr(), v.child.in)]; ok {
+				t.Errorf("%s: ESP is at an address without proof", name)
+			}
+			ns, _ := parseIKENotifies(ps)
+			if _, test := ns.get(ikeNCookie2); test {
+				tests++
+				if _, ok := r.k.sas[xkey(old, v.child.in)]; !ok {
+					t.Errorf("%s: ESP left the old address before the proof", name)
+				}
+			} else if findPayload(ps, ikePDelete) == nil { // the router gives up
+				t.Errorf("%s: an unexpected request", name)
 			}
 			return answer(ps)
 		}
@@ -142,6 +151,9 @@ func TestMobikeProof(t *testing.T) {
 		v.quiet()
 		if _, ok := r.k.sas[xkey(v.at.Addr(), v.child.in)]; ok || r.sessions() != 0 {
 			t.Errorf("%s: accepted", name)
+		}
+		if tests != 1 {
+			t.Errorf("%s: %d tests of the address", name, tests)
 		}
 	}
 }
