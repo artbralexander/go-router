@@ -116,6 +116,7 @@ func (m *VRFs) exportType5(v *VRF, n nlri, a *pathAttrs) {
 		return
 	}
 	a = a.clone()
+	a.NextHop, a.LinkLocal = netip.Addr{}, netip.Addr{} // not the CE's: exportAttrs sets ours
 	setRouteTargets(a, v.p.exportRT)
 	v.type5s[n] = true
 	m.global.SetLocal(t5, a, extra)

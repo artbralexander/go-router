@@ -67,10 +67,10 @@ echo "=== EVPN MPLS VM TEST START $(uname -r)"
 sh $here/setup.sh
 
 echo "== the core"
-for n in 1 2 3; do
-  wait_for 90 "pe$n: LDP session with p" "has pe$n 'Oper' 'show mpls ldp neighbor'"
-  wait_for 90 "pe$n: BGP session with the route reflector" "cli pe$n show bgp summary | grep -E '^10.255.0.10 ' | grep -qvE 'Idle|Active|Connect|Open'"
-  wait_for 60 "pe$n: EVPN instance up" "has pe$n '^10 .*up' 'show l2vpn evpn evi'"
+for pe in 1 2 3; do # not n: the helpers set it
+  wait_for 90 "pe$pe: LDP session with p" "has pe$pe 'Oper' 'show mpls ldp neighbor'"
+  wait_for 90 "pe$pe: BGP session with the route reflector" "cli pe$pe show bgp summary | grep -E '^10.255.0.10 ' | grep -qvE 'Idle|Active|Connect|Open'"
+  wait_for 60 "pe$pe: EVPN instance up" "has pe$pe '^10 .*up' 'show l2vpn evpn evi'"
 done
 wait_for 60 "the bond has one LACP partner on both links" "[ \$(ns srv sh -c 'cat /sys/class/net/s-[ab]/bonding_slave/ad_partner_oper_port_state' | awk 'int(\$1/16)%4==3' | wc -l) = 2 ]"
 wait_for 60 "p (FRR) reflects the multicast routes of the three PEs" "[ \$(v show bgp l2vpn evpn route type multicast | grep -oE '\[3\]:\[0\]:\[32\]:\[10.255.0.[123]\]' | sort -u | wc -l) = 3 ]"

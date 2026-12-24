@@ -1351,6 +1351,12 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 			}
 		}
 	}
+	if fam == famEVPN && best.src == nil && !a.NextHop.IsValid() {
+		// a type 5 route with a VRF's MPLS label: our address, as in VPN routes
+		if a.NextHop, a.LinkLocal = s.local4, (netip.Addr{}); !a.NextHop.IsValid() {
+			return nil
+		}
+	}
 	// A link-local next hop belongs to the link it was learned on: an internal
 	// peer gets the global address alone (RFC 2545).
 	if fam == famIPv6 && !nhSelf && peerIBGP && a.NextHop.IsValid() && !a.NextHop.IsLinkLocalUnicast() {

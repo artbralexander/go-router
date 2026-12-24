@@ -304,6 +304,16 @@ func TestVRFType5MPLS(t *testing.T) {
 	if type5(p6) != nil {
 		t.Error("the IPv6 family does not advertise")
 	}
+	// sent with our address, not the CE's or none (FRR resets the session for that)
+	r.pe.local4 = ip("10.0.1.1")
+	if out := r.global.exportAttrs(r.pe, b); out == nil || out.NextHop != ip("10.0.1.1") {
+		t.Errorf("sent %+v", out)
+	}
+	r.pe.local4 = netip.Addr{}
+	if out := r.global.exportAttrs(r.pe, b); out != nil {
+		t.Errorf("sent without a next hop: %+v", out)
+	}
+	r.pe.local4 = ip("10.0.1.1")
 
 	// received ones
 	remote := func(rd, pe, prefix string, label uint32, ecs ...uint64) nlri {

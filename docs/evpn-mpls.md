@@ -108,7 +108,8 @@ router bgp 65000
 - **`advertise l2vpn evpn`** (in `address-family ipv4 vrf` or `ipv6 vrf`, off by default) sends
   the VRF's routes as type 5 routes with the VRF's MPLS label, and takes those of other
   PEs by the VRF's route targets. The VRF has no `vni`; one that has routes over VXLAN. The
-  VPNv4 and VPNv6 routes of the VRF are still sent to neighbors with these families. When a
+  next hop is this router's address on the BGP session, as in VPN routes: use `update-source`
+  with the loopback that the other PEs have a label for. The VPNv4 and VPNv6 routes of the VRF are still sent to neighbors with these families. When a
   prefix comes both ways, BGP chooses one path as always.
 - **Host routes.** Once the interface has an address, the addresses of the hosts there are
   learned from ARP and neighbor discovery and advertised with a second label, the VRF's. The
