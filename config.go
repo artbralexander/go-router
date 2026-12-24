@@ -103,8 +103,9 @@ type Config struct {
 	Redundancy *HAConfig  `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
 	KeyChains  []KeyChain `json:"key_chains,omitempty"` // protocols area: key chain (keychain.go)
 
-	TFTPServer *TFTPServerConfig `json:"tftp_server,omitempty"` // services: read-only TFTP server (tftp.go)
-	Sysctls    []SysctlSetting   `json:"sysctls,omitempty"`     // services: sysctl NAME VALUE (sysctl.go)
+	TFTPServer *TFTPServerConfig `json:"tftp_server,omitempty"`  // services: read-only TFTP server (tftp.go)
+	Sysctls    []SysctlSetting   `json:"sysctls,omitempty"`      // services: sysctl NAME VALUE (sysctl.go)
+	PortMap    *PortMapConfig    `json:"port_mapping,omitempty"` // NAT: ip nat port-mapping (portmap.go)
 	// services: ip forward-protocol udp PORT (udp_forward.go)
 	UDPForwardPorts []int `json:"ip_forward_protocol_udp,omitempty"`
 
@@ -127,6 +128,8 @@ type Config struct {
 	UDLD         *UDLDConfig        `json:"udld,omitempty"` // udld.go
 	// layer 2: DHCP snooping, ARP inspection, source guard, RA guard (languard_config.go)
 	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
+	// layer 2: port access control, 802.1X and MAB (dot1x_config.go)
+	Dot1x *Dot1xConfig `json:"dot1x,omitempty"`
 	// monitoring: sFlow agent (sflow.go)
 	SFlow *SFlowConfig `json:"sflow,omitempty"`
 	// firewall: address lists fetched from a URL (addrlist.go)
@@ -506,6 +509,7 @@ type ISISConfig struct {
 	Interfaces     []ISISIfaceConf `json:"interfaces"`
 	// RedistOptions: per protocol "metric N" and "route-map NAME" (protocols area, isis_redist.go).
 	RedistOptions map[string]IGPRedist `json:"redistribute_options,omitempty"`
+	LinkState     *LSDistribute        `json:"distribute_link_state,omitempty"`             // bgp_ls.go
 	RedistLevels  map[string]string    `json:"redistribute_levels,omitempty"`               // protocol -> level-1|level-2|level-1-2 (isis_levels.go)
 	LeakRouteMap  string               `json:"leak_level2_into_level1_route_map,omitempty"` // filters the L2-into-L1 leak (isis_levels.go)
 }
@@ -563,7 +567,10 @@ type InterfaceConf struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description,omitempty"`
 	Addresses   []string `json:"addresses,omitempty"` // CIDR, IPv4 and IPv6
-	VRF         string   `json:"vrf,omitempty"`       // "vrf forwarding NAME"
+	// NoPrimary: every IPv4 address was given as a secondary (the primary was removed). The
+	// kernel uses the first one; the next "ip address" is the primary and replaces none.
+	NoPrimary bool   `json:"no_primary,omitempty"`
+	VRF       string `json:"vrf,omitempty"` // "vrf forwarding NAME"
 	// MTU is the interface MTU ("mtu N", mtu.go); 0 leaves the device as it is.
 	MTU int `json:"mtu,omitempty"`
 	// VLANID is the dot1q tag of a subinterface (eth1.100); 0 means the name's suffix.
@@ -832,6 +839,9 @@ func (c *Config) validateServices() error {
 	if err := validateIGPOptions(c); err != nil { // protocols area (igp_policy.go)
 		return err
 	}
+	if err := validateLinkState(c); err != nil { // bgp_ls.go
+		return err
+	}
 	if err := validateIGPGR(c); err != nil { // IGP graceful restart (igp_gr.go)
 		return err
 	}
@@ -938,6 +948,9 @@ func (c *Config) validateServices() error {
 	if err := validatePortSecurity(c); err != nil { // layer 2: port security (portsec.go)
 		return err
 	}
+	if err := validateDot1x(c); err != nil { // layer 2: port access control (dot1x_config.go)
+		return err
+	}
 	if err := validateMonitor(c); err != nil { // layer 2: port mirroring (span.go)
 		return err
 	}
@@ -969,6 +982,10 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.Netconf.validate(); err != nil { // management: NETCONF (netconf.go)
+		return err
+	}
+	settlePortMap(c) // ios_portmap.go
+	if err := c.PortMap.validate(); err != nil {
 		return err
 	}
 	if err := c.validateTelemetry(); err != nil { // management: model-driven telemetry (telemetry.go)

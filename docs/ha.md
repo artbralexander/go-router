@@ -345,6 +345,8 @@ API: `GET /api/redundancy/config-sync`, `GET /api/redundancy/config-sync/diff?se
 | `vrf` | no | VRF definitions without the route distinguisher |
 | everything else | never | Host name, router ID, interfaces and their addresses, VRRP, IGPs, MPLS, `redundancy`, certificates, key chains, WireGuard, dataplane, web listener, sysctls, archive, uplinks |
 
+- Ports that hosts open with [`ip nat port-mapping`](port-mapping.md#vrfs-several-uplinks-and-ha-pairs)
+  are not copied: only the active router answers, and the hosts ask it again after a takeover.
 - Interface names in the shared sections (`ip nat inside source list 1 interface wan
   overload`) mean the same interface on both: give the interfaces of both routers the same
   names. An interface only one router has is listed and left alone.

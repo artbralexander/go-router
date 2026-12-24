@@ -73,6 +73,9 @@ In `configure terminal`:
   The CLI reports rejected edits and restores the previous configuration.
 - `end`, `exit` (at the top level) and Ctrl-Z only leave the mode. If the running
   configuration differs from the saved one, a note says to use `write memory`.
+- `default COMMAND` takes a command back as if it had never been typed. For most commands
+  that is `no COMMAND`; where `no` is a setting of its own (`no cdp enable`), it removes
+  either form. The word cannot be abbreviated.
 - `do write memory` (or `do write`) saves from inside configuration mode; other `do`
   commands see everything entered so far.
 - Pasted input is applied in one go once the pasted lines have been read, and so is a
@@ -608,7 +611,7 @@ interfaces.
 The layer 2 commands are `switchport`, `bridge-group`, `channel-group`, `lacp`,
 `spanning-tree`, `storm-control`, `lldp`, `cdp` and `udld`; `private-vlan` is offered on VLAN
 interfaces only. In BGP, `address-family ipv4` takes only IPv4 `network`
-prefixes and `ipv6` only IPv6 ones; the `vpnv4`, `vpnv6`, `l2vpn evpn` and `l2vpn vpls`
+prefixes and `ipv6` only IPv6 ones; the `vpnv4`, `vpnv6`, `l2vpn evpn`, `l2vpn vpls` and `link-state`
 families take only `neighbor` commands. `no` is not limited, so a setting that arrived from a
 configuration file can always be removed. Files and API uploads are checked by the
 router's normal validation, not by these lists.
@@ -1367,7 +1370,7 @@ router bgp 65001
  aggregate-address PREFIX [as-set] [summary-only]
  no neighbor 10.91.1.3 send-community [standard|extended|large|both|all]
  !
- address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | l2vpn evpn | l2vpn vpls
+ address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | l2vpn evpn | l2vpn vpls | link-state link-state
   neighbor 10.91.1.3 activate                ! "no neighbor X activate": deactivate (see below)
   neighbor 10.91.1.3 prefix-list|route-map|filter-list NAME in|out   ! this family only (see below)
   network 172.16.0.0 mask 255.255.255.0 [route-map NAME]
@@ -1454,6 +1457,50 @@ affected; they wait for the hold timer or BFD. `no bgp fast-external-fallover` (
 across short link flaps. It changes in place. The reset is logged at info level
 (`interface down: resetting the directly connected eBGP session (fast-external-fallover)`).
 
+### BGP link state
+
+BGP link state (RFC 9552, "BGP-LS") carries the topology of the IGPs over BGP to a
+controller or a path computation element. Nothing is sent unless both parts are
+configured: an IGP that is distributed, and a neighbor active in the family.
+
+```
+router ospf 1
+ distribute link-state [instance-id N] [throttle SECONDS]
+!
+ipv6 router ospf 1                            ! and in the address families of "router ospfv3"
+ distribute link-state instance-id 2
+!
+router isis
+ distribute link-state instance-id 3          ! every level this router runs
+!
+router bgp 65000
+ neighbor 192.0.2.10 remote-as 65000
+ address-family link-state link-state
+  neighbor 192.0.2.10 activate
+ exit-address-family
+```
+
+| Option | Default | |
+|---|---|---|
+| `instance-id 0-18446744073709551615` | 0 | Names the IGP domain. Use the **same** number on every router that distributes one domain, and a **different** one for each other domain: a consumer takes routes with the same number for one network. |
+| `throttle 1-3600` | 5 | Least time in seconds between two updates of one database. The first change after a quiet time is sent at once. |
+
+- The family is off for every neighbor, whatever `bgp default ipv4-unicast` says.
+  Activating it on a running session resets the session, as for every family.
+- A router needs no IGP to pass on link-state routes from others: activate the family on
+  the neighbors, with `route-reflector-client` where it reflects.
+- `route-map`, `filter-list`, communities, `maximum-prefix`, `next-hop-self` and
+  `additional-paths` work on the family. Prefix lists and outbound route filters do not
+  apply: its routes have no prefix to compare. Use `maximum-prefix` as the limit towards a
+  neighbor you do not control.
+- `distribute link-state` works in the default instance only and is refused for an IGP in a VRF.
+  The IPv4 and IPv6 families of OSPFv3 are two databases and need different instance-ids.
+- Changing any of this does not touch the IGP's adjacencies.
+
+JSON: `distribute_link_state` (`instance_id` as a string, `throttle`) in `ospf`, `ospf6`,
+`isis` and the address families of `ospfv3`; `link-state` in a neighbor's `families`. What
+is advertised, and what is not, is in [routing.md](routing.md#bgp-link-state).
+
 ### BGP address-family activation
 
 The families a session carries follow IOS:
@@ -1462,7 +1509,7 @@ The families a session carries follow IOS:
   in IPv4 unicast unless `no neighbor X activate` is set under `address-family ipv4
   unicast`. The running configuration shows the activation under `address-family ipv4
   unicast`, as IOS does.
-- Every other family (IPv6 unicast, multicast, VPNv4/VPNv6, RTC, FlowSpec, EVPN, VPLS)
+- Every other family (IPv6 unicast, multicast, VPNv4/VPNv6, RTC, FlowSpec, EVPN, VPLS, link state)
   needs `neighbor X activate` in its address family. This includes IPv6 neighbors: an
   IPv6 session is active in IPv4 unicast too unless deactivated, as on IOS.
 - `no bgp default ipv4-unicast` turns the IPv4 default off: a neighbor carries only the
@@ -2552,7 +2599,7 @@ and shown in the form above.
 reference-bandwidth`, `bfd all-interfaces`, `timers throttle spf|lsa`, `timers lsa
 arrival`, `max-metric router-lsa`, `graceful-restart`, `area A stub|nssa|default-cost`.
 In address families only: `redistribute`, `default-information originate`, `distance`,
-`maximum-paths`, `area A range`. They mean what they do under `router ospf` and `ipv6 router ospf`.
+`maximum-paths`, `area A range`, [`distribute link-state`](#bgp-link-state). They mean what they do under `router ospf` and `ipv6 router ospf`.
 
 **VRFs.** An interface belongs to the family of the VRF it is in, so `ospfv3 1 ipv4 area
 0` on a member of `red` runs `address-family ipv4 unicast vrf red`. The restarting side of
@@ -3818,6 +3865,7 @@ interface lan0
  ip address 192.168.1.1 255.255.255.0
  ipv6 address dhcp-pd subnet-id 1     ! number this LAN from the delegated prefix
  ip nat inside
+ ip nat port-mapping                  ! hosts here may open ports with UPnP, NAT-PMP or PCP (off by default)
  ipv6 nd ra                           ! send router advertisements, plus optional lines:
  ipv6 nd ra interval S | ipv6 nd ra lifetime S | ipv6 nd ra mtu N
  ipv6 nd ra dns server X:X::X | ipv6 nd ra no-default-route
@@ -3856,6 +3904,16 @@ ip nat outside source static tcp 10.0.0.6 8080 172.16.0.6 80         ! one servi
 ip nat outside source list 7 pool PARTNER                            ! an address of the pool per outside host the list permits
 ip nat outside source static 10.0.0.5 172.16.0.5 vrf red match-in-vrf ! options: vrf NAME, match-in-vrf, add-route; extendable, no-alias ignored
 ip nat hairpin                                                       ! inside hosts reach forwards by the public address
+ip nat port-mapping access-list CONSOLES                             ! hosts open ports themselves (UPnP, NAT-PMP, PCP): port-mapping.md
+ip nat port-mapping ports 1024 65535                                 !  "ip nat port-mapping" on an inside interface turns it on;
+ip nat port-mapping lease 86400                                      !  every global line is optional, these are the defaults
+ip nat port-mapping limit host 32
+ip nat port-mapping limit total 512
+ip nat port-mapping outside eth0                                     !  default: every outside interface of the same table
+ip nat port-mapping protocol pcp                                     !  upnp, nat-pmp, pcp; default: all three
+ip nat port-mapping ipv6-pinhole                                     !  IPv6 hosts open ports of their own address; default: off
+ip nat port-mapping upnp version 2
+ip nat port-mapping upnp port 2869
 nat source rule 10                                                   ! extension, VyOS-style source rule: no inside/outside needed
  outbound-interface pppoe0                                           !  (or "outbound-interface name pppoe0")
  source address 10.100.0.0/16                                        !  also destination address, !PREFIX, source|destination port
@@ -4556,7 +4614,7 @@ are off by default:
 | `monitor session N source interface IF\|vlan V [rx\|tx\|both]`, `... filter vlan LIST`, `... destination interface IF [encapsulation replicate]`, `... description TEXT` | `monitor_sessions` |
 | `monitor session N type erspan-source\|erspan-destination` with `source`, `filter vlan`, `header-type 3`, `destination` (`erspan-id`, `ip address`, `origin ip address`, `vrf`, `ip ttl`, `ip dscp`, `mtu`), `[no] shutdown` | the same, `erspan` |
 | on ports: `storm-control broadcast\|multicast\|unicast level [bps\|pps] RISING [FALLING]`, `storm-control action shutdown\|trap` | `storm_control` |
-| `errdisable recovery cause psecure-violation\|storm-control\|udld\|bpduguard\|all`, `errdisable recovery interval S` | `errdisable` |
+| `errdisable recovery cause psecure-violation\|storm-control\|udld\|bpduguard\|security-violation\|coa-disable\|all`, `errdisable recovery interval S` | `errdisable` |
 | in `vlan N`: `private-vlan primary\|isolated\|community`, `private-vlan association LIST` | `l2.vlans[].private`, `private_association` |
 | on ports: `switchport mode private-vlan host\|promiscuous`, `switchport private-vlan host-association P S`, `switchport private-vlan mapping P LIST`; on `vlanN`: `private-vlan mapping LIST` | `l2.ports[]`, `l2.private_vlan_svis` |
 | `cdp run`, `cdp timer S`, `cdp holdtime S`, `no cdp advertise-v2`; on ports `[no] cdp enable` | `cdp` |
@@ -4599,6 +4657,43 @@ interface eth1
  ip arp inspection trust
 interface eth2
  ip verify source port-security
+```
+
+Port access control ([dot1x.md](dot1x.md)): `dot1x system-auth-control`, `dot1x critical eapol`,
+`aaa authentication dot1x default group G`, `aaa authorization network default group G`,
+`aaa accounting dot1x default start-stop|stop-only group G`,
+`aaa accounting update [newinfo] [periodic MINUTES]`, and
+`aaa server radius dynamic-author` with `client A [vrf NAME] [server-key KEY]`,
+`server-key KEY` and `port N`; on interfaces
+`authentication port-control auto|force-authorized|force-unauthorized`,
+`authentication host-mode single-host|multi-host|multi-domain|multi-auth`,
+`authentication open`, `authentication order|priority dot1x|mab`,
+`authentication violation shutdown|restrict|protect|replace`,
+`authentication control-direction both|in`, `authentication periodic`,
+`authentication timer reauthenticate|inactivity SECONDS|server`,
+`authentication timer restart SECONDS`,
+`authentication event fail [retry N] action authorize vlan ID|next-method`,
+`authentication event no-response action authorize vlan ID`,
+`authentication event server dead action authorize [vlan ID|voice]`,
+`authentication event server alive action reinitialize`, `mab`, `dot1x pae authenticator`,
+`dot1x timeout tx-period|quiet-period|supp-timeout|server-timeout SECONDS`, `dot1x max-req N`,
+`dot1x max-reauth-req N`. Phones use [`switchport voice vlan`](switching.md#voice-vlan):
+
+```
+aaa new-model
+aaa authentication dot1x default group radius
+aaa authorization network default group radius
+aaa server radius dynamic-author
+ client 192.0.2.10 server-key s3cret
+dot1x system-auth-control
+interface eth2
+ switchport mode access
+ switchport access vlan 10
+ switchport voice vlan 20
+ authentication host-mode multi-domain
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
 ```
 
 A static active-backup channel with ARP monitoring:

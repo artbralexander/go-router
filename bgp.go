@@ -28,6 +28,7 @@ type BGP struct {
 	rpki        *rpkiMgr  // caches (bgp_rpki_multi.go); set by Run
 	mdns        atomic.Pointer[mdnsRelay]
 	lis         bgpListener // this instance's listening socket (bgp_listen.go)
+	stopping    atomic.Bool // set by Shutdown: no session comes up any more
 
 	redistKick chan struct{}
 	mesh       *wgMesh
@@ -352,16 +353,31 @@ func (b *BGP) dynamicPeer(ctx context.Context, ra netip.Addr) *Peer {
 	return p
 }
 
-// Shutdown sends Cease to every established peer.
+// Shutdown sends Cease to every established peer, and lets no new session come up: the
+// rest of the router takes a moment to stop, and a session made in it would announce the
+// routes again and end without a NOTIFICATION, so that the neighbor keeps them as stale.
 func (b *BGP) Shutdown() {
+	b.stopping.Store(true)
+	est := map[*session]bool{}
 	b.mu.Lock()
-	ss := make([]*session, 0, len(b.sessions))
 	for s := range b.sessions {
-		ss = append(ss, s)
+		est[s] = true
 	}
 	b.mu.Unlock()
+	for _, p := range b.peerMap() {
+		p.mu.Lock()
+		if p.est != nil {
+			est[p.est] = true
+		}
+		for s := range p.sessions {
+			if s != p.est {
+				s.close() // run() lets it become established no more
+			}
+		}
+		p.mu.Unlock()
+	}
 	graceful := grExiting.Load() && b.cfg.GracefulRestart
-	for _, s := range ss {
+	for s := range est {
 		if graceful && s.grPeer {
 			s.close() // no NOTIFICATION: the helper keeps our routes (RFC 4724)
 			continue
@@ -441,6 +457,7 @@ type Peer struct {
 	malformed  atomic.Uint64      // UPDATEs whose routes were treated as withdrawn (RFC 7606)
 	discarded  atomic.Uint64      // malformed attributes dropped from UPDATEs that were kept
 	oversize   atomic.Uint64      // routes not sent: their attributes do not fit in a message
+	lsBad      atomic.Uint64      // malformed link-state NLRI that were ignored (bgp_ls.go)
 	cancel     context.CancelFunc // automatic mesh peers: stops run
 	learnedAS  atomic.Uint32      // the AS of a "remote-as external" neighbor, from its OPEN
 }
@@ -758,12 +775,12 @@ func (p *Peer) holdOff(d time.Duration) {
 }
 
 // quiet reports whether connections must be refused or not attempted: the
-// neighbor is shut down, maximum-prefix is holding it off, or it is active in no
+// router stops, the neighbor is shut down, maximum-prefix is holding it off, or it is active in no
 // address family (an OPEN without multiprotocol capabilities would mean IPv4 unicast).
 func (p *Peer) quiet() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.cfg.Shutdown || time.Now().Before(p.quietUntil) || p.noFamily
+	return p.cfg.Shutdown || p.bgp != nil && p.bgp.stopping.Load() || time.Now().Before(p.quietUntil) || p.noFamily
 }
 
 // holdTime is the hold time proposed to this neighbor, in seconds.
@@ -822,8 +839,8 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 	}
 	p.sessions[s] = struct{}{}
 	p.mu.Unlock()
-	if p.removed.Load() {
-		s.close() // removed while this connection was being made
+	if p.removed.Load() || p.bgp.stopping.Load() {
+		s.close() // removed, or the router stopping, while this connection was being made
 	}
 
 	err := s.run()
@@ -1017,8 +1034,12 @@ type session struct {
 	// malformedLog is when a malformed UPDATE of this session was last logged: a peer
 	// that keeps sending one must not fill the log. Guarded by BGP.mu.
 	malformedLog time.Time
-	oversizeLog  time.Time         // the same for routes too big to send; guarded by BGP.mu
-	adjOut       map[nlri]struct{} // guarded by BGP.mu
+	oversizeLog  time.Time // the same for routes too big to send; guarded by BGP.mu
+	// lsOff: the peer's link-state routes are ignored for the rest of the session
+	// (bgp_ls.go); lsLog: when malformed ones were last logged. Guarded by BGP.mu.
+	lsOff  bool
+	lsLog  time.Time
+	adjOut map[nlri]struct{} // guarded by BGP.mu
 	// ADD-PATH (RFC 7911): families where we receive / send path identifiers, and
 	// the identifiers advertised per prefix. Guarded by BGP.mu.
 	addRX, addTX map[afiSafi]bool
@@ -1267,6 +1288,10 @@ func (s *session) run() error {
 		_ = s.write(encodeNotification(notif(6, 7)))
 		return errCollision
 	}
+	if p.bgp.stopping.Load() {
+		p.mu.Unlock()
+		return s.fail(notif(6, 2))
+	}
 	if !p.bfdReady() {
 		p.mu.Unlock()
 		return s.fail(notif(6, 10))
@@ -1298,7 +1323,7 @@ func (s *session) run() error {
 		case bgpKeepalive:
 		case bgpUpdate:
 			u, err := decodeUpdateOpts(body, updateOpts{as4: s.as4, addPath: func(f afiSafi) bool { return s.addRX[f] },
-				external: !s.peer.ibgp && !s.peer.confed})
+				external: !s.peer.ibgp && !s.peer.confed, lsDisable: len(s.families) > 1})
 			if err != nil {
 				return s.fail(err)
 			}

@@ -98,6 +98,10 @@ must be a unicast address. The router remembers the address the device had and p
 back on `no mac-address`; if the device was recreated in between, it keeps its new
 default. Typical use: an ISP that binds the service to the MAC of the previous router.
 
+The IPv6 link-local address follows, unless it was set by hand: `0200.5e10.0001` gives
+`fe80::5eff:fe10:1`. Neighbors that name the old one (a BGP session, a static route) must be
+changed with it.
+
 Not on loopbacks, tunnels or PPPoE dialers (they have no Ethernet address), not on a
 port-channel member (set it on `interface poN`; the bond gives its members its own
 address), and not on a VPP port (VPP owns the NIC): those are refused when the
@@ -149,6 +153,10 @@ interface eth2
 - Entering a secondary's address without `secondary` makes it the primary; the old primary
   is removed. `no ip address A M secondary` removes one secondary, `no ip address` every
   IPv4 address.
+- Removing the primary alone keeps the secondaries, and they stay secondaries in the
+  configuration: Linux uses the first one as the source address meanwhile, and the next
+  `ip address` without `secondary` is the primary again. (IOS refuses to remove a primary
+  before its secondaries.) JSON: `no_primary` of the interface.
 - The kernel's order follows the configuration, so that the primary is the source address
   Linux prefers. When the primary changes, the secondaries are taken off and set again right
   behind the new one: a moment without them, during which open connections stay up.

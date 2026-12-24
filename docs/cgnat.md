@@ -255,7 +255,8 @@ servers must log the source **port** (RFC 6302).
 - **VPP.** The interfaces are forwarded by the kernel, as with all NAT; `show dataplane` says
   `carrier-grade NAT (port blocks)`. VPP has plugins for it (`det44`, `nat44-ei`), but the
   firewall, connection synchronisation and VRF NAT that go with it are the kernel's.
-- **Port mappings requested by hosts** (UPnP, PCP) are not part of this.
+- **Port mappings requested by hosts** (UPnP, NAT-PMP, PCP) take ports of the subscriber's own blocks
+  or computed range, see [port-mapping.md](port-mapping.md#carrier-grade-nat).
 
 ## What Linux cannot do
 
@@ -307,7 +308,8 @@ servers must log the source **port** (RFC 6302).
   inside port to outside port, used by later connections, and the reverse, used by a `dnat`
   rule for packets from the outside.
 - **Reserved ports.** `cgnPool.reservePort` takes a port of a subscriber's own block out of the
-  accounting and keeps the block. It is there for port mapping protocols; nothing uses it yet.
+  accounting and keeps the block. [Port mapping](port-mapping.md) uses it
+  ([portmap_cgn.go](../portmap_cgn.go)); its rules come before the endpoint-independent mappings.
 
 ## Measurements
 

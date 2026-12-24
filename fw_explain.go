@@ -226,6 +226,12 @@ func explainFirewall(c *Config, k FWPacket) (*FWExplain, error) {
 	if hook == "input" {
 		x.Notes = append(x.Notes, "the router's own services (BGP, OSPF, BFD, DHCP, DNS, SSH, the web UI...) are accepted from their configured peers and interfaces before the zones and the input policy; this explanation does not evaluate those rules")
 	}
+	if pm := pmForwardOf(c); hook == "forward" && pm != nil && slices.Contains(pm.Out, k.In) {
+		if m := portMaps.opened(k); m != "" { // portmap_engine.go
+			step("forward: port mapping", m, "accept")
+			return x.afterOK("accept", pol, k, a, done)
+		}
+	}
 	if zbf.on() && (hook == "forward" || zbf.Self) {
 		if v, ok := x.zbfStep(zbf, f, k, a); ok {
 			return x.afterOK(v, pol, k, a, done)

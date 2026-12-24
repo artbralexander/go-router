@@ -318,13 +318,14 @@ func (s *cfgSession) needsDefinition(l *cfgLine) bool {
 	if isVTemplate(linuxName(name)) { // ipsec_access.go
 		return !src || !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "tunnel mode ipsec ") })
 	}
-	has := func(prefix string) bool {
-		return slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, prefix) })
+	if slices.ContainsFunc(l.children, func(x *cfgLine) bool { return x.text == "tunnel mode gre multipoint" }) {
+		// no destination: NHRP finds the far ends (nhrp.go), and needs an address for it
+		return !src || !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "ip nhrp network-id ") }) ||
+			!slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "ip address ") })
 	}
-	// v6access.go: the NAT64 prefix is the far end; a multipoint tunnel learns its far ends
-	// with NHRP, and is not valid without it and the address that NHRP announces
-	open := has("tunnel mode nat64 clat") || has("tunnel mode gre multipoint") && has("ip nhrp network-id ") && has("ip address ")
-	return !(src && (dst || open) || transport && user)
+	// v6access.go: the NAT64 prefix is the far end
+	clat := slices.ContainsFunc(l.children, func(x *cfgLine) bool { return x.text == "tunnel mode nat64 clat" })
+	return !(src && (dst || clat) || transport && user)
 }
 
 // halfIPsec: "tunnel mode ipsec" is not valid without "tunnel protection", and the two are

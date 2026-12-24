@@ -103,8 +103,8 @@ Limits:
 
 ### Docker image
 
-The [Dockerfile](../Dockerfile) builds a static binary, running `go vet` and `go test`
-during the build, into an Alpine image that has iproute2, nftables, iputils and tcpdump.
+The [Dockerfile](../Dockerfile) builds a static binary, with `go vet` and `go test` beside
+it (there is no image if they fail), into an Alpine image that has iproute2, nftables, iputils and tcpdump.
 The entrypoint is [lab/gorouter-start.sh](../lab/gorouter-start.sh). The container needs
 `NET_ADMIN`, `NET_RAW` and `SYS_ADMIN` (`SYS_ADMIN` for network namespaces in the lab).
 `/proc/sys` is read-only in containers, so set sysctls such as `ip_forward` and
@@ -328,6 +328,11 @@ bash lab/test.sh routing:bgp-af,bfd     # sections of the FRR lab
 bash lab/test.sh --repeat 5 --seed 7 stateful
 bash lab/test.sh --tier 3               # every suite up to that tier
 ```
+
+A lab suite starts as soon as the router is compiled. `go vet` and the whole `go test` run beside it, once
+per copy of the source, and count as part of the suite: `PASS`/`FAIL  go vet and go test` at the
+end, output in `image-tests.log`. For `reconfig`, whose timing the load would disturb, they
+run first.
 
 On Windows the unit tests run in a Linux container, through
 [lab/gotest.sh](../lab/gotest.sh) (`bash lab/gotest.sh ARGS` is `go test ARGS`). `go test` on
@@ -975,6 +980,18 @@ the device under a subinterface, and checks that each returns with its settings 
 ports lose no packet, and that a device somebody put elsewhere stays there until the next
 configuration change. The EVPN access port is in the `evpn` section of `lab/verify.sh`.
 
+### Port access control lab
+
+`bash lab/dot1x/verify.sh` (or `bash lab/test.sh management:dot1x`) runs the router with
+real peers in one container: wpa_supplicant as the hosts, FreeRADIUS as the server and
+`radclient` for CoA. It checks EAP-TLS, PEAP and MD5 logins, MAB, the guest and critical VLAN,
+VLANs and access lists from the server, multi-auth with an unknown host, a phone with a PC,
+routed and bridge-group ports, CoA and Disconnect, accounting, and that a closed port leaks
+nothing. The router is killed, stopped and started under running traffic: no packet of an
+authorized host may be lost, no stranger may get in, and a port whose router stays away
+closes after two minutes. `bash lab/dot1x/vm.sh` (`lab/test.sh vmkernel:dot1x`) runs it in
+the VM image, with port security on top.
+
 ### Switching lab
 
 `bash lab/switching/verify.sh` (or `bash lab/test.sh containers:switching`) runs two routers
@@ -1589,6 +1606,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Two sites with the same addresses must talk, or an `ip nat outside source` host is unreachable | [nat.md](nat.md#translating-outside-hosts-ip-nat-outside-source): the outside local address needs a route to the outside interface (`show ip nat statistics` warns), and a dynamic translation exists only once the outside host has sent. |
 | LAN hosts are not translated, or a port forward does not answer | `show ip nat statistics` (both interface lists, the statement's counters, *Exempt*) and `show ip nat translations`; the full table is in [nat.md](nat.md#troubleshooting). |
 | A port forward works from the internet but not from the LAN | Configure `ip nat hairpin`. |
+| Programs find no gateway, or UPnP, NAT-PMP or PCP requests are refused | `show ip nat port-mapping statistics` (is the interface *listening*, and if not, why; is the access list there) and the log lines `port mapping refused ... reason=`; the table is in [port-mapping.md](port-mapping.md#troubleshooting) |
+| A port that a host opened with UPnP does not answer from the internet | `show ip nat port-mapping`: a line starting with `%` says when the outside address is private, so that another NAT is in front. Then the `ip access-group in` of the outside interface, and the host's own firewall |
 | New subscribers have no connection with `ip nat settings mode cgn` | `show ip nat cgn`; the pool has no address or port block left ([cgnat.md](cgnat.md#troubleshooting)) |
 | New connections fail; the kernel logs `nf_conntrack: table full` | `show conntrack statistics`; raise `ip nat translation max-entries` or shorten the timeouts. |
 | The router logs `conntrack: kernel refused setting` | `/proc/sys` is read-only (container) or the setting exists only in the host's namespace (`nf_conntrack_max`); `show conntrack statistics` shows which. |
@@ -1674,6 +1693,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | IPv6 prefix has a mapped BGP next hop but traffic stalls | Compare `show bgp ipv6 unicast`, `ip -6 route`, `ip neigh` and `ip -6 neigh` on the egress link. Check IPv4 reachability, ARP and IPv6 forwarding at the peer. Allow a five-second scan after ARP resolves. Check logs for `mapped gateway neighbor dump failed` or `mapped gateway neighbor update failed` and check for a conflicting permanent entry. |
 | `cannot open session socket, retrying every second` from BFD | The session's source address or device is not there now; the message names both. For a neighbor in a VRF check that the `update-source` interface is in the same VRF (`show vrf`) and has the address. The router keeps trying, repeats the message at most every five minutes, and logs `session socket open again` when it works. |
 | A BFD session in a VRF stays `down` while the peer sends | `show bfd peers` must show the session in the VRF of the interface toward the peer. Packets that arrive in another VRF are not counted for it (`show bfd peers counters`). If nothing is counted, check `net.ipv4.udp_l3mdev_accept` is 1 (the router sets it; read-only `/proc/sys` in a container needs it from outside) and `tcpdump -ni IFACE udp port 3784 or udp port 4784`. |
+| Which side ended a BFD session | The log line `session state` with `to=Down` says it: `diag` is this router's reason, `remoteDiag` the last reason the neighbor sent. `diag="Control Detection Time Expired"`: nothing arrived from the neighbor for the detection time. `diag="Neighbor Signaled Session Down"` with `remoteDiag="Control Detection Time Expired"`: the neighbor heard nothing from this router. |
 | Two BFD sessions for one eBGP peer with TTL security | With one hop, `show bfd peers` can show one Up and one Down. IOS XE typically answers single-hop and FRR multihop. The FRR lab checks the multihop session explicitly. If both stay Down, verify UDP 3784 or 4784 and the local address. A session that never came Up provides no failure detection. |
 | Labeled unicast shows NoNeg or no routes | Run `bash lab/bgp-lu/verify.sh` after building the private lab image to check dual-stack exchange with FRR. Check `show bgp summary` on both peers for SAFI 4, then the unicast prefix detail for Label. FRR uses `address-family ipv4 labeled-unicast`. On IOS XE check `show ip bgp labels` and the neighbor's Invalid Labels counter. An outbound route map may need `set mpls-label`. For actual label push check `ip -d route`, `ip -6 route` and kernel MPLS support. Implicit null (3) leaves the packet unlabeled. |
 | Route selected (`>`) but not in the kernel (`*` missing) | `-debug` log lines `fib install failed` / `fib install skipped`. MPLS routes are skipped when the kernel has no MPLS. |
@@ -1761,13 +1781,14 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A VLAN does not pass a trunk in mode `rapid-pvst` | The VLAN must exist here (`vlan N`), be allowed on the trunk at both ends, and forward in `show spanning-tree vlan N` |
 | `port-security violation, port err-disabled interface=IF address=MAC` (WARN) | A port with `violation shutdown` saw one source address too many and was taken down. `show port-security interface IF` names the address; remove the extra device, then `clear port-security all interface IF`. |
 | `port-security violation interface=IF address=MAC frames=N` (WARN) | `violation restrict`: frames from addresses beyond the maximum are dropped and counted. Raise `switchport port-security maximum` if the addresses are legitimate (a phone with a PC behind it needs 2). |
+| `bridge keeps its MAC address bridge=sw0 mac=MAC` (INFO) | The address of the switch and its VLAN interfaces from now on, whatever happens to its ports ([layer2.md](layer2.md#mac-address-of-the-switch)) |
 | `layer 2 port is in use elsewhere interface=IF master=DEV` (WARN), the port carries no traffic | The port's device was recreated and something else (a script, a network manager, a hypervisor) put it into `DEV`. The router leaves it there until the next configuration change. Take it out (`ip link set IF nomaster`), or make any configuration change, and stop whatever claims it. |
 | `layer 2 port came back but cannot be set up, will retry` (WARN) | The kernel refused one of the port's settings; the error names the command. It is tried again every few seconds. |
 | `interface is in use elsewhere interface=IF master=DEV` (WARN), the interface has no address | The same for a routed interface: its device was recreated and something else put it into `DEV`. Take it out (`ip link set IF nomaster`) and the router sets it up. |
 | `interface came back but cannot be set up, will retry` (WARN) | The kernel refused the VRF or the link state; `err` has the reason. It is tried again every few seconds. |
 | Hosts behind a port-channel are unreachable after an unrelated configuration change, `bridge vlan show dev poN` is empty or `poN` has no members | Releases up to 0.3.0 made every LACP port-channel again with each layer 2 or interface change, without its members and VLANs. Upgrade; until then one more change of an interface repairs it, and the one after that breaks it again. |
 | `port security not enforced` (WARN), `show port-security` starts with `% Port security is not enforced` | The table `bridge bgprouter_portsec` could not be loaded; usually the kernel has no nftables bridge family (`CONFIG_NF_TABLES_BRIDGE`, missing in Docker Desktop's WSL2 kernel). Frames are not limited. |
-| `port err-disabled interface=IF cause=C reason=...` (WARN) | Port security, storm control, UDLD or BPDU guard (`bpduguard`) shut the port down. Remove the reason, then `clear errdisable interface IF`; or let it recover by itself: `errdisable recovery cause C` ([switching.md](switching.md#err-disabled-ports)) |
+| `port err-disabled interface=IF cause=C reason=...` (WARN) | Port security, storm control, UDLD, BPDU guard (`bpduguard`) or port access control (`security-violation`, `coa-disable`) shut the port down. Remove the reason, then `clear errdisable interface IF`; or let it recover by itself: `errdisable recovery cause C` ([switching.md](switching.md#err-disabled-ports)) |
 | `storm detected interface=IF traffic=T` (WARN) | More of that traffic than the `storm-control` level: a loop, a broken NIC, or a level that is too low. `show storm-control` shows the current rate. Neighbor discovery and routing protocols count as multicast |
 | `port mirroring not in effect`, `storm control not in effect`, `private VLANs not in effect; their ports carry no traffic`, `cdp/udld err="CDP and UDLD frames are bridged as well ..."`, or `not fully in effect` (WARN) | The kernel refused an eBPF program or a tc filter: the message says which. The kernel needs `CONFIG_NET_CLS_BPF` and `CONFIG_NET_CLS_ACT` |
 | `show monitor` says *Operation: down* | The reason is behind it: no such interface, session shut down (ERSPAN sessions need `no shutdown`), an ERSPAN setting missing |
@@ -1782,6 +1803,18 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | UDLD does nothing on a port | `udld enable` covers fibre ports only; use `udld port`. The other end needs UDLD too: `show udld` then stays at *Unknown* |
 | A telephone does not get its voice VLAN | It learns it from CDP or LLDP-MED: is `cdp run` or `lldp run` configured, and allowed on the port? `show cdp neighbors IF detail` and `show lldp neighbors detail` show whether the telephone is heard |
 | A device behind a secure port stops working after another was plugged in | The learned addresses do not age: the first ones stay until the link drops or `clear port-security dynamic interface IF`. |
+| `dot1x: host authorized` / `dot1x: host no longer authorized cause=N` (INFO) | A session of [port access control](dot1x.md) began or ended. The cause is the RADIUS Acct-Terminate-Cause: 1 logoff, 2 link lost, 4 no traffic, 5 session time over, 6 cleared or ended by the server, 20 login failed, 21 settings changed or the host moved, 22 port disabled |
+| `dot1x: authentication failed why="rejected by the server"` (INFO), `show authentication sessions` says `Unauth` | The server's log has the reason. For MAB the user name and the password are the MAC address in lower case without separators |
+| `dot1x: authorization failed why=...` (WARN) | The server accepted the host but named something that this router cannot give it: a VLAN or access list that does not exist here, bad entries. The host stays out. Create it, or correct the server |
+| `dot1x: the server's VLAN and access list are ignored` (WARN) | `aaa authorization network default group radius` is missing |
+| `dot1x: no RADIUS server answered` (WARN) | `show aaa servers`: unreachable, wrong key, or this router is not a client of the server. Hosts stay out unless `authentication event server dead action authorize` is set |
+| `port err-disabled cause=security-violation reason="a device too many: MAC"` (WARN) | More MAC addresses than the host mode allows. Remove the extra device, or use `multi-domain`, `multi-auth` or `violation restrict`, then `clear errdisable interface IF` |
+| `dot1x: the port cannot be controlled and is kept down` (ERROR) | The kernel refused the programs or a map; the text says which. The port is down on purpose, and is tried again every 10 seconds |
+| `dot1x: IF: open, because 802.1X is off` (WARN) | `port-control auto` without `dot1x system-auth-control`: as on IOS, the port passes everything |
+| A host without 802.1X takes 90 seconds to get in | Three identity requests come first: shorten `dot1x timeout tx-period`, or use `authentication order mab dot1x` |
+| A silent device (a printer that never sends) never gets in | MAB needs a frame from it. `authentication control-direction in` lets requests from the network reach it, so that it answers |
+| An authorized host loses its access two minutes after bgprouter stopped | By design: the ports close when nobody watches them. Start it again |
+| `radius dynamic-author: request dropped` (WARN) | A CoA or Disconnect request from an unknown address, with a wrong key, or with a clock more than 5 minutes off (`show ntp status`) |
 | `lan guard: frame dropped reason="..." interface=IF mac=MAC address=A frames=N` (WARN) | A guard of [lan-guard.md](lan-guard.md) refused frames of that host. An attack, or a legitimate host the guard does not know: see the next rows. Once a minute per host and reason. |
 | A host with a fixed address lost its connection after `ip arp inspection` or `ip verify source` was turned on | It has no binding. `show first-hop-security violations` lists it: add `ip source binding`, or trust the port. Use `first-hop-security monitor vlan N` to find such hosts before anything is dropped. |
 | No client gets an address after `ip dhcp snooping vlan N` | The port toward the DHCP server (or the switch in front of it) is not trusted: `DHCP server message on an untrusted port` in `show ip dhcp snooping statistics`. Add `ip dhcp snooping trust` there. Clients behind another switch or relay that adds option 82 need `ip dhcp snooping information option allow-untrusted`. |
@@ -1886,6 +1919,24 @@ directions when the session goes down. See
 | Log `slow peer detected` | `show ip bgp summary slow`; load and path of the neighbor | The neighbor or the way to it is too slow. `split-update-group dynamic` keeps the queue short meanwhile. |
 | A route is not advertised, `Not advertised: installation in the forwarding table failed` | Log `fib install failed` | The kernel or VPP refuses the route, usually for its next hop. It is advertised when a retry succeeds. |
 | An AIGP metric does not arrive | `neighbor X aigp` on **both** sides, in the same family | It is dropped without a message where it is not enabled. |
+
+### BGP link state
+
+| Symptom | Check | Action |
+|---|---|---|
+| The controller gets nothing | `show bgp link-state summary`: `NoNeg`? `show bgp link-state sources`: any source? | Activate the neighbor in `address-family link-state link-state` on both sides, and configure `distribute link-state` under the IGP. |
+| `sources` says `The protocol is not running` | `show ip ospf`, `show ipv6 ospf`, `show isis` | The IGP is configured but does not run: see its log. |
+| A router or a link is missing | `show ip ospf database router ADDRESS` or the LSP: do both ends report the link? | One-way links and routers that cannot be reached are left out on purpose. |
+| Another area is missing | | A router reports only areas and levels it is in. Distribute in each area, with the same `instance-id`. |
+| The session to an FRR neighbor resets again and again with `UPDATE Message Error/Optional Attribute Error`; FRR logs `Link NLRI has no Link Descriptor TLVs` | FRR's log | FRR 10.7 refuses links without descriptors, which IS-IS makes for LANs and which RFC 9552 allows. Do not distribute IS-IS toward it, or use another collector. |
+| The controller shows two networks as one, or one as two | `[I0x..]` in `show bgp link-state` | The `instance-id` must be the same within one IGP domain and differ between domains. |
+| Changes arrive late | `sources`: `A change is waiting for the throttle timer` | Lower `throttle`. |
+| `No link-state attribute` in the details | Logs on the way: `malformed attribute discarded`, `link-state attribute not advertised` | A router on the way dropped it: malformed, or too large for a message. |
+| Log `link-state nlri cannot be parsed: the address family is ignored until the session is reset` | The neighbor's version | It sent link state that cannot be split into routes. The other families go on. After the neighbor is fixed: `clear ip bgp ADDRESS`. |
+| Log `malformed link-state nlri ignored` | `reason` in the line; `show ip bgp neighbors` counts them | The neighbor violates RFC 9552; the named routes are missing here. |
+
+The lab [lab/bgpls](../lab/bgpls/verify.sh) checks the family against FRR 10.7.1, which reads link state
+and makes its own, and GoBGP 4.12: `bash lab/test.sh interop:bgpls`.
 
 ### BGP graceful restart
 

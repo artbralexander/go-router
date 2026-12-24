@@ -660,7 +660,11 @@ func buildIOSGrammar() map[string]*cliNode {
 				b.primary4 = map[string]netip.Prefix{}
 			}
 			b.primary4[b.iface] = p
+			ic.NoPrimary = false
 			return nil
+		}
+		if _, had := b.primary4[b.iface]; t[len(t)-1] == "secondary" && !had {
+			ic.NoPrimary = true // until a primary follows
 		}
 		ic.Addresses = appendUnique(ic.Addresses, p.String())
 		return nil
@@ -772,6 +776,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("nat", "NAT interface commands",
 				kw("inside", "Inside interface (LAN: trusted)").set(natSide(true)),
 				kw("outside", "Outside interface (WAN: unsolicited traffic dropped)").set(natSide(false)),
+				portMapIfNode(), // portmap.go
 			),
 			kw("ospf", "OSPF interface commands",
 				param("<1-65535>", "Process ID",
@@ -1379,6 +1384,7 @@ func buildIOSGrammar() map[string]*cliNode {
 				kw("flowspec", "Flow Specification").enter(modeBGPAF).set(af("ipv6-flowspec")), kw("multicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6-multicast")), afVRF("ipv6")).enter(modeBGPAF).set(af("ipv6")),
 			kw("l2vpn", "Address family", kw("evpn", "Address Family modifier").enter(modeBGPAF).set(af("evpn")),
 				kw("vpls", "Virtual Private LAN Service (BGP auto-discovery and signalling)").enter(modeBGPAF).set(af("vpls"))),
+			kw("link-state", "Address family", kw("link-state", "Link state of the IGPs (RFC 9552)").enter(modeBGPAF).set(af("link-state"))).enter(modeBGPAF).set(af("link-state")),
 			kw("rtfilter", "Route Target membership", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("rtfilter"))).enter(modeBGPAF).set(af("rtfilter")),
 			kw("vpnv4", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4-vpn"))).enter(modeBGPAF).set(af("ipv4-vpn")),
 			kw("vpnv6", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6-vpn"))).enter(modeBGPAF).set(af("ipv6-vpn")),
@@ -1927,6 +1933,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addIGPGRGrammar(g)    // IGP graceful restart (ios_igpgr.go)
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
+	addDot1xGrammar(g)       // layer 2: port access control (ios_dot1x.go)
 	addLANGuardGrammar(g)    // layer 2: DHCP snooping, ARP inspection, IPv6 guards (ios_languard.go)
 	bgpAFOptionsGrammar(g)   // bgp_afopts.go
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
@@ -2464,7 +2471,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			p := netip.MustParsePrefix(a)
 			if p.Addr().Is4() {
 				line := fmt.Sprintf("ip address %s %s", p.Addr(), maskString(p.Bits()))
-				if v4 > 0 {
+				if v4 > 0 || ic.NoPrimary {
 					line += " secondary"
 				}
 				v4++
@@ -2547,7 +2554,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 	}
-	renderPBRInterface(c, add) // routing: ip policy route-map (ios_pbr.go)
+	renderPortMapInterface(c, add) // NAT: ip nat port-mapping (ios_portmap.go)
+	renderPBRInterface(c, add)     // routing: ip policy route-map (ios_pbr.go)
 	// HA: vrrp and the further DHCP uplinks of multi-WAN (ios_vrrp.go, ios_mwan.go)
 	renderVRRPInterface(c, add)
 	renderHSRPInterface(c, add) // standby (ios_hsrp.go)
@@ -2717,7 +2725,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		add(xcIfs[i], xcLines[i])
 	}
 	dhcpInterfaceLines(c.DHCPRelay, add)
-	portSecInterfaceLines(c, add) // layer 2: port security (ios_portsec.go)
+	portSecInterfaceLines(c, add)     // layer 2: port security (ios_portsec.go)
+	dot1xInterfaceLines(c.Dot1x, add) // layer 2: port access control (ios_dot1x.go)
 	stormInterfaceLines(c, add)
 	cdpInterfaceLines(c, add)
 	udldInterfaceLines(c, add)
@@ -2726,6 +2735,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			add(s.Interface, "private-vlan mapping "+s.Secondary)
 		}
 	}
+	renderDot1x(w, sep, c.Dot1x)
 	guardInterfaceLines(c.LANGuard, add)
 	renderLANGuard(w, sep, c.LANGuard) // ios_languard.go
 	for _, l := range dnsInterfaceLines(c) {
@@ -2891,7 +2901,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			renderNeighbor(w, n)
 		}
-		for _, fam := range []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "evpn", "vpls"} {
+		for _, fam := range []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "evpn", "vpls", "link-state"} {
 			var lines []string
 			meshLines := func(name string, n NeighborConfig) {
 				if mode := n.SendLabel[fam]; mode != "" {
@@ -2975,7 +2985,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				continue
 			}
 			w(1, "!")
-			w(1, "address-family %s", map[string]string{"ipv4": "ipv4 unicast", "ipv6": "ipv6 unicast", "ipv4-multicast": "ipv4 multicast", "ipv6-multicast": "ipv6 multicast", "evpn": "l2vpn evpn", "vpls": "l2vpn vpls",
+			w(1, "address-family %s", map[string]string{"ipv4": "ipv4 unicast", "ipv6": "ipv6 unicast", "ipv4-multicast": "ipv4 multicast", "ipv6-multicast": "ipv6 multicast", "evpn": "l2vpn evpn", "vpls": "l2vpn vpls", "link-state": "link-state link-state",
 				"ipv4-flowspec": "ipv4 flowspec", "ipv6-flowspec": "ipv6 flowspec", "rtfilter": "rtfilter unicast", "ipv4-vpn": "vpnv4 unicast", "ipv6-vpn": "vpnv6 unicast"}[fam])
 			for _, l := range lines {
 				w(2, "%s", l)
@@ -3211,7 +3221,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	// HA: conntrack sync (ios_ha.go)
 	renderFHRP(c, w, sep) // fhrp version vrrp (fhrp.go)
 	renderRedundancy(c, w, sep)
-	renderTFTP(c, w, sep) // services: tftp-server (tftp.go)
+	renderPortMap(c, w, sep) // NAT: ip nat port-mapping (ios_portmap.go)
+	renderTFTP(c, w, sep)    // services: tftp-server (tftp.go)
 	// services: sysctl, ip forward-protocol (sysctl.go, udp_forward.go)
 	renderSysctls(c, w, sep)
 	renderUDPForward(c, w, sep)

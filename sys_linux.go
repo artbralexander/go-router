@@ -547,6 +547,9 @@ func (c *packetConn) Recv(buf []byte) ([]byte, net.HardwareAddr, error) {
 		if buf[17] != 0x83 {
 			continue
 		}
+		if !dot1xAdmitsFrame(c.ifc.Name, buf[:n]) { // port access control: not in yet
+			continue
+		}
 		src := make(net.HardwareAddr, 6)
 		copy(src, buf[6:12])
 		return buf[17:end], src, nil

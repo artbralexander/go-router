@@ -122,6 +122,22 @@ from the `linux` shell:
 | `show port-security address` | The secure MAC addresses, configured or learned, per port |
 | `clear spanning-tree detected-protocols [interface WORD]` | Try the rapid protocol again on ports that fell back to 802.1D |
 | `clear port-security all\|dynamic [interface WORD]` | Forget learned secure addresses and bring err-disabled ports back up |
+| `show authentication sessions` | Hosts on the ports with access control: MAC, method (`dot1x`, `mab`), domain, status, session ID ([dot1x.md](dot1x.md#show-and-clear)) |
+| `show authentication sessions details` | The same with user, VLAN, access list, timers, server, counters, and why a host is refused |
+| `show authentication sessions interface WORD` | The hosts of one port |
+| `show authentication sessions interface WORD details` | The same with details |
+| `show authentication sessions mac H.H.H` | One host, with details |
+| `show authentication sessions mac H.H.H details` | The same |
+| `show dot1x` | Whether 802.1X is on, the CoA listener and its counters, settings that leave a port open or closed for good |
+| `show dot1x all` | Every port with access control: mode, state, VLAN in effect, violations, timers |
+| `show dot1x all details` | The same with the hosts of each port |
+| `show dot1x all statistics` | EAPOL counters of every port |
+| `show dot1x interface WORD` | One port: mode, state, VLAN in effect, violations, timers |
+| `show dot1x interface WORD details` | The same with its hosts |
+| `show dot1x interface WORD statistics` | Its EAPOL counters |
+| `show dot1x statistics` | The same as `show dot1x all statistics` |
+| `clear authentication sessions [interface WORD\|mac H.H.H]` | End sessions; except with `mac` this also brings back up ports that port access control err-disabled |
+| `dot1x re-authenticate interface WORD` | Authenticate the hosts of a port again; they keep their access meanwhile |
 | `show ip dhcp snooping` | DHCP snooping: VLANs, checks, ports with trust and rate limit ([lan-guard.md](lan-guard.md)) |
 | `show ip dhcp snooping binding` | Learned IPv4 bindings: address, MAC, lease, VLAN, port |
 | `show ip dhcp snooping binding interface WORD` | Those of one port |
@@ -598,6 +614,33 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp l2vpn evpn` | Ethernet VPN |
 | `show bgp l2vpn evpn summary` | Summary of BGP neighbor status |
 | `show bgp l2vpn evpn summary slow` | Neighbors that read their updates too slowly |
+| `show bgp link-state link-state` | Link-state routes (RFC 9552) in the notation of IOS XE, with next hop, metric, local preference and AS path. `[V]` is a node, `[E]` a link, `[T]` a prefix; the header explains the other letters |
+| `show bgp link-state link-state detail` | The same with every descriptor and attribute explained, and the paths. TLVs this router does not know are shown by number, in hex |
+| `show bgp link-state link-state node` | Routers and LAN pseudonodes only |
+| `show bgp link-state link-state node detail` | Routers and LAN pseudonodes only, with every descriptor and attribute |
+| `show bgp link-state link-state link` | Links only |
+| `show bgp link-state link-state link detail` | Links only, with every descriptor and attribute |
+| `show bgp link-state link-state prefix` | IPv4 and IPv6 prefixes only |
+| `show bgp link-state link-state prefix detail` | IPv4 and IPv6 prefixes only, with every descriptor and attribute |
+| `show bgp link-state link-state sources` | What `distribute link-state` adds: per database its size, the routes made of it, how many were advertised and withdrawn, and whether a change waits for the throttle timer |
+| `show bgp link-state link-state summary` | Neighbors with the family |
+| `show bgp link-state` | The same as `show bgp link-state link-state` |
+| `show bgp link-state link-state neighbors` | The neighbors in full, as `show bgp neighbors` |
+| `show bgp link-state link-state neighbors A.B.C.D` | One neighbor by IPv4 address |
+| `show bgp link-state link-state neighbors A.B.C.D routes` | Link-state routes learned from the neighbor (after inbound policy) |
+| `show bgp link-state link-state neighbors A.B.C.D received-routes` | Link-state routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp link-state link-state neighbors A.B.C.D advertised-routes` | Link-state routes advertised to the neighbor |
+| `show bgp link-state link-state neighbors A.B.C.D received prefix-filter` | Always empty: outbound route filters do not apply to link state |
+| `show bgp link-state link-state neighbors X:X::X` | One neighbor by IPv6 address |
+| `show bgp link-state link-state neighbors X:X::X routes` | Link-state routes learned from the neighbor (after inbound policy) |
+| `show bgp link-state link-state neighbors X:X::X received-routes` | Link-state routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp link-state link-state neighbors X:X::X advertised-routes` | Link-state routes advertised to the neighbor |
+| `show bgp link-state link-state neighbors X:X::X received prefix-filter` | Always empty: outbound route filters do not apply to link state |
+| `show bgp link-state link-state neighbors IFNAME` | One unnumbered neighbor by interface |
+| `show bgp link-state link-state neighbors IFNAME routes` | Link-state routes learned from the neighbor (after inbound policy) |
+| `show bgp link-state link-state neighbors IFNAME received-routes` | Link-state routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp link-state link-state neighbors IFNAME advertised-routes` | Link-state routes advertised to the neighbor |
+| `show bgp link-state link-state neighbors IFNAME received prefix-filter` | Always empty: outbound route filters do not apply to link state |
 | `show bgp l2vpn vpls` | VPLS routes: auto-discovery (`RD ... PE ...`) and label blocks (`RD ... VE N offset M`) with their label range (`base-last`), next hop and extended communities |
 | `show bgp l2vpn vpls summary` | Neighbors with the `l2vpn vpls` family |
 | `show bgp community-list` | List community-list |
@@ -877,6 +920,8 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show ip nat translations vrf WORD`, `show ip nat translations vrf WORD verbose` | The static translations and connections of one VRF's statements (`vrf default`: of the global table's); verbose names the zone and VRF ([nat.md](nat.md#inside-hosts-in-vrfs)) |
 | `show ip nat translations verbose`, `show ip nat translations tcp verbose`, `show ip nat translations udp verbose`, `show ip nat translations icmp verbose`, `show ip nat translations inside A.B.C.D verbose`, `show ip nat translations outside A.B.C.D verbose` | The same with time left, TCP state, flags, packets, bytes and the conntrack id |
 | `show ip nat statistics` | Active translations, inside and outside interfaces, hairpin, per statement the translations made (inbound, outbound, hairpin) and exempted, pool use (for a pool without `overload`: allocated addresses, misses and each host's binding), connection table size, and a `Warning:` per statement that cannot work because the hosts and the uplink are in different VRFs ([nat.md](nat.md#an-uplink-in-a-vrf-of-its-own)); `GET /api/nat/statistics` |
+| `show ip nat port-mapping` | Ports that inside hosts opened with UPnP, NAT-PMP or PCP: outside address and port, host, protocol, time left, description ([port-mapping.md](port-mapping.md)); `GET /api/nat/port-mapping` |
+| `show ip nat port-mapping statistics` | Its policy, interfaces (listening, or why not), outside addresses and epochs, counters of requests, refusals and dropped packets |
 | `show nat66 translations`, `show nat66 translations verbose` | Translated IPv6 connections (NAT66) |
 | `show conntrack`, `show conntrack detail` | The connection table: protocol, both tuples, TCP state, seconds left, flags (`detail`: ids, marks, zones, per-direction counters); `GET /api/conntrack` |
 | `show conntrack ipv4`, `show conntrack ipv6`, `show conntrack nat`, `show conntrack protocol WORD`, `show conntrack address WORD`, `show conntrack source WORD`, `show conntrack destination WORD`, `show conntrack port <1-65535>`, `show conntrack zone <0-65535>`, `show conntrack vrf WORD` | Filtered: by family, translated only, protocol name or number, an address or prefix at either end, the originator, the original destination, a port, a zone, the zone of a VRF's NAT statements |
@@ -925,6 +970,7 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 | `clear ip nat translation outside LOCAL GLOBAL` | Delete the translations to one outside host, and its dynamic outside translation |
 | `clear ip nat translation vrf WORD` | Delete every translated connection of one VRF's statements |
 | `clear ip nat statistics` | Reset the per-statement counters of `show ip nat statistics` |
+| `clear ip nat port-mapping *`, `clear ip nat port-mapping host ADDRESS`, `clear ip nat port-mapping tcp <1-65535>`, `clear ip nat port-mapping udp <1-65535>`, `clear ip nat port-mapping vrf WORD` | Close ports that inside hosts opened, with their connections |
 | `clear nat66 translation *` | Delete every translated IPv6 connection |
 | `clear object-group WORD [ADDRESS]` | Remove every learned address, or one, from a dynamic object group; `POST /api/object-groups/clear?name=WORD[&address=A]` |
 | `address-list refresh [WORD [force]]` | Fetch one address list, or all, now. `force` fetches it whole and accepts it however small it is; `POST /api/address-lists/refresh?name=WORD[&force=true]` |
@@ -1149,6 +1195,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/errdisable`, `POST /api/errdisable/clear?interface=` | Err-disabled `ports` with `cause` and `recovers_in`; bring one up (local socket) |
 | `/api/private-vlan` | `show vlan private-vlan`: `vlans`, `ports`, `svis` |
 | `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
+| `/api/dot1x` | Port access control: `system_auth_control`, `warnings`, `error`, `ports` (state, VLAN in effect, violations, `config`, `sessions` with user, method, grant, timers and counters), `dynamic_author`; POST `/api/dot1x/clear[?interface=IF\|mac=H.H.H]` and POST `/api/dot1x/reauthenticate?interface=IF` (local socket only) are the exec commands |
 | `/api/lan-guard` | DHCP snooping, ARP inspection, source guard and IPv6 guards: `ports` (guards, `active`, `monitor`, `counters` by reason), `bindings`, `violations`, `config`, `error`; POST `/api/lan-guard/clear?what=bindings\|counters[&family=4\|6][&address=A][&interface=IF]` (local socket only) is the clear commands |
 | `/api/routes` | Routing table (all protocols) |
 | `/api/rib` | The RIB with candidates per protocol. `unresolved` marks a candidate that cannot be selected because its next hop is unreachable. |
@@ -1167,6 +1214,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/keychains` | Key chains with their keys' state (`send_valid`, `accept_valid`, `send_active`); no key strings. |
 | `/api/bgp/rpki` | `show ip bgp rpki servers`: `servers` (`address`, `preference`, `state`, `in_use`, `session_id`, `serial`, `records`, `last_sync`, `expires`, `error`, `rtr_version`, `aspa_records`), `vrps`, `aspa_records` (in use) and `aspa_enabled` |
 | `/api/bgp/aspa` | ASPA path validation: `enabled`, `reject_invalid`, `count` (records), `paths` (received paths by result), `no_role`. `?records=all` or `?customer=ASN` adds `records`, `?prefix=P` or `?path=ASNS&role=ROLE` adds `routes` with the explanation (`state`, `reason`, `hops`, ramps). 400 for a malformed query |
+| `/api/bgp/link-state` | Link state (RFC 9552): `sources` (what `distribute link-state` adds) and `routes`: the fields of `/api/bgp/rib` plus `nlri_type`, `protocol`, `instance_id` (a string), `local` and `remote` node, `descriptors` and `attributes` (`type`, `name`, `value`). `?type=node\|link\|prefix\|ipv4-prefix\|ipv6-prefix`, `?protocol=ospf\|ospfv3\|isis-level-1\|isis-level-2` and `?neighbor=ADDRESS` narrow it down |
 | `/api/bgp/leaks` | `show ip bgp leaks`: the leaked routes, in the form of `routes` above |
 | `/api/bgp/rib/filtered?filter_list=N\|prefix_list=N\|route_map=N` | The Loc-RIB reduced to the paths one policy object permits (a route-map's sets applied); 400 when the object is not defined. |
 | `/api/bgp/rib` | BGP RIB (Loc-RIB). `inaccessible` marks a path left out of best path selection because its next hop is unreachable; `igp_metric` is the metric of the route to the next hop. |
@@ -1261,6 +1309,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/nat/cgn` | Carrier-grade NAT: pools, deterministic statements, limits, drops, log |
 | `/api/nat/port-blocks` | Port blocks of subscribers: `?inside=A`, `?global=A[&port=N]`, `?vrf=NAME` |
 | `/api/nat/statistics/clear` | POST: reset the per-statement counters |
+| `/api/nat/port-mapping` | Port mapping: policy, interfaces, outside addresses, mappings with host, protocol and expiry, counters ([port-mapping.md](port-mapping.md)) |
+| `/api/nat/port-mapping/clear` | POST: close mappings and their connections: `?all=1`, or any of `host`, `proto` (tcp, udp), `port` (outside) and `vrf`; answers `{"deleted": N}` |
 | `/api/conntrack` | Connection table entries. Filters: `family`, `proto`, `address`, `source`, `destination`, `port`, `sport`, `dport`, `zone`, `nat` (`nat`, `snat`, `dnat`), `inside-local`, `inside-global`, `outside` (local or global), `outside-global`, `vrf` (the zone of a VRF's NAT statements; `default`: zone 0); an unknown filter is an error. Entries carry `zone` and `reply_zone` (directional zones) and `vrf` |
 | `/api/conntrack/statistics` | Table size and limit, counts by protocol and TCP state, connection tracking settings |
 | `/api/conntrack/exclude` | The conntrack exclusion lists: `list`, `ipv6`, `entries` (`entry`, `notrack`, `packets`) |
