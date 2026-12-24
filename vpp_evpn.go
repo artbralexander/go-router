@@ -51,6 +51,20 @@ type vppBD struct {
 	Table  uint32     // L3: the VRF's table, where the BVI routes
 	MAC    [6]byte    // the BVI's MAC: the router MAC for an L3 VNI
 	Mirror string     // L2: the Linux name of the BVI's mirror (the VNI's bridge)
+	// A domain of vpp_l2.go (L2VPN and EVPN over MPLS): no VXLAN, a BVI only with a
+	// Mirror, no learning for a point-to-point service, and MACs kept for Aging minutes.
+	MPLS    bool
+	NoLearn bool
+	Aging   uint8
+}
+
+func (b *vppBD) bvi() bool { return !b.MPLS || b.Mirror != "" }
+
+func (b *vppBD) msg(id uint16, c, ctx uint32, add bool, bd uint32) []byte {
+	if !b.MPLS {
+		return vppBDMsg(id, c, ctx, add, bd, !b.L3)
+	}
+	return vppBDFlagsMsg(id, c, ctx, add, bd, true, !b.NoLearn, b.Aging, "bgprouter-mpls")
 }
 
 // vppBDWant is a bridge domain and what the control plane put into it.
@@ -58,7 +72,7 @@ type vppBDWant struct {
 	cfg    vppBD
 	floods map[netip.Addr]bool    // L2: VTEPs that sent an IMET route
 	macs   map[[6]byte]netip.Addr // remote MACs (L2) or router MACs (L3) -> VTEP
-	nbrs   map[netip.Addr][6]byte // L3: VTEP -> its router MAC
+	nbrs   map[netip.Addr][6]byte // L3: VTEP -> its router MAC; MPLS: hosts behind other PEs
 }
 
 // tunnels: every VTEP the domain needs a tunnel to.
@@ -67,8 +81,10 @@ func (w *vppBDWant) tunnels() map[netip.Addr]bool {
 	for _, v := range w.macs {
 		out[v] = true
 	}
-	for v := range w.nbrs {
-		out[v] = true
+	if !w.cfg.MPLS {
+		for v := range w.nbrs {
+			out[v] = true
+		}
 	}
 	return out
 }
@@ -207,7 +223,7 @@ func (d *vppDP) setBD(vni uint32, cfg *vppBD) error {
 	d.relayout()
 	d.gen++
 	d.poke()
-	if !d.evpn {
+	if !d.evpn && (cfg == nil || !cfg.MPLS) && vni < vppL2BDBase {
 		return nil
 	}
 	deadline := time.AfterFunc(vppCallTimeout, func() { d.mu.Lock(); d.cond.Broadcast(); d.mu.Unlock() })
@@ -319,10 +335,10 @@ func (d *vppDP) localMACs(vni uint32) ([]net.HardwareAddr, error) {
 
 // bdWanted: the domain VPP should have for vni, nil if none. Caller holds mu.
 func (d *vppDP) bdWanted(vni uint32) *vppBDWant {
-	if !d.evpn {
-		return nil
+	if w := d.bds[vni]; w != nil && (d.evpn || w.cfg.MPLS) {
+		return w
 	}
-	return d.bds[vni]
+	return nil
 }
 
 // bdReady: the BVI of an L3 VNI that routes can go through. Caller holds mu.
@@ -418,10 +434,11 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 				d.relayout()
 			})
 		}
+		d.l2.dirty = true
 		// the domain goes once its access ports have left it
 		if st.created && !d.bdMembers(vni) {
 			add(op(fmt.Sprintf("bd del %d", vni), vppMsgBDAddDel, vppMsgBDAddDelReply,
-				func(id uint16, c, ctx uint32) []byte { return vppBDMsg(id, c, ctx, false, vni, !st.cfg.L3) }), func(err error) {
+				func(id uint16, c, ctx uint32) []byte { return st.cfg.msg(id, c, ctx, false, vni) }), func(err error) {
 				if err != nil && err != vppErrno(-60) {
 					failed(vni, "bridge domain delete")(err)
 				}
@@ -453,16 +470,17 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 		if !st.created {
 			more = true
 			add(op(fmt.Sprintf("bd add %d", vni), vppMsgBDAddDel, vppMsgBDAddDelReply,
-				func(id uint16, c, ctx uint32) []byte { return vppBDMsg(id, c, ctx, true, vni, !cfg.L3) }), func(err error) {
+				func(id uint16, c, ctx uint32) []byte { return cfg.msg(id, c, ctx, true, vni) }), func(err error) {
 				if err != nil {
 					failed(vni, "bridge domain")(err)
 					return
 				}
 				st.created = true
-				d.ifDirty = true // access ports can join
+				st.ready = !cfg.bvi()
+				d.ifDirty, d.l2.dirty = true, true // access ports can join
 			})
 		}
-		if !st.hasBVI {
+		if !st.hasBVI && cfg.bvi() {
 			more = true
 			var sw uint32
 			o := op(fmt.Sprintf("bvi add %d", vni), vppMsgBVICreate, vppMsgBVICreateReply,
@@ -500,7 +518,7 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 				st.tuns[vtep] = sw
 			})
 		}
-		if !st.created || !st.hasBVI {
+		if !st.created || !st.hasBVI && cfg.bvi() {
 			continue
 		}
 		// stage 2: the BVI and the tunnels join the domain
@@ -622,7 +640,7 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 				st.macs[m] = vtep
 			})
 		}
-		if !cfg.L3 || !st.ready {
+		if !cfg.L3 && !st.hasBVI || !st.ready {
 			continue
 		}
 		for vtep, m := range st.nbrs {
@@ -630,7 +648,7 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 				continue
 			}
 			more = true
-			for _, ip := range []netip.Addr{vtep, netip.AddrFrom16(vtep.As16())} {
+			for _, ip := range cfg.neighborIPs(vtep) {
 				add(op(fmt.Sprintf("neighbor del %d %s", vni, ip), vppMsgNeighbor, vppMsgNeighborReply,
 					func(id uint16, c, ctx uint32) []byte { return vppNeighborMsg(id, c, ctx, false, bvi, m[:], ip) }), ignore)
 			}
@@ -643,7 +661,7 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 			}
 			more = true
 			// IPv4 routes go via the VTEP, IPv6 routes via its IPv4-mapped form
-			for _, ip := range []netip.Addr{vtep, netip.AddrFrom16(vtep.As16())} {
+			for _, ip := range cfg.neighborIPs(vtep) {
 				add(op(fmt.Sprintf("neighbor add %d %s", vni, ip), vppMsgNeighbor, vppMsgNeighborReply,
 					func(id uint16, c, ctx uint32) []byte { return vppNeighborMsg(id, c, ctx, true, bvi, m[:], ip) }), func(err error) {
 					if err != nil {
@@ -658,8 +676,20 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 	return ops, after, more
 }
 
+func (b *vppBD) neighborIPs(a netip.Addr) []netip.Addr {
+	if b.MPLS {
+		return []netip.Addr{a}
+	}
+	return []netip.Addr{a, netip.AddrFrom16(a.As16())}
+}
+
 // bdMembers: an access port is still in the domain. Caller holds mu.
 func (d *vppDP) bdMembers(vni uint32) bool {
+	for _, st := range d.l2.st {
+		if st.bd == vni {
+			return true
+		}
+	}
 	for _, h := range d.ifsHave {
 		if h.Bridge == vni {
 			return true
@@ -673,6 +703,9 @@ func (d *vppDP) evpnStatus() []VPPEVPNStatus {
 	var out []VPPEVPNStatus
 	for _, vni := range slices.Sorted(maps.Keys(d.bds)) {
 		w, st := d.bds[vni], d.bdSt[vni]
+		if w.cfg.MPLS {
+			continue // vpp_l2.go
+		}
 		s := VPPEVPNStatus{VNI: vni, L3: w.cfg.L3, Table: w.cfg.Table, Mirror: w.cfg.Mirror, Source: w.cfg.Src.String(),
 			Floods: len(w.floods), MACs: len(w.macs)}
 		switch {

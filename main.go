@@ -395,6 +395,13 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd(), labels: newLabelSpace(),
 		bgpLabelKick: make(chan struct{}, 1)}
 	vppdp.mirrorAdded = r.vppMirrorAdded
+	r.l2share.open1 = func() (l2Dataplane, error) { // VPP next to the kernel (vpp_l2_dp.go)
+		k, err := newL2Dataplane()
+		if err != nil {
+			return nil, err
+		}
+		return newSplitL2DP(k, vppdp, func() [6]byte { return vppL2BVIMAC(r.config().routerID) }), nil
+	}
 	var cancel context.CancelFunc
 	// not cancelled by the signal itself: a graceful stop still sends its grace LSAs
 	// (igp_gr.go) before r.stop ends the components

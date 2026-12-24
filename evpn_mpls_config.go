@@ -66,6 +66,7 @@ type evInstPlan struct {
 	Aging  int
 	MTU    int
 	Routed bool // an interface l2bdN
+	VPP    bool // VPP has it (runPlanEVPNMPLS)
 }
 
 // evMPLSPlan is what the EVPN instance over MPLS is given.

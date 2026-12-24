@@ -49,11 +49,20 @@ type fakeVPP struct {
 	noLearn map[uint32]bool
 	ip4On   map[uint32]bool
 	learned []vppL2FIBEntry
-	reply   []byte           // what the last operation returned after its retval
-	ops     []string         // descriptions, in order
-	fail    map[string]error // Desc prefix -> error
-	log     *[]string        // shared with a fake kernel, for ordering
+	heard   []vppNeigh
+	mtuns   map[uint32]*fakeMPLSTunnel // layer 2 MPLS tunnels
+	flushes []uint32                   // l2fib_flush_int
+	statics map[string]bool            // of l2fib
+	reply   []byte                     // what the last operation returned after its retval
+	ops     []string                   // descriptions, in order
+	fail    map[string]error           // Desc prefix -> error
+	log     *[]string                  // shared with a fake kernel, for ordering
 	closed  bool
+}
+
+type fakeMPLSTunnel struct {
+	tag   string
+	paths []vppPath
 }
 
 func newFakeVPP(pairs ...vppLCPPair) *fakeVPP {
@@ -62,7 +71,7 @@ func newFakeVPP(pairs ...vppLCPPair) *fakeVPP {
 		mplsOn: map[uint32]bool{}, mfib: map[string]bool{}, ip6In: map[uint32]uint32{}, neigh: map[string]bool{}, xc: map[uint32]uint32{}, raOff: map[uint32]bool{}, promisc: map[uint32]bool{}, pairs: pairs, fail: map[string]error{},
 		tunnels: map[uint32]string{}, mirrors: map[uint32]string{}, peers: map[uint32]vppWGPeerState{}, nextSw: 100,
 		bds: map[uint32]string{}, members: map[uint32]map[uint32]string{}, bvis: map[uint32]net.HardwareAddr{},
-		vxlans: map[uint32]string{}, l2fib: map[string]uint32{}, noLearn: map[uint32]bool{}, ip4On: map[uint32]bool{}}
+		mtuns: map[uint32]*fakeMPLSTunnel{}, statics: map[string]bool{}, vxlans: map[uint32]string{}, l2fib: map[string]uint32{}, noLearn: map[uint32]bool{}, ip4On: map[uint32]bool{}}
 	for i, m := range append(append([]string{vppMsgSockclntCreate}, vppMessages...), vppOptionalMessages...) {
 		f.ids[m] = uint16(100 + i)
 	}
@@ -141,6 +150,68 @@ func (f *fakeVPP) apply(msg string, b []byte) error {
 		} else {
 			delete(f.mpls, k)
 		}
+	case vppMsgMPLSTunnel:
+		add := d.u8() == 1
+		sw := d.u32()
+		d.u32()
+		if d.u8() != 1 || d.u8() != 0 {
+			return fmt.Errorf("mpls tunnel not l2-only")
+		}
+		tag := d.str(64)
+		var paths []vppPath
+		for range int(d.u8()) {
+			p := d.path()
+			if len(p.Labels) == 0 {
+				panic("mpls tunnel path without a label: VPP crashes")
+			}
+			paths = append(paths, p)
+		}
+		if d.err != nil {
+			return d.err
+		}
+		if sw == vppNoIf {
+			f.nextSw++
+			sw = f.nextSw
+			f.mtuns[sw] = &fakeMPLSTunnel{tag: tag}
+		}
+		t := f.mtuns[sw]
+		if t == nil {
+			return vppErrno(-60)
+		}
+		f.reply = binary.BigEndian.AppendUint32(nil, sw)
+		if add {
+			t.paths = append(t.paths, paths...)
+			return nil
+		}
+		for _, p := range paths {
+			i := slices.IndexFunc(t.paths, func(o vppPath) bool { return vppL2PathEqual(o, p) })
+			if i < 0 {
+				return fmt.Errorf("tunnel %s has no such path", t.tag)
+			}
+			t.paths = slices.Delete(t.paths, i, i+1)
+		}
+		if len(t.paths) > 0 {
+			return nil
+		}
+		// what still names the tunnel would name whatever gets its number next
+		for k, x := range f.l2fib {
+			if x == sw {
+				return fmt.Errorf("tunnel %s deleted under MAC %s", t.tag, k)
+			}
+		}
+		for k, r := range f.mpls {
+			if r.Paths[0].SwIfIndex == sw {
+				return fmt.Errorf("tunnel %s deleted under label %s", t.tag, k)
+			}
+		}
+		if bd := f.bdOf(sw); bd != 0 {
+			return fmt.Errorf("tunnel %s deleted in domain %d", t.tag, bd)
+		}
+		delete(f.mtuns, sw)
+		delete(f.up, sw)
+		delete(f.noLearn, sw)
+	case vppMsgL2FIBFlushIf:
+		f.flushes = append(f.flushes, d.u32())
 	case vppMsgAddDelAddress:
 		sw := d.u32()
 		add, all := d.u8() == 1, d.u8() == 1
@@ -326,6 +397,8 @@ func (f *fakeVPP) apply(msg string, b []byte) error {
 		switch {
 		case flood == 1 && uu == 1 && fwd == 1 && learn == 1 && age == vppMACAge:
 			f.bds[bd] = "l2"
+		case bd >= vppL2BDBase && flood == 1 && uu == 1 && fwd == 1:
+			f.bds[bd] = fmt.Sprintf("mpls learn %d age %d", learn, age)
 		case flood == 0 && uu == 0 && fwd == 1 && learn == 0 && age == 0:
 			f.bds[bd] = "l3"
 		default:
@@ -416,8 +489,19 @@ func (f *fakeVPP) apply(msg string, b []byte) error {
 		add, static := d.u8() == 1, d.u8() == 1
 		key := fmt.Sprintf("%d %s", bd, net.HardwareAddr(mac[:]))
 		if !add {
+			if x, ok := f.l2fib[key]; ok && x != sw {
+				return vppErrno(-1) // learned elsewhere
+			}
 			delete(f.l2fib, key)
+			f.learned = slices.DeleteFunc(f.learned, func(e vppL2FIBEntry) bool { return e.BD == bd && e.MAC == mac && e.SwIf == sw })
 			return d.err
+		}
+		if bd >= vppL2BDBase {
+			if static || f.bds[bd] == "" || f.mtuns[sw] == nil || f.bdOf(sw) == 0 {
+				return fmt.Errorf("l2fib %s: static %v, sw %d in domain %d", key, static, sw, f.bdOf(sw))
+			}
+			f.l2fib[key] = sw
+			return nil
 		}
 		if !static || f.members[bd][sw] == "" {
 			return fmt.Errorf("l2fib %s: static %v, sw %d not a member", key, static, sw)
@@ -497,6 +581,19 @@ func (f *fakeVPP) WGPeers() ([]vppWGPeerState, error) {
 	defer f.mu.Unlock()
 	return slices.Collect(maps.Values(f.peers)), nil
 }
+
+// Neighbors answers with the static neighbours and those in heard.
+func (f *fakeVPP) Neighbors(sw uint32) ([]vppNeigh, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []vppNeigh
+	for _, n := range f.heard {
+		if n.SwIf == sw {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
 func (f *fakeVPP) Close() error { f.closed = true; return nil }
 
 func (f *fakeVPP) L2FIB(bd uint32) ([]vppL2FIBEntry, error) {
@@ -514,7 +611,7 @@ func (f *fakeVPP) L2FIB(bd uint32) ([]vppL2FIBEntry, error) {
 		fmt.Sscanf(k, "%d %s", &b, &m)
 		if b == bd {
 			hw, _ := net.ParseMAC(m)
-			out = append(out, vppL2FIBEntry{BD: bd, MAC: [6]byte(hw), SwIf: sw, Static: true})
+			out = append(out, vppL2FIBEntry{BD: bd, MAC: [6]byte(hw), SwIf: sw, Static: bd < vppL2BDBase})
 		}
 	}
 	return out, nil

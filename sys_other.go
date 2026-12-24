@@ -197,8 +197,8 @@ func vppProcAttr() *syscall.SysProcAttr { return nil }
 
 func vppKillStale(string) error { return nil }
 
-func newL2Dataplane() (l2Dataplane, error)           { return nil, errNotLinux }
-func newEVPNMPLSKernel(*evL2) (evpnDataplane, error) { return nil, errNotLinux }
+func newL2Dataplane() (l2Dataplane, error)                   { return nil, errNotLinux }
+func newEVPNMPLSKernel(*evL2, *vppDP) (evpnDataplane, error) { return nil, errNotLinux }
 
 // connection tracking (ct_linux.go)
 func conntrackDump(string) ([]CTEntry, error)   { return nil, errNotLinux }

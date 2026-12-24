@@ -26,7 +26,7 @@ func (r *Router) evpnMPLSUnit() *unit {
 	}
 	return &unit{name: "evpn-mpls", class: classProtocol, deps: []string{"bgp"},
 		spec: func(c *Config) any {
-			p, _ := planEVPNMPLS(c)
+			p := runPlanEVPNMPLS(c)
 			if p == nil {
 				return nil
 			}
@@ -44,8 +44,16 @@ func (r *Router) evpnMPLSUnit() *unit {
 		},
 		update: func(_, c *Config) error {
 			if e := r.evpnMPLS; e != nil {
-				p, _ := planEVPNMPLS(c)
-				e.SetPlan(p, planMHMPLS(c))
+				back := r.evisLeaveVPP(e, c)
+				e.SetPlan(runPlanEVPNMPLS(c), planMHMPLS(c))
+				if back { // the kernel's bridge is a new device
+					if _, err := r.ensureSVIs(c); err != nil {
+						slog.Warn("evpn over mpls", "err", err)
+					}
+					if err := r.applyIfaces(c); err != nil {
+						slog.Warn("evpn over mpls: interfaces of bridge domains", "err", err)
+					}
+				}
 				e.SetIRB(planIRBMPLS(c)) // after the instances: evpn_mpls_l3.go
 				r.bgp.ReplayEVPN()
 			}
@@ -55,14 +63,14 @@ func (r *Router) evpnMPLSUnit() *unit {
 			ev, err := r.l2share.openEVPN()
 			var dp evpnDataplane
 			if err == nil {
-				if dp, err = newEVPNMPLSKernel(ev); err != nil {
+				if dp, err = newEVPNMPLSKernel(ev, r.vppdp); err != nil {
 					ev.Close()
 				}
 			}
 			if err != nil {
 				return r.optional("evpn-mpls", fmt.Errorf("evpn over mpls: %w", err))
 			}
-			p, _ := planEVPNMPLS(c)
+			p := runPlanEVPNMPLS(c)
 			e := newEVPNMPLS(p, r.bgp, dp, ev, r.labels.For(labelOwnerEVPN))
 			e.mpls.transport = r.mrib.Transport
 			e.mpls.subscribe = func() (<-chan struct{}, func()) {
@@ -97,6 +105,19 @@ func (r *Router) evpnMPLSUnit() *unit {
 			r.bgp.ReplayEVPN()
 			return nil
 		}}
+}
+
+// evisLeaveVPP: an instance with an interface moves from VPP to the kernel.
+func (r *Router) evisLeaveVPP(e *EVPN, c *Config) bool {
+	mirrors := vppL2Mirrors(c)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, v := range e.vnis {
+		if x := &v.mpls.plan; x.VPP && x.Routed && !slices.Contains(mirrors, l2BridgeName(x.Bridge)) {
+			return true
+		}
+	}
+	return false
 }
 
 // evpnCore are the interfaces labelled frames arrive on now.

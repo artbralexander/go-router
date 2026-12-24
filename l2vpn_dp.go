@@ -50,6 +50,7 @@ type l2Dataplane interface {
 
 // l2PWPlan is one pseudowire's forwarding state.
 type l2PWPlan struct {
+	VPP  bool   // VPP carries it (vpp_l2_dp.go)
 	Name string // l2pw<N>, or the pw-ether interface when Local
 	// Local: the pseudowire ends in the router. Name is a pw-ether interface, the
 	// inner end of a pair made by the pw-ether unit; Name+"o" is the outer end.
@@ -73,6 +74,7 @@ type l2PWPlan struct {
 }
 
 type l2BridgePlan struct {
+	VPP        bool // VPP has it
 	Routed     bool // the router has an interface on it (evpn_mpls_l3.go)
 	ID         int
 	Interfaces []string

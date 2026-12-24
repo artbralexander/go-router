@@ -534,7 +534,9 @@ func (r *Router) units(old, target *Config) []*unit {
 				S map[string]bool
 				P map[string]string
 				N []string // ports that take IPv4 without an address (bgp_unnum.go)
-			}{c.kernelMTUs(), c.selfManaged(), vppPortModes(c), c.vppInterfaceNeighbors()}
+				B map[string]uint32
+				R []string
+			}{c.kernelMTUs(), c.selfManaged(), vppPortModes(c), c.vppInterfaceNeighbors(), vppL2Access(c), vppL2Mirrors(c)}
 		},
 		start: func(c *Config) error {
 			if runtime.GOOS != "linux" {
@@ -759,6 +761,12 @@ func (r *Router) units(old, target *Config) []*unit {
 		spec: func(c *Config) any {
 			if c.L2VPN == nil || c.MPLS == nil || c.evpnBridgesOnly() {
 				return nil
+			}
+			if h := c.vppL2Homes(); h != nil {
+				return struct {
+					L *L2VPNConfig
+					H *vppL2Homes
+				}{c.pseudowires(), h}
 			}
 			return c.pseudowires()
 		},

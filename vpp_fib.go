@@ -105,6 +105,7 @@ type VPPFIBStatus struct {
 	Doors         map[uint32]string `json:"doors,omitempty"`   // table -> port whose mirror takes the kernel's routes
 	Tunnels       map[string]string `json:"tunnels,omitempty"` // tunnel -> its VPP interface, or why not yet
 	EVPN          []VPPEVPNStatus   `json:"evpn,omitempty"`    // VNIs' bridge domains
+	L2            *VPPL2Status      `json:"ethernet_over_mpls,omitempty"`
 }
 
 type vppDP struct {
@@ -147,8 +148,9 @@ type vppDP struct {
 	bdSt     map[uint32]*vppBDState
 	bdErr    map[uint32]string
 	bviPorts map[string]bool
-	gen      uint64 // bumped by every change
-	done     uint64 // the generation VPP has
+	l2       vppL2State // Ethernet over MPLS (vpp_l2.go)
+	gen      uint64     // bumped by every change
+	done     uint64     // the generation VPP has
 	kick     chan struct{}
 	stop     chan struct{}
 	wg       sync.WaitGroup
@@ -172,6 +174,7 @@ func newVPPDP() *vppDP {
 		doors: map[uint32]string{}, ports: map[string]bool{}, routes: map[vppKey]*vppRouteWant{},
 		have: map[vppKey]*vppRouteWant{}, failed: map[vppKey]string{}, ifs: map[string]vppIfWant{},
 		ifsHave: map[string]vppIfWant{}, tables: map[uint32]bool{}, dirty: map[vppKey]bool{}, names: map[int]string{}}
+	d.l2.init()
 	d.cond = sync.NewCond(&d.mu)
 	return d
 }
@@ -184,6 +187,7 @@ func (d *vppDP) configure(ports []string) {
 	for _, p := range ports {
 		d.ports[p] = true
 	}
+	d.l2.order = slices.Clone(ports)
 	for n := range d.tuns {
 		d.ports[n] = true
 	}
@@ -455,6 +459,7 @@ func (d *vppDP) disconnect() {
 		delete(d.ports, m)
 	}
 	d.bviPorts = map[string]bool{}
+	d.l2.forget()
 	for k := range d.routes {
 		d.dirty[k] = true
 	}
@@ -488,7 +493,8 @@ func (d *vppDP) flush() bool {
 	var after []func(err error)
 	ops, after, tunMore := d.tunnelOps(ops, after)
 	ops, after, bdMore := d.evpnOps(ops, after)
-	tunMore = tunMore || bdMore
+	ops, after, l2More := d.l2Ops(ops, after)
+	tunMore = tunMore || bdMore || l2More
 	if d.ifDirty {
 		d.ifDirty = false
 		ops, after = d.ifOps(ops, after)
@@ -506,7 +512,7 @@ func (d *vppDP) flush() bool {
 		}
 		ops, after = d.routeOps(k, ops, after)
 	}
-	more := len(d.dirty) > 0 || d.ifDirty || tunMore
+	more := len(d.dirty) > 0 || d.ifDirty || d.l2.dirty || tunMore
 	d.mu.Unlock()
 
 	errs := api.Batch(ops)
@@ -909,6 +915,9 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 			if known && h.Bridge != 0 {
 				bridge(name, sw, h.Bridge, false, ignore)
 			}
+			if known && h.Kernel != "" {
+				xconnect(name, sw, tap, false, ignore) // or the tap would stay connected
+			}
 			delete(d.ifsHave, name)
 			if d.bdWanted(w.Bridge) != nil && d.bdErr[w.Bridge] == "" {
 				d.ifDirty = true // being created: another round
@@ -1064,6 +1073,10 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 	}
 	d.doors = doors
 	if relayout {
+		d.l2.dirty = true // labels that go through the door
+		if f := d.l2.moved; f != nil {
+			go f()
+		}
 		d.layout++
 		for k := range d.routes {
 			d.dirty[k] = true
@@ -1233,7 +1246,7 @@ func (d *vppDP) Status() VPPFIBStatus {
 	st := VPPFIBStatus{Connected: d.api != nil, RIBRoutes: len(d.routes), InVPP: len(d.have), Pending: len(d.dirty),
 		Failed: len(d.failed), Writes: d.writes, WriteErrors: d.writeErrs, LastError: d.lastErr,
 		ReconcileMs: d.rec.took.Milliseconds(), Added: d.rec.added, Removed: d.rec.removed, Unchanged: d.rec.unchgd,
-		Ports: maps.Clone(d.swIf), Modes: map[string]string{}, Doors: maps.Clone(d.doors), Tunnels: d.tunnelStatus(), EVPN: d.evpnStatus()}
+		Ports: maps.Clone(d.swIf), Modes: map[string]string{}, Doors: maps.Clone(d.doors), Tunnels: d.tunnelStatus(), EVPN: d.evpnStatus(), L2: d.l2Status()}
 	for n, w := range d.ifs {
 		if w.Kernel != "" {
 			st.Modes[n] = w.Kernel
