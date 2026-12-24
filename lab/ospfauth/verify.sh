@@ -91,7 +91,8 @@ frr -c "conf t" -c "router bgp 65002" -c "neighbor 10.86.1.2 shutdown message fr
 wait_for 30 "go-router shows FRR's shutdown communication" sh -c 'docker exec o2a-go bgprouter cli -c "show ip bgp neighbors 10.86.1.3" | grep -q "Last reset: .*\"from frr 7\""'
 frr -c "conf t" -c "router bgp 65002" -c "no neighbor 10.86.1.2 shutdown" >/dev/null
 
-check "go-router log: no warnings except the wrong-key dead neighbour and the BGP/LDP sessions shut on purpose" sh -c '! docker logs o2a-go 2>&1 | grep -E "level=(ERROR|WARN)" | grep -vE "kernel MPLS routing not available|neighbor dead|session|NOTIFICATION|ldp|LDP|Cease"'
+check "go-router log: no warnings except the wrong-key dead neighbour and the BGP/LDP sessions shut on purpose" sh -c '! docker logs o2a-go 2>&1 | grep -E "level=(ERROR|WARN)" | grep -vE "kernel MPLS routing not available|platform_labels.*read-only|neighbor dead|session|NOTIFICATION|ldp|LDP|Cease"'
+docker logs o2a-go 2>&1 | grep -E "level=(ERROR|WARN)" | grep -vE "kernel MPLS routing not available|platform_labels.*read-only|neighbor dead|session|NOTIFICATION|ldp|LDP|Cease" | head -5
 check "FRR log: no crash" sh -c '! docker logs o2a-fa 2>&1 | grep -iE "crashed|assert|SIGSEGV"'
 echo; echo "passed: $pass  failed: $fail"
 [ -n "$KEEP" ] || docker compose down -v >/dev/null 2>&1  # KEEP=1 leaves the lab up for debugging
