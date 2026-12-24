@@ -159,10 +159,13 @@ fib() { # DEV: the route to d is through DEV, in the kernel's table, and in VPP'
 }
 dev4() { $S ip route get 203.0.113.1 | grep -q "dev $1 "; }
 dev6() { $S ip -6 route get 2001:db8:d::1 | grep -q "dev $1 "; }
-# replies come back through a: d's routes to h1 are there, and the pings work
-ready() { fib ${I}1 && nsx h1 ping -c1 -W1 203.0.113.1 && nsx h1 ping -c1 -W1 2001:db8:d::1; }
+# replies must come back through a, or the failure cuts both directions: after a start d may
+# answer through e until FRR's 5 s between two LSAs of a are over
+answers() { nsx d ip route get 198.51.100.10 | grep -q "dev eth1 " && nsx d ip -6 route get 2001:db8:1::10 | grep -q "dev eth1 "; }
+ready() { fib ${I}1 && answers && nsx h1 ping -c1 -W1 203.0.113.1 && nsx h1 ping -c1 -W1 2001:db8:d::1; }
 repaired() { cli -c "show ip route repair-paths" | grep -q "Backup via 192.0.2.18, ${I}2" && cli -c "show ipv6 route repair-paths" | grep -q "Backup via .*, ${I}2"; }
 
+ms() { awk '{ printf "%d\n", $1 * 1000 }' /proc/uptime; } # BusyBox date has no milliseconds
 silent() { for x in s e; do ip link set br1-$x type bridge_slave isolated $1; done; }
 
 # measure NAME carrier|silent|shut: h1 pings while br1 fails that way, or s shuts its port; sets l4 and l6, the pings lost.
@@ -171,7 +174,7 @@ measure() {
 	nsx h1 ping -i 0.01 -c 1600 -W 1 203.0.113.1 >/tmp/p4 2>&1 & local p4=$!
 	nsx h1 ping -i 0.01 -c 1600 -W 1 2001:db8:d::1 >/tmp/p6 2>&1 & local p6=$!
 	switched=$(switches); local log=$(wc -l </tmp/router.log) at
-	sleep 2; at=$(date +%T.%3N)
+	sleep 2; at=$(date +%T)
 	case $2 in
 	silent) silent on ;;
 	shut) cfg "interface ${I}1" "shutdown" >/dev/null ;;
@@ -180,7 +183,7 @@ measure() {
 	wait $p4 $p6
 	l4=$(lost /tmp/p4); l6=$(lost /tmp/p6)
 	echo "    $1: $l4 IPv4 and $l6 IPv6 pings of 1600 lost, about $((l4 * 10)) and $((l6 * 10)) ms"
-	[ "$2" = silent ] || less 50 || { echo "    failed at $at; the router's log since:"; tail -n +$((log + 1)) /tmp/router.log | cut -c1-240 | head -n 40 | sed 's/^/    | /'; }
+	[ "$2" = silent ] || [ -z "$pid" ] || less 50 || { echo "    failed at $at; the router's log since:"; tail -n +$((log + 1)) /tmp/router.log | cut -c1-240 | head -n 40 | sed 's/^/    | /'; }
 }
 switches() { grep -c 'backup paths: forwarding changed.* up=false' /tmp/router.log; }
 lost() { sed -nE 's/^([0-9]+) packets transmitted, ([0-9]+) .*received.*/\1 \2/p' "$1" | { read -r t r; echo $((t - r)); }; }
@@ -237,9 +240,9 @@ run() { # NAME CONFIG, then the lines that enable BFD and fast-reroute
 	# the protocol hears of the lost link itself; the dead interval is 8 s
 	check "at most 1 s of traffic lost: nothing waits for the dead interval" less 100
 	check "the protocol shows the interface down" shows_down "$2"
-	local t0=$(date +%s%N)
+	local t0=$(ms)
 	heal "$name"
-	echo "    the link is used again $((($(date +%s%N) - t0) / 1000000)) ms after it returned"
+	echo "    the link is used again $(($(ms) - t0)) ms after it returned"
 	measure "shutdown" shut
 	check "shutdown: at most 1 s of traffic lost" less 100
 	cfg "interface ${I}1" "no shutdown" >/dev/null
