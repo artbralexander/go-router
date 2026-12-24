@@ -87,7 +87,7 @@ oor() { # NS; the configuration on stdin
 }
 lispers() { # NS; lisp.config on stdin
   rm -rf "/run/$1"; cp -r /lispers "/run/$1"; mkdir "/run/$1/logs"
-  { echo "#"; cat; } >"/run/$1/lisp.config"
+  { echo "# lispers.net lisp.config file"; cat; } >"/run/$1/lisp.config" # without this line it ignores the file
   h "$1" unshare -pf --mount-proc sh -c "cd /run/$1; export LISP_ADDR_SELECT=eth0 LISP_PCAP_THREADS=1 LISP_WORKER_THREADS=0 LISP_ECDH_25519=1 LISP_USE_CHACHA=1 LISP_USE_POLY=1 LISP_GEO_ZOOM_LEVEL=10; exec python3 -O ./lisp-core.pyc 8080" >"/run/$1/log" 2>&1 &
 }
 lispersxtr() { # HASH PROXY-REPLY
@@ -200,6 +200,41 @@ loc_a='  192.0.2.1 priority 1 weight 100
 xtr 10.1.0.0/16 2001:db8:a::/48 sha2 "$loc_a" | router a 1
 xtr 10.2.0.0/16 2001:db8:b::/48 hkdf "  2001:db8:f::2 priority 1 weight 100" | router b 2
 
+mapserver() {
+  router m 100 <<'X'
+router lisp
+ service ipv4
+  map-server
+  map-resolver
+ exit-service-ipv4
+ service ipv6
+  map-server
+  map-resolver
+ exit-service-ipv6
+ site A
+  authentication-key labkey
+  eid-record 10.1.0.0/16 accept-more-specifics
+  eid-record 2001:db8:a::/48
+ exit-site
+ site B
+  authentication-key labkey
+  eid-record 10.2.0.0/16
+  eid-record 2001:db8:b::/48
+ exit-site
+ site O
+  authentication-key labkey
+  eid-record 10.3.0.0/16
+  eid-record 2001:db8:c::/48
+ exit-site
+ site L
+  authentication-key labkey
+  eid-record 10.4.0.0/16
+  eid-record 2001:db8:d::/48
+ exit-site
+exit-router-lisp
+X
+}
+
 if run freertr; then
   section "The LISP tunnel of freeRtr"
   # freeRtr has the encapsulation only: a tunnel between two fixed addresses. It has its own
@@ -250,38 +285,7 @@ fi
 
 if run ours; then
   section "bgprouter is the map server and resolver"
-  router m 100 <<'X'
-router lisp
- service ipv4
-  map-server
-  map-resolver
- exit-service-ipv4
- service ipv6
-  map-server
-  map-resolver
- exit-service-ipv6
- site A
-  authentication-key labkey
-  eid-record 10.1.0.0/16 accept-more-specifics
-  eid-record 2001:db8:a::/48
- exit-site
- site B
-  authentication-key labkey
-  eid-record 10.2.0.0/16
-  eid-record 2001:db8:b::/48
- exit-site
- site O
-  authentication-key labkey
-  eid-record 10.3.0.0/16
-  eid-record 2001:db8:c::/48
- exit-site
- site L
-  authentication-key labkey
-  eid-record 10.4.0.0/16
-  eid-record 2001:db8:d::/48
- exit-site
-exit-router-lisp
-X
+  mapserver
   oorxtr | oor o
   lispersxtr sha2 yes | lispers l
   wait_for 30 "a registers with SHA-2" has m "show lisp site A" "10.1.0.0/16 instance" "2001:db8:a::/48 instance" "ETR 192.0.2.1, .*sha2" "192.0.2.1 +1/100" "2001:db8:f::1 +2/100"
@@ -319,26 +323,6 @@ X
   h b sh -c 'iperf3 -s -B 10.2.0.1 -1 >/dev/null 2>&1 &'
   check "TCP between two bgprouters" h a iperf3 -c 10.2.0.1 -B 10.1.0.1 -t 3 -f m
   check "nobody else's packets come out of the tunnel" has b "show lisp" "Forwarding: kernel"
-
-  section "An instance in a VRF"
-  for x in "a 1 10.7.1 2001:db8:71" "b 2 10.7.2 2001:db8:72"; do
-    set -- $x
-    conf $1 "vrf definition red" >/dev/null
-    ip netns add $1h; ip link add eth0 netns $1h type veth peer name lan netns $1
-    sh -c "ip -n $1h link set eth0 up; ip -n $1h addr add $3.9/24 dev eth0; ip -n $1h -6 addr add $4::9/64 dev eth0 nodad; ip -n $1h route add default via $3.1; ip -n $1h -6 route add default via $4::1"
-    conf $1 "interface lan" "vrf forwarding red" "ip address $3.1 255.255.255.0" "ipv6 address $4::1/64" "no shutdown" >/dev/null
-    conf $1 "router lisp" "instance-id 7" "service ipv4" "eid-table vrf red" "database-mapping $3.0/24 locator-set L" "service ipv6" "eid-table vrf red" "database-mapping $4::/64 locator-set L" >/dev/null
-  done
-  conf m "router lisp" "site A" "eid-record instance-id 7 10.7.1.0/24" "eid-record instance-id 7 2001:db8:71::/64" >/dev/null
-  conf m "router lisp" "site B" "eid-record instance-id 7 10.7.2.0/24" "eid-record instance-id 7 2001:db8:72::/64" >/dev/null
-  wait_for 60 "hosts in the VRF reach each other: IPv4" png ah 10.7.1.9 10.7.2.9
-  wait_for 60 "hosts in the VRF reach each other: IPv6" png ah 2001:db8:71::9 2001:db8:72::9
-  wait_for 20 "the router itself in the VRF" h a ping -c3 -i0.2 -W1 -I red -I 10.7.1.1 10.7.2.9
-  check "not from the default table" sh -c "! ip netns exec a ping -c2 -W1 -I 10.1.0.1 10.7.2.9"
-  check "the instance is on the wire" tunnelled 2001:db8:f::1 2001:db8:f::2 5 png ah 10.7.1.9 10.7.2.9
-  conf a "router lisp" "no instance-id 7" >/dev/null
-  wait_for 20 "without the instance nothing is left of it" sh -c "! ip netns exec a sh -c 'ip link; ip rule; ip -6 rule' | grep -E 'lisp7|10.7.1|1275068423'"
-  conf b "router lisp" "no instance-id 7" >/dev/null
 
   section "A proxy for the rest of the world"
   # x is no LISP site: it reaches EIDs through the proxy ITR p, and sites reach it through the proxy ETR p
@@ -381,7 +365,7 @@ X
   conf a "router lisp" "instance-id 0" "service ipv4" "no database-mapping 10.1.0.0/16" >/dev/null
   wait_for 20 "a prefix that is gone is withdrawn" has m "show lisp site A" "10.1.0.0/16 instance-id 0 .*" "Not registered"
   conf a "router lisp" "instance-id 0" "service ipv4" "database-mapping 10.1.0.0/16 locator-set L" >/dev/null
-  wait_for 20 "and comes back" sh -c "! BGPROUTER_API=/run/m/api.sock bgprouter cli -c 'show lisp site A' | grep 'Not registered'"
+  wait_for 20 "and comes back" sh -c "BGPROUTER_API=/run/m/api.sock bgprouter cli -c 'show lisp site' | grep -E ' yes .* 10.1.0.0/16'"
   conf m "router lisp" "site B" "authentication-key other" >/dev/null
   c m "clear lisp site B" >/dev/null
   c b "clear lisp map-cache" >/dev/null
@@ -390,6 +374,31 @@ X
   conf m "router lisp" "site B" "authentication-key labkey" >/dev/null
   wait_for 90 "the right key is accepted again" has m "show lisp site B" "ETR .*hkdf"
   check "no message was malformed" has m "show lisp statistics" "Malformed messages: +0$"
+  stopm
+fi
+
+if run vrf; then
+  mapserver
+  section "An instance in a VRF"
+  for x in "a 1 10.7.1 2001:db8:71" "b 2 10.7.2 2001:db8:72"; do
+    set -- $x
+    conf $1 "vrf definition red" >/dev/null
+    ip netns add $1h; ip link add eth0 netns $1h type veth peer name lan netns $1
+    sh -c "ip -n $1h link set eth0 up; ip -n $1h addr add $3.9/24 dev eth0; ip -n $1h -6 addr add $4::9/64 dev eth0 nodad; ip -n $1h route add default via $3.1; ip -n $1h -6 route add default via $4::1"
+    conf $1 "interface lan" "vrf forwarding red" "ip address $3.1 255.255.255.0" "ipv6 address $4::1/64" "no shutdown" >/dev/null
+    conf $1 "router lisp" "instance-id 7" "service ipv4" "eid-table vrf red" "database-mapping $3.0/24 locator-set L" "service ipv6" "eid-table vrf red" "database-mapping $4::/64 locator-set L" >/dev/null
+  done
+  conf m "router lisp" "site A" "eid-record instance-id 7 10.7.1.0/24" "eid-record instance-id 7 2001:db8:71::/64" >/dev/null
+  conf m "router lisp" "site B" "eid-record instance-id 7 10.7.2.0/24" "eid-record instance-id 7 2001:db8:72::/64" >/dev/null
+  wait_for 60 "hosts in the VRF reach each other: IPv4" png ah 10.7.1.9 10.7.2.9
+  wait_for 60 "hosts in the VRF reach each other: IPv6" png ah 2001:db8:71::9 2001:db8:72::9
+  wait_for 20 "the router itself in the VRF" h a ping -c3 -i0.2 -W1 -I red -I 10.7.1.1 10.7.2.9
+  check "not from the default table" sh -c "! ip netns exec a ping -c2 -W1 -I 10.1.0.1 10.7.2.9"
+  check "the instance is on the wire" tunnelled 2001:db8:f::1 2001:db8:f::2 5 png ah 10.7.1.9 10.7.2.9
+  [ "$failed" = 0 ] || { for n in a b; do echo "--- $n"; c $n "show lisp" "show lisp instance-id 7 ipv4 map-cache" "show ip route vrf red"; h $n sh -c 'ip rule; ip route show table 1275068423; ip route show vrf red; ip -6 rule; ip -6 route show table 1275068423; ip -6 route show vrf red; ip -br link; tc filter show dev lisp7 egress'; done; h a timeout 4 tcpdump -lnni any -c 30 'not port 4342' & png ah 10.7.1.9 10.7.2.9; wait $!; } 2>&1 | sed 's/^/        . /'
+  conf a "router lisp" "no instance-id 7" >/dev/null
+  wait_for 20 "without the instance nothing is left of it" sh -c "! ip netns exec a sh -c 'ip link; ip rule; ip -6 rule' | grep -E 'lisp7|10.7.1|1275068423'"
+  conf b "router lisp" "no instance-id 7" >/dev/null
   stopm
 fi
 

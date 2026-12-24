@@ -1,7 +1,7 @@
 #!/bin/bash
 # LISP against Open Overlay Router, lispers.net and the LISP tunnel of freeRtr. Run from the repo root in Git Bash, in
 # your private Docker daemon, after the lab image is built (docker compose build):
-#   bash lab/lisp/verify.sh [SECTION...]      sections: freertr ours oor lispers
+#   bash lab/lisp/verify.sh [SECTION...]      sections: freertr ours vrf oor lispers
 # HOLD=1 keeps the container running after the checks. See docs/operations.md.
 export MSYS_NO_PATHCONV=1
 dir=$(cd "$(dirname "$0")" && pwd)
