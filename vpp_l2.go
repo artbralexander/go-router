@@ -90,6 +90,7 @@ type vppL2State struct {
 	st        map[string]*vppL2PortState
 	labelHave map[uint32][]*vppMPLSRoute
 	macHave   map[vppL2MAC]uint32 // the interface
+	again     map[vppL2MAC]bool   // to be written although VPP should have it
 	coreHave  map[string]uint32
 	errs      map[string]string // "port NAME", "path NAME", "label N", "mac BD MAC", "core NAME"
 	order     []string          // the ports, as configured
@@ -111,6 +112,7 @@ func (s *vppL2State) init() {
 func (s *vppL2State) forget() {
 	s.dirty, s.table = true, false
 	s.st, s.labelHave, s.macHave = map[string]*vppL2PortState{}, map[uint32][]*vppMPLSRoute{}, map[vppL2MAC]uint32{}
+	s.again = map[vppL2MAC]bool{}
 	s.coreHave, s.errs = map[string]uint32{}, map[string]string{}
 	s.counts = map[uint32]l2PWCounters{}
 }
@@ -148,12 +150,13 @@ func (d *vppDP) l2SetPort(name string, p *vppL2Port) error {
 			s.ports[name] = p
 		}
 		delete(s.errs, key)
-		delete(s.errs, "path "+name)
+		if p == nil {
+			delete(s.errs, "path "+name)
+		}
 	})
 	deadline := time.AfterFunc(vppCallTimeout, func() { d.mu.Lock(); d.cond.Broadcast(); d.mu.Unlock() })
 	defer deadline.Stop()
 	start := time.Now()
-	path := "path " + name
 	for d.api != nil && d.l2.errs[key] == "" && time.Since(start) < vppCallTimeout {
 		st := d.l2.st[name]
 		if p == nil && st == nil || p != nil && st != nil && slices.EqualFunc(st.paths, d.l2Paths(p), vppL2PathEqual) {
@@ -161,8 +164,13 @@ func (d *vppDP) l2SetPort(name string, p *vppL2Port) error {
 		}
 		d.cond.Wait()
 	}
-	if e := orStr(d.l2.errs[key], d.l2.errs[path]); e != "" {
+	if e := d.l2.errs[key]; e != "" {
 		return errors.New("vpp: " + e)
+	}
+	if p != nil && p.Path != nil {
+		if err := d.l2PathError(p.Path); err != nil {
+			return fmt.Errorf("vpp: %w", err)
+		}
 	}
 	return nil
 }
@@ -236,7 +244,7 @@ func (d *vppDP) l2SetMAC(bd uint32, mac []byte, id uint32) {
 			d.l2Unref(old)
 		}
 		// written again also when it is the same: the host may have been here meanwhile
-		delete(s.macHave, k)
+		s.again[k] = true
 		delete(s.errs, "mac "+k.String())
 	})
 }
@@ -246,6 +254,7 @@ func (d *vppDP) l2DelMAC(bd uint32, mac []byte) {
 	d.l2Set(func(s *vppL2State) {
 		if id, had := s.macs[k]; had {
 			delete(s.macs, k)
+			delete(s.again, k)
 			delete(s.errs, "mac "+k.String())
 			d.l2Unref(id)
 		}
@@ -607,9 +616,11 @@ func (d *vppDP) l2Ops(ops []vppOp, after []func(error)) ([]vppOp, []func(error),
 		if st == nil || st.bd == 0 || !d.bdCreated(k.BD) || s.errs["mac "+k.String()] != "" {
 			continue
 		}
-		if sw, ok := s.macHave[k]; ok && sw == st.sw {
+		old, had := s.macHave[k]
+		if had && old == st.sw && !s.again[k] {
 			continue
 		}
+		delete(s.again, k)
 		s.macHave[k] = st.sw
 		add("l2fib add "+k.String(), vppMsgL2FIBAddDel, vppMsgL2FIBAddDelRply,
 			func(id uint16, c, ctx uint32) []byte {
@@ -617,7 +628,9 @@ func (d *vppDP) l2Ops(ops []vppOp, after []func(error)) ([]vppOp, []func(error),
 			},
 			func(err error) {
 				if err != nil {
-					delete(s.macHave, k)
+					if delete(s.macHave, k); had {
+						s.macHave[k] = old // and its tunnel has to stay
+					}
 				}
 				failed("mac " + k.String())(err)
 			})

@@ -395,7 +395,7 @@ func (f *fakeVPP) apply(msg string, b []byte) error {
 			return d.err
 		}
 		switch {
-		case flood == 1 && uu == 1 && fwd == 1 && learn == 1 && age == vppMACAge:
+		case bd < vppL2BDBase && flood == 1 && uu == 1 && fwd == 1 && learn == 1 && age == vppMACAge:
 			f.bds[bd] = "l2"
 		case bd >= vppL2BDBase && flood == 1 && uu == 1 && fwd == 1:
 			f.bds[bd] = fmt.Sprintf("mpls learn %d age %d", learn, age)
