@@ -852,6 +852,9 @@ func pkiStatus(c *Config, keys *keyStore, now time.Time) []PKITrustPointStatus {
 				}
 			}
 		}
+		if c.usesTelemetryProfile(tp.Name) {
+			st.UsedBy = append(st.UsedBy, "telemetry")
+		}
 		leaf, cas, err := tp.certs()
 		if err != nil {
 			st.Error = err.Error()

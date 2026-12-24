@@ -744,6 +744,13 @@ bash lab/cfgmgmt/verify.sh            # in your private daemon
 namespace against a router in the same container, over SSH and over HTTPS, with the collection
 in [ansible/](../ansible/); see [automation.md](automation.md#testing-it). About 5 minutes.
 
+## RESTCONF lab
+
+`bash lab/test.sh management:restconf` checks [RESTCONF and telemetry](restconf.md) with clients
+that share no code with the router: curl and Python for the protocol, libyang (`yanglint`)
+and pyang for the router's modules and answers against the published modules, and Telegraf's
+`cisco_telemetry_mdt` as the telemetry collector, also over TLS. About 3 minutes.
+
 ## QA scenarios
 
 `lab/scenarios/` checks whole-router behaviour with real packets, as an operator would
@@ -1711,6 +1718,11 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `sflow: cannot sample interface=IF` (WARN), `show sflow` shows `% ...` next to a data source | The interface does not exist (yet) or the packet socket failed. Nothing to do for an interface that comes later: the agent looks every second and starts sampling when it appears, also after it was deleted and created again. |
 | The collector receives no sFlow, `show sflow` counts send errors | No route to the collector in its table (`sflow collector-ip A vrf V`: the VRF), or a firewall drops UDP 6343. `ping vrf V A` from the router. |
 | sFlow sample counts look low or high | The rate is 1 in N of the packets the data source *receives*; traffic leaving through it is not sampled. Collectors scale by the sampling rate in each sample. |
+| RESTCONF answers 403 or 404 to everything | `show restconf`: it needs `restconf` and `ip http secure-server`. A user with a parser view, or whose level `privilege` changes, cannot use it. |
+| `telemetry: receiver lost` (WARN, with `err`), `show telemetry ietf subscription N receiver` shows *Disconnected* | The collector cannot be reached, ended the call or refused the data. `gRPC status 12`: it does not have the service `gRPCMdtDialout`. `x509: ...`: `profile` must name a trustpoint with the CA, and the certificate must have the receiver's address. Another VRF needs `source-vrf`. The router tries again after at most a minute. |
+| A telemetry subscription is *Invalid* | The reason is in `show telemetry ietf subscription N detail`: no filter or update policy, or a path that is not in the models of [restconf.md](restconf.md#models). |
+| Telemetry messages are dropped | The receiver reads more slowly than the period sends: a longer period or a narrower filter. |
+| `restconf: the native model does not hold the running configuration` (ERROR) | A gap in the model: the change was refused, nothing is lost. Use the CLI, and report it with the configuration. |
 | `call-home: delivery failed, trying again` (WARN, once per message, with `err`) | A webhook or mail server cannot be reached or did not accept the message. `call-home test` repeats it now and prints the answer; `show call-home` has the last error and the next attempt. `x509: certificate signed by unknown authority`: a private CA needs `trustpoint`. `no such host`, `unreachable`: is the way out in a VRF (`vrf NAME` under `call-home`)? |
 | `call-home: destination reachable again` (INFO) | The waiting alerts were delivered, with their original times |
 | `call-home: destination refuses the message, dropped` (WARN) | Five refusals in a row (HTTP 4xx, SMTP 5xx): a deleted webhook, a wrong token, a `body` the service does not understand, wrong mail credentials. Correct it and check with `call-home test` |

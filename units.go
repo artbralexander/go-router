@@ -1398,6 +1398,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.sflowUnit(old, target))
 	add(r.callHomeUnit()) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
 	add(r.historyUnit())  // monitoring: history graphs (history_unit.go)
+	add(restconfUnit())   // management: RESTCONF, model-driven telemetry (telemetry_unit.go)
+	add(r.telemetryUnit(old, target))
 
 	// AAA area: the engine the web UI and the CLI sessions ask (aaa_session.go)
 	aaaUnit := &unit{name: "aaa", class: classUpdate, spec: aaaSpec,
@@ -1406,7 +1408,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	aaaUnit.update = func(_, c *Config) error { return aaaUnit.start(c) }
 	// parser views, privilege levels of commands and enable secrets (roles.go)
 	roles := &unit{name: "roles", class: classUpdate, spec: rolesSpec,
-		start: func(c *Config) error { roleRT.Store(compileRoles(c)); return nil },
+		start: func(c *Config) error { roleRT.Store(compileRoles(c)); telemetryLogins.Add(1); return nil },
 		stop:  func() { roleRT.Store(nil) }}
 	roles.update = func(_, c *Config) error { return roles.start(c) }
 	add(roles)
