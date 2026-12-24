@@ -1,5 +1,5 @@
-# The peers of lab/lisp: Open Overlay Router and lispers.net, both Apache-2.0, and freeRtr
-# (its LISP tunnel only), built from pinned source beside bgprouter.
+# The peers of lab/lisp: Open Overlay Router, lispers.net and VPP with its LISP plugin, all
+# Apache-2.0, and freeRtr (its LISP tunnel only), beside bgprouter.
 FROM bgplab-gorouter AS router
 
 FROM ubuntu:24.04 AS oor
@@ -27,6 +27,12 @@ RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq 
  && CFLAGS="-Wno-error=int-conversion" pip3 install -q --break-system-packages --no-build-isolation cheroot==10.0.1 bottle==0.13.2 netifaces==0.11.0 pcapy-ng==1.0.9 \
       requests==2.32.3 geopy==2.4.1 ecdsa==0.19.0 pycryptodome==3.21.0 future==1.0.0 distro==1.9.0 curve25519-donna==1.3 \
  && rm -rf /var/lib/apt/lists/*
+ARG VPP_VERSION=26.10-release
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gpg >/dev/null \
+ && mkdir -p /etc/apt/keyrings && curl -fsSL https://packagecloud.io/fdio/release/gpgkey | gpg --dearmor >/etc/apt/keyrings/fdio.gpg \
+ && echo "deb [signed-by=/etc/apt/keyrings/fdio.gpg] https://packagecloud.io/fdio/release/ubuntu/ noble main" >/etc/apt/sources.list.d/fdio.list \
+ && apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+      vpp=$VPP_VERSION vpp-plugin-core=$VPP_VERSION libvppinfra=$VPP_VERSION >/dev/null && rm -rf /var/lib/apt/lists/*
 ARG LISPERS=72e5cdda0c66801324fd86f777e23cd17fe3b252
 COPY lispers.sums /lispers/
 RUN cd /lispers && while read -r _ f; do curl -fsSL -o "$f" "https://raw.githubusercontent.com/farinacci/lispers.net/$LISPERS/lisp/$f" || exit 1; done <lispers.sums \

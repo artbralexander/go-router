@@ -5,6 +5,7 @@
 #   b  bgprouter   .2  EIDs 10.2.0.0/16 2001:db8:b::/48
 #   o  OOR         .3  EIDs 10.3.0.0/16 2001:db8:c::/48
 #   l  lispers.net .4  EIDs 10.4.0.0/16 2001:db8:d::/48
+#   v  VPP         .7  EIDs 10.6.0.0/16 2001:db8:66::/48, the LISP plugin, in its own section
 #   m  the map server and resolver at .100: bgprouter, OOR or lispers.net, one at a time
 set -u
 pass=0
@@ -237,6 +238,11 @@ router lisp
   eid-record 10.4.0.0/16
   eid-record 2001:db8:d::/48
  exit-site
+ site V
+  authentication-key labkey
+  eid-record 10.6.0.0/16
+  eid-record 2001:db8:66::/48
+ exit-site
 exit-router-lisp
 X
 }
@@ -407,6 +413,59 @@ if run vrf; then
   conf a "router lisp" "no instance-id 7" >/dev/null
   wait_for 20 "without the instance nothing is left of it" sh -c "! ip netns exec a sh -c 'ip link; ip rule; ip -6 rule' | grep -E 'lisp7|10.7.1|1275068423'"
   conf b "router lisp" "no instance-id 7" >/dev/null
+  stopm
+fi
+
+if run vpp; then
+  mapserver
+  section "The LISP plugin of VPP is a site"
+  # VPP owns both ports (AF_PACKET), so the kernel of its namespace has no addresses
+  site v 7; h v ip addr flush dev eth0; h v sysctl -qw net.ipv4.ip_forward=0 net.ipv6.conf.all.forwarding=0 net.ipv6.conf.all.disable_ipv6=1
+  ip netns add vh; ip link add lan netns v type veth peer name eth0 netns vh; ip -n v link set lan up
+  h vh sh -c "ip link set lo up; ip link set eth0 up; ip addr add 10.6.0.9/16 dev eth0; ip -6 addr add 2001:db8:66::9/48 dev eth0 nodad
+    ip route add default via 10.6.0.1; ip -6 route add default via 2001:db8:66::1"
+  # veth leaves checksums to hardware that is not there
+  for n in v:eth0 v:lan vh:eth0; do ethtool -K "${n#*:}" tx off >/dev/null 2>&1; h "${n%:*}" ethtool -K "${n#*:}" tx off >/dev/null 2>&1; done
+  mkdir -p /run/v
+  cat >/run/v/startup.conf <<'X'
+unix { nodaemon cli-listen /run/v/cli.sock log /run/v/vpp.log exec /run/v/setup.vpp }
+api-segment { prefix lisplab }
+socksvr { socket-name /run/v/api.sock }
+statseg { socket-name /run/v/stats.sock }
+buffers { buffers-per-numa 8192 page-size 4k }
+plugins { plugin default { disable } plugin af_packet_plugin.so { enable } plugin lisp_plugin.so { enable } }
+X
+  cat >/run/v/setup.vpp <<'X'
+create host-interface name eth0
+create host-interface name lan
+set interface state host-eth0 up
+set interface state host-lan up
+set interface ip address host-eth0 192.0.2.7/24
+set interface ip address host-lan 10.6.0.1/16
+set interface ip address host-lan 2001:db8:66::1/48
+lisp enable
+lisp locator-set add ls iface host-eth0 p 1 w 1
+lisp map-request itr-rlocs add ls
+lisp eid-table add eid 10.6.0.0/16 locator-set ls key labkey key-id sha256
+lisp eid-table add eid 2001:db8:66::/48 locator-set ls key labkey key-id sha256
+lisp map-server add 192.0.2.100
+lisp map-resolver add 192.0.2.100
+lisp map-register enable
+X
+  h v vpp -c /run/v/startup.conf >/run/v/log 2>&1 &
+  for f in 4 6; do conf a "router lisp" "service ipv$f" "etr map-server 192.0.2.100 key labkey hash-function sha2" >/dev/null; done
+  wait_for 90 "VPP registers its IPv4 and IPv6 EIDs with SHA-2" has m "show lisp site V" "10.6.0.0/16 instance" "2001:db8:66::/48 instance" "ETR 192.0.2.7, .*sha2" "192.0.2.7 +1/1"
+  wait_for 90 "a registers" has m "show lisp site A" "ETR 192.0.2.1, .*sha2"
+  wait_for 60 "a finds VPP's site" has a "lig 10.6.0.1" "10.6.0.0/16" "192.0.2.7 .* up"
+  wait_for 60 "a to the host behind VPP and back: IPv4 EIDs" png a 10.1.0.1 10.6.0.9
+  wait_for 60 "a to the host behind VPP and back: IPv6 EIDs" png a 2001:db8:a::1 2001:db8:66::9
+  c a "clear lisp map-cache" >/dev/null
+  wait_for 60 "the host behind VPP to a and back: IPv4 EIDs" png vh 10.6.0.9 10.1.0.1
+  wait_for 60 "the host behind VPP to a and back: IPv6 EIDs" png vh 2001:db8:66::9 2001:db8:a::1
+  check "large packets" h vh ping -c3 -i0.2 -W1 -s 1400 10.1.0.1
+  [ "$failed" = 0 ] || { tail -n 20 /run/v/log /run/v/vpp.log; for l in "show interface" "show lisp status" "show lisp eid-table" "show lisp adjacencies" "show lisp map-resolvers" "show errors"; do echo "vpp# $l"; vppctl -s /run/v/cli.sock $l; done
+    timeout 5 tcpdump -c 12 -lnnXi u 'host 192.0.2.7' & png vh 10.6.0.9 10.1.0.1; wait $!; } 2>&1 | cut -c1-200 | sed 's/^/        . /'
+  ip netns pids v | xargs -r kill 2>/dev/null
   stopm
 fi
 
