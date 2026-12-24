@@ -706,9 +706,9 @@ func TestNetconfNotifications(t *testing.T) {
 	a.ok(`<commit><confirmed/><confirm-timeout>1</confirm-timeout></commit>`)
 	next(a, "<netconf-config-change")
 	next(a, "<confirm-event>start</confirm-event>")
-	next(a, "<netconf-config-change") // the change back
-	next(a, "<netconf-confirmed-commit xmlns=\"urn:ietf:params:xml:ns:yang:ietf-netconf-notifications\"><confirm-event>timeout<") // RFC 6470: names nobody
-	g.mustApply(t, "hostname r3", "end") // the CLI
+	next(a, "<netconf-config-change")                                                                                                 // the change back
+	next(a, "<netconf-confirmed-commit xmlns=\"urn:ietf:params:xml:ns:yang:ietf-netconf-notifications\">\n  <confirm-event>timeout<") // RFC 6470: names nobody
+	g.mustApply(t, "hostname r3", "end")                                                                                              // the CLI
 	next(a, "<netconf-config-change", "<session-id>0</session-id>")
 	if _, err := g.r.writeMemory(changeMeta{User: "bob"}); err != nil {
 		t.Fatal(err)
