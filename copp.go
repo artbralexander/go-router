@@ -260,6 +260,7 @@ var coppPeerSources = []func(r *Router) []coppPeer{
 		}
 		return out
 	},
+	func(r *Router) (out []coppPeer) { return r.eachDV(dvIGP.coppPeers) },
 }
 
 // coppTCPPorts are the ports of the routing protocols that run over TCP.

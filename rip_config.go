@@ -716,6 +716,30 @@ func (r *Router) ripUnits(vrf string) []*unit {
 	return []*unit{mk("rip", &h.rip, false), mk("ripng", &h.ripng, true)}
 }
 
+// coppPeers are the neighbors that the control plane guard accepts (copp.go).
+func (d dvIGP) coppPeers() (out []coppPeer) {
+	for _, p := range []*RIP{d.rip, d.ripng} {
+		if p == nil {
+			continue
+		}
+		p.mu.Lock()
+		for k := range p.nbrs {
+			out = append(out, coppPeer{addr: k.addr, port: p.port()})
+		}
+		p.mu.Unlock()
+	}
+	return out
+}
+
+// eachDV collects from the default table's instances and those of the VRFs.
+func (r *Router) eachDV(f func(dvIGP) []coppPeer) []coppPeer {
+	out := f(r.dvIGP)
+	for _, h := range r.vrfIGPs {
+		out = append(out, f(h.dv)...)
+	}
+	return out
+}
+
 // dvIGP holds the running distance vector instances of one table.
 type dvIGP struct {
 	rip, ripng    *RIP

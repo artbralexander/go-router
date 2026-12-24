@@ -274,6 +274,25 @@ func TestRIPLine(t *testing.T) {
 	}
 }
 
+// TestRIPCoPPPeers: control plane policing knows the neighbors, in VRFs too.
+func TestRIPCoPPPeers(t *testing.T) {
+	w := newRIPNet(t, 1)
+	a, b := w.node(v2run("10.0.0.0/8")), w.node(v2run("10.0.0.0/8"))
+	a.addIf("lo1", "10.9.1.1/32") // something to announce: an empty table is not sent
+	b.addIf("lo1", "10.9.1.2/32")
+	w.join(map[*ripNode]string{a: "10.0.1.1/24", b: "10.0.1.2/24"})
+	w.start()
+	w.run(40 * time.Second)
+	saved := coppTCPSessions
+	t.Cleanup(func() { coppTCPSessions = saved })
+	coppTCPSessions = func() []coppTCP { return nil }
+	r := &Router{st: newUnitState(), dvIGP: dvIGP{rip: a.RIP}, vrfIGPs: map[string]*vrfIGP{"red": {dv: dvIGP{rip: b.RIP}}}}
+	got, whole := r.coppElements(false)
+	if want := []string{"cp_udp4 10.0.1.1 . 520", "cp_udp4 10.0.1.2 . 520"}; !whole || !slices.Equal(sortedKeys(got), want) {
+		t.Errorf("guard %q, want %q", sortedKeys(got), want)
+	}
+}
+
 func TestRIPHolddown(t *testing.T) {
 	w := newRIPNet(t, 2)
 	r := w.node(v2run("10.0.0.0/8"))
