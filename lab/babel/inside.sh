@@ -263,14 +263,17 @@ kill -9 $gopid; wait $gopid 2>/dev/null
 go_up
 routes "after kill -9"
 kill $gopid; wait $gopid 2>/dev/null
-check "a stop retracts: gone at b1, d1 and f within a second" is 'sleep 1; ! h f ip route show 192.0.2.0/24 | grep -q via && ! h b1 ip route show 192.0.2.0/24 | grep -q via && ! h d1 ip route show 192.0.2.0/24 | grep -q "via"'
+check "a stop retracts: gone at b1 and d1 within a second" is 'sleep 1; ! h b1 ip route show 192.0.2.0/24 | grep -q via && ! h d1 ip route show 192.0.2.0/24 | grep -q "via"'
+# FRR ignores a retraction without a router-id, and BIRD sends such ones: f may still go through
+# b1 until that route expires. Ours it must obey.
+wait_for 5 "and f (FRR) does not come to us any more" is '! h f ip route show 192.0.2.0/24 | grep -q "via 10.88.1.9"'
 check "and our kernel routes are gone" is '! r4 10.88.101.1 | grep -q via'
 go_up
 routes "after a restart"
 
 echo "== live changes =="
 conf "router babel" "distribute-list prefix NOSTATIC out" >/dev/null
-wait_for 5 "distribute-list out: our static leaves b1, d1 and f" is '! h f ip route show 192.0.2.0/24 | grep -q via && ! h b1 ip route show 192.0.2.0/24 | grep -q via && ! h d1 ip route show 192.0.2.0/24 | grep -q via'
+wait_for 5 "distribute-list out: our static leaves b1 and d1, f does not come to us for it" is '! h f ip route show 192.0.2.0/24 | grep -q "via 10.88.1.9" && ! h b1 ip route show 192.0.2.0/24 | grep -q via && ! h d1 ip route show 192.0.2.0/24 | grep -q via'
 conf "router babel" "no distribute-list prefix NOSTATIC out" "default-information originate always metric 7" "distance 90" >/dev/null
 wait_for 5 "and returns, with a default route" is 'h b1 ip route show 192.0.2.0/24 | grep -q via && h d1 ip route show default | grep -q "via 10.88.1.9"'
 check "distance 90" is 'cli "show ip route babel" | grep "10.88.101.1/32" | grep -q "\[90/96\]"'
