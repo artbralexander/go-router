@@ -111,6 +111,7 @@ type iosB struct {
 	ha       iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
 	qosst    iosQoS       // QoS area: current class-map, policy-map, class (ios_qos.go)
 	kc       iosKC        // protocols area: current key chain and key (keychain.go)
+	ms       iosMS        // MACsec: current policy, key chain and key (macsec_config.go)
 	mon      iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
 	aaast    iosAAA       // AAA area: current server and server group (ios_aaa.go)
 	pki      iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
@@ -1949,6 +1950,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
 	addDot1xGrammar(g)       // layer 2: port access control (ios_dot1x.go)
+	addMACsecGrammar(g)      // MACsec, after the key chains (macsec_config.go)
 	addLANGuardGrammar(g)    // layer 2: DHCP snooping, ARP inspection, IPv6 guards (ios_languard.go)
 	bgpAFOptionsGrammar(g)   // bgp_afopts.go
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
@@ -2753,6 +2755,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	dhcpInterfaceLines(c.DHCPRelay, add)
 	portSecInterfaceLines(c, add)     // layer 2: port security (ios_portsec.go)
 	dot1xInterfaceLines(c.Dot1x, add) // layer 2: port access control (ios_dot1x.go)
+	macsecInterfaceLines(c.MACsec, add)
 	stormInterfaceLines(c, add)
 	cdpInterfaceLines(c, add)
 	udldInterfaceLines(c, add)
@@ -3331,6 +3334,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	renderQoS(c.QoS, w, sep)             // QoS area (ios_qos.go)
 	renderKeyChains(c.KeyChains, w, sep) // protocols area (keychain.go)
+	renderMACsec(c.MACsec, w, sep)       // key chains and MKA policies (macsec_config.go)
 	renderPKI(c, w, sep)                 // PKI (ios_pki.go)
 	renderIPsec(c.IPsec, w, sep)         // IPsec (ios_ipsec.go)
 	renderPPPServer(c, w, sep)           // PPPoE server: users and pools (pppoe_server.go)

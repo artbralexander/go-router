@@ -138,6 +138,15 @@ from the `linux` shell:
 | `show dot1x statistics` | The same as `show dot1x all statistics` |
 | `clear authentication sessions [interface WORD\|mac H.H.H]` | End sessions; except with `mac` this also brings back up ports that port access control err-disabled |
 | `dot1x re-authenticate interface WORD` | Authenticate the hosts of a port again; they keep their access meanwhile |
+| `show macsec` | Ports with MACsec: secured or why not, cipher, traffic key, peers, counters ([macsec.md](macsec.md#show-and-clear)) |
+| `show macsec interface WORD` | One port |
+| `show macsec summary` | One line per port |
+| `show mka sessions` | Key agreement, one line per port and key: source, status, key server, peers |
+| `show mka sessions detail` | The same with member IDs and every peer |
+| `show mka sessions interface WORD` | The keys of one port |
+| `show mka sessions interface WORD detail` | The same with details |
+| `show mka statistics` | Key agreement messages sent, received and refused by reason, and traffic keys, per port |
+| `clear mka sessions [interface WORD]` | Start the key agreement again; a must-secure port is closed until it is done |
 | `show ip dhcp snooping` | DHCP snooping: VLANs, checks, ports with trust and rate limit ([lan-guard.md](lan-guard.md)) |
 | `show ip dhcp snooping binding` | Learned IPv4 bindings: address, MAC, lease, VLAN, port |
 | `show ip dhcp snooping binding interface WORD` | Those of one port |
@@ -1241,6 +1250,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/private-vlan` | `show vlan private-vlan`: `vlans`, `ports`, `svis` |
 | `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
 | `/api/dot1x` | Port access control: `system_auth_control`, `warnings`, `error`, `ports` (state, VLAN in effect, violations, `config`, `sessions` with user, method, grant, timers and counters), `dynamic_author`; POST `/api/dot1x/clear[?interface=IF\|mac=H.H.H]` and POST `/api/dot1x/reauthenticate?interface=IF` (local socket only) are the exec commands |
+| `/api/macsec` | MACsec: `ports` (`secured`, `access_control`, `cipher`, `key_id`, `problem`, `counters`, `mka_counters`, `sessions` with their peers), `error`; no keys. POST `/api/macsec/clear[?interface=IF]` (local socket only) is `clear mka sessions` |
 | `/api/lan-guard` | DHCP snooping, ARP inspection, source guard and IPv6 guards: `ports` (guards, `active`, `monitor`, `counters` by reason), `bindings`, `violations`, `config`, `error`; POST `/api/lan-guard/clear?what=bindings\|counters[&family=4\|6][&address=A][&interface=IF]` (local socket only) is the clear commands |
 | `/api/routes` | Routing table (all protocols) |
 | `/api/rib` | The RIB with candidates per protocol. `unresolved` marks a candidate that cannot be selected because its next hop is unreachable. |

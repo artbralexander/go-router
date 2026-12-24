@@ -135,6 +135,8 @@ type Config struct {
 	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
 	// layer 2: port access control, 802.1X and MAB (dot1x_config.go)
 	Dot1x *Dot1xConfig `json:"dot1x,omitempty"`
+	// MACsec with MKA (macsec_config.go)
+	MACsec *MACsecConfig `json:"macsec,omitempty"`
 	// monitoring: sFlow agent (sflow.go)
 	SFlow *SFlowConfig `json:"sflow,omitempty"`
 	// firewall: address lists fetched from a URL (addrlist.go)
@@ -975,6 +977,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateDot1x(c); err != nil { // layer 2: port access control (dot1x_config.go)
+		return err
+	}
+	if err := validateMACsec(c); err != nil { // macsec_config.go
 		return err
 	}
 	if err := validateMonitor(c); err != nil { // layer 2: port mirroring (span.go)

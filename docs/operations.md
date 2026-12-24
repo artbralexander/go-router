@@ -996,6 +996,17 @@ authorized host may be lost, no stranger may get in, and a port whose router sta
 closes after two minutes. `bash lab/dot1x/vm.sh` (`lab/test.sh vmkernel:dot1x`) runs it in
 the VM image, with port security on top.
 
+### MACsec lab
+
+`bash lab/macsec/verify.sh` (or `bash lab/test.sh containers:macsec`) runs two routers and
+`wpa_supplicant`, the other implementation of MACsec Key Agreement, in one container: a routed
+link with OSPF and a VLAN, a trunk, a port-channel, and wpa_supplicant as key server and as
+client, and a host that logs in with 802.1X at FreeRADIUS (EAP-TLS, PEAP) for its key. A capture on the cable must hold nothing readable; injected, recorded and changed
+frames must be refused; traffic keys, a key with a lifetime and the fallback key must change
+without losing a ping; and a stopped, crashed or cleared router must never open the port.
+It needs a kernel with MACsec, which WSL2 does not have: there it says SKIP.
+`bash lab/macsec/vm.sh` (`lab/test.sh vmkernel:macsec`) runs it on the kernel of the VM image.
+
 ### Switching lab
 
 `bash lab/switching/verify.sh` (or `bash lab/test.sh containers:switching`) runs two routers
@@ -1885,6 +1896,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | UDLD does nothing on a port | `udld enable` covers fibre ports only; use `udld port`. The other end needs UDLD too: `show udld` then stays at *Unknown* |
 | A telephone does not get its voice VLAN | It learns it from CDP or LLDP-MED: is `cdp run` or `lldp run` configured, and allowed on the port? `show cdp neighbors IF detail` and `show lldp neighbors detail` show whether the telephone is heard |
 | A device behind a secure port stops working after another was plugged in | The learned addresses do not age: the first ones stay until the link drops or `clear port-security dynamic interface IF`. |
+| A port with [MACsec](macsec.md) passes nothing, `show macsec` says `Not secured, closed` | The line `Problem` names what is missing. Without one, `show mka sessions`: `Init` means that no peer answers: is MACsec configured there, with a key of the same name (CKN), and does everything between the two pass EAPOL (Ethernet type 0x888e to 01:80:c2:00:00:03; most switches do not)? |
+| `show mka statistics` counts `bad integrity check` or `unknown key name` | The key (CAK) differs, or its name (CKN) |
+| `dot1x: no key for MACsec why=...` (WARN) | The login was accepted, but the RADIUS server sent no key or did not name it: see [what the server needs](macsec.md#hosts-keys-from-8021x). EAP-MD5 never has a key |
+| `macsec: ports that must be secure are kept closed` (ERROR) | The kernel refused, mostly because it has no MACsec (`CONFIG_MACSEC`); `show macsec` has the reason. The ports are closed on purpose and are tried again every second |
+| MACsec is secured, small packets pass and large ones do not | The link does not carry frames that are 32 octets larger: see [MTU](macsec.md#mtu) |
+| `show macsec` counts many `replayed or late` frames | Something between the ends reorders frames (a provider's network, several queues): raise `macsec replay-protection window-size` |
 | `dot1x: host authorized` / `dot1x: host no longer authorized cause=N` (INFO) | A session of [port access control](dot1x.md) began or ended. The cause is the RADIUS Acct-Terminate-Cause: 1 logoff, 2 link lost, 4 no traffic, 5 session time over, 6 cleared or ended by the server, 20 login failed, 21 settings changed or the host moved, 22 port disabled |
 | `dot1x: authentication failed why="rejected by the server"` (INFO), `show authentication sessions` says `Unauth` | The server's log has the reason. For MAB the user name and the password are the MAC address in lower case without separators |
 | `dot1x: authorization failed why=...` (WARN) | The server accepted the host but named something that this router cannot give it: a VLAN or access list that does not exist here, bad entries. The host stays out. Create it, or correct the server |

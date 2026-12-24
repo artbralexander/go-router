@@ -494,6 +494,12 @@ func (s *cfgSession) leave() bool {
 func (s *cfgSession) resolve(line string, partial bool) (*cliNode, []string, error) {
 	var firstErr error
 	for depth := len(s.modes) - 1; depth >= 0; depth-- {
+		if m := s.modes[depth]; m == modeKeyChainKey || m == modeMACsecChainKey {
+			// "key 2" after "key 1" is the next key, not short for "key-string 2"
+			if w, _, _ := strings.Cut(line, " "); strings.EqualFold(w, "key") {
+				continue
+			}
+		}
 		g := iosGrammar()[s.modes[depth]]
 		var what string
 		if !partial { // "no" (partial) may remove anything

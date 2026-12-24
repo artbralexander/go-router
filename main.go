@@ -417,6 +417,9 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	if cfg.Dot1x == nil {
 		dot1xCleanupStale() // dot1x_linux.go
 	}
+	if len(macsecPorts(cfg)) == 0 {
+		macsecCleanupStale() // macsec_linux.go
+	}
 	if cfg.LANGuard == nil {
 		guardCleanupStale() // languard_linux.go
 	}
@@ -784,6 +787,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerTunnels(mux)   // tunnels area: tunnel interfaces, TCP MSS clamping (cli_tunnel.go)
 	r.registerNHRP(mux)      // tunnels area: NHRP / DMVPN (nhrp_run.go)
 	r.registerSystemAPI(mux) // system area: clock, NTP, logging, resources, reload schedule (system_unit.go)
+	registerMACsecAPI(mux)   // macsec.go
 	registerDot1xAPI(mux)    // layer 2: port access control (dot1x_unit.go)
 	registerLANGuardAPI(mux) // layer 2: DHCP snooping, ARP inspection, IPv6 first hop security (languard.go)
 	registerPortSecAPI(mux)  // layer 2: port security (portsec.go)

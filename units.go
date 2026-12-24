@@ -515,7 +515,8 @@ func (r *Router) units(old, target *Config) []*unit {
 	aaaUnit.update = func(_, c *Config) error { return aaaUnit.start(c) }
 	add(aaaUnit)
 
-	add(r.dot1xUnit()) // before the ports join the switch (dot1x_unit.go)
+	add(r.dot1xUnit())  // before the ports join the switch (dot1x_unit.go)
+	add(r.macsecUnit()) // likewise (macsec.go)
 
 	same(&unit{name: "layer2", class: classResource, deps: append([]string{"vpp"}, l2TunnelUnits(old, target)...), // after the tunnels that are bridge ports (tunnel_l2.go)
 		spec: func(c *Config) any {
@@ -565,6 +566,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			r.stopUnit("mtu")
 			mtus, own := c.kernelMTUs(), c.selfManaged()
+			kernelMTU.adoptMACsec(c)
 			kernelMTU.apply(mtus, own)
 			r.syncVPPIfaces(c)
 			if len(mtus) > 0 {

@@ -121,7 +121,7 @@ unchanged. The change that finishes a feature updates its row here.
 | IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on GRE and mGRE | done |
 | Policing of traffic to the router | `control-plane`, `service-policy input` | done |
 | 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | done: [dot1x.md](dot1x.md); without web authentication, downloadable ACLs by name and IBNS 2.0 policies |
-| MACsec with MKA | `macsec`, `mka policy` | wave 2 |
+| MACsec with MKA | `macsec`, `mka policy` | merging: [macsec.md](macsec.md), pre-shared keys and keys from 802.1X logins (one host per port). Not possible in Linux: a confidentiality offset of 30 or 50 (it encrypts whole frames). Not in VPP (no plugin): the kernel forwards those ports. Without extended packet numbers and delay protection |
 | CRL and OCSP | `revocation-check` | done |
 | IPsec remote access (IKEv2 with EAP) | FlexVPN | done |
 | Crypto maps (policy-based IPsec) | `crypto map` | wave 2 |

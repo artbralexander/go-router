@@ -506,6 +506,7 @@ func openISISSocket(ifc *ifaceInfo) (frameConn, error) {
 	if err != nil {
 		return nil, err
 	}
+	sock.onPort(ifc.Name)
 	return &packetConn{sock: sock, ifc: ifc}, nil
 }
 

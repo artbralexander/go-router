@@ -201,6 +201,7 @@ func wireParsers() map[string]func([]byte) {
 		"snmp":        func(b []byte) { decodeSNMP(b) },  // monitoring
 		"radius":      func(b []byte) { parseRadius(b) }, // AAA area
 		"eapol":       func(b []byte) { parseEAPOL(b) },
+		"mka":         func(b []byte) { parseMKPDU(b) },
 		"radius grant": func(b []byte) {
 			if p, err := parseRadius(b); err == nil {
 				dot1xReadAnswer(p)

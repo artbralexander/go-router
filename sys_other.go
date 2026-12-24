@@ -367,6 +367,9 @@ func guardCleanupStale()                      {}
 func openDot1xBackend() (dot1xBackend, error) { return nil, errNotLinux } // dot1x_linux.go
 func dot1xCleanupStale()                      {}
 
+func openMACsecBackend() (macsecBackend, error) { return nil, errNotLinux } // macsec_linux.go
+func macsecCleanupStale()                       {}
+
 func openTCBackend() (tcBackend, error) { return nil, errNotLinux } // tcprog_linux.go
 func tcCleanupStale(*Config)            {}
 func monotonicNS() int64                { return time.Now().UnixNano() }

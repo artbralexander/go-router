@@ -100,6 +100,7 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(TacacsServer{}):   {"Key"},                          // AAA area
 	reflect.TypeOf(CfgMgmtConfig{}):  {"BackupPassword"},               // archive remote backup
 	reflect.TypeOf(KeyChainKey{}):    {"KeyString"},                    // key chain (keychain.go)
+	reflect.TypeOf(MACsecKey{}):      {"CAK"},                          // MACsec (macsec_config.go)
 	reflect.TypeOf(ListAuth{}):       {"Secret"},                       // lists from URLs (listfetch.go)
 	reflect.TypeOf(PPPUser{}):        {"Password"},                     // PPPoE server users (pppoe_server.go)
 	reflect.TypeOf(IKEPeer{}):        {"Key", "KeyLocal", "KeyRemote"}, // IPsec: crypto ikev2 keyring (ipsec_config.go)
@@ -123,7 +124,7 @@ func redactLine(line string) (string, bool) { return redactLineIn(line, "") }
 // unknown): "key N" in a "key chain" block is a key id, not an AAA server key.
 func redactLineIn(line, top string) (string, bool) {
 	trimmed := strings.TrimLeft(line, " \t")
-	if strings.HasPrefix(top, "key chain ") && keyChainKeyLine.MatchString(trimmed) { // keychain.go
+	if isKeyID(top, trimmed) { // keychain.go
 		return line, false
 	}
 	for _, re := range secretLineRE {
@@ -161,7 +162,7 @@ func redactedLines(text string) []string {
 	for _, l := range strings.Split(text, "\n") {
 		top = topLine(top, l)
 		trimmed := strings.TrimSpace(l)
-		if strings.HasPrefix(top, "key chain ") && keyChainKeyLine.MatchString(trimmed) { // keychain.go
+		if isKeyID(top, trimmed) { // keychain.go
 			continue
 		}
 		for _, re := range secretLineRE {

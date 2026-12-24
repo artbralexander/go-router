@@ -131,6 +131,8 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 			switch {
 			case !plan.XDP:
 				exclude(ai.Name, "xdp", "\"acceleration xdp\" is not enabled under firewall")
+			case slices.Contains(f.MACsec, ai.Name):
+				exclude(ai.Name, "xdp", "MACsec decrypts after XDP: the lists would see encrypted frames")
 			case x.In4 == nil && x.In6 == nil:
 				exclude(ai.Name, "xdp", "no inbound access list with entries: nothing for XDP to drop")
 			case x.In6 != nil && nptOutside(f, ai.Name):
