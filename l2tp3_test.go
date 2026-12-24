@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -474,6 +475,9 @@ func TestL2TP3Capture(t *testing.T) {
 	pcap := binary.LittleEndian.AppendUint32(nil, 0xa1b2c3d4)
 	pcap = append(pcap, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 101, 0, 0, 0) // raw IP
 	types := map[uint16]bool{}
+	// Both ends send an SCCRQ and one loses the tie. The dissector keeps the nonces of the
+	// first one it sees, so the loser's is left out of the file.
+	sccrqs := map[netip.Addr][2]int{}
 	n.seen = func(from, to netip.Addr, p []byte) {
 		m, err := l2tpDecode(p)
 		if err != nil {
@@ -485,14 +489,25 @@ func TestL2TP3Capture(t *testing.T) {
 		binary.BigEndian.PutUint16(ip[2:], uint16(24+len(p)))
 		ip = append(append(append(ip, from.AsSlice()...), to.AsSlice()...), 0, 0, 0, 0)
 		ip = append(ip, p...)
+		start := len(pcap)
 		pcap = binary.LittleEndian.AppendUint32(pcap, uint32(n.now.Unix()))
 		pcap = binary.LittleEndian.AppendUint32(pcap, uint32(n.now.Nanosecond()/1000))
 		pcap = binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(pcap, uint32(len(ip))), uint32(len(ip)))
 		pcap = append(pcap, ip...)
+		if m.typ() == l2tpSCCRQ {
+			sccrqs[from] = [2]int{start, len(pcap)}
+		}
 	}
 	a.set(l2tpTestWant(l2tpA, l2tpB, 100, f))
 	b.set(l2tpTestWant(l2tpB, l2tpA, 100, f))
 	n.until("up", 15*time.Second, func() bool { return a.up("vc100") && b.up("vc100") })
+	loser := b.addr
+	if !a.e.Tunnels()[0].Initiator {
+		loser = a.addr
+	}
+	if x, ok := sccrqs[loser]; ok {
+		pcap = slices.Delete(pcap, x[0], x[1])
+	}
 	n.run(15 * time.Second)
 	f2 := func(w *l2tpWant) { f(w); w.Active = false }
 	a.set(l2tpTestWant(l2tpA, l2tpB, 100, f2))

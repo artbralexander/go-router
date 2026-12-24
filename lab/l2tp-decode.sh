@@ -19,12 +19,16 @@ for h in md5 sha; do
   tshark -r /out/$h.pcap -o l2tp.shared_secret:labdigest -V >/tmp/$h.txt 2>/tmp/err
   tshark -r /out/$h.pcap -o l2tp.shared_secret:wrong -V >/tmp/$h.bad 2>/dev/null
   n=$(tshark -r /out/$h.pcap 2>/dev/null | wc -l)
-  d=$(grep -ci 'digest.*correct\b' /tmp/$h.txt); w=$(grep -ci 'incorrect' /tmp/$h.txt)
-  echo "$h: $n packets, $d digests found correct, $w incorrect"
-  check "$h: every digest is correct" [ "$n" -gt 10 -a "$w" -eq 0 -a "$d" -ge "$n" ]
-  check "$h: with another secret they are not" grep -qi incorrect /tmp/$h.bad
-  check "$h: nothing malformed" sh -c "! grep -iE 'malformed|unknown|vendor-specific' /tmp/$h.txt"
-  for m in Start_Control_Request Start_Control_Reply Start_Control_Connected Incoming_Call_Request Incoming_Call_Reply Incoming_Call_Connected Set_Link_Info Call_Disconnect_Notify Hello Stop_Control Explicit; do
+  # the dissector says nothing about a correct digest: with another secret it must object to each
+  d=$(grep -c 'AVP Type: Message Digest' /tmp/$h.txt); w=$(grep -ci 'incorrect' /tmp/$h.txt); b=$(grep -ci 'incorrect' /tmp/$h.bad)
+  echo "$h: $n packets, $d digests, $w incorrect, $b complaints with another secret"
+  check "$h: every digest is correct" [ "$n" -gt 10 -a "$w" -eq 0 -a "$d" -eq "$n" ]
+  check "$h: with another secret they are not" [ "$b" -ge "$n" ]
+  # it names the MTU AVP (RFC 4667) but does not decode its value
+  grep -v 'Vendor-Specific AVP data' /tmp/$h.txt >/tmp/$h.known
+  check "$h: nothing malformed" sh -c "! grep -iE 'malformed|unknown|vendor-specific' /tmp/$h.known"
+  check "$h: the MTU AVP is the only one not decoded" [ "$(grep -c '^ *Vendor-Specific AVP data' /tmp/$h.txt)" -eq "$(grep -c 'AVP Type: Interface Maximum' /tmp/$h.txt)" ]
+  for m in Start_Control_Request Start_Control_Reply Start_Control_Connected Incoming_Call_Request Incoming_Call_Reply Incoming_Call_Connected Set_Link_Info Call_Disconnect_Notification Hello Stop_Control Explicit; do
     check "$h: $m" grep -qi "$(echo $m | tr _ .)" /tmp/$h.txt
   done
 done

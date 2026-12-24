@@ -148,6 +148,14 @@ check "1000 frames, none lost" sh -c 'ip netns exec ce1 ping -q -f -c1000 -s 100
 check "one control connection to the peer, with digest and hidden AVPs" sh -c 'bgprouter cli -a /run/r1/api.sock -c "show l2tp tunnel all" | grep -A8 "remote address 192.0.2.2" | grep "digest enabled, hidden AVPs enabled"'
 check "show l2tp session: 5 sessions up" sh -c 'bgprouter cli -a /run/r1/api.sock -c "show l2tp session" | grep "L2TP sessions: 5, 5 up"'
 check "cookies of 8 bytes both ways" sh -c 'bgprouter cli -a /run/r1/api.sock -c "show l2tp session all" | grep -c "Cookie: local 8 bytes, remote 8 bytes" | grep 4'
+# "ip l2tp" prints the cookie of the session before for a session without one, so look at
+# the wire: a ping is 98 bytes of Ethernet, 4 of session ID and the cookie
+wirelen() { # wirelen CORE-IF|e1 NS CE ADDRESS LENGTH
+	ns "$2" timeout 5 tcpdump -nc4 -i "$1" "ip proto 115 and ip[2:2] = $(($5 + 20))" >/tmp/wirelen 2>/dev/null & s=$!
+	sleep 1; pingn "$3" "$4" >/dev/null; wait $s; grep -q "ip-proto-115 $5" /tmp/wirelen
+}
+check "a class with cookies: 8 bytes of them on the wire" wirelen c1 core ce1 10.10.1.2 110
+check "a class without: none on the wire" wirelen e1 r1 ce7 10.10.5.2 102
 check "counters count" sh -c 'bgprouter cli -a /run/r1/api.sock -c "show l2vpn atom vc detail" | grep -A30 "pseudowire xc:p1 " | grep -E "receive [1-9][0-9]{3,}, send [1-9][0-9]{3,}"'
 
 echo "== on the wire =="
@@ -166,7 +174,7 @@ wait_for 10 "the router learned the path MTU" sh -c 'ip -n r1 route get 192.0.2.
 sniff core c1 4 "ip proto 115 and src 192.0.2.1" >/tmp/wire & s=$!
 sleep 1; check "full-size frames still pass" pingn ce1 -s 1472 -M do 10.10.1.2; wait $s
 check "whole packets have the DF bit" grep -E "flags \[DF\]" /tmp/wire
-check "large ones leave r1 in fragments that fit" sh -c 'grep -E "flags \[(\+|\+, DF|DF, \+)\]" /tmp/wire && ! grep -E "length 1[3-9][0-9][0-9]\)" /tmp/wire'
+check "large ones leave r1 in fragments that fit" sh -c 'grep -E "flags \[(\+|\+, DF|DF, \+)\]" /tmp/wire && ! grep -E "length (130[1-9]|13[1-9][0-9]|1[4-9][0-9][0-9])\)" /tmp/wire'
 ip -n core link set c2 mtu 1500; ip -n r2 link set e0 mtu 1500
 
 echo "== failures =="
@@ -204,7 +212,9 @@ lxsess() { # lxsess SESSION-OPTIONS...
 	ip -n lx l2tp del tunnel tunnel_id 1 2>/dev/null; sleep 1
 	ip -n lx l2tp add tunnel tunnel_id 1 peer_tunnel_id 1 encap ip local 192.0.2.3 remote 192.0.2.1
 	ip -n lx l2tp add session name l2 tunnel_id 1 session_id 201 peer_session_id 101 "$@"
-	ip -n lx link set l2 up; ip -n lx addr add 10.10.3.2/24 dev l2
+	# the MAC stays the same, so that no old ARP entry decides a check; the kernel drops
+	# received frames larger than the MTU of the l2tp device, which is below 1500 by default
+	ip -n lx link set l2 address 02:00:00:00:03:02 mtu 1500 up; ip -n lx addr add 10.10.3.2/24 dev l2
 }
 lxsess cookie 0000000200000001 peer_cookie 0000000400000003 l2spec_type none
 wait_for 10 "up without signalling" up r1 xc:p3
@@ -223,7 +233,7 @@ ip -n evil l2tp add session name l2 tunnel_id 1 session_id 201 peer_session_id 1
 ip -n evil link set l2 up; ip -n evil addr add 10.10.3.9/24 dev l2
 ns ce7 timeout 4 tcpdump -nc1 -i m3 arp and ether src "$(ns evil cat /sys/class/net/l2/address)" >/tmp/evil 2>/dev/null & s=$!
 sleep 1; ns evil ping -c2 -W1 10.10.3.1 >/dev/null 2>&1; wait $s
-check "right IDs from another address: dropped" sh -c '[ ! -s /tmp/evil ] && ip netns exec r1 nft list table ip bgprouter_l2tp | grep -E "counter packets [1-9].*not an L2TPv3 peer"'
+check "right IDs from another address: dropped" sh -c '! grep -q ARP /tmp/evil && ip netns exec r1 nft list table ip bgprouter_l2tp | grep -E "counter packets [1-9].*not an L2TPv3 peer"'
 
 echo "== removal =="
 conf r1 "interface p1" "no xconnect" "exit" "interface p3" "no xconnect"

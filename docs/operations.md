@@ -1271,6 +1271,7 @@ Log lines (all start with `l2vpn:`):
 | `the kernel has no L2TPv3` in `show l2vpn` (`Dataplane errors`) | The kernel lacks `l2tp_eth`, `l2tp_ip` or `l2tp_netlink` (Docker Desktop's WSL2 kernel does). The VM image has them. |
 | `in a VRF the kernel sends from A` | `ip local interface` must be the interface toward the peer when it is in a VRF. |
 | L2TPv3 up, `receive` stays 0 or `transit packet drops` rises | Manual sessions: the IDs or cookies are not the peer's the other way round, or one side has `sequencing` (an L2-specific sublayer) and the other has not. Linux needs `l2spec_type none` without `sequencing`. |
+| L2TPv3 to a Linux `ip l2tp` peer: small frames pass, full-size ones do not | The peer's l2tp device has an MTU below 1500, and Linux drops larger frames on receipt: `ip link set l2 mtu 1500` there. |
 | `attachment circuit down` | The xconnect's port or subinterface is down (`show interfaces`). |
 | `local fault ...` / `remote fault: ...` | Status signalled in the PW Status TLV or by label withdrawal; the remote text says which side (AC or PSN) is faulty. |
 | `VE ID collision: PE uses our VE ID` / `VE ID used by more than one PE` | Two sites of the VFI share a `ve id`. Every PE needs its own. |

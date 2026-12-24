@@ -197,7 +197,11 @@ high half first), and whose default sublayer must be turned off:
 ip l2tp add tunnel tunnel_id 1 peer_tunnel_id 1 encap ip local 192.0.2.3 remote 192.0.2.1
 ip l2tp add session name l2 tunnel_id 1 session_id 201 peer_session_id 101 \
   cookie 0000000200000001 peer_cookie 0000000400000003 l2spec_type none
+ip link set l2 mtu 1500 up
 ```
+
+The MTU matters: Linux gives `l2` one that fits the path without fragments (below 1500)
+and drops received frames that are larger, so small pings pass and full-size ones do not.
 
 With `sequencing` in the class the L2-specific sublayer is used, and Linux needs
 `l2spec_type default` and `seq`. A manual pseudowire is up while its circuit is; `l2tp
