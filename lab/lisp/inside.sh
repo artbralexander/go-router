@@ -466,13 +466,14 @@ X
   wait_for 90 "VPP's registrations, whose code is wrong, are refused" has m "show lisp statistics" "Authentication failures: +[1-9]"
   check "and nothing of them is in the table" sh -c "! BGPROUTER_API=/run/m/api.sock bgprouter cli -c 'show lisp site V' | grep 192.0.2.7"
   conf a "router lisp" "loc-reach-algorithm rloc-probing" "instance-id 0" "service ipv4" "map-cache 10.6.0.0/16 192.0.2.7 priority 1 weight 1" "service ipv6" "map-cache 2001:db8:66::/48 192.0.2.7 priority 1 weight 1" >/dev/null
+  timeout 30 tcpdump -lnnvXi u 'udp port 4342 and host 192.0.2.7 and host 192.0.2.1' >/tmp/v-ctl 2>&1 &
   wait_for 90 "VPP answers our RLOC probes" has a "show lisp" "192.0.2.7 up .*rtt"
   wait_for 60 "a to the host behind VPP and back: IPv4 EIDs" png a 10.1.0.1 10.6.0.9
   wait_for 60 "a to the host behind VPP and back: IPv6 EIDs" png a 2001:db8:a::1 2001:db8:66::9
   wait_for 60 "the host behind VPP to a and back: IPv4 EIDs" png vh 10.6.0.9 10.1.0.1
   wait_for 60 "the host behind VPP to a and back: IPv6 EIDs" png vh 2001:db8:66::9 2001:db8:a::1
   check "large packets" h vh ping -c3 -i0.2 -W1 -s 1400 10.1.0.1
-  [ "$failed" = 0 ] || { tail -n 20 /run/v/log /run/v/vpp.log; for l in "show interface" "show lisp status" "show lisp eid-table" "show lisp adjacencies" "show lisp map-resolvers" "show errors"; do echo "vpp# $l"; vppctl -s /run/v/cli.sock $l; done
+  [ "$failed" = 0 ] || { head -n 60 /tmp/v-ctl; c a "show lisp statistics"; grep -v DEBUG /run/a/log | tail -n 15; grep -v "plugin not loaded" /run/v/log | tail -n 20; for l in "show interface" "show lisp status" "show lisp eid-table" "show lisp adjacencies" "show lisp map-resolvers" "show errors"; do echo "vpp# $l"; vppctl -s /run/v/cli.sock $l; done
     timeout 5 tcpdump -c 12 -lnnXi u 'host 192.0.2.7' & png vh 10.6.0.9 10.1.0.1; wait $!; } 2>&1 | cut -c1-200 | sed 's/^/        . /'
   ip netns pids v | xargs -r kill 2>/dev/null
   conf a "router lisp" "no loc-reach-algorithm rloc-probing" "instance-id 0" "service ipv4" "no map-cache 10.6.0.0/16" "service ipv6" "no map-cache 2001:db8:66::/48" >/dev/null
