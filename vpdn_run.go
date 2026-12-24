@@ -70,6 +70,18 @@ type vpdnCall struct {
 	done  chan string // gets the reason of the end; has room for one
 }
 
+// isVPDNDevice reports the device of an LNS session: vtN-SLOT. The user's address on it
+// is a connected route: the kernel makes it, and VPP and "redistribute connected" need it.
+func isVPDNDevice(name string) bool {
+	t, slot, ok := strings.Cut(strings.TrimPrefix(name, "vt"), "-")
+	if !ok || !strings.HasPrefix(name, "vt") {
+		return false
+	}
+	_, e1 := strconv.ParseUint(t, 10, 16)
+	_, e2 := strconv.ParseUint(slot, 10, 32)
+	return e1 == nil && e2 == nil
+}
+
 func (v *vpdnCall) String() string { return fmt.Sprintf("%s session %d %s", v.Iface, v.SID, v.MAC) }
 
 // vpdnTmpl is a Virtual-Template in use by a group.

@@ -321,6 +321,34 @@ func (t *linuxVPDNTunnel) Bridge(s l2tp2SessInfo, p vpdnCall) (func(), error) {
 	}, nil
 }
 
+// pppPeers are the IPv4 addresses at the far ends of point-to-point devices, by ifindex.
+// net.Interface.Addrs omits them.
+func pppPeers() map[int]netip.Addr {
+	data, err := syscall.NetlinkRIB(syscall.RTM_GETADDR, syscall.AF_INET)
+	if err != nil {
+		return nil
+	}
+	msgs, err := syscall.ParseNetlinkMessage(data)
+	if err != nil {
+		return nil
+	}
+	out := map[int]netip.Addr{}
+	for _, m := range msgs {
+		if m.Header.Type != syscall.RTM_NEWADDR || len(m.Data) < syscall.SizeofIfAddrmsg || m.Data[0] != syscall.AF_INET {
+			continue
+		}
+		attrs, _ := syscall.ParseNetlinkRouteAttr(&m)
+		for _, a := range attrs {
+			if a.Attr.Type == syscall.IFA_ADDRESS {
+				if peer, ok := netip.AddrFromSlice(a.Value); ok {
+					out[int(binary.NativeEndian.Uint32(m.Data[4:8]))] = peer
+				}
+			}
+		}
+	}
+	return out
+}
+
 func (linuxVPDN) Prepare(p PPPoEConfig, base string) (string, error) {
 	if _, err := os.Stat("/dev/ppp"); err != nil {
 		return "", err

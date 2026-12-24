@@ -37,6 +37,7 @@ func (noVPDN) Tunnel(l2tp2TunInfo, func(l2tp2Path, []byte)) (vpdnTunnel, error) 
 }
 func (noVPDN) Prepare(PPPoEConfig, string) (string, error) { return "", errNotLinux }
 func (noVPDN) IPv6(context.Context, PPPoEConfig)           {}
+func pppPeers() map[int]netip.Addr                         { return nil }
 
 // ipsec_linux.go
 func newIPsecKernel() (ipsecKernel, func(), error)                     { return nil, nil, errNotLinux }

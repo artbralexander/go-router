@@ -496,3 +496,11 @@ func TestCLIShowVPDN(t *testing.T) {
 	wantLines(t, cliRun(t, c, out, "show vpdn tunnel"), "192.0.2.1:1701")
 	wantLines(t, cliRun(t, c, out, "show vpdn session"), "alice")
 }
+
+func TestVPDNDeviceNames(t *testing.T) {
+	for n, want := range map[string]bool{"vt2-0": true, "vt10-4095": true, "vt2": false, "eth0-1": false, "2-0": false, "vtemplate2": false, "vt-1": false, "vtx-1": false} {
+		if isVPDNDevice(n) != want {
+			t.Errorf("%s", n)
+		}
+	}
+}
