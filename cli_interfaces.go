@@ -34,7 +34,7 @@ func (r *Router) interfaceViews() ([]ifaceView, error) {
 			}
 		}
 	}
-	out := slices.DeleteFunc(all, func(v ifaceView) bool { return hidden[v.Name] || isL2VPNDevice(v.Name) })
+	out := slices.DeleteFunc(all, func(v ifaceView) bool { return hidden[v.Name] || r.config().hiddenL2VPN(v.Name) })
 	vrfs := map[string]string{}
 	for _, ic := range r.config().Interfaces {
 		if ic.VRF != "" {
@@ -218,6 +218,9 @@ func validNewInterface(name string, known map[string]bool) bool {
 	}
 	if m := sviRE.FindStringSubmatch(name); m != nil {
 		return m[1][0] != '0' && atoi(m[1]) <= 4094
+	}
+	if id, ok := strings.CutPrefix(name, "l2bd"); ok { // BDI, before or after its bridge-domain
+		return isL2VPNDevice(name) && id[0] != '0' && len(id) <= 5 && atoi(id) <= 16384
 	}
 	if parent, id, sub := subInterface(name); sub {
 		tag := name[len(parent)+1:]

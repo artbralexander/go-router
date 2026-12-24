@@ -116,6 +116,51 @@ func TestISISMultiTopologyMetric(t *testing.T) {
 	wantRoute(t, r[0], "2001:db8::2/128", "fe80::2")
 }
 
+// Each topology's alternates come from its own graph. In a triangle r3 is an alternate toward
+// r2 only while its own link to r2 is cheap: where that link is dear it sends the packets
+// back to r1.
+func TestISISMultiTopologyFastReroute(t *testing.T) {
+	t.Parallel()
+	const v4, v6 = "2.2.2.2/32", "2001:db8::2/128"
+	for _, x := range []struct {
+		name                     string
+		metric, metric6          int // of the link r2-r3
+		with, via, without, loop string
+	}{{"dear in IPv6", 10, 50, v4, "10.0.13.3", v6, "fe80::3"}, {"dear in IPv4", 50, 10, v6, "fe80::3", v4, "10.0.13.3"}} {
+		t.Run(x.name, func(t *testing.T) {
+			t.Parallel()
+			n, r := mtTriangle(t, "", "on", "on", "on")
+			r[1].v6("eth0", "fe80::2") // the direct link has IPv6 as well
+			r[0].s.cfg.FastReroute = &FRRConfig{Levels: map[string]string{"level-2": "all"}}
+			for _, y := range r[1:] {
+				for i := range y.s.cfg.Interfaces {
+					if c := &y.s.cfg.Interfaces[i]; c.Name == "eth1" {
+						c.Metric, c.Metric6 = x.metric, x.metric6
+					}
+				}
+			}
+			n.start()
+			get := func(p string) func() (*Route, bool) {
+				return func() (*Route, bool) { y, ok := r[0].route(p); return &y, ok }
+			}
+			wantBackup(t, x.with, get(x.with), x.via)
+			wantRoute(t, r[0], x.without, map[string]string{v4: "10.0.12.2", v6: "fe80::2"}[x.without])
+			if y, _ := get(x.without)(); y.Backup != nil {
+				t.Errorf("%s would loop through %s: %+v", x.without, x.loop, *y.Backup)
+			}
+			seen := map[string]int{}
+			for _, st := range r[0].s.FRRStatus() {
+				for _, v := range st.Routes {
+					seen[v.Prefix]++
+				}
+			}
+			if seen[v4] != 1 || seen[v6] != 1 {
+				t.Errorf("show isis fast-reroute has %v", seen)
+			}
+		})
+	}
+}
+
 // Attached Level-2 routers give Level 1 a default route per topology.
 func TestISISMultiTopologyAttached(t *testing.T) {
 	t.Parallel()

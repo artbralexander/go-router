@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 )
 
@@ -298,11 +299,21 @@ func (s *ISIS) bfdSync(c *isisCircuit, a *isisAdj) {
 		a.bfdStop = nil
 		return
 	}
+	index, hops := c.ifc.Index, append(slices.Clone(a.ipv4), a.ipv6...)
+	fail := func(dead bool) {
+		for _, h := range hops {
+			s.mrib.FailNeighbor(index, h, dead) // fast-reroute, before SPF (rib_pic.go)
+		}
+	}
+	if a.bfdStop == nil {
+		fail(false) // the adjacency is up again
+	}
 	if s.bfd == nil || !c.cfg.BFD || a.bfdStop != nil {
 		return
 	}
 	watch := func(peer, local netip.Addr) {
 		a.bfdStop = append(a.bfdStop, s.bfd.Watch(peer, local, c.ifc.Name, false, "", func(up bool) {
+			fail(!up)
 			if up {
 				return
 			}

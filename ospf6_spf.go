@@ -50,8 +50,9 @@ type route6 struct {
 	nhs    []ospf6NH
 	direct bool
 	asbr   bool
-	tag    uint32 // external route tag
-	t7     bool   // from an NSSA LSA
+	tag    uint32  // external route tag
+	t7     bool    // from an NSSA LSA
+	lfa    lfaEnds // with fast-reroute (igp_lfa_proto.go)
 }
 
 func (c *route6) better(cur *route6) int {
@@ -89,6 +90,7 @@ func consider6(tbl map[netip.Prefix]*route6, p netip.Prefix, r *route6) {
 				cur.nhs = append(cur.nhs, n)
 			}
 		}
+		cur.lfa.join(r.lfa)
 		cur.direct = cur.direct && r.direct
 		cur.tag = min(cur.tag, r.tag)
 	}
@@ -531,6 +533,10 @@ func (o *OSPF6) spf() {
 	offerRtr := func(rid uint32, r *route6) {
 		r.nhs = slices.Clip(r.nhs)
 		cur := rtrs[rid]
+		r.lfa.areas(cur != nil && (cur.lfa.multi || cur.area != r.area))
+		if cur != nil {
+			cur.lfa.areas(r.lfa.multi) // also when it stays the better one
+		}
 		if cur == nil || r.better(cur) > 0 {
 			rtrs[rid] = r
 		} else if r.better(cur) == 0 {
@@ -539,6 +545,7 @@ func (o *OSPF6) spf() {
 					cur.nhs = append(cur.nhs, n)
 				}
 			}
+			cur.lfa.join(r.lfa)
 			cur.asbr = cur.asbr || r.asbr
 		}
 	}
@@ -552,7 +559,7 @@ func (o *OSPF6) spf() {
 			if k.net || v.root {
 				continue
 			}
-			r := &route6{kind: r6Intra, cost: v.dist, area: a.id, nhs: v.nhs}
+			r := &route6{kind: r6Intra, cost: v.dist, area: a.id, nhs: v.nhs, lfa: endAt(v, 0)}
 			if l := a.tree.rtrs[k.rid]; l != nil {
 				r.asbr = l.flags&0x02 != 0
 			}
@@ -577,7 +584,7 @@ func (o *OSPF6) spf() {
 				if p.Opts&ospf6PfxNU != 0 { // FRR also installs LA-bit loopbacks, so we do
 					continue
 				}
-				r := &route6{kind: r6Intra, cost: v.dist + uint32(p.Metric), area: a.id, nhs: v.nhs}
+				r := &route6{kind: r6Intra, cost: v.dist + uint32(p.Metric), area: a.id, nhs: v.nhs, lfa: endAt(v, uint32(p.Metric))}
 				r.direct = v.root
 				for _, n := range v.nhs {
 					if !n.addr.IsValid() {
@@ -604,10 +611,10 @@ func (o *OSPF6) spf() {
 			if l.Type == lsa6InterPfx {
 				m, p, ok := decodeInterPfx6LSA(l.body())
 				if p, is := o.familyPfx(p); ok && is && !o.pe.looped(pfx6DN(l.body()), 0) {
-					consider6(tbl, p, &route6{kind: r6Inter, cost: v.dist + m, area: a.id, nhs: v.nhs})
+					consider6(tbl, p, &route6{kind: r6Inter, cost: v.dist + m, area: a.id, nhs: v.nhs, lfa: endAt(v, m)})
 				}
 			} else if m, rid, ok := decodeInterRtr6LSA(l.body()); ok && rid != o.rid {
-				r := &route6{kind: r6Inter, cost: v.dist + m, area: a.id, nhs: v.nhs, asbr: true}
+				r := &route6{kind: r6Inter, cost: v.dist + m, area: a.id, nhs: v.nhs, lfa: endAt(v, m), asbr: true}
 				offerRtr(rid, r)
 			}
 		}
@@ -624,11 +631,14 @@ func (o *OSPF6) spf() {
 		if !ok || e.Metric == 0xffffff || o.pe.looped(e.DN, 0) {
 			continue
 		}
-		r := &route6{kind: r6Ext1, cost: ar.cost + e.Metric, area: ar.area, nhs: ar.nhs, tag: e.Tag}
+		r := &route6{kind: r6Ext1, cost: ar.cost + e.Metric, area: ar.area, nhs: ar.nhs, tag: e.Tag, lfa: ar.lfa}
 		if e.E2 {
 			r.kind, r.cost, r.e2 = r6Ext2, ar.cost, e.Metric
 		}
 		if o.viaForwarding(tbl, r, e, nil) {
+			if !e.E2 {
+				r.lfa = r.lfa.shift(e.Metric)
+			}
 			consider6(tbl, e.Prefix, r)
 		}
 	}
@@ -648,11 +658,14 @@ func (o *OSPF6) spf() {
 			if !ok || e.Metric == 0xffffff || o.pe.looped(e.DN, 0) {
 				continue
 			}
-			r := &route6{kind: r6Ext1, cost: v.dist + e.Metric, area: a.id, nhs: v.nhs, tag: e.Tag, t7: true}
+			r := &route6{kind: r6Ext1, cost: v.dist + e.Metric, area: a.id, nhs: v.nhs, tag: e.Tag, t7: true, lfa: endAt(v, 0)}
 			if e.E2 {
 				r.kind, r.cost, r.e2 = r6Ext2, v.dist, e.Metric
 			}
 			if o.viaForwarding(tbl, r, e, a) {
+				if !e.E2 {
+					r.lfa = r.lfa.shift(e.Metric)
+				}
 				consider6(tbl, e.Prefix, r)
 			}
 		}
@@ -694,6 +707,7 @@ func (o *OSPF6) spf() {
 	}
 	o.discardRoutes(tbl, routes)                       // ospf6_opts.go
 	o.cfg.distributeIn(routes, o.qol.pol, o.ifaceName) // ospf_redistopts.go
+	o.fastReroute(tbl, routes)                         // igp_lfa_proto.go
 	o.routes = routes
 	moved := !maps.Equal(via, o.sham.via)
 	o.sham.via = via // before the RIB moves (ospf_area.go)

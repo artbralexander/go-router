@@ -29,8 +29,9 @@ type irbVNI struct {
 	VRF      string
 	L3VNI    uint32
 	L3RT     []uint64
-	Learn    bool // advertise the addresses of local hosts
-	Neigh    bool // keep neighbour entries for the hosts of other VTEPs
+	L3Label  uint32 // over MPLS: the VRF's label, instead of an L3VNI
+	Learn    bool   // advertise the addresses of local hosts
+	Neigh    bool   // keep neighbour entries for the hosts of other VTEPs
 	Suppress bool
 	SVI      bool // advertise the router's own address
 	DefGW    bool // the same, as the default gateway of VTEPs without one
@@ -75,8 +76,8 @@ func (c *Config) anycastGateway(ic InterfaceConf) (on bool, why string) {
 	switch {
 	case !ic.AnycastGateway:
 		return false, ""
-	case c.vniOfBridge(ic.Name) == nil:
-		return false, "not the bridge of a VNI (l2vpn evpn, vni N)"
+	case c.vniOfBridge(ic.Name) == nil && c.eviOfBridge(ic.Name) == 0:
+		return false, "not the bridge of a VNI (l2vpn evpn, vni N) or of an EVPN instance (bridge-domain N, member evpn-instance N)"
 	case c.gatewayMAC() == "":
 		return false, "no gateway MAC address (fabric forwarding anycast-gateway-mac)"
 	}
@@ -90,7 +91,10 @@ func (v *EVPNVNIConf) irb() bool {
 // hasIRB: something in the configuration needs the kernel's neighbour table and bridge.
 func (c *Config) hasIRB() bool {
 	return c.EVPN != nil && slices.ContainsFunc(c.EVPN.VNIs, func(v EVPNVNIConf) bool { return v.irb() }) ||
-		slices.ContainsFunc(c.Interfaces, func(ic InterfaceConf) bool { on, _ := c.anycastGateway(ic); return on }) ||
+		slices.ContainsFunc(c.Interfaces, func(ic InterfaceConf) bool {
+			on, _ := c.anycastGateway(ic)
+			return on && c.vniOfBridge(ic.Name) != nil
+		}) ||
 		slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.HostRoutes })
 }
 
@@ -149,8 +153,11 @@ func planIRB(c *Config) irbPlan {
 // only, and return traffic would take another way.
 func (c *Config) vrfHostRoutes(name string) bool {
 	i := slices.IndexFunc(c.VRFs, func(v VRFConfig) bool { return v.Name == name })
-	if i < 0 || c.VRFs[i].VNI == 0 {
+	if i < 0 {
 		return false
+	}
+	if c.VRFs[i].VNI == 0 {
+		return c.vrfHostsMPLS(name) // evpn_mpls_l3.go
 	}
 	if c.VRFs[i].HostRoutes {
 		return true
@@ -320,8 +327,14 @@ func wantSVIs(c *Config) (out []sviWant) {
 	if c.EVPN == nil || c.BGP == nil {
 		return nil
 	}
+	for _, ic := range c.Interfaces {
+		if evi := c.eviOfBridge(ic.Name); evi != 0 {
+			gw, _ := c.anycastGateway(ic)
+			out = append(out, sviWant{evi, ic.Name, gw})
+		}
+	}
 	if on, _ := vppEVPN(c); on {
-		return nil // VPP makes them, and vppMirrorAdded sets their addresses
+		return out // VPP makes them, and vppMirrorAdded sets their addresses
 	}
 	for _, v := range c.EVPN.VNIs {
 		if ic := c.ifaceByName(evpnBridgeName(v)); ic != nil {
@@ -344,7 +357,7 @@ func (r *Router) ensureSVIs(c *Config) (created bool, err error) {
 	for _, w := range want {
 		made, err := makeSVI(w.Bridge)
 		if err != nil {
-			return created, fmt.Errorf("evpn vni %d: %w", w.VNI, err)
+			return created, fmt.Errorf("evpn %d: %w", w.VNI, err)
 		}
 		if made {
 			created = true

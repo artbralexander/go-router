@@ -176,6 +176,7 @@ func (s *ISIS) maxPaths() int {
 func (s *ISIS) spf(lv *isisLevel) {
 	lv.spfAt = timeNow()
 	lv.spfRuns++
+	lv.lfa = nil // each topology adds its alternates
 	nodes := s.parseNodes(lv)
 	res := s.spfTree(lv, s.topoView(nodes, 0), 0)
 	lv.tree6 = nil
@@ -302,6 +303,7 @@ func (s *ISIS) spfTree(lv *isisLevel, nodes map[isisNode]*isisNodeInfo, mt uint1
 	type cand struct {
 		ri    reachInfo
 		paths []PathNH
+		lfa   lfaEnds // igp_lfa_proto.go
 	}
 	cands := map[netip.Prefix]*cand{}
 	for n, v := range tree {
@@ -326,8 +328,9 @@ func (s *ISIS) spfTree(lv *isisLevel, nodes map[isisNode]*isisNodeInfo, mt uint1
 			o := cands[p]
 			switch {
 			case o == nil || (o.ri.down && !ri.down) || (o.ri.down == ri.down && cost < o.ri.metric):
-				cands[p] = &cand{reachInfo{cost, ri.down}, paths}
+				cands[p] = &cand{reachInfo{cost, ri.down}, paths, endAt(n, ri.metric)}
 			case o.ri.down == ri.down && cost == o.ri.metric:
+				o.lfa.join(endAt(n, ri.metric))
 				for _, x := range paths {
 					if !slicesContainsPath(o.paths, x) {
 						o.paths = append(o.paths, x)
@@ -336,7 +339,9 @@ func (s *ISIS) spfTree(lv *isisLevel, nodes map[isisNode]*isisNodeInfo, mt uint1
 			}
 		}
 	}
+	ends := map[netip.Prefix]lfaEnds{}
 	for p, cd := range cands {
+		ends[p] = cd.lfa
 		sort.Slice(cd.paths, func(a, b int) bool {
 			if cd.paths[a].Ifindex != cd.paths[b].Ifindex {
 				return cd.paths[a].Ifindex < cd.paths[b].Ifindex
@@ -359,6 +364,7 @@ func (s *ISIS) spfTree(lv *isisLevel, nodes map[isisNode]*isisNodeInfo, mt uint1
 	// Level-1 default route towards the closest attached Level-1/Level-2 router(s)
 	if lv.n == 1 {
 		var best []*isisVertex
+		var at lfaEnds
 		for n, v := range tree {
 			if n == root || !v.done || n[6] != 0 || !nodes[n].att {
 				continue
@@ -366,9 +372,10 @@ func (s *ISIS) spfTree(lv *isisLevel, nodes map[isisNode]*isisNodeInfo, mt uint1
 			res.attached = true
 			switch {
 			case len(best) == 0 || v.dist < best[0].dist:
-				best = []*isisVertex{v}
+				best, at = []*isisVertex{v}, endAt(n, 0)
 			case v.dist == best[0].dist:
 				best = append(best, v)
+				at.join(endAt(n, 0))
 			}
 		}
 		if len(best) > 0 && s.rmask&2 == 0 && !s.cfg.IgnoreAttached {
@@ -395,10 +402,11 @@ func (s *ISIS) spfTree(lv *isisLevel, nodes map[isisNode]*isisNodeInfo, mt uint1
 				if len(paths) > 1 {
 					routes[p].Alt = paths[1:]
 				}
-				down[p] = true
+				down[p], ends[p] = true, at
 			}
 		}
 	}
+	s.fastReroute(lv, mt, nodes, tree, ends, routes) // igp_lfa_proto.go
 	return res
 }
 

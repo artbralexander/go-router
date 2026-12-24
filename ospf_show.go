@@ -431,6 +431,7 @@ func ospfShowNodes() []*cliNode {
 		kw("database", "Database summary", types...).do(func(c *cliCtx, _ []string) error { return c.showOSPFDatabase() }),
 		kw("route", "OSPF routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "ospf") }),
 		kw("border-routers", "Border and Boundary Router Information").do(func(c *cliCtx, _ []string) error { return c.showOSPFBorderRouters() }),
+		frrShowNode(frrQuery("ospf", "")), // igp_frr_show.go
 		kw("summary-address", "Summary-address redistribution Information").do(func(c *cliCtx, _ []string) error { return c.showOSPFSummaries() }),
 		kw("virtual-links", "Virtual link information").do(func(c *cliCtx, _ []string) error { return c.showOSPFVLinks() }),
 		kw("sham-links", "Sham link information").do(func(c *cliCtx, _ []string) error { return c.showOSPFShamLinks() }),
