@@ -950,6 +950,9 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 			}
 			admin(name, sw, w, h, fresh)
 			d.ifsHave[name] = vppIfWant{Bridge: w.Bridge, MTU: w.MTU, Down: w.Down}
+			if b := d.bds[w.Bridge]; (fresh || h.Down != w.Down) && b != nil && len(b.statics) > 0 {
+				d.ifDirty = true // another round, for its static MACs (vpp_evpn.go)
+			}
 			continue
 		}
 		if w.Kernel != "" {

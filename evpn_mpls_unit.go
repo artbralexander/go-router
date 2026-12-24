@@ -34,7 +34,8 @@ func (r *Router) evpnMPLSUnit() *unit {
 				P   *evMPLSPlan
 				MH  mhPlan
 				IRB irbPlan
-			}{p, planMHMPLS(c), planIRBMPLS(c)}
+				Mob mobilityPlan
+			}{p, planMHMPLS(c), planIRBMPLS(c), planMobility(c).limits()}
 		},
 		restart: func(old, new *Config) string {
 			if a, b := of(old), of(new); a == nil || b == nil || *a != *b {
@@ -47,6 +48,7 @@ func (r *Router) evpnMPLSUnit() *unit {
 				p, _ := planEVPNMPLS(c)
 				e.SetPlan(p, planMHMPLS(c))
 				e.SetIRB(planIRBMPLS(c)) // after the instances: evpn_mpls_l3.go
+				e.SetMobility(planMobility(c).limits())
 				r.bgp.ReplayEVPN()
 			}
 			return nil
@@ -72,6 +74,7 @@ func (r *Router) evpnMPLSUnit() *unit {
 			e.mpls.core = r.evpnCore
 			e.mh.setPlan(planMHMPLS(c))
 			e.irb.plan, e.irb.local = planIRBMPLS(c), r.st.hosts
+			e.mobil = planMobility(c).limits()
 			// opening the dataplane removed the bridges of an earlier one
 			if made, err := r.ensureSVIs(c); err != nil {
 				slog.Warn("evpn over mpls", "err", err)

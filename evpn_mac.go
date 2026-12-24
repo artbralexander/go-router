@@ -32,6 +32,9 @@ type localMAC struct {
 	Port string
 	Ext  bool // put there by this router (a MAC of an Ethernet segment)
 	Age  time.Duration
+	// a configured MAC (evpn_mobility.go), and which device its port is
+	Static bool
+	portID int
 }
 
 // evpnLocal is a MAC this VTEP advertises.
@@ -41,6 +44,8 @@ type evpnLocal struct {
 	seq     uint32
 	dynamic bool      // the dataplane has learned it itself
 	active  bool      // heard here
+	static  bool      // configured here (evpn_mobility.go)
+	sticky  bool      // advertised as one that does not move
 	added   time.Time // when the entry was written, if this router did
 	hold    time.Time // when it goes, if no VTEP hears it
 	n       nlri
@@ -64,13 +69,8 @@ type evpnFDB struct {
 	label uint32
 }
 
-// MAC moves: a MAC that moved here this often within the window stays where the other
-// VTEPs say it is, for as long again.
-const (
-	evpnMaxMoves   = 5
-	evpnMoveWindow = 180 * time.Second
-)
-
+// MAC moves: a MAC that moved here more often than the limit within the window stays where
+// the other VTEPs say it is for a while (evpn_mobility.go).
 type evpnMoves struct {
 	at     []time.Time
 	frozen time.Time // until then
@@ -83,21 +83,21 @@ func (e *EVPN) moved(v *evpnVNI, mac string) bool {
 		m = &evpnMoves{}
 		v.moves[mac] = m
 	}
-	now := e.now()
+	now, lim := e.now(), e.mobil.limitOf(mac)
 	if now.Before(m.frozen) {
 		return false
 	}
-	m.at = slices.DeleteFunc(m.at, func(t time.Time) bool { return now.Sub(t) > evpnMoveWindow })
+	m.at = slices.DeleteFunc(m.at, func(t time.Time) bool { return now.Sub(t) > lim.Window })
 	m.at = append(m.at, now)
-	if len(m.at) > evpnMaxMoves {
-		m.at, m.frozen = nil, now.Add(evpnMoveWindow)
+	if len(m.at) > lim.Limit {
+		m.at, m.frozen = nil, now.Add(lim.freeze())
 		if a, err := netip.ParseAddr(mac); err == nil {
 			e.log.Warn("duplicate ip address: it keeps moving between MAC addresses, not advertised from here for a while (two hosts with one address)",
-				"vni", v.vni, "ip", a, "moves", evpnMaxMoves, "for", evpnMoveWindow)
+				"vni", v.vni, "ip", a, "moves", lim.Limit, "for", lim.forHowLong())
 			return false
 		}
 		e.log.Warn("duplicate mac: it keeps moving between VTEPs, not advertised for a while (a loop, or two hosts with one address)",
-			"vni", v.vni, "mac", mac, "moves", evpnMaxMoves, "for", evpnMoveWindow)
+			"vni", v.vni, "mac", mac, "moves", lim.Limit, "for", lim.forHowLong())
 		return false
 	}
 	return true
@@ -154,6 +154,7 @@ func (e *EVPN) pollLocal() {
 func (e *EVPN) learn(v *evpnVNI, macs []localMAC) {
 	now := e.now()
 	seen := map[string]bool{}
+	macs = e.withStatics(v, macs)
 	for _, m := range macs {
 		k := m.MAC.String()
 		seg := e.mh.onPort(v.vni, m.Port)
@@ -177,18 +178,29 @@ func (e *EVPN) learn(v *evpnVNI, macs []localMAC) {
 		}
 		if l != nil && l.esi == esi {
 			seen[k] = true
-			l.dynamic, l.active, l.port = true, true, m.Port
+			l.dynamic, l.active, l.static, l.port = true, true, m.Static, m.Port
 			continue
 		}
 		best := e.bestRoute(v, k)
 		var seq uint32
 		if best != nil && (best.esi != esi || esi.isZero()) {
-			if best.sticky || !e.moved(v, k) {
+			if m.Static {
+				if best.sticky && best.beats(0, true, e.vtep) {
+					e.claimed(v, k, claimedTwice, best.vtep)
+					e.selectMAC(v, k)
+					continue
+				}
+			} else if best.sticky || !e.moved(v, k) {
+				if best.sticky {
+					e.claimed(v, k, claimedHere, best.vtep)
+				}
 				delete(v.fdb, k) // the dataplane has moved the entry: write it again
 				e.selectMAC(v, k)
 				continue
 			}
-			seq = best.seq + 1
+			if !best.sticky {
+				seq = best.seq + 1
+			}
 		} else if best != nil {
 			seq = best.seq
 		}
@@ -197,7 +209,7 @@ func (e *EVPN) learn(v *evpnVNI, macs []localMAC) {
 			e.dropLocal(v, k)
 		}
 		seen[k] = true
-		v.local[k] = &evpnLocal{esi: esi, port: m.Port, seq: seq, dynamic: true, active: true}
+		v.local[k] = &evpnLocal{esi: esi, port: m.Port, seq: seq, dynamic: true, active: true, static: m.Static}
 		if !esi.isZero() {
 			e.mh.known(m.Port, m.MAC, true)
 		}
@@ -214,8 +226,9 @@ func (e *EVPN) learn(v *evpnVNI, macs []localMAC) {
 		}
 		e.selectMAC(v, k)
 	}
+	e.placeStatics(v, macs)
 	for k, m := range v.moves {
-		if now.After(m.frozen) && (len(m.at) == 0 || now.Sub(m.at[len(m.at)-1]) > evpnMoveWindow) {
+		if now.After(m.frozen) && (len(m.at) == 0 || now.Sub(m.at[len(m.at)-1]) > e.mobil.limitOf(k).Window) {
 			delete(v.moves, k)
 		}
 	}
@@ -255,6 +268,7 @@ func (e *EVPN) macRoute(v *evpnVNI, n nlri, mac string, p *evpnProg) {
 		e.mh.macVTEP(v.vni, p, 1)
 	} else if delete(rs, n); len(rs) == 0 {
 		delete(v.routes, mac)
+		delete(v.claims, mac)
 	}
 	e.selectMAC(v, mac)
 }
@@ -278,16 +292,26 @@ func (e *EVPN) bestRoute(v *evpnVNI, mac string) *evpnProg {
 // selectMAC decides where a MAC is and makes the advertisement and the dataplane say so.
 func (e *EVPN) selectMAC(v *evpnVNI, mac string) {
 	l, best := v.local[mac], e.bestRoute(v, mac)
-	if l != nil && best != nil && (l.esi != best.esi || l.esi.isZero()) &&
-		(best.sticky || best.seq > l.seq || best.seq == l.seq && best.vtep.Less(e.vtep)) {
-		e.log.Info("mac is behind another vtep", "vni", v.vni, "mac", mac, "vtep", best.vtep, "seq", best.seq)
-		e.dropLocal(v, mac)
-		l = nil
+	if l != nil && best != nil && (l.esi != best.esi || l.esi.isZero()) {
+		switch {
+		case best.beats(l.seq, l.static || l.sticky, e.vtep):
+			e.log.Info("mac is behind another vtep", "vni", v.vni, "mac", mac, "vtep", best.vtep, "seq", best.seq)
+			if l.static {
+				e.claimed(v, mac, claimedTwice, best.vtep)
+			}
+			e.dropLocal(v, mac)
+			l = nil
+		case l.static && best.sticky:
+			e.claimed(v, mac, claimedTwice, best.vtep)
+		case l.static && best.seq > l.seq:
+			e.claimed(v, mac, claimedThere, best.vtep)
+		}
 	}
-	heard := false // by another VTEP of the segment
+	heard, static := false, false // by, or on, another VTEP of the segment
 	if best != nil && !best.esi.isZero() {
 		for _, r := range v.routes[mac] {
 			heard = heard || r.esi == best.esi && !r.proxy
+			static = static || r.esi == best.esi && !r.proxy && r.sticky
 		}
 	}
 	if l == nil && best != nil && heard {
@@ -302,7 +326,7 @@ func (e *EVPN) selectMAC(v *evpnVNI, mac string) {
 		if best != nil && best.esi == l.esi {
 			l.seq = max(l.seq, best.seq)
 		} else {
-			heard = false
+			heard, static = false, false
 		}
 		switch now := e.now(); {
 		case l.active || heard:
@@ -330,6 +354,9 @@ func (e *EVPN) selectMAC(v *evpnVNI, mac string) {
 	}
 	e.setFDB(v, mac, want)
 	if l = v.local[mac]; l != nil {
+		// the MAC of a segment is static on all its VTEPs, as long as the one that has it
+		// configured says so: only a proxy repeats it
+		l.sticky = l.static || !l.esi.isZero() && !l.active && static
 		e.advertiseMAC(v, mac, l)
 	}
 	e.hostsOf(v, mac) // its addresses go where it is (evpn_host.go)
@@ -339,13 +366,13 @@ func (e *EVPN) advertiseMAC(v *evpnVNI, mac string, l *evpnLocal) {
 	m, _ := net.ParseMAC(mac)
 	n, extra := (&evpnRoute{Type: evpnMACIP, RD: v.rd, ESI: l.esi, MAC: m, Labels: []uint32{v.labelField()}}).nlri()
 	a := e.attrs(v, false)
-	if l.seq > 0 {
-		a.ExtCommunities = append(a.ExtCommunities, macMobilityEC(l.seq, false))
+	if l.seq > 0 || l.sticky {
+		a.ExtCommunities = append(a.ExtCommunities, macMobilityEC(l.seq, l.sticky))
 	}
 	if !l.esi.isZero() && !l.active {
 		a.ExtCommunities = append(a.ExtCommunities, ndProxyEC())
 	}
-	if s := fmt.Sprint(l.esi, l.seq, l.active || l.esi.isZero()); s != l.sent {
+	if s := fmt.Sprint(l.esi, l.seq, l.sticky, l.active || l.esi.isZero()); s != l.sent {
 		l.n, l.sent = n, s
 		e.bgp.SetLocal(n, a, extra)
 	}
@@ -364,6 +391,9 @@ func (e *EVPN) setFDB(v *evpnVNI, mac string, want evpnFDB) {
 		return
 	}
 	m, _ := net.ParseMAC(mac)
+	if want.kind != fdbNone {
+		e.dropStatic(v, mac) // it would hold the MAC on its port
+	}
 	if e.mpls != nil {
 		e.mpls.setFDB(v, mac, m, have, want)
 		return

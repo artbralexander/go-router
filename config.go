@@ -719,6 +719,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateIRB(); err != nil { // EVPN gateways (evpn_irb_config.go)
 		return nil, err
 	}
+	if err := c.validateMobility(); err != nil { // moving and static MACs (evpn_mobility.go)
+		return nil, err
+	}
 	if err := c.validateEVPNInstances(); err != nil { // EVPN over MPLS (evpn_mpls_config.go)
 		return nil, err
 	}

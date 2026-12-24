@@ -499,6 +499,12 @@ func renderEVPNGlobals(w func(int, string, ...any), e *EVPNConfig) {
 	if e.MACHold != nil {
 		w(1, "ethernet-segment mac-holdtime %d", *e.MACHold)
 	}
+	if d := e.MACDuplication; d != nil {
+		w(1, "%s", d.line("mac"))
+	}
+	if d := e.IPDuplication; d != nil {
+		w(1, "%s", d.line("ip"))
+	}
 }
 
 func renderEVPNSegments(w func(int, string, ...any), sep func(), e *EVPNConfig) {

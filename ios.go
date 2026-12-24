@@ -1813,6 +1813,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			})),
 	)
 	g[modeEVPN].with(evpnSegmentGlobals(), evpnRouterIDNode())
+	g[modeEVPN].with(duplicationNodes()...)
 	g[modeEVPNES] = evpnSegmentMode()
 	g[modeVNI] = kw("", "",
 		kw("route-target", "Route target",
@@ -1882,6 +1883,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addDNSGrammar(g)
 	addObjGroupGrammar(g) // firewall: object groups
 	g[modeVNI].with(evpnVNINodes()...)
+	g[modeVNI].with(staticMACNode())
 	g[modeIf].with(fabricInterfaceNode())
 	addAddrListGrammar(g) // firewall: address lists from URLs (ios_addrlist.go)
 	addIfaceGrammar(g)    // interfaces area (ios_iface.go)
@@ -3198,6 +3200,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			for _, p := range v.Ports {
 				w(2, "member interface %s", ifLabel(p.Name, p.Address))
+			}
+			for _, l := range staticMACLines(v) { // evpn_mobility.go
+				w(2, "%s", l)
 			}
 		}
 		sep()
