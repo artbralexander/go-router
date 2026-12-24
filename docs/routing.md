@@ -1388,6 +1388,12 @@ second, long before a BGP hold timer (90 s by default) or an OSPF dead interval 
 It runs as its own engine (`bfd.go`, `bfd_pkt.go`) and BGP, OSPFv2, OSPFv3 and IS-IS use
 it as clients.
 
+Sending and receiving never wait for the kernel's list of links. The engine asks which VRF an
+interface is in, and opens the sockets of other sessions, in the background, and uses the last
+answer until the new one is there: the kernel can take more than a second for it while links are
+created or changed, also by containers beside the router. So an interface that moves to another
+VRF is noticed about a second later.
+
 - **Session types:** single hop (RFC 5881, UDP 3784, directly connected, also IPv6
   link-local with an interface) and multihop (RFC 5883, UDP 4784, needs `local-address`).
   Packets leave with TTL/hop limit 255 from a source port in 49152-65535.
@@ -1684,7 +1690,7 @@ For received IPv4 and IPv6 unicast routes, including labeled unicast, the router
 
 With several caches (`bgp rpki server`), each has its own session and its own records. BGP validates against the union of the synchronized caches of the best (lowest) preference, so two caches of equal preference back each other up without either one's withdrawals hiding the other's records; when all of them are down the next preference is used, and when no cache is connected the best preference with unexpired data. The switch is immediate and only routes whose state changes are imported again. The log line `RPKI caches in use` names the caches after each change.
 
-A cache that closes the connection or cannot be reached is tried again after 1 second, then after 2, 4 and so on up to a minute, so one that restarts is used again at once. A cache that lost its session (after a restart it answers `corrupt data` to the old session ID) is asked for the whole table just as soon; its records are not used until they have arrived. After any other error report or malformed answer the router waits for the cache's Retry Interval (30 seconds before the first answer).
+A cache that closes the connection or cannot be reached is tried again after 1 second, then after 2, 4 and so on up to a minute, so one that restarts is used again at once. The waits start again at 1 second once a connection has brought records and lasted longer than the last wait. A cache that lost its session (after a restart it answers `corrupt data` to the old session ID) is asked for the whole table after 1 second, however long the waits had become; its records are not used until they have arrived. After any other error report or malformed answer the router waits for the cache's Retry Interval (30 seconds before the first answer).
 
 A completed End-of-Data replaces the active records. Serial queries and notifications update them. Incomplete batches never replace the current snapshot. A lost connection leaves the data in use until its Expire Interval; a protocol error (malformed or inconsistent records, or an Error Report of the cache) ends its use at once, and the cache is sent an Error Report. A route-map can match the state with `match rpki valid|invalid|not-found`. The router retains the received paths (including ADD-PATH IDs) for revalidation, so allow memory for a second route index, even for rejected paths. VPN and EVPN routes are outside the validation scope.
 

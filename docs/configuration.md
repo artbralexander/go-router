@@ -2369,6 +2369,9 @@ The three network types of RFC 2328 for links that are not a plain broadcast LAN
 - `non-broadcast` (NBMA): a DR and BDR are elected as on broadcast networks, every packet is
   unicast (RFC 2328 9.5.1). A router that cannot become DR (priority 0) sends hellos only to
   the DR and BDR candidates; the DR and BDR send them to every listed neighbor.
+  Two such routers are no neighbors of each other and still forward to each other directly; in
+  OSPFv3 the next hop is then the address in the other router's link LSA (RFC 5340 4.8.2). The
+  link must let them reach each other: otherwise use point-to-multipoint.
 
 `neighbor A.B.C.D [priority N] [poll-interval S]` (router ospf) lists a neighbor for the
 non-broadcast types. The priority (0-255, default 0) stands for the neighbor's own until its
