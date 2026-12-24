@@ -510,14 +510,14 @@ interface wan2
 crypto map M
 X
   wait_for 30 "local-address" srv 10.2.0.1
-  n=$(grep -c 'ipsec sa up' /tmp/hub.log)
+  ups=$(grep -c 'ipsec sa up' /tmp/hub.log)
   ip -n inet route replace 192.0.2.77/32 via 198.18.7.1
   conf hub <<X >/dev/null
 ip route 198.51.100.1 255.255.255.255 198.18.7.254
 ip route 10.2.0.0 255.255.255.0 198.18.7.254
 X
   wait_for 10 "the traffic takes the other interface" srv 10.2.0.1
-  [ $(grep -c 'ipsec sa up' /tmp/hub.log) = $n ] && ok "with the same SAs" || bad "with the same SAs"
+  [ $(grep -c 'ipsec sa up' /tmp/hub.log) = $ups ] && ok "with the same SAs" || bad "with the same SAs"
   full hub s1; clean hub; clean s1; ip -n inet route del 192.0.2.77/32
 fi
 
