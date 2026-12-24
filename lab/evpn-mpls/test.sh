@@ -37,7 +37,7 @@ bum() {
   for h in srv sa h1 h2; do for i in $(seq 50); do grep -q ready /tmp/c-$h && break; sleep 0.2; done; done
   ns $2 python3 $here/probe.py send $dev $3 $tag 200 200
   sleep 1
-  for h in srv sa h1 h2; do pkill -TERM -f "probe.py count .* $tag"; done; sleep 1
+  for h in srv sa h1 h2; do pkill -TERM -f "probe.py count .* $tag"; done; for h in srv sa h1 h2; do wait $(cat /tmp/c-$h.pid); done
   for h in srv sa h1 h2; do
     c=$(grep "^$tag" /tmp/c-$h); out="$out $h: ${c#* };"
     want=200; { [ $h = $2 ] || [ $h = h2 ]; } && want=0
@@ -53,10 +53,10 @@ bums() {
 # flows NAME LIMIT-MS SECONDS FROM TO-NS TO-IP COMMAND: 16 flows while COMMAND runs; none
 # silent for longer than the limit, none twice
 flows() {
-  ns $5 python3 $here/probe.py sink 9100 >/tmp/sink 2>&1 &
+  ns $5 python3 $here/probe.py sink 9100 >/tmp/sink 2>&1 & sp=$!
   for i in $(seq 50); do grep -q ready /tmp/sink && break; sleep 0.2; done
   ns $4 python3 $here/probe.py flows $6 9100 16 50 $3 & fp=$!
-  sleep 2; eval "$7"; wait $fp; sleep 1; pkill -TERM -f "probe.py sink"; sleep 1
+  sleep 2; eval "$7"; wait $fp; sleep 1; pkill -TERM -f "probe.py sink"; wait $sp
   r=$(grep flows= /tmp/sink); gap=$(echo "$r" | sed -n 's/.*longest_gap_ms=\([0-9]*\).*/\1/p')
   echo "    $1: $r"
   if echo "$r" | grep -q 'flows=16 .*dup=0 ' && [ "${gap:-99999}" -le $2 ]; then ok "$1: no flow silent for more than $2 ms, none twice"
