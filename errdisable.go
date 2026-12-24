@@ -315,13 +315,12 @@ func (r *Router) errDisableUnit() *unit {
 	// port that is only administratively down
 	u := &unit{name: "errdisable", class: classUpdate,
 		spec: func(c *Config) any {
-			if s := shut(c); c.ErrDisable != nil || len(s) > 0 {
-				return struct {
-					C *ErrDisableConfig
-					S []string
-				}{c.ErrDisable, s}
-			}
-			return nil
+			// always there, idle without configuration: "no shutdown" on the last port that
+			// was shut is not a stop reported as disruptive
+			return struct {
+				C *ErrDisableConfig
+				S []string
+			}{c.ErrDisable, shut(c)}
 		},
 		start: func(c *Config) error { errDisabled.configure(c.ErrDisable, shut(c)); return nil },
 		stop:  func() { errDisabled.configure(nil, nil) }}
