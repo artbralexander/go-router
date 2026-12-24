@@ -483,11 +483,12 @@ far() { # far NS: a customer (netns NSce, 192.168.60.20) on port ce of the route
   nsx $1ce ip addr add 192.168.60.20/24 dev eth0; }
 far srv; far r2
 l2tpconf() { printf '%s\n' "l2tp-class LAB" "digest secret l2tp-lab-secret" "cookie size 8" "hello 5" "exit" "pseudowire-class L3" "encapsulation l2tpv3" "protocol l2tpv3 LAB" "ip local interface $1" "exit"; }
-cat >/tmp/r3.cfg <<CFG
+mkdir -p /tmp/r3 # its own directory: the configuration archive is beside the file
+cat >/tmp/r3/r3.cfg <<CFG
 hostname r3
 router-id 10.255.0.3
 api socket /run/r3.sock
-$(l2tpconf eth0 | sed 's/^exit$/!/')
+$(l2tpconf eth0 | sed -E 's/^exit$/!/; /^(l2tp-class|pseudowire-class|!)/!s/^/ /')
 interface eth0
  ip address 192.168.20.5/24
  ip address 192.168.20.6/24 secondary
@@ -495,9 +496,9 @@ interface ce
  xconnect 192.168.20.1 60 encapsulation l2tpv3 pw-class L3
 end
 CFG
-nsx srv bgprouter -config /tmp/r3.cfg >/tmp/r3.log 2>&1 & r3=$!
+nsx srv bgprouter -config /tmp/r3/r3.cfg >/tmp/r3.log 2>&1 & r3=$!
 mapfile -t L < <(l2tpconf vpp4)
-out=$(cfg "${L[@]}" "interface vpp6" "no vrf forwarding red" "no ip address" "xconnect 192.168.20.5 60 encapsulation l2tpv3 pw-class L3")
+out=$(cfg "${L[@]}" "interface vpp6" "no vrf forwarding red" "xconnect 192.168.20.5 60 encapsulation l2tpv3 pw-class L3")
 check "the xconnect is accepted live" applied "$out"
 pwup() { cli "show l2vpn atom vc detail" | grep -q "Destination address: $1, VC ID: 60, VC status: up"; }; export -f pwup
 wait_for 60 "over vpp4: the session is up" pwup 192.168.20.5
@@ -514,7 +515,7 @@ out=$(cfg "pseudowire-class L3" "ip local interface vpp1" "interface vpp6" "no x
 check "moved to r2 over vpp1" applied "$out"
 mapfile -t L < <(l2tpconf eth0)
 out=$(r2cfg "${L[@]}" "interface ce" "xconnect 192.168.10.1 60 encapsulation l2tpv3 pw-class L3")
-check "r2 accepts its side" applied "$out"
+check "r2 accepts its side" applied "$(echo "$out" | grep -v synchronised)" # r2 is the standby of an HA pair and says so
 check "vpp1 is a kernel port" bash -c 'mode vpp1 | grep -q kernel'
 wait_for 60 "over vpp1: the session is up" pwup 192.168.10.2
 wait_for 20 "over vpp1: traffic" nsx host6 ping -c 3 -i 0.3 -W 1 192.168.60.20
