@@ -177,6 +177,11 @@ func TestEVPNMHKernelIPv6(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root (run in a privileged container)")
 	}
+	for _, p := range []string{"ip", "tc", "bridge", "nft"} {
+		if _, err := exec.LookPath(p); err != nil {
+			t.Skip("needs " + p)
+		}
+	}
 	out := func(cmd string) string {
 		f := strings.Fields(cmd)
 		b, _ := exec.Command(f[0], f[1:]...).CombinedOutput()
