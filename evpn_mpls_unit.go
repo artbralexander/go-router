@@ -93,9 +93,6 @@ func (r *Router) evpnMPLSUnit() *unit {
 			r.evpnMPLS = e
 			pairGateways(r.evpn, e)
 			r.onStop("evpn-mpls", func() {
-				if r.target == nil {
-					e.mh.leave() // the router stops: hand the segments to the other PEs
-				}
 				e.Withdraw(nil)
 				if next := r.target; next != nil {
 					if p, _ := planEVPNMPLS(next); p == nil {

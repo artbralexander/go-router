@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -516,5 +517,71 @@ func TestGRFullStopStaysDown(t *testing.T) {
 		if selected(ribB, "10.10.0.0/16") != nil {
 			t.Fatal("the stopping router announced its routes again")
 		}
+	}
+}
+
+// A graceful stop leaves the neighbors the routes that go on forwarding, and takes back
+// those whose devices go with the daemon.
+func TestGRGracefulStopWithdrawsLayer2(t *testing.T) {
+	pa, pb := freePort(t, "127.0.0.1"), freePort(t, "127.0.0.2")
+	fams := []string{"ipv4", "evpn"}
+	a, err := newBGP(&BGPConfig{ASN: 65001, Listen: "127.0.0.1:" + strconv.Itoa(pa), HoldTime: 9, ConnectRetry: 1, GracefulRestart: true, Networks: []string{"10.9.0.0/16"},
+		Neighbors: []NeighborConfig{{Address: "127.0.0.2", RemoteAS: 65002, Port: pb, LocalAddress: "127.0.0.1", Families: fams}}}, ip("1.1.1.1"), loopRIB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := newBGP(&BGPConfig{ASN: 65002, Listen: "127.0.0.2:" + strconv.Itoa(pb), HoldTime: 9, ConnectRetry: 1, GracefulRestart: true,
+		Neighbors: []NeighborConfig{{Address: "127.0.0.1", RemoteAS: 65001, Passive: true, Families: fams}}}, ip("2.2.2.2"), loopRIB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.log, b.log = discardLogger(), discardLogger()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go a.Run(ctx)
+	go b.Run(ctx)
+	rd := rdIP(ip("1.1.1.1"), 1)
+	attrs := func() *pathAttrs {
+		return &pathAttrs{Origin: originIGP, NextHop: ip("10.0.0.1"), ExtCommunities: []uint64{routeTarget(65000, 100)}}
+	}
+	local := func(r *evpnRoute) {
+		n, extra := r.nlri()
+		a.SetLocal(n, attrs(), extra)
+	}
+	mac := &evpnRoute{Type: evpnMACIP, RD: rd, MAC: hwaddr("02:00:00:00:00:01"), Labels: []uint32{100}}
+	local(mac)
+	local(&evpnRoute{Type: evpnIMET, RD: rd, IP: ip("10.0.0.1")})
+	local(&evpnRoute{Type: evpnEthAD, RD: rd, ESI: mhTestESI, Labels: []uint32{100}})
+	local(&evpnRoute{Type: evpnES, RD: rd, ESI: mhTestESI, IP: ip("10.0.0.1")})
+	local(&evpnRoute{Type: evpnIPPrefix, RD: rd, Prefix: pfx("10.8.0.0/16"), Labels: []uint32{5000}})
+	kinds := func() (all, stale string) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		var k, st []string
+		for n, d := range b.dests {
+			for _, p := range d.paths {
+				name := n.Fam.String()
+				if n.Fam == famEVPN {
+					name = strconv.Itoa(int(n.EVPN[0]))
+				}
+				k = append(k, name)
+				if p.stale {
+					st = append(st, name)
+				}
+			}
+		}
+		slices.Sort(k)
+		slices.Sort(st)
+		return strings.Join(k, " "), strings.Join(st, " ")
+	}
+	v4 := famIPv4.String()
+	waitFor(t, 10*time.Second, "the routes", func() bool { all, _ := kinds(); return all == "1 2 3 4 5 "+v4 })
+	grExiting.Store(true)
+	defer grExiting.Store(false)
+	a.Shutdown()
+	local(mac) // EVPN has not stopped yet, and hears the host
+	waitFor(t, 5*time.Second, "the end of the session", func() bool { _, stale := kinds(); return stale != "" })
+	if all, stale := kinds(); all != "5 "+v4 || stale != all {
+		t.Errorf("the neighbor keeps %q, stale %q", all, stale)
 	}
 }

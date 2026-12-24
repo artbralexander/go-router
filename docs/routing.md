@@ -771,8 +771,11 @@ restarting side (RFC 4724, with the N bit of RFC 8538); configuration and operat
 - **What survives a graceful stop.** The kernel FIBs ignore deletions of protocol `bgp`
   routes and every write once the stop begins (`grExiting`), so a fallback route never
   replaces a BGP route on the way down. VRF and L3VNI devices are left in place: deleting
-  them detaches their ports, and the kernel would flush the VRF tables. The sessions are
-  closed without a NOTIFICATION. The marker file `<api socket>.gr` tells the next process
+  them detaches their ports, and the kernel would flush the VRF tables. Layer 2 does not
+  survive: the devices of L2 VNIs, of EVPN over MPLS and of VPLS go with the daemon. So the
+  router withdraws its own EVPN routes except type 5, and its VPLS routes, and waits up to a
+  second until they are sent (`grWithdrawDead`): helpers would keep them as stale and send
+  frames here. Then the sessions are closed without a NOTIFICATION. The marker file `<api socket>.gr` tells the next process
   that the stop was planned.
 - **Restart.** At startup the router lists the `proto bgp` routes in the main table and
   the VRF tables (a netlink dump). Every BGP instance created during the startup (the

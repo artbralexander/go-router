@@ -17,7 +17,7 @@
 # L2TPv3 pseudowires from vpp6 run over vpp4 (forwarded by VPP) and vpp1 (kernel).
 # After each change "show dataplane" must name the new port modes, and
 # the daemon must not have restarted. Prints PASS/FAIL.
-check() { n=$1; shift; if "$@" >/dev/null 2>/tmp/check.err; then echo "  PASS  $n"; else echo "  FAIL  $n"; sed 's/^/    /' /tmp/check.err | head -5; fi; }
+check() { n=$1; shift; if "$@" >/dev/null 2>/tmp/check.err; then echo "  PASS  $n"; else echo "  FAIL  $n"; failed=$((failed+1)); sed 's/^/    /' /tmp/check.err | head -5; fi; }
 wait_for() { s=$1 n=$2; shift 2; i=0; while [ $i -lt "$s" ]; do "$@" >/dev/null 2>&1 && break; sleep 1; i=$((i+1)); done; check "$n" "$@"; }
 no() { ! "$@"; }
 cli() { bgprouter cli -c "$1" 2>&1; }
@@ -376,7 +376,19 @@ out=$(cfg "no ip nat inside source static tcp 192.168.20.5 8080 interface vpp2 2
   "interface vpp2" "no ip nat outside" "exit" "interface vpp4" "no ip nat inside" "exit" "no access-list 1")
 check "removed" applied "$out"
 wait_for 30 "vpp6 is forwarded by VPP again" vppmode vpp6
+f0=$failed
 wait_for 20 "srv reaches the server untranslated" bash -c 'ip netns exec srv curl -s --http0.9 -m 3 http://198.51.100.10/ | grep -q "peer=192.168.20.5"'
+[ "$failed" = "$f0" ] || { # where it is lost, and who answered whom
+  nsx srv curl -sv --http0.9 -m 3 http://198.51.100.10/; cli "show dataplane"
+  for n in srv isp; do echo "-- $n"; nsx $n ip neigh; nsx $n ip route get 198.51.100.10; done
+  echo "-- router"; ip neigh; ip -br link; ip route show; ip rule; nft list ruleset | grep -n 'nat\|drop' | head -30
+  for i in "srv eth0" "isp eth0"; do set -- $i; nsx $1 timeout 6 tcpdump -enli $2 -c 30 "arp or tcp port 80 or icmp" >/tmp/cap-$1 2>&1 & done
+  timeout 6 tcpdump -enli vpp4 -c 30 "arp or tcp port 80 or icmp" >/tmp/cap-vpp4 2>&1 &
+  vppctl -s /run/bgprouter/vpp/cli.sock clear errors; vppctl -s /run/bgprouter/vpp/cli.sock clear trace; vppctl -s /run/bgprouter/vpp/cli.sock trace add af-packet-input 40; vppctl -s /run/bgprouter/vpp/cli.sock trace add af-packet2-input 40
+  sleep 1; nsx srv curl -s --http0.9 -m 3 http://198.51.100.10/; nsx srv ping -c 2 -W 1 198.51.100.10; sleep 3
+  for i in srv isp vpp4; do echo "-- capture $i"; cat /tmp/cap-$i; done
+  vppctl -s /run/bgprouter/vpp/cli.sock show errors; vppctl -s /run/bgprouter/vpp/cli.sock show interface; vppctl -s /run/bgprouter/vpp/cli.sock show mode; vppctl -s /run/bgprouter/vpp/cli.sock show ip neighbors; vppctl -s /run/bgprouter/vpp/cli.sock show ip fib 198.51.100.10/32; vppctl -s /run/bgprouter/vpp/cli.sock show ip fib 192.168.20.5/32; vppctl -s /run/bgprouter/vpp/cli.sock show trace max 12
+} 2>&1 | sed 's/^/    diag: /' | cut -c1-200 | head -400
 check "back in VPP, SSH through VRF mgmt still works" ssho mgr 10.9.0.2 10.9.0.1
 check "back in VPP, host6 reaches its gateway in VRF red" nsx host6 ping -c 1 -W 2 192.168.60.1
 

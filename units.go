@@ -721,9 +721,6 @@ func (r *Router) units(old, target *Config) []*unit {
 			r.evpn = e
 			pairGateways(e, r.evpnMPLS)
 			r.onStop("evpn", func() {
-				if r.target == nil {
-					e.mh.leave() // the router stops: hand the segments to the other VTEPs
-				}
 				e.Withdraw(evpnKeep(inVPP, r.target))
 				if !inVPP && evpnChangesDP(inVPP, r.target) {
 					e.releaseBridges()
