@@ -183,6 +183,9 @@ func paramValid(word, tok string) bool {
 	case "ASN:NN":
 		_, err := parseRouteTarget(tok)
 		return err == nil
+	case "DOMAIN-ID": // evpn_border.go
+		_, err := parseDomainID(tok)
+		return err == nil
 	case "RD":
 		_, err := parseRD(tok)
 		return err == nil

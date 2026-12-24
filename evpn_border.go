@@ -362,7 +362,7 @@ func addBorderGrammar(g map[string]*cliNode, opt func(func(*BGPAFOptions, []stri
 			unicast("vpnv6", func(o *BGPAFOptions) { o.ImportVPNv6 = true })),
 		kw("domain", "The routing domain of this address family, for routes that cross gateways (D-PATH)",
 			kw("identifier", "Its identifier: the same on every gateway of the domain",
-				param("ASN:NN", "Identifier, or A.B.C.D:NN").set(domain(func(o *BGPAFOptions, s string) { o.Domain = s })).
+				param("DOMAIN-ID", "Identifier (ASN:NN or A.B.C.D:NN)").set(domain(func(o *BGPAFOptions, s string) { o.Domain = s })).
 					with(kw("remote", "That of the fabrics behind the fabric-external neighbors").set(domain(func(o *BGPAFOptions, s string) { o.DomainRemote = s })))))})
 	for _, p := range childNamed(g[modeBGPAF], "neighbor").children {
 		mergeNodes(p, []*cliNode{kw("peer-type", "Where the neighbor is",
