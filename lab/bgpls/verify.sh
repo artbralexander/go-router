@@ -85,14 +85,14 @@ section changes "changes in the network" && {
 	wait_for 90 "r2 answers again: the node is back" says '\[V\]\[O\]\[I0x1\].*r10.88.0.4\]' frr "show bgp link-state link-state"
 }
 section redundant "two producers of one domain" && {
-	wait_for 60 "r2's session is up" says "^10.88.1.2 .* [0-9]+$" go r2 "show bgp link-state link-state summary"
+	wait_for 60 "r2's session is up" says "^10.88.1.2 .*:[0-9]+ +[1-9][0-9]* " go r2 "show bgp link-state link-state summary"
 	goconf r2 "router ospf 1" "distribute link-state instance-id 1 throttle 2" >/dev/null
 	own() { docker exec "ls-$1" bgprouter api '/api/bgp/link-state?protocol=ospf' | python3 ls.py own - 1; }
 	twice() { local a b; a=$(own r1); b=$(own r2); [ -n "$a" ] && [ "$a" = "$b" ]; }
 	wait_for 60 "r1 and r2 make the same objects with the same attributes" twice
 	goconf r1 "router ospf 1" "no distribute link-state" >/dev/null
 	wait_for 30 "r1 stops: FRR keeps the domain, from r2" bash -c 'docker exec ls-frr vtysh -c "show bgp link-state link-state" | grep -q "\[V\]\[O\]\[I0x1\]"'
-	check "the OSPF adjacencies stayed" says "10.88.0.4 .*Full" go r1 "show ip ospf neighbor"
+	check "the OSPF adjacencies stayed" says "10.88.0.4 .*FULL.* eth0" go r1 "show ip ospf neighbor"
 	goconf r2 "router ospf 1" "no distribute link-state" >/dev/null
 	wait_for 30 "r2 stops too: the domain is gone at FRR" lacks '\[O\]\[I0x1\]' frr "show bgp link-state link-state"
 	goconf r1 "router ospf 1" "distribute link-state instance-id 1 throttle 2" >/dev/null
