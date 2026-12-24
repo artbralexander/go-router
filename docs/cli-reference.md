@@ -135,8 +135,11 @@ from the `linux` shell:
 | `show dot1x interface WORD` | One port: mode, state, VLAN in effect, violations, timers |
 | `show dot1x interface WORD details` | The same with its hosts |
 | `show dot1x interface WORD statistics` | Its EAPOL counters |
+| `show dot1x supplicant` | The router's own logins at its switches: state, method, the server's certificate, why it failed ([dot1x.md](dot1x.md#the-router-logs-in-itself)) |
 | `show dot1x statistics` | The same as `show dot1x all statistics` |
 | `clear authentication sessions [interface WORD\|mac H.H.H]` | End sessions; except with `mac` this also brings back up ports that port access control err-disabled |
+| `dot1x supplicant restart` | The router logs in again on every port with `dot1x pae supplicant` |
+| `dot1x supplicant restart interface WORD` | The same on one port |
 | `dot1x re-authenticate interface WORD` | Authenticate the hosts of a port again; they keep their access meanwhile |
 | `show macsec` | Ports with MACsec: secured or why not, cipher, traffic key, peers, counters ([macsec.md](macsec.md#show-and-clear)) |
 | `show macsec interface WORD` | One port |
@@ -1250,6 +1253,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/private-vlan` | `show vlan private-vlan`: `vlans`, `ports`, `svis` |
 | `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
 | `/api/dot1x` | Port access control: `system_auth_control`, `warnings`, `error`, `ports` (state, VLAN in effect, violations, `config`, `sessions` with user, method, grant, timers and counters), `dynamic_author`; POST `/api/dot1x/clear[?interface=IF\|mac=H.H.H]` and POST `/api/dot1x/reauthenticate?interface=IF` (local socket only) are the exec commands |
+| `/api/dot1x/supplicant` | `show dot1x supplicant`: per port `state`, `open`, `method`, `tls`, `server_certificate`, `error`, `logins`, `failures`; no password. POST `/api/dot1x/supplicant/restart[?interface=]` logs in again (local socket) |
 | `/api/macsec` | MACsec: `ports` (`secured`, `access_control`, `cipher`, `key_id`, `problem`, `counters`, `mka_counters`, `sessions` with their peers), `error`; no keys. POST `/api/macsec/clear[?interface=IF]` (local socket only) is `clear mka sessions` |
 | `/api/lan-guard` | DHCP snooping, ARP inspection, source guard and IPv6 guards: `ports` (guards, `active`, `monitor`, `counters` by reason), `bindings`, `violations`, `config`, `error`; POST `/api/lan-guard/clear?what=bindings\|counters[&family=4\|6][&address=A][&interface=IF]` (local socket only) is the clear commands |
 | `/api/routes` | Routing table (all protocols) |

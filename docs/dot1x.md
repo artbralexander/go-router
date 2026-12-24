@@ -17,6 +17,8 @@ switch, ports of a bridge group, and routed ports.
 - [Accounting](#accounting)
 - [When the router stops or restarts](#when-the-router-stops-or-restarts)
 - [With port security and the LAN guard](#with-port-security-and-the-lan-guard)
+- [From an IBNS 2.0 policy](#from-an-ibns-20-policy)
+- [The router logs in itself](#the-router-logs-in-itself)
 - [Show and clear](#show-and-clear)
 - [Differences from IOS, and limits](#differences-from-ios-and-limits)
 - [How it works](#how-it-works)
@@ -365,6 +367,62 @@ changed yet in this form). What the usual parts of a policy become:
 | `event violation`: `restrict`, `protect` or `replace` | `authentication violation ...` |
 | `event inactivity-timeout`: `clear-session` | `authentication timer inactivity SECONDS` |
 | `event session-started`: `authenticate using dot1x` and `using mab` at once (`do-all`) | Not possible: one method after the other. `order mab dot1x` lets known addresses in without a wait |
+
+## The router logs in itself
+
+When the port at the other end has access control (a switch of the company, a provider), the
+router can be the host that logs in, the *supplicant*:
+
+```
+crypto pki trustpoint CORP
+ enrollment terminal
+dot1x credentials UPLINK
+ username router1
+ password s3cret
+eap profile CORP
+ method peap
+ pki-trustpoint CORP
+ server-name radius.example.com
+interface GigabitEthernet0/1
+ dot1x pae supplicant
+ dot1x credentials UPLINK
+ dot1x supplicant eap profile CORP
+```
+
+Then import the CA of the RADIUS server: `crypto pki import CORP ca terminal`. For
+EAP-TLS write `method tls` and give the trustpoint a certificate for the router as well
+([pki.md](pki.md)); the username is still needed, and no password.
+
+| Command | Effect |
+|---|---|
+| `dot1x credentials NAME` | `username NAME`, `password [0] TEXT`, `anonymous-id NAME` (sent instead of the username before the connection is encrypted). |
+| `eap profile NAME` | `method tls` and/or `method peap`: the first is preferred, the server chooses. `pki-trustpoint NAME`: its CAs must have signed the server's certificate; for EAP-TLS its certificate is the router's. `server-name DNS-NAME`: the name the server's certificate must have (not in IOS). |
+| `dot1x pae supplicant` | Log in on this interface: a physical port, routed or not. |
+| `dot1x credentials NAME`, `dot1x supplicant eap profile NAME` | On the interface: what to log in with. |
+| `dot1x timeout start-period SECONDS` | Between two EAPOL-Starts while nobody answers (default 30). |
+| `dot1x max-start N` | After so many (default 3) the switch counts as one without 802.1X. The router then tries once a minute, and answers at any time. |
+| `dot1x timeout held-period SECONDS` | Pause after a refused login (default 60). |
+| `dot1x timeout auth-period SECONDS` | Time the switch has for its next request (default 30). |
+
+What to know:
+
+- **The server is always checked.** Without a trustpoint with a CA the router does not log in:
+  a password given to a server nobody knows is a password given away. Use `server-name` when
+  the CA also signs certificates for others, a public CA above all. The certificate must be
+  valid now, so a router whose clock is wrong at the start cannot log in. Its
+  revocation is not checked: before the login there is no network to ask.
+- The router blocks nothing on its own side. `show dot1x supplicant` says whether the switch has
+  opened the port. A switch may open it without a login (guest VLAN, MAB): that shows too.
+- The router logs in again when the link comes back, when the settings change, and with
+  `dot1x supplicant restart [interface IF]`. A restart of the router sends no logoff, so the port
+  stays open until it has logged in again. Taking the command away does send one.
+- PEAP is version 0 with MSCHAPv2, over TLS 1.2; EAP-TLS runs over TLS 1.2 or 1.3. EAP-MD5,
+  EAP-FAST, TTLS and TEAP are not there. A server that insists on *crypto-binding* in PEAP
+  (an option of Windows NPS) refuses the router: use EAP-TLS there.
+- MACsec with a key from the login is for hosts behind this router's ports. Toward the switch
+  use a [pre-shared key](macsec.md).
+- A port cannot be on both ends: with `authentication port-control auto` it does not log in.
+- With `dataplane vpp` the port stays with the kernel ([vpp.md](vpp.md)).
 
 ## Show and clear
 

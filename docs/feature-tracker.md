@@ -362,13 +362,14 @@ What [port access control](dot1x.md) does not have yet, and what of it is worth 
 | Hosts that are in go to the critical VLAN too when the servers die | `authentication event server dead action reinitialize vlan` | merging |
 | Hosts leave the critical VLAN one after the other when a server is back, so that it is not flooded | `authentication critical recovery delay` | merging |
 | A host that spoke 802.1X once does not get into the guest VLAN, unless this is set | `dot1x guest-vlan supplicant` | merging: the router always kept such hosts out; the command that lets them in is new |
-| The router logs in at the switch it is connected to | `dot1x pae supplicant`, `dot1x credentials`, `eap profile` | planned, last: EAP-TLS and PEAP with MSCHAPv2 |
+| The router logs in at the switch it is connected to | `dot1x pae supplicant`, `dot1x credentials`, `eap profile` | merging: EAP-TLS and PEAP with MSCHAPv2, [dot1x.md](dot1x.md#the-router-logs-in-itself) |
+| MACsec toward the switch with the key of that login | `macsec` with `dot1x pae supplicant` | not planned: a pre-shared key does the same for a router, and few switches offer it to anything but PCs |
 
 Not planned, with the reason:
 
 | Feature | Why not |
 |---|---|
-| IBNS 2.0 policies: `policy-map type control subscriber`, `class-map type control subscriber`, `access-session` | It is another way to write what the `authentication` commands say: IOS XE translates one into the other (`authentication display new-style`). An engine for free combinations of events and actions adds ways to leave a port open by mistake, and no access decision that the other commands lack, except running 802.1X and MAB at the same time. The document gets a table from the usual policies to the commands here. The commands are not accepted in part: a port with `access-session port-control auto` and no `access-session closed` is open on IOS XE, which nobody expects who copies half of it |
+| IBNS 2.0 policies: `policy-map type control subscriber`, `class-map type control subscriber`, `access-session` | It is another way to write what the `authentication` commands say: IOS XE translates one into the other (`authentication display new-style`). An engine for free combinations of events and actions adds ways to leave a port open by mistake, and no access decision that the other commands lack, except running 802.1X and MAB at the same time. [dot1x.md](dot1x.md#from-an-ibns-20-policy) has a table from the usual policies to the commands here. The commands are not accepted in part: a port with `access-session port-control auto` and no `access-session closed` is open on IOS XE, which nobody expects who copies half of it |
 | `service-template` | A bundle of VLAN, access list and timers under a name. The server can send each of them, and a list by name |
 | Web authentication, `url-redirect` | A captive portal, which is not scheduled |
 | `authentication event linksec fail action` | `macsec access-control should-secure` lets hosts without MACsec in |

@@ -366,6 +366,7 @@ func openGuardBackend() (guardBackend, error) { return nil, errNotLinux } // lan
 func guardCleanupStale()                      {}
 func openDot1xBackend() (dot1xBackend, error) { return nil, errNotLinux } // dot1x_linux.go
 func dot1xCleanupStale()                      {}
+func openSuppBackend() (suppBackend, error)   { return nil, errNotLinux } // dot1x_supp_linux.go
 
 func openMACsecBackend() (macsecBackend, error) { return nil, errNotLinux } // macsec_linux.go
 func macsecCleanupStale()                       {}

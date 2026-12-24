@@ -147,7 +147,7 @@ var csRules = map[string]string{
 	"port-channel": "interfaces", "lacp": "interfaces", "lldp": "interfaces", "monitor": "interfaces", "errdisable": "interfaces", "cdp": "interfaces", "udld": "interfaces", "mac": "interfaces", "arp": "interfaces",
 	// the LAN guard goes with the trust of each router's own ports
 	"ip dhcp snooping": "interfaces", "ip arp": "interfaces", "ip source": "interfaces", "ipv6 nd": "interfaces",
-	"ipv6 source-guard": "interfaces", "ipv6 dhcp guard": "interfaces", "ipv6 snooping": "interfaces", "first-hop-security": "interfaces", "dot1x": "interfaces", "authentication": "interfaces", "mka": "keys",
+	"ipv6 source-guard": "interfaces", "ipv6 dhcp guard": "interfaces", "ipv6 snooping": "interfaces", "first-hop-security": "interfaces", "dot1x": "interfaces", "eap": "interfaces", "authentication": "interfaces", "mka": "keys",
 	"ipv6 neighbor": "interfaces", "pppoe": "interfaces", "ip local": "interfaces", "ipv6 local": "dhcp", "ipv6 general-prefix": "interfaces",
 	"router": "routing", "ipv6 router": "routing", "bfd": "routing", "mpls": "routing", "l2vpn": "routing",
 	"pseudowire-class": "routing", "bridge-domain": "routing", "ip pim": "routing", "ip igmp": "routing", "ip mroute": "routing", "ip msdp": "routing",

@@ -4980,7 +4980,12 @@ Port access control ([dot1x.md](dot1x.md)): `dot1x system-auth-control`, `dot1x 
 `authentication event server dead action reinitialize vlan ID`,
 `authentication event server alive action reinitialize`, `mab`, `dot1x pae authenticator`,
 `dot1x timeout tx-period|quiet-period|supp-timeout|server-timeout SECONDS`, `dot1x max-req N`,
-`dot1x max-reauth-req N`. Phones use [`switchport voice vlan`](switching.md#voice-vlan):
+`dot1x max-reauth-req N`. The router can also
+[log in at its switch itself](dot1x.md#the-router-logs-in-itself): `dot1x credentials NAME` with
+`username`, `password` and `anonymous-id`, `eap profile NAME` with `method tls|peap`,
+`pki-trustpoint` and `server-name`; on the interface `dot1x pae supplicant`,
+`dot1x credentials NAME`, `dot1x supplicant eap profile NAME`,
+`dot1x timeout start-period|held-period|auth-period SECONDS` and `dot1x max-start N`. Phones use [`switchport voice vlan`](switching.md#voice-vlan):
 
 ```
 aaa new-model
