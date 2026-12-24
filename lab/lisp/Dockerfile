@@ -22,9 +22,8 @@ RUN curl -fsSL -o /src.tgz https://codeload.github.com/mc36/freeRtr/tar.gz/$COMM
 FROM ubuntu:24.04
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
       ca-certificates curl iproute2 iputils-ping iptables nftables tcpdump tcsh sudo procps net-tools netcat-openbsd iperf3 ethtool \
-      libconfuse2 libzmq5 libxml2 libcap2 gcc libc-dev python3 python3-dev python3-pip libpcap-dev libffi-dev openjdk-21-jre-headless >/dev/null \
+      libconfuse2 libzmq5 libxml2 libcap2 g++ libc-dev python3 python3-dev python3-pip python3-setuptools python3-wheel libpcap-dev libffi-dev openjdk-21-jre-headless >/dev/null \
  && ln -s /usr/bin/python3 /usr/bin/python \
- && pip3 install -q --break-system-packages setuptools==75.6.0 wheel==0.45.1 \
  && CFLAGS="-Wno-error=int-conversion" pip3 install -q --break-system-packages --no-build-isolation cheroot==10.0.1 bottle==0.13.2 netifaces==0.11.0 pcapy-ng==1.0.9 \
       requests==2.32.3 geopy==2.4.1 ecdsa==0.19.0 pycryptodome==3.21.0 future==1.0.0 distro==1.9.0 curve25519-donna==1.3 \
  && rm -rf /var/lib/apt/lists/*
