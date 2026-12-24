@@ -36,7 +36,8 @@ type clatSnap struct {
 	plat netip.Prefix // the provider's NAT64 prefix
 	own  netip.Prefix // IPv4 hosts appear under it; a /128 is the one address of own4
 	own4 netip.Addr
-	mtu6 int // of the uplink: the longest IPv6 packet
+	mtu6 int        // of the uplink: the longest IPv6 packet
+	mapd *mapDomain // MAP (mapxlat.go), whose rules say more than plat and own; nil: 464XLAT
 }
 
 func (s *clatSnap) mtu4() int { return s.mtu6 - 20 }
@@ -105,6 +106,9 @@ func (x *clatXlat) map64(src, dst netip.Addr, m xlatMsg) (src4, dst4 netip.Addr,
 	if s == nil {
 		return src4, dst4, false
 	}
+	if s.mapd != nil {
+		return s.mapd.map64(src, dst, m)
+	}
 	if m.inner { // the packet we sent
 		if src4, ok = s.ownTo4(src); ok {
 			dst4, ok = s.platTo4(dst)
@@ -124,6 +128,9 @@ func (x *clatXlat) map46(src, dst netip.Addr, m xlatMsg) (src6, dst6 netip.Addr,
 	s := x.snap.Load()
 	if s == nil {
 		return src6, dst6, false
+	}
+	if s.mapd != nil {
+		return s.mapd.map46(src, dst, m)
 	}
 	if m.inner { // the packet we delivered
 		if dst6, ok = s.ownTo6(dst); ok {
@@ -146,6 +153,9 @@ func (x *clatXlat) handle(p, out []byte, write func([]byte)) {
 	s := x.snap.Load()
 	switch {
 	case len(p) < 20:
+		return
+	case s != nil && s.mapd != nil && s.mapd.encap:
+		x.handleEncap(s, p, out, write)
 		return
 	case p[0]>>4 == 6:
 		// the kernel's own neighbor discovery and MLD on the device: not traffic
@@ -210,6 +220,10 @@ func (x *clatXlat) mayError() bool {
 }
 
 // icmp4TooBig is the "fragmentation needed" for a packet, or nil when there must be none.
+// It comes from the packet's destination. This router's own address would do as well for
+// the sender, but the kernel receives the error on the tunnel, and with rp_filter (2 by
+// default on Debian) it drops a source that has no route through there. The destination
+// has one: the packet took it.
 func icmp4TooBig(p []byte, mtu int) []byte {
 	ihl := int(p[0]&0x0f) * 4
 	if ihl < 20 || len(p) < ihl+8 || binary.BigEndian.Uint16(p[6:])&0x1fff != 0 || icmp4Error(p, ihl) {
@@ -219,8 +233,7 @@ func icmp4TooBig(p []byte, mtu int) []byte {
 	b := make([]byte, 28+len(q))
 	b[0], b[8], b[9] = 0x45, 64, 1
 	binary.BigEndian.PutUint16(b[2:], uint16(len(b)))
-	d := xlatDummy.As4()
-	copy(b[12:], d[:])
+	copy(b[12:16], p[16:20])
 	copy(b[16:20], p[12:16])
 	binary.BigEndian.PutUint16(b[10:], ^fold(sum16(b[:20])))
 	b[20], b[21] = 3, 4

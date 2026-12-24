@@ -58,7 +58,7 @@ func dot1xHeld(c *Config, index func(string) int, held map[string]bool) map[stri
 			held[p] = true
 		}
 	}
-	return held
+	return macsecHeld(c, index, held) // ports with MACsec, likewise (macsec.go)
 }
 
 // dot1xAdmits tells whether a host may use a port now. Packet sockets see the frames of
@@ -75,7 +75,8 @@ func dot1xAdmitsFrame(port string, frame []byte) bool {
 }
 
 func (d *dot1xRuntime) publish() {
-	v := &dot1xView{vlans: map[string]int{}, closed: map[string]map[[6]byte]bool{}, open: map[string]bool{}, gated: map[string]int{}}
+	v := &dot1xView{vlans: map[string]int{}, closed: map[string]map[[6]byte]bool{}, open: map[string]bool{}, gated: map[string]int{},
+		macsec: map[string]macsecEAPPort{}}
 	for n, p := range d.ports {
 		if p.vlan != 0 {
 			v.vlans[n] = p.vlan
@@ -87,6 +88,9 @@ func (d *dot1xRuntime) publish() {
 			}
 		}
 		v.closed[n] = m
+		if macsecEAP(d.cfg, n) {
+			v.macsec[n] = p.macsecKeys()
+		}
 		v.open[n] = p.conf.Control == dot1xAuto && (p.conf.Open || p.conf.hostMode() == dot1xMultiHost && len(m) > 0)
 		if p.attached {
 			v.gated[n] = p.idx
@@ -1016,6 +1020,7 @@ type Dot1xSession struct {
 	InBytes    uint64            `json:"in_bytes,omitempty"`
 	OutPackets uint64            `json:"out_packets,omitempty"`
 	OutBytes   uint64            `json:"out_bytes,omitempty"`
+	MACsec     string            `json:"macsec,omitempty"` // whether the login gave a key
 }
 
 type Dot1xMethodStat struct {
@@ -1061,6 +1066,11 @@ func (d *dot1xRuntime) status() Dot1xStatus {
 				x.Status, x.VLAN = "authorized", ps.VLAN
 				if s.domain == dot1xVoice {
 					x.VLAN = orInt(p.voice, ps.VLAN)
+				}
+				if len(s.keys) > 0 {
+					x.MACsec = "key from this login"
+				} else if s.keyWhy != "" {
+					x.MACsec = "no key: " + s.keyWhy
 				}
 				if !s.reauthAt.IsZero() {
 					x.Reauth = max(1, int64(s.reauthAt.Sub(now)/time.Second))

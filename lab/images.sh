@@ -20,7 +20,7 @@ set -u
 export MSYS_NO_PATHCONV=1
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cache=${BGPLAB_CACHE:-$HOME/.cache/bgplab}
-public="alpine:3.21 golang:1.24-alpine golang:1.24 quay.io/frrouting/frr:10.2.1"
+public="alpine:3.21 golang:1.24-alpine golang:1.24 quay.io/frrouting/frr:10.2.1 quay.io/frrouting/frr:10.7.1"
 
 # stage FILE NAME: the text of one build stage: what decides the image's content
 stage() { awk -v s="$2" '/^FROM /{on = ($NF == s)} on && !/^#/' "$1"; }

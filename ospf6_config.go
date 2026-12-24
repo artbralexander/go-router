@@ -20,6 +20,7 @@ type OSPF6Config struct {
 	Interfaces      []OSPF6IfaceConf `json:"interfaces"`
 	Areas           []OSPF6AreaConf  `json:"areas,omitempty"`
 	IGPOptions                       // protocols area (igp_policy.go)
+	OSPF6Options                     // ospf6_opts.go
 	GR              *OSPFGRConfig    `json:"graceful_restart,omitempty"` // restarting side (igp_gr.go)
 
 	// v3: resolved from "router ospfv3"; v4: the IPv4 address family (ospfv3_config.go).
@@ -33,7 +34,7 @@ type OSPF6IfaceConf struct {
 	BFD           bool   `json:"bfd,omitempty"`
 	Name          string `json:"name"`
 	Area          string `json:"area,omitempty"`
-	Network       string `json:"network,omitempty"` // "" or "broadcast", "point-to-point"
+	Network       string `json:"network,omitempty"` // "" or "broadcast", "point-to-point", or as in ospf_p2mp.go
 	Cost          int    `json:"cost,omitempty"`
 	Priority      *int   `json:"priority,omitempty"`
 	Passive       bool   `json:"passive,omitempty"`
@@ -47,7 +48,8 @@ type OSPF6IfaceConf struct {
 	// does not run on the interface (protocols area).
 	Inactive bool `json:"inactive,omitempty"`
 	// InstanceID is "ipv6 ospf N area A instance ID"; 0: the instance's.
-	InstanceID int `json:"instance_id,omitempty"`
+	InstanceID     int `json:"instance_id,omitempty"`
+	OSPF6IfaceOpts     // ospf6_ifopts.go
 }
 
 // OSPF6AreaConf holds the area range summarization of an area.
@@ -63,8 +65,15 @@ type OSPF6AreaConf struct {
 	// always does).
 	DefaultOriginate bool        `json:"default_originate,omitempty"`
 	Ranges           []OSPFRange `json:"ranges,omitempty"`
+	// ospf6_opts.go
+	NSSA         *OSPFNSSAConf `json:"nssa,omitempty"`
+	FilterIn     string        `json:"filter_list_in,omitempty"`
+	FilterOut    string        `json:"filter_list_out,omitempty"`
+	AuthKeyChain string        `json:"authentication_key_chain,omitempty"` // of interfaces without their own; "router ospfv3" only
 	// ShamLinks join the area to another PE of the VPN (ospf6_sham.go).
 	ShamLinks []OSPFShamConf `json:"sham_links,omitempty"`
+	// VirtualLinks join the backbone through this area (ospf6_vlink.go).
+	VirtualLinks []OSPF6VLinkConf `json:"virtual_links,omitempty"`
 }
 
 func (c *Config) validateOSPF6() error {
@@ -111,9 +120,10 @@ func (c *Config) validateOSPF6() error {
 		switch oi.Network {
 		case "broadcast":
 			oi.Network = ""
-		case "", "point-to-point":
 		default:
-			return fmt.Errorf("ospf6 interface %s: network must be broadcast or point-to-point", oi.Name)
+			if !validOSPFNetwork(oi.Network) { // ospf_p2mp.go
+				return fmt.Errorf("ospf6 interface %s: unknown network type %q", oi.Name, oi.Network)
+			}
 		}
 		if oi.Area == o.Area {
 			oi.Area = ""
@@ -127,9 +137,6 @@ func (c *Config) validateOSPF6() error {
 		}
 		if err := oi.Auth.validate("ospf6 interface " + oi.Name); err != nil {
 			return err
-		}
-		if !o.v3 && oi.Auth != nil && oi.Auth.KeyChain != "" {
-			return fmt.Errorf("ospf6 interface %s: a key chain needs \"router ospfv3\"", oi.Name)
 		}
 		if oi.Cost < 0 || oi.Cost > 65535 || oi.HelloInterval < 0 || oi.DeadInterval < 0 {
 			return fmt.Errorf("ospf6 interface %s: bad cost or timer", oi.Name)

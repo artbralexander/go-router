@@ -409,7 +409,7 @@ docker exec -d go-router ip netns exec msrc ping -I 10.95.0.100 -t 8 -c 150 -i 0
 rcvd() { docker exec frr-ospf sh -c "grep \"^$1 \" /tmp/mrcv.out" | awk '{exit !($2 >= 4)}'; }
 wait_for 90 "receiver behind FRR gets 239.9.9.9 (RP on go-router)" rcvd 239.9.9.9
 wait_for 90 "receiver behind FRR gets 239.8.8.8 (RP on FRR: go-router registers the source)" rcvd 239.8.8.8
-check "go-router: (S,G) state for 239.9.9.9 in the mroute table" sh -c 'docker exec go-router bgprouter cli -c "show ip mroute" | grep -q "(10.95.0.100, 239.9.9.9)"'
+wait_for 30 "go-router: (S,G) state for 239.9.9.9 in the mroute table" sh -c 'docker exec go-router bgprouter cli -c "show ip mroute" | grep -q "(10.95.0.100, 239.9.9.9)"'
 check "go-router: (*,G) for 239.9.9.9 has FRR as a downstream receiver" sh -c 'docker exec go-router bgprouter cli -c "show ip mroute" | grep -A4 "(\*, 239.9.9.9)" | grep -q "Outgoing"'
 check "go-router: first-hop router state for 239.8.8.8" sh -c 'docker exec go-router bgprouter cli -c "show ip mroute" | grep -q "(10.95.0.100, 239.8.8.8)"'
 check "FRR: (S,G) for 239.9.9.9 in the mroute table" sh -c 'docker exec frr-ospf vtysh -c "show ip mroute" | grep -q "239.9.9.9"'

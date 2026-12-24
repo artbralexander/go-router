@@ -31,6 +31,7 @@ func ipsecGuardRoutes(map[int]bool) ([]ipsecGuard, error)              { return 
 func ipsecGuardsLeft() ([]ipsecGuard, error)                           { return nil, errNotLinux }
 func ipsecSetShield(ipsecShield, bool) error                           { return errNotLinux }
 func ipsecSetGuards([]ipsecGuard, bool) error                          { return errNotLinux }
+func ipsecAcquires(context.Context, func(uint32, cmapPkt)) error       { return errNotLinux }
 func cleanXFRM() (int, error)                                          { return 0, errNotLinux }
 func xfrmInUse() bool                                                  { return false }
 
@@ -153,6 +154,13 @@ func openIGMPSocket(*ifaceInfo) (pktConn, error)      { return nil, errNotLinux 
 func openAutoRPSocket(*ifaceInfo) (autoRPConn, error) { return nil, errNotLinux }
 func openPIMUnicast(string) (pimUniConn, error)       { return nil, errNotLinux }
 func newMrouteDP(uint32, string) (mrouteDP, error)    { return nil, errNotLinux }
+func openGroupMember(*ifaceInfo, netip.Addr, netip.Addr) (io.Closer, error) {
+	return nil, errNotLinux
+}
+func openPIM6Socket(*ifaceInfo) (pktConn, error)    { return nil, errNotLinux }
+func openMLDSocket(*ifaceInfo) (pktConn, error)     { return nil, errNotLinux }
+func openPIM6Unicast(string) (pimUniConn, error)    { return nil, errNotLinux }
+func newMroute6DP(uint32, string) (mrouteDP, error) { return nil, errNotLinux }
 
 // applySSH needs a Linux host with OpenSSH.
 func applySSH(c *SSHConfig) error {
@@ -203,7 +211,10 @@ func vppProcAttr() *syscall.SysProcAttr { return nil }
 
 func vppKillStale(string) error { return nil }
 
-func newL2Dataplane() (l2Dataplane, error) { return nil, errNotLinux }
+func newL2Dataplane() (l2Dataplane, error)           { return nil, errNotLinux }
+func newEVPNMPLSKernel(*evL2) (evpnDataplane, error) { return nil, errNotLinux }
+
+func openL2TPSocket(l2tpPath, func([]byte)) (l2tpSock, error) { return nil, errNotLinux }
 
 // connection tracking (ct_linux.go)
 func conntrackDump(string) ([]CTEntry, error)   { return nil, errNotLinux }
@@ -309,6 +320,8 @@ func (kernelAccess) uplink(string) (accessUplink, bool)          { return access
 func (kernelAccess) isUp(string) (bool, int)                     { return false, 0 }
 func (kernelAccess) setUp(string, bool) error                    { return errNotLinux }
 func (kernelAccess) ip(...string) error                          { return errNotLinux }
+func (kernelAccess) nft(string) error                            { return errNotLinux }
+func (kernelAccess) flushNAT(netip.Addr)                         {}
 func (kernelAccess) sysctl(string, string) (string, error)       { return "", errNotLinux }
 func (kernelAccess) newCLATFast(int, clatSnap) (clatFast, error) { return nil, errNotLinux }
 
@@ -356,6 +369,9 @@ func openGuardBackend() (guardBackend, error) { return nil, errNotLinux } // lan
 func guardCleanupStale()                      {}
 func openDot1xBackend() (dot1xBackend, error) { return nil, errNotLinux } // dot1x_linux.go
 func dot1xCleanupStale()                      {}
+
+func openMACsecBackend() (macsecBackend, error) { return nil, errNotLinux } // macsec_linux.go
+func macsecCleanupStale()                       {}
 
 func openTCBackend() (tcBackend, error) { return nil, errNotLinux } // tcprog_linux.go
 func tcCleanupStale(*Config)            {}

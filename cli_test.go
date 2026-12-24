@@ -19,6 +19,8 @@ func TestCLIParse(t *testing.T) {
 		{"sh isis nei", "IS-IS neighbor adjacencies", nil},
 		{"show ipv6 route isis", "Isis routes", nil},
 		{"clear ip bgp 10.0.0.1", "BGP neighbor address to clear", []string{"10.0.0.1"}},
+		{"clear ipv6 ospf neighbor 192.0.2.1", "Neighbor ID", []string{"192.0.2.1"}},
+		{"clear ipv6 ospf neighbor eth1", "Every neighbor on this interface", []string{"eth1"}},
 		{"clear ip bgp *", "Clear all peers", []string{"*"}},
 		{"show i", "% Ambiguous command", nil},
 		{"show ip bgp bogus", "% Invalid input", nil},
