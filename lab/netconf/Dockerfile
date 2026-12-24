@@ -1,7 +1,7 @@
 # The NETCONF lab's image: the RESTCONF lab's (router, libyang, published modules) plus
 # ncclient, the usual Python client, and the published modules only NETCONF needs.
 FROM bgplab-restconf
-RUN apk add --no-cache openssh-client py3-lxml py3-paramiko
+RUN apk add --no-cache openssh-server openssh-client py3-lxml py3-paramiko
 RUN pip install --break-system-packages -q ncclient
 RUN cd /yang && \
 	for m in ietf-netconf@2011-06-01 ietf-netconf-monitoring@2010-10-04 ietf-netconf-notifications@2012-02-06 \

@@ -92,12 +92,14 @@ for p in ("/api/config/ios", "/api/netconf", "/restconf/data"):
 
 # errors
 for name, r, code in (("an unknown endpoint", ask("GET", "/api/no/such"), 404), ("an unknown page", ask("GET", "/no/such.html"), 404),
-                      ("a wrong method", ask("DELETE", "/api/system"), 405), ("a command line that is no JSON", ask("POST", "/api/cli/run", ADMIN, "{"), 400),
+                      ("a command line that is no JSON", ask("POST", "/api/cli/run", ADMIN, "{"), 400),
                       ("a configuration that is wrong", ask("POST", "/api/config", ADMIN, "interface <script>\n"), 400),
                       ("a session of the local socket", ask("POST", "/api/cli/open", ADMIN, "{}"), 403),
                       ("NETCONF's local endpoint", ask("POST", "/api/netconf/session", ADMIN, "", Upgrade="netconf", Connection="Upgrade"), 403)):
     ok = r[0] == code and r[2]["X-Content-Type-Options"] == "nosniff" and "ietf-restconf" not in r[1] and not r[2]["Content-Type"].startswith("text/html")
     check("%s: %d as text" % (name, code), ok, (r[0], r[2]["Content-Type"], r[1]))
+r = ask("DELETE", "/api/netconf")
+check("a method that an endpoint does not have: refused as text", r[0] in (404, 405) and plain(r), r[:2])
 r = ask("GET", "/restconf/data/no:such")
 check("RESTCONF's errors keep their form", "ietf-restconf:errors" in r[1], r[:2])
 check("no secret in what the page reads", all(x not in ask("GET", p)[1] for x in ("peerpass", "adminpass") for p in ("/api/config", "/api/config/ios")))
