@@ -30,7 +30,8 @@ import (
 //   - each announces with an Ethernet A-D route of the VNI whether it forwards and whether
 //     it could (gwFwd, gwReady, in the community that RFC 8214 has for this). One that
 //     starts, or has been without any session, waits for the others' routes before it says
-//     anything;
+//     anything but that it starts. Of two that start together, the one that will be
+//     elected goes first;
 //   - the election is the modulo of RFC 7432 among those that could. A gateway that lost
 //     all VTEPs or all PEs is not one, unless that is true for all;
 //   - the one that is not elected any more stops first and says so; the elected one starts
@@ -53,9 +54,10 @@ const (
 	gwBlockMax   = 300 * time.Second
 
 	// the flags of the A-D route
-	gwReady   = 1 // does not forward, and could
-	gwFwd     = 2 // forwards
-	gwFwdLost = 3 // forwards although a side is lost
+	gwReady   = 1      // does not forward, and could
+	gwFwd     = 2      // forwards
+	gwFwdLost = 3      // forwards although a side is lost
+	gwStarts  = 0x8000 // listens before it takes part in the election; a reserved bit of the community
 )
 
 // gwDataplane is what the gateways need of the kernel besides evpnDataplane.
@@ -86,6 +88,7 @@ type evpnGW struct {
 	why    string
 	winner netip.Addr
 	since  time.Time
+	born   time.Time // it waits gwWait from here, too
 
 	xside, mside gwSide
 	heard        map[netip.Addr]*gwHeard // probes, by router
@@ -233,7 +236,7 @@ func (s *evpnMS) setPlan(plans []gwPlan, site uint64) {
 		s.site, s.esi = site, multisiteESI(site)
 		s.ready = false
 		for _, g := range s.e.gateways() {
-			g.esi = s.esi
+			g.esi, g.born = s.esi, s.e.now()
 			g.blockUntil, g.block = time.Time{}, 0
 			clear(g.heard)
 		}
@@ -245,7 +248,7 @@ func (s *evpnMS) setPlan(plans []gwPlan, site uint64) {
 		}
 		g := v.gw
 		if g == nil {
-			g = &evpnGW{x: s.e, xv: v, esi: s.esi, heard: map[netip.Addr]*gwHeard{}, side: map[string]uint8{}, held: map[string]bool{}, since: s.e.now()}
+			g = &evpnGW{x: s.e, xv: v, esi: s.esi, heard: map[netip.Addr]*gwHeard{}, side: map[string]uint8{}, held: map[string]bool{}, since: s.e.now(), born: s.e.now()}
 			v.gw = g
 		} else if g.plan.EVI != p.EVI {
 			g.unpair()
@@ -283,6 +286,7 @@ func pairGateways(x, m *EVPN) {
 		g.unpair()
 		if mv != nil {
 			g.m, g.mv, mv.gw = m, mv, g
+			g.born = x.now() // another gateway may start at the same moment
 			g.sync()
 		}
 	}
@@ -554,7 +558,7 @@ func (s *evpnMS) peer(a netip.Addr, vni uint32) (flags uint16, ok bool) {
 	m := s.e.mh
 	for n := range m.index[s.esi] {
 		if r := m.routes[n]; r.typ == evpnEthAD && r.vni == vni && r.vtep == a {
-			return r.flags & 3, true
+			return r.flags & (3 | gwStarts), true
 		}
 	}
 	return 0, false
@@ -588,7 +592,7 @@ func (s *evpnMS) run() (next time.Duration) {
 	case synced && !s.ready:
 		s.ready, s.readyAt = true, now
 	}
-	waiting := !s.ready || !soon(s.readyAt.Add(gwWait))
+	synced = s.ready && soon(s.readyAt.Add(gwWait))
 	cands, _ := s.e.mh.peersOf(s.esi)
 	s.meet(cands)
 	type change struct {
@@ -598,6 +602,7 @@ func (s *evpnMS) run() (next time.Duration) {
 	var opens []change
 	flags := map[*evpnGW]int{}
 	for _, g := range gws {
+		waiting := !synced || !soon(g.born.Add(gwWait))
 		want, why := true, "no site number: this gateway always joins the sides"
 		able := true
 		if s.site != 0 {
@@ -617,8 +622,10 @@ func (s *evpnMS) run() (next time.Duration) {
 		}
 		g.sync() // the pseudowires are blocked by now, perhaps
 		switch fwd := want || g.forwards(); {
-		case waiting && !fwd:
+		case !s.ready && !fwd:
 			flags[g] = -1
+		case waiting && !fwd:
+			flags[g] = gwStarts
 		case fwd && able:
 			flags[g] = gwFwd
 		case fwd:
@@ -628,9 +635,10 @@ func (s *evpnMS) run() (next time.Duration) {
 		}
 	}
 	// a gateway that stops has stopped when it says so, one that starts says so before
-	s.advertise(gws, flags, !waiting)
+	s.advertise(gws, flags, synced)
 	for _, c := range opens {
 		s.set(c.g, true, now)
+		s.probed = time.Time{} // the others hear of it at once
 	}
 	if soon(s.probed.Add(gwProbeEvery)) {
 		s.probed = now
@@ -731,18 +739,23 @@ func (s *evpnMS) elect(g *evpnGW, cands []dfCandidate, waiting bool, now time.Ti
 	}
 	var all []dfCandidate
 	var others []netip.Addr // that say they forward
+	var start []dfCandidate // the election as it will be, with those that start
 	for _, c := range cands {
 		fl, ok := s.peer(c.Addr, g.xv.vni)
 		if !ok {
 			continue
 		}
-		c.NoAC = fl == 0 || fl == gwFwdLost
+		starts := c
+		starts.NoAC = fl == 0 || fl == gwFwdLost
+		start = append(start, starts)
+		c.NoAC = starts.NoAC || fl == gwStarts
 		all = append(all, c)
-		if fl >= gwFwd {
+		if fl == gwFwd || fl == gwFwdLost {
 			others = append(others, c.Addr)
 		}
 	}
-	all = append(all, dfCandidate{Addr: me, AC: true, NoAC: lost != ""})
+	mine := dfCandidate{Addr: me, AC: true, NoAC: lost != ""}
+	all, start = append(all, mine), append(start, mine)
 	w, rule := electDF(all, s.esi, g.xv.vni)
 	g.winner = w.Addr
 	if want, able, why = w.Addr == me, lost == "", rule; lost != "" {
@@ -751,7 +764,7 @@ func (s *evpnMS) elect(g *evpnGW, cands []dfCandidate, waiting bool, now time.Ti
 	// others whose probes arrive, unless they say that they have stopped
 	var near *gwHeard
 	for _, h := range g.heard {
-		if fl, ok := s.peer(h.VTEP, g.xv.vni); ok && fl < gwFwd || h.Site != s.site || now.Sub(h.last()) >= gwProbeHold {
+		if fl, ok := s.peer(h.VTEP, g.xv.vni); ok && fl != gwFwd && fl != gwFwdLost && fl != gwStarts || h.Site != s.site || now.Sub(h.last()) >= gwProbeHold {
 			continue
 		}
 		if near == nil || h.VTEP.Less(near.VTEP) {
@@ -766,6 +779,12 @@ func (s *evpnMS) elect(g *evpnGW, cands []dfCandidate, waiting bool, now time.Ti
 		soon(near.last().Add(gwProbeHold))
 		return false, able, fmt.Sprintf("gateway %s still forwards: its frames arrive, its routes do not", near.VTEP)
 	case !g.open:
+		// two that start together: the one that will be elected goes first
+		if w, _ := electDF(start, s.esi, g.xv.vni); w.Addr != me {
+			if fl, _ := s.peer(w.Addr, g.xv.vni); fl == gwStarts {
+				return false, able, fmt.Sprintf("gateway %s starts and will be elected", w.Addr)
+			}
+		}
 	case len(others) > 0 && others[0].Less(me):
 		s.e.log.Warn("evpn multisite: two gateways forward for a bridge domain, this one stops", "bridge-domain", g.plan.BD, "other", others[0])
 		return false, able, fmt.Sprintf("gateway %s forwards too", others[0])

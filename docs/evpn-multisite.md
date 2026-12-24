@@ -87,7 +87,9 @@ the other side is a VPLS, an ordinary VTEP that blocks its pseudowires (LDP stat
 - **Seen over both sides.** The routes for the election (type 4 and type 1) go over every BGP
   session with the EVPN family, so the gateways know of each other as long as one path is left.
 - **Start.** A gateway that starts, or has lost all sessions, waits until its neighbors have sent all
-  routes (End-of-RIB) and 3 seconds more, on standby.
+  routes (End-of-RIB) and 3 seconds more, on standby. It says meanwhile that it starts, so that of two
+  that start together only the one that will be elected goes on. The same 3 seconds apply to a VNI or an instance
+  that is added later.
 - **Handover.** The gateway that gives the role up stops first and then says so; the other one
   starts when it has heard it. When a gateway fails, the other one starts when BGP
   has withdrawn its routes and nothing was heard of it on the sides (below) for a second. Use

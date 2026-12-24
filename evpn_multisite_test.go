@@ -34,6 +34,7 @@ const (
 type msEntry struct {
 	port string
 	ext  bool
+	at   time.Time // last heard
 }
 
 // msRouter is a router.
@@ -104,6 +105,11 @@ type msEVD struct {
 }
 
 func (n *msRouter) local(skip string) (out []localMAC, _ error) {
+	for mac, e := range n.fdb {
+		if !e.ext && n.net.clock.Sub(e.at) >= 300*time.Second {
+			delete(n.fdb, mac)
+		}
+	}
 	for _, mac := range slices.Sorted(maps.Keys(n.fdb)) {
 		if e := n.fdb[mac]; e.port != skip {
 			p := e.port
@@ -119,7 +125,7 @@ func (n *msRouter) local(skip string) (out []localMAC, _ error) {
 func (d *msX) LocalFDB(*evpnVNI) ([]localMAC, error) { return d.n.local(msVX) }
 func (d *msM) LocalFDB(*evpnVNI) ([]localMAC, error) { return d.n.local(msEV) }
 func (d *msX) AddRemoteMAC(_ *evpnVNI, m net.HardwareAddr, a netip.Addr) error {
-	d.n.vxfdb[m.String()], d.n.fdb[m.String()] = a, msEntry{msVX, true}
+	d.n.vxfdb[m.String()], d.n.fdb[m.String()] = a, msEntry{port: msVX, ext: true}
 	return nil
 }
 func (d *msX) DelRemoteMAC(_ *evpnVNI, m net.HardwareAddr, _ netip.Addr) error {
@@ -158,7 +164,7 @@ func (d *msX) SendProbe(_ *evpnVNI, frame func(uint8) []byte) {
 }
 
 func (d *msEVD) SetMAC(evi uint32, mac []byte, id uint32) error {
-	d.n.fdb[hwText(mac)] = msEntry{msEV, true}
+	d.n.fdb[hwText(mac)] = msEntry{port: msEV, ext: true}
 	return d.evFake.SetMAC(evi, mac, id)
 }
 func (d *msEVD) DelMAC(evi uint32, mac []byte) error {
@@ -259,7 +265,7 @@ func (w *msNet) send(host, dst string) map[string]int {
 			return
 		}
 		if port == msAC || isPWPort(port) {
-			n.fdb[host] = msEntry{port, false}
+			n.fdb[host] = msEntry{port, false, n.net.clock}
 		}
 		split := func(p string) bool { return p == msEV || isPWPort(p) }
 		give := func(p, mac string) {
@@ -1041,8 +1047,9 @@ func testMultisiteRandom(t *testing.T, kind string, seed int64) {
 		delete(w.at, twin)
 		w.pass(20 * time.Second)
 		w.announce()
-		// an address that moved too often stays where it was for three minutes
-		w.pass(200 * time.Second)
+		// an address that moved too often stays where it was for three minutes; what a
+		// pseudowire has learned wins over a route until it ages (RFC 8560)
+		w.pass(310 * time.Second)
 		w.announce()
 		w.pass(6 * time.Second)
 		w.announce()
