@@ -169,6 +169,9 @@ recover() {
   wait_for 120 "$1: session with fb back" est 10.97.2.3
   wait_for 120 "$1: traffic via fb again" sh -c "[ \$(docker exec bx-go ip route show proto bgp | grep '/26 via 10.97.2.3' | wc -l) -ge $PREFIXES ]"
 }
+# the profile above restarted both sessions: every prefix has to be back, not only the first
+wait_for 120 "all prefixes via fb again" sh -c "[ \$(docker exec bx-go ip route show proto bgp | grep '/26 via 10.97.2.3' | wc -l) -ge $PREFIXES ]"
+wait_for 120 "and in fa's kernel" sh -c "[ \$(docker exec bx-fa ip route show proto bgp | grep -cE '^10\.(6|7)[0-9]\..*/26') -ge $PREFIXES ]"
 wait_for 20 "fa reaches the prefixes" docker exec bx-fa ping -I 10.97.99.1 -c 3 -i 0.2 -W 1 10.60.0.1
 declare -A R
 base=$(loss 5 true)
