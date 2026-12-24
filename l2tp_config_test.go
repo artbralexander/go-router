@@ -240,3 +240,55 @@ func TestL2TPNetlinkBodies(t *testing.T) {
 		}
 	}
 }
+
+// L2TPv3 pseudowires and EVPN over MPLS in one router, without "mpls ip": each part has
+// its own bridge domains, and a change of one leaves the other's unit alone.
+func TestL2TPBesideEVPNMPLS(t *testing.T) {
+	text := strings.Replace(evMPLSConfig, "!\nend\n", "", 1) + `pseudowire-class X
+ encapsulation l2tpv3
+ ip local interface Loopback0
+!
+l2vpn vfi context REMOTE
+ vpn id 30
+ member 192.0.2.7 encapsulation l2tpv3 pw-class X
+!
+bridge-domain 30
+ member eth8
+ member vfi REMOTE
+!
+interface eth9
+ xconnect 192.0.2.2 7 encapsulation l2tpv3 pw-class X
+!
+end
+`
+	c, err := parseIOS(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.MPLS = nil // whether or not the core has it
+	if err := c.validateL2VPN(); err != nil {
+		t.Fatal(err)
+	}
+	if c.evpnBridgesOnly() || !c.L2VPN.usesL2TP() || c.L2VPN.usesMPLS() {
+		t.Errorf("evpnBridgesOnly %v, usesL2TP %v, usesMPLS %v", c.evpnBridgesOnly(), c.L2VPN.usesL2TP(), c.L2VPN.usesMPLS())
+	}
+	if p, idle := planEVPNMPLS(c); p == nil || len(p.EVIs) != 2 || len(idle) != 0 {
+		t.Errorf("instances %+v, idle %v", p, idle)
+	}
+	if b := l2vpnSpecOf(c).L.BridgeDomains; len(b) != 1 || b[0].ID != 30 {
+		t.Errorf("the pseudowire manager's bridge domains: %+v", b)
+	}
+	before := l2vpnSpecOf(c)
+	d, err := parseIOS(strings.Replace(text, " member eth3\n", "", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, l2vpnSpecOf(d)) {
+		t.Error("a port of an EVPN instance changes the pseudowires' unit")
+	}
+	for _, n := range []string{"eth3", "eth8", "eth9"} {
+		if !strings.Contains(vppPortModes(c)[n], "L2VPN") && !strings.Contains(vppPortModes(c)[n], "EVPN") {
+			t.Errorf("on VPP %s is %q", n, vppPortModes(c)[n])
+		}
+	}
+}

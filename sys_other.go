@@ -153,6 +153,13 @@ func openIGMPSocket(*ifaceInfo) (pktConn, error)      { return nil, errNotLinux 
 func openAutoRPSocket(*ifaceInfo) (autoRPConn, error) { return nil, errNotLinux }
 func openPIMUnicast(string) (pimUniConn, error)       { return nil, errNotLinux }
 func newMrouteDP(uint32, string) (mrouteDP, error)    { return nil, errNotLinux }
+func openGroupMember(*ifaceInfo, netip.Addr, netip.Addr) (io.Closer, error) {
+	return nil, errNotLinux
+}
+func openPIM6Socket(*ifaceInfo) (pktConn, error)    { return nil, errNotLinux }
+func openMLDSocket(*ifaceInfo) (pktConn, error)     { return nil, errNotLinux }
+func openPIM6Unicast(string) (pimUniConn, error)    { return nil, errNotLinux }
+func newMroute6DP(uint32, string) (mrouteDP, error) { return nil, errNotLinux }
 
 // applySSH needs a Linux host with OpenSSH.
 func applySSH(c *SSHConfig) error {
@@ -203,7 +210,8 @@ func vppProcAttr() *syscall.SysProcAttr { return nil }
 
 func vppKillStale(string) error { return nil }
 
-func newL2Dataplane() (l2Dataplane, error) { return nil, errNotLinux }
+func newL2Dataplane() (l2Dataplane, error)           { return nil, errNotLinux }
+func newEVPNMPLSKernel(*evL2) (evpnDataplane, error) { return nil, errNotLinux }
 
 func openL2TPSocket(l2tpPath, func([]byte)) (l2tpSock, error) { return nil, errNotLinux }
 

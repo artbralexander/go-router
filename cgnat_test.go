@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net"
@@ -1087,5 +1088,29 @@ func TestParseNftKeys(t *testing.T) {
 	got := parseNftKeys(nftKeysSeed())
 	if len(got) != 2 || !slices.Equal(got[0], []byte{10, 0, 0, 1}) || !slices.Equal(got[1], []byte{10, 0, 0, 2}) {
 		t.Errorf("%v", got)
+	}
+}
+
+type brokenCGN struct{ *fakeCGN }
+
+func (brokenCGN) objects() ([]nftObject, error) { return nil, errors.New("no answer") }
+
+// Looking for what an earlier run left must not keep a router without carrier-grade NAT from
+// starting; one that needs it is told.
+func TestCGNUnusedNeverStopsTheStart(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "nft"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	old := cgnStateFile
+	cgnStateFile = filepath.Join(dir, "state")
+	defer func() { cgnStateFile = old }()
+	g := newCGNEngine(brokenCGN{newFakeCGN()})
+	if err := g.apply(&cgnPlan{}, nil); err != nil {
+		t.Errorf("without a configuration: %v", err)
+	}
+	if err := g.apply(&cgnPlan{Rules: "x"}, nil); err == nil {
+		t.Error("a table that cannot be read is no error although it is needed")
 	}
 }

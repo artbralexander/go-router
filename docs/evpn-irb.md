@@ -143,7 +143,8 @@ releases them earlier.
 On an [Ethernet segment](evpn-multihoming.md) each VTEP keeps the addresses the other one hears:
 it has the neighbour entry, so it routes to its own link, and advertises the address too, marked
 as a proxy. Remote VTEPs get one host route with both VTEPs as next hops, without
-`maximum-paths`. When no VTEP of the segment hears the host any more, each asks it; the address
+`maximum-paths`. When one of them loses the segment, all host routes move to the other with one
+message ([mass withdrawal](evpn-multihoming.md#how-it-works)). When no VTEP of the segment hears the host any more, each asks it; the address
 goes when nobody gets an answer.
 
 ### Suppression
@@ -252,7 +253,7 @@ FRR 10.2.1 and NX-OS 10; `-` where we have not checked.
 | Primary address for type 5 (`advertise-pip`) | not needed: no VTEP address is shared between routers here | yes | yes, for vPC |
 | Host routes on several VTEPs of a segment | equal cost, automatic | equal cost, with next hop groups | equal cost |
 | BUM traffic | ingress replication | ingress replication, or PIM | both |
-| IPv6 underlay | no | - | yes, on some models |
+| IPv6 underlay | [yes](evpn.md#ipv6-underlay) | yes, since 10.6 | yes, on some models |
 | Type 5 with a gateway address (RFC 9136 overlay index) | sent as 0, ignored on receipt | yes (`enable-resolve-overlay-index`) | yes, with some releases |
 | Type 6, 7, 8 (IGMP proxy) | no | no | yes, on some models |
 | VLAN-aware bundle service | no | no | no |
@@ -260,8 +261,6 @@ FRR 10.2.1 and NX-OS 10; `-` where we have not checked.
 What is missing and why:
 
 - **Tunable duplicate detection, own sticky MACs**: small; nobody has needed them here yet.
-- **IPv6 underlay**: the VXLAN devices, flood entries, multihoming filters and VPP's tunnels are
-  written for IPv4 VTEP addresses. A project of its own.
 - **Multicast underlay**: replaces ingress replication in fabrics with many VTEPs and needs PIM
   between them; ingress replication serves the sizes a software router is used in.
 - **Gateway address in type 5 routes**: useful for virtual routers that move between VTEPs. It needs

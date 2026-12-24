@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"sync"
@@ -146,6 +147,7 @@ type igmpSub struct {
 
 type pimLab struct {
 	t       *testing.T
+	v6      bool // PIM for IPv6 and MLD: interfaces get link-local addresses beside the global ones
 	ctx     context.Context
 	mu      sync.Mutex
 	segs    map[string]*pimSegment
@@ -203,6 +205,11 @@ func (l *pimLab) router(name, rid string, cfg PIMConfig, routes []pimRoute, ifs 
 		p := netip.MustParsePrefix(f.addr)
 		ifn := name + "-" + string(rune('a'+n))
 		info := &ifaceInfo{Name: ifn, Index: 10 + n, MTU: 1500, Addr: p.Addr(), Prefix: p.Masked(), Bits: p.Bits()}
+		if l.v6 {
+			b := p.Addr().As16()
+			info = &ifaceInfo{Name: ifn, Index: 10 + n, MTU: 1500, Addr: ip(fmt.Sprintf("fe80::%d", b[15])), Addr6: []netip.Prefix{p}}
+			info.LL = info.Addr
+		}
 		r.ifs[ifn] = info
 		r.seg[ifn] = f.seg
 		cfg.Interfaces = append(cfg.Interfaces, PIMIfaceConf{Name: ifn, DRPriority: f.prio, IGMPVersion: f.igmp})
@@ -210,7 +217,7 @@ func (l *pimLab) router(name, rid string, cfg PIMConfig, routes []pimRoute, ifs 
 		l.byAddr[p.Addr()] = r
 		l.mu.Unlock()
 	}
-	p, err := newPIM(&cfg, ip(rid), nil)
+	p, err := newPIMAF(l.v6, &cfg, ip(rid), nil)
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -291,7 +298,7 @@ func (l *pimLab) unicast(from *pimLabRouter, src, dst netip.Addr, data []byte) {
 	var ifc *pimIface
 	to.pim.mu.Lock()
 	for _, i := range to.pim.ifaces {
-		if i.ifc.Addr == dst {
+		if i.owns(dst) {
 			ifc = i
 		}
 	}
@@ -303,12 +310,13 @@ func (l *pimLab) unicast(from *pimLabRouter, src, dst netip.Addr, data []byte) {
 	case to.pim.rx <- pimRx{ifc: ifc, data: data, src: src, dst: dst}:
 	default:
 	}
-	if typ, body, err := pimParse(data); err == nil && typ == pimRegister {
+	if typ, body, err := to.pim.parse(pimRx{src: src, dst: dst, data: data}); err == nil && typ == pimRegister {
 		if m, err := parsePIMRegister(body); err == nil && !m.Null && len(m.Packet) >= 20 {
 			to.mr.mu.Lock()
 			reg := to.mr.regVif
 			to.mr.mu.Unlock()
-			to.mr.receive(addr4(m.Packet[12:16]), addr4(m.Packet[16:20]), reg, m.Packet, 0)
+			s, g, _ := ipPacketAddrs(m.Packet)
+			to.mr.receive(s, g, reg, m.Packet, 0)
 		}
 	}
 }
@@ -413,6 +421,11 @@ func (m *fakeMR) vifsSnapshot() map[int]*ifaceInfo {
 }
 
 func dataPacket(s, g netip.Addr) []byte {
+	if s.Is6() {
+		b := append(nullRegisterPacket(s, g), 0, 0, 0, 0, 0, 0, 0, 0)
+		b[5], b[6], b[7] = 8, 17, 16
+		return b
+	}
 	b := make([]byte, 28)
 	b[0] = 0x45
 	binary.BigEndian.PutUint16(b[2:], 28)
@@ -479,7 +492,11 @@ func (h *pimHost) report() {
 	var recs []igmpRecord
 	for g, sub := range h.subs {
 		if !sub.v3 {
-			_ = h.conn.Send(g, encodeIGMPReportV2(g))
+			if h.lab.v6 {
+				_ = h.conn.Send(g, encodeMLDReport(icmp6MLDReport, g))
+			} else {
+				_ = h.conn.Send(g, encodeIGMPReportV2(g))
+			}
 			continue
 		}
 		if len(sub.sources) == 0 {
@@ -488,9 +505,7 @@ func (h *pimHost) report() {
 			recs = append(recs, igmpRecord{Type: igmpIsInclude, Group: g, Sources: sub.sources})
 		}
 	}
-	if len(recs) > 0 {
-		_ = h.conn.Send(igmpV3ReportDest, encodeIGMPReportV3(recs))
-	}
+	h.sendV3(recs)
 }
 
 func (h *pimHost) join(g string, v3 bool, sources ...string) {
@@ -509,10 +524,23 @@ func (h *pimHost) leave(g string) {
 	sub := h.subs[ip(g)]
 	delete(h.subs, ip(g))
 	h.mu.Unlock()
-	if !sub.v3 {
+	switch {
+	case sub.v3:
+		h.sendV3([]igmpRecord{{Type: igmpToInclude, Group: ip(g)}})
+	case h.lab.v6:
+		_ = h.conn.Send(allRoutersGroup6, encodeMLDReport(icmp6MLDDone, ip(g)))
+	default:
 		_ = h.conn.Send(allRoutersGroup, encodeIGMPLeave(ip(g)))
-	} else {
-		_ = h.conn.Send(igmpV3ReportDest, encodeIGMPReportV3([]igmpRecord{{Type: igmpToInclude, Group: ip(g)}}))
+	}
+}
+
+func (h *pimHost) sendV3(recs []igmpRecord) {
+	switch {
+	case len(recs) == 0:
+	case h.lab.v6:
+		_ = h.conn.Send(mldV2ReportDest, encodeMLDReportV2(recs))
+	default:
+		_ = h.conn.Send(igmpV3ReportDest, encodeIGMPReportV3(recs))
 	}
 }
 
