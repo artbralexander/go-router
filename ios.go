@@ -2603,6 +2603,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				if i.MTUIgnore {
 					add(ref, "ip ospf mtu-ignore")
 				}
+				for _, l := range i.FRRIface.lines() { // igp_frr.go
+					add(ref, "ip ospf "+l)
+				}
 				switch a := i.Auth; {
 				case a == nil:
 				case a.Type == "key-chain": // ospf_keychain.go

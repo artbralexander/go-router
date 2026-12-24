@@ -465,6 +465,7 @@ type OSPFIfaceConf struct {
 	// RetransmitInterval and TransmitDelay are seconds; 0 means 5 and 1 (ospf_ifopts.go).
 	RetransmitInterval int `json:"retransmit_interval,omitempty"`
 	TransmitDelay      int `json:"transmit_delay,omitempty"`
+	FRRIface               // igp_frr.go
 }
 
 // ISISAuth is an IS-IS authentication key: cleartext (RFC 1195), HMAC-MD5
@@ -513,6 +514,7 @@ type ISISConfig struct {
 	// RedistOptions: per protocol "metric N" and "route-map NAME" (protocols area, isis_redist.go).
 	RedistOptions map[string]IGPRedist `json:"redistribute_options,omitempty"`
 	LinkState     *LSDistribute        `json:"distribute_link_state,omitempty"`             // bgp_ls.go
+	FastReroute   *FRRConfig           `json:"fast_reroute,omitempty"`                      // igp_frr.go
 	RedistLevels  map[string]string    `json:"redistribute_levels,omitempty"`               // protocol -> level-1|level-2|level-1-2 (isis_levels.go)
 	LeakRouteMap  string               `json:"leak_level2_into_level1_route_map,omitempty"` // filters the L2-into-L1 leak (isis_levels.go)
 }
@@ -535,7 +537,8 @@ type ISISIfaceConf struct {
 	// HelloPadding false disables padding hellos to the MTU.
 	HelloPadding *bool `json:"hello_padding,omitempty"`
 	// PrefixSuppress keeps the circuit's subnet out of the LSP (RFC 6860 style).
-	PrefixSuppress bool `json:"prefix_suppression,omitempty"`
+	PrefixSuppress bool     `json:"prefix_suppression,omitempty"`
+	FRR            *ISISFRR `json:"fast_reroute,omitempty"` // igp_frr.go
 }
 
 // StaticRoute is a manually configured route (administrative distance 1 by default).
@@ -782,6 +785,11 @@ func parseConfig(data []byte) (*Config, error) {
 	}
 	if err := c.validateISISRedist(); err != nil { // protocols area (isis_redist.go)
 		return nil, err
+	}
+	if c.ISIS != nil {
+		if err := c.ISIS.FastReroute.validate(&c, "isis"); err != nil { // igp_frr.go
+			return nil, fmt.Errorf("isis: %w", err)
+		}
 	}
 	if err := c.validateISISLevels(); err != nil { // isis_levels.go
 		return nil, err

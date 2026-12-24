@@ -2507,6 +2507,58 @@ JSON: `networks` (`prefix`, `area`), `passive_interface_default`,
 `timers_lsa_arrival` and `max_metric`
 (`administrative` or `on_startup`). Every referenced route-map must exist.
 
+## Fast reroute
+
+Loop-free alternates of OSPFv2, OSPFv3 and IS-IS ([routing.md](routing.md#fast-reroute)), with
+the commands of IOS. Nothing is computed without the first line of each block.
+
+```
+router ospf 1                    ! ipv6 router ospf N, router ospfv3 N and its address families the same
+ fast-reroute per-prefix enable [area A] prefix-priority low|high
+ fast-reroute per-prefix tie-break ATTRIBUTE [required] index 1-255
+ prefix-priority high route-map NAME
+!
+router isis
+ fast-reroute per-prefix level-1|level-2 all|route-map NAME
+ fast-reroute tie-break level-1|level-2 ATTRIBUTE 1-255
+!
+interface eth1
+ ip ospf fast-reroute per-prefix candidate disable     ! never a repair path
+ ip ospf fast-reroute per-prefix protection disable    ! no repair paths for the routes over it
+ ipv6 ospf fast-reroute per-prefix candidate|protection disable       ! also ospfv3 [N] [ipv4|ipv6]
+ isis fast-reroute candidate|protection level-1|level-2 disable
+```
+
+- `prefix-priority low` protects every prefix. `high` protects only those with priority high: host
+  routes (/32, /128), or what the route-map of `prefix-priority high` permits. A line with
+  `area` replaces the general one for that area.
+- `tie-break` lines replace the default order of the choice among several alternates. The
+  lowest index is looked at first; each line keeps the alternates that have the attribute, if
+  any has it. With `required` the others are out, even if none is left.
+
+  | Attribute | Prefers an alternate that |
+  |---|---|
+  | `primary-path` | is on a shortest path itself (equal cost) |
+  | `secondary-path` | is not |
+  | `interface-disjoint` | leaves through another interface |
+  | `broadcast-interface-disjoint` | also avoids the LAN of the primary next hop |
+  | `node-protecting` | also avoids the primary next hop router |
+  | `downstream` | is closer to the destination than this router |
+  | `lowest-metric` (`lowest-backup-path-metric` in IS-IS) | has the lowest metric |
+
+  IS-IS has no `interface-disjoint` lines. The attributes `srlg`, `linecard-disjoint` and
+  `load-sharing` of IOS are not supported.
+- Without `tie-break` lines the order is `primary-path`, `interface-disjoint`, `lowest-metric`,
+  `node-protecting`, `broadcast-interface-disjoint`.
+- A `distribute-list ... in` that refuses the alternate's next hop or interface for a prefix
+  leaves the prefix without one.
+- Changes apply in place. The adjacencies stay up.
+
+JSON: `fast_reroute` in `ospf`, `ospf6` and `isis` (`areas`: priority by area ID, `""` for all;
+`high_priority_route_map`; `levels`; `tie_break`), `fast_reroute_candidate_disable` and
+`fast_reroute_protection_disable` on OSPF interfaces, `fast_reroute` with lists of levels on
+IS-IS interfaces.
+
 ## OSPF, OSPFv3 and IS-IS in a VRF
 
 ```

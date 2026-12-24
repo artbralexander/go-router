@@ -228,6 +228,7 @@ func cliTree() *cliNode {
 			param(addr, "Network in the routing table (longest match)").do(func(c *cliCtx, a []string) error { return c.showRouteDetail(fam, a[0]) }),
 			param(pfx, "Exact prefix").do(func(c *cliCtx, a []string) error { return c.showRouteDetail(fam, a[0]) }),
 			kw("summary", "Summary of all routes").do(func(c *cliCtx, _ []string) error { return c.showRouteSummary(fam) }),
+			repairPathsNode(fam), // igp_frr_show.go
 		}
 		for _, p := range []string{"connected", "static", "bgp", "ospf", "isis", "dhcp", "pppoe"} {
 			p := p

@@ -872,6 +872,72 @@ list or map permits (a route-map's sets applied to the copy shown).
 - Changing only policy in the configuration triggers a soft reset of every session; no
   session goes down.
 
+### Fast reroute
+
+```
+router ospf 1
+ fast-reroute per-prefix enable prefix-priority low
+ipv6 router ospf 1
+ fast-reroute per-prefix enable prefix-priority low
+router isis
+ fast-reroute per-prefix level-2 all
+```
+
+Loop-free alternates (LFA, RFC 5286) for OSPFv2, OSPFv3 and IS-IS, off by default. After
+each SPF run the router computes, for each prefix, another neighbor that can take the
+traffic when the next hop fails: one whose own shortest path does not lead back through this
+router. The routing table keeps it beside the route and switches to it by itself, before the
+protocol has noticed the failure. The protocol converges afterwards at its own speed.
+All options are in [configuration.md](configuration.md#fast-reroute).
+
+- **What triggers the switch:** the link to the next hop loses its carrier or goes down,
+  or BFD reports the neighbor (`ip ospf bfd`, `ipv6 ospf bfd`, `isis bfd`). Configure BFD
+  wherever a neighbor can disappear while the link stays up, behind a switch for example.
+  Otherwise the dead interval or hold time decides, as without fast reroute.
+- **Equal-cost paths** need no alternate: with fast reroute, a path over a failed link or to
+  a lost neighbor is left out at once and the others carry on.
+- **Which alternate:** the policy of IOS as far as it applies: a path that is a shortest path
+  itself, then one through another interface, then the lowest metric, then one that avoids the
+  next hop router, then one that avoids its LAN. `tie-break` lines replace this list.
+- **Which routes:** those inside the area, from other areas and external ones. The alternate
+  is a neighbor in the area the route is computed in. An external route whose AS boundary
+  router is reached through several areas gets none, because a neighbor may prefer another
+  area. Routes over virtual links and sham links get none either.
+- `show ip route PREFIX` prints `Backup via ...`, with `in use` after a switch. `show ip
+  route repair-paths` lists the routes that have one. `show ip ospf fast-reroute`, `show ipv6
+  ospf fast-reroute` and `show isis fast-reroute` say what an alternate protects against, or
+  why a prefix has none.
+- Traffic that LDP label switches through this router follows the alternate too, if the
+  alternate has sent a label for the prefix.
+
+What to expect:
+
+- **Not every prefix has an alternate.** It depends on the topology and the metrics. In a
+  ring, the routers opposite the destination often have none. `show ... fast-reroute
+  prefix-summary` gives the share. Remote LFA (RFC 7490) and TI-LFA, which reach further, are
+  not implemented.
+- An alternate that is not `node-protecting` may fail with the primary if the whole next hop
+  router is gone, not only the link to it. Prefer node protection with `tie-break
+  node-protecting index 1`, or insist on it with `required`.
+- The distances the choice is based on are those before the failure. While the network
+  converges, routers can disagree for a moment and loop packets, as after any change; fast
+  reroute does not prevent this.
+- The computation takes one SPF run per neighbor after each own run.
+- Changing it does not touch adjacencies.
+
+**Measured** in `bash lab/fastreroute/verify.sh`: see
+[operations.md](operations.md#fast-reroute-lab).
+
+Internals: [igp_lfa.go](../igp_lfa.go) has the computation, which knows no protocol: a
+graph, adjacencies, and per route the nodes that attach the prefix.
+[igp_lfa_proto.go](../igp_lfa_proto.go) fills it from each protocol's SPF tree,
+[igp_frr.go](../igp_frr.go) has the configuration, and the switch is the one of the
+[BGP backup paths](#backup-paths-pic) ([rib_pic.go](../rib_pic.go)). A route knows only the
+nodes that attach its prefix at this router's best cost, so the distance computed for a
+neighbor is an upper bound; it stands on the smaller side of every inequality, which keeps
+the result loop-free. `lfaCalc.beyond` is asked when no neighbor will do, and
+`lfaRepair.labels` carries a label stack: that is where TI-LFA fits in.
+
 ### IGP graceful restart
 
 [igp_gr.go](../igp_gr.go) holds what OSPFv2 ([ospf_gr.go](../ospf_gr.go), RFC 3623) and
@@ -1085,8 +1151,8 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   chain with HMAC-SHA-1/256/384/512 (RFC 5709) or MD5 keys, selected by lifetime
   ([ospf_keychain.go](../ospf_keychain.go), [keychain.go](../keychain.go)). FRR lab:
   `bash lab/ospfauth/verify.sh` (also checks SPF/LSA throttling).
-- Not implemented: demand circuits, traffic engineering, segment routing, loop-free
-  alternates. [igp-parity.md](igp-parity.md) compares every feature with FRR.
+- Loop-free alternates: [fast reroute](#fast-reroute).
+- Not implemented: demand circuits, traffic engineering, segment routing. [igp-parity.md](igp-parity.md) compares every feature with FRR.
 
 ## OSPFv3
 
@@ -1274,7 +1340,8 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
   `metric N` of their `redistribute` line; a `route-map` there filters them and can set the
   metric ([isis_redist.go](../isis_redist.go)).
 - Not implemented: multi-topology IPv6, segment routing, graceful restart (RFC 8706; FRR's
-  isisd, the interop reference, has neither side), LFA.
+  isisd, the interop reference, has neither side). Loop-free alternates:
+  [fast reroute](#fast-reroute).
 
 Show commands: `show isis summary|interface [detail]|neighbors [detail]|database
 [level-1|level-2] [detail]|topology|hostname|route`.
