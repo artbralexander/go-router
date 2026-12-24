@@ -659,7 +659,11 @@ func buildIOSGrammar() map[string]*cliNode {
 				b.primary4 = map[string]netip.Prefix{}
 			}
 			b.primary4[b.iface] = p
+			ic.NoPrimary = false
 			return nil
+		}
+		if _, had := b.primary4[b.iface]; t[len(t)-1] == "secondary" && !had {
+			ic.NoPrimary = true // until a primary follows
 		}
 		ic.Addresses = appendUnique(ic.Addresses, p.String())
 		return nil
@@ -2457,7 +2461,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			p := netip.MustParsePrefix(a)
 			if p.Addr().Is4() {
 				line := fmt.Sprintf("ip address %s %s", p.Addr(), maskString(p.Bits()))
-				if v4 > 0 {
+				if v4 > 0 || ic.NoPrimary {
 					line += " secondary"
 				}
 				v4++

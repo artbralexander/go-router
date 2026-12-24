@@ -415,6 +415,10 @@ replaces the primary only, as on IOS. Before, the first secondary was lost as we
 configurations list the primary first and load as before. In a hand-written file whose
 `secondary` lines come before the primary, the first secondary is no longer dropped.
 
+Removing the primary address alone no longer turns the first secondary into the primary in
+the configuration: it stays `secondary`, and typing a primary again keeps it. A saved
+configuration with only `secondary` lines loads with the same addresses in the same order.
+
 ### Services in several VRFs
 
 `ip ssh server vrf`, `ip http vrf` and `snmp-server vrf` can now be repeated, with `default`

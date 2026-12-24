@@ -560,7 +560,10 @@ type InterfaceConf struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description,omitempty"`
 	Addresses   []string `json:"addresses,omitempty"` // CIDR, IPv4 and IPv6
-	VRF         string   `json:"vrf,omitempty"`       // "vrf forwarding NAME"
+	// NoPrimary: every IPv4 address was given as a secondary (the primary was removed). The
+	// kernel uses the first one; the next "ip address" is the primary and replaces none.
+	NoPrimary bool   `json:"no_primary,omitempty"`
+	VRF       string `json:"vrf,omitempty"` // "vrf forwarding NAME"
 	// MTU is the interface MTU ("mtu N", mtu.go); 0 leaves the device as it is.
 	MTU int `json:"mtu,omitempty"`
 	// VLANID is the dot1q tag of a subinterface (eth1.100); 0 means the name's suffix.

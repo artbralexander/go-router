@@ -153,6 +153,10 @@ interface eth2
 - Entering a secondary's address without `secondary` makes it the primary; the old primary
   is removed. `no ip address A M secondary` removes one secondary, `no ip address` every
   IPv4 address.
+- Removing the primary alone keeps the secondaries, and they stay secondaries in the
+  configuration: Linux uses the first one as the source address meanwhile, and the next
+  `ip address` without `secondary` is the primary again. (IOS refuses to remove a primary
+  before its secondaries.) JSON: `no_primary` of the interface.
 - The kernel's order follows the configuration, so that the primary is the source address
   Linux prefers. When the primary changes, the secondaries are taken off and set again right
   behind the new one: a moment without them, during which open connections stay up.
