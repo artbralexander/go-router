@@ -61,7 +61,7 @@ func (m *vmMap) lookup(k []byte) []byte {
 		}
 		return m.arr[i]
 	case 11:
-		if m.hash != nil { // fakePorts writes the entries as in a hash
+		if len(m.hash) > 0 { // fakePorts writes the entries as in a hash, guardVM into lpm
 			plen := int(binary.NativeEndian.Uint32(k))
 			for n := plen; n >= 0; n-- {
 				e := binary.NativeEndian.AppendUint32(nil, uint32(n))
