@@ -332,6 +332,18 @@ A receiver is known by its address and port: a line with the same ones replaces 
 JSON: `telemetry`, a list of `id`, `encoding`, `filter_xpath`, `stream`, `period`, `on_change`,
 `source_address`, `source_vrf` and `receivers` (`address`, `port`, `protocol`, `profile`, `path`).
 
+### NETCONF
+
+[netconf.md](netconf.md) explains it. It needs `ip ssh server` and an SSH user.
+
+```
+netconf-yang                                   ! the SSH subsystem netconf, and port 830
+netconf-yang ssh port 2830                     ! another port than 830
+netconf-yang feature candidate-datastore       ! changes go through a candidate and commit
+```
+
+JSON: `netconf` with `enabled`, `ssh_port` (0: 830) and `candidate_datastore`.
+
 ### Alerts by webhook and e-mail
 
 `call-home` sends a message when something goes wrong and when it is over

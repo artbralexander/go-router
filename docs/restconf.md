@@ -228,7 +228,6 @@ path with its module.
 
 | | |
 |---|---|
-| NETCONF | Planned; `netconf-yang` is not a command yet |
 | `ietf-subscribed-notifications` over RESTCONF | Subscriptions are configured, not made by clients |
 | Replay of streams, NMDA datastores (RFC 8527), YANG patch as an edit (RFC 8072) | Not supported, and not in the capabilities |
 | `config-false` conditions beyond equality, `or`, `*`, functions in a filter | Use several subscriptions |

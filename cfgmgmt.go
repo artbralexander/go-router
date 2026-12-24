@@ -325,6 +325,9 @@ func (cm *cfgManager) change(r *Router, cfg *Config, body []byte, m changeMeta) 
 		callHome.note(chPoint{Group: "configuration", Object: "running-config", Severity: sevNotice,
 			Text: fmt.Sprintf("The configuration was changed by %s from %s, revision %d", orStr(m.User, "unknown"), orStr(m.Source, "the API"), out.Revision)})
 	}
+	if m.Save {
+		netconfRT.changed("startup", m)
+	}
 	if m.Confirm > 0 {
 		out.Trial = cm.arm(cfgTrialFrom(old, checkpoint, out.Revision, m))
 	} else {
