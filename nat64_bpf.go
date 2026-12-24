@@ -36,7 +36,21 @@ type nat64ProgSpec struct {
 	map6    int
 	map4    int
 	stats   int
+	// clat makes it the customer side of 464XLAT (clat.go), which keeps no bindings:
+	// an IPv4 host is an address under this /96 prefix, or with a /128 the one address
+	// clat4. prefix is then the provider's, and map6 and map4 are not used.
+	clat  netip.Prefix
+	clat4 netip.Addr
+	// mapd makes it a MAP-T customer (map_run.go): only the ports of its set, and no
+	// traffic for customers with rules of their own.
+	mapd *mapDomain
+	mtu4 int32 // clat: longer IPv4 packets are left to the translator, which answers or fragments
 }
+
+const (
+	skbLen     = 0
+	skbGSOSize = 176 // in struct __sk_buff
+)
 
 // stack layout, below the frame pointer
 const (
@@ -54,11 +68,13 @@ func jmp32K(a *bpfAsm, op uint8, dst bpfReg, imm int32, to string) {
 	a.emit(bpfInsn{op: 0x06 | op | bpfK, dst: dst, imm: imm, jump: to}) // BPF_JMP32
 }
 
-// nat64Program generates the fast path. Only /96 prefixes are translated in the
-// kernel; for others it leaves every packet to the translator.
+// nat64Program generates the fast path. Only /96 prefixes, and as the clat's provider
+// prefix /64, are translated in the kernel; for others it leaves every packet to the translator.
 func nat64Program(s nat64ProgSpec) *bpfAsm {
 	a := newBPFAsm()
-	if s.prefix.Bits() != 96 {
+	clat := s.clat.IsValid()
+	wide := clat && s.prefix.Bits() == 64 // the address is in bytes 9-12 (RFC 6052)
+	if s.prefix.Bits() != 96 && !wide || clat && s.clat.Bits() != 96 && s.clat.Bits() != 128 {
 		a.movK(r0, tcActOK)
 		a.exit()
 		return a
@@ -115,15 +131,26 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 	}
 	// remote checks the IPv4 peer in r8, as nat64Snap.remoteTo4/remoteTo6 do;
 	// anything doubtful is left to the translator.
-	remote := func() {
-		a.movX(r1, r8)
+	unicast := func() { // the IPv4 address in r1
 		a.andK(r1, 0xff)
 		a.jK(bpfJEQ, r1, 0, "pass")
 		a.jK(bpfJEQ, r1, 127, "pass")
 		a.jK(bpfJGE, r1, 224, "pass")
-		nets := []netip.Prefix{nat64Range}
+	}
+	remote := func() {
+		a.movX(r1, r8)
+		unicast()
+		var nets []netip.Prefix
+		if !clat {
+			nets = append(nets, nat64Range)
+		}
 		if s.prefix == nat64WKP {
 			nets = append(nets, nonGlobal4...)
+		}
+		if s.mapd != nil {
+			for _, r := range s.mapd.fwd {
+				nets = append(nets, r.V4)
+			}
 		}
 		for _, p := range nets {
 			mask := make([]byte, 4)
@@ -133,6 +160,9 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 			a.movX(r1, r8)
 			a.and32K(r1, le32(mask))
 			jmp32K(a, bpfJEQ, r1, le32(p.Masked().Addr().AsSlice()), "pass")
+		}
+		if clat {
+			return
 		}
 		a.stx(bpfW, rFP, sKey, r8)
 		a.ldMapFD(r1, s.map4)
@@ -152,6 +182,9 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 		a.label(skip)
 	}
 	inject := func() {
+		if clat { // the marks of policy routing and multi-WAN were for the packet before
+			a.st(bpfW, r6, 8, 0)
+		}
 		a.movK(r1, s.ifindex)
 		a.movK(r2, bpfFIngress)
 		a.call(fnRedirect)
@@ -163,6 +196,39 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 		}
 	}
 	pfx := s.prefix.Addr().AsSlice()
+	var own []byte
+	if clat {
+		own = s.clat.Addr().AsSlice()
+	}
+	under := func(at int16, want []byte) { // the bytes at fp+at start with want
+		for i := 0; i < len(want); i += 4 {
+			a.ldx(bpfW, r1, rFP, at+int16(i))
+			jmp32K(a, bpfJNE, r1, le32(want[i:i+4]), "pass")
+		}
+	}
+
+	// portset leaves a packet to the translator, which drops it, unless its port at
+	// fp+port, or echo identifier at fp+id, is one of the customer's
+	portset := func(port, id int16, icmp int32) {
+		if s.mapd == nil || s.mapd.rule.PSIDLen == 0 {
+			return
+		}
+		r := &s.mapd.rule
+		echo, have := a.unique("id"), a.unique("have")
+		a.jK(bpfJEQ, r7, icmp, echo)
+		a.ldx(bpfH, r1, rFP, port)
+		a.ja(have)
+		a.label(echo)
+		a.ldx(bpfH, r1, rFP, id)
+		a.label(have)
+		a.be(r1, 16)
+		if r.Offset > 0 {
+			a.jK(bpfJLT, r1, 1<<(16-r.Offset), "pass")
+		}
+		a.rshK(r1, int32(16-r.Offset-r.PSIDLen))
+		a.andK(r1, 1<<r.PSIDLen-1)
+		a.jK(bpfJNE, r1, int32(s.mapd.psid), "pass")
+	}
 
 	a.movX(r6, r1)
 	load(l3, 28, sBuf)
@@ -176,13 +242,30 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 	a.ldx(bpfH, r1, rFP, sBuf+4) // payload length: no extension headers or trailing bytes
 	a.be(r1, 16)
 	a.addK(r1, 40+l3)
-	a.ldx(bpfW, r2, r6, 0) // skb->len
+	a.ldx(bpfW, r2, r6, skbLen)
 	a.jX(bpfJNE, r1, r2, "pass")
-	for i := 0; i < 12; i += 4 {
-		a.ldx(bpfW, r1, rFP, sBuf+24+int16(i))
-		jmp32K(a, bpfJNE, r1, le32(pfx[i:i+4]), "pass")
+	if clat {
+		under(sBuf+8, pfx[:s.prefix.Bits()/8])
+		under(sBuf+24, own[:s.clat.Bits()/8])
+		if s.clat.Bits() == 96 {
+			a.ldx(bpfW, r1, rFP, sBuf+36)
+			unicast()
+		}
+		a.ldx(bpfW, r8, rFP, sBuf+20)
+		if wide {
+			a.movX(r1, r8)
+			a.rshK(r1, 8)
+			a.jK(bpfJNE, r1, 0, "pass")
+			a.ldx(bpfW, r1, rFP, sBuf+16)
+			a.jK(bpfJSET, r1, 0xff, "pass")
+			a.rshK(r1, 8)
+			a.lshK(r8, 24)
+			a.orX(r8, r1)
+		}
+	} else {
+		under(sBuf+24, pfx[:12])
+		a.ldx(bpfW, r8, rFP, sBuf+36)
 	}
-	a.ldx(bpfW, r8, rFP, sBuf+36)
 	remote()
 	a.ldx(bpfB, r7, rFP, sBuf+6)
 	a.jK(bpfJEQ, r7, 17, "v6ok")
@@ -197,13 +280,16 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 	a.ldx(bpfB, r1, rFP, sKey)
 	a.jK(bpfJSET, r1, 0x02, "pass") // SYN: the translator lowers the MSS
 	a.label("v6ok")
-	a.ldMapFD(r1, s.map6)
-	fp(r2, sBuf+8)
-	a.call(fnMapLookup)
-	a.jK(bpfJEQ, r0, 0, "pass")
-	a.movX(r9, r0)
-	a.call(fnKtimeGetNS)
-	a.stx(bpfDW, r9, 8, r0)
+	portset(sBuf+42, sBuf+44, 58)
+	if !clat {
+		a.ldMapFD(r1, s.map6)
+		fp(r2, sBuf+8)
+		a.call(fnMapLookup)
+		a.jK(bpfJEQ, r0, 0, "pass")
+		a.movX(r9, r0)
+		a.call(fnKtimeGetNS)
+		a.stx(bpfDW, r9, 8, r0)
+	}
 	// IPv4 header
 	zero(sOut, 24)
 	a.st(bpfB, rFP, sOut, 0x45)
@@ -232,9 +318,19 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 	a.movK(r1, 1)
 	a.label(notICMP)
 	a.stx(bpfB, rFP, sOut+9, r1)
-	a.ldx(bpfW, r1, r9, 0)
-	a.stx(bpfW, rFP, sOut+12, r1)
-	a.stx(bpfW, rFP, sOut+16, r8)
+	switch {
+	case clat && s.clat.Bits() == 128:
+		a.stx(bpfW, rFP, sOut+12, r8)
+		a.st(bpfW, rFP, sOut+16, le32(s.clat4.AsSlice()))
+	case clat:
+		a.stx(bpfW, rFP, sOut+12, r8)
+		a.ldx(bpfW, r1, rFP, sBuf+36)
+		a.stx(bpfW, rFP, sOut+16, r1)
+	default:
+		a.ldx(bpfW, r1, r9, 0)
+		a.stx(bpfW, rFP, sOut+12, r1)
+		a.stx(bpfW, rFP, sOut+16, r8)
+	}
 	csumDiff(0, 0, sOut, 20)
 	fold()
 	a.stx(bpfH, rFP, sOut+10, r0)
@@ -304,12 +400,37 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 	a.ldx(bpfH, r1, rFP, sBuf+2)
 	a.be(r1, 16)
 	a.addK(r1, l3)
-	a.ldx(bpfW, r2, r6, 0)
+	a.ldx(bpfW, r2, r6, skbLen)
 	a.jX(bpfJNE, r1, r2, "pass")
-	a.ldx(bpfW, r8, rFP, sBuf+12)
+	if clat {
+		// a packet the kernel merged is cut up again after the translation, into
+		// segments whose size it lowers with the header's growth
+		a.ldx(bpfW, r2, r6, skbGSOSize)
+		merged := a.unique("merged")
+		fits := a.unique("fits")
+		a.jK(bpfJNE, r2, 0, merged)
+		a.jK(bpfJGT, r1, s.mtu4+l3, "pass")
+		a.ja(fits)
+		a.label(merged)
+		a.jK(bpfJGT, r2, s.mtu4-20, "pass")
+		a.label(fits)
+		a.ldx(bpfW, r1, rFP, sBuf+12)
+		if s.clat.Bits() == 128 {
+			jmp32K(a, bpfJNE, r1, le32(s.clat4.AsSlice()), "pass")
+		} else {
+			unicast()
+		}
+		a.ldx(bpfW, r8, rFP, sBuf+16)
+	} else {
+		a.ldx(bpfW, r8, rFP, sBuf+12)
+	}
 	remote()
 	a.ldx(bpfB, r7, rFP, sBuf+9)
-	a.jK(bpfJEQ, r7, 6, "v4ok")
+	if clat {
+		a.jK(bpfJEQ, r7, 6, "v4tcp")
+	} else {
+		a.jK(bpfJEQ, r7, 6, "v4ok")
+	}
 	a.jK(bpfJNE, r7, 17, "v4icmp?")
 	a.ldx(bpfH, r1, rFP, sBuf+26)
 	a.jK(bpfJEQ, r1, 0, "pass") // no UDP checksum: the translator computes one
@@ -320,14 +441,23 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 	a.jK(bpfJEQ, r1, 8, "v4ok")
 	a.jK(bpfJEQ, r1, 0, "v4ok")
 	a.ja("pass")
+	if clat {
+		a.label("v4tcp")
+		load(l3+20+13, 1, sKey)
+		a.ldx(bpfB, r1, rFP, sKey)
+		a.jK(bpfJSET, r1, 0x02, "pass") // SYN: the translator lowers the MSS
+	}
 	a.label("v4ok")
-	a.ldMapFD(r1, s.map4)
-	fp(r2, sBuf+16)
-	a.call(fnMapLookup)
-	a.jK(bpfJEQ, r0, 0, "pass")
-	a.movX(r9, r0)
-	a.call(fnKtimeGetNS)
-	a.stx(bpfDW, r9, 16, r0)
+	portset(sBuf+20, sBuf+24, 1)
+	if !clat {
+		a.ldMapFD(r1, s.map4)
+		fp(r2, sBuf+16)
+		a.call(fnMapLookup)
+		a.jK(bpfJEQ, r0, 0, "pass")
+		a.movX(r9, r0)
+		a.call(fnKtimeGetNS)
+		a.stx(bpfDW, r9, 16, r0)
+	}
 	// IPv6 header
 	zero(sOut, 40)
 	a.ldx(bpfB, r1, rFP, sBuf+1)
@@ -353,14 +483,33 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 	a.stx(bpfB, rFP, sOut+6, r1)
 	a.ldx(bpfB, r1, rFP, sBuf+8)
 	a.stx(bpfB, rFP, sOut+7, r1)
-	for i := 0; i < 12; i += 4 {
-		a.st(bpfW, rFP, sOut+8+int16(i), le32(pfx[i:i+4]))
+	put6 := func(at int16, b []byte) {
+		for i := 0; i < len(b); i += 4 {
+			a.st(bpfW, rFP, at+int16(i), le32(b[i:i+4]))
+		}
 	}
-	a.stx(bpfW, rFP, sOut+20, r8)
-	a.ldx(bpfDW, r1, r9, 0)
-	a.stx(bpfDW, rFP, sOut+24, r1)
-	a.ldx(bpfDW, r1, r9, 8)
-	a.stx(bpfDW, rFP, sOut+32, r1)
+	if clat {
+		put6(sOut+8, own[:s.clat.Bits()/8])
+		if s.clat.Bits() == 96 {
+			a.ldx(bpfW, r1, rFP, sBuf+12)
+			a.stx(bpfW, rFP, sOut+20, r1)
+		}
+		put6(sOut+24, pfx[:s.prefix.Bits()/8])
+		if wide {
+			a.movX(r1, r8)
+			a.lshK(r1, 8)
+			a.stx(bpfW, rFP, sOut+32, r1)
+			a.rshK(r8, 24)
+		}
+		a.stx(bpfW, rFP, sOut+36, r8)
+	} else {
+		put6(sOut+8, pfx[:12])
+		a.stx(bpfW, rFP, sOut+20, r8)
+		a.ldx(bpfDW, r1, r9, 0)
+		a.stx(bpfDW, rFP, sOut+24, r1)
+		a.ldx(bpfDW, r1, r9, 8)
+		a.stx(bpfDW, rFP, sOut+32, r1)
+	}
 	a.movX(r1, r6)
 	a.movK(r2, int32(htons16(0x86dd)))
 	a.movK(r3, 0)

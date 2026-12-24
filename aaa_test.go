@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -542,7 +543,7 @@ func TestAAAValidation(t *testing.T) {
 		mod  func(a *AAAConfig)
 		want string
 	}{
-		{func(a *AAAConfig) { a.Radius[0].Key = "" }, "key is required"},
+		{func(a *AAAConfig) { a.Radius[0].Key = "a b" }, "one word"},
 		{func(a *AAAConfig) { a.Radius[0].Address = "host" }, "not an IP"},
 		{func(a *AAAConfig) {
 			a.Authentication = []AAAList{{Name: "default", Methods: []string{"group nosuch"}}}
@@ -572,6 +573,64 @@ func TestAAAValidation(t *testing.T) {
 	c.SSH = &SSHConfig{VRF: "mgmt"}
 	if err := validateAAA(c); err != nil {
 		t.Errorf("ip ssh server vrf with a vrf that does not exist yet is a warning, not an error: %v", err)
+	}
+}
+
+// A server is typed line by line, in any order: it counts from the line that completes it,
+// and is skipped before, like one that is down.
+func TestAAAIncompleteServers(t *testing.T) {
+	for _, kind := range []string{"radius", "tacacs"} {
+		addr, key := " address ipv4 192.0.2.10\n", " key k\n"
+		for _, x := range []struct{ lines, lacks string }{
+			{"", "no address and no key"}, {addr, "no key"}, {key, "no address"}, {addr + key, ""}, {key + addr, ""},
+		} {
+			c, err := parseIOS("router-id 192.0.2.1\naaa new-model\n" + kind + " server A\n" + x.lines)
+			if err != nil {
+				t.Errorf("%s server with %q: %v", kind, x.lines, err)
+				continue
+			}
+			d, err := parseIOS(renderIOS(c))
+			if err != nil || !reflect.DeepEqual(c.AAA, d.AAA) {
+				t.Errorf("%s server with %q does not come back: %v\n%s", kind, x.lines, err, renderIOS(c))
+			}
+			e := newAAAEngine(c, nil, nil, nil)
+			_, radius := e.radiusServer("A")
+			_, tacacs := e.tacacsServer("A")
+			if (radius || tacacs) != (x.lacks == "") {
+				t.Errorf("%s server with %q is used: %v", kind, x.lines, radius || tacacs)
+			}
+			if lacks := append(c.AAA.Radius, RadiusServer{})[0].lacks(); kind == "radius" && lacks != x.lacks {
+				t.Errorf("%q: %q, want %q", x.lines, lacks, x.lacks)
+			}
+		}
+	}
+
+	// the next server, and the next method
+	f := newAAAFakeServers(t, "127.0.0.1:0")
+	defer f.close()
+	c := aaaTestConfig(f, "127.0.0.1")
+	c.AAA.Radius = append([]RadiusServer{{Name: "new", Address: "127.0.0.1"}}, c.AAA.Radius...)
+	for i := range c.AAA.Groups {
+		if g := &c.AAA.Groups[i]; g.Type == "radius" {
+			g.Servers = append([]string{"new"}, g.Servers...)
+		}
+	}
+	if err := c.AAA.validate(c); err != nil {
+		t.Fatal(err)
+	}
+	e := newAAAEngine(c, nil, nil, nil)
+	if r := e.Authenticate(context.Background(), "default", aaaRequest{User: "alice", Pass: "wonderland", Remote: "192.0.2.1"}); !r.OK || !strings.Contains(r.Method, "r1") {
+		t.Fatalf("%+v", r)
+	}
+	for i := range c.AAA.Radius {
+		c.AAA.Radius[i].Key = ""
+	}
+	for i := range c.AAA.Tacacs {
+		c.AAA.Tacacs[i].Key = ""
+	}
+	e = newAAAEngine(c, nil, nil, nil)
+	if r := e.Authenticate(context.Background(), "FALLBACK", aaaRequest{User: "admin", Pass: "localpw", Remote: "192.0.2.1"}); !r.OK || r.Method != "local" {
+		t.Fatalf("no server can be used: %+v", r)
 	}
 }
 

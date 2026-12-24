@@ -88,3 +88,26 @@ func TestStaleAddressesNewPrimary(t *testing.T) {
 		}
 	}
 }
+
+// Without its primary an interface keeps the secondaries as such, also when the
+// configuration is saved and loaded; the primary typed again replaces none of them.
+func TestPrimaryAddressRemovedAndTypedAgain(t *testing.T) {
+	const start = "router-id 192.0.2.1\ninterface eth0\n ip address 192.0.2.1 255.255.255.0\n ip address 198.51.100.1 255.255.255.0 secondary\n!\n"
+	e := newE2ERig(t, start)
+	e.mustApply(t, "interface eth0", "no ip address 192.0.2.1 255.255.255.0", "end")
+	c := e.r.config()
+	if ic := c.Interfaces[0]; !slices.Equal(ic.Addresses, []string{"198.51.100.1/24"}) || !ic.NoPrimary {
+		t.Fatalf("%+v", ic)
+	}
+	text := renderIOS(c)
+	if !strings.Contains(text, " ip address 198.51.100.1 255.255.255.0 secondary\n") {
+		t.Fatalf("not a secondary any more:\n%s", text)
+	}
+	if d, err := parseIOS(text); err != nil || renderIOS(d) != text {
+		t.Errorf("round trip: %v", err)
+	}
+	e.mustApply(t, "interface eth0", "ip address 192.0.2.1 255.255.255.0", "end")
+	if ic := e.r.config().Interfaces[0]; !slices.Equal(ic.Addresses, []string{"192.0.2.1/24", "198.51.100.1/24"}) || ic.NoPrimary {
+		t.Errorf("%+v", ic)
+	}
+}

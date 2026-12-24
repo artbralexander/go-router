@@ -378,11 +378,13 @@ func controlPlaneRules(c *Config) []string {
 	a.bfd()
 	a.protocols()
 	a.erspan()
+	a.portMapping() // NAT: UPnP, NAT-PMP and PCP requests (portmap.go)
 	a.wireguard()
 	a.system() // system area: NTP server (system_unit.go)
 	// monitoring: SNMP agent (mon_unit.go)
 	a.monitoring()
 	a.conntrackSync() // HA: conntrack sync (ctsync_unit.go)
+	a.dynAuthor()     // AAA: radius dynamic-author (dot1x_unit.go)
 	a.acme()          // PKI: port 80 while an ACME challenge runs (acme_solve.go)
 	a.configSync()    // HA: config sync (cfgsync_unit.go)
 	return a.lines

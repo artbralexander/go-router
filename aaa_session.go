@@ -129,9 +129,21 @@ func aaaSpec(c *Config) any {
 // lockouts survive a change of configuration.
 func (rt *aaaRuntime) configure(c *Config) {
 	rt.gen.Add(1)
+	telemetryLogins.Add(1) // open event streams log in again (telemetry.go)
 	if c == nil || c.AAA == nil || !c.AAA.NewModel {
 		rt.eng.Store(nil)
 		return
+	}
+	warn := func(kind, name, lacks string) {
+		if lacks != "" {
+			slog.Warn("aaa: server is not used", "server", kind+" "+name, "why", lacks)
+		}
+	}
+	for _, s := range c.AAA.Radius {
+		warn("radius", s.Name, s.lacks())
+	}
+	for _, s := range c.AAA.Tacacs {
+		warn("tacacs", s.Name, s.lacks())
 	}
 	rt.eng.Store(newAAAEngine(c, &rt.smu, rt.stats, rt.fails))
 }
@@ -646,6 +658,7 @@ type AAAServerStatus struct {
 	Name    string `json:"name"`
 	Address string `json:"address"`
 	Ports   string `json:"ports"`
+	Lacks   string `json:"incomplete,omitempty"` // why it is not used: "no key"
 	aaaServerStats
 	RTTms int `json:"rtt_ms"`
 }
@@ -742,8 +755,8 @@ func aaaServerStatus(c *Config) []AAAServerStatus {
 	}
 	aaaRT.smu.Lock()
 	defer aaaRT.smu.Unlock()
-	add := func(typ, name, addr, ports string) {
-		st := AAAServerStatus{Type: typ, Name: name, Address: addr, Ports: ports}
+	add := func(typ, name, addr, ports, lacks string) {
+		st := AAAServerStatus{Type: typ, Name: name, Address: addr, Ports: ports, Lacks: lacks}
 		if s := aaaRT.stats[strings.TrimSuffix(typ, "+")+" "+name]; s != nil {
 			st.aaaServerStats = *s
 			st.RTTms = int(s.LastRTT / time.Millisecond)
@@ -751,10 +764,10 @@ func aaaServerStatus(c *Config) []AAAServerStatus {
 		out = append(out, st)
 	}
 	for _, s := range c.AAA.Radius {
-		add("radius", s.Name, s.Address, fmt.Sprintf("auth %d, acct %d", s.authPort(), s.acctPort()))
+		add("radius", s.Name, s.Address, fmt.Sprintf("auth %d, acct %d", s.authPort(), s.acctPort()), s.lacks())
 	}
 	for _, s := range c.AAA.Tacacs {
-		add("tacacs+", s.Name, s.Address, strconv.Itoa(s.port()))
+		add("tacacs+", s.Name, s.Address, strconv.Itoa(s.port()), s.lacks())
 	}
 	return out
 }

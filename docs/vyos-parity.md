@@ -44,7 +44,7 @@ Not done, by design or by decision:
 
 - **OpenVPN** is a separate project (NOT APPLICABLE here). WireGuard covers site-to-site and
   remote access, [IPsec with IKEv2](ipsec.md) site-to-site with other vendors.
-- **Deferred tunnel types:** ERSPAN, 6rd/6to4/ISATAP, and WireGuard endpoints by host
+- **Deferred tunnel types:** ERSPAN, 6to4/ISATAP, and WireGuard endpoints by host
   name and fwmark.
 - **Multi-WAN on VPP is refused** on purpose. VRRP and policy routing on VPP run through the
   kernel fallback (PARTIAL rows).
@@ -356,12 +356,13 @@ Owner: branch `vp-tunnels`.
 | GRE over IPv4: key, TTL, MTU, interface source | `tunnel X encapsulation gre`, `parameters ip key/ttl`, `source-interface` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes | Before: no show command beyond `show interfaces`; now `show tunnel`. VPP carries it (`lab/vpp`). `lab/gre.sh` rerun |
 | GRE over IPv6 | `encapsulation ip6gre` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | `tunnel mode gre ipv6`. VPP: kernel, its source port in kernel mode (VPP's API could carry it; not done) |
 | IPv4 in IPv4 | `encapsulation ipip` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | `tunnel mode ipip`; Linux `ipip` pinned to mode ipip. VPP: kernel |
-| 6in4 (SIT), tunnel brokers | `encapsulation sit` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | `tunnel mode ipv6ip`; `sit` pinned to mode ip6ip. No 6rd/6to4/ISATAP. VPP: kernel |
+| 6in4 (SIT), tunnel brokers | `encapsulation sit` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | `tunnel mode ipv6ip`; `sit` pinned to mode ip6ip. 6rd: below. VPP: kernel |
 | IPv4/IPv6 over IPv6 | `encapsulation ip6ip6`, `ipip6` | MISSING | COMPLETE | P2 | yes | yes | yes | yes | `tunnel mode ipv6` (one `ip6tnl mode any` carries both). VPP: kernel |
 | Ethernet over GRE | `encapsulation gretap`, `ip6gretap` | MISSING | COMPLETE | P2 | yes | yes | yes | kernel | Wave B: `tunnel mode ethernet gre ipv4\|ipv6`, a bridge port (VLAN-aware bridges carry VLANs across, `lab/tunnels2/l2.sh`). VPP: kernel, named reason |
 | ERSPAN | `encapsulation erspan`, `ip6erspan` | MISSING | DEFERRED | P3 | - | - | - | - |  |
 | Multipoint GRE with NHRP (DMVPN) | `protocols nhrp` | MISSING | COMPLETE | P2 | yes | yes | yes | kernel | Wave B: `tunnel mode gre multipoint`, `ip nhrp` (network-id, authentication, holdtime, nhs, map, redirect, shortcut), phases 1-3, `show dmvpn`, `show ip nhrp`, `clear ip nhrp` ([dmvpn.md](dmvpn.md)). Interop with FRR 10.2.1 nhrpd verified both ways (`lab/tunnels2/frr-interop.sh`). No `tunnel protection` on GRE yet: unencrypted, or over a WireGuard underlay. IPv4 only; no multicast replication, so no OSPF over mGRE; no NAT extension, purge, `registration no-unique`. VPP: kernel |
-| 6rd, 6to4, ISATAP | `6rd-prefix` | MISSING | DEFERRED | P3 | - | - | - | - |  |
+| 6rd | `6rd-prefix`, `6rd-relay_prefix` | MISSING | COMPLETE | P3 | yes | yes | yes | kernel | `tunnel mode ipv6ip 6rd`, also from DHCP option 212 ([tunnels.md](tunnels.md#6rd)) |
+| 6to4, ISATAP | - | MISSING | DEFERRED | P3 | - | - | - | - |  |
 | Tunnel key | `parameters ip key` | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes | GRE over IPv4 and IPv6; refused for other modes |
 | Outer TTL / hop limit | `parameters ip ttl`, `ipv6 hoplimit` | PARTIAL | COMPLETE | P1 | yes | yes | yes | yes | Before: GRE over IPv4 only. Refused on a tunnel VPP carries (VPP sends with TTL 254) |
 | Outer TOS / traffic class | `parameters ip tos`, `ipv6 tclass` | MISSING | COMPLETE | P2 | yes | yes | yes | yes | `tunnel tos <0-254>`, even values (Linux reads bit 0 as inherit); on the wire checked with tcpdump. Refused on a tunnel VPP carries. No "inherit" |
