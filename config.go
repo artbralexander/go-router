@@ -17,6 +17,10 @@ type Config struct {
 	// MDNSLists are the "mdns service-list" filters.
 	MDNSLists []MDNSServiceList `json:"mdns_service_lists,omitempty"`
 	Hostname  string            `json:"hostname,omitempty"`
+	// MAPDomains are the "nat64 map-t|map-e domain" blocks (map_config.go), GeneralPrefixes
+	// the "ipv6 general-prefix" lines (sixrd.go).
+	MAPDomains      []MAPDomain     `json:"map_domains,omitempty"`
+	GeneralPrefixes []GeneralPrefix `json:"general_prefixes,omitempty"`
 	// InterfaceNaming is "cisco" (GigabitEthernet0/0/1) or "linux" (eth1, the default) for
 	// how the configuration and the CLI spell interface names; both are accepted as input.
 	InterfaceNaming string `json:"interface_naming,omitempty"`
@@ -128,6 +132,8 @@ type Config struct {
 	UDLD         *UDLDConfig        `json:"udld,omitempty"` // udld.go
 	// layer 2: DHCP snooping, ARP inspection, source guard, RA guard (languard_config.go)
 	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
+	// layer 2: port access control, 802.1X and MAB (dot1x_config.go)
+	Dot1x *Dot1xConfig `json:"dot1x,omitempty"`
 	// monitoring: sFlow agent (sflow.go)
 	SFlow *SFlowConfig `json:"sflow,omitempty"`
 	// firewall: address lists fetched from a URL (addrlist.go)
@@ -568,12 +574,17 @@ type InterfaceConf struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description,omitempty"`
 	Addresses   []string `json:"addresses,omitempty"` // CIDR, IPv4 and IPv6
-	VRF         string   `json:"vrf,omitempty"`       // "vrf forwarding NAME"
+	// NoPrimary: every IPv4 address was given as a secondary (the primary was removed). The
+	// kernel uses the first one; the next "ip address" is the primary and replaces none.
+	NoPrimary bool   `json:"no_primary,omitempty"`
+	VRF       string `json:"vrf,omitempty"` // "vrf forwarding NAME"
 	// MTU is the interface MTU ("mtu N", mtu.go); 0 leaves the device as it is.
 	MTU int `json:"mtu,omitempty"`
 	// VLANID is the dot1q tag of a subinterface (eth1.100); 0 means the name's suffix.
 	VLANID int        `json:"vlan_id,omitempty"`
 	GRE    *GREConfig `json:"gre,omitempty"`
+	// GeneralAddrs are numbered from a learned prefix (sixrd.go).
+	GeneralAddrs []GeneralAddr `json:"general_addresses,omitempty"`
 	// MDNSGroup reflects multicast DNS among the interfaces (and BGP sessions)
 	// with the same group number; 0 is off ("mdns group N").
 	MDNSGroup int `json:"mdns_group,omitempty"`
@@ -828,6 +839,12 @@ func (c *Config) validateServices() error {
 	default:
 		return fmt.Errorf("interface_naming must be cisco or linux, got %q", c.InterfaceNaming)
 	}
+	if err := validateMAPDomains(c); err != nil {
+		return err
+	}
+	if err := validateGeneralPrefixes(c); err != nil {
+		return err
+	}
 	if err := validateGRE(c); err != nil {
 		return err
 	}
@@ -944,6 +961,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validatePortSecurity(c); err != nil { // layer 2: port security (portsec.go)
+		return err
+	}
+	if err := validateDot1x(c); err != nil { // layer 2: port access control (dot1x_config.go)
 		return err
 	}
 	if err := validateMonitor(c); err != nil { // layer 2: port mirroring (span.go)

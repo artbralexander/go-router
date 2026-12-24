@@ -1,6 +1,6 @@
 #!/bin/bash
 # The options of ospf2_opts.go against FRR in real kernels: prefix suppression, max-metric
-# options, RFC 1583 range costs, a key chain on a virtual link, limits, TTL security (with a
+# options, the cost of a range, RFC 1583 path preference, a key chain on a virtual link, limits, TTL security (with a
 # second bgprouter: FRR has none for OSPF), database filter and shutdown.
 #
 #   fa (FRR) --area 0, broadcast-- go --area 1, broadcast-- fd (FRR, DR, area 3 behind it)
@@ -71,13 +71,9 @@ wait_for 10 "include-stub: every link of go has 65535" bash -c 'o=$(frr fa "show
 conf go "router ospf 1" "no max-metric router-lsa" >/dev/null
 wait_for 30 "off: the usual metrics" bash -c 'sum 10.76.100.5 | grep -q "Metric: 10$" && frr fa "show ip ospf database external 192.0.2.0" | grep -q "Metric: 20"'
 
-echo "== RFC 1583 =="
+echo "== cost of a range =="
 conf go "router ospf 1" "area 0.0.0.1 range 10.76.30.0 255.255.255.0" >/dev/null
 wait_for 30 "a range has the highest cost of its parts" bash -c 'rangecost 70'
-conf go "router ospf 1" "compatible rfc1583" >/dev/null
-wait_for 30 "compatible rfc1583: the lowest" bash -c 'rangecost 30'
-conf go "router ospf 1" "no compatible rfc1583" >/dev/null
-wait_for 30 "and back" bash -c 'rangecost 70'
 # FRR 10.2.1 as the far end of a virtual link crashes in its SPF (signal 11) when this range
 # covers its networks; without the virtual link, or without the range, it does not
 conf go "router ospf 1" "no area 0.0.0.1 range 10.76.30.0 255.255.255.0" >/dev/null
@@ -135,6 +131,29 @@ wait_for 30 "router shutdown: no neighbors, no routes" bash -c '! frr fd "show i
 conf go "router ospf 1" "no shutdown" >/dev/null
 wait_for 90 "no shutdown: every route again" bash -c 'has fa 10.76.40.0/24 && has fa 10.76.100.6/32 && has fd 192.0.2.128/26 && gbhas 10.76.100.3'
 wait_for 20 "traffic fa to area 3" docker exec o2o-fa ping -c1 -W1 -I 10.76.100.3 10.76.40.1
+
+echo "== RFC 1583 path preference =="
+# go and fa get a second link, a VLAN on the first one, in area 1 and ten times as dear. Each
+# is an AS boundary router for the other, reachable through both areas.
+docker exec o2o-fa sh -c 'ip link add link eth0 name eth0.9 type vlan id 9 && ip addr add 10.76.9.3/24 dev eth0.9 && ip link set eth0.9 up'
+frrconf fa "interface eth0.9" "ip ospf area 0.0.0.1" "ip ospf cost 100" "ip ospf hello-interval 2" "ip ospf dead-interval 8" \
+	"interface dum0" "ip address 203.0.113.1/26" "router ospf" "redistribute connected" >/dev/null
+conf go "interface eth0.9" "encapsulation dot1q 9" "ip address 10.76.9.2 255.255.255.0" "ip ospf 1 area 0.0.0.1" "ip ospf cost 100" "ip ospf hello-interval 2" "ip ospf dead-interval 8" >/dev/null
+wait_for 60 "Full over both links" bash -c '[ $(go "show ip ospf neighbor" | grep -c "10.76.0.3 .*FULL") = 2 ]'
+govia() { docker exec o2o-go ip route show 203.0.113.0/26 | grep "via $1 "; }
+favia() { has fa 192.0.2.0/26 && frr fa "show ip route 192.0.2.0/26" | grep "\* $1,"; }
+export -f govia favia
+wait_for 30 "go: compatible rfc1583 is the default: the cheaper path, through the backbone" govia 10.76.1.3
+check "show ip ospf says so" bash -c 'go "show ip ospf" | grep -q "RFC1583 compatibility enabled"'
+frrconf fa "router ospf" "ospf rfc1583compatibility" >/dev/null
+wait_for 30 "FRR fa with rfc1583compatibility: the same" favia 10.76.1.2
+conf go "router ospf 1" "no compatible rfc1583" >/dev/null
+wait_for 30 "go: no compatible rfc1583: through area 1" govia 10.76.9.3
+check "show ip ospf says so" bash -c 'go "show ip ospf" | grep -q "RFC1583 compatibility disabled"'
+frrconf fa "router ospf" "no ospf rfc1583compatibility" >/dev/null
+wait_for 30 "FRR fa without: the same" favia 10.76.9.2
+conf go "router ospf 1" "compatible rfc1583" >/dev/null
+wait_for 30 "go: and back" govia 10.76.1.3
 
 check "logs: no error of the kernel, no panic" bash -c '! { docker logs o2o-go; docker logs o2o-gb; } 2>&1 | grep -iE "fib install failed|panic"'
 check "FRR logs: no crash" bash -c 'for c in fa fd; do docker logs o2o-$c 2>&1 | grep -iE "crashed|assert|SIGSEGV|received signal" && exit 1; done; exit 0'

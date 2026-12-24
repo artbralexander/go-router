@@ -129,23 +129,33 @@ rate and the dropped frames. API: `/api/storm-control`.
 
 ## Err-disabled ports
 
-Port security, storm control, UDLD and BPDU guard shut a port down when they must. The port comes up
-again
+Port security, storm control, UDLD, BPDU guard and [port access control](dot1x.md) shut a
+port down when they must. The port comes up again
 
 - by hand: `clear errdisable interface eth1`, or `shutdown` and `no shutdown`;
 - by itself, if that is configured for the cause:
 
 ```
-errdisable recovery cause psecure-violation    ! storm-control, udld, bpduguard or all
+errdisable recovery cause psecure-violation    ! or one of those below, or all
 errdisable recovery interval 300               ! seconds, 30-86400, default 300
 ```
 
 - when the function is taken off the port.
 
+| Cause | The port was shut down by |
+|---|---|
+| `psecure-violation` | [port security](layer2.md#port-security) with `violation shutdown` |
+| `storm-control` | `storm-control action shutdown` |
+| `udld` | [UDLD](#udld) |
+| `bpduguard` | [BPDU guard](layer2.md) |
+| `security-violation` | [802.1X or MAB](dot1x.md#host-modes): a device more than the port admits |
+| `coa-disable` | the RADIUS server's [disable-host-port](dot1x.md#requests-from-the-server-coa-and-disconnect) |
+
 A port with two causes stays down until both are gone. `show errdisable recovery` lists the
 causes and the time left, `show interfaces status err-disabled` the ports. API:
 `/api/errdisable`. The state is not kept over a restart of the router: the ports come up,
-and go down again if the reason is still there.
+and go down again if the reason is still there. The two causes of port access control are
+kept until the machine is rebooted.
 
 ## Private VLANs
 
@@ -241,6 +251,9 @@ clear cdp table | clear cdp counters
   that VPP forwards announces the router and hears nobody (`show cdp interface` says so).
   `cdp enable` on the interface moves the port to the kernel.
 
+- `cdp enable` and `no cdp enable` are both settings of the port and shown in the
+  configuration. `default cdp enable` removes either: the port follows `cdp run` again.
+
 API: `/api/cdp`.
 
 ## UDLD
@@ -315,6 +328,9 @@ endpoint was heard there; `show lldp neighbors detail` shows what it announced.
   of its own.
 - The router does not mark or trust priorities because of this line: see [qos.md](qos.md).
 - It applies to access ports. A trunk carries the voice VLAN as one of its VLANs.
+- With [port access control](dot1x.md#host-modes) a telephone authenticates like a PC, and the
+  server marks it as a voice device. Before that the port tells it about the voice VLAN, but
+  passes nothing.
 
 ## How it works
 

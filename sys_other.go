@@ -309,6 +309,8 @@ func (kernelAccess) uplink(string) (accessUplink, bool)          { return access
 func (kernelAccess) isUp(string) (bool, int)                     { return false, 0 }
 func (kernelAccess) setUp(string, bool) error                    { return errNotLinux }
 func (kernelAccess) ip(...string) error                          { return errNotLinux }
+func (kernelAccess) nft(string) error                            { return errNotLinux }
+func (kernelAccess) flushNAT(netip.Addr)                         {}
 func (kernelAccess) sysctl(string, string) (string, error)       { return "", errNotLinux }
 func (kernelAccess) newCLATFast(int, clatSnap) (clatFast, error) { return nil, errNotLinux }
 
@@ -354,6 +356,8 @@ func sflowOpen(string, int, int) (sflowSource, error) { return nil, errNotLinux 
 
 func openGuardBackend() (guardBackend, error) { return nil, errNotLinux } // languard_linux.go
 func guardCleanupStale()                      {}
+func openDot1xBackend() (dot1xBackend, error) { return nil, errNotLinux } // dot1x_linux.go
+func dot1xCleanupStale()                      {}
 
 func openTCBackend() (tcBackend, error) { return nil, errNotLinux } // tcprog_linux.go
 func tcCleanupStale(*Config)            {}

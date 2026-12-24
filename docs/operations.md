@@ -666,8 +666,8 @@ virtual link with its own timers and key, `maximum-paths`, the helper options, `
 
 `bash lab/ospf2opts/verify.sh` (about 6 minutes, in your private Docker daemon after the lab image is
 built; suite `interop:ospf2opts`) puts go-router between two FRR routers and a second
-bgprouter: prefix suppression with either side as DR, `max-metric` options, range costs with
-`compatible rfc1583`, a key chain on a virtual link to FRR, `redistribute maximum-prefix`,
+bgprouter: prefix suppression with either side as DR, `max-metric` options, the cost of a range,
+the preference of paths with and without `compatible rfc1583` on both sides, a key chain on a virtual link to FRR, `redistribute maximum-prefix`,
 `max-lsa`, TTL security, `database-filter` and `shutdown`. `KEEP=1` leaves the lab up.
 
 ## IS-IS options lab
@@ -997,6 +997,18 @@ deletes and recreates an access port, a trunk, a port-channel member, a bridge-g
 the device under a subinterface, and checks that each returns with its settings while other
 ports lose no packet, and that a device somebody put elsewhere stays there until the next
 configuration change. The EVPN access port is in the `evpn` section of `lab/verify.sh`.
+
+### Port access control lab
+
+`bash lab/dot1x/verify.sh` (or `bash lab/test.sh management:dot1x`) runs the router with
+real peers in one container: wpa_supplicant as the hosts, FreeRADIUS as the server and
+`radclient` for CoA. It checks EAP-TLS, PEAP and MD5 logins, MAB, the guest and critical VLAN,
+VLANs and access lists from the server, multi-auth with an unknown host, a phone with a PC,
+routed and bridge-group ports, CoA and Disconnect, accounting, and that a closed port leaks
+nothing. The router is killed, stopped and started under running traffic: no packet of an
+authorized host may be lost, no stranger may get in, and a port whose router stays away
+closes after two minutes. `bash lab/dot1x/vm.sh` (`lab/test.sh vmkernel:dot1x`) runs it in
+the VM image, with port security on top.
 
 ### Switching lab
 
@@ -1451,12 +1463,13 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 |---|---|
 | `show policy-map interface` says `% queues not in place` | The reason follows. `Specified qdisc kind is unknown`: the kernel lacks the module (`sch_cake` for `fair-queue cake`, `sch_htb`, `sch_red`). `Cannot find device`: the interface does not exist yet; the keeper retries every 10 s. `the speed of IF is unknown`: percentages at the top of the policy on a virtual device; use `shape average` in bit/s. |
 | Shaping is applied but latency under load stays high | The shaper must be below the real bottleneck (shape to about 90-95% of the line rate), and the class needs `fair-queue` (or a short `queue-limit`); a plain class-default is a long FIFO. Download bufferbloat needs a shaper in an input policy of the uplink, or on the LAN interface's output. |
+| An OSPF or OSPFv3 interface stays in `Waiting`, its neighbors in `2-Way` | It listens for a designated router for the dead interval (40 seconds by default) before it holds an election. Normal on a LAN whose routers all started together; on a link with two routers use the network type `point-to-point`, see [routing.md](routing.md). |
 | A new BGP or OSPF neighbor does not come up after `control-plane` got a policy | Only sessions that are up are accepted before the policy. `show policy-map control-plane`: a class that drops the connection attempts or hellos counts them as exceeded. Give the routing protocols a class of their own ([qos.md](qos.md#control-plane-policing)). |
 | The router's own downloads or DNS are slow with a control plane policy | Their answers are addressed to the router and take `class-default`: raise its rate or give them a class. |
 | A QoS class counts no packets | `show policy-map interface IF`: the classified counters come from `nft list table inet bgprouter_qos`. Classes are tried in order, so an earlier class (or `match any`) can take the packets; DSCP set by an input policy is seen by the output policy's classification. |
 | A policed class bursts above its CIR after being idle | nftables' byte limiter allows one second at the CIR plus `bc` at once; the long-term rate is the CIR ([qos.md](qos.md#limits-and-differences-from-ios)). |
 | A tunnel is `missing` in `show tunnel`, or the router logs `GRE: ip link add ...` | The kernel refused the device. `File exists`: another tunnel of the same kind has the same endpoints (and key), or a device of that name exists without the alias `bgprouter:gre`. `Unknown device type`: the kernel lacks the module (`ip6_gre`, `ipip`, `sit`, `ip6_tunnel`). |
-| `show tunnel` says `line protocol down:` for a `nat64 clat` or `ds-lite` interface | The reason follows: no NAT64 prefix, delegated prefix or AFTR is known yet. [ipv4-over-ipv6.md](ipv4-over-ipv6.md#watching-it-work) has what to do for each. |
+| `show tunnel` says `line protocol down:` for a `nat64 clat`, `ds-lite`, `map-e`, `nat64 map-t` or `ipv6ip 6rd` interface | The reason follows: no NAT64 prefix, delegated prefix, AFTR, mapping rule or DHCP option is known yet. For 6rd see [tunnels.md](tunnels.md#6rd). [ipv4-over-ipv6.md](ipv4-over-ipv6.md#watching-it-work) has what to do for each. |
 | A tunnel is up but nothing comes back | Tunnels have no keepalive: `up` only says the device exists. Check that the peer has the endpoints reversed and the same mode and key; with `input-policy drop`, the router opens the mode's protocol (47, 4 or 41) from the destination only. A 6in4 tunnel broker needs the router's public address as `tunnel source`; behind NAT it does not work. |
 | Large TCP transfers stall through a tunnel | Path MTU: add `ip tcp adjust-mss` / `ipv6 tcp adjust-mss` on the tunnel (tunnel MTU minus 40 or 60). `show tunnel` shows whether SYNs are being clamped. `no tunnel path-mtu-discovery` lets IPv4 outer packets fragment instead. |
 | `show clock` starts with `*` though `ntp server` is configured | No server is usable. `show ntp associations detail` gives each server's last error: no reply (routing, VRF, firewall on the server's side), `authentication failed` (key or `ntp trusted-key`), `kiss code DENY` (the server refuses us; asked again after an hour), `server is not synchronised`. `show ntp status` shows `clock error` when the kernel refused the change (a container without `CAP_SYS_TIME`). |
@@ -1791,13 +1804,14 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A VLAN does not pass a trunk in mode `rapid-pvst` | The VLAN must exist here (`vlan N`), be allowed on the trunk at both ends, and forward in `show spanning-tree vlan N` |
 | `port-security violation, port err-disabled interface=IF address=MAC` (WARN) | A port with `violation shutdown` saw one source address too many and was taken down. `show port-security interface IF` names the address; remove the extra device, then `clear port-security all interface IF`. |
 | `port-security violation interface=IF address=MAC frames=N` (WARN) | `violation restrict`: frames from addresses beyond the maximum are dropped and counted. Raise `switchport port-security maximum` if the addresses are legitimate (a phone with a PC behind it needs 2). |
+| `bridge keeps its MAC address bridge=sw0 mac=MAC` (INFO) | The address of the switch and its VLAN interfaces from now on, whatever happens to its ports ([layer2.md](layer2.md#mac-address-of-the-switch)) |
 | `layer 2 port is in use elsewhere interface=IF master=DEV` (WARN), the port carries no traffic | The port's device was recreated and something else (a script, a network manager, a hypervisor) put it into `DEV`. The router leaves it there until the next configuration change. Take it out (`ip link set IF nomaster`), or make any configuration change, and stop whatever claims it. |
 | `layer 2 port came back but cannot be set up, will retry` (WARN) | The kernel refused one of the port's settings; the error names the command. It is tried again every few seconds. |
 | `interface is in use elsewhere interface=IF master=DEV` (WARN), the interface has no address | The same for a routed interface: its device was recreated and something else put it into `DEV`. Take it out (`ip link set IF nomaster`) and the router sets it up. |
 | `interface came back but cannot be set up, will retry` (WARN) | The kernel refused the VRF or the link state; `err` has the reason. It is tried again every few seconds. |
 | Hosts behind a port-channel are unreachable after an unrelated configuration change, `bridge vlan show dev poN` is empty or `poN` has no members | Releases up to 0.3.0 made every LACP port-channel again with each layer 2 or interface change, without its members and VLANs. Upgrade; until then one more change of an interface repairs it, and the one after that breaks it again. |
 | `port security not enforced` (WARN), `show port-security` starts with `% Port security is not enforced` | The table `bridge bgprouter_portsec` could not be loaded; usually the kernel has no nftables bridge family (`CONFIG_NF_TABLES_BRIDGE`, missing in Docker Desktop's WSL2 kernel). Frames are not limited. |
-| `port err-disabled interface=IF cause=C reason=...` (WARN) | Port security, storm control, UDLD or BPDU guard (`bpduguard`) shut the port down. Remove the reason, then `clear errdisable interface IF`; or let it recover by itself: `errdisable recovery cause C` ([switching.md](switching.md#err-disabled-ports)) |
+| `port err-disabled interface=IF cause=C reason=...` (WARN) | Port security, storm control, UDLD, BPDU guard (`bpduguard`) or port access control (`security-violation`, `coa-disable`) shut the port down. Remove the reason, then `clear errdisable interface IF`; or let it recover by itself: `errdisable recovery cause C` ([switching.md](switching.md#err-disabled-ports)) |
 | `storm detected interface=IF traffic=T` (WARN) | More of that traffic than the `storm-control` level: a loop, a broken NIC, or a level that is too low. `show storm-control` shows the current rate. Neighbor discovery and routing protocols count as multicast |
 | `port mirroring not in effect`, `storm control not in effect`, `private VLANs not in effect; their ports carry no traffic`, `cdp/udld err="CDP and UDLD frames are bridged as well ..."`, or `not fully in effect` (WARN) | The kernel refused an eBPF program or a tc filter: the message says which. The kernel needs `CONFIG_NET_CLS_BPF` and `CONFIG_NET_CLS_ACT` |
 | `show monitor` says *Operation: down* | The reason is behind it: no such interface, session shut down (ERSPAN sessions need `no shutdown`), an ERSPAN setting missing |
@@ -1812,6 +1826,18 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | UDLD does nothing on a port | `udld enable` covers fibre ports only; use `udld port`. The other end needs UDLD too: `show udld` then stays at *Unknown* |
 | A telephone does not get its voice VLAN | It learns it from CDP or LLDP-MED: is `cdp run` or `lldp run` configured, and allowed on the port? `show cdp neighbors IF detail` and `show lldp neighbors detail` show whether the telephone is heard |
 | A device behind a secure port stops working after another was plugged in | The learned addresses do not age: the first ones stay until the link drops or `clear port-security dynamic interface IF`. |
+| `dot1x: host authorized` / `dot1x: host no longer authorized cause=N` (INFO) | A session of [port access control](dot1x.md) began or ended. The cause is the RADIUS Acct-Terminate-Cause: 1 logoff, 2 link lost, 4 no traffic, 5 session time over, 6 cleared or ended by the server, 20 login failed, 21 settings changed or the host moved, 22 port disabled |
+| `dot1x: authentication failed why="rejected by the server"` (INFO), `show authentication sessions` says `Unauth` | The server's log has the reason. For MAB the user name and the password are the MAC address in lower case without separators |
+| `dot1x: authorization failed why=...` (WARN) | The server accepted the host but named something that this router cannot give it: a VLAN or access list that does not exist here, bad entries. The host stays out. Create it, or correct the server |
+| `dot1x: the server's VLAN and access list are ignored` (WARN) | `aaa authorization network default group radius` is missing |
+| `dot1x: no RADIUS server answered` (WARN) | `show aaa servers`: unreachable, wrong key, or this router is not a client of the server. Hosts stay out unless `authentication event server dead action authorize` is set |
+| `port err-disabled cause=security-violation reason="a device too many: MAC"` (WARN) | More MAC addresses than the host mode allows. Remove the extra device, or use `multi-domain`, `multi-auth` or `violation restrict`, then `clear errdisable interface IF` |
+| `dot1x: the port cannot be controlled and is kept down` (ERROR) | The kernel refused the programs or a map; the text says which. The port is down on purpose, and is tried again every 10 seconds |
+| `dot1x: IF: open, because 802.1X is off` (WARN) | `port-control auto` without `dot1x system-auth-control`: as on IOS, the port passes everything |
+| A host without 802.1X takes 90 seconds to get in | Three identity requests come first: shorten `dot1x timeout tx-period`, or use `authentication order mab dot1x` |
+| A silent device (a printer that never sends) never gets in | MAB needs a frame from it. `authentication control-direction in` lets requests from the network reach it, so that it answers |
+| An authorized host loses its access two minutes after bgprouter stopped | By design: the ports close when nobody watches them. Start it again |
+| `radius dynamic-author: request dropped` (WARN) | A CoA or Disconnect request from an unknown address, with a wrong key, or with a clock more than 5 minutes off (`show ntp status`) |
 | `lan guard: frame dropped reason="..." interface=IF mac=MAC address=A frames=N` (WARN) | A guard of [lan-guard.md](lan-guard.md) refused frames of that host. An attack, or a legitimate host the guard does not know: see the next rows. Once a minute per host and reason. |
 | A host with a fixed address lost its connection after `ip arp inspection` or `ip verify source` was turned on | It has no binding. `show first-hop-security violations` lists it: add `ip source binding`, or trust the port. Use `first-hop-security monitor vlan N` to find such hosts before anything is dropped. |
 | No client gets an address after `ip dhcp snooping vlan N` | The port toward the DHCP server (or the switch in front of it) is not trusted: `DHCP server message on an untrusted port` in `show ip dhcp snooping statistics`. Add `ip dhcp snooping trust` there. Clients behind another switch or relay that adds option 82 need `ip dhcp snooping information option allow-untrusted`. |

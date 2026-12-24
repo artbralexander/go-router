@@ -75,7 +75,7 @@ have unit tests only.
 | Inter-area filters | `filter-list prefix`, `export-list`, `import-list` | `filter-list prefix` | partial: no access-list forms |
 | Virtual links | `area A virtual-link R` with timers and authentication | the same, with key chains | partial: default instance only |
 | ABR types | `ospf abr-type cisco\|ibm\|shortcut\|standard` | the same without `shortcut` | partial |
-| RFC 1583 preference | `ospf rfc1583compatibility` | `compatible rfc1583`; RFC 2328 rules without it | yes |
+| RFC 1583 preference | `ospf rfc1583compatibility` | `compatible rfc1583`, on by default as on IOS; `no` gives the RFC 2328 rules (FRR's default). Range costs stay the highest in both | yes |
 | Redistribution | `redistribute P [metric] [metric-type] [route-map]` | the same | partial: no `table N`; `default-metric N` and `distribute-list prefix NAME in\|out` as on IOS |
 | Default route | `default-information originate [always] [metric] [metric-type] [route-map]` | the same | yes |
 | Forwarding address in own type 5 LSAs | set when the next hop is on an OSPF network | always 0.0.0.0 | partial: traffic may take one extra hop through this router |

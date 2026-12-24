@@ -789,6 +789,10 @@ restarting side (RFC 4724, with the N bit of RFC 8538); configuration and operat
   neighbor removed, reset) are sent as Cease/Hard Reset (subcode 9) whose data is the
   inner error code, subcode and data. FRR 10.2.1's bgpd aborts on a Hard Reset whose data
   is shorter than code and subcode, so the encoding matters.
+- **A stop is final.** From the moment a full stop has closed the sessions, no session comes
+  up any more, from either side, while the rest of the router stops. Such a session would
+  announce the routes again and end without a NOTIFICATION, and the neighbor would keep
+  forwarding to a router that is gone until the restart time is over.
 
 ### Long-lived graceful restart
 
@@ -958,6 +962,13 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   non-broadcast types every packet goes by unicast to the neighbors of `router ospf`
   `neighbor` lines, which are polled at `poll-interval` while silent, and on NBMA a router
   that cannot become DR sends hellos only to the DR candidates (RFC 2328 9.5.1).
+- **Joining a LAN.** An interface that comes up on a broadcast or NBMA network first listens
+  for the dead interval (40 seconds by default), in state `Waiting`. The wait ends early when
+  the backup DR answers, or a DR that has no backup, so joining a running network is quick. No
+  election takes place before that: a router with a higher router ID does not take the role
+  from the DR. On a LAN where every router starts at once, adjacencies form only after the
+  wait; use `ip ospf network point-to-point` (`ipv6 ospf network point-to-point`) on links
+  with two routers, or a shorter dead interval. OSPFv3 behaves the same.
 - The full adjacency state machine runs: Hello, database description, LS request,
   update and acknowledgement, with reliable flooding.
 - **Areas.** Each area has its own link state database. A router with interfaces in the
@@ -1074,11 +1085,14 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   chain with HMAC-SHA-1/256/384/512 (RFC 5709) or MD5 keys, selected by lifetime
   ([ospf_keychain.go](../ospf_keychain.go), [keychain.go](../keychain.go)). FRR lab:
   `bash lab/ospfauth/verify.sh` (also checks SPF/LSA throttling).
-- **Preference of paths** (RFC 2328 16.4.1): between several ways to an AS boundary router
-  or a forwarding address, intra-area paths through another area than the backbone win over
-  all others, whatever they cost; among the rest the cost decides. An area range has the highest
-  cost of its parts. `compatible rfc1583` compares the costs only and uses the lowest cost of a range.
-  An external route's metric type and type 2 metric still come first.
+- **Preference of paths**: between several ways to an AS boundary router or a forwarding address,
+  intra-area paths win over inter-area ones, and then the cost decides. This is `compatible rfc1583`,
+  on by default as on IOS. With `no compatible rfc1583` (RFC 2328 16.4.1), intra-area paths through
+  another area than the backbone win over all others whatever they cost, and among the rest,
+  intra-area through the backbone or inter-area, the cost decides. An external route's metric
+  type and type 2 metric come first in both. An area range has the highest cost of its parts either way,
+  where IOS and FRR in RFC 1583 mode take the lowest: give it one with `area ID range ... cost N`.
+  OSPFv3 has the default rules only.
 - **Border routers** (RFC 3509): a router with an interface in the backbone and in another area is one,
   and uses only the backbone's summaries while it has a full neighbor there (virtual links
   count). Without one it uses those of its other areas for itself and passes none on.

@@ -68,6 +68,7 @@ type Router struct {
 	bgpLabelKick chan struct{}
 	bgpLFIBRef   atomic.Pointer[bgpLFIB]
 	vpp          atomic.Pointer[vppRuntime] // "dataplane vpp", while VPP runs
+	learned      *learnedAddrs              // addresses from leases and prefixes (learned.go)
 	vppdp        *vppDP                     // what VPP's interfaces and FIB should hold
 	// ICMP time exceeded sent for labelled packets
 	ttlReplies atomic.Uint64
@@ -396,6 +397,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd(), labels: newLabelSpace(),
 		bgpLabelKick: make(chan struct{}, 1)}
 	vppdp.mirrorAdded = r.vppMirrorAdded
+	r.learned = newLearnedAddrs(vppdp)
 	var cancel context.CancelFunc
 	// not cancelled by the signal itself: a graceful stop still sends its grace LSAs
 	// (igp_gr.go) before r.stop ends the components
@@ -410,6 +412,9 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		// labels; the mpls-forwarding unit attaches a new one if configured
 		mplsAccelCleanup(nil)
 	}
+	if cfg.Dot1x == nil {
+		dot1xCleanupStale() // dot1x_linux.go
+	}
 	if cfg.LANGuard == nil {
 		guardCleanupStale() // languard_linux.go
 	}
@@ -419,6 +424,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		if err := cleanGRE(execRunner); err != nil {
 			slog.Warn("GRE cleanup", "err", err)
 		}
+		cleanAccessTables(execRunner) // map_run.go
 		if !slices.ContainsFunc(cfg.Interfaces, func(ic InterfaceConf) bool { return ic.WireGuard != nil }) && !restarting.Load() {
 			if err := cleanWireGuard(execRunner, nil); err != nil {
 				slog.Debug("WireGuard cleanup", "err", err)
@@ -775,6 +781,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerTunnels(mux)   // tunnels area: tunnel interfaces, TCP MSS clamping (cli_tunnel.go)
 	r.registerNHRP(mux)      // tunnels area: NHRP / DMVPN (nhrp_run.go)
 	r.registerSystemAPI(mux) // system area: clock, NTP, logging, resources, reload schedule (system_unit.go)
+	registerDot1xAPI(mux)    // layer 2: port access control (dot1x_unit.go)
 	registerLANGuardAPI(mux) // layer 2: DHCP snooping, ARP inspection, IPv6 first hop security (languard.go)
 	registerPortSecAPI(mux)  // layer 2: port security (portsec.go)
 	registerErrDisableAPI(mux)
@@ -812,6 +819,7 @@ func (r *Router) apiHandler() http.Handler {
 	mux.HandleFunc("/api/wgmesh/status", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, localMeshStatus(r.config(), keyStoreFor(r.cfgPath), time.Now(), meshInterfaceAddresses))
 	})
+	r.registerMAP(mux, js)
 	mux.HandleFunc("/api/nat64", func(w http.ResponseWriter, _ *http.Request) { js(w, nat64Status()) })
 	// DNS area (dns_unit.go)
 	mux.HandleFunc("/api/dns/cache", r.handleDNSCache)
