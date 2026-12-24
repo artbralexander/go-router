@@ -82,6 +82,7 @@ unchanged. The change that finishes a feature updates its row here.
 | Bidirectional PIM, IGMP proxy | `ip pim bidir-enable` | wave 2 |
 | EVPN over MPLS: types 1 to 5 with labels, segments, symmetric IRB | `l2vpn evpn instance N vlan-based` ([evpn-mpls.md](evpn-mpls.md)) | done; not tested with another PE implementation |
 | EVPN-VPWS (RFC 8214), single- and all-active | `l2vpn evpn instance N point-to-point`, `vpws context` | done; single-homed service tested with freeRtr |
+| Ethernet over MPLS forwarded in VPP: EVPN over MPLS, EVPN-VPWS, pseudowires and VPLS; what VPP cannot do (control word, Ethernet segments, anycast gateways) stays in the kernel per service, with its reason in `show dataplane` | `mpls forwarding backend vpp` ([vpp.md](vpp.md#ethernet-over-mpls)) | done |
 | VLAN-aware EVPN instances: several bridge domains in one instance, by the Ethernet Tag of route types 1 to 3 (RFC 7432 section 6.3); interoperability with freeRtr, whose bridged EVPN over MPLS works that way | `l2vpn evpn instance N vlan-aware` | later |
 | Multicast VPN (MVPN), EVPN multicast | `mdt`, `address-family ipv4 mvpn` | wave 3 |
 

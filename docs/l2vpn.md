@@ -216,10 +216,20 @@ neighbor entry for the next hop) are kept in the eBPF maps and shown by
 
 ### With the VPP dataplane
 
-With `dataplane vpp` ([vpp.md](vpp.md)) pseudowires stay in the kernel: the attachment
-circuits' ports and every `mpls ip` port run in kernel mode, so the eBPF programs see
-their frames. `show dataplane` gives the reason (`L2VPN attachment circuit`, `L2VPN
-pseudowire core`). Other ports keep forwarding in VPP.
+With `dataplane vpp` ([vpp.md](vpp.md)) and `mpls forwarding backend vpp`, VPP forwards
+pseudowires and VPLS ([how](vpp.md#ethernet-over-mpls)). `show dataplane` says `VPP, point-to-point service` or `VPP,
+bridge-domain N` for their ports. Every `mpls ip` interface must be a VPP port that no other feature
+puts in kernel mode; otherwise, or with another backend, everything here is
+done by the kernel, and the core and the attachment circuits are in kernel mode.
+
+These services stay in the kernel, with the reason in `show dataplane`. Only their attachment circuits are
+in kernel mode; VPP hands the kernel the packets with their labels:
+
+- A `pseudowire-class` or VFI with `control-word`: VPP can remove a control word but not add one.
+  Without a setting (`auto`), a pseudowire in VPP does not offer the control word, and
+  the peer agrees to go without. A peer that insists on one needs `control-word` here too.
+- An attachment circuit that is a VLAN subinterface, a `pw-ether` interface or a port outside
+  `dataplane vpp`, or that has a feature of the kernel.
 
 ## Interoperability
 

@@ -257,9 +257,32 @@ something does not work.
 
 ## With the VPP dataplane
 
-EVPN over MPLS runs in the kernel. The ports of its bridge domains and its core interfaces are in kernel mode, with the reason in
-`show dataplane`, as for [pseudowires](l2vpn.md): VPP's FIB would drop the labels, which only
-the kernel's programs know.
+With `dataplane vpp` and `mpls forwarding backend vpp`, VPP forwards EVPN over MPLS itself:
+instances with their `interface BDI` and point-to-point services. It needs
+every core interface to be a VPP port in the default VRF that no other feature
+puts in kernel mode. `show dataplane` says for each port `VPP, bridge-domain 10` or
+`VPP, point-to-point service`, and counts the tunnels, labels and MAC addresses under
+`Ethernet over MPLS`.
+
+Some things VPP cannot do. The kernel then forwards that service, and only its own ports are
+in kernel mode, with the reason in `show dataplane`. The core and the other services stay in VPP, which hands the
+kernel the packets with the labels of that service:
+
+| The service has | Why the kernel forwards it |
+|---|---|
+| `control-word` | VPP can take a control word off, not put one on |
+| an [Ethernet segment](evpn-multihoming.md) on one of its ports | VPP has nothing for a second label (split horizon) or for the designated forwarder |
+| `fabric forwarding mode anycast-gateway` | ARP for the gateway must stay at each PE; a filter in the kernel does that |
+| a VLAN subinterface, a port outside `dataplane vpp`, or a feature on a port or on the `BDI` that needs the kernel (VRRP, DHCP server...) | see [vpp.md](vpp.md#parity-with-the-kernel-dataplane) |
+
+- **A PE that asks for a control word** (`control-word` there, not here) gets no traffic from an instance that VPP
+  forwards: `show l2vpn evpn evi 10 detail` says why. Configure `control-word` here too, or on neither PE.
+- **Moving between VPP and the kernel**, for example when a segment is configured, interrupts
+  the service for a few seconds. It keeps its labels.
+- **Counters** of a MAC address behind several PEs are counted for all of them together.
+  What was sent to a PE that has been removed is not in the sum.
+
+How it is built is in [vpp.md](vpp.md#ethernet-over-mpls).
 
 ## Differences from Cisco IOS XE
 
