@@ -255,10 +255,6 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 		return vmVal{n: v}, nil
 	}
 	store := func(p vmVal, off int16, size int, v vmVal) error {
-		if p.mem == ctx && in.tc && p.off+int64(off) == 8 && size == 4 && v.mem == nil {
-			in.mark = uint32(v.n)
-			return nil
-		}
 		if p.mem == ctx && in.tc && p.off+int64(off) == 44 && size == 4 && v.mem == nil {
 			res.tcIndex = uint32(uint16(v.n)) // skb->tc_index has 16 bits
 			return nil
