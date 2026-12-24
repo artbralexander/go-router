@@ -57,7 +57,7 @@ switching-vm|4|vm|2400|the switching lab (mirroring, storm control, private VLAN
 rstp|4|vm|3600|spanning tree on a real kernel: RSTP (single VM and a pair), MSTP and Rapid PVST+ (a pair, and against mstpd)
 fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
 vmkernel|4|vm|7200|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, OSPF sham links over MPLS; vmkernel:NAME runs one (qos qos-more nat-outside portsec firewall mpls-bgp evpn-mpls shamlink-vm)
-vpp|4|lab|3600|the VPP dataplane lab and router services on VPP (builds a VPP image)
+vpp|4|lab|3600|the VPP dataplane lab, router services and Ethernet over MPLS on VPP (builds a VPP image)
 vmimage|4|vm|3600|builds the VM images and the ISO, boots the image, installs from the ISO
 upgrade|4|vm|5400|upgrades of the VM image (lab/upgrade): signed, refused and broken packages, going back; OLD_RAW=FILE starts from the image of an older release
 soak|5|lab|7200|lifecycle soak: churn while memory, goroutines and kernel objects are sampled (lab/soak)
@@ -473,7 +473,7 @@ s_labnet() {
   ( cd labnet && python3 gen.py "${LABNET_ROUTES:-2000}" >/dev/null && docker compose up -d --force-recreate > "$1/compose.log" 2>&1 ) || { infra "labnet did not start"; tail -n 20 "$1/compose.log"; return 2; }
   ( cd labnet && LAB_OUT=$1 bash verify.sh )
 }
-s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh" "bash lab/vpp/verify.sh services"; }
+s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh" "bash lab/vpp/verify.sh services" "bash lab/vpp/verify.sh l2"; }
 s_race() { docker run --rm -v "$PWD:/src" -w /src golang:1.24 go test -race -count=1 ${2:+-run "$2"} . ; }
 s_root() {
   # the tests that skip without root or a kernel feature say so; a skip is reported, never hidden

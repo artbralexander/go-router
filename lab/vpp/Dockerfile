@@ -29,4 +29,5 @@ COPY --from=pebble /app /usr/local/bin/pebble
 COPY lab/vpp/inside.sh /usr/local/bin/vpp-lab
 COPY lab/vpp/home.sh /usr/local/bin/vpp-home
 COPY lab/vpp/services.sh /usr/local/bin/vpp-services
+COPY lab/vpp/l2.sh /usr/local/bin/vpp-l2
 ENTRYPOINT ["sh", "/usr/local/bin/vpp-lab"]
