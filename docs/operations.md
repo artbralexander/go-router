@@ -1216,7 +1216,24 @@ while the link to the next hop fails: once with a loss of carrier, once behind a
 BFD notices. It prints the pings lost with and without fast reroute. `bash
 lab/vpp/verify.sh lfa` does the same with VPP forwarding.
 
-LFA_RESULTS
+Traffic lost in one run each on the test VM (IPv4 / IPv6, in ms; BFD at its default of 3 x
+300 ms, dead interval and hold time 8 s):
+
+| Dataplane, protocol | Failure | Without | With fast reroute |
+|---|---|---|---|
+| kernel, OSPFv2 / OSPFv3 | loss of carrier | 5220 / 4610 | 0 / 0 |
+| kernel, OSPFv2 / OSPFv3 | behind a switch, BFD | 480 / 1110 | 420 / 430 |
+| kernel, IS-IS | loss of carrier | 4340 / 4340 | 10 / 10 |
+| kernel, IS-IS | behind a switch, BFD | 690 / 680 | 430 / 410 |
+| VPP, OSPFv2 / OSPFv3 | loss of carrier | 3880 / 4510 | 10 / 10 |
+| VPP, OSPFv2 / OSPFv3 | behind a switch, BFD | 540 / 540 | 410 / 480 |
+| VPP, IS-IS | loss of carrier | 4470 / 4450 | 0 / 0 |
+| VPP, IS-IS | behind a switch, BFD | 620 / 610 | 440 / 440 |
+
+Behind a switch almost all of the loss is BFD's detection time, which fast reroute cannot
+shorten: use shorter BFD intervals for that. What it saves there is the SPF run and the
+update of the routes, which is little in a network of four routers. In one of the runs made while the
+lab was written, IS-IS on VPP lost 520 ms without it and 530 ms with it.
 
 ## BGP options lab
 
