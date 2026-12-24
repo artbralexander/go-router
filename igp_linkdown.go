@@ -16,6 +16,8 @@ package main
 // its own; an interface that returns gets the metric LDP's snapshot asks for (ldpSyncTick)
 // before the first router LSA with the link in it.
 //
+// A link that fails does not wait for a configuration change in progress (linkTargetsNow).
+//
 // Storms: SPF after a link event runs at once only when the back-off allows it: the one of
 // "timers throttle spf", else linkBackoff. Otherwise it waits for that, or for the instance's
 // own tick when that comes first.
@@ -341,10 +343,41 @@ func (r *Router) linkIsUp(index int) bool {
 	return deviceUp(index)
 }
 
-// igps lists the running IGP instances, those in VRFs included.
-func (r *Router) igps() []linkFollower {
-	r.stateMu.RLock()
+// linkTargets are the parts of the router that hear about links.
+type linkTargets struct {
+	ribs []*MainRIB // the default table first: the VRFs' tunnels stand on it
+	igps []linkFollower
+	bgps []*BGP
+}
+
+// linkTargetsNow lists them. A configuration change holds stateMu for as long as it takes,
+// which can be seconds, and a link that fails meanwhile must not wait for it: then the list
+// as it was before the change is used (noteLinkTargets). An instance that the change starts
+// looks at its links itself.
+func (r *Router) linkTargetsNow() *linkTargets {
+	if !r.stateMu.TryRLock() {
+		if t := r.linkTo.Load(); t != nil {
+			return t
+		}
+		r.stateMu.RLock() // the first configuration is being applied
+	}
 	defer r.stateMu.RUnlock()
+	return r.listLinkTargets()
+}
+
+// noteLinkTargets keeps the list for the next configuration change. The caller holds stateMu.
+func (r *Router) noteLinkTargets() { r.linkTo.Store(r.listLinkTargets()) }
+
+func (r *Router) listLinkTargets() *linkTargets {
+	t := &linkTargets{ribs: []*MainRIB{r.mrib}, bgps: []*BGP{r.bgp}, igps: r.igps()}
+	for _, v := range r.vrfs.list() {
+		t.ribs, t.bgps = append(t.ribs, v.mrib), append(t.bgps, v.bgp)
+	}
+	return t
+}
+
+// igps lists the running IGP instances, those in VRFs included. The caller holds stateMu.
+func (r *Router) igps() []linkFollower {
 	var out []linkFollower
 	add := func(o *OSPF, s *ISIS, v3 ...*OSPF6) {
 		if o != nil {
@@ -368,12 +401,12 @@ func (r *Router) igps() []linkFollower {
 
 // igpLinkChanged tells the IGPs about a link. An interface that is gone has no name; its
 // index is enough to take it down.
-func (r *Router) igpLinkChanged(index int, up bool) {
+func igpLinkChanged(igps []linkFollower, index int, up bool) {
 	name := ""
 	if i, err := net.InterfaceByIndex(index); err == nil {
 		name = i.Name
 	}
-	for _, p := range r.igps() {
+	for _, p := range igps {
 		p.linkEvent(index, name, up)
 	}
 }

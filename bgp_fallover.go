@@ -39,8 +39,8 @@ func (r *Router) portLinkChanged(index int, up bool) {
 }
 
 func (r *Router) oneLinkChanged(index int, up bool) {
-	n := 0
-	for _, m := range r.ribs() { // the default table first: the VRFs' tunnels stand on it
+	n, to := 0, r.linkTargetsNow()
+	for _, m := range to.ribs {
 		if m != nil {
 			n += m.FailLink(index, !up) // rib_pic.go
 		}
@@ -48,21 +48,11 @@ func (r *Router) oneLinkChanged(index int, up bool) {
 	if n > 0 {
 		slog.Info("backup paths: forwarding changed", "ifindex", index, "up", up, "prefixes", n)
 	}
-	r.igpLinkChanged(index, up) // igp_linkdown.go, after the repair paths
-	if !up {
-		r.linkDown(index)
+	igpLinkChanged(to.igps, index, up) // igp_linkdown.go, after the repair paths
+	if up {
+		return
 	}
-}
-
-// linkDown handles an interface that went down.
-func (r *Router) linkDown(index int) {
-	r.stateMu.RLock()
-	bs := []*BGP{r.bgp}
-	for _, v := range r.vrfs.list() {
-		bs = append(bs, v.bgp)
-	}
-	r.stateMu.RUnlock()
-	for _, b := range bs {
+	for _, b := range to.bgps {
 		if b != nil {
 			b.fastFallover(index)
 		}

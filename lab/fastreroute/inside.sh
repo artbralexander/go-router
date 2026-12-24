@@ -170,8 +170,8 @@ silent() { for x in s e; do ip link set br1-$x type bridge_slave isolated $1; do
 measure() {
 	nsx h1 ping -i 0.01 -c 1600 -W 1 203.0.113.1 >/tmp/p4 2>&1 & local p4=$!
 	nsx h1 ping -i 0.01 -c 1600 -W 1 2001:db8:d::1 >/tmp/p6 2>&1 & local p6=$!
-	switched=$(switches)
-	sleep 2
+	switched=$(switches); local log=$(wc -l </tmp/router.log) at
+	sleep 2; at=$(date +%T.%3N)
 	case $2 in
 	silent) silent on ;;
 	shut) cfg "interface ${I}1" "shutdown" >/dev/null ;;
@@ -180,6 +180,7 @@ measure() {
 	wait $p4 $p6
 	l4=$(lost /tmp/p4); l6=$(lost /tmp/p6)
 	echo "    $1: $l4 IPv4 and $l6 IPv6 pings of 1600 lost, about $((l4 * 10)) and $((l6 * 10)) ms"
+	[ "$2" = silent ] || less 50 || { echo "    failed at $at; the router's log since:"; tail -n +$((log + 1)) /tmp/router.log | cut -c1-240 | head -n 40 | sed 's/^/    | /'; }
 }
 switches() { grep -c 'backup paths: forwarding changed.* up=false' /tmp/router.log; }
 lost() { sed -nE 's/^([0-9]+) packets transmitted, ([0-9]+) .*received.*/\1 \2/p' "$1" | { read -r t r; echo $((t - r)); }; }

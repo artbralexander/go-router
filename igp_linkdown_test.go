@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/netip"
 	"slices"
 	"sync"
@@ -400,7 +401,7 @@ func TestLinkEventScope(t *testing.T) {
 
 // Reports reach every instance, those in VRFs too.
 func TestLinkEventReachesVRFs(t *testing.T) {
-	r := &Router{vrfIGPs: map[string]*vrfIGP{}}
+	r := &Router{vrfIGPs: map[string]*vrfIGP{}, mrib: newMainRIB(nil)}
 	mk := func() *OSPF {
 		o, err := newOSPF(&OSPFConfig{Area: "0.0.0.0"}, ip("1.1.1.1"), newMainRIB(nil))
 		if err != nil {
@@ -411,12 +412,48 @@ func TestLinkEventReachesVRFs(t *testing.T) {
 		return o
 	}
 	r.ospf, r.vrfIGPs["red"] = mk(), &vrfIGP{ospf: mk()}
-	r.igpLinkChanged(1<<30, false)
+	r.noteLinkTargets()
+	r.stateMu.Lock() // a configuration change in progress holds nothing up
+	r.portLinkChanged(1<<30, false)
+	r.stateMu.Unlock()
 	if len(r.ospf.ifaces) != 0 || len(r.vrfIGPs["red"].ospf.ifaces) != 0 {
 		t.Error("an instance did not hear of the link")
 	}
 	if n := len(r.igps()); n != 2 {
 		t.Errorf("%d instances", n)
+	}
+}
+
+// Reading the counters may take long: a link notification does not wait for it, and the
+// state read before the notification does not undo it.
+func TestLinkEventDuringSample(t *testing.T) {
+	st := newIfStats(time.Now)
+	ctx, cancel := context.WithCancel(t.Context())
+	events, heard := make(chan linkEvent), make(chan bool, 1)
+	reading, read, done := make(chan bool), make(chan bool), make(chan bool)
+	go func() {
+		defer close(done)
+		followIfStats(ctx, st, events, func() ([]ifaceView, error) {
+			reading <- true
+			<-read
+			return []ifaceView{{Name: "eth1", Index: 5, Up: true, Oper: "up"}}, nil
+		}, func(_ int, up bool) { heard <- up })
+	}()
+	<-reading
+	events <- linkEvent{name: "eth1", index: 5, admin: true}
+	select {
+	case up := <-heard:
+		if up {
+			t.Error("reported as up")
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("the notification waits for the sample")
+	}
+	cancel()
+	close(read)
+	<-done
+	if h := st.links["eth1"]; h == nil || h.up {
+		t.Errorf("the old sample won: %+v", h)
 	}
 }
 

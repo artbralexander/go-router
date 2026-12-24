@@ -31,6 +31,8 @@ type Router struct {
 	l3mdevSaved map[string]string           // l3mdev.go
 	inventory   func() ([]ifaceView, error) // optional inventory provider
 
+	linkTo atomic.Pointer[linkTargets] // who hears about links during a configuration change (igp_linkdown.go)
+
 	started    time.Time
 	cfg        *Config
 	mrib       *MainRIB
@@ -533,6 +535,7 @@ func (r *Router) applyConfig(cfg *Config) (applyResult, error) {
 	r.cfgMu.Lock()
 	r.cfg = cfg
 	r.cfgMu.Unlock()
+	r.noteLinkTargets() // igp_linkdown.go
 	return applyResult{changes}, nil
 }
 
