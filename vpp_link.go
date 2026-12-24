@@ -125,14 +125,15 @@ func vppLinkEvents(sock string, stop chan struct{}, got func(sw uint32, up bool)
 	if err != nil {
 		return err
 	}
+	defer a.Close() // it reads the answer of VPP, so not while the loop below still reads
 	gone := make(chan struct{})
 	defer close(gone)
 	go func() {
 		select {
 		case <-stop:
+			_ = a.conn.SetReadDeadline(time.Now()) // ends the loop
 		case <-gone:
 		}
-		a.Close()
 	}()
 	id := func(prefix string) uint16 {
 		for n, i := range a.ids {
