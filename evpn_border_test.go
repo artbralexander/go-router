@@ -363,6 +363,10 @@ router bgp 65001
  neighbor 10.0.0.9 remote-as 65001
  neighbor 10.0.0.8 remote-as 65002
  neighbor FAR peer-group
+ address-family vpnv4
+  neighbor 10.0.0.9 activate
+  import l2vpn evpn re-originate
+  domain identifier 65001:9
  address-family l2vpn evpn
   neighbor FAR peer-type fabric-external
   neighbor 10.0.0.9 activate
@@ -372,10 +376,6 @@ router bgp 65001
   import vpnv6 unicast re-originate
   domain identifier 65001:1
   domain identifier 10.0.0.1:2 remote
- address-family vpnv4
-  neighbor 10.0.0.9 activate
-  import l2vpn evpn re-originate
-  domain identifier 65001:9
 l2vpn evpn
  vtep source 10.0.0.1
 end
