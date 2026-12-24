@@ -1280,7 +1280,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				return struct {
 					S      *SSHConfig
 					Banner bool
-				}{s, s.LoginBanner}
+					NC     int
+				}{s, s.LoginBanner, s.Netconf}
 			}
 			return struct{ S *SSHConfig }{nil}
 		},
@@ -1428,6 +1429,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.historyUnit())  // monitoring: history graphs (history_unit.go)
 	add(restconfUnit())   // management: RESTCONF, model-driven telemetry (telemetry_unit.go)
 	add(r.telemetryUnit(old, target))
+	add(r.netconfUnit()) // management: NETCONF over the SSH server (netconf_unit.go)
 
 	web := &unit{name: "web", class: classResource,
 		spec:  func(c *Config) any { return c.Web },

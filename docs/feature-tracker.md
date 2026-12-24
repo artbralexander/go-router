@@ -149,8 +149,8 @@ unchanged. The change that finishes a feature updates its row here.
 | Feature | IOS | Status |
 |---|---|---|
 | RESTCONF with YANG models | `restconf` | done ([restconf.md](restconf.md)): `ietf-interfaces`, `ietf-ip`, `ietf-routing`, `ietf-system` with deviations, and the router's own models for everything. `openconfig-bgp` is left out: with what the router can fill in, most of it would be deviations |
-| NETCONF | `netconf-yang` | next, on the models of RESTCONF |
-| gNMI | `gnxi` | after NETCONF, if at all: to be decided |
+| NETCONF | `netconf-yang` | done ([netconf.md](netconf.md)): over SSH, candidate datastore, confirmed commit, locks, validate, notifications, `get-schema`. No XPath filters, no NACM |
+| gNMI | `gnxi` | next: Get, Set and Subscribe |
 | Model-driven telemetry | `telemetry ietf subscription` | done ([restconf.md](restconf.md#model-driven-telemetry)): periodic and on change, to gRPC dial-out and HTTP receivers and as RESTCONF event streams |
 | SNMP views, contexts for VRFs and write access | `snmp-server view`, `snmp-server group` | done |
 | CLI macros | `macro name` | wave 4 |

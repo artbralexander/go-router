@@ -784,7 +784,16 @@ in [ansible/](../ansible/); see [automation.md](automation.md#testing-it). About
 `bash lab/test.sh management:restconf` checks [RESTCONF and telemetry](restconf.md) with clients
 that share no code with the router: curl and Python for the protocol, libyang (`yanglint`)
 and pyang for the router's modules and answers against the published modules, and Telegraf's
-`cisco_telemetry_mdt` as the telemetry collector, also over TLS. About 3 minutes.
+`cisco_telemetry_mdt` as the telemetry collector, also over TLS. It also goes through the web
+interface without a browser: login, page, requests of other sites, command line, errors. About 3 minutes.
+
+## NETCONF lab
+
+`bash lab/test.sh management:netconf` checks [NETCONF](netconf.md) over the router's real SSH
+server: with ncclient (edits, locks, candidate, confirmed commit, a client that dies during
+one, notifications), with OpenSSH's client on both ports, and with libyang for what `get`,
+`get-config` and the notifications hold. It also checks who may connect: VRF, access class, privilege levels and
+parser views. About 3 minutes; it builds the RESTCONF lab's image first.
 
 ## QA scenarios
 
@@ -1868,6 +1877,10 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | The collector receives no sFlow, `show sflow` counts send errors | No route to the collector in its table (`sflow collector-ip A vrf V`: the VRF), or a firewall drops UDP 6343. `ping vrf V A` from the router. |
 | sFlow sample counts look low or high | The rate is 1 in N of the packets the data source *receives*; traffic leaving through it is not sampled. Collectors scale by the sampling rate in each sample. |
 | RESTCONF answers 403 or 404 to everything | `show restconf`: it needs `restconf` and `ip http secure-server`. A user with a parser view, or whose level `privilege` changes, cannot use it. |
+| NETCONF clients cannot connect to port 830 | `show netconf-yang status`: it needs `netconf-yang`, `ip ssh server` and an SSH user, and a firewall rule for the port where SSH needs one. More in [netconf.md](netconf.md#when-it-does-not-work). |
+| `write memory` or a change is refused: locked by session `netconf-N` | A NETCONF client holds the lock. `show netconf-yang sessions`; `clear netconf-yang session N` ends it. |
+| `netconf: session refused` (WARN, with `user` and `reason`) | The user logged in but gets no NETCONF: it is off, the user has a parser view, or 16 sessions are open. The client only sees the connection close. |
+| `netconf: a client does not read its notifications, session ended` (WARN) | The client subscribed and stopped reading. It has to connect and subscribe again. |
 | `telemetry: receiver lost` (WARN, with `err`), `show telemetry ietf subscription N receiver` shows *Disconnected* | The collector cannot be reached, ended the call or refused the data. `gRPC status 12`: it does not have the service `gRPCMdtDialout`. `x509: ...`: `profile` must name a trustpoint with the CA, and the certificate must have the receiver's address. Another VRF needs `source-vrf`. The router tries again after at most a minute. |
 | A telemetry subscription is *Invalid* | The reason is in `show telemetry ietf subscription N detail`: no filter or update policy, or a path that is not in the models of [restconf.md](restconf.md#models). |
 | Telemetry messages are dropped | The receiver reads more slowly than the period sends: a longer period or a narrower filter. |

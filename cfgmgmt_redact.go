@@ -316,6 +316,11 @@ func restoreJSONSecrets(posted []byte, running *Config) ([]byte, error) {
 	if b, err := json.Marshal(running); err == nil {
 		_ = json.Unmarshal(b, &have)
 	}
+	if strict.Web != nil && have.Web == nil { // the users move when a web server comes or goes (web_users.go)
+		have.Web = have.idleWeb()
+	} else if len(strict.Users) > 0 && have.Web != nil {
+		have.Users = append(have.Users, webUsersOf(have.Web)...)
+	}
 	restoreSecretsIn(reflect.ValueOf(&strict).Elem(), reflect.ValueOf(&have).Elem())
 	return json.MarshalIndent(&strict, "", "  ")
 }

@@ -310,7 +310,7 @@ func cliTree() *cliNode {
 			kw("tech-support", "Show system information for Tech-Support", techArchiveNode()).do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
 			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }).preferred(),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
-		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(telemetryShowNodes()...).with(portSecShowNodes()...).with(monitorShowNode(), stormShowNode(), errDisableShowNode(), cdpShowNode(), udldShowNode()).with(dot1xShowNodes()...).with(macsecShowNodes()...).with(parserShowNode()).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
+		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(telemetryShowNodes()...).with(netconfShowNode()).with(portSecShowNodes()...).with(monitorShowNode(), stormShowNode(), errDisableShowNode(), cdpShowNode(), udldShowNode()).with(dot1xShowNodes()...).with(macsecShowNodes()...).with(parserShowNode()).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				kw("status", "Line status",
@@ -758,10 +758,17 @@ func runCLI(args []string) int {
 		}
 	}
 	c := &cliCtx{api: api, out: os.Stdout, host: "router"}
+	netconf := len(cmds) == 1 && cmds[0] == ncShellCommand // sshd's subsystem (netconf_unit.go)
+	if netconf {
+		c.out = os.Stderr // only NETCONF may be on standard output
+	}
 	if !c.aaaStart() { // AAA area: exec authorization and accounting (cli_aaa.go)
 		return 1
 	}
 	defer c.aaaStop()
+	if netconf {
+		return c.runNetconfSession(os.Stdin, os.Stdout)
+	}
 	if cliAAA.hosted.Load() { // roles: the daemon runs this user's CLI (cli_attach.go)
 		return c.runAttached(cmds)
 	}

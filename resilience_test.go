@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"math/rand"
 	"sync/atomic"
 	"testing"
@@ -130,6 +132,29 @@ func TestRecoverInput(t *testing.T) {
 // parser goes in here, and a valid message for it in wireSeeds (wire_fuzz_test.go).
 func wireParsers() map[string]func([]byte) {
 	return map[string]func([]byte){
+		"netconf frames": func(b []byte) {
+			for _, chunked := range []bool{false, true} {
+				f := &ncFrames{r: bufio.NewReader(bytes.NewReader(b)), w: io.Discard, chunked: chunked}
+				for range 100 {
+					if _, err := f.read(4096); err != nil {
+						break
+					}
+				}
+			}
+		},
+		"netconf hello": func(b []byte) { parseNCHello(string(b)) },
+		"netconf rpc": func(b []byte) {
+			rpc, err := parseNCRPC(string(b), yangSchemaOf())
+			if err != nil {
+				ncErrors(err)
+				return
+			}
+			tree := &yData{N: yangSchemaOf().root}
+			_ = (&ncEditor{ops: rpc.ops}).apply(tree, rpc.config, "merge")
+			if f := rpc.params.kid("filter"); f != nil {
+				ncFilter(f.Kids, tree, yangSchemaOf().mods)
+			}
+		},
 		"port mapping nat-pmp": pmFuzz, "port mapping pcp": pmFuzz, // portmap_test.go
 		"port mapping soap": func(b []byte) { _, _, _ = parseSOAP(b) },
 		"port mapping ssdp": func(b []byte) { parseSSDP(b) },

@@ -588,6 +588,15 @@ off until configured. Differences for a router that uses neither:
 - `POST /api/config`, `/replace` and `/rollback` answer more fields (`changed`, `diff`, `saved`).
 - `copy FILE running-config` no longer complains about `exit-address-family` and the like.
 
+`GET` is the only method of `/api/system` now (and `HEAD`); it only ever returned data, but answered
+any method. A script that used `POST` gets 405.
+
+### Web users without a web server
+
+`username NAME secret PASSWORD` is accepted without `ip http server`, and the users stay when
+the server is removed (JSON: `users`). Older configurations load as before. A configuration saved
+with users and no server does not load in an older release: remove the users before going back.
+
 ### OSPFv3 and address families
 
 **Changed after 0.3.0.** `ipv6 router ospf` and `ipv6 ospf` load, run and save as before.

@@ -135,9 +135,13 @@ api listen ADDR:PORT              ! obsolete: accepted and ignored, the API has 
 ip http server ADDR:PORT          ! web UI
 ip http secure-server             ! serve it over HTTPS (self-signed certificate, kept)
 ip http secure-trustpoint NAME    ! or: the certificate of a PKI trustpoint (see "PKI" below)
-ip http secure-trustpoint NAME    ! or: the certificate of a PKI trustpoint (see "PKI" below)
 username NAME secret PASSWORD     ! web UI login, required; stored as a $6$ hash
 ```
+
+Define the `username` first, then `ip http server`: a server that is not on loopback is
+refused without a user. Users without a server are accepted and kept, also after
+`no ip http server`; nobody can log in with them until there is a server. The other `ip http` lines
+need the server.
 
 Forwarding is on by default when the configuration has a WAN, a DHCP server or a firewall,
 and otherwise off. Off means the router leaves the kernel's forwarding settings as they are:
@@ -334,6 +338,18 @@ telemetry ietf subscription 101
 A receiver is known by its address and port: a line with the same ones replaces it.
 JSON: `telemetry`, a list of `id`, `encoding`, `filter_xpath`, `stream`, `period`, `on_change`,
 `source_address`, `source_vrf` and `receivers` (`address`, `port`, `protocol`, `profile`, `path`).
+
+### NETCONF
+
+[netconf.md](netconf.md) explains it. It needs `ip ssh server` and an SSH user.
+
+```
+netconf-yang                                   ! the SSH subsystem netconf, and port 830
+netconf-yang ssh port 2830                     ! another port than 830
+netconf-yang feature candidate-datastore       ! changes go through a candidate and commit
+```
+
+JSON: `netconf` with `enabled`, `ssh_port` (0: 830) and `candidate_datastore`.
 
 ### Alerts by webhook and e-mail
 

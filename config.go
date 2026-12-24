@@ -101,6 +101,7 @@ type Config struct {
 	QoS            *QoSConfig      `json:"qos,omitempty"`       // QoS area: class-maps, policy-maps, service-policy (qos_config.go)
 	SNMP           *SNMPConfig     `json:"snmp,omitempty"`      // monitoring: snmp-server (snmp_config.go)
 	Flow           *FlowConfig     `json:"flow,omitempty"`      // monitoring: flow record/exporter/monitor (flow_config.go)
+	Users          []WebUser       `json:"users,omitempty"`     // web users without a web server (web_users.go)
 	Metrics        *MetricsConfig  `json:"metrics,omitempty"`   // monitoring: ip http metrics (metrics.go)
 	Roles          *RolesConfig    `json:"roles,omitempty"`     // parser views, privilege levels of commands, enable secrets (roles.go)
 	AAA            *AAAConfig      `json:"aaa,omitempty"`       // AAA area: RADIUS, TACACS+, method lists (aaa_config.go)
@@ -148,6 +149,7 @@ type Config struct {
 	// management: RESTCONF on the web server (restconf.go), model-driven telemetry (telemetry.go)
 	RESTCONF  bool           `json:"restconf,omitempty"`
 	Telemetry []TelemetrySub `json:"telemetry,omitempty"`
+	Netconf   *NetconfConfig `json:"netconf,omitempty"` // NETCONF over SSH (netconf.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -664,6 +666,7 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("parse: %w", err)
 	}
+	c.settleUsers() // web_users.go
 	var err error
 	c.routerID, err = netip.ParseAddr(c.RouterID)
 	if err != nil || !c.routerID.Is4() {
@@ -1016,6 +1019,9 @@ func (c *Config) validateServices() error {
 	if err := c.CallHome.validate(); err != nil { // monitoring: alerts (callhome.go)
 		return err
 	}
+	if err := c.Netconf.validate(); err != nil { // management: NETCONF (netconf.go)
+		return err
+	}
 	settlePortMap(c) // ios_portmap.go
 	if err := c.PortMap.validate(); err != nil {
 		return err
@@ -1099,18 +1105,8 @@ func (c *Config) validateServices() error {
 		if a, err := netip.ParseAddr(host); (err != nil || !a.IsLoopback()) && w.Password == "" {
 			return fmt.Errorf("web: a password is required when listening on %s", w.Listen)
 		}
-		if strings.ContainsAny(w.Password, "\r\n") {
-			return fmt.Errorf("web: the password must be one line")
-		}
-		if w.Password != "" && w.Password != redacted && !strings.HasPrefix(w.Password, "$6$") {
-			if err := c.passwordPolicy("username "+w.Username, w.Password); err != nil { // system area (login.go)
-				return err
-			}
-			h, err := hashSecret(w.Password)
-			if err != nil {
-				return err
-			}
-			w.Password = h // stored and shown as a hash, as IOS does with "secret"
+		if err := w.hashPassword(c); err != nil {
+			return err
 		}
 		if w.Username == "" {
 			w.Username = "admin"
@@ -1119,12 +1115,33 @@ func (c *Config) validateServices() error {
 			return err
 		}
 	}
+	if err := c.validateIdleUsers(); err != nil { // web_users.go
+		return err
+	}
 	// a WAN, DHCP or a firewall make it a home router, which forwards unless told not to
 	implied := c.WAN != nil || c.DHCP != nil || c.DHCP6 != nil || c.Firewall != nil
 	if c.IPForwarding == nil {
 		c.IPForwarding, c.ForwardingImplied = &implied, true
 	} else if *c.IPForwarding != implied {
 		c.ForwardingImplied = false // edited in the JSON form next to the default
+	}
+	return nil
+}
+
+// hashPassword checks and hashes the password of the first user.
+func (w *WebConfig) hashPassword(c *Config) error {
+	if strings.ContainsAny(w.Password, "\r\n") {
+		return fmt.Errorf("web: the password must be one line")
+	}
+	if w.Password != "" && w.Password != redacted && !strings.HasPrefix(w.Password, "$6$") {
+		if err := c.passwordPolicy("username "+w.Username, w.Password); err != nil { // system area (login.go)
+			return err
+		}
+		h, err := hashSecret(w.Password)
+		if err != nil {
+			return err
+		}
+		w.Password = h // stored and shown as a hash, as IOS does with "secret"
 	}
 	return nil
 }

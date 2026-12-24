@@ -262,6 +262,14 @@ func (c *Config) validateRoles() error {
 			}
 		}
 	}
+	for i := range c.Users { // web_users.go
+		if err := need("username "+c.Users[i].Name, c.Users[i].View); err != nil {
+			return err
+		}
+		if c.Users[i].View != "" {
+			c.Users[i].Privilege = 0
+		}
+	}
 	if c.SSH != nil {
 		for i := range c.SSH.Users {
 			u := &c.SSH.Users[i]

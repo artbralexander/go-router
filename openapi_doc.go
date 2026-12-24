@@ -106,6 +106,7 @@ const ctQuery = "family proto address source destination port sport dport zone n
 
 // apiParams explains the query parameters.
 var apiParams = map[string]string{
+	"session":        "Number of a NETCONF session (show netconf-yang sessions)",
 	"address":        "Address",
 	"af":             "Address family: ipv4 or ipv6; without it both",
 	"all":            "1: everything, when no other parameter selects",
@@ -275,6 +276,9 @@ var apiDocs = map[string]apiDoc{
 		Cleared bool `json:"cleared"`
 	}{}},
 	"GET /api/telemetry":             {Sum: "Model-driven telemetry subscriptions and their receivers", Out: []TelemetryStatus{}},
+	"GET /api/netconf":               {Sum: "NETCONF server: sessions, locks and counters", Out: NetconfStatus{}},
+	"POST /api/netconf/clear":        {Sum: "End a NETCONF session", Query: "session!", Out: apiOK{}},
+	"POST /api/netconf/session":      {Sum: "The NETCONF session behind the SSH server (an upgraded connection, local socket only)", Out: apiText{}},
 	"GET /api/restconf":              {Sum: "Whether RESTCONF answers", Out: RESTCONFStatus{}},
 	"GET /api/sflow":                 {Sum: "sFlow agent", Out: SFlowStatus{}},
 	"GET /api/tftp-server":           {Sum: "TFTP server", Out: TFTPStats{}},
