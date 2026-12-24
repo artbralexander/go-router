@@ -21,7 +21,7 @@ const (
 	radEAPKeyName = 102
 
 	macsecEAPKeySize = 16 // the hosts' implementations use 128-bit keys
-	// macsecEAPOverlap is how long the key of the login before stays usable
+	// macsecEAPOverlap is how long the key of the login before stays when it is not in use
 	macsecEAPOverlap = 30 * time.Second
 	// a host that does not use the key of its login within the first of these is asked to
 	// log in again, and then once in the second
@@ -29,8 +29,8 @@ const (
 	macsecEAPAgain  = time.Minute
 )
 
-// macsecEAPPort is what port access control has for a port: the keys, the newest first, or
-// why there is none.
+// macsecEAPPort is what port access control has for a port: the key of its host's last
+// login, or why there is none.
 type macsecEAPPort struct {
 	keys []mkaCA
 	why  string
@@ -106,8 +106,8 @@ func (d *dot1xRuntime) macsecLogin(s *dot1xSession, a dot1xAnswer) {
 		if err != nil {
 			why = err.Error()
 		} else {
-			k := mkaCA{CKN: ckn, CAK: cak, EAP: true, Start: d.now(), Name: "802.1X"}
-			s.keys = append([]mkaCA{k}, s.keys[:min(1, len(s.keys))]...)
+			k := mkaCA{CKN: ckn, CAK: cak, EAP: true, Login: s.id, Start: d.now(), Name: "802.1X"}
+			s.keys = []mkaCA{k} // the runtime keeps the one before while it needs it (eapKeys)
 		}
 	}
 	if why != "" {
@@ -145,13 +145,20 @@ func (p *dot1xPortRT) macsecKeys() (out macsecEAPPort) {
 	return out
 }
 
-// eapKeys are the keys a port has from 802.1X now.
+// eapKeys are the keys a port has from 802.1X now: that of the last login, and the one the
+// host works with, if it is of the same session. The host may not change to the new key at
+// all: wpa_supplicant runs both at once on one device, where the new one fails as long as
+// the old one lives. Dropping the old key then would cut off a host that did nothing wrong.
 func (p *macsecPortRT) eapKeys(now time.Time) (out []mkaCA, why string) {
 	e := p.rt.logins().macsec[p.name]
-	for i, k := range e.keys {
-		// the host changes to the new key within seconds; the old one is for the frames until then
-		if i == 0 || now.Sub(e.keys[0].Start) < macsecEAPOverlap {
-			out = append(out, k)
+	out = append(out, e.keys...)
+	if p.mka != nil && len(e.keys) > 0 {
+		for _, x := range p.mka.parts {
+			used := p.mka.latest != nil && p.mka.latest.part == x
+			if x.ca.EAP && x.ca.Login == e.keys[0].Login && !slices.ContainsFunc(e.keys, x.ca.same) && x.sure() > 0 &&
+				(used || now.Sub(e.keys[0].Start) < macsecEAPOverlap) {
+				out = append(out, x.ca)
+			}
 		}
 	}
 	if len(out) == 0 {
@@ -162,8 +169,8 @@ func (p *macsecPortRT) eapKeys(now time.Time) (out []mkaCA, why string) {
 
 // unusedKey tells whether it is time to ask a port's host for another login, because it does
 // not use the key it has: its side of the key agreement failed or is gone, and it will not
-// begin again by itself. (wpa_supplicant ends up there when a login follows another within
-// seconds.) A port that also passes unencrypted frames can do without.
+// begin again by itself. A host that goes on with the key of its login before is fine. A port
+// that also passes unencrypted frames can do without.
 func (p *macsecPortRT) unusedKey(now time.Time) bool {
 	if p.mka == nil || !p.up || p.conf.Access == macsecShould || !macsecEAP(p.rt.cfg, p.name) {
 		return false
@@ -172,8 +179,7 @@ func (p *macsecPortRT) unusedKey(now time.Time) bool {
 	if len(keys) == 0 {
 		return false
 	}
-	i := slices.IndexFunc(p.mka.parts, func(x *mkaPart) bool { return x.ca.same(keys[0]) })
-	if i < 0 || len(p.mka.parts[i].live()) > 0 {
+	if slices.ContainsFunc(p.mka.parts, func(x *mkaPart) bool { return x.ca.EAP && x.sure() > 0 }) {
 		p.askAt = time.Time{}
 		return false
 	}

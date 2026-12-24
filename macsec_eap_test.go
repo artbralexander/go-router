@@ -107,14 +107,14 @@ func TestMACsecEAPLogin(t *testing.T) {
 	if k.n != 1 {
 		t.Fatal("the host logs in again and again")
 	}
-	// a new login makes a new key, and the old one stays beside it
+	// a new login makes a new key
 	r.d.mu.Lock()
 	r.d.reauthenticate(r.session("eth1", h))
 	r.d.mu.Unlock()
 	r.pass(2 * time.Second)
 	k.want(t, h, 2)
-	if e := r.d.view.Load().macsec["eth1"]; len(e.keys) != 2 || e.keys[1].CAK[0] == e.keys[0].CAK[0] {
-		t.Fatalf("%d keys after another login", len(e.keys))
+	if e := r.d.view.Load().macsec["eth1"]; len(e.keys) != 1 || e.keys[0].Login == "" || e.keys[0].Login != r.session("eth1", h).id {
+		t.Fatalf("after another login: %+v", e.keys)
 	}
 	// neither the saved sessions nor the status have a key
 	r.d.mu.Lock()
@@ -297,7 +297,7 @@ func TestMACsecEAPSecures(t *testing.T) {
 		t.Errorf("the router is not the key server: %+v", st.Sessions)
 	}
 	// the host logs in again; its side has both keys for a moment
-	view = &dot1xView{macsec: map[string]macsecEAPPort{"eth1": {keys: []mkaCA{key(2, w.now), k1}}}}
+	view = &dot1xView{macsec: map[string]macsecEAPPort{"eth1": {keys: []mkaCA{key(2, w.now)}}}}
 	w.run(time.Second, ns, func() { w.both("only the router has the new key", ns) })
 	if err := ns[1].m.configure(msConfig(t, "key chain H macsec\n"+host(1, mb, ma)+host(2, mb, ma)+port)); err != nil {
 		t.Fatal(err)
@@ -305,6 +305,20 @@ func TestMACsecEAPSecures(t *testing.T) {
 	w.run(40*time.Second, ns, func() { w.both("another login", ns) })
 	if s := r.status().Ports[0].Sessions; len(s) != 1 {
 		t.Errorf("the key of the login before stays: %+v", s)
+	}
+	// a host that stays with its key keeps the link for as long as it does, login after login
+	for n := byte(3); n < 6; n++ {
+		view = &dot1xView{macsec: map[string]macsecEAPPort{"eth1": {keys: []mkaCA{key(n, w.now)}}}}
+		w.run(70*time.Second, ns, func() { w.both("a login whose key the host does not use", ns) })
+	}
+	// but not into another session
+	r.relogin = func(string) {}
+	other := key(7, w.now)
+	other.Login = "another"
+	view = &dot1xView{macsec: map[string]macsecEAPPort{"eth1": {keys: []mkaCA{other}}}}
+	w.run(400*time.Millisecond, ns, nil)
+	if ok, clear := ns[0].passes(msFrame{b: msData(0x0800, "old"), vlan: -1}); ok || clear {
+		t.Error("the key of a session that ended is still used")
 	}
 	view = &dot1xView{macsec: map[string]macsecEAPPort{"eth1": {}}}
 	w.run(400*time.Millisecond, ns, nil)

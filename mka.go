@@ -64,6 +64,7 @@ type mkaCA struct {
 	Fallback bool
 	Start    time.Time // of its lifetime: the newest key is preferred
 	EAP      bool      // from 802.1X: the authenticator is the key server
+	Login    string    // the 802.1X session it belongs to
 	Name     string    // for show
 }
 
@@ -80,6 +81,7 @@ type mkaPeer struct {
 	cap      byte
 	desired  bool
 	live     bool
+	sure     bool // it has this port among its live peers: it can use a key
 	until    time.Time
 	use      *mkaSAKUse
 }
@@ -234,9 +236,13 @@ func (p *mkaPort) receive(pdu []byte, dst, src [6]byte, now time.Time) {
 		return
 	}
 	p.stats.Received++
-	sees := slices.ContainsFunc(append(append([]mkaPeerID(nil), m.Live...), m.Potent...), func(id mkaPeerID) bool {
-		return id.MI == x.mi && slices.ContainsFunc(x.sent, func(s mkaSent) bool { return s.mn == id.MN && now.Sub(s.at) < mkaLife })
-	})
+	in := func(l []mkaPeerID) bool {
+		return slices.ContainsFunc(l, func(id mkaPeerID) bool {
+			return id.MI == x.mi && slices.ContainsFunc(x.sent, func(s mkaSent) bool { return s.mn == id.MN && now.Sub(s.at) < mkaLife })
+		})
+	}
+	sure := in(m.Live)
+	sees := sure || in(m.Potent)
 	if peer == nil {
 		if len(x.peers) >= mkaMaxPeers {
 			return
@@ -247,6 +253,7 @@ func (p *mkaPort) receive(pdu []byte, dst, src [6]byte, now time.Time) {
 	}
 	peer.mkaPeerID, peer.sci, peer.mac = mkaPeerID{m.MI, m.MN}, m.SCI, src
 	peer.priority, peer.server, peer.cap, peer.desired, peer.use = m.Priority, m.KeyServer, m.Capability, m.MACsecDesired, m.Use
+	peer.sure = sure
 	if sees {
 		if !peer.live {
 			x.soon = true
@@ -421,13 +428,33 @@ func (x *mkaPart) live() (out []*mkaPeer) {
 	return out
 }
 
+// sure counts the live members that have this port among their live peers.
+func (x *mkaPart) sure() (n int) {
+	for _, o := range x.peers {
+		if o.live && o.sure {
+			n++
+		}
+	}
+	return n
+}
+
 // principal is the participant the key server takes the SAK from: the one that reaches
 // the most members, then a key of the chain before a fallback key, then the newest.
+//
+// While the one in use has members, another counts only those that are sure. A member that
+// has this port as a potential peer only may never get further: wpa_supplicant cannot make
+// the channel of a new key while its old key has one for the same peer.
 func (p *mkaPort) principal() *mkaPart {
-	var best *mkaPart
+	var best, used *mkaPart
+	if p.latest != nil && slices.Contains(p.parts, p.latest.part) && len(p.latest.part.live()) > 0 {
+		used = p.latest.part
+	}
 	n := 0
 	for _, x := range p.parts {
 		l := len(x.live())
+		if used != nil && x != used {
+			l = x.sure()
+		}
 		if l == 0 {
 			continue
 		}

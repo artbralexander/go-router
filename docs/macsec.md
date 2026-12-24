@@ -129,14 +129,19 @@ interface eth2
 - Host mode `single-host` (the default) or `multi-host`: a link has one key. With
   `multi-domain` and `multi-auth` there is no key.
 - The router is always the key server here. Every new login (`authentication periodic`)
-  makes a new key, and the old one is kept for 30 seconds for the change.
+  makes a new key. The router changes to it when the host shows that it works, and goes on
+  with the key before it until then, for as long as the host uses it in the same session. So
+  a new login does not interrupt traffic.
+- `wpa_supplicant` 2.10 stays with the key of its first login: it cannot set up the new one
+  while the old one lives (`Can't create SC, discard peer` in its log), and gives up on it.
+  `show mka sessions` then shows both, the older one as secured. Traffic keys still change,
+  by the interval of the MKA policy. To force a new key, end the session with
+  `clear authentication sessions`, which interrupts traffic for some seconds.
 - The router cannot notice a host by its encrypted frames when it has no key for them, for
   example after `clear authentication sessions`. The port therefore goes on asking for a
   login, every `authentication timer restart` seconds.
 - A host that logged in but does not use its key within 20 seconds is asked to log in again,
-  then once a minute. `wpa_supplicant` 2.10 needs that at times: when a login follows another
-  within seconds, it can fail to set up its receive channel (`Can't create SC, discard peer`
-  in its log), and traffic stops until the next login.
+  then once a minute.
 - A device without 802.1X that gets in by its MAC address (`mab`), or in the guest VLAN, has no
   key. It needs `macsec access-control should-secure`, where the port passes unencrypted
   frames until a host with a key logs in. IOS calls this choice `authentication linksec policy`.
@@ -284,4 +289,6 @@ session ID and the two MAC addresses (`macsec_eap.go`).
 The key agreement (`mka.go`) runs one participant per valid key and port, with a message
 every 2 seconds; a peer is gone after 6. The key server makes a traffic key when a member
 joins, wraps it with a key derived from the CAK, and everybody starts to receive with it
-before anybody sends with it, so that a change loses nothing.
+before anybody sends with it, so that a change loses nothing. It changes to another
+participant only when that one's members list the router among their live peers; as a
+potential peer, they may not be able to use a key yet.

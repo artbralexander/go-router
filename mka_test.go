@@ -390,6 +390,55 @@ func TestMKAKeyRolloverIsHitless(t *testing.T) {
 	}
 }
 
+// A member that has this port only as a potential peer of the new key (wpa_supplicant, while
+// its old key lives) must not lose the traffic of the old one; one that is sure changes.
+func TestMKANewKeyMustWork(t *testing.T) {
+	s := newMKASim(t, 9)
+	r := s.add(mkaPolicy{Priority: 0}, mkaTestCA(1))
+	h := s.add(mkaPolicy{Priority: 10}, mkaTestCA(1))
+	s.run(8*time.Second, nil)
+	s.mesh("start")
+	second := mkaTestCA(2)
+	second.Start = s.now
+	r.setKeys([]mkaCA{second, mkaTestCA(1)}, s.now)
+	_, ick, err := mkaKeys(second.CAK, second.CKN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mn := uint32(0)
+	say := func(live bool) { // what the host sends for the new key
+		mn++
+		x := r.parts[0]
+		me := []mkaPeerID{{x.mi, x.mn}}
+		m := mkaPDU{Version: mkaVersion, Priority: 10, MACsecDesired: true, Capability: mkaCapability, SCI: h.sci, MI: mkaMI{9}, MN: mn, CKN: second.CKN}
+		if live {
+			m.Live = me
+		} else {
+			m.Potent = me
+		}
+		b, err := m.marshal(ick, paeGroup, h.mac)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.receive(b, paeGroup, h.mac, s.now)
+		s.flush()
+	}
+	for range 10 {
+		say(false)
+		if len(r.parts[0].live()) != 1 {
+			t.Fatal("the test's host is not heard")
+		}
+		s.run(2*time.Second, func() { s.mesh("the new key does not work yet") })
+	}
+	if r.latest.part != r.parts[1] {
+		t.Error("the port changed to a key that the host cannot use")
+	}
+	say(true)
+	if r.latest.part != r.parts[0] {
+		t.Error("the port does not change to the new key")
+	}
+}
+
 func TestMKANeverServer(t *testing.T) {
 	s := newMKASim(t, 8)
 	s.add(mkaPolicy{Priority: 255}, mkaTestCA(1))
