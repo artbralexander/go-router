@@ -485,7 +485,7 @@ func (p *PIM) floodBSM(msg []byte, from *pimIface) {
 			continue
 		}
 		p.bsr.tx++
-		_ = i.conn.Send(p.allRouters(), msg)
+		p.multicastPIM(i, msg)
 	}
 }
 
@@ -501,7 +501,7 @@ func (p *PIM) primeNeighbor(i *pimIface, nbr *pimNbr) {
 	}
 	p.sendHello(i, i.holdtime())
 	for _, body := range p.bsr.last {
-		_ = i.conn.Send(p.allRouters(), pimMessageFlags(pimBootstrap, pimNoForward, body))
+		p.multicastPIM(i, pimMessageFlags(pimBootstrap, pimNoForward, body))
 	}
 }
 

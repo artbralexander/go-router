@@ -41,6 +41,7 @@ type Config struct {
 	ospfv3Eff map[ospf6Table]*OSPF6Config
 	BFD       *BFDConfig  `json:"bfd,omitempty"`
 	PIM       *PIMConfig  `json:"pim,omitempty"`
+	PIM6      *PIMConfig  `json:"pim6,omitempty"` // IPv6 multicast (ios_pim6.go)
 	EVPN      *EVPNConfig `json:"evpn"`
 	MPLS      *MPLSConfig `json:"mpls,omitempty"`
 	// SegmentRouting is "segment-routing ..." (sr_config.go)
@@ -102,6 +103,7 @@ type Config struct {
 	QoS            *QoSConfig      `json:"qos,omitempty"`       // QoS area: class-maps, policy-maps, service-policy (qos_config.go)
 	SNMP           *SNMPConfig     `json:"snmp,omitempty"`      // monitoring: snmp-server (snmp_config.go)
 	Flow           *FlowConfig     `json:"flow,omitempty"`      // monitoring: flow record/exporter/monitor (flow_config.go)
+	Users          []WebUser       `json:"users,omitempty"`     // web users without a web server (web_users.go)
 	Metrics        *MetricsConfig  `json:"metrics,omitempty"`   // monitoring: ip http metrics (metrics.go)
 	Roles          *RolesConfig    `json:"roles,omitempty"`     // parser views, privilege levels of commands, enable secrets (roles.go)
 	AAA            *AAAConfig      `json:"aaa,omitempty"`       // AAA area: RADIUS, TACACS+, method lists (aaa_config.go)
@@ -136,6 +138,8 @@ type Config struct {
 	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
 	// layer 2: port access control, 802.1X and MAB (dot1x_config.go)
 	Dot1x *Dot1xConfig `json:"dot1x,omitempty"`
+	// MACsec with MKA (macsec_config.go)
+	MACsec *MACsecConfig `json:"macsec,omitempty"`
 	// monitoring: sFlow agent (sflow.go)
 	SFlow *SFlowConfig `json:"sflow,omitempty"`
 	// firewall: address lists fetched from a URL (addrlist.go)
@@ -147,6 +151,7 @@ type Config struct {
 	// management: RESTCONF on the web server (restconf.go), model-driven telemetry (telemetry.go)
 	RESTCONF  bool           `json:"restconf,omitempty"`
 	Telemetry []TelemetrySub `json:"telemetry,omitempty"`
+	Netconf   *NetconfConfig `json:"netconf,omitempty"` // NETCONF over SSH (netconf.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -432,13 +437,14 @@ type OSPFConfig struct {
 	// LDPSync advertises the maximum metric on LDP links until LDP is up there (ldp_igp_sync.go).
 	LDPSync bool `json:"mpls_ldp_sync,omitempty"`
 
-	IGPOptions                    // protocols area: redistribute options, default-information, passive default, distance (igp_policy.go)
-	MaxMetric  *OSPFMaxMetric     `json:"max_metric,omitempty"`        // protocols area (igp_policy.go)
-	Networks   []OSPFNetwork      `json:"networks,omitempty"`          // protocols area (ospf_network.go)
-	Neighbors  []OSPFNeighborConf `json:"neighbors,omitempty"`         // non-broadcast networks (ospf_p2mp.go)
-	GR         *OSPFGRConfig      `json:"graceful_restart,omitempty"`  // restarting side (igp_gr.go)
-	Summaries  []OSPFSummaryAddr  `json:"summary_addresses,omitempty"` // summary-address (ospf_summary.go)
-	Discard    *OSPFDiscard       `json:"discard_route,omitempty"`     // discard-route (ospf_summary.go)
+	IGPOptions                      // protocols area: redistribute options, default-information, passive default, distance (igp_policy.go)
+	MaxMetric    *OSPFMaxMetric     `json:"max_metric,omitempty"`        // protocols area (igp_policy.go)
+	Networks     []OSPFNetwork      `json:"networks,omitempty"`          // protocols area (ospf_network.go)
+	Neighbors    []OSPFNeighborConf `json:"neighbors,omitempty"`         // non-broadcast networks (ospf_p2mp.go)
+	GR           *OSPFGRConfig      `json:"graceful_restart,omitempty"`  // restarting side (igp_gr.go)
+	Summaries    []OSPFSummaryAddr  `json:"summary_addresses,omitempty"` // summary-address (ospf_summary.go)
+	Discard      *OSPFDiscard       `json:"discard_route,omitempty"`     // discard-route (ospf_summary.go)
+	OSPF2Options                    // ospf2_opts.go
 }
 
 type OSPFIfaceConf struct {
@@ -471,7 +477,9 @@ type OSPFIfaceConf struct {
 	TransmitDelay      int `json:"transmit_delay,omitempty"`
 	// NoNodeSID ("ip ospf prefix-attributes n-flag-clear"): the SID of the interface's
 	// /32 names several routers, an anycast address (sr_ospf.go).
-	NoNodeSID bool `json:"n_flag_clear,omitempty"`
+	NoNodeSID      bool `json:"n_flag_clear,omitempty"`
+	OSPF2IfaceOpts      // ospf2_opts.go
+	FRRIface            // igp_frr.go
 }
 
 // ISISAuth is an IS-IS authentication key: cleartext (RFC 1195), HMAC-MD5
@@ -522,8 +530,10 @@ type ISISConfig struct {
 	// RedistOptions: per protocol "metric N" and "route-map NAME" (protocols area, isis_redist.go).
 	RedistOptions map[string]IGPRedist `json:"redistribute_options,omitempty"`
 	LinkState     *LSDistribute        `json:"distribute_link_state,omitempty"`             // bgp_ls.go
+	FastReroute   *FRRConfig           `json:"fast_reroute,omitempty"`                      // igp_frr.go
 	RedistLevels  map[string]string    `json:"redistribute_levels,omitempty"`               // protocol -> level-1|level-2|level-1-2 (isis_levels.go)
 	LeakRouteMap  string               `json:"leak_level2_into_level1_route_map,omitempty"` // filters the L2-into-L1 leak (isis_levels.go)
+	ISISOptions                        // isis_opts.go
 }
 
 type ISISIfaceConf struct {
@@ -544,7 +554,9 @@ type ISISIfaceConf struct {
 	// HelloPadding false disables padding hellos to the MTU.
 	HelloPadding *bool `json:"hello_padding,omitempty"`
 	// PrefixSuppress keeps the circuit's subnet out of the LSP (RFC 6860 style).
-	PrefixSuppress bool `json:"prefix_suppression,omitempty"`
+	PrefixSuppress bool     `json:"prefix_suppression,omitempty"`
+	Metric6        int      `json:"ipv6_metric,omitempty"`  // in the IPv6 topology; 0: Metric (isis_mt.go)
+	FRR            *ISISFRR `json:"fast_reroute,omitempty"` // igp_frr.go
 	// NoNodeSID ("isis prefix-attributes n-flag-clear"): the SIDs of the interface's host
 	// addresses name several routers, an anycast address (sr_isis.go).
 	NoNodeSID bool `json:"n_flag_clear,omitempty"`
@@ -666,6 +678,7 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("parse: %w", err)
 	}
+	c.settleUsers() // web_users.go
 	var err error
 	c.routerID, err = netip.ParseAddr(c.RouterID)
 	if err != nil || !c.routerID.Is4() {
@@ -742,10 +755,13 @@ func parseConfig(data []byte) (*Config, error) {
 			return nil, err
 		}
 	}
-	if c.EVPN != nil && c.BGP == nil {
+	if c.EVPN != nil && c.BGP == nil && c.vxlanEVPN() {
 		return nil, fmt.Errorf("evpn requires bgp")
 	}
 	if err := c.validateIRB(); err != nil { // EVPN gateways (evpn_irb_config.go)
+		return nil, err
+	}
+	if err := c.validateEVPNInstances(); err != nil { // EVPN over MPLS (evpn_mpls_config.go)
 		return nil, err
 	}
 	if err := c.validateMH(); err != nil { // EVPN multihoming (evpn_mh_config.go)
@@ -786,6 +802,9 @@ func parseConfig(data []byte) (*Config, error) {
 			return nil, err
 		}
 	}
+	if err := c.validatePIM6(); err != nil {
+		return nil, err
+	}
 	if err := c.settleOSPFv3(); err != nil { // router ospfv3 (ospfv3_config.go)
 		return nil, err
 	}
@@ -794,6 +813,11 @@ func parseConfig(data []byte) (*Config, error) {
 	}
 	if err := c.validateISISRedist(); err != nil { // protocols area (isis_redist.go)
 		return nil, err
+	}
+	if c.ISIS != nil {
+		if err := c.ISIS.FastReroute.validate(&c, "isis"); err != nil { // igp_frr.go
+			return nil, fmt.Errorf("isis: %w", err)
+		}
 	}
 	if err := c.validateISISLevels(); err != nil { // isis_levels.go
 		return nil, err
@@ -977,6 +1001,9 @@ func (c *Config) validateServices() error {
 	if err := validateDot1x(c); err != nil { // layer 2: port access control (dot1x_config.go)
 		return err
 	}
+	if err := validateMACsec(c); err != nil { // macsec_config.go
+		return err
+	}
 	if err := validateMonitor(c); err != nil { // layer 2: port mirroring (span.go)
 		return err
 	}
@@ -1005,6 +1032,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.CallHome.validate(); err != nil { // monitoring: alerts (callhome.go)
+		return err
+	}
+	if err := c.Netconf.validate(); err != nil { // management: NETCONF (netconf.go)
 		return err
 	}
 	settlePortMap(c) // ios_portmap.go
@@ -1090,18 +1120,8 @@ func (c *Config) validateServices() error {
 		if a, err := netip.ParseAddr(host); (err != nil || !a.IsLoopback()) && w.Password == "" {
 			return fmt.Errorf("web: a password is required when listening on %s", w.Listen)
 		}
-		if strings.ContainsAny(w.Password, "\r\n") {
-			return fmt.Errorf("web: the password must be one line")
-		}
-		if w.Password != "" && w.Password != redacted && !strings.HasPrefix(w.Password, "$6$") {
-			if err := c.passwordPolicy("username "+w.Username, w.Password); err != nil { // system area (login.go)
-				return err
-			}
-			h, err := hashSecret(w.Password)
-			if err != nil {
-				return err
-			}
-			w.Password = h // stored and shown as a hash, as IOS does with "secret"
+		if err := w.hashPassword(c); err != nil {
+			return err
 		}
 		if w.Username == "" {
 			w.Username = "admin"
@@ -1110,12 +1130,33 @@ func (c *Config) validateServices() error {
 			return err
 		}
 	}
+	if err := c.validateIdleUsers(); err != nil { // web_users.go
+		return err
+	}
 	// a WAN, DHCP or a firewall make it a home router, which forwards unless told not to
 	implied := c.WAN != nil || c.DHCP != nil || c.DHCP6 != nil || c.Firewall != nil
 	if c.IPForwarding == nil {
 		c.IPForwarding, c.ForwardingImplied = &implied, true
 	} else if *c.IPForwarding != implied {
 		c.ForwardingImplied = false // edited in the JSON form next to the default
+	}
+	return nil
+}
+
+// hashPassword checks and hashes the password of the first user.
+func (w *WebConfig) hashPassword(c *Config) error {
+	if strings.ContainsAny(w.Password, "\r\n") {
+		return fmt.Errorf("web: the password must be one line")
+	}
+	if w.Password != "" && w.Password != redacted && !strings.HasPrefix(w.Password, "$6$") {
+		if err := c.passwordPolicy("username "+w.Username, w.Password); err != nil { // system area (login.go)
+			return err
+		}
+		h, err := hashSecret(w.Password)
+		if err != nil {
+			return err
+		}
+		w.Password = h // stored and shown as a hash, as IOS does with "secret"
 	}
 	return nil
 }
@@ -1266,6 +1307,9 @@ func validateOSPFBase(o *OSPFConfig) error {
 		o.DeadInterval = 4 * o.HelloInterval
 	}
 	if err := o.validateAreas(); err != nil {
+		return err
+	}
+	if err := o.OSPF2Options.validate(); err != nil { // ospf2_opts.go
 		return err
 	}
 	if err := o.validateNeighbors(); err != nil { // ospf_p2mp.go

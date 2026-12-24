@@ -23,9 +23,10 @@ func (s *ISIS) capabilityTLVs() [][]byte {
 }
 
 // adjSubTLVs are the sub-TLVs of the extended IS reachability entry for adjs: the one
-// neighbor of a point-to-point circuit, or every neighbor on a LAN.
-func (s *ISIS) adjSubTLVs(c *isisCircuit, adjs []*isisAdj) [][]byte {
-	return s.srAdjSubTLVs(c, adjs)
+// neighbor of a point-to-point circuit, or every neighbor on a LAN. mt is the topology the
+// entry belongs to: 0 (TLV 22) or mtIPv6 (TLV 222).
+func (s *ISIS) adjSubTLVs(c *isisCircuit, adjs []*isisAdj, mt uint16) [][]byte {
+	return s.srAdjSubTLVs(c, adjs, mt)
 }
 
 // prefixSubTLVs are the sub-TLVs of a prefix we advertise at level lv.
@@ -131,13 +132,15 @@ func (s *ISIS) srAdjs(c *isisCircuit, a *isisAdj) (out []srOwnAdj, keys []srAdjK
 	if len(a.ipv4) > 0 {
 		add(a.ipv4[0], false)
 	}
-	if len(a.ipv6) > 0 {
+	if len(a.ipv6) > 0 && (!s.multiTopology() || a.mt6 && c.v6()) { // or no link of the IPv6 topology
 		add(a.ipv6[0], true)
 	}
 	return out, keys
 }
 
-func (s *ISIS) srAdjSubTLVs(c *isisCircuit, adjs []*isisAdj) [][]byte {
+// srAdjSubTLVs: with multi-topology the SIDs for IPv6 are in the IPv6 topology's entry;
+// in transition they are in both, for the routers that read only one.
+func (s *ISIS) srAdjSubTLVs(c *isisCircuit, adjs []*isisAdj, mt uint16) [][]byte {
 	if s.srOn() == nil {
 		return nil
 	}
@@ -145,6 +148,9 @@ func (s *ISIS) srAdjSubTLVs(c *isisCircuit, adjs []*isisAdj) [][]byte {
 	for _, a := range adjs {
 		sids, _ := s.srAdjs(c, a)
 		for _, x := range sids {
+			if v6 := x.NextHop.Is6(); !v6 && mt == mtIPv6 || v6 && mt == 0 && s.multiTopology() {
+				continue
+			}
 			out = append(out, isisAdjSID(srAdjSID{V6: x.NextHop.Is6(), Label: x.Label, Nbr: a.sys, LAN: c.lan}))
 		}
 	}
@@ -228,8 +234,45 @@ type isisSRLevel struct {
 	best  map[netip.Prefix]srAdvert // per prefix the SID along the shortest path
 }
 
-// readSR collects a node's TLVs. The LSPs come from the network: every length is checked.
-func (n *isisSRNode) read(t tlv) {
+// srTLV says how a TLV counts for this router's topologies (RFC 5120): those of the IPv6
+// topology come back as the ordinary TLV they extend, with the topology.
+func (s *ISIS) srTLV(t tlv) (tlv, uint16, bool) {
+	switch t.t {
+	case tlvIPv6Reach:
+		return t, 0, !s.multiTopology()
+	case tlvMTISReach, tlvMTIPv6Reach:
+		if !s.mtOn() || len(t.v) < 2 || !hasMT(t.v[:2], mtIPv6) {
+			return t, 0, false
+		}
+		if t.t == tlvMTISReach {
+			return tlv{tlvExtISReach, t.v[2:]}, mtIPv6, true
+		}
+		return tlv{tlvIPv6Reach, t.v[2:]}, mtIPv6, true
+	}
+	return t, 0, true
+}
+
+// srTree is the shortest path tree for a family.
+func (s *ISIS) srTree(lv *isisLevel, v6 bool) map[isisNode]*isisVertex {
+	if v6 && s.multiTopology() {
+		return lv.tree6
+	}
+	return lv.tree
+}
+
+// srVertex is a node in the trees: with multi-topology it may be in the IPv6 one only.
+func (s *ISIS) srVertex(lv *isisLevel, n isisNode) *isisVertex {
+	for _, tree := range []map[isisNode]*isisVertex{lv.tree, lv.tree6} {
+		if v := tree[n]; v != nil && v.done {
+			return v
+		}
+	}
+	return nil
+}
+
+// read collects a node's TLVs, mt being the topology of links. The LSPs come from the
+// network: every length is checked.
+func (n *isisSRNode) read(t tlv, mt uint16) {
 	defer recoverInput("isis segment routing", nil)
 	v := t.v
 	switch t.t {
@@ -259,7 +302,7 @@ func (n *isisSRNode) read(t tlv) {
 		}
 	case tlvExtISReach:
 		for len(v) >= 11 && len(v) >= 11+int(v[10]) {
-			l := srLink{To: isisNodeName(isisNode(v[:7])), Metric: srGet3(v[7:])}
+			l := srLink{To: isisNodeName(isisNode(v[:7])), Metric: srGet3(v[7:]), Topology: mt}
 			for _, x := range parseTLVs(v[11 : 11+int(v[10])]) {
 				if x.t == isisSubAdjSID || x.t == isisSubLANAdj {
 					if a, ok := decodeISISAdjSID(x.t, x.v); ok {
@@ -343,6 +386,14 @@ func nextPrefixReach(v []byte, v6 bool) (p netip.Prefix, ri reachInfo, subs, res
 	return p, ri, subs, v, true
 }
 
+func (s *ISIS) srRead(n *isisSRNode, l *isisLSP) {
+	for _, t := range l.tlvs() {
+		if x, mt, ok := s.srTLV(t); ok {
+			n.read(x, mt)
+		}
+	}
+}
+
 // srLevel reads the level's LSPs after an SPF run and picks the SID of each prefix. A
 // change of what is passed on to the other level originates that level's LSP again.
 func (s *ISIS) srLevel(lv *isisLevel) {
@@ -357,9 +408,7 @@ func (s *ISIS) srLevel(lv *isisLevel) {
 			}
 			if id[6] != 0 { // a LAN: only who is on it
 				n := &isisSRNode{sids: map[netip.Prefix][]srPrefixSID{}, reach: map[netip.Prefix]reachInfo{}}
-				for _, t := range l.tlvs() {
-					n.read(t)
-				}
+				s.srRead(n, l)
 				k := isisNode(id[:7])
 				lv.sr.lans[k] = append(lv.sr.lans[k], n.links...)
 				continue
@@ -369,9 +418,7 @@ func (s *ISIS) srLevel(lv *isisLevel) {
 				n = &isisSRNode{sids: map[netip.Prefix][]srPrefixSID{}, reach: map[netip.Prefix]reachInfo{}}
 				lv.sr.nodes[sysOfLSP(id)] = n
 			}
-			for _, t := range l.tlvs() {
-				n.read(t)
-			}
+			s.srRead(n, l)
 		}
 		for p := range lv.routes {
 			for _, a := range s.srAdverts(lv, p) {
@@ -406,7 +453,7 @@ func (s *ISIS) srAdverts(lv *isisLevel, p netip.Prefix) []srAdvert {
 	var out []srAdvert
 	for id, n := range lv.sr.nodes {
 		sids := n.sids[p]
-		v := lv.tree[nodeOf(id, 0)]
+		v := s.srTree(lv, p.Addr().Is6())[nodeOf(id, 0)]
 		if len(sids) == 0 || id == s.sys || v == nil || !v.done {
 			continue
 		}
@@ -445,8 +492,8 @@ func (s *ISIS) srPublish(merged map[netip.Prefix]*Route) {
 			return
 		}
 		for id, n := range lv.sr.nodes {
-			t := lv.tree[nodeOf(id, 0)]
-			if t == nil || !t.done {
+			t := s.srVertex(lv, nodeOf(id, 0))
+			if t == nil {
 				continue
 			}
 			x := v.Nodes[id.String()]
@@ -460,7 +507,7 @@ func (s *ISIS) srPublish(merged map[netip.Prefix]*Route) {
 			x.Cost = min(x.Cost, t.dist)
 			for _, l := range n.links {
 				if !slices.ContainsFunc(x.Links, func(o srLink) bool {
-					return o.To == l.To && o.Metric == l.Metric && slices.Equal(o.Labels, l.Labels)
+					return o.To == l.To && o.Metric == l.Metric && o.Topology == l.Topology && slices.Equal(o.Labels, l.Labels)
 				}) {
 					x.Links = append(x.Links, l)
 				}
@@ -484,7 +531,7 @@ func (s *ISIS) srPublish(merged map[netip.Prefix]*Route) {
 			return
 		}
 		for k, ls := range lv.sr.lans {
-			if t := lv.tree[k]; t != nil && t.done && v.Nodes[isisNodeName(k)] == nil {
+			if t := s.srVertex(lv, k); t != nil && v.Nodes[isisNodeName(k)] == nil {
 				v.Nodes[isisNodeName(k)] = &srNode{ID: isisNodeName(k), Pseudo: true, Cost: t.dist, Links: ls}
 			}
 		}

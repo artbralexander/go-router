@@ -17,7 +17,6 @@ var dynAuthorRT atomic.Pointer[dynAuthor]
 
 func init() {
 	dot1xRT.relearn = lanGuardRT.reapply
-	errDisabled.mayUp = func(name string) bool { return dot1xRT.mayUp(name, sysfsIfindex(name)) }
 	errDisabled.onRecover(errDot1x, dot1xRT.recovered)
 	errDisabled.onRecover(errCoA, dot1xRT.recovered)
 }
@@ -32,7 +31,8 @@ type dot1xSpec struct {
 	Ifaces []string
 	FW     *FirewallConfig
 	Groups []ObjectGroup
-	Method bool // a list for the warnings
+	Method bool     // a list for the warnings
+	MACsec []string // ports that need a key for MACsec
 }
 
 func (r *Router) dot1xUnit() *unit {
@@ -66,6 +66,7 @@ func (r *Router) dot1xUnit() *unit {
 					s.Groups = c.ObjectGroups
 				}
 			}
+			s.MACsec = macsecEAPPorts(c)
 			s.Method = c.AAA != nil && c.AAA.NewModel && len(c.AAA.Dot1x) > 0
 			return s
 		},

@@ -157,6 +157,7 @@ func (h *linuxRSTPHost) OpenSSTP(p rstpPortInfo) (sstpConn, error) {
 	if err != nil {
 		return nil, err
 	}
+	sock.onPort(p.Name)
 	return &sstpSock{sock: sock, idx: idx, mac: p.MAC}, nil
 }
 
@@ -187,6 +188,9 @@ func (s *sstpSock) Recv() (tag, vlan int, bpdu []byte, err error) {
 			return 0, 0, nil, err
 		}
 		if ll, ok := from.(*syscall.SockaddrLinklayer); !ok || ll.Pkttype == syscall.PACKET_OUTGOING {
+			continue
+		}
+		if s.sock.port != "" && portRefuses(s.sock.port, oob[:oobn]) {
 			continue
 		}
 		bpdu, tag, vlan, err := decodeSSTP(buf[:n])

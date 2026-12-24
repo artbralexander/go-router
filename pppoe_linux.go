@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -225,6 +226,11 @@ func enablePPPSLAAC(device string) {
 	path := "net/ipv6/conf/" + device + "/"
 	if err := writeSysctl(path+"accept_ra_defrtr", "0"); err != nil {
 		slog.Warn("PPPoE RA default route setting", "device", device, "err", err)
+	}
+	// The session was up before it was found here: an advertisement may have arrived under the
+	// old setting, and its default route would stay beside the RIB's until it expires.
+	if out, err := exec.Command("ip", "-6", "route", "flush", "table", "all", "exact", "default", "proto", "ra", "dev", device).CombinedOutput(); err != nil {
+		slog.Warn("PPPoE: a default route from a router advertisement stays until it expires", "device", device, "err", err, "output", strings.TrimSpace(string(out)))
 	}
 	if err := writeSysctl(path+"accept_ra", "2"); err != nil {
 		slog.Warn("PPPoE SLAAC unavailable", "device", device, "err", err)

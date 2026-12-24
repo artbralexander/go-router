@@ -53,6 +53,7 @@ type fakeXFRM struct {
 	sas      map[string]espSA
 	use      map[string]*espUsage
 	policies map[string]ipsecPolicies
+	maps     []cmapTable
 	seen     map[string]bool // every key ever installed
 	fail     error
 	gaps     int // times the last outbound SA went
@@ -124,6 +125,10 @@ func (k *fakeXFRM) Usage(dst netip.Addr, spi uint32) (espUsage, error) {
 		return *u, nil
 	}
 	return espUsage{}, errors.New("no such SA")
+}
+func (k *fakeXFRM) SetCryptoMaps(l []cmapTable) error {
+	k.maps = l
+	return k.fail
 }
 func pkey(p ipsecPolicies) string {
 	if p.GRE { // one per peer
@@ -449,6 +454,68 @@ func TestIKERekeyOverBadNetwork(t *testing.T) {
 				n.until(8*time.Minute, "back to one SA", n.settled)
 			}
 		})
+	}
+}
+
+// The IKE SA ends just after a child was rekeyed, and the next one is up before the
+// replaced outbound SA has gone: that one stays its second after the newest too.
+func TestIKEOldOutboundAfterReconnect(t *testing.T) {
+	for wait := 100 * time.Millisecond; wait < time.Second; wait += 200 * time.Millisecond {
+		n := newIKEPair(t, 1, func(i int, c *ikeConnConf) { c.Passive = i == 0 })
+		n.until(20*time.Second, "tunnel", n.settled)
+		d := n.ends[0]
+		sa := d.conn().sas[0]
+		old := sa.children[0].spiOut
+		sa.addTask(&ikeTask{kind: taskRekeyChild, child: sa.children[0]})
+		n.until(5*time.Second, "rekeyed", func() bool { c := sa.children; return len(c) == 1 && c[0].hasOut && c[0].spiOut != old })
+		n.run(wait)
+		n.ends[1].start()
+		n.ends[1].configure(func(i int, c *ikeConnConf) { c.Passive = i == 0 })
+		n.until(700*time.Millisecond, "a new IKE SA", func() bool {
+			s := d.conn().sas
+			return len(s) == 1 && s[0] != sa && len(s[0].children) == 1 && s[0].children[0].hasOut
+		})
+		n.run(3 * time.Second)
+		if d.k.hasty != 0 {
+			t.Errorf("%v after the rekey: an outbound SA went right after a newer one came", wait)
+		}
+		if _, there := d.k.sas[xkey(ikeB, old)]; there || !n.works() {
+			t.Error("the old SA stayed, or the tunnel does not work")
+		}
+	}
+}
+
+// A peer that rekeys about once a second: each replaced outbound SA still goes after its
+// second, and none goes early.
+func TestIKEFastRekeyLeavesNoOldSAs(t *testing.T) {
+	n := newIKEPair(t, 1, func(i int, c *ikeConnConf) { c.Passive = i == 0 })
+	n.until(20*time.Second, "tunnel", n.settled)
+	d := n.ends[0]
+	outs := func() (out int) {
+		for _, s := range d.k.sas {
+			if !s.In {
+				out++
+			}
+		}
+		return out
+	}
+	for i := range 30 {
+		sa := n.ends[1].conn().sas[0]
+		old := sa.children[0].spiIn
+		sa.addTask(&ikeTask{kind: taskRekeyChild, child: sa.children[0]})
+		n.until(800*time.Millisecond, "rekeyed", func() bool { return len(sa.children) == 1 && sa.children[0].spiIn != old })
+		n.run(100 * time.Millisecond)
+		if got := outs(); got > 4 {
+			t.Fatalf("%d outbound SAs after %d rekeyings", got, i+1)
+		}
+		n.run(500 * time.Millisecond)
+	}
+	if d.k.hasty != 0 || d.k.gaps != 0 {
+		t.Errorf("%d went early, %d gaps", d.k.hasty, d.k.gaps)
+	}
+	n.run(10 * time.Second)
+	if len(d.k.sas) != 2 {
+		t.Error(len(d.k.sas), "SAs at rest")
 	}
 }
 

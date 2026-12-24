@@ -315,18 +315,8 @@ func (o *OSPF) ClearProcess() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.log.Warn("process cleared: adjacencies form again")
-	now := time.Now()
-	for k, l := range o.lsdb {
-		if k.Adv == o.rid && l.Age() < maxAge {
-			o.flushLSA(k, l)
-			o.seqs.flushed(k, l.Seq, now)
-		}
-	}
-	for _, i := range slices.Clone(o.ifaces) {
-		o.detach(i)
-	}
-	o.vlinks, o.lsdb, o.own, o.lastOrig = nil, map[lsaKey]*ospfLSA{}, map[lsaKey]*ospfLSA{}, map[lsaKey]time.Time{}
-	o.xlat, o.xlatPfx = map[lsaKey]bool{}, nil
+	o.lim = ospfLimits{}
+	o.stopInterfaces() // ospf2_opts.go
 	o.pending = slices.Clone(o.cfg.Interfaces)
 	o.lastWatch = time.Time{}
 	o.dirty, o.spfDirty = true, true
@@ -441,6 +431,7 @@ func ospfShowNodes() []*cliNode {
 		kw("database", "Database summary", types...).do(func(c *cliCtx, _ []string) error { return c.showOSPFDatabase() }),
 		kw("route", "OSPF routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "ospf") }),
 		kw("border-routers", "Border and Boundary Router Information").do(func(c *cliCtx, _ []string) error { return c.showOSPFBorderRouters() }),
+		frrShowNode(frrQuery("ospf", "")), // igp_frr_show.go
 		kw("summary-address", "Summary-address redistribution Information").do(func(c *cliCtx, _ []string) error { return c.showOSPFSummaries() }),
 		kw("virtual-links", "Virtual link information").do(func(c *cliCtx, _ []string) error { return c.showOSPFVLinks() }),
 		kw("sham-links", "Sham link information").do(func(c *cliCtx, _ []string) error { return c.showOSPFShamLinks() }),

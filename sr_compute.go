@@ -34,9 +34,10 @@ type srNode struct {
 
 // srLink is one link of a node, with the adjacency SIDs the node gave it.
 type srLink struct {
-	To     string   `json:"to"`
-	Metric uint32   `json:"metric"`
-	Labels []uint32 `json:"adjacency_sids,omitempty"`
+	To       string   `json:"to"`
+	Metric   uint32   `json:"metric"`
+	Labels   []uint32 `json:"adjacency_sids,omitempty"`
+	Topology uint16   `json:"topology,omitempty"` // of IS-IS: 2 for the IPv6 topology's link (RFC 5120)
 }
 
 // srOwnAdj is an adjacency SID of this router.

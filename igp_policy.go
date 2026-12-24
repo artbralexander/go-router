@@ -59,6 +59,8 @@ type IGPOptions struct {
 	PE *OSPFPEConf `json:"pe_ce,omitempty"`
 	// LinkState is "distribute link-state" (bgp_ls.go)
 	LinkState *LSDistribute `json:"distribute_link_state,omitempty"`
+	// FastReroute is "fast-reroute per-prefix" (igp_frr.go)
+	FastReroute *FRRConfig `json:"fast_reroute,omitempty"`
 }
 
 // passiveByDefault reports whether "passive-interface default" makes the
@@ -95,6 +97,10 @@ func (o *IGPOptions) routeMaps() []string {
 type OSPFMaxMetric struct {
 	Administrative bool `json:"administrative,omitempty"` // until removed
 	OnStartup      int  `json:"on_startup,omitempty"`     // seconds after the process starts
+	// OSPFv2 only (ospf2_opts.go)
+	IncludeStub bool    `json:"include_stub,omitempty"`
+	External    *uint32 `json:"external_lsa,omitempty"`
+	Summary     *uint32 `json:"summary_lsa,omitempty"`
 }
 
 const ospfMaxLinkMetric = 0xffff
@@ -110,6 +116,9 @@ func (o *IGPOptions) validate(proto string, c *Config) error {
 		return fmt.Errorf("%s: %v", proto, err)
 	}
 	if err := o.validateRedistOpts(c, proto); err != nil { // ospf_redistopts.go
+		return fmt.Errorf("%s: %w", proto, err)
+	}
+	if err := o.FastReroute.validate(c, proto); err != nil { // igp_frr.go
 		return fmt.Errorf("%s: %w", proto, err)
 	}
 	for p, r := range o.RedistOptions {
@@ -179,6 +188,10 @@ func validateIGPOptions(c *Config) error {
 		}
 		if m := c.OSPF.MaxMetric; m != nil && (m.OnStartup != 0 && (m.OnStartup < 5 || m.OnStartup > 86400) || !m.Administrative && m.OnStartup == 0) {
 			return fmt.Errorf("ospf: max-metric router-lsa on-startup must be 5-86400 seconds")
+		} else if m != nil {
+			if err := m.validate(); err != nil { // ospf2_opts.go
+				return fmt.Errorf("ospf: %w", err)
+			}
 		}
 	}
 	if c.OSPF6 != nil {
@@ -341,7 +354,7 @@ func (o *OSPF) externals(set map[netip.Prefix]Route) map[netip.Prefix]igpExterna
 		ext[dflt] = x
 	}
 	o.peExternals(ext)
-	return o.summarise(ext) // summary-address (ospf_summary.go)
+	return o.limitRedist(o.summarise(ext)) // summary-address (ospf_summary.go), maximum-prefix (ospf2_opts.go)
 }
 
 func (o *OSPF) maxMetricWanted() bool {
@@ -354,7 +367,7 @@ func (o *OSPF) maxMetricWanted() bool {
 func (o *OSPF) maxMetricTick() {
 	if on := o.maxMetricWanted(); on != o.qol.maxMetric {
 		o.qol.maxMetric = on
-		o.dirty = true
+		o.dirty, o.spfDirty = true, true // SPF for the summaries
 		o.log.Info("max-metric router-lsa", "active", on)
 	}
 }
@@ -367,7 +380,7 @@ func (o *OSPF) maxMetricLinks(links []routerLink) []routerLink {
 		return links
 	}
 	for i := range links {
-		if links[i].Type != linkStub {
+		if links[i].Type != linkStub || o.cfg.MaxMetric.IncludeStub {
 			links[i].Metric = ospfMaxLinkMetric
 		}
 	}

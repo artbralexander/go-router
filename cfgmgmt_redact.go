@@ -36,6 +36,7 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^password (.+)$`),            // BGP peer-session template (bgp_template.go)
 	regexp.MustCompile(`^tcp-ao \S+ \d+ \d+ (\S+)$`), // BGP peer-session template
 	regexp.MustCompile(`^mpls ldp neighbor \S+ password (.+)$`),
+	regexp.MustCompile(`^ip msdp (?:vrf \S+ )?password peer \S+ (.+)$`),
 	regexp.MustCompile(`^ip ospf authentication-key (.+)$`),
 	regexp.MustCompile(`^ip ospf message-digest-key \d+ md5 (.+)$`),
 	regexp.MustCompile(`^area \S+ (?:virtual-link \S+|sham-link \S+ \S+) (?:.* )?authentication-key (\S+)$`),
@@ -71,6 +72,8 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^destination address http [a-z]+://[^/\s]+/(\S+)$`),
 	regexp.MustCompile(`^destination http-header \S+ (.+)$`),
 	regexp.MustCompile(`^destination token (\S+)$`),
+	regexp.MustCompile(`^digest secret (\S+)(?: hash \S+)?$`),        // l2tp-class (ios_l2tp.go)
+	regexp.MustCompile(`^l2tp cookie (?:local|remote) [48] (\S.*)$`), // xconnect ... manual
 	// AAA: radius dynamic-author (ios_dot1x.go)
 	regexp.MustCompile(`^client \S+ (?:vrf \S+ )?server-key (\S+)$`),
 	regexp.MustCompile(`^server-key (\S+)$`),
@@ -81,6 +84,7 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(NeighborConfig{}): {"Password"},
 	reflect.TypeOf(WebConfig{}):      {"Password"},
 	reflect.TypeOf(LDPNeighbor{}):    {"Password"},
+	reflect.TypeOf(MSDPPeer{}):       {"Password"},
 	reflect.TypeOf(TCPAOConfig{}):    {"Key"},
 	reflect.TypeOf(OSPFAuth{}):       {"Key"},
 	reflect.TypeOf(OSPFMD5Key{}):     {"Key"},
@@ -98,6 +102,7 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(TacacsServer{}):   {"Key"},                          // AAA area
 	reflect.TypeOf(CfgMgmtConfig{}):  {"BackupPassword"},               // archive remote backup
 	reflect.TypeOf(KeyChainKey{}):    {"KeyString"},                    // key chain (keychain.go)
+	reflect.TypeOf(MACsecKey{}):      {"CAK"},                          // MACsec (macsec_config.go)
 	reflect.TypeOf(ListAuth{}):       {"Secret"},                       // lists from URLs (listfetch.go)
 	reflect.TypeOf(PPPUser{}):        {"Password"},                     // PPPoE server users (pppoe_server.go)
 	reflect.TypeOf(IKEPeer{}):        {"Key", "KeyLocal", "KeyRemote"}, // IPsec: crypto ikev2 keyring (ipsec_config.go)
@@ -112,6 +117,9 @@ var secretFields = map[reflect.Type][]string{
 
 	reflect.TypeOf(RadiusDynAuthor{}): {"Key"}, // AAA: dot1x_coa.go
 	reflect.TypeOf(RadiusDynClient{}): {"Key"},
+	reflect.TypeOf(L2TPClassConfig{}): {"Password"}, // l2tp-class (l2tp_config.go)
+	reflect.TypeOf(L2TPDigest{}):      {"Secret"},
+	reflect.TypeOf(L2TPCookie{}):      {"Value"},
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.
@@ -121,7 +129,7 @@ func redactLine(line string) (string, bool) { return redactLineIn(line, "") }
 // unknown): "key N" in a "key chain" block is a key id, not an AAA server key.
 func redactLineIn(line, top string) (string, bool) {
 	trimmed := strings.TrimLeft(line, " \t")
-	if strings.HasPrefix(top, "key chain ") && keyChainKeyLine.MatchString(trimmed) { // keychain.go
+	if isKeyID(top, trimmed) { // keychain.go
 		return line, false
 	}
 	for _, re := range secretLineRE {
@@ -159,7 +167,7 @@ func redactedLines(text string) []string {
 	for _, l := range strings.Split(text, "\n") {
 		top = topLine(top, l)
 		trimmed := strings.TrimSpace(l)
-		if strings.HasPrefix(top, "key chain ") && keyChainKeyLine.MatchString(trimmed) { // keychain.go
+		if isKeyID(top, trimmed) { // keychain.go
 			continue
 		}
 		for _, re := range secretLineRE {
@@ -312,6 +320,11 @@ func restoreJSONSecrets(posted []byte, running *Config) ([]byte, error) {
 	var have Config
 	if b, err := json.Marshal(running); err == nil {
 		_ = json.Unmarshal(b, &have)
+	}
+	if strict.Web != nil && have.Web == nil { // the users move when a web server comes or goes (web_users.go)
+		have.Web = have.idleWeb()
+	} else if len(strict.Users) > 0 && have.Web != nil {
+		have.Users = append(have.Users, webUsersOf(have.Web)...)
 	}
 	restoreSecretsIn(reflect.ValueOf(&strict).Elem(), reflect.ValueOf(&have).Elem())
 	return json.MarshalIndent(&strict, "", "  ")

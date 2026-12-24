@@ -158,6 +158,16 @@ other with segment routing.
   after an adjacency is lost, so a flap does not change it; it changes when the router
   restarts.
 - **Equal-cost paths** each get their own label.
+- **IS-IS multi-topology.** With `multi-topology` under `address-family ipv6` the SIDs of IPv6
+  prefixes and the adjacency SIDs for IPv6 are advertised in the IPv6 topology (TLVs 237 and
+  222) and follow its paths; the label blocks are the same for both. `multi-topology
+  transition` advertises them in both forms.
+- **[Fast reroute](routing.md#fast-reroute)** (LFA): a repair path uses the repair neighbor's
+  label for the same SID. It protects packets that this router puts the label on; packets that
+  arrive with a label follow after the next SPF run.
+- **LDP-IGP synchronisation** (`mpls ldp sync`) raises the metric of a link with `mpls ip`
+  while its LDP session is not up. SIDs follow the metric, so they avoid that link too. A link
+  without `mpls ip` keeps its metric.
 - **Mapping server entries** are used for a prefix only when no reachable router advertises
   a SID for it. Among servers the one with the highest preference wins (this router
   announces 128), then the one with the lowest ID. OSPF floods them in every area this
@@ -201,7 +211,9 @@ uses the SIDs: its neighbors send it labels that it drops.
   labels of prefix SIDs stay in the kernel with the routes. The new process writes them again
   and removes, once every IGP has computed its routes, those nobody wants any more.
   Adjacency SIDs get new labels.
-- **IS-IS** has no graceful restart: its labels go with its routes.
+- **IS-IS graceful restart** (`nsf ietf`,
+  [configuration.md](configuration.md#is-is-graceful-restart)) does the same. Both neighbors of a
+  path must be helpers; FRR's isisd is none, so next to it the labels go with the adjacency.
 
 ## Commands
 
@@ -228,8 +240,7 @@ do not pop at the penultimate hop, `E` explicit null, `M` from a mapping server.
   configuration with it is refused.
 - Algorithm 0 only: no Flex-Algo, SR policies or TI-LFA. Strict SPF SIDs (algorithm 1) and
   SIDs advertised as an absolute label are read and not used.
-- IS-IS SIDs are read from TLVs 22, 135 and 236, not from the multi-topology ones (222, 235, 237).
-- BFD, link protection and LDP-IGP synchronisation are independent of segment routing.
+- Of the IS-IS topologies only the standard one and IPv6 unicast (MT 2) carry SIDs here.
 
 ## Internals
 

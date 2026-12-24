@@ -141,12 +141,11 @@ func renderOSPFv2(w func(depth int, f string, a ...any), o *OSPFConfig) {
 	renderOSPFRedistOpts(w, "ospf", &o.IGPOptions)
 	renderOSPFNeighbors(w, o) // ospf_p2mp.go
 	renderOSPFSummaries(w, o) // ospf_summary.go
-	switch m := o.MaxMetric; {
-	case m == nil:
-	case m.OnStartup > 0:
-		w(1, "max-metric router-lsa on-startup %d", m.OnStartup)
-	default:
-		w(1, "max-metric router-lsa")
+	if o.MaxMetric != nil {
+		w(1, "%s", o.MaxMetric.line()) // ospf2_opts.go
+	}
+	for _, l := range o.OSPF2Options.lines() {
+		w(1, "%s", l)
 	}
 }
 
@@ -270,28 +269,19 @@ func addProtocolGrammar(g map[string]*cliNode) {
 	addOSPF6OptsGrammar(g)      // ios_ospf6opts.go
 	isisRedistGrammar(g)        // isis_redist.go
 	isisLevelGrammar(g)         // isis_levels.go
+	addISISOptsGrammar(g)       // isis_opts.go
 	ospfFilterGrammar(g)        // ospf_filter.go
 	g[modeISIS].children = append(g[modeISIS].children, lsDistributeNode(func(b *iosB) **LSDistribute { return &b.isis().LinkState }))
 	addOSPFAreaGrammar(g)    // ospf_areaopts.go
 	addOSPFSummaryGrammar(g) // ospf_summary.go
 	addOSPFIfaceGrammar(g)   // ospf_ifopts.go
+	addFRRGrammar(g)         // igp_frr.go
 	addShamGrammar(g)        // ospf_sham.go
 	g[modeBGPAF].children = append(g[modeBGPAF].children, bgpDistanceGrammar())
 	g[modeBGPVRF].children = append(g[modeBGPVRF].children, bgpDistanceGrammar()) // the VRF's own (inVRFBGP)
 
 	g[modeOSPF6].children = append(g[modeOSPF6].children, ospf6MaxMetricGrammar()) // ospf6_maxmetric.go
-	g[modeOSPF].children = append(g[modeOSPF].children,
-		kw("max-metric", "Set maximum metric",
-			kw("router-lsa", "Maximum metric in self-originated router-LSAs",
-				kw("on-startup", "Set maximum metric temporarily after reboot",
-					param("<5-86400>", "Time, in seconds, router-LSAs are originated with max-metric").set(func(b *iosB, t []string) error {
-						b.ospf().MaxMetric = &OSPFMaxMetric{OnStartup: atoi(t[3])}
-						return nil
-					}).key(2)),
-			).set(func(b *iosB, _ []string) error {
-				b.ospf().MaxMetric = &OSPFMaxMetric{Administrative: true}
-				return nil
-			}).key(2)))
+	addOSPF2OptsGrammar(g)                                                         // ospf2_opts.go
 
 	// route-map additions
 	rm := func(f func(e *RouteMapEntry, t []string) error) func(b *iosB, t []string) error {

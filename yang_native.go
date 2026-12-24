@@ -48,7 +48,8 @@ var yKeys = map[string][]string{
 	"ASPathEntry": {"seq"}, "CommListEntry": {"seq"}, "PrefixListEntry": {"seq"}, "RouteMapEntry": {"seq"}, "PBRVerifyHop": {"seq"},
 	"PortSecurityConf": {"interface"}, "RAPrefixConf": {"prefix"}, "RARouteConf": {"prefix"}, "VRRPDelay": {"interface"},
 	"StormControlConf": {"interface"}, "NTPKey": {"id"}, "TrackConfig": {"id"}, "PDLANConf": {"interface"}, "SNMPCommunity": {"community"},
-	"TelemetrySub": {"id"},
+	"TelemetrySub": {"id"}, "MACsecKey": {"ckn"}, "MACsecPort": {"interface"},
+	"OSPFShamConf": {"source", "destination"}, "PVLANSVI": {"interface"},
 }
 
 // yIndexed have a field "name" that does not tell the entries apart.

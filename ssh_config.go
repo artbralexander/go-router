@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -37,6 +38,8 @@ type SSHConfig struct {
 	// LoginBanner is derived from "banner login" (system area), not configured here:
 	// sshd shows /etc/issue before the password prompt.
 	LoginBanner bool `json:"-"`
+	// Netconf is the port of "netconf-yang", 0 when it is off; not configured here either.
+	Netconf int `json:"-"`
 }
 
 // sshWithBanner is the SSH configuration with the login banner from the system area.
@@ -45,6 +48,9 @@ func sshWithBanner(c *Config) *SSHConfig {
 		return nil
 	}
 	s := *c.SSH
+	if c.Netconf.on() {
+		s.Netconf = c.Netconf.port()
+	}
 	s.LoginBanner = c.System != nil && c.System.Banners != nil && c.System.Banners.Login != ""
 	return &s
 }
@@ -311,14 +317,27 @@ func sshdConfigFor(c *SSHConfig, ls []sshListener, sig string) string {
 	w := func(f string, a ...any) { fmt.Fprintf(&sb, f+"\n", a...) }
 	w("# managed by bgprouter - changes are overwritten")
 	w("Port %d", c.port())
+	own := c.Netconf != 0 && c.Netconf != c.port() // NETCONF has a port of its own
+	if own {
+		w("Port %d", c.Netconf)
+	}
 	if sig != "" {
 		w("# vrf devices: %s", sig)
 	}
-	for _, l := range ls {
-		if l.vrf != "" {
-			w("ListenAddress %s rdomain %s", l.addr, l.vrf)
+	listen := func(addr, vrf string) {
+		if vrf != "" {
+			w("ListenAddress %s rdomain %s", addr, vrf)
 		} else {
-			w("ListenAddress %s", l.addr)
+			w("ListenAddress %s", addr)
+		}
+	}
+	for _, l := range ls {
+		listen(l.addr, l.vrf)
+		// an address without a port is for every "Port"; one with a port needs NETCONF's too
+		if h := sshListenHost(l.addr); own && h != l.addr {
+			if a := net.JoinHostPort(h, strconv.Itoa(c.Netconf)); a != l.addr {
+				listen(a, l.vrf)
+			}
 		}
 	}
 	var names []string
@@ -346,6 +365,18 @@ func sshdConfigFor(c *SSHConfig, ls []sshListener, sig string) string {
 	w("PrintMotd yes")
 	if c.LoginBanner {
 		w("Banner /etc/issue")
+	}
+	if c.Netconf != 0 { // the users' login shell, the CLI, knows the command (netconf_unit.go)
+		w("Subsystem netconf %s", ncShellCommand)
+	}
+	if own {
+		// a Match block goes on to the end of the file
+		w("Match LocalPort %d", c.Netconf)
+		w("	ForceCommand %s", ncShellCommand)
+		w("	PermitTTY no")
+		// a client that vanished must not keep its locks
+		w("	ClientAliveInterval 30")
+		w("	ClientAliveCountMax 4")
 	}
 	return sb.String()
 }

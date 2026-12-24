@@ -1,7 +1,7 @@
 # What test.sh and vpn.sh share: results, and routers in network namespaces.
 pass=0 fail=0
 ok() { pass=$((pass + 1)); echo "  PASS $1"; }
-bad() { fail=$((fail + 1)); echo "  FAIL $1"; [ -n "${2:-}" ] && echo "$2" | sed 's/^/       /'; }
+bad() { fail=$((fail + 1)); echo "  FAIL $1"; [ -n "${2:-}" ] && echo "$2" | sed 's/^/       /'; return 0; }
 check() { n=$1; shift; if o=$("$@" 2>&1); then ok "$n"; else bad "$n" "$(echo "$o" | tail -5)"; fi; }
 wait_for() {
   t=$1 n=$2; shift 2; end=$(($(date +%s) + t))

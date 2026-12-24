@@ -47,6 +47,7 @@ const (
 )
 
 type OSPF struct {
+	lfa  *lfaResult // fast-reroute, of the last SPF run (igp_lfa_proto.go)
 	cfg  *OSPFConfig
 	rid  uint32
 	area uint32
@@ -84,6 +85,7 @@ type OSPF struct {
 	sham     shamLinks     // ospf_sham.go
 	sr       *SR           // segment routing (sr_ospf.go); nil in a VRF
 	srs      ospfSR
+	lim      ospfLimits // max-lsa (ospf2_opts.go)
 
 	fast      *time.Ticker // hellos of dead-interval minimal (ospf_ifopts.go)
 	bfd       *BFD
@@ -98,6 +100,7 @@ type ospfRx struct {
 	ifc      *ospfIface
 	data     []byte
 	src, dst netip.Addr
+	ttl      int // 0: not known
 }
 
 type ospfIface struct {
@@ -240,6 +243,7 @@ func (o *OSPF) initIface(ctx context.Context, ic OSPFIfaceConf) (*ospfIface, err
 			return nil, err
 		}
 		i.conn = c
+		o.applyTTL(i) // ospf2_opts.go
 		go o.recvLoop(ctx, i)
 	}
 	return i, nil
@@ -267,7 +271,7 @@ func (o *OSPF) detach(i *ospfIface) {
 // index or address (a link flapping, a cable moved, a container reconnected),
 // and retries the ones that were missing at start-up.
 func (o *OSPF) watchIfaces() {
-	if time.Since(o.lastWatch) < 2*time.Second || o.ctx == nil {
+	if time.Since(o.lastWatch) < 2*time.Second || o.ctx == nil || o.lim.ignoring {
 		return
 	}
 	o.lastWatch = time.Now()
@@ -385,9 +389,12 @@ func (o *OSPF) recvLoop(ctx context.Context, i *ospfIface) {
 			}
 			return
 		}
-		cp := append([]byte(nil), data...)
+		cp, ttl := append([]byte(nil), data...), 0
+		if c, ok := i.conn.(ttlConn); ok {
+			ttl = c.LastTTL()
+		}
 		select {
-		case o.rx <- ospfRx{ifc: i, data: cp, src: src, dst: dst}:
+		case o.rx <- ospfRx{ifc: i, data: cp, src: src, dst: dst, ttl: ttl}:
 		case <-ctx.Done():
 			return
 		}
@@ -464,8 +471,9 @@ func (o *OSPF) timers() {
 	o.refreshShams() // ospf_sham.go
 	o.maxMetricTick()
 	now := time.Now()
-	o.grTick(now)      // ospf_gr.go
-	o.ldpSyncTick(now) // ldp_igp_sync.go
+	o.lsaLimitTick(now) // ospf2_opts.go
+	o.grTick(now)       // ospf_gr.go
+	o.ldpSyncTick(now)  // ldp_igp_sync.go
 	for _, i := range o.ifaces {
 		if i.passive {
 			continue
@@ -589,6 +597,10 @@ func (o *OSPF) receive(p ospfRx) {
 		p.ifc, i = vi, vi
 	}
 	if p.src == i.ifc.Addr || i.sham != nil && (p.src != i.sham.dst || p.dst != i.sham.src) {
+		return
+	}
+	if o.ttlRefused(i, p.ttl) { // ospf2_opts.go
+		o.log.Debug("drop packet", "if", i.ifc.Name, "src", p.src, "err", "ttl-security", "ttl", p.ttl)
 		return
 	}
 	data, err := openOSPF(p.data, i.auth(), i.authSeq)
@@ -735,7 +747,9 @@ func (o *OSPF) setNbrState(n *ospfNbr, st int) {
 	o.srs.dirty = o.srs.dirty || (old >= nbrTwoWay) != (st >= nbrTwoWay) || old == nbrFull || st == nbrFull // sr_ospf.go
 	o.log.Log(context.Background(), o.cfg.adjLog(old, st), "neighbor state", "if", n.ifc.Name(), "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
 	if old == nbrFull || st == nbrFull {
-		o.dirty = true
+		// SPF takes the next hop of a point-to-point link from the neighbor, and the router
+		// LSA stays the same when it returns at once or with another address
+		o.dirty, o.spfDirty = true, true
 		o.bfdSync(n)
 	}
 }
@@ -751,6 +765,9 @@ func (o *OSPF) bfdSync(n *ospfNbr) {
 		}
 		return
 	}
+	if n.bfdStop == nil {
+		o.mrib.FailNeighbor(n.ifc.ifc.Index, n.addr, false) // full again (rib_pic.go)
+	}
 	if o.bfd == nil || !n.ifc.cfg.BFD || n.bfdStop != nil {
 		return
 	}
@@ -758,7 +775,9 @@ func (o *OSPF) bfdSync(n *ospfNbr) {
 	if n.ifc.sham != nil {
 		dev, multi = o.vrf, true
 	}
+	index, addr := n.ifc.ifc.Index, n.addr
 	n.bfdStop = o.bfd.Watch(n.addr, n.ifc.ifc.Addr, dev, multi, "", func(up bool) {
+		o.mrib.FailNeighbor(index, addr, !up) // fast-reroute, before SPF (rib_pic.go)
 		if up {
 			return
 		}
@@ -920,7 +939,7 @@ func (o *OSPF) negotiationDone(n *ospfNbr) {
 	n.summary = n.summary[:0]
 	keys := make([]lsaKey, 0, len(o.lsdb))
 	for k, l := range o.lsdb {
-		if !n.ifc.floodsInto(k) || !n.takes(k.Type) {
+		if n.ifc.cfg.DatabaseFilter || !n.ifc.floodsInto(k) || !n.takes(k.Type) {
 			continue
 		}
 		if l.Age() == maxAge {
@@ -1232,7 +1251,7 @@ func (o *OSPF) recvLSU(n *ospfNbr, b []byte) {
 				acks = append(acks, l.header())
 			}
 		default:
-			if ours.Age() == maxAge && ours.Seq == maxSeq {
+			if ours.Age() == maxAge && ours.Seq == maxSeq || n.ifc.cfg.DatabaseFilter {
 				continue
 			}
 			o.sendLSU(n.ifc, n.addr, []*ospfLSA{ours})
@@ -1292,7 +1311,7 @@ func (o *OSPF) install(l *ospfLSA) {
 func (o *OSPF) flood(l *ospfLSA, from *ospfNbr) {
 	now := time.Now()
 	for _, i := range o.ifaces {
-		if i.passive || !i.floodsInto(l.lsaKey) {
+		if i.passive || i.cfg.DatabaseFilter || !i.floodsInto(l.lsaKey) {
 			continue
 		}
 		added := false
@@ -1390,9 +1409,15 @@ func (o *OSPF) areaLinks(a *ospfArea, want map[lsaKey][]byte) []routerLink {
 					stub = routerLink{ID: net, Data: mask, Type: linkStub, Metric: i.cost}
 				}
 			}
-			links = append(links, stub)
+			if !o.suppressed(i) {
+				links = append(links, stub)
+			}
 		case i.p2mp: // ospf_p2mp.go
-			links = append(links, o.p2mpLinks(i)...)
+			ls := o.p2mpLinks(i)
+			if o.suppressed(i) {
+				ls = ls[:len(ls)-1] // its own address
+			}
+			links = append(links, ls...)
 		case i.virt != nil:
 			for _, n := range i.nbrs {
 				if n.full() {
@@ -1409,7 +1434,7 @@ func (o *OSPF) areaLinks(a *ospfArea, want map[lsaKey][]byte) []routerLink {
 					links = append(links, routerLink{ID: n.rid, Data: data, Type: linkP2P, Metric: i.cost})
 				}
 			}
-			if !i.unnum { // an unnumbered link has no subnet to advertise
+			if !i.unnum && !o.suppressed(i) { // an unnumbered link has no subnet to advertise
 				links = append(links, stub)
 			}
 		default:
@@ -1425,10 +1450,13 @@ func (o *OSPF) areaLinks(a *ospfArea, want map[lsaKey][]byte) []routerLink {
 			}
 			if i.state != "Waiting" && i.dr.IsValid() && ((i.dr == i.ifc.Addr && full > 0) || drFull) {
 				links = append(links, routerLink{ID: addrToU32(i.dr), Data: addrToU32(i.ifc.Addr), Type: linkTransit, Metric: i.cost})
-			} else {
+			} else if !o.suppressed(i) {
 				links = append(links, stub)
 			}
 			if i.state == "DR" && full > 0 {
+				if o.suppressed(i) {
+					mask = 0xffffffff // no prefix (RFC 6860 2.2)
+				}
 				body := binary.BigEndian.AppendUint32(nil, mask)
 				body = binary.BigEndian.AppendUint32(body, o.rid)
 				for _, n := range i.nbrs {
@@ -1489,7 +1517,7 @@ func (o *OSPF) originateAll() {
 			if !ok {
 				continue
 			}
-			want[lsaKey{lsaExternal, id, o.rid, 0}] = encodeExternalLSATag(addrToU32(maskOf(p.Bits())), x.Metric, !x.e1, 0, x.Tag)
+			want[lsaKey{lsaExternal, id, o.rid, 0}] = encodeExternalLSATag(addrToU32(maskOf(p.Bits())), o.maxed(x.Metric, maxExternal), !x.e1, 0, x.Tag)
 		}
 	}
 	if translating {
@@ -1520,7 +1548,7 @@ func (o *OSPF) originateAll() {
 func (o *OSPF) nssaExternals(a *ospfArea, want map[lsaKey][]byte) {
 	var fwd uint32
 	for _, i := range a.ifaces {
-		if (!i.passive || i.ifc.Loop) && i.sham == nil {
+		if (!i.passive || i.ifc.Loop) && i.sham == nil && !o.suppressed(i) { // the others need a route to it
 			fwd = addrToU32(i.ifc.Addr)
 			break
 		}
@@ -1537,7 +1565,7 @@ func (o *OSPF) nssaExternals(a *ospfArea, want map[lsaKey][]byte) {
 		if !ok {
 			continue
 		}
-		want[lsaKey{lsaNSSA, id, o.rid, a.id}] = encodeExternalLSATag(addrToU32(maskOf(p.Bits())), x.Metric, !x.e1, fwd, x.Tag)
+		want[lsaKey{lsaNSSA, id, o.rid, a.id}] = encodeExternalLSATag(addrToU32(maskOf(p.Bits())), o.maxed(x.Metric, maxExternal), !x.e1, fwd, x.Tag)
 	}
 	// an NSSA ABR floods a default into the NSSA: a type 7 default for a plain
 	// NSSA, a type 3 default (see summariesInto) for a totally-NSSA area
@@ -1687,6 +1715,7 @@ type OSPFIfaceStatus struct {
 	Rxmt       string `json:"retransmit_interval,omitempty"`
 	Delay      int    `json:"transmit_delay,omitempty"`
 	Priority   uint8  `json:"priority"`
+	Options    string `json:"options,omitempty"` // ospf2_opts.go
 }
 
 type OSPFLSAStatus struct {
@@ -1720,6 +1749,7 @@ type OSPFStatus struct {
 	ASBR       bool                 `json:"asbr,omitempty"`
 	Areas      []OSPFAreaStatus     `json:"areas,omitempty"`
 	// protocols area: links advertised with the maximum metric, default originated
+	Options          *OSPF2OptStatus     `json:"options,omitempty"` // ospf2_opts.go
 	MaxMetric        bool                `json:"max_metric,omitempty"`
 	DefaultOriginate bool                `json:"default_originate,omitempty"`
 	SPF              *OSPFSPFStatus      `json:"spf,omitempty"`              // ospf_throttle.go
@@ -1751,6 +1781,7 @@ func (o *OSPF) Status() OSPFStatus {
 		if i.bdr.IsValid() {
 			is.BDR = i.bdr.String()
 		}
+		is.Options = o.ifOptText(i)
 		st.Interfaces = append(st.Interfaces, is)
 		for _, n := range i.nbrs {
 			role := "DROther"
@@ -1778,8 +1809,9 @@ func (o *OSPF) Status() OSPFStatus {
 	st.ABR, st.ASBR = o.isABR(), len(o.redist) > 0
 	st.MaxMetric, st.DefaultOriginate = o.qol.maxMetric, o.qol.defOrig
 	st.GR = o.grStatus()
-	o.extraStatus(&st) // ospf_show.go
-	o.shamStatus(&st)  // ospf_sham.go
+	st.Options = o.optStatus() // ospf2_opts.go
+	o.extraStatus(&st)         // ospf_show.go
+	o.shamStatus(&st)          // ospf_sham.go
 	for id, a := range o.areas {
 		if len(a.ifaces) == 0 {
 			continue

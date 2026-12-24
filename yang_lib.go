@@ -32,6 +32,7 @@ func yModuleTable() map[string]*yModule {
 		return &yModule{Name: name, Rev: yRevision(), NS: "urn:bgprouter:yang:" + strings.TrimPrefix(name, "bgprouter-"), Prefix: prefix, Own: true}
 	}
 	only := func(m *yModule) *yModule { m.ImportOnly = true; return m }
+	ncOnly := func(m *yModule) *yModule { m.Netconf = true; return m }
 	v6 := ietf("ietf-ipv6-unicast-routing", "2018-03-13", "ietf-ipv6-unicast-routing", "v6ur")
 	v6.Submodules = [][2]string{{"ietf-ipv6-router-advertisements", "2018-03-13"}}
 	out := map[string]*yModule{}
@@ -47,6 +48,10 @@ func yModuleTable() map[string]*yModule {
 		ietf("ietf-restconf-monitoring", "2017-01-26", "ietf-restconf-monitoring", "rcmon"),
 		ietf("ietf-yang-library", "2019-01-04", "ietf-yang-library", "yanglib"),
 		ietf("ietf-datastores", "2018-02-14", "ietf-datastores", "ds"),
+		ncOnly(ietf("ietf-netconf-monitoring", "2010-10-04", "ietf-netconf-monitoring", "ncm")),
+		ncOnly(&yModule{Name: "ietf-netconf", Rev: "2011-06-01", NS: ncBase, Prefix: "nc", Features: []string{"rollback-on-error", "validate", "startup"}}),
+		ncOnly(ietf("ietf-netconf-notifications", "2012-02-06", "ietf-netconf-notifications", "ncn")),
+		ncOnly(&yModule{Name: "notifications", Rev: "2008-07-14", NS: ncNotifNS, Prefix: "ncEvent"}),
 		only(ietf("ietf-yang-types", "2013-07-15", "ietf-yang-types", "yang")),
 		only(ietf("ietf-inet-types", "2013-07-15", "ietf-inet-types", "inet")),
 		only(ietf("ietf-netconf-acm", "2018-02-14", "ietf-netconf-acm", "nacm")),
@@ -78,6 +83,7 @@ var yStateEndpoints = []string{
 	"bfd", "pim", "evpn/es", "l2vpn", "mpls", "segment-routing", "dhcp/leases", "dhcp/pools", "dhcp/stats", "dhcp6/leases", "wan", "wan/uplinks", "multi-wan",
 	"ra", "pppoe", "pppoe/sessions", "dns", "ddns", "dns/blocklists", "hsrp", "vrrp", "redundancy", "firewall/zones", "nat/statistics",
 	"conntrack/statistics", "conntrack/sync", "address-lists", "lan-guard", "call-home", "qos", "sflow", "flow", "snmp", "telemetry", "pki/trustpoints",
+	"spanning-tree", "private-vlan", "evpn", "evpn/irb", "nat/cgn", "dhcp6/local-pools", "vrf-leak",
 }
 
 type yStateSource struct {
@@ -306,20 +312,47 @@ func (s *yangSchema) schemaPath(m *yModule) string {
 	return "/restconf/yang/" + m.Name + "@" + m.Rev + ".yang"
 }
 
-// library fills in ietf-yang-library. base is the URL the client uses, "" for telemetry.
-func (s *yangSchema) library(root *yData, base string) {
-	names := make([]string, 0, len(s.mods))
-	for n := range s.mods {
-		names = append(names, n)
+// modules are those that are implemented, by name: some only with NETCONF.
+func (s *yangSchema) modules(nc *NetconfConfig) []*yModule {
+	var out []*yModule
+	for _, m := range s.mods {
+		if m.Netconf && !nc.on() {
+			continue
+		}
+		if m.Name == "ietf-netconf" {
+			c := *m
+			if nc.Candidate {
+				c.Features = append([]string{"candidate", "confirmed-commit"}, c.Features...)
+			} else {
+				c.Features = append([]string{"writable-running"}, c.Features...)
+			}
+			m = &c
+		}
+		out = append(out, m)
 	}
-	slices.Sort(names)
+	slices.SortFunc(out, func(a, b *yModule) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+func (s *yangSchema) libraryID(nc *NetconfConfig) string {
+	switch {
+	case !nc.on():
+		return s.id
+	case nc.Candidate:
+		return s.id + "-ncc"
+	}
+	return s.id + "-nc"
+}
+
+// library fills in ietf-yang-library. base is the URL the client uses, "" for telemetry.
+func (s *yangSchema) library(root *yData, base string, nc *NetconfConfig) {
 	dev := s.deviated()
 	lib := root.new("yang-library")
 	set := lib.new("module-set").set("name", "all")
-	old := root.new("modules-state").set("module-set-id", s.id)
+	old := root.new("modules-state").set("module-set-id", s.libraryID(nc))
 	for _, imp := range []bool{false, true} { // the schema has "module" before "import-only-module"
-		for _, name := range names {
-			m := s.mods[name]
+		for _, m := range s.modules(nc) {
+			name := m.Name
 			if m.ImportOnly != imp {
 				continue
 			}
@@ -356,7 +389,7 @@ func (s *yangSchema) library(root *yData, base string) {
 	for _, ds := range []string{"running", "operational"} {
 		lib.new("datastore").set("name", "ietf-datastores:"+ds).set("schema", "all")
 	}
-	lib.set("content-id", s.id)
+	lib.set("content-id", s.libraryID(nc))
 }
 
 // ---------------------------------------------------------------- the whole tree
@@ -388,7 +421,8 @@ func (y *yangData) build(cfg *Config, state bool, secrets ySecrets, want []strin
 	}{
 		{"interfaces", false, v.interfaces}, {"routing", false, v.routing}, {"system", false, v.system}, {"system-state", true, v.systemState},
 		{"restconf-state", true, func(root *yData) error { y.monitoring(root, base); return nil }},
-		{"yang-library", true, func(root *yData) error { s.library(root, base); return nil }},
+		{"yang-library", true, func(root *yData) error { s.library(root, base, cfg.Netconf); return nil }},
+		{"netconf-state", true, func(root *yData) error { netconfRT.monitoring(y.r, root); return nil }},
 		{"native", false, func(root *yData) error {
 			show := cfg
 			if secrets != yPlain {

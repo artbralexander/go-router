@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -641,6 +642,154 @@ func TestSRISISNetwork(t *testing.T) {
 	})
 	if s := v.nodeSIDs("0000.0000.0005"); len(s) != 1 || s[0].Index != 5 {
 		t.Errorf("node SID of e: %+v", s)
+	}
+}
+
+// srOn runs segment routing at a router that is already made.
+func (n *isisNet) srOn(r *isisRouter, c *SRMPLSConfig, addrs ...string) *srTestNode {
+	r.s.cfg.SR = &SRIGPConfig{MPLS: true}
+	s, f, _ := testSR(r.rib)
+	s.configure(compileSR(c), nil, nil)
+	r.s.sr = s
+	r.s.srAttach()
+	go s.Run(n.ctx)
+	x := &srTestNode{name: r.s.cfg.Hostname, sr: s, lfib: f, routes: func(p netip.Prefix) (Route, bool) { return r.route(p.String()) }}
+	for _, a := range addrs {
+		x.addrs = append(x.addrs, netip.MustParsePrefix(a))
+	}
+	return x
+}
+
+// With multi-topology the SIDs of IPv6 prefixes follow the IPv6 topology, here around a
+// link without IPv6, and are advertised in it.
+func TestSRISISMultiTopology(t *testing.T) {
+	for _, mode := range []string{"on", mtTransition} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			n, r := mtTriangle(t, "", mode, mode, mode)
+			if mode == mtTransition { // one tree: the link needs IPv6
+				r[1].v6("eth0", "fe80::2")
+			}
+			addrs := [][]string{{"10.0.12.1/24", "10.0.13.1/24"}, {"10.0.12.2/24", "10.0.23.2/24"}, {"10.0.13.3/24", "10.0.23.3/24"}}
+			var net srTestNet
+			var all []string
+			for i, x := range r {
+				d := strconv.Itoa(i + 1)
+				v4, v6 := d+"."+d+"."+d+"."+d+"/32", "2001:db8::"+d+"/128"
+				all = append(all, v4, v6)
+				net = append(net, n.srOn(x, srLoopMap(map[string]uint32{v4: uint32(i + 1), v6: uint32(i + 101)}), append(addrs[i], v4, v6, "fe80::"+d+"/128")...))
+			}
+			n.start()
+			net.mustForward(t, all...)
+			if mode == mtTransition {
+				return
+			}
+			eventually(t, 10*time.Second, "2001:db8::2 over r3 with its label", func() bool {
+				ps, ok := net[0].lfib.get(16102)
+				return ok && len(ps) == 1 && ps[0].NextHop == ip("fe80::3") && slices.Equal(ps[0].Out, []uint32{16102})
+			})
+			if ps, _ := net[0].lfib.get(16002); len(ps) != 1 || ps[0].NextHop != ip("10.0.12.2") || len(ps[0].Out) != 0 {
+				t.Errorf("2.2.2.2 goes straight to r2, has %+v", ps)
+			}
+			// r1's links: two in the standard topology, one in the IPv6 one, a SID each
+			eventually(t, 10*time.Second, "r3's view of r1's links in both topologies", func() bool {
+				v := net[2].sr.view("isis")
+				count := map[uint16]int{}
+				for _, x := range v.Nodes {
+					if x.Name == "r1" {
+						for _, l := range x.Links {
+							if len(l.Labels) == 1 {
+								count[l.Topology]++
+							}
+						}
+					}
+				}
+				return count[0] == 2 && count[mtIPv6] == 1
+			})
+		})
+	}
+}
+
+// TestSRISISGracefulRestart: the neighbors go on pushing the SIDs through a router that
+// restarts, and its kernel keeps those labels until it has computed them again.
+func TestSRISISGracefulRestart(t *testing.T) {
+	t.Parallel()
+	g := &struct {
+		sync.Mutex
+		n map[*isisRouter]*srTestNode
+	}{n: map[*isisRouter]*srTestNode{}}
+	node := func(r *isisRouter) *srTestNode { g.Lock(); defer g.Unlock(); return g.n[r] }
+	var rig *grRig
+	r2s := 0
+	prep := func(r *isisRouter) {
+		d := r.s.cfg.Hostname[1:]
+		l := d + "." + d + "." + d + "." + d + "/32"
+		r.s.cfg.SR = &SRIGPConfig{MPLS: true}
+		s, f, _ := testSR(r.rib)
+		if d == "2" {
+			if r2s++; r2s == 2 { // the kernel's table from before the restart
+				for _, x := range []uint32{16001, 16003, 16500} {
+					f.m[x] = nil
+				}
+				s.stray = func(SRBlock) ([]uint32, error) { return []uint32{16001, 16003, 16500}, nil }
+			}
+		}
+		idx, _ := strconv.Atoi(d)
+		s.configure(compileSR(srLoopMap(map[string]uint32{l: uint32(idx)})), nil, nil)
+		r.s.sr = s
+		r.s.srAttach()
+		go s.Run(t.Context())
+		g.Lock()
+		g.n[r] = &srTestNode{sr: s, lfib: f}
+		g.Unlock()
+	}
+	rig = newGRRig(t, "", true, prep)
+	r1 := node(rig.r1)
+	eventually(t, 20*time.Second, "r1's label for r3", func() bool {
+		l, ok := r1.sr.label(pfx("3.3.3.3/32"), ip("10.0.12.2"))
+		_, k := node(rig.r2).lfib.get(16003)
+		return ok && l == 16003 && k
+	})
+	// while r2 is away and afterwards r1 pushes the same label
+	stop, lost := make(chan struct{}), make(chan bool, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				lost <- false
+				return
+			case <-time.After(5 * time.Millisecond):
+				if l, ok := r1.sr.label(pfx("3.3.3.3/32"), ip("10.0.12.2")); !ok || l != 16003 {
+					lost <- true
+					return
+				}
+			}
+		}
+	}()
+	r2, _ := rig.restart(true)
+	x := node(r2)
+	var why string
+	eventually(t, 30*time.Second, "the end of the restart, and the sweep", func() bool {
+		for _, l := range []uint32{16001, 16003} {
+			if _, ok := x.lfib.get(l); !ok {
+				why = fmt.Sprintf("label %d was missing during the restart", l)
+			}
+		}
+		_, old := x.lfib.get(16500)
+		return !old
+	})
+	close(stop)
+	if why != "" {
+		t.Error(why)
+	}
+	if <-lost {
+		t.Error("r1 lost its label through the restarting router")
+	}
+	if ps, _ := x.lfib.get(16003); len(ps) != 1 || ps[0].NextHop != ip("10.0.23.3") || len(ps[0].Out) != 0 {
+		t.Errorf("16003 after the restart: %+v", ps)
+	}
+	if r2.s.Status().GR.Restarting {
+		t.Error("swept while still restarting")
 	}
 }
 
