@@ -137,9 +137,10 @@ cfg "nat64 map-e domain 1" "forwarding-mapping-rule 1" "ipv6-prefix 2001:db8:200
 wait_for 20 "a forwarding rule makes it a TUN device" sh -c 'ip netns exec cpe ip -d link show dev Tunnel1 | grep -q tun'
 traffic "MAP-E (user space)"
 echo "== 6rd with VPP as the border relay =="
-r=$(vpp create 6rd tunnel ip6-pfx 2001:db8:6000::/40 ip4-pfx 192.0.0.0/16 ip4-src 192.0.2.1 | tail -1 | tr -d '\r ')
+vpp create 6rd tunnel ip6-pfx 2001:db8:6000::/40 ip4-pfx 192.0.0.0/16 ip4-src 192.0.2.1 # with its route
+r=$(vpp show interface | grep -o '^ip6ip-6rd[0-9]*')
 echo "    VPP's interface: $r"
-vpp set interface state $r up; vpp set interface unnumbered $r use host-nat0; vpp ip route add 2001:db8:6000::/40 via $r
+vpp set interface state $r up; vpp set interface unnumbered $r use host-nat0
 wait_for 30 "6rd: the LAN reaches an IPv6 host" at lan ping -6 -c2 -W2 2001:db8:9::1
 at inet sh -c 'while true; do nc -6 -l -p 91 -N </tmp/blob; done' >/dev/null 2>&1 &
 sleep 1
