@@ -56,15 +56,15 @@ unchanged. The change that finishes a feature updates its row here.
 | Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, DSCP | `router ospf` | wave 1 |
 | IS-IS: multi-topology, `clear isis`, SPF back-off, purge originator, LDP sync, graceful restart | `router isis` | wave 1 |
 | Fast reroute: LFA, remote LFA, TI-LFA | `fast-reroute` | wave 2 |
-| BGP PIC: backup path installed in the forwarding table | `bgp additional-paths install` | merging |
-| BGP outbound route filtering (RFC 5292) | `neighbor X capability orf prefix-list` | merging |
-| BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | merging |
-| BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | merging |
-| BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | merging |
+| BGP PIC: backup path installed in the forwarding table | `bgp additional-paths install` | done |
+| BGP outbound route filtering (RFC 5292) | `neighbor X capability orf prefix-list` | done |
+| BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | done |
+| BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | done |
+| BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | done |
 | Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | wave 3 |
 | SR policies, Flex-Algo | `segment-routing traffic-eng` | wave 3 |
 | SRv6 | `segment-routing srv6` | wave 3 |
-| BGP link state (RFC 9552). Segment routing attributes (RFC 9085) come with segment routing; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | merging |
+| BGP link state (RFC 9552). Segment routing attributes (RFC 9085) come with segment routing; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | done |
 | MPLS traffic engineering with RSVP | `mpls traffic-eng` | wave 4, after segment routing, which covers most uses |
 | LISP | `router lisp` | wave 4 |
 | On-demand routing, IGRP | `router odr` | no: obsolete |
@@ -110,12 +110,12 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on GRE and mGRE | merging |
+| IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on GRE and mGRE | done |
 | Policing of traffic to the router | `control-plane`, `service-policy input` | done |
-| 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | merging: [dot1x.md](dot1x.md); without web authentication, downloadable ACLs by name and IBNS 2.0 policies |
+| 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | done: [dot1x.md](dot1x.md); without web authentication, downloadable ACLs by name and IBNS 2.0 policies |
 | MACsec with MKA | `macsec`, `mka policy` | wave 2 |
-| CRL and OCSP | `revocation-check` | merging |
-| IPsec remote access (IKEv2 with EAP) | FlexVPN | merging |
+| CRL and OCSP | `revocation-check` | done |
+| IPsec remote access (IKEv2 with EAP) | FlexVPN | done |
 | Crypto maps (policy-based IPsec) | `crypto map` | wave 2 |
 | [Role-based CLI views](roles.md), `privilege exec level`, `enable secret` | `parser view` | done |
 | L2TPv3 and L2TP | `pseudowire-class`, `encapsulation l2tpv3` | wave 3 |
@@ -131,7 +131,7 @@ unchanged. The change that finishes a feature updates its row here.
 | IP SLA: UDP echo, UDP jitter with MOS, ICMP jitter, path echo, DNS, responder (RFC 6812; the older protocol of IOS on UDP port 1967 is unpublished), reactions, statistics, history | `ip sla responder`, `ip sla reaction-configuration` | done |
 | QoS: two-rate policer, match input interface, VLAN and 802.1p, shaping of received traffic | `police cir pir`, `match cos` | done |
 | Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | done ([cgnat.md](cgnat.md)): pairing, port blocks, deterministic NAT, limits, log. Not possible with the Linux kernel: `step-size` above 1, endpoint-independent filtering in VRFs |
-| IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | done on branches `v4-over-v6` and `map-6rd` ([ipv4-over-ipv6.md](ipv4-over-ipv6.md), [6rd](tunnels.md#6rd)). Not possible with Linux: 6rd with `suffix-len`. Not done: `nat64 provisioning` (rules from a provider's HTTP server), an eBPF fast path for MAP border relays, the AFTR side of DS-Lite |
+| IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | done ([ipv4-over-ipv6.md](ipv4-over-ipv6.md), [6rd](tunnels.md#6rd)). Not possible with Linux: 6rd with `suffix-len`. Not done: `nat64 provisioning` (rules from a provider's HTTP server), an eBPF fast path for MAP border relays, the AFTR side of DS-Lite |
 | Precision time (PTP) | `ptp` | wave 5: exact time needs a network card with hardware time stamps |
 | WCCP | `ip wccp` | no: obsolete |
 
@@ -156,7 +156,7 @@ when the work starts. The other plans are proposals too, until then.
 | Feature | Status | Size | Needs before or during the work |
 |---|---|---|---|
 | [UPnP IGD, NAT-PMP and PCP](#upnp-igd-nat-pmp-and-pcp) | done | L | - |
-| [464XLAT, customer side](#464xlat-customer-side-clat) | done on branch `v4-over-v6` | M | - |
+| [464XLAT, customer side](#464xlat-customer-side-clat) | done | M | - |
 | [Captive portal](#captive-portal-for-guest-networks) | later | M | decision |
 | [IPoE subscriber sessions with RADIUS policy](#ipoe-subscriber-sessions-with-radius-policy) | wave 5 | XL | decision, third-party software |
 | [Y.1731 performance measurement](#y1731-performance-measurement) | wave 4, after Ethernet CFM | M | hardware, third-party software |
@@ -318,14 +318,10 @@ of their wave:
 
 | Feature | Branch |
 |---|---|
-| UPnP IGD, NAT-PMP and PCP | port-mapping |
-| 464XLAT and DS-Lite, then MAP-E, MAP-T and 6rd | v4-over-v6 |
 | Crypto maps, then MOBIKE (RFC 4555) | crypto-map |
 | Segment routing with MPLS: IS-IS, OSPFv2, OSPFv3, BGP | segment-routing |
 | SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
-| BGP link state | bgp-ls |
-| RESTCONF and telemetry, then NETCONF; gNMI if it is realistic without other software | restconf |
-| Carrier-grade NAT | cgnat |
+| NETCONF; gNMI if it is realistic without other software | netconf |
 | L2TPv3 pseudowires, then L2TP remote access | l2tp |
 | Babel, then TWAMP | babel |
 
