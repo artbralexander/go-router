@@ -508,7 +508,7 @@ check "over vpp4: full-size frames (the outer packets are fragments)" nsx host6 
 sleep 16
 check "over vpp4: up after three hellos" pwup 192.168.20.5
 check "over vpp4: traffic goes on, no packet lost" bash -c 'ip netns exec host6 ping -c 20 -i 0.1 -W 1 192.168.60.20 | grep -q " 0% packet loss"'
-[ -S /run/vpp/cli.sock ] && vppctl show errors 2>/dev/null | grep -iE "punt|l2tp|unknown|reass" | sed 's/^/    vpp: /' | head
+vppctl -s /run/bgprouter/vpp/cli.sock show errors 2>/dev/null | grep -iE "punt|l2tp|unknown|reass" | sed 's/^/    vpp: /' | head
 cli "show l2vpn atom vc detail" | sed 's/^/    /' | head -24
 out=$(cfg "pseudowire-class L3" "ip local interface vpp1" "interface vpp6" "no xconnect" "xconnect 192.168.10.2 60 encapsulation l2tpv3 pw-class L3")
 check "moved to r2 over vpp1" applied "$out"
