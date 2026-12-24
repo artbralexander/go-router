@@ -62,6 +62,8 @@ type vpnImport struct {
 	SrcVRF string
 	// ESI is the Ethernet segment of the host a MAC/IP route is about (evpn_vrfhost.go)
 	ESI esiID
+	// Gateway is the address in the VRF that a type 5 route goes through (evpn_gwip.go)
+	Gateway netip.Addr
 }
 
 func (p *bgpPath) isLocal() bool { return p.src == nil && p.importKey == "" }
@@ -839,6 +841,9 @@ func sameTunnel(x, y *bgpPath) bool {
 	if x.vpn == nil || y.vpn == nil {
 		return x.vpn == nil && y.vpn == nil
 	}
+	if x.overlay() || y.overlay() {
+		return x.overlay() && y.overlay() && x.vpn.EBGP == y.vpn.EBGP && x.vpn.Gateway != y.vpn.Gateway
+	}
 	return !x.vpn.WireGuard && !y.vpn.WireGuard && x.vpn.VNI == y.vpn.VNI && x.vpn.EBGP == y.vpn.EBGP && x.vpn.PE != y.vpn.PE
 }
 
@@ -1018,7 +1023,9 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 			r.Encap, r.Ifindex, r.NextHop, r.wgPeer = "wireguard", v.Ifindex, netip.Addr{}, v.PE
 			return r
 		}
-		if v.VNI != 0 {
+		if v.Gateway.IsValid() {
+			r.NextHop, r.overlay = v.Gateway, true
+		} else if v.VNI != 0 {
 			r.Encap, r.VNI, r.Ifindex, r.Onlink = "vxlan", v.VNI, v.Ifindex, true
 		} else {
 			r.Encap, r.Labels = "mpls", v.Labels
@@ -1570,6 +1577,7 @@ type BGPRouteStatus struct {
 	Inaccessible bool   `json:"inaccessible,omitempty"`
 	IGPMetric    uint32 `json:"igp_metric,omitempty"`
 	Imported     string `json:"imported_from,omitempty"` // VRF: the VPN route this was imported from
+	Gateway      string `json:"gateway,omitempty"`       // the gateway of a type 5 route, in the VRF (evpn_gwip.go)
 	RD           string `json:"rd,omitempty"`            // VPN families: the route distinguisher (Prefix is the plain prefix)
 	LeakedFrom   string `json:"leaked_from,omitempty"`   // VRF: leaked from this local VRF (vrfleak_bgp.go)
 	BestReason   string `json:"best_reason,omitempty"`   // the best path: the selection step that decided
@@ -1781,6 +1789,9 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 		if v.PeerID.IsValid() {
 			r.PeerID = v.PeerID.String()
 		}
+		if x.overlay() {
+			r.Gateway = v.Gateway.String()
+		}
 		if v.VNI != 0 {
 			r.Labels = strconv.FormatUint(uint64(v.VNI), 10)
 		} else if len(v.Labels) > 0 {
@@ -1813,6 +1824,9 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 	if n.Fam == famEVPN {
 		if er, err := evpnFromKey(n.EVPN, x.extra); err == nil && len(er.Labels) > 0 {
 			r.Labels = strconv.FormatUint(uint64(evpnLabelShown(er.Labels[0], x.Attrs.ExtCommunities)), 10)
+			if gw := er.overlayGateway(); gw.IsValid() {
+				r.Gateway = gw.String()
+			}
 		}
 	}
 	return r

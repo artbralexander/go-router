@@ -648,6 +648,9 @@ func (c *cliCtx) showBGPTable(fam, from string, rib []BGPRouteStatus, nbr bool) 
 		// another local VRF are never installed by BGP: the route they come from forwards.
 		rejected := r.Best && r.From != "local" && r.LeakedFrom == "" && selected[r.Prefix] != "" && selected[r.Prefix] != "bgp"
 		if fam == "l2vpn-evpn" {
+			if r.Gateway != "" {
+				r.ExtComm = strings.TrimSpace(r.ExtComm + " GW:" + r.Gateway)
+			}
 			fmt.Fprintf(w, " %s\t%s\t%s\t%s\t%s\t%s\n", bgpStatus(r, false), pfx, r.NextHop, r.Labels, path, r.ExtComm)
 		} else if vpn && nbr {
 			fmt.Fprintf(w, " %s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", bgpStatus(r, false), pfx, r.NextHop, r.Labels, r.MED, r.LocalPref, path, r.ExtComm)
@@ -783,6 +786,9 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 		}
 		if r.Labels != "" {
 			fmt.Fprintf(c.out, "      Label: %s\n", r.Labels)
+		}
+		if r.Gateway != "" {
+			fmt.Fprintf(c.out, "      Gateway in the VRF: %s\n", r.Gateway)
 		}
 		if r.RD != "" {
 			fmt.Fprintf(c.out, "      Route Distinguisher: %s\n", r.RD)

@@ -37,6 +37,10 @@ type BGPAFOptions struct {
 	MaximumPathsIBGP int `json:"maximum_paths_ibgp,omitempty"`
 	// in a VRF only: exchange its routes as EVPN type 5 routes with an MPLS label (evpn_mpls_l3.go)
 	AdvertiseEVPN bool `json:"advertise_l2vpn_evpn,omitempty"`
+	// in a VRF only: name the gateway in its type 5 routes (evpn_gwip.go)
+	ExportGatewayIP bool `json:"export_gateway_ip,omitempty"`
+	// of address family l2vpn evpn only: use the gateway of received type 5 routes
+	ResolveOverlayIndex bool `json:"resolve_overlay_index,omitempty"`
 }
 
 // NeighborAFOptions is what "address-family ..." sets for a neighbor or peer group.
@@ -169,6 +173,16 @@ func (c *Config) settleBGPAFOptions() error {
 		out := map[string]BGPAFOptions{}
 		for k, o := range m {
 			fam := canonFamily(k)
+			if !vrf && fam == "evpn" {
+				if o != (BGPAFOptions{ResolveOverlayIndex: o.ResolveOverlayIndex}) {
+					return nil, fmt.Errorf("%saf_options: evpn has resolve_overlay_index only", where)
+				}
+				out[fam] = o
+				continue
+			}
+			if o.ResolveOverlayIndex {
+				return nil, fmt.Errorf("%saf_options: resolve_overlay_index belongs to address family l2vpn evpn", where)
+			}
 			if !slices.Contains(afoPathFams, fam) || vrf && !slices.Contains(afoRouteFams, fam) {
 				return nil, fmt.Errorf("%saf_options: no options for address family %q", where, k)
 			}
@@ -181,8 +195,8 @@ func (c *Config) settleBGPAFOptions() error {
 			if o.MaximumPathsEBGP < 0 || o.MaximumPathsEBGP > 64 || o.MaximumPathsIBGP < 0 || o.MaximumPathsIBGP > 64 {
 				return nil, fmt.Errorf("%smaximum-paths must be 1-64", where)
 			}
-			if !vrf && o.AdvertiseEVPN {
-				return nil, fmt.Errorf("%saf_options: advertise_l2vpn_evpn belongs to the address families of a VRF", where)
+			if !vrf && (o.AdvertiseEVPN || o.ExportGatewayIP) {
+				return nil, fmt.Errorf("%saf_options: advertise_l2vpn_evpn and export_gateway_ip belong to the address families of a VRF", where)
 			}
 			if o.TableMap == "" {
 				o.TableMapFilter = false
@@ -404,7 +418,9 @@ func bgpAFOptionsGrammar(g map[string]*cliNode) {
 		param("<1-64>", "Number of paths").set(opt(func(o *BGPAFOptions, t []string) { o.MaximumPathsEBGP = atoi(t[1]) })),
 		kw("ibgp", "Paths from internal neighbors and other PEs", param("<1-64>", "Number of paths").set(opt(func(o *BGPAFOptions, t []string) { o.MaximumPathsIBGP = atoi(t[2]) })))),
 		kw("advertise", "Exchange the routes of the VRF in another address family too",
-			kw("l2vpn", "Layer 2 VPN", kw("evpn", "EVPN prefix routes (type 5) with the VRF's MPLS label").set(opt(func(o *BGPAFOptions, _ []string) { o.AdvertiseEVPN = true }))))})
+			kw("l2vpn", "Layer 2 VPN", kw("evpn", "EVPN prefix routes (type 5) with the VRF's MPLS label").set(opt(func(o *BGPAFOptions, _ []string) { o.AdvertiseEVPN = true })))),
+		kw("export-gateway-ip", "Name the gateway of a route in its EVPN prefix route (type 5), so that others follow it when it moves").set(opt(func(o *BGPAFOptions, _ []string) { o.ExportGatewayIP = true }))})
+	mergeNodes(g[modeBGPAF], []*cliNode{kw("enable-resolve-overlay-index", "Route to the gateway named in an EVPN prefix route (type 5), wherever it is, not to the VTEP that sent it").set(opt(func(o *BGPAFOptions, _ []string) { o.ResolveOverlayIndex = true }))})
 
 	for _, mode := range []string{modeBGP, modeBGPAF, modeBGPVRF} {
 		for _, p := range childNamed(g[mode], "network").children {
@@ -491,7 +507,8 @@ func renderBGPAFOptions(o BGPAFOptions) []string {
 		text string
 	}{{o.SelectBackup, "bgp additional-paths select backup"}, {o.SelectBestExternal, "bgp additional-paths select best-external"},
 		{o.Install, "bgp additional-paths install"}, {o.DMZLinkBW, "bgp dmzlink-bw"},
-		{o.AdvertiseEVPN, "advertise l2vpn evpn"}} {
+		{o.AdvertiseEVPN, "advertise l2vpn evpn"}, {o.ExportGatewayIP, "export-gateway-ip"},
+		{o.ResolveOverlayIndex, "enable-resolve-overlay-index"}} {
 		if l.on {
 			out = append(out, l.text)
 		}

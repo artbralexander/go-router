@@ -119,14 +119,17 @@ func notInFamily(line string) (string, []string) {
 	}
 	switch f[1] {
 	case "ipv4":
-		return "the IPv4 address family", []string{"network X:X::X/M"}
+		return "the IPv4 address family", []string{"network X:X::X/M", "enable-resolve-overlay-index"}
 	case "ipv6":
-		return "the IPv6 address family", []string{"network A.B.C.D", "network A.B.C.D/M"}
+		return "the IPv6 address family", []string{"network A.B.C.D", "network A.B.C.D/M", "enable-resolve-overlay-index"}
 	}
 	// VPN and EVPN families only choose neighbors; routes come from the VRFs
 	out := []string{"network", "redistribute", "table-map", "bgp dmzlink-bw"}
 	if f[1] != "vpnv4" && f[1] != "vpnv6" {
 		out = append(out, "bgp additional-paths") // bgp_afopts.go
+	}
+	if len(f) < 3 || f[1] != "l2vpn" || f[2] != "evpn" {
+		out = append(out, "enable-resolve-overlay-index") // evpn_gwip.go
 	}
 	return "the " + f[1] + " address family", out
 }

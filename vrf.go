@@ -59,6 +59,7 @@ type VRF struct {
 
 	imported   map[string]importedRoute // guarded by VRFs.mu
 	hostRoutes bool                     // install the host routes of type 2 routes (guarded by VRFs.mu)
+	gw         vrfGateways              // guarded by VRFs.mu
 
 	exported map[nlri]bool // prefixes given to the default instance as VPN or type 5 routes (guarded by VRFs.mu)
 	type5s   map[nlri]bool // those given as type 5 routes with an MPLS label (evpn_mpls_l3.go)
@@ -245,7 +246,7 @@ func (v *VRF) vpnNLRI(n nlri) nlri {
 }
 
 func (v *VRF) type5(p netip.Prefix) (nlri, []byte) {
-	return (&evpnRoute{Type: evpnIPPrefix, RD: v.p.evpnRD, Prefix: p, Labels: []uint32{v.cfg.VNI}}).nlri()
+	return v.type5Via(p, netip.Addr{})
 }
 
 func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
@@ -290,6 +291,9 @@ func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
 		setRouteTargets(a, v.p.evpnExportRT)
 		a.ExtCommunities = append(a.ExtCommunities, encapVXLAN(), routerMACComm(v.rmac))
 		a.NextHop, a.LinkLocal = m.vtep, netip.Addr{}
+		if gw := v.gatewayOf(n, best); gw.IsValid() {
+			t5, t5extra = v.type5Via(n.Prefix, gw)
+		}
 		m.global.SetLocal(t5, a, t5extra)
 	}
 	m.exportType5(v, n, r.a)
@@ -338,6 +342,7 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 	var field uint32 // the label field of a route for a VRF: a VNI or an MPLS label
 	var labels []uint32
 	var rmac net.HardwareAddr
+	var gw netip.Addr // evpn_gwip.go
 	if evpn {
 		var extra []byte
 		if best != nil {
@@ -358,6 +363,10 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 				vni = er.Labels[0]
 				field = vni
 			}
+			gw = er.overlayGateway()
+			if best != nil && er.badOverlay() {
+				best = nil
+			}
 		}
 		rd = er.RD
 		if best != nil {
@@ -377,6 +386,8 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 		if want && evpn {
 			if v.cfg.VNI == 0 {
 				want = m.wantsMPLS(v, best, prefix, field, host)
+			} else if v.byGateway(gw, vni) {
+				want = rtMatch(best.Attrs.ExtCommunities, v.p.evpnImportRT)
 			} else if want = vni != 0 && rmac != nil && !otherVTEP(m.vtep, best.Attrs.NextHop.Unmap()) &&
 				rtMatch(best.Attrs.ExtCommunities, v.p.evpnImportRT); want && host != nil {
 				want = v.hostRoutes && vni == v.cfg.VNI && !m.local.has(v.name, prefix.Addr())
@@ -423,7 +434,9 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 			info.WireGuard, info.Ifindex, info.Labels = true, wgIndex, nil
 		}
 		ir := importedRoute{prefix: prefix, pe: info.PE}
-		if evpn && v.cfg.VNI != 0 {
+		if evpn && v.cfg.VNI != 0 && v.byGateway(gw, vni) {
+			info.Gateway, info.VNI, info.Ifindex = gw, 0, 0
+		} else if evpn && v.cfg.VNI != 0 {
 			info.RMAC, ir.rmac = rmac.String(), rmac.String()
 			m.refRMAC(v, ir) // before releasing the old one: never flap a shared entry
 		}
