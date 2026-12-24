@@ -19,7 +19,7 @@ starts a feature checks its row against the code first and corrects it.
 | building | somebody works on it |
 | wave N | not started; waves are worked through in order. Waves 4 and 5 were scheduled on 2026-12-23: 4 has the protocols, 5 the features that need other software, hardware or a decision |
 | next | not started; the first new wave, after waves 1 and 2 are done and before wave 3 |
-| later | wanted, not scheduled: only the captive portal |
+| later | wanted, not scheduled: the captive portal, VLAN-aware EVPN instances |
 | no | not planned, with the reason |
 
 **A feature is done** when it has the IOS commands with rendering and `no`, a show command,
@@ -82,6 +82,7 @@ unchanged. The change that finishes a feature updates its row here.
 | Bidirectional PIM, IGMP proxy | `ip pim bidir-enable` | wave 2 |
 | EVPN over MPLS: types 1 to 5 with labels, segments, symmetric IRB | `l2vpn evpn instance N vlan-based` ([evpn-mpls.md](evpn-mpls.md)) | done; not tested with another PE implementation |
 | EVPN-VPWS (RFC 8214), single- and all-active | `l2vpn evpn instance N point-to-point`, `vpws context` | done; single-homed service tested with freeRtr |
+| VLAN-aware EVPN instances: several bridge domains in one instance, by the Ethernet Tag of route types 1 to 3 (RFC 7432 section 6.3); interoperability with freeRtr, whose bridged EVPN over MPLS works that way | `l2vpn evpn instance N vlan-aware` | later |
 | Multicast VPN (MVPN), EVPN multicast | `mdt`, `address-family ipv4 mvpn` | wave 3 |
 
 ## Gateway redundancy
