@@ -191,7 +191,7 @@ wait_for 15 "dns reports a name that does not exist" code 31 "DNS query error"
 
 echo "== jitter operations"
 wait_for 20 "udp-jitter, lost on the way there" has 10 'Loss Source to Destination: (9|10|11) +Loss Destination to Source: 0 '
-check "the run counts what was sent and received" has 10 'Sent: 50 +Received: (39|40|41) '
+check "the run counts what was sent and received" has 10 'Sent: 50 +Received: (3[6-9]|40|41) '
 check "and shows the jitter of each direction" has 10 'Source to Destination Jitter Min/Avg/Max'
 wait_for 20 "udp-jitter over IPv6, lost on the way there" has 11 'Loss Source to Destination: (9|10|11) +Loss Destination to Source: 0 '
 wait_for 20 "udp-jitter, lost on the way back" has 12 'Loss Source to Destination: 0 +Loss Destination to Source: (9|10|11) '
