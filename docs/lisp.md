@@ -222,7 +222,9 @@ exit-router-lisp
 The map server has the same instance in its site: `eid-record instance-id 7 10.7.1.0/24`. The
 locators are in the default table or in the one that `locator-table vrf NAME` names. In a VRF with a LISP instance,
 packets of sources outside the `database-mapping` prefixes that have no route are dropped without
-an ICMP message.
+an ICMP message. When the VRF has a default route of its own, kernels from 5.19 until the fix of 2025
+send the *router's own* packets in the VRF (a `ping vrf`, a BGP session) by that route instead of
+through LISP; the hosts' packets are not affected.
 
 **MTU.** The tunnel costs 36 octets with IPv4 locators and 56 with IPv6 ones. The device `lispN`
 of instance N has the MTU of the locator interfaces less that (at least 1280), so hosts are told

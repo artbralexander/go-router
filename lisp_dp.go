@@ -274,7 +274,9 @@ func planLISPRoutes(s *lispSnapshot, tables map[string]uint32, members func(stri
 		if vt == 0 {
 			continue
 		}
-		out.Routes[f] = append(out.Routes[f], fmt.Sprintf("%s dev %s table %d metric %d", all[f], lispEncapDev, vt, uint32(lispLastMetric)))
+		// for the lookup with suppress_prefixlength, and for the router's own packets: from
+		// Linux 5.19 on many kernels forget the VRF device before they look at "oif"
+		out.Routes[f] = append(out.Routes[f], fmt.Sprintf("%s dev %s table %d metric %d", all[f], dev, vt, uint32(lispLastMetric)))
 		// before Linux 5.18 the VRF device takes the place of its member in the lookup
 		from := []string{"iif " + in.Table, "oif " + in.Table}
 		for _, m := range members(in.Table) {
@@ -696,9 +698,16 @@ func (d *lispDP) syncMaps(s *lispSnapshot) error {
 		dev := binary.NativeEndian.AppendUint32(nil, uint32(t.index))
 		if f.ITR || f.PITR {
 			served[f.Key] = true
-			v := binary.BigEndian.AppendUint32(nil, f.Key.IID)
-			v = binary.NativeEndian.AppendUint32(v, uint32(d.encap))
-			want[lmDev][string(dev)] = binary.NativeEndian.AppendUint32(v, mark)
+			v := want[lmDev][string(dev)]
+			if v == nil {
+				v = binary.BigEndian.AppendUint32(nil, f.Key.IID)
+				v = binary.NativeEndian.AppendUint32(v, uint32(d.encap))
+				v = append(binary.NativeEndian.AppendUint32(v, mark), 0, 0, 0, 0)
+				want[lmDev][string(dev)] = v
+			}
+			if f.PITR { // from anybody, not only our EIDs
+				binary.NativeEndian.PutUint32(v[12:], binary.NativeEndian.Uint32(v[12:])|1<<lispFam(f.Key.V6))
+			}
 		}
 		// each family has a bit for "takes packets in" and one for "to anybody"
 		if k := string(lispInstKey(f.Key.IID)); f.ETR || f.PETR {

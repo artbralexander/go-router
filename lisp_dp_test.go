@@ -383,6 +383,13 @@ func TestLISPDataPlane(t *testing.T) {
 		t.Errorf("IPv6 over IPv4: %s % x", to, res.tunnel)
 	}
 
+	// the default route of a VRF brings packets that are not from our EIDs
+	for _, src := range [][2]string{{"198.51.100.1", "10.2.0.5"}, {"2001:db8:ffff::1", "2001:db8:b::5"}} {
+		if _, to := wa.out("lisp0", innerPacket(src[0], src[1])); to != "drop" {
+			t.Errorf("from %s, no EID of ours: %s", src[0], to)
+		}
+	}
+
 	// what arrives at the other side
 	for _, x := range []struct {
 		name, src, dst string
@@ -583,8 +590,8 @@ pref 992 from 10.9.0.0/16 oif red lookup 1275068423`); got != want {
 		t.Errorf("rules:\n%s\nwant:\n%s", got, want)
 	}
 	if got, want := strings.Join(lispKeys(w.routes[0]), "\n"), strings.TrimSpace(`
-0.0.0.0/0 dev lisp-encap table 10 metric 4278198271
 0.0.0.0/0 dev lisp0 table 1275068416
+0.0.0.0/0 dev lisp7 table 10 metric 4278198271
 0.0.0.0/0 dev lisp7 table 1275068423
 throw 10.9.0.0/16 table 1275068416
 throw 10.9.0.0/16 table 1275068423
@@ -613,10 +620,13 @@ throw 172.16.0.0/12 table 1275068416`); got != want {
 		t.Errorf("commands without a change: %q", w.log)
 	}
 	// a device that goes comes back, with its routes and programs
+	w.gone("lisp7")
+	w.dp.sync(true)
+	w.ok()
 	w.gone(lispEncapDev)
 	w.dp.sync(true)
 	w.ok()
-	if !w.routes[0]["0.0.0.0/0 dev lisp-encap table 10 metric 4278198271"] || w.ports.on[tcAt{lispEncapDev, "bgpr_lisp_decap", false}] == nil {
+	if !w.routes[0]["0.0.0.0/0 dev lisp7 table 10 metric 4278198271"] || w.ports.on[tcAt{lispEncapDev, "bgpr_lisp_decap", false}] == nil {
 		t.Errorf("after losing %s: %v %v", lispEncapDev, w.routes[0], w.ports.attached())
 	}
 	// a command that fails is tried again

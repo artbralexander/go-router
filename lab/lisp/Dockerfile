@@ -32,7 +32,7 @@ RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq 
  && mkdir -p /etc/apt/keyrings && curl -fsSL https://packagecloud.io/fdio/release/gpgkey | gpg --dearmor >/etc/apt/keyrings/fdio.gpg \
  && echo "deb [signed-by=/etc/apt/keyrings/fdio.gpg] https://packagecloud.io/fdio/release/ubuntu/ noble main" >/etc/apt/sources.list.d/fdio.list \
  && apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-      vpp=$VPP_VERSION vpp-plugin-core=$VPP_VERSION libvppinfra=$VPP_VERSION >/dev/null && rm -rf /var/lib/apt/lists/*
+      vpp=$VPP_VERSION vpp-plugin-core=$VPP_VERSION vpp-crypto-engines=$VPP_VERSION libvppinfra=$VPP_VERSION >/dev/null && rm -rf /var/lib/apt/lists/*
 ARG LISPERS=72e5cdda0c66801324fd86f777e23cd17fe3b252
 COPY lispers.sums /lispers/
 RUN cd /lispers && while read -r _ f; do curl -fsSL -o "$f" "https://raw.githubusercontent.com/farinacci/lispers.net/$LISPERS/lisp/$f" || exit 1; done <lispers.sums \

@@ -34,7 +34,7 @@ const (
 
 // maps
 const (
-	lmDev    = iota // interface index of an instance's device -> instance, encapsulating device, mark
+	lmDev    = iota // interface index of an instance's device -> instance, encapsulating device, mark, families of a proxy ITR
 	lmInst          // instance -> its device, flags, counters
 	lmDB4           // our EID prefixes
 	lmDB6           //
@@ -47,7 +47,7 @@ const (
 )
 
 var lispMaps = [lmCount]guardMapDef{
-	lmDev:    {"lisp_dev", 1, 4, 12, 4096, 1},
+	lmDev:    {"lisp_dev", 1, 4, 16, 4096, 1},
 	lmInst:   {"lisp_inst", 1, 4, 24, 4096, 1},
 	lmDB4:    {"lisp_db4", guardMapLPM, 12, 4, 16384, 1},
 	lmDB6:    {"lisp_db6", guardMapLPM, 24, 4, 16384, 1},
@@ -252,6 +252,7 @@ func lispTxProgram(fds []int) *bpfAsm {
 		tos  = -124
 		ttl  = -128
 		tmp  = -132
+		any  = -136 // families whose packets may have any source
 	)
 	a.movX(r6, r1)
 	a.ldx(bpfW, r1, r6, skbIfindex)
@@ -261,6 +262,8 @@ func lispTxProgram(fds []int) *bpfAsm {
 	a.ldx(bpfW, r9, r0, 0) // instance, network order
 	a.ldx(bpfW, r8, r0, 4) // encapsulating device
 	a.stx(bpfW, rFP, key+4, r9)
+	a.ldx(bpfW, r1, r0, 12)
+	a.stx(bpfW, rFP, any, r1)
 	a.ldx(bpfW, r1, r0, 8)
 	a.jK(bpfJEQ, r1, 0, "nomark")
 	a.stx(bpfW, r6, skbMark, r1) // locators in a VRF: the mark finds its table
@@ -275,6 +278,15 @@ func lispTxProgram(fds []int) *bpfAsm {
 	a.ldx(bpfB, r1, rFP, hdr+8)
 	a.stx(bpfW, rFP, ttl, r1)
 	a.st(bpfW, rFP, key, 32+32)
+	// the last default route of a VRF brings packets of any source here
+	a.ldx(bpfW, r1, rFP, any)
+	a.andK(r1, 1)
+	a.jK(bpfJNE, r1, 0, "source4")
+	a.ldx(bpfW, r1, rFP, hdr+12)
+	a.stx(bpfW, rFP, key+8, r1)
+	bpfLookup(a, fds[lmDB4], key)
+	a.jK(bpfJEQ, r0, 0, "drop")
+	a.label("source4")
 	a.ldx(bpfW, r1, rFP, hdr+16)
 	a.stx(bpfW, rFP, key+8, r1)
 	bpfLookup(a, fds[lmCache4], key)
@@ -291,6 +303,16 @@ func lispTxProgram(fds []int) *bpfAsm {
 	a.ldx(bpfB, r1, rFP, hdr+7)
 	a.stx(bpfW, rFP, ttl, r1)
 	a.st(bpfW, rFP, key, 32+128)
+	a.ldx(bpfW, r1, rFP, any)
+	a.andK(r1, 2)
+	a.jK(bpfJNE, r1, 0, "source6")
+	for i := int16(0); i < 16; i += 8 {
+		a.ldx(bpfDW, r1, rFP, hdr+8+i)
+		a.stx(bpfDW, rFP, key+8+i, r1)
+	}
+	bpfLookup(a, fds[lmDB6], key)
+	a.jK(bpfJEQ, r0, 0, "drop")
+	a.label("source6")
 	a.ldx(bpfDW, r1, rFP, hdr+24)
 	a.stx(bpfDW, rFP, key+8, r1)
 	a.ldx(bpfDW, r1, rFP, hdr+32)

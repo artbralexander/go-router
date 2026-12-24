@@ -112,6 +112,7 @@ lisp debug {
     etr = yes
 }
 lisp xtr-parameters {
+    data-plane-logging = yes
     rloc-probing = no
     data-plane-security = no
     nat-traversal = no
@@ -337,6 +338,7 @@ if run ours; then
   # IPv4 header, UDP header without a checksum, LISP header without the GPE bits
   check "the header is a LISP header without a checksum" sh -c "grep -A3 '4341: ' /tmp/hdr | grep -Eq '0x0010: +c000 0203 .... 10f5 .... 0000 0000 0000' || { cat /tmp/hdr; false; }"
   h b sh -c 'iperf3 -s -B 10.2.0.1 -1 >/dev/null 2>&1 &'
+  for _ in $(seq 20); do h b ss -ltnH | grep -q :5201 && break; sleep 0.5; done
   check "TCP between two bgprouters" h a iperf3 -c 10.2.0.1 -B 10.1.0.1 -t 3 -f m
   check "nobody else's packets come out of the tunnel" has b "show lisp" "Forwarding: kernel"
 
@@ -435,7 +437,7 @@ api-segment { prefix lisplab }
 socksvr { socket-name /run/v/api.sock }
 statseg { socket-name /run/v/stats.sock }
 buffers { buffers-per-numa 8192 page-size 4k }
-plugins { plugin default { disable } plugin af_packet_plugin.so { enable } plugin lisp_plugin.so { enable } }
+plugins { plugin default { disable } plugin af_packet_plugin.so { enable } plugin lisp_plugin.so { enable } plugin crypto_native_plugin.so { enable } plugin crypto_openssl_plugin.so { enable } }
 X
   cat >/run/v/setup.vpp <<'X'
 create host-interface name eth0
