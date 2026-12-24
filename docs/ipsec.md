@@ -643,6 +643,10 @@ log says `ipsec client moved` with both addresses.
 - Until then, and while the client has no network at all, packets for it go to the old
   address or are lost; never in clear. A client that comes back only after dead peer
   detection has given up (with `dpd 30 5` after about a minute) has to connect anew.
+- **The client** may send in clear while it moves. strongSwan takes its routes into the
+  tunnel away for a moment, and what a program sends then follows the default route (seen
+  in the lab: one packet per move at 20 a second). The router cannot prevent that; on the
+  client, an `unreachable` route for the networks behind the tunnel does.
 - NAT is detected again on every path, so ESP changes between UDP and plain by itself.
 - The router does not follow a changed NAT port by itself any more, as it does without
   MOBIKE: the client has to notice and say so. Clients do that when they send keepalives

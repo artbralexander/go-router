@@ -662,6 +662,9 @@ if want mobike; then
   # pc1 has two ways out: "wan", behind the NAT, and "cell", with a public address
   ip -n pc1 link add cell type veth peer name pc1c netns inet; ip -n inet link set pc1c up; ip -n inet addr add 198.18.7.254/24 dev pc1c
   ip -n pc1 link set cell up; ip -n pc1 addr add 198.18.7.2/24 dev cell; ip -n pc1 link set cell down
+  # strongSwan takes its routes (table 220) away for a moment when it moves: then the client itself
+  # would send in clear
+  ip -n pc1 route add unreachable 10.1.0.0/24
   cell() { ip -n pc1 link set cell up; ip -n pc1 route replace default via 198.18.7.254 dev cell metric 500; }
   wan() { ip -n pc1 link set wan up; ip -n pc1 route replace default via 192.168.8.254 dev wan; }
   outside() { ip -n hub xfrm state | grep -c "$1"; }
@@ -687,7 +690,9 @@ if want mobike; then
   check "the changes are counted" sh -c "xs hub show crypto ikev2 sa detailed | grep -q 'changes of address: [2-9]'"
   sw pc1 --rekey --child net >/dev/null 2>&1; sleep 2
   [ "$(spis)" != "$S" ] && ns pc1 ping -c1 -W1 10.1.0.2 >/dev/null && ok "rekeyed afterwards" || bad "rekeyed afterwards" "$(spis), was $S"
-  sw pc1 --rekey --ike office >/dev/null 2>&1; sleep 2; S=$(spis)
+  sw pc1 --rekey --ike office >/dev/null 2>&1; sleep 2
+  two() { [ "$(ip -n hub xfrm state | grep -c 'proto esp')" = 2 ]; }
+  wait_for 10 "the replaced SAs are gone" two; S=$(spis)
   cell; move "after a new IKE SA" 198.18.7.2 198.18.0.8 ip -n pc1 link set wan down
   # both networks gone, long enough for the client to notice
   ns srv ping -q -i 0.05 $A >/dev/null 2>&1 & p=$!
@@ -699,7 +704,7 @@ if want mobike; then
   hubra "$EAP" | fresh hub; import hub; hang pc1
   check "without \"mobike\"" dial pc1
   check "it is not agreed" sh -c "! xs hub show crypto ikev2 sa detailed | grep -q MOBIKE"
-  hang pc1; ip -n pc1 link del cell; full hub; clean hub
+  hang pc1; ip -n pc1 link del cell; ip -n pc1 route del unreachable 10.1.0.0/24; full hub; clean hub
 fi
 
 if want radius; then
