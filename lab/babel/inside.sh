@@ -253,7 +253,10 @@ wait_for 10 "b1 reaches d2 through d1 (over us or directly)" is 'h b1 ping -c2 -
 ip link set eth1 up
 wait_for 60 "eth1 up: back, metric 96" is 'cli "show ip route babel" | grep "10.88.104.1/32" | grep -q "\[100/96\]"'
 check "babeld on d2 is there to be killed" kill -9 "$(cat /run/babeld-d2.pid)"; rm -f /run/babeld-d2.pid
-wait_for 25 "babeld on d2 killed: its loopback leaves everywhere" is '! r4 10.88.104.1 | grep -q via && ! h b1 ip route show 10.88.104.1 | grep -q via && ! h f ip route show 10.88.104.1 | grep -q via'
+wait_for 25 "babeld on d2 killed: its loopback leaves us, and nobody comes to us for it" is '! r4 10.88.104.1 | grep -q via && for n in b1 d1 f; do ! h $n ip route show 10.88.104.1 | grep -q "via 10.88.1.9" || exit 1; done'
+# d1 may have told b1 of its own way before it noticed, and babeld does not retract that on the
+# LAN its best entry points to (split horizon): b1 keeps it until it expires, 28 s (3.5 updates)
+wait_for 35 "and everywhere else, at the latest when what d1 announced expires" is 'for n in b1 d1 f; do ! h $n ip route show 10.88.104.1 | grep -q via || exit 1; done'
 h d2 ip route flush proto 42; h d2 ip -6 route flush proto 42
 d2_up hmac-sha256 $hexkey
 wait_for 60 "started again: HMAC challenge, routes back" is 'r4 10.88.104.1 | grep -q "dev eth1"'
