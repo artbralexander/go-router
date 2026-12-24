@@ -676,6 +676,8 @@ func TestNetconfNotifications(t *testing.T) {
 	g := newNCRig(t, ncCandidate)
 	a, b := g.connect(ncBase11), g.connect(ncBase11)
 	sub := `<create-subscription xmlns="` + ncNotifNS + `">`
+	// an answer means that b's session has started, so a does not hear of it below
+	b.bad(`<cancel-commit/>`, "invalid-value")
 	a.bad(sub+`<stream>other</stream></create-subscription>`, "invalid-value")
 	a.bad(sub+`<startTime>2026-01-01T00:00:00Z</startTime></create-subscription>`, "operation-not-supported")
 	a.ok(sub + `<stream>NETCONF</stream></create-subscription>`)
