@@ -260,6 +260,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | BGP FlowSpec filtering (`flowspec interface`) | all | the filter is a tc classifier |
 | Flow export (`ip flow monitor`, `ipv6 flow monitor`) | the monitored port (the parent of a subinterface) | flow export reads the kernel's connection tracking (monitoring.md); VPP's flowprobe plugin is not used. SNMP and `/metrics` report VPP's own counters for VPP ports (`show interface` in VPP) |
 | `mpls ip` with a backend other than `vpp` | that port | the label table it uses is not VPP's |
+| LISP: an instance with an `eid-table` | the ports in the locator table and in the EID tables (reason `LISP (tunnels in the kernel)`) | the map cache is an eBPF map on kernel devices ([lisp.md](lisp.md#forwarding)); VPP's LISP plugin gives packets without a mapping only to its own control plane |
 | L2VPN: an `xconnect` or a `bridge-domain` member, when an xconnect or VFI is configured | the attachment circuit's port (the parent of `PORT.N`) | pseudowires are eBPF programs on the kernel's devices ([l2vpn.md](l2vpn.md)) |
 | VRRP group (`vrrp N address-family ...`) | its interface | advertisements and virtual addresses use the kernel's interface ([vrrp.md](vrrp.md)) |
 | HSRP group (`standby N ...`) | its interface | the same: messages, virtual MAC and addresses use the kernel's interface ([hsrp.md](hsrp.md)) |

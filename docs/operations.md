@@ -657,8 +657,8 @@ one neighbor, and that no change loses an adjacency. `HOLD=1` keeps the containe
 `bash lab/lisp/verify.sh` (about 12 minutes, in your private Docker daemon after the lab image is
 built; suite `interop:lisp`) puts two bgprouter sites, one of Open Overlay Router and one of
 lispers.net on one underlay, and makes bgprouter, Open Overlay Router and lispers.net the map
-server in turn: registrations, requests, answers in both directions, probing, SMR, withdrawals
-and wrong keys. `bash lab/lisp/verify.sh oor` runs one of the parts `ours`, `oor`, `lispers`.
+server in turn: registrations, requests, answers in both directions, packets both ways for IPv4 and
+IPv6 EIDs, instances in a VRF, proxies, probing, SMR, withdrawals and wrong keys. `bash lab/lisp/verify.sh oor` runs one of the parts `ours`, `oor`, `lispers`.
 Both peers are built from pinned source, which the first run downloads. `HOLD=1` keeps the container
 (`qa-lisp`); the daemons' files and logs are in `/run/NAME`.
 

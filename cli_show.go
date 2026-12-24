@@ -36,7 +36,7 @@ var routeCodes = map[string]string{
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
        B - BGP, O - OSPF, i - IS-IS, V - leaked from a VRF, P - PPPoE,
        L - this router's own address in another VRF, U - VPN clients (IKEv2),
-       N - 464XLAT, MAP and 6rd,
+       N - 464XLAT, MAP and 6rd, l - LISP proxy ITR,
        > - selected route, * - FIB route, r - rejected route
 `
 

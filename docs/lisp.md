@@ -137,7 +137,7 @@ LISP IPv4 Mapping Cache for EID-table default (IID 0), 2 entries
 
 | Command | Shows |
 |---|---|
-| `show lisp` | Roles, map resolvers, map servers with the state of the registration, probed locators |
+| `show lisp` | Whether packets are forwarded and by what, counters of each instance's device, roles, map resolvers, map servers with the state of the registration, probed locators |
 | `show ip lisp`, `show ipv6 lisp` | The same for one address family |
 | `show ip lisp map-cache`, `show ipv6 lisp map-cache` | Mappings of other sites, with `instance-id N` of one instance |
 | `show ip lisp database` | Our prefixes and the state of their locators |
@@ -153,10 +153,99 @@ arrived and is found.
 
 The same is in the API: `/api/lisp`, `/api/lisp/map-cache`, `/api/lisp/sites`.
 
-## Encapsulation
+## Forwarding
 
-This release has the control plane only: mappings are registered, answered, requested with
-`lig` and kept, but packets are not encapsulated yet.
+An instance forwards when its service block has an `eid-table`. Both services of an instance must
+name the same table; `show lisp` says so when one does not.
+
+**Which packets go into LISP.** As on IOS, a packet does when
+
+- its source is in one of our `database-mapping` prefixes, and
+- the table has no route to its destination, or only a default route.
+
+A more specific route always wins: a destination that BGP or a static route knows is reached
+without LISP. Everything else is looked up in the map cache:
+
+| Map cache | The packet |
+|---|---|
+| mapping | is encapsulated to a locator of the lowest priority that is up. Each flow keeps its locator; flows are shared by weight |
+| nothing, or a `map-request` entry | waits (the last packet of each address) while the mapping system is asked, and goes on when the answer comes |
+| `natively-forward` | takes the default route as if there were no LISP, or goes to the `use-petr` router |
+| `drop`, or no locator that is up | is dropped and counted |
+
+Packets of the router itself follow the same rule by their source address:
+`ping 10.2.0.1 source 10.1.0.1` goes through LISP, `ping 10.2.0.1` does not.
+Policy routing and multi-WAN rules come before LISP and can lead packets around it.
+
+**What comes out.** An ETR takes packets for its own prefixes, a proxy ETR for every destination.
+Packets to somebody else, packets whose source is one of our own prefixes, unknown instances and
+encrypted packets (lispers.net's `data-plane-security`) are dropped and counted. DSCP and TTL are copied into the
+outer header; the inner ones are not changed at the end of the tunnel.
+
+**Proxies.** A proxy ITR attracts traffic of other networks to EIDs. Each `map-cache PREFIX
+map-request` line, or static mapping, becomes a route of the router (code `l`, distance 250), so
+that BGP can advertise it:
+
+```
+router lisp
+ instance-id 0
+  service ipv4
+   eid-table default
+   itr map-resolver 192.0.2.100
+   proxy-itr 192.0.2.5
+   proxy-etr
+   map-cache 10.0.0.0/8 map-request
+  exit-service-ipv4
+ exit-instance-id
+exit-router-lisp
+!
+router bgp 64500
+ network 10.0.0.0/8
+```
+
+**VRFs.** One instance ID for each VRF keeps the tables of several customers apart over one
+underlay, with overlapping addresses if need be:
+
+```
+router lisp
+ instance-id 7
+  service ipv4
+   eid-table vrf red
+   database-mapping 10.7.1.0/24 locator-set WAN
+  exit-service-ipv4
+ exit-instance-id
+exit-router-lisp
+```
+
+The map server has the same instance in its site: `eid-record instance-id 7 10.7.1.0/24`. The
+locators are in the default table or in the one that `locator-table vrf NAME` names. In a VRF with a LISP instance,
+packets of sources outside the `database-mapping` prefixes that have no route are dropped without
+an ICMP message.
+
+**MTU.** The tunnel costs 36 octets with IPv4 locators and 56 with IPv6 ones. The device `lispN`
+of instance N has the MTU of the locator interfaces less that (at least 1280), so hosts are told
+to send smaller packets. Where a smaller link follows in the underlay, routers in between
+fragment the outer packets. `ip tcp adjust-mss` on the LAN avoids both for TCP.
+
+**In the kernel.** Linux has no LISP device. The kernel's VXLAN-GPE device (`lisp-encap`) writes the
+same UDP and tunnel headers with other flag bits. eBPF programs look destinations up in the map cache
+and tell the device where to send each packet, others turn received LISP headers into the form
+the device takes, and one nftables rule (table `inet bgprouter_lisp`) clears the GPE flag on the way
+out. Only packets without a mapping come to the router's process, through the TUN device `lispN`.
+So established flows cost no process switch, and fragmentation, segmentation offload and the
+firewall work as for any tunnel of the kernel. The alternatives were a TUN device for all packets
+(two copies and a process switch each) and eBPF that writes the headers itself (it would have to do
+path MTU and offloads again). It needs a kernel with eBPF and VXLAN-GPE (4.18 or later), which the
+VM image has; otherwise `show lisp` says *unavailable* and why.
+
+Tunnels stop while the daemon restarts: device, rules and routes go with it.
+
+**On VPP** the kernel does LISP too: the ports of the locator table and of the EID tables are in kernel
+mode (`show dataplane` says *LISP*). VPP 26.10 has a LISP plugin, but a packet without a mapping goes
+to the plugin's own control plane, which cannot be replaced by another.
+
+**The firewall** opens UDP 4342, and 4341 when an instance is an ETR or proxy ETR. Decapsulated packets
+arrive on `lispN` for zones, forward rules and access groups.
 
 ## How the protocol is done
 
@@ -218,6 +307,9 @@ hkdf`, authentication codes cut as in the RFC, merged registrations of several r
 
 | Symptom | Look at |
 |---|---|
+| `lig` finds the other site, but no packet arrives | `show lisp`: *Forwarding* must be *kernel*, and the instance needs `itr` and an `eid-table`. Is the source in a `database-mapping` prefix (`ping ... source`)? Does `show ip route` have a route to the destination that is more specific than the default one? UDP 4341 between the locators |
+| Packets arrive (`show lisp` counts *decapsulated*) and are not forwarded | The table's route to the destination, a firewall zone or forward rule without `lispN` |
+| Large packets are lost, small ones pass | The path MTU of the underlay, see [Forwarding](#forwarding) |
 | `show lisp` says a map server gives *no answer* | Key and hash function on both sides, `show lisp statistics` on the map server (*Authentication failures*, *prefixes not allowed*), UDP 4342 between the locators |
 | Registered, but `lig` finds nothing | The instance ID must be the same on both sides; `show lisp site` on the map server; does the site's locator answer (`lig EID to LOCATOR`)? |
 | *No locator has an address* in `show ip lisp database` | The interface of the locator is down or has no address of that family, or it is not in the locator table |
