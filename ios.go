@@ -120,6 +120,7 @@ type iosB struct {
 	evpnES   int          // EVPN multihoming: current Ethernet segment (evpn_mh_config.go)
 	natRule  int          // NAT: current "nat source rule" (nat_rule.go)
 	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
+	telID    int          // management: current telemetry subscription (ios_telemetry.go)
 	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
 	v3       iosV3        // router ospfv3: current process and address family (ios_ospfv3.go)
 }
@@ -1899,6 +1900,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
 	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
 	addHistoryGrammar(g)                                                   // monitoring: history graphs (ios_history.go)
+	addTelemetryGrammar(g)                                                 // management: restconf, telemetry ietf subscription (ios_telemetry.go)
 	addNATRuleGrammar(g)                                                   // NAT: VyOS-style nat source rule (nat_rule.go)
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
@@ -2378,6 +2380,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderCallHome(w, c) // monitoring: alerts (ios_callhome.go)
 	// monitoring: history graphs (ios_history.go)
 	renderHistory(w, sep, c)
+	renderTelemetry(w, sep, c) // management: restconf, telemetry (ios_telemetry.go)
 
 	renderL2Global(w, sep, c.L2)
 	renderMonitor(w, sep, c) // layer 2: port mirroring (ios_span.go)

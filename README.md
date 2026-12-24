@@ -13,6 +13,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/reconfiguration.md](docs/reconfiguration.md) | What each configuration change interrupts, commit mode, rollback |
 | [docs/config-management.md](docs/config-management.md) | Configuration archive and revisions, comparing, rollback and `configure replace`, confirmed changes, locking, backups, secrets, startup recovery, factory reset |
 | [docs/automation.md](docs/automation.md) | Managing the router from tools: merging lines with check mode and differences, the OpenAPI description, the Ansible collection, `api get/post` over SSH |
+| [docs/restconf.md](docs/restconf.md) | RESTCONF (RFC 8040) with YANG models, model-driven telemetry over gRPC, HTTP and event streams |
 | [docs/interfaces.md](docs/interfaces.md) | Interface settings: shutdown, MAC address, speed/duplex, unnumbered, QinQ, proxy ARP/ND, static ARP/ND, counters and link monitoring |
 | [docs/layer2.md](docs/layer2.md) | VLANs, trunks, bridging, spanning tree, port-channels, LLDP |
 | [docs/switching.md](docs/switching.md) | Port mirroring and ERSPAN, storm control, err-disable recovery, private VLANs, CDP, UDLD, voice VLAN |

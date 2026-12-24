@@ -136,6 +136,9 @@ type Config struct {
 	CallHome *CallHomeConfig `json:"call_home,omitempty"`
 	// monitoring: history graphs (history.go)
 	History *HistoryConfig `json:"history,omitempty"`
+	// management: RESTCONF on the web server (restconf.go), model-driven telemetry (telemetry.go)
+	RESTCONF  bool           `json:"restconf,omitempty"`
+	Telemetry []TelemetrySub `json:"telemetry,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -967,6 +970,9 @@ func (c *Config) validateServices() error {
 	}
 	settlePortMap(c) // ios_portmap.go
 	if err := c.PortMap.validate(); err != nil {
+		return err
+	}
+	if err := c.validateTelemetry(); err != nil { // management: model-driven telemetry (telemetry.go)
 		return err
 	}
 	if err := c.TFTPServer.validate(c); err != nil {
