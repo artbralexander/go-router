@@ -37,7 +37,8 @@ type Router struct {
 	bgp        *BGP
 	ospf       *OSPF
 	ospf6      *OSPF6
-	ospf6v4    *OSPF6 // the IPv4 address family of OSPFv3 (ospfv3_config.go)
+	lsProd     lsProducer // distribute link-state (bgp_ls.go)
+	ospf6v4    *OSPF6     // the IPv4 address family of OSPFv3 (ospfv3_config.go)
 	isis       *ISIS
 	vrfIGPs    map[string]*vrfIGP // IGP instances in VRFs (igp_vrf.go)
 	bfd        *BFD
@@ -745,6 +746,7 @@ func (r *Router) apiHandler() http.Handler {
 			js(w, st)
 		}
 	})
+	registerLinkStateAPI(mux, r, js)                                                 // bgp_ls_show.go
 	registerORFAPI(mux, bgpFor, js)                                                  // bgp_orf.go
 	registerASPAAPI(mux, bgpFor, js)                                                 // aspa.go
 	mux.HandleFunc("/api/bgp/rpki", func(w http.ResponseWriter, req *http.Request) { // bgp_rpki_multi.go

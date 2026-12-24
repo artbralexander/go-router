@@ -420,7 +420,7 @@ func (o IGPOptions) under(a IGPOptions) IGPOptions {
 	}
 	o.PassiveDefault, o.NonPassive = false, nil
 	o.DefaultInfo, o.DistanceOSPF = cmp.Or(a.DefaultInfo, o.DefaultInfo), cmp.Or(a.DistanceOSPF, o.DistanceOSPF)
-	o.MaximumPaths = cmp.Or(a.MaximumPaths, o.MaximumPaths)
+	o.MaximumPaths, o.LinkState = cmp.Or(a.MaximumPaths, o.MaximumPaths), cmp.Or(a.LinkState, o.LinkState)
 	o.Distance, o.RefBandwidth = cmp.Or(a.Distance, o.Distance), cmp.Or(a.RefBandwidth, o.RefBandwidth)
 	o.SPFThrottle, o.LSAThrottle, o.LSAArrival = cmp.Or(a.SPFThrottle, o.SPFThrottle), cmp.Or(a.LSAThrottle, o.LSAThrottle), cmp.Or(a.LSAArrival, o.LSAArrival)
 	return o

@@ -33,7 +33,9 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 	lldp := &LLDPDU{ChassisSub: 4, ChassisID: []byte{2, 0, 0, 0, 0, 9}, PortSub: 5, PortID: []byte("eth0"), TTL: 30, MED: &LLDPMED{Caps: 3, Class: 3, Policies: []MEDPolicy{{App: 1, Tagged: true, VLAN: 9}}}}
 	pdu := (&dh6Msg{Type: dh6Solicit, XID: 7, Opts: []dh6Opt{{Code: 1, Data: []byte{0, 3, 0, 1, 2, 0, 0, 0, 0, 1}}, {Code: 25, Data: make([]byte, 12)}}}).encode()
 	prefixes := []netip.Prefix{pfx("2001:db8:1::/64"), pfx("2001:db8:2::/48")}
+	lsNLRIs, lsBodies := lsFuzzSeeds() // bgp_ls_test.go
 	return map[string][][]byte{
+		"bgp link state": lsNLRIs, "link state databases": lsBodies,
 		"bgp open": {upd(encodeOpen(&bgpOpenMsg{ASN: 4200000001, HoldTime: 90, RouterID: ip("1.1.1.1"), Families: []afiSafi{famIPv4, famIPv6, famEVPN}, ExtNextHop: true, GRTime: 120, Roles: []uint8{3}}))},
 		"bgp orf": {encodeORF(famIPv4, []orfEntry{{Seq: 5, Prefix: v4[0], LE: 24}, {Seq: 10, Deny: true, Prefix: v4[1]}})[1][bgpHeaderLen+4:],
 			encodeORF(famIPv6, []orfEntry{{Seq: 5, Prefix: v6[0].Prefix, GE: 56, LE: 64}})[1][bgpHeaderLen+4:],
@@ -42,7 +44,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"rtr": {rtrPDU(2, rtrCacheResponse, 1), rtrASPAPDU(true, 100, 1, 2), rtrASPAPDU(false, 100), rtrVRPPDU(2, true, pfx("192.0.2.0/24"), 1), rtrVRPPDU(1, true, pfx("2001:db8::/32"), 1),
 			encodeRTRError(2, &rtrError{rtrCorrupt, "text", []byte{1, 2, 3}})},
 		"bgp update": {upd(encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: v4, Withdrawn: v4[:1]}, true)),
-			upd(encodeMPUpdate(famIPv6, &a6, v6, nil, true, nil)), upd(encodeMPUpdate(famIPv6, nil, nil, v6, true, nil))},
+			upd(encodeMPUpdate(famIPv6, &a6, v6, nil, true, nil)), upd(encodeMPUpdate(famIPv6, nil, nil, v6, true, nil)), lsUpdate(a, lsNodeBytes(1), lsNodeBytes(2))},
 		"bgp update addpath": {upd(encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: v4, NLRIIDs: []uint32{1, 2}}, false)), upd(encodeMPUpdateAP(famIPv6, &a6, v6, []uint32{1, 2}, nil, nil, false, nil))},
 		"ospf":               {buildOSPF(ospfHello, 1, 0, hello)}, "ospf hello": {hello},
 		"ospf lsa":          {buildLSA(lsaKey{lsaRouter, 1, 1, 0}, optE, initialSeq, encodeRouterLSA(2, links)).raw},

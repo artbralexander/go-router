@@ -464,6 +464,7 @@ func cliTree() *cliNode {
 					kw("evpn", "Ethernet VPN", bgpFamily("l2vpn-evpn")...).do(func(c *cliCtx, _ []string) error { return c.showBGP("l2vpn-evpn", "") }),
 					bgpVPLSNode(),
 				),
+				bgpLSShowNode(neighbors), // cli_bgpls.go
 				commList("community-list", "List community-list"),
 				commList("large-community-list", "List large-community list"),
 				commList("extcommunity-list", "List extended-community list"),
