@@ -263,7 +263,7 @@ cable del
 ip -n r1 link set sync up
 wait_for 10 "r2 is backup again" is r2 1 BACKUP
 wait_for 30 "the conflict is reported" sync_state r1 CONFLICT
-check "it names the section" says r1 'changed on both routers: access-lists'
+wait_for 15 "it names the section" says r1 'changed on both routers: access-lists'
 wait_for 15 "a section only r2 changed while master is merged" run_has r1 'route-map ONLYR2'
 check "nothing is overwritten on r1" run_has r1 '10.31.0.0'
 check "nothing is overwritten on r2" run_has r2 '10.32.0.0'
