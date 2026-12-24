@@ -280,10 +280,11 @@ section gatewayip "a network behind a host that moves (type 5 with a gateway add
 }
 section static "a MAC address that never moves" && {
   h1mac=$(sh_ h1 'cat /sys/class/net/eth0/address'); h2mac=$(sh_ h2 'cat /sys/class/net/eth0/address')
+  h1cisco=$(tr -d : <<<"$h1mac" | sed -E 's/(....)(....)(....)/\1.\2.\3/')
   sticky() { macips f3 | grep -A5 "$h1mac" | look "sticky"; }
   plain() { macips f3 | grep -A5 "$h1mac" | none "sticky"; }
   check "h1 has no sticky route yet" plain
-  conf v1 "l2vpn evpn" "vni 10100" "mac-address static $h1mac interface eth1" >/dev/null
+  conf v1 "l2vpn evpn" "vni 10100" "mac-address static $h1cisco interface eth1" >/dev/null
   wait_for 10 "v1: a static entry in the bridge" kern v1 "$h1mac dev eth1 .*sticky.*static" "bridge fdb show br br10100"
   wait_for 10 "FRR: the route says that the MAC is sticky" sticky
   sh_ h2 "ip link set eth0 address $h1mac"
@@ -303,7 +304,7 @@ section static "a MAC address that never moves" && {
   wait_for 20 "it is back, before h1 has said anything" sticky
   ip_ h1 eth0 100 11 2>/dev/null
   wait_for 20 "h1 reaches g3" ping4 h1 192.168.200.13
-  conf v1 "l2vpn evpn" "vni 10100" "no mac-address static $h1mac interface eth1" >/dev/null
+  conf v1 "l2vpn evpn" "vni 10100" "no mac-address static $h1cisco interface eth1" >/dev/null
   unstick() { x h1 ping -c1 -W1 192.168.100.13 >/dev/null; sticky_gone; }
   sticky_gone() { macips f3 | grep -A5 "$h1mac" | none "sticky"; }
   wait_for 20 "an ordinary MAC again" unstick
