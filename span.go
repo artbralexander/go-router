@@ -904,6 +904,9 @@ func tcStalePrograms(c *Config) []tcProg {
 	if !c.CDP.running() && !c.UDLD.running() {
 		out = append(out, snapProgs...)
 	}
+	if c.CFM == nil || !c.CFM.Enabled {
+		out = append(out, cfmProgs...)
+	}
 	if len(macsecPorts(c)) == 0 {
 		out = append(out, macsecProgs...)
 	}

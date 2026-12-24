@@ -41,6 +41,7 @@ var debugTopics = []debugTopic{
 	{"crypto ipsec", "IPsec SAs and policies given to the kernel (SPIs and algorithms, never keys)", []string{"ipsec"}},
 	{"lldp", "LLDP sockets", []string{"lldp"}},
 	{"cdp", "CDP and UDLD sockets", []string{"cdp"}},
+	{"ethernet cfm", "Ethernet CFM: classifiers and frames that could not be sent", []string{"cfm"}},
 	{"udld", "UDLD neighbors and decisions", []string{"udld"}},
 }
 

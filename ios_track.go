@@ -285,6 +285,18 @@ func trackGrammar() *cliNode {
 						o.Type, o.Interface = "interface", t[3]
 						return nil
 					})))),
+			kw("ethernet", "Ethernet OAM", kw("cfm", "Connectivity fault management", kw("mep", "Remote maintenance end points",
+				kw("domain", "Domain", param("WORD", "Domain name", kw("service", "Service", cfmServiceNames(func(n *cliNode, words int) *cliNode {
+					set := enter(func(o *TrackConfig, t []string) error {
+						o.Type, o.CFMDomain, o.CFMService = "ethernet-cfm", t[6], strings.Join(t[8:8+words], " ")
+						if rest := t[8+words:]; len(rest) > 1 {
+							o.CFMMPID = atoi(rest[1])
+						}
+						return nil
+					})
+					return n.with(kw("mpid", "Up while this MEP is heard (default: while the service has no defect)",
+						param("<1-8191>", "MEP ID").enter(modeTrack).set(set))).enter(modeTrack).set(set)
+				})...)))))),
 			kw("list", "Group of objects",
 				kw("boolean", "Boolean combination of the objects",
 					kw("and", "Up while every object is").enter(modeTrack).set(enter(func(o *TrackConfig, t []string) error {
@@ -426,6 +438,12 @@ func renderTracking(c *Config, w func(depth int, f string, a ...any), sep func()
 			w(0, "track %d ip sla %d %s", t.ID, t.SLA, mode)
 		case "interface":
 			w(0, "track %d interface %s line-protocol", t.ID, t.Interface)
+		case "ethernet-cfm":
+			l := fmt.Sprintf("track %d ethernet cfm mep domain %s service %s", t.ID, t.CFMDomain, t.CFMService)
+			if t.CFMMPID != 0 {
+				l += fmt.Sprintf(" mpid %d", t.CFMMPID)
+			}
+			w(0, "%s", l)
 		case "ip-route":
 			p := netip.MustParsePrefix(t.Route)
 			if p.Addr().Is4() {

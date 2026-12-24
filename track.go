@@ -60,7 +60,7 @@ type IPSLASchedule struct {
 // TrackConfig is one "track N" object.
 type TrackConfig struct {
 	ID int `json:"id"`
-	// Type is "ip-sla", "interface", "ip-route" or "list".
+	// Type is "ip-sla", "interface", "ip-route", "ethernet-cfm" or "list".
 	Type string `json:"type"`
 	// ip-sla: the operation, and "reachability" (OK or over threshold is up, the
 	// default) or "state" (only OK is up).
@@ -71,6 +71,11 @@ type TrackConfig struct {
 	// ip-route: up while the VRF's RIB has a usable route covering Route.
 	Route string `json:"route,omitempty"`
 	VRF   string `json:"vrf,omitempty"`
+	// ethernet-cfm: up while the remote MEP is heard, or with MPID 0 while the service has
+	// no defect (cfm_engine.go).
+	CFMDomain  string `json:"cfm_domain,omitempty"`
+	CFMService string `json:"cfm_service,omitempty"`
+	CFMMPID    int    `json:"cfm_mpid,omitempty"`
 	// list: "and" or "or" over Objects.
 	ListOp  string            `json:"list_op,omitempty"`
 	Objects []TrackListObject `json:"objects,omitempty"`
@@ -258,6 +263,11 @@ func (t TrackConfig) check() error {
 			seen[o.ID] = true
 		}
 		err = only(t.SLA == 0 && t.SLAMode == "" && t.Interface == "" && t.Route == "" && t.VRF == "", "ip sla, interface, route or vrf")
+	case "ethernet-cfm":
+		if t.CFMDomain == "" || t.CFMService == "" || t.CFMMPID < 0 || t.CFMMPID > cfmMaxMPID {
+			return fmt.Errorf("%s: needs a domain, a service and a MEP ID of at most %d", where, cfmMaxMPID)
+		}
+		err = only(t.SLA == 0 && t.SLAMode == "" && t.Interface == "" && t.Route == "" && t.VRF == "" && t.ListOp == "" && len(t.Objects) == 0, "ip sla, interface, route, vrf or list")
 	case "":
 		return fmt.Errorf("%s: no type", where)
 	default:
@@ -759,13 +769,15 @@ func (t *Tracker) Evaluate() {
 	// read the links and RIBs before taking t.mu: they take their own locks
 	t.mu.Lock()
 	var ifs []string
-	var routes []TrackConfig
+	var routes, cfms []TrackConfig
 	for _, o := range t.tracks {
 		switch o.cfg.Type {
 		case "interface":
 			ifs = append(ifs, o.cfg.Interface)
 		case "ip-route":
 			routes = append(routes, o.cfg)
+		case "ethernet-cfm":
+			cfms = append(cfms, o.cfg)
 		}
 	}
 	link := t.link
@@ -778,6 +790,10 @@ func (t *Tracker) Evaluate() {
 	routeUp := map[int]bool{}
 	for _, c := range routes {
 		routeUp[c.ID] = t.routeReachable(c)
+	}
+	cfmUp := map[int]bool{}
+	for _, c := range cfms {
+		cfmUp[c.ID] = cfmRT.trackUp(c)
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -810,6 +826,8 @@ func (t *Tracker) Evaluate() {
 			raw = linkUp[o.cfg.Interface]
 		case "ip-route":
 			raw = routeUp[id]
+		case "ethernet-cfm":
+			raw = cfmUp[id]
 		case "list":
 			raw = o.cfg.ListOp == "and"
 			for _, m := range o.cfg.Objects {

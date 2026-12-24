@@ -22,7 +22,7 @@ func init() {
 			notInterface[kind] = append(words, "private-vlan")
 		}
 	}
-	other = append(other, "private-vlan", "cdp", "udld")
+	other = append(other, "private-vlan", "cdp", "udld", "ethernet")
 	notInterface["VXLAN"] = slices.Concat(other, []string{"tunnel", "geneve"})
 	notInterface["GENEVE"] = slices.Concat(other, []string{"tunnel", "vxlan"})
 	notInterface["Ethernet tunnel"] = slices.Concat(other, []string{"vxlan", "geneve"})

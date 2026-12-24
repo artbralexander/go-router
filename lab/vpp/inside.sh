@@ -1186,6 +1186,17 @@ check "the other end can begin" sh -c 'bgprouter cli -c "clear crypto sa map CM"
 printf 'configure terminal\ninterface vpp11\nno crypto map\nend\n' | bgprouter cli >/dev/null
 wait_for 60 "without the map the port is VPP's again" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp11" | grep -qv kernel'
 
+echo "== Ethernet OAM puts its port in kernel mode =="
+cfmlines="ethernet cfm global|ethernet cfm domain LINK level 0|service P port|continuity-check|continuity-check interval 1s"
+echo "configure terminal|$cfmlines|interface eth0|ethernet cfm mep domain LINK mpid 2 port|end" | tr '|' '\n' | ip netns exec pe2 bgprouter cli -a /run/pe2.sock | grep '%.*reject'
+echo "configure terminal|$cfmlines|interface vpp11|ethernet cfm mep domain LINK mpid 1 port|end" | tr '|' '\n' | bgprouter cli | grep '%.*reject'
+wait_for 30 "show dataplane names the reason" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp11" | grep -q "kernel (Ethernet CFM"'
+wait_for 30 "the MEPs of both ends hear each other" sh -c 'bgprouter cli -c "show ethernet cfm maintenance-points remote" | tr -s " " | grep -q "^2 LINK P port .* vpp11 up" && ip netns exec pe2 bgprouter cli -a /run/pe2.sock -c "show ethernet cfm maintenance-points remote" | tr -s " " | grep -q "^1 LINK P port .* up"'
+check "ping ethernet from the VPP port" sh -c 'bgprouter cli -c "ping ethernet mpid 2 domain LINK port repeat 3 timeout 1" | grep "(3/3)"'
+check "host1 reaches the other end meanwhile" ip netns exec host1 ping -c 2 -W 2 10.91.9.1
+printf 'configure terminal\nno ethernet cfm global\nend\n' | bgprouter cli >/dev/null
+wait_for 60 "without it the port is VPP's again" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp11" | grep -qv kernel'
+
 # HOLD=1 keeps the lab up after the checks, for debugging:
 # docker run -d --privileged --network none -e HOLD=1 bgplab-vpp, then docker exec
 if [ -n "$HOLD" ]; then sleep infinity; fi

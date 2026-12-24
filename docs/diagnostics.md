@@ -240,7 +240,7 @@ Exported 2 packets to /var/lib/bgprouter/c1.pcap
 
 ```
 debug {ip bgp | ip ospf | ipv6 ospf | isis | mpls ldp | crypto ikev2 | crypto ipsec | ip pim | ip dhcp server | domain |
-       spanning-tree [bpdu] | lldp | cdp | udld | all}
+       spanning-tree [bpdu] | lldp | cdp | udld | ethernet cfm | all}
 undebug {... | all}
 show debugging
 ```
@@ -267,6 +267,7 @@ level SUBSYSTEM debugging` ([system.md](system.md#logging)).
 | `lldp` | LLDP socket problems |
 | `cdp` | CDP and UDLD socket problems |
 | `udld` | UDLD neighbors and decisions |
+| `ethernet cfm` | CFM frames that could not be sent, classifiers that could not be attached |
 | `all` | Every debug message of every component (verbose) |
 
 JSON: `GET /api/diag/debug`; `POST /api/diag/debug?topic=ip+bgp&on=true|false`.

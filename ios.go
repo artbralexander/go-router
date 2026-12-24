@@ -127,6 +127,7 @@ type iosB struct {
 	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
 	telID    int          // management: current telemetry subscription (ios_telemetry.go)
 	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
+	oam      iosOAM       // Ethernet OAM: current domain and service (ios_cfm.go)
 	v3       iosV3        // router ospfv3: current process and address family (ios_ospfv3.go)
 }
 
@@ -1919,6 +1920,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeIf].children = append(g[modeIf].children, stormGrammar())              // layer 2: storm control (storm.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, cdpGrammar(), udldGrammar())
 	g[modeIf].children = append(g[modeIf].children, cdpInterfaceGrammar(), udldInterfaceGrammar())
+	addOAMGrammar(g)                                                       // Ethernet OAM: ethernet cfm (ios_cfm.go)
 	addSFlowGrammar(g)                                                     // monitoring: sFlow agent (ios_sflow.go)
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
 	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
@@ -2420,6 +2422,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderErrDisable(w, sep, c)
 	renderCDP(w, sep, c.CDP)
 	renderUDLD(w, sep, c.UDLD)
+	renderCFM(w, sep, c.CFM)   // Ethernet OAM (ios_cfm.go)
 	renderFabric(w, sep, c)    // EVPN gateways (evpn_irb_config.go)
 	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)
 	for _, p := range c.PPPoE {
@@ -2771,6 +2774,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	stormInterfaceLines(c, add)
 	cdpInterfaceLines(c, add)
 	udldInterfaceLines(c, add)
+	cfmInterfaceLines(c.CFM, add) // Ethernet OAM (ios_cfm.go)
 	if c.L2 != nil {
 		for _, s := range c.L2.PVLANSVIs { // pvlan.go
 			add(s.Interface, "private-vlan mapping "+s.Secondary)

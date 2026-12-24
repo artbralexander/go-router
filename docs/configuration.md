@@ -257,6 +257,7 @@ snmp-server vrf mgmt                            ! answer only in this VRF; repea
 snmp-server enable traps snmp linkdown linkup coldstart authentication
 snmp-server enable traps bgp
 snmp-server enable traps vrrp                   ! VRRPv3-MIB vrrpv3NewMaster
+snmp-server enable traps ethernet cfm alarm     ! Ethernet CFM defects (dot1agCfmFaultAlarm)
 snmp-server enable traps ipsla                  ! reactions of ip sla operations (rttMonNotification)
 snmp-server trap-source eth0
 snmp-server host 192.0.2.50 traps version 2c trapcomm udp-port 162
@@ -613,7 +614,8 @@ and other virtual links: not on loopbacks, tunnels, WireGuard, PPPoE, VLAN or br
 interfaces.
 
 The layer 2 commands are `switchport`, `bridge-group`, `channel-group`, `lacp`,
-`spanning-tree`, `storm-control`, `lldp`, `cdp` and `udld`; `private-vlan` is offered on VLAN
+`spanning-tree`, `storm-control`, `lldp`, `cdp`, `udld` and `ethernet` (which subinterfaces
+take too); `private-vlan` is offered on VLAN
 interfaces only. In BGP, `address-family ipv4` takes only IPv4 `network`
 prefixes and `ipv6` only IPv6 ones; the `vpnv4`, `vpnv6`, `l2vpn evpn`, `l2vpn vpls` and `link-state`
 families take only `neighbor` commands. `no` is not limited, so a setting that arrived from a
@@ -5232,6 +5234,31 @@ interface eth1
  storm-control broadcast level pps 1k
  storm-control action shutdown
  udld port
+```
+
+[Ethernet OAM](ethernet-oam.md) watches an Ethernet service from end to end. In JSON it is
+`ethernet_cfm`:
+
+| Command | JSON |
+|---|---|
+| `ethernet cfm global`, `ethernet cfm ieee` | `enabled`, `ieee` |
+| `ethernet cfm domain NAME level 0-7`; in it `id null\|dns NAME\|mac H.H.H N`, `mep archive-hold-time MIN`, `mip auto-create [lower-mep-only]` | `domains[]`: `id`, `archive_hold_time`, `mip_auto_create` |
+| in a domain `service NAME\|vlan-id N\|vpn-id OUI:N\|icc CODE ID vlan V\|port\|bridge-domain N\|xconnect [direction down]` | `domains[].services[]` |
+| in a service `continuity-check`, `continuity-check interval 100ms\|1s\|10s\|1m\|10m`, `continuity-check loss-threshold N`, `continuity-check static rmep`, `mep mpid N`, `maximum meps N`, `mip auto-create [lower-mep-only\|none]`, `cos N` | the same |
+| on ports: `ethernet cfm mep domain D mpid N vlan V\|port\|service NAME`, `ethernet cfm mip level N [vlan LIST]` | `meps`, `mips` |
+| `ethernet cfm alarm notification KIND`, `ethernet cfm alarm delay\|reset MS` | `alarm` |
+| `ethernet cfm traceroute cache size N\|hold-time MIN` | `traceroute_cache_size`, `traceroute_cache_hold` |
+
+```
+ethernet cfm global
+ethernet cfm domain CUSTOMER level 5
+ service S10 vlan 10
+  continuity-check
+  continuity-check interval 1s
+interface eth1
+ switchport mode access
+ switchport access vlan 10
+ ethernet cfm mep domain CUSTOMER mpid 1 vlan 10
 ```
 
 Protection against rogue hosts on switch and bridge-group ports, described in

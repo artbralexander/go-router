@@ -794,6 +794,7 @@ func (r *Router) apiHandler() http.Handler {
 	registerErrDisableAPI(mux)
 	registerStormAPI(mux)
 	registerSnapAPI(mux)
+	registerCFMAPI(mux) // Ethernet OAM (cfm_run.go)
 	registerPVLANAPI(mux)
 	registerMonitorAPI(mux)     // layer 2: port mirroring (span.go)
 	registerSFlowAPI(mux)       // monitoring: sFlow agent (sflow_unit.go)

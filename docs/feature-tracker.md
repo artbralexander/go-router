@@ -112,7 +112,8 @@ unchanged. The change that finishes a feature updates its row here.
 | CDP, UDLD, voice VLAN | `cdp run`, `udld`, `switchport voice vlan` | done: [switching.md](switching.md#cdp). CDP is off by default |
 | Loop and root protection beyond BPDU guard: loop guard, BPDU filter | `spanning-tree guard loop` | done ([layer2.md](layer2.md#port-settings-and-guards)); missing: Bridge Assurance |
 | Multichassis port-channel without EVPN | vPC, StackWise Virtual | wave 5: EVPN multihoming does this already for ports in VNIs |
-| Ethernet CFM, link OAM, ERPS | `ethernet cfm` | wave 4 |
+| Ethernet CFM | `ethernet cfm` | done: [ethernet-oam.md](ethernet-oam.md#connectivity-fault-management). Not intervals below 100 ms, AIS, LCK |
+| Link OAM, ERPS | `ethernet oam`, `ethernet ring g8032` | in work |
 | VTP | `vtp` | no: a wrong revision deletes the VLANs of a whole network |
 
 ## Security and VPN

@@ -1055,6 +1055,14 @@ its shutdown and recovery; CDP and LLDP-MED against `lldpd`, a telephone that as
 voice VLAN; UDLD with a broken fibre; everything on one port at once, a crash, and clean
 removal. `bash lab/switching/vm.sh` (`lab/test.sh switching-vm`) runs it in the VM image.
 
+### Ethernet OAM lab
+
+`bash lab/ethernetoam/verify.sh` (or `bash lab/test.sh containers:ethernetoam`): three routers in
+a row with two CFM domains, in one container. Continuity checks, what tshark reads in them,
+loopback and linktrace through the router in between; a customer's port that goes down, a link
+that loses frames in one direction, wrong intervals; dot1ag-utils as the other implementation; a
+crashed, a restarted and a stopped daemon.
+
 ## Loopback interfaces
 
 `interface LoopbackN` is a dummy device with the alias `bgprouter:loopback`
@@ -1956,6 +1964,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `port err-disabled interface=IF cause=C reason=...` (WARN) | Port security, storm control, UDLD, BPDU guard (`bpduguard`) or port access control (`security-violation`, `coa-disable`) shut the port down. Remove the reason, then `clear errdisable interface IF`; or let it recover by itself: `errdisable recovery cause C` ([switching.md](switching.md#err-disabled-ports)) |
 | `storm detected interface=IF traffic=T` (WARN) | More of that traffic than the `storm-control` level: a loop, a broken NIC, or a level that is too low. `show storm-control` shows the current rate. Neighbor discovery and routing protocols count as multicast |
 | `port mirroring not in effect`, `storm control not in effect`, `private VLANs not in effect; their ports carry no traffic`, `cdp/udld err="CDP and UDLD frames are bridged as well ..."`, or `not fully in effect` (WARN) | The kernel refused an eBPF program or a tc filter: the message says which. The kernel needs `CONFIG_NET_CLS_BPF` and `CONFIG_NET_CLS_ACT` |
+| `CFM: remote MEP down, its continuity checks stopped` (WARN) | The remote MEP was heard and is not any more: the path from it is broken, or its device restarted. `traceroute ethernet mpid N ...` shows how far the frames get |
+| `CFM: a continuity check does not belong here reason=...` (WARN) | Another service name, interval, MEP ID or level at the other end, or two services that are connected by mistake (`Cross-connected`). `show ethernet cfm errors` has the details |
+| `CFM: a configured remote MEP is missing` (WARN) | `continuity-check static rmep` is set and a MEP of `mep mpid` was never heard |
+| `CFM: fault alarm defect=D` (WARN), `CFM: fault cleared` | See the [table of defects](ethernet-oam.md#defects-and-alarms) |
+| A MEP hears nobody although the path works | `show ethernet cfm maintenance-points local`: is it idle, and why? Domain name (`id`), service name, level and interval must be the same at both ends. IOS names the domain and service in the frames as they are configured; a short service name that is a number is sent as a number |
+| `ethernet oam: cannot make the device oam0`, `ethernet cfm err=...` (WARN) | The kernel refused the dummy device or an eBPF program; nothing of CFM is in effect |
 | `show monitor` says *Operation: down* | The reason is behind it: no such interface, session shut down (ERSPAN sessions need `no shutdown`), an ERSPAN setting missing |
 | The analyzer sees ERSPAN fragments, or half the frames | A copy with its headers exceeds the path's MTU: `mtu 1400` or less in the session's `destination`, or a larger MTU on the path |
 | The analyzer sees every frame twice | It is received on one source port and sent on another: use `rx` |

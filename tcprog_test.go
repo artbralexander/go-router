@@ -153,10 +153,12 @@ type tcFrame struct {
 	vlan    int // tag, -1 for none
 	tcIndex uint32
 	iif     string // egress: the port it came in on
+	mark    uint32
 }
 
 type tcSent struct {
 	port string
+	rx   bool // it arrives there
 	tcFrame
 }
 
@@ -174,7 +176,7 @@ func (f *fakePorts) run(port string, egress bool, fr tcFrame) (tcFrame, bool, []
 	slices.SortFunc(ps, func(a, b *tcLoaded) int { return int(a.prio) - int(b.prio) })
 	var sent []tcSent
 	for _, p := range ps {
-		in := vmRun{frame: fr.b, tc: true, ifindex: f.ifs[port], iif: f.ifs[port], tcIndex: fr.tcIndex, vlanPresent: fr.vlan >= 0}
+		in := vmRun{frame: fr.b, tc: true, ifindex: f.ifs[port], iif: f.ifs[port], tcIndex: fr.tcIndex, mark: fr.mark, vlanPresent: fr.vlan >= 0}
 		if egress {
 			in.iif = f.ifs[fr.iif]
 		}
@@ -185,7 +187,7 @@ func (f *fakePorts) run(port string, egress bool, fr tcFrame) (tcFrame, bool, []
 		if err != nil {
 			f.t.Fatalf("%s on %s: %v", p.name, port, err)
 		}
-		fr.b, fr.tcIndex, fr.vlan = res.frame, res.tcIndex, -1
+		fr.b, fr.tcIndex, fr.mark, fr.vlan = res.frame, res.tcIndex, res.mark, -1
 		if res.vlanPresent {
 			fr.vlan = int(res.vlanTCI)
 		}
@@ -195,9 +197,13 @@ func (f *fakePorts) run(port string, egress bool, fr tcFrame) (tcFrame, bool, []
 				cf.vlan = int(c.vlanTCI)
 			}
 			out := f.name(c.ifindex)
+			if c.ingress {
+				sent = append(sent, tcSent{out, true, cf})
+				continue
+			}
 			cf, ok, more := f.run(out, true, cf)
 			if ok {
-				sent = append(sent, tcSent{out, cf})
+				sent = append(sent, tcSent{out, false, cf})
 			}
 			sent = append(sent, more...)
 		}

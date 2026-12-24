@@ -258,6 +258,7 @@ track 11 list boolean or
 | `track N ip sla M state` | operation M's latest return code is `OK` |
 | `track N interface IF line-protocol` | the link exists, is administratively up and has carrier (`IFF_RUNNING`) |
 | `track N ip route P M reachability`, `track N ipv6 route P/L reachability` | the RIB (of the VRF named with `ip vrf NAME`, default the global table) has a selected route that covers all of the prefix: the prefix itself or a less specific one. Discard routes (`Null0`, `unreachable`, `prohibit`) do not count |
+| `track N ethernet cfm mep domain D service S [mpid M]` | remote MEP M is heard, its port is up and it reports no defect; without `mpid`, the service has a remote MEP and no defect ([ethernet-oam.md](ethernet-oam.md)) |
 | `track N list boolean and` | every `object M` is up (`object M not`: is down) |
 | `track N list boolean or` | at least one object is |
 

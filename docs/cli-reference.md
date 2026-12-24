@@ -180,6 +180,15 @@ from the `linux` shell:
 | `show udld WORD` | One port |
 | `show udld neighbors` | Neighbors of every port |
 | `udld reset` | Bring the ports up again that UDLD shut down |
+| `show ethernet cfm maintenance-points local`, `... local detail` | MEPs and MIPs of this router, their defects, or why one does not run ([ethernet-oam.md](ethernet-oam.md)) |
+| `show ethernet cfm maintenance-points remote`, `... remote detail`, `... remote detail mpid <1-8191>` | Remote MEPs: address, port and interface state, RDI, age |
+| `show ethernet cfm domain` | Domains and their services |
+| `show ethernet cfm errors` | Lost, wrong and cross-connected continuity checks |
+| `show ethernet cfm statistics` | Frames per maintenance point |
+| `show ethernet cfm traceroute-cache` | Results of earlier traceroutes |
+| `clear ethernet cfm errors [domain WORD]`, `clear ethernet cfm maintenance-points remote [domain WORD]`, `clear ethernet cfm statistics\|traceroute-cache` | Forget errors, remote MEPs, counters or traceroutes |
+| `ping ethernet mpid <1-8191>\|H.H.H\|multicast domain WORD vlan <1-4094>\|port\|service NAME [source <1-8191>] [repeat N] [size N] [timeout N] [interval N]` | CFM loopback |
+| `traceroute ethernet mpid <1-8191>\|H.H.H domain WORD vlan <1-4094>\|port\|service NAME [source <1-8191>] [ttl N] [timeout N]` | CFM linktrace |
 | `show monitor` | Port mirroring sessions: sources, destinations, why one is down ([switching.md](switching.md#port-mirroring)) |
 | `show monitor detail` | With the copied and failed frames of each destination, and what else arrived there and was dropped |
 | `show monitor session <1-66>`, `show monitor session <1-66> detail` | One session |
@@ -1260,6 +1269,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/lldp` | LLDP neighbors |
 | `/api/cdp`, `POST /api/cdp/clear?what=table\|counters` | `show cdp ...`: `interval`, `holdtime`, counters, `ports`, `neighbors`; clear (local socket) |
 | `/api/udld`, `POST /api/udld/reset` | `show udld`: per port `mode`, `state`, `phase`, `neighbors` with their `echo` lists; `udld reset` (local socket) |
+| `/api/cfm`, `POST /api/cfm/clear?what=errors\|remote\|statistics\|traceroute-cache[&domain=]` | `show ethernet cfm ...`: `domains`, `points`, `remote`, `errors`, `traceroute_cache`; clear (local socket) |
+| `POST /api/cfm/ping`, `POST /api/cfm/traceroute` | `ping ethernet` (a line of JSON per answer) and `traceroute ethernet` (local socket). Body: `domain`, `service`, `vlan` or `port`, `mpid` or `mac`, `source_mpid`, `repeat`, `size`, `timeout`, `interval`, `ttl` |
 | `/api/monitor` | `show monitor`: the sessions with `up`, `reason` and `copies` per destination |
 | `/api/storm-control` | `show storm-control`: per port and traffic `level`, `state`, `current`, `dropped`, `storms` |
 | `/api/errdisable`, `POST /api/errdisable/clear?interface=` | Err-disabled `ports` with `cause` and `recovers_in`; bring one up (local socket) |

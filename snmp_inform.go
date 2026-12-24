@@ -363,3 +363,15 @@ func (a *snmpAgent) stormDetected(iface string, index, kind, status int) {
 		varBind{oidStormStatus.add(uint32(index), uint32(kind+1)), vInt(int64(status))},
 		varBind{oidIfEntry.add(2, uint32(index)), vStr(iface)})
 }
+
+// IEEE8021-CFM-MIB: dot1agCfmFaultAlarm and dot1agCfmMepHighestPrDefect.md.ma.mep
+var (
+	oidCFMFaultAlarm = oid{1, 3, 111, 2, 802, 1, 1, 8, 0, 1}
+	oidCFMMEPDefect  = oid{1, 3, 111, 2, 802, 1, 1, 8, 1, 7, 1, 1, 19}
+)
+
+// cfmAlarm is Ethernet CFM's hook (cfm_run.go).
+func (a *snmpAgent) cfmAlarm(x cfmAlarm) {
+	a.notify("ethernet-cfm", oidCFMFaultAlarm,
+		varBind{oidCFMMEPDefect.add(uint32(x.Index[0]), uint32(x.Index[1]), uint32(x.Index[2])), vInt(int64(x.Defect))})
+}

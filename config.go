@@ -130,8 +130,9 @@ type Config struct {
 	// layer 2: storm-control (storm.go), errdisable recovery (errdisable.go)
 	StormControl []StormControlConf `json:"storm_control,omitempty"`
 	ErrDisable   *ErrDisableConfig  `json:"errdisable,omitempty"`
-	CDP          *CDPConfig         `json:"cdp,omitempty"`  // cdp.go
-	UDLD         *UDLDConfig        `json:"udld,omitempty"` // udld.go
+	CDP          *CDPConfig         `json:"cdp,omitempty"`          // cdp.go
+	UDLD         *UDLDConfig        `json:"udld,omitempty"`         // udld.go
+	CFM          *CFMConfig         `json:"ethernet_cfm,omitempty"` // Ethernet OAM: connectivity fault management (cfm.go)
 	// layer 2: DHCP snooping, ARP inspection, source guard, RA guard (languard_config.go)
 	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
 	// layer 2: port access control, 802.1X and MAB (dot1x_config.go)
@@ -999,6 +1000,12 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.UDLD.validate(); err != nil {
+		return err
+	}
+	if c.CFM != nil && c.CFM.empty() {
+		c.CFM = nil
+	}
+	if err := c.CFM.validate(c); err != nil { // Ethernet OAM (cfm.go)
 		return err
 	}
 	if err := validateStorm(c); err != nil { // layer 2: storm control (storm.go)

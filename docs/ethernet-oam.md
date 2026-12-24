@@ -1,0 +1,190 @@
+# Ethernet OAM: connectivity fault management
+
+Finds out whether an Ethernet service works from end to end, and where it does not: the
+fault that leaves every link up and still loses the frames. Everything here is **off until
+it is configured**.
+
+| Function | Command | Standard |
+|---|---|---|
+| [Connectivity fault management](#connectivity-fault-management) (CFM) | `ethernet cfm` | IEEE 802.1ag (802.1Q clauses 18-22), frames of ITU-T Y.1731 |
+
+They need a kernel with eBPF, as the [switching functions](switching.md) do. Without it the
+router runs, and the show commands say what is not in effect.
+
+## Connectivity fault management
+
+- A **domain** is the part of the network one operator looks after. It has a **level** from
+  0 to 7: the customer's is the highest, the operators' below it, a single link's 0. Frames
+  of a level cannot enter or leave a domain of the same or a higher level, so nobody sees
+  the checks of the others inside.
+- A **service** of a domain is what is checked: a VLAN, a link, a circuit.
+- A **MEP** (maintenance end point) stands on a port at the edge. It sends continuity checks
+  to the other MEPs of the service and watches theirs. Its **MEP ID** is its own in the
+  service.
+- A **MIP** (intermediate point) stands inside. It answers when asked, and tells a
+  traceroute where it is.
+
+An **up** MEP (the default) looks into the switch: put it on the customer's port, and the
+path through this switch is checked too. A **down** MEP looks out of its port to the wire: put
+it on both ends of a link.
+
+```
+ethernet cfm global                        ! nothing runs without this line
+ethernet cfm domain CUSTOMER level 5
+ mip auto-create                           ! MIPs on the ports in between
+ service S10 vlan 10
+  continuity-check
+  continuity-check interval 1s
+ethernet cfm domain OPERATOR level 2
+ service UPLINK vlan 10 direction down
+  continuity-check
+interface eth1                             ! the customer's port
+ switchport mode access
+ switchport access vlan 10
+ ethernet cfm mep domain CUSTOMER mpid 1 vlan 10
+interface eth2                             ! the trunk to the next switch
+ switchport mode trunk
+ ethernet cfm mep domain OPERATOR mpid 101 vlan 10
+```
+
+A service must have the same domain name, service name, level and interval at every end.
+
+### What a service can be on
+
+| `service NAME ...` | MEPs and MIPs on |
+|---|---|
+| `vlan N [direction down]` | switch ports that carry the VLAN, access ports, trunks and port-channels. With `direction down` also a routed port: the frames have the VLAN's tag |
+| `port` | any Ethernet port, routed or switched: the frames have no tag. Always `down` |
+| `bridge-domain N [direction down]` | the interfaces of a [bridge domain](l2vpn.md) (VPLS, [EVPN over MPLS](evpn-mpls.md)) |
+| `xconnect [direction down]` | an interface with [`xconnect`](l2vpn.md), whose up MEP looks through the pseudowire |
+
+NAME is a word, a number up to 65535, `vlan-id N`, `vpn-id OUI:INDEX` or `icc CODE ID`
+(the MEG ID of Y.1731). IOS binds a service to an `evc`; this router has no EVCs, so the
+service names the VLAN or the circuit itself.
+
+A MEP or MIP that does not fit (no such service, a VLAN the port does not carry, two MEPs of
+one level) does not run, and `show ethernet cfm maintenance-points local` says why. It is
+never an error: the lines may come in any order.
+
+### Commands
+
+| Command | Default | Meaning |
+|---|---|---|
+| `ethernet cfm global` | off | Run CFM |
+| `ethernet cfm ieee` | - | Accepted: the format of the standard is the only one here |
+| `ethernet cfm domain NAME level 0-7` | - | A domain, and its mode |
+| `id null\|dns NAME\|mac H.H.H N` | the domain's name | The domain name in the frames |
+| `mep archive-hold-time MIN` | 100 | How long a lost remote MEP stays listed |
+| `mip auto-create [lower-mep-only]` | off | MIPs on every port that carries a service's VLAN and has no MEP at that level or above; with `lower-mep-only` only where a MEP of a lower level is |
+| `service NAME ON [direction down]` | - | A service, and its mode |
+| `continuity-check` | off | Send continuity checks (CCMs), and judge the others' |
+| `continuity-check interval 100ms\|1s\|10s\|1m\|10m` | `10s` | Time between two CCMs |
+| `continuity-check loss-threshold N` | 3 | A remote MEP is lost after N and a half intervals without one |
+| `continuity-check static rmep` | off | MEPs listed with `mep mpid` that never came are a defect too |
+| `mep mpid N` | any | The MEPs of the service; others are then refused |
+| `maximum meps N` | 100 | Remote MEPs to remember |
+| `mip auto-create [lower-mep-only\|none]` | the domain's | The same for one service |
+| `cos 0-7` | 7 | 802.1p priority of the frames (not in IOS on a service) |
+| `ethernet cfm mep domain D mpid N vlan V\|port\|service NAME` | - | On an interface: a MEP |
+| `ethernet cfm mip level N [vlan LIST]` | - | On an interface: a MIP. Without a list, for the VLANs with a service at that level |
+| `ethernet cfm alarm notification all\|mac-remote-error-xcon\|remote-error-xcon\|error-xcon\|xcon\|none` | `mac-remote-error-xcon` | Which defects raise an alarm |
+| `ethernet cfm alarm delay\|reset MS` | 2500, 10000 | How long a defect lasts before the alarm, and is gone before the next |
+| `ethernet cfm traceroute cache size N\|hold-time MIN` | 100, 100 | What `show ethernet cfm traceroute-cache` keeps |
+
+### Defects and alarms
+
+| Defect | Priority | Cause |
+|---|---|---|
+| `XconCCM` | 5, highest | CCMs of another service, or of a lower level: two services are connected with each other |
+| `ErrorCCM` | 4 | CCMs of the service that are wrong: another interval, this MEP's own ID, an ID that is not listed |
+| `RemoteCCM` | 3 | A remote MEP's CCMs stopped |
+| `MACstatus` | 2 | A remote MEP says that its port is down or blocked |
+| `RDICCM` | 1 | A remote MEP says that it has a defect itself (remote defect indication): the path in the other direction is broken |
+
+A MEP with a defect other than `RDICCM` sets RDI in its own CCMs. When a defect has lasted for
+the alarm delay, the router
+
+- writes `CFM: fault alarm` to the log,
+- sends [call-home](monitoring.md#alerts) messages of the `interface` group,
+- sends the trap `dot1agCfmFaultAlarm` with `snmp-server enable traps ethernet cfm alarm`.
+
+A [track object](policy-routing.md#track-objects) can follow a remote MEP, and with it static
+routes, VRRP or a WAN uplink:
+
+```
+track 1 ethernet cfm mep domain CUSTOMER service S10 mpid 3
+```
+
+It is up while MEP 3 is heard, its port is up and it sends no RDI. Without `mpid` every remote
+MEP of the service must be, and there must be at least one.
+
+### Asking
+
+```
+router# ping ethernet mpid 3 domain CUSTOMER vlan 10
+Type escape sequence to abort.
+Sending 5 Ethernet CFM loopback messages to 42:00:00:00:03:09, from MEP 1 on eth1:
+!!!!!
+Success rate is 100 percent (5/5), round-trip min/avg/max = 0.4/0.5/0.7 ms
+
+router# traceroute ethernet mpid 3 domain CUSTOMER vlan 10
+Traceroute to MEP 3, 42:00:00:00:03:09, domain CUSTOMER, level 5, service S10, vlan 10, ttl 64, 0:00:00 ago
+Hop  Host  MAC                Ingress  Ingr Action  Egress  Egr Action  Relay   Forwarded
+1    r2    42:00:00:00:02:01  eth1     IngOk        eth2    EgrOK       RlyFDB  FWD
+2    r3    42:00:00:00:03:09  -        -            eth9    EgrOK       RlyHit  Not FWD
+```
+
+Both work from a MEP of this router, chosen with `source N` when there are several. The target
+is a remote MEP (`mpid N`, known from its CCMs), the MAC address of any MEP or MIP, or
+`multicast` for every MEP of the service. The last hop of a traceroute that does not reach its
+target is the last switch that still knew the way.
+
+`show ethernet cfm maintenance-points local|remote [detail]`, `show ethernet cfm domain`,
+`errors`, `statistics` and `traceroute-cache`, and the `clear ethernet cfm ...` commands are in
+the [CLI reference](cli-reference.md).
+
+### Limits
+
+- Intervals of 3.3 ms and 10 ms are refused: a program that is not in hardware cannot keep
+  them. With `100ms` a loss is seen after 350 ms.
+- While the daemon restarts it sends no CCMs. Neighbors report a lost MEP if that takes longer
+  than their threshold: with `1s`, more than 3.5 seconds.
+- **The port of an up MEP is down or blocked by spanning tree:** the MEP goes on sending through
+  the other ports and reports the state of its port, but the bridge brings it nothing. It keeps
+  what it knew of its neighbors until the port is back. On an `xconnect` it falls silent, since
+  the pseudowire's status tells the other end.
+- Up MEPs and MIPs use a MAC address made from the port's (`00:...` and `02:...` become
+  `42:...`), because a bridge does not forward
+  to its own address. An up MEP's frames enter the switch at its port, like those of a host: with
+  [port security](layer2.md#port-security) its address counts, and on a port with
+  [802.1X](dot1x.md) or [MACsec](macsec.md) they do not pass until the port is open.
+- A down MEP must have a lower level than an up MEP on the same port, and a MIP a higher one than
+  the MEPs. One MIP for each VLAN of a port.
+- Up to 4096 combinations of port and VLAN, and 2000 frames per second for each; what is above is
+  dropped before it reaches the daemon and counted under `Limited`.
+- Not there: AIS, LCK and test signals of Y.1731, `ethernet cfm mep crosscheck` (use
+  `continuity-check static rmep`), CFM on tunnels and in VNIs of EVPN/VXLAN.
+- **VPP** ([vpp.md](vpp.md)): VPP has no CFM. A port with a maintenance point runs in kernel mode.
+
+### How it works
+
+Two eBPF classifiers on each port with a maintenance point ([oam_bpf.go](../oam_bpf.go)) look at
+frames with the EtherType `0x8902` only. A map says for each port, VLAN and direction which levels
+end here, which are refused, and which a MIP reads. They hand frames to the daemon through a dummy
+device, `oam0`, which exists while CFM runs; the daemon sends through it as well. So a frame that is
+for a MEP never reaches the bridge, and a port that refuses a frame ([port access
+control](dot1x.md)) refuses it for CFM too.
+
+| File | What |
+|---|---|
+| [oam_msg.go](../oam_msg.go) | the codec of all messages |
+| [oam_bpf.go](../oam_bpf.go), [oam_dev.go](../oam_dev.go), [oam_linux.go](../oam_linux.go) | the classifiers, and the way between them and the daemon |
+| [cfm.go](../cfm.go) | model, validation, and the plan: which point runs where |
+| [cfm_engine.go](../cfm_engine.go) | the state machines, without clock, kernel or network of their own |
+| [cfm_run.go](../cfm_run.go) | the runtime, status and API |
+| [ios_cfm.go](../ios_cfm.go), [cli_cfm.go](../cli_cfm.go) | grammar and show commands |
+
+If the daemon crashes, the classifiers stay: levels go on ending where they should, and nothing
+leaks to the customer. The unit tests connect several bridges in memory, whose classifiers run in
+an eBPF interpreter (`cfm_test.go`). The lab, [lab/ethernetoam](../lab/ethernetoam/verify.sh), has
+three routers and dot1ag-utils as the other implementation.

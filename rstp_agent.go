@@ -145,6 +145,8 @@ func (r *RSTP) Run(ctx context.Context) error {
 			return fmt.Errorf("spanning-tree mode %s: this system has no port states per VLAN", mode)
 		}
 		r.vs = newVLANStates(vh, r.host.SetState, vlanTree(cfg))
+		runningVLANStates.Store(r.vs)
+		defer runningVLANStates.CompareAndSwap(r.vs, nil)
 	}
 	if mode == "rapid-pvst" {
 		if err := vh.DropSSTP(true); err != nil {
