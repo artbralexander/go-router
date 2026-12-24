@@ -127,7 +127,8 @@ unchanged. The change that finishes a feature updates its row here.
 | IPsec remote access (IKEv2 with EAP) | FlexVPN | done |
 | Crypto maps (policy-based IPsec) | `crypto map` | merging: [ipsec.md](ipsec.md#crypto-maps), static and dynamic maps with IKEv2; no IKEv1, inside and outside in the same VRF |
 | [Role-based CLI views](roles.md), `privilege exec level`, `enable secret` | `parser view` | done |
-| L2TPv3 and L2TP | `pseudowire-class`, `encapsulation l2tpv3` | wave 3 |
+| [L2TPv3 pseudowires](l2vpn.md#l2tpv3-pseudowires), signalled and manual | `l2tp-class`, `pseudowire-class`, `encapsulation l2tpv3` | merging |
+| L2TPv2 (LNS, client) | `vpdn-group` | wave 3 |
 | GETVPN | `crypto gdoi` | wave 4 |
 | SSL VPN (AnyConnect) | `webvpn` | no: closed client protocol; WireGuard and IKEv2 cover remote access |
 | Intrusion detection, application recognition | Snort, NBAR | wave 5: needs signatures kept up to date; intrusion detection by connecting to Suricata, with no engine of our own |

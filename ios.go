@@ -101,9 +101,10 @@ type iosB struct {
 
 	wgPeer int // current "wireguard peer" index
 
-	pwClass string // current "pseudowire-class"
-	l2vfi   string // current "l2vpn vfi context"
-	bdomain int    // current "bridge-domain"
+	pwClass   string // current "pseudowire-class"
+	l2vfi     string // current "l2vpn vfi context"
+	l2tpClass string // current "l2tp-class" (ios_l2tp.go)
+	bdomain   int    // current "bridge-domain"
 
 	fwst     fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
 	rtg      iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
@@ -2759,7 +2760,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderVPP(w, sep, c.VPP)
 	xcIfs, xcLines := l2vpnInterfaceLines(c.L2VPN)
 	for i := range xcIfs {
-		add(xcIfs[i], xcLines[i])
+		for _, line := range xcLines[i] {
+			add(xcIfs[i], line)
+		}
 	}
 	dhcpInterfaceLines(c.DHCPRelay, add)
 	portSecInterfaceLines(c, add)     // layer 2: port security (ios_portsec.go)

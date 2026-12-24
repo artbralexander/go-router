@@ -781,17 +781,18 @@ func (r *Router) units(old, target *Config) []*unit {
 	ldpAlloc.update = func(_, c *Config) error { return ldpAlloc.start(c) }
 	add(ldpAlloc)
 
-	// L2VPN: pseudowires and VPLS over the MPLS core. Restarted with LDP or BGP,
-	// updated in place otherwise.
+	// L2VPN: pseudowires and VPLS over the MPLS core, and L2TPv3 pseudowires over IP,
+	// which need neither MPLS nor LDP. Restarted with LDP or BGP, updated in place
+	// otherwise.
 	add(&unit{name: "l2vpn", class: classProtocol, deps: []string{"mpls", "bgp", "pw-ether"},
 		spec: func(c *Config) any {
-			if c.L2VPN == nil || c.MPLS == nil || c.evpnBridgesOnly() {
+			if c.L2VPN == nil || c.MPLS == nil && !c.L2VPN.usesL2TP() || c.evpnBridgesOnly() {
 				return nil
 			}
-			return c.pseudowires()
+			return l2vpnSpecOf(c)
 		},
 		start: func(c *Config) error {
-			if r.ldp == nil {
+			if r.ldp == nil && c.L2VPN.usesMPLS() {
 				return r.optional("l2vpn", fmt.Errorf("l2vpn: LDP is not running"))
 			}
 			dp, err := r.l2share.open()

@@ -6,7 +6,7 @@
 #   bash lab/qos-vm.sh [--keep]     --keep reuses the image of the previous run
 # SCRIPT=portsec.sh runs another single-router lab of lab/ the same way (port security
 # needs the nftables bridge family, which the WSL2 kernel lacks too); so do qos-more.sh and
-# nat/outside-inside.sh, to test them with this kernel.
+# nat/outside-inside.sh, to test them with this kernel, and l2tp.sh (L2TPv3).
 set -eu
 export MSYS_NO_PATHCONV=1
 here=$(cd "$(dirname "$0")" && pwd)

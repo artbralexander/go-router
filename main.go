@@ -1008,6 +1008,7 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, l.Status(q.URL.Query().Get("macs") != ""))
 	})
 	r.routingAPI(mux, js) // routing area: ip sla, track (routing.go)
+	r.l2tpAPI(mux)        // cli_l2tp.go
 	r.haAPI(mux, js)      // multi-WAN and HA: /api/multi-wan, /api/vrrp (ha.go)
 	r.ifaceAPI(mux, js)   // interfaces area: counters, ARP/ND tables (iface_api.go)
 	r.diagAPI(mux, js)    // diagnostics: ping, traceroute, capture, debug, tech-support (diag_api.go)

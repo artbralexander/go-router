@@ -108,6 +108,16 @@ const secretConfig = `router-id 10.0.0.1
 key chain MS macsec
  key 1000
   key-string 00112233445566778899aabbccddeeff
+l2tp-class L2TP
+ password l2tppass1
+ digest secret l2tpdigest1 hash sha
+ digest secret l2tpdigest2
+pseudowire-class L2TP
+ encapsulation l2tpv3
+interface eth77
+ xconnect 192.0.2.9 7 encapsulation l2tpv3 manual pw-class L2TP
+  l2tp cookie local 8 1234567801 1234567802
+  l2tp cookie remote 4 1234567803
 crypto ikev2 keyring K
  peer a
   address 192.0.2.1
@@ -178,7 +188,7 @@ ip dns blocklist BL1
  authentication bearer listsecret5
 `
 
-var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "v3general", "v3family", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1",
+var secretValues = []string{"webpass1", "l2tppass1", "l2tpdigest1", "l2tpdigest2", "1234567801 1234567802", "1234567803", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "v3general", "v3family", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1",
 	"ipsecpsk-one", "ipsecpsk-two", "abcdef0123456789",
 	"listsecret1", "listsecret2", "listsecret3 more", "listsecret4", "listsecret5", "ZWFic2VjcmV0ZWFic2VjcmV0",
 	"00112233445566778899aabbccddeeff", "mailsecret1", "hooksecret1", "hdrsecret1", "toksecret1"}

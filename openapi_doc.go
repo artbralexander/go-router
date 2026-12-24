@@ -107,6 +107,7 @@ const ctQuery = "family proto address source destination port sport dport zone n
 // apiParams explains the query parameters.
 var apiParams = map[string]string{
 	"session":        "Number of a NETCONF session (show netconf-yang sessions)",
+	"remote":         "Address of the peer",
 	"address":        "Address",
 	"af":             "Address family: ipv4 or ipv6; without it both",
 	"all":            "1: everything, when no other parameter selects",
@@ -341,6 +342,7 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/port-security/clear":       {Sum: "Clear learned addresses", Query: "interface", Out: ""},
 	"GET /api/tunnels":                    {Sum: "Tunnel interfaces", Out: tunnelsReport{}},
 	"GET /api/nhrp":                       {Sum: "NHRP and DMVPN", Out: []nhrpStatus{}},
+	"POST /api/l2tp/clear":                {Sum: "Close L2TPv3 control connections; they are opened again", Query: "remote", Out: apiCleared{}},
 	"POST /api/nhrp/clear":                {Sum: "Clear NHRP mappings", Query: "interface", Out: apiCleared{}},
 	"GET /api/wireguard":                  {Sum: "WireGuard interfaces and peers", Out: []wgIfStatus{}},
 	"GET /api/wireguard/keys":             {Sum: "Stored keys, public parts", Out: []storedKey{}},

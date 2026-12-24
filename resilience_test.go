@@ -155,6 +155,7 @@ func wireParsers() map[string]func([]byte) {
 				ncFilter(f.Kids, tree, yangSchemaOf().mods)
 			}
 		},
+		"l2tp":                 l2tpParse,                          // l2tp_msg_test.go
 		"port mapping nat-pmp": pmFuzz, "port mapping pcp": pmFuzz, // portmap_test.go
 		"port mapping soap": func(b []byte) { _, _, _ = parseSOAP(b) },
 		"port mapping ssdp": func(b []byte) { parseSSDP(b) },
