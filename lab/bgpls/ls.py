@@ -30,8 +30,29 @@ def table(path):
         for p in paths:
             if p.get("bestpath"):
                 attr = next((v for k, v in p.items() if k == "linkStateAttrs"), {})
-                out[re.sub(r"/\d+$", "", key)] = {FRR[k]: frr(k, v) for k, v in attr.items() if k in FRR}
+                out[frr_nlri(re.sub(r"/\d+$", "", key), p["nlri"])] = {FRR[k]: frr(k, v) for k, v in attr.items() if k in FRR}
     return out
+
+
+ROUTE_TYPE = ["intraArea", "interArea", "externalType1", "externalType2", "nssaType1", "nssaType2"]
+
+
+def frr_nlri(text, nlri):
+    """FRR's NLRI text as bgprouter writes it. The text lacks area 0 and the OSPF route type, so
+    these come from what FRR decoded."""
+    def node(m, side):
+        area = nlri.get(side + "NodeDescriptors", {}).get("ospfAreaId")
+        s = m.group(0)
+        if area is not None and "[a" not in s:
+            s = s.replace("[r", "[a%s][r" % area)
+        return re.sub(r"\[r([\d.]+):([\d.]+)\]", r"[r\1][d\2]", s)
+    text = re.sub(r"\[N(\[[^\[\]]*\])+\]", lambda m: node(m, "local"), text)
+    text = re.sub(r"\[R(\[[^\[\]]*\])+\]", lambda m: node(m, "remote"), text)
+    text = re.sub(r"\[l(\d+)/(\d+)\]", r"[l\1.\2]", text)
+    typ = nlri.get("prefixDescriptors", {}).get("ospfRouteType")
+    if typ is not None:
+        text = text.replace("[P[", "[P[o0x%02x][" % (ROUTE_TYPE.index(typ) + 1))
+    return text
 
 
 def frr(k, v):
