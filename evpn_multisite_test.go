@@ -74,17 +74,17 @@ type msMsg struct {
 }
 
 type msNet struct {
-	t     testing.TB
-	rnd   *rand.Rand
-	clock time.Time
-	nodes map[string]*msRouter
-	names []string
-	at    map[string]string // host -> router
-	log   []string
-	steps int
-	loops int
-	allow bool // loops are possible: count them
-	seqs  uint32
+	t      testing.TB
+	rnd    *rand.Rand
+	clock  time.Time
+	nodes  map[string]*msRouter
+	names  []string
+	at     map[string]string // host -> router
+	log    []string
+	steps  int
+	loops  int
+	allow  bool              // loops are possible: count them
+	pinned map[string]string // sticky addresses, and the router that says so
 }
 
 // ---------------------------------------------------------------- the dataplane
@@ -543,8 +543,8 @@ func (w *msNet) pump(from string) {
 	f.bgp.mu.Lock()
 	for n, d := range f.bgp.dests {
 		if n.Fam == famEVPN && d.best != nil {
-			now[n] = d.best
-			sig[n] = fmt.Sprint(d.best.Attrs.ExtCommunities, d.best.Attrs.PMSI, d.best.extra)
+			now[n] = w.pin(from, n, d.best)
+			sig[n] = fmt.Sprint(now[n].Attrs.ExtCommunities, d.best.Attrs.PMSI, d.best.extra)
 		}
 	}
 	f.bgp.mu.Unlock()
@@ -568,6 +568,41 @@ func (w *msNet) pump(from string) {
 			if q[x] != sig[x] {
 				q[x] = sig[x]
 				n.queue[from] = append(n.queue[from], msMsg{n: x, path: now[x]})
+			}
+		}
+	}
+}
+
+// pin gives a router's own route for a static address the sticky flag, as other VTEPs do.
+func (w *msNet) pin(from string, n nlri, p *bgpPath) *bgpPath {
+	for mac, at := range w.pinned {
+		hw := hwaddr(mac)
+		if at != from || !strings.Contains(n.EVPN, string(hw)) {
+			continue
+		}
+		q, a := *p, *p.Attrs
+		a.ExtCommunities = append([]uint64{macMobilityEC(0, true)}, a.ExtCommunities...)
+		q.Attrs = &a
+		return &q
+	}
+	return p
+}
+
+// wantPinned: every router that hears of a sticky address hears that it is one.
+func (w *msNet) wantPinned() {
+	for mac, at := range w.pinned {
+		for _, a := range w.names {
+			for _, e := range w.nodes[a].engines() {
+				if a == at || !w.nodes[a].alive {
+					continue
+				}
+				v := e.vnis[mhVNI]
+				if v.mirror[mac] != nil && !v.mirror[mac].sticky {
+					w.fail("%s passes the sticky address %s of %s on without the flag", a, mac, at)
+				}
+				if r := e.bestRoute(v, mac); r != nil && !r.sticky {
+					w.fail("%s has the sticky address %s of %s from %s without the flag", a, mac, at, r.vtep)
+				}
 			}
 		}
 	}
@@ -823,6 +858,44 @@ func TestMultisiteFailover(t *testing.T) {
 	}
 }
 
+// A static address on either side stays there, whoever else sends with it.
+func TestMultisiteSticky(t *testing.T) {
+	for _, side := range []string{xA, pA} {
+		w := newMSNet(t, 3, msModes("mpls"))
+		w.place()
+		mac := msHost(slices.Index(w.names, side) + 1)
+		w.pinned = map[string]string{mac: side}
+		w.deliverAll()
+		w.pass(20 * time.Second)
+		w.announce()
+		w.pass(4 * time.Second)
+		w.check("start")
+		w.wantPinned()
+		heard := 0
+		for _, a := range []string{xA, xB, pA, pB} {
+			for _, e := range w.nodes[a].engines() {
+				if r := e.bestRoute(e.vnis[mhVNI], mac); r != nil && r.sticky {
+					heard++
+				}
+			}
+		}
+		if heard != 3 {
+			w.fail("%d of 3 routers know that the address of %s is sticky", heard, side)
+		}
+		for _, thief := range []string{xB, pB, gA, gB} {
+			w.at[mac] = thief
+			w.send(mac, bcast)
+			w.at[mac] = side
+			w.pass(6 * time.Second)
+			w.announce()
+			w.pass(4 * time.Second)
+			w.check("after a frame from " + thief)
+			w.wantPinned()
+		}
+		w.close()
+	}
+}
+
 // Anything in any order.
 func TestMultisiteRandom(t *testing.T) {
 	seeds := 12
@@ -856,6 +929,12 @@ func testMultisiteRandom(t *testing.T, kind string, seed int64) {
 			gws = append(gws, a)
 		}
 	}
+	w.pinned = map[string]string{}
+	if w.rnd.Intn(2) == 0 && kind != "vpls" && kind != "seamless" { // the PEs of a VPLS know of no such thing
+		if a := pick([]string{xA, pA}); w.nodes[a] != nil {
+			w.pinned[msHost(slices.Index(w.names, a)+1)] = a
+		}
+	}
 	twinAt := []string{w.names[0], w.names[len(w.names)-1]}
 	useTwin := w.rnd.Intn(2) == 0
 	for round := 0; round < 3; round++ {
@@ -874,13 +953,22 @@ func testMultisiteRandom(t *testing.T, kind string, seed int64) {
 				w.send(h, d)
 			case op < 72 && round < 2:
 				h := pick(w.hosts())
+				if w.pinned[h] != "" {
+					break
+				}
 				w.at[h] = pick(w.names)
 				w.note("%s moves to %s", h, w.at[h])
 				w.send(h, bcast)
 			case op < 76 && useTwin:
 				w.at[twin] = pick(twinAt)
 				w.send(twin, bcast)
-			case op < 77 && len(gws) > 0:
+			case op < 77 && w.rnd.Intn(2) == 0:
+				for mac, at := range w.pinned { // somebody else uses it
+					w.at[mac] = pick(w.names)
+					w.send(mac, bcast)
+					w.at[mac] = at
+				}
+			case op < 78 && len(gws) > 0:
 				g := w.nodes[pick(gws)]
 				switch {
 				case !g.alive:
@@ -939,6 +1027,7 @@ func testMultisiteRandom(t *testing.T, kind string, seed int64) {
 		w.announce()
 		w.pass(4 * time.Second)
 		w.check(fmt.Sprintf("round %d", round), twin)
+		w.wantPinned()
 		if o := w.opened(); len(gws) > 0 && len(o) != 1 {
 			w.fail("%v forward", o)
 		}
