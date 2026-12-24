@@ -36,7 +36,11 @@ via() {
   sleep 2; ip netns exec h$2 ping -c6 -i 0.3 -W1 10.10.$2.12 >/dev/null; wait $r
   [ "$(wc -l < /tmp/dump)" -ge 3 ]
 }
-# watch VLAN: ping it in the background; lost VLAN: how many of these got no answer
+# watch VLAN: ping it in the background; lost VLAN: how many of these got no answer. The
+# last one does not count: its answer may have been on the way when ping was stopped
 watch() { ip netns exec h$1 ping -i 0.2 -W1 10.10.$1.12 > /tmp/ping$1 2>&1 & echo $! > /tmp/pid$1; }
-lost() { kill -INT $(cat /tmp/pid$1); sleep 0.3; awk '/transmitted/ {print $1-$4}' /tmp/ping$1; }
+lost() {
+  kill -INT $(cat /tmp/pid$1); sleep 0.3
+  awk '/seq=/ {sub(/.*seq=/, ""); got[$0+0]=1} /transmitted/ {first=(0 in got)?0:1; for (k=first; k<first+$1-1; k++) if (!(k in got)) n++; print n+0}' /tmp/ping$1
+}
 save() { echo $pass > /tmp/pass; echo $fail > /tmp/fail; }

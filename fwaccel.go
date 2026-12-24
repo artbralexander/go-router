@@ -135,6 +135,8 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 			switch {
 			case !plan.XDP:
 				exclude(ai.Name, "xdp", "\"acceleration xdp\" is not enabled under firewall")
+			case slices.Contains(f.MACsec, ai.Name):
+				exclude(ai.Name, "xdp", "MACsec decrypts after XDP: the lists would see encrypted frames")
 			case x.In4 == nil && x.In6 == nil:
 				exclude(ai.Name, "xdp", "no inbound access list with entries: nothing for XDP to drop")
 			case x.In6 != nil && nptOutside(f, ai.Name):
@@ -195,6 +197,7 @@ type fwCompileOpts struct {
 	// NoSynProxy: the kernel has no nft synproxy; synproxy entries permit
 	// without it (fw_synproxy.go)
 	NoSynProxy bool
+	Forward    []string // rules before the zones' in the forward chain (v6access.go)
 }
 
 // fwLinkPresent tells whether a device exists; a flowtable cannot name a

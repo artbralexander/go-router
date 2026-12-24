@@ -201,15 +201,20 @@ func addAAAGrammar(g map[string]*cliNode) {
 					kw("radius", "RADIUS server group", param("WORD", "Server group name").enter(modeSGRadius).set(aaaGroupEnter("radius"))),
 					kw("tacacs+", "TACACS+ server group", param("WORD", "Server group name").enter(modeSGTacacs).set(aaaGroupEnter("tacacs+"))))),
 			kw("authentication", "Authentication configuration",
-				kw("login", "Login authentication (web UI)", listName(4, authen)...)),
+				kw("login", "Login authentication (web UI)", listName(4, authen)...),
+				kw("dot1x", "Port access control: 802.1X and MAC authentication bypass", dot1xList(setDot1x)...)),
 			kw("authorization", "Authorization configuration",
 				kw("exec", "Starting an exec (CLI or web UI session)", listName(4, authorExec)...),
 				kw("commands", "Commands of a privilege level",
-					param("<0-15>", "Privilege level", listName(5, authorCmd)...))),
+					param("<0-15>", "Privilege level", listName(5, authorCmd)...)),
+				kw("network", "What RADIUS grants with port access control: VLAN, access list", dot1xList(setNetwork)...)),
 			kw("accounting", "Accounting configuration",
 				kw("exec", "Exec sessions", listName(4, acctExec, acctModes()...)...),
 				kw("commands", "Commands of a privilege level",
-					param("<0-15>", "Privilege level", listName(5, acctCmd, acctModes()...)...))),
+					param("<0-15>", "Privilege level", listName(5, acctCmd, acctModes()...)...)),
+				kw("dot1x", "Sessions of port access control", kw("default", "The default list", acctDot1x()...)),
+				acctUpdateNode()),
+			kw("server", "Local AAA server", kw("radius", "RADIUS", dynAuthorNode())),
 			kw("local", "Local user database options",
 				kw("authentication", "Local authentication",
 					kw("attempts", "Failed attempts",
@@ -476,6 +481,7 @@ func renderAAA(w func(depth int, f string, a ...any), c *Config) {
 	for _, l := range a.AcctCommands {
 		w(0, "aaa accounting commands %d %s %s %s", l.Level, l.Name, l.Mode, renderAAAMethods(l.Methods))
 	}
+	renderDot1xAAA(w, a) // ios_dot1x.go
 	if a.MaxFail != 0 {
 		w(0, "aaa local authentication attempts max-fail %d", a.MaxFail)
 	}

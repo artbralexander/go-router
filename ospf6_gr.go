@@ -167,8 +167,25 @@ func (o *OSPF6) grReformed(now time.Time) bool {
 					if n := i.nbrs[i.dr]; n == nil || n.state != nbrFull {
 						return false
 					}
+				} else if !o.grAttached(i) {
+					return false
 				}
 			}
+		}
+	}
+	return true
+}
+
+// grAttached is OSPFv2's (ospf_gr.go).
+func (o *OSPF6) grAttached(i *ospf6Iface) bool {
+	pre := o.lsdb[lsa6Key{lsa6Network, i.id, o.rid, i.area}]
+	if pre == nil || pre.Age() == ospf6MaxLSAAge || len(pre.body()) < 4 {
+		return true
+	}
+	for b := pre.body()[4:]; len(b) >= 4; b = b[4:] {
+		rid := binary.BigEndian.Uint32(b)
+		if n := i.nbrs[rid]; rid != o.rid && (n == nil || n.state != nbrFull) {
+			return false
 		}
 	}
 	return true
@@ -241,7 +258,7 @@ func (o *OSPF6) grExit(reason string) {
 
 // grHello: take the DR and BDR the neighbours report (RFC 5187, as RFC 3623 2.2).
 func (o *OSPF6) grHello(i *ospf6Iface, hp *ospf6Hello) {
-	if !o.gr.restarting || i.p2p || i.state != "Waiting" || hp.DR == 0 {
+	if !o.gr.restarting || i.noDR() || i.state != "Waiting" || hp.DR == 0 {
 		return
 	}
 	i.dr, i.bdr = hp.DR, hp.BDR

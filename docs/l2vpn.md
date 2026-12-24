@@ -1,6 +1,7 @@
 # L2VPN: Ethernet pseudowires and VPLS
 
-bgprouter carries Ethernet between sites over its MPLS core in two ways:
+bgprouter carries Ethernet between sites over its MPLS core, or over plain IP with
+[L2TPv3](#l2tpv3-pseudowires), in these ways:
 
 - **Point-to-point pseudowires** (`xconnect`, EoMPLS, RFC 4447 and RFC 4448). One port,
   or one VLAN subinterface, is joined to a pseudowire to one remote PE.
@@ -23,6 +24,7 @@ Each kind of pseudowire is signalled differently:
 |---|---|---|---|
 | `xconnect PEER VCID` | manual | LDP, FEC 128 (PWid), RFC 4447 | peer + VC ID |
 | VFI `member PEER` | manual | LDP, FEC 128, RFC 4762 | peer + `vpn id` as VC ID |
+| either of them with `encapsulation l2tpv3` | manual | L2TPv3, RFC 3931, or none (`manual`) | the same, or the session IDs |
 | VFI `autodiscovery bgp signaling ldp` | BGP auto-discovery, RFC 6074 | LDP, FEC 129 (generalized PWid) | AGI + SAII + TAII |
 | VFI `autodiscovery bgp signaling bgp` | BGP, RFC 4761 | BGP label blocks | VE IDs |
 
@@ -117,7 +119,151 @@ subinterface, or a BDI in a bridge domain, works as the peer.
 - A device named `pw-etherN` that the router did not make (no alias) is never touched:
   the unit fails with an error that names it.
 
+## L2TPv3 pseudowires
+
+With `encapsulation l2tpv3` a pseudowire runs over plain IPv4 instead of MPLS (RFC 3931,
+RFC 4719): Ethernet frames in IP protocol 115, between any two addresses that reach each
+other. It needs no `mpls ip`, no LDP and no labels in the core, only a route. Use it to
+join sites over a network that carries only IP. It is one more kind of pseudowire: `xconnect`,
+VFI members, `pw-etherN`, bridge domains, counters and the `show l2vpn` commands work as
+with MPLS.
+
+```
+l2tp-class CORE
+ digest secret S3cret hash sha
+ cookie size 8
+!
+pseudowire-class SITES
+ encapsulation l2tpv3
+ protocol l2tpv3 CORE
+ ip local interface Loopback0
+!
+interface eth1
+ xconnect 192.0.2.2 100 encapsulation l2tpv3 pw-class SITES
+```
+
+The peer has the same with the addresses exchanged. `ip local interface` is required: its
+primary IPv4 address is the source, and the address the peer must name in its `xconnect`.
+When the interface is in a VRF, the pseudowire runs in that VRF.
+
+### Signalled sessions
+
+Between two addresses there is one control connection, which carries one session per
+pseudowire. Either side opens it; when both do at once, the tie breakers decide. The two
+ends must agree on:
+
+- the VC ID, sent as the Remote End ID in decimal digits, as IOS does (four octets are
+  understood too);
+- the pseudowire type: `vc type ethernet` (the default) or `vc type vlan`;
+- the MTU, when both send it (RFC 4667);
+- the digests and the password of the `l2tp-class`.
+
+Everything else is told to the other side: session IDs (random), the cookie each side
+wants to receive, sequence numbers, and whether the attachment circuit is up. A circuit
+that fails takes the pseudowire down at the other end too, and the session stays.
+
+All pseudowires between the same two addresses share the connection, and so must use the
+same `l2tp-class`. One with another class stays down and says so. For different settings
+use another `ip local interface`.
+
+A change of timers applies in place. A change of the secrets, the host name or `hidden`
+opens the connection again; a change of the MTU, the type, the cookie size or the sequencing
+opens only the session again. `hello` (60 seconds) finds a dead peer after the
+retransmissions, with the defaults up to 3 minutes; lower `hello` and `retransmit retries`
+to be faster.
+
+### Manual sessions
+
+`xconnect ... encapsulation l2tpv3 manual` uses session IDs and cookies from the
+configuration and no signalling, for a peer without the control protocol, such as Linux:
+
+```
+pseudowire-class STATIC
+ encapsulation l2tpv3
+ protocol none
+ ip local interface Loopback0
+!
+interface eth2
+ xconnect 192.0.2.3 101 encapsulation l2tpv3 manual pw-class STATIC
+  l2tp id 101 201                        ! ours, the peer's
+  l2tp cookie local 8 1 2                ! expected: low half, high half
+  l2tp cookie remote 8 3 4               ! sent
+```
+
+The other end with `ip l2tp`, whose cookies are written as the octets on the wire (the
+high half first), and whose default sublayer must be turned off:
+
+```
+ip l2tp add tunnel tunnel_id 1 peer_tunnel_id 1 encap ip local 192.0.2.3 remote 192.0.2.1
+ip l2tp add session name l2 tunnel_id 1 session_id 201 peer_session_id 101 \
+  cookie 0000000200000001 peer_cookie 0000000400000003 l2spec_type none
+ip link set l2 mtu 1500 up
+```
+
+The MTU matters: Linux gives `l2` one that fits the path without fragments (below 1500)
+and drops received frames that are larger, so small pings pass and full-size ones do not.
+
+With `sequencing` in the class the L2-specific sublayer is used, and Linux needs
+`l2spec_type default` and `seq`. A manual pseudowire is up while its circuit is; `l2tp
+hello CLASS` keeps a control connection to the peer as a keepalive, when the peer has
+one too.
+
+### Security
+
+L2TPv3 does not encrypt. Over a network that others can read or write, run it inside
+IPsec ([ipsec.md](ipsec.md)) or WireGuard.
+
+- **`digest secret`** authenticates every control message (HMAC-MD5 or, with `hash sha`,
+  HMAC-SHA1) with nonces of both ends. Without a secret anybody who can send from the
+  peer's address can delay or prevent the setup. Two `digest` lines change the secret without
+  an interruption: add the new one on both ends, then remove the old one.
+- **The cookie** is what protects the data: the kernel takes a packet with a known
+  session ID. Use `cookie size 8`: it is random for each session, so an outsider would
+  have to guess 64 bits. Without a cookie, somebody who can forge the peer's
+  address has to guess the session ID only.
+- **`hidden`** obscures session IDs, cookies and VC IDs in the control messages with the `password`
+  (or the first digest secret), against somebody who reads them on the way. It uses MD5 as the RFC demands:
+  a help, not encryption.
+- **Packets from other addresses are dropped**: the table `ip bgprouter_l2tp` lets protocol
+  115 to a local interface's address in from configured peers only.
+- **Floods**: at most 5 connection requests a second are answered per peer (10 in a burst), at
+  most 8 may be half open, for 30 seconds. An established connection is replaced only by
+  one that completed its handshake, never by a request alone. Requests refused and
+  failed digests are counted in `show l2tp tunnel all`.
+- Secrets and cookies are hidden like every secret in `show running-config` for users
+  without privilege, in archives and in the API; `show l2tp` tells the length of a cookie only.
+
+### Outer header and MTU
+
+`ip tos value` and `ip ttl` set the outer header (default 0 and the system's TTL). The
+overhead over the customer's IP packet is 14 (Ethernet) + 20 (IP) + 4 (session ID) + the
+cookie (0, 4 or 8) + 4 with sequencing, and 4 more for a VLAN pseudowire: 46 with an
+8-byte cookie. Packets that are too large for the core are fragmented by this router and put together
+by the peer, which costs performance: a core MTU of 1550 avoids it.
+
+`ip pmtu` or `ip dfbit set` puts the DF bit in the outer header, and the router learns the
+path's MTU from the ICMP messages that come back. It then fragments to that size
+itself, so that no router on the path has to. It sends no ICMP to the customer: a pseudowire carries
+frames, not only IP. (On IOS `ip pmtu` also makes the router drop and answer large customer
+packets with their DF bit.)
+
+### Dataplane
+
+The kernel's own L2TP carries the data (modules `l2tp_ip` and `l2tp_eth`, loaded on
+demand; the VM image has them). Each pseudowire has a kernel tunnel with one session,
+whose device `l2pwNt` is cross-connected to the outer end `l2pwNo` by the same eBPF program as
+an xconnect. The socket of the tunnel belongs to the router process, so the kernel removes the
+session when the process ends, however it ends.
+
+With VPP, L2TPv3 stays in the kernel: the ports of the attachment circuits run in kernel mode
+(`show dataplane`: `L2VPN attachment circuit`), and the core ports stay in VPP, which hands packets for the router's
+own addresses (IP protocol 115, fragments put together) to Linux. `lab/vpp/services.sh` checks this with traffic, over a
+core port that VPP forwards and over one in kernel mode. The VPP `l2tp` plugin does L2TPv3 over IPv6 only, so it is not used.
+
 ## Pseudowire options
+
+The control word, `no status` and MAC withdrawal belong to MPLS; an L2TPv3 pseudowire
+ignores them.
 
 **Control word.** Without `control-word` or `no control-word`, the control word is
 negotiated (RFC 4447 section 6.1): we offer it whenever the dataplane supports it, and
@@ -227,6 +373,13 @@ Tested against a Cisco IOS XE router in all three VPLS modes and with an EoMPLS
 pseudowire: [l2vpn-interop.md](l2vpn-interop.md) has the results, and
 [lab/l2vpn](../lab/l2vpn/README.md) the setup and configurations.
 
+L2TPv3 is tested against the Linux kernel (`ip l2tp`, static sessions with cookies and
+sequencing) and against freeRtr (signalled sessions, opened from either side), and
+Wireshark checks the messages and digests. freeRtr has no digests and no cookies, so
+these are tested in signalling only between bgprouters. Its client (`vpdn`) cannot give way
+when both routers connect at the same moment: such a session needs up to a minute to come up, or
+use its `server l2tp3`, which is up at once. It has not been tested against Cisco IOS.
+
 ## Limitations
 
 - At most two transport labels under the pseudowire label.
@@ -234,6 +387,11 @@ pseudowire: [l2vpn-interop.md](l2vpn-interop.md) has the results, and
 - No VCCV and no BFD over pseudowires. A peer's VCCV capabilities are shown, but not
   used.
 - No pseudowire redundancy (backup peers).
+- L2TPv3: IPv4 peers and Ethernet pseudowires only; directly over IP, not over UDP; no
+  `ip tos reflect`; no RFC 2661 style `authentication` (use `digest`); no BGP or LDP
+  auto-discovery. In a VRF the kernel chooses the source address of the data by the route,
+  so the local interface must be the one toward the peer; a loopback in a VRF is refused with a
+  reason.
 - PW type 4 on a port (not a subinterface) carries the CE's tags unchanged. The router
   adds or removes no tag.
 - The decapsulation program is an XDP program. It cannot share an interface with

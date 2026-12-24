@@ -550,6 +550,16 @@ above the cost through the VPN: CE to PE, the sham link's `cost` (default 1) and
 Set it at both ends of the sham link, or the two directions take different paths. Options
 are listed in [configuration.md](configuration.md#ospf-sham-links).
 
+Under `router ospfv3` the same lines go into the VRF's address family, IPv4 or IPv6:
+
+```
+router ospfv3 1
+ address-family ipv4 unicast vrf red
+  domain-id 192.0.2.1
+  redistribute bgp
+  area 1 sham-link 2001:db8:83::1 2001:db8:83::2 cost 5   ! IPv6 addresses for IPv4 routes too
+```
+
 How it works:
 
 - **The link** is an unnumbered point-to-point link in both PEs' router LSAs. Its packets go
@@ -576,7 +586,8 @@ How it works:
 `bfd` watches the far endpoint with multihop BFD in the VRF. `ttl-security hops N` drops
 packets that crossed more than N routers; packets leave with TTL 255. The firewall's
 `input-policy drop` lets OSPF (and BFD) from the configured far endpoints in. Links, costs,
-timers and keys change in place; other adjacencies are not touched.
+timers, keys, `bfd` and `ttl-security` change in place; the link's own adjacency stays
+(except for OSPFv3's authentication trailer), and others are not touched.
 
 Limits:
 
@@ -588,8 +599,9 @@ Limits:
   against bytes worked out from the RFCs. Use it with PEs of another vendor only after a test.
 - Sham links run in VRF instances only. In the default instance the lines are accepted, do
   nothing and are named in a warning at start.
-- OSPFv3 has the PE settings and sham links under `ipv6 router ospf N vrf NAME` only, not
-  under `router ospfv3`, and so for IPv6 routes only.
+- The endpoints of a sham link are IPv6 addresses in both address families of `router ospfv3`.
+  With a sham link in the IPv4 family only, keep the endpoints out of the IPv6 family yourself
+  (a route-map on its `redistribute bgp`): only the instance with the link excludes them.
 - **Short loops while converging.** When traffic moves between the VPN and the backdoor, a CE
   and its PE can point at each other until both have computed the new topology, as in any
   link-state network. By default the PE computes once a second and sends a changed LSA at most
@@ -600,7 +612,9 @@ Limits:
   was cut; its cause is not known. Do not give SPF a long maximum wait there: a PE that
   computes seconds after its CE is what makes the loop. Keep the LSA hold time above
   the CEs' minimum LSA arrival interval (1 s by default), or they refuse the LSA and get it
-  again only after the retransmit interval.
+  again only after the retransmit interval. `clear ip ospf vrf NAME process` on a PE can make
+  a loop of 5 to 7 seconds while a backdoor exists: the CE's router LSA changes twice, and
+  many implementations (FRR among them) send it again only after 5 seconds.
 - A [key chain](configuration.md#key-chains-and-ospf-hmac-sha-authentication) cannot be used
   on them. Graceful restart of the PE itself does not cover VRF instances: at a restart the
   sites move to the backdoor and back.

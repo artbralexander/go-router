@@ -323,6 +323,20 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 	hops := r.paths()
 	var out []PathNH
 	direct, onlink := true, false
+	// what each of out gets of the traffic, when the route has weights: a next hop
+	// behind several gateways is split over them, and a gateway of several adds up
+	var shares []float64
+	weighted, mixed := slices.ContainsFunc(hops, func(h PathNH) bool { return h.Weight > 0 }), false
+	add := func(h PathNH, share float64) {
+		if i := slices.IndexFunc(out, func(x PathNH) bool { return x.Addr == h.Addr && x.Ifindex == h.Ifindex }); i >= 0 {
+			shares[i] += share
+			mixed = true
+			return
+		}
+		if n := len(out); len(appendPath(out, h)) > n {
+			out, shares = append(out, h), append(shares, share)
+		}
+	}
 	for _, h := range hops {
 		rs := m.resolvePath(r, h)
 		switch {
@@ -332,9 +346,10 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 				h.Ifindex = rs.ifindex
 				direct, onlink = false, true
 			}
-			out = appendPath(out, h)
+			add(h, float64(max(h.Weight, 1)))
 		default:
 			direct = false
+			mixed = mixed || len(rs.hops) > 1
 			for _, x := range rs.hops {
 				via, ok := m.labelHop(x)
 				if !ok {
@@ -347,7 +362,7 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 				}
 				onlink = onlink || x.onlink || p.Addr().Is6() && via.Addr.Is4()
 				bgp = bgp || x.bgp
-				out = appendPath(out, via)
+				add(via, float64(max(h.Weight, 1))/float64(len(rs.hops)))
 			}
 		}
 	}
@@ -356,6 +371,11 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 	}
 	if direct && len(out) == len(hops) {
 		return r, false
+	}
+	if weighted && mixed {
+		for i, w := range bwWeights(shares) { // bgp_linkbw.go
+			out[i].Weight = w
+		}
 	}
 	cp := *r
 	if onlink {
@@ -378,6 +398,9 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 func (m *MainRIB) usable(r *Route) bool {
 	if !r.needsResolve() {
 		return true
+	}
+	if r.Backup != nil && m.usable(r.Backup) {
+		return true // rib_pic.go
 	}
 	for _, h := range r.paths() {
 		if m.resolvePath(r, h).ok {
@@ -484,7 +507,13 @@ func (m *MainRIB) watched(p netip.Prefix) []netip.Addr {
 func (m *MainRIB) setDeps(p netip.Prefix, e *ribEntry) {
 	var next []netip.Addr
 	shared := false // next belongs to the cache
+	cands := e.cands
 	for _, r := range e.cands {
+		if r.Backup != nil {
+			cands = append(slices.Clone(cands), r.Backup) // rib_pic.go
+		}
+	}
+	for _, r := range cands {
 		if !r.needsResolve() {
 			continue
 		}

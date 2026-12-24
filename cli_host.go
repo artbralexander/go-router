@@ -469,7 +469,7 @@ func (h *hostedCLI) configTree(s *cfgSession, line string) *cliNode {
 	var keep, cmds []*cliNode
 	for _, ch := range root.children {
 		switch {
-		case ch.word == "no" || ch.word == "do":
+		case ch.word == "no" || ch.word == "default" || ch.word == "do":
 			l := ""
 			if strings.EqualFold(first, ch.word) {
 				l = rest

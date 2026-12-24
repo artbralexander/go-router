@@ -7,7 +7,33 @@ package main
 // fast-external-fallover" turns it off per instance. An interface neighbor (bgp_unnum.go)
 // is on the link whatever its AS, so its iBGP sessions are reset as well.
 
-// linkDown is called by the link monitor for an interface that went down.
+import "log/slog"
+
+// linkChanged is called by the link monitor with every report about an interface.
+func (r *Router) linkChanged(index int, up bool) {
+	if rt := r.vpp.Load(); rt != nil {
+		index, up = rt.links.translate(index, up) // vpp_link.go
+	}
+	r.portLinkChanged(index, up)
+}
+
+// portLinkChanged is linkChanged for the interface that counts.
+func (r *Router) portLinkChanged(index int, up bool) {
+	n := 0
+	for _, m := range r.ribs() { // the default table first: the VRFs' tunnels stand on it
+		if m != nil {
+			n += m.FailLink(index, !up) // rib_pic.go
+		}
+	}
+	if n > 0 {
+		slog.Info("backup paths: forwarding changed", "ifindex", index, "up", up, "prefixes", n)
+	}
+	if !up {
+		r.linkDown(index)
+	}
+}
+
+// linkDown handles an interface that went down.
 func (r *Router) linkDown(index int) {
 	r.stateMu.RLock()
 	bs := []*BGP{r.bgp}

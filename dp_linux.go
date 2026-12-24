@@ -20,10 +20,6 @@ import (
 const (
 	iflaInfoKind  = 1
 	iflaInfoData  = 2
-	iflaVxlanID   = 1
-	iflaVxlanLoc  = 4
-	iflaVxlanLrn  = 7
-	iflaVxlanPort = 15
 	ndaDst        = 1
 	ndaLLAddr     = 2
 	ndaMaster     = 9
@@ -43,6 +39,8 @@ type linuxEVPNDataplane struct {
 
 	mh    *linuxMH   // Ethernet segments (evpn_mh_linux.go)
 	ports *portWatch // EVPN access ports, used by the EVPN goroutine only
+
+	saSwept bool // evpn_single_linux.go
 }
 
 func newEVPNDataplane() (evpnDataplane, error) {
@@ -94,6 +92,24 @@ func ifIndex(name string) (int, error) {
 	return i.Index, nil
 }
 
+// ensureVXLAN creates the VXLAN device of a VNI. One left with another VTEP address or
+// VNI is made again: the kernel does not change the local address of a device.
+func (d *linuxEVPNDataplane) ensureVXLAN(name string, vni uint32, vtep netip.Addr) error {
+	if idx, err := ifIndex(name); err == nil {
+		b, err := d.nl.query(syscall.RTM_GETLINK, ifinfomsg(idx, 0, 0))
+		if err != nil || len(b) < syscall.SizeofIfInfomsg || !vxlanMoved(b[syscall.SizeofIfInfomsg:], vni, vtep) {
+			return nil
+		}
+		if err := d.deleteLink(name); err != nil {
+			return fmt.Errorf("replace vxlan %s: %w", name, err)
+		}
+	}
+	if err := d.createLink(name, "vxlan", vxlanLinkData(vni, vtep)); err != nil {
+		return fmt.Errorf("create vxlan %s: %w", name, err)
+	}
+	return nil
+}
+
 func (d *linuxEVPNDataplane) EnsureVNI(v *evpnVNI, vtep netip.Addr) error {
 	if _, err := ifIndex(v.bridge); err != nil {
 		if err := d.createLink(v.bridge, "bridge", nil); err != nil {
@@ -103,15 +119,8 @@ func (d *linuxEVPNDataplane) EnsureVNI(v *evpnVNI, vtep netip.Addr) error {
 			_ = d.nl.request(syscall.RTM_NEWLINK, 0, linkAliasBody(idx, evpnBridgeAlias))
 		}
 	}
-	if _, err := ifIndex(v.vxlan); err != nil {
-		data := rtattr(nil, iflaVxlanID, nlU32(v.vni))
-		l := vtep.As4()
-		data = rtattr(data, iflaVxlanLoc, l[:])
-		data = rtattr(data, iflaVxlanLrn, []byte{0})
-		data = rtattr(data, iflaVxlanPort, binary.BigEndian.AppendUint16(nil, 4789))
-		if err := d.createLink(v.vxlan, "vxlan", data); err != nil {
-			return fmt.Errorf("create vxlan %s: %w", v.vxlan, err)
-		}
+	if err := d.ensureVXLAN(v.vxlan, v.vni, vtep); err != nil {
+		return err
 	}
 	var err error
 	if v.brIdx, err = ifIndex(v.bridge); err != nil {
@@ -369,15 +378,8 @@ func (d *linuxEVPNDataplane) EnsureL3VNI(vrfIdx int, _, vni uint32, vtep netip.A
 			return 0, 0, fmt.Errorf("create %s: %w", br, err)
 		}
 	}
-	if _, err := ifIndex(vx); err != nil {
-		data := rtattr(nil, iflaVxlanID, nlU32(vni))
-		l := vtep.As4()
-		data = rtattr(data, iflaVxlanLoc, l[:])
-		data = rtattr(data, iflaVxlanLrn, []byte{0})
-		data = rtattr(data, iflaVxlanPort, binary.BigEndian.AppendUint16(nil, 4789))
-		if err := d.createLinkAttrs(vx, "vxlan", data, nil); err != nil {
-			return 0, 0, fmt.Errorf("create %s: %w", vx, err)
-		}
+	if err := d.ensureVXLAN(vx, vni, vtep); err != nil {
+		return 0, 0, err
 	}
 	brIdx, err := ifIndex(br)
 	if err != nil {
@@ -416,8 +418,7 @@ func (d *linuxEVPNDataplane) AddRMAC(brIdx, vxIdx int, vtep netip.Addr, rmac net
 	if err := d.AddRemoteMAC(&evpnVNI{brIdx: brIdx, vxIdx: vxIdx}, rmac, vtep); err != nil {
 		return err
 	}
-	// IPv4 routes use the VTEP as gateway, IPv6 routes its IPv4-mapped form
-	for _, nh := range []netip.Addr{vtep, netip.AddrFrom16(vtep.As16())} {
+	for _, nh := range vtepNextHops(vtep) {
 		fam := uint8(syscall.AF_INET)
 		if nh.Is6() {
 			fam = syscall.AF_INET6
@@ -434,7 +435,7 @@ func (d *linuxEVPNDataplane) AddRMAC(brIdx, vxIdx int, vtep netip.Addr, rmac net
 
 func (d *linuxEVPNDataplane) DelRMAC(brIdx, vxIdx int, vtep netip.Addr, rmac net.HardwareAddr) error {
 	var err1 error
-	for _, nh := range []netip.Addr{vtep, netip.AddrFrom16(vtep.As16())} {
+	for _, nh := range vtepNextHops(vtep) {
 		fam := uint8(syscall.AF_INET)
 		if nh.Is6() {
 			fam = syscall.AF_INET6

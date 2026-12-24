@@ -25,15 +25,17 @@ var routeCodes = map[string]string{
 	"leak":   "V", // routing: leaked from another VRF on this router (vrfleak.go)
 	ownProto: "L", // this router's address in another VRF (vrf_own.go)
 
-	"dhcp6-pd": "D", // DHCP area: a delegated prefix (dhcp6_route.go)
-	protoPPPoE: "P", // home-router area: a PPPoE client's default route (pppoe_route.go)
-	"nhrp":     "H", // tunnels area: an NHRP shortcut (nhrp.go)
-	protoIKEv2: "U", // IPsec: a pool of VPN clients (ipsec_access.go)
+	"dhcp6-pd":  "D", // DHCP area: a delegated prefix (dhcp6_route.go)
+	protoPPPoE:  "P", // home-router area: a PPPoE client's default route (pppoe_route.go)
+	"nhrp":      "H", // tunnels area: an NHRP shortcut (nhrp.go)
+	protoAccess: "N", // tunnels area: the way back into 464XLAT and MAP interfaces, 6rd prefixes (v6access.go)
+	protoIKEv2:  "U", // IPsec: a pool of VPN clients (ipsec_access.go)
 }
 
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
        B - BGP, O - OSPF, i - IS-IS, V - leaked from a VRF, P - PPPoE,
        L - this router's own address in another VRF, U - VPN clients (IKEv2),
+       N - 464XLAT, MAP and 6rd,
        > - selected route, * - FIB route, r - rejected route
 `
 
@@ -107,7 +109,7 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 		}
 		return fmt.Sprintf("%s %s [%d/%d] is directly connected, %s%s, %s", routeFlags(e), e.Prefix, e.Distance, e.Metric, staticDiscard[e.Type], leak, age)
 	}
-	if e.Proto == "connected" || (e.Proto == "static" || e.Proto == protoPPPoE || e.Proto == protoIKEv2) && !e.NextHop.IsValid() && len(e.Alt) == 0 {
+	if e.Proto == "connected" || (e.Proto == "static" || e.Proto == protoPPPoE || e.Proto == protoIKEv2 || e.Proto == protoAccess) && !e.NextHop.IsValid() && len(e.Alt) == 0 {
 		return fmt.Sprintf("%s %s is directly connected, %s, %s", routeFlags(e), e.Prefix, orDash(e.Iface), age)
 	}
 	via := "unknown"
@@ -160,7 +162,29 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 		col := len(routeFlags(e)) + 1 + len(e.Prefix.String()) + len(fmt.Sprintf(" [%d/%d]", e.Distance, e.Metric)) + 1
 		line += "\n  *" + strings.Repeat(" ", max(1, col-3)) + "via " + alt
 	}
+	if b := backupText(e); b != "" {
+		line += "\n   " + b
+	}
 	return line
+}
+
+// backupText describes the backup next hop of a selected route (rib_pic.go).
+func backupText(e RIBEntry) string {
+	b := e.Backup
+	if b == nil || !e.Selected {
+		return ""
+	}
+	s := "Backup via " + b.NextHop.String()
+	if e.BackupIface != "" {
+		s += ", " + e.BackupIface
+	}
+	if len(b.Labels) > 0 {
+		s += ", label " + labelsText(b.Labels)
+	}
+	if e.BackupActive {
+		s += ", in use"
+	}
+	return s
 }
 
 func orDash(s string) string {
@@ -250,7 +274,11 @@ func (c *cliCtx) showRouteDetail(fam, arg string) error {
 			}
 			fmt.Fprintf(c.out, "  %s directly connected, %s%s\n\n", fib, orDash(e.Iface), leak)
 		} else {
-			fmt.Fprintf(c.out, "  %s %s, via %s\n\n", fib, e.NextHop, orDash(e.Iface))
+			fmt.Fprintf(c.out, "  %s %s, via %s\n", fib, e.NextHop, orDash(e.Iface))
+			if b := backupText(e); b != "" {
+				fmt.Fprintf(c.out, "    %s\n", b)
+			}
+			fmt.Fprintln(c.out)
 		}
 	}
 	if !found {
@@ -319,7 +347,7 @@ func (c *cliCtx) showBGPSummary(fams ...string) error {
 	_ = c.get("/api/bgp/rib", &rib)
 	sys := c.bgpSystem()
 	if len(fams) == 0 {
-		fams = []string{"ipv4-unicast", "ipv6-unicast", "ipv4-labeled-unicast", "ipv6-labeled-unicast", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "l2vpn-evpn", "l2vpn-vpls"}
+		fams = []string{"ipv4-unicast", "ipv6-unicast", "ipv4-labeled-unicast", "ipv6-labeled-unicast", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "l2vpn-evpn", "l2vpn-vpls", "link-state"}
 	}
 	printed := false
 	for _, fam := range fams {
@@ -442,13 +470,18 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 		c.showNeighborTemplates(n)     // bgp_template.go
 		c.showNeighborGR(n.GR)         // cli_bgpgr.go
 		c.showNeighborRole(n.Role)     // bgp_role.go
+		c.showNeighborORF(n.ORF)       // bgp_orf.go
 		fmt.Fprintln(c.out, "  Message statistics:")
 		fmt.Fprintf(c.out, "    Total messages: %d received, %d sent\n", n.MsgIn, n.MsgOut)
 		if n.Malformed > 0 || n.Discarded > 0 {
 			fmt.Fprintf(c.out, "    Malformed updates: %d treated as withdrawn, %d attributes discarded\n", n.Malformed, n.Discarded)
 		}
+		c.showNeighborSlow(n.Slow) // bgp_slowpeer.go
 		if n.Oversize > 0 {
 			fmt.Fprintf(c.out, "    Routes not advertised (attributes too large for a message): %d\n", n.Oversize)
+		}
+		if n.LSIgnored > 0 {
+			fmt.Fprintf(c.out, "    Malformed link-state routes ignored: %d\n", n.LSIgnored)
 		}
 		fmt.Fprintf(c.out, "  Address families configured: %s\n", orNone(n.Configured))
 		if n.State == "Established" {
@@ -490,6 +523,10 @@ func bgpStatus(r BGPRouteStatus, rejected bool) string {
 	}
 	if r.Best {
 		st += ">"
+	} else if r.Backup {
+		st += "b" // bgp_pic.go
+	} else if r.BestExternal {
+		st += "x" // bgp_bestext.go
 	} else {
 		st += " "
 	}
@@ -505,6 +542,9 @@ func bgpStatus(r BGPRouteStatus, rejected bool) string {
 // showBGP prints the BGP table of one family; from limits to paths learned
 // from that neighbor ("show ip bgp neighbors A routes").
 func (c *cliCtx) showBGP(fam, from string) error {
+	if fam == "link-state" {
+		return c.showBGPLS("", from, false) // cli_bgpls.go
+	}
 	var rib []BGPRouteStatus
 	if err := c.get("/api/bgp/rib", &rib); err != nil {
 		return err
@@ -545,6 +585,10 @@ func (c *cliCtx) showBGPAdj(fam, addr, kind string) error {
 // (nbr), VPN families show the label and the extended communities instead of the weight:
 // whether the other side uses a VPN route depends on its route targets.
 func (c *cliCtx) showBGPTable(fam, from string, rib []BGPRouteStatus, nbr bool) error {
+	if fam == "link-state" {
+		c.showBGPLSTable(slices.DeleteFunc(rib, func(r BGPRouteStatus) bool { return r.Family != fam })) // cli_bgpls.go
+		return nil
+	}
 	// A best BGP path that lost to another protocol in the routing table is "r" (RIB-failure).
 	// That applies to unicast paths only, checked against the table of the instance shown.
 	// VPN paths are never installed as they are (they are imported into VRFs), and a VPN
@@ -568,7 +612,7 @@ func (c *cliCtx) showBGPTable(fam, from string, rib []BGPRouteStatus, nbr bool) 
 	}
 	fmt.Fprintf(c.out, "BGP table version is 0, local router ID is %s, %s\n", sys.RouterID, vrf)
 	fmt.Fprintf(c.out, "Default local pref 100, local AS %d\n", sys.ASN)
-	fmt.Fprintln(c.out, "Status codes:  * valid, > best, i internal, r RIB-failure")
+	fmt.Fprintln(c.out, "Status codes:  * valid, > best, i internal, r RIB-failure, b backup, x best-external")
 	fmt.Fprintln(c.out, "Origin codes:  i - IGP, e - EGP, ? - incomplete")
 	fmt.Fprintln(c.out)
 	var rows []BGPRouteStatus
@@ -721,7 +765,22 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 		} else if r.Best {
 			attrs = append(attrs, "best")
 		}
+		if r.Multipath {
+			attrs = append(attrs, "multipath")
+		}
+		if r.Backup {
+			attrs = append(attrs, "backup")
+		}
+		if r.BestExternal {
+			attrs = append(attrs, "best-external")
+		}
 		fmt.Fprintf(c.out, "      %s\n", strings.Join(attrs, ", "))
+		if r.AIGP != nil {
+			fmt.Fprintf(c.out, "      Accumulated IGP metric (AIGP): %d\n", *r.AIGP)
+		}
+		if r.Best && r.FIB != "" { // bgp_fibpending.go
+			fmt.Fprintf(c.out, "      Not advertised: installation in the forwarding table %s\n", r.FIB)
+		}
 		if r.OTC != 0 {
 			fmt.Fprintf(c.out, "      Only to customer: %d\n", r.OTC)
 		}

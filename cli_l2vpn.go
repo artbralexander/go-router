@@ -15,7 +15,7 @@ func init() { famTitle["l2vpn-vpls"] = "L2VPN VPLS" }
 // l2vpnShowNode is "show l2vpn ...".
 func l2vpnShowNode() *cliNode {
 	return kw("l2vpn", "L2VPN pseudowires and VPLS",
-		kw("evpn", "EVPN", esShowNode("ethernet-segment")), // cli_evpn_mh.go
+		l2vpnEVPNShowNode(), // evpn_mpls_unit.go
 		kw("atom", "Point-to-point and VPLS pseudowires",
 			atomVCNode()),
 		kw("vfi", "VPLS instances",
@@ -29,7 +29,7 @@ func l2vpnShowNode() *cliNode {
 // atomVCNode is "vc [detail]", under "show l2vpn atom" and "show mpls l2transport".
 func atomVCNode() *cliNode {
 	return kw("vc", "Pseudowires (virtual circuits)",
-		kw("detail", "Labels, transport, negotiation and counters").do(func(c *cliCtx, _ []string) error { return c.showL2VPNVC(true) }),
+		kw("detail", "Labels or L2TPv3 session, transport, negotiation and counters").do(func(c *cliCtx, _ []string) error { return c.showL2VPNVC(true) }),
 	).do(func(c *cliCtx, _ []string) error { return c.showL2VPNVC(false) })
 }
 
@@ -141,6 +141,10 @@ func (c *cliCtx) pwDetail(p L2VPNPWStatus) {
 	if !p.Up && p.Reason != "" {
 		fmt.Fprintf(o, "  Down reason: %s\n", p.Reason)
 	}
+	if x := p.L2TP; x != nil {
+		pwL2TPDetail(o, x)
+	}
+	_, l2tp := pwEncap(p)
 	stack := []string{}
 	for _, l := range p.Transport {
 		stack = append(stack, strconv.FormatUint(uint64(l), 10))
@@ -148,12 +152,14 @@ func (c *cliCtx) pwDetail(p L2VPNPWStatus) {
 	if p.RemoteLabel != 0 {
 		stack = append(stack, strconv.FormatUint(uint64(p.RemoteLabel), 10))
 	}
-	fmt.Fprintf(o, "    Output interface: %s, imposed label stack {%s}\n", orDash(p.OutIf), strings.Join(stack, " "))
-	fmt.Fprintf(o, "    Next hop: %s\n", orDash(p.NextHop))
+	if !l2tp {
+		fmt.Fprintf(o, "    Output interface: %s, imposed label stack {%s}\n", orDash(p.OutIf), strings.Join(stack, " "))
+		fmt.Fprintf(o, "    Next hop: %s\n", orDash(p.NextHop))
+	}
 	if !p.Since.IsZero() {
 		fmt.Fprintf(o, "  Last status change time: %s\n", fmtAge(p.Since, c.now()))
 	}
-	sig := map[string]string{"ldp": "LDP", "bgp": "BGP"}[p.Signal]
+	sig := map[string]string{"ldp": "LDP", "bgp": "BGP", pwSignalL2TP: "L2TPv3", pwSignalL2TPManual: "none (manual)"}[p.Signal]
 	if sig == "" {
 		sig = p.Signal
 	}
@@ -173,18 +179,20 @@ func (c *cliCtx) pwDetail(p L2VPNPWStatus) {
 	if p.Released != "" {
 		fmt.Fprintf(o, "    Label released by the peer: %s\n", p.Released)
 	}
-	fmt.Fprintf(o, "    MPLS VC labels: local %s, remote %s\n", l2LabelText(p.LocalLabel), l2LabelText(p.RemoteLabel))
+	if !l2tp {
+		fmt.Fprintf(o, "    MPLS VC labels: local %s, remote %s\n", l2LabelText(p.LocalLabel), l2LabelText(p.RemoteLabel))
+	}
 	remoteMTU := "-"
 	if p.RemoteMTU != 0 {
 		remoteMTU = strconv.Itoa(int(p.RemoteMTU))
 	}
 	fmt.Fprintf(o, "    MTU: local %d, remote %s\n", p.MTU, remoteMTU)
-	fmt.Fprintf(o, "    PW type: local %s, remote %s\n", p.Type, orDash(p.RemoteType))
-	cw := "off"
-	if p.CW {
-		cw = "on"
+	if l2tp {
+		fmt.Fprintf(o, "    PW type: %s\n", p.Type)
+	} else {
+		fmt.Fprintf(o, "    PW type: local %s, remote %s\n", p.Type, orDash(p.RemoteType))
+		fmt.Fprintf(o, "    Control word: %s\n", map[bool]string{true: "on", false: "off"}[p.CW])
 	}
-	fmt.Fprintf(o, "    Control word: %s\n", cw)
 	if p.RemoteDesc != "" {
 		fmt.Fprintf(o, "    Remote interface description: %s\n", p.RemoteDesc)
 	}

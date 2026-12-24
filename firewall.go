@@ -25,6 +25,7 @@ type FirewallConfig struct {
 	AccessLists   []AccessList  `json:"access_lists,omitempty"`
 	NATPools      []NATPool     `json:"nat_pools,omitempty"`
 	SourceNAT     []SourceNAT   `json:"source_nat,omitempty"`
+	MACsec        []string      `json:"-"`                     // ports with MACsec, set by validateMACsec: XDP cannot filter there
 	OutsideNAT    []OutsideNAT  `json:"outside_nat,omitempty"` // ip nat outside source (nat_outside.go)
 	PortForwards  []StaticNAT   `json:"port_forwards"`
 	NAT66         []NAT66Prefix `json:"nat66,omitempty"`
@@ -67,8 +68,13 @@ type FirewallConfig struct {
 	MACAccessGroups []MACAccessGroup `json:"mac_access_groups,omitempty"`
 	// NATSourceRules are VyOS-style "nat source rule N" blocks (nat_rule.go)
 	NATSourceRules []NATSourceRule `json:"nat_source_rules,omitempty"`
+	// CGN is carrier-grade NAT: "ip nat settings" and what belongs to it (cgnat.go)
+	CGN *CGNConfig `json:"cgn,omitempty"`
 	// l2Ports are the layer 2 ports, by kind, bound before compiling (fw_bridge.go)
 	l2Ports map[string]string
+
+	// portMap is what port mapping needs of the ruleset, bound before compiling (portmap.go)
+	portMap *pmForward
 
 	// groups are the configuration's object groups (Config.ObjectGroups), bound by
 	// bindObjectGroups before the firewall is compiled
@@ -382,10 +388,12 @@ func compileRouterFirewallOpts(c *Config, opts fwCompileOpts) (string, *fwPolicy
 	}
 	bindNATVRFs(c)
 	c.Firewall.l2Ports = l2FilterPorts(c)
+	c.Firewall.portMap = pmForwardOf(c)
 	n64, err := planNAT64(c)
 	if err != nil {
 		return "", nil, err
 	}
+	opts.Forward = accessForwardRules(c)
 	return compileRulesetOpts(c.Firewall, c.DHCP6, controlPlaneRules(c), c.vrfOf, n64, opts)
 }
 
@@ -497,6 +505,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	}
 	pol.ExtraGroups = ctExcludeGroups(c)
 	fwGroupDecls(pol, zbf, w)
+	c.portMap.decls(w)
 	// the zone firewall's chains, and the jumps into them
 	zbfIn, zbfFwd, zbfOut := zbf.chains(w, vrfOf)
 	w("  chain input {")
@@ -545,6 +554,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 		return "", nil, err
 	}
 	tr.snat4 = append(tr.snat4, snat64...)
+	fwd64 = append(fwd64, opts.Forward...)
 	w("  chain forward {")
 	w("    type filter hook forward priority filter; policy %s;", fwdPol)
 	if c.MSSClamp {
@@ -559,6 +569,9 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	}
 	for _, l := range chains["forward"] {
 		w("    %s", l)
+	}
+	if err := c.portMap.rules(from, inVRF); err != nil {
+		return "", nil, err
 	}
 	for _, l := range fwd64 {
 		w("    %s", l)
@@ -602,7 +615,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	w("}")
 	// NAT: IPv4 and IPv6 need their own tables, loaded only when used
 	nat := func(family string, lists, dnat, snat []string) {
-		if len(dnat)+len(snat) == 0 {
+		if len(dnat)+len(snat) == 0 && (family != "ip" || len(tr.zones) == 0) {
 			return
 		}
 		w("table %s bgprouter_nat {", family)
@@ -655,6 +668,7 @@ func syncFirewall(c *Config) error {
 			bridgeTableRemove()
 		}
 		fwAccel.reset()
+		portMaps.noFirewall()
 	} else if err := loadFirewall(c); err != nil {
 		return err
 	}
@@ -701,7 +715,8 @@ func loadFirewall(c *Config) error {
 			script = keepCounters(script, fwParseCounters(data))
 			script = dynKeepMembers(script, c, dynParseSets(data))
 		}
-		script = natBind.keep(script) // one-to-one NAT pools (nat_pool11.go)
+		script = natBind.keep(script)  // one-to-one NAT pools (nat_pool11.go)
+		script = portMaps.keep(script) // port mappings (portmap_engine.go)
 		err = fibHint(runNft(script))
 		if err != nil && pol.hasSynProxy() && !opts.NoSynProxy && strings.Contains(err.Error(), "synproxy") {
 			opts.NoSynProxy = true
@@ -799,13 +814,17 @@ func firewallStatus() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("nft: %s", strings.TrimSpace(string(out)))
 	}
-	for _, t := range []string{"bgprouter_nat", "bgprouter_rpf"} {
+	for _, t := range []string{"bgprouter_nat", "bgprouter_rpf", pmTable} {
 		for _, family := range []string{"ip", "ip6"} {
 			// the NAT and reverse-path tables only exist when used
 			if more, err := exec.Command("nft", nftListArgs("list", "table", family, t)...).Output(); err == nil {
 				out = append(out, more...)
 			}
 		}
+	}
+	// carrier-grade NAT's, without the elements: a subscriber has several
+	if more, err := exec.Command("nft", "-t", "list", "table", "ip", cgnTable).Output(); err == nil {
+		out = append(out, more...)
 	}
 	return string(out), nil
 }

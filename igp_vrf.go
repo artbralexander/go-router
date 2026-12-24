@@ -108,6 +108,10 @@ func (c *Config) validateVRFIGPs() error {
 			}
 			return nil
 		}
+		if in.OSPF != nil && in.OSPF.LinkState != nil || in.OSPF6 != nil && in.OSPF6.LinkState != nil || in.OSPF6v4 != nil && in.OSPF6v4.LinkState != nil ||
+			in.ISIS != nil && in.ISIS.LinkState != nil {
+			return check(errLSVRF) // bgp_ls.go
+		}
 		if o := in.OSPF; o != nil {
 			if err := check(validateOSPFBase(o)); err != nil {
 				return err
@@ -151,6 +155,12 @@ func (c *Config) validateVRFIGPs() error {
 		if s := in.ISIS; s != nil {
 			if s.Tag != "" && !validISISTag(s.Tag) {
 				return check(fmt.Errorf("isis: bad area tag %q", s.Tag))
+			}
+			if s.LDPSync {
+				return check(fmt.Errorf("isis: mpls ldp sync runs in the default instance only"))
+			}
+			if s.GR.restart() {
+				return check(fmt.Errorf("isis: graceful restart (restarting side) runs in the default instance only; the helper side works in a vrf"))
 			}
 			for _, ic := range s.Interfaces {
 				if err := c.checkIGPIface("isis", in.VRF, ic.Name, ic.Address); err != nil {
@@ -505,7 +515,7 @@ func (r *Router) vrfIGPUnits(vrf string) []*unit {
 			return newOSPFIn(vrf, cfg, effectiveRID(cfg.RouterID, c.routerID), rib)
 		},
 		func(o *OSPF, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
-		func(c *OSPFConfig) []string { return append(c.routeMaps(), ospfFilterLists(c)...) })
+		func(c *OSPFConfig) []string { return append(c.policyRefs(), ospfFilterLists(c)...) })
 	ospf6At := func(name string, field **OSPF6, v4 bool) *unit {
 		conf := vrfOSPF6Conf(vrf, v4)
 		return igpUnit(r, name+" vrf "+vrf, field, conf, ospf6RestartReason,
@@ -517,7 +527,7 @@ func (r *Router) vrfIGPUnits(vrf string) []*unit {
 				return newOSPF6In(vrf, conf(c), c.ospf6RouterID(vrf, v4), rib)
 			},
 			func(o *OSPF6, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
-			func(c *OSPF6Config) []string { return c.routeMaps() })
+			func(c *OSPF6Config) []string { return append(c.policyRefs(), c.filterLists()...) })
 	}
 	ospf6, ospf6v4 := ospf6At("ospf6", &h.ospf6, false), ospf6At(ospf6IPv4, &h.ospf6v4, true)
 	isis := igpUnit(r, "isis vrf "+vrf, &h.isis, vrfISISConf(vrf), isisRestartReason,

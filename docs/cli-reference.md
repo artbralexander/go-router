@@ -122,6 +122,31 @@ from the `linux` shell:
 | `show port-security address` | The secure MAC addresses, configured or learned, per port |
 | `clear spanning-tree detected-protocols [interface WORD]` | Try the rapid protocol again on ports that fell back to 802.1D |
 | `clear port-security all\|dynamic [interface WORD]` | Forget learned secure addresses and bring err-disabled ports back up |
+| `show authentication sessions` | Hosts on the ports with access control: MAC, method (`dot1x`, `mab`), domain, status, session ID ([dot1x.md](dot1x.md#show-and-clear)) |
+| `show authentication sessions details` | The same with user, VLAN, access list, timers, server, counters, and why a host is refused |
+| `show authentication sessions interface WORD` | The hosts of one port |
+| `show authentication sessions interface WORD details` | The same with details |
+| `show authentication sessions mac H.H.H` | One host, with details |
+| `show authentication sessions mac H.H.H details` | The same |
+| `show dot1x` | Whether 802.1X is on, the CoA listener and its counters, settings that leave a port open or closed for good |
+| `show dot1x all` | Every port with access control: mode, state, VLAN in effect, violations, timers |
+| `show dot1x all details` | The same with the hosts of each port |
+| `show dot1x all statistics` | EAPOL counters of every port |
+| `show dot1x interface WORD` | One port: mode, state, VLAN in effect, violations, timers |
+| `show dot1x interface WORD details` | The same with its hosts |
+| `show dot1x interface WORD statistics` | Its EAPOL counters |
+| `show dot1x statistics` | The same as `show dot1x all statistics` |
+| `clear authentication sessions [interface WORD\|mac H.H.H]` | End sessions; except with `mac` this also brings back up ports that port access control err-disabled |
+| `dot1x re-authenticate interface WORD` | Authenticate the hosts of a port again; they keep their access meanwhile |
+| `show macsec` | Ports with MACsec: secured or why not, cipher, traffic key, peers, counters ([macsec.md](macsec.md#show-and-clear)) |
+| `show macsec interface WORD` | One port |
+| `show macsec summary` | One line per port |
+| `show mka sessions` | Key agreement, one line per port and key: source, status, key server, peers |
+| `show mka sessions detail` | The same with member IDs and every peer |
+| `show mka sessions interface WORD` | The keys of one port |
+| `show mka sessions interface WORD detail` | The same with details |
+| `show mka statistics` | Key agreement messages sent, received and refused by reason, and traffic keys, per port |
+| `clear mka sessions [interface WORD]` | Start the key agreement again; a must-secure port is closed until it is done |
 | `show ip dhcp snooping` | DHCP snooping: VLANs, checks, ports with trust and rate limit ([lan-guard.md](lan-guard.md)) |
 | `show ip dhcp snooping binding` | Learned IPv4 bindings: address, MAC, lease, VLAN, port |
 | `show ip dhcp snooping binding interface WORD` | Those of one port |
@@ -201,15 +226,40 @@ from the `linux` shell:
 | `show ip mroute A.B.C.D` | The entries of one group (or source) |
 | `show ip mroute A.B.C.D A.B.C.D` | One group and source, in either order |
 | `show ip mroute count` | Packets forwarded per source and group |
+| `show ip mroute static` | The `ip mroute` lines, and whether each is usable |
+| `show ip rpf A.B.C.D` | Where multicast from an address is expected: interface, neighbor, and the route that decides (static, multicast BGP, unicast); `show ip rpf vrf NAME A.B.C.D` |
+| `show ip msdp summary` | MSDP peers, one line each: AS, state, uptime, resets, sources learned. `vrf NAME` after `msdp` for a VRF |
+| `show ip msdp peer` | MSDP peers in detail: state, last error, mesh group, filters, limit, message counters |
+| `show ip msdp peer A.B.C.D` | One peer |
+| `show ip msdp sa-cache` | Active sources: learned from peers, and our own (`local`); `joined` when this router has receivers for them |
+| `show ip msdp sa-cache A.B.C.D` | Those of one group or source |
 | `show ip igmp groups` | IGMP group membership |
 | `show ip igmp groups detail` | With sources, blocked sources and timers |
-| `show ip igmp interface` | IGMP interface information |
+| `show ip igmp interface` | IGMP interface information, with the memberships against the limit and how many were refused |
+| `show ipv6 pim neighbor` | IPv6 PIM neighbors. `show ipv6 pim`, `mroute`, `mld` and `rpf` take `vrf NAME` after that word |
+| `show ipv6 pim neighbor WORD` | Neighbors on one interface |
+| `show ipv6 pim interface` | IPv6 PIM interfaces, and those that do not run, with the reason |
+| `show ipv6 pim interface WORD` | One interface |
+| `show ipv6 pim group-map` | Group ranges with their RPs: static, bootstrap, embedded |
+| `show ipv6 pim group-map X:X::X` | The RP used for one group |
+| `show ipv6 pim bsr election` | The bootstrap router and this router's candidate roles |
+| `show ipv6 pim bsr rp-cache` | The candidate RPs known from the bootstrap router |
+| `show ipv6 pim assert` | Assert winners and losers per interface |
+| `show ipv6 mroute` | IPv6 multicast routing table |
+| `show ipv6 mroute X:X::X` | The entries of one group (or source) |
+| `show ipv6 mroute X:X::X X:X::X` | One group and source |
+| `show ipv6 mroute count` | Packets forwarded per source and group |
+| `show ipv6 mld groups` | MLD group membership |
+| `show ipv6 mld groups detail` | With sources, blocked sources and timers |
+| `show ipv6 mld interface` | MLD interface information, limits and refusals |
+| `show ipv6 rpf X:X::X` | Where multicast from an address is expected |
 | `show ip arp` | IP ARP table of the default VRF: address, MAC, kernel state (`PERMANENT` for `arp` entries, `REACHABLE`, `STALE`, `FAILED`, ...) and interface. `show ip arp vrf NAME` for a VRF |
 | `show ip arp WORD` | Only this interface |
 | `show ip route` | IP routing table. The letters are explained above the routes; `L` is the router's own address in another VRF ([vrf-vpn.md](vrf-vpn.md#the-routers-own-addresses)) |
 | `show ip route A.B.C.D` | Network in the routing table (longest match) |
 | `show ip route A.B.C.D/M` | Exact prefix |
 | `show ip route summary` | Summary of all routes |
+| `show ip route repair-paths`, `show ip route repair-paths PREFIX` | Routes with a repair path (`Backup via ...`, `in use` while it forwards): from [fast reroute](routing.md#fast-reroute) or [BGP](routing.md#backup-paths-pic); one prefix, or the longest match of an address |
 | `show ip route connected` | Connected routes |
 | `show ip route static` | Static routes |
 | `show ip route pppoe` | Default routes of PPPoE clients (`P`; `show ipv6 route pppoe` too) |
@@ -244,6 +294,7 @@ from the `linux` shell:
 | `show ipv6 route X:X::X` | Network in the routing table (longest match) |
 | `show ipv6 route X:X::X/M` | Exact prefix |
 | `show ipv6 route summary` | Summary of all routes |
+| `show ipv6 route repair-paths`, `show ipv6 route repair-paths PREFIX` | The same for IPv6 |
 | `show ipv6 route connected` | Connected routes |
 | `show ipv6 route static` | Static routes |
 | `show ipv6 route bgp` | Bgp routes |
@@ -309,6 +360,7 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 |---|---|
 | `show ip bgp` | BGP information |
 | `show ip bgp summary` | Summary of BGP neighbor status |
+| `show ip bgp summary slow` | Neighbors that read their updates too slowly |
 | `show ip bgp dampened-paths` | Display paths suppressed due to dampening |
 | `show ip bgp flap-statistics` | Display flap statistics of routes |
 | `show ip bgp A.B.C.D` | Network in the BGP routing table (longest match) |
@@ -339,14 +391,17 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ip bgp neighbors A.B.C.D` | Neighbor address |
 | `show ip bgp neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show ip bgp neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show ip bgp neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show ip bgp neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show ip bgp neighbors X:X::X` | IPv6 neighbor address |
 | `show ip bgp neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show ip bgp neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show ip bgp neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show ip bgp neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show ip bgp neighbors IFNAME` | Interface of an unnumbered neighbor. The first line is `BGP neighbor on eth1: fe80::..., remote AS ...` with the learned address; then the local address, the routers heard on the link, which router advertisements announce this router, why no session can start (JSON `unnumbered`: `address`, `local`, `routers`, `problem`, `own_ra`, `configured_ra`, `extended_nexthop`). See [routing.md](routing.md#bgp-unnumbered) |
 | `show ip bgp neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show ip bgp neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show ip bgp neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show ip bgp neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp` | BGP information |
 | `show bgp all summary` | The same per-family summary as `show bgp summary`: one block per address family with the neighbors configured or negotiated in it (`NoNeg` for a family configured but not negotiated) |
@@ -355,18 +410,22 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp neighbors A.B.C.D` | Neighbor address |
 | `show bgp neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp neighbors X:X::X` | IPv6 neighbor address |
 | `show bgp neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp neighbors IFNAME` | Interface of an unnumbered neighbor. The first line is `BGP neighbor on eth1: fe80::..., remote AS ...` with the learned address; then the local address, the routers heard on the link, which router advertisements announce this router, why no session can start (JSON `unnumbered`: `address`, `local`, `routers`, `problem`, `own_ra`, `configured_ra`, `extended_nexthop`). See [routing.md](routing.md#bgp-unnumbered) |
 | `show bgp neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4` | Address family |
 | `show bgp ipv4 unicast` | Address Family modifier |
 | `show bgp ipv4 unicast summary` | Summary of BGP neighbor status |
+| `show bgp ipv4 unicast summary slow` | Neighbors that read their updates too slowly |
 | `show bgp ipv4 unicast dampened-paths` | Display paths suppressed due to dampening |
 | `show bgp ipv4 unicast flap-statistics` | Display flap statistics of routes |
 | `show bgp ipv4 unicast rpki servers` | Same as `show ip bgp rpki servers` |
@@ -398,17 +457,21 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp ipv4 unicast neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv4 unicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 unicast neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 unicast neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 unicast neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4 unicast neighbors X:X::X` | IPv6 neighbor address |
 | `show bgp ipv4 unicast neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 unicast neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 unicast neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 unicast neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4 unicast neighbors IFNAME` | Interface of an unnumbered neighbor |
 | `show bgp ipv4 unicast neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 unicast neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 unicast neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 unicast neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4 multicast` | Address Family modifier |
 | `show bgp ipv4 multicast summary` | Summary of BGP neighbor status |
+| `show bgp ipv4 multicast summary slow` | Neighbors that read their updates too slowly |
 | `show bgp ipv4 multicast A.B.C.D` | Network in the BGP routing table (longest match) |
 | `show bgp ipv4 multicast A.B.C.D/M` | Exact prefix |
 | `show bgp ipv4 multicast A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
@@ -421,17 +484,21 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp ipv4 multicast neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv4 multicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 multicast neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 multicast neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 multicast neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4 multicast neighbors X:X::X` | IPv6 neighbor address |
 | `show bgp ipv4 multicast neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 multicast neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 multicast neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 multicast neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4 multicast neighbors IFNAME` | Interface of an unnumbered neighbor |
 | `show bgp ipv4 multicast neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 multicast neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 multicast neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 multicast neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4 vpn` | VPN Address Family modifier |
 | `show bgp ipv4 vpn summary` | Summary of BGP neighbor status |
+| `show bgp ipv4 vpn summary slow` | Neighbors that read their updates too slowly |
 | `show bgp ipv4 vpn A.B.C.D` | Network in the BGP routing table (longest match) |
 | `show bgp ipv4 vpn A.B.C.D/M` | Exact prefix |
 | `show bgp ipv4 vpn A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
@@ -444,14 +511,17 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp ipv4 vpn neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv4 vpn neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 vpn neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 vpn neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 vpn neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4 vpn neighbors X:X::X` | IPv6 neighbor address |
 | `show bgp ipv4 vpn neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 vpn neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 vpn neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 vpn neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv4 vpn neighbors IFNAME` | Interface of an unnumbered neighbor |
 | `show bgp ipv4 vpn neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv4 vpn neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 vpn neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv4 vpn neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp vpnv4 unicast` | IOS spelling of `show bgp ipv4 vpn` |
 | `show bgp vpnv4 unicast all` | Every VPNv4 route, all route distinguishers |
@@ -460,18 +530,22 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp vpnv4 unicast all neighbors A.B.C.D` | The neighbor in detail |
 | `show bgp vpnv4 unicast all neighbors A.B.C.D routes` | VPNv4 routes learned from the neighbor (after inbound policy and the route-target filter), with RD, label and extended communities |
 | `show bgp vpnv4 unicast all neighbors A.B.C.D received-routes` | VPNv4 routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp vpnv4 unicast all neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp vpnv4 unicast all neighbors A.B.C.D advertised-routes` | VPNv4 routes sent to the neighbor: RD, prefix, next hop, label and the extended communities (`RT:` route targets) they carry. A route listed here has been sent; whether the neighbor keeps it depends on the route targets it imports |
 | `show bgp vpnv4 unicast all neighbors X:X::X` | The neighbor in detail |
 | `show bgp vpnv4 unicast all neighbors X:X::X routes` | VPNv4 routes learned from the neighbor (after inbound policy and the route-target filter), with RD, label and extended communities |
 | `show bgp vpnv4 unicast all neighbors X:X::X received-routes` | VPNv4 routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp vpnv4 unicast all neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp vpnv4 unicast all neighbors X:X::X advertised-routes` | VPNv4 routes sent to the neighbor: RD, prefix, next hop, label and the extended communities (`RT:` route targets) they carry. A route listed here has been sent; whether the neighbor keeps it depends on the route targets it imports |
 | `show bgp vpnv4 unicast all neighbors IFNAME` | Interface of an unnumbered neighbor |
 | `show bgp vpnv4 unicast all neighbors IFNAME routes` | VPNv4 routes learned from the neighbor (after inbound policy and the route-target filter), with RD, label and extended communities |
 | `show bgp vpnv4 unicast all neighbors IFNAME received-routes` | VPNv4 routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp vpnv4 unicast all neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp vpnv4 unicast all neighbors IFNAME advertised-routes` | VPNv4 routes sent to the neighbor: RD, prefix, next hop, label and the extended communities (`RT:` route targets) they carry. A route listed here has been sent; whether the neighbor keeps it depends on the route targets it imports |
 | `show bgp ipv6` | Address family |
 | `show bgp ipv6 unicast` | Address Family modifier |
 | `show bgp ipv6 unicast summary` | Summary of BGP neighbor status |
+| `show bgp ipv6 unicast summary slow` | Neighbors that read their updates too slowly |
 | `show bgp ipv6 unicast dampened-paths` | Display paths suppressed due to dampening |
 | `show bgp ipv6 unicast flap-statistics` | Display flap statistics of routes |
 | `show bgp ipv6 unicast X:X::X` | Network in the BGP routing table (longest match) |
@@ -487,17 +561,21 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp ipv6 unicast neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv6 unicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 unicast neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 unicast neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 unicast neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv6 unicast neighbors X:X::X` | IPv6 neighbor address |
 | `show bgp ipv6 unicast neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 unicast neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 unicast neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 unicast neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv6 unicast neighbors IFNAME` | Interface of an unnumbered neighbor |
 | `show bgp ipv6 unicast neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 unicast neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 unicast neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 unicast neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv6 multicast` | Address Family modifier |
 | `show bgp ipv6 multicast summary` | Summary of BGP neighbor status |
+| `show bgp ipv6 multicast summary slow` | Neighbors that read their updates too slowly |
 | `show bgp ipv6 multicast X:X::X` | Network in the BGP routing table (longest match) |
 | `show bgp ipv6 multicast X:X::X/M` | Exact prefix |
 | `show bgp ipv6 multicast X:X::X/M longer-prefixes` | The prefix and the more specific routes it covers |
@@ -510,17 +588,21 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp ipv6 multicast neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv6 multicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 multicast neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 multicast neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 multicast neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv6 multicast neighbors X:X::X` | IPv6 neighbor address |
 | `show bgp ipv6 multicast neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 multicast neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 multicast neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 multicast neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv6 multicast neighbors IFNAME` | Interface of an unnumbered neighbor |
 | `show bgp ipv6 multicast neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 multicast neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 multicast neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 multicast neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv6 vpn` | VPN Address Family modifier |
 | `show bgp ipv6 vpn summary` | Summary of BGP neighbor status |
+| `show bgp ipv6 vpn summary slow` | Neighbors that read their updates too slowly |
 | `show bgp ipv6 vpn X:X::X` | Network in the BGP routing table (longest match) |
 | `show bgp ipv6 vpn X:X::X/M` | Exact prefix |
 | `show bgp ipv6 vpn X:X::X/M longer-prefixes` | The prefix and the more specific routes it covers |
@@ -533,14 +615,17 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp ipv6 vpn neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv6 vpn neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 vpn neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 vpn neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 vpn neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv6 vpn neighbors X:X::X` | IPv6 neighbor address |
 | `show bgp ipv6 vpn neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 vpn neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 vpn neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 vpn neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp ipv6 vpn neighbors IFNAME` | Interface of an unnumbered neighbor |
 | `show bgp ipv6 vpn neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp ipv6 vpn neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 vpn neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp ipv6 vpn neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp vpnv6 unicast` | IOS spelling of `show bgp ipv6 vpn` |
 | `show bgp vpnv6 unicast all` | Every VPNv6 route |
@@ -549,17 +634,48 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp vpnv6 unicast all neighbors A.B.C.D` | The neighbor in detail |
 | `show bgp vpnv6 unicast all neighbors A.B.C.D routes` | VPNv6 routes learned from the neighbor (after inbound policy and the route-target filter), with RD, label and extended communities |
 | `show bgp vpnv6 unicast all neighbors A.B.C.D received-routes` | VPNv6 routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp vpnv6 unicast all neighbors A.B.C.D received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp vpnv6 unicast all neighbors A.B.C.D advertised-routes` | VPNv6 routes sent to the neighbor: RD, prefix, next hop, label and the extended communities (`RT:` route targets) they carry. A route listed here has been sent; whether the neighbor keeps it depends on the route targets it imports |
 | `show bgp vpnv6 unicast all neighbors X:X::X` | The neighbor in detail |
 | `show bgp vpnv6 unicast all neighbors X:X::X routes` | VPNv6 routes learned from the neighbor (after inbound policy and the route-target filter), with RD, label and extended communities |
 | `show bgp vpnv6 unicast all neighbors X:X::X received-routes` | VPNv6 routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp vpnv6 unicast all neighbors X:X::X received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp vpnv6 unicast all neighbors X:X::X advertised-routes` | VPNv6 routes sent to the neighbor: RD, prefix, next hop, label and the extended communities (`RT:` route targets) they carry. A route listed here has been sent; whether the neighbor keeps it depends on the route targets it imports |
 | `show bgp vpnv6 unicast all neighbors IFNAME` | Interface of an unnumbered neighbor |
 | `show bgp vpnv6 unicast all neighbors IFNAME routes` | VPNv6 routes learned from the neighbor (after inbound policy and the route-target filter), with RD, label and extended communities |
 | `show bgp vpnv6 unicast all neighbors IFNAME received-routes` | VPNv6 routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp vpnv6 unicast all neighbors IFNAME received prefix-filter` | Outbound route filter (prefix-list) received from the neighbor |
 | `show bgp vpnv6 unicast all neighbors IFNAME advertised-routes` | VPNv6 routes sent to the neighbor: RD, prefix, next hop, label and the extended communities (`RT:` route targets) they carry. A route listed here has been sent; whether the neighbor keeps it depends on the route targets it imports |
 | `show bgp l2vpn evpn` | Ethernet VPN |
 | `show bgp l2vpn evpn summary` | Summary of BGP neighbor status |
+| `show bgp l2vpn evpn summary slow` | Neighbors that read their updates too slowly |
+| `show bgp link-state link-state` | Link-state routes (RFC 9552) in the notation of IOS XE, with next hop, metric, local preference and AS path. `[V]` is a node, `[E]` a link, `[T]` a prefix; the header explains the other letters |
+| `show bgp link-state link-state detail` | The same with every descriptor and attribute explained, and the paths. TLVs this router does not know are shown by number, in hex |
+| `show bgp link-state link-state node` | Routers and LAN pseudonodes only |
+| `show bgp link-state link-state node detail` | Routers and LAN pseudonodes only, with every descriptor and attribute |
+| `show bgp link-state link-state link` | Links only |
+| `show bgp link-state link-state link detail` | Links only, with every descriptor and attribute |
+| `show bgp link-state link-state prefix` | IPv4 and IPv6 prefixes only |
+| `show bgp link-state link-state prefix detail` | IPv4 and IPv6 prefixes only, with every descriptor and attribute |
+| `show bgp link-state link-state sources` | What `distribute link-state` adds: per database its size, the routes made of it, how many were advertised and withdrawn, and whether a change waits for the throttle timer |
+| `show bgp link-state link-state summary` | Neighbors with the family |
+| `show bgp link-state` | The same as `show bgp link-state link-state` |
+| `show bgp link-state link-state neighbors` | The neighbors in full, as `show bgp neighbors` |
+| `show bgp link-state link-state neighbors A.B.C.D` | One neighbor by IPv4 address |
+| `show bgp link-state link-state neighbors A.B.C.D routes` | Link-state routes learned from the neighbor (after inbound policy) |
+| `show bgp link-state link-state neighbors A.B.C.D received-routes` | Link-state routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp link-state link-state neighbors A.B.C.D advertised-routes` | Link-state routes advertised to the neighbor |
+| `show bgp link-state link-state neighbors A.B.C.D received prefix-filter` | Always empty: outbound route filters do not apply to link state |
+| `show bgp link-state link-state neighbors X:X::X` | One neighbor by IPv6 address |
+| `show bgp link-state link-state neighbors X:X::X routes` | Link-state routes learned from the neighbor (after inbound policy) |
+| `show bgp link-state link-state neighbors X:X::X received-routes` | Link-state routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp link-state link-state neighbors X:X::X advertised-routes` | Link-state routes advertised to the neighbor |
+| `show bgp link-state link-state neighbors X:X::X received prefix-filter` | Always empty: outbound route filters do not apply to link state |
+| `show bgp link-state link-state neighbors IFNAME` | One unnumbered neighbor by interface |
+| `show bgp link-state link-state neighbors IFNAME routes` | Link-state routes learned from the neighbor (after inbound policy) |
+| `show bgp link-state link-state neighbors IFNAME received-routes` | Link-state routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp link-state link-state neighbors IFNAME advertised-routes` | Link-state routes advertised to the neighbor |
+| `show bgp link-state link-state neighbors IFNAME received prefix-filter` | Always empty: outbound route filters do not apply to link state |
 | `show bgp l2vpn vpls` | VPLS routes: auto-discovery (`RD ... PE ...`) and label blocks (`RD ... VE N offset M`) with their label range (`base-last`), next hop and extended communities |
 | `show bgp l2vpn vpls summary` | Neighbors with the `l2vpn vpls` family |
 | `show bgp community-list` | List community-list |
@@ -575,7 +691,7 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 
 | Command | Shows |
 |---|---|
-| `show ip ospf` | OSPF information, including graceful restart (configured, in progress, last restart, neighbors helped) |
+| `show ip ospf` | OSPF information, including graceful restart (configured, in progress, last restart, neighbors helped) and the [OSPFv2 options](configuration.md#ospfv2-options) in effect: ABR type, RFC 1583, prefix suppression, `max-lsa` (LSAs now, time until OSPF starts again), redistribution limit. `/api/ospf`: `options`, and per interface `options` |
 | `show key chain` | Key chains: each key's algorithm, whether it has a key string, its send and accept lifetimes, whether they hold now, and the key a protocol sends with (`(sending)`); never the key strings |
 | `show key chain WORD` | One key chain |
 | `show ip ospf neighbor` | Neighbor list; on `non-broadcast` and `point-to-multipoint non-broadcast` interfaces a configured neighbor not heard from is listed as `Down` with router ID 0.0.0.0 |
@@ -585,6 +701,8 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ip ospf interface IFNAME` | One interface |
 | `show ip ospf interface brief` | One line per interface: area, address, cost, state, neighbors full/all |
 | `show ip ospf border-routers` | Routes to area border and AS boundary routers: cost, next hops, role, area |
+| `show ip ospf fast-reroute`, `show ip ospf fast-reroute PREFIX` | Per prefix: metric, next hops, the [repair path](routing.md#fast-reroute) with its router, metric and attributes (what it protects against), or why there is none |
+| `show ip ospf fast-reroute prefix-summary` | Per area: prefixes, how many are protected, with priority high, node-protected; time of the computation |
 | `show ip ospf summary-address` | Every `summary-address` and `area A nssa range`: whether it is advertised, how many own and translated externals it covers, its metric |
 | `show ip ospf virtual-links` | Virtual links: state, transit area, interface, cost, timers, authentication |
 | `show ip ospf database router`, `show ip ospf database router A.B.C.D`, `show ip ospf database router adv-router A.B.C.D`, `show ip ospf database router self-originate`, `show ip ospf database router A.B.C.D adv-router A.B.C.D`, `show ip ospf database router A.B.C.D self-originate` | Router LSAs with flags and links: all, one link state ID, those of one advertising router, or this router's own |
@@ -601,11 +719,21 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ipv6 ospf` | OSPFv3 information, including graceful restart |
 | `show ipv6 ospf neighbor` | Neighbor list |
 | `show ipv6 ospf interface` | Interface information |
+| `show ipv6 ospf interface WORD` | One interface, with its timers and options |
+| `show ipv6 ospf interface brief` | One line per interface, `Nbrs F/C`: full and all neighbors |
 | `show ipv6 ospf database` | Database summary |
 | `show ipv6 ospf route` | OSPFv3 routing table |
+| `show ipv6 ospf border-routers`, `show ospfv3 border-routers` | Border routers (ABR) and ASBRs with area, cost and next hops |
+| `show ipv6 ospf fast-reroute`, `show ipv6 ospf fast-reroute PREFIX`, `show ipv6 ospf fast-reroute prefix-summary`, `show ospfv3 fast-reroute`, `show ospfv3 fast-reroute PREFIX`, `show ospfv3 fast-reroute prefix-summary` | Repair paths of OSPFv3, as for `show ip ospf fast-reroute` |
+| `show ipv6 ospf summary-prefix`, `show ospfv3 summary-prefix` | Each `summary-prefix` and `nssa range`, how many routes it covers, metric and tag |
+| `show ipv6 ospf virtual-links`, `show ospfv3 virtual-links` | Each virtual link: transit area, address and interface toward the far end, cost, neighbor state, timers, and why it is down |
+| `show ipv6 ospf database detail`, `show ipv6 ospf database detail adv-router A.B.C.D`, `show ipv6 ospf database detail self-originate` | The contents of the LSAs, of all or one router |
+| `show ospfv3 database detail`, `show ospfv3 database detail adv-router A.B.C.D`, `show ospfv3 database detail self-originate` | The same per address family |
+| `clear ipv6 ospf [vrf WORD] process`, `clear ipv6 ospf [vrf WORD] force-spf`, `clear ipv6 ospf [vrf WORD] redistribution` | As `clear ospfv3`, for the IPv6 instance |
+| `clear ipv6 ospf [vrf WORD] neighbor [A.B.C.D\|IF]` | Drops all neighbors, one (router ID) or those of an interface; the adjacency forms again from the next hello |
 | `show ip ospf vrf WORD` | The OSPF instance of a VRF; everything that follows `show ip ospf` above can follow (`% ospf not configured in vrf WORD` without one) |
 | `show ipv6 ospf vrf WORD` | The OSPFv3 instance of a VRF, with the subcommands of `show ipv6 ospf` |
-| `show ip ospf sham-links`, `show ipv6 ospf sham-links` | After `vrf WORD`: each sham link with its area, endpoints, cost, timers, neighbor and its state, how often it changed, why it is down; then how many prefixes are reached over sham links and which of them have no VPN route to forward them (`/api/ospf` and `/api/ospf6` fields `sham_links` and `sham_routes`) |
+| `show ip ospf sham-links`, `show ipv6 ospf sham-links`, `show ospfv3 sham-links` | After `vrf WORD`: each sham link with its area, endpoints, cost, timers, neighbor and its state, how often it changed, why it is down; then how many prefixes are reached over sham links and which of them have no VPN route to forward them (`/api/ospf` and `/api/ospf6` fields `sham_links` and `sham_routes`) |
 | `clear ip ospf [vrf WORD] process` | Starts the OSPF process over: it withdraws its LSAs, drops every neighbor and its database, and the adjacencies form again. OSPF routes are gone meanwhile |
 | `clear ip ospf [vrf WORD] neighbor [A.B.C.D]` | Drops all neighbors, or one (router ID or address); the adjacency forms again from the next hello |
 | `show ospfv3` | Every OSPFv3 instance of the default table, IPv4 and IPv6 ([address families](routing.md#ospfv3-address-families)), those of `ipv6 router ospf` included |
@@ -621,9 +749,9 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 
 `show ospfv3` narrows with `[N] [ipv4\|ipv6] [vrf NAME\|*]` before the subcommand, as on
 IOS: `show ospfv3 1 ipv4 vrf * neighbor`. `clear ospfv3 [N] [ipv4\|ipv6] [vrf NAME\|*]
-process\|force-spf\|redistribution` starts the instances over (every adjacency forms
-again), runs SPF now, or reads the redistributed routes again (`POST
-/api/ospfv3/clear?what=WORD`, with `process`, `af` and `vrf`).
+process\|force-spf\|redistribution\|neighbor` starts the instances over (every adjacency forms
+again), runs SPF now, reads the redistributed routes again, or drops neighbors (`neighbor
+[A.B.C.D\|IF]`) (`POST /api/ospfv3/clear?what=WORD`, with `process`, `af` and `vrf`).
 
 `show ip ospf` and `show ipv6 ospf` add `Originating a default route` while
 `default-information originate` advertises one, and both add `Originating
@@ -657,8 +785,11 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show isis database level-2` | Level-2 database |
 | `show isis database level-2 detail` | Decoded LSP contents |
 | `show isis topology` | SPF tree of each level |
+| `show isis fast-reroute`, `show isis fast-reroute PREFIX`, `show isis fast-reroute prefix-summary` | Repair paths per level, as for `show ip ospf fast-reroute` |
 | `show isis hostname` | Dynamic hostname mappings |
 | `show isis route` | IS-IS routing table |
+| `clear isis [vrf WORD] *` | Starts the IS-IS process over: it purges its LSPs, drops every neighbor and its database, and the adjacencies form again. IS-IS routes are gone meanwhile |
+| `clear isis [vrf WORD] neighbors [WHO]` | Drops all neighbors, or one (system ID or hostname); the adjacency forms again from the next hello |
 | `show isis vrf WORD` | The IS-IS instance of a VRF: `summary`, `interface`, `neighbors`, `database`, `topology`, `hostname` and `route` follow as above |
 
 `show ip protocols` lists every instance; a VRF's carries its VRF and its own router ID
@@ -681,7 +812,7 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show evpn mac` | MAC addresses |
 | `show evpn mac vni all` | All VNIs |
 | `show evpn es` | Ethernet segments: identifier, port, state, designated forwarder, other VTEPs ([evpn-multihoming.md](evpn-multihoming.md)) |
-| `show evpn es detail` | Why a segment is down, each VTEP's algorithm and preference, who forwards broadcasts per VNI and why, frames the filter dropped |
+| `show evpn es detail` | Why a segment is down, whether it is all-active or single-active, each VTEP's algorithm, preference and election flags, who is the forwarder per VNI and why, whether the port is blocked, frames the filter dropped |
 | `show evpn es-evi` | The designated forwarder per segment and VNI, with the reason |
 | `show evpn l2-nh` | Next hop groups toward the VTEPs of segments |
 | `show evpn arp-cache` | IP addresses of the hosts of every VNI: MAC, port or VTEP, sequence number ([evpn-irb.md](evpn-irb.md)) |
@@ -692,6 +823,14 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `clear evpn dup-addr vni all`, `clear evpn dup-addr vni <1-16777215> [mac H.H.H \| ip ADDR]` | Follows addresses found to be duplicates again |
 | `show l2vpn evpn ethernet-segment` | The same as `show evpn es` |
 | `show l2vpn evpn ethernet-segment detail` | The same as `show evpn es detail` |
+| `show l2vpn evpn summary` | EVPN over MPLS ([evpn-mpls.md](evpn-mpls.md)): PE address, instances, remote PEs, MAC addresses, core interfaces, dataplane errors |
+| `show l2vpn evpn evi` | One line per instance: bridge domain, state, RD, labels, number of PEs and MACs, and why an instance is idle |
+| `show l2vpn evpn evi all` | The same as `show l2vpn evpn evi` |
+| `show l2vpn evpn evi <1-65535>` | One instance |
+| `show l2vpn evpn evi detail`, `show l2vpn evpn evi all detail`, `show l2vpn evpn evi <1-65535> detail` | Route targets, control word, interfaces, counters, and per PE the flood label, next hop and transport labels, or why it cannot be reached |
+| `show l2vpn evpn vc` | Point-to-point services (EVPN-VPWS): interface, target and source, state, PEs of the other end, and why one is down |
+| `show l2vpn evpn mac` | MAC addresses of the instances: ESI, sequence number, port or PEs, and labels |
+| `show l2vpn evpn mac evi <1-65535>` | Those of one instance |
 
 ## L2VPN
 
@@ -705,6 +844,11 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show l2vpn atom vc detail` | Per pseudowire: device, bridge domain, peer and VC ID, down reason, imposed label stack, out interface, next hop, last change, signalling and FEC, PW status (local/remote, Status TLV support), local and remote labels, MTU and PW type at both ends, control word, the peer's description and VCCV, packet/byte/drop counters |
 | `show mpls l2transport vc` | Same as `show l2vpn atom vc` |
 | `show mpls l2transport vc detail` | Same as `show l2vpn atom vc detail` |
+| `show l2tp` | L2TPv3 control connections and sessions, one line each |
+| `show l2tp tunnel`, `show l2tp tunnel all` | Control connections: IDs, peer, state, sessions; with `all` who opened it, the peer's name, digest, hello, queue, retransmissions, half-open and refused requests, failed digests and why it is down |
+| `show l2tp session`, `show l2tp session all` | Sessions: IDs, peer, VC ID, circuit, state; with `all` as `show l2vpn atom vc detail`, which for L2TPv3 has cookie lengths, sequencing and the outer header instead of labels |
+| `show xconnect`, `show xconnect all` | Every `xconnect`: circuit, encapsulation, peer and VC ID, state and reason |
+| `clear l2tp all`, `clear l2tp remote ip A.B.C.D` | Closes the control connections, with their sessions; they are opened again after a second. `POST /api/l2tp/clear` |
 | `show l2vpn vfi` | Per VFI: VPN ID, signalling (manual LDP, BGP-AD with LDP, BGP), bridge domain, RD, route targets, VPLS ID or VE ID, VE range and label blocks; its pseudowires with peer, remote VE, labels, state and down reason |
 | `show l2vpn vfi name WORD` | One VFI |
 | `show l2vpn mac` | MAC addresses learned in every bridge domain: port (an interface, or `pw PEER`), VLAN, age; `(local)` for the router's own |
@@ -794,7 +938,9 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show pppoe` | Helper state, session IDs and peer MACs grouped by source Ethernet or VLAN port |
 | `show pppoe server sessions` | [PPPoE server](configuration.md#pppoe-server-users-pools-and-limits) subscriber sessions: PPP device, server port, user, address, peer MAC (when pppd's plugin exports it, else `-`) and uptime, from records the sessions' ip-up scripts write |
 | `clear pppoe session all\|device pppN\|username NAME` | Hangs up PPPoE server sessions (SIGTERM to their pppd, which sends LCP terminate and PADT); `POST /api/pppoe/sessions/clear?all=1\|device=pppN\|user=NAME` |
-| `show tunnel` | [Tunnel interfaces](tunnels.md) (`interface TunnelN`, every `tunnel mode`): mode, resolved source, destination, transport VRF, key, TTL (`inherit`), TOS, path MTU discovery, the device's MTU and state, and the dataplane that carries it (`kernel` or `vpp`, with the reason under VPP); `missing` when the kernel has no such device. Then the `ip`/`ipv6 tcp adjust-mss` rules: interface, family, direction, MSS and the SYNs clamped so far |
+| `show tunnel` | [Tunnel interfaces](tunnels.md) (`interface TunnelN`, every `tunnel mode`): mode, resolved source, destination, transport VRF, key, TTL (`inherit`), TOS, path MTU discovery, the device's MTU and state, and the dataplane that carries it (`kernel` or `vpp`, with the reason under VPP); `missing` when the kernel has no such device. Then the `ip`/`ipv6 tcp adjust-mss` rules: interface, family, direction, MSS and the SYNs clamped so far. For [`nat64 clat`, `ds-lite`, `map-e`, `nat64 map-t`](ipv4-over-ipv6.md#watching-it-work) and [`ipv6ip 6rd`](tunnels.md#6rd): both ends and where they were learned, or why the interface is down, and the translation counters |
+| `show tunnel 6rd`, `show tunnel 6rd WORD` | [6rd](tunnels.md#6rd) tunnels: source, 6rd prefix, common IPv4 bits, border relays and the prefix of this customer |
+| `show tunnel 6rd destination X:X::X/M`, `show tunnel 6rd destination X:X::X/M WORD`, `show tunnel 6rd prefix A.B.C.D`, `show tunnel 6rd prefix A.B.C.D WORD` | The IPv4 address packets for an IPv6 address go to; the IPv6 prefix of the customer with an IPv4 address; of one tunnel or of all |
 | `show dmvpn` | [DMVPN](dmvpn.md): per multipoint or NHRP tunnel, its role (hub or spoke) and one line per peer: NBMA address, tunnel address, state, up time, attributes (`S` static, `D` dynamic, `T1` a shortcut route uses it). With `tunnel protection` also the IPsec state; `IPSEC` is a peer that waits for its SA |
 | `show ip nhrp` | Every NHRP mapping and shortcut, IOS layout: tunnel address, interface, age, expiry, type (`static`, `nhs`, `dynamic` = registered with us, `resolved`, `shortcut`) and NBMA address |
 | `show ip nhrp brief` | The same, one line per entry |
@@ -843,15 +989,20 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show ip nat translations vrf WORD`, `show ip nat translations vrf WORD verbose` | The static translations and connections of one VRF's statements (`vrf default`: of the global table's); verbose names the zone and VRF ([nat.md](nat.md#inside-hosts-in-vrfs)) |
 | `show ip nat translations verbose`, `show ip nat translations tcp verbose`, `show ip nat translations udp verbose`, `show ip nat translations icmp verbose`, `show ip nat translations inside A.B.C.D verbose`, `show ip nat translations outside A.B.C.D verbose` | The same with time left, TCP state, flags, packets, bytes and the conntrack id |
 | `show ip nat statistics` | Active translations, inside and outside interfaces, hairpin, per statement the translations made (inbound, outbound, hairpin) and exempted, pool use (for a pool without `overload`: allocated addresses, misses and each host's binding), connection table size, and a `Warning:` per statement that cannot work because the hosts and the uplink are in different VRFs ([nat.md](nat.md#an-uplink-in-a-vrf-of-its-own)); `GET /api/nat/statistics` |
+| `show ip nat port-mapping` | Ports that inside hosts opened with UPnP, NAT-PMP or PCP: outside address and port, host, protocol, time left, description ([port-mapping.md](port-mapping.md)); `GET /api/nat/port-mapping` |
+| `show ip nat port-mapping statistics` | Its policy, interfaces (listening, or why not), outside addresses and epochs, counters of requests, refusals and dropped packets |
 | `show nat66 translations`, `show nat66 translations verbose` | Translated IPv6 connections (NAT66) |
 | `show conntrack`, `show conntrack detail` | The connection table: protocol, both tuples, TCP state, seconds left, flags (`detail`: ids, marks, zones, per-direction counters); `GET /api/conntrack` |
 | `show conntrack ipv4`, `show conntrack ipv6`, `show conntrack nat`, `show conntrack protocol WORD`, `show conntrack address WORD`, `show conntrack source WORD`, `show conntrack destination WORD`, `show conntrack port <1-65535>`, `show conntrack zone <0-65535>`, `show conntrack vrf WORD` | Filtered: by family, translated only, protocol name or number, an address or prefix at either end, the originator, the original destination, a port, a zone, the zone of a VRF's NAT statements |
 | `show conntrack ipv4 LINE`, `show conntrack ipv6 LINE`, `show conntrack nat LINE`, `show conntrack protocol WORD LINE`, `show conntrack address WORD LINE`, `show conntrack source WORD LINE`, `show conntrack destination WORD LINE`, `show conntrack port <1-65535> LINE`, `show conntrack zone <0-65535> LINE`, `show conntrack vrf WORD LINE` | More filters after the first, in any order, and `detail`: `show conntrack protocol tcp port 443 detail` |
+| `show ip nat cgn` | Carrier-grade NAT ([cgnat.md](cgnat.md)): pools with subscribers and port blocks in use, deterministic statements, limits, drops, the log and its collectors; `GET /api/nat/cgn` |
+| `show ip nat port-blocks`, `show ip nat port-blocks inside A.B.C.D`, `show ip nat port-blocks global A.B.C.D`, `show ip nat port-blocks global A.B.C.D port <1-65535>` | Which subscriber has which outside address and ports, both ways; add `vrf NAME` after nothing or after `inside A.B.C.D`. Deterministic hosts are listed when an address is given ([cgnat.md](cgnat.md#who-had-this-address-and-port)); `GET /api/nat/port-blocks` |
 | `show conntrack helpers` | The connection tracking helpers `ip nat service` configured (service, kernel helper, protocol, port, connections attached) and the connections they expect now ([nat.md](nat.md#connection-tracking-helpers-algs)); `GET /api/conntrack/helpers` |
 | `show conntrack exclude` | The `ip/ipv6 conntrack exclude` access lists, with the matches per entry and whether the entry stops tracking ([nat.md](nat.md#excluding-traffic-from-connection-tracking)); `GET /api/conntrack/exclude` |
 | `show conntrack statistics` | Entries against `nf_conntrack_max`, by protocol and TCP state, translated count, and each connection tracking setting as the kernel has it, configured value and refusal; `GET /api/conntrack/statistics` |
 | `show nat64 translations` | NAT64 bindings: each IPv6 host and the IPv4 address it is translated to, static or dynamic, age and idle time ([nat64.md](nat64.md#watching-it-work)) |
 | `show nat64 statistics` | Per VRF: NAT64 device, prefix, overload target, whether the eBPF kernel fast path is attached, and packet and drop counters for both paths |
+| `show nat64 map-t`, `show nat64 map-e`, `show nat64 map-t domain <1-128>`, `show nat64 map-e domain <1-128>` | [MAP](ipv4-over-ipv6.md#map-e-and-map-t) domains with their rules, and what each tunnel interface made of them: IPv4 address, port set, IPv6 address, border relay, or why it is down |
 | `show wan` | WAN address, gateway, DNS and delegated prefix state when configured |
 | `show dns` | DNS forwarder status: domain, listeners, upstream servers with health, views, view-list warnings, ACL, statistics, hosts files ([dns.md](dns.md#status-and-troubleshooting)) |
 | `show dns cache` | Cached answers: name, type, view, remaining TTL, rcode, records |
@@ -889,6 +1040,7 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 | `clear ip nat translation outside LOCAL GLOBAL` | Delete the translations to one outside host, and its dynamic outside translation |
 | `clear ip nat translation vrf WORD` | Delete every translated connection of one VRF's statements |
 | `clear ip nat statistics` | Reset the per-statement counters of `show ip nat statistics` |
+| `clear ip nat port-mapping *`, `clear ip nat port-mapping host ADDRESS`, `clear ip nat port-mapping tcp <1-65535>`, `clear ip nat port-mapping udp <1-65535>`, `clear ip nat port-mapping vrf WORD` | Close ports that inside hosts opened, with their connections |
 | `clear nat66 translation *` | Delete every translated IPv6 connection |
 | `clear object-group WORD [ADDRESS]` | Remove every learned address, or one, from a dynamic object group; `POST /api/object-groups/clear?name=WORD[&address=A]` |
 | `address-list refresh [WORD [force]]` | Fetch one address list, or all, now. `force` fetches it whole and accepts it however small it is; `POST /api/address-lists/refresh?name=WORD[&force=true]` |
@@ -933,6 +1085,19 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 | `show flow exporter` | Destination, VRF, port, protocol, packets and records sent, send errors, last error |
 | `show flow exporter statistics` | The same |
 | `show sflow` | sFlow agent: collector and VRF, agent address, sampling rate, poll interval, datagrams, flow and counter samples, send errors, and per data source its ifIndex and samples ([monitoring.md](monitoring.md#sflow)) |
+| `show restconf` | Whether RESTCONF answers and where, number of YANG modules, open event streams ([restconf.md](restconf.md)) |
+| `show netconf-yang status` | Whether NETCONF answers, its port and datastores ([netconf.md](netconf.md)) |
+| `show netconf-yang sessions` | NETCONF sessions: user, address, counters |
+| `show netconf-yang statistics` | Counters over all NETCONF sessions |
+| `show netconf-yang datastores` | NETCONF's locks, and whether the candidate has changes |
+| `clear netconf-yang session N` | Ends a NETCONF session: its locks are free, its unconfirmed commit is undone |
+| `show telemetry ietf subscription` | Telemetry subscriptions: state, update policy, receivers, filter ([restconf.md](restconf.md#model-driven-telemetry)) |
+| `show telemetry ietf subscription all` | The same |
+| `show telemetry ietf subscription all detail` | Every subscription with the reason if it is invalid, counters, last error and receivers |
+| `show telemetry ietf subscription all receiver` | Every subscription's receivers: state and since when, messages and bytes sent, messages dropped, last error |
+| `show telemetry ietf subscription <1-2147483647>` | One subscription |
+| `show telemetry ietf subscription <1-2147483647> detail` | One subscription in detail |
+| `show telemetry ietf subscription <1-2147483647> receiver` | One subscription's receivers |
 | `show flow interface` | Interfaces with a flow monitor and its direction |
 | `show call-home` | Alerts by webhook and e-mail ([monitoring.md](monitoring.md#alerts)): hold time, group delay, rate limit, sender, mail servers; per profile its alert groups, what is missing, and per destination messages and alerts sent, queued, failed, given up, dropped, the last error and next attempt |
 | `show call-home alerts` | Active alerts: since when, `reported`, `recovering` or `pending`, severity, group, object, count, text |
@@ -1100,13 +1265,17 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/errdisable`, `POST /api/errdisable/clear?interface=` | Err-disabled `ports` with `cause` and `recovers_in`; bring one up (local socket) |
 | `/api/private-vlan` | `show vlan private-vlan`: `vlans`, `ports`, `svis` |
 | `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
+| `/api/dot1x` | Port access control: `system_auth_control`, `warnings`, `error`, `ports` (state, VLAN in effect, violations, `config`, `sessions` with user, method, grant, timers and counters), `dynamic_author`; POST `/api/dot1x/clear[?interface=IF\|mac=H.H.H]` and POST `/api/dot1x/reauthenticate?interface=IF` (local socket only) are the exec commands |
+| `/api/macsec` | MACsec: `ports` (`secured`, `access_control`, `cipher`, `key_id`, `problem`, `counters`, `mka_counters`, `sessions` with their peers), `error`; no keys. POST `/api/macsec/clear[?interface=IF]` (local socket only) is `clear mka sessions` |
 | `/api/lan-guard` | DHCP snooping, ARP inspection, source guard and IPv6 guards: `ports` (guards, `active`, `monitor`, `counters` by reason), `bindings`, `violations`, `config`, `error`; POST `/api/lan-guard/clear?what=bindings\|counters[&family=4\|6][&address=A][&interface=IF]` (local socket only) is the clear commands |
 | `/api/routes` | Routing table (all protocols) |
 | `/api/rib` | The RIB with candidates per protocol. `unresolved` marks a candidate that cannot be selected because its next hop is unreachable. |
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
 | `/api/qos` | QoS class-maps, policy-maps and, per attached policy, the class counters and queue statistics and the control plane's policy (`show policy-map`, `show class-map`, `show policy-map interface`, `show policy-map control-plane`) |
 | `/api/tunnels` | Tunnel interfaces as configured and their device state, and the TCP MSS clamping counters (`show tunnel`) |
+| `/api/nat64/map` | MAP domains, and the state of the `map-e` and `nat64 map-t` interfaces (`show nat64 map-e`, `show nat64 map-t`) |
 | `/api/nhrp` | NHRP per tunnel: role, mappings and shortcuts, the hubs' registration state, packet counters per type, authentication failures (`show ip nhrp`, `show dmvpn`) |
+| `/api/l2tp/clear` | POST, `?remote=A.B.C.D` optional: `clear l2tp` |
 | `/api/nhrp/clear` | POST, `?interface=NAME` optional: `clear ip nhrp` |
 | `/api/crypto/ipsec` | IPsec tunnels with their IKE and ESP SAs, counters and last errors, as the `show crypto` commands; no keys |
 | `/api/crypto/ipsec/clear` | POST, `?interface=NAME` optional, `?what=sa` for the ESP SAs only, `?user=NAME` for one VPN client, `?map=NAME` and `?peer=ADDRESS` for crypto maps: `clear crypto` |
@@ -1119,21 +1288,25 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/keychains` | Key chains with their keys' state (`send_valid`, `accept_valid`, `send_active`); no key strings. |
 | `/api/bgp/rpki` | `show ip bgp rpki servers`: `servers` (`address`, `preference`, `state`, `in_use`, `session_id`, `serial`, `records`, `last_sync`, `expires`, `error`, `rtr_version`, `aspa_records`), `vrps`, `aspa_records` (in use) and `aspa_enabled` |
 | `/api/bgp/aspa` | ASPA path validation: `enabled`, `reject_invalid`, `count` (records), `paths` (received paths by result), `no_role`. `?records=all` or `?customer=ASN` adds `records`, `?prefix=P` or `?path=ASNS&role=ROLE` adds `routes` with the explanation (`state`, `reason`, `hops`, ramps). 400 for a malformed query |
+| `/api/bgp/link-state` | Link state (RFC 9552): `sources` (what `distribute link-state` adds) and `routes`: the fields of `/api/bgp/rib` plus `nlri_type`, `protocol`, `instance_id` (a string), `local` and `remote` node, `descriptors` and `attributes` (`type`, `name`, `value`). `?type=node\|link\|prefix\|ipv4-prefix\|ipv6-prefix`, `?protocol=ospf\|ospfv3\|isis-level-1\|isis-level-2` and `?neighbor=ADDRESS` narrow it down |
 | `/api/bgp/leaks` | `show ip bgp leaks`: the leaked routes, in the form of `routes` above |
 | `/api/bgp/rib/filtered?filter_list=N\|prefix_list=N\|route_map=N` | The Loc-RIB reduced to the paths one policy object permits (a route-map's sets applied); 400 when the object is not defined. |
 | `/api/bgp/rib` | BGP RIB (Loc-RIB). `inaccessible` marks a path left out of best path selection because its next hop is unreachable; `igp_metric` is the metric of the route to the next hop. |
 | `/api/bgp/received` | Routes received from a neighbor (Adj-RIB-In) |
 | `/api/bgp/advertised` | Routes advertised to a neighbor (Adj-RIB-Out), all address families, with the attributes sent: `?neighbor=ADDRESS`, and `&vrf=NAME` for a neighbor in a VRF. VPN routes have `rd`, `prefix`, `next_hop`, `labels` and `ext_communities` (route targets as `RT:`) |
 | `/api/bgp/dampened` | Dampened and flapping paths (404 when dampening is off) |
-| `/api/bgp/clear` | `POST` `?neighbor=ADDR` (hard reset) with optional `&mode=soft|in|out`: refresh or re-send routes without dropping the session |
+| `/api/bgp/clear` | `POST` `?neighbor=ADDR` (hard reset) with optional `&mode=soft|in|out`: refresh or re-send routes without dropping the session; `mode=prefix-filter` sends the inbound prefix-list as outbound route filter again; `mode=slow` ends the neighbor's slow peer state |
+| `/api/bgp/prefix-filter` | `?neighbor=ADDR`, `&vrf=NAME`: the outbound route filters received from a neighbor, per `family`, with `entries` (`seq`, `deny`, `prefix`, `ge`, `le`) |
 | `/api/ospf` | OSPFv2 neighbors, interfaces, database, routes; `?vrf=NAME` for a VRF's instance (404 `ospf not configured in vrf NAME` without one) |
 | `/api/ospf/database` | LSAs with their contents: `?type=router` (the keywords of `show ip ospf database`), `&id=`, `&adv=`, `&self=1`, `&vrf=` |
 | `/api/ospf/border-routers` | Routes to border routers, `?vrf=` |
+| `/api/fast-reroute` | Repair paths of an IGP: `?protocol=ospf\|ospf6\|isis`, `?vrf=`, for `ospf6` also `process` and `af` |
 | `/api/ospf/clear` | `POST ?what=process` or `?what=neighbor[&neighbor=A.B.C.D]`, `&vrf=`: `clear ip ospf` |
 | `/api/ospf6` | OSPFv3 state, IPv6 family; `?vrf=NAME` as for `/api/ospf` |
 | `/api/ospfv3` | A list of OSPFv3 instances, each as `/api/ospf6` with `vrf`, `process` and `address_family`: `?process=N`, `?af=ipv4\|ipv6`, `?vrf=NAME` (`*` for all; default the default table). 404 when none matches |
 | `/api/ospfv3/clear` | `POST` with `?what=process\|force-spf\|redistribution` and the same filters: `clear ospfv3` |
 | `/api/isis` | IS-IS adjacencies, database, topology; `?vrf=NAME` as for `/api/ospf` |
+| `/api/isis/clear` | `POST ?what=process` or `?what=neighbor[&neighbor=ID\|NAME]`, `&vrf=`: `clear isis` |
 | `/api/bfd` | BFD sessions and counters |
 | `/api/ip-sla` | `ip sla` operations: type, target, VRF, state (`pending`, `active`, `finished`), latest RTT, return code and error, successes, failures, `life_left` (-1 forever), and of the last operation `latest` (jitter, loss, one-way delay, MOS) and `path` |
 | `/api/ip-sla/aggregated` | `show ip sla statistics aggregated`: per operation its `hours` |
@@ -1150,11 +1323,18 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
+| `/api/evpn/mpls` | EVPN over MPLS: instances, labels, PEs, MACs, segments, dataplane errors |
 | `/api/evpn/irb` | EVPN gateways, addresses of hosts and duplicates per VNI |
 | `POST /api/evpn/duplicates/clear?vni=N[&address=A]` | Lets duplicate addresses move again (`vni=0`: every VNI) |
 | `/api/evpn/es` | EVPN Ethernet segments, elections and next hop groups |
-| `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
+| `/api/l2vpn` | Pseudowires (labels or L2TPv3 session, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes, L2TPv3 control connections (`l2tp_tunnels`) and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
 | `/api/pim` | PIM neighbors, RPs, bootstrap router, asserts, IGMP groups and multicast routes; `?vrf=NAME` for a VRF's instance (404 when PIM is off there) |
+| `/api/pim/rpf` | `?address=A[&vrf=NAME]`: interface, neighbor and route used for RPF toward an address |
+| `/api/msdp` | MSDP peers and active sources; `?vrf=NAME` |
+| `POST /api/msdp/clear` | `?what=peer[&peer=A]` resets sessions, `?what=sa-cache` forgets the learned sources |
+| `/api/pim6` | As `/api/pim`, for IPv6 (PIM and MLD) |
+| `/api/pim6/rp-hash` | As `/api/pim/rp-hash`, for IPv6; the source can also be `embedded` |
+| `/api/pim6/rpf` | As `/api/pim/rpf`, for IPv6 |
 | `/api/pim/rp-hash` | `?group=G[&vrf=NAME]`: the RP used for a group and its source (`static`, `auto-rp`, `bootstrap`) |
 | `/api/dhcp/leases` | DHCPv4 leases (404 without a DHCP server). The DNS service reads the active ones with a host name |
 | `/api/dhcp/pools` | DHCPv4 pools and their utilisation |
@@ -1209,7 +1389,11 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/nat/translations` | NAT translations; `?family=ipv6` for NAT66, filters as for `/api/conntrack` |
 | `/api/nat/statistics` | NAT statistics: interfaces, per-statement counters, pools, table size, `warnings` |
 | `/api/nat/clear` | POST: delete translated connections, `?all=1` or filters (`inside-global`, `inside-local`, `outside`, `outside-global`, `proto`, ...; `family=ipv6` for NAT66); answers `{"deleted": N}` |
+| `/api/nat/cgn` | Carrier-grade NAT: pools, deterministic statements, limits, drops, log |
+| `/api/nat/port-blocks` | Port blocks of subscribers: `?inside=A`, `?global=A[&port=N]`, `?vrf=NAME` |
 | `/api/nat/statistics/clear` | POST: reset the per-statement counters |
+| `/api/nat/port-mapping` | Port mapping: policy, interfaces, outside addresses, mappings with host, protocol and expiry, counters ([port-mapping.md](port-mapping.md)) |
+| `/api/nat/port-mapping/clear` | POST: close mappings and their connections: `?all=1`, or any of `host`, `proto` (tcp, udp), `port` (outside) and `vrf`; answers `{"deleted": N}` |
 | `/api/conntrack` | Connection table entries. Filters: `family`, `proto`, `address`, `source`, `destination`, `port`, `sport`, `dport`, `zone`, `nat` (`nat`, `snat`, `dnat`), `inside-local`, `inside-global`, `outside` (local or global), `outside-global`, `vrf` (the zone of a VRF's NAT statements; `default`: zone 0); an unknown filter is an error. Entries carry `zone` and `reply_zone` (directional zones) and `vrf` |
 | `/api/conntrack/statistics` | Table size and limit, counts by protocol and TCP state, connection tracking settings |
 | `/api/conntrack/exclude` | The conntrack exclusion lists: `list`, `ipv6`, `entries` (`entry`, `notrack`, `packets`) |
@@ -1263,6 +1447,11 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/snmp/access` | Views, groups, communities, users and contexts (`show snmp view`, `group`, `community`, `user`, `context`), and `missing_views` |
 | `/api/snmp` | SNMP agent status and counters (`show snmp`), with `informs` (`sent`, `acknowledged`, `failed`, `retries`, `dropped`, `pending`) once one was sent; 404 when no community or user is configured |
 | `/api/sflow` | `show sflow`: `running`, `collector`, `vrf`, `port`, `agent_ip`, `sampling_rate`, `poll_interval`, `max_header`, `datagrams`, `flow_samples`, `counter_samples`, `send_errors`, `error`, `data_sources` (`interface`, `ifindex`, `samples`, `error`) |
+| `/api/restconf` | `show restconf`: `enabled`, `https`, `listen`, `yang_modules`, `open_streams`. RESTCONF itself is under `/restconf` ([restconf.md](restconf.md)) |
+| `/api/netconf` | `show netconf-yang`: `enabled`, `ssh_port`, `ssh_server`, `candidate_datastore`, `candidate_modified`, `sessions`, `locks`, `counters`, `capabilities` |
+| `POST /api/netconf/clear?session=N` | `clear netconf-yang session` |
+| `POST /api/netconf/session` | The session behind the SSH server: an upgraded connection, on the local socket only |
+| `/api/telemetry` | `show telemetry ietf subscription`: per subscription `id`, `state` (`Valid`, `Invalid`), `reason`, settings, `updates`, `updates_failed`, `last_build_ms`, `last_error`, `stream_clients`, `receivers` (`state`, `since`, `messages_sent`, `bytes_sent`, `messages_dropped`, `last_error`) |
 | `/api/call-home` | `show call-home`: settings, `profiles` (with `problems`), `receivers` (counters, `queued`, `last_error`, `next_try`), `active` alerts; `configured` false without `call-home` |
 | `/api/call-home/history` | `alerts` and `deliveries`, oldest first, at most 200 of each |
 | `POST /api/call-home/test?profile=&message=` | Send a test message; answers with a list of `profile`, `type`, `destination`, `ok`, `error`, `milliseconds` (local socket only) |

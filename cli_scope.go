@@ -19,14 +19,14 @@ var ethNameRE = regexp.MustCompile(`^eth[0-9]+$`)
 // Command words (or "word argument" paths) that each kind of interface does not take.
 var (
 	l2Words = []string{"switchport", "bridge-group", "channel-group", "lacp", "spanning-tree", "lldp", "evpn",
-		"storm-control", "cdp", "udld"}
+		"storm-control", "cdp", "udld", "authentication", "dot1x", "mab", "macsec", "mka"}
 	pppoeWords  = []string{"source", "ppp"}
 	routedOnly  = slices.Concat(l2Words, pppoeWords, []string{"tunnel", "wireguard"}) // plus encapsulation
 	notLoopback = slices.Concat(routedOnly, []string{"encapsulation", "mpls", "mdns", "xconnect",
 		"ip nat", "nat66", "nat64", "ip igmp", "ipv6 dhcp", "ipv6 nd", "fabric", "crypto", "ipv6 crypto"})
 	notInterface = map[string][]string{
 		"physical":     slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "evpn ethernet-segment", "fabric"}),
-		"port-channel": slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "channel-group", "lldp", "cdp", "udld", "fabric"}),
+		"port-channel": slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "channel-group", "lldp", "cdp", "udld", "authentication", "dot1x", "mab", "macsec", "mka", "fabric"}),
 		"subinterface": slices.DeleteFunc(slices.Concat(routedOnly, []string{"fabric"}), // a subinterface can be a bridge-group port, as on IOS
 			func(w string) bool { return w == "bridge-group" }),
 		"vlan":            slices.Concat(routedOnly, []string{"encapsulation", "xconnect", "fabric"}),
@@ -124,7 +124,11 @@ func notInFamily(line string) (string, []string) {
 		return "the IPv6 address family", []string{"network A.B.C.D", "network A.B.C.D/M"}
 	}
 	// VPN and EVPN families only choose neighbors; routes come from the VRFs
-	return "the " + f[1] + " address family", []string{"network", "redistribute"}
+	out := []string{"network", "redistribute", "table-map", "bgp dmzlink-bw"}
+	if f[1] != "vpnv4" && f[1] != "vpnv6" {
+		out = append(out, "bgp additional-paths") // bgp_afopts.go
+	}
+	return "the " + f[1] + " address family", out
 }
 
 // modeGrammar is the grammar of the mode at depth (0 is global), narrowed to the block

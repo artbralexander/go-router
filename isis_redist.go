@@ -70,6 +70,7 @@ func isisRouteMaps(is *ISISConfig) []string {
 	if is.LeakRouteMap != "" { // isis_levels.go
 		out = append(out, is.LeakRouteMap)
 	}
+	out = append(out, is.FastReroute.routeMaps()...) // igp_frr.go
 	slices.Sort(out)
 	return out
 }

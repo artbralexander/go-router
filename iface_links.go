@@ -106,6 +106,8 @@ type linkOps interface {
 	linkLocal(name string) error
 	// moveLinkLocal replaces the link-local address made from one MAC by that of another
 	moveLinkLocal(name, from, to string) error
+	// followMAC does that where the device has the first of the two
+	followMAC(name, from, to string) error
 }
 
 type savedMAC struct {
@@ -214,6 +216,8 @@ func (k *linkKeeper) apply() {
 				k.fail(name, "mac-address", err)
 			} else if old.gateway {
 				_ = k.ops.moveLinkLocal(name, cur.mac, old.mac)
+			} else {
+				k.followMAC(name, cur, old.mac)
 			}
 		}
 	}
@@ -246,6 +250,9 @@ func (k *linkKeeper) apply() {
 			} else {
 				k.ok(name, "mac-address")
 				slog.Info("interface MAC address set", "interface", name, "mac", w.MAC)
+				if !w.Gateway {
+					k.followMAC(name, cur, w.MAC)
+				}
 			}
 		}
 		if old := k.mac[name]; w.MAC != "" && old.mac != "" && old.index == cur.index && (w.Gateway || old.gateway) {
@@ -291,6 +298,18 @@ func (k *linkKeeper) apply() {
 				k.ok(name, "link-local address")
 			}
 		}
+	}
+}
+
+// followMAC gives a device the link-local address of its new MAC address in place of the
+// old one's. The kernel does it only when the link goes down and up, so the address would
+// depend on what happened to the interface: a change of VRF, for one, left it with both.
+func (k *linkKeeper) followMAC(name string, was linkInfo, mac string) {
+	if !was.up {
+		return // the kernel makes the new one when it comes up
+	}
+	if err := k.ops.followMAC(name, was.mac, mac); err != nil {
+		k.fail(name, "link-local address", err)
 	}
 }
 
@@ -416,6 +435,15 @@ func (kernelLinkOps) moveLinkLocal(name, from, to string) error {
 		}
 	}
 	return nil
+}
+
+func (o kernelLinkOps) followMAC(name, from, to string) error {
+	if hw, err := net.ParseMAC(from); err == nil {
+		if ll, ok := eui64LinkLocal(hw); ok && slices.Contains(linkLocalAddrs(name), ll) {
+			return o.moveLinkLocal(name, from, to)
+		}
+	}
+	return nil // set by hand, or made in another way
 }
 
 func ipCmd(args ...string) error {
