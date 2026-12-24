@@ -195,7 +195,8 @@ func lispServiceNodes(inst bool) []*cliNode {
 				s.TTL = atoi(t[2])
 				return nil
 			}))),
-			kw("map-server", "Map server to register our prefixes with", msAddr("A.B.C.D"), msAddr("X:X::X"))).set(on(func(s *LISPService) { s.ETR = true })),
+			kw("map-server", "Map server to register our prefixes with", msAddr("A.B.C.D"), msAddr("X:X::X"))).
+			set(on(func(s *LISPService) { s.ETR = true })).many(), // many: "etr" replaces no "etr map-cache-ttl"
 		kw("itr", "Ingress tunnel router: send traffic of our prefixes to other sites",
 			kw("map-resolver", "Map resolver to ask for mappings",
 				param("A.B.C.D", "Locator of the map resolver").set(resolver).many(), param("X:X::X", "Locator of the map resolver").set(resolver).many())).
