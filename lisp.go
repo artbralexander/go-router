@@ -917,10 +917,13 @@ func (e *lispEngine) probeTick(now time.Time) {
 	}
 }
 
-func (e *lispEngine) probed(a netip.Addr, m *lispReply, now time.Time) {
+// probed takes the answer to a probe of a. An answer from somewhere else must be the site's own
+// (a proxy's says nothing about the locator); from the locator itself any will do, as the
+// authoritative bit is optional (RFC 9301 section 5.4) and VPP does not set it.
+func (e *lispEngine) probed(a netip.Addr, m *lispReply, from netip.Addr, now time.Time) {
 	p := e.paths[a]
 	delete(e.probes, m.Nonce)
-	if p == nil || slices.ContainsFunc(m.Records, func(r lispRecord) bool { return !r.Auth }) {
+	if p == nil || from.Unmap() != a && slices.ContainsFunc(m.Records, func(r lispRecord) bool { return !r.Auth }) {
 		e.stats.BadReplies++
 		return
 	}
@@ -1160,7 +1163,7 @@ func (e *lispEngine) reply(m *lispReply, from netip.Addr) {
 	e.stats.RepliesIn++
 	if m.Probe {
 		if a, ok := e.probes[m.Nonce]; ok {
-			e.probed(a, m, now)
+			e.probed(a, m, from, now)
 		} else {
 			e.stats.UnknownNonce++
 		}

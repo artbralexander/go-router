@@ -537,6 +537,15 @@ func TestLISPProbing(t *testing.T) {
 	if !p.Up {
 		t.Error("the locator did not come back")
 	}
+	// without the authoritative bit an answer counts only when the locator itself sent it
+	for from, want := range map[string]uint64{"192.0.2.100": 1, "192.0.2.2": 0} {
+		p.nonce, p.fails, a.probes[77] = 77, 1, ip("192.0.2.2")
+		bad := a.stats.BadReplies
+		a.reply(&lispReply{Probe: true, Nonce: 77, Records: []lispRecord{{EID: lispEID{0, pfx("10.2.0.0/16")}}}}, ip(from))
+		if got := a.stats.BadReplies - bad; got != want || (p.fails == 0) != (want == 0) {
+			t.Errorf("answer from %s: refused %d, fails %d", from, got, p.fails)
+		}
+	}
 }
 
 func TestLISPNoAnswer(t *testing.T) {
