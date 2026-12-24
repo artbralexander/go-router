@@ -120,6 +120,7 @@ type iosB struct {
 	evpnES   int          // EVPN multihoming: current Ethernet segment (evpn_mh_config.go)
 	natRule  int          // NAT: current "nat source rule" (nat_rule.go)
 	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
+	telID    int          // management: current telemetry subscription (ios_telemetry.go)
 	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
 	v3       iosV3        // router ospfv3: current process and address family (ios_ospfv3.go)
 }
@@ -659,7 +660,11 @@ func buildIOSGrammar() map[string]*cliNode {
 				b.primary4 = map[string]netip.Prefix{}
 			}
 			b.primary4[b.iface] = p
+			ic.NoPrimary = false
 			return nil
+		}
+		if _, had := b.primary4[b.iface]; t[len(t)-1] == "secondary" && !had {
+			ic.NoPrimary = true // until a primary follows
 		}
 		ic.Addresses = appendUnique(ic.Addresses, p.String())
 		return nil
@@ -771,6 +776,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("nat", "NAT interface commands",
 				kw("inside", "Inside interface (LAN: trusted)").set(natSide(true)),
 				kw("outside", "Outside interface (WAN: unsolicited traffic dropped)").set(natSide(false)),
+				portMapIfNode(), // portmap.go
 			),
 			kw("ospf", "OSPF interface commands",
 				param("<1-65535>", "Process ID",
@@ -1378,6 +1384,7 @@ func buildIOSGrammar() map[string]*cliNode {
 				kw("flowspec", "Flow Specification").enter(modeBGPAF).set(af("ipv6-flowspec")), kw("multicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6-multicast")), afVRF("ipv6")).enter(modeBGPAF).set(af("ipv6")),
 			kw("l2vpn", "Address family", kw("evpn", "Address Family modifier").enter(modeBGPAF).set(af("evpn")),
 				kw("vpls", "Virtual Private LAN Service (BGP auto-discovery and signalling)").enter(modeBGPAF).set(af("vpls"))),
+			kw("link-state", "Address family", kw("link-state", "Link state of the IGPs (RFC 9552)").enter(modeBGPAF).set(af("link-state"))).enter(modeBGPAF).set(af("link-state")),
 			kw("rtfilter", "Route Target membership", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("rtfilter"))).enter(modeBGPAF).set(af("rtfilter")),
 			kw("vpnv4", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4-vpn"))).enter(modeBGPAF).set(af("ipv4-vpn")),
 			kw("vpnv6", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6-vpn"))).enter(modeBGPAF).set(af("ipv6-vpn")),
@@ -1898,6 +1905,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
 	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
 	addHistoryGrammar(g)                                                   // monitoring: history graphs (ios_history.go)
+	addTelemetryGrammar(g)                                                 // management: restconf, telemetry ietf subscription (ios_telemetry.go)
 	addNATRuleGrammar(g)                                                   // NAT: VyOS-style nat source rule (nat_rule.go)
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
@@ -1924,7 +1932,9 @@ func buildIOSGrammar() map[string]*cliNode {
 	addIGPGRGrammar(g)    // IGP graceful restart (ios_igpgr.go)
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
+	addDot1xGrammar(g)       // layer 2: port access control (ios_dot1x.go)
 	addLANGuardGrammar(g)    // layer 2: DHCP snooping, ARP inspection, IPv6 guards (ios_languard.go)
+	bgpAFOptionsGrammar(g)   // bgp_afopts.go
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
 	addOSPFv3Grammar(g)      // router ospfv3 and interface ospfv3, after every ipv6 router ospf command (ios_ospfv3.go)
@@ -2202,12 +2212,14 @@ func (b *iosB) inVRFBGP(f func() error) error {
 	}
 	vb, save := v.BGP, b.c.BGP
 	b.c.BGP = &BGPConfig{ASN: save.ASN, Networks: vb.Networks, Redistribute: vb.Redistribute, Neighbors: vb.Neighbors,
-		NetworkRouteMap: vb.NetworkRouteMap, RedistRouteMap: vb.RedistRouteMap, Distance: vb.Distance}
+		NetworkRouteMap: vb.NetworkRouteMap, RedistRouteMap: vb.RedistRouteMap, Distance: vb.Distance,
+		AFOptions: vb.AFOptions, Backdoor: vb.Backdoor}
 	err := f()
 	t := b.c.BGP
 	vb.Networks, vb.Redistribute, vb.Neighbors = t.Networks, t.Redistribute, t.Neighbors
 	vb.NetworkRouteMap, vb.RedistRouteMap = t.NetworkRouteMap, t.RedistRouteMap
 	vb.Distance = t.Distance
+	vb.AFOptions, vb.Backdoor = t.AFOptions, t.Backdoor // bgp_afopts.go
 	b.c.BGP = save
 	return err
 }
@@ -2242,6 +2254,9 @@ func (b *iosB) finish() error {
 	}
 	if err := b.finishDNS(); err != nil {
 		return err
+	}
+	if c.WAN == nil && len(b.pdLAN) == 0 {
+		c.WAN = accessRAClient(c, b.autocfg) // v6access.go
 	}
 	if w := c.WAN; w != nil {
 		v := b.autocfg[w.Interface]
@@ -2371,6 +2386,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderCallHome(w, c) // monitoring: alerts (ios_callhome.go)
 	// monitoring: history graphs (ios_history.go)
 	renderHistory(w, sep, c)
+	renderTelemetry(w, sep, c) // management: restconf, telemetry (ios_telemetry.go)
 
 	renderL2Global(w, sep, c.L2)
 	renderMonitor(w, sep, c) // layer 2: port mirroring (ios_span.go)
@@ -2453,7 +2469,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			p := netip.MustParsePrefix(a)
 			if p.Addr().Is4() {
 				line := fmt.Sprintf("ip address %s %s", p.Addr(), maskString(p.Bits()))
-				if v4 > 0 {
+				if v4 > 0 || ic.NoPrimary {
 					line += " secondary"
 				}
 				v4++
@@ -2536,7 +2552,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 	}
-	renderPBRInterface(c, add) // routing: ip policy route-map (ios_pbr.go)
+	renderPortMapInterface(c, add) // NAT: ip nat port-mapping (ios_portmap.go)
+	renderPBRInterface(c, add)     // routing: ip policy route-map (ios_pbr.go)
 	// HA: vrrp and the further DHCP uplinks of multi-WAN (ios_vrrp.go, ios_mwan.go)
 	renderVRRPInterface(c, add)
 	renderHSRPInterface(c, add) // standby (ios_hsrp.go)
@@ -2706,7 +2723,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		add(xcIfs[i], xcLines[i])
 	}
 	dhcpInterfaceLines(c.DHCPRelay, add)
-	portSecInterfaceLines(c, add) // layer 2: port security (ios_portsec.go)
+	portSecInterfaceLines(c, add)     // layer 2: port security (ios_portsec.go)
+	dot1xInterfaceLines(c.Dot1x, add) // layer 2: port access control (ios_dot1x.go)
 	stormInterfaceLines(c, add)
 	cdpInterfaceLines(c, add)
 	udldInterfaceLines(c, add)
@@ -2715,6 +2733,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			add(s.Interface, "private-vlan mapping "+s.Secondary)
 		}
 	}
+	renderDot1x(w, sep, c.Dot1x)
 	guardInterfaceLines(c.LANGuard, add)
 	renderLANGuard(w, sep, c.LANGuard) // ios_languard.go
 	for _, l := range dnsInterfaceLines(c) {
@@ -2817,6 +2836,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if bg.GracefulShutdown { // protocols area (bgp_gshut.go)
 			w(1, "bgp graceful-shutdown")
 		}
+		for _, l := range renderBGPExtras(bg) { // bgp_afopts.go
+			w(1, "%s", l)
+		}
 		if bg.MaximumPathsEBGP > 0 {
 			w(1, "maximum-paths %d", bg.MaximumPathsEBGP)
 		}
@@ -2877,7 +2899,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			renderNeighbor(w, n)
 		}
-		for _, fam := range []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "evpn", "vpls"} {
+		for _, fam := range []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "evpn", "vpls", "link-state"} {
 			var lines []string
 			meshLines := func(name string, n NeighborConfig) {
 				if mode := n.SendLabel[fam]; mode != "" {
@@ -2905,11 +2927,13 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				meshLines(name, bg.PeerGroups[name])
 				activation(name, bg.PeerGroups[name])
 				lines = append(lines, renderAFPolicy(name, bg.PeerGroups[name].AFPolicy[fam])...) // bgp_afpolicy.go
+				lines = append(lines, renderNeighborAFOptions(name, bg.PeerGroups[name].AFOptions[fam])...)
 			}
 			for _, n := range bg.Neighbors {
 				meshLines(n.Address, n)
 				activation(n.Address, n)
 				lines = append(lines, renderAFPolicy(n.Address, n.AFPolicy[fam])...)
+				lines = append(lines, renderNeighborAFOptions(n.Address, n.AFOptions[fam])...) // bgp_afopts.go
 			}
 			withRM := func(line, rm string) string {
 				if rm != "" {
@@ -2940,6 +2964,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 					lines = append(lines, withRM("network "+p.String(), bg.NetworkRouteMap[nw]))
 				}
 			}
+			lines = append(lines, renderBackdoor(bg.Backdoor, fam)...) // bgp_afopts.go
+			lines = append(lines, renderBGPAFOptions(bg.AFOptions[fam])...)
 			for _, nw := range bg.MulticastNetworks {
 				p := netip.MustParsePrefix(nw)
 				if fam == "ipv4-multicast" && p.Addr().Is4() {
@@ -2957,7 +2983,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				continue
 			}
 			w(1, "!")
-			w(1, "address-family %s", map[string]string{"ipv4": "ipv4 unicast", "ipv6": "ipv6 unicast", "ipv4-multicast": "ipv4 multicast", "ipv6-multicast": "ipv6 multicast", "evpn": "l2vpn evpn", "vpls": "l2vpn vpls",
+			w(1, "address-family %s", map[string]string{"ipv4": "ipv4 unicast", "ipv6": "ipv6 unicast", "ipv4-multicast": "ipv4 multicast", "ipv6-multicast": "ipv6 multicast", "evpn": "l2vpn evpn", "vpls": "l2vpn vpls", "link-state": "link-state link-state",
 				"ipv4-flowspec": "ipv4 flowspec", "ipv6-flowspec": "ipv6 flowspec", "rtfilter": "rtfilter unicast", "ipv4-vpn": "vpnv4 unicast", "ipv6-vpn": "vpnv6 unicast"}[fam])
 			for _, l := range lines {
 				w(2, "%s", l)
@@ -3193,7 +3219,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	// HA: conntrack sync (ios_ha.go)
 	renderFHRP(c, w, sep) // fhrp version vrrp (fhrp.go)
 	renderRedundancy(c, w, sep)
-	renderTFTP(c, w, sep) // services: tftp-server (tftp.go)
+	renderPortMap(c, w, sep) // NAT: ip nat port-mapping (ios_portmap.go)
+	renderTFTP(c, w, sep)    // services: tftp-server (tftp.go)
 	// services: sysctl, ip forward-protocol (sysctl.go, udp_forward.go)
 	renderSysctls(c, w, sep)
 	renderUDPForward(c, w, sep)
@@ -3263,7 +3290,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "%s", line)
 			}
 		}
-		if len(f.SourceNAT)+len(f.OutsideNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) || fwModeUsed(f) {
+		if len(f.SourceNAT)+len(f.OutsideNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.CGN != nil || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) || fwModeUsed(f) {
 			sep()
 		}
 	}
@@ -3379,7 +3406,8 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 					lines = append(lines, fmt.Sprintf("neighbor %s remote-as %s", n.Address, remoteASText(n)))
 				}
 				renderNeighbor(func(_ int, f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }, n)
-				lines = append(lines, renderAFPolicy(n.Address, n.AFPolicy[fam])...) // bgp_afpolicy.go
+				lines = append(lines, renderAFPolicy(n.Address, n.AFPolicy[fam])...)           // bgp_afpolicy.go
+				lines = append(lines, renderNeighborAFOptions(n.Address, n.AFOptions[fam])...) // bgp_afopts.go
 				if active {
 					lines = append(lines, fmt.Sprintf("neighbor %s activate", n.Address))
 				} else {
@@ -3395,6 +3423,8 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 					lines = append(lines, withRM("network "+p.String(), vb.NetworkRouteMap[nw]))
 				}
 			}
+			lines = append(lines, renderBackdoor(vb.Backdoor, fam)...) // bgp_afopts.go
+			lines = append(lines, renderBGPAFOptions(vb.AFOptions[fam])...)
 			if fam == "ipv4" || len(lines) > 0 {
 				for _, r := range vb.Redistribute {
 					lines = append(lines, withRM("redistribute "+r, vb.RedistRouteMap[r]))
@@ -3419,6 +3449,9 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 // renderNeighborOptions writes the per-neighbor options that have no address
 // family: limits, AS rewriting, timers and security.
 func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
+	for _, l := range n.SlowPeer.lines() { // bgp_slowpeer.go
+		w(1, "neighbor %s %s", n.Address, l)
+	}
 	for _, p := range n.FlowAccept {
 		w(1, "neighbor %s flowspec-accept %s", n.Address, p)
 	}

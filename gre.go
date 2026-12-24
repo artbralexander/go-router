@@ -39,6 +39,14 @@ type GREConfig struct {
 
 	// Protection is "tunnel protection ipsec profile NAME" (ipsec_config.go).
 	Protection string `json:"protection,omitempty"`
+	// ProtectionShared is "shared": tunnels with the same source share its SAs (ipsec_gre.go).
+	ProtectionShared bool `json:"protection_shared,omitempty"`
+
+	// NAT64Prefix is "tunnel nat64 prefix", the provider's; "" is discovered. CLATSource is
+	// "tunnel clat source": a prefix or address, clatFromPD or clatFromAutoconf (clat.go).
+	NAT64Prefix string `json:"nat64_prefix,omitempty"`
+	CLATSource  string `json:"clat_source,omitempty"`
+	CLATSubnet  uint32 `json:"clat_subnet,omitempty"` // with clatFromPD: which /64
 
 	mcastDev string // run time: the underlay device of a VXLAN group
 }
@@ -70,6 +78,8 @@ var tunnelModes = map[string]tunnelMode{
 	"vxlan":          {words: "vxlan", kind: "vxlan", inner4: true, inner6: true, overhead: 50, l2: true, udp: 4789},
 	"ipsec-ipv4":     {words: "ipsec ipv4", kind: "xfrm", inner4: true, inner6: true, overhead: 62}, // ipsec_run.go
 	"ipsec-ipv6":     {words: "ipsec ipv6", kind: "xfrm", outer6: true, inner4: true, inner6: true, overhead: 82},
+	modeCLAT:         {words: "nat64 clat", kind: "tun", outer6: true, inner4: true, overhead: 20},             // clat.go
+	modeDSLite:       {words: "ds-lite", kind: "ip6tnl", outer6: true, inner4: true, proto: "4", overhead: 40}, // dslite.go
 	"geneve":         {words: "geneve", kind: "geneve", inner4: true, inner6: true, overhead: 50, l2: true, udp: 6081},
 }
 
@@ -108,6 +118,19 @@ func validateGRE(c *Config) error {
 		if !greName.MatchString(ic.Name) || managedRE.MatchString(ic.Name) || tunnelFallback[ic.Name] || (c.L2.port(ic.Name) != nil && !m.l2) {
 			return fmt.Errorf("interface %s: GRE needs a dedicated routed interface name", ic.Name)
 		}
+		if g.access() { // v6access.go
+			if err := g.validateAccess(c, ic); err != nil {
+				return fmt.Errorf("interface %s: %w", ic.Name, err)
+			}
+			if g.Mode == modeDSLite {
+				id := tunnel{kind: m.kind, local: g.Source, remote: g.Destination}
+				if other := seen[id]; other != "" {
+					return fmt.Errorf("interfaces %s and %s share tunnel mode, endpoints and key", other, ic.Name)
+				}
+				seen[id] = ic.Name
+			}
+			continue
+		}
 		family := "IPv4"
 		if m.outer6 {
 			family = "IPv6"
@@ -130,6 +153,10 @@ func validateGRE(c *Config) error {
 			ends = ends[:1]
 		case g.hostDestination() && !isIPsecMode(g.Mode):
 			ends = ends[:1] // resolved at run time (tunnel_resolve.go)
+		case isVTemplate(ic.Name) && source == "":
+			ends = nil
+		case isVTemplate(ic.Name):
+			ends = ends[:1]
 		case source == "" && isIPsecMode(g.Mode):
 			ends = ends[1:]
 		}
@@ -139,7 +166,17 @@ func validateGRE(c *Config) error {
 				return fmt.Errorf("interface %s: tunnel mode %s: expected a unicast %s endpoint, got %q", ic.Name, m.words, family, s)
 			}
 		}
-		if source == g.Destination && m.udp == 0 {
+		if isVTemplate(ic.Name) { // ipsec_access.go
+			switch {
+			case !isIPsecMode(g.Mode):
+				return fmt.Errorf("interface %s: a virtual-template needs tunnel mode ipsec ipv4 or ipsec ipv6", ic.Name)
+			case g.Destination != "":
+				return fmt.Errorf("interface %s: a virtual-template has no tunnel destination: clients connect to it", ic.Name)
+			case g.Source == "":
+				return fmt.Errorf("interface %s: a virtual-template needs a tunnel source", ic.Name)
+			}
+		}
+		if source == g.Destination && m.udp == 0 && source != "" {
 			return fmt.Errorf("interface %s: tunnel endpoints must differ", ic.Name)
 		}
 		if g.TTL < 0 || g.TTL > 255 {
@@ -232,7 +269,20 @@ func greGrammar() *cliNode {
 				kw("ipv6", "Over IPv6").set(mode("ipsec-ipv6")).key(2)),
 			kw("ipip", "IPv4 over IPv4").set(mode("ipip")).key(2),
 			kw("ipv6ip", "IPv6 over IPv4 (6in4, protocol 41)").set(mode("ipv6ip")).key(2),
+			kw("nat64", "Stateless translation to IPv6",
+				kw("clat", "464XLAT customer side: IPv4 through the provider's NAT64").set(mode(modeCLAT)).key(2)),
+			kw("ds-lite", "IPv4 over IPv6 to the provider's AFTR (DS-Lite B4)").set(mode(modeDSLite)).key(2),
 			kw("ipv6", "IPv4 and IPv6 over IPv6").set(mode("ipv6")).key(2)),
+		kw("nat64", "Stateless translation (tunnel mode nat64 clat)",
+			kw("prefix", "The provider's NAT64 prefix; discovered without this line",
+				param("X:X::X/M", "Prefix of length 32, 40, 48, 56, 64 or 96").set(func(b *iosB, t []string) error {
+					p, err := netip.ParsePrefix(t[3])
+					if err != nil {
+						return err
+					}
+					return apply(func(g *GREConfig, _ string) { g.NAT64Prefix = p.Masked().String() })(b, t)
+				}))),
+		kw("clat", "464XLAT customer side (tunnel mode nat64 clat)", clatSourceNode(apply)),
 		tunnelProtectionNode(), // ios_ipsec.go
 		kw("vrf", "Outer routing table", param("WORD", "Transport VRF").set(apply(func(g *GREConfig, s string) { g.VRF = s }))),
 		kw("source", "Outer source", param("A.B.C.D", "Local address").set(apply(func(g *GREConfig, s string) { g.Source = s })),
@@ -263,6 +313,15 @@ func (g *GREConfig) lines() []string {
 	if g.Destination != "" {
 		lines = append(lines, "tunnel destination "+g.Destination)
 	}
+	if g.NAT64Prefix != "" {
+		lines = append(lines, "tunnel nat64 prefix "+g.NAT64Prefix)
+	}
+	switch {
+	case g.CLATSource == clatFromPD:
+		lines = append(lines, fmt.Sprintf("tunnel clat source dhcp-pd subnet-id %d", g.CLATSubnet))
+	case g.CLATSource != "":
+		lines = append(lines, "tunnel clat source "+g.CLATSource)
+	}
 	if g.VRF != "" {
 		lines = append(lines, "tunnel vrf "+g.VRF)
 	}
@@ -282,7 +341,11 @@ func (g *GREConfig) lines() []string {
 		lines = append(lines, "tunnel mtu "+strconv.Itoa(g.MTU))
 	}
 	if g.Protection != "" {
-		lines = append(lines, "tunnel protection ipsec profile "+g.Protection)
+		l := "tunnel protection ipsec profile " + g.Protection
+		if g.ProtectionShared {
+			l += " shared"
+		}
+		lines = append(lines, l)
 	}
 	if k := g.Keepalive; k != nil {
 		lines = append(lines, fmt.Sprintf("keepalive %d %d", k.Period, k.Retries))

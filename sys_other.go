@@ -29,6 +29,7 @@ func newIPsecKernel() (ipsecKernel, func(), error)                     { return 
 func listenIPsec(netip.AddrPort, string, bool) (net.PacketConn, error) { return nil, errNotLinux }
 func ipsecGuardRoutes(map[int]bool) ([]ipsecGuard, error)              { return nil, errNotLinux }
 func ipsecGuardsLeft() ([]ipsecGuard, error)                           { return nil, errNotLinux }
+func ipsecSetShield(ipsecShield, bool) error                           { return errNotLinux }
 func ipsecSetGuards([]ipsecGuard, bool) error                          { return errNotLinux }
 func cleanXFRM() (int, error)                                          { return 0, errNotLinux }
 func xfrmInUse() bool                                                  { return false }
@@ -81,11 +82,17 @@ func listenSvcUDP(at netip.AddrPort, _ string, _ bool) (net.PacketConn, error) {
 	return net.ListenPacket("udp4", at.String())
 }
 
+func openSSDP(string, int, bool) (net.PacketConn, error) { return nil, errNotLinux }
+
 func reusePort(string) func(network, address string, c syscall.RawConn) error { return nil }
 
 func bindToDevice(string) func(network, address string, c syscall.RawConn) error { return nil }
 
 func nftSetApply([]nftSetOp) error { return errNotLinux }
+
+// cgnat_linux.go
+func runCGNEvents(context.Context, *cgnEngine) error { return errNotLinux }
+func (cgnKernel) asking(string) ([]uint32, error)    { return nil, errNotLinux }
 
 func newTableFIB(uint32) (FIB, error) { return nil, errNotLinux }
 
@@ -294,7 +301,18 @@ func (kernelTunnelOps) setUp(string, bool) error                 { return errNot
 func (kernelTunnelOps) setRemote(string, string, string) error   { return errNotLinux }
 func (kernelTunnelOps) resolve(string, bool) (netip.Addr, error) { return netip.Addr{}, errNotLinux }
 func (kernelTunnelOps) openKeepalive(string) (kaConn, error)     { return nil, errNotLinux }
-func openNHRPIO(string, int, bool) (nhrpIO, error)               { return nil, errNotLinux }
+
+// IPv4 through an IPv6-only provider (v6access_linux.go)
+type kernelAccess struct{}
+
+func (kernelAccess) uplink(string) (accessUplink, bool)          { return accessUplink{}, false }
+func (kernelAccess) isUp(string) (bool, int)                     { return false, 0 }
+func (kernelAccess) setUp(string, bool) error                    { return errNotLinux }
+func (kernelAccess) ip(...string) error                          { return errNotLinux }
+func (kernelAccess) sysctl(string, string) (string, error)       { return "", errNotLinux }
+func (kernelAccess) newCLATFast(int, clatSnap) (clatFast, error) { return nil, errNotLinux }
+
+func openNHRPIO(string, int, bool) (nhrpIO, error) { return nil, errNotLinux }
 
 // graceful restart, restarting side (bgp_gr_linux.go)
 func grKernelRoutes([]uint32) ([]grKey, error)  { return nil, errNotLinux }
@@ -336,6 +354,8 @@ func sflowOpen(string, int, int) (sflowSource, error) { return nil, errNotLinux 
 
 func openGuardBackend() (guardBackend, error) { return nil, errNotLinux } // languard_linux.go
 func guardCleanupStale()                      {}
+func openDot1xBackend() (dot1xBackend, error) { return nil, errNotLinux } // dot1x_linux.go
+func dot1xCleanupStale()                      {}
 
 func openTCBackend() (tcBackend, error) { return nil, errNotLinux } // tcprog_linux.go
 func tcCleanupStale(*Config)            {}

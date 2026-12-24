@@ -79,22 +79,14 @@ func (k *linuxXFRM) Usage(dst netip.Addr, spi uint32) (espUsage, error) {
 	return e.Use, err
 }
 
-func xfrmFamilies(p ipsecPolicies) []uint16 {
-	var out []uint16
-	if p.V4 {
-		out = append(out, afINET)
-	}
-	if p.V6 {
-		out = append(out, afINET6)
-	}
-	return out
-}
-
 func (k *linuxXFRM) SetPolicies(p ipsecPolicies) error {
-	for _, f := range xfrmFamilies(p) {
-		// what may come in before what may go out
-		for _, dir := range []uint8{xfrmPolicyIn, xfrmPolicyFwd, xfrmPolicyOut} {
-			if err := k.nl.request(xfrmUpdPolicy, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, xfrmPolicy(p, dir, f)); err != nil {
+	if p.GRE {
+		return k.grePolicies(p)
+	}
+	// what may come in before what may go out
+	for _, dir := range []uint8{xfrmPolicyIn, xfrmPolicyFwd, xfrmPolicyOut} {
+		for _, sel := range xfrmSelectors(p, dir) {
+			if err := k.nl.request(xfrmUpdPolicy, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, xfrmPolicy(p, dir, sel)); err != nil {
 				return xfrmErr(err)
 			}
 		}
@@ -102,11 +94,56 @@ func (k *linuxXFRM) SetPolicies(p ipsecPolicies) error {
 	return nil
 }
 
+// grePolicies installs the protect policies of a peer of a GRE tunnel (xfrm_gre.go).
+func (k *linuxXFRM) grePolicies(p ipsecPolicies) error {
+	for _, key := range p.Keys {
+		for _, dir := range []uint8{xfrmPolicyIn, xfrmPolicyOut} {
+			if err := k.nl.request(xfrmUpdPolicy, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, xfrmGREPolicy(p, dir, key)); err != nil {
+				return xfrmErr(err)
+			}
+		}
+	}
+	return nil
+}
+
+func (k *linuxXFRM) delSelector(sel []byte, dir uint8) error {
+	if err := k.nl.request(xfrmDelPolicy, 0, xfrmPolicySel(sel, dir)); err != nil && !errors.Is(err, syscall.ENOENT) {
+		return err
+	}
+	return nil
+}
+
+// ipsecSetShield installs or removes a tunnel's block policies.
+func ipsecSetShield(s ipsecShield, add bool) error {
+	k, err := newLinuxXFRM()
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	var errs []error
+	for _, dir := range []uint8{xfrmPolicyIn, xfrmPolicyOut} {
+		if add {
+			errs = append(errs, xfrmErr(k.nl.request(xfrmUpdPolicy, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, xfrmShieldPolicy(s, dir))))
+		} else {
+			errs = append(errs, k.delSelector(shieldSelector(s, dir), dir))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func (k *linuxXFRM) DelPolicies(p ipsecPolicies) error {
 	var errs []error
-	for _, f := range xfrmFamilies(p) {
-		for _, dir := range []uint8{xfrmPolicyOut, xfrmPolicyFwd, xfrmPolicyIn} {
-			if err := k.nl.request(xfrmDelPolicy, 0, xfrmPolicyID(p.IfID, dir, f)); err != nil && !errors.Is(err, syscall.ENOENT) {
+	if p.GRE {
+		for _, key := range p.Keys {
+			for _, dir := range []uint8{xfrmPolicyOut, xfrmPolicyIn} {
+				errs = append(errs, k.delSelector(greDirSelector(p.Local, p.Host, key, dir), dir))
+			}
+		}
+		return errors.Join(errs...)
+	}
+	for _, dir := range []uint8{xfrmPolicyOut, xfrmPolicyFwd, xfrmPolicyIn} {
+		for _, sel := range xfrmSelectors(p, dir) {
+			if err := k.nl.request(xfrmDelPolicy, 0, xfrmPolicyID(p.IfID, dir, sel)); err != nil && !errors.Is(err, syscall.ENOENT) {
 				errs = append(errs, err)
 			}
 		}
@@ -115,7 +152,7 @@ func (k *linuxXFRM) DelPolicies(p ipsecPolicies) error {
 }
 
 // cleanXFRM removes the SAs and policies an earlier run of the daemon left. Nobody
-// else's are touched: ours have interface IDs with our top byte.
+// else's are touched: ours have interface IDs, or reqids and priorities, with our top byte.
 func cleanXFRM() (int, error) {
 	k, err := newLinuxXFRM()
 	if err != nil {
@@ -130,7 +167,7 @@ func cleanXFRM() (int, error) {
 	for _, m := range msgs {
 		e, err := parseXfrmSA(m.Data)
 		clear(m.Data)
-		if err == nil && isIPsecIfID(e.IfID) {
+		if err == nil && e.own() {
 			if err := k.DelSA(e.Dst, e.SPI); err != nil {
 				return n, err
 			}
@@ -141,9 +178,16 @@ func cleanXFRM() (int, error) {
 		return n, err
 	}
 	for _, m := range msgs {
-		id, dir, family, err := parseXfrmPolicy(m.Data)
+		if del, ok := ownGREPolicy(m.Data); ok {
+			if err := k.nl.request(xfrmDelPolicy, 0, del); err != nil && !errors.Is(err, syscall.ENOENT) {
+				return n, err
+			}
+			n++
+			continue
+		}
+		id, dir, sel, err := parseXfrmPolicy(m.Data)
 		if err == nil && isIPsecIfID(id) {
-			if err := k.nl.request(xfrmDelPolicy, 0, xfrmPolicyID(id, dir, family)); err != nil && !errors.Is(err, syscall.ENOENT) {
+			if err := k.nl.request(xfrmDelPolicy, 0, xfrmPolicyID(id, dir, sel)); err != nil && !errors.Is(err, syscall.ENOENT) {
 				return n, err
 			}
 			n++

@@ -246,7 +246,9 @@ func cliTree() *cliNode {
 		if fam == "ipv6-unicast" || fam == "ipv6-vpn" || fam == "ipv6-multicast" {
 			addr, pfx = "X:X::X", "X:X::X/M"
 		}
-		out := []*cliNode{kw("summary", "Summary of BGP neighbor status").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary(fam) })}
+		out := []*cliNode{kw("summary", "Summary of BGP neighbor status",
+			kw("slow", "Neighbors whose output queue does not drain").do(func(c *cliCtx, _ []string) error { return c.showBGPSlow() }), // bgp_slowpeer.go
+		).do(func(c *cliCtx, _ []string) error { return c.showBGPSummary(fam) })}
 		if fam == "ipv4-unicast" || fam == "ipv6-unicast" {
 			out = append(out, kw("dampened-paths", "Display paths suppressed due to dampening").do(func(c *cliCtx, _ []string) error { return c.showDampened(fam) }),
 				kw("flap-statistics", "Display flap statistics of routes").do(func(c *cliCtx, _ []string) error { return c.showDampened(fam) }))
@@ -265,6 +267,8 @@ func cliTree() *cliNode {
 				kw("routes", "Routes learned from the neighbor (after inbound policy)").do(func(c *cliCtx, a []string) error { return c.showBGP(fam, a[0]) }),
 				kw("received-routes", "Routes received before inbound policy (soft-reconfiguration inbound)").do(func(c *cliCtx, a []string) error { return c.showBGPAdj(fam, a[0], "received") }),
 				kw("advertised-routes", "Routes advertised to the neighbor (after outbound policy)").do(func(c *cliCtx, a []string) error { return c.showBGPAdj(fam, a[0], "advertised") }),
+				kw("received", "What the neighbor sent besides routes", // bgp_orf.go
+					kw("prefix-filter", "Prefix-list received as an outbound route filter").do(func(c *cliCtx, a []string) error { return c.showReceivedORF(a[0]) })),
 			).do(func(c *cliCtx, a []string) error { return c.showBGPNeighbors(a[0]) })
 		}
 		return kw("neighbors", "Detailed information on BGP neighbor connections",
@@ -302,7 +306,7 @@ func cliTree() *cliNode {
 			kw("tech-support", "Show system information for Tech-Support", techArchiveNode()).do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
 			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }).preferred(),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
-		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(portSecShowNodes()...).with(monitorShowNode(), stormShowNode(), errDisableShowNode(), cdpShowNode(), udldShowNode()).with(parserShowNode()).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
+		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(telemetryShowNodes()...).with(portSecShowNodes()...).with(monitorShowNode(), stormShowNode(), errDisableShowNode(), cdpShowNode(), udldShowNode()).with(dot1xShowNodes()...).with(parserShowNode()).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				kw("status", "Line status",
@@ -460,6 +464,7 @@ func cliTree() *cliNode {
 					kw("evpn", "Ethernet VPN", bgpFamily("l2vpn-evpn")...).do(func(c *cliCtx, _ []string) error { return c.showBGP("l2vpn-evpn", "") }),
 					bgpVPLSNode(),
 				),
+				bgpLSShowNode(neighbors), // cli_bgpls.go
 				commList("community-list", "List community-list"),
 				commList("large-community-list", "List large-community list"),
 				commList("extcommunity-list", "List extended-community list"),
@@ -535,6 +540,7 @@ func cliTree() *cliNode {
 			pppoeClearNode(),   // PPPoE server (cli_pki.go)
 			// port security (cli_portsec.go)
 			portSecClearNode(),
+			dot1xClearNode(),      // port access control (cli_dot1x.go)
 			errDisableClearNode(), // errdisable.go
 			cdpClearNode(),        // cdp.go
 			stpClearNode(),
@@ -564,7 +570,7 @@ func cliTree() *cliNode {
 		apiNode(), // tools over SSH (cli_api.go)
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
-	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...).with(addrListExecNode(), dnsBlockExecNode()).with(callHomeExecNodes()...).with(udldResetNode())))) // LAN guard: cli_languard.go // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
+	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...).with(addrListExecNode(), dnsBlockExecNode(), dot1xExecNode()).with(callHomeExecNodes()...).with(udldResetNode())))) // LAN guard: cli_languard.go // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
 }
 
 var errExit = errors.New("exit")
@@ -1270,7 +1276,10 @@ func clearTargets() []*cliNode {
 				kw("in", "Re-apply inbound policy (stored routes or route refresh)").do(do("in")),
 				kw("out", "Resend the Adj-RIB-Out with the current outbound policy").do(do("out")),
 			).do(do("soft")),
-			kw("in", "Soft reconfig inbound update").do(do("in")),
+			kw("in", "Soft reconfig inbound update",
+				kw("prefix-filter", "Send the inbound prefix-list to the neighbor (capability orf)").do(do("prefix-filter")), // bgp_orf.go
+			).do(do("in")),
+			kw("slow", "Forget that the neighbor was a slow peer").do(do("slow")), // bgp_slowpeer.go
 			kw("out", "Soft reconfig outbound update").do(do("out")),
 		}
 	}
@@ -1291,6 +1300,14 @@ func (c *cliCtx) clearBGP(target, mode string) error {
 	}
 	if err := c.post(q); err != nil {
 		return err
+	}
+	switch mode {
+	case "slow":
+		fmt.Fprintf(c.out, "%% Slow peer state cleared for %s\n", target)
+		return nil
+	case "prefix-filter":
+		fmt.Fprintf(c.out, "%% Prefix-list sent to %s, sessions kept\n", target)
+		return nil
 	}
 	if mode == "" {
 		fmt.Fprintf(c.out, "%% Resetting BGP session(s) for %s\n", target)

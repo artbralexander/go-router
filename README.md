@@ -13,10 +13,12 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/reconfiguration.md](docs/reconfiguration.md) | What each configuration change interrupts, commit mode, rollback |
 | [docs/config-management.md](docs/config-management.md) | Configuration archive and revisions, comparing, rollback and `configure replace`, confirmed changes, locking, backups, secrets, startup recovery, factory reset |
 | [docs/automation.md](docs/automation.md) | Managing the router from tools: merging lines with check mode and differences, the OpenAPI description, the Ansible collection, `api get/post` over SSH |
+| [docs/restconf.md](docs/restconf.md) | RESTCONF (RFC 8040) with YANG models, model-driven telemetry over gRPC, HTTP and event streams |
 | [docs/interfaces.md](docs/interfaces.md) | Interface settings: shutdown, MAC address, speed/duplex, unnumbered, QinQ, proxy ARP/ND, static ARP/ND, counters and link monitoring |
 | [docs/layer2.md](docs/layer2.md) | VLANs, trunks, bridging, spanning tree, port-channels, LLDP |
 | [docs/switching.md](docs/switching.md) | Port mirroring and ERSPAN, storm control, err-disable recovery, private VLANs, CDP, UDLD, voice VLAN |
 | [docs/lan-guard.md](docs/lan-guard.md) | Rogue hosts on the LAN: DHCP snooping, ARP inspection, source guard, RA guard, DHCPv6 guard, ND inspection |
+| [docs/dot1x.md](docs/dot1x.md) | Port access control: 802.1X and MAC authentication with RADIUS, host modes, VLAN and access list from the server, CoA |
 | [docs/routing.md](docs/routing.md) | RIB and distances; BGP best path, advertisement, communities and policy; OSPF; IS-IS |
 | [docs/feature-tracker.md](docs/feature-tracker.md) | What is missing next to Cisco IOS XE, what is being built and what comes next |
 | [docs/igp-parity.md](docs/igp-parity.md) | OSPF, OSPFv3 and IS-IS feature by feature next to FRR: what is there, what is missing |
@@ -27,7 +29,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/hsrp.md](docs/hsrp.md) | HSRP versions 1 and 2 (`standby`), IPv4 and IPv6: Cisco's redundant gateway protocol |
 | [docs/ha.md](docs/ha.md) | HA pairs of stateful firewall/NAT routers: conntrack and configuration synchronisation, split brain, VRRP delays, `show redundancy` |
 | [docs/wireguard.md](docs/wireguard.md) | WireGuard interfaces (`interface wgN`): keys, peers, routes and checks |
-| [docs/ipsec.md](docs/ipsec.md) | IPsec with IKEv2 for tunnels to other vendors and clouds: configuration, certificates, NAT, VRFs, what is and is not protected |
+| [docs/ipsec.md](docs/ipsec.md) | IPsec with IKEv2 for tunnels to other vendors and clouds, and for GRE and DMVPN: configuration, certificates, NAT, VRFs, what is and is not protected |
 | [docs/qos.md](docs/qos.md) | Quality of service (IOS MQC): class-maps, policy-maps, shaping, priority and bandwidth classes, policing, DSCP marking, fq_codel and cake, shaping of received traffic, control plane policing, `show policy-map interface` |
 | [docs/tunnels.md](docs/tunnels.md) | IP tunnels (`interface TunnelN`): GRE over IPv4 and IPv6, IPIP, 6in4, IPv6 tunnels, tunnel options, TCP MSS clamping; Ethernet over GRE, standalone VXLAN and GENEVE as bridge ports; GRE keepalives and host-name destinations |
 | [docs/dmvpn.md](docs/dmvpn.md) | DMVPN: multipoint GRE and NHRP (phases 1 to 3), hubs and spokes, interoperability with IOS and FRR nhrpd |
@@ -52,6 +54,9 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/firewall.md](docs/firewall.md) | Firewall operator guide: object groups, access lists, policies, and how to see what the firewall decides |
 | [docs/firewall-acceleration.md](docs/firewall-acceleration.md) | Extended access lists (`ip access-group`), and the optional nftables flowtable and XDP backends: eligibility, security properties, `show firewall acceleration`, measured results |
 | [docs/nat.md](docs/nat.md) | NAT operator guide: overload, multi-WAN, exemptions, port forwards and ranges, hairpin, NAT66, connection tracking timeouts, show and clear commands, troubleshooting |
+| [docs/port-mapping.md](docs/port-mapping.md) | Port mapping: LAN hosts open ports themselves with UPnP IGD, NAT-PMP and PCP (off by default): policy, limits, security, troubleshooting |
+| [docs/cgnat.md](docs/cgnat.md) | Carrier-grade NAT: address pairing, port blocks, deterministic NAT, limits per subscriber, endpoint-independent mapping, logging |
+| [docs/ipv4-over-ipv6.md](docs/ipv4-over-ipv6.md) | IPv4 through an IPv6-only provider: 464XLAT customer side (CLAT) and DS-Lite (B4) |
 | [docs/nat64.md](docs/nat64.md) | Stateful NAT64 for IPv6-only networks, in VRFs too: configuration, the eBPF kernel fast path, troubleshooting |
 | [docs/vm.md](docs/vm.md#install-on-hardware) | Installing on hardware from the bootable ISO (USB stick or DVD, BIOS or UEFI) |
 | [docs/upgrades.md](docs/upgrades.md) | Upgrading the VM from a URL or USB stick, fallback and rollback |
@@ -88,7 +93,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | RIB / FIB | One RIB per VRF, selecting by administrative distance. Routes go into the kernel over netlink with `proto bgp/ospf/isis/static`. |
 | WireGuard mesh | VRFs carried between sites in per-VRF WireGuard tunnels, with signed BGP discovery through anchor route servers, root-signed (or, less securely, shared-secret) certificates, a site cache, automatic direct eBGP sessions between sites, coordinated key rotation, and a `/metrics` endpoint. |
 | WireGuard | [`interface wgN`](docs/wireguard.md) with hand-configured peers, preshared keys and a key store, and `show wireguard`. |
-| IPsec | [IKEv2 site-to-site tunnels](docs/ipsec.md) in Cisco syntax (`crypto ikev2`, `tunnel mode ipsec ipv4`), with pre-shared keys or certificates; ESP in the kernel. No external security review. |
+| IPsec | [IKEv2 site-to-site tunnels](docs/ipsec.md) in Cisco syntax (`crypto ikev2`, `tunnel mode ipsec ipv4`), with pre-shared keys or certificates, protected GRE and DMVPN, and [remote access](docs/ipsec.md#remote-access) for laptops and phones (EAP, address pools); ESP in the kernel. No external security review. |
 | Interfaces | [`mtu` on any interface](docs/configuration.md#mtu-and-jumbo-frames): jumbo frames, room for MPLS labels, and 1500-byte PPPoE sessions (RFC 4638). |
 | VRF access | [GRE](docs/configuration.md#point-to-point-gre) and [PPPoE](docs/configuration.md#pppoe) with separate transport and session VRFs. DHCP clients and servers follow their interfaces. See the [VRF access lab](docs/operations.md#vrf-access-lab). |
 | Home router | DHCPv4 and [DHCPv6 address servers](docs/configuration.md#dhcpv6-lan-server), a [DHCPv6 prefix delegation server and relay agent](docs/dhcp.md#dhcpv6-prefix-delegation-server), IPv6 router advertisements (SLAAC, RDNSS), WAN DHCPv4 client with DHCPv6 prefix delegation, a caching DNS forwarder, and an nftables firewall with NAT, port forwards and IOS extended access lists, optionally [accelerated](docs/firewall-acceleration.md) by an nftables flowtable and XDP programs that never override the nftables decision. [Stateful NAT64](docs/nat64.md) for IPv6-only networks, per VRF, translated in the kernel by an eBPF program, with the prefix advertised in RAs (PREF64). |

@@ -36,6 +36,7 @@ interface lo
 router bgp 65060
  bgp router-id 10.60.0.3
  no bgp ebgp-requires-policy
+ no bgp network import-check
  timers bgp 3 9
  neighbor 10.60.0.2 remote-as 65000
  address-family ipv4 unicast

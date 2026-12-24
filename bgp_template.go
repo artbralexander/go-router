@@ -56,6 +56,7 @@ var bgpSessionFields = map[string]bool{
 	"Keepalive": true, "Shutdown": true, "ShutdownMessage": true, "BFD": true, "BFDMode": true,
 	"BFDStrict": true, "BFDProfile": true, "DisableConnectedCheck": true, "GracefulRestartDisable": true,
 	"ExtendedNextHop": true, "WGOverlay": true, "LocalRole": true, "LocalRoleStrict": true,
+	"SlowPeer": true,
 }
 
 var bgpPolicyFields = map[string]bool{
@@ -72,7 +73,7 @@ var bgpPolicyFields = map[string]bool{
 var (
 	bgpSessionWords = []string{"remote-as", "description", "transport", "update-source", "local-as", "ebgp-multihop",
 		"ttl-security", "tcp-ao", "password", "timers", "shutdown", "bfd", "fall-over", "disable-connected-check",
-		"graceful-restart-disable", "capability", "local-role"}
+		"graceful-restart-disable", "capability", "local-role", "slow-peer"}
 	bgpPolicyWords = []string{"route-map", "prefix-list", "filter-list", "send-community", "weight", "soft-reconfiguration",
 		"next-hop-self", "next-hop-unchanged", "maximum-prefix", "allowas-in", "as-override", "remove-private-as",
 		"default-originate", "route-reflector-client", "route-server-client", "advertise-map", "addpath-tx-all-paths",

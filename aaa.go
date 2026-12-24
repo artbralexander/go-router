@@ -185,20 +185,47 @@ func (e *aaaEngine) localLogin(q aaaRequest) aaaResult {
 		delete(e.fails, q.User)
 		return aaaResult{OK: true, Method: "local", Priv: priv, HasPriv: true}
 	}
-	if known && e.cfg.MaxFail > 0 {
-		if f == nil {
-			f = &localFail{since: e.now()}
-			e.fails[q.User] = f
-		}
-		f.n++
-		if f.n >= e.cfg.MaxFail && !f.locked {
-			f.locked = true
-			slog.Warn("aaa: local user locked out after failed logins", "user", q.User, "failures", f.n)
-			callHome.note(chPoint{Group: "login", Object: "user", Severity: sevWarning,
-				Text: fmt.Sprintf("User %s is locked out after %d failed logins", chPrintable(q.User), f.n)})
-		}
+	if known {
+		e.countFail(q.User)
 	}
 	return aaaResult{Method: "local", Msg: "bad user name or password"}
+}
+
+// countFail counts a failed login of a local user, with e.mu held.
+func (e *aaaEngine) countFail(user string) {
+	if e.cfg.MaxFail <= 0 {
+		return
+	}
+	f := e.fails[user]
+	if f == nil {
+		f = &localFail{since: e.now()}
+		e.fails[user] = f
+	}
+	f.n++
+	if f.n >= e.cfg.MaxFail && !f.locked {
+		f.locked = true
+		slog.Warn("aaa: local user locked out after failed logins", "user", user, "failures", f.n)
+		callHome.note(chPoint{Group: "login", Object: "user", Severity: sevWarning,
+			Text: fmt.Sprintf("User %s is locked out after %d failed logins", chPrintable(user), f.n)})
+	}
+}
+
+// eapAdmits decides about a local VPN client whose password was right or wrong. It counts
+// apart from logins to the router (as vpn/USER), so that nobody locks an administrator
+// out through the VPN.
+func (e *aaaEngine) eapAdmits(user string, right bool) error {
+	key := "vpn/" + user
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	switch f := e.fails[key]; {
+	case f != nil && f.locked:
+		return fmt.Errorf("user %q is locked out (clear aaa local user lockout username %s)", user, key)
+	case right:
+		delete(e.fails, key)
+	default:
+		e.countFail(key)
+	}
+	return nil
 }
 
 // groupLogin asks the group's servers in order until one answers.
@@ -231,10 +258,12 @@ func (e *aaaEngine) groupLogin(ctx context.Context, name string, q aaaRequest) (
 	return aaaResult{}, last
 }
 
+// radiusServer finds a server that can be asked: one without an address or a key is as
+// good as down, and the next one or the next method is used.
 func (e *aaaEngine) radiusServer(n string) (RadiusServer, bool) {
 	for _, s := range e.cfg.Radius {
 		if s.Name == n {
-			return s, true
+			return s, s.lacks() == ""
 		}
 	}
 	return RadiusServer{}, false
@@ -243,7 +272,7 @@ func (e *aaaEngine) radiusServer(n string) (RadiusServer, bool) {
 func (e *aaaEngine) tacacsServer(n string) (TacacsServer, bool) {
 	for _, s := range e.cfg.Tacacs {
 		if s.Name == n {
-			return s, true
+			return s, s.lacks() == ""
 		}
 	}
 	return TacacsServer{}, false

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -102,8 +103,9 @@ type Config struct {
 	Redundancy *HAConfig  `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
 	KeyChains  []KeyChain `json:"key_chains,omitempty"` // protocols area: key chain (keychain.go)
 
-	TFTPServer *TFTPServerConfig `json:"tftp_server,omitempty"` // services: read-only TFTP server (tftp.go)
-	Sysctls    []SysctlSetting   `json:"sysctls,omitempty"`     // services: sysctl NAME VALUE (sysctl.go)
+	TFTPServer *TFTPServerConfig `json:"tftp_server,omitempty"`  // services: read-only TFTP server (tftp.go)
+	Sysctls    []SysctlSetting   `json:"sysctls,omitempty"`      // services: sysctl NAME VALUE (sysctl.go)
+	PortMap    *PortMapConfig    `json:"port_mapping,omitempty"` // NAT: ip nat port-mapping (portmap.go)
 	// services: ip forward-protocol udp PORT (udp_forward.go)
 	UDPForwardPorts []int `json:"ip_forward_protocol_udp,omitempty"`
 
@@ -126,6 +128,8 @@ type Config struct {
 	UDLD         *UDLDConfig        `json:"udld,omitempty"` // udld.go
 	// layer 2: DHCP snooping, ARP inspection, source guard, RA guard (languard_config.go)
 	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
+	// layer 2: port access control, 802.1X and MAB (dot1x_config.go)
+	Dot1x *Dot1xConfig `json:"dot1x,omitempty"`
 	// monitoring: sFlow agent (sflow.go)
 	SFlow *SFlowConfig `json:"sflow,omitempty"`
 	// firewall: address lists fetched from a URL (addrlist.go)
@@ -134,6 +138,9 @@ type Config struct {
 	CallHome *CallHomeConfig `json:"call_home,omitempty"`
 	// monitoring: history graphs (history.go)
 	History *HistoryConfig `json:"history,omitempty"`
+	// management: RESTCONF on the web server (restconf.go), model-driven telemetry (telemetry.go)
+	RESTCONF  bool           `json:"restconf,omitempty"`
+	Telemetry []TelemetrySub `json:"telemetry,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -227,6 +234,18 @@ type BGPConfig struct {
 	// connected eBGP sessions wait for the hold timer when their interface goes
 	// down, instead of being reset at once (bgp_fallover.go).
 	NoFastExternalFallover bool `json:"no_fast_external_fallover,omitempty"`
+	// AFOptions are the options of each address family, keyed by its configuration name
+	// (bgp_afopts.go).
+	AFOptions map[string]BGPAFOptions `json:"af_options,omitempty"`
+	// Backdoor lists "network ... backdoor": eBGP routes for them get the local distance
+	// (bgp_ribpolicy.go).
+	Backdoor []string `json:"backdoor_networks,omitempty"`
+	// SuppressFIBPending advertises a learned route only once it is installed (bgp_fibpending.go).
+	SuppressFIBPending bool `json:"suppress_fib_pending,omitempty"`
+	// AIGPIgnore is "bgp bestpath aigp ignore" (bgp_aigp.go).
+	AIGPIgnore bool `json:"bestpath_aigp_ignore,omitempty"`
+	// SlowPeer is "bgp slow-peer ..." (bgp_slowpeer.go).
+	SlowPeer *BGPSlowPeer `json:"slow_peer,omitempty"`
 }
 
 type ListenRange struct {
@@ -381,6 +400,10 @@ type NeighborConfig struct {
 	// peer templates the neighbor inherits (bgp_template.go)
 	InheritSession string `json:"inherit_peer_session,omitempty"`
 	InheritPolicy  string `json:"inherit_peer_policy,omitempty"`
+	// AFOptions are the neighbor's options in each address family (bgp_afopts.go).
+	AFOptions map[string]NeighborAFOptions `json:"af_options,omitempty"`
+	// SlowPeer overrides the speaker's "bgp slow-peer" (bgp_slowpeer.go).
+	SlowPeer *BGPSlowPeer `json:"slow_peer,omitempty"`
 }
 
 type OSPFConfig struct {
@@ -485,6 +508,7 @@ type ISISConfig struct {
 	Interfaces     []ISISIfaceConf `json:"interfaces"`
 	// RedistOptions: per protocol "metric N" and "route-map NAME" (protocols area, isis_redist.go).
 	RedistOptions map[string]IGPRedist `json:"redistribute_options,omitempty"`
+	LinkState     *LSDistribute        `json:"distribute_link_state,omitempty"`             // bgp_ls.go
 	RedistLevels  map[string]string    `json:"redistribute_levels,omitempty"`               // protocol -> level-1|level-2|level-1-2 (isis_levels.go)
 	LeakRouteMap  string               `json:"leak_level2_into_level1_route_map,omitempty"` // filters the L2-into-L1 leak (isis_levels.go)
 }
@@ -542,7 +566,10 @@ type InterfaceConf struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description,omitempty"`
 	Addresses   []string `json:"addresses,omitempty"` // CIDR, IPv4 and IPv6
-	VRF         string   `json:"vrf,omitempty"`       // "vrf forwarding NAME"
+	// NoPrimary: every IPv4 address was given as a secondary (the primary was removed). The
+	// kernel uses the first one; the next "ip address" is the primary and replaces none.
+	NoPrimary bool   `json:"no_primary,omitempty"`
+	VRF       string `json:"vrf,omitempty"` // "vrf forwarding NAME"
 	// MTU is the interface MTU ("mtu N", mtu.go); 0 leaves the device as it is.
 	MTU int `json:"mtu,omitempty"`
 	// VLANID is the dot1q tag of a subinterface (eth1.100); 0 means the name's suffix.
@@ -689,6 +716,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.settleAFPolicy(); err != nil { // filters per address family (bgp_afpolicy.go)
 		return nil, err
 	}
+	if err := c.settleBGPAFOptions(); err != nil { // bgp_afopts.go
+		return nil, err
+	}
 	if o := c.OSPF; o != nil {
 		if err := validateOSPFBase(o); err != nil {
 			return nil, err
@@ -808,6 +838,9 @@ func (c *Config) validateServices() error {
 	if err := validateIGPOptions(c); err != nil { // protocols area (igp_policy.go)
 		return err
 	}
+	if err := validateLinkState(c); err != nil { // bgp_ls.go
+		return err
+	}
 	if err := validateIGPGR(c); err != nil { // IGP graceful restart (igp_gr.go)
 		return err
 	}
@@ -898,6 +931,12 @@ func (c *Config) validateServices() error {
 		if _, err := planNAT64(c); err != nil {
 			return err
 		}
+		if g := c.Firewall.CGN; g != nil && reflect.DeepEqual(*g, CGNConfig{}) {
+			c.Firewall.CGN = nil // every line of it was removed
+		}
+		if _, err := planCGN(c); err != nil { // carrier-grade NAT (cgnat.go)
+			return err
+		}
 	}
 	if err := c.Conntrack.validate(); err != nil {
 		return err
@@ -906,6 +945,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validatePortSecurity(c); err != nil { // layer 2: port security (portsec.go)
+		return err
+	}
+	if err := validateDot1x(c); err != nil { // layer 2: port access control (dot1x_config.go)
 		return err
 	}
 	if err := validateMonitor(c); err != nil { // layer 2: port mirroring (span.go)
@@ -936,6 +978,13 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.CallHome.validate(); err != nil { // monitoring: alerts (callhome.go)
+		return err
+	}
+	settlePortMap(c) // ios_portmap.go
+	if err := c.PortMap.validate(); err != nil {
+		return err
+	}
+	if err := c.validateTelemetry(); err != nil { // management: model-driven telemetry (telemetry.go)
 		return err
 	}
 	if err := c.TFTPServer.validate(c); err != nil {
@@ -1100,6 +1149,9 @@ func (c *Config) validatePolicy() error {
 				}
 			}
 		}
+	}
+	if err := c.checkAFOptionMaps(rm); err != nil { // bgp_afopts.go
+		return err
 	}
 	if c.BGP == nil {
 		return nil

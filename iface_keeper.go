@@ -78,7 +78,7 @@ func (r *Router) ifacesBack(setUp func(string, bool) error) (done []string) {
 			fail(name, err)
 			continue
 		}
-		if !c.ifaceShutdown(name) {
+		if r.mayRaise(c, name) {
 			if err := setUp(name, true); err != nil {
 				fail(name, err)
 				continue

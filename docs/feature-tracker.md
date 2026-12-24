@@ -55,15 +55,15 @@ unchanged. The change that finishes a feature updates its row here.
 | Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, DSCP | `router ospf` | wave 1 |
 | IS-IS: multi-topology, `clear isis`, SPF back-off, purge originator, LDP sync, graceful restart | `router isis` | wave 1 |
 | Fast reroute: LFA, remote LFA, TI-LFA | `fast-reroute` | wave 2 |
-| BGP PIC: backup path installed in the forwarding table | `bgp additional-paths install` | wave 2 |
-| BGP outbound route filtering (RFC 5292) | `neighbor X capability orf prefix-list` | wave 2 |
-| BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | wave 2 |
-| BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | wave 2 |
-| BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | wave 2 |
+| BGP PIC: backup path installed in the forwarding table | `bgp additional-paths install` | done |
+| BGP outbound route filtering (RFC 5292) | `neighbor X capability orf prefix-list` | done |
+| BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | done |
+| BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | done |
+| BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | done |
 | Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | wave 3 |
 | SR policies, Flex-Algo | `segment-routing traffic-eng` | wave 3 |
 | SRv6 | `segment-routing srv6` | wave 3 |
-| BGP link state (RFC 9552) | `address-family link-state` | wave 3 |
+| BGP link state (RFC 9552). Segment routing attributes (RFC 9085) come with segment routing; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | done |
 | MPLS traffic engineering with RSVP | `mpls traffic-eng` | wave 4, after segment routing, which covers most uses |
 | LISP | `router lisp` | wave 4 |
 | On-demand routing, IGRP | `router odr` | no: obsolete |
@@ -109,11 +109,13 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on mGRE | wave 1, after `ipsec` is merged |
+| IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on GRE and mGRE | done |
 | Policing of traffic to the router | `control-plane`, `service-policy input` | done |
-| 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | wave 2 |
+| 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | done: [dot1x.md](dot1x.md); without web authentication, downloadable ACLs by name and IBNS 2.0 policies |
 | MACsec with MKA | `macsec`, `mka policy` | wave 2 |
-| IPsec remote access (IKEv2 with EAP), crypto maps, CRL and OCSP | FlexVPN, `crypto map` | wave 2 |
+| CRL and OCSP | `revocation-check` | done |
+| IPsec remote access (IKEv2 with EAP) | FlexVPN | done |
+| Crypto maps (policy-based IPsec) | `crypto map` | wave 2 |
 | [Role-based CLI views](roles.md), `privilege exec level`, `enable secret` | `parser view` | done |
 | L2TPv3 and L2TP | `pseudowire-class`, `encapsulation l2tpv3` | wave 3 |
 | GETVPN | `crypto gdoi` | wave 4 |
@@ -127,8 +129,8 @@ unchanged. The change that finishes a feature updates its row here.
 | `ip nat outside source` | the same | done |
 | IP SLA: UDP echo, UDP jitter with MOS, ICMP jitter, path echo, DNS, responder (RFC 6812; the older protocol of IOS on UDP port 1967 is unpublished), reactions, statistics, history | `ip sla responder`, `ip sla reaction-configuration` | done |
 | QoS: two-rate policer, match input interface, VLAN and 802.1p, shaping of received traffic | `police cir pir`, `match cos` | done |
-| Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | wave 3 |
-| IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | next (raised from wave 3 on 2026-12-23), with [464XLAT](#464xlat-customer-side-clat) |
+| Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | done ([cgnat.md](cgnat.md)): pairing, port blocks, deterministic NAT, limits, log. Not possible with the Linux kernel: `step-size` above 1, endpoint-independent filtering in VRFs |
+| IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | DS-Lite (B4) done ([ipv4-over-ipv6.md](ipv4-over-ipv6.md#ds-lite-b4)); MAP-E, MAP-T and 6rd next |
 | Precision time (PTP) | `ptp` | wave 5: exact time needs a network card with hardware time stamps |
 | WCCP | `ip wccp` | no: obsolete |
 
@@ -136,8 +138,10 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| RESTCONF and NETCONF with YANG, gNMI | `restconf`, `netconf-yang` | wave 3, after OpenAPI: RESTCONF first, it needs only HTTP and JSON |
-| Model-driven telemetry | `telemetry ietf subscription` | wave 3 |
+| RESTCONF with YANG models | `restconf` | done ([restconf.md](restconf.md)): `ietf-interfaces`, `ietf-ip`, `ietf-routing`, `ietf-system` with deviations, and the router's own models for everything. `openconfig-bgp` is left out: with what the router can fill in, most of it would be deviations |
+| NETCONF | `netconf-yang` | next, on the models of RESTCONF |
+| gNMI | `gnxi` | after NETCONF, if at all: to be decided |
+| Model-driven telemetry | `telemetry ietf subscription` | done ([restconf.md](restconf.md#model-driven-telemetry)): periodic and on change, to gRPC dial-out and HTTP receivers and as RESTCONF event streams |
 | SNMP views, contexts for VRFs and write access | `snmp-server view`, `snmp-server group` | done |
 | CLI macros | `macro name` | wave 4 |
 | In-service software upgrade with two supervisors | ISSU, NSF/SSO | no: one machine; graceful restart and HA pairs cover it |
@@ -150,8 +154,8 @@ when the work starts. The other plans are proposals too, until then.
 
 | Feature | Status | Size | Needs before or during the work |
 |---|---|---|---|
-| [UPnP IGD, NAT-PMP and PCP](#upnp-igd-nat-pmp-and-pcp) | next | L | - |
-| [464XLAT, customer side](#464xlat-customer-side-clat) | next | M | - |
+| [UPnP IGD, NAT-PMP and PCP](#upnp-igd-nat-pmp-and-pcp) | done | L | - |
+| [464XLAT, customer side](#464xlat-customer-side-clat) | done | M | - |
 | [Captive portal](#captive-portal-for-guest-networks) | later | M | decision |
 | [IPoE subscriber sessions with RADIUS policy](#ipoe-subscriber-sessions-with-radius-policy) | wave 5 | XL | decision, third-party software |
 | [Y.1731 performance measurement](#y1731-performance-measurement) | wave 4, after Ethernet CFM | M | hardware, third-party software |
@@ -175,6 +179,8 @@ to peer programs. Off by default.
 - **Dataplanes:** both. On VPP, NAT already puts the ports in kernel mode, so the kernel
   forwards this traffic there too.
 - **Test against:** the clients of miniupnpc and libnatpmp, as packages in the lab image.
+- **Done:** `ip nat port-mapping`, see [port-mapping.md](port-mapping.md). Left out: copying mappings
+  to the other router of an HA pair, PCP's PEER opcode and FILTER option, UPnP DeviceProtection.
 - **Decided on 2026-12-23,** who may open which ports: only on interfaces and for hosts named
   in the configuration, only to the asking host's own address, ports 1024 and up, with a
   limit per host and an expiry time.
@@ -185,13 +191,13 @@ Gives hosts that need IPv4 a way out through an uplink that has only IPv6: the r
 translates their packets to IPv6, and the provider's NAT64 translates them back. The
 provider side is the stateful [NAT64](nat64.md) that exists.
 
-- **IOS XE:** none found. Commands next to `nat64`.
+- **Done:** `tunnel mode nat64 clat`, see [ipv4-over-ipv6.md](ipv4-over-ipv6.md).
+- **IOS XE:** none found. The commands are our own.
 - **Standard:** RFC 6877; translation by RFC 7915; prefix discovery by RFC 7050 and RFC 8781.
 - **Depends on:** the RFC 7915 translator of NAT64, and an IPv6 prefix from the uplink.
   Shares its work with DS-Lite and MAP (in [Services, QoS and NAT](#services-qos-and-nat)).
 - **Dataplanes:** the kernel with the existing translator and its eBPF fast path. VPP
-  26.10 has the plugins `map` and `dslite`; whether `map` can do a CLAT is to be checked,
-  otherwise the port runs in kernel mode.
+  26.10 has the plugins `map` and `dslite`; they are not used, the port runs in kernel mode.
 - **Test against:** TAYGA as the provider's translator, and our own NAT64.
 
 ### Captive portal for guest networks
@@ -311,14 +317,11 @@ of their wave:
 
 | Feature | Branch |
 |---|---|
-| UPnP IGD, NAT-PMP and PCP | port-mapping |
-| 464XLAT and DS-Lite, then MAP-E, MAP-T and 6rd | v4-over-v6 |
+| MAP-E, MAP-T and 6rd | map-6rd |
 | Crypto maps, then MOBIKE (RFC 4555) | crypto-map |
 | Segment routing with MPLS: IS-IS, OSPFv2, OSPFv3, BGP | segment-routing |
 | SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
-| BGP link state | bgp-ls |
-| RESTCONF and telemetry, then NETCONF; gNMI if it is realistic without other software | restconf |
-| Carrier-grade NAT | cgnat |
+| NETCONF; gNMI if it is realistic without other software | netconf |
 | L2TPv3 pseudowires, then L2TP remote access | l2tp |
 | Babel, then TWAMP | babel |
 

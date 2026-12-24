@@ -50,6 +50,10 @@ type Route struct {
 	// LeakFrom is the VRF a "leak" route came from (vrfleak.go): the origin-VRF
 	// marker that keeps it from being leaked again, shown by "show ip route vrf".
 	LeakFrom string `json:"leak_from,omitempty"`
+	// Backup is the route used while this one cannot forward (rib_pic.go). from is the
+	// neighbor that sent the route, set with "bgp additional-paths install" only.
+	Backup *Route `json:"backup,omitempty"`
+	from   *Peer
 
 	via    []ribKey       // a route through another table: what it stands on there (rib_resolve.go)
 	wgPeer netip.Addr     // signed site owning this prefix on the WireGuard device
@@ -65,11 +69,12 @@ type PathNH struct {
 	Iface   string     `json:"interface,omitempty"` // filled in by the API
 	Labels  []uint32   `json:"labels,omitempty"`    // MPLS labels pushed on this path
 	Weight  uint8      `json:"weight,omitempty"`    // share of the traffic (1-255, 0 means 1)
+	from    *Peer      // see Route.from
 }
 
 // paths lists every path of the route, the primary first.
 func (r *Route) paths() []PathNH {
-	return append([]PathNH{{Addr: r.NextHop, Ifindex: r.Ifindex, Labels: r.Labels, Weight: r.Weight}}, r.Alt...)
+	return append([]PathNH{{Addr: r.NextHop, Ifindex: r.Ifindex, Labels: r.Labels, Weight: r.Weight, from: r.from}}, r.Alt...)
 }
 
 // RIBEntry is one candidate route as shown by "show ip route": every
@@ -83,6 +88,9 @@ type RIBEntry struct {
 	Unresolved bool      `json:"unresolved,omitempty"`
 	Since      time.Time `json:"since"`
 	Iface      string    `json:"interface,omitempty"`
+	// BackupActive: packets take the backup, the route itself has failed (rib_pic.go).
+	BackupActive bool   `json:"backup_active,omitempty"`
+	BackupIface  string `json:"backup_interface,omitempty"`
 }
 
 func (r *Route) same(o *Route) bool {
@@ -91,8 +99,9 @@ func (r *Route) same(o *Route) bool {
 		r.wgPeer == o.wgPeer && r.Encap == o.Encap && r.Onlink == o.Onlink && r.VNI == o.VNI && slices.Equal(r.Labels, o.Labels) &&
 		r.Type == o.Type && r.Weight == o.Weight && r.Tag == o.Tag && r.Name == o.Name && r.LeakFrom == o.LeakFrom &&
 		r.lu == o.lu && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
+		r.from == o.from && (r.Backup == nil) == (o.Backup == nil) && (r.Backup == nil || r.Backup.same(o.Backup)) &&
 		slices.EqualFunc(r.Alt, o.Alt, func(a, b PathNH) bool {
-			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight
+			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight && a.from == b.from
 		})
 }
 
@@ -151,6 +160,15 @@ type MainRIB struct {
 	// labeler is LDP's answer to "which label does the neighbor at nexthop want
 	// for fec" (see label.go). It is called with mu held, so it must not lock.
 	labeler func(fec netip.Prefix, nexthop netip.Addr) (uint32, bool)
+
+	// backup next hops (rib_pic.go): links known to be down, how many selected routes
+	// have a backup, and, in a VRF, whether the default table reaches a remote PE (it
+	// is called with mu held and locks that table)
+	deadIf map[int]bool
+	npic   int
+	reach  func(pe netip.Addr, mpls bool) bool
+
+	fibTrack // bgp_fibpending.go
 }
 
 // ribEntry is everything known about one prefix. Routes are immutable once
@@ -162,6 +180,9 @@ type ribEntry struct {
 	deps  []netip.Addr // keys of MainRIB.deps this prefix is under
 	// carrier is sel as far as next hops and tracked routes are concerned (carrierOf)
 	carrier *Route
+	// act is what forwards for sel: sel itself but for a failed route with a backup
+	// (rib_pic.go)
+	act *Route
 }
 
 func newMainRIB(fib FIB) *MainRIB {
@@ -170,6 +191,8 @@ func newMainRIB(fib FIB) *MainRIB {
 		table:   map[netip.Prefix]*ribEntry{},
 		byProto: map[string]map[netip.Prefix]*Route{},
 		selSet:  map[string]map[netip.Prefix]*Route{},
+
+		fibTrack: fibTrack{fibSig: make(chan struct{}, 1)},
 	}
 }
 
@@ -316,6 +339,9 @@ func (m *MainRIB) setSelected(e *ribEntry, p netip.Prefix, best *Route) {
 	if old := e.sel; old != nil {
 		delete(m.selSet[old.Proto], p)
 		m.nsel--
+		if old.from != nil {
+			m.npic--
+		}
 		m.nlen[fam][p.Bits()]--
 	}
 	e.sel = best
@@ -327,6 +353,9 @@ func (m *MainRIB) setSelected(e *ribEntry, p netip.Prefix, best *Route) {
 		}
 		sm[p] = best
 		m.nsel++
+		if best.from != nil {
+			m.npic++
+		}
 		m.nlen[fam][p.Bits()]++
 	}
 }
@@ -356,10 +385,18 @@ func (m *MainRIB) selectOne(p netip.Prefix) bool {
 	}
 	best := m.bestOf(e, "")
 	carrier := m.carrierOf(e, best) // pppoe_route.go
+	act := best
+	if best != nil && best.from != nil {
+		act = m.livePaths(m.active(best)) // rib_pic.go
+		if carrier == best {
+			carrier = act
+		}
+	}
 	old := e.sel
 	m.setSelected(e, p, best)
-	changed := !(best == nil && old == nil) && (best == nil || !best.same(old)) || (carrier == nil) != (e.carrier == nil)
-	e.carrier = carrier
+	changed := !(best == nil && old == nil) && (best == nil || !best.same(old)) || (carrier == nil) != (e.carrier == nil) ||
+		best != nil && best.from != nil && !act.same(e.act)
+	e.carrier, e.act = carrier, act
 	if changed && len(m.watched(p)) > 0 {
 		m.resGen++ // some resolution may come out differently now
 	}
@@ -386,13 +423,17 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 			cf.connected(&Route{Prefix: p}, false)
 		}
 	}
+	defer m.noteFIB(p) // bgp_fibpending.go
 	inst := e.inst
+	if best != nil && best.from != nil {
+		best = m.livePaths(m.active(best)) // rib_pic.go
+	}
 	want := best
 	if want != nil && want.Encap == "wireguard" {
 		if want.Ifindex == 0 || m.wgIndex != want.Ifindex || !want.wgPeer.IsValid() || m.wgAllowed[p] != want.wgPeer {
 			want = nil
 		}
-	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && want.Type == "" && !((want.Proto == "static" || want.Proto == "leak" || want.Proto == "wan" || want.Proto == protoPPPoE || want.Proto == ownProto) && want.Ifindex != 0)) {
+	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && want.Type == "" && !((want.Proto == "static" || want.Proto == "leak" || want.Proto == "wan" || want.Proto == protoPPPoE || want.Proto == protoIKEv2 || want.Proto == protoAccess || want.Proto == ownProto) && want.Ifindex != 0)) {
 		want = nil
 	}
 	overBGP := false
@@ -403,6 +444,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	if want != nil && m.labeler != nil && !overBGP {
 		want = m.labelRoute(p, want)
 	}
+	want = want.fibRoute()
 	if want != nil && inst != nil && want.same(inst) {
 		return
 	}
@@ -411,6 +453,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	}
 	if want == nil {
 		delete(m.failed, p)
+		m.fibAnswer(p, false)
 		if inst != nil {
 			if err := m.fib.Delete(inst); errors.Is(err, syscall.ESRCH) {
 				// the kernel had dropped it already, with its interface
@@ -433,12 +476,14 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 			m.logFIB(p, want, err)
 		}
 		e.inst = nil
+		m.fibAnswer(p, errors.Is(err, errFIBPending)) // bgp_fibpending.go
 		if !errors.Is(err, errFIBSkipped) {
 			m.failInstall(p) // an interface that is not ready, say: tried again later
 		}
 		return
 	}
 	delete(m.failed, p)
+	m.fibAnswer(p, false)
 	e.inst = want
 }
 
@@ -475,7 +520,8 @@ func (m *MainRIB) All() []RIBEntry {
 			// connected routes are owned by the kernel; others count once programmed
 			re.FIB = re.Selected && (r.Proto == "connected" || (e.inst != nil && e.inst.Proto == r.Proto))
 			re.Unresolved = !m.usable(r)
-			if re.FIB && r.Encap == "" && e.inst != nil {
+			re.BackupActive = re.Selected && r.Backup != nil && m.active(r) != r
+			if re.FIB && r.Encap == "" && e.inst != nil && !re.BackupActive {
 				re.Labels, re.Alt = pushedLabels(r, e.inst)
 			}
 			out = append(out, re)
@@ -647,13 +693,16 @@ func (m *MainRIB) lookupIGP(a netip.Addr) (*Route, bool) {
 	return nil, false
 }
 
+// maxNextHops is how many gateways one route gets at most.
+const maxNextHops = 8
+
 func appendPath(l []PathNH, p PathNH) []PathNH {
 	for _, x := range l {
 		if x.Addr == p.Addr && x.Ifindex == p.Ifindex {
 			return l
 		}
 	}
-	if len(l) >= 8 {
+	if len(l) >= maxNextHops {
 		return l
 	}
 	return append(l, p)

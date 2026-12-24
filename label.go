@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/netip"
 	"slices"
 )
@@ -99,23 +100,44 @@ func (m *MainRIB) ResyncMPLS() {
 	if m.fib == nil {
 		return
 	}
+	var switched []netip.Prefix
 	for p, e := range m.table {
-		if e.sel == nil || e.sel.Encap != "mpls" {
+		if e.sel == nil {
+			continue
+		}
+		act := e.sel
+		if act.from != nil { // may have to change to its backup, or back (rib_pic.go)
+			if act = m.livePaths(m.active(act)); !act.same(e.act) {
+				switched = append(switched, p)
+				continue
+			}
+			act = act.fibRoute()
+		}
+		if act.Encap != "mpls" {
 			continue
 		}
 		program := m.fib.Replace
 		if f, ok := m.fib.(interface{ Refresh(*Route) error }); ok && e.inst != nil {
 			program = f.Refresh
 		}
-		if err := program(e.sel); err != nil {
+		err := program(act)
+		m.fibAnswer(p, errors.Is(err, errFIBPending)) // bgp_fibpending.go
+		m.noteFIB(p)
+		if err != nil {
 			if e.inst != nil {
 				_ = m.fib.Delete(e.inst)
 				e.inst = nil
 			}
-			m.logFIB(p, e.sel, err)
+			m.logFIB(p, act, err)
 			continue
 		}
-		e.inst = e.sel
+		e.inst = act
+	}
+	for _, p := range switched {
+		m.reselect(p)
+	}
+	if len(switched) > 0 {
+		m.notify()
 	}
 }
 

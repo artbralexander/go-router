@@ -58,6 +58,7 @@ func b2f(b bool) float64 {
 // metricsInput is everything the exposition reports; tests fill it by hand.
 type metricsInput struct {
 	Interfaces []mibIface
+	CGN        *CGNStatus
 	VPPPorts   map[string]bool
 	BGP        map[string][]BGPNeighborStatus // by VRF ("default" for the global table)
 	OSPF       []OSPFNeighborStatus
@@ -116,6 +117,10 @@ func renderMetrics(in metricsInput) string {
 			p.m("bgprouter_bgp_neighbor_state", "gauge", "BGP FSM state: 1 idle, 2 connect, 3 active, 4 opensent, 5 openconfirm, 6 established", float64(bgpStateNum(n.State)), l...)
 			p.m("bgprouter_bgp_neighbor_messages_received_total", "counter", "BGP messages received", float64(n.MsgIn), l...)
 			p.m("bgprouter_bgp_neighbor_messages_sent_total", "counter", "BGP messages sent", float64(n.MsgOut), l...)
+			if s := n.Slow; s != nil { // bgp_slowpeer.go
+				p.m("bgprouter_bgp_neighbor_slow", "gauge", "1 while the neighbor is a slow peer", b2f(s.Slow), l...)
+				p.m("bgprouter_bgp_neighbor_queue_bytes", "gauge", "Bytes waiting to be sent to the neighbor", float64(s.Bytes), l...)
+			}
 			for _, fam := range sortedKeys(n.PfxRcvd) {
 				p.m("bgprouter_bgp_neighbor_prefixes_received", "gauge", "Prefixes accepted from the neighbor", float64(n.PfxRcvd[fam]), append(l, "family", fam)...)
 			}
@@ -152,6 +157,9 @@ func renderMetrics(in metricsInput) string {
 	}
 	if in.CTMax > 0 {
 		p.m("bgprouter_conntrack_max", "gauge", "Connection tracking table limit", float64(in.CTMax))
+	}
+	if in.CGN != nil { // carrier-grade NAT (cli_cgnat.go)
+		in.CGN.metrics(&p)
 	}
 	for _, pool := range sortedKeys(in.DHCPLeases) {
 		p.m("bgprouter_dhcp_leases", "gauge", "Active DHCPv4 leases by pool", float64(in.DHCPLeases[pool]), "pool", pool)
@@ -270,6 +278,10 @@ func (r *Router) metricsInput() metricsInput {
 		in.ISIS = r.isis.Status().Adjacency
 	}
 	in.CTCount, in.CTMax = conntrackLimits()
+	if !cgn.idle() {
+		st := cgn.status(nil)
+		in.CGN = &st
+	}
 	if r.dhcp != nil {
 		for _, l := range r.dhcp.Leases() {
 			if l.State == "active" {

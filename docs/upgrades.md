@@ -415,6 +415,10 @@ replaces the primary only, as on IOS. Before, the first secondary was lost as we
 configurations list the primary first and load as before. In a hand-written file whose
 `secondary` lines come before the primary, the first secondary is no longer dropped.
 
+Removing the primary address alone no longer turns the first secondary into the primary in
+the configuration: it stays `secondary`, and typing a primary again keeps it. A saved
+configuration with only `secondary` lines loads with the same addresses in the same order.
+
 ### Services in several VRFs
 
 `ip ssh server vrf`, `ip http vrf` and `snmp-server vrf` can now be repeated, with `default`
@@ -645,6 +649,21 @@ BPDU guard now takes the link of the port down, as on IOS; before, the port only
 forwarding and came back when the cable was pulled. The ways back are the same, with
 `errdisable recovery cause bpduguard`.
 
+### Link-local address of an interface with a mac-address
+
+The IPv6 link-local address of an interface with `mac-address` is now the one of that MAC
+address, as on IOS, from the start. Before, the interface had the address of the original
+MAC after a boot, the new one after its link went down and up, and both after a change of
+VRF. Hosts that use the router through router advertisements follow by themselves. **A
+neighbor that has the old link-local address in its configuration** (a BGP neighbor, a
+static route) must be changed. `show ipv6 interface IF` shows the address.
+
+### MAC address of the switch and the bridge groups
+
+`sw0`, `bgN` and the VLAN interfaces have the same MAC address after the upgrade as before.
+It no longer changes when a port is added or removed while the router runs
+([layer2.md](layer2.md#mac-address-of-the-switch)).
+
 ### Commands on VPP ports with a name of their own
 
 `configure terminal` took a port of `dataplane vpp` that is not named like a physical one
@@ -655,6 +674,19 @@ commands of real ports there. It accepts them now, as it did on a port named `et
 
 `no lldp transmit` and `no lldp receive`, the hostname and descriptions now take effect while
 LLDP runs, without a restart of the router.
+
+### Extended communities and link bandwidth
+
+- Extended communities marked non-transitive are no longer sent to other ASes when they were
+  learned from a neighbor (RFC 4360, as FRR does). A route-map on the outbound side can still set one.
+- The link bandwidth community of a router with a 4-byte AS number now carries AS 23456; before,
+  the number was cut to its lower 16 bits, which named another AS.
+- A weighted next hop that is reached through several gateways splits its share among them;
+  before, each gateway got the whole weight and the next hop too much traffic.
+- When a neighbor that sends several paths per prefix (ADD-PATH) goes down, all its paths are
+  removed. Before, one per prefix was, and the others could stay in use.
+
+No configuration changes its meaning, and no session negotiates anything new.
 
 ### Secrets that contain an interface name
 
