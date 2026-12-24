@@ -19,9 +19,12 @@ ip link add p1 type veth peer name eth0 netns h1; ip link set p1 up
 ip netns exec sw2 ip link add s1 type veth peer name eth0 netns h2; ip netns exec sw2 ip link set s1 up
 ip netns exec h1 ip addr add 10.10.0.11/24 dev eth0; ip netns exec h1 ip link set eth0 up
 ip netns exec h2 ip addr add 10.10.0.14/24 dev eth0; ip netns exec h2 ip link set eth0 up
+# sw2 first: a router in "mode stp" removes /sbin/bridge-stp, which the two share here and the
+# one under test needs
+ip netns exec sw2 bgprouter -config /mnt/sw2.cfg > /tmp/sw2.log 2>&1 &
+i=0; while [ $i -lt 60 ] && [ "$(ip netns exec sw2 cat /sys/class/net/sw0/bridge/stp_state 2>/dev/null)" != 1 ]; do i=$((i+1)); sleep 0.5; done
 T0=$(up)
 bgprouter -config /mnt/dut.cfg > /tmp/dut.log 2>&1 &
-ip netns exec sw2 bgprouter -config /mnt/sw2.cfg > /tmp/sw2.log 2>&1 &
 # convergence from a cold start: first ping across the trunk
 i=0; while [ $i -lt 80 ]; do
   ip netns exec h1 ping -c1 -W1 10.10.0.14 >/dev/null 2>&1 && break; i=$((i+1)); sleep 0.5

@@ -103,8 +103,8 @@ Limits:
 
 ### Docker image
 
-The [Dockerfile](../Dockerfile) builds a static binary, running `go vet` and `go test`
-during the build, into an Alpine image that has iproute2, nftables, iputils and tcpdump.
+The [Dockerfile](../Dockerfile) builds a static binary, with `go vet` and `go test` beside
+it (there is no image if they fail), into an Alpine image that has iproute2, nftables, iputils and tcpdump.
 The entrypoint is [lab/gorouter-start.sh](../lab/gorouter-start.sh). The container needs
 `NET_ADMIN`, `NET_RAW` and `SYS_ADMIN` (`SYS_ADMIN` for network namespaces in the lab).
 `/proc/sys` is read-only in containers, so set sysctls such as `ip_forward` and
@@ -328,6 +328,11 @@ bash lab/test.sh routing:bgp-af,bfd     # sections of the FRR lab
 bash lab/test.sh --repeat 5 --seed 7 stateful
 bash lab/test.sh --tier 3               # every suite up to that tier
 ```
+
+A lab suite starts as soon as the router is compiled. `go vet` and the whole `go test` run beside it, once
+per copy of the source, and count as part of the suite: `PASS`/`FAIL  go vet and go test` at the
+end, output in `image-tests.log`. For `reconfig`, whose timing the load would disturb, they
+run first.
 
 On Windows the unit tests run in a Linux container, through
 [lab/gotest.sh](../lab/gotest.sh) (`bash lab/gotest.sh ARGS` is `go test ARGS`). `go test` on
