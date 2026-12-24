@@ -211,7 +211,7 @@ func (s *ISIS) recvSNP(c *isisCircuit, level int, b []byte, complete bool, src n
 			listed[id] = true
 			ours := lv.lsdb[id]
 			if ours == nil {
-				if seq != 0 && life != 0 && sysOfLSP(id) != s.sys {
+				if seq != 0 && life != 0 && (sysOfLSP(id) != s.sys || s.gr.restarting) { // its own from before a restart too
 					cl.req[id] = true
 				}
 				continue
