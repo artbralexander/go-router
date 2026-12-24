@@ -268,6 +268,7 @@ func TestPIMBidirV6(t *testing.T) {
 
 func TestPIMBidirConfig(t *testing.T) {
 	text := `hostname r1
+router-id 1.1.1.1
 !
 interface eth0
  ip address 10.0.0.1 255.255.255.0
