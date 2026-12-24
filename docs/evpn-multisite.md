@@ -78,8 +78,9 @@ needs a `stitching` route target.
 Two routers that join the same two sides are a loop, unless only one forwards. Both need `evpn
 multisite border-gateway` with the same number. The gateways are then on one Ethernet segment, whose
 identifier is made of the number (`03`, 6 octets of the number, `00:03:09`, as NX-OS does).
-For each bridge domain one of them forwards (single-active); the other is out of both sides and
-advertises nothing for it but that it is ready.
+For each bridge domain one of them forwards between the sides (single-active). The other keeps one side
+only, so that its own interfaces go on working: it is an ordinary PE of the instance and leaves the VNI, or, when
+the other side is a VPLS, an ordinary VTEP that blocks its pseudowires (LDP status "not forwarding").
 
 - **Who.** The election of RFC 7432 (VNI modulo the number of gateways, by address), among
   those that can do it. Several bridge domains are therefore spread over the gateways.
@@ -103,6 +104,10 @@ sides every 500 ms (to `01:80:c2:00:00:0e`, EtherType `0x88b5`; no host receives
 - A gateway on standby that receives them does not take over.
 - Of two that forward, the one with the higher VTEP address stops when it receives the
   other's frames, logs an error and stays blocked for 10 seconds, longer each time, up to 300.
+
+**When the router process crashes**, the kernel keeps what it had until the process is back (about a second). No
+VTEP or PE sends to that gateway any more, so nothing loops, but flooded frames of hosts on its *own* interfaces can
+arrive twice for that time.
 
 **What remains:** until the first frame arrives, both can forward, for about half a second. If the
 frames are lost too (a VTEP or PE that drops them, or the gateways do not have each other as
@@ -190,3 +195,11 @@ frame), [evpn_multisite.go](../evpn_multisite.go) (role, election, routes),
 [evpn_multisite_linux.go](../evpn_multisite_linux.go), [evpn_multisite_show.go](../evpn_multisite_show.go).
 `evpn_multisite_test.go` runs whole networks with a model of the bridges and checks in random
 sequences that no frame arrives twice (`LAB_FULL=1` for more, `MS_SEED=N` for one).
+
+## Lab
+
+`bash lab/evpn-interwork/run.sh` (in the private Docker daemon; `vmkernel:evpn-interwork` of `lab/test.sh`) boots a
+VM whose kernel has MPLS. FRR is the VTEP, the P router, both route reflectors and an LDP neighbor of the
+VPLS; bgprouter are two gateways, a PE and a PE that has only the VPLS. It counts flooded frames at
+every host, moves a machine between the sides and measures flows while a gateway, its links or the routes between
+the gateways fail. FRR has no dataplane for pseudowires on Linux, so frames over the VPLS are between bgprouters.

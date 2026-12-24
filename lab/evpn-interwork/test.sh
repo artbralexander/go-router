@@ -1,0 +1,170 @@
+#!/bin/sh
+# Runs inside the VM: bridge domains that join VXLAN, EVPN over MPLS and VPLS. See setup.sh.
+# Prints PASS/FAIL lines and "INTERWORK VM TEST DONE".
+here=$(dirname "$0")
+export PATH=/mnt:$PATH # the bgprouter under test
+exec 2>&1
+: >/tmp/passes; : >/tmp/fails
+ok() { echo "PASS $1"; echo >>/tmp/passes; }
+bad() { echo "FAIL $1"; echo >>/tmp/fails; }
+wait_for() {
+  t=$1 name=$2 cmd=$3; end=$(($(date +%s) + t))
+  while :; do
+    if eval "$cmd" >/dev/null 2>&1; then ok "$name"; return; fi
+    [ $(date +%s) -ge $end ] && break; sleep 1
+  done
+  bad "$name"; echo "    command: $cmd"; eval "$cmd" 2>&1 | head -15 | sed 's/^/    /'
+}
+ns() { n=$1; shift; ip netns exec $n "$@"; }
+cli() { n=$1; shift; ns $n bgprouter cli -a /run/$n.sock -c "$*"; }
+has() { n=$1 re=$2; shift 2; cli $n "$*" | grep -qE -- "$re"; }
+configure() { n=$1; shift; { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | ns $n bgprouter cli -a /run/$n.sock; }
+start() { ns $1 bgprouter -config /etc/$1/pe.cfg >>/var/log/$1.log 2>&1 </dev/null & echo $! >/tmp/$1.pid; }
+# role GW BD forwards|standby
+role() { cli $1 show evpn multisite | grep -A1 "^Bridge-domain $2:" | grep -q "Role: $3"; }
+mac() { ns $1 cat /sys/class/net/eth0/address; }
+# bum NAME HOSTS FROM DSTMAC: 200 frames that are flooded; each other host of the bridge domain
+# gets every one once, the sender none, nobody else any
+all="hx hy h1 c3 h4 c4 a1 a2 b1 c1"
+bum() {
+  tag=T$(($(date +%s) % 1000))$3; bad=; out=
+  for h in $all; do ns $h python3 $here/probe.py count eth0 $tag >/tmp/c-$h 2>&1 & done
+  for h in $all; do for i in $(seq 100); do grep -q ready /tmp/c-$h && break; sleep 0.2; done; done
+  ns $3 python3 $here/probe.py send eth0 $4 $tag 200 200
+  sleep 1; pkill -TERM -f "probe.py count .* $tag"; sleep 1
+  for h in $all; do
+    c=$(grep "^$tag" /tmp/c-$h); out="$out $h: ${c#* };"
+    want=0; case " $2 " in *" $h "*) [ $h = $3 ] || want=200 ;; esac
+    [ "$c" = "$tag got=$want dup=0" ] || bad=1
+  done
+  if [ -z "$bad" ]; then ok "$1"; else bad "$1"; echo "    counted:$out"; fi
+}
+d10="hx h1 a1 a2" d11="hy h4 b1" d12="c1 c3 c4"
+bums() {
+  for x in $d10; do bum "$1: bridge domain 10 (VNI and instance), broadcast from $x: everyone once" "$d10" $x ff:ff:ff:ff:ff:ff; done
+  for x in $d11; do bum "$1: bridge domain 11 (VNI and VPLS), broadcast from $x: everyone once" "$d11" $x ff:ff:ff:ff:ff:ff; done
+  bum "$1: bridge domain 10, unknown unicast from hx" "$d10" hx 02:00:00:00:77:77
+  bum "$1: bridge domain 11, unknown unicast from h4" "$d11" h4 02:00:00:00:77:77
+}
+# flows NAME LIMIT-MS SECONDS FROM TO-NS TO-IP COMMAND: 8 flows while COMMAND runs; none
+# silent for longer than the limit, none twice
+flows() {
+  ns $5 python3 $here/probe.py sink 9100 >/tmp/sink 2>&1 &
+  for i in $(seq 50); do grep -q ready /tmp/sink && break; sleep 0.2; done
+  ns $4 python3 $here/probe.py flows $6 9100 8 50 $3 & fp=$!
+  sleep 2; eval "$7"; wait $fp; sleep 1; pkill -TERM -f "probe.py sink"; sleep 1
+  r=$(grep flows= /tmp/sink); gap=$(echo "$r" | sed -n 's/.*longest_gap_ms=\([0-9]*\).*/\1/p')
+  echo "    $1: $r"
+  if echo "$r" | grep -q 'flows=8 .*dup=0 ' && [ "${gap:-99999}" -le $2 ]; then ok "$1: no flow silent for more than $2 ms, none twice"
+  else bad "$1: no flow silent for more than $2 ms, none twice"; fi
+}
+pings() { # NAME HOSTS NET: every pair
+  for x in $2; do for y in $2; do
+    [ $x = $y ] || wait_for 40 "$1: $x -> $y" "ns $x ping -c2 -i0.3 -W1 $(ns $y ip -4 -o addr show dev eth0 | sed 's/.*inet \([0-9.]*\).*/\1/')"
+  done; done
+}
+
+echo "=== INTERWORK VM TEST START $(uname -r)"
+sh $here/setup.sh
+
+echo "== control plane"
+for pe in gw1 gw2 pe3; do
+  wait_for 90 "$pe: BGP session with p" "cli $pe show bgp summary | grep -E '^10.255.0.10 ' | grep -qvE 'Idle|Active|Connect|Open'"
+done
+for g in gw1 gw2; do
+  wait_for 60 "$g: BGP session with the VTEP" "cli $g show bgp summary | grep -E '^10.254.0.1 ' | grep -qvE 'Idle|Active|Connect|Open'"
+done
+wait_for 60 "gw1 joins bridge domain 10, gw2 stands by" "role gw1 10 forwards && role gw2 10 standby"
+wait_for 60 "gw2 joins bridge domain 11, gw1 stands by" "role gw2 11 forwards && role gw1 11 standby"
+wait_for 10 "both know of each other" "has gw1 'Other gateways: 10.255.0.2' show evpn multisite && has gw2 'Other gateways: 10.255.0.1' show evpn multisite"
+cli gw1 show evpn multisite | sed 's/^/    /'
+cli gw2 show evpn multisite | sed 's/^/    /'
+wait_for 30 "vt (FRR) floods VNI 10100 to gw1 only" "[ \"\$(ns vt bridge fdb show dev vxlan10100 | grep '^00:00:00:00:00:00' | grep -oE 'dst [0-9.]+' | sort -u)\" = 'dst 10.255.0.1' ]"
+wait_for 60 "p (FRR, LDP) has labels for the pseudowires from both gateways" "[ \$(vtysh -N p -c 'show l2vpn atom binding' | grep -c 'Remote Label: *[0-9]') = 2 ]"
+vtysh -N p -c 'show l2vpn atom binding' | sed 's/^/    /'
+wait_for 30 "gw1's pseudowires of the VPLS are blocked, with the reason" "has gw1 'another gateway joins' show l2vpn vc detail || has gw1 'another gateway joins' show l2vpn"
+
+echo "== layer 2"
+pings "VXLAN and EVPN over MPLS" "$d10"
+pings "VXLAN and VPLS" "$d11"
+pings "EVPN over MPLS and VPLS (RFC 8560)" "$d12"
+wait_for 20 "vt (FRR) has h1's address behind gw1" "vtysh -N vt -c 'show evpn mac vni 10100' | grep $(mac h1) | grep -q 10.255.0.1"
+wait_for 20 "pe3 has hx's address behind gw1" "cli pe3 show l2vpn evpn mac evi 10 | grep $(mac hx) | grep -q 10.255.0.1"
+wait_for 20 "gw1 says which side an address is on" "cli gw1 show evpn multisite mac | grep $(mac hx) | grep -q vxlan && cli gw1 show evpn multisite mac | grep $(mac h1) | grep -q mpls"
+bums "both gateways"
+for x in $d12; do bum "bridge domain 12, broadcast from $x: everyone once" "$d12" $x ff:ff:ff:ff:ff:ff; done
+flows "steady, hx to h1" 200 5 hx h1 192.168.10.3 true
+flows "steady, h1 to hx" 200 5 h1 hx 192.168.10.1 true
+flows "steady, hy to h4" 200 5 hy h4 192.168.11.4 true
+
+echo "== a machine that moves between the sides"
+for round in 1 2; do
+  for at in mx m3; do
+    ns $at arping -q -U -c2 -I eth0 192.168.10.99
+    wait_for 15 "round $round: at $at, hx reaches it" "ns hx ping -c1 -W1 192.168.10.99 && ns $at ip -s neigh | grep -q 192.168.10.1"
+    wait_for 15 "round $round: at $at, h1 reaches it" "ns h1 ping -c1 -W1 192.168.10.99"
+    side=vxlan; [ $at = m3 ] && side=mpls
+    wait_for 10 "round $round: gw1 has it on the $side side" "cli gw1 show evpn multisite mac | grep 02:00:00:00:00:99 | grep -q $side"
+  done
+done
+ns m3 ip link set eth0 down; ns mx ip link set eth0 down
+
+echo "== failures"
+flows "gw1 is killed, hx to h1" 6000 14 hx h1 192.168.10.3 "kill -9 \$(cat /tmp/gw1.pid); ns gw1 ip link set eth0 down; ns gw1 ip link set eth1 down"
+wait_for 30 "gw2 joins both" "role gw2 10 forwards && role gw2 11 forwards"
+wait_for 20 "h1 -> hx through gw2" "ns h1 ping -c2 -W1 192.168.10.1"
+ns gw1 ip link set eth0 up; ns gw1 ip link set eth1 up
+flows "gw1 comes back, hx to h1" 3000 45 hx h1 192.168.10.3 "start gw1"
+wait_for 60 "gw1 joins bridge domain 10 again, gw2 stands by" "role gw1 10 forwards && role gw2 10 standby"
+pings "after the restart" "$d10"
+bums "after the restart"
+flows "gw1 loses its link to the MPLS core, h1 to hx" 8000 20 h1 hx 192.168.10.1 "ns gw1 ip link set eth0 down"
+wait_for 30 "gw2 has the role: gw1 has no PE" "role gw2 10 forwards && role gw1 10 standby"
+wait_for 20 "hx -> h1" "ns hx ping -c2 -W1 192.168.10.3"
+ns gw1 ip link set eth0 up
+wait_for 90 "the link is back: gw1 has the role" "role gw1 10 forwards && role gw2 10 standby"
+flows "gw1 loses its link to the fabric, hx to h1" 8000 20 hx h1 192.168.10.3 "ns gw1 ip link set eth1 down"
+wait_for 30 "gw2 has the role: gw1 has no VTEP" "role gw2 10 forwards && role gw1 10 standby"
+ns gw1 ip link set eth1 up
+wait_for 90 "the link is back: gw1 has the role again" "role gw1 10 forwards && role gw2 10 standby"
+pings "after the failures" "$d10"
+bums "after the failures"
+
+echo "== the gateways do not hear of each other, the data plane is whole"
+# both route reflectors keep the roles (type 1 and 4) of one gateway from the other
+for n in p vt; do
+  vtysh -N $n -c "conf t" -c "route-map ROLES deny 10" -c "match evpn route-type ead" -c "route-map ROLES deny 20" -c "match evpn route-type es" -c "route-map ROLES permit 30" \
+    -c "router bgp 65000" -c "address-family l2vpn evpn" -c "neighbor 10.255.0.1 route-map ROLES out" -c "neighbor 10.255.0.2 route-map ROLES out" || echo "    $n: vtysh failed"
+done
+wait_for 40 "neither knows of the other" "has gw1 'Other gateways: none' show evpn multisite && has gw2 'Other gateways: none' show evpn multisite"
+sleep 12
+wait_for 20 "one of them forwards, the other says why it does not" "[ \$( (role gw1 10 forwards && echo; role gw2 10 forwards && echo) | wc -l) = 1 ] && { has gw1 'frames' show evpn multisite || has gw2 'frames' show evpn multisite; }"
+cli gw2 show evpn multisite | sed 's/^/    /'
+bum "no loop: broadcast from hx" "$d10" hx ff:ff:ff:ff:ff:ff
+bum "no loop: broadcast from h1" "$d10" h1 ff:ff:ff:ff:ff:ff
+for n in p vt; do
+  vtysh -N $n -c "conf t" -c "router bgp 65000" -c "address-family l2vpn evpn" -c "no neighbor 10.255.0.1 route-map ROLES out" -c "no neighbor 10.255.0.2 route-map ROLES out"
+done
+wait_for 60 "they hear of each other again" "has gw1 'Other gateways: 10.255.0.2' show evpn multisite && has gw2 'Other gateways: 10.255.0.1' show evpn multisite"
+wait_for 60 "one forwards" "role gw1 10 forwards && role gw2 10 standby"
+
+echo "== changes while they run"
+flows "handover: gw1 stops properly, hx to h1" 3000 12 hx h1 192.168.10.3 "kill \$(cat /tmp/gw1.pid)"
+wait_for 5 "gw1 left nothing behind" "! ns gw1 ip -o link | grep -qE 'l2(bd|ev|eb|et)[0-9]|vxlan'"
+start gw1
+wait_for 90 "gw1 joins bridge domain 10 again" "role gw1 10 forwards"
+configure gw1 "bridge-domain 10" "no member vni 10100" >/dev/null
+wait_for 30 "no member vni on gw1: gw2 joins the sides" "role gw2 10 forwards"
+wait_for 30 "gw1 is a PE like others: a1 -> hx" "ns a1 ping -c2 -W1 192.168.10.1"
+configure gw1 "bridge-domain 10" "member vni 10100" >/dev/null
+wait_for 60 "and again: gw1 joins them" "role gw1 10 forwards && role gw2 10 standby"
+pings "at the end" "$d10"
+bums "at the end"
+wait_for 1 "no errors in the logs but those of the blocked gateway" "! grep -hE 'level=ERROR|ERROR|panic' /var/log/gw?.log /var/log/pe?.log | grep -vE 'another gateway forwards for a bridge domain'"
+
+if [ -s /tmp/fails ]; then
+  for n in gw1 gw2 pe3 pe4; do echo "---- $n"; grep -E 'WARN|ERROR|panic|multisite' /var/log/$n.log | cut -c1-260 | tail -25; cli $n show evpn multisite; cli $n show evpn multisite mac; cli $n show l2vpn; cli $n show l2vpn evpn evi detail; ns $n bridge fdb show | grep -v permanent | head -20; done
+  for n in p vt; do echo "---- $n"; vtysh -N $n -c 'show bgp summary'; done
+  vtysh -N vt -c 'show bgp l2vpn evpn' | head -80
+fi
+echo "INTERWORK VM TEST DONE passed=$(wc -l </tmp/passes) failed=$(wc -l </tmp/fails)"
