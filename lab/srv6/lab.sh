@@ -27,6 +27,7 @@ for n in r1 p r2 r3 a1 b1 a2 b2 a3 x y; do
   N $n sysctl -qw net.ipv6.conf.all.accept_dad=0 net.ipv6.conf.default.accept_dad=0 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
 done
 link r1 eth0 p eth1; link r2 eth0 p eth2; link r3 eth0 p eth3
+ip -n r3 link set eth0 mtu 1400; ip -n p link set eth3 mtu 1400 # only r3 and p know
 link a1 e0 r1 eth1; link b1 e0 r1 eth2; link x e0 r1 eth9
 link a2 e0 r2 eth1; link b2 e0 r2 eth2; link a3 e0 r3 eth1; link y e0 p eth9
 host() { ip -n $1 addr add $2/24 dev e0; ip -n $1 route add default via $3; ip -n $1 addr add $4/64 dev e0; ip -n $1 -6 route add default via $5; }
@@ -243,15 +244,22 @@ section "MTU"
 N a1 ping -c2 -W1 -M do -s 1460 10.2.0.2 > /tmp/m4; N a1 ping -c2 -W1 -M do -s 1440 fd02::2 > /tmp/m6
 check "IPv4: fragmentation needed, mtu 1460" grep -E "mtu ?= ?1460" /tmp/m4
 check "IPv6: packet too big, mtu 1460" grep -E "mtu ?= ?1460" /tmp/m6
-check "1460 bytes pass" N a1 ping -c2 -W1 -M do -s 1432 10.2.0.2
-ip -n p link set eth2 mtu 1400; ip -n r2 link set eth0 mtu 1400
-N a1 ping -c4 -i0.3 -W1 -M do -s 1400 10.2.0.2 > /tmp/m4; N a1 ping -c4 -i0.3 -W1 -M do -s 1380 fd02::2 > /tmp/m6
-check "a smaller MTU deeper in the core reaches the sender, IPv4" grep -E "mtu ?= ?1360" /tmp/m4
-check "and IPv6" grep -E "mtu ?= ?1360" /tmp/m6
-ip -n p link set eth2 mtu 1500; ip -n r2 link set eth0 mtu 1500; ip -n r1 -6 route flush cache
-sh_in a2 "nc -l -p 9 > /tmp/got" & sleep .5
-head -c 3000000 /dev/urandom > /tmp/sent; N a1 sh -c 'nc -w 5 10.2.0.2 9 < /tmp/sent'; sleep 1
-check "3 MB over TCP arrive" cmp /tmp/sent /tmp/got
+# one way: FRR's kernel adds a routing header, 64 bytes in all, and drops the answer
+N a2 timeout 5 tcpdump -lni e0 -c1 'icmp[0]==8 and ip[2:2]==1460' > /tmp/full 2>/dev/null & t=$!; sleep 1
+N a1 ping -c2 -W1 -M do -s 1432 10.2.0.2 >/dev/null; wait $t
+check "1460 bytes arrive behind FRR" grep "echo request" /tmp/full
+told() { N a1 ping -c2 -i0.3 -W1 -M do -s 1380 $1 | tee /tmp/has; grep -qE "mtu ?= ?1360" /tmp/has; }
+wait_for 30 "a smaller MTU deeper in the core (1400) reaches the sender, IPv4" told 10.3.0.2
+wait_for 30 "and IPv6" told fd03::2
+check "and show says so" has r1 "show segment-routing srv6 manager" "inside: 1360 .*1400"
+tcp() { # FROM TO ADDRESS: 3 MB arrive
+  N $2 timeout 25 nc -l -p 9 > /tmp/got & local l=$!; sleep 1
+  timeout 20 ip netns exec $1 nc -w 5 $3 9 < /tmp/sent; wait $l; cmp /tmp/sent /tmp/got; }
+head -c 3000000 /dev/urandom > /tmp/sent
+check "3 MB over TCP to FRR" tcp a1 a2 10.2.0.2
+check "over the smaller link, IPv4" tcp a1 a3 10.3.0.2
+check "and IPv6" tcp a1 a3 fd03::2
+check "and back, IPv6" tcp a3 a1 fd01::2
 
 section "several SIDs for a prefix"
 wait_for 30 "IPv4: both routers in the kernel" sh_in r1 "r=\$(ip route show vrf red 10.50.0.0/24); echo \"\$r\"; echo \"\$r\" | grep -q 'dst fc00:0:2:' && echo \"\$r\" | grep -q 'dst fcbb:bb00:3:'"

@@ -367,6 +367,9 @@ type fakeSRv6 struct {
 	calls   []string
 	failing map[string]error
 	closed  bool
+	pmtu    int
+	mtu     int
+	big     string
 }
 
 func newFakeSRv6() *fakeSRv6 {
@@ -388,7 +391,15 @@ func (f *fakeSRv6) Guard(s string) error {
 	}
 	return nil
 }
-func (f *fakeSRv6) Device(int) (int, error)    { f.dev = 20; return 20, f.note("device") }
+func (f *fakeSRv6) Device(mtu int) (int, error) {
+	f.dev, f.mtu = 20, mtu
+	return 20, f.note("device")
+}
+func (f *fakeSRv6) PathMTU([]netip.Prefix) int { return f.pmtu }
+func (f *fakeSRv6) TooBig(ports []string, dev, mtu int) error {
+	f.big = fmt.Sprint(ports, dev, mtu)
+	return f.failing["toobig"]
+}
 func (f *fakeSRv6) RemoveDevice() error        { f.dev = 0; return f.note("nodevice") }
 func (f *fakeSRv6) StrictMode(on bool) error   { f.strict = on; return f.note(fmt.Sprint("strict ", on)) }
 func (f *fakeSRv6) Links() map[string]srv6Link { return maps.Clone(f.links) }

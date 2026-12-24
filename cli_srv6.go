@@ -19,6 +19,7 @@ type SRv6Status struct {
 	Ready        bool                `json:"encapsulation"`
 	Why          string              `json:"reason,omitempty"`
 	MTU          int                 `json:"mtu,omitempty"`
+	PathMTU      int                 `json:"path_mtu,omitempty"` // learned, when it is what limits the MTU
 	Interfaces   []SRv6IfaceStatus   `json:"interfaces"`
 	Locators     []SRv6LocatorStatus `json:"locators"`
 	SIDs         []srv6SID           `json:"sids"`
@@ -53,7 +54,7 @@ func (s *srv6Node) status() SRv6Status {
 	if st == nil {
 		return out
 	}
-	out.Enabled, out.Source, out.Ready, out.Why, out.MTU, out.Problems = true, st.Source, st.Ready, st.Why, st.MTU, st.Problems
+	out.Enabled, out.Source, out.Ready, out.Why, out.MTU, out.PathMTU, out.Problems = true, st.Source, st.Ready, st.Why, st.MTU, st.PathMTU, st.Problems
 	out.SIDs = append(out.SIDs, st.SIDs...)
 	out.Border = append(out.Border, st.Border...)
 	out.AllocatorMax = s.alloc.count()
@@ -188,7 +189,11 @@ func (c *cliCtx) showSRv6Manager() error {
 		src = st.Source.String()
 	}
 	fmt.Fprintf(c.out, "Encapsulation: %s\n", map[bool]string{true: "ready", false: "not possible: " + st.Why}[st.Ready])
-	fmt.Fprintf(c.out, "  Source address: %s\n  MTU of the packets inside: %d\n", src, st.MTU)
+	fmt.Fprintf(c.out, "  Source address: %s\n  MTU of the packets inside: %d", src, st.MTU)
+	if st.PathMTU > 0 {
+		fmt.Fprintf(c.out, " (a link further away carries %d only)", st.PathMTU)
+	}
+	fmt.Fprintln(c.out)
 	fmt.Fprintf(c.out, "Locators: %d, SIDs: %d (%d functions remembered)\n", len(st.Locators), len(st.SIDs), st.AllocatorMax)
 	fmt.Fprintln(c.out, "Interfaces of the SR domain:")
 	for _, i := range st.Interfaces {

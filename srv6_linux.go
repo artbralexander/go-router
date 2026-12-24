@@ -24,6 +24,7 @@ const (
 type srv6Kernel struct {
 	nl  *nlSock
 	mtu int
+	big map[string]*srv6BigPort // srv6_mtu_linux.go
 }
 
 func openSRv6Dataplane() (srv6Dataplane, error) {

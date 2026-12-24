@@ -91,7 +91,8 @@ type srv6Want struct {
 	Locators []srv6Loc
 	Source   netip.Addr
 	Domain   []string
-	VRFPorts []string
+	VRFPorts []string // the VRF devices and their interfaces
+	Ports    []string // the interfaces alone
 	VRFs     []srv6VRFWant
 	Notes    []string // lines that have no effect
 }
@@ -127,6 +128,11 @@ func srv6WantOf(c *Config, table func(i int, v *VRFConfig) uint32) srv6Want {
 	}
 	slices.Sort(w.VRFPorts)
 	w.VRFPorts = slices.Compact(w.VRFPorts)
+	for _, n := range w.VRFPorts {
+		if !slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.Name == n }) {
+			w.Ports = append(w.Ports, n)
+		}
+	}
 	return w
 }
 
@@ -148,6 +154,8 @@ type srv6Dataplane interface {
 	Guard(script string) error
 	Device(mtu int) (ifindex int, err error)
 	StrictMode(on bool) error
+	PathMTU(to []netip.Prefix) int                 // srv6_mtu.go
+	TooBig(ports []string, ifindex, mtu int) error // srv6_mtu.go; no ports: none any more
 	Links() map[string]srv6Link
 	// Routes are the destinations in the SID table with their counters.
 	Routes() (map[netip.Prefix][3]uint64, error)
@@ -165,6 +173,7 @@ type srv6State struct {
 	Why      string // why it does not
 	Ifindex  int    // device srv6
 	MTU      int
+	PathMTU  int // learned on the way to SIDs; 0 when it does not limit the MTU
 	Source   netip.Addr
 	Domain   map[int]string // interfaces of the domain by index
 	Locators []srv6Loc
@@ -209,12 +218,15 @@ type srv6Node struct {
 	written map[netip.Prefix]srv6Route
 	owners  map[srv6AllocKey]bool
 	noted   map[string]bool
+	pmtu    int // srv6_mtu.go
+	pmtuAt  time.Time
+	now     func() time.Time
 }
 
 func newSRv6(dp srv6Dataplane, alloc *srv6Alloc) *srv6Node {
 	return &srv6Node{dp: dp, alloc: alloc, log: slog.With("proto", "srv6"), kick: make(chan struct{}, 1),
 		adjs: map[string][]srv6Adj{}, adjLoc: map[string][]string{}, remote: map[string]map[netip.Prefix]struct{}{},
-		subs: map[int]func(){}, written: map[netip.Prefix]srv6Route{}, owners: map[srv6AllocKey]bool{}, noted: map[string]bool{}}
+		subs: map[int]func(){}, written: map[netip.Prefix]srv6Route{}, owners: map[srv6AllocKey]bool{}, noted: map[string]bool{}, now: time.Now}
 }
 
 func (s *srv6Node) wake() {
@@ -466,7 +478,6 @@ func (s *srv6Node) sync() {
 	if mtu == 0 {
 		mtu = ethMTU
 	}
-	st.MTU = max(mtu-srv6Overhead, 1280)
 	for _, l := range w.Locators {
 		border = append(border, l.Prefix)
 		if l.Explicit {
@@ -476,6 +487,10 @@ func (s *srv6Node) sync() {
 		}
 	}
 	st.Border = coverPrefixes(border)
+	if p := s.pathMTU(st.Border); p > 0 && p < mtu {
+		mtu, st.PathMTU = p, p
+	}
+	st.MTU = max(mtu-srv6Overhead, ip6MinMTU)
 	s.apply(w, st, links)
 	s.publish(st)
 }
@@ -585,6 +600,13 @@ func (s *srv6Node) apply(w srv6Want, st *srv6State, links map[string]srv6Link) {
 	default:
 		st.Ready = true
 	}
+	var ports []string
+	if st.Ready {
+		ports = w.Ports
+	}
+	if err := s.dp.TooBig(ports, dev, st.MTU); err != nil {
+		st.Problems = append(st.Problems, fmt.Sprintf("IPv6 senders are not told about packets that are too big: %v", err))
+	}
 }
 
 // closeSIDs takes the rules away, but for the interfaces in keep: no packet finds a SID.
@@ -635,6 +657,7 @@ func (s *srv6Node) stop(keep bool) {
 	s.stopped = true
 	s.mu.Unlock()
 	s.st.Store(nil)
+	_ = s.dp.TooBig(nil, 0, 0)
 	if !keep {
 		s.closeSIDs(nil)
 		if have, err := s.dp.Routes(); err == nil {

@@ -168,8 +168,19 @@ VXLAN and MPLS VPNs.
 ## MTU
 
 A packet grows by 40 bytes. The device `srv6` has the smallest MTU of the domain's
-interfaces less 40 (1460 on Ethernet), and senders are told by ICMP. To give customers 1500
-bytes, set `mtu 1540` or more on all core interfaces.
+interfaces less 40 (1460 on Ethernet), and senders of larger packets are told by ICMP. To
+give customers 1500 bytes, set `mtu 1540` or more on all core interfaces.
+
+A link with a smaller MTU deeper in the core is found when a packet does not fit: the
+router there says so, and within 5 seconds the device `srv6` follows, for all destinations.
+`show segment-routing srv6 manager` then shows `(a link further away carries 1400 only)`. The value is
+kept for an hour after the kernel has forgotten it (10 minutes); after a change in the core,
+a restart of the router takes the new one at once. The first packets are lost, so an equal
+MTU on all core links is still the better design. Below 1280 the device cannot go, because
+IPv6 needs that much: core links must carry 1320.
+
+Other routers can add more: FRR's kernel encapsulation has a routing header and needs 64
+bytes, and it does not tell the sender. Lower the customers' MTU there, or raise the core's.
 
 ## SIDs across restarts
 
@@ -204,10 +215,19 @@ VPP as well.
 `encap seg6` replace the packet's way out during the route lookup: it leaves without
 passing the firewall's forward chain with its own addresses, and without a check of the
 MTU. A route through an `ip6tnl` in external mode with the SID as metadata is an ordinary
-route to an interface: the firewall sees the packet, ICMP errors work, and the outer packet
-is routed in the default table. On the wire both are the same for one segment (H.Encaps.Red
+route to an interface: the firewall sees the packet, the MTU of the device is checked, and
+the outer packet is routed in the default table. On the wire both are the same for one segment (H.Encaps.Red
 of RFC 8986: an IPv6 header and nothing else). The encoder for `seg6` with a segment list
 is there for SR policies.
+
+**"Packet too big" for IPv6.** The kernel looks for the way back of this message in the table
+of the device the packet would have left by. `srv6` is in no VRF, so the message would be
+lost in the default table, and IPv6 customers would have a black hole. The router sends it
+itself: a packet socket on each customer port, whose filter passes only packets above the
+MTU, and an ICMPv6 socket on the same port for the answer, at most 100 per second. The
+kernel's switch for this (`fwmark_reflect`) would change how the whole router answers
+marked packets, which policy routing and multi-WAN rely on. What the kernel says about a
+path MTU at the outer packet does not reach customers either, hence the device follows it.
 
 **Next hops of End.X.** A link-local address does not say which interface it is on, and the
 kernel looks an End.X next hop up as a plain address. Each End.X SID therefore has a
@@ -236,6 +256,7 @@ policies, TI-LFA and Flex-Algo can build on both.
 | `alloc mode per-ce` / End.DX4, End.DX6 | received ones are used, own ones are not given out |
 | Flavors PSP, USP, USD | not announced, received ones are fine |
 | The DSCP and hop limit of the packet in the outer header | the outer DSCP is 0, the hop limit 64 |
+| Many SIDs of one router in a row in one packet | the Linux kernel handles them recursively and drops the packet at its limit (7 End SIDs before the last one pass on Linux 6.12); segments over several routers are not affected |
 | SR policies, TI-LFA, Flex-Algo (locators with an algorithm are shown, not routed to) | separate features |
 | Leaking locator TLVs between IS-IS levels | the prefix is leaked, so VPNs work; the End SIDs are seen in their own level only |
 | IS-IS in a VRF | locators are announced by the default instance |

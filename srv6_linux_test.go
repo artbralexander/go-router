@@ -68,7 +68,7 @@ func TestSRv6Kernel(t *testing.T) {
 	}
 	s := newSRv6(dp, newSRv6Alloc(""))
 	w := srv6Want{Locators: []srv6Loc{testLoc("A", "fc00:0:1::/48", false), testLoc("U", "fcbb:bb00:1::/48", true)}, Source: ip("fc01::1"), Domain: []string{"tcore"},
-		VRFPorts: []string{"tred", "tcust"}, VRFs: []srv6VRFWant{{Name: "tred", Table: 1001, IP4: "A", IP6: "A"}}}
+		VRFPorts: []string{"tred", "tcust"}, Ports: []string{"tcust"}, VRFs: []srv6VRFWant{{Name: "tred", Table: 1001, IP4: "A", IP6: "A"}}}
 	s.configure(w)
 	s.setRemote("bgp", []netip.Prefix{pfx("fc00:0:2::/48")})
 	ll := sh("ip -n core -6 -o addr show dev e0 scope link | awk '{print $4}' | cut -d/ -f1")
@@ -130,6 +130,14 @@ func TestSRv6Kernel(t *testing.T) {
 	c := count()
 	if c < 6 {
 		t.Errorf("counter %d: the route was written again, or not counted", c)
+	}
+
+	// too big for the device: the customer is told, over IPv6 by the router itself
+	for _, x := range []struct{ size, dst string }{{"1440", "10.9.0.1"}, {"1440", "fd09::1"}} {
+		out, _ := try("ip netns exec cust ping -c2 -i0.3 -W1 -M do -s " + x.size + " " + x.dst)
+		if !strings.Contains(strings.ReplaceAll(out, " ", ""), "mtu=1460") {
+			t.Errorf("no \"packet too big\" from %s:\n%s", x.dst, out)
+		}
 	}
 
 	// Segments in a routing header: End.X back to core, then its own SID
