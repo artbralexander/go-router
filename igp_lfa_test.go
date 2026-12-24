@@ -260,6 +260,11 @@ func TestFastRerouteRIB(t *testing.T) {
 		t.Errorf("%d prefixes switched, want 2", n)
 	}
 	want("neighbor lost", "2", "3")
+	for _, fr := range m.ForwardingRoutes() { // what LDP switches transit traffic by
+		if fr.Prefix == single.Prefix && (len(fr.Paths) != 1 || fr.Paths[0].Addr != hop(2)) {
+			t.Errorf("label switched traffic goes to %+v", fr.Paths)
+		}
+	}
 	if !m.BackupActive(pfx("198.51.100.0/24")) {
 		t.Error("the backup is not reported in use")
 	}

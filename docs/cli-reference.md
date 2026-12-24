@@ -226,6 +226,7 @@ from the `linux` shell:
 | `show ip route A.B.C.D` | Network in the routing table (longest match) |
 | `show ip route A.B.C.D/M` | Exact prefix |
 | `show ip route summary` | Summary of all routes |
+| `show ip route repair-paths`, `show ip route repair-paths PREFIX` | Routes with a repair path (`Backup via ...`, `in use` while it forwards): from [fast reroute](routing.md#fast-reroute) or [BGP](routing.md#backup-paths-pic); one prefix, or the longest match of an address |
 | `show ip route connected` | Connected routes |
 | `show ip route static` | Static routes |
 | `show ip route pppoe` | Default routes of PPPoE clients (`P`; `show ipv6 route pppoe` too) |
@@ -260,6 +261,7 @@ from the `linux` shell:
 | `show ipv6 route X:X::X` | Network in the routing table (longest match) |
 | `show ipv6 route X:X::X/M` | Exact prefix |
 | `show ipv6 route summary` | Summary of all routes |
+| `show ipv6 route repair-paths`, `show ipv6 route repair-paths PREFIX` | The same for IPv6 |
 | `show ipv6 route connected` | Connected routes |
 | `show ipv6 route static` | Static routes |
 | `show ipv6 route bgp` | Bgp routes |
@@ -666,6 +668,8 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ip ospf interface IFNAME` | One interface |
 | `show ip ospf interface brief` | One line per interface: area, address, cost, state, neighbors full/all |
 | `show ip ospf border-routers` | Routes to area border and AS boundary routers: cost, next hops, role, area |
+| `show ip ospf fast-reroute`, `show ip ospf fast-reroute PREFIX` | Per prefix: metric, next hops, the [repair path](routing.md#fast-reroute) with its router, metric and attributes (what it protects against), or why there is none |
+| `show ip ospf fast-reroute prefix-summary` | Per area: prefixes, how many are protected, with priority high, node-protected; time of the computation |
 | `show ip ospf summary-address` | Every `summary-address` and `area A nssa range`: whether it is advertised, how many own and translated externals it covers, its metric |
 | `show ip ospf virtual-links` | Virtual links: state, transit area, interface, cost, timers, authentication |
 | `show ip ospf database router`, `show ip ospf database router A.B.C.D`, `show ip ospf database router adv-router A.B.C.D`, `show ip ospf database router self-originate`, `show ip ospf database router A.B.C.D adv-router A.B.C.D`, `show ip ospf database router A.B.C.D self-originate` | Router LSAs with flags and links: all, one link state ID, those of one advertising router, or this router's own |
@@ -687,6 +691,7 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ipv6 ospf database` | Database summary |
 | `show ipv6 ospf route` | OSPFv3 routing table |
 | `show ipv6 ospf border-routers`, `show ospfv3 border-routers` | Border routers (ABR) and ASBRs with area, cost and next hops |
+| `show ipv6 ospf fast-reroute`, `show ipv6 ospf fast-reroute PREFIX`, `show ipv6 ospf fast-reroute prefix-summary`, `show ospfv3 fast-reroute`, `show ospfv3 fast-reroute PREFIX`, `show ospfv3 fast-reroute prefix-summary` | Repair paths of OSPFv3, as for `show ip ospf fast-reroute` |
 | `show ipv6 ospf summary-prefix`, `show ospfv3 summary-prefix` | Each `summary-prefix` and `nssa range`, how many routes it covers, metric and tag |
 | `show ipv6 ospf virtual-links`, `show ospfv3 virtual-links` | Each virtual link: transit area, address and interface toward the far end, cost, neighbor state, timers, and why it is down |
 | `show ipv6 ospf database detail`, `show ipv6 ospf database detail adv-router A.B.C.D`, `show ipv6 ospf database detail self-originate` | The contents of the LSAs, of all or one router |
@@ -747,6 +752,7 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show isis database level-2` | Level-2 database |
 | `show isis database level-2 detail` | Decoded LSP contents |
 | `show isis topology` | SPF tree of each level |
+| `show isis fast-reroute`, `show isis fast-reroute PREFIX`, `show isis fast-reroute prefix-summary` | Repair paths per level, as for `show ip ospf fast-reroute` |
 | `show isis hostname` | Dynamic hostname mappings |
 | `show isis route` | IS-IS routing table |
 | `show isis vrf WORD` | The IS-IS instance of a VRF: `summary`, `interface`, `neighbors`, `database`, `topology`, `hostname` and `route` follow as above |
@@ -1234,6 +1240,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ospf` | OSPFv2 neighbors, interfaces, database, routes; `?vrf=NAME` for a VRF's instance (404 `ospf not configured in vrf NAME` without one) |
 | `/api/ospf/database` | LSAs with their contents: `?type=router` (the keywords of `show ip ospf database`), `&id=`, `&adv=`, `&self=1`, `&vrf=` |
 | `/api/ospf/border-routers` | Routes to border routers, `?vrf=` |
+| `/api/fast-reroute` | Repair paths of an IGP: `?protocol=ospf\|ospf6\|isis`, `?vrf=`, for `ospf6` also `process` and `af` |
 | `/api/ospf/clear` | `POST ?what=process` or `?what=neighbor[&neighbor=A.B.C.D]`, `&vrf=`: `clear ip ospf` |
 | `/api/ospf6` | OSPFv3 state, IPv6 family; `?vrf=NAME` as for `/api/ospf` |
 | `/api/ospfv3` | A list of OSPFv3 instances, each as `/api/ospf6` with `vrf`, `process` and `address_family`: `?process=N`, `?af=ipv4\|ipv6`, `?vrf=NAME` (`*` for all; default the default table). 404 when none matches |
