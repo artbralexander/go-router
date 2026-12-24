@@ -379,3 +379,6 @@ func monotonicNS() int64                { return time.Now().UnixNano() }
 func makeSVI(string) (bool, error)      { return false, errNotLinux }
 
 func establishedTCP() []coppTCP { return nil } // copp_linux.go
+
+func kernelIfName(int) (string, error)  { return "", errors.ErrUnsupported }
+func kernelIfIndex(string) (int, error) { return 0, errors.ErrUnsupported }

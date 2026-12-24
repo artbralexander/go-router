@@ -1358,14 +1358,6 @@ func kernelMAC(name string) net.HardwareAddr {
 	return ifi.HardwareAddr
 }
 
-func kernelIfName(ifindex int) (string, error) {
-	ifi, err := net.InterfaceByIndex(ifindex)
-	if err != nil {
-		return "", err
-	}
-	return ifi.Name, nil
-}
-
 // table is a port's VRF table in VPP.
 func (d *vppDP) table(port string) uint32 {
 	d.mu.Lock()

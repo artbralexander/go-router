@@ -97,3 +97,41 @@ The large sets of [address lists](firewall.md#address-lists-from-urls) are writt
 On non-Linux systems, [sys_other.go](../sys_other.go) stubs out the kernel side, so the
 code builds and the unit tests run on Windows and macOS. Only Linux is supported as a
 real router.
+
+### Nothing that keeps a neighbor waits for the kernel
+
+The kernel lists links, tells their carrier and changes routes, labels and memberships under
+one lock (RTNL), which it shares between all network namespaces. While a container starts or a
+driver resets its card, everybody else waits, sometimes for seconds. A loop that sends hellos
+must not wait with them: the neighbors would take the router for dead.
+
+[late.go](../late.go) has the two ways around it:
+
+- **Questions** (`late`): the kernel is asked in a goroutine of its own. The caller waits at
+  most 20 ms, which is far more than a free kernel needs, and then goes on with the last known
+  answer. The new one counts from the next time on.
+- **Orders** (`lateWriter`): routes, labels and memberships are written in the order they were
+  given, and the caller goes on when one takes long. A refusal that comes late is reported to
+  whoever gave the order, as an early one is.
+
+| Protocol | What goes through it |
+|---|---|
+| OSPF, OSPFv3, IS-IS, PIM, IGMP, MLD | Looking at interfaces, opening and closing sockets, group memberships ([late_iface.go](../late_iface.go)); PIM also the forwarding entries ([pim_late.go](../pim_late.go)) |
+| LDP | Interfaces, addresses, hello sockets, the label table ([ldp_late.go](../ldp_late.go)) |
+| VRRP, HSRP | The checks of the interface once a second, and the subnets a message may come from (`fhrpWatch`) |
+| UDLD, CDP | Links, sockets, classifiers, and taking a port down or up |
+| MACsec key agreement | Links, classifiers, counters, the IP MTU ([macsec_late.go](../macsec_late.go)) |
+| IKE | The address of a tunnel source; routes, guards and MTUs have a goroutine of their own |
+| Tracked objects | The state of links |
+| BFD, spanning tree | The same idea with their own code |
+
+What it means for an operator: while the kernel is slow, a change of an interface (another
+address, another VRF, a link that went down without BFD) is noticed when the kernel answers.
+What does wait, because the next step is wrong without it:
+
+- a VRRP or HSRP group that takes its addresses over (the other groups go on,
+  see [vrrp.md](vrrp.md#how-it-works));
+- a MACsec port that gets a new key;
+- spanning tree when a port changes its state: the port must block before another bridge is told
+  that it does;
+- a change of the configuration.
