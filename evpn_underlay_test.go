@@ -81,6 +81,10 @@ func TestEVPNMHRulesIPv6(t *testing.T) {
 // Routes of VTEPs of the other family are left out: a device has one family.
 func TestEVPNOtherFamily(t *testing.T) {
 	r := newMHRig(t, []string{vA, v6B, v6C}, map[string]mhSegPlan{vA: prefSeg(1), v6B: prefSeg(2)})
+	for _, n := range r.nodes { // EVPN.run does it
+		v := n.e.vnis[mhVNI]
+		n.e.bgp.SetLocal(n.e.imetNLRI(v), n.e.attrs(v, true), nil)
+	}
 	r.hear(v6B, "po1", mhHost)
 	r.poll(2 * time.Second)
 	r.want("learned", map[string]string{vA: "", v6B: "po1", v6C: v6B})

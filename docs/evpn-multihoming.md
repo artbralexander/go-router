@@ -52,7 +52,7 @@ The server runs an ordinary 802.3ad bond over both links. Check the result with
 | ` df-election preference 0-65535` | 32767 | The highest one wins, with `lowest-preference` the lowest; equal preferences: the lowest VTEP address |
 | ` df-election non-revertive` | off | A VTEP that returns does not take the role back (RFC 9785 section 4.3). With the two preference algorithms |
 | ` df-election access-driven` | off | A VTEP is a candidate for a VNI only while it has a port in it (RFC 8584 section 4). Needed on all VTEPs of the segment |
-| ` df-election wait-time 0-300` | 3 | Seconds to wait for other VTEPs' routes when a segment comes up, if none is known. On a single-active segment always, and again for every VTEP that joins |
+| ` df-election wait-time 0-300` | 3 | Seconds to wait for other VTEPs' routes when a segment comes up, if none is known. On a single-active segment always, and again for every VTEP that joins, and at least 1 s |
 | ` redundancy all-active\|single-active` | `all-active` | Whether all VTEPs forward for the site, or [one per VNI](#single-active-segments) |
 | `ethernet-segment delay-restore time 0-3600` (in `l2vpn evpn`) | 180 | Seconds the segments' member links stay down after the daemon starts, or after the last uplink returns |
 | `ethernet-segment mac-holdtime 0-86400` (in `l2vpn evpn`) | 1080 | Seconds a MAC of a segment stays after no VTEP hears it any more |

@@ -933,7 +933,8 @@ func TestCLIEVPNMultihoming(t *testing.T) {
 	wantLines(t, cliRun(t, c, out, "show evpn es"), "03:44:38:39:ff:ff:01:00:00:01", "po1", "up", vB)
 	wantLines(t, cliRun(t, c, out, "show evpn es detail"), "algorithm preference, preference 200; forwards", "not DF: 10.0.0.2 is (highest preference 200)")
 	wantLines(t, cliRun(t, c, out, "show evpn es-evi"), "highest preference 200")
-	r2 := newMHRig(t, []string{vA, vB}, map[string]mhSegPlan{vA: {Alg: dfAlgLowest, Pref: 9, NonRev: true, AC: true, Single: true}, vB: prefSeg(200)})
+	r2 := newMHRig(t, []string{vA, vB}, map[string]mhSegPlan{vA: {Alg: dfAlgLowest, Pref: 9, NonRev: true, AC: true, Single: true}, vB: {Alg: dfAlgLowest, Pref: 1, AC: true}})
+	r2.poll(4 * time.Second)
 	r, r1 := r2, r
 	wantLines(t, cliRun(t, c, out, "show evpn es detail"), "Single-active: only", "algorithm lowest-preference, preference 9, non-revertive, access-driven; single-active",
 		"Warning: redundancy differs: 10.0.0.2 is all-active", "the port is blocked in both directions")

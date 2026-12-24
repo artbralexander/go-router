@@ -53,7 +53,9 @@ func (m *evpnMH) stage(s *mhSeg, cands []dfCandidate, now time.Time, soon func(t
 		s.met = nil
 		return cands, s.up
 	}
-	wait := time.Duration(s.Wait) * time.Second
+	// without any wait two VTEPs that come up together both forward until they have heard of
+	// each other
+	wait := time.Duration(max(s.Wait, 1)) * time.Second
 	in = soon(s.since.Add(wait))
 	cur := map[netip.Addr]bool{}
 	for _, c := range cands {
