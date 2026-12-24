@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Multicast sender, receiver and wire counter of lab/multicast.
 
-  mc.py send GROUP IFNAME LABEL [RATE]     numbered packets until killed
+  mc.py send GROUP IFNAME LABEL [RATE [SOURCE]]   numbered packets until killed
   mc.py recv FILE GROUP IFNAME [SOURCE]    joins, and appends "SOURCE LABEL SEQ" per packet
   mc.py wire IFNAME GROUP SECONDS          what the link carries: every packet and its copies
   mc.py asserts IFNAME SECONDS             the PIM Asserts on a link
@@ -17,8 +17,10 @@ def sock(group):
     return v6, socket.socket(socket.AF_INET6 if v6 else socket.AF_INET, socket.SOCK_DGRAM)
 
 
-def send(group, ifn, label, rate="20"):
+def send(group, ifn, label, rate="20", source=None):
     v6, s = sock(group)
+    if source:
+        s.bind((source, 0))
     idx = socket.if_nametoindex(ifn)
     if v6:
         s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, idx)
@@ -66,8 +68,9 @@ def wire(ifn, group, seconds):
     s = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(proto))
     s.bind((ifn, proto))
     s.settimeout(0.2)
-    seen = collections.Counter()
-    end = time.time() + float(seconds)
+    seen, log = collections.Counter(), []
+    start = time.time()
+    end = start + float(seconds)
     while time.time() < end:
         try:
             p, a = s.recvfrom(4096)
@@ -78,12 +81,28 @@ def wire(ifn, group, seconds):
         if proto == 0x0800:
             if p[16:20] != g or p[9] != 17:
                 continue
-            seen[p[(p[0] & 15) * 4 + 8:]] += 1
+            k = p[(p[0] & 15) * 4 + 8:]
         else:
             if p[24:40] != g or p[6] != 17:
                 continue
-            seen[p[48:]] += 1
+            k = p[48:]
+        seen[k] += 1
+        log.append((time.time() - start, k.decode(errors="replace"), a[4].hex(":")))
     show([k.decode(errors="replace") for k in seen.elements()])
+    oddities(log)
+
+
+def oddities(log):
+    """Tells on stderr when packets are missing, repeated or late, and who sent them."""
+    last, first = {}, {}
+    for t, row, mac in log:
+        label, n = row.rsplit(" ", 1)
+        n = int(n)
+        if label in last and n != last[label] + 1:
+            print("        %.2fs %s: %d after %d, from %s%s" % (t, label, n, last[label], mac,
+                  " (first seen from %s)" % first[row] if row in first else ""), file=sys.stderr)
+        last[label] = max(n, last.get(label, n))
+        first.setdefault(row, mac)
 
 
 def asserts(ifn, seconds):

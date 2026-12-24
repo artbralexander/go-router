@@ -45,75 +45,145 @@ type bfdTo struct {
 	addr    netip.Addr
 }
 
-// bfdVRFTTL is how long the answers about devices are remembered.
+// bfdVRFTTL is how long an answer about a device is used before it is asked for again.
 const bfdVRFTTL = time.Second
 
-type arrivalCache struct {
+// bfdFacts are the answers about devices. The kernel may take a second or more for one:
+// a list of all links waits for whatever is changing links, in any network namespace. BFD
+// cannot wait that long, so the last answer is used until the new one is there.
+type bfdFacts struct {
 	mu sync.Mutex
-	m  map[int]arrivalEntry
+	m  map[bfdQuestion]*bfdFact
 }
 
-type arrivalEntry struct {
-	name string
-	in   bfdArrival
-	ok   bool
-	at   time.Time
+type bfdQuestion struct {
+	about string     // "dev", "index" or "via"
+	name  string     // a device
+	idx   int        // an interface index
+	peer  netip.Addr // the peer whose egress interface is wanted
+}
+
+type bfdFact struct {
+	name   string // index: the name of the interface
+	vrf    string
+	ok     bool
+	asked  bool // there was an answer
+	at     time.Time
+	asking bool
+	ready  chan struct{} // closed when the first answer is there
+}
+
+// fact returns the last answer to a question, and has ask bring a new one when it is old:
+// in the background while the engine runs (wait is false). asked is false when there was
+// no answer yet.
+func (f *bfdFacts) fact(q bfdQuestion, wait bool, ask func(last bfdFact) bfdFact) bfdFact {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e := f.m[q]
+	if e == nil {
+		if f.m == nil || len(f.m) > 4096 {
+			f.m = map[bfdQuestion]*bfdFact{}
+		}
+		e = &bfdFact{ready: make(chan struct{})}
+		f.m[q] = e
+	}
+	if e.asking || e.asked && time.Since(e.at) < bfdVRFTTL {
+		return *e
+	}
+	last := *e
+	if wait {
+		e.answer(ask(last))
+		return *e
+	}
+	e.asking = true
+	go func() {
+		a := ask(last)
+		f.mu.Lock()
+		e.answer(a)
+		f.mu.Unlock()
+	}()
+	return last
+}
+
+func (e *bfdFact) answer(a bfdFact) {
+	if !e.asked {
+		close(e.ready)
+	}
+	e.name, e.vrf, e.ok, e.asked, e.at, e.asking = a.name, a.vrf, a.ok, true, time.Now(), false
 }
 
 // arrival finds the VRF of the interface with an index. ok is false when the interface no
-// longer exists: the packet belongs to nobody.
-func (b *BFD) arrival(idx int) (in bfdArrival, ok bool) {
+// longer exists: the packet belongs to nobody. Of an interface that is not known yet, ready
+// says when to ask again.
+func (b *BFD) arrival(idx int) (in bfdArrival, ok bool, ready <-chan struct{}) {
 	if idx <= 0 {
-		return bfdArrival{}, true
+		return bfdArrival{}, true, nil
 	}
-	c := &b.arrivals
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := time.Now()
-	if e, hit := c.m[idx]; hit && now.Sub(e.at) < bfdVRFTTL {
-		return e.in, e.ok
-	}
-	e := arrivalEntry{at: now, name: c.m[idx].name}
-	if e.name == "" || sysfsIfindex(e.name) != idx { // new, renamed or gone
-		e.name = ""
-		if ifc, err := net.InterfaceByIndex(idx); err == nil {
-			e.name = ifc.Name
+	a := b.facts.fact(bfdQuestion{about: "index", idx: idx}, false, func(last bfdFact) (a bfdFact) {
+		a.name = last.name
+		if a.name == "" || sysfsIfindex(a.name) != idx { // new, renamed or gone
+			a.name = ""
+			if ifc, err := net.InterfaceByIndex(idx); err == nil {
+				a.name = ifc.Name
+			}
 		}
+		if a.name != "" {
+			a.vrf, a.ok = b.vrfOf(a.name)
+		}
+		return a
+	})
+	if !a.asked {
+		return bfdArrival{}, false, a.ready
 	}
-	if e.name != "" {
-		e.in.vrf, e.ok = b.vrfOf(e.name)
-		e.in.known = e.ok
-	}
-	if c.m == nil || len(c.m) > 4096 {
-		c.m = map[int]arrivalEntry{}
-	}
-	c.m[idx] = e
-	return e.in, e.ok
+	return bfdArrival{vrf: a.vrf, known: a.ok}, a.ok, nil
 }
 
-// sessionVRF is the VRF a session is in; ok is false while its device does not exist.
-// b.mu must be held.
-func (b *BFD) sessionVRF(s *bfdSession, now time.Time) (string, bool) {
+// accept passes on a packet with where it arrived. The first packets of a new interface
+// wait for the kernel's answer, and nothing else waits with them.
+func (b *BFD) accept(idx int, deliver func(in bfdArrival)) {
+	in, ok, ready := b.arrival(idx)
+	if ok {
+		deliver(in)
+		return
+	}
+	if ready == nil {
+		return
+	}
+	if b.waiting.Add(1) > 64 { // the peers send again
+		b.waiting.Add(-1)
+		return
+	}
+	go func() {
+		defer b.waiting.Add(-1)
+		<-ready
+		if in, ok, _ := b.arrival(idx); ok {
+			deliver(in)
+		}
+	}()
+}
+
+// sessionVRF is the VRF a session is in; ok is false while its device does not exist, or is
+// not known yet. b.mu must be held.
+func (b *BFD) sessionVRF(s *bfdSession) (string, bool) {
 	if s.key.iface == "" {
 		return "", true
 	}
-	if s.vrfAt.IsZero() || now.Sub(s.vrfAt) >= bfdVRFTTL {
-		s.vrfAt = now
-		var v string
-		if v, s.vrfOK = b.vrfOf(s.key.iface); s.vrfOK {
-			s.vrf = v // the last answer stays for show while the device is missing
+	a := b.facts.fact(bfdQuestion{about: "dev", name: s.key.iface}, !b.running, func(last bfdFact) (a bfdFact) {
+		if a.vrf, a.ok = b.vrfOf(s.key.iface); !a.ok {
+			a.vrf = last.vrf // the last answer stays for show while the device is missing
 		}
-	}
-	return s.vrf, s.vrfOK
+		return a
+	})
+	return a.vrf, a.ok
 }
 
 // takes reports whether a session accepts a packet that arrived at in, and whether that is
 // the session's own VRF rather than one its route leaks into. b.mu must be held.
-func (b *BFD) takes(s *bfdSession, in bfdArrival, now time.Time) (ok, own bool) {
+func (b *BFD) takes(s *bfdSession, in bfdArrival) (ok, own bool) {
 	if !in.known {
 		return true, true
 	}
-	vrf, exists := b.sessionVRF(s, now)
+	vrf, exists := b.sessionVRF(s)
 	if !exists {
 		return false, false
 	}
@@ -123,14 +193,13 @@ func (b *BFD) takes(s *bfdSession, in bfdArrival, now time.Time) (ok, own bool) 
 	if s.key.iface != vrf || b.egress == nil {
 		return false, false // bound to an interface: only its own VRF
 	}
-	if s.viaAt.IsZero() || now.Sub(s.viaAt) >= bfdVRFTTL {
-		s.viaAt = now
-		s.via, s.viaOK = "", false
+	via := b.facts.fact(bfdQuestion{about: "via", name: s.key.iface, peer: s.key.peer}, !b.running, func(bfdFact) (a bfdFact) {
 		if dev := b.egress(s.key.peer, s.key.iface); dev != "" {
-			s.via, s.viaOK = b.vrfOf(dev)
+			a.vrf, a.ok = b.vrfOf(dev)
 		}
-	}
-	return s.viaOK && s.via == in.vrf, false
+		return a
+	})
+	return via.ok && via.vrf == in.vrf, false
 }
 
 // bfdPeerDevice is the device a configured peer's session is bound to.

@@ -19,7 +19,6 @@ import (
 const (
 	fnSkbGetTunnelKey = 20
 	fnSkbSetTunnelKey = 21
-	fnGetHashRecalc   = 34
 
 	skbMark = 8
 

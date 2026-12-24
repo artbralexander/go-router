@@ -29,7 +29,9 @@ var (
 	ciscoVlanRE = regexp.MustCompile(`(?i)\bvlan(\d+)\b`)
 	ciscoLoRE   = regexp.MustCompile(`(?i)\b(?:loopback|lo)(\d+)\b`)
 	// IOS also takes "interface loopback 0", where a name is expected
-	spacedLoRE  = regexp.MustCompile(`(?i)\b((?:int[a-z]*|update-source|source) +)loopback +(\d+)\b`)
+	spacedLoRE = regexp.MustCompile(`(?i)\b((?:int[a-z]*|update-source|source) +)loopback +(\d+)\b`)
+	// the interface of a bridge domain is its bridge (evpn_mpls_l3.go)
+	typedBDIRE  = regexp.MustCompile(`^(\s*(?:(?:default|no|do|show) +)*int[a-z]* +)BDI *(\d+)\b`)
 	linuxEthRE  = regexp.MustCompile(`\beth(\d+)(\.\d+)?\b`)
 	linuxPoRE   = regexp.MustCompile(`\bpo(\d+)(\.\d+)?\b`)
 	linuxVlanRE = regexp.MustCompile(`\bvlan(\d+)\b`)
@@ -49,6 +51,7 @@ var (
 
 func joinLoopback(line string) string {
 	line = typedVTRE.ReplaceAllString(line, "${1}Virtual-Template$2") // ipsec_access.go
+	line = typedBDIRE.ReplaceAllString(line, "${1}l2bd$2")
 	return spacedLoRE.ReplaceAllString(line, "${1}Loopback$2")
 }
 

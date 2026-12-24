@@ -136,6 +136,37 @@ func TestPIMPruneOnLeave(t *testing.T) {
 	_ = r
 }
 
+// TestPIMWakesForEveryDeadline: a deadline set while an earlier one is pending is not left
+// to the tick. An override Join that late (up to 2.5 s and a tick of 1 s) comes after the
+// upstream's prune delay of 3 s: other receivers lose packets when a router leaves.
+func TestPIMWakesForEveryDeadline(t *testing.T) {
+	t.Parallel()
+	p, err := newPIM(&PIMConfig{}, ip("1.1.1.1"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	todo := []time.Duration{40 * time.Millisecond, 90 * time.Millisecond, 91 * time.Millisecond, 200 * time.Millisecond}
+	for _, n := range []int{1, 0, 3, 2, 1} { // any order, one of them twice
+		p.wakeAt(start.Add(todo[n]))
+	}
+	for len(todo) > 0 {
+		select {
+		case <-p.wake.C:
+			now := time.Now()
+			p.woken(now)
+			for len(todo) > 0 && !now.Before(start.Add(todo[0])) {
+				todo = todo[1:]
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("nobody wakes for %v", todo)
+		}
+	}
+	if len(p.wakes) != 0 {
+		t.Errorf("left over: %v", p.wakes)
+	}
+}
+
 // TestPIMLateReceiver: the RP remembers a source nobody wanted, so that a receiver that
 // joins later does not wait for the next probe of the first-hop router.
 func TestPIMLateReceiver(t *testing.T) {

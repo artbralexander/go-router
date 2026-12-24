@@ -107,10 +107,9 @@ type bpfVM struct {
 	now uint64 // bpf_ktime_get_ns
 	// tunnel is bpf_skb_get_tunnel_key: the struct bpf_tunnel_key of the packet and
 	// whether its addresses are IPv6
-	tunnel   []byte
-	tunnel6  bool
-	oldKey   bool   // a kernel whose bpf_tunnel_key has no local address
-	flowHash uint32 // bpf_get_hash_recalc
+	tunnel  []byte
+	tunnel6 bool
+	oldKey  bool // a kernel whose bpf_tunnel_key has no local address
 }
 
 // vmRun is one packet for runProg.
@@ -128,6 +127,7 @@ type vmRun struct {
 	tcIndex     uint32
 	l3          uint16 // skb->protocol of a frame without an Ethernet header, as the kernel keeps it
 	noClone     bool   // bpf_clone_redirect fails
+	hash        uint32 // bpf_get_hash_recalc
 }
 
 // vmClone is a copy bpf_clone_redirect sent.
@@ -143,6 +143,7 @@ type vmResult struct {
 	verdict  uint64
 	frame    []byte // the packet as the program left it
 	redirect int    // the device bpf_redirect named
+	mark     uint32 // skb->mark as the program left it
 	toHost   bool   // bpf_skb_change_type made it a packet for this host
 	vlanPop  bool   // bpf_skb_vlan_pop removed the accelerated tag
 	// the accelerated tag and skb->tc_index as the program left them
@@ -150,10 +151,9 @@ type vmResult struct {
 	vlanTCI     uint16
 	tcIndex     uint32
 	clones      []vmClone
-	// what the program gave to bpf_skb_set_tunnel_key, and skb->mark
+	// what the program gave to bpf_skb_set_tunnel_key
 	tunnel      []byte
 	tunnelFlags uint64
-	mark        uint32
 	ingress     bool // bpf_redirect with BPF_F_INGRESS
 }
 
@@ -216,7 +216,7 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 				case 0:
 					return vmVal{n: uint64(len(pkt.b))}, nil
 				case 8:
-					return vmVal{n: uint64(in.mark)}, nil
+					return vmVal{n: uint64(res.mark)}, nil
 				case 16:
 					if len(pkt.b) >= 14 && in.l3 == 0 {
 						return vmVal{n: uint64(binary.LittleEndian.Uint16(pkt.b[12:]))}, nil
@@ -284,13 +284,12 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 		return vmVal{n: v}, nil
 	}
 	store := func(p vmVal, off int16, size int, v vmVal) error {
-		if p.mem == ctx && in.tc && p.off+int64(off) == 8 && size == 4 && v.mem == nil {
-			in.mark = uint32(v.n)
-			res.mark = in.mark
-			return nil
-		}
 		if p.mem == ctx && in.tc && p.off+int64(off) == 44 && size == 4 && v.mem == nil {
 			res.tcIndex = uint32(uint16(v.n)) // skb->tc_index has 16 bits
+			return nil
+		}
+		if p.mem == ctx && in.tc && p.off+int64(off) == 8 && size == 4 && v.mem == nil {
+			res.mark = uint32(v.n)
 			return nil
 		}
 		if p.mem == nil || p.mem == ctx {
@@ -481,9 +480,6 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 					}
 					clobber(vmVal{n: v})
 					continue
-				case fnGetHashRecalc:
-					clobber(vmVal{n: uint64(vm.flowHash)})
-					continue
 				case fnSkbGetTunnelKey, fnSkbSetTunnelKey:
 					// (skb, key, size, flags)
 					p, n := r[2], int64(r[3].n)
@@ -629,6 +625,12 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 						v = 0
 					}
 					clobber(vmVal{n: v})
+					continue
+				case fnGetHashRecalc:
+					if !in.tc {
+						return res, fmt.Errorf("pc %d: bpf_get_hash_recalc in XDP", pc)
+					}
+					clobber(vmVal{n: uint64(in.hash)})
 					continue
 				case fnSkbPullData:
 					if !in.tc {

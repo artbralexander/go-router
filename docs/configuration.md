@@ -1421,6 +1421,7 @@ router bgp 65001
   neighbor 10.200.1.2 remote-as 65100   ! CE neighbors; active in the AFs they appear in
   network ...
   redistribute connected|static [route-map NAME]
+  advertise l2vpn evpn                  ! exchange type 5 routes with MPLS labels (evpn-mpls.md)
  exit-address-family
 ```
 
@@ -1997,6 +1998,7 @@ l2vpn vfi context NAME                  ! a VPLS instance
 bridge-domain ID                        ! 1-16384: a learning bridge
  member INTERFACE                       ! an attachment circuit (port or subinterface); repeat for more
  member vfi NAME                        ! at most one VFI
+ member evpn-instance N                 ! or an EVPN instance over MPLS (evpn-mpls.md)
  mac aging-time SECONDS                 ! 10-1000000, default 300
  no mac withdrawal                      ! do not send LDP MAC withdrawal when a circuit goes down
 !
@@ -2302,6 +2304,9 @@ The three network types of RFC 2328 for links that are not a plain broadcast LAN
 - `non-broadcast` (NBMA): a DR and BDR are elected as on broadcast networks, every packet is
   unicast (RFC 2328 9.5.1). A router that cannot become DR (priority 0) sends hellos only to
   the DR and BDR candidates; the DR and BDR send them to every listed neighbor.
+  Two such routers are no neighbors of each other and still forward to each other directly; in
+  OSPFv3 the next hop is then the address in the other router's link LSA (RFC 5340 4.8.2). The
+  link must let them reach each other: otherwise use point-to-multipoint.
 
 `neighbor A.B.C.D [priority N] [poll-interval S]` (router ospf) lists a neighbor for the
 non-broadcast types. The priority (0-255, default 0) stands for the neighbor's own until its
@@ -2506,6 +2511,58 @@ JSON: `networks` (`prefix`, `area`), `passive_interface_default`,
 `timers_throttle_spf` and `timers_throttle_lsa` (`start`, `hold`, `max`),
 `timers_lsa_arrival` and `max_metric`
 (`administrative` or `on_startup`). Every referenced route-map must exist.
+
+## Fast reroute
+
+Loop-free alternates of OSPFv2, OSPFv3 and IS-IS ([routing.md](routing.md#fast-reroute)), with
+the commands of IOS. Nothing is computed without the first line of each block.
+
+```
+router ospf 1                    ! ipv6 router ospf N, router ospfv3 N and its address families the same
+ fast-reroute per-prefix enable [area A] prefix-priority low|high
+ fast-reroute per-prefix tie-break ATTRIBUTE [required] index 1-255
+ prefix-priority high route-map NAME
+!
+router isis
+ fast-reroute per-prefix level-1|level-2 all|route-map NAME
+ fast-reroute tie-break level-1|level-2 ATTRIBUTE 1-255
+!
+interface eth1
+ ip ospf fast-reroute per-prefix candidate disable     ! never a repair path
+ ip ospf fast-reroute per-prefix protection disable    ! no repair paths for the routes over it
+ ipv6 ospf fast-reroute per-prefix candidate|protection disable       ! also ospfv3 [N] [ipv4|ipv6]
+ isis fast-reroute candidate|protection level-1|level-2 disable
+```
+
+- `prefix-priority low` protects every prefix. `high` protects only those with priority high: host
+  routes (/32, /128), or what the route-map of `prefix-priority high` permits. A line with
+  `area` replaces the general one for that area.
+- `tie-break` lines replace the default order of the choice among several alternates. The
+  lowest index is looked at first; each line keeps the alternates that have the attribute, if
+  any has it. With `required` the others are out, even if none is left.
+
+  | Attribute | Prefers an alternate that |
+  |---|---|
+  | `primary-path` | is on a shortest path itself (equal cost) |
+  | `secondary-path` | is not |
+  | `interface-disjoint` | leaves through another interface |
+  | `broadcast-interface-disjoint` | also avoids the LAN of the primary next hop |
+  | `node-protecting` | also avoids the primary next hop router |
+  | `downstream` | is closer to the destination than this router |
+  | `lowest-metric` (`lowest-backup-path-metric` in IS-IS) | has the lowest metric |
+
+  IS-IS has no `interface-disjoint` lines. The attributes `srlg`, `linecard-disjoint` and
+  `load-sharing` of IOS are not supported.
+- Without `tie-break` lines the order is `primary-path`, `interface-disjoint`, `lowest-metric`,
+  `node-protecting`, `broadcast-interface-disjoint`.
+- A `distribute-list ... in` that refuses the alternate's next hop or interface for a prefix
+  leaves the prefix without one.
+- Changes apply in place. The adjacencies stay up.
+
+JSON: `fast_reroute` in `ospf`, `ospf6` and `isis` (`areas`: priority by area ID, `""` for all;
+`high_priority_route_map`; `levels`; `tie_break`), `fast_reroute_candidate_disable` and
+`fast_reroute_protection_disable` on OSPF interfaces, `fast_reroute` with lists of levels on
+IS-IS interfaces.
 
 ## OSPF, OSPFv3 and IS-IS in a VRF
 
@@ -3335,7 +3392,7 @@ router lisp
 exit-router-lisp
 ```
 
-## Multicast (PIM and IGMP)
+## Multicast (PIM, IGMP and MLD)
 
 ```
 ip multicast-routing                               ! "distributed" is accepted
@@ -3354,6 +3411,21 @@ ip pim send-rp-announce Loopback0 scope 16 group-list RPGROUPS interval 60 ! Aut
 ip pim send-rp-discovery Loopback0 scope 16 interval 60                    ! Auto-RP: mapping agent
 ip pim autorp listener                             ! learn from Auto-RP, flood its two groups
 ip pim anycast-rp 10.9.9.9 10.0.0.1                ! one line per member that shares 10.9.9.9
+ip pim accept-register list REGISTER               ! on the RP: which sources may register for which groups
+ip igmp limit 500                                  ! memberships on all interfaces; "ip igmp vrf red limit N"
+ip msdp peer 192.0.2.2 connect-source Loopback0 remote-as 65002   ! learn the sources of another RP
+ip msdp description 192.0.2.2 RP of the other domain
+ip msdp password peer 192.0.2.2 SECRET             ! TCP MD5
+ip msdp mesh-group INSIDE 192.0.2.2                ! a peer that talks to all other members itself
+ip msdp default-peer 192.0.2.2                     ! take everything from it, without RPF check
+ip msdp sa-filter in 192.0.2.2 list SOURCES        ! extended list of (source, group); also "out"
+ip msdp sa-limit 192.0.2.2 1000
+ip msdp keepalive 192.0.2.2 60 75                  ! keepalive and hold time
+ip msdp shutdown 192.0.2.2
+ip msdp originator-id Loopback0                    ! the RP address in our own announcements
+ip msdp timer 30                                   ! between connection attempts; "ip msdp vrf red ..." for a VRF
+ip mroute 10.1.0.0 255.255.0.0 10.0.0.2            ! RPF toward these sources, by neighbor or interface
+ip mroute vrf red 10.2.0.0/16 eth4 120             ! with a distance (default 0)
 !
 ip access-list standard RPGROUPS
  deny 239.255.0.0 0.0.255.255
@@ -3367,21 +3439,66 @@ interface eth1
  ip igmp version 3
  ip igmp query-interval 125
  ip igmp query-max-response-time 10
+ ip igmp static-group 239.1.1.1                    ! forward it here without a host asking
+ ip igmp static-group 232.1.1.1 source 10.1.0.5
+ ip igmp join-group 239.1.1.2                      ! the router itself is a member too
+ ip igmp mroute-proxy eth0                         ! IGMP proxy: join on eth0 what is wanted here
+ ip igmp access-group GROUPS                       ! which groups hosts may join
+ ip igmp limit 50 except IPTV                      ! memberships on this interface
+interface eth0
+ ip igmp proxy-service                             ! the proxy's upstream interface: a host there, no PIM
 ```
 
 `ip pim sparse-mode` on an interface also turns on IGMP there. A candidate names an interface
 of the instance; the candidacy waits while the interface has no address. JSON uses a top-level
 `pim` object (`interfaces`, `rp_addresses`, `ssm_range`, `join_prune_interval`, `keepalive_time`,
-`spt_threshold`, `bsr_candidate`, `rp_candidates`, `auto_rp`, `anycast_rp`), and the same object
+`spt_threshold`, `bsr_candidate`, `rp_candidates`, `auto_rp`, `anycast_rp`, `accept_register`,
+`group_limit`, `mroutes`, `msdp`), and the same object
 as `pim` of a VRF. A configured RP comes before a learned one, unlike on IOS. The BGP
 `address-family ipv4 multicast` table feeds RPF lookups. See
 [routing.md](routing.md#multicast-pim-sparse-mode-and-igmp).
+
+IPv6:
+
+```
+ipv6 multicast-routing                             ! PIM and MLD on every IPv6 interface
+ipv6 multicast-routing vrf red
+ipv6 pim rp-address 2001:db8::9                    ! for every group; "ipv6 pim vrf red ..." for a VRF
+ipv6 pim rp-address 2001:db8::8 ff3e::/16          ! or an IPv6 access list
+no ipv6 pim rp embedded                            ! ignore RPs named by the group address (on by default)
+ipv6 pim bsr candidate bsr 2001:db8::1 126 priority 10
+ipv6 pim bsr candidate rp 2001:db8::1 group-list RPGROUPS priority 10 interval 60
+ipv6 pim anycast-rp 2001:db8::9 2001:db8::1        ! one line per member
+ipv6 pim spt-threshold infinity
+ipv6 pim accept-register list REGISTER
+ipv6 mld state-limit 500                           ! memberships on all interfaces
+!
+interface eth1
+ no ipv6 pim                                       ! not on this interface
+ ipv6 pim dr-priority 10
+ ipv6 pim hello-interval 30
+ ipv6 pim bsr border
+ ipv6 mld query-interval 125
+ ipv6 mld query-max-response-time 10
+ ipv6 mld static-group ff3e::1 include 2001:db8:1::5
+ ipv6 mld join-group ff1e::2
+ ipv6 mld access-group GROUPS
+ ipv6 mld limit 50 except IPTV
+interface eth0
+ ipv6 mld host-proxy                               ! MLD proxy: join here what all other interfaces want
+```
+
+As on IOS, one global line turns PIM and MLD on for every interface with an IPv6 address
+(loopbacks excepted), and `no ipv6 pim` takes one out. `ipv6 pim` lines without
+`ipv6 multicast-routing` are kept and do nothing. Candidates name one of the router's own
+addresses. JSON uses `pim6` with the same fields as `pim`, plus `enabled` and
+`no_embedded_rp`. See [routing.md](routing.md#ipv6-multicast-pim-and-mld).
 
 ## EVPN (layer 2)
 
 ```
 l2vpn evpn
- vtep source 10.91.4.2
+ vtep source 10.91.4.2               ! or an IPv6 address, for an IPv6 underlay
  vni 10100
   route-target both 65000:10100      ! default ASN:VNI
   route-target import|export ...
@@ -3429,14 +3546,62 @@ l2vpn evpn ethernet-segment 1
  identifier type 3 system-mac 4438.39ff.ff01      ! the same on every VTEP of the segment
  identifier type 0 00.11.22.33.44.55.66.77.88     ! or: nine octets of your choice
  lacp system-mac 4438.39ff.ff01      ! default: the type 3 system MAC
- df-election algorithm preference    ! or modulo; default preference
+ redundancy single-active            ! default all-active; one VTEP per VNI forwards
+ df-election algorithm preference    ! or lowest-preference, hrw, modulo; default preference
  df-election preference 200          ! default 32767, the highest wins
+ df-election non-revertive           ! default off: do not take the role back after a failure
+ df-election access-driven           ! default off: a candidate needs a port in the VNI
  df-election wait-time 3             ! default 3 s
 ```
 
 JSON: `evpn.ethernet_segments`, `evpn.es_delay_restore`, `evpn.es_mac_holdtime`, and
-`ethernet_segment` and `evpn_core_tracking` on the layer 2 port. See
+`ethernet_segment` and `evpn_core_tracking` on the layer 2 port; in a segment `redundancy`,
+`df_algorithm`, `df_preference`, `df_wait`, `df_non_revertive` and `df_access_driven`. See
 [evpn-multihoming.md](evpn-multihoming.md).
+
+## EVPN over MPLS
+
+```
+l2vpn evpn
+ router-id A.B.C.D|INTERFACE            ! PE address; default: l2vpn router-id, then the LDP router ID
+!
+l2vpn evpn instance 10 vlan-based       ! 1-65535, one bridge domain
+ encapsulation mpls                     ! the default and the only one
+ rd ASN:NN                              ! default PE-address:instance
+ route-target import|export|both ASN:NN ! default ASN:instance
+ control-word                           ! off by default
+!
+bridge-domain 10
+ member eth2                            ! ports, VLAN subinterfaces, port-channels with a segment
+ member evpn-instance 10
+!
+interface BDI10                         ! the router's address there; the same as "interface l2bd10"
+ vrf forwarding red
+ ip address 192.168.10.254 255.255.255.0
+ fabric forwarding mode anycast-gateway
+!
+router bgp 65000
+ address-family ipv4 vrf red
+  advertise l2vpn evpn                  ! type 5 routes with the VRF's MPLS label
+!
+l2vpn evpn instance 11 point-to-point   ! EVPN-VPWS: services between two interfaces
+ vpws context SITE-A                    ! rd, route-target, control-word as above
+  service target 200 source 100         ! 1-16777214; the other end has them the other way round
+  member eth3                           ! a port, port-channel or VLAN subinterface
+  shutdown                              ! withdraw it (default: no shutdown)
+!
+l2vpn evpn ethernet-segment 2
+ redundancy single-active               ! or all-active, the default
+```
+
+The BGP neighbors need `address-family l2vpn evpn` / `activate`, and the router a labelled path
+to every PE (LDP or BGP labels), or a direct link.
+
+JSON: `evpn.router_id`; `evpn.instances` with `id`, `rd`, `import_rt`, `export_rt`,
+`encapsulation`, `control_word`, `point_to_point` and `services` (`name`, `target`, `source`,
+`interface`, `shutdown`); `redundancy` in `evpn.ethernet_segments`; `evpn_instance` on an entry of `l2vpn.bridge_domains`;
+`advertise_l2vpn_evpn` in a VRF's `bgp.af_options.ipv4` or `ipv6`. See
+[evpn-mpls.md](evpn-mpls.md).
 
 ## WireGuard mesh
 

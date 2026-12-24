@@ -15,6 +15,7 @@ import (
 type lispWorld struct {
 	t       *testing.T
 	ports   *fakePorts
+	hash    uint32 // the flow hash of the next packets
 	be      *fakePorts
 	log     []string
 	masters map[string]string
@@ -210,7 +211,7 @@ func ipProto(p []byte) uint16 {
 // out sends a packet into an instance's device: where to, or why not.
 func (w *lispWorld) out(dev string, p []byte) (vmResult, string) {
 	w.t.Helper()
-	res, err := w.ports.vm.runProg(w.prog(lpTx), vmRun{frame: p, tc: true, ifindex: w.ports.ifs[dev], l3: ipProto(p)})
+	res, err := w.ports.vm.runProg(w.prog(lpTx), vmRun{frame: p, tc: true, ifindex: w.ports.ifs[dev], l3: ipProto(p), hash: w.hash})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -520,7 +521,7 @@ func TestLISPForwardingChoice(t *testing.T) {
 	}
 	n := map[string]int{}
 	for h := uint32(0); h < 64; h++ {
-		w.ports.vm.flowHash = h
+		w.hash = h
 		res, to := w.out("lisp5", innerPacket("10.9.0.1", "10.1.0.1"))
 		n[to]++
 		if to != "drop" && binary.NativeEndian.Uint32(res.tunnel) != 5 {
@@ -536,7 +537,7 @@ func TestLISPForwardingChoice(t *testing.T) {
 	e.dirty = true
 	e.mu.Unlock()
 	w.dp.sync(false)
-	w.ports.vm.flowHash = 0
+	w.hash = 0
 	if _, to := w.out("lisp5", innerPacket("10.9.0.1", "10.1.0.1")); to != "192.0.2.11" {
 		t.Errorf("with a dead locator: %s", to)
 	}

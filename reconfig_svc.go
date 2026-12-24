@@ -82,12 +82,17 @@ func (r *Router) bgpUnit() *unit {
 func (b *BGP) ReplayEVPN() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.onEVPN == nil {
+	if b.onEVPN == nil && b.onEVPNMPLS == nil {
 		return
 	}
 	for n, d := range b.dests {
 		if n.Fam == famEVPN && d.best != nil {
-			b.onEVPN(n, d.best)
+			if b.onEVPN != nil {
+				b.onEVPN(n, d.best)
+			}
+			if b.onEVPNMPLS != nil {
+				b.onEVPNMPLS(n, d.best)
+			}
 		}
 	}
 }
@@ -98,7 +103,11 @@ func (b *BGP) ReplayEVPN() {
 // VXLAN devices of VNIs that are not in keep.
 func (e *EVPN) Withdraw(keep []uint32) {
 	e.bgp.mu.Lock()
-	e.bgp.onEVPN = nil
+	if e.mpls != nil {
+		e.bgp.onEVPNMPLS = nil
+	} else {
+		e.bgp.onEVPN = nil
+	}
 	e.bgp.mu.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -111,12 +120,17 @@ func (e *EVPN) Withdraw(keep []uint32) {
 			e.dropHost(v, a, h)
 		}
 	}
-	for n, p := range e.progs {
-		delete(e.progs, n)
-		e.unprogram(n, p)
+	for k, p := range e.progs {
+		delete(e.progs, k)
+		e.unprogram(k.n, p)
 	}
+	clear(e.used)
 	e.irb.stop()
 	e.mh.stop()
+	if e.mpls != nil {
+		e.mpls.stop()
+		return
+	}
 	for _, v := range e.sortedVNIs() {
 		e.bgp.RemoveLocal(e.imetNLRI(v))
 		if d, ok := e.dp.(interface{ DeleteVNI(*evpnVNI) error }); ok && !slices.Contains(keep, v.vni) {

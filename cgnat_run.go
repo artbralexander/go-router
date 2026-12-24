@@ -721,8 +721,13 @@ func (g *cgnEngine) apply(p *cgnPlan, launch func(string, func(context.Context) 
 			return nil
 		}
 	}
+	unused := p.empty() && g.idle()
 	if err := g.configure(p); err != nil {
-		return err
+		if !unused {
+			return err
+		}
+		// nobody uses it: what an earlier run left must not keep the router from starting
+		slog.Warn("cgnat: cannot look for the table of an earlier run", "err", err)
 	}
 	if p.empty() {
 		g.stopLoops()
