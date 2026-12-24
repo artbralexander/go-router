@@ -111,6 +111,9 @@ func (b *BGP) setLocalWeight(n nlri, a *pathAttrs, extra []byte, weight uint32) 
 func (b *BGP) SetLocal(n nlri, a *pathAttrs, extra []byte) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.stopping.Load() && grDies(n) {
+		return // withdrawn for good (bgp_grrestart.go)
+	}
 	b.setLocal(n, a, extra)
 }
 
