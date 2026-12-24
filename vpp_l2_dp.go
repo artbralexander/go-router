@@ -622,6 +622,7 @@ func (s *splitL2DP) Close() {
 	for l := range s.hand {
 		s.d.l2SetLabel(l, nil)
 	}
+	s.core = nil // a recore that is waiting has nothing to do any more
 	s.d.l2SetCore(nil)
 	s.k.Close()
 }
