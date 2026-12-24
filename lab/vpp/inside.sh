@@ -1048,6 +1048,23 @@ ip netns exec host1 ip -6 addr del "$LANH/64" dev eth0
 wait_for 30 "vpp12 is a port of VPP again" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp12 " | grep -qv kernel'
 wait_for 60 "and forwards" ip netns exec host1 ping -c 2 -W 2 10.99.0.1
 
+echo "== LISP beside VPP =="
+# the kernel encapsulates and decapsulates (lisp_dp.go): the ports of the EIDs and of the
+# locators go to it. host1's network is the site here, 10.77.0.0/24 the one of prov
+lispsite() { # LOCATOR SITE OTHER-SITE OTHER-LOCATOR
+  printf '%s\n' "configure terminal" "router lisp" "locator-set L" "$1 priority 1 weight 1" exit "instance-id 0" "service ipv4" "eid-table default" itr etr \
+    "database-mapping $2 locator-set L" "map-cache $3 $4 priority 1 weight 1" end
+}
+printf '%s\n' "configure terminal" "interface Loopback7" "ip address 10.77.0.1 255.255.255.0" end | BGPROUTER_API=/run/prov.sock bgprouter cli
+lispsite 10.91.12.10 10.77.0.0/24 10.91.1.0/24 10.91.12.1 | BGPROUTER_API=/run/prov.sock bgprouter cli
+lispsite 10.91.12.1 10.91.1.0/24 10.77.0.0/24 10.91.12.10 | bgprouter cli
+wait_for 30 "the ports go to kernel mode, with the reason" kmode "LISP (tunnels in the kernel)"
+wait_for 60 "host1 reaches the other site" ip netns exec host1 ping -c 2 -W 2 10.77.0.1
+wait_for 20 "through the tunnel" sh -c "bgprouter cli -c 'show ip lisp map-cache' | grep -A9 '^10.77.0.0/24' | grep -q 'Encapsulated: [1-9]'"
+printf '%s\n' "configure terminal" "no router lisp" end | bgprouter cli
+wait_for 60 "without LISP vpp1 and vpp12 are ports of VPP again" sh -c 'o=$(bgprouter cli -c "show dataplane"); echo "$o" | grep "^vpp1 " | grep -qv kernel && echo "$o" | grep "^vpp12 " | grep -qv kernel'
+wait_for 60 "and VPP forwards" ip netns exec host1 ping -c 2 -W 2 10.91.12.10
+
 echo "== API against VPP 26.10 =="
 out=$(VPP_API_SOCK=/run/bgprouter/vpp/api.sock VPP_CLI_SOCK=/run/bgprouter/vpp/cli.sock VPP_LIVE_ROUTES=100000 \
   vpptest -test.run 'TestVPPAPILive$' -test.v -test.count=1 2>&1)
