@@ -318,9 +318,11 @@ func (s *cfgSession) needsDefinition(l *cfgLine) bool {
 	if isVTemplate(linuxName(name)) { // ipsec_access.go
 		return !src || !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "tunnel mode ipsec ") })
 	}
-	// v6access.go: the NAT64 prefix is the far end
-	clat := slices.ContainsFunc(l.children, func(x *cfgLine) bool { return x.text == "tunnel mode nat64 clat" })
-	return !(src && (dst || clat) || transport && user)
+	// v6access.go: the NAT64 prefix is the far end; a multipoint tunnel learns its far ends (NHRP)
+	open := slices.ContainsFunc(l.children, func(x *cfgLine) bool {
+		return x.text == "tunnel mode nat64 clat" || x.text == "tunnel mode gre multipoint"
+	})
+	return !(src && (dst || open) || transport && user)
 }
 
 // halfIPsec: "tunnel mode ipsec" is not valid without "tunnel protection", and the two are

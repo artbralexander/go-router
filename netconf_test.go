@@ -361,18 +361,6 @@ func TestNetconfBadMessages(t *testing.T) {
 	if m := c.read(); !strings.Contains(m, `ex:user="fred"`) || !strings.Contains(m, "message-id=\"a&lt;b&") || !strings.Contains(m, `xmlns:ex="http://example.com/x"`) {
 		t.Error(m)
 	}
-	old := ncMaxMessage
-	defer func() { ncMaxMessage = old }()
-	ncMaxMessage = 1000
-	d := g.connect(ncBase11)
-	_ = d.f.write(strings.Repeat("x", 2000))
-	if m := d.read(); !strings.Contains(m, "too-big") {
-		t.Error(m)
-	}
-	if _, err := io.ReadAll(d.f.r); err != nil { // the rest was not read: the connection ends
-		t.Log(err)
-	}
-
 	// a client that is not NETCONF
 	n := netconfRT.status(g.r).BadHellos
 	conn, r, _ := g.dial()
@@ -381,6 +369,20 @@ func TestNetconfBadMessages(t *testing.T) {
 	_ = f.write(`<hello xmlns="` + ncBase + `"><capabilities><capability>urn:example:9</capability></capabilities></hello>`)
 	_, _ = io.ReadAll(r)
 	ncWait(t, "the bad hello to be counted", func() bool { return netconfRT.status(g.r).BadHellos == n+1 })
+}
+
+func TestNetconfMessageLimit(t *testing.T) {
+	old := ncMaxMessage
+	t.Cleanup(func() { ncMaxMessage = old }) // after the rig's sessions have ended
+	ncMaxMessage = 1000
+	d := newNCRig(t, "").connect(ncBase11)
+	_ = d.f.write(strings.Repeat("x", 2000))
+	if m := d.read(); !strings.Contains(m, "too-big") {
+		t.Error(m)
+	}
+	if _, err := io.ReadAll(d.f.r); err != nil { // the rest was not read: the connection ends
+		t.Log(err)
+	}
 }
 
 func TestNetconfEditRunning(t *testing.T) {
