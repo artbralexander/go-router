@@ -1,6 +1,6 @@
 #!/bin/bash
-# Segment routing in IS-IS and OSPFv2 against FRR, control plane only: the containers'
-# kernel has no MPLS. run.sh runs the same routers with traffic in the VM. The topology is
+# Segment routing in IS-IS and OSPFv2 against FRR in a container: the control plane, and
+# traffic if the kernel has MPLS (Docker Desktop's has not). run.sh runs the same in the VM. The topology is
 # in vm/test.sh. Run from the repo root in Git Bash, in your private Docker daemon, after
 # the lab image is built (docker compose build):  bash lab/sr/verify.sh
 export MSYS_NO_PATHCONV=1

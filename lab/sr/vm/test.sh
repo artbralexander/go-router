@@ -1,7 +1,8 @@
 #!/bin/sh
 # Segment routing between bgprouter and FRR, once with IS-IS and once with OSPFv2, in
 # namespaces: in the VM (run.sh) with MPLS and traffic, in a container (verify.sh) the
-# control plane. "test.sh mpls" (the default) or "test.sh control".
+# control plane, and the traffic too if its kernel has MPLS. "test.sh mpls" (the default)
+# or "test.sh control".
 #
 #              .1 eth1 -- eth1 .2  p1 (FRR)        eth2 .2 -- eth1 .4
 #   h1 -- eth3 pe1 (bgprouter)                                 pe2 (FRR) eth3 -- h2
@@ -306,7 +307,7 @@ for IGP in ${IGPS:-isis ospf}; do
   start_go pe1 1; start_go p2 3; start_frr p1 2; start_frr pe2 4
   for r in pe1 p2; do wait_for 60 "$r started" "gcli $r 'show version'" || tail -5 /var/log/sr-$r.log; done
   controlplane
-  if [ $MODE = mpls ]; then traffic; else
+  if [ $MODE = mpls ] || [ -d /proc/sys/net/mpls ]; then traffic; else
     check "without MPLS in the kernel the router says so" "gcli pe1 'show mpls forwarding-table' | grep -i 'does not forward MPLS'"
     check "and its routes stay in the kernel, as plain IP" "kernel pe1 192.0.2.4 | grep 'via 10.80.1.2' && kernel pe1 192.0.2.4 | grep 'via 10.80.2.3' && ! kernel pe1 192.0.2.4 | grep mpls"
   fi
