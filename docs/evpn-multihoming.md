@@ -197,7 +197,8 @@ without spanning tree; its two uplinks are one broadcast domain.
   new way without waiting for traffic.
 - **When a VTEP joins**, it stays blocked for `df-election wait-time`, in which the one in charge hears
   of it and gives the role up; the winner then opens its port 250 ms after its routes say so.
-  Both are there so that two VTEPs never forward at once.
+  Both are there so that two VTEPs never forward at once. Configure the same wait time on all VTEPs
+  of the segment: with a shorter one a VTEP opens its port before the other has given up.
 - The block outlives a crash or restart of the daemon. It goes when the segment is removed from
   the port, or when the daemon is stopped for good and takes the links down.
 

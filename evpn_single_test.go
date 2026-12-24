@@ -25,6 +25,10 @@ func (r *mhRig) pass(d time.Duration) {
 	check := func() {
 		r.t.Helper()
 		if f := r.forwarding(); len(f) > 1 {
+			for _, v := range f {
+				s := r.nodes[v].e.mh.segs[0]
+				r.t.Logf("%s at %v: up since %v, alg %d pref %d nonrev %v ac %v wait %d, counts %v, %+v", v, r.clock, s.since, s.Alg, s.Pref, s.NonRev, s.AC, s.Wait, s.met, s.df)
+			}
 			r.t.Fatalf("two VTEPs forward for a single-active segment: %v", f)
 		}
 	}
@@ -175,12 +179,13 @@ func TestEVPNSingleActiveBackupPath(t *testing.T) {
 func TestEVPNSingleActiveRandom(t *testing.T) {
 	rnd := rand.New(rand.NewSource(4))
 	vs := []string{vA, vB, vC}
-	for round := 0; round < 25; round++ {
+	for round := 0; round < 100; round++ {
 		on := map[string]mhSegPlan{}
 		alg := []uint8{dfAlgModulo, dfAlgHRW, dfAlgPref, dfAlgLowest}[round%4]
+		wait := rnd.Intn(4) // the same on all: a VTEP counts on the others to have stopped after it
 		for _, v := range vs {
 			s := oneSeg(uint16(rnd.Intn(3)))
-			s.Alg, s.NonRev, s.AC, s.Wait = alg, round%3 == 0, round%5 == 0, rnd.Intn(4)
+			s.Alg, s.NonRev, s.AC, s.Wait = alg, round%3 == 0, round%5 == 0, wait
 			on[v] = s
 		}
 		r := newMHRig(t, vs, on)
