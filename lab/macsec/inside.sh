@@ -60,9 +60,10 @@ cable() { ip link add "$1" type veth peer name "$2" netns "$3"; ip link set "$1"
 cable e1 x1 wire
 ip -n wire link add x2 type veth peer name e1 netns ns2
 ip -n ns2 link set e1 up
-ip -n wire link add br type bridge group_fwd_mask 8 mcast_snooping 0 # 802.1X's group address passes
-for d in x1 x2; do ip -n wire link set $d master br up; done
-ip -n wire link set br up
+ip -n wire link add tap0 type bridge group_fwd_mask 8 mcast_snooping 0 # 802.1X's group address passes
+for d in x1 x2; do ip -n wire link set $d master tap0 up; done
+ip -n wire link set tap0 up
+[ "$(ip -n wire -o link show master tap0 | wc -l)" = 2 ] || { echo "INFRASTRUCTURE: the cable between the routers could not be made"; exit 2; }
 cable t1 t1 ns2
 cable c1 c1 ns2
 cable c2 c2 ns2
@@ -198,7 +199,7 @@ Y
 mkdir -p /run/r2 /tmp/wpa
 # what is on the cable and is neither MACsec nor EAPOL, from before the routers start; the
 # lab's own namespaces send nothing there themselves
-ip netns exec wire sh -c 'for d in x1 x2 br; do echo 1 >/proc/sys/net/ipv6/conf/$d/disable_ipv6; done'
+ip netns exec wire sh -c 'for d in x1 x2 tap0; do echo 1 >/proc/sys/net/ipv6/conf/$d/disable_ipv6; done'
 ip netns exec wire tcpdump -Uni x1 -w /tmp/clear.pcap 'not ether proto 0x88e5 and not ether proto 0x888e' 2>/tmp/tcpdump.log &
 sleep 1
 start1() { bgprouter -config /tmp/r1.conf >>/tmp/r1.log 2>&1 & echo $! >/tmp/r1.pid; }
