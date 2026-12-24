@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -887,5 +888,40 @@ func TestSRFailuresByReason(t *testing.T) {
 	want := []string{"label 17: busy", "label 16001, 16002, 16003, 16004, 16005, 16006, 16007, 16008, and 2 more: no MPLS"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q", got)
+	}
+}
+
+// A kernel without MPLS refuses a route with a label, so the RIB must not get any there:
+// turning segment routing on would take the IP routes away.
+func TestSRNoLabelsWithoutKernelMPLS(t *testing.T) {
+	for _, noKernel := range []bool{true, false} {
+		m := newMainRIB(nil)
+		s, _, _ := testSR(m)
+		s.noPush.Store(noKernel)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); s.Run(ctx) }()
+		s.configure(testSRParams(), nil, nil)
+		v := srTestView()
+		v.Prefixes[pfx("192.0.2.2/32")] = &srPrefix{Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r2", 2, 10)}}
+		s.publish("isis", v, nil)
+		// Run has seen the view once the label table is written
+		eventually(t, 10*time.Second, "label 16002", func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			_, ok := s.lfib[16002]
+			return ok
+		})
+		labels := func() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.labeler != nil }
+		if noKernel {
+			time.Sleep(100 * time.Millisecond)
+			if labels() {
+				t.Error("the RIB pushes labels the kernel cannot send")
+			}
+		} else {
+			eventually(t, 10*time.Second, "labels in the RIB", labels)
+		}
+		cancel()
+		<-done
 	}
 }

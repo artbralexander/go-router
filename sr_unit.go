@@ -54,6 +54,7 @@ func (r *Router) srUnit() *unit {
 				}
 			}
 		}
+		r.sr.noPush.Store(!r.mplsOn.Load())
 		r.sr.configure(compileSR(s.C), s.Global, s.Local)
 	}
 	return &unit{name: "segment-routing", class: classUpdate, deps: []string{"mpls-kernel"}, spec: r.srSpec,

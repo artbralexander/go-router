@@ -39,6 +39,7 @@ diag() {
     gcli $r "show segment-routing mpls state"; gcli $r "show $SHOW segment-routing"; gcli $r "show mpls forwarding-table"
     grep -E 'level=(WARN|ERROR)' /var/log/sr-$r.log | tail -n 5 | cut -c1-240
   done | sed 's/^/    | /'
+  [ $IGP = isis ] && vty p1 'show isis segment-routing node' | head -12 | sed 's/^/    | p1 /'
   vty p1 "show mpls table" | head -20 | sed 's/^/    | p1 /'; vty pe2 "show mpls table" | head -20 | sed 's/^/    | pe2 /'
 }
 # seen NS IF FILTER COMMAND: the packets on an interface while COMMAND runs, one per line
@@ -196,7 +197,7 @@ controlplane() {
   if [ $IGP = isis ]; then
     wait_for 30 "IPv6 SIDs" "[ \"\$(sid pe1 2001:db8::4/128)\" = '16104 16104 16104' ]"
     wait_for 30 "FRR has a label for pe1's SID" "vty p1 'show isis segment-routing prefix-sids' | grep -E '192.0.2.1/32' || vty p1 'show isis route prefix-sid' | grep -E '192.0.2.1/32.* 1 '"
-    wait_for 30 "FRR reads our block and algorithm" "vty p1 'show isis segment-routing node' | grep -E 'pe1.*16000 - 23999.*SPF'"
+    wait_for 30 "FRR reads our block and algorithm" "vty p1 'show isis segment-routing node' | grep -E '0000.0000.0001 .*16000 - 23999.*SPF'"
     check "FRR reads our adjacency SIDs" "vty p1 'show isis database detail pe1.00-00' | grep -iE 'Adjacency-SID: [0-9]+'"
     check "FRR reads our local block and the N flag" "vty p1 'show isis database detail pe1.00-00' | grep -iE 'Local Block.*15000' && vty p1 'show isis database detail pe1.00-00' | grep -iE 'SR Prefix-SID Index: 1,.*NODE'"
   else
@@ -307,6 +308,7 @@ for IGP in ${IGPS:-isis ospf}; do
   controlplane
   if [ $MODE = mpls ]; then traffic; else
     check "without MPLS in the kernel the router says so" "gcli pe1 'show mpls forwarding-table' | grep -i 'does not forward MPLS'"
+    check "and its routes stay in the kernel, as plain IP" "kernel pe1 192.0.2.4 | grep 'via 10.80.1.2' && kernel pe1 192.0.2.4 | grep 'via 10.80.2.3' && ! kernel pe1 192.0.2.4 | grep mpls"
   fi
   teardown
   for r in pe1 p2; do

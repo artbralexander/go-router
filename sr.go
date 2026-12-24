@@ -31,6 +31,7 @@ type SR struct {
 	res    atomic.Pointer[srResult]
 	params atomic.Pointer[srParams] // nil: not configured, or the global block is not ours
 	ifs    atomic.Pointer[[]string]
+	noPush atomic.Bool // the kernel has no MPLS: it would refuse a route with a label, so routes stay plain IP
 
 	mu        sync.Mutex
 	conf      *srParams // configured; params is the same once the block is held
@@ -341,7 +342,7 @@ func (s *SR) Run(ctx context.Context) error {
 				delete(known, n)
 			}
 		}
-		active := ps != nil && len(s.views) > 0
+		active := ps != nil && len(s.views) > 0 && !s.noPush.Load()
 		s.mu.Unlock()
 
 		want := prefer

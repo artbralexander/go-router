@@ -186,7 +186,7 @@ The interfaces of the IGP take labelled packets without `mpls ip`. The router an
 traceroute for them as it does with LDP.
 
 A kernel without `CONFIG_MPLS_ROUTING` still advertises and learns SIDs, but installs no
-labels; `show mpls forwarding-table` says so. Do not leave such a router in a network that
+labels; its own packets go out as plain IP and `show mpls forwarding-table` says so. Do not leave such a router in a network that
 uses the SIDs: its neighbors send it labels that it drops.
 
 ## Restarts
