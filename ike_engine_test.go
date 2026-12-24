@@ -471,7 +471,10 @@ func TestIKEOldOutboundAfterReconnect(t *testing.T) {
 		n.run(wait)
 		n.ends[1].start()
 		n.ends[1].configure(func(i int, c *ikeConnConf) { c.Passive = i == 0 })
-		n.until(700*time.Millisecond, "a new IKE SA", func() bool { s := d.conn().sas; return len(s) == 1 && s[0] != sa && len(s[0].children) == 1 && s[0].children[0].hasOut })
+		n.until(700*time.Millisecond, "a new IKE SA", func() bool {
+			s := d.conn().sas
+			return len(s) == 1 && s[0] != sa && len(s[0].children) == 1 && s[0].children[0].hasOut
+		})
 		n.run(3 * time.Second)
 		if d.k.hasty != 0 {
 			t.Errorf("%v after the rekey: an outbound SA went right after a newer one came", wait)
