@@ -320,11 +320,11 @@ func (a *allowList) protocols() {
 			}
 		}
 		if ic.GRE != nil && isIPsecMode(ic.GRE.Mode) { // ipsec_run.go
-			if m, ok := fromPeer(ic.GRE.Destination); ok && !ic.Shutdown {
-				a.add("ipsec ikev2", "%sudp dport { 500, 4500 }", m)
-				a.add("ipsec esp", "%smeta l4proto 50", m)
-			}
+			a.ipsecPeer(ic)
 		} else if ic.GRE != nil {
+			if ic.GRE.greProtected() {
+				a.ipsecPeer(ic)
+			}
 			a.tunnelsWaveB(ic) // tunnels area: multipoint, host names, VXLAN, GENEVE (tunnel_fw.go)
 		}
 	}
@@ -373,6 +373,7 @@ func controlPlaneRules(c *Config) []string {
 	a.bfd()
 	a.protocols()
 	a.erspan()
+	a.portMapping() // NAT: UPnP, NAT-PMP and PCP requests (portmap.go)
 	a.wireguard()
 	a.system() // system area: NTP server (system_unit.go)
 	// monitoring: SNMP agent (mon_unit.go)

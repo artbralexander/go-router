@@ -127,6 +127,9 @@ func renderIGPOptions(w func(depth int, f string, a ...any), o *IGPOptions) {
 		w(1, "maximum-paths %d", o.MaximumPaths)
 	}
 	renderOSPFPE(w, o.PE) // ospf_pe.go
+	if o.LinkState != nil {
+		w(1, "%s", o.LinkState.line()) // bgp_ls.go
+	}
 }
 
 // renderOSPFv2 renders the OSPFv2-only lines of this area.
@@ -190,10 +193,11 @@ func addProtocolGrammar(g map[string]*cliNode) {
 					opts(b).Distance = atoi(t[1])
 					return nil
 				})))
-		root.children = append(root.children, autoCostGrammar(opts))                    // ospf_autocost.go
-		root.children = append(root.children, throttleGrammar(opts))                    // ospf_throttle.go
-		root.children = append(root.children, maxPathsGrammar(opts))                    // ospf_ifopts.go
-		root.children = append(root.children, ospfPEGrammar(opts, mode == modeOSPF)...) // ospf_pe.go
+		root.children = append(root.children, autoCostGrammar(opts))                                                        // ospf_autocost.go
+		root.children = append(root.children, throttleGrammar(opts))                                                        // ospf_throttle.go
+		root.children = append(root.children, maxPathsGrammar(opts))                                                        // ospf_ifopts.go
+		root.children = append(root.children, ospfPEGrammar(opts, mode == modeOSPF)...)                                     // ospf_pe.go
+		root.children = append(root.children, lsDistributeNode(func(b *iosB) **LSDistribute { return &opts(b).LinkState })) // bgp_ls.go
 		dist := childNamed(root, "distance")
 		dist.children = append(dist.children, ospfDistanceGrammar(opts)) // ospf_distance.go
 		if mode == modeOSPF {
@@ -267,10 +271,11 @@ func addProtocolGrammar(g map[string]*cliNode) {
 	isisRedistGrammar(g)        // isis_redist.go
 	isisLevelGrammar(g)         // isis_levels.go
 	ospfFilterGrammar(g)        // ospf_filter.go
-	addOSPFAreaGrammar(g)       // ospf_areaopts.go
-	addOSPFSummaryGrammar(g)    // ospf_summary.go
-	addOSPFIfaceGrammar(g)      // ospf_ifopts.go
-	addShamGrammar(g)           // ospf_sham.go
+	g[modeISIS].children = append(g[modeISIS].children, lsDistributeNode(func(b *iosB) **LSDistribute { return &b.isis().LinkState }))
+	addOSPFAreaGrammar(g)    // ospf_areaopts.go
+	addOSPFSummaryGrammar(g) // ospf_summary.go
+	addOSPFIfaceGrammar(g)   // ospf_ifopts.go
+	addShamGrammar(g)        // ospf_sham.go
 	g[modeBGPAF].children = append(g[modeBGPAF].children, bgpDistanceGrammar())
 	g[modeBGPVRF].children = append(g[modeBGPVRF].children, bgpDistanceGrammar()) // the VRF's own (inVRFBGP)
 

@@ -38,7 +38,8 @@ routing|3|lab|1500|FRR interoperability lab (lab/verify.sh); routing:SECTION run
 reconfig|3|lab|1500|live configuration changes on the converged lab (lab/reconfig.sh)
 scenarios|3|lab|2400|whole-router QA scenarios with real packets (lab/scenarios); scenarios:NAME runs one
 firewall|3|lab|1800|firewall labs: IPv4, IPv6, VRF zones, acceleration (XDP)
-nat|3|lab|2400|NAT44/NAT66 (nat and firewall labs), NAT between VRFs, stateful NAT64
+nat|3|lab|2400|NAT44/NAT66 (nat and firewall labs), NAT between VRFs, carrier-grade NAT, stateful NAT64
+portmap|3|lab|1200|port mapping: UPnP, NAT-PMP and PCP with miniupnpc and libnatpmp, traffic, refusals, restarts
 wireguard|3|lab|600|plain WireGuard interfaces through the CLI
 wgmesh|3|lab|2400|WireGuard mesh; wgmesh:V6|CACHE|DIRECT|SHARED|ROTATE|FRR picks a variant, wgmesh:all runs all
 ha|3|lab|2400|HA pairs: VRRP, conntrack and configuration synchronisation; ha:config runs the last one
@@ -46,10 +47,11 @@ l2|3|lab|900|VLANs, trunks, SVIs, LACP, LLDP in one container
 services|3|lab|1800|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
 containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, the LAN guard, switching (mirroring, storm control, private VLANs, CDP, UDLD), alerts, history graphs, IP SLA; containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist languard switching alerts history sla)
 network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HSRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, DNS blocklists, tunnels, DMVPN, WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
-management|3|lab|2400|AAA, automation (Ansible), configuration management, diagnostics, PKI, ACME, system services, sFlow; management:NAME runs one (aaa acme automation cfgmgmt diag pki system sflow)
-interop|3|lab|5400|small FRR labs: addpath aspa bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed evpnirb evpnmh igpinterop igpsecondary igpvrf multicast ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink stayrtr vpnexport; interop:NAME runs one
+management|3|lab|2400|AAA, automation (Ansible), configuration management, diagnostics, PKI, ACME, RESTCONF, system services, sFlow; management:NAME runs one (aaa acme automation cfgmgmt diag pki restconf system sflow)
+interop|3|lab|5400|small FRR labs: addpath aspa bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpnirb evpnmh igpinterop igpsecondary igpvrf multicast ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink stayrtr vpnexport; interop:NAME runs one
 labnet|4|lab|2400|12-node Go+FRR network with route reflectors and failure scenarios
 mpls|4|vm|3600|MPLS/LDP/L3VPN against FRR on a kernel with MPLS; mpls:BACKEND, mpls:all runs every backend
+ipsec-vpn|4|vm|5400|IPsec: protected GRE and DMVPN (strongSwan, FRR nhrpd, NAT, VRFs), CRL and OCSP, remote access with EAP and RADIUS, in the VM (lab/ipsec/vpn.sh); ipsec-vpn:SECTION runs one
 ipsec|4|vm|5400|IPsec against strongSwan and between two routers in the VM (lab/ipsec); ipsec:SECTION runs one
 languard-vm|4|vm|2400|the LAN guard lab (rogue DHCP, ARP and RA, address theft) on the VM kernel
 switching-vm|4|vm|2400|the switching lab (mirroring, storm control, private VLANs, CDP, UDLD) on the VM kernel
@@ -162,7 +164,8 @@ ensure_dind() { # creates the private daemon and copies the source; sets $src
     if docker ps -a --format '{{.Names}}' | grep -qx "$dind"; then docker start "$dind" >/dev/null || return 2
     else
       echo "creating the private Docker daemon $dind"
-      docker run -d --name "$dind" --privileged -e DOCKER_TLS_CERTDIR= docker:dind >/dev/null || { infra "cannot start $dind"; return 2; }
+      # FRR reserves memory for as many files as it may open: without a limit it does not start
+      docker run -d --name "$dind" --privileged --ulimit nofile=1048576:1048576 -e DOCKER_TLS_CERTDIR= docker:dind >/dev/null || { infra "cannot start $dind"; return 2; }
     fi
   fi
   local i; for i in $(seq 60); do docker exec "$dind" docker info >/dev/null 2>&1 && break; sleep 2; done
@@ -374,7 +377,8 @@ one_container() { # script: runs it in a disposable privileged router container
     -v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter "/lab/$1"
 }
 s_firewall() { ensure_image "$1" || return 2; run_each ${2:-"bash lab/firewall/verify.sh" "bash lab/firewall/verify6.sh" "bash lab/fwaccel/verify.sh"}; }
-s_nat() { ensure_image "$1" || return 2; run_each "bash lab/nat64/verify.sh" "bash lab/nat/verify.sh" "bash lab/nat/outside.sh" "bash lab/nat/vrf-return.sh" "bash lab/firewall/verify.sh"; }
+s_nat() { ensure_image "$1" || return 2; run_each "bash lab/nat64/verify.sh" "bash lab/nat/verify.sh" "bash lab/nat/outside.sh" "bash lab/nat/vrf-return.sh" "bash lab/cgnat/verify.sh" "bash lab/firewall/verify.sh"; }
+s_portmap() { ensure_image "$1" || return 2; run_each "SKIP_BUILD=1 bash lab/portmap/verify.sh"; }
 s_wireguard() { ensure_image "$1" || return 2; clean_lab; one_container wireguard.sh; }
 s_wgmesh() {
   ensure_image "$1" || return 2
@@ -426,9 +430,9 @@ s_network() {
   ensure_image "$1" || return 2; qa_image || return 2
   local l list=() box='docker run --rm --privileged --network none' router='-v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter'
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-mwan vrrp hsrp vrrp2 ha gr gr-igp pppoe-default pppoe-server dhcp dhcp-dns pd pd-renumber dns dnssec dnsblock tunnels tunnels-l2 dmvpn dmvpn-frr udp-forward wg-vrf secondary-addr qos qos-more}; do
+  for l in ${2:-mwan vrrp hsrp vrrp2 ha gr gr-igp pppoe-default pppoe-server dhcp dhcp-dns pd pd-renumber dns dnssec dnsblock tunnels tunnels-l2 v4overv6 dmvpn dmvpn-frr udp-forward wg-vrf secondary-addr qos qos-more}; do
     case $l in
-      mwan|vrrp|hsrp|ha|gr|dns|dnssec|dnsblock) list+=("bash lab/$l/verify.sh") ;;
+      mwan|vrrp|hsrp|ha|gr|dns|dnssec|dnsblock|v4overv6) list+=("bash lab/$l/verify.sh") ;;
       gr-igp) list+=("bash lab/gr/igp.sh") ;;
       vrrp2) list+=("bash lab/vrrp/v2-frr.sh") ;;
       pppoe-server) list+=("bash lab/pppoe-server.sh") ;;
@@ -454,9 +458,9 @@ s_management() {
   ensure_image "$1" || return 2
   local l list=() router='-v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter'
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-aaa acme automation cfgmgmt diag pki system sflow}; do
+  for l in ${2:-aaa acme automation cfgmgmt diag pki restconf system sflow}; do
     case $l in
-      aaa|acme|automation|cfgmgmt) list+=("bash lab/$l/verify.sh") ;;
+      aaa|acme|automation|cfgmgmt|restconf) list+=("bash lab/$l/verify.sh") ;;
       diag) list+=("docker run --rm --privileged --network none $router /lab/diag/verify.sh") ;;
       pki) list+=("go_tool lab/pki/pkitool lab/pki/pkitool.go && docker run --rm --privileged $router /lab/pki.sh") ;;
       system) list+=("go_tool lab/system/recv lab/system/recv.go && docker run --rm --privileged $router /lab/system.sh") ;;
@@ -488,7 +492,7 @@ s_interop() {
   ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-addpath aspa bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed evpnirb evpnmh igpinterop igpsecondary igpvrf multicast ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink stayrtr vpnexport}; do
+  for l in ${2:-addpath aspa bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpnirb evpnmh igpinterop igpsecondary igpvrf multicast ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink stayrtr vpnexport}; do
     # its routers find each other with router advertisements, which the daemon's bridge filter would drop
     [ "$l" = bgp-unnumbered ] && sysctl -qw net.bridge.bridge-nf-call-ip6tables=0 2>/dev/null
     list+=("bash lab/$l/verify.sh")
@@ -516,6 +520,7 @@ s_mpls() {
     *) bash lab/mpls/run.sh ${keep:+--keep} --backend "${2:-linux}" ;;
   esac
 }
+s_ipsec-vpn() { kvm_note; bash lab/ipsec/run.sh --vpn ${keep:+--keep} ${2:-}; }
 s_ipsec() { kvm_note; bash lab/ipsec/run.sh ${keep:+--keep} ${2:-}; }
 s_languard-vm() { kvm_note; bash lab/languard/vm.sh ${keep:+--keep}; }
 s_switching-vm() { kvm_note; bash lab/switching/vm.sh ${keep:+--keep}; }

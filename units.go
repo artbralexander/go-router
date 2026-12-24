@@ -328,6 +328,9 @@ func (r *Router) units(old, target *Config) []*unit {
 				if ic == nil {
 					return nil
 				}
+				if ic.GRE.access() { // v6access.go: the runner follows the rest of the configuration
+					return ic.GRE.accessSpec(c)
+				}
 				if isIPsecMode(ic.GRE.Mode) { // ipsec_run.go: the ipsec unit does the rest
 					return struct {
 						IfID uint32
@@ -338,7 +341,7 @@ func (r *Router) units(old, target *Config) []*unit {
 					// VPP carries it: what it gets, MTU included
 					return struct{ VPP *vppTunnel }{vppGRETunnel(c, *ic, func(vrf string) uint32 { return r.vrfTable(c, vrf) })}
 				}
-				g := *ic.GRE
+				g := ic.GRE.unitSpec() // ipsec_gre.go
 				if g.MTU == 0 {
 					g.MTU = ic.MTU
 				}
@@ -353,6 +356,9 @@ func (r *Router) units(old, target *Config) []*unit {
 			},
 			start: func(c *Config) error {
 				ic := find(c)
+				if ic.GRE.access() {
+					return r.startAccess(uname, name, *ic.GRE)
+				}
 				if isIPsecMode(ic.GRE.Mode) {
 					return r.startIPsecLink(uname, c, ic)
 				}
@@ -372,11 +378,20 @@ func (r *Router) units(old, target *Config) []*unit {
 				if err := g.prepare(c); err != nil { // tunnels area, wave B (tunnel_monitor.go)
 					return fmt.Errorf("GRE: %w", err)
 				}
+				unshield, err := r.startGREProtection(c, *ic, &g) // ipsec_gre.go
+				if err != nil {
+					return fmt.Errorf("GRE: %w", err)
+				}
 				if err := g.create(name, execRunner); err != nil {
 					_ = greLink(execRunner, "delete", "dev", name)
+					unshield()
 					return fmt.Errorf("GRE: %w", err)
 				}
 				r.onStop(uname, func() {
+					defer unshield()
+					if t := r.target; g.greProtected() && t != nil && slices.Contains(ipsecProtected(t), name) {
+						r.ipsecGuard([]string{name}) // the device is about to be made again
+					}
 					if err := greLink(execRunner, "delete", "dev", name); err != nil {
 						slog.Warn("GRE cleanup", "if", name, "err", err)
 					}
@@ -561,7 +576,7 @@ func (r *Router) units(old, target *Config) []*unit {
 		start: func(*Config) error {
 			if r.st.stops["link-monitor"] == nil {
 				r.launch("link-monitor", "link-monitor", func(ctx context.Context) error {
-					runIfStats(ctx, r.allInterfaceViews, r.linkDown)
+					runIfStats(ctx, r.allInterfaceViews, r.linkChanged)
 					return nil
 				})
 			}
@@ -845,6 +860,7 @@ func (r *Router) units(old, target *Config) []*unit {
 	add(r.ospf6Unit("ospf6", &r.ospf6, false))
 	add(r.ospf6Unit(ospf6IPv4, &r.ospf6v4, true)) // OSPFv3's IPv4 address family
 	add(r.isisUnit())
+	add(r.linkStateUnit())          // their databases as BGP routes (bgp_ls.go)
 	for _, name := range vrfNames { // IGP instances in VRFs (igp_vrf.go)
 		for _, u := range r.vrfIGPUnits(name) {
 			add(u)
@@ -879,6 +895,10 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	// NAT area: logs statements whose answers have no way back (nat_check.go)
 	add(&unit{name: "nat-check", class: classResource, spec: natCheckSpec, start: r.startNATCheck})
+
+	// NAT area: carrier-grade NAT (cgnat_run.go); after the firewall, whose NAT table has
+	// the zones and marks of VRFs
+	add(r.cgnUnit())
 
 	// NAT area: checksum-neutral NPTv6 (npt.go), eBPF on the nat66 outside interfaces
 	add(&unit{name: "nptv6", class: classResource, spec: nptUnitSpec,
@@ -1174,6 +1194,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 
 	add(r.svcVRFUnit()) // before the services it guards (svc_vrf.go)
 	add(r.slaResponderUnit())
+	add(r.portMapUnit()) // NAT: after the firewall, whose sets it fills (portmap_run.go)
 
 	add(&unit{name: "tftp-server", class: classResource,
 		spec: func(c *Config) any {
@@ -1341,6 +1362,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			w.noDefault.Store(mwanDHCP(c, c.WAN.Interface))       // multi-WAN installs the default route (ha.go)
 			w.onPD = r.delegatedFrom(c.WAN.Interface, true)
 			w.release = func() bool { return r.ctx.Err() == nil } // DHCP area: release when removed, not at shutdown
+			w.follow(&r.access)                                   // v6access.go
 			r.wan = w
 			r.onStop("wan", func() {
 				if w.cfg.Mode == "static" {
@@ -1378,6 +1400,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.sflowUnit(old, target))
 	add(r.callHomeUnit()) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
 	add(r.historyUnit())  // monitoring: history graphs (history_unit.go)
+	add(restconfUnit())   // management: RESTCONF, model-driven telemetry (telemetry_unit.go)
+	add(r.telemetryUnit(old, target))
 
 	// AAA area: the engine the web UI and the CLI sessions ask (aaa_session.go)
 	aaaUnit := &unit{name: "aaa", class: classUpdate, spec: aaaSpec,
@@ -1386,7 +1410,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	aaaUnit.update = func(_, c *Config) error { return aaaUnit.start(c) }
 	// parser views, privilege levels of commands and enable secrets (roles.go)
 	roles := &unit{name: "roles", class: classUpdate, spec: rolesSpec,
-		start: func(c *Config) error { roleRT.Store(compileRoles(c)); return nil },
+		start: func(c *Config) error { roleRT.Store(compileRoles(c)); telemetryLogins.Add(1); return nil },
 		stop:  func() { roleRT.Store(nil) }}
 	roles.update = func(_, c *Config) error { return roles.start(c) }
 	add(roles)

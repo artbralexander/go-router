@@ -439,7 +439,7 @@ func (o IGPOptions) under(a IGPOptions) IGPOptions {
 	}
 	o.PassiveDefault, o.NonPassive, o.PE = false, nil, a.PE // ospf_pe.go: address families only
 	o.DefaultInfo, o.DistanceOSPF = cmp.Or(a.DefaultInfo, o.DefaultInfo), cmp.Or(a.DistanceOSPF, o.DistanceOSPF)
-	o.MaximumPaths = cmp.Or(a.MaximumPaths, o.MaximumPaths)
+	o.MaximumPaths, o.LinkState = cmp.Or(a.MaximumPaths, o.MaximumPaths), cmp.Or(a.LinkState, o.LinkState)
 	o.DefaultMetric, o.LogAdjacency = cmp.Or(a.DefaultMetric, o.DefaultMetric), cmp.Or(a.LogAdjacency, o.LogAdjacency)
 	o.Distribute = o.Distribute.under(a.Distribute)
 	o.Distance, o.RefBandwidth = cmp.Or(a.Distance, o.Distance), cmp.Or(a.RefBandwidth, o.RefBandwidth)

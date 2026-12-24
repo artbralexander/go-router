@@ -90,7 +90,7 @@ func (s *cfgSession) interfaceKind(block *cfgLine) string {
 		return "GENEVE"
 	case has("tunnel mode ethernet "):
 		return "Ethernet tunnel"
-	case tunnelNameRE.MatchString(name) || has("tunnel "):
+	case tunnelNameRE.MatchString(name) || isVTemplate(name) || has("tunnel "):
 		return "tunnel"
 	case ethNameRE.MatchString(name) || port != nil && port.Physical || s.vppPort(name):
 		return "physical"
@@ -124,7 +124,11 @@ func notInFamily(line string) (string, []string) {
 		return "the IPv6 address family", []string{"network A.B.C.D", "network A.B.C.D/M"}
 	}
 	// VPN and EVPN families only choose neighbors; routes come from the VRFs
-	return "the " + f[1] + " address family", []string{"network", "redistribute"}
+	out := []string{"network", "redistribute", "table-map", "bgp dmzlink-bw"}
+	if f[1] != "vpnv4" && f[1] != "vpnv6" {
+		out = append(out, "bgp additional-paths") // bgp_afopts.go
+	}
+	return "the " + f[1] + " address family", out
 }
 
 // modeGrammar is the grammar of the mode at depth (0 is global), narrowed to the block

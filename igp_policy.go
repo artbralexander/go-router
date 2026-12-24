@@ -57,6 +57,8 @@ type IGPOptions struct {
 	LogAdjacency  string          `json:"log_adjacency_changes,omitempty"` // "" or detail: all; brief; off
 	// PE holds domain-id, domain-tag and capability vrf-lite (ospf_pe.go)
 	PE *OSPFPEConf `json:"pe_ce,omitempty"`
+	// LinkState is "distribute link-state" (bgp_ls.go)
+	LinkState *LSDistribute `json:"distribute_link_state,omitempty"`
 }
 
 // passiveByDefault reports whether "passive-interface default" makes the

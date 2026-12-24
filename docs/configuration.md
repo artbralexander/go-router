@@ -309,6 +309,29 @@ only with a `collector-ip` and at least one `data-source`. JSON: `sflow` (`colle
 `port`, `sampling_rate`, `poll_interval`, `no_counter_poll`, `max_header`, `max_datagram`,
 `agent_ip`, `data_sources`).
 
+### RESTCONF and telemetry
+
+[restconf.md](restconf.md) explains both. `restconf` needs `ip http server` and `ip http
+secure-server`; JSON: `restconf`.
+
+```
+restconf
+telemetry ietf subscription 101
+ encoding encode-kvgpb                          ! or encode-json; default: what the receiver takes
+ filter xpath /ietf-interfaces:interfaces/interface/statistics
+ stream yang-push                               ! the only one, and the default
+ update-policy periodic 1000                    ! hundredths of a second; or: update-policy on-change
+ source-address 192.0.2.1
+ source-vrf mgmt
+ receiver ip address 192.0.2.10 57500 protocol grpc-tcp
+ receiver ip address 192.0.2.11 57500 protocol grpc-tls profile COLLECTOR-CA
+ receiver ip address 192.0.2.12 443 protocol https profile COLLECTOR-CA path /telemetry
+```
+
+A receiver is known by its address and port: a line with the same ones replaces it.
+JSON: `telemetry`, a list of `id`, `encoding`, `filter_xpath`, `stream`, `period`, `on_change`,
+`source_address`, `source_vrf` and `receivers` (`address`, `port`, `protocol`, `profile`, `path`).
+
 ### Alerts by webhook and e-mail
 
 `call-home` sends a message when something goes wrong and when it is over
@@ -520,7 +543,8 @@ interfaces on the router and those already in the configuration. `interface NAME
 | `PARENT.N` | PARENT exists or is configured and is not a vlan interface; N is 1-4094 |
 | `LoopbackN`, `loN` | N is 0-9999999; see [loopback interfaces](#loopback-interfaces) |
 | `wgN` | New [WireGuard tunnel](wireguard.md); needs `wireguard private-key` |
-| `TunnelN`, `greN` | New GRE, IP or [IPsec](ipsec.md) tunnel; needs `tunnel source` and `tunnel destination` (`gre0` is reserved) |
+| `Virtual-TemplateN` | For [VPN clients](#vpn-clients); needs `tunnel source`, `tunnel mode ipsec` and `tunnel protection` |
+| `TunnelN`, `greN` | New GRE, IP or [IPsec](ipsec.md) tunnel; needs `tunnel source` and `tunnel destination`, or `tunnel mode nat64 clat` (`gre0` is reserved) |
 | `dialN`, `dialerN`, `pppoeN`, `pppN` | New PPPoE client; needs `source interface` and `ppp chap hostname` |
 
 Anything else is refused with `% Invalid interface`, so a mistyped port name creates
@@ -572,7 +596,7 @@ interfaces.
 The layer 2 commands are `switchport`, `bridge-group`, `channel-group`, `lacp`,
 `spanning-tree`, `storm-control`, `lldp`, `cdp` and `udld`; `private-vlan` is offered on VLAN
 interfaces only. In BGP, `address-family ipv4` takes only IPv4 `network`
-prefixes and `ipv6` only IPv6 ones; the `vpnv4`, `vpnv6`, `l2vpn evpn` and `l2vpn vpls`
+prefixes and `ipv6` only IPv6 ones; the `vpnv4`, `vpnv6`, `l2vpn evpn`, `l2vpn vpls` and `link-state`
 families take only `neighbor` commands. `no` is not limited, so a setting that arrived from a
 configuration file can always be removed. Files and API uploads are checked by the
 router's normal validation, not by these lists.
@@ -644,6 +668,8 @@ tunnel device of the interface's name; the full guide is [tunnels.md](tunnels.md
 | `tunnel mode ipip` | IPv4 | IPv4, protocol 4 | `ipip` (mode ipip) |
 | `tunnel mode ipv6ip` | IPv6 (6in4, as a tunnel broker uses) | IPv4, protocol 41 | `sit` (mode ip6ip) |
 | `tunnel mode ipv6` | IPv4 and IPv6 | IPv6, next header 4 or 41 | `ip6tnl` (mode any) |
+| `tunnel mode nat64 clat` | IPv4, translated by the provider's NAT64 ([464XLAT](ipv4-over-ipv6.md)) | IPv6 | `tun` |
+| `tunnel mode ds-lite` | IPv4 to the provider's AFTR ([DS-Lite](ipv4-over-ipv6.md#ds-lite-b4)) | IPv6, next header 4 | `ip6tnl` (mode ipip6) |
 | `tunnel mode ipsec ipv4` | IPv4 and IPv6, encrypted ([below](#ipsec-tunnels)) | IPv4, ESP | `xfrm` |
 | `tunnel mode ipsec ipv6` | IPv4 and IPv6, encrypted | IPv6, ESP | `xfrm` |
 
@@ -677,6 +703,9 @@ ipv6 route ::/0 Tunnel4
 | Command | Default | Notes |
 |---|---|---|
 | `tunnel source`, `tunnel destination` | required | Addresses of the mode's transport family; `tunnel source` may name an interface |
+| `tunnel destination dhcp` | - | `ds-lite` only: the AFTR that DHCPv6 option 64 names |
+| `tunnel nat64 prefix X:X::X/M` | discovered | `nat64 clat` only: the provider's NAT64 prefix |
+| `tunnel clat source dhcp-pd [subnet-id N] \| autoconfig \| X:X::X/M` | none | `nat64 clat` only: the IPv6 addresses IPv4 hosts appear under ([ipv4-over-ipv6.md](ipv4-over-ipv6.md#464xlat-customer-side-clat)) |
 | `tunnel vrf NAME` | global table | Outer lookup in VRF NAME, for every mode |
 | `tunnel key N` | none | GRE modes only |
 | `tunnel ttl <1-255>` | inherit the inner TTL (IPv4 transport); hop limit 64 (IPv6 transport) | |
@@ -812,16 +841,95 @@ interface Tunnel1
 | `crypto ikev2 policy NAME` | `match fvrf NAME\|any`, `match address local A`, `proposal NAME`: which proposals where |
 | `crypto ikev2 keyring NAME` | `peer NAME` with `address`, `identity`, `pre-shared-key [local\|remote] [hex] KEY` |
 | `crypto ikev2 profile NAME` | `match identity remote`, `identity local`, `authentication local\|remote`, `keyring local`, `pki trustpoint`, `lifetime`, `dpd`, `nat force-encap` |
+| `crypto ikev2 authorization policy NAME` | what VPN clients get: `pool`, `ipv6 pool`, `dns`, `ipv6 dns`, `def-domain`, `split-dns`, `route set remote ipv4\|ipv6` ([below](#vpn-clients)) |
 | `crypto ikev2 nat keepalive N`, `fragmentation mtu N`, `cookie-challenge N` | for all tunnels |
-| `crypto ipsec transform-set NAME ...` | `esp-gcm` or `esp-aes` with an HMAC; `esn`, `mode tunnel` |
+| `crypto ipsec transform-set NAME ...` | `esp-gcm` or `esp-aes` with an HMAC; `esn`, `mode tunnel`, `mode transport [require]` |
 | `crypto ipsec profile NAME` | `set transform-set`, `set ikev2-profile`, `set pfs`, `set security-association ...`, `responder-only` |
-| `tunnel protection ipsec profile NAME` | on the tunnel; required by and only for `tunnel mode ipsec` |
+| `tunnel protection ipsec profile NAME [shared]` | on the tunnel; required by `tunnel mode ipsec`, and encrypts `gre ip`, `gre ipv6` and `gre multipoint` ([below](#protected-gre-and-dmvpn)) |
 
 A block that no tunnel uses may be incomplete. A tunnel whose profile lacks something, or
 names something that does not exist, is refused. [ipsec.md](ipsec.md) has every option with
 its default, what is and is not protected, and what happens while the tunnel is down. In
 JSON the blocks are in `ipsec`, the tunnel's in `gre.protection` with the modes
 `ipsec-ipv4` and `ipsec-ipv6`.
+
+### Protected GRE and DMVPN
+
+```
+crypto ikev2 keyring DMVPN
+ peer all
+  address 0.0.0.0 0.0.0.0
+  pre-shared-key TEXT
+!
+crypto ikev2 profile DMVPN
+ match identity remote fqdn domain dmvpn.example.com
+ identity local fqdn s1.dmvpn.example.com
+ authentication local pre-share
+ authentication remote pre-share
+ keyring local DMVPN
+!
+crypto ipsec transform-set DMVPN esp-gcm 256
+ mode transport
+!
+crypto ipsec profile DMVPN
+ set transform-set DMVPN
+ set ikev2-profile DMVPN
+!
+interface Tunnel0
+ ip address 10.255.0.2 255.255.255.0
+ tunnel source 192.0.2.2
+ tunnel mode gre multipoint
+ tunnel key 42
+ ip nhrp network-id 1
+ ip nhrp nhs 10.255.0.1 nbma 192.0.2.1
+ ip nhrp shortcut
+ tunnel protection ipsec profile DMVPN
+```
+
+The tunnel stays GRE and sends nothing in clear, with or without a peer. On a point-to-point
+GRE tunnel the lines are the same, with a `tunnel destination`. `shared` lets tunnels
+between the same addresses, with different keys, use one IKE SA. See
+[ipsec.md](ipsec.md#gre-and-dmvpn) and [dmvpn.md](dmvpn.md#encryption).
+
+### VPN clients
+
+```
+aaa new-model
+aaa authentication login VPN local
+username alice password SECRET
+ip local pool CLIENTS 10.9.0.10 10.9.0.200
+!
+crypto ikev2 authorization policy CLIENTS
+ pool CLIENTS
+ dns 10.1.0.53
+ def-domain example.com
+ split-dns corp.example.com
+ route set remote ipv4 10.1.0.0 255.255.0.0
+!
+crypto ikev2 profile CLIENTS
+ match identity remote any
+ identity local fqdn vpn.example.com
+ authentication local rsa-sig
+ authentication remote eap query-identity
+ pki trustpoint VPN
+ aaa authentication eap VPN
+ aaa authorization group eap list default CLIENTS
+ virtual-template 1
+!
+crypto ipsec profile CLIENTS
+ set ikev2-profile CLIENTS
+!
+interface Virtual-Template1
+ ip unnumbered Loopback0
+ tunnel source 192.0.2.1
+ tunnel mode ipsec ipv4
+ tunnel protection ipsec profile CLIENTS
+```
+
+`interface Virtual-TemplateN` takes IKEv2 clients from any address and gives each an address
+of the pool. It has no `tunnel destination`; `interface Virtual-Template 1 type tunnel`, as
+IOS writes it, is accepted. The kernel's name of it is `vtemplateN`. Everything else is in
+[ipsec.md](ipsec.md#remote-access).
 
 ## Static routes
 
@@ -1247,7 +1355,7 @@ router bgp 65001
  aggregate-address PREFIX [as-set] [summary-only]
  no neighbor 10.91.1.3 send-community [standard|extended|large|both|all]
  !
- address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | l2vpn evpn | l2vpn vpls
+ address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | l2vpn evpn | l2vpn vpls | link-state link-state
   neighbor 10.91.1.3 activate                ! "no neighbor X activate": deactivate (see below)
   neighbor 10.91.1.3 prefix-list|route-map|filter-list NAME in|out   ! this family only (see below)
   network 172.16.0.0 mask 255.255.255.0 [route-map NAME]
@@ -1334,6 +1442,50 @@ affected; they wait for the hold timer or BFD. `no bgp fast-external-fallover` (
 across short link flaps. It changes in place. The reset is logged at info level
 (`interface down: resetting the directly connected eBGP session (fast-external-fallover)`).
 
+### BGP link state
+
+BGP link state (RFC 9552, "BGP-LS") carries the topology of the IGPs over BGP to a
+controller or a path computation element. Nothing is sent unless both parts are
+configured: an IGP that is distributed, and a neighbor active in the family.
+
+```
+router ospf 1
+ distribute link-state [instance-id N] [throttle SECONDS]
+!
+ipv6 router ospf 1                            ! and in the address families of "router ospfv3"
+ distribute link-state instance-id 2
+!
+router isis
+ distribute link-state instance-id 3          ! every level this router runs
+!
+router bgp 65000
+ neighbor 192.0.2.10 remote-as 65000
+ address-family link-state link-state
+  neighbor 192.0.2.10 activate
+ exit-address-family
+```
+
+| Option | Default | |
+|---|---|---|
+| `instance-id 0-18446744073709551615` | 0 | Names the IGP domain. Use the **same** number on every router that distributes one domain, and a **different** one for each other domain: a consumer takes routes with the same number for one network. |
+| `throttle 1-3600` | 5 | Least time in seconds between two updates of one database. The first change after a quiet time is sent at once. |
+
+- The family is off for every neighbor, whatever `bgp default ipv4-unicast` says.
+  Activating it on a running session resets the session, as for every family.
+- A router needs no IGP to pass on link-state routes from others: activate the family on
+  the neighbors, with `route-reflector-client` where it reflects.
+- `route-map`, `filter-list`, communities, `maximum-prefix`, `next-hop-self` and
+  `additional-paths` work on the family. Prefix lists and outbound route filters do not
+  apply: its routes have no prefix to compare. Use `maximum-prefix` as the limit towards a
+  neighbor you do not control.
+- `distribute link-state` works in the default instance only and is refused for an IGP in a VRF.
+  The IPv4 and IPv6 families of OSPFv3 are two databases and need different instance-ids.
+- Changing any of this does not touch the IGP's adjacencies.
+
+JSON: `distribute_link_state` (`instance_id` as a string, `throttle`) in `ospf`, `ospf6`,
+`isis` and the address families of `ospfv3`; `link-state` in a neighbor's `families`. What
+is advertised, and what is not, is in [routing.md](routing.md#bgp-link-state).
+
 ### BGP address-family activation
 
 The families a session carries follow IOS:
@@ -1342,7 +1494,7 @@ The families a session carries follow IOS:
   in IPv4 unicast unless `no neighbor X activate` is set under `address-family ipv4
   unicast`. The running configuration shows the activation under `address-family ipv4
   unicast`, as IOS does.
-- Every other family (IPv6 unicast, multicast, VPNv4/VPNv6, RTC, FlowSpec, EVPN, VPLS)
+- Every other family (IPv6 unicast, multicast, VPNv4/VPNv6, RTC, FlowSpec, EVPN, VPLS, link state)
   needs `neighbor X activate` in its address family. This includes IPv6 neighbors: an
   IPv6 session is active in IPv4 unicast too unless deactivated, as on IOS.
 - `no bgp default ipv4-unicast` turns the IPv4 default off: a neighbor carries only the
@@ -1549,7 +1701,9 @@ route-map NAME permit|deny SEQ
  set community AA:NN|no-export|no-advertise|local-AS|graceful-shutdown... [additive] | set community none
  set comm-list NAME delete | set large-comm-list NAME delete
  set large-community GA:LD1:LD2... [additive] | set large-community none
- set extcommunity rt ASN:NN... | set extcommunity soo ASN:NN | set extcommunity bandwidth MBPS | set extcommunity none
+ set extcommunity rt ASN:NN... | set extcommunity soo ASN:NN | set extcommunity none
+ set extcommunity bandwidth MBPS|cumulative|num-multipaths [transitive]
+ set aigp-metric N|igp-metric
  set ip next-hop A.B.C.D|peer-address|unchanged | set ipv6 next-hop global X:X::X
  on-match next | on-match goto SEQ        ! "continue [SEQ]" is accepted and shown as on-match
  call NAME
@@ -2452,7 +2606,7 @@ arrival`, `max-metric router-lsa`, `graceful-restart`, `area A stub|nssa|default
 In address families only: `redistribute`, `default-information originate`, `distance`,
 `maximum-paths`, `default-metric`, `distribute-list`, `summary-prefix`, `discard-route`,
 `area A range|filter-list|virtual-link|sham-link`, `area A nssa range`, `domain-id`,
-`capability vrf-lite`. They mean what they do under `router ospf` and `ipv6 router ospf`.
+`capability vrf-lite`, [`distribute link-state`](#bgp-link-state). They mean what they do under `router ospf` and `ipv6 router ospf`.
 
 **VRFs.** An interface belongs to the family of the VRF it is in, so `ospfv3 1 ipv4 area
 0` on a member of `red` runs `address-family ipv4 unicast vrf red`. The restarting side of
@@ -2882,6 +3036,44 @@ router bgp 65001
 
 JSON per neighbor: `addpath` (`rx`, `tx-all`, `tx-best-per-as`, `both`), `addpath_rx` and
 `addpath_limit`. See [routing.md](routing.md#add-path).
+
+## BGP backup paths, route filtering, AIGP, slow peers
+
+All of these are off by default.
+
+```
+router bgp 65000
+ bgp bestpath aigp ignore                          ! do not compare the AIGP metric
+ bgp suppress-fib-pending                          ! advertise only what is installed
+ bgp slow-peer detection threshold 60              ! 5-3600 seconds, default 300
+ bgp slow-peer split-update-group dynamic          ! [permanent]
+ neighbor 192.0.2.2 slow-peer detection disable    ! or: detection [threshold N]
+ neighbor 192.0.2.2 slow-peer split-update-group static  ! or: dynamic [permanent|disable]
+ address-family ipv4 unicast                       ! also ipv6, vpnv4, vpnv6, "ipv4 vrf NAME"
+  bgp additional-paths select backup               ! compute and show a backup path
+  bgp additional-paths install                     ! and install it
+  bgp additional-paths select best-external
+  bgp dmzlink-bw
+  table-map TM filter                              ! "filter" is optional
+  network 203.0.113.0 mask 255.255.255.0 backdoor
+  neighbor 192.0.2.2 capability orf prefix-list both   ! send, receive or both
+  neighbor 192.0.2.2 unsuppress-map UNSUP
+  neighbor 192.0.2.2 aigp send med                 ! "send med" is optional
+  neighbor 192.0.2.2 dmzlink-bw
+  neighbor 192.0.2.3 advertise best-external
+```
+
+The neighbor commands also work on peer groups. What each does, and what can go wrong, is in
+[routing.md](routing.md#backup-paths-pic) and the sections after it. `table-map`, `backdoor`,
+`unsuppress-map`, `dmzlink-bw` and `capability orf` are for IPv4 and IPv6 unicast only.
+
+JSON: under `bgp`, `backdoor_networks` (prefixes), `bestpath_aigp_ignore`, `suppress_fib_pending`, `slow_peer`
+(`detection`: `on`, `threshold`, `split_update_group`, `permanent`) and `af_options`, keyed by family
+(`additional_paths_install`, `select_backup`, `select_best_external`, `dmzlink_bw`,
+`table_map`, `table_map_filter`, and in a VRF's `af_options` `maximum_paths_ebgp` and
+`maximum_paths_ibgp`); per neighbor `slow_peer` and `af_options`
+(`orf_prefix_list`: `send`, `receive` or `both`, `aigp`, `aigp_send_med`,
+`advertise_best_external`, `dmzlink_bw`, `unsuppress_map`).
 
 ## BGP peer templates
 
@@ -3478,6 +3670,10 @@ crypto pki trustpoint WEB
  subject-alt-name gw.example.net       ! one line per DNS name or IP address
  subject-alt-name 192.0.2.1
 !
+crypto pki trustpoint CORP              ! CA of IPsec peers, imported with crypto pki import CORP ca
+ revocation-check crl ocsp none         ! in this order; default: not checked
+ crl query http://ca.example.com/ca.crl ! and "ocsp url URL": instead of the certificates' addresses
+!
 ip http secure-trustpoint WEB
 logging host 198.51.100.2 transport tls trustpoint WEB
 ```
@@ -3706,6 +3902,8 @@ ipv6 dhcp pool far                               ! requests relayed from another
 ipv6 dhcp database /var/lib/bgprouter/dhcp6.json ! keeps delegations across restarts
 ```
 
+- With assigned length 128 (`ipv6 local pool NAME 2001:db8:9::/112 128`, /64 to /120) a pool is
+  for [VPN clients](#vpn-clients), not for prefix delegation.
 - `ipv6 local pool` hands out prefixes of the assigned length (up to /64) from the pool's
   prefix (/8 to /64). Pools must not overlap; several DHCPv6 pools can share one.
 - A pool named after an interface serves the routers on that link (an address range is
@@ -3753,6 +3951,7 @@ interface lan0
  ip address 192.168.1.1 255.255.255.0
  ipv6 address dhcp-pd subnet-id 1     ! number this LAN from the delegated prefix
  ip nat inside
+ ip nat port-mapping                  ! hosts here may open ports with UPnP, NAT-PMP or PCP (off by default)
  ipv6 nd ra                           ! send router advertisements, plus optional lines:
  ipv6 nd ra interval S | ipv6 nd ra lifetime S | ipv6 nd ra mtu N
  ipv6 nd ra dns server X:X::X | ipv6 nd ra no-default-route
@@ -3791,6 +3990,16 @@ ip nat outside source static tcp 10.0.0.6 8080 172.16.0.6 80         ! one servi
 ip nat outside source list 7 pool PARTNER                            ! an address of the pool per outside host the list permits
 ip nat outside source static 10.0.0.5 172.16.0.5 vrf red match-in-vrf ! options: vrf NAME, match-in-vrf, add-route; extendable, no-alias ignored
 ip nat hairpin                                                       ! inside hosts reach forwards by the public address
+ip nat port-mapping access-list CONSOLES                             ! hosts open ports themselves (UPnP, NAT-PMP, PCP): port-mapping.md
+ip nat port-mapping ports 1024 65535                                 !  "ip nat port-mapping" on an inside interface turns it on;
+ip nat port-mapping lease 86400                                      !  every global line is optional, these are the defaults
+ip nat port-mapping limit host 32
+ip nat port-mapping limit total 512
+ip nat port-mapping outside eth0                                     !  default: every outside interface of the same table
+ip nat port-mapping protocol pcp                                     !  upnp, nat-pmp, pcp; default: all three
+ip nat port-mapping ipv6-pinhole                                     !  IPv6 hosts open ports of their own address; default: off
+ip nat port-mapping upnp version 2
+ip nat port-mapping upnp port 2869
 nat source rule 10                                                   ! extension, VyOS-style source rule: no inside/outside needed
  outbound-interface pppoe0                                           !  (or "outbound-interface name pppoe0")
  source address 10.100.0.0/16                                        !  also destination address, !PREFIX, source|destination port
@@ -3803,6 +4012,15 @@ ip nat inside source static tcp 192.168.1.5 443 interface eth0 9443 vrf red ! al
 ip nat translation tcp-timeout 86400                                 ! conntrack timeouts in seconds, for all connections:
 ip nat translation udp-timeout 300                                   !  also icmp-timeout, finrst-timeout, syn-timeout,
 ip nat translation max-entries 262144                                !  timeout (other protocols); max-entries: table size
+ip nat translation max-entries all-host 1000                         !  translations of each inside host (carrier-grade NAT, cgnat.md);
+ip nat translation max-entries host 10.0.0.9 5000                    !  also "all-vrf N" and "vrf NAME N"
+ip nat settings mode cgn                                             ! carrier-grade NAT (cgnat.md): "pool ... overload" statements
+ip nat settings pap limit 120 bpa set-size 512 max-sets 4            !  pair each host with an address and give it port blocks;
+                                                                     !  limit 30|60|120|250|500|1000, set-size 64 to 2048, step-size 1, single-set
+no ip nat settings support mapping outside                           ! endpoint-independent mapping and filtering
+ip nat inside source deterministic 100.64.0.0/20 pool DET            ! address and ports computed (RFC 7422); [vrf NAME] [set-size N]
+ip nat log translations syslog                                       ! port blocks and other translations in the log
+ip nat log translations flow-export ipfix udp destination 192.0.2.50 4739 vrf MGMT source eth3 ! or v9
 ip conntrack exclude access-list NOTRACK                             ! extension: what the list permits is not tracked (notrack)
 ipv6 conntrack exclude access-list NOTRACK6                          !  no NAT and no state for it (nat.md)
 nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64            ! with nat66 inside|outside on interfaces

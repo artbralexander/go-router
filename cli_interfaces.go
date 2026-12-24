@@ -115,6 +115,7 @@ var newInterfaceTypes = []ifaceType{
 	{"pppoe", "PPPoE client interface"},
 	{"Tunnel", "Tunnel interface"},
 	{"gre", "GRE tunnel interface"},
+	{"Virtual-Template", "IKEv2 clients (remote access)"},
 	{"wg", "WireGuard interface"},
 	{"Vlan", "Switch VLAN interface"},
 	{"Port-channel", "Ethernet channel of interfaces"},
@@ -206,7 +207,7 @@ func interfacePrefix(name, partial string) bool {
 
 // Links that the router creates from their own interface block. They need both
 // ends (GRE) or a source and identity (PPPoE) before they are applied.
-var newVirtualPort = regexp.MustCompile(`(?i)^(?:tunnel|gre|wg|dialer|dial|pppoe|ppp)[0-9]+$`)
+var newVirtualPort = regexp.MustCompile(`(?i)^(?:tunnel|gre|wg|dialer|dial|pppoe|ppp|vtemplate)[0-9]+$`)
 
 // Port-channels and bridge interfaces may be configured before their members, as on IOS.
 var newBundleRE = regexp.MustCompile(`^(?:po|bg)[1-9][0-9]{0,3}$`)
@@ -224,6 +225,9 @@ func validNewInterface(name string, known map[string]bool) bool {
 	}
 	if newBundleRE.MatchString(name) || loopbackRE.MatchString(name) || isPWEther(name) {
 		return true
+	}
+	if strings.HasPrefix(name, "vtemplate") {
+		return isVTemplate(name)
 	}
 	return newVirtualPort.MatchString(name) && !strings.EqualFold(name, "gre0")
 }
@@ -311,18 +315,23 @@ func (s *cfgSession) needsDefinition(l *cfgLine) bool {
 	if wgIfNameRE.MatchString(linuxName(name)) {
 		return !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "wireguard private-key ") })
 	}
-	return !(src && dst || transport && user)
+	if isVTemplate(linuxName(name)) { // ipsec_access.go
+		return !src || !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "tunnel mode ipsec ") })
+	}
+	// v6access.go: the NAT64 prefix is the far end
+	clat := slices.ContainsFunc(l.children, func(x *cfgLine) bool { return x.text == "tunnel mode nat64 clat" })
+	return !(src && (dst || clat) || transport && user)
 }
 
-// halfIPsec: "tunnel mode ipsec" and "tunnel protection" are only valid together, and are
-// typed one after the other.
+// halfIPsec: "tunnel mode ipsec" is not valid without "tunnel protection", and the two are
+// typed one after the other. The other way around it is a protected GRE tunnel.
 func halfIPsec(l *cfgLine) bool {
 	var mode, prot bool
 	for _, x := range l.children {
 		mode = mode || strings.HasPrefix(x.text, "tunnel mode ipsec ")
 		prot = prot || strings.HasPrefix(x.text, "tunnel protection ipsec ")
 	}
-	return mode != prot
+	return mode && !prot
 }
 
 // newIfaceParam is interfaceParam for "interface": it also completes the types that can be created.

@@ -27,6 +27,7 @@ type Router struct {
 	// fwdSaved: the kernel forwarding values from before the router turned
 	// forwarding on, restored when it is turned off (the "forwarding" unit).
 	fwdSaved    map[string]string
+	access      accessDHCP                  // v6access.go
 	l3mdevSaved map[string]string           // l3mdev.go
 	inventory   func() ([]ifaceView, error) // optional inventory provider
 
@@ -36,13 +37,15 @@ type Router struct {
 	bgp        *BGP
 	ospf       *OSPF
 	ospf6      *OSPF6
-	ospf6v4    *OSPF6 // the IPv4 address family of OSPFv3 (ospfv3_config.go)
+	lsProd     lsProducer // distribute link-state (bgp_ls.go)
+	ospf6v4    *OSPF6     // the IPv4 address family of OSPFv3 (ospfv3_config.go)
 	isis       *ISIS
 	vrfIGPs    map[string]*vrfIGP // IGP instances in VRFs (igp_vrf.go)
 	bfd        *BFD
 	pims       pimRunning // multicast instances (pim_unit.go)
 	pppoe      []*pppoeWorker
-	pppWake    wakeSet // wakes the PPPoE default routes on interface events (pppoe_route.go)
+	portMap    *pmServer // NAT: port mapping, under svcMu (portmap_run.go)
+	pppWake    wakeSet   // wakes the PPPoE default routes on interface events (pppoe_route.go)
 	lldp       *LLDP
 	tftp       atomic.Pointer[tftpServer]   // services: read-only TFTP server (tftp.go)
 	cliHandler atomic.Pointer[http.Handler] // what the API socket serves, for CLI sessions inside the daemon (cli_host.go)
@@ -599,6 +602,9 @@ func (r *Router) apiHandler() http.Handler {
 		for i := range all {
 			nameAlt(&all[i].Route)
 			all[i].Iface = ifname(all[i].Route)
+			if b := all[i].Backup; b != nil {
+				all[i].BackupIface = ifname(*b)
+			}
 		}
 		js(w, all)
 	})
@@ -679,8 +685,12 @@ func (r *Router) apiHandler() http.Handler {
 			err = b.Clear(target)
 		case "soft", "in", "out":
 			err = b.ClearSoft(target, mode != "out", mode != "in")
+		case "slow":
+			err = b.ClearSlow(target) // bgp_slowpeer.go
+		case "prefix-filter":
+			err = b.ClearPrefixFilter(target) // bgp_orf.go
 		default:
-			err = fmt.Errorf("mode must be soft, in or out")
+			err = fmt.Errorf("mode must be soft, in, out, slow or prefix-filter")
 		}
 		if err != nil {
 			http.Error(w, err.Error(), 400)
@@ -737,6 +747,8 @@ func (r *Router) apiHandler() http.Handler {
 			js(w, st)
 		}
 	})
+	registerLinkStateAPI(mux, r, js)                                                 // bgp_ls_show.go
+	registerORFAPI(mux, bgpFor, js)                                                  // bgp_orf.go
 	registerASPAAPI(mux, bgpFor, js)                                                 // aspa.go
 	mux.HandleFunc("/api/bgp/rpki", func(w http.ResponseWriter, req *http.Request) { // bgp_rpki_multi.go
 		if b := bgpFor(w, req); b != nil {
@@ -769,12 +781,13 @@ func (r *Router) apiHandler() http.Handler {
 	registerStormAPI(mux)
 	registerSnapAPI(mux)
 	registerPVLANAPI(mux)
-	registerMonitorAPI(mux)  // layer 2: port mirroring (span.go)
-	registerSFlowAPI(mux)    // monitoring: sFlow agent (sflow_unit.go)
-	registerEEMAPI(mux)      // monitoring: event manager applets (eem_unit.go)
-	registerCallHomeAPI(mux) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
-	registerHistoryAPI(mux)  // monitoring: history graphs (history_unit.go)
-	r.registerQoSAPI(mux)    // QoS area: policy-maps and their counters (cli_qos.go)
+	registerMonitorAPI(mux)     // layer 2: port mirroring (span.go)
+	registerSFlowAPI(mux)       // monitoring: sFlow agent (sflow_unit.go)
+	registerEEMAPI(mux)         // monitoring: event manager applets (eem_unit.go)
+	registerCallHomeAPI(mux)    // monitoring: alerts by webhook and e-mail (callhome_unit.go)
+	registerHistoryAPI(mux)     // monitoring: history graphs (history_unit.go)
+	r.registerTelemetryAPI(mux) // management: RESTCONF and telemetry status (telemetry_unit.go)
+	r.registerQoSAPI(mux)       // QoS area: policy-maps and their counters (cli_qos.go)
 	// monitoring: snmp, flow, metrics (mon_unit.go)
 	r.registerMonitoringAPI(mux)
 	// protocols area: key chains (keychain.go)
@@ -813,6 +826,8 @@ func (r *Router) apiHandler() http.Handler {
 	mux.HandleFunc("/api/nat/statistics", r.apiNATStatistics)
 	mux.HandleFunc("/api/nat/statistics/clear", r.apiNATStatsClear)
 	mux.HandleFunc("/api/nat/clear", r.apiNATClear)
+	mux.HandleFunc("/api/nat/cgn", r.apiCGN) // carrier-grade NAT (cli_cgnat.go)
+	mux.HandleFunc("/api/nat/port-blocks", r.apiCGNBlocks)
 	mux.HandleFunc("/api/conntrack", r.apiConntrack)
 	mux.HandleFunc("/api/conntrack/statistics", r.apiConntrackStats)
 	mux.HandleFunc("/api/conntrack/clear", r.apiConntrackClear)
@@ -898,10 +913,11 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.dhcp6.bindings())
 	})
-	r.ospfv3API(mux)   // router ospfv3: every instance, clear (cli_ospfv3.go)
-	r.dhcpAPI(mux)     // DHCP area: leases, pools, conflicts, statistics, relay, clear
-	r.fwAPI(mux, js)   // firewall (fw_api.go)
-	r.tftpAPI(mux, js) // services: tftp-server (tftp.go)
+	r.ospfv3API(mux)      // router ospfv3: every instance, clear (cli_ospfv3.go)
+	r.dhcpAPI(mux)        // DHCP area: leases, pools, conflicts, statistics, relay, clear
+	r.fwAPI(mux, js)      // firewall (fw_api.go)
+	r.portMapAPI(mux, js) // NAT: ip nat port-mapping (portmap_run.go)
+	r.tftpAPI(mux, js)    // services: tftp-server (tftp.go)
 	// services: sysctl (sysctl.go), ip forward-protocol (udp_forward.go)
 	r.sysctlAPI(mux, js)
 	r.udpForwardAPI(mux, js)

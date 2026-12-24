@@ -43,7 +43,7 @@ func (p *Peer) addPathCaps() map[afiSafi]uint8 {
 	}
 	out := map[afiSafi]uint8{}
 	for _, f := range p.families {
-		if f.isPrefix() {
+		if f.takesAddPath() {
 			out[f] = m
 		}
 	}
@@ -53,7 +53,7 @@ func (p *Peer) addPathCaps() map[afiSafi]uint8 {
 // negotiateAddPath fixes, per family, whether we receive and/or send path identifiers.
 func (s *session) negotiateAddPath(mine, theirs map[afiSafi]uint8) {
 	for f := range s.families {
-		if !f.isPrefix() {
+		if !f.takesAddPath() {
 			continue
 		}
 		if mine[f]&addPathRX != 0 && theirs[f]&addPathTX != 0 {
@@ -110,6 +110,10 @@ func (b *BGP) exportAdd(s *session, n nlri) {
 	if !s.families[n.Fam] {
 		return
 	}
+	hold, drop := b.fibGate(n) // bgp_fibpending.go
+	if hold {
+		return
+	}
 	limit := s.peer.cfg.AddPathLimit
 	type sent struct {
 		id uint32
@@ -120,6 +124,9 @@ func (b *BGP) exportAdd(s *session, n nlri) {
 	perAS := s.peer.cfg.AddPath == "tx-best-per-as"
 	seenAS := map[uint32]bool{}
 	for _, x := range b.addPathPaths(b.dests[n]) {
+		if drop {
+			break
+		}
 		if limit > 0 && len(send) >= limit {
 			break
 		}
@@ -175,7 +182,7 @@ func (b *BGP) exportAdd(s *session, n nlri) {
 // exportAddAll refreshes n for every ADD-PATH peer. Caller holds mu.
 func (b *BGP) exportAddAll(n nlri) {
 	for s := range b.sessions {
-		if s.addTX[n.Fam] {
+		if s.addTX[n.Fam] && !s.orf.wait[n.Fam] && !b.slowHold(s, n) {
 			b.exportAdd(s, n)
 		}
 	}

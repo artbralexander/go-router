@@ -77,7 +77,12 @@ func (f afiSafi) safi() uint8              { return uint8(f) }
 func (f afiSafi) isPrefix() bool {
 	return f == famIPv4 || f == famIPv6 || f == famIPv4M || f == famIPv6M
 }
-func (f afiSafi) isMcast() bool { return f == famIPv4M || f == famIPv6M }
+
+// takesAddPath reports a family whose routes can carry path identifiers here: the prefix
+// families, and link state, where RFC 9552 section 5.9 recommends them for consumers that
+// want the view of every producer.
+func (f afiSafi) takesAddPath() bool { return f.isPrefix() || f == famLS }
+func (f afiSafi) isMcast() bool      { return f == famIPv4M || f == famIPv6M }
 
 // is4p and is6p report an IPv4 or IPv6 prefix family, unicast or multicast.
 func (f afiSafi) is4p() bool { return f == famIPv4 || f == famIPv4M }
@@ -107,6 +112,8 @@ func (f afiSafi) String() string {
 		return "l2vpn-evpn"
 	case famVPLS:
 		return "l2vpn-vpls"
+	case famLS:
+		return "link-state"
 	case famVPNv4:
 		return "ipv4-vpn"
 	case famVPNv6:
@@ -135,6 +142,8 @@ func parseFamily(s string) (afiSafi, error) {
 		return famEVPN, nil
 	case "vpls", "l2vpn-vpls":
 		return famVPLS, nil
+	case "link-state":
+		return famLS, nil
 	case "vpnv4", "ipv4-vpn":
 		return famVPNv4, nil
 	case "vpnv6", "ipv6-vpn":
@@ -181,6 +190,9 @@ func (n nlri) String() string {
 	if n.Fam == famVPLS {
 		return vplsKeyString(n.EVPN, nil)
 	}
+	if n.Fam == famLS {
+		return lsKeyString(n) // bgp_ls_show.go
+	}
 	if n.Fam == famEVPN {
 		if r, err := decodeEVPNKey(n.EVPN); err == nil {
 			return r.String()
@@ -200,7 +212,7 @@ func nlriLess(a, b nlri) bool {
 	if a.Fam.flow() {
 		return a.Flow < b.Flow
 	}
-	if a.Fam == famEVPN || a.Fam == famVPLS {
+	if a.Fam == famEVPN || a.Fam == famVPLS || a.Fam == famLS {
 		return a.EVPN < b.EVPN
 	}
 	if a.RD != b.RD {
@@ -271,6 +283,7 @@ func bgpMessage(typ uint8, body []byte) []byte {
 // ---------------------------------------------------------------- OPEN
 
 type bgpOpenMsg struct {
+	ORF          map[afiSafi]uint8 // outbound route filtering offered (bgp_orf.go); decoded from Caps
 	BFDStrict    bool
 	MDNS         bool
 	Version      uint8
@@ -363,7 +376,8 @@ func encodeOpen(o *bgpOpenMsg) []byte {
 	if o.BFDStrict {
 		caps = append(caps, 74, 0)
 	}
-	caps = append(caps, 2, 0) // route refresh
+	caps = append(caps, 2, 0)        // route refresh
+	caps = appendORFCap(caps, o.ORF) // bgp_orf.go
 	caps = append(caps, 65, 4)
 	caps = binary.BigEndian.AppendUint32(caps, o.ASN)
 	if len(o.AddPath) > 0 {
@@ -621,8 +635,16 @@ type pathAttrs struct {
 	// OTC is the Only to Customer attribute (RFC 9234, bgp_role.go).
 	OTC        uint32
 	HasOTC     bool
-	OTCPartial bool      // it came with the Partial bit
-	Unknown    []rawAttr // optional transitive attributes we pass through
+	OTCPartial bool // it came with the Partial bit
+	// AIGP is the accumulated IGP metric (bgp_aigp.go); aigpSet marks one a route-map set,
+	// never on the wire.
+	AIGP    uint64
+	HasAIGP bool
+	aigpSet bool
+	// LinkState is the BGP-LS attribute's value, kept as received (bgp_ls_msg.go). Only
+	// link-state routes have one.
+	LinkState []byte
+	Unknown   []rawAttr // optional transitive attributes we pass through
 }
 
 func (a *pathAttrs) clone() *pathAttrs {
@@ -637,6 +659,7 @@ func (a *pathAttrs) clone() *pathAttrs {
 	c.PMSI = append([]byte(nil), a.PMSI...)
 	c.TunnelEncap = append([]byte(nil), a.TunnelEncap...)
 	c.ClusterList = append([]netip.Addr(nil), a.ClusterList...)
+	c.LinkState = append([]byte(nil), a.LinkState...)
 	c.Unknown = append([]rawAttr(nil), a.Unknown...)
 	return &c
 }
@@ -759,6 +782,7 @@ type mpReach struct {
 	LinkLocal netip.Addr
 	NLRI      []nlri
 	IDs       []uint32        // ADD-PATH identifiers, parallel to NLRI (nil without ADD-PATH)
+	skipped   lsSkipped       // link state: malformed NLRI left out (RFC 9552 section 8.2.2)
 	labels    map[nlri][]byte // per-route labels/ESI for EVPN (raw, as received)
 }
 
@@ -766,6 +790,8 @@ type mpUnreach struct {
 	Fam  afiSafi
 	NLRI []nlri
 	IDs  []uint32 // ADD-PATH identifiers, parallel to NLRI
+	// skipped: as in mpReach. Such a message is not an End-of-RIB marker.
+	skipped lsSkipped
 }
 
 type bgpUpdateMsg struct {
@@ -783,6 +809,9 @@ type bgpUpdateMsg struct {
 	// Discarded lists the malformed attributes that were dropped while the routes
 	// were kept (RFC 7606 "attribute discard").
 	Discarded []uint8
+	// LSDisable: the link-state NLRI could not be taken apart. The family is given up for
+	// the rest of the session (RFC 7606 "AFI/SAFI disable", RFC 9552 section 8.2.2).
+	LSDisable bool
 }
 
 // updateOpts is what the session negotiated, as far as decoding an UPDATE needs it.
@@ -792,6 +821,9 @@ type updateOpts struct {
 	// external: the neighbor is an eBGP one (not a confederation member), so
 	// LOCAL_PREF, ORIGINATOR_ID and CLUSTER_LIST are discarded (RFC 7606 section 7).
 	external bool
+	// lsDisable: the session has other families than link state, so an error in the
+	// framing of link-state NLRI costs that family only and not the session.
+	lsDisable bool
 }
 
 // attrFlagsWant is the Optional and Transitive bits each attribute must carry. A
@@ -811,7 +843,7 @@ var attrNames = map[uint8]string{
 	attrCommunities: "COMMUNITIES", attrOriginatorID: "ORIGINATOR_ID", attrClusterList: "CLUSTER_LIST",
 	attrExtCommunities: "EXTENDED_COMMUNITIES", attrLargeCommunity: "LARGE_COMMUNITY",
 	attrAS4Path: "AS4_PATH", attrAS4Aggregator: "AS4_AGGREGATOR",
-	attrOTC: "ONLY_TO_CUSTOMER",
+	attrOTC: "ONLY_TO_CUSTOMER", attrAIGP: "AIGP", attrLinkState: "BGP_LS",
 }
 
 func attrName(t uint8) string {
@@ -925,7 +957,7 @@ func decodeUpdateAP(b []byte, as4 bool, addPath func(afiSafi) bool) (*bgpUpdateM
 func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 	defer recoverInput("bgp update", &err)
 	as4, addPath := o.as4, o.addPath
-	ap := func(f afiSafi) bool { return addPath != nil && f.isPrefix() && addPath(f) }
+	ap := func(f afiSafi) bool { return addPath != nil && f.takesAddPath() && addPath(f) }
 	if len(b) < 4 {
 		return nil, notif(3, 1)
 	}
@@ -1160,6 +1192,20 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 			} else {
 				a.OTC, a.HasOTC, a.OTCPartial = binary.BigEndian.Uint32(v), true, flags&flagPartial != 0
 			}
+		case attrAIGP:
+			if v, has, ok := decodeAIGP(v); !ok || flags&(flagOptional|flagTransitive) != flagOptional {
+				discard() // RFC 7606 section 7.13 (bgp_aigp.go)
+			} else {
+				a.AIGP, a.HasAIGP = v, has
+			}
+		case attrLinkState:
+			// RFC 9552 section 8.2.2: a malformed one is discarded as a whole, and the
+			// routes without it tell the consumer that something was lost.
+			if checkLSAttr(v) != nil || flags&(flagOptional|flagTransitive) != flagOptional {
+				discard()
+			} else {
+				a.LinkState = append([]byte(nil), v...)
+			}
 		case attrPMSITunnel:
 			a.PMSI = append([]byte(nil), v...)
 		case attrTunnelEncap:
@@ -1200,7 +1246,11 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 					r.LinkLocal = netip.AddrFrom16([16]byte(nh[16:]))
 				}
 			}
-			if ap(fam) {
+			if fam == famLS {
+				if r.NLRI, r.IDs, r.skipped, err = decodeLSNLRI(v[4+nhl+1:], ap(fam)); err != nil && o.lsDisable {
+					u.LSDisable, err = true, nil
+				}
+			} else if ap(fam) {
 				var ps []netip.Prefix
 				if ps, r.IDs, err = decodePrefixesID(v[4+nhl+1:], fam.is6p()); err == nil {
 					for _, p := range ps {
@@ -1220,7 +1270,11 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 			}
 			fam := mkFam(binary.BigEndian.Uint16(v[0:2]), v[2])
 			r := &mpUnreach{Fam: fam}
-			if ap(fam) {
+			if fam == famLS {
+				if r.NLRI, r.IDs, r.skipped, err = decodeLSNLRI(v[3:], ap(fam)); err != nil && o.lsDisable {
+					u.LSDisable, err = true, nil
+				}
+			} else if ap(fam) {
 				var ps []netip.Prefix
 				if ps, r.IDs, err = decodePrefixesID(v[3:], fam.is6p()); err == nil {
 					for _, p := range ps {
@@ -1242,6 +1296,9 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 				a.Unknown = append(a.Unknown, rawAttr{Flags: flags | flagPartial, Type: typ, Value: append([]byte(nil), v...)})
 			}
 		}
+	}
+	if u.MPReach == nil || u.MPReach.Fam != famLS {
+		a.LinkState = nil // it belongs to link-state routes only (RFC 9552 section 5.3)
 	}
 	if !as4 && seen[attrASPath] {
 		as4Received(a, as4Path, havePath, as4Agg, seen[attrAggregator])
@@ -1370,7 +1427,9 @@ func encodeAttrs(a *pathAttrs, as4, withNextHop bool) []byte {
 		b = appendAttr(b, flagOptional|flagTransitive, attrLargeCommunity, v)
 	}
 	b = appendTunnelEncap(b, a)
-	b = appendOTC(b, a) // bgp_role.go
+	b = appendAIGP(b, a) // bgp_aigp.go
+	b = appendOTC(b, a)  // bgp_role.go
+	b = appendLinkState(b, a)
 	for _, u := range a.Unknown {
 		b = appendAttr(b, u.Flags, u.Type, u.Value)
 	}
@@ -1415,6 +1474,9 @@ func appendNLRI(b []byte, n nlri, label []byte) []byte {
 	}
 	if n.Fam == famVPLS {
 		return appendVPLSNLRI(b, n, label)
+	}
+	if n.Fam == famLS {
+		return appendLSNLRI(b, n)
 	}
 	if isVPN(n.Fam) {
 		return appendVPNNLRI(b, n, label)
