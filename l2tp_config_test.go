@@ -286,6 +286,10 @@ end
 	if !reflect.DeepEqual(before, l2vpnSpecOf(d)) {
 		t.Error("a port of an EVPN instance changes the pseudowires' unit")
 	}
+	c.VPP = &VPPConfig{}
+	for _, n := range []string{"eth3", "eth8", "eth9"} {
+		c.VPP.Ports = append(c.VPP.Ports, VPPPort{Name: n})
+	}
 	for _, n := range []string{"eth3", "eth8", "eth9"} {
 		if !strings.Contains(vppPortModes(c)[n], "L2VPN") && !strings.Contains(vppPortModes(c)[n], "EVPN") {
 			t.Errorf("on VPP %s is %q", n, vppPortModes(c)[n])
