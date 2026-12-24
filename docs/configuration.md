@@ -73,6 +73,9 @@ In `configure terminal`:
   The CLI reports rejected edits and restores the previous configuration.
 - `end`, `exit` (at the top level) and Ctrl-Z only leave the mode. If the running
   configuration differs from the saved one, a note says to use `write memory`.
+- `default COMMAND` takes a command back as if it had never been typed. For most commands
+  that is `no COMMAND`; where `no` is a setting of its own (`no cdp enable`), it removes
+  either form. The word cannot be abbreviated.
 - `do write memory` (or `do write`) saves from inside configuration mode; other `do`
   commands see everything entered so far.
 - Pasted input is applied in one go once the pasted lines have been read, and so is a
@@ -4599,7 +4602,7 @@ are off by default:
 | `monitor session N source interface IF\|vlan V [rx\|tx\|both]`, `... filter vlan LIST`, `... destination interface IF [encapsulation replicate]`, `... description TEXT` | `monitor_sessions` |
 | `monitor session N type erspan-source\|erspan-destination` with `source`, `filter vlan`, `header-type 3`, `destination` (`erspan-id`, `ip address`, `origin ip address`, `vrf`, `ip ttl`, `ip dscp`, `mtu`), `[no] shutdown` | the same, `erspan` |
 | on ports: `storm-control broadcast\|multicast\|unicast level [bps\|pps] RISING [FALLING]`, `storm-control action shutdown\|trap` | `storm_control` |
-| `errdisable recovery cause psecure-violation\|storm-control\|udld\|bpduguard\|all`, `errdisable recovery interval S` | `errdisable` |
+| `errdisable recovery cause psecure-violation\|storm-control\|udld\|bpduguard\|security-violation\|coa-disable\|all`, `errdisable recovery interval S` | `errdisable` |
 | in `vlan N`: `private-vlan primary\|isolated\|community`, `private-vlan association LIST` | `l2.vlans[].private`, `private_association` |
 | on ports: `switchport mode private-vlan host\|promiscuous`, `switchport private-vlan host-association P S`, `switchport private-vlan mapping P LIST`; on `vlanN`: `private-vlan mapping LIST` | `l2.ports[]`, `l2.private_vlan_svis` |
 | `cdp run`, `cdp timer S`, `cdp holdtime S`, `no cdp advertise-v2`; on ports `[no] cdp enable` | `cdp` |
@@ -4642,6 +4645,43 @@ interface eth1
  ip arp inspection trust
 interface eth2
  ip verify source port-security
+```
+
+Port access control ([dot1x.md](dot1x.md)): `dot1x system-auth-control`, `dot1x critical eapol`,
+`aaa authentication dot1x default group G`, `aaa authorization network default group G`,
+`aaa accounting dot1x default start-stop|stop-only group G`,
+`aaa accounting update [newinfo] [periodic MINUTES]`, and
+`aaa server radius dynamic-author` with `client A [vrf NAME] [server-key KEY]`,
+`server-key KEY` and `port N`; on interfaces
+`authentication port-control auto|force-authorized|force-unauthorized`,
+`authentication host-mode single-host|multi-host|multi-domain|multi-auth`,
+`authentication open`, `authentication order|priority dot1x|mab`,
+`authentication violation shutdown|restrict|protect|replace`,
+`authentication control-direction both|in`, `authentication periodic`,
+`authentication timer reauthenticate|inactivity SECONDS|server`,
+`authentication timer restart SECONDS`,
+`authentication event fail [retry N] action authorize vlan ID|next-method`,
+`authentication event no-response action authorize vlan ID`,
+`authentication event server dead action authorize [vlan ID|voice]`,
+`authentication event server alive action reinitialize`, `mab`, `dot1x pae authenticator`,
+`dot1x timeout tx-period|quiet-period|supp-timeout|server-timeout SECONDS`, `dot1x max-req N`,
+`dot1x max-reauth-req N`. Phones use [`switchport voice vlan`](switching.md#voice-vlan):
+
+```
+aaa new-model
+aaa authentication dot1x default group radius
+aaa authorization network default group radius
+aaa server radius dynamic-author
+ client 192.0.2.10 server-key s3cret
+dot1x system-auth-control
+interface eth2
+ switchport mode access
+ switchport access vlan 10
+ switchport voice vlan 20
+ authentication host-mode multi-domain
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
 ```
 
 A static active-backup channel with ARP monitoring:

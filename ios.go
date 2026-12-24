@@ -660,7 +660,11 @@ func buildIOSGrammar() map[string]*cliNode {
 				b.primary4 = map[string]netip.Prefix{}
 			}
 			b.primary4[b.iface] = p
+			ic.NoPrimary = false
 			return nil
+		}
+		if _, had := b.primary4[b.iface]; t[len(t)-1] == "secondary" && !had {
+			ic.NoPrimary = true // until a primary follows
 		}
 		ic.Addresses = appendUnique(ic.Addresses, p.String())
 		return nil
@@ -1928,6 +1932,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addIGPGRGrammar(g)    // IGP graceful restart (ios_igpgr.go)
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
+	addDot1xGrammar(g)       // layer 2: port access control (ios_dot1x.go)
 	addLANGuardGrammar(g)    // layer 2: DHCP snooping, ARP inspection, IPv6 guards (ios_languard.go)
 	bgpAFOptionsGrammar(g)   // bgp_afopts.go
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
@@ -2464,7 +2469,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			p := netip.MustParsePrefix(a)
 			if p.Addr().Is4() {
 				line := fmt.Sprintf("ip address %s %s", p.Addr(), maskString(p.Bits()))
-				if v4 > 0 {
+				if v4 > 0 || ic.NoPrimary {
 					line += " secondary"
 				}
 				v4++
@@ -2718,7 +2723,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		add(xcIfs[i], xcLines[i])
 	}
 	dhcpInterfaceLines(c.DHCPRelay, add)
-	portSecInterfaceLines(c, add) // layer 2: port security (ios_portsec.go)
+	portSecInterfaceLines(c, add)     // layer 2: port security (ios_portsec.go)
+	dot1xInterfaceLines(c.Dot1x, add) // layer 2: port access control (ios_dot1x.go)
 	stormInterfaceLines(c, add)
 	cdpInterfaceLines(c, add)
 	udldInterfaceLines(c, add)
@@ -2727,6 +2733,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			add(s.Interface, "private-vlan mapping "+s.Secondary)
 		}
 	}
+	renderDot1x(w, sep, c.Dot1x)
 	guardInterfaceLines(c.LANGuard, add)
 	renderLANGuard(w, sep, c.LANGuard) // ios_languard.go
 	for _, l := range dnsInterfaceLines(c) {

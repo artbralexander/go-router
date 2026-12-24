@@ -35,6 +35,11 @@ interface eth2
  switchport trunk allowed vlan 10,20,30-32     ! default: all VLANs
  switchport trunk native vlan 20               ! default 1; untagged frames use it
 !
+interface eth3
+ switchport mode access
+ switchport access vlan 10
+ switchport voice vlan 20                      ! an IP phone, with a PC behind it
+!
 interface vlan10                                ! SVI: the router's address in VLAN 10
  ip address 10.10.0.1 255.255.255.0
 ```
@@ -46,6 +51,8 @@ interface vlan10                                ! SVI: the router's address in V
   `switchport trunk allowed vlan LIST` line.
 - A bare `switchport` is an access port in VLAN 1. `switchport access vlan N` implies
   access mode and `switchport trunk ...` implies trunk mode.
+- `switchport voice vlan N` carries a second VLAN, tagged, on an access port, for an IP phone
+  with a PC behind it: [Voice VLAN](switching.md#voice-vlan).
 - The bridge has no implicit VLAN 1: a port carries exactly the VLANs configured. If a
   trunk's native VLAN is not in its allowed list, untagged frames are dropped.
 - A switch port cannot have an IP address; put it on the `vlanN` interface. SVIs route
@@ -455,6 +462,11 @@ address` the secure addresses (`SecureConfigured` or `SecureDynamic`). The API i
 DHCP snooping, dynamic ARP inspection, IP source guard, RA guard, DHCPv6 guard and ND
 inspection on switch and bridge-group ports: [lan-guard.md](lan-guard.md).
 
+## Who may use a port
+
+802.1X and MAC authentication against a RADIUS server close a port until its host is known,
+and can put the host into a VLAN: [dot1x.md](dot1x.md).
+
 ## Show commands
 
 `show vlan [brief|id N]`, `show interfaces switchport [IFACE]`, `show spanning-tree` ([its forms](#looking-at-it)),
@@ -467,6 +479,22 @@ Devices named `sw0`, `bgN`, `poN` and `vlanN` that it creates carry the interfac
 `bgprouter-l2`; on a configuration change it removes such devices that are no longer
 configured, and releases ports that left the configuration. Devices with those names that
 it did not create are never removed. Failed commands are logged as `layer 2 command failed`.
+
+### MAC address of the switch
+
+`sw0` takes the lowest MAC address of the ports it has when they first join it, and keeps
+it: ports that are added, removed or replaced later do not change it. The VLAN interfaces
+have the same address (hosts know their gateway by it) unless they have a `mac-address` of
+their own, and the bridge ID of the spanning tree contains it. Bridge groups (`bgN`) do the
+same. The log has `bridge keeps its MAC address`.
+
+- After a reboot, or when the last port and VLAN left the configuration and `sw0` was made
+  again, the lowest address of the ports there **at that time** counts: it differs if a port
+  with a lower one was added meanwhile. A restart of bgprouter alone changes nothing.
+- For an address that never changes, set `mac-address` on the VLAN interfaces, and
+  `spanning-tree priority` where the root bridge matters.
+- If the port the address came from leaves the switch and is cabled to the same network as a
+  routed port, two interfaces there have one address: give one of them a `mac-address`.
 
 ## Ports that disappear and come back
 
@@ -509,6 +537,6 @@ bridge-group port filter the frames entering the port, bridged or not, in table
 
 ## Not implemented
 
-VTP, 802.1X, sticky and aging secure addresses, per-VLAN port security limits and QinQ. Port
+VTP, sticky and aging secure addresses, per-VLAN port security limits and QinQ. Port
 mirroring, storm control, private VLANs, CDP, UDLD and voice VLANs are in
 [switching.md](switching.md).

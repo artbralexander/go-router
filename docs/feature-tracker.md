@@ -111,7 +111,7 @@ unchanged. The change that finishes a feature updates its row here.
 |---|---|---|
 | IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on GRE and mGRE | merging |
 | Policing of traffic to the router | `control-plane`, `service-policy input` | done |
-| 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | wave 2 |
+| 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | merging: [dot1x.md](dot1x.md); without web authentication, downloadable ACLs by name and IBNS 2.0 policies |
 | MACsec with MKA | `macsec`, `mka policy` | wave 2 |
 | CRL and OCSP | `revocation-check` | merging |
 | IPsec remote access (IKEv2 with EAP) | FlexVPN | merging |

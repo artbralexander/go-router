@@ -657,10 +657,8 @@ var diffKnown = []struct{ match, has, why string }{
 	// Every line is applied as it is typed, and refused when the configuration would be
 	// invalid. A block that is valid only once two or three of its lines are there can
 	// therefore not be entered at all, except pasted or from a file.
-	{`docs/aaa\.md#\d+.*: (block "(radius|tacacs) server|order of|typed in differs|configured, removed)`, "radius server RAD1", "bug: radius server and tacacs server cannot be typed line by line (address and key need each other)"},
 	{`docs/ha\.md#\d+.*: (block "redundancy"|order of|typed in differs|configured, removed)`, "conntrack sync key", "bug: conntrack sync cannot be typed line by line (key, interface and peer need each other)"},
 	{`docs/multi-wan\.md#\d+.*: (block "(wan uplink|interface eth[12])|order of|typed in differs|configured, removed)`, "wan uplink", "bug: a second WAN interface cannot be typed: each half of \"wan uplink\" needs the other"},
-	{`docs/dmvpn\.md#\d+.*: (block "interface Tunnel0"|order of|typed in differs|configured, removed)`, "tunnel mode gre multipoint", "bug: a multipoint tunnel has no destination, and the CLI waits for one"},
 	{`docs/tunnels\.md#\d+.*: (block "interface geneve7"|order of|typed in differs|configured, removed)`, "interface geneve7", "bug: \"interface geneveN\" cannot be created from the CLI"},
 	{`docs/configuration\.md#\d+.*: (block "port-channel 2|"port-channel 2|"interface eth5 / channel-group|order of|typed in differs|configured, removed|removing everything)`, "port-channel 2 link-monitor arp", "bug: ARP monitoring of a port-channel needs its interval and its target at once, to add and to remove"},
 	{`docs/monitoring\.md#\d+.*: (block "(ip http|username)|"(ip http|username)|order of|typed in differs|configured, removed|removing everything)`, "ip http metrics", "bug: the web listener and its first user need each other"},
@@ -671,9 +669,7 @@ var diffKnown = []struct{ match, has, why string }{
 	{`key chain \S+ / key \d+: removed and typed again`, "", "bug: a key used by an interface cannot be typed again line by line"},
 	{`/ vrrp \d+ address-family ipv[46]: removed and typed again`, "", "bug: a VRRP group is refused until it has its address, so lines before that are lost"},
 	{`interface \d+\.\d+\.\d+\.\d+ / `, "", "an interface named by its address, from old JSON files, cannot be typed (TestDiffAddressSelectorCannotBeCreated)"},
-	{`docs/interfaces\.md#\d+: .*ip address 192\.168\.1\.1 255\.255\.255\.0: removed and typed again`, "secondary", "without the primary address the first secondary becomes the primary, which the address typed again replaces"},
 	{`docs/configuration\.md#\d+: .*ipv6 dhcp client pd: removed and typed again`, "ipv6 dhcp client pd", "\"no ipv6 dhcp client pd\" takes the \"ipv6 address autoconfig\" that it implied"},
-	{`docs/configuration\.md#\d+: ipv6 router ospf \d+ / area \S+ nssa no-summary default-information-originate: "no area`, "nssa no-summary default-information-originate", "\"no\" with options removes the options and keeps the area's type, as documented"},
 	{`docs/firewall\.md#\d+: (order of|typed in differs)`, "zone-pair", "the zones come back in the order they were typed: the same firewall"},
 }
 
@@ -775,7 +771,11 @@ func removeBlocks(t *testing.T, g *modelRig, blocks []*cfgLine) (left map[string
 			if it.line == "" {
 				out = g.session(t, negated(it.block), "end")
 			} else {
-				out = g.session(t, it.block, negated(it.line), "end")
+				no := negated(it.line)
+				if strings.TrimPrefix(it.line, "no ") == "cdp enable" {
+					no = "default cdp enable" // both forms are settings
+				}
+				out = g.session(t, it.block, no, "end")
 			}
 			bad := refusals(out)
 			switch {
@@ -877,6 +877,9 @@ func goesWith(line, sibling string) bool {
 		}
 		return tokensHavePrefix(strings.TrimPrefix(sibling, "no "), nb)
 	}
+	if tokensHavePrefix(line, []string{"ip", "router", "isis"}) && strings.HasPrefix(sibling, "isis ") {
+		return true // these lines put the interface into IS-IS by themselves (negateCascade)
+	}
 	return strings.HasPrefix(line, "vrf forwarding ") && (strings.HasPrefix(sibling, "ip address ") || strings.HasPrefix(sibling, "ipv6 address "))
 }
 
@@ -901,7 +904,7 @@ func wholeNeighbor(line string) []string {
 // just the absence of the line. OSPF keeps "no passive-interface X", which means
 // something under "passive-interface default".
 func ownNo(b *cfgLine, line string) bool {
-	return line == "bgp default ipv4-unicast" || line != "passive-interface default" && strings.Contains(b.text, "router ospf") &&
+	return line == "bgp default ipv4-unicast" || strings.TrimPrefix(line, "no ") == "cdp enable" || line != "passive-interface default" && strings.Contains(b.text, "router ospf") &&
 		strings.HasPrefix(strings.TrimPrefix(line, "no "), "passive-interface ")
 }
 

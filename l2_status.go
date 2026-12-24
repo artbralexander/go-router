@@ -142,6 +142,7 @@ func atoiDef(s string) int { n, _ := strconv.ParseInt(strings.TrimSpace(s), 0, 6
 
 func collectL2(cfg *Config, src l2Source) L2Status {
 	var st L2Status
+	cfg = dot1xOverlay(cfg) // the VLANs of authorized hosts (dot1x_ports.go)
 	l := cfg.L2
 	if l == nil {
 		l = &L2Config{}
