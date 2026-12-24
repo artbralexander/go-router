@@ -375,7 +375,7 @@ func TestLinkEventScope(t *testing.T) {
 		state: "Point-To-Point", nbrs: map[netip.Addr]*ospfNbr{}, helloAt: time.Now().Add(time.Hour)}
 	o.attach(un, 0)
 	o.ldps.since = map[string]time.Time{"eth1": time.Now().Add(-time.Hour)}
-	o.links.up = func(int) bool { return false }
+	o.followLinks(func(int) bool { return false })
 	o.linkEvent(8, "eth1", false)
 	if slices.Contains(o.ifaces, un) || len(o.pending) != 1 {
 		t.Error("the unnumbered link is still there")
