@@ -20,6 +20,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -355,6 +356,33 @@ func (l *lateLog) write(p []byte, to func([]byte)) {
 	_ = l.w.do(struct{}{}, false, func() error { to(line); return nil })
 }
 
+// logExitWait is how long the process stays for log lines on their way when it ends.
+const logExitWait = time.Second
+
+// flush waits until the console and the file have the lines written so far, or for limit: a
+// console that takes nothing must not keep the router from ending.
+func (h *logHub) flush(limit time.Duration) {
+	t := time.NewTimer(limit)
+	defer t.Stop()
+	qs := []<-chan struct{}{h.conq.w.flushed()}
+	if f := h.persistent(); f != nil {
+		qs = append(qs, f.q.w.flushed())
+	}
+	for _, q := range qs {
+		select {
+		case <-q:
+		case <-t.C:
+			return
+		}
+	}
+}
+
+// exit is os.Exit with the last lines, which say why.
+func (h *logHub) exit(code int) {
+	h.flush(logExitWait)
+	os.Exit(code)
+}
+
 type logHandler struct {
 	hub   *logHub
 	inner slog.Handler
@@ -613,7 +641,16 @@ func openRotFile(p *LogPersistent) (*rotFile, error) {
 	if fi != nil {
 		r.n = int(fi.Size())
 	}
+	r.catchCrash()
 	return r, nil
+}
+
+// catchCrash makes the Go runtime write a panic that ends the process to the file too, after
+// the lines before it. The console gets it in any case.
+func (r *rotFile) catchCrash() {
+	if err := debug.SetCrashOutput(r.f, debug.CrashOptions{}); err != nil {
+		r.err = err.Error()
+	}
 }
 
 func (r *rotFile) keep() int { return max(r.size/r.fileSize-1, 1) }
@@ -649,6 +686,7 @@ func (r *rotFile) rotate() {
 		return
 	}
 	r.f, r.n = f, 0
+	r.catchCrash()
 	// files beyond what is kept now (the size was lowered)
 	for i := keep + 1; ; i++ {
 		if os.Remove(fmt.Sprintf("%s.%d", base, i)) != nil {
@@ -662,6 +700,7 @@ func (r *rotFile) close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.f != nil {
+		_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
 		r.f.Sync()
 		r.f.Close()
 		r.f = nil

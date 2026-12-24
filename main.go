@@ -153,6 +153,7 @@ func main() {
 	}
 	// console, buffer, syslog servers and the persistent file (syslog.go)
 	slog.SetDefault(slog.New(logs.handler(level)))
+	defer logs.flush(logExitWait)
 
 	rolledBack := false
 	cfgMgr(*cfgPath).checkUnconfirmed() // a confirmed commit on trial when the router stopped
@@ -168,7 +169,7 @@ func main() {
 			var err error
 			if cfg, err = loadStartup(*cfgPath); err != nil {
 				slog.Error("config", "err", err)
-				os.Exit(1)
+				logs.exit(1)
 			}
 		}
 		reload, err := run(cfg, *cfgPath, strict)
@@ -192,7 +193,7 @@ func main() {
 				}
 			}
 			slog.Error("fatal", "err", err)
-			os.Exit(1)
+			logs.exit(1)
 		}
 		if !reload {
 			return

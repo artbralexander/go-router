@@ -311,6 +311,10 @@ it cannot take them (a serial console with flow control, a slow or full disk). L
 are dropped, and `log lines lost, the output was blocked` with their number (`lines`) follows
 when it goes on. The buffer and the syslog servers have them.
 
+When the router ends, it waits for the lines on their way, a second at most, so that the last one,
+which says why, is on the console and in the file. A crash of the program (`panic:` and the stack)
+is written to the persistent log too, after the lines before it.
+
 `show logging` prints the destinations with their counters, then the buffer;
 `show logging persistent` the last 500 lines of the files; `clear logging` empties the
 buffer (privilege 15). JSON: `GET /api/logging`.
