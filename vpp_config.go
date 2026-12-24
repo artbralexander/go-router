@@ -391,6 +391,14 @@ func vppBaseModes(c *Config) map[string]string {
 			set(name, "mpls bgp forwarding: mpls forwarding backend "+b)
 		}
 	}
+	// LISP (lisp_dp.go): the ports of its locators and of its EIDs
+	if ts := lispPortTables(c); len(ts) > 0 {
+		for _, p := range v.Ports {
+			if ts[c.vrfOf(p.Name)] {
+				set(p.Name, "LISP (tunnels in the kernel)")
+			}
+		}
+	}
 	// L2VPN's pseudowires are eBPF programs on the kernel's devices
 	// (l2vpn_bpf.go): the attachment circuits, and the decapsulation on every
 	// MPLS interface, which VPP would otherwise receive and drop

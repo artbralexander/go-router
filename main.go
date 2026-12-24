@@ -417,6 +417,9 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	if cfg.LANGuard == nil {
 		guardCleanupStale() // languard_linux.go
 	}
+	if cfg.LISP == nil || cfg.LISP.Shutdown {
+		lispCleanupStale() // lisp_dp_linux.go
+	}
 	tcCleanupStale(cfg) // mirroring, storm control, private VLANs, CDP and UDLD (tcprog_linux.go)
 	if runtime.GOOS == "linux" {
 		ipsecStartup(cfg) // SAs, tunnels and guard routes of an earlier run (ipsec_run.go)

@@ -178,6 +178,9 @@ func (c *cliCtx) printLISPEntry(e LISPCacheEntry) {
 		return
 	}
 	c.printLISPLocators(e.Locators, "  ", true)
+	if e.Packets > 0 {
+		fmt.Fprintf(c.out, "  Encapsulated: %d packets, %d bytes\n", e.Packets, e.Bytes)
+	}
 }
 
 func (c *cliCtx) printLISPLocators(ls []LISPLocatorStatus, in string, age bool) {
@@ -296,6 +299,26 @@ func (c *cliCtx) printLISP(st LISPStatus, s lispShow) {
 	w("Locator table: %s; control socket: %s", table, st.Listening)
 	w("xTR-ID: %s", st.XTRID)
 	w("RLOC probing: %s", onOff(st.Probing))
+	f := st.Forwarding
+	switch {
+	case f.State == "ebpf" && f.Problem == "":
+		w("Forwarding: kernel (eBPF, VXLAN-GPE device %s)", lispEncapDev)
+	case f.Problem != "":
+		w("Forwarding: %s: %s", f.State, f.Problem)
+	default:
+		w("Forwarding: off (no instance has an eid-table and a role)")
+	}
+	for _, i := range f.Interfaces {
+		if s.instance == "" || s.instance == strconv.Itoa(int(i.Instance)) {
+			w("  %s: %s, MTU %d; encapsulated %d packets, %d bytes; decapsulated %d packets, %d bytes", i.Name, lispTableText(i.Table), i.MTU,
+				i.OutPackets, i.OutBytes, i.InPackets, i.InBytes)
+		}
+	}
+	for _, i := range f.Idle {
+		if s.wants(i.Family, i.Instance) {
+			w("  IID %d %s: not forwarded: %s", i.Instance, lispFamText[i.Family], i.Reason)
+		}
+	}
 	for _, i := range st.Instances {
 		if !s.wants(i.Family, i.Instance) {
 			continue

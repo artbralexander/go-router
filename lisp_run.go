@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -24,6 +25,7 @@ var lispNonceFile = "/var/lib/bgprouter/lisp-nonces.json"
 
 type lispRunner struct {
 	eng    *lispEngine
+	dp     *lispDP // nil: this system has none
 	vrf    string
 	binder *vrfBinder
 
@@ -40,7 +42,18 @@ type lispRan struct {
 
 func newLISPRunner(p *lispPlan) *lispRunner {
 	s := &lispRunner{vrf: p.LocatorVRF}
-	s.eng = newLISPEngine(lispEnv{send: s.send, source: func(to netip.Addr) netip.Addr { return routeSource(to, p.LocatorVRF) }})
+	s.eng = newLISPEngine(lispEnv{send: s.send,
+		changed: func() {
+			if s.dp != nil {
+				s.dp.changed()
+			}
+		},
+		release: func(k lispKey, ps [][]byte) {
+			if s.dp != nil {
+				s.dp.release(k, ps)
+			}
+		},
+		source: func(to netip.Addr) netip.Addr { return routeSource(to, p.LocatorVRF) }})
 	s.binder = newVRFBinder("lisp", svcVRFs{orStr(p.LocatorVRF, svcVRFDefault)}, udpOpener(s.listen, s.serve))
 	return s
 }
@@ -153,16 +166,39 @@ func (r *Router) lispUnit() *unit {
 		}
 		return c.LISP
 	}
+	tables := func(c *Config) map[string]uint32 { // of the VRFs LISP uses
+		m := map[string]uint32{}
+		for _, v := range c.VRFs {
+			for _, in := range c.LISP.Instances {
+				for _, s := range []*LISPService{in.IPv4, in.IPv6} {
+					if s != nil && s.Table == v.Name {
+						m[v.Name] = v.Table
+					}
+				}
+			}
+			if c.LISP.LocatorVRF == v.Name {
+				m[v.Name] = v.Table
+			}
+		}
+		return m
+	}
 	return &unit{name: "lisp", class: classProtocol,
 		spec: func(c *Config) any {
 			if l := on(c); l != nil {
-				return l
+				return struct {
+					L *LISPConfig
+					T map[string]uint32
+				}{l, tables(c)}
 			}
 			return nil
 		},
 		start: func(c *Config) error {
 			p := planLISP(on(c))
 			s := newLISPRunner(p)
+			if ops := newLISPOps(); ops != nil {
+				t := tables(c)
+				s.dp = newLISPDP(s.eng, ops, r.ribOf, func(v string) uint32 { return t[v] })
+			}
 			s.load()
 			s.eng.setAddrs(lispKernelAddrs(p.LocatorVRF))
 			r.setService(func() { r.lisp = s })
@@ -177,11 +213,17 @@ func (r *Router) lispUnit() *unit {
 			})
 			s.eng.configure(p)
 			r.launch("lisp", "lisp", s.Run)
+			if s.dp != nil {
+				r.launch("lisp", "lisp data plane", s.dp.Run)
+			}
 			return nil
 		},
 		restart: func(old, new *Config) string {
 			if old.LISP.LocatorVRF != new.LISP.LocatorVRF {
 				return "the locator table changed"
+			}
+			if !maps.Equal(tables(old), tables(new)) {
+				return "a VRF's table changed"
 			}
 			return ""
 		},
@@ -236,8 +278,15 @@ func (a *allowList) lisp() {
 	if p == nil {
 		return
 	}
+	data := false
+	for _, in := range p.Insts {
+		data = data || in.Table != "" && (in.S.ETR || in.S.PETR)
+	}
 	for _, m := range a.boundMatches(svcVRFs{orStr(p.LocatorVRF, svcVRFDefault)}) {
 		a.add("lisp control", "%sudp dport %d", m, lispControlPort)
+		if data {
+			a.add("lisp data", "%sudp dport %d", m, lispDataPort)
+		}
 	}
 }
 
@@ -253,6 +302,7 @@ type LISPStatus struct {
 	Locators   []LISPLocatorStatus  `json:"remote_locators"` // the probed ones
 	Pending    int                  `json:"pending_requests"`
 	Counters   lispStats            `json:"counters"`
+	Forwarding LISPForwarding       `json:"forwarding"`
 }
 
 type LISPInstanceStatus struct {
@@ -311,6 +361,8 @@ type LISPCacheEntry struct {
 	Created  time.Time           `json:"created"`
 	Expires  time.Time           `json:"expires"` // zero: never
 	Used     time.Time           `json:"used"`
+	Packets  uint64              `json:"encapsulated_packets"`
+	Bytes    uint64              `json:"encapsulated_bytes"`
 	Locators []LISPLocatorStatus `json:"locators"`
 }
 
@@ -465,7 +517,7 @@ func (e *lispEngine) status() LISPStatus {
 	return st
 }
 
-func (e *lispEngine) cacheStatus() []LISPCacheTable {
+func (e *lispEngine) cacheStatus(counts map[lispEID][2]uint64) []LISPCacheTable {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	out := []LISPCacheTable{}
@@ -479,7 +531,9 @@ func (e *lispEngine) cacheStatus() []LISPCacheTable {
 	for _, eid := range e.cache.keys() {
 		x, _ := e.cache.get(eid)
 		if i, ok := at[lispKeyOf(eid)]; ok {
-			out[i].Entries = append(out[i].Entries, e.entryStatus(x))
+			c := e.entryStatus(x)
+			c.Packets, c.Bytes = counts[eid][0], counts[eid][1]
+			out[i].Entries = append(out[i].Entries, c)
 		}
 	}
 	return out
@@ -609,22 +663,39 @@ func (r *Router) lispEngine() *lispEngine {
 	return r.lisp.eng
 }
 
+func (r *Router) lispDP() *lispDP {
+	r.svcMu.Lock()
+	defer r.svcMu.Unlock()
+	if r.lisp == nil {
+		return nil
+	}
+	return r.lisp.dp
+}
+
 func (r *Router) lispAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/lisp", func(w http.ResponseWriter, _ *http.Request) {
 		r.svcMu.Lock()
 		s := r.lisp
 		r.svcMu.Unlock()
 		if s == nil {
-			js(w, LISPStatus{Instances: []LISPInstanceStatus{}, Locators: []LISPLocatorStatus{}})
+			js(w, LISPStatus{Instances: []LISPInstanceStatus{}, Locators: []LISPLocatorStatus{}, Forwarding: LISPForwarding{State: "off", Interfaces: []LISPInterface{}}})
 			return
 		}
 		st := s.eng.status()
 		st.Listening = s.binder.listeners(svcVRFs{orStr(s.vrf, svcVRFDefault)})[0].State
+		st.Forwarding = LISPForwarding{State: "unavailable", Problem: "no data plane on this system", Interfaces: []LISPInterface{}}
+		if s.dp != nil {
+			st.Forwarding, _ = s.dp.status()
+		}
 		js(w, st)
 	})
 	mux.HandleFunc("/api/lisp/map-cache", func(w http.ResponseWriter, _ *http.Request) {
 		if e := r.lispEngine(); e != nil {
-			js(w, e.cacheStatus())
+			var n map[lispEID][2]uint64
+			if d := r.lispDP(); d != nil {
+				_, n = d.status()
+			}
+			js(w, e.cacheStatus(n))
 			return
 		}
 		js(w, []LISPCacheTable{})

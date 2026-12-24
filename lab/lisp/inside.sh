@@ -181,6 +181,8 @@ tunnelled() {
   sleep 0.5; "$@" >/dev/null 2>&1; wait $p; o=$?
   [ $o = 0 ] || { echo "no packet from $s to $d"; return 1; }
 }
+# ping FROM SOURCE TO: three answers, through the tunnel
+png() { h "$1" ping -c3 -i0.2 -W1 -I "$2" "$3"; }
 lig() { # NS EID RLOC FROM: the mapping of EID has the locator and came from there
   has "$1" "lig $2" "Mapping information for EID $2 from $4 " "^  $3 .* up "
 }
@@ -243,6 +245,71 @@ X
   wait_for 40 "lispers.net finds a and sends through the tunnel" tunnelled 192.0.2.4 192.0.2.1 5 h l ping -c3 -W1 -I 10.4.0.1 10.1.0.1
   wait_for 40 "lispers.net does the same for IPv6 EIDs" tunnelled 192.0.2.4 192.0.2.1 5 h l ping -c3 -W1 -I 2001:db8:d::1 2001:db8:a::1
 
+  section "Packets between bgprouter and the others"
+  for x in "OOR 10.3.0.1 2001:db8:c::1" "lispers.net 10.4.0.1 2001:db8:d::1" "bgprouter 10.2.0.1 2001:db8:b::1"; do
+    set -- $x
+    wait_for 60 "a to $1 and back: IPv4 EIDs" png a 10.1.0.1 "$2"
+    wait_for 60 "a to $1 and back: IPv6 EIDs" png a 2001:db8:a::1 "$3"
+  done
+  check "a uses the kernel" has a "show lisp" "Forwarding: kernel" "lisp0: EID-table default, MTU 1444"
+  sleep 12
+  check "a counted them" has a "show ip lisp map-cache" "^10.3.0.0/16" "Encapsulated: [0-9]+ packets"
+  check "large packets are fragmented or refused before the tunnel" h a ping -c3 -i0.2 -W1 -s 3000 -I 10.1.0.1 10.3.0.1
+  check "the path MTU is told" sh -c "ip netns exec a ping -c2 -W1 -M do -s 1440 -I 10.1.0.1 10.2.0.1 2>&1 | grep -Ei 'mtu ?[=:]? ?1444'"
+  timeout 6 tcpdump -c2 -lnnXi u 'src 192.0.2.1 and udp dst port 4341' >/tmp/hdr 2>/dev/null & p=$!
+  sleep 0.5; png a 10.1.0.1 10.3.0.1 >/dev/null; wait $p
+  # IPv4 header, UDP header without a checksum, LISP header without the GPE bits
+  check "the header is a LISP header without a checksum" sh -c "grep -A3 '4341: ' /tmp/hdr | grep -Eq '0x0010: +c000 0203 .... 10f5 .... 0000 0000 0000' || { cat /tmp/hdr; false; }"
+  h b sh -c 'iperf3 -s -B 10.2.0.1 -1 >/dev/null 2>&1 &'
+  check "TCP between two bgprouters" h a iperf3 -c 10.2.0.1 -B 10.1.0.1 -t 3 -f m
+  check "nobody else's packets come out of the tunnel" has b "show lisp" "Forwarding: kernel"
+
+  section "An instance in a VRF"
+  for x in "a 1 10.7.1 2001:db8:71" "b 2 10.7.2 2001:db8:72"; do
+    set -- $x
+    conf $1 "vrf definition red" "address-family ipv4" "address-family ipv6" >/dev/null
+    h $1 sh -c "ip netns add $1h; ip link add lan type veth peer name eth0 netns $1h; ip -n $1h link set eth0 up; ip -n $1h addr add $3.9/24 dev eth0; ip -n $1h -6 addr add $4::9/64 dev eth0 nodad; ip -n $1h route add default via $3.1; ip -n $1h -6 route add default via $4::1"
+    conf $1 "interface lan" "vrf forwarding red" "ip address $3.1 255.255.255.0" "ipv6 address $4::1/64" "no shutdown" >/dev/null
+    conf $1 "router lisp" "instance-id 7" "service ipv4" "eid-table vrf red" "database-mapping $3.0/24 locator-set L" "service ipv6" "eid-table vrf red" "database-mapping $4::/64 locator-set L" >/dev/null
+  done
+  conf m "router lisp" "site A" "eid-record instance-id 7 10.7.1.0/24" "eid-record instance-id 7 2001:db8:71::/64" >/dev/null
+  conf m "router lisp" "site B" "eid-record instance-id 7 10.7.2.0/24" "eid-record instance-id 7 2001:db8:72::/64" >/dev/null
+  wait_for 60 "hosts in the VRF reach each other: IPv4" png ah 10.7.1.9 10.7.2.9
+  wait_for 60 "hosts in the VRF reach each other: IPv6" png ah 2001:db8:71::9 2001:db8:72::9
+  wait_for 20 "the router itself in the VRF" h a ping -c3 -i0.2 -W1 -I red -I 10.7.1.1 10.7.2.9
+  check "not from the default table" sh -c "! ip netns exec a ping -c2 -W1 -I 10.1.0.1 10.7.2.9"
+  check "the instance is on the wire" tunnelled 2001:db8:f::1 2001:db8:f::2 5 png ah 10.7.1.9 10.7.2.9
+  conf a "router lisp" "no instance-id 7" >/dev/null
+  wait_for 20 "without the instance nothing is left of it" sh -c "! ip netns exec a sh -c 'ip link; ip rule; ip -6 rule' | grep -E 'lisp7|10.7.1|1275068423'"
+  conf b "router lisp" "no instance-id 7" >/dev/null
+
+  section "A proxy for the rest of the world"
+  # x is no LISP site: it reaches EIDs through the proxy ITR p, and sites reach it through the proxy ETR p
+  site p 5; ip netns add x
+  ip link add ux type veth peer name eth0 netns x; ip link set ux netns p; ip -n p link set ux up; ip -n p addr add 198.51.100.1/24 dev ux
+  ip -n x link set eth0 up; ip -n x addr add 198.51.100.9/24 dev eth0; ip -n x route add default via 198.51.100.1
+  router p 5 <<'X'
+router lisp
+ instance-id 0
+  service ipv4
+   eid-table default
+   itr map-resolver 192.0.2.100
+   proxy-itr 192.0.2.5
+   proxy-etr
+   map-cache 10.0.0.0/8 map-request
+  exit-service-ipv4
+ exit-instance-id
+exit-router-lisp
+X
+  conf a "router lisp" "instance-id 0" "service ipv4" "use-petr 192.0.2.5" >/dev/null
+  wait_for 30 "the proxy ITR has a route to the EIDs" has p "show ip route" "^l .*10.0.0.0/8 .*lisp0"
+  h x tcpdump -c3 -lnni eth0 icmp >/tmp/x 2>/dev/null &
+  wait_for 60 "x reaches a's EID through the proxies" png x 198.51.100.9 10.1.0.1
+  check "a sends to the proxy ETR" tunnelled 192.0.2.1 192.0.2.5 5 png x 198.51.100.9 10.1.0.1
+  wait_for 60 "x reaches OOR's EID through the proxy ITR" tunnelled 192.0.2.5 192.0.2.3 5 png x 198.51.100.9 10.3.0.1
+  conf a "router lisp" "instance-id 0" "service ipv4" "no use-petr 192.0.2.5" >/dev/null
+
+  section "Changes"
   conf a "router lisp" "loc-reach-algorithm rloc-probing" "instance-id 0" "service ipv4" "map-cache 10.3.0.0/16 192.0.2.3 priority 1 weight 1" "map-cache 10.4.0.0/16 192.0.2.4 priority 1 weight 1" "map-cache 10.99.0.0/16 192.0.2.99 priority 1 weight 1" >/dev/null
   wait_for 90 "OOR answers our RLOC probes" has a "show lisp" "192.0.2.3 up .*rtt"
   wait_for 90 "lispers.net answers our RLOC probes" has a "show lisp" "192.0.2.4 up .*rtt"
@@ -353,8 +420,11 @@ X
   stopm
 fi
 
+section "Taking it back"
+conf a "no router lisp" >/dev/null
+wait_for 20 "nothing is left in the kernel" sh -c "! ip netns exec a sh -c 'ip link; ip rule; ip -6 rule; nft list tables; tc filter show dev eth0 ingress' | grep -Ei 'lisp|lookup 12750|from 10\\.'"
 section "Logs"
-for n in a b; do check "$n: no panic, no error" sh -c "! grep -E 'panic|ERROR|level=WARN.*lisp' /run/$n/log"; done
+for n in a b p; do [ -d /run/$n ] || continue; check "$n: no panic, no error" sh -c "! grep -E 'panic|ERROR|level=WARN.*lisp' /run/$n/log"; done
 echo "passed: $pass  failed: $failed"
 if [ -n "${HOLD:-}" ]; then sleep infinity; fi
 [ "$failed" = 0 ]

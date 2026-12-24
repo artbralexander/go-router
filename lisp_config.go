@@ -448,6 +448,27 @@ func planLISP(l *LISPConfig) *lispPlan {
 	return p
 }
 
+// lispPortTables are the tables ("" is the default one) whose packets go in or out of
+// LISP tunnels. VPP has a LISP plugin, but a packet without a mapping goes to the
+// plugin's own control plane there and nobody else can have it, so the kernel forwards.
+func lispPortTables(c *Config) map[string]bool {
+	p := planLISP(c.LISP)
+	if p == nil {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, in := range p.Insts {
+		if in.Table != "" && (in.itr() || in.S.ETR || in.S.PETR) {
+			t := in.Table
+			if t == lispDefaultTable {
+				t = ""
+			}
+			out[t], out[p.LocatorVRF] = true, true
+		}
+	}
+	return out
+}
+
 func mergeLISPService(s LISPService, c *LISPService) LISPService {
 	if c == nil {
 		return s
