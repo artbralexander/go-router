@@ -632,6 +632,7 @@ func TestLISPRegistrationsRefused(t *testing.T) {
 	count(0, "more specific without accept-more-specifics")
 	send("k", 4, 1, "10.1.1.0/24", "10.3.0.0/16")
 	count(1, "a prefix of a site with another key")
+	send("k", 40, 1, "10.1.1.0/24", "10.3.0.0/16")
 	send("k", 4, 1, "10.1.1.0/24", "10.3.0.0/16")
 	send("k", 4, 1, "10.1.2.0/24")
 	count(1, "the same nonce again")
@@ -798,5 +799,51 @@ func TestLISPSameNonces(t *testing.T) {
 	n.run(5 * time.Second)
 	if ms.ms.count != 4 || ms.stats.Replays != 0 {
 		t.Errorf("%d registrations, %d replays", ms.ms.count, ms.stats.Replays)
+	}
+}
+
+// lispers.net numbers its registrations from the same constant every minute. They are taken
+// while nothing says that the router can do better.
+func TestLISPConstantNonce(t *testing.T) {
+	n := newLISPNet(t)
+	ms := n.router("ms", lispMSText, "192.0.2.100")
+	send := func(nonce uint64, prefix, rloc string, ttl uint32) {
+		m := &lispRegister{Type: lispMapRegister, Nonce: nonce, Alg: lispAlgSHA256, HasID: true, XTRID: [16]byte{1}, Records: []lispRecord{{TTL: ttl, EID: lispEID{0, pfx(prefix)}}}}
+		if ttl > 0 {
+			m.Records[0].Locators = []lispLocator{{Priority: 1, Weight: 1, Local: true, Reach: true, Addr: ip(rloc)}}
+		}
+		ms.input(m.encode("k", true), netip.MustParseAddrPort("192.0.2.9:4342"), ip("192.0.2.100"))
+	}
+	at := func() string {
+		m, _ := ms.ms.regs.get(lispEID{0, pfx("10.2.0.0/16")})
+		for _, r := range m {
+			return r.Record.Locators[0].Addr.String()
+		}
+		return "none"
+	}
+	for range 30 { // two messages, each with its own number
+		send(1, "10.1.1.0/24", "192.0.2.9", 3)
+		send(2, "10.2.0.0/16", "192.0.2.9", 3)
+		n.now = n.now.Add(time.Minute)
+		ms.tick()
+	}
+	if ms.ms.count != 2 || ms.stats.Replays != 0 {
+		t.Fatalf("%d registrations, %d replays", ms.ms.count, ms.stats.Replays)
+	}
+	send(2, "10.2.0.0/16", "192.0.2.10", 3)
+	if at() != "192.0.2.10" {
+		t.Errorf("a new locator with the old number: %s", at())
+	}
+	// once it counts, an old message is a replay again
+	send(3, "10.2.0.0/16", "192.0.2.11", 3)
+	send(2, "10.2.0.0/16", "192.0.2.10", 3)
+	send(3, "10.2.0.0/16", "192.0.2.10", 3)
+	if at() != "192.0.2.11" || ms.stats.Replays != 2 {
+		t.Errorf("after a replay: %s, %d replays", at(), ms.stats.Replays)
+	}
+	n.now = n.now.Add(lispNonceKeep + time.Minute)
+	ms.tick()
+	if len(ms.ms.senders)+len(ms.ms.seen) > 0 {
+		t.Errorf("%d senders and %d nonces are kept", len(ms.ms.senders), len(ms.ms.seen))
 	}
 }

@@ -46,6 +46,16 @@ type lispNonceKey struct {
 	nonce uint64
 }
 
+// lispSender is what is known of the nonces of one message of a router (its first prefix
+// tells its messages apart). lispers.net numbers them from the same constant every time:
+// while a router has never sent another nonce, the same one is no sign of a replay.
+type lispSender struct {
+	nonce   uint64
+	changed bool
+	warned  bool
+	at      time.Time
+}
+
 type lispMS struct {
 	on    [2]bool
 	recs  lispTable[lispSiteRec]
@@ -55,12 +65,14 @@ type lispMS struct {
 	// taken again; last the highest of each router, for sites with "nonce-check strict"
 	seen    map[lispNonceKey]time.Time
 	last    map[string]uint64
+	senders map[string]*lispSender
 	warn    time.Time
 	unsaved bool // last changed
 }
 
 func (ms *lispMS) init() {
 	ms.seen, ms.last = map[lispNonceKey]time.Time{}, map[string]uint64{}
+	ms.senders = map[string]*lispSender{}
 }
 
 func (ms *lispMS) configure(p *lispPlan, now time.Time) {
@@ -117,11 +129,16 @@ func (ms *lispMS) tick(_ *lispEngine, now time.Time) {
 			delete(ms.seen, k)
 		}
 	}
+	for k, x := range ms.senders {
+		if now.Sub(x.at) > lispNonceKeep {
+			delete(ms.senders, k)
+		}
+	}
 }
 
 // replayed tells whether a registration was seen before. RFC 9301 wants nonces that only
 // increase; many ETRs send random ones, so by default a nonce is only refused the second
-// time. fixed is the router's identity as far as the authentication covers it.
+// time, unless the router never sends another. fixed is the router's identity as far as the authentication covers it.
 func (ms *lispMS) replayed(s *LISPSite, m *lispRegister, fixed string, now time.Time) bool {
 	if s.StrictNonce {
 		k := s.Name + " " + fixed
@@ -131,8 +148,24 @@ func (ms *lispMS) replayed(s *LISPSite, m *lispRegister, fixed string, now time.
 		ms.last[k], ms.unsaved = m.Nonce, true
 	}
 	k := lispNonceKey{s.Name + " " + fixed, m.Nonce}
+	id := k.site + " " + m.Records[0].EID.String()
+	x := ms.senders[id]
 	if _, ok := ms.seen[k]; ok {
-		return true
+		if x == nil || x.changed || x.nonce != m.Nonce {
+			return true
+		}
+		if ms.seen[k], x.at = now, now; !x.warned {
+			x.warned = true
+			slog.Warn("lisp: this router always sends the same nonce, so its registrations can be replayed", "site", s.Name, "router", fixed)
+		}
+		return false
+	}
+	if x == nil && len(ms.senders) < lispMaxRegs {
+		x = &lispSender{nonce: m.Nonce}
+		ms.senders[id] = x
+	}
+	if x != nil {
+		x.changed, x.at = x.changed || x.nonce != m.Nonce, now
 	}
 	if len(ms.seen) >= lispMaxNonces { // about 140 routers for a day: the oldest hour goes
 		for c, t := range ms.seen {

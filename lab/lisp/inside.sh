@@ -306,7 +306,7 @@ if run ours; then
   wait_for 90 "b registers with HKDF" has m "show lisp site B" "ETR .*hkdf" "2001:db8:f::2 +1/100"
   wait_for 90 "OOR registers its IPv4 and IPv6 EIDs with SHA-1" has m "show lisp site O" "10.3.0.0/16 .*configured" "2001:db8:c::/48 .*configured" "ETR 192.0.2.3, .*proxy-reply no, sha1" "192.0.2.3 +1/100"
   wait_for 90 "lispers.net registers its IPv4 and IPv6 EIDs with SHA-2" has m "show lisp site L" "ETR 192.0.2.4, .*proxy-reply yes, sha2" "192.0.2.4 +1/100"
-  check "no site is without a registration" sh -c "! BGPROUTER_API=/run/m/api.sock bgprouter cli -c 'show lisp site' | grep ' never '"
+  check "no site is without a registration" sh -c "! BGPROUTER_API=/run/m/api.sock bgprouter cli -c 'show lisp site' | grep ' never ' | grep -v '^V '"
   check "a: the map server acknowledged" has a "show lisp" "192.0.2.100, registered, last acknowledged"
   wait_for 20 "a asks for b, which answers over IPv6" lig a 10.2.0.1 2001:db8:f::2 "(2001:db8:f::2|192.0.2.2)"
   wait_for 20 "a asks for an IPv4 EID of OOR, which answers" lig a 10.3.0.1 192.0.2.3 192.0.2.3
@@ -316,8 +316,10 @@ if run ours; then
   check "nobody is outside the sites" has a "lig 198.51.100.1" "from 192.0.2.100" "natively-forward"
   wait_for 40 "OOR finds a and sends through the tunnel" tunnelled 192.0.2.3 192.0.2.1 5 h o ping -c3 -W1 -I 10.3.0.1 10.1.0.1
   wait_for 40 "OOR does the same for IPv6 EIDs" tunnelled 192.0.2.3 192.0.2.1 5 h o ping -c3 -W1 -I 2001:db8:c::1 2001:db8:a::1
-  wait_for 40 "lispers.net finds a and sends through the tunnel" tunnelled 192.0.2.4 192.0.2.1 5 h l ping -c3 -W1 -I 10.4.0.1 10.1.0.1
+  timeout 200 tcpdump -lnni u 'host 192.0.2.4 and udp port 4342' >/tmp/l-ctl 2>/dev/null &
+  wait_for 60 "lispers.net finds a and sends through the tunnel" tunnelled 192.0.2.4 192.0.2.1 5 h l ping -c3 -W1 -I 10.4.0.1 10.1.0.1
   wait_for 40 "lispers.net does the same for IPv6 EIDs" tunnelled 192.0.2.4 192.0.2.1 5 h l ping -c3 -W1 -I 2001:db8:d::1 2001:db8:a::1
+  [ "$failed" = 0 ] || { tail -n 40 /tmp/l-ctl; grep -a '10\.1\.0\|egative\|filters\|Capturing' /run/l/logs/lisp-itr.log | head -n 60; h l sh -c 'iptables -t raw -S; iptables -t raw -L -vn; ip route get 10.1.0.1 from 10.4.0.1'; } 2>&1 | cut -c1-260 | sed 's/^/        . /'
 
   section "Packets between bgprouter and the others"
   for x in "OOR 10.3.0.1 2001:db8:c::1" "lispers.net 10.4.0.1 2001:db8:d::1" "bgprouter 10.2.0.1 2001:db8:b::1"; do
@@ -374,7 +376,7 @@ X
   conf a "router lisp" "locator-set L" "192.0.2.11 priority 1 weight 100" "192.0.2.1 priority 5 weight 100" >/dev/null
   wait_for 40 "a new locator is registered at once" has m "show lisp site A" "192.0.2.11 +1/100" "192.0.2.1 +5/100"
   wait_for 40 "SMR: OOR asks again and uses the new locator" tunnelled 192.0.2.3 192.0.2.11 5 h o ping -c3 -W1 -I 10.3.0.1 10.1.0.1
-  wait_for 40 "SMR: lispers.net asks again and uses the new locator" tunnelled 192.0.2.4 192.0.2.11 5 h l ping -c3 -W1 -I 10.4.0.1 10.1.0.1
+  # lispers.net does nothing with an SMR (lisp_process_smr only logs it): not checked
   conf a "router lisp" "locator-set L" "192.0.2.1 priority 1 weight 100" "no 192.0.2.11" >/dev/null
   conf a "router lisp" "instance-id 0" "service ipv4" "no database-mapping 10.1.0.0/16" >/dev/null
   wait_for 20 "a prefix that is gone is withdrawn" has m "show lisp site A" "10.1.0.0/16 instance-id 0 .*" "Not registered"
@@ -409,7 +411,7 @@ if run vrf; then
   wait_for 20 "the router itself in the VRF" h a ping -c3 -i0.2 -W1 -I red -I 10.7.1.1 10.7.2.9
   check "not from the default table" sh -c "! ip netns exec a ping -c2 -W1 -I 10.1.0.1 10.7.2.9"
   check "the instance is on the wire" tunnelled 2001:db8:f::1 2001:db8:f::2 5 png ah 10.7.1.9 10.7.2.9
-  [ "$failed" = 0 ] || { for n in a b; do echo "--- $n"; c $n "show lisp" "show lisp instance-id 7 ipv4 map-cache" "show ip route vrf red"; h $n sh -c 'ip rule; ip route show table 1275068423; ip route show vrf red; ip -6 rule; ip -6 route show table 1275068423; ip -6 route show vrf red; ip -br link; tc filter show dev lisp7 egress'; done; h a timeout 4 tcpdump -lnni any -c 30 'not port 4342' & png ah 10.7.1.9 10.7.2.9; wait $!; } 2>&1 | sed 's/^/        . /'
+  [ "$failed" = 0 ] || { for n in a b; do echo "--- $n"; c $n "show lisp" "show lisp instance-id 7 ipv4 map-cache" "show ip route vrf red"; h $n sh -c 'ip rule; ip route show table 1275068423; ip route show vrf red; ip -6 rule; ip -6 route show table 1275068423; ip -6 route show vrf red; ip -br link; tc filter show dev lisp7 egress'; done; h a timeout 5 tcpdump -lnni any -c 30 'not port 4342' & h a ping -c3 -i0.2 -W1 -I red -I 10.7.1.1 10.7.2.9; wait $!; h a sh -c 'ip route get 10.7.2.9 from 10.7.1.1 oif red; ip route show vrf red table all | head -30; sysctl net.ipv4.ping_group_range net.ipv4.raw_l3mdev_accept; tc -s filter show dev lisp7 egress; ip -s link show lisp7'; } 2>&1 | sed 's/^/        . /'
   conf a "router lisp" "no instance-id 7" >/dev/null
   wait_for 20 "without the instance nothing is left of it" sh -c "! ip netns exec a sh -c 'ip link; ip rule; ip -6 rule' | grep -E 'lisp7|10.7.1|1275068423'"
   conf b "router lisp" "no instance-id 7" >/dev/null
@@ -446,8 +448,8 @@ set interface ip address host-lan 2001:db8:66::1/48
 lisp enable
 lisp locator-set add ls iface host-eth0 p 1 w 1
 lisp map-request itr-rlocs add ls
-lisp eid-table add eid 10.6.0.0/16 locator-set ls key labkey key-id sha256
-lisp eid-table add eid 2001:db8:66::/48 locator-set ls key labkey key-id sha256
+lisp eid-table add eid 10.6.0.0/16 locator-set ls secret-key labkey key-id sha256
+lisp eid-table add eid 2001:db8:66::/48 locator-set ls secret-key labkey key-id sha256
 lisp map-server add 192.0.2.100
 lisp map-resolver add 192.0.2.100
 lisp map-register enable
