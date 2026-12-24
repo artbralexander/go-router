@@ -574,6 +574,31 @@ func TestMACsecMTU(t *testing.T) {
 	}
 }
 
+// After a restart the ports still have the MTU of the earlier run.
+func TestMACsecMTUAfterRestart(t *testing.T) {
+	c := msConfig(t, "interface eth1\n macsec\ninterface eth1.10\n encapsulation dot1q 10\n ip address 192.0.2.1 255.255.255.0\ninterface eth2\n mtu 9000\n")
+	f := &fakeMTUs{links: map[string]linkMTU{"eth1": {2, 1468}, "eth1.10": {3, 1468}, "eth2": {4, 9000}}}
+	k := f.keeper()
+	k.adoptMACsec(c)
+	k.apply(c.kernelMTUs(), nil)
+	k.adoptMACsec(c)
+	if len(f.cmds) != 0 {
+		t.Errorf("a restart changes MTUs: %v", f.cmds)
+	}
+	k.apply(msConfig(t, "interface eth2\n mtu 9000\n").kernelMTUs(), nil)
+	if f.links["eth1"].mtu != 1500 || f.links["eth1.10"].mtu != 1500 || f.links["eth2"].mtu != 9000 {
+		t.Errorf("without MACsec: %v", f.links)
+	}
+	// one that had another MTU of its own gets that back
+	f.links["eth1"] = linkMTU{2, 1400}
+	k.adoptMACsec(c)
+	k.apply(c.kernelMTUs(), nil)
+	k.apply(map[string]int{}, nil)
+	if f.links["eth1"].mtu != 1400 {
+		t.Errorf("the port's own MTU is lost: %v", f.links)
+	}
+}
+
 func TestMACsecHeldPorts(t *testing.T) {
 	idx := func(string) int { return 5 }
 	if h := macsecHeld(msConfig(t, msPort), idx, nil); !h["eth1"] {

@@ -560,6 +560,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			r.stopUnit("mtu")
 			mtus, own := c.kernelMTUs(), c.selfManaged()
+			kernelMTU.adoptMACsec(c)
 			kernelMTU.apply(mtus, own)
 			r.syncVPPIfaces(c)
 			if len(mtus) > 0 {

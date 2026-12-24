@@ -244,6 +244,25 @@ func (k *mtuKeeper) apply(want map[string]int, selfManaged map[string]bool) {
 	}
 }
 
+// adoptMACsec is for a router that started again with MACsec: the ports have the MTU of the
+// earlier run, which must not be taken for their own. Nobody typed it, so without MACsec
+// they get the default back.
+func (k *mtuKeeper) adoptMACsec(c *Config) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	want := c.kernelMTUs()
+	for _, p := range macsecPorts(c) {
+		for name, mtu := range want {
+			if parent, _, sub := subInterface(name); name != p && (!sub || parent != p) {
+				continue
+			}
+			if cur, ok := k.get(name); ok && cur.mtu == mtu && mtu != ethMTU && k.before[name].index != cur.index {
+				k.before[name] = linkMTU{cur.index, ethMTU}
+			}
+		}
+	}
+}
+
 func (k *mtuKeeper) set(name string, mtu int) {
 	out, err := k.run("ip", "link", "set", "dev", name, "mtu", strconv.Itoa(mtu))
 	if err == nil {

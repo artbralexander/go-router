@@ -212,7 +212,21 @@ clear_frames() { sleep 1; tcpdump -nr /tmp/clear.pcap >/tmp/clear.txt 2>/dev/nul
 secured_since() { [ "$(clear_frames)" = "$1" ] || { tail -20 /tmp/clear.txt; return 1; }; }
 
 echo "== a routed link between two routers =="
-wait_for 30 "the link is secured" secured r1 e1
+ip netns exec wire timeout 40 tcpdump -Uni any -w /tmp/eapol.pcap ether proto 0x888e 2>/dev/null &
+wait_for 30 "the link is secured" secured r1 e1 || {
+	# all that follows needs this link: say why, and stop
+	for r in r1 r2; do
+		echo "--- $r"
+		$r "show macsec interface e1"; $r "show mka sessions detail"; $r "show mka statistics"
+		grep -Ei 'mka|macsec|WARN|ERROR' /tmp/$r.log | head -60
+	done
+	echo "--- the cable"
+	ip -n wire -s -d link show type bridge; ip netns exec wire bridge -d link show
+	tcpdump -enr /tmp/eapol.pcap 2>/dev/null | head -40
+	ip -d link show e1; ip -s link show mo-e1; tc filter show dev e1 ingress; tc filter show dev e1 egress
+	echo "passed: $pass  failed: $failed"
+	exit 1
+}
 c0=$(clear_frames)
 wait_for 10 "on the other side as well" secured r2 e1
 check "with the cipher of the policy" has r1 "show macsec interface e1" 'Cipher : GCM-AES-256'
@@ -229,13 +243,14 @@ check "the counters count" has r1 "show macsec interface e1" 'Received : [1-9][0
 
 echo "== intruders =="
 cat >/tmp/raw.py <<'P'
-import socket, sys
+import socket, sys, time
 # raw.py DEV capture FILE | send FILE | plain DSTMAC
 s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
 s.bind((sys.argv[1], 0))
 if sys.argv[2] == "capture":  # an encrypted frame that arrives at DEV
     s.settimeout(10)
-    while True:
+    end = time.time() + 10
+    while time.time() < end:  # EAPOL arrives all the time
         f, a = s.recvfrom(9000)
         if f[12:14] == b"\x88\xe5" and a[2] != 4:
             open(sys.argv[3], "wb").write(f)
