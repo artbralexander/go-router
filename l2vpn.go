@@ -71,6 +71,9 @@ type L2VPN struct {
 	lastSync    time.Time
 	errs        map[string]string // dataplane errors, by object
 
+	gates   *bdGates     // what EVPN has in the same bridge domains (evpn_multisite_gate.go)
+	foreign map[int]bool // bridge domains whose bridge EVPN makes
+
 	remoteMu sync.Mutex
 	remote   map[nlri]*vplsRemote // best VPLS paths from BGP
 
@@ -143,7 +146,7 @@ func newL2VPN(cfg *Config, ldp *LDP, bgp *BGP, rib *MainRIB, dp l2Dataplane, log
 	l := &L2VPN{log: log, ldp: ldp, bgp: bgp, rib: rib, dp: dp,
 		pws: map[string]*l2pw{}, names: map[string]bool{}, blocks: map[string][]*vplsBlock{},
 		local: map[nlri]localRoute{}, acUp: map[string]bool{}, bridges: map[int]l2BridgePlan{}, xcs: map[string]string{},
-		errs: map[string]string{}, remote: map[nlri]*vplsRemote{}, kick: make(chan struct{}, 1), localAddr: localIPv4}
+		errs: map[string]string{}, remote: map[nlri]*vplsRemote{}, kick: make(chan struct{}, 1), localAddr: localIPv4, gates: newBDGates()}
 	l.l2tp = newL2TPRunner(log, l.Kick)
 	if rib != nil {
 		l.transport = rib.Transport
@@ -164,6 +167,12 @@ func (l *L2VPN) configure(cfg *Config) {
 		l.cfg = &L2VPNConfig{}
 	}
 	l.homes = cfg.vppL2Homes()
+	l.foreign = map[int]bool{}
+	for _, b := range l.cfg.BridgeDomains {
+		if cfg.evpnBridge(b.ID) {
+			l.foreign[b.ID] = true
+		}
+	}
 	l.asn = 0
 	if cfg.BGP != nil {
 		l.asn = cfg.BGP.ASN
@@ -241,6 +250,7 @@ func (l *L2VPN) Run(ctx context.Context) error {
 
 // Stop withdraws everything: routes, pseudowires and dataplane state.
 func (l *L2VPN) Stop() {
+	defer l.gates.attach(nil)
 	l.l2tp.Close()
 	if l.bgp != nil {
 		l.mu.Lock()
@@ -599,6 +609,18 @@ func (l *L2VPN) sync() {
 		remote[n] = x
 	}
 	l.remoteMu.Unlock()
+	gates, ready := l.gates.view(), map[int]int{}
+	defer func() {
+		for id := range gates {
+			for _, p := range l.pws {
+				if p.Bridge == id && l.errs["pw "+p.ID] != "" {
+					delete(gates, id) // it may still forward
+					break
+				}
+			}
+		}
+		l.gates.done(gates, ready)
+	}()
 
 	l.mu.Lock()
 	// attachment circuits
@@ -632,6 +654,9 @@ func (l *L2VPN) sync() {
 		}
 		if p.Kind == "xconnect" && !l.acUp[p.Owner] {
 			p.spec.Status = pwStatusACRxFault | pwStatusACTxFault
+		}
+		if p.Kind == "vfi" && gates[p.Bridge].why(p.Peer) != "" {
+			p.spec.Status = pwStatusNotForwarding
 		}
 		specs[p.ldpID] = p.spec
 	}
@@ -708,11 +733,25 @@ func (l *L2VPN) sync() {
 		} else {
 			l.resolve(p, states, transport[p.Peer])
 		}
+		if p.Kind == "vfi" && p.Bridge != 0 {
+			why := gates[p.Bridge].why(p.Peer)
+			if p.Up || why != "" && p.RemoteLabel != 0 && p.outIdx != 0 {
+				ready[p.Bridge]++
+			}
+			if why != "" {
+				p.Up, p.Reason = false, why
+			}
+		}
 		if old != nil {
 			p.planned, p.plan = old.planned, old.plan
 			p.Since = old.Since
 			if old.Up != p.Up {
 				p.Since = now
+			}
+			if p.Up && !old.Up && p.isLDP() && old.Reason == (bdGate{closed: true}).why(p.Peer) {
+				// this gateway has taken over: what the peer knows of the other one is wrong
+				// (an empty list: all but those learned from here, RFC 4762 section 6.1.1)
+				go l.ldp.SendMACWithdraw(p.ldpID, nil)
 			}
 		} else {
 			p.Since = now
@@ -735,6 +774,9 @@ func (l *L2VPN) sync() {
 	// bridge domains
 	bds := map[int]l2BridgePlan{}
 	for _, b := range l.cfg.BridgeDomains {
+		if l.foreign[b.ID] {
+			continue
+		}
 		bds[b.ID] = l2BridgePlan{VPP: l.homes.bd(b.ID), ID: b.ID, Interfaces: slices.Clone(b.Interfaces), Aging: b.aging()}
 	}
 	for id := range l.bridges {

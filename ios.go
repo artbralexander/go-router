@@ -632,6 +632,7 @@ func buildIOSGrammar() map[string]*cliNode {
 				}
 				return nil
 			}).with(evpnSegmentNode(), evpnInstanceNode())),
+		evpnGlobalNode(), // evpn_multisite_config.go
 		kw("bfd", "Bidirectional Forwarding Detection").enter(modeBFD).set(func(b *iosB, _ []string) error {
 			if b.c.BFD == nil {
 				b.c.BFD = &BFDConfig{}
@@ -3231,6 +3232,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		sep()
 	}
 	if e := c.EVPN; e != nil {
+		if e.Site != 0 {
+			w(0, "evpn multisite border-gateway %d", e.Site)
+		}
 		w(0, "l2vpn evpn")
 		if e.VTEP != "" {
 			w(1, "vtep source %s", e.VTEP)

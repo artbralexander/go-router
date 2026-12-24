@@ -83,7 +83,7 @@ func (c *Config) vppL2Homes() *vppL2Homes {
 		}
 	}
 	for _, b := range l.BridgeDomains {
-		why := h.Core
+		why := orStr(c.manySides(&b), h.Core)
 		if ev != nil {
 			for _, x := range ev.EVIs {
 				if x.Bridge != b.ID {

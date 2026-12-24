@@ -211,13 +211,14 @@ func (c *Config) evpnBridgesOnly() bool {
 		!slices.ContainsFunc(l.BridgeDomains, func(b BridgeDomainConfig) bool { return !c.evpnBridge(b.ID) })
 }
 
-// pseudowires is the l2vpn section without the bridge domains of EVPN instances.
+// pseudowires is the l2vpn section without the bridge domains of EVPN instances. Those with
+// pseudowires too stay: the manager needs to know the bridge, which EVPN makes.
 func (c *Config) pseudowires() *L2VPNConfig {
 	if c.L2VPN == nil {
 		return nil
 	}
 	l := *c.L2VPN
-	l.BridgeDomains = slices.DeleteFunc(slices.Clone(l.BridgeDomains), func(b BridgeDomainConfig) bool { return c.evpnBridge(b.ID) })
+	l.BridgeDomains = slices.DeleteFunc(slices.Clone(l.BridgeDomains), func(b BridgeDomainConfig) bool { return c.evpnBridge(b.ID) && b.VFI == "" })
 	return &l
 }
 
@@ -316,9 +317,6 @@ func (c *Config) validateEVPNBridges() error {
 		user := fmt.Sprintf("bridge-domain %d", b.ID)
 		if b.EVPNInstance < 0 || b.EVPNInstance > 65535 {
 			return fmt.Errorf("%s: evpn-instance is outside 1-65535", user)
-		}
-		if b.VFI != "" {
-			return fmt.Errorf("%s: a vfi and an evpn-instance cannot be in one bridge-domain", user)
 		}
 		if o, dup := used[b.EVPNInstance]; dup {
 			return fmt.Errorf("evpn-instance %d is a member of bridge-domain %d and %d", b.EVPNInstance, o, b.ID)

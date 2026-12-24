@@ -79,6 +79,7 @@ type mhRoute struct {
 	// the label is the one that keeps broadcasts of the segment off it (split horizon)
 	vnis  []uint32
 	label uint32
+	flags uint16 // type 1 per VNI: what a gateway says about its role (evpn_multisite.go)
 }
 
 // uses are the VNIs a route per VNI is for.
@@ -294,6 +295,17 @@ func (m *evpnMH) usable(v *evpnVNI, r *evpnProg) bool {
 	return g != nil && len(g.vteps) > 0 && (!g.single || slices.Contains(g.vteps, r.vtep) || len(g.vteps) == 1)
 }
 
+// remoteFDB is the entry of a MAC that a route has.
+func (m *evpnMH) remoteFDB(v *evpnVNI, mac string, r *evpnProg) evpnFDB {
+	switch {
+	case r.esi.isZero():
+		return evpnFDB{kind: fdbVTEP, vtep: r.vtep, label: r.label}
+	case m.portOf(r.esi, v.vni) != "":
+		return evpnFDB{}
+	}
+	return m.segmentFDB(v, mac, r)
+}
+
 // segmentFDB is the entry of a MAC behind a segment of other VTEPs.
 func (m *evpnMH) segmentFDB(v *evpnVNI, mac string, r *evpnProg) evpnFDB {
 	g := m.groups[mhKey{r.esi, v.vni}]
@@ -420,8 +432,9 @@ func (e *EVPN) resolveES(n nlri, best *bgpPath) (mhRoute, bool) {
 			return out, true
 		}
 	default:
-		if v := e.vnis[r.label()]; v != nil && imports(v) {
+		if v := e.vnis[r.label()]; v != nil && imports(v) && (v.gw == nil || !mplsEncap(a.ExtCommunities)) {
 			out.vni = v.vni
+			out.flags, _, _ = l2AttrFromEC(a.ExtCommunities)
 			return out, true
 		}
 	}
@@ -442,8 +455,10 @@ func (m *evpnMH) run() {
 	}
 	clear(m.dirty)
 	elected, flips, soon := m.elect()
-	if soon > 0 && (next == 0 || soon < next) {
-		next = soon
+	for _, d := range []time.Duration{soon, m.e.runGateways()} {
+		if d > 0 && (next == 0 || d < next) {
+			next = d
+		}
 	}
 	m.syncBlocks() // before the MACs move, and before a gained role is announced
 	m.flipped(flips)
@@ -760,7 +775,7 @@ func (m *evpnMH) peersOf(esi esiID) (cands []dfCandidate, all []netip.Addr) {
 // gateway come from the other VTEPs with this router's own address.
 func (m *evpnMH) setLearning(v *evpnVNI) {
 	off := len(m.segs) > 0 || m.e.irb.vni(v).Gateway
-	if was, known := m.learnOff[v.vni]; m.dp == nil || known && was == off {
+	if was, known := m.learnOff[v.vni]; m.dp == nil || known && was == off || v.gw != nil {
 		return
 	}
 	m.learnOff[v.vni] = off
@@ -963,7 +978,7 @@ type evpnBase struct {
 
 func evpnBaseOf(c *Config) evpnBase {
 	inVPP, _ := vppEVPN(c)
-	vnis := slices.Clone(c.EVPN.VNIs)
+	vnis := c.evpnVNIs()
 	for i := range vnis { // these change in place (evpn_irb.go)
 		vnis[i].LocalLearning, vnis[i].SuppressARP, vnis[i].AdvertiseSVI, vnis[i].DefaultGateway = "", false, false, false
 	}

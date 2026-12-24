@@ -31,6 +31,9 @@ type EVPNConfig struct {
 	// EVPN over MPLS (evpn_mpls_config.go)
 	RouterID  string         `json:"router_id,omitempty"` // PE address, or the interface that has it
 	Instances []EVPNInstance `json:"instances,omitempty"`
+	// Site makes this router one of several gateways between VXLAN and MPLS
+	// (evpn_multisite_config.go)
+	Site uint64 `json:"multisite_site,omitempty"`
 }
 
 type EVPNVNIConf struct {
@@ -47,6 +50,8 @@ type EVPNVNIConf struct {
 	SuppressARP    bool   `json:"suppress_arp,omitempty"`
 	AdvertiseSVI   bool   `json:"advertise_svi_ip,omitempty"`
 	DefaultGateway bool   `json:"default_gateway_advertise,omitempty"`
+	// BD is the bridge domain it is a member of (evpnVNIs)
+	BD int `json:"-"`
 }
 
 type IfaceRef struct {
@@ -90,6 +95,10 @@ type evpnVNI struct {
 	neighs  map[netip.Addr]evpnNeigh          // entries in the kernel's neighbour table
 	macIPs  map[string]map[netip.Addr]bool    // MAC -> addresses in any of the three
 	mpls    *evInst                           // the MPLS side (evpn_mpls.go); nil with VXLAN
+	// one of several sides of a bridge domain (evpn_multisite.go)
+	gw     *evpnGW
+	mirror map[string]*evpnMirror // MACs of the other side, advertised from here
+	pw     map[string]*evpnLocal  // MPLS: MACs on pseudowires (RFC 8560)
 }
 
 // evpnProg is what a received route asks for.
@@ -130,13 +139,16 @@ type EVPN struct {
 	vtep netip.Addr
 	log  *slog.Logger
 
-	mu    sync.Mutex
+	mu    *sync.Mutex // that of the other instance too, if there are gateways between them
 	vnis  map[uint32]*evpnVNI
 	progs map[progKey]evpnProg
 	used  map[nlri][]uint32 // the VNIs in progs
 	mh    *evpnMH           // Ethernet segments (evpn_mh.go)
 	irb   *evpnIRB          // gateways and hosts (evpn_irb.go)
 	mpls  *evpnMPLS         // the instance runs over MPLS (evpn_mpls.go)
+	ms    *evpnMS           // VXLAN: gateways to MPLS (evpn_multisite.go)
+	twin  *EVPN             // the instance of the other encapsulation, under the same lock
+	gates *bdGates          // bridge domains shared with pseudowires (evpn_multisite_gate.go)
 	id    netip.Addr
 	now   func() time.Time
 
@@ -148,16 +160,17 @@ type EVPN struct {
 }
 
 func newEVPNEngine(cfg *EVPNConfig, b *BGP, vtep, id netip.Addr, dp evpnDataplane) *EVPN {
-	e := &EVPN{cfg: cfg, bgp: b, dp: dp, vtep: vtep, log: slog.With("proto", "evpn"),
+	e := &EVPN{mu: &sync.Mutex{}, gates: newBDGates(), cfg: cfg, bgp: b, dp: dp, vtep: vtep, log: slog.With("proto", "evpn"),
 		vnis: map[uint32]*evpnVNI{}, progs: map[progKey]evpnProg{}, used: map[nlri][]uint32{}, qsig: make(chan struct{}, 1), id: id, now: time.Now}
 	e.mh = newEVPNMH(e)
 	e.irb = newEVPNIRB(e)
+	e.ms = newEVPNMS(e)
 	return e
 }
 
 func newEVPNVNI(vni uint32) *evpnVNI {
 	return &evpnVNI{vni: vni, importRT: map[uint64]bool{}, local: map[string]*evpnLocal{}, routes: map[string]map[nlri]*evpnProg{},
-		fdb: map[string]evpnFDB{}, moves: map[string]*evpnMoves{}, floods: map[netip.Addr]int{},
+		mirror: map[string]*evpnMirror{}, pw: map[string]*evpnLocal{}, fdb: map[string]evpnFDB{}, moves: map[string]*evpnMoves{}, floods: map[netip.Addr]int{},
 		hosts: map[netip.Addr]*evpnHost{}, hroutes: map[netip.Addr]map[nlri]*evpnProg{}, neighs: map[netip.Addr]evpnNeigh{}, macIPs: map[string]map[netip.Addr]bool{}}
 }
 
@@ -255,6 +268,10 @@ func (e *EVPN) Run(ctx context.Context) error {
 		if e.mpls != nil {
 			break
 		}
+		if v.gw != nil {
+			v.gw.tick() // its bridge may not be there yet
+			continue
+		}
 		if err := e.dp.EnsureVNI(v, e.vtep); err != nil {
 			e.mu.Unlock()
 			return fmt.Errorf("evpn vni %d: %w", v.vni, err)
@@ -262,6 +279,7 @@ func (e *EVPN) Run(ctx context.Context) error {
 		e.log.Info("vni up", "vni", v.vni, "rd", v.rd, "bridge", v.bridge, "vxlan", v.vxlan, "ports", v.ports)
 		e.bgp.SetLocal(e.imetNLRI(v), e.attrs(v, true), nil)
 	}
+	e.ms.start()
 	e.mh.start()
 	e.irb.start()
 	e.mu.Unlock()
@@ -279,11 +297,14 @@ func (e *EVPN) Run(ctx context.Context) error {
 				keep.KeepPorts(e.sortedVNIs())
 			}
 			e.pollLocal()
+			e.mu.Lock()
 			if e.mpls != nil {
-				e.mu.Lock()
 				e.mpls.tick()
-				e.mu.Unlock()
 			}
+			for _, g := range e.gateways() {
+				g.tick()
+			}
+			e.mu.Unlock()
 		case <-rib:
 			e.mu.Lock()
 			e.mpls.flush()
@@ -373,7 +394,7 @@ func (e *EVPN) resolve(n nlri, best *bgpPath) []evpnProg {
 			match = true
 		}
 	}
-	if !match || e.foreign(vtep) {
+	if !match || e.foreign(vtep) || v.gw != nil && mplsEncap(best.Attrs.ExtCommunities) {
 		return nil
 	}
 	p := evpnProg{vni: vni, kind: r.Type, vtep: vtep}
@@ -467,6 +488,9 @@ func (e *EVPN) program(n nlri, p evpnProg) {
 		e.macRoute(v, n, p.mac, &p)
 		if p.ip.IsValid() {
 			e.selectHost(v, p.ip)
+			if v.gw != nil {
+				v.gw.hostMoved(v, p.ip, p.mac)
+			}
 		}
 	}
 }
@@ -495,6 +519,9 @@ func (e *EVPN) unprogram(n nlri, p evpnProg) {
 		e.macRoute(v, n, p.mac, nil)
 		if p.ip.IsValid() {
 			e.selectHost(v, p.ip)
+			if v.gw != nil {
+				v.gw.hostMoved(v, p.ip, p.mac)
+			}
 		}
 	}
 }

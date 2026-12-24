@@ -40,7 +40,8 @@ type linuxEVPNDataplane struct {
 	mh    *linuxMH   // Ethernet segments (evpn_mh_linux.go)
 	ports *portWatch // EVPN access ports, used by the EVPN goroutine only
 
-	saSwept bool // evpn_single_linux.go
+	saSwept bool    // evpn_single_linux.go
+	gw      gwLinux // evpn_multisite_linux.go
 }
 
 func newEVPNDataplane() (evpnDataplane, error) {

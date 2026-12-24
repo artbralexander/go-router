@@ -280,12 +280,12 @@ func addL2VPNGrammar(g map[string]*cliNode) {
 	g[modeBDomain] = kw("", "",
 		kw("member", "Attach to the bridge domain",
 			kw("vfi", "A VPLS instance (at most one)",
-				param("WORD", "VFI name").set(bd(func(d *BridgeDomainConfig, t []string) { d.VFI = t[2] }))),
+				param("WORD", "VFI name").set(bd(func(d *BridgeDomainConfig, t []string) { d.VFI, d.AccessVFI = t[2], false }))),
 			kw("evpn-instance", "An EVPN instance over MPLS (at most one)",
 				param("<1-65535>", "Instance number (l2vpn evpn instance)").set(bd(func(d *BridgeDomainConfig, t []string) { d.EVPNInstance = atoi(t[2]) }))),
 			interfaceParam("Attachment circuit (port or VLAN subinterface)").set(bd(func(d *BridgeDomainConfig, t []string) {
 				d.Interfaces = appendUnique(d.Interfaces, t[1])
-			})).many()),
+			})).many()).with(bridgeSideNodes(bd)...),
 		kw("mac", "MAC address table",
 			kw("aging-time", "Ageing time of learned addresses (default 300)",
 				param("<10-1000000>", "Seconds").set(bd(func(d *BridgeDomainConfig, t []string) { d.MACAging = atoi(t[2]) }))),
@@ -397,8 +397,11 @@ func renderL2VPN(w func(depth int, f string, a ...any), sep func(), l *L2VPNConf
 		for _, n := range d.Interfaces {
 			w(1, "member %s", n)
 		}
+		if d.VNI != 0 {
+			w(1, "member vni %d", d.VNI)
+		}
 		if d.VFI != "" {
-			w(1, "member vfi %s", d.VFI)
+			w(1, "member %s %s", map[bool]string{false: "vfi", true: "access-vfi"}[d.AccessVFI], d.VFI)
 		}
 		if d.EVPNInstance != 0 {
 			w(1, "member evpn-instance %d", d.EVPNInstance)

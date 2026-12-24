@@ -125,6 +125,13 @@ func (d *linuxEVPNDataplane) LocalFDB(v *evpnVNI) ([]localMAC, error) {
 			idx == v.vxIdx || idx == v.brIdx || state&(nudPermanent|nudNoARP) != 0 {
 			continue
 		}
+		if _, known := ports[idx]; !known { // a pseudowire in the same bridge domain
+			if i, err := net.InterfaceByIndex(idx); err == nil && isPWPort(i.Name) {
+				ports[idx] = i.Name
+			} else {
+				ports[idx] = ""
+			}
+		}
 		l := localMAC{MAC: net.HardwareAddr(slices.Clone(mac)), Port: ports[idx], Ext: m.Data[10]&ntfExtLearned != 0}
 		if ci := attrs[ndaCacheInfo]; len(ci) >= 12 { // confirmed, used, updated
 			l.Age = time.Duration(binary.NativeEndian.Uint32(ci[8:])) * time.Second / clockTicksPerSec

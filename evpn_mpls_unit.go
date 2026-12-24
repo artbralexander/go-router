@@ -46,7 +46,8 @@ func (r *Router) evpnMPLSUnit() *unit {
 			if e := r.evpnMPLS; e != nil {
 				back := r.evisLeaveVPP(e, c)
 				e.SetPlan(runPlanEVPNMPLS(c), planMHMPLS(c))
-				if back { // the kernel's bridge is a new device
+				pairGateways(r.evpn, e) // evpn_multisite.go
+				if back {               // the kernel's bridge is a new device
 					if _, err := r.ensureSVIs(c); err != nil {
 						slog.Warn("evpn over mpls", "err", err)
 					}
@@ -88,7 +89,9 @@ func (r *Router) evpnMPLSUnit() *unit {
 					slog.Warn("evpn over mpls: interfaces of bridge domains", "err", err)
 				}
 			}
+			r.shareEVPN(e, r.evpn)
 			r.evpnMPLS = e
+			pairGateways(r.evpn, e)
 			r.onStop("evpn-mpls", func() {
 				if r.target == nil {
 					e.mh.leave() // the router stops: hand the segments to the other PEs
@@ -105,6 +108,15 @@ func (r *Router) evpnMPLSUnit() *unit {
 			r.bgp.ReplayEVPN()
 			return nil
 		}}
+}
+
+// shareEVPN gives an instance that is about to start the lock of the one that runs already:
+// a gateway changes both at once.
+func (r *Router) shareEVPN(e, runs *EVPN) {
+	e.gates = r.gates
+	if runs != nil {
+		e.mu = runs.mu
+	}
 }
 
 // evisLeaveVPP: an instance with an interface moves from VPP to the kernel.

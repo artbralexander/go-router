@@ -55,6 +55,7 @@ type l2pwState struct {
 	txSaved      []byte      // the tx counters while the pseudowire is down
 	rxSaved      []byte      // the rx counters while it has no label
 	wire         int         // evWirePort: the group in the map
+	bridge       int         // the bridge domain it is in
 	l2tp         *l2tpKernel // an L2TPv3 pseudowire (l2tp_linux.go)
 }
 
@@ -334,7 +335,7 @@ func (d *linuxL2DP) SetPW(p l2PWPlan) error {
 		d.saveTx(st)
 		_ = bpfMapOp(bpfMapDelete, d.tx, l2key(uint32(st.outer)), nil)
 	}
-	st.outer, st.inner = outer, inner
+	st.outer, st.inner, st.bridge = outer, inner, p.Bridge
 	l2TxOffloadsOff(innerName)
 	l2TxOffloadsOff(outerName)
 	for _, i := range []int{outer, inner} {
@@ -636,6 +637,11 @@ func (d *linuxL2DP) SetBridge(b l2BridgePlan) error {
 	}
 	want := map[string]bool{}
 	var errs []error
+	for _, st := range d.pws { // devices that another user of the bridge made, before it was made again
+		if st.bridge == b.ID && !st.local && st.inner != 0 && l2linkMaster(st.inner) != br {
+			errs = append(errs, l2nlSetMaster(d.nl, st.inner, br), l2nlBrportIsolated(d.nl, st.inner, true))
+		}
+	}
 	for _, ac := range b.Interfaces {
 		want[ac] = true
 		idx, err := ifIndex(ac)
@@ -656,7 +662,8 @@ func (d *linuxL2DP) SetBridge(b l2BridgePlan) error {
 	}
 	// ports no longer listed leave; the pseudowires' inner ends are ours and stay
 	for _, port := range l2bridgePorts(d.nl, br) {
-		if want[port.name] || ownedDevice(port.name, l2vpnAlias) {
+		// a VNI's device too (evpn_multisite_linux.go)
+		if want[port.name] || ownedDevice(port.name, l2vpnAlias) || ownedDevice(port.name, evpnBridgeAlias) {
 			continue
 		}
 		if err := l2nlSetMaster(d.nl, port.index, 0); err != nil {

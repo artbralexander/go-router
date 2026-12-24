@@ -53,7 +53,8 @@ type Router struct {
 	webBind    atomic.Pointer[vrfBinder]    // the web UI's sockets (svc_vrf.go)
 	rstp       *RSTP
 	evpn       *EVPN
-	evpnMPLS   *EVPN   // the instances over MPLS (evpn_mpls_unit.go)
+	evpnMPLS   *EVPN // the instances over MPLS (evpn_mpls_unit.go)
+	gates      *bdGates
 	l2share    l2Share // the dataplane of l2vpn and evpnMPLS (l2vpn_share.go)
 	ldp        *LDP
 	l2vpn      *L2VPN
@@ -396,7 +397,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		}
 	}
 	r := &Router{gr: gr, vppdp: vppdp, cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
-		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd(), labels: newLabelSpace(),
+		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd(), labels: newLabelSpace(), gates: newBDGates(),
 		bgpLabelKick: make(chan struct{}, 1)}
 	vppdp.mirrorAdded = r.vppMirrorAdded
 	r.l2share.open1 = func() (l2Dataplane, error) { // VPP next to the kernel (vpp_l2_dp.go)

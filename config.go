@@ -752,6 +752,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateEVPNInstances(); err != nil { // EVPN over MPLS (evpn_mpls_config.go)
 		return nil, err
 	}
+	if err := c.validateMultisite(); err != nil { // evpn_multisite_config.go
+		return nil, err
+	}
 	if err := c.validateMH(); err != nil { // EVPN multihoming (evpn_mh_config.go)
 		return nil, err
 	}

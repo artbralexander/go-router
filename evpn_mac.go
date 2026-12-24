@@ -125,6 +125,9 @@ func (e *EVPN) pollLocal() {
 	var hosts map[int][]hostNeigh
 	hostsRead := false
 	for _, v := range e.sortedVNIs() {
+		if v.gw != nil && v.gw.skips(v) {
+			continue
+		}
 		macs, err := e.localTable(v)
 		if err != nil {
 			e.log.Warn("fdb read", "vni", v.vni, "err", err)
@@ -143,6 +146,11 @@ func (e *EVPN) pollLocal() {
 		}
 		if hosts != nil {
 			e.learnHosts(v, hosts[v.brIdx], heard[v.vni])
+			if v.gw != nil && v.gw.joint() {
+				for mac := range v.local {
+					v.gw.selectMAC(mac) // the VTEPs hear of the addresses
+				}
+			}
 		}
 	}
 	if e.irb.started {
@@ -152,12 +160,22 @@ func (e *EVPN) pollLocal() {
 }
 
 func (e *EVPN) learn(v *evpnVNI, macs []localMAC) {
+	if v.gw != nil && v.gw.joint() {
+		v.gw.learn(macs) // evpn_multisite_mac.go
+		return
+	}
+	if e.mpls != nil {
+		macs = e.learnPW(v, macs)
+	}
 	now := e.now()
 	seen := map[string]bool{}
 	for _, m := range macs {
 		k := m.MAC.String()
 		seg := e.mh.onPort(v.vni, m.Port)
 		l := v.local[k]
+		if isProbeMAC(k) {
+			continue
+		}
 		if m.Ext {
 			if l != nil && !l.dynamic && l.port == m.Port {
 				seen[k] = true
@@ -184,7 +202,7 @@ func (e *EVPN) learn(v *evpnVNI, macs []localMAC) {
 		var seq uint32
 		if best != nil && (best.esi != esi || esi.isZero()) {
 			if best.sticky || !e.moved(v, k) {
-				delete(v.fdb, k) // the dataplane has moved the entry: write it again
+				e.forgetFDB(v, k) // the dataplane has moved the entry: write it again
 				e.selectMAC(v, k)
 				continue
 			}
@@ -214,6 +232,12 @@ func (e *EVPN) learn(v *evpnVNI, macs []localMAC) {
 		}
 		e.selectMAC(v, k)
 	}
+	e.forgetMoves(v)
+}
+
+// forgetMoves drops old moves.
+func (e *EVPN) forgetMoves(v *evpnVNI) {
+	now := e.now()
 	for k, m := range v.moves {
 		if now.After(m.frozen) && (len(m.at) == 0 || now.Sub(m.at[len(m.at)-1]) > evpnMoveWindow) {
 			delete(v.moves, k)
@@ -253,6 +277,7 @@ func (e *EVPN) macRoute(v *evpnVNI, n nlri, mac string, p *evpnProg) {
 		}
 		rs[n] = p
 		e.mh.macVTEP(v.vni, p, 1)
+		delete(v.pw, mac) // the latest news counts (RFC 8560)
 	} else if delete(rs, n); len(rs) == 0 {
 		delete(v.routes, mac)
 	}
@@ -264,7 +289,7 @@ func (e *EVPN) macRoute(v *evpnVNI, n nlri, mac string, p *evpnProg) {
 func (e *EVPN) bestRoute(v *evpnVNI, mac string) *evpnProg {
 	var best *evpnProg
 	for _, r := range v.routes[mac] {
-		if !e.mh.usable(v, r) {
+		if !e.mh.usable(v, r) || v.gw != nil && v.gw.echo(v, r) {
 			continue
 		}
 		if best == nil || r.sticky != best.sticky && r.sticky ||
@@ -277,6 +302,9 @@ func (e *EVPN) bestRoute(v *evpnVNI, mac string) *evpnProg {
 
 // selectMAC decides where a MAC is and makes the advertisement and the dataplane say so.
 func (e *EVPN) selectMAC(v *evpnVNI, mac string) {
+	if v.gw != nil && v.gw.takes(v, mac) {
+		return
+	}
 	l, best := v.local[mac], e.bestRoute(v, mac)
 	if l != nil && best != nil && (l.esi != best.esi || l.esi.isZero()) &&
 		(best.sticky || best.seq > l.seq || best.seq == l.seq && best.vtep.Less(e.vtep)) {
@@ -321,12 +349,9 @@ func (e *EVPN) selectMAC(v *evpnVNI, mac string) {
 		if !l.dynamic {
 			want = evpnFDB{kind: fdbPort, port: l.port}
 		}
-	case best != nil && !best.esi.isZero():
-		if e.mh.portOf(best.esi, v.vni) == "" {
-			want = e.mh.segmentFDB(v, mac, best)
-		}
+	case v.pw[mac] != nil: // the bridge has it on a pseudowire
 	case best != nil:
-		want = evpnFDB{kind: fdbVTEP, vtep: best.vtep, label: best.label}
+		want = e.mh.remoteFDB(v, mac, best)
 	}
 	e.setFDB(v, mac, want)
 	if l = v.local[mac]; l != nil {
@@ -354,6 +379,15 @@ func (e *EVPN) advertiseMAC(v *evpnVNI, mac string, l *evpnLocal) {
 func (e *EVPN) warn(what string, err error) {
 	if err != nil && !errors.Is(err, syscall.ENOENT) {
 		e.log.Warn(what, "err", err)
+	}
+}
+
+// forgetFDB: the dataplane has not got the entry of a MAC any more.
+func (e *EVPN) forgetFDB(v *evpnVNI, mac string) {
+	f, had := v.fdb[mac]
+	delete(v.fdb, mac)
+	if had && e.mpls != nil && f.kind == fdbVTEP {
+		e.mpls.unref(evNHKey{v.vni, f.vtep, f.label})
 	}
 }
 

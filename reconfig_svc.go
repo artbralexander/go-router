@@ -111,6 +111,8 @@ func (e *EVPN) Withdraw(keep []uint32) {
 	e.bgp.mu.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.leaveGateways() // evpn_multisite.go
+	e.ms.stop()
 	e.mh.stopAdverts()
 	for _, v := range e.sortedVNIs() {
 		for m := range v.local {
