@@ -167,6 +167,11 @@ none of these messages (ten or more per interface), or an interface that becomes
 than that on a link that never went down, can still give a short loop, which ends with the
 next Hello that arrives.
 
+The Babel routes that a crashed process left in the kernel are removed when the instance
+starts, so there is no forwarding on them during that time either. That includes routes of any other
+program with the kernel protocol number 42 (babel) in the same table: do not run babeld beside
+`router babel` in one table.
+
 A router that is stopped retracts its routes. Retractions carry a router-id and, on
 interfaces with an IPv4 address, a next hop, which RFC 8966 does not ask for: FRR's babeld
 ignores one without them and would keep the dead route until it expires. `show ip protocols` lists the instance, `clear

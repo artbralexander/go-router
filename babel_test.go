@@ -763,6 +763,48 @@ func TestBabelRetractionBeforeRequest(t *testing.T) {
 	}
 }
 
+// TestBabelLeftover: only Babel's routes, and only those of the instance's table, are
+// removed after a crash.
+func TestBabelLeftover(t *testing.T) {
+	for _, c := range []struct {
+		proto, typ, prefix, nh string
+		table, of              uint32
+		want                   bool
+	}{
+		{"babel", "", "10.1.0.0/16", "10.0.0.2", rtTableMain, rtTableMain, true},
+		{"babel", "", "0.0.0.0/0", "10.0.0.2", rtTableMain, rtTableMain, true},
+		{"babel", "", "2001:db8::/32", "fe80::2", rtTableMain, rtTableMain, true},
+		{"babel", "", "10.1.0.0/16", "fe80::2", rtTableMain, rtTableMain, true},
+		{"babel", "unreachable", "10.1.0.0/16", "", rtTableMain, rtTableMain, true},
+		{"babel", "", "10.1.0.0/16", "10.0.0.2", 1001, 1001, true},
+		{"babel", "", "10.1.0.0/16", "10.0.0.2", 1001, rtTableMain, false},
+		{"babel", "", "10.1.0.0/16", "10.0.0.2", rtTableMain, 1001, false},
+		{"static", "", "10.1.0.0/16", "10.0.0.2", rtTableMain, rtTableMain, false},
+		{"ospf", "", "10.1.0.0/16", "10.0.0.2", rtTableMain, rtTableMain, false},
+	} {
+		rt := &Route{Prefix: pfx(c.prefix), Proto: c.proto, Type: c.typ, Ifindex: 3}
+		if c.nh != "" {
+			rt.NextHop = ip(c.nh)
+		}
+		del, ok := babelLeftover(routeMsg(rtmNewRoute, rt, c.table), c.of)
+		if ok != c.want {
+			t.Errorf("%+v: %v", c, ok)
+		}
+		if ok {
+			d := slices.Clone(del)
+			d[5] = rtprotBGPNum
+			if k, good := parseGRRoute(d, []uint32{c.of}); !good || k.Prefix != rt.Prefix || del[5] != 42 || del[7] != 0 {
+				t.Errorf("%+v: deletes %v, protocol %d", c, k, del[5])
+			}
+		}
+	}
+	for n := range 12 {
+		if _, ok := babelLeftover(make([]byte, n), rtTableMain); ok {
+			t.Error("a short message")
+		}
+	}
+}
+
 // TestBabelHold: a lost prefix must not fall back to a shorter one that leads to a router
 // that still uses the lost route.
 func TestBabelHold(t *testing.T) {

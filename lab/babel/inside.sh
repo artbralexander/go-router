@@ -266,7 +266,14 @@ wait_for 60 "started again: HMAC challenge, routes back" is 'r4 10.88.104.1 | gr
 
 echo "== our restarts =="
 kill -9 $gopid; wait $gopid 2>/dev/null
+check "a crash leaves routes in the kernel" is 'r4 10.88.101.1 | grep -q via && r4 vrf red 10.88.105.1 | grep -q via'
+# routes that nobody announces any more, and one that is not Babel's
+ip route add 198.18.7.0/24 via 10.88.1.1 proto 42; ip -6 route add 2001:db8:7::/48 dev eth0 proto 42
+ip route add 198.18.8.0/24 via 10.88.3.1 vrf red proto 42; ip route add 198.18.9.0/24 via 10.88.1.1 proto 99
 go_up
+wait_for 20 "the next start removes them, in the VRF too" is '! { r4 198.18.7.0/24; r6 2001:db8:7::/48; r4 vrf red 198.18.8.0/24; } | grep .'
+check "and nothing else" is 'r4 198.18.9.0/24 | grep -q via'
+ip route del 198.18.9.0/24 proto 99
 routes "after kill -9"
 kill $gopid; wait $gopid 2>/dev/null
 check "a stop retracts: gone at b1 and d1 within a second" is 'sleep 1; ! h b1 ip route show 192.0.2.0/24 | grep -q via && ! h d1 ip route show 192.0.2.0/24 | grep -q "via"'

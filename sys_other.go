@@ -299,6 +299,8 @@ func (kernelTunnelOps) resolve(string, bool) (netip.Addr, error) { return netip.
 func (kernelTunnelOps) openKeepalive(string) (kaConn, error)     { return nil, errNotLinux }
 func openNHRPIO(string, int, bool) (nhrpIO, error)               { return nil, errNotLinux }
 
+func babelDropLeftovers(uint32) {} // babel_linux.go
+
 // graceful restart, restarting side (bgp_gr_linux.go)
 func grKernelRoutes([]uint32) ([]grKey, error)  { return nil, errNotLinux }
 func igpKernelRoutes(string) ([]grKey, error)   { return nil, errNotLinux }
