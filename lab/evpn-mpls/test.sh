@@ -158,7 +158,15 @@ flows "link to pe2 returns, h1 to the server" 1500 12 h1 srv 192.168.10.10 "ns s
 wait_for 40 "pe3: both PEs again" "cli pe3 show l2vpn evpn mac | grep -E \$(ns srv cat /sys/class/net/bond0/address) | grep '10.255.0.1' | grep -q '10.255.0.2'"
 flows "pe1 (the forwarder) stops, h1 to the server" 4000 10 h1 srv 192.168.10.10 "kill \$(cat /tmp/pe1.pid)"
 wait_for 60 "pe2 is the forwarder" "cli pe2 show evpn es-evi | grep -qE '10 .*yes'"
+f0=$(wc -l </tmp/fails)
 wait_for 60 "h1 -> srv through pe2" "ns h1 ping -c2 -W1 192.168.10.10"
+if [ $(wc -l </tmp/fails) != $f0 ]; then # where the ping, the ARP request or the answer is lost
+  ns srv cat /proc/net/bonding/bond0; ns srv ip neigh; ns h1 ip neigh
+  for n in pe2 pe3; do echo "---- $n"; tail -25 /var/log/$n.log; cli $n show evpn es detail; cli $n show l2vpn evpn mac; cli $n show l2vpn evpn evi 10 detail; ns $n bridge fdb show | grep -v permanent; ns $n bridge link; ns $n ip -br link; done
+  for i in "srv s-a" "srv s-b" "srv bond0" "pe2 po1" "pe2 eth0" "pe3 eth0" "pe3 eth1"; do set -- $i; ns $1 timeout 5 tcpdump -lni $2 -c 40 "arp or icmp or (mpls)" >/tmp/cap-$1-$2 2>&1 & done
+  sleep 1; ns h1 ping -c3 -W1 192.168.10.10; sleep 4
+  for f in /tmp/cap-*; do echo "---- $f"; head -20 $f; done
+fi
 wait_for 5 "pe1 left nothing behind" "! ns pe1 ip -o link | grep -qE 'l2(bd|ev|eb|et|es)[0-9]'"
 start pe1
 wait_for 120 "pe1 is back: sa -> h1" "ns sa ping -c2 -W1 192.168.10.21"
