@@ -273,8 +273,10 @@ section gatewayip "a network behind a host that moves (type 5 with a gateway add
     -c "exit-address-family" -c "address-family l2vpn evpn" -c "no advertise ipv4 unicast" -c "advertise ipv4 unicast gateway-ip" >/dev/null
   wait_for 20 "v1 follows the gateway FRR sends" kern v1 "^198.51.100.0/24 .*via 192.168.100.50 dev br10100" "ip route show vrf red"
   for h in h1 g2 g3; do wait_for 20 "$h reaches the network behind hm" ping4 $h 203.0.113.1; done
-  # FRR learns the address of a host that has moved only when the host speaks
-  use3() { use 3; x hm ping -c1 -W1 192.168.100.1; }
+  # FRR learns the address of a host that has moved from ARP only. Nothing makes f3 ask for it here: its route to
+  # the network goes to v2 (above), and hm's answer to v2's question is for the gateway's MAC, which f3 has too.
+  # So hm asks for its gateway, as a host does whose ARP entry has aged, until it gets an answer.
+  use3() { local i; use 3; for i in 1 2 3 4 5; do sh_ hm 'ip neigh flush dev bond0; ping -c1 -W1 192.168.100.1 >/dev/null' && return; done; }
   HMADDR=203.0.113.1 event "hm moves from v1 to f3, with its networks" 3000 8 "h1:hm g2:hm g3:hm" use3
   wait_for 10 "v1: both networks are behind f3 now" sh -c '[ "$(docker exec eib-v1 ip route show vrf red | grep -E "^(203.0.113|198.51.100).0/24 .*via 10.0.0.3 " | tee /dev/stderr | wc -l)" = 2 ]'
   HMADDR=203.0.113.1 event "and to v2" 1000 8 "h1:hm g3:hm" use 2
