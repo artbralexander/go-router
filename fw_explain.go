@@ -234,6 +234,9 @@ func explainFirewall(c *Config, k FWPacket) (*FWExplain, error) {
 	if hook == "forward" && len(f.NATPools)+len(f.SourceNAT)+len(f.PortForwards) > 0 {
 		x.Notes = append(x.Notes, "NAT is not evaluated: give the addresses as the filter sees them (after destination NAT)")
 	}
+	if len(f.OutsideNAT) > 0 {
+		x.Notes = append(x.Notes, "outside NAT is not evaluated: every list sees an outside host by its outside local address, also on the outside interface")
+	}
 	in := func(list []string) bool { return k.In != "" && slices.Contains(list, k.In) }
 	if in(f.trustedLAN()) {
 		step(hook+": LAN zone", "packets from a LAN interface are accepted", "accept")

@@ -240,7 +240,7 @@ Exported 2 packets to /var/lib/bgprouter/c1.pcap
 
 ```
 debug {ip bgp | ip ospf | ipv6 ospf | isis | mpls ldp | crypto ikev2 | crypto ipsec | ip pim | ip dhcp server | domain |
-       spanning-tree | lldp | all}
+       spanning-tree [bpdu] | lldp | cdp | udld | all}
 undebug {... | all}
 show debugging
 ```
@@ -262,8 +262,11 @@ level SUBSYSTEM debugging` ([system.md](system.md#logging)).
 | `ip pim` | PIM packets that could not be parsed |
 | `ip dhcp server` | Every request (type, MAC, relay), and packets the relay did not forward |
 | `domain` | DNS upstream failures (forwarder and dynamic DNS) |
-| `spanning-tree` | RSTP port role changes, BPDU send failures |
+| `spanning-tree` | Port role changes in every spanning tree, BPDU send failures |
+| `spanning-tree bpdu` | Every spanning tree BPDU sent and received, decoded (several a second for each port and tree) |
 | `lldp` | LLDP socket problems |
+| `cdp` | CDP and UDLD socket problems |
+| `udld` | UDLD neighbors and decisions |
 | `all` | Every debug message of every component (verbose) |
 
 JSON: `GET /api/diag/debug`; `POST /api/diag/debug?topic=ip+bgp&on=true|false`.

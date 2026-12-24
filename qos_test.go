@@ -142,10 +142,9 @@ func TestQoSValidation(t *testing.T) {
 		{"class-map A\n match any\npolicy-map P\n class A\n  bandwidth remaining percent 10\n class class-default\n  bandwidth 100\n", "cannot be mixed"},
 		{"policy-map C\n class class-default\n  fair-queue\npolicy-map P\n class class-default\n  service-policy C\n", "needs \"shape average\""},
 		{"policy-map C\n class class-default\n  set dscp ef\npolicy-map P\n class class-default\n  service-policy NOPE\n", "service-policy NOPE is not configured"},
-		{"policy-map G\n class class-default\n  set dscp ef\npolicy-map C\n class class-default\n  service-policy G\npolicy-map P\n class class-default\n  service-policy C\n", "two levels"},
+		{"policy-map H\n class class-default\n  set dscp ef\npolicy-map G\n class class-default\n  service-policy H\npolicy-map C\n class class-default\n  service-policy G\npolicy-map P\n class class-default\n  service-policy C\n", "three levels at most"},
 		{"policy-map P\n class class-default\n  fair-queue cake\n  queue-limit 10\n", "no queue-limit"},
 		{"policy-map P\n class class-default\n  fair-queue\n  random-detect\n", "exclude each other"},
-		{"policy-map P\n class class-default\n  shape average 10000000\ninterface eth1\n service-policy input P\n", "no queuing"},
 		{"interface eth1\n service-policy output NOPE\n", "policy-map is not configured"},
 		{"ip access-list extended X\n permit tcp any any time-range T\ntime-range T\n periodic daily 8:00 to 9:00\nclass-map A\n match access-group name X\n", "time ranges cannot classify"},
 	} {
@@ -423,9 +422,9 @@ func TestQoSUnit(t *testing.T) {
 	// the keeper puts it back once the device works
 	f.fail = ""
 	r.qos.mu.Lock()
-	for dev, pm := range qosOutputs(c3) {
+	for dev, tg := range qosTargets(c3) {
 		if ours, _ := qosOurRoots(dev); !ours[dev] {
-			r.qos.applyDev(c3.QoS, dev, pm, true)
+			r.qos.applyDev(c3.QoS, tg, true)
 		}
 	}
 	r.qos.mu.Unlock()

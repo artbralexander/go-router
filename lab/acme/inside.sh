@@ -59,7 +59,14 @@ ca1
 nsx net pebble -config p2.json -strict -dnsserver 203.0.113.53:53 >/tmp/pebble2.log 2>&1 &
 pcurl() { nsx net curl -s --max-time 5 --cacert /tmp/ca/ca.pem "$@"; }
 for i in $(seq 1 30); do pcurl https://203.0.113.80:14001/dir >/dev/null && break; sleep 0.5; done
-pcurl https://203.0.113.80:15000/roots/0 >/tmp/ca/issued.pem
+fetch_root() { # its management port may open later than the ACME port
+  for _i in $(seq 1 30); do
+    pcurl https://203.0.113.80:15000/roots/0 >/tmp/ca/issued.pem && grep -q 'BEGIN CERTIFICATE' /tmp/ca/issued.pem && return 0
+    sleep 0.5
+  done
+  echo "the CA does not give its root certificate"; exit 1
+}
+fetch_root
 orders() { grep -ci 'added order' /tmp/pebble1.log; }
 
 # ---- the router
@@ -160,7 +167,7 @@ ca1 # a new process: it has forgotten the account and has another root
 # three retries that find no CA are 15, 30 and 60 s apart, each up to a tenth longer
 wait_for 150 "renewed after the CA is back" changed || { date -u +%T; acme WEB; echo "served: $(served), before: $s1"; }
 check "a new account was registered" [ "$(grep -c "account registered" /tmp/router.log)" -gt "$registered" ]
-pcurl https://203.0.113.80:15000/roots/0 >/tmp/ca/issued.pem
+fetch_root
 check "HTTPS is verified with it" verified
 check "no failure is left" lacks "in a row" acme WEB
 

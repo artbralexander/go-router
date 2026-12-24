@@ -138,6 +138,18 @@ func parseQoSMatch(t []string) (QoSMatch, error) {
 		m.AccessGroup = args[len(args)-1]
 	case "protocol":
 		m.Protocol = args[0]
+	case "input-interface":
+		m.InputInterface = args[0]
+	case "vlan":
+		v, err := parseVLANList(strings.Join(args, ","))
+		if err != nil {
+			return m, err
+		}
+		m.VLANs = v
+	case "cos":
+		for _, a := range args {
+			m.CoS = append(m.CoS, atoi(a))
+		}
 	case "packet":
 		for j := 1; j+1 < len(args); j += 2 {
 			switch args[j] {
@@ -149,56 +161,6 @@ func parseQoSMatch(t []string) (QoSMatch, error) {
 		}
 	}
 	return m, nil
-}
-
-// parsePolice reads "police [cir] BPS [bc BYTES] [conform-action A] [exceed-action A]".
-func parsePolice(t []string) (*QoSPolice, error) {
-	p := &QoSPolice{}
-	i := 1
-	if t[i] == "cir" {
-		i++
-	}
-	v, err := strconv.ParseUint(t[i], 10, 64)
-	if err != nil {
-		return nil, fmt.Errorf("bad rate %q", t[i])
-	}
-	p.CIR = v
-	seen := map[string]bool{}
-	for i++; i < len(t); i++ {
-		opt := t[i]
-		if seen[opt] {
-			return nil, fmt.Errorf("%s given twice", opt)
-		}
-		seen[opt] = true
-		if i+1 >= len(t) {
-			return nil, fmt.Errorf("incomplete %s", opt)
-		}
-		switch opt {
-		case "bc":
-			p.Bc, _ = strconv.ParseUint(t[i+1], 10, 64)
-			i++
-		case "conform-action", "exceed-action":
-			act, dscp := t[i+1], 0
-			i++
-			if act == "set-dscp-transmit" {
-				if i+1 >= len(t) {
-					return nil, fmt.Errorf("set-dscp-transmit needs a DSCP value")
-				}
-				if dscp, err = qosDSCPValue(t[i+1]); err != nil {
-					return nil, err
-				}
-				i++
-			}
-			if opt == "conform-action" {
-				p.Conform, p.ConformDSCP = act, dscp
-			} else {
-				p.Exceed, p.ExceedDSCP = act, dscp
-			}
-		default:
-			return nil, fmt.Errorf("unknown police option %q", opt)
-		}
-	}
-	return p, nil
 }
 
 func addQoSGrammar(g map[string]*cliNode) {
@@ -266,6 +228,7 @@ func addQoSGrammar(g map[string]*cliNode) {
 			kw("packet", "Packet attributes", kw("length", "IP packet length",
 				kw("min", "Smallest length", param("<1-65535>", "Bytes", lenMax).set(addMatch).many()),
 				lenMax)),
+			qosInputInterfaceNode(addMatch), qosVLANNode(addMatch), qosCoSNode(addMatch), // qos_vlan.go
 		}
 	}
 	// every match line may repeat
@@ -347,32 +310,6 @@ func addQoSGrammar(g map[string]*cliNode) {
 		cl.Police = p
 		return nil
 	})
-	// the police options, in any order
-	var opts []*cliNode
-	bc := param("<1000-512000000>", "Committed burst in bytes")
-	action := func() []*cliNode {
-		return append([]*cliNode{
-			kw("transmit", "Send the packet"),
-			kw("drop", "Drop the packet"),
-		}, kw("set-dscp-transmit", "Set the DSCP and send the packet", qosValueNodes(true, police)...))
-	}
-	conform, exceed := action(), action()
-	opts = []*cliNode{
-		kw("bc", "Committed burst", bc),
-		kw("conform-action", "What to do with packets within the rate", conform...),
-		kw("exceed-action", "What to do with packets above the rate", exceed...),
-	}
-	ends := []*cliNode{bc, conform[0], conform[1], exceed[0], exceed[1]}
-	for _, n := range append(conform[2].children, exceed[2].children...) {
-		ends = append(ends, n)
-	}
-	for _, n := range ends {
-		n.set(police)
-		n.children = append(n.children, opts...)
-	}
-	rate := func() *cliNode {
-		return param("<8000-100000000000>", "Committed information rate in bit/s", opts...).set(police)
-	}
 	setDSCP := setClass(func(cl *QoSClass, t []string) error {
 		v, err := qosDSCPValue(t[2])
 		if err != nil {
@@ -411,12 +348,15 @@ func addQoSGrammar(g map[string]*cliNode) {
 			kw("average", "Average rate",
 				param("<8000-100000000000>", "Bits per second").set(shape),
 				kw("percent", "Percent of the available bandwidth", param("<1-100>", "Percent").set(shape)))).key(1),
-		kw("police", "Police the class's rate",
-			kw("cir", "Committed information rate", rate()),
-			rate()).key(1),
+		policeNode(police),
 		kw("set", "Mark the packets",
 			kw("dscp", "Set the DSCP", dscpVals...),
-			kw("precedence", "Set the IP precedence (DSCP class selector)", precVals...)).key(1),
+			kw("precedence", "Set the IP precedence (DSCP class selector)", precVals...),
+			kw("cos", "Set the 802.1p priority of the VLAN tag", param("<0-7>", "Class of service").set(setClass(func(cl *QoSClass, t []string) error {
+				v := atoi(t[2])
+				cl.SetCoS = &v
+				return nil
+			}))).key(2)).key(1),
 		kw("fair-queue", "Flow queuing with fq_codel",
 			kw("cake", "Use cake instead of fq_codel (extension)").set(setClass(func(cl *QoSClass, _ []string) error {
 				cl.FairQueue = "cake"
@@ -446,6 +386,8 @@ func addQoSGrammar(g map[string]*cliNode) {
 			}))).key(1),
 	)
 
+	addControlPlaneGrammar(g) // copp.go
+
 	// interface: service-policy input|output NAME
 	attach := func(b *iosB, t []string) error {
 		if err := validObjName(t[2]); err != nil {
@@ -466,7 +408,7 @@ func addQoSGrammar(g map[string]*cliNode) {
 	}
 	g[modeIf].children = append(g[modeIf].children,
 		kw("service-policy", "Attach a QoS policy-map",
-			kw("input", "Police and mark received packets", param("WORD", "Policy-map name").set(attach)),
+			kw("input", "Police, mark and shape received packets", param("WORD", "Policy-map name").set(attach)),
 			kw("output", "Queue, shape, police and mark sent packets", param("WORD", "Policy-map name").set(attach))).key(2))
 }
 
@@ -516,6 +458,15 @@ func qosMatchLine(m QoSMatch) string {
 		}
 	case m.Protocol != "":
 		b.WriteString("protocol " + m.Protocol)
+	case m.InputInterface != "":
+		b.WriteString("input-interface " + m.InputInterface)
+	case len(m.VLANs) > 0:
+		b.WriteString("vlan " + strings.ReplaceAll(formatVLANList(m.VLANs), ",", " "))
+	case len(m.CoS) > 0:
+		b.WriteString("cos")
+		for _, v := range m.CoS {
+			fmt.Fprintf(&b, " %d", v)
+		}
 	default:
 		b.WriteString("packet length")
 		if m.LengthMin != 0 {
@@ -526,16 +477,6 @@ func qosMatchLine(m QoSMatch) string {
 		}
 	}
 	return b.String()
-}
-
-func policeActionText(a string, dscp int) string {
-	if a == "set-dscp-transmit" {
-		return a + " " + dscpName(dscp)
-	}
-	if a == "" {
-		return "transmit"
-	}
-	return a
 }
 
 // qosClassLines are a class's action lines, in IOS's order.
@@ -565,22 +506,16 @@ func qosClassLines(cl QoSClass) []string {
 		out = append(out, fmt.Sprintf("shape average percent %d", cl.ShapePercent))
 	}
 	if p := cl.Police; p != nil {
-		l := fmt.Sprintf("police cir %d", p.CIR)
-		if p.Bc != 0 {
-			l += fmt.Sprintf(" bc %d", p.Bc)
-		}
-		exceed := p.Exceed
-		if exceed == "" {
-			exceed = "drop"
-		}
-		l += " conform-action " + policeActionText(p.Conform, p.ConformDSCP) + " exceed-action " + policeActionText(exceed, p.ExceedDSCP)
-		out = append(out, l)
+		out = append(out, policeLine(p))
 	}
 	if cl.SetDSCP != nil {
 		out = append(out, "set dscp "+dscpName(*cl.SetDSCP))
 	}
 	if cl.SetPrecedence != nil {
 		out = append(out, fmt.Sprintf("set precedence %d", *cl.SetPrecedence))
+	}
+	if cl.SetCoS != nil {
+		out = append(out, fmt.Sprintf("set cos %d", *cl.SetCoS))
 	}
 	switch cl.FairQueue {
 	case "fq-codel":
@@ -602,7 +537,7 @@ func qosClassLines(cl QoSClass) []string {
 
 // renderQoS writes the class-maps and policy-maps.
 func renderQoS(q *QoSConfig, w func(int, string, ...any), sep func()) {
-	if q == nil || len(q.ClassMaps)+len(q.PolicyMaps) == 0 {
+	if q == nil || len(q.ClassMaps)+len(q.PolicyMaps) == 0 && q.ControlPlane == "" {
 		return
 	}
 	for _, cm := range q.ClassMaps {
@@ -629,6 +564,10 @@ func renderQoS(q *QoSConfig, w func(int, string, ...any), sep func()) {
 				w(2, "%s", l)
 			}
 		}
+	}
+	if q.ControlPlane != "" {
+		w(0, "control-plane")
+		w(1, "service-policy input %s", q.ControlPlane)
 	}
 	sep()
 }

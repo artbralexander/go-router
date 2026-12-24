@@ -8,11 +8,11 @@ import (
 
 func TestCLIShowPIM(t *testing.T) {
 	_, c, out := newFakeRouter(t)
-	wantLines(t, cliRun(t, c, out, "show ip pim neighbor"), "Neighbor Address", "10.0.0.2", "eth0", "5m0s")
-	wantLines(t, cliRun(t, c, out, "show ip pim interface"), "10.0.0.1", "DR Address", "v3")
-	wantLines(t, cliRun(t, c, out, "show ip pim rp mapping"), "RP 10.9.9.9, group range 224.0.0.0/4", "SSM range 232.0.0.0/8")
-	wantLines(t, cliRun(t, c, out, "show ip mroute"), "(*, 239.1.1.1), RP 10.9.9.9, flags: S", "Incoming interface: eth1, RPF nbr 10.1.1.2",
-		"(10.5.5.5, 239.1.1.1), 1m0s, flags: T, 42 packets", "Outgoing interface list:", "    eth0")
+	wantLines(t, cliRun(t, c, out, "show ip pim neighbor"), "Neighbor Address", "10.0.0.2", "eth0", "00:05:00/00:01:30", "1 / DR")
+	wantLines(t, cliRun(t, c, out, "show ip pim interface"), "10.0.0.1", "DR Address", "v2/S")
+	wantLines(t, cliRun(t, c, out, "show ip pim rp mapping"), "Group(s) 224.0.0.0/4, Static", "RP 10.9.9.9", "SSM range 232.0.0.0/8")
+	wantLines(t, cliRun(t, c, out, "show ip mroute"), "(*, 239.1.1.1), 00:00:00/stopped, RP 10.9.9.9, flags: S", "Incoming interface: eth1, RPF nbr 10.1.1.2",
+		"(10.5.5.5, 239.1.1.1), 00:01:00/stopped, flags: T, 42 packets", "Outgoing interface list:", "    eth0")
 	wantLines(t, cliRun(t, c, out, "show ip igmp groups"), "239.1.1.1", "EXCLUDE", "v2")
 	wantLines(t, cliRun(t, c, out, "show ip igmp interface"), "10.0.0.1", "v3")
 	wantLines(t, cliRun(t, c, out, "sh ip pim nei"), "Neighbor Address")

@@ -167,8 +167,25 @@ func (o *OSPF6) grReformed(now time.Time) bool {
 					if n := i.nbrs[i.dr]; n == nil || n.state != nbrFull {
 						return false
 					}
+				} else if !o.grAttached(i) {
+					return false
 				}
 			}
+		}
+	}
+	return true
+}
+
+// grAttached is OSPFv2's (ospf_gr.go).
+func (o *OSPF6) grAttached(i *ospf6Iface) bool {
+	pre := o.lsdb[lsa6Key{lsa6Network, i.id, o.rid, i.area}]
+	if pre == nil || pre.Age() == ospf6MaxLSAAge || len(pre.body()) < 4 {
+		return true
+	}
+	for b := pre.body()[4:]; len(b) >= 4; b = b[4:] {
+		rid := binary.BigEndian.Uint32(b)
+		if n := i.nbrs[rid]; rid != o.rid && (n == nil || n.state != nbrFull) {
+			return false
 		}
 	}
 	return true

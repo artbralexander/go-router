@@ -93,11 +93,14 @@ type guardSeenKey struct {
 }
 
 type lanGuard struct {
-	mu   sync.Mutex
-	be   guardBackend
-	open func() (guardBackend, error)
-	file string
-	now  func() time.Time
+	mu sync.Mutex
+	// private VLANs: the packet sockets see a trunk's frames before pvlan.go's program
+	// gives them the tag of the primary VLAN; the guard's own program comes after it
+	private map[int][2]int
+	be      guardBackend
+	open    func() (guardBackend, error)
+	file    string
+	now     func() time.Time
 	// leases of the router's own DHCP server
 	leases func() []DHCPLeaseStatus
 
@@ -167,6 +170,7 @@ func (g *lanGuard) warn(key, msg string, args ...any) {
 func (g *lanGuard) configure(c *Config) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.private = planPVLAN(c).VLANs
 	pl := planGuard(c)
 	g.conf, g.plan = c.LANGuard, pl
 	g.verifyOff = c.LANGuard != nil && c.LANGuard.NoVerifyMAC
@@ -756,7 +760,8 @@ func (r *Router) lanGuardUnit() *unit {
 			return struct {
 				G *LANGuardConfig
 				P map[string]*L2Port
-			}{c.LANGuard, guardL2Ports(c)}
+				V map[int][2]int
+			}{c.LANGuard, guardL2Ports(c), planPVLAN(c).VLANs}
 		},
 		start: func(c *Config) error {
 			lanGuardRT.mu.Lock()

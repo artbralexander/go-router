@@ -240,11 +240,12 @@ ports' modes and re-applies them to VPP, as a restart would.
 
 | Feature | Ports in kernel mode | Why |
 |---|---|---|
-| Firewall: `forward-policy drop`, forward rules (in JSON, a rule without a chain is one), interface access groups (also with a `synproxy` entry: the SYN proxy is nftables'), the zone-based firewall (`zone security`), `ip verify unicast`, `firewall drop-bogons`, NAT, NAT66 (also checksum-neutral NPTv6, whose eBPF translator sits on the kernel interface), NAT64, conntrack helpers (`ip nat service`), firewall acceleration, TCP MSS clamping | all | they act on forwarded traffic, which only the kernel's netfilter sees |
+| Firewall: `forward-policy drop`, forward rules (in JSON, a rule without a chain is one), interface access groups (also with a `synproxy` entry: the SYN proxy is nftables'), the zone-based firewall (`zone security`), `ip verify unicast`, `firewall drop-bogons`, NAT (also `ip nat outside source`, whose eBPF translator sits on the kernel interface), NAT66 (also checksum-neutral NPTv6, whose eBPF translator sits on the kernel interface), NAT64, conntrack helpers (`ip nat service`), firewall acceleration, TCP MSS clamping | all | they act on forwarded traffic, which only the kernel's netfilter sees |
 | A WAN zone | the WAN interface | the same, and DHCP client on it |
 | `ip conntrack exclude` alone, `tftp-server` | none | conntrack exclusions only matter where the kernel tracks: traffic VPP forwards is not tracked anyway, and traffic to the router (the TFTP server too) reaches the kernel through the mirror. Dynamic object groups (`add-to-group`) are used by access lists, which already put the ports in kernel mode; [address lists from URLs](firewall.md#address-lists-from-urls) likewise |
 | VLAN subinterface `PORT.N` or `vlan` | the parent port | VPP would not tag or untag for Linux's VLAN devices |
 | `switchport`, `bridge-group`, `channel-group` | that port | Linux bridges and bonds need the frames; port security and the [LAN guard](lan-guard.md) apply there unchanged |
+| Port mirroring, storm control, `udld port`, an explicit `cdp enable` | sources and destinations of a session; the port | tc classifiers and packet sockets on the kernel's interface ([switching.md](switching.md)). `cdp run` alone moves no port: VPP's ports announce the router and hear nobody |
 | EVPN access port, when EVPN runs in the kernel | that port | the kernel's VXLAN bridge (see [EVPN](#evpn)) |
 | PIM | its interfaces | multicast forwarding is the kernel's |
 | DHCP server | an interface pool's interface, and each interface in a network pool's VRF with an address in its subnet (a network pool with no such interface only serves relayed requests, unicast to the router) | broadcast requests to the router |
@@ -261,6 +262,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | `ip proxy-arp`, `ipv6 nd proxy`, `ip unnumbered`, a static `arp` or `ipv6 neighbor` entry | that port | the kernel answers the proxied requests, owns the /32 unnumbered addresses and the permanent neighbor entries ([interfaces.md](interfaces.md)) |
 | `ip tcp adjust-mss`, `ipv6 tcp adjust-mss` | that port | the clamping is an nftables rule ([tunnels.md](tunnels.md)) |
 | `service-policy input` or `output` | that port (reason `service-policy (QoS)`) | classification, policing and marking are nftables rules and the queues are the kernel's tc ([qos.md](qos.md)); VPP's policer is not programmed |
+| `control-plane` with `service-policy input` | nothing | VPP hands packets for the router to Linux, where the policy meets them; VPP's punt policer has one rate for all of them ([qos.md](qos.md#control-plane-policing)) |
 | A tunnel the kernel carries because of its mode (`gre ipv6`, `ipip`, `ipv6ip`, `ipv6`, `ethernet gre`, `gre multipoint`), `keepalive`, `ip nhrp`, a host name as `tunnel destination`, or `tcp adjust-mss`; a VXLAN or GENEVE interface (`interface vxlanN`, `geneveN`: the kernel bridges them, see [tunnels.md](tunnels.md#layer-2-tunnels)) | the port whose address is its `tunnel source` | VPP would take the tunnel's packets for itself, or drop them in its `gre` plugin |
 | L2VPN with an xconnect or VFI | every `mpls ip` port | the pseudowire decapsulation runs on the kernel's core interfaces; VPP would drop the pseudowire labels it does not know |
 

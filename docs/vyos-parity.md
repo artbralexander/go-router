@@ -55,7 +55,7 @@ Still open (no P0 or P1 row is open):
   dataplane as a whole, policy routing and VRRP on VPP (kernel fallback), fair queue (SFQ)
   and weighted round robin in QoS.
 - **MISSING, P2:** configuration sync between routers.
-- **MISSING, P3:** GeoIP, URL address lists, `ip nat outside source`, the IPv6 encapsulation
+- **MISSING, P3:** GeoIP, URL address lists, the IPv6 encapsulation
   limit and flow label, QoS matches on input interface/mark/VLAN/802.1p, the two-rate
   policer, IPoE server, web proxy, intrusion detection, stunnel, console server, the system
   download proxy, serial console settings, LCD display, containers, reverse proxy, and
@@ -142,10 +142,10 @@ Owner: branch `vp-nat`.
 | Conntrack API for other areas | - | MISSING (only offloaded-flow dump) | COMPLETE: foundation in `parity` (ct_msg.go, ct_linux.go) | P1 | - | - | yes (incl. kernel test) | yes | - |
 | Connections survive unrelated reconfiguration | commit without flush | IMPLEMENTED BUT UNTESTED | COMPLETE: lab checks a NAT'd TCP connection through firewall, NAT and interface changes keeps its conntrack entry | P0 | - | - | - | yes | - |
 | Conntrack helpers (FTP, SIP, ...) | system conntrack modules | MISSING | COMPLETE: `ip nat service ftp\|tftp\|sip\|h323\|pptp\|irc [tcp\|udp port N]`, off by default, nft `ct helper` objects (vp-firewall2) | P2 | yes | `show conntrack helpers` (connections, expectations) | yes | yes (nat lab: active FTP through NAT fails without, works with the helper) | needs the kernel helper modules (nf_conntrack_ftp, nf_nat_ftp, ...); VPP: ports go to the kernel |
-| `ip nat outside source` | - | MISSING | MISSING | P3 | - | - | - | - | not started |
+| `ip nat outside source` | - | MISSING | COMPLETE | P3 | yes | yes | yes | yes | static, network, port and pool forms, per VRF, `add-route`; eBPF on the outside interfaces ([nat.md](nat.md)) |
 | VPP dataplane | - | NAT puts all ports in kernel mode (named in `show dataplane`) | unchanged: new NAT features ride on the same fallback; conntrack settings apply to the kernel table | - | - | - | yes (existing) | yes | no NAT in VPP itself QA phase 3: translated to the outside address through the VPP fallback, shown in `show ip nat translations` (DP yes). QA wave B (`lab/vpp/verify.sh services`, 79/0): NAT overload and a port forward added live on VPP (reason `NAT`, previously misreported as `a WAN zone`), translated both ways, removed live (ports back in VPP, untranslated). |
 
-Notes for nat and connection tracking: operator guide [nat.md](nat.md); lab `lab/nat/verify.sh` (75 checks). Bug found: an `ip nat inside source list` naming an extended access list compiled to nothing without an error (now translated). Route-map NAT and conntrack helpers added in vp-firewall2 (`nat_routemap.go`, `ct_helper.go`). vp-firewall3 added checksum-neutral NPTv6 (`npt.go`, `npt_linux.go`), pool allocation options (`nat_pool.go`) and conntrack exclusions (`ct_notrack.go`); lab `lab/nat/verify.sh` (117 checks). On VPP all of them ride on the existing NAT fallback (ports in kernel mode). Not done: `ip nat outside source`, per-rule conntrack timeouts.
+Notes for nat and connection tracking: operator guide [nat.md](nat.md); lab `lab/nat/verify.sh` (75 checks). Bug found: an `ip nat inside source list` naming an extended access list compiled to nothing without an error (now translated). Route-map NAT and conntrack helpers added in vp-firewall2 (`nat_routemap.go`, `ct_helper.go`). vp-firewall3 added checksum-neutral NPTv6 (`npt.go`, `npt_linux.go`), pool allocation options (`nat_pool.go`) and conntrack exclusions (`ct_notrack.go`); lab `lab/nat/verify.sh` (117 checks). On VPP all of them ride on the existing NAT fallback (ports in kernel mode). Not done: per-rule conntrack timeouts.
 
 
 ## 3. DNS

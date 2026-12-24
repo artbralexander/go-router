@@ -27,6 +27,7 @@ func (c *cliCtx) ospf6Summary(st OSPF6Status) error {
 		fmt.Fprintln(c.out, " It is an autonomous system boundary router")
 	}
 	ospfQoLLines(c.out, st.DefaultOriginate, st.MaxMetric) // protocols area (ios_protocols.go)
+	ospfPELines(c, st.PE)                                  // ospf_pe.go
 	igpGRLines(c.out, st.GR)                               // ios_igpgr.go
 	ospfSPFLines(c, st.SPF)                                // ospf_throttle.go
 	fmt.Fprintf(c.out, " %d neighbors, %d LSAs, %d routes\n", len(st.Neighbors), len(st.LSDB), len(st.Routes))
@@ -113,5 +114,6 @@ func ospf6ShowNodes() []*cliNode {
 		kw("interface", "Interface information").do(func(c *cliCtx, _ []string) error { return c.showOSPF6Interfaces() }),
 		kw("database", "Database summary").do(func(c *cliCtx, _ []string) error { return c.showOSPF6Database() }),
 		kw("route", "OSPFv3 routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "ospf6") }),
+		kw("sham-links", "Sham link information").do(func(c *cliCtx, _ []string) error { return c.showOSPF6ShamLinks() }),
 	}
 }

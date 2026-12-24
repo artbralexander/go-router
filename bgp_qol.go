@@ -13,7 +13,7 @@ import (
 // route's protocol and tag. Caller holds b.mu.
 func (b *BGP) originateRedist(r Route) {
 	n := prefixNLRI(r.Prefix)
-	a := &pathAttrs{Origin: originIncomplete, MED: r.Metric, HasMED: true}
+	a := &pathAttrs{Origin: originIncomplete, MED: r.Metric, HasMED: true, ospf: r.ospfOrigin()}
 	rm := b.cfg.RedistRouteMap[r.Proto]
 	if rm == "" {
 		b.setLocal(n, a, nil)

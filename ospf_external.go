@@ -73,7 +73,8 @@ func (o *OSPF) translateNSSA(want map[lsaKey][]byte) {
 				continue
 			}
 			e, ok := decodeExternalLSA(l.body())
-			if !ok || l.Options&optNP == 0 || e.Metric == 0xffffff {
+			e.DN = l.Options&optDN != 0
+			if !ok || l.Options&optNP == 0 || e.Metric == 0xffffff || o.pe.looped(e.DN, e.Tag) {
 				continue // the P-bit says whether the LSA may be translated
 			}
 			p := netip.PrefixFrom(u32ToAddr(k.ID&e.Mask), maskBits(u32ToAddr(e.Mask)))
@@ -106,6 +107,7 @@ func (o *OSPF) translateNSSA(want map[lsaKey][]byte) {
 		o.xlatPfx = ps
 	}
 	ids := o.extIDs()
+	o.pe.xlatDN = map[lsaKey]bool{}
 	for _, p := range ps {
 		id, ok := ids[p]
 		if !ok {
@@ -114,6 +116,9 @@ func (o *OSPF) translateNSSA(want map[lsaKey][]byte) {
 		k, e := lsaKey{lsaExternal, id, o.rid, 0}, out[p]
 		want[k] = encodeExternalLSATag(e.Mask, e.Metric, e.E2, e.FwdAddr, e.Tag)
 		o.xlat[k] = true
+		if e.DN {
+			o.pe.xlatDN[k] = true
+		}
 	}
 }
 

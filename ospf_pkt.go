@@ -374,6 +374,7 @@ type externalLSA struct {
 	Metric  uint32
 	FwdAddr uint32
 	Tag     uint32
+	DN      bool // the DN bit of the LSA's options, for a translated one (ospf_pe.go)
 }
 
 func decodeExternalLSA(body []byte) (externalLSA, bool) {

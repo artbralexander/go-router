@@ -83,8 +83,9 @@ func qosDSCPSet(vals []int) string {
 	return "{ " + strings.Join(s, ", ") + " }"
 }
 
-// qosMatchConds turns a match line (not access-group) into alternatives.
-func qosMatchConds(m QoSMatch) []qosCond {
+// qosMatchConds turns a match line (not access-group) into alternatives. None
+// means that no packet the policy sees can match.
+func (w *qosNftWriter) qosMatchConds(m QoSMatch, at *qosWhere) []qosCond {
 	neg := ""
 	if m.Not {
 		neg = "!= "
@@ -117,9 +118,12 @@ func qosMatchConds(m QoSMatch) []qosCond {
 			hi = 65535
 		}
 		lo := max(m.LengthMin, 1)
+		if at.dir == qosDirIFB { // the frame's length includes its link header here
+			return qosLengthL3(neg, lo, hi)
+		}
 		return []qosCond{{"", fmt.Sprintf("meta length %s%d-%d", neg, lo, hi)}}
 	}
-	return nil
+	return w.linkConds(m, at) // qos_vlan.go
 }
 
 // qosAnd combines alternatives: both must hold, in the same family.
@@ -140,8 +144,11 @@ func qosAnd(a, b []qosCond) []qosCond {
 	return out
 }
 
-func (c qosCond) rule(verdict string) string {
+func (c qosCond) rule(verdict string, netdev bool) string {
 	var parts []string
+	if netdev && c.fam != "" {
+		return strings.TrimSpace(map[string]string{"4": "meta protocol ip ", "6": "meta protocol ip6 "}[c.fam] + qosCond{"", c.expr}.rule(verdict, false))
+	}
 	switch c.fam {
 	case "4":
 		parts = append(parts, "meta nfproto ipv4")
@@ -222,6 +229,7 @@ type qosNftChain struct {
 type qosNftWriter struct {
 	c      *Config
 	chains []qosNftChain
+	stash  []string // input interfaces the forward chain notes (qos_vlan.go)
 	err    error
 }
 
@@ -233,30 +241,23 @@ func qosSetDSCP(v int) []string {
 	return []string{fmt.Sprintf("meta nfproto ipv4 ip dscp set %d", v), fmt.Sprintf("meta nfproto ipv6 ip6 dscp set %d", v)}
 }
 
-func qosPoliceAction(a string, dscp int, next string) []string {
-	switch a {
-	case "drop":
-		return []string{"drop"}
-	case "set-dscp-transmit":
-		return append(qosSetDSCP(dscp), "goto "+next)
-	}
-	return []string{"goto " + next}
-}
-
-// policeBc is the burst in bytes: IOS's default is a quarter second at the CIR,
-// at least 1500 bytes.
-func (p *QoSPolice) policeBc() uint64 {
-	if p.Bc != 0 {
-		return p.Bc
-	}
-	return max(1500, p.CIR/8/4)
-}
-
 // classChain writes the chains of one class and returns the name to goto.
-func (w *qosNftWriter) classChain(base, dir, iface string, nd *qosNode, queued bool) string {
+func (w *qosNftWriter) classChain(base string, at *qosWhere, nd *qosNode, queued bool) string {
 	name := base
-	key := func(what string) string { return "comment " + nftQuote(qosKey(dir, iface, nd.Path, what)) }
+	key := func(what string) string { return "comment " + nftQuote(qosKey(at.dir, at.iface, nd.Path, what)) }
 	var rest []string
+	if at.dir == qosDirIFB { // it only selects the queue: the input chain does the rest
+		if len(nd.Children) > 0 {
+			rest = append(rest, "goto "+w.policyChain(base+"_p", at, nd.Children, queued))
+		} else {
+			rest = append(rest, fmt.Sprintf("meta priority set %x:%x accept", qosMajor, nd.Minor))
+		}
+		w.add(name, rest)
+		return name
+	}
+	if s := nd.Class.SetCoS; s != nil && !queued { // a queue's priority carries it (qos_vlan.go)
+		rest = append(rest, "meta priority set "+qosCoSPrio(qosMajorCoS, *s))
+	}
 	if s := nd.Class.SetDSCP; s != nil {
 		rest = append(rest, qosSetDSCP(*s)...)
 	}
@@ -265,7 +266,7 @@ func (w *qosNftWriter) classChain(base, dir, iface string, nd *qosNode, queued b
 	}
 	switch {
 	case len(nd.Children) > 0:
-		rest = append(rest, "goto "+w.policyChain(base+"_p", dir, iface, nd.Children, queued))
+		rest = append(rest, "goto "+w.policyChain(base+"_p", at, nd.Children, queued))
 	case queued:
 		rest = append(rest, fmt.Sprintf("meta priority set %x:%x accept", qosMajor, nd.Minor))
 	default:
@@ -276,31 +277,20 @@ func (w *qosNftWriter) classChain(base, dir, iface string, nd *qosNode, queued b
 		w.add(name, append([]string{"counter " + key("classified")}, rest...))
 		return name
 	}
-	w.add(name+"_r", rest)
-	exceed := p.Exceed
-	if exceed == "" {
-		exceed = "drop"
-	}
-	w.add(name+"_x", qosPoliceAction(exceed, p.ExceedDSCP, name+"_r"))
-	rules := []string{
-		"counter " + key("classified"),
-		fmt.Sprintf("limit rate over %d bytes/second burst %d bytes counter goto %s_x %s", max(p.CIR/8, 1), p.policeBc(), name, key("exceeded")),
-		"counter " + key("conformed"),
-	}
-	w.add(name, append(rules, qosPoliceAction(p.Conform, p.ConformDSCP, name+"_r")...))
+	w.policeChains(name, p, key, rest) // qos_police.go
 	return name
 }
 
 // policyChain writes the chain that classifies into the classes of one policy.
-func (w *qosNftWriter) policyChain(name, dir, iface string, nodes []*qosNode, queued bool) string {
+func (w *qosNftWriter) policyChain(name string, at *qosWhere, nodes []*qosNode, queued bool) string {
 	var rules []string
 	for i, nd := range nodes {
-		target := w.classChain(fmt.Sprintf("%s_%d", name, i), dir, iface, nd, queued)
+		target := w.classChain(fmt.Sprintf("%s_%d", name, i), at, nd, queued)
 		if nd.Map == nil { // class-default
 			rules = append(rules, "goto "+target)
 			continue
 		}
-		rules = append(rules, w.classMatch(nd.Map, target)...)
+		rules = append(rules, w.classMatch(nd.Map, at, target)...)
 	}
 	w.add(name, rules)
 	return name
@@ -308,13 +298,16 @@ func (w *qosNftWriter) policyChain(name, dir, iface string, nodes []*qosNode, qu
 
 // aclChain writes an access list as a chain whose permits go to target; a deny or
 // the end returns to the caller.
-func (w *qosNftWriter) aclChain(name, acl, target string) string {
+func (w *qosNftWriter) aclChain(name, acl string, at *qosWhere, target string) string {
 	rs, err := qosACLRules(w.c, acl)
 	if err != nil && w.err == nil {
 		w.err = err
 	}
 	var rules []string
 	for _, r := range rs {
+		if at.dir == qosDirIFB {
+			r.match = strings.NewReplacer("meta nfproto ipv4", "meta protocol ip", "meta nfproto ipv6", "meta protocol ip6").Replace(r.match)
+		}
 		if r.permit {
 			rules = append(rules, r.match+" goto "+target)
 		} else {
@@ -326,16 +319,17 @@ func (w *qosNftWriter) aclChain(name, acl, target string) string {
 }
 
 // classMatch is the rules that send a class-map's packets to target.
-func (w *qosNftWriter) classMatch(cm *QoSClassMap, target string) []string {
+func (w *qosNftWriter) classMatch(cm *QoSClassMap, at *qosWhere, target string) []string {
 	var rules []string
+	netdev := at.dir == qosDirIFB
 	if cm.MatchAny {
 		for i, m := range cm.Matches {
 			if m.AccessGroup != "" {
-				rules = append(rules, "jump "+w.aclChain(fmt.Sprintf("%s_a%d", target, i), m.AccessGroup, target))
+				rules = append(rules, "jump "+w.aclChain(fmt.Sprintf("%s_a%d", target, i), m.AccessGroup, at, target))
 				continue
 			}
-			for _, c := range qosMatchConds(m) {
-				rules = append(rules, c.rule("goto "+target))
+			for _, c := range w.qosMatchConds(m, at) {
+				rules = append(rules, c.rule("goto "+target, netdev))
 			}
 		}
 		return rules
@@ -347,14 +341,14 @@ func (w *qosNftWriter) classMatch(cm *QoSClassMap, target string) []string {
 			acl = m.AccessGroup
 			continue
 		}
-		conds = qosAnd(conds, qosMatchConds(m))
+		conds = qosAnd(conds, w.qosMatchConds(m, at))
 	}
 	verdict := "goto " + target
 	if acl != "" {
-		verdict = "jump " + w.aclChain(target+"_a", acl, target)
+		verdict = "jump " + w.aclChain(target+"_a", acl, at, target)
 	}
 	for _, c := range conds {
-		rules = append(rules, c.rule(verdict))
+		rules = append(rules, c.rule(verdict, netdev))
 	}
 	return rules
 }
@@ -377,26 +371,32 @@ func qosCakeRoot(pm *QoSPolicyMap) bool {
 // qosNftScript replaces table inet bgprouter_qos; "" when no interface has a policy.
 func qosNftScript(c *Config) (string, error) {
 	q := c.QoS
-	if q == nil || len(q.Interfaces) == 0 {
+	if q == nil || len(q.Interfaces) == 0 && q.ControlPlane == "" {
 		return "", nil
 	}
 	w := &qosNftWriter{c: c}
 	var in, out []string
 	for i, qi := range q.Interfaces {
 		if pm := q.policyMap(qi.Input); pm != nil {
-			ch := w.policyChain(fmt.Sprintf("i%d", i), "in", qi.Name, qosTree(q, pm), false)
-			in = append(in, "iifname "+nftQuote(qi.Name)+" jump "+ch)
+			at := qosAt(c, pm, qosDirIn, qi.Name)
+			ch := w.policyChain(fmt.Sprintf("i%d", i), at, qosTree(q, pm), false)
+			in = append(in, "iifname "+at.set()+" jump "+ch)
 		}
 		if pm := q.policyMap(qi.Output); pm != nil {
-			ch := w.policyChain(fmt.Sprintf("o%d", i), "out", qi.Name, qosTree(q, pm), qosQueued(q, pm))
-			out = append(out, "oifname "+nftQuote(qi.Name)+" jump "+ch)
+			at := qosAt(c, pm, qosDirOut, qi.Name)
+			ch := w.policyChain(fmt.Sprintf("o%d", i), at, qosTree(q, pm), qosQueued(q, pm))
+			out = append(out, "oifname "+at.set()+" jump "+ch)
 		}
 	}
+	cp := w.controlPlane() // copp.go
 	if w.err != nil {
 		return "", w.err
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "table inet %s\ndelete table inet %s\ntable inet %s {\n", qosTable, qosTable, qosTable)
+	if len(cp) > 0 {
+		b.WriteString(coppSets)
+	}
 	for _, ch := range w.chains {
 		fmt.Fprintf(&b, "  chain %s {\n", ch.name)
 		for _, r := range ch.rules {
@@ -405,11 +405,13 @@ func qosNftScript(c *Config) (string, error) {
 		b.WriteString("  }\n")
 	}
 	// input policies police and mark in prerouting; output ones run in postrouting,
-	// before source NAT, at the mangle priority
+	// before source NAT, at the mangle priority. The control plane's policy runs where
+	// packets enter the router itself, before the firewall (priority filter).
 	for _, base := range []struct {
 		name, hook string
 		rules      []string
-	}{{"input", "prerouting", in}, {"output", "postrouting", out}} {
+	}{{"input", "prerouting", in}, {"output", "postrouting", out},
+		{"input_interface", "forward", w.stashRules()}, {"control_plane", "input", cp}} {
 		if len(base.rules) == 0 {
 			continue
 		}
@@ -431,7 +433,9 @@ const qosNftClear = "table inet " + qosTable + "\ndelete table inet " + qosTable
 // (bit/s): priority and bandwidth first, "bandwidth remaining" shares what
 // priority classes leave, classes without either share what is left over
 // equally. A class's shaper caps both; a priority class is capped at its rate.
-func qosRates(nodes []*qosNode, parent uint64) {
+// parent is what the guarantees share: the parent's shaper, or its bandwidth when it
+// has none (ceil is then what a class may borrow up to).
+func qosRates(nodes []*qosNode, parent, ceil uint64) {
 	pct := func(p int) uint64 { return parent / 100 * uint64(p) }
 	var prio, assigned uint64
 	for _, nd := range nodes {
@@ -479,10 +483,10 @@ func qosRates(nodes []*qosNode, parent uint64) {
 	}
 	for _, nd := range nodes {
 		cl := nd.Class
-		nd.Ceil = parent
+		nd.Ceil = ceil
 		switch {
 		case cl.ShapeBps != 0:
-			nd.Ceil = min(parent, cl.ShapeBps)
+			nd.Ceil = min(ceil, cl.ShapeBps)
 		case cl.ShapePercent != 0:
 			nd.Ceil = pct(cl.ShapePercent)
 		}
@@ -492,7 +496,11 @@ func qosRates(nodes []*qosNode, parent uint64) {
 		nd.Rate = max(min(nd.Rate, nd.Ceil), 8000)
 		nd.Ceil = max(nd.Ceil, nd.Rate)
 		if len(nd.Children) > 0 {
-			qosRates(nd.Children, nd.Ceil)
+			base := nd.Ceil
+			if cl.ShapeBps == 0 && cl.ShapePercent == 0 {
+				base = nd.Rate
+			}
+			qosRates(nd.Children, base, nd.Ceil)
 		}
 	}
 }
@@ -572,7 +580,7 @@ func planQoSTC(q *QoSConfig, pm *QoSPolicyMap, dev string, linkRate uint64) (*qo
 			root = root / 100 * uint64(d.ShapePercent)
 		}
 	}
-	qosRates(nodes, root)
+	qosRates(nodes, root, root)
 	plan.Rate = root
 	b := []string{
 		fmt.Sprintf("qdisc replace dev %s root handle %x: htb default %x", dev, qosMajor, qosDefaultLeaf(nodes)),

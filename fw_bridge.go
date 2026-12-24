@@ -168,7 +168,7 @@ func l2FilterPorts(c *Config) map[string]string {
 		switch {
 		case p.Mode == "trunk":
 			out[p.Name] = "trunk"
-		case p.Mode == "access" || p.Switchport:
+		case p.Mode == "access" || p.Switchport || p.pvlan():
 			out[p.Name] = "access"
 		case p.BridgeGroup != 0:
 			out[p.Name] = "bridge-group"

@@ -23,6 +23,12 @@ type qosPoliceView struct {
 	ConformBytes  uint64 `json:"conformed_bytes"`
 	ExceedPkts    uint64 `json:"exceeded_packets"`
 	ExceedBytes   uint64 `json:"exceeded_bytes"`
+	PPS           bool   `json:"pps,omitempty"` // rates and bursts are in packets
+	PIR           uint64 `json:"pir,omitempty"`
+	Be            uint64 `json:"be,omitempty"`
+	ViolateAction string `json:"violate_action,omitempty"` // "" for a two-colour policer
+	ViolatePkts   uint64 `json:"violated_packets,omitempty"`
+	ViolateBytes  uint64 `json:"violated_bytes,omitempty"`
 }
 
 type qosQueueView struct {
@@ -66,10 +72,11 @@ type qosIfView struct {
 }
 
 type qosReport struct {
-	ClassMaps  []QoSClassMap  `json:"class_maps"`
-	PolicyMaps []QoSPolicyMap `json:"policy_maps"`
-	Interfaces []qosIfView    `json:"interfaces"`
-	Problem    string         `json:"problem,omitempty"`
+	ClassMaps    []QoSClassMap  `json:"class_maps"`
+	PolicyMaps   []QoSPolicyMap `json:"policy_maps"`
+	Interfaces   []qosIfView    `json:"interfaces"`
+	ControlPlane *coppView      `json:"control_plane,omitempty"`
+	Problem      string         `json:"problem,omitempty"`
 }
 
 // qosCounter is a rule counter of table inet bgprouter_qos.
@@ -78,13 +85,14 @@ type qosCounter struct{ pkts, bytes uint64 }
 var qosCounterRE = regexp.MustCompile(`counter packets (\d+) bytes (\d+)[^"\n]*comment "qos\|([^|"]+)\|([^|"]+)\|([^|"]+)\|([a-z]+)"`)
 
 // parseQoSCounters reads "nft list table inet bgprouter_qos"; the key is
-// "dir|iface|path|what".
+// "dir|iface|path|what". Rules that share a key (one per address family) add up.
 func parseQoSCounters(out string) map[string]qosCounter {
 	m := map[string]qosCounter{}
 	for _, x := range qosCounterRE.FindAllStringSubmatch(out, -1) {
 		p, _ := strconv.ParseUint(x[1], 10, 64)
 		b, _ := strconv.ParseUint(x[2], 10, 64)
-		m[x[3]+"|"+x[4]+"|"+x[5]+"|"+x[6]] = qosCounter{p, b}
+		key := x[3] + "|" + x[4] + "|" + x[5] + "|" + x[6]
+		m[key] = qosCounter{m[key].pkts + p, m[key].bytes + b}
 	}
 	return m
 }
@@ -149,13 +157,14 @@ func (rt *qosRuntime) report(c *Config) qosReport {
 		return rep
 	}
 	rep.ClassMaps, rep.PolicyMaps = append(rep.ClassMaps, q.ClassMaps...), append(rep.PolicyMaps, q.PolicyMaps...)
-	if len(q.Interfaces) == 0 {
+	if len(q.Interfaces) == 0 && q.ControlPlane == "" {
 		return rep
 	}
 	counters, err := qosCountersNow()
 	if err != nil {
 		rep.Problem = err.Error()
 	}
+	rep.ControlPlane = coppReport(c, counters)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	for _, qi := range q.Interfaces {
@@ -167,45 +176,31 @@ func (rt *qosRuntime) report(c *Config) qosReport {
 			v := qosIfView{Interface: qi.Name, Direction: d.dir, Policy: pm.Name, Classes: []qosClassView{}}
 			nodes := qosTree(q, pm)
 			var classes, qdiscs []qosTCStat
-			if d.dir == "output" && q.queuing(pm) {
+			dir, dev := qosDirIn, qosIFBName(qi.Name)
+			if d.dir == "output" {
+				dir, dev = qosDirOut, qi.Name
+			}
+			if q.queuing(pm) {
 				v.Queues = "htb"
 				if qosCakeRoot(pm) {
 					v.Queues = "cake"
 				}
-				if p := rt.plans[qi.Name]; p != nil {
+				if p := rt.plans[dev]; p != nil {
 					nodes, v.Rate = p.Nodes, p.Rate
-				} else if e := rt.errs[qi.Name]; e != "" {
+				} else if e := rt.errs[dev]; e != "" {
 					v.Problem = e
 				} else {
 					v.Problem = "queues not applied yet"
 				}
-				classes, qdiscs = qosTCStats(qi.Name, "class"), qosTCStats(qi.Name, "qdisc")
+				classes, qdiscs = qosTCStats(dev, "class"), qosTCStats(dev, "qdisc")
 			}
-			dir := map[string]string{"input": "in", "output": "out"}[d.dir]
+			if v.Problem == "" {
+				v.Problem = qosNoTag(c, pm, dir, qi.Name)
+			}
 			var walk func(nodes []*qosNode, depth int)
 			walk = func(nodes []*qosNode, depth int) {
 				for _, nd := range nodes {
-					cv := qosClassView{Path: nd.Path, Depth: depth, Class: nd.Class.Class, Actions: qosClassLines(nd.Class)}
-					if nd.Map != nil {
-						cv.MatchAny = nd.Map.MatchAny
-						for _, m := range nd.Map.Matches {
-							cv.Matches = append(cv.Matches, strings.TrimPrefix(qosMatchLine(m), "match "))
-						}
-					} else {
-						cv.MatchAny, cv.Matches = true, []string{"any"}
-					}
-					k := dir + "|" + qi.Name + "|" + nd.Path + "|"
-					cv.Packets, cv.Bytes = counters[k+"classified"].pkts, counters[k+"classified"].bytes
-					if p := nd.Class.Police; p != nil {
-						exceed := p.Exceed
-						if exceed == "" {
-							exceed = "drop"
-						}
-						cv.Police = &qosPoliceView{CIR: p.CIR, Bc: p.policeBc(),
-							ConformAction: policeActionText(p.Conform, p.ConformDSCP), ExceedAction: policeActionText(exceed, p.ExceedDSCP),
-							ConformPkts: counters[k+"conformed"].pkts, ConformBytes: counters[k+"conformed"].bytes,
-							ExceedPkts: counters[k+"exceeded"].pkts, ExceedBytes: counters[k+"exceeded"].bytes}
-					}
+					cv := qosClassViewOf(nd, depth, dir, qi.Name, counters)
 					if v.Queues == "htb" {
 						id := fmt.Sprintf("%x:%x", qosMajor, nd.Minor)
 						qv := &qosQueueView{ClassID: id, Rate: nd.Rate, Ceil: nd.Ceil}
@@ -243,6 +238,32 @@ func (rt *qosRuntime) report(c *Config) qosReport {
 	return rep
 }
 
+// qosClassViewOf is a class with its nftables counters.
+func qosClassViewOf(nd *qosNode, depth int, dir, iface string, counters map[string]qosCounter) qosClassView {
+	cv := qosClassView{Path: nd.Path, Depth: depth, Class: nd.Class.Class, Actions: qosClassLines(nd.Class)}
+	if nd.Map != nil {
+		cv.MatchAny = nd.Map.MatchAny
+		for _, m := range nd.Map.Matches {
+			cv.Matches = append(cv.Matches, strings.TrimPrefix(qosMatchLine(m), "match "))
+		}
+	} else {
+		cv.MatchAny, cv.Matches = true, []string{"any"}
+	}
+	k := dir + "|" + iface + "|" + nd.Path + "|"
+	cv.Packets, cv.Bytes = counters[k+"classified"].pkts, counters[k+"classified"].bytes
+	if p := nd.Class.Police; p != nil {
+		cv.Police = &qosPoliceView{CIR: p.CIR, Bc: p.policeBc(), PPS: p.PPS, PIR: p.PIR,
+			ConformAction: policeActionText(p.Conform, p.ConformDSCP), ExceedAction: policeActionText(p.exceedAction()),
+			ConformPkts: counters[k+"conformed"].pkts, ConformBytes: counters[k+"conformed"].bytes,
+			ExceedPkts: counters[k+"exceeded"].pkts, ExceedBytes: counters[k+"exceeded"].bytes}
+		if p.threeColour() {
+			cv.Police.Be, cv.Police.ViolateAction = p.policeBe(), policeActionText(p.violateAction())
+			cv.Police.ViolatePkts, cv.Police.ViolateBytes = counters[k+"violated"].pkts, counters[k+"violated"].bytes
+		}
+	}
+	return cv
+}
+
 func (r *Router) registerQoSAPI(mux *apiMux) {
 	mux.HandleFunc("GET /api/qos", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -256,6 +277,8 @@ func (r *Router) registerQoSAPI(mux *apiMux) {
 // firewall's "show policy-map type inspect").
 func qosPolicyMapShow(n *cliNode) *cliNode {
 	n.children = append(n.children,
+		kw("control-plane", "Counters of the policy for traffic to the router itself").
+			do(func(c *cliCtx, _ []string) error { return c.showPolicyMapCP() }),
 		kw("interface", "Counters of the policies attached to interfaces",
 			interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showPolicyMapIf(a[0]) }),
 		).do(func(c *cliCtx, _ []string) error { return c.showPolicyMapIf("") }),
@@ -342,45 +365,17 @@ func (c *cliCtx) showPolicyMapIf(iface string) error {
 			last = v.Interface
 		}
 		fmt.Fprintf(c.out, "  Service-policy %s: %s\n", v.Direction, v.Policy)
-		if v.Problem != "" {
+		switch {
+		case v.Problem != "" && v.Queues != "" && v.Rate == 0:
 			fmt.Fprintf(c.out, "    %% queues not in place: %s\n", v.Problem)
-		} else if v.Queues != "" {
+		case v.Problem != "":
+			fmt.Fprintf(c.out, "    %% no effect: %s\n", v.Problem)
+		}
+		if v.Rate != 0 && v.Queues != "" {
 			fmt.Fprintf(c.out, "    Queueing: %s, rate %s\n", v.Queues, qosBits(v.Rate))
 		}
 		for _, cl := range v.Classes {
-			ind := strings.Repeat("  ", 2*cl.Depth+2)
-			kind := "match-all"
-			if cl.MatchAny {
-				kind = "match-any"
-			}
-			fmt.Fprintf(c.out, "\n%sClass-map: %s (%s)\n", ind, cl.Class, kind)
-			fmt.Fprintf(c.out, "%s  %d packets, %d bytes\n", ind, cl.Packets, cl.Bytes)
-			for _, m := range cl.Matches {
-				fmt.Fprintf(c.out, "%s  Match: %s\n", ind, m)
-			}
-			if p := cl.Police; p != nil {
-				fmt.Fprintf(c.out, "%s  police:\n%s      cir %d bps, bc %d bytes\n", ind, ind, p.CIR, p.Bc)
-				fmt.Fprintf(c.out, "%s    conformed %d packets, %d bytes; actions:\n%s      %s\n", ind, p.ConformPkts, p.ConformBytes, ind, p.ConformAction)
-				fmt.Fprintf(c.out, "%s    exceeded %d packets, %d bytes; actions:\n%s      %s\n", ind, p.ExceedPkts, p.ExceedBytes, ind, p.ExceedAction)
-			}
-			for _, a := range cl.Actions {
-				if strings.HasPrefix(a, "police ") {
-					continue
-				}
-				fmt.Fprintf(c.out, "%s  %s\n", ind, a)
-			}
-			if q := cl.Queue; q != nil {
-				leaf := ""
-				if q.Leaf != "" {
-					leaf = ", " + q.Leaf
-				}
-				fmt.Fprintf(c.out, "%s  Queueing (class %s%s): rate %s, ceiling %s\n", ind, q.ClassID, leaf, qosBits(q.Rate), qosBits(q.Ceil))
-				fmt.Fprintf(c.out, "%s  (queue depth/total drops/overlimits) %d/%d/%d\n", ind, q.QLen, q.Drops, q.Overlimits)
-				if q.Leaf == "red" {
-					fmt.Fprintf(c.out, "%s  (random drops/tail drops) %d/%d\n", ind, q.RandomDrops, q.TailDrops)
-				}
-				fmt.Fprintf(c.out, "%s  (pkts output/bytes output) %d/%d\n", ind, q.SentPkts, q.SentBytes)
-			}
+			c.showQoSClass(cl)
 		}
 		fmt.Fprintln(c.out)
 	}
@@ -388,6 +383,55 @@ func (c *cliCtx) showPolicyMapIf(iface string) error {
 		return fmt.Errorf("no service-policy on %s", iface)
 	}
 	return nil
+}
+
+// showQoSClass prints a class of an attached policy.
+func (c *cliCtx) showQoSClass(cl qosClassView) {
+	ind := strings.Repeat("  ", 2*cl.Depth+2)
+	kind := "match-all"
+	if cl.MatchAny {
+		kind = "match-any"
+	}
+	fmt.Fprintf(c.out, "\n%sClass-map: %s (%s)\n", ind, cl.Class, kind)
+	fmt.Fprintf(c.out, "%s  %d packets, %d bytes\n", ind, cl.Packets, cl.Bytes)
+	for _, m := range cl.Matches {
+		fmt.Fprintf(c.out, "%s  Match: %s\n", ind, m)
+	}
+	if p := cl.Police; p != nil {
+		unit, burst := "bps", "bytes"
+		if p.PPS {
+			unit, burst = "pps", "packets"
+		}
+		fmt.Fprintf(c.out, "%s  police:\n%s      cir %d %s, bc %d %s\n", ind, ind, p.CIR, unit, p.Bc, burst)
+		if p.PIR != 0 {
+			fmt.Fprintf(c.out, "%s      pir %d %s, be %d %s\n", ind, p.PIR, unit, p.Be, burst)
+		} else if p.Be != 0 {
+			fmt.Fprintf(c.out, "%s      be %d %s\n", ind, p.Be, burst)
+		}
+		fmt.Fprintf(c.out, "%s    conformed %d packets, %d bytes; actions:\n%s      %s\n", ind, p.ConformPkts, p.ConformBytes, ind, p.ConformAction)
+		fmt.Fprintf(c.out, "%s    exceeded %d packets, %d bytes; actions:\n%s      %s\n", ind, p.ExceedPkts, p.ExceedBytes, ind, p.ExceedAction)
+		if p.ViolateAction != "" {
+			fmt.Fprintf(c.out, "%s    violated %d packets, %d bytes; actions:\n%s      %s\n", ind, p.ViolatePkts, p.ViolateBytes, ind, p.ViolateAction)
+		}
+	}
+	for _, a := range cl.Actions {
+		if strings.HasPrefix(a, "police ") {
+			continue
+		}
+		fmt.Fprintf(c.out, "%s  %s\n", ind, a)
+	}
+	if q := cl.Queue; q != nil {
+		leaf := ""
+		if q.Leaf != "" {
+			leaf = ", " + q.Leaf
+		}
+		fmt.Fprintf(c.out, "%s  Queueing (class %s%s): rate %s, ceiling %s\n", ind, q.ClassID, leaf, qosBits(q.Rate), qosBits(q.Ceil))
+		fmt.Fprintf(c.out, "%s  (queue depth/total drops/overlimits) %d/%d/%d\n", ind, q.QLen, q.Drops, q.Overlimits)
+		if q.Leaf == "red" {
+			fmt.Fprintf(c.out, "%s  (random drops/tail drops) %d/%d\n", ind, q.RandomDrops, q.TailDrops)
+		}
+		fmt.Fprintf(c.out, "%s  (pkts output/bytes output) %d/%d\n", ind, q.SentPkts, q.SentBytes)
+	}
 }
 
 // qosBits prints a rate in bit/s with a unit.

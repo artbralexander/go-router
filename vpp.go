@@ -59,6 +59,7 @@ type VPPStatus struct {
 	// EVPN: whether VPP forwards it (EVPNKernel says why not) and each VNI's
 	// bridge domain
 	EVPNInVPP  bool            `json:"evpn_in_vpp,omitempty"`
+	CoPP       string          `json:"control_plane_policing,omitempty"` // who does it, and why
 	EVPNKernel string          `json:"evpn_kernel,omitempty"`
 	EVPN       []VPPEVPNStatus `json:"evpn,omitempty"`
 	FIB        *VPPFIBStatus   `json:"fib,omitempty"`
@@ -625,6 +626,9 @@ func (r *Router) handleVPP(w http.ResponseWriter, req *http.Request) {
 			st.Tunnels = append(st.Tunnels, VPPTunnelStatus{Name: name, Kind: kind, Kernel: why, VPP: fib.Tunnels[name]})
 		}
 		slices.SortFunc(st.Tunnels, func(a, b VPPTunnelStatus) int { return strings.Compare(a.Name, b.Name) })
+		if c.QoS != nil && c.QoS.ControlPlane != "" {
+			st.CoPP = coppVPPNote
+		}
 		access := map[string]uint32{}
 		if c.EVPN != nil {
 			st.EVPNInVPP, st.EVPNKernel = vppEVPN(c)

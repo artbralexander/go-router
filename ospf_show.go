@@ -8,6 +8,7 @@ package main
 //	show ip ospf border-routers
 //	show ip ospf summary-address
 //	show ip ospf virtual-links
+//	show ip ospf sham-links
 //	clear ip ospf [vrf NAME] process
 //	clear ip ospf [vrf NAME] neighbor [A.B.C.D]
 
@@ -440,6 +441,7 @@ func ospfShowNodes() []*cliNode {
 		kw("border-routers", "Border and Boundary Router Information").do(func(c *cliCtx, _ []string) error { return c.showOSPFBorderRouters() }),
 		kw("summary-address", "Summary-address redistribution Information").do(func(c *cliCtx, _ []string) error { return c.showOSPFSummaries() }),
 		kw("virtual-links", "Virtual link information").do(func(c *cliCtx, _ []string) error { return c.showOSPFVLinks() }),
+		kw("sham-links", "Sham link information").do(func(c *cliCtx, _ []string) error { return c.showOSPFShamLinks() }),
 	}
 }
 
@@ -501,7 +503,7 @@ func ospfOptionText(o uint8, opaque bool) string {
 	for _, x := range []struct {
 		bit  uint8
 		name string
-	}{{optE, "E"}, {0x04, "MC"}, {optNP, "N/P"}, {0x10, "L"}, {0x20, "DC"}, {optO, "O"}} {
+	}{{optE, "E"}, {0x04, "MC"}, {optNP, "N/P"}, {0x10, "L"}, {0x20, "DC"}, {optO, "O"}, {optDN, "DN"}} {
 		if o&x.bit != 0 || x.bit == optO && opaque {
 			out = append(out, x.name)
 		}

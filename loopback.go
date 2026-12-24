@@ -18,7 +18,7 @@ var loopbackRE = regexp.MustCompile(`^Loopback(0|[1-9][0-9]{0,6})$`)
 // as host routes and do not look for neighbors on it.
 func isLoopback(name string) bool { return name == "lo" || loopbackRE.MatchString(name) }
 
-// internalDevices names the devices behind a VRF: the VRF device itself and the bridge
+// internalDevices names the devices of ERSPAN sessions and those behind a VRF: the VRF device itself and the bridge
 // and VXLAN device of its L3VNI. IOS has no such interfaces, so they are never listed
 // and cannot be configured.
 func (c *Config) internalDevices() map[string]bool {
@@ -28,6 +28,11 @@ func (c *Config) internalDevices() map[string]bool {
 		if v.VNI != 0 {
 			br, vx := l3vniNames(v.VNI)
 			out[br], out[vx] = true, true
+		}
+	}
+	for _, s := range c.MonitorSessions { // ERSPAN devices (span.go)
+		if s.Type != "" {
+			out[spanDevice(s.ID)] = true
 		}
 	}
 	return out
