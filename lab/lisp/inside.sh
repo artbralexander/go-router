@@ -522,7 +522,11 @@ X
   wait_for 90 "a registers with OOR, which acknowledges" sh -c "sleep 5; BGPROUTER_API=/run/a/api.sock bgprouter cli -c 'show lisp' | grep -E '192.0.2.100, registered, last acknowledged 00:0[01]'"
   wait_for 90 "a finds OOR's site through it" lig a 10.3.0.1 192.0.2.3 192.0.2.3
   wait_for 90 "a finds b: OOR answers for it" lig a 10.2.0.1 2001:db8:f::2 192.0.2.100
+  before=$failed
   wait_for 90 "OOR's site finds a through it" tunnelled 192.0.2.3 192.0.2.1 5 h o ping -c3 -W1 -I 10.3.0.1 10.1.0.1
+  # what OOR's site believes, and what it sends instead
+  [ "$failed" = "$before" ] || { grep -aE '10\.1\.0|SMR|Solicit|egative|Map-Re(quest|ply)' /run/o/log | grep -av Map-Register | tail -n 150
+    timeout 6 tcpdump -c 20 -lnni u 'host 192.0.2.3 and udp' & h o ping -c3 -W1 -I 10.3.0.1 10.1.0.1; wait $!; } 2>&1 | cut -c1-240 | sed 's/^/        . /'
   wait_for 90 "b finds a, which answers a request that OOR forwarded" has b "lig 10.1.0.1" "10.1.0.0/16" "192.0.2.1 .* up"
   stopm
 fi
