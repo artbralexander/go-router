@@ -485,6 +485,40 @@ func TestIKEOldOutboundAfterReconnect(t *testing.T) {
 	}
 }
 
+// A peer that rekeys about once a second: each replaced outbound SA still goes after its
+// second, and none goes early.
+func TestIKEFastRekeyLeavesNoOldSAs(t *testing.T) {
+	n := newIKEPair(t, 1, func(i int, c *ikeConnConf) { c.Passive = i == 0 })
+	n.until(20*time.Second, "tunnel", n.settled)
+	d := n.ends[0]
+	outs := func() (out int) {
+		for _, s := range d.k.sas {
+			if !s.In {
+				out++
+			}
+		}
+		return out
+	}
+	for i := range 30 {
+		sa := n.ends[1].conn().sas[0]
+		old := sa.children[0].spiIn
+		sa.addTask(&ikeTask{kind: taskRekeyChild, child: sa.children[0]})
+		n.until(800*time.Millisecond, "rekeyed", func() bool { return len(sa.children) == 1 && sa.children[0].spiIn != old })
+		n.run(100 * time.Millisecond)
+		if got := outs(); got > 4 {
+			t.Fatalf("%d outbound SAs after %d rekeyings", got, i+1)
+		}
+		n.run(500 * time.Millisecond)
+	}
+	if d.k.hasty != 0 || d.k.gaps != 0 {
+		t.Errorf("%d went early, %d gaps", d.k.hasty, d.k.gaps)
+	}
+	n.run(10 * time.Second)
+	if len(d.k.sas) != 2 {
+		t.Error(len(d.k.sas), "SAs at rest")
+	}
+}
+
 // Both ends start the same rekey in the same instant.
 func TestIKESimultaneousRekey(t *testing.T) {
 	for _, kind := range []int{taskRekeyChild, taskRekeyIKE} {
