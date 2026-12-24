@@ -24,6 +24,7 @@ wait_for() {
     sleep 1; i=$((i + 1))
   done
   bad "$n"
+  [ -n "${WHY:-}" ] && $WHY
 }
 cat >/run/f.sh <<'X'
 cli() { bgprouter cli -c "$1"; }
@@ -39,6 +40,21 @@ X
 is() { sh -c ". /run/f.sh; $1"; }
 conf() { { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | bgprouter cli; }
 export HOLD
+# every router's view of the loopbacks behind d2 and of ours, printed when a check of them fails
+views() {
+  for a in 10.88.104.1 10.88.109.1; do
+    echo "-- $a in the kernels:"
+    echo "   go: $(r4 $a)"
+    for n in b1 d1 f d2; do echo "   $n: $(h $n ip route show $a)"; done
+    echo "-- $a in d1 (babeld), b1 (BIRD), f (FRR), go-router:"
+    bd d1 | grep -E "(route|xroute) .*$a/32"
+    b b1 show babel entries | grep "$a/32"; b b1 show babel routes | grep "$a/32"
+    h f sh -c '. /run/f.sh; vty "show babel route"' | grep "$a/32"
+    cli "show babel topology" | grep -A4 "$a/32"
+  done
+  bd d1 | grep neighbour
+}
+WHY=views
 
 sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
 ip netns add sw
@@ -97,17 +113,20 @@ bird_up b1; bird_up b3
 
 hexkey=$(printf 'hmackey88' | od -An -tx1 | tr -d ' \n')
 # babeld takes the key as hexadecimal octets, go-router and BIRD as text
-redist='redistribute if dum0 metric 0'
+redist='redistribute local if dum0'
+# babeld and FRR prefer the path they have for up to a minute after a better one returns;
+# the checks compare with the shortest path, so their smoothing is off
+smooth='smoothing-half-life 0'
 d1_up() {
   h d1 babeld -D -I /run/babeld-d1.pid -L /run/babeld-d1.log -S /run/babeld-d1.state -g 33123 \
-    -C 'default hello-interval 2 update-interval 8 type wired' -C 'interface x1 rxcost 1000' \
+    -C "$smooth" -C 'default hello-interval 2 update-interval 8 type wired' -C 'interface x1 rxcost 1000' \
     -C "$redist" -C 'redistribute local deny' eth0 x1
 }
 d2_up() { # KEY-TYPE KEY
   h d2 babeld -D -I /run/babeld-d2.pid -L /run/babeld-d2.log -S /run/babeld-d2.state -g 33123 \
-    -C "key id k1 type $1 value $2" -C 'default hello-interval 2 update-interval 8 type wired' \
+    -C "$smooth" -C "key id k1 type $1 value $2" -C 'default hello-interval 2 update-interval 8 type wired' \
     -C 'interface eth0 key k1' -C 'interface x2 rxcost 1000' \
-    -C 'redistribute if dum0 metric 0' -C 'redistribute proto 4 metric 128' -C 'redistribute local deny' eth0 x2
+    -C 'redistribute local if dum0' -C 'redistribute proto 4 metric 128' -C 'redistribute local deny' eth0 x2
 }
 d1_up; d2_up hmac-sha256 $hexkey
 
@@ -115,6 +134,7 @@ mkdir -p /run/frr88 && chown frr:frr /run/frr88
 cat >/run/frr88/frr.conf <<'X'
 hostname f
 router babel
+ babel smoothing-half-life 0
  network eth0
  network dum0
  redistribute ipv4 connected
@@ -189,6 +209,7 @@ h sw tcpdump -i br0 -nn -s0 -w /run/lan.pcap 'udp port 6696' >/dev/null 2>&1 &
 go_up
 echo "-- $(babeld -V 2>&1), $(bird --version 2>&1), $(/usr/lib/frr/babeld --version | head -1)"
 
+check "babeld runs on d1 and d2" is 'sleep 1; bd d1 | grep -q "^version babeld" && bd d2 | grep -q "^version babeld"'
 ll() { h "$1" ip -6 -o addr show dev "$2" scope link | sed 's/.*inet6 \([^/]*\).*/\1/'; }
 echo "== neighbors =="
 wait_for 40 "b1 (BIRD) up" is "nbr $(ll b1 eth0) eth0"
@@ -216,7 +237,7 @@ check "our static, metric 50, at babeld and BIRD" is 'bd d1 | grep "prefix 192.0
 check "VRF red: b3's loopback in its table only" is 'r4 vrf red 10.88.105.1 | grep -q "via 10.88.3.1 dev eth2" && ! r4 10.88.105.1 | grep -q via'
 check "b3 has the VRF's static and nothing of the default table" is 'h b3 ip route show 203.0.113.0/24 | grep -q "via 10.88.3.9" && ! h b3 ip route show 10.88.109.1 | grep -q via'
 check "ping b3 in VRF red" ip vrf exec red ping -c2 -W1 10.88.105.1
-check "every peer finds our packets well formed" is '! grep -iE "malformed|truncated|invalid|bad " /run/babeld-*.log /run/b1.log /run/b3.log | grep -v "^$" | grep .'
+check "every peer finds our packets well formed" is '[ -s /run/babeld-d1.log ] && [ -s /run/babeld-d2.log ] && ! grep -iE "malformed|truncated|invalid|bad " /run/babeld-*.log /run/b1.log /run/b3.log | grep -v "^$" | grep .'
 check "we find theirs well formed" is '! cli "show babel interface" | grep "ignored" | grep -v "malformed TLVs 0"'
 check "tcpdump decodes them" is 'tcpdump -r /run/lan.pcap -nn -v 2>/dev/null | grep -q "babel 2" && ! tcpdump -r /run/lan.pcap -nn -v 2>/dev/null | grep -qi "malformed\|truncated"'
 
@@ -231,7 +252,7 @@ wait $pp; echo "-- d2 to d1 while the link fails: $(grep received /run/ping.out)
 wait_for 10 "b1 reaches d2 through d1 (over us or directly)" is 'h b1 ping -c2 -W1 -I 10.88.101.1 10.88.104.1'
 ip link set eth1 up
 wait_for 60 "eth1 up: back, metric 96" is 'cli "show ip route babel" | grep "10.88.104.1/32" | grep -q "\[100/96\]"'
-kill -9 "$(cat /run/babeld-d2.pid)"; rm -f /run/babeld-d2.pid
+check "babeld on d2 is there to be killed" kill -9 "$(cat /run/babeld-d2.pid)"; rm -f /run/babeld-d2.pid
 wait_for 25 "babeld on d2 killed: its loopback leaves everywhere" is '! r4 10.88.104.1 | grep -q via && ! h b1 ip route show 10.88.104.1 | grep -q via && ! h f ip route show 10.88.104.1 | grep -q via'
 h d2 ip route flush proto 42; h d2 ip -6 route flush proto 42
 d2_up hmac-sha256 $hexkey
@@ -242,14 +263,14 @@ kill -9 $gopid; wait $gopid 2>/dev/null
 go_up
 routes "after kill -9"
 kill $gopid; wait $gopid 2>/dev/null
-check "a stop retracts: gone at b1 and d1 within a second" is 'sleep 1; ! h b1 ip route show 192.0.2.0/24 | grep -q via && ! h d1 ip route show 192.0.2.0/24 | grep -q "via"'
+check "a stop retracts: gone at b1, d1 and f within a second" is 'sleep 1; ! h f ip route show 192.0.2.0/24 | grep -q via && ! h b1 ip route show 192.0.2.0/24 | grep -q via && ! h d1 ip route show 192.0.2.0/24 | grep -q "via"'
 check "and our kernel routes are gone" is '! r4 10.88.101.1 | grep -q via'
 go_up
 routes "after a restart"
 
 echo "== live changes =="
 conf "router babel" "distribute-list prefix NOSTATIC out" >/dev/null
-wait_for 5 "distribute-list out: our static leaves b1 and d1" is '! h b1 ip route show 192.0.2.0/24 | grep -q via && ! h d1 ip route show 192.0.2.0/24 | grep -q via'
+wait_for 5 "distribute-list out: our static leaves b1, d1 and f" is '! h f ip route show 192.0.2.0/24 | grep -q via && ! h b1 ip route show 192.0.2.0/24 | grep -q via && ! h d1 ip route show 192.0.2.0/24 | grep -q via'
 conf "router babel" "no distribute-list prefix NOSTATIC out" "default-information originate always metric 7" "distance 90" >/dev/null
 wait_for 5 "and returns, with a default route" is 'h b1 ip route show 192.0.2.0/24 | grep -q via && h d1 ip route show default | grep -q "via 10.88.1.9"'
 check "distance 90" is 'cli "show ip route babel" | grep "10.88.101.1/32" | grep -q "\[90/96\]"'
@@ -276,7 +297,7 @@ if [ -n "$wg_kernel" ]; then
   h d3 ip addr add fe80::3/64 dev wg0; h d3 ip link set wg0 up
   h d3 tc qdisc add dev eth0 root netem delay 60ms 2>/dev/null
   h d3 babeld -D -I /run/babeld-d3.pid -L /run/babeld-d3.log -S /run/babeld-d3.state -g 33123 -C 'interface wg0 type tunnel hello-interval 2 update-interval 8' \
-    -C 'redistribute if dum0 metric 0' -C 'redistribute local deny' wg0
+    -C 'redistribute local if dum0' -C 'redistribute local deny' wg0
   conf "interface wg0" "wireguard private-key HOME" "wireguard listen-port 51820" "wireguard peer d3" "public-key $pub3" "allowed-ips 0.0.0.0/0" "allowed-ips ::/0" "endpoint 10.88.4.1 port 51820" \
     "exit" "babel enable" "babel link-type tunnel" "babel hello-interval 2" "exit" >/run/wgconf.out
   wait_for 5 "without a link-local address show babel interface says why" is 'cli "show babel interface" | grep -A1 "^wg0" | grep -q "no IPv6 link-local address"'

@@ -154,7 +154,9 @@ starting router begins with a number taken from the clock, and with a new router
 one is configured. Without a clock (no RTC and no NTP yet) a configured `router-id` can make
 its prefixes unreachable for up to three minutes after a restart: leave it out there.
 
-A router that is stopped retracts its routes. `show ip protocols` lists the instance, `clear
+A router that is stopped retracts its routes. Retractions carry a router-id and, on
+interfaces with an IPv4 address, a next hop, which RFC 8966 does not ask for: FRR's babeld
+ignores one without them and would keep the dead route until it expires. `show ip protocols` lists the instance, `clear
 babel neighbors [IF]` forgets the neighbors and finds them again.
 
 ## Dataplanes, firewall and monitoring

@@ -451,11 +451,13 @@ func (p *babelPacker) update(u babelOut) {
 		ae = 4
 	}
 	p.room(12 + 8 + 12 + 16) // router-id, next hop, update: all in one packet
-	if finite && p.id != u.ID {
+	// A retraction needs neither router-id nor next hop, but FRR's babeld throws away one
+	// without them and keeps the dead route: any router-id does, the next hop must be ours.
+	if finite && p.id != u.ID || !finite && !p.id.valid() && u.ID.valid() {
 		p.tlv(babelRouterID, []byte{0, 0}, u.ID[:])
 		p.id = u.ID
 	}
-	if finite && ae == 1 && p.nh4 != u.NextHop4 {
+	if ae == 1 && u.NextHop4.IsValid() && p.nh4 != u.NextHop4 {
 		p.tlv(babelNextHop, []byte{1, 0}, u.NextHop4.AsSlice())
 		p.nh4 = u.NextHop4
 	}

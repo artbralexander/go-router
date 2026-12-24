@@ -20,6 +20,41 @@ import (
 
 func fuzzBabel(b []byte) { parseBabel(b, netip.MustParseAddr("fe80::1")) }
 
+// FRR's babeld ignores a retraction that comes without a router-id, or an IPv4 one without a
+// next hop, and keeps the route: every packet that starts with one must have both.
+func TestBabelRetractionHasIDAndNextHop(t *testing.T) {
+	r := &Babel{id: babelID{9}, table: map[netip.Prefix]*babelEntry{}}
+	i := &babelIf{sent: map[netip.Prefix]bool{}}
+	i.V4 = []netip.Prefix{pfx("10.0.0.1/24")}
+	p := &babelPacker{max: 512}
+	for n := range 100 {
+		u, ok := r.announce(i, netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 1, byte(n), 0}), 24), true, false)
+		if !ok || u.Metric != babelInfinity {
+			t.Fatalf("not a retraction: %+v %v", u, ok)
+		}
+		p.update(u)
+	}
+	out, got := p.finish(), 0
+	for _, k := range out {
+		m, err := parseBabel(k.b, ip("fe80::1"))
+		if err != nil || m.Bad != 0 {
+			t.Fatal(err, m)
+		}
+		for _, v := range m.TLVs {
+			if v.Type != babelUpdate {
+				continue
+			}
+			got++
+			if v.ID != r.id || v.NextHop != ip("10.0.0.1") {
+				t.Fatalf("retraction of %s with router-id %v, next hop %s", v.Prefix, v.ID, v.NextHop)
+			}
+		}
+	}
+	if got != 100 || len(out) < 2 {
+		t.Fatalf("%d retractions in %d packets", got, len(out))
+	}
+}
+
 // babelSeedPackets are valid packets for the random input tests.
 func babelSeedPackets() [][]byte {
 	ll, dst := netip.AddrPortFrom(ip("fe80::1"), babelPort), netip.AddrPortFrom(babelGroup, babelPort)

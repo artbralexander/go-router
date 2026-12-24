@@ -403,7 +403,10 @@ func (r *Babel) send(i *babelIf, to netip.Addr, f func(*babelPacker)) {
 // case. direct: a neighbor has asked for this prefix, split horizon does not matter.
 func (r *Babel) announce(i *babelIf, p netip.Prefix, force, direct bool) (u babelOut, ok bool) {
 	e := r.table[p]
-	u = babelOut{Prefix: p, Metric: babelInfinity, Interval: i.updateCS()}
+	u = babelOut{Prefix: p, ID: r.id, Metric: babelInfinity, Interval: i.updateCS()}
+	if p.Addr().Is4() && len(i.V4) > 0 {
+		u.NextHop4 = i.V4[0].Addr()
+	}
 	id, seqno, metric, have := r.current(e)
 	if have && !direct && i.par.Split && e.local == nil && e.sel.nbr.i == i || have && !r.permitted(true, i, p) {
 		have = false
@@ -419,9 +422,6 @@ func (r *Babel) announce(i *babelIf, p netip.Prefix, force, direct bool) (u babe
 	}
 	i.sent[p] = true
 	u.ID, u.Seqno, u.Metric = id, seqno, metric
-	if p.Addr().Is4() && len(i.V4) > 0 {
-		u.NextHop4 = i.V4[0].Addr()
-	}
 	if id != r.id { // the feasibility distance (section 3.7.3)
 		k := babelKey{p, id}
 		s := r.src[k]
