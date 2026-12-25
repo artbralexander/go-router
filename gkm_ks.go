@@ -231,6 +231,9 @@ func (s *gkmServer) rekey(now time.Time, revokes bool) {
 		return // the first member that registers makes the first keys
 	}
 	atd := s.conf.atd()
+	if w := time.Duration(s.conf.Tries)*s.conf.Retry + gkmRevokeWait; revokes && w > gkmRevokeWait {
+		atd = min(atd, w) // somebody still has the old key: no longer than the others may need to hear of it
+	}
 	if left := s.current(now).expires.Sub(now) * 2 / 3; left < atd {
 		atd = max(left, 0)
 	}

@@ -1252,6 +1252,17 @@ interface made anew, clear traffic from the peer), `stop` (restarts and kills), 
 Traffic runs through all of it, and the recorded Internet may hold none of it in clear.
 
 ```sh
+bash lab/ipsec/run.sh --gkm           # or: bash lab/test.sh getvpn
+```
+
+runs `gkm.sh`: [GETVPN](getvpn.md) with a key server, a spare one and three members with hosts behind
+them. Sections: `basic` (closed before the registration, all pairs, the packets' addresses kept,
+no key in logs), `size` (fragments, MTU, TCP, ESP fragmented on the way), `rekey` (by hand, by
+lifetime, with a member that does not hear it: no packet may be lost), `clear` (forged packets),
+`restart` (member and key server killed under traffic), `lost`, `second`, `revoke` and `open`. The
+provider's network is recorded: nothing between the sites may be in clear.
+
+```sh
 bash lab/ipsec/run.sh --vpn           # or: bash lab/test.sh ipsec-vpn
 ```
 
@@ -1800,6 +1811,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A VPN client is thrown out every few seconds | Two devices of one user with a fixed address: "the user connected again" in the log. Give each device a user name |
 | VPN sessions stay open in the accounting database, or records are missing | `show crypto session` ends with the records sent, waiting and lost; `show aaa servers` says whether the server answers. A router that lost power sends no stop record |
 | Traffic of a crypto map does not pass | `show crypto map`: `DOWN` without traffic is normal; an incomplete entry drops its traffic; no packets counted out means the packet does not match: NAT changed its source first ([exempt it](ipsec.md#nat-firewall-routing-and-vrfs)), or its route leads out of another interface. `NEGOTIATING`: `show crypto session` has the error |
+| An interface with a GETVPN group carries nothing | It is closed until the router has registered: `show crypto gkm gm` has the state, the last error and what was dropped why; [getvpn.md](getvpn.md#checking) explains each |
+| `getvpn: the group's last key has expired` | No key server answers: reach it (UDP 848), or start a spare; the member registers by itself |
+| `getvpn registration refused` (key server) | The message has the member and the reason: not authorized, another group number or algorithms, the limit |
 | `ipsec policies of the crypto maps not installed` | The kernel refused them: the message has the reason. The traffic of the maps is dropped by the table `inet bgprouter_cmap` until it works |
 | A VPN client cannot connect | The log line `ikev2 client refused` has its address, user and the reason. No line at all: UDP 500 and 4500, or `NO_PROPOSAL_CHOSEN` with `debug crypto ikev2` (Windows needs [other algorithms](ipsec.md#remote-access)). The client itself refuses when the certificate does not name the host it connects to |
 | A VPN client is connected and reaches nothing | The network must be in `route set`, and hosts there need a route back to the pool; for the Internet, NAT with `ip nat inside` on the Virtual-Template |

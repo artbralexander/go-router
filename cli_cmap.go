@@ -42,6 +42,14 @@ func (c *cliCtx) showCryptoMap(m CryptoMapStatus) {
 	}
 	p := func(format string, a ...any) { fmt.Fprintf(c.out, format+"\n", a...) }
 	for _, e := range m.Entries {
+		if e.Group != "" {
+			p("Crypto Map %s %q %d gkm", fam, m.Name, e.Seq)
+			p("        Group: %s (show crypto gkm)", e.Group)
+			if e.List != "" {
+				p("        Left in clear by this router: what access list %s denies", e.List)
+			}
+			continue
+		}
 		if e.DynamicMap != "" {
 			p("Crypto Map %s %q %d ipsec-isakmp dynamic %s (entry %d)", fam, m.Name, e.Seq, e.DynamicMap, e.DynamicSeq)
 		} else {
