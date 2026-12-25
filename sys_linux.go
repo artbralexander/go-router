@@ -180,13 +180,7 @@ type netlinkFIB struct {
 	mapped       map[mappedHop]int // number of routes using each ARP mapping
 }
 
-func newFIB() (FIB, error) {
-	nl, err := newNLSock()
-	if err != nil {
-		return nil, err
-	}
-	return &netlinkFIB{nl: nl, table: rtTableMain}, nil
-}
+func newFIB() (FIB, error) { return newTableFIB(rtTableMain) }
 
 // newTableFIB programs routes into another kernel table (a VRF's).
 func newTableFIB(table uint32) (FIB, error) {
@@ -194,7 +188,9 @@ func newTableFIB(table uint32) (FIB, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &netlinkFIB{nl: nl, table: table}, nil
+	f := &netlinkFIB{nl: nl, table: table}
+	fibOwners.opened(f.kernelTable()) // fibwatch.go
+	return f, nil
 }
 
 func (f *netlinkFIB) Close() error { return f.nl.Close() }
