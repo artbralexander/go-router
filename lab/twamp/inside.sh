@@ -183,7 +183,10 @@ check "the connection while it ran" grep -q 'Control State: *Active' /tmp/during
 check "and its session" grep -q 'Sender Addr: 198.51.100.2' /tmp/during
 check "twping over IPv6, 1000 octets of padding" sh -c 'ip netns exec mid twping -A O -c 20 -i 0.02f -L 1 -s 1000 "[2001:db8:2::1]:862" 2>&1 | tee /dev/stderr | grep -Eq "20 sent, 0 lost"'
 check "twping without padding is refused: the answers would be longer" sh -c '! ip netns exec mid twping -A O -c 5 -i 0.02f -L 1 -s 0 198.51.100.1 2>&1 | tee /dev/stderr | grep -q "0 lost"'
-sleep 1; kill -INT $ts; wait $ts 2>/dev/null
+sleep 1
+kill -TERM $ts # not INT: a shell's background jobs ignore it
+( sleep 15; kill -KILL $ts ) 2>/dev/null &
+wait $ts 2>/dev/null
 tshark -r /tmp/tw.pcap -V >/tmp/tw.txt 2>/tmp/tw.err
 check "Wireshark reads the control protocol" grep -qi 'TWAMP-Control\|TwoWay Active Measurement Control' /tmp/tw.txt
 check "and finds nothing malformed" sh -c '! grep -n -i -B3 "malformed" /tmp/tw.txt'
