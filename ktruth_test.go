@@ -227,6 +227,7 @@ var ktTemplates = map[string][][]string{
 		{"interface wg0", "vrf forwarding {v}", "ip address 10.8.0.1 255.255.255.0"},
 		{"interface wg0", "no vrf forwarding"},
 		{"interface wg0", "no wireguard peer p1"},
+		{"interface wg0", "wireguard peer p1", "no endpoint"},
 		{"no interface wg0"},
 		{"ip route 10.79.0.0 255.255.0.0 10.8.0.2"},
 		{"no ip route 10.79.0.0 255.255.0.0 10.8.0.2"},
@@ -627,8 +628,8 @@ func (raw ktRaw) normalise() ktState {
 	}
 	pol := ""
 	for _, l := range append(strings.Split(raw.XfrmPolicies, "\n"), "src") {
-		if strings.HasPrefix(l, "src") || strings.HasPrefix(l, "socket") {
-			if pol != "" && !strings.HasPrefix(pol, "socket") { // sockets' own policies come and go with IKE's
+		if strings.HasPrefix(l, "src") {
+			if pol = strings.TrimSpace(pol); pol != "" && !strings.Contains(pol, " socket ") { // IKE's own sockets
 				add("xfrm", "%s", pol)
 			}
 			pol = ""
