@@ -1309,6 +1309,8 @@ See [segment-routing.md](segment-routing.md).
   only transport is the tunnels, a static route over a tunnel, make-before-break without a lost packet,
   the eBPF backends on the transit router, fallback to the IGP's path, a link failure without and with
   fast reroute, a killed process, and nothing left after a clean stop.
+- `bash lab/vpp/verify.sh te`: a router on VPP pushes, swaps and pops the labels, and gets the
+  Path messages that are for others.
 - `bash lab/tertr/verify.sh` (`interop:tertr`): freeRtr as transit router, tail and head end.
 
 See [mpls-te.md](mpls-te.md).
