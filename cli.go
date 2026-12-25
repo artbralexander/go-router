@@ -186,6 +186,9 @@ func paramValid(word, tok string) bool {
 	case "ASN:NN":
 		_, err := parseRouteTarget(tok)
 		return err == nil
+	case "DOMAIN-ID": // evpn_border.go
+		_, err := parseDomainID(tok)
+		return err == nil
 	case "RD":
 		_, err := parseRD(tok)
 		return err == nil
@@ -513,6 +516,7 @@ func cliTree() *cliNode {
 			vppShowNode(),
 			l2vpnShowNode(),
 			l2tpShowNode(), xconnectShowNode(), // cli_l2tp.go
+			vpdnShowNode(), // cli_vpdn.go
 			bridgeDomainShowNode(),
 			fabricShowNode(), // cli_evpn_irb.go
 			kw("evpn", "EVPN information",
@@ -559,6 +563,7 @@ func cliTree() *cliNode {
 			evpnClearNode(),  // cli_evpn_irb.go
 			isisClearNode(),  // isis_opts.go
 			l2tpClearNode(),  // cli_l2tp.go
+			vpdnClearNode(),  // cli_vpdn.go
 			kw("ip", "IP",
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),

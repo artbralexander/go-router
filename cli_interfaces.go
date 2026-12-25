@@ -319,6 +319,9 @@ func (s *cfgSession) needsDefinition(l *cfgLine) bool {
 		return !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "wireguard private-key ") })
 	}
 	if isVTemplate(linuxName(name)) { // ipsec_access.go
+		if !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "tunnel ") }) {
+			return false // for PPP sessions (vpdn.go)
+		}
 		return !src || !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "tunnel mode ipsec ") })
 	}
 	if slices.ContainsFunc(l.children, func(x *cfgLine) bool { return x.text == "tunnel mode gre multipoint" }) {

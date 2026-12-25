@@ -38,6 +38,9 @@ unchanged. The change that finishes a feature updates its row here.
 | EVPN multihoming (ESI, types 1 and 4) | evpn-mh | done |
 | EVPN over an IPv6 underlay, kernel and VPP, with multihoming | `vtep source X:X::X` ([evpn.md](evpn.md#ipv6-underlay)) | done; one address family per fabric |
 | EVPN: all host routes of a segment move when its Ethernet A-D route goes | automatic ([evpn-multihoming.md](evpn-multihoming.md#how-it-works)) | done |
+| EVPN gateway address in type 5 routes (RFC 9136) | `export-gateway-ip`, `enable-resolve-overlay-index` ([vrf-vpn.md](vrf-vpn.md#a-gateway-address-in-type-5-routes)) | done; ESI as overlay index not |
+| EVPN border gateways, layer 3: between VXLAN fabrics, and VXLAN to MPLS VPN, with D-PATH (RFC 10039) | `peer-type fabric-external`, `import ... re-originate`, `domain identifier` ([vrf-vpn.md](vrf-vpn.md#border-gateways)) | done for layer 3; stretched VNIs, stitching route targets and L3VNIs that differ not |
+| EVPN static (sticky) MACs, limits of duplicate detection | `mac-address static`, `mac\|ip duplication` ([evpn.md](evpn.md#static-mac-addresses)) | done for VNIs; the limits also over MPLS |
 | EVPN single-active segments; HRW, lowest-preference, non-revertive and access-driven election (RFC 8584, RFC 9785) | `redundancy single-active`, `df-election ...` ([evpn-multihoming.md](evpn-multihoming.md#single-active-segments)) | done; FRR cannot share such a segment |
 | OSPFv3 address families (RFC 5838, `router ospfv3`) | ospf6-af | done |
 | OSPFv2 and OSPFv3 sham links, domain ID, DN bit | ospf-sham | done |
@@ -130,7 +133,7 @@ unchanged. The change that finishes a feature updates its row here.
 | Crypto maps (policy-based IPsec) | `crypto map` | done: [ipsec.md](ipsec.md#crypto-maps), static and dynamic maps with IKEv2; no IKEv1, inside and outside in the same VRF |
 | [Role-based CLI views](roles.md), `privilege exec level`, `enable secret` | `parser view` | done |
 | [L2TPv3 pseudowires](l2vpn.md#l2tpv3-pseudowires), signalled and manual | `l2tp-class`, `pseudowire-class`, `encapsulation l2tpv3` | done |
-| L2TPv2 (LNS, client) | `vpdn-group` | wave 3 |
+| [L2TPv2](l2tp.md): LNS, and LAC for PPPoE sessions, also over IPsec (IKEv2) | `vpdn-group`, `virtual-template` | merging; no client in the router, no IKEv1 |
 | GETVPN | `crypto gdoi` | wave 4 |
 | SSL VPN (AnyConnect) | `webvpn` | no: closed client protocol; WireGuard and IKEv2 cover remote access |
 | Intrusion detection, application recognition | Snort, NBAR | wave 5: needs signatures kept up to date; intrusion detection by connecting to Suricata, with no engine of our own |
@@ -156,7 +159,7 @@ unchanged. The change that finishes a feature updates its row here.
 | gNMI | `gnxi` | done ([gnmi.md](gnmi.md)): Capabilities, Get, Set, Subscribe (once, poll, sample, on change), JSON_IETF, JSON and PROTO. No extensions, `union_replace` or client certificates |
 | Model-driven telemetry | `telemetry ietf subscription` | done ([restconf.md](restconf.md#model-driven-telemetry)): periodic and on change, to gRPC dial-out and HTTP receivers and as RESTCONF event streams |
 | SNMP views, contexts for VRFs and write access | `snmp-server view`, `snmp-server group` | done |
-| CLI macros | `macro name` | wave 4 |
+| [CLI macros](macros.md) | `macro name`, `macro apply` | done. Without the macros that IOS ships with |
 | In-service software upgrade with two supervisors | ISSU, NSF/SSO | no: one machine; graceful restart and HA pairs cover it |
 
 ## Planned additions
@@ -312,9 +315,7 @@ IRB, suppression and all-active multihoming are done over VXLAN ([evpn.md](evpn.
 | VPLS and EVPN interworking. In one MPLS network (RFC 8560): a PE speaks both for the same service, uses EVPN toward the PEs that have it and pseudowires toward the others, so that a VPLS moves to EVPN one PE at a time. Between networks: a gateway joins a VPLS to an EVPN over VXLAN. No loops or duplicate frames between the two, and a MAC address may move from one side to the other. All-active multihoming does not work across the VPLS side: RFC 8560 allows single-active there. IOS commands to be looked up; against FRR for the VPLS side | L | EVPN over MPLS |
 | EVPN over VXLAN and EVPN over MPLS stitched at layer 2: a gateway has one bridge domain on both, so that a VLAN and its subnet reach from a VXLAN fabric into an MPLS network. It passes type 2 and 3 routes on with its own next hop and with the VNI or label of the other side, translates the route targets, never floods a frame back to the side it came from, and lets a MAC address move between the sides. Two gateways for one domain: one forwarder for flooded frames, and no loop. Built together with the VPLS interworking, which needs the same parts (split horizon between sides, one forwarder). What can run in VPP is to be found out; the rest stays in the kernel with its reason in `show dataplane`. IOS XE commands to be looked up; layer 3 is the border gateway row below | L | EVPN over MPLS, border gateways |
 | Ethernet over MPLS forwarded in VPP: EVPN over MPLS, VPWS, and the pseudowires and VPLS that exist. VPP has the parts (MPLS tunnels for Ethernet, labels that end in a bridge domain, split horizon groups); without this the ports run in kernel mode. What VPP cannot do, such as the split horizon of Ethernet segments, stays in the kernel with its reason in `show dataplane` | L | EVPN over MPLS, VPWS |
-| Gateway address in type 5 routes (RFC 9136) | M | - |
-| VNIs between sites: border gateways that pass type 2 and 5 routes on between two fabrics, also from VXLAN to an MPLS VPN | L | - |
-| Tunable duplicate detection, sticky MAC addresses of our own | S | - |
+| VNIs between sites: border gateways that pass type 2 routes on between two fabrics (type 5 routes are done, also from VXLAN to an MPLS VPN), route targets for stitching, and an L3VNI that differs between the fabrics | L | - |
 | Multicast in the overlay: types 6 to 8, IGMP and MLD proxy (RFC 9251) | L | multicast branch |
 | Multicast underlay instead of ingress replication | M | multicast branch |
 | EVPN over SRv6 (RFC 9252) | L | `srv6`, EVPN over MPLS |
@@ -351,7 +352,7 @@ These follow when what they build on is merged, in this order:
 | Link-state attributes for segment routing in BGP (RFC 9085, RFC 9514) | S | `segment-routing`, `srv6`, `bgp-ls` |
 | Multicast VPN | XL | multicast branch |
 | [802.1X extras](#8021x-extras) | M | merging |
-| VPN remote access: accounting and fixed addresses per user | S | `ipsec-gre` |
+| VPN remote access: [accounting](ipsec.md#accounting) and [fixed addresses per user](ipsec.md#a-users-own-address) | S | merging |
 
 ## Known defects next to these features
 

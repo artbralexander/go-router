@@ -107,6 +107,10 @@ type Config struct {
 	Roles          *RolesConfig    `json:"roles,omitempty"`     // parser views, privilege levels of commands, enable secrets (roles.go)
 	AAA            *AAAConfig      `json:"aaa,omitempty"`       // AAA area: RADIUS, TACACS+, method lists (aaa_config.go)
 
+	// CLI macros: "macro name", "macro global description" (climacro.go)
+	Macros           []CLIMacro `json:"macros,omitempty"`
+	MacroDescription string     `json:"macro_description,omitempty"`
+
 	Redundancy *HAConfig  `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
 	KeyChains  []KeyChain `json:"key_chains,omitempty"` // protocols area: key chain (keychain.go)
 
@@ -120,10 +124,11 @@ type Config struct {
 	// IPsec: crypto ikev2, crypto ipsec (ipsec_config.go)
 	IPsec *IPsecConfig `json:"ipsec,omitempty"`
 
-	PKI          *PKIConfig `json:"pki,omitempty"`            // PKI: crypto pki trustpoint, certificate chain (pki.go)
-	PPPUsers     []PPPUser  `json:"ppp_users,omitempty"`      // PPPoE server: username NAME password (pppoe_server.go)
-	IPLocalPools []IPPool   `json:"ip_local_pools,omitempty"` // PPPoE server: ip local pool (pppoe_server.go)
-	EventManager *EEMConfig `json:"event_manager,omitempty"`  // monitoring: event manager applets (eem.go)
+	PKI          *PKIConfig  `json:"pki,omitempty"`            // PKI: crypto pki trustpoint, certificate chain (pki.go)
+	PPPUsers     []PPPUser   `json:"ppp_users,omitempty"`      // PPPoE server: username NAME password (pppoe_server.go)
+	IPLocalPools []IPPool    `json:"ip_local_pools,omitempty"` // PPPoE server: ip local pool (pppoe_server.go)
+	VPDN         *VPDNConfig `json:"vpdn,omitempty"`           // L2TP version 2: vpdn-group (vpdn.go)
+	EventManager *EEMConfig  `json:"event_manager,omitempty"`  // monitoring: event manager applets (eem.go)
 
 	// layer 2: switchport port-security (portsec.go)
 	PortSecurity []PortSecurityConf `json:"port_security,omitempty"`
@@ -584,9 +589,11 @@ type StaticRoute struct {
 
 // InterfaceConf holds addresses the router assigns to an interface itself.
 type InterfaceConf struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	Addresses   []string `json:"addresses,omitempty"` // CIDR, IPv4 and IPv6
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	// MacroDescription names the macros applied to the interface (climacro.go).
+	MacroDescription string   `json:"macro_description,omitempty"`
+	Addresses        []string `json:"addresses,omitempty"` // CIDR, IPv4 and IPv6
 	// NoPrimary: every IPv4 address was given as a secondary (the primary was removed). The
 	// kernel uses the first one; the next "ip address" is the primary and replaces none.
 	NoPrimary bool   `json:"no_primary,omitempty"`
@@ -621,6 +628,8 @@ type InterfaceConf struct {
 	// tunnels area (tcp_mss.go): TCP MSS clamping of forwarded SYNs, 0 is off
 	TCPAdjustMSS  int `json:"tcp_adjust_mss,omitempty"`  // "ip tcp adjust-mss N"
 	TCPAdjustMSS6 int `json:"tcp_adjust_mss6,omitempty"` // "ipv6 tcp adjust-mss N"
+	// PPP is what a Virtual-Template gives PPP sessions (vpdn.go).
+	PPP *PPPTemplate `json:"ppp,omitempty"`
 	// "fabric forwarding mode anycast-gateway" on the bridge of a VNI (evpn_irb_config.go)
 	AnycastGateway bool `json:"anycast_gateway,omitempty"`
 }
@@ -755,6 +764,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateIRB(); err != nil { // EVPN gateways (evpn_irb_config.go)
 		return nil, err
 	}
+	if err := c.validateMobility(); err != nil { // moving and static MACs (evpn_mobility.go)
+		return nil, err
+	}
 	if err := c.validateEVPNInstances(); err != nil { // EVPN over MPLS (evpn_mpls_config.go)
 		return nil, err
 	}
@@ -838,6 +850,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validatePolicy(); err != nil {
+		return nil, err
+	}
+	if err := validateMacros(&c); err != nil { // climacro.go
 		return nil, err
 	}
 	if err := c.validateSystem(); err != nil { // system area (system.go)
@@ -1060,6 +1075,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validatePPPServer(c); err != nil { // pppoe_server.go
+		return err
+	}
+	if err := validateVPDN(c); err != nil { // vpdn.go
 		return err
 	}
 	if err := validateUDPForward(c); err != nil { // udp_forward.go

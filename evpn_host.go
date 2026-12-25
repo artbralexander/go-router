@@ -151,7 +151,7 @@ func (e *EVPN) selectHost(v *evpnVNI, a netip.Addr) {
 		h = nil
 	}
 	if h != nil && best != nil && best.mac != h.mac {
-		if l := v.local[h.mac]; best.sticky || best.seq > l.seq || best.seq == l.seq && best.vtep.Less(e.vtep) {
+		if l := v.local[h.mac]; best.beats(l.seq, l.static || l.sticky, e.vtep) {
 			e.log.Info("address is behind another vtep", "vni", v.vni, "ip", a, "mac", best.mac, "vtep", best.vtep, "seq", best.seq)
 			e.dropHost(v, a, h)
 			h = nil
@@ -267,8 +267,8 @@ func (e *EVPN) advertiseHost(v *evpnVNI, a netip.Addr, h *evpnHost) {
 			at.ExtCommunities = append(at.ExtCommunities, routerMACComm(routerMAC(e.id)))
 		}
 	}
-	if l.seq > 0 {
-		at.ExtCommunities = append(at.ExtCommunities, macMobilityEC(l.seq, false))
+	if l.seq > 0 || l.sticky {
+		at.ExtCommunities = append(at.ExtCommunities, macMobilityEC(l.seq, l.sticky))
 	}
 	var flags uint8
 	if !l.esi.isZero() && !h.active {

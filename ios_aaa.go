@@ -47,6 +47,7 @@ func init() {
 type iosAAA struct {
 	server string // current "radius server" or "tacacs server"
 	group  string // current "aaa group server"
+	attr   int    // current "aaa attribute list"
 }
 
 func (b *iosB) aaaCfg() *AAAConfig {
@@ -213,7 +214,12 @@ func addAAAGrammar(g map[string]*cliNode) {
 				kw("commands", "Commands of a privilege level",
 					param("<0-15>", "Privilege level", listName(5, acctCmd, acctModes()...)...)),
 				kw("dot1x", "Sessions of port access control", kw("default", "The default list", acctDot1x()...)),
+				kw("network", "Sessions of VPN clients", listName(4, func(b *iosB, t []string) error {
+					setAAAList(&b.aaaCfg().AcctNetwork, AAAList{Name: t[3], Mode: t[4], Methods: aaaMethods(t[5:])})
+					return nil
+				}, acctModes()...)...),
 				acctUpdateNode()),
+			attrListNode(),
 			kw("server", "Local AAA server", kw("radius", "RADIUS", dynAuthorNode())),
 			kw("local", "Local user database options",
 				kw("authentication", "Local authentication",
@@ -340,6 +346,7 @@ func addAAAGrammar(g map[string]*cliNode) {
 						return nil
 					})))))
 	}
+	g[modeAttrList] = attrListGrammar()
 	g[modeSGRadius] = group("radius")
 	g[modeSGTacacs] = group("tacacs+")
 	lineList := func(set func(l *AAALine, name string), level bool) []*cliNode {

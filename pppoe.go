@@ -32,8 +32,11 @@ type PPPoEConfig struct {
 	SessionTimeout int    `json:"session_timeout_minutes,omitempty"` // minutes (pppd maxconnect)
 	ACName         string `json:"ac_name,omitempty"`
 	ServiceName    string `json:"service_name,omitempty"`
-	Password       string `json:"password,omitempty"` // client: ppp chap password
+	Password       string `json:"password,omitempty"`   // client: ppp chap password
+	VPDNGroup      string `json:"vpdn_group,omitempty"` // sessions go to an L2TP network server (vpdn.go)
 	poolAddrs      []netip.Addr
+	relay          string   // run time: the program that takes pppd's place (vpdn_run.go)
+	DNS            []string `json:"-"` // name servers for the clients (Virtual-Template)
 	// MTU is the session MTU, taken from the "mtu" of the dialer (client) or of the
 	// port (server) by pppSessions; 0 means 1492.
 	MTU int `json:"-"`
@@ -111,6 +114,12 @@ func validatePPPoE(entries []PPPoEConfig) error {
 			names[p.Device] = true
 			defaults[p.VRF] = defaults[p.VRF] || p.DefaultRoute
 		case "server":
+			if p.VPDNGroup != "" {
+				if p.Local != "" || p.First != "" || p.Pool != "" || p.Sessions != 0 || p.IPv6Pool != "" || p.PDPool != "" || p.VRF != "" || p.Auth != "" || p.IdleTimeout != 0 || p.SessionTimeout != 0 {
+					return fmt.Errorf("pppoe server %s: with vpdn-group the network server at the other end of the tunnel has the addresses, users and timeouts", p.Interface)
+				}
+				continue
+			}
 			if p.RejectDNS || p.Username != "" || p.Device != "" || p.DefaultRoute || p.Sessions < 1 || p.Sessions > 4096 {
 				return fmt.Errorf("pppoe server %s: expected local, first and 1-4096 sessions", p.Interface)
 			}

@@ -104,6 +104,7 @@ type iosB struct {
 	pwClass   string // current "pseudowire-class"
 	l2vfi     string // current "l2vpn vfi context"
 	l2tpClass string // current "l2tp-class" (ios_l2tp.go)
+	vpdnName  string // current "vpdn-group" (vpdn.go)
 	bdomain   int    // current "bridge-domain"
 
 	fwst     fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
@@ -1833,6 +1834,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			})),
 	)
 	g[modeEVPN].with(evpnSegmentGlobals(), evpnRouterIDNode())
+	g[modeEVPN].with(duplicationNodes()...)
 	g[modeEVPNES] = evpnSegmentMode()
 	g[modeVNI] = kw("", "",
 		kw("route-target", "Route target",
@@ -1902,6 +1904,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addDNSGrammar(g)
 	addObjGroupGrammar(g) // firewall: object groups
 	g[modeVNI].with(evpnVNINodes()...)
+	g[modeVNI].with(staticMACNode())
 	g[modeIf].with(fabricInterfaceNode())
 	addAddrListGrammar(g) // firewall: address lists from URLs (ios_addrlist.go)
 	addIfaceGrammar(g)    // interfaces area (ios_iface.go)
@@ -1913,6 +1916,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	haGrammar(g)                                                                 // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
 	addCfgMgmtGrammar(g)                                                         // configuration management (ios_cfgmgmt.go)
 	addSystemGrammar(g)                                                          // system area: clock, NTP, logging, lines, banners (ios_system.go)
+	addMacroGrammar(g)                                                           // CLI macros (climacro.go)
 	addSystem2Grammar(g)                                                         // system area, wave B: watchdog, kron, password policy (ios_system2.go)
 	addPortSecGrammar(g)                                                         // layer 2: switchport port-security (ios_portsec.go)
 	addPVLANGrammar(g)                                                           // layer 2: private VLANs (pvlan.go)
@@ -1939,6 +1943,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addIPsecGrammar(g)                                                     // IPsec: crypto ikev2, crypto ipsec (ios_ipsec.go)
 	addRoleGrammar(g)                                                      // parser views, privilege levels (ios_roles.go)
 	addPPPServerGrammar(g)                                                 // PPPoE server: username password, ip local pool (pppoe_server.go)
+	addVPDNGrammar(g)                                                      // L2TP version 2: vpdn-group, PPP Virtual-Template (vpdn.go)
 
 	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
 	// services: sysctl (sysctl.go)
@@ -2082,7 +2087,9 @@ func parseCfgTree(text string) []*cfgLine {
 		list   *[]*cfgLine
 	}
 	stack := []frame{{-1, &root}}
-	for i, raw := range strings.Split(strings.ReplaceAll(text, "\r", ""), "\n") {
+	lines := strings.Split(strings.ReplaceAll(text, "\r", ""), "\n")
+	for i := 0; i < len(lines); i++ {
+		raw := lines[i]
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" || strings.HasPrefix(trimmed, "!") || strings.HasPrefix(trimmed, "#") {
 			continue
@@ -2097,6 +2104,15 @@ func parseCfgTree(text string) []*cfgLine {
 		l := &cfgLine{text: trimmed, lineNo: i + 1}
 		top := stack[len(stack)-1]
 		*top.list = append(*top.list, l)
+		if len(stack) == 1 && strings.HasPrefix(trimmed, macroHead) { // its lines are text (climacro.go)
+			body, n := macroBlock(lines[i+1:], indent)
+			for _, t := range body {
+				l.children = append(l.children, &cfgLine{text: t, lineNo: i + 1})
+			}
+			l.children = append(l.children, &cfgLine{text: macroEnd, lineNo: i + 1})
+			i += n
+			continue
+		}
 		stack = append(stack, frame{indent, &l.children})
 	}
 	return root
@@ -2185,6 +2201,10 @@ func iosToConfig(text string) (*Config, error) {
 			}
 			if err := n.apply(b, canon); err != nil {
 				return &iosError{l.lineNo, l.text, err.Error()}
+			}
+			if n.mode == modeMacro {
+				b.macroLines(l.children) // climacro.go
+				continue
 			}
 			if len(l.children) > 0 {
 				if n.mode == "" {
@@ -2408,6 +2428,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	renderSystem(w, c)  // system area (ios_system.go)
 	renderSystem2(w, c) // system area, wave B (ios_system2.go)
+	renderMacros(w, c)  // CLI macros (climacro.go)
 	renderEEM(w, c)     // monitoring: event manager applets (ios_eem.go)
 	renderAAA(w, c)     // AAA area (ios_aaa.go)
 	sep()
@@ -2430,7 +2451,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)
 	for _, p := range c.PPPoE {
 		if p.Role == "server" {
-			w(0, "%s", p.serverLine())
+			if p.VPDNGroup == "" { // else there is nothing on it (vpdn.go)
+				w(0, "%s", p.serverLine())
+			}
 			for _, l := range p.serverOptionLines() { // pppoe_server.go
 				w(0, "%s", l)
 			}
@@ -2474,6 +2497,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				add(ic.Name, line)
 			}
 		}
+		for _, line := range ic.PPP.lines() { // vpdn.go
+			add(ic.Name, line)
+		}
 		if ic.WireGuard != nil {
 			for _, line := range ic.WireGuard.lines() {
 				add(ic.Name, line)
@@ -2493,6 +2519,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 		if ic.Description != "" {
 			add(ic.Name, "description "+ic.Description)
+		}
+		if ic.MacroDescription != "" {
+			add(ic.Name, "macro description "+ic.MacroDescription) // climacro.go
 		}
 		if ic.MTU != 0 {
 			add(ic.Name, fmt.Sprintf("mtu %d", ic.MTU))
@@ -3268,6 +3297,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			for _, p := range v.Ports {
 				w(2, "member interface %s", ifLabel(p.Name, p.Address))
 			}
+			for _, l := range staticMACLines(v) { // evpn_mobility.go
+				w(2, "%s", l)
+			}
 		}
 		sep()
 		renderEVPNSegments(w, sep, e)
@@ -3362,6 +3394,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderPKI(c, w, sep)                 // PKI (ios_pki.go)
 	renderIPsec(c.IPsec, w, sep)         // IPsec (ios_ipsec.go)
 	renderPPPServer(c, w, sep)           // PPPoE server: users and pools (pppoe_server.go)
+	renderVPDN(c.VPDN, w, sep)           // L2TP version 2 (vpdn.go)
 	w(0, "end")
 	return b.String()
 }

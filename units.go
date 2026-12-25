@@ -38,6 +38,7 @@ type unitState struct {
 	pd           map[string]func()           // the delegated prefixes per WAN and LAN interface, to replay (mwan_pd.go)
 	pdDown       map[string]bool             // WAN interfaces whose LAN prefixes are deprecated (mwan_pd.go)
 	ipsec        atomic.Pointer[ipsecRunner] // IKE and its SAs (ipsec_run.go)
+	vpdn         atomic.Pointer[vpdnRunner]  // L2TP version 2 (vpdn_run.go)
 	cmapShield   atomic.Pointer[cmapShield]  // nftables behind crypto maps (cmap_shield.go)
 	ipsecProblem atomic.Value                // string: why there is none
 	// reinstall: VPP's mirrors were recreated, and the kernel dropped every route
@@ -525,7 +526,7 @@ func (r *Router) units(old, target *Config) []*unit {
 		spec: func(c *Config) any {
 			ics := slices.Clone(c.Interfaces)
 			for i := range ics {
-				ics[i].Description = ""
+				ics[i].Description, ics[i].MacroDescription = "", ""
 			}
 			return struct {
 				L2    *L2Config
@@ -661,7 +662,8 @@ func (r *Router) units(old, target *Config) []*unit {
 				E   evpnBase
 				MH  mhPlan
 				IRB irbPlan
-			}{evpnBaseOf(c), planMH(c), planIRB(c)}
+				Mob mobilityPlan
+			}{evpnBaseOf(c), planMH(c), planIRB(c), planMobility(c)}
 		},
 		// the segments change in place (evpn_mh.go)
 		restart: func(old, new *Config) string {
@@ -674,6 +676,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			if r.evpn != nil {
 				r.evpn.SetMH(planMH(c))
 				r.evpn.SetIRB(planIRB(c)) // gateways and hosts (evpn_irb.go)
+				r.evpn.SetMobility(planMobility(c))
 				r.bgp.ReplayEVPN()
 			}
 			return nil
@@ -700,6 +703,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			e.mh.setPlan(planMH(c))
 			e.irb.plan, e.irb.local = planIRB(c), r.st.hosts
+			e.mobil = planMobility(c)
 			if !inVPP {
 				// after a change from VPP the bridges are new
 				if made, err := r.ensureSVIs(c); err != nil {
@@ -1164,8 +1168,16 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				start: func(c *Config) error {
 					p := *find(c)
 					p.pppdDefault = c.InstallRoutes != nil && !*c.InstallRoutes
+					unrelay := func() {}
+					if p.VPDNGroup != "" {
+						var err error
+						if p.relay, unrelay, err = r.startVPDNRelay(p); err != nil { // vpdn_run.go
+							return r.optional("pppoe", err)
+						}
+					}
 					workers, stop, err := startPPPoE(r.ctx, []PPPoEConfig{p})
 					if err != nil {
+						unrelay()
 						return r.optional("pppoe", err)
 					}
 					r.setService(func() { r.st.pppoe[name] = workers; r.collectPPPoE() })
@@ -1173,6 +1185,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 					r.onStop(uname, func() {
 						withdraw()
 						stop()
+						unrelay()
 						r.setService(func() { delete(r.st.pppoe, name); r.collectPPPoE() })
 					})
 					return nil
@@ -1410,6 +1423,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		start: r.startPKI})
 	pki.update = func(_, c *Config) error { return r.startPKI(c) }
 	add(r.ipsecUnit())              // IPsec: IKEv2 and the ESP SAs (ipsec_run.go)
+	add(r.vpdnUnit(vrfUnits))       // L2TP version 2 (vpdn_run.go)
 	r.systemUnits(old, target, add) // system area: clock, NTP, logging, banners, resolver (system_unit.go)
 	r.haUnits(old, target, add)     // multi-WAN and HA: further WAN clients, multi-wan, vrrp (ha.go)
 	// monitoring: SNMP agent, flow export (mon_unit.go)

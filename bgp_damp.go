@@ -157,7 +157,7 @@ func attrsSame(a, b *pathAttrs) bool {
 		slices.EqualFunc(a.ASPath, b.ASPath, func(x, y asSegment) bool { return x.Type == y.Type && slices.Equal(x.ASNs, y.ASNs) }) &&
 		slices.Equal(a.Communities, b.Communities) && slices.Equal(a.ExtCommunities, b.ExtCommunities) &&
 		slices.Equal(a.LargeCommunities, b.LargeCommunities) && slices.Equal(a.ClusterList, b.ClusterList) &&
-		bytes.Equal(a.PMSI, b.PMSI) && bytes.Equal(a.TunnelEncap, b.TunnelEncap) && bytes.Equal(a.LinkState, b.LinkState) &&
+		sameDPath(a, b) && bytes.Equal(a.PMSI, b.PMSI) && bytes.Equal(a.TunnelEncap, b.TunnelEncap) && bytes.Equal(a.LinkState, b.LinkState) &&
 		slices.EqualFunc(a.Unknown, b.Unknown, func(x, y rawAttr) bool {
 			return x.Flags == y.Flags && x.Type == y.Type && bytes.Equal(x.Value, y.Value)
 		})

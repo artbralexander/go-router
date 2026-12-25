@@ -98,6 +98,8 @@ func TestBGPMalformedAttributeHandling(t *testing.T) {
 			discard: []uint8{attrAIGP}, check: func(a *pathAttrs) bool { return !a.HasAIGP }},
 		{name: "aigp marked transitive", attrs: goodAttrs7606(rawAttr7606{optTrans, attrAIGP, []byte{1, 0, 11, 0, 0, 0, 0, 0, 0, 1, 0}}),
 			discard: []uint8{attrAIGP}, check: func(a *pathAttrs) bool { return !a.HasAIGP }},
+		{name: "d-path with unicast routes", attrs: goodAttrs7606(rawAttr7606{optTrans, attrDPath, []byte{1, 0, 0, 0, 1, 0, 1, 70}}), withdraw: true},
+		{name: "d-path overrun", attrs: goodAttrs7606(rawAttr7606{optTrans, attrDPath, []byte{2, 0, 0, 0, 1, 0, 1, 70}}), withdraw: true},
 		{name: "duplicate attribute: the first one counts", attrs: goodAttrs7606(
 			rawAttr7606{opt, attrMED, []byte{0, 0, 0, 5}}, rawAttr7606{opt, attrMED, []byte{1, 2}}),
 			check: func(a *pathAttrs) bool { return a.HasMED && a.MED == 5 }},

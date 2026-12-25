@@ -704,8 +704,22 @@ server lab {
     }
     eap
   }
+  listen {
+    type = acct
+    ipaddr = 10.1.0.2
+    port = 1813
+  }
+  accounting {
+    detail
+  }
 }
 X
+  cat >$D/mods-enabled/detail <<X
+detail {
+  filename = /tmp/acct/detail
+}
+X
+  mkdir -p /tmp/acct; rm -f /tmp/acct/detail; chown radius:radius /tmp/acct
   hubra "$EAP" "group radius local" | fresh hub; import hub
   # the image is made without the package scripts that give the files to the user radius
   mkdir -p /var/run/radiusd; chown -R radius:radius $D /var/run/radiusd /var/log/radius
@@ -730,7 +744,105 @@ X
   if dial pc1 >/dev/null 2>&1; then bad "a refusal by the server is final"; else ok "a refusal by the server is final"; fi
   kill $rad; sleep 1
   check "the server is down: local users" dial pc1
-  hang pc1; full hub; clean hub
+  hang pc1
+
+  # ---- what single users get, and accounting
+  # rec USER TYPE [REGEXP...]: the newest record of this type has all of them
+  rec() { u_=$1 t_=$2; shift 2
+    awk -v RS= -v u="$u_" -v t="$t_" '$0 ~ "User-Name = \"" u "\"" && $0 ~ "Acct-Status-Type = " t {x = $0} END{print x}' /tmp/acct/detail >/tmp/rec
+    for x_; do grep -qE "$x_" /tmp/rec || { echo "no $x_ in"; cat /tmp/rec; return 1; }; done; [ -s /tmp/rec ]; }
+  num() { awk -v k="$1" '$1 == k {print $3}' /tmp/rec; }
+  has() { ip -n $1 addr show | grep -q "$2/"; }
+  radius() { ip netns exec srv radiusd -X >>/tmp/radius.log 2>&1 & rad=$!; sleep 2; kill -0 $rad 2>/dev/null || bad "FreeRADIUS starts" "$(tail -5 /tmp/radius.log)"; }
+  ask() { printf '%s\n' "$2" | ip netns exec srv radclient -d $D -x -t 2 -r 1 10.1.0.1:3799 $1 coa-secret-1 2>&1; } # disconnect|coa ATTRIBUTES
+  cat >$D/mods-config/files/authorize <<X
+dora Cleartext-Password := "doras-own-4"
+  Framed-IP-Address = 10.9.0.15,
+  Framed-IPv6-Address = 2001:db8:9::15,
+  MS-Primary-DNS-Server = 10.1.0.3,
+  Class = "0x646f7261",
+  Acct-Interim-Interval = 60
+erik Cleartext-Password := "eriks-own-5"
+  Framed-IP-Address = 10.77.0.5
+fred Cleartext-Password := "freds-own-6"
+  Framed-Pool = "STAFF",
+  Idle-Timeout = 25
+gina Cleartext-Password := "ginas-own-7"
+  Framed-IP-Address = 10.9.0.15
+X
+  chown -R radius:radius $D; radius
+  {
+    hubra "$EAP
+ aaa authorization user eap cached
+ aaa accounting eap ACCT" "group radius local" | sed '/^end$/d'
+    cat <<X
+aaa accounting network ACCT start-stop group radius
+aaa attribute list ALICE
+ attribute type addr 10.9.0.18
+!
+username alice aaa attribute list ALICE
+ip local pool STAFF 10.9.0.40 10.9.0.41
+aaa server radius dynamic-author
+ client 10.1.0.2 server-key coa-secret-1
+ port 3799
+!
+end
+X
+  } | fresh hub; import hub
+  user() { # NAMESPACE NAME SECRET
+    SECRET="eap-x { id = $2
+    secret = $3 }" pc $1 "auth = eap-mschapv2
+      eap_id = $2"; }
+  user pc1 dora doras-own-4; user pc2 gina ginas-own-7
+  check "a user with Framed-IP-Address logs in" dial pc1
+  check "it has that address" has pc1 10.9.0.15
+  check "and that IPv6 address" has pc1 2001:db8:9::15
+  check "and its own DNS server" grep -q 10.1.0.3 /tmp/ss-pc1/resolv.conf
+  wait_for 10 "a start record" rec dora Start "Framed-IP-Address = 10.9.0.15" "Class = 0x646f7261" "Acct-Session-Id" "NAS-Port-Type = Virtual" 'Calling-Station-Id = "198.18.0.8"'
+  if dial pc2 >/dev/null 2>&1; then bad "another user with the same address is refused"; else ok "another user with the same address is refused"; fi
+  check "the log says why" grep -q "in use by user dora" /tmp/hub.log
+  ns pc1 ping -q -c50 -i0.02 -s 1000 10.1.0.2 >/dev/null
+  wait_for 75 "an interim record after a minute" rec dora Interim-Update "Acct-Input-Packets = [5-9][0-9]"
+  ns pc1 ping -q -c50 -i0.02 -s 1000 10.1.0.2 >/dev/null
+  hang pc1
+  wait_for 10 "a stop record with the cause" rec dora Stop "Acct-Terminate-Cause = User-Request" "Class = 0x646f7261"
+  i=$(num Acct-Input-Octets) o=$(num Acct-Output-Octets) n=$(num Acct-Input-Packets) s=$(num Acct-Session-Time)
+  [ "${n:-0}" -ge 100 ] && [ "$n" -le 130 ] && [ "$i" -ge 102800 ] && [ "$i" -le 125000 ] && [ "$o" -ge 102800 ] && [ "$s" -ge 60 ] && ok "with what 100 pings of 1028 bytes are: $n packets, $i bytes in, $o out, $s s" || bad "the counters" "$(cat /tmp/rec)"
+
+  user pc1 erik eriks-own-5
+  check "a user with an address outside of the pool" dial pc1
+  check "it has it" has pc1 10.77.0.5
+  check "the LAN reaches it" ns srv ping -c1 -W1 10.77.0.5
+  check "there is a route" sh -c "xs hub show ip route | grep -q 10.77.0.5"
+  check "Disconnect ends the session" sh -c "printf 'User-Name = erik\n' | ip netns exec srv radclient -d $D -x -t 2 -r 1 10.1.0.1:3799 disconnect coa-secret-1 | grep -q Disconnect-ACK"
+  wait_for 10 "with a record" rec erik Stop "Acct-Terminate-Cause = Admin-Reset"
+  wait_for 5 "and the route is gone" sh -c "! ip -n hub route show table all | grep -q 10.77.0.5"
+  hang pc1
+  user pc1 fred freds-own-6
+  check "a user with Framed-Pool" dial pc1
+  check "its address is of that pool" has pc1 10.9.0.4[01]
+  wait_for 10 "its start record" rec fred Start; ask coa "Acct-Session-Id = $(num Acct-Session-Id)
+Session-Timeout = 600" >/tmp/coa.out; grep -q CoA-ACK /tmp/coa.out && xs hub show crypto session | grep -q "Session ends in: 0*[0-9:hms]*" && ok "CoA sets the time that is left" || bad "CoA" "$(cat /tmp/coa.out; xs hub show crypto session)"
+  ns pc1 ping -q -i 1 -c 30 10.1.0.2 >/tmp/a.out; grep -q ' 0% packet loss' /tmp/a.out && ok "30 s with traffic: no idle timeout" || bad "traffic" "$(cat /tmp/a.out)"
+  wait_for 45 "Idle-Timeout ends a session without traffic" rec fred Stop "Acct-Terminate-Cause = Idle-Timeout"
+  hang pc1
+
+  # nothing waits for a server that does not answer
+  user pc1 dora doras-own-4; check "dora again" dial pc1; wait_for 10 "started" rec dora Start
+  kill $rad; sleep 1; : >/tmp/acct/detail
+  SECRET=$AS pc pc2 "$alice"
+  check "the accounting server is dead: a local user logs in" dial pc2
+  check "with the address of its attribute list" has pc2 10.9.0.18
+  check "traffic" ns pc2 ping -c1 -W1 10.1.0.2
+  hang pc2
+  check "the records wait" sh -c "xs hub show crypto session | grep -Eq 'Accounting records: .* [1-9][0-9]* waiting'"
+  check "the other session goes on" ns pc1 ping -c1 -W1 10.1.0.2
+  radius
+  wait_for 30 "the server is back: the start is delivered" rec alice Start "Acct-Delay-Time = [1-9]"
+  wait_for 15 "and the stop" rec alice Stop "Acct-Terminate-Cause = User-Request" "Acct-Authentic = Local"
+  stop hub
+  wait_for 5 "the router stops: a stop record with that cause" rec dora Stop "Acct-Terminate-Cause = Admin-Reboot"
+  kill $rad; hang pc1; hang pc2; start hub; full hub; clean hub # an ordinary stop keeps the guards
 fi
 
 echo "== the recording of the Internet"

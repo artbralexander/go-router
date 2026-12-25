@@ -163,7 +163,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | MPLS | `show mpls ldp neighbor \| discovery \| bindings`, `show mpls forwarding-table`, `show mpls interfaces`, `show mpls label range`, `show mpls forwarding backend \| statistics`, `show mpls acceleration [errors]` |
 | Multicast | `show ip pim neighbor \| interface \| rp mapping \| rp-hash GROUP \| bsr-router \| assert`, `show ip mroute [GROUP]`, `show ip igmp groups [detail] \| interface`; `vrf NAME` after the first word for a VRF; `show ip rpf ADDRESS`, `show ip msdp summary \| peer \| sa-cache`. IPv6: `show ipv6 pim neighbor \| interface \| group-map \| bsr election`, `show ipv6 mroute`, `show ipv6 mld groups \| interface`, `show ipv6 rpf ADDRESS` |
 | WireGuard mesh | `show wireguard mesh [paths \| sites]` |
-| Access and DHCPv6 | `show pppoe`, `show ipv6 dhcp binding`, `show ipv6 dhcp statistics`, `show ipv6 local pool`, `show ipv6 dhcp relay binding` |
+| Access and DHCPv6 | `show pppoe`, `show vpdn`, `show ipv6 dhcp binding`, `show ipv6 dhcp statistics`, `show ipv6 local pool`, `show ipv6 dhcp relay binding` |
 | Actions | `clear ip bgp (* \| ADDR \| IFNAME) [soft [in \| out] \| in [prefix-filter] \| out \| slow]`, `configure terminal` |
 
 Every `show` command is listed in the [CLI and API reference](cli-reference.md), which a test keeps
@@ -608,7 +608,8 @@ leaves the lab up.
 `bash lab/evpnmh/verify.sh` (about 35 minutes, in your private Docker daemon after the lab
 image is built) runs a server with an LACP bond to two VTEPs, first two bgprouter VTEPs,
 then bgprouter and FRR, with a remote VTEP of each kind; both again over an IPv6 underlay; and
-a switch without spanning tree on a single-active segment. It counts every flooded frame at every
+a switch without spanning tree on a single-active segment, also with the daemon of the blocked VTEP
+killed. It counts every flooded frame at every
 host and measures what numbered UDP flows lose when a link, an uplink or a VTEP fails
 and returns. `--section go,frr,go6,frr6,single` picks parts, `KEEP=1` leaves the lab up,
 `BIN=/path/bgprouter` uses another static binary. See
@@ -619,9 +620,18 @@ and returns. `--section go,frr,go6,frr6,single` picks parts, `KEEP=1` leaves the
 `bash lab/evpnirb/verify.sh` (about 6 minutes, in your private Docker daemon after the lab
 image is built) runs two bgprouter VTEPs and an FRR one with the same anycast gateway: host
 routes, moving hosts, ARP suppression, a central gateway, a server on two VTEPs, duplicate
-addresses and a VTEP that fails. Sections: `gateway`, `routes`, `moves`, `silent`,
-`suppression`, `central`, `segment`, `duplicate`, `vtepfail`, `config`. `KEEP=1` and `BIN=`
+addresses, a network behind a moving host, a static MAC and a VTEP that fails. Sections:
+`gateway`, `routes`, `moves`, `silent`, `suppression`, `central`, `segment`, `gatewayip`, `static`, `duplicate`, `vtepfail`, `config`. `KEEP=1` and `BIN=`
 as above. See [evpn-irb.md](evpn-irb.md#lab).
+
+## EVPN border gateway lab
+
+`bash lab/evpngw/verify.sh` (in your private Docker daemon after the lab image is built; suite
+`interop:evpngw`) runs two bgprouters between two VXLAN fabrics and an MPLS VPN, each with an FRR router:
+prefixes and traffic in every direction, routes that come back through the other gateway, a
+link and a gateway that fail, and the lines taken back. Sections: `fabrics`, `loop`, `vpn`, `failure`,
+`config`. Without kernel MPLS (WSL2) the traffic to the MPLS VPN is skipped. See
+[vrf-vpn.md](vrf-vpn.md#border-gateways).
 
 ## IGP interoperability lab
 
@@ -1030,6 +1040,15 @@ port, VLAN, bridge domain, `pw-ether` and VRF pseudowires, the outer header, pat
 discovery, link and router failures, changes of the secret, a static session with the
 kernel's `ip l2tp`, a sender that is not a peer, and what is left after removal.
 
+### L2TP version 2 lab
+
+`bash lab/test.sh l2tp` (or `bash lab/ipsec/run.sh --l2tp`) boots the VM image with xl2tpd and
+strongSwan. Sections: `lns` (xl2tpd clients: tunnel and user passwords, IPv4 and IPv6, groups
+by name, users and tunnels in VRFs, a client that vanishes, live changes), `lac` (PPPoE clients
+through a bgprouter LAC to a bgprouter LNS and to xl2tpd), `ipsec` (IKEv2 transport mode with
+strongSwan, also behind NAT; packets in clear are refused). The network is recorded: nothing
+of the protected address may have gone out in clear.
+
 ### Layer 2 lab
 
 `bash lab/l2/verify.sh` (`bash lab/test.sh l2`) runs three switches, hosts and an `lldpd`
@@ -1238,7 +1257,8 @@ between spokes come and go, routers killed and restarted), `dmvpn-nat` (two spok
 one address), `frr` (FRR's nhrpd with strongSwan as a spoke), `revoke` (an HTTP server with
 the CA's list, OpenSSL's OCSP responder), `access` (strongSwan clients behind one NAT: EAP,
 certificates, addresses, spoofing, lockout, rekeying) and `radius` (FreeRADIUS: MSCHAPv2,
-EAP-TLS, Session-Timeout). No router may have sent GRE or an inner packet in clear.
+EAP-TLS, Session-Timeout, users' own addresses and pools, accounting records with a dead server
+and at the router's stop, CoA and Disconnect). No router may have sent GRE or an inner packet in clear.
 
 ## MPLS forwarding backends
 
@@ -1648,6 +1668,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `fqdn addresses changed` in the log | A refresh brought other addresses; the sets were rewritten in place. Frequent changes come from round-robin DNS with short TTLs. |
 | Active FTP (or SIP, PPTP) through NAT fails: the control connection works, the data connection does not | Configure the helper: `ip nat service ftp` (off by default). `show conntrack helpers` must count the control connection and, while a transfer starts, list an expectation. A firewall load error naming `ct helper` means the kernel lacks the helper module. If the `NAT` column says `no (nf_nat_ftp not loaded)` (log: `conntrack helper: the kernel cannot rewrite addresses`), load the module (`modprobe nf_nat_ftp`) or use passive FTP. |
 | The log says `firewall rule never decides` | An access-list entry or zone class is covered by an earlier one (`kind=shadowed`: other action, probably a misordered list; `redundant`: same action). `show firewall shadowed` lists them; move or delete the rule. The firewall still loads. |
+| The console or the persistent log says `log lines lost, the output was blocked` | The serial console was stopped (flow control, Ctrl-S) or the disk took too long. `lines` is how many are missing there; `show logging` and the syslog servers have them. If it comes often: `logging console LEVEL` with fewer lines, or look for errors of the disk in `dmesg`. |
 | Access-list log lines stop or come in bursts | `ip access-list logging interval MS` allows one line per entry per interval: the rest are counted but not logged. |
 | A guest network with `ip nat inside` reaches the web UI | Without zones, `ip nat inside` makes the interface trusted. Put it in a zone with a zone-pair to `self` ([firewall.md](firewall.md#nat-inside-trust-and-zones)). |
 | A running connection stopped after a firewall change | Intended: packets of established connections in the original direction are checked against the new policy. Add a permit for it. |
@@ -1658,6 +1679,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A track object stays down; `show track N` names an `ip sla` operation whose return code is `Unknown` | The operation is not scheduled: add `ip sla schedule N life forever start-time now` (the IOS default is `start-time pending`). See [policy-routing.md](policy-routing.md#troubleshooting). |
 | `ip sla threshold occurred` (WARN, with `react`, `value` and the thresholds) | A [reaction](policy-routing.md#reactions) of an `ip sla` operation occurred; `ip sla threshold cleared` ends it. `show ip sla reaction-configuration` shows the state, `show ip sla statistics N details` the measurement. |
 | `cli: enable failed, wrong password` (WARN, with `user`, `from` and what was asked for) | Somebody gave a wrong password to `enable` or `enable view`. After three failures each further one doubles the wait, up to five minutes ([roles.md](roles.md#security)). `cli: enable` is a success |
+| `macro apply` says `needs a value for $X` or `does not use $X` | The keyword is missing or misspelled (case matters); `show parser macro name NAME` shows them. Nothing was entered |
+| Lines typed in `configure terminal` do nothing, and the prompt is `(config-macro)#` | They are going into a macro: type `@` ([macros.md](macros.md)) |
 | A user in a parser view gets `% Invalid input` for a command that exists | The view does not have it. As root, `show parser view all` prints the lines and those that match no command. `include show ip route` does not cover `show ip route summary`: use `include all`. Configuration needs `commands exec include configure terminal` too |
 | A login is refused although the password is right, and the log names a view | The AAA server sent `cli-view-name` with a view that this router does not have |
 | Nobody can change the router any more | Views and `privilege` lines never apply to root: use the console, or `bgprouter cli` as root |
@@ -1744,6 +1767,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | An IPsec tunnel is down | `show crypto session`: the state and the last error; [ipsec.md](ipsec.md#checking-and-troubleshooting) says what each means. No answer: UDP 500 and 4500 on the path. `AUTHENTICATION_FAILED`: key or identity, the peer's log says which |
 | An IPsec tunnel is up and carries nothing | `show crypto ipsec sa`: packets out but none in means the path drops ESP (try `nat force-encap`) or the peer has no route back; none out means no route leads into the tunnel (`show ip route`) |
 | `it cannot be checked whether the certificate ... is revoked` | The CA's list or responder cannot be reached or gives no valid answer: `show crypto pki crls` has the error. Check the route and `vrf` of the trustpoint, DNS and the clock; `revocation-check ... none` accepts in this case ([pki.md](pki.md#revocation)) |
+| A VPN user does not get his own address | `aaa authorization user eap cached` in the IKEv2 profile? Then the log: an attribute of the server is malformed or ignored, or the address belongs to somebody else ([who gets it](ipsec.md#a-users-own-address)) |
+| A VPN client is thrown out every few seconds | Two devices of one user with a fixed address: "the user connected again" in the log. Give each device a user name |
+| VPN sessions stay open in the accounting database, or records are missing | `show crypto session` ends with the records sent, waiting and lost; `show aaa servers` says whether the server answers. A router that lost power sends no stop record |
 | Traffic of a crypto map does not pass | `show crypto map`: `DOWN` without traffic is normal; an incomplete entry drops its traffic; no packets counted out means the packet does not match: NAT changed its source first ([exempt it](ipsec.md#nat-firewall-routing-and-vrfs)), or its route leads out of another interface. `NEGOTIATING`: `show crypto session` has the error |
 | `ipsec policies of the crypto maps not installed` | The kernel refused them: the message has the reason. The traffic of the maps is dropped by the table `inet bgprouter_cmap` until it works |
 | A VPN client cannot connect | The log line `ikev2 client refused` has its address, user and the reason. No line at all: UDP 500 and 4500, or `NO_PROPOSAL_CHOSEN` with `debug crypto ikev2` (Windows needs [other algorithms](ipsec.md#remote-access)). The client itself refuses when the certificate does not name the host it connects to |
@@ -1894,17 +1920,24 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Large packets between hosts are lost with an IPv6 underlay, small ones pass | VXLAN over IPv6 adds 70 bytes, 20 more than over IPv4: the underlay's `mtu` must be 1570 or more for hosts with 1500. |
 | Hosts cannot reach their anycast gateway | `show fabric forwarding anycast-gateway`: the VNI must say `Anycast yes`; a line starting with `%` says what is missing. Hosts behind a VTEP without the gateway get no answer, because the other VTEPs keep theirs to themselves: configure it there too, or use `default-gateway advertise` ([evpn-irb.md](evpn-irb.md#a-central-gateway)). |
 | Host routes of other VTEPs are missing in a VRF | `show evpn arp-cache` on the VTEP of the host: is the address `local`? Not listed: `IP learning` is `no`, the address is outside the interface's subnets, or the host has never spoken. Listed: `show bgp l2vpn evpn` must show the route with the L3VNI and the VRF's route target; the receiving VRF needs `vni` and an interface in a VNI that learns, or `evpn host-routes`. |
-| Hosts of different VNIs reach each other one way only | Strict `rp_filter` on `br<VNI>` or the L3VNI's bridge, or a VTEP without the VRF's `redistribute connected`. |
+| Hosts of different VNIs reach each other one way only | Strict `rp_filter` on `br<VNI>`, `net.ipv4.conf.all.rp_filter` not 0 (on the L3VNI's bridge, which has no address, loose mode drops too), or a VTEP without the VRF's `redistribute connected`. |
 | Hosts reach their gateway, but no other VNI, perhaps only in IPv6 | Forwarding is off: configure `ip routing` and `ipv6 unicast-routing`. An EVPN gateway does not turn it on. |
-| Log line `duplicate ip address` | Two hosts use one IP address, or two machines pass it back and forth. The line names VNI and address; `show evpn duplicate`. After fixing it, `clear evpn dup-addr vni N ip A`, or wait 180 s. |
+| Log line `duplicate ip address` | Two hosts use one IP address, or two machines pass it back and forth. The line names VNI and address; `show evpn duplicate`. After fixing it, `clear evpn dup-addr vni N ip A`, or wait 180 s (with `freeze permanent` only clearing helps). |
 | Log line `more addresses than one host can have` | More than 256 addresses answer from one MAC: a router or proxy ARP on an access port, or a scan. The rest is not advertised. |
 | Log line `duplicate mac` | Two hosts use one MAC address, or a loop between VTEPs moves it back and forth. The line names VNI and MAC; `show evpn mac` shows where it is. |
+| Log line `a mac that is static at another vtep was heard here` or `another vtep has learned a static mac of this one` | A second host has the address of a [static MAC](evpn.md#static-mac-addresses), there is a loop, or the host was moved without its `mac-address static` line. The line names the VTEP. Until it is fixed the frames go to the configured port. |
+| Log line `a static mac is configured at two vteps` | Remove `mac-address static` from one of them, unless both ports are the same Ethernet segment. |
+| A static MAC is not advertised | Its interface must be a `member interface` of the VNI and up. On a single-active segment only the forwarder advertises it. |
+| A border gateway does not send a VRF's route on to the other domain | `show ip bgp vrf NAME PREFIX`: only the best path is sent on, and not when `Domain path` has one of this router's own `domain identifier`s: it has come back. Otherwise check `import ... re-originate` or `peer-type fabric-external`, the VRF's `rd` and route targets, and its export map ([vrf-vpn.md](vrf-vpn.md#border-gateways)). |
+| Behind a `fabric-external` neighbor hosts of the same subnet are not reached | Only layer 3 crosses a border gateway: MAC routes are not exchanged with it. |
+| A type 5 route with `GW:` in `show bgp l2vpn evpn` is not in the VRF's table | With `enable-resolve-overlay-index` its gateway must be reachable in the VRF: `show ip route vrf NAME GATEWAY`. The host route comes from the type 2 route with the L3VNI of the VTEP the gateway is behind ([vrf-vpn.md](vrf-vpn.md#a-gateway-address-in-type-5-routes)). |
 | Type-5 traffic not flowing | `ip neigh show dev l3br<VNI>` (router MAC entries), `bridge fdb show dev l3vx<VNI>`, and `ip route show vrf NAME`. |
 | A WireGuard mesh site is missing or marked stale | `show wireguard mesh sites` (is its certificate near expiry, is it stale?), `show wireguard mesh paths` (handshakes, probes), and the log for `discovery route rejected` (the reason says which check failed). A stale site is one no anchor vouches for: it stays only while a direct session to it is established. |
 | Direct sessions between mesh sites do not come up | `direct-peering` must be on at both ends, with a shared route target and a shared family; look for `unsupported capability` (the capability code differs) and check `max-sessions` at the far end. |
 | Mesh certificates are refused | Check the clock and `trust root-key` (or that every site holds the same `shared-secret key`); `show wireguard mesh sites` shows the serial and time left. |
 | A new PPPoE client is missing from running configuration | Enter both `source interface eth0` and `ppp chap hostname USER` under the dial interface. Use `show pppoe` to verify the source. |
 | A PPPoE session does not come up | `show pppoe` (worker state, kernel session), the log for the PPP negotiation, and that `/dev/ppp` exists (kernel PPP support). |
+| `Fatal signal 4` from pppd right after `rcvd [LCP ConfReq ... <mru N> <asyncmap 0x0> ...]` (`debug` output), and the PPPoE client dials again and again | A bug of pppd 2.5.1 and 2.5.2 as Alpine up to 3.23 builds them, the VM image's too: it dies when it refuses an option that is longer than what stands before it. Concentrators and L2TP servers built on pppd that offer an MRU and an asyncmap trigger it. Fixed in pppd 2.5.3 (Alpine 3.24). At the far end, the pppd option `default-mru` (no MRU offered) avoids it. |
 | A subscriber fails CHAP or PAP against the PPPoE server | `username NAME password` must match the client's secret; the router's users are in the `# BEGIN bgprouter` block of `/etc/ppp/chap-secrets` and `pap-secrets` (a hand-written line for the same name outside the block may win: pppd uses the first match). `ppp authentication pap` needs the client to accept PAP. The unit `ppp-users` logs `PPP users not removed` when it cannot write the files. |
 | `show pppoe server sessions` is empty while `show pppoe` lists kernel sessions | The records come from the ip-up script in the concentrator's temporary directory; sessions that were up before the concentrator restarted are not listed (a restart drops them anyway). A missing MAC (`-`) means pppd's plugin exported none. |
 | Subscribers are refused: `PADI ignored - No free session slots` in the log | The pool or the session count is exhausted, or `sessions per-mac limit` is reached for that MAC (`attempted to create more than N session(s)`). |

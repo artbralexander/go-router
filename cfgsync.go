@@ -128,7 +128,7 @@ var csRules = map[string]string{
 	"ip dns": "dns", "ip host": "dns", "ip domain": "dns", "ip name-server": "dns", "ip dns listen": "system",
 	"username": "users",
 	"aaa":      "aaa", "radius": "aaa", "tacacs": "aaa", "ip radius": "aaa", "ip tacacs": "aaa",
-	"event": "automation", "kron": "automation",
+	"event": "automation", "kron": "automation", "macro": "automation", "macro global": "system",
 	"router bgp": "bgp",
 	"logging":    "logging", "service timestamps": "logging",
 	"line": "management", "banner": "management", "login": "management", "security": "management", "ip ssh": "management",
@@ -150,7 +150,7 @@ var csRules = map[string]string{
 	"ipv6 source-guard": "interfaces", "ipv6 dhcp guard": "interfaces", "ipv6 snooping": "interfaces", "first-hop-security": "interfaces", "dot1x": "interfaces", "eap": "interfaces", "authentication": "interfaces", "mka": "keys",
 	"ipv6 neighbor": "interfaces", "pppoe": "interfaces", "ip local": "interfaces", "ipv6 local": "dhcp", "ipv6 general-prefix": "interfaces",
 	"router": "routing", "ipv6 router": "routing", "bfd": "routing", "mpls": "routing", "l2vpn": "routing",
-	"pseudowire-class": "routing", "l2tp-class": "routing", "bridge-domain": "routing", "ip pim": "routing", "ip igmp": "routing", "ip mroute": "routing", "ip msdp": "routing",
+	"pseudowire-class": "routing", "l2tp-class": "routing", "vpdn": "interfaces", "vpdn-group": "interfaces", "bridge-domain": "routing", "ip pim": "routing", "ip igmp": "routing", "ip mroute": "routing", "ip msdp": "routing",
 	"ipv6 multicast-routing": "routing", "ipv6 pim": "routing", "ipv6 mld": "routing",
 	"ip multicast-routing": "routing", "ip routing": "routing", "ipv6 unicast-routing": "routing", "fib-install": "routing",
 	"fabric":     "routing", // EVPN anycast gateway

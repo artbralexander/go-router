@@ -193,7 +193,7 @@ func eapAsk(t *testing.T, c *eapConv, user, pass string) (eapResult, secretBytes
 }
 
 func eapRadiusConv(at netip.AddrPort, methods string) *eapConv {
-	c := &Config{Hostname: "vpn", PPPUsers: []PPPUser{{"local", "secret"}}, AAA: &AAAConfig{NewModel: true,
+	c := &Config{Hostname: "vpn", PPPUsers: []PPPUser{{Name: "local", Password: "secret"}}, AAA: &AAAConfig{NewModel: true,
 		Radius: []RadiusServer{{Name: "dead", Address: "127.0.0.1", AuthPort: 9, Key: "k", Timeout: 1, Retransmit: -1},
 			{Name: "live", Address: "127.0.0.1", AuthPort: int(at.Port()), Key: "testing123", Timeout: 1, Retransmit: -1}},
 		Groups:         []AAAGroup{{Name: "G", Type: "radius", Servers: []string{"dead", "live"}}, {Name: "D", Type: "radius", Servers: []string{"dead"}}},
@@ -258,7 +258,7 @@ func TestEAPRadiusRefusesBadAccepts(t *testing.T) {
 }
 
 func TestEAPLockout(t *testing.T) {
-	c := &Config{PPPUsers: []PPPUser{{"alice", "wonderland"}}, AAA: &AAAConfig{NewModel: true, MaxFail: 3, Authentication: []AAAList{{Name: "L", Methods: []string{"local"}}}}}
+	c := &Config{PPPUsers: []PPPUser{{Name: "alice", Password: "wonderland"}}, AAA: &AAAConfig{NewModel: true, MaxFail: 3, Authentication: []AAAList{{Name: "L", Methods: []string{"local"}}}}}
 	e := newAAAEngine(c, nil, nil, nil)
 	try := func(user, pass string) bool {
 		r, _ := eapAsk(t, newEAPConv(func() ([]eapMethod, error) { return eapMethods(c, e, eapPeer{List: "L"}) }, func(f func()) { f() }, func() {}), user, pass)

@@ -155,15 +155,28 @@ func (p *PIM) autoRP(g netip.Addr) (netip.Addr, bool) {
 	return best, n >= 0 && !deny
 }
 
+// autoOpened is an answer about a socket for Auto-RP, see pim_late.go.
+type autoOpened struct {
+	c   autoRPConn
+	err error
+}
+
+func (o autoOpened) close() {
+	if o.err == nil {
+		_ = o.c.Close()
+	}
+}
+
 func (p *PIM) autoTimers(now time.Time) {
 	a := &p.auto
 	on := p.autoRPOn()
 	for i, c := range a.conns {
 		if !on || i.gone {
-			c.Close()
+			lateClose(c)
 			delete(a.conns, i)
 		}
 	}
+	p.autoOpens.forget(func(i *pimIface) bool { return on && !i.gone }, autoOpened.close)
 	if !on {
 		if len(a.set) > 0 {
 			a.set = map[autoRPGroup]*autoRPMap{}
@@ -175,7 +188,15 @@ func (p *PIM) autoTimers(now time.Time) {
 		if a.conns[i] != nil {
 			continue
 		}
-		c, err := p.openAuto(i.ifc)
+		info, open := *i.ifc, p.openAuto
+		o, ok := p.autoOpens.take(i, func() (o autoOpened) {
+			o.c, o.err = open(&info)
+			return o
+		})
+		if !ok {
+			continue // the next tick asks again
+		}
+		c, err := o.c, o.err
 		if err != nil {
 			if !a.failed {
 				p.log.Warn("auto-rp socket", "if", i.ifc.Name, "err", err)
