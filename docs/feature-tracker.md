@@ -73,7 +73,7 @@ unchanged. The change that finishes a feature updates its row here.
 | SR policies, Flex-Algo | `segment-routing traffic-eng` | wave 3 |
 | SRv6 | `segment-routing srv6` | wave 3 |
 | BGP link state (RFC 9552). Segment routing attributes (RFC 9085) come with segment routing; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | done |
-| MPLS traffic engineering with RSVP | `mpls traffic-eng` | wave 4, after segment routing, which covers most uses |
+| MPLS traffic engineering with RSVP ([mpls-te.md](mpls-te.md)): TE database in OSPFv2 and IS-IS, RSVP-TE, `autoroute announce`, link protection. Left out: inter-area tunnels, node protection, RSVP authentication, tunnels in VRFs, graceful restart | `mpls traffic-eng` | done |
 | LISP ([lisp.md](lisp.md)): control plane, forwarding with eBPF in the kernel, proxies, instances in VRFs. Left out: LISP-DDT, LISP-SEC, publish/subscribe, NAT traversal | `router lisp` | done |
 | On-demand routing, IGRP | `router odr` | no: obsolete |
 
