@@ -88,7 +88,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"radius":               {radius},
 		"eapol":                {eapolFrame{2, eapolEAP, eapPacket{eapResponse, 1, eapIdentity, []byte("user")}.encode()}.marshal()},
 		"mka":                  {mkaSeedPDU()},
-		"radius grant":         {dot1xSeedAccept()},
+		"radius grant":         {dot1xSeedAccept(), vpnSeedAccept()},
 		"tacacs+ authen reply": {encodeTacAuthenReply(tacAuthenReply{Status: tacAuthenGetPass, Msg: "Password: "})},
 		"tacacs+ author":       {encodeTacAuthorResponse(tacAuthorResponse{Status: tacAuthorPassAdd, Args: []string{"priv-lvl=15"}})},
 		"conntrack sync":       {cts[:len(cts)-ctsMACLen][len(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate})):]},
