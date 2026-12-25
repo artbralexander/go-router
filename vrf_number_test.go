@@ -239,7 +239,8 @@ func TestVRFTablesOnTheRunningRouter(t *testing.T) {
 	}
 
 	g.m.take()
-	g.mustApply(t, "configure terminal", "no ip nat inside source list 1 interface wan0 vrf a overload", "no vrf definition a", "end")
+	g.mustApply(t, "no ip nat inside source list 1 interface wan0 vrf a overload",
+		"interface lana", "no vrf forwarding a", "exit", "no vrf definition a", "end")
 	vrfTablesAgree(t, "without a", g.r.config(), map[string]uint32{"b": 1002, "c": 1003})
 	vrfTablesAgree(t, "without a, what the units run with", g.r.target, map[string]uint32{"b": 1002, "c": 1003})
 	for _, l := range g.m.take() {
@@ -250,7 +251,7 @@ func TestVRFTablesOnTheRunningRouter(t *testing.T) {
 
 	// a change that fails half way
 	g.m.failOn = "start vrf d"
-	g.session(t, "configure terminal", "vrf definition d", "exit", "no ip nat inside source list 1 interface wan0 vrf c overload", "end")
+	g.session(t, "vrf definition d", "exit", "no ip nat inside source list 1 interface wan0 vrf c overload", "end")
 	vrfTablesAgree(t, "after a failed change", g.r.config(), map[string]uint32{"b": 1002, "c": 1003})
 	vrfTablesAgree(t, "after a failed change, what the units run with", g.r.target, map[string]uint32{"b": 1002, "c": 1003})
 	if _, ok := g.r.st.vrfNums["d"]; ok {
@@ -258,10 +259,10 @@ func TestVRFTablesOnTheRunningRouter(t *testing.T) {
 	}
 
 	// the operator takes the table of c for b: c moves, and everything with it
-	g.mustApply(t, "configure terminal", "vrf definition b", "table 1003", "end")
+	g.mustApply(t, "vrf definition b", "table 1003", "end")
 	vrfTablesAgree(t, "b with c's table", g.r.config(), map[string]uint32{"b": 1003, "c": 1004})
 	// a comes back, and gets its own again
-	g.mustApply(t, "configure terminal", "vrf definition a", "interface lana", "vrf forwarding a", "ip address 192.168.1.1 255.255.255.0", "exit",
+	g.mustApply(t, "vrf definition a", "interface lana", "vrf forwarding a", "ip address 192.168.1.1 255.255.255.0", "exit",
 		"ip nat inside source list 1 interface wan0 vrf a overload", "end")
 	vrfTablesAgree(t, "a is back", g.r.config(), map[string]uint32{"a": 1001, "b": 1003, "c": 1004})
 

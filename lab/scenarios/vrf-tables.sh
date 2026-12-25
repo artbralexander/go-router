@@ -102,7 +102,14 @@ works "at the start" b a b c
 tb=$(table b); tc=$(table c)
 
 section "the first VRF is removed"
-check "no vrf definition a" sh -c '! bgprouter cli -c "configure terminal" -c "no ip nat inside source list 1 interface wan0 vrf a overload" -c "no vrf definition a" -c end | grep "^%" | grep -v "write memory"'
+remove_a() {
+  ! cfg "no ip nat inside source list 1 interface wan0 vrf a overload" "no ip route vrf a 0.0.0.0 0.0.0.0 wan0 203.0.113.1 nexthop-vrf default" \
+    "no ip route vrf a 10.9.0.0 255.255.255.0 lang nexthop-vrf default" "no ip route vrf a 10.7.0.0 255.255.255.0 192.168.1.10" \
+    "interface lana" "no vrf forwarding" exit "no vrf definition a" 2>&1 | tee /tmp/remove.out | grep '^%' | grep -v 'write memory'
+}
+check "no vrf definition a, by hand" remove_a
+grep '^%' /tmp/remove.out | sed 's/^/    /'
+check "the device of a is gone" sh -c '! ip link show a'
 works "without a" b b c
 check "b and c keep their tables" [ "$(table b) $(table c)" = "$tb $tc" ]
 
