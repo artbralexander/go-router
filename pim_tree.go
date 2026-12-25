@@ -664,6 +664,7 @@ func (p *PIM) sendBatch(b jpBatch) {
 			msg.Groups, count = nil, 0
 		}
 		for _, g := range gs {
+			m[g].Bidir = p.isBidir(g)
 			for _, jg := range splitJPGroup(*m[g]) {
 				n := len(jg.Joins) + len(jg.Prunes) + 1
 				if count > 0 && count+n > pimJPMax || len(msg.Groups) == 255 {
@@ -687,9 +688,9 @@ func splitJPGroup(jg pimJPGroup) []pimJPGroup {
 	sort.SliceStable(jg.Joins, func(a, b int) bool { return jg.Joins[a].Wildcard && !jg.Joins[b].Wildcard })
 	sort.SliceStable(jg.Prunes, func(a, b int) bool { return jg.Prunes[a].RPT && !jg.Prunes[b].RPT })
 	var out []pimJPGroup
-	cur := pimJPGroup{Group: jg.Group}
+	cur := pimJPGroup{Group: jg.Group, Bidir: jg.Bidir}
 	room := func() bool { return len(cur.Joins)+len(cur.Prunes) < pimJPMax-1 }
-	next := func() { out, cur = append(out, cur), pimJPGroup{Group: jg.Group} }
+	next := func() { out, cur = append(out, cur), pimJPGroup{Group: jg.Group, Bidir: jg.Bidir} }
 	if len(jg.Joins) > 0 && jg.Joins[0].Wildcard {
 		cur.Joins, jg.Joins = append(cur.Joins, jg.Joins[0]), jg.Joins[1:]
 	}

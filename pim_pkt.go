@@ -231,6 +231,7 @@ type pimSrc struct {
 
 type pimJPGroup struct {
 	Group  netip.Addr
+	Bidir  bool // the B bit (RFC 7761 4.9.1): the group has a bidirectional tree
 	Joins  []pimSrc
 	Prunes []pimSrc
 }
@@ -257,7 +258,7 @@ func (m *pimJoinPruneMsg) encode() []byte {
 	b = append(b, 0, byte(len(m.Groups)))
 	b = binary.BigEndian.AppendUint16(b, m.Holdtime)
 	for _, g := range m.Groups {
-		b = appendEncGroup(b, g.Group, g.Group.BitLen())
+		b = appendEncRange(b, netip.PrefixFrom(g.Group, g.Group.BitLen()), g.Bidir)
 		b = binary.BigEndian.AppendUint16(b, uint16(len(g.Joins)))
 		b = binary.BigEndian.AppendUint16(b, uint16(len(g.Prunes)))
 		for _, s := range g.Joins {
@@ -304,7 +305,7 @@ func parsePIMJoinPrune(body []byte) (_ *pimJoinPruneMsg, err error) {
 		}
 		nj, np := int(binary.BigEndian.Uint16(r)), int(binary.BigEndian.Uint16(r[2:]))
 		r = r[4:]
-		jg := pimJPGroup{Group: g}
+		jg := pimJPGroup{Group: g, Bidir: rest[2]&pimEncBidir != 0}
 		if jg.Joins, r, err = src(r, nj); err != nil {
 			return nil, err
 		}

@@ -127,7 +127,9 @@ agree6() { # IF GO PIMBD: both name the same forwarder on the link
 	local want
 	want=$(G "$2" "show ipv6 pim interface df $BRP6" | awk -v i="$1" '$1 == i {sub(/^\*/, "", $3); print $3}')
 	[ "$want" = "$(lladdr "$2" "$1")" ] || [ "$want" = "$(lladdr "$3" "$1")" ] || return 1
-	P "$3" rpa list | tr -d ' \n\t' | grep -q "$want"
+	# pimbd names no forwarder where it is the one itself
+	if [ "$want" = "$(lladdr "$3" "$1")" ]; then want="\"state\":\"WINNER\""; else want="\"df\":\"$want"; fi
+	P "$3" rpa list | tr -d ' \n\t' | grep -q "\"iface\":\"$1\",[^}]*$want"
 }
 
 s_bidir6() {

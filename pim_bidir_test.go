@@ -25,6 +25,13 @@ func TestPIMBidirCodec(t *testing.T) {
 			t.Errorf("%+v %v %v", got, err, err2)
 		}
 	}
+	jp := &pimJoinPruneMsg{Upstream: ip("10.0.0.2"), Groups: []pimJPGroup{
+		{Group: ip("239.1.1.1"), Bidir: true, Joins: []pimSrc{{Addr: ip("10.0.0.1"), Wildcard: true}}}, {Group: ip("239.1.1.2")}}}
+	if _, body, err := pimParse(jp.encode()); err != nil {
+		t.Error(err)
+	} else if g, err := parsePIMJoinPrune(body); err != nil || !g.Groups[0].Bidir || g.Groups[1].Bidir || body[12] != 0x80 {
+		t.Errorf("%+v %v %x", g, err, body)
+	}
 	h := &pimHelloMsg{Holdtime: 105, Bidir: true}
 	if hb := h.encode(); !bytes.HasSuffix(hb, []byte{0, 22, 0, 0}) {
 		t.Errorf("hello %x", hb)
@@ -136,12 +143,31 @@ func TestPIMBidirTree(t *testing.T) {
 	l, r := bidirNet(t, bidirConf)
 	waitFor(t, 15*time.Second, "forwarders elected", bidirElected(r))
 	h1, h4 := l.host("h1", "10.1.0.50"), l.host("h4", "10.4.0.50")
+	// the Joins carry the B bit: pimbd takes no other
+	tap := &memPkt{seg: l.seg("l34").pim, addr: ip("10.34.0.99"), ch: make(chan memMsg, 256), done: make(chan struct{})}
+	tap.seg.mu.Lock()
+	tap.seg.conns = append(tap.seg.conns, tap)
+	tap.seg.mu.Unlock()
 	h1.join(bidirGrp, false)
 	h4.join(bidirGrp, true)
 	waitFor(t, 10*time.Second, "the tree reaches both", func() bool {
 		s := r[3].star(bidirGrp)
 		return strings.Contains(strings.Join(s.Outgoing, ","), "R3-b") && strings.Contains(strings.Join(s.Outgoing, ","), "R3-d")
 	})
+	joins := 0
+	for len(tap.ch) > 0 {
+		typ, body, err := pimParse((<-tap.ch).data)
+		if err != nil || typ != pimJoinPrune {
+			continue
+		}
+		if m, err := parsePIMJoinPrune(body); err != nil || len(m.Groups) != 1 || !m.Groups[0].Bidir {
+			t.Errorf("%+v %v", m, err)
+		}
+		joins++
+	}
+	if joins == 0 {
+		t.Error("no Join seen")
+	}
 	if s := r[3].star(bidirGrp); strings.Contains(strings.Join(s.Outgoing, ","), "R3-a") || !strings.Contains(s.Flags, "B") {
 		t.Errorf("R3 %+v", s)
 	}
