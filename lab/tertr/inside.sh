@@ -35,7 +35,11 @@ link() { # NS IF NS IF
 }
 link pe1 eth1 rtr eth1; link rtr eth2 pe2 eth1; link pe2 eth2 x eth1
 ns rtr sysctl -qw net.ipv6.conf.all.disable_ipv6=1 # freeRtr is the router, not this namespace
-for n in pe1 pe2 x; do ns $n sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0; done
+for n in pe1 pe2 x; do
+  ns $n sysctl -qw net.ipv4.ip_forward=1
+  # the answers come from addresses that pe2 has no route to: the kernel's filter would drop them
+  ns $n sh -c 'for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 >$f; done'
+done
 
 iface() { echo "interface $1"; echo " ip address $2 255.255.255.0"; echo " ip ospf 1 area 0"; echo " ip ospf network point-to-point"; echo " mpls traffic-eng tunnels"; echo " ip rsvp bandwidth 50000"; }
 tunnel() { echo "interface Tunnel$1"; echo " ip unnumbered Loopback0"; echo " tunnel mode mpls traffic-eng"; echo " tunnel destination $2"; echo " tunnel mpls traffic-eng bandwidth 3000"; echo " tunnel mpls traffic-eng record-route"; echo " tunnel mpls traffic-eng path-option 1 dynamic"; echo " tunnel mpls traffic-eng affinity 0x0 mask 0x0"; }
@@ -87,9 +91,9 @@ wait_for 0 "all are up after several lifetimes" "up pe1 1 && up pe1 2 && up x 1 
 wait_for 0 "and were never down" "cli pe1 'show mpls traffic-eng tunnels' | grep -c 'times up: 1' | grep -q 2"
 configure pe1 "no interface Tunnel1"
 wait_for 10 "pe1 removes its tunnel: freeRtr passes the teardown on" "! cli pe2 'show mpls traffic-eng tunnels brief' | grep 'Tunnel1 .*192.0.2.3'"
-rtr "conf t" "int tun1" shut end >/dev/null
+rtr "conf t" "no int tun1" end >/dev/null # "shutdown" leaves its path alone
 wait_for 20 "freeRtr removes its own" "! cli x 'show mpls traffic-eng tunnels brief' | grep -E '^rtr:tunnel1' && ! cli pe2 'show ip rsvp interface' | grep -E '2 +ena +5000K'"
-rtr "conf t" "int tun1" "no shut" end >/dev/null
+rtr "conf t" "$(sed -n '/^int tun1/,/^ exit/p' /lab/rtr-sw.txt)" end >/dev/null
 wait_for 60 "and sets it up again" "cli x 'show mpls traffic-eng tunnels brief' | grep -E '192.0.2.4 +[^ ]+1 +- +up/up'"
 wait_for 0 "no message was malformed" "! cli pe1 'show ip rsvp counters' | grep 'Malformed: [1-9]' && ! cli pe2 'show ip rsvp counters' | grep 'Malformed: [1-9]'"
 wait_for 0 "no errors in the logs" "! grep -hE 'level=ERROR|panic' /tmp/pe1.log /tmp/pe2.log /tmp/x.log"
