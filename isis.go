@@ -184,7 +184,6 @@ type ISIS struct {
 	ctx       context.Context
 	pending   []pendingCircuit // interfaces that are missing and retried
 	lastWatch time.Time
-	notYet    bool // the kernel has not answered yet for an interface: a restart is not over
 
 	sums [3]map[netip.Prefix]bool // active summaries per level (isis_summary.go)
 	wake chan struct{}            // an SPF run is due (isis_spfdelay.go)
@@ -489,12 +488,10 @@ func (s *ISIS) watchIfaces() {
 		s.markSPF()
 	}
 	var still []pendingCircuit
-	s.notYet = false
 	for _, p := range s.pending {
 		if _, err := s.openCircuit(s.ctx, p.cfg, p.id); err != nil {
 			if err == errNotYet {
 				s.lastWatch = time.Time{} // see at the next tick
-				s.notYet = true
 			}
 			still = append(still, p)
 			continue
@@ -515,7 +512,6 @@ func (s *ISIS) Run(ctx context.Context) error {
 	for i, ic := range s.cfg.Interfaces {
 		if _, err := s.openCircuit(ctx, ic, byte(i+1)); err != nil {
 			s.log.Log(context.Background(), notReadyLevel(err), "interface not ready, will retry", "if", ifLabel(ic.Name, ic.Address), "err", err)
-			s.notYet = s.notYet || err == errNotYet
 			s.pending = append(s.pending, pendingCircuit{ic, byte(i + 1)})
 		}
 	}

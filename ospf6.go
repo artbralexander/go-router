@@ -64,7 +64,6 @@ type OSPF6 struct {
 	ctx       context.Context
 	pending   []OSPF6IfaceConf
 	lastWatch time.Time
-	notYet    bool // the kernel has not answered yet for an interface: a restart is not over
 	openSock  func(*ifaceInfo) (pktConn, error)
 	resolve   func(name string) (*ifaceInfo, error)
 	links     lateIfaces[string, pktConn] // resolve and openSock, without waiting (late_iface.go)
@@ -333,13 +332,11 @@ func (o *OSPF6) watchIfaces() {
 		o.pending = append(o.pending, i.cfg)
 	}
 	var still []OSPF6IfaceConf
-	o.notYet = false
 	for _, ic := range o.pending {
 		i, err := o.initIface(o.ctx, ic)
 		if err != nil {
 			if err == errNotYet {
 				o.lastWatch = time.Time{} // see at the next tick
-				o.notYet = true
 			}
 			still = append(still, ic)
 			continue
@@ -363,7 +360,6 @@ func (o *OSPF6) Run(ctx context.Context) error {
 		i, err := o.initIface(ctx, ic)
 		if err != nil {
 			o.log.Log(context.Background(), notReadyLevel(err), "interface not ready, will retry", "if", ic.Name, "err", err)
-			o.notYet = o.notYet || err == errNotYet
 			o.pending = append(o.pending, ic)
 			continue
 		}

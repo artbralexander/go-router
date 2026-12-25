@@ -200,7 +200,7 @@ func (s *ISIS) grTick(now time.Time) {
 		s.grExit("grace period expired")
 		return
 	}
-	done := !s.notYet // without its circuits it would look as if there were nobody to wait for
+	done := true
 	s.eachLevel(func(lv *isisLevel) { done = done && s.grSynced(lv, now) })
 	if done {
 		s.grExit("databases synchronized")
