@@ -9,7 +9,7 @@
 # hold timers (40 s and 30 s), tells FRR. The outage is the longest gap between answers of a
 # ping every 20 ms.
 . /lib.sh
-labs="ospf-p2p ospf-lan ospf6-p2p ospf6-lan isis-p2p isis-lan"
+labs=${LABS:-ospf-p2p ospf-lan ospf6-p2p ospf6-lan isis-p2p isis-lan}
 cat >/tmp/f.sh <<'X'
 h() { local n=$1; shift; ip netns exec "$n" "$@"; }
 v() { vtysh --vty_socket "/run/$1" -c "$2"; }
@@ -104,10 +104,12 @@ sleep 2
 for l in $labs; do kill -TERM "$(cat "/run/$l.ping")"; done
 sleep 1
 for l in $labs; do
-  gap=$(sed -n 's/^\[\([0-9.]*\)\] .*bytes from.*/\1/p' "/tmp/$l.ping" | awk 'NR > 1 && $1 - p > g { g = $1 - p } { p = $1 } END { printf "%.2f", NR > 100 ? g : 999 }')
+  gap=$(sed -n 's/^\[\([0-9.]*\)\] .*bytes from.*/\1/p' "/tmp/$l.ping" | awk 'NR > 1 && $1 - p > g { g = $1 - p } { p = $1 } END { printf "%.2f", (NR > 100 ? g : 999) }')
   echo "  $l: outage $gap s"
   check "$l: less than 3 s, not the dead or hold time" awk "BEGIN { exit !($gap < 3) }"
 done
 check "no panic" bash -c '! grep -i panic /tmp/*-go.log'
-if [ "$fail" != 0 ]; then for l in $labs; do echo "-- $l"; tail -5 "/tmp/$l-go.log"; h "$l-fa" ip route; done; fi
+if [ "$fail" != 0 ]; then for l in $labs; do echo "-- $l"; tail -5 "/tmp/$l-go.log"; h "$l-fa" ip route
+  case $l in isis-*) for n in fa fb; do echo "-- $l-$n"; v "$l-$n" "show isis neighbor detail"; v "$l-$n" "show isis database detail"; v "$l-$n" "show isis topology"; done ;; esac
+done; fi
 summary
