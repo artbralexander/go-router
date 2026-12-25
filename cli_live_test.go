@@ -121,3 +121,15 @@ func TestCLIConfigSnapshotRestore(t *testing.T) {
 		t.Errorf("restore: %+v modes %v", s.stack, s.modes)
 	}
 }
+
+// A block whose lines are not valid one by one: the replay alone would only say that each
+// line is incomplete, and hide why the router refused them together.
+func TestCLIPastedBlockRefusedSaysWhy(t *testing.T) {
+	f, c, out := newFakeRouter(t)
+	f.rejectIf = "ppp chap hostname vm"
+	got := configure(t, c, out, "interface dial1", "source interface eth0", "ppp chap hostname vm", "end")
+	wantLines(t, got, "% Configuration rejected: refused: ppp chap hostname vm")
+	if strings.Contains(f.config, "dial1") {
+		t.Errorf("the refused block was kept:\n%s", f.config)
+	}
+}
