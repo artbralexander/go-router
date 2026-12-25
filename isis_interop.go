@@ -1,6 +1,9 @@
 package main
 
-import "time"
+import (
+	"encoding/binary"
+	"time"
+)
 
 // IS-IS details that matter with other implementations: metric limits (RFC 5305), what a
 // narrow metric can carry, the size and ranges of sequence number PDUs (ISO 10589 7.3.15)
@@ -80,4 +83,32 @@ func (s *ISIS) checkLSPSize(c *isisCircuit, l *isisLSP) {
 	c.bigLSP = true
 	s.log.Warn("LSP is larger than the interface can send: set a lower lsp-mtu on the router that makes it",
 		"if", c.ifc.Name, "lsp", l.id, "size", len(l.raw), "largest", c.ifc.MTU-3)
+}
+
+// isisJumboType is the Ethernet type of LLC frames that are too long for an 802.3 length
+// (draft-ietf-isis-ext-eth). FRR and others send hellos that way on links with an MTU
+// above 1500, because they pad them to the MTU.
+const isisJumboType = 0x8870
+
+// isisFrameLen is the length or type field of the frame that carries a PDU of n bytes.
+func isisFrameLen(n int) uint16 {
+	if n+3 > 1500 {
+		return isisJumboType
+	}
+	return uint16(n + 3)
+}
+
+// isisFramePDU returns the IS-IS PDU in an Ethernet frame, or nil if it holds none.
+func isisFramePDU(f []byte) []byte {
+	if len(f) < 17+8 || f[14] != 0xfe || f[15] != 0xfe || f[16] != 0x03 || f[17] != 0x83 {
+		return nil
+	}
+	n := int(binary.BigEndian.Uint16(f[12:14]))
+	switch {
+	case n == isisJumboType:
+		return f[17:]
+	case n >= 1536, n < 3+8:
+		return nil
+	}
+	return f[17:min(14+n, len(f))]
 }

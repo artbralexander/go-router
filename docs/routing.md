@@ -1110,8 +1110,9 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - **Opaque LSAs** (RFC 5250, [ospf_opaque.go](../ospf_opaque.go)) of type 9, 10 and 11
   are stored and flooded, to neighbors that set the O-bit in their database
   descriptions (this router sets it there and nowhere else), whatever they contain: this
-  router sits between traffic engineering or segment routing routers without taking part.
-  It originates and reads only the grace LSA.
+  router sits between traffic engineering routers without taking part.
+  It originates and reads the grace LSA and, with [segment routing](segment-routing.md) on,
+  router information, extended prefix and extended link LSAs.
 - `default-information originate` adds a type 5 default, conditional on a default in the
   RIB unless `always`; it takes the same metric, type and route-map options.
 - **Unnumbered links.** An interface whose only IPv4 address is a /32 and that is not a
@@ -1179,7 +1180,7 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - Prefix suppression, TTL security, `max-lsa` and the other
   [options](configuration.md#ospfv2-options) are in the same file. OSPF packets are always sent with DSCP CS6.
 - Loop-free alternates: [fast reroute](#fast-reroute).
-- Not implemented: demand circuits, multi-area adjacencies, traffic engineering, segment routing.
+- Not implemented: demand circuits, multi-area adjacencies, traffic engineering.
   [igp-parity.md](igp-parity.md) compares every feature with FRR.
 
 ## OSPFv3
@@ -1381,7 +1382,7 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
   `metric N` of their `redistribute` line; a `route-map` there filters them and can set the
   metric ([isis_redist.go](../isis_redist.go)).
 - Loop-free alternates: [fast reroute](#fast-reroute); with multi-topology each topology has its own.
-- Not implemented: segment routing, topologies other than IPv4 and IPv6 unicast, per-level
+- Not implemented: topologies other than IPv4 and IPv6 unicast, per-level
   circuit settings.
 
 Show commands: `show isis summary|interface [detail]|neighbors [detail]|database

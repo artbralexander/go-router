@@ -101,21 +101,21 @@ func (r *Router) registerSRv6API(mux *apiMux) {
 
 // ---------------------------------------------------------------- CLI
 
+// srv6ShowNode is "srv6" under "show segment-routing" (srShowNode in cli_sr.go).
 func srv6ShowNode() *cliNode {
-	return kw("segment-routing", "Segment routing",
-		kw("srv6", "Segment routing over IPv6",
-			kw("locator", "Locators",
-				param("WORD", "Locator name").do(func(c *cliCtx, a []string) error { return c.showSRv6Locators(a[len(a)-1]) })).
-				do(func(c *cliCtx, _ []string) error { return c.showSRv6Locators("") }),
-			kw("sid", "Local SIDs").do(func(c *cliCtx, _ []string) error { return c.showSRv6SIDs() }),
-			kw("manager", "State of SRv6 on this router").do(func(c *cliCtx, _ []string) error { return c.showSRv6Manager() }),
-		))
+	return kw("srv6", "Segment routing over IPv6",
+		kw("locator", "Locators",
+			param("WORD", "Locator name").do(func(c *cliCtx, a []string) error { return c.showSRv6Locators(a[len(a)-1]) })).
+			do(func(c *cliCtx, _ []string) error { return c.showSRv6Locators("") }),
+		kw("sid", "Local SIDs").do(func(c *cliCtx, _ []string) error { return c.showSRv6SIDs() }),
+		kw("manager", "State of SRv6 on this router").do(func(c *cliCtx, _ []string) error { return c.showSRv6Manager() }),
+	)
 }
 
+// isisSRv6ShowNode is "srv6" under "show isis segment-routing".
 func isisSRv6ShowNode() *cliNode {
-	return kw("segment-routing", "Segment routing",
-		kw("srv6", "Segment routing over IPv6",
-			kw("locators", "Locators and SIDs the routers announce").do(func(c *cliCtx, _ []string) error { return c.showISISSRv6() })))
+	return kw("srv6", "Segment routing over IPv6",
+		kw("locators", "Locators and SIDs the routers announce").do(func(c *cliCtx, _ []string) error { return c.showISISSRv6() }))
 }
 
 func (c *cliCtx) srv6Status() (SRv6Status, error) {

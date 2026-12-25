@@ -24,11 +24,9 @@ import (
 
 const (
 	tlvSRv6Locator = 27
-	tlvRouterCap   = 242
 
-	capSubSRAlgorithm = 19
-	capSubNodeMSD     = 23
-	capSubSRv6        = 25
+	capSubNodeMSD = 23
+	capSubSRv6    = 25
 
 	locSubEnd      = 5
 	nbrSubEndX     = 43
@@ -86,13 +84,9 @@ func appendSIDStruct(b []byte, s srv6SID) []byte {
 	return append(b, 6, sidSubStruct, 4, byte(s.Block), byte(s.Node), byte(s.Func), byte(s.Arg))
 }
 
-func isisSRv6Cap(routerID netip.Addr) []byte {
-	id := routerID.As4()
-	v := append(id[:], 0)
-	v = append(v, capSubSRv6, 2, 0, 0)
-	v = append(v, capSubSRAlgorithm, 1, 0)
-	v = append(v, capSubNodeMSD, 4, msdSRv6MaxSL, srv6MSD, msdSRv6MaxEndD, srv6MSD)
-	return appendTLV(nil, tlvRouterCap, v)
+// isisSRv6Caps are the sub-TLVs of the Router Capability TLV about SRv6.
+func isisSRv6Caps() [][]byte {
+	return [][]byte{{capSubSRv6, 2, 0, 0}, {isisSubSRAlgo, 1, 0}, {capSubNodeMSD, 4, msdSRv6MaxSL, srv6MSD, msdSRv6MaxEndD, srv6MSD}}
 }
 
 // isisLocatorEntry is one entry of the SRv6 Locator TLV.
@@ -122,27 +116,6 @@ func isisEndXSub(s srv6SID, lan *sysID) []byte {
 	v = binary.BigEndian.AppendUint16(v, s.Behavior)
 	v = append(v, s.SID.AsSlice()...)
 	return appendTLV(nil, t, appendSIDStruct(v, s))
-}
-
-// isisNbrEntries is a neighbor with sub-TLVs as entries of the extended reachability TLV:
-// as many as they need, each with the same neighbor and metric (RFC 9352 section 8.2).
-func isisNbrEntries(n [7]byte, m uint32, subs [][]byte) [][]byte {
-	const room = 255 - 11
-	var out [][]byte
-	var cur []byte
-	flush := func() {
-		e := append(append([]byte(nil), n[:]...), byte(m>>16), byte(m>>8), byte(m), byte(len(cur)))
-		out = append(out, append(e, cur...))
-		cur = nil
-	}
-	for _, s := range subs {
-		if len(cur)+len(s) > room {
-			flush()
-		}
-		cur = append(cur, s...)
-	}
-	flush()
-	return out
 }
 
 // ---------------------------------------------------------------- decoding
@@ -252,7 +225,7 @@ func parseRouterCap(b []byte, x *isisSRv6Info) error {
 		switch t {
 		case capSubSRv6:
 			x.Capable = x.Capable || len(v) >= 2
-		case capSubSRAlgorithm:
+		case isisSubSRAlgo:
 			for _, a := range v {
 				if !slices.Contains(x.Algos, a) {
 					x.Algos = append(x.Algos, a)
@@ -359,14 +332,6 @@ func (s *ISIS) srv6Topologies() []uint16 {
 	return []uint16{0}
 }
 
-// srv6EndXs are the End.X sub-TLVs of all neighbors on a LAN, in topology mt.
-func (s *ISIS) srv6EndXs(c *isisCircuit, level int, mt uint16) (out [][]byte) {
-	for _, a := range c.topoAdjs(level, mt) {
-		out = append(out, s.srv6EndX(c, a, mt)...)
-	}
-	return out
-}
-
 // srv6EndX are the End.X sub-TLVs of an adjacency in topology mt.
 func (s *ISIS) srv6EndX(c *isisCircuit, a *isisAdj, mt uint16) (out [][]byte) {
 	st := s.srv6Node().state()
@@ -386,11 +351,19 @@ func (s *ISIS) srv6EndX(c *isisCircuit, a *isisAdj, mt uint16) (out [][]byte) {
 	return out
 }
 
-// srv6TLVs are the capability and locator TLVs of our LSP.
-func (s *ISIS) srv6TLVs() (fixed, items [][]byte) {
+// srv6Caps are our sub-TLVs of the Router Capability TLV (capabilityTLVs, sr_isis.go).
+func (s *ISIS) srv6Caps() [][]byte {
+	if len(s.srv6Locators()) == 0 {
+		return nil
+	}
+	return isisSRv6Caps()
+}
+
+// srv6LocatorTLVs are the locator TLVs of our LSP.
+func (s *ISIS) srv6LocatorTLVs() (items [][]byte) {
 	ls := s.srv6Locators()
 	if len(ls) == 0 || !s.routerID.Is4() {
-		return nil, nil
+		return nil
 	}
 	st := s.srv6Node().state()
 	var ents [][]byte
@@ -408,7 +381,7 @@ func (s *ISIS) srv6TLVs() (fixed, items [][]byte) {
 	for _, mt := range s.srv6Topologies() {
 		items = append(items, packTLVs(tlvSRv6Locator, []byte{0, byte(mt)}, ents)...)
 	}
-	return [][]byte{isisSRv6Cap(s.routerID)}, items
+	return items
 }
 
 // srv6Learn adds the locators of nodes that announce them in the locator TLV only, and

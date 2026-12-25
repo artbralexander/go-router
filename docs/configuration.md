@@ -1956,6 +1956,42 @@ In JSON this is the `mpls` object: `interfaces`, `router_id`, `transport_address
 `neighbors` (each `address`, `targeted`, `password`). Changing any of these restarts MPLS
 and LDP only; other protocols keep running. [mpls.md](mpls.md) explains the behaviour.
 
+### Segment routing
+
+```
+segment-routing mpls                              ! off by default
+ global-block 16000 23999                         ! labels of prefix SIDs (SRGB), the default
+ local-block 15000 15999                          ! SRLB, the default
+ connected-prefix-sid-map
+  address-family ipv4                             ! or ipv6 (IS-IS)
+   192.0.2.1/32 index 1 range 1                   ! or: 192.0.2.1/32 absolute 16001 range 1
+  exit-address-family
+ set-attributes
+  address-family ipv4
+   sr-label-preferred                             ! use the SID's label where LDP has one too
+   explicit-null                                  ! neighbors keep a label up to this router
+  exit-address-family
+ mapping-server                                   ! SIDs for routers without segment routing
+  prefix-sid-map
+   address-family ipv4
+    198.51.100.0/32 index 200 range 50
+   exit-address-family
+!
+router isis                                       ! or router ospf N
+ segment-routing mpls
+ segment-routing prefix-sid-map advertise-local   ! send the mapping server's entries
+ segment-routing prefix-sid-map receive disable   ! ignore those of others
+interface Loopback1
+ isis prefix-attributes n-flag-clear              ! an anycast address
+ ip ospf prefix-attributes n-flag-clear
+```
+
+Every router gets its own index. Changes apply without resetting an adjacency. A label range
+that is already in use is reported by `show segment-routing mpls state` and segment routing
+waits for it. In JSON: `segment_routing.mpls`, and `segment_routing` under `isis` and `ospf`.
+[segment-routing.md](segment-routing.md) explains the commands, their defaults and how
+segment routing works next to LDP.
+
 ### LDP label allocation
 
 LDP binds labels to connected, static, OSPF and IS-IS routes, never to iBGP or eBGP

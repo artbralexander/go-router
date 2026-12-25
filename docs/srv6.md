@@ -261,8 +261,13 @@ without IPv6. With `multi-topology transition` both forms are announced. A route
 locators of the topologies it takes part in; those of others close its border all the same.
 
 **For later features.** `srv6State` ([srv6.go](../srv6.go)) has the locators, SIDs and
-structure of this router; IS-IS keeps those of the others per node (`isisSRv6Info`). SR
-policies, TI-LFA and Flex-Algo can build on both.
+structure of this router; IS-IS keeps those of the others per node (`isisSRv6Info`). The
+topology itself is in the `srView` of [segment routing with MPLS](segment-routing.md#internals).
+SR policies, TI-LFA and Flex-Algo can build on them.
+
+**Beside segment routing with MPLS.** Both can run at once. IS-IS then announces both in the
+same TLVs: one Router Capability TLV, and the End.X SID beside the adjacency SID of a
+neighbor. Neither needs the other: VPN routes with a SID use SRv6, all others use labels.
 
 ## What is missing
 

@@ -284,9 +284,9 @@ func (b *iosB) srv6Locator() *SRv6Locator {
 	return &s.Locators[len(s.Locators)-1]
 }
 
-// srNode finds or adds "segment-routing" in a mode: segment routing over MPLS has its own
+// srv6Keyword finds or adds "segment-routing" in a mode: segment routing over MPLS has its own
 // commands beside "srv6".
-func srNode(n *cliNode, sub ...*cliNode) {
+func srv6Keyword(n *cliNode, sub ...*cliNode) {
 	mergeNodes(n, []*cliNode{kw("segment-routing", "Segment routing", sub...)})
 }
 
@@ -295,7 +295,7 @@ func addSRv6Grammar(g map[string]*cliNode) {
 	modePrompt[modeSRv6Locs] = "config-srv6-locators"
 	modePrompt[modeSRv6Loc] = "config-srv6-locator"
 
-	srNode(g[modeGlobal], kw("srv6", "Segment routing over IPv6").enter(modeSRv6).set(func(b *iosB, _ []string) error {
+	srv6Keyword(g[modeGlobal], kw("srv6", "Segment routing over IPv6").enter(modeSRv6).set(func(b *iosB, _ []string) error {
 		b.srv6()
 		return nil
 	}))
@@ -363,7 +363,7 @@ func addSRv6Grammar(g map[string]*cliNode) {
 				return err
 			})))
 
-	srNode(g[modeIf], kw("srv6", "The interface belongs to the SR domain: packets to SIDs are accepted on it").set(func(b *iosB, _ []string) error {
+	srv6Keyword(g[modeIf], kw("srv6", "The interface belongs to the SR domain: packets to SIDs are accepted on it").set(func(b *iosB, _ []string) error {
 		b.ifConf(b.iface).SRv6 = true
 		return nil
 	}))
@@ -378,7 +378,7 @@ func addSRv6Grammar(g map[string]*cliNode) {
 		vb.SRv6[b.bgpAF] = v
 		return nil
 	}
-	srNode(g[modeBGPVRF], kw("srv6", "The VRF's routes over SRv6 (RFC 9252)",
+	srv6Keyword(g[modeBGPVRF], kw("srv6", "The VRF's routes over SRv6 (RFC 9252)",
 		kw("locator", "Locator of the VRF's SID",
 			param("WORD", "Locator name").set(func(b *iosB, t []string) error {
 				return fam(b, func(v *VRFSRv6) { v.Locator = t[3] })
@@ -389,7 +389,7 @@ func addSRv6Grammar(g map[string]*cliNode) {
 					return fam(b, func(v *VRFSRv6) { v.PerVRF = true })
 				})))))
 
-	srNode(g[modeISIS], kw("srv6", "Announce SRv6 locators and SIDs (RFC 9352)",
+	srv6Keyword(g[modeISIS], kw("srv6", "Announce SRv6 locators and SIDs (RFC 9352)",
 		kw("locator", "A locator to announce",
 			param("WORD", "Locator name").set(func(b *iosB, t []string) error {
 				is := b.isis()

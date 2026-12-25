@@ -402,7 +402,7 @@ func cliTree() *cliNode {
 					return kw("", "", append(bgpFamily("ipv4-unicast"), neighbors("ipv4-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") })
 				}))...).
 					do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
-				kw("ospf", "OSPF information", append(ospfShowNodes(), vrfNode(func() *cliNode { // instances in VRFs (igp_vrf.go)
+				kw("ospf", "OSPF information", append(ospfShowNodes(), srIGPShowNode("ospf"), vrfNode(func() *cliNode { // instances in VRFs (igp_vrf.go)
 					return kw("", "", ospfShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showOSPF() })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showOSPF() }),
 				dhcpShowNode(),
@@ -512,8 +512,8 @@ func cliTree() *cliNode {
 			dnsShowNode(),
 			hostsShowNode(),
 			dhcpShowNode(),
+			srShowNode(), // cli_sr.go
 			kw("mpls", "MPLS information", append(append(mplsShowNodes(), mplsFwdShowNodes()...), l2transportShowNode())...),
-			srv6ShowNode(), // cli_srv6.go
 			vppShowNode(),
 			l2vpnShowNode(),
 			l2tpShowNode(), xconnectShowNode(), // cli_l2tp.go
@@ -526,7 +526,7 @@ func cliTree() *cliNode {
 				kw("vni", "VNI information").do(func(c *cliCtx, _ []string) error { return c.showEVPNVNI() }),
 				kw("mac", "MAC addresses", kw("vni", "VNI", kw("all", "All VNIs").do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }))).do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }),
 			),
-			kw("isis", "IS-IS information", append(isisShowNodes(), vrfNode(func() *cliNode { return kw("", "", isisShowNodes()...) }))...),
+			kw("isis", "IS-IS information", append(isisShowNodes(), srIGPShowNode("isis", isisSRv6ShowNode()), vrfNode(func() *cliNode { return kw("", "", isisShowNodes()...) }))...),
 		).with(diagShowNodes()...), // diagnostics (cli_diag.go)
 		kw("configure", "Enter configuration mode",
 			kw("terminal", "Configure from the terminal", configureTerminalNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),

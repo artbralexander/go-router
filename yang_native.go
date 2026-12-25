@@ -36,7 +36,7 @@ type yShape struct {
 // there and different in every entry. A type that is not here gets "index" (or "name",
 // when it has a string field of that name and nothing says otherwise in yIndexed).
 var yKeys = map[string][]string{
-	"RPKIServer": {"address", "port"}, "AAAGroup": {"type", "name"}, "AggregateConfig": {"prefix"}, "ListenRange": {"prefix"},
+	"RPKIServer": {"address", "port"}, "SRMap": {"prefix"}, "AAAGroup": {"type", "name"}, "AggregateConfig": {"prefix"}, "ListenRange": {"prefix"},
 	"NeighborConfig": {"address"}, "CHMailServer": {"address"}, "DDNSInterface": {"interface"}, "DHCPOptionConf": {"code"},
 	"DHCPArchBoot": {"arch"}, "DHCPRouteConf": {"prefix"}, "DNSNameList": {"number"}, "EEMAction": {"label"},
 	"EVPNSegment": {"id"}, "EVPNVNIConf": {"vni"}, "MACAccessGroup": {"interface"}, "NATSourceRule": {"rule"},

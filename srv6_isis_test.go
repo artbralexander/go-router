@@ -23,7 +23,7 @@ func TestSRv6ISISBytes(t *testing.T) {
 		got  []byte
 		want string
 	}{
-		"capability": {isisSRv6Cap(ip("10.255.0.1")), "f212" + "0aff0001" + "00" + "19020000" + "130100" + "1704" + "290a" + "2d0a"},
+		"capability": {isisRouterCap(ip("10.255.0.1"), 0, isisSRv6Caps()...), "f212" + "0aff0001" + "00" + "19020000" + "130100" + "1704" + "290a" + "2d0a"},
 		"locator": {isisLocatorEntry(l, &end), "00000000" + "00" + "00" + "30" + "fc0000000001" +
 			"1c" + "051a" + "00" + "0001" + "fc000000000100010000000000000000" + "06" + "0104" + "18181000"},
 		"locator without SID": {isisLocatorEntry(l, nil), "00000000" + "00" + "00" + "30" + "fc0000000001" + "00"},
@@ -37,9 +37,9 @@ func TestSRv6ISISBytes(t *testing.T) {
 	name := func(s sysID) string { return hex.EncodeToString(s[:]) }
 	lan3 := sysID{0, 0, 0, 0, 0, 3} // the LAN form names its neighbor itself
 	var info isisSRv6Info
-	info.add(append(append(parseTLVs(isisSRv6Cap(ip("10.255.0.1"))),
+	info.add(append(append(parseTLVs(isisRouterCap(ip("10.255.0.1"), 0, isisSRv6Caps()...)),
 		tlv{tlvSRv6Locator, append([]byte{0, 0}, isisLocatorEntry(l, &end)...)}),
-		tlv{tlvExtISReach, isisNbrEntries([7]byte{0, 0, 0, 0, 0, 2}, 10, [][]byte{isisEndXSub(x, nil), isisEndXSub(x, &lan3)})[0]}), name)
+		tlv{tlvExtISReach, appendISReach(nil, [7]byte{0, 0, 0, 0, 0, 2}, 10, [][]byte{isisEndXSub(x, nil), isisEndXSub(x, &lan3)})[0]}), name)
 	if !info.Capable || !slices.Equal(info.Algos, []uint8{0}) || info.MSD[msdSRv6MaxSL] != srv6MSD || len(info.Locators) != 1 || len(info.Adj) != 2 {
 		t.Fatalf("%+v", info)
 	}
@@ -77,7 +77,7 @@ func TestSRv6ISISManyNeighbors(t *testing.T) {
 		n := sysID{0, 0, 0, 0, 1, byte(i)}
 		subs = append(subs, isisEndXSub(srv6SID{SID: ip("fc00:0:1:41::"), Behavior: sidEndX}, &n))
 	}
-	ents := isisNbrEntries([7]byte{0, 0, 0, 0, 0, 2, 1}, 10, subs)
+	ents := appendISReach(nil, [7]byte{0, 0, 0, 0, 0, 2, 1}, 10, subs)
 	seen := 0
 	for _, e := range ents {
 		if len(e) > 255 || int(e[10]) != len(e)-11 {
@@ -88,7 +88,7 @@ func TestSRv6ISISManyNeighbors(t *testing.T) {
 	if seen != 20 || len(ents) < 3 {
 		t.Errorf("%d SIDs in %d entries", seen, len(ents))
 	}
-	if e := isisNbrEntries([7]byte{1}, 10, nil); len(e) != 1 || len(e[0]) != 11 {
+	if e := appendISReach(nil, [7]byte{1}, 10, nil); len(e) != 1 || len(e[0]) != 11 {
 		t.Errorf("%v", e)
 	}
 }
@@ -307,7 +307,8 @@ func TestSRv6ISISGracefulRestart(t *testing.T) {
 	dir := t.TempDir()
 	var r2s []*srv6Node
 	started := make(chan int, 2)
-	g := newGRRig(t, "", true, func(host string, r *isisRouter) {
+	g := newGRRig(t, "", true, func(r *isisRouter) {
+		host := r.s.cfg.Hostname
 		r.v6("eth0", "fe80::"+host[1:])
 		if host != "r2" {
 			return
@@ -332,6 +333,25 @@ func TestSRv6ISISGracefulRestart(t *testing.T) {
 	if n := <-started; n != 0 {
 		t.Errorf("%d End.X SIDs without neighbors", n)
 	}
+	var lsps string // r2's in r1's database, for the message
+	texts := func() string {
+		s := g.r1.s
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		var out []string
+		for _, lv := range s.lv {
+			if lv == nil {
+				continue
+			}
+			for id, l := range lv.lsdb {
+				if sysOfLSP(id) == g.r2.s.sys {
+					out = append(out, fmt.Sprintf("level %d %x:", lv.n, id))
+					out = append(out, s.describeLSP(l)...)
+				}
+			}
+		}
+		return strings.Join(out, "\n  ")
+	}
 	seen := func() (out []netip.Addr) {
 		for _, x := range g.r1.s.SRv6Status() {
 			if x.Name == "r2" && x.Level == 1 {
@@ -354,6 +374,7 @@ func TestSRv6ISISGracefulRestart(t *testing.T) {
 		defer close(done)
 		for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 			if now := seen(); !slices.Equal(now, was) {
+				lsps = texts()
 				changed <- now
 				return
 			}
@@ -367,7 +388,7 @@ func TestSRv6ISISGracefulRestart(t *testing.T) {
 	<-done
 	select {
 	case now := <-changed:
-		t.Errorf("r1 saw %v, before %v", now, was)
+		t.Errorf("r1 saw %v, before %v\n%s", now, was, lsps)
 	default:
 	}
 }
@@ -432,5 +453,124 @@ func TestSRv6Handover(t *testing.T) {
 	other.stop(false)
 	if _, err := os.Stat(file); err == nil {
 		t.Error("a full stop leaves the file")
+	}
+}
+
+// Segment routing with MPLS and with IPv6 in one IS-IS: one Router Capability TLV that
+// names the algorithms once, the SIDs of both in one neighbor entry, labels and locators
+// at the other router. Turning SRv6 off leaves the labels.
+func TestSRv6ISISBesideMPLS(t *testing.T) {
+	t.Parallel()
+	n := newISISNet(t)
+	locs := []string{"fc00:0:1::/48", "fc00:0:2::/48"}
+	loops := []string{"192.0.2.1/32", "192.0.2.2/32"}
+	var rs [2]*isisRouter
+	var nodes [2]*srv6Node
+	var net srTestNet
+	for i := range rs {
+		cfg := isisCfg([]string{"r1", "r2"}[i], []string{"0001", "0002"}[i], "", loopIf("lo"), fastIf("eth0"))
+		cfg.SRv6Locators = []string{"A"}
+		addr := []string{"10.0.12.1/24", "10.0.12.2/24"}[i]
+		rs[i] = n.router(cfg, isisIf{"lo", "", loops[i]}, isisIf{"eth0", "l12", addr})
+		net = append(net, n.srOn(rs[i], srLoopMap(map[string]uint32{loops[i]: uint32(i + 1)}), loops[i], addr))
+		nodes[i] = srv6ISISNode(t, rs[i], locs[i])
+		go nodes[i].Run(n.ctx)
+		inner, ll := rs[i].s.resolve, ip([]string{"fe80::1", "fe80::2"}[i])
+		rs[i].s.resolve = func(name, addr string) (*ifaceInfo, error) {
+			x, err := inner(name, addr)
+			if err != nil {
+				return nil, err
+			}
+			c := *x
+			c.LL = ll
+			return &c, nil
+		}
+	}
+	n.start()
+	net.mustForward(t, loops...)
+	wantRoute(t, rs[0], locs[1], "")
+	wantRoute(t, rs[1], locs[0], "")
+	var last string
+	defer func() {
+		if t.Failed() {
+			t.Log(last)
+		}
+	}()
+	eventually(t, 20*time.Second, "SIDs of both data planes in r2's own LSP", func() bool {
+		s := rs[1].s
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		caps, algos, nbr := 0, 0, false
+		fixed, items := s.ownTLVs(s.lv[2])
+		for _, b := range append(fixed, items...) {
+			for _, t := range parseTLVs(b) {
+				switch t.t {
+				case tlvRouterCap:
+					caps++
+					for _, x := range parseTLVs(t.v[5:]) {
+						if x.t == isisSubSRAlgo {
+							algos++
+						}
+					}
+				case tlvExtISReach:
+					adj, endX := false, false
+					for _, x := range parseTLVs(t.v[11 : 11+int(t.v[10])]) {
+						adj = adj || x.t == isisSubAdjSID
+						endX = endX || x.t == nbrSubEndX
+					}
+					nbr = nbr || adj && endX
+				}
+			}
+		}
+		last = fmt.Sprintf("%d capability TLVs, %d algorithm sub-TLVs, both SIDs in one entry: %v", caps, algos, nbr)
+		return caps == 1 && algos == 1 && nbr
+	})
+	nodes[1].configure(srv6Want{})
+	eventually(t, 20*time.Second, "r2's locator to go at r1", func() bool {
+		_, ok := rs[0].route(locs[1])
+		return !ok
+	})
+	net.mustForward(t, loops...)
+}
+
+func TestSRv6BesideMPLSConfig(t *testing.T) {
+	const text = `hostname r1
+router-id 192.0.2.1
+interface Loopback0
+ ip address 192.0.2.1 255.255.255.255
+ ipv6 address 2001:db8::1/128
+segment-routing mpls
+ connected-prefix-sid-map
+  address-family ipv4
+   192.0.2.1/32 index 1 range 1
+segment-routing srv6
+ encapsulation source-address 2001:db8::1
+ locators
+  locator MAIN
+   prefix fc00:0:1::/48
+router isis
+ net 49.0001.0000.0000.0001.00
+ segment-routing mpls
+ segment-routing srv6 locator MAIN
+`
+	c, err := parseIOS(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.srMPLS() == nil || c.SRv6 == nil || !c.ISIS.SR.on() || !slices.Equal(c.ISIS.SRv6Locators, []string{"MAIN"}) {
+		t.Fatalf("one of them is missing: %+v %+v %+v", c.SegmentRouting, c.SRv6, c.ISIS)
+	}
+	saved := renderIOS(c)
+	again, err := parseIOS(saved)
+	if err != nil || !jsonEqual(c, again) {
+		t.Errorf("not the same after saving: %v\n%s", err, saved)
+	}
+	for _, off := range []string{"mpls", "srv6"} {
+		g := newModelRig(t, text)
+		g.mustApply(t, "no segment-routing "+off, "end")
+		c := g.r.config()
+		if (c.srMPLS() != nil) != (off == "srv6") || (c.SRv6 != nil) != (off == "mpls") {
+			t.Errorf("no segment-routing %s: mpls %v, srv6 %v", off, c.srMPLS() != nil, c.SRv6 != nil)
+		}
 	}
 }

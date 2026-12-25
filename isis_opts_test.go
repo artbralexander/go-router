@@ -411,14 +411,7 @@ type grRig struct {
 	stop       context.CancelFunc
 	macs       map[string]net.HardwareAddr
 	network    string
-	prep       []func(host string, r *isisRouter) // before a router starts
-}
-
-func (g *grRig) ready(host string, r *isisRouter) *isisRouter {
-	for _, f := range g.prep {
-		f(host, r)
-	}
-	return r
+	prep       func(*isisRouter) // before a router starts
 }
 
 func (g *grRig) newR2(network string) *isisRouter {
@@ -436,11 +429,14 @@ func (g *grRig) newR2(network string) *isisRouter {
 		}
 		i.MAC = g.macs[name]
 	}
-	return g.ready("r2", r)
+	if g.prep != nil {
+		g.prep(r)
+	}
+	return r
 }
 
-func newGRRig(t *testing.T, network string, helper bool, prep ...func(string, *isisRouter)) *grRig {
-	g := &grRig{n: newISISNet(t), macs: map[string]net.HardwareAddr{}, network: network, prep: prep}
+func newGRRig(t *testing.T, network string, helper bool, prep ...func(*isisRouter)) *grRig {
+	g := &grRig{n: newISISNet(t), macs: map[string]net.HardwareAddr{}, network: network}
 	conf := func(host, id string) ISISConfig {
 		a := fastIf("eth0")
 		a.Network = network
@@ -450,8 +446,11 @@ func newGRRig(t *testing.T, network string, helper bool, prep ...func(string, *i
 	}
 	g.r1 = g.n.router(conf("r1", "0001"), isisIf{"eth0", "l12", "10.0.12.1/24"}, isisIf{"lo", "", "1.1.1.1/32"})
 	g.r3 = g.n.router(conf("r3", "0003"), isisIf{"eth0", "l23", "10.0.23.3/24"}, isisIf{"lo", "", "3.3.3.3/32"})
-	g.ready("r1", g.r1)
-	g.ready("r3", g.r3)
+	for _, f := range prep {
+		g.prep = f
+		f(g.r1)
+		f(g.r3)
+	}
 	g.r2 = g.newR2(network)
 	ctx, stop := context.WithCancel(g.n.ctx)
 	g.stop = stop

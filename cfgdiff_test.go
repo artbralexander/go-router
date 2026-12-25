@@ -661,6 +661,7 @@ var diffKnown = []struct{ match, has, why string }{
 	{`/ vrrp \d+ address-family ipv[46]: removed and typed again`, "", "bug: a VRRP group is refused until it has its address, so lines before that are lost"},
 	{`interface \d+\.\d+\.\d+\.\d+ / `, "", "an interface named by its address, from old JSON files, cannot be typed (TestDiffAddressSelectorCannotBeCreated)"},
 	{`docs/configuration\.md#\d+: .*ipv6 dhcp client pd: removed and typed again`, "ipv6 dhcp client pd", "\"no ipv6 dhcp client pd\" takes the \"ipv6 address autoconfig\" that it implied"},
+	{`: macro name \S+ / `, "macro name", "the lines of a macro are its text, not configuration: entering the macro again gives it a new text"},
 	{`docs/firewall\.md#\d+: (order of|typed in differs)`, "zone-pair", "the zones come back in the order they were typed: the same firewall"},
 }
 
