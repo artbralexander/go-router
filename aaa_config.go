@@ -31,12 +31,16 @@ type AAAConfig struct {
 	AcctExec       []AAAList `json:"accounting_exec,omitempty"`        // aaa accounting exec NAME start-stop
 	AcctCommands   []AAAList `json:"accounting_commands,omitempty"`    // aaa accounting commands N NAME stop-only|start-stop
 
-	// port access control (dot1x_config.go); these lists are always named "default"
-	Dot1x         []AAAList `json:"authentication_dot1x,omitempty"`      // aaa authentication dot1x default
-	AuthorNetwork []AAAList `json:"authorization_network,omitempty"`     // aaa authorization network default
-	AcctDot1x     []AAAList `json:"accounting_dot1x,omitempty"`          // aaa accounting dot1x default start-stop
-	AcctNewInfo   bool      `json:"accounting_update_newinfo,omitempty"` // aaa accounting update newinfo
-	AcctUpdate    int       `json:"accounting_update_minutes,omitempty"` // aaa accounting update periodic N
+	AuthPPP []AAAList `json:"authentication_ppp,omitempty"` // aaa authentication ppp NAME: PPPoE server and LNS (ppp_aaa.go)
+
+	// port access control (dot1x_config.go), whose lists are named "default"
+	Dot1x         []AAAList     `json:"authentication_dot1x,omitempty"`      // aaa authentication dot1x default
+	AuthorNetwork []AAAList     `json:"authorization_network,omitempty"`     // aaa authorization network NAME: also PPP users
+	AcctDot1x     []AAAList     `json:"accounting_dot1x,omitempty"`          // aaa accounting dot1x default start-stop
+	AcctNewInfo   bool          `json:"accounting_update_newinfo,omitempty"` // aaa accounting update newinfo
+	AcctUpdate    int           `json:"accounting_update_minutes,omitempty"` // aaa accounting update periodic N
+	AcctNetwork   []AAAList     `json:"accounting_network,omitempty"`        // aaa accounting network NAME: VPN clients (vpn_acct.go), PPP users
+	AttrLists     []AAAAttrList `json:"attribute_lists,omitempty"`           // aaa attribute list NAME (vpn_user.go)
 	// DynAuthor is "aaa server radius dynamic-author" (dot1x_coa.go)
 	DynAuthor *RadiusDynAuthor `json:"dynamic_author,omitempty"`
 
@@ -274,7 +278,7 @@ func (a *AAAConfig) validate(c *Config) error {
 		}
 	}
 	lists := len(a.Authentication) + len(a.AuthorExec) + len(a.AuthorCommands) + len(a.AcctExec) + len(a.AcctCommands) +
-		len(a.Dot1x) + len(a.AuthorNetwork) + len(a.AcctDot1x)
+		len(a.Dot1x) + len(a.AuthorNetwork) + len(a.AcctDot1x) + len(a.AcctNetwork) + len(a.AuthPPP)
 	if !a.NewModel && (lists > 0 || a.HTTP != nil || a.VTY != nil || a.MaxFail != 0 || a.DynAuthor != nil) {
 		return fmt.Errorf("aaa method lists need \"aaa new-model\"")
 	}
@@ -287,6 +291,7 @@ func (a *AAAConfig) validate(c *Config) error {
 		acct   bool
 		levels bool
 		radius bool // RADIUS groups only, and only the default list (port access control)
+		named  bool // other lists too (VPN clients, PPP users)
 	}
 	for _, k := range []kind{
 		{what: "aaa authentication login", lists: a.Authentication, local: true},
@@ -295,8 +300,10 @@ func (a *AAAConfig) validate(c *Config) error {
 		{what: "aaa accounting exec", lists: a.AcctExec, acct: true},
 		{what: "aaa accounting commands", lists: a.AcctCommands, acct: true, tacOnl: true, levels: true},
 		{what: "aaa authentication dot1x", lists: a.Dot1x, radius: true},
-		{what: "aaa authorization network", lists: a.AuthorNetwork, radius: true},
+		{what: "aaa authentication ppp", lists: a.AuthPPP, radius: true, named: true, local: true, extra: []string{"none"}},
+		{what: "aaa authorization network", lists: a.AuthorNetwork, radius: true, named: true, local: true, extra: []string{"if-authenticated", "none"}},
 		{what: "aaa accounting dot1x", lists: a.AcctDot1x, radius: true, acct: true},
+		{what: "aaa accounting network", lists: a.AcctNetwork, radius: true, acct: true, named: true},
 	} {
 		names := map[string]bool{}
 		for _, l := range k.lists {
@@ -308,7 +315,10 @@ func (a *AAAConfig) validate(c *Config) error {
 				return fmt.Errorf("%s %s: defined twice", k.what, l.Name)
 			}
 			names[id] = true
-			if k.radius && l.Name != "default" {
+			if k.what == "aaa authentication ppp" && pppListAmbiguous(l.Name) {
+				return fmt.Errorf("%s %s: \"ppp authentication\" would take this name for a protocol", k.what, l.Name)
+			}
+			if k.radius && !k.named && l.Name != "default" {
 				return fmt.Errorf("%s %s: the only list is default", k.what, l.Name)
 			}
 			if l.Level < 0 || l.Level > privAdmin || !k.levels && l.Level != 0 {
@@ -334,7 +344,7 @@ func (a *AAAConfig) validate(c *Config) error {
 						return fmt.Errorf("%s %s: group %s: only TACACS+ authorizes and accounts commands", k.what, l.Name, g)
 					}
 					if k.radius && grp.Type != "radius" {
-						return fmt.Errorf("%s %s: group %s: port access control needs RADIUS", k.what, l.Name, g)
+						return fmt.Errorf("%s %s: group %s: a RADIUS group is needed", k.what, l.Name, g)
 					}
 					continue
 				}
@@ -371,6 +381,16 @@ func (a *AAAConfig) validate(c *Config) error {
 		if *v == (AAALine{}) {
 			a.VTY = nil
 		}
+	}
+	seen = map[string]bool{}
+	for _, l := range a.AttrLists {
+		if err := l.validate(c); err != nil {
+			return err
+		}
+		if seen[l.Name] {
+			return fmt.Errorf("aaa attribute list %s: defined twice", l.Name)
+		}
+		seen[l.Name] = true
 	}
 	if a.AcctUpdate < 0 || a.AcctUpdate > 71582 {
 		return fmt.Errorf("aaa accounting update periodic must be 1-71582 minutes")

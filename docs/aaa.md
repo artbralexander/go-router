@@ -12,7 +12,8 @@ behaves exactly as before.
 |---|---|---|---|
 | Web UI (with `ip http authentication aaa`) | login list: RADIUS (PAP), TACACS+ (ASCII or PAP), local web users | exec (privilege at login), commands: every change the web UI makes, as `api METHOD PATH` | exec start and stop, commands |
 | CLI of an SSH user | **local**: sshd checks the user's key or `$6$` password itself | exec at the start of the CLI (its privilege), commands: each line | exec start and stop, commands |
-| [VPN clients](ipsec.md#remote-access) (IKEv2 with EAP) | a named login list: RADIUS (EAP passed through), or `local`, which here means `username NAME password` | what the `crypto ikev2 authorization policy` gives | none |
+| [VPN clients](ipsec.md#remote-access) (IKEv2 with EAP) | a named login list: RADIUS (EAP passed through), or `local`, which here means `username NAME password` | what the `crypto ikev2 authorization policy` gives, and what [a user has of his own](ipsec.md#a-users-own-address) | `aaa accounting network` ([ipsec.md](ipsec.md#accounting)), RADIUS only |
+| [PPP users](#ppp-users) (PPPoE server, L2TP) | `aaa authentication ppp`: RADIUS with PAP, CHAP or MS-CHAPv2, or `username NAME password` | `aaa authorization network`: addresses, routes, limits | `aaa accounting network` |
 | CLI of root (console, `bgprouter cli` as root) | the operating system | none: never subject to AAA | none |
 | Hosts on a port (802.1X, MAB) | `aaa authentication dot1x`: RADIUS only ([dot1x.md](dot1x.md)) | `aaa authorization network`: VLAN and access list | `aaa accounting dot1x` |
 
@@ -112,10 +113,13 @@ the `username NAME ssh` accounts and their `ssh privilege`.
 | List | Methods allowed |
 |---|---|
 | `aaa authentication login` | `group G`, `local` |
+| `aaa authentication ppp` | `group G` (RADIUS only), `local`, `none`: [PPP users](#ppp-users) |
+| `aaa authorization network` | `group G` (RADIUS only), and for [PPP users](#ppp-users) `local`, `if-authenticated`, `none` |
 | `aaa authorization exec` | `group G`, `local`, `if-authenticated`, `none` |
 | `aaa authorization commands N` | `group G` (TACACS+ only), `local` (the session's level is at least N), `if-authenticated`, `none` |
 | `aaa accounting exec` | `start-stop` or `stop-only`, then `group G` |
 | `aaa accounting commands N` | `start-stop` or `stop-only`, then `group G` (TACACS+ only) |
+| `aaa accounting network` | `start-stop` or `stop-only`, then `group G` (RADIUS only): [VPN clients](ipsec.md#accounting) and [PPP users](#ppp-users) |
 
 A list that ends in a server group and has no fallback denies when the servers are
 unreachable. That is the safe choice for command authorization, and the reason root is
@@ -181,6 +185,183 @@ lockout` lists the counts. It applies to the `local` method of AAA logins. Root 
 console is not a local AAA user and is never locked out. VPN clients of the `local` method
 are counted apart, as `vpn/NAME`. Independently, the web UI already
 refuses a source address for a minute after 5 failed logins.
+
+## PPP users
+
+The [PPPoE server](configuration.md#pppoe-server-users-pools-and-limits) and the
+[L2TP network server](l2tp.md) can ask RADIUS who may dial in and what each user gets. Off
+until a list for PPP exists or a server names one.
+
+```
+aaa new-model
+radius server RAD
+ address ipv4 192.0.2.10 auth-port 1812 acct-port 1813
+ key Replace-Me-1
+aaa authentication ppp default group radius local       ! who may dial in
+aaa authorization network default group radius local    ! what each user gets
+aaa accounting network ACCT start-stop group radius
+aaa accounting update periodic 15                       ! minutes
+!
+pppoe server eth1 10.20.0.1 pool SUBS
+pppoe server eth1 ppp authentication chap               ! the default list
+pppoe server eth1 ppp accounting ACCT
+!
+interface Virtual-Template1                             ! L2TP
+ ppp authentication ms-chap-v2 chap VPN                 ! the list "aaa authentication ppp VPN"
+ ppp authorization default
+ ppp accounting ACCT
+```
+
+**Which servers use the lists.** All those without a list of their own, once
+`aaa authentication ppp default` exists. Otherwise those that name a list. Then `pppd`'s secrets files
+are no longer read for that server. A list that a server names and that is missing lets
+nobody in; `show ppp all` says so. The other default lists switch nothing on: a router
+with `aaa authorization network default` for switch ports keeps its PPP users as they were.
+
+| List | Methods |
+|---|---|
+| `aaa authentication ppp` | `group G` (RADIUS), `local` (`username NAME password`), `none` (PAP and CHAP only: over MS-CHAPv2 the client wants proof that the server knows its password) |
+| `aaa authorization network` | `group G`: what the server sent with its yes. `local`: the user's `aaa attribute list`; a user the router does not know goes on to the next method. `if-authenticated`, `none`: nothing of his own |
+| `aaa accounting network` | as for [VPN clients](ipsec.md#accounting) |
+
+The next method has its turn only when no server of the one before answers. A user whom the
+server refuses is not looked up locally.
+
+- **Without an authorization list** users get addresses from the server's pool, and what
+  RADIUS sends beside its yes is not applied. (Class and the accounting interval are.)
+- **With one**, each user needs a method that can speak for him. RADIUS can only speak for
+  those it admitted: for `aaa authentication ppp default group radius local`, end the
+  authorization list with `local` or `if-authenticated`, or the local users are refused. The
+  log warns.
+
+**When a server is down.** All methods together take at most 18 seconds, because a client
+gives up soon after. The servers share that time. One that did not answer lately gets 3 seconds
+if there is something to try after it. Then the next method decides, or the user is refused
+and `show ppp all` says `no server answers`. Each login waits alone: the others go on.
+
+### What a user can get
+
+| RADIUS attribute | Effect |
+|---|---|
+| `Framed-IP-Address` | His address, also outside of the pool. 255.255.255.254: one of the pool |
+| `Framed-Pool` | An address of this `ip local pool` |
+| `Framed-IPv6-Prefix` | The /64 of the link, by router advertisement |
+| `Framed-IPv6-Pool` | A /64 of this `ipv6 local pool` |
+| `Delegated-IPv6-Prefix`, `Delegated-IPv6-Prefix-Pool` | The prefix that his router gets by DHCPv6 (/16 to /64). It is routed to him as long as he is connected |
+| `Framed-Route`, `Framed-IPv6-Route` | Routes to him, `PREFIX [GATEWAY [METRIC]]`, up to 64. The gateway does not matter. A default route is refused |
+| `MS-Primary-DNS-Server`, `MS-Secondary-DNS-Server`, `DNS-Server-IPv6-Address` | DNS servers in place of the server's |
+| `Framed-MTU` | Lowers the MTU toward him; it never raises it |
+| `Session-Timeout`, `Idle-Timeout` | In place of `ppp timeout`. Idle means that nothing comes from the user |
+| `Cisco-AVPair = "ip:sub-qos-policy-in=NAME"`, `"ip:sub-qos-policy-out=NAME"` | [His speed](#speed): a `policy-map` of this router for what he sends (`in`) and what he gets (`out`) |
+| `WISPr-Bandwidth-Max-Up`, `WISPr-Bandwidth-Max-Down` | His speed as plain rates in bit/s, at least 8000; 0 is no limit |
+| `Class`, `Acct-Interim-Interval` | For the accounting |
+
+- `Framed-Protocol` and `Service-Type`, if the server sends them, must be PPP and Framed.
+- The IPv6 attributes need a server that gives out IPv6 (`ipv6 POOL`,
+  `peer default ipv6 pool`). Elsewhere they are ignored.
+- **Ignored**, and listed by `show ppp interface`: `Framed-Interface-Id` (the plugin of
+  pppd cannot pass it on), `Framed-IPv6-Address`, `Filter-Id`, and Cisco's other AV pairs.
+- An attribute that cannot be used (a malformed one, a pool that does not exist, the router's own address)
+  refuses the user. He would otherwise be connected in another way than you meant.
+- `aaa attribute list` gives a local user `addr`, `addr-pool`, `dns-servers`,
+  `ipv6-dns-servers-addr`, `timeout`, `idletime`, `sub-qos-policy-in` and `sub-qos-policy-out`.
+
+#### Speed
+
+```
+class-map match-any VOICE
+ match dscp ef
+policy-map GOLD-QUEUES
+ class VOICE
+  priority 1000
+ class class-default
+  fair-queue
+policy-map GOLD                       ! what the user gets
+ class class-default
+  shape average 50000000
+  service-policy GOLD-QUEUES
+policy-map GOLD-UP                    ! what he sends
+ class class-default
+  police 10000000
+```
+
+The server names them with `ip:sub-qos-policy-out=GOLD` and `ip:sub-qos-policy-in=GOLD-UP`. Each
+session gets queues of its own. The policies need no `service-policy` line.
+
+- What a user gets can be shaped, queued, policed and marked. What he sends can be policed and
+  marked, not queued. Match lines for VLANs, 802.1p and input interfaces are not possible, and
+  percentages only below a class with `shape average`.
+- **A plain rate** shapes what the user gets, with fair queues, and polices what he sends, with a
+  burst of a quarter second. If there is a policy for the same direction, the rate is ignored.
+- A policy that does not exist, or that a session cannot have, refuses the user.
+- **Changing a policy-map changes the sessions that have it.** Their queues are built again, which drops
+  what is in them. When the policy is removed, the sessions keep the speed they have, and
+  `show ppp interface` says so under `Speed problem`.
+- If the kernel refuses the queues, the session goes on **without a limit**. The log warns,
+  `Speed problem` has the reason, and the router tries again every 30 seconds.
+- `show policy-map interface` lists only `service-policy` lines. The counters of a session are in
+  `nft list table netdev bgprouter_sq_DEVICE` and `tc -s class show dev DEVICE`.
+
+**Addresses that are taken.** An address, prefix or delegated prefix is in one session at a
+time. A user who dials in again takes his own address over, and his old session ends. If the pool
+gave a user's own address to somebody else, that session ends. If it is the own address of
+two users, the second one is refused. The router remembers whose own an address was, and
+the pool does not give it to others until the router restarts.
+
+**Routes.** `Framed-Route` and the delegated prefix are in the routing table with the code `U`,
+in the VRF of the session. `redistribute static` announces them, as on IOS. The user's address
+itself is a connected route.
+
+### Accounting and changes by the server
+
+Records go through the same queue as those of [VPN clients](ipsec.md#accounting): nobody
+waits for the accounting server, and records are kept and repeated until it answers. They have the
+addresses and prefixes, the port (`NAS-Port-Id` is the port or `vtemplateN`, `NAS-Port` the number of the
+session there), the MAC address or the L2TP peer in `Calling-Station-Id`, and the counters.
+
+`aaa server radius dynamic-author` ([dot1x.md](dot1x.md)) takes requests about PPP users
+too. Name the session by `Acct-Session-Id`, `User-Name`, `Framed-IP-Address`, `Framed-IPv6-Prefix`,
+`Delegated-IPv6-Prefix` or `Calling-Station-Id`. `NAS-Port` and `NAS-Port-Id` can narrow it.
+
+- **Disconnect-Request** ends the session.
+- **CoA-Request** with `Session-Timeout` or `Idle-Timeout` changes the limit, counted from
+  now. Zero removes it. It needs an authorization list.
+- **CoA-Request** with one of the speed attributes changes that direction, at once. It needs an authorization list
+  too. A speed that is not possible is refused (error 407), and nothing of the request applies.
+- A request that fits several sessions is refused (error 508).
+
+### How it works
+
+pppd speaks PPP. Its own plugin `radius.so` (Alpine's `ppp-radius`) hands over what the user
+proved, but not to your RADIUS server: it asks the router's daemon, on a UDP port of 127.0.0.1
+that is open per PPPoE server or template. The daemon runs the lists, talks to the real server and
+answers the plugin with an address or a refusal.
+
+- The plugin is the only way out of pppd for PAP, CHAP and MS-CHAPv2 without code in C.
+- Your servers' keys are in no file. The plugin's files have a random secret that is new at
+  each start and good for this port only (`/tmp/bgprouter-ppp-*`, mode 0600).
+- The plugin alone, asking your server itself, could not fall back to local users, use a VRF, check the
+  Message-Authenticator, remember a dead server, give out IPv6 or take requests. It
+  would also stop pppd whenever the accounting server is slow.
+- The daemon hangs a session up when its time is over. pppd's own `idle` and `maxconnect` are not used,
+  so the server can change them.
+- The plugin looks up the router's own host name for each request. If `/etc/hosts` has no IPv4
+  address for it, the router adds a marked line `127.0.1.1 NAME`, and removes it again when
+  no server needs it. Without it every login would wait for the name servers.
+- PAP passwords are limited to 48 characters by the plugin.
+- When the daemon stops, all PPP sessions end, as without AAA.
+
+Under [VPP](vpp.md) nothing changes: PPPoE ports and L2TP sessions are the kernel's there, and
+the routes to users go through the door.
+
+| Command | Shows |
+|---|---|
+| `show ppp all` | Servers with their lists, sessions, the last 32 refused logins with the reason |
+| `show ppp interface DEV`, `show ppp username NAME` | One session: addresses, routes, limits, counters, accounting, ignored attributes |
+
+`/api/ppp/sessions` has the same, with what a program needs that applies a policy to subscribers.
+Lab: `bash lab/test.sh ppp-radius`
+([operations.md](operations.md#radius-for-ppp-users-lab)).
 
 ## Security of the protocols
 
@@ -276,6 +457,15 @@ request. Both send an accounting stop. Clearing needs privilege 15.
 | Last error `failed its authenticator check` (RADIUS) or `garbled reply` (TACACS+) | The key differs between the router and the server. |
 | An SSH user's CLI exits at once with `% authorization failed` | Exec authorization refused the user (the TACACS+ server does not know them, or `local` and the user is not an SSH account). |
 | Every line prints `% Command authorization failed.` | The command list's servers refuse, or are down and the list has no fallback. Log in as root on the console (never subject to AAA) and add `none` or `local` at the end of the list, or fix the servers. |
+| PPP: every user is refused, `show ppp all` says `nobody is admitted` | The server names a list that does not exist, or `aaa new-model` is missing. |
+| PPP: `no server answers` | As for logins: address, VRF, source interface, key. Add `local` to `aaa authentication ppp` for a way in while the server is down. |
+| PPP: `aaa authorization network ... has no method for a user whom method local admitted` | End the list with `local` or `if-authenticated`. |
+| PPP: `what the server grants cannot be used` | The reason names the attribute. Correct the user on the RADIUS server. |
+| PPP: `the speed of the user: no policy-map X` | The server names a policy-map that this router does not have. Names are case sensitive. |
+| PPP: a user is too fast | `show ppp interface DEVICE`: without `Speed to him` the server sent none, or there is no authorization list. `Speed problem` says why the kernel does not have it. |
+| PPP: `the RADIUS server ... sent no MS-CHAP2-Success` | The server accepted the user without checking MS-CHAPv2 itself: its MS-CHAP module is off. |
+| PPP: `the pppd of ... is not found` | The daemon and pppd do not see the same `/run`. |
+| `pppd has no plugin radius.so` | Install the package `ppp-radius`; the images have it. |
 | Locked out completely | Root on the console: `bgprouter cli`, then `clear aaa local user lockout all`, or in `configure terminal` end the offending list with `none` or `local` (`aaa authorization commands 15 default group TACS none`). `no aaa new-model` alone is refused while method lists exist; remove them too. |
 | SSH no longer answers after `ip ssh server vrf` | It answers only on the VRF's interfaces now. Connect through one of them, or remove the line from the console. |
 | `bgprouter api` refused as a `bgprouter` group member | While AAA is on, only CLI sessions may use the socket (they carry the session); root may always. |

@@ -81,7 +81,7 @@ func grConfigured(c *Config) bool { return c.BGP != nil && c.BGP.GracefulRestart
 func grTables(c *Config) []uint32 {
 	t := []uint32{rtTableMain}
 	for i := range c.VRFs {
-		t = append(t, c.VRFs[i].tableID(i))
+		t = append(t, c.VRFs[i].tableID())
 	}
 	return t
 }

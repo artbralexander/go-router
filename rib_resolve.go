@@ -261,7 +261,7 @@ func (x *resolver) path(out *resolved, a netip.Addr, r *Route, pa PathNH, igp bo
 			return
 		}
 		h.onlink = false
-		if r.Proto == "static" || r.Proto == "leak" || r.Proto == protoPPPoE || r.Proto == protoIKEv2 {
+		if r.Proto == "static" || r.Proto == "leak" || r.Proto == protoPPPoE || r.Proto == protoIKEv2 || r.Proto == protoPPP {
 			h.Addr = a // a destination routed to an interface is itself the neighbor there
 		}
 	case pa.Ifindex != 0 || pa.Addr.IsLinkLocalUnicast():
@@ -315,7 +315,7 @@ func (m *MainRIB) labelHop(x resHop) (PathNH, bool) {
 	bound := false
 	if m.labeler != nil && x.fec.IsValid() && hop.Addr.IsValid() {
 		var v uint32
-		if v, bound = m.labeler(x.fec, hop.Addr.Unmap()); bound && v != ldpImplicitNull {
+		if v, bound = m.labeler(x.fec, srNH(hop)); bound && v != ldpImplicitNull {
 			hop.Labels = []uint32{v}
 		}
 		if !bound && len(x.under) > 0 {

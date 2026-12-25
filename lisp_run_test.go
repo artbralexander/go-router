@@ -204,13 +204,14 @@ func TestLISPTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := newUnitState()
 	want := "map[blue:77 red:1002 under:1004]"
-	if got := fmt.Sprint(lispTables(c, st)); got != want {
+	if got := fmt.Sprint(lispTables(c)); got != want {
 		t.Errorf("tables %s, want %s", got, want)
 	}
-	c.VRFs = c.VRFs[1:] // the others keep their tables
-	if got := fmt.Sprint(lispTables(c, st)); got != want {
+	kept := c.numberVRFs(nil)
+	c.VRFs = c.VRFs[1:]
+	c.numberVRFs(kept) // the others keep their tables
+	if got := fmt.Sprint(lispTables(c)); got != want {
 		t.Errorf("without the first VRF: tables %s, want %s", got, want)
 	}
 }

@@ -16,9 +16,9 @@ import (
 	"time"
 )
 
-// startTTLResponder answers labelled packets whose TTL runs out on the given
-// interfaces. sent counts the replies. The returned function stops it.
-func startTTLResponder(ifaces []string, fallback netip.Addr, lfib func(uint32) (lfibEntry, bool),
+// startTTLResponder answers labelled packets whose TTL runs out on the
+// interfaces it takes. sent counts the replies. The returned function stops it.
+func startTTLResponder(takes func(iface string) bool, fallback netip.Addr, lfib func(uint32) (lfibEntry, bool),
 	vrfs map[uint32]string, sent *atomic.Uint64) (func(), error) {
 	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, int(htons(mplsEtherType)))
 	if err != nil {
@@ -61,7 +61,7 @@ func startTTLResponder(ifaces []string, fallback netip.Addr, lfib func(uint32) (
 				continue
 			}
 			ifc, err := net.InterfaceByIndex(ll.Ifindex)
-			if err != nil || !slices.Contains(ifaces, ifc.Name) || !r.limit.take(time.Now()) {
+			if err != nil || !takes(ifc.Name) || !r.limit.take(time.Now()) {
 				continue
 			}
 			if err := r.reply(ifc, buf[:n]); err != nil {

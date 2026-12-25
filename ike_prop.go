@@ -16,6 +16,8 @@ type ikePropConf struct {
 	PRF    []uint16
 	Groups []uint16
 	ESN    bool
+
+	KeyWrap []uint16 // of a key server and its members
 }
 
 // ikeOffer turns proposals into the SA payload's. AEAD and other ciphers go in separate
@@ -39,6 +41,9 @@ func ikeOffer(confs []ikePropConf, proto uint8, spi []byte, groups []uint16) []i
 			if proto == ikeProtoIKE {
 				for _, id := range c.PRF {
 					p.Transforms = append(p.Transforms, ikeTransform{Type: ikeTPRF, ID: id})
+				}
+				for _, id := range c.KeyWrap {
+					p.Transforms = append(p.Transforms, ikeTransform{Type: ikeTKeyWrap, ID: id})
 				}
 			}
 			if !aead {
@@ -107,7 +112,7 @@ func (c ikePropConf) accept(p ikeProposal, proto uint8, dh dhRule) (ikeProposal,
 		return 0, false
 	}
 	for _, t := range p.Transforms {
-		if t.Type < ikeTEncr || t.Type > ikeTESN {
+		if (t.Type < ikeTEncr || t.Type > ikeTESN) && (t.Type != ikeTKeyWrap || c.KeyWrap == nil) {
 			return no() // a transform type we do not know must not be ignored
 		}
 	}
@@ -124,6 +129,11 @@ func (c ikePropConf) accept(p ikeProposal, proto uint8, dh dhRule) (ikeProposal,
 		}
 	} else if p.has(ikeTPRF) {
 		return no()
+	}
+	if c.KeyWrap != nil && proto == ikeProtoIKE {
+		if s.KeyWrap, ok = pick(ikeTKeyWrap, c.KeyWrap); !ok {
+			return no()
+		}
 	}
 	if s.Encr.aead() {
 		if p.has(ikeTInteg) {
@@ -196,6 +206,8 @@ func checkAnswer(offer, got []ikeProposal, spiLen int) (ikeSuite, bool) {
 			s.Group = t.ID
 		case ikeTESN:
 			s.ESN = t.ID == 1
+		case ikeTKeyWrap:
+			s.KeyWrap = t.ID
 		}
 	}
 	for _, t := range offer[i].Transforms {

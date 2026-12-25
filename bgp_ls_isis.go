@@ -5,9 +5,11 @@ package main
 // isis_mt.go) are reported with their MT-ID.
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math/bits"
 	"net/netip"
+	"slices"
 )
 
 type lsISISDB struct {
@@ -82,10 +84,13 @@ type lsISISNode struct {
 	prefixes []lsISISPrefix
 	wide     bool // has wide links: the narrow ones say the same again
 	wideIP   bool
+	sr       lsISISNodeSR
 }
 
 func (d *lsISISDB) nodes() map[isisNode]*lsISISNode {
 	nodes := map[isisNode]*lsISISNode{}
+	// in the order of the fragments: every router must read what is said twice the same way
+	slices.SortFunc(d.lsps, func(a, b isisLSP) int { return bytes.Compare(a.id[:], b.id[:]) })
 	for i := range d.lsps {
 		l := &d.lsps[i]
 		id := isisNode(l.id[:7])
@@ -137,6 +142,10 @@ func (n *lsISISNode) read(l *isisLSP) {
 			if len(v) == 16 {
 				n.id6 = append(n.id6, netip.AddrFrom16([16]byte(v)))
 			}
+		case tlvRouterCap:
+			n.sr.capability(v)
+		case tlvSRBinding:
+			n.sr.binding(v)
 		case tlvExtISReach, tlvMTISReach:
 			for len(v) >= 11 && len(v) >= 11+int(v[10]) {
 				end := 11 + int(v[10])
@@ -245,6 +254,7 @@ func (d *lsISISDB) objects(o lsOrigin) map[nlri][]byte {
 		}
 		local := isisDesc(id, o.AS)
 		c.node(local, isisNodeTLVs(n))
+		var links lsISISLinks
 		for _, l := range n.links {
 			peer := nodes[l.nbr]
 			if l.narrow && n.wide || peer == nil {
@@ -271,16 +281,63 @@ func (d *lsISISDB) objects(o lsOrigin) map[nlri][]byte {
 			for _, a := range peer.id6 {
 				attr = append(attr, lsAddrTLV(lsTLVRemoteID6, a))
 			}
-			c.link(local, isisDesc(l.nbr, o.AS), append(desc, lsMT(mt)...), l.metric, attr)
+			links.add(l.nbr, append(desc, lsMT(mt)...), l.metric, attr)
 		}
+		for _, l := range links {
+			c.link(local, isisDesc(l.nbr, o.AS), l.desc, l.metric, l.attr)
+		}
+		reached := map[netip.Prefix]bool{}
 		for _, p := range n.prefixes {
 			if p.narrow && n.wideIP {
 				continue
 			}
-			c.prefix(local, p.p, lsMT(p.mt), p.metric, isisPrefixTLVs(p))
+			attr := isisPrefixTLVs(p)
+			if p.mt == 0 {
+				attr = append(attr, n.sr.ranges[p.p]...)
+				reached[p.p] = true
+			}
+			c.prefix(local, p.p, lsMT(p.mt), p.metric, attr)
+		}
+		// without a metric it is only the first prefix of a mapping server's range, and
+		// does not say that the prefix can be reached here (RFC 9085 section 2.3.5)
+		for p, t := range n.sr.ranges {
+			if !reached[p] {
+				c.prefix(local, p, nil, 0, t)
+			}
 		}
 	}
 	return c.m
+}
+
+// lsISISLinks are the links of a node, each once. A router repeats an entry when its
+// sub-TLVs do not fit one (RFC 8667 section 2.2.2), so the SIDs of entries that look the
+// same belong together. Parallel links without addresses look the same too: the lowest
+// metric counts, and with equal ones the SIDs of both lead to the neighbor.
+type lsISISLinks []lsISISLinkObject
+
+type lsISISLinkObject struct {
+	nbr        isisNode
+	metric     uint32
+	desc, attr []lsTLV
+}
+
+func (ls *lsISISLinks) add(nbr isisNode, desc []lsTLV, metric uint32, attr []lsTLV) {
+	same := func(a, b lsTLV) bool { return compareLSTLV(a, b) == 0 }
+	i := slices.IndexFunc(*ls, func(o lsISISLinkObject) bool { return o.nbr == nbr && slices.EqualFunc(o.desc, desc, same) })
+	if i < 0 {
+		*ls = append(*ls, lsISISLinkObject{nbr, metric, desc, attr})
+		return
+	}
+	switch o := &(*ls)[i]; {
+	case metric < o.metric:
+		o.metric, o.attr = metric, attr
+	case metric == o.metric:
+		for _, t := range attr {
+			if (t.T == lsTLVAdjSID || t.T == lsTLVLANAdjSID) && !slices.ContainsFunc(o.attr, func(x lsTLV) bool { return same(x, t) }) {
+				o.attr = append(o.attr, t)
+			}
+		}
+	}
 }
 
 // lsMT is the topology descriptor, which the standard topology does not have.
@@ -310,12 +367,12 @@ func isisNodeTLVs(n *lsISISNode) []lsTLV {
 	for _, a := range n.id6 {
 		out = append(out, lsAddrTLV(lsTLVLocalID6, a))
 	}
-	// SR: SR capabilities, algorithms and MSD, from the router capability TLV 242 (RFC 8667)
-	return out
+	// SR: capabilities, algorithms, local block and MSD, from the router capability TLV 242
+	return append(out, n.sr.attrs...)
 }
 
 // isisLinkSubTLVs maps sub-TLVs of IS reachability to the attribute's TLVs of the same form.
-// SR: the adjacency SIDs, sub-TLVs 31 and 32, belong here; their form differs a little.
+// SR: the adjacency SIDs have another form, see isisLSLinkSR.
 var isisLinkSubTLVs = map[uint8]struct {
 	to   uint16
 	size int
@@ -332,6 +389,10 @@ func isisLinkTLVs(l lsISISLink) (desc, attr []lsTLV) {
 	for _, s := range l.subs {
 		if m, ok := isisLinkSubTLVs[s.t]; ok && len(s.v) == m.size {
 			attr = append(attr, lsTLV{m.to, s.v})
+			continue
+		}
+		if t, ok := isisLSLinkSR(s); ok {
+			attr = append(attr, t)
 			continue
 		}
 		switch {
@@ -363,7 +424,8 @@ func isisPrefixTLVs(p lsISISPrefix) []lsTLV {
 		f = lsPfxDown
 	}
 	out = append(out, lsTLV{lsTLVPrefixFlags, []byte{f}})
-	// SR: the prefix SID is sub-TLV 3 (RFC 8667), the prefix attribute flags sub-TLV 4 (RFC 7794)
+	// SR: prefix SIDs, attribute flags and the source router
+	out = append(out, isisLSPrefixSR(p.subs)...)
 	for _, s := range p.subs {
 		switch {
 		case s.t == 1 && len(s.v) > 0 && len(s.v)%4 == 0:

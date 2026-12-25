@@ -51,7 +51,7 @@ func (c *cliCtx) showPIMNeighbors(ifname string) error {
 		dr[i.Name] = i.DR
 	}
 	fmt.Fprintln(c.out, "PIM Neighbor Table")
-	fmt.Fprintln(c.out, "Mode: DR - Designated Router")
+	fmt.Fprintln(c.out, "Mode: DR - Designated Router, B - Bidir Capable")
 	w := c.tab()
 	fmt.Fprintln(w, "Neighbor Address\tInterface\tUptime/Expires\tVer\tDR Prio/Mode\tGen ID")
 	for _, n := range st.Neighbors {
@@ -61,6 +61,9 @@ func (c *cliCtx) showPIMNeighbors(ifname string) error {
 		mode := ""
 		if dr[n.Interface] == n.Address {
 			mode = " / DR"
+		}
+		if n.Bidir {
+			mode += " / B"
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s/%s\tv2\t%d%s\t%d\n", n.Address, n.Interface, pimTime(n.Uptime, "never"), pimTime(n.Expires, "never"), n.DRPrio, mode, n.GenID)
 	}
@@ -110,6 +113,12 @@ func (c *cliCtx) showPIMMapping() error {
 		g := r.Group
 		if r.Deny {
 			g = "(-)" + g
+		}
+		if r.Bidir {
+			g += ", Bidir"
+			if !st.Bidir {
+				g += " (not used: bidir-enable is off)"
+			}
 		}
 		src := r.Source
 		if src == "" {
@@ -182,7 +191,7 @@ func (c *cliCtx) showPIMRPHash(g string) error {
 		fmt.Fprintf(c.out, "RP none for group %s\n", g)
 		return nil
 	}
-	fmt.Fprintf(c.out, "RP %s (%s) for group %s\n", a.RP, a.Source, g)
+	fmt.Fprintf(c.out, "RP %s (%s) for group %s%s\n", a.RP, a.Source, g, map[bool]string{true: ", bidirectional"}[a.Bidir])
 	if a.From != "" {
 		fmt.Fprintf(c.out, "  Info source: %s\n", a.From)
 	}
@@ -225,6 +234,31 @@ func (c *cliCtx) showPIMBSR() error {
 	return nil
 }
 
+// showPIMDF is "show ip pim interface df": the designated forwarders of bidirectional PIM.
+func (c *cliCtx) showPIMDF(rp string) error {
+	st, err := c.pimStatus()
+	if err != nil {
+		return err
+	}
+	if !st.Bidir {
+		fmt.Fprintln(c.out, "Bidirectional PIM is not enabled")
+		return nil
+	}
+	w := c.tab()
+	fmt.Fprintln(w, "Interface\tRP\tDF Winner\tState\tPref/Metric\tUptime")
+	for _, d := range st.Forwarders {
+		if rp != "" && d.RP != rp {
+			continue
+		}
+		df := orStr(d.DF, "none")
+		if d.Self {
+			df = "*" + df
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d/%d\t%s\n", d.Interface, d.RP, df, d.State, d.Pref, d.Metric, pimTime(d.Uptime, "never"))
+	}
+	return w.Flush()
+}
+
 func (c *cliCtx) showPIMAsserts() error {
 	st, err := c.pimStatus()
 	if err != nil {
@@ -239,7 +273,7 @@ func (c *cliCtx) showPIMAsserts() error {
 	return w.Flush()
 }
 
-const mrouteLegend = `Flags: D - Dense, S - Sparse, s - SSM Group, C - Connected, P - Pruned,
+const mrouteLegend = `Flags: D - Dense, S - Sparse, B - Bidir Group, s - SSM Group, C - Connected, P - Pruned,
        R - RP-bit set, F - Register flag, T - SPT-bit set, J - Join SPT
 Outgoing interface flags: A - Assert winner
  Timers: Uptime/Expires
@@ -306,7 +340,11 @@ func (c *cliCtx) showMroute(count bool, want ...string) error {
 				nbr = "::"
 			}
 		}
-		fmt.Fprintf(c.out, "\n  Incoming interface: %s, RPF nbr %s\n", in, nbr)
+		dir := "Incoming interface"
+		if m.Bidir && m.Source == "*" {
+			dir = "Bidir-Upstream"
+		}
+		fmt.Fprintf(c.out, "\n  %s: %s, RPF nbr %s\n", dir, in, nbr)
 		if len(m.Outgoing) == 0 {
 			fmt.Fprintln(c.out, "  Outgoing interface list: Null")
 			continue
@@ -428,6 +466,9 @@ func pimShowNodes(vrfNode func(func() *cliNode) *cliNode) []*cliNode {
 				interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showPIMNeighbors(a[0]) }),
 			).do(func(c *cliCtx, _ []string) error { return c.showPIMNeighbors("") }),
 			kw("interface", "PIM interface information",
+				kw("df", "Designated forwarders of bidirectional RPs",
+					param("A.B.C.D", "RP address").do(func(c *cliCtx, a []string) error { return c.showPIMDF(a[0]) }),
+				).do(func(c *cliCtx, _ []string) error { return c.showPIMDF("") }),
 				interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showPIMInterfaces(a[0]) }),
 			).do(func(c *cliCtx, _ []string) error { return c.showPIMInterfaces("") }),
 			kw("rp", "PIM RP information",

@@ -122,7 +122,7 @@ func aaaSpec(c *Config) any {
 		Host string
 		Web  *WebConfig
 		SSH  *SSHConfig
-	}{c.AAA, c.Hostname, c.Web, c.SSH}
+	}{c.AAA, c.Hostname, c.loginUsers(), c.SSH}
 }
 
 // configure installs the engine of a configuration (the aaa unit). Server counters and
@@ -537,8 +537,8 @@ func (e *aaaEngine) webLogin(ctx context.Context, user, pass, remote string) (pr
 		slog.Warn("aaa: the server names a parser view that does not exist", "user", user, "view", view)
 		return 0, res.Method, 0, "", false
 	}
-	if view == "" && local && e.full.Web != nil {
-		view = e.full.Web.viewOf(user)
+	if w := e.full.loginUsers(); view == "" && local && w != nil {
+		view = w.viewOf(user)
 	}
 	return priv, res.Method, q.RadiusPriv, view, true
 }

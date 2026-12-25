@@ -180,6 +180,7 @@ give each direction its own key; `hex` takes binary keys. Keys are hidden in
 | `lifetime SECONDS` | 86400 | of the IKE SA (120-86400) |
 | `dpd SECONDS RETRY periodic\|on-demand` | `dpd 30 5 periodic` | after that much silence ask the peer, five times at the retry interval, then give up and negotiate anew. `on-demand` asks only when packets went out and nothing came back. `no dpd` turns it off |
 | `nat force-encap` | off | ESP in UDP even without a NAT, for a path that drops ESP |
+| `mobike` | off | remote access clients keep their session when they [change networks](#clients-that-change-networks) |
 
 Several identities behind one address, or `any`: with a pre-shared key, `any` accepts
 whoever has the key, and with certificates **whoever has a certificate of the CA**. Name
@@ -313,6 +314,9 @@ all routers of a DMVPN.
 A Linux peer needs no XFRM interface for this: strongSwan with `mode = transport` and
 `local_ts = dynamic[gre]`, `remote_ts = dynamic[gre]`, and an ordinary `ip tunnel add ...
 mode gre` device.
+
+The same machinery protects L2TP: `l2tp security crypto-profile` in a `vpdn-group`, which
+covers UDP port 1701 instead of GRE ([l2tp.md](l2tp.md#with-ipsec)).
 
 ## Crypto maps
 
@@ -486,8 +490,8 @@ the list permits and no peer has is dropped. Give it the highest sequence number
   the peers do not trust each other, write one entry with a narrow list and a profile for
   each, as far as their addresses are known, or use [tunnels](#gre-and-dmvpn).
 - All entries of the dynamic maps of an interface need the same IKEv2 profile, and only one
-  thing per local address can accept unknown peers: a dynamic map, a multipoint GRE tunnel
-  or a Virtual-Template.
+  thing per local address can accept unknown peers: a dynamic map, a multipoint GRE tunnel,
+  a Virtual-Template, or a `vpdn-group` with `l2tp security`.
 
 ### Transport mode
 
@@ -618,6 +622,45 @@ to client goes through the router, if `route set` allows it, and through its fir
 Packets for a pool address that nobody has are dropped on the interface; they do not follow
 the default route. While the interface is shut or being made, guard routes do the same.
 
+#### Clients that change networks
+
+A phone that goes from Wi-Fi to the mobile network gets another address, and its session
+normally ends there: it has to connect anew. With `mobike` in the IKEv2 profile (RFC 4555)
+the session goes on, with the same address inside and the same keys:
+
+```
+crypto ikev2 profile CLIENTS
+ mobike
+```
+
+It is off by default, needs a client that offers it (strongSwan does unless told otherwise;
+the clients of Apple, Android and Windows are said to, untested here), and works for
+clients of a Virtual-Template only. Turning it on or off disconnects the clients once.
+`show crypto ikev2 sa detailed` has a line `MOBIKE: in use, changes of address: N`, and the
+log says `ipsec client moved` with both addresses.
+
+- **A new address is not believed at once.** The client's message is authenticated, but
+  the address in the IP header is not. The router first sends a random number to the new
+  address, and moves the traffic only when the client has sent it back. So nobody on the
+  path can turn a client's traffic toward somebody else.
+- Until then, and while the client has no network at all, packets for it go to the old
+  address or are lost; never in clear. A client that comes back only after dead peer
+  detection has given up (with `dpd 30 5` after about a minute) has to connect anew.
+- **The client** may send in clear while it moves. strongSwan takes its routes into the
+  tunnel away for a moment, and what a program sends then follows the default route (seen
+  in the lab: one packet per move at 20 a second). The router cannot prevent that; on the
+  client, an `unreachable` route for the networks behind the tunnel does.
+- NAT is detected again on every path, so ESP changes between UDP and plain by itself.
+- The router does not follow a changed NAT port by itself any more, as it does without
+  MOBIKE: the client has to notice and say so. Clients do that when they send keepalives
+  or their own dead peer detection.
+- Somebody on the path who copies a client's message and sends it on from a false address,
+  before the client's own arrives, can end that session (not read or redirect it). Who can
+  do that can also drop its packets.
+- Not supported: a change between IPv4 and IPv6 outside, another address of the router, and
+  moves of the router itself. The router then answers `UNACCEPTABLE_ADDRESSES` or not at
+  all, and the client connects anew.
+
 **Guessing passwords.** A refusal takes two seconds, an address may have 16 unfinished
 negotiations, a client two minutes for its login. With `aaa local authentication attempts
 max-fail N` a local user is locked out after N wrong passwords, until `clear aaa local user
@@ -636,7 +679,9 @@ therefore in the saved configuration in clear.
 username NAME` disconnects a user; removing the `username` line or changing the password
 does not, it only stops the next login. A change of the DNS lines applies to the next
 connection; a change of pool, networks or profile disconnects the clients. RADIUS
-`Session-Timeout` ends a session after that time.
+`Session-Timeout` ends a session after that time. A user can have an
+[address of his own](#a-users-own-address), and sessions can be
+[accounted](#accounting).
 
 Clients on strongSwan (`swanctl.conf`):
 
@@ -674,6 +719,141 @@ Windows offers only weak algorithms unless told otherwise, and they are refused 
 SHA256 -DHGroup ECP256 -CipherTransformConstants GCMAES256 -AuthenticationTransformConstants
 GCMAES256 -PfsGroup None` on the client. Only strongSwan is tested as a client; Windows,
 Apple and Android are not.
+
+### A user's own address
+
+Without more, all clients of a Virtual-Template get the same: what the authorization policy
+says. One line in the profile lets a single user have something else instead:
+
+```
+crypto ikev2 profile CLIENTS
+ aaa authorization user eap cached
+```
+
+It is `aaa authorization user cert list default` or `aaa authorization user psk list default`
+for clients with a certificate or a pre-shared key. What a user has of his own comes
+
+- **from the RADIUS server**, in the answer that accepts the login (EAP only), or
+- **from an attribute list**, for a user that this router authenticates:
+
+```
+aaa attribute list ALICE
+ attribute type addr 10.9.0.50
+ attribute type addrv6 2001:db8:9::50
+!
+username alice password SECRET
+username alice aaa attribute list ALICE
+username phone.example.com aaa attribute list PHONE
+```
+
+For certificates and pre-shared keys the user name is the client's IKE identity (a DNS name,
+an e-mail address or a key ID), as `phone.example.com` here. Such a `username` needs no
+password, and without one it cannot log in anywhere. A user whom the RADIUS server has
+accepted gets only what the server says; a local attribute list does not count for him.
+
+| `attribute type` | RADIUS attribute | Meaning |
+|---|---|---|
+| `addr A.B.C.D` | `Framed-IP-Address`; `ipsec:addr` | the IPv4 address. 255.255.255.254 and 255.255.255.255 mean "from the pool" |
+| `addrv6 X:X::X` | `Framed-IPv6-Address`, or `Framed-IPv6-Prefix`; `ipsec:addrv6` | the IPv6 address. A client gets one address, so of a prefix it is the one that `Framed-Interface-Id` says, otherwise the first |
+| `addr-pool NAME`, `ipv6-addr-pool NAME` | `Framed-Pool`, `Framed-IPv6-Pool`; `ipsec:addr-pool`, `ipsec:ipv6-addr-pool` | another `ip local pool` or `ipv6 local pool` |
+| `dns-servers A [B]` | `MS-Primary-DNS-Server`, `MS-Secondary-DNS-Server`; `ipsec:dns-servers` | instead of the policy's IPv4 DNS servers |
+| `ipv6-dns-servers-addr A [B]` | `DNS-Server-IPv6-Address`; `ipsec:ipv6-dns-servers-addr` | instead of its IPv6 DNS servers |
+| `timeout SECONDS` | `Session-Timeout` | the session ends after it. From RADIUS this counts without the profile's line too |
+| `idletime SECONDS` | `Idle-Timeout` | the session ends after so long without a packet in either direction |
+
+The names with `ipsec:` are Cisco AV pairs (`Cisco-AVPair = "ipsec:addr=10.9.0.50"`). Others
+of the kind (`ipsec:route-set`) and `Filter-Id` are not followed: the log says so, and the
+client gets in. An attribute that is followed but broken is different: the client is
+refused, because it would get something else than meant.
+
+The policy still needs its pool, for everybody else and because it says which IP versions
+clients get: an own IPv6 address does nothing (with a warning in the log) while the policy
+has no `ipv6 pool`.
+
+**When the address is taken, or strange:**
+
+| Case | What happens |
+|---|---|
+| The address is in the pool of the policy | Best. Nobody else gets it: for local users from the start, for RADIUS users from their first login on, for as long as the router runs. The router cannot know it earlier |
+| Somebody got it from the pool before that | That client is disconnected ("its address belongs to another user") and gets another address when it dials again |
+| The user is already connected with it, from another device or before a crash | The new session wins, the older one ends ("the user connected again"). Two devices that both dial by themselves throw each other out for ever: give each a user name |
+| Another user who has the same address of his own is connected | The newcomer is refused. For local users the router warns about it when it reads the configuration |
+| The address is outside of the pool | It works. While the session lasts the router has a host route to it (`U` in `show ip route`), also for addresses of a pool that only some users have. Without a session its traffic follows the other routes, a default route perhaps, and there in clear. Inside of the policy's pool it would be dropped: prefer that. Other routers need a route here in both cases. An address of a LAN does not work well: the hosts there look for it on the LAN |
+| It is the router's own address, or in the pool of another Virtual-Template of the same VRF or of a PPPoE server | Refused |
+| The named pool is missing or full | Refused; the policy's pool is no substitute |
+
+A user without an address of his own may be connected as often as there are addresses.
+Refused clients get `INTERNAL_ADDRESS_FAILURE`; the log and `show crypto session` have the
+reason. A change of an attribute list applies to the user's next session.
+
+### Accounting
+
+```
+radius server RAD
+ address ipv4 10.1.0.2 auth-port 1812 acct-port 1813
+ key SECRET
+!
+aaa accounting network VPN start-stop group radius
+aaa accounting update periodic 15
+!
+crypto ikev2 profile CLIENTS
+ aaa accounting eap VPN
+```
+
+The router then tells the RADIUS server when a session starts, every 15 minutes, and when
+it ends, with what it carried. `stop-only` sends just the last. `aaa accounting cert LIST`,
+`aaa accounting psk LIST` and `aaa accounting LIST`, which fits all, are the other forms.
+The interval is that of `aaa accounting update periodic` (it is the same line as for
+[802.1X](dot1x.md#accounting)), else the server's `Acct-Interim-Interval` (at least 60
+seconds), else there are no interim records.
+
+| Attribute | Value |
+|---|---|
+| `Acct-Session-Id` | the same in all records of a session; `show crypto session` has it |
+| `User-Name` | the EAP user, or the IKE identity |
+| `Class` | every one that the server sent when it accepted the login |
+| `Framed-IP-Address`, `Framed-IPv6-Address` | the client's addresses |
+| `Calling-Station-Id`, `Called-Station-Id` | the public addresses of client and router |
+| `NAS-Port-Id`, `NAS-Port-Type` | the session's interface, `Virtual` |
+| `Acct-Input-*`, `Acct-Output-*` | octets (64 bits, with the `Gigawords` attributes) and packets from and to the client, without the overhead of IPsec, over all rekeyings |
+| `Acct-Session-Time`, `Event-Timestamp`, `Acct-Delay-Time` | duration, when it happened, and how long the record had to wait |
+| `Acct-Terminate-Cause` | below |
+
+| Cause | The session ended because |
+|---|---|
+| `User-Request` | the client hung up |
+| `Lost-Carrier` | the client does not answer any more, or it began anew |
+| `Idle-Timeout`, `Session-Timeout` | of these limits |
+| `Admin-Reset` | of `clear crypto session`, a change of the configuration, `shutdown`, or a request of the RADIUS server |
+| `Admin-Reboot` | the router stops |
+| `Port-Preempted` | another session needed the address |
+| `Port-Unneeded` | the client had no IPsec SA for two minutes |
+| `User-Error` | the client broke the protocol |
+| `NAS-Request` | of anything else |
+
+**A server that does not answer** neither delays nor ends a session, nor a login. Records
+wait in memory, in order, are tried again every 10 seconds, and each is given up after 10
+minutes with a line in the log; of interim records only the newest waits. When the router
+stops, the last ones get three seconds. After a crash or power failure there is no stop
+record: the server has to close such sessions by itself, from the missing interim records.
+`show crypto session` ends with `Accounting records: 12 sent, 0 waiting, 0 lost`.
+
+### The RADIUS server ends or limits a session
+
+With [`aaa server radius dynamic-author`](dot1x.md#requests-from-the-server-coa-and-disconnect) the RADIUS
+server may send requests (RFC 5176) about VPN sessions too. It names the session by
+`Acct-Session-Id`, or by `User-Name`, `Framed-IP-Address`, `Framed-IPv6-Address`, or the
+client's public address in `Calling-Station-Id`; all that it names must fit.
+
+- `Disconnect-Request` ends it. A client that dials by itself comes back: refuse the user at
+  the server too.
+- `CoA-Request` with `Session-Timeout` or `Idle-Timeout` sets the time that is left, or the
+  idle time; 0 takes the limit away. It needs the profile's `aaa authorization user`.
+  Anything else in it is refused (`Unsupported-Attribute`): address and networks are part of
+  the IPsec SAs, for new ones the client has to connect again.
+
+A request that fits several sessions is refused (`Multiple-Session-Selection-Unsupported`).
+One that fits no VPN session is tried on the [ports](dot1x.md).
 
 ## Certificates
 
@@ -739,7 +919,26 @@ tunnel. Two remedies:
 - a discard route behind the real one: `ip route 10.2.0.0 255.255.0.0 Null0 250`
 - a front-door VRF (above), so that the inside has no other way out.
 
-**Stopping the router.** When the daemon stops for a restart or upgrade, or a tunnel's
+**Stopping the router.** Whenever IPsec ends (a full stop, a restart, an upgrade, or the last
+tunnel removed), the peers are told: each IKE SA is deleted in an exchange with the peer,
+and the message is sent once more after 2 seconds if no answer came. The stop waits for the
+answers, 2.5 seconds at most; with peers that answer it takes a fraction of a second. The
+router says this at a restart too, because a peer that was not told keeps sending into SAs
+that nobody has any more. Measured with strongSwan (liveness check every 30 seconds, its
+own retransmission times), the router away for 3 or 45 seconds, and the peer's side sending:
+
+| | Traffic is back after the router's start |
+|---|---|
+| peer told | 1 to 3 seconds |
+| peer not told | not within 2 minutes |
+
+What the peer does next is its own configuration. A peer that connects again at once finds
+nobody until the router is back, and must keep trying: in strongSwan `start_action = trap`
+does with the next packet, `start` needs `keyingtries = 0` for a longer absence. A phone or
+laptop shows the connection as ended and connects again only if it is set to (strongSwan:
+`close_action = start`; "connect on demand" elsewhere).
+
+When the daemon stops for a restart or upgrade, or a tunnel's
 device has to be made again, the tunnel interfaces (and the VRFs they are in) stay, without
 SAs, and `unreachable` routes ("guards", `ip route show proto 171`) stand behind every
 route through a tunnel until three minutes after the start. A guard goes earlier when a
@@ -783,6 +982,10 @@ or contents.
 | "unknown, or wrong password" | remote access: the user name in the log, `username NAME password` or the RADIUS server |
 | "does not authenticate with EAP" | the client is set to certificates or a pre-shared key, the profile to `eap` |
 | "no free IPv4 address in the pool" | `ip local pool`: more addresses, or `clear crypto session username` |
+| "the address ... is in use by user ...", "belongs to ...", "is the router's own" | [who gets an address](#a-users-own-address) that several want |
+| "what the RADIUS server grants cannot be used" | an attribute in the server's answer is malformed; the message names it |
+| "no ip local pool ... for user" | `Framed-Pool` or `attribute type addr-pool` names a pool that is not configured |
+| the client asks for the password again after a change of network | `mobike` in the profile; `show crypto ikev2 sa detailed` says whether the client agreed to it |
 | no answer | UDP 500 and 4500 on the path and at the peer; the peer's address |
 | `NO_PROPOSAL_CHOSEN` in IKE_SA_INIT | the IKE proposals: encryption, hash and group must have one combination in common |
 | `NO_PROPOSAL_CHOSEN` for the IPsec SA | the transform sets; PFS (a peer may accept the first SA and refuse the rekeying) |
@@ -873,6 +1076,18 @@ itself. Other vendors are untested.
   the permitted networks, on the template's one XFRM interface. So the kernel tells clients
   behind one NAT apart. EAP ([eap.go](../eap.go)) runs beside the engine, which never waits
   for a RADIUS server.
+- **Single users** ([vpn_user.go](../vpn_user.go)): what RADIUS or an attribute list gives
+  becomes one grant of the session, settled before the address is assigned. The routes to
+  addresses outside of the pool are set before the client is told its address.
+- **Accounting** ([vpn_acct.go](../vpn_acct.go)): a session's totals are the counters of its
+  ESP SAs in the kernel plus those of the SAs that are gone, which are read when an SA is
+  deleted. The engine puts records into a queue; a goroutine per list sends them.
+- **MOBIKE** ([ike_mobike.go](../ike_mobike.go)): while a new address is tested, only IKE
+  uses it (`ikeSA.trying`). The kernel cannot change the addresses of an SA, so each is
+  read, removed and made again with its replay window, counters and age; the outbound
+  sequence number skips 4096, for packets that another CPU sent after the reading, since
+  a number that is used twice would repeat a nonce of AES-GCM. The order is inbound SAs,
+  policies, outbound SAs; a packet that finds no SA in between is dropped.
 - **Rekeying loses nothing.** The new inbound SA is installed before the peer can use it.
   The end that answers a rekey goes on sending on the old SA until it has evidence that
   the other end has the new one (a delete of the old, or traffic). If both ends rekey at
@@ -889,19 +1104,25 @@ itself. Other vendors are untested.
 - **The outer packet has mark 0**, so rules for policy routing or multi-WAN that mark the
   inner packet do not route the outer one.
 - An SA in the kernel expires five minutes after its lifetime even without a daemon.
-- Messages are parsed only after the cheap checks (known peer address, SPI, message ID in
+- Messages are parsed only after the cheap checks (known peer address, except with MOBIKE, SPI, message ID in
   the window), and nothing unauthenticated changes a running SA. Authentication data is
   compared in constant time.
 
 ## What is missing
 
+- IKEv1: the L2TP/IPsec clients built into phones and Windows need it. L2TP with an IKEv2
+  client is possible ([l2tp.md](l2tp.md#with-ipsec)).
 - Protection of the other tunnel modes (`ipip`, `ipv6ip`, `ethernet gre`, VXLAN), and of
   GRE over IPv6 as a multipoint tunnel.
 - For crypto maps: IKEv1, an inside in another VRF than the outside, IPv4 traffic over IPv6
   peers and the reverse, port ranges, a host name as the peer, several networks in one SA
-  (`set security-policy limit`, `level per-host`), GDOI.
-- For remote access: MOBIKE (a client that changes networks connects anew), the router as a
-  client, accounting (RADIUS), a fixed address per user (Framed-IP-Address), attributes per
-  user from RADIUS, `route set access-list`.
+  (`set security-policy limit`, `level per-host`). Groups with common keys are in
+  [getvpn.md](getvpn.md), with G-IKEv2 and without GDOI.
+- For remote access: MOBIKE for a client that changes between IPv4 and IPv6 outside
+  or comes to another address of the router, the router as a client,
+  `route set access-list`. Of a single user's own attributes: networks
+  (`ipsec:route-set`), access lists (`Filter-Id`), a prefix for the network behind a client
+  (`Delegated-IPv6-Prefix`, `Framed-Route`), and `aaa authorization user ... list` that asks
+  a RADIUS server about clients with a certificate or a pre-shared key.
 - A host name as `tunnel destination`; several peers for one point-to-point tunnel.
 - IPsec in VPP. Hardware offload.

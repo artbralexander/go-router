@@ -81,6 +81,7 @@ type pimHelloMsg struct {
 	TrackingT  bool
 	HasLAN     bool
 	Secondary  []netip.Addr
+	Bidir      bool // capable of bidirectional PIM (RFC 5015)
 }
 
 func appendOpt(b []byte, typ uint16, v []byte) []byte {
@@ -104,6 +105,9 @@ func (h *pimHelloMsg) encode() []byte {
 	}
 	if h.HasGenID {
 		b = appendOpt(b, pimOptGenID, binary.BigEndian.AppendUint32(nil, h.GenID))
+	}
+	if h.Bidir {
+		b = appendOpt(b, pimOptBidir, nil)
 	}
 	if len(h.Secondary) > 0 {
 		var v []byte
@@ -139,6 +143,8 @@ func parsePIMHello(body []byte) (_ *pimHelloMsg, err error) {
 			x := binary.BigEndian.Uint16(v)
 			h.LANDelay, h.TrackingT, h.HasLAN = x&0x7fff, x&0x8000 != 0, true
 			h.OverrideMS = binary.BigEndian.Uint16(v[2:])
+		case t == pimOptBidir:
+			h.Bidir = true
 		case t == pimOptAddrList:
 			for len(v) > 0 {
 				a, r, err := parseEncUnicast(v)
@@ -225,6 +231,7 @@ type pimSrc struct {
 
 type pimJPGroup struct {
 	Group  netip.Addr
+	Bidir  bool // the B bit (RFC 7761 4.9.1): the group has a bidirectional tree
 	Joins  []pimSrc
 	Prunes []pimSrc
 }
@@ -251,7 +258,7 @@ func (m *pimJoinPruneMsg) encode() []byte {
 	b = append(b, 0, byte(len(m.Groups)))
 	b = binary.BigEndian.AppendUint16(b, m.Holdtime)
 	for _, g := range m.Groups {
-		b = appendEncGroup(b, g.Group, g.Group.BitLen())
+		b = appendEncRange(b, netip.PrefixFrom(g.Group, g.Group.BitLen()), g.Bidir)
 		b = binary.BigEndian.AppendUint16(b, uint16(len(g.Joins)))
 		b = binary.BigEndian.AppendUint16(b, uint16(len(g.Prunes)))
 		for _, s := range g.Joins {
@@ -298,7 +305,7 @@ func parsePIMJoinPrune(body []byte) (_ *pimJoinPruneMsg, err error) {
 		}
 		nj, np := int(binary.BigEndian.Uint16(r)), int(binary.BigEndian.Uint16(r[2:]))
 		r = r[4:]
-		jg := pimJPGroup{Group: g}
+		jg := pimJPGroup{Group: g, Bidir: rest[2]&pimEncBidir != 0}
 		if jg.Joins, r, err = src(r, nj); err != nil {
 			return nil, err
 		}

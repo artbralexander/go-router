@@ -278,6 +278,8 @@ The firewall lets the clients in by itself, in their VRF.
 | CoA `subscriber:command=bounce-host-port` | Link down for 10 seconds, so that the host asks for a new address. |
 | CoA `subscriber:command=disable-host-port` | [Err-disables](switching.md#err-disabled-ports) the port, cause `coa-disable`: a cause of its own, so that `errdisable recovery cause security-violation` does not undo what the server ordered. |
 
+The same servers may end and limit [VPN sessions](ipsec.md#the-radius-server-ends-or-limits-a-session).
+
 The session is named by `Calling-Station-Id`, `Acct-Session-Id` or
 `Cisco-AVPair = "audit-session-id=..."`; all that are given must fit. With FreeRADIUS:
 

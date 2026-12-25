@@ -467,11 +467,11 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 	if s.mtOn() {
 		fixed = append(fixed, s.mtTLV(lv)) // isis_mt.go
 	}
+	fixed = append(fixed, s.capabilityTLVs()...) // sr_isis.go
 
 	var wideIS, narrowIS [][]byte
-	addIS := func(n [7]byte, m uint32) {
-		w := append(append([]byte(nil), n[:]...), byte(m>>16), byte(m>>8), byte(m), 0)
-		wideIS = append(wideIS, w)
+	addIS := func(n [7]byte, m uint32, subs [][]byte) {
+		wideIS = appendISReach(wideIS, n, m, subs) // sr_isis.go
 		narrowIS = append(narrowIS, append([]byte{narrow(m), 0x80, 0x80, 0x80}, n[:]...))
 	}
 	for _, c := range s.circuits {
@@ -480,12 +480,12 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 		}
 		if c.lan {
 			if cl := c.ls[lv.n]; cl.lanID != ([7]byte{}) {
-				addIS(cl.lanID, s.circMetric(c))
+				addIS(cl.lanID, s.circMetric(c), s.adjSubTLVs(c, c.upAdjs(lv.n), 0))
 			}
 			continue
 		}
 		for _, a := range c.upAdjs(lv.n) {
-			addIS(nodeOf(a.sys, 0), s.circMetric(c))
+			addIS(nodeOf(a.sys, 0), s.circMetric(c), s.adjSubTLVs(c, []*isisAdj{a}, 0))
 		}
 	}
 	if s.style != "narrow" {
@@ -509,7 +509,7 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 	var wideIP, narrowIP, ip6 [][]byte
 	for _, p := range v4 {
 		ri := reach[p]
-		wideIP = append(wideIP, appendIPReach(nil, p, ri.metric, ri.down))
+		wideIP = append(wideIP, withPrefixSubs(appendIPReach(nil, p, ri.metric, ri.down), false, s.prefixSubTLVs(lv, p, ri)))
 		mb := narrow(ri.metric)
 		if ri.down {
 			mb |= 0x80
@@ -521,7 +521,7 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 	}
 	for _, p := range v6 {
 		ri := reach[p]
-		ip6 = append(ip6, appendIPv6Reach(nil, p, ri.metric, ri.down))
+		ip6 = append(ip6, withPrefixSubs(appendIPv6Reach(nil, p, ri.metric, ri.down), true, s.prefixSubTLVs(lv, p, ri)))
 	}
 	if s.style != "narrow" {
 		items = append(items, packTLVs(tlvExtIPReach, nil, wideIP)...)
@@ -535,6 +535,7 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 	if s.mtOn() {
 		items = append(items, s.mtReach(lv, ip6)...) // isis_mt.go
 	}
+	items = append(items, s.srBindingTLVs()...) // sr_isis.go
 	return fixed, items
 }
 

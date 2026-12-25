@@ -231,6 +231,17 @@ var coppPeerSources = []func(r *Router) []coppPeer{
 		}
 		return out
 	},
+	func(r *Router) (out []coppPeer) { // the control messages of L2TP share the port with the users' packets
+		if x := r.st.vpdn.Load(); x != nil {
+			tunnels, _ := x.engine.Status()
+			for _, t := range tunnels {
+				if ap, err := netip.ParseAddrPort(t.Remote); err == nil && t.State == l2tp2Up.String() {
+					out = append(out, coppPeer{addr: ap.Addr(), port: l2tpPort})
+				}
+			}
+		}
+		return out
+	},
 	func(r *Router) (out []coppPeer) {
 		h := r.haState()
 		h.mu.Lock()

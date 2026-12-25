@@ -10,11 +10,11 @@
 #
 # inet records everything it carries for the whole run: at the end the recording may hold
 # no GRE and no packet of the inner networks.
-#   sh vpn.sh [SECTION...]    SECTIONS: gre dmvpn dmvpn-nat frr revoke access radius
+#   sh vpn.sh [SECTION...]    SECTIONS: gre dmvpn dmvpn-nat frr revoke access mobike radius
 set -u
 M=$(cd "$(dirname "$0")" && pwd)
 [ $# -gt 0 ] || set -- $(cat $M/sections 2>/dev/null)
-[ $# -gt 0 ] || set -- gre dmvpn dmvpn-nat frr revoke access radius
+[ $# -gt 0 ] || set -- gre dmvpn dmvpn-nat frr revoke access mobike radius
 SECTIONS="$*"
 . $M/lib.sh
 R=hub # the router whose state a failure shows
@@ -87,7 +87,8 @@ X
   rm -f /var/run/charon.pid "$v"; : >$d/charon.log
   STRONGSWAN_CONF=$d/strongswan.conf ip netns exec $1 /usr/lib/strongswan/charon >/dev/null 2>&1 &
   echo $! >$d/pid
-  for i in $(seq 50); do [ -S $v ] && sw $1 --stats >/dev/null 2>&1 && return; sleep 0.1; done
+  # the first start reads all plugins from the disk: 3 s on an idle host, 0.1 s afterwards
+  for i in $(seq 300); do [ -S $v ] && sw $1 --stats >/dev/null 2>&1 && return; sleep 0.1; done
   bad "strongSwan starts in $1" "$(tail -5 $d/charon.log)"
 }
 ssstop() { [ -f /tmp/ss-$1/pid ] && kill -9 $(cat /tmp/ss-$1/pid) 2>/dev/null; sleep 0.2; ip -n $1 xfrm state flush; ip -n $1 xfrm policy flush; ip -n $1 route flush table 220 2>/dev/null; }
@@ -563,7 +564,8 @@ AS='eap-a { id = alice
     secret = wonder-land-1 }' BS='eap-b { id = bob
     secret = builder-22 }'
 
-if want access || want radius; then
+has() { case " $SECTIONS " in *" $1 "*) ;; *) return 1 ;; esac; }
+if has access || has mobike || has radius; then
   mkca; issue hub; issue phone
   ip -n hub link add other type dummy; ip -n hub link set other up
   ssstart pc1; ssstart pc2; for n in pc1 pc2; do cp $P/ca.pem /tmp/ss-$n/etc/x509ca/; done
@@ -656,6 +658,56 @@ if want access; then
   hang pc1; full hub; clean hub
 fi
 
+# ---------------------------------------------------------------- a client that changes networks
+if want mobike; then
+  # pc1 has two ways out: "wan", behind the NAT, and "cell", with a public address
+  ip -n pc1 link add cell type veth peer name pc1c netns inet; ip -n inet link set pc1c up; ip -n inet addr add 198.18.7.254/24 dev pc1c
+  ip -n pc1 link set cell up; ip -n pc1 addr add 198.18.7.2/24 dev cell; ip -n pc1 link set cell down
+  # strongSwan takes its routes (table 220) away for a moment when it moves: then the client itself
+  # would send in clear
+  ip -n pc1 route add unreachable 10.1.0.0/24
+  cell() { ip -n pc1 link set cell up; ip -n pc1 route replace default via 198.18.7.254 dev cell metric 500; }
+  wan() { ip -n pc1 link set wan up; ip -n pc1 route replace default via 192.168.8.254 dev wan; }
+  outside() { ip -n hub xfrm state | grep -c "$1"; }
+  spis() { ip -n hub xfrm state | grep -o 'spi 0x[0-9a-f]*' | sort | tr '\n' ' '; }
+  hubra "$EAP
+ mobike" | fresh hub; import hub
+  SECRET=$AS pc pc1 "$alice"; check "a client behind the NAT" dial pc1
+  A=$(vip pc1); S=$(spis)
+  check "MOBIKE is agreed" sh -c "xs hub show crypto ikev2 sa detailed | grep -q 'MOBIKE: in use, changes of address: 0'"
+  move() { # WHAT NEW-ADDRESS OLD-ADDRESS LEAVE-COMMAND...: under traffic both ways
+    w_=$1 n_a=$2 o_a=$3; shift 3
+    ns pc1 ping -q -i 0.05 -w 20 10.1.0.2 >/tmp/m1.out & p1=$!
+    ns srv ping -q -i 0.05 -w 20 $A >/tmp/m2.out & p2=$!
+    sleep 3; "$@"; wait $p1 $p2
+    for f in m1 m2; do l=$(awk '/packets transmitted/{print $1 - $4}' /tmp/$f.out)
+      [ "${l:-999}" -le 100 ] && ok "$w_: $l of 400 packets lost ($f)" || { bad "$w_: $f" "$(grep loss /tmp/$f.out)"; diag; }; done
+    [ $(outside "$n_a") = 2 ] && [ $(outside "$o_a") = 0 ] && ok "$w_: both SAs are at $n_a" || bad "$w_: both SAs are at $n_a" "$(ip -n hub xfrm state | grep src)"
+    [ "$(vip pc1)" = "$A" ] && [ "$(spis)" = "$S" ] && ok "$w_: the same address inside, the same SAs" || bad "$w_: the same session" "$(vip pc1), was $A; $(spis), was $S"; }
+  cell; move "to a network without NAT" 198.18.7.2 198.18.0.8 ip -n pc1 link set wan down
+  [ $(outside encap) = 0 ] && ok "no UDP there" || bad "no UDP there" "$(ip -n hub xfrm state | grep encap)"
+  wan; sleep 1; move "and back behind the NAT" 198.18.0.8 198.18.7.2 ip -n pc1 link set cell down
+  [ $(outside encap) = 2 ] && ok "UDP again" || bad "UDP again" "$(ip -n hub xfrm state)"
+  check "the changes are counted" sh -c "xs hub show crypto ikev2 sa detailed | grep -q 'changes of address: [2-9]'"
+  sw pc1 --rekey --child net >/dev/null 2>&1; sleep 2
+  [ "$(spis)" != "$S" ] && ns pc1 ping -c1 -W1 10.1.0.2 >/dev/null && ok "rekeyed afterwards" || bad "rekeyed afterwards" "$(spis), was $S"
+  sw pc1 --rekey --ike office >/dev/null 2>&1; sleep 2
+  two() { [ "$(ip -n hub xfrm state | grep -c 'proto esp')" = 2 ]; }
+  wait_for 10 "the replaced SAs are gone" two; S=$(spis)
+  cell; move "after a new IKE SA" 198.18.7.2 198.18.0.8 ip -n pc1 link set wan down
+  # both networks gone, long enough for the client to notice
+  ns srv ping -q -i 0.05 $A >/dev/null 2>&1 & p=$!
+  ip -n pc1 link set cell down; sleep 5; wan
+  wait_for 20 "after a while without any network" ns pc1 ping -c1 -W1 10.1.0.2
+  kill $p; quiet; hang pc1
+
+  # without the command such a client has to connect anew
+  hubra "$EAP" | fresh hub; import hub; hang pc1
+  check "without \"mobike\"" dial pc1
+  check "it is not agreed" sh -c "! xs hub show crypto ikev2 sa detailed | grep -q MOBIKE"
+  hang pc1; ip -n pc1 link del cell; ip -n pc1 route del unreachable 10.1.0.0/24; full hub; clean hub
+fi
+
 if want radius; then
   D=/etc/raddb; rm -f /etc/raddb/mods-enabled/eap /etc/raddb/sites-enabled/default /etc/raddb/sites-enabled/inner-tunnel
   for m in mschap files; do ln -sf ../mods-available/$m $D/mods-enabled/$m; done
@@ -704,8 +756,22 @@ server lab {
     }
     eap
   }
+  listen {
+    type = acct
+    ipaddr = 10.1.0.2
+    port = 1813
+  }
+  accounting {
+    detail
+  }
 }
 X
+  cat >$D/mods-enabled/detail <<X
+detail {
+  filename = /tmp/acct/detail
+}
+X
+  mkdir -p /tmp/acct; rm -f /tmp/acct/detail; chown radius:radius /tmp/acct
   hubra "$EAP" "group radius local" | fresh hub; import hub
   # the image is made without the package scripts that give the files to the user radius
   mkdir -p /var/run/radiusd; chown -R radius:radius $D /var/run/radiusd /var/log/radius
@@ -730,7 +796,105 @@ X
   if dial pc1 >/dev/null 2>&1; then bad "a refusal by the server is final"; else ok "a refusal by the server is final"; fi
   kill $rad; sleep 1
   check "the server is down: local users" dial pc1
-  hang pc1; full hub; clean hub
+  hang pc1
+
+  # ---- what single users get, and accounting
+  # rec USER TYPE [REGEXP...]: the newest record of this type has all of them
+  rec() { u_=$1 t_=$2; shift 2
+    awk -v RS= -v u="$u_" -v t="$t_" '$0 ~ "User-Name = \"" u "\"" && $0 ~ "Acct-Status-Type = " t {x = $0} END{print x}' /tmp/acct/detail >/tmp/rec
+    for x_; do grep -qE "$x_" /tmp/rec || { echo "no $x_ in"; cat /tmp/rec; return 1; }; done; [ -s /tmp/rec ]; }
+  num() { awk -v k="$1" '$1 == k {print $3}' /tmp/rec; }
+  has() { ip -n $1 addr show | grep -q "$2/"; }
+  radius() { ip netns exec srv radiusd -X >>/tmp/radius.log 2>&1 & rad=$!; sleep 2; kill -0 $rad 2>/dev/null || bad "FreeRADIUS starts" "$(tail -5 /tmp/radius.log)"; }
+  ask() { printf '%s\n' "$2" | ip netns exec srv radclient -d $D -x -t 2 -r 1 10.1.0.1:3799 $1 coa-secret-1 2>&1; } # disconnect|coa ATTRIBUTES
+  cat >$D/mods-config/files/authorize <<X
+dora Cleartext-Password := "doras-own-4"
+  Framed-IP-Address = 10.9.0.15,
+  Framed-IPv6-Address = 2001:db8:9::15,
+  MS-Primary-DNS-Server = 10.1.0.3,
+  Class = "0x646f7261",
+  Acct-Interim-Interval = 60
+erik Cleartext-Password := "eriks-own-5"
+  Framed-IP-Address = 10.77.0.5
+fred Cleartext-Password := "freds-own-6"
+  Framed-Pool = "STAFF",
+  Idle-Timeout = 25
+gina Cleartext-Password := "ginas-own-7"
+  Framed-IP-Address = 10.9.0.15
+X
+  chown -R radius:radius $D; radius
+  {
+    hubra "$EAP
+ aaa authorization user eap cached
+ aaa accounting eap ACCT" "group radius local" | sed '/^end$/d'
+    cat <<X
+aaa accounting network ACCT start-stop group radius
+aaa attribute list ALICE
+ attribute type addr 10.9.0.18
+!
+username alice aaa attribute list ALICE
+ip local pool STAFF 10.9.0.40 10.9.0.41
+aaa server radius dynamic-author
+ client 10.1.0.2 server-key coa-secret-1
+ port 3799
+!
+end
+X
+  } | fresh hub; import hub
+  user() { # NAMESPACE NAME SECRET
+    SECRET="eap-x { id = $2
+    secret = $3 }" pc $1 "auth = eap-mschapv2
+      eap_id = $2"; }
+  user pc1 dora doras-own-4; user pc2 gina ginas-own-7
+  check "a user with Framed-IP-Address logs in" dial pc1
+  check "it has that address" has pc1 10.9.0.15
+  check "and that IPv6 address" has pc1 2001:db8:9::15
+  check "and its own DNS server" grep -q 10.1.0.3 /tmp/ss-pc1/resolv.conf
+  wait_for 10 "a start record" rec dora Start "Framed-IP-Address = 10.9.0.15" "Class = 0x646f7261" "Acct-Session-Id" "NAS-Port-Type = Virtual" 'Calling-Station-Id = "198.18.0.8"'
+  if dial pc2 >/dev/null 2>&1; then bad "another user with the same address is refused"; else ok "another user with the same address is refused"; fi
+  check "the log says why" grep -q "in use by user dora" /tmp/hub.log
+  ns pc1 ping -q -c50 -i0.02 -s 1000 10.1.0.2 >/dev/null
+  wait_for 75 "an interim record after a minute" rec dora Interim-Update "Acct-Input-Packets = [5-9][0-9]"
+  ns pc1 ping -q -c50 -i0.02 -s 1000 10.1.0.2 >/dev/null
+  hang pc1
+  wait_for 10 "a stop record with the cause" rec dora Stop "Acct-Terminate-Cause = User-Request" "Class = 0x646f7261"
+  i=$(num Acct-Input-Octets) o=$(num Acct-Output-Octets) n=$(num Acct-Input-Packets) s=$(num Acct-Session-Time)
+  [ "${n:-0}" -ge 100 ] && [ "$n" -le 130 ] && [ "$i" -ge 102800 ] && [ "$i" -le 125000 ] && [ "$o" -ge 102800 ] && [ "$s" -ge 60 ] && ok "with what 100 pings of 1028 bytes are: $n packets, $i bytes in, $o out, $s s" || bad "the counters" "$(cat /tmp/rec)"
+
+  user pc1 erik eriks-own-5
+  check "a user with an address outside of the pool" dial pc1
+  check "it has it" has pc1 10.77.0.5
+  check "the LAN reaches it" ns srv ping -c1 -W1 10.77.0.5
+  check "there is a route" sh -c "xs hub show ip route | grep -q 10.77.0.5"
+  check "Disconnect ends the session" sh -c "printf 'User-Name = erik\n' | ip netns exec srv radclient -d $D -x -t 2 -r 1 10.1.0.1:3799 disconnect coa-secret-1 | grep -q Disconnect-ACK"
+  wait_for 10 "with a record" rec erik Stop "Acct-Terminate-Cause = Admin-Reset"
+  wait_for 5 "and the route is gone" sh -c "! ip -n hub route show table all | grep -q 10.77.0.5"
+  hang pc1
+  user pc1 fred freds-own-6
+  check "a user with Framed-Pool" dial pc1
+  check "its address is of that pool" has pc1 10.9.0.4[01]
+  wait_for 10 "its start record" rec fred Start; ask coa "Acct-Session-Id = $(num Acct-Session-Id)
+Session-Timeout = 600" >/tmp/coa.out; grep -q CoA-ACK /tmp/coa.out && xs hub show crypto session | grep -q "Session ends in: 0*[0-9:hms]*" && ok "CoA sets the time that is left" || bad "CoA" "$(cat /tmp/coa.out; xs hub show crypto session)"
+  ns pc1 ping -q -i 1 -c 30 10.1.0.2 >/tmp/a.out; grep -q ' 0% packet loss' /tmp/a.out && ok "30 s with traffic: no idle timeout" || bad "traffic" "$(cat /tmp/a.out)"
+  wait_for 45 "Idle-Timeout ends a session without traffic" rec fred Stop "Acct-Terminate-Cause = Idle-Timeout"
+  hang pc1
+
+  # nothing waits for a server that does not answer
+  user pc1 dora doras-own-4; check "dora again" dial pc1; wait_for 10 "started" rec dora Start
+  kill $rad; sleep 1; : >/tmp/acct/detail
+  SECRET=$AS pc pc2 "$alice"
+  check "the accounting server is dead: a local user logs in" dial pc2
+  check "with the address of its attribute list" has pc2 10.9.0.18
+  check "traffic" ns pc2 ping -c1 -W1 10.1.0.2
+  hang pc2
+  check "the records wait" sh -c "xs hub show crypto session | grep -Eq 'Accounting records: .* [1-9][0-9]* waiting'"
+  check "the other session goes on" ns pc1 ping -c1 -W1 10.1.0.2
+  radius
+  wait_for 30 "the server is back: the start is delivered" rec alice Start "Acct-Delay-Time = [1-9]"
+  wait_for 15 "and the stop" rec alice Stop "Acct-Terminate-Cause = User-Request" "Acct-Authentic = Local"
+  stop hub
+  wait_for 5 "the router stops: a stop record with that cause" rec dora Stop "Acct-Terminate-Cause = Admin-Reboot"
+  kill $rad; hang pc1; hang pc2; start hub; full hub; clean hub # an ordinary stop keeps the guards
 fi
 
 echo "== the recording of the Internet"

@@ -80,6 +80,13 @@ func (c *cliCtx) showMPLSInterfaces() error {
 	return c.withMPLS(func(st MPLSStatus) {
 		c.kernelNote(st)
 		w := c.tab()
+		sr := false
+		for _, i := range st.Interfaces {
+			sr = sr || i.SR
+		}
+		if sr {
+			defer fmt.Fprintln(c.out, "SR: segment routing takes labels from the interface")
+		}
 		fmt.Fprintln(w, "Interface\tIP\tTunnel\tBGP\tStatic\tOperational")
 		yn := func(b bool) string {
 			if b {
@@ -89,8 +96,11 @@ func (c *cliCtx) showMPLSInterfaces() error {
 		}
 		for _, i := range st.Interfaces {
 			ip := "No"
-			if i.LDP || !i.BGP {
+			if i.LDP || !i.BGP && !i.SR {
 				ip = "Yes (ldp)"
+			}
+			if i.SR { // cli_sr.go
+				ip = strings.Replace(strings.Replace(ip, "(ldp)", "(ldp, SR)", 1), "No", "Yes (SR)", 1)
 			}
 			fmt.Fprintf(w, "%s\t%s\tNo\t%s\tNo\t%s\n", i.Name, ip, yn(i.BGP), yn(i.Up))
 		}
@@ -106,7 +116,22 @@ func (c *cliCtx) showMPLSLabelTable() error {
 			fmt.Fprintf(w, "%d\t%s\n", l.Label, l.Owner)
 		}
 		w.Flush()
+		for _, b := range st.Blocks { // sr_block.go
+			wait := ""
+			if !b.Held {
+				wait = " (waiting: labels in it are in use)"
+			}
+			fmt.Fprintf(c.out, "%d-%d is set aside for %s%s\n", b.Start, b.End, b.Owner, wait)
+		}
 	})
+}
+
+// nextHopText leaves out the next hop of a label that ends here.
+func nextHopText(a netip.Addr) string {
+	if !a.IsValid() {
+		return "-"
+	}
+	return a.String()
 }
 
 func (c *cliCtx) showMPLSForwarding() error {
@@ -139,7 +164,7 @@ func (c *cliCtx) showMPLSForwarding() error {
 				if len(p.Out) > 0 {
 					out = labelsText(p.Out)
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", local, out, pfx, orDash(p.Iface), p.NextHop)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", local, out, pfx, orDash(p.Iface), nextHopText(p.NextHop))
 			}
 		}
 		w.Flush()

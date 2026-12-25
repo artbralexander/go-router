@@ -797,3 +797,19 @@ its groups.
 router now helps a neighbor that restarts gracefully (RFC 8706), as IOS does. It keeps the
 adjacency of a neighbor whose hellos ask for it, for the neighbor's hold time. `nsf ietf helper
 disable` under `router isis` turns that off.
+
+### Tables of VRFs without `table N`
+
+**Changed after 0.3.0.** Nothing is translated. VRFs are numbered as before at boot: 1001, 1002, ... in the
+order of their definitions.
+
+- Before, removing a VRF, or changing the order of the definitions, left NAT statements with
+  `vrf`, `set vrf` in route-maps, multi-WAN in a VRF and the graceful restart of BGP with the new position's
+  table, while the VRFs behind it kept the old one. Their hosts lost the internet, or got
+  the answers of another VRF, until the router was started again. Now everything uses the
+  number that [the VRF keeps](vrf-vpn.md#table-numbers).
+- The first start of the new version takes the tables over from the VRF devices in the kernel.
+- `table N` or `mpls label N` with a number the router had chosen for another VRF was refused.
+  Now the other VRF moves. An older release still refuses such a configuration when it is started.
+- With conntrack synchronisation, type the same `table N` on both routers for VRFs with NAT, as
+  [ha.md](ha.md) already asked. Two routers with the same text can have different numbers now.

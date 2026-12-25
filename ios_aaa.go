@@ -47,6 +47,7 @@ func init() {
 type iosAAA struct {
 	server string // current "radius server" or "tacacs server"
 	group  string // current "aaa group server"
+	attr   int    // current "aaa attribute list"
 }
 
 func (b *iosB) aaaCfg() *AAAConfig {
@@ -202,18 +203,27 @@ func addAAAGrammar(g map[string]*cliNode) {
 					kw("tacacs+", "TACACS+ server group", param("WORD", "Server group name").enter(modeSGTacacs).set(aaaGroupEnter("tacacs+"))))),
 			kw("authentication", "Authentication configuration",
 				kw("login", "Login authentication (web UI)", listName(4, authen)...),
-				kw("dot1x", "Port access control: 802.1X and MAC authentication bypass", dot1xList(setDot1x)...)),
+				kw("dot1x", "Port access control: 802.1X and MAC authentication bypass", dot1xList(setDot1x)...),
+				kw("ppp", "Users of the PPPoE server and of L2TP", listName(4, func(b *iosB, t []string) error {
+					setAAAList(&b.aaaCfg().AuthPPP, AAAList{Name: t[3], Methods: aaaMethods(t[4:])})
+					return nil
+				})...)),
 			kw("authorization", "Authorization configuration",
 				kw("exec", "Starting an exec (CLI or web UI session)", listName(4, authorExec)...),
 				kw("commands", "Commands of a privilege level",
 					param("<0-15>", "Privilege level", listName(5, authorCmd)...)),
-				kw("network", "What RADIUS grants with port access control: VLAN, access list", dot1xList(setNetwork)...)),
+				kw("network", "What a user gets: port access control (VLAN, access list), PPP users (address, routes, times)", listName(4, setNetwork)...)),
 			kw("accounting", "Accounting configuration",
 				kw("exec", "Exec sessions", listName(4, acctExec, acctModes()...)...),
 				kw("commands", "Commands of a privilege level",
 					param("<0-15>", "Privilege level", listName(5, acctCmd, acctModes()...)...)),
 				kw("dot1x", "Sessions of port access control", kw("default", "The default list", acctDot1x()...)),
+				kw("network", "Sessions of VPN clients and PPP users", listName(4, func(b *iosB, t []string) error {
+					setAAAList(&b.aaaCfg().AcctNetwork, AAAList{Name: t[3], Mode: t[4], Methods: aaaMethods(t[5:])})
+					return nil
+				}, acctModes()...)...),
 				acctUpdateNode()),
+			attrListNode(),
 			kw("server", "Local AAA server", kw("radius", "RADIUS", dynAuthorNode())),
 			kw("local", "Local user database options",
 				kw("authentication", "Local authentication",
@@ -340,6 +350,7 @@ func addAAAGrammar(g map[string]*cliNode) {
 						return nil
 					})))))
 	}
+	g[modeAttrList] = attrListGrammar()
 	g[modeSGRadius] = group("radius")
 	g[modeSGTacacs] = group("tacacs+")
 	lineList := func(set func(l *AAALine, name string), level bool) []*cliNode {
