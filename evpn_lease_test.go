@@ -353,6 +353,10 @@ func TestEVPNSingleActiveStartBeforeBGP(t *testing.T) {
 		b.mh.plan.Delay = 5
 		b.mh.setPlan(p)
 		b.mh.joinAfterBGP(b.mh.member.until)
+		b.mh.run() // as at a start: before anything is forwarded
+		if !r.nodes[vB].held(vB) {
+			t.Fatal("the server's link is up during the start-up delay")
+		}
 		if comes {
 			r.pass(20 * time.Second) // four times the delay
 			r.wantForwarder("the new one has no BGP session", vA)

@@ -508,7 +508,7 @@ func newMHRig(t *testing.T, vteps []string, on map[string]mhSegPlan) *mhRig {
 		}
 		e.log, e.now = discardLogger(), now
 		e.mh.member = &mhLinkState{}
-		e.mh.linkUp = func(name string) bool { return n.up[name] }
+		e.mh.linkUp = func(name string) bool { return n.up[name] && !(name == "po1" && n.held(a)) }
 		e.mh.lacpUp = func([]string) bool { return true }
 		e.mh.speaks = func() bool { return !r.off[a] }
 		n.e = e
@@ -529,6 +529,12 @@ func newMHRig(t *testing.T, vteps []string, on map[string]mhSegPlan) *mhRig {
 	}
 	r.sync()
 	return r
+}
+
+// held: the daemon keeps the member link of po1 down, and po1 with it.
+func (n *mhNode) held(vtep string) bool {
+	on, known := n.dp.links["m-"+vtep]
+	return known && !on
 }
 
 // rigID is the router ID of a VTEP: its address, or one made from an IPv6 address.

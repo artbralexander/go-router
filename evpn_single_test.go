@@ -11,7 +11,7 @@ import (
 // forwarding lists the VTEPs whose port is up and not blocked.
 func (r *mhRig) forwarding() (out []string) {
 	for _, a := range []string{vA, vB, vC} {
-		if n := r.nodes[a]; n != nil && n.up["po1"] && !n.dp.blocked["po1"] && len(n.e.mh.segs) > 0 && !n.dp.dead && (n.dp.lease.IsZero() || r.clock.Before(n.dp.lease)) {
+		if n := r.nodes[a]; n != nil && n.up["po1"] && !n.held(a) && !n.dp.blocked["po1"] && len(n.e.mh.segs) > 0 && !n.dp.dead && (n.dp.lease.IsZero() || r.clock.Before(n.dp.lease)) {
 			out = append(out, a)
 		}
 	}
