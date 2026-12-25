@@ -15,7 +15,7 @@ starts a feature checks its row against the code first and corrects it.
 |---|---|
 | done | in `main`, documented and tested |
 | merging | finished on its branch, in the coordinator's test run |
-| done | written, its own tests or labs are not all passed |
+| testing | written, its own tests or labs are not all passed |
 | building | somebody works on it |
 | wave N | not started; waves are worked through in order. Waves 4 and 5 were scheduled on 2026-12-23: 4 has the protocols, 5 the features that need other software, hardware or a decision |
 | next | not started; the first new wave, after waves 1 and 2 are done and before wave 3 |
@@ -74,7 +74,7 @@ unchanged. The change that finishes a feature updates its row here.
 | SRv6 | `segment-routing srv6` | wave 3 |
 | BGP link state (RFC 9552). Segment routing attributes (RFC 9085) come with segment routing; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | done |
 | MPLS traffic engineering with RSVP | `mpls traffic-eng` | wave 4, after segment routing, which covers most uses |
-| LISP ([lisp.md](lisp.md)): control plane, forwarding with eBPF in the kernel, proxies, instances in VRFs. Left out: LISP-DDT, LISP-SEC, publish/subscribe, NAT traversal | `router lisp` | building |
+| LISP ([lisp.md](lisp.md)): control plane, forwarding with eBPF in the kernel, proxies, instances in VRFs. Left out: LISP-DDT, LISP-SEC, publish/subscribe, NAT traversal | `router lisp` | done |
 | On-demand routing, IGRP | `router odr` | no: obsolete |
 
 ## Multicast
@@ -133,7 +133,7 @@ unchanged. The change that finishes a feature updates its row here.
 | Crypto maps (policy-based IPsec) | `crypto map` | done: [ipsec.md](ipsec.md#crypto-maps), static and dynamic maps with IKEv2; no IKEv1, inside and outside in the same VRF |
 | [Role-based CLI views](roles.md), `privilege exec level`, `enable secret` | `parser view` | done |
 | [L2TPv3 pseudowires](l2vpn.md#l2tpv3-pseudowires), signalled and manual | `l2tp-class`, `pseudowire-class`, `encapsulation l2tpv3` | done |
-| [L2TPv2](l2tp.md): LNS, and LAC for PPPoE sessions, also over IPsec (IKEv2) | `vpdn-group`, `virtual-template` | merging; no client in the router, no IKEv1 |
+| [L2TPv2](l2tp.md): LNS, and LAC for PPPoE sessions, also over IPsec (IKEv2) | `vpdn-group`, `virtual-template` | done; no client in the router, no IKEv1 |
 | GETVPN | `crypto gdoi` | wave 4 |
 | SSL VPN (AnyConnect) | `webvpn` | no: closed client protocol; WireGuard and IKEv2 cover remote access |
 | Intrusion detection, application recognition | Snort, NBAR | wave 5: needs signatures kept up to date; intrusion detection by connecting to Suricata, with no engine of our own |
@@ -352,8 +352,8 @@ These follow when what they build on is merged, in this order:
 | Flex-Algo (RFC 9350), with both data planes | M | `segment-routing`, `srv6` |
 | Link-state attributes for segment routing in BGP (RFC 9085, RFC 9514) | S | `segment-routing`, `srv6`, `bgp-ls` |
 | Multicast VPN | XL | multicast branch |
-| [802.1X extras](#8021x-extras) | M | merging |
-| VPN remote access: [accounting](ipsec.md#accounting) and [fixed addresses per user](ipsec.md#a-users-own-address) | S | merging |
+| [802.1X extras](#8021x-extras) | M | done |
+| VPN remote access: [accounting](ipsec.md#accounting) and [fixed addresses per user](ipsec.md#a-users-own-address) | S | done |
 
 ## Known defects next to these features
 
@@ -365,12 +365,12 @@ What [port access control](dot1x.md) does not have yet, and what of it is worth 
 
 | Feature | IOS | Status |
 |---|---|---|
-| Downloadable access lists by name: the server names a list, the router fetches it with a request of its own and keeps it while a host uses it | `ACS:CiscoSecure-Defined-ACL` (ISE sends every list this way) | merging: [dot1x.md](dot1x.md#downloadable-access-lists) |
-| An access list for hosts before they authenticate, which the server's list replaces (low-impact mode) | `ip access-group` with `authentication open` | merging: [dot1x.md](dot1x.md#access-before-the-login) |
-| Hosts that are in go to the critical VLAN too when the servers die | `authentication event server dead action reinitialize vlan` | merging |
-| Hosts leave the critical VLAN one after the other when a server is back, so that it is not flooded | `authentication critical recovery delay` | merging |
-| A host that spoke 802.1X once does not get into the guest VLAN, unless this is set | `dot1x guest-vlan supplicant` | merging: the router always kept such hosts out; the command that lets them in is new |
-| The router logs in at the switch it is connected to | `dot1x pae supplicant`, `dot1x credentials`, `eap profile` | merging: EAP-TLS and PEAP with MSCHAPv2, [dot1x.md](dot1x.md#the-router-logs-in-itself) |
+| Downloadable access lists by name: the server names a list, the router fetches it with a request of its own and keeps it while a host uses it | `ACS:CiscoSecure-Defined-ACL` (ISE sends every list this way) | done: [dot1x.md](dot1x.md#downloadable-access-lists) |
+| An access list for hosts before they authenticate, which the server's list replaces (low-impact mode) | `ip access-group` with `authentication open` | done: [dot1x.md](dot1x.md#access-before-the-login) |
+| Hosts that are in go to the critical VLAN too when the servers die | `authentication event server dead action reinitialize vlan` | done |
+| Hosts leave the critical VLAN one after the other when a server is back, so that it is not flooded | `authentication critical recovery delay` | done |
+| A host that spoke 802.1X once does not get into the guest VLAN, unless this is set | `dot1x guest-vlan supplicant` | done: the router always kept such hosts out; the command that lets them in is new |
+| The router logs in at the switch it is connected to | `dot1x pae supplicant`, `dot1x credentials`, `eap profile` | done: EAP-TLS and PEAP with MSCHAPv2, [dot1x.md](dot1x.md#the-router-logs-in-itself) |
 | MACsec toward the switch with the key of that login | `macsec` with `dot1x pae supplicant` | not planned: a pre-shared key does the same for a router, and few switches offer it to anything but PCs |
 
 Not planned, with the reason:

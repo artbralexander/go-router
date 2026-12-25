@@ -300,8 +300,12 @@ clean_lab() { # everything in a private daemon is ours: start each suite from no
   docker network prune -f >/dev/null 2>&1
   return 0
 }
-# a failed go vet, go build or go test in a build's log is about the code, a failed download is not
-go_failure() { grep -qE -- '--- FAIL: |^#[0-9]+ [0-9.]+ (FAIL|panic:|vet:)|[.]go:[0-9]+:[0-9]+: ' "$1"; }
+# a failed go vet, go build or go test in a build's log is about the code; a failed download, or a
+# compiler that was killed because the machine ran out of memory, is not
+go_failure() {
+  grep -qE 'signal: killed|cannot allocate memory' "$1" && ! grep -qE -- '--- FAIL: |panic:|[.]go:[0-9]+:[0-9]+: ' "$1" && return 1
+  grep -qE -- '--- FAIL: |^#[0-9]+ [0-9.]+ (FAIL|panic:|vet:)|[.]go:[0-9]+:[0-9]+: ' "$1"
+}
 image_tests() { # starts the tests of the image's source beside the suite, once per source copy
   [ -z "${tests_pid:-}" ] && [ ! -f .image-tested ] || return 0
   echo "  ----  go vet and go test run beside the lab"
@@ -510,6 +514,9 @@ s_interop() {
 }
 s_labnet() {
   ensure_image "$1" || return 2; clean_lab
+  # Docker's rules for direct access drop bridged packets to an address of another network of the
+  # lab, which is what a detour sends
+  sysctl -qw net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0 2>/dev/null
   ( cd labnet && python3 gen.py "${LABNET_ROUTES:-2000}" >/dev/null && docker compose up -d --force-recreate > "$1/compose.log" 2>&1 ) || { infra "labnet did not start"; tail -n 20 "$1/compose.log"; return 2; }
   ( cd labnet && LAB_OUT=$1 bash verify.sh )
 }

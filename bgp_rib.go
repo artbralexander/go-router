@@ -1367,7 +1367,9 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 			// VPN routes: an IPv4 PE address (IPv4-mapped for VPNv6 when
 			// encoded), or the IPv6 session address over an IPv6 session
 			a.NextHop, a.LinkLocal = s.local4, netip.Addr{}
-			if fam == famVPNv6 && s.peer.addr.Is6() && s.local6.IsValid() {
+			if s.peer.cfg.overlay() {
+				a.NextHop = b.mesh.id // the site, whatever addresses the session has (set again below)
+			} else if fam == famVPNv6 && s.peer.addr.Is6() && s.local6.IsValid() {
 				a.NextHop = s.local6
 			}
 			if !a.NextHop.IsValid() {

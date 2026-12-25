@@ -130,9 +130,11 @@ wait_for 60 "i3 -> i2 still works around the failed link (v6)" docker exec n-i3 
 linkset n-i3 10.100.15. up
 wait_for 90 "link restored: i2 sees i3 adjacency again" isis_up i2 2
 echo "-- IS-IS: border router i1 goes down"
+# a planned stop of a router with graceful restart: its neighbors keep the routes for its restart
+# time (120 s) and drop them then
 docker stop n-i1 >/dev/null
 wait_for 90 "branch loses its default route (i2, v4)" sh -c "! docker exec n-i2 ip route | grep -q '^default'"
-wait_for 90 "ISP drops the branch prefixes" sh -c "! docker exec n-isp1 ip route | grep -q '^10.255.0.32'"
+wait_for 180 "ISP drops the branch prefixes when the restart time is over" sh -c "! docker exec n-isp1 ip route | grep -q '^10.255.0.32'"
 docker start n-i1 >/dev/null
 wait_for 120 "i1 back: i2 default route returns" has_default4 i2
 wait_for 120 "i1 back: branch reachable from ISP1 again (v4)" ping4 isp1 100.1.255.1 10.255.0.32
@@ -140,7 +142,7 @@ wait_for 120 "i1 back: branch reachable from ISP1 again (v6)" ping6 isp1 2001:db
 
 bfd_up() { # node, count: BFD sessions that are up
   local got
-  if [[ "$GO" == *" $1 "* ]]; then got=$(cli "$1" "show bfd peers brief" | grep -c ' up$')
+  if [[ "$GO" == *" $1 "* ]]; then got=$(cli "$1" "show bfd peers brief" | grep -cE ' up( |$)')
   else got=$(vt "$1" "show bfd peers brief" | grep -c ' up *$'); fi
   [ "$got" -ge "$2" ]
 }
@@ -157,8 +159,9 @@ wait_for 90 "ISP1 session recovers after the freeze ends" established e1 10
 
 echo "== failure: ISP1 goes away (IPv4 and IPv6 reconverge on ISP2) =="
 docker stop n-isp1 >/dev/null
-timed "ISP1 prefixes withdrawn from the customer (v4)" 90 eq4 cust "$ISP1_4" 0
-timed "ISP1 prefixes withdrawn from the customer (v6)" 90 eq6 cust "$ISP1_6" 0
+# ISP1 has graceful restart: a planned stop keeps its routes for the restart time, 120 s
+timed "ISP1 prefixes withdrawn from the customer (v4)" 180 eq4 cust "$ISP1_4" 0
+timed "ISP1 prefixes withdrawn from the customer (v6)" 180 eq6 cust "$ISP1_6" 0
 wait_for 90 "c4: shared prefix now best via ISP2 (AS 65200)" best_via c4 203.0.113.0/24 65200
 wait_for 90 "c3: shared v6 prefix now best via ISP2 (AS 65200)" best_via c3 2001:db8:ffff::/48 65200
 check "customer still reaches ISP2 (v4)" ping4 cust 198.51.100.1 100.2.255.1
@@ -202,7 +205,7 @@ wait_for 120 "c2 back: IPv4 and IPv6 prefixes re-learned" sh -c "docker exec n-c
 
 echo "== failure: edge e1 (Go) goes down: customer fails over to e2 =="
 docker stop n-e1 >/dev/null
-timed "ISP1 prefixes gone (e1 was its only attachment)" 90 eq4 cust "$ISP1_4" 0
+timed "ISP1 prefixes gone (e1 was its only attachment) when the restart time is over" 180 eq4 cust "$ISP1_4" 0
 check "customer keeps ISP2 prefixes (v4)" ge4 cust "$ISP2_4" "$N"
 check "customer keeps ISP2 prefixes (v6)" ge6 cust "$ISP2_6" "$N"
 wait_for 60 "ISP2 reaches the customer through e2 (v4)" ping4 isp2 100.2.255.1 198.51.100.1
