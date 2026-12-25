@@ -510,6 +510,25 @@ func TestEVPNMPLSMultihoming(t *testing.T) {
 	r.nodes[vC].e.mpls.flush()
 	r.wantAt("path to B again", vC, vA+" po1", vB+" po1")
 
+	// no path to either for a moment, as between a link's failure and the IGP's answer:
+	// nothing is forgotten, nobody is told, no election starts
+	state := func() string {
+		var df []bool
+		for _, s := range r.nodes[vC].e.mh.segs {
+			df = append(df, s.df[mhVNI].DF)
+		}
+		return fmt.Sprint(r.ev[vC].macs, df, r.nodes[vC].dp.table, r.bgp[vC].RIBStatus())
+	}
+	was := state()
+	for _, lost := range []bool{true, false} {
+		r.lost[vA], r.lost[vB] = lost, lost
+		r.nodes[vC].e.mpls.flush()
+		if s := state(); s != was {
+			t.Errorf("paths lost %v:\n%s\nwas\n%s", lost, s, was)
+		}
+	}
+	r.wantAt("both paths again", vC, vA+" po1", vB+" po1")
+
 	// B stops: A forwards
 	r.off[vB] = true
 	r.sync()

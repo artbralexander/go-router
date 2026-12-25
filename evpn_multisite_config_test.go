@@ -266,7 +266,7 @@ func TestADRouteWithoutLabel(t *testing.T) {
 
 // A label path over a link that is down is none, and whoever follows the paths hears of it.
 func TestLiveTransport(t *testing.T) {
-	m := newMainRIB(&fakeFIB{})
+	m := newMainRIB(&fakeFIB{routes: map[netip.Prefix]Route{}})
 	m.Set(&Route{Prefix: pfx("10.0.0.0/24"), Proto: "connected", Ifindex: 7})
 	ch := m.Subscribe()
 	a := ip("10.0.0.9")
@@ -281,6 +281,14 @@ func TestLiveTransport(t *testing.T) {
 			default:
 				t.Error("nobody hears of the link")
 			}
+		}
+	}
+	// next hops whose interface the route does not say
+	m.Set(&Route{Prefix: pfx("192.0.2.9/32"), Proto: "ospf", NextHop: a})
+	for _, down := range []bool{true, false} {
+		m.FailLink(7, down)
+		if got := len(m.LiveTransport(ip("192.0.2.9"))); got != int(b2i(!down)) {
+			t.Errorf("through a next hop, link down %v: %d live paths", down, got)
 		}
 	}
 }

@@ -110,10 +110,38 @@ func TestL2VPNXconnect(t *testing.T) {
 		return sa.Up && sb.Up
 	})
 
-	// no transport: down with a reason, not sending
+	// no transport for a moment, then another path: it never goes down
 	a.m.setTransport(func(netip.Addr) []PathNH { return nil })
-	if s, _ := a.pw("xc:eth1.100"); s.Up || !strings.Contains(s.Reason, "no labelled path") || a.plan("xc:eth1.100").Up {
+	before := a.plan("xc:eth1.100")
+	if s, _ := a.pw("xc:eth1.100"); !s.Up || !planEqual(a.plan("xc:eth1.100"), before) {
+		t.Errorf("at once without transport: %+v", s)
+	}
+	a.m.setTransport(func(a netip.Addr) []PathNH { return []PathNH{{Addr: a, Ifindex: 8, Labels: []uint32{31}}} })
+	since := sa.Since
+	if s, _ := a.pw("xc:eth1.100"); !s.Up || a.plan("xc:eth1.100").Tx.OutIf != 8 {
+		t.Errorf("on the other path: %+v", s)
+	} else {
+		since = s.Since
+	}
+	// none for longer: down with a reason, not sending, also when nothing else happens
+	a.m.setTransport(func(netip.Addr) []PathNH { return nil })
+	a.m.sync()
+	start := time.Now()
+	ldpWait(t, "down without transport", func() bool {
+		a.dp.mu.Lock()
+		defer a.dp.mu.Unlock()
+		return !a.dp.pws[sa.Device].Up
+	})
+	if d := time.Since(start); d < pwPathHold/2 {
+		t.Errorf("down after %v", d)
+	}
+	if s, _ := a.pw("xc:eth1.100"); s.Up || !strings.Contains(s.Reason, "no labelled path") || s.Since.Equal(since) {
 		t.Errorf("without transport: %+v", s)
+	}
+	// and it comes back
+	a.m.setTransport(func(a netip.Addr) []PathNH { return []PathNH{{Addr: a, Ifindex: 7}} })
+	if s, _ := a.pw("xc:eth1.100"); !s.Up {
+		t.Errorf("with transport again: %+v", s)
 	}
 
 	// tagged mode: the VLAN of the subinterface goes on the pseudowire
