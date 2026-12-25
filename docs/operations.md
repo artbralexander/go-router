@@ -163,7 +163,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | MPLS | `show mpls ldp neighbor \| discovery \| bindings`, `show mpls forwarding-table`, `show mpls interfaces`, `show mpls label range`, `show mpls forwarding backend \| statistics`, `show mpls acceleration [errors]` |
 | Multicast | `show ip pim neighbor \| interface \| rp mapping \| rp-hash GROUP \| bsr-router \| assert`, `show ip mroute [GROUP]`, `show ip igmp groups [detail] \| interface`; `vrf NAME` after the first word for a VRF; `show ip rpf ADDRESS`, `show ip msdp summary \| peer \| sa-cache`. IPv6: `show ipv6 pim neighbor \| interface \| group-map \| bsr election`, `show ipv6 mroute`, `show ipv6 mld groups \| interface`, `show ipv6 rpf ADDRESS` |
 | WireGuard mesh | `show wireguard mesh [paths \| sites]` |
-| Access and DHCPv6 | `show pppoe`, `show vpdn`, `show ipv6 dhcp binding`, `show ipv6 dhcp statistics`, `show ipv6 local pool`, `show ipv6 dhcp relay binding` |
+| Access and DHCPv6 | `show pppoe`, `show ppp all`, `show vpdn`, `show ipv6 dhcp binding`, `show ipv6 dhcp statistics`, `show ipv6 local pool`, `show ipv6 dhcp relay binding` |
 | Actions | `clear ip bgp (* \| ADDR \| IFNAME) [soft [in \| out] \| in [prefix-filter] \| out \| slow]`, `configure terminal` |
 
 Every `show` command is listed in the [CLI and API reference](cli-reference.md), which a test keeps
@@ -1054,6 +1054,16 @@ through a bgprouter LAC to a bgprouter LNS and to xl2tpd), `ipsec` (IKEv2 transp
 strongSwan, also behind NAT; packets in clear are refused). The network is recorded: nothing
 of the protected address may have gone out in clear.
 
+### RADIUS for PPP users lab
+
+`bash lab/test.sh ppp-radius` (or `bash lab/ipsec/run.sh --ppp`) boots the VM image with
+FreeRADIUS, PPPoE clients and xl2tpd. Sections: `pppoe` (PAP, CHAP and MS-CHAPv2, users' own
+addresses, prefixes, routes, MTU, DNS and pools, somebody who guesses beside somebody who logs
+in, accounting against the packets sent, Idle-Timeout, CoA and Disconnect, the same user twice), `l2tp`
+(users in a VRF), `speed` (the rate of TCP transfers against the policies and rates that RADIUS
+names, for users and after a CoA) and `dead` (the server does not answer: local users, a bounded refusal,
+records that arrive later).
+
 ### Layer 2 lab
 
 `bash lab/l2/verify.sh` (`bash lab/test.sh l2`) runs three switches, hosts and an `lldpd`
@@ -1252,6 +1262,17 @@ interface made anew, clear traffic from the peer), `stop` (restarts and kills), 
 Traffic runs through all of it, and the recorded Internet may hold none of it in clear.
 
 ```sh
+bash lab/ipsec/run.sh --gkm           # or: bash lab/test.sh getvpn
+```
+
+runs `gkm.sh`: [GETVPN](getvpn.md) with a key server, a spare one and three members with hosts behind
+them. Sections: `basic` (closed before the registration, all pairs, the packets' addresses kept,
+no key in logs), `size` (fragments, MTU, TCP, ESP fragmented on the way), `rekey` (by hand, by
+lifetime, with a member that does not hear it: no packet may be lost), `clear` (forged packets),
+`restart` (member and key server killed under traffic), `lost`, `second`, `revoke` and `open`. The
+provider's network is recorded: nothing between the sites may be in clear.
+
+```sh
 bash lab/ipsec/run.sh --vpn           # or: bash lab/test.sh ipsec-vpn
 ```
 
@@ -1261,9 +1282,22 @@ is refused), `dmvpn` (phases 1 to 3 in front-door and inside VRFs, a spoke behin
 between spokes come and go, routers killed and restarted), `dmvpn-nat` (two spokes behind
 one address), `frr` (FRR's nhrpd with strongSwan as a spoke), `revoke` (an HTTP server with
 the CA's list, OpenSSL's OCSP responder), `access` (strongSwan clients behind one NAT: EAP,
-certificates, addresses, spoofing, lockout, rekeying) and `radius` (FreeRADIUS: MSCHAPv2,
+certificates, addresses, spoofing, lockout, rekeying), `mobike` (a client
+changes between two networks, with and without NAT, under traffic) and `radius` (FreeRADIUS: MSCHAPv2,
 EAP-TLS, Session-Timeout, users' own addresses and pools, accounting records with a dead server
 and at the router's stop, CoA and Disconnect). No router may have sent GRE or an inner packet in clear.
+
+Three Go tests need root and a kernel with XFRM, and skip elsewhere: `TestIPsecGREKernel`,
+`TestCMapKernel` (two gateways with crypto maps under constant traffic through start, policy
+changes, crash, restart, loss of the peer and of the link: no packet may leave in clear) and
+`TestMobikeKernel` (an SA that moves keeps its counters). `GRE_KERNEL=1` makes a missing
+requirement a failure:
+
+```sh
+docker run --rm --privileged -v "$PWD:/src" -w /src golang:1.24 sh -c \
+  'apt-get -qq update; apt-get -qqy install nftables iproute2 iputils-ping
+   GRE_KERNEL=1 go test -count=1 -run "TestIPsecGREKernel|TestCMapKernel|TestMobikeKernel" .'
+```
 
 ## MPLS forwarding backends
 
@@ -1816,6 +1850,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A VPN client is thrown out every few seconds | Two devices of one user with a fixed address: "the user connected again" in the log. Give each device a user name |
 | VPN sessions stay open in the accounting database, or records are missing | `show crypto session` ends with the records sent, waiting and lost; `show aaa servers` says whether the server answers. A router that lost power sends no stop record |
 | Traffic of a crypto map does not pass | `show crypto map`: `DOWN` without traffic is normal; an incomplete entry drops its traffic; no packets counted out means the packet does not match: NAT changed its source first ([exempt it](ipsec.md#nat-firewall-routing-and-vrfs)), or its route leads out of another interface. `NEGOTIATING`: `show crypto session` has the error |
+| An interface with a GETVPN group carries nothing | It is closed until the router has registered: `show crypto gkm gm` has the state, the last error and what was dropped why; [getvpn.md](getvpn.md#checking) explains each |
+| `getvpn: the group's last key has expired` | No key server answers: reach it (UDP 848), or start a spare; the member registers by itself |
+| `getvpn registration refused` (key server) | The message has the member and the reason: not authorized, another group number or algorithms, the limit |
 | `ipsec policies of the crypto maps not installed` | The kernel refused them: the message has the reason. The traffic of the maps is dropped by the table `inet bgprouter_cmap` until it works |
 | A VPN client cannot connect | The log line `ikev2 client refused` has its address, user and the reason. No line at all: UDP 500 and 4500, or `NO_PROPOSAL_CHOSEN` with `debug crypto ikev2` (Windows needs [other algorithms](ipsec.md#remote-access)). The client itself refuses when the certificate does not name the host it connects to |
 | A VPN client is connected and reaches nothing | The network must be in `route set`, and hosts there need a route back to the pool; for the Internet, NAT with `ip nat inside` on the Virtual-Template |
@@ -1984,6 +2021,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A PPPoE session does not come up | `show pppoe` (worker state, kernel session), the log for the PPP negotiation, and that `/dev/ppp` exists (kernel PPP support). |
 | `Fatal signal 4` from pppd right after `rcvd [LCP ConfReq ... <mru N> <asyncmap 0x0> ...]` (`debug` output), and the PPPoE client dials again and again | A bug of pppd 2.5.1 and 2.5.2 as Alpine up to 3.23 builds them, the VM image's too: it dies when it refuses an option that is longer than what stands before it. Concentrators and L2TP servers built on pppd that offer an MRU and an asyncmap trigger it. Fixed in pppd 2.5.3 (Alpine 3.24). At the far end, the pppd option `default-mru` (no MRU offered) avoids it. |
 | A subscriber fails CHAP or PAP against the PPPoE server | `username NAME password` must match the client's secret; the router's users are in the `# BEGIN bgprouter` block of `/etc/ppp/chap-secrets` and `pap-secrets` (a hand-written line for the same name outside the block may win: pppd uses the first match). `ppp authentication pap` needs the client to accept PAP. The unit `ppp-users` logs `PPP users not removed` when it cannot write the files. |
+| `ppp: user refused` (WARN) | With `line`, `user`, `from` and `reason`; `show ppp all` keeps the last 32. The reasons are in [aaa.md](aaa.md#troubleshooting). |
+| PPP logins with RADIUS take many seconds although the server answers at once | pppd's plugin looks up the router's host name first. The router keeps a line for it in `/etc/hosts` (`127.0.1.1 NAME`); the log says so if it cannot write the file. |
 | `show pppoe server sessions` is empty while `show pppoe` lists kernel sessions | The records come from the ip-up script in the concentrator's temporary directory; sessions that were up before the concentrator restarted are not listed (a restart drops them anyway). A missing MAC (`-`) means pppd's plugin exported none. |
 | Subscribers are refused: `PADI ignored - No free session slots` in the log | The pool or the session count is exhausted, or `sessions per-mac limit` is reached for that MAC (`attempted to create more than N session(s)`). |
 | `ip http secure-trustpoint` is refused or the web UI is down | The trustpoint has no certificate (`crypto pki enroll` or `import`), the certificate expired or is not yet valid (check the clock), or the key pair is missing or does not match: `show crypto pki trustpoints` names the problem. A live change is rolled back with the reason. |

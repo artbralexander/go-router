@@ -72,6 +72,10 @@ func (c *memPkt) Join(*ifaceInfo, netip.Addr) error  { return nil }
 func (c *memPkt) Leave(*ifaceInfo, netip.Addr) error { return nil }
 func (c *memPkt) Close() error                       { c.once.Do(func() { close(c.done) }); return nil }
 
+// labSegsMu guards the segments of every lab: a router that stops and starts again has a lab
+// of its own with the same segments.
+var labSegsMu sync.Mutex
+
 type ospfLab struct {
 	mu   sync.Mutex
 	t    *testing.T
@@ -210,13 +214,13 @@ func (l *ospfLab) router(name, rid string, cfg OSPFConfig, ifs ...labIf) *OSPF {
 	}
 	o.openSock = func(info *ifaceInfo) (pktConn, error) {
 		seg := segOf[info.Name]
-		l.mu.Lock()
+		labSegsMu.Lock()
 		s := l.segs[seg]
 		if s == nil {
 			s = &ospfSeg{}
 			l.segs[seg] = s
 		}
-		l.mu.Unlock()
+		labSegsMu.Unlock()
 		c := &memPkt{seg: s, addr: info.Addr, ch: make(chan memMsg, 256), done: make(chan struct{})}
 		s.mu.Lock()
 		s.conns = append(s.conns, c)

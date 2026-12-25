@@ -26,7 +26,8 @@ package main
 //	 ip unnumbered IF | ip address A M
 //	 peer default ip address pool POOL
 //	 peer default ipv6 pool POOL
-//	 ppp authentication chap|pap|ms-chap-v2 ...
+//	 ppp authentication chap|pap|ms-chap-v2 ... [default|LIST]
+//	 ppp authorization|accounting default|LIST
 //	 ppp timeout idle|absolute N
 //	 ppp ipcp dns A [B]
 //	pppoe server IF vpdn-group NAME             PPPoE sessions that go to the LNS
@@ -85,6 +86,7 @@ type PPPTemplate struct {
 	Idle     int      `json:"idle_timeout,omitempty"`            // seconds
 	Absolute int      `json:"session_timeout_minutes,omitempty"` // minutes
 	DNS      []string `json:"dns,omitempty"`
+	PPPLists          // aaa method lists (ppp_aaa.go)
 }
 
 // pppTemplate says whether an interface is a Virtual-Template for PPP sessions. One with
@@ -271,12 +273,8 @@ func (c *Config) validatePPPTemplate(ic InterfaceConf) error {
 	if p == nil {
 		return nil
 	}
-	seen := map[string]bool{}
-	for _, a := range strings.Fields(p.Auth) {
-		if a != "chap" && a != "pap" && a != "ms-chap-v2" || seen[a] {
-			return errors.New("ppp authentication is chap, pap and ms-chap-v2, each once")
-		}
-		seen[a] = true
+	if err := errors.Join(validPPPAuth(p.Auth), p.PPPLists.validate()); err != nil {
+		return err
 	}
 	if p.Idle < 0 || p.Idle > 604800 || p.Absolute < 0 || p.Absolute > 525600 {
 		return errors.New("ppp timeout out of range")
@@ -406,7 +404,7 @@ func (c *Config) vpdnTemplate(g *VPDNGroup) (PPPoEConfig, error) {
 		return bad("the router's own address %s is in the pool", addrs[0].Addr())
 	}
 	out = PPPoEConfig{Role: "server", Interface: name, Local: addrs[0].Addr().String(), Pool: p.Pool, poolAddrs: subs, Sessions: len(subs), VRF: ic.VRF,
-		Auth: p.Auth, IdleTimeout: p.Idle, SessionTimeout: p.Absolute, DNS: p.DNS, MTU: ic.MTU}
+		Auth: p.Auth, IdleTimeout: p.Idle, SessionTimeout: p.Absolute, DNS: p.DNS, MTU: ic.MTU, PPPLists: p.PPPLists, aaa: c.pppUsesAAA(p.PPPLists)}
 	if out.MTU == 0 {
 		out.MTU = vpdnMTU
 		for _, o := range c.VPDN.Groups { // the groups of one template share its settings
@@ -435,8 +433,12 @@ func (c *Config) vpdnTemplate(g *VPDNGroup) (PPPoEConfig, error) {
 		}
 		out.IPv6Pool = pfx.String()
 	}
-	// two servers must not give one address to two clients
+	// two servers must not give one address to two clients; with AAA one place gives out
+	// the addresses of all of them
 	for _, o := range c.PPPoE {
+		if out.aaa && c.pppUsesAAA(o.PPPLists) {
+			continue
+		}
 		if o.Role == "server" && o.VRF == ic.VRF && slices.ContainsFunc(o.subscriberAddrs(), func(a netip.Addr) bool { return slices.Contains(subs, a) }) {
 			return bad("pppoe server %s gives out the same addresses", o.Interface)
 		}
@@ -445,7 +447,7 @@ func (c *Config) vpdnTemplate(g *VPDNGroup) (PPPoEConfig, error) {
 		}
 	}
 	for _, o := range c.Interfaces {
-		if o.Name == name || o.VRF != ic.VRF || o.PPP == nil || o.PPP.Pool == "" || !c.pppTemplate(o.Name) {
+		if o.Name == name || o.VRF != ic.VRF || o.PPP == nil || o.PPP.Pool == "" || !c.pppTemplate(o.Name) || out.aaa && c.pppUsesAAA(o.PPP.PPPLists) {
 			continue
 		}
 		if q := c.ipPool(o.PPP.Pool); q != nil {
@@ -560,19 +562,15 @@ func addVPDNGrammar(g map[string]*cliNode) {
 			return nil
 		}
 	}
-	auth := ppp(func(p *PPPTemplate, t []string) { p.Auth = strings.Join(t[2:], " ") })
-	var authNodes func(used ...string) []*cliNode
-	authNodes = func(used ...string) (out []*cliNode) {
-		for _, a := range [][2]string{{"chap", "CHAP"}, {"ms-chap-v2", "MS-CHAP version 2"}, {"pap", "PAP: the password crosses the link readable"}} {
-			if !slices.Contains(used, a[0]) {
-				out = append(out, kw(a[0], a[1], authNodes(append(slices.Clone(used), a[0])...)...).set(auth).key(2))
-			}
-		}
-		return out
-	}
 	node := childNamed(g[modeIf], "ppp")
+	node.children = append(node.children, pppListNodes(1, func(b *iosB, _ []string) (*string, *PPPLists) {
+		ic := b.ifConf(b.iface)
+		if ic.PPP == nil {
+			ic.PPP = &PPPTemplate{}
+		}
+		return &ic.PPP.Auth, &ic.PPP.PPPLists
+	})...)
 	node.children = append(node.children,
-		kw("authentication", "How clients prove who they are (Virtual-Template; default chap)", authNodes()...),
 		kw("timeout", "Session timeouts (Virtual-Template)",
 			kw("idle", "Hang up a session idle this long", param("<1-604800>", "Seconds").set(ppp(func(p *PPPTemplate, t []string) { p.Idle = atoi(t[3]) }))),
 			kw("absolute", "Hang up a session after this long", param("<1-525600>", "Minutes").set(ppp(func(p *PPPTemplate, t []string) { p.Absolute = atoi(t[3]) })))),
@@ -605,9 +603,7 @@ func (p *PPPTemplate) lines() (out []string) {
 	if p.IPv6Pool != "" {
 		out = append(out, "peer default ipv6 pool "+p.IPv6Pool)
 	}
-	if p.Auth != "" {
-		out = append(out, "ppp authentication "+p.Auth)
-	}
+	out = append(out, p.PPPLists.lines(p.Auth)...)
 	if p.Idle != 0 {
 		out = append(out, "ppp timeout idle "+strconv.Itoa(p.Idle))
 	}

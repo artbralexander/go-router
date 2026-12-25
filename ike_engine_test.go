@@ -95,6 +95,18 @@ func (k *fakeXFRM) UpdateSA(s espSA) error {
 	k.sas[id] = old
 	return nil
 }
+func (k *fakeXFRM) MoveSA(dst netip.Addr, spi uint32, s espSA) error {
+	id, to := xkey(dst, spi), xkey(s.Dst, s.SPI)
+	old, ok := k.sas[id]
+	if _, dup := k.sas[to]; !ok || dup && to != id || old.In != s.In || !bytes.Equal(old.Encr, s.Encr) || old.Reqid != s.Reqid {
+		k.t.Errorf("cannot move %s to %s", id, to)
+		return errors.New("cannot move")
+	}
+	use, born := k.use[id], k.born[id]
+	delete(k.sas, id)
+	k.sas[to], k.use[to], k.born[to] = s, use, born
+	return nil
+}
 func (k *fakeXFRM) DelSA(dst netip.Addr, spi uint32) error {
 	if _, ok := k.sas[xkey(dst, spi)]; !ok {
 		return errors.New("no such SA")
@@ -483,6 +495,40 @@ func TestIKEOldOutboundAfterReconnect(t *testing.T) {
 		if _, there := d.k.sas[xkey(ikeB, old)]; there || !n.works() {
 			t.Error("the old SA stayed, or the tunnel does not work")
 		}
+	}
+}
+
+// An SA that is older than the one that waits to be removed did not take over from it: when
+// the one that did has gone, the next one that comes gives the waiting one its second again.
+func TestIKEOldOutboundBesideOlder(t *testing.T) {
+	n := newIKEPair(t, 1, func(i int, c *ikeConnConf) { c.Passive = i == 0 })
+	n.until(20*time.Second, "tunnel", n.settled)
+	d := n.ends[0]
+	sa := d.conn().sas[0]
+	add := func(replaces *childSA) *childSA {
+		ch := sa.newChild(sa.children[0].suite, d.e.newSPI(), d.e.newSPI(), true, true, nil, d.e.random(32), d.e.random(32), false)
+		ch.replaces = replaces
+		if err := sa.addChild(ch); err != nil {
+			t.Fatal(err)
+		}
+		sa.installOut(ch)
+		return ch
+	}
+	waits := add(nil) // beside the first, which stays
+	heir := add(waits)
+	sa.removeChild(waits, true)
+	sa.removeChild(heir, false)
+	n.run(700 * time.Millisecond)
+	if _, there := d.k.sas[xkey(ikeB, waits.spiOut)]; !there || d.k.hasty != 0 {
+		t.Fatal("the test did not make its situation", there, d.k.hasty)
+	}
+	add(nil)
+	n.run(3 * time.Second)
+	if d.k.hasty != 0 {
+		t.Error("an outbound SA went right after a newer one came")
+	}
+	if _, there := d.k.sas[xkey(ikeB, waits.spiOut)]; there {
+		t.Error("the old SA stayed")
 	}
 }
 

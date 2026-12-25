@@ -951,6 +951,11 @@ See [lisp.md](lisp.md).
 | `clear crypto session username WORD` | Disconnect a [VPN client](ipsec.md#remote-access) by its user name, or its IKE identity if it has none |
 | `clear crypto sa [interface WORD]` | Delete the ESP SAs only and negotiate new ones |
 | `clear crypto sa map WORD`, `clear crypto sa peer A.B.C.D\|X:X::X` | Delete the ESP SAs of a crypto map, or of one peer; traffic makes new ones |
+| `show crypto gkm` | [GETVPN](getvpn.md): the groups of this router as key server and as member: state, policy, SPIs and lifetimes of the keys (never the keys), interfaces with counters |
+| `show crypto gkm ks`, `show crypto gkm ks members` | The key server's groups; with each member, its last acknowledgment and whether it has the newest keys |
+| `show crypto gkm gm`, `show crypto gkm group WORD` | The member's side; one group |
+| `clear crypto gkm [group WORD]` | A member registers again; a key server removes its members, which register again and get new keys |
+| `crypto gkm ks rekey [group WORD]` | Key server: send new keys to all members now |
 | `clear crypto pki crls` | Forget revocation lists and OCSP answers; they are fetched again when a certificate is checked |
 | `show crypto key wireguard` | Stored WireGuard keys and their public keys |
 | `show crypto key mypubkey` | [PKI](pki.md) RSA and EC key pairs: type and size, SHA-256 fingerprint of the public key, the trustpoint that uses it, the public key in PEM; never the private key |
@@ -975,6 +980,8 @@ See [lisp.md](lisp.md).
 | `show class-map WORD` | One QoS class-map |
 | `show pppoe` | Helper state, session IDs and peer MACs grouped by source Ethernet or VLAN port |
 | `show pppoe server sessions` | [PPPoE server](configuration.md#pppoe-server-users-pools-and-limits) subscriber sessions: PPP device, server port, user, address, peer MAC (when pppd's plugin exports it, else `-`) and uptime, from records the sessions' ip-up scripts write |
+| `show ppp all` | [PPP users that method lists admit](aaa.md#ppp-users), of the PPPoE server and of L2TP: each server with its lists (or why nobody is admitted), sessions, the latest refused logins with the reason |
+| `show ppp interface WORD`, `show ppp username WORD` | Sessions in detail: line, MAC address or L2TP peer, who admitted the user, addresses, prefixes, routes, DNS, MTU, [speed](aaa.md#speed) and why it is not in force, time left, counters, accounting, ignored attributes |
 | `clear pppoe session all\|device pppN\|username NAME` | Hangs up PPPoE server sessions (SIGTERM to their pppd, which sends LCP terminate and PADT); `POST /api/pppoe/sessions/clear?all=1\|device=pppN\|user=NAME` |
 | `show vpdn` | [L2TP version 2](l2tp.md): the groups, with the reason of one that does not run, refused tunnels, then tunnels and sessions |
 | `show vpdn tunnel` | Tunnels: IDs, the peer's name and address, our role (`LNS`, `LAC`), state, VRF, sessions, up time, group |
@@ -1318,12 +1325,14 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
 | `/api/qos` | QoS class-maps, policy-maps and, per attached policy, the class counters and queue statistics and the control plane's policy (`show policy-map`, `show class-map`, `show policy-map interface`, `show policy-map control-plane`) |
 | `/api/tunnels` | Tunnel interfaces as configured and their device state, and the TCP MSS clamping counters (`show tunnel`) |
-| `/api/nat64/map` | MAP domains, and the state of the `map-e` and `nat64 map-t` interfaces (`show nat64 map-e`, `show nat64 map-t`) |
+| `/api/nat64/map` | MAP domains, and the state of the `map-e` and `nat64 map-t` interfaces (`show nat64 map-e`, `show nat64 map-t`); `inactive`: rules that lack a line, with `mode`, `domain`, `rule` (0: the basic rule) and `reason` |
 | `/api/nhrp` | NHRP per tunnel: role, mappings and shortcuts, the hubs' registration state, packet counters per type, authentication failures (`show ip nhrp`, `show dmvpn`) |
 | `/api/l2tp/clear` | POST, `?remote=A.B.C.D` optional: `clear l2tp` |
 | `/api/nhrp/clear` | POST, `?interface=NAME` optional: `clear ip nhrp` |
 | `/api/crypto/ipsec` | IPsec tunnels with their IKE and ESP SAs, counters and last errors, as the `show crypto` commands; no keys |
 | `/api/crypto/ipsec/clear` | POST, `?interface=NAME` optional, `?what=sa` for the ESP SAs only, `?user=NAME` for one VPN client, `?map=NAME` and `?peer=ADDRESS` for crypto maps: `clear crypto` |
+| `/api/crypto/gkm` | GETVPN groups: `show crypto gkm`; no keys |
+| `/api/crypto/gkm/clear` | POST, `?group=NAME` optional, `?what=members` (default) or `?what=rekey`: `clear crypto gkm`, `crypto gkm ks rekey` |
 | `/api/crypto/map` | Crypto maps with their entries, peers and the state of each pair of networks: `show crypto map` |
 | `/api/wireguard/keys` | Stored keys without their secrets. `POST ?name=N&kind=wireguard\|preshared` generates (empty body) or imports (base64 body) and `DELETE ?name=N` removes; both only from the router itself |
 | `/api/firewall/acceleration` | Firewall acceleration state, as `show firewall acceleration`; `?disasm=1` adds the XDP disassembly |
@@ -1396,6 +1405,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/vpdn` | L2TP version 2: `groups` (`problem`: why one does not run), `tunnels` with their `sessions`, `listen`, `counters` |
 | `/api/vpdn/clear` | `POST ?all=1`, `?tunnel=ID`, `?tunnel=ID&session=ID` or `?user=NAME`: closes them, answers `{"cleared": N}` |
 | `/api/pppoe/sessions` | PPPoE server sessions: `interface`, `device`, `user`, `address`, `mac`, `pid`, `since`, `uptime_seconds` |
+| `/api/ppp/sessions` | PPP users that method lists admit: `lines` (servers), `sessions`, `failures` (refused logins, 32 at most), `logins_waiting`. A session with a speed has `speed_in` (what the user sends), `speed_out`, and `speed_problem` when the kernel did not take it |
 | `/api/pppoe/sessions/clear` | `POST ?all=1`, `?device=pppN` or `?user=NAME`: hangs the sessions up, answers `{"cleared": N}` |
 | `/api/pki/trustpoints` | Trustpoints with enrollment, key pair state, users and each certificate's subject, issuer, serial, dates, `days_left`, `status`, alternative names, key and fingerprint |
 | `/api/pki/crls` | The cache of revocation lists and OCSP answers (`show crypto pki crls`) |
