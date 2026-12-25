@@ -1250,7 +1250,8 @@ between spokes come and go, routers killed and restarted), `dmvpn-nat` (two spok
 one address), `frr` (FRR's nhrpd with strongSwan as a spoke), `revoke` (an HTTP server with
 the CA's list, OpenSSL's OCSP responder), `access` (strongSwan clients behind one NAT: EAP,
 certificates, addresses, spoofing, lockout, rekeying) and `radius` (FreeRADIUS: MSCHAPv2,
-EAP-TLS, Session-Timeout). No router may have sent GRE or an inner packet in clear.
+EAP-TLS, Session-Timeout, users' own addresses and pools, accounting records with a dead server
+and at the router's stop, CoA and Disconnect). No router may have sent GRE or an inner packet in clear.
 
 ## MPLS forwarding backends
 
@@ -1759,6 +1760,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | An IPsec tunnel is down | `show crypto session`: the state and the last error; [ipsec.md](ipsec.md#checking-and-troubleshooting) says what each means. No answer: UDP 500 and 4500 on the path. `AUTHENTICATION_FAILED`: key or identity, the peer's log says which |
 | An IPsec tunnel is up and carries nothing | `show crypto ipsec sa`: packets out but none in means the path drops ESP (try `nat force-encap`) or the peer has no route back; none out means no route leads into the tunnel (`show ip route`) |
 | `it cannot be checked whether the certificate ... is revoked` | The CA's list or responder cannot be reached or gives no valid answer: `show crypto pki crls` has the error. Check the route and `vrf` of the trustpoint, DNS and the clock; `revocation-check ... none` accepts in this case ([pki.md](pki.md#revocation)) |
+| A VPN user does not get his own address | `aaa authorization user eap cached` in the IKEv2 profile? Then the log: an attribute of the server is malformed or ignored, or the address belongs to somebody else ([who gets it](ipsec.md#a-users-own-address)) |
+| A VPN client is thrown out every few seconds | Two devices of one user with a fixed address: "the user connected again" in the log. Give each device a user name |
+| VPN sessions stay open in the accounting database, or records are missing | `show crypto session` ends with the records sent, waiting and lost; `show aaa servers` says whether the server answers. A router that lost power sends no stop record |
 | Traffic of a crypto map does not pass | `show crypto map`: `DOWN` without traffic is normal; an incomplete entry drops its traffic; no packets counted out means the packet does not match: NAT changed its source first ([exempt it](ipsec.md#nat-firewall-routing-and-vrfs)), or its route leads out of another interface. `NEGOTIATING`: `show crypto session` has the error |
 | `ipsec policies of the crypto maps not installed` | The kernel refused them: the message has the reason. The traffic of the maps is dropped by the table `inet bgprouter_cmap` until it works |
 | A VPN client cannot connect | The log line `ikev2 client refused` has its address, user and the reason. No line at all: UDP 500 and 4500, or `NO_PROPOSAL_CHOSEN` with `debug crypto ikev2` (Windows needs [other algorithms](ipsec.md#remote-access)). The client itself refuses when the certificate does not name the host it connects to |

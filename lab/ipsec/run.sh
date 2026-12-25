@@ -35,7 +35,7 @@ docker run --rm -v "$root:/src:ro" -v "$work/in:/o" -w /src -e CGO_ENABLED=0 gol
 if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
   cp "$root"/vm/config.json "$root"/vm/routershell "$root"/vm/bgprouter.initd "$work/in/"
   mkdir -p "$work/in/iso" && cp "$root"/vm/iso/* "$work/in/iso/"
-  docker run --rm --privileged -e EXTRA_PKGS="strongswan iperf3 conntrack-tools openssl busybox-extras frr freeradius freeradius-eap xl2tpd" -v "$work/in:/in:ro" -v "$work/out:/out" \
+  docker run --rm --privileged -e EXTRA_PKGS="strongswan iperf3 conntrack-tools openssl busybox-extras frr freeradius freeradius-eap freeradius-utils xl2tpd" -v "$work/in:/in:ro" -v "$work/out:/out" \
     -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh >/dev/null
 fi
 rm -rf "$work/files"; mkdir -p "$work/files"

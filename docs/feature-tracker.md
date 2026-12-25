@@ -353,7 +353,7 @@ These follow when what they build on is merged, in this order:
 | Link-state attributes for segment routing in BGP (RFC 9085, RFC 9514) | S | `segment-routing`, `srv6`, `bgp-ls` |
 | Multicast VPN | XL | multicast branch |
 | [802.1X extras](#8021x-extras) | M | merging |
-| VPN remote access: accounting and fixed addresses per user | S | `ipsec-gre` |
+| VPN remote access: [accounting](ipsec.md#accounting) and [fixed addresses per user](ipsec.md#a-users-own-address) | S | merging |
 
 ## Known defects next to these features
 

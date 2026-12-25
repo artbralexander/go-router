@@ -260,7 +260,7 @@ func (ch *childSA) dropOut() {
 			}
 		}
 	}
-	_ = e.env.Kernel.DelSA(dst, ch.spiOut)
+	e.delSA(ch.sa.conn, dst, ch.spiOut, true)
 }
 
 // removeChild forgets a child. late keeps its inbound SA a moment for packets on their
@@ -279,7 +279,7 @@ func (sa *ikeSA) removeChild(ch *childSA, late bool) {
 		if late {
 			sa.e.doomed = append(sa.e.doomed, d)
 		} else {
-			_ = sa.e.env.Kernel.DelSA(d.dst, d.spi)
+			sa.e.delSA(sa.conn, d.dst, d.spi, false)
 		}
 	}
 	for _, k := range [][2]secretBytes{ch.keyIn, ch.keyOut} {

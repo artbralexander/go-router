@@ -100,6 +100,7 @@ func (k *fakeXFRM) DelSA(dst netip.Addr, spi uint32) error {
 		return errors.New("no such SA")
 	}
 	gone := k.sas[xkey(dst, spi)]
+	delete(k.use, xkey(dst, spi))
 	delete(k.sas, xkey(dst, spi))
 	if !gone.In {
 		others, next := 0, time.Time{} // the first that came after it

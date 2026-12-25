@@ -18,6 +18,8 @@ type IPsecStatus struct {
 	Listeners []SvcListener       `json:"listeners,omitempty"`
 	Tunnels   []IPsecTunnelStatus `json:"tunnels"`
 	Stats     ikeStats            `json:"statistics"`
+	// records of VPN clients (vpn_acct.go)
+	Accounting *VPNAcctStatus `json:"accounting,omitempty"`
 }
 
 type IPsecTunnelStatus struct {
@@ -41,6 +43,8 @@ type IPsecTunnelStatus struct {
 	User     string        `json:"user,omitempty"`
 	Assigned []string      `json:"assigned_addresses,omitempty"`
 	Until    time.Time     `json:"session_ends,omitzero"`
+	Idle     int           `json:"idle_timeout,omitempty"`       // seconds
+	Session  string        `json:"accounting_session,omitempty"` // Acct-Session-Id
 	Up       bool          `json:"up"`
 	Since    time.Time     `json:"since,omitzero"` // up since
 	Sessions int           `json:"times_up"`
@@ -138,7 +142,7 @@ func (e *ikeEngine) Status() ([]IPsecTunnelStatus, ikeStats) {
 			s.Protects = "remote access"
 		}
 		if c.client != nil {
-			s.User, s.Until = c.client.User, c.client.Until
+			s.User, s.Until, s.Idle, s.Session = c.client.User, c.client.Until, int(c.client.Idle/time.Second), c.client.acct.ID
 			for _, h := range c.client.Hosts {
 				s.Assigned = append(s.Assigned, h.String())
 			}

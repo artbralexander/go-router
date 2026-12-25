@@ -1039,6 +1039,31 @@ of the pool. It has no `tunnel destination`; `interface Virtual-Template 1 type 
 IOS writes it, is accepted. The kernel's name of it is `vtemplateN`. Everything else is in
 [ipsec.md](ipsec.md#remote-access).
 
+A user's own address, DNS servers and time limits, from RADIUS or from an attribute list, and
+accounting:
+
+```
+aaa accounting network VPN start-stop|stop-only group radius
+aaa accounting update periodic 15        ! minutes
+aaa attribute list ALICE
+ attribute type addr 10.9.0.50           ! or: addr-pool POOL
+ attribute type addrv6 2001:db8:9::50    ! or: ipv6-addr-pool POOL
+ attribute type dns-servers 10.1.0.53 10.1.0.54
+ attribute type ipv6-dns-servers-addr 2001:db8:1::53
+ attribute type timeout 28800            ! seconds
+ attribute type idletime 1800
+username alice aaa attribute list ALICE
+crypto ikev2 profile CLIENTS
+ aaa authorization user eap cached       ! or: cert|psk list default
+ aaa accounting eap VPN                  ! or: cert|psk VPN, or just VPN
+```
+
+Without `aaa authorization user` nobody gets anything of his own. See
+[ipsec.md](ipsec.md#a-users-own-address), also for addresses that are taken.
+JSON: `"attribute_lists"` and `"accounting_network"` in `"aaa"`, `"aaa_attribute_list"` in a
+`"ppp_users"` entry, `"aaa_authorization_user"`, `"aaa_accounting"` and
+`"aaa_accounting_kind"` in an IKEv2 profile.
+
 ## Static routes
 
 ```
@@ -4164,7 +4189,8 @@ interface pppoe0
   outside the block are the operator's and stay), and removes the block when the last
   user goes. A change applies to the next authentication, without dropping sessions.
   These users are not logins: the web UI and SSH use `username NAME secret`, and a name
-  cannot be both. The secret is 1-128 printable characters without blanks, quotes or
+  cannot be both (`username NAME aaa attribute list LIST` is for
+  [VPN clients](#vpn-clients), and works without a password). The secret is 1-128 printable characters without blanks, quotes or
   backslashes; `show running-config` prints it as `********`.
 - `ip local pool NAME FIRST [LAST]` (IOS) defines IPv4 addresses; several lines with
   the same name add ranges, up to 4096 addresses. `pppoe server IF LOCAL pool NAME`
@@ -5300,6 +5326,7 @@ aaa authorization exec default group TACS if-authenticated
 aaa authorization commands 15 default group TACS none
 aaa accounting exec default start-stop group RADS
 aaa accounting commands 15 default stop-only group TACS
+aaa accounting network VPN start-stop group RADS     ! VPN clients, see "VPN clients"
 aaa local authentication attempts max-fail 5
 ip http authentication aaa [login-authentication LIST | exec-authorization LIST]
 line vty 0 4

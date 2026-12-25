@@ -231,7 +231,7 @@ func acctDot1x() []*cliNode {
 }
 
 func acctUpdateNode() *cliNode {
-	return kw("update", "Interim records of port access control",
+	return kw("update", "Interim records of port access control and VPN clients",
 		kw("newinfo", "When a session gets something new", kw("periodic", "And at an interval",
 			param("<1-71582>", "Minutes").set(func(b *iosB, t []string) error {
 				a := b.aaaCfg()
@@ -259,6 +259,10 @@ func renderDot1xAAA(w func(int, string, ...any), a *AAAConfig) {
 	for _, l := range a.AcctDot1x {
 		w(0, "aaa accounting dot1x %s %s %s", l.Name, l.Mode, renderAAAMethods(l.Methods))
 	}
+	for _, l := range a.AcctNetwork {
+		w(0, "aaa accounting network %s %s %s", l.Name, l.Mode, renderAAAMethods(l.Methods))
+	}
+	renderAttrLists(w, a)
 	line := "aaa accounting update"
 	if a.AcctNewInfo {
 		line += " newinfo"
