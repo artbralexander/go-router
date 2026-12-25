@@ -270,15 +270,14 @@ func (c *Config) validateRoles() error {
 			c.Users[i].Privilege = 0
 		}
 	}
-	if c.SSH != nil {
-		for i := range c.SSH.Users {
-			u := &c.SSH.Users[i]
-			if err := need("username "+u.Name+" ssh", u.View); err != nil {
-				return err
-			}
-			if u.View != "" {
-				u.Privilege = 0
-			}
+	ssh := c.sshUsers()
+	for i := range ssh {
+		u := &ssh[i]
+		if err := need("username "+u.Name+" ssh", u.View); err != nil {
+			return err
+		}
+		if u.View != "" {
+			u.Privilege = 0
 		}
 	}
 	return nil

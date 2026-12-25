@@ -597,6 +597,14 @@ any method. A script that used `POST` gets 405.
 the server is removed (JSON: `users`). Older configurations load as before. A configuration saved
 with users and no server does not load in an older release: remove the users before going back.
 
+### SSH users without an SSH server
+
+`username NAME ssh ...` lines typed before `ip ssh server` are kept (JSON: `ssh_users`), and
+stay after `no ip ssh server`. Earlier releases accepted and forgot them. An older configuration
+file that has such lines loads, and still nobody can log in without `ip ssh server`; a user in it
+that is not valid is left out with a warning in the log. Going back: an older release forgets the
+users again when it reads IOS text, and refuses a JSON file with `ssh_users`.
+
 ### OSPFv3 and address families
 
 **Changed after 0.3.0.** `ipv6 router ospf` and `ipv6 ospf` load, run and save as before.
