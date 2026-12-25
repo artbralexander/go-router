@@ -445,6 +445,7 @@ cat >pebble.json <<'EOF'
 EOF
 cd /
 for n in srv mgr; do PEBBLE_VA_NOSLEEP=1 PEBBLE_AUTHZREUSE=0 ip netns exec $n pebble -config /tmp/ca/pebble.json -strict >/tmp/pebble.$n 2>&1 & done
+for n in srv mgr; do wait_for 60 "the CA in $n listens" ip netns exec $n nc -z -w 2 127.0.0.1 14000; done
 port80() { ip netns exec $1 nc -z -w 2 $2 80; }
 # answered FROM: the router answered a challenge that came from this address
 answered() { grep 'acme challenge answered' /tmp/router.log | grep -q "from=$1:"; }
