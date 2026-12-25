@@ -32,7 +32,7 @@ const (
 	radTermUnneeded    = 12
 	radTermPreempted   = 13
 	radTermUserError   = 17
-	vpnAcctQueueMax    = 4096
+	vpnAcctQueueMax    = 3 * subMaxSess  // all sessions may end while their first records still wait
 	vpnAcctDrain       = 3 * time.Second // the router stops: the last records get this long
 	vpnWhyAgain        = "the user connected again"
 	vpnWhyTaken        = "its address belongs to another user"
@@ -410,8 +410,9 @@ type vpnAcctItem struct {
 }
 
 type vpnAcctQueue struct {
-	list []vpnAcctItem // the first is being sent
-	kick chan struct{}
+	list    []*vpnAcctItem          // the first is being sent
+	interim map[string]*vpnAcctItem // interim records behind it, by session
+	kick    chan struct{}
 }
 
 func newVPNAcct(what string, engine func() *aaaEngine) *vpnAcct {
@@ -427,30 +428,43 @@ func (a *vpnAcct) Account(r vpnRecord) {
 		q = &vpnAcctQueue{kick: make(chan struct{}, 1)}
 		a.queues[r.List] = q
 	}
-	// an interim record that has not left is worth nothing beside a newer one
-	first := min(len(q.list), 1)
-	drop := func(match func(vpnRecord) bool) bool {
-		if i := slices.IndexFunc(q.list[first:], func(x vpnAcctItem) bool { return match(x.r) }); i >= 0 {
-			if f := q.list[first+i].r.Done; f != nil {
-				go f()
-			}
-			q.list = slices.Delete(q.list, first+i, first+i+1)
-			return true
+	it := &vpnAcctItem{r, a.client.engine()}
+	// an interim record that has not left is worth nothing beside a newer one, which takes
+	// its place: all sessions may end at once, so no search here
+	if old := q.interim[r.ID]; old != nil {
+		if f := old.r.Done; f != nil {
+			go f()
 		}
-		return false
+		*old = *it
+		if r.Status != radAcctInterim {
+			delete(q.interim, r.ID)
+		}
+		return
 	}
-	drop(func(x vpnRecord) bool { return x.Status == radAcctInterim && x.ID == r.ID })
 	if len(q.list) >= vpnAcctQueueMax {
-		if !drop(func(x vpnRecord) bool { return x.Status == radAcctInterim }) {
-			drop(func(vpnRecord) bool { return true })
+		i := 1 // the first is being sent
+		if len(q.interim) > 0 {
+			i = max(1, slices.IndexFunc(q.list, func(x *vpnAcctItem) bool { return q.interim[x.r.ID] == x }))
 		}
+		if f := q.list[i].r.Done; f != nil {
+			go f()
+		}
+		if q.interim[q.list[i].r.ID] == q.list[i] {
+			delete(q.interim, q.list[i].r.ID)
+		}
+		q.list = slices.Delete(q.list, i, i+1)
 		if a.lost++; a.lost%1000 == 1 {
-			slog.Warn(a.what+" accounting: records are dropped, no server takes them", "list", r.List)
+			slog.Warn(a.what+" accounting: records are dropped, too many wait for a server", "list", r.List, "waiting", len(q.list))
 		}
 	}
-	q.list = append(q.list, vpnAcctItem{r, a.client.engine()})
+	q.list = append(q.list, it)
 	if len(q.list) == 1 {
 		go a.run(q)
+	} else if r.Status == radAcctInterim {
+		if q.interim == nil {
+			q.interim = map[string]*vpnAcctItem{}
+		}
+		q.interim[r.ID] = it
 	}
 }
 
@@ -459,12 +473,12 @@ func (a *vpnAcct) run(q *vpnAcctQueue) {
 	acctWait() // the servers hear first that the router has booted (subscriber_state.go)
 	for {
 		a.mu.Lock()
-		x := q.list[0]
+		x := *q.list[0]
 		a.mu.Unlock()
 		err := a.send(x)
 		a.mu.Lock()
-		newer := slices.ContainsFunc(q.list[1:], func(o vpnAcctItem) bool { return o.r.ID == x.r.ID })
-		if err != nil && !errors.Is(err, errVPNNoList) && !a.stopping && time.Since(x.r.At) < a.keep && !(x.r.Status == radAcctInterim && newer) {
+		newer := err != nil && x.r.Status == radAcctInterim && slices.ContainsFunc(q.list[1:], func(o *vpnAcctItem) bool { return o.r.ID == x.r.ID })
+		if err != nil && !errors.Is(err, errVPNNoList) && !a.stopping && time.Since(x.r.At) < a.keep && !newer {
 			a.mu.Unlock()
 			select {
 			case <-q.kick:
@@ -478,10 +492,13 @@ func (a *vpnAcct) run(q *vpnAcctQueue) {
 			a.lost++
 			slog.Warn(a.what+" accounting: record lost", "list", x.r.List, "user", x.r.User, "session", x.r.ID, "err", err)
 		}
+		q.list[0] = nil
 		q.list = q.list[1:]
 		done := len(q.list) == 0
 		if done {
 			q.list = nil
+		} else if n := q.list[0]; q.interim[n.r.ID] == n {
+			delete(q.interim, n.r.ID) // it is being sent now
 		}
 		given := x.r.Done != nil && (err == nil || !a.stopping) // otherwise the next run sends it
 		a.mu.Unlock()

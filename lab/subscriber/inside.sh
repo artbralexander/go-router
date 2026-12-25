@@ -290,7 +290,7 @@ if [ "${1:-}" = scale ]; then
 	on many python3 /lab/hosts.py many eth0 "$COUNT" 300 | tee /tmp/many | sed 's/^/  ---- /'
 	check "every host is in" grep -qx "missing 0" /tmp/many
 	[ "$failed" = 0 ] || exit 1 # nothing to measure
-	n=$(bgprouter api get /api/subscribers | tr ',' '\n' | grep -c '"admitted_by"')
+	n=$(cli "show subscriber session" | grep -c '^IP *p4 ')
 	check "the router has $COUNT sessions ($n)" test "$n" = "$COUNT"
 	echo "  ---- the daemon has $(rss) MB, and used $(($(cpu) - c0)) hundredths of a second of processor time"
 	wait_for 90 "a start record for each" sh -c "[ \$(grep -c 'Acct-Status-Type = Start' $R/acct/detail) = $COUNT ]"
@@ -304,11 +304,13 @@ if [ "${1:-}" = scale ]; then
 	done
 	kill -KILL $pid; wait $pid 2>/dev/null
 	t0=$(cut -d. -f1 /proc/uptime); start
-	n=$(bgprouter api get /api/subscribers | tr ',' '\n' | grep -c '"admitted_by"')
+	n=$(cli "show subscriber session" | grep -c '^IP *p4 ')
 	check "after a crash all sessions are taken over ($n, $(($(cut -d. -f1 /proc/uptime) - t0)) s)" test "$n" = "$COUNT"
 	t0=$(cut -d. -f1 /proc/uptime); cli "clear subscriber session all" >/dev/null
 	check "all are ended at once ($(($(cut -d. -f1 /proc/uptime) - t0)) s)" sh -c "! bgprouter cli -c 'show subscriber session' | grep -q '^IP '"
+	t0=$(cut -d. -f1 /proc/uptime)
 	wait_for 120 "a stop record for each" sh -c "[ \$(grep -c 'Acct-Status-Type = Stop' $R/acct/detail) = $COUNT ]"
+	echo "  ---- the stop records took $(($(cut -d. -f1 /proc/uptime) - t0)) s"
 	[ "$failed" = 0 ]; exit
 fi
 
