@@ -317,8 +317,8 @@ if want l2tp; then
   xstop
   wait_for 25 "it hangs up: a stop record" rec wendy Stop "NAS-Port-Type = Virtual" "Acct-Terminate-Cause"
   xl alice alices-own-1
-  sleep 10
-  check "a local user: the list has only RADIUS" sh -c "! ip -n c1 -4 -o addr show dev l2tp0 2>/dev/null | grep inet"
+  wait_for 25 "a local user: the server refuses him" sh -c "xs bras show ppp all | grep 'Virtual-Template1 user alice' | grep -q 'refused by the RADIUS server RAD'"
+  check "the list has only RADIUS: he has no address" sh -c "! ip -n c1 -4 -o addr show dev l2tp0 2>/dev/null | grep inet"
   xstop
 fi
 
