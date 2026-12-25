@@ -232,14 +232,13 @@ if want pppoe; then
   xs bras show ppp interface $dev | sed 's/^/       /'
 
   dial sub2 gina ginas-own-7
-  sleep 6
-  check "another user with the same address is refused" sh -c "! ip -n sub2 link show p0 2>/dev/null"
-  check "show ppp all says why" sh -c "xs bras show ppp all | grep gina | grep -q 'in use by user dora'"
+  wait_for 20 "show ppp all says why another user with the same address is refused" sh -c "xs bras show ppp all | grep gina | grep -q 'in use by user dora'"
+  wait_for 5 "... and he has no session" sh -c "! ip -n sub2 link show p0 2>/dev/null && ! xs bras show ppp all | grep '  gina'"
   hang sub2
   dial sub2 pat wrong refuse-chap refuse-mschap-v2 persist holdoff 1 maxfail 0
   dial sub3 pat pats-own-5 refuse-chap refuse-mschap-v2
   wait_for 20 "PAP, and an address of Framed-Pool, while somebody guesses" has sub3 "10.8.1.1[01]"
-  check "the guesser is refused by the server" sh -c "xs bras show ppp all | grep 'user pat' | grep -q 'refused by the RADIUS server RAD'"
+  wait_for 20 "the guesser is refused by the server" sh -c "xs bras show ppp all | grep 'user pat' | grep -q 'refused by the RADIUS server RAD'"
   hang sub2; hang sub3
   dial sub2 wendy wendys-own-6 refuse-pap refuse-chap
   wait_for 20 "MS-CHAPv2, and an address of the server's own pool" has sub2 "10.8.0.1[0-3]"

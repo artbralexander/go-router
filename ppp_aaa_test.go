@@ -158,6 +158,29 @@ func TestPPPWithoutAAA(t *testing.T) {
 	}
 }
 
+// Under "input-policy drop" subscribers can ask for their delegated prefix, and only where
+// there can be one.
+func TestPPPFirewallAllowsPD(t *testing.T) {
+	const p, v = `iifname "ppp*" ip6 saddr fe80::/10 udp sport 546 udp dport 547`, `iifname "vt2-*" ip6 saddr`
+	six := strings.Replace(pppAAAText, "address pool SUBS\n", "address pool SUBS\n peer default ipv6 pool P6\n", 1)
+	for _, tc := range []struct {
+		text     string
+		ppp, vpn bool
+	}{
+		{pppAAAText, true, false}, {six, true, true},
+		{"pppoe server eth1 10.8.0.1 10.8.0.10 4 ipv6 2001:db8:42::/56 pd 2001:db8:100::/40 56\n", true, false},
+		{"pppoe server eth1 10.8.0.1 10.8.0.10 4 ipv6 2001:db8:42::/56\n", false, false},
+	} {
+		c := pppAAAParse(t, tc.text)
+		a := &allowList{c: c, seen: map[string]bool{}}
+		a.protocols()
+		out := strings.Join(a.lines, "\n")
+		if strings.Contains(out, p) != tc.ppp || strings.Contains(out, v) != tc.vpn {
+			t.Errorf("%v\n%s\n%s", tc, out, tc.text)
+		}
+	}
+}
+
 func TestPPPAAARejects(t *testing.T) {
 	for _, tc := range [][2]string{
 		{"aaa new-model\naaa authentication ppp default enable\n", ""},
