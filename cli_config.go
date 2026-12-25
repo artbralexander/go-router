@@ -410,7 +410,7 @@ func (s *cfgSession) flush() {
 // apply posts the whole configuration without saving it and waits for the daemon.
 func (s *cfgSession) apply(text string) error {
 	for _, l := range s.tree {
-		if len(l.children) > 0 && s.needsDefinition(l) {
+		if len(l.children) > 0 && s.needsDefinition(l) && !plainTunnel(l) {
 			if halfIPsec(l) {
 				return fmt.Errorf("%s: \"tunnel mode ipsec ipv4|ipv6\" needs \"tunnel protection ipsec profile NAME\"", l.text)
 			}

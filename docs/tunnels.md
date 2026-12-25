@@ -56,6 +56,11 @@ tunnels with the same endpoints would take each other's packets.
 
 ## Settings
 
+The lines of a tunnel interface can be typed in any order and at different times: `ip
+address` or `ip nat outside` on a tunnel without any `tunnel` line is accepted, as on IOS, and
+the interface appears when the tunnel is described. A block with a part of the tunnel only
+(`tunnel source` without `tunnel destination`) is refused when it is left.
+
 | Command | Default | Notes |
 |---|---|---|
 | `tunnel source A.B.C.D \| X:X::X \| INTERFACE` | required | An interface name uses the first address of the transport family in that interface's configuration (global unicast for IPv6). An address learnt by DHCP or SLAAC does not count: the tunnel is created before it exists |

@@ -203,7 +203,7 @@ With this rule the customer who has `2001:db8:100:3400::/56` gets 192.0.2.19 (th
 | `ipv6-prefix`, `ipv4-prefix` | required | What all customers of the rule have in common |
 | `port-parameters share-ratio R [start-port S]` | 1, 1024 | Customers per address, a power of two, and the first port given out: 0 or a power of two |
 | `ea-bits N` (*) | computed | How many bits after the `ipv6-prefix` say the customer's address and port set: the rest of the IPv4 address and log2 of the share ratio |
-| `psid N` (*) | none | The port set, for a rule without such bits (`ea-bits 0`, an `ipv4-prefix` of length 32) |
+| `psid N` (*) | none | The port set, for a rule without such bits (`ea-bits 0`, an `ipv4-prefix` of length 32). Until it is typed, the domain is not used, and `show tunnel` names what is missing |
 
 | On the interface | Notes |
 |---|---|

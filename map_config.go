@@ -83,6 +83,9 @@ func (r *MAPRuleConf) startPort() int {
 	return *r.StartPort
 }
 
+// errMAPNoPSID: the psid line is still to come. The rule is not used until then.
+var errMAPNoPSID = errors.New("a psid")
+
 // rule is the rule the lines describe.
 func (r *MAPRuleConf) rule() (mapRule, error) {
 	var m mapRule
@@ -120,7 +123,7 @@ func (r *MAPRuleConf) rule() (mapRule, error) {
 		if r.PSID != nil {
 			m.PSID = uint16(*r.PSID)
 		} else if k > 0 {
-			return m, fmt.Errorf("ea-bits 0 and share-ratio %d need a psid", ratio)
+			return m, fmt.Errorf("ea-bits 0 and share-ratio %d need %w", ratio, errMAPNoPSID)
 		}
 		if m.V4.Bits() != 32 && k > 0 {
 			return m, errors.New("ea-bits 0 with shared ports needs an ipv4-prefix of length 32")
@@ -178,7 +181,7 @@ func validateMAPDomains(c *Config) error {
 			if r.IPv6 == "" || r.IPv4 == "" {
 				return nil
 			}
-			if _, err := r.rule(); err != nil {
+			if _, err := r.rule(); err != nil && !errors.Is(err, errMAPNoPSID) {
 				return fmt.Errorf("%s: %s: %w", d.name(), what, err)
 			}
 			return nil

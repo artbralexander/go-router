@@ -546,8 +546,15 @@ func TestSweepFixes(t *testing.T) {
 		{"EVPN instance", []string{"l2vpn evpn instance 5 vlan-based", "exit", "no l2vpn evpn instance 5 vlan-based"}, nil, []string{"l2vpn evpn"}},
 		{"EVPN settings stay", []string{"l2vpn evpn", "router-id 192.0.2.1", "exit", "l2vpn evpn instance 5 vlan-based", "exit", "no l2vpn evpn instance 5 vlan-based"},
 			[]string{"l2vpn evpn\n router-id 192.0.2.1"}, []string{"instance"}},
+		{"a tunnel's settings before the tunnel", []string{"interface Tunnel7", "ip address 192.0.2.1 255.255.255.252", "ip nat outside", "exit",
+			"interface Tunnel7", "tunnel source 10.9.8.1", "tunnel destination 10.9.8.7"},
+			[]string{" ip address 192.0.2.1 255.255.255.252\n", " ip nat outside\n", "tunnel destination 10.9.8.7"}, nil},
+		{"MAP rule line by line", []string{"nat64 map-t domain 1", "forwarding-mapping-rule 1", "ipv6-prefix 2001:db8:200::/48", "ipv4-prefix 198.51.100.7/32",
+			"port-parameters share-ratio 16 start-port 1024", "ea-bits 0", "psid 5"}, []string{"ea-bits 0\n  psid 5"}, nil},
+		{"a bridge domain's gateway", []string{"interface BDI10", "ip address 192.0.2.1 255.255.255.0", "fabric forwarding mode anycast-gateway"},
+			[]string{"fabric forwarding mode anycast-gateway"}, nil},
 	} {
-		g := newModelRig(t, sweepBase)
+		g := newModelRig(t, sweepBase, "eth1", "l2bd10")
 		out := g.session(t, append(append([]string{}, c.lines...), "end")...)
 		if bad := refusals(out); len(bad) > 0 {
 			t.Errorf("%s: %s", c.name, bad[0])
