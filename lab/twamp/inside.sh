@@ -145,8 +145,8 @@ trap 'kill $p1 $p2 2>/dev/null' EXIT
 wait_for 40 "r1 is up" r1 "show version" || { tail -20 /tmp/r1.log; exit 1; }
 wait_for 40 "r2 is up" r2 "show version" || { tail -20 /tmp/r2.log; exit 1; }
 useradd -r twamp 2>/dev/null
-mkdir -p /etc/twamp /var/tw && chown twamp /var/tw && : >/etc/twamp/twampd.conf
-printf 'limit root with bandwidth=0, disk=0\nassign default root\n' >/etc/twamp/twampd.limits
+mkdir -p /etc/twamp /var/tw && chown twamp /var/tw && printf "testports 18760-19960\n" >/etc/twamp/twamp-server.conf
+printf 'limit root with bandwidth=0, disk=0\nassign default root\n' >/etc/twamp/twamp-server.limits
 ip netns exec mid twampd -c /etc/twamp -R /var/tw -U twamp -G twamp -a O -v >/tmp/twampd.log 2>&1
 
 echo "== operations toward bgprouter's server"
@@ -181,7 +181,7 @@ check "it lost nothing" grep -Eq '100 sent, 0 lost' /tmp/twping4
 wait $dur
 check "the connection while it ran" grep -q 'Control State: *Active' /tmp/during
 check "and its session" grep -q 'Sender Addr: 198.51.100.2' /tmp/during
-check "twping over IPv6, 1000 octets of padding" sh -c 'ip netns exec mid twping -A O -c 20 -i 0.02f -L 1 -s 1000 "[2001:db8:2::1]" 2>&1 | tee /dev/stderr | grep -Eq "20 sent, 0 lost"'
+check "twping over IPv6, 1000 octets of padding" sh -c 'ip netns exec mid twping -A O -c 20 -i 0.02f -L 1 -s 1000 "[2001:db8:2::1]:862" 2>&1 | tee /dev/stderr | grep -Eq "20 sent, 0 lost"'
 check "twping without padding is refused: the answers would be longer" sh -c '! ip netns exec mid twping -A O -c 5 -i 0.02f -L 1 -s 0 198.51.100.1 2>&1 | tee /dev/stderr | grep -q "0 lost"'
 sleep 1; kill -INT $ts; wait $ts 2>/dev/null
 tshark -r /tmp/tw.pcap -V >/tmp/tw.txt 2>/tmp/tw.err
