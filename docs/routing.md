@@ -973,6 +973,9 @@ by default) or hold time (IS-IS, 30 s) ends. There is nothing to configure.
 - With a planned [graceful restart](#igp-graceful-restart) of the instance, or of
   [BGP](#graceful-restart), whose next hops the IGP finds, no goodbye is sent: the neighbors
   are to keep their routes. A crash or a loss of power sends none either.
+- Protocols that share a BFD session with FRR: when one instance is removed, FRR's protocol
+  leaves the session and FRR says plain Down on it, so another IGP over the same link loses its
+  adjacency for about a second. This was so before too, at the end of the dead interval.
 
 `lab/igpgoodbye/verify.sh` measures the outage at FRR neighbors.
 
