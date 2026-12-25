@@ -147,7 +147,7 @@ wait_for 20 "pe3 has it, sticky" "sticky pe3 $s2 10.255.0.1"
 wait_for 20 "vt (FRR) has it, sticky" "vtysh -N vt -c 'show bgp l2vpn evpn route type macip' | grep -A4 $s2 | grep -qi 'sticky'"
 speak mx $s2; speak m3 $s2
 sleep 3
-wait_for 1 "heard at vt and at pe3: it stays at gw1" "ns gw1 bridge fdb show dev eth2 | grep $s2 | grep -q sticky && sticky pe3 $s2 10.255.0.1 && cli gw2 show evpn multisite mac | grep $s2 | grep -q 10.255.0.1"
+wait_for 1 "heard at vt and at pe3: it stays at gw1" "ns gw1 bridge fdb show dev eth2 | grep $s2 | grep -q sticky && sticky pe3 $s2 10.255.0.1 && sticky gw2 $s2 10.255.0.1"
 ns m3 ip link set eth0 down; ns mx ip link set eth0 down
 configure gw1 "l2vpn evpn" "vni 10100" "no mac-address static 0200.0000.0097 interface eth2" >/dev/null
 wait_for 20 "removed: gone from the bridge and from pe3" "! ns gw1 bridge fdb show | grep $s2 | grep -q sticky && ! sticky pe3 $s2 10.255.0.1"
