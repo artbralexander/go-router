@@ -503,10 +503,16 @@ func (m *evpnMH) links() (next time.Duration) {
 		m.member.set = true
 		if m.member.until.IsZero() {
 			m.member.until = mhProcStart.Add(delay)
+			if delay > 0 && now.Before(m.member.until) {
+				m.joinAfterBGP(m.member.until)
+			}
 		}
 	}
 	if m.lost && !lost {
 		m.member.until = now.Add(delay)
+		if delay > 0 {
+			m.joinAfterBGP(m.member.until)
+		}
 	}
 	until := m.member.until
 	m.member.Unlock()
@@ -514,7 +520,7 @@ func (m *evpnMH) links() (next time.Duration) {
 		until = lim
 	}
 	m.lost = lost
-	why := ""
+	why, still := "", m.still.waits(m, now, at)
 	switch {
 	case len(m.segs) == 0:
 	case lost:
@@ -522,8 +528,8 @@ func (m *evpnMH) links() (next time.Duration) {
 	case now.Before(until):
 		why = "start-up delay"
 		at(until)
-	case m.still.waits(m, now, at):
-		why = "this router stood still, and waits for BGP"
+	case still:
+		why = "waiting until the BGP session with EVPN routes has been up for the wait time"
 	}
 	m.holdLinks(why)
 	for _, s := range m.segs {

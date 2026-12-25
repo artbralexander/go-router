@@ -336,3 +336,36 @@ func TestEVPNSplitHorizonAfterCrash(t *testing.T) {
 		t.Error("it is still noted as gone")
 	}
 }
+
+// A VTEP whose start-up delay ends before its BGP session is up must not believe that it is
+// alone. Without any session it serves its site after a while.
+func TestEVPNSingleActiveStartBeforeBGP(t *testing.T) {
+	for _, comes := range []bool{true, false} {
+		r := newMHRig(t, []string{vA, vB, vC}, map[string]mhSegPlan{vA: oneSeg(100)})
+		r.pass(4 * time.Second)
+		r.wantForwarder("alone", vA)
+		b := r.nodes[vB].e
+		r.off[vB] = true
+		b.mh.member.until = r.clock.Add(5 * time.Second)
+		s := oneSeg(200)
+		s.ID, s.ESI, s.Port, s.Members, s.Access = 1, mhTestESI, "po1", []string{"m-" + vB}, map[uint32]string{mhVNI: "po1"}
+		p := mhPlan{Segs: []mhSegPlan{s}, Delay: 5, Aging: 300}
+		b.mh.plan.Delay = 5
+		b.mh.setPlan(p)
+		b.mh.joinAfterBGP(b.mh.member.until)
+		if comes {
+			r.pass(20 * time.Second) // four times the delay
+			r.wantForwarder("the new one has no BGP session", vA)
+			r.off[vB] = false
+			r.pass(2 * time.Second)
+			r.wantForwarder("it has just come up", vA)
+			r.pass(8 * time.Second)
+			r.wantForwarder("it has heard of the other", vB)
+			continue
+		}
+		r.crash(vA)
+		r.nodes[vA].dp.dead = true
+		r.pass(80 * time.Second)
+		r.wantForwarder("nobody else, and no BGP", vB)
+	}
+}

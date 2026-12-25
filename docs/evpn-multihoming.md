@@ -168,7 +168,9 @@ it has routes, and the server would send into a hole. So the member links stay d
 left. When the daemon stops and another VTEP can serve the segment, it takes the links
 down first, before it closes its BGP sessions. This is also so when BGP restarts
 gracefully: the devices of EVPN do not outlive the daemon, unlike the kernel's routes. A
-short `delay-restore` speeds up the return, but must be longer than BGP needs to converge.
+short `delay-restore` speeds up the return. If it ends before a BGP session with EVPN has been up for
+`df-election wait-time` (over MPLS, an LDP session too), the links stay down until then, but
+at most a minute more: a VTEP without any session serves its site in the end. `delay-restore time 0` turns both off.
 
 ### When the daemon dies or stands still
 
@@ -202,7 +204,7 @@ The log says `ethernet segments: this router stood still, its ports stopped forw
 the router takes part in the election again as if it had just come up, once a BGP session that carries
 EVPN has been up for `df-election wait-time` (after a minute also without one, for VTEPs that all
 stood still together). The links of an all-active segment are down until then, as after a start
-(`this router stood still, and waits for BGP` in `show evpn es`), because the server would send a part
+(`waiting until the BGP session with EVPN routes has been up` in `show evpn es`), because the server would send a part
 of its frames to a router that has no routes.
 
 What follows from this:

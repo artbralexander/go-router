@@ -214,7 +214,8 @@ echo "== the daemon of the forwarder dies or stands still"
 for o in 1 2 3; do for q in 10 1 2 3; do
   [ $q = $o ] || configure pe$o "router bgp 65000" "neighbor 10.255.0.$q timers 3 9" >/dev/null
 done; done
-for o in 1 2 3; do cli pe$o "clear ip bgp *" >/dev/null; done
+# saved, so that a new daemon has them too
+for o in 1 2 3; do cli pe$o "write memory" >/dev/null; cli pe$o "clear ip bgp *" >/dev/null; done
 sleep 5
 back() { # INSTANCE
   wait_for 90 "pe1 is the forwarder of instance $1" "forwarder pe1 $1"
@@ -229,15 +230,15 @@ for kind in "single-active|h4 site 192.168.70.1|40" "all-active|h1 srv 192.168.1
   cli pe1 show evpn es detail | grep "stood still"
   storm "$k, pe1 killed, not started again" 1500 10 $w pe1_kill
   wait_for 1 "pe1 is dead" "! pgrep -f 'bgprouter -config /etc/pe1/'"
-  storm "$k, pe1 started again" 1500 25 $w "start pe1"
+  storm "$k, pe1 started again" 1500 45 $w "start pe1"
   back $inst
-  storm "$k, pe1 killed, started again after 1 s" 1500 30 $w "pe1_kill; sleep 1; start pe1"
+  storm "$k, pe1 killed, started again after 1 s" 1500 50 $w "pe1_kill; sleep 1; start pe1"
   back $inst
-  storm "$k, pe1 killed, started again after 30 s" 1500 60 $w "pe1_kill; sleep 30; start pe1"
+  storm "$k, pe1 killed, started again after 30 s" 1500 80 $w "pe1_kill; sleep 30; start pe1"
   back $inst
   storm "$k, pe1 stands still for 5 s" 200 10 $w "pe1_stop; sleep 5; pe1_cont"
   wait_for 1 "pe1 is still the forwarder" "forwarder pe1 $inst"
-  storm "$k, pe1 stands still for 30 s" 1500 60 $w "pe1_stop; sleep 30; pe1_cont"
+  storm "$k, pe1 stands still for 30 s" 1500 80 $w "pe1_stop; sleep 30; pe1_cont"
   wait_for 1 "pe1 noticed" "grep -q 'this router stood still' /var/log/pe1.log"
   back $inst
 done

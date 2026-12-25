@@ -84,6 +84,7 @@ func (r *Router) evpnMPLSUnit() *unit {
 			e.irb.plan, e.irb.local = planIRBMPLS(c), r.st.hosts
 			e.mobil = planMobility(c).limits()
 			e.mh.watch = (&leaseWatch{r: r, mpls: true}).end
+			e.mh.speaks = r.speaksMPLS()
 			// opening the dataplane removed the bridges of an earlier one
 			if made, err := r.ensureSVIs(c); err != nil {
 				slog.Warn("evpn over mpls", "err", err)

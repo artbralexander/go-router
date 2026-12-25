@@ -510,6 +510,7 @@ func newMHRig(t *testing.T, vteps []string, on map[string]mhSegPlan) *mhRig {
 		e.mh.member = &mhLinkState{}
 		e.mh.linkUp = func(name string) bool { return n.up[name] }
 		e.mh.lacpUp = func([]string) bool { return true }
+		e.mh.speaks = func() bool { return !r.off[a] }
 		n.e = e
 		p := mhPlan{Hold: 1080, Aging: 300}
 		if s, ok := on[a]; ok {

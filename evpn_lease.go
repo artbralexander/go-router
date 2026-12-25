@@ -321,14 +321,43 @@ func (m *evpnMH) lapsed(now time.Time, old *leaseEnd) {
 	}
 }
 
-// mhDoubt is a time in which the other VTEPs may have taken over from this one, which stood
-// still. A segment takes part again as if it had just come up, once BGP has been up for the
+// mhDoubt is a time in which this router does not know what the other VTEPs do: they may have
+// taken over while it stood still, or it has just started. A segment takes part again as if it had just come up, once BGP has been up for the
 // wait time: a session that is still there after it is one that the neighbor did not end,
 // or a new one with its routes. Two VTEPs that both stood still, on one hypervisor say, are not
 // kept waiting for long if there is no session.
 type mhDoubt struct {
 	wait      int // seconds
 	from, lim time.Time
+}
+
+// joinAfterBGP: the start-up delay is a guess of how long BGP takes. A segment that comes
+// up before it has routes is a trap for the server, and on a single-active one this
+// router would believe that it is alone, and make a loop.
+func (m *evpnMH) joinAfterBGP(after time.Time) {
+	wait := 1
+	for _, s := range m.segs {
+		wait = max(wait, s.Wait)
+	}
+	m.still = mhDoubt{wait, m.e.now(), after.Add(doubtMax)}
+}
+
+// speaksMPLS: with labels it takes a label switched path too, and LDP comes up after the IGP.
+// An LDP that is busy has the answer of before.
+func (r *Router) speaksMPLS() func() bool {
+	last := false
+	return func() bool {
+		if l := r.ldp; l == nil {
+			last = true // the labels come from BGP
+		} else if l.mu.TryLock() {
+			last = len(l.ifaces) == 0
+			for _, s := range l.sessions {
+				last = last || s.state == "operational"
+			}
+			l.mu.Unlock()
+		}
+		return last && r.bgp.speaksEVPN()
+	}
 }
 
 func (d *mhDoubt) waits(m *evpnMH, now time.Time, at func(time.Time)) bool {
