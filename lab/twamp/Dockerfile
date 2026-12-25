@@ -13,7 +13,8 @@ RUN curl -fsSL -o /i2util.tgz https://codeload.github.com/perfsonar/i2util/tar.g
       "2e2f99c3a5b9e15febe33e47483ef622943b3f8aacd8344be055ce5d99c70b5e  /owamp.tgz" | sha256sum -c - \
  && mkdir /i /o && tar xzf /i2util.tgz -C /i --strip-components=1 && tar xzf /owamp.tgz -C /o --strip-components=1
 RUN { cd /i/I2util/I2util && sh ./bootstrap && ./configure --prefix=/opt/owamp CFLAGS="-O2 -fcommon" && make && make install \
-      && cd /o/owamp/owamp && sh ./bootstrap && ./configure --prefix=/opt/owamp --with-I2util=/opt/owamp CFLAGS="-O2 -fcommon" && make && make install; } >/tmp/make.log 2>&1 \
+      && cd /o/owamp/owamp && sh ./bootstrap && ./configure --prefix=/opt/owamp --with-I2util=/opt/owamp CFLAGS="-O2 -fcommon" \
+      && make SUBDIRS="owamp owampd owping" && make SUBDIRS="owamp owampd owping" install && ls /opt/owamp/bin/twping /opt/owamp/*bin/twampd; } >/tmp/make.log 2>&1 \
       || { tail -60 /tmp/make.log; exit 1; }
 
 FROM ubuntu:24.04
