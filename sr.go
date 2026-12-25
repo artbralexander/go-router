@@ -73,6 +73,7 @@ func newSR(labels *labelSpace, mrib *MainRIB, dp mplsDataplane) *SR {
 		lo: loopbackIndex, stray: mplsKernelLabels,
 		adjKeep: 30 * time.Minute} // RFC 8402 3.4: a label must not mean something else soon after a flap
 	s.res.Store(srCompute(nil, nil, nil, 0))
+	mrib.onSwitch(s.kick)
 	return s
 }
 
@@ -319,14 +320,21 @@ func (s *SR) Run(ctx context.Context) error {
 	known := map[string]bool{} // the clients that have seen toldParams
 	on := false
 	var prefer [2]bool
+	changes := s.mrib.Subscribe()
+	defer s.mrib.Unsubscribe(changes)
 	for {
+		repaired := s.mrib.Repaired() // sr_rib.go
 		s.mu.Lock()
 		if s.conf != nil && len(s.waiting)+len(s.waitLocal) > 0 && s.takeBlocks() {
 			s.recompute()
 		}
 		s.expireAdjs(time.Now())
 		res, ps := s.res.Load(), s.params.Load()
-		s.syncLFIB(res.lfib)
+		var ldp rlabeler
+		if l := s.ldp.Load(); l != nil {
+			ldp = l.label
+		}
+		s.syncLFIB(res.repaired(repaired, ldp))
 		var tell []func()
 		if ps != toldParams {
 			known, toldParams = map[string]bool{}, ps
@@ -369,11 +377,16 @@ func (s *SR) Run(ctx context.Context) error {
 			f()
 		}
 		s.sweep()
+		var healed <-chan struct{}
+		if len(repaired) > 0 { // until the IGP has given the RIB routes without the failed paths
+			healed = changes
+		}
 		select {
 		case <-ctx.Done():
 			s.finish()
 			return nil
 		case <-s.kicked:
+		case <-healed:
 		case <-tick.C:
 		}
 	}

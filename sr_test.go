@@ -308,6 +308,51 @@ func TestSRLabelers(t *testing.T) {
 	}
 }
 
+// TestSRRepairPaths: a label another router put on follows the RIB to the repair path when
+// the link or the neighbor fails, before the IGP computes again, and back.
+func TestSRRepairPaths(t *testing.T) {
+	t.Parallel()
+	m := newMainRIB(newFakeFIB())
+	s, f, _ := testSR(m)
+	s.configure(testSRParams(), nil, nil)
+	p := pfx("192.0.2.5/32")
+	v := srTestView()
+	v.Nodes["r3"].SRGB = []SRBlock{{30000, 30999}}
+	v.Prefixes[p] = &srPrefix{Paths: []PathNH{{Addr: ip("10.0.0.2"), Ifindex: 2}}, Adverts: []srAdvert{srAd("r5", 5, 20)}}
+	s.publish("isis", v, nil)
+	route := func(nh string, i int) *Route {
+		return &Route{Prefix: p, Proto: "isis", Distance: 115, NextHop: ip(nh), Ifindex: i}
+	}
+	r := route("10.0.0.2", 2)
+	r.repair, r.Backup = true, route("10.0.0.3", 3)
+	m.Set(r)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = s.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	is := func(what string, ifindex int, label uint32) {
+		t.Helper()
+		eventually(t, 4*time.Second, what, func() bool { // less than the manager's tick
+			x, _ := f.get(16005)
+			return len(x) == 1 && x[0].Ifindex == ifindex && slices.Equal(x[0].Out, []uint32{label})
+		})
+	}
+	is("the shortest path", 2, 16005)
+	m.FailLink(2, true)
+	is("link down: the repair path with its neighbor's label", 3, 30005)
+	m.FailLink(2, false)
+	is("link up again", 2, 16005)
+	m.FailNeighbor(2, ip("10.0.0.2"), true)
+	is("neighbor gone", 3, 30005)
+	// the IGP converges: first its view, then its route
+	v2 := *v
+	v2.Prefixes = map[netip.Prefix]*srPrefix{p: {Paths: []PathNH{{Addr: ip("10.0.0.4"), Ifindex: 4}}, Adverts: v.Prefixes[p].Adverts}}
+	v2.NbrNode = map[netip.Addr]string{ip("10.0.0.4"): "r3"}
+	s.publish("isis", &v2, nil)
+	m.Set(route("10.0.0.4", 4))
+	is("converged", 4, 30005)
+}
+
 // ---------------------------------------------------------------- the manager
 
 type srLFIB struct {
