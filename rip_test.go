@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -171,7 +172,10 @@ func (c *ripFakeConn) Recv([]byte) (int, netip.AddrPort, int, error) {
 
 func (c *ripFakeConn) Send(src netip.Addr, dst netip.AddrPort, b []byte) error {
 	b = slices.Clone(b)
-	to := dst.Addr().WithZone("")
+	to := dst.Addr()
+	if to.Zone() != "" { // Go may take it for an interface that is gone, see sendTo
+		return errors.New("destination with a zone")
+	}
 	for _, e := range c.link.ends {
 		d := &e.n.ifs[e.ix]
 		if e.n == c.n || !to.IsMulticast() && to != bcast4 && !d.owns(to) {
