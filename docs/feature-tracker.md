@@ -156,7 +156,7 @@ unchanged. The change that finishes a feature updates its row here.
 | gNMI | `gnxi` | next: Get, Set and Subscribe |
 | Model-driven telemetry | `telemetry ietf subscription` | done ([restconf.md](restconf.md#model-driven-telemetry)): periodic and on change, to gRPC dial-out and HTTP receivers and as RESTCONF event streams |
 | SNMP views, contexts for VRFs and write access | `snmp-server view`, `snmp-server group` | done |
-| CLI macros | `macro name` | wave 4 |
+| [CLI macros](macros.md) | `macro name`, `macro apply` | done. Without the macros that IOS ships with |
 | In-service software upgrade with two supervisors | ISSU, NSF/SSO | no: one machine; graceful restart and HA pairs cover it |
 
 ## Planned additions

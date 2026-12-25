@@ -5099,6 +5099,23 @@ shows what runs; `show startup-config` shows what is saved. The web UI and the H
 to the one it was running, and to the saved one if that fails too; `configure terminal`
 reports the reason as `% Configuration rejected:`.
 
+## CLI macros
+
+Configuration lines under a name, entered with `macro apply`: see [macros.md](macros.md).
+
+```
+macro name desk
+ switchport mode access
+ switchport access vlan $VLAN
+ @
+macro global description TEXT              ! which macros were applied to the router
+interface eth3
+ macro description desk                    ! which macros were applied here
+```
+
+`macro apply NAME [KEYWORD VALUE]...`, `macro trace`, `macro global apply` and `macro global trace` are
+actions of `configure terminal` and never part of the configuration.
+
 ## Role-based CLI
 
 Views, superviews and the privilege levels of commands are explained in

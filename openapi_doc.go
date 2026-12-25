@@ -318,6 +318,7 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/cli/help":           {Sum: "What ? shows in that CLI", Body: "json", In: CLIHostLine{}, Out: CLIHostHelp{}},
 	"POST /api/cli/complete":       {Sum: "What Tab does in that CLI", Body: "json", In: CLIHostLine{}, Out: CLIHostHelp{}},
 	"POST /api/cli/run":            {Sum: "Run CLI lines with the rights of the caller and return the output", Body: "json", In: CLIRun{}, Out: CLIRunResult{}},
+	"GET /api/macros":              {Sum: "CLI macros and where they were applied", Out: MacroStatus{}},
 	"GET /api/roles":               {Sum: "Parser views, privilege levels of commands, levels with an enable secret", Out: RolesStatus{}},
 
 	// interfaces and layer 2
