@@ -55,7 +55,10 @@ func TestEVPNLeaseKernel(t *testing.T) {
 	}
 	run := func(cmd string) string {
 		f := strings.Fields(cmd)
-		out, _ := exec.Command(f[0], f[1:]...).CombinedOutput()
+		out, err := exec.Command(f[0], f[1:]...).CombinedOutput()
+		if err != nil && len(out) == 0 {
+			return err.Error() // no such program, say
+		}
 		return string(out)
 	}
 	if out := run("ip link add po96 type veth peer name lek1"); out != "" {
