@@ -372,6 +372,7 @@ type pppGrant struct {
 	PDPool   string
 	Routes   []pppUserRoute // of both IP versions
 	MTU      int
+	Local    bool // of a user of the configuration, not of the server's
 }
 
 // pppReadGrant reads an Access-Accept for a PPP session. Attributes that mean something

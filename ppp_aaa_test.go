@@ -698,7 +698,7 @@ func TestPPPLogin(t *testing.T) {
 
 func TestPPPLocalUsers(t *testing.T) {
 	t.Parallel()
-	r := newPPPUserRig(t, pppAAAText, nil)
+	r := newPPPUserRig(t, "aaa local authentication attempts max-fail 3\n"+pppAAAText, nil)
 	r.s.mu.Lock()
 	r.s.mute = true
 	r.s.mu.Unlock()
@@ -722,11 +722,11 @@ func TestPPPLocalUsers(t *testing.T) {
 	if u.addr() != "10.8.0.99" {
 		t.Error(u.addr())
 	}
-	// guessing is slowed down, for this user only
-	for range 40 {
+	// guessing ends in a lockout, for this user only
+	for range 5 {
 		r.user("eth1", "ppp4", "bob", "guess", "pap").login()
 	}
-	if w := r.why(); strings.Contains(w, "no such local user") {
+	if w := r.why(); !strings.Contains(w, "locked out") {
 		t.Errorf("no lockout: %s", w)
 	}
 	if !r.user("eth1", "ppp5", "alice", "Al1ce-secret", "pap").login() {
@@ -797,7 +797,7 @@ func TestPPPGrants(t *testing.T) {
 		"dora": {pw: "p", attrs: []radiusAttr{pppAddr("10.70.0.5"), ms(radMSPrimaryDNS, "10.70.0.53"), ms(radMSPrimaryDNS+1, "10.70.0.54"),
 			pppPfx(radFramedPrefix6, "2001:db8:70::/64"), pppPfx(radDelegatedPrefix, "2001:db8:7000::/48"), {radFramedRoute, []byte("10.71.0.0/16 0.0.0.0 5")},
 			{radFramedRoute, []byte("10.72.3.0")}, {radFramedRoute6, []byte("2001:db8:7100::/48 ::")}, pppInt(radFramedMTU, 1400), pppInt(radSessionTimeout, 3600), pppInt(radIdleTimeout, 60),
-			pppInt(radAcctInterim, 300), {radClass, []byte("gold")}, {radClass, []byte("two")}, {radVendorSpecific, radiusCiscoAVPair("ip:sub-qos-policy-in=X")}}},
+			pppInt(radInterimEvery, 300), {radClass, []byte("gold")}, {radClass, []byte("two")}, {radVendorSpecific, radiusCiscoAVPair("ip:sub-qos-policy-in=X")}}},
 		"pool":  {pw: "p", attrs: []radiusAttr{{radFramedPool, []byte("STAFF")}, {radFramedPool6, []byte("P6")}, {radDelegatedPool, []byte("PD6")}}},
 		"nopo":  {pw: "p", attrs: []radiusAttr{{radFramedPool, []byte("NONE")}}},
 		"mine":  {pw: "p", attrs: []radiusAttr{pppAddr("10.55.0.1")}},
@@ -918,7 +918,7 @@ func TestPPPSameUserAgain(t *testing.T) {
 func TestPPPLimitsAndInterim(t *testing.T) {
 	t.Parallel()
 	r := newPPPUserRig(t, pppAAAText, map[string]pppRadUser{
-		"dora": {pw: "p", attrs: []radiusAttr{pppInt(radSessionTimeout, 100), pppInt(radAcctInterim, 60)}},
+		"dora": {pw: "p", attrs: []radiusAttr{pppInt(radSessionTimeout, 100), pppInt(radInterimEvery, 60)}},
 		"idle": {pw: "p", attrs: []radiusAttr{pppInt(radIdleTimeout, 50)}}, "busy": {pw: "p", attrs: []radiusAttr{pppInt(radIdleTimeout, 50)}}, "late": {pw: "p"}})
 	up := func(dev, n string) *pppUser { return r.user("eth1", dev, n, "p", "pap").up() }
 	dora, idle, busy := up("ppp1", "dora"), up("ppp2", "idle"), up("ppp3", "busy")

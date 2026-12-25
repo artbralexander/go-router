@@ -109,6 +109,7 @@ type pppSess struct {
 	Acct   vpnSession
 	In     espUsage
 	Out    espUsage
+	who    string // the user as the owner of addresses
 	why    string // of the end that the router decided
 	killed time.Time
 	had    [3]netip.Prefix // what it had when another session took it
@@ -621,7 +622,7 @@ func pppEntitle(l *pppLine, plan *pppPlan, q pppAsk, v pppVerdict) (g pppGrant, 
 			}
 			own.Class, own.Interim = g.Class, g.Interim
 			own.Addr6, own.Pool6 = netip.Addr{}, "" // single addresses, for VPN clients
-			return pppGrant{vpnGrant: own}, nil
+			return pppGrant{vpnGrant: own, Local: true}, nil
 		default:
 			if v.Reply == nil { // RADIUS grants with the login only
 				continue
@@ -650,6 +651,9 @@ func (x *pppAAA) admit(l *pppLine, plan *pppPlan, q pppAsk, v pppVerdict, g pppG
 	now := x.now()
 	s := &pppSess{ID: newAuditID()[:16], Line: l, User: q.User, Kind: q.Kind, Device: device, Port: q.unit(), PID: pid, Calling: ikePrintable(q.Calling),
 		Method: v.Method, Radius: v.Reply != nil, Grant: g, MTU: l.MTU, Limit: l.Limit, Idle: l.Idle, Begun: now}
+	if s.who = q.User; !s.Radius || g.Local { // DOMAIN\\alice of a Windows client is alice
+		s.who = q.localName()
+	}
 	if g.MTU > 0 && g.MTU < s.MTU {
 		s.MTU = g.MTU
 	}
@@ -687,7 +691,7 @@ func (x *pppAAA) admit(l *pppLine, plan *pppPlan, q pppAsk, v pppVerdict, g pppG
 	}
 	for _, o := range old {
 		why := vpnWhyTaken
-		if o.User == s.User {
+		if o.who == s.who {
 			why = vpnWhyAgain
 		}
 		o.had = o.addrs()
@@ -719,14 +723,14 @@ func (x *pppAAA) number(s *pppSess, plan *pppPlan) (old []*pppSess, err error) {
 			if len(x.owner) >= pppOwnersMax {
 				x.owner = map[string]string{}
 			}
-			x.owner[k] = s.User
+			x.owner[k] = s.who
 		}
 		for _, o := range x.sess {
 			for _, c := range o.claims() {
 				if !c.P.IsValid() || o.Line.VRF != l.VRF || !c.P.Overlaps(p) {
 					continue
 				}
-				if c.Own && o.User != s.User {
+				if c.Own && o.who != s.who {
 					return pppClaim{}, fmt.Errorf("%s is in use by user %s, whose own it is too (%s)", p, o.User, o.Device)
 				}
 				if !slices.Contains(old, o) {
@@ -792,7 +796,7 @@ func (x *pppAAA) fromPool(s *pppSess, plan *pppPlan) (pppClaim, error) {
 		}
 	}
 	for u, g := range plan.Grants {
-		if u != s.User {
+		if u != s.who {
 			taken[g.Addr4] = true
 		}
 	}
@@ -801,7 +805,7 @@ func (x *pppAAA) fromPool(s *pppSess, plan *pppPlan) (pppClaim, error) {
 		n := (x.next[at] + i) % len(pool)
 		a := pool[n]
 		k := pppKey(l.VRF, a)
-		if o := x.owner[k]; taken[a] || plan.Own[k] || plan.Other[k] != "" || o != "" && o != s.User {
+		if o := x.owner[k]; taken[a] || plan.Own[k] || plan.Other[k] != "" || o != "" && o != s.who {
 			continue
 		}
 		x.next[at] = n + 1
