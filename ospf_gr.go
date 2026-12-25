@@ -102,7 +102,7 @@ func (o *OSPF) grTick(now time.Time) {
 		o.grExit(why)
 		return
 	}
-	if o.grReformed(now) {
+	if !o.notYet && o.grReformed(now) {
 		o.grExit("adjacencies re-formed")
 	}
 }

@@ -2397,6 +2397,9 @@ Things to know:
 - When the protocol or the OSPFv3 address family was removed from the configuration before
   the start, its kept routes are deleted at the end of startup (`graceful restart: no longer
   configured proto=...`).
+- The restart (of OSPF, OSPFv3 and IS-IS) is not over while the kernel has not answered yet
+  which interfaces there are (log: `interface not ready, will retry ... waiting for the
+  kernel`); the kept routes stay meanwhile, at most until the grace period ends.
 - While restarting, OSPF routes are not in the RIB (the kernel keeps them): `show ip route
   ospf` is empty for a second or two, and redistribution of OSPF into BGP waits too. BGP's
   own restart sweep waits for the OSPF restart.
