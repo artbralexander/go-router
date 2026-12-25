@@ -157,8 +157,8 @@ func TestTERoutes(t *testing.T) {
 	down()
 	plain := &Route{Prefix: pfx("192.0.2.4/32"), NextHop: ip("10.0.1.3"), Ifindex: 1, Proto: "ospf", Distance: 110, Metric: 20}
 	auto := *plain
-	auto.NextHop, auto.Ifindex, auto.Backup = ip("192.0.2.4"), 9, plain
-	behind := &Route{Prefix: pfx("192.0.2.5/32"), NextHop: ip("192.0.2.4"), Ifindex: 9, Proto: "ospf", Distance: 110, Metric: 30,
+	auto.NextHop, auto.Ifindex, auto.Backup, auto.repair = ip("192.0.2.4"), 9, plain, true
+	behind := &Route{Prefix: pfx("192.0.2.5/32"), NextHop: ip("192.0.2.4"), Ifindex: 9, Proto: "ospf", Distance: 110, Metric: 30, repair: true,
 		Backup: &Route{Prefix: pfx("192.0.2.5/32"), NextHop: ip("10.0.1.3"), Ifindex: 1, Proto: "ospf", Distance: 110, Metric: 30}}
 	m.Set(&auto)
 	m.Set(behind)
@@ -168,6 +168,7 @@ func TestTERoutes(t *testing.T) {
 	m.Set(&Route{Prefix: pfx("198.51.101.0/24"), NextHop: ip("192.0.2.5"), Proto: "bgp", Distance: 200, Labels: []uint32{77}, lu: true})
 	// down: everything goes the IGP's way
 	want("192.0.2.4/32", "10.0.1.3", 1)
+	want("192.0.2.5/32", "10.0.1.3", 1)
 	want("203.0.113.0/24", "10.0.1.3", 1)
 	want("198.51.100.0/24", "10.0.1.3", 1)
 	up(100)

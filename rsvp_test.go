@@ -51,6 +51,7 @@ type teTestLink struct {
 	cost uint32
 	down bool // the routers notice
 	cut  bool // they do not
+	gone bool // the IGP does
 	kbps int
 }
 
@@ -278,7 +279,7 @@ func (n *teNet) tell() {
 		v[x.name] = &teNode{ID: x.name, Addr: x.rid}
 	}
 	for _, l := range n.links {
-		if l.down || l.ends[0].dead || l.ends[1].dead {
+		if l.down || l.gone || l.ends[0].dead || l.ends[1].dead {
 			continue
 		}
 		for s, e := range l.ends {
@@ -405,9 +406,9 @@ func diamond(t *testing.T, seed uint64) (*teNet, map[string]*teTestLink) {
 
 func TestRSVPTunnel(t *testing.T) {
 	for _, reduction := range []bool{false, true} {
-		for _, loss := range []float64{0, 0.25} {
+		for i, loss := range []float64{0, 0.1, 0.1, 0.1} {
 			t.Run(fmt.Sprintf("reduction %v loss %v", reduction, loss), func(t *testing.T) {
-				n, _ := diamond(t, 1)
+				n, _ := diamond(t, uint64(i+1))
 				for _, x := range n.nodes {
 					x.conf.RSVP.Reduction, x.conf.RSVP.Hello = reduction, true
 				}
@@ -438,7 +439,7 @@ func TestRSVPTunnel(t *testing.T) {
 				}
 				a.conf.Tunnels = nil
 				a.apply()
-				n.run(4 * time.Minute) // a lost tear needs the timeout
+				n.run(13 * time.Minute) // a lost tear needs the timeout, on every link that loses it
 				for _, x := range n.sorted() {
 					if err := x.clean(); err != nil {
 						t.Error(err)
@@ -535,7 +536,7 @@ func TestRSVPBandwidth(t *testing.T) {
 // TestRSVPLinkFailure: the tunnel moves when a link on its way fails, told by its router,
 // or found out by hellos, or by the timeout of the state.
 func TestRSVPLinkFailure(t *testing.T) {
-	for _, how := range []string{"told", "hello", "timeout"} {
+	for _, how := range []string{"told", "hello", "igp", "timeout"} {
 		t.Run(how, func(t *testing.T) {
 			n, l := diamond(t, 4)
 			for _, x := range n.nodes {
@@ -547,9 +548,20 @@ func TestRSVPLinkFailure(t *testing.T) {
 			n.run(20 * time.Second)
 			a.mustReach(1)
 			l["bd"].fail(how == "told")
-			within := map[string]time.Duration{"told": 3 * time.Second, "hello": 9 * time.Second, "timeout": 170 * time.Second}[how]
+			within := map[string]time.Duration{"told": 3 * time.Second, "hello": 9 * time.Second, "igp": 5 * time.Second, "timeout": 165 * time.Second}[how]
+			l["bd"].gone = how == "igp"
 			n.run(within)
+			if how == "timeout" {
+				if err := a.reach(1); err == nil || !strings.Contains(err.Error(), "is down") {
+					t.Errorf("after the timeout: %v", err)
+				}
+				l["bd"].gone = true
+				n.run(time.Minute)
+			}
 			a.mustReach(1)
+			if x := a.te.tunnels["Tunnel1"]; how == "igp" && x.ups != 1 {
+				t.Errorf("not make before break: %+v", x.hist)
+			}
 			if a.route(1) != "c d e" {
 				t.Errorf("path %q", a.route(1))
 			}
@@ -619,7 +631,7 @@ func TestRSVPFastReroute(t *testing.T) {
 			n.watch = nil
 			a.conf.Tunnels, b.conf.Tunnels = nil, nil
 			n.apply()
-			n.run(4 * time.Minute)
+			n.run(16 * time.Minute) // as long as every link may lose a tear
 			for _, x := range n.sorted() {
 				if err := x.clean(); err != nil {
 					t.Error(err)

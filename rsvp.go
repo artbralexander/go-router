@@ -229,7 +229,7 @@ func (e *rsvpEngine) all() []*rsvpLSP {
 		}
 	}
 	slices.SortFunc(out, func(a, b *rsvpLSP) int {
-		return cmp.Or(a.Session.Dst.Compare(b.Session.Dst), cmp.Compare(a.Session.Tunnel, b.Session.Tunnel), cmp.Compare(a.Session.Ext, b.Session.Ext),
+		return cmp.Or(a.Session.compare(b.Session),
 			a.Sender.Addr.Compare(b.Sender.Addr), cmp.Compare(a.Sender.LSP, b.Sender.LSP))
 	})
 	return out
@@ -378,7 +378,7 @@ func (e *rsvpEngine) squeeze(now time.Time, i *rsvpIface, spare *rsvpSession) {
 			if spare != nil && s == *spare || b.rate == 0 {
 				continue
 			}
-			if worst == nil || b.hold > wb.hold || b.hold == wb.hold && (b.rate < wb.rate || b.rate == wb.rate && s.less(*worst)) {
+			if worst == nil || b.hold > wb.hold || b.hold == wb.hold && (b.rate < wb.rate || b.rate == wb.rate && s.compare(*worst) < 0) {
 				worst, wb = &s, b
 			}
 		}
@@ -394,8 +394,8 @@ func (e *rsvpEngine) squeeze(now time.Time, i *rsvpIface, spare *rsvpSession) {
 	}
 }
 
-func (s rsvpSession) less(o rsvpSession) bool {
-	return cmp.Or(s.Dst.Compare(o.Dst), cmp.Compare(s.Tunnel, o.Tunnel), cmp.Compare(s.Ext, o.Ext)) < 0
+func (s rsvpSession) compare(o rsvpSession) int {
+	return cmp.Or(s.Dst.Compare(o.Dst), cmp.Compare(s.Tunnel, o.Tunnel), cmp.Compare(s.Ext, o.Ext))
 }
 
 // ---------------------------------------------------------------- paths from here
@@ -508,11 +508,16 @@ func (e *rsvpEngine) arm(now time.Time, t *rsvpTimer, to netip.Addr, ref rsvpOut
 	if !e.reduces(to) {
 		return nil
 	}
+	e.identify(now, t, ref)
+	return t.id
+}
+
+// identify gives a message an ID, which the neighbor acknowledges.
+func (e *rsvpEngine) identify(now time.Time, t *rsvpTimer, ref rsvpOutRef) {
 	e.lastID++
-	t.id = &rsvpMsgID{Flags: rsvpAckDesired, Epoch: e.epoch, ID: e.lastID}
+	t.id, t.acked, t.tries = &rsvpMsgID{Flags: rsvpAckDesired, Epoch: e.epoch, ID: e.lastID}, false, 0
 	t.retry = now.Add(rsvpRetryFirst)
 	e.out[e.lastID] = ref
-	return t.id
 }
 
 func (e *rsvpEngine) disarm(t *rsvpTimer) {

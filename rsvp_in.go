@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+	"maps"
 	"net/netip"
 	"slices"
 	"time"
@@ -591,12 +593,24 @@ func (e *rsvpEngine) Tick(now time.Time) {
 				continue
 			}
 		}
-		e.due(now, &l.pathOut, l.Next, func() { e.sendPath(l) })
+		e.due(now, &l.pathOut, l.Next, rsvpOutRef{lsp: l})
 	}
+	var ks []rsvpGroupKey // in a fixed order
 	for k, t := range e.groups {
-		e.due(now, t, k.prev, func() { e.sendResv(k) })
+		if t.due(now) {
+			ks = append(ks, k)
+		}
 	}
-	for a, n := range e.nbrs {
+	slices.SortFunc(ks, func(a, b rsvpGroupKey) int {
+		return cmp.Or(a.s.compare(b.s), a.prev.Compare(b.prev))
+	})
+	for _, k := range ks {
+		if t := e.groups[k]; t != nil {
+			e.due(now, t, k.prev, rsvpOutRef{group: k})
+		}
+	}
+	for _, a := range slices.SortedFunc(maps.Keys(e.nbrs), netip.Addr.Compare) {
+		n := e.nbrs[a]
 		if !busy[a] && now.Sub(n.seen) > e.lifetime(e.conf.Refresh) {
 			delete(e.nbrs, a)
 			continue
@@ -629,14 +643,22 @@ func (e *rsvpEngine) Tick(now time.Time) {
 	}
 }
 
-func (e *rsvpEngine) due(now time.Time, t *rsvpTimer, to netip.Addr, send func()) {
-	if t.id != nil && !t.acked && !t.retry.IsZero() && !now.Before(t.retry) {
+func (t *rsvpTimer) retryDue(now time.Time) bool {
+	return t.id != nil && !t.acked && !t.retry.IsZero() && !now.Before(t.retry)
+}
+
+func (t *rsvpTimer) due(now time.Time) bool {
+	return t.retryDue(now) || !t.next.IsZero() && !now.Before(t.next)
+}
+
+func (e *rsvpEngine) due(now time.Time, t *rsvpTimer, to netip.Addr, ref rsvpOutRef) {
+	if t.retryDue(now) {
 		if t.tries++; t.tries > rsvpRetryMax {
 			t.retry = time.Time{} // the ordinary refresh goes on
 		} else {
 			t.retry = now.Add(rsvpRetryFirst << t.tries)
 			e.count.Retransmitted++
-			send()
+			e.resend(ref)
 			return
 		}
 	}
@@ -648,5 +670,8 @@ func (e *rsvpEngine) due(now time.Time, t *rsvpTimer, to netip.Addr, send func()
 		n.list = append(n.list, rsvpMsgID{Epoch: t.id.Epoch, ID: t.id.ID})
 		return
 	}
-	send()
+	if t.id == nil && (ref.lsp == nil || !ref.lsp.Repair) && e.reduces(to) { // it told so after the first message
+		e.identify(now, t, ref)
+	}
+	e.resend(ref)
 }

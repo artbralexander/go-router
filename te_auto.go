@@ -164,7 +164,7 @@ func teAutoroute(as []teAutoArea, routes map[netip.Prefix]*Route, ends func(neti
 			}
 			plain, cp := *r, *r
 			plain.Backup = nil
-			cp.Backup, cp.repair, cp.Onlink, cp.Labels, cp.Alt = &plain, false, false, nil, nil
+			cp.Backup, cp.repair, cp.Onlink, cp.Labels, cp.Alt = &plain, true, false, nil, nil // the RIB takes the backup when the tunnel is down
 			for n, i := range via[:min(len(via), maxNextHops)] {
 				if t := a.tuns[i]; n == 0 {
 					cp.NextHop, cp.Ifindex = t.Tail, t.Index

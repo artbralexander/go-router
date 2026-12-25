@@ -76,7 +76,7 @@ func TestTEFirewallAndPolicer(t *testing.T) {
 
 // TestTEVPPReasons: a port stays in VPP only with VPP's label table.
 func TestTEVPPReasons(t *testing.T) {
-	const conf = "dataplane vpp\n port vpp1 af-packet eth9\n!\n%BACK%mpls traffic-eng tunnels\ninterface vpp1\n ip address 10.0.0.1 255.255.255.0\n mpls traffic-eng tunnels\n"
+	const conf = "dataplane vpp\n port vpp1 af-packet eth9\n!\nrouter-id 192.0.2.1\n%BACK%mpls traffic-eng tunnels\ninterface vpp1\n ip address 10.0.0.1 255.255.255.0\n mpls traffic-eng tunnels\n"
 	for back, want := range map[string]string{"": "mpls traffic-eng tunnels: mpls forwarding backend linux", "mpls forwarding backend vpp\n": "",
 		"mpls forwarding backend ebpf-tc\n": "mpls traffic-eng tunnels: mpls forwarding backend ebpf-tc"} {
 		c, err := parseIOS(strings.Replace(conf, "%BACK%", back, 1))

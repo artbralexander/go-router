@@ -192,9 +192,10 @@ func addTEGrammar(g map[string]*cliNode) {
 		return func(b *iosB, v int) { b.teTunnel().ARMetric = &TEAutoMetric{rel, v} }
 	}
 	relNode := param("RELATIVE", "What to add to the IGP metric, -10 to 10").set(func(b *iosB, t []string) error {
-		v, err := strconv.Atoi(t[5])
+		last := t[len(t)-1]
+		v, err := strconv.Atoi(last)
 		if err != nil {
-			return fmt.Errorf("%q is not a number", t[5])
+			return fmt.Errorf("%q is not a number", last)
 		}
 		metric(true)(b, v)
 		return nil

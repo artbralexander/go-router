@@ -84,7 +84,8 @@ func (t *TE) syncTunnels(now time.Time, pathsNew bool) {
 			want[c.Name] = c
 		}
 	}
-	for n, x := range t.tunnels {
+	for _, n := range slices.Sorted(maps.Keys(t.tunnels)) {
+		x := t.tunnels[n]
 		c, ok := want[n]
 		if !ok || c.Problem != "" || c.Tail != x.conf.Tail || c.ID != x.conf.ID {
 			for _, p := range x.paths() {
@@ -121,9 +122,13 @@ func teSignalled(c TETunnel) TETunnel {
 	return c
 }
 
-// topologyChanged lets tunnels that wait for a path look again.
+// topologyChanged lets tunnels that wait for a path look again, and those whose path has a
+// link that nobody advertises any more look for another one.
 func (t *TE) topologyChanged() {
 	for _, x := range t.tunnels {
+		if x.cur != nil && x.next == nil && x.move == "" && t.costNow(x) == ^uint64(0) {
+			x.move, x.retry = "a link of the path is gone from the topology", time.Unix(1, 0)
+		}
 		if x.cur == nil && x.next == nil && x.retry.After(time.Time{}) {
 			x.retry = time.Unix(1, 0) // at the next tick
 		}

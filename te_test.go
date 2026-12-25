@@ -232,6 +232,9 @@ func TestTEISISNetwork(t *testing.T) {
 		}
 		s := n.rtrs[len(n.rtrs)-1].s
 		s.te = labTE(names...)
+		tc := *s.te.conf
+		tc.RID = map[string]netip.Addr{"isis": netip.MustParsePrefix(ifs[0].addr).Addr()} // the test's routers share a router ID
+		s.te.configure(time.Now(), &tc)
 		s.teAttach()
 		tes[cfg.Hostname] = s.te
 		return x
