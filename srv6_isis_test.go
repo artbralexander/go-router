@@ -35,18 +35,19 @@ func TestSRv6ISISBytes(t *testing.T) {
 		}
 	}
 	name := func(s sysID) string { return hex.EncodeToString(s[:]) }
+	lan3 := sysID{0, 0, 0, 0, 0, 3} // the LAN form names its neighbor itself
 	var info isisSRv6Info
 	info.add(append(append(parseTLVs(isisSRv6Cap(ip("10.255.0.1"))),
 		tlv{tlvSRv6Locator, append([]byte{0, 0}, isisLocatorEntry(l, &end)...)}),
-		tlv{tlvExtISReach, isisNbrEntries([7]byte{0, 0, 0, 0, 0, 2}, 10, [][]byte{isisEndXSub(x, nil), isisEndXSub(x, &lan)})[0]}), name)
+		tlv{tlvExtISReach, isisNbrEntries([7]byte{0, 0, 0, 0, 0, 2}, 10, [][]byte{isisEndXSub(x, nil), isisEndXSub(x, &lan3)})[0]}), name)
 	if !info.Capable || !slices.Equal(info.Algos, []uint8{0}) || info.MSD[msdSRv6MaxSL] != srv6MSD || len(info.Locators) != 1 || len(info.Adj) != 2 {
 		t.Fatalf("%+v", info)
 	}
 	if g := info.Locators[0]; g.Prefix != l.Prefix || len(g.SIDs) != 1 || g.SIDs[0].SID != end.SID || g.SIDs[0].Func != 16 || g.SIDs[0].Name != "End" {
 		t.Errorf("%+v", g)
 	}
-	for _, g := range info.Adj {
-		if g.SID != x.SID || g.Neighbor != "000000000002" || g.Name != "End.X" {
+	for i, g := range info.Adj {
+		if g.SID != x.SID || g.Neighbor != []string{"000000000002", "000000000003"}[i] || g.Name != "End.X" {
 			t.Errorf("%+v", g)
 		}
 	}
