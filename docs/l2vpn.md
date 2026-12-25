@@ -214,6 +214,8 @@ With `sequencing` in the class the L2-specific sublayer is used, and Linux needs
 `l2spec_type default` and `seq`. A manual pseudowire is up while its circuit is; `l2tp
 hello CLASS` keeps a control connection to the peer as a keepalive, when the peer has
 one too.
+It stays up when the route to the peer goes, but needs that route to come up: until there is
+one, the router tries again every few seconds.
 
 ### Security
 

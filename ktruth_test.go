@@ -610,6 +610,9 @@ func (raw ktRaw) normalise() ktState {
 		if q["kind"] == "clsact" && raw.Filters[str(q["dev"])] == "" {
 			continue // the anchor many features share: nobody removes it, and empty it does nothing
 		}
+		if o, ok := q["options"].(map[string]any); ok && q["kind"] == "fq_codel" && str(q["handle"]) == "0:" {
+			delete(o, "quantum") // the kernel's own queue: the MTU its device had when it was made
+		}
 		add("tc", "qdisc %s dev %s handle %s parent %s root %v options %s", str(q["kind"]), str(q["dev"]), str(q["handle"]), str(q["parent"]), q["root"], str(q["options"]))
 	}
 	for dev, text := range raw.Filters {
@@ -668,14 +671,14 @@ func (raw ktRaw) normalise() ktState {
 		add("bridge", "vlan %s", str(r))
 	}
 	for _, r := range dec(raw.FDB) {
-		// The kernel joins IPv6's groups when an interface is made or gets an address, and
-		// leaves them when it goes down: on one that is down they tell which came first.
+		// The kernel joins groups when an interface is made or gets an address or a protocol,
+		// and leaves them when it goes down: on one that is down they tell which came first.
 		// AllDRouters is for the designated router of a segment: a matter of time, not of
 		// configuration.
 		if m := str(r["mac"]); m == "33:33:00:00:00:06" || m == "01:00:5e:00:00:06" {
 			continue
 		}
-		groups := down[str(r["ifname"])] && strings.HasPrefix(str(r["mac"]), "33:33:")
+		groups := down[str(r["ifname"])] && (strings.HasPrefix(str(r["mac"]), "33:33:") || strings.HasPrefix(str(r["mac"]), "01:00:5e:"))
 		if r["state"] == "permanent" && physical[str(r["ifname"])] && !groups {
 			delete(r, "flags")
 			add("bridge", "fdb %s", str(r))
