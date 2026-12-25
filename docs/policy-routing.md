@@ -261,6 +261,10 @@ track 11 list boolean or
 | `track N list boolean and` | every `object M` is up (`object M not`: is down) |
 | `track N list boolean or` | at least one object is |
 
+A list with an interface object whose link the kernel has not told about yet, which happens
+only while the router starts on a busy machine, stays down until it has, also with `not`,
+unless its other objects decide it.
+
 `delay up S` and `delay down S` (0-180 seconds, in either order) hold a change back: the
 object reports up only after it has been up for S seconds, and the same for down. A change
 that does not last that long is never reported. This dampens a flapping probe. Lists use

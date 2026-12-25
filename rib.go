@@ -285,7 +285,7 @@ func (m *MainRIB) Reassert(p netip.Prefix) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if e := m.table[p]; e != nil && e.inst != nil && e.inst.Proto == "static" && e.inst.Ifindex != 0 && m.fib != nil {
-		if err := m.fib.Replace(e.inst); err != nil {
+		if err := m.program(e, e.inst, m.fib.Replace); err != nil {
 			m.logFIB(p, e.inst, err)
 			e.inst = nil
 		}
@@ -479,7 +479,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	}
 	// The kernel keys a route by table, prefix and metric, not by protocol: the replace
 	// swaps a route of another protocol in place, with no moment without a route.
-	if err := m.fib.Replace(want); err != nil {
+	if err := m.program(e, want, m.fib.Replace); err != nil {
 		if inst != nil && inst.Proto == want.Proto {
 			inst = nil
 		}
