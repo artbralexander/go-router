@@ -11,7 +11,7 @@ import (
 // forwarding lists the VTEPs whose port is up and not blocked.
 func (r *mhRig) forwarding() (out []string) {
 	for _, a := range []string{vA, vB, vC} {
-		if n := r.nodes[a]; n != nil && n.up["po1"] && !n.dp.blocked["po1"] && len(n.e.mh.segs) > 0 {
+		if n := r.nodes[a]; n != nil && n.up["po1"] && !n.dp.blocked["po1"] && len(n.e.mh.segs) > 0 && !n.dp.dead && (n.dp.lease.IsZero() || r.clock.Before(n.dp.lease)) {
 			out = append(out, a)
 		}
 	}
@@ -36,13 +36,18 @@ func (r *mhRig) pass(d time.Duration) {
 	for ; d > 0; d -= 50 * time.Millisecond {
 		r.clock = r.clock.Add(50 * time.Millisecond)
 		for _, n := range r.nodes {
-			n.e.mh.run()
+			if !n.frozen {
+				n.e.mh.run()
+			}
 		}
 		check()
 		r.sync()
 		check()
 		if r.clock.UnixMilli()%2000 == 0 {
 			for _, n := range r.nodes {
+				if n.frozen {
+					continue
+				}
 				n.e.pollLocal()
 			}
 			r.sync()
@@ -97,6 +102,8 @@ func TestEVPNSingleActive(t *testing.T) {
 	r.hear(vC, "s1", "02:00:00:00:00:cc")
 	r.pass(2 * time.Second)
 	r.link(vB, "po1", false)
+	r.wantForwarder("link down, for a moment")
+	r.pass(mhLostMargin)
 	r.wantForwarder("link down", vA)
 	r.want("link down", map[string]string{vA: "po1 (synced)", vB: vA, vC: vA})
 	if a := r.nodes[vA].dp.announced; !slices.Equal(a, []string{"po1 02:00:00:00:00:cc"}) {
@@ -118,6 +125,7 @@ func TestEVPNSingleActive(t *testing.T) {
 	r.off[vB] = true
 	delete(r.nodes[vB].up, "po1")
 	r.sync()
+	r.pass(mhLostMargin)
 	r.wantForwarder("session lost", vA)
 	r.want("session lost", map[string]string{vA: "po1 (synced)", vC: vA})
 }
@@ -136,6 +144,8 @@ func TestEVPNSingleActiveKeepsMACs(t *testing.T) {
 			}
 		}
 	}
+	a.mh.run()
+	r.clock = r.clock.Add(mhLostMargin)
 	a.mh.run()
 	r.want("VTEP lost", map[string]string{vA: "po1 (synced)"})
 	// a MAC that was withdrawn long before is not brought back
@@ -230,6 +240,8 @@ func TestEVPNMPLSSingleActive(t *testing.T) {
 		}
 	}
 	r.link(vB, "po1", false)
+	r.wantForwarder("link down, for a moment")
+	r.pass(mhLostMargin)
 	r.wantForwarder("link down", vA)
 	r.pass(2 * time.Second)
 	for _, v := range []string{vB, vC} {

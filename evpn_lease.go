@@ -1,0 +1,363 @@
+package main
+
+import (
+	"sync/atomic"
+	"time"
+)
+
+// What a designated forwarder leaves behind when its daemon dies or stands still. The
+// kernel goes on forwarding on its ports, while the other VTEPs of the segment elect a new
+// forwarder: two at once are a loop on a single-active segment, and every broadcast twice
+// on an all-active one. So what only the forwarder may do goes through a gate in the
+// port's classifier, which closes by itself. There are two ways to lose a daemon, and the
+// other VTEPs notice them at very different speeds:
+//
+//   - The process ends. The kernel closes its TCP sessions at once, BGP neighbors drop its
+//     EVPN routes (they are never kept by graceful restart: grFwdFamily), and another VTEP
+//     takes over within milliseconds. No timer is that short. The gate is therefore a tail
+//     call through a program array that only this process holds: when the last file
+//     descriptor of such a map closes, the kernel empties it, whatever ended the process.
+//     A program that finds no program to call drops the frame. A new forwarder also waits
+//     mhLostMargin when the old one is gone.
+//   - The process stands still (stopped, starved, a deadlock). Its sessions stay up until a
+//     neighbor's timer ends them, up to minutes later, and it is right to go on forwarding
+//     until then, because nobody else does. The gate has an end, a time of the kernel's
+//     monotonic clock that this file keeps moving: it is before the earliest moment at
+//     which a neighbor may give this router up. That follows from what was really sent, and
+//     from the timers in use: BGP hold time, BFD, the dead interval or hold time of the
+//     IGPs, LDP with MPLS.
+//
+// A gate that ran out is not opened just because the daemon runs again. Others may have
+// taken over, and the routes here are from before: the segments go through doubt first.
+//
+// A planned stop needs neither: it takes the segments' links down first (leaveSegments).
+
+const (
+	// between the loss of the forwarder and taking over: its kernel empties the program
+	// array from a work queue, after the TCP sessions are closed
+	mhLostMargin = 50 * time.Millisecond
+	// without a neighbor that could give this router up
+	leaseMax = 3 * time.Minute
+	// a new gate, before the first renewal
+	leaseFirst = 3 * time.Second
+	// how long the segments wait for a BGP session after the gate ran out
+	doubtMax = time.Minute
+)
+
+// leaseLast is when some timer of others was last fed by this router.
+type leaseLast struct {
+	at    time.Time     // the last message
+	wait  time.Duration // what the neighbor waits after it
+	every time.Duration // how often messages go
+	who   string
+}
+
+// end is when the lease must be over: earlier than the neighbor's timer by a twentieth,
+// for clocks that differ, but late enough for the next message of a daemon that runs.
+func (l leaseLast) end() time.Time {
+	margin := l.wait / 20
+	if room := (l.wait - l.every) / 2; room < margin {
+		margin = max(room, 0)
+	}
+	return l.at.Add(l.wait - margin)
+}
+
+type leaseEnd struct {
+	t   time.Time
+	why string
+}
+
+// leaseWatch asks the protocols. One that is busy keeps its last answer: if it hangs, the
+// lease ends with what it sent last.
+type leaseWatch struct {
+	r    *Router
+	mpls bool
+	last map[string]leaseEnd
+}
+
+// ask runs read under a lock of the protocol, if it can be had now.
+func (w *leaseWatch) ask(name string, locked bool, read func() []leaseLast) {
+	if !locked {
+		return
+	}
+	delete(w.last, name)
+	for _, l := range read() {
+		if e := l.end(); w.last[name].t.IsZero() || e.Before(w.last[name].t) {
+			w.last[name] = leaseEnd{e, l.who}
+		}
+	}
+}
+
+func (w *leaseWatch) end(now time.Time) leaseEnd {
+	r := w.r
+	if w.last == nil {
+		w.last = map[string]leaseEnd{}
+	}
+	if r.bgp != nil {
+		w.ask("bgp", true, r.bgp.leaseLast)
+	}
+	if b := r.bfd; b != nil {
+		b.mu.Lock() // never held for long
+		w.ask("bfd", true, b.leaseLast)
+		b.mu.Unlock()
+	}
+	if o := r.ospf; o != nil {
+		ok := o.mu.TryLock()
+		w.ask("ospf", ok, o.leaseLast)
+		if ok {
+			o.mu.Unlock()
+		}
+	}
+	for name, o := range map[string]*OSPF6{"ospfv3": r.ospf6, "ospfv3 ipv4": r.ospf6v4} {
+		if o != nil {
+			ok := o.mu.TryLock()
+			w.ask(name, ok, o.leaseLast)
+			if ok {
+				o.mu.Unlock()
+			}
+		}
+	}
+	if s := r.isis; s != nil {
+		ok := s.mu.TryLock()
+		w.ask("isis", ok, s.leaseLast)
+		if ok {
+			s.mu.Unlock()
+		}
+	}
+	if l := r.ldp; l != nil && w.mpls {
+		ok := l.mu.TryLock()
+		w.ask("ldp", ok, l.leaseLast)
+		if ok {
+			l.mu.Unlock()
+		}
+	}
+	out := leaseEnd{now.Add(leaseMax), "no neighbor watches this router"}
+	for _, e := range w.last {
+		if e.t.Before(out.t) {
+			out = e
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------- the protocols
+
+// leaseBase makes times of the monotonic clock fit an atomic integer.
+var leaseBase = time.Now()
+
+// sentStamp is the time of a session's last message.
+type sentStamp struct{ v atomic.Int64 }
+
+func (s *sentStamp) set(t time.Time) { s.v.Store(int64(t.Sub(leaseBase))) }
+func (s *sentStamp) get() time.Time  { return leaseBase.Add(time.Duration(s.v.Load())) }
+
+// keepaliveEvery is the interval of the KEEPALIVE messages of a session.
+func (s *session) keepaliveEvery() time.Duration {
+	if k := time.Duration(s.peer.cfg.Keepalive) * time.Second; k > 0 && k < s.hold {
+		return k
+	}
+	return s.hold / 3
+}
+
+func (b *BGP) leaseLast() (out []leaseLast) {
+	for _, p := range b.peerMap() {
+		p.mu.Lock()
+		s := p.est
+		p.mu.Unlock()
+		if s != nil && s.hold > 0 && s.sent.v.Load() != 0 {
+			out = append(out, leaseLast{s.sent.get(), s.hold, s.keepaliveEvery(), "BGP hold time of " + p.name()})
+		}
+	}
+	return out
+}
+
+// speaksEVPN: a session that carries EVPN routes is up.
+func (b *BGP) speaksEVPN() bool {
+	for _, p := range b.peerMap() {
+		p.mu.Lock()
+		s := p.est
+		p.mu.Unlock()
+		if s != nil && s.families[famEVPN] {
+			return true
+		}
+	}
+	return false
+}
+
+// Caller holds b.mu, as with all that follow.
+func (b *BFD) leaseLast() (out []leaseLast) {
+	for _, s := range b.sessions {
+		if s.state != bfdUp || s.sentAt.IsZero() || s.remoteDemandActive() {
+			continue
+		}
+		every := max(time.Duration(min(s.opTx, s.advTx)), time.Duration(s.remoteMinRx)) * time.Microsecond
+		out = append(out, leaseLast{s.sentAt, every * time.Duration(s.mult), every, "BFD with " + s.key.peer.String()})
+	}
+	return out
+}
+
+func (o *OSPF) leaseLast() (out []leaseLast) {
+	for _, i := range o.ifaces {
+		if len(i.nbrs) > 0 && !i.helloAt.IsZero() {
+			every := o.helloFor(i)
+			out = append(out, leaseLast{i.helloAt.Add(-every), o.deadFor(i), every, "OSPF dead interval on " + i.ifc.Name})
+		}
+	}
+	return out
+}
+
+func (o *OSPF6) leaseLast() (out []leaseLast) {
+	for _, i := range o.ifaces {
+		if len(i.nbrs) > 0 && !i.helloAt.IsZero() {
+			every := o.helloFor(i)
+			out = append(out, leaseLast{i.helloAt.Add(-every), o.deadFor(i), every, "OSPFv3 dead interval on " + i.ifc.Name})
+		}
+	}
+	return out
+}
+
+func (s *ISIS) leaseLast() (out []leaseLast) {
+	for _, c := range s.circuits {
+		if len(c.adjs) == 0 {
+			continue
+		}
+		add := func(next time.Time, every time.Duration) {
+			if !next.IsZero() {
+				out = append(out, leaseLast{next.Add(-every), time.Duration(c.holdTime()) * time.Second, every, "IS-IS hold time on " + c.ifc.Name})
+			}
+		}
+		if !c.lan {
+			add(c.p2pHelloAt, c.helloInt)
+			continue
+		}
+		for n := 1; n <= 2; n++ {
+			if c.hasLevel(n) && c.ls[n] != nil {
+				// the interval was a shorter one if this router has just stopped being the DIS
+				add(c.ls[n].helloAt, c.helloInt)
+			}
+		}
+	}
+	return out
+}
+
+func (l *LDP) leaseLast() (out []leaseLast) {
+	hello := min(time.Duration(orDefault(l.cfg.HelloInterval, 5))*time.Second, time.Duration(orDefault(l.cfg.HelloHoldtime, 15))*time.Second/3+1)
+	for k, a := range l.adjs {
+		if i := l.ifaces[k.iface]; i != nil && a.hold > 0 && !i.next.IsZero() {
+			out = append(out, leaseLast{i.next.Add(-hello), a.hold, hello, "LDP hello hold time on " + k.iface})
+		}
+	}
+	for _, s := range l.sessions {
+		if s.state == "operational" && s.hold > 0 {
+			out = append(out, leaseLast{s.lastTx, s.hold, s.keepalive, "LDP session with " + s.peer.String()})
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------- renewing
+
+// lease runs beside the engine, which may be busy for longer than BFD allows.
+func (m *evpnMH) lease(done <-chan struct{}) {
+	for {
+		select {
+		case <-done:
+			return
+		case <-time.After(m.renew(time.Now())):
+		}
+	}
+}
+
+// renew moves the end of the gate and returns when to do it again.
+func (m *evpnMH) renew(now time.Time) time.Duration {
+	if m.watch == nil || m.dp == nil || !m.hasSegs.Load() {
+		m.leaseEnd.Store(nil)
+		return time.Second
+	}
+	if old := m.leaseEnd.Load(); old != nil && now.After(old.t) {
+		// before the gate opens again
+		m.e.mu.Lock()
+		m.lapsed(now, old)
+		m.run()
+		m.e.mu.Unlock()
+	}
+	end := m.watch(now)
+	m.leaseEnd.Store(&end)
+	if err := m.dp.SetLease(end.t); err != nil {
+		if !m.leaseBad {
+			m.e.log.Error("ethernet segments: the time until which this router may forward cannot be set, so it stops forwarding", "err", err)
+		}
+		m.leaseBad = true
+	} else {
+		m.leaseBad = false
+	}
+	return min(max(end.t.Sub(now)/4, 5*time.Millisecond), 250*time.Millisecond)
+}
+
+// lapsed: the daemon stood still for longer than the neighbors wait. Caller holds EVPN.mu.
+func (m *evpnMH) lapsed(now time.Time, old *leaseEnd) {
+	if m.lapseAt != old.t {
+		m.lapseAt = old.t
+		m.e.log.Warn("ethernet segments: this router stood still, its ports stopped forwarding for them", "expected", old.why,
+			"late", now.Sub(old.t).Round(time.Millisecond))
+	}
+	for _, s := range m.segs {
+		if _, others := m.peersOf(s.ESI); len(others) > 0 || !s.doubt.IsZero() {
+			s.doubt = now
+		}
+	}
+}
+
+// doubts: a segment whose other VTEPs may have taken over while this one stood still. It
+// takes part again as if it had just come up, once what the neighbors have to say has been
+// heard: a session that is still up after the wait time is one they did not end. Two
+// VTEPs that both stood still, on one hypervisor say, are not kept waiting for long.
+func (m *evpnMH) doubts(s *mhSeg, now time.Time, soon func(time.Time) bool) bool {
+	if s.doubt.IsZero() {
+		return false
+	}
+	if soon(s.doubt.Add(time.Duration(max(s.Wait, 1))*time.Second)) && (m.speaks() || soon(s.doubt.Add(doubtMax))) {
+		s.doubt = time.Time{}
+		return false
+	}
+	soon(now.Add(time.Second)) // a session tells nobody here that it is up
+	return true
+}
+
+// ---------------------------------------------------------------- the programs
+
+const (
+	evGateSlot   = -56 // stack: a key
+	evGateName   = "bgpr_evpn_ok"
+	fnTailCall   = 12
+	bpfMapProgs  = 3 // BPF_MAP_TYPE_PROG_ARRAY
+	evGateLeaseV = 8 // the lease: one u64, nanoseconds of the monotonic clock
+)
+
+// evGatePass is the program behind the gate.
+func evGatePass() *bpfAsm {
+	a := newBPFAsm()
+	a.movK(r0, tcActUnspec)
+	a.exit()
+	return a
+}
+
+// evGate ends the program with a pass if the daemon lives and its lease is not over, and
+// goes on after it otherwise. r6 is the context; r8 is used.
+func evGate(a *bpfAsm, lease, progs int) {
+	shut := a.unique("shut")
+	a.st(bpfW, rFP, evGateSlot, 0)
+	a.ldMapFD(r1, lease)
+	a.movX(r2, rFP)
+	a.addK(r2, evGateSlot)
+	a.call(fnMapLookup)
+	a.jK(bpfJEQ, r0, 0, shut)
+	a.ldx(bpfDW, r8, r0, 0)
+	a.call(fnKtimeGetNS)
+	a.jX(bpfJGE, r0, r8, shut)
+	a.movX(r1, r6)
+	a.ldMapFD(r2, progs)
+	a.movK(r3, 0)
+	a.call(fnTailCall) // returns only when there is nothing to call
+	a.label(shut)
+}

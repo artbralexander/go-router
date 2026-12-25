@@ -703,6 +703,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			e.mh.setPlan(planMH(c))
 			e.irb.plan, e.irb.local = planIRB(c), r.st.hosts
 			e.mobil = planMobility(c)
+			e.mh.watch = (&leaseWatch{r: r}).end
 			if !inVPP {
 				// after a change from VPP the bridges are new
 				if made, err := r.ensureSVIs(c); err != nil {

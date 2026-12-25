@@ -275,8 +275,8 @@ func TestConfigValidationEVPNMultihoming(t *testing.T) {
 func TestEVPNMHFilterProgram(t *testing.T) {
 	const port, vx, mk = 7, 9, 0x5e01
 	ports, peers, known := newVMHash(4, mhPortLen), newVMHash(mhPeerKeyLen, 4), newVMHash(mhKnownKeyLen, 4)
-	vm := &bpfVM{maps: map[int]*vmMap{1: ports, 2: peers, 3: known}}
-	code, err := mhFilterProgram(1, 2, 3).assemble()
+	vm := &bpfVM{maps: map[int]*vmMap{1: ports, 2: peers, 3: known, 4: gateLease(100)}, now: 50, progs: map[int]bool{5: true}}
+	code, err := mhFilterProgram(1, 2, 3, 4, 5).assemble()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,6 +318,17 @@ func TestEVPNMHFilterProgram(t *testing.T) {
 			t.Errorf("%s: verdict %d", x.name, res.verdict)
 		}
 	}
+	// without its daemon the forwarder drops what it would send as such, and nothing else
+	ports.hash[string(nlU32(port))] = mhPortValue(vx, true)
+	for _, dead := range []func(){func() { vm.now = 100 }, func() { vm.now, vm.progs[5] = 50, false }} {
+		dead()
+		for dst, want := range map[string]bool{bcast: false, unknown: false, host.String(): true} {
+			res, err := vm.runProg(code, vmRun{frame: frame(dst), tc: true, ifindex: port, iif: vx})
+			if err != nil || (int32(res.verdict) == tcActUnspec) != want {
+				t.Errorf("no daemon, to %s: verdict %d %v, want pass %v", dst, res.verdict, err, want)
+			}
+		}
+	}
 	rules := mhRules(map[netip.Addr]uint32{ip("10.0.0.2"): 0x5e01, ip("10.0.0.10"): 0x5e02})
 	if !strings.Contains(rules, "elements = { 10.0.0.2 : 0x5e01, 10.0.0.10 : 0x5e02 }") {
 		t.Errorf("rules:\n%s", rules)
@@ -346,6 +357,9 @@ type mhBridge struct {
 	up     map[string]bool   // carriers
 
 	blocked   map[string]bool
+	open      map[string]bool // through the gate
+	lease     time.Time       // the end of the gate, if set
+	dead      bool            // the process is gone, and the gate shut
 	announced []string
 	now       func() time.Time
 
@@ -425,8 +439,12 @@ func (d *mhBridge) SetKnown(_ string, m net.HardwareAddr, on bool) error {
 }
 func (d *mhBridge) FilterDrops(string) (uint64, uint64) { return 0, 0 }
 func (d *mhBridge) SetBlocked(ps []mhBlock) error {
-	d.blocked = map[string]bool{}
+	d.blocked, d.open = map[string]bool{}, map[string]bool{}
 	for _, p := range ps {
+		if p.Open {
+			d.open[p.Port] = true
+			continue
+		}
 		d.blocked[p.Port] = true
 		for _, t := range d.table { // flushed
 			for m, l := range t {
@@ -438,6 +456,7 @@ func (d *mhBridge) SetBlocked(ps []mhBlock) error {
 	}
 	return nil
 }
+func (d *mhBridge) SetLease(t time.Time) error { d.lease = t; return nil }
 func (d *mhBridge) AnnounceMACs(port string, macs []net.HardwareAddr) error {
 	for _, m := range macs {
 		d.announced = append(d.announced, port+" "+m.String())
@@ -454,10 +473,11 @@ func (d *mhBridge) SetLinks(names []string, up bool) error {
 var errNotLinuxTest = fmt.Errorf("not supported")
 
 type mhNode struct {
-	e    *EVPN
-	dp   *mhBridge
-	up   map[string]bool // carriers
-	seen map[string]map[nlri]string
+	e      *EVPN
+	dp     *mhBridge
+	up     map[string]bool // carriers
+	frozen bool
+	seen   map[string]map[nlri]string
 }
 
 type mhRig struct {
@@ -536,7 +556,7 @@ func (r *mhRig) sync() {
 			}
 			f.e.bgp.mu.Unlock()
 			for to, tn := range r.nodes {
-				if to == from {
+				if to == from || tn.frozen {
 					continue
 				}
 				seen := tn.seen[from]

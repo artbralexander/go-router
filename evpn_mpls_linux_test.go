@@ -78,7 +78,7 @@ func TestEVPNMPLSKernel(t *testing.T) {
 	}
 	ports := func(df bool) {
 		t.Helper()
-		must(dp.SetSegments([]evESPort{{"evs1", true, 1, "l2es901i"}, {"evt1", df, 1, "l2es902i"}}))
+		must(dp.SetSegments([]evESPort{{"evs1", true, 1, "l2es901i", "l2eb901i"}, {"evt1", df, 1, "l2es902i", "l2eb902i"}}))
 	}
 	ports(true)
 	time.Sleep(300 * time.Millisecond) // carriers

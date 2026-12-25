@@ -275,6 +275,7 @@ func (e *EVPN) Run(ctx context.Context) error {
 	e.irb.start()
 	e.mu.Unlock()
 	defer watchLinks(e.mh.linkEvent)()
+	go e.mh.lease(ctx.Done())
 	keep, _ := e.dp.(evpnPortKeeper)
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()

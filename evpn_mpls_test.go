@@ -114,6 +114,7 @@ func (d *evFake) DelMAC(evi uint32, mac []byte) error {
 	delete(d.macs[evi], hwText(mac))
 	return nil
 }
+func (d *evFake) SetLease(time.Time) error { return nil }
 func (d *evFake) SetSegments(ports []evESPort) error {
 	d.segs = map[string]evESPort{}
 	for _, p := range ports {

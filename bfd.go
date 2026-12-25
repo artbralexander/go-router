@@ -125,6 +125,7 @@ type bfdSession struct {
 	final    bool // owe a Final reply
 
 	txAt, detectAt time.Time
+	sentAt         time.Time // the last control packet (evpn_lease.go)
 	sender         bfdSender
 	dialErr        error
 	dialWarned     bool // dialErr is in the log
@@ -681,6 +682,7 @@ func (b *BFD) transmit(s *bfdSession, now time.Time) {
 	}
 	if err := s.sender.Send(pk.encode()); err == nil {
 		s.txCount++
+		s.sentAt = now
 	} else {
 		// The socket may be bound to an address that is gone; open a new one on the next tick.
 		s.sender.Close()

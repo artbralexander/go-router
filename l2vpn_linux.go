@@ -70,6 +70,7 @@ type linuxL2DP struct {
 	tx, rx, xc    int
 	rx2           int      // two labels: EVPN and Ethernet segments
 	ev            *linuxEV // maps and programs of EVPN (evpn_mpls_linux.go)
+	evGate        evGateMaps
 	enc, dec, xcp int
 	dtc           int // the tc decapsulation program
 	decID         uint32

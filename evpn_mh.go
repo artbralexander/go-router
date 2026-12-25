@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -51,6 +52,9 @@ type mhDataplane interface {
 	// SetBlocked makes the blocked ports those given (evpn_single.go). The first call also
 	// removes what an earlier run left behind.
 	SetBlocked(ports []mhBlock) error
+	// SetLease moves the time until which this router forwards what only the designated
+	// forwarder may (evpn_lease.go).
+	SetLease(until time.Time) error
 	// AnnounceMACs sends a frame from each MAC out of a port.
 	AnnounceMACs(port string, macs []net.HardwareAddr) error
 }
@@ -114,6 +118,7 @@ type mhSeg struct {
 	usePref  uint16
 	met      map[netip.Addr]bool // single-active: the VTEPs that count
 	newcomer time.Time           // since when there is one that does not
+	doubt    time.Time           // the daemon stood still until then (evpn_lease.go)
 }
 
 type mhDF struct {
@@ -148,6 +153,13 @@ type evpnMH struct {
 	hold     string // why the member links are down
 	blocked  bool   // ports are blocked, or may be
 	blockErr string
+	// the lease (evpn_lease.go): watch says when the neighbors may give this router up
+	watch    func(time.Time) leaseEnd
+	speaks   func() bool // a BGP session with EVPN is up
+	leaseEnd atomic.Pointer[leaseEnd]
+	leaseBad bool
+	hasSegs  atomic.Bool
+	lapseAt  time.Time
 	timer    *time.Timer
 	wake     chan struct{}
 
@@ -170,6 +182,7 @@ func newEVPNMH(e *EVPN) *evpnMH {
 		dirty: map[esiID]bool{}, marks: map[netip.Addr]uint32{}, uplinks: map[string]bool{}, learnOff: map[uint32]bool{},
 		wake: make(chan struct{}, 1), member: &mhLinks, linkUp: sysLinkUp, lacpUp: sysLACPUp}
 	m.dp, _ = e.dp.(mhDataplane)
+	m.speaks = func() bool { return e.bgp.speaksEVPN() }
 	m.plan = mhPlan{Delay: mhDelayDefault, Hold: mhHoldDefault, Aging: 300}
 	return m
 }
@@ -205,6 +218,7 @@ func (m *evpnMH) setPlan(p mhPlan) {
 		}
 	}
 	m.byESI, m.segs = keep, segs
+	m.hasSegs.Store(len(segs) > 0)
 }
 
 // start is called once the VNIs' devices exist.
@@ -1049,6 +1063,9 @@ type MHStatus struct {
 	Delay    int               `json:"delay_restore"`
 	MACHold  int               `json:"mac_holdtime"`
 	Error    string            `json:"error,omitempty"`
+	// if the daemon stood still from now on, its ports would close after this time
+	Lease    int    `json:"lease_ms,omitempty"`
+	LeaseWhy string `json:"lease_reason,omitempty"`
 }
 
 func addrStrings(as []netip.Addr) (out []string) {
@@ -1072,6 +1089,9 @@ func (e *EVPN) MHStatus() MHStatus {
 	m := e.mh
 	st := MHStatus{Segments: []MHSegmentStatus{}, Groups: []MHGroupStatus{}, Idle: m.plan.Idle, Uplinks: map[string]bool{},
 		Hold: m.hold, Delay: m.plan.Delay, MACHold: m.plan.Hold, Error: orStr(m.blockErr, m.filterEr)}
+	if l := m.leaseEnd.Load(); l != nil {
+		st.Lease, st.LeaseWhy = int(max(time.Until(l.t), 1)/time.Millisecond), l.why
+	}
 	if m.dp == nil && len(m.segs) > 0 {
 		st.Error = "this dataplane does not support ethernet segments"
 	}

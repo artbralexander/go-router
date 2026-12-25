@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"time"
 )
 
 // The pseudowires and EVPN over MPLS use one dataplane: an interface of the core can have
@@ -153,6 +154,7 @@ type evOps interface {
 	DelMAC(evi uint32, mac []byte) error
 	SetSegments(ports []evESPort) error
 	SplitDrops(port string) uint64
+	SetLease(until time.Time) error // evpn_lease.go
 	// SetGateway keeps the anycast gateway of an instance to this PE; no address: undo.
 	SetGateway(evi uint32, mac net.HardwareAddr, addrs []netip.Addr) error
 }

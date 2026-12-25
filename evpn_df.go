@@ -244,7 +244,10 @@ func (m *evpnMH) elect() (changed bool, flips []mhKey, next time.Duration) {
 	}
 	for _, s := range m.segs {
 		cands, _ := m.peersOf(s.ESI)
-		if s.up {
+		doubt := s.up && m.doubts(s, now, soon) // evpn_lease.go
+		if doubt {
+			s.stood, s.inUse = false, false
+		} else if s.up {
 			// a non-revertive VTEP hears of the others before it says anything
 			if s.stood || !s.NonRev || len(cands) > 0 || !now.Before(s.waitEnd) {
 				m.yield(s, cands, !s.stood)
@@ -253,7 +256,7 @@ func (m *evpnMH) elect() (changed bool, flips []mhKey, next time.Duration) {
 				}
 			}
 		} else {
-			s.stood, s.inUse = false, false
+			s.stood, s.inUse, s.doubt = false, false, time.Time{}
 		}
 		if len(cands) > 0 {
 			s.waitEnd = time.Time{} // heard of the others: losing them later is no reason to wait
@@ -269,11 +272,15 @@ func (m *evpnMH) elect() (changed bool, flips []mhKey, next time.Duration) {
 			switch {
 			case !s.up:
 				d.Why = orStr(m.hold, "port-channel "+s.Port+" is down or has no LACP partner")
+			case doubt && len(cands) == 0:
+				d.Why = "this router stood still: waiting to hear whether another VTEP has taken over"
 			case len(cands) == 0 && now.Before(s.waitEnd), careful && !in && len(staged) == 0:
 				d.Why = "waiting to hear of other VTEPs (df-election wait-time)"
 			default:
 				all := append(slices.Clone(cands), self)
-				if careful {
+				if doubt {
+					all = cands
+				} else if careful {
 					if all = slices.Clone(staged); in {
 						all = append(all, self)
 					}
@@ -285,10 +292,15 @@ func (m *evpnMH) elect() (changed bool, flips []mhKey, next time.Duration) {
 				}
 				w, rule := electDF(all, s.ESI, s.tag(vni))
 				d = mhDF{DF: w.Addr == m.e.vtep, Winner: w.Addr, Why: rule}
-				if careful && d.DF && !old.DF && (m.others(cands, old.Winner) || !old.Winner.IsValid() && len(cands) > 0) {
-					// the VTEP that has the role must stop first: two at once make a loop
+				there := m.others(cands, old.Winner) || !old.Winner.IsValid() && len(cands) > 0
+				if careful && d.DF && !old.DF && (there || old.Winner.IsValid() && old.Winner != m.e.vtep) {
+					// the VTEP that has the role must stop first: two at once make a loop. One
+					// that is lost has stopped by now, or is about to (evpn_lease.go)
 					if d.gain = old.gain; d.gain.IsZero() {
-						d.gain = now.Add(mhGainMargin)
+						d.gain = now.Add(mhLostMargin)
+						if there {
+							d.gain = now.Add(mhGainMargin)
+						}
 					}
 					if !soon(d.gain) {
 						d.DF, d.Winner, d.Why = false, old.Winner, "taking over: "+rule
