@@ -471,7 +471,7 @@ func newIPsecRunner(k ipsecKernel, closeKernel func()) *ipsecRunner {
 		wake: make(chan struct{}, 1), pools: accessRoutes{ifindex: ifindexOf}}
 	x.engine = newIKEEngine(ikeEnv{Now: time.Now, Rand: rand.Reader, Send: x.send, Local: x.local, Kernel: k, Changed: nhrpWake,
 		Log: slog.With("proto", "ikev2")})
-	x.acct = newVPNAcct(func() *aaaEngine { return aaaRT.engine() })
+	x.acct = newVPNAcct("ikev2", func() *aaaEngine { return aaaRT.engine() })
 	x.engine.env.Account, x.engine.env.Hosts = x.acct.Account, x.pools.setHosts
 	return x
 }
