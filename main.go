@@ -62,6 +62,7 @@ type Router struct {
 	mfwd       *mplsFwd    // the label table and the forwarding backend
 	labels     *labelSpace // the one MPLS label space (label_alloc.go)
 	sr         *SR         // segment routing (sr.go)
+	te         *TE         // traffic engineering (te.go)
 	// MPLS without LDP (mpls_bgp.go): the kernel forwards labelled packets,
 	// why not, the interfaces BGP's labelled packets arrive on, the VRFs' VPN
 	// labels, BGP's label table
