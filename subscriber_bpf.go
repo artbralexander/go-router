@@ -346,6 +346,25 @@ func subIngress(fds []int, seed uint64) *bpfAsm {
 	a.ldx(bpfH, r1, rFP, ssTmp)
 	a.st(bpfDW, rFP, ssTmp, 0)
 	a.jK(bpfJNE, r1, int32(htons16(67)), "v4plain")
+	a.flag(sfRouted, "chaddr")
+	a.ja("dhcpto")
+	a.label("chaddr") // the DHCP server believes the address inside
+	a.ldx(bpfB, r2, rFP, ssHdr)
+	a.andK(r2, 15)
+	a.lshK(r2, 2)
+	a.addK(r2, 50)
+	a.movX(r1, r6)
+	a.movX(r3, rFP)
+	a.addK(r3, ssICMP)
+	a.movK(r4, 6)
+	a.call(fnSkbLoadBytes)
+	a.jK(bpfJNE, r0, 0, "drop")
+	for i := int16(0); i < 6; i += 2 {
+		a.ldx(bpfH, r1, rFP, ssICMP+i)
+		a.ldx(bpfH, r2, rFP, ssEth+6+i)
+		a.jX(bpfJNE, r1, r2, "drop")
+	}
+	a.label("dhcpto")
 	// DHCP to the router itself: its server and relay agent ask before they answer
 	a.flag(sfDHCP|sfRouted, "v4plain")
 	a.ldx(bpfW, r1, rFP, ssHdr+16)
