@@ -228,8 +228,24 @@ func (s *ISIS) linkEvent(index int, name string, up bool) {
 		if !slices.ContainsFunc(s.pending, func(p pendingCircuit) bool { return pendingIface(p.cfg.Name, p.cfg.Address, name) }) {
 			return
 		}
-	} else if !slices.ContainsFunc(s.circuits, func(c *isisCircuit) bool { return c.ifc.Index == index }) {
-		return
+	} else {
+		hit := false
+		for _, c := range s.circuits {
+			if c.ifc.Index != index {
+				continue
+			}
+			hit = true
+			s.links.lose(uint32(c.id))
+			delete(s.ldps.since, c.ifc.Name) // the LDP holddown starts again with the link
+			for _, a := range c.adjs {
+				if a.helping { // helper mode is part of the adjacency and ends with it
+					s.log.Info("graceful restart: no longer helping, interface down", "if", c.ifc.Name, "nbr", s.name(a.sys))
+				}
+			}
+		}
+		if !hit {
+			return
+		}
 	}
 	if s.ctx == nil {
 		return
@@ -246,7 +262,8 @@ func (s *ISIS) linkEvent(index int, name string, up bool) {
 			s.helloTimers(c, now) // sends only what is due: the first hello of a new circuit
 		}
 	}
-	if s.links.ready(now, s.linkWake) {
+	s.ldpSyncTick(now)
+	if s.delaysSPF() || s.links.ready(now, s.linkWake) { // one back-off: the configured one, or linkBackoff
 		s.runLinkEvent()
 	}
 }
@@ -299,6 +316,24 @@ func (o *OSPF6) grLinkGone(id uint32, now time.Time) (lost, wait bool) {
 		return false, false
 	}
 	return o.links.gone(id, now)
+}
+
+// grLinkLost tells a restarting router about circuits that it lost during the restart and
+// that are still away: wait means that one of them may return, lost that one will not.
+func (s *ISIS) grLinkLost(now time.Time) (lost, wait bool) {
+	for _, p := range s.pending {
+		l, w := s.links.gone(uint32(p.id), now)
+		lost, wait = lost || l && !w, wait || w
+	}
+	return lost, wait
+}
+
+// grBehindLost reports whether the neighbor nb of the old LSP can only have been on a lost
+// circuit: every circuit that is left has its neighbors, and nb is not the pseudonode there.
+func (s *ISIS) grBehindLost(active []*isisCircuit, lv *isisLevel, nb isisNode) bool {
+	return !slices.ContainsFunc(active, func(c *isisCircuit) bool {
+		return len(c.upAdjs(lv.n)) == 0 || c.lan && c.ls[lv.n].lanID == [7]byte(nb)
+	})
 }
 
 // downIfaces are the interfaces that the instance runs on and that are missing or have no

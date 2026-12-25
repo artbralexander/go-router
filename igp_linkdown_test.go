@@ -480,3 +480,275 @@ func TestVPPLinksSubinterfaces(t *testing.T) {
 		}
 	}
 }
+
+// isisTwoLinks is r1 and r2 with two links, the first one better, for IPv4 and IPv6 with a
+// topology of its own.
+func isisTwoLinks(t *testing.T, o ISISOptions) (r1 *isisRouter, links *testLinks) {
+	n := newISISNet(t)
+	links = &testLinks{}
+	o.MultiTopology = "on"
+	conf := func(host, id string) ISISConfig {
+		a, b := fastIf("eth0"), fastIf("eth1")
+		a.Network, b.Network, b.Metric = "point-to-point", "point-to-point", 50
+		c := isisCfg(host, "0000.0000."+id, "", a, b, ISISIfaceConf{Name: "lo"})
+		c.ISISOptions = o
+		if o.SPFSecond > 0 {
+			c.SPFInt = 1
+		}
+		return c
+	}
+	r1 = n.router(conf("r1", "0001"), isisIf{"eth0", "x", "10.0.1.1/24"}, isisIf{"eth1", "y", "10.0.2.1/24"}, isisIf{"lo", "", "1.1.1.1/32"})
+	r2 := n.router(conf("r2", "0002"), isisIf{"eth0", "x", "10.0.1.2/24"}, isisIf{"eth1", "y", "10.0.2.2/24"}, isisIf{"lo", "", "2.2.2.2/32"})
+	r1.v6("eth0", "fe80::1:1")
+	r1.v6("eth1", "fe80::1:2")
+	r2.v6("eth0", "fe80::2:1")
+	r2.v6("eth1", "fe80::2:2")
+	r1.v6("lo", "", "2001:db8::1/128")
+	r2.v6("lo", "", "2001:db8::2/128")
+	r1.s.followLinks(links.up)
+	n.start()
+	wantRoute(t, r1, "2.2.2.2/32", "10.0.1.2")
+	wantRoute(t, r1, "2001:db8::2/128", "fe80::2:1")
+	eventually(t, 20*time.Second, "both adjacencies", func() bool { return len(r1.s.Status().Adjacency) == 2 })
+	return r1, links
+}
+
+// With each kind of back-off the first link event runs SPF at once, for both topologies, and
+// the next ones follow that back-off alone.
+func TestISISLinkEventsOneBackoff(t *testing.T) {
+	t.Parallel()
+	for _, x := range []struct {
+		name string
+		o    ISISOptions
+		most func(d time.Duration) int // SPF runs while the link flaps for d
+	}{
+		// 0, 0.2, 0.6, 1.4, 3 s, and the engine's tick twice a second
+		{"default", ISISOptions{}, func(d time.Duration) int { return 6 + int(d/(500*time.Millisecond)) }},
+		// 0, 0.05, 0.15, 0.35, 0.75 s, then once a second
+		{"spf-interval", ISISOptions{SPFSecond: 50}, func(d time.Duration) int { return 6 + int(d/time.Second) }},
+		// 0, then every 50 ms for 500 ms, then once a second
+		{"spf-delay-ietf", ISISOptions{SPFDelay: &ISISSPFDelay{Short: 50, Long: 1000, Holddown: 1500, Learn: 500}},
+			func(d time.Duration) int { return 13 + int(d/time.Second) }},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			t.Parallel()
+			r1, links := isisTwoLinks(t, x.o)
+			s := r1.s
+			quiet := func() { // every back-off has started over, and the LSPs are older than the generation interval
+				eventually(t, 60*time.Second, "no SPF for a while", func() bool {
+					s.mu.Lock()
+					defer s.mu.Unlock()
+					return time.Since(s.lv[2].spfAt) > 3*time.Second && time.Since(s.lv[2].ownAt) > 1500*time.Millisecond
+				})
+			}
+			quiet()
+			event := func(up bool) {
+				links.set(1, up)
+				s.linkEvent(1, "eth0", up)
+			}
+			runs := func() int {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				return s.lv[2].spfRuns
+			}
+			before := runs()
+			event(false)
+			if r, ok := r1.route("2.2.2.2/32"); !ok || r.NextHop != ip("10.0.2.2") {
+				t.Errorf("IPv4 is not over the other link at once: %+v", r)
+			}
+			if r, ok := r1.route("2001:db8::2/128"); !ok || r.NextHop != ip("fe80::2:2") {
+				t.Errorf("IPv6 is not over the other link at once: %+v", r)
+			}
+			if n := runs() - before; n != 1 {
+				t.Errorf("%d SPF runs for the first event", n)
+			}
+			event(true)
+			s.mu.Lock()
+			due, own := s.lv[2].sched.spfDue, s.links.timer != nil
+			if s.lv[2].spfRuns != before+1 {
+				t.Log("slow machine: the second event ran as well")
+			} else if x.name == "default" {
+				if !own || !due.IsZero() {
+					t.Errorf("the second event must wait for linkBackoff: timer %v, due %v", own, due)
+				}
+			} else if own || due.IsZero() || time.Until(due) > 50*time.Millisecond {
+				t.Errorf("the second event must wait for the configured back-off only: timer %v, due in %v", own, time.Until(due))
+			}
+			s.mu.Unlock()
+
+			quiet()
+			before, begin, flaps := runs(), time.Now(), 0
+			for time.Since(begin) < 3*time.Second {
+				flaps++
+				event(false)
+				time.Sleep(5 * time.Millisecond)
+				event(true)
+				time.Sleep(5 * time.Millisecond)
+			}
+			d := time.Since(begin)
+			n := runs() - before
+			if n < 2 || n > x.most(d) {
+				t.Errorf("%d SPF runs for %d flaps in %v, want at most %d", n, flaps, d, x.most(d))
+			}
+			t.Logf("%d flaps, %d SPF runs", flaps, n)
+			wantRoute(t, r1, "2.2.2.2/32", "10.0.1.2")
+			wantRoute(t, r1, "2001:db8::2/128", "fe80::2:1")
+		})
+	}
+}
+
+// The LDP holddown of a link that returns starts over: it expired the last time.
+func TestISISLinkDownRestartsLDPHolddown(t *testing.T) { // not parallel: LDP's state is one for the process
+	old, oldConf := ldpSyncState.Load(), ldpSyncCfg.Load()
+	defer func() { ldpSyncState.Store(old); ldpSyncCfg.Store(oldConf) }()
+	ldpSyncCfg.Store(&ldpSyncConf{holddown: time.Minute})
+	ldpSyncState.Store(&map[string]bool{"eth0": false})
+	n := newISISNet(t)
+	c := isisCfg("r1", "0000.0000.0001", "", fastIf("eth0"))
+	c.LDPSync = true
+	s := n.router(c, isisIf{"eth0", "x", "10.0.1.1/24"}).s
+	links := &testLinks{}
+	s.followLinks(links.up)
+	s.mu.Lock()
+	s.ctx = n.ctx
+	if _, err := s.openCircuit(n.ctx, s.cfg.Interfaces[0], 1); err != nil {
+		t.Fatal(err)
+	}
+	s.ldps.since = map[string]time.Time{"eth0": time.Now().Add(-time.Hour)}
+	s.ldpSyncTick(time.Now())
+	if m := s.circMetric(s.circuits[0]); m != 10 {
+		t.Errorf("metric %d after the holddown", m)
+	}
+	s.mu.Unlock()
+	links.set(1, false)
+	s.linkEvent(1, "eth0", false)
+	links.set(1, true)
+	s.linkEvent(1, "eth0", true)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.circuits) != 1 {
+		t.Fatal("the circuit is not back")
+	}
+	if m := s.circMetric(s.circuits[0]); m != isisMaxLinkMetric-1 {
+		t.Errorf("metric %d on a link that waits for LDP again", m)
+	}
+}
+
+func TestISISLinkDownEndsHelper(t *testing.T) {
+	t.Parallel()
+	g := newGRRig(t, "", true)
+	links := &testLinks{}
+	g.r1.s.followLinks(links.up)
+	g.r2.s.graceStop(30*time.Second, 1, time.Second)
+	eventually(t, 5*time.Second, "r1 helps", func() bool { return g.r1.s.Status().GR.Helping == 1 })
+	links.set(1, false)
+	g.r1.s.linkEvent(1, "eth0", false)
+	if st := g.r1.s.Status(); st.GR.Helping != 0 || len(st.Adjacency) != 0 {
+		t.Errorf("still helping: %+v %+v", st.GR, st.Adjacency)
+	}
+	if _, ok := g.r1.route("3.3.3.3/32"); ok {
+		t.Error("the route through the dead link stays")
+	}
+}
+
+// A restarting router waits for a link that goes away meanwhile, but not for long, and a
+// flap does not end the restart.
+func TestISISLinkFlapWhileRestarting(t *testing.T) {
+	t.Parallel()
+	for _, network := range []string{"", "broadcast"} {
+		t.Run(orStr(network, "p2p"), func(t *testing.T) {
+			t.Parallel()
+			g := newGRRig(t, network, true)
+			g.stop()
+			time.Sleep(300 * time.Millisecond)
+			r := g.newR2(network)
+			s, links, open, silent := r.s, &testLinks{}, r.s.openSock, true
+			s.openSock = func(i *ifaceInfo) (frameConn, error) {
+				if i.Name == "eth1" && silent { // r3 is not heard at first: the restart cannot end
+					silent = false
+					return &memConn{hub: &memHub{}, mac: i.MAC, in: make(chan memFrame), closed: make(chan struct{})}, nil
+				}
+				return open(i)
+			}
+			s.followLinks(links.up)
+			s.gr.begin(&igpBoot{until: time.Now().Add(60 * time.Second), sweep: newIGPSweep("isis", nil, nil)}, discardLogger())
+			go s.Run(g.n.ctx)
+			synced := func(after time.Duration) bool {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				now, ok := time.Now().Add(after), true
+				s.eachLevel(func(lv *isisLevel) { ok = ok && s.grSynced(lv, now) })
+				return ok
+			}
+			eventually(t, 10*time.Second, "r1 adjacent", func() bool { return len(s.Status().Adjacency) > 0 })
+			time.Sleep(time.Second)
+			if !s.Status().GR.Restarting || synced(grLinkWait) {
+				t.Fatal("the restart is over without r3")
+			}
+			links.set(2, false)
+			s.linkEvent(2, "eth1", false)
+			eventually(t, 20*time.Second, "nothing to wait for but the link", func() bool { return synced(grLinkWait) || !s.Status().GR.Restarting })
+			if !s.Status().GR.Restarting || synced(0) {
+				t.Fatal("the flap ended the restart")
+			}
+			links.set(2, true)
+			s.linkEvent(2, "eth1", true)
+			eventually(t, 40*time.Second, "restart over", func() bool { return !s.Status().GR.Restarting })
+			if st := s.Status().GR; st.ExitReason != "databases synchronized" {
+				t.Errorf("%+v", st)
+			}
+			wantRoute(t, r, "3.3.3.3/32", "10.0.23.3")
+		})
+	}
+}
+
+// Two links to one neighbor in two areas, with a virtual link through area 1. (Both areas on
+// one link, RFC 5185, is not implemented.) Whichever link fails, the area border router
+// uses the other area at once, tells its neighbors, and goes back when the link returns.
+func TestOSPFLinkDownBetweenAreas(t *testing.T) {
+	t.Parallel()
+	l := newOSPFLab(t)
+	links := &testLinks{}
+	vl := func(rid string) OSPFConfig {
+		return OSPFConfig{Areas: []OSPFAreaConf{{ID: "0.0.0.1", VirtualLinks: []string{rid}}}}
+	}
+	l.router("r2", "2.2.2.2", vl("1.1.1.1"), labIf{seg: "x", addr: "10.0.1.2/24", cost: 10}, labIf{seg: "y", addr: "10.0.2.2/24", area: "0.0.0.1", cost: 20},
+		labIf{addr: "10.2.0.2/32", loop: true}, labIf{addr: "10.2.1.2/32", area: "0.0.0.1", loop: true})
+	r3 := l.router("r3", "3.3.3.3", OSPFConfig{}, labIf{seg: "z", addr: "10.0.3.3/24", cost: 10})
+	l.prep = func(o *OSPF) { o.followLinks(links.up) }
+	r1 := l.router("r1", "1.1.1.1", vl("2.2.2.2"), labIf{seg: "x", addr: "10.0.1.1/24", cost: 10}, labIf{seg: "y", addr: "10.0.2.1/24", area: "0.0.0.1", cost: 20},
+		labIf{seg: "z", addr: "10.0.3.1/24", cost: 10})
+	settled := func() {
+		t.Helper()
+		ospfWantRoute(t, r1, "10.2.0.2/32", 10)
+		ospfWantRoute(t, r1, "10.2.1.2/32", 20)
+		eventually(t, 30*time.Second, "all adjacencies, the virtual link's too", func() bool { return ospfFull(r1) == 4 })
+		ospfWantRoute(t, r3, "10.2.0.2/32", 20)
+		ospfWantRoute(t, r3, "10.2.1.2/32", 20) // r2 is an area border router as well
+		time.Sleep(2 * minLSInterval)
+	}
+	via := func(what, prefix, nh string) {
+		t.Helper()
+		if r, ok := r1.route(prefix); !ok || r.NextHop != ip(nh) {
+			t.Errorf("%s: %s not over %s at once: %+v", what, prefix, nh, r)
+		}
+	}
+	settled()
+	links.set(10, false)
+	r1.linkEvent(10, "r1-a", false)
+	via("backbone link lost", "10.2.0.2/32", "10.0.2.2")
+	via("backbone link lost", "10.2.1.2/32", "10.0.2.2")
+	ospfWantRoute(t, r3, "10.2.0.2/32", 30)
+	ospfWantRoute(t, r3, "10.2.1.2/32", 30)
+	links.set(10, true)
+	r1.linkEvent(10, "r1-a", true)
+	settled()
+	links.set(11, false)
+	r1.linkEvent(11, "r1-b", false)
+	via("area 1 link lost", "10.2.0.2/32", "10.0.1.2")
+	via("area 1 link lost", "10.2.1.2/32", "10.0.1.2")
+	ospfWantRoute(t, r3, "10.2.1.2/32", 20)
+	links.set(11, true)
+	r1.linkEvent(11, "r1-b", true)
+	settled()
+}

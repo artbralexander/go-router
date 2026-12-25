@@ -900,14 +900,16 @@ it. When an interface loses its carrier, is shut down or is deleted
 - **A flapping link** does not cause a storm of SPF runs. The first event runs SPF at once; the
   following ones wait as `timers throttle spf` says. Without that command they use a hold time
   of 200 ms that doubles up to 5 seconds, or the protocol's own tick when that comes first:
-  once a second for OSPF, twice for IS-IS. LSAs keep their minimum
-  interval. There is no `carrier-delay` command.
+  once a second for OSPF, twice for IS-IS. IS-IS follows `spf-interval MAX INITIAL SECOND` or
+  `spf-delay-ietf` in the same way, and only that: with an initial delay, the first run waits
+  for it too. LSAs keep their minimum interval. There is no `carrier-delay` command.
 - **Graceful restart:** a router that helps a neighbor stops when the link to it goes down.
   A router that restarts itself waits up to 10 seconds for a link that goes away meanwhile:
   a flap does not end the restart, and a link that stays away does not hold it up.
 - **Order:** backup paths ([PIC](#backup-paths-pic), fast reroute) switch first, then the IGPs
-  act and end the BFD sessions of the neighbors they drop. With `mpls ldp sync`, the first
-  router LSA with the returned link already has the metric that LDP's state asks for.
+  act and end the BFD sessions of the neighbors they drop. With `mpls ldp sync` (OSPFv2 and
+  IS-IS), the first router LSA or LSP with the returned link already has the metric that LDP's
+  state asks for, and the holddown starts again.
   None of this waits for a configuration change that is being applied.
 
 `show ip ospf interface`, `show ipv6 ospf interface` and `show isis interface` show such an
