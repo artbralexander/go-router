@@ -952,3 +952,51 @@ func isVRFDevice(name string) bool {
 	}
 	return false
 }
+
+// kernelIfName is the name of the interface with an index, and kernelIfIndex the index of the one
+// with a name. Unlike the net package they do not list the links, for which the kernel would need
+// the lock that others hold for long (late.go): they are for callers that hold a lock of a
+// protocol.
+func kernelIfName(ifindex int) (string, error) {
+	var r ifreqIndex
+	r.index = int32(ifindex)
+	if err := r.ioctl(syscall.SIOCGIFNAME); err != nil {
+		return "", err
+	}
+	n := 0
+	for n < len(r.name) && r.name[n] != 0 {
+		n++
+	}
+	return string(r.name[:n]), nil
+}
+
+func kernelIfIndex(name string) (int, error) {
+	var r ifreqIndex
+	if name == "" || len(name) >= len(r.name) {
+		return 0, syscall.ENODEV
+	}
+	copy(r.name[:], name)
+	if err := r.ioctl(syscall.SIOCGIFINDEX); err != nil {
+		return 0, err
+	}
+	return int(r.index), nil
+}
+
+// ifreqIndex is struct ifreq with an index.
+type ifreqIndex struct {
+	name  [16]byte
+	index int32
+	_     [20]byte
+}
+
+func (r *ifreqIndex) ioctl(req uintptr) error {
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(fd)
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), req, uintptr(unsafe.Pointer(r))); e != 0 {
+		return e
+	}
+	return nil
+}

@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/netip"
 	"strings"
@@ -108,6 +109,14 @@ const (
 	vppMsgIP4EnableReply  = "sw_interface_ip4_enable_disable_reply_e8d4e804"
 	vppMsgVXLANAddDel     = "vxlan_add_del_tunnel_v3_0072b037"
 	vppMsgVXLANAddDelRply = "vxlan_add_del_tunnel_v3_reply_5383d31f"
+
+	// Ethernet over MPLS (vpp_l2.go)
+	vppMsgMPLSTunnel       = "mpls_tunnel_add_del_44350ac1"
+	vppMsgMPLSTunnelReply  = "mpls_tunnel_add_del_reply_afb01472"
+	vppMsgL2FIBFlushIf     = "l2fib_flush_int_f9e6675e"
+	vppMsgL2FIBFlushIfRply = "l2fib_flush_int_reply_e8d4e804"
+	vppMsgNeighborDump     = "ip_neighbor_dump_d817a484"
+	vppMsgNeighborDetails  = "ip_neighbor_details_e29d79f0"
 )
 
 // vppOptionalMessages belong to plugins VPP loads only when the configuration
@@ -125,6 +134,8 @@ var vppOptionalMessages = []string{
 	vppMsgL2FeatFlags, vppMsgL2FeatFlagsRply, vppMsgBVICreate, vppMsgBVICreateReply,
 	vppMsgBVIDelete, vppMsgBVIDeleteReply, vppMsgIP4Enable, vppMsgIP4EnableReply,
 	vppMsgVXLANAddDel, vppMsgVXLANAddDelRply,
+	vppMsgMPLSTunnel, vppMsgMPLSTunnelReply, vppMsgL2FIBFlushIf, vppMsgL2FIBFlushIfRply,
+	vppMsgNeighborDump, vppMsgNeighborDetails,
 }
 
 // vppSockclntCreateID is the one message ID a client must know before it has
@@ -239,10 +250,16 @@ const (
 	// FIB_API_PATH_TYPE_ICMP_UNREACH and _PROHIBIT: drop and answer with ICMP
 	vppPathUnreach  = 5
 	vppPathProhibit = 6
+	// FIB_API_PATH_TYPE_INTERFACE_RX: as if the packet had come in on the interface
+	vppPathIfRx = 9
 
-	vppNHIP4  = 0
-	vppNHIP6  = 1
-	vppNHMPLS = 2
+	vppNHIP4      = 0
+	vppNHIP6      = 1
+	vppNHMPLS     = 2
+	vppNHEthernet = 3
+
+	// FIB_API_PATH_FLAG_POP_PW_CW: take the control word off as well
+	vppPathPopCW = 4
 
 	vppNoIf    = 0xffffffff
 	vppMaxLbls = 16
@@ -256,6 +273,7 @@ type vppPath struct {
 	Weight    uint8
 	Type      uint32
 	Proto     uint32
+	Flags     uint32
 	NextHop   netip.Addr
 	Labels    []uint32
 }
@@ -272,7 +290,7 @@ func (e *vppEnc) path(p vppPath) {
 	e.u8(w)
 	e.u8(0) // preference
 	e.u32(p.Type)
-	e.u32(0) // flags
+	e.u32(p.Flags)
 	e.u32(p.Proto)
 	e.addrUnion(p.NextHop)
 	e.u32(0) // via_label
@@ -344,7 +362,7 @@ func (d *vppDec) path() vppPath {
 	p.Weight = d.u8()
 	d.u8() // preference
 	p.Type = d.u32()
-	d.u32() // flags
+	p.Flags = d.u32()
 	p.Proto = d.u32()
 	p.NextHop = d.addrUnion(p.Proto == vppNHIP6)
 	d.take(12) // via_label, obj_id, classify_table_index
@@ -896,20 +914,25 @@ func vppOSIProtoMsg(id uint16, client, ctx uint32, proto uint8) []byte {
 // floods; an L3 VNI's domain only carries routed frames between its BVI and
 // the tunnels, so it neither learns nor floods.
 func vppBDMsg(id uint16, client, ctx uint32, add bool, bd uint32, l2 bool) []byte {
-	e := vppRequest(id, client, ctx)
-	e.u32(bd)
-	e.bool(l2)   // flood
-	e.bool(l2)   // uu_flood
-	e.bool(true) // forward
-	e.bool(l2)   // learn
-	e.bool(false)
-	e.bool(false) // arp_term, arp_ufwd
 	var age uint8
 	if l2 {
 		age = vppMACAge
 	}
+	return vppBDFlagsMsg(id, client, ctx, add, bd, l2, l2, age, fmt.Sprintf("bgprouter-vni-%d", bd))
+}
+
+// vppBDFlagsMsg is vppBDMsg with every choice; age is in minutes.
+func vppBDFlagsMsg(id uint16, client, ctx uint32, add bool, bd uint32, flood, learn bool, age uint8, tag string) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(bd)
+	e.bool(flood) // flood
+	e.bool(flood) // uu_flood
+	e.bool(true)  // forward
+	e.bool(learn)
+	e.bool(false)
+	e.bool(false) // arp_term, arp_ufwd
 	e.u8(age)
-	e.str(fmt.Sprintf("bgprouter-vni-%d", bd), 64)
+	e.str(tag, 64)
 	e.bool(add)
 	return e.b
 }
@@ -939,12 +962,18 @@ func vppL2BridgeMsg(id uint16, client, ctx, sw, bd, portType uint32, shg uint8, 
 
 // vppL2FIBMsg adds or removes a static MAC entry.
 func vppL2FIBMsg(id uint16, client, ctx uint32, add bool, mac [6]byte, bd, sw uint32) []byte {
+	return vppL2FIBEntryMsg(id, client, ctx, add, mac, bd, sw, true)
+}
+
+// vppL2FIBEntryMsg: an entry that is not static does not age either, but a frame from the
+// address on a port that learns moves it there. Frames from a static one are dropped.
+func vppL2FIBEntryMsg(id uint16, client, ctx uint32, add bool, mac [6]byte, bd, sw uint32, static bool) []byte {
 	e := vppRequest(id, client, ctx)
 	e.b = append(e.b, mac[:]...)
 	e.u32(bd)
 	e.u32(sw)
 	e.bool(add)
-	e.bool(true)  // static_mac
+	e.bool(static)
 	e.bool(false) // filter_mac
 	e.bool(false) // bvi_mac
 	return e.b
@@ -1015,4 +1044,55 @@ func vppVXLANMsg(id uint16, client, ctx uint32, add bool, src, dst netip.Addr, v
 	e.u32(vni)
 	e.bool(false) // is_l3: VPP's L3 mode sends no inner Ethernet header
 	return e.b
+}
+
+// ---------------------------------------------------------------- Ethernet over MPLS
+
+// vppMPLSTunnelMsg creates a layer 2 MPLS tunnel (sw vppNoIf), adds paths to one, or
+// removes them; without paths left the tunnel goes. Every path needs a label: VPP crashes
+// over one without (26.10, mpls_tunnel_collect_forwarding).
+func vppMPLSTunnelMsg(id uint16, client, ctx uint32, add bool, sw uint32, tag string, paths []vppPath) []byte {
+	e := vppRequest(id, client, ctx)
+	e.bool(add)
+	e.u32(sw)
+	e.u32(0)      // tunnel index: in replies
+	e.bool(true)  // l2_only
+	e.bool(false) // multicast
+	e.str(tag, 64)
+	e.u8(uint8(len(paths)))
+	for _, p := range paths {
+		if len(p.Labels) == 0 {
+			panic("vpp mpls tunnel: path without a label")
+		}
+		e.path(p)
+	}
+	return e.b
+}
+
+// vppNeighborDumpMsg asks for the neighbours VPP knows on an interface.
+func vppNeighborDumpMsg(id uint16, client, ctx, sw uint32, v6 bool) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(sw)
+	e.bool(v6)
+	return e.b
+}
+
+// vppNeigh is an entry of VPP's neighbour table.
+type vppNeigh struct {
+	SwIf   uint32
+	Age    float64 // seconds since it was heard last
+	Static bool
+	MAC    [6]byte
+	IP     netip.Addr
+}
+
+func vppParseNeighbor(rest []byte) (vppNeigh, error) {
+	var n vppNeigh
+	d := &vppDec{b: rest}
+	n.Age = math.Float64frombits(binary.BigEndian.Uint64(append(make([]byte, 0, 8), d.take(8)...)))
+	n.SwIf = d.u32()
+	n.Static = d.u8()&1 != 0
+	copy(n.MAC[:], d.take(6))
+	n.IP = d.addr()
+	return n, d.err
 }

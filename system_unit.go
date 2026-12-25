@@ -473,6 +473,7 @@ func (r *Router) registerSystemAPI(mux *apiMux) {
 		_ = enc.Encode(v)
 	}
 	bad := func(w http.ResponseWriter, err error) { http.Error(w, err.Error(), http.StatusBadRequest) }
+	r.registerMacroAPI(mux)   // climacro.go
 	r.registerSystem2API(mux) // wave B: watchdog, kron (system2.go)
 	mux.HandleFunc("GET /api/system/clock", func(w http.ResponseWriter, _ *http.Request) { js(w, clockStatus(r.ntpEngine())) })
 	mux.Handle("POST /api/system/clock", localOnly(func(w http.ResponseWriter, req *http.Request) {

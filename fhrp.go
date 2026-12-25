@@ -221,3 +221,50 @@ func standbySpelling(mode string, t []string) []string {
 	}
 	return slices.Concat([]string{"standby", "0"}, t[1:])
 }
+
+// fhrpWatch is what a group asks about its interface while it runs. The hellos are sent from
+// the same loop, and a backup that misses three takes the addresses over: so the kernel's
+// answer is not waited for (late.go), and the last one counts meanwhile.
+type fhrpWatch struct {
+	look  func() fhrpFacts
+	last  fhrpFacts
+	facts late[struct{}, fhrpFacts]
+	alive late[int, bool]
+	taken int // how often the addresses were taken
+}
+
+type fhrpFacts struct {
+	err     error          // why the group cannot run
+	subnets []netip.Prefix // of the interface's IPv4 addresses
+}
+
+// begin looks for the first time, and waits: the group has sent nothing yet.
+func (w *fhrpWatch) begin() error {
+	w.last = w.look()
+	return w.last.err
+}
+
+// check looks at the interface again, once a second.
+func (w *fhrpWatch) check() error {
+	if f, ok := w.facts.ask(struct{}{}, w.look); ok {
+		w.last = f
+	}
+	return w.last.err
+}
+
+// onLink accepts IPv4 messages from the interface's subnets only.
+func (w *fhrpWatch) onLink(src netip.Addr) bool {
+	return slices.ContainsFunc(w.last.subnets, func(p netip.Prefix) bool { return p.Contains(src) })
+}
+
+// took: what still asks is about addresses that the group has given up since.
+func (w *fhrpWatch) took() {
+	w.taken++
+	w.alive.forget(nil, func(bool) {})
+}
+
+// lost asks whether what the group made to hold its addresses is gone.
+func (w *fhrpWatch) lost(present func() bool) bool {
+	there, ok := w.alive.ask(w.taken, present)
+	return ok && !there
+}

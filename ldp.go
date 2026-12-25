@@ -104,8 +104,9 @@ type LDP struct {
 	id        ldpID
 	transport netip.Addr
 	mrib      *MainRIB
-	net       ldpNet
+	net       *lateLDPNet   // ldp_late.go
 	dp        mplsDataplane // nil: no kernel MPLS
+	dpw       lateWriter[uint32]
 	log       *slog.Logger
 
 	mu        sync.Mutex
@@ -160,11 +161,12 @@ func newLDP(cfg *MPLSConfig, routerID netip.Addr, mrib *MainRIB, nw ldpNet, dp m
 	space.SetRange(cfg.labelRange())
 	l := &LDP{
 		cfg: cfg, id: ldpID{LSR: cfg.lsrID(routerID)}, transport: cfg.transport(routerID),
-		mrib: mrib, net: nw, dp: dp, log: slog.Default().With("proto", "ldp"),
+		mrib: mrib, net: &lateLDPNet{ldpNet: nw}, dp: dp, log: slog.Default().With("proto", "ldp"),
 		ifaces: map[string]*ldpIface{}, adjs: map[ldpAdjKey]*ldpAdj{}, sessions: map[ldpID]*ldpSession{},
 		dials: map[ldpID]*ldpDial{}, local: map[netip.Prefix]*ldpLocal{}, labelsp: space,
 		lfib: map[uint32]lfibEntry{}, dirty: make(chan struct{}, 1), pwNotify: make(chan struct{}, 1),
 	}
+	l.dpw.bulk = true
 	l.labels.Store(&ldpLabels{})
 	if dp != nil {
 		mrib.SetLabeler(l.label)
@@ -262,7 +264,7 @@ func (l *LDP) Run(ctx context.Context) error {
 		case now := <-tick.C:
 			l.mu.Lock()
 			l.timers(now)
-			if len(l.lfibFail) > 0 {
+			if l.lateLFIB(); len(l.lfibFail) > 0 {
 				l.syncLFIB(l.lfibWant)
 			}
 			l.publishSync() // ldp_igp_sync.go
@@ -319,6 +321,9 @@ func (l *LDP) timers(now time.Time) {
 				continue
 			}
 			conn, err := l.net.OpenHello(name, addrs[0])
+			if err == errNotYet {
+				continue
+			}
 			if err != nil {
 				l.log.Warn("cannot open hello socket, will retry", "if", name, "err", err)
 				continue
@@ -337,6 +342,7 @@ func (l *LDP) timers(now time.Time) {
 			i.next = now.Add(min(interval, time.Duration(h.HoldTime)*time.Second/3+1))
 		}
 	}
+	l.net.unwanted()
 	l.protTick(now) // ldp_protect.go
 	if !now.Before(l.nextTgt) {
 		l.sendTargeted()
@@ -1083,7 +1089,7 @@ func (l *LDP) syncLFIB(want map[uint32]lfibEntry) {
 	}
 	for label := range l.lfib {
 		if _, ok := want[label]; !ok {
-			if err := l.dp.Delete(label); err != nil {
+			if err := l.dpw.do(label, false, func() error { return l.dp.Delete(label) }); err != nil {
 				l.log.Warn("lfib delete", "label", label, "err", err)
 			}
 			delete(l.lfib, label)
@@ -1093,26 +1099,33 @@ func (l *LDP) syncLFIB(want map[uint32]lfibEntry) {
 		if old, ok := l.lfib[label]; ok && old.equal(e) {
 			continue
 		}
-		if err := l.dp.Replace(label, e.Paths); err != nil {
-			delete(l.lfib, label)
-			if l.lfibFail == nil {
-				l.lfibFail = map[uint32]int{}
-			}
-			l.lfibFail[label]++
-			// retried on the next tick: warn only if that fails too, and only once
-			level := slog.LevelDebug
-			switch l.lfibFail[label] {
-			case 1:
-				level = slog.LevelInfo
-			case 2:
-				level = slog.LevelWarn
-			}
-			l.log.Log(context.Background(), level, "lfib install, will retry", "label", label, "prefix", e.FEC, "err", err)
+		if err := l.dpw.do(label, true, func() error { return l.dp.Replace(label, e.Paths) }); err != nil {
+			l.lfibFailed(label, e, err)
 			continue
 		}
-		delete(l.lfibFail, label)
+		if !l.dpw.pending(label) {
+			delete(l.lfibFail, label)
+		}
 		l.lfib[label] = e
 	}
+}
+
+// lfibFailed notes that a label is not installed. Caller holds mu.
+func (l *LDP) lfibFailed(label uint32, e lfibEntry, err error) {
+	delete(l.lfib, label)
+	if l.lfibFail == nil {
+		l.lfibFail = map[uint32]int{}
+	}
+	l.lfibFail[label]++
+	// retried on the next tick: warn only if that fails too, and only once
+	level := slog.LevelDebug
+	switch l.lfibFail[label] {
+	case 1:
+		level = slog.LevelInfo
+	case 2:
+		level = slog.LevelWarn
+	}
+	l.log.Log(context.Background(), level, "lfib install, will retry", "label", label, "prefix", e.FEC, "err", err)
 }
 
 func (l *LDP) shutdown() {
@@ -1125,6 +1138,7 @@ func (l *LDP) shutdown() {
 	}
 	l.targeted.Close()
 	l.listener.Close()
+	l.net.unwanted()
 	l.syncLFIB(nil)
 	clear(l.local) // their labels go back to the label space when Run returns
 	l.labels.Store(&ldpLabels{})
@@ -1132,6 +1146,7 @@ func (l *LDP) shutdown() {
 	l.mu.Unlock()
 	l.mrib.Relabel()
 	l.wg.Wait()
+	l.dpw.flush() // the labels are free for others when Run returns
 }
 
 // reserve keeps LDP from allocating a label a VRF uses (one added while LDP

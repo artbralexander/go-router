@@ -21,6 +21,9 @@ type pathExit struct {
 }
 
 func (x *bgpPath) exit() pathExit {
+	if x.overlay() {
+		return pathExit{addr: x.vpn.Gateway}
+	}
 	if x.vpn != nil {
 		return pathExit{addr: x.vpn.PE.Unmap()}
 	}

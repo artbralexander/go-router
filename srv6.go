@@ -98,8 +98,8 @@ type srv6Want struct {
 	Notes    []string // lines that have no effect
 }
 
-// srv6WantOf reads it from a configuration; table gives a VRF's kernel table.
-func srv6WantOf(c *Config, table func(i int, v *VRFConfig) uint32) srv6Want {
+// srv6WantOf reads it from a configuration.
+func srv6WantOf(c *Config) srv6Want {
 	w := srv6Want{Locators: c.srv6Locators(), Source: c.srv6Source(), Domain: c.srv6Domain()}
 	for i := range c.VRFs {
 		v := &c.VRFs[i]
@@ -111,7 +111,7 @@ func srv6WantOf(c *Config, table func(i int, v *VRFConfig) uint32) srv6Want {
 			continue
 		}
 		if a, b := v.BGP.SRv6["ipv4"].Locator, v.BGP.SRv6["ipv6"].Locator; a != "" || b != "" {
-			w.VRFs = append(w.VRFs, srv6VRFWant{Name: v.Name, Table: table(i, v), IP4: a, IP6: b})
+			w.VRFs = append(w.VRFs, srv6VRFWant{Name: v.Name, Table: v.tableID(), IP4: a, IP6: b})
 		}
 	}
 	for _, i := range c.Interfaces {
@@ -699,15 +699,12 @@ func srv6Spec(c *Config) any {
 	if c.SRv6 == nil {
 		return nil
 	}
-	return srv6WantOf(c, func(_ int, v *VRFConfig) uint32 { return v.Table })
+	return srv6WantOf(c)
 }
 
 // srv6Unit runs SRv6. Everything changes in place: a new locator must not take the SIDs of
 // the others away.
 func (r *Router) srv6Unit(deps []string) *unit {
-	want := func(c *Config) srv6Want {
-		return srv6WantOf(c, func(i int, v *VRFConfig) uint32 { return v.tableID(r.st.slot(v.Name, i)) })
-	}
 	return &unit{name: "srv6", class: classResource, deps: deps, resync: true, spec: srv6Spec,
 		start: func(c *Config) error {
 			dp, err := openSRv6Dataplane()
@@ -719,7 +716,7 @@ func (r *Router) srv6Unit(deps []string) *unit {
 				path = filepath.Join(filepath.Dir(r.cfgPath), "srv6-sids.json")
 			}
 			s := newSRv6(dp, newSRv6Alloc(path))
-			s.configure(want(c))
+			s.configure(srv6WantOf(c))
 			s.resume(c.API+".srv6-domain", c)
 			s.sync() // the SIDs are there when BGP and IS-IS start
 			s.subscribe(r.srv6Changed)
@@ -745,7 +742,7 @@ func (r *Router) srv6Unit(deps []string) *unit {
 			s.mu.Lock()
 			old := s.want.Locators
 			s.mu.Unlock()
-			w := want(c)
+			w := srv6WantOf(c)
 			s.configure(w)
 			r.srv6Locators(old, w.Locators)
 			return nil

@@ -63,6 +63,7 @@ type L2VPN struct {
 	local       map[nlri]localRoute  // VPLS routes we originate, as last given to BGP
 	acMACs      map[string][][6]byte // MACs learned on each attachment circuit, last pass
 	acUp        map[string]bool
+	homes       *vppL2Homes // what VPP carries
 	bridges     map[int]l2BridgePlan
 	xcs         map[string]string
 	coreSet     bool
@@ -101,6 +102,7 @@ type vplsBlock struct {
 type l2pw struct {
 	ID     string // "xc:<ac>", "vfi:<name>:<peer>" or "vfi:<name>:ve<id>"
 	Name   string // devices <Name>o and <Name>i; for a pw-ether interface, the interface
+	vpp    bool   // VPP carries it
 	local  bool   // ends in the router: an xconnect on a pw-ether interface
 	Kind   string // xconnect or vfi
 	Owner  string // the attachment circuit or VFI
@@ -161,6 +163,7 @@ func (l *L2VPN) configure(cfg *Config) {
 	if l.cfg == nil {
 		l.cfg = &L2VPNConfig{}
 	}
+	l.homes = cfg.vppL2Homes()
 	l.asn = 0
 	if cfg.BGP != nil {
 		l.asn = cfg.BGP.ASN
@@ -330,6 +333,9 @@ func (l *L2VPN) want(remote map[nlri]*vplsRemote) (map[string]*l2pw, map[nlri]lo
 	ldpSpec := func(p *l2pw, class PWClassConfig, fec pwFEC, mtu int) {
 		fec.Type = pwTypeOf(class)
 		p.spec = PWSpec{Peer: p.Peer, CW: cwMode(class.ControlWord), NoStatusTLV: class.NoStatusTLV}
+		if p.vpp {
+			p.spec.CW = pwCWExclude // VPP cannot add one
+		}
 		params := pwParams{MTU: uint16(mtu)}
 		if fec.Gen {
 			p.spec.GenParams = params
@@ -342,7 +348,7 @@ func (l *L2VPN) want(remote map[nlri]*vplsRemote) (map[string]*l2pw, map[nlri]lo
 	for _, x := range l.cfg.Xconnects {
 		class := l.cfg.class(x.Class)
 		p := &l2pw{ID: "xc:" + x.Interface, Kind: "xconnect", Owner: x.Interface, Peer: netip.MustParseAddr(x.Peer),
-			Signal: "ldp-128", VCID: x.VCID, MTU: x.mtu()}
+			Signal: "ldp-128", VCID: x.VCID, MTU: x.mtu(), vpp: l.homes.ac(x.Interface)}
 		if x.Encap == "l2tpv3" {
 			l.setL2TP(p, class, x.Manual)
 		} else {
@@ -379,7 +385,7 @@ func (l *L2VPN) want(remote map[nlri]*vplsRemote) (map[string]*l2pw, map[nlri]lo
 			}
 			peer := netip.MustParseAddr(m.Peer)
 			p := &l2pw{ID: "vfi:" + v.Name + ":" + m.Peer, Kind: "vfi", Owner: v.Name, Bridge: bridge, Peer: peer,
-				Signal: "ldp-128", VCID: v.VPNID, MTU: v.mtu()}
+				Signal: "ldp-128", VCID: v.VPNID, MTU: v.mtu(), vpp: l.homes.bd(bridge)}
 			if m.Encap == "l2tpv3" {
 				l.setL2TP(p, class, nil)
 			} else {
@@ -468,7 +474,7 @@ func (l *L2VPN) wantAD(v *VFIConfig, bridge int, remote map[nlri]*vplsRemote, ro
 	}
 	for pe := range peers {
 		p := &l2pw{ID: "vfi:" + v.Name + ":" + pe.String(), Kind: "vfi", Owner: v.Name, Bridge: bridge, Peer: pe,
-			Signal: "ldp-129", VCID: v.VPNID, MTU: v.mtu()}
+			Signal: "ldp-129", VCID: v.VPNID, MTU: v.mtu(), vpp: l.homes.bd(bridge)}
 		add(p, vplsAGI(id))
 	}
 }
@@ -548,7 +554,7 @@ func (l *L2VPN) wantBGP(v *VFIConfig, bridge int, remote map[nlri]*vplsRemote, r
 	}
 	for id, e := range ves {
 		p := &l2pw{ID: fmt.Sprintf("vfi:%s:ve%d", v.Name, id), Kind: "vfi", Owner: v.Name, Bridge: bridge, Peer: e.pe,
-			Signal: "bgp", VCID: v.VPNID, MTU: v.mtu(), RemoteVE: id, cw: cw}
+			Signal: "bgp", VCID: v.VPNID, MTU: v.mtu(), RemoteVE: id, cw: cw, vpp: l.homes.bd(bridge)}
 		switch {
 		case id == v.VEID:
 			p.Reason = "VE ID collision: " + e.pe.String() + " uses our VE ID"
@@ -729,7 +735,7 @@ func (l *L2VPN) sync() {
 	// bridge domains
 	bds := map[int]l2BridgePlan{}
 	for _, b := range l.cfg.BridgeDomains {
-		bds[b.ID] = l2BridgePlan{ID: b.ID, Interfaces: slices.Clone(b.Interfaces), Aging: b.aging()}
+		bds[b.ID] = l2BridgePlan{VPP: l.homes.bd(b.ID), ID: b.ID, Interfaces: slices.Clone(b.Interfaces), Aging: b.aging()}
 	}
 	for id := range l.bridges {
 		if _, ok := bds[id]; !ok {
@@ -739,7 +745,7 @@ func (l *L2VPN) sync() {
 		}
 	}
 	for id, b := range bds {
-		if old, ok := l.bridges[id]; ok && old.Aging == b.Aging && slices.Equal(old.Interfaces, b.Interfaces) {
+		if old, ok := l.bridges[id]; ok && old.VPP == b.VPP && old.Aging == b.Aging && slices.Equal(old.Interfaces, b.Interfaces) {
 			continue
 		}
 		if err := l.dp.SetBridge(b); err != nil {
@@ -876,7 +882,7 @@ func ifnameOf(idx int) string {
 
 // planPW is the dataplane state of a pseudowire. Caller holds mu.
 func (l *L2VPN) planPW(p *l2pw) l2PWPlan {
-	plan := l2PWPlan{Name: p.Name, Local: p.local, Bridge: p.Bridge, MTU: p.MTU, RxLabel: p.LocalLabel}
+	plan := l2PWPlan{VPP: p.vpp, Name: p.Name, Local: p.local, Bridge: p.Bridge, MTU: p.MTU, RxLabel: p.LocalLabel}
 	if p.isL2TP() {
 		plan.RxLabel = 0
 		p.planL2TP(&plan)
@@ -896,7 +902,7 @@ func (l *L2VPN) planPW(p *l2pw) l2PWPlan {
 }
 
 func planEqual(a, b l2PWPlan) bool {
-	return a.Name == b.Name && a.Local == b.Local && a.Bridge == b.Bridge && a.MTU == b.MTU && a.RxLabel == b.RxLabel && a.Rx == b.Rx &&
+	return a.VPP == b.VPP && a.Name == b.Name && a.Local == b.Local && a.Bridge == b.Bridge && a.MTU == b.MTU && a.RxLabel == b.RxLabel && a.Rx == b.Rx &&
 		a.Up == b.Up && a.Tx.OutIf == b.Tx.OutIf && a.Tx.NextHop == b.Tx.NextHop && slices.Equal(a.Tx.Labels, b.Tx.Labels) &&
 		l2tpPlanEqual(a.L2TP, b.L2TP) && a.Tx.CW == b.Tx.CW && a.Tx.PushTCI == b.Tx.PushTCI && a.Tx.TTL == b.Tx.TTL
 }

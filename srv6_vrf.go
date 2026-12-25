@@ -156,7 +156,7 @@ func srv6VPPModes(c *Config, set func(name, why string)) {
 		return
 	}
 	vrfs := map[string]bool{}
-	for _, v := range srv6WantOf(c, func(int, *VRFConfig) uint32 { return 0 }).VRFs {
+	for _, v := range srv6WantOf(c).VRFs {
 		vrfs[v.Name] = true
 	}
 	for _, i := range c.Interfaces {

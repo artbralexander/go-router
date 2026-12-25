@@ -271,7 +271,8 @@ Route-maps can match the new types: `match evpn route-type ead` and
 `bash lab/test.sh interop:evpnmh`) runs a server with a bond to two VTEPs, once two
 bgprouter VTEPs and once bgprouter and FRR 10.2.1, with a bgprouter and an FRR VTEP
 without multihoming as remotes; the same over an IPv6 underlay (with FRR 10.7.1); and a
-single-active segment with a switch without spanning tree as the site. It counts every flooded frame at every host, checks that
+single-active segment with a switch without spanning tree as the site, where the daemon behind the
+blocked port is also killed: the port stays blocked, and the new daemon opens it when it is its turn. It counts every flooded frame at every host, checks that
 flows use both VTEPs, and measures what numbered UDP flows lose when a link, an uplink or
 a VTEP fails and returns. `--section go`, `frr`, `go6`, `frr6` or `single` runs one part.
 

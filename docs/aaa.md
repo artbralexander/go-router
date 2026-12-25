@@ -12,7 +12,7 @@ behaves exactly as before.
 |---|---|---|---|
 | Web UI (with `ip http authentication aaa`) | login list: RADIUS (PAP), TACACS+ (ASCII or PAP), local web users | exec (privilege at login), commands: every change the web UI makes, as `api METHOD PATH` | exec start and stop, commands |
 | CLI of an SSH user | **local**: sshd checks the user's key or `$6$` password itself | exec at the start of the CLI (its privilege), commands: each line | exec start and stop, commands |
-| [VPN clients](ipsec.md#remote-access) (IKEv2 with EAP) | a named login list: RADIUS (EAP passed through), or `local`, which here means `username NAME password` | what the `crypto ikev2 authorization policy` gives | none |
+| [VPN clients](ipsec.md#remote-access) (IKEv2 with EAP) | a named login list: RADIUS (EAP passed through), or `local`, which here means `username NAME password` | what the `crypto ikev2 authorization policy` gives, and what [a user has of his own](ipsec.md#a-users-own-address) | `aaa accounting network` ([ipsec.md](ipsec.md#accounting)), RADIUS only |
 | CLI of root (console, `bgprouter cli` as root) | the operating system | none: never subject to AAA | none |
 | Hosts on a port (802.1X, MAB) | `aaa authentication dot1x`: RADIUS only ([dot1x.md](dot1x.md)) | `aaa authorization network`: VLAN and access list | `aaa accounting dot1x` |
 
@@ -116,6 +116,7 @@ the `username NAME ssh` accounts and their `ssh privilege`.
 | `aaa authorization commands N` | `group G` (TACACS+ only), `local` (the session's level is at least N), `if-authenticated`, `none` |
 | `aaa accounting exec` | `start-stop` or `stop-only`, then `group G` |
 | `aaa accounting commands N` | `start-stop` or `stop-only`, then `group G` (TACACS+ only) |
+| `aaa accounting network` | `start-stop` or `stop-only`, then `group G` (RADIUS only): [VPN clients](ipsec.md#accounting) |
 
 A list that ends in a server group and has no fallback denies when the servers are
 unreachable. That is the safe choice for command authorization, and the reason root is

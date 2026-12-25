@@ -10,6 +10,8 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -19,6 +21,7 @@ type macsecKernel struct {
 	rt, gen *nlSock
 	family  uint16
 	out     *sockFD
+	macs    sync.Map // port -> [6]byte: sending does not ask the kernel
 }
 
 func openMACsecBackend() (macsecBackend, error) {
@@ -78,7 +81,11 @@ func (k *macsecKernel) Close() {
 	}
 }
 
-func (k *macsecKernel) Link(port string) dot1xLink { return (&dot1xKernel{}).Link(port) }
+func (k *macsecKernel) Link(port string) dot1xLink {
+	l := (&dot1xKernel{}).Link(port)
+	k.macs.Store(port, l.MAC)
+	return l
+}
 
 func (k *macsecKernel) del(name string) error {
 	i := sysfsIfindex(name)
@@ -174,7 +181,11 @@ func (k *macsecKernel) Listen(port string, fn func(dst, src [6]byte, pdu []byte)
 }
 
 func (k *macsecKernel) Send(port string, pdu []byte) error {
-	return eapolSend(k.out, port, k.Link(port).MAC, paeGroup, pdu)
+	mac, ok := k.macs.Load(port)
+	if !ok {
+		mac = k.Link(port).MAC
+	}
+	return eapolSend(k.out, port, mac.([6]byte), paeGroup, pdu)
 }
 
 func (k *macsecKernel) SecY(n macsecNames, sci macsecSCI, window int) macsecDev {
@@ -189,14 +200,16 @@ type macsecKernelDev struct {
 	window  int
 	suite   uint64
 	encrypt bool
-	idx     int
+	idx     atomic.Int32 // State is asked without the runtime's lock
 }
 
+func (d *macsecKernelDev) index() int { return int(d.idx.Load()) }
+
 func (d *macsecKernelDev) Suite(suite uint64, encrypt bool) error {
-	if d.idx != 0 && d.suite == suite && d.encrypt == encrypt && sysfsIfindex(d.n.Crypt) == d.idx {
+	if d.index() != 0 && d.suite == suite && d.encrypt == encrypt && sysfsIfindex(d.n.Crypt) == d.index() {
 		return nil
 	}
-	d.idx = 0
+	d.idx.Store(0)
 	if err := d.k.del(d.n.Crypt); err != nil {
 		return err
 	}
@@ -214,7 +227,8 @@ func (d *macsecKernelDev) Suite(suite uint64, encrypt bool) error {
 	if err := d.k.own(d.n.Crypt); err != nil {
 		return err
 	}
-	d.idx, err = ifIndex(d.n.Crypt)
+	idx, err := ifIndex(d.n.Crypt)
+	d.idx.Store(int32(idx))
 	d.suite, d.encrypt = suite, encrypt
 	return err
 }
@@ -223,8 +237,8 @@ func (d *macsecKernelDev) SetWindow(n int) error {
 	if n == d.window {
 		return nil
 	}
-	if d.idx != 0 {
-		if err := d.k.rt.request(syscall.RTM_NEWLINK, 0, macsecWindowBody(d.idx, n)); err != nil {
+	if d.index() != 0 {
+		if err := d.k.rt.request(syscall.RTM_NEWLINK, 0, macsecWindowBody(d.index(), n)); err != nil {
 			return err
 		}
 	}
@@ -235,41 +249,41 @@ func (d *macsecKernelDev) SetWindow(n int) error {
 func (d *macsecKernelDev) cmd(body []byte) error { return d.k.gen.request(d.k.family, 0, body) }
 
 func (d *macsecKernelDev) AddPeer(sci macsecSCI) error {
-	return d.cmd(macsecSCBody(macsecCmdAddRXSC, d.idx, sci))
+	return d.cmd(macsecSCBody(macsecCmdAddRXSC, d.index(), sci))
 }
 func (d *macsecKernelDev) DelPeer(sci macsecSCI) error {
-	return d.cmd(macsecSCBody(macsecCmdDelRXSC, d.idx, sci))
+	return d.cmd(macsecSCBody(macsecCmdDelRXSC, d.index(), sci))
 }
 
 var macsecOn, macsecOff = true, false
 
 func (d *macsecKernelDev) AddRx(sci macsecSCI, an byte, ki mkaKI, sak []byte) error {
-	return d.cmd(macsecSABody(macsecCmdAddRXSA, d.idx, &sci, macsecSA{an: an, active: &macsecOn, pn: 1, key: sak, ki: ki}))
+	return d.cmd(macsecSABody(macsecCmdAddRXSA, d.index(), &sci, macsecSA{an: an, active: &macsecOn, pn: 1, key: sak, ki: ki}))
 }
 
 // DelRx and DelTx: the kernel deletes only what is not active.
 func (d *macsecKernelDev) DelRx(sci macsecSCI, an byte) error {
-	_ = d.cmd(macsecSABody(macsecCmdUpdRXSA, d.idx, &sci, macsecSA{an: an, active: &macsecOff}))
-	return d.cmd(macsecSABody(macsecCmdDelRXSA, d.idx, &sci, macsecSA{an: an}))
+	_ = d.cmd(macsecSABody(macsecCmdUpdRXSA, d.index(), &sci, macsecSA{an: an, active: &macsecOff}))
+	return d.cmd(macsecSABody(macsecCmdDelRXSA, d.index(), &sci, macsecSA{an: an}))
 }
 
 func (d *macsecKernelDev) AddTx(an byte, ki mkaKI, sak []byte) error {
-	return d.cmd(macsecSABody(macsecCmdAddTXSA, d.idx, nil, macsecSA{an: an, active: &macsecOn, pn: 1, key: sak, ki: ki}))
+	return d.cmd(macsecSABody(macsecCmdAddTXSA, d.index(), nil, macsecSA{an: an, active: &macsecOn, pn: 1, key: sak, ki: ki}))
 }
 
 func (d *macsecKernelDev) UseTx(an byte) error {
-	return d.k.rt.request(syscall.RTM_NEWLINK, 0, macsecUseSABody(d.idx, an))
+	return d.k.rt.request(syscall.RTM_NEWLINK, 0, macsecUseSABody(d.index(), an))
 }
 
 func (d *macsecKernelDev) DelTx(an byte) error {
-	_ = d.cmd(macsecSABody(macsecCmdUpdTXSA, d.idx, nil, macsecSA{an: an, active: &macsecOff}))
-	return d.cmd(macsecSABody(macsecCmdDelTXSA, d.idx, nil, macsecSA{an: an}))
+	_ = d.cmd(macsecSABody(macsecCmdUpdTXSA, d.index(), nil, macsecSA{an: an, active: &macsecOff}))
+	return d.cmd(macsecSABody(macsecCmdDelTXSA, d.index(), nil, macsecSA{an: an}))
 }
 
 func (d *macsecKernelDev) Open(bool) error { return nil }
 
 func (d *macsecKernelDev) State() (macsecDevState, bool) {
-	if d.idx == 0 {
+	if d.index() == 0 {
 		return macsecDevState{}, false
 	}
 	msgs, err := d.k.gen.dump(d.k.family, genlHeader(macsecCmdGetTXSC, macsecGenlVer))
@@ -280,7 +294,7 @@ func (d *macsecKernelDev) State() (macsecDevState, bool) {
 	for _, m := range msgs {
 		bodies = append(bodies, m.Data)
 	}
-	st, ok, err := macsecParseDump(bodies, d.idx)
+	st, ok, err := macsecParseDump(bodies, d.index())
 	return st, ok && err == nil
 }
 

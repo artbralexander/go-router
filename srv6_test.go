@@ -635,8 +635,8 @@ func TestSRv6RemoteBorder(t *testing.T) {
 
 func TestSRv6WantOf(t *testing.T) {
 	c := srv6Conf(t, srv6TestConf)
-	w := srv6WantOf(c, func(int, *VRFConfig) uint32 { return 7 })
-	if !slices.Equal(w.Domain, []string{"eth0"}) || !slices.Equal(w.VRFPorts, []string{"eth1", "red"}) || len(w.VRFs) != 1 || w.VRFs[0] != (srv6VRFWant{"red", 7, "MAIN", "MAIN"}) {
+	w := srv6WantOf(c)
+	if !slices.Equal(w.Domain, []string{"eth0"}) || !slices.Equal(w.VRFPorts, []string{"eth1", "red"}) || len(w.VRFs) != 1 || w.VRFs[0] != (srv6VRFWant{"red", vrfTableBase, "MAIN", "MAIN"}) {
 		t.Errorf("%+v", w)
 	}
 	// without a configured source, the loopback's address
@@ -650,7 +650,7 @@ func TestSRv6WantOf(t *testing.T) {
 	}
 	// an interface in a VRF never belongs to the domain
 	c = srv6Conf(t, strings.Replace(srv6TestConf, " vrf forwarding red\n", " vrf forwarding red\n segment-routing srv6\n", 1))
-	if w := srv6WantOf(c, func(int, *VRFConfig) uint32 { return 7 }); slices.Contains(w.Domain, "eth1") || len(w.Notes) != 1 {
+	if w := srv6WantOf(c); slices.Contains(w.Domain, "eth1") || len(w.Notes) != 1 {
 		t.Errorf("%+v", w)
 	}
 }

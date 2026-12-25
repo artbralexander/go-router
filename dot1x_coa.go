@@ -221,7 +221,7 @@ func (d *dot1xRuntime) dynRequest(p *radiusPacket) (code byte, cause uint32) {
 		case "subscriber:reauthenticate-type":
 			reauthType = strings.ToLower(v)
 		default:
-			if strings.HasPrefix(k, "ip:inacl") || strings.HasPrefix(k, "ipv6:inacl") {
+			if strings.HasPrefix(k, "ip:inacl") || strings.HasPrefix(k, "ipv6:inacl") || strings.HasSuffix(k, dot1xDACLAttr) {
 				change = true
 			} else if strings.HasPrefix(k, "subscriber:") {
 				return refuse(radErrUnsupportedAttr)
@@ -230,6 +230,10 @@ func (d *dot1xRuntime) dynRequest(p *radiusPacket) (code byte, cause uint32) {
 	}
 	if keys == 0 {
 		return refuse(radErrMissingAttr)
+	}
+	g, bad := dot1xParseGrant(p)
+	if bad == nil && len(g.DACL) > 0 && command == "" && d.aaa.Authorizes() {
+		bad = d.aaa.Download(&g) // without the lock: the hosts go on meanwhile
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -292,9 +296,8 @@ func (d *dot1xRuntime) dynRequest(p *radiusPacket) (code byte, cause uint32) {
 	if !d.aaa.Authorizes() {
 		return refuse(radErrProhibited)
 	}
-	g, err := dot1xParseGrant(p)
-	if err != nil {
-		slog.Warn("dot1x: change of authorization refused", "mac", s.macText(), "err", err)
+	if bad != nil {
+		slog.Warn("dot1x: change of authorization refused", "mac", s.macText(), "err", bad)
 		return refuse(radErrInvalidValue)
 	}
 	// what the request does not name stays
@@ -302,8 +305,8 @@ func (d *dot1xRuntime) dynRequest(p *radiusPacket) (code byte, cause uint32) {
 	if g.VLAN != "" {
 		n.VLAN = g.VLAN
 	}
-	if g.Filter != "" || len(g.ACL4)+len(g.ACL6) > 0 {
-		n.Filter, n.ACL4, n.ACL6 = g.Filter, g.ACL4, g.ACL6
+	if g.filtered() {
+		n.Filter, n.ACL4, n.ACL6, n.DACL = g.Filter, g.ACL4, g.ACL6, g.DACL
 	}
 	if g.SessionTimeout != 0 {
 		n.SessionTimeout, n.Reauth = g.SessionTimeout, g.Reauth

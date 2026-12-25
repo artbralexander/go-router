@@ -86,6 +86,54 @@ as `MM:N`. A route marked *sticky* (a static MAC of another VTEP) is never overr
 **Duplicate addresses.** If a MAC moves to this VTEP more than 5 times in 180 seconds,
 two hosts use one address or there is a loop. The router logs `duplicate mac` and leaves
 the MAC where the other VTEP says it is for 180 seconds; after that it may move again.
+The limits can be changed, for MAC addresses and for the
+[IP addresses of hosts](evpn-irb.md#a-host-that-moves):
+
+```
+l2vpn evpn
+ mac duplication limit 10 time 60                     ! more than 10 moves in 60 s
+ ip duplication limit 3 time 180 freeze permanent     ! default: frozen as long as "time"
+```
+
+`limit` is 2-1000 moves, `time` 2-36000 seconds, and `freeze` 1-86400 seconds or `permanent`:
+until `clear evpn dup-addr`. The lines are IOS XE's with `freeze` added; FRR has
+`dup-addr-detection max-moves N time S` and `freeze`. They change in place, also for
+[EVPN over MPLS](evpn-mpls.md). `show evpn duplicate` lists what has moved lately and what is
+frozen. JSON: `evpn.mac_duplication` and `evpn.ip_duplication` with `limit`, `time` and `freeze`
+(0: as `time`, -1: permanent).
+
+## Static MAC addresses
+
+A server or firewall that never moves can be tied to its port:
+
+```
+l2vpn evpn
+ vni 10100
+  member interface eth1
+  mac-address static 0200.0000.00aa interface eth1
+```
+
+- The router advertises the MAC while the port is up, also before the host has said anything, and
+  marks the route *sticky* (`MM:0, sticky MAC`). The routes with its IP addresses are marked too.
+- No other VTEP takes it: a frame with that source address elsewhere, from a second host with the
+  address or from a loop, does not move it. That VTEP logs once `a mac that is static at another
+  vtep was heard here`. FRR and other vendors' VTEPs obey the mark as well.
+- On this VTEP the bridge has a static, sticky entry, so the address does not move to another
+  port of the VNI either.
+- **When the port goes down** the route is withdrawn, and the MAC may be learned elsewhere until
+  the port is up again.
+- **Configured at two VTEPs**, only one has it: the one with the lower address when both routes have
+  the same number. Both log `a static mac is configured at two vteps`.
+- On the port-channel of an [Ethernet segment](evpn-multihoming.md) one VTEP is enough: the others
+  repeat the route, with the mark. Configure it on all, so that the MAC stays static when the
+  first VTEP fails.
+- A line for a port that is not a `member interface` of the VNI does nothing until it is one.
+
+With the [VPP dataplane](vpp.md#layer-2-vnis-type-2-and-type-3) the entry is in VPP. It is written
+and removed with the port's administrative state there: VPP does not report a lost carrier, so a
+pulled cable alone does not withdraw the route. Static MACs are for VNIs; an
+[EVPN over MPLS](evpn-mpls.md) instance has none. JSON: `static_macs` of the VNI, with `mac` and
+`interface`.
 
 ## With the VPP dataplane
 

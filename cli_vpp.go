@@ -62,6 +62,8 @@ func (c *cliCtx) showDataplane() error {
 		switch {
 		case p.Mode != "":
 			fwd = "kernel (" + p.Mode + ")"
+		case p.Service != "":
+			fwd = "VPP, " + p.Service
 		case p.Bridge != 0:
 			fwd = fmt.Sprintf("VPP, VNI %d bridge domain", p.Bridge)
 		case p.Door:
@@ -87,7 +89,15 @@ func (c *cliCtx) showDataplane() error {
 			return err
 		}
 	}
-	return c.showDataplaneEVPN(st)
+	if err := c.showDataplaneEVPN(st); err != nil || st.FIB == nil || st.FIB.L2 == nil {
+		return err
+	}
+	l := st.FIB.L2
+	fmt.Fprintf(c.out, "\nEthernet over MPLS:\n  In VPP:      %d tunnels, %d labels, %d MAC addresses of other PEs\n  In the kernel: %d labels, handed over by VPP\n", l.Tunnels, l.Labels, l.MACs, l.KernelLabels)
+	for _, k := range slices.Sorted(maps.Keys(l.Errors)) {
+		fmt.Fprintf(c.out, "%% %s: %s\n", k, l.Errors[k])
+	}
+	return nil
 }
 
 // showDataplaneEVPN: whether VPP forwards EVPN, and each VNI's bridge domain.

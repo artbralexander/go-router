@@ -65,7 +65,13 @@ go_() { # NAME LAST-INTERFACE
     -v "$conf/$1.conf:/r.conf:ro" --entrypoint sh bgplab-gorouter -c \
     "until ip link show $2 >/dev/null 2>&1; do sleep 0.1; done; ip link set lo up; ip link set eth0 up
      sysctl -qw net.ipv4.fib_multipath_hash_policy=1; mkdir -p /var/lib/bgprouter; cp /r.conf /var/lib/bgprouter/r.conf
-     exec bgprouter -config /var/lib/bgprouter/r.conf" >/dev/null
+     trap 'kill -TERM \$p' TERM # docker stop asks the shell, which has to pass it on
+     while :; do # a daemon that ends takes the container along, unless the lab has killed it (/hold)
+       bgprouter -config /var/lib/bgprouter/r.conf & p=\$!
+       while :; do wait \$p; e=\$?; kill -0 \$p 2>/dev/null || break; done # the signal ends wait too
+       [ -e /hold ] || exit \$e
+       while [ -e /hold ]; do sleep 0.1; done
+     done" >/dev/null
 }
 frr_() { # NAME ROLE ID
   docker run -d --name "emh-$1" --hostname "$1" --network none --privileged -e "ROLE=$2" -e "ID=$3" -e "UL=$UL" \
@@ -342,6 +348,29 @@ X
   echo "-- it returns, and is blocked until it is known"
   start_vb
   wait_for 60 "vb is back and blocked" forwards va
+  check "no loop" quiet
+
+  echo "-- the daemon of the blocked VTEP is killed: its port stays blocked without it"
+  # notes every moment without one of the two filters, until /watched goes
+  docker exec -d emh-vb sh -c 'touch /watched; : >/opened; while [ -e /watched ]; do echo >>/looked
+    for d in ingress egress; do tc filter show dev po1 $d 2>&1 | grep -q bgpr_evpn_sa || echo "$(date +%T) $d: $(ip -br link show po1 2>&1)" >>/opened; done; done'
+  closed() { sh_ "$1" 'tc filter show dev po1 ingress; tc filter show dev po1 egress' | tee /dev/stderr | grep -c bgpr_evpn_sa | grep -qx 2; }
+  dead() { ! sh_ vb 'pgrep -x bgprouter'; }
+  event "the daemon of vb is killed" 100 6 sh_ vb 'touch /hold; pkill -KILL -x bgprouter'
+  check "it is dead" dead
+  check "its port is still blocked, in both directions" closed vb
+  check "no loop" quiet
+  bums "vb without its daemon"
+  event "the daemon of vb starts again" 100 15 sh_ vb 'rm /hold'
+  wait_for 60 "vb is back and blocked" forwards va
+  sh_ vb 'rm /watched'
+  check "its port was never open meanwhile" sh -c 'docker exec emh-vb sh -c "wc -l </looked; cat /opened; [ \$(wc -l </looked) -gt 50 ] && [ ! -s /opened ]"'
+  check "no loop" quiet
+  bums "vb with a new daemon"
+  sh_ srv 'ip link set s-a down'
+  wait_for 10 "the new daemon opens the port when its turn comes" forwards vb
+  check "traffic through vb" pings
+  sh_ srv 'ip link set s-a up'
   check "no loop" quiet
   check "va log: no errors" sh -c '! docker logs emh-va 2>&1 | grep -E "level=ERROR|panic|level=WARN.*(fdb|next hop|filter|learning|segment)"'
   for n in va vb; do docker exec -i emh-$n bgprouter cli >/dev/null 2>&1 <<X

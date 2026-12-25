@@ -38,7 +38,11 @@ func (p *cliPolicy) splitCfg(ls []*cfgLine) (mine, rest []*cfgLine) {
 					rest = append(rest, l)
 					continue
 				}
-				m.children, r = walk(l.children, sub, here)
+				if sub == modeMacro { // text, which goes with its first line (climacro.go)
+					m.children = l.children
+				} else {
+					m.children, r = walk(l.children, sub, here)
+				}
 			}
 			mine = append(mine, m)
 			if len(r) > 0 {

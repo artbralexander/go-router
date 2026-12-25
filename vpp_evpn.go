@@ -51,6 +51,20 @@ type vppBD struct {
 	Table  uint32     // L3: the VRF's table, where the BVI routes
 	MAC    [6]byte    // the BVI's MAC: the router MAC for an L3 VNI
 	Mirror string     // L2: the Linux name of the BVI's mirror (the VNI's bridge)
+	// A domain of vpp_l2.go (L2VPN and EVPN over MPLS): no VXLAN, a BVI only with a
+	// Mirror, no learning for a point-to-point service, and MACs kept for Aging minutes.
+	MPLS    bool
+	NoLearn bool
+	Aging   uint8
+}
+
+func (b *vppBD) bvi() bool { return !b.MPLS || b.Mirror != "" }
+
+func (b *vppBD) msg(id uint16, c, ctx uint32, add bool, bd uint32) []byte {
+	if !b.MPLS {
+		return vppBDMsg(id, c, ctx, add, bd, !b.L3)
+	}
+	return vppBDFlagsMsg(id, c, ctx, add, bd, true, !b.NoLearn, b.Aging, "bgprouter-mpls")
 }
 
 // vppBDWant is a bridge domain and what the control plane put into it.
@@ -58,7 +72,9 @@ type vppBDWant struct {
 	cfg    vppBD
 	floods map[netip.Addr]bool    // L2: VTEPs that sent an IMET route
 	macs   map[[6]byte]netip.Addr // remote MACs (L2) or router MACs (L3) -> VTEP
-	nbrs   map[netip.Addr][6]byte // L3: VTEP -> its router MAC
+	nbrs   map[netip.Addr][6]byte // L3: VTEP -> its router MAC; MPLS: hosts behind other PEs
+	// L2: MACs configured on access ports (evpn_mobility.go)
+	statics map[[6]byte]string
 }
 
 // tunnels: every VTEP the domain needs a tunnel to.
@@ -67,8 +83,10 @@ func (w *vppBDWant) tunnels() map[netip.Addr]bool {
 	for _, v := range w.macs {
 		out[v] = true
 	}
-	for v := range w.nbrs {
-		out[v] = true
+	if !w.cfg.MPLS {
+		for v := range w.nbrs {
+			out[v] = true
+		}
 	}
 	return out
 }
@@ -85,11 +103,12 @@ type vppBDState struct {
 	joined  map[netip.Addr]bool
 	macs    map[[6]byte]netip.Addr // static entries written
 	nbrs    map[netip.Addr][6]byte // neighbours written
+	statics map[[6]byte]uint32     // static MACs of access ports written -> interface
 }
 
 func newVPPBDState(cfg vppBD) *vppBDState {
 	return &vppBDState{cfg: cfg, tuns: map[netip.Addr]uint32{}, joined: map[netip.Addr]bool{},
-		macs: map[[6]byte]netip.Addr{}, nbrs: map[netip.Addr][6]byte{}}
+		macs: map[[6]byte]netip.Addr{}, nbrs: map[netip.Addr][6]byte{}, statics: map[[6]byte]uint32{}}
 }
 
 // ---------------------------------------------------------------- config
@@ -97,7 +116,7 @@ func newVPPBDState(cfg vppBD) *vppBDState {
 // vppEVPN says whether EVPN runs in VPP and, if not, why it stays in the
 // kernel. Both need "dataplane vpp" and "evpn".
 func vppEVPN(c *Config) (bool, string) {
-	if c.VPP == nil || c.EVPN == nil {
+	if c.VPP == nil || !c.vxlanEVPN() {
 		return false, ""
 	}
 	vtep, err := netip.ParseAddr(c.EVPN.VTEP)
@@ -198,7 +217,8 @@ func (d *vppDP) setBD(vni uint32, cfg *vppBD) error {
 	case cfg == nil:
 		delete(d.bds, vni)
 	case w == nil:
-		d.bds[vni] = &vppBDWant{cfg: *cfg, floods: map[netip.Addr]bool{}, macs: map[[6]byte]netip.Addr{}, nbrs: map[netip.Addr][6]byte{}}
+		d.bds[vni] = &vppBDWant{cfg: *cfg, floods: map[netip.Addr]bool{}, macs: map[[6]byte]netip.Addr{}, nbrs: map[netip.Addr][6]byte{},
+			statics: map[[6]byte]string{}}
 	default:
 		w.cfg = *cfg
 	}
@@ -207,7 +227,7 @@ func (d *vppDP) setBD(vni uint32, cfg *vppBD) error {
 	d.relayout()
 	d.gen++
 	d.poke()
-	if !d.evpn {
+	if !d.evpn && (cfg == nil || !cfg.MPLS) && vni < vppL2BDBase {
 		return nil
 	}
 	deadline := time.AfterFunc(vppCallTimeout, func() { d.mu.Lock(); d.cond.Broadcast(); d.mu.Unlock() })
@@ -289,6 +309,25 @@ func (d *vppDP) bdRMAC(vni uint32, vtep netip.Addr, mac net.HardwareAddr, on boo
 	})
 }
 
+// bdStatic puts a static MAC on an access port, or removes it from there.
+func (d *vppDP) bdStatic(vni uint32, port string, mac net.HardwareAddr, on bool) {
+	var m [6]byte
+	copy(m[:], mac)
+	d.bdChange(vni, func(w *vppBDWant) {
+		if on {
+			w.statics[m] = port
+		} else if w.statics[m] == port {
+			delete(w.statics, m)
+		}
+	})
+}
+
+// bdPort is the interface of an access port that is in its domain. Caller holds mu.
+func (d *vppDP) bdPort(vni uint32, port string) (uint32, bool) {
+	h, ok := d.ifsHave[port]
+	return d.swIf[port], ok && h.Bridge == vni && !h.Down
+}
+
 // localMACs reads the MACs VPP learned on a VNI's access ports.
 func (d *vppDP) localMACs(vni uint32) ([]net.HardwareAddr, error) {
 	d.mu.Lock()
@@ -319,10 +358,10 @@ func (d *vppDP) localMACs(vni uint32) ([]net.HardwareAddr, error) {
 
 // bdWanted: the domain VPP should have for vni, nil if none. Caller holds mu.
 func (d *vppDP) bdWanted(vni uint32) *vppBDWant {
-	if !d.evpn {
-		return nil
+	if w := d.bds[vni]; w != nil && (d.evpn || w.cfg.MPLS) {
+		return w
 	}
-	return d.bds[vni]
+	return nil
 }
 
 // bdReady: the BVI of an L3 VNI that routes can go through. Caller holds mu.
@@ -418,10 +457,11 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 				d.relayout()
 			})
 		}
+		d.l2.dirty = true
 		// the domain goes once its access ports have left it
 		if st.created && !d.bdMembers(vni) {
 			add(op(fmt.Sprintf("bd del %d", vni), vppMsgBDAddDel, vppMsgBDAddDelReply,
-				func(id uint16, c, ctx uint32) []byte { return vppBDMsg(id, c, ctx, false, vni, !st.cfg.L3) }), func(err error) {
+				func(id uint16, c, ctx uint32) []byte { return st.cfg.msg(id, c, ctx, false, vni) }), func(err error) {
 				if err != nil && err != vppErrno(-60) {
 					failed(vni, "bridge domain delete")(err)
 				}
@@ -453,16 +493,17 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 		if !st.created {
 			more = true
 			add(op(fmt.Sprintf("bd add %d", vni), vppMsgBDAddDel, vppMsgBDAddDelReply,
-				func(id uint16, c, ctx uint32) []byte { return vppBDMsg(id, c, ctx, true, vni, !cfg.L3) }), func(err error) {
+				func(id uint16, c, ctx uint32) []byte { return cfg.msg(id, c, ctx, true, vni) }), func(err error) {
 				if err != nil {
 					failed(vni, "bridge domain")(err)
 					return
 				}
 				st.created = true
-				d.ifDirty = true // access ports can join
+				st.ready = !cfg.bvi()
+				d.ifDirty, d.l2.dirty = true, true // access ports can join
 			})
 		}
-		if !st.hasBVI {
+		if !st.hasBVI && cfg.bvi() {
 			more = true
 			var sw uint32
 			o := op(fmt.Sprintf("bvi add %d", vni), vppMsgBVICreate, vppMsgBVICreateReply,
@@ -500,7 +541,7 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 				st.tuns[vtep] = sw
 			})
 		}
-		if !st.created || !st.hasBVI {
+		if !st.created || !st.hasBVI && cfg.bvi() {
 			continue
 		}
 		// stage 2: the BVI and the tunnels join the domain
@@ -602,6 +643,31 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 				func(id uint16, c, ctx uint32) []byte { return vppL2FIBMsg(id, c, ctx, false, m, vni, sw) }), ignore)
 			delete(st.macs, m)
 		}
+		for _, m := range slices.SortedFunc(maps.Keys(st.statics), macOrder) {
+			sw := st.statics[m]
+			if now, ok := d.bdPort(vni, w.statics[m]); ok && now == sw {
+				continue
+			}
+			more = true
+			add(op(fmt.Sprintf("l2fib del %d %x", vni, m), vppMsgL2FIBAddDel, vppMsgL2FIBAddDelRply,
+				func(id uint16, c, ctx uint32) []byte { return vppL2FIBMsg(id, c, ctx, false, m, vni, sw) }), ignore)
+			delete(st.statics, m)
+		}
+		for _, m := range slices.SortedFunc(maps.Keys(w.statics), macOrder) {
+			sw, ok := d.bdPort(vni, w.statics[m])
+			if _, have := st.statics[m]; have || !ok {
+				continue // a port that joins later calls for another round (ifOps)
+			}
+			more = true
+			add(op(fmt.Sprintf("l2fib add %d %x %s", vni, m, w.statics[m]), vppMsgL2FIBAddDel, vppMsgL2FIBAddDelRply,
+				func(id uint16, c, ctx uint32) []byte { return vppL2FIBMsg(id, c, ctx, true, m, vni, sw) }), func(err error) {
+				if err != nil {
+					failed(vni, fmt.Sprintf("static mac %x", m))(err)
+					return
+				}
+				st.statics[m] = sw
+			})
+		}
 		for _, m := range slices.SortedFunc(maps.Keys(w.macs), macOrder) {
 			vtep := w.macs[m]
 			if _, ok := st.macs[m]; ok {
@@ -622,7 +688,7 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 				st.macs[m] = vtep
 			})
 		}
-		if !cfg.L3 || !st.ready {
+		if !cfg.L3 && !st.hasBVI || !st.ready {
 			continue
 		}
 		for vtep, m := range st.nbrs {
@@ -630,7 +696,7 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 				continue
 			}
 			more = true
-			for _, ip := range vtepNextHops(vtep) {
+			for _, ip := range cfg.neighborIPs(vtep) {
 				add(op(fmt.Sprintf("neighbor del %d %s", vni, ip), vppMsgNeighbor, vppMsgNeighborReply,
 					func(id uint16, c, ctx uint32) []byte { return vppNeighborMsg(id, c, ctx, false, bvi, m[:], ip) }), ignore)
 			}
@@ -642,7 +708,8 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 				continue
 			}
 			more = true
-			for _, ip := range vtepNextHops(vtep) {
+			// IPv4 routes go via the VTEP, IPv6 routes via its IPv4-mapped form
+			for _, ip := range cfg.neighborIPs(vtep) {
 				add(op(fmt.Sprintf("neighbor add %d %s", vni, ip), vppMsgNeighbor, vppMsgNeighborReply,
 					func(id uint16, c, ctx uint32) []byte { return vppNeighborMsg(id, c, ctx, true, bvi, m[:], ip) }), func(err error) {
 					if err != nil {
@@ -657,8 +724,20 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 	return ops, after, more
 }
 
+func (b *vppBD) neighborIPs(a netip.Addr) []netip.Addr {
+	if b.MPLS {
+		return []netip.Addr{a}
+	}
+	return vtepNextHops(a)
+}
+
 // bdMembers: an access port is still in the domain. Caller holds mu.
 func (d *vppDP) bdMembers(vni uint32) bool {
+	for _, st := range d.l2.st {
+		if st.bd == vni {
+			return true
+		}
+	}
 	for _, h := range d.ifsHave {
 		if h.Bridge == vni {
 			return true
@@ -672,6 +751,9 @@ func (d *vppDP) evpnStatus() []VPPEVPNStatus {
 	var out []VPPEVPNStatus
 	for _, vni := range slices.Sorted(maps.Keys(d.bds)) {
 		w, st := d.bds[vni], d.bdSt[vni]
+		if w.cfg.MPLS {
+			continue // vpp_l2.go
+		}
 		s := VPPEVPNStatus{VNI: vni, L3: w.cfg.L3, Table: w.cfg.Table, Mirror: w.cfg.Mirror, Source: w.cfg.Src.String(),
 			Floods: len(w.floods), MACs: len(w.macs)}
 		switch {
@@ -742,6 +824,25 @@ func (x *vppEVPNDataplane) AddFlood(v *evpnVNI, vtep netip.Addr) error {
 
 func (x *vppEVPNDataplane) DelFlood(v *evpnVNI, vtep netip.Addr) error {
 	x.d.bdFlood(v.vni, vtep, false)
+	return nil
+}
+
+// Static MACs (evpnStaticDataplane)
+
+func (x *vppEVPNDataplane) AccessPort(v *evpnVNI, port string) (int, bool) {
+	x.d.mu.Lock()
+	defer x.d.mu.Unlock()
+	sw, ok := x.d.bdPort(v.vni, port)
+	return int(sw), ok
+}
+
+func (x *vppEVPNDataplane) AddStaticMAC(v *evpnVNI, port string, mac net.HardwareAddr) error {
+	x.d.bdStatic(v.vni, port, mac, true)
+	return nil
+}
+
+func (x *vppEVPNDataplane) DelStaticMAC(v *evpnVNI, port string, mac net.HardwareAddr) error {
+	x.d.bdStatic(v.vni, port, mac, false)
 	return nil
 }
 

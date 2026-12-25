@@ -355,7 +355,7 @@ func (k *linkKeeper) watch(ctx context.Context) {
 
 // startLinks is the "links" unit's start and update.
 func (r *Router) startLinks(c *Config) error {
-	kernelLinks.set(wantLinks(c), quietLinks(c, func(vrf string) uint32 { return r.vrfTable(c, vrf) }), ipv6Links(c))
+	kernelLinks.set(wantLinks(c), quietLinks(c, c.vrfTable), ipv6Links(c))
 	kernelLinks.apply()
 	r.syncVPPIfaces(c) // a VPP port's admin state
 	// The unit only stops with the router: the devices keep their settings then, as

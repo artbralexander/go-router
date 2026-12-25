@@ -461,6 +461,9 @@ func (h *hostedCLI) configTree(s *cfgSession, line string) *cliNode {
 	}
 	first, rest, _ := strings.Cut(strings.TrimLeft(line, " "), " ")
 	session := map[string]bool{"exit": true, "end": true, "exit-address-family": true, "exit-peer-session": true, "exit-peer-policy": true}
+	for _, w := range lispExit[mode] { // ios_lisp.go
+		session[w] = true
+	}
 	if s.deferred {
 		for _, n := range commitNodes() {
 			session[n.word] = true
