@@ -1071,6 +1071,8 @@ aaa attribute list ALICE
  attribute type ipv6-dns-servers-addr 2001:db8:1::53
  attribute type timeout 28800            ! seconds
  attribute type idletime 1800
+ attribute type sub-qos-policy-in GOLD-UP       ! PPP users only: a policy-map for what the user sends
+ attribute type sub-qos-policy-out GOLD         ! and for what he gets
 username alice aaa attribute list ALICE
 crypto ikev2 profile CLIENTS
  aaa authorization user eap cached       ! or: cert|psk list default

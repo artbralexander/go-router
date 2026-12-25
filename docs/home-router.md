@@ -116,6 +116,8 @@ can hold that slot at a time. The server installs the route through the PPP
 device before confirming the lease. It removes the route on release, expiry
 or disconnect. Leases have a 30-minute preferred lifetime and one-hour valid
 lifetime. Renewal starts after 15 minutes and rebinding after 24 minutes.
+A client that asks for a single address (IA_NA, IA_TA) beside the prefix is told that there is
+none; its address comes from the router advertisement.
 
 The single WAN client waits for IPv6CP, uses the underlying Ethernet MAC
 for its DHCPv6 identity and requests the prefix on the dial device. On

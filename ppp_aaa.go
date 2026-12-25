@@ -205,11 +205,12 @@ type pppPlan struct {
 	Lines  map[string]*pppLine
 	Pools4 map[string][]netip.Addr
 	Pools6 map[string]pppPool6
-	Users  map[string]string   // passwords of the local users
-	Grants map[string]vpnGrant // of the local users that have an attribute list
-	Own    map[string]bool     // "VRF ADDRESS": the router's own
-	Other  map[string]string   // "VRF ADDRESS": who else gives it out
-	Every  time.Duration       // aaa accounting update periodic
+	Users  map[string]string     // passwords of the local users
+	Grants map[string]vpnGrant   // of the local users that have an attribute list
+	Own    map[string]bool       // "VRF ADDRESS": the router's own
+	Other  map[string]string     // "VRF ADDRESS": who else gives it out
+	Every  time.Duration         // aaa accounting update periodic
+	QoS    map[string]sessPolicy // every policy-map, for sessions
 }
 
 func pppKey(vrf string, a netip.Addr) string { return vrf + " " + a.String() }
@@ -302,6 +303,11 @@ func planPPP(c *Config) *pppPlan {
 			p.Grants[u.Name] = l.grant()
 		}
 	}
+	for _, l := range p.Lines {
+		if l.Author != nil && p.QoS == nil {
+			p.QoS = sessPolicies(c)
+		}
+	}
 	if c.AAA != nil {
 		p.Every = time.Duration(c.AAA.AcctUpdate) * time.Minute
 	}
@@ -353,6 +359,11 @@ func (p *pppPlan) warnings() (out []string) {
 			out = append(out, fmt.Sprintf("%s: local users are refused: \"aaa authorization network %s\" has only RADIUS, which knows nothing of them; add local or if-authenticated", l.title(), l.Author.Name))
 		}
 	}
+	for _, u := range sortedKeys(p.Grants) {
+		if _, err := sessBuild(p.QoS, p.Grants[u].Speed, "", 0); err != nil && p.QoS != nil {
+			out = append(out, fmt.Sprintf("user %s is refused: his attribute list: %v", u, err))
+		}
+	}
 	return out
 }
 
@@ -379,6 +390,7 @@ type pppGrant struct {
 // else for VPN clients are taken out before vpnReadGrant sees them.
 func pppReadGrant(p *radiusPacket) (g pppGrant) {
 	rest := radiusPacket{Code: p.Code}
+	var speed speedAttrs
 	var bad error
 	note := func(err error) {
 		if bad == nil {
@@ -439,20 +451,20 @@ func pppReadGrant(p *radiusPacket) (g pppGrant) {
 		case radFramedIP6, radStatefulPool6: // addresses over DHCPv6
 			g.Ignored = append(g.Ignored, "Framed-IPv6-Address")
 		case radVendorSpecific:
-			if len(a.Value) >= 4 && binary.BigEndian.Uint32(a.Value) == radVendorCisco {
-				for _, av := range ciscoAVPairs(&radiusPacket{Attrs: []radiusAttr{a}}) {
-					k, _, _ := strings.Cut(av, "=")
-					g.Ignored = append(g.Ignored, ikePrintable(k))
-				}
-				continue
+			other, mine, err := speed.add(a)
+			if err != nil {
+				note(err)
 			}
-			rest.Attrs = append(rest.Attrs, a)
+			if g.Ignored = append(g.Ignored, other...); !mine {
+				rest.Attrs = append(rest.Attrs, a)
+			}
 		default:
 			rest.Attrs = append(rest.Attrs, a)
 		}
 	}
-	ignored := g.Ignored
+	ignored := append(g.Ignored, speed.settle()...)
 	g.vpnGrant = vpnReadGrant(&rest)
+	g.Speed = speed.userSpeed
 	g.Ignored = append(ignored, g.Ignored...)
 	if len(g.Routes) > pppMaxRoutes {
 		note(fmt.Errorf("more than %d routes", pppMaxRoutes))
