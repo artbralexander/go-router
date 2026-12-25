@@ -206,8 +206,9 @@ storm() { # NAME LIMIT-MS SECONDS COMMAND...
     esac
   done; done
   rm -rf "$d"
-  if [ -z "$bad" ]; then ok "$name: of $n broadcasts from either side none twice, none back, at most $most lost"
-  else echo "$bad" > "$_lab_cap"; _lab_failed "$name: of $n broadcasts from either side none twice, none back, at most $most lost" 1 0 "" counted "$bad"; echo "        counted:$bad"; fi
+  local back="none back"; [ "${ECHO:-0}" = 0 ] || back="at most $ECHO back at srv"
+  if [ -z "$bad" ]; then ok "$name: of $n broadcasts from either side none twice, $back, at most $most lost"
+  else echo "$bad" > "$_lab_cap"; _lab_failed "$name: of $n broadcasts from either side none twice, $back, at most $most lost" 1 0 "" counted "$bad"; echo "        counted:$bad"; fi
 }
 rx() { x srv cat /sys/class/net/s-a/statistics/rx_packets /sys/class/net/s-b/statistics/rx_packets | tr '\n' ' '; }
 balance() { # FROM
