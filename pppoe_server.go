@@ -304,6 +304,9 @@ func pppServerOptionNodes() []*cliNode {
 func (p PPPoEConfig) serverOptionLines() []string {
 	pre := "pppoe server " + p.Interface + " "
 	var out []string
+	if p.VPDNGroup != "" { // vpdn.go
+		out = append(out, pre+"vpdn-group "+p.VPDNGroup)
+	}
 	if p.Auth != "" {
 		out = append(out, pre+"ppp authentication "+p.Auth)
 	}
@@ -429,7 +432,10 @@ var pppSecretsDir = "/etc/ppp"
 func (p PPPoEConfig) serverOptions() string {
 	s := pppoeServerOptions
 	for _, a := range strings.Fields(orStr(p.Auth, "chap")) {
-		s += "require-" + a + "\n"
+		s += "require-" + strings.Replace(a, "ms-chap", "mschap", 1) + "\n"
+	}
+	for _, a := range p.DNS {
+		s += "ms-dns " + a + "\n"
 	}
 	if p.IdleTimeout > 0 {
 		s += fmt.Sprintf("idle %d\n", p.IdleTimeout)
@@ -443,7 +449,8 @@ func (p PPPoEConfig) serverOptions() string {
 // serverArgs are pppoe-server's arguments after the local address and session count.
 func (p PPPoEConfig) serverArgs(options string) []string {
 	var args []string
-	if p.Pool != "" {
+	if p.VPDNGroup != "" {
+	} else if p.Pool != "" {
 		args = append(args, "-p", options+"-pool")
 	} else {
 		args = append(args, "-R", p.First)

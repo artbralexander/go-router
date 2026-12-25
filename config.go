@@ -124,10 +124,11 @@ type Config struct {
 	// IPsec: crypto ikev2, crypto ipsec (ipsec_config.go)
 	IPsec *IPsecConfig `json:"ipsec,omitempty"`
 
-	PKI          *PKIConfig `json:"pki,omitempty"`            // PKI: crypto pki trustpoint, certificate chain (pki.go)
-	PPPUsers     []PPPUser  `json:"ppp_users,omitempty"`      // PPPoE server: username NAME password (pppoe_server.go)
-	IPLocalPools []IPPool   `json:"ip_local_pools,omitempty"` // PPPoE server: ip local pool (pppoe_server.go)
-	EventManager *EEMConfig `json:"event_manager,omitempty"`  // monitoring: event manager applets (eem.go)
+	PKI          *PKIConfig  `json:"pki,omitempty"`            // PKI: crypto pki trustpoint, certificate chain (pki.go)
+	PPPUsers     []PPPUser   `json:"ppp_users,omitempty"`      // PPPoE server: username NAME password (pppoe_server.go)
+	IPLocalPools []IPPool    `json:"ip_local_pools,omitempty"` // PPPoE server: ip local pool (pppoe_server.go)
+	VPDN         *VPDNConfig `json:"vpdn,omitempty"`           // L2TP version 2: vpdn-group (vpdn.go)
+	EventManager *EEMConfig  `json:"event_manager,omitempty"`  // monitoring: event manager applets (eem.go)
 
 	// layer 2: switchport port-security (portsec.go)
 	PortSecurity []PortSecurityConf `json:"port_security,omitempty"`
@@ -626,6 +627,8 @@ type InterfaceConf struct {
 	// tunnels area (tcp_mss.go): TCP MSS clamping of forwarded SYNs, 0 is off
 	TCPAdjustMSS  int `json:"tcp_adjust_mss,omitempty"`  // "ip tcp adjust-mss N"
 	TCPAdjustMSS6 int `json:"tcp_adjust_mss6,omitempty"` // "ipv6 tcp adjust-mss N"
+	// PPP is what a Virtual-Template gives PPP sessions (vpdn.go).
+	PPP *PPPTemplate `json:"ppp,omitempty"`
 	// "fabric forwarding mode anycast-gateway" on the bridge of a VNI (evpn_irb_config.go)
 	AnycastGateway bool `json:"anycast_gateway,omitempty"`
 }
@@ -1068,6 +1071,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validatePPPServer(c); err != nil { // pppoe_server.go
+		return err
+	}
+	if err := validateVPDN(c); err != nil { // vpdn.go
 		return err
 	}
 	if err := validateUDPForward(c); err != nil { // udp_forward.go

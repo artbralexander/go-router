@@ -384,6 +384,7 @@ Owner: branch `vp-tunnels`.
 | VXLAN with static peers or multicast, outside EVPN | `interfaces vxlan` | MISSING | COMPLETE | P2 | yes | yes | yes | kernel | Wave B: `interface vxlanN` with `vxlan vni`, `source`, `ingress-replication` (all-zero FDB), `mcast-group`, `udp-port`, `vrf`, `ttl`, `tos`, MTU, bridge membership; EVPN VNIs and L3VNIs refused. A peer change rebuilds the device. VPP: kernel |
 | GENEVE | `interfaces geneve` | MISSING | COMPLETE | P3 | yes | yes | yes | kernel | Wave B: `interface geneveN` with `geneve vni`, `destination`, `udp-port`, `ttl`, `tos`; bridge port. VPP: kernel |
 | L2TPv3 (static) | `interfaces l2tpv3` | MISSING | COMPLETE | P3 | yes | yes | yes | kernel | Static and signalled, over IP, not UDP ([l2vpn.md](l2vpn.md#l2tpv3-pseudowires)) |
+| L2TP remote access | `vpn l2tp remote-access` | MISSING | PARTIAL | P3 | yes | yes | yes | kernel | [l2tp.md](l2tp.md): IPsec with IKEv2 only (VyOS: IKEv1), local users, no RADIUS |
 | IPsec site-to-site | `vpn ipsec` | MISSING | PARTIAL | P0 | yes | yes | yes | kernel | [ipsec.md](ipsec.md): IKEv2, route-based tunnels, pre-shared keys and certificates, NAT traversal, VRFs; verified against strongSwan (`lab/ipsec/run.sh`). Missing: IKEv1, policy-based tunnels, transport mode for GRE/DMVPN, remote access (EAP), CRL. VPP: kernel |
 | OpenVPN | `interfaces openvpn` | MISSING | NOT APPLICABLE | P0 | - | - | - | - | Separate project, out of this scope |
 

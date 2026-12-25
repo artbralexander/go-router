@@ -312,6 +312,7 @@ var overwriteRules = []struct{ match, why string }{
 	{` / redistribute (\w+) .* // .* / redistribute `, "one line per source (IOS adds the options of the second line to the first)"},
 	{` / ospfv3 \d+ (ipv4 area \S+|area \S+ ipv4)( .*)? // .* / ospfv3 \d+ (ipv4 area|area \S+ ipv4)`, "one area per interface and address family"},
 	{` / ospfv3 \d+ (ipv6 area \S+|area \S+ ipv6)( .*)? // .* / ospfv3 \d+ (ipv6 area|area \S+ ipv6)`, "one area per interface and address family"},
+	{` / ipv6 ospf \S+ area \S+ instance .* // .* / ipv6 ospf \S+ area `, "one area per interface"},
 	{` / ospfv3 (\d+ (ipv[46] )?)?neighbor \S+ .* // .* / ospfv3 (\d+ (ipv[46] )?)?neighbor `, "one line per neighbor"},
 	{` / default-information originate .* // .* / default-information originate`, "one line"},
 	{` / distance ospf .* // .* / distance ospf `, "one line"},

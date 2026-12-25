@@ -343,6 +343,39 @@ func (a *allowList) protocols() {
 			a.tunnelsWaveB(ic) // tunnels area: multipoint, host names, VXLAN, GENEVE (tunnel_fw.go)
 		}
 	}
+	a.vpdn()
+}
+
+// vpdn opens L2TP's port (vpdn.go). For a protected group the kernel's policies refuse
+// what does not come out of IPsec (xfrm_gre.go).
+func (a *allowList) vpdn() {
+	for _, ic := range a.c.vpdnProtected() {
+		if ic.GRE.Destination != "" {
+			a.ipsecPeer(ic)
+		} else {
+			a.add("ipsec ikev2", "ip daddr %s udp dport { 500, 4500 }", ic.GRE.Source)
+			a.add("ipsec esp", "ip daddr %s meta l4proto 50", ic.GRE.Source)
+		}
+	}
+	if a.c.VPDN == nil {
+		return
+	}
+	for i := range a.c.VPDN.Groups {
+		g := &a.c.VPDN.Groups[i]
+		switch {
+		case a.c.vpdnProblem(g) != "":
+		case g.Dialin == vpdnAccept && g.SourceIP != "":
+			a.add("l2tp server", "ip daddr %s udp dport 1701", g.SourceIP)
+		case g.Dialin == vpdnAccept:
+			a.add("l2tp server", "meta nfproto ipv4 udp dport 1701")
+		default:
+			for _, to := range g.InitiateTo {
+				if m, ok := fromPeer(to); ok {
+					a.add("l2tp peer", "%sudp dport 1701", m)
+				}
+			}
+		}
+	}
 }
 
 // erspan opens the addresses ERSPAN destination sessions receive on (span.go).

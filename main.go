@@ -141,6 +141,12 @@ func main() {
 			return
 		case "cli":
 			os.Exit(runCLI(os.Args[2:]))
+		case "pppoe-relay": // started by pppoe-server (vpdn_run.go)
+			if err := runPPPoERelay(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
 		case "api":
 			os.Exit(runAPITool(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 		}
@@ -839,6 +845,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerCryptoMapAPI(mux) // crypto maps (cmap_run.go)
 	r.registerIPsecAPI(mux)     // IPsec: SAs and "clear crypto" (ipsec_run.go)
 	r.registerPPPServerAPI(mux) // PPPoE server sessions (pppoe_server.go)
+	r.registerVPDNAPI(mux)      // L2TP version 2 (vpdn_run.go)
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths
 		if r.bgp != nil && r.bgp.mesh != nil {

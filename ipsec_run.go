@@ -486,6 +486,9 @@ func (x *ipsecRunner) configure(c *Config) error {
 	x.mu.Lock()
 	x.conns, x.tuns, x.info = conns, nil, map[string][2]string{}
 	x.vrfs = ikeVRFs(c)
+	for _, ic := range c.vpdnProtected() {
+		x.info[ic.Name] = [2]string{ic.GRE.Protection, ""}
+	}
 	for _, ic := range c.Interfaces {
 		if ic.GRE.protected() {
 			t := ipsecTun{Name: ic.Name, Fixed: ipsecFixedMTU(ic)}
@@ -809,8 +812,9 @@ func (x *ipsecRunner) status() IPsecStatus {
 func (r *Router) ipsecUnit() *unit {
 	u := &unit{name: "ipsec", class: classUpdate,
 		spec: func(c *Config) any {
+			l2tp := c.vpdnProtected()
 			maps, conns, _ := cryptoMaps(c) // with what they take from access lists
-			if len(ipsecProtected(c)) == 0 && len(maps) == 0 {
+			if len(ipsecProtected(c)) == 0 && len(l2tp) == 0 && len(maps) == 0 {
 				return nil
 			}
 			ident := make([]string, len(conns))
@@ -840,9 +844,10 @@ func (r *Router) ipsecUnit() *unit {
 				IPsec   *IPsecConfig
 				Tunnels []tun
 				Access  any
+				L2TP    []InterfaceConf
 				Maps    []cmapConf
 				Peers   []string
-			}{c.IPsec, list, ipsecAccessSpec(c), maps, ident}
+			}{c.IPsec, list, ipsecAccessSpec(c), l2tp, maps, ident}
 		}}
 	u.start = func(c *Config) error {
 		for _, w := range ipsecWarnings(c) {
@@ -946,7 +951,7 @@ func (r *Router) registerIPsecAPI(mux *apiMux) {
 
 // ikeVRFs are the front-door VRFs of the protected tunnels: where IKE listens.
 func ikeVRFs(c *Config) (vrfs svcVRFs) {
-	for _, ic := range c.Interfaces {
+	for _, ic := range c.protectedIfaces() {
 		if ic.GRE.protected() {
 			vrfs = appendUnique(vrfs, orStr(ic.GRE.VRF, svcVRFDefault))
 		}

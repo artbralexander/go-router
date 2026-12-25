@@ -163,7 +163,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | MPLS | `show mpls ldp neighbor \| discovery \| bindings`, `show mpls forwarding-table`, `show mpls interfaces`, `show mpls label range`, `show mpls forwarding backend \| statistics`, `show mpls acceleration [errors]` |
 | Multicast | `show ip pim neighbor \| interface \| rp mapping \| rp-hash GROUP \| bsr-router \| assert`, `show ip mroute [GROUP]`, `show ip igmp groups [detail] \| interface`; `vrf NAME` after the first word for a VRF; `show ip rpf ADDRESS`, `show ip msdp summary \| peer \| sa-cache`. IPv6: `show ipv6 pim neighbor \| interface \| group-map \| bsr election`, `show ipv6 mroute`, `show ipv6 mld groups \| interface`, `show ipv6 rpf ADDRESS` |
 | WireGuard mesh | `show wireguard mesh [paths \| sites]` |
-| Access and DHCPv6 | `show pppoe`, `show ipv6 dhcp binding`, `show ipv6 dhcp statistics`, `show ipv6 local pool`, `show ipv6 dhcp relay binding` |
+| Access and DHCPv6 | `show pppoe`, `show vpdn`, `show ipv6 dhcp binding`, `show ipv6 dhcp statistics`, `show ipv6 local pool`, `show ipv6 dhcp relay binding` |
 | Actions | `clear ip bgp (* \| ADDR \| IFNAME) [soft [in \| out] \| in [prefix-filter] \| out \| slow]`, `configure terminal` |
 
 Every `show` command is listed in the [CLI and API reference](cli-reference.md), which a test keeps
@@ -1032,6 +1032,15 @@ VM image, whose kernel has L2TP (Docker Desktop's has not): two routers across a
 port, VLAN, bridge domain, `pw-ether` and VRF pseudowires, the outer header, path MTU
 discovery, link and router failures, changes of the secret, a static session with the
 kernel's `ip l2tp`, a sender that is not a peer, and what is left after removal.
+
+### L2TP version 2 lab
+
+`bash lab/test.sh l2tp` (or `bash lab/ipsec/run.sh --l2tp`) boots the VM image with xl2tpd and
+strongSwan. Sections: `lns` (xl2tpd clients: tunnel and user passwords, IPv4 and IPv6, groups
+by name, users and tunnels in VRFs, a client that vanishes, live changes), `lac` (PPPoE clients
+through a bgprouter LAC to a bgprouter LNS and to xl2tpd), `ipsec` (IKEv2 transport mode with
+strongSwan, also behind NAT; packets in clear are refused). The network is recorded: nothing
+of the protected address may have gone out in clear.
 
 ### Layer 2 lab
 
@@ -1917,6 +1926,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Mesh certificates are refused | Check the clock and `trust root-key` (or that every site holds the same `shared-secret key`); `show wireguard mesh sites` shows the serial and time left. |
 | A new PPPoE client is missing from running configuration | Enter both `source interface eth0` and `ppp chap hostname USER` under the dial interface. Use `show pppoe` to verify the source. |
 | A PPPoE session does not come up | `show pppoe` (worker state, kernel session), the log for the PPP negotiation, and that `/dev/ppp` exists (kernel PPP support). |
+| `Fatal signal 4` from pppd right after `rcvd [LCP ConfReq ... <mru N> <asyncmap 0x0> ...]` (`debug` output), and the PPPoE client dials again and again | A bug of pppd 2.5.1 and 2.5.2 as Alpine up to 3.23 builds them, the VM image's too: it dies when it refuses an option that is longer than what stands before it. Concentrators and L2TP servers built on pppd that offer an MRU and an asyncmap trigger it. Fixed in pppd 2.5.3 (Alpine 3.24). At the far end, the pppd option `default-mru` (no MRU offered) avoids it. |
 | A subscriber fails CHAP or PAP against the PPPoE server | `username NAME password` must match the client's secret; the router's users are in the `# BEGIN bgprouter` block of `/etc/ppp/chap-secrets` and `pap-secrets` (a hand-written line for the same name outside the block may win: pppd uses the first match). `ppp authentication pap` needs the client to accept PAP. The unit `ppp-users` logs `PPP users not removed` when it cannot write the files. |
 | `show pppoe server sessions` is empty while `show pppoe` lists kernel sessions | The records come from the ip-up script in the concentrator's temporary directory; sessions that were up before the concentrator restarted are not listed (a restart drops them anyway). A missing MAC (`-`) means pppd's plugin exported none. |
 | Subscribers are refused: `PADI ignored - No free session slots` in the log | The pool or the session count is exhausted, or `sessions per-mac limit` is reached for that MAC (`attempted to create more than N session(s)`). |

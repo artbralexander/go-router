@@ -39,6 +39,7 @@ type espSA struct {
 	Reqid          uint32
 	Transport      bool
 	SelSrc, SelDst netip.Addr // the only addresses that GRE may have inside
+	Port           uint16     // L2TP instead of GRE
 	Box            cmapBox    // of a crypto map: the only traffic inside
 }
 
@@ -60,11 +61,12 @@ type ipsecPolicies struct {
 	Host      netip.Addr // the peer's address in the GRE packets
 	Transport bool
 	Keys      []uint32 // the tunnels' GRE keys
+	Port      uint16   // L2TP instead of GRE
 }
 
 func (p ipsecPolicies) equal(o ipsecPolicies) bool {
 	return p.Tunnel == o.Tunnel && p.IfID == o.IfID && p.Local == o.Local && p.Remote == o.Remote && p.V4 == o.V4 && p.V6 == o.V6 &&
-		p.GRE == o.GRE && p.Reqid == o.Reqid && p.Host == o.Host && p.Transport == o.Transport && slices.Equal(p.Keys, o.Keys) &&
+		p.GRE == o.GRE && p.Port == o.Port && p.Reqid == o.Reqid && p.Host == o.Host && p.Transport == o.Transport && slices.Equal(p.Keys, o.Keys) &&
 		slices.Equal(p.Hosts, o.Hosts) && slices.Equal(p.Nets, o.Nets)
 }
 
@@ -155,7 +157,7 @@ func (ch *childSA) kernelSA(in bool) espSA {
 		k.SelSrc, k.SelDst = sa.local.Addr(), ch.host
 	}
 	if c.GRE {
-		k.Reqid, k.Transport = sa.conn.reqid, ch.transport
+		k.Reqid, k.Transport, k.Port = sa.conn.reqid, ch.transport, c.Port
 	} else if c.Access != nil {
 		k.Reqid = sa.conn.reqid
 	} else if ch.flow != nil {
@@ -590,6 +592,7 @@ type childOffer struct {
 	gre       bool // a GRE tunnel's: the selectors are two hosts and protocol 47
 	transport bool
 	me, peer  netip.Addr
+	port      uint16 // not GRE but L2TP
 
 	access   bool // a client's: its address is the peer's selector
 	tsi, tsr []ikeTS
@@ -621,7 +624,7 @@ func (e *ikeEngine) newChildOffer(sa *ikeSA, dh *ikeDH, f *cmapFlow, old *childS
 	c := &sa.conn.conf
 	x := &childOffer{spi: e.newSPI(), v4: c.V4, v6: c.V6, dh: dh}
 	if c.GRE {
-		x.gre, x.transport, x.me, x.peer = true, c.Transport, sa.local.Addr(), sa.conn.greHost()
+		x.gre, x.transport, x.me, x.peer, x.port = true, c.Transport, sa.local.Addr(), sa.conn.greHost(), c.Port
 	}
 	if c.Access != nil {
 		x.access = true
@@ -655,7 +658,7 @@ func (x *childOffer) payloads(front []ikePayload) []ikePayload {
 		ps = append(ps, ikePayload{Type: ikePKE, Body: encodeIKEKE(x.dh.Group, x.dh.Public)})
 	}
 	if x.gre {
-		return append(ps, greTSPayloads(greTS(x.me), greTS(x.peer), x.transport)...)
+		return append(ps, greTSPayloads(protectTS(x.port, x.me), protectTS(x.port, x.peer), x.transport)...)
 	}
 	if x.transport {
 		ps = append(ps, ikeNotify{Type: ikeNTransport}.payload())
