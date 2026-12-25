@@ -26,10 +26,10 @@ for v in a b c d; do
   net=192.168.1; [ $v = c ] && net=10.50.0
   nsx h$v ip addr add $net.10/24 dev eth0; nsx h$v ip route add default via $net.1
   nsx h$v ip addr add 10.7.0.10/32 dev lo   # only a route of the VRF leads here
-  nsx h$v socat TCP-LISTEN:80,fork,reuseaddr SYSTEM:"read l; echo host-$v" &
+  nsx h$v socat TCP-LISTEN:80,fork,reuseaddr SYSTEM:"read l; echo host-$v" 2>/dev/null &
 done
-nsx inet socat TCP-LISTEN:80,fork,reuseaddr SYSTEM:'read l; echo inet peer=$SOCAT_PEERADDR' &
-nsx inet socat TCP-LISTEN:5000,fork,reuseaddr EXEC:cat &
+nsx inet socat TCP-LISTEN:80,fork,reuseaddr SYSTEM:'read l; echo inet peer=$SOCAT_PEERADDR' 2>/dev/null &
+nsx inet socat TCP-LISTEN:5000,fork,reuseaddr EXEC:cat 2>/dev/null &
 
 # conf PBR-VRF VRF...: the configuration with these VRFs in this order
 conf() {
@@ -102,7 +102,7 @@ works "at the start" b a b c
 tb=$(table b); tc=$(table c)
 
 section "the first VRF is removed"
-check "no vrf definition a" sh -c '! bgprouter cli -c "configure terminal" -c "no vrf definition a" -c end | grep "^%"'
+check "no vrf definition a" sh -c '! bgprouter cli -c "configure terminal" -c "no ip nat inside source list 1 interface wan0 vrf a overload" -c "no vrf definition a" -c end | tee /dev/stderr | grep "^%"'
 works "without a" b b c
 check "b and c keep their tables" [ "$(table b) $(table c)" = "$tb $tc" ]
 

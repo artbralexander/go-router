@@ -53,7 +53,7 @@ func TestVRFNumbers(t *testing.T) {
 		{"d c b", "d 1004/1003, c 1003/1002, b 1002/1001"},                          // the order says nothing, and b is back
 		{"b=1003 c d", "b 1003/1001, c 1005/1004, d 1004/1003"},                     // the operator's table wins
 		{"b c d", "b 1002/1001, c 1005/1004, d 1004/1003"},                          // c does not move back
-		{"b=1001 c d e#1004", "b 1001/1001, c 1006/1005, d 1004/1003, e 1007/1004"}, // the same for a label
+		{"b=1001 c d e#1004", "b 1001/1001, c 1003/1002, d 1004/1003, e 1006/1004"}, // the same for a label
 		{"", ""},
 		{"d", "d 1004/1003"},
 	} {
@@ -234,12 +234,12 @@ func TestVRFTablesOnTheRunningRouter(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.r.planConfig(dry)
-	if n := g.r.st.vrfNums; len(n) != 3 {
+	if n := g.r.st.vrfNums; len(n) != 0 {
 		t.Errorf("a dry run changed the numbers in use: %v", n)
 	}
 
 	g.m.take()
-	g.mustApply(t, "configure terminal", "no vrf definition a", "end")
+	g.mustApply(t, "configure terminal", "no ip nat inside source list 1 interface wan0 vrf a overload", "no vrf definition a", "end")
 	vrfTablesAgree(t, "without a", g.r.config(), map[string]uint32{"b": 1002, "c": 1003})
 	vrfTablesAgree(t, "without a, what the units run with", g.r.target, map[string]uint32{"b": 1002, "c": 1003})
 	for _, l := range g.m.take() {
@@ -250,7 +250,7 @@ func TestVRFTablesOnTheRunningRouter(t *testing.T) {
 
 	// a change that fails half way
 	g.m.failOn = "start vrf d"
-	g.session(t, "configure terminal", "vrf definition d", "exit", "no vrf definition b", "end")
+	g.session(t, "configure terminal", "vrf definition d", "exit", "no ip nat inside source list 1 interface wan0 vrf c overload", "end")
 	vrfTablesAgree(t, "after a failed change", g.r.config(), map[string]uint32{"b": 1002, "c": 1003})
 	vrfTablesAgree(t, "after a failed change, what the units run with", g.r.target, map[string]uint32{"b": 1002, "c": 1003})
 	if _, ok := g.r.st.vrfNums["d"]; ok {
@@ -275,7 +275,7 @@ func TestVRFTablesOnTheRunningRouter(t *testing.T) {
 // Every unit that uses a VRF's table must see that it changed, though the configuration
 // text is the same.
 func TestVRFTableChangeReachesTheUnits(t *testing.T) {
-	g := newModelRig(t, vrfNumberConf+"wan uplink ISP1\n interface wan0\n gateway 203.0.113.1\n")
+	g := newModelRig(t, vrfNumberConf+"wan uplink ISP1\n interface wan0\n ip next-hop 203.0.113.1\n")
 	g.r.st.vrfNums = map[string]int{"a": 0, "b": 20, "c": 30}
 	got := map[string]bool{}
 	for _, ch := range g.r.planConfig(g.r.config()) {

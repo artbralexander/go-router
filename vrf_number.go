@@ -102,12 +102,16 @@ func (c *Config) numberVRFs(kept map[string]int) map[string]int {
 		nums[v.Name], used[n] = n, true
 		return true
 	}
+	var moved []int // given up now: not for another VRF in the same change
 	// who has a number keeps it, unless the operator gave its table or label to another
 	for i := range c.VRFs {
 		v := &c.VRFs[i]
-		if n, ok := kept[v.Name]; ok && !numbered(v.Name) {
-			take(v, n)
+		if n, ok := kept[v.Name]; ok && !numbered(v.Name) && !take(v, n) {
+			moved = append(moved, n)
 		}
+	}
+	for _, n := range moved {
+		used[n] = true
 	}
 	gone := map[string]int{}
 	for name, n := range kept {
@@ -139,6 +143,9 @@ func (c *Config) numberVRFs(kept map[string]int) map[string]int {
 		for _, n := range gone {
 			delete(used, n)
 		}
+		for _, n := range moved {
+			delete(used, n)
+		}
 		gone = nil
 		pick()
 	}
@@ -159,10 +166,18 @@ func (c *Config) numberVRFs(kept map[string]int) map[string]int {
 // numberVRFs numbers c as the next configuration of the running router. The numbers it
 // returns are kept once c is applied: a plan or a failed change leaves no trace.
 func (r *Router) numberVRFs(c *Config) map[string]int {
-	if r.st == nil {
-		return c.numberVRFs(nil)
+	if r.st != nil && r.st.vrfNums != nil {
+		return c.numberVRFs(r.st.vrfNums)
 	}
-	return c.numberVRFs(r.st.vrfNums)
+	kept := map[string]int{} // nothing changed yet: those of the running configuration
+	if old := r.config(); old != nil {
+		for _, v := range old.VRFs {
+			if v.num != 0 {
+				kept[v.Name] = v.num - 1
+			}
+		}
+	}
+	return c.numberVRFs(kept)
 }
 
 // copyVRFNumbers gives c the numbers of the same VRFs in from.
