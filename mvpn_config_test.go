@@ -161,3 +161,23 @@ func TestMVPNVPPLabels(t *testing.T) {
 		t.Error("VPP still hands the label over after the stop")
 	}
 }
+
+// Typed in a terminal: the submode is left with exit-address-family, and "no" takes the
+// lines back.
+func TestMVPNTyped(t *testing.T) {
+	r := newE2ERig(t, "router-id 10.0.0.1\nvrf definition RED\n rd 65000:1\nend\n")
+	r.mustApply(t, "vrf definition RED", "address-family ipv4", "mdt auto-discovery ingress-replication", "mdt default ingress-replication",
+		"mdt limit joins 50", "exit-address-family", "route-target both 65000:100", "end")
+	c := r.r.config()
+	if m := c.vrfConf("RED").MVPN; m == nil || !m.AutoDiscovery || !m.Default || m.Joins != 50 || len(c.vrfConf("RED").RouteTargets) != 1 {
+		t.Fatalf("typed: %s", renderIOS(c))
+	}
+	r.mustApply(t, "vrf definition RED", "address-family ipv4", "no mdt default ingress-replication", "no mdt limit joins 50", "end")
+	if m := r.r.config().vrfConf("RED").MVPN; m == nil || m.Default || m.Joins != 0 || !m.AutoDiscovery {
+		t.Errorf("after no: %+v", m)
+	}
+	r.mustApply(t, "vrf definition RED", "no address-family ipv4", "end")
+	if m := r.r.config().vrfConf("RED").MVPN; m != nil {
+		t.Errorf("after no address-family: %+v", m)
+	}
+}
