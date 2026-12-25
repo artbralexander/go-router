@@ -319,6 +319,7 @@ func igpUnit[C any, P interface {
 	reconfigure(*C)
 	shutdown()
 	setPolicy(*routePolicy)
+	linkFollower
 }](r *Router, name string, field *P, conf func(*Config) *C, reason func(old, new *C) string,
 	create func(*Config) (P, error), attachBFD func(P, *BFD), maps func(*C) []string) *unit {
 	u := &unit{name: name, class: classProtocol,
@@ -345,6 +346,7 @@ func igpUnit[C any, P interface {
 			attachBFD(p, r.bfd)
 			p.setPolicy(c.policy)
 			setTagAS(p, c, conf(c))
+			p.followLinks(r.linkIsUp) // igp_linkdown.go
 			*field = p
 			r.onStop(name, func() {
 				p.shutdown()

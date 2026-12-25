@@ -1220,6 +1220,9 @@ func (c *cliCtx) showOSPFInterfaces(only string) error {
 		if only != "" && !strings.EqualFold(i.Name, c.nameLine(only)) {
 			continue
 		}
+		if c.ospfDownIface(i, orStr(i.Area, st.Area)) {
+			continue
+		}
 		fmt.Fprintf(c.out, "%s is up, line protocol is up\n", i.Name)
 		if i.Unnumbered { // as IOS prints an unnumbered interface
 			fmt.Fprintf(c.out, "  Interface is unnumbered, using address %s, Interface ID %d, Area %s\n", strings.TrimSuffix(i.Address, "/32"), i.IfIndex, orStr(i.Area, st.Area))
