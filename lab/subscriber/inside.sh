@@ -118,7 +118,7 @@ cat >users <<'X'
 	Session-Timeout = 25
 10.77.0.130	Cleartext-Password := "cisco"
 	Idle-Timeout = 10
-DEFAULT	User-Name =~ "^0210\\.", Cleartext-Password := "lanpass"
+DEFAULT	User-Name =~ "^0210[.]", Cleartext-Password := "lanpass"
 	WISPr-Bandwidth-Max-Down = 20000000, WISPr-Bandwidth-Max-Up = 20000000
 X
 cat >radiusd.conf <<'X'
@@ -289,6 +289,7 @@ if [ "${1:-}" = scale ]; then
 	c0=$(cpu)
 	on many python3 /lab/hosts.py many eth0 "$COUNT" 300 | tee /tmp/many | sed 's/^/  ---- /'
 	check "every host is in" grep -qx "missing 0" /tmp/many
+	[ "$failed" = 0 ] || exit 1 # nothing to measure
 	n=$(bgprouter api get /api/subscribers | tr ',' '\n' | grep -c '"admitted_by"')
 	check "the router has $COUNT sessions ($n)" test "$n" = "$COUNT"
 	echo "  ---- the daemon has $(rss) MB, and used $(($(cpu) - c0)) hundredths of a second of processor time"
