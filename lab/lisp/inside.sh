@@ -192,6 +192,11 @@ notes() {
   done 2>&1 | cut -c1-240 | sed 's/^/        . /'
 }
 stopm() { notes m; ip netns pids m | xargs -r kill 2>/dev/null; sleep 1; ip netns pids m | xargs -r kill -9 2>/dev/null; rm -rf /run/m; }
+# oorsays: after a failure since $before, what OOR's site believes and what it sends instead
+oorsays() {
+  [ "$failed" = "$before" ] || { grep -aE '10\.1\.0|SMR|Solicit|egative|Map-Re(quest|ply)|expire' /run/o/log | grep -av Map-Register | tail -n 150
+    timeout 6 tcpdump -c 20 -lnni u 'host 192.0.2.3 and udp' & h o ping -c3 -W1 -I 10.3.0.1 10.1.0.1; wait $!; } 2>&1 | cut -c1-240 | sed 's/^/        . /'
+}
 # tunnelled FROM TO SECONDS CMD...: while CMD runs, the underlay carries a LISP data packet
 tunnelled() {
   local s=$1 d=$2 t=$3 p o; shift 3
@@ -317,7 +322,9 @@ if run ours; then
   wait_for 20 "a asks for an EID of lispers.net: the map server answers for it" lig a 10.4.0.1 192.0.2.4 192.0.2.100
   wait_for 20 "a asks lispers.net itself" has a "lig 10.4.0.1 to 192.0.2.4" "10.4.0.0/16" "192.0.2.4 .* up"
   check "nobody is outside the sites" has a "lig 198.51.100.1" "from 192.0.2.100" "natively-forward"
+  before=$failed
   wait_for 40 "OOR finds a and sends through the tunnel" tunnelled 192.0.2.3 192.0.2.1 5 h o ping -c3 -W1 -I 10.3.0.1 10.1.0.1
+  oorsays
   wait_for 40 "OOR does the same for IPv6 EIDs" tunnelled 192.0.2.3 192.0.2.1 5 h o ping -c3 -W1 -I 2001:db8:c::1 2001:db8:a::1
   timeout 200 tcpdump -lnni u 'host 192.0.2.4 and udp port 4342' >/tmp/l-ctl 2>/dev/null &
   wait_for 60 "lispers.net finds a and sends through the tunnel" tunnelled 192.0.2.4 192.0.2.1 5 h l ping -c3 -W1 -I 10.4.0.1 10.1.0.1
@@ -524,9 +531,7 @@ X
   wait_for 90 "a finds b: OOR answers for it" lig a 10.2.0.1 2001:db8:f::2 192.0.2.100
   before=$failed
   wait_for 90 "OOR's site finds a through it" tunnelled 192.0.2.3 192.0.2.1 5 h o ping -c3 -W1 -I 10.3.0.1 10.1.0.1
-  # what OOR's site believes, and what it sends instead
-  [ "$failed" = "$before" ] || { grep -aE '10\.1\.0|SMR|Solicit|egative|Map-Re(quest|ply)' /run/o/log | grep -av Map-Register | tail -n 150
-    timeout 6 tcpdump -c 20 -lnni u 'host 192.0.2.3 and udp' & h o ping -c3 -W1 -I 10.3.0.1 10.1.0.1; wait $!; } 2>&1 | cut -c1-240 | sed 's/^/        . /'
+  oorsays
   wait_for 90 "b finds a, which answers a request that OOR forwarded" has b "lig 10.1.0.1" "10.1.0.0/16" "192.0.2.1 .* up"
   stopm
 fi
