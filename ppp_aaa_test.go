@@ -797,7 +797,7 @@ func TestPPPGrants(t *testing.T) {
 		"dora": {pw: "p", attrs: []radiusAttr{pppAddr("10.70.0.5"), ms(radMSPrimaryDNS, "10.70.0.53"), ms(radMSPrimaryDNS+1, "10.70.0.54"),
 			pppPfx(radFramedPrefix6, "2001:db8:70::/64"), pppPfx(radDelegatedPrefix, "2001:db8:7000::/48"), {radFramedRoute, []byte("10.71.0.0/16 0.0.0.0 5")},
 			{radFramedRoute, []byte("10.72.3.0")}, {radFramedRoute6, []byte("2001:db8:7100::/48 ::")}, pppInt(radFramedMTU, 1400), pppInt(radSessionTimeout, 3600), pppInt(radIdleTimeout, 60),
-			pppInt(radInterimEvery, 300), {radClass, []byte("gold")}, {radClass, []byte("two")}, {radVendorSpecific, radiusCiscoAVPair("ip:sub-qos-policy-in=X")}}},
+			pppInt(radInterimEvery, 300), {radClass, []byte("gold")}, {radClass, []byte("two")}, {radVendorSpecific, radiusCiscoAVPair("ip:inacl#1=permit ip any any")}}},
 		"pool":  {pw: "p", attrs: []radiusAttr{{radFramedPool, []byte("STAFF")}, {radFramedPool6, []byte("P6")}, {radDelegatedPool, []byte("PD6")}}},
 		"nopo":  {pw: "p", attrs: []radiusAttr{{radFramedPool, []byte("NONE")}}},
 		"mine":  {pw: "p", attrs: []radiusAttr{pppAddr("10.55.0.1")}},
@@ -840,7 +840,7 @@ func TestPPPGrants(t *testing.T) {
 	if class != 2 || !bytes.Equal(pd, append([]byte{0, 48}, ip("2001:db8:7000::").AsSlice()[:6]...)) || radiusAttrUint(a, radAcctAuthentic) != radAuthenticRADIUS || radiusAttrUint(a, radNASPort) != 71 {
 		t.Errorf("%+v", a)
 	}
-	if st := r.x.status(); len(st.Sessions) != 1 || !slices.Contains(st.Sessions[0].Ignored, "ip:sub-qos-policy-in") || st.Sessions[0].State != "up" || st.Sessions[0].Left != 3600 {
+	if st := r.x.status(); len(st.Sessions) != 1 || !slices.Contains(st.Sessions[0].Ignored, "ip:inacl#1") || st.Sessions[0].State != "up" || st.Sessions[0].Left != 3600 {
 		t.Errorf("%+v", st.Sessions)
 	}
 	r.refused(r.user("eth1", "ppp2", "twice", "p", "pap"), "in use by user dora")
