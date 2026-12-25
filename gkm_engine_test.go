@@ -687,3 +687,18 @@ func TestGKMCodec(t *testing.T) {
 		}
 	}
 }
+
+// gkmSeed is a payload for the tests of the parsers.
+func gkmSeed(typ uint8) []byte {
+	ps, err := encodeGKM(testGKMPolicy(), bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		panic(err)
+	}
+	return ps[slices.IndexFunc(ps, func(p ikePayload) bool { return p.Type == typ })].Body
+}
+
+func gkmFuzz(ps ...ikePayload) {
+	if p, err := parseGKM(ps, bytes.Repeat([]byte{7}, 32)); err == nil {
+		p.steps(nil)
+	}
+}
