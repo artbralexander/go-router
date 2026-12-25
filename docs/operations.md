@@ -1516,6 +1516,28 @@ kernel MPLS: three PEs and FRR as P router and route reflector. It is `vmkernel:
 `lab/test.sh`. `bash lab/evpnrtr/verify.sh` (`interop:evpnrtr`, no VM) has freeRtr as the other
 PE of a point-to-point service; the first run downloads and compiles it.
 
+## Multicast VPN
+
+`show mvpn detail` on both PEs is the first look ([mvpn.md](mvpn.md)): the receiver's PE must have
+the flow `from-core`, the source's PE `to-core` with that PE as receiver.
+
+| Symptom | Look at |
+|---|---|
+| `idle: ...` | The text names the missing line |
+| `Other PEs: none` | `show bgp ipv4 mvpn`: no routes of type 1 from others means that `address-family ipv4 mvpn` is not activated towards the route reflector (and there), or that the route targets do not match |
+| The receiver's PE has no flow | `show ip mroute vrf NAME` must have it with members. Is there a VPN route to the source (`show ip route vrf NAME`), and does it carry `MVPN VRF:` (`show bgp vpnv4 unicast all`)? The source's PE adds it only when its multicast VPN runs |
+| Works for 232.0.0.0/8, not for other groups | Only source trees cross the core: a PE must be the RP of the group or learn the sources by MSDP ([mvpn.md](mvpn.md#source-trees-only)) |
+| `to-core` counts, `from-core` does not | `show mvpn detail` at the sender: a receiver that is `down` has no labelled path (LDP). Then the note about `net.ipv4.conf.all.rp_filter`, then the MTU of the core |
+| `packets of other PEs dropped` grows for good | A second PE sends the flow although nobody joined it there: compare `show mvpn detail` of the PEs |
+| Flows are refused | The note names the limit: `mdt limit joins` or `sources` |
+
+Log lines have `proto=mvpn`: `flow moved` (another PE sends now), and one warning per limit or
+missing rendezvous point.
+
+`bash lab/mvpn/run.sh` (in your private Docker daemon) tests it in a VM with kernel MPLS: four PEs,
+a bgprouter as route reflector and FRR as P router, with counted streams. It is `vmkernel:mvpn` of
+`lab/test.sh`. `bash lab/mvpnrtr/verify.sh` (`interop:mvpnrtr`) exchanges the BGP routes with freeRtr.
+
 ## Inter-AS MPLS lab
 
 [docs/interas.md](interas.md) explains the options and the topology. The lab runs in the

@@ -567,6 +567,9 @@ EVPN over MPLS and EVPN-VPWS ([evpn-mpls.md](evpn-mpls.md#with-the-vpp-dataplane
 code is in [vpp_l2.go](../vpp_l2.go) (what VPP should have, and the writer) and
 [vpp_l2_dp.go](../vpp_l2_dp.go) (which service runs where, and the dataplane that the protocol engines see).
 
+[Multicast VPNs](mvpn.md#with-the-vpp-dataplane) always run in the kernel, as all multicast does;
+VPP passes their labels on ([vpp_mvpn.go](../vpp_mvpn.go)).
+
 **In VPP or in the kernel** is decided per service, from the configuration alone (`vppL2Homes`):
 
 - All core interfaces must be ports that VPP forwards for, in the default VRF, with this

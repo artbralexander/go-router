@@ -240,6 +240,10 @@ from the `linux` shell:
 | `show ip msdp peer A.B.C.D` | One peer |
 | `show ip msdp sa-cache` | Active sources: learned from peers, and our own (`local`); `joined` when this router has receivers for them |
 | `show ip msdp sa-cache A.B.C.D` | Those of one group or source |
+| `show mvpn` | [Multicast VPNs](mvpn.md): PE address, per VRF and address family its state or what is missing, notes, the other PEs, and the flows that cross the core with their direction and packets |
+| `show mvpn detail` | Also limits, active sources of other PEs, and per flow the receiving PEs with labels, transport labels and packets |
+| `show mvpn vrf NAME` | One VRF |
+| `show mvpn vrf NAME detail` | One VRF in detail |
 | `show ip igmp groups` | IGMP group membership |
 | `show ip igmp groups detail` | With sources, blocked sources and timers |
 | `show ip igmp interface` | IGMP interface information, with the memberships against the limit and how many were refused |
@@ -669,6 +673,8 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp link-state link-state sources` | What `distribute link-state` adds: per database its size, the routes made of it, how many were advertised and withdrawn, and whether a change waits for the throttle timer |
 | `show bgp link-state link-state summary` | Neighbors with the family |
 | `show bgp link-state` | The same as `show bgp link-state link-state` |
+| `show bgp ipv4 mvpn`, `show bgp ipv6 mvpn` | Routes of [multicast VPNs](mvpn.md) (RFC 6514), written `[type][RD]...` with next hop, label and communities |
+| `show bgp ipv4 mvpn summary`, `show bgp ipv6 mvpn summary` | The neighbors of that address family |
 | `show bgp link-state link-state neighbors` | The neighbors in full, as `show bgp neighbors` |
 | `show bgp link-state link-state neighbors A.B.C.D` | One neighbor by IPv4 address |
 | `show bgp link-state link-state neighbors A.B.C.D routes` | Link-state routes learned from the neighbor (after inbound policy) |
@@ -1372,6 +1378,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/pim/rpf` | `?address=A[&vrf=NAME]`: interface, neighbor and route used for RPF toward an address |
 | `/api/msdp` | MSDP peers and active sources; `?vrf=NAME` |
 | `POST /api/msdp/clear` | `?what=peer[&peer=A]` resets sessions, `?what=sa-cache` forgets the learned sources |
+| `/api/mvpn` | Multicast VPNs: `pe`, `core_interfaces`, `routes`, `held_routes`, and per VRF and family state, notes, labels, PEs, limits and flows with receivers and counters |
 | `/api/pim6` | As `/api/pim`, for IPv6 (PIM and MLD) |
 | `/api/pim6/rp-hash` | As `/api/pim/rp-hash`, for IPv6; the source can also be `embedded` |
 | `/api/pim6/rpf` | As `/api/pim/rpf`, for IPv6 |

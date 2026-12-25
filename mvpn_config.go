@@ -123,7 +123,7 @@ func planMVPN(c *Config) (*mvPlan, []mvIdle) {
 			case m.Overlay == "":
 				why = "no mdt overlay use-bgp spt-only"
 			case pc == nil:
-				why = "no multicast routing in the VRF: " + [2]string{"ip pim sparse-mode on an interface of the VRF", "ipv6 multicast-routing vrf " + v.Name}[v6]
+				why = "no multicast routing in the VRF: " + [2]string{"ip multicast-routing vrf " + v.Name + ", and ip pim sparse-mode on its interfaces", "ipv6 multicast-routing vrf " + v.Name}[v6]
 			}
 			if why != "" {
 				idle = append(idle, mvIdle{v.Name, afiName(v6 == 1), why})

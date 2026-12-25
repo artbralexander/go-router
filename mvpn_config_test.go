@@ -9,6 +9,7 @@ import (
 )
 
 const mvTestConfig = `router-id 10.0.0.1
+ip multicast-routing vrf RED
 interface eth1
  vrf forwarding RED
  ip address 192.168.1.1 255.255.255.0
@@ -51,7 +52,7 @@ func TestMVPNConfig(t *testing.T) {
 		"  mdt overlay use-bgp spt-only\n":           "no mdt overlay",
 		" rd 65000:1\n":                              "no rd",
 		" route-target both 65000:100\n":             "no route-target",
-		" ip pim sparse-mode\n":                      "no multicast routing in the VRF",
+		"ip multicast-routing vrf RED\n":             "ip multicast-routing vrf RED",
 	} {
 		c := afParse(t, strings.Replace(mvTestConfig, line, "", 1))
 		if p, idle := planMVPN(c); p != nil || len(idle) != 1 || !strings.Contains(idle[0].Why, why) {
@@ -103,7 +104,7 @@ func TestMVPNVRFExport(t *testing.T) {
 	r.v.bgp.addPath(r.ce, prefixNLRI(p), a, nil)
 	r.m.drain()
 	comms := func() string {
-		d := r.g.dests[r.v.vpnNLRI(prefixNLRI(p))]
+		d := r.global.dests[r.v.vpnNLRI(prefixNLRI(p))]
 		if d == nil || d.best == nil {
 			t.Fatal("not exported")
 		}
