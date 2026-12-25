@@ -50,7 +50,7 @@ cli "show mvpn detail" | sed 's/^/    /'
 echo "== routes of bgprouter"
 rtr "show ipv4 bgp 1 mvpn database" >/tmp/db; sed 's/^/    /' /tmp/db
 wait_for 30 "freeRtr has our type 1 route" "rtr 'show ipv4 bgp 1 mvpn database' | grep -q '65000:1$\|65000:1 '"
-wait_for 5 "the VPN route names our PE and VRF" "cli 'show bgp vpnv4 unicast all' | grep -F 192.168.1.0/24 | grep -q 'MVPN VRF:10.9.0.1:'"
+wait_for 5 "the VPN route names our PE and VRF" "cli 'show bgp vpnv4 unicast all neighbors 10.9.0.2 advertised-routes' | grep -F 192.168.1.0/24 | grep -q 'MVPN VRF:10.9.0.1:'"
 rtr "conf t" "router bgp4 1" "no afi-vrf red adv-sa 232.1.1.7 192.168.2.10" end >/dev/null
 wait_for 30 "freeRtr withdraws its flow" "! cli 'show bgp ipv4 mvpn' | grep -qF '[232.1.1.7]'"
 configure "interface eth1" "no vrf forwarding RED" exit "router bgp 65000" "no address-family ipv4 vrf RED" exit "no ip multicast-routing vrf RED" "no vrf definition RED"
