@@ -271,6 +271,13 @@ func (f *fakeVPP) apply(msg string, b []byte) error {
 		typ := d.u32()
 		v6, proto, port := d.u8(), d.u8(), d.u16()
 		f.punts = append(f.punts, fmt.Sprintf("type %d v6 %d proto %d port %d", typ, v6, proto, port))
+	case vppMsgPuntRedirect:
+		add, rx, af, n := d.u8() == 1, d.u32(), d.u8(), d.u32()
+		p := d.path()
+		if !add || af != 0 || n != 1 || p.Type != vppPathDVR {
+			return fmt.Errorf("punt redirect: %v %d %d %+v", add, af, n, p)
+		}
+		f.punts = append(f.punts, fmt.Sprintf("options from %d to %d", rx, p.SwIfIndex))
 	case vppMsgLCPOSIProto:
 		f.punts = append(f.punts, fmt.Sprintf("osi %#02x", d.u8()))
 	case vppMsgLCPEthertype:
@@ -1064,8 +1071,9 @@ func TestVPPFIBKernelMode(t *testing.T) {
 	if st := d.Status(); st.Modes["eth2"] != "NAT" || st.ToKernel != 1 || st.Wanted != 1 {
 		t.Errorf("status %+v", st)
 	}
-	// UDP, BFD's ports and IPv4 ICMP are punted, LLDP and LACP too; VPP's RAs are off
-	for _, want := range []string{"type 0 v6 0 proto 17 port 65535", "type 0 v6 1 proto 17 port 65535", "type 0 v6 0 proto 17 port 3784", "ethertype 0x88cc", "ethertype 0x8809", "osi 0x83"} {
+	// UDP, BFD's ports and IPv4 ICMP are punted, LLDP and LACP too; VPP's RAs are off; packets
+	// with IP options from the mirror leave through the port
+	for _, want := range []string{"type 0 v6 0 proto 17 port 65535", "type 0 v6 1 proto 17 port 65535", "type 0 v6 0 proto 17 port 3784", "ethertype 0x88cc", "ethertype 0x8809", "osi 0x83", "options from 11 to 1"} {
 		if !slices.Contains(f.punts, want) {
 			t.Errorf("punts %q lack %q", f.punts, want)
 		}

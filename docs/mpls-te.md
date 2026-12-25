@@ -211,7 +211,9 @@ neighbor's MAC address. Everything else is unicast to the neighbor. Transit rout
 `IP_ROUTER_ALERT` on the raw socket.
 
 **VPP** punts IPv4 packets with options, so Path messages for other destinations reach the
-host through the port's mirror. A port with `mpls traffic-eng tunnels` is a kernel-mode port only
+host through the port's mirror. It would do the same with those the host sends, before linux-cp's
+cross-connect sees them; so bgprouter gives every mirror a punt redirect that sends such
+packets out of the port as they are (`show ip punt redirect` in `vppctl`). A port with `mpls traffic-eng tunnels` is a kernel-mode port only
 when the MPLS forwarding backend is not `vpp`; `show dataplane` says so.
 
 **Soft state.** Refresh 30 s, lost after 157 s (RFC 2205 section 3.7). Message IDs,
