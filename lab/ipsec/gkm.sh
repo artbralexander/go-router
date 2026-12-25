@@ -293,6 +293,6 @@ total=$(tcpdump -r /tmp/wan.pcap -nn esp 2>/dev/null | wc -l)
 [ $total -ge 8 ] && ok "$total ESP packets were recorded" || bad "only $total ESP packets were recorded"
 leak=$(tcpdump -r /tmp/wan.pcap -nn 'src net 10.0.0.0/8 and dst net 10.0.0.0/8 and not ip proto 50 and not tcp port 22 and not host 10.2.0.66' 2>/dev/null)
 [ -z "$leak" ] && ok "no packet between the sites was in clear" || bad "packets between the sites in clear" "$(echo "$leak" | wc -l) packets: $(echo "$leak" | head -5)"
-o=$(grep -hE 'level=ERROR|panic' /tmp/ks.log /tmp/ks2.log /tmp/m?.log 2>/dev/null | head -5); [ -z "$o" ] && ok "no errors in the logs" || bad "errors in the logs" "$o"
+o=$(grep -hE 'level=ERROR|panic' /tmp/ks.log /tmp/ks2.log /tmp/m?.log 2>/dev/null | { case " $SECTIONS " in *" lost "*) grep -v "the group's last key has expired" ;; *) cat ;; esac; } | head -5); [ -z "$o" ] && ok "no errors in the logs" || bad "errors in the logs" "$o"
 for r in ks ks2 m1 m2 m3; do [ -f /tmp/$r.pid ] && kill -9 $(cat /tmp/$r.pid); done 2>/dev/null
 echo "=== IPSEC VM DONE passed=$pass failed=$fail ==="
