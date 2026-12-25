@@ -19,11 +19,14 @@ ns() { n=$1; shift; ip netns exec $n "$@"; }
 cli() { n=$1; shift; ns $n bgprouter cli -a /run/$n.sock -c "$*"; }
 has() { n=$1 re=$2; shift 2; cli $n "$*" | grep -qE -- "$re"; }
 configure() { n=$1; shift; { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | ns $n bgprouter cli -a /run/$n.sock >/dev/null; }
-start() { ns $1 bgprouter -config /etc/$1/r.cfg >>/var/log/$1.log 2>&1 </dev/null & echo $! >/tmp/$1.pid; }
+# In the background use "ip netns exec", not ns: $! of a function is a shell, and killing that
+# leaves the program running.
+start() { ip netns exec $1 bgprouter -config /etc/$1/r.cfg >>/var/log/$1.log 2>&1 </dev/null & echo $! >/tmp/$1.pid; }
 S1=192.168.1.10 S6=2001:db8:1::10
-send() { ns $1 python3 $here/mc.py send $2 eth0 $3 ${4:-50} & echo $! >/tmp/send-$3; }
+send() { ip netns exec $1 python3 $here/mc.py send $2 eth0 $3 ${4:-50} & echo $! >/tmp/send-$3; }
+gone() { ! kill -0 $(cat /tmp/$1.pid); } # ROUTER: its process has ended
 unsend() { kill $(cat /tmp/send-$1); rm /tmp/send-$1; }
-join() { rm -f /tmp/r-$1-$2; ns $1 python3 $here/mc.py recv /tmp/r-$1-$2 $3 eth0 $4 & echo $! >/tmp/j-$1-$2; } # HOST NAME GROUP [SOURCE]
+join() { rm -f /tmp/r-$1-$2; ip netns exec $1 python3 $here/mc.py recv /tmp/r-$1-$2 $3 eth0 $4 & echo $! >/tmp/j-$1-$2; } # HOST NAME GROUP [SOURCE]
 leave() { kill $(cat /tmp/j-$1-$2) 2>/dev/null; }
 gets() { a=$(wc -l </tmp/r-$1-$2 2>/dev/null || echo 0); sleep 1; [ $(wc -l </tmp/r-$1-$2) -gt $((a + 10)) ]; }
 fresh() { : >/tmp/r-$1-$2; }
@@ -103,11 +106,13 @@ configure pe3 "vrf definition RED" "address-family ipv4" "mdt default ingress-re
 wait_for 40 "again: the stream is back" "gets h3 a"
 fresh h3 a; configure pe3 "vrf definition RED" "address-family ipv4" "mdt limit joins 500"; sleep 4
 clean h3 a "changing a limit disturbs nothing"
-kill -TERM $(cat /tmp/pe3.pid); sleep 4
+wait_for 1 "pe3 has devices for it" "ns pe3 ip -o link | grep -qE 'mv[0-9]+[io]'"
+kill -TERM $(cat /tmp/pe3.pid)
+wait_for 20 "pe3 stops" "gone pe3"
 wait_for 10 "pe3 stopped: no devices left" "! ns pe3 ip -o link | grep -qE 'mv[0-9]+[io]'"
 start pe3
 wait_for 120 "pe3 is back: h3 gets the streams" "gets h3 a && gets h3 b && gets h3 d"
-kill -9 $(cat /tmp/pe2.pid); sleep 1; start pe2
+kill -9 $(cat /tmp/pe2.pid); wait_for 5 "pe2 is killed" "gone pe2"; start pe2
 wait_for 150 "pe2 killed and started: the streams are back" "[ \"\$(from pe3 '232\.1\.1\.1 ')\" = 10.255.0.2 ] && gets h3 a && gets h3 b && gets h3 d"
 fresh h3 a; fresh h3 b; sleep 5; clean h3 a "every packet once"; clean h3 b "IPv6: every packet once"
 ns pe3 sysctl -qw net.ipv4.conf.all.rp_filter=1

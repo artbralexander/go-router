@@ -17,7 +17,7 @@ wait_for() { # SECONDS NAME COMMAND
 }
 ns() { n=$1; shift; ip netns exec $n "$@"; }
 cli() { ns pe bgprouter cli -a /run/pe.sock -c "$1"; }
-configure() { { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | ns pe bgprouter cli -a /run/pe.sock >/dev/null; }
+configure() { { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | ns pe bgprouter cli -a /run/pe.sock | grep "^%"; }
 # rtr COMMAND...: typed on freeRtr's console; its answer
 rtr() { : >/tmp/rtr.out; for l in "$@"; do echo "$l" >&3; done; sleep 2; tr -d '\r' </tmp/rtr.out; }
 
@@ -50,10 +50,10 @@ cli "show mvpn detail" | sed 's/^/    /'
 echo "== routes of bgprouter"
 rtr "show ipv4 bgp 1 mvpn database" >/tmp/db; sed 's/^/    /' /tmp/db
 wait_for 30 "freeRtr has our type 1 route" "rtr 'show ipv4 bgp 1 mvpn database' | grep -q '65000:1$\|65000:1 '"
-wait_for 5 "the VPN route names our PE and VRF" "cli 'show bgp vpnv4 unicast all 192.168.1.0/24' | grep -q 'MVPN VRF:10.9.0.1:'"
+wait_for 5 "the VPN route names our PE and VRF" "cli 'show bgp vpnv4 unicast all' | grep -F 192.168.1.0/24 | grep -q 'MVPN VRF:10.9.0.1:'"
 rtr "conf t" "router bgp4 1" "no afi-vrf red adv-sa 232.1.1.7 192.168.2.10" end >/dev/null
 wait_for 30 "freeRtr withdraws its flow" "! cli 'show bgp ipv4 mvpn' | grep -qF '[232.1.1.7]'"
-configure "no vrf definition RED"
+configure "interface eth1" "no vrf forwarding RED" exit "router bgp 65000" "no address-family ipv4 vrf RED" exit "no ip multicast-routing vrf RED" "no vrf definition RED"
 wait_for 30 "without the VRF our routes go" "! rtr 'show ipv4 bgp 1 mvpn database' | tail -n 20 | grep -q '65000:1$\|65000:1 '"
 wait_for 1 "no session was reset, no errors in the log" "! grep -E 'level=ERROR|panic|NOTIFICATION' /tmp/pe.log"
 
