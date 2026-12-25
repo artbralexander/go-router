@@ -546,7 +546,12 @@ func TestSupplicantAnswersWithStuckKernel(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("the supplicant waits for the kernel")
 	}
-	if len(f.fakeSupp.sent) != 1 || f.fakeSupp.sent[0].Type != eapolEAP {
+	// the first Start may go out with configure or with the step after it
+	sent := f.fakeSupp.sent
+	if len(sent) == 2 && sent[0].Type == eapolStart {
+		sent = sent[1:]
+	}
+	if len(sent) != 1 || sent[0].Type != eapolEAP {
 		t.Errorf("sent %+v", f.fakeSupp.sent)
 	}
 	if s := d.status()[0]; s.State != suppRunning {
