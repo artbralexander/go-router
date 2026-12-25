@@ -46,6 +46,8 @@ const (
 var (
 	gkmNet = netip.MustParsePrefix("240.71.0.0/16") // the kernel's inner addresses, never on a wire
 	any4   = netip.PrefixFrom(netip.IPv4Unspecified(), 0)
+
+	gkmFrom = gkmNet.Addr() // the source of every inbound SA, by which the policies know them
 )
 
 func gkmAddrs(n int) (in, out netip.Addr) {
@@ -260,7 +262,7 @@ func (d *gkmDP) device(name string, p *gkmPort) error {
 		}
 	}
 	if i := d.be.Index(p.dev); i != p.index {
-		in, _ := gkmAddrs(p.n)
+		in, gw := gkmAddrs(p.n)
 		for _, s := range [][2]string{
 			{"net/ipv6/conf/" + p.dev + "/disable_ipv6", "1"},
 			{"net/ipv4/conf/" + p.dev + "/rp_filter", "0"},
@@ -278,7 +280,9 @@ func (d *gkmDP) device(name string, p *gkmPort) error {
 		for _, a := range [][]string{
 			{"link", "set", p.dev, "up"},
 			{"addr", "replace", in.String() + "/32", "dev", p.dev, "scope", "host"},
-			{"-4", "route", "replace", "default", "dev", p.dev, "table", tab},
+			// a gateway, so that the kernel does not think that the hosts are neighbors here and
+			// tells them so with ICMP redirects
+			{"-4", "route", "replace", "default", "via", gw.String(), "dev", p.dev, "onlink", "table", tab},
 		} {
 			if err := d.ops.ip(a...); err != nil {
 				return err
@@ -296,7 +300,8 @@ func (d *gkmDP) device(name string, p *gkmPort) error {
 			return err
 		}
 		// where packets are fragmented to the size that ESP leaves
-		if err := d.ops.ip("-4", "route", "replace", "default", "dev", p.dev, "mtu", "lock", fmt.Sprint(gkmInnerMTU(m)),
+		_, gw := gkmAddrs(p.n)
+		if err := d.ops.ip("-4", "route", "replace", "default", "via", gw.String(), "dev", p.dev, "onlink", "mtu", "lock", fmt.Sprint(gkmInnerMTU(m)),
 			"table", fmt.Sprint(gkmTableBase+gkmMaxPorts+p.n)); err != nil {
 			return err
 		}
@@ -376,7 +381,7 @@ func (p *gkmPort) sa(k gkmTEK, in bool, now time.Time) espSA {
 	s := espSA{Tunnel: p.dev, Src: local, Dst: remote, SPI: k.SPI, In: in, Suite: k.Suite, Encr: k.Encr, Integ: k.Integ, V4: true,
 		Reqid: uint32(gkmReqid | p.n), Box: cmapBox{Local: any4, Remote: any4}, Group: true, Life: max(k.Expires.Sub(now), 0) + gkmLifeSlack}
 	if in {
-		s.Src, s.Dst = netip.IPv4Unspecified(), local
+		s.Src, s.Dst = gkmFrom, local
 	}
 	return s
 }
@@ -456,9 +461,14 @@ func (p *gkmPort) policyBodies() [][]byte {
 		binary.NativeEndian.PutUint32(x[48:], uint32(ifindex))
 		return x
 	}
+	// What was decrypted is let in here for all group devices: the kernel compares the
+	// interface of such a policy with the one a packet leaves by. bgkm_rx looks at the device.
+	// Two halves, because a policy for everything would take the place of the crypto maps'
 	for _, dir := range []uint8{xfrmPolicyIn, xfrmPolicyFwd} {
-		out = append(out, rtattr(pol(cmapBox{Local: any4, Remote: any4}, dir, gkmPrioIn, p.outside), xfrmaTmpl,
-			cmapTemplate(netip.IPv4Unspecified(), local, uint32(gkmReqid|p.n), false, true)))
+		for _, half := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
+			out = append(out, rtattr(pol(cmapBox{Local: netip.MustParsePrefix(half), Remote: any4}, dir, gkmPrioIn, 0), xfrmaTmpl,
+				cmapTemplate(gkmFrom, local, 0, false, true)))
+		}
 	}
 	mark := append(nlU32(uint32(gkmMark|p.n<<16)), nlU32(0xffff0000)...) // not those to be fragmented first
 	flow := func(b cmapBox, prio, spi uint32) {
@@ -548,7 +558,9 @@ func (d *gkmDP) release(name string, p *gkmPort) {
 		_ = d.ops.delSA(remote, spi)
 	}
 	for _, b := range p.pols {
-		_ = d.ops.policy(true, b)
+		if b[160] == xfrmPolicyOut || len(d.ports) == 1 { // the others are of all ports
+			_ = d.ops.policy(true, b)
+		}
 	}
 	gkmDropDevice(d.ops, p.n)
 	delete(d.ports, name)

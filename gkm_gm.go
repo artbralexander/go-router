@@ -76,6 +76,7 @@ func (m *gkmMember) drop() {
 func (m *gkmMember) changed() {
 	var b strings.Builder
 	if a := m.sending(m.e.env.Now()); a != nil {
+		m.steps = a.steps
 		fmt.Fprintf(&b, "%d:", a.seq)
 	}
 	for _, g := range m.gens {
@@ -415,7 +416,7 @@ func (e *ikeEngine) GKMPort(group string) (k gkmKeys) {
 	}
 	g := m.sending(e.env.Now())
 	if g != nil {
-		m.steps = g.steps
+		m.steps = g.steps // it may have become active since the last tick
 	}
 	k.Known = m.steps != nil
 	for _, s := range m.steps {

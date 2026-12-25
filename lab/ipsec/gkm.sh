@@ -160,8 +160,9 @@ if want basic; then
   check "what the policy does not name passes in clear" ns h1 ping -c1 -W1 198.18.9.1
   ns inet timeout 5 tcpdump -i m2 -nn -c 4 -l esp >/tmp/esp 2>/dev/null & sleep 0.7; ns h1 ping -c3 -i0.2 10.2.0.2 >/dev/null; sleep 0.5; pkill -f 'tcpdump -i m2'
   grep -q 'IP 10.1.0.2 > 10.2.0.2: ESP' /tmp/esp && ok "ESP has the hosts' addresses" || bad "ESP has the hosts' addresses" "$(cat /tmp/esp)"
-  check "traceroute: the group device is no hop" sh -c "ip netns exec h1 ping -c1 -W1 -t 4 10.2.0.2 && ! ip netns exec h1 ping -c1 -W1 -t 3 10.2.0.2"
-  ns h2 busybox-extras nc -l -p 22 </etc/hostname >/dev/null 2>&1 & sleep 0.5
+  # hops are the two members: the provider only sees the TTL of ESP
+  check "the group device is no hop" sh -c "ip netns exec h1 ping -c1 -W1 -t 3 10.2.0.2 && ! ip netns exec h1 ping -c1 -W1 -t 2 10.2.0.2"
+  ns h2 busybox nc -l -p 22 </etc/hostname >/dev/null 2>&1 & sleep 0.5
   check "SSH, which the key server's list denies, passes" sh -c "ip netns exec h1 timeout 3 nc 10.2.0.2 22 </dev/null | grep -q ."
   check "show crypto gkm of the key server has three members" sh -c "xs ks show crypto gkm | grep -q 'Members: 3'"
   o=$(for r in ks m1; do cli $r -c "show crypto gkm" -c "show running-config" -c "show logging"; ns $r ip xfrm state | sed -n 's/.*\(enc\|auth-trunc\) [^ ]* 0x\([0-9a-f]*\).*/\2/p' >>/tmp/keys; done)
