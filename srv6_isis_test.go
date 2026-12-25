@@ -306,7 +306,7 @@ func TestSRv6ISISGracefulRestart(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	var r2s []*srv6Node
-	started := make(chan int, 2)
+	started, begin := make(chan int, 2), time.Now()
 	g := newGRRig(t, "", true, func(r *isisRouter) {
 		host := r.s.cfg.Hostname
 		r.v6("eth0", "fe80::"+host[1:])
@@ -374,7 +374,7 @@ func TestSRv6ISISGracefulRestart(t *testing.T) {
 		defer close(done)
 		for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 			if now := seen(); !slices.Equal(now, was) {
-				lsps = texts()
+				lsps = fmt.Sprintf("%v after the start of the test:\n  ", time.Since(begin)) + texts()
 				changed <- now
 				return
 			}
@@ -388,7 +388,7 @@ func TestSRv6ISISGracefulRestart(t *testing.T) {
 	<-done
 	select {
 	case now := <-changed:
-		t.Errorf("r1 saw %v, before %v\n%s", now, was, lsps)
+		t.Errorf("r1 saw %v, before %v\n%s\nr2's restart: %+v", now, was, lsps, r2.s.Status().GR)
 	default:
 	}
 }
