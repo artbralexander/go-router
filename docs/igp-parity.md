@@ -91,7 +91,7 @@ have unit tests only.
 | Opaque LSAs | `capability opaque` | stored and flooded; the grace LSA and those of segment routing are originated | partial |
 | Traffic engineering, router information, PCE | `mpls-te`, `router-info`, `pce` | - | no |
 | Segment routing (MPLS) | `segment-routing ...` | [`segment-routing mpls`](segment-routing.md) | yes, with adjacency SIDs, a mapping server and LDP interworking |
-| Fast reroute | `fast-reroute ti-lfa [node-protection]` | `fast-reroute per-prefix ...` (LFA, RFC 5286), OSPFv2 and OSPFv3 | partial: no TI-LFA, which needs segment routing. FRR has no LFA for OSPF |
+| Fast reroute | `fast-reroute ti-lfa [node-protection]` | `fast-reroute per-prefix ...` (LFA, RFC 5286), OSPFv2 and OSPFv3 | yes for OSPFv2 (`fast-reroute per-prefix ti-lfa`); OSPFv3 has LFA only, because it has no SIDs. FRR has no LFA for OSPF |
 | Restarting neighbors by hand | `clear ip ospf process\|neighbor` | `clear ip ospf process\|neighbor` | yes |
 | Logging adjacency changes | `log-adjacency-changes [detail]` | the same; every change without the line | yes |
 | Show: process, neighbors, interfaces, database, routes | `show ip ospf ...` | the same, with LSA contents, `border-routers`, `summary-address`, `virtual-links` | partial: no `reachable-routers`; JSON through `/api/ospf` |
@@ -163,7 +163,7 @@ have unit tests only.
 | BFD | `isis bfd [profile]` | `isis bfd` | partial: no profile per circuit |
 | LDP synchronization | `mpls ldp-sync` | `mpls ldp sync` | yes |
 | Graceful restart (RFC 8706) | not implemented | `nsf ietf`, helper on by default | yes, but for the SA bit |
-| Fast reroute | LFA, remote LFA, TI-LFA | `fast-reroute per-prefix ...` (LFA) | partial: no remote LFA (it needs targeted LDP sessions set up on demand), no TI-LFA |
+| Fast reroute | LFA, remote LFA, TI-LFA | `fast-reroute per-prefix ...` (LFA) | partial: LFA and TI-LFA, no remote LFA (it needs targeted LDP sessions set up on demand) |
 | Traffic engineering | `mpls-te` | - | no |
 | Segment routing (MPLS) | `segment-routing ...` | [`segment-routing mpls`](segment-routing.md) | yes |
 | SRv6, Flex-Algo | yes | - | no |

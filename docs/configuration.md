@@ -2836,29 +2836,41 @@ JSON: `networks` (`prefix`, `area`), `passive_interface_default`,
 
 ## Fast reroute
 
-Loop-free alternates of OSPFv2, OSPFv3 and IS-IS ([routing.md](routing.md#fast-reroute)), with
-the commands of IOS. Nothing is computed without the first line of each block.
+Loop-free alternates of OSPFv2, OSPFv3 and IS-IS ([routing.md](routing.md#fast-reroute)),
+[TI-LFA](routing.md#ti-lfa) and [microloop avoidance](routing.md#microloop-avoidance), with the commands of IOS. Nothing is computed without the first line of each block.
 
 ```
 router ospf 1                    ! ipv6 router ospf N, router ospfv3 N and its address families the same
  fast-reroute per-prefix enable [area A] prefix-priority low|high
  fast-reroute per-prefix tie-break ATTRIBUTE [required] index 1-255
  prefix-priority high route-map NAME
+ fast-reroute per-prefix ti-lfa [area A [disable]]     ! router ospf N only
+ microloop avoidance protected
+ microloop avoidance rib-update-delay 1-60000          ! milliseconds, default 5000
 !
 router isis
  fast-reroute per-prefix level-1|level-2 all|route-map NAME
  fast-reroute tie-break level-1|level-2 ATTRIBUTE 1-255
+ fast-reroute ti-lfa level-1|level-2 [maximum-metric 1-4294967295]
+ microloop avoidance protected
+ microloop avoidance rib-update-delay 1-60000
 !
 interface eth1
  ip ospf fast-reroute per-prefix candidate disable     ! never a repair path
  ip ospf fast-reroute per-prefix protection disable    ! no repair paths for the routes over it
  ipv6 ospf fast-reroute per-prefix candidate|protection disable       ! also ospfv3 [N] [ipv4|ipv6]
  isis fast-reroute candidate|protection level-1|level-2 disable
+ ip ospf fast-reroute per-prefix ti-lfa disable        ! plain alternates only for the routes over it
+ isis fast-reroute ti-lfa protection level-1|level-2 disable
 ```
 
 - `prefix-priority low` protects every prefix. `high` protects only those with priority high: host
   routes (/32, /128), or what the route-map of `prefix-priority high` permits. A line with
   `area` replaces the general one for that area.
+- `ti-lfa` needs `segment-routing mpls` for the protocol and one of the lines that enable fast
+  reroute. With `area A` it is for that area only, or with `disable` not for that area.
+  `maximum-metric` refuses repair paths that cost more.
+- `microloop avoidance rib-update-delay` changes the delay; without `microloop avoidance protected` it does nothing.
 - `tie-break` lines replace the default order of the choice among several alternates. The
   lowest index is looked at first; each line keeps the alternates that have the attribute, if
   any has it. With `required` the others are out, even if none is left.

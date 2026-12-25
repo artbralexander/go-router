@@ -926,14 +926,14 @@ What to expect:
 
 - **Not every prefix has an alternate.** It depends on the topology and the metrics. In a
   ring, the routers opposite the destination often have none. `show ... fast-reroute
-  prefix-summary` gives the share. Remote LFA (RFC 7490) and TI-LFA, which reach further, are
-  not implemented.
+  prefix-summary` gives the share. [TI-LFA](#ti-lfa) covers the others; remote LFA (RFC
+  7490) is not implemented.
 - An alternate that is not `node-protecting` may fail with the primary if the whole next hop
   router is gone, not only the link to it. Prefer node protection with `tie-break
   node-protecting index 1`, or insist on it with `required`.
 - The distances the choice is based on are those before the failure. While the network
-  converges, routers can disagree for a moment and loop packets, as after any change; fast
-  reroute does not prevent this.
+  converges, routers can disagree for a moment and loop packets, as after any change;
+  [microloop avoidance](#microloop-avoidance) helps against the most common case.
 - The computation takes one SPF run per neighbor after each own run.
 - Changing it does not touch adjacencies.
 
@@ -947,8 +947,88 @@ graph, adjacencies, and per route the nodes that attach the prefix.
 [BGP backup paths](#backup-paths-pic) ([rib_pic.go](../rib_pic.go)). A route knows only the
 nodes that attach its prefix at this router's best cost, so the distance computed for a
 neighbor is an upper bound; it stands on the smaller side of every inequality, which keeps
-the result loop-free. `lfaCalc.beyond` is asked when no neighbor will do, and
-`lfaRepair.labels` carries a label stack: that is where TI-LFA fits in.
+the result loop-free.
+
+#### TI-LFA
+
+```
+segment-routing mpls
+!
+router isis
+ segment-routing mpls
+ fast-reroute per-prefix level-2 all
+ fast-reroute ti-lfa level-2
+router ospf 1
+ segment-routing mpls
+ fast-reroute per-prefix enable prefix-priority low
+ fast-reroute per-prefix ti-lfa
+```
+
+Topology-independent LFA (RFC 9855) for OSPFv2 and IS-IS, off by default. It repairs also
+where no neighbor is a loop-free alternate, by sending the packet along the path the
+network will use once it has converged without the failed link. The path is written down as
+[segments](segment-routing.md): the label of a router as far as the others already
+forward clear of the failure, the label of a single link where they would send the packet
+back. As long as a path is left and its routers run segment routing, there is a repair.
+
+- **`fast-reroute per-prefix ...` chooses the prefixes, `ti-lfa` the kind of repair.** Without the
+  first line nothing is computed. Where TI-LFA finds nothing (no segment routing on the way,
+  `maximum-metric`), a plain alternate is used if there is one.
+- **It replaces the plain alternate** also where one exists: the repair is then the path the
+  traffic takes after convergence anyway, so it moves once, not twice. Often it needs no label.
+- **What it protects against:** the link to the next hop; the next hop router as well when
+  that costs neither a longer path nor more labels. `tie-break node-protecting index N` asks for
+  a path clear of that router wherever one exists, and `broadcast-interface-disjoint` for one
+  clear of the LAN; with `required` there is no repair otherwise. The other `tie-break`
+  attributes are for plain alternates and do not apply. Shared risk groups are not known.
+- **Labelled traffic is repaired too:** packets that arrive with a prefix SID's label, and
+  so VPN traffic that only passes through, get the repair's labels as soon as the failure is
+  noticed. A plain alternate serves such packets the same way.
+- **A prefix without a SID** is repaired for IP packets. At the end of the segments they
+  go on by their address. Labelled traffic (LDP, a VPN toward that prefix) is not, because
+  nothing says which label the router there expects.
+- `show isis fast-reroute` and `show ip ospf fast-reroute` print the segments, as routers and
+  links (`FROM-TO`), and the whole label stack; `prefix-summary` counts the prefixes that need them.
+
+Limits: no OSPFv3, which has no SIDs here; segments of the prefix's own address family only; adjacency SIDs that
+others put on packets are not repaired; at most 8 segments. The kernel and VPP take such
+stacks; a pseudowire or EVPN over MPLS carries at most two transport labels and is not repaired over more, and
+the [eBPF fast path](mpls-ebpf.md) leaves stacks of more than three labels to the kernel.
+SRv6 locators have no repair paths yet.
+
+#### Microloop avoidance
+
+```
+router isis
+ microloop avoidance protected
+ microloop avoidance rib-update-delay 3000    ! ms, default 5000
+```
+
+After a failure the router that saw it computes its new path first. If it uses that path at
+once, the next router may still know only the old one and send the packets back, until it has
+converged too. With this option (RFC 8333; OSPFv2, OSPFv3, IS-IS; off by default) routes that
+are on their repair path stay there for the delay, while the others converge; then the new
+route is used.
+
+- It helps with failures of a link or neighbor of this router, for the prefixes that have a
+  repair path. A failure further away, and a link that comes back, change routes at once.
+- A route waits only while the new path costs what the repair path costs. If anything else has
+  changed since, the new route is used at once. With TI-LFA the two are the same path, so
+  they agree; a plain alternate often costs more, and then nothing is delayed.
+- Choose a delay longer than the slowest router needs for SPF and its forwarding table.
+
+Internals: [igp_tilfa.go](../igp_tilfa.go) searches the shortest paths that remain
+without the failure, router by router, one label a step, for the first router from which the
+destination is reached clear of the failure on *every* equal-cost path (`taint`). It gets node and
+adjacency SIDs as a `tiTopo` from [sr_isis.go](../sr_isis.go) and
+[sr_ospf.go](../sr_ospf.go). A node SID that two routers or two prefixes claim is not used.
+The repair carries the segments and the router they lead to (`PathNH.end`), not the destination's
+own label: the RIB asks segment routing for it (`repairLabels`), so a changed SID or a conflict needs
+no new SPF. For labelled packets `srCompute` keeps a repaired entry beside each label
+(`srResult.guard`), and the RIB's `OnFailure` makes `SR.Run` use them. `TestTILFAProperties`
+follows every repair through random networks in which the others have not noticed the failure.
+[igp_microloop.go](../igp_microloop.go) is the delay. Lab: `bash lab/tilfa/run.sh`
+([operations.md](operations.md#ti-lfa-lab)).
 
 ### IGP graceful restart
 

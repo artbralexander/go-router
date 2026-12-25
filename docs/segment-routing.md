@@ -162,9 +162,9 @@ other with segment routing.
   prefixes and the adjacency SIDs for IPv6 are advertised in the IPv6 topology (TLVs 237 and
   222) and follow its paths; the label blocks are the same for both. `multi-topology
   transition` advertises them in both forms.
-- **[Fast reroute](routing.md#fast-reroute)** (LFA): a repair path uses the repair neighbor's
-  label for the same SID. It protects packets that this router puts the label on; packets that
-  arrive with a label follow after the next SPF run.
+- **[Fast reroute](routing.md#fast-reroute)**: a plain alternate uses the repair neighbor's
+  label for the same SID; with [TI-LFA](routing.md#ti-lfa) the labels of the segments come before it.
+  Packets that this router puts the label on are protected, and those that arrive with one.
 - **LDP-IGP synchronisation** (`mpls ldp sync`) raises the metric of a link with `mpls ip`
   while its LDP session is not up. SIDs follow the metric, so they avoid that link too. A link
   without `mpls ip` keeps its metric.
@@ -238,7 +238,7 @@ do not pop at the penultimate hop, `E` explicit null, `M` from a mapping server.
   and IPv6 in OSPF networks have no SIDs.
 - The default routing table only, not IGP instances in VRFs (`router ospf 2 vrf red`): a
   configuration with it is refused.
-- Algorithm 0 only: no Flex-Algo, SR policies or TI-LFA. Strict SPF SIDs (algorithm 1) and
+- Algorithm 0 only: no Flex-Algo and no SR policies. Strict SPF SIDs (algorithm 1) and
   SIDs advertised as an absolute label are read and not used.
 - Of the IS-IS topologies only the standard one and IPv6 unicast (MT 2) carry SIDs here.
 
