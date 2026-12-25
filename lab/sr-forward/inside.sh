@@ -276,20 +276,27 @@ repaired() {
 	cli -c "show ip route repair-paths" | grep -q "Backup via 192.0.2.18, ${I}2" || return 1
 	! mine || cli -c "show ipv6 route repair-paths" | grep -q "Backup via .*, ${I}2"
 }
+norepair() { # why there is none
+	{
+		date; if mine; then cli -c "show isis neighbors" -c "show isis fast-reroute" -c "show isis topology" -c "show isis database detail"
+		else cli -c "show ip ospf neighbor" -c "show ip ospf fast-reroute"; fi
+		cli -c "show ip route repair-paths" -c "show ipv6 route repair-paths" -c "show running-config" ; tail -40 /tmp/router.log; ps aux --sort=-%cpu | head -5
+	} 2>&1 | cut -c1-200 | sed 's/^/    | /'
+}
 reroute() {
 	section "$IGP, $B: the link to e fails"
 	measure "carrier lost, without fast-reroute" carrier
 	heal "without fast-reroute"
 	if mine; then cfg "router isis" "fast-reroute per-prefix level-2 all" >/dev/null
 	else cfg "router ospf 1" "fast-reroute per-prefix enable prefix-priority low" >/dev/null; fi
-	wait_for 20 "the repair path through a" repaired
+	wait_for 20 "the repair path through a" repaired || norepair
 	sleep 3
 	measure "carrier lost, with it" carrier
 	check "at most 0.2 s of both kinds lost" under 20
 	check "the IP route was on its backup, or had converged" grep -qE "in use|192.0.2.18" /tmp/route.after
 	check "the label too, 0.3 s after the failure" grep -q "16004.*${I}2" /tmp/label.after
 	heal "with fast-reroute"
-	wait_for 20 "the repair path is back" repaired
+	wait_for 20 "the repair path is back" repaired || norepair
 	measure "failure behind a switch, BFD" silent
 	check "at most BFD's 0.9 s and 0.4 s lost" under 130
 	heal "after BFD"
