@@ -229,6 +229,7 @@ func isisKey(c ISISIfaceConf) string { return c.Name + "|" + c.Address }
 func isisCircuitFixed(c ISISIfaceConf) string {
 	c.Metric, c.Priority, c.BFD, c.HelloInterval, c.HelloMultiplier, c.CSNPInterval = 0, nil, false, 0, 0, 0
 	c.HelloPadding, c.PrefixSuppress, c.NoNodeSID, c.Metric6, c.FRR = nil, false, false, 0, nil
+	c.FlexAlgoIface = FlexAlgoIface{} // flexalgo_config.go
 	return marshal(c)
 }
 

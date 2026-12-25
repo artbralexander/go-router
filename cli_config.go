@@ -273,7 +273,7 @@ func (s *cfgSession) handle(line string) (bool, error) {
 	if m := s.mode(); (m == modeBGPSessTmpl && strings.EqualFold(first, "exit-peer-session")) || (m == modeBGPPolTmpl && strings.EqualFold(first, "exit-peer-policy")) {
 		first = "exit" // bgp_template.go
 	}
-	if isLISPExit(s.mode(), first) { // ios_lisp.go
+	if isLISPExit(s.mode(), first) || isFlexExit(s.mode(), first) { // ios_lisp.go, flexalgo_config.go
 		first = "exit"
 	}
 	word := ""

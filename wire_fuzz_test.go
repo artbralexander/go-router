@@ -50,6 +50,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"bgp update": {upd(encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: v4, Withdrawn: v4[:1]}, true)),
 			upd(encodeMPUpdate(famIPv6, &a6, v6, nil, true, nil)), upd(encodeMPUpdate(famIPv6, nil, nil, v6, true, nil)), lsUpdate(a, lsNodeBytes(1), lsNodeBytes(2))},
 		"bgp update addpath": {upd(encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: v4, NLRIIDs: []uint32{1, 2}}, false)), upd(encodeMPUpdateAP(famIPv6, &a6, v6, []uint32{1, 2}, nil, nil, false, nil))},
+		"flex isis tlvs":     {flexISISSeed()},
 		"sr isis tlvs":       {srISISSeed()}, "sr ospf ri": {encodeOSPFRI(ospfSRInfo{Algos: []uint8{0}, SRGB: []SRBlock{{16000, 23999}}, SRLB: []SRBlock{{15000, 15999}}})},
 		"sr ospf prefix": {encodeOSPFExtPrefix(ospfExtPrefix{RouteType: 1, Prefix: v4[0], SIDs: []srPrefixSID{{Index: 5}}}), encodeOSPFExtPrefix(ospfExtPrefix{Prefix: v4[0], Range: 9, SIDs: []srPrefixSID{{Index: 5}}})},
 		"sr ospf link":   {encodeOSPFExtLink(ospfExtLink{Type: 2, ID: 1, Data: 2, SIDs: []srAdjSID{{Label: 24001}, {Label: 24002, LAN: true, NbrRID: 3}}})},
