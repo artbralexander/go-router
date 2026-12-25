@@ -70,12 +70,20 @@ frr_race() { # container neighbor: true while the container is in that state
   grep -q 'BFD Peers' <<<"$o" || return 1
   ! grep -q 'peer ' <<<"$o"
 }
+# frr_answers CONTAINER NEIGHBOR: true once every daemon that frr_race asks answers. Right after
+# the container's start none does, which frr_race must not take for a healthy one.
+frr_answers() {
+  docker exec "$1" vtysh -c "show bgp neighbor $2 json" 2>/dev/null | grep -q '"bgpState"' &&
+    docker exec "$1" vtysh -c "show bgp nexthop" 2>/dev/null | grep -q 'nexthop cache' &&
+    docker exec "$1" vtysh -c "show bfd peers" 2>/dev/null | grep -q 'BFD Peers'
+}
 _frr_recreated=
 # frr_race_check CONTAINER NEIGHBOR: call it before the first check that needs the session.
 # It recreates the container once. Status 2: the race was lost again, so the lab cannot
 # say anything about bgprouter; the caller must stop with that status.
 frr_race_check() {
   local i
+  for ((i = 0; i < 60; i++)); do frr_answers "$1" "$2" && break; sleep 1; done
   # a healthy bgpd is in this state for a moment at startup: it must last
   for ((i = 0; i < ${FRR_RACE_SECONDS:-20}; i++)); do frr_race "$1" "$2" || return 0; sleep 1; done
   if [ -n "$_frr_recreated" ]; then
@@ -91,7 +99,5 @@ frr_race_check() {
   for f in ${files//,/ }; do args+=(-f "$f"); done
   docker compose --project-directory "$dir" "${args[@]}" up -d --no-deps --force-recreate "$svc" >/dev/null 2>&1 ||
     { echo "INFRASTRUCTURE: $1 could not be recreated"; return 2; }
-  # judge the new container once its bgpd has read the configuration
-  for ((i = 0; i < 60; i++)); do docker exec "$1" vtysh -c "show bgp neighbor $2 json" 2>/dev/null | grep -q '"bgpState"' && break; sleep 1; done
   frr_race_check "$1" "$2"
 }

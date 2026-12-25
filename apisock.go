@@ -157,6 +157,10 @@ func regroupAPISocket() {
 	}
 }
 
+// cliTimeout is how long a command waits for the daemon's answer. A machine that is busy or
+// swaps can stop everything for some seconds, and a large table takes time.
+const cliTimeout = 20 * time.Second
+
 // apiClient returns the HTTP client and base URL for a daemon's API. api is a socket
 // path; HOST:PORT also works, which is how the tests reach their fake daemons.
 func apiClient(api string, timeout time.Duration) (*http.Client, string) {
@@ -177,6 +181,9 @@ func apiClient(api string, timeout time.Duration) (*http.Client, string) {
 func apiUnreachable(api string, err error) error {
 	if errors.Is(err, fs.ErrPermission) {
 		return fmt.Errorf("no permission to use %s: run as root or as a member of group %s", api, apiGroup)
+	}
+	if t, ok := err.(interface{ Timeout() bool }); ok && t.Timeout() {
+		return fmt.Errorf("the router daemon at %s did not answer in time", api)
 	}
 	return fmt.Errorf("cannot reach router daemon at %s", api)
 }

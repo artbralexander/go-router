@@ -1408,7 +1408,9 @@ VRF is noticed about a second later.
   Intervals are 10-60000 ms, the multiplier 2-255. Profiles hold shared timers; a peer
   entry overrides the profile.
 - **Clients:** `neighbor X bfd [profile P]` (also `fall-over bfd`) resets the BGP session
-  when BFD reports the peer down. `ip ospf bfd`, `ipv6 ospf bfd` and `isis bfd` watch an
+  when BFD reports the peer down. When the peer, or a `shutdown` in the profile, puts the
+  BFD session in AdminDown, BGP stays up (RFC 5882 section 4.2). Adding, changing and
+  removing it [does not reset the session](reconfiguration.md#bfd-of-a-running-neighbor). `ip ospf bfd`, `ipv6 ospf bfd` and `isis bfd` watch an
   interface's neighbors once they are Full (OSPF) or Up (IS-IS, both the IPv4 and the
   link-local IPv6 address) and drop them when BFD goes down. Clients create their BFD
   session on demand; a configured `peer` entry with the same address only sets timers.

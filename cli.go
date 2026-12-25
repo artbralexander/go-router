@@ -1030,7 +1030,7 @@ func (c *cliCtx) exec(root *cliNode, line string) error {
 }
 
 func (c *cliCtx) get(path string, v any) error {
-	cl, base := c.client(5 * time.Second)
+	cl, base := c.client(cliTimeout)
 	resp, err := cl.Get(base + c.apiPath(path))
 	if err != nil {
 		return apiUnreachable(c.api, err)
@@ -1051,7 +1051,7 @@ func (c *cliCtx) get(path string, v any) error {
 }
 
 func (c *cliCtx) post(path string) error {
-	cl, base := c.client(5 * time.Second)
+	cl, base := c.client(cliTimeout)
 	req, err := http.NewRequest(http.MethodPost, base+c.apiPath(path), nil)
 	if err != nil {
 		return err

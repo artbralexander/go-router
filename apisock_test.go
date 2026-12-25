@@ -188,3 +188,18 @@ func TestAPIClientErrors(t *testing.T) {
 		t.Error("socket paths and addresses are confused")
 	}
 }
+
+// A daemon that is there but silent is not one that cannot be reached.
+func TestAPIClientTimeoutIsNamed(t *testing.T) {
+	stop := make(chan struct{})
+	api := testAPISocket(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stop }))
+	defer close(stop)
+	cl, base := apiClient(api, 50*time.Millisecond)
+	_, err := cl.Get(base + "/api/system")
+	if err == nil {
+		t.Fatal("an answer")
+	}
+	if err = apiUnreachable(api, err); !strings.Contains(err.Error(), "did not answer in time") {
+		t.Error(err)
+	}
+}
