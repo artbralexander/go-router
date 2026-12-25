@@ -374,7 +374,7 @@ func TestGKMServerLost(t *testing.T) {
 	n, ks, ms := newGKMGroup(t, 3, 3, testGKMServer(time.Hour))
 	ends := ks.srv().newest().expires
 	ks.cut = true
-	n.run(ends.Sub(n.now)-time.Second, n.agree(ms, 0))
+	n.run(ends.Sub(n.now)-2*time.Second, n.agree(ms, 0)) // lifetimes are told in whole seconds
 	n.run(5 * time.Second)
 	for _, m := range ms {
 		if k := m.e.GKMPort("G"); !k.Known || len(k.Items) != 2 || len(k.Keys) != 0 || len(k.Flows) != 0 {

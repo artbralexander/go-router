@@ -381,7 +381,7 @@ func (sa *ikeSA) tickChildren(now time.Time) {
 		sa.tickFlows(now)
 		return
 	}
-	if len(sa.children) == 0 && sa.conn.initiates() && now.After(sa.childNext) && !sa.busyWith(taskNewChild, nil) {
+	if !sa.conn.conf.GKM.on() && len(sa.children) == 0 && sa.conn.initiates() && now.After(sa.childNext) && !sa.busyWith(taskNewChild, nil) {
 		sa.childNext = now.Add(sa.e.jitter(min(ikeChildRetry<<min(sa.childFails, 5), 5*time.Minute)))
 		sa.childFails++
 		sa.addTask(&ikeTask{kind: taskNewChild})

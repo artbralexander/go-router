@@ -39,6 +39,7 @@ const (
 	gkmPrioIn    = gkmPrioBase | 0xffff00
 	gkmPrioBlock = gkmPrioBase | 0xffff01
 
+	gkmLifeSlack = 5 * time.Second // the kernel ends an SA this much later than this program
 	gkmOutLinger = 5 * time.Second // a replaced outbound SA: packets on their way still use it
 )
 
@@ -373,7 +374,7 @@ func (d *gkmDP) programs(up []string) error {
 func (p *gkmPort) sa(k gkmTEK, in bool, now time.Time) espSA {
 	local, remote := gkmAddrs(p.n)
 	s := espSA{Tunnel: p.dev, Src: local, Dst: remote, SPI: k.SPI, In: in, Suite: k.Suite, Encr: k.Encr, Integ: k.Integ, V4: true,
-		Reqid: uint32(gkmReqid | p.n), Box: cmapBox{Local: any4, Remote: any4}, Group: true, Life: max(k.Expires.Sub(now), time.Second)}
+		Reqid: uint32(gkmReqid | p.n), Box: cmapBox{Local: any4, Remote: any4}, Group: true, Life: max(k.Expires.Sub(now), 0) + gkmLifeSlack}
 	if in {
 		s.Src, s.Dst = netip.IPv4Unspecified(), local
 	}
@@ -397,7 +398,9 @@ func (d *gkmDP) keys(p *gkmPort, in bool) error {
 		}
 	}
 	for spi, k := range want {
-		if old, ok := (*have)[spi]; ok && bytes.Equal(old.Encr, k.Encr) && bytes.Equal(old.Integ, k.Integ) && old.Expires.Equal(k.Expires) {
+		// the SA is made anew only when it would end too soon: lifetimes are told in seconds,
+		// so that each registration gives another one. It is removed here when it ends sooner
+		if old, ok := (*have)[spi]; ok && bytes.Equal(old.Encr, k.Encr) && bytes.Equal(old.Integ, k.Integ) && k.Expires.Sub(old.Expires) < gkmLifeSlack {
 			continue
 		}
 		s := p.sa(k, in, now)

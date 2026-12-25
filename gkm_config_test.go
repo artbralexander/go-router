@@ -300,7 +300,7 @@ func TestGKMShow(t *testing.T) {
 	}
 	t.Log(text)
 	for _, w := range []string{"Group G, key server (G-IKEv2)", "Members: 2, registrations 2", "Member 192.0.2.1,", "(registered, identity", "Packets encrypted 77", "no key 5",
-		"Group HALF, member", "inactive: identity number is missing"} {
+		"Group HALF, member", "inactive: no interface has a crypto map with this group"} {
 		if !strings.Contains(text, w) {
 			t.Errorf("not shown: %s", w)
 		}

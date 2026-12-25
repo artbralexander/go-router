@@ -319,7 +319,7 @@ func portsBody(s, d uint16, n int) []byte {
 func gkmRigTEK(r *gkmRig, n int) gkmTEK {
 	key := func(c byte) secretBytes { return bytes.Repeat([]byte{c + byte(n)}, 32) }
 	return gkmTEK{SPI: 0x11000000 + uint32(n), Suite: ikeSuite{Encr: ikeEncr{encrAESCBC, 256}, Integ: integSHA256},
-		Encr: key(1), Integ: key(101), Expires: r.now.Add(time.Hour)}
+		Encr: key(1), Integ: key(101), Expires: time.Unix(1e9+3600, 0)}
 }
 
 // gkmRigConf is SSH in clear, 10/8 to 10/8 encrypted, the rest in clear.

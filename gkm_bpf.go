@@ -569,8 +569,17 @@ func gkmRx(d gkmDevice, fds []int) *bpfAsm {
 	a.jX(bpfJNE, r1, r8, "outer")
 	a.movK(r1, 0)
 	a.stx(bpfW, r6, skbTCIndex, r1)
-	// a member that has more exceptions than we have still sends them encrypted
+	// what the group encrypts, whatever exceptions there are: a member may have fewer
+	all := a.d
+	a.d.Default = gkmDrop
+	a.d.Items = nil
+	for _, x := range all.Items {
+		if x.Act == gkmEncrypt {
+			a.d.Items = append(a.d.Items, x)
+		}
+	}
 	a.items(true, [3]string{"decrypted", "selector", "decrypted"})
+	a.d = all
 	a.label("decrypted")
 	a.count(gkmStatDecrypt)
 	a.ja("pass")

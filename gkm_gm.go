@@ -151,8 +151,12 @@ func (m *gkmMember) take(p gkmPolicy, steps []gkmStep, asked bool, now time.Time
 	}
 	m.kek, m.dtd, m.lastErr = p.KEK, p.DTD, ""
 	m.next, m.jitter = now.Add(gkmMemberTry), 0
-	if g := m.newest(); g != nil && slices.EqualFunc(g.policy.SAs, p.SAs, func(a, b gkmPolicySA) bool { return a.SPI == b.SPI && string(a.Key) == string(b.Key) }) {
-		// known already: what is new is how long it is good for
+	// known already, not always the newest: a rekey may overtake the answer to the
+	// registration. What is new is how long it is good for
+	if i := slices.IndexFunc(m.gens, func(g *gkmMemberGen) bool {
+		return slices.EqualFunc(g.policy.SAs, p.SAs, func(a, b gkmPolicySA) bool { return a.SPI == b.SPI && string(a.Key) == string(b.Key) })
+	}); i >= 0 {
+		g := m.gens[i]
 		g.policy.wipe()
 		g.policy, g.steps, g.expires = p, steps, now.Add(life)
 		m.changed()
