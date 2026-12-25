@@ -211,8 +211,8 @@ func vppProcAttr() *syscall.SysProcAttr { return nil }
 
 func vppKillStale(string) error { return nil }
 
-func newL2Dataplane() (l2Dataplane, error)           { return nil, errNotLinux }
-func newEVPNMPLSKernel(*evL2) (evpnDataplane, error) { return nil, errNotLinux }
+func newL2Dataplane() (l2Dataplane, error)                   { return nil, errNotLinux }
+func newEVPNMPLSKernel(*evL2, *vppDP) (evpnDataplane, error) { return nil, errNotLinux }
 
 func openL2TPSocket(l2tpPath, func([]byte)) (l2tpSock, error) { return nil, errNotLinux }
 

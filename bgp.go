@@ -379,6 +379,9 @@ func (b *BGP) Shutdown() {
 		p.mu.Unlock()
 	}
 	graceful := grExiting.Load() && b.cfg.GracefulRestart
+	if graceful {
+		b.grWithdrawDead(est)
+	}
 	for s := range est {
 		if graceful && s.grPeer {
 			s.close() // no NOTIFICATION: the helper keeps our routes (RFC 4724)

@@ -327,8 +327,9 @@ func wantSVIs(c *Config) (out []sviWant) {
 	if c.EVPN == nil || c.BGP == nil {
 		return nil
 	}
+	mirrors := vppL2Mirrors(c) // VPP makes them as well
 	for _, ic := range c.Interfaces {
-		if evi := c.eviOfBridge(ic.Name); evi != 0 {
+		if evi := c.eviOfBridge(ic.Name); evi != 0 && !slices.Contains(mirrors, ic.Name) {
 			gw, _ := c.anycastGateway(ic)
 			out = append(out, sviWant{evi, ic.Name, gw})
 		}

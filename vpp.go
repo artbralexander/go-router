@@ -87,6 +87,8 @@ type VPPPortStatus struct {
 	Mode    string `json:"kernel_mode,omitempty"` // why the kernel handles its traffic
 	Door    bool   `json:"door,omitempty"`        // VPP hands its table's kernel routes to its mirror
 	Bridge  uint32 `json:"bridge,omitempty"`      // EVPN access port: the VNI whose bridge domain it is in
+	// Service: the bridge-domain or point-to-point service it is the attachment circuit of
+	Service string `json:"service,omitempty"`
 }
 
 type vppRuntime struct {
@@ -459,6 +461,8 @@ func (r *Router) startVPPUnit(c *Config) error {
 	}
 	r.vpp.Store(rt)
 	r.mfwd.setVPP(mk)
+	r.vppdp.l2SetCLI(rt.cli)
+	r.onStop("vpp", func() { r.vppdp.l2SetCLI(nil) })
 	r.onStop("vpp", func() { r.mfwd.setVPP(nil); r.vpp.CompareAndSwap(rt, nil) })
 	// VPP started by a change: the kernel dropped the routes through the old
 	// mirrors (or VPP is new, and has none yet); "interfaces" puts them back
@@ -529,6 +533,16 @@ func vppIfWants(c *Config, table func(vrf string) uint32) map[string]vppIfWant {
 		for _, name := range vppEVPNBridges(c) {
 			ifs[name] = vppIfWant{MTU: mtus[name]}
 		}
+	}
+	// L2VPN and EVPN over MPLS likewise (vpp_l2_dp.go)
+	for name, bd := range vppL2Access(c) {
+		if w, ok := ifs[name]; ok {
+			w.Bridge = bd
+			ifs[name] = w
+		}
+	}
+	for _, name := range vppL2Mirrors(c) {
+		ifs[name] = vppIfWant{MTU: mtus[name]}
 	}
 	for _, ic := range c.Interfaces {
 		w, ok := ifs[ic.Name]
@@ -640,8 +654,14 @@ func (r *Router) handleVPP(w http.ResponseWriter, req *http.Request) {
 				st.EVPN, access = fib.EVPN, vppEVPNAccess(c)
 			}
 		}
+		circuits := vppL2Access(c)
 		for i := range st.Ports {
 			p := &st.Ports[i]
+			if bd := circuits[p.Name]; bd >= vppL2WireBase {
+				p.Service = "point-to-point service"
+			} else if bd != 0 {
+				p.Service = fmt.Sprintf("bridge-domain %d", bd-vppL2BDBase)
+			}
 			p.Table = r.vppdp.table(p.Name)
 			p.Mode = fib.Modes[p.Name]
 			p.Bridge = access[p.Name]

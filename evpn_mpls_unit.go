@@ -26,7 +26,7 @@ func (r *Router) evpnMPLSUnit() *unit {
 	}
 	return &unit{name: "evpn-mpls", class: classProtocol, deps: []string{"bgp"},
 		spec: func(c *Config) any {
-			p, _ := planEVPNMPLS(c)
+			p := runPlanEVPNMPLS(c)
 			if p == nil {
 				return nil
 			}
@@ -44,8 +44,16 @@ func (r *Router) evpnMPLSUnit() *unit {
 		},
 		update: func(_, c *Config) error {
 			if e := r.evpnMPLS; e != nil {
-				p, _ := planEVPNMPLS(c)
-				e.SetPlan(p, planMHMPLS(c))
+				back := r.evisLeaveVPP(e, c)
+				e.SetPlan(runPlanEVPNMPLS(c), planMHMPLS(c))
+				if back { // the kernel's bridge is a new device
+					if _, err := r.ensureSVIs(c); err != nil {
+						slog.Warn("evpn over mpls", "err", err)
+					}
+					if err := r.applyIfaces(c); err != nil {
+						slog.Warn("evpn over mpls: interfaces of bridge domains", "err", err)
+					}
+				}
 				e.SetIRB(planIRBMPLS(c)) // after the instances: evpn_mpls_l3.go
 				r.bgp.ReplayEVPN()
 			}
@@ -55,14 +63,14 @@ func (r *Router) evpnMPLSUnit() *unit {
 			ev, err := r.l2share.openEVPN()
 			var dp evpnDataplane
 			if err == nil {
-				if dp, err = newEVPNMPLSKernel(ev); err != nil {
+				if dp, err = newEVPNMPLSKernel(ev, r.vppdp); err != nil {
 					ev.Close()
 				}
 			}
 			if err != nil {
 				return r.optional("evpn-mpls", fmt.Errorf("evpn over mpls: %w", err))
 			}
-			p, _ := planEVPNMPLS(c)
+			p := runPlanEVPNMPLS(c)
 			e := newEVPNMPLS(p, r.bgp, dp, ev, r.labels.For(labelOwnerEVPN))
 			e.mpls.transport = r.mrib.Transport
 			e.mpls.subscribe = func() (<-chan struct{}, func()) {
@@ -94,6 +102,19 @@ func (r *Router) evpnMPLSUnit() *unit {
 			r.bgp.ReplayEVPN()
 			return nil
 		}}
+}
+
+// evisLeaveVPP: an instance with an interface moves from VPP to the kernel.
+func (r *Router) evisLeaveVPP(e *EVPN, c *Config) bool {
+	mirrors := vppL2Mirrors(c)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, v := range e.vnis {
+		if x := &v.mpls.plan; x.VPP && x.Routed && !slices.Contains(mirrors, l2BridgeName(x.Bridge)) {
+			return true
+		}
+	}
+	return false
 }
 
 // evpnCore are the interfaces labelled frames arrive on now.
@@ -244,7 +265,7 @@ func (c *cliCtx) showEVI(id int, detail bool) error {
 			fmt.Fprintf(c.out, "  Control-Word:      %s\n  Bridge Domain:     %d\n  Interfaces:        %s\n  Per-EVI Label:     %d (unicast), %d (flooded)\n",
 				map[bool]string{true: "enabled", false: "disabled"}[i.ControlWord], i.BridgeDomain, orStr(strings.Join(i.Interfaces, ", "), "none"), i.Label, i.FloodLabel)
 			cnt := func(name string, x l2PWCounters) {
-				fmt.Fprintf(c.out, "  %-18s sent %d packets %d bytes, received %d packets %d bytes, dropped %d out %d in\n", name+":", x.TxPackets, x.TxBytes, x.RxPackets, x.RxBytes, x.TxDropped+x.TxNoNeigh, x.RxDropped)
+				fmt.Fprintf(c.out, "  %-18s sent %s packets %s bytes, received %d packets %d bytes, dropped %d out %d in\n", name+":", x.sent(x.TxPackets), x.sent(x.TxBytes), x.RxPackets, x.RxBytes, x.TxDropped+x.TxNoNeigh, x.RxDropped)
 			}
 			cnt("Known unicast", i.Unicast)
 			cnt("Flooded", i.Flooded)
@@ -261,7 +282,7 @@ func (c *cliCtx) showEVI(id int, detail bool) error {
 				for _, l := range p.Transport {
 					ls = append(ls, strconv.Itoa(int(l)))
 				}
-				fmt.Fprintf(c.out, ", via %s %s, transport labels %s, %d packets sent\n", p.NextHop, p.Interface, orStr(strings.Join(ls, "/"), "none"), p.Counters.TxPackets)
+				fmt.Fprintf(c.out, ", via %s %s, transport labels %s, %s packets sent\n", p.NextHop, p.Interface, orStr(strings.Join(ls, "/"), "none"), p.Counters.sent(p.Counters.TxPackets))
 			}
 		}
 		w.Flush()

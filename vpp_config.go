@@ -255,16 +255,22 @@ func vppPortModes(c *Config) map[string]string {
 
 // vppBaseModes is vppPortModes without EVPN, which depends on it.
 func vppBaseModes(c *Config) map[string]string {
-	v := c.VPP
-	if v == nil {
+	if c.VPP == nil {
 		return nil
 	}
+	out := vppModeReasons(c)
+	vppL2Modes(c, func(name, why string) { out[name] = orStr(out[name], why) })
+	maps.DeleteFunc(out, func(name, _ string) bool { _, ok := c.VPP.port(name); return !ok })
+	return out
+}
+
+// vppModeReasons are the features that need an interface's traffic in the kernel, without
+// L2VPN and EVPN, which depend on it. Interfaces that are no ports have reasons too: that
+// of a bridge domain decides where the domain can be.
+func vppModeReasons(c *Config) map[string]string {
+	v := c.VPP
 	out := map[string]string{}
-	set := func(name, why string) {
-		if _, ok := v.port(name); ok && out[name] == "" {
-			out[name] = why
-		}
-	}
+	set := func(name, why string) { out[name] = orStr(out[name], why) }
 	if why := vppFirewallConflict(c.Firewall); why != "" {
 		for _, p := range v.Ports {
 			set(p.Name, why)
@@ -397,35 +403,6 @@ func vppBaseModes(c *Config) map[string]string {
 			set(name, "mpls bgp forwarding: mpls forwarding backend linux")
 		} else if b := c.MPLS.ifBackend(name); b != mplsBackendVPP && !slices.Contains(c.MPLS.Interfaces, name) {
 			set(name, "mpls bgp forwarding: mpls forwarding backend "+b)
-		}
-	}
-	// L2VPN's pseudowires are eBPF programs on the kernel's devices
-	// (l2vpn_bpf.go): the attachment circuits, and the decapsulation on every
-	// MPLS interface, which VPP would otherwise receive and drop
-	if l := c.L2VPN; l != nil && (len(l.Xconnects) > 0 || len(l.VFIs) > 0 || c.evpnBridgesOnly()) {
-		ac := func(name string) {
-			if m := subIfaceRE.FindStringSubmatch(name); m != nil {
-				name = m[1]
-			}
-			set(name, "L2VPN attachment circuit")
-		}
-		for _, x := range l.Xconnects {
-			ac(x.Interface)
-		}
-		for _, b := range l.BridgeDomains {
-			for _, n := range b.Interfaces {
-				ac(n)
-			}
-		}
-		if m := c.MPLS; m != nil && l.usesMPLS() {
-			for _, name := range m.Interfaces {
-				set(name, "L2VPN pseudowire core (decapsulation in the kernel)")
-			}
-		}
-		if c.BGP != nil && len(c.evpnMPLSPorts()) > 0 {
-			for _, name := range c.evpnMPLSCore() {
-				set(name, "EVPN over MPLS core (decapsulation in the kernel)")
-			}
 		}
 	}
 	return out
