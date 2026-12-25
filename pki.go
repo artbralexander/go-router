@@ -859,6 +859,9 @@ func pkiStatus(c *Config, keys *keyStore, now time.Time) []PKITrustPointStatus {
 				}
 			}
 		}
+		if c.GNMI != nil && c.GNMI.TrustPoint == tp.Name {
+			st.UsedBy = append(st.UsedBy, "gnxi secure-trustpoint")
+		}
 		if c.usesTelemetryProfile(tp.Name) {
 			st.UsedBy = append(st.UsedBy, "telemetry")
 		}

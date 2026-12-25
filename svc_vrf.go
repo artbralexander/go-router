@@ -161,6 +161,9 @@ func svcBindings(c *Config) []svcBinding {
 		}
 		add(b)
 	}
+	if g := c.GNMI; g.secure() {
+		add(svcBinding{name: "gnmi", vrfs: g.bind(), tcp: []int{g.tlsPort()}, line: "gnxi vrf"})
+	}
 	if c.SNMP.enabled() {
 		add(svcBinding{name: "snmp", vrfs: c.SNMP.bind(), udp: []int{snmpAgentPort}, line: "snmp-server vrf"})
 	}
