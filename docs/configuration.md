@@ -3770,6 +3770,8 @@ ip multicast-routing vrf red                       ! an instance of its own for 
 ip pim rp-address 10.9.9.9                         ! for every group
 ip pim rp-address 10.8.8.8 group-list 239.8.0.0/16 ! or a standard access list, also without "group-list"
 ip pim vrf red rp-address 10.7.7.7                 ! every "ip pim" line takes "vrf NAME"
+ip pim bidir-enable                                ! bidirectional PIM, off by default; needed on every router
+ip pim rp-address 10.99.0.99 group-list 239.7.0.0/16 bidir ! these groups use it; "bidir" also ends rp-candidate and send-rp-announce
 ip pim ssm range 232.0.0.0/8
 ip pim join-prune-interval 60
 ip pim keep-alive-timer 210
@@ -3835,6 +3837,8 @@ ipv6 multicast-routing                             ! PIM and MLD on every IPv6 i
 ipv6 multicast-routing vrf red
 ipv6 pim rp-address 2001:db8::9                    ! for every group; "ipv6 pim vrf red ..." for a VRF
 ipv6 pim rp-address 2001:db8::8 ff3e::/16          ! or an IPv6 access list
+ipv6 pim bidir-enable                              ! bidirectional PIM; "bidir" also ends "bsr candidate rp"
+ipv6 pim rp-address 2001:db8:99::99 ff7e::/16 bidir
 no ipv6 pim rp embedded                            ! ignore RPs named by the group address (on by default)
 ipv6 pim bsr candidate bsr 2001:db8::1 126 priority 10
 ipv6 pim bsr candidate rp 2001:db8::1 group-list RPGROUPS priority 10 interval 60

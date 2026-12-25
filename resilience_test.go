@@ -229,6 +229,11 @@ func wireParsers() map[string]func([]byte) {
 		"ospf3 intra": func(b []byte) { decodeIntraPfx6LSA(b) }, "ospf3 inter": func(b []byte) { decodeInterPfx6LSA(b) },
 		"ospf3 asbr": func(b []byte) { decodeInterRtr6LSA(b) }, "ospf3 external": func(b []byte) { decodeExt6(b) },
 		"pim bootstrap": func(b []byte) { parseBSM(b) }, "pim candidate rp": func(b []byte) { parseCRPAdv(b) },
+		"pim df election": func(b []byte) {
+			if len(b) > 0 {
+				parsePIMDF(b[0], b[1:])
+			}
+		},
 		"pim assert": func(b []byte) { parsePIMAssert(b) }, "auto-rp": func(b []byte) { parseAutoRP(b) },
 		"pim":  func(b []byte) { pimParse(b) },
 		"msdp": func(b []byte) { parseMSDPSA(b) },

@@ -1496,9 +1496,8 @@ and `ip pim sparse-mode` on each interface. Off by default.
   groups and the instance 100000 multicast routes.
 - **RPF:** the IPv4 multicast BGP table (SAFI 2) is consulted first (default table only),
   then the unicast RIB. Among equal-cost paths the first one with a PIM neighbor is used.
-- **Not implemented:** bidirectional PIM (its ranges in bootstrap messages are ignored),
-  dense mode and with it state refresh, and join suppression (every router sends its own
-  periodic Joins, which RFC 7761 allows).
+- **Not implemented:** dense mode and with it state refresh, and join suppression (every
+  router sends its own periodic Joins, which RFC 7761 allows).
 
 ### Groups without hosts, limits and filters
 
@@ -1547,7 +1546,7 @@ that has just started. Two roles need a line:
 - `ip pim bsr-candidate IF [HASH-LENGTH [PRIORITY]]`: the highest priority wins the election,
   then the highest address. When the BSR is silent for 130 s, the next candidate takes over;
   a BSR that loses its role by configuration or shutdown says so, and the others elect at once.
-- `ip pim rp-candidate IF [group-list X] [interval S] [priority P]`: announces this router
+- `ip pim rp-candidate IF [group-list X] [interval S] [priority P] [bidir]`: announces this router
   as an RP to the BSR, by default for 224.0.0.0/4 every 60 s. Removing it withdraws it.
 
 `ip pim bsr-border` on an interface keeps bootstrap messages from crossing it, at the edge of
@@ -1640,6 +1639,50 @@ last line all members announce with the same RP address, and each takes the othe
 Limits: 20000 learned sources per instance, fewer per peer with `ip msdp sa-limit`. Data
 packets inside announcements are ignored, so a source that sends one packet every few minutes
 does not reach other domains. An access list that does not exist permits everything.
+
+### Bidirectional PIM
+
+For groups with many senders (conferences, trading floors, discovery protocols) sparse mode
+keeps a tree and a kernel entry per source on every router, and sends each new source
+through the RP first. A bidirectional group (RFC 5015) has one tree for all its sources:
+packets go up toward the RP address and down to the receivers on the way. There are no
+Registers, no source trees and no asserts.
+
+```
+ip pim bidir-enable
+ip pim rp-address 10.99.0.99 group-list 239.7.0.0/16 bidir
+```
+
+- **Every router of the domain needs both lines** (or learns the RP: `bidir` also ends `ip pim
+  rp-candidate` and `ip pim send-rp-announce`). It is off by default. Without `bidir-enable`,
+  bidirectional RPs are ignored, configured and learned ones; `show ip pim rp mapping` says so.
+  IPv6 has the same: `ipv6 pim bidir-enable`, `ipv6 pim rp-address ... bidir`, `ipv6 pim bsr
+  candidate rp ... bidir`.
+- **The RP is only an address.** Its network is the root of the tree, no router has to own the
+  address. An unused address in a network that two routers share (with PIM on both of their
+  interfaces there) gives a root that survives one of them. An address on a router's loopback
+  works as well.
+- **Designated forwarder (DF).** On every link the routers elect, for each RP address, the
+  one with the best unicast route to it: lowest distance, then lowest metric, then highest
+  address. Only the DF takes packets off the link toward the RP and forwards packets onto it.
+  `show ip pim interface df` lists them; `*` marks this router. There is no DF on the RP's own
+  link. The election takes about 0.4 s, a handover to a better router 1 s, without a gap.
+  When a DF dies, a new one is elected after its hello holdtime (3.5 x `ip pim query-interval`).
+- Sources need nothing: a host's packets to a bidirectional group reach the RP's link even
+  when nobody listens. IGMPv3 and MLDv2 source lists are treated as membership in the whole
+  group. SSM groups are never bidirectional.
+- A neighbor that does not announce the capability is logged. It does not take part in the
+  election, so packets can be lost or loop there: enable it on all routers or on none.
+- Of two equal group ranges learned from the BSR or Auto-RP, the bidirectional one is used.
+- **State:** the router makes one kernel entry per source, with its first packet, as in sparse
+  mode (at most 100000 routes). The entries of the kernel that need none, (\*,G) together with
+  (\*,\*), would also swallow the first packets of new sparse mode sources, and no such source
+  would be registered any more. So the routers save the trees and the Joins, but not the
+  kernel's entries. On VPP the kernel forwards multicast, as in sparse mode.
+
+`lab/multicast` runs it against `pimbd` for IPv6. For IPv4 no free implementation was found
+(FRR and BIRD have none, freeRtr knows only the message names, pimbd sends IPv6 messages
+only), so it runs between bgprouters there.
 
 ### Multicast in VRFs
 
