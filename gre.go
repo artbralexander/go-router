@@ -3,9 +3,11 @@ package main
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -395,8 +397,8 @@ func cleanGRE(run l2Runner) error {
 	for _, m := range tunnelModes {
 		kinds[m.kind] = true
 	}
-	for name, link := range links {
-		if kinds[link.Kind] && link.Alias == greAlias {
+	for _, name := range slices.Sorted(maps.Keys(links)) {
+		if link := links[name]; kinds[link.Kind] && link.Alias == greAlias {
 			if err := greLink(run, "delete", "dev", name); err != nil {
 				return err
 			}
