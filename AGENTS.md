@@ -599,6 +599,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [snmp_msg.go](snmp_msg.go), [snmp_config.go](snmp_config.go), [ios_snmp.go](ios_snmp.go), [snmp_mib.go](snmp_mib.go), [snmp_agent.go](snmp_agent.go), [flow_config.go](flow_config.go), [ios_flow.go](ios_flow.go), [flow_msg.go](flow_msg.go), [flow.go](flow.go), [flow_linux.go](flow_linux.go), [metrics.go](metrics.go), [metrics_config.go](metrics_config.go), [mon_unit.go](mon_unit.go), [mon_vpp.go](mon_vpp.go), [cli_monitoring.go](cli_monitoring.go) | Monitoring, see [docs/monitoring.md](docs/monitoring.md): BER and SNMP v1/v2c/v3 USM codec (RFC 3414 vectors), configuration and grammar, the MIB snapshot (IF-MIB, IP-MIB, BGP4-MIB, OSPF-MIB, host resources), the agent and its traps (link hook in iface_stats.go); flow export from conntrack events with interface labels (`inet bgprouter_flow`), NetFlow v9/IPFIX encoder and test collector; the Prometheus exposition (`ip http metrics`); units, API, VPP port counters via `show interface`, show commands. Lab: `lab/monitoring.sh`. |
 | [snmp_vacm.go](snmp_vacm.go), [snmp_set.go](snmp_set.go), [api_lowpriv.go](api_lowpriv.go) | SNMP access control, see [docs/monitoring.md](docs/monitoring.md): views, groups, contexts of VRFs, access lists, the VACM MIB; the few writable objects, which change the configuration through `changeConfig`. `api_lowpriv.go`: what the API keeps from sessions below privilege 15 (secrets, files): a new endpoint that returns either must be covered there. |
 
+| [steady_test.go](steady_test.go) | `steady`: a test on real timers that knows when its own process stood still, see [Testing patterns](#testing-patterns). |
 | [cfgdiff_test.go](cfgdiff_test.go), [cfgsweep_test.go](cfgsweep_test.go), [cfgstateful_test.go](cfgstateful_test.go), [cfgcover_test.go](cfgcover_test.go), [clikeep_test.go](clikeep_test.go), [overwrite_test.go](overwrite_test.go), [cli_regress_test.go](cli_regress_test.go), [testsupport_test.go](testsupport_test.go) | General configuration tests on a model of the router whose units are recorded instead of started (`newModelRig`, `freshState`); see [above](#general-tests-that-find-new-bugs-by-themselves). |
 | [ktruth_test.go](ktruth_test.go), [ktruth_linux_test.go](ktruth_linux_test.go), [lab/kernel](lab/kernel/run.sh) | Kernel truth: operations and their text form, random sequences, reduction and the comparable kernel state (portable); the routers in namespaces and the snapshots (Linux, root). |
 | [lab/test.sh](lab/test.sh), [lab/gotest.sh](lab/gotest.sh) (`go test`, in a container on Windows), [lab/lib.sh](lab/lib.sh), [lab/slot.sh](lab/slot.sh), [lab/watch.sh](lab/watch.sh) (machine stalls next to failures, the FRR startup race; tested by `lab/watch-test.sh`), [lab/images.sh](lab/images.sh), [lab_images_test.go](lab_images_test.go), [.github/workflows/test.yml](.github/workflows/test.yml) | The suite runner, the helpers of the lab scripts (sections, evidence of failures), the queue for the machine's slots, the kept images, and a CI workflow that only runs by hand. |
@@ -649,6 +650,14 @@ which breaks TCP MD5 on kernels that have MPTCP.
   VRF instance and a leaker with no dataplane. Call `m.drain()` to process the leak
   queue synchronously.
 - **Live tests** ([live_test.go](live_test.go)) run real TCP sessions in-process.
+- **Sessions that must stay up on real timers** (or a rate, or which of two timers was first):
+  put the attempt into `steady` ([steady_test.go](steady_test.go)). On a loaded machine the
+  whole test binary stands still for seconds, and a session ends, rightly. `steady` measures
+  that and repeats a failed attempt only when the process stood still for longer than the
+  timers allow; any other failure counts at once. An attempt makes its own routers, returns
+  an error instead of calling `t.Error`, and releases a stuck kernel with `defer`, or a
+  regression hangs in the cleanup. Where simulated time or a fixed order is possible, use
+  that. Try such a test with `kill -STOP` on the test binary for some seconds.
 - **CLI tests** run commands against a fake HTTP API (`newFakeRouter`, `newVRFCLI`) and
   check the rendered output with `wantLines`.
 - **Kernel FIB** is replaced by `fakeFIB` in unit tests. Netlink message bytes are tested

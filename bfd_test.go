@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -403,45 +404,48 @@ func TestBFDCLIShow(t *testing.T) {
 // new interval.
 func TestBFDFastRateWithoutFinal(t *testing.T) {
 	t.Parallel()
-	w := newBFDWire()
-	var mu sync.Mutex
-	var times []time.Time
-	var disc uint32
-	w.tap = func(b []byte) {
-		p, err := parseBFD(b)
-		if err != nil {
-			return
+	steady(t, 700*time.Millisecond, 100*time.Millisecond, func() error {
+		w := newBFDWire()
+		var mu sync.Mutex
+		var times []time.Time
+		var disc uint32
+		w.tap = func(b []byte) {
+			p, err := parseBFD(b)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			disc = p.MyDisc
+			if p.State == bfdUp {
+				times = append(times, time.Now())
+			}
+			mu.Unlock()
+		}
+		a := w.node(t, "10.0.0.1", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.2")}})
+		peer := netip.MustParseAddr("10.0.0.2")
+		send := func(state uint8, your uint32) {
+			p := bfdPacket{Version: 1, State: state, DetectMult: 3, MyDisc: 777, YourDisc: your, DesiredMinTx: 50000, RequiredMinRx: 50000}
+			a.receive(p.encode(), peer, false, 255)
+		}
+		send(bfdDown, 0)
+		send(bfdInit, a.Status().Peers[0].LocalDisc)
+		if s := bfdState(a, "10.0.0.2"); s != "Up" {
+			return fmt.Errorf("state %s", s)
+		}
+		// keep the session alive without ever answering the poll (no Final bit)
+		end := time.Now().Add(700 * time.Millisecond)
+		for time.Now().Before(end) {
+			send(bfdUp, a.Status().Peers[0].LocalDisc)
+			time.Sleep(30 * time.Millisecond)
 		}
 		mu.Lock()
-		disc = p.MyDisc
-		if p.State == bfdUp {
-			times = append(times, time.Now())
+		defer mu.Unlock()
+		_ = disc
+		if len(times) < 8 {
+			return fmt.Errorf("only %d Up packets in 700 ms; the transmit rate stayed slow", len(times))
 		}
-		mu.Unlock()
-	}
-	a := w.node(t, "10.0.0.1", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.2")}})
-	peer := netip.MustParseAddr("10.0.0.2")
-	send := func(state uint8, your uint32) {
-		p := bfdPacket{Version: 1, State: state, DetectMult: 3, MyDisc: 777, YourDisc: your, DesiredMinTx: 50000, RequiredMinRx: 50000}
-		a.receive(p.encode(), peer, false, 255)
-	}
-	send(bfdDown, 0)
-	send(bfdInit, a.Status().Peers[0].LocalDisc)
-	if s := bfdState(a, "10.0.0.2"); s != "Up" {
-		t.Fatalf("state %s", s)
-	}
-	// keep the session alive without ever answering the poll (no Final bit)
-	end := time.Now().Add(700 * time.Millisecond)
-	for time.Now().Before(end) {
-		send(bfdUp, a.Status().Peers[0].LocalDisc)
-		time.Sleep(30 * time.Millisecond)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	_ = disc
-	if len(times) < 8 {
-		t.Fatalf("only %d Up packets in 700 ms; the transmit rate stayed slow", len(times))
-	}
+		return nil
+	})
 }
 
 func TestBFDTTLCheck(t *testing.T) {
@@ -558,6 +562,12 @@ func TestBFDStaticRouteFollowsSession(t *testing.T) {
 	w.node(t, "10.0.0.2", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.1")}})
 	rib := newMainRIB(nil)
 	rib.Set(&Route{Prefix: netip.MustParsePrefix("10.0.0.0/24"), Proto: "connected", Distance: 0})
+	cut := func(yes bool) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.cut = yes
+	}
+	cut(true) // the session cannot come up before the test has looked
 	s := newStaticLinks(rib, func(string) (int, bool, string) { return 0, false, "" })
 	s.bfd = func() *BFD { return a }
 	s.set([]StaticRoute{{Prefix: "10.9.0.0/16", NextHop: "10.0.0.2", BFD: true}})
@@ -572,10 +582,9 @@ func TestBFDStaticRouteFollowsSession(t *testing.T) {
 	if has() {
 		t.Fatal("route installed before BFD is up")
 	}
+	cut(false)
 	eventually(t, 15*time.Second, "route installed once BFD is up", has)
-	w.mu.Lock()
-	w.cut = true
-	w.mu.Unlock()
+	cut(true)
 	eventually(t, 5*time.Second, "route withdrawn when BFD goes down", func() bool { return !has() })
 }
 
@@ -664,37 +673,40 @@ func echoPeer(peer string, demand bool) BFDPeerConf {
 
 func TestBFDEchoDetectsAFailureControlPacketsWouldMissSoon(t *testing.T) {
 	t.Parallel()
-	w := newBFDWire()
-	a, cutA := echoNode(t, w, "10.0.0.1", echoPeer("10.0.0.2", false))
-	b, _ := echoNode(t, w, "10.0.0.2", echoPeer("10.0.0.1", false))
-	bfdWaitState(t, a, "10.0.0.2", "Up", 5*time.Second)
-	bfdWaitState(t, b, "10.0.0.1", "Up", 5*time.Second)
-	eventually(t, 5*time.Second, "echo active on both", func() bool {
-		return bfdPeer(a, "10.0.0.2").EchoActive && bfdPeer(b, "10.0.0.1").EchoActive
+	steady(t, 300*time.Millisecond, 60*time.Millisecond, func() error {
+		w := newBFDWire()
+		a, cutA := echoNode(t, w, "10.0.0.1", echoPeer("10.0.0.2", false))
+		b, _ := echoNode(t, w, "10.0.0.2", echoPeer("10.0.0.1", false))
+		bfdWaitState(t, a, "10.0.0.2", "Up", 5*time.Second)
+		bfdWaitState(t, b, "10.0.0.1", "Up", 5*time.Second)
+		eventually(t, 5*time.Second, "echo active on both", func() bool {
+			return bfdPeer(a, "10.0.0.2").EchoActive && bfdPeer(b, "10.0.0.1").EchoActive
+		})
+		eventually(t, 5*time.Second, "echo flowing", func() bool {
+			p := bfdPeer(a, "10.0.0.2")
+			return p.EchoSent >= 5 && p.EchoReceived >= 5 && p.State == "Up"
+		})
+		// control packets are slow while echo runs: far fewer than one per 50 ms
+		before := bfdPeer(a, "10.0.0.2").TxPackets
+		time.Sleep(500 * time.Millisecond)
+		if n := bfdPeer(a, "10.0.0.2").TxPackets - before; n > 3 {
+			return fmt.Errorf("%d control packets in 500 ms while echo is active", n)
+		}
+		// the forwarding path drops echo packets: echo notices it (3 x 100 ms) long before the
+		// control packets would (3 x the 1 s slow rate). The diagnostic proves which one did; the
+		// bound is the control detection time, not a guess at scheduling, which a loaded
+		// race-detector run stretched past an earlier 1.5 s limit.
+		start := time.Now()
+		cutA.Store(true)
+		bfdWaitState(t, a, "10.0.0.2", "Down", 5*time.Second)
+		if d, ctl := time.Since(start), 3*bfdSlowTx; d >= ctl {
+			return fmt.Errorf("took %v, no faster than control packets (%v)", d, ctl)
+		}
+		if p := bfdPeer(a, "10.0.0.2"); p.Diag != bfdDiagName(bfdDiagEchoFailed) {
+			return fmt.Errorf("diag %q", p.Diag)
+		}
+		return nil
 	})
-	eventually(t, 5*time.Second, "echo flowing", func() bool {
-		p := bfdPeer(a, "10.0.0.2")
-		return p.EchoSent >= 5 && p.EchoReceived >= 5 && p.State == "Up"
-	})
-	// control packets are slow while echo runs: far fewer than one per 50 ms
-	before := bfdPeer(a, "10.0.0.2").TxPackets
-	time.Sleep(500 * time.Millisecond)
-	if n := bfdPeer(a, "10.0.0.2").TxPackets - before; n > 3 {
-		t.Errorf("%d control packets in 500 ms while echo is active", n)
-	}
-	// the forwarding path drops echo packets: echo notices it (3 x 100 ms) long before the
-	// control packets would (3 x the 1 s slow rate). The diagnostic proves which one did; the
-	// bound is the control detection time, not a guess at scheduling, which a loaded
-	// race-detector run stretched past an earlier 1.5 s limit.
-	start := time.Now()
-	cutA.Store(true)
-	bfdWaitState(t, a, "10.0.0.2", "Down", 5*time.Second)
-	if d, ctl := time.Since(start), 3*bfdSlowTx; d >= ctl {
-		t.Errorf("took %v, no faster than control packets (%v)", d, ctl)
-	}
-	if p := bfdPeer(a, "10.0.0.2"); p.Diag != bfdDiagName(bfdDiagEchoFailed) {
-		t.Errorf("diag %q", p.Diag)
-	}
 }
 
 func TestBFDEchoNeedsPeerSupport(t *testing.T) {
