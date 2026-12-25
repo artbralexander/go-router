@@ -395,3 +395,6 @@ kernel with MPLS, once with IS-IS and once with OSPF: SIDs in both directions, p
 SID labels, a VPN over them, explicit null, a changed block, a link failure, LDP next to
 segment routing. `bash lab/sr/verify.sh` is the control plane part, which needs no MPLS in the
 kernel. See [operations.md](operations.md#segment-routing-lab).
+
+`bash lab/flexalgo/run.sh` and `bash lab/flexalgo/verify.sh` do the same for flexible algorithms,
+see [operations.md](operations.md#flexible-algorithms-lab).

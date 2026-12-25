@@ -1300,6 +1300,20 @@ with OSPFv2.
 
 See [segment-routing.md](segment-routing.md).
 
+## Flexible algorithms lab
+
+The square of the segment routing lab in `lab/flexalgo/vm/test.sh`, with one algorithm that
+minimises the delay and one that stays off a coloured link.
+
+- `bash lab/flexalgo/verify.sh` (`bash lab/test.sh interop:flexalgo`), in a container: with
+  IS-IS between bgprouter and FRR, each electing the other's definition; with OSPFv2 between
+  four bgprouters in two areas and an FRR border router that takes no part, and Wireshark's
+  dissector as the second reader of the LSAs (FRR and freeRtr have no definitions in OSPF).
+- `bash lab/flexalgo/run.sh` (`bash lab/test.sh vmkernel:flexalgo-vm`), in the VM: the same
+  with labelled packets on the algorithms' paths, before and after changes and failures.
+
+See [segment-routing.md](segment-routing.md#flexible-algorithms).
+
 ## MPLS with BGP labels lab
 
 `bash lab/mpls-bgp/run.sh` (QEMU, in the private daemon; `--shell` boots the VM with SSH
