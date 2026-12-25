@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"math/rand"
@@ -150,11 +151,12 @@ type RIP struct {
 	flashes, updates      uint64
 
 	// replaced by tests
-	now  func() time.Time
-	rng  func(int64) int64
-	scan func() []dvIface
-	open func(d *dvIface, ng bool) (ripConn, error)
-	sync bool // connections deliver by calling receive; no goroutines
+	now    func() time.Time
+	rng    func(int64) int64
+	scan   func() []dvIface
+	open   func(d *dvIface, ng bool) (ripConn, error)
+	kernel dvKernel[ripConn]
+	sync   bool // connections deliver by calling receive; no goroutines
 }
 
 func newRIP(vrf string, cfg *ripRun, mrib *MainRIB) *RIP {
@@ -226,6 +228,7 @@ func (r *RIP) goodbye() {
 	for _, n := range slices.Sorted(maps.Keys(r.ifs)) {
 		r.closeIf(r.ifs[n], true)
 	}
+	r.kernel.keep(nil)
 }
 
 // shutdown releases what a stopped instance still holds. The table goes too: a supervised
@@ -300,7 +303,12 @@ func (r *RIP) watchIfaces() {
 	r.lastScan = r.now()
 	seen := map[string]bool{}
 	changed := false
-	for _, d := range r.scan() {
+	l, ok := r.interfaces()
+	if !ok {
+		r.lastScan = time.Time{}
+		return
+	}
+	for _, d := range l {
 		conf, passive, ok := r.cfg.iface(&d)
 		if !ok || !d.Up {
 			continue
@@ -325,11 +333,14 @@ func (r *RIP) watchIfaces() {
 		}
 		i.dvIface, i.conf, i.passive = d, conf, passive
 		if i.conn == nil && !d.Loop {
-			c, err := r.open(&d, r.cfg.NG)
+			c, err := r.connect(d)
+			if errors.Is(err, errNotYet) {
+				r.lastScan = time.Time{} // look again at the next tick
+			}
 			if err != nil {
 				if i.openErr != err.Error() {
 					i.openErr = err.Error()
-					r.log.Warn("socket not ready, will retry", "if", d.Name, "err", err)
+					r.log.Log(context.Background(), notReadyLevel(err), "socket not ready, will retry", "if", d.Name, "err", err)
 				}
 				continue
 			}
@@ -349,9 +360,41 @@ func (r *RIP) watchIfaces() {
 			changed = true
 		}
 	}
+	r.kernel.keep(r.wants)
 	if changed && r.started {
 		r.updateLocal()
 	}
+}
+
+// interfaces lists the interfaces; ok is false while the kernel has told nothing.
+func (r *RIP) interfaces() ([]dvIface, bool) {
+	if r.sync {
+		return r.scan(), true
+	}
+	return r.kernel.list(r.scan)
+}
+
+func (r *RIP) connect(d dvIface) (ripConn, error) {
+	if r.sync {
+		return r.open(&d, r.cfg.NG)
+	}
+	return r.kernel.open(d, func(d *dvIface) (ripConn, error) { return r.open(d, r.cfg.NG) })
+}
+
+func (r *RIP) disconnect(i *ripIf) {
+	i.stopped.Store(true)
+	if r.sync {
+		i.conn.Close()
+	} else {
+		lateClose(i.conn)
+	}
+	i.conn = nil
+}
+
+// wants tells whether a socket that was opened late is still for an interface of this instance.
+func (r *RIP) wants(p dvPort) bool {
+	i := r.ifs[p.name]
+	return i != nil && i.Index == p.index && i.conn == nil && !i.passive
 }
 
 // closeIf takes an interface out: its neighbors' routes go at once.
@@ -360,9 +403,7 @@ func (r *RIP) closeIf(i *ripIf, tell bool) {
 		if tell {
 			r.withdrawAll(i)
 		}
-		i.stopped.Store(true)
-		i.conn.Close()
-		i.conn = nil
+		r.disconnect(i)
 	}
 	delete(r.ifs, i.Name)
 	now := r.now()

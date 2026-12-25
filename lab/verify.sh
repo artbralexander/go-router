@@ -277,7 +277,7 @@ wait_for 60 "FRR-OSPF: 10.95.0.0/24 from a network statement (passive by default
 check "go-router: ms0 is OSPF-passive through passive-interface default" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf interface" | grep -A3 "^ms0" | grep -qi "passive"'
 check "go-router: show ip ospf reports the default origination" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf" | grep -q "Originating a default route"'
 check "go-router: distance bgp 21 on eBGP routes" sh -c 'docker exec go-router bgprouter cli -c "show ip route 192.168.1.0/24" | grep -q "distance 21"'
-check "go-router: show ip bgp regexp ^65002" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp regexp ^65002" | grep -q "192.168.1.0/24"'
+check "go-router: show ip bgp regexp ^65002" sh -c 'o=$(docker exec go-router bgprouter cli -c "show ip bgp regexp ^65002"); echo "$o" | grep -q "192.168.1.0/24" || { echo "$o"; exit 1; }'
 check "go-router: show ip bgp PREFIX names why the best path won" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -Eq "best \((First path received|AS Path|Local Pref|Peer Type|Older Path|Router ID|MED|Origin)\)"'
 # ms0's cost follows its link speed (a dummy reports 10000 Mbit/s on recent kernels, none on
 # older ones, which counts as 10 Mbit/s); FRR adds its own cost 10 toward us

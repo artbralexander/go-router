@@ -355,7 +355,9 @@ func (o *OSPF) runPending() {
 	}
 	if o.table != nil && o.thr.summariesReady(now) {
 		o.originateSummaries(o.table, o.asbrs)
+		o.srs.dirty = true
 	}
+	o.srPending() // sr_ospf.go
 	if o.cfg.SPFThrottle != nil || o.cfg.LSAThrottle != nil {
 		o.thr.arm(o.throttleWake)
 	}

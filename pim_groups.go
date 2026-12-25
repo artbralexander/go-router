@@ -227,7 +227,7 @@ func (p *PIM) followMembers(i *pimIface) {
 		if i.joined[k] != nil {
 			continue
 		}
-		c, err := p.joinGroup(i.ifc, k.G, k.S)
+		c, err := p.joinLate(i.ifc, k.G, k.S)
 		if err != nil {
 			p.log.Warn("join-group", "if", i.ifc.Name, "group", k.G, "err", err)
 			continue

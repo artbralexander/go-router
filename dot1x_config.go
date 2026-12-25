@@ -28,8 +28,10 @@ import (
 
 // Dot1xConfig is the global part and the ports.
 type Dot1xConfig struct {
-	SystemAuthControl bool        `json:"system_auth_control,omitempty"` // "dot1x system-auth-control"
-	CriticalEAPOL     bool        `json:"critical_eapol,omitempty"`      // "dot1x critical eapol"
+	SystemAuthControl bool        `json:"system_auth_control,omitempty"`        // "dot1x system-auth-control"
+	CriticalEAPOL     bool        `json:"critical_eapol,omitempty"`             // "dot1x critical eapol"
+	GuestSupplicant   bool        `json:"guest_vlan_supplicant,omitempty"`      // "dot1x guest-vlan supplicant"
+	RecoveryDelay     int         `json:"critical_recovery_delay_ms,omitempty"` // "authentication critical recovery delay"
 	Ports             []Dot1xPort `json:"ports,omitempty"`
 }
 
@@ -86,14 +88,15 @@ type Dot1xPort struct {
 	Inactivity       int  `json:"inactivity_seconds,omitempty"`
 	InactivityServer bool `json:"inactivity_server,omitempty"` // the server's Idle-Timeout
 
-	GuestVLAN     int  `json:"guest_vlan,omitempty"`     // event no-response action authorize vlan
-	FailVLAN      int  `json:"auth_fail_vlan,omitempty"` // event fail action authorize vlan
-	FailRetry     *int `json:"auth_fail_retry,omitempty"`
-	FailNext      bool `json:"fail_next_method,omitempty"` // event fail action next-method
-	Critical      bool `json:"critical,omitempty"`         // event server dead action authorize
-	CriticalVLAN  int  `json:"critical_vlan,omitempty"`    // ... vlan N
-	CriticalVoice bool `json:"critical_voice,omitempty"`   // ... voice
-	AliveReinit   bool `json:"server_alive_reinitialize,omitempty"`
+	GuestVLAN      int  `json:"guest_vlan,omitempty"`     // event no-response action authorize vlan
+	FailVLAN       int  `json:"auth_fail_vlan,omitempty"` // event fail action authorize vlan
+	FailRetry      *int `json:"auth_fail_retry,omitempty"`
+	FailNext       bool `json:"fail_next_method,omitempty"`           // event fail action next-method
+	Critical       bool `json:"critical,omitempty"`                   // event server dead action authorize
+	CriticalVLAN   int  `json:"critical_vlan,omitempty"`              // ... vlan N
+	CriticalVoice  bool `json:"critical_voice,omitempty"`             // ... voice
+	CriticalReinit int  `json:"critical_reinitialize_vlan,omitempty"` // event server dead action reinitialize vlan
+	AliveReinit    bool `json:"server_alive_reinitialize,omitempty"`
 
 	TxPeriod      int `json:"tx_period,omitempty"`
 	QuietPeriod   int `json:"quiet_period,omitempty"`
@@ -186,7 +189,12 @@ func (p *Dot1xPort) empty() bool {
 	return q.Control == "" && !q.PAE && !q.MAB && q.HostMode == "" && !q.Open && len(q.Order)+len(q.Priority) == 0 && q.Violation == "" &&
 		!q.ControlIn && !q.Periodic && q.Reauth == 0 && !q.ReauthServer && q.Restart == 0 && q.Inactivity == 0 && !q.InactivityServer &&
 		q.GuestVLAN == 0 && q.FailVLAN == 0 && q.FailRetry == nil && !q.FailNext && !q.Critical && q.CriticalVLAN == 0 && !q.CriticalVoice &&
-		!q.AliveReinit && q.TxPeriod == 0 && q.QuietPeriod == 0 && q.SuppTimeout == 0 && q.ServerTimeout == 0 && q.MaxReq == 0 && q.MaxReauthReq == 0
+		q.CriticalReinit == 0 && !q.AliveReinit && q.TxPeriod == 0 && q.QuietPeriod == 0 && q.SuppTimeout == 0 && q.ServerTimeout == 0 && q.MaxReq == 0 && q.MaxReauthReq == 0
+}
+
+// global tells whether there is a setting that belongs to no port.
+func (d *Dot1xConfig) global() bool {
+	return d.SystemAuthControl || d.CriticalEAPOL || d.GuestSupplicant || d.RecoveryDelay != 0
 }
 
 func validateDot1x(c *Config) error {
@@ -194,11 +202,14 @@ func validateDot1x(c *Config) error {
 	if d == nil {
 		return nil
 	}
+	if d.RecoveryDelay < 0 || d.RecoveryDelay > 10000 {
+		return fmt.Errorf("authentication critical recovery delay: 1-10000 milliseconds")
+	}
 	// a line that states a default leaves nothing behind
 	d.Ports = slices.DeleteFunc(d.Ports, func(p Dot1xPort) bool { return p.empty() })
 	if len(d.Ports) == 0 {
 		d.Ports = nil
-		if !d.SystemAuthControl && !d.CriticalEAPOL {
+		if !d.global() {
 			c.Dot1x = nil
 			return nil
 		}
@@ -260,6 +271,7 @@ func (p *Dot1xPort) validate(c *Config) error {
 		{"authentication event no-response action authorize vlan", p.GuestVLAN, 1, 4094},
 		{"authentication event fail action authorize vlan", p.FailVLAN, 1, 4094},
 		{"authentication event server dead action authorize vlan", p.CriticalVLAN, 1, 4094},
+		{"authentication event server dead action reinitialize vlan", p.CriticalReinit, 1, 4094},
 	} {
 		if x.v != 0 && (x.v < x.min || x.v > x.max) {
 			return fmt.Errorf("%s: %d-%d", x.what, x.min, x.max)
@@ -302,7 +314,7 @@ func (p *Dot1xPort) validate(c *Config) error {
 	if m := c.MPLS; m != nil && slices.Contains(m.Interfaces, name) || slices.Contains(c.MPLSBGPForwarding, name) {
 		return fmt.Errorf("authentication port-control: not on an MPLS interface")
 	}
-	if p.GuestVLAN != 0 || p.FailVLAN != 0 || p.CriticalVLAN != 0 {
+	if p.GuestVLAN != 0 || p.FailVLAN != 0 || p.CriticalVLAN != 0 || p.CriticalReinit != 0 {
 		if !dot1xSwitched(c, name) {
 			return fmt.Errorf("guest, auth-fail and critical VLANs need \"switchport mode access\"")
 		}

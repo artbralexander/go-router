@@ -82,7 +82,7 @@ func TestFirewallAllowsInterfaceProtocols(t *testing.T) {
 		Interfaces: []InterfaceConf{{Name: "eth2", VRF: "red"}, {Name: "gre1", GRE: &GREConfig{Destination: "198.51.100.7"}}},
 		MPLS:       &MPLSConfig{Interfaces: []string{"eth2"}},
 		DHCP:       &DHCPConfig{Interfaces: []DHCPIfaceConf{{Name: "lan0"}}},
-		EVPN:       &EVPNConfig{},
+		EVPN:       &EVPNConfig{VTEP: "10.0.0.1"},
 		WAN:        &WANConfig{Interface: "eth0", Mode: "dhcp", DHCPv6PD: true},
 		WGMesh:     &WGMeshConfig{},
 	}
@@ -136,7 +136,7 @@ func TestFirewallVRFMembers(t *testing.T) {
 		Interfaces: []InterfaceConf{{Name: "eth0", VRF: "isp"}, {Name: "lan0", VRF: "isp"}},
 		Firewall: &FirewallConfig{WAN: []string{"eth0", "eth9"}, LAN: []string{"lan0"},
 			Rules: []FWRule{{Action: "drop", In: "eth0", Proto: "tcp", DPort: "23"}}},
-		EVPN: &EVPNConfig{},
+		EVPN: &EVPNConfig{VTEP: "10.0.0.1"},
 	}
 	s, err := compileRouterFirewall(c)
 	if err != nil {

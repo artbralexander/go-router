@@ -791,7 +791,8 @@ func (o *OSPF) spf() {
 	o.routes = routes
 	o.table, o.asbrs = tbl, asbrs
 	moved := !maps.Equal(via, o.sham.via)
-	o.sham.via = via // before the RIB moves: what BGP takes over does not come back as an external
+	o.sham.via = via         // before the RIB moves: what BGP takes over does not come back as an external
+	o.srPublish(tbl, routes) // before the RIB asks for labels (sr_ospf.go)
 	o.mrib.SetAttached("ospf", attached)
 	o.mrib.Replace("ospf", routes)
 	if moved {

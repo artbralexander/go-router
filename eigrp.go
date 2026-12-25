@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"math/rand"
@@ -88,19 +89,24 @@ type EIGRP struct {
 	kick     chan struct{}
 
 	// replaced by the tests
-	sync  bool // no receive goroutines
-	now   func() time.Time
-	rng   func(int64) int64
-	scan  func() []dvIface
-	open  func(*dvIface, bool) (eigrpConn, error)
-	speed func(string) int
+	kernel dvKernel[eigrpConn]
+	sync   bool // no receive goroutines
+	now    func() time.Time
+	rng    func(int64) int64
+	scan   func() []dvIface
+	open   func(*dvIface, bool) (eigrpConn, error)
+	speed  func(string) int
 }
 
 func newEIGRP(vrf string, cfg *eigrpRun, mrib *MainRIB) *EIGRP {
 	r := &EIGRP{cfg: cfg, vrf: vrf, v6: cfg.AF.V6, mrib: mrib, m: cfg.metric(),
 		log: slog.With("proto", cfg.AF.proto(), "as", cfg.AF.AS),
 		rx:  make(chan eRx, 4096), kick: make(chan struct{}, 1),
-		now: time.Now, rng: rand.Int63n, scan: func() []dvIface { return dvScan(vrf) }, open: openEIGRPSocket, speed: linkSpeedMbps}
+		now: time.Now, rng: rand.Int63n, scan: func() []dvIface { return dvScan(vrf) }, open: openEIGRPSocket,
+		speed: func(ifname string) int {
+			mbps, _ := lateSpeeds.ask(ifname, func() int { return linkSpeedMbps(ifname) })
+			return mbps
+		}}
 	if vrf != "" {
 		r.log = r.log.With("vrf", vrf)
 	}
@@ -165,6 +171,7 @@ func (r *EIGRP) goodbye() {
 	for _, n := range slices.Sorted(maps.Keys(r.ifs)) {
 		r.closeIf(r.ifs[n], "the process stops")
 	}
+	r.kernel.keep(nil)
 }
 
 func (r *EIGRP) shutdown() {
@@ -218,7 +225,12 @@ func (r *EIGRP) watchIfaces() {
 	seen := map[string]bool{}
 	changed := false
 	links := map[int]eVec{}
-	for _, d := range r.scan() {
+	l, ok := r.interfaces()
+	if !ok {
+		r.lastScan = time.Time{}
+		return
+	}
+	for _, d := range l {
 		link := r.linkOf(&d)
 		links[d.Index] = link
 		conf, passive, ok := r.cfg.iface(&d)
@@ -256,11 +268,14 @@ func (r *EIGRP) watchIfaces() {
 			}
 		}
 		if i.conn == nil && !passive && src.IsValid() {
-			c, err := r.open(&d, r.v6)
+			c, err := r.connect(d)
+			if errors.Is(err, errNotYet) {
+				r.lastScan = time.Time{} // look again at the next tick
+			}
 			if err != nil {
 				if i.openErr != err.Error() {
 					i.openErr = err.Error()
-					r.log.Warn("socket not ready, will retry", "if", d.Name, "err", err)
+					r.log.Log(context.Background(), notReadyLevel(err), "socket not ready, will retry", "if", d.Name, "err", err)
 				}
 				continue
 			}
@@ -281,9 +296,41 @@ func (r *EIGRP) watchIfaces() {
 			changed = true
 		}
 	}
+	r.kernel.keep(r.wants)
 	if changed && r.started {
 		r.updateLocal()
 	}
+}
+
+// interfaces lists the interfaces; ok is false while the kernel has told nothing.
+func (r *EIGRP) interfaces() ([]dvIface, bool) {
+	if r.sync {
+		return r.scan(), true
+	}
+	return r.kernel.list(r.scan)
+}
+
+func (r *EIGRP) connect(d dvIface) (eigrpConn, error) {
+	if r.sync {
+		return r.open(&d, r.v6)
+	}
+	return r.kernel.open(d, func(d *dvIface) (eigrpConn, error) { return r.open(d, r.v6) })
+}
+
+func (r *EIGRP) disconnect(i *eIf) {
+	i.stopped.Store(true)
+	if r.sync {
+		i.conn.Close()
+	} else {
+		lateClose(i.conn)
+	}
+	i.conn = nil
+}
+
+// wants tells whether a socket that was opened late is still for an interface of this instance.
+func (r *EIGRP) wants(p dvPort) bool {
+	i := r.ifs[p.name]
+	return i != nil && i.Index == p.index && i.conn == nil && !i.passive
 }
 
 func (r *EIGRP) staticOn(d *dvIface) (out []netip.Addr) {
@@ -348,9 +395,7 @@ func (r *EIGRP) closeSocket(i *eIf, why string) {
 	}
 	if i.conn != nil {
 		r.sendGoodbye(i, netip.Addr{})
-		i.stopped.Store(true)
-		i.conn.Close()
-		i.conn = nil
+		r.disconnect(i)
 	}
 }
 

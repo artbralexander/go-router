@@ -27,7 +27,12 @@ EOM=']]>]]>'
 HELLO="<hello xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability></capabilities></hello>$EOM"
 rpc() { printf '<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1">%s</rpc>%s' "$1" "$EOM"; }
 # raw NETNS ADDRESS USER SSHARGS RPC: one request over the OpenSSH client, the answer's text
-raw() { { printf '%s' "$HELLO"; rpc "$5"; rpc "<close-session/>"; sleep 2; } | ip netns exec "$1" timeout 20 ssh $SSHO -i /tmp/k/"$3" $4 "$3@$2" -s netconf; }
+# The input stays open until the server has ended the session: closing it earlier cuts the answer off.
+raw() {
+	rm -f /tmp/raw.end
+	{ printf '%s' "$HELLO"; rpc "$5"; rpc "<close-session/>"; i=0; while [ ! -e /tmp/raw.end ] && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i + 1)); done; } |
+		{ ip netns exec "$1" timeout 20 ssh $SSHO -i /tmp/k/"$3" $4 "$3@$2" -s netconf; touch /tmp/raw.end; }
+}
 
 ip netns add mgr; ip netns add far
 ip link add d0 type veth peer name d1 netns mgr

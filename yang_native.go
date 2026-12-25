@@ -36,11 +36,11 @@ type yShape struct {
 // there and different in every entry. A type that is not here gets "index" (or "name",
 // when it has a string field of that name and nothing says otherwise in yIndexed).
 var yKeys = map[string][]string{
-	"RPKIServer": {"address", "port"}, "AAAGroup": {"type", "name"}, "AggregateConfig": {"prefix"}, "ListenRange": {"prefix"},
+	"RPKIServer": {"address", "port"}, "SRMap": {"prefix"}, "AAAGroup": {"type", "name"}, "AggregateConfig": {"prefix"}, "ListenRange": {"prefix"},
 	"NeighborConfig": {"address"}, "CHMailServer": {"address"}, "DDNSInterface": {"interface"}, "DHCPOptionConf": {"code"},
 	"DHCPArchBoot": {"arch"}, "DHCPRouteConf": {"prefix"}, "DNSNameList": {"number"}, "EEMAction": {"label"},
 	"EVPNSegment": {"id"}, "EVPNVNIConf": {"vni"}, "MACAccessGroup": {"interface"}, "NATSourceRule": {"rule"},
-	"HSRPTrack": {"track"}, "VRRPTrack": {"track"}, "HSRPInterface": {"interface"}, "IPSLAConfig": {"id"}, "KeyChainKey": {"id"},
+	"HSRPTrack": {"track"}, "VRRPTrack": {"track"}, "HSRPInterface": {"interface"}, "IPSLAConfig": {"id"}, "GKMSA": {"sequence"}, "KeyChainKey": {"id"},
 	"BridgeConf": {"id"}, "ChannelConf": {"id"}, "STPPortTree": {"id"}, "MSTInstance": {"id"}, "STPVLANConf": {"id"}, "VLANConf": {"id"},
 	"BridgeDomainConfig": {"id"}, "GuardPolicy": {"kind", "name"}, "GuardPort": {"interface"}, "MonitorSession": {"id"},
 	"LDPNeighbor": {"address"}, "OSPFAreaConf": {"id"}, "OSPF6AreaConf": {"id"}, "OSPFRange": {"prefix"}, "OSPFMD5Key": {"key_id"},
@@ -48,7 +48,7 @@ var yKeys = map[string][]string{
 	"ASPathEntry": {"seq"}, "CommListEntry": {"seq"}, "PrefixListEntry": {"seq"}, "RouteMapEntry": {"seq"}, "PBRVerifyHop": {"seq"},
 	"PortSecurityConf": {"interface"}, "RAPrefixConf": {"prefix"}, "RARouteConf": {"prefix"}, "VRRPDelay": {"interface"},
 	"StormControlConf": {"interface"}, "NTPKey": {"id"}, "TrackConfig": {"id"}, "PDLANConf": {"interface"}, "SNMPCommunity": {"community"},
-	"TelemetrySub": {"id"}, "MACsecKey": {"ckn"}, "MACsecPort": {"interface"},
+	"TelemetrySub": {"id"}, "MACsecKey": {"ckn"}, "MACsecPort": {"interface"}, "SupplicantPort": {"interface"},
 	"OSPFShamConf": {"source", "destination"}, "PVLANSVI": {"interface"},
 }
 

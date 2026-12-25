@@ -39,6 +39,7 @@ interface eth1
  authentication event fail retry 1 action authorize vlan 30
  authentication event server dead action authorize vlan 30
  authentication event server dead action authorize voice
+ authentication event server dead action reinitialize vlan 30
  authentication event no-response action authorize vlan 30
  authentication event server alive action reinitialize
  authentication host-mode multi-domain
@@ -70,6 +71,8 @@ interface eth3
  authentication port-control force-unauthorized
 dot1x system-auth-control
 dot1x critical eapol
+dot1x guest-vlan supplicant
+authentication critical recovery delay 500
 `
 
 func TestIOSDot1xRoundTrip(t *testing.T) {
@@ -223,12 +226,15 @@ func TestDot1xParseGrant(t *testing.T) {
 		"filter out":  {[]radiusAttr{{radFilterID, []byte("WEB.out")}}, dot1xGrant{}, "receives"},
 		"acl": {[]radiusAttr{av("ip:inacl#20=deny ip any any"), av("ip:inacl#3=permit udp any any"), av("ipv6:inacl#1=permit ipv6 any any")},
 			dot1xGrant{ACL4: []string{"permit udp any any", "deny ip any any"}, ACL6: []string{"permit ipv6 any any"}}, ""},
-		"bad acl":  {[]radiusAttr{av("ip:inacl#x=deny ip any any")}, dot1xGrant{}, "bad attribute"},
-		"out acl":  {[]radiusAttr{av("ip:outacl#1=deny ip any any")}, dot1xGrant{}, "only what the host sends"},
-		"dacl":     {[]radiusAttr{av("ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-X-1")}, dot1xGrant{}, "downloadable"},
-		"voice":    {[]radiusAttr{av("device-traffic-class=voice")}, dot1xGrant{Voice: true}, ""},
-		"timers":   {[]radiusAttr{{radSessionTimeout, u(0, 0, 1, 0)}, {radIdleTimeout, u(0, 0, 0, 9)}, {radTerminationAction, u(0, 0, 0, 1)}}, dot1xGrant{SessionTimeout: 256, IdleTimeout: 9, Reauth: true}, ""},
-		"identity": {[]radiusAttr{{radUserName, []byte("x")}, {radClass, []byte("c")}}, dot1xGrant{User: "x", Class: [][]byte{[]byte("c")}}, ""},
+		"bad acl":       {[]radiusAttr{av("ip:inacl#x=deny ip any any")}, dot1xGrant{}, "bad attribute"},
+		"out acl":       {[]radiusAttr{av("ip:outacl#1=deny ip any any")}, dot1xGrant{}, "only what the host sends"},
+		"dacl":          {[]radiusAttr{av("ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-X-1")}, dot1xGrant{DACL: []string{"#ACSACL#-IP-X-1"}}, ""},
+		"dacl and list": {[]radiusAttr{av("ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-X-1"), av("ip:inacl#1=permit ip any any")}, dot1xGrant{}, "together"},
+		"three dacls":   {[]radiusAttr{av("ACS:CiscoSecure-Defined-ACL=a"), av("ipv6:CiscoSecure-Defined-ACL=b"), av("ACS:CiscoSecure-Defined-ACL=c")}, dot1xGrant{}, "3 downloadable"},
+		"dacl no name":  {[]radiusAttr{av("ACS:CiscoSecure-Defined-ACL=")}, dot1xGrant{}, "bad attribute"},
+		"voice":         {[]radiusAttr{av("device-traffic-class=voice")}, dot1xGrant{Voice: true}, ""},
+		"timers":        {[]radiusAttr{{radSessionTimeout, u(0, 0, 1, 0)}, {radIdleTimeout, u(0, 0, 0, 9)}, {radTerminationAction, u(0, 0, 0, 1)}}, dot1xGrant{SessionTimeout: 256, IdleTimeout: 9, Reauth: true}, ""},
+		"identity":      {[]radiusAttr{{radUserName, []byte("x")}, {radClass, []byte("c")}}, dot1xGrant{User: "x", Class: [][]byte{[]byte("c")}}, ""},
 	} {
 		g, err := dot1xParseGrant(&radiusPacket{Attrs: x.attrs})
 		if x.err != "" {
@@ -251,6 +257,9 @@ type dot1xWireServer struct {
 	got  []*radiusPacket
 	bad  []string
 	mute bool
+	// what it grants to a user, and the pages of its downloadable lists
+	grants map[string][]string
+	pages  map[string][]string // entries separated by newlines; "" as the last page never ends
 }
 
 func newDot1xWireServer(t *testing.T, key string) *dot1xWireServer {
@@ -297,11 +306,42 @@ func newDot1xWireServer(t *testing.T, key string) *dot1xWireServer {
 					}
 					attrs = append(attrs, radiusAttr{radState, []byte("st")})
 				}
+				code, attrs = s.lists(p, code, attrs)
 			}
 			_, _ = c.WriteToUDP(radiusTestReplyRaw(code, p.ID, p.Auth, []byte(key), code != radAccountingResponse, attrs...), from)
 		}
 	}()
 	return s
+}
+
+// lists answers for grants and pages.
+func (s *dot1xWireServer) lists(p *radiusPacket, code byte, attrs []radiusAttr) (byte, []radiusAttr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, _ := p.get(radUserName)
+	av := func(v string) { attrs = append(attrs, radiusAttr{radVendorSpecific, radiusCiscoAVPair(v)}) }
+	for _, g := range s.grants[string(u)] {
+		av(g)
+	}
+	if !slices.Contains(ciscoAVPairs(p), "aaa:event=acl-download") {
+		return code, attrs
+	}
+	pages := s.pages[string(u)]
+	st, _ := p.get(radState)
+	n := len(st)
+	if n >= len(pages) {
+		return 3, nil
+	}
+	if pages[n] == "" {
+		n--
+	}
+	for _, e := range strings.Split(pages[n], "\n") {
+		av(e)
+	}
+	if n+1 < len(pages) {
+		return radAccessChallenge, append(attrs, radiusAttr{radState, make([]byte, n+1)})
+	}
+	return radAccessAccept, attrs
 }
 
 func (s *dot1xWireServer) port() int { return s.conn.LocalAddr().(*net.UDPAddr).Port }
@@ -401,6 +441,89 @@ aaa accounting dot1x default start-stop group G
 			t.Error(s.bad)
 		}
 		s.mu.Unlock()
+	}
+}
+
+// Downloadable lists over the wire: one in pages, kept by its name; what is incomplete or
+// missing is a refusal.
+func TestDot1xDownloadableACL(t *testing.T) {
+	t.Parallel()
+	s := newDot1xWireServer(t, "k1")
+	text := fmt.Sprintf("router-id 192.0.2.254\naaa new-model\nradius server A\n address ipv4 127.0.0.1 auth-port %d\n key k1\n timeout 1\n retransmit 0\naaa authentication dot1x default group radius\n", s.port())
+	client := func(text string) *dot1xClient {
+		c, err := parseIOS(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mu sync.Mutex
+		e := newAAAEngine(c, &mu, map[string]*aaaServerStats{}, map[string]*localFail{})
+		return newDot1xClient(func() *aaaEngine { return e })
+	}
+	cl := client(text + "aaa authorization network default group radius\n")
+	const long, v6, own = "#ACSACL#-IP-LONG-1", "#ACSACL#-IPV6-X-1", "NOVERSION"
+	def := func(n string) string { return "ACS:CiscoSecure-Defined-ACL=" + n }
+	s.mu.Lock()
+	s.grants = map[string][]string{"long": {def(long), def(v6)}, "own": {def(own)}, "gone": {def("#ACSACL#-IP-GONE-1")}, "empty": {def("empty")}, "loop": {def("loop")},
+		"bad": {def("bad")}, "twice": {def(long), def(own)}}
+	s.pages = map[string][]string{long: {"ip:inacl#2=permit udp any any eq 53\nip:inacl#1=remark first", "ip:inacl#3=permit tcp any any eq 443"}, v6: {"ipv6:inacl#1=permit ipv6 any any"},
+		own: {"ip:inacl#1=permit ip any any"}, "empty": {"x=y"}, "loop": {"ip:inacl#1=permit ip any any", "", ""}, "bad": {"ip:inacl#z=permit ip any any"}}
+	s.mu.Unlock()
+	ask := func(cl *dot1xClient, user string) (dot1xAnswer, int) {
+		t.Helper()
+		s.take()
+		r := cl.ask(dot1xAsk{User: user, Port: "eth1", MAC: mac1x(1), PortMAC: mac1x(0), Session: "S"})
+		if r.Code != radAccessAccept {
+			t.Fatalf("%s: %+v", user, r)
+		}
+		return r, len(s.take()) - 1
+	}
+	for i, want := range []int{3, 0} {
+		r, n := ask(cl, "long")
+		if r.Err != "" || n != want || strings.Join(r.Grant.ACL4, "|") != "remark first|permit udp any any eq 53|permit tcp any any eq 443" || len(r.Grant.ACL6) != 1 {
+			t.Errorf("login %d: %d requests for the lists, %+v", i, n, r)
+		}
+		if _, err := dot1xACLProgs(&Config{}, r.Grant); err != nil {
+			t.Error(err)
+		}
+	}
+	for range 2 { // the name does not say when it changes: asked each time
+		if r, n := ask(cl, "own"); r.Err != "" || n != 1 {
+			t.Errorf("%d requests, %+v", n, r)
+		}
+	}
+	for user, want := range map[string]string{"gone": "does not have it", "empty": "no entries", "loop": "does not end", "bad": "bad attribute", "twice": "another list"} {
+		if r, _ := ask(cl, user); !strings.Contains(r.Err, want) {
+			t.Errorf("%s: %+v", user, r)
+		}
+	}
+	// ignored without "aaa authorization network": then nobody asks for them
+	if r, n := ask(client(text), "gone"); r.Err != "" || n != 0 {
+		t.Errorf("%d requests, %+v", n, r)
+	}
+	g := dot1xGrant{DACL: []string{v6}}
+	if err := cl.Download(&g); err != nil || len(g.ACL6) != 1 {
+		t.Errorf("%v %+v", err, g)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.bad) > 0 {
+		t.Error(s.bad)
+	}
+}
+
+// The cache of lists has an end.
+func TestDot1xDACLCache(t *testing.T) {
+	c := newDot1xClient(nil)
+	now := time.Now()
+	for i := range 3 * dot1xDACLCache {
+		c.keepList(fmt.Sprint(i), &dot1xDACL{used: now.Add(time.Duration(i) * time.Second)})
+	}
+	if len(c.lists) != dot1xDACLCache || c.lists["0"] != nil {
+		t.Errorf("%d lists", len(c.lists))
+	}
+	c.keepList("late", &dot1xDACL{used: now.Add(3 * dot1xDACLKeep)})
+	if len(c.lists) != 1 {
+		t.Errorf("%d lists after hours", len(c.lists))
 	}
 }
 

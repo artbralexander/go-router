@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"net"
 	"net/netip"
 	"slices"
@@ -48,13 +49,13 @@ func (d *dvIface) subnetOf(a netip.Addr) (netip.Prefix, bool) {
 }
 
 // dvScan lists the interfaces of the default table (vrf "") or of a VRF. Members of
-// bridges and bonds route nothing and are left out.
+// bridges and bonds route nothing and are left out. nil: the kernel did not tell.
 func dvScan(vrf string) []dvIface {
 	ifs, err := net.Interfaces()
 	if err != nil {
 		return nil
 	}
-	var out []dvIface
+	out := []dvIface{}
 	for _, ifc := range ifs {
 		if ifaceMaster(ifc.Name) != vrf {
 			continue
@@ -82,4 +83,48 @@ func dvScan(vrf string) []dvIface {
 		out = append(out, d)
 	}
 	return out
+}
+
+// dvKernel is how the distance vector protocols look at the interfaces and open sockets: in the
+// loop that sends the hellos, which must not wait for the kernel (late.go). C is a connection.
+type dvKernel[C io.Closer] struct {
+	scans late[struct{}, []dvIface]
+	opens late[dvPort, dvOpened[C]]
+}
+
+type dvPort struct {
+	name  string
+	index int
+}
+
+type dvOpened[C any] struct {
+	c   C
+	err error
+}
+
+// list is what scan says, or said last. ok is false while the kernel never answered.
+func (k *dvKernel[C]) list(scan func() []dvIface) (l []dvIface, ok bool) {
+	l, ok = k.scans.ask(struct{}{}, scan)
+	return l, ok && l != nil
+}
+
+// open opens a socket on d. The error is errNotYet until the kernel is done: ask again soon.
+func (k *dvKernel[C]) open(d dvIface, open func(*dvIface) (C, error)) (C, error) {
+	o, ok := k.opens.take(dvPort{d.Name, d.Index}, func() (o dvOpened[C]) {
+		o.c, o.err = open(&d)
+		return o
+	})
+	if !ok {
+		o.err = errNotYet
+	}
+	return o.c, o.err
+}
+
+// keep closes the sockets that came too late for a port nobody wants any more (nil: all).
+func (k *dvKernel[C]) keep(want func(dvPort) bool) {
+	k.opens.forget(want, func(o dvOpened[C]) {
+		if o.err == nil {
+			_ = o.c.Close()
+		}
+	})
 }

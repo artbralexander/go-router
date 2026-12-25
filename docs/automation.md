@@ -172,7 +172,7 @@ models and the router's own, and telemetry pushes it to collectors. The API on t
 can do more (check mode, differences, confirmed changes) and stays the one for scripts and Ansible.
 
 [NETCONF](netconf.md) has the same data over SSH, with a candidate and confirmed commits.
-gNMI is not there. The [tracker](feature-tracker.md) says what is planned.
+[gNMI](gnmi.md) has the same data over gRPC, with subscriptions that the collector opens.
 
 ## Testing it
 

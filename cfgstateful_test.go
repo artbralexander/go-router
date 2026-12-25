@@ -119,7 +119,7 @@ func statefulStep(t *testing.T, g *modelRig, o statefulOp) (kind, detail string)
 			done <- result{"RESTART-FAILS", err.Error()}
 			return
 		}
-		if d := after.unordered().diff(fresh.keepTables(after).unordered()); d != "" {
+		if d := after.unordered().diff(fresh.unordered()); d != "" {
 			done <- result{"RESTART-DIFFERS", d}
 			return
 		}

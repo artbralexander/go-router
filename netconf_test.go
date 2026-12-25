@@ -200,6 +200,17 @@ const (
 	ncCandidate = "netconf-yang feature candidate-datastore\n"
 )
 
+// TestNetconfMergeKeepsEntries: a new entry of a list must not push out those that were there,
+// although other things stand between them and the end of the tree.
+func TestNetconfMergeKeepsEntries(t *testing.T) {
+	g := newNCRig(t, "router bgp 65001\n neighbor 192.0.2.2 remote-as 65002\n neighbor 192.0.2.3 remote-as 65003\n timers bgp 10 30\n")
+	c := g.connect(ncBase11)
+	c.ok(ncTestEdit("running", `<native xmlns="urn:bgprouter:yang:native"><bgp><neighbors><address>192.0.2.4</address><remote_as>65004</remote_as></neighbors></bgp></native>`))
+	for i := 2; i < 5; i++ {
+		g.run(fmt.Sprintf(" neighbor 192.0.2.%d remote-as 6500%d", i, i), true)
+	}
+}
+
 func TestNetconfFrames(t *testing.T) {
 	read := func(chunked bool, in string, limit int) (string, error) {
 		return (&ncFrames{r: bufio.NewReader(strings.NewReader(in)), chunked: chunked}).read(limit)

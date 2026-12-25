@@ -34,7 +34,8 @@ import (
 //     connected, static or IGP default route does count;
 //   - the default route of a PPPoE session, unless another default stands behind it
 //     (carrierOf in pppoe_route.go);
-//   - any BGP route, when the address is on a connected network: it is a neighbor;
+//   - any BGP route, when the address is on a connected network: it is a neighbor. For the
+//     gateway of a type 5 route the EVPN route of the host does count (evpn_gwip.go);
 //   - any BGP route, for a labelled packet (labeled unicast, VPN transport): the router
 //     at the other end of a plain BGP route has not allocated the label. The LU route
 //     itself does carry the next hops of plain routes, with its label.
@@ -58,6 +59,7 @@ type resHop struct {
 	under  []uint32     // labels of the labeled unicast routes on the way, below that one
 	onlink bool         // the gateway is on no connected network of this table
 	bgp    bool         // a BGP route is part of the chain
+	vni    uint32       // the gateway is a VTEP, reached over this L3VNI (evpn_gwip.go)
 }
 
 // resolved is the outcome of resolving one next hop.
@@ -76,12 +78,14 @@ type resolved struct {
 }
 
 type resKey struct {
-	a   netip.Addr
-	igp bool
+	a       netip.Addr
+	igp     bool
+	overlay bool
 }
 
 type resolver struct {
 	m       *MainRIB
+	overlay bool           // routes to other VTEPs carry the next hop too
 	origin  ribKey         // a route in another table that asks: it must not be used
 	visited []netip.Prefix // the chain so far
 	// failed are prefixes that lead nowhere, or only back into the chain. They need
@@ -122,10 +126,14 @@ func (m *MainRIB) excluded(r *Route) bool {
 // resolve resolves next hop a, for the candidate r unless that is nil. With igp, BGP
 // routes are not used. Caller holds mu.
 func (m *MainRIB) resolve(a netip.Addr, r *Route, igp bool) *resolved {
-	k := resKey{a, igp}
+	return m.resolveIn(a, r, igp, r != nil && r.overlay)
+}
+
+func (m *MainRIB) resolveIn(a netip.Addr, r *Route, igp, overlay bool) *resolved {
+	k := resKey{a, igp, overlay}
 	c := m.resCache[k]
 	if c == nil || c.gen != m.resGen {
-		c = (&resolver{m: m}).run(a, igp)
+		c = (&resolver{m: m, overlay: overlay}).run(a, igp)
 		if m.resCache == nil || len(m.resCache) > 4096 {
 			m.resCache = map[resKey]*resolved{}
 		}
@@ -134,7 +142,7 @@ func (m *MainRIB) resolve(a netip.Addr, r *Route, igp bool) *resolved {
 	if r == nil || !slices.Contains(c.touched, r.Prefix) || !m.excluded(r) {
 		return c
 	}
-	return (&resolver{m: m, visited: []netip.Prefix{r.Prefix}}).run(a, igp)
+	return (&resolver{m: m, overlay: overlay, visited: []netip.Prefix{r.Prefix}}).run(a, igp)
 }
 
 // resolvePath resolves one path of r.
@@ -202,6 +210,10 @@ func (x *resolver) hop(a netip.Addr, igp bool) resolved {
 		cover = append(cover, r)
 	}
 	if neighbor >= 0 {
+		// a host of a connected subnet may be behind another VTEP: its own route says so
+		if at := slices.IndexFunc(cover[:neighbor], func(r *Route) bool { return x.overlay && r.Encap == "vxlan" }); at >= 0 {
+			neighbor = at
+		}
 		cover = cover[neighbor:]
 	}
 	for _, r := range cover {
@@ -209,7 +221,7 @@ func (x *resolver) hop(a netip.Addr, igp bool) resolved {
 		if r.Proto == "connected" {
 			return resolved{ok: true, direct: true, ifindex: r.Ifindex, used: []ribKey{key}}
 		}
-		if r.Type != "" || r.Encap != "" {
+		if r.Type != "" || r.Encap != "" && !(x.overlay && r.Encap == "vxlan") {
 			return resolved{}
 		}
 		if slices.Contains(x.failed, r.Prefix) {
@@ -242,14 +254,14 @@ func (x *resolver) hop(a netip.Addr, igp bool) resolved {
 // path adds the gateways of path pa of r, which covers a, to out.
 func (x *resolver) path(out *resolved, a netip.Addr, r *Route, pa PathNH, igp bool) {
 	bgp := r.Proto == "bgp"
-	h := resHop{PathNH: PathNH{Addr: pa.Addr, Ifindex: pa.Ifindex}, fec: r.Prefix, under: pa.Labels, onlink: r.Onlink, bgp: bgp}
+	h := resHop{PathNH: PathNH{Addr: pa.Addr, Ifindex: pa.Ifindex}, fec: r.Prefix, under: pa.Labels, onlink: r.Onlink, bgp: bgp, vni: r.VNI}
 	switch {
 	case !pa.Addr.IsValid():
 		if pa.Ifindex == 0 {
 			return
 		}
 		h.onlink = false
-		if r.Proto == "static" || r.Proto == "leak" || r.Proto == protoPPPoE || r.Proto == protoIKEv2 {
+		if r.Proto == "static" || r.Proto == "leak" || r.Proto == protoPPPoE || r.Proto == protoIKEv2 || r.Proto == protoPPP {
 			h.Addr = a // a destination routed to an interface is itself the neighbor there
 		}
 	case pa.Ifindex != 0 || pa.Addr.IsLinkLocalUnicast():
@@ -303,7 +315,7 @@ func (m *MainRIB) labelHop(x resHop) (PathNH, bool) {
 	bound := false
 	if m.labeler != nil && x.fec.IsValid() && hop.Addr.IsValid() {
 		var v uint32
-		if v, bound = m.labeler(x.fec, hop.Addr.Unmap()); bound && v != ldpImplicitNull {
+		if v, bound = m.labeler(x.fec, srNH(hop)); bound && v != ldpImplicitNull {
 			hop.Labels = []uint32{v}
 		}
 		if !bound && len(x.under) > 0 {
@@ -323,6 +335,7 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 	hops := r.paths()
 	var out []PathNH
 	direct, onlink := true, false
+	vni, first := uint32(0), true // of the first gateway
 	// what each of out gets of the traffic, when the route has weights: a next hop
 	// behind several gateways is split over them, and a gateway of several adds up
 	var shares []float64
@@ -346,15 +359,20 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 				h.Ifindex = rs.ifindex
 				direct, onlink = false, true
 			}
+			if !first && vni != 0 {
+				continue
+			}
+			first = false
 			add(h, float64(max(h.Weight, 1)))
 		default:
 			direct = false
 			mixed = mixed || len(rs.hops) > 1
 			for _, x := range rs.hops {
 				via, ok := m.labelHop(x)
-				if !ok {
-					continue
+				if !ok || !first && x.vni != vni {
+					continue // a route goes to VTEPs or to hosts, not to both
 				}
+				vni, first = x.vni, false
 				via.Weight = h.Weight
 				// A BGP-LU service label sits below the transport label.
 				if len(h.Labels) > 0 {
@@ -378,6 +396,9 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 		}
 	}
 	cp := *r
+	if vni != 0 {
+		cp.Encap, cp.VNI = "vxlan", vni
+	}
 	if onlink {
 		cp.Onlink = true
 		for i, h := range out {
@@ -431,9 +452,13 @@ func (r *resolved) state() nhState { return nhState{r.ok, r.metric, r.touched} }
 // (0 on a connected network). BGP uses it to leave unreachable paths out of best path
 // selection and to prefer the nearest exit. lu asks for a labeled unicast path.
 func (m *MainRIB) NextHopState(a netip.Addr, lu bool) nhState {
+	return m.nextHopState(nhKey{addr: a, lu: lu})
+}
+
+func (m *MainRIB) nextHopState(k nhKey) nhState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.resolve(a, nil, lu).state()
+	return m.resolveIn(k.addr, nil, k.lu, k.overlay).state()
 }
 
 // PathState is NextHopState for the next hop of r (all), and the same for r itself,
@@ -441,7 +466,7 @@ func (m *MainRIB) NextHopState(a netip.Addr, lu bool) nhState {
 func (m *MainRIB) PathState(r *Route) (all, own nhState) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.resolve(r.NextHop, nil, r.lu).state(), m.resolve(r.NextHop, r, r.lu).state()
+	return m.resolveIn(r.NextHop, nil, r.lu, r.overlay).state(), m.resolve(r.NextHop, r, r.lu).state()
 }
 
 // Gateways returns the directly reachable gateways toward a, each with its output

@@ -846,39 +846,10 @@ func (r *Router) raServes(ifname string) bool {
 
 // ---------------------------------------------------------------- the session
 
-// unnumBFD is the BFD session of an interface neighbor, which follows its address.
-type unnumBFD struct {
-	to     netip.Addr
-	cancel func()
-}
-
-func (u *unnumBFD) stop() {
-	if u.cancel != nil {
-		u.cancel()
-	}
-	*u = unnumBFD{}
-}
-
-// watch moves the BFD session to address a. It is single-hop on the interface, whatever
-// the kind of BGP session: the neighbor is on the link.
-func (u *unnumBFD) watch(p *Peer, a netip.Addr) {
-	e := p.bgp.bfd
-	if e == nil || !p.cfg.BFD || u.to == a {
-		return
-	}
-	k := bfdKey{a, netip.Addr{}, p.unnum.name, false}
-	p.mu.Lock()
-	p.bfdKeys = []bfdKey{k}
-	p.mu.Unlock()
-	old := *u
-	*u = unnumBFD{a, e.Watch(k.peer, k.local, k.iface, false, p.cfg.BFDProfile, p.bfdReset)}
-	old.stop()
-}
-
 // unnumTarget is where to connect for an interface neighbor: its address, with the
 // interface as a number (the net package remembers names for a minute, too long when an
 // interface is created again), and the device to bind to.
-func (p *Peer) unnumTarget(bfd *unnumBFD, idle bool) (netip.Addr, string, bool) {
+func (p *Peer) unnumTarget(idle bool) (netip.Addr, string, bool) {
 	a, link, err := p.unnum.remote()
 	if err != nil {
 		if idle {
@@ -888,7 +859,6 @@ func (p *Peer) unnumTarget(bfd *unnumBFD, idle bool) (netip.Addr, string, bool) 
 		}
 		return p.addr, p.unnum.name, false
 	}
-	bfd.watch(p, a)
 	return a.WithZone(strconv.Itoa(link.Index)), p.unnum.name, true
 }
 

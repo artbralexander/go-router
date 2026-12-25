@@ -25,8 +25,9 @@ import (
 
 // nhKey is a tracked next hop. Labeled unicast paths resolve by other rules.
 type nhKey struct {
-	addr netip.Addr
-	lu   bool
+	addr    netip.Addr
+	lu      bool
+	overlay bool // evpn_gwip.go
 }
 
 func (x *bgpPath) labeled() bool { return len(x.extra) == 3 }
@@ -38,7 +39,7 @@ func (st nhState) same(o nhState) bool { return st.ok == o.ok && st.metric == o.
 // are forwarded by their own means (a VPN label, a VXLAN tunnel). Caller holds mu.
 func (b *BGP) pathUsable(n nlri, x *bgpPath) bool {
 	x.nh, x.unreach, x.igp = netip.Addr{}, false, 0
-	if !b.nhTrack || b.mrib == nil || x.src == nil || (n.Fam != famIPv4 && n.Fam != famIPv6) {
+	if !b.nhTrack || b.mrib == nil || x.src == nil && !x.overlay() || (n.Fam != famIPv4 && n.Fam != famIPv6) {
 		return true
 	}
 	r := b.pathRoute(n.Prefix, x)
@@ -54,7 +55,7 @@ func (b *BGP) pathUsable(n nlri, x *bgpPath) bool {
 		return true
 	}
 	all, st := b.mrib.PathState(r)
-	k := nhKey{r.NextHop, r.lu}
+	k := nhKey{r.NextHop, r.lu, r.overlay}
 	if old, ok := b.nh[k]; !ok {
 		if b.nh == nil {
 			b.nh = map[nhKey]nhState{}
@@ -111,7 +112,7 @@ func (b *BGP) nextHopScan() int {
 	}
 	again := map[nlri]bool{}
 	for k, old := range b.nh {
-		st := b.mrib.NextHopState(k.addr, k.lu)
+		st := b.mrib.nextHopState(k)
 		b.nh[k] = st
 		if !st.same(old) {
 			changed[k] = true
@@ -129,7 +130,7 @@ func (b *BGP) nextHopScan() int {
 				continue
 			}
 			for _, x := range d.paths {
-				if x.nh != k.addr || x.labeled() != k.lu {
+				if x.nh != k.addr || x.labeled() != k.lu || x.overlay() != k.overlay {
 					continue
 				}
 				if r := b.pathRoute(p, x); r != nil {
@@ -149,7 +150,7 @@ func (b *BGP) nextHopScan() int {
 	for n, d := range b.dests {
 		for _, x := range d.paths {
 			if x.nh.IsValid() {
-				k := nhKey{x.nh, x.labeled()}
+				k := nhKey{x.nh, x.labeled(), x.overlay()}
 				used[k] = true
 				if changed[k] {
 					again[n] = true

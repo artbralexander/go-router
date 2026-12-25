@@ -644,18 +644,31 @@ func TestCfgSyncPeerBusy(t *testing.T) {
 	p.want(p.a, "in-sync", "")
 }
 
-// SSH users need "ip ssh server", which is not shared: the peer refuses only that section
-// and says why, and it follows once the operator added the line there.
+// A NAT statement in a VRF needs the VRF, which is not shared: the peer refuses the
+// change as a whole and says why, and it follows once the operator added the VRF there.
 func TestCfgSyncRefusedUntilLocalPartIsFixed(t *testing.T) {
-	p := newCSPair(t, csShared+"ip ssh server\nusername ops ssh secret $6$abc$def\n", "")
+	const nat = "ip nat inside source static 10.5.0.9 192.0.2.99 vrf red"
+	p := newCSPair(t, csShared+"vrf definition red\n"+nat+"\n", "")
 	p.settle()
-	p.want(p.a, "refused", "section users: SSH users need \"ip ssh server\"")
-	p.has(p.b, "access-list 1 ", true)
-	p.has(p.b, "username ops", false)
-	p.edit(p.b, false, addLine("ip ssh server"))
+	p.want(p.a, "refused", "section nat: ")
+	p.has(p.b, "access-list 1 ", false)
+	p.has(p.b, nat, false)
+	p.edit(p.b, false, addLine("vrf definition red"))
+	p.settle()
+	p.want(p.a, "in-sync", "")
+	p.has(p.b, nat, true)
+}
+
+// The servers are not shared: users reach a router without one, where they wait.
+func TestCfgSyncUsersWithoutServer(t *testing.T) {
+	p := newCSPair(t, csShared+"ip ssh server\nusername ops ssh secret $6$abc$def\n", "")
 	p.settle()
 	p.want(p.a, "in-sync", "")
 	p.has(p.b, "username ops ssh secret", true)
+	p.has(p.b, "ip ssh server", false)
+	if c := p.b.r.config(); c.SSH != nil || len(c.SSHUsers) != 1 {
+		t.Errorf("%+v %+v", c.SSH, c.SSHUsers)
+	}
 }
 
 // Whatever an authenticated peer sends: no panic, and nothing but the shared sections

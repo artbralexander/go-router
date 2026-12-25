@@ -66,6 +66,17 @@ type ikeAccessNames struct {
 	DNS    []netip.Addr
 	Domain string
 	Split  []string
+
+	// single users (vpn_user.go)
+	UserAttrs bool                    // "aaa authorization user": what a user has of his own counts
+	Users     map[string]vpnGrant     // local users
+	Pools4    map[string][]netip.Addr // that a user may be given
+	Pools6    map[string]netip.Prefix
+	PPPoE     []netip.Addr // the PPPoE server's
+	VRF       string       // inside: addresses are unique there
+
+	Acct      string // "aaa accounting network" list (vpn_acct.go)
+	AcctEvery time.Duration
 }
 
 // ikeClient is what a connection made from a Virtual-Template has.
@@ -74,6 +85,14 @@ type ikeClient struct {
 	Hosts []netip.Addr
 	Until time.Time // zero: no limit
 	bare  time.Time // since when it has no IPsec SA
+
+	Radius bool     // a RADIUS server has authenticated it
+	Grant  vpnGrant // what is its own (vpn_user.go)
+	Idle   time.Duration
+	active time.Time   // when it last carried something
+	peak   uint64      // packets by then
+	past   [2]espUsage // of ESP SAs that are gone, in and out
+	acct   vpnSession  // vpn_acct.go
 }
 
 // ikeAddrPool remembers, for a Virtual-Template, who had which address.
@@ -81,6 +100,8 @@ type ikeAddrPool struct {
 	last  map[string][]netip.Addr
 	next4 int
 	next6 uint64
+	named map[string]*ikeAddrPool // of the pools that only some users have
+	owner map[netip.Addr]string   // the users whose own these addresses are
 }
 
 // ---------------------------------------------------------------- configuration payload
@@ -174,41 +195,34 @@ func (a *ikeAccess) reply(asked ikeCfg, hosts []netip.Addr) ikeCfg {
 // freeHost finds an address that no client has: the one the same client had last, or the
 // next one in turn, so that an address is not given to somebody else right away.
 func (e *ikeEngine) freeHost(t *ikeConn, who string, v6 bool) (netip.Addr, bool) {
-	a := t.conf.Access
-	used := map[netip.Addr]bool{}
-	for _, r := range a.Reserve {
-		used[r] = true
-	}
-	for _, c := range e.conns {
-		if c.tmpl == t && c.client != nil {
-			for _, h := range c.client.Hosts {
-				used[h] = true
-			}
-		}
-	}
-	p := &t.pool
-	for _, h := range p.last[who] {
-		if h.Is6() == v6 && !used[h] && (v6 && a.Pool6.Contains(h) || !v6 && slices.Contains(a.Pool4, h)) {
+	return e.freeHostIn(t, &t.pool, t.conf.Access.Pool4, t.conf.Access.Pool6, who, v6)
+}
+
+// freeHostIn does so in a given pool, of which p says where to go on.
+func (e *ikeEngine) freeHostIn(t *ikeConn, p *ikeAddrPool, pool4 []netip.Addr, pool6 netip.Prefix, who string, v6 bool) (netip.Addr, bool) {
+	used := e.taken(t, who)
+	for _, h := range t.pool.last[who] {
+		if h.Is6() == v6 && !used[h] && (v6 && pool6.Contains(h) || !v6 && slices.Contains(pool4, h)) {
 			return h, true
 		}
 	}
 	if !v6 {
-		for range a.Pool4 {
-			h := a.Pool4[p.next4%len(a.Pool4)]
-			p.next4 = (p.next4 + 1) % len(a.Pool4)
+		for range pool4 {
+			h := pool4[p.next4%len(pool4)]
+			p.next4 = (p.next4 + 1) % len(pool4)
 			if !used[h] {
 				return h, true
 			}
 		}
 		return netip.Addr{}, false
 	}
-	if !a.Pool6.IsValid() {
+	if !pool6.IsValid() {
 		return netip.Addr{}, false
 	}
 	// not the first address, which means "any router" of the prefix (RFC 4291 2.6.1)
-	size := uint64(1)<<min(128-a.Pool6.Bits(), 32) - 1
+	size := uint64(1)<<min(128-pool6.Bits(), 32) - 1
 	for range uint64(len(used)) + 1 {
-		b := a.Pool6.Addr().As16()
+		b := pool6.Addr().As16()
 		binary.BigEndian.PutUint64(b[8:], binary.BigEndian.Uint64(b[8:])|(1+p.next6%size))
 		p.next6 = (p.next6 + 1) % size
 		if h := netip.AddrFrom16(b); !used[h] {
@@ -217,6 +231,9 @@ func (e *ikeEngine) freeHost(t *ikeConn, who string, v6 bool) (netip.Addr, bool)
 	}
 	return netip.Addr{}, false
 }
+
+// poolKey is who a client is when it comes back.
+func (c *ikeConn) poolKey() string { return c.peer.String() + "|" + c.client.User }
 
 // assign gives a client the addresses it asks for, one of each IP version that has a pool.
 func (sa *ikeSA) assign(ps []ikePayload) (ikeCfg, uint16, error) {
@@ -229,7 +246,7 @@ func (sa *ikeSA) assign(ps []ikePayload) (ikeCfg, uint16, error) {
 	if err != nil || asked.Type != ikeCfgRequest {
 		return ikeCfg{}, ikeNFailedCP, errors.New("malformed configuration request")
 	}
-	who := c.peer.String() + "|" + c.client.User
+	who := c.poolKey()
 	acc := c.tmpl.conf.Access
 	var full []string
 	for _, f := range []struct {
@@ -240,7 +257,14 @@ func (sa *ikeSA) assign(ps []ikePayload) (ikeCfg, uint16, error) {
 		if !asked.has(f.attr) || !f.have {
 			continue
 		}
-		if h, ok := sa.e.freeHost(c.tmpl, who, f.v6); ok {
+		h, ok, err := sa.ownHost(f.v6)
+		if err != nil {
+			return asked, ikeNAddressFailure, err
+		}
+		if !ok {
+			h, ok = sa.e.freeHost(c.tmpl, who, f.v6)
+		}
+		if ok {
 			c.client.Hosts = append(c.client.Hosts, h)
 		} else {
 			full = append(full, map[bool]string{false: "IPv4", true: "IPv6"}[f.v6])
@@ -547,6 +571,9 @@ func (sa *ikeSA) eapFinish(ps []ikePayload, reply func([]ikePayload), now time.T
 	}
 	sa.peerID, sa.peerAuth = x.id, ikeAuthEAP
 	c.client = &ikeClient{User: x.done.User}
+	if g := x.done.Grant; g != nil {
+		c.client.Radius, c.client.Grant = true, *g
+	}
 	if x.done.Limit > 0 {
 		c.client.Until = now.Add(x.done.Limit)
 	}
@@ -577,12 +604,17 @@ func (sa *ikeSA) welcomeClient(ps []ikePayload, ns ikeNotifies, out []ikePayload
 		// what this client still has here is from before
 		for _, o := range sa.e.sessions(c.tmpl) {
 			if o != c && o.peer == c.peer && o.client.User == c.client.User {
-				sa.e.forget(o, "the client connected again")
+				sa.e.forget(o, vpnWhyInitial)
 			}
 		}
 	}
-	asked, notify, err := sa.assign(ps)
+	var asked ikeCfg
+	notify, err := uint16(ikeNAddressFailure), c.entitle(sa.e, now)
+	if err == nil {
+		asked, notify, err = sa.assign(ps)
+	}
 	if err != nil {
+		c.client.Hosts = nil
 		sa.e.log(c).Warn("ikev2 client refused", "client", sa.remote.String(), "identity", sa.peerID.String(), "user", c.client.User, "err", err)
 		sa.established()
 		c.lastErr, c.errAt = err.Error(), now
@@ -590,7 +622,8 @@ func (sa *ikeSA) welcomeClient(ps []ikePayload, ns ikeNotifies, out []ikePayload
 		sa.close("no address")
 		return nil, false
 	}
-	return append(out, c.conf.Access.reply(asked, c.client.Hosts).payload()), true
+	sa.e.syncHosts() // the route is there before the client knows its address
+	return append(out, c.personal().reply(asked, c.client.Hosts).payload()), true
 }
 
 // sessions are the authenticated clients of a template.
@@ -611,14 +644,17 @@ func (sa *ikeSA) tickClient(now time.Time) bool {
 	case x == nil:
 		return true
 	case !x.Until.IsZero() && now.After(x.Until):
-		sa.close("the session time that the RADIUS server set is over")
+		sa.close(vpnWhyTime)
+		return false
+	case sa.e.idle(sa.conn, now):
+		sa.close(vpnWhyIdle)
 		return false
 	case len(sa.children) > 0:
 		x.bare = time.Time{}
 	case x.bare.IsZero():
 		x.bare = now
 	case now.Sub(x.bare) > ikeBareTime:
-		sa.close("the client has no IPsec SA")
+		sa.close(vpnWhyBare)
 		return false
 	}
 	return true
@@ -635,7 +671,7 @@ func (e *ikeEngine) ClearUser(user string) bool {
 		}
 		found = true
 		for _, sa := range slices.Clone(c.sas) {
-			sa.close("cleared")
+			sa.close(ikeWhyCleared)
 		}
 	}
 	return found

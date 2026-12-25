@@ -96,8 +96,8 @@ eligible", "denied by prefix-list ...", "not a host route", "no route ...").
 Labels come from the router's one label space ([label_alloc.go](../label_alloc.go)),
 shared with BGP, the VRFs and L2VPN, so a label is never given to two owners. LDP's
 labels are owner `ldp`; VPLS label blocks are owner `l2vpn`. LDP gives every label back
-when it stops. The labels of VRFs (`mpls label N`, default 1000 + position) are never
-given out by LDP.
+when it stops. The labels of VRFs (`mpls label N`, default 1000 and up, see
+[Table numbers](vrf-vpn.md#table-numbers)) are never given out by LDP.
 
 ## Protocol behaviour
 
@@ -128,7 +128,7 @@ given out by LDP.
 
 Not implemented: LDP over IPv6 (RFC 7552), downstream on demand, ordered control, loop
 detection by path vector, LDP graceful restart, LDP-IGP
-synchronisation for IS-IS and OSPFv3, RSVP-TE and segment routing. FRR's LDP capability TLVs are ignored.
+synchronisation for IS-IS and OSPFv3, and RSVP-TE. [Segment routing](segment-routing.md) is separate from LDP and can run next to it. FRR's LDP capability TLVs are ignored.
 
 - **LDP-IGP synchronization (RFC 5443).** With `mpls ldp sync` under `router ospf`, an
   `mpls ip` link carries the maximum OSPF metric until LDP is up across it (a link

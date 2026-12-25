@@ -256,7 +256,7 @@ an xconnect. The socket of the tunnel belongs to the router process, so the kern
 session when the process ends, however it ends.
 
 With VPP, L2TPv3 stays in the kernel: the ports of the attachment circuits run in kernel mode
-(`show dataplane`: `L2VPN attachment circuit`), and the core ports stay in VPP, which hands packets for the router's
+(`show dataplane`: `L2VPN attachment circuit (L2TPv3, which VPP has over IPv6 only)`; a `vfi` with one L2TPv3 member runs in the kernel with all its members), and the core ports stay in VPP, which hands packets for the router's
 own addresses (IP protocol 115, fragments put together) to Linux. `lab/vpp/services.sh` checks this with traffic, over a
 core port that VPP forwards and over one in kernel mode. The VPP `l2tp` plugin does L2TPv3 over IPv6 only, so it is not used.
 
@@ -362,10 +362,23 @@ neighbor entry for the next hop) are kept in the eBPF maps and shown by
 
 ### With the VPP dataplane
 
-With `dataplane vpp` ([vpp.md](vpp.md)) pseudowires stay in the kernel: the attachment
-circuits' ports and every `mpls ip` port run in kernel mode, so the eBPF programs see
-their frames. `show dataplane` gives the reason (`L2VPN attachment circuit`, `L2VPN
-pseudowire core`). Other ports keep forwarding in VPP.
+With `dataplane vpp` ([vpp.md](vpp.md)) and `mpls forwarding backend vpp`, VPP forwards
+pseudowires and VPLS ([how](vpp.md#ethernet-over-mpls)). `show dataplane` says `VPP, point-to-point service` or `VPP,
+bridge-domain N` for their ports. Every `mpls ip` interface must be a VPP port that no other feature
+puts in kernel mode; otherwise, or with another backend, everything here is
+done by the kernel, and the core and the attachment circuits are in kernel mode.
+
+These services stay in the kernel, with the reason in `show dataplane`. Only their attachment circuits are
+in kernel mode; VPP hands the kernel the packets with their labels:
+
+- A `pseudowire-class` or VFI with `control-word`: VPP can remove a control word but not add one.
+  Without a setting (`auto`), a pseudowire in VPP does not offer the control word, and
+  the peer agrees to go without. A peer that insists on one needs `control-word` here too.
+- An attachment circuit that is a VLAN subinterface, a `pw-ether` interface or a port outside
+  `dataplane vpp`, or that has a feature of the kernel.
+
+VPP does not count what it sends into a pseudowire: `show l2vpn atom vc detail` says so
+instead of giving a number.
 
 ## Interoperability
 
