@@ -282,9 +282,11 @@ section gatewayip "a network behind a host that moves (type 5 with a gateway add
   HMADDR=203.0.113.1 event "and to v2" 1000 8 "h1:hm g3:hm" use 2
   wait_for 10 "v1: behind v2" kern v1 "^203.0.113.0/24 .*via 10.0.0.2 " "ip route show vrf red"
   wait_for 10 "v1: the network FRR has the route of, too" kern v1 "^198.51.100.0/24 .*via 10.0.0.2 " "ip route show vrf red"
-  # v2 asks a silent host again after 220 s only; somebody who sends to it makes the kernel ask now
-  sh_ hm 'ip link set bond0 down'; x g2 ping -c3 -W1 192.168.100.50 >/dev/null
+  # v2 asks a silent host again after 220 s only. Somebody who goes on sending to it makes the kernel ask
+  # as soon as it stops taking hm for reachable, up to 45 s after hm's last word
+  sh_ hm 'ip link set bond0 down'; docker exec -d eib-g2 ping -w 100 192.168.100.50
   wait_for 90 "nobody has the gateway: v1 has the subnet only" cache_gone v1 192.168.100.50
+  x g2 pkill ping
   check "but keeps the routes, whose gateway is in its subnet" kern v1 "^203.0.113.0/24 " "ip route show vrf red"
   sh_ hm 'ip link set bond0 up'; ip_ hm bond0 100 50 2>/dev/null; use 1
   conf v1 "router bgp 65001" "address-family l2vpn evpn" "no enable-resolve-overlay-index" >/dev/null
