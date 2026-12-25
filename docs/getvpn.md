@@ -273,6 +273,19 @@ first with mark `0x46NNssss` over a route with a locked MTU, where the kernel fr
 each fragment again for the encryption. ip rules with preference 60 and the tables 1191182336 + N
 and + 256 + N belong to it, and XFRM policies with priorities from 0x44000000.
 
+What the kernel asks for, each found with a real one (`TestGKMKernel`):
+
+- The outbound SA sets the mark that the packet has already. Without that, the kernel looks for
+  the route of the ESP packet as if it had no mark, and it leaves past `gkmN`: encrypted, but
+  with the kernel's own addresses.
+- The policies for received packets name no interface: the kernel compares it with the one a
+  packet *leaves* by. They are the same for all groups and know a group's SA by its source,
+  240.71.0.0; `bgkm_rx` looks whether the SA belongs to the interface. They are two halves of
+  the address space, because one for everything would replace that of the crypto maps.
+- The route through `gkmN` has a gateway, or the hosts get ICMP redirects.
+- `gkmN` has `rp_filter` 2: with 0, a strict `conf/all` counts, which refuses the router's own
+  addresses on it.
+
 **Fragments of ESP**, which somebody on the way made, are all sent to the kernel's address by
 their addresses alone, the first like the others: only the first has the SPI. The kernel puts
 them together and then looks for the SA.
@@ -280,7 +293,8 @@ them together and then looks for the SA.
 **IVs.** The kernel's `echainiv` makes the IV of a CBC packet by encrypting the sequence number,
 multiplied by a salt, with the SA's key. The salt has 128 random bits, made when the SA is set
 up: each member, and each SA, has its own. So IVs cannot be predicted without the key, and two
-members with one key and the same sequence number have different ones.
+members with one key and the same sequence number have different ones. The kernel test
+collects the IVs of two members that send with one key and finds none twice.
 
 **Nothing leaves in clear.** Three things close an interface, each without the others: `bgkm_tx`,
 which drops what the policy protects while there is no key; the table `inet bgprouter_gkm`, which
