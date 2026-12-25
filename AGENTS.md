@@ -170,7 +170,8 @@ Describe what the feature does, when to use it, its defaults, and what can go wr
   from sysfs, open or close a socket with a multicast membership, run `ip`, `nft` or `tc`, write a
   file, look up a name, or write to a client or a full channel. Each of these can take seconds.
   - A question: `late.ask`, which gives the last known answer meanwhile. An error is not an empty
-    answer: keep what was known. For something with one owner, such as a socket: `late.take`.
+    answer: keep what was known. Nor is no answer yet: decide nothing from it that cannot be
+    taken back (a graceful restart once ended because no interface was open yet). For something with one owner, such as a socket: `late.take`.
   - An order whose result may come later: `lateWriter.do`, in order for each key. Read refusals in
     `after`. `lateClose` closes a socket.
   - An interface with its socket: `lateIfaces`. Routes: give them to the RIB, which does it.

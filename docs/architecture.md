@@ -131,6 +131,13 @@ must not wait with them: the neighbors would take the router for dead.
 | 802.1X supplicant | The state of the link, opening and closing the socket (`lateSupp`) |
 | BFD, spanning tree | The same idea with their own code |
 
+**No answer yet is not an answer.** Before the first one there is no last known answer, and
+the state is empty or incomplete without being so. Nothing may be decided from it that cannot
+be taken back: a graceful restart does not end while an interface is still being asked about
+(`asking`), a VRRP or HSRP group waits for its first look, IKE keeps a tunnel's address
+(`errNotYet`), and a track list with an object the kernel has not told about yet stays as it
+is, because `not` would make "up" of it.
+
 What it means for an operator: while the kernel is slow, a change of an interface (another
 address, another VRF, a link that went down without BFD) is noticed when the kernel answers.
 What does wait, because the next step is wrong without it:
