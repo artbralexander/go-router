@@ -265,6 +265,14 @@ func mvpnStatus(m *mvpn, c *Config) MVPNStatus {
 	if m != nil {
 		st = m.Status()
 	}
+	for i := range st.VRFs {
+		s := &st.VRFs[i]
+		if v := c.vrfConf(s.VRF); v != nil {
+			if x := []*MVPNConfig{v.MVPN, v.MVPN6}[b2i(s.Family == "ipv6")]; x != nil && x.Overlay == "shared" {
+				s.Notes = append(s.Notes, "shared trees across the core are not supported: mdt overlay use-bgp runs as mdt overlay use-bgp spt-only")
+			}
+		}
+	}
 	_, idle := planMVPN(c)
 	for _, x := range idle {
 		st.VRFs = append(st.VRFs, MVPNVRFStatus{VRF: x.VRF, Family: x.Family, Reason: x.Why})
