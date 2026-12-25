@@ -464,7 +464,14 @@ X
   sw sn --terminate --ike c >/dev/null 2>&1
   wait_for 10 "a client leaves: its route goes" sh -c "! ip -n hub route | grep -q '^10.7.0.0/24'"
   esp_only "and its traffic stays here" sh -c "ip netns exec srv ping -c2 -W1 10.7.0.1"
-  full hub; clean hub; ssstop ss; ssstop st; ssstop sn
+  # only the client can connect again, so it must learn of the restart: it has no liveness check
+  ssstop st; ssstop sn; ssstop ss; ssstart ss
+  peer ss 198.18.5.1 192.0.2.1 10.6.0.0/24 10.1.0.0/24 "esp_proposals = aes256gcm16
+        start_action = trap"
+  wait_for 20 "a client that connects with its traffic" ns ss ping -c1 -W1 -I 10.6.0.1 10.1.0.2
+  stop hub; sleep 3; start hub
+  wait_for 25 "the router is restarted: the client's traffic is back" ns ss ping -c1 -W1 -I 10.6.0.1 10.1.0.2
+  full hub; clean hub; ssstop ss
 fi
 
 s1() { (base s1 198.51.100.1 10.2.0.1 2001:db8:f2 2001:db8:2::1/64 "$1"; cat; echo end) | fresh s1; }

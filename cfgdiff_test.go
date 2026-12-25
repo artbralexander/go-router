@@ -963,6 +963,9 @@ func TestDiffNegateEachLine(t *testing.T) {
 			full := freshState(t, text, ports...)
 			g := newModelRig(t, text, ports...)
 			for bi, b := range blocks {
+				if strings.HasPrefix(b.text, macroHead) {
+					continue // text, not settings: "no X" in a macro is one more of its lines (climacro.go)
+				}
 				for li, l := range b.children {
 					lines++
 					where := b.text + " / " + l.text

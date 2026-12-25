@@ -222,6 +222,8 @@ from the `linux` shell:
 | `show ip pim neighbor WORD` | Neighbors on one interface |
 | `show ip pim interface` | PIM interfaces: neighbors, hello interval, DR, message counters, and configured interfaces that do not run, with the reason |
 | `show ip pim interface WORD` | One interface |
+| `show ip pim interface df` | Bidirectional PIM: the designated forwarder per interface and RP (`*`: this router), its metric, and the state of the election (Win, Lose, Offer, Backoff; `RP link`: none there) |
+| `show ip pim interface df A.B.C.D` | The same for one RP |
 | `show ip pim rp` | The RP of each active group |
 | `show ip pim rp mapping` | Every group range with its RPs: static, bootstrap and Auto-RP, with source, priority and expiry |
 | `show ip pim rp-hash A.B.C.D` | The RP this router uses for a group, and where it comes from |
@@ -245,6 +247,8 @@ from the `linux` shell:
 | `show ipv6 pim neighbor WORD` | Neighbors on one interface |
 | `show ipv6 pim interface` | IPv6 PIM interfaces, and those that do not run, with the reason |
 | `show ipv6 pim interface WORD` | One interface |
+| `show ipv6 pim interface df` | Designated forwarders of bidirectional PIM, as for IPv4 |
+| `show ipv6 pim interface df X:X::X` | The same for one RP |
 | `show ipv6 pim group-map` | Group ranges with their RPs: static, bootstrap, embedded |
 | `show ipv6 pim group-map X:X::X` | The RP used for one group |
 | `show ipv6 pim bsr election` | The bootstrap router and this router's candidate roles |
@@ -706,6 +710,7 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ip ospf interface IFNAME` | One interface |
 | `show ip ospf interface brief` | One line per interface: area, address, cost, state, neighbors full/all |
 | `show ip ospf border-routers` | Routes to area border and AS boundary routers: cost, next hops, role, area |
+| `show ip ospf segment-routing` | Segment routing in OSPF: nodes with their label blocks, adjacency SIDs, prefix SIDs with flags |
 | `show ip ospf fast-reroute`, `show ip ospf fast-reroute PREFIX` | Per prefix: metric, next hops, the [repair path](routing.md#fast-reroute) with its router, metric and attributes (what it protects against), or why there is none |
 | `show ip ospf fast-reroute prefix-summary` | Per area: prefixes, how many are protected, with priority high, node-protected; time of the computation |
 | `show ip ospf summary-address` | Every `summary-address` and `area A nssa range`: whether it is advertised, how many own and translated externals it covers, its metric |
@@ -793,6 +798,7 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show isis fast-reroute`, `show isis fast-reroute PREFIX`, `show isis fast-reroute prefix-summary` | Repair paths per level, as for `show ip ospf fast-reroute` |
 | `show isis hostname` | Dynamic hostname mappings |
 | `show isis route` | IS-IS routing table |
+| `show isis segment-routing` | Segment routing in IS-IS: nodes with their label blocks, adjacency SIDs, prefix SIDs with flags |
 | `clear isis [vrf WORD] *` | Starts the IS-IS process over: it purges its LSPs, drops every neighbor and its database, and the adjacencies form again. IS-IS routes are gone meanwhile |
 | `clear isis [vrf WORD] neighbors [WHO]` | Drops all neighbors, or one (system ID or hostname); the adjacency forms again from the next hello |
 | `show isis vrf WORD` | The IS-IS instance of a VRF: `summary`, `interface`, `neighbors`, `database`, `topology`, `hostname` and `route` follow as above |
@@ -868,13 +874,17 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show mpls interfaces` | Interfaces that accept labelled packets, in the IOS columns: `IP` (`mpls ip`, LDP), `BGP` (`mpls bgp forwarding`, set or automatic toward a directly connected labelled BGP neighbor), `Operational`. Works without LDP |
 | `show mpls forwarding-table` | Label table: local label, outgoing label (`Pop Label` for a neighbor's implicit null, `No Label` when the next hop gave no binding: the label is popped and the packet forwarded as IP; JSON `untagged`), prefix or VRF, outgoing interface, next hop. LDP's labels, the VRFs' VPN labels and BGP's labels (prefix `RD:prefix` for a VPN route); works without LDP. A BGP label the kernel does not have is listed with a `% LABEL (...): not installed: REASON` line; a first line says when the kernel forwards no MPLS at all |
 | `show mpls label range` | Range dynamic labels are allocated from (LDP and BGP) |
-| `show mpls label table` | Every label the router holds and its owner: `ldp`, `bgp-vpn`, `bgp-lu`, `vrf:NAME`, `l2vpn` |
+| `show mpls label table` | Every label the router holds and its owner: `ldp`, `bgp-vpn`, `bgp-lu`, `vrf:NAME`, `l2vpn`, `sr-global`, `sr-local`, `sr-adj` ([segment routing](segment-routing.md): its two blocks as ranges, and adjacency SIDs) |
 | `show mpls ldp neighbor` | LDP sessions: state, role, MD5, `Transport address route` (the route to the neighbor's transport address: connected, IGP, static or BGP; JSON `transport_route`), uptime, discovery sources, neighbor addresses; with `mpls ldp session protection`, `LDP Session Protection:` (`ready (targeted adjacency up), duration D`, `incomplete (no targeted adjacency yet: ...)`, or `protecting: no link adjacency for T, R left`) (JSON field `session_protection`) |
 | `show mpls ldp discovery` | Hello adjacencies (link and targeted) |
 | `show mpls ldp bindings` | Label information base: local and received labels, which are in use; with `mpls ldp label` set, the allocation filter first (JSON `label_allocation`) |
 | `show mpls ldp bindings A.B.C.D/M` | The bindings of one prefix, and when it has no local label, why: `BGP route: not eligible`, `denied by prefix-list NAME`, `not a host route`, `no route to exactly this prefix`, ... (API `/api/mpls?prefix=P/L`, JSON `explain`) |
 | `show mpls forwarding backend` | Configured and active forwarding backend, and per interface the backend, the hook in use (`xdp-native`, `xdp-generic`, `tc`, `linux`), the program ID and why it is not attached |
 | `show mpls forwarding statistics` | Per label: whether the fast path has it, packets, bytes, packets it handed to the kernel, and why a label is not in it |
+| `show segment-routing mpls state` | Segment routing: enabled, or `WAITING` for its label blocks and who holds labels in them; conflicts between SIDs; labels the kernel refused |
+| `show segment-routing mpls gb`, `show segment-routing mpls lb` | The global block (SRGB) and the local block (SRLB) |
+| `show segment-routing mpls connected-prefix-sid-map ipv4`, `show segment-routing mpls connected-prefix-sid-map ipv6` | The configured prefix SIDs, and all prefix SIDs in use with their label and outgoing labels |
+| `show segment-routing mpls mapping-server ipv4`, `show segment-routing mpls mapping-server ipv6` | Mapping server entries, configured and received |
 | `show dataplane` | The VPP dataplane: VPP's process, version, starts and last error, files; per port the driver, device, VPP interface, mirror (ifindex, up), VRF table and forwarding mode (`VPP`, `VPP, door`, `kernel (reason)`); per GRE and WireGuard tunnel the dataplane that carries it and its VPP interface; EVPN: `VPP` or `kernel (reason)`, and per VNI in VPP its kind (L2 or L3), VRF table, BVI, state (`pending`, `ready`, `failed: ...`), remote VTEPs, flood list and static MAC count. An access port in VPP reads `VPP, VNI N bridge domain`, an attachment circuit `VPP, bridge-domain N` or `VPP, point-to-point service`. Ethernet over MPLS: the tunnels, labels and MAC addresses in VPP, the labels handed to the kernel, and what VPP refused |
 | `show dataplane vpp fib` | Routes the RIBs installed: forwarded by VPP, handed to the kernel, subnets of VPP ports (VPP's own); routes in VPP, pending and failed writes, API writes and errors, the last error and the last reconcile (unchanged, added, removed) |
 | `show dataplane vpp interfaces` | VPP: `show interface` (counters per VPP interface) |
@@ -959,6 +969,8 @@ See [lisp.md](lisp.md).
 | `show class-map WORD` | One QoS class-map |
 | `show pppoe` | Helper state, session IDs and peer MACs grouped by source Ethernet or VLAN port |
 | `show pppoe server sessions` | [PPPoE server](configuration.md#pppoe-server-users-pools-and-limits) subscriber sessions: PPP device, server port, user, address, peer MAC (when pppd's plugin exports it, else `-`) and uptime, from records the sessions' ip-up scripts write |
+| `show ppp all` | [PPP users that method lists admit](aaa.md#ppp-users), of the PPPoE server and of L2TP: each server with its lists (or why nobody is admitted), sessions, the latest refused logins with the reason |
+| `show ppp interface WORD`, `show ppp username WORD` | Sessions in detail: line, MAC address or L2TP peer, who admitted the user, addresses, prefixes, routes, DNS, MTU, time left, counters, accounting, ignored attributes |
 | `clear pppoe session all\|device pppN\|username NAME` | Hangs up PPPoE server sessions (SIGTERM to their pppd, which sends LCP terminate and PADT); `POST /api/pppoe/sessions/clear?all=1\|device=pppN\|user=NAME` |
 | `show vpdn` | [L2TP version 2](l2tp.md): the groups, with the reason of one that does not run, refused tunnels, then tunnels and sessions |
 | `show vpdn tunnel` | Tunnels: IDs, the peer's name and address, our role (`LNS`, `LAC`), state, VRF, sessions, up time, group |
@@ -1117,6 +1129,8 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 | `show netconf-yang statistics` | Counters over all NETCONF sessions |
 | `show netconf-yang datastores` | NETCONF's locks, and whether the candidate has changes |
 | `clear netconf-yang session N` | Ends a NETCONF session: its locks are free, its unconfirmed commit is undone |
+| `show gnxi state` | Whether gNMI answers, where, and what is missing ([gnmi.md](gnmi.md)) |
+| `show gnxi state detail` | gNMI counters per method, and the open subscriptions with user, address and paths |
 | `show telemetry ietf subscription` | Telemetry subscriptions: state, update policy, receivers, filter ([restconf.md](restconf.md#model-driven-telemetry)) |
 | `show telemetry ietf subscription all` | The same |
 | `show telemetry ietf subscription all detail` | Every subscription with the reason if it is invalid, counters, last error and receivers |
@@ -1300,7 +1314,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
 | `/api/qos` | QoS class-maps, policy-maps and, per attached policy, the class counters and queue statistics and the control plane's policy (`show policy-map`, `show class-map`, `show policy-map interface`, `show policy-map control-plane`) |
 | `/api/tunnels` | Tunnel interfaces as configured and their device state, and the TCP MSS clamping counters (`show tunnel`) |
-| `/api/nat64/map` | MAP domains, and the state of the `map-e` and `nat64 map-t` interfaces (`show nat64 map-e`, `show nat64 map-t`) |
+| `/api/nat64/map` | MAP domains, and the state of the `map-e` and `nat64 map-t` interfaces (`show nat64 map-e`, `show nat64 map-t`); `inactive`: rules that lack a line, with `mode`, `domain`, `rule` (0: the basic rule) and `reason` |
 | `/api/nhrp` | NHRP per tunnel: role, mappings and shortcuts, the hubs' registration state, packet counters per type, authentication failures (`show ip nhrp`, `show dmvpn`) |
 | `/api/l2tp/clear` | POST, `?remote=A.B.C.D` optional: `clear l2tp` |
 | `/api/nhrp/clear` | POST, `?interface=NAME` optional: `clear ip nhrp` |
@@ -1347,6 +1361,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/track` | Track objects: configuration, `up`, `changes`, `last_change`, `pending` and `pending_at` for a change a delay holds back, the operation's latest result, `tracked_by` |
 | `/api/mpls` | LDP discovery, neighbors, bindings, the label forwarding table (each entry with `owner` `ldp`, `vrf` or `bgp`, and for BGP `rd` and `not_installed`), `label_allocation`, `kernel` and `kernel_reason`, `label_space` (every label and its owner) and `ttl_expired_replies`; `?prefix=P/L` adds `explain`, why that prefix has or lacks a local LDP label. Answers without LDP when BGP uses labels or `mpls bgp forwarding` is set (404 without any MPLS) |
 | `/api/mpls/forwarding` | The MPLS forwarding backend and fast path: interfaces, counters, map use, egress devices, exclusions, events; `?labels=1` adds per-label statistics (404 without any MPLS) |
+| `/api/segment-routing` | Segment routing: state, blocks, problems, prefix SIDs with labels and paths, and per IGP the nodes, links and adjacency SIDs |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
@@ -1377,6 +1392,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/vpdn` | L2TP version 2: `groups` (`problem`: why one does not run), `tunnels` with their `sessions`, `listen`, `counters` |
 | `/api/vpdn/clear` | `POST ?all=1`, `?tunnel=ID`, `?tunnel=ID&session=ID` or `?user=NAME`: closes them, answers `{"cleared": N}` |
 | `/api/pppoe/sessions` | PPPoE server sessions: `interface`, `device`, `user`, `address`, `mac`, `pid`, `since`, `uptime_seconds` |
+| `/api/ppp/sessions` | PPP users that method lists admit: `lines` (servers), `sessions`, `failures` (refused logins, 32 at most), `logins_waiting` |
 | `/api/pppoe/sessions/clear` | `POST ?all=1`, `?device=pppN` or `?user=NAME`: hangs the sessions up, answers `{"cleared": N}` |
 | `/api/pki/trustpoints` | Trustpoints with enrollment, key pair state, users and each certificate's subject, issuer, serial, dates, `days_left`, `status`, alternative names, key and fingerprint |
 | `/api/pki/crls` | The cache of revocation lists and OCSP answers (`show crypto pki crls`) |
@@ -1483,6 +1499,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/snmp` | SNMP agent status and counters (`show snmp`), with `informs` (`sent`, `acknowledged`, `failed`, `retries`, `dropped`, `pending`) once one was sent; 404 when no community or user is configured |
 | `/api/sflow` | `show sflow`: `running`, `collector`, `vrf`, `port`, `agent_ip`, `sampling_rate`, `poll_interval`, `max_header`, `datagrams`, `flow_samples`, `counter_samples`, `send_errors`, `error`, `data_sources` (`interface`, `ifindex`, `samples`, `error`) |
 | `/api/restconf` | `show restconf`: `enabled`, `https`, `listen`, `yang_modules`, `open_streams`. RESTCONF itself is under `/restconf` ([restconf.md](restconf.md)) |
+| `/api/gnmi` | `show gnxi state`: `enabled`, servers with ports, `listeners`, `connections`, `methods` with counters, `subscribers` (paths without keys) |
 | `/api/netconf` | `show netconf-yang`: `enabled`, `ssh_port`, `ssh_server`, `candidate_datastore`, `candidate_modified`, `sessions`, `locks`, `counters`, `capabilities` |
 | `POST /api/netconf/clear?session=N` | `clear netconf-yang session` |
 | `POST /api/netconf/session` | The session behind the SSH server: an upgraded connection, on the local socket only |

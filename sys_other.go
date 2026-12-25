@@ -24,6 +24,18 @@ func claimRoute(*Route, uint32) bool                       { return true }
 func kernelPPPoE() string                                  { return "" }
 func killPPPD(int) error                                   { return errNotLinux } // pppoe_server.go
 
+// ppp_aaa_linux.go
+type noPPP struct{}
+
+func newPPPKernel() pppKernel                             { return noPPP{} }
+func (noPPP) Listen() (net.PacketConn, error)             { return nil, errNotLinux }
+func (noPPP) PID(string) int                              { return 0 }
+func (noPPP) Alive(int) bool                              { return false }
+func (noPPP) Hangup(int) error                            { return errNotLinux }
+func (noPPP) Index(string) int                            { return 0 }
+func (noPPP) LowerMTU(string, int) error                  { return errNotLinux }
+func (noPPP) Counters(string) (in, out espUsage, ok bool) { return }
+
 // vpdn_linux.go: without a kernel for it, no vpdn-group runs
 type noVPDN struct{}
 
@@ -118,7 +130,9 @@ func newMPLSDataplane() (mplsDataplane, error) { return nil, errNotLinux }
 
 func newLDPNet() ldpNet { return nil }
 
-func startTTLResponder([]string, netip.Addr, func(uint32) (lfibEntry, bool), map[uint32]string, *atomic.Uint64) (func(), error) {
+func mplsKernelLabels(SRBlock) ([]uint32, error) { return nil, errNotLinux }
+
+func startTTLResponder(func(string) bool, netip.Addr, func(uint32) (lfibEntry, bool), map[uint32]string, *atomic.Uint64) (func(), error) {
 	return nil, errNotLinux
 }
 

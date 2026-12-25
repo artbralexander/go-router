@@ -371,6 +371,9 @@ func pmRouterPorts(c *Config) map[pmPortKey]string {
 	if c.Web != nil {
 		add("tcp", c.Web.port(), "web")
 	}
+	if c.GNMI.secure() {
+		add("tcp", c.GNMI.tlsPort(), "gnmi")
+	}
 	if c.PortMap != nil {
 		add("tcp", c.PortMap.httpPort(), "upnp")
 	}

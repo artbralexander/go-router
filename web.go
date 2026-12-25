@@ -84,6 +84,7 @@ func (r *Router) webMux() http.Handler {
 	r.registerCfgSyncAPI(mux)   // HA: push and pull change the configuration (cfgsync_unit.go)
 	r.registerCLIHostAPI(mux)   // roles: the CLI of restricted users (cli_host.go)
 	r.registerNetconfAPI(mux)   // NETCONF: status, and the session behind sshd (netconf_unit.go)
+	r.registerGNMIAPI(mux)      // gNMI: status (gnmi_unit.go)
 	r.registerAAAAPI(mux)       // AAA area: sessions, servers, lockouts (aaa_session.go)
 	registerOpenAPI(mux)        // the description of all of them (openapi.go)
 	return mux

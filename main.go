@@ -28,6 +28,7 @@ type Router struct {
 	// forwarding on, restored when it is turned off (the "forwarding" unit).
 	fwdSaved    map[string]string
 	access      accessDHCP                  // v6access.go
+	gnmi        atomic.Pointer[gnmiServer]  // gnmi.go
 	l3mdevSaved map[string]string           // l3mdev.go
 	inventory   func() ([]ifaceView, error) // optional inventory provider
 
@@ -60,6 +61,7 @@ type Router struct {
 	l2vpn      *L2VPN
 	mfwd       *mplsFwd    // the label table and the forwarding backend
 	labels     *labelSpace // the one MPLS label space (label_alloc.go)
+	sr         *SR         // segment routing (sr.go)
 	// MPLS without LDP (mpls_bgp.go): the kernel forwards labelled packets,
 	// why not, the interfaces BGP's labelled packets arrive on, the VRFs' VPN
 	// labels, BGP's label table
@@ -413,6 +415,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		bgpLabelKick: make(chan struct{}, 1)}
 	r.st.vrfNums = vrfNums
 	saveVRFNumbers(cfg.API, vrfNums)
+	r.sr = newSR(r.labels, r.mrib, mplsFwdLDP{r.mfwd})
 	vppdp.mirrorAdded = r.vppMirrorAdded
 	r.l2share.open1 = func() (l2Dataplane, error) { // VPP next to the kernel (vpp_l2_dp.go)
 		k, err := newL2Dataplane()
@@ -856,6 +859,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerIPsecAPI(mux)     // IPsec: SAs and "clear crypto" (ipsec_run.go)
 	r.registerPPPServerAPI(mux) // PPPoE server sessions (pppoe_server.go)
 	r.registerVPDNAPI(mux)      // L2TP version 2 (vpdn_run.go)
+	r.registerPPPAPI(mux)       // ppp_aaa_unit.go
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths
 		if r.bgp != nil && r.bgp.mesh != nil {
@@ -923,6 +927,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerPIMAPI(mux)  // multicast (pim_unit.go)
 	r.registerMSDPAPI(mux) // multicast (pim_unit.go)
 	mux.HandleFunc("/api/dataplane", r.handleVPP)
+	r.registerSRAPI(mux) // segment routing (sr_unit.go)
 	mux.HandleFunc("/api/mpls/forwarding", func(w http.ResponseWriter, req *http.Request) {
 		if !r.mplsConfigured() {
 			http.Error(w, "mpls not configured", 404)

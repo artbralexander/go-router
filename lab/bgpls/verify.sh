@@ -52,6 +52,22 @@ section ours "what r1 distributes, as FRR and r2 read it" && {
 	done
 	check "FRR ignored nothing" bash -c '! docker logs ls-frr 2>&1 | grep -iE "BGP-LS.*(malformed|invalid|unknown|mismatch)|treat-as-withdraw"'
 }
+section sr "segment routing (RFC 9085)" && {
+	n1="[N[c65000][a0.0.0.0][r10.88.0.2]]"; n3="[N[c65000][a0.0.0.0][r10.88.0.3]]"
+	list() { fetch && says "$3" python3 ls.py list "$T/$1" "$2"; } # list ROUTER INSTANCE PATTERN
+	wait_for 60 "OSPF: FRR reads r1's global block" attr frr "[V][O][I0x1]$n1" sr_capabilities '^16000-23999$'
+	wait_for 30 "and its prefix SID" attr frr "[T][O][I0x1]$n1[P[o0x01][p10.88.100.2/32]]" prefix_sid '^index 2 algorithm 0 flags none$'
+	wait_for 60 "FRR's global block, as r1 distributes it" attr r2 "[V][O][I0x1]$n3" sr_capabilities '^16000-19999$'
+	wait_for 30 "its local block" attr r2 "[V][O][I0x1]$n3" sr_local_block '^5000-5999$'
+	wait_for 30 "its prefix SID" attr r2 "[T][O][I0x1]$n3[P[o0x01][p10.88.100.3/32]]" prefix_sid '^index 3 algorithm 0'
+	wait_for 30 "its SIDs for the neighbors on the LAN" list r2 1 '^\[E\]\[O\]\[I0x1\]\[N\[c65000\]\[a0.0.0.0\]\[r10.88.0.3.*adjacency_sid='
+	wait_for 30 "r1's adjacency SID on the point-to-point link" attr r2 "[E][O][I0x1]$n1[R[c65000][a0.0.0.0][r10.88.0.4]][L[i10.88.2.2][n10.88.2.4]]" adjacency_sid '^label [0-9]+ weight 0 flags V,L$'
+	wait_for 30 "r1's mapping server entry" attr r2 "[T][O][I0x1]$n1[P[p10.88.200.0/32]]" prefix_sid_range '^size 16 flags none: index 200 algorithm 0 flags M$'
+	wait_for 30 "FRR made such attributes itself" list r1 0 'sr_capabilities=16000-19999'
+	wait_for 30 "GoBGP reads capabilities, algorithms and local block" says 'SRGB Ranges: 16000:24000.*SR Algorithms: \[0\].*SR LocalBlock.*15000:16000' gob global rib -a ls
+	# not its prefix SIDs: GoBGP 4.12's CLI prints them only for a prefix that has IGP flags too
+	wait_for 30 "and the adjacency SIDs" says 'Adjacency SID: [1-9]' gob global rib -a ls
+}
 section theirs "FRR's own routes" && {
 	wait_for 60 "r1 has FRR's OSPF and IS-IS databases (instance 0)" count r1 0 -gt 10
 	wait_for 30 "the same objects and values as in FRR" same frr 0
@@ -116,6 +132,14 @@ section isis "IS-IS" && {
 	for o in '\[V\]\[L2\]\[I0x3\]\[N\[c65000\]\[s0000.0000.0003.00\]\]' '\[E\]\[L2\]\[I0x3\].*\[s0000.0000.0003.00\]\]\[R' '\[T\]\[L2\]\[I0x3\].*\[p10.88.100.3/32\]' '\[T\]\[L2\]\[I0x3\].*\[p2001:db8:100::3/128\]'; do
 		wait_for 30 "FRR's part of the level: $o" says "$o" go r2 "show bgp link-state link-state"
 	done
+	i1="[N[c65000][s0000.0000.0002.00]]"; i3="[N[c65000][s0000.0000.0003.00]]"
+	attr2() { isisr2 >/dev/null; says "$3" python3 ls.py attr "$T/r2" "$1" "$2"; }
+	list2() { isisr2 >/dev/null; says "$1" python3 ls.py list "$T/r2" 3; }
+	wait_for 30 "FRR's global block" attr2 "[V][L2][I0x3]$i3" sr_capabilities '^20000-23999 flags I,V$'
+	wait_for 30 "FRR's SID, IPv4" attr2 "[T][L2][I0x3]$i3[P[p10.88.100.3/32]]" prefix_sid '^index 3 algorithm 0 flags'
+	wait_for 30 "and IPv6" attr2 "[T][L2][I0x3]$i3[P[p2001:db8:100::3/128]]" prefix_sid '^index 103 algorithm 0 flags'
+	wait_for 30 "its SIDs for the neighbors on the LAN" list2 '^\[E\]\[L2\]\[I0x3\]\[N\[c65000\]\[s0000.0000.0003.00.*lan_adjacency_sid=label [0-9]+ neighbor 0000.0000.000[24] '
+	wait_for 30 "r1's mapping server entry, which claims no route" attr2 "[T][L2][I0x3]$i1[P[p10.88.200.0/32]]" prefix_sid_range '^size 16 flags none: index 200 '
 	wait_for 30 "GoBGP reads the nodes and the pseudonode" says "ISIS-L2:3" gob global rib -a ls
 	goconf r1 "router isis" "no distribute link-state" "router bgp 65000" "no neighbor 10.88.1.3 shutdown" >/dev/null
 	wait_for 90 "no longer distributed, and FRR's session is back" same frr 1

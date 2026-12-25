@@ -180,6 +180,7 @@ give each direction its own key; `hex` takes binary keys. Keys are hidden in
 | `lifetime SECONDS` | 86400 | of the IKE SA (120-86400) |
 | `dpd SECONDS RETRY periodic\|on-demand` | `dpd 30 5 periodic` | after that much silence ask the peer, five times at the retry interval, then give up and negotiate anew. `on-demand` asks only when packets went out and nothing came back. `no dpd` turns it off |
 | `nat force-encap` | off | ESP in UDP even without a NAT, for a path that drops ESP |
+| `mobike` | off | remote access clients keep their session when they [change networks](#clients-that-change-networks) |
 
 Several identities behind one address, or `any`: with a pre-shared key, `any` accepts
 whoever has the key, and with certificates **whoever has a certificate of the CA**. Name
@@ -621,6 +622,45 @@ to client goes through the router, if `route set` allows it, and through its fir
 Packets for a pool address that nobody has are dropped on the interface; they do not follow
 the default route. While the interface is shut or being made, guard routes do the same.
 
+#### Clients that change networks
+
+A phone that goes from Wi-Fi to the mobile network gets another address, and its session
+normally ends there: it has to connect anew. With `mobike` in the IKEv2 profile (RFC 4555)
+the session goes on, with the same address inside and the same keys:
+
+```
+crypto ikev2 profile CLIENTS
+ mobike
+```
+
+It is off by default, needs a client that offers it (strongSwan does unless told otherwise;
+the clients of Apple, Android and Windows are said to, untested here), and works for
+clients of a Virtual-Template only. Turning it on or off disconnects the clients once.
+`show crypto ikev2 sa detailed` has a line `MOBIKE: in use, changes of address: N`, and the
+log says `ipsec client moved` with both addresses.
+
+- **A new address is not believed at once.** The client's message is authenticated, but
+  the address in the IP header is not. The router first sends a random number to the new
+  address, and moves the traffic only when the client has sent it back. So nobody on the
+  path can turn a client's traffic toward somebody else.
+- Until then, and while the client has no network at all, packets for it go to the old
+  address or are lost; never in clear. A client that comes back only after dead peer
+  detection has given up (with `dpd 30 5` after about a minute) has to connect anew.
+- **The client** may send in clear while it moves. strongSwan takes its routes into the
+  tunnel away for a moment, and what a program sends then follows the default route (seen
+  in the lab: one packet per move at 20 a second). The router cannot prevent that; on the
+  client, an `unreachable` route for the networks behind the tunnel does.
+- NAT is detected again on every path, so ESP changes between UDP and plain by itself.
+- The router does not follow a changed NAT port by itself any more, as it does without
+  MOBIKE: the client has to notice and say so. Clients do that when they send keepalives
+  or their own dead peer detection.
+- Somebody on the path who copies a client's message and sends it on from a false address,
+  before the client's own arrives, can end that session (not read or redirect it). Who can
+  do that can also drop its packets.
+- Not supported: a change between IPv4 and IPv6 outside, another address of the router, and
+  moves of the router itself. The router then answers `UNACCEPTABLE_ADDRESSES` or not at
+  all, and the client connects anew.
+
 **Guessing passwords.** A refusal takes two seconds, an address may have 16 unfinished
 negotiations, a client two minutes for its login. With `aaa local authentication attempts
 max-fail N` a local user is locked out after N wrong passwords, until `clear aaa local user
@@ -879,7 +919,26 @@ tunnel. Two remedies:
 - a discard route behind the real one: `ip route 10.2.0.0 255.255.0.0 Null0 250`
 - a front-door VRF (above), so that the inside has no other way out.
 
-**Stopping the router.** When the daemon stops for a restart or upgrade, or a tunnel's
+**Stopping the router.** Whenever IPsec ends (a full stop, a restart, an upgrade, or the last
+tunnel removed), the peers are told: each IKE SA is deleted in an exchange with the peer,
+and the message is sent once more after 2 seconds if no answer came. The stop waits for the
+answers, 2.5 seconds at most; with peers that answer it takes a fraction of a second. The
+router says this at a restart too, because a peer that was not told keeps sending into SAs
+that nobody has any more. Measured with strongSwan (liveness check every 30 seconds, its
+own retransmission times), the router away for 3 or 45 seconds, and the peer's side sending:
+
+| | Traffic is back after the router's start |
+|---|---|
+| peer told | 1 to 3 seconds |
+| peer not told | not within 2 minutes |
+
+What the peer does next is its own configuration. A peer that connects again at once finds
+nobody until the router is back, and must keep trying: in strongSwan `start_action = trap`
+does with the next packet, `start` needs `keyingtries = 0` for a longer absence. A phone or
+laptop shows the connection as ended and connects again only if it is set to (strongSwan:
+`close_action = start`; "connect on demand" elsewhere).
+
+When the daemon stops for a restart or upgrade, or a tunnel's
 device has to be made again, the tunnel interfaces (and the VRFs they are in) stay, without
 SAs, and `unreachable` routes ("guards", `ip route show proto 171`) stand behind every
 route through a tunnel until three minutes after the start. A guard goes earlier when a
@@ -926,6 +985,7 @@ or contents.
 | "the address ... is in use by user ...", "belongs to ...", "is the router's own" | [who gets an address](#a-users-own-address) that several want |
 | "what the RADIUS server grants cannot be used" | an attribute in the server's answer is malformed; the message names it |
 | "no ip local pool ... for user" | `Framed-Pool` or `attribute type addr-pool` names a pool that is not configured |
+| the client asks for the password again after a change of network | `mobike` in the profile; `show crypto ikev2 sa detailed` says whether the client agreed to it |
 | no answer | UDP 500 and 4500 on the path and at the peer; the peer's address |
 | `NO_PROPOSAL_CHOSEN` in IKE_SA_INIT | the IKE proposals: encryption, hash and group must have one combination in common |
 | `NO_PROPOSAL_CHOSEN` for the IPsec SA | the transform sets; PFS (a peer may accept the first SA and refuse the rekeying) |
@@ -1022,6 +1082,12 @@ itself. Other vendors are untested.
 - **Accounting** ([vpn_acct.go](../vpn_acct.go)): a session's totals are the counters of its
   ESP SAs in the kernel plus those of the SAs that are gone, which are read when an SA is
   deleted. The engine puts records into a queue; a goroutine per list sends them.
+- **MOBIKE** ([ike_mobike.go](../ike_mobike.go)): while a new address is tested, only IKE
+  uses it (`ikeSA.trying`). The kernel cannot change the addresses of an SA, so each is
+  read, removed and made again with its replay window, counters and age; the outbound
+  sequence number skips 4096, for packets that another CPU sent after the reading, since
+  a number that is used twice would repeat a nonce of AES-GCM. The order is inbound SAs,
+  policies, outbound SAs; a packet that finds no SA in between is dropped.
 - **Rekeying loses nothing.** The new inbound SA is installed before the peer can use it.
   The end that answers a rekey goes on sending on the old SA until it has evidence that
   the other end has the new one (a delete of the old, or traffic). If both ends rekey at
@@ -1038,7 +1104,7 @@ itself. Other vendors are untested.
 - **The outer packet has mark 0**, so rules for policy routing or multi-WAN that mark the
   inner packet do not route the outer one.
 - An SA in the kernel expires five minutes after its lifetime even without a daemon.
-- Messages are parsed only after the cheap checks (known peer address, SPI, message ID in
+- Messages are parsed only after the cheap checks (known peer address, except with MOBIKE, SPI, message ID in
   the window), and nothing unauthenticated changes a running SA. Authentication data is
   compared in constant time.
 
@@ -1051,8 +1117,9 @@ itself. Other vendors are untested.
 - For crypto maps: IKEv1, an inside in another VRF than the outside, IPv4 traffic over IPv6
   peers and the reverse, port ranges, a host name as the peer, several networks in one SA
   (`set security-policy limit`, `level per-host`), GDOI.
-- For remote access: MOBIKE (a client that changes networks connects anew), the router as a
-  client, `route set access-list`. Of a single user's own attributes: networks
+- For remote access: MOBIKE for a client that changes between IPv4 and IPv6 outside
+  or comes to another address of the router, the router as a client,
+  `route set access-list`. Of a single user's own attributes: networks
   (`ipsec:route-set`), access lists (`Filter-Id`), a prefix for the network behind a client
   (`Delegated-IPv6-Prefix`, `Framed-Route`), and `aaa authorization user ... list` that asks
   a RADIUS server about clients with a certificate or a pre-shared key.

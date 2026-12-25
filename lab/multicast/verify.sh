@@ -4,7 +4,7 @@
 #
 # Run from the repo root in Git Bash, in your private Docker daemon, after the lab image is
 # built (docker compose build gorouter):  bash lab/multicast/verify.sh [SCENARIO...]
-#   scenarios: rp bsr hash autorp anycast msdp assert vrf groups proxy rp6 bsr6 embedded6 vrf6 (default: all)
+#   scenarios: rp bsr hash autorp anycast msdp assert vrf groups proxy rp6 bsr6 embedded6 vrf6 bidir bidir6 (default: all)
 # KEEP=1 leaves the container for debugging. BGPROUTER_BIN: test this Linux binary instead of
 # the one in the lab image.
 set -u
@@ -20,6 +20,15 @@ if [ -n "${BGPROUTER_BIN:-}" ]; then
 else
 	docker run --rm --entrypoint cat bgplab-gorouter /usr/local/bin/bgprouter | docker exec -i "$c" sh -c 'cat > /usr/local/bin/bgprouter' || exit 2
 fi
-for f in inside.sh v6.sh mc.py; do docker exec -i "$c" sh -c "cat > /$f" < "$f"; done
+for f in inside.sh v6.sh bidir.sh mc.py; do docker exec -i "$c" sh -c "cat > /$f" < "$f"; done
+# bidirectional PIM is tested against pimbd; without internet that scenario is skipped
+if [[ " ${*:-bidir6} " = *" bidir6 "* ]]; then
+	if docker build -q --build-arg FRR="$frr" -t bgplab-pimbd - <pimbd/Dockerfile >/dev/null 2>/tmp/pimbd-build.$$; then
+		docker run --rm --entrypoint tar bgplab-pimbd c -C /out . | docker exec -i "$c" tar x -C /
+	else
+		echo "pimbd was not built: $(tail -2 /tmp/pimbd-build.$$)"
+	fi
+	rm -f /tmp/pimbd-build.$$
+fi
 docker exec "$c" chmod +x /usr/local/bin/bgprouter
 docker exec -e ASSERT="${ASSERT:-}" "$c" bash /inside.sh "$@"
