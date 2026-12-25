@@ -23,9 +23,10 @@ import (
 func fuzzBabel(b []byte) { parseBabel(b, netip.MustParseAddr("fe80::1")) }
 
 // FRR's babeld ignores a retraction that comes without a router-id, or an IPv4 one without a
-// next hop, and keeps the route: every packet that starts with one must have both.
+// next hop, and keeps the route: every packet that starts with one must have both. babeld takes
+// the sequence number of a router-id it does not know from a retraction too, so it must be ours.
 func TestBabelRetractionHasIDAndNextHop(t *testing.T) {
-	r := &Babel{id: babelID{9}, table: map[netip.Prefix]*babelEntry{}}
+	r := &Babel{id: babelID{9}, seqno: 59925, table: map[netip.Prefix]*babelEntry{}}
 	i := &babelIf{sent: map[netip.Prefix]bool{}}
 	i.V4 = []netip.Prefix{pfx("10.0.0.1/24")}
 	p := &babelPacker{max: 512}
@@ -49,6 +50,9 @@ func TestBabelRetractionHasIDAndNextHop(t *testing.T) {
 			got++
 			if v.ID != r.id || v.NextHop != ip("10.0.0.1") {
 				t.Fatalf("retraction of %s with router-id %v, next hop %s", v.Prefix, v.ID, v.NextHop)
+			}
+			if v.Seqno != r.seqno {
+				t.Fatalf("retraction of %s with sequence number %d", v.Prefix, v.Seqno)
 			}
 		}
 	}

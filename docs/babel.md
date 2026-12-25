@@ -176,7 +176,9 @@ program with the kernel protocol number 42 (babel) in the same table: do not run
 
 A router that is stopped retracts its routes. Retractions carry a router-id and, on
 interfaces with an IPv4 address, a next hop, which RFC 8966 does not ask for: FRR's babeld
-ignores one without them and would keep the dead route until it expires. `show ip protocols` lists the instance, `clear
+ignores one without them and would keep the dead route until it expires. They carry the
+router's current sequence number as well: babeld starts its record of a new router-id with the
+number of the first update it hears, a retraction included. `show ip protocols` lists the instance, `clear
 babel neighbors [IF]` forgets the neighbors and finds them again.
 
 ## Dataplanes, firewall and monitoring

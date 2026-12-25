@@ -423,7 +423,9 @@ func (r *Babel) send(i *babelIf, to netip.Addr, f func(*babelPacker)) {
 // case. direct: a neighbor has asked for this prefix, split horizon does not matter.
 func (r *Babel) announce(i *babelIf, p netip.Prefix, force, direct bool) (u babelOut, ok bool) {
 	e := r.table[p]
-	u = babelOut{Prefix: p, ID: r.id, Metric: babelInfinity, Interval: i.updateCS()}
+	// The sequence number of a retraction means nothing in RFC 8966, but babeld opens its entry
+	// for a new router-id with it: with 0, half of all later numbers would look older to it.
+	u = babelOut{Prefix: p, ID: r.id, Seqno: r.seqno, Metric: babelInfinity, Interval: i.updateCS()}
 	if p.Addr().Is4() && len(i.V4) > 0 {
 		u.NextHop4 = i.V4[0].Addr()
 	}
