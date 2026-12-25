@@ -78,11 +78,6 @@ func (d *mvFake) SetSend(_ uint32, k sgKey, c []uint32) error {
 		delete(d.send, k)
 		return nil
 	}
-	for _, id := range c {
-		if _, ok := d.copies[id]; !ok {
-			_ = id // the program counts it as dropped
-		}
-	}
 	d.send[k] = c
 	return nil
 }
@@ -109,6 +104,7 @@ func newMVSim(t *testing.T, n int, v6 bool) *mvSim {
 			has: map[*mvSimPE]map[nlri]*bgpPath{}, down: map[netip.Addr]bool{},
 			dp: &mvFake{labels: map[uint32][2]uint32{}, copies: map[uint32]pwTxValue{}, send: map[sgKey][]uint32{}, take: map[sgKey]mvTake{}, wrong: map[sgKey]uint64{}}}
 		pe.b, _, _ = policyBGP(t, &PolicyConfig{}, NeighborConfig{})
+		pe.b.rtcVRF(map[uint64]bool{imp: true}, 1) // the VRF's import, as vrf.go does
 		rd, _ := parseRD(fmt.Sprintf("65000:%d", i+1))
 		plan := &mvPlan{PE: pe.addr, ASN: 65000, VRFs: []mvVRFPlan{{Name: "RED", Num: uint16(i + 1), Table: mvSimTable, RD: rd, Imp: []uint64{imp}, Exp: []uint64{imp}}}}
 		plan.VRFs[0].Fam[b2i(v6)] = &mvFamPlan{Joins: 1000, Sources: 1000}

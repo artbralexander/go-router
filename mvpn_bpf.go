@@ -180,9 +180,10 @@ func mvTxProgram(tx, nh int) *bpfAsm {
 	a.jK(bpfJGE, r8, mvMaxCopies, "drop") // sent to all: the packet itself goes nowhere
 	a.ldx(bpfW, r1, r9, mvTxCount)
 	a.jX(bpfJGE, r8, r1, "drop")
-	a.movX(r1, r8)
-	a.lshK(r1, 2)
-	a.addX(r1, r9)
+	a.movX(r2, r8)
+	a.lshK(r2, 2)
+	a.movX(r1, r9)
+	a.addX(r1, r2)
 	a.ldx(bpfW, r1, r1, mvTxNHs)
 	a.addK(r8, 1)
 	a.stx(bpfW, rFP, mvNH, r1)

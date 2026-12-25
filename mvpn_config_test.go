@@ -60,7 +60,7 @@ func TestMVPNConfig(t *testing.T) {
 		}
 	}
 	// nothing is on by itself
-	if p, idle := planMVPN(afParse(t, "vrf definition RED\n rd 65000:1\n")); p != nil || idle != nil {
+	if p, idle := planMVPN(afParse(t, "router-id 10.0.0.1\nvrf definition RED\n rd 65000:1\nrouter bgp 65000\n")); p != nil || idle != nil {
 		t.Errorf("a plain VRF: %+v %+v", p, idle)
 	}
 	if _, err := parseIOS(strings.Replace(mvTestConfig, "joins 50", "joins 10001", 1)); err == nil {
@@ -165,7 +165,7 @@ func TestMVPNVPPLabels(t *testing.T) {
 // Typed in a terminal: the submode is left with exit-address-family, and "no" takes the
 // lines back.
 func TestMVPNTyped(t *testing.T) {
-	r := newE2ERig(t, "router-id 10.0.0.1\nvrf definition RED\n rd 65000:1\nend\n")
+	r := newE2ERig(t, "router-id 10.0.0.1\nvrf definition RED\n rd 65000:1\nrouter bgp 65000\nend\n")
 	r.mustApply(t, "vrf definition RED", "address-family ipv4", "mdt auto-discovery ingress-replication", "mdt default ingress-replication",
 		"mdt limit joins 50", "exit-address-family", "route-target both 65000:100", "end")
 	c := r.r.config()

@@ -175,6 +175,9 @@ func TestMVPNKernel(t *testing.T) {
 			t.Errorf("no copy with labels %v: %q", l, slices.Collect(maps.Keys(seen)))
 		}
 	}
+	if pwTestExpect(dst, marker, 2*time.Second) == nil { // it has passed the filter that changes now
+		t.Error("the packet of the wire check did not arrive")
+	}
 	if c := dp.CopyCounters(1); c.TxPackets != 5 {
 		t.Errorf("copy counters %+v", c)
 	}
