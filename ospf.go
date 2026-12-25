@@ -95,6 +95,7 @@ type OSPF struct {
 	lastWatch time.Time
 	openSock  func(*ifaceInfo) (pktConn, error)
 	resolve   func(name, addr string) (*ifaceInfo, error)
+	carrier   igpLinks                    // igp_linkdown.go
 	links     lateIfaces[string, pktConn] // resolve and openSock, without waiting (late_iface.go)
 	scans     late[struct{}, []ifAddr]    // qol.scan
 }
@@ -226,6 +227,9 @@ func (o *OSPF) initIface(ctx context.Context, ic OSPFIfaceConf) (*ospfIface, err
 		}
 		return nil, err
 	}
+	if o.carrier.fails(info.Index) {
+		return fail(noLink(info))
+	}
 	if passive(info) != (conn == nil) {
 		return fail(errNotYet) // that changed while the socket was being opened
 	}
@@ -299,7 +303,7 @@ func (o *OSPF) watchIfaces() {
 		if i.virtual() {
 			continue
 		}
-		info, err := o.links.look(ospfKey(i.cfg), func() (*ifaceInfo, error) { return o.resolve(i.cfg.Name, i.cfg.Address) })
+		info, err := lookAttached(&o.carrier, i.ifc, &o.links, ospfKey(i.cfg), func() (*ifaceInfo, error) { return o.resolve(i.cfg.Name, i.cfg.Address) })
 		if err == errNotYet {
 			continue
 		}
@@ -320,7 +324,7 @@ func (o *OSPF) watchIfaces() {
 			}
 			continue
 		}
-		o.log.Warn("interface changed or gone", "if", i.ifc.Name, "err", err)
+		o.log.Log(context.Background(), missLevel(err), "interface changed or gone", "if", i.ifc.Name, "err", err)
 		o.detach(i)
 		o.pending = append(o.pending, i.cfg)
 	}
@@ -329,8 +333,8 @@ func (o *OSPF) watchIfaces() {
 	for _, ic := range o.pending {
 		i, err := o.initIface(o.ctx, ic)
 		if err != nil {
+			o.asking = o.carrier.unanswered(ospfKey(ic), err) || o.asking
 			if err == errNotYet {
-				o.asking = true
 				o.lastWatch = time.Time{} // see at the next tick
 			}
 			still = append(still, ic)
@@ -354,7 +358,7 @@ func (o *OSPF) Run(ctx context.Context) error {
 	for _, ic := range o.cfg.Interfaces {
 		i, err := o.initIface(ctx, ic)
 		if err != nil {
-			o.log.Log(context.Background(), notReadyLevel(err), "interface not ready, will retry", "if", ifLabel(ic.Name, ic.Address), "err", err)
+			o.log.Log(context.Background(), missLevel(err), "interface not ready, will retry", "if", ifLabel(ic.Name, ic.Address), "err", err)
 			o.pending = append(o.pending, ic)
 			o.asking = o.asking || err == errNotYet
 			continue
@@ -1836,6 +1840,7 @@ func (o *OSPF) Status() OSPFStatus {
 		}
 		st.Neighbors = append(st.Neighbors, o.nbmaDownStatus(i)...) // ospf_p2mp.go
 	}
+	st.Interfaces = append(st.Interfaces, o.downIfaces()...) // igp_linkdown.go
 	for _, l := range o.lsdb {
 		st.LSDB = append(st.LSDB, o.lsaStatus(l)) // ospf_show.go
 	}

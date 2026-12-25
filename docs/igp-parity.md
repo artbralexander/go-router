@@ -56,6 +56,7 @@ have unit tests only.
 | Network types | `ip ospf network ...` | the same: broadcast, point-to-point, point-to-multipoint [non-broadcast], non-broadcast | partial: no `point-to-point dmvpn`, no `delay-reflood` |
 | NBMA neighbors | `neighbor A [poll-interval] [priority]` | the same | yes |
 | Unnumbered links | /32 on the interface | `ip unnumbered`, /32 | yes |
+| Interface loses its link | neighbors down, LSA and SPF at once | the same, always on, also on VPP ([routing.md](routing.md#a-link-that-goes-down)) | yes |
 | Hello, dead interval | `ip ospf hello-interval`, `dead-interval` | the same, with `dead-interval minimal hello-multiplier` | partial: no `dead-timer-reset` |
 | Retransmit interval and window | `ip ospf retransmit-interval`, `retransmit-window` | `ip ospf retransmit-interval` | partial: no `retransmit-window` |
 | Transmit delay | `ip ospf transmit-delay` | the same | yes |
@@ -111,6 +112,7 @@ have unit tests only.
 | Address families (RFC 5838), OSPFv3 for IPv4 | - | `router ospfv3 N`, `address-family ipv4\|ipv6 unicast [vrf NAME]` | more than FRR; [configuration](configuration.md#ospfv3-address-families) |
 | Network types | broadcast, point-to-point, point-to-multipoint | broadcast, point-to-point, point-to-multipoint [non-broadcast], non-broadcast | yes (NBMA is more than FRR) |
 | Configured neighbors | `ipv6 ospf6 neighbor X` | `ipv6 ospf neighbor X [priority\|poll-interval\|cost]` | yes |
+| Interface loses its link | neighbors down, LSA and SPF at once | the same, always on, also on VPP | yes |
 | Hello, dead interval, cost, priority, MTU check, reference bandwidth | `ipv6 ospf6 ...` | `ipv6 ospf ...` | yes |
 | Retransmit interval, transmit delay, `ifmtu` | yes | `retransmit-interval`, `transmit-delay`; the MTU is the interface's | yes |
 | Prefix suppression, LSAs kept from a neighbor | - | `prefix-suppression`, `database-filter all out` | more than FRR |
@@ -144,6 +146,7 @@ have unit tests only.
 | Metric styles | `metric-style` | the same | yes |
 | Circuit settings | metric, hello, multiplier, CSNP, priority, **per level** | the same, for both levels | partial: not per level, no `psnp-interval`, no metric 0 |
 | Three-way handshake | `no isis three-way-handshake` | always sent; not required of the neighbor | partial: cannot be turned off |
+| Interface loses its link | adjacencies down, LSP and SPF at once | the same, always on, also on VPP ([routing.md](routing.md#a-link-that-goes-down)) | yes |
 | Passive circuits | `isis passive` | `passive-interface` | yes |
 | Hello padding | `isis hello padding [during-adjacency-formation]` | on, or `isis hello-padding disable` | partial: no `during-adjacency-formation` |
 | Authentication | clear, MD5, `authenticate snp ...` | clear, HMAC-MD5, HMAC-SHA (RFC 5310) | partial: SNPs always authenticated, no key chain |

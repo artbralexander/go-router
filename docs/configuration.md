@@ -2809,8 +2809,8 @@ ipv6 router ospf 1
   change after a quiet period runs SPF START ms later; the next run comes at least HOLD
   ms after the previous one, and each further run while changes keep arriving doubles
   that wait up to MAX. After twice MAX without a run the back-off starts over. HOLD must
-  not exceed MAX. Without the command SPF runs on the engine's one-second timer, as
-  before. Small values converge faster; larger ones protect the CPU during churn (a
+  not exceed MAX. Without the command SPF runs on the engine's one-second timer, and
+  at once when [a link goes down or returns](routing.md#a-link-that-goes-down). Small values converge faster; larger ones protect the CPU during churn (a
   flapping link far away). `show ip ospf` shows the timers, the hold now in force and
   how often SPF ran.
 - **`timers throttle lsa START HOLD MAX`** (milliseconds) does the same for each LSA the

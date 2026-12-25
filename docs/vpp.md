@@ -215,10 +215,18 @@ whether VPP runs or not:
 - **Link state of the ports.** The mirror of a port keeps its carrier when the NIC loses its
   link. bgprouter subscribes to VPP's interface events (`want_interface_events`, on a
   connection of its own), and for an AF_PACKET port watches the kernel device behind it
-  ([vpp_link.go](../vpp_link.go)). A lost link then switches backup paths and repair paths
-  and resets directly connected eBGP sessions (`bgp fast-external-fallover`), as on a kernel
-  port. `show interfaces` still shows the mirror's own state. DPDK polls the link state of
+  ([vpp_link.go](../vpp_link.go)). A lost link then switches backup paths and repair paths,
+  takes the port and its subinterfaces out of OSPF and IS-IS
+  ([routing.md](routing.md#a-link-that-goes-down)), and resets directly connected eBGP sessions
+  (`bgp fast-external-fallover`), as on a kernel port. `show interfaces` still shows the mirror's own state. DPDK polls the link state of
   most NICs, so VPP can report it seconds late: configure BFD where that matters.
+- **A port's subnet that was reached another way.** While a port has no link, its subnet can
+  be a protocol's route through another port. When the link returns and that route is
+  deleted, VPP 26.10 is left with the network address as the source of its ARP requests out
+  of the port: it drops the answers, and with them the traffic to every neighbor there until
+  the neighbor asks first. bgprouter therefore deletes and adds the port's address after it
+  deletes a route to one of the port's own subnets (`resetSubnet` in
+  [vpp_link.go](../vpp_link.go)).
 - **Reconcile.** When the API connects (VPP has started or restarted), bgprouter maps
   the ports to VPP interfaces (`lcp_itf_pair_get`), sets the ports, dumps the IPv4 and
   IPv6 routes of every table it uses, and writes only the difference: routes missing or
