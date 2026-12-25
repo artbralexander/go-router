@@ -9,7 +9,7 @@
 #        .1 eth3 -- eth1 .5  x   eth2 .5 -- eth3 .4       OSPF only: 10.80.5 and 10.80.6
 #
 #   IS-IS: pe1 and p2 are bgprouter, p1 and pe2 FRR, which computes algorithms with the IGP
-#   metric only. OSPFv2: FRR has no flexible algorithms there (freeRtr reads neither
+#   metric only, and only in level 1: isisd 10.2 looks for definitions in no other level. OSPFv2: FRR has no flexible algorithms there (freeRtr reads neither
 #   definitions nor SIDs of them), so the four are bgprouter, in two areas with p1, p2 and x
 #   as border routers; x is FRR without segment routing on the shortest path of all.
 #
@@ -38,7 +38,7 @@ gapi() { ns $1 bgprouter api -a /run/fa-$1.sock "$2"; }
 gconf() { _r=$1; shift; { echo "configure terminal"; for _l; do echo "$_l"; done; echo end; } | ns $_r bgprouter cli -a /run/fa-$_r.sock; }
 vty() { vtysh -N $1 -c "$2"; }
 vconf() { # ROUTER LINE...: vtysh in configuration mode
-  _r=$1; shift; { echo "configure terminal"; for _l; do echo "$_l"; done; } > /tmp/vconf; vtysh -N $_r -f /tmp/vconf
+  _r=$1; shift; for _l; do echo "$_l"; done > /tmp/vconf; vtysh -N $_r -f /tmp/vconf
 }
 diags=0
 diag() {
@@ -108,7 +108,7 @@ go_cfg() { # NAME
     echo "  address-family ipv6"; echo "   2001:db8::$_n/128 index 10$_n range 1"
     echo "  address-family ipv6 algorithm 129"; echo "   2001:db8::$_n/128 index 190$_n range 1"
   }
-  if [ $IGP = isis ]; then echo "router isis"; echo " net 49.0001.0000.0000.000$_n.00"; echo " hostname $1"
+  if [ $IGP = isis ]; then echo "router isis"; echo " net 49.0001.0000.0000.000$_n.00"; echo " hostname $1"; echo " is-type level-1"
   else echo "router ospf 1"; echo " router-id 192.0.2.$_n"; fi
   echo " segment-routing mpls"; echo " affinity-map RED bit-position 0"
   echo " flex-algo 128"
@@ -133,7 +133,7 @@ frr_cfg() { # NAME
     return
   fi
   echo " ipv6 address 2001:db8::$_n/128"; echo " ip router isis 1"; echo " ipv6 router isis 1"; echo " isis passive"
-  echo "router isis 1"; echo " net 49.0001.0000.0000.000$_n.00"; echo " is-type level-2-only"; echo " metric-style wide"; echo " mpls-te on"
+  echo "router isis 1"; echo " net 49.0001.0000.0000.000$_n.00"; echo " is-type level-1"; echo " metric-style wide"; echo " mpls-te on"
   echo " flex-algo 129"; echo "  dataplane sr-mpls"
   # FRR can say that an algorithm uses the delay, not compute it
   [ $1 = p1 ] && { echo " flex-algo 128"; echo "  advertise-definition"; echo "  metric-type delay"; echo "  priority 200"; }
@@ -213,9 +213,9 @@ isis() {
   gconf pe1 "router isis" "flex-algo 129" "metric-type igp" >/dev/null
   wait_for 40 "and back" "[ \"\$(sid pe1 129 192.0.2.4/32)\" = '16904 eth2=16904' ]"
   gconf pe1 "router isis" "flex-algo 129" "no advertise-definition" >/dev/null
-  wait_for 20 "nobody defines 129: it stops, with the reason" "[ -z \"\$(sid pe1 129 192.0.2.3/32)\" ] && [ -z \"\$(sid p2 129 192.0.2.4/32)\" ] && gcli pe1 'show isis flex-algo 129' | grep 'Disabled: Yes (no'"
+  wait_for 20 "nobody defines 129: it stops, with the reason" "[ -z \"\$(sid pe1 129 192.0.2.3/32)\" ] && [ -z \"\$(sid p2 129 192.0.2.1/32)\" ] && gcli pe1 'show isis flex-algo 129' | grep 'Disabled: Yes (no'"
   check "the ordinary SIDs are untouched" "[ \"\$(sid pe1 0 192.0.2.4/32)\" = '16004 eth1=16004 eth2=16004' ]"
-  [ $TRAFFIC = 1 ] && check "its labels are gone from the kernel" "! ns pe1 ip -f mpls route show | grep '^169' && ! ns p2 ip -f mpls route show | grep '^169'"
+  [ $TRAFFIC = 1 ] && wait_for 10 "its labels are gone from the kernel" "! ns pe1 ip -f mpls route show | grep '^169' && ! ns p2 ip -f mpls route show | grep '^169'"
   vconf p1 "router isis 1" "flex-algo 129" "advertise-definition" "affinity exclude-any RED" >/dev/null
   wait_for 40 "FRR defines it: bgprouter follows" "[ \"\$(flex pe1 129 '.definition.router')\" = 0000.0000.0002 ] && [ \"\$(sid pe1 129 192.0.2.4/32)\" = '16904 eth2=16904' ]"
 }
@@ -226,7 +226,7 @@ ospf() {
   wait_for 30 "128, delay: to pe2 in the other area over p1" "[ \"\$(sid pe1 128 192.0.2.4/32)\" = '16804 eth1=16804' ]"
   check "its metric is the delay of the whole way" "flex pe1 128 '.prefixes[] | select(.prefix == \"192.0.2.4/32\") | .metric' | grep -xE '400[0-9]'"
   wait_for 30 "129, without RED: over p2" "[ \"\$(sid pe1 129 192.0.2.4/32)\" = '16904 eth2=16904' ]"
-  check "the shortest path is over x, which takes no part" "ns pe1 ip route show 192.0.2.4 | grep 'via 10.80.5.5'"
+  wait_for 60 "the shortest path is over x, which takes no part" "ns pe1 ip route show 192.0.2.4 | grep 'via 10.80.5.5'"
   check "back from pe2" "[ \"\$(sid pe2 128 192.0.2.1/32)\" = '16801 eth1=16801' ] && [ \"\$(sid pe2 129 192.0.2.1/32)\" = '16901 eth2=16901' ]"
   wait_for 20 "FRR keeps and floods the opaque LSAs" "vty x 'show ip ospf database opaque-area adv-router 192.0.2.1' | grep 'Opaque-Type 4' && vty x 'show ip ospf database opaque-area adv-router 192.0.2.4' | grep 'Opaque-Type 7'"
   gcli pe1 "show ip ospf flex-algo"; gcli pe1 "show ip ospf topology flex-algo 128"; gcli pe1 "show ip ospf rib flex-algo 128"
@@ -267,7 +267,7 @@ ospf() {
   tshark -r /tmp/ospf.pcap -V > /tmp/ospf.txt 2>/dev/null
   check "definition: algorithm, delay, M flag" "grep -iE 'Flexible Algorithm Definition|Flex-Algo.* Definition' /tmp/ospf.txt && grep -iE 'Metric.Type.*(Delay|1)' /tmp/ospf.txt"
   check "link attributes for flexible algorithms with the delay" "grep -iE 'Application.Specific Link Attributes' /tmp/ospf.txt && grep -iE 'Delay.*2000' /tmp/ospf.txt"
-  check "the prefix metric" "grep -iE 'Flex.*Prefix Metric' /tmp/ospf.txt"
+  # the prefix metric (sub-TLV 3) is not known to Wireshark 4.4: only the unit tests read it
   check "nothing malformed" "! grep -iE 'malformed|expert info .(error|warning)' /tmp/ospf.txt"
   grep -iE 'flex|algorithm|delay' /tmp/ospf.txt | sed 's/^ *//' | sort | uniq -c | sort -rn | head -30 | sed 's/^/    /'
 }

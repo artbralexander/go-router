@@ -253,6 +253,9 @@ performance-measurement
 - **There is no fallback.** A prefix the algorithm cannot reach has no label in it, even if
   the ordinary path exists. A neighbor that takes part but advertises no label block is not
   used as a next hop either.
+- **With FRR** (seen with 10.2): isisd looks for definitions in level 1 only, so run level 1
+  (`is-type level-1`) on both sides, and it computes algorithms with the IGP metric only,
+  not with delay or TE. Its ospfd has no flexible algorithms.
 - **Traffic enters by label.** The router forwards packets that arrive with an algorithm's
   label. Its own IP routes and VPN routes keep using the ordinary SIDs, as on IOS XE;
   a policy has to choose an algorithm for them.
