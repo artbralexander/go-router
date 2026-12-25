@@ -54,9 +54,10 @@ the user's. (With `tunnel mode ipsec` the same interface serves
 [IKEv2 clients](ipsec.md#remote-access) instead. It cannot do both.)
 
 - **Users** are the `username NAME password` lines that the
-  [PPPoE server](configuration.md#pppoe-server-users-pools-and-limits) uses too. There is no
-  RADIUS for PPP sessions.
-- **The pool** limits the number of sessions. It may not contain the router's own address, or
+  [PPPoE server](configuration.md#pppoe-server-users-pools-and-limits) uses too, or come from
+  RADIUS, which can also give each his address, routes and limits: [aaa.md](aaa.md#ppp-users).
+- **The pool** limits the number of sessions, unless RADIUS or another method list admits
+  the users. It may not contain the router's own address, or
   addresses that another template or PPPoE server gives out.
 - **IPv6**: the pool must give out `/64` prefixes, one for each IPv4 address; a session's
   prefix follows its address's place in the pool. The user gets it by router advertisement.
@@ -242,8 +243,8 @@ Lab: `bash lab/test.sh l2tp` ([operations.md](operations.md#l2tp-version-2-lab))
 
 - IKEv1, and with it the built-in L2TP/IPsec clients.
 - A client in the router (`interface Virtual-PPP`, `pseudowire-class` with `l2tpv2`).
-- RADIUS for PPP users, and per-user addresses or limits.
-- IPv6 as the transport of the tunnel, prefix delegation to users, multilink PPP.
+- A speed for each user.
+- IPv6 as the transport of the tunnel, prefix delegation to users without RADIUS, multilink PPP.
 - The asyncmap is offered to PPPoE clients behind a LAC too, who must refuse it (RFC 2516):
   pppd cannot leave it out without refusing it from others.
 - Outgoing calls, and forwarding by user name or domain (`domain`, `vpdn search-order`).

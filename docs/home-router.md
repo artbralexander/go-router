@@ -34,6 +34,7 @@ Use `ppp ipv6` for IPv6CP, `ppp default-route` for defaults and
 The simplest way to give credentials is in the configuration: `username NAME password
 SECRET` on the server, `ppp chap password SECRET` on the client's dial interface (see
 [PPPoE server: users, pools and limits](configuration.md#pppoe-server-users-pools-and-limits)).
+The server can ask RADIUS instead ([aaa.md](aaa.md#ppp-users)).
 The router writes its users into a marked block of `/etc/ppp/chap-secrets` and
 `pap-secrets` and keeps the rest of those files. Entries may also be written by hand:
 
