@@ -879,7 +879,26 @@ tunnel. Two remedies:
 - a discard route behind the real one: `ip route 10.2.0.0 255.255.0.0 Null0 250`
 - a front-door VRF (above), so that the inside has no other way out.
 
-**Stopping the router.** When the daemon stops for a restart or upgrade, or a tunnel's
+**Stopping the router.** Whenever IPsec ends (a full stop, a restart, an upgrade, or the last
+tunnel removed), the peers are told: each IKE SA is deleted in an exchange with the peer,
+and the message is sent once more after 2 seconds if no answer came. The stop waits for the
+answers, 2.5 seconds at most; with peers that answer it takes a fraction of a second. The
+router says this at a restart too, because a peer that was not told keeps sending into SAs
+that nobody has any more. Measured with strongSwan (liveness check every 30 seconds, its
+own retransmission times), the router away for 3 or 45 seconds, and the peer's side sending:
+
+| | Traffic is back after the router's start |
+|---|---|
+| peer told | 1 to 3 seconds |
+| peer not told | not within 2 minutes |
+
+What the peer does next is its own configuration. A peer that connects again at once finds
+nobody until the router is back, and must keep trying: in strongSwan `start_action = trap`
+does with the next packet, `start` needs `keyingtries = 0` for a longer absence. A phone or
+laptop shows the connection as ended and connects again only if it is set to (strongSwan:
+`close_action = start`; "connect on demand" elsewhere).
+
+When the daemon stops for a restart or upgrade, or a tunnel's
 device has to be made again, the tunnel interfaces (and the VRFs they are in) stay, without
 SAs, and `unreachable` routes ("guards", `ip route show proto 171`) stand behind every
 route through a tunnel until three minutes after the start. A guard goes earlier when a

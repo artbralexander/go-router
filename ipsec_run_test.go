@@ -59,6 +59,7 @@ func TestIPsecRunnerSockets(t *testing.T) {
 	ports := map[string]map[uint16]netip.AddrPort{}
 	var pmu sync.Mutex
 	var ends []*ipsecRunner
+	var routers []*Router
 	var kern []*lockedXFRM
 	for i, a := range addrs {
 		k := &lockedXFRM{fakeXFRM: &fakeXFRM{sas: map[string]espSA{}, use: map[string]*espUsage{}, policies: map[string]ipsecPolicies{}, seen: map[string]bool{},
@@ -83,6 +84,11 @@ func TestIPsecRunnerSockets(t *testing.T) {
 		}
 		x.binder = newVRFBinder("ipsec", nil, x.open)
 		x.binder.set(svcVRFs{svcVRFDefault})
+		r := &Router{st: newUnitState(), super: newSupervisor(false), ctx: t.Context()}
+		if err := r.openIPsec(x, func() {}); err != nil {
+			t.Fatal(err)
+		}
+		routers = append(routers, r)
 		if s := x.binder.listeners(svcVRFs{svcVRFDefault}); len(s) != 1 || s[0].State != "listening" {
 			if strings.Contains(fmt.Sprint(s), "assign") {
 				t.Skip("no 127.0.0.2 here")
@@ -111,9 +117,20 @@ func TestIPsecRunnerSockets(t *testing.T) {
 	if !st.Tunnels[0].Up || st.Tunnels[0].State != "UP" || len(st.Tunnels[0].IKE[0].Children) != 1 {
 		t.Fatalf("%+v", st)
 	}
-	for _, x := range ends {
-		x.engine.Shutdown()
+	// A stop tells the peer, whose SAs end long before its liveness check: the sockets must
+	// still be open then.
+	began := time.Now()
+	routers[0].stopUnit("ipsec")
+	if n := kern[1].count(); n != 0 {
+		t.Errorf("the peer still has %d SAs: nobody told it", n)
 	}
+	if d := time.Since(began); d >= ipsecGoodbye {
+		t.Errorf("the stop took %v although the peer answered", d)
+	}
+	if len(ends[0].socks) != 0 {
+		t.Error("the sockets are still open")
+	}
+	routers[1].stopUnit("ipsec")
 	if kern[0].count()+kern[1].count() != 0 {
 		t.Error("SAs left after a shutdown")
 	}
