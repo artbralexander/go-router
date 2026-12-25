@@ -305,8 +305,8 @@ func validatePBR(c *Config) error {
 			}
 		}
 	}
-	for i, v := range c.VRFs {
-		if t := v.tableID(i); t >= pbrTableBase && t <= pbrTableBase+pbrMaxActions {
+	for _, v := range c.VRFs {
+		if t := v.Table; t >= pbrTableBase && t <= pbrTableBase+pbrMaxActions {
 			return fmt.Errorf("vrf %s: table %d is in the range of the policy routing tables", v.Name, t)
 		}
 	}
@@ -391,10 +391,8 @@ func (a pbrAction) table() uint32 { return pbrTableBase + a.Mark }
 func (a pbrAction) tag() string { return fmt.Sprintf("p%d %d", a.Policy, a.Seq) }
 
 func pbrVRFTable(c *Config, name string) uint32 {
-	for i, v := range c.VRFs {
-		if v.Name == name {
-			return v.tableID(i)
-		}
+	if t := c.vrfTable(name); t != 0 {
+		return t
 	}
 	return pbrTableMain
 }

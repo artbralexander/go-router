@@ -351,6 +351,25 @@ netconf-yang feature candidate-datastore       ! changes go through a candidate 
 
 JSON: `netconf` with `enabled`, `ssh_port` (0: 830) and `candidate_datastore`.
 
+### gNMI
+
+[gnmi.md](gnmi.md) explains it. It needs `username NAME secret PASSWORD`, not a web server.
+
+```
+gnxi                                           ! on; answers only with one of the servers below
+gnxi secure-server                             ! with TLS, port 9339
+gnxi secure-port 9340                          ! another port
+gnxi secure-trustpoint GNMI                    ! its certificate; default: self-signed
+gnxi access-class 10                           ! source addresses that may connect
+gnxi access-class ipv6 MGMT6
+gnxi vrf mgmt                                  ! answer in this VRF only; repeat for more
+gnxi server                                    ! without TLS, on 127.0.0.1 and ::1 only
+gnxi port 50051                                ! its port, default 50052
+```
+
+JSON: `gnmi` with `enabled`, `server`, `port`, `secure_server`, `secure_port`, `secure_trustpoint`,
+`access_class`, `ipv6_access_class`, `vrf` and `vrfs`.
+
 ### Alerts by webhook and e-mail
 
 `call-home` sends a message when something goes wrong and when it is over
@@ -906,7 +925,7 @@ interface Tunnel1
 | `crypto ikev2 proposal NAME` | `encryption`, `integrity`, `prf`, `group`: algorithms of the IKE SA |
 | `crypto ikev2 policy NAME` | `match fvrf NAME\|any`, `match address local A`, `proposal NAME`: which proposals where |
 | `crypto ikev2 keyring NAME` | `peer NAME` with `address`, `identity`, `pre-shared-key [local\|remote] [hex] KEY` |
-| `crypto ikev2 profile NAME` | `match identity remote`, `identity local`, `authentication local\|remote`, `keyring local`, `pki trustpoint`, `lifetime`, `dpd`, `nat force-encap` |
+| `crypto ikev2 profile NAME` | `match identity remote`, `identity local`, `authentication local\|remote`, `keyring local`, `pki trustpoint`, `lifetime`, `dpd`, `nat force-encap`, `mobike` |
 | `crypto ikev2 authorization policy NAME` | what VPN clients get: `pool`, `ipv6 pool`, `dns`, `ipv6 dns`, `def-domain`, `split-dns`, `route set remote ipv4\|ipv6` ([below](#vpn-clients)) |
 | `crypto ikev2 nat keepalive N`, `fragmentation mtu N`, `cookie-challenge N` | for all tunnels |
 | `crypto ipsec transform-set NAME ...` | `esp-gcm` or `esp-aes` with an HMAC; `esn`, `mode tunnel`, `mode transport [require]` |
@@ -1038,6 +1057,33 @@ interface Virtual-Template1
 of the pool. It has no `tunnel destination`; `interface Virtual-Template 1 type tunnel`, as
 IOS writes it, is accepted. The kernel's name of it is `vtemplateN`. Everything else is in
 [ipsec.md](ipsec.md#remote-access).
+
+A user's own address, DNS servers and time limits, from RADIUS or from an attribute list, and
+accounting:
+
+```
+aaa accounting network VPN start-stop|stop-only group radius
+aaa accounting update periodic 15        ! minutes
+aaa attribute list ALICE
+ attribute type addr 10.9.0.50           ! or: addr-pool POOL
+ attribute type addrv6 2001:db8:9::50    ! or: ipv6-addr-pool POOL
+ attribute type dns-servers 10.1.0.53 10.1.0.54
+ attribute type ipv6-dns-servers-addr 2001:db8:1::53
+ attribute type timeout 28800            ! seconds
+ attribute type idletime 1800
+ attribute type sub-qos-policy-in GOLD-UP       ! PPP users only: a policy-map for what the user sends
+ attribute type sub-qos-policy-out GOLD         ! and for what he gets
+username alice aaa attribute list ALICE
+crypto ikev2 profile CLIENTS
+ aaa authorization user eap cached       ! or: cert|psk list default
+ aaa accounting eap VPN                  ! or: cert|psk VPN, or just VPN
+```
+
+Without `aaa authorization user` nobody gets anything of his own. See
+[ipsec.md](ipsec.md#a-users-own-address), also for addresses that are taken.
+JSON: `"attribute_lists"` and `"accounting_network"` in `"aaa"`, `"aaa_attribute_list"` in a
+`"ppp_users"` entry, `"aaa_authorization_user"`, `"aaa_accounting"` and
+`"aaa_accounting_kind"` in an IKEv2 profile.
 
 ## Static routes
 
@@ -1480,6 +1526,17 @@ router bgp 65001
   network ...
   redistribute connected|static [route-map NAME]
   advertise l2vpn evpn                  ! exchange type 5 routes with MPLS labels (evpn-mpls.md)
+  export-gateway-ip                     ! name the route's next hop in its type 5 route (vrf-vpn.md)
+ exit-address-family
+ !
+ address-family l2vpn evpn
+  enable-resolve-overlay-index          ! route to the gateway named in type 5 routes (vrf-vpn.md)
+  neighbor 192.0.2.2 peer-type fabric-external ! a neighbor in another fabric (border gateway, vrf-vpn.md)
+  import vpnv4 unicast re-originate     ! send the VRFs' MPLS VPN routes into the fabric (vpnv6: IPv6)
+  domain identifier 65001:1             ! our fabric in D-PATH; "... remote": the other fabrics
+ address-family vpnv4
+  import l2vpn evpn re-originate        ! send the VRFs' EVPN routes into the MPLS VPN (also in vpnv6)
+  domain identifier 65001:3             ! the MPLS VPN in D-PATH
  exit-address-family
 ```
 
@@ -1843,7 +1900,7 @@ vrf definition NAME
  route-target both|import|export ASN:NN
  vni N                             ! EVPN L3VNI: type-5 routes (needs "l2vpn evpn" with a vtep)
  evpn host-routes                  ! install the host routes of other VTEPs (evpn-irb.md)
- table N                           ! kernel table (default 1001, 1002, ...)
+ table N                           ! kernel table (default 1001, 1002, ...: vrf-vpn.md, Table numbers)
  mpls label N                      ! per-VRF VPN label (default 1000, 1001, ...)
  import map ROUTE-MAP
  export map ROUTE-MAP
@@ -1919,6 +1976,42 @@ In JSON this is the `mpls` object: `interfaces`, `router_id`, `transport_address
 `holdtime`, `explicit_null`, `host_routes_only`, `no_propagate_ttl`, `accept_targeted`, and
 `neighbors` (each `address`, `targeted`, `password`). Changing any of these restarts MPLS
 and LDP only; other protocols keep running. [mpls.md](mpls.md) explains the behaviour.
+
+### Segment routing
+
+```
+segment-routing mpls                              ! off by default
+ global-block 16000 23999                         ! labels of prefix SIDs (SRGB), the default
+ local-block 15000 15999                          ! SRLB, the default
+ connected-prefix-sid-map
+  address-family ipv4                             ! or ipv6 (IS-IS)
+   192.0.2.1/32 index 1 range 1                   ! or: 192.0.2.1/32 absolute 16001 range 1
+  exit-address-family
+ set-attributes
+  address-family ipv4
+   sr-label-preferred                             ! use the SID's label where LDP has one too
+   explicit-null                                  ! neighbors keep a label up to this router
+  exit-address-family
+ mapping-server                                   ! SIDs for routers without segment routing
+  prefix-sid-map
+   address-family ipv4
+    198.51.100.0/32 index 200 range 50
+   exit-address-family
+!
+router isis                                       ! or router ospf N
+ segment-routing mpls
+ segment-routing prefix-sid-map advertise-local   ! send the mapping server's entries
+ segment-routing prefix-sid-map receive disable   ! ignore those of others
+interface Loopback1
+ isis prefix-attributes n-flag-clear              ! an anycast address
+ ip ospf prefix-attributes n-flag-clear
+```
+
+Every router gets its own index. Changes apply without resetting an adjacency. A label range
+that is already in use is reported by `show segment-routing mpls state` and segment routing
+waits for it. In JSON: `segment_routing.mpls`, and `segment_routing` under `isis` and `ospf`.
+[segment-routing.md](segment-routing.md) explains the commands, their defaults and how
+segment routing works next to LDP.
 
 ### LDP label allocation
 
@@ -3698,6 +3791,8 @@ ip multicast-routing vrf red                       ! an instance of its own for 
 ip pim rp-address 10.9.9.9                         ! for every group
 ip pim rp-address 10.8.8.8 group-list 239.8.0.0/16 ! or a standard access list, also without "group-list"
 ip pim vrf red rp-address 10.7.7.7                 ! every "ip pim" line takes "vrf NAME"
+ip pim bidir-enable                                ! bidirectional PIM, off by default; needed on every router
+ip pim rp-address 10.99.0.99 group-list 239.7.0.0/16 bidir ! these groups use it; "bidir" also ends rp-candidate and send-rp-announce
 ip pim ssm range 232.0.0.0/8
 ip pim join-prune-interval 60
 ip pim keep-alive-timer 210
@@ -3763,6 +3858,8 @@ ipv6 multicast-routing                             ! PIM and MLD on every IPv6 i
 ipv6 multicast-routing vrf red
 ipv6 pim rp-address 2001:db8::9                    ! for every group; "ipv6 pim vrf red ..." for a VRF
 ipv6 pim rp-address 2001:db8::8 ff3e::/16          ! or an IPv6 access list
+ipv6 pim bidir-enable                              ! bidirectional PIM; "bidir" also ends "bsr candidate rp"
+ipv6 pim rp-address 2001:db8:99::99 ff7e::/16 bidir
 no ipv6 pim rp embedded                            ! ignore RPs named by the group address (on by default)
 ipv6 pim bsr candidate bsr 2001:db8::1 126 priority 10
 ipv6 pim bsr candidate rp 2001:db8::1 group-list RPGROUPS priority 10 interval 60
@@ -3824,6 +3921,16 @@ l2vpn evpn
   suppress-arp                       ! answer ARP and ND for remote hosts here
   advertise-svi-ip                   ! advertise this router's own address in the VNI
   default-gateway advertise          ! the same, as the gateway of VTEPs that only bridge
+```
+
+Addresses that move, and one that never does ([evpn.md](evpn.md#mac-moves)):
+
+```
+l2vpn evpn
+ mac duplication limit 5 time 180 [freeze 180|permanent]   ! the defaults
+ ip duplication limit 5 time 180 [freeze 180|permanent]
+ vni 10100
+  mac-address static 0200.0000.00aa interface eth1         ! sticky in its type 2 route
 ```
 
 JSON: `fabric.anycast_gateway_mac`; `anycast_gateway` on the interface; `rd`,
@@ -4125,7 +4232,7 @@ username alice password 0 Replace-Me-1        ! PPP subscriber (CHAP and PAP), n
 ip local pool SUBS 10.20.0.10 10.20.0.73      ! FIRST [LAST]; repeat the line for more ranges
 ip local pool SUBS 10.20.1.10
 pppoe server eth1 10.20.0.1 pool SUBS ipv6 2001:db8:42::/56   ! instead of FIRST COUNT
-pppoe server eth1 ppp authentication chap pap ! chap (default), pap, chap pap, pap chap
+pppoe server eth1 ppp authentication chap pap ! chap (default), ms-chap-v2, pap, in the order you want
 pppoe server eth1 ppp timeout idle 900         ! seconds without traffic
 pppoe server eth1 ppp timeout absolute 1440    ! minutes per session
 pppoe server eth1 sessions per-mac limit 2
@@ -4143,7 +4250,8 @@ interface pppoe0
   outside the block are the operator's and stay), and removes the block when the last
   user goes. A change applies to the next authentication, without dropping sessions.
   These users are not logins: the web UI and SSH use `username NAME secret`, and a name
-  cannot be both. The secret is 1-128 printable characters without blanks, quotes or
+  cannot be both (`username NAME aaa attribute list LIST` is for
+  [VPN clients](#vpn-clients), and works without a password). The secret is 1-128 printable characters without blanks, quotes or
   backslashes; `show running-config` prints it as `********`.
 - `ip local pool NAME FIRST [LAST]` (IOS) defines IPv4 addresses; several lines with
   the same name add ranges, up to 4096 addresses. `pppoe server IF LOCAL pool NAME`
@@ -4160,14 +4268,95 @@ interface pppoe0
   `"idle_timeout"`, `"session_timeout_minutes"`, `"max_sessions_per_mac"`, `"ac_name"`,
   `"service_name"`; `"password"` in a client entry.
 
-RADIUS authentication and accounting for PPP are not available: pppd's RADIUS plugin
-(Alpine's `ppp-radius`) is not in the images. Use local users.
+- `pppoe server IF vpdn-group NAME` instead of the main line forwards the port's sessions to
+  an L2TP server ([below](#l2tp-version-2)).
+
+Users can also come from RADIUS, with accounting and what each gets of his own
+([aaa.md](aaa.md#ppp-users)):
+
+```text
+aaa authentication ppp default|LIST group radius|group G|local|none ...
+aaa authorization network default|LIST group radius|group G|local|if-authenticated|none ...
+aaa accounting network default|LIST start-stop|stop-only group radius
+pppoe server eth1 ppp authentication chap ms-chap-v2 [default|LIST]
+pppoe server eth1 ppp authorization default|LIST
+pppoe server eth1 ppp accounting default|LIST
+```
+
+For example, RADIUS first and local users while it is down:
+
+```text
+aaa new-model
+aaa authentication ppp default group radius local
+aaa authorization network default group radius if-authenticated
+aaa accounting network SUBS start-stop group radius
+pppoe server eth1 ppp accounting SUBS
+```
+
+With a method list, `pppd` does not read its secrets files for this server, and the pool
+does not limit the number of sessions (4096 at most), because a user can have an address of his own.
+JSON: `"authentication_ppp"` and `"authorization_network"` in `"aaa"`, and
+`"authentication_list"`, `"authorization_list"`, `"accounting_list"` in a `pppoe` server entry
+or an interface's `"ppp"`.
 
 Omit the IPv6 settings for IPv4-only service. On a dual-stack client,
 `ppp default-route` requests both IPv4 and IPv6 default routes. The server's IPv6
 pool must be a canonical unicast network with at least one /64 per session.
 For example, a /56 can serve 256 simultaneous sessions. Route the pool to the
 server upstream. Use a prefix assigned to your network in production.
+
+### L2TP version 2
+
+[l2tp.md](l2tp.md) explains it: a server for L2TP clients (LNS), and PPPoE sessions
+forwarded to somebody's server (LAC). Off until `vpdn enable`.
+
+```text
+vpdn enable
+vpdn-group NAME
+ description TEXT
+ accept-dialin                          ! this router is the LNS
+  protocol l2tp
+  virtual-template N                    ! 1-200: interface Virtual-TemplateN
+ request-dialin                         ! or: this router is the LAC
+  protocol l2tp
+ initiate-to ip A.B.C.D                 ! LAC: the LNS; repeat for more, tried in turn
+ terminate-from hostname NAME           ! LNS: only the client that calls itself so
+ local name NAME                        ! our name; default: the host name
+ source-ip A.B.C.D                      ! our address; default: any
+ vpn vrf NAME                           ! the tunnel's own packets are in this VRF
+ session-limit N                        ! 1-4096
+ l2tp tunnel password [0] SECRET
+ no l2tp tunnel authentication          ! do without a password
+ l2tp tunnel hello SECONDS              ! 5-1000, default 60
+ l2tp tunnel receive-window N           ! 1-1024, default 64
+ l2tp hidden                            ! hide values in the messages with the password
+ l2tp security crypto-profile NAME      ! a "crypto ipsec profile"; needs source-ip
+!
+interface Virtual-TemplateN             ! without "tunnel mode"
+ ip unnumbered IF | ip address A.B.C.D MASK
+ vrf forwarding NAME                    ! the users' VRF
+ mtu N                                  ! default 1460, with IPsec 1380
+ peer default ip address pool NAME      ! ip local pool
+ peer default ipv6 pool NAME            ! ipv6 local pool that gives out /64
+ ppp authentication ms-chap-v2 chap pap [default|LIST] ! one or more; default chap
+ ppp authorization default|LIST         ! method lists: aaa.md
+ ppp accounting default|LIST
+ ppp timeout idle SECONDS
+ ppp timeout absolute MINUTES
+ ppp ipcp dns A.B.C.D [A.B.C.D]
+!
+pppoe server IF vpdn-group NAME         ! LAC: forward the PPPoE sessions of this port
+```
+
+Users are `username NAME password [0] SECRET`, as for the PPPoE server, or come from
+[RADIUS](aaa.md#ppp-users). A group that lacks a
+line is accepted and does not run; `show vpdn` says why. JSON: `"vpdn": {"enable", "groups":
+[{"name", "description", "dialin": "accept"|"request", "protocol": "l2tp",
+"virtual_template", "initiate_to", "terminate_from", "local_name", "source_ip", "vrf",
+"session_limit", "password", "no_authentication", "hidden", "hello", "receive_window",
+"crypto_profile"}]}`; in an interface `"ppp": {"pool", "ipv6_pool", "authentication",
+"idle_timeout", "session_timeout_minutes", "dns"}`; in a `pppoe` server entry
+`"vpdn_group"`.
 
 ### DHCPv6 prefix delegation over PPPoE
 
@@ -5226,6 +5415,7 @@ aaa authorization exec default group TACS if-authenticated
 aaa authorization commands 15 default group TACS none
 aaa accounting exec default start-stop group RADS
 aaa accounting commands 15 default stop-only group TACS
+aaa accounting network VPN start-stop group RADS     ! VPN clients, see "VPN clients"
 aaa local authentication attempts max-fail 5
 ip http authentication aaa [login-authentication LIST | exec-authorization LIST]
 line vty 0 4

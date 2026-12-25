@@ -31,11 +31,12 @@ var routeCodes = map[string]string{
 	protoAccess: "N", // tunnels area: the way back into 464XLAT and MAP interfaces, 6rd prefixes (v6access.go)
 	protoLISP:   "l", // what a proxy ITR attracts (lisp_dp.go)
 	protoIKEv2:  "U", // IPsec: a pool of VPN clients (ipsec_access.go)
+	protoPPP:    "U", // a PPP user's Framed-Route or delegated prefix (ppp_aaa_run.go)
 }
 
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
        B - BGP, O - OSPF, i - IS-IS, V - leaked from a VRF, P - PPPoE,
-       L - this router's own address in another VRF, U - VPN clients (IKEv2),
+       L - this router's own address in another VRF, U - routes of VPN clients and PPP users,
        N - 464XLAT, MAP and 6rd, l - LISP proxy ITR,
        > - selected route, * - FIB route, r - rejected route
 `
@@ -110,7 +111,7 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 		}
 		return fmt.Sprintf("%s %s [%d/%d] is directly connected, %s%s, %s", routeFlags(e), e.Prefix, e.Distance, e.Metric, staticDiscard[e.Type], leak, age)
 	}
-	if e.Proto == "connected" || (e.Proto == "static" || e.Proto == protoPPPoE || e.Proto == protoIKEv2 || e.Proto == protoAccess || e.Proto == protoLISP) && !e.NextHop.IsValid() && len(e.Alt) == 0 {
+	if e.Proto == "connected" || (e.Proto == "static" || e.Proto == protoPPPoE || e.Proto == protoIKEv2 || e.Proto == protoPPP || e.Proto == protoAccess || e.Proto == protoLISP) && !e.NextHop.IsValid() && len(e.Alt) == 0 {
 		return fmt.Sprintf("%s %s is directly connected, %s, %s", routeFlags(e), e.Prefix, orDash(e.Iface), age)
 	}
 	via := "unknown"
@@ -661,6 +662,9 @@ func (c *cliCtx) showBGPTable(fam, from string, rib []BGPRouteStatus, nbr bool) 
 		// another local VRF are never installed by BGP: the route they come from forwards.
 		rejected := r.Best && r.From != "local" && r.LeakedFrom == "" && selected[r.Prefix] != "" && selected[r.Prefix] != "bgp"
 		if fam == "l2vpn-evpn" {
+			if r.Gateway != "" {
+				r.ExtComm = strings.TrimSpace(r.ExtComm + " GW:" + r.Gateway)
+			}
 			fmt.Fprintf(w, " %s\t%s\t%s\t%s\t%s\t%s\n", bgpStatus(r, false), pfx, r.NextHop, r.Labels, path, r.ExtComm)
 		} else if vpn && nbr {
 			fmt.Fprintf(w, " %s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", bgpStatus(r, false), pfx, r.NextHop, r.Labels, r.MED, r.LocalPref, path, r.ExtComm)
@@ -779,6 +783,9 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 		if r.AIGP != nil {
 			fmt.Fprintf(c.out, "      Accumulated IGP metric (AIGP): %d\n", *r.AIGP)
 		}
+		if r.DomainPath != "" {
+			fmt.Fprintf(c.out, "      Domain path: %s\n", r.DomainPath)
+		}
 		if r.Best && r.FIB != "" { // bgp_fibpending.go
 			fmt.Fprintf(c.out, "      Not advertised: installation in the forwarding table %s\n", r.FIB)
 		}
@@ -796,6 +803,9 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 		}
 		if r.Labels != "" {
 			fmt.Fprintf(c.out, "      Label: %s\n", r.Labels)
+		}
+		if r.Gateway != "" {
+			fmt.Fprintf(c.out, "      Gateway in the VRF: %s\n", r.Gateway)
 		}
 		if r.RD != "" {
 			fmt.Fprintf(c.out, "      Route Distinguisher: %s\n", r.RD)

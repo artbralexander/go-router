@@ -14,6 +14,16 @@
 # UNDERLAY=1 puts every router's underlay (eth0) in VRF internet with "vrf internet" in the mesh
 # block: the tunnels must leave through the VRF (docs/wg-mesh.md#underlay-in-a-vrf).
 set -euo pipefail
+# grep -q that reads all its input. The real one stops at the first match, the program
+# before it dies of the closed pipe, and with pipefail the match counts as "not found".
+# (Not >/dev/null alone: GNU grep then stops early as well.)
+grep() {
+  case "$1" in
+    -*q*) local f=${1//q/}; shift
+      if [ "$f" = - ]; then command grep "$@" | cat >/dev/null; else command grep "$f" "$@" | cat >/dev/null; fi ;;
+    *) command grep "$@" ;;
+  esac
+}
 export MSYS_NO_PATHCONV=1
 root=$(pwd -W 2>/dev/null || pwd)
 [ "${ROTATE:-0}" = 1 ] && DIRECT=1

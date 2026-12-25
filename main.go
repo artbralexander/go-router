@@ -28,6 +28,7 @@ type Router struct {
 	// forwarding on, restored when it is turned off (the "forwarding" unit).
 	fwdSaved    map[string]string
 	access      accessDHCP                  // v6access.go
+	gnmi        atomic.Pointer[gnmiServer]  // gnmi.go
 	l3mdevSaved map[string]string           // l3mdev.go
 	inventory   func() ([]ifaceView, error) // optional inventory provider
 
@@ -60,6 +61,7 @@ type Router struct {
 	l2vpn      *L2VPN
 	mfwd       *mplsFwd    // the label table and the forwarding backend
 	labels     *labelSpace // the one MPLS label space (label_alloc.go)
+	sr         *SR         // segment routing (sr.go)
 	// MPLS without LDP (mpls_bgp.go): the kernel forwards labelled packets,
 	// why not, the interfaces BGP's labelled packets arrive on, the VRFs' VPN
 	// labels, BGP's label table
@@ -141,6 +143,12 @@ func main() {
 			return
 		case "cli":
 			os.Exit(runCLI(os.Args[2:]))
+		case "pppoe-relay": // started by pppoe-server (vpdn_run.go)
+			if err := runPPPoERelay(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
 		case "api":
 			os.Exit(runAPITool(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 		}
@@ -372,6 +380,8 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	// a graceful restart: what the previous process left (bgp_grrestart.go)
 	grExiting.Store(false)
 	var gr *grRestart
+	// before anything looks at a VRF's table: the numbers of the previous process
+	vrfNums := cfg.numberVRFs(loadVRFNumbers(cfg.API, cfg))
 	if runtime.GOOS == "linux" && *cfg.InstallRoutes && cfg.BGP != nil {
 		marker := grTakeMarker(cfg.API)
 		_ = os.Remove(grFullStopPath(cfg.API)) // a stop request older than this start
@@ -403,6 +413,9 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	r := &Router{gr: gr, vppdp: vppdp, cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
 		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd(), labels: newLabelSpace(),
 		bgpLabelKick: make(chan struct{}, 1)}
+	r.st.vrfNums = vrfNums
+	saveVRFNumbers(cfg.API, vrfNums)
+	r.sr = newSR(r.labels, r.mrib, mplsFwdLDP{r.mfwd})
 	vppdp.mirrorAdded = r.vppMirrorAdded
 	r.l2share.open1 = func() (l2Dataplane, error) { // VPP next to the kernel (vpp_l2_dp.go)
 		k, err := newL2Dataplane()
@@ -550,6 +563,7 @@ func (r *Router) applyConfig(cfg *Config) (applyResult, error) {
 	old := r.config()
 	// compare both as their IOS text reads back, so that a default spelled out in one
 	// of them is not mistaken for a change
+	vrfNums := r.numberVRFs(cfg)
 	was, now := canonicalConfig(old), canonicalConfig(cfg)
 	r.target = now
 	r.mrib.SetConnected(vrfConnectedFilter(now))
@@ -562,6 +576,10 @@ func (r *Router) applyConfig(cfg *Config) (applyResult, error) {
 		r.target = was
 		r.mrib.SetConnected(vrfConnectedFilter(was))
 		return applyResult{changes}, err
+	}
+	if r.st != nil {
+		r.st.vrfNums = vrfNums
+		saveVRFNumbers(cfg.API, vrfNums)
 	}
 	r.cfgMu.Lock()
 	r.cfg = cfg
@@ -579,6 +597,7 @@ func (r *Router) planConfig(cfg *Config) []unitChange {
 	if r.rec == nil {
 		return nil
 	}
+	r.numberVRFs(cfg)
 	return r.rec.plan(canonicalConfig(cfg))
 }
 
@@ -839,6 +858,8 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerCryptoMapAPI(mux) // crypto maps (cmap_run.go)
 	r.registerIPsecAPI(mux)     // IPsec: SAs and "clear crypto" (ipsec_run.go)
 	r.registerPPPServerAPI(mux) // PPPoE server sessions (pppoe_server.go)
+	r.registerVPDNAPI(mux)      // L2TP version 2 (vpdn_run.go)
+	r.registerPPPAPI(mux)       // ppp_aaa_unit.go
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths
 		if r.bgp != nil && r.bgp.mesh != nil {
@@ -906,6 +927,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerPIMAPI(mux)  // multicast (pim_unit.go)
 	r.registerMSDPAPI(mux) // multicast (pim_unit.go)
 	mux.HandleFunc("/api/dataplane", r.handleVPP)
+	r.registerSRAPI(mux) // segment routing (sr_unit.go)
 	mux.HandleFunc("/api/mpls/forwarding", func(w http.ResponseWriter, req *http.Request) {
 		if !r.mplsConfigured() {
 			http.Error(w, "mpls not configured", 404)

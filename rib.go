@@ -57,11 +57,12 @@ type Route struct {
 	from   *Peer
 	repair bool // an IGP route under fast-reroute: paths over a failed link or neighbor are left out (igp_lfa.go)
 
-	via    []ribKey       // a route through another table: what it stands on there (rib_resolve.go)
-	wgPeer netip.Addr     // signed site owning this prefix on the WireGuard device
-	lu     bool           // a BGP labeled unicast route: a label switched path (label.go)
-	since  time.Time      // when this candidate last changed (not part of same())
-	ospf   *ospfRouteInfo // of an OSPF route of a PE, or a VPN route that was one (ospf_pe.go); never changed in place
+	via     []ribKey       // a route through another table: what it stands on there (rib_resolve.go)
+	wgPeer  netip.Addr     // signed site owning this prefix on the WireGuard device
+	overlay bool           // the next hop is a gateway in this VRF, which may be at another VTEP (evpn_gwip.go)
+	lu      bool           // a BGP labeled unicast route: a label switched path (label.go)
+	since   time.Time      // when this candidate last changed (not part of same())
+	ospf    *ospfRouteInfo // of an OSPF route of a PE, or a VPN route that was one (ospf_pe.go); never changed in place
 }
 
 // PathNH is one path of an equal-cost multipath route.
@@ -100,7 +101,7 @@ func (r *Route) same(o *Route) bool {
 		r.Proto == o.Proto && r.Distance == o.Distance && r.Metric == o.Metric &&
 		r.wgPeer == o.wgPeer && r.Encap == o.Encap && r.Onlink == o.Onlink && r.VNI == o.VNI && slices.Equal(r.Labels, o.Labels) &&
 		r.Type == o.Type && r.Weight == o.Weight && r.Tag == o.Tag && r.Name == o.Name && r.LeakFrom == o.LeakFrom &&
-		r.lu == o.lu && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
+		r.lu == o.lu && r.overlay == o.overlay && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
 		r.from == o.from && r.repair == o.repair && (r.Backup == nil) == (o.Backup == nil) && (r.Backup == nil || r.Backup.same(o.Backup)) &&
 		slices.EqualFunc(r.Alt, o.Alt, func(a, b PathNH) bool {
 			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight && a.from == b.from
@@ -162,6 +163,7 @@ type MainRIB struct {
 	// labeler is LDP's answer to "which label does the neighbor at nexthop want
 	// for fec" (see label.go). It is called with mu held, so it must not lock.
 	labeler func(fec netip.Prefix, nexthop netip.Addr) (uint32, bool)
+	srl     srLabelers // LDP's and segment routing's, which labeler combines (sr_rib.go)
 
 	// backup next hops (rib_pic.go): links known to be down, how many selected routes
 	// have a backup, and, in a VRF, whether the default table reaches a remote PE (it
@@ -443,7 +445,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 		if want.Ifindex == 0 || m.wgIndex != want.Ifindex || !want.wgPeer.IsValid() || m.wgAllowed[p] != want.wgPeer {
 			want = nil
 		}
-	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && want.Type == "" && !((want.Proto == "static" || want.Proto == "leak" || want.Proto == "wan" || want.Proto == protoPPPoE || want.Proto == protoIKEv2 || want.Proto == protoAccess || want.Proto == protoLISP || want.Proto == ownProto) && want.Ifindex != 0)) {
+	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && want.Type == "" && !((want.Proto == "static" || want.Proto == "leak" || want.Proto == "wan" || want.Proto == protoPPPoE || want.Proto == protoIKEv2 || want.Proto == protoPPP || want.Proto == protoAccess || want.Proto == protoLISP || want.Proto == ownProto) && want.Ifindex != 0)) {
 		want = nil
 	}
 	overBGP := false
@@ -564,6 +566,13 @@ func (m *MainRIB) RedistSet(self string, protos []string) map[netip.Prefix]Route
 		}
 		for p, r := range m.selSet[proto] {
 			out[p] = *r
+		}
+		if proto == "static" { // a RADIUS server's Framed-Route is a static route, as on IOS
+			for p, r := range m.selSet[protoPPP] {
+				x := *r
+				x.Proto = "static"
+				out[p] = x
+			}
 		}
 	}
 	if self == "bgp" {

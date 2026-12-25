@@ -765,6 +765,7 @@ func loadFirewall(c *Config) error {
 // and that must not look like a change that needs a restart.
 func canonicalConfig(c *Config) *Config {
 	if d, err := parseIOS(renderIOS(c)); err == nil {
+		d.copyVRFNumbers(c)
 		return d
 	}
 	return c

@@ -343,6 +343,62 @@ func (a *allowList) protocols() {
 			a.tunnelsWaveB(ic) // tunnels area: multipoint, host names, VXLAN, GENEVE (tunnel_fw.go)
 		}
 	}
+	a.vpdn()
+	a.pppPD()
+}
+
+// pppPD lets the subscribers of the PPPoE server and of an LNS ask for their delegated
+// prefix. Requests go to a multicast group: the kernel names the session's device as
+// input, in a VRF too.
+func (a *allowList) pppPD() {
+	entries, _ := a.c.pppSessions()
+	if slices.ContainsFunc(entries, func(p PPPoEConfig) bool {
+		return p.Role == "server" && p.VPDNGroup == "" && (p.PDPool != "" || p.aaa && p.IPv6Pool != "")
+	}) {
+		a.add("dhcpv6 server, pppoe sessions", "iifname \"ppp*\" ip6 saddr fe80::/10 udp sport 546 udp dport 547")
+	}
+	if a.c.VPDN == nil {
+		return
+	}
+	for i := range a.c.VPDN.Groups {
+		if g := &a.c.VPDN.Groups[i]; g.Dialin == vpdnAccept && a.c.vpdnProblem(g) == "" {
+			if p, err := a.c.vpdnTemplate(g); err == nil && p.aaa && p.IPv6Pool != "" {
+				a.add("dhcpv6 server, l2tp sessions", "iifname \"vt%d-*\" ip6 saddr fe80::/10 udp sport 546 udp dport 547", g.VirtualTemplate)
+			}
+		}
+	}
+}
+
+// vpdn opens L2TP's port (vpdn.go). For a protected group the kernel's policies refuse
+// what does not come out of IPsec (xfrm_gre.go).
+func (a *allowList) vpdn() {
+	for _, ic := range a.c.vpdnProtected() {
+		if ic.GRE.Destination != "" {
+			a.ipsecPeer(ic)
+		} else {
+			a.add("ipsec ikev2", "ip daddr %s udp dport { 500, 4500 }", ic.GRE.Source)
+			a.add("ipsec esp", "ip daddr %s meta l4proto 50", ic.GRE.Source)
+		}
+	}
+	if a.c.VPDN == nil {
+		return
+	}
+	for i := range a.c.VPDN.Groups {
+		g := &a.c.VPDN.Groups[i]
+		switch {
+		case a.c.vpdnProblem(g) != "":
+		case g.Dialin == vpdnAccept && g.SourceIP != "":
+			a.add("l2tp server", "ip daddr %s udp dport 1701", g.SourceIP)
+		case g.Dialin == vpdnAccept:
+			a.add("l2tp server", "meta nfproto ipv4 udp dport 1701")
+		default:
+			for _, to := range g.InitiateTo {
+				if m, ok := fromPeer(to); ok {
+					a.add("l2tp peer", "%sudp dport 1701", m)
+				}
+			}
+		}
+	}
 }
 
 // erspan opens the addresses ERSPAN destination sessions receive on (span.go).

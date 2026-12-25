@@ -336,7 +336,7 @@ func (s ipsecGuardSets) gone(now ipsecGuardSets) (atOnce []ipsecGuard, later boo
 // that shuts the interface.
 func (r *Router) ipsecGuardUnit() *unit {
 	list := func(c *Config) ipsecGuardSets {
-		return ipsecGuardsOf(c, func(vrf string) uint32 { return r.vrfTable(c, vrf) })
+		return ipsecGuardsOf(c, c.vrfTable)
 	}
 	apply := func(now ipsecGuardSets) {
 		var old ipsecGuardSets
@@ -452,6 +452,7 @@ type ipsecRunner struct {
 	info   map[string][2]string // profile, inside VRF
 	pools  accessRoutes         // to the clients of Virtual-Templates (ipsec_access.go)
 	wake   chan struct{}
+	acct   *vpnAcct // records of VPN clients (vpn_acct.go)
 	mtu    map[string]int
 	// what the kernel is asked with the engine's lock held (late.go)
 	locals  late[ipsecLocalKey, ipsecLocal]
@@ -470,6 +471,8 @@ func newIPsecRunner(k ipsecKernel, closeKernel func()) *ipsecRunner {
 		wake: make(chan struct{}, 1), pools: accessRoutes{ifindex: ifindexOf}}
 	x.engine = newIKEEngine(ikeEnv{Now: time.Now, Rand: rand.Reader, Send: x.send, Local: x.local, Kernel: k, Changed: nhrpWake,
 		Log: slog.With("proto", "ikev2")})
+	x.acct = newVPNAcct("ikev2", func() *aaaEngine { return aaaRT.engine() })
+	x.engine.env.Account, x.engine.env.Hosts = x.acct.Account, x.pools.setHosts
 	return x
 }
 
@@ -485,7 +488,11 @@ func (x *ipsecRunner) configure(c *Config) error {
 	}
 	x.mu.Lock()
 	x.conns, x.tuns, x.info = conns, nil, map[string][2]string{}
+	old := x.vrfs
 	x.vrfs = ikeVRFs(c)
+	for _, ic := range c.vpdnProtected() {
+		x.info[ic.Name] = [2]string{ic.GRE.Protection, ""}
+	}
 	for _, ic := range c.Interfaces {
 		if ic.GRE.protected() {
 			t := ipsecTun{Name: ic.Name, Fixed: ipsecFixedMTU(ic)}
@@ -503,11 +510,10 @@ func (x *ipsecRunner) configure(c *Config) error {
 	}
 	vrfs := x.vrfs
 	x.mu.Unlock()
-	if x.binder != nil {
-		x.binder.set(vrfs)
-	}
-	x.engine.Configure(conns, ikeGlobals{}.of(c.IPsec))
-	x.engine.ConfigureMaps(maps)
+	x.moveSockets(old, vrfs, func() {
+		x.engine.Configure(conns, ikeGlobals{}.of(c.IPsec))
+		x.engine.ConfigureMaps(maps)
+	})
 	x.mapTick()
 	x.syncMTU()
 	x.pools.set(c, conns)
@@ -785,6 +791,9 @@ func (x *ipsecRunner) chores(ctx context.Context) error {
 func (x *ipsecRunner) status() IPsecStatus {
 	st := IPsecStatus{}
 	st.Tunnels, st.Stats = x.engine.Status()
+	if a := x.acct.status(); a != (VPNAcctStatus{}) {
+		st.Accounting = &a
+	}
 	if x.binder != nil {
 		x.mu.Lock()
 		vrfs := x.vrfs
@@ -809,8 +818,9 @@ func (x *ipsecRunner) status() IPsecStatus {
 func (r *Router) ipsecUnit() *unit {
 	u := &unit{name: "ipsec", class: classUpdate,
 		spec: func(c *Config) any {
+			l2tp := c.vpdnProtected()
 			maps, conns, _ := cryptoMaps(c) // with what they take from access lists
-			if len(ipsecProtected(c)) == 0 && len(maps) == 0 {
+			if len(ipsecProtected(c)) == 0 && len(l2tp) == 0 && len(maps) == 0 {
 				return nil
 			}
 			ident := make([]string, len(conns))
@@ -840,9 +850,10 @@ func (r *Router) ipsecUnit() *unit {
 				IPsec   *IPsecConfig
 				Tunnels []tun
 				Access  any
+				L2TP    []InterfaceConf
 				Maps    []cmapConf
 				Peers   []string
-			}{c.IPsec, list, ipsecAccessSpec(c), maps, ident}
+			}{c.IPsec, list, ipsecAccessSpec(c), l2tp, maps, ident}
 		}}
 	u.start = func(c *Config) error {
 		for _, w := range ipsecWarnings(c) {
@@ -865,18 +876,7 @@ func (r *Router) ipsecUnit() *unit {
 			return err
 		}
 		r.st.ipsecProblem.Store("")
-		r.st.ipsec.Store(x)
-		r.onStop("ipsec", func() {
-			r.st.ipsec.Store(nil)
-			x.engine.Shutdown()
-			x.stopMaps()
-			if ipsecKept.Load() == nil { // else guards and interfaces stay
-				x.pools.set(nil, nil)
-			}
-			x.binder.closeAll()
-			closeKernel()
-		})
-		if err := r.startBinder("ipsec", x.binder); err != nil {
+		if err := r.openIPsec(x, closeKernel); err != nil {
 			return err
 		}
 		r.launch("ipsec", "ipsec", x.loop)
@@ -946,7 +946,7 @@ func (r *Router) registerIPsecAPI(mux *apiMux) {
 
 // ikeVRFs are the front-door VRFs of the protected tunnels: where IKE listens.
 func ikeVRFs(c *Config) (vrfs svcVRFs) {
-	for _, ic := range c.Interfaces {
+	for _, ic := range c.protectedIfaces() {
 		if ic.GRE.protected() {
 			vrfs = appendUnique(vrfs, orStr(ic.GRE.VRF, svcVRFDefault))
 		}

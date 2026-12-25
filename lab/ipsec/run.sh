@@ -5,6 +5,8 @@
 # container and runs test.sh inside. Run it in a private Docker daemon (/dev/kvm makes it
 # fast): bash lab/ipsec/run.sh [options] [SECTION...]     sections: see the scripts
 #   --vpn      vpn.sh instead: protected GRE and DMVPN, revocation, remote access
+#   --l2tp     l2tp.sh instead: L2TP version 2, with and without IPsec (xl2tpd, PPPoE)
+#   --ppp      ppp.sh instead: RADIUS for the users of the PPPoE server and of L2TP
 #   --maps     cmap.sh instead: crypto maps
 #   --keep     reuse the image of the previous run (the binary is always built)
 #   --shell    boot the image with SSH on the container's port 22, for debugging
@@ -20,8 +22,10 @@ while [ $# -gt 0 ]; do
     --keep) keep=1 ;;
     --shell) mode=shell ;;
     --vpn) script=vpn.sh ;;
+    --l2tp) script=l2tp.sh ;;
+    --ppp) script=ppp.sh ;;
     --maps) script=cmap.sh ;;
-    -*) echo "usage: run.sh [--vpn|--maps] [--keep] [--shell] [SECTION...]" >&2; exit 2 ;;
+    -*) echo "usage: run.sh [--vpn|--maps|--l2tp|--ppp] [--keep] [--shell] [SECTION...]" >&2; exit 2 ;;
     *) sections="$sections $1" ;;
   esac
   shift
@@ -33,12 +37,16 @@ docker run --rm -v "$root:/src:ro" -v "$work/in:/o" -w /src -e CGO_ENABLED=0 gol
 if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
   cp "$root"/vm/config.json "$root"/vm/routershell "$root"/vm/bgprouter.initd "$work/in/"
   mkdir -p "$work/in/iso" && cp "$root"/vm/iso/* "$work/in/iso/"
-  docker run --rm --privileged -e EXTRA_PKGS="strongswan iperf3 conntrack-tools openssl busybox-extras frr freeradius freeradius-eap" -v "$work/in:/in:ro" -v "$work/out:/out" \
+  docker run --rm --privileged -e EXTRA_PKGS="strongswan iperf3 conntrack-tools openssl busybox-extras frr freeradius freeradius-eap freeradius-utils xl2tpd" -v "$work/in:/in:ro" -v "$work/out:/out" \
     -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh >/dev/null
 fi
 rm -rf "$work/files"; mkdir -p "$work/files"
-cp "$here/lib.sh" "$here/test.sh" "$here/vpn.sh" "$here/cmap.sh" "$work/in/bgprouter" "$work/files/"
+cp "$here/lib.sh" "$here/test.sh" "$here/vpn.sh" "$here/cmap.sh" "$here/l2tp.sh" "$here/ppp.sh" "$work/in/bgprouter" "$work/files/"
 echo "$sections" > "$work/files/sections"
+# A subscriber with a newer pppd: that of Alpine up to 3.23 dies when it has to refuse an
+# LCP option after the MRU, as every PPPoE client refuses the asyncmap of an LNS (docs/l2tp.md).
+[ $script != l2tp.sh ] || docker run --rm alpine:3.24 sh -c \
+  'apk add -q ppp-pppoe >/dev/null && tar cz -C / bin sbin lib usr etc' > "$work/files/pppd.tgz"
 docker run --rm -v "$work:/work" alpine:3.21 sh -c \
   'apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s 64M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img'
 

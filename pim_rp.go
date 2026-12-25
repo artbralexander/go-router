@@ -75,6 +75,7 @@ type PIMRPCandConf struct {
 	Interface string `json:"interface,omitempty"`
 	Address   string `json:"address,omitempty"`
 	PIMGroups
+	Bidir    bool `json:"bidir,omitempty"`
 	TTL      int  `json:"ttl,omitempty"`
 	Interval int  `json:"interval,omitempty"` // seconds, default 60
 	Priority *int `json:"priority,omitempty"` // default 0, IPv6 192
@@ -185,6 +186,7 @@ func (c *PIMConfig) validateRPs(v6 bool) error {
 
 type pimRP struct {
 	addr   netip.Addr
+	bidir  bool
 	ranges []PIMRange
 }
 
@@ -199,17 +201,20 @@ func (c *PIMConfig) staticRPs(v6 bool) []pimRP {
 	var out []pimRP
 	for k := range c.RPs {
 		r := &c.RPs[k]
-		out = append(out, pimRP{addr: netip.MustParseAddr(r.Address), ranges: r.ranges(v6)})
+		out = append(out, pimRP{addr: netip.MustParseAddr(r.Address), bidir: r.Bidir, ranges: r.ranges(v6)})
 	}
 	return out
 }
 
 // staticRP is the configured RP with the longest matching group range.
-func (p *PIM) staticRP(g netip.Addr) (netip.Addr, int, bool) {
-	best, bits := netip.Addr{}, -1
+func (p *PIM) staticRP(g netip.Addr) (rpUse, int, bool) {
+	best, bits := rpUse{}, -1
 	for _, r := range p.rps {
+		if r.bidir && !p.bidirOn() {
+			continue
+		}
 		if n, ok := matchRanges(r.ranges, g); ok && n > bits {
-			best, bits = r.addr, n
+			best, bits = rpUse{r.addr, "static", r.bidir}, n
 		}
 	}
 	return best, bits, bits >= 0
@@ -222,21 +227,34 @@ func (p *PIM) rpFor(g netip.Addr) (netip.Addr, bool) {
 	return a, ok
 }
 
-// rpAndSource also says where the RP comes from. An RP embedded in the group address
-// gives way to a static one only when that is configured for these very groups.
+// rpAndSource also says where the RP comes from.
 func (p *PIM) rpAndSource(g netip.Addr) (netip.Addr, string, bool) {
+	r, ok := p.rpChoice(g)
+	return r.addr, r.from, ok
+}
+
+// rpUse is the RP chosen for a group.
+type rpUse struct {
+	addr  netip.Addr
+	from  string // static, embedded, auto-rp, bootstrap
+	bidir bool   // the group's tree is bidirectional
+}
+
+// rpChoice picks the RP of a group. An RP embedded in the group address gives way to a
+// static one only when that is configured for these very groups.
+func (p *PIM) rpChoice(g netip.Addr) (rpUse, bool) {
 	static, bits, ok := p.staticRP(g)
 	if e, emb := p.embedded(g); emb && (!ok || bits < 12) {
-		return e, "embedded", true
+		return rpUse{e, "embedded", false}, true
 	}
 	if ok {
-		return static, "static", true
+		return static, true
 	}
-	if a, ok := p.autoRP(g); ok {
-		return a, "auto-rp", true
+	if a, bidir, ok := p.autoRP(g); ok {
+		return rpUse{a, "auto-rp", bidir}, true
 	}
-	a, ok := p.bsr.set.rp(g, p.bsr.hash)
-	return a, "bootstrap", ok
+	a, bidir, ok := p.bsr.set.pick(g, p.bsr.hash, p.bidirOn())
+	return rpUse{a, "bootstrap", bidir}, ok
 }
 
 // PIMGroupRP is the answer of "show ip pim rp-hash".
@@ -244,6 +262,7 @@ type PIMGroupRP struct {
 	RP      string `json:"rp,omitempty"`
 	Source  string `json:"source,omitempty"` // static, embedded, auto-rp, bootstrap
 	From    string `json:"from,omitempty"`
+	Bidir   bool   `json:"bidir,omitempty"`
 	HashLen int    `json:"hash_mask_length,omitempty"`
 	Hash    uint32 `json:"hash,omitempty"`
 }
@@ -251,10 +270,12 @@ type PIMGroupRP struct {
 func (p *PIM) groupRP(g netip.Addr) (a PIMGroupRP) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	rp, from, ok := p.rpAndSource(g)
+	r, ok := p.rpChoice(g)
 	if !ok {
 		return a
 	}
+	rp, from := r.addr, r.from
+	a.Bidir = r.bidir
 	a.RP, a.Source = rp.String(), from
 	if from == "bootstrap" {
 		a.HashLen, a.Hash = p.bsr.hash, rpHash(g, p.bsr.hash, rp)
@@ -305,7 +326,7 @@ func (p *PIM) anycastLocal(sg *pimSG, now time.Time) {
 		return
 	}
 	rp, ok := p.rpFor(sg.g)
-	if !ok || !p.isLocal(rp) || p.isSSM(sg.g) {
+	if !ok || !p.isLocal(rp) || p.isSSM(sg.g) || sg.bidir {
 		return
 	}
 	sg.nextAny = now.Add(pimRegSuppress)
@@ -325,24 +346,25 @@ type PIMRPStatus struct {
 	Expires  string `json:"expires,omitempty"`
 	Holdtime int    `json:"holdtime,omitempty"`
 	Self     bool   `json:"self,omitempty"`
+	Bidir    bool   `json:"bidir,omitempty"`
 }
 
 func (p *PIM) rpStatus(now time.Time) (out []PIMRPStatus) {
 	for _, r := range p.rps {
 		for _, g := range r.ranges {
-			out = append(out, PIMRPStatus{RP: r.addr.String(), Group: g.Prefix.String(), Deny: g.Deny, Source: "static", Self: p.isLocal(r.addr)})
+			out = append(out, PIMRPStatus{RP: r.addr.String(), Group: g.Prefix.String(), Deny: g.Deny, Source: "static", Self: p.isLocal(r.addr), Bidir: r.bidir})
 		}
 	}
 	n := len(out)
 	for g, m := range p.auto.set {
-		out = append(out, PIMRPStatus{RP: m.rp.String(), Group: g.Prefix.String(), Deny: g.Deny, Source: "auto-rp", From: m.from.String(), Self: p.isLocal(m.rp),
+		out = append(out, PIMRPStatus{RP: m.rp.String(), Group: g.Prefix.String(), Deny: g.Deny, Source: "auto-rp", From: m.from.String(), Self: p.isLocal(m.rp), Bidir: g.Bidir,
 			Uptime: now.Sub(m.since).Round(time.Second).String(), Expires: m.exp.Sub(now).Round(time.Second).String()})
 	}
 	for g, set := range p.bsr.set {
 		for a, r := range set {
 			prio := int(r.prio)
 			out = append(out, PIMRPStatus{RP: a.String(), Group: g.String(), Source: "bootstrap", From: p.bsr.addr.String(), Priority: &prio, Holdtime: int(r.hold),
-				Self: p.isLocal(a), Uptime: now.Sub(r.since).Round(time.Second).String(), Expires: r.exp.Sub(now).Round(time.Second).String()})
+				Self: p.isLocal(a), Bidir: g.Bidir, Uptime: now.Sub(r.since).Round(time.Second).String(), Expires: r.exp.Sub(now).Round(time.Second).String()})
 		}
 	}
 	sort.Slice(out[n:], func(a, b int) bool {

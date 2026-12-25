@@ -193,6 +193,7 @@ func ncKeyAttr(n *yNode, o ncOp) ([]string, error) {
 // before somebody edited it. Nothing is applied. deleting: entries were removed, so the
 // positions of lists without a natural key need not be complete.
 func yConfigOf(r *Router, cfg *Config, old, next *yData, deleting bool) (*Config, error) {
+	next.order() // entries of a list must stand together to become one array, or the last ones win
 	if err := yFillSecrets(old, next); err != nil {
 		return nil, err
 	}

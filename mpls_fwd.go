@@ -162,6 +162,11 @@ func planMPLSAccel(c *Config) *mplsAccelPlan {
 			ifaces = append(ifaces, n)
 		}
 	}
+	for _, n := range c.srIfaces() { // segment routing's (sr_config.go)
+		if !slices.Contains(ifaces, n) {
+			ifaces = append(ifaces, n)
+		}
+	}
 	for _, name := range ifaces {
 		b := m.ifBackend(name)
 		if b == mplsBackendLinux {
@@ -238,6 +243,8 @@ func mplsEncodeEntry(e *mplsFwdEntry, slot uint32, vrfPop bool) ([]byte, string)
 	for i, p := range e.Paths {
 		b := v[16+i*mplsPathSize:]
 		switch {
+		case !p.NextHop.IsValid():
+			return nil, "the label ends at this router: the kernel pops it"
 		case !p.NextHop.Unmap().Is4():
 			return nil, "IPv6 next hop"
 		case p.Ifindex <= 0:

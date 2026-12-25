@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"math/rand"
+	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -134,6 +135,7 @@ func TestRecoverInput(t *testing.T) {
 func wireParsers() map[string]func([]byte) {
 	return map[string]func([]byte){
 		"lisp": lispFuzz, // lisp_test.go
+		"gnmi": gnmiFuzz, // gnmi_test.go
 		"netconf frames": func(b []byte) {
 			for _, chunked := range []bool{false, true} {
 				f := &ncFrames{r: bufio.NewReader(bytes.NewReader(b)), w: io.Discard, chunked: chunked}
@@ -169,14 +171,30 @@ func wireParsers() map[string]func([]byte) {
 			arpAnswer(b, nil, nil)
 			ndAnswer(b, nil, nil)
 		},
-		"vrrp2":       func(b []byte) { decodeVRRP4v2(b, 7) },
-		"pref64":      func(b []byte) { parsePREF64Options(b) }, // 464XLAT, DS-Lite
-		"aftr name":   func(b []byte) { parseAFTRName(b) },
-		"map-e rules": func(b []byte) { parseS46Domains(o6S46ContMAPE, b) }, // MAP, 6rd
-		"map-t rules": func(b []byte) { parseS46Domains(o6S46ContMAPT, b) },
-		"6rd option":  func(b []byte) { parse6RDOption(b) },
-		"clat packet": func(b []byte) { testCLAT(clatOwn, "", 1500).run(b) },
-		"bfd":         func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
+		"sr isis tlvs": func(b []byte) { // sr_isis.go
+			n := &isisSRNode{sids: map[netip.Prefix][]srPrefixSID{}, reach: map[netip.Prefix]reachInfo{}}
+			s := &ISIS{cfg: &ISISConfig{}}
+			s.cfg.MultiTopology = mtTransition
+			for _, t := range parseTLVs(b) {
+				if x, mt, ok := s.srTLV(t); ok {
+					n.read(x, mt)
+				}
+			}
+			srLabelOf(n.info.SRGB, 7)
+			for _, m := range n.maps {
+				m.find(m.Prefix)
+			}
+		},
+		"sr ospf ri": func(b []byte) { decodeOSPFRI(b) }, "sr ospf prefix": func(b []byte) { decodeOSPFExtPrefix(b) },
+		"sr ospf link": func(b []byte) { decodeOSPFExtLink(b) },
+		"vrrp2":        func(b []byte) { decodeVRRP4v2(b, 7) },
+		"pref64":       func(b []byte) { parsePREF64Options(b) }, // 464XLAT, DS-Lite
+		"aftr name":    func(b []byte) { parseAFTRName(b) },
+		"map-e rules":  func(b []byte) { parseS46Domains(o6S46ContMAPE, b) }, // MAP, 6rd
+		"map-t rules":  func(b []byte) { parseS46Domains(o6S46ContMAPT, b) },
+		"6rd option":   func(b []byte) { parse6RDOption(b) },
+		"clat packet":  func(b []byte) { testCLAT(clatOwn, "", 1500).run(b) },
+		"bfd":          func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
 		"rtr": func(b []byte) { // rpki_rtr.go
 			if p, err := readRTR(bytes.NewReader(b)); err == nil {
 				s := rtrState{aspa: aspaTable{100: {5}}}
@@ -212,6 +230,11 @@ func wireParsers() map[string]func([]byte) {
 		"ospf3 intra": func(b []byte) { decodeIntraPfx6LSA(b) }, "ospf3 inter": func(b []byte) { decodeInterPfx6LSA(b) },
 		"ospf3 asbr": func(b []byte) { decodeInterRtr6LSA(b) }, "ospf3 external": func(b []byte) { decodeExt6(b) },
 		"pim bootstrap": func(b []byte) { parseBSM(b) }, "pim candidate rp": func(b []byte) { parseCRPAdv(b) },
+		"pim df election": func(b []byte) {
+			if len(b) > 0 {
+				parsePIMDF(b[0], b[1:])
+			}
+		},
 		"pim assert": func(b []byte) { parsePIMAssert(b) }, "auto-rp": func(b []byte) { parseAutoRP(b) },
 		"pim":  func(b []byte) { pimParse(b) },
 		"msdp": func(b []byte) { parseMSDPSA(b) },
@@ -228,11 +251,19 @@ func wireParsers() map[string]func([]byte) {
 		"conntrack":   func(b []byte) { parseCTEntry(b) },
 		"snmp":        func(b []byte) { decodeSNMP(b) },  // monitoring
 		"radius":      func(b []byte) { parseRadius(b) }, // AAA area
-		"eapol":       func(b []byte) { parseEAPOL(b) },
-		"mka":         func(b []byte) { parseMKPDU(b) },
+		"ppp login": func(b []byte) {
+			if p, err := parseRadius(b); err == nil {
+				_, _ = parsePPPAsk(p, "s", "tok")
+			}
+		},
+		"framed route": func(b []byte) { _, _ = parseFramedRoute(string(b), len(b)%2 == 1) },
+		"eapol":        func(b []byte) { parseEAPOL(b) },
+		"mka":          func(b []byte) { parseMKPDU(b) },
 		"radius grant": func(b []byte) {
 			if p, err := parseRadius(b); err == nil {
 				dot1xReadAnswer(p)
+				vpnReadGrant(p)
+				pppReadGrant(p)
 				if g, err := dot1xParseGrant(p); err == nil {
 					_, _ = dot1xACLProgs(&Config{}, g)
 				}

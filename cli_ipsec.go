@@ -87,6 +87,13 @@ func (c *cliCtx) showIKESAs(detail bool) error {
 				fmt.Fprintf(c.out, "  Remote identity: %s, authenticated by: %s\n  Local authentication: %s\n", s.RemoteID, orStr(s.RemoteAuth, "-"), orStr(s.LocalAuth, "-"))
 			}
 			fmt.Fprintf(c.out, "  NAT: %s, fragmentation: %s\n", orStr(s.NAT, "none detected"), yesNo(s.Fragments))
+			if s.Mobike {
+				testing := ""
+				if s.Testing != "" {
+					testing = ", testing " + s.Testing
+				}
+				fmt.Fprintf(c.out, "  MOBIKE: in use, changes of address: %d%s\n", s.Moves, testing)
+			}
 			fmt.Fprintf(c.out, "  Age: %s, rekey in: %s, expires in: %s, peer last heard: %s ago\n", c.since(s.Created), c.span(s.Rekey), c.span(s.Expires), c.since(s.Heard))
 		}
 	}
@@ -127,6 +134,8 @@ func (c *cliCtx) showIPsecSAs(iface string) error {
 			// each SA says what it protects
 		} else if t.Protects == "remote access" {
 			fmt.Fprintf(c.out, "  clients of remote access, ip mtu %d, interface id %#x\n", t.MTU, t.IfID)
+		} else if t.Protects == "L2TP" { // a vpdn-group, no interface
+			fmt.Fprintf(c.out, "  protects: L2TP (vpdn-group)\n")
 		} else if t.Protects != "" {
 			fmt.Fprintf(c.out, "  protects: %s%s, ip mtu %d\n", t.Protects, c.greShared(t), t.MTU)
 		} else {
@@ -220,6 +229,12 @@ func (c *cliCtx) showCryptoSession() error {
 		if !t.Until.IsZero() {
 			fmt.Fprintf(c.out, "Session ends in: %s\n", c.span(t.Until))
 		}
+		if t.Idle != 0 {
+			fmt.Fprintf(c.out, "Idle timeout: %d s\n", t.Idle)
+		}
+		if t.Session != "" {
+			fmt.Fprintf(c.out, "Accounting session: %s\n", t.Session)
+		}
 		for _, s := range t.IKE {
 			if s.RemoteID != "" {
 				fmt.Fprintf(c.out, "  Phase1_id: %s\n", s.RemoteID)
@@ -234,6 +249,9 @@ func (c *cliCtx) showCryptoSession() error {
 			fmt.Fprintf(c.out, "  Last error: %s (%s ago)\n", t.Error, c.since(t.ErrorAt))
 		}
 		fmt.Fprintln(c.out)
+	}
+	if a := st.Accounting; a != nil {
+		fmt.Fprintf(c.out, "Accounting records: %d sent, %d waiting, %d lost\n", a.Sent, a.Waiting, a.Lost)
 	}
 	return nil
 }

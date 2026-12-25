@@ -442,7 +442,8 @@ session.
 
 The PPPoE server's users, `ip local pool`, authentication, timeouts and session limits
 work the same under VPP: they are pppd and pppoe-server settings on that kernel-mode
-port. [PKI](pki.md) trustpoints are control plane only (the web UI's HTTPS and TLS
+port. So does [RADIUS for PPP users](aaa.md#ppp-users): the routes to users go through the door. [L2TP version 2](l2tp.md#firewall-nat-and-vpp) needs no kernel-mode port: its packets are addressed to the
+router, and the users' addresses are written to VPP through the door. [PKI](pki.md) trustpoints are control plane only (the web UI's HTTPS and TLS
 syslog are the router's own connections) and need nothing from the dataplane.
 
 ### Restarts
@@ -656,6 +657,8 @@ The vxlan plugin is loaded only when EVPN runs in VPP.
   gets a tunnel in the bridge domain, which floods to every member.
 - **Type-2 routes become static L2 FIB entries**, MAC to the tunnel of the route's VTEP.
   A tunnel exists for every VTEP that a type-2 or a type-3 route names.
+- **Static MACs** (`mac-address static`) are static L2 FIB entries on the access port, written once the
+  port is in the domain. VPP does not tell of a lost carrier: only `shutdown` withdraws them.
 - **Local learning comes from VPP.** VPP learns source MACs on the access ports. Every 2
   seconds EVPN reads the learned entries of each bridge domain (`l2_fib_table_dump`),
   in place of the kernel's FDB, and advertises them as type-2 routes, as it does with

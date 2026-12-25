@@ -374,6 +374,7 @@ func (t *accessTunnel) undoMAP() {
 // mapReport is GET /api/nat64/map.
 type mapReport struct {
 	Domains    []MAPDomain    `json:"domains"`
+	Inactive   []mapInactive  `json:"inactive"` // rules that lack something
 	Interfaces []mapInterface `json:"interfaces"`
 }
 
@@ -385,7 +386,10 @@ type mapInterface struct {
 }
 
 func mapStatus(c *Config) mapReport {
-	rep := mapReport{Domains: append([]MAPDomain{}, c.MAPDomains...), Interfaces: []mapInterface{}}
+	rep := mapReport{Domains: append([]MAPDomain{}, c.MAPDomains...), Inactive: []mapInactive{}, Interfaces: []mapInterface{}}
+	for i := range rep.Domains {
+		rep.Inactive = append(rep.Inactive, rep.Domains[i].inactive()...)
+	}
 	for _, ic := range c.Interfaces {
 		if ic.GRE == nil || !ic.GRE.isMAP() {
 			continue
