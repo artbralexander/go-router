@@ -97,14 +97,21 @@ for l in $labs; do
   ip netns exec "$l-fa" ping -D -n -i 0.02 -W 1 -I "$(src $l)" "$(dst $l)" >"/tmp/$l.ping" 2>&1 &
   echo $! >"/run/$l.ping"
 done
+# the same over a link that no routing protocol decides about: its gaps are the machine's
+ip netns exec "${l}-fa" ping -D -n -i 0.02 -W 1 10.76.12.2 >/tmp/control.ping 2>&1 &
+echo $! >/run/control.ping
 sleep 2
 for l in $labs; do kill -TERM "$(cat "/run/$l-go/pid")"; done
 for l in $labs; do wait_for 70 "$l: the other way" bash -c "over $l eth1 && back $l eth1"; done
 sleep 2
-for l in $labs; do kill -TERM "$(cat "/run/$l.ping")"; done
+for l in $labs control; do kill -TERM "$(cat "/run/$l.ping")"; done
 sleep 1
+gap() { # the longest time without an answer, in seconds
+  sed -n 's/^\[\([0-9.]*\)\] .*bytes from.*/\1/p' "/tmp/$1.ping" | awk 'NR > 1 && $1 - p > g { g = $1 - p } { p = $1 } END { printf "%.2f", (NR > 100 ? g : 999) }'
+}
+echo "  the machine alone: $(gap control) s without an answer over a link that stays"
 for l in $labs; do
-  gap=$(sed -n 's/^\[\([0-9.]*\)\] .*bytes from.*/\1/p' "/tmp/$l.ping" | awk 'NR > 1 && $1 - p > g { g = $1 - p } { p = $1 } END { printf "%.2f", (NR > 100 ? g : 999) }')
+  gap=$(gap "$l")
   echo "  $l: outage $gap s"
   check "$l: less than 3 s, not the dead or hold time" awk "BEGIN { exit !($gap < 3) }"
 done
