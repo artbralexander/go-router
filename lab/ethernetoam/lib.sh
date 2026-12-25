@@ -23,6 +23,10 @@ conf() { # ROUTER LINE...
 	r=$1; shift
 	{ echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | cli "$r" >/tmp/conf.out 2>&1
 	if grep '^% ' /tmp/conf.out | grep -qv 'running configuration differs'; then bad "configuration: $*"; cat /tmp/conf.out; fi
+	if grep -q 'did not answer within' /tmp/conf.out; then # what is it waiting for?
+		eval "kill -QUIT \$pid_$r"; sleep 1
+		awk 'BEGIN { RS = "" } /^goroutine/ && /minutes|Mutex|erps|cfm|linkoam|reconcil/' "/tmp/$r.log" | grep -v '^	/usr' | head -150
+	fi
 }
 ns() { ip netns add "$1"; ip -n "$1" link set lo up; }
 cable() { # NS1 PORT1 NS2 PORT2

@@ -132,9 +132,8 @@ echo "== configuration =="
 conf r4 "interface p0" "no switchport trunk allowed vlan" "switchport mode access"
 wait_for 10 "a ring port that is no trunk: the ring does not run there" has r4 "show ethernet ring g8032 brief" "p0 is no trunk"
 wait_for 10 "and passes nothing" sh -c '! ip netns exec r4 bridge vlan show dev p1 | grep -q 10'
-check "the others go round it" sh -c '. /lab/lib.sh; ip netns exec h1 ping -c3 -i0.2 10.10.0.3'
 conf r4 "interface p0" "switchport mode trunk" "switchport trunk allowed vlan 10,99"
-wait_for 20 "right again" ping_ h1 10.10.0.4
+wait_for 20 "right again" all
 check "one copy of a broadcast" single
 ip -n r4 link set p0 down # so that there is no loop when the protection goes
 conf r4 "no ethernet ring g8032 major"

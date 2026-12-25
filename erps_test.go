@@ -375,6 +375,24 @@ func TestERPSScenarios(t *testing.T) {
 	w.want("and is back", erpsNormal)
 }
 
+// A node that starts in a ring at rest is a break in it only until the owner answers.
+func TestERPSNodeStarts(t *testing.T) {
+	for seed := range int64(20) {
+		w := newERPSWorld(t, seed)
+		w.ring(1, false, 0, true, "A", "B", "C", "D")
+		w.start()
+		w.run(10*time.Second + time.Duration(w.r.Intn(5000))*time.Millisecond)
+		n, d := w.at([]string{"B", "C", "D"}[seed%3], 1), w.at("D", 1).flushes
+		w.restart(n)
+		w.run(100 * time.Millisecond)
+		w.want(fmt.Sprint("seed ", seed), erpsNormal)
+		w.run(200 * time.Millisecond)
+		if n.name != "D" && w.at("D", 1).flushes == d {
+			t.Errorf("seed %d: the others keep their addresses", seed)
+		}
+	}
+}
+
 func TestERPSNonRevertive(t *testing.T) {
 	w := newERPSWorld(t, 2)
 	w.ring(1, false, 0, false, "A", "B", "C", "D")

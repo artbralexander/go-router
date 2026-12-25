@@ -417,14 +417,16 @@ nothing when there is doubt:
 - A VLAN of a trunk that is in no instance and not excluded is **blocked** on both ring ports.
   `show ethernet ring g8032 status` lists them.
 - A ring that cannot run (one port is no trunk, a port is in two rings) closes both of its ports for
-  all VLANs. An instance that cannot run closes its VLANs. The show commands name the reason.
+  all VLANs. An instance that cannot run closes its VLANs. The show commands name the reason. **The other nodes do not
+  notice**: their links to this one still work, so the ring stays open there, and nothing takes the way over the protection
+  link. Correct the configuration, or shut the links to that node.
 - When this starts, and when a port's device comes back, the port gets its VLANs only after the
   programs that block are in place. If the kernel refuses them, it gets none.
 - A port is always blocked before another one is opened.
 - A failed port stays closed after its link is back, until the owner has closed the protection link.
 
 **Traffic stops for a moment** when the daemon of a node starts: it begins with one blocked port, and
-opens it when it hears that the ring is closed elsewhere, at most 6 seconds later. The owner does not
+opens it when it hears that the ring is closed elsewhere. A ring that is idle answers at once; otherwise it takes at most 6 seconds. All nodes forget the addresses they learned on the ring ports then. The owner does not
 wait for the `wtr` time then (G.8032 does, but part of a ring that starts would have no traffic until its end). A daemon that stops or crashes
 leaves the ports as they are: a node that is not next to the failure forwards on.
 

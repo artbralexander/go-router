@@ -320,6 +320,32 @@ func TestERPSRestart(t *testing.T) {
 	}
 }
 
+// The owner starts again while its protection link is in use: the block moves, and nobody
+// may send to where the hosts were before.
+func TestERPSOwnerRestartFlushes(t *testing.T) {
+	n := erpsTestRing(t)
+	n.advance(70 * time.Second)
+	n.cut("C", "eth2", true)
+	n.advance(time.Second)
+	n.cut("C", "eth2", false)
+	n.advance(3 * time.Second)
+	n.flood("A", 10)
+	const host = "10 [2 170 0 0 0 1]"
+	if n.sw["B"].fdb[host] != "eth1" {
+		t.Fatalf("B learned %v", n.sw["B"].fdb)
+	}
+	a := n.sw["A"]
+	a.e.shutdown(true)
+	if err := a.e.configure(a.cfg); err != nil {
+		t.Fatal(err)
+	}
+	n.advance(8 * time.Second)
+	if n.sw["B"].fdb[host] != "" {
+		t.Error("B still sends to A over the protection link")
+	}
+	n.want("the owner is back", "A", 10, "B1 C1 D1")
+}
+
 func TestERPSFailsClosed(t *testing.T) {
 	n := erpsTestRing(t)
 	n.advance(70 * time.Second)

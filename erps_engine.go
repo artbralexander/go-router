@@ -27,6 +27,7 @@ const (
 
 	erpsRepeat = 5 * time.Second
 	erpsBurst  = 3
+	erpsNews   = 100 * time.Millisecond
 )
 
 // erpsHost is what an engine works on. Its calls come with the runtime's lock held.
@@ -82,7 +83,8 @@ type erpsInst struct {
 	guard  time.Time // until when the timers run, zero: they do not
 	wtr    time.Time
 	wtb    time.Time
-	other  mac6 // another owner was heard (defect FOP-PM)
+	news   time.Time // when a node that started tells the ring to forget its addresses
+	other  mac6      // another owner was heard (defect FOP-PM)
 	otherT time.Time
 
 	switches, flushes, txN, guarded, badN uint64
@@ -228,6 +230,9 @@ func (e *erpsEngine) start(i *erpsInst, now time.Time) {
 	// parts for minutes. The protection link is blocked already: the owner only has to wait
 	// long enough to hear about a failure, which is repeated every five seconds.
 	e.startTimer(i, &i.wtb, i.wtbT())
+	// The block may have moved here from another place, and nothing of the above makes the others
+	// forget where they saw their addresses: the owner's next message even says that nothing moved.
+	i.news = now.Add(erpsNews)
 	e.settle(i)
 }
 
@@ -409,7 +414,14 @@ func (e *erpsEngine) remote(i *erpsInst, m *rapsMsg) {
 		higher := slicesCompareMAC(m.Node, i.node) > 0
 		switch i.state {
 		case erpsIdle: // 15
-			if !i.owner && !i.nbr && higher {
+			if i.owner { // a node has started: tell it at once, not within five seconds
+				if i.tx != nil && i.tx.RB && i.next.Sub(i.now) < erpsRepeat-erpsNews {
+					i.next = i.now.Add(erpsRepeat)
+					e.burst(i, i.tx, 1)
+				}
+				return
+			}
+			if !i.nbr && higher {
 				e.unblock(i, i.healthy)
 				i.tx = nil
 			}
@@ -555,6 +567,10 @@ func (e *erpsEngine) tick(i *erpsInst, now time.Time) time.Time {
 			e.revertNow(i, "the wait-to-block time is over")
 		}
 	}
+	if !i.news.IsZero() && !now.Before(i.news) {
+		i.news = time.Time{}
+		e.topology(i, now, true)
+	}
 	if i.tx != nil && !now.Before(i.next) {
 		i.next = now.Add(erpsRepeat)
 		e.burst(i, i.tx, 1)
@@ -568,6 +584,7 @@ func (e *erpsEngine) tick(i *erpsInst, now time.Time) time.Time {
 	sooner(i.guard)
 	sooner(i.wtr)
 	sooner(i.wtb)
+	sooner(i.news)
 	if i.tx != nil {
 		sooner(i.next)
 	}
