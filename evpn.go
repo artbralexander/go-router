@@ -94,6 +94,7 @@ type evpnVNI struct {
 	moves    map[string]*evpnMoves
 	statics  map[string]evpnStatic         // static entries in the dataplane (evpn_mobility.go)
 	claims   map[string]string             // MAC -> the conflict that was logged
+	rewrote  map[string]time.Time          // entries that were lost (takeGone)
 	lately   map[esiID]map[string]mhLately // evpn_single.go
 	floods   map[netip.Addr]int
 	// addresses of hosts (evpn_host.go)
@@ -180,7 +181,7 @@ func newEVPNEngine(cfg *EVPNConfig, b *BGP, vtep, id netip.Addr, dp evpnDataplan
 func newEVPNVNI(vni uint32) *evpnVNI {
 	return &evpnVNI{vni: vni, importRT: map[uint64]bool{}, local: map[string]*evpnLocal{}, routes: map[string]map[nlri]*evpnProg{},
 		mirror: map[string]*evpnMirror{}, pw: map[string]*evpnLocal{}, fdb: map[string]evpnFDB{}, moves: map[string]*evpnMoves{},
-		statics: map[string]evpnStatic{}, claims: map[string]string{}, floods: map[netip.Addr]int{},
+		statics: map[string]evpnStatic{}, claims: map[string]string{}, rewrote: map[string]time.Time{}, floods: map[netip.Addr]int{},
 		hosts: map[netip.Addr]*evpnHost{}, hroutes: map[netip.Addr]map[nlri]*evpnProg{}, neighs: map[netip.Addr]evpnNeigh{}, macIPs: map[string]map[netip.Addr]bool{}}
 }
 
