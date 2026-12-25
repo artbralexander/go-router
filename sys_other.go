@@ -405,3 +405,12 @@ func kernelIfName(int) (string, error)               { return "", errors.ErrUnsu
 func kernelIfIndex(string) (int, error)              { return 0, errors.ErrUnsupported }
 
 func vrfDeviceTables() map[string]uint32 { return nil } // vrf_number_linux.go
+
+// rsvp_linux.go
+type rsvpSockets struct{}
+
+func newRSVPSockets(*TE) *rsvpSockets              { return &rsvpSockets{} }
+func (*rsvpSockets) send(rsvpPacket) error         { return errNotLinux }
+func (*rsvpSockets) run(ctx context.Context) error { <-ctx.Done(); return nil }
+func (*rsvpSockets) close()                        {}
+func setTunnelCarrier(map[string]bool)             {}

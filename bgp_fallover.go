@@ -14,6 +14,7 @@ func (r *Router) linkChanged(index int, up bool) {
 	if rt := r.vpp.Load(); rt != nil {
 		index, up = rt.links.translate(index, up) // vpp_link.go
 	}
+	r.te.linkEvent(index, up) // before the RIB moves to backups: a repaired tunnel stays in use (te_frr.go)
 	r.portLinkChanged(index, up)
 }
 

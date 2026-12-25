@@ -23,6 +23,7 @@ func (e *rsvpEngine) Input(now time.Time, ifname string, src netip.Addr, ttl uin
 	}
 	for _, m := range ms {
 		e.count.In[m.Type]++
+		e.log.Debug("received", "type", rsvpTypeName(m.Type), "from", src, "if", ifname, "session", m.Session, "sender", m.Sender)
 		nbr := src
 		if m.Hop != nil {
 			nbr = m.Hop.Addr

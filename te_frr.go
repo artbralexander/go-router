@@ -1,7 +1,9 @@
 package main
 
 import (
+	"maps"
 	"net/netip"
+	"slices"
 	"time"
 )
 
@@ -20,6 +22,7 @@ type rsvpBackup struct {
 	Ifindex int
 	Iface   string
 	Labels  []uint32
+	view    *teView // what Ends looks in
 }
 
 // path is where packets go that the merge point expects with a label.
@@ -32,14 +35,27 @@ func (b *rsvpBackup) path(label uint32) *lfibPath {
 }
 
 // SetBackup says which tunnel protects an interface now (nil: none).
-func (e *rsvpEngine) SetBackup(ifname string, b *rsvpBackup) {
+func (e *rsvpEngine) SetBackup(now time.Time, ifname string, b *rsvpBackup) {
 	if b == nil {
 		delete(e.backups, ifname)
 	} else {
 		e.backups[ifname] = b
 	}
 	for _, l := range e.all() {
-		if l.OutIface == ifname && !l.Repair {
+		if !e.live(l) || l.OutIface != ifname {
+			continue
+		}
+		if l.Repair { // the backup in use moved, or is gone
+			if b == nil || !b.Ends(l.Next) {
+				e.fail(now, l, rsvpError{Code: rsvpErrRouting, Value: rsvpValNoRoute})
+				continue
+			}
+			l.Backup = b
+			if !l.Head {
+				e.env.Program(l.InLabel, e.Forward(l))
+			}
+			e.sendRepairPath(l)
+		} else {
 			had := l.Backup != nil
 			if e.protect(l); had != (l.Backup != nil) && l.Resv && !l.Head && l.record {
 				e.sendResv(rsvpGroupKey{l.Session, l.Prev}) // the flags of its record route
@@ -122,4 +138,50 @@ func (e *rsvpEngine) repaired(m *rsvpMsg) *rsvpLSP {
 		}
 	}
 	return nil
+}
+
+// syncBackups gives the engine the backup tunnels that are up. Caller holds mu.
+func (t *TE) syncBackups(now time.Time) {
+	want := map[string]*rsvpBackup{}
+	if t.conf != nil {
+		for _, i := range t.conf.Ifaces {
+			for _, n := range i.Backup {
+				if b := t.backup(i.Name, n); b != nil {
+					want[i.Name] = b
+					break
+				}
+			}
+		}
+	}
+	for n := range t.eng.backups {
+		if want[n] == nil {
+			t.eng.SetBackup(now, n, nil)
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(want)) {
+		b := want[n]
+		if o := t.eng.backups[n]; o == nil || o.Name != b.Name || o.Src != b.Src || o.NextHop != b.NextHop || o.Ifindex != b.Ifindex || o.view != b.view || !slices.Equal(o.Labels, b.Labels) {
+			t.eng.SetBackup(now, n, b)
+		}
+	}
+}
+
+func (t *TE) backup(ifname, tunnel string) *rsvpBackup {
+	x := t.tunnels[tunnel]
+	if x == nil || x.cur == nil || x.cur.lsp.OutIface == ifname {
+		return nil
+	}
+	p := t.eng.Forward(x.cur.lsp)
+	if p == nil || x.cur.lsp.Repair {
+		return nil
+	}
+	v := x.cur.view
+	for _, y := range t.topology() { // the present one
+		if y.Proto == v.Proto && y.Area == v.Area {
+			v = y
+		}
+	}
+	tail := x.conf.Tail
+	return &rsvpBackup{Name: tunnel, Src: t.eng.node(x.cur.lsp.OutIface), NextHop: p.NextHop, Ifindex: p.Ifindex, Iface: x.cur.lsp.OutIface, Labels: p.Out, view: v,
+		Ends: func(a netip.Addr) bool { return a == tail || v.find(a) != "" && v.find(a) == v.find(tail) }}
 }

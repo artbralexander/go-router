@@ -417,6 +417,8 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	r.st.vrfNums = vrfNums
 	saveVRFNumbers(cfg.API, vrfNums)
 	r.sr = newSR(r.labels, r.mrib, mplsFwdLDP{r.mfwd})
+	r.te = newTE(r.labels, mplsFwdLDP{r.mfwd})
+	r.te.attachRIB(r.mrib)
 	vppdp.mirrorAdded = r.vppMirrorAdded
 	r.l2share.open1 = func() (l2Dataplane, error) { // VPP next to the kernel (vpp_l2_dp.go)
 		k, err := newL2Dataplane()
@@ -928,6 +930,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerMSDPAPI(mux) // multicast (pim_unit.go)
 	mux.HandleFunc("/api/dataplane", r.handleVPP)
 	r.registerSRAPI(mux) // segment routing (sr_unit.go)
+	r.registerTEAPI(mux) // traffic engineering (te_unit.go)
 	mux.HandleFunc("/api/mpls/forwarding", func(w http.ResponseWriter, req *http.Request) {
 		if !r.mplsConfigured() {
 			http.Error(w, "mpls not configured", 404)

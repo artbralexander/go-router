@@ -310,17 +310,19 @@ func (t *TE) advertise(now time.Time, force bool) bool {
 }
 
 // linkEvent is called by the link monitor.
-func (t *TE) linkEvent(name string, up bool) {
+func (t *TE) linkEvent(index int, up bool) {
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
-	if !up {
-		t.eng.LinkDown(t.clock(), name)
+	for n, l := range t.links {
+		if l.Index == index && !up {
+			t.eng.LinkDown(t.clock(), n)
+		}
 	}
 	t.polled = time.Time{}
 	t.mu.Unlock()
-	t.kick()
+	t.step(t.clock())() // now: the RIB moves to backups next
 }
 
 // step does everything that is due, under the lock, and returns what must be done without.
@@ -330,6 +332,7 @@ func (t *TE) step(now time.Time) (work func()) {
 	t.pollLinks(now)
 	t.eng.Tick(now)
 	t.headTick(now)
+	t.syncBackups(now) // te_frr.go
 	adv := t.advertise(now, false)
 	routes, auto := t.publishForwarding()
 	var tell []func(bool)

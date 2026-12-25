@@ -167,6 +167,11 @@ func planMPLSAccel(c *Config) *mplsAccelPlan {
 			ifaces = append(ifaces, n)
 		}
 	}
+	for _, n := range c.teIfaces() { // traffic engineering's (te_config.go)
+		if !slices.Contains(ifaces, n) {
+			ifaces = append(ifaces, n)
+		}
+	}
 	for _, name := range ifaces {
 		b := m.ifBackend(name)
 		if b == mplsBackendLinux {

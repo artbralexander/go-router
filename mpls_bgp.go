@@ -64,7 +64,7 @@ func (c *Config) bgpMPLS() bool {
 
 // mplsKernelWanted reports whether the kernel must forward labelled packets.
 func (c *Config) mplsKernelWanted() bool {
-	return (c.InstallRoutes == nil || *c.InstallRoutes) && (c.MPLS != nil || len(c.MPLSBGPForwarding) > 0 || c.bgpMPLS() || c.srWanted())
+	return (c.InstallRoutes == nil || *c.InstallRoutes) && (c.MPLS != nil || len(c.MPLSBGPForwarding) > 0 || c.bgpMPLS() || c.srWanted() || c.teOn())
 }
 
 // mplsLabelRange is the range dynamic labels come from.
@@ -225,6 +225,9 @@ func (r *Router) mplsInputLoop(ctx context.Context) error {
 		}
 		bgp := maps.Clone(want)
 		for _, n := range r.sr.ifaces() { // segment routing's interfaces (sr.go)
+			want[n] = true
+		}
+		for _, n := range c.teIfaces() { // traffic engineering's (te_config.go)
 			want[n] = true
 		}
 		for n := range want {
@@ -506,6 +509,7 @@ func (r *Router) mplsStatus() MPLSStatus {
 	}
 	sort.SliceStable(st.Forwarding, func(i, j int) bool { return st.Forwarding[i].Label < st.Forwarding[j].Label })
 	r.sr.addMPLSStatus(&st) // sr_unit.go
+	r.te.addMPLSStatus(&st) // te_unit.go
 	st.Space = r.labels.Snapshot()
 	st.Blocks = r.labels.Blocks()
 	return st

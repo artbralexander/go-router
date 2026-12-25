@@ -542,3 +542,37 @@ func (m *rsvpMsg) object(o []byte) error {
 	}
 	return nil
 }
+
+// ipPacket is the IPv4 packet of a message, with the router alert option where it is
+// asked for: that makes every router on the way look at it (RFC 2113).
+func (p *rsvpPacket) ipPacket(id uint16) []byte {
+	hl := 20
+	if p.Alert {
+		hl = 24
+	}
+	b := make([]byte, hl, hl+len(p.Data))
+	b[0], b[1] = 0x40|byte(hl/4), 0xc0 // internetwork control
+	binary.BigEndian.PutUint16(b[2:], uint16(hl+len(p.Data)))
+	binary.BigEndian.PutUint16(b[4:], id)
+	b[8], b[9] = p.TTL, rsvpProto
+	src, dst := p.Src.As4(), p.Dst.As4()
+	copy(b[12:], src[:])
+	copy(b[16:], dst[:])
+	if p.Alert {
+		b[20], b[21] = 0x94, 4
+	}
+	binary.BigEndian.PutUint16(b[10:], ipChecksum(b))
+	return append(b, p.Data...)
+}
+
+// readIPv4 takes a received packet apart.
+func readRSVPPacket(b []byte) (src netip.Addr, ttl uint8, data []byte, ok bool) {
+	if len(b) < 20 || b[0]>>4 != 4 || b[9] != rsvpProto {
+		return src, 0, nil, false
+	}
+	hl, n := int(b[0]&15)*4, int(binary.BigEndian.Uint16(b[2:]))
+	if hl < 20 || n < hl || n > len(b) {
+		return src, 0, nil, false
+	}
+	return netip.AddrFrom4([4]byte(b[12:16])), b[8], b[hl:n], true
+}

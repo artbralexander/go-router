@@ -342,8 +342,8 @@ func (l *teTestLink) fail(tell bool) {
 	l.cut = true
 	if tell {
 		l.down = true
-		for s, e := range l.ends {
-			e.te.linkEvent(l.name[s], false)
+		for _, e := range l.ends {
+			e.te.linkEvent(slices.Index(e.net.links, l)+1, false)
 		}
 	}
 }
@@ -562,6 +562,73 @@ func TestRSVPLinkFailure(t *testing.T) {
 	}
 }
 
+// TestRSVPFastReroute: b protects its link to d with a tunnel over c. When the link fails,
+// the packets of the tunnel arrive at once, before anybody has been told, and the head then
+// moves the tunnel away.
+func TestRSVPFastReroute(t *testing.T) {
+	for _, loss := range []float64{0, 0.2} {
+		t.Run(fmt.Sprintf("loss %v", loss), func(t *testing.T) {
+			n, l := diamond(t, 6)
+			n.link("b", "c", 50, 10000)
+			n.link("e", "f", 10, 10000)
+			n.loss = loss
+			a, b := n.nodes["a"], n.nodes["b"]
+			b.conf.Paths["around"] = []TEHop{{Index: 1, Addr: l["bd"].addr[1].String(), Exclude: true}}
+			b.tunnel(9, "d", TETunnel{Options: []TEPathOption{{Pref: 1, Explicit: "around"}}})
+			for i := range b.conf.Ifaces {
+				if b.conf.Ifaces[i].Name == l["bd"].name[0] {
+					b.conf.Ifaces[i].Backup = []string{"Tunnel9"}
+				}
+			}
+			a.tunnel(1, "f", TETunnel{Kbps: 1000, FRR: true, Record: true})
+			a.tunnel(2, "f", TETunnel{Kbps: 1000})
+			n.apply()
+			n.run(40 * time.Second)
+			a.mustReach(1)
+			b.mustReach(9)
+			if a.route(1) != "b d e f" {
+				t.Fatalf("path %q", a.route(1))
+			}
+			for _, x := range b.te.eng.all() {
+				if x.OutIface == l["bd"].name[0] && (x.Backup != nil) != (x.Session.Tunnel == 1) {
+					t.Errorf("tunnel %d has the backup %v", x.Session.Tunnel, x.Backup)
+				}
+			}
+			l["bd"].cut, l["bd"].down = true, true
+			b.te.linkEvent(2, false)
+			a.mustReach(1) // now
+			if a.reach(2) == nil {
+				t.Error("the tunnel without protection still works")
+			}
+			// the state holds while the head has no other way to go
+			n.watch = func() {
+				if err := a.reach(1); err != nil {
+					t.Fatalf("at %s: %v", n.now.Format("05.000"), err)
+				}
+			}
+			n.nodes["d"].te.linkEvent(2, false)
+			n.run(4 * time.Minute)
+			if a.route(1) != "c d e f" {
+				t.Errorf("path %q", a.route(1))
+			}
+			for _, s := range b.te.eng.all() {
+				if s.Repair {
+					t.Error("b still repairs")
+				}
+			}
+			n.watch = nil
+			a.conf.Tunnels, b.conf.Tunnels = nil, nil
+			n.apply()
+			n.run(4 * time.Minute)
+			for _, x := range n.sorted() {
+				if err := x.clean(); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+}
+
 // TestRSVPExplicitAndTransitErrors: explicit paths, a router without room that the IGP does
 // not tell about in time, a router that dies.
 func TestRSVPExplicitAndTransitErrors(t *testing.T) {
@@ -670,23 +737,42 @@ func TestRSVPRandomNetworks(t *testing.T) {
 	}
 }
 
-// TestRSVPWire: a message of every kind survives encoding.
-func TestRSVPWire(t *testing.T) {
+// rsvpExamples are messages of every kind.
+func rsvpExamples() []*rsvpMsg {
 	s := rsvpSession{ip("192.0.2.4"), 7, 0xc0000201}
 	snd := rsvpSender{ip("192.0.2.1"), 3}
 	hop := &rsvpHop{ip("10.0.0.1"), 5}
-	for _, m := range []*rsvpMsg{
-		{Type: rsvpPath, TTL: 64, Session: s, HasSession: true, Hop: hop, RefreshMS: 30000, LabelReq: 0x800, HasERO: true,
-			ERO: []rsvpERO{{Prefix: pfx("10.0.0.2/32")}, {Prefix: pfx("192.0.2.4/32"), Loose: true}}, HasRRO: true, RRO: []rsvpRR{{Addr: ip("10.0.0.1")}},
-			Attr: &rsvpAttr{Setup: 5, Hold: 4, Flags: rsvpAttrSE | rsvpAttrProtect, Name: "Tunnel7", HasAffinity: true, ExclAny: 1, InclAny: 2, InclAll: 4}, FastRR: true,
-			Sender: &snd, Rate: 125000, HasRate: true, ID: &rsvpMsgID{1, 77, 9}, Unknown: [][]byte{{0, 8, 0xd0, 1, 1, 2, 3, 4}}},
+	return []*rsvpMsg{{Type: rsvpPath, TTL: 64, Session: s, HasSession: true, Hop: hop, RefreshMS: 30000, LabelReq: 0x800, HasERO: true,
+		ERO: []rsvpERO{{Prefix: pfx("10.0.0.2/32")}, {Prefix: pfx("192.0.2.4/32"), Loose: true}}, HasRRO: true, RRO: []rsvpRR{{Addr: ip("10.0.0.1")}},
+		Attr: &rsvpAttr{Setup: 5, Hold: 4, Flags: rsvpAttrSE | rsvpAttrProtect, Name: "Tunnel7", HasAffinity: true, ExclAny: 1, InclAny: 2, InclAll: 4}, FastRR: true,
+		Sender: &snd, Rate: 125000, HasRate: true, ID: &rsvpMsgID{1, 77, 9}, Unknown: [][]byte{{0, 8, 0xd0, 1, 1, 2, 3, 4}}},
 		{Type: rsvpResv, Session: s, HasSession: true, Hop: hop, RefreshMS: 30000, Style: rsvpStyleSE, Rate: 125000, HasRate: true,
 			Flows: []rsvpFlow{{Sender: snd, Label: 17, RRO: []rsvpRR{{Addr: ip("10.0.0.2"), Flags: 1}, {IsLab: true, Flags: 1, Label: 17}}}, {Sender: rsvpSender{snd.Addr, 4}, Label: 3}}},
 		{Type: rsvpPathErr, Session: s, HasSession: true, Err: &rsvpError{ip("10.0.0.9"), 0, 1, 2}, Sender: &snd, Rate: 125000, HasRate: true},
 		{Type: rsvpSrefresh, ID: &rsvpMsgID{1, 77, 10}, List: []rsvpMsgID{{Epoch: 77, ID: 1}, {Epoch: 77, ID: 2}, {Epoch: 78, ID: 1}}},
 		{Type: rsvpAck, Acks: []rsvpMsgID{{Epoch: 5, ID: 6}, {Flags: rsvpNack, Epoch: 5, ID: 7}}},
 		{Type: rsvpHello, Hello: &rsvpHelloObj{true, 1, 2}},
-	} {
+	}
+}
+
+func rsvpSeeds() (out [][]byte) {
+	for _, m := range rsvpExamples() {
+		out = append(out, m.encode())
+	}
+	return out
+}
+
+func ipPacketSeed() []byte {
+	return (&rsvpPacket{Src: ip("10.0.0.1"), Dst: ip("192.0.2.4"), Alert: true, TTL: 64, Data: rsvpSeeds()[0]}).ipPacket(1)
+}
+
+func teSeed() teAttrs {
+	return teAttrs{Local: ip("10.0.0.1"), Remote: ip("10.0.0.2"), Metric: 7, HasMetric: true, Flags: 5, Max: 125e6, Reservable: 1e6, HasBW: true}
+}
+
+// TestRSVPWire: a message of every kind survives encoding.
+func TestRSVPWire(t *testing.T) {
+	for _, m := range rsvpExamples() {
 		got, err := decodeRSVP(m.encode())
 		if err != nil || len(got) != 1 {
 			t.Errorf("type %d: %v", m.Type, err)

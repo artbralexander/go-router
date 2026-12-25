@@ -471,6 +471,7 @@ func (e *rsvpEngine) emit(m *rsvpMsg, p rsvpPacket) {
 	m.TTL = p.TTL
 	p.Data = m.encode()
 	e.count.Out[m.Type]++
+	e.log.Debug("sent", "type", rsvpTypeName(m.Type), "to", p.Dst, "via", p.NextHop, "if", p.Iface, "session", m.Session, "sender", m.Sender)
 	e.env.Send(p)
 }
 
