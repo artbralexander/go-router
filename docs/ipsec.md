@@ -1116,7 +1116,8 @@ itself. Other vendors are untested.
   GRE over IPv6 as a multipoint tunnel.
 - For crypto maps: IKEv1, an inside in another VRF than the outside, IPv4 traffic over IPv6
   peers and the reverse, port ranges, a host name as the peer, several networks in one SA
-  (`set security-policy limit`, `level per-host`), GDOI.
+  (`set security-policy limit`, `level per-host`). Groups with common keys are in
+  [getvpn.md](getvpn.md), with G-IKEv2 and without GDOI.
 - For remote access: MOBIKE for a client that changes between IPv4 and IPv6 outside
   or comes to another address of the router, the router as a client,
   `route set access-list`. Of a single user's own attributes: networks

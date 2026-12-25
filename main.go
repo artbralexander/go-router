@@ -456,6 +456,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	tcCleanupStale(cfg) // mirroring, storm control, private VLANs, CDP and UDLD (tcprog_linux.go)
 	if runtime.GOOS == "linux" {
 		ipsecStartup(cfg) // SAs, tunnels and guard routes of an earlier run (ipsec_run.go)
+		gkmStartup(cfg)   // GETVPN (gkm_run.go)
 		if err := cleanGRE(execRunner); err != nil {
 			slog.Warn("GRE cleanup", "err", err)
 		}
@@ -860,6 +861,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerPKIAPI(mux)       // PKI (pki_api.go)
 	r.registerCryptoMapAPI(mux) // crypto maps (cmap_run.go)
 	r.registerIPsecAPI(mux)     // IPsec: SAs and "clear crypto" (ipsec_run.go)
+	r.registerGKMAPI(mux)       // GETVPN (gkm_run.go)
 	r.registerPPPServerAPI(mux) // PPPoE server sessions (pppoe_server.go)
 	r.registerVPDNAPI(mux)      // L2TP version 2 (vpdn_run.go)
 	r.registerPPPAPI(mux)       // ppp_aaa_unit.go
