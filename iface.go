@@ -153,12 +153,12 @@ func connectedShared(keep func(ifname string) bool) (out map[netip.Prefix]int, s
 	if err != nil {
 		return out, shared
 	}
-	users := map[int]bool{} // devices of L2TP users
+	users := map[int]bool{} // devices of PPP users (ppp_aaa_run.go)
 	for _, ifc := range ifs {
 		if ifc.Flags&net.FlagUp == 0 || keep != nil && !keep(ifc.Name) {
 			continue
 		}
-		if isVPDNDevice(ifc.Name) {
+		if isPPPUserDevice(ifc.Name) {
 			users[ifc.Index] = true
 		}
 		addrs, _ := ifc.Addrs()

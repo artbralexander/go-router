@@ -279,15 +279,18 @@ ftp_try() {
   ip netns exec srv nc -l -p 50000 >/tmp/ftp.data & d=$!
   sleep 1
   ns srv sh -c "(printf 'USER x\r\n'; sleep 0.5; printf 'PORT 10,1,0,2,195,80\r\n'; sleep 3) | nc -w 4 10.2.0.2 21" >/dev/null 2>&1 &
-  sleep 2
+  for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do grep -q PORT /tmp/ftp.cmd && break; sleep 0.5; done
+  sleep 0.5
   bgprouter cli -c "show conntrack helpers" >/tmp/ftp.expect
   set -- $(tr -d '\r' </tmp/ftp.cmd | sed -n 's/^PORT //p' | tr ',' ' ')
+  [ $# = 6 ] || { kill $s $d 2>/dev/null; echo "the PORT command did not arrive: nothing was tested"; return 2; }
   echo "PORT names $1.$2.$3.$4 port $(( $5 * 256 + $6 ))"
-  [ $# = 6 ] && echo data | ns wan nc -w 2 $1.$2.$3.$4 $(( $5 * 256 + $6 ))
+  echo data | ns wan nc -w 2 $1.$2.$3.$4 $(( $5 * 256 + $6 ))
   sleep 1; kill $s $d 2>/dev/null; wait $s $d 2>/dev/null
   grep -q data /tmp/ftp.data
 }
-check "without a helper the PORT command keeps the inside address" no ftp_try
+ftp_fails() { ftp_try; [ $? = 1 ]; } # tried, and no data came
+check "without a helper the PORT command keeps the inside address" ftp_fails
 check "ip nat service ftp" cfg -c "ip nat service ftp"
 if [ -d /sys/module/nf_nat_ftp ] || modprobe nf_nat_ftp 2>/dev/null; then
   check "with it the server connects back through the translation" ftp_try
@@ -329,7 +332,9 @@ check "red reaches the outside, translated" seen wan 10.2.0.1 ns hred ping -c2 -
 check "blue too" seen wan 10.2.0.1 ns hblue ping -c2 -W2 10.2.0.2
 # the same tuple from both hosts at once; wan0's host must not answer with port unreachable
 ns wan sh -c "nft add table ip quiet; nft add chain ip quiet out '{ type filter hook output priority 0; }'; nft add rule ip quiet out icmp type destination-unreachable drop"
-for v in red blue; do ns h$v sh -c "(echo $v; sleep 8) | nc -u -p 5000 10.2.0.2 9000 >/tmp/$v.udp" & done
+# (each sends twice: when both first packets choose the same outside port at the same instant, the
+# kernel drops one of them, about 1 pair in 700: docs/nat.md)
+for v in red blue; do ns h$v sh -c "(echo $v; sleep 1; echo $v; sleep 7) | nc -u -p 5000 10.2.0.2 9000 >/tmp/$v.udp" & done
 two() { bgprouter cli -c "show conntrack port 9000 detail"; bgprouter cli -c "show conntrack vrf red port 9000" | grep -q "^1 connections" && bgprouter cli -c "show conntrack vrf blue port 9000" | grep -q "^1 connections"; }
 for i in 1 2 3 4 5 6 7 8 9 10; do two >/dev/null && break; sleep 0.5; done
 check "identical tuples in two VRFs are two connections" two

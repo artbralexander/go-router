@@ -450,6 +450,9 @@ func (t yType) rng() string {
 type yJSONReader struct {
 	dec *json.Decoder
 	n   int
+	// loose takes numbers of 64 bits and decimals without quotes too, for clients that know
+	// plain JSON only (json_val of gNMI)
+	loose bool
 }
 
 func ySyntax(err error) *yError {
@@ -563,6 +566,9 @@ func (r *yJSONReader) value(n *yNode, depth int) ([]*yData, error) {
 			return nil, err
 		}
 		if n.Kind == yLeaf || n.Kind == yLeafList {
+			if v, ok := t.(json.Number); ok && r.loose && (n.Type.Base == "int64" || n.Type.Base == "uint64" || n.Type.Base == "decimal64") {
+				t = v.String()
+			}
 			if d.V, err = yScalar(n, t); err != nil {
 				return nil, err
 			}

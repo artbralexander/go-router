@@ -536,7 +536,7 @@ func (c *packetConn) Send(dst net.HardwareAddr, pdu []byte) error {
 	frame := make([]byte, 0, 17+len(pdu))
 	frame = append(frame, dst...)
 	frame = append(frame, c.ifc.MAC...)
-	frame = binary.BigEndian.AppendUint16(frame, uint16(3+len(pdu)))
+	frame = binary.BigEndian.AppendUint16(frame, isisFrameLen(len(pdu)))
 	frame = append(frame, 0xfe, 0xfe, 0x03)
 	frame = append(frame, pdu...)
 	var a [8]byte
@@ -557,18 +557,8 @@ func (c *packetConn) Recv(buf []byte) ([]byte, net.HardwareAddr, error) {
 		if ll, ok := from.(*syscall.SockaddrLinklayer); ok && ll.Pkttype == syscall.PACKET_OUTGOING {
 			continue
 		}
-		if n < 17+8 {
-			continue
-		}
-		length := int(binary.BigEndian.Uint16(buf[12:14]))
-		if length >= 1536 || buf[14] != 0xfe || buf[15] != 0xfe || buf[16] != 0x03 {
-			continue
-		}
-		end := 14 + length
-		if end > n {
-			end = n
-		}
-		if buf[17] != 0x83 {
+		pdu := isisFramePDU(buf[:n])
+		if pdu == nil {
 			continue
 		}
 		if !dot1xAdmitsFrame(c.ifc.Name, buf[:n]) { // port access control: not in yet
@@ -576,7 +566,7 @@ func (c *packetConn) Recv(buf []byte) ([]byte, net.HardwareAddr, error) {
 		}
 		src := make(net.HardwareAddr, 6)
 		copy(src, buf[6:12])
-		return buf[17:end], src, nil
+		return pdu, src, nil
 	}
 }
 

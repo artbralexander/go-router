@@ -126,6 +126,7 @@ type CryptoMapStatus struct {
 }
 
 type CryptoMapEntryStatus struct {
+	Group       string                `json:"group,omitempty"` // of GETVPN: show crypto gkm has the rest
 	Seq         int                   `json:"sequence"`
 	DynamicMap  string                `json:"dynamic_map,omitempty"`
 	DynamicSeq  int                   `json:"dynamic_sequence,omitempty"`
@@ -248,7 +249,18 @@ func cmapStatusOf(c *Config, conf *CryptoMap, m *cmapState) CryptoMapStatus {
 		}
 		s.Entries = append(s.Entries, x)
 	}
+	if m == nil && conf.gkm() {
+		for _, b := range c.IPsec.MapBindings {
+			if b.Map == conf.Name && b.IPv6 == conf.IPv6 {
+				s.Interfaces = append(s.Interfaces, b.Interface)
+			}
+		}
+	}
 	for _, e := range conf.Entries {
+		if e.GKM {
+			s.Entries = append(s.Entries, CryptoMapEntryStatus{Seq: e.Seq, Description: e.Description, List: e.List, Group: orStr(e.Group, "none"), Lines: cmapListLines(c, e.List, false)})
+			continue
+		}
 		if e.Dynamic == "" {
 			entry(e, e.Seq, "", 0)
 			continue

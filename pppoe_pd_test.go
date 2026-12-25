@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"net/netip"
 	"reflect"
@@ -96,5 +97,58 @@ func TestPPPoEPDLease(t *testing.T) {
 	l.route = func(bool) error { return errors.New("no route") }
 	if r, err := l.reply(c.msg(dh6Request, l.server, nil), now); r != nil || err == nil || l.client != nil {
 		t.Fatal("acknowledged an unrouted lease")
+	}
+}
+
+// What a client asks beside its prefix gets an answer too: there are no single addresses.
+func TestPPPoEPDNoAddresses(t *testing.T) {
+	l := pppPDLease{prefix: netip.MustParsePrefix("2001:db8:100::/56"), server: []byte{0, 3, 0, 1, 0, 1, 2, 3, 4, 5}, route: func(bool) error { return nil }}
+	c := dhcp6Client{duid: []byte{0, 3, 0, 1, 0, 1, 2, 3, 4, 6}, iaid: 7, hint: 56}
+	for _, tc := range []struct {
+		typ    uint8
+		status byte
+	}{{dh6Solicit, dh6StNoAddrsAvail}, {dh6Request, dh6StNoAddrsAvail}, {dh6Renew, dh6StNoBinding}, {dh6Rebind, dh6StNoBinding}, {dh6Release, dh6StNoBinding}} {
+		server := l.server
+		if tc.typ == dh6Solicit || tc.typ == dh6Rebind {
+			server = nil
+		}
+		m := c.msg(tc.typ, server, nil)
+		m.add(o6IANA, []byte{0, 0, 0, 9, 1, 1, 1, 1, 2, 2, 2, 2})
+		m.add(o6IATA, []byte{0, 0, 0, 5})
+		m.add(o6IANA, []byte{1, 2}) // broken: no answer
+		r, err := l.reply(m, time.Unix(100, 0))
+		if err != nil || r == nil {
+			t.Fatal(tc.typ, r, err)
+		}
+		want := append([]byte{0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0}, 0, o6Status, 0, 2, 0, tc.status)
+		if got := r.get(o6IANA); !bytes.Equal(got, want) {
+			t.Errorf("type %d: IA_NA %x, not %x", tc.typ, got, want)
+		}
+		if got := r.get(o6IATA); !bytes.Equal(got, append([]byte{0, 0, 0, 5}, 0, o6Status, 0, 2, 0, tc.status)) {
+			t.Errorf("type %d: IA_TA %x", tc.typ, got)
+		}
+		if tc.typ != dh6Release {
+			if ia, err := parseIAPD(r.get(o6IAPD)); err != nil || ia.Prefix != l.prefix {
+				t.Errorf("type %d: %+v %v", tc.typ, ia, err)
+			}
+		}
+		n := 0
+		for _, o := range r.Opts {
+			if o.Code == o6IANA {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("type %d: %d IA_NA", tc.typ, n)
+		}
+	}
+	{ // no more answers than a client can mean
+		m := c.msg(dh6Solicit, nil, nil)
+		for range 50 {
+			m.add(o6IATA, []byte{0, 0, 0, 5})
+		}
+		if r, _ := l.reply(m, time.Unix(100, 0)); r == nil || len(r.Opts) > 3+8 {
+			t.Fatal(r)
+		}
 	}
 }

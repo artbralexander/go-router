@@ -984,6 +984,9 @@ OSPFv3 ([ospf6_gr.go](../ospf6_gr.go), RFC 5187) share; the helper side is in
   deletes the listed kernel routes that were not written again. Without a copy of its router
   LSA it exits once every neighbor it forms an adjacency with is full, or after a dead
   interval with none.
+  An interface the kernel has not answered about yet (`interface not ready, will retry ...
+  waiting for the kernel`) counts as missing neighbors, so the restart goes on until it is
+  open; IS-IS does the same. An interface that does not exist is not waited for.
   Nobody finishes the restart of a protocol or address family that was removed from the
   configuration between the stop and the start: its kernel routes are deleted at the end of
   startup (log line `graceful restart: no longer configured`). OSPFv2 and OSPFv3's IPv4
@@ -1114,8 +1117,9 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - **Opaque LSAs** (RFC 5250, [ospf_opaque.go](../ospf_opaque.go)) of type 9, 10 and 11
   are stored and flooded, to neighbors that set the O-bit in their database
   descriptions (this router sets it there and nowhere else), whatever they contain: this
-  router sits between traffic engineering or segment routing routers without taking part.
-  It originates and reads only the grace LSA.
+  router sits between traffic engineering routers without taking part.
+  It originates and reads the grace LSA and, with [segment routing](segment-routing.md) on,
+  router information, extended prefix and extended link LSAs.
 - `default-information originate` adds a type 5 default, conditional on a default in the
   RIB unless `always`; it takes the same metric, type and route-map options.
 - **Unnumbered links.** An interface whose only IPv4 address is a /32 and that is not a
@@ -1183,7 +1187,7 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - Prefix suppression, TTL security, `max-lsa` and the other
   [options](configuration.md#ospfv2-options) are in the same file. OSPF packets are always sent with DSCP CS6.
 - Loop-free alternates: [fast reroute](#fast-reroute).
-- Not implemented: demand circuits, multi-area adjacencies, traffic engineering, segment routing.
+- Not implemented: demand circuits, multi-area adjacencies, traffic engineering.
   [igp-parity.md](igp-parity.md) compares every feature with FRR.
 
 ## OSPFv3
@@ -1385,7 +1389,7 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
   `metric N` of their `redistribute` line; a `route-map` there filters them and can set the
   metric ([isis_redist.go](../isis_redist.go)).
 - Loop-free alternates: [fast reroute](#fast-reroute); with multi-topology each topology has its own.
-- Not implemented: segment routing, topologies other than IPv4 and IPv6 unicast, per-level
+- Not implemented: topologies other than IPv4 and IPv6 unicast, per-level
   circuit settings.
 
 Show commands: `show isis summary|interface [detail]|neighbors [detail]|database
@@ -1499,9 +1503,8 @@ and `ip pim sparse-mode` on each interface. Off by default.
   groups and the instance 100000 multicast routes.
 - **RPF:** the IPv4 multicast BGP table (SAFI 2) is consulted first (default table only),
   then the unicast RIB. Among equal-cost paths the first one with a PIM neighbor is used.
-- **Not implemented:** bidirectional PIM (its ranges in bootstrap messages are ignored),
-  dense mode and with it state refresh, and join suppression (every router sends its own
-  periodic Joins, which RFC 7761 allows).
+- **Not implemented:** dense mode and with it state refresh, and join suppression (every
+  router sends its own periodic Joins, which RFC 7761 allows).
 
 ### Groups without hosts, limits and filters
 
@@ -1550,7 +1553,7 @@ that has just started. Two roles need a line:
 - `ip pim bsr-candidate IF [HASH-LENGTH [PRIORITY]]`: the highest priority wins the election,
   then the highest address. When the BSR is silent for 130 s, the next candidate takes over;
   a BSR that loses its role by configuration or shutdown says so, and the others elect at once.
-- `ip pim rp-candidate IF [group-list X] [interval S] [priority P]`: announces this router
+- `ip pim rp-candidate IF [group-list X] [interval S] [priority P] [bidir]`: announces this router
   as an RP to the BSR, by default for 224.0.0.0/4 every 60 s. Removing it withdraws it.
 
 `ip pim bsr-border` on an interface keeps bootstrap messages from crossing it, at the edge of
@@ -1643,6 +1646,50 @@ last line all members announce with the same RP address, and each takes the othe
 Limits: 20000 learned sources per instance, fewer per peer with `ip msdp sa-limit`. Data
 packets inside announcements are ignored, so a source that sends one packet every few minutes
 does not reach other domains. An access list that does not exist permits everything.
+
+### Bidirectional PIM
+
+For groups with many senders (conferences, trading floors, discovery protocols) sparse mode
+keeps a tree and a kernel entry per source on every router, and sends each new source
+through the RP first. A bidirectional group (RFC 5015) has one tree for all its sources:
+packets go up toward the RP address and down to the receivers on the way. There are no
+Registers, no source trees and no asserts.
+
+```
+ip pim bidir-enable
+ip pim rp-address 10.99.0.99 group-list 239.7.0.0/16 bidir
+```
+
+- **Every router of the domain needs both lines** (or learns the RP: `bidir` also ends `ip pim
+  rp-candidate` and `ip pim send-rp-announce`). It is off by default. Without `bidir-enable`,
+  bidirectional RPs are ignored, configured and learned ones; `show ip pim rp mapping` says so.
+  IPv6 has the same: `ipv6 pim bidir-enable`, `ipv6 pim rp-address ... bidir`, `ipv6 pim bsr
+  candidate rp ... bidir`.
+- **The RP is only an address.** Its network is the root of the tree, no router has to own the
+  address. An unused address in a network that two routers share (with PIM on both of their
+  interfaces there) gives a root that survives one of them. An address on a router's loopback
+  works as well.
+- **Designated forwarder (DF).** On every link the routers elect, for each RP address, the
+  one with the best unicast route to it: lowest distance, then lowest metric, then highest
+  address. Only the DF takes packets off the link toward the RP and forwards packets onto it.
+  `show ip pim interface df` lists them; `*` marks this router. There is no DF on the RP's own
+  link. The election takes about 0.4 s, a handover to a better router 1 s, without a gap.
+  When a DF dies, a new one is elected after its hello holdtime (3.5 x `ip pim query-interval`).
+- Sources need nothing: a host's packets to a bidirectional group reach the RP's link even
+  when nobody listens. IGMPv3 and MLDv2 source lists are treated as membership in the whole
+  group. SSM groups are never bidirectional.
+- A neighbor that does not announce the capability is logged. It does not take part in the
+  election, so packets can be lost or loop there: enable it on all routers or on none.
+- Of two equal group ranges learned from the BSR or Auto-RP, the bidirectional one is used.
+- **State:** the router makes one kernel entry per source, with its first packet, as in sparse
+  mode (at most 100000 routes). The entries of the kernel that need none, (\*,G) together with
+  (\*,\*), would also swallow the first packets of new sparse mode sources, and no such source
+  would be registered any more. So the routers save the trees and the Joins, but not the
+  kernel's entries. On VPP the kernel forwards multicast, as in sparse mode.
+
+`lab/multicast` runs it against `pimbd` for IPv6. For IPv4 no free implementation was found
+(FRR and BIRD have none, freeRtr knows only the message names, pimbd sends IPv6 messages
+only), so it runs between bgprouters there.
 
 ### Multicast in VRFs
 
@@ -1916,7 +1963,7 @@ to what was advertised is sent.
   such routers have the same description and appear as one link, with the lowest metric.
 
 **Passing on.** Routes from neighbors are kept as they are. NLRI types, TLVs and values this
-router does not know are sent on unchanged, segment routing among them. Between iBGP
+router does not know are sent on unchanged, those for SRv6 among them. Between iBGP
 neighbors the usual rules hold (route reflection, ADD-PATH when negotiated: useful for a consumer that wants
 the view of every producer). A next hop that this router sets is its address on the session.
 Route refresh, soft reconfiguration, graceful restart and long-lived graceful restart work as for
@@ -1934,13 +1981,32 @@ the IGPs have converged. A second producer of the same domain closes that gap.
 | The NLRI field cannot be split into NLRI | The family is ignored until the session is reset, and what came from the neighbor is removed. A session with no other family is reset |
 | A route is too large for a message after its AS path or communities grew | It is sent without the BGP-LS attribute. A consumer sees an object without properties and knows that something was lost |
 
-**Not there:** segment routing attributes (RFC 9085; those of others are passed on), link state in VPNs
-(SAFI 72) and of IGPs in VRFs, direct and static routes as a source, SRLGs from IS-IS,
+**Segment routing** (RFC 9085, with the MPLS data plane). What the IGPs say about SIDs goes into the
+attribute of the object it belongs to, with the flags of that protocol:
+
+| Attribute (name in `detail` and in the API) | TLV | OSPFv2 | IS-IS |
+|---|---|---|---|
+| Node: `sr_capabilities` (global block), `sr_algorithms`, `sr_local_block`, `srms_preference`, `node_msd` | 1034 to 1037, 266 | Router information LSA | Router capability TLV; of several the one in the lowest fragment |
+| Link: `adjacency_sid`, `lan_adjacency_sid`, `link_msd` | 1099, 1100, 267 | Extended link LSA | Sub-TLVs of the link. A link that takes several entries is one object with all SIDs |
+| Prefix: `prefix_sid`, one per algorithm; `prefix_attributes` (such as `N`, the prefix names a router); `source_router_id`, `source_ospf_router_id` | 1158, 1170, 1171, 1174 | Extended prefix LSA with the prefix's route type | Sub-TLVs of the prefix |
+| Prefix: `prefix_sid_range`, a mapping server's entry | 1159 | Extended prefix range TLV; the object has no route type | SID/label binding TLV |
+
+- They are there as soon as a router of the network runs segment routing. The router that distributes
+  need not run it.
+- A mapping server's entry for a prefix that the server does not reach itself is an object without a
+  `metric`: it says which SID the prefix has, not that it can be reached.
+- An OSPF LAN's prefix belongs to its pseudonode, so a SID that a router gives to such a prefix is not
+  reported. Give SIDs to loopbacks.
+- Not reported: SIDs of OSPFv3 and SRv6, members of layer 2 bundles.
+- FRR 10.7.1 reads and makes the global block (the first range) and one prefix SID per prefix, and ignores the
+  rest.
+
+**Not there:** link state in VPNs (SAFI 72) and of IGPs in VRFs, direct and static routes as a source, SRLGs from IS-IS,
 extended messages (RFC 8654), the BGP-LS identifier (deprecated, shown when others send it) and
 egress peer engineering (RFC 9086).
 
 **In the code:** [bgp_ls_msg.go](../bgp_ls_msg.go) has the wire format, [bgp_ls_db.go](../bgp_ls_db.go) the
-interface to the databases and where segment routing belongs, and [bgp_ls.go](../bgp_ls.go) the
+interface to the databases, [bgp_ls_sr.go](../bgp_ls_sr.go) segment routing, and [bgp_ls.go](../bgp_ls.go) the
 producer. An IGP's lock is held only while its database is copied, never while BGP is called.
 
 ### BGP Monitoring Protocol

@@ -91,7 +91,7 @@ func newAAAEngine(c *Config, mu *sync.Mutex, stats map[string]*aaaServerStats, f
 	e := &aaaEngine{cfg: c.AAA, full: c, nas: orStr(c.Hostname, "bgprouter"), now: time.Now, dial: aaaDial,
 		mu: mu, stats: stats, fails: fails}
 	e.localAuth = func(user, pass string) (int, bool, bool) {
-		w := c.Web
+		w := c.loginUsers()
 		if w == nil {
 			return 0, false, false
 		}
@@ -214,7 +214,12 @@ func (e *aaaEngine) countFail(user string) {
 // apart from logins to the router (as vpn/USER), so that nobody locks an administrator
 // out through the VPN.
 func (e *aaaEngine) eapAdmits(user string, right bool) error {
-	key := "vpn/" + user
+	return e.localAdmits("vpn/"+user, user, right)
+}
+
+// localAdmits counts the failures of a local user under a key, for VPN clients and PPP
+// users, whose passwords are not those of logins.
+func (e *aaaEngine) localAdmits(key, user string, right bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	switch f := e.fails[key]; {
