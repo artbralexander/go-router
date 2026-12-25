@@ -122,6 +122,7 @@ type isisLevel struct {
 	spfRuns  int
 	auth     *ISISAuth
 	routes   map[netip.Prefix]*Route
+	auto     map[netip.Prefix]*Route // the same with traffic engineering tunnels (te_auto.go)
 	leakUp   map[netip.Prefix]uint32 // L1 routes the L2 LSP advertises
 	tree     map[isisNode]*isisVertex
 	attached bool                  // L1: a reachable router has the ATT bit; L2: another area is reachable

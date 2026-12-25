@@ -103,14 +103,6 @@ type teForward struct {
 	Path lfibPath // without a valid NextHop the tunnel is down
 }
 
-// teAuto is a tunnel with "autoroute announce" that is up.
-type teAuto struct {
-	Tail   netip.Addr
-	Index  int
-	Name   string
-	Metric *TEAutoMetric
-}
-
 const (
 	labelOwnerTE    = "rsvp-te"
 	teUnknownSpeed  = 1000 // Mb/s of a link that does not say
@@ -369,13 +361,19 @@ func (t *TE) publishForwarding() (routes, auto bool) {
 				f.Path = *p
 				up[n] = true
 				if x.conf.Autoroute {
-					as = append(as, teAuto{x.conf.Tail, idx, n, x.conf.ARMetric})
+					v := x.cur.view
+					as = append(as, teAuto{x.conf.Tail, idx, n, x.conf.ARMetric, v.Proto, v.Area, v.find(x.conf.Tail)})
 				}
 			}
 		} else {
 			up[n] = false
 		}
 		fwd[idx] = f
+	}
+	for idx, f := range *t.fwd.Load() { // of a tunnel that is gone: down until its routes are too
+		if _, ok := fwd[idx]; !ok {
+			fwd[idx] = teForward{Name: f.Name, Tail: f.Tail}
+		}
 	}
 	if old := *t.fwd.Load(); !maps.EqualFunc(old, fwd, func(a, b teForward) bool {
 		return a.Name == b.Name && a.Tail == b.Tail && a.Path.NextHop == b.Path.NextHop && a.Path.Ifindex == b.Path.Ifindex && slices.Equal(a.Path.Out, b.Path.Out)

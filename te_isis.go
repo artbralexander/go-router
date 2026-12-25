@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"net/netip"
 	"slices"
 )
@@ -65,7 +64,7 @@ func (s *ISIS) tePublish() {
 }
 
 func (s *ISIS) teView(lv *isisLevel) *teView {
-	v := &teView{Proto: "isis", Area: fmt.Sprintf("level-%d", lv.n), Self: s.sys.String(), Nodes: map[string]*teNode{}}
+	v := &teView{Proto: "isis", Area: isisLevelName(lv.n), Self: s.sys.String(), Nodes: map[string]*teNode{}}
 	for _, id := range s.sortedIDs(lv) {
 		l := lv.lsdb[id]
 		if id[6] != 0 || l.remaining() == 0 {

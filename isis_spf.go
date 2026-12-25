@@ -176,6 +176,7 @@ func (s *ISIS) maxPaths() int {
 func (s *ISIS) spf(lv *isisLevel) {
 	lv.spfAt = timeNow()
 	lv.spfRuns++
+	lv.auto = nil
 	lv.lfa = nil // each topology adds its alternates
 	nodes := s.parseNodes(lv)
 	res := s.spfTree(lv, s.topoView(nodes, 0), 0)
@@ -408,6 +409,9 @@ func (s *ISIS) spfTree(lv *isisLevel, nodes map[isisNode]*isisNodeInfo, mt uint1
 		}
 	}
 	s.fastReroute(lv, mt, nodes, tree, ends, routes) // igp_lfa_proto.go
+	if mt == 0 {
+		s.teAutoLevel(lv, nodes, tree, ends, routes) // te_auto.go
+	}
 	return res
 }
 
@@ -467,6 +471,15 @@ func (s *ISIS) installRoutes() {
 	s.tePublish()             // te_isis.go
 	s.srPublish(merged)       // before the RIB asks for labels (sr_isis.go)
 	s.summaryDiscards(merged) // isis_summary.go
+	for n := 1; n <= 2; n++ { // the same routes through tunnels (te_auto.go)
+		if lv := s.lv[n]; lv != nil {
+			for p, r := range lv.auto {
+				if merged[p] == lv.routes[p] && merged[p] != nil {
+					merged[p] = r
+				}
+			}
+		}
+	}
 	s.mrib.Replace("isis", merged)
 }
 

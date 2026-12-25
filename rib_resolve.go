@@ -234,6 +234,9 @@ func (x *resolver) hop(a netip.Addr, igp bool) resolved {
 		}
 		x.visited = append(x.visited, r.Prefix)
 		x.depth++
+		if igp {
+			r = x.m.teLabelled(r) // te_rib.go
+		}
 		for _, pa := range r.paths() {
 			x.path(&out, a, r, pa, igp)
 		}
@@ -255,6 +258,17 @@ func (x *resolver) hop(a netip.Addr, igp bool) resolved {
 func (x *resolver) path(out *resolved, a netip.Addr, r *Route, pa PathNH, igp bool) {
 	bgp := r.Proto == "bgp"
 	h := resHop{PathNH: PathNH{Addr: pa.Addr, Ifindex: pa.Ifindex}, fec: r.Prefix, under: pa.Labels, onlink: r.Onlink, bgp: bgp, vni: r.VNI}
+	if f, ok := x.m.teTunnel(pa.Ifindex); ok { // te_rib.go
+		if !f.up() {
+			return
+		}
+		h.Addr, h.onlink = f.Tail, false
+		if a == f.Tail {
+			h.fec = netip.PrefixFrom(a, 32)
+		}
+		out.hops = append(out.hops, h)
+		return
+	}
 	switch {
 	case !pa.Addr.IsValid():
 		if pa.Ifindex == 0 {
@@ -312,6 +326,11 @@ func (x *resolver) path(out *resolved, a netip.Addr, r *Route, pa PathNH, igp bo
 // router on the way would get a label it does not know.
 func (m *MainRIB) labelHop(x resHop) (PathNH, bool) {
 	hop := x.PathNH
+	if f, ok := m.teTunnel(hop.Ifindex); ok { // te_rib.go
+		l, ok := m.teLabel(x.fec, f)
+		hop.Labels = append(slices.Clone(l), x.under...)
+		return hop, ok || len(x.under) == 0
+	}
 	bound := false
 	if m.labeler != nil && x.fec.IsValid() && hop.Addr.IsValid() {
 		var v uint32
@@ -417,11 +436,14 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 // usable reports whether r can forward: a route that needs its next hop resolved
 // is usable once one of its next hops is reachable. Caller holds mu.
 func (m *MainRIB) usable(r *Route) bool {
-	if !r.needsResolve() {
+	if !r.needsResolve() && m.teUsable(r) {
 		return true
 	}
 	if r.Backup != nil && m.usable(r.Backup) {
 		return true // rib_pic.go
+	}
+	if !r.needsResolve() {
+		return false
 	}
 	for _, h := range r.paths() {
 		if m.resolvePath(r, h).ok {
@@ -502,7 +524,7 @@ func (m *MainRIB) Gateways(a netip.Addr, origin ribKey) ([]PathNH, []ribKey) {
 		if p.Ifindex == 0 && p.Addr.IsValid() {
 			p.Ifindex = m.resolve(p.Addr, nil, true).ifindex
 		}
-		if p.Ifindex != 0 {
+		if p, ok := m.teExpand(p); ok && p.Ifindex != 0 {
 			out = appendPath(out, p)
 		}
 	}
