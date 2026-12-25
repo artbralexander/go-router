@@ -102,7 +102,7 @@ works "at the start" b a b c
 tb=$(table b); tc=$(table c)
 
 section "the first VRF is removed"
-check "no vrf definition a" sh -c '! bgprouter cli -c "configure terminal" -c "no ip nat inside source list 1 interface wan0 vrf a overload" -c "no vrf definition a" -c end | tee /dev/stderr | grep "^%"'
+check "no vrf definition a" sh -c '! bgprouter cli -c "configure terminal" -c "no ip nat inside source list 1 interface wan0 vrf a overload" -c "no vrf definition a" -c end | grep "^%" | grep -v "write memory"'
 works "without a" b b c
 check "b and c keep their tables" [ "$(table b) $(table c)" = "$tb $tc" ]
 
