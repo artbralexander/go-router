@@ -14,13 +14,15 @@ import (
 
 // teAttrs is what a router says about one of its links. Bandwidths are bytes per second.
 type teAttrs struct {
-	Local, Remote   netip.Addr // interface addresses; Remote is not known on a LAN
-	Metric          uint32     // the TE metric
-	HasMetric       bool
-	Flags           uint32
-	Max, Reservable uint64
-	Free            [8]uint64 // by holding priority
-	HasBW           bool      // it advertised what can be reserved: traffic engineering is on there
+	Local      netip.Addr `json:"local,omitzero"` // interface addresses; Remote is not known on a LAN
+	Remote     netip.Addr `json:"remote,omitzero"`
+	Metric     uint32     `json:"te_metric"` // the TE metric
+	HasMetric  bool       `json:"has_te_metric"`
+	Flags      uint32     `json:"attribute_flags"`
+	Max        uint64     `json:"max_bytes"` // per second, as the following
+	Reservable uint64     `json:"reservable_bytes"`
+	Free       [8]uint64  `json:"free_bytes"`    // by holding priority
+	HasBW      bool       `json:"has_bandwidth"` // it advertised what can be reserved: traffic engineering is on there
 }
 
 // Bandwidth is an IEEE float on the wire. What is not a number or negative counts as none.
