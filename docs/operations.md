@@ -779,6 +779,17 @@ control messages; a responder limited to one VRF; and a reaction with its log li
 notification (received by net-snmp), event manager applet and triggered operation. The
 one-way delay is checked only where the kernel says that its clock is synchronised.
 
+## TWAMP lab
+
+`bash lab/twamp/verify.sh`, or `bash lab/test.sh containers:twamp`, runs two bgprouters with a plain
+Linux router between them, on which perfSONAR's `twping` and `twampd` run, built from pinned sources
+([policy-routing.md](policy-routing.md#twamp-and-stamp)). It checks `twamp` and `twamp-light`
+operations over IPv4, IPv6 and in a VRF against a server behind `input-policy drop`; loss that is made
+in one direction and must be shown there; DSCP and TTL of the answers; `twping` against
+bgprouter and the operation against `twampd`; that Wireshark reads the packets and that answers are no
+longer than questions; access list, VRF and port changes on the running router; and that nothing listens
+after removal.
+
 ## Configuration management lab
 
 [lab/cfgmgmt/verify.sh](../lab/cfgmgmt/verify.sh) runs one router (the `bgplab-qa` image,
@@ -1712,6 +1723,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A login is refused although the password is right, and the log names a view | The AAA server sent `cli-view-name` with a view that this router does not have |
 | Nobody can change the router any more | Views and `privilege` lines never apply to root: use the console, or `bgprouter cli` as root |
 | A UDP operation reports `No connection` | The responder did not open the port. `Latest error` names the reason, `show ip sla responder` on the other router counts refusals and authentication failures. See [policy-routing.md](policy-routing.md#troubleshooting). |
+| `show ip sla twamp connection requests` says `Disabled` | `Reason` names what is missing: `ip sla server twamp` and `ip sla responder twamp` are both needed. For refused clients and lost test packets see [policy-routing.md](policy-routing.md#troubleshooting). |
 | `show ip sla statistics` reports `Error` | The probe's socket could not be opened: its `vrf`, `source-interface` or `source-ip` does not exist on the router. The log line `ip sla return code changed` gives the reason. |
 | `show ip policy` shows `routed normally` for an entry, or packets ignore the policy | The state names why (track down, next hop not directly connected, interface down). Otherwise compare `ip rule` and `ip route show table 10000NN` with the marks in `nft list table inet bgprouter_pbr`; the log line `policy routing not fully installed` and the `%` line of `show ip policy` give kernel errors. See [policy-routing.md](policy-routing.md#troubleshooting-pbr). |
 | A route is in our BGP table but a neighbor never receives it; the log says `route not advertised: its path attributes do not fit in a BGP message` | Its attributes are longer than a 4096-byte UPDATE allows: usually a very long AS path (prepending gone wrong) or thousands of communities added by policy. `show bgp neighbors` counts such routes. Strip communities in the outbound route-map or fix the prepend. |

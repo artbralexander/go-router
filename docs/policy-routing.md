@@ -45,6 +45,8 @@ ip sla schedule 3 life 3600 start-time now
 | UDP jitter | `udp-jitter ADDRESS PORT [source-ip A] [source-port P] [control disable] [num-packets N] [interval MS]`, or `... codec g711alaw\|g711ulaw\|g729a [codec-numpackets N] [codec-size B] [codec-interval MS] [advantage-factor N]` | At least one packet of the stream comes back. See [below](#udp-jitter) |
 | ICMP jitter | `icmp-jitter ADDRESS [source-ip A] [num-packets N] [interval MS]` | At least one answer. No responder is needed. See [below](#icmp-jitter-and-path-echo) |
 | Path echo | `path-echo ADDRESS [source-ip A]` | ADDRESS answers; the round trip time of every router on the way is measured too |
+| TWAMP | `twamp ADDRESS [control-port P] [source-ip A] [source-port P] [num-packets N] [interval MS]` | At least one test packet comes back from a session with the TWAMP server at ADDRESS. See [below](#twamp-and-stamp) |
+| TWAMP Light, STAMP | `twamp-light ADDRESS PORT [source-ip A] [source-port P] [reflector-mode stateful\|stateless] [num-packets N] [interval MS]` | At least one test packet comes back from the reflector. See [below](#twamp-and-stamp) |
 | DNS | `dns NAME name-server A [source-ip A] [source-port P]` | The server answers with a record: `A` for a name, `PTR` when NAME is an address. An error code or an empty answer is `DNS query error` |
 
 Every type works over IPv4 and IPv6, and in a VRF.
@@ -58,7 +60,7 @@ Settings inside the operation (all optional):
 | `threshold MS` | 5000, or the timeout if shorter | A round trip above this is reported as `Over threshold` instead of `OK`. Must not exceed the timeout |
 | `vrf NAME` | global table | Run the probe in a VRF: the socket is bound to the VRF device |
 | `tos N`, `traffic-class N` | 0 | TOS byte of IPv4, traffic class of IPv6 packets (not HTTP and DNS) |
-| `request-data-size BYTES` | 32 | Data in a packet of `icmp-echo`, `path-echo`, `udp-echo`, `udp-jitter`. The UDP types send at least 124 bytes: that is the protocol's own header and what RFC 6812 asks for |
+| `request-data-size BYTES` | 32 | Data in a packet of `icmp-echo`, `path-echo`, `udp-echo`, `udp-jitter`. The UDP types send at least 124 bytes: that is the protocol's own header and what RFC 6812 asks for. For `twamp` and `twamp-light` it is the size of the whole test packet, 44 bytes at least and by default |
 | `verify-data` | off | Compare the data of the answer (`icmp-echo`, `udp-echo`, `udp-jitter`): `Verify error` if it differs |
 | `tag TEXT` | none | A name for show commands, notifications and applets |
 | `history hours-of-statistics-kept N` | 2 | Hours in `show ip sla statistics aggregated` (1-25) |
@@ -176,6 +178,145 @@ permanent ports by itself, but not on a WAN interface. The ports of control mess
 no rule: the responder sends a first packet to the sender, so that the stream is an answer
 to it.
 
+### TWAMP and STAMP
+
+TWAMP (Two-Way Active Measurement Protocol, RFC 5357) measures delay, jitter and loss between
+devices of different makers. bgprouter has both ends of it:
+
+- a **control server with a session reflector**, which other devices measure against;
+- a **reflector without a control protocol**, for TWAMP Light (RFC 5357 appendix I) and STAMP
+  (Simple Two-way Active Measurement Protocol, RFC 8762 and RFC 8972);
+- the **operations** `twamp` and `twamp-light`, with which it measures itself.
+
+Nothing of it runs unless it is configured.
+
+#### Server and reflector
+
+```
+ip sla server twamp                            ! the control protocol
+ port 862                                      ! TCP; 862 is the default
+ timer inactivity 900                          ! close a connection on which nothing happens; the default
+ access-group CLIENTS                          ! who may connect: a standard or an IPv6 access list
+ vrf blue                                      ! only in this VRF; repeatable, or "default"
+ip sla responder twamp                         ! the reflector for the server's sessions
+ timeout 900                                   ! forget a session that gets no packets; the default
+```
+
+`port`, `timer inactivity` and `timeout` are IOS XE's; `access-group` and `vrf` are bgprouter's
+own. Both blocks are needed. With one of them nothing listens, and `show ip sla twamp connection
+requests` says which is missing. An access list that does not exist lets nobody connect.
+
+The server always gives a session **UDP port 862**, whatever port the client asked for: RFC 5357
+lets a server do that, and the firewall then needs one port open instead of a range. A client
+that cannot follow the server to another port will not work.
+
+Only unauthenticated mode is offered, as on IOS XE. The authenticated and encrypted modes use
+pre-shared keys with HMAC-SHA1, and are refused as RFC 5357 says: the greeting does not
+offer them, and a client that asks for one is told so.
+
+The server refuses a session whose sender is not the client itself, whose sender port is below
+1024, or whose packets have less than 27 octets of padding: the answers would be longer
+than the questions. Most senders use at least 27 by default.
+
+#### TWAMP Light and STAMP reflector
+
+```
+ip sla responder twamp-light test-session 1 local-ip 192.0.2.1 local-port 862 remote-ip 198.51.100.7
+ip sla responder twamp-light test-session 2 local-ip 2001:db8::1 local-port 5000 remote-ip 2001:db8:9::7 remote-port 6000 vrf blue
+```
+
+Each line answers one sender: `remote-ip`, and only its `remote-port` when there is one. Up to 100
+sessions; several may share a local port, also with the server's port 862. A session whose
+address is not on the router yet starts when it is.
+
+The reflector is **stateful**: it numbers its answers by itself, per sender port and STAMP session
+identifier (SSID), which is what tells a sender the direction in which a packet was lost. A number
+sequence starts again when the sender starts again from 0 or has been silent for ten minutes.
+
+Extensions of RFC 8972:
+
+| TLV | Answer |
+|---|---|
+| Extra Padding | returned as it came |
+| Location | addresses and ports as the reflector saw them |
+| Timestamp Information | time source and method (software) |
+| Class of Service | the DSCP and ECN the packet arrived with, and the answer is sent with the DSCP that was asked for |
+| Direct Measurement | the reflector's packet counters |
+| Follow-Up Telemetry | number and sending time of the answer before this one |
+| Access Report | accepted and returned; nothing is done with it |
+| HMAC | there is no key here, so all TLVs of such a packet come back unread with the flag "integrity check failed" |
+| Unknown types | returned with the flag "not understood" |
+
+A TLV that is cut off or has a wrong length is returned with the flag "malformed", and the rest of the packet
+unread. Without a Class of Service TLV, the answer has the DSCP that the packet arrived with.
+
+#### Measuring
+
+```
+ip sla 20
+ twamp 192.0.2.10 num-packets 50 interval 20      ! asks the server for a session first
+  tos 184
+ip sla 21
+ twamp-light 2001:db8::10 862                     ! a reflector that is configured for this router
+ip sla 22
+ twamp-light 192.0.2.10 5000 reflector-mode stateless
+!
+ip sla schedule 20 life forever start-time now
+ip sla schedule 21 life forever start-time now
+ip sla schedule 22 life forever start-time now
+```
+
+The result has round trip time, jitter and loss of each direction and, when the clocks of both
+devices are synchronised, one-way delay: the same values as [UDP jitter](#udp-jitter), with the same
+statistics, history, [reactions](#reactions) and [track objects](#track-objects). The defaults are 10
+packets, 20 ms apart.
+
+`reflector-mode stateless` is for a TWAMP Light or STAMP reflector that copies the sender's
+sequence number instead of counting (RFC 8762 allows both). Such a reflector cannot tell in which
+direction a packet was lost. **Without the option every loss would look like one on the way back**, so
+that is what to suspect when all loss is in that direction. With it the losses count as `Direction unknown`.
+
+Packets lost after the last answer have no direction either.
+
+#### How exact the results are
+
+- Arrival is stamped by the kernel, so the time the daemon needed to wake up does not count.
+  Departure is stamped by the daemon immediately before the packet is sent. The kernel's sending path is
+  therefore in the result, usually some tens of microseconds, and more on a busy
+  router. Network cards' hardware time stamps are not used.
+- The round trip time excludes the time that the reflector held the packet, as far as its own stamps
+  show it.
+- One-way delay is as exact as the two clocks: with NTP over the internet, milliseconds. Jitter and round trip do not
+  need synchronised clocks. Results are kept in microseconds and shown in milliseconds.
+- With `dataplane vpp` the stamps are taken when Linux gets the packet from VPP and hands it back, so the
+  way through VPP and its TAP device is part of the measured path.
+
+For a link with a delay of a millisecond and more that is exact enough. To verify microseconds, use a
+probe with hardware time stamps.
+
+#### What it exposes
+
+An answer has exactly as many octets as the question and goes only to where the question came
+from, so the reflector cannot amplify an attack. Test packets are answered only for a session: one a
+client negotiated from the same address, or a `twamp-light` line. Answers of another
+reflector are recognised and dropped, so two reflectors cannot be made to talk to each other for ever.
+There are at most 64 control connections (8 from one address), 32 sessions in a connection and 4096
+in all.
+
+A sender's address can still be forged: test packets are not authenticated. With `twamp-light`, somebody who can
+forge the `remote-ip` can have packets sent there, one for each of his own. Use `remote-port`, and [`ip
+verify unicast`](firewall.md) toward networks you do not trust.
+
+The firewall opens the control port and UDP port 862 by itself, but not on a WAN interface, and
+for `twamp-light` the session's two addresses and ports on every interface.
+A client on the WAN side needs a rule for TCP 862 and UDP 862.
+
+#### Interoperability
+
+`bash lab/twamp/verify.sh` runs perfSONAR's `twping` against the server and the `twamp` operation
+against perfSONAR's `twampd`, both over IPv4 and IPv6, and has Wireshark decode the control
+protocol. STAMP was tested only between two bgprouters and against the layouts of the RFCs.
+
 ### Reactions
 
 ```
@@ -218,8 +359,8 @@ that counts:
 | `maxOfPositiveSD`, `maxOfNegativeSD`, `maxOfPositiveDS`, `maxOfNegativeDS` | ms, 10000 10000 | jitter types |
 | `packetLoss`, `packetMIA`, `packetLateArrival` | packets, 10000 10000 | jitter types |
 | `successivePacketLoss` | packets, 1000 1000 | jitter types |
-| `packetLossSD`, `packetLossDS`, `packetOutOfSequence` | packets, 10000 10000 | `udp-jitter` |
-| `latencySDAvg`, `latencyDSAvg`, `maxOfLatencySD`, `maxOfLatencyDS` | ms, 5000 3000 | `udp-jitter` with synchronised clocks |
+| `packetLossSD`, `packetLossDS`, `packetOutOfSequence` | packets, 10000 10000 | `udp-jitter`, `twamp`, `twamp-light` |
+| `latencySDAvg`, `latencyDSAvg`, `maxOfLatencySD`, `maxOfLatencyDS` | ms, 5000 3000 | `udp-jitter`, `twamp`, `twamp-light` with synchronised clocks |
 | `mos` | times 100, 500 100 | `udp-jitter` with `codec` |
 | `icpif` | 93 93 | `udp-jitter` with `codec` |
 
@@ -314,16 +455,21 @@ show ip sla configuration [N]               settings with their defaults
 show ip sla reaction-configuration [N]      reactions, their value and state
 show ip sla reaction-trigger [N]            operations started by others
 show ip sla responder                       the responder: where it listens, ports, senders
+show ip sla twamp connection requests       the TWAMP server and its control connections
+show ip sla twamp connection detail         the same with state and number of requests
+show ip sla twamp session [source-ip A [source-port P]]   the clients' test sessions
+show ip sla twamp-light session             the sessions without a control protocol
 show track [N | brief]          state, changes, delays, return code, clients
 ```
 
-The API is `GET /api/ip-sla`, with `/aggregated`, `/history`, `/reactions` and `/responder`
-under it, and `GET /api/track`.
+The API is `GET /api/ip-sla`, with `/aggregated`, `/history`, `/reactions`, `/responder` and
+`/twamp` under it, and `GET /api/track`.
 
 ## Dataplanes
 
 Probes are sent by the router itself through the kernel's sockets, so they work the same with
-`dataplane vpp`: the router's own traffic leaves through the kernel mirrors of VPP's ports.
+`dataplane vpp`: the router's own traffic leaves through the kernel mirrors of VPP's ports. The responder and
+the TWAMP server and reflectors are reached the same way: the port stays forwarded by VPP.
 
 ## Troubleshooting
 
@@ -333,6 +479,11 @@ Probes are sent by the router itself through the kernel's sockets, so they work 
 | `No connection`, `no IP SLA responder at the destination` or `no answer from the responder` | `ip sla responder` is missing there, answers in another VRF (`show ip sla responder`), has no `vrf` line for the operation's VRF while `udp_l3mdev_accept` is 0, or a firewall drops UDP port 1167. Against a Cisco router see [above](#ip-sla-responder) |
 | `No connection`, `authentication failure` | The two routers have different `ip sla key-chain` keys, or only one has any: `authentication failures` in `show ip sla responder` counts them |
 | `No connection`, `the port is in use on the responder` | Another service has that UDP port there: choose another one |
+| A `twamp` operation: `No connection` | `Latest error` has the server's reason. `connection refused`: no server on that port (`control-port`), or, on bgprouter, one of the two blocks is missing or it runs in another VRF. `the TWAMP server closed the connection` at once: its access list refuses this router. `does not offer unauthenticated mode`: it wants keys, which bgprouter does not have |
+| A `twamp` operation connects but ends with `Timeout` | The test packets are dropped: UDP to the port that the server chose must pass, not only TCP 862 |
+| A `twamp-light` operation: `Timeout` or `No connection` | The reflector has no session for this router's address (set `source-ip`) or port (`source-port`). On bgprouter `Test packets dropped` in `show ip sla twamp-light session` counts such packets, and `Status` says whether the session's address exists |
+| All loss of a `twamp-light` operation is `Destination to Source` | The reflector copies the sender's numbers: use `reflector-mode stateless` |
+| `twping` or another client is refused | Its packets have less than 27 octets of padding, it sends for another host, or from a port below 1024 |
 | No one-way delay | `show ntp status` on both routers: both clocks must be synchronised. A negative delay, which means that a clock is off, is not shown |
 | A reaction never occurs | `threshold-type` is `never` or `action-type` is `none` by default; `show ip sla reaction-configuration` shows the last value |
 | Return code `Error` | The socket could not be opened: the source interface or VRF does not exist, or `source-ip` is not an address of the router. `Latest error` names the reason |

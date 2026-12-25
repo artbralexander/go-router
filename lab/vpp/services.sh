@@ -274,6 +274,41 @@ out=$(cfg "no ip ssh server vrf default" "no ntp vrf mgmt" "no ntp vrf red" "no 
   "no ip host printer.lan 192.168.20.9" "no ip dns server vrf mgmt" "no ip dns server vrf default" "no ip dns server")
 check "removed" applied "$out"
 
+echo "== TWAMP and STAMP through a VPP port (live) =="
+out=$(cfg "ip sla server twamp" "vrf default" "vrf mgmt" "exit" "ip sla responder twamp" "exit" \
+  "ip sla responder twamp-light test-session 1 local-ip 192.168.20.1 local-port 5000 remote-ip 192.168.20.5" \
+  "ip sla 90" "twamp-light 192.168.20.5 5001 num-packets 20 interval 10" "frequency 3" "timeout 1000" "exit" \
+  "ip sla schedule 90 life forever start-time now")
+check "accepted" applied "$out"
+cat >/tmp/tw.cfg <<'CFG'
+hostname srv
+router-id 192.168.20.5
+api socket /run/srv.sock
+ip sla responder twamp-light test-session 1 local-ip 192.168.20.5 local-port 5001 remote-ip 192.168.20.1
+ip sla 1
+ twamp 192.168.20.1 num-packets 20 interval 10
+  frequency 3
+  timeout 1000
+ip sla 2
+ twamp-light 192.168.20.1 5000 num-packets 20 interval 10
+  frequency 3
+  timeout 1000
+ip sla schedule 1 life forever start-time now
+ip sla schedule 2 life forever start-time now
+CFG
+ip netns exec srv bgprouter -config /tmp/tw.cfg >/tmp/tw.log 2>&1 &
+twpid=$!
+slaok() { bgprouter cli $1 -c "show ip sla statistics $2" 2>&1 | tee /dev/stderr | grep -q "return code: OK"; }
+export -f slaok
+wait_for 30 "srv measures with TWAMP toward the router" slaok "-a /run/srv.sock" 1
+wait_for 15 "and with STAMP" slaok "-a /run/srv.sock" 2
+wait_for 15 "the router measures toward srv" slaok "" 90
+check "vpp4 is still forwarded by VPP" vppmode vpp4
+kill $twpid; wait $twpid 2>/dev/null
+out=$(cfg "no ip sla 90" "no ip sla responder twamp-light test-session 1" "no ip sla responder twamp" "no ip sla server twamp")
+check "removed" applied "$out"
+check "nothing listens any more" no bash -c 'ss -lnutH | tee /dev/stderr | grep -E ":(862|5000) "'
+
 echo "== VRF isolation in VPP =="
 check "host6 reaches its gateway in VRF red" nsx host6 ping -c 2 -W 2 192.168.60.1
 check "host6 (red) cannot reach srv (default VRF)" no nsx host6 ping -c 2 -W 1 192.168.20.5

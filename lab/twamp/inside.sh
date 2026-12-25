@@ -174,10 +174,11 @@ ip netns exec mid tshark -q -i m2 -w /tmp/tw.pcap -f 'port 862' >/tmp/tshark.log
 ts=$!
 sleep 3
 ( sleep 2; r2 "show ip sla twamp connection detail"; r2 "show ip sla twamp session source-ip 198.51.100.2" ) >/tmp/during 2>&1 &
+dur=$!
 check "twping over IPv4" ip netns exec mid twping -A O -c 100 -i 0.05f -L 1 198.51.100.1
 cp /tmp/last /tmp/twping4
 check "it lost nothing" grep -Eq '100 sent, 0 lost' /tmp/twping4
-wait %% 2>/dev/null
+wait $dur
 check "the connection while it ran" grep -q 'Control State: *Active' /tmp/during
 check "and its session" grep -q 'Sender Addr: 198.51.100.2' /tmp/during
 check "twping over IPv6, 1000 octets of padding" sh -c 'ip netns exec mid twping -A O -c 20 -i 0.02f -L 1 -s 1000 "[2001:db8:2::1]" 2>&1 | tee /dev/stderr | grep -Eq "20 sent, 0 lost"'

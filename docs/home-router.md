@@ -420,6 +420,8 @@ ICMP, ICMPv6, loopback and replies are always accepted.
 | EVPN or an L3VNI | VXLAN (UDP 4789) from any interface except the WAN |
 | `tftp-server` | UDP 69 from any interface except the WAN |
 | `ip sla responder` | UDP 1167 and the ports of its `udp-echo` and `tcp-connect` lines, from any interface except the WAN |
+| `ip sla server twamp` with `ip sla responder twamp` | its TCP port (862) and UDP 862, from any interface except the WAN |
+| `ip sla responder twamp-light` | the session's UDP port, from its `remote-ip` (and `remote-port`) to its `local-ip`, on every interface |
 | GRE tunnel | IP protocol 47 from the tunnel destination |
 | WireGuard mesh | its UDP listen ports, and BGP from inside the tunnels |
 

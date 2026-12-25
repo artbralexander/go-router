@@ -144,6 +144,7 @@ unchanged. The change that finishes a feature updates its row here.
 |---|---|---|
 | `ip nat outside source` | the same | done |
 | IP SLA: UDP echo, UDP jitter with MOS, ICMP jitter, path echo, DNS, responder (RFC 6812; the older protocol of IOS on UDP port 1967 is unpublished), reactions, statistics, history | `ip sla responder`, `ip sla reaction-configuration` | done |
+| TWAMP (RFC 5357, unauthenticated mode) server, reflector and client; TWAMP Light and STAMP (RFC 8762, RFC 8972 TLVs) reflector and sender | `ip sla server twamp`, `ip sla responder twamp`, `ip sla responder twamp-light` | done |
 | QoS: two-rate policer, match input interface, VLAN and 802.1p, shaping of received traffic | `police cir pir`, `match cos` | done |
 | Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | done ([cgnat.md](cgnat.md)): pairing, port blocks, deterministic NAT, limits, log. Not possible with the Linux kernel: `step-size` above 1, endpoint-independent filtering in VRFs |
 | IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | done ([ipv4-over-ipv6.md](ipv4-over-ipv6.md), [6rd](tunnels.md#6rd)). Not possible with Linux: 6rd with `suffix-len`. Not done: `nat64 provisioning` (rules from a provider's HTTP server), an eBPF fast path for MAP border relays, the AFTR side of DS-Lite |
@@ -175,7 +176,6 @@ when the work starts. The other plans are proposals too, until then.
 | [Captive portal](#captive-portal-for-guest-networks) | later | M | decision |
 | [IPoE subscriber sessions with RADIUS policy](#ipoe-subscriber-sessions-with-radius-policy) | wave 5 | XL | decision, third-party software |
 | [Y.1731 performance measurement](#y1731-performance-measurement) | wave 4, after Ethernet CFM | M | hardware, third-party software |
-| [TWAMP](#twamp) | wave 4 | S | third-party software, hardware for exact results |
 | [Babel](#babel) | wave 4 | M | - |
 | [Application hosting](#application-hosting) | wave 5 | L | decision, third-party software |
 
@@ -265,18 +265,6 @@ fault detection it builds on (CFM) is in [Switching](#switching).
 - **Hardware:** exact delays need a network card with hardware time stamps. In software the
   results include the delay of the kernel.
 
-### TWAMP
-
-Measures round trip delay and loss to any router or probe that speaks it.
-
-- **IOS XE:** `ip sla server twamp`, `ip sla responder twamp`. Cisco documents only the
-  responder; no command found for the sender.
-- **Standard:** RFC 5357, with its light mode; STAMP (RFC 8762) answers TWAMP Light.
-- **Depends on:** the IP SLA operations and the responder of wave 2.
-- **Dataplanes:** both, with no port in kernel mode: it is the router's own UDP traffic.
-- **Test against:** `twping` and `twampd` of perfSONAR, built or installed in the lab image.
-- **Hardware:** as for Y.1731, only for exact results.
-
 ### Babel
 
 A distance-vector routing protocol that copes with lossy and wireless links, used in mesh
@@ -331,7 +319,7 @@ of their wave:
 | Segment routing with MPLS: IS-IS, OSPFv2, OSPFv3, BGP | segment-routing |
 | SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
 | L2TPv2 remote access | l2tpv2 |
-| Babel, then TWAMP | babel |
+| Babel | babel |
 | 802.1X: access lists by name, critical, guest and restricted VLAN | dot1x-more |
 | Ethernet CFM, Y.1731, link OAM, ERPS | ethernet-oam |
 | CLI macros | cli-macros |

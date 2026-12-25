@@ -228,6 +228,7 @@ tftp-server vrf voice
 | SNMP agent | `snmp-server vrf NAME\|default` | a community or user |
 | TFTP server | `tftp-server vrf NAME\|default` | a `tftp-server PATH` line |
 | IP SLA responder | `ip sla responder vrf NAME\|default` | (the line enables the responder) |
+| TWAMP server and reflector | `vrf NAME\|default` in `ip sla server twamp` | `ip sla server twamp` and `ip sla responder twamp` |
 
 - **Without a line nothing changes:** the service answers in the global table and in every
   VRF while the router runs with `net.ipv4.tcp_l3mdev_accept=1` and `udp_l3mdev_accept=1`.
