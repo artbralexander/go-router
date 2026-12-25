@@ -72,6 +72,8 @@ are never written to the log, to `show gnxi state` or to the tech-support archiv
 - `*` as a name or a key value, `...` once for any number of levels, and leaving keys out are
   wildcards in `Get`, `Subscribe` and `delete`. A wildcard that finds nothing is no error; a path without
   one is `NOT_FOUND`.
+- An interface that is not in the configuration yet needs its `type` in the same `Set` as anything else
+  about it (`iana-if-type:ethernetCsmacd`), because the model makes it mandatory.
 - Lists without keys can be asked for only as a whole.
 
 ## Get and Set

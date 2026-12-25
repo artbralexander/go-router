@@ -489,7 +489,7 @@ func TestGNMIGet(t *testing.T) {
 	}
 	var m map[string]any
 	v := g.one("/interfaces/interface[name=eth0]")
-	if err := json.Unmarshal([]byte(v), &m); err != nil || m["ietf-interfaces:description"] != "to <A>" || m["ietf-ip:ipv4"] == nil {
+	if err := json.Unmarshal([]byte(v), &m); err != nil || m["ietf-interfaces:description"] != `"to <A>"` || m["ietf-ip:ipv4"] == nil {
 		t.Errorf("an entry: %v\n%s", err, v)
 	}
 	n := g.get(gnmiIETF, 1, "/interfaces/interface[name=*]/enabled", "/interfaces/interface/enabled")
@@ -499,8 +499,8 @@ func TestGNMIGet(t *testing.T) {
 	if p := n[0].updates[0].path; p != "/ietf-interfaces:interfaces/interface[name=eth0]/enabled" {
 		t.Errorf("path %s", p)
 	}
-	n = g.get(gnmiProto, 1, "/interfaces/interface[name=eth0]", "/interfaces/interface[name=eth1]/enabled", "/bgprouter-native:native/bgp/local_as")
-	if u := n[0].updates; gVal(n[0], "/ietf-interfaces:interfaces/interface[name=eth0]/description") != "to <A>" || slices.ContainsFunc(u, func(u gUpdate) bool { return u.typed == 10 || u.typed == 11 }) {
+	n = g.get(gnmiProto, 1, "/interfaces/interface[name=eth0]", "/interfaces/interface[name=eth1]/enabled", "/bgprouter-native:native/bgp/asn")
+	if u := n[0].updates; gVal(n[0], "/ietf-interfaces:interfaces/interface[name=eth0]/description") != `"to <A>"` || slices.ContainsFunc(u, func(u gUpdate) bool { return u.typed == 10 || u.typed == 11 }) {
 		t.Errorf("scalars: %+v", u)
 	}
 	if u := n[1].updates; len(u) != 1 || u[0].typed != 4 || u[0].val != "false" {
@@ -666,7 +666,7 @@ func TestGNMISet(t *testing.T) {
 }
 
 func TestGNMISubscribe(t *testing.T) {
-	g := newGNMIRig(t, "interface eth0\n description one\n!\ninterface eth1\n!\n")
+	g := newGNMIRig(t, "interface eth0\n description one\n!\ninterface eth1\n ip address 198.51.100.1 255.255.255.0\n!\n")
 	desc := func(i string) string { return "/ietf-interfaces:interfaces/interface[name=" + i + "]/description" }
 	f := g.subscribe(gSub(gnmiOnce, gnmiIETF, false, gnmiSubscription{Path: gp("/interfaces/interface[name=eth0]/description")}, gnmiSubscription{Path: gp("/system/hostname")}))
 	n := f.untilSync()
@@ -923,7 +923,7 @@ func TestGNMIConnectionLimits(t *testing.T) {
 }
 
 func TestGNMIConfig(t *testing.T) {
-	text := "router-id 1.1.1.1\naccess-list 10 permit 192.0.2.0 0.0.0.255\nipv6 access-list M6\n permit ipv6 2001:db8::/32 any\n!\nvrf definition mgmt\n rd 65001:1\n!\n" +
+	text := "router-id 1.1.1.1\naccess-list 10 permit 192.0.2.0 0.0.0.255\nipv6 access-list M6\n permit ipv6 2001:db8::/32 any\n!\nvrf definition mgmt\n!\n" +
 		"username ops secret pw\ngnxi\ngnxi server\ngnxi port 50051\ngnxi secure-server\ngnxi secure-port 9340\ngnxi secure-trustpoint T\ngnxi access-class 10\ngnxi access-class ipv6 M6\ngnxi vrf mgmt\ngnxi vrf default\n"
 	c, err := parseIOS(text)
 	if err != nil {

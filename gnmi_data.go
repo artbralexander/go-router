@@ -653,5 +653,6 @@ func (s *gnmiSet) edit(old *yData) (*yData, error) {
 			}
 		}
 	}
+	next.order() // entries of a list must stand together to become one array
 	return next, nil
 }
