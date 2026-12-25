@@ -22,6 +22,7 @@ import (
 
 const (
 	gkmSettle    = 90 * time.Second // see above
+	gkmLate      = time.Minute      // how much later a known key may seem to end
 	gkmDefLife   = 24 * time.Hour   // of a key whose server names no lifetime
 	gkmMaxGens   = 8
 	gkmMemberTry = 15 * time.Second // between attempts to get the next key
@@ -159,7 +160,12 @@ func (m *gkmMember) take(p gkmPolicy, steps []gkmStep, asked bool, now time.Time
 	}); i >= 0 {
 		g := m.gens[i]
 		g.policy.wipe()
-		g.policy, g.steps, g.expires = p, steps, now.Add(life)
+		g.policy, g.steps = p, steps
+		// A key ends when it ends. That it seems to end a little later comes from the time
+		// the message took, and is no reason to change the kernel's SA
+		if e := now.Add(life); e.Before(g.expires) || e.Sub(g.expires) > gkmLate {
+			g.expires = e
+		}
 		m.changed()
 		return
 	}

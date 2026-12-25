@@ -29,10 +29,12 @@ import (
 
 const gkmTestMember = "GKM_TEST_MEMBER"
 
+var gkmTestEnd = time.Now().Add(time.Hour)
+
 func gkmTestTEK(n int) gkmTEK {
 	key := func(c byte, l int) secretBytes { return secretBytes(bytes.Repeat([]byte{c + byte(n)}, l)) }
 	return gkmTEK{SPI: 0x11000000 + uint32(n), Suite: ikeSuite{Encr: ikeEncr{encrAESCBC, 256}, Integ: integSHA256},
-		Encr: key(1, 32), Integ: key(101, 32), Expires: time.Now().Add(time.Hour)}
+		Encr: key(1, 32), Integ: key(101, 32), Expires: gkmTestEnd}
 }
 
 // gkmTestConf is a stage of the test: which keys are accepted, and which one is sent with.

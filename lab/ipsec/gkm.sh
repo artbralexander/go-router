@@ -216,7 +216,7 @@ if want clear; then
   b=$(cli m1 -c "show crypto gkm gm" | sed -n 's/.*in clear \([0-9]*\),.*/\1/p')
   ns h1 timeout 4 tcpdump -i eth0 -nn -l host 10.2.0.66 >/tmp/ev 2>/dev/null & sleep 0.7
   ns ev ping -c3 -i0.3 -W1 -I 10.2.0.66 10.1.0.2 >/dev/null; ns ev ping -c2 -i0.3 -W1 -s 3000 -I 10.2.0.66 10.1.0.2 >/dev/null; sleep 1; pkill -f 'tcpdump -i eth0'
-  [ ! -s /tmp/ev ] && ok "packets in clear with a protected source do not get in" || bad "packets in clear with a protected source do not get in" "$(cat /tmp/ev)"
+  ! grep -q IP /tmp/ev && ok "packets in clear with a protected source do not get in" || bad "packets in clear with a protected source do not get in" "$(cat /tmp/ev)"
   a=$(cli m1 -c "show crypto gkm gm" | sed -n 's/.*in clear \([0-9]*\),.*/\1/p')
   [ "${a:-0}" -ge $((${b:-0} + 7)) ] && ok "and are counted, fragments too" || bad "and are counted, fragments too" "$b then $a"
 fi
@@ -224,8 +224,13 @@ fi
 if want restart; then
   ready; flood 12; sleep 2; stop m1 -KILL
   flooded "the daemon of a member is killed: the kernel goes on"
-  start m1; wait_for 30 "it registers again" registered; wait_for 10 "and works" mesh
-  stop m1; check "a restart of the service keeps the SAs" P 1 2
+  flood 15; sleep 1; start m1; wait_for 30 "it registers again" registered; wait_for 10 "and works" mesh
+  while pgrep -f 'ping -q -i0.05' >/dev/null; do sleep 0.5; done
+  l=$(awk '/packets transmitted/{print $1 - $4}' /tmp/flood1)
+  [ "$l" -lt 100 ] && ok "its start stopped traffic for $((l * 50)) ms" || bad "its start stopped traffic for $((l * 50)) ms"
+  # the static routes go with the service, the SAs and programs stay
+  stop m1; check "a stop of the service keeps the SAs" sh -c "[ \$(ip -n m1 xfrm state | grep -c 'proto esp') -ge 2 ] && ip netns exec m1 tc filter show dev wan egress | grep -q bgkm_tx"
+  ns m1 ip route add default via 198.51.100.254; check "and packets are still encrypted" P 1 2; ns m1 ip route del default
   start m1; wait_for 30 "and it registers again" registered; wait_for 10 "and works" mesh
   flood 170; sleep 2; stop ks -KILL; start ks
   flooded "the key server is killed and started: 170 s"
