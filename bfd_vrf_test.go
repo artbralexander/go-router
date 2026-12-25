@@ -474,12 +474,12 @@ func TestBFDSessionsOutliveStuckKernel(t *testing.T) {
 		bfdWaitState(t, b, "192.0.2.1", "Up", 15*time.Second)
 
 		stick()
-		a.Watch(ip("192.0.2.9"), netip.Addr{}, "eth9", false, "fast", func(bool) {}) // its socket never opens
 		disc := bfdPeer(b, "192.0.2.1").LocalDisc
 		pkt := (&bfdPacket{Version: 1, State: bfdUp, DetectMult: 4, MyDisc: disc, DesiredMinTx: 50000, RequiredMinRx: 50000}).encode()
 		fed := make(chan struct{})
 		go func() {
 			defer close(fed)
+			a.Watch(ip("192.0.2.9"), netip.Addr{}, "eth9", false, "fast", func(bool) {}) // its socket never opens
 			for end := time.Now().Add(2500 * time.Millisecond); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 				a.receiveIn(pkt, ip("192.0.2.2"), false, 255, bfdArrival{known: true}) // asks where eth0 is
 			}
@@ -487,7 +487,7 @@ func TestBFDSessionsOutliveStuckKernel(t *testing.T) {
 		select {
 		case <-fed:
 		case <-time.After(10 * time.Second):
-			return errors.New("a received packet waits for the stuck kernel")
+			return errors.New("a new session or a received packet waits for the stuck kernel")
 		}
 		if asked.Load() < 2 {
 			return fmt.Errorf("the test asked the stuck kernel only %d times", asked.Load())
@@ -500,6 +500,27 @@ func TestBFDSessionsOutliveStuckKernel(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// Many devices that came and went must not take the answers about those in use with them:
+// without an answer the packets of a running session are dropped.
+func TestBFDFactsInUseStay(t *testing.T) {
+	var f bfdFacts
+	ask := func(bfdFact) bfdFact { return bfdFact{vrf: "red", ok: true} }
+	for i := range bfdFactsMax {
+		f.fact(bfdQuestion{about: "index", idx: i}, true, ask)
+	}
+	for i := range 100 {
+		f.m[bfdQuestion{about: "index", idx: i}].at = time.Now().Add(-time.Minute)
+	}
+	f.fact(bfdQuestion{about: "index", idx: bfdFactsMax}, true, ask)
+	if len(f.m) != bfdFactsMax+1-100 {
+		t.Errorf("%d answers", len(f.m))
+	}
+	never := func(bfdFact) bfdFact { select {} }
+	if a := f.fact(bfdQuestion{about: "index", idx: 100}, false, never); !a.asked || a.vrf != "red" {
+		t.Errorf("an answer in use is gone: %+v", a)
+	}
 }
 
 // The first packets of a new interface wait for the answer about it, and only they do.
