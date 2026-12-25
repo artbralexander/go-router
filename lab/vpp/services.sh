@@ -296,7 +296,11 @@ ip sla 2
 ip sla schedule 1 life forever start-time now
 ip sla schedule 2 life forever start-time now
 CFG
-ip netns exec srv bgprouter -config /tmp/tw.cfg >/tmp/tw.log 2>&1 &
+# srv shares the container's filesystem: with r1's state files in its sight it would
+# take r1's SSH users for its own, without an ssh server, and delete them
+ip netns exec srv sh -c 'mkdir -p /var/lib/bgprouter /run/bgprouter
+  mount -t tmpfs tmpfs /var/lib/bgprouter && mount -t tmpfs tmpfs /run/bgprouter &&
+  exec bgprouter -config /tmp/tw.cfg' >/tmp/tw.log 2>&1 &
 twpid=$!
 slaok() { bgprouter cli $1 -c "show ip sla statistics $2" 2>&1 | tee /dev/stderr | grep -q "return code: OK"; }
 export -f slaok
