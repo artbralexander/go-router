@@ -223,9 +223,11 @@ func (e *erpsEngine) start(i *erpsInst, now time.Time) {
 	}
 	e.enter(i, erpsPending, "the instance starts")
 	e.send(i, rapsNR, false, false)
-	if i.owner && i.revert {
-		i.wtr = now.Add(i.wtrT)
-	}
+	// G.8032 starts the wait-to-restore timer here. But until it ends the node with the highest
+	// ID keeps its port blocked beside the protection link, so a ring that starts would be in two
+	// parts for minutes. The protection link is blocked already: the owner only has to wait
+	// long enough to hear about a failure, which is repeated every five seconds.
+	e.startTimer(i, &i.wtb, i.wtbT())
 	e.settle(i)
 }
 

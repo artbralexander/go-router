@@ -277,16 +277,40 @@ func (w *erpsWorld) want(what, states string) {
 
 const erpsNormal = "A:Idle x1, B:Idle x0, C:Idle, D:Idle"
 
+// Whichever node has the highest ID, a ring that starts is whole within six seconds, and one
+// that starts with a failure too.
+func TestERPSColdStart(t *testing.T) {
+	for seed := range int64(40) {
+		w := newERPSWorld(t, seed)
+		w.ring(1, false, 0, true, "A", "B", "C", "D")
+		if seed%2 == 1 {
+			w.cut(w.links[2], false)
+		}
+		w.start()
+		w.run(6 * time.Second)
+		if seed%2 == 0 {
+			w.want(fmt.Sprint("seed ", seed), erpsNormal)
+		} else {
+			w.want(fmt.Sprint("seed ", seed), "A:Protection, B:Protection, C:Protection x1, D:Protection x0")
+		}
+		// the owner comes back while a link is down
+		if seed%2 == 1 {
+			w.quiet = true
+			w.e.start(w.at("A", 1).erpsInst, w.now)
+			w.quiet = false
+			w.look()
+			w.run(6 * time.Second)
+			w.want(fmt.Sprint("the owner again, seed ", seed), "A:Protection, B:Protection, C:Protection x1, D:Protection x0")
+		}
+	}
+}
+
 // The scenarios of G.8032 appendix III, on a ring of four whose protection link is A-B.
 func TestERPSScenarios(t *testing.T) {
 	w := newERPSWorld(t, 1)
 	w.ring(1, false, 0, true, "A", "B", "C", "D")
 	w.start()
-	w.run(2 * time.Second)
-	if n := w.islands(true); n != 1 {
-		t.Fatalf("a ring that starts is in %d parts: %s", n, w.states(1))
-	}
-	w.run(25 * time.Second)
+	w.run(6 * time.Second)
 	w.want("normal", erpsNormal)
 
 	cd := w.links[2]

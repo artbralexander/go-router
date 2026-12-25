@@ -147,7 +147,7 @@ func (oamNoHost) Alarm(cfmAlarm)                             {}
 func (oamNoHost) Changed()                                   {}
 
 var oamFuzzConfig = sync.OnceValue(func() *Config {
-	c, err := parseIOS(cfmTestB)
+	c, err := parseIOS("router-id 1.1.1.1\n" + cfmTestB)
 	if err != nil {
 		panic(err)
 	}

@@ -424,7 +424,8 @@ nothing when there is doubt:
 - A failed port stays closed after its link is back, until the owner has closed the protection link.
 
 **Traffic stops for a moment** when the daemon of a node starts: it begins with one blocked port, and
-opens it when it hears that the ring is closed elsewhere, at most 5 seconds later. A daemon that stops or crashes
+opens it when it hears that the ring is closed elsewhere, at most 6 seconds later. The owner does not
+wait for the `wtr` time then (G.8032 does, but part of a ring that starts would have no traffic until its end). A daemon that stops or crashes
 leaves the ports as they are: a node that is not next to the failure forwards on.
 
 ### Beside spanning tree

@@ -70,7 +70,7 @@ wait_for 5 "the reaction is in the log" grep -q "packetLossSD" /tmp/r1.log
 ip netns exec sw tc qdisc del dev s2 clsact; ip netns exec sw tc qdisc del dev s1 clsact
 
 echo "== the frames, read by tshark =="
-ip netns exec sw timeout 8 tshark -i a -f 'vlan and ether proto 0x8902' -w /tmp/pm.pcap >/dev/null 2>&1
+ip netns exec sw timeout 8 tshark -i s1 -f 'vlan and ether proto 0x8902' -w /tmp/pm.pcap >/dev/null 2>&1
 tshark -r /tmp/pm.pcap -V 2>/dev/null >/tmp/pm.txt
 check "SLM and SLR" sh -c 'grep -qi "Synthetic Loss Message" /tmp/pm.txt && grep -qi "Synthetic Loss Reply" /tmp/pm.txt || { grep -i opcode /tmp/pm.txt | sort | uniq -c; exit 1; }'
 check "DMM and DMR" sh -c 'grep -qi "Delay Measurement Message" /tmp/pm.txt && grep -qi "Delay Measurement Reply" /tmp/pm.txt || { grep -i opcode /tmp/pm.txt | sort | uniq -c; exit 1; }'

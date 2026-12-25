@@ -53,22 +53,22 @@ for i in 1 2 3 4 5; do start r$i; done
 state() { sh_ r$1 "show ethernet ring g8032 brief $2" | tr -s ' ' | grep -Eq "^$2 1 [A-Za-z]+ $3"; }
 states() { ring_=$1 want=$2; shift 2; for i in "$@"; do state $i $ring_ "$want" || { sh_ r$i "show ethernet ring g8032 status"; return 1; }; done; }
 ping_() { ip netns exec "$1" ping -c 3 -i 0.2 -W 1 "$2"; }
-all() { for a in 1 2 3 4 5; do ping_ h1 10.10.0.$a >/dev/null && ping_ h5 10.10.0.$a >/dev/null || { echo "h1 or h5 does not reach h$a"; return 1; }; done; }
-single() { # a broadcast of h1 arrives once at every other host
-	for i in 2 3 4 5; do ip netns exec h$i timeout 3 tcpdump -lnni eth0 arp and dst 10.10.0.99 >/tmp/bc$i 2>/dev/null & done
+all() { for a in 1 2 3 4 5; do ping_ h1 10.10.0.$a >/dev/null && ping_ h5 10.10.0.$a >/dev/null || { echo "h1 or h5 does not reach h$a"; for r in 1 2 3 5; do echo "r$r:"; sh_ r$r "show ethernet ring g8032 brief" | tail -n +8; ip netns exec r$r bridge fdb show br sw0 | grep "vlan 10" | grep -v permanent; done; return 1; }; done; }
+single() { # a broadcast of h1 arrives once at every other host; the kernel asks again after a second
+	for i in 2 3 4 5; do ip netns exec h$i timeout 3 tcpdump -lnni eth0 -tt arp and dst 10.10.0.99 >/tmp/bc$i 2>/dev/null & done
 	sleep 1
 	ip netns exec h1 timeout 0.7 ping -c1 10.10.0.99 >/dev/null 2>&1
 	sleep 2.5
-	for i in 2 3 4 5; do [ "$(grep -c 'who-has 10.10.0.99' /tmp/bc$i)" = 1 ] || { echo "h$i: $(cat /tmp/bc$i)"; return 1; }; done
+	for i in 2 3 4 5; do awk '/who-has 10.10.0.99/ { if (n++ && $1 - t < 0.5) bad = 1; t = $1 } END { exit bad || !n }' /tmp/bc$i || { echo "h$i: $(cat /tmp/bc$i)"; return 1; }; done
 }
-# lost packets, 10 ms apart, while something is done
+# lost packets, 1 ms apart, while something is done
 during() { # NAME LIMIT CMD...
 	name=$1 limit=$2; shift 2
-	ip netns exec h2 ping -i 0.01 -c 400 -W 1 10.10.0.4 >/tmp/loss 2>&1 &
+	ip netns exec h2 ping -i 0.001 -c 4000 -W 1 10.10.0.4 >/tmp/loss 2>&1 &
 	p=$!; sleep 1; "$@"; wait $p
 	n=$(sed -n 's/^\([0-9]*\) packets transmitted, \([0-9]*\) .*/\1 \2/p' /tmp/loss | awk '{print $1 - $2}')
-	[ -n "$n" ] || n=400
-	if [ "$n" -le "$limit" ]; then ok "$name: ${n}0 ms without traffic"; else bad "$name: ${n}0 ms without traffic"; tail -3 /tmp/loss; fi
+	[ -n "$n" ] || n=4000
+	if [ "$n" -le "$limit" ]; then ok "$name: $n of 4000 frames lost, one per ms"; else bad "$name: $n of 4000 frames lost, one per ms"; tail -3 /tmp/loss; fi
 }
 
 echo "== start =="
@@ -80,31 +80,31 @@ check "the owner blocks the protection link" has r1 "show ethernet ring g8032 br
 check "and its neighbor" has r2 "show ethernet ring g8032 brief major" "^major 1 Neighbor Idle R,B -"
 check "traffic" all
 check "one copy of a broadcast" single
-ip netns exec r3 timeout 7 tshark -i p0 -f 'vlan 99 and ether proto 0x8902' -V >/tmp/raps.txt 2>/dev/null
+ip netns exec r3 timeout 14 tshark -i p0 -f 'vlan 99 and ether proto 0x8902' -V >/tmp/raps.txt 2>/dev/null
 check "tshark reads R-APS" sh -c "grep -Eqi 'R-APS|Automatic Protection Switching|G.8032' /tmp/raps.txt || { head -60 /tmp/raps.txt; false; }"
 check "and finds nothing wrong" sh -c '! grep -i malformed /tmp/raps.txt'
 
 echo "== a link fails =="
-during "r3 - r4 fails" 30 ip -n r3 link set p1 down
+during "r3 - r4 fails" 300 ip -n r3 link set p1 down
 check "protection" states major Protection 1 2 3 4
 check "traffic" all
 check "one copy of a broadcast" single
-during "and is back" 30 ip -n r3 link set p1 up
+during "and is back" 300 ip -n r3 link set p1 up
 check "one copy of a broadcast" single
 wait_for 90 "the ring is idle again" states major Idle 1 2 3 4
 check "traffic" all
-during "the protection link itself fails" 5 ip -n r1 link set p1 down
+during "the protection link itself fails" 50 ip -n r1 link set p1 down
 ip -n r1 link set p1 up
 wait_for 90 "the ring is idle again" states major Idle 1 2 3 4
 
 echo "== the sub-ring =="
-during "a link of the sub-ring fails" 30 ip -n r5 link set s1 down
+during "a link of the sub-ring fails" 300 ip -n r5 link set s1 down
 check "traffic" all
 ip -n r5 link set s1 up
 wait_for 90 "the sub-ring is idle again" states sub Idle 2 3 5
 
 echo "== operator =="
-during "manual switch" 30 sh_ r3 "ethernet ring g8032 manual-switch major instance 1 port0"
+during "manual switch" 300 sh_ r3 "ethernet ring g8032 manual-switch major instance 1 port0"
 check "every node knows" states major "Manual Switch" 1 2 3 4
 check "one copy of a broadcast" single
 sh_ r3 "ethernet ring g8032 clear major instance 1"
@@ -129,11 +129,11 @@ wait_for 100 "idle" states major Idle 1 2 3 4
 check "traffic" all
 
 echo "== configuration =="
-conf r4 "interface p0" "switchport mode access"
+conf r4 "interface p0" "no switchport trunk allowed vlan" "switchport mode access"
 wait_for 10 "a ring port that is no trunk: the ring does not run there" has r4 "show ethernet ring g8032 brief" "p0 is no trunk"
 wait_for 10 "and passes nothing" sh -c '! ip netns exec r4 bridge vlan show dev p1 | grep -q 10'
 check "the others go round it" sh -c '. /lab/lib.sh; ip netns exec h1 ping -c3 -i0.2 10.10.0.3'
-conf r4 "interface p0" "switchport mode trunk"
+conf r4 "interface p0" "switchport mode trunk" "switchport trunk allowed vlan 10,99"
 wait_for 20 "right again" ping_ h1 10.10.0.4
 check "one copy of a broadcast" single
 ip -n r4 link set p0 down # so that there is no loop when the protection goes

@@ -467,7 +467,7 @@ type oamAsk struct {
 
 func askOf(p *oamPDU) oamAsk {
 	switch p.Op {
-	case oamDMR: // the time stamp of the request
+	case oamDMM, oamDMR: // the time stamp of the request
 		return oamAsk{p.Op, uint64(p.u32(0))<<32 | uint64(p.u32(4))}
 	case oamSLR: // the test
 		return oamAsk{p.Op, uint64(p.u32(4))}
