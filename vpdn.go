@@ -433,8 +433,12 @@ func (c *Config) vpdnTemplate(g *VPDNGroup) (PPPoEConfig, error) {
 		}
 		out.IPv6Pool = pfx.String()
 	}
-	// two servers must not give one address to two clients
+	// two servers must not give one address to two clients; with AAA one place gives out
+	// the addresses of all of them
 	for _, o := range c.PPPoE {
+		if out.aaa && c.pppUsesAAA(o.PPPLists) {
+			continue
+		}
 		if o.Role == "server" && o.VRF == ic.VRF && slices.ContainsFunc(o.subscriberAddrs(), func(a netip.Addr) bool { return slices.Contains(subs, a) }) {
 			return bad("pppoe server %s gives out the same addresses", o.Interface)
 		}
@@ -443,7 +447,7 @@ func (c *Config) vpdnTemplate(g *VPDNGroup) (PPPoEConfig, error) {
 		}
 	}
 	for _, o := range c.Interfaces {
-		if o.Name == name || o.VRF != ic.VRF || o.PPP == nil || o.PPP.Pool == "" || !c.pppTemplate(o.Name) {
+		if o.Name == name || o.VRF != ic.VRF || o.PPP == nil || o.PPP.Pool == "" || !c.pppTemplate(o.Name) || out.aaa && c.pppUsesAAA(o.PPP.PPPLists) {
 			continue
 		}
 		if q := c.ipPool(o.PPP.Pool); q != nil {

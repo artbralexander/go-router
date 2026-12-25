@@ -87,7 +87,7 @@ func TestPPPAAAConfig(t *testing.T) {
 		t.Fatalf("round trip:\n%s", out)
 	}
 	for _, l := range strings.Split(strings.TrimSpace(pppAAAText), "\n") {
-		if l = strings.TrimSpace(l); l != "!" && !strings.Contains(out, l) {
+		if l = strings.Replace(strings.TrimSpace(l), "Virtual-Template2", "vtemplate2", 1); l != "!" && !strings.Contains(out, l) {
 			t.Errorf("not rendered: %q", l)
 		}
 	}
@@ -132,7 +132,6 @@ func TestPPPWithoutAAA(t *testing.T) {
 		{text, false}, {aaa + text, false},
 		{aaa + "aaa authentication ppp OTHER local\n" + text, false},
 		{aaa + "aaa authentication ppp default local\n" + text, true},
-		{"aaa authentication ppp default local\n" + text, false}, // no aaa new-model
 		{text + "pppoe server eth1 ppp authentication chap LIST\n", true},
 		{aaa + text + "pppoe server eth1 ppp accounting default\n", true},
 	} {

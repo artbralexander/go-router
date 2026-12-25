@@ -58,7 +58,8 @@ the user's. (With `tunnel mode ipsec` the same interface serves
   RADIUS, which can also give each his address, routes and limits: [aaa.md](aaa.md#ppp-users).
 - **The pool** limits the number of sessions, unless RADIUS or another method list admits
   the users. It may not contain the router's own address, or
-  addresses that another template or PPPoE server gives out.
+  addresses that another template or PPPoE server gives out, unless method lists admit the
+  users of both: then one place gives out the addresses, and they may share a pool.
 - **IPv6**: the pool must give out `/64` prefixes, one for each IPv4 address; a session's
   prefix follows its address's place in the pool. The user gets it by router advertisement.
 - **The user's address** appears as a connected route within five seconds, so
