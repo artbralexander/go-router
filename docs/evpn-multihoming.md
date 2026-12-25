@@ -215,6 +215,10 @@ What follows from this:
   who tells it the new way.
 - **BFD makes a frozen forwarder fail over faster**, and makes shorter pauses count: with
   300 ms x 3, a pause of a second costs the role.
+- **A freeze interrupts the site for up to one keepalive interval more** where the VTEPs have
+  several BGP sessions (two route reflectors, or one and direct sessions): the ports shut before the
+  first neighbor's timer runs out, and the other VTEP takes over when it has lost the routes from
+  all of them. With one session, or with BFD, it is well below a second.
 - **Long-lived graceful restart** (`bgp long-lived-graceful-restart` on the sessions that
   carry EVPN) makes the neighbors keep the routes of a dead VTEP, the segment's too. Nobody
   takes over until the stale time ends, and the site is down that long. Do not use it for EVPN

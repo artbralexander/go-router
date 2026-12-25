@@ -77,7 +77,7 @@ storm() {
   for f in site far; do for i in $(seq 50); do grep -q ready /tmp/st-$f && break; sleep 0.2; done; done
   ns $4 python3 $here/probe.py send eth0 ff:ff:ff:ff:ff:ff SA $num 200 & b1=$!
   ns $5 python3 $here/probe.py send $sdev ff:ff:ff:ff:ff:ff SB $num 200 & b2=$!
-  sname=$1 smost=$(($2 / 5 * ${TURNS:-1}))
+  sname=$1 smost=$((${BCAST:-$2} / 5 * ${TURNS:-1}))
   flows "$1" $2 $3 $4 $5 $6 "$7"
   wait $b1 $b2; sleep 1; pkill -TERM -f "probe.py count .* SA SB"; wait $c1 $c2
   for x in "site SB" "far SA"; do
@@ -253,7 +253,10 @@ for kind in "single-active|h4 site 192.168.70.1|40" "all-active|h1 srv 192.168.1
   back $inst
   storm "$k, pe1 stands still for 5 s" 200 10 $w "pe1_stop; sleep 5; pe1_cont"
   wait_for 1 "pe1 is still the forwarder" "forwarder pe1 $inst"
-  TURNS=2; storm "$k, pe1 stands still for 30 s" 1500 80 $w "pe1_stop; sleep 30; pe1_cont"; TURNS=1
+  # pe1 stops before the first of its sessions can run out, and pe2 takes over after the last
+  # one has: with sessions to p, pe2 and pe3 a keepalive interval (3 s) may lie between them
+  still=1500; [ "$only" = crash ] || still=4500
+  BCAST=1500; TURNS=2; storm "$k, pe1 stands still for 30 s" $still 80 $w "pe1_stop; sleep 30; pe1_cont"; TURNS=1; BCAST=
   wait_for 1 "pe1 noticed" "grep -q 'this router stood still' /var/log/pe1.log"
   back $inst
 done
