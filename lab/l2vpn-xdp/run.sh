@@ -18,6 +18,7 @@ if [ ! -f "$work/out/bgprouter.raw" ]; then
     -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh >/dev/null
 fi
 cp "$here/guest.sh" "$work/files/"
+printf 'MODES="%s"\nROUNDS="%s"\n' "${MODES:-}" "${ROUNDS:-}" > "$work/files/env" # e.g. MODES="generic:off native:on"
 docker run --rm -v "$work:/work" alpine:3.21 sh -c \
   "apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s 256M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img"
 cat > "$work/vm.exp" <<'X'

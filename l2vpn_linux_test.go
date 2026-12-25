@@ -389,6 +389,12 @@ func pwTestRelayTag(t *testing.T, from, to int, vlan *atomic.Uint32) {
 //	pwh2 =veth= pwa1 [l2bd901, l2pw903]          [l2bd902, l2pw904] pwb1 =veth= pwh3
 //	           pwc0 =veth= pwc1 -relay-> pwr0 =veth= pwr1
 func TestL2VPNLinuxEndToEnd(t *testing.T) {
+	for _, mode := range []string{"", "native"} {
+		t.Run(orStr(mode, "auto"), func(t *testing.T) { l2vpnEndToEnd(t, mode) })
+	}
+}
+
+func l2vpnEndToEnd(t *testing.T, mode string) {
 	pwKernelRoot(t)
 	l2vpnCleanupStale()
 	nl := pwTestNL(t)
@@ -409,9 +415,20 @@ func TestL2VPNLinuxEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(dp.Close)
+	if err := dp.(l2XDP).SetXDPMode(mode); err != nil {
+		t.Fatal(err)
+	}
 	if err := dp.SetCore([]string{"pwc0", "pwr1"}); err != nil {
 		t.Fatal(err)
 	}
+	defer func() { // the pairs were made after the choice, which must have held
+		want := map[string]string{"": l2HookGeneric, "native": l2HookNative}[mode]
+		for _, h := range dp.(l2XDP).CoreHooks() {
+			if h.Hook != want {
+				t.Errorf("%s: %s (%s), want %s", h.Interface, h.Hook, h.Reason, want)
+			}
+		}
+	}()
 	pw := func(name string, bridge int, rx, tx uint32, out int, nh string, cw bool) l2PWPlan {
 		return l2PWPlan{Name: name, Bridge: bridge, MTU: 1500, RxLabel: rx, Rx: pwRxValue{CW: cw}, Up: true,
 			Tx: pwTxValue{OutIf: uint32(out), NextHop: netip.MustParseAddr(nh), Labels: []uint32{tx}, CW: cw}}

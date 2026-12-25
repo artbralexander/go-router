@@ -399,6 +399,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/evpn/es":                {Sum: "EVPN Ethernet segments (multihoming)", Out: MHStatus{}},
 	"GET /api/evpn/multisite":         {Sum: "Bridge domains that join a VNI to MPLS: role, sides, MAC addresses", Out: MultisiteStatus{}},
 	"GET /api/evpn":                   {Sum: "EVPN VNIs, routes and MAC addresses", Out: []EVPNVNIStatus{}},
+	"GET /api/l2vpn/core":             {Sum: "Where received pseudowire and EVPN frames are taken off each core interface", Out: L2CoreStatus{}},
 	"GET /api/l2vpn":                  {Sum: "Pseudowires and VPLS", Query: "macs", Out: L2VPNStatus{}},
 	"GET /api/mpls":                   {Sum: "LDP and the label table", Query: "prefix", Out: MPLSStatus{}},
 	"GET /api/mpls/forwarding":        {Sum: "MPLS forwarding backend", Query: "labels", Out: MPLSAccelStatus{}},

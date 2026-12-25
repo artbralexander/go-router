@@ -2784,6 +2784,10 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		add(l[0], l[1])
 	}
 	renderMPLS(w, sep, c.MPLS)
+	if c.L2VPNXDP != "" {
+		w(0, "l2vpn xdp-mode %s", c.L2VPNXDP)
+		sep()
+	}
 	renderL2VPN(w, sep, c.L2VPN)
 	renderVRFDefs(w, sep, c.VRFs)
 	renderWGMesh(w, sep, c.WGMesh)

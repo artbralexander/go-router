@@ -20,17 +20,26 @@ run() { # mode gro
   n=0; until grep -q "READY" out.$$; do sleep 0.2; n=$((n+1)); [ $n -gt 60 ] && { cat out.$$; echo "NOT READY"; break; }; done
 }
 stop() { [ $me = 1 ] || echo end >&3; wait $pid; exec 3>&-; grep -E '^\s*l2vpn|FAIL|panic|SENT' out.$$ | sed "s/^/$m /"; rm -f in.$$ out.$$; ip link set $core xdp off 2>/dev/null; }
+[ -f /mnt/env ] && . /mnt/env
+udp() { ip netns exec ce awk '/^Udp: [0-9]/{print $3, $4+$8}' /proc/net/snmp; } # NoPorts, errors
 echo "=== GUEST $me on $core"
-for round in 1 2 3; do
-  for m in generic:off generic:on native:on tc:off tc:on; do
+for round in ${ROUNDS:-1 2 3}; do
+  for m in ${MODES:-none:off generic:off generic:on native:on tc:off tc:on}; do
     mode=${m%:*} gro=${m#*:}
     run $mode $gro
     ip netns exec ce iperf3 -s -D >/dev/null 2>&1
+    iperf3 -s -D >/dev/null 2>&1
     # meet the other machine: it answers a ping through the pseudowire when it is there
-    n=0; until ip netns exec ce ping -c1 -W1 192.0.2.$((3-me)) >/dev/null 2>&1; do n=$((n+1)); [ $n -gt 90 ] && { echo "RESULT $m: the other machine does not answer"; break; }; done
+    n=0; until ip netns exec ce ping -c1 -W1 192.0.2.$((3-me)) >/dev/null 2>&1; do [ $mode = none ] && ping -c1 -W1 10.77.0.$((3-me)) >/dev/null 2>&1 && break; n=$((n+1)); [ $n -gt 90 ] && { echo "RESULT $m: the other machine does not answer"; break; }; done
     if [ $me = 2 ]; then
-      sleep 1
-      for flows in 1 8; do
+      sleep 2
+      u0=$(udp); echo partial >&3; sleep 1; u1=$(udp)
+      [ $mode = none ] || echo "RESULT $m round $round: 100 frames with an unfinished inner checksum: $((${u1% *}-${u0% *})) good, $((${u1#* }-${u0#* })) bad"
+      # ordinary traffic of the router on the same port, which comes with offloads
+      b0=$(busy); c0=$(awk '/^Tcp: [0-9]/{print $NF}' /proc/net/snmp)
+      r=$(iperf3 -c 10.77.0.1 -R -t 5 -f m 2>&1 | awk '/receiver/{for(i=1;i<=NF;i++) if($i=="Mbits/sec") print $(i-1)}')
+      echo "RESULT $m round $round: plain IP, TCP 1 flow received ${r:-none} Mbit/s, CPU $(( ($(busy)-b0)/5 ))% of one, bad checksums $(( $(awk '/^Tcp: [0-9]/{print $NF}' /proc/net/snmp)-c0 ))"
+      [ $mode = none ] || for flows in 1 8; do
         b0=$(busy); c0=$(csum)
         r=$(ip netns exec ce iperf3 -c 192.0.2.1 -R -P $flows -t 5 -f m 2>&1 | awk '/receiver/{l=$0} END{print l}' | awk '{for(i=1;i<=NF;i++) if($i=="Mbits/sec") print $(i-1)}')
         echo "RESULT $m round $round: TCP $flows flow(s) received ${r:-none} Mbit/s, CPU $(( ($(busy)-b0)/5 ))% of one, bad checksums $(( $(csum)-c0 ))"

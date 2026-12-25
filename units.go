@@ -789,6 +789,8 @@ func (r *Router) units(old, target *Config) []*unit {
 	ldpAlloc.update = func(_, c *Config) error { return ldpAlloc.start(c) }
 	add(ldpAlloc)
 
+	add(r.l2vpnXDPUnit())
+
 	// L2VPN: pseudowires and VPLS over the MPLS core, and L2TPv3 pseudowires over IP,
 	// which need neither MPLS nor LDP. Restarted with LDP or BGP, updated in place
 	// otherwise.

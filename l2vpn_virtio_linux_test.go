@@ -75,6 +75,7 @@ func TestL2VPNVirtioPeer(t *testing.T) {
 		err = xdpSet(coreIdx, dp.dec, xdpFlagsSKB)
 	case "tc":
 		err = l2tcAttach(dp.nl, coreIdx, dp.dtc, pwDecTCName, l2vpnDecTCPrio, 0x8847)
+	case "none": // for the traffic beside the pseudowires
 	default:
 		t.Fatal("L2VPN_MODE")
 	}
@@ -117,12 +118,60 @@ func TestL2VPNVirtioPeer(t *testing.T) {
 			f = append(f, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 8, 0)
 			f = append(f, ipv4Packet("192.0.2.1", "192.0.2.2", 64, 30)...)
 			fmt.Println("SENT", virtioFlood(t, coreIdx, f, 5*time.Second))
+		case "partial":
+			if me == 1 {
+				fmt.Println("SENT partial", virtioPartial(t, coreIdx, peerMAC, ifc.HardwareAddr, uint32(100+other)))
+			}
 		case "count":
 			b, _ := os.ReadFile("/sys/class/net/sink/statistics/tx_packets")
 			c, _ := dp.Counters("l2pw901")
 			fmt.Printf("COUNT %s dropped %d\n", strings.TrimSpace(string(b)), c.RxDropped+c.TxDropped)
 		}
 	}
+}
+
+// virtioPartial sends 100 pseudowire frames whose inner UDP checksum the network card is to
+// finish, as another router on the same host could: they cross between virtual machines
+// unfinished. Nobody listens on the port, so the receiver counts the good ones as NoPorts.
+func virtioPartial(t *testing.T, ifindex int, dst, src net.HardwareAddr, label uint32) (n int) {
+	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW, 0)
+	if err != nil {
+		t.Error(err)
+		return 0
+	}
+	defer syscall.Close(fd)
+	if err := syscall.SetsockoptInt(fd, syscall.SOL_PACKET, 15 /* PACKET_VNET_HDR */, 1); err != nil {
+		t.Error(err)
+		return 0
+	}
+	ip4 := ipv4Packet("192.0.2.1", "192.0.2.2", 64, 40)
+	udp := ip4[20:]
+	copy(udp, []byte{0x30, 0x39, 0x0f, 0xa1, 0, 40, 0, 0}) // port 4001
+	sum := uint32(0)
+	for _, b := range [][]byte{ip4[12:20], {0, 17, 0, 40}} { // the pseudo header, not inverted
+		for i := 0; i < len(b); i += 2 {
+			sum += uint32(binary.BigEndian.Uint16(b[i:]))
+		}
+	}
+	sum = sum>>16 + sum&0xffff
+	binary.BigEndian.PutUint16(udp[6:], uint16(sum>>16+sum))
+	f := append(append([]byte{}, dst...), src...)
+	f = append(f, 0x88, 0x47)
+	f = binary.BigEndian.AppendUint32(f, label<<12|0x1ff)
+	f = append(f, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 2, 0, 0, 0, 0, 1, 8, 0)
+	hdr := make([]byte, 10) // struct virtio_net_hdr
+	hdr[0] = 1              // NEEDS_CSUM
+	binary.NativeEndian.PutUint16(hdr[6:], uint16(len(f)+20))
+	binary.NativeEndian.PutUint16(hdr[8:], 6)
+	msg := append(append(hdr, f...), ip4...)
+	for range 100 {
+		if err := syscall.Sendto(fd, msg, 0, &syscall.SockaddrLinklayer{Protocol: htons(0x8847), Ifindex: ifindex}); err != nil {
+			t.Error(err)
+			return n
+		}
+		n++
+	}
+	return n
 }
 
 // virtioFlood sends a frame from every CPU, past the queueing discipline.

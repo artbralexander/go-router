@@ -93,7 +93,7 @@ func l2vpnU32(s string) (uint32, error) {
 func addL2VPNGrammar(g map[string]*cliNode) {
 	// global: l2vpn router-id, l2vpn vfi context, pseudowire-class, bridge-domain
 	l2 := childNamed(g[modeGlobal], "l2vpn")
-	l2.children = append(l2.children,
+	l2.children = append(l2.children, l2vpnXDPNode(),
 		kw("router-id", "PE address of BGP auto-discovery and FEC 129 (default: the LDP router ID)",
 			param("A.B.C.D", "Router ID").set(func(b *iosB, t []string) error { b.l2vpn().RouterID = t[2]; return nil })),
 		kw("vfi", "VPLS virtual forwarding instance",
