@@ -61,7 +61,8 @@ func TestEVPNLeaseEnd(t *testing.T) {
 // open: its last answer stays.
 func TestEVPNLeaseWatch(t *testing.T) {
 	now := time.Now()
-	b, _, _ := policyBGP(t, nil, NeighborConfig{})
+	b, se, _ := policyBGP(t, nil, NeighborConfig{})
+	b.peers = map[netip.Addr]*Peer{se.peer.addr: se.peer}
 	w := &leaseWatch{r: &Router{bgp: b, bfd: newBFD(&BFDConfig{}), ospf: &OSPF{cfg: &OSPFConfig{HelloInterval: 10, DeadInterval: 40}}}}
 	for _, p := range b.peers {
 		p.est = nil
@@ -253,6 +254,11 @@ func (r *mhRig) pass0(d time.Duration) {
 // went, the frames are those of other hosts, which the server has not seen.
 func TestEVPNSplitHorizonAfterCrash(t *testing.T) {
 	r := newMHRig(t, []string{vA, vB, vC}, map[string]mhSegPlan{vA: prefSeg(100), vB: prefSeg(200)})
+	for _, n := range r.nodes { // their routes for flooding, as the daemon has them
+		v := n.e.vnis[mhVNI]
+		n.e.bgp.SetLocal(n.e.imetNLRI(v), n.e.attrs(v, true), nil)
+	}
+	r.sync()
 	kept := func(step string, want bool) {
 		t.Helper()
 		d := r.nodes[vA].dp
