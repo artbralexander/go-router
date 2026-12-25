@@ -96,7 +96,7 @@ username laptop.example.com aaa attribute list STAFF
 `
 
 var vpnUserConfig = func() string {
-	s := strings.Replace(accessTestConfig, "aaa authentication login VPN local\n", "radius server A\n address ipv4 192.0.2.50 auth-port 1812 acct-port 1813\n key 0 abcdefgh\n!\naaa group server radius RAD\n server name A\n!\naaa authentication login VPN local\n"+vpnUserLines, 1)
+	s := strings.Replace(accessTestConfig, "aaa authentication login VPN local\n", "radius server A\n address ipv4 192.0.2.50 auth-port 1812 acct-port 1813\n key abcdefgh\n!\naaa group server radius RAD\n server name A\n!\naaa authentication login VPN local\n"+vpnUserLines, 1)
 	s = strings.Replace(s, "ip local pool CERTS", "ip local pool STAFF 10.12.0.1 10.12.0.9\nipv6 local pool STAFF6 2001:db8:12::/112 128\nip local pool CERTS", 1)
 	s = strings.Replace(s, " aaa authorization group eap list default CLIENTS\n", " aaa authorization group eap list default CLIENTS\n aaa authorization user eap cached\n aaa accounting eap VPN\n", 1)
 	return strings.Replace(s, " aaa authorization group cert list default CERTS\n", " aaa authorization group cert list default CERTS\n aaa authorization user cert list default\n aaa accounting VPN\n", 1)
@@ -400,7 +400,12 @@ func TestVPNAddressCollisions(t *testing.T) {
 		a.Pool4, a.Pool6 = []netip.Addr{ip("10.14.0.1")}, netip.MustParsePrefix("2001:db8:14::/120")
 	}))
 	two.Name, two.IfID = "vtemplate2", 0x42000008
-	two.RemoteIDs = []ikeIDMatch{{ID: ikeID{ikeIDFQDN, "nobody"}}}
+	r.e.env.Local = func(c *ikeConnConf) (netip.Addr, error) {
+		if c.Name == "vtemplate2" {
+			return ip("192.0.2.99"), nil
+		}
+		return ikeB, nil
+	}
 	conf := func(vrf string) {
 		two.Access.VRF = vrf
 		r.e.Configure([]ikeConnConf{one, two}, ikeGlobals{Keepalive: 20 * time.Second, FragSize: 1200})
