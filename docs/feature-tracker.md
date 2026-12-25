@@ -63,6 +63,7 @@ unchanged. The change that finishes a feature updates its row here.
 | OSPFv2 multi-area adjacency (RFC 5185), virtual links in a VRF | `ip ospf multi-area` | not scheduled |
 | IS-IS: multi-topology, `clear isis`, SPF back-off, purge originator, LDP sync, graceful restart, summaries, distance | `router isis` | done (isis-parity) |
 | Fast reroute: LFA (RFC 5286) for OSPFv2, OSPFv3 and IS-IS, kernel and VPP | `fast-reroute per-prefix` | done |
+| OSPF, OSPFv3 and IS-IS act on a lost link at once, kernel and VPP | always on | merging (igp-link-down) |
 | Remote LFA (RFC 7490) | `fast-reroute per-prefix remote-lfa tunnel mpls-ldp` | not planned: it needs targeted LDP sessions opened on demand toward the repair node and a label stack; TI-LFA covers every case it does without them |
 | BGP PIC: backup path installed in the forwarding table | `bgp additional-paths install` | done |
 | BGP outbound route filtering (RFC 5292) | `neighbor X capability orf prefix-list` | done |

@@ -376,6 +376,9 @@ func (c *cliCtx) ospfv3Ifaces(i OSPFv3Instance, name string) {
 		if name != "" && x.Name != name {
 			continue
 		}
+		if c.ospfDownIface(x.OSPFIfaceStatus, x.Area) {
+			continue
+		}
 		fmt.Fprintf(c.out, "%s is up, line protocol is up\n", x.Name)
 		fmt.Fprintf(c.out, "  Link Local Address %s, Interface ID %d\n", x.Address, x.ID)
 		fmt.Fprintf(c.out, "  Area %s, Process ID %d, Instance ID %d, Router ID %s\n", x.Area, i.pid(), x.Instance, i.RouterID)
