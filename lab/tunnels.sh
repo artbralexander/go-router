@@ -151,8 +151,8 @@ wait_for 20 "ipv6: IPv4 inside" ping -c1 -W1 10.0.5.2
 wait_for 20 "ipv6: IPv6 inside" ping -6 -c1 -W1 2001:db8:5::2
 wait_for 20 "ipip over the transit VRF" ping -c1 -W1 10.0.6.2
 check "gre ipv6 frames carry DSCP 46 (tclass 0xb8)" sh -c '
-	timeout 5 ip netns exec peer tcpdump -c2 -nvi underlay "ip6 and not icmp6" >/tmp/tc.out 2>&1 & sleep 1
-	ping -c2 -W1 10.0.2.2; wait; grep -q "class 0xb8" /tmp/tc.out'
+	timeout 5 ip netns exec peer tcpdump -c2 -nvi underlay "ip6 and not icmp6 and ip6[0:2] & 0x0ff0 = 0x0b80" >/tmp/tc.out 2>&1 & sleep 1
+	ping -c2 -W1 10.0.2.2; wait; grep "2 packets captured" /tmp/tc.out || { cat /tmp/tc.out >&2; exit 1; }'
 
 echo "== tcp adjust-mss"
 wait_for 20 "forwarded LAN traffic crosses ipip" $L ping -c1 -W1 10.0.3.2
