@@ -252,12 +252,19 @@ func wireParsers() map[string]func([]byte) {
 		"conntrack":   func(b []byte) { parseCTEntry(b) },
 		"snmp":        func(b []byte) { decodeSNMP(b) },  // monitoring
 		"radius":      func(b []byte) { parseRadius(b) }, // AAA area
-		"eapol":       func(b []byte) { parseEAPOL(b) },
-		"mka":         func(b []byte) { parseMKPDU(b) },
+		"ppp login": func(b []byte) {
+			if p, err := parseRadius(b); err == nil {
+				_, _ = parsePPPAsk(p, "s", "tok")
+			}
+		},
+		"framed route": func(b []byte) { _, _ = parseFramedRoute(string(b), len(b)%2 == 1) },
+		"eapol":        func(b []byte) { parseEAPOL(b) },
+		"mka":          func(b []byte) { parseMKPDU(b) },
 		"radius grant": func(b []byte) {
 			if p, err := parseRadius(b); err == nil {
 				dot1xReadAnswer(p)
 				vpnReadGrant(p)
+				pppReadGrant(p)
 				if g, err := dot1xParseGrant(p); err == nil {
 					_, _ = dot1xACLProgs(&Config{}, g)
 				}

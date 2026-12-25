@@ -519,6 +519,7 @@ func cliTree() *cliNode {
 			mvpnShowNode(),                     // mvpn_unit.go
 			l2tpShowNode(), xconnectShowNode(), // cli_l2tp.go
 			vpdnShowNode(), // cli_vpdn.go
+			pppShowNode(),  // ppp_aaa_unit.go
 			bridgeDomainShowNode(),
 			fabricShowNode(), // cli_evpn_irb.go
 			kw("evpn", "EVPN information",

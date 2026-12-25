@@ -140,6 +140,7 @@ type ikeConnConf struct {
 	ESP        []ikePropConf
 	PFS        uint16
 	ForceEncap bool
+	Mobike     bool
 	Replay     int
 	ClearDF    bool
 
@@ -229,6 +230,9 @@ type ikeSA struct {
 	natLocal  bool // we are behind a NAT
 	natRemote bool // the peer is
 	frag      bool // the peer reassembles fragments
+	mobike    bool // the peer may change its address (ike_mobike.go)
+	trying    *ikePath
+	moves     int
 	sigHashes []uint16
 
 	offer     []ikeProposal
@@ -488,7 +492,7 @@ func (e *ikeEngine) reap(which func(doomedSA) bool) {
 		if !which(d) {
 			return false
 		}
-		e.delSA(d.conn, d.dst, d.spi, d.out)
+		e.delSA(d.conn, d.dst, d.spi, d.out())
 		return true
 	})
 }
@@ -710,7 +714,7 @@ func (sa *ikeSA) tick(now time.Time) {
 	}
 	if sa.natLocal && sa.state == saUp && sa.e.glob.Keepalive > 0 && now.Sub(sa.sent) >= sa.e.glob.Keepalive {
 		sa.sent = now
-		sa.e.env.Send(ikePacket{VRF: sa.conn.conf.VRF, Local: sa.local, Remote: sa.remote, Keepalive: true})
+		sa.e.env.Send(ikePacket{VRF: sa.conn.conf.VRF, Local: sa.local, Remote: sa.peerAt(), Keepalive: true})
 	}
 	sa.pump(now)
 }
@@ -773,10 +777,12 @@ func (sa *ikeSA) header(exchange uint8, id uint32, response bool) ikeHeader {
 	return h
 }
 
-func (sa *ikeSA) send(dgrams [][]byte) {
+func (sa *ikeSA) send(dgrams [][]byte) { sa.sendTo(sa.peerAt(), dgrams) }
+
+func (sa *ikeSA) sendTo(to netip.AddrPort, dgrams [][]byte) {
 	sa.sent = sa.e.env.Now()
 	for _, d := range dgrams {
-		sa.e.env.Send(ikePacket{VRF: sa.conn.conf.VRF, Local: sa.local, Remote: sa.remote, Data: d})
+		sa.e.env.Send(ikePacket{VRF: sa.conn.conf.VRF, Local: sa.local, Remote: to, Data: d})
 	}
 }
 
@@ -816,7 +822,7 @@ func (sa *ikeSA) transmit(r *ikeRequest, now time.Time) {
 	}
 	r.tries++
 	r.at = now.Add(wait)
-	sa.e.log(sa.conn).Debug("ikev2 request", "exchange", ikeExchangeNames[r.exchange], "id", r.id, "datagrams", len(r.dgrams), "try", r.tries, "to", sa.remote.String())
+	sa.e.log(sa.conn).Debug("ikev2 request", "exchange", ikeExchangeNames[r.exchange], "id", r.id, "datagrams", len(r.dgrams), "try", r.tries, "to", sa.peerAt().String())
 	sa.send(r.dgrams)
 }
 
@@ -911,7 +917,7 @@ func (e *ikeEngine) Input(p ikePacket) {
 		own = m.SPIr
 	}
 	sa := e.sas[own]
-	if sa == nil || sa.initiator == (m.Flags&ikeFlagInitiator != 0) || sa.conn.conf.VRF != p.VRF || sa.remote.Addr() != p.Remote.Addr() {
+	if sa == nil || sa.initiator == (m.Flags&ikeFlagInitiator != 0) || sa.conn.conf.VRF != p.VRF || !sa.mayComeFrom(p) {
 		return
 	}
 	if m.Exchange == ikeSAInit {
@@ -930,7 +936,12 @@ func (e *ikeEngine) Input(p ikePacket) {
 		}
 	} else if m.ID != sa.nextIn {
 		if m.ID+1 == sa.nextIn && sa.lastResp != nil && m.Sealed.Frag <= 1 {
-			sa.send(sa.lastResp) // the answer was lost
+			// the answer was lost
+			if !sa.mobike {
+				sa.send(sa.lastResp)
+			} else if _, err := sa.in.open(m.Sealed.AAD, m.Sealed.Body); err == nil {
+				sa.sendTo(p.Remote, sa.lastResp) // perhaps with the old address
+			}
 		}
 		return
 	}
@@ -953,7 +964,7 @@ func (e *ikeEngine) Input(p ikePacket) {
 	if sa.state != saAuthWait && sa.state != saAuthSent {
 		// authenticated: a peer behind a NAT may have a new port (RFC 7296 2.23)
 		sa.hear(now)
-		if sa.natRemote && !m.response() && p.Remote.Port() != sa.remote.Port() && p.Local.Port() == ikeNATTPort {
+		if sa.natRemote && !sa.mobike && !m.response() && p.Remote.Port() != sa.remote.Port() && p.Local.Port() == ikeNATTPort {
 			sa.moved(p.Remote)
 		}
 	}
@@ -973,7 +984,7 @@ func (e *ikeEngine) Input(p ikePacket) {
 		}
 		sa.nextIn++
 		sa.lastResp = nil
-		sa.serve(m, ps, err, now)
+		sa.serve(p, m, ps, err, now)
 	}
 	if sa.state != saDead {
 		sa.pump(now)
@@ -1012,7 +1023,7 @@ func (sa *ikeSA) reassemble(m *ikeMessage, part []byte) ([]byte, uint8) {
 }
 
 // serve answers an authenticated request.
-func (sa *ikeSA) serve(m *ikeMessage, ps []ikePayload, err error, now time.Time) {
+func (sa *ikeSA) serve(p ikePacket, m *ikeMessage, ps []ikePayload, err error, now time.Time) {
 	exchange := m.Exchange
 	reply := func(out []ikePayload) {
 		if sa.out == nil {
@@ -1024,6 +1035,10 @@ func (sa *ikeSA) serve(m *ikeMessage, ps []ikePayload, err error, now time.Time)
 			return
 		}
 		sa.lastResp = d
+		if exchange != ikeAuth && sa.mobike {
+			sa.sendTo(p.Remote, d) // a request may test another path
+			return
+		}
 		sa.send(d)
 	}
 	var ns ikeNotifies
@@ -1049,6 +1064,10 @@ func (sa *ikeSA) serve(m *ikeMessage, ps []ikePayload, err error, now time.Time)
 		}
 		sa.authRequest(ps, ns, reply, now)
 	case exchange == ikeInfo:
+		if sa.mobike {
+			more, plain := sa.mobility(p, m.ikeHeader, ns), reply
+			reply = func(out []ikePayload) { plain(append(out, more...)) }
+		}
 		sa.infoRequest(ps, ns, reply)
 	case exchange == ikeCreateChild:
 		sa.createRequest(ps, ns, reply, now)
@@ -1120,14 +1139,14 @@ func (sa *ikeSA) newDH(group uint16) bool {
 	return true
 }
 
-func (sa *ikeSA) natNotifies(spiR ikeSPI) []ikePayload {
+func (sa *ikeSA) natNotifies(spiR ikeSPI, to netip.AddrPort) []ikePayload {
 	src := sa.local
 	if sa.conn.conf.ForceEncap {
 		src = netip.AddrPortFrom(src.Addr(), 0) // looks translated to the peer
 	}
 	return []ikePayload{
 		ikeNotify{Type: ikeNNATSource, Data: ikeNATHash(sa.spiI, spiR, src)}.payload(),
-		ikeNotify{Type: ikeNNATDest, Data: ikeNATHash(sa.spiI, spiR, sa.remote)}.payload(),
+		ikeNotify{Type: ikeNNATDest, Data: ikeNATHash(sa.spiI, spiR, to)}.payload(),
 	}
 }
 
@@ -1150,7 +1169,7 @@ func (sa *ikeSA) sendInit() {
 	ps = append(ps, ikePayload{Type: ikePSA, Body: encodeIKESA(sa.offer)},
 		ikePayload{Type: ikePKE, Body: encodeIKEKE(sa.dh.Group, sa.dh.Public)},
 		ikePayload{Type: ikePNonce, Body: sa.ni})
-	ps = append(ps, sa.natNotifies(ikeSPI{})...)
+	ps = append(ps, sa.natNotifies(ikeSPI{}, sa.remote)...)
 	ps = append(ps, sa.e.capabilities(sa.conn)...)
 	sa.initMsg = encodeIKEClear(sa.header(ikeSAInit, 0, false), ps)
 	sa.nextOut = 0
@@ -1275,6 +1294,11 @@ func (sa *ikeSA) capable(ns ikeNotifies) {
 // detectNAT compares the hashes with the addresses seen here; h is the header of the
 // message they came in, whose SPIs they cover.
 func (sa *ikeSA) detectNAT(h ikeHeader, ns ikeNotifies, p ikePacket) {
+	sa.natLocal, sa.natRemote = sa.natOnPath(h, ns, p)
+}
+
+func (sa *ikeSA) natOnPath(h ikeHeader, ns ikeNotifies, p ikePacket) (local, remote bool) {
+	local, remote = sa.natLocal, sa.natRemote
 	src, dst := false, false
 	seen := false
 	for _, n := range ns {
@@ -1287,11 +1311,9 @@ func (sa *ikeSA) detectNAT(h ikeHeader, ns ikeNotifies, p ikePacket) {
 		}
 	}
 	if seen {
-		sa.natRemote, sa.natLocal = !src, !dst
+		remote, local = !src, !dst
 	}
-	if sa.conn.conf.ForceEncap {
-		sa.natLocal = true
-	}
+	return local || sa.conn.conf.ForceEncap, remote
 }
 
 func (sa *ikeSA) derive(skeyseed []byte) bool {
@@ -1430,7 +1452,7 @@ func (e *ikeEngine) initRequest(p ikePacket, m *ikeMessage, now time.Time) {
 	sa.detectNAT(m.ikeHeader, ns, p)
 	ps := []ikePayload{{Type: ikePSA, Body: encodeIKESA([]ikeProposal{prop})},
 		{Type: ikePKE, Body: encodeIKEKE(g, dh.Public)}, {Type: ikePNonce, Body: sa.nr}}
-	ps = append(ps, sa.natNotifies(sa.spiR)...)
+	ps = append(ps, sa.natNotifies(sa.spiR, sa.remote)...)
 	if isCertAuth(c.conf.AuthRemote) {
 		if req := e.certs.request(c.conf.TrustPoint); req != nil {
 			ps = append(ps, ikePayload{Type: ikePCertReq, Body: req})
@@ -1668,9 +1690,14 @@ func (sa *ikeSA) welcome(ps []ikePayload, ns ikeNotifies, out []ikePayload, repl
 	c := sa.conn
 	if c.conf.Access != nil {
 		var ok bool
+		if natForbidden(ns, ikePacket{Local: sa.local, Remote: sa.remote}) {
+			sa.refusePeer(errors.New("the client accepts no NAT, and there is one"), []ikePayload{ikeNotify{Type: ikeNUnexpectedNAT}.payload()}, reply, now)
+			return
+		}
 		if out, ok = sa.welcomeClient(ps, ns, out, reply, now); !ok {
 			return
 		}
+		out = append(out, sa.agreeMobike(ns)...)
 	} else if _, ok := ns.get(ikeNInitialContact); ok {
 		// the peer has no other SA with us: what we still hold is from before it restarted
 		for _, o := range slices.Clone(c.sas) {

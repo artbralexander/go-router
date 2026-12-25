@@ -205,6 +205,12 @@ With this rule the customer who has `2001:db8:100:3400::/56` gets 192.0.2.19 (th
 | `ea-bits N` (*) | computed | How many bits after the `ipv6-prefix` say the customer's address and port set: the rest of the IPv4 address and log2 of the share ratio |
 | `psid N` (*) | none | The port set, for a rule without such bits (`ea-bits 0`, an `ipv4-prefix` of length 32) |
 
+The lines of a rule can be typed in any order. A rule that still lacks one is saved and
+**inactive**: `show nat64 map-e` says `Inactive:` and why, for example `ea-bits 0 and share-ratio 16 need a
+psid`. An inactive forwarding rule changes nothing else: traffic for its customers goes to the border relay
+(on a border relay they are not served). Without a complete basic rule the interface stays down with
+the same reason. Lines that contradict each other are refused.
+
 | On the interface | Notes |
 |---|---|
 | `tunnel map domain N \| dhcp` | Where the rules come from |
@@ -339,7 +345,8 @@ that brings the translated packets back with `N`.
 | `the tunnel source IF has no global IPv6 address yet` | The uplink has only a delegated prefix: use a LAN interface numbered from it as `tunnel source` |
 
 `show nat64 map-e` and `show nat64 map-t [domain N]` show the domains and what each interface
-made of them; `GET /api/nat64/map` is the same as JSON.
+made of them; `GET /api/nat64/map` is the same as JSON, with
+the inactive rules and their reasons in `inactive` (`rule` 0 is the basic rule).
 
 If the interface is up and nothing comes back: for 464XLAT with `dhcp-pd`, check that the
 `subnet-id` is used nowhere else; for DS-Lite, that no NAT changes the packets; for MAP, that `ea-bits`, `share-ratio` and

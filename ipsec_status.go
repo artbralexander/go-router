@@ -67,6 +67,9 @@ type IKESAStatus struct {
 	RemoteAuth string          `json:"remote_authentication,omitempty"`
 	LocalAuth  string          `json:"local_authentication,omitempty"`
 	Fragments  bool            `json:"fragmentation"`
+	Mobike     bool            `json:"mobike,omitempty"`
+	Moves      int             `json:"moves,omitempty"` // to another address
+	Testing    string          `json:"testing_address,omitempty"`
 	Created    time.Time       `json:"created"`
 	Rekey      time.Time       `json:"rekey_at,omitzero"`
 	Expires    time.Time       `json:"expires_at,omitzero"`
@@ -191,7 +194,10 @@ func (e *ikeEngine) Status() ([]IPsecTunnelStatus, ikeStats) {
 
 func (sa *ikeSA) status() IKESAStatus {
 	s := IKESAStatus{State: saStateNames[sa.state], Initiator: sa.initiator, Local: sa.local.String(), Remote: sa.remote.String(),
-		Fragments: sa.frag, Created: sa.created, Heard: sa.heard, RemoteID: sa.peerID.String(), RemoteAuth: sa.peerAuth}
+		Fragments: sa.frag, Mobike: sa.mobike, Moves: sa.moves, Created: sa.created, Heard: sa.heard, RemoteID: sa.peerID.String(), RemoteAuth: sa.peerAuth}
+	if sa.trying != nil {
+		s.Testing = sa.trying.remote.String()
+	}
 	li, ri := sa.spiI, sa.spiR
 	if !sa.initiator {
 		li, ri = ri, li
