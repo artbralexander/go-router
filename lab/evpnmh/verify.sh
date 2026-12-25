@@ -65,6 +65,7 @@ go_() { # NAME LAST-INTERFACE
   docker run -d --name "emh-$1" --hostname "$1" --network none --privileged ${BIN:+-v "$BIN:/usr/local/bin/bgprouter:ro"} \
     -v "$conf/$1.conf:/r.conf:ro" --entrypoint sh bgplab-gorouter -c \
     "until ip link show $2 >/dev/null 2>&1; do sleep 0.1; done; ip link set lo up; ip link set eth0 up
+     for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > \$f; done # see frr-start.sh
      sysctl -qw net.ipv4.fib_multipath_hash_policy=1; mkdir -p /var/lib/bgprouter; cp /r.conf /var/lib/bgprouter/r.conf
      trap 'kill -TERM \$p' TERM # docker stop asks the shell, which has to pass it on
      while :; do # a daemon that ends takes the container along, unless the lab has killed it (/hold)

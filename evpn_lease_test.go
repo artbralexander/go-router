@@ -240,6 +240,30 @@ func TestEVPNAllActiveFrozen(t *testing.T) {
 	}
 }
 
+// A VTEP that takes the role over from one that runs lets it stop first, so that no
+// broadcast reaches the server twice. One whose forwarder is gone need not wait.
+func TestEVPNAllActiveHandover(t *testing.T) {
+	r := newMHRig(t, []string{vA, vB}, map[string]mhSegPlan{vA: prefSeg(100), vB: prefSeg(200)})
+	r.pass0(time.Second)
+	r.link(vB, "po1", false)
+	if d := r.dfNow(); !slices.Equal(d, []string{vA}) {
+		t.Fatalf("the forwarder's link is down: DF %v", d)
+	}
+	b := r.nodes[vB]
+	b.up["po1"] = true
+	b.e.mh.run() // its routes are not with the other yet
+	if d := r.dfNow(); !slices.Equal(d, []string{vA}) {
+		t.Errorf("DF %v before the other has heard of it", d)
+	}
+	r.sync()
+	if d := r.dfNow(); len(d) != 0 {
+		t.Errorf("DF %v while the role changes hands", d)
+	}
+	if d := r.df(); !slices.Equal(d, []string{vB}) {
+		t.Errorf("DF %v afterwards", d)
+	}
+}
+
 // pass0 is pass for all-active segments, where every VTEP's port is open.
 func (r *mhRig) pass0(d time.Duration) {
 	r.clock = r.clock.Add(d)

@@ -140,6 +140,9 @@ VTEP fails, the MAC is still advertised. A MAC that no VTEP hears any more goes 
 a remote VTEP. Only the designated forwarder, one per segment and VNI, passes it to the
 server.
 
+A VTEP that takes the role from one that still runs waits 250 ms, so that the other can give it up
+first; broadcasts from the tunnels can be missing at the server for that moment.
+
 **Split horizon by local bias.** A broadcast from the server, or from another local port,
 goes from VTEP to VTEP too. A VTEP drops flooded frames toward the segment when they come
 from a VTEP that shares it: that one has served the segment itself. The forwarder's role
@@ -178,6 +181,11 @@ the designated forwarder may do ends by itself, without the daemon. Nothing has 
 | The daemon is killed or crashes | At once: its BGP sessions close, and graceful restart never keeps EVPN's Ethernet segment routes | The kernel shuts them when the process is gone. The new forwarder waits 50 ms before it opens its own |
 | The daemon stands still (stopped, starved of CPU, a paused VM, a deadlock) | When the first timer runs out: BGP hold time, BFD, the dead interval or hold time of OSPF and IS-IS, LDP with MPLS | They go on forwarding until shortly before that moment, then they are shut. A pause that no neighbor notices costs nothing |
 | The daemon is stopped or upgraded, also with BGP graceful restart | At once | The segments' links go down first, see above |
+
+On an all-active segment the kernel of a dead VTEP still carries what the server sends over that link.
+Routers and VTEPs on the way that check source addresses (uRPF, `rp_filter` 1 or 2 on Linux) drop it,
+because the VTEP's address has no route any more. The server then loses the flows that its bond
+puts on that link, until the daemon runs again or the link goes down.
 
 "Shut" means the whole port on a single-active segment, and the flooded frames from the tunnels on an
 all-active one; known unicast and the frames of the server still pass there.

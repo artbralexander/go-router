@@ -293,9 +293,10 @@ func (m *evpnMH) elect() (changed bool, flips []mhKey, next time.Duration) {
 				w, rule := electDF(all, s.ESI, s.tag(vni))
 				d = mhDF{DF: w.Addr == m.e.vtep, Winner: w.Addr, Why: rule}
 				there := m.others(cands, old.Winner) || !old.Winner.IsValid() && len(cands) > 0
-				if careful && d.DF && !old.DF && (there || old.Winner.IsValid() && old.Winner != m.e.vtep) {
-					// the VTEP that has the role must stop first: two at once make a loop. One
-					// that is lost has stopped by now, or is about to (evpn_lease.go)
+				if bridged && d.DF && !old.DF && (there || careful && old.Winner.IsValid() && old.Winner != m.e.vtep) {
+					// the VTEP that has the role must stop first: two at once make a loop, or on an
+					// all-active segment every broadcast twice. One that is lost has stopped by now,
+					// or is about to (evpn_lease.go)
 					if d.gain = old.gain; d.gain.IsZero() {
 						d.gain = now.Add(mhLostMargin)
 						if there {

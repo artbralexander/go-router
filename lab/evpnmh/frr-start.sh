@@ -10,6 +10,8 @@ V=10.0.0. proto=ip
 [ "$UL" = 6 ] && V=2001:db8:: proto=ipv6
 sysctl -qw net.ipv6.conf.all.forwarding=1 net.ipv6.fib_multipath_hash_policy=1
 sysctl -qw net.ipv4.ip_forward=1 net.ipv4.fib_multipath_hash_policy=1
+# the kernel of a VTEP whose daemon is dead still sends, from an address without a route
+for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > $f; done
 for i in $(ls /sys/class/net); do [ $i = lo ] || ip link set $i mtu 1600 up; done
 if [ "$ROLE" != core ]; then
 	if [ "$UL" = 6 ]; then ip addr add $V$ID/128 dev lo; else ip addr add $V$ID/32 dev lo; fi

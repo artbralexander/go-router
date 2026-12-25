@@ -666,7 +666,13 @@ func (r *mhRig) want(step string, want map[string]string) {
 	}
 }
 
-func (r *mhRig) df() (out []string) {
+// df is who the forwarders are, once a role that is changing hands has done so.
+func (r *mhRig) df() []string {
+	r.pass0(mhGainMargin)
+	return r.dfNow()
+}
+
+func (r *mhRig) dfNow() (out []string) {
 	for _, a := range slices.Sorted(maps.Keys(r.nodes)) {
 		if r.nodes[a].dp.filter["po1"].DF {
 			out = append(out, a)
