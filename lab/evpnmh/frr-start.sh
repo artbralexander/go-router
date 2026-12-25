@@ -4,7 +4,7 @@
 #   ROLE=core | vtep (one access port eth1) | mhvtep (eth1 in a bond shared with va)
 last=eth1; [ "$ROLE" = core ] && last=eth4
 until ip link show $last >/dev/null 2>&1; do sleep 0.2; done
-printf 'zebra=yes\nbgpd=yes\nvtysh_enable=yes\nzebra_options="  -A 127.0.0.1 -s 90000000"\nbgpd_options="   -A 127.0.0.1"\n' > /etc/frr/daemons
+printf 'zebra=yes\nbgpd=yes\nbfdd=yes\nvtysh_enable=yes\nzebra_options="  -A 127.0.0.1 -s 90000000"\nbgpd_options="   -A 127.0.0.1"\n' > /etc/frr/daemons
 cp /lab/frr.conf /etc/frr/frr.conf; : > /etc/frr/vtysh.conf; chown -R frr:frr /etc/frr
 V=10.0.0. proto=ip
 [ "$UL" = 6 ] && V=2001:db8:: proto=ipv6

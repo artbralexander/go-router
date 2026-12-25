@@ -63,6 +63,36 @@ flows() {
   else bad "$1: no flow silent for more than $2 ms, none twice"; fi
 }
 
+# storm NAME LIMIT-MS SECONDS FAR SITE SITE-IP COMMAND: flows from FAR to SITE as above, and
+# 200 broadcasts a second from both: none twice, none back, no more lost than in LIMIT-MS
+storm() {
+  sif=s-a,s-b sdev=bond0; [ $5 = site ] && sif=e-a,e-b sdev=br0
+  num=$((200 * ($3 + 4))) sbad=
+  ns $5 python3 $here/probe.py count $sif SA SB >/tmp/st-site 2>&1 & c1=$!
+  ns $4 python3 $here/probe.py count eth0 SA SB >/tmp/st-far 2>&1 & c2=$!
+  for f in site far; do for i in $(seq 50); do grep -q ready /tmp/st-$f && break; sleep 0.2; done; done
+  ns $4 python3 $here/probe.py send eth0 ff:ff:ff:ff:ff:ff SA $num 200 & b1=$!
+  ns $5 python3 $here/probe.py send $sdev ff:ff:ff:ff:ff:ff SB $num 200 & b2=$!
+  sname=$1 slimit=$2
+  flows "$1" $2 $3 $4 $5 $6 "$7"
+  wait $b1 $b2; sleep 1; pkill -TERM -f "probe.py count .* SA SB"; wait $c1 $c2
+  for x in "site SB" "far SA"; do
+    grep -q "^${x#* } got=0 dup=0" /tmp/st-${x% *} || sbad="$sbad came back to ${x% *}: $(grep "^${x#* } " /tmp/st-${x% *});"
+  done
+  for x in "site SA" "far SB"; do
+    r=$(grep "^${x#* } " /tmp/st-${x% *}); g=$(echo "$r" | sed -n 's/.*got=\([0-9]*\) .*/\1/p')
+    echo "    $sname: broadcasts to the ${x% *}: $((num - ${g:-0})) of $num lost,${r##*dup=} twice"
+    { echo "$r" | grep -q 'dup=0$' && [ $((num - ${g:-0})) -le $((slimit / 5)) ]; } || sbad="$sbad ${x% *}: $r;"
+  done
+  if [ -z "$sbad" ]; then ok "$sname: broadcasts: none twice, none back, at most $((slimit / 5)) lost"
+  else bad "$sname: broadcasts: none twice, none back, at most $((slimit / 5)) lost"; echo "    $sbad"; fi
+}
+pe1_kill() { pkill -KILL -f 'bgprouter -config /etc/pe1/'; }
+pe1_stop() { pkill -STOP -f 'bgprouter -config /etc/pe1/'; }
+pe1_cont() { pkill -CONT -f 'bgprouter -config /etc/pe1/'; }
+# forwarder PE INSTANCE
+forwarder() { cli $1 show evpn es-evi | grep -qE "^$2 .*yes"; }
+
 echo "=== EVPN MPLS VM TEST START $(uname -r)"
 sh $here/setup.sh
 
@@ -174,6 +204,40 @@ start pe1
 wait_for 120 "pe1 is back: sa -> h1" "ns sa ping -c2 -W1 192.168.10.21"
 wait_for 60 "pe1 is the forwarder again" "cli pe1 show evpn es-evi | grep -qE '10 .*yes'"
 bums "after the restart"
+
+echo "== the daemon of the forwarder dies or stands still"
+# BGP finds out after 9 s, so that this is the time that counts
+for o in 1 2 3; do for q in 10 1 2 3; do
+  [ $q = $o ] || configure pe$o "router bgp 65000" "neighbor 10.255.0.$q timers 3 9" >/dev/null
+done; done
+for o in 1 2 3; do cli pe$o "clear ip bgp *" >/dev/null; done
+sleep 5
+back() { # INSTANCE
+  wait_for 90 "pe1 is the forwarder of instance $1" "forwarder pe1 $1"
+  if [ $1 = 40 ]; then wait_for 60 "h4 -> the site" "ns h4 ping -c2 -W1 192.168.70.1"
+  else wait_for 60 "h1 -> srv" "ns h1 ping -c2 -W1 192.168.10.10"
+    wait_for 60 "pe3: both PEs" "cli pe3 show l2vpn evpn mac | grep -E \$(ns srv cat /sys/class/net/bond0/address) | grep '10.255.0.1' | grep -q '10.255.0.2'"; fi
+}
+for kind in "single-active|h4 site 192.168.70.1|40" "all-active|h1 srv 192.168.10.10|10"; do
+  k=${kind%%|*} inst=${kind##*|} w=${kind#*|}; w=${w%|*}
+  back $inst
+  storm "$k, steady" 200 5 $w true
+  cli pe1 show evpn es detail | grep "stood still"
+  storm "$k, pe1 killed, not started again" 1500 10 $w pe1_kill
+  wait_for 1 "pe1 is dead" "! pgrep -f 'bgprouter -config /etc/pe1/'"
+  storm "$k, pe1 started again" 1500 25 $w "start pe1"
+  back $inst
+  storm "$k, pe1 killed, started again after 1 s" 1500 30 $w "pe1_kill; sleep 1; start pe1"
+  back $inst
+  storm "$k, pe1 killed, started again after 30 s" 1500 60 $w "pe1_kill; sleep 30; start pe1"
+  back $inst
+  storm "$k, pe1 stands still for 5 s" 200 10 $w "pe1_stop; sleep 5; pe1_cont"
+  wait_for 1 "pe1 is still the forwarder" "forwarder pe1 $inst"
+  storm "$k, pe1 stands still for 30 s" 1500 60 $w "pe1_stop; sleep 30; pe1_cont"
+  wait_for 1 "pe1 noticed" "grep -q 'this router stood still' /var/log/pe1.log"
+  back $inst
+done
+bums "after all of it"
 
 echo "== changes while it runs"
 flows "control-word on, sa to h1" 6000 12 sa h1 192.168.10.21 "configure pe1 'l2vpn evpn instance 10 vlan-based' control-word >/dev/null; configure pe2 'l2vpn evpn instance 10 vlan-based' control-word >/dev/null; configure pe3 'l2vpn evpn instance 10 vlan-based' control-word >/dev/null"
