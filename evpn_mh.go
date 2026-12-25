@@ -118,7 +118,7 @@ type mhSeg struct {
 	usePref  uint16
 	met      map[netip.Addr]bool      // single-active: the VTEPs that count
 	newcomer time.Time                // since when there is one that does not
-	doubt    time.Time                // the daemon stood still until then (evpn_lease.go)
+	doubt    mhDoubt                  // the daemon has stood still (evpn_lease.go)
 	with     []netip.Addr             // the other VTEPs at the last look
 	gone     map[netip.Addr]time.Time // those that left, and when (sharers)
 }
@@ -161,6 +161,7 @@ type evpnMH struct {
 	leaseEnd atomic.Pointer[leaseEnd]
 	leaseBad bool
 	hasSegs  atomic.Bool
+	still    mhDoubt // as long as it lasts, the links of all-active segments are down
 	lapseAt  time.Time
 	timer    *time.Timer
 	wake     chan struct{}
@@ -521,6 +522,8 @@ func (m *evpnMH) links() (next time.Duration) {
 	case now.Before(until):
 		why = "start-up delay"
 		at(until)
+	case m.still.waits(m, now, at):
+		why = "this router stood still, and waits for BGP"
 	}
 	m.holdLinks(why)
 	for _, s := range m.segs {
@@ -537,7 +540,7 @@ func (m *evpnMH) links() (next time.Duration) {
 			ready := m.lacpUp(s.Members)
 			s.fresh = s.fresh || !ready || now.Sub(s.carrier) >= mhLACPWait
 			if up = ready && s.fresh; !up {
-				at(now.Add(200 * time.Millisecond))
+				at(now.Add(50 * time.Millisecond))
 			}
 		}
 		switch {

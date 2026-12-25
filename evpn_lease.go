@@ -307,25 +307,44 @@ func (m *evpnMH) lapsed(now time.Time, old *leaseEnd) {
 			"late", now.Sub(old.t).Round(time.Millisecond))
 	}
 	for _, s := range m.segs {
-		if _, others := m.peersOf(s.ESI); len(others) > 0 || !s.doubt.IsZero() {
-			s.doubt = now
+		_, others := m.peersOf(s.ESI)
+		if len(others) == 0 && s.doubt.lim.IsZero() {
+			continue // nobody can have taken over
+		}
+		s.doubt = mhDoubt{max(s.Wait, 1), now, now.Add(doubtMax)}
+		if !s.Single {
+			// The server spreads its frames over all VTEPs of the segment, also to one that
+			// has lost its sessions and with them its routes. As after a start, it gets the
+			// link back when this router can forward again.
+			m.still = s.doubt
 		}
 	}
 }
 
-// doubts: a segment whose other VTEPs may have taken over while this one stood still. It
-// takes part again as if it had just come up, once what the neighbors have to say has been
-// heard: a session that is still up after the wait time is one they did not end. Two
-// VTEPs that both stood still, on one hypervisor say, are not kept waiting for long.
-func (m *evpnMH) doubts(s *mhSeg, now time.Time, soon func(time.Time) bool) bool {
-	if s.doubt.IsZero() {
+// mhDoubt is a time in which the other VTEPs may have taken over from this one, which stood
+// still. A segment takes part again as if it had just come up, once BGP has been up for the
+// wait time: a session that is still there after it is one that the neighbor did not end,
+// or a new one with its routes. Two VTEPs that both stood still, on one hypervisor say, are not
+// kept waiting for long if there is no session.
+type mhDoubt struct {
+	wait      int // seconds
+	from, lim time.Time
+}
+
+func (d *mhDoubt) waits(m *evpnMH, now time.Time, at func(time.Time)) bool {
+	if d.lim.IsZero() {
 		return false
 	}
-	if soon(s.doubt.Add(time.Duration(max(s.Wait, 1))*time.Second)) && (m.speaks() || soon(s.doubt.Add(doubtMax))) {
-		s.doubt = time.Time{}
+	if now.Before(d.lim) && !m.speaks() {
+		d.from = now
+	}
+	end := d.from.Add(time.Duration(d.wait) * time.Second)
+	if !now.Before(end) {
+		*d = mhDoubt{}
 		return false
 	}
-	soon(now.Add(time.Second)) // a session tells nobody here that it is up
+	at(end)
+	at(now.Add(time.Second)) // a session tells nobody here that it is up
 	return true
 }
 

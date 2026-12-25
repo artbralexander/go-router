@@ -199,9 +199,11 @@ If this daemon stood still, its ports would stop forwarding for the segments in 
 
 After such a pause the ports are not simply opened again, because another VTEP may have the role by now.
 The log says `ethernet segments: this router stood still, its ports stopped forwarding for them`, and
-the router takes part in the election again as if it had just come up: after
-`df-election wait-time`, and only with a BGP session that carries EVPN (after a minute also
-without one, for VTEPs that all stood still together).
+the router takes part in the election again as if it had just come up, once a BGP session that carries
+EVPN has been up for `df-election wait-time` (after a minute also without one, for VTEPs that all
+stood still together). The links of an all-active segment are down until then, as after a start
+(`this router stood still, and waits for BGP` in `show evpn es`), because the server would send a part
+of its frames to a router that has no routes.
 
 What follows from this:
 
@@ -316,6 +318,9 @@ Route-maps can match the new types: `match evpn route-type ead` and
 - The link state of a static (non-LACP) bundle is its carrier: a one-way failure is not
   seen. Use LACP.
 - 255 VTEPs at most can share segments with this one.
+- **When the link of an all-active segment returns**, some of the server's broadcasts can come back to it
+  for up to 300 ms: the server uses the link as soon as LACP agrees, and the other VTEPs hear a
+  moment later that this one serves the segment again.
 - **FRR takes the role of a dead forwarder at once**, without the 50 ms: for a moment
   broadcasts can reach the server from both.
 - A daemon that stands still while much is sent to it can be given up before the hold time: a

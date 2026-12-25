@@ -184,7 +184,7 @@ func TestEVPNSingleActiveFrozen(t *testing.T) {
 			r.sync()
 			steps(8 * time.Second)
 			r.wantForwarder("it is known again", vB)
-			if !b.e.mh.segs[0].doubt.IsZero() {
+			if !b.e.mh.segs[0].doubt.lim.IsZero() {
 				t.Error("still in doubt")
 			}
 		})
@@ -224,17 +224,38 @@ func TestEVPNAllActiveFrozen(t *testing.T) {
 		t.Fatal("the forwarder is not elected")
 	}
 	b.e.mh.watch = func(now time.Time) leaseEnd { return leaseEnd{now.Add(time.Second), "test"} }
-	b.e.mh.speaks = func() bool { return true }
+	session := true
+	b.e.mh.speaks = func() bool { return session }
 	b.e.mh.renew(r.clock)
 	r.clock = r.clock.Add(3 * time.Second)
 	b.e.mh.renew(r.clock)
 	if df() {
 		t.Error("it is the forwarder again at once")
 	}
-	for i := 0; i < 80; i++ {
+	held := func(step string, want bool) {
+		t.Helper()
+		if on, known := b.dp.links["m-"+vB]; known && on == want || !known && want {
+			t.Errorf("%s: the server's link is up: %v", step, on)
+		}
+	}
+	held("just now", true)
+	session = false // the neighbors have given it up
+	for i := 0; i < 200; i++ {
 		b.e.mh.renew(r.clock)
 		r.pass0(50 * time.Millisecond)
 	}
+	held("ten seconds without BGP", true)
+	session = true
+	for i := 0; i < 20; i++ {
+		b.e.mh.renew(r.clock)
+		r.pass0(50 * time.Millisecond)
+	}
+	held("BGP is up, its routes may be missing", true)
+	for i := 0; i < 100; i++ {
+		b.e.mh.renew(r.clock)
+		r.pass0(50 * time.Millisecond)
+	}
+	held("BGP has been up for the wait time", false)
 	if !df() {
 		t.Error("and never again")
 	}

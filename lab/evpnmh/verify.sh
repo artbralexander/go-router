@@ -185,7 +185,7 @@ event() {
 # through the site or the tunnels), and no more are lost than belong to LIMIT-MS. Counted on
 # the server's cables, so a loop shows as thousands
 storm() { # NAME LIMIT-MS SECONDS COMMAND...
-  local name=$1 limit=$2 secs=$3 d h t c bad= counters=() n; d=$(mktemp -d); n=$((200 * (secs + 5)))
+  local name=$1 limit=$2 secs=$3 d h t c r bad= counters=() n; d=$(mktemp -d); n=$((200 * (secs + 5)))
   for h in srv h1 h2; do : > "$d/$h"; x $h python3 /probe.py count "$(wire_of $h)" SA SB > "$d/$h" 2>&1 & counters+=($!); done
   ready "$d"/*
   x h1 python3 /probe.py send eth0 $BC SA $n 200 & local s1=$!
@@ -194,9 +194,12 @@ storm() { # NAME LIMIT-MS SECONDS COMMAND...
   wait $s1 $s2
   finish count "${counters[@]}"
   for h in srv h1 h2; do for t in SA SB; do
-    c=$(grep "^$t " "$d/$h")
+    c=$(grep "^$t " "$d/$h"); c=${c:-$t: no answer}
     case $h$t in
-      srvSB|h1SA) [ "$c" = "$t got=0 dup=0" ] || bad="$bad came back to $h: $c;" ;;
+      srvSB) # see run_crash about ECHO
+        r=$(sed -E 's/.*got=([0-9]+) dup=([0-9]+)/\1 \2/' <<<"$c"); [ "$r" = "0 0" ] || measure "$name, broadcasts from srv that came back to it" "${r% *}, ${r#* } twice" "of $n"
+        [ "${r#* }" = 0 ] && [ "${r% *}" -le "${ECHO:-0}" ] || bad="$bad came back to srv: $c;" ;;
+      h1SA) [ "$c" = "$t got=0 dup=0" ] || bad="$bad came back to $h: $c;" ;;
       *) measure "$name, broadcasts from $([ $t = SA ] && echo h1 || echo srv) at $h" "$(sed -E 's/.*got=([0-9]+) dup=([0-9]+)/\1 \2/' <<<"$c" | { read -r g u; echo "$((n - g)) lost, $u twice"; })" "of $n"
         [[ "$c" =~ got=([0-9]+)\ dup=0$ ]] && [ $((n - BASH_REMATCH[1])) -le $((limit / 5)) ] || bad="$bad $h: $c;" ;;
     esac
@@ -427,6 +430,11 @@ run_crash() { # LIMIT-MS of a return
   wait_for 90 "va is the forwarder" has va "10100 .*yes" "show evpn es-evi"
   wait_for 60 "traffic between the site and every other host" pings
   if [ "$SITE" = switch ]; then is_back() { forwards va; }; else is_back() { has va "10100 .*yes" "show evpn es-evi" && bundled 2; }; fi
+  # When the link of an all-active segment comes back, the server uses it as soon as LACP
+  # agrees, and vb hears a moment later that va serves the segment again. Until then it takes
+  # va's copies of the server's broadcasts for those of another host. At most 60, 300 ms, may
+  # come back in a test with a return; a single-active segment allows none.
+  local echoes=0; [ "$SITE" = bond ] && echoes=60
   # sa hangs on va alone, and is cut off with its daemon
   pairs="h1:srv:9101 srv:h1:9102 h2:srv:9103 srv:h2:9104"
   check "va says how long it would forward without its daemon" has va "stop forwarding for the segments in [0-9.]+m?s .BGP hold time" "show evpn es detail"
@@ -434,15 +442,15 @@ run_crash() { # LIMIT-MS of a return
   storm "killed, not started again" 1000 10 kill_va
   check "it is dead" sh -c "! docker exec emh-va pgrep -x bgprouter"
   [ "$SITE" = switch ] && check "no loop" quiet
-  storm "started again" "$back" 25 free_va
+  ECHO=$echoes storm "started again" "$back" 25 free_va
   wait_for 60 "va is the forwarder again" is_back
-  storm "killed, started again after 1 s" "$back" 30 kill_for 1
+  ECHO=$echoes storm "killed, started again after 1 s" "$back" 30 kill_for 1
   wait_for 60 "va is the forwarder again" is_back
-  storm "killed, started again after 30 s" "$back" 60 kill_for 30
+  ECHO=$echoes storm "killed, started again after 30 s" "$back" 60 kill_for 30
   wait_for 60 "va is the forwarder again" is_back
   storm "stands still for 5 s, less than the hold time" 100 10 stop_for 5
   check "va is still the forwarder" has va "10100 .*yes" "show evpn es-evi"
-  storm "stands still for 30 s" "$back" 60 stop_for 30
+  ECHO=$echoes storm "stands still for 30 s" "$back" 60 stop_for 30
   check "va noticed" sh -c 'docker logs emh-va 2>&1 | grep "this router stood still"'
   wait_for 60 "va is the forwarder again" is_back
   x core vtysh -c 'configure terminal' -c 'router bgp 65100' -c 'neighbor 10.100.1.2 bfd' >/dev/null
@@ -455,7 +463,7 @@ X
   wait_for 40 "BFD between va and the core" vty core "Status: up" "show bfd peers"
   wait_for 60 "va is the forwarder" is_back
   check "BFD is what counts now" has va "stop forwarding for the segments in [0-9.]+m?s .BFD" "show evpn es detail"
-  storm "with BFD, stands still for 5 s" "$back" 40 stop_for 5
+  ECHO=$echoes storm "with BFD, stands still for 5 s" "$back" 40 stop_for 5
   wait_for 60 "va is the forwarder again" is_back
   [ "$SITE" = switch ] && check "no loop" quiet
   bums "after all of it"

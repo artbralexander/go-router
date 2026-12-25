@@ -244,7 +244,7 @@ func (m *evpnMH) elect() (changed bool, flips []mhKey, next time.Duration) {
 	}
 	for _, s := range m.segs {
 		cands, _ := m.peersOf(s.ESI)
-		doubt := s.up && m.doubts(s, now, soon) // evpn_lease.go
+		doubt := s.up && s.doubt.waits(m, now, func(t time.Time) { soon(t) }) // evpn_lease.go
 		if doubt {
 			s.stood, s.inUse = false, false
 		} else if s.up {
@@ -256,7 +256,7 @@ func (m *evpnMH) elect() (changed bool, flips []mhKey, next time.Duration) {
 				}
 			}
 		} else {
-			s.stood, s.inUse, s.doubt = false, false, time.Time{}
+			s.stood, s.inUse, s.doubt = false, false, mhDoubt{}
 		}
 		if len(cands) > 0 {
 			s.waitEnd = time.Time{} // heard of the others: losing them later is no reason to wait
