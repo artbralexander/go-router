@@ -465,6 +465,7 @@ func (raw ktRaw) normalise() ktState {
 	}
 	table := map[string]string{}
 	physical := map[string]bool{} // the MAC addresses of other devices are random
+	down := map[string]bool{}
 	links := dec(raw.Links)
 	for _, l := range links {
 		info, _ := l["linkinfo"].(map[string]any)
@@ -473,6 +474,8 @@ func (raw ktRaw) normalise() ktState {
 			table[str(data["table"])] = "vrf:" + str(l["ifname"])
 		}
 		physical[str(l["ifname"])] = slices.Contains(ktPorts, strings.TrimSuffix(str(l["ifname"]), ".100"))
+		flags, _ := l["flags"].([]any)
+		down[str(l["ifname"])] = !slices.Contains(flags, any("UP"))
 	}
 	tableName := func(v any) string {
 		if n, ok := table[str(v)]; ok {
@@ -654,7 +657,10 @@ func (raw ktRaw) normalise() ktState {
 		add("bridge", "vlan %s", str(r))
 	}
 	for _, r := range dec(raw.FDB) {
-		if r["state"] == "permanent" && physical[str(r["ifname"])] {
+		// An IPv6 address joins its solicited-node group when it is set and leaves it when the
+		// interface goes down: on an interface that is down the group tells which came first.
+		solicited := down[str(r["ifname"])] && strings.HasPrefix(str(r["mac"]), "33:33:ff:")
+		if r["state"] == "permanent" && physical[str(r["ifname"])] && !solicited {
 			delete(r, "flags")
 			add("bridge", "fdb %s", str(r))
 		}
