@@ -139,10 +139,12 @@ func TestEVPNSingleActiveFrozen(t *testing.T) {
 		name       string
 		hold, stop time.Duration
 		lapse      bool
+		bgpFirst   bool // BGP sees that its session is gone before the lease is looked at
 	}{
-		{"shorter than the hold time", 9 * time.Second, 5 * time.Second, false},
-		{"longer", 9 * time.Second, 40 * time.Second, true},
-		{"BFD", 900 * time.Millisecond, 2 * time.Second, true},
+		{"shorter than the hold time", 9 * time.Second, 5 * time.Second, false, false},
+		{"longer", 9 * time.Second, 40 * time.Second, true, false},
+		{"BFD", 900 * time.Millisecond, 2 * time.Second, true, false},
+		{"BFD, and BGP drops the routes first", 900 * time.Millisecond, 2 * time.Second, true, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newMHRig(t, []string{vA, vB, vC}, map[string]mhSegPlan{vA: oneSeg(100), vB: oneSeg(200)})
@@ -178,6 +180,12 @@ func TestEVPNSingleActiveFrozen(t *testing.T) {
 			steps(c.stop - c.hold)
 			// it runs again, with the routes of before; its sessions come back later
 			b.frozen = false
+			if c.bgpFirst {
+				r.sync()
+				if _, others := b.e.mh.peersOf(mhTestESI); len(others) != 0 {
+					t.Fatal("the routes of the others are still there")
+				}
+			}
 			steps(5 * time.Second)
 			r.wantForwarder("it runs again without sessions", vA)
 			r.off[vB], session = false, true

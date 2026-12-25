@@ -211,7 +211,7 @@ What follows from this:
 
 - **A crash of the forwarder's daemon interrupts a single-active site** until another VTEP
   takes over, usually well below a second. If there is no other VTEP, the site is cut off until the daemon
-  runs again. Hosts on other ports of the same VTEP lose the site too, as the VTEP has nobody left
+  runs again, and after a freeze for the wait time more, because it cannot know that it is alone. Hosts on other ports of the same VTEP lose the site too, as the VTEP has nobody left
   who tells it the new way.
 - **BFD makes a frozen forwarder fail over faster**, and makes shorter pauses count: with
   300 ms x 3, a pause of a second costs the role.

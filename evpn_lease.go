@@ -281,7 +281,10 @@ func (m *evpnMH) lease(done <-chan struct{}) {
 			return
 		case <-time.After(m.renew(time.Now())):
 		case <-leasePoke:
-			time.Sleep(5 * time.Millisecond) // a table that is sent is many messages
+			// at once: the daemon may stop right after the message. Then a pause, as a table
+			// that is sent is many messages
+			m.renew(time.Now())
+			time.Sleep(5 * time.Millisecond)
 		}
 	}
 }
@@ -292,6 +295,12 @@ func (m *evpnMH) renew(now time.Time) time.Duration {
 		m.leaseEnd.Store(nil)
 		return time.Second
 	}
+	// What was sent is read before the look at the clock: a daemon that stops in between has
+	// an end from before, not one from a message it sent when it ran again.
+	end := m.watch(now)
+	if n := m.e.now(); n.After(now) {
+		now = n
+	}
 	if old := m.leaseEnd.Load(); old != nil && now.After(old.t) {
 		// before the gate opens again
 		m.e.mu.Lock()
@@ -299,7 +308,6 @@ func (m *evpnMH) renew(now time.Time) time.Duration {
 		m.run()
 		m.e.mu.Unlock()
 	}
-	end := m.watch(now)
 	m.leaseEnd.Store(&end)
 	if err := m.dp.SetLease(end.t); err != nil {
 		if !m.leaseBad {
@@ -319,11 +327,9 @@ func (m *evpnMH) lapsed(now time.Time, old *leaseEnd) {
 		m.e.log.Warn("ethernet segments: this router stood still, its ports stopped forwarding for them", "expected", old.why,
 			"late", now.Sub(old.t).Round(time.Millisecond))
 	}
+	// Also if no other VTEP is known now: BGP may have noticed first that its session is gone,
+	// and dropped the routes of the one that has taken over.
 	for _, s := range m.segs {
-		_, others := m.peersOf(s.ESI)
-		if len(others) == 0 && s.doubt.lim.IsZero() {
-			continue // nobody can have taken over
-		}
 		s.doubt = mhDoubt{max(s.Wait, 1), now, now.Add(doubtMax)}
 		if !s.Single {
 			// The server spreads its frames over all VTEPs of the segment, also to one that
