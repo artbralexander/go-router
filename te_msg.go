@@ -73,7 +73,7 @@ const (
 	ospfTESubFlags = 9
 )
 
-// ospfTELSA is a TE LSA: the router's address, or one link.
+// ospfTELSA is a TE LSA: the router's address, or one link, or both.
 type ospfTELSA struct {
 	Router netip.Addr
 	IsLink bool
@@ -108,16 +108,23 @@ func decodeOSPFTE(b []byte) (l ospfTELSA, err error) {
 	if !ok || len(ts) == 0 {
 		return l, errors.New("malformed traffic engineering LSA")
 	}
-	t := ts[0] // one top-level TLV each (RFC 3630 2.4)
-	switch {
-	case t.t == ospfTETLVRtr && len(t.v) == 4:
-		l.Router = netip.AddrFrom4([4]byte(t.v))
-		return l, nil
-	case t.t != ospfTETLVLink:
-		return l, errors.New("unknown traffic engineering TLV")
+	// one top-level TLV each (RFC 3630 2.4), but FRR sends its address and a link together
+	var link []byte
+	for _, t := range ts {
+		switch {
+		case t.t == ospfTETLVRtr && len(t.v) == 4:
+			l.Router = netip.AddrFrom4([4]byte(t.v))
+		case t.t == ospfTETLVLink && !l.IsLink:
+			l.IsLink, link = true, t.v
+		}
 	}
-	l.IsLink = true
-	subs, ok := parseOTLVs(t.v)
+	if !l.IsLink {
+		if !l.Router.IsValid() {
+			return l, errors.New("unknown traffic engineering TLV")
+		}
+		return l, nil
+	}
+	subs, ok := parseOTLVs(link)
 	if !ok {
 		return l, errors.New("malformed traffic engineering link")
 	}

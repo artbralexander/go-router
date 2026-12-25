@@ -406,7 +406,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/mpls/forwarding":              {Sum: "MPLS forwarding backend", Query: "labels", Out: MPLSAccelStatus{}},
 	"GET /api/mpls/traffic-eng":             {Sum: "Traffic engineering: tunnels, label switched paths, links", Out: TEStatus{}},
 	"GET /api/mpls/traffic-eng/topology":    {Sum: "The traffic engineering database per area or level", Out: []*teView{}},
-	"POST /api/mpls/traffic-eng/reoptimize": {Sum: "Look for better paths now", Query: "tunnel"},
+	"POST /api/mpls/traffic-eng/reoptimize": {Sum: "Look for better paths now", Query: "tunnel", Out: apiOK{}},
 	"GET /api/rsvp":                         {Sum: "RSVP: neighbors, reservations, counters", Out: RSVPStatus{}},
 	"GET /api/segment-routing":              {Sum: "Segment routing: blocks, SIDs, topology and adjacency SIDs", Out: SRStatus{}},
 	"GET /api/dataplane":                    {Sum: "VPP dataplane", Query: "show", Out: json.RawMessage{}},

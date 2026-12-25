@@ -87,6 +87,7 @@ if_go() { # IF ADDR COST COLOUR
 tunnel() { # NUMBER N_OF_TAIL OPTION LINE...
   echo "interface Tunnel$1"; echo " ip unnumbered Loopback0"; echo " tunnel mode mpls traffic-eng"; echo " tunnel destination 192.0.2.$2"
   echo " tunnel mpls traffic-eng path-option 10 $3"; shift 3
+  echo " tunnel mpls traffic-eng affinity 0x0 mask 0x0" # any link: every one here has a colour
   for _x; do echo " tunnel mpls traffic-eng $_x"; done
 }
 go_cfg() { # NAME N
@@ -174,12 +175,14 @@ free() { gapi $1 /api/mpls/traffic-eng | jq -r --arg n $2 '.links[] | select(.na
 
 controlplane() {
   wait_for 60 "pe1's database has all five routers and twelve links" "[ \"\$(gapi pe1 /api/mpls/traffic-eng/topology | jq -c '.[0].nodes | [length, ([.[].links[]?] | length)]')\" = '[5,12]' ]"
+  { gcli pe1 "show mpls traffic-eng topology"; vty f "show ip ospf neighbor"; vty f "show ip ospf mpls-te interface"; vty f "show ip ospf database opaque-area self-originate"; vty f "show isis neighbor"; vty f "show isis mpls-te interface"; vty f "show isis database detail f.00-00"; cat /var/log/vtysh-f.log; } > /tmp/topo-$IGP 2>&1
+  [ "$fail" = 0 ] || sed 's/^/    | /' /tmp/topo-$IGP
   check "FRR's link: metric, colour, bandwidth" "gcli pe1 'show mpls traffic-eng topology' | grep -A3 'Intf Address:10.80.6.5' > /tmp/t && grep 'TE metric:77.*flags:0x20' /tmp/t && grep 'physical_bw: 100000 (kbps), max_reservable_bw_global: 40000' /tmp/t && grep 'bw\\[7\\] 20000' /tmp/t"
   if [ $IGP = isis ]; then
     wait_for 20 "FRR reads our links" "vty f 'show isis database detail' > /tmp/d && grep -iE 'Router ID: *192.0.2.1|192.0.2.1' /tmp/d && grep -iE 'Admin.*Group.*0x0*2' /tmp/d && grep -i 'Maximum Reservable.*1.25e+07' /tmp/d"
     wait_for 20 "and builds its TE database of them" "vty f 'show isis mpls-te database vertex' | grep -c '192.0.2' | grep -E '^ *[5-9]'"
   else
-    wait_for 20 "FRR reads our links" "vty f 'show ip ospf database opaque-area adv-router 192.0.2.1' > /tmp/d && grep 'Router-Address: 192.0.2.1' /tmp/d && grep -iE 'Admin.*0x0*2' /tmp/d && grep -iE 'Reservable Bandwidth: 1.25e\\+07' /tmp/d"
+    wait_for 20 "FRR reads our links" "vty f 'show ip ospf database opaque-area adv-router 192.0.2.1' > /tmp/d && grep 'Router-Address: 192.0.2.1' /tmp/d && grep -iE 'class/color: 0x2' /tmp/d && grep -iE 'Reservable Bandwidth: 1.25e\\+07' /tmp/d"
     wait_for 20 "and builds its TE database of them" "vty f 'show ip ospf mpls-te database vertex' | grep -c '192.0.2' | grep -E '^ *[5-9]'"
   fi
   wait_for 30 "Tunnel1 is up over p1" "[ \"\$(tun pe1 1)\" = 'up 10.80.1.2 10.80.3.4 192.0.2.4' ] || [ \"\$(tun pe1 1)\" = 'up 10.80.1.2 10.80.3.4' ]"

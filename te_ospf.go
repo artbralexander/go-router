@@ -161,8 +161,10 @@ func (o *OSPF) teView(area uint32) *teView {
 			}
 			costs[k.Adv] = m
 		}
-		if !x.IsLink {
+		if x.Router.IsValid() {
 			n.Addr = x.Router
+		}
+		if !x.IsLink {
 			continue
 		}
 		l := teLink{To: u32ToAddr(x.ID).String(), LAN: x.Type == ospfTEMulti, teAttrs: x.teAttrs}

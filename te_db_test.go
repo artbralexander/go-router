@@ -20,6 +20,11 @@ func TestTEWire(t *testing.T) {
 		t.Errorf("ospf link: %v\n got %+v\nwant %+v", err, got, l)
 	}
 	r := ospfTELSA{Router: ip("192.0.2.1")}
+	both := l
+	both.Router = ip("192.0.2.5")
+	if got, err := decodeOSPFTE(append(encodeOSPFTE(ospfTELSA{Router: both.Router}), encodeOSPFTE(l)...)); err != nil || !reflect.DeepEqual(got, both) { // FRR
+		t.Errorf("address and link in one LSA: %+v %v", got, err)
+	}
 	if got, err := decodeOSPFTE(encodeOSPFTE(r)); err != nil || got != r {
 		t.Errorf("ospf router address: %+v %v", got, err)
 	}
