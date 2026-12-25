@@ -61,7 +61,10 @@ func (k gkmKernel) delSA(dst netip.Addr, spi uint32) error { return k.x.DelSA(ds
 
 func (k gkmKernel) policy(del bool, body []byte) error {
 	if del {
-		return k.x.delSelector(body[:xfrmSelectorLen], body[160])
+		if err := k.x.nl.request(xfrmDelPolicy, 0, gkmPolicyID(body)); err != nil && !errors.Is(err, syscall.ENOENT) {
+			return err
+		}
+		return nil
 	}
 	return xfrmErr(k.x.nl.request(xfrmUpdPolicy, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, body))
 }
@@ -127,7 +130,7 @@ func gkmCleanup(keep map[string]bool) {
 		for _, m := range msgs {
 			// all of ours: the data path writes those it wants again
 			if b := m.Data; len(b) >= xfrmPolInfoLen && binary.NativeEndian.Uint32(b[152:])&ipsecIfIDMask == gkmPrioBase && len(stale) > 0 {
-				_ = x.delSelector(b[:xfrmSelectorLen], b[160])
+				_ = gkmKernel{x}.policy(true, b)
 			}
 		}
 	}

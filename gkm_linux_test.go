@@ -196,7 +196,8 @@ link add wan netns gk-m2 type veth peer name w2 netns gk-net
 -n gk-net route add 10.2.0.0/24 via 192.0.2.5`)
 
 	// what arrives at the router between the members
-	var clearPkts, esp, other atomic.Int64
+	var clearPkts, esp, espFrags, sameIV, other atomic.Int64
+	ivs := map[string]bool{}
 	var bad atomic.Value
 	inGRENetns(t, "gk-net", func() error {
 		fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, 0x0300)
@@ -224,6 +225,15 @@ link add wan netns gk-m2 type veth peer name w2 netns gk-net
 				switch {
 				case inside && b[9] == protoESP:
 					esp.Add(1)
+					if b[6]&0x3f|b[7] != 0 {
+						espFrags.Add(1)
+					} else if n >= 44 {
+						if iv := string(b[28:44]); ivs[iv] {
+							sameIV.Add(1)
+						} else {
+							ivs[iv] = true
+						}
+					}
 				case inside && b[9] == protoTCP && (b[20] == 8 && b[21] == 0xae || b[22] == 8 && b[23] == 0xae): // 2222, exempted
 					other.Add(1)
 				case b[12] == 240 || b[16] == 240, inside:
@@ -338,6 +348,10 @@ link add wan netns gk-m2 type veth peer name w2 netns gk-net
 		t.Error("the exempted connection was not seen in clear")
 	}
 
+	if n := espFrags.Load(); n > 0 {
+		t.Errorf("%d ESP packets in fragments", n)
+	}
+
 	// a key change under traffic: nothing lost, nothing in clear
 	flood := exec.Command("ip", "netns", "exec", "gk-h1", "ping", "-c", "2000", "-i", "0.005", "-W", "2", "-q", "10.2.0.2")
 	var res bytes.Buffer
@@ -374,6 +388,9 @@ link add wan netns gk-m1 type veth peer name w1 netns gk-net
 	must("after the interface came back", "gk-h1", quick...)
 	clean("after the interface came back")
 
+	if n := sameIV.Load(); n > 0 || len(ivs) < 10000 {
+		t.Errorf("%d of %d ESP packets repeat an IV under one key", n, esp.Load())
+	}
 	both("nokey")
 	mustNot("after the key", "gk-h1", quick...)
 	clean("after the key")

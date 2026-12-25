@@ -13,8 +13,15 @@ package main
 //	gkm_enc  egress of the group device: ESP gets the addresses of its slot and leaves
 //	         by the outside interface. Anything that is not ESP is dropped
 //	gkm_rx   ingress of the outside interface: ESP of a group SA goes to the address
-//	         the kernel has the SA under. What comes out of it is seen here again, with
-//	         the SA noted by the kernel; what should have been encrypted and was not, dropped
+//	         the kernel has the SA under, and its own addresses to a slot. What comes out
+//	         of the SA is seen here again: it must have the addresses it had outside, and
+//	         the policy must cover it. What should have been encrypted and was not is dropped
+//
+// Packets are fragmented before encryption, not after: ESP in fragments costs every
+// receiver the reassembly, and later fragments have no SPI. A packet that may be fragmented
+// and is too large goes through the group device twice, first in clear, over a route with
+// the MTU that ESP leaves; gkm_enc sends its fragments back for the encryption. One that
+// must not be fragmented gets the kernel's ICMP "too big", as from any tunnel.
 
 import (
 	"encoding/binary"
@@ -26,8 +33,8 @@ const (
 	fnGetXfrmState = 66
 
 	gkmMark     = 0x47000000 // of packets in the group device: device number, slot
-	gkmMarkMask = 0xff000000
-	gkmSlots    = 65536 // 1024 for each of 64 CPUs
+	gkmMarkFrag = 0x46000000 // the same, to be fragmented first
+	gkmSlots    = 65536      // 1024 for each of 64 CPUs
 	gkmReqid    = 0x47000000
 
 	// the last but MACsec to see a clear packet on its way out, the first behind MACsec and
@@ -41,16 +48,18 @@ const (
 const (
 	gkmMapSlots = iota
 	gkmMapCursor
+	gkmMapInSlots
 	gkmMapSA
 	gkmMapStats
 	gkmMapCount
 )
 
 var gkmMaps = [gkmMapCount]guardMapDef{
-	gkmMapSlots:  {"gkm_slots", 2, 4, 32, gkmSlots, 0},
-	gkmMapCursor: {"gkm_cursor", 2, 4, 8, 64, 0},
-	gkmMapSA:     {"gkm_sas", 1, 8, 4, 4096, 0},
-	gkmMapStats:  {"gkm_stats", 2, 4, 8, 256 * gkmStatCount, 0},
+	gkmMapSlots:   {"gkm_slots", 2, 4, 32, gkmSlots, 0},
+	gkmMapCursor:  {"gkm_cursor", 2, 4, 8, 128, 0}, // per CPU: 64 for each kind of slots
+	gkmMapInSlots: {"gkm_inslots", 2, 4, 8, gkmSlots, 0},
+	gkmMapSA:      {"gkm_sas", 1, 8, 4, 4096, 0},
+	gkmMapStats:   {"gkm_stats", 2, 4, 8, 256 * gkmStatCount, 0},
 }
 
 // counters of a device
@@ -63,6 +72,7 @@ const (
 	gkmStatClearIn           // dropped on the way in: should have been encrypted
 	gkmStatUnknownSPI        // ESP on the way in between protected addresses, unknown SPI
 	gkmStatSelectorIn        // came out of IPsec, but the policy does not cover it
+	gkmStatOuter             // came out of IPsec with other addresses than the ESP packet had
 	gkmStatNotESP            // clear packets that got as far as the end of the group device
 	gkmStatCount
 )
@@ -94,6 +104,7 @@ type gkmDevice struct {
 	NoKey         gkmAct       // what happens to protected packets without a key
 	Own           []netip.Addr // the router's addresses on the interface
 	AcceptClearIn bool         // fail-open without a key
+	MTU           int          // of clear packets
 }
 
 func gkmSAKey(n int, spi uint32) []byte {
@@ -148,6 +159,7 @@ func (a *gkmAsm) verdicts() {
 	drop("clearin", gkmStatClearIn)
 	drop("spi", gkmStatUnknownSPI)
 	drop("selector", gkmStatSelectorIn)
+	drop("outer", gkmStatOuter)
 	drop("notesp", gkmStatNotESP)
 	a.label("shot")
 	a.movK(r0, tcActShot)
@@ -193,6 +205,54 @@ func (a *gkmAsm) storeBytes(off, stack, n int32) {
 	a.movK(r5, 0)
 	a.call(fnSkbStoreBytes)
 	a.jK(bpfJNE, r0, 0, "shot")
+}
+
+// slot takes the next of this CPU's slots: its number is in r7.
+func (a *gkmAsm) slot(kind int32) {
+	a.call(fnGetCPU)
+	a.andK(r0, 63)
+	a.movX(r7, r0)
+	a.addK(r0, 64*kind)
+	a.stx(bpfW, rFP, gkSlot, r0)
+	bpfLookup(a.bpfAsm, a.fds[gkmMapCursor], gkSlot)
+	a.jK(bpfJEQ, r0, 0, "shot")
+	a.ldx(bpfDW, r1, r0, 0)
+	a.movX(r2, r1)
+	a.addK(r2, 1)
+	a.stx(bpfDW, r0, 0, r2)
+	a.andK(r1, 1023)
+	a.lshK(r7, 10)
+	a.orX(r7, r1)
+	a.stx(bpfW, rFP, gkSlot, r7)
+}
+
+// again has the packet be received on the group device with the mark in r7. The device is
+// one more router on its way, which must not show in the TTL. Uses r8.
+func (a *gkmAsm) again() {
+	ttl := a.unique("ttl")
+	a.ldx(bpfB, r8, rFP, gkIP+8)
+	a.jK(bpfJEQ, r8, 255, ttl)
+	a.ldx(bpfH, r3, rFP, gkIP+8)
+	a.addK(r8, 1)
+	a.stx(bpfB, rFP, gkIP+8, r8)
+	a.ldx(bpfH, r4, rFP, gkIP+8)
+	a.movX(r1, r6)
+	a.movK(r2, 14+10)
+	a.movK(r5, 2)
+	a.call(fnL3CsumReplace)
+	a.jK(bpfJNE, r0, 0, "shot")
+	a.storeBytes(14+8, gkIP+8, 1)
+	a.label(ttl)
+	mac := make([]byte, 8)
+	copy(mac, a.d.DevMAC[:])
+	a.st(bpfW, rFP, gkVal, le32(mac))
+	a.st(bpfW, rFP, gkVal+4, le32(mac[4:]))
+	a.storeBytes(0, gkVal, 6)
+	a.stx(bpfW, r6, skbMark, r7)
+	a.movK(r1, int32(a.d.Dev))
+	a.movK(r2, bpfFIngress)
+	a.call(fnRedirect)
+	a.exit()
 }
 
 // l4 reads four octets behind the IP header to the stack: ports, or the SPI.
@@ -341,20 +401,7 @@ func gkmTx(d gkmDevice, fds []int) *bpfAsm {
 	a.movX(r1, r8)
 	a.andK(r1, 0xff)
 	a.jK(bpfJGE, r1, 224, "multicast") // and broadcast
-	// the slot
-	a.call(fnGetCPU)
-	a.andK(r0, 63)
-	a.movX(r7, r0)
-	a.stx(bpfW, rFP, gkSlot, r0)
-	bpfLookup(a.bpfAsm, fds[gkmMapCursor], gkSlot)
-	a.jK(bpfJEQ, r0, 0, "shot")
-	a.ldx(bpfDW, r1, r0, 0)
-	a.movX(r2, r1)
-	a.addK(r2, 1)
-	a.stx(bpfDW, r0, 0, r2)
-	a.andK(r1, 1023)
-	a.lshK(r7, 10)
-	a.orX(r7, r1)
+	a.slot(0)
 	for i := int16(0); i < 32; i += 8 {
 		a.st(bpfDW, rFP, gkVal+i, 0)
 	}
@@ -366,39 +413,22 @@ func gkmTx(d gkmDevice, fds []int) *bpfAsm {
 	a.stx(bpfW, rFP, gkVal+8, r1)
 	a.ldx(bpfW, r1, r6, skbMark)
 	a.stx(bpfW, rFP, gkVal+12, r1)
-	a.stx(bpfW, rFP, gkSlot, r7)
 	bpfLookup(a.bpfAsm, fds[gkmMapSlots], gkSlot)
 	a.jK(bpfJEQ, r0, 0, "shot")
 	for i := int16(0); i < 32; i += 8 {
 		a.ldx(bpfDW, r1, rFP, gkVal+i)
 		a.stx(bpfDW, r0, i, r1)
 	}
-	// the group device is one more router on the packet's way: not for its TTL
-	a.ldx(bpfB, r8, rFP, gkIP+8)
-	a.jK(bpfJEQ, r8, 255, "ttl")
-	a.ldx(bpfH, r3, rFP, gkIP+8)
-	a.addK(r8, 1)
-	a.stx(bpfB, rFP, gkIP+8, r8)
-	a.ldx(bpfH, r4, rFP, gkIP+8)
-	a.movX(r1, r6)
-	a.movK(r2, 14+10)
-	a.movK(r5, 2)
-	a.call(fnL3CsumReplace)
-	a.jK(bpfJNE, r0, 0, "shot")
-	a.storeBytes(14+8, gkIP+8, 1)
-	a.label("ttl")
-	mac := make([]byte, 8)
-	copy(mac, d.DevMAC[:])
-	a.st(bpfW, rFP, gkVal, le32(mac))
-	a.st(bpfW, rFP, gkVal+4, le32(mac[4:]))
-	a.storeBytes(0, gkVal, 6)
 	a.count(gkmStatEncrypt)
 	a.orK(r7, int32(gkmMark|uint32(d.N)<<16))
-	a.stx(bpfW, r6, skbMark, r7)
-	a.movK(r1, int32(d.Dev))
-	a.movK(r2, bpfFIngress)
-	a.call(fnRedirect)
-	a.exit()
+	a.ldx(bpfW, r1, r6, 0)
+	a.jK(bpfJLE, r1, int32(d.MTU+14), "fits")
+	a.ldx(bpfH, r1, rFP, gkIP+6)
+	a.andK(r1, int32(htons16(0x4000)))
+	a.jK(bpfJNE, r1, 0, "fits")
+	a.xorK(r7, gkmMark^gkmMarkFrag)
+	a.label("fits")
+	a.again()
 	a.verdicts()
 	return a.bpfAsm
 }
@@ -409,9 +439,16 @@ func gkmEnc(d gkmDevice, fds []int) *bpfAsm {
 	a.ldx(bpfW, r1, r6, skbProtocol)
 	a.jK(bpfJNE, r1, int32(htons16(0x0800)), "shot")
 	a.loadBytes(14, gkIP, 20, "shot")
+	a.ldx(bpfW, r7, r6, skbMark)
+	a.movX(r2, r7)
+	a.rshK(r2, 16)
+	a.jK(bpfJNE, r2, int32(gkmMarkFrag>>16|uint32(d.N)), "encrypted")
+	a.xorK(r7, gkmMark^gkmMarkFrag)
+	a.again()
+	a.label("encrypted")
 	a.ldx(bpfB, r1, rFP, gkIP+9)
 	a.jK(bpfJNE, r1, protoESP, "notesp")
-	a.ldx(bpfW, r1, r6, skbMark)
+	a.movX(r1, r7)
 	a.movX(r2, r1)
 	a.rshK(r2, 16)
 	a.jK(bpfJNE, r2, int32(gkmMark>>16|uint32(d.N)), "notesp")
@@ -451,26 +488,38 @@ func gkmRx(d gkmDevice, fds []int) *bpfAsm {
 	a.header()
 	jmp32K(a.bpfAsm, bpfJEQ, r8, le32Addr(d.In), "shot") // nobody else sends to it
 	a.jK(bpfJNE, r9, protoESP, "clear")
-	a.ldx(bpfW, r1, rFP, gkFrag)
-	a.jK(bpfJNE, r1, 0, "later")
+	a.ldx(bpfH, r1, rFP, gkIP+6)
+	a.andK(r1, int32(htons16(0x3fff)))
+	a.jK(bpfJNE, r1, 0, "fragment")
 	a.l4("shot")
 	a.key(true)
 	a.jK(bpfJEQ, r0, 0, "clear")
 	a.ja("take")
 
-	a.label("later") // fragments: by the addresses, as they have no SPI
+	// Only the first fragment has the SPI. All go by their addresses, so that they go the
+	// same way; the kernel puts them together and then looks for the SA
+	a.label("fragment")
 	for _, x := range d.Items {
-		if x.Act == gkmEncrypt {
-			no := a.unique("no")
-			a.prefix(r8, x.Box.Local, no)
-			a.prefix(r7, x.Box.Remote, no)
-			a.ja("take")
-			a.label(no)
+		if x.Act == gkmDrop || x.Local || x.Act == gkmPass && (x.Box.Proto != 0 || x.Box.ports()) {
+			continue
 		}
+		no := a.unique("no")
+		a.prefix(r8, x.Box.Local, no)
+		a.prefix(r7, x.Box.Remote, no)
+		a.ja(map[gkmAct]string{gkmEncrypt: "take", gkmPass: "clear"}[x.Act])
+		a.label(no)
 	}
 	a.ja("clear")
 
 	a.label("take")
+	a.stx(bpfW, rFP, gkVal+8, r7)
+	a.stx(bpfW, rFP, gkVal+12, r8)
+	a.slot(1)
+	bpfLookup(a.bpfAsm, fds[gkmMapInSlots], gkSlot)
+	a.jK(bpfJEQ, r0, 0, "shot")
+	a.ldx(bpfDW, r1, rFP, gkVal+8)
+	a.stx(bpfDW, r0, 0, r1)
+	a.stx(bpfW, r6, skbTCIndex, r7)
 	in := d.In.As4()
 	a.st(bpfW, rFP, gkVal, le32(in[:]))
 	a.movX(r3, r8)
@@ -499,6 +548,17 @@ func gkmRx(d gkmDevice, fds []int) *bpfAsm {
 	a.jK(bpfJNE, r0, 0, "neverenc")
 	a.ldx(bpfW, r1, rFP, gkXfrm)
 	jmp32K(a.bpfAsm, bpfJNE, r1, int32(gkmReqid|uint32(d.N)), "neverenc")
+	a.ldx(bpfW, r1, r6, skbTCIndex)
+	a.andK(r1, gkmSlots-1)
+	a.stx(bpfW, rFP, gkSlot, r1)
+	bpfLookup(a.bpfAsm, fds[gkmMapInSlots], gkSlot)
+	a.jK(bpfJEQ, r0, 0, "shot")
+	a.ldx(bpfW, r1, r0, 0)
+	a.jX(bpfJNE, r1, r7, "outer")
+	a.ldx(bpfW, r1, r0, 4)
+	a.jX(bpfJNE, r1, r8, "outer")
+	a.movK(r1, 0)
+	a.stx(bpfW, r6, skbTCIndex, r1)
 	// a member that has more exceptions than we have still sends them encrypted
 	a.items(true, [3]string{"decrypted", "selector", "decrypted"})
 	a.label("decrypted")

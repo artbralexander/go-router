@@ -35,6 +35,7 @@ const (
 	gkmRulePref  = 60         // before every other rule that looks at marks
 
 	gkmPrioBase  = 0x44000000 // of IPsec policies, behind those of crypto maps
+	gkmPrioFrag  = gkmPrioBase | 0x100000
 	gkmPrioIn    = gkmPrioBase | 0xffff00
 	gkmPrioBlock = gkmPrioBase | 0xffff01
 
@@ -272,17 +273,20 @@ func (d *gkmDP) device(name string, p *gkmPort) error {
 			}
 		}
 		tab := fmt.Sprint(gkmTableBase + p.n)
-		mark := fmt.Sprintf("%#x/0xffff0000", gkmMark|p.n<<16)
-		_ = d.ops.ip("-4", "rule", "del", "pref", fmt.Sprint(gkmRulePref), "fwmark", mark, "lookup", tab)
+		gkmRules(p.n, func(a ...string) { _ = d.ops.ip(append([]string{"-4", "rule", "del"}, a...)...) })
 		for _, a := range [][]string{
 			{"link", "set", p.dev, "up"},
 			{"addr", "replace", in.String() + "/32", "dev", p.dev, "scope", "host"},
 			{"-4", "route", "replace", "default", "dev", p.dev, "table", tab},
-			{"-4", "rule", "add", "pref", fmt.Sprint(gkmRulePref), "fwmark", mark, "lookup", tab},
 		} {
 			if err := d.ops.ip(a...); err != nil {
 				return err
 			}
+		}
+		var err error
+		gkmRules(p.n, func(a ...string) { err = cmp.Or(err, d.ops.ip(append([]string{"-4", "rule", "add"}, a...)...)) })
+		if err != nil {
+			return err
 		}
 		p.index, p.mtu, p.progs, p.pols = i, 0, "", nil
 	}
@@ -290,17 +294,32 @@ func (d *gkmDP) device(name string, p *gkmPort) error {
 		if err := d.ops.ip("link", "set", p.dev, "mtu", fmt.Sprint(m)); err != nil {
 			return err
 		}
+		// where packets are fragmented to the size that ESP leaves
+		if err := d.ops.ip("-4", "route", "replace", "default", "dev", p.dev, "mtu", "lock", fmt.Sprint(gkmInnerMTU(m)),
+			"table", fmt.Sprint(gkmTableBase+gkmMaxPorts+p.n)); err != nil {
+			return err
+		}
 		p.mtu = m
 	}
 	return nil
 }
+
+func gkmRules(n int, f func(args ...string)) {
+	for _, x := range [][2]int{{gkmMark, 0}, {gkmMarkFrag, gkmMaxPorts}} {
+		f("pref", fmt.Sprint(gkmRulePref), "fwmark", fmt.Sprintf("%#x/0xffff0000", x[0]|n<<16), "lookup", fmt.Sprint(gkmTableBase+x[1]+n))
+	}
+}
+
+// gkmInnerMTU is the largest clear packet whose ESP packet fits: the outer header, SPI and
+// sequence number, IV, the longest check value; padding to 16 octets with its two.
+func gkmInnerMTU(m int) int { return max((m-20-8-16-32)&^15-2, 68) }
 
 func (p *gkmPort) device(mac [6]byte) gkmDevice {
 	in, out := gkmAddrs(p.n)
 	own := slices.Clone(p.conf.Own)
 	slices.SortFunc(own, netip.Addr.Compare)
 	g := gkmDevice{N: p.n, Outside: p.outside, Dev: p.index, DevMAC: mac, In: in, Out: out, Items: p.conf.Items,
-		Default: p.conf.Default, NoKey: gkmDrop, Own: own}
+		Default: p.conf.Default, NoKey: gkmDrop, Own: own, MTU: gkmInnerMTU(p.mtu)}
 	if p.conf.Open {
 		g.NoKey, g.AcceptClearIn = gkmPass, len(p.conf.Flows) == 0
 	}
@@ -438,17 +457,45 @@ func (p *gkmPort) policyBodies() [][]byte {
 		out = append(out, rtattr(pol(cmapBox{Local: any4, Remote: any4}, dir, gkmPrioIn, p.outside), xfrmaTmpl,
 			cmapTemplate(netip.IPv4Unspecified(), local, uint32(gkmReqid|p.n), false, true)))
 	}
-	for i, f := range p.conf.Flows {
+	mark := append(nlU32(uint32(gkmMark|p.n<<16)), nlU32(0xffff0000)...) // not those to be fragmented first
+	flow := func(b cmapBox, prio, spi uint32) {
 		t := cmapTemplate(local, remote, uint32(gkmReqid|p.n), false, false)
-		binary.BigEndian.PutUint32(t[16:], f.SPI)
-		out = append(out, rtattr(pol(f.Box, xfrmPolicyOut, gkmPrioBase+uint32(i), p.index), xfrmaTmpl, t))
+		binary.BigEndian.PutUint32(t[16:], spi)
+		out = append(out, rtattr(rtattr(pol(b, xfrmPolicyOut, prio, p.index), xfrmaTmpl, t), xfrmaMark, mark))
+	}
+	for i, f := range p.conf.Flows {
+		flow(f.Box, gkmPrioBase+uint32(i), f.SPI)
+	}
+	for i, f := range p.conf.Flows { // later fragments have no ports
+		if b := f.Box; b.ports() {
+			b.LPort, b.RPort = 0, 0
+			flow(b, gkmPrioFrag+uint32(i), f.SPI)
+		}
 	}
 	block := pol(cmapBox{Local: any4, Remote: any4}, xfrmPolicyOut, gkmPrioBlock, p.index)
 	if !slices.ContainsFunc(p.conf.Flows, func(f gkmFlow) bool { return f.Box == cmapBox{Local: any4, Remote: any4} }) {
 		block[161] = xfrmActionBlock
-		out = append(out, block)
+		out = append(out, rtattr(block, xfrmaMark, mark))
 	}
 	return out
+}
+
+const xfrmaMark = 21
+
+// gkmPolicyID is the body of DELPOLICY for a policy: the kernel wants its mark, too.
+func gkmPolicyID(body []byte) []byte {
+	b := xfrmPolicySel(body[:xfrmSelectorLen], body[160])
+	for a := body[xfrmPolInfoLen:]; len(a) >= 4; {
+		l, typ := int(binary.NativeEndian.Uint16(a)), binary.NativeEndian.Uint16(a[2:])&0x3fff
+		if l < 4 || l > len(a) {
+			break
+		}
+		if typ == xfrmaMark {
+			return rtattr(b, xfrmaMark, a[4:l])
+		}
+		a = a[min((l+3)&^3, len(a)):]
+	}
+	return b
 }
 
 func gkmPolicyKey(body []byte) string {
@@ -505,8 +552,7 @@ func (d *gkmDP) release(name string, p *gkmPort) {
 }
 
 func gkmDropDevice(ops gkmOps, n int) {
-	_ = ops.ip("-4", "rule", "del", "pref", fmt.Sprint(gkmRulePref), "fwmark", fmt.Sprintf("%#x/0xffff0000", gkmMark|n<<16),
-		"lookup", fmt.Sprint(gkmTableBase+n))
+	gkmRules(n, func(a ...string) { _ = ops.ip(append([]string{"-4", "rule", "del"}, a...)...) })
 	_ = ops.ip("link", "del", gkmDevName(n)) // and its route, address and program
 }
 
@@ -579,8 +625,8 @@ func gkmShieldScript(ifaces []string, index map[string]int) string {
     counter drop
   }
   chain pre {
-    type filter hook prerouting priority -320; policy accept;
-    iifname "%[5]s*" notrack return
+    type filter hook prerouting priority -450; policy accept;
+    iifname "%[5]s*" notrack return comment "before fragments are put together"
     ip daddr %[6]s notrack return
     iifname %[3]s iif != @ready meta nfproto ipv4 jump closedin
   }
