@@ -56,7 +56,7 @@ ip access-list extended KIDS
  20 permit ip any any
 interface eth0
  ip address 192.0.2.1/24
- ip address 2001:db8:1::1/64
+ ipv6 address 2001:db8:1::1/64
  service-policy type control SUBSCRIBERS
  ip subscriber l2-connected
   initiator dhcp
@@ -357,7 +357,7 @@ func TestSubscriberConfigGaps(t *testing.T) {
 			t.Errorf("%q: problem %q, notes %q", tc.new, l.Problem, l.Notes)
 		}
 	}
-	c := subParse(t, subTestText+"vrrp 1\ninterface eth2\n vrrp 1 ip 203.0.113.254\n")
+	c := subParse(t, subTestText+"interface eth2\n vrrp 1 address-family ipv4\n  address 203.0.113.254 primary\n")
 	if l := planSubscribers(c).Lines["eth2"]; !strings.Contains(strings.Join(l.Notes, "\n"), "VRRP or HSRP") {
 		t.Errorf("%+v", l)
 	}
