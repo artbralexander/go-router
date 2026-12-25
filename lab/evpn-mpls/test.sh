@@ -102,6 +102,10 @@ for pe in 1 2 3; do # not n: the helpers set it
   wait_for 90 "pe$pe: BGP session with the route reflector" "cli pe$pe show bgp summary | grep -E '^10.255.0.10 ' | grep -qvE 'Idle|Active|Connect|Open'"
   wait_for 60 "pe$pe: EVPN instance up" "has pe$pe '^10 .*up' 'show l2vpn evpn evi'"
 done
+if [ -s /tmp/fails ]; then # nothing below can work, and it would take an hour to find out
+  for n in pe1 pe2 pe3; do echo "---- $n"; grep -vE 'proto=(ospf|ldp)' /var/log/$n.log | cut -c1-600 | head -30; done
+  echo "EVPN MPLS VM TEST DONE passed=$(wc -l </tmp/passes) failed=$(wc -l </tmp/fails)"; exit
+fi
 wait_for 60 "the bond has one LACP partner on both links" "[ \$(ns srv sh -c 'cat /sys/class/net/s-[ab]/bonding_slave/ad_partner_oper_port_state' | awk 'int(\$1/16)%4==3' | wc -l) = 2 ]"
 wait_for 60 "p (FRR) reflects the multicast routes of the three PEs" "[ \$(v show bgp l2vpn evpn route type multicast | grep -oE '\[3\]:\[0\]:\[32\]:\[10.255.0.[123]\]' | sort -u | wc -l) = 3 ]"
 wait_for 60 "p (FRR) has Ethernet segment and A-D routes" "v show bgp l2vpn evpn route type es | grep -q '\[4\]' && v show bgp l2vpn evpn route type ead | grep -q '\[1\]'"
