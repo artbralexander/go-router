@@ -143,7 +143,8 @@ server.
 **Split horizon by local bias.** A broadcast from the server, or from another local port,
 goes from VTEP to VTEP too. A VTEP drops flooded frames toward the segment when they come
 from a VTEP that shares it: that one has served the segment itself. The forwarder's role
-does not matter here.
+does not matter here. A VTEP whose routes have all disappeared counts as one that shares the
+segment until it is heard of again, because its kernel may still flood what the server sends it.
 
 **The filter.** Both rules are a small eBPF program at the egress of the port-channel (tc,
 `bgpr_evpn_mh`, priority 7). It needs to know which VTEP a frame came from, which the
@@ -165,6 +166,47 @@ left. When the daemon stops and another VTEP can serve the segment, it takes the
 down first, before it closes its BGP sessions. This is also so when BGP restarts
 gracefully: the devices of EVPN do not outlive the daemon, unlike the kernel's routes. A
 short `delay-restore` speeds up the return, but must be longer than BGP needs to converge.
+
+### When the daemon dies or stands still
+
+The kernel goes on forwarding without the daemon, but the other VTEPs take over. Two forwarders at
+once are a loop on a single-active segment and every broadcast twice on an all-active one, so what only
+the designated forwarder may do ends by itself, without the daemon. Nothing has to be configured.
+
+| | The other VTEPs notice | This router's ports |
+|---|---|---|
+| The daemon is killed or crashes | At once: its BGP sessions close, and graceful restart never keeps EVPN's Ethernet segment routes | The kernel shuts them when the process is gone. The new forwarder waits 50 ms before it opens its own |
+| The daemon stands still (stopped, starved of CPU, a paused VM, a deadlock) | When the first timer runs out: BGP hold time, BFD, the dead interval or hold time of OSPF and IS-IS, LDP with MPLS | They go on forwarding until shortly before that moment, then they are shut. A pause that no neighbor notices costs nothing |
+| The daemon is stopped or upgraded, also with BGP graceful restart | At once | The segments' links go down first, see above |
+
+"Shut" means the whole port on a single-active segment, and the flooded frames from the tunnels on an
+all-active one; known unicast and the frames of the server still pass there.
+
+`show evpn es detail` says how long the ports would stay open without the daemon, and which
+timer that comes from:
+
+```
+If this daemon stood still, its ports would stop forwarding for the segments in 7.9s (BGP hold time of 10.100.1.1)
+```
+
+After such a pause the ports are not simply opened again, because another VTEP may have the role by now.
+The log says `ethernet segments: this router stood still, its ports stopped forwarding for them`, and
+the router takes part in the election again as if it had just come up: after
+`df-election wait-time`, and only with a BGP session that carries EVPN (after a minute also
+without one, for VTEPs that all stood still together).
+
+What follows from this:
+
+- **A crash of the forwarder's daemon interrupts a single-active site** until another VTEP
+  takes over, usually well below a second. If there is no other VTEP, the site is cut off until the daemon
+  runs again. Hosts on other ports of the same VTEP lose the site too, as the VTEP has nobody left
+  who tells it the new way.
+- **BFD makes a frozen forwarder fail over faster**, and makes shorter pauses count: with
+  300 ms x 3, a pause of a second costs the role.
+- **Long-lived graceful restart** (`bgp long-lived-graceful-restart` on the sessions that
+  carry EVPN) makes the neighbors keep the routes of a dead VTEP, the segment's too. Nobody
+  takes over until the stale time ends, and the site is down that long. Do not use it for EVPN
+  where there are single-active segments.
 
 ## Single-active segments
 
@@ -192,7 +234,7 @@ without spanning tree; its two uplinks are one broadcast domain.
   that does not know the flag, like FRR, spreads flows over all that do. (`access-driven` needs that
   route from everybody, so do not use it here with FRR in the fabric.)
 - **When the forwarder is lost** (its link, its uplink with core tracking, its power), the next in the
-  election opens its port at once. It knows the site's MACs from the routes it had until then,
+  election opens its port, 50 ms after it has heard of it. It knows the site's MACs from the routes it had until then,
   puts them on its port and advertises them. To the site it sends one frame (RARP) from every host
   behind the tunnels and from the anycast gateway, so that the site's switch finds the
   new way without waiting for traffic.
@@ -203,7 +245,9 @@ without spanning tree; its two uplinks are one broadcast domain.
   Configure the same wait time on all VTEPs of the segment: with a shorter one a VTEP opens
   its port before the other has given up.
 - The block outlives a crash or restart of the daemon. It goes when the segment is removed from
-  the port, or when the daemon is stopped for good and takes the links down.
+  the port, or when the daemon is stopped for good and takes the links down. The port that is
+  open does not: it [shuts without the daemon](#when-the-daemon-dies-or-stands-still)
+  (tc program `bgpr_evpn_open`).
 
 The same works for a `bridge-domain` [over MPLS](evpn-mpls.md).
 
@@ -212,7 +256,7 @@ Things that can go wrong:
 - **VTEPs that cannot see each other both forward**: each thinks the other is gone. If the site
   joins its two links, that is a loop. `evpn multihoming core-tracking` on the uplinks
   prevents the common case, a VTEP that is cut off from the fabric. A BGP session that
-  fails while the underlay works is not covered: use two route reflectors.
+  fails while the underlay works and both daemons run is not covered: use two route reflectors.
 - **All VTEPs must have the same `redundancy`.** If not, `show evpn es` warns; bgprouter keeps doing what
   is configured on it.
 - **A server with an active-backup bond** may pick the link whose VTEP is blocked, as the carrier
@@ -232,14 +276,14 @@ flows, over the VTEPs.
 | Command | Shows |
 |---|---|
 | `show evpn es` | Segments, their state, whether this router is the designated forwarder, the VTEPs. Also as `show l2vpn evpn ethernet-segment` |
-| `show evpn es detail` | Why a segment is down; per VTEP its algorithm, preference and flags; per VNI who is the forwarder and by which rule, and whether the port is blocked; frames the filter dropped |
+| `show evpn es detail` | Why a segment is down; per VTEP its algorithm, preference and flags; per VNI who is the forwarder and by which rule, and whether the port is blocked; frames the filter dropped; how long the ports stay open if the daemon stands still |
 | `show evpn es-evi` | The election per VNI and segment, with the reason |
 | `show evpn l2-nh` | Next hop groups, their VTEPs, and whether the kernel balances per flow |
 | `show evpn mac` | MACs, with the segment they are behind |
 | `show bgp l2vpn evpn` | The routes: `[1]:[tag]:[ESI]`, `[4]:[ESI]:...` |
 
 In the kernel: `ip nexthop`, `bridge fdb show dev vxlan10100` (`nhid`),
-`tc -s filter show dev po1 egress` (`ingress` too for a blocked port), `nft list table ip
+`tc -s filter show dev po1 egress` (`ingress` too on a single-active segment: `bgpr_evpn_sa` blocks, `bgpr_evpn_open` is open while the daemon lives), `nft list table ip
 bgprouter_evpnmh` (`ip6` with an IPv6 underlay).
 
 Route-maps can match the new types: `match evpn route-type ead` and
@@ -264,6 +308,12 @@ Route-maps can match the new types: `match evpn route-type ead` and
 - The link state of a static (non-LACP) bundle is its carrier: a one-way failure is not
   seen. Use LACP.
 - 255 VTEPs at most can share segments with this one.
+- **FRR takes the role of a dead forwarder at once**, without the 50 ms: for a moment
+  broadcasts can reach the server from both.
+- A daemon that stands still while much is sent to it can be given up before the hold time: a
+  bgprouter neighbor closes a session that takes no data for 30 s. With a longer hold time and
+  without BFD, both VTEPs can then forward until the hold time ends. Use a hold time of 30 s or
+  less, or BFD.
 
 ## Lab
 
@@ -272,9 +322,10 @@ Route-maps can match the new types: `match evpn route-type ead` and
 bgprouter VTEPs and once bgprouter and FRR 10.2.1, with a bgprouter and an FRR VTEP
 without multihoming as remotes; the same over an IPv6 underlay (with FRR 10.7.1); and a
 single-active segment with a switch without spanning tree as the site, where the daemon behind the
-blocked port is also killed: the port stays blocked, and the new daemon opens it when it is its turn. It counts every flooded frame at every host, checks that
+blocked port is also killed: the port stays blocked, and the new daemon opens it when it is its turn. Two more parts kill the daemon of the forwarder or make it stand still, on a
+single-active and on an all-active segment. It counts every flooded frame at every host, checks that
 flows use both VTEPs, and measures what numbered UDP flows lose when a link, an uplink or
-a VTEP fails and returns. `--section go`, `frr`, `go6`, `frr6` or `single` runs one part.
+a VTEP fails and returns. `--section go`, `frr`, `go6`, `frr6`, `single`, `crash` or `crashall` runs one part.
 
 What one run measured (containers on one busy machine, 50 packets a second per flow, so
 nothing below 20 ms is seen). The time is the longest silence of any flow:
