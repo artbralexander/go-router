@@ -308,6 +308,7 @@ var overwriteRules = []struct{ match, why string }{
 	{` / neighbor \S+ (fall-over )?bfd\b.* // .* / neighbor \S+ (fall-over )?bfd\b`, "one BFD line per neighbor"},
 	{` / neighbor \S+ remote-as \S+ // .* / neighbor \S+ interface (v6only )?remote-as `, "one remote AS per neighbor, also in the interface form"},
 	{` / neighbor \S+ interface v6only remote-as \S+ // .* / neighbor \S+ interface remote-as `, "one line, as in FRR: without v6only the session may use IPv4 again"},
+	{` / authentication event (\S+) .* // .* / authentication event `, "one line per event, with all its options"},
 	{` / authentication order .* // .* / authentication order `, "one order"},
 	{` / neighbor \S+ advertise-map .* // .* / neighbor \S+ advertise-map `, "one advertise-map per neighbor"},
 	{` / ipv6 nd (prefix|ra route) (\S+)\b.* // .* / ipv6 nd (prefix|ra route) `, "one line per prefix"},

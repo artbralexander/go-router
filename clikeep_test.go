@@ -94,6 +94,7 @@ func keepKnown(mode, first, then string) string {
 		{"config", `^arp `, "one entry per address"},
 		{"config", `^logging host .* vrf `, "one line per server; \"vrf\" is one of its options"},
 		{"config", `^snmp-server group \S+ v3 \S+ context \S+ match prefix`, "one entry per group, level and context, as on IOS: the new line has all its options"},
+		{"config", `^spanning-tree vlan \S+$`, "the default, of which a session keeps no line; in a file it turns spanning tree on"},
 		{"config", `^ip ssh server`, "one SSH server: \"vrf\" is one of its options"},
 		{"config-if", `^zone-member security`, "an interface is in one zone"},
 		{"config-if", `^(ip address dhcp|ipv6 dhcp client pd) `, "the client with or without its option"},

@@ -555,6 +555,41 @@ func (s *cfgSession) report(line string, err error) {
 	fmt.Fprintln(s.c.out, msg)
 }
 
+// retype deals with a line that the block has at i already. Usually there is nothing to do.
+// But when "device-role router", "device-role host" and "device-role router" are typed
+// before anything is applied, the block has the first two and the second one counts: then
+// the line moves to the end, where the last word is said.
+func (s *cfgSession) retype(list *[]*cfgLine, i int) {
+	l := (*list)[i]
+	words := strings.Fields(l.text)
+	if !slices.ContainsFunc((*list)[i+1:], func(o *cfgLine) bool {
+		f, n := strings.Fields(strings.TrimPrefix(o.text, "no ")), 0
+		for n < len(f) && n < len(words) && f[n] == words[n] {
+			n++
+		}
+		return n > 0 && n >= min(len(f), len(words))-1
+	}) {
+		return
+	}
+	read := func() (string, bool) {
+		c, err := parseIOS(renderCfgTree(s.tree))
+		if err != nil {
+			return "", false
+		}
+		return renderIOS(c), true
+	}
+	was := *list
+	before, ok := read()
+	if !ok {
+		return
+	}
+	*list = append(slices.Delete(slices.Clone(was), i, i+1), l)
+	// a line that counts, and is shown, stays where it is
+	if after, ok := read(); !ok || after == before || strings.Contains(before, l.text+"\n") {
+		*list = was
+	}
+}
+
 // keyOf is how many leading tokens identify the setting a line configures.
 func keyOf(n *cliNode, canon []string, root *cliNode) int {
 	if n.keyLen > 0 {
@@ -698,9 +733,12 @@ func (s *cfgSession) set(line string) {
 	}
 	k := keyOf(n, canon, root)
 	var keep []*cfgLine
-	for _, l := range *list {
+	for i, l := range *list {
 		lt := strings.TrimPrefix(l.text, "no ")
 		if lt == text && l.text == text {
+			if !n.multi {
+				s.retype(list, i)
+			}
 			return // already configured
 		}
 		if s.mode() == modeIf && promotes(canon, l.text) {

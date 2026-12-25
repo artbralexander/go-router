@@ -437,8 +437,6 @@ var sweepKnown = []struct{ match, why string }{
 	{`^ACCEPTED-INVISIBLE config: (ip igmp snooping|ipv6 pim (vrf \S+ )?rp embedded)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-if: authentication (port-control force-authorized|control-direction both|host-mode single-host|violation shutdown)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-ca-trustpoint|^ACCEPTED-INVISIBLE [a-z-]+: (enrollment terminal|rsakeypair)`, "the default; the sample key pair has the trustpoint's name"},
-	{`^ACCEPTED-INVISIBLE config-if: switchport trunk allowed vlan (add|remove|except)`, "changes a list that the sample port does not have"},
-	{`^ACCEPTED-INVISIBLE config: (ip|ipv6) access-list resequence`, "an action, not a setting"},
 	{`^ACCEPTED-INVISIBLE config-if: ipv6 address autoconfig`, "says nothing on a port that is not the WAN; older configurations have it, so it is not refused"},
 	{`^NO-REFUSED config-if: (ip ospf authentication null|(ip|ipv6) ospf network broadcast)`, "the default, not shown, so nothing to remove"},
 	{`^NO-REFUSED config-if: vrrp \S+ ip`, "shown as the block of the group; \"no vrrp N\" removes it"},
@@ -458,6 +456,8 @@ var sweepKnown = []struct{ match, why string }{
 	{`^ACCEPTED-INVISIBLE config: (api listen|dataplane vpp)`, "takes effect at the next restart, which the unit model does not run"},
 	{`^ACCEPTED-INVISIBLE config-mon-erspan-(src|dst): shutdown`, "the default: \"no shutdown\" starts the session"},
 	{`^ACCEPTED-INVISIBLE config: (cdp advertise-v2|ip dhcp snooping verify mac-address|crypto ikev2 fragmentation|fhrp version vrrp v3)$`, "the default"},
+	{`^ACCEPTED-INVISIBLE config: spanning-tree vlan WORD$`, "the default: takes \"no spanning-tree vlan\" back"},
+	{`^ACCEPTED-INVISIBLE config-router-lisp: locator-table default`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-if: (macsec access-control must-secure|standby version <1-2>)`, "the default (the sample is version 1)"},
 	{`^ACCEPTED-INVISIBLE config-mka-policy: (confidentiality-offset <0-0>|macsec-cipher-suite gcm-aes-128)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-(dhcp-guard: device-role client|nd-raguard: device-role host)`, "the default"},
@@ -465,7 +465,6 @@ var sweepKnown = []struct{ match, why string }{
 	// the word and its "no" are two settings beside a default; "default COMMAND" goes back to it
 	{`^NO-LEAVES config-(pw-class|vfi): control-word`, "\"no control-word\" (never use it) is a setting of its own"},
 	{`^NO-LEAVES config-if: cdp enable`, "\"no cdp enable\" is a setting of its own"},
-	{`^NO-LEAVES config: ip nat settings support mapping outside`, "\"no ip nat settings support mapping outside\" is a setting of its own"},
 	{`^NO-LEAVES config-if: standby ip A.B.C.D secondary`, "a secondary address starts the group, whose first address is then learned: \"standby 0 ip\""},
 	// a setting of a service that is off (open question, docs/operations.md)
 	{`^ACCEPTED-INVISIBLE config: (snmp-server inform|ntp update-clock)`, "says nothing without a community, or a server"},
@@ -485,6 +484,8 @@ func TestSweepDefaultsTakeBack(t *testing.T) {
 		{"", "fhrp version vrrp v2", "fhrp version vrrp v3"},
 		{"interface eth1", "macsec access-control should-secure", "macsec access-control must-secure"},
 		{"interface eth1", "standby version 2", "standby version 1"},
+		{"router lisp", "locator-table vrf X1", "locator-table default"},
+		{"", "no spanning-tree vlan 10", "spanning-tree vlan 10"},
 		{"mka policy X1", "macsec-cipher-suite gcm-aes-256", "macsec-cipher-suite gcm-aes-128"},
 		{"ipv6 dhcp guard policy X1", "device-role server", "device-role client"},
 		{"ipv6 nd raguard policy X1", "device-role router", "device-role host"},
@@ -512,6 +513,9 @@ func TestSweepDefaultsTakeBack(t *testing.T) {
 		}
 		if got := enterLines(c.def); strings.Contains(got, c.other+"\n") {
 			t.Errorf("%s: %q does not take %q back", c.enter, c.def, c.other)
+		}
+		if got := enterLines(c.def, c.other, c.def); strings.Contains(got, c.other+"\n") {
+			t.Errorf("%s: %q, %q, %q in one session is not the last one", c.enter, c.def, c.other, c.def)
 		}
 		if got := enterLines(c.other, c.def, c.other); got != other {
 			t.Errorf("%s: %q, %q, %q in one session is not the last one", c.enter, c.other, c.def, c.other)
