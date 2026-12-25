@@ -366,7 +366,9 @@ func (r *pppUserRig) add(d time.Duration)   { r.mu.Lock(); r.t = r.t.Add(d); r.m
 
 func newPPPUserRig(t testing.TB, text string, users map[string]pppRadUser) *pppUserRig {
 	s := newPPPRadius(t, "radius-secret-1")
+	s.mu.Lock()
 	s.users = users
+	s.mu.Unlock()
 	port := s.conn.LocalAddr().(*net.UDPAddr).Port
 	c := pppAAAParse(t, strings.Replace(text, "auth-port 1812 acct-port 1813", fmt.Sprintf("auth-port %d acct-port %[1]d", port), 1))
 	r := &pppUserRig{TB: t, s: s, c: c, t: time.Unix(1700000000, 0), ribs: map[string]*MainRIB{}, line: map[string]*pppPlug{},
@@ -1038,10 +1040,13 @@ func TestPPPRepeatedRequest(t *testing.T) {
 		last = slices.Clone(buf[:n])
 		_, _ = c.Write(b) // after the answer: the same again
 	}
+	r.x.mu.Lock()
+	sessions := len(r.x.sess)
+	r.x.mu.Unlock()
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()
-	if len(r.s.logins) != 1 || len(r.x.sess) != 1 {
-		t.Errorf("%d logins, %d sessions", len(r.s.logins), len(r.x.sess))
+	if len(r.s.logins) != 1 || sessions != 1 {
+		t.Errorf("%d logins, %d sessions", len(r.s.logins), sessions)
 	}
 }
 
