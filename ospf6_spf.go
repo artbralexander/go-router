@@ -536,6 +536,9 @@ func (o *OSPF6) spf() {
 		r.nhs = slices.Clip(r.nhs)
 		cur := rtrs[rid]
 		r.lfa.areas(cur != nil && (cur.lfa.multi || cur.area != r.area))
+		if cur != nil {
+			cur.lfa.areas(r.lfa.multi) // also when it stays the better one
+		}
 		if cur == nil || r.better(cur) > 0 {
 			rtrs[rid] = r
 		} else if r.better(cur) == 0 {

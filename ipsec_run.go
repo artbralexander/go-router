@@ -183,7 +183,8 @@ func ipsecHeld(name string) bool {
 // dropping everything, and guards stand in for the routes that go with the daemon.
 func (r *Router) ipsecHold(c *Config) {
 	names := ipsecProtected(c)
-	if len(names) == 0 || runtime.GOOS != "linux" {
+	maps := c.IPsec != nil && len(c.IPsec.MapBindings) > 0
+	if len(names) == 0 && !maps || runtime.GOOS != "linux" {
 		return
 	}
 	keep := map[string]bool{}
@@ -193,6 +194,11 @@ func (r *Router) ipsecHold(c *Config) {
 	for _, ic := range c.Interfaces {
 		if keep[ic.Name] && ic.VRF != "" {
 			keep[ic.VRF] = true
+		}
+	}
+	if maps {
+		if err := ipsecSetGuards(r.staticMapGuards(c), true); err != nil {
+			slog.Error("ipsec: guard routes of the crypto maps not installed", "err", err)
 		}
 	}
 	r.ipsecGuard(names)
@@ -374,8 +380,14 @@ func ipsecStartup(c *Config) {
 	ipsecKept.Store(nil)
 	ipsecGuardsAt.Store(nil)
 	want, all := ipsecTunnels(c), ipsecProtected(c)
-	if !xfrmInUse() && len(all) == 0 {
+	maps := c.IPsec != nil && len(c.IPsec.MapBindings) > 0
+	if !xfrmInUse() && len(all) == 0 && !maps {
 		return
+	}
+	if !maps {
+		if err := runNft(cmapNftClear); err != nil {
+			slog.Debug("crypto map cleanup", "err", err)
+		}
 	}
 	// GRE devices that a crash left are protected by policies only: they go first, with
 	// guards for what is routed through them
@@ -400,7 +412,7 @@ func ipsecStartup(c *Config) {
 			}
 		}
 	}
-	if len(all) == 0 {
+	if len(all) == 0 && !maps {
 		ipsecLiftGuards()
 	} else {
 		now := time.Now()
@@ -434,10 +446,13 @@ type ipsecRunner struct {
 	vrfs  svcVRFs
 	conns []ikeConnConf
 	tuns  []ipsecTun
-	info  map[string][2]string // profile, inside VRF
-	pools accessRoutes         // to the clients of Virtual-Templates (ipsec_access.go)
-	wake  chan struct{}
-	mtu   map[string]int
+	// crypto maps (cmap_run.go)
+	routes cmapRoutes
+	shield func() *cmapShield
+	info   map[string][2]string // profile, inside VRF
+	pools  accessRoutes         // to the clients of Virtual-Templates (ipsec_access.go)
+	wake   chan struct{}
+	mtu    map[string]int
 	// guards that may go early (ipsec_guard.go)
 	tables   map[uint32]string // routing table -> VRF
 	guardRIB func(vrf string) *MainRIB
@@ -458,6 +473,10 @@ func newIPsecRunner(k ipsecKernel, closeKernel func()) *ipsecRunner {
 // configure takes over a configuration.
 func (x *ipsecRunner) configure(c *Config) error {
 	conns, err := ipsecConns(c)
+	if err != nil {
+		return err
+	}
+	maps, _, err := cryptoMaps(c)
 	if err != nil {
 		return err
 	}
@@ -485,6 +504,8 @@ func (x *ipsecRunner) configure(c *Config) error {
 		x.binder.set(vrfs)
 	}
 	x.engine.Configure(conns, ikeGlobals{}.of(c.IPsec))
+	x.engine.ConfigureMaps(maps)
+	x.mapTick()
 	x.syncMTU()
 	x.pools.set(c, conns)
 	return nil
@@ -702,6 +723,7 @@ func (x *ipsecRunner) loop(ctx context.Context) error {
 			if now.Sub(routes) > time.Second {
 				routes = now
 				x.pools.sync()
+				x.mapTick()
 			}
 			x.spareGuards(now)
 			if now.Before(next) {
@@ -729,6 +751,10 @@ func (x *ipsecRunner) status() IPsecStatus {
 	defer x.mu.Unlock()
 	for i := range st.Tunnels {
 		t := &st.Tunnels[i]
+		if t.Map != "" {
+			t.IVRF = t.FVRF
+			continue
+		}
 		t.Profile, t.IVRF, t.MTU = x.info[t.Name][0], x.info[t.Name][1], x.mtu[t.Name]
 	}
 	return st
@@ -739,8 +765,13 @@ func (x *ipsecRunner) status() IPsecStatus {
 func (r *Router) ipsecUnit() *unit {
 	u := &unit{name: "ipsec", class: classUpdate,
 		spec: func(c *Config) any {
-			if len(ipsecProtected(c)) == 0 {
+			maps, conns, _ := cryptoMaps(c) // with what they take from access lists
+			if len(ipsecProtected(c)) == 0 && len(maps) == 0 {
 				return nil
+			}
+			ident := make([]string, len(conns))
+			for i, x := range conns {
+				ident[i] = connKey(x)
 			}
 			type tun struct {
 				Name, IVRF string
@@ -765,7 +796,9 @@ func (r *Router) ipsecUnit() *unit {
 				IPsec   *IPsecConfig
 				Tunnels []tun
 				Access  any
-			}{c.IPsec, list, ipsecAccessSpec(c)}
+				Maps    []cmapConf
+				Peers   []string
+			}{c.IPsec, list, ipsecAccessSpec(c), maps, ident}
 		}}
 	u.start = func(c *Config) error {
 		for _, w := range ipsecWarnings(c) {
@@ -781,6 +814,7 @@ func (r *Router) ipsecUnit() *unit {
 		x.binder.want = nil
 		x.pools.rib, x.guardRIB, x.tables = r.ribOf, r.ribOf, r.guardTables(c)
 		x.engine.env.EAP = r.eapBackend(x.tickSoon)
+		x.shield = r.st.cmapShield.Load
 		warnAccess(c)
 		if err := x.configure(c); err != nil {
 			closeKernel()
@@ -791,6 +825,7 @@ func (r *Router) ipsecUnit() *unit {
 		r.onStop("ipsec", func() {
 			r.st.ipsec.Store(nil)
 			x.engine.Shutdown()
+			x.stopMaps()
 			if ipsecKept.Load() == nil { // else guards and interfaces stay
 				x.pools.set(nil, nil)
 			}
@@ -801,6 +836,7 @@ func (r *Router) ipsecUnit() *unit {
 			return err
 		}
 		r.launch("ipsec", "ipsec", x.loop)
+		r.launch("ipsec", "ipsec-acquire", func(ctx context.Context) error { return ipsecAcquires(ctx, x.engine.Acquire) })
 		return nil
 	}
 	u.update = func(_, c *Config) error {
@@ -841,6 +877,19 @@ func (r *Router) registerIPsecAPI(mux *apiMux) {
 			_ = json.NewEncoder(w).Encode(map[string]bool{"cleared": true})
 			return
 		}
+		if m, p := req.URL.Query().Get("map"), req.URL.Query().Get("peer"); m != "" || p != "" {
+			a, err := netip.ParseAddr(p)
+			if p != "" && err != nil {
+				http.Error(w, "peer: not an address", http.StatusBadRequest)
+				return
+			}
+			if x == nil || !x.engine.ClearMap(m, a) {
+				http.Error(w, "no such crypto map or peer", http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]bool{"cleared": true})
+			return
+		}
 		name := req.URL.Query().Get("interface")
 		if x == nil || !x.engine.Clear(name, req.URL.Query().Get("what") == "sa") {
 			http.Error(w, "no such IPsec tunnel", http.StatusNotFound)
@@ -855,6 +904,11 @@ func ikeVRFs(c *Config) (vrfs svcVRFs) {
 	for _, ic := range c.Interfaces {
 		if ic.GRE.protected() {
 			vrfs = appendUnique(vrfs, orStr(ic.GRE.VRF, svcVRFDefault))
+		}
+	}
+	if c.IPsec != nil {
+		for _, b := range c.IPsec.MapBindings {
+			vrfs = appendUnique(vrfs, orStr(c.vrfOf(b.Interface), svcVRFDefault))
 		}
 	}
 	return vrfs

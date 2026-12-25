@@ -26,8 +26,8 @@ for n in 1 2; do
   ns=isp$n
   nsx $ns ip addr add 198.51.100.10/32 dev lo
   nsx $ns ip -6 addr add 2001:db8:ffff::10/128 dev lo
-  nsx $ns socat TCP4-LISTEN:80,bind=198.51.100.10,fork,reuseaddr SYSTEM:"echo isp$n peer=\$SOCAT_PEERADDR" &
-  nsx $ns socat TCP6-LISTEN:80,bind=[2001:db8:ffff::10],fork,reuseaddr SYSTEM:"echo isp$n peer=\$SOCAT_PEERADDR" &
+  nsx $ns socat TCP4-LISTEN:80,bind=198.51.100.10,fork,reuseaddr SYSTEM:"read l; echo isp$n peer=\$SOCAT_PEERADDR" &
+  nsx $ns socat TCP6-LISTEN:80,bind=[2001:db8:ffff::10],fork,reuseaddr SYSTEM:"read l; echo isp$n peer=\$SOCAT_PEERADDR" &
 done
 nsx isp1 ip addr add 203.0.113.1/24 dev eth0; nsx isp1 ip -6 addr add 2001:db8:f::1/64 dev eth0 nodad
 nsx isp2 ip addr add 198.18.0.1/24 dev eth0; nsx isp2 ip -6 addr add 2001:db8:e::1/64 dev eth0 nodad
@@ -37,8 +37,8 @@ host glob 10.1.0.10/24 10.1.0.1 2001:db8:1::10/64 2001:db8:1::1
 host red 192.168.1.10/24 192.168.1.1
 host blue 192.168.1.10/24 192.168.1.1
 host svc 10.50.0.10/24 10.50.0.1
-for ns in red blue; do nsx $ns socat TCP-LISTEN:80,fork,reuseaddr SYSTEM:"echo $ns-web peer=\$SOCAT_PEERADDR" & done
-nsx svc socat TCP-LISTEN:80,fork,reuseaddr SYSTEM:'echo shared peer=$SOCAT_PEERADDR' &
+for ns in red blue; do nsx $ns socat TCP-LISTEN:80,fork,reuseaddr SYSTEM:"read l; echo $ns-web peer=\$SOCAT_PEERADDR" & done
+nsx svc socat TCP-LISTEN:80,fork,reuseaddr SYSTEM:'read l; echo shared peer=$SOCAT_PEERADDR' &
 nsx glob socat TCP-LISTEN:22,fork,reuseaddr SYSTEM:true &
 nsx glob socat TCP6-LISTEN:22,fork,reuseaddr,ipv6only=1 SYSTEM:true &
 

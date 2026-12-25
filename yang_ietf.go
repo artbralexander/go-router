@@ -193,6 +193,44 @@ ietf-restconf-monitoring
     ro list access encoding
      ro leaf encoding string
      ro leaf location string
+ietf-netconf-monitoring
+ ro container netconf-state
+  ro container capabilities
+   ro leaf-list capability string
+  ro container datastores
+   ro list datastore name
+    ro leaf name enumeration=running|candidate|startup
+    ro container locks presence
+     ro container global-lock
+      ro leaf locked-by-session uint32
+      ro leaf locked-time date-and-time
+  ro container schemas
+   ro list schema identifier,version,format
+    ro leaf identifier string
+    ro leaf version string
+    ro leaf format identityref=ietf-netconf-monitoring:yang
+    ro leaf namespace string
+    ro leaf-list location string
+  ro container sessions
+   ro list session session-id
+    ro leaf session-id uint32
+    ro leaf transport identityref=ietf-netconf-monitoring:netconf-ssh
+    ro leaf username string
+    ro leaf source-host host
+    ro leaf login-time date-and-time
+    ro leaf in-rpcs uint32
+    ro leaf in-bad-rpcs uint32
+    ro leaf out-rpc-errors uint32
+    ro leaf out-notifications uint32
+  ro container statistics
+   ro leaf netconf-start-time date-and-time
+   ro leaf in-bad-hellos uint32
+   ro leaf in-sessions uint32
+   ro leaf dropped-sessions uint32
+   ro leaf in-rpcs uint32
+   ro leaf in-bad-rpcs uint32
+   ro leaf out-rpc-errors uint32
+   ro leaf out-notifications uint32
 ietf-yang-library
  ro container yang-library
   ro list module-set name

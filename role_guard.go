@@ -53,7 +53,12 @@ func roleGuard(w http.ResponseWriter, req *http.Request) bool {
 	if view != "" {
 		what = "parser view " + view
 	}
-	http.Error(w, "this user is limited to the commands of "+what+": use the CLI, or POST /api/cli/run", http.StatusForbidden)
+	why := "this user is limited to the commands of " + what + ": use the CLI, or POST /api/cli/run"
+	if netconfPost(req) {
+		ncRefuse(w, req, why, http.StatusForbidden)
+		return false
+	}
+	http.Error(w, why, http.StatusForbidden)
 	return false
 }
 

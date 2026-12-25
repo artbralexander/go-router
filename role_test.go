@@ -703,7 +703,7 @@ func TestHostedInterrupt(t *testing.T) {
 // files, processes and the environment was reviewed; a new use must be too.
 func TestCLIFilesTouchNothingLocal(t *testing.T) {
 	reviewed := map[string][]string{
-		"cli.go":            {"os.Stdout", "os.Stdin", "os.UserHomeDir"},                               // runCLI and interactive: the CLI program only
+		"cli.go":            {"os.Stdout", "os.Stdin", "os.Stderr", "os.UserHomeDir"},                  // runCLI and interactive: the CLI program only
 		"cli_attach.go":     {"os.Stdin", "os.Stdout", "os.UserHomeDir", "os.Signal", "os.Interrupt"},  // the CLI program only
 		"cli_aaa.go":        {"os.Getenv"},                                                             // aaaStart: the CLI program only
 		"cli_capture.go":    {"os.OpenFile", "os.O_WRONLY", "os.O_CREATE", "os.O_EXCL", "os.ErrExist"}, // the daemon's side of the API

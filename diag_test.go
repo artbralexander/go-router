@@ -763,3 +763,15 @@ func TestDiagEndpointsLocalOnly(t *testing.T) {
 		}
 	}
 }
+
+// localhost is answered without a DNS server: here every lookup is over before it starts.
+func TestDiagLocalhostNeedsNoDNS(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, name := range []string{"localhost", "LocalHost."} {
+		as, err := diagLookup(ctx, "", name)
+		if err != nil || len(as) != 2 || !as[0].IsLoopback() || !as[1].IsLoopback() {
+			t.Errorf("%s: %v %v", name, as, err)
+		}
+	}
+}

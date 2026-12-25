@@ -229,6 +229,11 @@ func rolesStatus(c *Config) RolesStatus {
 				}
 			}
 		}
+		for _, u := range c.Users { // web_users.go
+			if u.View == v.Name {
+				s.Users = append(s.Users, u.Name)
+			}
+		}
 		if c.SSH != nil {
 			for _, u := range c.SSH.Users {
 				if u.View == v.Name {

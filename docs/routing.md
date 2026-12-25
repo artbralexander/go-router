@@ -907,6 +907,8 @@ All options are in [configuration.md](configuration.md#fast-reroute).
   is a neighbor in the area the route is computed in. An external route whose AS boundary
   router is reached through several areas gets none, because a neighbor may prefer another
   area. Routes over virtual links and sham links get none either.
+- **IS-IS multi-topology:** IPv6 alternates come from the IPv6 topology with its own metrics, IPv4
+  ones from the IPv4 topology. With `multi-topology transition` or without it there is one graph for both.
 - `show ip route PREFIX` prints `Backup via ...`, with `in use` after a switch. `show ip
   route repair-paths` lists the routes that have one. `show ip ospf fast-reroute`, `show ipv6
   ospf fast-reroute` and `show isis fast-reroute` say what an alternate protects against, or
@@ -1155,8 +1157,24 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   chain with HMAC-SHA-1/256/384/512 (RFC 5709) or MD5 keys, selected by lifetime
   ([ospf_keychain.go](../ospf_keychain.go), [keychain.go](../keychain.go)). FRR lab:
   `bash lab/ospfauth/verify.sh` (also checks SPF/LSA throttling).
+- **Preference of paths**: between several ways to an AS boundary router or a forwarding address,
+  intra-area paths win over inter-area ones, and then the cost decides. This is `compatible rfc1583`,
+  on by default as on IOS. With `no compatible rfc1583` (RFC 2328 16.4.1), intra-area paths through
+  another area than the backbone win over all others whatever they cost, and among the rest,
+  intra-area through the backbone or inter-area, the cost decides. An external route's metric
+  type and type 2 metric come first in both. An area range has the highest cost of its parts either way,
+  where IOS and FRR in RFC 1583 mode take the lowest: give it one with `area ID range ... cost N`.
+  OSPFv3 has the default rules only.
+- **Border routers** (RFC 3509): a router with an interface in the backbone and in another area is one,
+  and uses only the backbone's summaries while it has a full neighbor there (virtual links
+  count). Without one it uses those of its other areas for itself and passes none on.
+  `ospf abr-type` changes that ([ospf2_opts.go](../ospf2_opts.go)); a PE instance always looks at the
+  backbone only.
+- Prefix suppression, TTL security, `max-lsa` and the other
+  [options](configuration.md#ospfv2-options) are in the same file. OSPF packets are always sent with DSCP CS6.
 - Loop-free alternates: [fast reroute](#fast-reroute).
-- Not implemented: demand circuits, traffic engineering, segment routing. [igp-parity.md](igp-parity.md) compares every feature with FRR.
+- Not implemented: demand circuits, multi-area adjacencies, traffic engineering, segment routing.
+  [igp-parity.md](igp-parity.md) compares every feature with FRR.
 
 ## OSPFv3
 
@@ -1326,6 +1344,19 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
   (RFC 5310 with key id) on hellos (per interface), and on LSPs and SNPs (`area-password`
   for Level 1, `domain-password` for Level 2). Packets with a missing or wrong digest are
   dropped.
+- **Topologies:** one for both families by default. With `multi-topology` IPv6 has its own
+  (RFC 5120): hellos and the first LSP fragment list the topologies (TLV 229), links are in TLV
+  222 and prefixes in TLV 237 instead of 236, and SPF runs once per topology
+  ([isis_mt.go](../isis_mt.go)). Overload and attached bits are per topology.
+- **SPF scheduling:** on the engine's half-second tick, or event driven with a back-off
+  ([isis_spfdelay.go](../isis_spfdelay.go)).
+- **Graceful restart** (RFC 8706, restarting router and helper, [isis_gr.go](../isis_gr.go)):
+  the marker file, the kept kernel routes and the sweep are the ones of all IGPs. The planned
+  stop uses the PR bit; a neighbor that ignores it still sees a long hold time, but a
+  new process then has to form a new adjacency. The SA bit is not implemented.
+- **Other options:** purge originator (RFC 6232, [isis_purge.go](../isis_purge.go)), LDP
+  synchronization ([isis_ldpsync.go](../isis_ldpsync.go)), summaries with a Null0 route, and the
+  distance per family ([isis_summary.go](../isis_summary.go)).
 - **ECMP:** equal-cost paths are installed as one multipath route (`maximum-paths`,
   default 8; 1 turns it off). Routes with `Alt` paths use `RTA_MULTIPATH`.
 - **Other:** `default-information originate`, `advertise passive-only`, per-interface
@@ -1343,9 +1374,9 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
 - Redistributed prefixes are carried at the redistribution level with metric 10, or the
   `metric N` of their `redistribute` line; a `route-map` there filters them and can set the
   metric ([isis_redist.go](../isis_redist.go)).
-- Not implemented: multi-topology IPv6, segment routing, graceful restart (RFC 8706; FRR's
-  isisd, the interop reference, has neither side). Loop-free alternates:
-  [fast reroute](#fast-reroute).
+- Loop-free alternates: [fast reroute](#fast-reroute); with multi-topology each topology has its own.
+- Not implemented: segment routing, topologies other than IPv4 and IPv6 unicast, per-level
+  circuit settings.
 
 Show commands: `show isis summary|interface [detail]|neighbors [detail]|database
 [level-1|level-2] [detail]|topology|hostname|route`.

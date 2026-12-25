@@ -60,7 +60,8 @@ a different prefix after redial. To number subscriber LANs, add a separate
 
 Enable IPv6 on the host and allow ICMPv6. On a forwarding client, bgprouter
 sets `accept_ra=2` and `accept_ra_defrtr=0` on the dial interface so the
-router controls the default route. In containers with read-only sysctls, set
+router controls the default route, and removes one that the kernel learned from an
+advertisement before that. In containers with read-only sysctls, set
 `net.ipv6.conf.default.accept_ra=2` and
 `net.ipv6.conf.default.accept_ra_defrtr=0` at startup so new PPP links
 inherit them. Check `ip -6 addr show dev dial0` and `ip -6 route`.

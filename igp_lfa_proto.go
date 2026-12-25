@@ -335,8 +335,10 @@ func (o *OSPF6) lfaArea(a *ospf6Area) *lfaArea {
 
 // ---- IS-IS
 
-func (s *ISIS) fastReroute(lv *isisLevel, nodes map[isisNode]*isisNodeInfo, tree map[isisNode]*isisVertex, ends map[netip.Prefix]lfaEnds, routes map[netip.Prefix]*Route) {
-	lv.lfa = nil
+// fastReroute adds the alternates of topology mt to lv.lfa, which spf clears: with
+// multi-topology a neighbor forwards IPv6 by the IPv6 topology, so its alternates are
+// looked for in that graph.
+func (s *ISIS) fastReroute(lv *isisLevel, mt uint16, nodes map[isisNode]*isisNodeInfo, tree map[isisNode]*isisVertex, ends map[netip.Prefix]lfaEnds, routes map[netip.Prefix]*Route) {
 	f := s.cfg.FastReroute
 	level := fmt.Sprintf("level-%d", lv.n)
 	if f == nil || f.Levels[level] == "" {
@@ -379,13 +381,20 @@ func (s *ISIS) fastReroute(lv *isisLevel, nodes map[isisNode]*isisNodeInfo, tree
 			lan = i
 		}
 		fr := c.cfg.FRR.level(lv.n)
-		for _, ad := range c.upAdjs(lv.n) {
+		for _, ad := range c.topoAdjs(lv.n, mt) {
 			i, ok := a.idx[nodeOf(ad.sys, 0)]
-			if !ok || s.linkMetric(c) == isisMaxLinkMetric {
+			if !ok || s.topoMetric(c, mt) == isisMaxLinkMetric {
 				continue
 			}
+			back := root
+			if c.lan {
+				back = isisNode(c.ls[lv.n].lanID)
+			}
+			if _, two := nodes[nodeOf(ad.sys, 0)].nbrs[back]; !two {
+				continue // its LSP does not have the link yet: its way through this router would not show
+			}
 			nh := s.nhVia(ad, c)
-			adjs = append(adjs, lfaAdj{node: i, cost: s.linkMetric(c), ifindex: c.ifc.Index, lan: lan, v4: nh.v4, v6: nh.v6,
+			adjs = append(adjs, lfaAdj{node: i, cost: s.topoMetric(c, mt), ifindex: c.ifc.Index, lan: lan, v4: nh.v4, v6: nh.v6,
 				noCand: fr.NoCandidate || g.noTransit[i], noProt: fr.NoProtection})
 		}
 	}
@@ -400,5 +409,8 @@ func (s *ISIS) fastReroute(lv *isisLevel, nodes map[isisNode]*isisNodeInfo, tree
 	}
 	views := lfaRun([]*lfaArea{a}, routes, func(p netip.Prefix) lfaEnds { return ends[p] },
 		func(_ *lfaArea, r *Route) (bool, bool) { return f.wantsISIS(lv.n, r, s.pol), false }, name, nil)
-	lv.lfa = &lfaResult{views, time.Since(begin)}
+	if lv.lfa == nil {
+		lv.lfa = &lfaResult{}
+	}
+	lv.lfa.views, lv.lfa.took = append(lv.lfa.views, views...), lv.lfa.took+time.Since(begin)
 }

@@ -335,6 +335,9 @@ func mgmtRules(c *Config) ([]string, error) {
 				return nil, err
 			}
 			rules = append(rules, a.nft("tcp", s.port(), "line vty access-class "+x.name)...)
+			if c.Netconf.on() && c.Netconf.port() != s.port() { // NETCONF's port of the same sshd
+				rules = append(rules, a.nft("tcp", c.Netconf.port(), "line vty access-class "+x.name)...)
+			}
 		}
 	}
 	if w := c.Web; w != nil {
@@ -398,6 +401,7 @@ func withPrivilege(ctx context.Context, level int, user string) context.Context 
 // readOnlyAllowed lists the POSTs a read-only user may make: none change the router.
 func readOnlyAllowed(req *http.Request) bool {
 	return req.Method == http.MethodGet || req.Method == http.MethodHead ||
+		netconfPost(req) || // NETCONF: each operation is decided on by itself (netconf.go)
 		cliHostPost(req) || // roles: each line is decided on by itself (cli_host.go)
 		aaaSessionPost(req) // AAA area: a session's own start, stop and command checks (aaa_session.go)
 }

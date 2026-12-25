@@ -55,8 +55,8 @@ nsx inet sh -c 'ip addr add 203.0.113.10/32 dev lo; ip addr add 203.0.113.123/32
   ip addr add 10.200.0.2/30 dev gre1; ip link set gre1 up
   ip link add hq type dummy; ip addr add 10.50.0.1/24 dev hq; ip link set hq up
   ip route add 10.10.0.0/24 dev gre1'
-nsx inet socat -T2 TCP4-LISTEN:80,fork,reuseaddr SYSTEM:'echo peer=$SOCAT_PEERADDR' >/dev/null 2>&1 &
-nsx inet socat -T2 TCP4-LISTEN:8080,bind=10.50.0.1,fork,reuseaddr SYSTEM:'echo hq peer=$SOCAT_PEERADDR' >/dev/null 2>&1 &
+nsx inet socat -T2 TCP4-LISTEN:80,fork,reuseaddr SYSTEM:'read l; echo peer=$SOCAT_PEERADDR' >/dev/null 2>&1 &
+nsx inet socat -T2 TCP4-LISTEN:8080,bind=10.50.0.1,fork,reuseaddr SYSTEM:'read l; echo hq peer=$SOCAT_PEERADDR' >/dev/null 2>&1 &
 nsx inet busybox ntpd -n -l >/dev/null 2>&1 &
 nsx h socat -T2 TCP4-LISTEN:22,fork,reuseaddr SYSTEM:'echo ssh' >/dev/null 2>&1 &
 # the management host: syslog and flow collector

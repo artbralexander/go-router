@@ -156,6 +156,12 @@ func (c *Config) validateVRFIGPs() error {
 			if s.Tag != "" && !validISISTag(s.Tag) {
 				return check(fmt.Errorf("isis: bad area tag %q", s.Tag))
 			}
+			if s.LDPSync {
+				return check(fmt.Errorf("isis: mpls ldp sync runs in the default instance only"))
+			}
+			if s.GR.restart() {
+				return check(fmt.Errorf("isis: graceful restart (restarting side) runs in the default instance only; the helper side works in a vrf"))
+			}
 			for _, ic := range s.Interfaces {
 				if err := c.checkIGPIface("isis", in.VRF, ic.Name, ic.Address); err != nil {
 					return check(err)

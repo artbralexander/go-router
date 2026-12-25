@@ -25,6 +25,7 @@ type FirewallConfig struct {
 	AccessLists   []AccessList  `json:"access_lists,omitempty"`
 	NATPools      []NATPool     `json:"nat_pools,omitempty"`
 	SourceNAT     []SourceNAT   `json:"source_nat,omitempty"`
+	MACsec        []string      `json:"-"`                     // ports with MACsec, set by validateMACsec: XDP cannot filter there
 	OutsideNAT    []OutsideNAT  `json:"outside_nat,omitempty"` // ip nat outside source (nat_outside.go)
 	PortForwards  []StaticNAT   `json:"port_forwards"`
 	NAT66         []NAT66Prefix `json:"nat66,omitempty"`
@@ -83,6 +84,8 @@ type FirewallConfig struct {
 	// natRouteMaps are the route-maps "ip nat inside source route-map" can name
 	// (nat_routemap.go), bound by bindObjectGroups
 	natRouteMaps map[string][]RouteMapEntry
+	// cryptoMapIfs are the interfaces with a crypto map, set by bindObjectGroups
+	cryptoMapIfs []string
 }
 
 // objGroups returns the bound object groups; none (every reference fails) when
@@ -105,6 +108,12 @@ func bindObjectGroups(c *Config) error {
 	if f := c.Firewall; f != nil {
 		f.groups = s
 		f.natRouteMaps = natRouteMapsOf(c)
+		f.cryptoMapIfs = nil
+		if c.IPsec != nil {
+			for _, b := range c.IPsec.MapBindings {
+				f.cryptoMapIfs = append(f.cryptoMapIfs, b.Interface)
+			}
+		}
 		if err := f.normalize(); err != nil {
 			return err
 		}

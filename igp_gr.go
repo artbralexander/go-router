@@ -27,8 +27,8 @@ import (
 // time of the stop and the grace period: a process that starts after the period has run
 // out starts normally, because the helpers have given up by then.
 //
-// IS-IS graceful restart (RFC 8706) is not implemented: FRR's isisd, the neighbour this
-// router is tested against, has no support for it either way.
+// IS-IS (RFC 8706, isis_gr.go) says it in its hellos instead. FRR's isisd has no support
+// for it either way: it only keeps the adjacency for the hold time of the last hello.
 
 // OSPFGRConfig is graceful restart for OSPFv2 or OSPFv3 ("nsf ietf" or
 // "graceful-restart" under the router).
@@ -107,7 +107,7 @@ func validateIGPGR(c *Config) error {
 
 // igpGRConfigured reports whether any IGP restarts gracefully.
 func igpGRConfigured(c *Config) bool {
-	return (c.OSPF != nil && c.OSPF.GR.restart()) || slices.ContainsFunc(c.igpInstances()[0].ospf6s(), func(o *OSPF6Config) bool { return o.GR.restart() })
+	return (c.OSPF != nil && c.OSPF.GR.restart()) || (c.ISIS != nil && c.ISIS.GR.restart()) || slices.ContainsFunc(c.igpInstances()[0].ospf6s(), func(o *OSPF6Config) bool { return o.GR.restart() })
 }
 
 // ---- which kernel routes a graceful stop keeps
@@ -131,6 +131,9 @@ func grKeep(c *Config) {
 	m := map[string]bool{"bgp": grConfigured(c)}
 	if c.OSPF != nil && c.OSPF.GR.restart() {
 		m["ospf"] = true
+	}
+	if c.ISIS != nil && c.ISIS.GR.restart() {
+		m["isis"] = true
 	}
 	for _, o := range c.igpInstances()[0].ospf6s() {
 		if o.GR.restart() {
@@ -181,10 +184,14 @@ func parseIGPGRMarker(s string, now time.Time) (time.Time, bool) {
 
 // ---- kernel routes of a restarting IGP
 
-// igpKernelProto is the kernel protocol number and address family of an IGP's routes.
+// igpKernelProto is the kernel protocol number and address family of an IGP's routes
+// (IS-IS has both families: 0).
 func igpKernelProto(proto string) (uint8, byte) {
-	if proto == "ospf6" {
+	switch proto {
+	case "ospf6":
 		return routeProto(proto), afINET6
+	case "isis":
+		return routeProto(proto), 0
 	}
 	return routeProto(proto), afINET
 }
@@ -192,7 +199,7 @@ func igpKernelProto(proto string) (uint8, byte) {
 // parseIGPRoute reads a route of a RTM_NEWROUTE dump: an IGP's route (protocol
 // number, family) in the main table.
 func parseIGPRoute(d []byte, proto uint8, family byte) (grKey, bool) {
-	if len(d) < 12 || d[0] != family || d[5] != proto {
+	if len(d) < 12 || family != 0 && d[0] != family || d[5] != proto {
 		return grKey{}, false
 	}
 	c := slices.Clone(d)
@@ -319,7 +326,7 @@ func igpGRPrepare(api string, kernel func(proto string) ([]grKey, error), del fu
 	defer igpBootsMu.Unlock()
 	clear(igpBoots)
 	late := map[string][]grKey{} // stopped gracefully, but the grace period is over
-	for _, proto := range []string{"ospf", "ospf6", ospf6IPv4} {
+	for _, proto := range []string{"ospf", "ospf6", ospf6IPv4, "isis"} {
 		_, err := os.Stat(igpGRMarkerPath(api, proto))
 		left := err == nil
 		until, ok := igpGRTakeMarker(api, proto, now)
@@ -360,7 +367,7 @@ func igpGRPrepare(api string, kernel func(proto string) ([]grKey, error), del fu
 // their kernel routes are swept now, or with the last instance that shares the sweep.
 func igpGRRelease(c *Config) {
 	in := c.igpInstances()[0]
-	runs := map[string]bool{"ospf": in.OSPF != nil, "ospf6": in.OSPF6 != nil, ospf6IPv4: in.OSPF6v4 != nil}
+	runs := map[string]bool{"ospf": in.OSPF != nil, "ospf6": in.OSPF6 != nil, ospf6IPv4: in.OSPF6v4 != nil, "isis": in.ISIS != nil && in.ISIS.NET != ""}
 	igpBootsMu.Lock()
 	var left []string
 	var sweeps []*igpSweep
@@ -643,8 +650,11 @@ func (r *Router) igpGracefulStop(c *Config, api string, reload bool) {
 			stop(o.name(), cfg.GR, o.graceStop)
 		}
 	}
+	if c.ISIS != nil && r.isis != nil {
+		stop("isis", c.ISIS.GR, r.isis.graceStop)
+	}
 	wg.Wait()
 	_ = reload
 	slog.Info("graceful stop: IGP routes stay in the kernel", "ospf", c.OSPF != nil && c.OSPF.GR.restart(),
-		"ospf6", c.OSPF6 != nil && c.OSPF6.GR.restart())
+		"ospf6", c.OSPF6 != nil && c.OSPF6.GR.restart(), "isis", c.ISIS != nil && c.ISIS.GR.restart())
 }

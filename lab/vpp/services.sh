@@ -14,6 +14,7 @@
 # Then, live: the input firewall, an interface ACL, NAT (overload and a port
 # forward) are added and removed, a port is moved between VRFs, and multi-WAN is
 # refused, and Pebble (ACME) behind vpp4 and vpp5 validates the router over http-01.
+# L2TPv3 pseudowires from vpp6 run over vpp4 (forwarded by VPP) and vpp1 (kernel).
 # After each change "show dataplane" must name the new port modes, and
 # the daemon must not have restarted. Prints PASS/FAIL.
 check() { n=$1; shift; if "$@" >/dev/null 2>/tmp/check.err; then echo "  PASS  $n"; else echo "  FAIL  $n"; sed 's/^/    /' /tmp/check.err | head -5; fi; }
@@ -470,6 +471,64 @@ check "port 80 is closed again on both" bash -c '! port80 srv 192.168.20.1 && ! 
 check "vpp4 and vpp5 stayed in VPP" bash -c 'vppmode vpp4 && vppmode vpp5'
 out=$(cfg "no crypto pki trustpoint WEB" "no crypto pki trustpoint MGMT" "no crypto pki trustpoint LABCA" "no firewall")
 check "removed" applied "$out"
+
+echo "== L2TPv3 pseudowires (live): the core port in VPP, then a kernel port =="
+# host6 on vpp6 (the attachment circuit, a kernel port) reaches a customer behind r3 (in
+# srv, over vpp4, which VPP forwards: it must hand IP protocol 115 to Linux), and then one
+# behind r2 (over vpp1, a kernel port because of VRRP). Both sessions are signalled.
+if ! ip l2tp show tunnel >/dev/null 2>&1; then echo "  SKIP  L2TPv3 (this kernel has none)"; else
+far() { # far NS: a customer (netns NSce, 192.168.60.20) on port ce of the router in NS
+  ip netns add $1ce; ip link add ce netns $1 type veth peer name eth0 netns $1ce
+  nsx $1 ip link set ce up; nsx $1ce ip link set eth0 up; nsx $1ce ethtool -K eth0 tx off >/dev/null
+  nsx $1ce ip addr add 192.168.60.20/24 dev eth0; }
+far srv; far r2
+l2tpconf() { printf '%s\n' "l2tp-class LAB" "digest secret l2tp-lab-secret" "cookie size 8" "hello 5" "exit" "pseudowire-class L3" "encapsulation l2tpv3" "protocol l2tpv3 LAB" "ip local interface $1" "exit"; }
+mkdir -p /tmp/r3 # its own directory: the configuration archive is beside the file
+cat >/tmp/r3/r3.cfg <<CFG
+hostname r3
+router-id 10.255.0.3
+api socket /run/r3.sock
+$(l2tpconf eth0 | sed -E 's/^exit$/!/; /^(l2tp-class|pseudowire-class|!)/!s/^/ /')
+interface eth0
+ ip address 192.168.20.5/24
+ ip address 192.168.20.6/24 secondary
+interface ce
+ xconnect 192.168.20.1 60 encapsulation l2tpv3 pw-class L3
+end
+CFG
+nsx srv bgprouter -config /tmp/r3/r3.cfg >/tmp/r3.log 2>&1 & r3=$!
+mapfile -t L < <(l2tpconf vpp4)
+out=$(cfg "${L[@]}" "interface vpp6" "no vrf forwarding red" "xconnect 192.168.20.5 60 encapsulation l2tpv3 pw-class L3")
+check "the xconnect is accepted live" applied "$out"
+pwup() { cli "show l2vpn atom vc detail" | grep -q "Destination address: $1, VC ID: 60, VC status: up"; }; export -f pwup
+wait_for 60 "over vpp4: the session is up" pwup 192.168.20.5
+check "vpp4 is still forwarded by VPP" vppmode vpp4
+check "vpp6 is a kernel port and names the attachment circuit" bash -c 'mode vpp6 | grep -q "kernel (L2VPN attachment circuit"'
+wait_for 20 "over vpp4: traffic" nsx host6 ping -c 3 -i 0.3 -W 1 192.168.60.20
+check "over vpp4: full-size frames (the outer packets are fragments)" nsx host6 ping -c 5 -i 0.3 -W 1 -s 1472 192.168.60.20
+sleep 16
+check "over vpp4: up after three hellos" pwup 192.168.20.5
+check "over vpp4: traffic goes on, no packet lost" bash -c 'ip netns exec host6 ping -c 20 -i 0.1 -W 1 192.168.60.20 | grep -q " 0% packet loss"'
+vppctl -s /run/bgprouter/vpp/cli.sock show errors 2>/dev/null | grep -iE "punt|l2tp|unknown|reass" | sed 's/^/    vpp: /' | head
+cli "show l2vpn atom vc detail" | sed 's/^/    /' | head -24
+out=$(cfg "pseudowire-class L3" "ip local interface vpp1" "interface vpp6" "no xconnect" "xconnect 192.168.10.2 60 encapsulation l2tpv3 pw-class L3")
+check "moved to r2 over vpp1" applied "$out"
+mapfile -t L < <(l2tpconf eth0)
+out=$(r2cfg "${L[@]}" "interface ce" "xconnect 192.168.10.1 60 encapsulation l2tpv3 pw-class L3")
+check "r2 accepts its side" applied "$(echo "$out" | grep -v synchronised)" # r2 is the standby of an HA pair and says so
+check "vpp1 is a kernel port" bash -c 'mode vpp1 | grep -q kernel'
+wait_for 60 "over vpp1: the session is up" pwup 192.168.10.2
+wait_for 20 "over vpp1: traffic" nsx host6 ping -c 3 -i 0.3 -W 1 192.168.60.20
+check "over vpp1: full-size frames" nsx host6 ping -c 5 -i 0.3 -W 1 -s 1472 192.168.60.20
+kill $r3; wait $r3 2>/dev/null
+r2cfg "interface ce" "no xconnect" "exit" "no pseudowire-class L3" "no l2tp-class LAB" >/dev/null
+out=$(cfg "interface vpp6" "no xconnect" "vrf forwarding red" "ip address 192.168.60.1/24" "exit" "no pseudowire-class L3" "no l2tp-class LAB")
+check "removed" applied "$out"
+wait_for 30 "vpp6 back in VPP" vppmode vpp6
+wait_for 20 "and it forwards" nsx host6 ping -c 1 -W 2 192.168.60.1
+check "no L2TP tunnel left in the kernel" bash -c '[ -z "$(ip l2tp show tunnel)" ]'
+grep -E 'level=(WARN|ERROR)' /tmp/r3.log | head -5 | sed 's/^/    r3: /'
+fi
 
 echo "== Daemon =="
 check "the daemon never restarted (same PID through every change)" same_daemon

@@ -5,6 +5,7 @@
 # container and runs test.sh inside. Run it in a private Docker daemon (/dev/kvm makes it
 # fast): bash lab/ipsec/run.sh [options] [SECTION...]     sections: see the scripts
 #   --vpn      vpn.sh instead: protected GRE and DMVPN, revocation, remote access
+#   --maps     cmap.sh instead: crypto maps
 #   --keep     reuse the image of the previous run (the binary is always built)
 #   --shell    boot the image with SSH on the container's port 22, for debugging
 set -eu
@@ -19,7 +20,8 @@ while [ $# -gt 0 ]; do
     --keep) keep=1 ;;
     --shell) mode=shell ;;
     --vpn) script=vpn.sh ;;
-    -*) echo "usage: run.sh [--vpn] [--keep] [--shell] [SECTION...]" >&2; exit 2 ;;
+    --maps) script=cmap.sh ;;
+    -*) echo "usage: run.sh [--vpn|--maps] [--keep] [--shell] [SECTION...]" >&2; exit 2 ;;
     *) sections="$sections $1" ;;
   esac
   shift
@@ -35,7 +37,7 @@ if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
     -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh >/dev/null
 fi
 rm -rf "$work/files"; mkdir -p "$work/files"
-cp "$here/lib.sh" "$here/test.sh" "$here/vpn.sh" "$work/in/bgprouter" "$work/files/"
+cp "$here/lib.sh" "$here/test.sh" "$here/vpn.sh" "$here/cmap.sh" "$work/in/bgprouter" "$work/files/"
 echo "$sections" > "$work/files/sections"
 docker run --rm -v "$work:/work" alpine:3.21 sh -c \
   'apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s 64M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img'
