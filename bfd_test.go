@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -72,6 +74,12 @@ func (w *bfdWire) node(t *testing.T, addr string, cfg BFDConfig) *BFD {
 	b.init()
 	go b.Run(ctx)
 	return b
+}
+
+func (w *bfdWire) setCut(cut bool) {
+	w.mu.Lock()
+	w.cut = cut
+	w.mu.Unlock()
 }
 
 func newBFDWire() *bfdWire {
@@ -163,35 +171,45 @@ func TestBFDValidate(t *testing.T) {
 
 func TestBFDSessionUpAndDetect(t *testing.T) {
 	t.Parallel()
-	w := newBFDWire()
-	a := w.node(t, "10.0.0.1", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.2")}})
-	b := w.node(t, "10.0.0.2", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.1")}})
-	bfdWaitState(t, a, "10.0.0.2", "Up", 10*time.Second)
-	bfdWaitState(t, b, "10.0.0.1", "Up", 10*time.Second)
-	// The poll sequence must lower the transmit rate from the 1 s start-up rate.
-	eventually(t, 5*time.Second, "detect time follows the negotiated 150 ms", func() bool {
-		p := a.Status().Peers[0]
-		return p.DetectMs > 0 && p.DetectMs <= 160
+	steady(t, 200*time.Millisecond, 40*time.Millisecond, func() error {
+		w := newBFDWire()
+		a := w.node(t, "10.0.0.1", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.2")}})
+		b := w.node(t, "10.0.0.2", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.1")}})
+		bothUp := func() error {
+			return within(10*time.Second, "both ends up", func() bool {
+				return bfdState(a, "10.0.0.2") == "Up" && bfdState(b, "10.0.0.1") == "Up"
+			})
+		}
+		if err := bothUp(); err != nil {
+			return err
+		}
+		// The poll sequence must lower the transmit rate from the 1 s start-up rate.
+		if err := within(5*time.Second, "the detect time of the negotiated 150 ms", func() bool {
+			p := a.Status().Peers[0]
+			return p.DetectMs > 0 && p.DetectMs <= 160
+		}); err != nil {
+			return err
+		}
+		w.setCut(true)
+		start := time.Now()
+		if err := within(2*time.Second, "the failure", func() bool { return bfdState(a, "10.0.0.2") == "Down" }); err != nil {
+			return err
+		}
+		if d := time.Since(start); d > time.Second {
+			return fmt.Errorf("detection took %v", d)
+		}
+		if p := a.Status().Peers[0]; p.Diag != "Control Detection Time Expired" || p.DownCount != 1 {
+			return fmt.Errorf("status %+v", p)
+		}
+		w.setCut(false)
+		if err := bothUp(); err != nil {
+			return err
+		}
+		if p := a.Status().Peers[0]; p.UpCount != 2 {
+			return fmt.Errorf("up count %d", p.UpCount)
+		}
+		return nil
 	})
-	w.mu.Lock()
-	w.cut = true
-	w.mu.Unlock()
-	start := time.Now()
-	bfdWaitState(t, a, "10.0.0.2", "Down", 2*time.Second)
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("detection took %v", d)
-	}
-	if p := a.Status().Peers[0]; p.Diag != "Control Detection Time Expired" || p.DownCount != 1 {
-		t.Errorf("status %+v", p)
-	}
-	w.mu.Lock()
-	w.cut = false
-	w.mu.Unlock()
-	bfdWaitState(t, a, "10.0.0.2", "Up", 10*time.Second)
-	bfdWaitState(t, b, "10.0.0.1", "Up", 10*time.Second)
-	if p := a.Status().Peers[0]; p.UpCount != 2 {
-		t.Errorf("up count %d", p.UpCount)
-	}
 }
 
 func TestBFDNegotiatesSlowerPeer(t *testing.T) {
@@ -237,34 +255,45 @@ func TestBFDShutdownSignalsPeer(t *testing.T) {
 
 func TestBFDWatchCallbacks(t *testing.T) {
 	t.Parallel()
-	w := newBFDWire()
-	a := w.node(t, "10.0.0.1", BFDConfig{})
-	w.node(t, "10.0.0.2", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.1")}})
-	var events []bool
-	var mu sync.Mutex
-	// Watch creates the session on demand using the default 300 ms timers.
-	cancel := a.Watch(netip.MustParseAddr("10.0.0.2"), netip.Addr{}, "", false, "", func(up bool) {
+	steady(t, 900*time.Millisecond, 400*time.Millisecond, func() error {
+		w := newBFDWire()
+		a := w.node(t, "10.0.0.1", BFDConfig{})
+		w.node(t, "10.0.0.2", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.1")}})
+		var events []bool
+		var mu sync.Mutex
+		// Watch creates the session on demand using the default 300 ms timers.
+		cancel := a.Watch(netip.MustParseAddr("10.0.0.2"), netip.Addr{}, "", false, "", func(up bool) {
+			mu.Lock()
+			events = append(events, up)
+			mu.Unlock()
+		})
+		if err := within(15*time.Second, "Up", func() bool { return bfdState(a, "10.0.0.2") == "Up" }); err != nil {
+			return err
+		}
+		w.setCut(true)
+		if err := within(5*time.Second, "Down", func() bool { return bfdState(a, "10.0.0.2") == "Down" }); err != nil {
+			return err
+		}
+		// the callbacks run beside the session
+		told := func() bool { mu.Lock(); defer mu.Unlock(); return len(events) >= 2 }
+		if err := within(2*time.Second, "the callbacks", told); err != nil {
+			return err
+		}
 		mu.Lock()
-		events = append(events, up)
+		got := slices.Clone(events)
 		mu.Unlock()
+		if !slices.Equal(got, []bool{true, false}) {
+			return fmt.Errorf("events %v", got)
+		}
+		if a.IsUp(netip.MustParseAddr("10.0.0.2"), netip.Addr{}, "", false) {
+			return errors.New("IsUp after failure")
+		}
+		cancel()
+		if len(a.Status().Peers) != 0 {
+			return errors.New("watched-only session not removed after cancel")
+		}
+		return nil
 	})
-	bfdWaitState(t, a, "10.0.0.2", "Up", 15*time.Second)
-	w.mu.Lock()
-	w.cut = true
-	w.mu.Unlock()
-	bfdWaitState(t, a, "10.0.0.2", "Down", 5*time.Second)
-	mu.Lock()
-	if len(events) != 2 || !events[0] || events[1] {
-		t.Errorf("events %v", events)
-	}
-	mu.Unlock()
-	if a.IsUp(netip.MustParseAddr("10.0.0.2"), netip.Addr{}, "", false) {
-		t.Error("IsUp after failure")
-	}
-	cancel()
-	if len(a.Status().Peers) != 0 {
-		t.Error("watched-only session not removed after cancel")
-	}
 }
 
 func TestBFDProfileDefaults(t *testing.T) {
