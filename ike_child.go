@@ -1185,6 +1185,23 @@ func (sa *ikeSA) moveTo(n *ikeSA) {
 	sa.e.log(sa.conn).Info("ike sa rekeyed", "suite", n.suite.String())
 }
 
+// adopt goes on with the SA of the peer's rekey although our own request, made at the same
+// time, has no answer. That one may never come: the peer has deleted the old SA when its
+// own rekey was done, and its delete can get lost.
+func (sa *ikeSA) adopt() {
+	n := sa.successor
+	sa.successor = nil
+	if n.state == saUp {
+		sa.moveTo(n)
+	}
+}
+
+func deletesIKE(ps []ikePayload) bool {
+	return slices.ContainsFunc(ps, func(p ikePayload) bool {
+		return p.Type == ikePDelete && len(p.Body) > 0 && p.Body[0] == ikeProtoIKE
+	})
+}
+
 func (sa *ikeSA) newIKESPI() ikeSPI {
 	for {
 		var s ikeSPI

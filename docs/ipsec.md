@@ -1096,6 +1096,9 @@ itself. Other vendors are untested.
   one until the other end deletes it, or for two minutes: the other repeats a request whose
   answer got lost for up to 86 seconds, and would lose everything with a deleted SA. Until
   the other end is known to have the answer, requests on the new SA wait (`unknown`).
+  If both ends asked, and the other end is done and its delete of the old SA got lost, our
+  own request has no answer any more: the SA of the other end's rekey takes over as soon as
+  that end uses it, or when our tries end (`adopt`).
 - **A replaced outbound SA stays for a second.** The kernel sends with the newest SA, but a
   CPU that began to look for one just before the swap still sees only the old one. If that
   is gone by the time it takes it, the packet is dropped (`XfrmOutNoStates`, and the sender

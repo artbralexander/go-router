@@ -746,7 +746,7 @@ func (sa *ikeSA) tick(now time.Time) {
 // ESP or in IKE, ask it.
 func (sa *ikeSA) tickAlive(now time.Time) {
 	l := sa.conn.conf.Life
-	if l.DPD == 0 || sa.pending != nil || len(sa.tasks) > 0 || now.Sub(sa.heard) < l.DPD {
+	if l.DPD == 0 || !sa.unusedAt.IsZero() || sa.pending != nil || len(sa.tasks) > 0 || now.Sub(sa.heard) < l.DPD {
 		return
 	}
 	if l.OnDemand && sa.sentPackets() == sa.outAtHeard {
@@ -770,6 +770,10 @@ func (sa *ikeSA) unanswered() {
 			c.retry(sa.e, c.lastErr) // it answered with an error in the meantime
 		}
 	case saUp:
+		if sa.successor != nil { // our rekey was not answered, but the peer's was
+			sa.adopt()
+			break
+		}
 		sa.e.log(c).Warn("ipsec peer does not answer", "exchange", ikeExchangeNames[sa.pending.exchange])
 		c.lastErr, c.errAt = "the peer stopped answering", sa.e.env.Now()
 		c.next = sa.e.env.Now()
@@ -988,7 +992,12 @@ func (e *ikeEngine) Input(p ikePacket) {
 	if sa.state != saAuthWait && sa.state != saAuthSent {
 		// authenticated: a peer behind a NAT may have a new port (RFC 7296 2.23)
 		sa.hear(now)
-		sa.replaces = nil
+		if old := sa.replaces; old != nil {
+			sa.replaces = nil
+			if err == nil && old.successor == sa && old.state == saUp && !deletesIKE(ps) {
+				old.adopt() // both rekeyed, and the peer is done
+			}
+		}
 		if sa.natRemote && !sa.mobike && !m.response() && p.Remote.Port() != sa.remote.Port() && p.Local.Port() == ikeNATTPort {
 			sa.moved(p.Remote)
 		}
@@ -1865,8 +1874,7 @@ func (sa *ikeSA) infoRequest(ps []ikePayload, ns ikeNotifies, reply func([]ikePa
 func (sa *ikeSA) deletedByPeer() {
 	c := sa.conn
 	if sa.successor != nil { // the peer's rekey won; ours was not answered
-		sa.moveTo(sa.successor)
-		sa.successor = nil
+		sa.adopt()
 	}
 	up := sa.state == saUp && !sa.othersUp()
 	sa.kill(ikeWhyDeleted)
