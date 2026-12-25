@@ -72,7 +72,7 @@ unchanged. The change that finishes a feature updates its row here.
 | Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | in progress on branch `segment-routing`: IS-IS and OSPFv2 done, OSPFv3 and BGP prefix SIDs open |
 | SR policies, Flex-Algo | `segment-routing traffic-eng` | wave 3 |
 | SRv6 | `segment-routing srv6` | wave 3 |
-| BGP link state (RFC 9552). Segment routing attributes (RFC 9085) come with segment routing; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | done |
+| BGP link state (RFC 9552) with the segment routing attributes for MPLS (RFC 9085) from IS-IS and OSPFv2; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | done |
 | MPLS traffic engineering with RSVP | `mpls traffic-eng` | wave 4, after segment routing, which covers most uses |
 | LISP ([lisp.md](lisp.md)): control plane, forwarding with eBPF in the kernel, proxies, instances in VRFs. Left out: LISP-DDT, LISP-SEC, publish/subscribe, NAT traversal | `router lisp` | done |
 | On-demand routing, IGRP | `router odr` | no: obsolete |
@@ -353,7 +353,7 @@ These follow when what they build on is merged, in this order:
 | TI-LFA, with MPLS labels and with SRv6 | L | `segment-routing`, `srv6`, fast reroute |
 | SR policies with colour and explicit paths, automatic steering of BGP routes, SR policies by BGP (RFC 9256, RFC 9830) | L | `segment-routing`, `srv6` |
 | Flex-Algo (RFC 9350), with both data planes | M | `segment-routing`, `srv6` |
-| Link-state attributes for segment routing in BGP (RFC 9085, RFC 9514) | S | `segment-routing`, `srv6`, `bgp-ls` |
+| Link-state attributes for segment routing in BGP: RFC 9085 is done; RFC 9514 (SRv6) and OSPFv3 are open | S | `segment-routing`, `srv6`, `bgp-ls` |
 | Multicast VPN | XL | multicast branch |
 | [802.1X extras](#8021x-extras) | M | done |
 | VPN remote access: [accounting](ipsec.md#accounting) and [fixed addresses per user](ipsec.md#a-users-own-address) | S | done |
