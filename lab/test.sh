@@ -47,7 +47,7 @@ l2|3|lab|900|VLANs, trunks, SVIs, LACP, LLDP in one container
 services|3|lab|1800|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
 containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, the LAN guard, switching (mirroring, storm control, private VLANs, CDP, UDLD), MACsec, alerts, history graphs, IP SLA; containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist languard switching macsec alerts history sla)
 network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HSRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, DNS blocklists, tunnels, DMVPN, fast reroute (LFA), WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
-management|3|lab|5400|AAA, port access control (802.1X, MAB), automation (Ansible), configuration management, diagnostics, PKI, ACME, RESTCONF, NETCONF, gNMI, system services, sFlow; management:NAME runs one (aaa acme dot1x automation cfgmgmt diag gnmi netconf pki restconf system sflow)
+management|3|lab|5400|AAA, port access control (802.1X, MAB), automation (Ansible), configuration management, diagnostics, PKI, ACME, RESTCONF, NETCONF, gNMI, subscriber sessions, system services, sFlow; management:NAME runs one (aaa acme dot1x automation cfgmgmt diag gnmi netconf pki restconf subscriber system sflow)
 interop|3|lab|7200|small FRR labs: addpath aspa bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpngw evpnirb evpnmh evpnrtr igpinterop igpsecondary igpvrf isisopts lisp multicast ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink sr stayrtr vpnexport; interop:NAME runs one
 labnet|4|lab|2400|12-node Go+FRR network with route reflectors and failure scenarios
 mpls|4|vm|3600|MPLS/LDP/L3VPN against FRR on a kernel with MPLS; mpls:BACKEND, mpls:all runs every backend
@@ -467,9 +467,9 @@ s_management() {
   ensure_image "$1" || return 2
   local l list=() router='-v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter'
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-aaa acme dot1x automation cfgmgmt diag gnmi netconf pki restconf system sflow}; do
+  for l in ${2:-aaa acme dot1x automation cfgmgmt diag gnmi netconf pki restconf subscriber system sflow}; do
     case $l in
-      aaa|acme|dot1x|automation|cfgmgmt|gnmi|netconf|restconf) list+=("bash lab/$l/verify.sh") ;;
+      aaa|acme|dot1x|automation|cfgmgmt|gnmi|netconf|restconf|subscriber) list+=("bash lab/$l/verify.sh") ;;
       diag) list+=("docker run --rm --privileged --network none $router /lab/diag/verify.sh") ;;
       pki) list+=("go_tool lab/pki/pkitool lab/pki/pkitool.go && docker run --rm --privileged $router /lab/pki.sh") ;;
       system) list+=("go_tool lab/system/recv lab/system/recv.go && docker run --rm --privileged $router /lab/system.sh") ;;
