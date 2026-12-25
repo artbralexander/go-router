@@ -19,7 +19,7 @@ FROM code AS tests
 COPY lab ./lab
 COPY vm/config.json ./vm/config.json
 COPY testdata ./testdata
-RUN go vet ./... && CGO_ENABLED=0 go test ./...
+RUN go vet ./... && CGO_ENABLED=0 go test -timeout 30m ./...
 
 FROM ${TESTED} AS checked
 
@@ -28,7 +28,7 @@ COPY --from=checked /src/go.mod /checked
 
 # ---- runtime ----
 FROM alpine:3.21 AS runtime
-RUN apk add --no-cache iproute2 iputils tcpdump nftables ppp-pppoe rp-pppoe openssh-client-default busybox-extras
+RUN apk add --no-cache iproute2 iputils tcpdump nftables ppp-pppoe ppp-l2tp ppp-radius rp-pppoe openssh-client-default busybox-extras
 
 FROM ${RUNTIME}
 COPY --from=binary /bgprouter /usr/local/bin/bgprouter

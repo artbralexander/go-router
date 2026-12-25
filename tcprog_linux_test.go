@@ -28,6 +28,7 @@ func TestSwitchingKernelPrograms(t *testing.T) {
 		{"storm", stormMaps, stormProgs},
 		{"private VLAN", pvlanMaps, pvlanProgs},
 		{"cdp udld", snapMaps, snapProgs},
+		{"lisp", lispMaps[:], lispProgs},
 		{"MACsec", macsecMaps, macsecProgs},
 		{"Ethernet CFM", cfmMaps, cfmProgs},
 		{"OAM send", nil, oamProgs},

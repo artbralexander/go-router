@@ -402,6 +402,11 @@ func (l *LDP) pwLabelRelease(s *ldpSession, m *ldpMsg, f *pwFEC, label int64) {
 		p.acks-- // the peer answering one of our withdraws
 		return
 	}
+	if f.CW && !p.advCW {
+		// about the mapping with the control word that we withdrew: the peer refused it
+		// (RFC 4447 section 6.2) and answered our withdraw as well
+		return
+	}
 	if !p.adv {
 		return
 	}

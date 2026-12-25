@@ -161,6 +161,9 @@ func svcBindings(c *Config) []svcBinding {
 		}
 		add(b)
 	}
+	if g := c.GNMI; g.secure() {
+		add(svcBinding{name: "gnmi", vrfs: g.bind(), tcp: []int{g.tlsPort()}, line: "gnxi vrf"})
+	}
 	if c.SNMP.enabled() {
 		add(svcBinding{name: "snmp", vrfs: c.SNMP.bind(), udp: []int{snmpAgentPort}, line: "snmp-server vrf"})
 	}
@@ -229,10 +232,13 @@ func (c *cliCtx) vrfNames() []string {
 	return out
 }
 
-// svcVRFNote tells the operator at once when lines bind services to VRFs that are not
-// configured. was holds the notes already given.
-func (s *cfgSession) svcVRFNote(before []string) {
-	for _, n := range svcVRFNotes(s.tree) {
+// sessionNotes are the warnings about a configuration being edited.
+func sessionNotes(tree []*cfgLine) []string { return append(svcVRFNotes(tree), sshUserNotes(tree)...) }
+
+// sessionNote tells the operator at once when lines bind services to VRFs that are not
+// configured, or define SSH users that cannot be kept. before holds the notes already given.
+func (s *cfgSession) sessionNote(before []string) {
+	for _, n := range sessionNotes(s.tree) {
 		if !slices.Contains(before, n) {
 			fmt.Fprintf(s.c.out, "%% Warning: %s\n", n)
 		}

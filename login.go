@@ -78,10 +78,7 @@ func (c *Config) passwordPolicy(who, pw string) error {
 }
 
 func (c *Config) sshPasswordPolicy() error {
-	if c.SSH == nil {
-		return nil
-	}
-	for _, u := range c.SSH.Users {
+	for _, u := range c.sshUsers() {
 		if u.Secret != "" && !isCryptHash(u.Secret) {
 			if err := c.passwordPolicy("username "+u.Name+" ssh", u.Secret); err != nil {
 				return err

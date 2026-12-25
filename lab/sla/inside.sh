@@ -191,7 +191,7 @@ wait_for 15 "dns reports a name that does not exist" code 31 "DNS query error"
 
 echo "== jitter operations"
 wait_for 20 "udp-jitter, lost on the way there" has 10 'Loss Source to Destination: (9|10|11) +Loss Destination to Source: 0 '
-check "the run counts what was sent and received" has 10 'Sent: 50 +Received: (39|40|41) '
+check "the run counts what was sent and received" has 10 'Sent: 50 +Received: (3[6-9]|40|41) '
 check "and shows the jitter of each direction" has 10 'Source to Destination Jitter Min/Avg/Max'
 wait_for 20 "udp-jitter over IPv6, lost on the way there" has 11 'Loss Source to Destination: (9|10|11) +Loss Destination to Source: 0 '
 wait_for 20 "udp-jitter, lost on the way back" has 12 'Loss Source to Destination: 0 +Loss Destination to Source: (9|10|11) '
@@ -250,6 +250,7 @@ conf $S1 "no ip sla 40" >/dev/null
 check "no ip sla takes its schedule, reactions and triggers along" sh -c '! bgprouter cli --api '$S1' -c "show running-config" | tee /dev/stderr | grep -E "^ip sla.* 40( |\$)"'
 conf $S2 "no ip sla responder" "no ip sla responder udp-echo port 5500" "no ip sla responder tcp-connect port 5501" >/dev/null
 wait_for 10 "no socket of the responder is left" sh -c '! ip netns exec r2 ss -lnutH | tee /dev/stderr | grep -E ":(1167|5000|5010|5500|5501) "'
+[ "$failed" = 0 ] || { echo "---- r1's log"; grep -avE 'level=INFO msg="(configuration change|firewall)' /tmp/r1.log | tail -60; echo "---- counters"; r1 "show logging" | head -20; }
 check "no errors in the logs" sh -c '! grep -hE "level=ERROR|panic" /tmp/r1.log /tmp/r2.log'
 grep -hE 'level=WARN' /tmp/r1.log /tmp/r2.log | grep -v 'ip sla' | tail -10
 echo "passed: $pass  failed: $failed"

@@ -179,8 +179,9 @@ func l2FilterPorts(c *Config) map[string]string {
 
 // bridgePlan is what table bridge bgprouter holds.
 type bridgePlan struct {
-	IP  []aclBinding // inbound IP access groups on layer 2 ports
-	MAC []macBinding
+	IP   []aclBinding // inbound IP access groups on layer 2 ports
+	MAC  []macBinding
+	Open map[string]bool // ports whose list leaves out hosts with one from the RADIUS server
 }
 
 // macBinding is a compiled "mac access-group NAME in".
@@ -196,7 +197,7 @@ func (p *bridgePlan) empty() bool { return p == nil || len(p.IP)+len(p.MAC) == 0
 // planBridge moves the access groups on layer 2 ports out of pol.Bindings and
 // compiles the MAC access groups.
 func planBridge(f *FirewallConfig, pol *fwPolicy) (*bridgePlan, error) {
-	bp := &bridgePlan{}
+	bp := &bridgePlan{Open: f.dot1xOpen}
 	ports := f.l2Ports
 	var keep []aclBinding
 	for _, b := range pol.Bindings {
@@ -301,12 +302,22 @@ func nftBridgeTable(bp *bridgePlan, groups *ogSet, w func(string, ...any)) {
 		}
 	}
 	groups.NftDecls(w, names, "bridge")
+	for v6, name := range dot1xOwnSets {
+		if slices.ContainsFunc(bp.IP, func(b aclBinding) bool { return b.V6 == (v6 == 1) && bp.Open[b.Iface] }) {
+			w("  set %s {", name)
+			w("    type ifname . ether_addr")
+			w("  }")
+		}
+	}
 	var jumps []string
 	for i, b := range bp.IP {
 		chain := fmt.Sprintf("pacl%d", i)
 		et := map[bool]string{false: "ip", true: "ip6"}[b.V6]
 		jumps = append(jumps, fmt.Sprintf("iifname %s ether type %s jump %s", nftQuote(b.Iface), et, chain))
 		w("  chain %s {", chain)
+		if bp.Open[b.Iface] {
+			w("    iifname . ether saddr @%s accept", dot1xOwnSets[map[bool]int{true: 1}[b.V6]])
+		}
 		if b.Prog != nil {
 			for j := range b.Prog.Rules {
 				for _, l := range nftACLRuleAs(b.Prog, j, "accept", "drop", "bridge ") {

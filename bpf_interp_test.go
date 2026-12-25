@@ -61,6 +61,20 @@ func (m *vmMap) lookup(k []byte) []byte {
 		}
 		return m.arr[i]
 	case 11:
+		if len(m.hash) > 0 { // fakePorts writes the entries as in a hash, guardVM into lpm
+			plen := int(binary.NativeEndian.Uint32(k))
+			for n := plen; n >= 0; n-- {
+				e := binary.NativeEndian.AppendUint32(nil, uint32(n))
+				e = append(e, k[4:]...)
+				for b := n; b < 8*(len(k)-4); b++ {
+					e[4+b/8] &^= 0x80 >> (b % 8)
+				}
+				if v := m.hash[string(e)]; v != nil {
+					return v
+				}
+			}
+			return nil
+		}
 		plen := int(binary.NativeEndian.Uint32(k))
 		best, bl := []byte(nil), -1
 		for _, e := range m.lpm {
@@ -91,6 +105,11 @@ type bpfVM struct {
 	// returns the result code
 	fib func(params []byte, flags int64) int64
 	now uint64 // bpf_ktime_get_ns
+	// tunnel is bpf_skb_get_tunnel_key: the struct bpf_tunnel_key of the packet and
+	// whether its addresses are IPv6
+	tunnel  []byte
+	tunnel6 bool
+	oldKey  bool // a kernel whose bpf_tunnel_key has no local address
 }
 
 // vmRun is one packet for runProg.
@@ -107,8 +126,10 @@ type vmRun struct {
 	vlanTCI     uint16
 	vlanProto   uint16 // network order as the kernel keeps it
 	tcIndex     uint32
+	l3          uint16 // skb->protocol of a frame without an Ethernet header, as the kernel keeps it
 	noClone     bool   // bpf_clone_redirect fails
 	hash        uint32 // bpf_get_hash_recalc
+	xfrm        []byte // bpf_skb_get_xfrm_state: struct bpf_xfrm_state, nil if IPsec did not see it
 }
 
 // vmClone is a copy bpf_clone_redirect sent.
@@ -135,6 +156,9 @@ type vmResult struct {
 	vlanTCI     uint16
 	tcIndex     uint32
 	clones      []vmClone
+	// what the program gave to bpf_skb_set_tunnel_key
+	tunnel      []byte
+	tunnelFlags uint64
 }
 
 type vmInsn struct {
@@ -197,11 +221,11 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 					return vmVal{n: uint64(len(pkt.b))}, nil
 				case 8:
 					return vmVal{n: uint64(res.mark)}, nil
-				case 16: // skb->protocol: the type behind an accelerated tag
-					if len(pkt.b) < 14 {
-						return vmVal{}, nil
+				case 16:
+					if len(pkt.b) >= 14 && in.l3 == 0 {
+						return vmVal{n: uint64(binary.LittleEndian.Uint16(pkt.b[12:]))}, nil
 					}
-					return vmVal{n: uint64(binary.LittleEndian.Uint16(pkt.b[12:]))}, nil
+					return vmVal{n: uint64(in.l3)}, nil
 				case 32:
 					return vmVal{n: uint64(res.prio)}, nil
 				case 36:
@@ -460,11 +484,44 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 					}
 					clobber(vmVal{n: uint64(vm.fib(p.mem.b[p.off:p.off+64], int64(r[4].n)))})
 					continue
+				case fnGetCPU:
+					clobber(vmVal{n: 1})
+					continue
+				case fnGetXfrmState: // (skb, index, state, size, flags)
+					p, n := r[3], int64(r[4].n)
+					if !in.tc || r[1].mem != ctx || r[2].n != 0 || p.mem != stack || p.off < 0 || p.off+n > 512 {
+						return res, fmt.Errorf("pc %d: bpf_skb_get_xfrm_state", pc)
+					}
+					v := uint64(1<<64 - 22) // -EINVAL
+					clear(p.mem.b[p.off : p.off+n])
+					if in.xfrm != nil {
+						copy(p.mem.b[p.off:p.off+n], in.xfrm)
+						v = 0
+					}
+					clobber(vmVal{n: v})
+					continue
 				case fnRedirect:
 					res.redirect, res.ingress = int(r[1].n), in.tc && r[2].n&bpfFIngress != 0
 					v := uint64(xdpRedirect)
 					if in.tc {
 						v = tcActRedirect
+					}
+					clobber(vmVal{n: v})
+					continue
+				case fnSkbGetTunnelKey, fnSkbSetTunnelKey:
+					// (skb, key, size, flags)
+					p, n := r[2], int64(r[3].n)
+					if !in.tc || r[1].mem != ctx || p.mem != stack || p.off < 0 || p.off+n > 512 {
+						return res, fmt.Errorf("pc %d: tunnel key helper %d", pc, i.imm)
+					}
+					v := uint64(1<<64 - 22) // -EINVAL
+					if i.imm == fnSkbGetTunnelKey {
+						if vm.tunnel != nil && vm.tunnel6 == (r[4].n&bpfFTunnelIPv6 != 0) {
+							copy(p.mem.b[p.off:p.off+n], vm.tunnel)
+							v = 0
+						}
+					} else if n == tunnelKeyOldLen || n == tunnelKeyLen && !vm.oldKey {
+						res.tunnel, res.tunnelFlags, v = bytes.Clone(p.mem.b[p.off:p.off+n]), r[4].n, 0
 					}
 					clobber(vmVal{n: v})
 					continue

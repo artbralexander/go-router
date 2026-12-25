@@ -273,9 +273,9 @@ func (m *evpnMPLS) deviceName(prefix string) string {
 func (m *evpnMPLS) start(v *evpnVNI) {
 	x := &v.mpls.plan
 	m.syncBridge(v)
-	m.setPW(l2PWPlan{Name: evMainName(v.vni), EV: evMain, EVI: v.vni, Bridge: x.Bridge, MTU: x.MTU, Up: true,
+	m.setPW(l2PWPlan{VPP: x.VPP, Name: evMainName(v.vni), EV: evMain, EVI: v.vni, Bridge: x.Bridge, MTU: x.MTU, Up: true,
 		RxLabel: v.mpls.uni, Rx: pwRxValue{CW: x.CW}})
-	m.setPW(l2PWPlan{Name: evFloodName(v.vni), EV: evFlood, EVI: v.vni, Bridge: x.Bridge, MTU: x.MTU, Up: true,
+	m.setPW(l2PWPlan{VPP: x.VPP, Name: evFloodName(v.vni), EV: evFlood, EVI: v.vni, Bridge: x.Bridge, MTU: x.MTU, Up: true,
 		RxLabel: v.mpls.bum, Rx: pwRxValue{CW: x.CW}})
 	m.note("instance "+strconv.Itoa(int(v.vni)), m.e.dp.EnsureVNI(v, m.e.vtep))
 	m.e.log.Info("evpn instance up", "evi", v.vni, "rd", v.rd, "bridge-domain", x.Bridge, "label", v.mpls.uni, "flood-label", v.mpls.bum, "ports", v.ports)
@@ -284,7 +284,7 @@ func (m *evpnMPLS) start(v *evpnVNI) {
 
 func (m *evpnMPLS) syncBridge(v *evpnVNI) {
 	x := &v.mpls.plan
-	b := l2BridgePlan{ID: x.Bridge, Interfaces: x.ACs, Aging: x.Aging, Routed: x.Routed}
+	b := l2BridgePlan{VPP: x.VPP, ID: x.Bridge, Interfaces: x.ACs, Aging: x.Aging, Routed: x.Routed}
 	m.bridges[x.Bridge] = b
 	m.note(fmt.Sprintf("bridge-domain %d", x.Bridge), m.dp.SetBridge(b))
 }
@@ -393,7 +393,7 @@ func (e *EVPN) SetPlan(p *evMPLSPlan, mh mhPlan) {
 	for _, v := range e.sortedVNIs() {
 		x, ok := want[v.vni]
 		old := v.mpls.plan
-		if !ok || old.RD != x.RD || old.CW != x.CW || old.Bridge != x.Bridge || old.MTU != x.MTU || !slices.Equal(old.Exp, x.Exp) || !slices.Equal(old.Imp, x.Imp) {
+		if !ok || old.RD != x.RD || old.CW != x.CW || old.Bridge != x.Bridge || old.MTU != x.MTU || old.VPP != x.VPP || !slices.Equal(old.Exp, x.Exp) || !slices.Equal(old.Imp, x.Imp) {
 			// first the segments' routes that name the instance
 			for _, s := range e.mh.segs {
 				if s.Access[v.vni] != "" {
@@ -581,7 +581,10 @@ func (m *evpnMPLS) syncTx(v *evpnVNI, pe netip.Addr) {
 			m.e.log.Info("remote pe added", "evi", v.vni, "pe", pe, "label", label)
 		}
 		path := m.path(pe)
-		p := l2PWPlan{Name: t.name, EV: evFloodTx, EVI: v.vni, Bridge: i.plan.Bridge, MTU: i.plan.MTU, Up: path.why == ""}
+		if cw && i.plan.VPP {
+			path.why = orStr(path.why, vppPeerCWEr)
+		}
+		p := l2PWPlan{VPP: i.plan.VPP, Name: t.name, EV: evFloodTx, EVI: v.vni, Bridge: i.plan.Bridge, MTU: i.plan.MTU, Up: path.why == ""}
 		if p.Up {
 			p.Tx = path.encap(cw, label)
 			p.ESITx = map[uint32]pwTxValue{}
@@ -687,14 +690,17 @@ func (m *evpnMPLS) resolveNH(k evNHKey) {
 	h := m.nhs[k]
 	var val *pwTxValue
 	if p := m.path(k.pe); p.why == "" {
-		cw := false
+		cw, vpp := false, false
 		if v := m.e.vnis[k.evi]; v != nil {
 			_, cw, _ = v.mpls.flood(k.pe)
+			vpp = v.mpls.plan.VPP
 		} else if w := m.wires[k.evi]; w != nil {
-			cw = m.wireCW(w, k)
+			cw, vpp = m.wireCW(w, k), w.plan.VPP
 		}
-		x := p.encap(cw, k.label)
-		val = &x
+		if !cw || !vpp { // vppPeerCWEr
+			x := p.encap(cw, k.label)
+			val = &x
+		}
 	}
 	if (val == nil) == (h.value == nil) && (val == nil || pwTxEqual(*val, *h.value)) {
 		return
@@ -865,7 +871,7 @@ func (m *evpnMPLS) syncFilter() {
 			if i.esi[s.ESI] == "" {
 				i.esi[s.ESI] = m.deviceName("l2es")
 			}
-			m.setPW(l2PWPlan{Name: i.esi[s.ESI], EV: evFlood, EVI: v.vni, Bridge: i.plan.Bridge, MTU: i.plan.MTU, Up: true,
+			m.setPW(l2PWPlan{VPP: i.plan.VPP, Name: i.esi[s.ESI], EV: evFlood, EVI: v.vni, Bridge: i.plan.Bridge, MTU: i.plan.MTU, Up: true,
 				RxLabel: i.bum, RxESI: m.segmentLabel(s.ESI), Rx: pwRxValue{CW: i.plan.CW}})
 			ports = append(ports, evESPort{Port: port, Flood: s.df[v.vni].DF, Source: uint32(s.ID), Block: i.esi[s.ESI] + "i"})
 		}
@@ -1023,6 +1029,7 @@ func (c *l2PWCounters) addTx(o l2PWCounters) {
 	c.TxBytes += o.TxBytes
 	c.TxNoNeigh += o.TxNoNeigh
 	c.TxDropped += o.TxDropped
+	c.NoTx = c.NoTx || o.NoTx
 }
 
 func (m *evpnMPLS) macs(v *evpnVNI) (out []EVIMACStatus) {

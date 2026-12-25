@@ -9,9 +9,10 @@ import "time"
 //
 // The order on a port, by priority:
 //
-//	ingress  4      MACsec                         egress  4      MACsec: encrypted, leaves
+//	ingress  3      link OAM, during a loopback    egress  3      link OAM, during a loopback
+//	         4      MACsec                                 4      MACsec: encrypted, leaves
 //	         5      port access control                    5      port access control
-//	         6      link OAM, during a loopback            6      link OAM, during a loopback
+//	         6      GETVPN
 //	         0x0500 mirror                                 7      EVPN multihoming
 //	         0x0580 mirror destination (drops)             0x4e50 NPTv6
 //	         0x05c0 Ethernet CFM                           0x8000 private VLANs
@@ -19,14 +20,15 @@ import "time"
 //	         0x0600 storm control                          0xb800 Ethernet CFM
 //	         0x0700 CDP and UDLD frames                    0xf000 mirror
 //	         0x0800 private VLANs                          0xf100 mirror destination
-//	         0x0b67 LAN guard, then the others             0xf200 MACsec
+//	         0x0b67 LAN guard, then the others             0xf180 GETVPN
+//	                                                       0xf200 MACsec
 //
 // MACsec (macsec_bpf.go) is around all of them: they see what was decrypted, and what is
 // not encrypted yet. It is also an exception to the last rule below: it ends the
 // classification of a frame that goes to be encrypted or comes back from it. A frame of a
 // remote loopback (linkoam_run.go) leaves the port at once as well: it is no traffic.
 //
-// Port access control (dot1x_bpf.go) comes first, so what a closed port refuses is not
+// Port access control (dot1x_bpf.go) comes before the switching features, so what a closed port refuses is not
 // mirrored, not counted as a storm and not marked; mirroring sees what really leaves.
 //
 // Every program answers tcActUnspec for a frame it lets pass: anything else would end

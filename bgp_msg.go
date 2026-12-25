@@ -641,6 +641,11 @@ type pathAttrs struct {
 	AIGP    uint64
 	HasAIGP bool
 	aigpSet bool
+	// DPath is the D-PATH attribute (RFC 10039, evpn_border.go), checked and kept raw. fabric
+	// says which EVPN neighbors get a local route, never on the wire.
+	DPath        []byte
+	DPathPartial bool
+	fabric       uint8
 	// LinkState is the BGP-LS attribute's value, kept as received (bgp_ls_msg.go). Only
 	// link-state routes have one.
 	LinkState []byte
@@ -834,7 +839,7 @@ var attrFlagsWant = map[uint8]uint8{
 	attrMED: flagOptional, attrOriginatorID: flagOptional, attrClusterList: flagOptional,
 	attrAggregator: flagOptional | flagTransitive, attrCommunities: flagOptional | flagTransitive,
 	attrExtCommunities: flagOptional | flagTransitive, attrLargeCommunity: flagOptional | flagTransitive,
-	attrOTC: flagOptional | flagTransitive,
+	attrOTC: flagOptional | flagTransitive, attrDPath: flagOptional | flagTransitive,
 }
 
 var attrNames = map[uint8]string{
@@ -843,7 +848,7 @@ var attrNames = map[uint8]string{
 	attrCommunities: "COMMUNITIES", attrOriginatorID: "ORIGINATOR_ID", attrClusterList: "CLUSTER_LIST",
 	attrExtCommunities: "EXTENDED_COMMUNITIES", attrLargeCommunity: "LARGE_COMMUNITY",
 	attrAS4Path: "AS4_PATH", attrAS4Aggregator: "AS4_AGGREGATOR",
-	attrOTC: "ONLY_TO_CUSTOMER", attrAIGP: "AIGP", attrLinkState: "BGP_LS",
+	attrOTC: "ONLY_TO_CUSTOMER", attrAIGP: "AIGP", attrLinkState: "BGP_LS", attrDPath: "D_PATH",
 }
 
 func attrName(t uint8) string {
@@ -1198,6 +1203,12 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 			} else {
 				a.AIGP, a.HasAIGP = v, has
 			}
+		case attrDPath: // evpn_border.go
+			if !validDPath(v) {
+				withdraw("D_PATH is malformed")
+			} else {
+				a.DPath, a.DPathPartial = append([]byte(nil), v...), flags&flagPartial != 0
+			}
 		case attrLinkState:
 			// RFC 9552 section 8.2.2: a malformed one is discarded as a whole, and the
 			// routes without it tell the consumer that something was lost.
@@ -1310,6 +1321,9 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 				withdraw(attrName(t) + " is missing")
 			}
 		}
+	}
+	if len(a.DPath) > 0 && (len(u.NLRI) > 0 || u.MPReach != nil && !dpathFamily(u.MPReach.Fam)) {
+		withdraw("D_PATH does not belong to this address family")
 	}
 	if len(u.NLRI) > 0 && !seen[attrNextHop] {
 		withdraw("NEXT_HOP is missing")
@@ -1430,6 +1444,7 @@ func encodeAttrs(a *pathAttrs, as4, withNextHop bool) []byte {
 	b = appendAIGP(b, a) // bgp_aigp.go
 	b = appendOTC(b, a)  // bgp_role.go
 	b = appendLinkState(b, a)
+	b = appendDPath(b, a) // evpn_border.go
 	for _, u := range a.Unknown {
 		b = appendAttr(b, u.Flags, u.Type, u.Value)
 	}

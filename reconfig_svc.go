@@ -116,6 +116,9 @@ func (e *EVPN) Withdraw(keep []uint32) {
 		for m := range v.local {
 			e.dropLocal(v, m)
 		}
+		for m := range v.statics {
+			e.dropStatic(v, m)
+		}
 		for a, h := range v.hosts {
 			e.dropHost(v, a, h)
 		}
@@ -239,8 +242,8 @@ func (r *Router) meshUnit() *unit {
 				return nil
 			}
 			var vrfs []meshVRF
-			for i, v := range c.VRFs {
-				vrfs = append(vrfs, meshVRF{v.Name, v.RD, append(slices.Clone(v.ImportRT), v.ExportRT...), v.WG, v.tableID(r.st.slot(v.Name, i))})
+			for _, v := range c.VRFs {
+				vrfs = append(vrfs, meshVRF{v.Name, v.RD, append(slices.Clone(v.ImportRT), v.ExportRT...), v.WG, v.tableID()})
 			}
 			return struct {
 				M    *WGMeshConfig
@@ -266,11 +269,9 @@ func (r *Router) meshUnit() *unit {
 			r.bgp.mu.Unlock()
 		}
 		m := newWGMesh(c, r.bgp, r.vrfs, keyStoreFor(r.cfgPath))
-		m.underlay.Store(wgUnderlayMark(r.vrfTable(c, c.WGMesh.VRF)))
+		m.underlay.Store(wgUnderlayMark(c.vrfTable(c.WGMesh.VRF)))
 		b := r.bgp
-		b.mu.Lock()
-		b.mesh = m
-		b.mu.Unlock()
+		b.attachMesh(m)
 		ctx, cancel := context.WithCancel(r.ctx)
 		done := make(chan struct{})
 		go m.run(ctx, done)
@@ -284,7 +285,7 @@ func (r *Router) meshUnit() *unit {
 		return nil
 	}
 	u.update = func(_, c *Config) error {
-		r.bgp.mesh.underlay.Store(wgUnderlayMark(r.vrfTable(c, c.WGMesh.VRF)))
+		r.bgp.mesh.underlay.Store(wgUnderlayMark(c.vrfTable(c.WGMesh.VRF)))
 		r.bgp.mesh.reconfigure(c, keyStoreFor(r.cfgPath))
 		return nil
 	}

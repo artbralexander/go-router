@@ -11,14 +11,15 @@ import (
 // BGP/MPLS VPN (VPNv4/VPNv6, needs rd) and/or EVPN type-5 (needs vni).
 type VRFConfig struct {
 	Name         string        `json:"name"`
-	Table        uint32        `json:"table,omitempty"` // kernel table (default 1000 + position)
+	num          int           // 1 + its number, which gives the default table and label (vrf_number.go)
+	Table        uint32        `json:"table,omitempty"` // kernel table (default: by number, vrf_number.go)
 	RD           string        `json:"rd,omitempty"`    // route distinguisher; enables VPNv4/VPNv6 export
 	RouteTargets []string      `json:"route_targets,omitempty"`
 	ImportRT     []string      `json:"import_rt,omitempty"`
 	ExportRT     []string      `json:"export_rt,omitempty"`
 	VNI          uint32        `json:"vni,omitempty"`              // L3VNI: EVPN type-5 routes, symmetric IRB
 	HostRoutes   bool          `json:"evpn_host_routes,omitempty"` // "evpn host-routes": install type-2 host routes (evpn_irb_config.go)
-	Label        uint32        `json:"label,omitempty"`            // MPLS VPN label (default 1000 + position)
+	Label        uint32        `json:"label,omitempty"`            // MPLS VPN label (default: by number)
 	ImportMap    string        `json:"import_map,omitempty"`
 	ExportMap    string        `json:"export_map,omitempty"`
 	SNMPContext  string        `json:"snmp_context,omitempty"` // "snmp context NAME" (snmp_vacm.go)
@@ -85,19 +86,9 @@ func parseRTs(list ...[]string) ([]uint64, error) {
 	return out, nil
 }
 
-func (v *VRFConfig) tableID(i int) uint32 {
-	if v.Table != 0 {
-		return v.Table
-	}
-	return 1001 + uint32(i)
-}
-
-// params derives the effective settings of the i-th VRF.
-func (v *VRFConfig) params(i int, asn uint32, routerID netip.Addr) (*vrfParams, error) {
-	p := &vrfParams{table: v.tableID(i), label: v.Label}
-	if p.label == 0 {
-		p.label = 1000 + uint32(i)
-	}
+// params derives the effective settings of the VRF.
+func (v *VRFConfig) params(asn uint32, routerID netip.Addr) (*vrfParams, error) {
+	p := &vrfParams{table: v.tableID(), label: v.labelID()}
 	imp, err := parseRTs(v.RouteTargets, v.ImportRT)
 	if err != nil {
 		return nil, err
@@ -137,6 +128,7 @@ func (v *VRFConfig) params(i int, asn uint32, routerID netip.Addr) (*vrfParams, 
 
 // validateVRFs checks the VRF definitions and every reference to them.
 func (c *Config) validateVRFs() error {
+	c.numberVRFs(nil) // also those that other sections added
 	names := map[string]bool{}
 	tables := map[uint32]string{}
 	labels := map[uint32]string{}
@@ -159,7 +151,7 @@ func (c *Config) validateVRFs() error {
 			return fmt.Errorf("vrf %s: duplicate or reserved name", v.Name)
 		}
 		names[v.Name] = true
-		p, err := v.params(i, max(asn, 1), c.routerID)
+		p, err := v.params(max(asn, 1), c.routerID)
 		if err != nil {
 			return fmt.Errorf("vrf %s: %w", v.Name, err)
 		}
@@ -280,7 +272,13 @@ func (c *Config) interfaceVRF(name string) string {
 	return ""
 }
 
+// dialDevice says whether pppd makes and configures a device: a PPPoE dialer, or a
+// template of PPP sessions, which has no device of its own (vpdn.go).
 func (c *Config) dialDevice(name string) bool {
+	return c.dialDevicePPPoE(name) || c.pppTemplate(name)
+}
+
+func (c *Config) dialDevicePPPoE(name string) bool {
 	for _, p := range c.PPPoE {
 		if p.Role == "client" && p.Device == name {
 			return true

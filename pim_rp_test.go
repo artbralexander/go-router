@@ -28,7 +28,7 @@ func TestPIMBSMCodec(t *testing.T) {
 		got.Groups[0].Prefix != m.Groups[0].Prefix || !slices.Equal(got.Groups[0].RPs, m.Groups[0].RPs) || got.Groups[1].RPs[0].Holdtime != 0 {
 		t.Errorf("%+v", got)
 	}
-	c := &crpAdv{Holdtime: 150, Priority: 5, RP: ip("10.0.0.1"), Groups: []netip.Prefix{netip.MustParsePrefix("239.0.0.0/8")}}
+	c := &crpAdv{Holdtime: 150, Priority: 5, RP: ip("10.0.0.1"), Groups: []bsrRange{{netip.MustParsePrefix("239.0.0.0/8"), true}}}
 	if g, err := parseCRPAdv(c.encode()[4:]); err != nil || g.RP != c.RP || g.Priority != 5 || !slices.Equal(g.Groups, c.Groups) {
 		t.Errorf("%+v %v", g, err)
 	}
@@ -51,17 +51,17 @@ func TestPIMRPHash(t *testing.T) {
 		}
 	}
 	rp := func(p uint8) *bsrRP { return &bsrRP{prio: p} }
-	set := bsrSet{netip.MustParsePrefix("224.0.0.0/4"): {ip("10.0.0.1"): rp(0), ip("10.0.0.2"): rp(0)},
-		netip.MustParsePrefix("239.1.0.0/16"): {ip("10.0.0.3"): rp(9), ip("10.0.0.4"): rp(10)}}
-	if a, _ := set.rp(ip("239.1.2.3"), 30); a != ip("10.0.0.3") {
+	set := bsrSet{{netip.MustParsePrefix("224.0.0.0/4"), false}: {ip("10.0.0.1"): rp(0), ip("10.0.0.2"): rp(0)},
+		{netip.MustParsePrefix("239.1.0.0/16"), false}: {ip("10.0.0.3"): rp(9), ip("10.0.0.4"): rp(10)}}
+	if a, _, _ := set.pick(ip("239.1.2.3"), 30, false); a != ip("10.0.0.3") {
 		t.Errorf("longest range, then priority: %s", a)
 	}
 	// with a mask of 30 bits, four consecutive groups share an RP, and both RPs get groups
 	used := map[netip.Addr]int{}
 	for i := 0; i < 256; i += 4 {
-		first, _ := set.rp(netip.AddrFrom4([4]byte{225, 0, 0, byte(i)}), 30)
+		first, _, _ := set.pick(netip.AddrFrom4([4]byte{225, 0, 0, byte(i)}), 30, false)
 		for j := 1; j < 4; j++ {
-			if a, _ := set.rp(netip.AddrFrom4([4]byte{225, 0, 0, byte(i + j)}), 30); a != first {
+			if a, _, _ := set.pick(netip.AddrFrom4([4]byte{225, 0, 0, byte(i + j)}), 30, false); a != first {
 				t.Errorf("group %d goes to %s, group %d to %s", i, first, i+j, a)
 			}
 		}
@@ -99,7 +99,7 @@ func TestPIMBSMFragments(t *testing.T) {
 		p.followBSR(got, msg[4:], time.Now())
 	}
 	for g := 0; g < 5; g++ {
-		if n := len(p.bsr.set[m.Groups[g].Prefix]); n != 100 {
+		if n := len(p.bsr.set[bsrRange{Prefix: m.Groups[g].Prefix}]); n != 100 {
 			t.Errorf("range %d has %d RPs", g, n)
 		}
 	}
@@ -228,7 +228,7 @@ func TestPIMAutoRP(t *testing.T) {
 
 func TestAutoRPCodec(t *testing.T) {
 	m := &autoRPMsg{Discovery: true, Holdtime: 181, RPs: []autoRPEntry{{ip("10.0.0.1"), []autoRPGroup{
-		{netip.MustParsePrefix("224.0.0.0/4"), false}, {netip.MustParsePrefix("239.0.0.0/8"), true}}}}}
+		{netip.MustParsePrefix("224.0.0.0/4"), false, false}, {netip.MustParsePrefix("239.0.0.0/8"), true, false}}}}}
 	b := m.encode()
 	if b[0] != 0x12 || b[1] != 1 || len(b) != 8+6+12 {
 		t.Errorf("% x", b)

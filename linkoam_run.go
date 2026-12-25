@@ -36,8 +36,8 @@ const (
 var (
 	linkOAMMaps  = []guardMapDef{{"lkoam_loop", 1, 4, lkValueLen, 1024, 0}}
 	linkOAMProgs = []tcProg{
-		{"bgpr_lkoam_in", false, 6, func(fds []int) *bpfAsm { return linkOAMProgram(fds, false) }},
-		{"bgpr_lkoam_out", true, 6, func(fds []int) *bpfAsm { return linkOAMProgram(fds, true) }},
+		{"bgpr_lkoam_in", false, 3, func(fds []int) *bpfAsm { return linkOAMProgram(fds, false) }},
+		{"bgpr_lkoam_out", true, 3, func(fds []int) *bpfAsm { return linkOAMProgram(fds, true) }},
 	}
 )
 

@@ -103,7 +103,7 @@ func (c *cliCtx) keyRequest(method, name, kind, body string, v any) error {
 	if kind != "" {
 		q.Set("kind", kind)
 	}
-	cl, base := c.client(5 * time.Second)
+	cl, base := c.client(cliTimeout)
 	req, err := http.NewRequest(method, base+"/api/wireguard/keys?"+q.Encode(), strings.NewReader(body))
 	if err != nil {
 		return err
@@ -153,7 +153,7 @@ func cryptoNode() *cliNode {
 	imported := func(kind string) *cliNode {
 		return param("WORD", "Key name", param("WORD", "Base64 key").do(func(c *cliCtx, a []string) error { return c.addKey(kind, a[0], a[1]) }))
 	}
-	return kw("crypto", "Encryption keys",
+	return kw("crypto", "Encryption keys", gkmExecNode(), // cli_gkm.go
 		kw("key", "Keys in the key store",
 			kw("generate", "Create a new key",
 				append(pkiKeyGenerateNodes(), // PKI: rsa, ec (cli_pki.go)

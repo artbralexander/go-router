@@ -1,0 +1,32 @@
+frr defaults datacenter
+hostname pe
+interface eth0
+ mpls bgp forwarding
+interface eth1
+ mpls bgp forwarding
+router bgp 65003
+ bgp router-id 10.0.0.3
+ no bgp ebgp-requires-policy
+ no bgp default ipv4-unicast
+ bgp bestpath as-path multipath-relax
+ neighbor GW peer-group
+ neighbor GW timers 3 9
+ neighbor GW timers connect 2
+ neighbor 10.100.31.2 remote-as 65011
+ neighbor 10.100.31.2 peer-group GW
+ neighbor 10.100.32.2 remote-as 65012
+ neighbor 10.100.32.2 peer-group GW
+ address-family ipv4 vpn
+  neighbor GW activate
+ exit-address-family
+router bgp 65003 vrf red
+ bgp router-id 10.0.0.3
+ no bgp ebgp-requires-policy
+ address-family ipv4 unicast
+  redistribute connected
+  label vpn export auto
+  rd vpn export 65000:3
+  rt vpn both 65000:5000
+  export vpn
+  import vpn
+ exit-address-family

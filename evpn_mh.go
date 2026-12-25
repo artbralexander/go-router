@@ -614,6 +614,18 @@ func (m *evpnMH) releaseLinks() {
 	}
 }
 
+// leaveSegments hands the segments to the other VTEPs when the router stops. It comes
+// before BGP closes its sessions: with them go the routes that say who else can serve a
+// segment, and then the links would stay up, and with them the kernel's LACP, so that the
+// server goes on sending part of its frames to a router that forwards nothing.
+func (r *Router) leaveSegments() {
+	for _, e := range []*EVPN{r.evpn, r.evpnMPLS} {
+		if e != nil {
+			e.mh.leave()
+		}
+	}
+}
+
 // leave takes the segments' links down before the router stops, if another VTEP can
 // take over: a VTEP without a control plane would swallow what the server sends it.
 func (m *evpnMH) leave() {
@@ -965,6 +977,7 @@ func evpnBaseOf(c *Config) evpnBase {
 	inVPP, _ := vppEVPN(c)
 	vnis := slices.Clone(c.EVPN.VNIs)
 	for i := range vnis { // these change in place (evpn_irb.go)
+		vnis[i].StaticMACs = nil // evpn_mobility.go
 		vnis[i].LocalLearning, vnis[i].SuppressARP, vnis[i].AdvertiseSVI, vnis[i].DefaultGateway = "", false, false, false
 	}
 	return evpnBase{c.EVPN.VTEP, vnis, c.BGP.ASN, c.routerID, inVPP}
