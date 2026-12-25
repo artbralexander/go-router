@@ -18,7 +18,7 @@ func TestL2ChooseHook(t *testing.T) {
 		{"card, native", "native", nic, l2HookNative, "configured"},
 		{"VLAN parent", "native", with(func(p *l2CorePort) { p.tagged = true }), l2HookTC, "VLAN"},
 		{"MACsec", "generic", with(func(p *l2CorePort) { p.secured = true }), l2HookTC, "MACsec"},
-		{"virtio", "", with(func(p *l2CorePort) { p.driver = "virtio_net" }), l2HookGeneric, "virtio"},
+		{"virtio", "", with(func(p *l2CorePort) { p.driver = "virtio_net" }), l2HookNative, "driver supports"},
 		{"virtio, native", "native", with(func(p *l2CorePort) { p.driver = "virtio_net" }), l2HookNative, "configured"},
 		{"veth", "", l2CorePort{known: true}, l2HookGeneric, "software"},
 		{"veth, native", "native", l2CorePort{known: true}, l2HookNative, "configured"},
@@ -34,7 +34,7 @@ func TestL2ChooseHook(t *testing.T) {
 
 func TestIOSL2VPNXDPMode(t *testing.T) {
 	for _, m := range []string{"auto", "native", "generic"} {
-		c, err := parseIOS("hostname r1\nl2vpn xdp-mode " + m + "\n")
+		c, err := parseIOS("router-id 192.0.2.1\nl2vpn xdp-mode " + m + "\n")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -45,8 +45,8 @@ func TestIOSL2VPNXDPMode(t *testing.T) {
 			t.Errorf("%s rendered: %v", m, got)
 		}
 	}
-	if _, err := parseConfig([]byte(`{"l2vpn_xdp_mode": "driver"}`)); err == nil {
-		t.Error("an unknown mode is accepted")
+	if _, err := parseConfig([]byte(`{"router_id": "192.0.2.1", "l2vpn_xdp_mode": "driver"}`)); err == nil || !strings.Contains(err.Error(), "xdp-mode") {
+		t.Error("an unknown mode:", err)
 	}
 }
 

@@ -2027,6 +2027,7 @@ run over plain IP ([below](#l2tpv3-pseudowires)); VFIs with auto-discovery also 
 `router bgp`. The grammar follows IOS XE.
 
 ```
+l2vpn xdp-mode auto|native|generic      ! where received frames are taken off a core interface: in the driver or not (default auto; l2vpn.md)
 l2vpn router-id A.B.C.D                 ! PE address in BGP auto-discovery and FEC 129 (default: the LDP router ID)
 !
 pseudowire-class NAME                   ! settings shared by several pseudowires

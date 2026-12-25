@@ -57,8 +57,6 @@ func l2ChooseHook(mode string, p l2CorePort) (hook, reason string) {
 		return l2HookNative, "configured"
 	case p.driver == "":
 		return l2HookGeneric, "a software device"
-	case p.driver == "virtio_net":
-		return l2HookGeneric, "virtio: XDP in the driver turns off its receive offloads, for all traffic"
 	case !p.known:
 		return l2HookGeneric, "the kernel does not say which devices take redirected frames (Linux 6.3)"
 	}

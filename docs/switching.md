@@ -90,6 +90,8 @@ sent. API: `/api/monitor`.
 **What a copy shows.** The frame as it was received, before any other classifier or the
 firewall, and as it is sent, after all of them. A frame that the
 [XDP firewall](firewall-acceleration.md) drops on arrival is not copied: XDP runs before.
+Nor is a received pseudowire or EVPN over MPLS frame on a core interface
+([l2vpn.md](l2vpn.md#the-hook-of-the-decapsulation)).
 On a port where [private VLANs](#private-vlans) are used, a copy of a sent frame shows the
 tag it has on the wire.
 

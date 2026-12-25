@@ -111,6 +111,7 @@ Classes:
 | GRE tunnel | 2 | That tunnel |
 | `interface LoopbackN` added or removed | 1 | Only that device; other loopbacks stay |
 | `interface pw-etherN` added or removed | 1 | Only that device pair; an `xconnect` on it is (re)signalled by the L2VPN unit |
+| `l2vpn xdp-mode` | 1 | The decapsulation programs move to the other hook; many drivers take the link down for a moment |
 | `tunnel source <interface>`, `update-source <interface>` | 2 | The tunnel or session that uses it |
 | WireGuard interface and peers | 1 | Devices are updated in place; unchanged peers keep their handshakes |
 | WireGuard mesh, VRF `wireguard-overlay` | 1 | Only tunnels and peers that differ. The site ID or metrics listener: 3. |

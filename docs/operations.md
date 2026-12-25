@@ -1376,6 +1376,10 @@ Log lines (all start with `l2vpn:`):
 | `l2vpn: attachment circuit down, MAC withdrawal sent` | INFO | An AC of a bridge domain went down; the LDP pseudowires of its VFI were told |
 | `l2vpn: program pseudowire` / `remove pseudowire` / `program bridge-domain` / `remove bridge-domain` / `cross-connect` | WARN | The kernel refused a dataplane change. It is also in `show l2vpn` under `Dataplane errors` and is retried on the next pass |
 | `l2vpn: decapsulation on core interfaces` | WARN | The receive program could not be attached to an `mpls ip` interface, usually because another XDP program (the MPLS XDP fast path) is there |
+| `l2vpn: decapsulation in the driver` | INFO | A core interface takes pseudowire and EVPN frames in its driver's XDP hook |
+| `l2vpn: the driver does not take the decapsulation, the generic hook has it` | WARN | `l2vpn xdp-mode native` is configured and the driver refused, with its error. Slower, nothing is lost |
+| `l2vpn: decapsulation moves to the generic hook` | WARN | A pseudowire's device cannot take frames from a driver; all core interfaces use the generic hook now |
+| `l2vpn: frames decapsulated in the driver do not arrive` | WARN | The counters rise and the pseudowire's device receives nothing. `l2vpn xdp-mode generic` helps; report the driver |
 | `l2tp: control connection up` / `down` | INFO | L2TPv3, with `path` (local and remote address, VRF) and the reason |
 | `l2tp: control socket` | WARN | The socket of a peer cannot be opened (no route, address missing); tried again every 3 seconds |
 | `l2vpn: MAC flush` | WARN | Flushing MACs from a bridge failed |

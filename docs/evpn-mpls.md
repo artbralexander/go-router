@@ -63,7 +63,8 @@ header (14 octets) and up to four labels and the control word (20): an MTU of 16
 with 1500.
 
 The decapsulation runs on the interfaces with `mpls ip`, and on the connected interfaces
-toward the EVPN neighbors.
+toward the EVPN neighbors. `show l2vpn core` lists them, with the place it runs in: the network
+card's driver where that is possible ([l2vpn.md](l2vpn.md#the-hook-of-the-decapsulation)).
 
 ### A server on two PEs
 
