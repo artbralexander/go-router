@@ -88,6 +88,7 @@ type FirewallConfig struct {
 	natRouteMaps map[string][]RouteMapEntry
 	// cryptoMapIfs are the interfaces with a crypto map, set by bindObjectGroups
 	cryptoMapIfs []string
+	getvpn       bool // some of them for a GETVPN group (gkm_config.go)
 }
 
 // objGroups returns the bound object groups; none (every reference fails) when
@@ -110,7 +111,7 @@ func bindObjectGroups(c *Config) error {
 	if f := c.Firewall; f != nil {
 		f.groups = s
 		f.natRouteMaps = natRouteMapsOf(c)
-		f.cryptoMapIfs = nil
+		f.cryptoMapIfs, f.getvpn = nil, c.IPsec.gkmActive()
 		if c.IPsec != nil {
 			for _, b := range c.IPsec.MapBindings {
 				f.cryptoMapIfs = append(f.cryptoMapIfs, b.Interface)
@@ -566,6 +567,9 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 		w("    %s", l)
 	}
 	fwStateRules(w)
+	if c.getvpn {
+		w("    %s", gkmForwardRule())
+	}
 	for _, l := range synproxyRules(pol, opts) {
 		w("    %s", l)
 	}

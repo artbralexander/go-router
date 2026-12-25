@@ -10,7 +10,7 @@ import (
 // "username NAME secret PASSWORD" is accepted at any time. Config.Web means "the web
 // server runs" everywhere, so such users wait in Config.Users: settleUsers moves them
 // into Web when a server is configured and out when it is removed, before anything
-// else reads the configuration. Nobody can log in with them meanwhile.
+// else reads the configuration. Only gNMI lets them in meanwhile (loginUsers).
 // ============================================================================
 
 // settleUsers gives the web users their place.

@@ -231,7 +231,7 @@ func acctDot1x() []*cliNode {
 }
 
 func acctUpdateNode() *cliNode {
-	return kw("update", "Interim records of port access control and VPN clients",
+	return kw("update", "Interim records of port access control, VPN clients and PPP users",
 		kw("newinfo", "When a session gets something new", kw("periodic", "And at an interval",
 			param("<1-71582>", "Minutes").set(func(b *iosB, t []string) error {
 				a := b.aaaCfg()
@@ -252,6 +252,9 @@ func acctUpdateNode() *cliNode {
 func renderDot1xAAA(w func(int, string, ...any), a *AAAConfig) {
 	for _, l := range a.Dot1x {
 		w(0, "aaa authentication dot1x %s %s", l.Name, renderAAAMethods(l.Methods))
+	}
+	for _, l := range a.AuthPPP {
+		w(0, "aaa authentication ppp %s %s", l.Name, renderAAAMethods(l.Methods))
 	}
 	for _, l := range a.AuthorNetwork {
 		w(0, "aaa authorization network %s %s", l.Name, renderAAAMethods(l.Methods))

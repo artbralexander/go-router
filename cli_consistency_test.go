@@ -44,6 +44,7 @@ func consistencyCorpus(t *testing.T) map[string]*Config {
 		"bgpExtrasIOS": bgpExtrasIOS,                             // BGP options per address family (bgp_extras_test.go)
 		"dot1xIOS":     "router-id 192.0.2.254\n" + dot1xIOSText, // port access control (dot1x_config_test.go)
 		"vpnUsers":     vpnUserConfig,                            // attributes and accounting of VPN users (vpn_user_test.go)
+		"pppAAA":       "router-id 192.0.2.1\n" + pppAAAText,     // method lists for PPP users (ppp_aaa_test.go)
 	} {
 		if cfg, err := parseIOS(text); err == nil {
 			out[name] = cfg

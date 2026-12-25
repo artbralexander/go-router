@@ -161,6 +161,7 @@ type Config struct {
 	RESTCONF  bool           `json:"restconf,omitempty"`
 	Telemetry []TelemetrySub `json:"telemetry,omitempty"`
 	Netconf   *NetconfConfig `json:"netconf,omitempty"` // NETCONF over SSH (netconf.go)
+	GNMI      *GNMIConfig    `json:"gnmi,omitempty"`    // gNMI (gnmi.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -1065,6 +1066,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.Netconf.validate(); err != nil { // management: NETCONF (netconf.go)
+		return err
+	}
+	if err := c.validateGNMI(); err != nil { // management: gNMI (gnmi.go)
 		return err
 	}
 	settlePortMap(c) // ios_portmap.go

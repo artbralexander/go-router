@@ -291,6 +291,7 @@ if want nat; then
   wait_for 5 "tunnel up" up
   check "traffic both ways" ping1 10.2.0.1
   check "the peer's NAT is detected" sh -c "ip netns exec r1 bgprouter cli -a /run/bgprouter-r1/api.sock -c 'show crypto ikev2 sa detailed' | grep -q 'NAT: the peer'"
+  halt # while the address it says goodbye to is there
   ns inet nft flush ruleset; ip -n inet addr del 192.0.2.99/24 dev r1; ip -n inet addr del 198.51.100.77/24 dev ss
   RID= LID=
 fi
@@ -496,13 +497,17 @@ X
   ssstart
 fi
 
+told() { # WHAT: strongSwan was told, and does not wait for its liveness check (from line $mk of its log)
+  wait_for 3 "$1 tells the peer" sh -c "tail -n +$mk /tmp/charon.log | grep -q 'received DELETE for IKE_SA'"; }
 if want stop; then
   # an extra route would take the traffic out in clear if anything let go
   r1cfg 4 | fresh
   wait_for 10 "tunnel up" up
   pinging -i 0.02 10.2.0.1; pinging -i 0.02 2001:db8:2::1
   for how in TERM KILL; do
+    mk=$(($(wc -l </tmp/charon.log) + 1))
     stop r1 -$how
+    if [ $how = TERM ]; then told "a restart"; fi
     ip -n r1 route replace default via 192.0.2.254 metric 500; ip -n r1 -6 route replace default via 2001:db8:a::fe metric 5000
     sleep 3
     if [ $how = TERM ]; then
@@ -515,7 +520,9 @@ if want stop; then
     ip -n r1 route del default metric 500; ip -n r1 -6 route del default metric 5000
   done
   quiet
+  mk=$(($(wc -l </tmp/charon.log) + 1))
   touch /run/bgprouter-r1/api.sock.full-stop; stop r1
+  told "a full stop"
   left=$(ip -n r1 xfrm state; ip -n r1 xfrm policy; ip -n r1 link show type xfrm; ip -n r1 route show proto 171; ip -n r1 -6 route show proto 171)
   [ -z "$left" ] && ok "a full stop leaves no SA, policy, interface or guard" || bad "a full stop leaves no SA, policy, interface or guard" "$left"
 fi

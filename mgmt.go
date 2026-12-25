@@ -356,6 +356,13 @@ func mgmtRules(c *Config) ([]string, error) {
 			rules = append(rules, a.nft("tcp", port, "ip http access-class "+x.name)...)
 		}
 	}
+	if g := c.GNMI; g.secure() {
+		r, err := gnmiACLRules(c)
+		if err != nil {
+			return nil, err
+		}
+		rules = append(rules, r...)
+	}
 	return rules, nil
 }
 
