@@ -524,7 +524,7 @@ func TestGRFullStopStaysDown(t *testing.T) {
 // those whose devices go with the daemon.
 func TestGRGracefulStopWithdrawsLayer2(t *testing.T) {
 	pa, pb := freePort(t, "127.0.0.1"), freePort(t, "127.0.0.2")
-	fams := []string{"ipv4", "evpn"}
+	fams := []string{"ipv4", "evpn", "vpls"}
 	a, err := newBGP(&BGPConfig{ASN: 65001, Listen: "127.0.0.1:" + strconv.Itoa(pa), HoldTime: 9, ConnectRetry: 1, GracefulRestart: true, Networks: []string{"10.9.0.0/16"},
 		Neighbors: []NeighborConfig{{Address: "127.0.0.2", RemoteAS: 65002, Port: pb, LocalAddress: "127.0.0.1", Families: fams}}}, ip("1.1.1.1"), loopRIB())
 	if err != nil {
@@ -554,6 +554,8 @@ func TestGRGracefulStopWithdrawsLayer2(t *testing.T) {
 	local(&evpnRoute{Type: evpnEthAD, RD: rd, ESI: mhTestESI, Labels: []uint32{100}})
 	local(&evpnRoute{Type: evpnES, RD: rd, ESI: mhTestESI, IP: ip("10.0.0.1")})
 	local(&evpnRoute{Type: evpnIPPrefix, RD: rd, Prefix: pfx("10.8.0.0/16"), Labels: []uint32{5000}})
+	vpls, extra := (&vplsRoute{RD: rd, VEID: 1, VBO: 1, VBS: 8, LabelBase: 1000}).nlri()
+	a.SetLocal(vpls, attrs(), extra)
 	kinds := func() (all, stale string) {
 		b.mu.Lock()
 		defer b.mu.Unlock()
@@ -575,7 +577,7 @@ func TestGRGracefulStopWithdrawsLayer2(t *testing.T) {
 		return strings.Join(k, " "), strings.Join(st, " ")
 	}
 	v4 := famIPv4.String()
-	waitFor(t, 10*time.Second, "the routes", func() bool { all, _ := kinds(); return all == "1 2 3 4 5 "+v4 })
+	waitFor(t, 10*time.Second, "the routes", func() bool { all, _ := kinds(); return all == "1 2 3 4 5 "+v4+" "+famVPLS.String() })
 	grExiting.Store(true)
 	defer grExiting.Store(false)
 	a.Shutdown()
