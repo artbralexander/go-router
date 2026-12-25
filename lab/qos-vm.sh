@@ -6,7 +6,8 @@
 #   bash lab/qos-vm.sh [--keep]     --keep reuses the image of the previous run
 # SCRIPT=portsec.sh runs another single-router lab of lab/ the same way (port security
 # needs the nftables bridge family, which the WSL2 kernel lacks too); so do qos-more.sh and
-# nat/outside-inside.sh, to test them with this kernel, and l2tp.sh (L2TPv3).
+# nat/outside-inside.sh, to test them with this kernel, l2tp.sh (L2TPv3) and
+# kernel/gotests.sh (the Go tests that need a kernel).
 set -eu
 export MSYS_NO_PATHCONV=1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -28,6 +29,12 @@ fi
 rm -rf "$work/files"; mkdir -p "$work/files"
 script=${SCRIPT:-qos.sh}
 cp "$here/$script" "$work/files/lab.sh"
+disk=16M
+if [ "$script" = kernel/gotests.sh ]; then
+  docker run --rm -v "$root:/src:ro" -v "$work/files:/o" -w /src -e CGO_ENABLED=0 golang:1.24-alpine \
+    go test -c -o /o/bgprouter.test .
+  disk=160M
+fi
 cat > "$work/files/run.sh" <<'Y'
 rc-service bgprouter stop >/dev/null 2>&1
 sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
@@ -40,13 +47,13 @@ sleep 1; kill $tl
 echo "=== QOS VM DONE passed=$(grep -c '  PASS' /tmp/vm.log) failed=$(grep -c '  FAIL' /tmp/vm.log) ==="
 Y
 docker run --rm -v "$work:/work" alpine:3.25 sh -c \
-  'apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s 16M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img'
+  'apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s '$disk' /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img'
 
 kvm=; [ -e /dev/kvm ] && kvm="--device /dev/kvm"
 accel=; [ -n "$kvm" ] && accel="-enable-kvm"
 qemu="qemu-system-x86_64 $accel -m 1024 -smp 2 -nographic -drive file=/work/out/bgprouter.raw,format=raw,snapshot=on -drive file=/work/data.img,format=raw,if=virtio,snapshot=on -nic none -serial mon:stdio"
 cat > "$work/test.exp" <<'Y'
-set timeout 900
+set timeout 1800
 eval spawn $env(QEMU)
 expect {
   "emergency recovery shell" { puts "\nBOOT FAILED: run again"; exit 2 }
