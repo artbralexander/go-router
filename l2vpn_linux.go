@@ -70,6 +70,7 @@ type linuxL2DP struct {
 	tx, rx, xc    int
 	rx2           int      // two labels: EVPN and Ethernet segments
 	ev            *linuxEV // maps and programs of EVPN (evpn_mpls_linux.go)
+	mv            *linuxMV // those of multicast VPNs (mvpn_dp_linux.go)
 	enc, dec, xcp int
 	dtc           int // the tc decapsulation program
 	decID         uint32
@@ -925,6 +926,7 @@ func (d *linuxL2DP) Close() {
 		_ = d.delXconnect(ac)
 	}
 	d.evClose()
+	d.mvClose()
 	for name, idx := range d.core {
 		d.detachDec(idx)
 		delete(d.core, name)

@@ -636,6 +636,27 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 					}
 					clobber(vmVal{n: v})
 					continue
+				case fnSkbAdjustRoom: // room between the Ethernet header and an IP packet
+					// skb->protocol stays what it was when the packet came
+					ip := len(in.frame) >= 14 && (binary.BigEndian.Uint16(in.frame[12:]) == 0x0800 || binary.BigEndian.Uint16(in.frame[12:]) == 0x86dd)
+					if !in.tc || r[1].mem != ctx || r[3].n != bpfAdjRoomMAC || r[4].n != 0 {
+						return res, fmt.Errorf("pc %d: bpf_skb_adjust_room", pc)
+					}
+					delta := int(int32(r[2].n))
+					v := uint64(1<<64 - 524) // -ENOTSUPP
+					if ip && delta != 0 && len(pkt.b)-14+delta >= 20 {
+						p := bytes.Clone(pkt.b[:14])
+						if delta > 0 {
+							p = append(append(p, bytes.Repeat([]byte{0xaa}, delta)...), pkt.b[14:]...)
+						} else {
+							p = append(p, pkt.b[14-delta:]...)
+						}
+						buf = append(buf[:start:start], p...)
+						newHead(0)
+						v = 0
+					}
+					clobber(vmVal{n: v})
+					continue
 				case fnGetHashRecalc:
 					if !in.tc {
 						return res, fmt.Errorf("pc %d: bpf_get_hash_recalc in XDP", pc)
