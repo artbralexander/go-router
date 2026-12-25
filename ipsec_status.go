@@ -34,6 +34,9 @@ type IPsecTunnelStatus struct {
 	Protects string   `json:"protects,omitempty"`
 	Shared   []string `json:"shared_with,omitempty"`
 	Host     string   `json:"gre_address,omitempty"`
+	// a peer of a crypto map (ike_cmap.go)
+	Map       string   `json:"crypto_map,omitempty"`
+	MapIfaces []string `json:"crypto_map_interfaces,omitempty"`
 	// a client of a Virtual-Template (ike_access.go)
 	User     string        `json:"user,omitempty"`
 	Assigned []string      `json:"assigned_addresses,omitempty"`
@@ -83,6 +86,10 @@ type ChildSAStatus struct {
 	InBytes    uint64    `json:"bytes_in"`
 	OutPackets uint64    `json:"packets_out"`
 	OutBytes   uint64    `json:"bytes_out"`
+	// of a crypto map: the traffic selectors, and the sequence number of the entry
+	LocalIdent  string `json:"local_ident,omitempty"`
+	RemoteIdent string `json:"remote_ident,omitempty"`
+	Entry       int    `json:"crypto_map_entry,omitempty"`
 }
 
 func (e *ikeEngine) Status() ([]IPsecTunnelStatus, ikeStats) {
@@ -114,6 +121,15 @@ func (e *ikeEngine) Status() ([]IPsecTunnelStatus, ikeStats) {
 		}
 		if c.conf.Dynamic {
 			s.Protects, s.Remote = "multipoint GRE", "any"
+		}
+		if m := c.cmap; m != nil {
+			s.Name, s.Protects, s.Map, s.MapIfaces = m.conf.Name, "crypto map", m.conf.Map, m.conf.Ifaces
+			i := slices.IndexFunc(m.conf.Entries, func(x cmapEntryConf) bool {
+				return c.tmpl != nil && x.dynamic() || slices.Contains(x.Conns, c.conf.Name)
+			})
+			if i >= 0 {
+				s.Profile = m.conf.Entries[i].Profile
+			}
 		}
 		if c.conf.Access != nil {
 			s.Protects = "remote access"
@@ -203,6 +219,9 @@ func (sa *ikeSA) status() IKESAStatus {
 			x.Mode = "transport"
 		}
 		switch {
+		case ch.flow != nil:
+			x.Carries, x.Replay = ch.box.String(), ch.flow.conf().ESP.Replay
+			x.LocalIdent, x.RemoteIdent, x.Entry = ch.box.side(true), ch.box.side(false), ch.flow.conf().Seq
 		case sa.conn.conf.GRE:
 			x.Carries = "GRE"
 		case ch.v4 && ch.v6:

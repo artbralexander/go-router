@@ -39,6 +39,7 @@ type espSA struct {
 	Reqid          uint32
 	Transport      bool
 	SelSrc, SelDst netip.Addr // the only addresses that GRE may have inside
+	Box            cmapBox    // of a crypto map: the only traffic inside
 }
 
 // ipsecPolicies are a tunnel's policies: what leaves the tunnel interface is encrypted,
@@ -77,6 +78,7 @@ type ipsecKernel interface {
 	Usage(dst netip.Addr, spi uint32) (espUsage, error)
 	SetPolicies(ipsecPolicies) error
 	DelPolicies(ipsecPolicies) error
+	SetCryptoMaps([]cmapTable) error // all there are; also repeated, to have them put right
 }
 
 type doomedSA struct {
@@ -84,6 +86,8 @@ type doomedSA struct {
 	dst  netip.Addr
 	spi  uint32
 	at   time.Time
+	out  bool
+	flow *cmapFlow // of a crypto map
 }
 
 const (
@@ -119,10 +123,16 @@ type childSA struct {
 	created, rekeyAt, expireAt time.Time
 	outNo                      uint64 // order in which the outbound SAs were installed
 	in, out                    espUsage
+
+	// of a crypto map (ike_cmap.go)
+	flow        *cmapFlow
+	box         cmapBox
+	active      time.Time // when it last carried something
+	lastPackets uint64
 }
 
 func (ch *childSA) schedule(from time.Time) {
-	l := ch.sa.conn.conf.Life.Child
+	l, _ := ch.childLife()
 	if ch.life == 0 {
 		ch.life = l
 	}
@@ -148,6 +158,8 @@ func (ch *childSA) kernelSA(in bool) espSA {
 		k.Reqid, k.Transport = sa.conn.reqid, ch.transport
 	} else if c.Access != nil {
 		k.Reqid = sa.conn.reqid
+	} else if ch.flow != nil {
+		k.Reqid, k.Transport, k.Box, k.Replay = ch.flow.reqid, ch.transport, ch.box, ch.flow.conf().ESP.Replay
 	}
 	return k
 }
@@ -168,6 +180,9 @@ func (ch *childSA) updateEncap() {
 // addChild installs the inbound SA and takes the child into the books.
 func (sa *ikeSA) addChild(ch *childSA) error {
 	ch.sa, ch.created = sa, sa.e.env.Now()
+	if sa.conn.conf.CMap != "" && ch.flow == nil {
+		return errors.New("no entry of the crypto map is for it")
+	}
 	ch.schedule(ch.created)
 	if sa.conn.conf.GRE {
 		if err := sa.e.claimHost(sa, ch); err != nil {
@@ -180,6 +195,9 @@ func (sa *ikeSA) addChild(ch *childSA) error {
 	ch.hasIn = true
 	sa.children = append(sa.children, ch)
 	sa.childFails = 0
+	if ch.flow != nil {
+		sa.flowUp(ch)
+	}
 	sa.e.syncPolicies(sa.conn)
 	sa.e.log(sa.conn).Info("ipsec sa up", "in", fmt.Sprintf("%08X", ch.spiIn), "out", fmt.Sprintf("%08X", ch.spiOut), "suite", ch.suite.String())
 	return nil
@@ -197,6 +215,19 @@ func (sa *ikeSA) installOut(ch *childSA) {
 	ch.hasOut = true
 	sa.e.outs++
 	ch.outNo = sa.e.outs
+	// An older one that waits to be removed stays its moment after this one if this one takes
+	// over from it: the IKE SA may have ended meanwhile, and with it the SA that had replaced
+	// the older one. While that one is there nothing changes for the older: with a rekeying
+	// every second it would otherwise never go.
+	if !slices.ContainsFunc(sa.conn.sas, func(s *ikeSA) bool {
+		return slices.ContainsFunc(s.children, func(x *childSA) bool { return x != ch && x.hasOut && !x.closing && ch.covers(x) })
+	}) {
+		for i := range sa.e.doomed {
+			if d := &sa.e.doomed[i]; d.out && d.conn == sa.conn && d.flow == ch.flow {
+				d.at = sa.e.env.Now().Add(ikeOldOutbound)
+			}
+		}
+	}
 	defer sa.e.changed(sa.conn)
 	if old := ch.replaces; old != nil {
 		old.dropOut()
@@ -205,7 +236,7 @@ func (sa *ikeSA) installOut(ch *childSA) {
 	}
 	// a child that the peer made anew without rekeying: older ones are leftovers
 	for _, o := range slices.Clone(sa.children) {
-		if o != ch && !o.replaced && !o.closing && ch.created.Sub(o.created) > ikeSupersedeAge && (ch.v4 || !o.v4) && (ch.v6 || !o.v6) {
+		if o != ch && !o.replaced && !o.closing && ch.created.Sub(o.created) > ikeSupersedeAge && ch.covers(o) {
 			sa.closeChild(o, "superseded")
 		}
 	}
@@ -221,8 +252,8 @@ func (ch *childSA) dropOut() {
 	e, dst := ch.sa.e, ch.sa.remote.Addr()
 	for _, sa := range ch.sa.conn.sas {
 		for _, x := range sa.children {
-			if x.hasOut && !x.closing && x.outNo > ch.outNo && (x.v4 || !ch.v4) && (x.v6 || !ch.v6) {
-				e.doomed = append(e.doomed, doomedSA{ch.sa.conn, dst, ch.spiOut, e.env.Now().Add(ikeOldOutbound)})
+			if x.hasOut && !x.closing && x.outNo > ch.outNo && x.covers(ch) {
+				e.doomed = append(e.doomed, doomedSA{ch.sa.conn, dst, ch.spiOut, e.env.Now().Add(ikeOldOutbound), true, ch.flow})
 				return
 			}
 		}
@@ -242,7 +273,7 @@ func (sa *ikeSA) removeChild(ch *childSA, late bool) {
 	ch.dropOut()
 	if ch.hasIn {
 		ch.hasIn = false
-		d := doomedSA{sa.conn, sa.local.Addr(), ch.spiIn, sa.e.env.Now().Add(ikeOldInbound)}
+		d := doomedSA{sa.conn, sa.local.Addr(), ch.spiIn, sa.e.env.Now().Add(ikeOldInbound), false, ch.flow}
 		if late {
 			sa.e.doomed = append(sa.e.doomed, d)
 		} else {
@@ -320,8 +351,8 @@ func (sa *ikeSA) tickChildren(now time.Time) {
 	if poll {
 		sa.pollAt = now
 	}
-	life := sa.conn.conf.Life
 	for _, ch := range slices.Clone(sa.children) {
+		_, limit := ch.childLife()
 		if poll {
 			ch.poll(now)
 		}
@@ -329,17 +360,23 @@ func (sa *ikeSA) tickChildren(now time.Time) {
 		bytes := max(ch.in.Bytes, ch.out.Bytes)
 		switch {
 		case ch.closing:
-		case now.After(ch.expireAt), life.ChildBytes > 0 && bytes >= life.ChildBytes, !ch.suite.ESN && most >= 1<<32-1<<24:
+		case now.After(ch.expireAt), limit > 0 && bytes >= limit, !ch.suite.ESN && most >= 1<<32-1<<24:
 			sa.closeChild(ch, "lifetime expired")
+		case ch.idle(now):
+			sa.closeChild(ch, "idle")
 		case ch.replaces != nil && !ch.hasOut && ch.in.Packets > 0:
 			sa.installOut(ch) // the peer uses the new SA: it has it
 		case ch.replaced || !ch.hasOut:
-		case now.After(ch.rekeyAt), life.ChildBytes > 0 && bytes >= life.ChildBytes/10*8, !ch.suite.ESN && most >= ikeMaxPackets:
+		case now.After(ch.rekeyAt), limit > 0 && bytes >= limit/10*8, !ch.suite.ESN && most >= ikeMaxPackets:
 			if !sa.busyWith(taskRekeyChild, ch) {
 				ch.rekeyAt = now.Add(sa.e.jitter(ikeRekeyRetry))
 				sa.addTask(&ikeTask{kind: taskRekeyChild, child: ch})
 			}
 		}
+	}
+	if sa.conn.cmap != nil {
+		sa.tickFlows(now)
+		return
 	}
 	if len(sa.children) == 0 && sa.conn.initiates() && now.After(sa.childNext) && !sa.busyWith(taskNewChild, nil) {
 		sa.childNext = now.Add(sa.e.jitter(min(ikeChildRetry<<min(sa.childFails, 5), 5*time.Minute)))
@@ -386,6 +423,10 @@ func (e *ikeEngine) policiesOf(c *ikeConn) ipsecPolicies {
 // syncPolicies has the kernel's policies follow the child SAs. A tunnel interface without
 // a policy drops what is routed into it, so there is no moment of clear text.
 func (e *ikeEngine) syncPolicies(c *ikeConn) {
+	if c.conf.CMap != "" {
+		e.syncMaps(e.env.Now(), true)
+		return
+	}
 	p := e.policiesOf(c)
 	if !p.V4 && !p.V6 {
 		e.dropPolicies(c)
@@ -444,10 +485,11 @@ type ikeTask struct {
 	tries  int
 	spiIn  uint32 // taskDeleteChild without child: an SA that was never installed
 	report bool
+	flow   *cmapFlow // taskNewChild of a crypto map
 }
 
 func (sa *ikeSA) busyWith(kind int, ch *childSA) bool {
-	is := func(t *ikeTask) bool { return t != nil && t.kind == kind && t.child == ch }
+	is := func(t *ikeTask) bool { return t != nil && t.kind == kind && t.child == ch && t.flow == nil }
 	return is(sa.doing) || slices.ContainsFunc(sa.tasks, is)
 }
 
@@ -551,6 +593,9 @@ type childOffer struct {
 
 	access   bool // a client's: its address is the peer's selector
 	tsi, tsr []ikeTS
+
+	flow *cmapFlow // a crypto map's
+	box  cmapBox
 }
 
 func (e *ikeEngine) newSPI() uint32 {
@@ -569,8 +614,10 @@ func (e *ikeEngine) newSPI() uint32 {
 
 func spiBytes(s uint32) []byte { return binary.BigEndian.AppendUint32(nil, s) }
 
-// newChildOffer prepares our side; pfs is nil in IKE_AUTH and the key pair otherwise.
-func (e *ikeEngine) newChildOffer(sa *ikeSA, dh *ikeDH) *childOffer {
+// newChildOffer prepares our side; dh is nil in IKE_AUTH and the key pair otherwise. For
+// a crypto map f is the flow, and nil is the first that waits; without one there is no
+// offer.
+func (e *ikeEngine) newChildOffer(sa *ikeSA, dh *ikeDH, f *cmapFlow, old *childSA) *childOffer {
 	c := &sa.conn.conf
 	x := &childOffer{spi: e.newSPI(), v4: c.V4, v6: c.V6, dh: dh}
 	if c.GRE {
@@ -580,11 +627,22 @@ func (e *ikeEngine) newChildOffer(sa *ikeSA, dh *ikeDH) *childOffer {
 		x.access = true
 		x.tsr, x.tsi = sa.conn.accessTS()
 	}
+	esp := c.ESP
+	if c.CMap != "" {
+		if f == nil && sa.conn.cmap != nil {
+			f = sa.conn.cmap.wanted(sa.conn, e.env.Now())
+		}
+		if f == nil {
+			return nil
+		}
+		x.offerFlow(sa, f, old)
+		esp = f.conf().ESP.ESP
+	}
 	var groups []uint16
 	if dh != nil {
 		groups = []uint16{dh.Group}
 	}
-	x.offer = ikeOffer(c.ESP, ikeProtoESP, spiBytes(x.spi), groups)
+	x.offer = ikeOffer(esp, ikeProtoESP, spiBytes(x.spi), groups)
 	return x
 }
 
@@ -599,7 +657,10 @@ func (x *childOffer) payloads(front []ikePayload) []ikePayload {
 	if x.gre {
 		return append(ps, greTSPayloads(greTS(x.me), greTS(x.peer), x.transport)...)
 	}
-	if x.access {
+	if x.transport {
+		ps = append(ps, ikeNotify{Type: ikeNTransport}.payload())
+	}
+	if x.access || x.flow != nil {
 		return append(ps, ikePayload{Type: ikePTSi, Body: encodeIKETS(x.tsi)}, ikePayload{Type: ikePTSr, Body: encodeIKETS(x.tsr)})
 	}
 	ts := encodeIKETS(anyTS(x.v4, x.v6))
@@ -643,7 +704,13 @@ func (x *childOffer) negotiated(sa *ikeSA, ps []ikePayload, ns ikeNotifies) (*ch
 		return refuse(err)
 	}
 	v4, v6 := narrowTS(tsi, tsr, x.v4, x.v6)
-	if x.gre {
+	box := x.box
+	if x.flow != nil {
+		if box, err = x.flowAnswer(tsi, tsr, transport); err != nil {
+			return refuse(err)
+		}
+		v4, v6 = x.v4, x.v6
+	} else if x.gre {
 		if err := x.greAnswer(sa, tsi, tsr, transport); err != nil {
 			return refuse(err)
 		}
@@ -673,7 +740,7 @@ func (x *childOffer) negotiated(sa *ikeSA, ps []ikePayload, ns ikeNotifies) (*ch
 		}
 	}
 	ch := sa.newChild(suite, x.spi, binary.BigEndian.Uint32(props[0].SPI), v4, v6, shared, ni, nr, x.ni != nil || sa.initiator)
-	ch.transport, ch.host = transport, x.peer
+	ch.transport, ch.host, ch.flow, ch.box = transport, x.peer, x.flow, box
 	return ch, nil
 }
 
@@ -739,18 +806,29 @@ func (sa *ikeSA) runChild(t *ikeTask, ask askFunc) {
 	if old != nil && (old.closing || old.replaced || !slices.Contains(sa.children, old)) {
 		return
 	}
-	if old == nil && len(sa.children) > 0 {
+	flow, pfs := t.flow, sa.conn.conf.PFS
+	if old != nil {
+		flow = old.flow
+	}
+	if flow != nil {
+		if pfs = flow.conf().ESP.PFS; old == nil && flow.served() || sa.e.reqids[flow.reqid] != flow {
+			return
+		}
+	} else if old == nil && len(sa.children) > 0 {
 		return // the peer was faster
 	}
 	var dh *ikeDH
-	if g := sa.conn.conf.PFS; g != 0 {
+	if g := pfs; g != 0 {
 		var err error
 		if dh, err = newIKEDH(g, sa.e.env.Rand); err != nil {
 			sa.childFailed(err)
 			return
 		}
 	}
-	x := sa.e.newChildOffer(sa, dh)
+	x := sa.e.newChildOffer(sa, dh, flow, old)
+	if x == nil {
+		return
+	}
 	x.ni, x.old = sa.e.random(32), old
 	var front []ikePayload
 	if old != nil {
@@ -860,7 +938,11 @@ func (sa *ikeSA) createRequest(ps []ikePayload, ns ikeNotifies, reply func([]ike
 			return
 		}
 	}
-	if len(sa.children) >= ikeMaxChildren {
+	most := ikeMaxChildren
+	if sa.conn.cmap != nil {
+		most = cmapMaxChildren
+	}
+	if len(sa.children) >= most {
 		no(ikeNNoAdditionalSAs)
 		return
 	}
@@ -897,6 +979,16 @@ func (sa *ikeSA) answerChild(ps []ikePayload, ns ikeNotifies, first bool, old *c
 	if err := errors.Join(err1, err2, err3); err != nil {
 		return no(ikeNInvalidSyntax, nil, err)
 	}
+	esp, pfs := c.ESP, c.PFS
+	var flow *cmapFlow
+	var box cmapBox
+	if c.CMap != "" { // the traffic says which entry's settings apply
+		var err error
+		if flow, box, err = sa.flowFor(tsi, tsr, old); err != nil {
+			return no(ikeNTSUnacceptable, nil, err)
+		}
+		esp, pfs = flow.conf().ESP.ESP, flow.conf().ESP.PFS
+	}
 	rule := dhRule{ignore: first}
 	var group uint16
 	var pub []byte
@@ -908,15 +1000,15 @@ func (sa *ikeSA) answerChild(ps []ikePayload, ns ikeNotifies, first bool, old *c
 			}
 		}
 		rule.prefer = group
-		if c.PFS != 0 {
-			rule.groups, rule.require = []uint16{c.PFS}, true
+		if pfs != 0 {
+			rule.groups, rule.require = []uint16{pfs}, true
 		} else {
 			for _, p := range c.IKE {
 				rule.groups = append(rule.groups, p.Groups...) // the peer wants PFS: welcome
 			}
 		}
 	}
-	prop, suite, ok := chooseProposal(offer, c.ESP, ikeProtoESP, 4, rule)
+	prop, suite, ok := chooseProposal(offer, esp, ikeProtoESP, 4, rule)
 	if !ok {
 		return no(ikeNNoProposal, nil, errors.New("no ESP proposal in common with the peer"))
 	}
@@ -926,7 +1018,14 @@ func (sa *ikeSA) answerChild(ps []ikePayload, ns ikeNotifies, first bool, old *c
 	v4, v6 := narrowTS(tsi, tsr, c.V4, c.V6)
 	var g greAgreed
 	var acc accessAgreed
-	if c.GRE {
+	if flow != nil {
+		_, asked := ns.get(ikeNTransport)
+		g.transport = asked && flow.conf().ESP.Transport && sa.hostToHost(box)
+		if err := flow.checkMode(g.transport); err != nil {
+			return no(ikeNTSUnacceptable, nil, err)
+		}
+		v4, v6 = !box.v6(), box.v6()
+	} else if c.GRE {
 		_, asked := ns.get(ikeNTransport)
 		var err error
 		if g, err = sa.greRequest(tsi, tsr, asked); err != nil {
@@ -977,11 +1076,17 @@ func (sa *ikeSA) answerChild(ps []ikePayload, ns ikeNotifies, first bool, old *c
 	spi := sa.e.newSPI()
 	prop.SPI = spiBytes(spi)
 	ch := sa.newChild(suite, spi, peer, v4, v6, shared, ni, nr, false)
-	ch.transport, ch.host = g.transport, g.host
+	ch.transport, ch.host, ch.flow, ch.box = g.transport, g.host, flow, box
 	if err := sa.addChild(ch); err != nil {
 		return no(ikeNNoProposal, nil, err)
 	}
 	if c.GRE {
+		out = append([]ikePayload{{Type: ikePSA, Body: encodeIKESA([]ikeProposal{prop})}}, out...)
+		return ch, append(out, greTSPayloads(g.tsi, g.tsr, g.transport)...), nil
+	}
+	if flow != nil {
+		us, them := box.ts()
+		g.tsi, g.tsr = them, us
 		out = append([]ikePayload{{Type: ikePSA, Body: encodeIKESA([]ikeProposal{prop})}}, out...)
 		return ch, append(out, greTSPayloads(g.tsi, g.tsr, g.transport)...), nil
 	}

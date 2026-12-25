@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -221,6 +222,10 @@ type srv6Node struct {
 	pmtu    int // srv6_mtu.go
 	pmtuAt  time.Time
 	now     func() time.Time
+
+	restart  time.Time // when what the previous process knew is forgotten (srv6_gr.go)
+	handover string    // file for the next process
+	handed   []byte    // what is in it
 }
 
 func newSRv6(dp srv6Dataplane, alloc *srv6Alloc) *srv6Node {
@@ -254,7 +259,7 @@ func (s *srv6Node) configure(w srv6Want) {
 // setAdjacencies replaces the adjacencies of one protocol, which get an End.X SID in each
 // of the locators. It never blocks on the kernel.
 func (s *srv6Node) setAdjacencies(who string, locators []string, l []srv6Adj) {
-	if s == nil {
+	if s == nil || grExiting.Load() { // the neighbors go on using the SIDs (srv6_gr.go)
 		return
 	}
 	s.mu.Lock()
@@ -271,7 +276,7 @@ const srv6RemoteMax = 16384
 
 // setRemote replaces the prefixes of SIDs elsewhere in the domain that who knows of.
 func (s *srv6Node) setRemote(who string, ps []netip.Prefix) {
-	if s == nil {
+	if s == nil || grExiting.Load() { // kept routes need the border (srv6_gr.go)
 		return
 	}
 	m := map[netip.Prefix]struct{}{}
@@ -312,6 +317,7 @@ func (s *srv6Node) Run(ctx context.Context) error {
 	defer t.Stop()
 	for {
 		s.sync()
+		s.saveHandover()
 		select {
 		case <-ctx.Done():
 			return nil
@@ -454,6 +460,7 @@ func (s *srv6Node) sync() {
 		s.mu.Unlock()
 		return
 	}
+	s.endRestart()
 	w := s.want
 	adjs, adjLoc := maps.Clone(s.adjs), maps.Clone(s.adjLoc)
 	var border []netip.Prefix
@@ -658,7 +665,12 @@ func (s *srv6Node) stop(keep bool) {
 	s.mu.Unlock()
 	s.st.Store(nil)
 	_ = s.dp.TooBig(nil, 0, 0)
-	if !keep {
+	if keep {
+		s.saveHandover()
+	} else {
+		if s.handover != "" {
+			_ = os.Remove(s.handover)
+		}
 		s.closeSIDs(nil)
 		if have, err := s.dp.Routes(); err == nil {
 			for p := range have {
@@ -708,6 +720,7 @@ func (r *Router) srv6Unit(deps []string) *unit {
 			}
 			s := newSRv6(dp, newSRv6Alloc(path))
 			s.configure(want(c))
+			s.resume(c.API+".srv6-domain", c)
 			s.sync() // the SIDs are there when BGP and IS-IS start
 			s.subscribe(r.srv6Changed)
 			r.srv6.Store(s)

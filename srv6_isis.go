@@ -278,9 +278,17 @@ func (x *isisSRv6Info) add(ts []tlv, name func(sysID) string) {
 		case tlvSRv6Locator:
 			ls, _ := parseLocatorTLV(t.v)
 			x.Locators = append(x.Locators, ls...)
-		case tlvExtISReach:
-			for v := t.v; len(v) >= 11 && len(v) >= 11+int(v[10]); v = v[11+int(v[10]):] {
-				x.Adj = append(x.Adj, parseEndX(v[11:11+int(v[10])], isisNode(v[:7]), name)...)
+		case tlvExtISReach, tlvMTISReach:
+			v := t.v
+			if t.t == tlvMTISReach { // its topology first
+				v = v[min(2, len(v)):]
+			}
+			for ; len(v) >= 11 && len(v) >= 11+int(v[10]); v = v[11+int(v[10]):] {
+				for _, e := range parseEndX(v[11:11+int(v[10])], isisNode(v[:7]), name) {
+					if !slices.Contains(x.Adj, e) { // "transition" announces it in both topologies
+						x.Adj = append(x.Adj, e)
+					}
+				}
 			}
 		}
 	}
@@ -339,10 +347,30 @@ func (s *ISIS) srv6Adjacencies() {
 	n.setAdjacencies("isis", s.cfg.SRv6Locators, l)
 }
 
-// srv6EndX are the End.X sub-TLVs of an adjacency.
-func (s *ISIS) srv6EndX(c *isisCircuit, a *isisAdj) (out [][]byte) {
+// srv6Topologies are the topologies the locators are in: that of IPv6. The SIDs of an
+// adjacency must be announced in a topology of their locator (RFC 9352 section 8).
+func (s *ISIS) srv6Topologies() []uint16 {
+	switch {
+	case s.multiTopology():
+		return []uint16{mtIPv6}
+	case s.mtOn(): // transition: both forms, like the prefixes (isis_mt.go)
+		return []uint16{0, mtIPv6}
+	}
+	return []uint16{0}
+}
+
+// srv6EndXs are the End.X sub-TLVs of all neighbors on a LAN, in topology mt.
+func (s *ISIS) srv6EndXs(c *isisCircuit, level int, mt uint16) (out [][]byte) {
+	for _, a := range c.topoAdjs(level, mt) {
+		out = append(out, s.srv6EndX(c, a, mt)...)
+	}
+	return out
+}
+
+// srv6EndX are the End.X sub-TLVs of an adjacency in topology mt.
+func (s *ISIS) srv6EndX(c *isisCircuit, a *isisAdj, mt uint16) (out [][]byte) {
 	st := s.srv6Node().state()
-	if st == nil || len(s.cfg.SRv6Locators) == 0 {
+	if st == nil || len(s.cfg.SRv6Locators) == 0 || !slices.Contains(s.srv6Topologies(), mt) {
 		return nil
 	}
 	owner := srv6AdjOwner(c, a)
@@ -377,7 +405,10 @@ func (s *ISIS) srv6TLVs() (fixed, items [][]byte) {
 			ents = append(ents, isisLocatorEntry(l, end))
 		}
 	}
-	return [][]byte{isisSRv6Cap(s.routerID)}, packTLVs(tlvSRv6Locator, []byte{0, 0}, ents)
+	for _, mt := range s.srv6Topologies() {
+		items = append(items, packTLVs(tlvSRv6Locator, []byte{0, byte(mt)}, ents)...)
+	}
+	return [][]byte{isisSRv6Cap(s.routerID)}, items
 }
 
 // srv6Learn adds the locators of nodes that announce them in the locator TLV only, and
@@ -397,8 +428,22 @@ func (s *ISIS) srv6Learn(lv *isisLevel, nodes map[isisNode]*isisNodeInfo) {
 				continue
 			}
 			nets[l.Prefix] = true
-			if _, has := ni.prefixes[l.Prefix]; !has && l.Algo == 0 && l.MT == 0 && l.Metric <= isisMaxPathMetric {
-				ni.prefixes[l.Prefix] = reachInfo{l.Metric, l.Down}
+			if l.Algo != 0 || l.Metric > isisMaxPathMetric {
+				continue
+			}
+			in := ni.prefixes
+			switch l.MT {
+			case 0:
+			case mtIPv6: // looked at with multi-topology only (topoView)
+				if ni.mt.prefixes == nil {
+					ni.mt.prefixes = map[netip.Prefix]reachInfo{}
+				}
+				in = ni.mt.prefixes
+			default:
+				continue
+			}
+			if _, has := in[l.Prefix]; !has {
+				in[l.Prefix] = reachInfo{l.Metric, l.Down}
 			}
 		}
 	}
@@ -479,6 +524,9 @@ func (s *ISIS) describeSRv6(t tlv) (out []string) {
 	}
 	for _, l := range x.Locators {
 		y := fmt.Sprintf("SRv6 Locator: %s (Metric: %d, Algorithm: %d)", l.Prefix, l.Metric, l.Algo)
+		if l.MT != 0 {
+			y += " in " + mtName(l.MT)
+		}
 		if l.Down {
 			y += " [down]"
 		}

@@ -236,7 +236,11 @@ func (c *cliCtx) showISISSRv6() error {
 			if l.Down {
 				down = ", from Level-2"
 			}
-			fmt.Fprintf(c.out, "    Locator %s, algorithm %d, metric %d%s\n", l.Prefix, l.Algo, l.Metric, down)
+			topo := ""
+			if l.MT != 0 { // multi-topology
+				topo = ", topology " + mtName(l.MT)
+			}
+			fmt.Fprintf(c.out, "    Locator %s, algorithm %d, metric %d%s%s\n", l.Prefix, l.Algo, l.Metric, topo, down)
 			for _, s := range l.SIDs {
 				fmt.Fprintf(c.out, "      %s %s\n", s.SID, s.Name)
 			}

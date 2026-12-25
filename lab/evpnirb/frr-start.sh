@@ -22,6 +22,16 @@ gateway() { # VLAN
 	ip addr add 192.168.$1.1/24 dev vlan$1; ip addr add 2001:db8:$1::1/64 dev vlan$1 nodad
 	ip link set vlan$1 up
 }
+# FRR 10.2.1 can lose its interfaces' and VRFs' lines at startup (zebra's part of the file,
+# without a word in the log): read the file again until the uplink has its address
+(
+	for i in 1 2 3 4 5 6; do
+		sleep 5
+		vtysh -c "show running-config" 2>/dev/null | grep -q "^ ip address 10.100" && break
+		echo "frr-start: the interfaces' configuration is missing, reading the file again"
+		vtysh -b
+	done
+) &
 if [ "$ROLE" != core ]; then
 	ip addr add 10.0.0.3/32 dev lo
 	ip link set eth1 mtu 1500; ip link set eth2 mtu 1500; ip link set eth3 mtu 1500

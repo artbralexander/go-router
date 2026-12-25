@@ -31,6 +31,11 @@ type IPsecConfig struct {
 	NATKeepalive  int               `json:"nat_keepalive,omitempty"`                // seconds, 0: 20
 	Fragmentation *int              `json:"fragmentation_mtu,omitempty"`            // nil: 1280, 0: off
 	CookieAt      *int              `json:"cookie_challenge,omitempty"`             // nil: 6 half-open SAs
+
+	// policy-based IPsec (cmap_config.go)
+	CryptoMaps  []CryptoMap        `json:"crypto_maps,omitempty"`
+	DynamicMaps []CryptoMap        `json:"crypto_dynamic_maps,omitempty"`
+	MapBindings []CryptoMapBinding `json:"crypto_map_interfaces,omitempty"`
 }
 
 type IKEProposalConf struct {
@@ -99,7 +104,12 @@ type TransformSet struct {
 }
 
 type IPsecProfile struct {
-	Name          string   `json:"name"`
+	Name string `json:"name"`
+	IPsecParams
+}
+
+// IPsecParams are what an IPsec profile and a crypto map entry have in common.
+type IPsecParams struct {
 	TransformSets []string `json:"transform_sets,omitempty"`
 	IKEProfile    string   `json:"ikev2_profile,omitempty"`
 	PFS           int      `json:"pfs_group,omitempty"`
@@ -365,25 +375,49 @@ func ipsecConn(c *Config, ic InterfaceConf, ifID uint32) (ikeConnConf, error) {
 		}
 	}
 
-	// ESP
+	if err := out.espParams(c.IPsec, p.IPsecParams); err != nil {
+		return fail("%w", err)
+	}
+	if p.IKEProfile == "" {
+		return fail("set ikev2-profile is missing")
+	}
+	k, ok := c.IPsec.ikeProfile(p.IKEProfile)
+	if !ok {
+		return fail("no crypto ikev2 profile %s", p.IKEProfile)
+	}
+	if template {
+		if err := out.access(c, ic, k); err != nil { // ipsec_access.go
+			return out, fmt.Errorf("crypto ikev2 profile %s: %w", k.Name, err)
+		}
+	}
+	src, _ := g.resolveSource(c.Interfaces)
+	return out, out.ikeParams(c, k, src, template)
+}
+
+func (c *IPsecConfig) ikeProfile(name string) (IKEProfile, bool) {
+	return ipsecFind(c.IKEProfiles, name, func(k IKEProfile) string { return k.Name })
+}
+
+// espParams resolves the ESP side of a profile or a crypto map entry.
+func (out *ikeConnConf) espParams(c *IPsecConfig, p IPsecParams) error {
 	out.PFS, out.Passive, out.Replay = uint16(p.PFS), p.ResponderOnly, ipsecDefaultReplay
 	if p.Replay != nil {
 		out.Replay = *p.Replay
 	}
 	for _, n := range p.TransformSets {
-		t, ok := ipsecFind(c.IPsec.TransformSets, n, func(t TransformSet) string { return t.Name })
+		t, ok := ipsecFind(c.TransformSets, n, func(t TransformSet) string { return t.Name })
 		if !ok {
-			return fail("no crypto ipsec transform-set %s", n)
+			return fmt.Errorf("no crypto ipsec transform-set %s", n)
 		}
 		e, err := t.compile()
 		if err != nil {
-			return fail("transform-set %s: %w", n, err)
+			return fmt.Errorf("transform-set %s: %w", n, err)
 		}
 		if e.ESN && out.Replay == 0 {
-			return fail("transform-set %s: extended sequence numbers need replay protection", n)
+			return fmt.Errorf("transform-set %s: extended sequence numbers need replay protection", n)
 		}
 		// one mode for all: that of the first
-		if out.GRE && len(out.ESP) == 0 {
+		if (out.GRE || out.CMap != "") && len(out.ESP) == 0 {
 			out.Transport, out.NeedTransport = t.Mode != "", t.Mode == espTransportOnly
 		}
 		out.ESP = append(out.ESP, e)
@@ -396,17 +430,15 @@ func ipsecConn(c *Config, ic InterfaceConf, ifID uint32) (ikeConnConf, error) {
 		out.Life.Child = time.Duration(p.Lifetime) * time.Second
 	}
 	out.Life.ChildBytes = uint64(p.Kilobytes) * 1024
+	return nil
+}
 
-	// IKE
-	if p.IKEProfile == "" {
-		return fail("set ikev2-profile is missing")
-	}
-	k, ok := ipsecFind(c.IPsec.IKEProfiles, p.IKEProfile, func(k IKEProfile) string { return k.Name })
-	if !ok {
-		return fail("no crypto ikev2 profile %s", p.IKEProfile)
-	}
-	fail = func(format string, a ...any) (ikeConnConf, error) {
-		return out, fmt.Errorf("crypto ikev2 profile "+k.Name+": "+format, a...)
+// ikeParams resolves an IKEv2 profile for one connection; src is its local address, if
+// it is known.
+func (out *ikeConnConf) ikeParams(c *Config, k IKEProfile, src string, template bool) error {
+	var err error
+	fail := func(format string, a ...any) error {
+		return fmt.Errorf("crypto ikev2 profile "+k.Name+": "+format, a...)
 	}
 	if k.Lifetime != 0 {
 		out.Life.IKE = time.Duration(k.Lifetime) * time.Second
@@ -425,11 +457,7 @@ func ipsecConn(c *Config, ic InterfaceConf, ifID uint32) (ikeConnConf, error) {
 	if k.AuthLocal == "" || k.AuthRemote == "" {
 		return fail("authentication local and authentication remote are both needed")
 	}
-	if template {
-		if err := out.access(c, ic, k); err != nil { // ipsec_access.go
-			return fail("%w", err)
-		}
-	} else if k.VirtualTemplate != 0 || k.AuthRemote == ikeAuthEAP {
+	if !template && (k.VirtualTemplate != 0 || k.AuthRemote == ikeAuthEAP) {
 		return fail("it is for clients of a virtual-template, not for a tunnel")
 	}
 	if isCertAuth(k.AuthLocal) || isCertAuth(k.AuthRemote) {
@@ -504,11 +532,8 @@ func ipsecConn(c *Config, ic InterfaceConf, ifID uint32) (ikeConnConf, error) {
 			}
 		}
 	}
-	src, _ := g.resolveSource(c.Interfaces)
-	if out.IKE, err = c.IPsec.proposalsFor(g.VRF, src); err != nil {
-		return out, err
-	}
-	return out, nil
+	out.IKE, err = c.IPsec.proposalsFor(out.VRF, src)
+	return err
 }
 
 // proposalsFor are the proposals of the first policy that fits the transport VRF and the
@@ -562,7 +587,11 @@ func ipsecConns(c *Config) ([]ikeConnConf, error) {
 	if err := validateAccess(c, out); err != nil {
 		return nil, err
 	}
-	return mergeShared(out, profile), nil
+	_, maps, err := cryptoMaps(c)
+	if err != nil {
+		return nil, err
+	}
+	return append(mergeShared(out, profile), maps...), nil
 }
 
 func (g ikeGlobals) of(c *IPsecConfig) ikeGlobals {
@@ -586,6 +615,7 @@ func (g ikeGlobals) of(c *IPsecConfig) ikeGlobals {
 }
 
 func validateIPsec(c *Config) error {
+	c.IPsec.sortMaps()
 	type path struct{ vrf, src, dst string }
 	seen := map[path]InterfaceConf{}
 	for _, ic := range c.Interfaces {
@@ -633,8 +663,11 @@ func validateIPsec(c *Config) error {
 	if err := c.IPsec.validate(); err != nil {
 		return err
 	}
-	_, err := ipsecConns(c)
-	return err
+	conns, err := ipsecConns(c)
+	if err != nil {
+		return err
+	}
+	return validateCryptoMaps(c, conns) // cmap_config.go
 }
 
 // validate checks what is wrong whether it is used or not.
@@ -751,18 +784,12 @@ func (c *IPsecConfig) validate() error {
 			return err
 		}
 		who += " " + p.Name
-		if _, ok := ikeGroups[uint16(p.PFS)]; p.PFS != 0 && (!ok || p.PFS > 0xffff) {
-			return fmt.Errorf("%s: Diffie-Hellman group %d is not supported", who, p.PFS)
-		}
-		if err := between(who+": lifetime", p.Lifetime, 120, 2592000); err != nil {
+		if err := p.IPsecParams.check(who); err != nil {
 			return err
 		}
-		if p.Kilobytes != 0 && (p.Kilobytes < 2560 || p.Kilobytes > 1<<32-1) {
-			return fmt.Errorf("%s: lifetime kilobytes must be 2560-4294967295", who)
-		}
-		if p.Replay != nil && *p.Replay != 0 && (*p.Replay < 32 || *p.Replay > xfrmReplayMax) {
-			return fmt.Errorf("%s: replay window-size must be 32-%d", who, xfrmReplayMax)
-		}
+	}
+	if err := c.checkMaps(name); err != nil { // cmap_config.go
+		return err
 	}
 	if c.Fragmentation != nil {
 		if err := between("crypto ikev2 fragmentation mtu", *c.Fragmentation, 576, 1500); err != nil {
@@ -773,6 +800,23 @@ func (c *IPsecConfig) validate() error {
 		return errors.New("crypto ikev2 cookie-challenge must be 0-1000")
 	}
 	return between("crypto ikev2 nat keepalive", c.NATKeepalive, 10, 3600)
+}
+
+// check checks the values whether they are used or not.
+func (p IPsecParams) check(who string) error {
+	if _, ok := ikeGroups[uint16(p.PFS)]; p.PFS != 0 && (!ok || p.PFS > 0xffff) {
+		return fmt.Errorf("%s: Diffie-Hellman group %d is not supported", who, p.PFS)
+	}
+	if p.Lifetime != 0 && (p.Lifetime < 120 || p.Lifetime > 2592000) {
+		return fmt.Errorf("%s: lifetime must be 120-2592000", who)
+	}
+	if p.Kilobytes != 0 && (p.Kilobytes < 2560 || p.Kilobytes > 1<<32-1) {
+		return fmt.Errorf("%s: lifetime kilobytes must be 2560-4294967295", who)
+	}
+	if p.Replay != nil && *p.Replay != 0 && (*p.Replay < 32 || *p.Replay > xfrmReplayMax) {
+		return fmt.Errorf("%s: replay window-size must be 32-%d", who, xfrmReplayMax)
+	}
+	return nil
 }
 
 // ipsecMTU is the largest inner packet that always fits an outer MTU: with every cipher
@@ -818,7 +862,7 @@ func ipsecWarnings(c *Config) []string {
 			}
 		}
 	}
-	return out
+	return append(out, c.IPsec.cryptoMapWarnings()...)
 }
 
 // ipsecSourceIface says whether a tunnel source names an interface of the configuration

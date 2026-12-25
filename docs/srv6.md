@@ -192,6 +192,14 @@ is function 1. They are remembered in `srv6-sids.json` next to the configuration
 or adjacency has the same SID after a restart. If the file is lost, new SIDs are given out
 and BGP and IS-IS announce them.
 
+With a graceful restart (`bgp graceful-restart`, `nsf ietf` in `router isis`) SRv6 goes on
+in the kernel while the router is away: its SIDs, End.X included, the encapsulation and the
+border. The runtime keeps the adjacencies and the locators of the other routers in
+`api.sock.srv6-domain` next to the API socket, so that the new process has them before IS-IS
+and BGP have learned anything. It keeps these locators in its border for 30 minutes more,
+also when nobody announces them any longer. The file is used after a crash too; a full stop
+removes it, and all of SRv6 from the kernel.
+
 ## Requirements and what the kernel gets
 
 The kernel needs `CONFIG_IPV6_SEG6_LWTUNNEL` (the VM image has it; the WSL2 kernel of
@@ -245,6 +253,12 @@ that changes the next hop would make both wrong, so such a route is not passed o
 **Metrics and TLVs in IS-IS.** The locator is announced in the locator TLV and as an IPv6
 prefix, for routers without SRv6. The SIDs of adjacencies are in the wide neighbor TLV: with
 `metric-style narrow` they are missing. `show isis database detail` lists all of it.
+
+With `multi-topology` (RFC 5120) locators belong to the topology of IPv6: the locator TLV
+says so, and the SIDs of adjacencies are in the neighbor TLV of that topology (222) only,
+since they must be in a topology of their locator (RFC 9352). Routes to locators then avoid links
+without IPv6. With `multi-topology transition` both forms are announced. A router reads the
+locators of the topologies it takes part in; those of others close its border all the same.
 
 **For later features.** `srv6State` ([srv6.go](../srv6.go)) has the locators, SIDs and
 structure of this router; IS-IS keeps those of the others per node (`isisSRv6Info`). SR

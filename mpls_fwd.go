@@ -149,6 +149,9 @@ func planMPLSAccel(c *Config) *mplsAccelPlan {
 			}
 		}
 	}
+	// XDP sends past the classifiers that encrypt, and sees what arrives before it is
+	// decrypted; tc does neither
+	macsec := len(macsecPorts(c)) > 0
 	mode := m.XDPMode
 	if mode == "" {
 		mode = "auto"
@@ -172,8 +175,11 @@ func planMPLSAccel(c *Config) *mplsAccelPlan {
 			}
 			continue
 		}
-		if fwXDP[name] && b != mplsBackendTC {
+		if (macsec || fwXDP[name]) && b != mplsBackendTC {
 			why := "firewall acceleration uses XDP on this interface"
+			if macsec {
+				why = "XDP does not go through MACsec, which is configured"
+			}
 			if b == mplsBackendXDP {
 				p.Excluded = append(p.Excluded, AccelExclusion{Interface: name, Backend: b, Reason: why + ": Linux forwards its MPLS packets"})
 				continue

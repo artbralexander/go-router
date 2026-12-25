@@ -155,7 +155,9 @@ wait_for 40 "back again" bash -c 'go "show ip ospf neighbor eth3" | grep -q "10.
 echo "== show =="
 check "border-routers: fc and fa as ASBR, fd as ABR" bash -c 'o=$(go "show ip ospf border-routers"); echo "$o" | grep -q "i 10.86.0.4 .* ASBR, Area 0.0.0.1" && echo "$o" | grep -q "i 10.86.0.5 .* ABR, Area 0.0.0.2" && echo "$o" | grep -q "i 10.86.0.3 .*ASBR, Area 0.0.0.0"'
 check "neighbor detail" bash -c 'go "show ip ospf neighbor 10.86.0.4" | tr "\n" " " | grep -q "In the area 0.0.0.1 via interface eth1.*State is FULL"'
+f0=$fail
 check "database router: what FRR prints for the same LSA" bash -c 'a=$(go "show ip ospf database router 10.86.0.4" | sed -n "s/.*(Link ID)[^:]*: //p" | sort); b=$(frr fc "show ip ospf database router 10.86.0.4" | sed -n "s/.*(Link ID)[^:]*: //p" | sort); [ -n "$a" ] && [ "$a" = "$b" ]'
+[ $fail = $f0 ] || { go "show ip ospf database router 10.86.0.4"; frr fc "show ip ospf database router 10.86.0.4"; } | grep -E "Seq|Link ID"
 check "database external adv-router" bash -c 'go "show ip ospf database external 198.18.0.0 adv-router 10.86.0.3" | grep -q "External Route Tag: 66"'
 check "database opaque-area does not fail" bash -c 'go "show ip ospf database opaque-area" | grep -q "OSPF Router with ID (10.86.0.2)"'
 

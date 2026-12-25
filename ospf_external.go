@@ -45,7 +45,7 @@ func (o *OSPF) viaForwarding(tbl map[netip.Prefix]*areaRoute, r *areaRoute, k ls
 	if rt == nil || k.Type == lsaNSSA && (rt.kind != routeIntra || rt.area != k.Area) {
 		return false
 	}
-	r.nhs, r.cost, r.lfa = o.fwdNextHops(rt, fa), rt.cost, rt.lfa
+	r.nhs, r.cost, r.pref, r.lfa = o.fwdNextHops(rt, fa), rt.cost, o.pathClass(rt.kind, rt.area), rt.lfa
 	if !e.E2 {
 		r.cost += e.Metric
 	}

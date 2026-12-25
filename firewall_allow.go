@@ -219,6 +219,11 @@ func (a *allowList) protocols() {
 	if m := c.MPLS; m != nil && len(m.Interfaces) > 0 {
 		a.add("ldp", "%smeta l4proto { tcp, udp } th dport 646", a.ifaces(m.Interfaces))
 	}
+	for _, p := range c.L2VPN.l2tpPeers() { // L2TPv3 pseudowires: control and data (l2tp_run.go)
+		if m, ok := fromPeer(p); ok {
+			a.add("l2tpv3 peer", "%smeta l4proto 115", m)
+		}
+	}
 	if d := c.DHCP; d != nil && len(d.Interfaces) > 0 {
 		var names []string
 		relayed := false
@@ -319,6 +324,7 @@ func (a *allowList) protocols() {
 	if c.vxlanEVPN() || slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.VNI != 0 }) {
 		a.add("vxlan", "%sudp dport 4789", a.notWAN())
 	}
+	a.cryptoMaps() // IPsec: crypto maps (cmap_config.go)
 	for _, ic := range c.Interfaces {
 		if w := ic.WireGuard; w != nil && w.ListenPort != 0 {
 			a.add("wireguard interface", "udp dport %d", w.ListenPort)

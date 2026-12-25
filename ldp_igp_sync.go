@@ -1,6 +1,6 @@
 package main
 
-// LDP-IGP synchronization (RFC 5443) for OSPFv2: with "mpls ldp sync" under
+// LDP-IGP synchronization (RFC 5443) for OSPFv2 (for IS-IS: isis_ldpsync.go): with "mpls ldp sync" under
 // router ospf, a link on which LDP runs keeps the maximum metric (65535) in the
 // router LSA until LDP is up across it, so traffic does not take a path whose
 // labels are missing and gets dropped or sent unlabelled.
@@ -12,6 +12,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -71,7 +72,7 @@ func (l *LDP) publishSync() {
 	ldpSyncState.Store(&st)
 }
 
-// ospfLDPSync is OSPF's side, guarded by OSPF.mu.
+// ospfLDPSync is an IGP instance's side, guarded by its lock.
 type ospfLDPSync struct {
 	since map[string]time.Time // when the interface started waiting for LDP
 	max   map[string]bool      // interfaces advertised with the maximum metric
@@ -83,29 +84,34 @@ func (o *OSPF) ldpSyncWanted(i *ospfIface, now time.Time) (bool, string) {
 	if !o.cfg.LDPSync || i.passive || i.virt != nil {
 		return false, ""
 	}
+	return o.ldps.wanted(i.ifc.Name, now)
+}
+
+// wanted is ldpSyncWanted for the interface name of any IGP.
+func (d *ospfLDPSync) wanted(name string, now time.Time) (bool, string) {
 	sp := ldpSyncState.Load()
 	if sp == nil {
 		return false, ""
 	}
-	synced, ldp := (*sp)[i.ifc.Name]
+	synced, ldp := (*sp)[name]
 	if !ldp {
 		return false, ""
 	}
 	conf := ldpSyncCfg.Load()
-	if conf != nil && conf.off[i.ifc.Name] {
+	if conf != nil && conf.off[name] {
 		return false, "LDP-IGP sync disabled on this interface"
 	}
 	if synced {
-		delete(o.ldps.since, i.ifc.Name)
+		delete(d.since, name)
 		return false, "LDP-IGP sync achieved"
 	}
-	if o.ldps.since == nil {
-		o.ldps.since = map[string]time.Time{}
+	if d.since == nil {
+		d.since = map[string]time.Time{}
 	}
-	t, ok := o.ldps.since[i.ifc.Name]
+	t, ok := d.since[name]
 	if !ok {
 		t = now
-		o.ldps.since[i.ifc.Name] = t
+		d.since[name] = t
 	}
 	if conf != nil && conf.holddown > 0 && now.Sub(t) >= conf.holddown {
 		return false, "LDP-IGP sync not achieved, holddown expired: normal metric"
@@ -121,20 +127,28 @@ func (o *OSPF) ldpSyncTick(now time.Time) {
 			max[i.ifc.Name] = true
 		}
 	}
-	if len(max) != len(o.ldps.max) || !mapsEqualBool(max, o.ldps.max) {
-		for n := range max {
-			if !o.ldps.max[n] {
-				o.log.Info("LDP not synchronized: advertising the maximum metric", "interface", n)
-			}
-		}
-		for n := range o.ldps.max {
-			if !max[n] {
-				o.log.Info("LDP synchronized: advertising the configured metric", "interface", n)
-			}
-		}
-		o.ldps.max = max
+	if o.ldps.change(max, o.log) {
 		o.dirty = true
 	}
+}
+
+// change takes over the set of waiting interfaces and reports whether it is another one.
+func (d *ospfLDPSync) change(max map[string]bool, log *slog.Logger) bool {
+	if mapsEqualBool(max, d.max) {
+		return false
+	}
+	for n := range max {
+		if !d.max[n] {
+			log.Info("LDP not synchronized: advertising the maximum metric", "interface", n)
+		}
+	}
+	for n := range d.max {
+		if !max[n] {
+			log.Info("LDP synchronized: advertising the configured metric", "interface", n)
+		}
+	}
+	d.max = max
+	return true
 }
 
 func mapsEqualBool(a, b map[string]bool) bool {

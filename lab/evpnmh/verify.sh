@@ -250,6 +250,11 @@ run_mix() {
   wait_for 30 "r1: both VTEPs again" has r1 "$V1, $V2" "show evpn l2-nh"
   bums "after all of it" "$([ "$MIX" = frr ] && echo skip)"
   balance h1
+  if [ "$MIX" = go ]; then
+    # its cable goes with the container, so only the log tells whether it was first
+    docker stop -t 20 emh-vb >/dev/null
+    check "vb is stopped: it took the server's link down before its BGP sessions" sh -c "docker logs emh-vb 2>&1 | grep 'ethernet segment left to the other'"
+  fi
 
   echo "-- configuration"
   check "va log: no errors" sh -c '! docker logs emh-va 2>&1 | grep -E "level=ERROR|panic|level=WARN.*(fdb|next hop|filter|learning)"'

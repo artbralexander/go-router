@@ -16,7 +16,7 @@ ARG VPP_VERSION=26.10-release
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
       ca-certificates curl gpg iproute2 iputils-ping ethtool frr bird2 procps wireguard-tools \
       busybox dnsutils nftables netbase conntrack isc-dhcp-client socat netcat-openbsd \
-      openssh-server openssh-client openssl >/dev/null \
+      openssh-server openssh-client openssl tcpdump >/dev/null \
  && mkdir -p /etc/apt/keyrings \
  && curl -fsSL https://packagecloud.io/fdio/release/gpgkey | gpg --dearmor >/etc/apt/keyrings/fdio.gpg \
  && echo "deb [signed-by=/etc/apt/keyrings/fdio.gpg] https://packagecloud.io/fdio/release/ubuntu/ noble main" >/etc/apt/sources.list.d/fdio.list \

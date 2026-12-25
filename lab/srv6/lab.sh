@@ -348,6 +348,48 @@ same_sid() { local s=$(sid r1 End.DT46 'vrf red'); echo "now $s, before $S1"; [ 
 wait_for 60 "after a crash the daemon has the same SID" same_sid
 wait_for 60 "and traffic works" is a1 10.2.0.2 a2
 refute "and the border" seen a1 10.66.6.6 shoot x 10.1.0.2 encap seg6 mode encap segs $S1 via 192.0.2.1 dev e0
+
+section "IPv6 in a topology of its own (RFC 5120), with FRR"
+for r in r1 p r3; do conf $r "router isis" "address-family ipv6" "multi-topology" >/dev/null 2>&1; done
+vtysh -N r2 -c "configure terminal" -c "router isis 1" -c "topology ipv6-unicast" >/dev/null 2>&1
+lsp() { G $1 "show isis database detail" | awk -v n="$2.00-00" 'index($0,".00-00"){on=index($0,n)} on' | tee /tmp/has; }
+mt_ours() { lsp p r1 >/dev/null; grep -q "SRv6 Locator: fc00:0:1::/48 .* in ipv6-unicast" /tmp/has && [ "$(grep -c 'SRv6 Locator' /tmp/has)" = 1 ] && grep -A1 "MT Reachability: p" /tmp/has | grep -q "SRv6 adjacency SID" && [ "$(grep -c 'SRv6 adjacency SID' /tmp/has)" = 1 ] || { cat /tmp/has; return 1; }; }
+wait_for 30 "r1's locator and End.X SID are in the IPv6 topology, and nowhere else" mt_ours
+wait_for 60 "r1: route to FRR's locator" has r1 "show ipv6 route" "^i.*fc00:0:2::/48"
+wait_for 30 "FRR: route to r1's locator" fhas "show ipv6 route isis" "fc00:0:1::/48"
+echo "FRR's LSP:"; lsp r1 r2 | grep -iE "srv6|MT"
+wait_for 60 "traffic: r1 -> FRR" is a1 10.2.0.2 a2
+wait_for 30 "FRR -> r1" is a2 10.1.0.2 a1
+wait_for 30 "r1 -> r3, IPv6" is a1 fd03::2 a3
+refute "the border: x at r1 to FRR's red SID" seen a2 10.66.6.6 shoot x 10.2.0.2 encap seg6 mode encap segs $(N r1 ip route show vrf red 10.2.0.0/24 | grep -oE 'dst fc00:0:2:[0-9a-f:]+' | cut -d' ' -f2 | head -1) via 192.0.2.1 dev e0
+
+section "graceful restart of r1 (IS-IS and BGP)"
+for r in r1 r3; do conf $r "router bgp 65000" "bgp graceful-restart" >/dev/null 2>&1; done
+conf r1 "router isis" "nsf ietf" > /tmp/c 2>&1; cat /tmp/c
+G r1 "clear ip bgp *" >/dev/null 2>&1; G r3 "clear ip bgp *" >/dev/null 2>&1; sleep 5
+wait_for 60 "traffic before it" is a1 10.3.0.2 a3
+X1=$(sid r1 End.X); S1=$(sid r1 End.DT46 "vrf red"); S3=$(sid r3 uDT46 "vrf red"); [ -n "$S3" ] || S3=$(sid r3 End.DT46 "vrf red")
+N a1 ping -i0.1 -w50 10.3.0.2 > /tmp/gr4 2>&1 & g4=$!
+N a3 ping -i0.1 -w50 fd01::2 > /tmp/gr6 2>&1 & g6=$!
+sleep 1; kill $(cat /tmp/r1.pid); wait $(cat /tmp/r1.pid) 2>/dev/null
+check "r1 is away: its red SID works" seen a1 10.66.6.6 shoot p 10.1.0.2 encap seg6 mode encap segs $S1 dev eth1
+check "and its End.X SID" seen a3 10.66.6.6 shoot p 10.3.0.2 encap seg6 mode encap segs $X1,$S3 dev eth1
+refute "and the border: x to r1's red SID" seen a1 10.66.6.6 shoot x 10.1.0.2 encap seg6 mode encap segs $S1 via 192.0.2.1 dev e0
+refute "x to r3's SID" seen a3 10.66.6.6 shoot x 10.3.0.2 encap seg6 mode encap segs $S3 via 192.0.2.1 dev e0
+start_go r1
+# as soon as the new process has written its border
+newborder() { G r1 "show version"; }
+wait_for 20 "r1 is back" newborder
+check "r3's locator is in its border from the start" sh_in r1 "nft list table inet bgprouter_srv6 | tee /tmp/has | grep -q fcbb:bb00:3:"
+check "the End.X SID too" [ "$(sid r1 End.X)" = "$X1" ]
+refute "x to r3's SID during the restart" seen a3 10.66.6.6 shoot x 10.3.0.2 encap seg6 mode encap segs $S3 via 192.0.2.1 dev e0
+wait $g4 $g6; tail -3 /tmp/gr4; tail -3 /tmp/gr6
+lost() { awk '/packets transmitted/{print $1-$4}' $1; }
+check "r1 -> r3, IPv4: at most 3 of 500 pings lost" sh -c "[ \"$(lost /tmp/gr4)\" -le 3 ]"
+check "r3 -> r1, IPv6: at most 3 of 500 pings lost" sh -c "[ \"$(lost /tmp/gr6)\" -le 3 ]"
+check "r1 -> r3 after it" is a1 10.3.0.2 a3
+check "r1 -> FRR after it" is a1 10.2.0.2 a2
+for l in "router bgp 65000|no bgp graceful-restart" "router isis|no nsf ietf"; do conf r1 "${l%|*}" "${l#*|}" >/dev/null 2>&1; done
 kill $(cat /tmp/r1.pid); wait $(cat /tmp/r1.pid) 2>/dev/null
 check "a clean stop leaves no SID" sh_in r1 "! ip link show srv6 2>/dev/null && ! ip -6 rule | grep -q 1000320 && ! nft list tables | grep -q bgprouter_srv6"
 

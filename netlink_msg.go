@@ -20,6 +20,8 @@ const (
 	rtaDst       = 1
 	rtaOif       = 4
 	rtaGateway   = 5
+	rtaMetrics   = 8
+	rtaxMTU      = 2 // inside rtaMetrics
 	rtaMultipath = 9
 	rtaTable     = 15
 	rtaVia       = 18
@@ -125,6 +127,9 @@ func routeMsg(typ uint16, r *Route, table uint32) []byte {
 		return body // a discard route has no next hop; the delete must name the type too
 	}
 	if typ == rtmNewRoute {
+		if m := routeMTU(r); m != 0 { // macsec_mtu.go
+			body = rtattr(body, rtaMetrics|nlaFNested, rtattr(nil, rtaxMTU, nlU32(uint32(m))))
+		}
 		nh := r.NextHop.Unmap()
 		if r.Prefix.Addr().Is6() && nh.Is4() {
 			// IPv6 prefix via an IPv4 next hop (EVPN type-5 VTEP): IPv6 rejects

@@ -162,8 +162,9 @@ also comes back through the tunnel, and learning would move the server there.
 it has routes, and the server would send into a hole. So the member links stay down for
 `delay-restore time` after the daemon starts, and all are taken down when no tracked uplink is
 left. When the daemon stops and another VTEP can serve the segment, it takes the links
-down first. A short `delay-restore` speeds up the return, but must be longer than BGP
-needs to converge.
+down first, before it closes its BGP sessions. This is also so when BGP restarts
+gracefully: the devices of EVPN do not outlive the daemon, unlike the kernel's routes. A
+short `delay-restore` speeds up the return, but must be longer than BGP needs to converge.
 
 ## Single-active segments
 

@@ -230,6 +230,7 @@ func (k *guardKernel) Listen(port string, own bool, fn func(tagged bool, tci uin
 	if err != nil {
 		return nil, err
 	}
+	s.onPort(port)
 	go guardRead(s, own, fn)
 	return &guardSock{s}, nil
 }
@@ -254,6 +255,9 @@ func guardRead(s *sockFD, own bool, fn func(tagged bool, tci uint16, frame []byt
 		}
 		ll, ok := from.(*syscall.SockaddrLinklayer)
 		if !ok || (ll.Pkttype == syscall.PACKET_OUTGOING) != own {
+			continue
+		}
+		if s.port != "" && portRefuses(s.port, oob[:oobn]) {
 			continue
 		}
 		tagged, tci := false, uint16(0)

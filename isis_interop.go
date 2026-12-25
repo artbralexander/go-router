@@ -15,9 +15,9 @@ const (
 // LSP: narrow TLVs carry at most 63, and with both styles the lower value counts.
 func (s *ISIS) linkMetric(c *isisCircuit) uint32 {
 	if s.style != "wide" {
-		return min(c.metric, 63)
+		return min(s.circMetric(c), 63)
 	}
-	return c.metric
+	return s.circMetric(c)
 }
 
 func isisPathMetric(a, b uint32) uint32 {

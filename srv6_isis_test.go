@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/hex"
+	"fmt"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -198,5 +201,235 @@ func TestSRv6ISISOffByDefault(t *testing.T) {
 	f2, i2 := with.ownTLVs(with.lv[2])
 	if string(slices.Concat(append(f1, i1...)...)) != string(slices.Concat(append(f2, i2...)...)) {
 		t.Error("the LSP changed")
+	}
+}
+
+// srv6ISISNode gives an instance in memory a runtime with one locator.
+func srv6ISISNode(t *testing.T, r *isisRouter, loc string) *srv6Node {
+	w := srv6TestWant()
+	w.Locators, w.VRFs, w.Domain = []srv6Loc{testLoc("A", loc, false)}, nil, []string{"eth0", "eth1"}
+	node, f := testSRv6(t, w)
+	f.links["eth1"] = srv6Link{Index: 77, MTU: 1500, Up: true}
+	r.s.srv6 = func() *srv6Node { return node }
+	r.s.cfg.SRv6Locators = []string{"A"}
+	node.subscribe(r.s.srv6Changed)
+	return node
+}
+
+// With multi-topology the locators are in the topology of IPv6, and so are the End.X SIDs
+// (RFC 9352 section 8); routes to them go around a link without IPv6.
+func TestSRv6ISISMultiTopology(t *testing.T) {
+	for _, mode := range []string{"", "on", "transition"} {
+		t.Run(orStr(mode, "off"), func(t *testing.T) {
+			t.Parallel()
+			n, r := mtTriangle(t, "", mode, mode, mode)
+			for i := range r {
+				go srv6ISISNode(t, r[i], fmt.Sprintf("fc00:0:%d::/48", i+1)).Run(n.ctx)
+			}
+			n.start()
+			if mode == "on" {
+				wantRoute(t, r[0], "fc00:0:2::/48", "fe80::3")
+				if x, _ := r[0].route("fc00:0:2::/48"); x.Metric != 20 {
+					t.Errorf("metric %d", x.Metric)
+				}
+			}
+			wantRoute(t, r[0], "fc00:0:3::/48", "fe80::3")
+			mts := map[string][]uint16{"": {0}, "on": {mtIPv6}, "transition": {0, mtIPv6}}[mode]
+			var r3 isisSRv6Node
+			eventually(t, 20*time.Second, "r3's SIDs at r1", func() bool {
+				for _, x := range r[0].s.SRv6Status() {
+					if r3 = x; x.Name == "r3" && len(x.Adj) == 2 && len(x.Locators) == len(mts) {
+						return true
+					}
+				}
+				return false
+			})
+			for _, l := range r3.Locators {
+				if !slices.Contains(mts, l.MT) || len(l.SIDs) != 1 {
+					t.Errorf("locator %+v", l)
+				}
+			}
+			// which TLV each SID is in
+			r[0].s.mu.Lock()
+			defer r[0].s.mu.Unlock()
+			sids := map[uint8]int{}
+			for id, l := range r[0].s.lv[2].lsdb {
+				if sysOfLSP(id) != r[2].s.sys {
+					continue
+				}
+				text := strings.Join(r[0].s.describeLSP(l), "\n")
+				if mode == "on" && !strings.Contains(text, "SRv6 Locator: fc00:0:3::/48 (Metric: 0, Algorithm: 0) in ipv6-unicast") {
+					t.Error(text)
+				}
+				if want := 2 * len(mts); strings.Count(text, "SRv6 adjacency SID") != want {
+					t.Errorf("want %d End.X lines:\n%s", want, text)
+				}
+				for _, x := range parseTLVs(l.raw[27:]) {
+					if x.t == tlvExtISReach || x.t == tlvMTISReach {
+						i := &isisSRv6Info{}
+						i.add([]tlv{x}, r[0].s.name)
+						sids[x.t] += len(i.Adj)
+					}
+				}
+			}
+			want := map[uint8]int{}
+			for _, mt := range mts {
+				want[map[uint16]uint8{0: tlvExtISReach, mtIPv6: tlvMTISReach}[mt]] = 2
+			}
+			if sids[tlvExtISReach] != want[tlvExtISReach] || sids[tlvMTISReach] != want[tlvMTISReach] {
+				t.Errorf("End.X SIDs per TLV: %v, want %v", sids, want)
+			}
+		})
+	}
+}
+
+// A locator in the IPv6 topology's locator TLV alone gives a route with multi-topology.
+func TestSRv6ISISLocatorOnlyMT(t *testing.T) {
+	ni := &isisNodeInfo{srv6: &isisSRv6Info{Locators: []isisLocator{{Prefix: pfx("fc00:0:4::/48"), Metric: 3, MT: mtIPv6}, {Prefix: pfx("fc00:0:5::/48"), MT: 7}}}}
+	s, _ := isisRig(t, "wide", 10)
+	node, _ := testSRv6(t, srv6TestWant())
+	s.srv6 = func() *srv6Node { return node }
+	s.srv6Learn(s.lv[2], map[isisNode]*isisNodeInfo{{0, 0, 0, 0, 0, 9}: ni})
+	if len(ni.prefixes) != 0 || len(ni.mt.prefixes) != 1 || ni.mt.prefixes[pfx("fc00:0:4::/48")].metric != 3 {
+		t.Errorf("%+v", ni)
+	}
+	node.sync()
+	if b := node.state().Border; !slices.Contains(b, pfx("fc00:0:5::/48")) { // still a part of the domain
+		t.Errorf("border %v", b)
+	}
+}
+
+// Through a graceful restart of IS-IS the neighbors have one and the same End.X SIDs, and
+// the restarting router has them in its kernel before IS-IS says anything.
+func TestSRv6ISISGracefulRestart(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	var r2s []*srv6Node
+	started := make(chan int, 2)
+	g := newGRRig(t, "", true, func(host string, r *isisRouter) {
+		r.v6("eth0", "fe80::"+host[1:])
+		if host != "r2" {
+			return
+		}
+		r.v6("eth1", "fe80::2")
+		node := srv6ISISNode(t, r, "fc00:0:2::/48")
+		file := fmt.Sprintf("%s/%d", dir, len(r2s))
+		node.resume(file, &Config{ISIS: r.s.cfg})
+		node.sync()
+		n := 0
+		for _, x := range node.state().SIDs {
+			if x.Iface != "" && x.Installed {
+				n++
+			}
+		}
+		started <- n
+		r2s = append(r2s, node)
+		ctx, stop := context.WithCancel(context.Background())
+		t.Cleanup(stop)
+		go node.Run(ctx)
+	})
+	if n := <-started; n != 0 {
+		t.Errorf("%d End.X SIDs without neighbors", n)
+	}
+	seen := func() (out []netip.Addr) {
+		for _, x := range g.r1.s.SRv6Status() {
+			if x.Name == "r2" && x.Level == 1 {
+				for _, e := range x.Adj {
+					out = append(out, e.SID)
+				}
+			}
+		}
+		return out
+	}
+	eventually(t, 20*time.Second, "r2's End.X SIDs at r1", func() bool { return len(seen()) == 2 })
+	was := seen()
+	eventually(t, 10*time.Second, "the file for the next process", func() bool {
+		b, _ := os.ReadFile(dir + "/0")
+		return strings.Count(string(b), `"Key"`) == 2 && os.WriteFile(dir+"/1", b, 0o600) == nil
+	})
+	changed := make(chan []netip.Addr, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if now := seen(); !slices.Equal(now, was) {
+				changed <- now
+				return
+			}
+		}
+	}()
+	r2, _ := g.restart(true)
+	if n := <-started; n != 2 {
+		t.Errorf("%d End.X SIDs at the start of the new process, want 2", n)
+	}
+	wantRoute(t, r2, "3.3.3.3/32", "10.0.23.3")
+	<-done
+	select {
+	case now := <-changed:
+		t.Errorf("r1 saw %v, before %v", now, was)
+	default:
+	}
+}
+
+// What a process leaves for the next one: the border and the SIDs of the adjacencies.
+func TestSRv6Handover(t *testing.T) {
+	file := t.TempDir() + "/api.sock.srv6-domain"
+	conf := &Config{ISIS: &ISISConfig{NET: "49.0001.0000.0000.0002.00", SRv6Locators: []string{"A"}}}
+	adj := []srv6Adj{{Iface: "eth0", Neighbor: ip("fe80::9"), Key: "000000000001"}}
+	first, _ := testSRv6(t, srv6TestWant())
+	first.resume(file, conf)
+	first.setAdjacencies("isis", []string{"A"}, adj)
+	first.setRemote("isis", []netip.Prefix{pfx("fc00:0:3::/48")})
+	first.setRemote("bgp", []netip.Prefix{pfx("fc00:0:4:40::/128")})
+	first.sync()
+	sid := func(n *srv6Node) (a netip.Addr) {
+		for _, x := range n.state().SIDs {
+			if x.Iface != "" && x.Installed {
+				a = x.SID
+			}
+		}
+		return a
+	}
+	was := sid(first)
+	if !was.IsValid() {
+		t.Fatal("no End.X SID")
+	}
+	first.stop(true)
+
+	next, f := testSRv6(t, srv6TestWant())
+	now := time.Now()
+	next.now = func() time.Time { return now }
+	next.resume(file, conf)
+	next.sync()
+	if sid(next) != was {
+		t.Errorf("End.X %v, was %v", sid(next), was)
+	}
+	for _, p := range []string{"fc00:0:3::/48", "fc00:0:4:40::"} {
+		if !strings.Contains(f.guard, p) {
+			t.Errorf("%s is not behind the border:\n%s", p, f.guard)
+		}
+	}
+	next.setRemote("isis", nil) // IS-IS starts to learn: nothing is taken away yet
+	next.sync()
+	if !strings.Contains(f.guard, "fc00:0:3::/48") {
+		t.Error("the border opened during the restart")
+	}
+	now = now.Add(srv6RestartHold + time.Second)
+	next.sync()
+	if strings.Contains(f.guard, "fc00:0:3::/48") {
+		t.Error("the old locators stay for ever")
+	}
+	// another locator in IS-IS: its adjacencies come from IS-IS alone
+	next.setRemote("isis", []netip.Prefix{pfx("fc00:0:3::/48")})
+	next.saveHandover()
+	other, f := testSRv6(t, srv6TestWant())
+	other.resume(file, &Config{ISIS: &ISISConfig{NET: "49", SRv6Locators: []string{"U"}}})
+	other.sync()
+	if sid(other).IsValid() || !strings.Contains(f.guard, "fc00:0:3::/48") {
+		t.Errorf("%v\n%s", sid(other), f.guard)
+	}
+	other.stop(false)
+	if _, err := os.Stat(file); err == nil {
+		t.Error("a full stop leaves the file")
 	}
 }

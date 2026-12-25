@@ -67,6 +67,7 @@ func fhrpSocket(dev *net.Interface, filter []syscall.SockFilter, multicast ...ne
 		syscall.Close(fd)
 		return -1, err
 	}
+	_ = wantMark(fd) // for portRecvfrom
 	return fd, nil
 }
 

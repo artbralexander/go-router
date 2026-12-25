@@ -5,7 +5,8 @@ Route-based IPsec tunnels to other vendors' routers, other companies and cloud V
 profile NAME`. Such a tunnel is an interface like any other: static routes, BGP, OSPF,
 the firewall, NAT, QoS and VRFs work on it. The same `tunnel protection` line encrypts
 [GRE tunnels and DMVPNs](#gre-and-dmvpn), and laptops and phones can
-[connect to the router](#remote-access). The commands are those of Cisco IOS.
+[connect to the router](#remote-access). For peers that want policy-based IPsec there are
+[crypto maps](#crypto-maps). The commands are those of Cisco IOS.
 Nothing is on by default.
 
 > **This implementation has had no external security review.** IKEv2 (RFC 7296) is
@@ -19,6 +20,7 @@ Nothing is on by default.
 - [What is and is not protected](#what-is-and-is-not-protected)
 - [Commands](#commands)
 - [GRE and DMVPN](#gre-and-dmvpn)
+- [Crypto maps](#crypto-maps)
 - [Remote access](#remote-access)
 - [Certificates](#certificates)
 - [NAT, MTU and fragments](#nat-mtu-and-fragments)
@@ -76,8 +78,8 @@ the initiator sends in IKE_AUTH.
 
 **Not protected:**
 
-- What you do not route into the tunnel. IPsec here is a matter of routing, not a policy
-  on addresses: a packet for the far network that another route wins is sent in clear.
+- What you do not route into the tunnel. A tunnel interface is a matter of routing, not a
+  policy on addresses (a [crypto map](#crypto-maps) is): a packet for the far network that another route wins is sent in clear.
 - Traffic between the router and its LANs, and at the far end behind the peer.
 - Earlier recordings, if a session's keys leak while it runs. A finished IKE SA's keys
   are gone (every IKE SA has a fresh Diffie-Hellman exchange), and `set pfs` gives each
@@ -311,6 +313,214 @@ all routers of a DMVPN.
 A Linux peer needs no XFRM interface for this: strongSwan with `mode = transport` and
 `local_ts = dynamic[gre]`, `remote_ts = dynamic[gre]`, and an ordinary `ip tunnel add ...
 mode gre` device.
+
+## Crypto maps
+
+A crypto map is the older way to use IPsec: an access list on the outside interface says
+which packets are encrypted, and there is no tunnel interface. Use one when the peer wants
+it, a "policy-based" VPN with single networks as traffic selectors: many firewalls, older
+routers and partner companies do. Between two routers of your own prefer a
+[tunnel interface](#a-tunnel-in-ten-lines): routing, the firewall and monitoring see it.
+
+```
+ip access-list extended TO-PARTNER
+ permit ip 10.1.0.0 0.0.255.255 10.2.0.0 0.0.255.255
+!
+crypto ipsec transform-set GCM esp-gcm 256
+!
+crypto map VPN 10 ipsec-isakmp
+ match address TO-PARTNER
+ set peer 198.51.100.1
+ set transform-set GCM
+ set ikev2-profile PARTNER
+ reverse-route static
+!
+interface eth0
+ ip address 192.0.2.1 255.255.255.0
+ crypto map VPN
+```
+
+The keyring and `crypto ikev2 profile PARTNER` are those of the example at the top. The
+peer needs the mirrored list: its source is your destination.
+
+**Only IKEv2 exists.** `ipsec-isakmp` is the IOS keyword for "with a key exchange"; every
+entry needs `set ikev2-profile`. `crypto isakmp` (IKEv1) is refused with a message that
+says so, and a peer that has only IKEv1 cannot be connected.
+
+### Commands of an entry
+
+| Command | Default | Meaning |
+|---|---|---|
+| `match address LIST` | | An `ip access-list extended`, or `ipv6 access-list` for a `crypto map ipv6`. Permit: encrypt. Deny: not by this entry, look at the next ones |
+| `set peer ADDRESS [default]` | | Repeat it for more peers. They are tried in order, the default one first |
+| `set ikev2-profile NAME` | | Who the peer is, and the key or certificate |
+| `set transform-set NAME...` | `esp-gcm 256`, then `esp-aes 256 esp-sha256-hmac` | As in an [IPsec profile](#transform-sets-and-the-ipsec-profile) |
+| `set pfs groupN` | off | A Diffie-Hellman exchange for each rekeyed SA |
+| `set security-association lifetime seconds N`, `kilobytes N` | 3600, no limit | |
+| `set security-association idle-time N` | never | Delete SAs that carried nothing for so long |
+| `set security-association replay window-size N`, `replay disable` | 1024 | |
+| `reverse-route [remote-peer NEXTHOP] [static]` | off | A route to the far network through the peer, while there is an SA, or always (`static`). `set reverse-route distance N` and `tag N` |
+| `responder-only` | off | Never begin. An extension: IOS has it in the IPsec profile only |
+| `description TEXT` | | |
+
+`crypto map [ipv6] NAME SEQ ipsec-isakmp` makes an entry; on the interface,
+`crypto map NAME` is for IPv4 and `ipv6 crypto map NAME` for IPv6 traffic. An interface has at
+most one of each. IPv6 traffic is carried over IPv6, IPv4 over IPv4.
+`crypto map NAME local-address Loopback0` uses that interface's address for IKE and ESP;
+the interfaces that have the map then share the SAs, so either can carry the traffic.
+
+An entry works as soon as it is complete. While it lacks a peer or a profile, `show crypto
+map` and the log say so, and **what its list permits is dropped**. Without `match address`
+an entry does nothing. A list, a transform set or a profile that is named must exist.
+
+### Which packets
+
+The entries are tried by sequence number, the lines of a list in order, and the first
+permit decides. As on IOS, a `deny` line exempts traffic from its entry only; the later
+entries are still tried, and what no entry permits is sent as it is.
+
+- Each permit line is a pair of ESP SAs of its own. The entries for one peer share one IKE
+  SA, and therefore need the same IKEv2 profile.
+- Lines may name networks, hosts, object groups with fixed addresses, a protocol, and for
+  TCP and UDP `eq PORT`. IPsec cannot select port ranges, ICMP types, `established`,
+  rate limits, time ranges or names, so a list with such a line is refused.
+- **A peer may narrow.** If its list is smaller, the SA is for the common part, and a
+  packet outside it asks for another SA. If the peer has none for it, it is dropped.
+  The line then waits before it asks again, 5 seconds at first and up to 30, so that such
+  packets do not fill the router with SAs. A new host behind that line may wait as long
+  for its SA, while the SAs that exist go on. Make the two lists equal to avoid it.
+- Neighbor discovery (IPv6) and the router's own IKE and ESP are never encrypted by a map.
+- `permit ip any any` works, but puts everything that leaves by the interface into the
+  tunnel, the router's own DNS, NTP and BGP too. Use a tunnel interface for that.
+
+**The SAs are made on demand**: the first packet starts the negotiation and is dropped
+(TCP and ping send again; expect to lose the first one or two packets). Nothing is
+negotiated while there is no traffic.
+
+### Nothing leaves in clear
+
+What a list permits leaves encrypted by that interface or not at all: before the first SA,
+while the peer is down, when negotiation fails, while the configuration changes, and while
+the daemon restarts, was killed or is being upgraded. Two things see to it independently:
+
+- the kernel's IPsec policies, which drop a packet they have no SA for;
+- the nftables table `inet bgprouter_cmap`, which drops on the interface whatever the
+  policies should have taken and did not. It is loaded before the interfaces come up.
+
+In the other direction, packets that should have been encrypted and arrive in clear by that
+interface are dropped as well.
+
+**What this does not cover:**
+
+- **Another way out.** A map protects its interface. If the route to the far network leads
+  out of another interface without a map, the packets leave there in clear, as on IOS.
+  Put the map on every way out (with `local-address`), use `reverse-route static`, or add a
+  discard route: `ip route 10.2.0.0 255.255.0.0 Null0 250`. While the daemon restarts, guards
+  ([below](#when-it-is-not-up)) stand behind the routes of `reverse-route static`.
+- Removing the map, the entry or the line, or `no match address`: that is your decision
+  not to protect the traffic.
+- A full stop (`rc-service bgprouter stop`) removes everything.
+
+### NAT, firewall, routing and VRFs
+
+- **NAT comes first, then the map**, as on IOS: the list sees the addresses after NAT.
+  With `ip nat inside source list ... overload` on the same interface, exempt the VPN's
+  traffic, or its translated source matches no list and leaves for the Internet:
+
+  ```
+  ip access-list extended NAT
+   deny ip 10.1.0.0 0.0.255.255 10.2.0.0 0.0.255.255
+   permit ip 10.1.0.0 0.0.255.255 any
+  !
+  ip nat inside source list NAT interface eth0 overload
+  ```
+
+  To hide your network from the partner, translate on purpose and permit the
+  translated addresses in the map's list.
+- **Firewall.** Decrypted packets arrive by the outside interface: its inbound access group
+  or zone sees them with their inner addresses. The filters see packets to the peer
+  before encryption. IKE and ESP from the peers are let in by themselves under
+  `input-policy drop`; for a dynamic map from anywhere.
+- **Routing and [PBR](policy-routing.md)** choose the interface before the map looks at the
+  packet. The far network needs a route that leads out there; the default route will do.
+- **VRFs.** The interface, its `local-address` and the inside must be in the same VRF. For
+  an outside in a VRF of its own use a tunnel interface.
+- **Tunnel interfaces** with `tunnel protection`, GRE and DMVPN keep their SAs, on the same
+  outside interface too. A map and a tunnel cannot have the same peer from the
+  same local address: the router could not tell whose IKE message it is, and refuses that.
+- **MTU.** There is no interface with an MTU of its own. Packets that do not fit after
+  encryption are answered with "fragmentation needed" if DF is set. Use `ip tcp
+  adjust-mss 1360` on the *inside* interface if connections stall.
+- Hardware offload of flows and the NAT64 fast path are off on such an interface, since
+  both would go around IPsec.
+- With `dataplane vpp` the port is in kernel mode: "crypto map (IPsec runs in the
+  kernel)" in `show dataplane`.
+
+### Several peers
+
+`set peer` more than once is for one far network behind two routers. One is used at a
+time. If it does not answer three times (about 15 seconds), or dead peer detection
+(`dpd` in the profile) finds it gone, the next one is tried, in a circle. A peer
+that connects by itself becomes the one in use. Once the entry's SAs are gone and nothing
+is waiting, it returns to the default peer, or the first.
+
+### Dynamic crypto maps
+
+For peers whose address is not known, a template without `set peer`:
+
+```
+crypto dynamic-map ROAMING 10
+ match address BRANCHES
+ set ikev2-profile BRANCHES
+ reverse-route
+!
+crypto map VPN 65000 ipsec-isakmp dynamic ROAMING
+```
+
+The router only answers. Every peer that the profile accepts gets SAs for the networks it
+asks for, as far as the list permits them, and `reverse-route` makes routes to them. What
+the list permits and no peer has is dropped. Give it the highest sequence number.
+
+- **Any accepted peer can ask for any network the list permits** that nobody has. The first
+  peer keeps it until it is gone; the same identity from a new address takes it over. If
+  the peers do not trust each other, write one entry with a narrow list and a profile for
+  each, as far as their addresses are known, or use [tunnels](#gre-and-dmvpn).
+- All entries of the dynamic maps of an interface need the same IKEv2 profile, and only one
+  thing per local address can accept unknown peers: a dynamic map, a multipoint GRE tunnel
+  or a Virtual-Template.
+
+### Transport mode
+
+`mode transport` in the transform set applies where the SA's two ends are the traffic's:
+two single hosts, being the router's and the peer's own addresses, without NAT between
+them. Everything else uses tunnel mode. `mode transport require` drops what cannot.
+
+### Seeing what happens
+
+`show crypto map [interface IF | tag NAME]` has each entry with its list, the peer in use
+and the state of every pair of networks:
+
+```
+Crypto Map IPv4 "VPN" 10 ipsec-isakmp
+        Peer = 198.51.100.1
+        IKEv2 Profile: PARTNER
+        Extended IP access list TO-PARTNER
+            permit ip 10.1.0.0 0.0.255.255 10.2.0.0 0.0.255.255
+        Current peer: 198.51.100.1
+        Security association lifetime: 3600 seconds
+        PFS (Y/N): N
+        Transform sets={ GCM: { esp-gcm 256 } }
+        Reverse Route Injection Enabled (static)
+        Traffic 10.1.0.0/16 to 10.2.0.0/16: UP, 1 SAs, peer 198.51.100.1, packets in 41 out 44
+        Interfaces using crypto map VPN:
+                eth0
+        Local address: 192.0.2.1 (eth0)
+```
+
+`DOWN` is normal without traffic. `NEGOTIATING` that stays: `show crypto session` has the
+last error. `clear crypto sa map NAME` and `clear crypto sa peer ADDRESS` delete SAs.
+Packets dropped by the nftables shield are counted in `nft list table inet
+bgprouter_cmap`; those without an SA in `/proc/net/xfrm_stat` (`XfrmOutPolBlock`).
 
 ## Remote access
 
@@ -579,7 +789,9 @@ or contents.
 | `AUTHENTICATION_FAILED` from the peer | the key, and which identity the peer expects (`identity local`). The peer's log says which |
 | "the pre-shared key of the peer is wrong" | the key here |
 | "the peer's identity ... does not match the profile" | `match identity remote` |
-| `TS_UNACCEPTABLE` | the peer is policy-based: it wants single networks as traffic selectors, which is [missing](#what-is-missing) |
+| `TS_UNACCEPTABLE` | the peer is policy-based: it wants single networks as traffic selectors. Use a [crypto map](#crypto-maps). With one: the lists of the two ends have nothing in common for this packet |
+| "no access list of the crypto map permits any of the traffic" | the peer asks for networks that no list here permits; the message has them |
+| "the peer narrowed ... to several networks" | the peer has more than one network inside one line here: write a line for each |
 
 The firewall lets UDP 500, UDP 4500 and ESP in from the tunnel destinations by itself when
 `input-policy drop` is set, and from anywhere to the source of a Virtual-Template. Traffic inside the tunnel is subject to the firewall like that
@@ -635,6 +847,23 @@ itself. Other vendors are untested.
   precedence. Reqids and priorities start with 0x42, by which the daemon finds its own.
   The kernel takes policies with equal selectors for one, whatever their priorities, so
   the shield also sets the selector's user field, which nothing matches against.
+- **Crypto maps** ([cmap_box.go](../cmap_box.go), [ike_cmap.go](../ike_cmap.go),
+  [xfrm_cmap.go](../xfrm_cmap.go), [cmap_shield.go](../cmap_shield.go)): the lists of all
+  entries become one ordered list of boxes (two prefixes, protocol, ports). A deny line
+  repeats the later entries' boxes inside itself, since a policy cannot say "go on". That
+  list makes the outbound policies, which are bound to the interface by the selector's
+  `ifindex` and find their SAs by reqid, and the nftables shield. Inbound, the kernel does
+  not know the interface when it looks for a policy, so there is one that accepts anything
+  with or without ESP, per IP version; each SA's own selector limits what comes out of
+  it, and the shield refuses what should have come encrypted. The kernel's acquire
+  messages start the negotiation. The kernel remembers a request for 30 s and sends no
+  second one for the same reqid and peer meanwhile, so the reqids start at a random number
+  with each start of the daemon: what the previous one left does not delay the first
+  traffic after a restart. The kernel does not look at policies bound to an interface for
+  IPv6 packets of the router itself, so an nftables route hook flips a bit in their mark
+  (0x80000000), which makes it route them again, and then it does. IKE's sockets bypass all
+  policies. Priorities start with 0x43. A list with ports has fragments reassembled by
+  connection tracking, since only the first has the ports.
 - **IPv6 GRE keys are not used inbound.** When an extension header precedes GRE (Linux adds
   one, the encapsulation limit), Linux 6.6 reads the key of the policy lookup from the
   wrong place. A shield for one key let clear GRE with such a header in; the kernel test
@@ -656,6 +885,7 @@ itself. Other vendors are untested.
   with both virtual CPUs on one core, which makes the window as wide as it gets: deleting
   the old SA right after adding the new one lost 1940 packets in 8000 swaps; deleting it
   50 ms later lost none in 8000 swaps and 7 million packets.
+  The second starts again if a still newer SA comes, from the next IKE SA for example.
 - **The outer packet has mark 0**, so rules for policy routing or multi-WAN that mark the
   inner packet do not route the outer one.
 - An SA in the kernel expires five minutes after its lifetime even without a daemon.
@@ -667,7 +897,9 @@ itself. Other vendors are untested.
 
 - Protection of the other tunnel modes (`ipip`, `ipv6ip`, `ethernet gre`, VXLAN), and of
   GRE over IPv6 as a multipoint tunnel.
-- Policy-based tunnels (single networks as traffic selectors).
+- For crypto maps: IKEv1, an inside in another VRF than the outside, IPv4 traffic over IPv6
+  peers and the reverse, port ranges, a host name as the peer, several networks in one SA
+  (`set security-policy limit`, `level per-host`), GDOI.
 - For remote access: MOBIKE (a client that changes networks connects anew), the router as a
   client, accounting (RADIUS), a fixed address per user (Framed-IP-Address), attributes per
   user from RADIUS, `route set access-list`.
