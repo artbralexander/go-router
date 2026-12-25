@@ -102,7 +102,7 @@ func (o *OSPF) grTick(now time.Time) {
 		o.grExit(why)
 		return
 	}
-	if o.grReformed(now) {
+	if !o.asking && o.grReformed(now) { // an interface that is only not open yet is not gone
 		o.grExit("adjacencies re-formed")
 	}
 }
