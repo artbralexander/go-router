@@ -92,7 +92,8 @@ func hsrpServe(ctx context.Context, r *hsrpRun) error {
 	if err := r.hold(ctx); err != nil { // standby delay
 		return err
 	}
-	if err := fhrpLinkCheck(dev, g.VRF, local); err != nil {
+	watch := &fhrpWatch{look: func() fhrpFacts { return fhrpLook(dev, r.cfg.Load().VRF, local) }}
+	if err := watch.begin(); err != nil {
 		return err
 	}
 	etherType, multicast := uint16(0x800), net.HardwareAddr{1, 0, 0x5e, 0, 0, 2}
@@ -248,7 +249,7 @@ func hsrpServe(ctx context.Context, r *hsrpRun) error {
 				e.begin(now)
 			}
 			if n > 14 {
-				if src, p, ok := hsrpPayload(buf[14:n], v2, v6); ok && src != local && (v6 || primary4OK(dev, src)) {
+				if src, p, ok := hsrpPayload(buf[14:n], v2, v6); ok && src != local && (v6 || watch.onLink(src)) {
 					if m, ok := decodeHSRP(p, v2); ok && m.group == g.ID && m.vip.Is6() == v6 {
 						m.src = src
 						if !r.authentic(now, &m, p) {
@@ -289,6 +290,7 @@ func hsrpServe(ctx context.Context, r *hsrpRun) error {
 			if err != nil {
 				return err
 			}
+			watch.took()
 			repeat = now.Add(time.Second)
 		} else if e.state != hsrpActive && l.held {
 			if err := l.release(); err != nil {
@@ -317,10 +319,10 @@ func hsrpServe(ctx context.Context, r *hsrpRun) error {
 		}
 		if !now.Before(check) {
 			check = now.Add(time.Second)
-			if err := fhrpLinkCheck(dev, g.VRF, local); err != nil {
+			if err := watch.check(); err != nil {
 				return err
 			}
-			if l.held && l.vmac != 0 && !vmacPresent(dev.Index, l.vmac) {
+			if vmac := l.vmac; l.held && vmac != 0 && watch.lost(func() bool { return vmacPresent(dev.Index, vmac) }) {
 				return fmt.Errorf("%s: the classifier for the virtual MAC is gone", dev.Name)
 			}
 		}

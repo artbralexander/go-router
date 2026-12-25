@@ -910,6 +910,9 @@ All options are in [configuration.md](configuration.md#fast-reroute).
   is a neighbor in the area the route is computed in. An external route whose AS boundary
   router is reached through several areas gets none, because a neighbor may prefer another
   area. Routes over virtual links and sham links get none either.
+- **Not before the neighbor's LSA or LSP shows its link to this router.** Until then its way
+  back through this router would not be seen. After an adjacency comes up, alternates
+  through it therefore come with the neighbor's next LSA, usually within seconds.
 - **IS-IS multi-topology:** IPv6 alternates come from the IPv6 topology with its own metrics, IPv4
   ones from the IPv4 topology. With `multi-topology transition` or without it there is one graph for both.
 - `show ip route PREFIX` prints `Backup via ...`, with `in use` after a switch. `show ip
@@ -1408,7 +1411,9 @@ VRF is noticed about a second later.
   Intervals are 10-60000 ms, the multiplier 2-255. Profiles hold shared timers; a peer
   entry overrides the profile.
 - **Clients:** `neighbor X bfd [profile P]` (also `fall-over bfd`) resets the BGP session
-  when BFD reports the peer down. `ip ospf bfd`, `ipv6 ospf bfd` and `isis bfd` watch an
+  when BFD reports the peer down. When the peer, or a `shutdown` in the profile, puts the
+  BFD session in AdminDown, BGP stays up (RFC 5882 section 4.2). Adding, changing and
+  removing it [does not reset the session](reconfiguration.md#bfd-of-a-running-neighbor). `ip ospf bfd`, `ipv6 ospf bfd` and `isis bfd` watch an
   interface's neighbors once they are Full (OSPF) or Up (IS-IS, both the IPv4 and the
   link-local IPv6 address) and drop them when BFD goes down. Clients create their BFD
   session on demand; a configured `peer` entry with the same address only sets timers.

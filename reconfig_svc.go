@@ -116,6 +116,9 @@ func (e *EVPN) Withdraw(keep []uint32) {
 		for m := range v.local {
 			e.dropLocal(v, m)
 		}
+		for m := range v.statics {
+			e.dropStatic(v, m)
+		}
 		for a, h := range v.hosts {
 			e.dropHost(v, a, h)
 		}

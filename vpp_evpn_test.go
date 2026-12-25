@@ -474,3 +474,59 @@ func TestVPPEVPNShowDataplane(t *testing.T) {
 		t.Errorf("fallback: %s", b.String())
 	}
 }
+
+// Static MACs of access ports (evpn_mobility.go): written once the port is in the domain,
+// again after VPP restarts, and gone with the port.
+func TestVPPEVPNStaticMAC(t *testing.T) {
+	d, f := evpnRig(t)
+	d.mirrorAdded = func(string) {}
+	v := &evpnVNI{vni: 10100, bridge: "br10100"}
+	dp := &vppEVPNDataplane{d: d, mac: [6]byte{2, 1, 0, 0, 0, 1}}
+	if _, up := dp.AccessPort(v, "eth2"); up {
+		t.Error("up before the domain exists")
+	}
+	if err := dp.EnsureVNI(v, src); err != nil {
+		t.Fatal(err)
+	}
+	d.sync()
+	if sw, up := dp.AccessPort(v, "eth2"); !up || sw != 2 {
+		t.Errorf("eth2: %d %v", sw, up)
+	}
+	if _, up := dp.AccessPort(v, "eth1"); up {
+		t.Error("eth1 is not in the VNI")
+	}
+	const key = "10100 02:22:00:00:00:02"
+	mac := net.HardwareAddr{2, 0x22, 0, 0, 0, 2}
+	_ = dp.AddStaticMAC(v, "eth2", mac)
+	d.sync()
+	if f.l2fib[key] != 2 {
+		t.Fatalf("not written: %v", f.l2fib)
+	}
+	// it is at another VTEP now, and comes back
+	_ = dp.DelStaticMAC(v, "eth2", mac)
+	_ = dp.AddRemoteMAC(v, mac, vtepA)
+	d.sync()
+	if a := f.vxlanSw(vtepA, 10100); a == 0 || f.l2fib[key] != a {
+		t.Errorf("at another VTEP: %v", f.l2fib)
+	}
+	_ = dp.DelRemoteMAC(v, mac, vtepA)
+	_ = dp.AddStaticMAC(v, "eth2", mac)
+	d.sync()
+	if f.l2fib[key] != 2 {
+		t.Errorf("back: %v", f.l2fib)
+	}
+	d.disconnect()
+	f2 := newFakeVPP(vppLCPPair{Phy: 1, Host: 11, HostName: "eth1"}, vppLCPPair{Phy: 2, Host: 12, HostName: "eth2"})
+	if err := d.connect(f2); err != nil {
+		t.Fatal(err)
+	}
+	d.sync()
+	if f2.l2fib[key] != 2 {
+		t.Errorf("after a restart: %v", f2.l2fib)
+	}
+	_ = dp.DelStaticMAC(v, "eth2", mac)
+	d.sync()
+	if len(f2.l2fib) != 0 {
+		t.Errorf("left behind: %v", f2.l2fib)
+	}
+}

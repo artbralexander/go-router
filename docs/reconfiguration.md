@@ -91,7 +91,8 @@ Classes:
 | BGP `network`, `redistribute`, `aggregate-address`, `maximum-paths`, best-path options | 1 | |
 | BGP timers | 1 | Used by sessions established afterwards |
 | BGP neighbor added or removed | 2 | Only that neighbor |
-| Neighbor remote AS, password, families, addresses, TTL, BFD and other session settings | 2 | Only that session |
+| Neighbor `bfd` with its mode, `strict-mode` and profile, on the neighbor or its peer group, also in VRFs and for neighbors of a listen range | 1 | Nothing: BGP sessions stay up, see [below](#bfd-of-a-running-neighbor) |
+| Neighbor remote AS, password, families, addresses, TTL and other session settings | 2 | Only that session |
 | Peer group | 2 | Neighbors that inherit a changed session setting |
 | BGP router ID, local AS, listen address, confederation, cluster ID, dampening, listen ranges, graceful restart, default local preference, `neighbor all activate` (mDNS) | 3 | The default instance; VRF BGP, EVPN, the mesh and mDNS follow it |
 | OSPF, OSPFv3 cost, priority, timers, BFD, redistribution, `maximum-paths`; OSPFv2 authentication and keys, area ranges, NSSA options, area authentication, virtual links, `summary-address` | 1 | LSAs are re-originated and SPF runs; adjacencies stay. A hello or dead interval or a key that no longer matches the neighbor drops it when the dead interval ends, as anywhere. |
@@ -136,6 +137,7 @@ and reads the session and adjacency counters on the FRR side. Four flows send a 
 | Change | What was reset | Packets lost |
 |---|---|---|
 | About 40 changes: hostname, description, static route, neighbor add and remove, redistribution, route-map, OSPF cost, IS-IS metric, BFD timers, DHCP, DNS, firewall, web UI, SSH, GRE, WireGuard interface, VRF add and remove | Nothing. No route left a kernel table, no BGP TCP connection opened or closed. | 0 |
+| BFD with strict mode added to the EVPN neighbor, removed, added again; up with FRR, its profile changed | Nothing. No BGP TCP connection opened or closed. | 0 |
 | Password on the EVPN neighbor, then removed | That BGP session | About 50 (5 s) on the two EVPN flows, 0 on the others |
 | OSPF interface in area 1 made passive and back | That adjacency | 0 |
 | IS-IS LAN circuit made point-to-point and back | The adjacencies on that circuit | 0 |
@@ -146,6 +148,24 @@ and reads the session and adjacency counters on the FRR side. Four flows send a 
 The WireGuard mesh, MPLS and LDP, PIM, rapid spanning tree, LACP, PPPoE, WAN and NAT64 are
 not part of this lab: their behaviour in the table above is by design and unit test, not
 measured under traffic.
+
+## BFD of a running neighbor
+
+- **Added:** the BFD session starts beside the BGP session. As long as it has never been up
+  it changes nothing, so the neighbor may get its `bfd` line later. From the first Up on, a
+  Down resets the BGP session as usual.
+- **`strict-mode`:** holds back only a session that is not established yet. One that is up
+  stays up while BFD comes up. Capability 74 is sent with the next OPEN.
+- **Profile:** the BFD session takes the new timers with a poll sequence and stays up. Other
+  clients of the same BFD session (OSPF, static routes) get them too; a `peer` entry under
+  `bfd` keeps its own.
+- **Mode** (`single-hop`, `multi-hop`): another BFD session starts and the old one ends.
+- **Removed:** the router says AdminDown before it drops the BFD session, unless another
+  client still uses it. For BGP on the other side this is no failure (RFC 5882 section 4.2),
+  and bgprouter treats a neighbor's AdminDown that way. FRR (seen with 10.2.1) does not:
+  it sends a Cease (BFD Down). When FRR removes its own `bfd` line, it says plain Down, which
+  looks like a failure to this router. So once BFD was up with FRR, the session is reset once
+  when either side removes it, and comes back after some seconds.
 
 ## Limitations
 

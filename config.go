@@ -102,9 +102,14 @@ type Config struct {
 	SNMP           *SNMPConfig     `json:"snmp,omitempty"`      // monitoring: snmp-server (snmp_config.go)
 	Flow           *FlowConfig     `json:"flow,omitempty"`      // monitoring: flow record/exporter/monitor (flow_config.go)
 	Users          []WebUser       `json:"users,omitempty"`     // web users without a web server (web_users.go)
+	SSHUsers       []SSHUser       `json:"ssh_users,omitempty"` // SSH users without an SSH server (ssh_users.go)
 	Metrics        *MetricsConfig  `json:"metrics,omitempty"`   // monitoring: ip http metrics (metrics.go)
 	Roles          *RolesConfig    `json:"roles,omitempty"`     // parser views, privilege levels of commands, enable secrets (roles.go)
 	AAA            *AAAConfig      `json:"aaa,omitempty"`       // AAA area: RADIUS, TACACS+, method lists (aaa_config.go)
+
+	// CLI macros: "macro name", "macro global description" (climacro.go)
+	Macros           []CLIMacro `json:"macros,omitempty"`
+	MacroDescription string     `json:"macro_description,omitempty"`
 
 	Redundancy *HAConfig  `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
 	KeyChains  []KeyChain `json:"key_chains,omitempty"` // protocols area: key chain (keychain.go)
@@ -582,9 +587,11 @@ type StaticRoute struct {
 
 // InterfaceConf holds addresses the router assigns to an interface itself.
 type InterfaceConf struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	Addresses   []string `json:"addresses,omitempty"` // CIDR, IPv4 and IPv6
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	// MacroDescription names the macros applied to the interface (climacro.go).
+	MacroDescription string   `json:"macro_description,omitempty"`
+	Addresses        []string `json:"addresses,omitempty"` // CIDR, IPv4 and IPv6
 	// NoPrimary: every IPv4 address was given as a secondary (the primary was removed). The
 	// kernel uses the first one; the next "ip address" is the primary and replaces none.
 	NoPrimary bool   `json:"no_primary,omitempty"`
@@ -669,8 +676,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("parse: %w", err)
 	}
-	c.settleUsers()   // web_users.go
-	c.numberVRFs(nil) // by position; the running router puts in its own (vrf_number.go)
+	c.settleUsers()    // web_users.go
+	c.settleSSHUsers() // ssh_users.go
+	c.numberVRFs(nil)  // by position; the running router puts in its own (vrf_number.go)
 	var err error
 	c.routerID, err = netip.ParseAddr(c.RouterID)
 	if err != nil || !c.routerID.Is4() {
@@ -753,6 +761,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateIRB(); err != nil { // EVPN gateways (evpn_irb_config.go)
 		return nil, err
 	}
+	if err := c.validateMobility(); err != nil { // moving and static MACs (evpn_mobility.go)
+		return nil, err
+	}
 	if err := c.validateEVPNInstances(); err != nil { // EVPN over MPLS (evpn_mpls_config.go)
 		return nil, err
 	}
@@ -781,10 +792,13 @@ func parseConfig(data []byte) (*Config, error) {
 			return nil, fmt.Errorf("l2: %w", err)
 		}
 	}
+	if err := c.sshPasswordPolicy(); err != nil { // system area (login.go): before the secrets are hashed
+		return nil, err
+	}
+	if err := checkSSHUsers(c.SSHUsers); err != nil { // ssh_users.go
+		return nil, fmt.Errorf("ssh: %w", err)
+	}
 	if c.SSH != nil {
-		if err := c.sshPasswordPolicy(); err != nil { // system area (login.go): before the secrets are hashed
-			return nil, err
-		}
 		if err := c.SSH.validate(); err != nil {
 			return nil, fmt.Errorf("ssh: %w", err)
 		}
@@ -833,6 +847,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validatePolicy(); err != nil {
+		return nil, err
+	}
+	if err := validateMacros(&c); err != nil { // climacro.go
 		return nil, err
 	}
 	if err := c.validateSystem(); err != nil { // system area (system.go)

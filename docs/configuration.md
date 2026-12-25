@@ -1480,6 +1480,17 @@ router bgp 65001
   network ...
   redistribute connected|static [route-map NAME]
   advertise l2vpn evpn                  ! exchange type 5 routes with MPLS labels (evpn-mpls.md)
+  export-gateway-ip                     ! name the route's next hop in its type 5 route (vrf-vpn.md)
+ exit-address-family
+ !
+ address-family l2vpn evpn
+  enable-resolve-overlay-index          ! route to the gateway named in type 5 routes (vrf-vpn.md)
+  neighbor 192.0.2.2 peer-type fabric-external ! a neighbor in another fabric (border gateway, vrf-vpn.md)
+  import vpnv4 unicast re-originate     ! send the VRFs' MPLS VPN routes into the fabric (vpnv6: IPv6)
+  domain identifier 65001:1             ! our fabric in D-PATH; "... remote": the other fabrics
+ address-family vpnv4
+  import l2vpn evpn re-originate        ! send the VRFs' EVPN routes into the MPLS VPN (also in vpnv6)
+  domain identifier 65001:3             ! the MPLS VPN in D-PATH
  exit-address-family
 ```
 
@@ -3826,6 +3837,16 @@ l2vpn evpn
   default-gateway advertise          ! the same, as the gateway of VTEPs that only bridge
 ```
 
+Addresses that move, and one that never does ([evpn.md](evpn.md#mac-moves)):
+
+```
+l2vpn evpn
+ mac duplication limit 5 time 180 [freeze 180|permanent]   ! the defaults
+ ip duplication limit 5 time 180 [freeze 180|permanent]
+ vni 10100
+  mac-address static 0200.0000.00aa interface eth1         ! sticky in its type 2 route
+```
+
 JSON: `fabric.anycast_gateway_mac`; `anycast_gateway` on the interface; `rd`,
 `ip_local_learning`, `suppress_arp`, `advertise_svi_ip` and `default_gateway_advertise` on the
 VNI. See [evpn-irb.md](evpn-irb.md).
@@ -5099,6 +5120,23 @@ shows what runs; `show startup-config` shows what is saved. The web UI and the H
 to the one it was running, and to the saved one if that fails too; `configure terminal`
 reports the reason as `% Configuration rejected:`.
 
+## CLI macros
+
+Configuration lines under a name, entered with `macro apply`: see [macros.md](macros.md).
+
+```
+macro name desk
+ switchport mode access
+ switchport access vlan $VLAN
+ @
+macro global description TEXT              ! which macros were applied to the router
+interface eth3
+ macro description desk                    ! which macros were applied here
+```
+
+`macro apply NAME [KEYWORD VALUE]...`, `macro trace`, `macro global apply` and `macro global trace` are
+actions of `configure terminal` and never part of the configuration.
+
 ## Role-based CLI
 
 Views, superviews and the privilege levels of commands are explained in
@@ -5137,7 +5175,7 @@ installed. bgprouter writes `sshd_config`, creates one Linux account per `userna
 line with the router CLI as its login shell, and restarts the service.
 
 ```
-ip ssh server                       ! enables SSH (without it the lines below do nothing)
+ip ssh server                       ! enables SSH (without it the other "ip ssh" lines do nothing)
 ip ssh port 2222                    ! default 22
 ip ssh listen-address 10.0.0.1      ! repeatable; default all addresses
 ip ssh authentication-retries 3     ! 1-6
@@ -5149,7 +5187,11 @@ username admin ssh public-key ssh-ed25519 AAAA... comment
 
 `show ip ssh` shows the state. At least one user is required. The accounts are members of
 the group `bgprouter`, which is what lets their CLI use the daemon's API socket. Root cannot log in over SSH;
-`no ip ssh server` stops the service and removes the accounts bgprouter created. The
+`no ip ssh server` stops the service and removes the accounts bgprouter created. The users
+stay in the configuration (JSON: `ssh_users`), and users may be typed before `ip ssh server`:
+nobody can log in with them until the server is there. A user that is not valid (no secret or
+key, a bad name or key, a parser view that does not exist, a secret that is too short) is not
+kept without the server; `configure terminal` warns, and the log says so when a file is loaded. The
 existing `username NAME secret PASSWORD` (no `ssh`) is the web UI login and is unchanged.
 
 `ip ssh server vrf NAME` runs sshd only in a VRF (the management VRF): it listens on that

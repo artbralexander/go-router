@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -128,7 +129,7 @@ type snapRuntime struct {
 	socks  map[string]*snapSock
 	bad    map[string]string // why a port has no socket
 	out    []snapOut
-	acts   []func()
+	acts   []snapAct
 	be     tcBackend
 	noTC   string
 	ports  tcPorts
@@ -137,6 +138,33 @@ type snapRuntime struct {
 	stop   chan struct{}
 	done   chan struct{}
 	sendMu sync.Mutex // keeps the order of what several goroutines send
+
+	// The loop does not wait for the kernel (late.go): a neighbor in aggressive mode shuts its
+	// port down when probes stay away.
+	lists late[*Config, []snapIface]
+	links late[string, snapIface]
+	opens late[snapSockKey, snapOpened]
+	sweep atomic.Bool          // what an earlier run left is still to be removed
+	tcw   lateWriter[struct{}] // be, ports and table belong to it once configure has set be
+	actw  lateWriter[string]   // a port going down or coming up
+}
+
+type snapSockKey struct {
+	name  string
+	index int
+	mac   string
+}
+
+type snapOpened struct {
+	conn snapConn
+	err  error
+}
+
+func (i *snapIface) key() snapSockKey { return snapSockKey{i.Name, i.Index, i.MAC.String()} }
+
+type snapAct struct {
+	port string
+	f    func()
 }
 
 func newSnapRuntime() *snapRuntime {
@@ -238,15 +266,30 @@ func (r *snapRuntime) flush() {
 			}
 		}
 	}
-	for _, f := range acts {
-		f()
+	for _, a := range acts {
+		_ = r.actw.do(a.port, false, func() error { a.f(); return nil })
 	}
 }
 
 func (r *snapRuntime) configure(c *Config) error {
+	ifs := r.list(c) // a new configuration can wait for the kernel, the probes cannot
+	var be tcBackend
+	var noTC string
+	if r.be == nil { // set here and in shutdown only, which do not run at the same time
+		var err error
+		if be, err = r.openTC(); err == nil {
+			if err = be.Load(snapMaps, snapProgs); err != nil {
+				be.Close()
+			}
+		}
+		if err != nil {
+			be, noTC = nil, err.Error()
+		}
+	}
 	r.mu.Lock()
 	r.cfg = c
-	r.scan()
+	r.lists.forget(nil, func([]snapIface) {})
+	r.scanned(ifs)
 	if r.cdp == nil {
 		r.cdp = newCDPEngine(r.send)
 		device := "bgprouter"
@@ -260,17 +303,17 @@ func (r *snapRuntime) configure(c *Config) error {
 			device = strings.ToUpper(low)
 		}
 		r.udld = newUDLDEngine(device, r.send, func(port, why string) {
-			r.acts = append(r.acts, func() {
+			r.acts = append(r.acts, snapAct{port, func() {
 				if err := r.disable(port, errUDLD, why); err != nil {
 					slog.Warn("udld: the port does not go down", "proto", "udld", "if", port, "err", err)
 				}
-			})
+			}})
 		}, func(port string) {
-			r.acts = append(r.acts, func() {
+			r.acts = append(r.acts, snapAct{port, func() {
 				if err := r.enable(port, errUDLD); err != nil {
 					slog.Warn("udld: the port does not come up", "proto", "udld", "if", port, "err", err)
 				}
-			})
+			}})
 		})
 	}
 	now := r.now()
@@ -280,32 +323,27 @@ func (r *snapRuntime) configure(c *Config) error {
 	r.cdp.setPorts(r.ifs, now)
 	r.udld.setPorts(r.ifs, now)
 	if r.be == nil {
-		be, err := r.openTC()
-		if err == nil {
-			if err = be.Load(snapMaps, snapProgs); err != nil {
-				be.Close()
-			}
-		}
-		if err != nil {
-			r.noTC = err.Error()
-		} else {
-			r.be, r.noTC = be, ""
-			be.Sweep(0, r.trapped())
-		}
+		r.be, r.noTC = be, noTC
+		r.sweep.Store(be != nil)
 	}
-	err := r.syncTC(true)
+	var tcErr error
+	if err := r.syncTC(true, &tcErr); err != nil {
+		tcErr = err
+	}
 	r.mu.Unlock()
+	r.tcw.flush()
 	r.flush()
 	r.mu.Lock()
 	r.sockets(false)
 	r.mu.Unlock()
-	return err
+	return tcErr
 }
 
-func (r *snapRuntime) scan() {
+func (r *snapRuntime) scanned(ifs []snapIface) {
 	r.ifs = map[string]snapIface{}
-	for _, i := range r.list(r.cfg) {
+	for _, i := range ifs {
 		r.ifs[i.Name] = i
+		r.links.learn(i.Name, i)
 	}
 }
 
@@ -321,10 +359,11 @@ func (r *snapRuntime) sockets(keep bool) {
 		cdp, udld := r.runs(name)
 		if !ok || i.Index != s.iface.Index || i.MAC.String() != s.iface.MAC.String() || !cdp && !udld && !keep {
 			close(s.stop)
-			_ = s.conn.Close()
+			lateClose(s.conn)
 			delete(r.socks, name)
 		}
 	}
+	want := map[snapSockKey]bool{}
 	for name, i := range r.ifs {
 		cdp, udld := r.runs(name)
 		if r.socks[name] != nil || !cdp && !udld {
@@ -333,7 +372,12 @@ func (r *snapRuntime) sockets(keep bool) {
 			}
 			continue
 		}
-		conn, err := r.open(i)
+		want[i.key()] = true
+		o, ok := r.opens.take(i.key(), func() (o snapOpened) { o.conn, o.err = r.open(i); return o })
+		if !ok {
+			continue // the kernel has not answered yet
+		}
+		conn, err := o.conn, o.err
 		if err != nil {
 			if r.bad[name] != err.Error() {
 				slog.Warn("cdp/udld: cannot open the interface", "proto", "cdp", "if", name, "err", err)
@@ -345,6 +389,13 @@ func (r *snapRuntime) sockets(keep bool) {
 		s := &snapSock{conn: conn, iface: i, stop: make(chan struct{})}
 		r.socks[name] = s
 		go r.read(name, s)
+	}
+	r.opens.forget(func(k snapSockKey) bool { return want[k] }, snapOpened.drop)
+}
+
+func (o snapOpened) drop() {
+	if o.err == nil {
+		_ = o.conn.Close()
 	}
 }
 
@@ -405,7 +456,9 @@ func (r *snapRuntime) trapped() map[string]bool {
 	return out
 }
 
-func (r *snapRuntime) syncTC(check bool) error {
+// syncTC attaches the classifier where it is needed. What the kernel says goes to res when that
+// is done (r.tcw.flush). Caller holds mu.
+func (r *snapRuntime) syncTC(check bool, res *error) error {
 	want := r.trapped()
 	if r.be == nil {
 		if len(want) == 0 {
@@ -418,15 +471,26 @@ func (r *snapRuntime) syncTC(check bool) error {
 		cdp, udld := r.runs(name)
 		vals[string(ne32(uint32(r.ifs[name].Index)))] = ne32(uint32(b2i(cdp)*stIndexCDP | b2i(udld)*stIndexUDLD))
 	}
-	if err := r.table.sync(r.be, vals); err != nil {
-		return err
-	}
-	for p, err := range r.ports.sync(r.be, want, check) {
-		if err != errNoIface {
-			return fmt.Errorf("%s: %w", p, err)
+	be := r.be
+	return r.tcw.do(struct{}{}, true, func() (err error) {
+		defer func() {
+			if res != nil {
+				*res = err
+			}
+		}()
+		if r.sweep.Swap(false) {
+			be.Sweep(0, want)
 		}
-	}
-	return nil
+		if err := r.table.sync(be, vals); err != nil {
+			return err
+		}
+		for p, err := range r.ports.sync(be, want, check) {
+			if err != errNoIface {
+				return fmt.Errorf("%s: %w", p, err)
+			}
+		}
+		return nil
+	})
 }
 
 func (r *snapRuntime) start() {
@@ -441,11 +505,17 @@ func (r *snapRuntime) tick() {
 		return
 	}
 	if r.ticks++; r.ticks%5 == 0 {
-		r.scan()
+		c := r.cfg
+		if ifs, ok := r.lists.ask(c, func() []snapIface { return r.list(c) }); ok {
+			r.scanned(ifs)
+		}
 	} else {
 		for name, i := range r.ifs {
-			r.link(&i)
-			r.ifs[name] = i
+			now, ok := r.links.ask(name, func() snapIface { r.link(&i); return i })
+			if ok && now.Index == i.Index {
+				i.Up, i.Flaps, i.Duplex = now.Up, now.Flaps, now.Duplex
+				r.ifs[name] = i
+			}
 		}
 	}
 	r.sockets(false)
@@ -454,7 +524,7 @@ func (r *snapRuntime) tick() {
 	r.udld.setPorts(r.ifs, now)
 	r.cdp.tick(now)
 	r.udld.tick(now)
-	err := r.syncTC(r.ticks%5 == 0)
+	err := r.syncTC(r.ticks%5 == 0, nil)
 	r.mu.Unlock()
 	if err != nil {
 		slog.Debug("cdp/udld", "proto", "cdp", "err", err)
@@ -484,8 +554,11 @@ func (r *snapRuntime) shutdown(restart bool) {
 	}
 	r.mu.Unlock()
 	r.flush()
+	r.actw.flush()
+	r.tcw.flush()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.opens.forget(nil, snapOpened.drop)
 	for _, s := range r.socks {
 		close(s.stop)
 		_ = s.conn.Close()

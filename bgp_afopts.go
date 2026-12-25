@@ -37,6 +37,17 @@ type BGPAFOptions struct {
 	MaximumPathsIBGP int `json:"maximum_paths_ibgp,omitempty"`
 	// in a VRF only: exchange its routes as EVPN type 5 routes with an MPLS label (evpn_mpls_l3.go)
 	AdvertiseEVPN bool `json:"advertise_l2vpn_evpn,omitempty"`
+	// in a VRF only: name the gateway in its type 5 routes (evpn_gwip.go)
+	ExportGatewayIP bool `json:"export_gateway_ip,omitempty"`
+	// of address family l2vpn evpn only: use the gateway of received type 5 routes
+	ResolveOverlayIndex bool `json:"resolve_overlay_index,omitempty"`
+	// a gateway between domains (evpn_border.go): what the VRFs took from one family is
+	// sent on in this one, and the domains' identifiers for D-PATH
+	ImportEVPN   bool   `json:"import_l2vpn_evpn,omitempty"` // of vpnv4 and vpnv6
+	ImportVPNv4  bool   `json:"import_vpnv4,omitempty"`      // of l2vpn evpn
+	ImportVPNv6  bool   `json:"import_vpnv6,omitempty"`
+	Domain       string `json:"domain_identifier,omitempty"`
+	DomainRemote string `json:"domain_identifier_remote,omitempty"` // of l2vpn evpn
 }
 
 // NeighborAFOptions is what "address-family ..." sets for a neighbor or peer group.
@@ -47,6 +58,7 @@ type NeighborAFOptions struct {
 	BestExternal  bool   `json:"advertise_best_external,omitempty"`
 	DMZLinkBW     bool   `json:"dmzlink_bw,omitempty"`
 	UnsuppressMap string `json:"unsuppress_map,omitempty"`
+	PeerType      string `json:"peer_type,omitempty"` // of l2vpn evpn: fabric-external (evpn_border.go)
 }
 
 func (o NeighborAFOptions) empty() bool { return o == NeighborAFOptions{} }
@@ -58,6 +70,9 @@ func (o NeighborAFOptions) merge(g NeighborAFOptions) NeighborAFOptions {
 	}
 	if o.UnsuppressMap == "" {
 		o.UnsuppressMap = g.UnsuppressMap
+	}
+	if o.PeerType == "" {
+		o.PeerType = g.PeerType
 	}
 	o.AIGP = o.AIGP || g.AIGP
 	o.AIGPSendMED = o.AIGPSendMED || g.AIGPSendMED
@@ -169,6 +184,19 @@ func (c *Config) settleBGPAFOptions() error {
 		out := map[string]BGPAFOptions{}
 		for k, o := range m {
 			fam := canonFamily(k)
+			if err := o.checkBorder(where, fam, vrf); err != nil {
+				return nil, err
+			}
+			if !vrf && fam == "evpn" {
+				if o.withoutBorder() != (BGPAFOptions{ResolveOverlayIndex: o.ResolveOverlayIndex}) {
+					return nil, fmt.Errorf("%saf_options: evpn has resolve_overlay_index and the options of a border gateway only", where)
+				}
+				out[fam] = o
+				continue
+			}
+			if o.ResolveOverlayIndex {
+				return nil, fmt.Errorf("%saf_options: resolve_overlay_index belongs to address family l2vpn evpn", where)
+			}
 			if !slices.Contains(afoPathFams, fam) || vrf && !slices.Contains(afoRouteFams, fam) {
 				return nil, fmt.Errorf("%saf_options: no options for address family %q", where, k)
 			}
@@ -181,8 +209,8 @@ func (c *Config) settleBGPAFOptions() error {
 			if o.MaximumPathsEBGP < 0 || o.MaximumPathsEBGP > 64 || o.MaximumPathsIBGP < 0 || o.MaximumPathsIBGP > 64 {
 				return nil, fmt.Errorf("%smaximum-paths must be 1-64", where)
 			}
-			if !vrf && o.AdvertiseEVPN {
-				return nil, fmt.Errorf("%saf_options: advertise_l2vpn_evpn belongs to the address families of a VRF", where)
+			if !vrf && (o.AdvertiseEVPN || o.ExportGatewayIP) {
+				return nil, fmt.Errorf("%saf_options: advertise_l2vpn_evpn and export_gateway_ip belong to the address families of a VRF", where)
 			}
 			if o.TableMap == "" {
 				o.TableMapFilter = false
@@ -195,6 +223,16 @@ func (c *Config) settleBGPAFOptions() error {
 		out := map[string]NeighborAFOptions{}
 		for k, o := range n.AFOptions {
 			fam := canonFamily(k)
+			if fam == "evpn" && !vrf {
+				if o != (NeighborAFOptions{PeerType: o.PeerType}) || o.PeerType != "" && o.PeerType != peerFabricExternal {
+					return fmt.Errorf("%s: af_options: evpn has peer_type only, which is %s", where, peerFabricExternal)
+				}
+				out[fam] = o
+				continue
+			}
+			if o.PeerType != "" {
+				return fmt.Errorf("%s: peer-type belongs to address family l2vpn evpn", where)
+			}
 			if !slices.Contains(afoPathFams, fam) || vrf && !slices.Contains(afoRouteFams, fam) {
 				return fmt.Errorf("%s: af_options: no options for address family %q", where, k)
 			}
@@ -224,6 +262,9 @@ func (c *Config) settleBGPAFOptions() error {
 	var err error
 	if bg := c.BGP; bg != nil {
 		if bg.AFOptions, err = settle("bgp: ", bg.AFOptions, false); err != nil {
+			return err
+		}
+		if err := bg.checkDomains(); err != nil {
 			return err
 		}
 		if err := backdoor("bgp: ", bg.Backdoor); err != nil {
@@ -399,12 +440,15 @@ func bgpAFOptionsGrammar(g map[string]*cliNode) {
 			mergeNodes(p, neighbor())
 		}
 	}
+	addBorderGrammar(g, opt, nopt) // evpn_border.go
 	// a VRF's multipath limits; the default instance has them under router bgp
 	mergeNodes(g[modeBGPVRF], []*cliNode{kw("maximum-paths", "Forward packets over multiple paths",
 		param("<1-64>", "Number of paths").set(opt(func(o *BGPAFOptions, t []string) { o.MaximumPathsEBGP = atoi(t[1]) })),
 		kw("ibgp", "Paths from internal neighbors and other PEs", param("<1-64>", "Number of paths").set(opt(func(o *BGPAFOptions, t []string) { o.MaximumPathsIBGP = atoi(t[2]) })))),
 		kw("advertise", "Exchange the routes of the VRF in another address family too",
-			kw("l2vpn", "Layer 2 VPN", kw("evpn", "EVPN prefix routes (type 5) with the VRF's MPLS label").set(opt(func(o *BGPAFOptions, _ []string) { o.AdvertiseEVPN = true }))))})
+			kw("l2vpn", "Layer 2 VPN", kw("evpn", "EVPN prefix routes (type 5) with the VRF's MPLS label").set(opt(func(o *BGPAFOptions, _ []string) { o.AdvertiseEVPN = true })))),
+		kw("export-gateway-ip", "Name the gateway of a route in its EVPN prefix route (type 5), so that others follow it when it moves").set(opt(func(o *BGPAFOptions, _ []string) { o.ExportGatewayIP = true }))})
+	mergeNodes(g[modeBGPAF], []*cliNode{kw("enable-resolve-overlay-index", "Route to the gateway named in an EVPN prefix route (type 5), wherever it is, not to the VTEP that sent it").set(opt(func(o *BGPAFOptions, _ []string) { o.ResolveOverlayIndex = true }))})
 
 	for _, mode := range []string{modeBGP, modeBGPAF, modeBGPVRF} {
 		for _, p := range childNamed(g[mode], "network").children {
@@ -491,7 +535,8 @@ func renderBGPAFOptions(o BGPAFOptions) []string {
 		text string
 	}{{o.SelectBackup, "bgp additional-paths select backup"}, {o.SelectBestExternal, "bgp additional-paths select best-external"},
 		{o.Install, "bgp additional-paths install"}, {o.DMZLinkBW, "bgp dmzlink-bw"},
-		{o.AdvertiseEVPN, "advertise l2vpn evpn"}} {
+		{o.AdvertiseEVPN, "advertise l2vpn evpn"}, {o.ExportGatewayIP, "export-gateway-ip"},
+		{o.ResolveOverlayIndex, "enable-resolve-overlay-index"}} {
 		if l.on {
 			out = append(out, l.text)
 		}
@@ -509,7 +554,7 @@ func renderBGPAFOptions(o BGPAFOptions) []string {
 	if o.MaximumPathsIBGP > 0 {
 		out = append(out, fmt.Sprintf("maximum-paths ibgp %d", o.MaximumPathsIBGP))
 	}
-	return out
+	return append(out, renderBorder(o)...)
 }
 
 func renderNeighborAFOptions(name string, o NeighborAFOptions) []string {
@@ -524,6 +569,7 @@ func renderNeighborAFOptions(name string, o NeighborAFOptions) []string {
 	add(o.AIGP, "aigp")
 	add(o.AIGPSendMED, "aigp send med")
 	add(o.DMZLinkBW, "dmzlink-bw")
+	add(o.PeerType != "", "peer-type "+o.PeerType)
 	add(o.UnsuppressMap != "", "unsuppress-map "+o.UnsuppressMap)
 	return out
 }

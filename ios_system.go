@@ -568,14 +568,12 @@ func renderSystem(w func(depth int, f string, a ...any), c *Config) {
 			w(0, "ip http vrf %s", v)
 		}
 	}
-	if s := c.SSH; s != nil {
-		for _, u := range s.Users {
-			if u.Privilege != 0 {
-				w(0, "username %s ssh privilege %d", u.Name, u.Privilege)
-			}
-			if u.View != "" { // ios_roles.go
-				w(0, "username %s ssh view %s", u.Name, u.View)
-			}
+	for _, u := range c.sshUsers() {
+		if u.Privilege != 0 {
+			w(0, "username %s ssh privilege %d", u.Name, u.Privilege)
+		}
+		if u.View != "" { // ios_roles.go
+			w(0, "username %s ssh view %s", u.Name, u.View)
 		}
 	}
 	s := c.System

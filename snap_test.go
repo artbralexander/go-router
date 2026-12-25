@@ -183,6 +183,7 @@ func (d *snapDev) boot(text string) {
 	r := newSnapRuntime()
 	d.r = r
 	r.now = func() time.Time { return d.w.now }
+	d.patience(time.Minute)
 	r.open = func(i snapIface) (snapConn, error) { return &snapFakeConn{d, i.Name, make(chan struct{})}, nil }
 	r.openTC = d.f.open
 	r.link = func(i *snapIface) {
@@ -211,6 +212,12 @@ func (d *snapDev) boot(text string) {
 		return nil
 	}
 	d.configure(text)
+}
+
+// patience is how long the router waits for the kernel's answers. The world has its own time, so
+// a busy machine must not make them late.
+func (d *snapDev) patience(w time.Duration) {
+	d.r.lists.wait, d.r.links.wait, d.r.opens.wait, d.r.tcw.wait, d.r.actw.wait = w, w, w, w, w
 }
 
 func (d *snapDev) configure(text string) {
@@ -747,3 +754,38 @@ type medConn struct{ sent chan []byte }
 func (c *medConn) Send(b []byte) error      { c.sent <- b; return nil }
 func (c *medConn) Recv([]byte) (int, error) { select {} }
 func (c *medConn) Close() error             { return nil }
+
+// UDLD in aggressive mode takes a port down whose neighbor falls silent: B must not fall silent
+// because its kernel is stuck.
+func TestUDLDOutlivesStuckKernel(t *testing.T) {
+	k := newStall(t)
+	w := newSnapWorld(t)
+	a, b := w.router("A", "cdp run\nudld aggressive\n", "eth1"), w.router("B", "cdp run\nudld aggressive\n", "eth1", "eth2")
+	w.join("A/eth1", "B/eth1")
+	w.run(60)
+	if a.udld("eth1").State != udldBidir || b.udld("eth1").State != udldBidir {
+		t.Fatalf("%+v", a.udld("eth1"))
+	}
+	last := b.r.list(nil)
+	b.patience(0)
+	b.r.list = func(*Config) []snapIface { k.wait(); return last }
+	b.r.link = func(i *snapIface) { k.wait(); i.Up, i.Flaps = last[0].Up, last[0].Flaps }
+	b.r.open = func(i snapIface) (snapConn, error) { k.wait(); return nil, errors.New("not now") }
+	b.r.be = stuckTC{b.r.be, k}
+	k.stick()
+	done := make(chan struct{})
+	go func() { defer close(done); w.run(200) }()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the loop waits for the kernel")
+	}
+	if k.asked.Load() == 0 {
+		t.Fatal("nobody asked the stuck kernel")
+	}
+	if len(a.dis)+len(b.dis) != 0 || a.udld("eth1").State != udldBidir || a.cdp() != "eth1-B/eth1" {
+		t.Errorf("%v %v %+v %q", a.dis, b.dis, a.udld("eth1"), a.cdp())
+	}
+	k.release()
+	b.r.tcw.flush()
+}

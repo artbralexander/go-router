@@ -128,7 +128,7 @@ var csRules = map[string]string{
 	"ip dns": "dns", "ip host": "dns", "ip domain": "dns", "ip name-server": "dns", "ip dns listen": "system",
 	"username": "users",
 	"aaa":      "aaa", "radius": "aaa", "tacacs": "aaa", "ip radius": "aaa", "ip tacacs": "aaa",
-	"event": "automation", "kron": "automation",
+	"event": "automation", "kron": "automation", "macro": "automation", "macro global": "system",
 	"router bgp": "bgp",
 	"logging":    "logging", "service timestamps": "logging",
 	"line": "management", "banner": "management", "login": "management", "security": "management", "ip ssh": "management",
@@ -404,9 +404,6 @@ func csMerge(c *Config, texts map[string]string) (*Config, error) {
 		d := csFirstDiff(want, got.items[item])
 		if !sent {
 			return nil, fmt.Errorf("it would also change section %s, which is not part of it (%s)", item, d)
-		}
-		if item == "users" && c.SSH == nil && strings.Contains(want, " ssh ") {
-			return nil, &csUnreadable{map[string]string{item: "SSH users need \"ip ssh server\", which is missing there"}}
 		}
 		return nil, &csUnreadable{map[string]string{item: "this version writes it differently (" + d + ")"}}
 	}

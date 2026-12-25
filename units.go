@@ -511,7 +511,7 @@ func (r *Router) units(old, target *Config) []*unit {
 		spec: func(c *Config) any {
 			ics := slices.Clone(c.Interfaces)
 			for i := range ics {
-				ics[i].Description = ""
+				ics[i].Description, ics[i].MacroDescription = "", ""
 			}
 			return struct {
 				L2    *L2Config
@@ -652,7 +652,8 @@ func (r *Router) units(old, target *Config) []*unit {
 				E   evpnBase
 				MH  mhPlan
 				IRB irbPlan
-			}{evpnBaseOf(c), planMH(c), planIRB(c)}
+				Mob mobilityPlan
+			}{evpnBaseOf(c), planMH(c), planIRB(c), planMobility(c)}
 		},
 		// the segments change in place (evpn_mh.go)
 		restart: func(old, new *Config) string {
@@ -665,6 +666,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			if r.evpn != nil {
 				r.evpn.SetMH(planMH(c))
 				r.evpn.SetIRB(planIRB(c)) // gateways and hosts (evpn_irb.go)
+				r.evpn.SetMobility(planMobility(c))
 				r.bgp.ReplayEVPN()
 			}
 			return nil
@@ -691,6 +693,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			e.mh.setPlan(planMH(c))
 			e.irb.plan, e.irb.local = planIRB(c), r.st.hosts
+			e.mobil = planMobility(c)
 			if !inVPP {
 				// after a change from VPP the bridges are new
 				if made, err := r.ensureSVIs(c); err != nil {

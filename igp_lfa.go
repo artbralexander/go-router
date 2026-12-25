@@ -50,6 +50,10 @@ func (g *lfaGraph) edge(from, to int, cost uint32) {
 	g.out[from] = append(g.out[from], lfaEdge{to, cost})
 }
 
+func (g *lfaGraph) linked(from, to int) bool {
+	return slices.ContainsFunc(g.out[from], func(e lfaEdge) bool { return e.to == to })
+}
+
 type lfaItem struct {
 	d uint64
 	n int
@@ -186,6 +190,17 @@ type lfaCalc struct {
 func newLFACalc(g *lfaGraph, self int, adjs []lfaAdj, ties []lfaTie) *lfaCalc {
 	if len(ties) == 0 {
 		ties = lfaDefaultTies
+	}
+	// An adjacency can be up before the neighbor's LSA or LSP has the link. Its distance to
+	// this router then looks longer than it is, and an alternate that sends the packets
+	// back looks loop-free.
+	for i := range adjs {
+		a := &adjs[i]
+		if a.lan < 0 {
+			a.noCand = a.noCand || !g.linked(a.node, self)
+		} else {
+			a.noCand = a.noCand || !g.linked(a.node, a.lan) || !g.linked(a.lan, self)
+		}
 	}
 	c := &lfaCalc{g: g, self: self, adjs: adjs, ties: ties, dself: g.distances(self, nil), dnbr: map[int][]uint64{}}
 	for _, a := range adjs {

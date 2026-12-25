@@ -229,10 +229,13 @@ func (c *cliCtx) vrfNames() []string {
 	return out
 }
 
-// svcVRFNote tells the operator at once when lines bind services to VRFs that are not
-// configured. was holds the notes already given.
-func (s *cfgSession) svcVRFNote(before []string) {
-	for _, n := range svcVRFNotes(s.tree) {
+// sessionNotes are the warnings about a configuration being edited.
+func sessionNotes(tree []*cfgLine) []string { return append(svcVRFNotes(tree), sshUserNotes(tree)...) }
+
+// sessionNote tells the operator at once when lines bind services to VRFs that are not
+// configured, or define SSH users that cannot be kept. before holds the notes already given.
+func (s *cfgSession) sessionNote(before []string) {
+	for _, n := range sessionNotes(s.tree) {
 		if !slices.Contains(before, n) {
 			fmt.Fprintf(s.c.out, "%% Warning: %s\n", n)
 		}

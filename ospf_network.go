@@ -208,7 +208,11 @@ func (o *OSPF) syncNetworks() {
 	if o.qol.user == nil || len(o.qol.user.Networks) == 0 {
 		return
 	}
-	eff := expandNetworks(o.qol.user, o.qol.scan())
+	addrs, ok := o.scans.ask(struct{}{}, o.qol.scan)
+	if !ok {
+		return // the kernel has not answered yet (late.go)
+	}
+	eff := expandNetworks(o.qol.user, slices.Clone(addrs))
 	if jsonEqual(eff.Interfaces, o.cfg.Interfaces) {
 		return
 	}

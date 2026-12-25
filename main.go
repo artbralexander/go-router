@@ -154,6 +154,7 @@ func main() {
 	}
 	// console, buffer, syslog servers and the persistent file (syslog.go)
 	slog.SetDefault(slog.New(logs.handler(level)))
+	defer logs.flush(logExitWait)
 
 	rolledBack := false
 	cfgMgr(*cfgPath).checkUnconfirmed() // a confirmed commit on trial when the router stopped
@@ -169,7 +170,7 @@ func main() {
 			var err error
 			if cfg, err = loadStartup(*cfgPath); err != nil {
 				slog.Error("config", "err", err)
-				os.Exit(1)
+				logs.exit(1)
 			}
 		}
 		reload, err := run(cfg, *cfgPath, strict)
@@ -193,7 +194,7 @@ func main() {
 				}
 			}
 			slog.Error("fatal", "err", err)
-			os.Exit(1)
+			logs.exit(1)
 		}
 		if !reload {
 			return
@@ -354,6 +355,9 @@ loop:
 		}
 		r.igpGracefulStop(c, cfg.API, reload) // grace LSAs (igp_gr.go)
 		grKeep(c)
+		for _, m := range r.ribs() { // from here on nothing is written any more
+			m.flushFIB()
+		}
 		grExiting.Store(true)
 		if grConfigured(c) {
 			slog.Info("graceful stop: BGP routes stay in the kernel, sessions close without a NOTIFICATION")
@@ -395,7 +399,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 			slog.Warn("kernel route installation disabled", "err", err)
 		} else {
 			// the kernel first, then VPP for routes through its ports (vpp_fib.go)
-			fib = &vppTeeFIB{inner: f, dp: vppdp}
+			fib = &vppTeeFIB{inner: newLateFIB(f), dp: vppdp}
 		}
 	}
 	r := &Router{gr: gr, vppdp: vppdp, cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
@@ -458,6 +462,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	}
 	r.rec = newReconciler(r.units)
 	r.rec.check = r.checkStarted
+	r.rec.settle = r.flushFIBs
 	r.target = cfg
 	if _, err := r.rec.apply(nil, canonicalConfig(cfg)); err != nil {
 		cancel()
@@ -478,6 +483,17 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		r.stopIfMon = r.super.start(r.ctx, "interface-keeper", r.keepIfaces)
 	}
 	return r, nil
+}
+
+// flushFIBs waits until the kernel has every route the RIBs gave it (fib_late.go). It takes no
+// lock that a change of the configuration holds.
+func (r *Router) flushFIBs() {
+	r.mrib.flushFIB()
+	for _, v := range r.vrfs.list() {
+		if v.mrib != nil {
+			v.mrib.flushFIB()
+		}
+	}
 }
 
 func (r *Router) stop() {

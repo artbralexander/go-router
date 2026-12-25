@@ -1,0 +1,42 @@
+frr defaults datacenter
+hostname a
+vrf red
+ vni 5000
+exit-vrf
+router bgp 65001
+ bgp router-id 10.0.0.1
+ no bgp ebgp-requires-policy
+ no bgp default ipv4-unicast
+ bgp bestpath as-path multipath-relax
+ neighbor GW peer-group
+ neighbor GW timers 3 9
+ neighbor GW timers connect 2
+ neighbor 10.100.11.2 remote-as 65011
+ neighbor 10.100.11.2 peer-group GW
+ neighbor 10.100.12.2 remote-as 65012
+ neighbor 10.100.12.2 peer-group GW
+ address-family ipv4 unicast
+  neighbor GW activate
+  network 10.0.0.1/32
+ exit-address-family
+ address-family l2vpn evpn
+  neighbor GW activate
+  advertise-all-vni
+ exit-address-family
+router bgp 65001 vrf red
+ bgp router-id 10.0.0.1
+ no bgp ebgp-requires-policy
+ bgp bestpath as-path multipath-relax
+ address-family ipv4 unicast
+  redistribute connected
+ exit-address-family
+ address-family ipv6 unicast
+  redistribute connected
+ exit-address-family
+ address-family l2vpn evpn
+  rd 65000:1
+  advertise ipv4 unicast
+  advertise ipv6 unicast
+  route-target import 65000:5000
+  route-target export 65000:5000
+ exit-address-family

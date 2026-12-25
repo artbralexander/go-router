@@ -336,7 +336,7 @@ API: `GET /api/redundancy/config-sync`, `GET /api/redundancy/config-sync/diff?se
 | `users` | yes | `username` |
 | `interface-policy` | yes | On interfaces that both routers have configured under the same name: `ip access-group`, `ipv6 traffic-filter`, `mac access-group`, `ip nat`, `nat66`, `nat64`, `zone-member`, `firewall`, `service-policy`, `ip policy`, `ip verify`, `ip helper-address`, `ip tcp adjust-mss`, `ip dns` |
 | `aaa` | no | AAA, RADIUS, TACACS+ |
-| `automation` | no | Event manager applets, kron |
+| `automation` | no | Event manager applets, kron, CLI macros |
 | `bgp` | no | `router bgp`, without `bgp router-id` and `bgp cluster-id` |
 | `logging` | no | `logging`, `service timestamps` |
 | `management` | no | Lines, banners, login protection, `ip ssh` without its listen addresses and VRFs |
@@ -358,9 +358,9 @@ API: `GET /api/redundancy/config-sync`, `GET /api/redundancy/config-sync/diff?se
   section has to be included; otherwise it refuses the change and says what is missing.
 - Trustpoints, keys, ACME accounts and `ip ddns` methods stay each router's own. Which ACME
   challenge works on a pair: [docs/pki.md](pki.md#ha-pairs).
-- `username NAME secret` is a web user and is only valid with `ip http server` configured,
-  which is not shared: configure it on both routers, or the peer refuses the
-  whole change. SSH users need `ip ssh server` on both, or the peer refuses `users`.
+- `users` has the web users (`username NAME secret`) and the SSH users. The servers, `ip http
+  server` and `ip ssh server`, are not shared: on a router without one, its users are kept and
+  nobody can log in with them. A peer with an older release refuses `users` instead.
 - `dhcp` is not synchronised by default, because the DHCP server has no failover protocol: two
   routers with the same pool answer on the LAN without knowing each other's leases, and can
   give one address to two clients. Give each router its own range. Include `dhcp` only if the

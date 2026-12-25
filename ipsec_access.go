@@ -31,7 +31,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -407,11 +406,8 @@ type accessInstalled struct {
 }
 
 func ifindexOf(name string) int {
-	i, err := net.InterfaceByName(name)
-	if err != nil {
-		return 0
-	}
-	return i.Index
+	i, _ := kernelIfIndex(name) // the engine asks with its lock held
+	return i
 }
 
 // set takes over a configuration; nil: none.

@@ -453,6 +453,9 @@ type ipsecRunner struct {
 	pools  accessRoutes         // to the clients of Virtual-Templates (ipsec_access.go)
 	wake   chan struct{}
 	mtu    map[string]int
+	// what the kernel is asked with the engine's lock held (late.go)
+	locals  late[ipsecLocalKey, ipsecLocal]
+	vrfIdxs late[string, int]
 	// guards that may go early (ipsec_guard.go)
 	tables   map[uint32]string // routing table -> VRF
 	guardRIB func(vrf string) *MainRIB
@@ -519,8 +522,34 @@ func (x *ipsecRunner) tickSoon() {
 	}
 }
 
-// local finds the address of a tunnel source now.
+// ipsecLocalKey is what the address of a tunnel source depends on.
+type ipsecLocalKey struct {
+	source string
+	v4     bool
+}
+
+type ipsecLocal struct {
+	a   netip.Addr
+	err error
+}
+
+// local finds the address of a tunnel source now. The engine asks with its lock held, and the
+// peers' DPD must be answered while the kernel is slow: then this is the last known address, or
+// errNotYet.
 func (x *ipsecRunner) local(c *ikeConnConf) (netip.Addr, error) {
+	k := ipsecLocalKey{c.Source, c.Dynamic && !c.Outer6 || c.Remote.Is4()}
+	conf := *c
+	l, ok := x.locals.ask(k, func() (l ipsecLocal) {
+		l.a, l.err = ipsecLocalNow(&conf)
+		return l
+	})
+	if !ok {
+		return netip.Addr{}, errNotYet
+	}
+	return l.a, l.err
+}
+
+func ipsecLocalNow(c *ikeConnConf) (netip.Addr, error) {
 	if a, err := netip.ParseAddr(c.Source); err == nil {
 		if ifaceOfAddr(a) == "" {
 			return netip.Addr{}, fmt.Errorf("%s is not an address of the router", a)
@@ -648,15 +677,17 @@ func (x *ipsecRunner) send(p ikePacket) {
 	to := &svcAddr{UDPAddr: net.UDPAddrFromAddrPort(p.Remote), local: p.Local.Addr(), vrf: p.VRF}
 	x.mu.Lock()
 	pc := x.socks[k]
-	if pc == nil { // the socket of all tables
+	all := pc == nil
+	if all { // the socket of all tables
 		k.dev = ""
-		if pc = x.socks[k]; pc != nil && p.VRF != "" {
-			if to.ifindex = vrfDeviceIndex(p.VRF); to.ifindex == 0 {
-				pc = nil
-			}
-		}
+		pc = x.socks[k]
 	}
 	x.mu.Unlock()
+	if all && pc != nil && p.VRF != "" {
+		if to.ifindex, _ = x.vrfIdxs.ask(p.VRF, func() int { return vrfDeviceIndex(p.VRF) }); to.ifindex == 0 {
+			pc = nil
+		}
+	}
 	if pc == nil {
 		slog.Debug("ipsec: no socket", "vrf", p.VRF, "port", p.Local.Port())
 		return
@@ -711,15 +742,28 @@ func (x *ipsecRunner) syncMTU() {
 func (x *ipsecRunner) loop(ctx context.Context) error {
 	t := time.NewTicker(ipsecTick)
 	defer t.Stop()
-	next, routes := time.Now().Add(ipsecMTUCheck), time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-x.wake:
-			x.engine.Tick()
+		case <-t.C:
+		}
+		x.engine.Tick()
+	}
+}
+
+// chores does what the engine does not wait for: routes, guards and MTUs, for which the kernel
+// may take its time.
+func (x *ipsecRunner) chores(ctx context.Context) error {
+	t := time.NewTicker(ipsecTick)
+	defer t.Stop()
+	next, routes := time.Now().Add(ipsecMTUCheck), time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
 		case now := <-t.C:
-			x.engine.Tick()
 			if now.Sub(routes) > time.Second {
 				routes = now
 				x.pools.sync()
@@ -836,6 +880,7 @@ func (r *Router) ipsecUnit() *unit {
 			return err
 		}
 		r.launch("ipsec", "ipsec", x.loop)
+		r.launch("ipsec", "ipsec-chores", x.chores)
 		r.launch("ipsec", "ipsec-acquire", func(ctx context.Context) error { return ipsecAcquires(ctx, x.engine.Acquire) })
 		return nil
 	}
