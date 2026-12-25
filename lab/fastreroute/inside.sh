@@ -168,8 +168,8 @@ ready() { fib ${I}1 && answers && nsx h1 ping -c1 -W1 203.0.113.1 && nsx h1 ping
 # the last) comes again after 5 s more
 linked() { # router LSA of $1 in s's database names $2 as neighbor, in OSPFv2 and OSPFv3
 	local v
-	for v in ip ipv6; do
-		cli -c "show $v ospf database router" | awk -v r="$1" -v n="$2" \
+	for v in "ip ospf database router" "ipv6 ospf database detail"; do
+		cli -c "show $v" | awk -v r="$1" -v n="$2" \
 			'/Advertising Router:/ { on = $NF == r } on && /Neighbor(ing)? Router ID:/ && $NF == n { ok = 1 } END { exit !ok }' || return 1
 	done
 }
