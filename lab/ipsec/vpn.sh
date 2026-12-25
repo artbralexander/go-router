@@ -842,7 +842,7 @@ Session-Timeout = 600" >/tmp/coa.out; grep -q CoA-ACK /tmp/coa.out && xs hub sho
   wait_for 15 "and the stop" rec alice Stop "Acct-Terminate-Cause = User-Request" "Acct-Authentic = Local"
   stop hub
   wait_for 5 "the router stops: a stop record with that cause" rec dora Stop "Acct-Terminate-Cause = Admin-Reboot"
-  kill $rad; hang pc1; hang pc2; full hub; clean hub
+  kill $rad; hang pc1; hang pc2; start hub; full hub; clean hub # an ordinary stop keeps the guards
 fi
 
 echo "== the recording of the Internet"
