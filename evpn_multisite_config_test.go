@@ -283,7 +283,8 @@ func TestLiveTransport(t *testing.T) {
 			}
 		}
 	}
-	// next hops whose interface the route does not say
+	// a gateway with a host route of its own that names no interface
+	m.Set(&Route{Prefix: pfx("10.0.0.9/32"), Proto: "ospf", NextHop: a})
 	m.Set(&Route{Prefix: pfx("192.0.2.9/32"), Proto: "ospf", NextHop: a})
 	for _, down := range []bool{true, false} {
 		m.FailLink(7, down)
