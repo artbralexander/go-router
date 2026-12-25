@@ -19,7 +19,7 @@ ns() { n=$1; shift; ip netns exec $n "$@"; }
 cli() { n=$1; shift; ns $n bgprouter cli -a /run/$n.sock -c "$*"; }
 has() { n=$1 re=$2; shift 2; cli $n "$*" | grep -qE -- "$re"; }
 configure() { n=$1; shift; { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | ns $n bgprouter cli -a /run/$n.sock; }
-start() { ns $1 bgprouter -config /etc/$1/pe.cfg >>/var/log/$1.log 2>&1 </dev/null & echo $! >/tmp/$1.pid; }
+start() { ip netns exec $1 bgprouter -config /etc/$1/pe.cfg >>/var/log/$1.log 2>&1 </dev/null & echo $! >/tmp/$1.pid; }
 # role GW BD forwards|standby
 role() { cli $1 show evpn multisite | grep -A1 "^Bridge-domain $2:" | grep -q "Role: $3"; }
 mac() { ns $1 cat /sys/class/net/eth0/address; }
@@ -107,8 +107,11 @@ flows "steady, h1 to hx" 200 5 h1 hx 192.168.10.1 true
 flows "steady, hy to h4" 200 5 hy h4 192.168.11.4 true
 
 echo "== a machine that moves between the sides"
+# the ports stay up; where the machine is not, there is no address that could answer or speak
 for round in 1 2; do
   for at in mx m3; do
+    for n in mx m3; do ns $n ip addr flush dev eth0; done
+    ns $at ip addr add 192.168.10.99/24 dev eth0
     ns $at arping -q -U -c2 -I eth0 192.168.10.99
     wait_for 15 "round $round: at $at, hx reaches it" "ns hx ping -c1 -W1 192.168.10.99 && ns $at ip -s neigh | grep -q 192.168.10.1"
     wait_for 15 "round $round: at $at, h1 reaches it" "ns h1 ping -c1 -W1 192.168.10.99"

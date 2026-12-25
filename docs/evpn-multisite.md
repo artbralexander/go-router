@@ -166,6 +166,10 @@ has a table for when something does not work.
 
 ## Limits and deviations
 
+- **Route reflectors.** The gateways tell each other their roles in type 1 routes. FRR before 10.3 clears the
+  label of these routes when it reflects them, which has the VNI: the gateway then finds the VNI by the
+  route target. Give each VNI its own route targets (as by default), or two VNIs with the same ones are
+  told apart only by the number in the route distinguisher (`router-id:VNI`).
 - **Single-active only.** RFC 9014 has gateways that all forward known unicast; here one does
   everything for a bridge domain. Use several bridge domains to spread the load.
 - **Toward VTEPs the segment identifier is 0** in the type 2 routes, where RFC 9014 asks for the

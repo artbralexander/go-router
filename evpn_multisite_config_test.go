@@ -237,3 +237,29 @@ func TestMultisiteExamples(t *testing.T) {
 		}
 	}
 }
+
+// A type 1 route whose label a route reflector has cleared belongs to the VNI of its route targets.
+func TestADRouteWithoutLabel(t *testing.T) {
+	b, _, _ := policyBGP(t, nil, NeighborConfig{})
+	vni := func(n uint32, rt string) EVPNVNIConf { return EVPNVNIConf{VNI: n, RouteTarget: rt} }
+	e, err := newEVPN(&EVPNConfig{VTEP: "10.0.0.1", VNIs: []EVPNVNIConf{vni(100, "65000:1"), vni(200, "65000:2"), vni(201, "65000:2")}}, b, ip("10.0.0.1"), newFakeDP())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		label, rd uint32
+		rt        uint32
+		want      uint32
+	}{
+		{100, 7, 1, 100}, {0, 7, 1, 100}, {200, 7, 1, 0}, // the label decides
+		{0, 200, 2, 200}, {0, 201, 2, 201}, {0, 7, 2, 0}, // one of two, by the RD
+		{0, 100, 3, 0},
+	} {
+		n, extra := (&evpnRoute{Type: evpnEthAD, RD: rdIP(ip("10.0.0.2"), uint16(x.rd)), ESI: multisiteESI(5), Labels: []uint32{x.label}}).nlri()
+		r, ok := e.resolveES(n, &bgpPath{src: &session{}, extra: extra, Attrs: &pathAttrs{NextHop: ip("10.0.0.2"),
+			ExtCommunities: []uint64{routeTarget(65000, x.rt), l2AttrEC(gwFwd, 0), encapVXLAN()}}})
+		if ok != (x.want != 0) || r.vni != x.want || ok && r.flags != gwFwd {
+			t.Errorf("%+v: vni %d flags %d, %v", x, r.vni, r.flags, ok)
+		}
+	}
+}

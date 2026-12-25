@@ -3235,6 +3235,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if e.Site != 0 {
 			w(0, "evpn multisite border-gateway %d", e.Site)
 		}
+	}
+	if e := c.EVPN; e != nil && !e.onlySite() {
 		w(0, "l2vpn evpn")
 		if e.VTEP != "" {
 			w(1, "vtep source %s", e.VTEP)

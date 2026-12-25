@@ -109,6 +109,11 @@ func (c *Config) manySides(b *BridgeDomainConfig) string {
 	return ""
 }
 
+// onlySite: there is nothing but "evpn multisite border-gateway", so no "l2vpn evpn" block.
+func (e *EVPNConfig) onlySite() bool {
+	return e.Site != 0 && e.VTEP == "" && e.RouterID == "" && len(e.VNIs)+len(e.Segments)+len(e.Instances) == 0 && e.DelayRestore == nil && e.MACHold == nil
+}
+
 func (c *Config) validateMultisite() error {
 	if e := c.EVPN; e != nil && e.Site > multisiteMaxID {
 		return fmt.Errorf("evpn multisite border-gateway %d: want 1-%d", e.Site, uint64(multisiteMaxID))

@@ -350,6 +350,9 @@ func (g *evpnGW) skips(v *evpnVNI) bool { return v == g.xv && (g.plan.EVI != 0 |
 
 func (g *evpnGW) bridge() string { return l2BridgeName(g.plan.BD) }
 
+// hasDevice: the VXLAN device is in its bridge.
+func (g *evpnGW) hasDevice() bool { return g.joined || g.x.ms.dp == nil }
+
 // tick puts the VXLAN device into the bridge, which others make and may make again.
 func (g *evpnGW) tick() {
 	dp := g.x.ms.dp

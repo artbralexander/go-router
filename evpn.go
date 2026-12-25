@@ -477,6 +477,9 @@ func (e *EVPN) program(n nlri, p evpnProg) {
 		if v.floods[p.vtep] == 1 {
 			e.mh.vtepChanged(p.vtep)
 			e.log.Info("remote vtep added", "vni", p.vni, "vtep", p.vtep)
+			if v.gw != nil && !v.gw.hasDevice() {
+				return // tick adds them all when the device is there
+			}
 			if err := e.dp.AddFlood(v, p.vtep); err != nil {
 				e.log.Warn("flood add", "err", err)
 			}
@@ -508,6 +511,9 @@ func (e *EVPN) unprogram(n nlri, p evpnProg) {
 			delete(v.floods, p.vtep)
 			e.mh.vtepChanged(p.vtep)
 			e.log.Info("remote vtep removed", "vni", p.vni, "vtep", p.vtep)
+			if v.gw != nil && !v.gw.hasDevice() {
+				return
+			}
 			if err := e.dp.DelFlood(v, p.vtep); err != nil {
 				e.log.Warn("flood del", "err", err)
 			}

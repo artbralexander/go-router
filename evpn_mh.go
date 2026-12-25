@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net"
 	"net/netip"
@@ -432,13 +433,36 @@ func (e *EVPN) resolveES(n nlri, best *bgpPath) (mhRoute, bool) {
 			return out, true
 		}
 	default:
-		if v := e.vnis[r.label()]; v != nil && imports(v) && (v.gw == nil || !mplsEncap(a.ExtCommunities)) {
+		if v := e.vniOfAD(r, a.ExtCommunities, imports); v != nil && imports(v) && (v.gw == nil || !mplsEncap(a.ExtCommunities)) {
 			out.vni = v.vni
 			out.flags, _, _ = l2AttrFromEC(a.ExtCommunities)
 			return out, true
 		}
 	}
 	return mhRoute{}, false
+}
+
+// vniOfAD is the VNI a type 1 route is about: the one in its label field. FRR before 10.3 as
+// route reflector clears that field; then it is the VNI that imports the route targets, and
+// of several the one whose number is in the route distinguisher.
+func (e *EVPN) vniOfAD(r *evpnRoute, ecs []uint64, imports func(*evpnVNI) bool) (found *evpnVNI) {
+	if l := r.label(); l != 0 || mplsEncap(ecs) {
+		return e.vnis[l]
+	}
+	many := false
+	for _, v := range e.sortedVNIs() {
+		if !imports(v) {
+			continue
+		}
+		if binary.BigEndian.Uint16(r.RD[6:]) == uint16(v.vni) {
+			return v
+		}
+		many, found = found != nil, v
+	}
+	if many {
+		return nil
+	}
+	return found
 }
 
 // ---------------------------------------------------------------- the state machine

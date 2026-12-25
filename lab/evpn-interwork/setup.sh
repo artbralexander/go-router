@@ -37,7 +37,10 @@ host h1 192.168.10.3 pe3 eth2; host c3 192.168.12.3 pe3 eth3; host m3 192.168.10
 host h4 192.168.11.4 pe4 eth2; host c4 192.168.12.4 pe4 eth3
 host a1 192.168.10.11 gw1 eth2; host b1 192.168.11.11 gw1 eth3; host c1 192.168.12.1 gw1 eth4
 host a2 192.168.10.12 gw2 eth2
-for n in mx m3; do ip netns exec $n ip link set eth0 address 02:00:00:00:00:99; done
+for n in mx m3; do
+  ip netns exec $n sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
+  ip netns exec $n ip addr flush dev eth0; ip netns exec $n ip link set eth0 address 02:00:00:00:00:99
+done
 
 # the VTEP
 ip netns exec vt ip addr add 10.254.0.1/32 dev lo

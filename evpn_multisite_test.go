@@ -86,6 +86,7 @@ type msNet struct {
 	steps  int
 	loops  int
 	allow  bool              // loops are possible: count them
+	clears bool              // the reflectors clear the label of type 1 routes (FRR before 10.3)
 	pinned map[string]string // sticky addresses, and the router that says so
 }
 
@@ -648,6 +649,9 @@ func (w *msNet) deliver(from, to string, k int) bool {
 		if err != nil {
 			w.t.Fatal(err)
 		}
+		if w.clears && ns[0].EVPN[0] == evpnEthAD {
+			extras[ns[0]] = make([]byte, 3)
+		}
 		for _, e := range n.engines() {
 			e.process(evpnEvent{ns[0], &bgpPath{src: &session{}, Attrs: m.path.Attrs, extra: extras[ns[0]]}})
 		}
@@ -834,6 +838,7 @@ func TestMultisiteFailover(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			w := newMSNet(t, 2, msModes(kind))
 			defer w.close()
+			w.clears = true
 			w.place()
 			w.deliverAll()
 			w.pass(20 * time.Second)
@@ -945,6 +950,7 @@ func TestMultisiteRandom(t *testing.T) {
 func testMultisiteRandom(t *testing.T, kind string, seed int64) {
 	w := newMSNet(t, seed, msModes(kind))
 	defer w.close()
+	w.clears = seed%2 == 0
 	w.note("kind %s, MS_SEED=%d", kind, seed)
 	w.place()
 	twin := "02:00:00:00:00:77" // a MAC address that exists twice
