@@ -162,7 +162,8 @@ A changed group keeps its tunnels when the change concerns new ones only (passwo
 window, name, limit, description): tunnels that are up keep the password they were opened
 with, until `clear vpdn`. A changed template, or `source-ip`, VRF and IPsec profile,
 ends the sessions of that group. `no vpdn enable` ends all. A stopped or restarted router
-tells its peers, and the users dial again: sessions do not survive a restart.
+tells its peers, waits up to 2.5 s for them to acknowledge, and the users dial again: sessions
+do not survive a restart.
 
 ## Firewall, NAT and VPP
 

@@ -790,6 +790,18 @@ func (e *l2tp2Engine) Stop(id uint16, reason string, now time.Time) (n int) {
 	return n
 }
 
+// Unheard reports whether a peer has not acknowledged yet that its tunnel is closed.
+func (e *l2tp2Engine) Unheard() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, t := range e.tunnels {
+		if t.stopSent {
+			return true
+		}
+	}
+	return false
+}
+
 // Tick does what time asks for. Call it about once a second.
 func (e *l2tp2Engine) Tick(now time.Time) {
 	e.mu.Lock()

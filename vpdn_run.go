@@ -32,6 +32,8 @@ import (
 const (
 	vpdnMaxPending  = 8
 	vpdnPendingTime = 60 * time.Second
+
+	vpdnGoodbye = 2500 * time.Millisecond // for a stopping router's peers to acknowledge, with one repetition
 )
 
 type vpdnKernel interface {
@@ -318,19 +320,23 @@ func (x *vpdnRunner) run(ctx context.Context) error {
 	}
 }
 
-// close ends all sessions, telling the peers, and waits a moment for pppd to go.
+// close ends all sessions, telling the peers, and waits a moment for pppd to go and
+// for the peers to have heard: the sockets that repeat a lost message go with us.
 func (x *vpdnRunner) close() {
 	x.mu.Lock()
 	x.shutdown = true
 	x.mu.Unlock()
 	x.engine.Stop(0, "the router stops", time.Now())
-	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+	start := time.Now()
+	for time.Since(start) < 6*time.Second {
 		x.mu.Lock()
 		n := len(x.used)
 		x.mu.Unlock()
-		if n == 0 {
+		if n == 0 && (time.Since(start) > vpdnGoodbye || !x.engine.Unheard()) {
 			break
 		}
+		time.Sleep(50 * time.Millisecond)
+		x.engine.Tick(time.Now()) // run has ended already
 	}
 	x.binder.closeAll()
 	if err := x.apply(nil); err != nil {
@@ -628,17 +634,7 @@ func (r *Router) vpdnUnit(deps []string) *unit {
 			_ = os.RemoveAll(dir)
 			return r.optional("vpdn", err)
 		}
-		r.st.vpdn.Store(x)
-		r.onStop("vpdn", func() {
-			r.st.vpdn.Store(nil)
-			x.close()
-			_ = os.RemoveAll(dir)
-		})
-		if err := r.startBinder("vpdn", x.binder); err != nil {
-			return err
-		}
-		r.launch("vpdn", "vpdn", x.run)
-		return nil
+		return r.runVPDN(x)
 	}
 	u.update = func(_, c *Config) error {
 		x := r.st.vpdn.Load()
@@ -648,6 +644,23 @@ func (r *Router) vpdnUnit(deps []string) *unit {
 		return x.apply(planVPDN(c))
 	}
 	return u
+}
+
+// runVPDN opens the sockets and starts a runner that has its plan. What is added last
+// stops first: the sockets close after the peers have been told.
+func (r *Router) runVPDN(x *vpdnRunner) error {
+	r.st.vpdn.Store(x)
+	err := r.startBinder("vpdn", x.binder)
+	r.onStop("vpdn", func() {
+		r.st.vpdn.Store(nil)
+		x.close()
+		_ = os.RemoveAll(x.dir)
+	})
+	if err != nil {
+		return err
+	}
+	r.launch("vpdn", "vpdn", x.run)
+	return nil
 }
 
 // VPDNStatus is /api/vpdn.

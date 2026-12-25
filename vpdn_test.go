@@ -242,13 +242,26 @@ type vpdnFake struct {
 }
 
 type vpdnFakeNet struct {
-	mu sync.Mutex
-	at map[netip.Addr]*vpdnFake
+	mu   sync.Mutex
+	at   map[netip.Addr]*vpdnFake
+	lose int // so many datagrams more
+}
+
+func (n *vpdnFakeNet) add(addr string) *vpdnFake {
+	f := &vpdnFake{addr: netip.MustParseAddr(addr), net: n, ppp: map[l2tp2ID]func(error){}, brid: map[l2tp2ID]vpdnCall{}}
+	n.mu.Lock()
+	n.at[f.addr] = f
+	n.mu.Unlock()
+	return f
 }
 
 func (f *vpdnFake) deliver(from, to netip.AddrPort, b []byte) {
 	f.net.mu.Lock()
 	o := f.net.at[to.Addr()]
+	if o != nil && f.net.lose > 0 {
+		f.net.lose--
+		o = nil
+	}
 	f.net.mu.Unlock()
 	if o == nil {
 		return
@@ -332,10 +345,7 @@ func (f *vpdnFake) count() (tuns, ppp, bridges int) {
 
 func (n *vpdnFakeNet) router(t *testing.T, addr string, c *Config) (*vpdnRunner, *vpdnFake) {
 	t.Helper()
-	f := &vpdnFake{addr: netip.MustParseAddr(addr), net: n, ppp: map[l2tp2ID]func(error){}, brid: map[l2tp2ID]vpdnCall{}}
-	n.mu.Lock()
-	n.at[f.addr] = f
-	n.mu.Unlock()
+	f := n.add(addr)
 	ctx, cancel := context.WithCancel(context.Background())
 	x := newVPDNRunner(ctx, f, t.TempDir())
 	x.binder.index = func(string) int { return 1 }
@@ -449,6 +459,48 @@ func TestVPDNRunner(t *testing.T) {
 		_, _, br := cf.count()
 		return tun == 0 && p == 0 && br == 0
 	})
+}
+
+// A router that stops tells its peers, also when the first message is lost: the unit
+// closes its sockets last.
+func TestVPDNStopTellsThePeer(t *testing.T) {
+	t.Parallel()
+	n := &vpdnFakeNet{at: map[netip.Addr]*vpdnFake{}}
+	_, lf := n.router(t, "192.0.2.2", vpdnParse(t, strings.Replace(vpdnLNSText, " terminate-from hostname lac.example.com\n", "", 1)))
+	f := n.add("192.0.2.1")
+	r := &Router{st: newUnitState(), super: newSupervisor(false), ctx: t.Context()}
+	x := newVPDNRunner(r.ctx, f, t.TempDir())
+	x.binder.index = func(string) int { return 1 }
+	if err := errors.Join(x.apply(planVPDN(vpdnParse(t, vpdnLACText))), r.runVPDN(x)); err != nil {
+		t.Fatal(err)
+	}
+	go x.forward("ISP", &vpdnCall{Iface: "eth1", SID: 1, MAC: net.HardwareAddr{2, 0, 0, 0, 0, 1}}, nil)
+	vpdnWait(t, "a session", func() bool { _, p, _ := lf.count(); _, _, b := f.count(); return p == 1 && b == 1 })
+	vpdnWait(t, "a quiet tunnel", func() bool {
+		x.engine.mu.Lock()
+		defer x.engine.mu.Unlock()
+		for _, t := range x.engine.tunnels {
+			return t.state == l2tp2Up && len(t.ch.queue) == 0
+		}
+		return false
+	})
+	n.mu.Lock()
+	n.lose = 1
+	n.mu.Unlock()
+	r.stopUnit("vpdn")
+	n.mu.Lock()
+	lost := n.lose == 0
+	n.mu.Unlock()
+	if !lost {
+		t.Fatal("nothing was sent")
+	}
+	if x.engine.Unheard() {
+		t.Fatal("the router did not wait for the peer")
+	}
+	vpdnWait(t, "an end at the peer", func() bool { tun, p, _ := lf.count(); return tun == 0 && p == 0 })
+	if r.st.vpdn.Load() != nil || f.recv != nil {
+		t.Fatal("something is left")
+	}
 }
 
 // Groups with the same template share its addresses and devices.

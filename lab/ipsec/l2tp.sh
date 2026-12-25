@@ -19,7 +19,7 @@ SECTIONS="$*"
 R=lns
 diag() {
   cli $R -c "show vpdn" -c "show crypto session" 2>&1 | head -40 | sed 's/^/       /'
-  for f in /tmp/$R.log /tmp/x-*.log /tmp/ss-*/charon.log; do [ -f $f ] && { echo "       == $f"; tail -14 $f | cut -c1-300 | sed 's/^/       /'; }; done
+  for f in /tmp/$R.log $([ $R = lns ] || echo /tmp/lns.log) /tmp/x-*.log /tmp/ss-*/charon.log; do [ -f $f ] && { echo "       == $f"; tail -14 $f | cut -c1-300 | sed 's/^/       /'; }; done
   dmesg | grep -iE 'trap|segfault|ppp' | tail -5 | sed 's/^/       /'
   for r in lns ike; do ip -n $r -s xfrm state 2>/dev/null | grep -vE 'aead|auth|enc' | head -30 | sed "s/^/       $r /"; grep -vE '[[:space:]]0$' /proc/$(ip netns pids $r | head -1)/net/xfrm_stat 2>/dev/null | sed "s/^/       $r /"; done
   ip -n ike xfrm policy 2>/dev/null | head -30 | sed 's/^/       ike /'; ip -n ike route get 198.51.100.3 ipproto udp sport 1701 dport 1701 2>&1 | sed 's/^/       ike /'
