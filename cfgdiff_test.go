@@ -97,10 +97,30 @@ func stateOf(r *Router, m *unitModel) routerState {
 	c := canonicalConfig(r.config())
 	js, _ := json.MarshalIndent(c, "", " ")
 	st := routerState{running: redactIOS(r.runningIOS()), ios: renderIOS(c), json: string(js), units: map[string]string{}}
+	// VRFs have the numbers of this router's history (vrf_number.go): compare the units as
+	// if they were numbered in the order of their names
+	copies := map[*Config]*Config{}
+	renumbered := func(c *Config) *Config {
+		if len(c.VRFs) == 0 {
+			return c
+		}
+		if copies[c] == nil {
+			nums := map[string]int{}
+			for _, v := range c.VRFs {
+				nums[v.Name] = 0
+			}
+			for i, n := range sortedKeys(nums) {
+				nums[n] = i
+			}
+			copies[c] = canonicalConfig(c)
+			copies[c].numberVRFs(nums)
+		}
+		return copies[c]
+	}
 	r.rec.mu.Lock()
 	defer r.rec.mu.Unlock()
 	for name, cfg := range r.rec.running {
-		st.units[name], _ = specJSON(r.rec.known[name], cfg)
+		st.units[name], _ = specJSON(r.rec.known[name], renumbered(cfg))
 	}
 	for name, n := range m.live {
 		if want := 0; n != want && r.rec.running[name] == nil {
@@ -203,8 +223,7 @@ func sortLines(text string) string {
 }
 
 // unordered is the state with the order of entry taken out: configuration lines and
-// list members sorted, and the numbers a router hands out in order of creation (VRF
-// routing tables) dropped. Use it where the order of entry legitimately differs; every
+// list members sorted. Use it where the order of entry legitimately differs; every
 // line and every setting still has to be there.
 func (a routerState) unordered() routerState {
 	out := routerState{running: sortLines(a.running), ios: sortLines(a.ios), units: map[string]string{}}
@@ -213,9 +232,6 @@ func (a routerState) unordered() routerState {
 		if json.Unmarshal([]byte(spec), &v) != nil {
 			out.units[name] = spec
 			continue
-		}
-		if m, ok := v.(map[string]any); ok && strings.HasPrefix(name, "vrf-device ") {
-			delete(m, "Table")
 		}
 		if m, ok := v.(map[string]any); ok && name == "firewall" {
 			// the generated ruleset lists zones in configuration order; its content is
@@ -226,30 +242,6 @@ func (a routerState) unordered() routerState {
 		out.units[name] = string(b)
 	}
 	return out
-}
-
-// keepTables copies the VRF table numbers of other: they are handed out in order of
-// creation and kept for the life of the process, so a restart may renumber them.
-func (a routerState) keepTables(other routerState) routerState {
-	for name, spec := range a.units {
-		if !strings.HasPrefix(name, "vrf-device ") {
-			continue
-		}
-		var m, o map[string]any
-		if json.Unmarshal([]byte(spec), &m) != nil || json.Unmarshal([]byte(other.units[name]), &o) != nil {
-			continue
-		}
-		m["Table"] = o["Table"]
-		a.units[name] = other.units[name]
-		if b, _ := json.Marshal(sortJSON(m)); true {
-			var back map[string]any
-			_ = json.Unmarshal(b, &back)
-			if c, _ := json.Marshal(sortJSON(o)); string(b) != string(c) {
-				a.units[name] = spec // something else differs: keep the difference visible
-			}
-		}
-	}
-	return a
 }
 
 // modelRig is the CLI rig with the unit model behind the API.
@@ -742,7 +734,7 @@ func TestDiffAnyOrder(t *testing.T) {
 					diffFinding(t, "order of entry changes the result (- started on the file, + typed):\n%s  order: %s", d, strings.Join(order, " | "))
 				}
 				// and a restart on what this router would save changes nothing at all
-				if d := got.diff(freshState(t, renderIOS(g.r.config()), ports...).keepTables(got)); d != "" {
+				if d := got.diff(freshState(t, renderIOS(g.r.config()), ports...)); d != "" {
 					diffFinding(t, "a restart on the saved configuration changes the router (- running, + restarted):\n%s  order: %s", d, strings.Join(order, " | "))
 				}
 			})
@@ -971,6 +963,9 @@ func TestDiffNegateEachLine(t *testing.T) {
 			full := freshState(t, text, ports...)
 			g := newModelRig(t, text, ports...)
 			for bi, b := range blocks {
+				if strings.HasPrefix(b.text, macroHead) {
+					continue // text, not settings: "no X" in a macro is one more of its lines (climacro.go)
+				}
 				for li, l := range b.children {
 					lines++
 					where := b.text + " / " + l.text

@@ -65,6 +65,23 @@ func (k *linuxXFRM) AddSA(s espSA) error {
 }
 func (k *linuxXFRM) UpdateSA(s espSA) error { return k.sa(xfrmUpdSA, 0, s) }
 
+// MoveSA makes the SA again: the kernel cannot change the addresses of one. In between a
+// packet finds none and is dropped.
+func (k *linuxXFRM) MoveSA(dst netip.Addr, spi uint32, to espSA) error {
+	b, err := k.nl.query(xfrmGetSA, xfrmSAID(dst, spi))
+	if err != nil {
+		return err
+	}
+	defer clear(b)
+	if to.carry, err = xfrmCarry(b, to.In); err != nil {
+		return err
+	}
+	if err := k.nl.request(xfrmDelSA, 0, xfrmSAID(dst, spi)); err != nil {
+		return err
+	}
+	return k.AddSA(to)
+}
+
 func (k *linuxXFRM) DelSA(dst netip.Addr, spi uint32) error {
 	err := k.nl.request(xfrmDelSA, 0, xfrmSAID(dst, spi))
 	k.log().Debug("ipsec sa removed from the kernel", "dst", dst.String(), "spi", fmt.Sprintf("%08X", spi), "err", err)

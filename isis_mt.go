@@ -239,8 +239,8 @@ func (s *ISIS) mtTLV(lv *isisLevel) []byte {
 // mtReach is the links and prefixes of the IPv6 topology; ip6 are the prefix entries.
 func (s *ISIS) mtReach(lv *isisLevel, ip6 [][]byte) [][]byte {
 	var links [][]byte
-	add := func(n [7]byte, m uint32) {
-		links = append(links, append(append([]byte(nil), n[:]...), byte(m>>16), byte(m>>8), byte(m), 0))
+	add := func(c *isisCircuit, n [7]byte, adjs []*isisAdj) {
+		links = appendISReach(links, n, c.metric6, s.adjSubTLVs(c, adjs, mtIPv6)) // sr_isis.go
 	}
 	for _, c := range s.circuits {
 		if !c.hasLevel(lv.n) || c.passive || !c.v6() {
@@ -248,12 +248,12 @@ func (s *ISIS) mtReach(lv *isisLevel, ip6 [][]byte) [][]byte {
 		}
 		if c.lan {
 			if id := c.ls[lv.n].lanID; id != ([7]byte{}) {
-				add(id, c.metric6)
+				add(c, id, c.topoAdjs(lv.n, mtIPv6))
 			}
 			continue
 		}
 		for _, a := range c.topoAdjs(lv.n, mtIPv6) {
-			add(nodeOf(a.sys, 0), c.metric6)
+			add(c, nodeOf(a.sys, 0), []*isisAdj{a})
 		}
 	}
 	head := []byte{0, mtIPv6}

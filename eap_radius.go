@@ -137,6 +137,8 @@ func (m *eapRadius) answer(resp *radiusPacket, id byte, auth [16]byte, secret []
 			return eapResult{}, err
 		}
 		r := eapResult{Packet: raw, Done: true, OK: true, MSK: msk, User: m.user, Limit: time.Duration(radiusAttrUint(resp, radSessionTimeout)) * time.Second}
+		g := vpnReadGrant(resp)
+		r.Grant = &g
 		if u, ok := resp.get(radUserName); ok { // the real name behind an anonymous one
 			if n, err := eapIdentityOf(eapPacket{Code: eapResponse, Type: eapIdentity, Data: u}); err == nil {
 				r.User = n

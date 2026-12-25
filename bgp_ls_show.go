@@ -357,6 +357,10 @@ func lsRoute(n nlri, st BGPRouteStatus, attr []byte) LSRoute {
 	}
 	ts, _ := parseLSTLVs(attr) // checked when it was received
 	for _, t := range ts {
+		if s, ok := lsSRValue(p.proto, t.T, t.V); ok {
+			r.Attributes = append(r.Attributes, LSField{t.T, lsFieldNames[t.T], s})
+			continue
+		}
 		r.Attributes = append(r.Attributes, lsField(t, false))
 	}
 	return r

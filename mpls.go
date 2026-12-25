@@ -12,7 +12,7 @@ import (
 // lfibPath is one next hop of an incoming label. Out empty means pop: the next
 // hop is the end of the path (penultimate hop popping).
 type lfibPath struct {
-	NextHop netip.Addr `json:"next_hop"`
+	NextHop netip.Addr `json:"next_hop"` // invalid: this router itself (pop to Ifindex, the loopback)
 	Ifindex int        `json:"ifindex,omitempty"`
 	Out     []uint32   `json:"out,omitempty"`
 	Iface   string     `json:"interface,omitempty"` // filled in by the API
@@ -55,15 +55,16 @@ type MPLSStatus struct {
 	// KernelReason says why not (mpls_bgp.go)
 	KernelReason string `json:"kernel_reason,omitempty"`
 	// Space lists every label the router holds and its owner (label_alloc.go)
-	Space      []LabelOwnership `json:"label_space,omitempty"`
-	LabelMin   uint32           `json:"label_min"`
-	LabelMax   uint32           `json:"label_max"`
-	Interfaces []MPLSIfStatus   `json:"interfaces"`
-	Discovery  []LDPAdjStatus   `json:"discovery"`
-	Neighbors  []LDPNbrStatus   `json:"neighbors"`
-	Bindings   []LDPBindStatus  `json:"bindings"`
-	Forwarding []lfibEntry      `json:"forwarding"`
-	TTLReplies uint64           `json:"ttl_expired_replies"` // ICMP time exceeded sent for labelled packets
+	Space      []LabelOwnership   `json:"label_space,omitempty"`
+	Blocks     []LabelBlockStatus `json:"label_blocks,omitempty"` // segment routing's (sr_block.go)
+	LabelMin   uint32             `json:"label_min"`
+	LabelMax   uint32             `json:"label_max"`
+	Interfaces []MPLSIfStatus     `json:"interfaces"`
+	Discovery  []LDPAdjStatus     `json:"discovery"`
+	Neighbors  []LDPNbrStatus     `json:"neighbors"`
+	Bindings   []LDPBindStatus    `json:"bindings"`
+	Forwarding []lfibEntry        `json:"forwarding"`
+	TTLReplies uint64             `json:"ttl_expired_replies"` // ICMP time exceeded sent for labelled packets
 	// Allocation is the "mpls ldp label" filter (ldp_label.go);
 	// Explain answers ?prefix=P: why P has or lacks a local label.
 	Allocation *LDPAllocStatus `json:"label_allocation,omitempty"`
@@ -77,6 +78,8 @@ type MPLSIfStatus struct {
 	BGP bool `json:"bgp,omitempty"`
 	// LDP: the interface has mpls ip
 	LDP bool `json:"ldp,omitempty"`
+	// SR: an IGP runs segment routing on it (sr.go)
+	SR bool `json:"segment_routing,omitempty"`
 }
 
 type LDPAdjStatus struct {

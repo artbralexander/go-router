@@ -493,13 +493,13 @@ func (p *PIM) msdpStop() {
 
 // msdpGroupOK: groups that stay inside a router's own domain are not announced.
 func (p *PIM) msdpGroupOK(k sgKey) bool {
-	return groupOK(k.G) && !p.isSSM(k.G) && k.G != autoRPAnnounce && k.G != autoRPDiscovery && k.S.IsValid() && !k.S.IsUnspecified() &&
+	return groupOK(k.G) && !p.isSSM(k.G) && !p.isBidir(k.G) && k.G != autoRPAnnounce && k.G != autoRPDiscovery && k.S.IsValid() && !k.S.IsUnspecified() &&
 		!k.S.IsMulticast() && !k.S.IsLoopback() && !k.S.IsLinkLocalUnicast()
 }
 
 // msdpOriginates: the source is active and registered here, or attached here.
 func (p *PIM) msdpOriginates(sg *pimSG, now time.Time) (netip.Addr, bool) {
-	if sg.dense || sg.refused || !p.msdpGroupOK(sgKey{sg.s, sg.g}) {
+	if sg.dense || sg.bidir || sg.refused || !p.msdpGroupOK(sgKey{sg.s, sg.g}) {
 		return netip.Addr{}, false
 	}
 	rp, ok := p.rpFor(sg.g)

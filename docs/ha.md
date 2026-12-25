@@ -150,7 +150,10 @@ The firewall accepts the sync messages (`udp dport 3780` on the sync interface) 
   `mark-mask 0x0800ffff` copies only NAT's bits).
 - **VRFs.** A connection's zone is copied as is: a VRF's zone is its table id, so both
   routers need the same `table` for each VRF with NAT statements (set `table N` in the
-  `vrf definition` on both). The sync link may be in a VRF of its own.
+  `vrf definition` on both). Without it each router chooses its own numbers
+  ([Table numbers](vrf-vpn.md#table-numbers)): two routers with the same configuration can
+  differ after VRFs were removed, and a connection would end up in the wrong VRF. The router
+  logs a warning that names such VRFs. The sync link may be in a VRF of its own.
 
 - **Carrier-grade NAT.** Port blocks are not synchronised. The router that takes over gives
   each subscriber the block that its connections use, and logs that; deterministic NAT needs

@@ -117,7 +117,7 @@ func (r *Router) dynAuthorUnit() *unit {
 			return nil
 		},
 		start: func(c *Config) error {
-			s := newDynAuthor(c.dynAuthor(), dot1xRT.dynRequest)
+			s := newDynAuthor(c.dynAuthor(), r.dynRequest)
 			dynAuthorRT.Store(s)
 			r.onStop("radius-dynamic-author", func() { dynAuthorRT.CompareAndSwap(s, nil) })
 			return r.startBinder("radius-dynamic-author", s.bind)

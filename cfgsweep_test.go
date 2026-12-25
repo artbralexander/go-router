@@ -215,7 +215,7 @@ func sweepOne(t *testing.T, g *modelRig, before routerState, c sweepCmd) (findin
 	if err != nil {
 		return "DOES-NOT-LOAD " + err.Error(), true
 	}
-	if d := after.diff(fresh.keepTables(after)); d != "" {
+	if d := after.diff(fresh); d != "" {
 		return "RESTART-DIFFERS " + firstLine(d), true
 	}
 	out = g.session(t, append(append([]string{}, c.enter...), negated(c.line), "end")...)

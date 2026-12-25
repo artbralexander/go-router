@@ -128,7 +128,7 @@ func planIRB(c *Config) irbPlan {
 		}
 		if v.VRF != "" {
 			if j := slices.IndexFunc(c.VRFs, func(x VRFConfig) bool { return x.Name == v.VRF }); j >= 0 && c.VRFs[j].VNI != 0 {
-				if vp, err := c.VRFs[j].params(j, c.BGP.ASN, c.routerID); err == nil {
+				if vp, err := c.VRFs[j].params(c.BGP.ASN, c.routerID); err == nil {
 					v.L3VNI, v.L3RT = c.VRFs[j].VNI, vp.evpnExportRT
 				}
 			}

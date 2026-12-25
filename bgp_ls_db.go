@@ -12,18 +12,9 @@ package main
 // producer on that side has the current ones (RFC 9552 section 5.9). For the same reason a
 // link is reported only when both its ends report it (section 5.2.2).
 //
-// Segment routing (RFC 9085) is not here yet. Its TLVs belong in these places, each marked
-// with "SR:" in the code:
-//
-//	node    SR capabilities 1034, algorithms 1035, local block 1036, MSD 266: isisNodeTLVs,
-//	        and the router information LSA in ospfNodeTLVs
-//	link    adjacency SID 1099, LAN adjacency SID 1100, link MSD 267: isisLinkSubTLVs, and
-//	        the extended link LSA in ospfLinkTLVs
-//	prefix  prefix SID 1158, prefix attribute flags 1170, source router 1171:
-//	        isisPrefixTLVs, and the extended prefix LSA in ospfPrefixTLVs
-//
-// Until then these TLVs are neither originated nor explained; those that others originate
-// are passed on like any unknown TLV and shown by number.
+// Segment routing (RFC 9085, bgp_ls_sr.go) comes from the same databases: IS-IS's router
+// capability and binding TLVs and sub-TLVs, OSPFv2's router information, extended prefix and
+// extended link LSAs. OSPFv3's SIDs (RFC 8666) are not read yet.
 
 import (
 	"bytes"

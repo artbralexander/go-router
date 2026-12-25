@@ -425,8 +425,9 @@ func (c *dot1xClient) Authorizes() bool {
 	if e == nil {
 		return false
 	}
-	_, ok := findAAAList(e.cfg.AuthorNetwork, "default", 0)
-	return ok
+	l, ok := findAAAList(e.cfg.AuthorNetwork, "default", 0)
+	// a list with the local methods only is for PPP users
+	return ok && slices.ContainsFunc(l.Methods, func(m string) bool { return strings.HasPrefix(m, "group ") })
 }
 
 func (c *dot1xClient) Update() (int, bool) {
@@ -445,11 +446,15 @@ type dot1xServer struct {
 
 // servers lists the RADIUS servers of a method list, those that did not answer lately
 // last.
-func (c *dot1xClient) servers(e *aaaEngine, lists []AAAList, use string) (out []dot1xServer) {
+func (c *dot1xClient) servers(e *aaaEngine, lists []AAAList, use string) []dot1xServer {
 	l, ok := findAAAList(lists, "default", 0)
 	if !ok {
 		return nil
 	}
+	return c.serversOf(e, l, use)
+}
+
+func (c *dot1xClient) serversOf(e *aaaEngine, l AAAList, use string) (out []dot1xServer) {
 	for _, m := range l.Methods {
 		n := strings.TrimPrefix(m, "group ")
 		g, ok := e.cfg.group(n)
@@ -467,6 +472,13 @@ func (c *dot1xClient) servers(e *aaaEngine, lists []AAAList, use string) (out []
 	late := func(x dot1xServer) int { return int(b2i(time.Since(c.dead[x.dead]) < dot1xDeadTime)) }
 	slices.SortStableFunc(out, func(a, b dot1xServer) int { return late(a) - late(b) })
 	return out
+}
+
+// isDead tells whether a server did not answer lately.
+func (c *dot1xClient) isDead(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Since(c.dead[key]) < dot1xDeadTime
 }
 
 func (c *dot1xClient) mark(key string, dead bool) {

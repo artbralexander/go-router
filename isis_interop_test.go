@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 )
@@ -207,5 +208,33 @@ func TestISISNoIPRouterISISStopsIt(t *testing.T) {
 	}
 	if len(c.ISIS.Interfaces) != 1 || c.ISIS.Interfaces[0].Name != "eth1" || c.ISIS.Interfaces[0].Metric != 30 {
 		t.Errorf("IS-IS interfaces: %+v, want eth1 only", c.ISIS.Interfaces)
+	}
+}
+
+// Hellos padded to an MTU above 1500 arrive with the type of long LLC frames.
+func TestISISFrames(t *testing.T) {
+	frame := func(field uint16, pdu []byte, pad int) []byte {
+		f := append(make([]byte, 12), byte(field>>8), byte(field), 0xfe, 0xfe, 0x03)
+		return append(append(f, pdu...), make([]byte, pad)...)
+	}
+	for _, n := range []int{27, 1497, 1498, 1597, 8997} {
+		pdu := make([]byte, n)
+		pdu[0], pdu[n-1] = 0x83, 0xaa
+		if got := isisFramePDU(frame(isisFrameLen(n), pdu, 0)); !slices.Equal(got, pdu) {
+			t.Errorf("a PDU of %d bytes comes back with %d", n, len(got))
+		}
+	}
+	if isisFrameLen(1497) != 1500 || isisFrameLen(1498) != 0x8870 {
+		t.Error("the length field ends at 1500")
+	}
+	small := make([]byte, 27)
+	small[0] = 0x83
+	if got := isisFramePDU(frame(30, small, 16)); len(got) != 27 {
+		t.Errorf("Ethernet padding is part of the PDU: %d bytes", len(got))
+	}
+	for _, f := range [][]byte{nil, frame(0x0800, small, 0), frame(0x8870, small, 0)[:20], frame(3, small, 0)} {
+		if isisFramePDU(f) != nil {
+			t.Errorf("% x is no IS-IS frame", f)
+		}
 	}
 }
