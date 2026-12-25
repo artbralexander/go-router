@@ -227,7 +227,7 @@ ospf() {
   check "its metric is the delay of the whole way" "flex pe1 128 '.prefixes[] | select(.prefix == \"192.0.2.4/32\") | .metric' | grep -xE '400[0-9]'"
   wait_for 30 "129, without RED: over p2" "[ \"\$(sid pe1 129 192.0.2.4/32)\" = '16904 eth2=16904' ]"
   wait_for 60 "the shortest path is over x, which takes no part" "ns pe1 ip route show 192.0.2.4 | grep 'via 10.80.5.5'"
-  check "back from pe2" "[ \"\$(sid pe2 128 192.0.2.1/32)\" = '16801 eth1=16801' ] && [ \"\$(sid pe2 129 192.0.2.1/32)\" = '16901 eth2=16901' ]"
+  wait_for 30 "back from pe2" "[ \"\$(sid pe2 128 192.0.2.1/32)\" = '16801 eth1=16801' ] && [ \"\$(sid pe2 129 192.0.2.1/32)\" = '16901 eth2=16901' ]"
   wait_for 20 "FRR keeps and floods the opaque LSAs" "vty x 'show ip ospf database opaque-area adv-router 192.0.2.1' | grep 'Opaque-Type 4' && vty x 'show ip ospf database opaque-area adv-router 192.0.2.4' | grep 'Opaque-Type 7'"
   gcli pe1 "show ip ospf flex-algo"; gcli pe1 "show ip ospf topology flex-algo 128"; gcli pe1 "show ip ospf rib flex-algo 128"
   if [ $TRAFFIC = 1 ]; then
