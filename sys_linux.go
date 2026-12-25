@@ -214,6 +214,14 @@ func (f *netlinkFIB) Replace(r *Route) error {
 	if err := f.nl.request(syscall.RTM_NEWROUTE, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, routeMsg(syscall.RTM_NEWROUTE, r, f.table)); err != nil {
 		return err
 	}
+	if behindLocal(r.Prefix, f.table) && grNote.Load() != nil {
+		// a version from before the metric may have left the route without it: a deletion
+		// takes the first one of the prefix and protocol, which may also be the new one
+		_ = f.nl.request(syscall.RTM_DELROUTE, 0, routeMsg(syscall.RTM_DELROUTE, r, f.table))
+		if err := f.nl.request(syscall.RTM_NEWROUTE, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, routeMsg(syscall.RTM_NEWROUTE, r, f.table)); err != nil {
+			return err
+		}
+	}
 	f.trackMapped(r.Prefix, mappedHops(r))
 	return nil
 }
