@@ -11,9 +11,11 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"maps"
 	"net"
 	"net/netip"
 	"os/exec"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -163,14 +165,14 @@ func TestMVPNKernel(t *testing.T) {
 	for range 2 {
 		f := pwTestExpect(wire, marker, 2*time.Second)
 		if len(f) < 40 {
-			t.Fatalf("copies seen: %q", seen)
+			t.Fatalf("copies seen: %q", slices.Collect(maps.Keys(seen)))
 		}
 		seen[string(f[14:len(f)-220])] = true
 	}
 	for _, l := range [][]uint32{{0, label}, {777, 888, 5003}} {
 		v := (&pwTxValue{Labels: l}).bytes()
 		if !seen[string(v[pwTxLSE:pwTxLSE+4*len(l)])] {
-			t.Errorf("no copy with labels %v: %q", l, seen)
+			t.Errorf("no copy with labels %v: %q", l, slices.Collect(maps.Keys(seen)))
 		}
 	}
 	if c := dp.CopyCounters(1); c.TxPackets != 5 {
