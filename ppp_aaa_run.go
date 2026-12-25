@@ -40,6 +40,7 @@ const (
 	pppOldGoes     = 3 * time.Second  // a session whose address another one takes over
 	pppFailuresMax = 32
 	pppOwnersMax   = 2 * pppPoolMax
+	pppShapeWait   = 2 * time.Second // of a login for the queues of its speed
 
 	pppWhyUp      = "no IPv4 address was agreed on"
 	pppWhyGone    = "pppd ended"
@@ -113,6 +114,8 @@ type pppSess struct {
 	why    string // of the end that the router decided
 	killed time.Time
 	had    [3]netip.Prefix // what it had when another session took it
+	Speed  userSpeed       // what it should have; Grant and requests of the server
+	slow   string          // why it has another one
 }
 
 func (s *pppSess) claims() []pppClaim { return []pppClaim{s.Addr, s.Net6, s.PD} }
@@ -140,6 +143,7 @@ type pppAAA struct {
 	engine func() *aaaEngine
 	client *dot1xClient
 	acct   *vpnAcct
+	speed  *sessQoS
 	rib    func(vrf string) *MainRIB
 	dir    string
 	now    func() time.Time
@@ -158,7 +162,7 @@ type pppAAA struct {
 }
 
 func newPPPAAA(k pppKernel, engine func() *aaaEngine, dir string) *pppAAA {
-	return &pppAAA{kernel: k, engine: engine, client: newDot1xClient(engine), acct: newVPNAcct("ppp", engine), dir: dir, now: time.Now, total: pppAnswerIn,
+	return &pppAAA{kernel: k, engine: engine, client: newDot1xClient(engine), acct: newVPNAcct("ppp", engine), speed: newSessQoS(), dir: dir, now: time.Now, total: pppAnswerIn,
 		asking: make(chan struct{}, pppMaxAsking), plan: &pppPlan{}, sess: map[string]*pppSess{}, next: map[string]int{}, owner: map[string]string{},
 		installed: map[pppRouteKey]pppInstalled{}}
 }
@@ -169,6 +173,9 @@ func (x *pppAAA) configure(p *pppPlan) {
 	}
 	x.mu.Lock()
 	x.plan = p
+	for _, s := range x.sess {
+		x.shape(s)
+	}
 	x.mu.Unlock()
 	for _, w := range p.warnings() {
 		slog.Warn("ppp: " + w)
@@ -390,6 +397,18 @@ func (x *pppAAA) ask(line string, q pppAsk) *radiusPacket {
 	s, err := x.admit(l, plan, q, v, g)
 	if err != nil {
 		return x.refuse(line, q, err.Error(), "")
+	}
+	x.mu.Lock()
+	var done <-chan struct{}
+	if x.sess[s.ID] == s && s.Speed != (userSpeed{}) {
+		done = x.shape(s)
+	}
+	x.mu.Unlock()
+	if done != nil { // before the first packet, unless tc hangs
+		select {
+		case <-done:
+		case <-time.After(pppShapeWait):
+		}
 	}
 	slog.Info("ppp: user admitted", "line", l.title(), "user", s.User, "device", s.Device, "by", s.Method, "address", s.Addr.P.Addr().String())
 	if len(s.Grant.Ignored) > 0 {
@@ -648,8 +667,11 @@ func (x *pppAAA) admit(l *pppLine, plan *pppPlan, q pppAsk, v pppVerdict, g pppG
 	if pid == 0 {
 		return nil, fmt.Errorf("the pppd of %s is not found: its session could not be ended", device)
 	}
+	if _, err := sessBuild(plan.QoS, g.Speed, device, 0); err != nil {
+		return nil, fmt.Errorf("the speed of the user: %w", err)
+	}
 	now := x.now()
-	s := &pppSess{ID: newAuditID()[:16], Line: l, User: q.User, Kind: q.Kind, Device: device, Port: q.unit(), PID: pid, Calling: ikePrintable(q.Calling),
+	s := &pppSess{Speed: g.Speed, ID: newAuditID()[:16], Line: l, User: q.User, Kind: q.Kind, Device: device, Port: q.unit(), PID: pid, Calling: ikePrintable(q.Calling),
 		Method: v.Method, Radius: v.Reply != nil, Grant: g, MTU: l.MTU, Limit: l.Limit, Idle: l.Idle, Begun: now}
 	if s.who = q.User; !s.Radius || g.Local { // DOMAIN\\alice of a Windows client is alice
 		s.who = q.localName()
@@ -1074,6 +1096,7 @@ func (x *pppAAA) close() {
 	}
 	x.syncRoutes()
 	x.mu.Unlock()
+	x.speed.pass()
 	x.acct.drain(vpnAcctDrain)
 }
 
@@ -1102,7 +1125,24 @@ func (x *pppAAA) add(s *pppSess) {
 
 func (x *pppAAA) remove(s *pppSess) {
 	delete(x.sess, s.ID)
-	pppUserDevices.CompareAndDelete(s.Device, s.ID)
+	if pppUserDevices.CompareAndDelete(s.Device, s.ID) {
+		x.speed.set(s.Device, sessWant{})
+	}
+}
+
+// shape gives the session's device its speed. A policy that is not there any more, or cannot be
+// used any more, leaves the speed as it is: nobody becomes faster by a typing error.
+func (x *pppAAA) shape(s *pppSess) (done <-chan struct{}) {
+	w, err := sessBuild(x.plan.QoS, s.Speed, s.Device, x.kernel.Index(s.Device))
+	if err != nil {
+		if s.slow != err.Error() {
+			slog.Warn("ppp: a session keeps the speed it has", "user", s.User, "device", s.Device, "err", err)
+		}
+		s.slow = err.Error()
+		return nil
+	}
+	s.slow = ""
+	return x.speed.set(s.Device, w)
 }
 
 // isPPPUserDevice reports a device whose far end is a user's own address.
@@ -1182,6 +1222,8 @@ func (x *pppAAA) syncRoutes() {
 func (x *pppAAA) dynRequest(p *radiusPacket) (code byte, cause uint32, mine bool) {
 	var match []func(s *pppSess) bool
 	named, other := false, false
+	var speed speedAttrs
+	var badSpeed error
 	add := func(names bool, f func(s *pppSess) bool) { match, named = append(match, f), named || names }
 	for _, a := range p.Attrs {
 		v := string(a.Value)
@@ -1211,10 +1253,17 @@ func (x *pppAAA) dynRequest(p *radiusPacket) (code byte, cause uint32, mine bool
 			add(false, func(s *pppSess) bool { return s.Line.Name == v || s.Device == v })
 		case radSessionTimeout, radIdleTimeout, radNASIPAddress, radNASIPv6Address, radNASIdentifier, radNASPortType, radCalledStation, radMessageAuth,
 			radEventTimestamp, radClass, radServiceType, radFramedProtocol, 33:
+		case radVendorSpecific:
+			rest, about, err := speed.add(a)
+			if err != nil {
+				badSpeed = err
+			}
+			other = other || !about || len(rest) > 0
 		default:
 			other = true
 		}
 	}
+	other = len(speed.settle()) > 0 || other // a rate beside a policy
 	if !named {
 		return 0, 0, false
 	}
@@ -1247,12 +1296,30 @@ func (x *pppAAA) dynRequest(p *radiusPacket) (code byte, cause uint32, mine bool
 	limit, hasLimit := p.get(radSessionTimeout)
 	idle, hasIdle := p.get(radIdleTimeout)
 	switch {
-	case !hasLimit && !hasIdle:
+	case !hasLimit && !hasIdle && !speed.HasIn && !speed.HasOut:
 		return nak, radErrMissingAttr, true
 	case s.Line.Author == nil:
 		return nak, radErrProhibited, true
 	case hasLimit && len(limit) != 4 || hasIdle && len(idle) != 4:
 		return nak, radErrInvalidValue, true
+	}
+	if speed.HasIn || speed.HasOut {
+		next := s.Speed
+		if speed.HasIn {
+			next.In = speed.In
+		}
+		if speed.HasOut {
+			next.Out = speed.Out
+		}
+		if badSpeed == nil {
+			_, badSpeed = sessBuild(x.plan.QoS, next, s.Device, 0)
+		}
+		if badSpeed != nil {
+			slog.Warn("ppp: the RADIUS server asks for a speed that is not possible", "user", s.User, "device", s.Device, "err", badSpeed)
+			return nak, radErrInvalidValue, true
+		}
+		s.Speed = next
+		x.shape(s)
 	}
 	now := x.now()
 	if hasLimit { // from now on, as for VPN clients

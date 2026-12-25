@@ -909,6 +909,8 @@ it. When an interface loses its carrier, is shut down or is deleted
 - **Graceful restart:** a router that helps a neighbor stops when the link to it goes down.
   A router that restarts itself waits up to 10 seconds for a link that goes away meanwhile:
   a flap does not end the restart, and a link that stays away does not hold it up.
+  That limit also holds when the kernel is slow to answer about the interface. An interface
+  that is only not open yet, whose link is not known to be lost, is waited for without it.
 - **Order:** backup paths ([PIC](#backup-paths-pic), fast reroute) switch first, then the IGPs
   act and end the BFD sessions of the neighbors they drop. With `mpls ldp sync` (OSPFv2 and
   IS-IS), the first router LSA or LSP with the returned link already has the metric that LDP's
@@ -1022,6 +1024,9 @@ OSPFv3 ([ospf6_gr.go](../ospf6_gr.go), RFC 5187) share; the helper side is in
   deletes the listed kernel routes that were not written again. Without a copy of its router
   LSA it exits once every neighbor it forms an adjacency with is full, or after a dead
   interval with none.
+  An interface the kernel has not answered about yet (`interface not ready, will retry ...
+  waiting for the kernel`) counts as missing neighbors, so the restart goes on until it is
+  open; IS-IS does the same. An interface that does not exist is not waited for.
   Nobody finishes the restart of a protocol or address family that was removed from the
   configuration between the stop and the start: its kernel routes are deleted at the end of
   startup (log line `graceful restart: no longer configured`). OSPFv2 and OSPFv3's IPv4

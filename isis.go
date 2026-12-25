@@ -181,6 +181,7 @@ type ISIS struct {
 	bfd       *BFD
 	ctx       context.Context
 	pending   []pendingCircuit // interfaces that are missing and retried
+	asking    bool             // the kernel has not answered yet about one of them
 	lastWatch time.Time
 	carrier   igpLinks // igp_linkdown.go
 
@@ -493,8 +494,10 @@ func (s *ISIS) watchIfaces() {
 		s.markSPF()
 	}
 	var still []pendingCircuit
+	s.asking = false
 	for _, p := range s.pending {
 		if _, err := s.openCircuit(s.ctx, p.cfg, p.id); err != nil {
+			s.asking = s.carrier.unanswered(isisKey(p.cfg), err) || s.asking
 			if err == errNotYet {
 				s.lastWatch = time.Time{} // see at the next tick
 			}
@@ -518,6 +521,7 @@ func (s *ISIS) Run(ctx context.Context) error {
 		if _, err := s.openCircuit(ctx, ic, byte(i+1)); err != nil {
 			s.log.Log(context.Background(), missLevel(err), "interface not ready, will retry", "if", ifLabel(ic.Name, ic.Address), "err", err)
 			s.pending = append(s.pending, pendingCircuit{ic, byte(i + 1)})
+			s.asking = s.asking || err == errNotYet
 		}
 	}
 	s.started = time.Now()

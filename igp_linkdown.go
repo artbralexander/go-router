@@ -44,7 +44,8 @@ var grLinkWait = 10 * time.Second
 // igpLinks is what an instance knows about the links of its interfaces; guarded by the
 // instance's lock.
 type igpLinks struct {
-	failed int // the interface whose link just went, during linkEvent
+	away   map[string]bool // interfaces, by their key in lateIfaces, known to have no link
+	failed int             // the interface whose link just went, during linkEvent
 	back   backoff
 	timer  *time.Timer          // runs the pending work when the back-off allows it
 	lost   map[uint32]time.Time // attached interfaces lost, by their link data in the router LSA
@@ -75,13 +76,38 @@ func withLink(up func(index int) bool, i *ifaceInfo, err error) (*ifaceInfo, err
 // fails reports whether interface index is the one whose link just went.
 func (l *igpLinks) fails(index int) bool { return index > 0 && index == l.failed }
 
+// unanswered reports whether err leaves open what is with interface k. A gracefully
+// restarting router waits for such an interface as long as it takes (grTick), but not for one
+// that is known to have lost its link: the kernel may be just as slow about that one, and
+// grLinkWait is its limit.
+func (l *igpLinks) unanswered(k string, err error) bool {
+	if errors.Is(err, errNoLink) {
+		l.setAway(k)
+	}
+	return err == errNotYet && !l.away[k]
+}
+
+func (l *igpLinks) setAway(k string) {
+	if l.away == nil {
+		l.away = map[string]bool{}
+	}
+	l.away[k] = true
+}
+
 // lookAttached looks at an interface that runs. The one whose link just went is gone without a
 // question: a kernel that takes its time would give the last answer, from before.
-func lookAttached[K comparable, C any](l *igpLinks, i *ifaceInfo, late *lateIfaces[K, C], k K, resolve func() (*ifaceInfo, error)) (*ifaceInfo, error) {
+func lookAttached[C any](l *igpLinks, i *ifaceInfo, late *lateIfaces[string, C], k string, resolve func() (*ifaceInfo, error)) (*ifaceInfo, error) {
+	delete(l.away, k) // it runs
+	var err error
 	if l.fails(i.Index) {
-		return nil, noLink(i)
+		i, err = nil, noLink(i)
+	} else {
+		i, err = late.look(k, resolve)
 	}
-	return late.look(k, resolve)
+	if errors.Is(err, errNoLink) {
+		l.setAway(k)
+	}
+	return i, err
 }
 
 // ready reports whether SPF may run at once for a link event, and counts the run. If not,
@@ -146,7 +172,12 @@ func (o *OSPF) linkEvent(index int, name string, up bool) {
 	defer o.mu.Unlock()
 	hit := false
 	if up {
-		hit = slices.ContainsFunc(o.pending, func(ic OSPFIfaceConf) bool { return pendingIface(ic.Name, ic.Address, name) })
+		for _, ic := range o.pending {
+			if pendingIface(ic.Name, ic.Address, name) {
+				hit = true
+				delete(o.carrier.away, ospfKey(ic))
+			}
+		}
 	} else {
 		for _, i := range o.ifaces {
 			if i.virtual() || i.ifc.Index != index {
@@ -197,7 +228,12 @@ func (o *OSPF6) linkEvent(index int, name string, up bool) {
 	defer o.mu.Unlock()
 	hit := false
 	if up {
-		hit = slices.ContainsFunc(o.pending, func(ic OSPF6IfaceConf) bool { return pendingIface(ic.Name, "", name) })
+		for _, ic := range o.pending {
+			if pendingIface(ic.Name, "", name) {
+				hit = true
+				delete(o.carrier.away, ic.Name)
+			}
+		}
 	} else {
 		for _, i := range o.ifaces {
 			if i.virtual() || i.ifc.Index != index {
@@ -244,12 +280,15 @@ func (o *OSPF6) linkWake() {
 func (s *ISIS) linkEvent(index int, name string, up bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	hit := false
 	if up {
-		if !slices.ContainsFunc(s.pending, func(p pendingCircuit) bool { return pendingIface(p.cfg.Name, p.cfg.Address, name) }) {
-			return
+		for _, p := range s.pending {
+			if pendingIface(p.cfg.Name, p.cfg.Address, name) {
+				hit = true
+				delete(s.carrier.away, isisKey(p.cfg))
+			}
 		}
 	} else {
-		hit := false
 		for _, c := range s.circuits {
 			if c.ifc.Index != index {
 				continue
@@ -263,11 +302,8 @@ func (s *ISIS) linkEvent(index int, name string, up bool) {
 				}
 			}
 		}
-		if !hit {
-			return
-		}
 	}
-	if s.ctx == nil {
+	if !hit || s.ctx == nil {
 		return
 	}
 	now := time.Now()
