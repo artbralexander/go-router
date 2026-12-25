@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math/rand"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -384,12 +385,34 @@ func TestERPSNodeStarts(t *testing.T) {
 		w.run(10*time.Second + time.Duration(w.r.Intn(5000))*time.Millisecond)
 		n, d := w.at([]string{"B", "C", "D"}[seed%3], 1), w.at("D", 1).flushes
 		w.restart(n)
-		w.run(100 * time.Millisecond)
+		w.run(180 * time.Millisecond)
 		w.want(fmt.Sprint("seed ", seed), erpsNormal)
 		w.run(200 * time.Millisecond)
 		if n.name != "D" && w.at("D", 1).flushes == d {
 			t.Errorf("seed %d: the others keep their addresses", seed)
 		}
+	}
+}
+
+// A node that starts while the ring waits after a failure next to the owner: whichever has the
+// highest ID, the ring is whole again when they have heard each other.
+func TestERPSNodeStartsWhileWaiting(t *testing.T) {
+	for seed := range int64(40) {
+		w := newERPSWorld(t, seed)
+		w.ring(1, false, 0, true, "A", "B", "C", "D")
+		w.start()
+		w.run(10 * time.Second)
+		w.cut(w.links[3], false)
+		w.run(2 * time.Second)
+		w.cut(w.links[3], true)
+		w.run(time.Second)
+		w.restart(w.at([]string{"B", "C", "D"}[seed%3], 1))
+		w.run(6 * time.Second)
+		if w.at("A", 1).state != erpsPending || w.islands(true) != 1 {
+			t.Errorf("seed %d: %d parts, %s", seed, w.islands(true), w.states(1))
+		}
+		w.run(20 * time.Second)
+		w.want(fmt.Sprint("seed ", seed), erpsNormal)
 	}
 }
 
@@ -470,6 +493,9 @@ func TestERPSRandom(t *testing.T) {
 	n := 150
 	if testing.Short() {
 		n = 20
+	}
+	if os.Getenv("LAB_FULL") == "1" {
+		n = 5000
 	}
 	for seed := range n {
 		w := newERPSWorld(t, int64(seed))

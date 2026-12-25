@@ -27,7 +27,8 @@ const (
 
 	erpsRepeat = 5 * time.Second
 	erpsBurst  = 3
-	erpsNews   = 100 * time.Millisecond
+	erpsStale  = 100 * time.Millisecond // longer than a message needs around a ring
+	erpsNews   = 200 * time.Millisecond
 )
 
 // erpsHost is what an engine works on. Its calls come with the runtime's lock held.
@@ -142,6 +143,21 @@ func (e *erpsEngine) unblock(i *erpsInst, f func(p int) bool) {
 	e.set(i, w)
 }
 
+// oneBlock opens one port of a node that blocks both without a failure: the other one is
+// enough for the ring, and with both this node would be cut off until the owner reverts, which
+// a ring that is non-revertive never does.
+func (e *erpsEngine) oneBlock(i *erpsInst) {
+	if i.anyFailed() || !i.sides[0].exists || !i.sides[1].exists || !i.sides[0].blocked || !i.sides[1].blocked {
+		return
+	}
+	keep := 0
+	if i.owner || i.nbr {
+		keep = i.rpl
+	}
+	e.unblock(i, func(p int) bool { return p != keep })
+	i.news = i.now
+}
+
 func (i *erpsInst) healthy(p int) bool { return !i.sides[p].failed }
 func (i *erpsInst) notRPL(p int) bool  { return p != i.rpl && !i.sides[p].failed }
 
@@ -225,6 +241,10 @@ func (e *erpsEngine) start(i *erpsInst, now time.Time) {
 	}
 	e.enter(i, erpsPending, "the instance starts")
 	e.send(i, rapsNR, false, false)
+	// Messages that were on their way before the start may say that a port is blocked which is
+	// not any more. The answers to a second message are new.
+	i.guard = now.Add(erpsStale)
+	i.next = i.guard
 	// G.8032 starts the wait-to-restore timer here. But until it ends the node with the highest
 	// ID keeps its port blocked beside the protection link, so a ring that starts would be in two
 	// parts for minutes. The protection link is blocked already: the owner only has to wait
@@ -280,6 +300,7 @@ func (e *erpsEngine) clearSF(i *erpsInst) {
 	}
 	i.guard = i.now.Add(i.guardT)
 	e.enter(i, erpsPending, "the ring port recovered")
+	e.oneBlock(i)
 	e.send(i, rapsNR, false, false)
 	if i.owner && i.revert {
 		i.wtr = i.now.Add(i.wtrT)
@@ -404,6 +425,14 @@ func (e *erpsEngine) remote(i *erpsInst, m *rapsMsg) {
 			}
 		}
 	case rapsNR:
+		if i.state == erpsPending && !m.RB && slicesCompareMAC(m.Node, i.node) > 0 {
+			// 71. G.8032 has the owner ignore this while its timers run. But when it blocks the port
+			// of a failure that is over, and another node has just started and blocks one too, the
+			// ring would be in two parts until the timer ends. One of the two blocks is enough.
+			e.unblock(i, i.healthy)
+			i.tx = nil
+			return
+		}
 		if i.cmd.kind == rapsMS || !i.wtr.IsZero() || !i.wtb.IsZero() {
 			return
 		}
@@ -415,7 +444,7 @@ func (e *erpsEngine) remote(i *erpsInst, m *rapsMsg) {
 		switch i.state {
 		case erpsIdle: // 15
 			if i.owner { // a node has started: tell it at once, not within five seconds
-				if i.tx != nil && i.tx.RB && i.next.Sub(i.now) < erpsRepeat-erpsNews {
+				if i.tx != nil && i.tx.RB && i.next.Sub(i.now) < erpsRepeat-erpsStale/2 {
 					i.next = i.now.Add(erpsRepeat)
 					e.burst(i, i.tx, 1)
 				}
@@ -431,11 +460,6 @@ func (e *erpsEngine) remote(i *erpsInst, m *rapsMsg) {
 		case erpsManual, erpsForced: // 43, 57
 			e.enter(i, erpsPending, "the switch was cleared"+from)
 			e.startTimer(i, &i.wtb, i.wtbT())
-		case erpsPending: // 71
-			if higher {
-				e.unblock(i, i.healthy)
-				i.tx = nil
-			}
 		}
 	}
 }
@@ -530,6 +554,7 @@ func (e *erpsEngine) clear(i *erpsInst, now time.Time) error {
 		i.cmd = erpsCommand{}
 		i.guard = now.Add(i.guardT)
 		e.enter(i, erpsPending, "the switch was cleared")
+		e.oneBlock(i)
 		e.send(i, rapsNR, false, false)
 		e.startTimer(i, &i.wtb, i.wtbT())
 		e.settle(i)
