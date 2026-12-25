@@ -17,6 +17,8 @@ switch, ports of a bridge group, and routed ports.
 - [Accounting](#accounting)
 - [When the router stops or restarts](#when-the-router-stops-or-restarts)
 - [With port security and the LAN guard](#with-port-security-and-the-lan-guard)
+- [From an IBNS 2.0 policy](#from-an-ibns-20-policy)
+- [The router logs in itself](#the-router-logs-in-itself)
 - [Show and clear](#show-and-clear)
 - [Differences from IOS, and limits](#differences-from-ios-and-limits)
 - [How it works](#how-it-works)
@@ -96,6 +98,8 @@ answers and the log show who would have been refused.
 |---|---|
 | `dot1x system-auth-control` | Turns 802.1X on. Without it `dot1x pae authenticator` does nothing, as on IOS: a port with `port-control auto` is then **open**, unless it also has `mab`. |
 | `dot1x critical eapol` | Sends EAP-Success to hosts that are let in because no server answers. |
+| `dot1x guest-vlan supplicant` | Hosts that have spoken 802.1X and then stay silent may get into the guest VLAN too. Without it a port whose hosts speak 802.1X has no guests until its link goes down. |
+| `authentication critical recovery delay MS` | When a RADIUS server is back, let the critical hosts authenticate again one after the other, this many milliseconds apart (1-10000), instead of each as soon as it notices. For `event server alive action reinitialize`. |
 | `aaa authentication dot1x default group radius\|NAME ...` | The servers that decide. Without it no host gets in. Up to four groups; the next one is asked when no server of the one before answers. TACACS+ and `local` cannot carry EAP. |
 | `aaa authorization network default group radius\|NAME` | Follow the VLAN and the access list in the server's answer. **Without it they are ignored**, as on IOS, and a warning is logged. |
 | `aaa accounting dot1x default start-stop\|stop-only group radius\|NAME` | Accounting records for the sessions. |
@@ -113,7 +117,7 @@ the source interface of a group.
 | `dot1x pae authenticator` | Offer 802.1X. |
 | `mab` | Offer MAC authentication bypass. |
 | `authentication host-mode MODE` | See [below](#host-modes). |
-| `authentication open` | Everything passes before authentication too; the access list of the server applies to a host once it has one. For testing. |
+| `authentication open` | Everything passes before authentication too; the access list of the server applies to a host once it has one. For testing, or with an access list on the port ([below](#access-before-the-login)). |
 | `authentication order dot1x\|mab ...` | Which method is tried first (default: `dot1x mab`). |
 | `authentication priority dot1x\|mab ...` | Which method may replace the other for a host that is already in (default: the order). With `order mab dot1x` and `priority dot1x mab` a host gets in fast by its address and is upgraded when it starts 802.1X. |
 | `authentication control-direction both\|in` | `in`: what the network sends to the port passes before authentication too, for example to wake a sleeping PC. |
@@ -127,6 +131,7 @@ the source interface of a group.
 | `authentication event no-response action authorize vlan ID` | The guest VLAN, for hosts that do not speak 802.1X and that MAB, if it is on, does not know. |
 | `authentication event server dead action authorize [vlan ID]` | Let hosts in when no RADIUS server answers (critical authentication), in this VLAN or the port's own. |
 | `authentication event server dead action authorize voice` | The same for devices that send in the voice VLAN. |
+| `authentication event server dead action reinitialize vlan ID` | Hosts that **are** in go to this VLAN as well when no RADIUS server answers. The router finds out when any host has to be asked about; then the hosts of every port with this line move at once, and lose the access list the server gave them. Voice devices stay as they are. Without this line a host that is in keeps its access until the servers are back. Hosts that come new need `action authorize` too. |
 | `authentication event server alive action reinitialize` | Authenticate the critical hosts when a server answers again. The router asks every 30 seconds. |
 | `dot1x timeout tx-period SECONDS` | Between identity requests (default 30). |
 | `dot1x timeout quiet-period SECONDS` | Pause after a rejected login (default 60). |
@@ -167,6 +172,7 @@ the port has.
 | `Tunnel-Type` VLAN, `Tunnel-Medium-Type` 802, `Tunnel-Private-Group-Id` | The VLAN, by number or by the name of `vlan N` / `name`. It must exist here: defined with `vlan N`, used by an access port, or with an interface `vlanN`. Not a private VLAN. |
 | `Filter-Id` | The name of an access list of this router, extended or IPv6 or both. A suffix `.in` is taken off. |
 | `Cisco-AVPair = "ip:inacl#N=ENTRY"`, `"ipv6:inacl#N=ENTRY"` | The entries themselves, in the order of N, in the syntax of `ip access-list extended` and `ipv6 access-list`. |
+| `Cisco-AVPair = "ACS:CiscoSecure-Defined-ACL=NAME"` | A [downloadable access list](#downloadable-access-lists): the router fetches the entries of NAME from the server. |
 | `Cisco-AVPair = "device-traffic-class=voice"` | A voice device. |
 | `Session-Timeout`, `Termination-Action`, `Idle-Timeout` | With `authentication timer ... server`. |
 | `User-Name` | The name shown and accounted, in place of the one the host gave. |
@@ -177,7 +183,7 @@ server meant: a VLAN that does not exist, a list that does not exist or is empty
 entries that do not parse, `Filter-Id` with `.out`, `ip:outacl`, a VLAN for a routed port,
 another VLAN than its own for a [private VLAN](switching.md#private-vlans) port (the pair of
 VLANs decides whom its hosts may reach, so the server cannot move it),
-and Cisco's downloadable lists (`ACS:CiscoSecure-Defined-ACL`). The log says
+and a downloadable list that cannot be fetched in full. The log says
 `dot1x: authorization failed` with the reason.
 
 An access list filters what the host sends, and **only its own address family**: with an IPv4
@@ -185,11 +191,69 @@ list alone, IPv6 passes unfiltered. Name an IPv6 list too (the same name in `Fil
 be both) or none of the VLAN's hosts should have IPv6. ARP is not filtered. A frame of such
 a host with a further VLAN tag inside is dropped.
 
+### Downloadable access lists
+
+Cisco ISE sends its access lists ("dACL") by name. The Access-Accept has
+`ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-Employees-5f3a9c1b`, and the router asks the server
+that sent it for this name: an Access-Request with the name as `User-Name`,
+`aaa:service=ip_admission` and `aaa:event=acl-download`, without a password. The server
+answers with the entries (`ip:inacl#N=`, `ipv6:inacl#N=`), over several rounds of
+Access-Challenge when they do not fit into one packet. `remark` lines are skipped. Nothing
+has to be configured on the router beyond `aaa authorization network default`; one list for
+IPv4 and one for IPv6 are possible per host.
+
+- The host waits until the list is there. If the server does not have it, does not answer,
+  or sends an entry that does not parse, the host is refused, and tried again after
+  `authentication timer restart`.
+- A name that begins with `#ACSACL#-` ends in a version, which the server changes with the
+  list. The router keeps such a list for an hour after its last use. Any other name is
+  fetched at every login.
+- `show authentication sessions interface IF details` shows the name.
+
+FreeRADIUS can do the same, with these entries in `mods-config/files/authorize`:
+
+```
+alice   Cleartext-Password := "wonderland"
+        Cisco-AVPair = "ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-WEB-1"
+DEFAULT User-Name == "#ACSACL#-IP-WEB-1", Cisco-AVPair == "aaa:event=acl-download", Auth-Type := Accept
+        Cisco-AVPair = "ip:inacl#1=permit tcp any any eq 443", Cisco-AVPair += "ip:inacl#2=deny ip any any"
+```
+
 The router sends: `User-Name`, `Service-Type` (`Framed`, for MAB `Call-Check`),
 `NAS-Identifier` and address, `NAS-Port-Type` Ethernet, `NAS-Port`, `NAS-Port-Id` (the
 interface), `Called-Station-Id` (its MAC address), `Calling-Station-Id` (the host's),
 `Framed-MTU`, the EAP message, and `Cisco-AVPair = "audit-session-id=..."`. Every request
 is signed with a Message-Authenticator, and an answer without a valid one is ignored.
+
+### Access before the login
+
+A PC that starts from the network, or a phone that fetches its configuration, needs a few
+services before it can log in. IOS calls this low-impact mode: the port is open, and its own
+access list says what passes until the server gives the host a list.
+
+```
+ip access-list extended PRE-AUTH
+ permit udp any any eq 67
+ permit udp any any eq 53
+ permit udp any any eq 69
+interface GigabitEthernet0/3
+ switchport mode access
+ ip access-group PRE-AUTH in
+ authentication open
+ authentication port-control auto
+ dot1x pae authenticator
+ mab
+```
+
+- On a port with `authentication open`, a host with a list from the server (Filter-Id,
+  `inacl` or downloadable) is held to that list **instead of** the port's, for the address
+  family the list is for. `ipv6 traffic-filter` works the same way.
+- **A host that logs in without a list stays under the port's list.** Let the server send
+  `permit ip any any` to hosts that may do everything.
+- On a port without `authentication open`, and on routed ports, both lists apply.
+- The port must be a layer 2 port. `show access-lists` counts what the port's list matched;
+  the hosts that are exempt are in the sets `dot1x4` and `dot1x6` of
+  `nft list table bridge bgprouter`.
 
 ## Requests from the server: CoA and Disconnect
 
@@ -209,7 +273,7 @@ The firewall lets the clients in by itself, in their VRF.
 | Request | Effect |
 |---|---|
 | Disconnect-Request | Ends the session. The host may authenticate again. |
-| CoA with a VLAN, `Filter-Id`, `inacl` entries, `Session-Timeout`, `Idle-Timeout` | Changes the running session; what the request does not mention stays. |
+| CoA with a VLAN, `Filter-Id`, `inacl` entries, a downloadable list, `Session-Timeout`, `Idle-Timeout` | Changes the running session; what the request does not mention stays. |
 | CoA `subscriber:command=reauthenticate` | Authenticates the host again; with `subscriber:reauthenticate-type=rerun` from the first method on. |
 | CoA `subscriber:command=bounce-host-port` | Link down for 10 seconds, so that the host asks for a new address. |
 | CoA `subscriber:command=disable-host-port` | [Err-disables](switching.md#err-disabled-ports) the port, cause `coa-disable`: a cause of its own, so that `errdisable recovery cause security-violation` does not undo what the server ordered. |
@@ -278,6 +342,88 @@ the [LAN guard](lan-guard.md), then [port security](layer2.md#port-security) and
 - Port security is rarely useful in addition: `single-host` does the same with
   authentication.
 
+## From an IBNS 2.0 policy
+
+IOS XE can write port access control as `policy-map type control subscriber` with
+`access-session` commands. The router has the `authentication` commands only; both say the
+same (on IOS XE, `authentication display legacy` shows a configuration that was not
+changed yet in this form). What the usual parts of a policy become:
+
+| Policy or interface command | Here |
+|---|---|
+| `access-session port-control auto` | `authentication port-control auto` |
+| `access-session closed` | Nothing: a port is closed here. **Without** this line the port is open on IOS XE: `authentication open` |
+| `access-session host-mode MODE` | `authentication host-mode MODE` |
+| `access-session control-direction in` | `authentication control-direction in` |
+| `event session-started`: `authenticate using dot1x priority 10`, and `using mab` when it fails | `dot1x pae authenticator` and `mab` (the default order) |
+| The same with MAB first | `authentication order mab dot1x`, `authentication priority dot1x mab` |
+| `event agent-found`: `terminate mab`, `authenticate using dot1x` | `authentication priority dot1x mab` |
+| `authentication-failure`, class `DOT1X_NO_RESP`: `activate service-template GUEST` with a VLAN | `authentication event no-response action authorize vlan ID` |
+| `authentication-failure`, class `DOT1X_FAILED`: a template with a VLAN | `authentication event fail action authorize vlan ID` |
+| `authentication-failure`, class `AAA_SVR_DOWN_UNAUTHD_HOST`: `activate service-template CRITICAL`, `authorize` | `authentication event server dead action authorize vlan ID` |
+| `CRITICAL_VOICE` template with `voice vlan` | `authentication event server dead action authorize voice` |
+| `event aaa-available`, class `IN_CRITICAL_AUTH`: `clear-session` | `authentication event server alive action reinitialize` |
+| `authentication-restart 60` | `authentication timer restart 60` |
+| `event violation`: `restrict`, `protect` or `replace` | `authentication violation ...` |
+| `event inactivity-timeout`: `clear-session` | `authentication timer inactivity SECONDS` |
+| `event session-started`: `authenticate using dot1x` and `using mab` at once (`do-all`) | Not possible: one method after the other. `order mab dot1x` lets known addresses in without a wait |
+
+## The router logs in itself
+
+When the port at the other end has access control (a switch of the company, a provider), the
+router can be the host that logs in, the *supplicant*:
+
+```
+crypto pki trustpoint CORP
+ enrollment terminal
+dot1x credentials UPLINK
+ username router1
+ password s3cret
+eap profile CORP
+ method peap
+ pki-trustpoint CORP
+ server-name radius.example.com
+interface GigabitEthernet0/1
+ dot1x pae supplicant
+ dot1x credentials UPLINK
+ dot1x supplicant eap profile CORP
+```
+
+Then import the CA of the RADIUS server: `crypto pki import CORP ca terminal`. For
+EAP-TLS write `method tls` and give the trustpoint a certificate for the router as well
+([pki.md](pki.md)); the username is still needed, and no password.
+
+| Command | Effect |
+|---|---|
+| `dot1x credentials NAME` | `username NAME`, `password [0] TEXT`, `anonymous-id NAME` (sent instead of the username before the connection is encrypted). |
+| `eap profile NAME` | `method tls` and/or `method peap`: the first is preferred, the server chooses; a method that cannot start (no certificate, for example) is declined, and the server may offer the other. `pki-trustpoint NAME`: its CAs must have signed the server's certificate; for EAP-TLS its certificate is the router's. `server-name DNS-NAME`: the name the server's certificate must have (not in IOS). |
+| `dot1x pae supplicant` | Log in on this interface: a physical port, routed or not. |
+| `dot1x credentials NAME`, `dot1x supplicant eap profile NAME` | On the interface: what to log in with. |
+| `dot1x timeout start-period SECONDS` | Between two EAPOL-Starts while nobody answers (default 30). |
+| `dot1x max-start N` | After so many (default 3) the switch counts as one without 802.1X. The router then tries once a minute, and answers at any time. |
+| `dot1x timeout held-period SECONDS` | Pause after a refused login (default 60). |
+| `dot1x timeout auth-period SECONDS` | Time the switch has for its next request (default 30). |
+
+What to know:
+
+- **The server is always checked.** Without a trustpoint with a CA the router does not log in:
+  a password given to a server nobody knows is a password given away. Use `server-name` when
+  the CA also signs certificates for others, a public CA above all. The certificate must be
+  valid now, so a router whose clock is wrong at the start cannot log in. Its
+  revocation is not checked: before the login there is no network to ask.
+- The router blocks nothing on its own side. `show dot1x supplicant` says whether the switch has
+  opened the port. A switch may open it without a login (guest VLAN, MAB): that shows too.
+- The router logs in again when the link comes back, when the settings change, and with
+  `dot1x supplicant restart [interface IF]`. A restart of the router sends no logoff, so the port
+  stays open until it has logged in again. Taking the command away does send one.
+- PEAP is version 0 with MSCHAPv2, over TLS 1.2; EAP-TLS runs over TLS 1.2 or 1.3. EAP-MD5,
+  EAP-FAST, TTLS and TEAP are not there. A server that insists on *crypto-binding* in PEAP
+  (an option of Windows NPS) refuses the router: use EAP-TLS there.
+- MACsec with a key from the login is for hosts behind this router's ports. Toward the switch
+  use a [pre-shared key](macsec.md).
+- A port cannot be on both ends: with `authentication port-control auto` it does not log in.
+- With `dataplane vpp` the port stays with the kernel ([vpp.md](vpp.md)).
+
 ## Show and clear
 
 ```
@@ -306,7 +452,7 @@ eth2         0200.0000.0115   mab     DATA    Unauth            BA47ED3406238335
   session ends. IOS needs `authentication mac-move permit` for that.
 - An access list from the server works without a static list on the port.
 - Not available: web authentication, `authentication event linksec`, IBNS 2.0 policy maps
-  (`access-session`), downloadable ACLs by name, security group tags, the supplicant role
+  (`access-session`), security group tags, the supplicant role
   (`dot1x pae supplicant`), pre-authentication access lists.
 - Not on trunks, members of a port-channel, subinterfaces, tunnels, bridges and VLAN
   interfaces, loopbacks and MPLS interfaces: the configuration is refused.
@@ -341,7 +487,7 @@ root only and gone after a reboot.
 | File | Part |
 |---|---|
 | `dot1x_config.go`, `ios_dot1x.go`, `cli_dot1x.go` | Model and validation, grammar, show commands |
-| `eapol_msg.go`, `dot1x_radius.go` | EAPOL and EAP; the RADIUS attributes and the client |
+| `eapol_msg.go`, `dot1x_radius.go`, `dot1x_dacl.go` | EAPOL and EAP; the RADIUS attributes and the client; downloadable lists |
 | `dot1x.go` | The state machine of a host |
 | `dot1x_ports.go`, `dot1x_unit.go` | Ports, links, VLANs, saved sessions; units and API |
 | `dot1x_bpf.go`, `dot1x_acl.go`, `dot1x_linux.go` | The kernel programs, the access lists, the kernel side |

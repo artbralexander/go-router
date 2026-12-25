@@ -1426,6 +1426,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	// AAA: RFC 5176 requests (dot1x_unit.go)
 	add(r.dot1xRunUnit())
 	add(r.dynAuthorUnit())
+	add(r.supplicantUnit()) // the router logs in at its switch (dot1x_supp.go)
 	// monitoring: sFlow agent (sflow_unit.go)
 	add(r.sflowUnit(old, target))
 	add(r.callHomeUnit()) // monitoring: alerts by webhook and e-mail (callhome_unit.go)

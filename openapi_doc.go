@@ -486,6 +486,8 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/macsec":                      {Sum: "MACsec ports, their keys, key agreement sessions and counters", Out: MACsecReport{}},
 	"POST /api/macsec/clear":               {Sum: "Start the key agreement again", Query: "interface", Out: apiCleared{}},
 	"GET /api/dot1x":                       {Sum: "Port access control: 802.1X, MAB, sessions, dynamic authorization", Out: Dot1xStatus{}},
+	"GET /api/dot1x/supplicant":            {Sum: "The router's own 802.1X logins", Out: []SupplicantStatus{}},
+	"POST /api/dot1x/supplicant/restart":   {Sum: "Start the router's own 802.1X logins again", Query: "interface", Out: apiCleared{}},
 	"POST /api/dot1x/clear":                {Sum: "End port access control sessions and recover err-disabled ports", Query: "interface mac", Out: apiCleared{}},
 	"POST /api/dot1x/reauthenticate":       {Sum: "Authenticate hosts again", Query: "interface mac", Out: apiCleared{}},
 	"POST /api/lan-guard/clear":            {Sum: "Clear LAN guard bindings or counters", Query: "what! family address interface", Out: apiCleared{}},

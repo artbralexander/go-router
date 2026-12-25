@@ -123,7 +123,7 @@ unchanged. The change that finishes a feature updates its row here.
 |---|---|---|
 | IPsec protection of GRE and DMVPN | `tunnel protection ipsec profile` on GRE and mGRE | done |
 | Policing of traffic to the router | `control-plane`, `service-policy input` | done |
-| 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | done: [dot1x.md](dot1x.md); without web authentication, downloadable ACLs by name and IBNS 2.0 policies |
+| 802.1X and MAB with RADIUS, VLAN from the server | `dot1x`, `authentication` | done: [dot1x.md](dot1x.md); what it lacks is in [802.1X extras](#8021x-extras) |
 | MACsec with MKA | `macsec`, `mka policy` | done: [macsec.md](macsec.md), pre-shared keys and keys from 802.1X logins (one host per port). Not possible in Linux: a confidentiality offset of 30 or 50 (it encrypts whole frames). Not in VPP (no plugin): the kernel forwards those ports. Without extended packet numbers and delay protection |
 | CRL and OCSP | `revocation-check` | done |
 | IPsec remote access (IKEv2 with EAP) | FlexVPN | done |
@@ -351,9 +351,34 @@ These follow when what they build on is merged, in this order:
 | Flex-Algo (RFC 9350), with both data planes | M | `segment-routing`, `srv6` |
 | Link-state attributes for segment routing in BGP (RFC 9085, RFC 9514) | S | `segment-routing`, `srv6`, `bgp-ls` |
 | Multicast VPN | XL | multicast branch |
-| 802.1X: web authentication, downloadable access lists by name, IBNS 2.0 policies, the router as a supplicant | M | `dot1x` |
+| [802.1X extras](#8021x-extras) | M | merging |
 | VPN remote access: accounting and fixed addresses per user | S | `ipsec-gre` |
 
 ## Known defects next to these features
 
 None at the moment.
+
+## 802.1X extras
+
+What [port access control](dot1x.md) does not have yet, and what of it is worth having.
+
+| Feature | IOS | Status |
+|---|---|---|
+| Downloadable access lists by name: the server names a list, the router fetches it with a request of its own and keeps it while a host uses it | `ACS:CiscoSecure-Defined-ACL` (ISE sends every list this way) | merging: [dot1x.md](dot1x.md#downloadable-access-lists) |
+| An access list for hosts before they authenticate, which the server's list replaces (low-impact mode) | `ip access-group` with `authentication open` | merging: [dot1x.md](dot1x.md#access-before-the-login) |
+| Hosts that are in go to the critical VLAN too when the servers die | `authentication event server dead action reinitialize vlan` | merging |
+| Hosts leave the critical VLAN one after the other when a server is back, so that it is not flooded | `authentication critical recovery delay` | merging |
+| A host that spoke 802.1X once does not get into the guest VLAN, unless this is set | `dot1x guest-vlan supplicant` | merging: the router always kept such hosts out; the command that lets them in is new |
+| The router logs in at the switch it is connected to | `dot1x pae supplicant`, `dot1x credentials`, `eap profile` | merging: EAP-TLS and PEAP with MSCHAPv2, [dot1x.md](dot1x.md#the-router-logs-in-itself) |
+| MACsec toward the switch with the key of that login | `macsec` with `dot1x pae supplicant` | not planned: a pre-shared key does the same for a router, and few switches offer it to anything but PCs |
+
+Not planned, with the reason:
+
+| Feature | Why not |
+|---|---|
+| IBNS 2.0 policies: `policy-map type control subscriber`, `class-map type control subscriber`, `access-session` | It is another way to write what the `authentication` commands say: IOS XE translates one into the other (`authentication display new-style`). An engine for free combinations of events and actions adds ways to leave a port open by mistake, and no access decision that the other commands lack, except running 802.1X and MAB at the same time. [dot1x.md](dot1x.md#from-an-ibns-20-policy) has a table from the usual policies to the commands here. The commands are not accepted in part: a port with `access-session port-control auto` and no `access-session closed` is open on IOS XE, which nobody expects who copies half of it |
+| `service-template` | A bundle of VLAN, access list and timers under a name. The server can send each of them, and a list by name |
+| Web authentication, `url-redirect` | A captive portal, which is not scheduled |
+| `authentication event linksec fail action` | `macsec access-control should-secure` lets hosts without MACsec in |
+| Security group tags | Mean something only where the whole network carries and enforces them; Linux has no such tag in the Ethernet frame |
+| More than one data VLAN per port | The bridge gives untagged frames of a port one VLAN. Per host it needs a VLAN by source MAC address, in both directions |

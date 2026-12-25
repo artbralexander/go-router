@@ -299,6 +299,9 @@ func vppModeReasons(c *Config) map[string]string {
 	for _, p := range dot1xEnforced(c) { // the programs that close it are on the kernel's port (dot1x_bpf.go)
 		set(p, "port access control (802.1X, MAB)")
 	}
+	for _, p := range suppPorts(c) { // the login is spoken on the kernel's port (dot1x_supp.go)
+		set(p, "802.1X supplicant")
+	}
 	for _, p := range macsecPorts(c) { // VPP has no MACsec plugin (macsec.go)
 		set(p, "MACsec")
 	}

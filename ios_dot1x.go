@@ -114,7 +114,8 @@ func addDot1xGrammar(g map[string]*cliNode) {
 						kw("authorize", "Authorize the port", kw("vlan", "VLAN to put the host into",
 							param("<1-4094>", "VLAN ID").set(set(func(p *Dot1xPort, t []string) { p.Critical, p.CriticalVLAN = true, last(t) })).many().key(7)),
 							kw("voice", "Authorize devices in the voice VLAN").set(set(func(p *Dot1xPort, _ []string) { p.Critical, p.CriticalVoice = true, true })).many().key(7),
-						).set(set(func(p *Dot1xPort, _ []string) { p.Critical = true })).many())),
+						).set(set(func(p *Dot1xPort, _ []string) { p.Critical = true })).many(),
+						kw("reinitialize", "Move the hosts that are authorized", vlan(7, func(p *Dot1xPort) *int { return &p.CriticalReinit })))),
 					kw("alive", "A server answers again", kw("action", "What to do then",
 						kw("reinitialize", "Authenticate the critical hosts again").set(set(func(p *Dot1xPort, _ []string) { p.AliveReinit = true }))))))),
 		kw("mab", "MAC authentication bypass: ask the RADIUS server about the host's address").set(set(func(p *Dot1xPort, _ []string) { p.MAB = true })),
@@ -135,7 +136,14 @@ func addDot1xGrammar(g map[string]*cliNode) {
 		kw("critical", "Hosts authorized while no server answers", kw("eapol", "Tell them that they succeeded").set(func(b *iosB, _ []string) error {
 			b.dot1x().CriticalEAPOL = true
 			return nil
-		}))))
+		})),
+		kw("guest-vlan", "The guest VLAN", kw("supplicant", "Also for hosts that have spoken 802.1X").set(func(b *iosB, _ []string) error {
+			b.dot1x().GuestSupplicant = true
+			return nil
+		}))),
+		kw("authentication", "Authentication manager: port access control", kw("critical", "Hosts authorized while no server answers",
+			kw("recovery", "When a server answers again", kw("delay", "Pause between two hosts that authenticate again",
+				param("<1-10000>", "Milliseconds").set(func(b *iosB, t []string) error { b.dot1x().RecoveryDelay = atoi(t[4]); return nil }))))))
 	vrf := param("WORD", "VRF name", clientKey(4)).set(dynClient).many().key(4)
 	vrf.vrfArg = true
 	g[modeDynAuthor] = kw("", "",
@@ -283,7 +291,7 @@ func renderDot1xAAA(w func(int, string, ...any), a *AAAConfig) {
 }
 
 func renderDot1x(w func(int, string, ...any), sep func(), d *Dot1xConfig) {
-	if d == nil || !d.SystemAuthControl && !d.CriticalEAPOL {
+	if d == nil || !d.global() {
 		return
 	}
 	if d.SystemAuthControl {
@@ -291,6 +299,12 @@ func renderDot1x(w func(int, string, ...any), sep func(), d *Dot1xConfig) {
 	}
 	if d.CriticalEAPOL {
 		w(0, "dot1x critical eapol")
+	}
+	if d.GuestSupplicant {
+		w(0, "dot1x guest-vlan supplicant")
+	}
+	if d.RecoveryDelay != 0 {
+		w(0, "authentication critical recovery delay %d", d.RecoveryDelay)
 	}
 	sep()
 }
@@ -326,6 +340,7 @@ func dot1xInterfaceLines(d *Dot1xConfig, add func(ref, line string)) {
 		flag(p.Critical && p.CriticalVLAN == 0 && !p.CriticalVoice, "authentication event server dead action authorize")
 		num(p.CriticalVLAN, "authentication event server dead action authorize vlan")
 		flag(p.CriticalVoice, "authentication event server dead action authorize voice")
+		num(p.CriticalReinit, "authentication event server dead action reinitialize vlan")
 		num(p.GuestVLAN, "authentication event no-response action authorize vlan")
 		flag(p.AliveReinit, "authentication event server alive action reinitialize")
 		word(p.HostMode, "authentication host-mode")

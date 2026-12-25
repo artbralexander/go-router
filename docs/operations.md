@@ -1029,7 +1029,8 @@ real peers in one container: wpa_supplicant as the hosts, FreeRADIUS as the serv
 `radclient` for CoA. It checks EAP-TLS, PEAP and MD5 logins, MAB, the guest and critical VLAN,
 VLANs and access lists from the server, multi-auth with an unknown host, a phone with a PC,
 routed and bridge-group ports, CoA and Disconnect, accounting, and that a closed port leaks
-nothing. The router is killed, stopped and started under running traffic: no packet of an
+nothing. A second bgprouter logs in at a controlled port itself, with PEAP and EAP-TLS.
+The router is killed, stopped and started under running traffic: no packet of an
 authorized host may be lost, no stranger may get in, and a port whose router stays away
 closes after two minutes. `bash lab/dot1x/vm.sh` (`lab/test.sh vmkernel:dot1x`) runs it in
 the VM image, with port security on top.
@@ -1985,6 +1986,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `dot1x: no RADIUS server answered` (WARN) | `show aaa servers`: unreachable, wrong key, or this router is not a client of the server. Hosts stay out unless `authentication event server dead action authorize` is set |
 | `port err-disabled cause=security-violation reason="a device too many: MAC"` (WARN) | More MAC addresses than the host mode allows. Remove the extra device, or use `multi-domain`, `multi-auth` or `violation restrict`, then `clear errdisable interface IF` |
 | `dot1x: the port cannot be controlled and is kept down` (ERROR) | The kernel refused the programs or a map; the text says which. The port is down on purpose, and is tried again every 10 seconds |
+| `dot1x supplicant: login failed reason=...` (WARN), `show dot1x supplicant` says `held` | The router's own login at its switch. *unknown authority*: the trustpoint has another CA than the one that signed the server's certificate. *expired or is not yet valid*: look at the router's clock too. *is not valid for any names* or another name: `server-name`. *unknown user or wrong password*: the credentials. *refused the login* without a reason: the server's log has it |
+| `show dot1x supplicant` says `no authenticator` | The switch does not answer: it has no 802.1X on the port, or the port is not up there yet (spanning tree) |
 | `dot1x: IF: open, because 802.1X is off` (WARN) | `port-control auto` without `dot1x system-auth-control`: as on IOS, the port passes everything |
 | A host without 802.1X takes 90 seconds to get in | Three identity requests come first: shorten `dot1x timeout tx-period`, or use `authentication order mab dot1x` |
 | A silent device (a printer that never sends) never gets in | MAB needs a frame from it. `authentication control-direction in` lets requests from the network reach it, so that it answers |

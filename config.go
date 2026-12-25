@@ -136,6 +136,8 @@ type Config struct {
 	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
 	// layer 2: port access control, 802.1X and MAB (dot1x_config.go)
 	Dot1x *Dot1xConfig `json:"dot1x,omitempty"`
+	// the router as an 802.1X supplicant (dot1x_supp_config.go)
+	Supplicant *SupplicantConfig `json:"supplicant,omitempty"`
 	// MACsec with MKA (macsec_config.go)
 	MACsec *MACsecConfig `json:"macsec,omitempty"`
 	// monitoring: sFlow agent (sflow.go)
@@ -984,6 +986,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateDot1x(c); err != nil { // layer 2: port access control (dot1x_config.go)
+		return err
+	}
+	if err := validateSupplicant(c); err != nil { // dot1x_supp_config.go
 		return err
 	}
 	if err := validateMACsec(c); err != nil { // macsec_config.go

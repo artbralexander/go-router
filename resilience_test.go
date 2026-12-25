@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"io"
 	"math/rand"
@@ -267,6 +268,23 @@ func wireParsers() map[string]func([]byte) {
 		"xfrm acquire":    func(b []byte) { parseXfrmAcquire(b) },
 		"ikev2 cfg":       func(b []byte) { parseIKECfg(b) },
 		"radius mppe key": func(b []byte) { radiusMPPEKey(b, [16]byte{1}, []byte("secret")) },
+		"eap client": func(b []byte) { // fragments of a server; TLS itself (slow) is in TestEAPClientRandom
+			ca := &x509.CertPool{}
+			c := &eapClient{conf: eapClientConf{User: "u", Password: "p", Methods: []byte{eapPEAP}, Now: time.Now, Roots: func() (*x509.CertPool, error) { return ca, nil }}}
+			tun := c.newTunnel(eapPEAP)
+			tun.run = func(io.ReadWriter) error { _, err := io.Copy(io.Discard, tun.conn); return err }
+			c.method, c.answered, c.tun = eapPEAP, true, tun
+			c.step(eapPacket{Code: eapRequest, ID: 9, Type: eapPEAP, Data: []byte{0}}.encode())
+			c.step(b)
+			c.step(append([]byte(nil), b...))
+			c.close()
+		},
+		"eap client inside": func(b []byte) {
+			m := &mschapPeer{user: "u", password: "p", rand: rand.New(rand.NewSource(1))}
+			_, _ = m.step(b)
+			_, _ = peapResult(b)
+			peapRequest(b)
+		},
 		"eap mschapv2": func(b []byte) { // the answer of a client to the challenge
 			m := newEAPLocal("vpn", func(string) (string, bool) { return "password", true })
 			_, _ = m.step(context.Background(), eapPacket{Code: eapResponse, Type: eapIdentity, Data: []byte("user")}, nil)
