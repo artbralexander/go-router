@@ -36,6 +36,8 @@ type IPsecConfig struct {
 	CryptoMaps  []CryptoMap        `json:"crypto_maps,omitempty"`
 	DynamicMaps []CryptoMap        `json:"crypto_dynamic_maps,omitempty"`
 	MapBindings []CryptoMapBinding `json:"crypto_map_interfaces,omitempty"`
+
+	GKMGroups []GKMGroup `json:"gkm_groups,omitempty"` // GETVPN (gkm_config.go)
 }
 
 type IKEProposalConf struct {
@@ -792,6 +794,9 @@ func (c *IPsecConfig) validate() error {
 		}
 	}
 	if err := c.checkMaps(name); err != nil { // cmap_config.go
+		return err
+	}
+	if err := c.checkGKM(name); err != nil { // gkm_config.go
 		return err
 	}
 	if c.Fragmentation != nil {

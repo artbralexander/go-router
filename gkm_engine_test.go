@@ -187,11 +187,6 @@ func (n *gkmSim) logs() string {
 	return b.String()
 }
 
-// gkmNoKernel is the kernel of an engine that must not touch any.
-type gkmNoKernel struct{ ipsecKernel }
-
-func (gkmNoKernel) SetCryptoMaps([]cmapTable) error { return nil }
-
 func (d *gkmNode) mem() *gkmMember {
 	if d.member == nil {
 		return nil
@@ -382,7 +377,7 @@ func TestGKMServerLost(t *testing.T) {
 	n.run(ends.Sub(n.now)-time.Second, n.agree(ms, 0))
 	n.run(5 * time.Second)
 	for _, m := range ms {
-		if k := m.e.GKMPort("G"); k.Known || len(k.Keys) != 0 {
+		if k := m.e.GKMPort("G"); !k.Known || len(k.Items) != 2 || len(k.Keys) != 0 || len(k.Flows) != 0 {
 			t.Fatalf("%s still has %+v", m.name, k)
 		}
 	}

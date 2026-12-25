@@ -590,14 +590,15 @@ func (d *gkmDP) counters(name string) (c [gkmStatCount]uint64, dev string, err e
 // on them: at boot, and for an interface that was made anew, whose index is another one.
 type gkmShield struct {
 	mu     sync.Mutex
+	active bool
 	ifaces []string // closed unless ready
 	index  map[string]int
 	loaded string
 	load   func(script string) error
 }
 
-func gkmShieldScript(ifaces []string, index map[string]int) string {
-	if len(ifaces) == 0 {
+func gkmShieldScript(active bool, ifaces []string, index map[string]int) string {
+	if !active {
 		return gkmNftClear
 	}
 	names := make([]string, len(ifaces))
@@ -608,7 +609,11 @@ func gkmShieldScript(ifaces []string, index map[string]int) string {
 			ready = append(ready, fmt.Sprint(n))
 		}
 	}
-	on := "{ " + strings.Join(names, ", ") + " }"
+	out, in := "", ""
+	if on := "{ " + strings.Join(names, ", ") + " }"; len(names) > 0 {
+		out = "oifname " + on + " oif != @ready meta nfproto ipv4 jump closedout"
+		in = "iifname " + on + " iif != @ready meta nfproto ipv4 jump closedin"
+	}
 	elements := ""
 	if ready != nil {
 		elements = " elements = { " + strings.Join(ready, ", ") + " };"
@@ -618,7 +623,7 @@ func gkmShieldScript(ifaces []string, index map[string]int) string {
   set ready { type iface_index;%[2]s }
   chain post {
     type filter hook postrouting priority 310; policy accept;
-    oifname %[3]s oif != @ready meta nfproto ipv4 jump closedout
+    %[3]s
   }
   chain closedout {
     fib saddr type local udp sport %[4]s return
@@ -628,7 +633,7 @@ func gkmShieldScript(ifaces []string, index map[string]int) string {
     type filter hook prerouting priority -450; policy accept;
     iifname "%[5]s*" notrack return comment "before fragments are put together"
     ip daddr %[6]s notrack return
-    iifname %[3]s iif != @ready meta nfproto ipv4 jump closedin
+    %[7]s
   }
   chain closedin {
     fib daddr type local udp dport %[4]s return
@@ -639,11 +644,11 @@ func gkmShieldScript(ifaces []string, index map[string]int) string {
     oifname "%[5]s*" notrack
   }
 }
-`, gkmNftTable, elements, on, ports, gkmDevPrefix, gkmNet)
+`, gkmNftTable, elements, out, ports, gkmDevPrefix, gkmNet, in)
 }
 
 func (s *gkmShield) write() error {
-	script := gkmShieldScript(s.ifaces, s.index)
+	script := gkmShieldScript(s.active, s.ifaces, s.index)
 	if script == s.loaded {
 		return nil
 	}
@@ -654,10 +659,10 @@ func (s *gkmShield) write() error {
 	return nil
 }
 
-func (s *gkmShield) set(ifaces []string) error {
+func (s *gkmShield) set(ifaces []string, active bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.ifaces = slices.Sorted(slices.Values(ifaces))
+	s.active, s.ifaces = active, slices.Sorted(slices.Values(ifaces))
 	return s.write()
 }
 

@@ -48,6 +48,7 @@ const (
 type iosIPsec struct {
 	prop, pol, ring, peer, prof, ts, ip, author int
 	cmap                                        iosCMap // ios_cmap.go
+	gkm, gkmSA                                  int     // ios_gkm.go
 }
 
 func (b *iosB) crypto() *IPsecConfig {
@@ -350,6 +351,7 @@ func addIPsecGrammar(g map[string]*cliNode) {
 	g[modeIPsecProfile] = kw("", "",
 		kw("responder-only", "Never start a negotiation").set(func(b *iosB, _ []string) error { params(b).ResponderOnly = true; return nil }),
 		kw("set", "Set values", ipsecParamNodes(params)...)) // ios_cmap.go
+	addGKMGrammar(g, crypto) // ios_gkm.go
 	addCryptoMapGrammar(g, crypto)
 }
 

@@ -91,7 +91,7 @@ func TestGKMKernelMember(t *testing.T) {
 		out := ""
 		switch cmd := in.Text(); cmd {
 		case "shield":
-			err = sh.set([]string{"wan"})
+			err = sh.set([]string{"wan"}, true)
 		case "tick":
 			d.tick()
 		case "counters":

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -73,9 +74,15 @@ func (gkmKernel) nft(script string) error { return runNft(script) }
 
 func (k gkmKernel) close() { k.x.Close() }
 
-// gkmCleanup removes what an earlier run left on interfaces that have no group any more:
-// all of it when keep is empty.
+// gkmCleanup removes what an earlier run left: devices and programs of interfaces that have
+// no group any more, all SAs and policies, and the shield when keep is empty. The programs
+// that stay pass nothing on that should be encrypted and is not.
 func gkmCleanup(keep map[string]bool) {
+	if _, err := os.Stat("/sys/module/nf_tables"); len(keep) == 0 && err == nil {
+		if err := runNft(gkmNftClear); err != nil {
+			slog.Debug("getvpn cleanup", "err", err)
+		}
+	}
 	ifs, err := net.Interfaces()
 	if err != nil {
 		return
@@ -110,14 +117,7 @@ func gkmCleanup(keep map[string]bool) {
 		return
 	}
 	defer x.Close()
-	mine := func(reqid uint32) bool {
-		for _, n := range stale {
-			if reqid == uint32(gkmReqid|n) {
-				return true
-			}
-		}
-		return false
-	}
+	mine := func(reqid uint32) bool { return reqid&^(gkmMaxPorts-1) == gkmReqid }
 	if msgs, err := x.nl.dump(xfrmGetSA, nil); err == nil {
 		for _, m := range msgs {
 			if e, err := parseXfrmSA(m.Data); err == nil && e.IfID == 0 && mine(e.Req) {
@@ -128,8 +128,7 @@ func gkmCleanup(keep map[string]bool) {
 	}
 	if msgs, err := x.nl.dump(xfrmGetPolicy, nil); err == nil {
 		for _, m := range msgs {
-			// all of ours: the data path writes those it wants again
-			if b := m.Data; len(b) >= xfrmPolInfoLen && binary.NativeEndian.Uint32(b[152:])&ipsecIfIDMask == gkmPrioBase && len(stale) > 0 {
+			if b := m.Data; len(b) >= xfrmPolInfoLen && binary.NativeEndian.Uint32(b[152:])&ipsecIfIDMask == gkmPrioBase {
 				_ = gkmKernel{x}.policy(true, b)
 			}
 		}

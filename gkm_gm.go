@@ -57,6 +57,7 @@ type gkmMember struct {
 	// lastErr is about the policy; the connection has its own
 	lastErr string
 	kek     bool
+	steps   []gkmStep // the policy in force, also when its keys have ended
 }
 
 func (m *gkmMember) log() *slog.Logger { return m.e.env.Log.With("group", m.conf.Name) }
@@ -409,16 +410,19 @@ func (e *ikeEngine) GKMPort(group string) (k gkmKeys) {
 		}
 	}
 	g := m.sending(e.env.Now())
-	if g == nil {
-		return k
+	if g != nil {
+		m.steps = g.steps
 	}
-	k.Known = true
-	for _, s := range g.steps {
+	k.Known = m.steps != nil
+	for _, s := range m.steps {
 		if s.SA < 0 {
 			k.Items = append(k.Items, gkmItem{Box: s.Box, Act: gkmPass})
 			continue
 		}
 		k.Items = append(k.Items, gkmItem{Box: s.Box, Act: gkmEncrypt})
+		if g == nil {
+			continue // protected, and there is no key
+		}
 		k.Flows = append(k.Flows, gkmFlow{s.Box, g.policy.SAs[s.SA].SPI})
 	}
 	return k
@@ -524,11 +528,13 @@ func (m *gkmMember) status(now time.Time) gkmMembershipStatus {
 }
 
 type gkmInterfaceStatus struct {
-	Interface string            `json:"interface"`
-	Device    string            `json:"device,omitempty"`
-	FailOpen  bool              `json:"fail_open,omitempty"`
-	Problem   string            `json:"problem,omitempty"`
-	Counters  map[string]uint64 `json:"counters,omitempty"`
+	Interface string       `json:"interface"`
+	Map       string       `json:"crypto_map,omitempty"`
+	Device    string       `json:"device,omitempty"`
+	FailOpen  bool         `json:"fail_open,omitempty"`
+	Exempt    string       `json:"left_in_clear,omitempty"`
+	Problem   string       `json:"problem,omitempty"`
+	Counters  *GKMCounters `json:"counters,omitempty"`
 }
 
 // GKMStatus is the state of every group.
