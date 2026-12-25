@@ -21,7 +21,7 @@ here=$(dirname "$0")
 pass=0; fail=0
 ok() { echo "  PASS  $IGP: $1"; pass=$((pass+1)); }
 bad() { echo "  FAIL  $IGP: $1"; fail=$((fail+1)); }
-wait_for() { # SECONDS NAME COMMAND
+wait_for() { # SECONDS NAME COMMAND; fails when the check does
   _end=$(($(date +%s) + $1))
   while :; do
     if eval "$3" >/dev/null 2>&1; then ok "$2"; return 0; fi
@@ -37,7 +37,7 @@ vty() { vtysh -N $1 -c "$2"; }
 diags=0
 diag() {
   diags=$((diags+1)); [ $diags -le 3 ] || return 0
-  { gcli s "show $SHOW fast-reroute"; gcli s "show $SHOW segment-routing"; gcli s "show mpls forwarding-table"; ns s ip route show; ns s ip -f mpls route show
+  { gcli s "show $SHOW fast-reroute 192.0.2.4"; gcli s "show $SHOW segment-routing"; gcli s "show mpls forwarding-table"; ns s ip route show; ns s ip -f mpls route show
     for r in s pe1; do grep -E 'level=(WARN|ERROR)' /var/log/ti-$r.log | tail -n 5 | cut -c1-240; done; } | sed 's/^/    | /'
   vty d "show mpls table" | head -20 | sed 's/^/    | d /'
 }
@@ -148,9 +148,11 @@ router bgp 65000 vrf red
  exit-address-family
 X
 }
+# uts NAME COMMAND: in the namespace, with a host name of its own, which IS-IS tells the others
+uts() { _u=$1; shift; exec ip netns exec $_u unshare -u sh -c 'hostname $0; exec "$@"' $_u "$@"; }
 start_go() { # NAME N
   mkdir -p /etc/ti/$1; go_cfg $1 $2 > /etc/ti/$1/$1.cfg
-  ip netns exec $1 bgprouter -config /etc/ti/$1/$1.cfg >>/var/log/ti-$1.log 2>&1 </dev/null &
+  uts $1 bgprouter -config /etc/ti/$1/$1.cfg >>/var/log/ti-$1.log 2>&1 </dev/null &
   echo $! > /tmp/ti-$1.pid
 }
 stop_go() {
@@ -163,7 +165,7 @@ start_frr() { # as frr_cfg
   mkdir -p /etc/frr/$1 /var/run/frr/$1 /var/lib/frr/$1 /lib/frr/$1
   frr_cfg "$@" > /etc/frr/$1/frr.conf; echo "service integrated-vtysh-config" > /etc/frr/$1/vtysh.conf
   chown -R frr:frr /etc/frr/$1 /var/run/frr /var/lib/frr
-  for d in mgmtd zebra ${IGPD} bfdd bgpd; do ns $1 /usr/lib/frr/$d -d -N $1 </dev/null >/dev/null 2>&1 || bad "$d starts in $1"; done
+  for d in mgmtd zebra ${IGPD} bfdd bgpd; do (uts $1 /usr/lib/frr/$d -d -N $1) </dev/null >/dev/null 2>&1 || bad "$d starts in $1"; done
   sleep 2; vtysh -N $1 -f /etc/frr/$1/frr.conf >/var/log/vtysh-$1.log 2>&1 || { bad "FRR takes the configuration of $1"; grep -v "^Waiting\|processing failure" /var/log/vtysh-$1.log | head -8; }
 }
 teardown() {
@@ -184,7 +186,7 @@ arrivals() { # NS FILE FILTER...: starts a capture of what arrives
   caps="$caps $!"
 }
 missing() { # FILE: packets that did not arrive, and the longest hole
-  grep -oE 'seq [0-9]+' $1 | awk -v n=$COUNT '{s[$2]=1} END {for (i=1; i<=n; i++) if (i in s) run=0; else {m++; if (++run > max) max=run}; print m+0, max+0}'
+  grep -oE 'seq [0-9]+' $1 | awk -v n=$COUNT '{s[$2]=1} END {for (i=1; i<=n; i++) if (i in s) run=0; else {m++; if (++run > max) {max=run; at=i-run+1}}; print m+0, max+0, at+0}'
 }
 # measure NAME carrier|silent: three flows while br1 fails; sets lv (VPN from pe1: s swaps
 # labels), l4 and l6 (s's own packets to e), the packets lost, with their longest holes
@@ -199,11 +201,20 @@ measure() {
   [ $IGP = isis ] && { ip netns exec s ping -n -q -i 0.01 -c $COUNT -W 1 -I 2001:db8::2 2001:db8::4 >/dev/null 2>&1 & p3=$!; }
   sleep 2
   if [ $2 = silent ]; then silent on; else ip link set br1-s down; fi
+  _t0=$(date +%s.%N); sample & sampler=$!
   sleep 1.4; gcli s "show ip route 192.0.2.4" > /tmp/during; ns s ip -f mpls route show 16004 > /tmp/during.mpls
-  wait $p1 $p2 $p3; sleep 1; kill $caps 2>/dev/null; wait $caps 2>/dev/null; p3=
-  set -- "$1" $(missing /tmp/av) $(missing /tmp/a4) $(missing /tmp/a6); lv=$2 l4=$4 l6=$6
+  wait $p1 $p2 $p3; kill $sampler; wait $sampler 2>/dev/null; sleep 1; kill $caps 2>/dev/null; wait $caps 2>/dev/null; p3=
+  set -- "$1" $(missing /tmp/av) $(missing /tmp/a4) $(missing /tmp/a6); lv=$2 l4=$5 l6=$8
   [ $IGP = isis ] || l6=$l4
-  echo "    $1: lost of $COUNT, 10 ms apart: VPN $lv (longest hole $3), s to e $l4 ($5)$([ $IGP = isis ] && echo ", IPv6 $l6 ($7)")"
+  echo "    $1: lost of $COUNT, 10 ms apart: VPN $lv (longest hole $3 from $4), s to e $l4 ($6 from $7)$([ $IGP = isis ] && echo ", IPv6 $l6 ($9 from ${10})")"
+}
+sample() { # how the routers forward, whenever that changes
+  : > /tmp/samples; rm -f /tmp/was
+  while :; do
+    { ns s ip route show 192.0.2.4; for _r in s b c d; do ns $_r ip -f mpls route show 16004 | sed "s/^/$_r: /"; done; gcli s "show bfd peers" | grep -ciw up; } 2>&1 | tr -s ' ' > /tmp/now
+    cmp -s /tmp/now /tmp/was || { date +%s.%N | awk -v t=$_t0 '{printf "+%.1f s\n", $1 - t}'; cat /tmp/now; } >> /tmp/samples
+    cp /tmp/now /tmp/was; sleep 0.2
+  done
 }
 less() { [ $lv -le $1 ] && [ $l4 -le $1 ] && [ $l6 -le $1 ]; }
 more() { [ $lv -ge $1 ] && [ $l4 -ge $1 ] && [ $l6 -ge $1 ]; }
@@ -224,13 +235,14 @@ run() {
   gcli s "show $SHOW fast-reroute 192.0.2.4" | sed 's/^/    /'
   check "through b, with d's SID" "FRR | grep -E 'via 10.80.3.6, eth3, label 16003/[0-9]+'"
   measure "carrier lost, TI-LFA" carrier
+  sed 's/^/    | /' /tmp/samples; tail -n 12 /var/log/ti-s.log | cut -c1-200 | sed 's/^/    | /'
   check "without microloop avoidance s is on the new path before b (precondition)" "more 50"
   heal "TI-LFA"
 
   gconf s "$1" "microloop avoidance protected" "microloop avoidance rib-update-delay 5000" >/dev/null
   wait_for 20 "the repair is there again" "FRR | grep 'TI-LFA segments: $4, $4-$5'"
   measure "carrier lost, TI-LFA and microloop avoidance" carrier
-  check "at most 0.2 s of traffic lost" "less 20"
+  check "at most 0.2 s of traffic lost" "less 20" || { cat /tmp/samples; tail -n 15 /var/log/ti-s.log | cut -c1-200; } | sed 's/^/    | /'
   check "s's routes were on the repair path meanwhile" "grep -E '16003' /tmp/during"
   check "and so were labelled packets" "grep -E 'as to 16003/[0-9]+ .*dev eth3' /tmp/during.mpls"
   check "after the delay they are on the new path" "ns s ip route show 192.0.2.4 | grep -E 'encap mpls *16004 .*dev eth3' && ns s ip -f mpls route show 16004 | grep 'as to 16004 .*dev eth3'"
@@ -249,6 +261,7 @@ rc-service bgprouter stop >/dev/null 2>&1
 for m in mpls_router mpls_iptunnel mpls_gso vrf dummy veth bridge; do modprobe $m 2>/dev/null; done
 [ -x $here/bgprouter ] && cp $here/bgprouter "$(command -v bgprouter)"
 addgroup -S frr 2>/dev/null; addgroup -S frrvty 2>/dev/null; adduser -S -D -H -G frr frr 2>/dev/null; addgroup frr frrvty 2>/dev/null
+IGPS=$(grep -xE 'isis|ospf' $here/scenarios | tr '\n' ' ') # "run.sh isis": that one only
 for IGP in ${IGPS:-isis ospf}; do
   echo "== $IGP =="
   case $IGP in isis) IGPD=isisd SHOW=isis ;; ospf) IGPD=ospfd SHOW="ip ospf" ;; esac
