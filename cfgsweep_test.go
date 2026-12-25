@@ -434,6 +434,8 @@ var sweepKnown = []struct{ match, why string }{
 	// accepted, and the router is as before
 	{`^ACCEPTED-INVISIBLE config-if: (negotiation auto|speed auto|duplex auto|mpls ldp igp sync|switchport port-security violation shutdown)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-pw-class: (encapsulation mpls|protocol l2tpv3)$`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-vpdn: l2tp tunnel authentication$`, "the default"},
+	{`^NO-LEAVES config-macro: LINE`, "the lines of a macro are text, also one that begins with no; macro name NAME enters all of them again"},
 	{`^ACCEPTED-INVISIBLE config: (ip igmp snooping|ipv6 pim (vrf \S+ )?rp embedded)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-if: authentication (port-control force-authorized|control-direction both|host-mode single-host|violation shutdown)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-ca-trustpoint|^ACCEPTED-INVISIBLE [a-z-]+: (enrollment terminal|rsakeypair)`, "the default; the sample key pair has the trustpoint's name"},

@@ -322,6 +322,7 @@ var overwriteRules = []struct{ match, why string }{
 	{`router ospf 1 / area \S+ (stub\b.* // .* / area \S+ nssa|nssa\b.* // .* / area \S+ stub)`, "an area has one type"},
 	{`router ospf 1 / nsf ietf // .* / graceful-restart (grace-period|restart-interval) `, "two spellings of one line, which now has the interval"},
 	{` / standby (\d+ )?preempt delay .* // .* / standby (\d+ )?preempt delay `, "one line"},
+	{` / standby (\d+ )?authentication .* // .* / standby (\d+ )?authentication `, "one kind of authentication per group"},
 	{` / vrrp delay .* // .* / vrrp delay `, "one line: minimum and reload"},
 	{` / network 10\.9\.8\.0.* // .* / network 10\.9\.8\.0`, "one line per prefix"},
 	{` / area \S+ range (\S+)\b.* // .* / area \S+ range `, "one line per prefix"},

@@ -963,6 +963,9 @@ func TestDiffNegateEachLine(t *testing.T) {
 			full := freshState(t, text, ports...)
 			g := newModelRig(t, text, ports...)
 			for bi, b := range blocks {
+				if strings.HasPrefix(b.text, "macro name ") {
+					continue // its lines are text, entered as a whole: "no LINE" is one more line of it
+				}
 				for li, l := range b.children {
 					lines++
 					where := b.text + " / " + l.text
