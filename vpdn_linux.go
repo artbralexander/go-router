@@ -362,13 +362,18 @@ func (linuxVPDN) Prepare(p PPPoEConfig, base string) (string, error) {
 func (linuxVPDN) IPv6(ctx context.Context, p PPPoEConfig) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	next := map[int]time.Time{}
+	next, servers := map[int]time.Time{}, map[int]func(){}
+	defer func() {
+		for _, stop := range servers {
+			stop()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case now := <-tick.C:
-			p.refreshIPv6(next, nil, now) // no prefix delegation, so no servers
+			p.refreshIPv6(next, servers, now)
 		}
 	}
 }

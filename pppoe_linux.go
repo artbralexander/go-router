@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -30,7 +31,7 @@ func (p PPPoEConfig) command(pppd, options string) []string {
 	if p.Role == "server" {
 		args := []string{"pppoe-server", "-F", "-k", "-g", "pppoe.so",
 			"-q", pppd, "-I", p.Interface, "-O", options,
-			"-L", p.Local, "-N", strconv.Itoa(p.Sessions)}
+			"-L", p.Local, "-N", strconv.Itoa(p.maxSessions())}
 		return append(args, p.serverArgs(options)...) // -R or the pool, limits, names (pppoe_server.go)
 	}
 	mtu := strconv.Itoa(p.sessionMTU())
@@ -76,6 +77,12 @@ func (p PPPoEConfig) writeOptions(base string) (string, error) {
 			opts += "+ipv6\n"
 		} else {
 			opts += "noipv6\n"
+		}
+		if p.aaa {
+			if p.line == nil { // never without the lists: pppd would ask its secrets files
+				return "", errors.New("the users of this server need AAA, which does not run")
+			}
+			opts += p.line.options
 		}
 	}
 	if p.VRF != "" {
@@ -149,7 +156,7 @@ func startPPPoE(parent context.Context, entries []PPPoEConfig) ([]*pppoeWorker, 
 	for _, p := range entries {
 		w := &pppoeWorker{config: p, sessDir: sessDirs[p.Interface]}
 		workers = append(workers, w)
-		dual := p.IPv6Pool != ""
+		dual := p.Role == "server" && p.IPv6Pool != ""
 		wg.Add(1)
 		go func() { defer wg.Done(); w.run(ctx, pppd, options[p.Interface]) }()
 		if p.IPv6 || dual {
@@ -258,7 +265,7 @@ func (p PPPoEConfig) refreshIPv6(next map[int]time.Time, servers map[int]func(),
 			delete(next, idx)
 		}
 	}
-	for idx, slot := range links {
+	for idx, v := range links {
 		if now.Before(next[idx]) {
 			continue
 		}
@@ -270,9 +277,8 @@ func (p PPPoEConfig) refreshIPv6(next map[int]time.Time, servers map[int]func(),
 		if err != nil || info.Index != idx || !info.LL.IsValid() {
 			continue
 		}
-		prefix, _ := subPrefix(netip.MustParsePrefix(p.IPv6Pool), slot)
-		if p.PDPool != "" && servers[idx] == nil {
-			stop, err := p.startPDServer(info, slot)
+		if v.PD.IsValid() && servers[idx] == nil {
+			stop, err := p.startPDServer(info, v.PD)
 			if err != nil {
 				slog.Warn("PPPoE DHCPv6 PD", "device", dev.Name, "err", err)
 			} else {
@@ -280,12 +286,12 @@ func (p PPPoEConfig) refreshIPv6(next map[int]time.Time, servers map[int]func(),
 			}
 		}
 		if next[idx].IsZero() {
-			if err := addrReplace(dev.Name, netip.PrefixFrom(prefix.Addr().Next(), 64), 0, 0); err != nil {
+			if err := addrReplace(dev.Name, netip.PrefixFrom(v.Net6.Addr().Next(), 64), 0, 0); err != nil {
 				slog.Warn("PPPoE IPv6 address", "device", dev.Name, "err", err)
 				continue
 			}
 		}
-		if err := advertisePPP(info, prefix, p.sessionMTU()); err != nil {
+		if err := advertisePPP(info, v); err != nil {
 			slog.Warn("PPPoE router advertisement", "device", dev.Name, "err", err)
 			continue
 		}
@@ -293,8 +299,19 @@ func (p PPPoEConfig) refreshIPv6(next map[int]time.Time, servers map[int]func(),
 	}
 }
 
-// Read both IFA_LOCAL and IFA_ADDRESS. net.Interface.Addrs omits the peer.
-func (p PPPoEConfig) ipv6Links() (map[int]uint32, error) {
+// ipv6Links are the sessions that are up, by the index of their device. Without AAA the
+// place of a session's IPv4 address in the pool tells its prefixes.
+func (p PPPoEConfig) ipv6Links() (map[int]pppV6, error) {
+	links := map[int]pppV6{}
+	if p.line != nil {
+		for d, v := range p.line.ipv6() {
+			if ifc, err := net.InterfaceByName(d); err == nil {
+				links[ifc.Index] = v
+			}
+		}
+		return links, nil
+	}
+	// Read both IFA_LOCAL and IFA_ADDRESS. net.Interface.Addrs omits the peer.
 	data, err := syscall.NetlinkRIB(syscall.RTM_GETADDR, syscall.AF_INET)
 	if err != nil {
 		return nil, err
@@ -308,7 +325,6 @@ func (p PPPoEConfig) ipv6Links() (map[int]uint32, error) {
 	for i, a := range p.subscriberAddrs() {
 		slots[a] = uint32(i)
 	}
-	links := map[int]uint32{}
 	for _, msg := range msgs {
 		if msg.Header.Type != syscall.RTM_NEWADDR || len(msg.Data) < syscall.SizeofIfAddrmsg || msg.Data[0] != syscall.AF_INET {
 			continue
@@ -334,34 +350,50 @@ func (p PPPoEConfig) ipv6Links() (map[int]uint32, error) {
 			continue
 		}
 		idx := int(binary.NativeEndian.Uint32(msg.Data[4:8]))
-		links[idx] = slot
+		v := pppV6{MTU: p.sessionMTU()}
+		v.Net6, _ = subPrefix(netip.MustParsePrefix(p.IPv6Pool), slot)
+		if p.PDPool != "" {
+			v.PD = p.delegatedPrefix(slot)
+		}
+		links[idx] = v
 	}
 	return links, nil
 }
 
-func advertisePPP(info *ifaceInfo, prefix netip.Prefix, mtu int) error {
+func advertisePPP(info *ifaceInfo, v pppV6) error {
 	conn, err := openICMPv6Socket(info)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	r := raIface{ifc: info, prefixes: []netip.Prefix{prefix}, mtu: uint32(mtu), lifetime: 60}
+	r := raIface{ifc: info, prefixes: []netip.Prefix{v.Net6}, mtu: uint32(v.MTU), lifetime: 60, rdnss: v.DNS}
 	return conn.Send(allNodes, r.buildRA())
+}
+
+// pdDUID names the server toward the clients: the port's address, or for a
+// Virtual-Template, which has none, one that stays the same.
+func (p PPPoEConfig) pdDUID() []byte {
+	if ifc, err := net.InterfaceByName(p.Interface); err == nil && len(ifc.HardwareAddr) == 6 {
+		return duidLL(ifc.HardwareAddr)
+	}
+	host, _ := os.Hostname()
+	h := sha256.Sum256([]byte("bgprouter ppp " + host + " " + p.Interface))
+	h[0] = h[0]&^1 | 2 // locally administered
+	return duidLL(h[:6])
 }
 
 // Bind UDP 547 to the subscriber device so simultaneous links can use the
 // same multicast address and service port without sharing lease state.
-func (p PPPoEConfig) startPDServer(info *ifaceInfo, slot uint32) (func(), error) {
-	parent, err := net.InterfaceByName(p.Interface)
-	if err != nil {
-		return nil, err
-	}
+func (p PPPoEConfig) startPDServer(info *ifaceInfo, prefix netip.Prefix) (func(), error) {
 	conn, err := listenDHCP6Server(info)
 	if err != nil {
 		return nil, err
 	}
-	lease := &pppPDLease{prefix: p.delegatedPrefix(slot), server: duidLL(parent.HardwareAddr)}
+	lease := &pppPDLease{prefix: prefix, server: p.pdDUID()}
 	lease.route = func(add bool) error {
+		if p.line != nil { // a route of the RIB as long as the session is up (syncRoutes)
+			return nil
+		}
 		dev, err := net.InterfaceByIndex(info.Index)
 		if err != nil || dev.Name != info.Name {
 			if !add { // link deletion already removed its routes

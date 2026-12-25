@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	gotoken "go/token"
@@ -410,6 +411,43 @@ func viewPeer(t *testing.T, r *Router, uid, pid *atomic.Int64) string {
 	srv.Start()
 	t.Cleanup(srv.Close)
 	return strings.TrimPrefix(srv.URL, "http://")
+}
+
+// The end of the request that brought a line must not touch the command of the next line:
+// it once dropped its output and interrupted it, when its watcher ran late.
+func TestHostedLateEndOfRequest(t *testing.T) {
+	n := 3000
+	if testing.Short() {
+		n = 300
+	}
+	h := newHostedCLI(nil, "u", 1, "")
+	defer h.close()
+	go func() {
+		for {
+			l, err := h.readLine("> ")
+			if err != nil {
+				return
+			}
+			fmt.Fprintln(h, l)
+		}
+	}()
+	request := func() string {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var out strings.Builder
+		h.follow(ctx.Done(), func(e CLIHostEvent) { out.WriteString(e.Out) })
+		return out.String()
+	}
+	request()
+	for i := range n {
+		l := fmt.Sprint("line ", i)
+		if err := h.feed(CLIHostLine{Line: l}); err != nil {
+			t.Fatal(err)
+		}
+		if got := request(); got != l+"\n" {
+			t.Fatalf("line %d: output %q", i, got)
+		}
+	}
 }
 
 // The CLI program of a view's user, and the same user going around it.

@@ -165,6 +165,9 @@ func (rt *qosRuntime) sync(c *Config) {
 	if ours, err := qosOurRoots(""); err == nil {
 		rt.dropStaleIFBs(want) // before their queues: the redirect goes first
 		for dev := range ours {
+			if _, session := sessQoSDevs.Load(dev); session { // qos_session.go
+				continue
+			}
 			if _, ok := want[dev]; !ok && qosRootLeft(dev) {
 				if err := qosDelRoot(dev); err != nil {
 					slog.Warn("qos: removing queues", "interface", dev, "err", err)

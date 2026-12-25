@@ -5,6 +5,7 @@ or of FRR (show bgp link-state link-state json).
   ls.py same FILE FILE INSTANCE             the same objects, and the attributes both know
   ls.py own - INSTANCE                      the objects this router made itself (JSON on stdin)
   ls.py attr FILE NLRI NAME                 the value of an attribute
+  ls.py list FILE INSTANCE                  every object with its attributes, one per line
 Prints the differences; the exit status is 1 when there are any."""
 import json
 import re
@@ -13,7 +14,8 @@ import sys
 FRR = {"nodeName": "name", "isisAreaId": "isis_area", "routerIdLocal": "local_router_id",
        "igpMetric": "igp_metric", "teMetric": "te_metric", "prefixMetric": "metric",
        "forwardingAddr": "forwarding_address", "forwardingAddrV6": "forwarding_address",
-       "maxLinkBandwidth": "max_bandwidth", "adminGroup": "admin_group", "tags": "route_tag"}
+       "maxLinkBandwidth": "max_bandwidth", "adminGroup": "admin_group", "tags": "route_tag",
+       "srCapabilities": "sr_capabilities", "prefixSid": "prefix_sid"}
 
 
 def table(path):
@@ -24,13 +26,15 @@ def table(path):
     if "sources" in d:
         for r in d["routes"]:
             if r.get("best"):
-                out[re.sub(r"/\d+$", "", r["prefix"])] = {a["name"]: a["value"] for a in r.get("attributes") or []}
+                attr = out[re.sub(r"/\d+$", "", r["prefix"])] = {}
+                for a in r.get("attributes") or []:  # of several SIDs FRR keeps the first one
+                    attr.setdefault(a["name"], a["value"])
         return out
     for key, paths in d.get("routes", {}).items():
         for p in paths:
             if p.get("bestpath"):
                 attr = next((v for k, v in p.items() if k == "linkStateAttrs"), {})
-                out[frr_nlri(re.sub(r"/\d+$", "", key), p["nlri"])] = {FRR[k]: frr(k, v) for k, v in attr.items() if k in FRR}
+                out[frr_nlri(re.sub(r"/\d+$", "", key), p["nlri"])] = {FRR[k]: frr(k, v, "[L" in key) for k, v in attr.items() if k in FRR}
     return out
 
 
@@ -55,7 +59,18 @@ def frr_nlri(text, nlri):
     return text
 
 
-def frr(k, v):
+def flags(value, names):
+    f = int(value, 16)
+    return ",".join(n for i, n in enumerate(names.split()) if f & (0x80 >> i) and n != "-") or "none"
+
+
+def frr(k, v, isis):
+    if k == "srCapabilities":
+        s = "%d-%d" % (v["lowerBound"], v["lowerBound"] + v["rangeSize"] - 1)
+        return s + " flags " + flags(v["flags"], "I V") if isis else s
+    if k == "prefixSid":
+        names = "R N P E V L" if isis else "- NP M E V L"
+        return "%s %d algorithm %d flags %s" % ("label" if int(v["flags"], 16) & 8 else "index", v["sid"], v["algo"], flags(v["flags"], names))
     if k == "tags":
         return " ".join(str(t["tag"]) for t in v)
     if k == "adminGroup":
@@ -90,6 +105,10 @@ def main(cmd, *a):
         return True
     if cmd == "same":
         return compare(instance(table(a[0]), a[2]), instance(table(a[1]), a[2]))
+    if cmd == "list":
+        for k, v in sorted(instance(table(a[0]), a[1]).items()):
+            print(k, " ".join("%s=%s" % x for x in v.items()))
+        return True
     if cmd == "own":
         for r in json.load(sys.stdin)["routes"]:
             if r["from"] == "local" and r["instance_id"] == a[1]:

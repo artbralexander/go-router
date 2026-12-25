@@ -63,6 +63,7 @@ type OSPF6 struct {
 	bfd       *BFD
 	ctx       context.Context
 	pending   []OSPF6IfaceConf
+	asking    bool // the kernel has not answered yet about one of them
 	lastWatch time.Time
 	openSock  func(*ifaceInfo) (pktConn, error)
 	resolve   func(name string) (*ifaceInfo, error)
@@ -332,10 +333,12 @@ func (o *OSPF6) watchIfaces() {
 		o.pending = append(o.pending, i.cfg)
 	}
 	var still []OSPF6IfaceConf
+	o.asking = false
 	for _, ic := range o.pending {
 		i, err := o.initIface(o.ctx, ic)
 		if err != nil {
 			if err == errNotYet {
+				o.asking = true
 				o.lastWatch = time.Time{} // see at the next tick
 			}
 			still = append(still, ic)
@@ -361,6 +364,7 @@ func (o *OSPF6) Run(ctx context.Context) error {
 		if err != nil {
 			o.log.Log(context.Background(), notReadyLevel(err), "interface not ready, will retry", "if", ic.Name, "err", err)
 			o.pending = append(o.pending, ic)
+			o.asking = o.asking || err == errNotYet
 			continue
 		}
 		o.attach(i, i.area)

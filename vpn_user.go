@@ -51,8 +51,10 @@ type AAAAttrList struct {
 	Pool6   string   `json:"ipv6_addr_pool,omitempty"` // ipv6 local pool
 	DNS     []string `json:"dns_servers,omitempty"`
 	DNS6    []string `json:"ipv6_dns_servers,omitempty"`
-	Timeout int      `json:"timeout,omitempty"`  // seconds a session may last
-	Idle    int      `json:"idletime,omitempty"` // seconds without traffic after which it ends
+	Timeout int      `json:"timeout,omitempty"`            // seconds a session may last
+	Idle    int      `json:"idletime,omitempty"`           // seconds without traffic after which it ends
+	QoSIn   string   `json:"sub_qos_policy_in,omitempty"`  // policy-map for what a PPP user sends (qos_session.go)
+	QoSOut  string   `json:"sub_qos_policy_out,omitempty"` // and for what he gets
 }
 
 // vpnGrant is what one user gets. What is empty comes from the authorization policy.
@@ -61,6 +63,7 @@ type vpnGrant struct {
 	Pool4, Pool6 string
 	DNS4, DNS6   []netip.Addr
 	Limit, Idle  time.Duration
+	Speed        userSpeed // of PPP users only
 
 	// from RADIUS only
 	Interim time.Duration // between accounting records
@@ -543,6 +546,11 @@ func (l AAAAttrList) validate(c *Config) error {
 	if l.Timeout < 0 || l.Idle < 0 {
 		return bad("negative time")
 	}
+	for _, n := range []string{l.QoSIn, l.QoSOut} {
+		if n != "" && validObjName(n) != nil {
+			return bad("%q is not the name of a policy-map", n)
+		}
+	}
 	return nil
 }
 
@@ -557,6 +565,7 @@ func (l AAAAttrList) grant() (g vpnGrant) {
 		g.DNS6 = append(g.DNS6, netip.MustParseAddr(s))
 	}
 	g.Limit, g.Idle = time.Duration(l.Timeout)*time.Second, time.Duration(l.Idle)*time.Second
+	g.Speed = userSpeed{In: speedHalf{Policy: l.QoSIn}, Out: speedHalf{Policy: l.QoSOut}}
 	return g
 }
 
@@ -712,7 +721,9 @@ func attrListGrammar() *cliNode {
 		dns("dns-servers", "IPv4 DNS servers", "A.B.C.D", func(l *AAAAttrList, t []string) { l.DNS = slices.Clone(t[3:]) }),
 		dns("ipv6-dns-servers-addr", "IPv6 DNS servers", "X:X::X", func(l *AAAAttrList, t []string) { l.DNS6 = canon(t[3:]) }),
 		kw("timeout", "Time after which a session ends", param("<1-2147483647>", "Seconds").set(set(func(l *AAAAttrList, t []string) { l.Timeout = atoi(t[3]) }))),
-		kw("idletime", "Time without traffic after which a session ends", param("<1-2147483647>", "Seconds").set(set(func(l *AAAAttrList, t []string) { l.Idle = atoi(t[3]) }))))))
+		kw("idletime", "Time without traffic after which a session ends", param("<1-2147483647>", "Seconds").set(set(func(l *AAAAttrList, t []string) { l.Idle = atoi(t[3]) }))),
+		kw("sub-qos-policy-in", "Policy for what a PPP user sends", param("WORD", "policy-map name").set(set(func(l *AAAAttrList, t []string) { l.QoSIn = word(t[3]) }))),
+		kw("sub-qos-policy-out", "Policy for what a PPP user gets", param("WORD", "policy-map name").set(set(func(l *AAAAttrList, t []string) { l.QoSOut = word(t[3]) }))))))
 }
 
 func renderAttrLists(w func(int, string, ...any), a *AAAConfig) {
@@ -725,7 +736,8 @@ func renderAttrLists(w func(int, string, ...any), a *AAAConfig) {
 	for _, l := range a.AttrLists {
 		w(0, "aaa attribute list %s", l.Name)
 		for _, x := range [][2]string{{"addr", l.Addr}, {"addrv6", l.Addr6}, {"addr-pool", l.Pool}, {"ipv6-addr-pool", l.Pool6}, {"dns-servers", strings.Join(l.DNS, " ")},
-			{"ipv6-dns-servers-addr", strings.Join(l.DNS6, " ")}, {"timeout", num(l.Timeout)}, {"idletime", num(l.Idle)}} {
+			{"ipv6-dns-servers-addr", strings.Join(l.DNS6, " ")}, {"timeout", num(l.Timeout)}, {"idletime", num(l.Idle)},
+			{"sub-qos-policy-in", l.QoSIn}, {"sub-qos-policy-out", l.QoSOut}} {
 			if x[1] != "" {
 				w(1, "attribute type %s %s", x[0], x[1])
 			}

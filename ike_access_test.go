@@ -182,12 +182,14 @@ type vpnClient struct {
 	child childKeysTest
 
 	// how to behave
-	want  []uint16 // configuration attributes
-	askI  []ikeTS
-	askR  []ikeTS
-	psk   string
-	extra []ikePayload // in the first IKE_AUTH
-	alter func(stage string, ps []ikePayload) []ikePayload
+	want   []uint16 // configuration attributes
+	askI   []ikeTS
+	askR   []ikeTS
+	psk    string
+	extra  []ikePayload // in the first IKE_AUTH
+	direct bool         // no NAT now, so no UDP
+	alter  func(stage string, ps []ikePayload) []ikePayload
+	onInfo func(ps []ikePayload) []ikePayload // answers the router's INFORMATIONAL
 }
 
 type childKeysTest struct {
@@ -337,6 +339,9 @@ func (v *vpnClient) receive() (*ikeMessage, []ikePayload, bool) {
 
 // serve answers the router: it agrees to new child SAs and to everything else.
 func (v *vpnClient) serve(m *ikeMessage, ps []ikePayload) []ikePayload {
+	if v.onInfo != nil && m.Exchange == ikeInfo {
+		return v.onInfo(ps)
+	}
 	if m.Exchange != ikeCreateChild {
 		return nil
 	}
@@ -541,7 +546,7 @@ func (v *vpnClient) linked() error {
 	if !ok || !bytes.Equal(out.Encr, v.child.keyIn) {
 		return errors.New("the outbound SA does not fit the client's")
 	}
-	if in.Reqid == 0 || in.Reqid != out.Reqid || in.IfID != 0x42000007 || !in.Encap || out.DPort != v.at.Port() {
+	if in.Reqid == 0 || in.Reqid != out.Reqid || in.IfID != 0x42000007 || in.Encap == v.direct || out.Encap == v.direct || !v.direct && out.DPort != v.at.Port() {
 		return fmt.Errorf("SAs %+v %+v", in, out)
 	}
 	for _, p := range v.r.k.policies {
