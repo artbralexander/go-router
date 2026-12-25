@@ -37,6 +37,7 @@ type TE struct {
 	views   map[string][]*teView
 	eng     *rsvpEngine
 	tunnels map[string]*teTunnel
+	lspID   uint16 // the last one given out
 	links   map[string]teLinkState
 	locals  map[netip.Addr]bool
 	lfib    map[uint32]lfibEntry

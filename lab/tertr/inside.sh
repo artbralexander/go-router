@@ -77,7 +77,7 @@ if [ -d /proc/sys/net/mpls ]; then
   wait_for 0 "labelled on the wire" "grep '192.0.2.1 > 198.51.100.3: ICMP echo request' /tmp/cap"
   configure pe1 "ip route 198.51.100.2 255.255.255.255 Tunnel2"
   wait_for 20 "x to pe1 over its tunnel" "ns x ping -c3 -W1 -I 192.0.2.4 198.51.100.1"
-  seen pe2 eth2 "rtr 'ping 10.99.0.2 vrf v1 source lo0 repeat 5'; cp /tmp/rtr.out /tmp/p"
+  seen pe2 eth1 "rtr 'ping 10.99.0.2 vrf v1 source lo0 repeat 5'; sleep 6; cp /tmp/rtr.out /tmp/p"
   wait_for 0 "freeRtr to x over its tunnel" "tr -d '\r' </tmp/p | grep -E 'recv/sent/lost[^=]*=[3-5]/5' "
   sed 's/^/    ping: /' /tmp/p; tail -4 /tmp/cap
 else echo "  SKIP  traffic: this kernel has no MPLS"; fi

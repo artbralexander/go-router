@@ -81,7 +81,12 @@ A tunnel that is up is moved only when that is better: every hour (`mpls traffic
 timers frequency`), on `mpls traffic-eng reoptimize [TunnelN]`, and when its configuration or a link
 on its way changes. The new path is set up beside the old one, shares its bandwidth where they
 overlap, and the routes move in one step; the old path goes 5 seconds later. `lockdown` on a
-path option keeps the path.
+path option keeps the path. A path option that is typed while the tunnel is up is tried at once; if it
+has no path now, the history in `show mpls traffic-eng tunnels` says why, and the next
+reoptimization tries it again.
+
+A link that refused or lost a path (an error message named it) is left out for 10 seconds,
+because the IGP's database may still show its old state. `mpls traffic-eng reoptimize` ends that wait.
 
 `priority SETUP [HOLD]` (0 best, 7 default): a tunnel whose setup priority is better than the
 holding priority of others takes their bandwidth when there is not enough. Those look for
@@ -197,7 +202,8 @@ networks full of tunnels.
 
 **Labels.** Owner `rsvp-te` in the shared label space, one label per LSP, written through
 `mpls_fwd.go` like all others, so the eBPF backends forward transit LSPs. The tail asks for
-penultimate hop popping (implicit null).
+penultimate hop popping (implicit null). LSP IDs are unique in the router, not only in a tunnel:
+freeRtr tells the paths of a head apart by the LSP ID alone.
 
 **Sending Path messages.** They are addressed to the tail with the router alert option, but must
 leave towards the explicit route's next hop. They go out on a packet socket with the

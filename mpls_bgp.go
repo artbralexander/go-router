@@ -175,6 +175,7 @@ func (r *Router) startMPLSKernel(c *Config) error {
 		return nil
 	}
 	r.mfwd.setLinux(dp)
+	r.adoptLabels(c)
 	r.mplsWhy.Store("")
 	r.mplsOn.Store(true)
 	r.vrfMPLS(true)
@@ -182,11 +183,44 @@ func (r *Router) startMPLSKernel(c *Config) error {
 	r.onStop("mpls-kernel", func() {
 		r.mplsOn.Store(false)
 		r.vrfMPLS(false)
+		if !grExiting.Load() {
+			r.mfwd.sweep()
+		}
 		r.mfwd.setLinux(nil)
 		r.mplsWhy.Store("MPLS is not configured")
 	})
 	r.launch("mpls-kernel", "mpls input interfaces", r.mplsInputLoop)
 	return nil
+}
+
+// adoptLabels finds the labels that a crashed process left in the kernel's table and
+// deletes them after a while, if nobody has written them again. Those of the segment
+// routing global block have their own sweep (sr.go).
+func (r *Router) adoptLabels(c *Config) {
+	all, err := mplsKernelLabels(SRBlock{16, 1<<20 - 1})
+	if err != nil {
+		slog.Debug("kernel label table", "proto", "mpls", "err", err)
+		return
+	}
+	if sr := c.srMPLS(); sr != nil {
+		b := sr.global()
+		all = slices.DeleteFunc(all, func(l uint32) bool { return l >= b.Lo && l <= b.Hi })
+	}
+	if len(all) == 0 {
+		return
+	}
+	r.mfwd.adopt(all)
+	r.launch("mpls-kernel", "mpls label sweep", func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+		case <-time.After(mplsOldKept):
+			if n := r.mfwd.sweep(); n > 0 {
+				slog.Info("labels of an earlier process deleted", "proto", "mpls", "labels", n)
+			}
+			<-ctx.Done()
+		}
+		return nil
+	})
 }
 
 // mplsInputLoop keeps net.mpls.conf.IF.input on for the interfaces BGP's

@@ -574,6 +574,38 @@ func TestRSVPLinkFailure(t *testing.T) {
 	}
 }
 
+// TestRSVPReoptimizeAfterFailure: a link that failed is used again when the operator says so,
+// not only after the time it is left out; and every path has an LSP ID of its own.
+func TestRSVPReoptimizeAfterFailure(t *testing.T) {
+	n, l := diamond(t, 5)
+	a := n.nodes["a"]
+	a.tunnel(1, "e", TETunnel{Kbps: 1000})
+	a.tunnel(2, "e", TETunnel{Kbps: 1000})
+	n.apply()
+	n.run(20 * time.Second)
+	l["bd"].fail(true)
+	n.run(3 * time.Second)
+	if a.route(1) != "c d e" {
+		t.Fatalf("path %q", a.route(1))
+	}
+	if x, y := a.te.tunnels["Tunnel1"].cur.lsp.Sender.LSP, a.te.tunnels["Tunnel2"].cur.lsp.Sender.LSP; x == y {
+		t.Errorf("both tunnels have LSP ID %d", x)
+	}
+	l["bd"].down, l["bd"].cut = false, false
+	for _, e := range l["bd"].ends {
+		e.te.linkEvent(slices.Index(n.links, l["bd"])+1, true)
+	}
+	n.run(3 * time.Second)
+	if err := a.te.Reoptimize(""); err != nil {
+		t.Fatal(err)
+	}
+	n.run(3 * time.Second)
+	a.mustReach(1)
+	if a.route(1) != "b d e" {
+		t.Errorf("path %q after the link came back: %+v", a.route(1), a.te.tunnels["Tunnel1"].hist)
+	}
+}
+
 // TestRSVPFastReroute: b protects its link to d with a tunnel over c. When the link fails,
 // the packets of the tunnel arrive at once, before anybody has been told, and the head then
 // moves the tunnel away.

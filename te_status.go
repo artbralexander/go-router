@@ -288,6 +288,7 @@ func (t *TE) Reoptimize(name string) error {
 	}
 	for n, x := range t.tunnels {
 		if name == "" || n == name {
+			clear(x.avoid) // the operator knows that it works again
 			if x.reopt = (time.Time{}); x.cur == nil {
 				x.retry = time.Time{}
 			} else if !x.cur.lock && x.next == nil {

@@ -19,8 +19,8 @@ const (
 	teSetupTimeout = 30 * time.Second
 	teRetry        = 10 * time.Second
 	teRetryFast    = time.Second
-	teOldKept      = 5 * time.Second // after a move, until every route has the new label
-	teAvoidFor     = 60 * time.Second
+	teOldKept      = 5 * time.Second  // after a move, until every route has the new label
+	teAvoidFor     = 10 * time.Second // as IOS's topology holddown for signalling errors
 	teHistory      = 10
 )
 
@@ -29,7 +29,6 @@ type teTunnel struct {
 	cur    *tePath
 	next   *tePath // being set up
 	old    []*tePath
-	lspID  uint16
 	retry  time.Time
 	reopt  time.Time                // the next periodic look for a better path
 	move   string                   // why the path must be chosen again, although there is one
@@ -51,6 +50,8 @@ type tePath struct {
 	setup time.Time
 	end   time.Time // of an old one
 	conf  TETunnel
+	// skipped is why the options before this one were passed over
+	skipped error
 }
 
 // TETunnelEvent is one line of a tunnel's history.
@@ -213,9 +214,24 @@ func (t *TE) find(x *teTunnel) (*tePath, error) {
 			first = errors.Join(first, fmt.Errorf("option %d: %w", o.Pref, err))
 			continue
 		}
-		return &tePath{steps: steps, view: v, pref: o.Pref, cost: c.metric, lock: o.Lockdown, conf: teSignalled(x.conf.TETunnel)}, nil
+		return &tePath{steps: steps, view: v, pref: o.Pref, cost: c.metric, lock: o.Lockdown, conf: teSignalled(x.conf.TETunnel), skipped: first}, nil
 	}
 	return nil, first
+}
+
+// newLSPID gives out the LSP IDs. RFC 3209 wants them to differ within a tunnel; here they
+// differ within the router, because freeRtr tells the paths of a head apart by the LSP ID
+// alone. Caller holds mu.
+func (t *TE) newLSPID() uint16 {
+	used := map[uint16]bool{0: true}
+	for _, x := range t.tunnels {
+		for _, p := range x.paths() {
+			used[p.lsp.Sender.LSP] = true
+		}
+	}
+	for t.lspID++; used[t.lspID]; t.lspID++ {
+	}
+	return t.lspID
 }
 
 // signal sends the Path message of a new path. Caller holds mu.
@@ -229,15 +245,12 @@ func (t *TE) signal(now time.Time, x *teTunnel, p *tePath) bool {
 	if x.conf.FRR {
 		attr.Flags |= rsvpAttrProtect | rsvpAttrRecord
 	}
-	x.lspID++
-	if x.lspID == 0 {
-		x.lspID = 1
-	}
+	id := t.newLSPID()
 	rid := t.conf.Router
 	if v := p.view; v != nil && t.conf.RID[v.Proto].IsValid() {
 		rid = t.conf.RID[v.Proto]
 	}
-	p.lsp = &rsvpLSP{Session: rsvpSession{x.conf.Tail, x.conf.ID, addrToU32(rid)}, Sender: rsvpSender{rid, x.lspID}, Attr: attr,
+	p.lsp = &rsvpLSP{Session: rsvpSession{x.conf.Tail, x.conf.ID, addrToU32(rid)}, Sender: rsvpSender{rid, id}, Attr: attr,
 		Rate: uint64(x.conf.Kbps) * 125, record: x.conf.Record || x.conf.FRR, fastRR: x.conf.FRR}
 	p.setup = now
 	x.next = p
@@ -284,6 +297,10 @@ func (t *TE) better(now time.Time, x *teTunnel, must bool, why string) {
 	same := slices.Equal(p.steps, x.cur.steps) && jsonEqual(p.conf, x.cur.conf)
 	if same && !x.cur.lsp.Repair {
 		x.cur.pref, x.cur.lock, x.reason = p.pref, p.lock, ""
+		if must && p.skipped != nil { // say why a better option that was just typed is not used
+			x.reason = p.skipped.Error()
+			x.note(now, "stays on option %d: %s", p.pref, x.reason)
+		}
 		return
 	}
 	if !must && p.pref >= x.cur.pref && !(p.pref == x.cur.pref && p.cost < t.costNow(x)) {

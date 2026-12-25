@@ -159,7 +159,7 @@ start_frr() {
 teardown() {
   for r in pe1 pe2 p1 p2; do stop_go $r; done
   for r in pe1 p1 p2 pe2; do
-    check "$r leaves no labels, labelled routes or tunnel devices after a clean stop" "! { ns $r ip -f mpls route show; ns $r ip route show table all | grep 'encap mpls'; ns $r ip -o link show | grep -i tunnel; } 2>/dev/null | grep ."
+    check "$r leaves no labels, labelled routes or tunnel devices after a clean stop" "! { ns $r ip -f mpls route show; ns $r ip route show table all | grep 'encap mpls'; ns $r ip -o link show | grep ': Tunnel'; } 2>/dev/null | grep ."
   done
   for f in /var/run/frr/f/*.pid; do kill $(cat $f) 2>/dev/null; done
   sleep 3
@@ -231,7 +231,7 @@ traffic() {
   pinging "make before break: another bandwidth" 0 'gconf pe1 "interface Tunnel1" "tunnel mpls traffic-eng bandwidth 70000"; sleep 5'
   check "it has it" "[ \$(free p1 eth2) = 30000 ]"
   gconf pe1 "ip explicit-path name over-p2" "next-address 10.80.2.3" "next-address 10.80.4.4" "interface Tunnel2" "tunnel mpls traffic-eng bandwidth 100" >/dev/null
-  sleep 3
+  sleep 10 # its old path is kept for some seconds, with the bandwidth
   pinging "make before break: another path" 0 'gconf pe1 "interface Tunnel1" "tunnel mpls traffic-eng path-option 5 explicit name over-p2"; sleep 6'
   check "it is on it" "tun pe1 1 | grep '^up 10.80.2.3'"
   pinging "and back" 0 'gconf pe1 "interface Tunnel1" "no tunnel mpls traffic-eng path-option 5"; sleep 6'
@@ -282,7 +282,8 @@ traffic() {
 off() {
   gconf p1 "no mpls traffic-eng tunnels" >/dev/null
   wait_for 30 "no mpls traffic-eng tunnels on p1: tunnels avoid it, its links are gone from the database" "tun pe1 1 | grep '^up 10.80.2.3' && gapi p1 /api/mpls/traffic-eng | grep -E '\"enabled\": ?false'"
-  check "and p1 has no label left" "! ns p1 ip -f mpls route show 2>/dev/null | grep ."
+  # p1 was killed: the labels of that process stay for three minutes, as neighbors may use them
+  wait_for 200 "and p1 has no label left" "! ns p1 ip -f mpls route show 2>/dev/null | grep ."
 }
 
 # ---- run

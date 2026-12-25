@@ -77,7 +77,7 @@ func TestGRELifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop()
-	want := []string{"ip link delete dev old", "ip link add name Tunnel1 type gre local 192.0.2.1 remote 192.0.2.2 key 0 ttl 64", "ip link set dev Tunnel1 alias bgprouter:gre up mtu 1400", "ip link delete dev old"}
+	want := []string{"ip link delete dev old", "ip link delete dev dummy", "ip link add name Tunnel1 type gre local 192.0.2.1 remote 192.0.2.2 key 0 ttl 64", "ip link set dev Tunnel1 alias bgprouter:gre up mtu 1400", "ip link delete dev dummy", "ip link delete dev old"}
 	if !reflect.DeepEqual(cmds, want) {
 		t.Fatal(cmds)
 	}
