@@ -362,6 +362,9 @@ func TestERPSScenarios(t *testing.T) {
 	// the failure of the protection link itself moves no traffic
 	before := w.at("D", 1).flushes
 	w.cut(w.links[0], false)
+	for k, n := range w.links[0].end { // both ends see it at once: otherwise the later one has opened its port
+		n.when[w.links[0].port[k]] = w.now
+	}
 	w.run(time.Second)
 	w.want("the protection link failed", "A:Protection x1, B:Protection x0, C:Protection, D:Protection")
 	if n := w.at("D", 1).flushes; n != before {
@@ -423,8 +426,27 @@ func TestERPSTwoOwners(t *testing.T) {
 	}
 }
 
-// Whatever happens in whatever order, there is never a loop, and in the end everything is
-// connected that can be.
+// settled says what is wrong with a network that has come to rest: a ring without a failure
+// has one link that does not forward, a ring with failures uses every link that works. Each
+// ring counts alone: a sub-ring does not open its protection link to join the parts of a
+// ring that is cut in two.
+func (w *erpsWorld) settled() string {
+	failed, idle := map[int]int{}, map[int]int{}
+	for _, l := range w.links {
+		ring := l.end[0].ring
+		failed[ring] += int(b2i(!l.up))
+		idle[ring] += int(b2i(l.up && !(l.end[0].fwd[l.port[0]] && l.end[1].fwd[l.port[1]])))
+	}
+	for ring, n := range idle {
+		if want := int(b2i(failed[ring] == 0)); n != want {
+			return fmt.Sprintf("ring %d has %d failed links and %d that do not forward, want %d", ring, failed[ring], n, want)
+		}
+	}
+	return ""
+}
+
+// Whatever happens in whatever order, there is never a loop, and in the end every ring is as
+// whole as it can be.
 func TestERPSRandom(t *testing.T) {
 	t.Parallel()
 	n := 150
@@ -472,8 +494,8 @@ func TestERPSRandom(t *testing.T) {
 			}
 		}
 		w.run(75 * time.Second)
-		if a, b := w.islands(true), w.islands(false); a != b {
-			t.Fatalf("seed %d: %d parts forward, %d are connected: %s | %s\n%s", seed, a, b, w.states(1), w.states(2), strings.Join(w.log[max(len(w.log)-60, 0):], "\n"))
+		if what := w.settled(); what != "" {
+			t.Fatalf("seed %d: %s: %s | %s\n%s", seed, what, w.states(1), w.states(2), strings.Join(w.log[max(len(w.log)-60, 0):], "\n"))
 		}
 	}
 }

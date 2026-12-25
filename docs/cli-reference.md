@@ -191,8 +191,8 @@ from the `linux` shell:
 | `ethernet oam remote-loopback start\|stop interface IF` | Let the other end of the link send everything back: **the link carries no traffic until `stop`** |
 | `ethernet oam remote-loopback test interface IF [count <1-10000> [size <60-1514>]]` | Frames that come back during the loopback |
 | `clear ethernet oam statistics [interface IF]` | Counters and events of link OAM |
-| `show ethernet ring g8032 brief\|status\|statistics [WORD [instance <1-64>]]` | [Ring protection](ethernet-oam.md#ring-protection): state and ports of each instance; timers and VLANs; counters |
-| `show ethernet ring g8032 profile [WORD]` | Timer profiles |
+| `show ethernet ring g8032 brief`, `show ethernet ring g8032 brief WORD`, `show ethernet ring g8032 brief WORD instance <1-64>`, `show ethernet ring g8032 status`, `show ethernet ring g8032 status WORD`, `show ethernet ring g8032 status WORD instance <1-64>`, `show ethernet ring g8032 statistics`, `show ethernet ring g8032 statistics WORD`, `show ethernet ring g8032 statistics WORD instance <1-64>` | [Ring protection](ethernet-oam.md#ring-protection): state and ports of each instance; timers and VLANs; counters |
+| `show ethernet ring g8032 profile`, `show ethernet ring g8032 profile WORD` | Timer profiles |
 | `ethernet ring g8032 force-switch\|manual-switch WORD instance <1-64> port0\|port1` | Close a ring port of this node instead of the protection link |
 | `ethernet ring g8032 clear WORD instance <1-64>` | End that, or go back to normal without waiting |
 | `clear ethernet ring g8032 statistics [WORD [instance <1-64>]]` | Counters of the rings |

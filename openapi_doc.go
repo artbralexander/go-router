@@ -125,6 +125,7 @@ var apiParams = map[string]string{
 	"device":         "Session device, pppN",
 	"disasm":         "1: with the program's disassembly",
 	"dport":          "Destination port",
+	"domain":         "Maintenance domain (ethernet cfm domain)",
 	"dry-run":        "1: only say what would be copied",
 	"dst":            "Destination address",
 	"ext-header":     "IPv6 extension headers of the packet",

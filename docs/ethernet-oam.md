@@ -239,8 +239,8 @@ They are **software time stamps**. An arriving frame gets its time from the kern
 handed to the daemon's socket; a leaving one from the daemon, right before it gives the frame to the
 kernel. So a result contains what no wire is to blame for: the way of the frame through the kernel and
 the driver at both ends, its wait in the queues of the ports, and the moments in which the daemon had
-to wait for the processor. That is some tens of microseconds on an idle machine, and can be several
-milliseconds for single frames on a busy or a virtual one. Therefore
+to wait for the processor. In the lab, a virtual machine with other work, that is 0.2 to 0.4 ms
+in each direction on average, and up to 7 ms for single frames. Therefore
 
 - trust averages over many frames, and the minimum, more than the maximum;
 - use it for paths of milliseconds, not to check a promise in microseconds, which needs network
@@ -462,6 +462,9 @@ ethernet ring g8032 BRANCH
 
 The messages of a sub-ring stay in it (G.8032 calls this *without a virtual channel*). A neighbor of another make must
 be set to that too.
+
+A ring with two failures is in two parts. A sub-ring that touches both does not open its protection link to join
+them: it knows only its own links.
 
 ### Operating it
 

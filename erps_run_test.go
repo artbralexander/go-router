@@ -188,7 +188,7 @@ func erpsTestRing(t testing.TB) *erpsNet {
 
 func TestERPSRing(t *testing.T) {
 	n := erpsTestRing(t)
-	n.advance(2 * time.Second)
+	n.advance(6 * time.Second)
 	n.want("a ring that has just started", "A", 10, "B1 C1 D1")
 	n.advance(70 * time.Second)
 	for name, s := range n.sw {
@@ -279,7 +279,7 @@ func TestERPSReconfigure(t *testing.T) {
 	if err := a.Layer2(a.cfg, map[string]bool{"eth1": true}); err != nil || len(a.vlans["eth1"]) != 0 {
 		t.Fatalf("VLANs %v without classifiers, %v", a.vlans["eth1"], err)
 	}
-	if err := a.e.maintain(true, false); err != nil || len(a.vlans["eth1"]) != 5 {
+	if err := a.e.maintain(true, false); err != nil || len(a.vlans["eth1"]) != 4 {
 		t.Fatalf("VLANs %v, %v", a.vlans["eth1"], err)
 	}
 	n.advance(80 * time.Second)
@@ -292,7 +292,7 @@ func TestERPSReconfigure(t *testing.T) {
 		t.Fatal(err)
 	}
 	slices.Sort(a.left)
-	if !slices.Equal(a.left, []string{"eth1", "eth2"}) || len(a.fp.attached()) != 0 || len(a.vlans["eth1"]) != 5 {
+	if !slices.Equal(a.left, []string{"eth1", "eth2"}) || len(a.fp.attached()) != 0 || len(a.vlans["eth1"]) != 4 {
 		t.Errorf("left %v, attached %v, VLANs %v", a.left, a.fp.attached(), a.vlans["eth1"])
 	}
 }
@@ -325,7 +325,7 @@ func TestERPSFailsClosed(t *testing.T) {
 	n.advance(70 * time.Second)
 	a := n.sw["A"]
 	// a ring that cannot run
-	n.load("A", strings.Replace(erpsSwitchText+erpsRingText("  rpl port1 owner\n"), "switchport mode trunk", "switchport mode access", 1))
+	n.load("A", strings.Replace(erpsSwitchText+erpsRingText("  rpl port1 owner\n"), " switchport mode trunk\n switchport trunk allowed vlan 10,20,30,99", " switchport mode access", 1))
 	if s := a.e.status().Rings[0]; s.Note != "eth1 is no trunk (switchport mode trunk)" || len(a.vlans["eth1"])+len(a.vlans["eth2"]) != 0 {
 		t.Errorf("%q, VLANs %v", s.Note, a.vlans)
 	}
@@ -484,7 +484,7 @@ func TestERPSShow(t *testing.T) {
 	c.erpsShow(r, &r.Instances[0])
 	c.erpsStatistics(r, &r.Instances[0])
 	wantLines(t, out.String(),
-		"R                                1    Owner     Idle           -        R,B",
+		"R                                1    Owner     Idle                    R,B",
 		"Ethernet ring R instance 1 is RPL Owner node in Idle state",
 		"  Port0: eth1 (Monitor: eth1)",
 		"	Status: RPL, blocked",

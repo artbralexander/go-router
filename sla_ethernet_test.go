@@ -50,7 +50,7 @@ func TestEthernetDelay(t *testing.T) {
 	if res.code != slaOK || j.Sent != 10 || j.Received != 10 || j.RTT.Min != 8000 || j.RTT.Max != 9000 || j.OneWaySD.N != 0 {
 		t.Fatalf("%+v %+v", res, j)
 	}
-	if j.PosSD.N+j.NegSD.N != 9 || j.PosSD.Max != 1000 || j.PosDS.N+j.NegDS.N != 0 {
+	if j.PosSD.N+j.NegSD.N != 9 || j.PosSD.Max != 1000 || j.PosDS.N+j.NegDS.N != 9 || j.PosDS.Max+j.NegDS.Max != 0 {
 		t.Errorf("delay variation: %+v", j)
 	}
 	if len(a.rt.eng.wait) != 0 {
@@ -167,7 +167,7 @@ ip sla reaction-configuration 6 react packetLossSD threshold-value 2 1 threshold
 		{"ethernet y1731 delay DMM domain D vlan 10 mpid 3\n  frequency 10", "frequency"},
 		{"ethernet y1731 delay DMM domain D vlan 10 mac-address 0100.5e00.0001", "group address"},
 	} {
-		if _, err := parseIOS("ip sla 1\n " + x.text + "\n"); err == nil || !strings.Contains(err.Error(), x.want) {
+		if _, err := parseIOS("router-id 1.1.1.1\nip sla 1\n " + x.text + "\n"); err == nil || !strings.Contains(err.Error(), x.want) {
 			t.Errorf("%q: %v", x.text, err)
 		}
 	}
