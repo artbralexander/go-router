@@ -76,6 +76,7 @@ func newERPSNet(t testing.TB, names ...string) *erpsNet {
 		s := &erpsSwitch{oamBridge: b, track: map[int]bool{}}
 		s.e = newERPSRuntime(b.dev, b.fp.open, s, &erpsFenceT{})
 		s.e.now = b.rt.now
+		s.e.links.wait = time.Minute // the net has its own time
 		s.e.track = func(id int) bool { return s.track[id] }
 		n.sw[name] = s
 	}
@@ -533,5 +534,60 @@ func TestERPSNotInSpanningTree(t *testing.T) {
 	}
 	if want := []string{"eth1", "po1"}; !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+type stuckRing struct {
+	erpsKernel
+	k *stall
+}
+
+func (s stuckRing) Carrier(p string) bool { s.k.wait(); return s.erpsKernel.Carrier(p) }
+
+type stuckOAMDev struct {
+	oamIO
+	k *stall
+}
+
+func (s stuckOAMDev) Index() int { s.k.wait(); return s.oamIO.Index() }
+
+// The owner's kernel is stuck: its messages go on, its ports stay as they are, and it still
+// takes part when a link fails somewhere else.
+func TestERPSOutlivesStuckKernel(t *testing.T) {
+	k := newStall(t)
+	n := erpsTestRing(t)
+	n.advance(76 * time.Second)
+	a := n.sw["A"]
+	inst := func(s *erpsSwitch) ERPSInstanceStatus { return s.e.status().Rings[0].Instances[0] }
+	if inst(a).State != "Idle" {
+		t.Fatalf("%+v", inst(a))
+	}
+	a.e.links.wait = 0
+	a.e.kern = stuckRing{a, k}
+	a.dev.io = stuckOAMDev{a.dev.io, k}
+	sent := inst(a).Sent
+	k.stick()
+	done := make(chan struct{})
+	go func() { // the loop beside
+		defer close(done)
+		a.e.cfgMu.Lock()
+		defer a.e.cfgMu.Unlock()
+		_ = a.e.maintain(true, false)
+	}()
+	within(t, func() { n.advance(20 * time.Second) })
+	if k.asked.Load() < 2 {
+		t.Fatal("nobody asked the stuck kernel")
+	}
+	if x := inst(n.sw["C"]); x.State != "Idle" {
+		t.Errorf("C: %+v", x)
+	}
+	n.want("a stuck kernel", "A", 10, "B1 C1 D1")
+	n.cut("C", "eth2", true)
+	within(t, func() { n.advance(50 * time.Millisecond) })
+	n.want("a failure elsewhere", "A", 10, "B1 C1 D1")
+	k.release()
+	<-done
+	if x := inst(a); x.Sent <= sent || x.State != "Protection" {
+		t.Errorf("A: %+v", x)
 	}
 }

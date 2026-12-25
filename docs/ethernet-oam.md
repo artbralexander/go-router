@@ -328,7 +328,8 @@ that no frame can circulate, and so that it ends:
 - Both ends must have `remote-loopback supported`, and the one that asks must be active.
 - Two eBPF programs, on the port only during a loopback, are the first to see a frame. The end that sends back gives
   nothing to its bridge and lets nothing else out; the one that asked lets only its test frames
-  out and takes nothing in. If the programs cannot be attached, there is no loopback.
+  out and takes nothing in. If the programs cannot be attached, or the kernel does not confirm it within half a second,
+  there is no loopback, and the log says why.
 - They hold a time that the daemon moves on five times a second. If the daemon crashes or hangs, the port
   is an ordinary one again after 5 seconds.
 - When the session ends, because the other end fell silent or the link went down, so does the loopback.

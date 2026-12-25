@@ -68,6 +68,7 @@ func (n *oamNet) bridge(name string, ports ...string) *oamBridge {
 	b.rt = newCFMRuntime(b.dev, b.fp.open, b)
 	b.rt.now = func() time.Time { return n.now.Add(b.skew) }
 	b.rt.eng.clock = b.rt.now
+	b.rt.tcw.wait = time.Minute // the net has its own time
 	n.bridges[name] = b
 	n.t.Cleanup(func() { close(b.quit) })
 	return b
@@ -767,4 +768,74 @@ interface eth3
 	if m := vppPortModes(c); m["eth1"] != "Ethernet CFM (maintenance points)" || m["eth2"] != "" || m["eth3"] != "" {
 		t.Errorf("%v", m)
 	}
+}
+
+// stuckOAM is a kernel's view that does not answer.
+type stuckOAM struct {
+	oamKernelView
+	k *stall
+}
+
+func (s stuckOAM) Port(n string) (oamPort, bool) { s.k.wait(); return s.oamKernelView.Port(n) }
+func (s stuckOAM) Status(n string, v int) (up, fwd bool) {
+	s.k.wait()
+	return s.oamKernelView.Status(n, v)
+}
+func (s stuckOAM) FDB(b string, v int, m mac6) (string, bool) {
+	s.k.wait()
+	return s.oamKernelView.FDB(b, v, m)
+}
+
+// The CCMs go on while the kernel is stuck: the other end must see no defect.
+func TestCFMOutlivesStuckKernel(t *testing.T) {
+	k := newStall(t)
+	n := newOAMNet(t)
+	a, b, c := n.bridge("a", "eth1", "eth2"), n.bridge("b", "eth1", "eth2"), n.bridge("c", "eth1", "eth2")
+	n.link(a, "eth2", b, "eth1")
+	n.link(b, "eth2", c, "eth1")
+	v := newLateOAMView(stuckOAM{a, k})
+	v.ports.wait, v.states.wait = time.Minute, time.Minute
+	a.rt.view = v
+	a.load(cfmTestA)
+	b.load(cfmTestB)
+	c.load(cfmTestC)
+	n.advance(10 * time.Second)
+	if x := b.remote(101); !x.Up || len(b.point(102).Defects) != 0 {
+		t.Fatalf("before: %+v %+v", x, b.point(102))
+	}
+	v.ports.wait, v.states.wait, a.rt.tcw.wait = 0, 0, 0
+	a.dev.io = stuckOAMDev{a.dev.io, k}
+	k.stick()
+	look := func() { // as the runtime does every second
+		a.rt.mu.Lock()
+		defer a.rt.mu.Unlock()
+		if a.rt.scan() {
+			t.Error("the ports changed")
+		}
+		if err := a.rt.sync(true, nil); err != nil {
+			t.Error(err)
+		}
+	}
+	within(t, func() {
+		for range 20 {
+			look()
+			n.advance(time.Second)
+		}
+		for i := range 200 { // addresses from outside must not pile up
+			v.FDB("sw0", 10, mac6{2, 1, 1, 1, 1, byte(i)})
+		}
+	})
+	if k.asked.Load() == 0 {
+		t.Fatal("nobody asked the stuck kernel")
+	}
+	if x := b.remote(101); !x.Up || len(b.point(102).Defects) != 0 || x.Lost != 0 {
+		t.Errorf("stuck: %+v %+v", x, b.point(102))
+	}
+	v.fdb.mu.Lock()
+	if len(v.fdb.m) > 64 {
+		t.Errorf("%d questions about addresses", len(v.fdb.m))
+	}
+	v.fdb.mu.Unlock()
+	k.release()
+	a.rt.tcw.flush()
 }

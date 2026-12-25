@@ -151,7 +151,13 @@ func (d *lkDev) boot(text string) {
 		}
 		return nil
 	}
+	d.patience(time.Minute)
 	d.configure(text)
+}
+
+// patience is how long the router waits for the kernel's answers: the world has its own time.
+func (d *lkDev) patience(w time.Duration) {
+	d.r.lists.wait, d.r.links.wait, d.r.opens.wait, d.r.counts.wait, d.r.tcw.wait, d.r.actw.wait = w, w, w, w, w, w
 }
 
 func (d *lkDev) configure(text string) {
@@ -477,6 +483,84 @@ func TestLinkOAMLoopbackRace(t *testing.T) {
 	}
 }
 
+// within fails the test when f waits for the kernel.
+func within(t *testing.T, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("a loop waits for the kernel")
+	}
+}
+
+// stuckIndex cannot tell which device a port is.
+type stuckIndex struct {
+	tcBackend
+	k *stall
+}
+
+func (s stuckIndex) Index(port string) int { s.k.wait(); return s.tcBackend.Index(port) }
+
+// A session and a loopback go on while the kernel is stuck, and a loopback ends in time; one
+// that the kernel does not confirm does not start.
+func TestLinkOAMOutlivesStuckKernel(t *testing.T) {
+	k := newStall(t)
+	w, a, b := lkPair(t, lkLoopOK, lkLoopOK)
+	w.run(3)
+	if err := a.r.loopback(linkOAMLoopReq{Interface: "eth1", Action: "start"}); err != nil {
+		t.Fatal(err)
+	}
+	w.run(1)
+	if a.port("eth1").Loopback != "remote" || b.port("eth1").Loopback != "local" {
+		t.Fatalf("no loopback: %+v", b.port("eth1"))
+	}
+	last := b.r.list(nil)
+	b.patience(0)
+	b.r.list = func(*Config) []snapIface { k.wait(); return last }
+	b.r.link = func(i *snapIface) { k.wait(); i.Up = true }
+	b.r.count = func(string) lkCounters { k.wait(); return lkCounters{} }
+	b.r.be = stuckIndex{b.r.be, k}
+	k.stick()
+	sessions := a.port("eth1").Counters.Sessions
+	within(t, func() { w.run(20) })
+	if k.asked.Load() == 0 {
+		t.Fatal("nobody asked the stuck kernel")
+	}
+	if x := a.port("eth1"); !x.Up || x.Counters.Sessions != sessions || x.Loopback != "remote" || b.port("eth1").Loopback != "local" {
+		t.Errorf("the session or the loopback ended: %+v", x)
+	}
+	if h := a.traffic("eth1", "x"); len(h) != 0 {
+		t.Errorf("a frame gets through a port in loopback: %v", h)
+	}
+	within(t, func() {
+		if err := a.r.loopback(linkOAMLoopReq{Interface: "eth1", Action: "stop"}); err != nil {
+			t.Error(err)
+		}
+		w.run(2)
+	})
+	if h := b.traffic("eth1", "y"); len(h) != 1 || b.port("eth1").Loopback != "none" {
+		t.Errorf("the port stays closed: %v", h)
+	}
+	within(t, func() {
+		err := b.r.loopback(linkOAMLoopReq{Interface: "eth1", Action: "start"})
+		if err == nil || !strings.Contains(err.Error(), "not be safe") {
+			t.Errorf("a loopback nobody confirmed: %v", err)
+		}
+		w.run(2)
+	})
+	if !a.port("eth1").Up || b.port("eth1").Loopback != "none" {
+		t.Errorf("%+v", b.port("eth1"))
+	}
+	k.release()
+	b.r.tcw.flush()
+	w.run(2)
+	if h := b.traffic("eth1", "z"); len(h) != 1 {
+		t.Errorf("after the kernel is back: %v", h)
+	}
+}
+
 func TestLinkOAMConfig(t *testing.T) {
 	text := "router-id 10.0.0.1\ninterface eth1\n ethernet oam\n ethernet oam mode passive\n ethernet oam max-rate 5\n ethernet oam min-rate 2\n ethernet oam timeout 10\n" +
 		" no ethernet oam link-monitor on\n ethernet oam link-monitor frame window 20\n ethernet oam link-monitor receive-crc threshold high 7\n" +
@@ -520,10 +604,10 @@ func linkOAMSeeds() [][]byte {
 
 type lkNoHost struct{}
 
-func (lkNoHost) Send(string, []byte)            {}
-func (lkNoHost) Counters(string) (c lkCounters) { return }
-func (lkNoHost) Loop(string, int) error         { return nil }
-func (lkNoHost) Disable(string, string, string) {}
+func (lkNoHost) Send(string, []byte)                {}
+func (lkNoHost) Counters(string) (lkCounters, bool) { return lkCounters{}, true }
+func (lkNoHost) Loop(string, int) error             { return nil }
+func (lkNoHost) Disable(string, string, string)     {}
 
 // linkOAMFuzz gives a frame to a port with a session.
 func linkOAMFuzz(b []byte) {

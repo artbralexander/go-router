@@ -26,7 +26,8 @@ import (
 //
 // Two locks: cfgMu for everything that may wait for the kernel's network lock (programs,
 // VLANs, port states), mu for the state machines, which only write to a map and to a
-// socket. A ring must not wait because another interface is coming up.
+// socket. A ring must not wait because another interface is coming up: whether a port has a
+// link is asked through late.go.
 
 // erpsFence says which ring ports have their classifiers, and with which native VLAN.
 type erpsFenceT struct {
@@ -119,6 +120,8 @@ type erpsRuntime struct {
 	macs    map[string]mac6
 	out     []erpsOut
 	telling bool
+
+	links late[string, bool] // carrier
 
 	sendMu sync.Mutex
 	flushC chan struct{}
@@ -335,6 +338,8 @@ func (r *erpsRuntime) configure(c *Config) error {
 	}
 	r.cfg = c
 	plan := planERPS(c)
+	ringPorts := c.ERPS.ports()
+	r.links.forget(func(p string) bool { return ringPorts[p] }, func(bool) {})
 	r.mu.Lock()
 	r.plan = plan
 	want := map[string]erpsInstPlan{}
@@ -426,13 +431,21 @@ func (r *erpsRuntime) maintain(check, first bool) error {
 	attach, natives, wantBad := map[string]bool{}, map[string][2]int{}, map[string]string{}
 	index := map[string]int{}
 	vkey := func(idx, v int) string { return string(ne32(uint32(idx), uint32(v))) }
+	devs := map[string]int{}
+	for _, ring := range r.plan { // only configure writes it, with cfgMu
+		for _, p := range ring.Ports {
+			if p != "" {
+				devs[p] = r.be.Index(p)
+			}
+		}
+	}
 	r.mu.Lock()
 	for _, ring := range r.plan {
 		for _, p := range ring.Ports {
 			if p == "" || ring.Why != "" {
 				continue
 			}
-			idx := r.be.Index(p)
+			idx := devs[p]
 			if idx == 0 {
 				wantBad[p] = "there is no such interface"
 				continue
@@ -535,17 +548,18 @@ func (r *erpsRuntime) maintain(check, first bool) error {
 	}
 	r.bad = wantBad
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.index, r.macs = index, map[string]mac6{}
+	macs := map[string]mac6{}
 	for p := range index {
 		if m, ok := r.kern.MAC(p); ok {
-			r.macs[p] = m
+			macs[p] = m
 		}
 	}
+	node, ok := r.kern.NodeID()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.index, r.macs = index, macs
 	for _, k := range slices.Sorted(maps.Keys(r.runs)) {
 		if x := r.runs[k]; !x.on {
-			node, ok := r.kern.NodeID()
 			if !ok {
 				errs = append(errs, errors.New("the switch has no address yet"))
 				break
@@ -562,9 +576,11 @@ func (r *erpsRuntime) maintain(check, first bool) error {
 	return errors.Join(errs...)
 }
 
-// works says whether a ring port is in place, has a link, and whatever watches it is up.
+// works says whether a ring port is in place, has a link, and whatever watches it is up. A link
+// the kernel has never told about is down; one it does not tell about now is as it was.
 func (r *erpsRuntime) works(port string, track int) bool {
-	return r.index[port] != 0 && r.kern.Carrier(port) && (track == 0 || r.track(track))
+	up, _ := r.links.ask(port, func() bool { return r.kern.Carrier(port) })
+	return r.index[port] != 0 && up && (track == 0 || r.track(track))
 }
 
 // poll looks at the links and runs the timers. It is called every erpsPoll.

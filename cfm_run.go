@@ -45,37 +45,50 @@ type cfmRuntime struct {
 	cfg    *Config
 	plan   []cfmPoint
 	eng    *cfmEngine
-	be     tcBackend
-	why    string // why nothing runs
-	have   bool   // holds the device
-	oamIdx int
-	in     tcPorts
-	out    tcPorts
-	table  tcTable
+	ending bool // the classifiers get no orders any more
 	slots  map[cfmSpot]int
 	ports  map[string]oamPort // of the plan's ports
-	bad    map[string]string  // why a port has no classifier
 	alarms []cfmAlarm
 	change bool
 	wake   chan struct{}
 	stop   chan struct{}
 	done   chan struct{}
+
+	// CCMs do not wait for the kernel (late.go): the orders of tcw write the classifiers and
+	// make the device. Only they touch these, and shutdown after them.
+	tcw    lateWriter[struct{}]
+	have   bool // holds the device
+	oamIdx int
+	in     tcPorts
+	out    tcPorts
+	table  tcTable
+
+	tcMu    sync.Mutex // what became of the orders
+	be      tcBackend
+	why     string            // why nothing runs
+	bad     map[string]string // why a port has no classifier
+	rewrite bool              // the counters start again
 }
 
 func newCFMRuntime(dev *oamDevice, openTC func() (tcBackend, error), view oamKernelView) *cfmRuntime {
 	r := &cfmRuntime{dev: dev, openTC: openTC, view: view, now: time.Now, wake: make(chan struct{}, 1)}
+	r.tcw.after = func(_ struct{}, _ bool, err error) {
+		if err != nil {
+			slog.Debug("ethernet cfm", "proto", "cfm", "err", err)
+		}
+	}
 	r.reset()
 	return r
 }
 
 func (r *cfmRuntime) reset() {
-	r.cfg, r.plan, r.eng, r.be, r.have = nil, nil, newCFMEngine(cfmHostOf{r}), nil, false
-	r.in, r.out, r.table = tcPorts{prog: 0}, tcPorts{prog: 1}, tcTable{}
-	r.slots, r.ports, r.bad = map[cfmSpot]int{}, map[string]oamPort{}, map[string]string{}
+	r.cfg, r.plan, r.eng, r.ending = nil, nil, newCFMEngine(cfmHostOf{r}), false
+	r.have, r.oamIdx, r.in, r.out, r.table = false, 0, tcPorts{prog: 0}, tcPorts{prog: 1}, tcTable{}
+	r.slots, r.ports = map[cfmSpot]int{}, map[string]oamPort{}
 	r.alarms, r.change = nil, false
 }
 
-var cfmRT = newCFMRuntime(oamDev, openTCBackend, sysOAMView{})
+var cfmRT = newCFMRuntime(oamDev, openTCBackend, newLateOAMView(sysOAMView{}))
 
 // Hooks of other parts: SNMP (mon_unit.go) and the track objects (track.go).
 var (
@@ -138,8 +151,10 @@ func (h cfmHostOf) over(port string, f []byte) {
 				to[name] = slices.Concat(body[:12], []byte{0x81, 0, 0xe0 | uint8(vlan>>8), uint8(vlan)}, body[12:])
 			}
 		}
-		if out, ok := h.r.view.FDB(switchBridge, vlan, mac6(f[:6])); ok && f[0]&1 == 0 {
-			to = map[string][]byte{out: to[out]}
+		if f[0]&1 == 0 {
+			if out, ok := h.r.view.FDB(switchBridge, vlan, mac6(f[:6])); ok {
+				to = map[string][]byte{out: to[out]}
+			}
 		}
 	} else if id := cfmBridgeDomain(h.r.cfg, port); id != 0 {
 		for _, name := range h.r.view.Members(l2BridgeName(id)) {
@@ -225,6 +240,60 @@ func (sysOAMView) Members(bridge string) (out []string) {
 	return out
 }
 
+// lateOAMView has the last known answers while the kernel is slow.
+type lateOAMView struct {
+	v       oamKernelView
+	ports   late[string, lateOAMPort]
+	states  late[lateOAMKey, [2]bool]
+	fdb     late[lateOAMKey, string]
+	members late[string, []string]
+}
+
+type lateOAMPort struct {
+	oamPort
+	ok bool
+}
+
+type lateOAMKey struct {
+	name string
+	vlan int
+	mac  mac6
+}
+
+func newLateOAMView(v oamKernelView) *lateOAMView {
+	l := &lateOAMView{v: v}
+	l.fdb.wait = 200 * time.Millisecond // it runs a program; without an answer a traceroute ends here
+	return l
+}
+
+func (l *lateOAMView) Port(name string) (oamPort, bool) {
+	p, _ := l.ports.ask(name, func() (p lateOAMPort) { p.oamPort, p.ok = l.v.Port(name); return p })
+	return p.oamPort, p.ok
+}
+
+func (l *lateOAMView) Status(name string, vlan int) (up, fwd bool) {
+	s, ok := l.states.ask(lateOAMKey{name: name, vlan: vlan}, func() (s [2]bool) { s[0], s[1] = l.v.Status(name, vlan); return s })
+	return s[0] || !ok, s[1] || !ok
+}
+
+// FDB keeps no answers: the addresses come from outside.
+func (l *lateOAMView) FDB(bridge string, vlan int, mac mac6) (string, bool) {
+	l.fdb.mu.Lock()
+	full := len(l.fdb.m) >= 64
+	l.fdb.mu.Unlock()
+	if full {
+		l.fdb.forget(nil, func(string) {})
+		return "", false
+	}
+	port, _ := l.fdb.take(lateOAMKey{bridge, vlan, mac}, func() string { p, _ := l.v.FDB(bridge, vlan, mac); return p })
+	return port, port != ""
+}
+
+func (l *lateOAMView) Members(bridge string) []string {
+	m, _ := l.members.ask(bridge, func() []string { return l.v.Members(bridge) })
+	return m
+}
+
 // parseFDBGet reads the port from "bridge -j fdb get". The bridge's own addresses are
 // behind no port.
 func parseFDBGet(out []byte, bridge string) (string, bool) {
@@ -272,8 +341,13 @@ func (r *cfmRuntime) configure(c *Config) error {
 	r.mu.Lock()
 	r.cfg, r.plan = c, planCFM(c)
 	r.scan()
-	err := r.apply()
+	var late error
+	err := r.apply(&late)
 	r.mu.Unlock()
+	r.tcw.flush() // a new configuration can wait for the kernel, the CCMs cannot
+	if err == nil {
+		err = late
+	}
 	r.kick()
 	r.flush()
 	return err
@@ -305,42 +379,28 @@ func (r *cfmRuntime) scan() bool {
 }
 
 // apply makes the engine, the classifiers and their entries fit the plan.
-func (r *cfmRuntime) apply() error {
+func (r *cfmRuntime) apply(res *error) error {
 	r.eng.configure(r.cfg.CFM, r.cfg.Hostname, slices.Clone(r.plan), r.now())
-	return r.sync(true)
+	return r.sync(true, res)
 }
 
-func (r *cfmRuntime) sync(check bool) error {
-	if !r.have {
-		if err := r.dev.acquire(); err != nil {
-			r.why = err.Error()
-			return fmt.Errorf("ethernet cfm: %w", err)
-		}
-		r.have = true
+type cfmWrite struct {
+	port     string
+	idx, vid int
+	slot     int
+	in, out  cfmEntry
+}
+
+// sync orders the entries and the classifiers. What the kernel says goes to res when that is
+// done (r.tcw.flush). Caller holds mu.
+func (r *cfmRuntime) sync(check bool, res *error) error {
+	if r.ending {
+		return nil
 	}
-	if r.be == nil {
-		be, err := r.openTC()
-		if err == nil {
-			if err = be.Load(cfmMaps, cfmProgs); err != nil {
-				be.Close()
-			}
-		}
-		if err != nil {
-			r.why = err.Error()
-			return fmt.Errorf("ethernet cfm: %w", err)
-		}
-		r.be = be
-		be.Sweep(0, nil)
-		be.Sweep(1, nil)
-	}
-	r.why = ""
-	if check || r.oamIdx == 0 {
-		r.oamIdx = r.dev.index()
-	}
-	want, vals := map[string]bool{}, map[string][]byte{}
+	var want []cfmWrite
 	for spot, keys := range r.eng.spots {
 		port, ok := r.ports[spot.port]
-		if !ok || r.oamIdx == 0 {
+		if !ok {
 			continue
 		}
 		n, ok := r.slots[spot]
@@ -360,10 +420,9 @@ func (r *cfmRuntime) sync(check bool) error {
 				ps, mip = append(ps, &m.p), m.mac
 			}
 		}
-		in, out := cfmEntries(ps, mip)
-		vals[string(cfmKey(port.Index, spot.vid, oamDirIn))] = in.value(r.oamIdx, oamSlot(n, oamDirIn))
-		vals[string(cfmKey(port.Index, spot.vid, oamDirOut))] = out.value(r.oamIdx, oamSlot(n, oamDirOut))
-		want[spot.port] = true
+		w := cfmWrite{port: spot.port, idx: port.Index, vid: spot.vid, slot: n}
+		w.in, w.out = cfmEntries(ps, mip)
+		want = append(want, w)
 	}
 	for spot, n := range r.slots {
 		if len(r.eng.spots[spot]) == 0 {
@@ -371,21 +430,81 @@ func (r *cfmRuntime) sync(check bool) error {
 			delete(r.slots, spot)
 		}
 	}
-	if err := r.table.sync(r.be, vals); err != nil {
-		return fmt.Errorf("ethernet cfm: %w", err)
+	return r.tcw.do(struct{}{}, true, func() error {
+		err := r.write(want, check)
+		if err != nil {
+			err = fmt.Errorf("ethernet cfm: %w", err)
+		}
+		if res != nil {
+			*res = err
+		}
+		return err
+	})
+}
+
+// write is an order of tcw.
+func (r *cfmRuntime) write(points []cfmWrite, check bool) (err error) {
+	bad := map[string]string{}
+	r.tcMu.Lock()
+	be, rewrite := r.be, r.rewrite
+	r.rewrite = false
+	r.tcMu.Unlock()
+	stopped := func(err error) error {
+		r.tcMu.Lock()
+		defer r.tcMu.Unlock()
+		r.why = err.Error()
+		return err
 	}
-	r.bad = map[string]string{}
+	if !r.have {
+		if err := r.dev.acquire(); err != nil {
+			return stopped(err)
+		}
+		r.have = true
+	}
+	if be == nil {
+		if be, err = r.openTC(); err == nil {
+			if err = be.Load(cfmMaps, cfmProgs); err != nil {
+				be.Close()
+			}
+		}
+		if err != nil {
+			return stopped(err)
+		}
+		be.Sweep(0, nil)
+		be.Sweep(1, nil)
+	}
+	r.tcMu.Lock()
+	r.be, r.why = be, ""
+	r.tcMu.Unlock()
+	if rewrite {
+		r.table.have = nil
+	}
+	if check || r.oamIdx == 0 {
+		r.oamIdx = r.dev.index()
+	}
+	want, vals := map[string]bool{}, map[string][]byte{}
+	for _, w := range points {
+		if r.oamIdx != 0 {
+			vals[string(cfmKey(w.idx, w.vid, oamDirIn))] = w.in.value(r.oamIdx, oamSlot(w.slot, oamDirIn))
+			vals[string(cfmKey(w.idx, w.vid, oamDirOut))] = w.out.value(r.oamIdx, oamSlot(w.slot, oamDirOut))
+			want[w.port] = true
+		}
+	}
+	if err := r.table.sync(be, vals); err != nil {
+		return err
+	}
 	for _, t := range []*tcPorts{&r.in, &r.out} {
-		for p, err := range t.sync(r.be, want, check) {
-			r.bad[p] = err.Error()
+		for p, e := range t.sync(be, want, check) {
+			bad[p] = e.Error()
+			if e != errNoIface {
+				err = fmt.Errorf("%s: %w", p, e)
+			}
 		}
 	}
-	for p, why := range r.bad {
-		if why != errNoIface.Error() {
-			return fmt.Errorf("ethernet cfm: %s: %s", p, why)
-		}
-	}
-	return nil
+	r.tcMu.Lock()
+	r.bad = bad
+	r.tcMu.Unlock()
+	return err
 }
 
 func (r *cfmRuntime) receiver(spot cfmSpot) func(int, []byte, time.Time) {
@@ -427,9 +546,9 @@ func (r *cfmRuntime) run(stop, done chan struct{}) {
 			n++
 			var err error
 			if r.scan() {
-				err = r.apply()
+				err = r.apply(nil)
 			} else {
-				err = r.sync(n%5 == 0)
+				err = r.sync(n%5 == 0, nil)
 			}
 			if err != nil {
 				slog.Debug("ethernet cfm", "proto", "cfm", "err", err)
@@ -452,10 +571,12 @@ func (r *cfmRuntime) shutdown() {
 		r.stop = nil
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.ending = true
 	for _, n := range r.slots {
 		r.dev.drop(n)
 	}
+	r.mu.Unlock()
+	r.tcw.flush()
 	if r.be != nil {
 		r.in.sync(r.be, nil, false)
 		r.out.sync(r.be, nil, false)
@@ -464,6 +585,11 @@ func (r *cfmRuntime) shutdown() {
 	if r.have {
 		r.dev.release()
 	}
+	r.tcMu.Lock()
+	r.be, r.why, r.bad, r.rewrite = nil, "", nil, false
+	r.tcMu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.reset()
 }
 
@@ -658,14 +784,17 @@ func (r *cfmRuntime) status() CFMStatus {
 	}
 	now := r.now()
 	age := func(t time.Time) int { return max(int(now.Sub(t)/time.Second), 0) }
+	r.tcMu.Lock()
+	be, bad := r.be, r.bad
 	st.Enabled, st.Note, st.Bad = true, r.why, r.eng.bad
+	r.tcMu.Unlock()
 	st.Domains = append(st.Domains, r.cfg.CFM.Domains...)
 	counter := func(spot cfmSpot) (refused, limited uint64) {
-		if r.be == nil {
+		if be == nil {
 			return
 		}
 		for dir := range 2 {
-			if v := r.be.Get(0, cfmKey(r.ports[spot.port].Index, spot.vid, dir)); len(v) == cfmValueLen {
+			if v := be.Get(0, cfmKey(r.ports[spot.port].Index, spot.vid, dir)); len(v) == cfmValueLen {
 				refused += binary.NativeEndian.Uint64(v[cfmvRefused:])
 				limited += binary.NativeEndian.Uint64(v[cfmvLimited:])
 			}
@@ -679,7 +808,7 @@ func (r *cfmRuntime) status() CFMStatus {
 			x.CC, x.Interval = p.service.CC, orStr(p.service.Interval, "10s")
 		}
 		if x.Idle == "" {
-			x.Idle = r.bad[p.Port]
+			x.Idle = bad[p.Port]
 		}
 		if x.Idle == "" && r.cfg.VPP != nil && vppPortModes(r.cfg)[p.Port] == "" && slices.ContainsFunc(r.cfg.VPP.Ports, func(v VPPPort) bool { return v.Name == p.Port }) {
 			x.Idle = "VPP forwards this port"
@@ -997,10 +1126,10 @@ func (r *cfmRuntime) clear(what, domain string) error {
 			m.lbrTx, m.ltrTx = 0, 0
 		}
 		r.eng.bad, r.eng.stray = 0, 0
-		if r.be != nil { // written again, the kernel's counters start from zero
-			r.table.have = nil
-			_ = r.sync(false)
-		}
+		r.tcMu.Lock()
+		r.rewrite = true // written again, the kernel's counters start from zero
+		r.tcMu.Unlock()
+		_ = r.sync(false, nil)
 	default:
 		return errors.New("what must be errors, remote, statistics or traceroute-cache")
 	}

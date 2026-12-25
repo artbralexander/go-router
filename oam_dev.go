@@ -37,9 +37,13 @@ type oamUser struct {
 type oamDevice struct {
 	open func() (oamIO, error)
 
+	// life is held while the device is made, looked for or removed, which waits for the
+	// kernel. mu is not: frames come and go meanwhile.
+	life  sync.Mutex
+	users int
+
 	mu    sync.Mutex
 	io    oamIO
-	users int
 	slots map[int]*oamUser
 	free  int // where to look for a free slot
 	stop  chan struct{}
@@ -48,10 +52,11 @@ type oamDevice struct {
 var oamDev = &oamDevice{open: openOAM}
 
 // acquire makes the device if it does not exist. Every successful call needs a release.
+// acquire, release and index wait for the kernel.
 func (d *oamDevice) acquire() error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.io == nil {
+	d.life.Lock()
+	defer d.life.Unlock()
+	if d.current() == nil {
 		if err := d.start(); err != nil {
 			return err
 		}
@@ -60,42 +65,54 @@ func (d *oamDevice) acquire() error {
 	return nil
 }
 
+func (d *oamDevice) current() oamIO {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.io
+}
+
 func (d *oamDevice) start() error {
 	io, err := d.open()
 	if err != nil {
 		return err
 	}
+	d.mu.Lock()
 	d.io, d.stop = io, make(chan struct{})
-	if d.slots == nil {
-		d.slots = map[int]*oamUser{}
-	}
+	d.mu.Unlock()
 	go d.read(io, d.stop)
 	return nil
 }
 
 func (d *oamDevice) release() {
+	d.life.Lock()
+	defer d.life.Unlock()
+	if d.users--; d.users == 0 {
+		d.end()
+	}
+}
+
+func (d *oamDevice) end() {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.users--; d.users == 0 && d.io != nil {
+	io := d.io
+	d.io = nil
+	d.mu.Unlock()
+	if io != nil {
 		close(d.stop)
-		_ = d.io.Close()
-		d.io = nil
+		_ = io.Close()
 	}
 }
 
 // index is the interface index of the device, which the classifiers send to. It makes the
 // device again if somebody removed it; 0 is that this failed.
 func (d *oamDevice) index() int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.io != nil {
-		if i := d.io.Index(); i != 0 {
+	d.life.Lock()
+	defer d.life.Unlock()
+	if io := d.current(); io != nil {
+		if i := io.Index(); i != 0 {
 			return i
 		}
 		slog.Warn("ethernet oam: the device " + oamDevName + " is gone, making it again")
-		close(d.stop)
-		_ = d.io.Close()
-		d.io = nil
+		d.end()
 	}
 	if d.users == 0 {
 		return 0
@@ -104,7 +121,7 @@ func (d *oamDevice) index() int {
 		slog.Warn("ethernet oam: cannot make the device "+oamDevName, "err", err)
 		return 0
 	}
-	return d.io.Index()
+	return d.current().Index()
 }
 
 // slot gives a port and VLAN a number, under which fn gets the frames caught there.
@@ -132,9 +149,7 @@ func (d *oamDevice) drop(n int) {
 }
 
 func (d *oamDevice) send(ifindex, mark int, frame []byte) error {
-	d.mu.Lock()
-	io := d.io
-	d.mu.Unlock()
+	io := d.current()
 	if io == nil {
 		return errors.New("no device " + oamDevName)
 	}

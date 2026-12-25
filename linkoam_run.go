@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -136,12 +137,10 @@ type linkOAMRuntime struct {
 	socks map[string]*snapSock
 	bad   map[string]string
 	out   []snapOut
-	acts  []func()
-	be    tcBackend
-	noTC  string
+	acts  []snapAct
 	loops map[string]int // ports with an entry, and its mode
-	in    tcPorts
-	eg    tcPorts
+	sync  time.Time      // when the classifiers were last looked after
+	hold  time.Time      // no loopback waits for the kernel before
 	tests map[uint32]*lkTest
 	last  uint32
 	looks time.Time
@@ -150,6 +149,21 @@ type linkOAMRuntime struct {
 	done  chan struct{}
 
 	sendMu sync.Mutex
+
+	// The loop does not wait for the kernel (late.go): the other end would give the session up.
+	lists  late[*Config, []snapIface]
+	links  late[string, snapIface]
+	opens  late[snapSockKey, snapOpened]
+	counts late[string, lkCounters]
+	actw   lateWriter[string]   // a port going down or coming up
+	tcw    lateWriter[struct{}] // only its orders touch in and eg, and shutdown after them
+	in     tcPorts
+	eg     tcPorts
+
+	tcMu sync.Mutex // what became of the orders
+	be   tcBackend
+	noTC string
+	idx  map[string]int // of the ports with an entry
 }
 
 // lkTest counts the frames of a loopback test that came back.
@@ -164,6 +178,11 @@ func newLinkOAMRuntime() *linkOAMRuntime {
 	r := &linkOAMRuntime{list: snapIfaces, link: snapLink, count: lkSysCounters, now: time.Now, mono: monotonicNS, openTC: openTCBackend,
 		open:    func(i snapIface) (snapConn, error) { return openGroupConn(i, slowGroup, linkOAMFilter()) },
 		disable: errDisabled.disable, enable: errDisabled.clear}
+	r.tcw.after = func(_ struct{}, _ bool, err error) {
+		if err != nil {
+			slog.Debug("link oam", "proto", "oam", "err", err)
+		}
+	}
 	r.reset()
 	return r
 }
@@ -171,7 +190,7 @@ func newLinkOAMRuntime() *linkOAMRuntime {
 var linkOAMRT = newLinkOAMRuntime()
 
 func (r *linkOAMRuntime) reset() {
-	r.cfg, r.eng, r.be, r.noTC, r.out, r.acts = nil, nil, nil, "", nil, nil
+	r.cfg, r.eng, r.out, r.acts = nil, nil, nil, nil
 	r.ifs, r.socks, r.bad = map[string]snapIface{}, map[string]*snapSock{}, map[string]string{}
 	r.loops, r.in, r.eg, r.tests = map[string]int{}, tcPorts{prog: 0}, tcPorts{prog: 1}, map[uint32]*lkTest{}
 }
@@ -190,79 +209,153 @@ type lkHostOf struct{ r *linkOAMRuntime }
 func (h lkHostOf) Send(port string, f []byte) {
 	h.r.out = append(h.r.out, snapOut{port: port, payload: f})
 }
-func (h lkHostOf) Counters(port string) lkCounters { return h.r.count(port) }
+
+func (h lkHostOf) Counters(port string) (lkCounters, bool) {
+	return h.r.counts.ask(port, func() lkCounters { return h.r.count(port) })
+}
 
 func (h lkHostOf) Disable(port, cause, why string) {
-	h.r.acts = append(h.r.acts, func() {
+	h.r.acts = append(h.r.acts, snapAct{port, func() {
 		if err := h.r.disable(port, cause, why); err != nil {
 			slog.Warn("link oam: the port does not go down", "proto", "oam", "if", port, "err", err)
 		}
+	}})
+}
+
+// lkStartWait is how long the start of a loopback waits for the kernel: whoever asked for it
+// must know whether it holds.
+const lkStartWait = 500 * time.Millisecond
+
+// Loop starts, renews and ends the loopback of a port. A start is refused when the classifiers
+// are not in place in time. Renewing and ending are a write to a map, which waits for nobody;
+// the programs of a port that is open come off when the kernel gets to it.
+func (h lkHostOf) Loop(port string, mode int) error {
+	r := h.r
+	old := r.loops[port]
+	if mode == lkOpen {
+		delete(r.loops, port)
+		err := r.renew(port, lkOpen)
+		return errors.Join(err, r.order(false, nil))
+	}
+	r.loops[port] = mode
+	if old == mode {
+		err := r.renew(port, mode)
+		if now := r.now(); now.Sub(r.sync) >= time.Second {
+			r.sync = now
+			err = errors.Join(err, r.order(true, nil))
+		}
+		return err
+	}
+	var late error
+	err := r.order(true, &late)
+	if err == nil {
+		wait := lkStartWait
+		if time.Now().Before(r.hold) { // nobody may hold the others up by asking again and again
+			wait = lateGrace
+		}
+		if lateWaitFor(r.tcw.flushed(), wait) {
+			err = late
+		} else {
+			r.hold = time.Now().Add(10 * time.Second)
+			err = errors.New("the kernel is busy, try again")
+		}
+	}
+	if err != nil {
+		delete(r.loops, port)
+		_ = r.renew(port, lkOpen)
+		_ = r.order(false, nil)
+	}
+	return err
+}
+
+func (r *linkOAMRuntime) entry(be tcBackend, idx, mode int) error {
+	k, v := ne32(uint32(idx)), make([]byte, lkValueLen)
+	if old := be.Get(0, k); len(old) == lkValueLen {
+		copy(v, old)
+	}
+	copy(v, ne32(uint32(mode)))
+	copy(v[8:], ne64(uint64(r.mono()+int64(lkLoopLife))))
+	return be.Put(0, k, v)
+}
+
+// renew moves the time until when the entry of a port holds, or removes it.
+func (r *linkOAMRuntime) renew(port string, mode int) error {
+	r.tcMu.Lock()
+	be, idx := r.be, r.idx[port]
+	r.tcMu.Unlock()
+	switch {
+	case be == nil || idx == 0:
+		return nil
+	case mode != lkOpen:
+		return r.entry(be, idx, mode)
+	case be.Get(0, ne32(uint32(idx))) != nil:
+		return be.Del(0, ne32(uint32(idx)))
+	}
+	return nil
+}
+
+// order brings the classifiers in line with loops. What the kernel says goes to res when that
+// is done (r.tcw.flush). Caller holds mu.
+func (r *linkOAMRuntime) order(check bool, res *error) error {
+	loops := maps.Clone(r.loops)
+	return r.tcw.do(struct{}{}, true, func() error {
+		err := r.syncTC(loops, check)
+		if res != nil {
+			*res = err
+		}
+		return err
 	})
 }
 
-// Loop writes the entry of a port before it attaches the programs, and takes the programs
-// off before the entry.
-func (h lkHostOf) Loop(port string, mode int) error {
-	r := h.r
-	if mode == lkOpen {
-		delete(r.loops, port)
-		return r.syncTC(false)
-	}
-	if r.be == nil {
-		be, err := r.openTC()
-		if err == nil {
+// syncTC is an order of tcw. It writes the entry of a port before it attaches the programs.
+func (r *linkOAMRuntime) syncTC(loops map[string]int, check bool) error {
+	r.tcMu.Lock()
+	be := r.be
+	r.tcMu.Unlock()
+	if be == nil {
+		var err error
+		if be, err = r.openTC(); err == nil {
 			if err = be.Load(linkOAMMaps, linkOAMProgs); err != nil {
 				be.Close()
 			}
 		}
 		if err != nil {
+			r.tcMu.Lock()
 			r.noTC = err.Error()
+			r.tcMu.Unlock()
 			return err
 		}
-		r.be, r.noTC = be, ""
+		// an earlier run that crashed in a loopback: its entries have run out, the programs go
+		be.Sweep(0, nil)
+		be.Sweep(1, nil)
+		r.in, r.eg = tcPorts{prog: 0}, tcPorts{prog: 1}
 	}
-	r.loops[port] = mode
-	if err := r.syncTC(true); err != nil {
-		delete(r.loops, port)
-		_ = r.syncTC(false)
-		return err
-	}
-	return nil
-}
-
-func (r *linkOAMRuntime) syncTC(check bool) error {
-	if r.be == nil {
-		return nil
-	}
-	want, keys := map[string]bool{}, map[string]bool{}
-	for port, mode := range r.loops {
-		idx := r.be.Index(port)
-		if idx == 0 {
+	want, keys, idx := map[string]bool{}, map[string]bool{}, map[string]int{}
+	for port := range loops {
+		if idx[port] = be.Index(port); idx[port] == 0 {
 			return errNoIface
 		}
 		want[port] = true
-		k := ne32(uint32(idx))
-		keys[string(k)] = true
-		v := make([]byte, lkValueLen)
-		if old := r.be.Get(0, k); len(old) == lkValueLen {
-			copy(v, old)
-		}
-		copy(v, ne32(uint32(mode)))
-		copy(v[8:], ne64(uint64(r.mono()+int64(lkLoopLife))))
-		if err := r.be.Put(0, k, v); err != nil {
+		keys[string(ne32(uint32(idx[port])))] = true
+	}
+	r.tcMu.Lock()
+	r.be, r.noTC, r.idx = be, "", idx
+	r.tcMu.Unlock()
+	for port, mode := range loops {
+		if err := r.entry(be, idx[port], mode); err != nil {
 			return err
 		}
 	}
 	// the ports out of the loopback first
 	for _, p := range []*tcPorts{&r.in, &r.eg} {
-		for port, err := range p.sync(r.be, want, check) {
+		for port, err := range p.sync(be, want, check) {
 			return fmt.Errorf("%s: %w", port, err)
 		}
 	}
-	all, err := r.be.Dump(0)
+	all, err := be.Dump(0)
 	for _, kv := range all {
 		if !keys[string(kv.Key)] {
-			err = errors.Join(err, r.be.Del(0, kv.Key))
+			err = errors.Join(err, be.Del(0, kv.Key))
 		}
 	}
 	return err
@@ -286,16 +379,20 @@ func (r *linkOAMRuntime) flush() {
 			}
 		}
 	}
-	for _, f := range acts {
-		f()
+	for _, a := range acts {
+		_ = r.actw.do(a.port, false, func() error { a.f(); return nil })
 	}
 }
 
-func (r *linkOAMRuntime) scan() {
+func (r *linkOAMRuntime) scanned(ifs []snapIface) {
 	r.ifs = map[string]snapIface{}
-	for _, i := range r.list(r.cfg) {
+	for _, i := range ifs {
 		r.ifs[i.Name] = i
+		r.links.learn(i.Name, i)
 	}
+	keep := func(p string) bool { _, ok := r.ifs[p]; return ok }
+	r.links.forget(keep, func(snapIface) {})
+	r.counts.forget(keep, func(lkCounters) {})
 }
 
 // sockets opens the missing sockets and closes those of ports that are gone.
@@ -304,15 +401,21 @@ func (r *linkOAMRuntime) sockets() {
 	for name, s := range r.socks {
 		if i, ok := r.ifs[name]; !ok || i.Index != s.iface.Index || i.MAC.String() != s.iface.MAC.String() || !on(name) {
 			close(s.stop)
-			_ = s.conn.Close()
+			lateClose(s.conn)
 			delete(r.socks, name)
 		}
 	}
+	want := map[snapSockKey]bool{}
 	for name, i := range r.ifs {
 		if r.socks[name] != nil || !on(name) {
 			continue
 		}
-		conn, err := r.open(i)
+		want[i.key()] = true
+		o, ok := r.opens.take(i.key(), func() (o snapOpened) { o.conn, o.err = r.open(i); return o })
+		if !ok {
+			continue // the kernel has not answered yet
+		}
+		conn, err := o.conn, o.err
 		if err != nil {
 			if r.bad[name] != err.Error() {
 				slog.Warn("link oam: cannot open the interface", "proto", "oam", "if", name, "err", err)
@@ -325,6 +428,7 @@ func (r *linkOAMRuntime) sockets() {
 		r.socks[name] = s
 		go r.read(name, s)
 	}
+	r.opens.forget(func(k snapSockKey) bool { return want[k] }, snapOpened.drop)
 }
 
 func (r *linkOAMRuntime) read(port string, s *snapSock) {
@@ -365,26 +469,16 @@ func (r *linkOAMRuntime) receive(port string, f []byte) {
 }
 
 func (r *linkOAMRuntime) configure(c *Config) {
+	ifs := r.list(c) // a new configuration can wait for the kernel, the OAMPDUs cannot
 	r.mu.Lock()
 	old := r.cfg
 	r.cfg = c
 	if r.eng == nil {
 		r.eng = newLKEngine(lkHostOf{r})
-		// an earlier run that crashed in a loopback: its entries have run out, the programs go
-		if be, err := r.openTC(); err == nil {
-			if err = be.Load(linkOAMMaps, linkOAMProgs); err == nil {
-				be.Sweep(0, nil)
-				be.Sweep(1, nil)
-				r.be = be
-			} else {
-				be.Close()
-				r.noTC = err.Error()
-			}
-		} else {
-			r.noTC = err.Error()
-		}
+		_ = r.order(false, nil) // loads the programs
 	}
-	r.scan()
+	r.lists.forget(nil, func([]snapIface) {})
+	r.scanned(ifs)
 	now := r.now()
 	r.eng.configure(c.LinkOAM, now)
 	r.eng.setPorts(r.ifs)
@@ -392,6 +486,7 @@ func (r *linkOAMRuntime) configure(c *Config) {
 		r.release(old, c.LinkOAM)
 	}
 	r.mu.Unlock()
+	r.tcw.flush()
 	r.flush()
 	r.mu.Lock()
 	r.sockets()
@@ -408,11 +503,11 @@ func (r *linkOAMRuntime) release(old *Config, c *LinkOAMConfig) {
 		on := n != nil && n.Enabled
 		for cause, keep := range map[string]bool{errOAMRemote: on && len(n.RemoteDisable) > 0, errOAMMonitor: on && n.HighDisable && !n.NoMonitor} {
 			if !keep {
-				r.acts = append(r.acts, func() {
+				r.acts = append(r.acts, snapAct{o.Interface, func() {
 					if err := r.enable(o.Interface, cause); err != nil {
 						slog.Warn("link oam: the port does not come up", "proto", "oam", "if", o.Interface, "err", err)
 					}
-				})
+				}})
 			}
 		}
 	}
@@ -428,11 +523,17 @@ func (r *linkOAMRuntime) tick() {
 	if now.Sub(r.looks) >= time.Second {
 		r.looks = now
 		if r.n++; r.n%5 == 0 {
-			r.scan()
+			c := r.cfg
+			if ifs, ok := r.lists.ask(c, func() []snapIface { return r.list(c) }); ok {
+				r.scanned(ifs)
+			}
 		} else {
 			for name, i := range r.ifs {
-				r.link(&i)
-				r.ifs[name] = i
+				now, ok := r.links.ask(name, func() snapIface { r.link(&i); return i })
+				if ok && now.Index == i.Index {
+					i.Up, i.Flaps, i.Duplex = now.Up, now.Flaps, now.Duplex
+					r.ifs[name] = i
+				}
 			}
 		}
 		r.sockets()
@@ -477,15 +578,22 @@ func (r *linkOAMRuntime) shutdown(restart bool) {
 	}
 	r.mu.Unlock()
 	r.flush()
+	r.actw.flush()
+	r.tcw.flush()
+	r.tcMu.Lock()
+	if r.be != nil {
+		r.be.Close()
+	}
+	r.be, r.noTC, r.idx = nil, "", nil
+	r.tcMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, s := range r.socks {
 		close(s.stop)
-		_ = s.conn.Close()
+		lateClose(s.conn)
 	}
-	if r.be != nil {
-		r.be.Close()
-	}
+	r.opens.forget(nil, snapOpened.drop)
+	r.lists.forget(nil, func([]snapIface) {})
 	r.reset()
 }
 
@@ -708,7 +816,10 @@ func lkEnd(mac mac6, i *lkInfo) LinkOAMEnd {
 func (r *linkOAMRuntime) status() LinkOAMStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	st := LinkOAMStatus{Note: r.noTC, Ports: []LinkOAMPortStatus{}}
+	r.tcMu.Lock()
+	be, note := r.be, r.noTC
+	r.tcMu.Unlock()
+	st := LinkOAMStatus{Note: note, Ports: []LinkOAMPortStatus{}}
 	if r.eng == nil {
 		return st
 	}
@@ -734,8 +845,8 @@ func (r *linkOAMRuntime) status() LinkOAMStatus {
 		}
 		x.Counters = LinkOAMCounters{p.tx[lkCodeInfo], p.rx[lkCodeInfo], p.tx[lkCodeEvent], p.rx[lkCodeEvent], p.tx[lkCodeLoopback], p.rx[lkCodeLoopback],
 			p.rx[lkCodeVarReq] + p.rx[lkCodeVarResp] + p.rx[5], p.malformed, p.looped, p.dropped, p.sessions, 0, 0}
-		if r.be != nil && p.loop != lkOpen {
-			if v := r.be.Get(0, ne32(uint32(p.iface.Index))); len(v) == lkValueLen {
+		if be != nil && p.loop != lkOpen {
+			if v := be.Get(0, ne32(uint32(p.iface.Index))); len(v) == lkValueLen {
 				x.Counters.LoopFrames, x.Counters.LoopDropped = binary.NativeEndian.Uint64(v[16:]), binary.NativeEndian.Uint64(v[24:])
 			}
 		}

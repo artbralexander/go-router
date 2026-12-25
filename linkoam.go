@@ -171,7 +171,7 @@ type lkCounters struct{ Frames, Errors, CRC uint64 }
 
 type lkHost interface {
 	Send(port string, frame []byte)
-	Counters(port string) lkCounters
+	Counters(port string) (c lkCounters, ok bool) // not ok: the kernel has not said yet
 	// Loop opens or closes the port for remote loopback: lkOpen, lkLooping or lkClosed
 	Loop(port string, mode int) error
 	Disable(port, cause, why string)
@@ -678,7 +678,10 @@ func (e *lkEngine) monitor(name string, p *lkPort, now time.Time) {
 	if p.conf.NoMonitor || !p.sec.IsZero() && now.Sub(p.sec) < time.Second {
 		return
 	}
-	c := e.h.Counters(name)
+	c, ok := e.h.Counters(name)
+	if !ok {
+		return
+	}
 	second := !p.sec.IsZero() && c.Errors > p.secErr
 	p.sec, p.secErr = now, c.Errors
 	var evs []lkEvent
