@@ -366,7 +366,9 @@ func (r *pppUserRig) add(d time.Duration)   { r.mu.Lock(); r.t = r.t.Add(d); r.m
 
 func newPPPUserRig(t testing.TB, text string, users map[string]pppRadUser) *pppUserRig {
 	s := newPPPRadius(t, "radius-secret-1")
+	s.mu.Lock()
 	s.users = users
+	s.mu.Unlock()
 	port := s.conn.LocalAddr().(*net.UDPAddr).Port
 	c := pppAAAParse(t, strings.Replace(text, "auth-port 1812 acct-port 1813", fmt.Sprintf("auth-port %d acct-port %[1]d", port), 1))
 	r := &pppUserRig{TB: t, s: s, c: c, t: time.Unix(1700000000, 0), ribs: map[string]*MainRIB{}, line: map[string]*pppPlug{},
@@ -797,7 +799,7 @@ func TestPPPGrants(t *testing.T) {
 		"dora": {pw: "p", attrs: []radiusAttr{pppAddr("10.70.0.5"), ms(radMSPrimaryDNS, "10.70.0.53"), ms(radMSPrimaryDNS+1, "10.70.0.54"),
 			pppPfx(radFramedPrefix6, "2001:db8:70::/64"), pppPfx(radDelegatedPrefix, "2001:db8:7000::/48"), {radFramedRoute, []byte("10.71.0.0/16 0.0.0.0 5")},
 			{radFramedRoute, []byte("10.72.3.0")}, {radFramedRoute6, []byte("2001:db8:7100::/48 ::")}, pppInt(radFramedMTU, 1400), pppInt(radSessionTimeout, 3600), pppInt(radIdleTimeout, 60),
-			pppInt(radInterimEvery, 300), {radClass, []byte("gold")}, {radClass, []byte("two")}, {radVendorSpecific, radiusCiscoAVPair("ip:sub-qos-policy-in=X")}}},
+			pppInt(radInterimEvery, 300), {radClass, []byte("gold")}, {radClass, []byte("two")}, {radVendorSpecific, radiusCiscoAVPair("ip:inacl#1=permit ip any any")}}},
 		"pool":  {pw: "p", attrs: []radiusAttr{{radFramedPool, []byte("STAFF")}, {radFramedPool6, []byte("P6")}, {radDelegatedPool, []byte("PD6")}}},
 		"nopo":  {pw: "p", attrs: []radiusAttr{{radFramedPool, []byte("NONE")}}},
 		"mine":  {pw: "p", attrs: []radiusAttr{pppAddr("10.55.0.1")}},
@@ -840,7 +842,7 @@ func TestPPPGrants(t *testing.T) {
 	if class != 2 || !bytes.Equal(pd, append([]byte{0, 48}, ip("2001:db8:7000::").AsSlice()[:6]...)) || radiusAttrUint(a, radAcctAuthentic) != radAuthenticRADIUS || radiusAttrUint(a, radNASPort) != 71 {
 		t.Errorf("%+v", a)
 	}
-	if st := r.x.status(); len(st.Sessions) != 1 || !slices.Contains(st.Sessions[0].Ignored, "ip:sub-qos-policy-in") || st.Sessions[0].State != "up" || st.Sessions[0].Left != 3600 {
+	if st := r.x.status(); len(st.Sessions) != 1 || !slices.Contains(st.Sessions[0].Ignored, "ip:inacl#1") || st.Sessions[0].State != "up" || st.Sessions[0].Left != 3600 {
 		t.Errorf("%+v", st.Sessions)
 	}
 	r.refused(r.user("eth1", "ppp2", "twice", "p", "pap"), "in use by user dora")
@@ -1038,10 +1040,13 @@ func TestPPPRepeatedRequest(t *testing.T) {
 		last = slices.Clone(buf[:n])
 		_, _ = c.Write(b) // after the answer: the same again
 	}
+	r.x.mu.Lock()
+	sessions := len(r.x.sess)
+	r.x.mu.Unlock()
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()
-	if len(r.s.logins) != 1 || len(r.x.sess) != 1 {
-		t.Errorf("%d logins, %d sessions", len(r.s.logins), len(r.x.sess))
+	if len(r.s.logins) != 1 || sessions != 1 {
+		t.Errorf("%d logins, %d sessions", len(r.s.logins), sessions)
 	}
 }
 

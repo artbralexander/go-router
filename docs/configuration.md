@@ -980,6 +980,47 @@ drops its traffic until it is complete. Read [ipsec.md](ipsec.md#crypto-maps) ab
 which comes before the map, and about routes that lead out of another interface. In JSON:
 `ipsec.crypto_maps`, `ipsec.crypto_dynamic_maps` and `ipsec.crypto_map_interfaces`.
 
+### GETVPN groups
+
+Sites of a private WAN that share keys from a key server ([getvpn.md](getvpn.md), read its
+first section before you use it):
+
+```
+crypto gkm group BRANCHES          ! on the key server
+ identity number 1234
+ server local
+  gikev2 MEMBERS
+  address ipv4 192.0.2.10
+  authorization address ipv4 SITES
+  sa ipsec 1
+   profile GETVPN
+   match address ipv4 PRIVATE
+!
+crypto gkm group BRANCHES          ! on a member
+ identity number 1234
+ server address ipv4 192.0.2.10
+ client protocol gikev2 KS
+!
+crypto map WAN gkm fail-close
+ match address MANAGEMENT
+!
+crypto map WAN 10 gkm
+ set group BRANCHES
+!
+interface eth0
+ crypto map WAN
+```
+
+| Command | Contains |
+|---|---|
+| `crypto gkm group NAME` | `identity number N\|address ipv4 A`; a member's `server address ipv4 A` (repeatable) and `client protocol gikev2 PROFILE`; or `server local` |
+| `server local` | `gikev2 PROFILE`, `address ipv4 A`, `authorization address ipv4 LIST`, `authorization identity address\|fqdn\|email\|key-id ...`, `client limit N`, `rekey transport unicast`, `rekey retransmit S [number N]`, `sa ipsec N` with `profile NAME` and `match address ipv4 LIST` |
+| `crypto map NAME SEQ gkm` | `set group NAME`, `match address LIST` (its `deny` lines stay in clear), `description` |
+| `crypto map NAME gkm fail-close` | `match address LIST`: what passes before the registration; `no activate`: everything does, in clear |
+
+The interface is closed until the router has registered, and stays closed when something is
+missing. In JSON: `ipsec.gkm_groups`, and `gkm`, `group` and `gkm_fail_close` in the crypto map.
+
 ### Protected GRE and DMVPN
 
 ```
@@ -1071,6 +1112,8 @@ aaa attribute list ALICE
  attribute type ipv6-dns-servers-addr 2001:db8:1::53
  attribute type timeout 28800            ! seconds
  attribute type idletime 1800
+ attribute type sub-qos-policy-in GOLD-UP       ! PPP users only: a policy-map for what the user sends
+ attribute type sub-qos-policy-out GOLD         ! and for what he gets
 username alice aaa attribute list ALICE
 crypto ikev2 profile CLIENTS
  aaa authorization user eap cached       ! or: cert|psk list default

@@ -187,6 +187,16 @@ func xfrmSA(s espSA) ([]byte, error) {
 	if s.IfID != 0 {
 		b = rtattr(b, xfrmaIfID, nlU32(s.IfID))
 	}
+	if s.Group {
+		if !s.In { // XFRMA_SA_EXTRA_FLAGS: the sequence number may start again
+			b = rtattr(b, 24, nlU32(2))
+			// The ESP packet keeps its mark, which must be said: otherwise the kernel looks
+			// for its route without one. The lower half is not touched
+			b = rtattr(b, xfrmaSetMark, nlU32(gkmMark|s.Reqid&(gkmMaxPorts-1)<<16))
+			b = rtattr(b, xfrmaSetMarkM, nlU32(0xffff0000))
+		}
+		return b, nil
+	}
 	if !s.In {
 		// marks of the inner packet (policy routing, multi-WAN) must not route the outer
 		b = rtattr(b, xfrmaSetMark, nlU32(0))

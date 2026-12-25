@@ -111,7 +111,9 @@ func addCryptoMapGrammar(g map[string]*cliNode, crypto *cliNode) {
 			param("<1-65535>", "Sequence: the entry with the lowest that matches is used",
 				kw("ipsec-isakmp", "IPsec with IKEv2 (there is no IKEv1)",
 					kw("dynamic", "Peers with unknown addresses", param("WORD", "crypto dynamic-map name").set(entry(true)).key(at+2)),
-				).enter(modeCryptoMap).set(entry(false)).key(at+2)),
+				).enter(modeCryptoMap).set(entry(false)).key(at+2),
+				gkmMapNode(at, v6)),
+			gkmFailCloseNode(at, v6),
 			kw("local-address", "The address of another interface, for IKE and ESP", interfaceParam("Interface").set(func(b *iosB, t []string) error {
 				b.crypto().CryptoMaps[b.cryptoMapAt(t[at], v6)].LocalAddress = t[at+2]
 				return nil
@@ -199,6 +201,7 @@ func addCryptoMapGrammar(g map[string]*cliNode, crypto *cliNode) {
 }
 
 func renderCryptoMaps(c *IPsecConfig, w func(int, string, ...any), sep func()) {
+	renderGKM(c, w, sep) // ios_gkm.go
 	entry := func(e CryptoMapEntry) {
 		if e.Description != "" {
 			w(1, "description %s", e.Description)
@@ -239,7 +242,12 @@ func renderCryptoMaps(c *IPsecConfig, w func(int, string, ...any), sep func()) {
 			w(0, "%s local-address %s", m.words(), m.LocalAddress)
 			sep()
 		}
+		renderGKMFailClose(m, w, sep)
 		for _, e := range m.Entries {
+			if e.GKM {
+				renderGKMEntry(m, e, w, sep)
+				continue
+			}
 			if e.Dynamic != "" {
 				w(0, "%s %d ipsec-isakmp dynamic %s", m.words(), e.Seq, e.Dynamic)
 				sep()

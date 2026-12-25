@@ -252,18 +252,55 @@ and `show ppp all` says `no server answers`. Each login waits alone: the others 
 | `MS-Primary-DNS-Server`, `MS-Secondary-DNS-Server`, `DNS-Server-IPv6-Address` | DNS servers in place of the server's |
 | `Framed-MTU` | Lowers the MTU toward him; it never raises it |
 | `Session-Timeout`, `Idle-Timeout` | In place of `ppp timeout`. Idle means that nothing comes from the user |
+| `Cisco-AVPair = "ip:sub-qos-policy-in=NAME"`, `"ip:sub-qos-policy-out=NAME"` | [His speed](#speed): a `policy-map` of this router for what he sends (`in`) and what he gets (`out`) |
+| `WISPr-Bandwidth-Max-Up`, `WISPr-Bandwidth-Max-Down` | His speed as plain rates in bit/s, at least 8000; 0 is no limit |
 | `Class`, `Acct-Interim-Interval` | For the accounting |
 
 - `Framed-Protocol` and `Service-Type`, if the server sends them, must be PPP and Framed.
 - The IPv6 attributes need a server that gives out IPv6 (`ipv6 POOL`,
   `peer default ipv6 pool`). Elsewhere they are ignored.
 - **Ignored**, and listed by `show ppp interface`: `Framed-Interface-Id` (the plugin of
-  pppd cannot pass it on), `Framed-IPv6-Address`, `Filter-Id`, and Cisco's AV pairs. There
-  is no speed per user yet.
+  pppd cannot pass it on), `Framed-IPv6-Address`, `Filter-Id`, and Cisco's other AV pairs.
 - An attribute that cannot be used (a malformed one, a pool that does not exist, the router's own address)
   refuses the user. He would otherwise be connected in another way than you meant.
 - `aaa attribute list` gives a local user `addr`, `addr-pool`, `dns-servers`,
-  `ipv6-dns-servers-addr`, `timeout` and `idletime`.
+  `ipv6-dns-servers-addr`, `timeout`, `idletime`, `sub-qos-policy-in` and `sub-qos-policy-out`.
+
+#### Speed
+
+```
+class-map match-any VOICE
+ match dscp ef
+policy-map GOLD-QUEUES
+ class VOICE
+  priority 1000
+ class class-default
+  fair-queue
+policy-map GOLD                       ! what the user gets
+ class class-default
+  shape average 50000000
+  service-policy GOLD-QUEUES
+policy-map GOLD-UP                    ! what he sends
+ class class-default
+  police 10000000
+```
+
+The server names them with `ip:sub-qos-policy-out=GOLD` and `ip:sub-qos-policy-in=GOLD-UP`. Each
+session gets queues of its own. The policies need no `service-policy` line.
+
+- What a user gets can be shaped, queued, policed and marked. What he sends can be policed and
+  marked, not queued. Match lines for VLANs, 802.1p and input interfaces are not possible, and
+  percentages only below a class with `shape average`.
+- **A plain rate** shapes what the user gets, with fair queues, and polices what he sends, with a
+  burst of a quarter second. If there is a policy for the same direction, the rate is ignored.
+- A policy that does not exist, or that a session cannot have, refuses the user.
+- **Changing a policy-map changes the sessions that have it.** Their queues are built again, which drops
+  what is in them. When the policy is removed, the sessions keep the speed they have, and
+  `show ppp interface` says so under `Speed problem`.
+- If the kernel refuses the queues, the session goes on **without a limit**. The log warns,
+  `Speed problem` has the reason, and the router tries again every 30 seconds.
+- `show policy-map interface` lists only `service-policy` lines. The counters of a session are in
+  `nft list table netdev bgprouter_sq_DEVICE` and `tc -s class show dev DEVICE`.
 
 **Addresses that are taken.** An address, prefix or delegated prefix is in one session at a
 time. A user who dials in again takes his own address over, and his old session ends. If the pool
@@ -289,6 +326,8 @@ too. Name the session by `Acct-Session-Id`, `User-Name`, `Framed-IP-Address`, `F
 - **Disconnect-Request** ends the session.
 - **CoA-Request** with `Session-Timeout` or `Idle-Timeout` changes the limit, counted from
   now. Zero removes it. It needs an authorization list.
+- **CoA-Request** with one of the speed attributes changes that direction, at once. It needs an authorization list
+  too. A speed that is not possible is refused (error 407), and nothing of the request applies.
 - A request that fits several sessions is refused (error 508).
 
 ### How it works
@@ -422,6 +461,8 @@ request. Both send an accounting stop. Clearing needs privilege 15.
 | PPP: `no server answers` | As for logins: address, VRF, source interface, key. Add `local` to `aaa authentication ppp` for a way in while the server is down. |
 | PPP: `aaa authorization network ... has no method for a user whom method local admitted` | End the list with `local` or `if-authenticated`. |
 | PPP: `what the server grants cannot be used` | The reason names the attribute. Correct the user on the RADIUS server. |
+| PPP: `the speed of the user: no policy-map X` | The server names a policy-map that this router does not have. Names are case sensitive. |
+| PPP: a user is too fast | `show ppp interface DEVICE`: without `Speed to him` the server sent none, or there is no authorization list. `Speed problem` says why the kernel does not have it. |
 | PPP: `the RADIUS server ... sent no MS-CHAP2-Success` | The server accepted the user without checking MS-CHAPv2 itself: its MS-CHAP module is off. |
 | PPP: `the pppd of ... is not found` | The daemon and pppd do not see the same `/run`. |
 | `pppd has no plugin radius.so` | Install the package `ppp-radius`; the images have it. |

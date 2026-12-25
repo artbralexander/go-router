@@ -33,6 +33,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/ha.md](docs/ha.md) | HA pairs of stateful firewall/NAT routers: conntrack and configuration synchronisation, split brain, VRRP delays, `show redundancy` |
 | [docs/wireguard.md](docs/wireguard.md) | WireGuard interfaces (`interface wgN`): keys, peers, routes and checks |
 | [docs/ipsec.md](docs/ipsec.md) | IPsec with IKEv2 for tunnels to other vendors and clouds, for GRE and DMVPN, and crypto maps: configuration, certificates, NAT, VRFs, what is and is not protected |
+| [docs/getvpn.md](docs/getvpn.md) | GETVPN: sites of a private WAN share keys from a key server (G-IKEv2, `crypto gkm`), packets keep their addresses; what it does not protect against |
 | [docs/qos.md](docs/qos.md) | Quality of service (IOS MQC): class-maps, policy-maps, shaping, priority and bandwidth classes, policing, DSCP marking, fq_codel and cake, shaping of received traffic, control plane policing, `show policy-map interface` |
 | [docs/tunnels.md](docs/tunnels.md) | IP tunnels (`interface TunnelN`): GRE over IPv4 and IPv6, IPIP, 6in4, IPv6 tunnels, tunnel options, TCP MSS clamping; Ethernet over GRE, standalone VXLAN and GENEVE as bridge ports; GRE keepalives and host-name destinations |
 | [docs/dmvpn.md](docs/dmvpn.md) | DMVPN: multipoint GRE and NHRP (phases 1 to 3), hubs and spokes, interoperability with IOS and FRR nhrpd |

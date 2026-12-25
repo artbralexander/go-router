@@ -27,6 +27,34 @@ type pppPDLease struct {
 	route          func(bool) error
 }
 
+// pppNoAddresses answers what a client asks beside its prefix: single addresses, which a
+// session does not get over DHCPv6. A client that hears nothing of them may take the whole
+// answer for a broken one, or ask again for ever (RFC 8415, 18.3.2 to 18.3.9).
+func pppNoAddresses(r, m *dh6Msg) {
+	status := uint16(dh6StNoAddrsAvail)
+	if m.Type == dh6Renew || m.Type == dh6Rebind || m.Type == dh6Release {
+		status = dh6StNoBinding
+	}
+	n := 0
+	for _, o := range m.Opts {
+		size := 4 // IA_TA: the IAID only
+		switch o.Code {
+		case o6IANA:
+			size = 12
+		case o6IATA:
+		default:
+			continue
+		}
+		if len(o.Data) < size || n == 8 {
+			continue
+		}
+		n++
+		ia := make([]byte, size)
+		copy(ia, o.Data[:4])
+		r.add(o.Code, appendDH6Opts(ia, []dh6Opt{{o6Status, binary.BigEndian.AppendUint16(nil, status)}}))
+	}
+}
+
 func (l *pppPDLease) remove() error {
 	if l.client == nil {
 		return nil
@@ -38,7 +66,7 @@ func (l *pppPDLease) remove() error {
 	return nil
 }
 
-func (l *pppPDLease) reply(m *dh6Msg, now time.Time) (*dh6Msg, error) {
+func (l *pppPDLease) reply(m *dh6Msg, now time.Time) (out *dh6Msg, err error) {
 	client, server, data := m.get(o6ClientID), m.get(o6ServerID), m.get(o6IAPD)
 	if len(client) < 2 || len(client) > 128 || len(data) < 12 {
 		return nil, nil
@@ -74,6 +102,11 @@ func (l *pppPDLease) reply(m *dh6Msg, now time.Time) (*dh6Msg, error) {
 	r := &dh6Msg{Type: dh6Reply, XID: m.XID}
 	r.add(o6ServerID, l.server)
 	r.add(o6ClientID, client)
+	defer func() {
+		if out != nil {
+			pppNoAddresses(out, m)
+		}
+	}()
 	if m.Type == dh6Solicit {
 		r.Type = dh6Advertise
 	}

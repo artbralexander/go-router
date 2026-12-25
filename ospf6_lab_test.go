@@ -137,13 +137,13 @@ func (l *ospf6Lab) router(name, rid string, cfg OSPF6Config, ifs ...labIf6) *OSP
 		return nil, errors.New("no such interface")
 	}
 	o.openSock = func(info *ifaceInfo) (pktConn, error) {
-		l.mu.Lock()
+		labSegsMu.Lock()
 		s := l.segs[segOf[info.Name]]
 		if s == nil {
 			s = &ospfSeg{}
 			l.segs[segOf[info.Name]] = s
 		}
-		l.mu.Unlock()
+		labSegsMu.Unlock()
 		c := &memPkt{seg: s, addr: info.LL, ch: make(chan memMsg, 256), done: make(chan struct{})}
 		s.mu.Lock()
 		s.conns = append(s.conns, c)
