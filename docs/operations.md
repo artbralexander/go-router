@@ -1060,7 +1060,8 @@ of the protected address may have gone out in clear.
 FreeRADIUS, PPPoE clients and xl2tpd. Sections: `pppoe` (PAP, CHAP and MS-CHAPv2, users' own
 addresses, prefixes, routes, MTU, DNS and pools, somebody who guesses beside somebody who logs
 in, accounting against the packets sent, Idle-Timeout, CoA and Disconnect, the same user twice), `l2tp`
-(users in a VRF) and `dead` (the server does not answer: local users, a bounded refusal,
+(users in a VRF), `speed` (what iperf3 measures against the policies and rates that RADIUS
+names, for users and after a CoA) and `dead` (the server does not answer: local users, a bounded refusal,
 records that arrive later).
 
 ### Layer 2 lab
