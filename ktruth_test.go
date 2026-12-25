@@ -670,6 +670,11 @@ func (raw ktRaw) normalise() ktState {
 	for _, r := range dec(raw.FDB) {
 		// The kernel joins IPv6's groups when an interface is made or gets an address, and
 		// leaves them when it goes down: on one that is down they tell which came first.
+		// AllDRouters is for the designated router of a segment: a matter of time, not of
+		// configuration.
+		if m := str(r["mac"]); m == "33:33:00:00:00:06" || m == "01:00:5e:00:00:06" {
+			continue
+		}
 		groups := down[str(r["ifname"])] && strings.HasPrefix(str(r["mac"]), "33:33:")
 		if r["state"] == "permanent" && physical[str(r["ifname"])] && !groups {
 			delete(r, "flags")

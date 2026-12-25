@@ -319,6 +319,26 @@ func (r *Router) watchKernel(ctx context.Context) error {
 	return r.followKernel(ctx, events, errc)
 }
 
+// policyRoutesLost tells those that write routes beside the RIBs that the kernel may have
+// dropped some with an interface or address, also when both are back by now.
+func (r *Router) policyRoutesLost() {
+	r.rtg.mu.Lock()
+	p := r.rtg.pbr
+	r.rtg.mu.Unlock()
+	if p != nil {
+		p.lost.Store(true)
+		p.poke()
+	}
+	h := r.haState()
+	h.mu.Lock()
+	m := h.mwan
+	h.mu.Unlock()
+	if m != nil {
+		m.lost.Store(true)
+		m.poke()
+	}
+}
+
 func (r *Router) followKernel(ctx context.Context, events <-chan kernelEvent, errc <-chan error) error {
 	retry := time.NewTicker(fibRetry)
 	defer retry.Stop()
@@ -397,6 +417,7 @@ func (r *Router) followKernel(ctx context.Context, events <-chan kernelEvent, er
 				slog.Info("interface or address change: routes through it written again", "interfaces", len(changed),
 					"routes", written, "refused_by_kernel", refused, "installed_after_refusal", retried)
 			}
+			r.policyRoutesLost()
 			clear(changed)
 			overflow = false
 		case <-retry.C:
