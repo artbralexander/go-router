@@ -116,9 +116,11 @@ type mhSeg struct {
 	stoodAt  time.Time
 	inUse    bool // non-revertive: with usePref instead of the configured preference
 	usePref  uint16
-	met      map[netip.Addr]bool // single-active: the VTEPs that count
-	newcomer time.Time           // since when there is one that does not
-	doubt    time.Time           // the daemon stood still until then (evpn_lease.go)
+	met      map[netip.Addr]bool      // single-active: the VTEPs that count
+	newcomer time.Time                // since when there is one that does not
+	doubt    time.Time                // the daemon stood still until then (evpn_lease.go)
+	with     []netip.Addr             // the other VTEPs at the last look
+	gone     map[netip.Addr]time.Time // those that left, and when (sharers)
 }
 
 type mhDF struct {
@@ -811,9 +813,8 @@ func (m *evpnMH) syncFilter() {
 		if s.Single {
 			continue // the ports are blocked or open, and no other VTEP sends to the segment
 		}
-		_, vteps := m.peersOf(s.ESI)
 		var marks []uint32
-		for _, a := range vteps {
+		for _, a := range m.sharers(s) {
 			if mk := m.mark(a); mk != 0 {
 				peers[a] = mk
 				marks = append(marks, mk)

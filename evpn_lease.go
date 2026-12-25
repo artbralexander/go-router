@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/netip"
+	"slices"
 	"sync/atomic"
 	"time"
 )
@@ -42,6 +44,9 @@ const (
 	leaseFirst = 3 * time.Second
 	// how long the segments wait for a BGP session after the gate ran out
 	doubtMax = time.Minute
+	// the routes of a VTEP that disappears are withdrawn one by one: if the last one goes
+	// this long after the segment's, the two have nothing to do with each other
+	sharerLeaves = 10 * time.Second
 )
 
 // leaseLast is when some timer of others was last fed by this router.
@@ -322,6 +327,41 @@ func (m *evpnMH) doubts(s *mhSeg, now time.Time, soon func(time.Time) bool) bool
 	}
 	soon(now.Add(time.Second)) // a session tells nobody here that it is up
 	return true
+}
+
+// sharers are the VTEPs whose flooded frames must not go to an all-active segment, because
+// they have served it themselves: those that announce it, and those that did when they
+// disappeared altogether. The kernel of a VTEP whose daemon has died still floods into the
+// tunnels what the segment sends it, and here it would go back to the segment. Once such a
+// VTEP announces itself again without the segment, its port is down, and its frames count.
+func (m *evpnMH) sharers(s *mhSeg) []netip.Addr {
+	now := m.e.now()
+	_, all := m.peersOf(s.ESI)
+	for _, a := range s.with {
+		if !slices.Contains(all, a) {
+			if s.gone == nil {
+				s.gone = map[netip.Addr]time.Time{}
+			}
+			s.gone[a] = now
+		}
+	}
+	s.with = slices.Clone(all)
+	for a, at := range s.gone {
+		here := false
+		for _, v := range m.e.vnis {
+			here = here || v.floods[a] > 0
+		}
+		switch {
+		case slices.Contains(s.with, a):
+			delete(s.gone, a)
+		case !here:
+			all = append(all, a)
+		case now.Sub(at) > sharerLeaves:
+			delete(s.gone, a) // it has only left the segment
+		}
+	}
+	slices.SortFunc(all, netip.Addr.Compare)
+	return all
 }
 
 // ---------------------------------------------------------------- the programs

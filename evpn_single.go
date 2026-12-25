@@ -244,6 +244,11 @@ func (m *evpnMH) vtepChanged(a netip.Addr) {
 			m.dirty[r.esi] = true
 		}
 	}
+	for _, s := range m.segs {
+		if _, was := s.gone[a]; was {
+			m.dirty[s.ESI] = true // sharers
+		}
+	}
 }
 
 // ---------------------------------------------------------------- the filter

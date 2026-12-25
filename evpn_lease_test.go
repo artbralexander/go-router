@@ -247,3 +247,41 @@ func (r *mhRig) pass0(d time.Duration) {
 	}
 	r.sync()
 }
+
+// The kernel of a VTEP whose daemon died goes on sending the server's broadcasts through
+// the tunnels: the other VTEP must not give them back to the server. If only its link
+// went, the frames are those of other hosts, which the server has not seen.
+func TestEVPNSplitHorizonAfterCrash(t *testing.T) {
+	r := newMHRig(t, []string{vA, vB, vC}, map[string]mhSegPlan{vA: prefSeg(100), vB: prefSeg(200)})
+	kept := func(step string, want bool) {
+		t.Helper()
+		d := r.nodes[vA].dp
+		mk := d.marks[ip(vB)]
+		if got := mk != 0 && slices.Contains(d.filter["po1"].Peers, mk); got != want {
+			t.Errorf("%s: frames from %s kept off the segment: %v, want %v", step, vB, got, want)
+		}
+	}
+	kept("both", true)
+	r.link(vB, "po1", false)
+	kept("its link is down", false)
+	r.link(vB, "po1", true)
+	kept("and up", true)
+	r.off[vB], r.nodes[vB].frozen = true, true
+	r.sync()
+	kept("its daemon died", true)
+	r.clock = r.clock.Add(time.Hour)
+	r.nodes[vA].e.mh.dirty[mhTestESI] = true
+	r.nodes[vA].e.mh.run()
+	kept("an hour later", true)
+	// a new daemon holds the link down for its start-up delay
+	r.nodes[vB].frozen, r.nodes[vB].up["po1"] = false, false
+	r.link(vB, "po1", false)
+	r.off[vB] = false
+	r.sync()
+	kept("it is back without the segment", false)
+	r.link(vB, "po1", true)
+	kept("and with it", true)
+	if len(r.nodes[vA].e.mh.segs[0].gone) != 0 {
+		t.Error("it is still noted as gone")
+	}
+}
