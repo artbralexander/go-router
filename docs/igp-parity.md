@@ -166,7 +166,8 @@ have unit tests only.
 | Fast reroute | LFA, remote LFA, TI-LFA | `fast-reroute per-prefix ...` (LFA) | partial: no remote LFA (it needs targeted LDP sessions set up on demand), no TI-LFA |
 | Traffic engineering | `mpls-te` | - | no |
 | Segment routing (MPLS) | `segment-routing ...` | [`segment-routing mpls`](segment-routing.md) | yes |
-| SRv6, Flex-Algo | yes | - | no |
+| Flexible algorithms | `flex-algo N`, `affinity-map` | [the same](segment-routing.md#flexible-algorithms) | yes, and `prefix-metric` |
+| SRv6 | yes | - | no |
 | Clearing | `clear isis neighbor` | `clear isis *`, `clear isis neighbors [WHO]` | yes |
 | Show | `show isis ...` | the same | partial: no database of one LSP, no `vrf all`; JSON through `/api/isis` |
 | Debugging | 14 topics | `debug isis` | partial: one topic |

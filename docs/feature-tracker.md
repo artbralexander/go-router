@@ -70,7 +70,8 @@ unchanged. The change that finishes a feature updates its row here.
 | BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | done |
 | BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | done |
 | Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | in progress on branch `segment-routing`: IS-IS and OSPFv2 done, OSPFv3 and BGP prefix SIDs open |
-| SR policies, Flex-Algo | `segment-routing traffic-eng` | wave 3 |
+| Flexible algorithms (RFC 9350) in IS-IS and OSPFv2 with MPLS: definitions, election, delay, TE and IGP metric, affinities, SRLG, prefix metric between areas. Left out: SRv6 locators, fast reroute per algorithm, measured delay, ASBR metric (FAAM), BGP link state (RFC 9351) | `flex-algo N` | done |
+| SR policies | `segment-routing traffic-eng` | wave 3 |
 | SRv6 | `segment-routing srv6` | wave 3 |
 | BGP link state (RFC 9552) with the segment routing attributes for MPLS (RFC 9085) from IS-IS and OSPFv2; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | done |
 | MPLS traffic engineering with RSVP | `mpls traffic-eng` | wave 4, after segment routing, which covers most uses |
@@ -348,7 +349,7 @@ These follow when what they build on is merged, in this order:
 |---|---|---|
 | TI-LFA, with MPLS labels and with SRv6 | L | `segment-routing`, `srv6`, fast reroute |
 | SR policies with colour and explicit paths, automatic steering of BGP routes, SR policies by BGP (RFC 9256, RFC 9830) | L | `segment-routing`, `srv6` |
-| Flex-Algo (RFC 9350), with both data planes | M | `segment-routing`, `srv6` |
+| Flex-Algo (RFC 9350) with SRv6 locators; with MPLS it is done | S | `srv6` |
 | Link-state attributes for segment routing in BGP: RFC 9085 is done; RFC 9514 (SRv6) and OSPFv3 are open | S | `segment-routing`, `srv6`, `bgp-ls` |
 | Multicast VPN | XL | multicast branch |
 | [802.1X extras](#8021x-extras) | M | done |

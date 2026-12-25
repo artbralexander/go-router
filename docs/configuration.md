@@ -2011,6 +2011,45 @@ waits for it. In JSON: `segment_routing.mpls`, and `segment_routing` under `isis
 [segment-routing.md](segment-routing.md) explains the commands, their defaults and how
 segment routing works next to LDP.
 
+#### Flexible algorithms
+
+```
+segment-routing mpls
+ connected-prefix-sid-map
+  address-family ipv4 algorithm 128               ! SIDs of the algorithm; 128-255
+   192.0.2.1/32 index 801 range 1
+  exit-address-family
+!
+router isis                                       ! or router ospf N
+ affinity-map RED bit-position 0
+ flex-algo 128                                    ! take part
+  advertise-definition                            ! and say what the algorithm is
+  metric-type delay                               ! or te (OSPF: te-metric); default: IGP
+  priority 200                                    ! default 128, the highest wins
+  prefix-metric                                   ! own metric between areas and levels
+  affinity
+   exclude-any                                    ! or include-any, include-all
+    name RED
+  srlg exclude-any 100
+!
+interface Ethernet1
+ isis affinity flex-algo                          ! or ip ospf affinity flex-algo
+  name RED
+ isis te-metric flex-algo 10                      ! or ip ospf te-metric flex-algo 10
+ srlg gid 100
+!
+performance-measurement                           ! link delays, typed by hand
+ interface Ethernet1
+  delay-measurement
+   advertise-delay 1500                           ! microseconds
+```
+
+A block that is not complete is not used, and `show isis flex-algo` or
+`show ip ospf flex-algo` says why. In JSON: `flex_algo` and `affinity_map` under `isis` and
+`ospf`; `flex_algo_affinity` and `flex_algo_te_metric` on their interfaces;
+`performance_measurement`, `srlg`, and `flex_algo` in the address families of
+`segment_routing.mpls`. See [segment-routing.md](segment-routing.md#flexible-algorithms).
+
 ### LDP label allocation
 
 LDP binds labels to connected, static, OSPF and IS-IS routes, never to iBGP or eBGP

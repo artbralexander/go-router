@@ -18,6 +18,7 @@ labels to reach the other PE without further configuration.
 - [Labels and blocks](#labels-and-blocks)
 - [SR, LDP and BGP labels for one prefix](#sr-ldp-and-bgp-labels-for-one-prefix)
 - [How SIDs are advertised and used](#how-sids-are-advertised-and-used)
+- [Flexible algorithms](#flexible-algorithms)
 - [Conflicts](#conflicts)
 - [Forwarding backends](#forwarding-backends)
 - [Restarts](#restarts)
@@ -173,6 +174,102 @@ other with segment routing.
   announces 128), then the one with the lowest ID. OSPF floods them in every area this
   router is in; border routers do not pass on entries of others, so put a server in each area.
 
+## Flexible algorithms
+
+The ordinary SIDs all follow one kind of path: the shortest by the IGP's metric. A
+**flexible algorithm** (RFC 9350) is a second set of paths in the same IGP for another
+purpose, for example the lowest delay, or only links of one network plane. It has a number
+from 128 to 255 and a **definition**: which metric counts and which links stay out. A
+router that takes part gives its loopback one more SID for the algorithm, and a packet with
+that SID's label follows the algorithm's paths all the way. No state is kept per flow or
+per tunnel.
+
+Use it when a whole class of traffic needs other paths. It is off until `flex-algo N` is
+configured, works in IS-IS (IPv4 and IPv6) and OSPFv2, and needs segment routing with MPLS.
+
+```
+segment-routing mpls
+ connected-prefix-sid-map
+  address-family ipv4
+   192.0.2.1/32 index 1 range 1
+  exit-address-family
+  address-family ipv4 algorithm 128
+   192.0.2.1/32 index 801 range 1
+  exit-address-family
+!
+router isis
+ net 49.0001.0000.0000.0001.00
+ segment-routing mpls
+ affinity-map SATELLITE bit-position 0
+ flex-algo 128
+  advertise-definition
+  metric-type delay
+  affinity
+   exclude-any
+    name SATELLITE
+!
+interface Ethernet1
+ isis affinity flex-algo
+  name SATELLITE
+!
+performance-measurement
+ interface Ethernet1
+  delay-measurement
+   advertise-delay 250000
+```
+
+| Command | Default | Meaning |
+|---|---|---|
+| `flex-algo N` in `router isis` or `router ospf N` | none | Take part in the algorithm. Every router on its paths needs it |
+| ` advertise-definition` | off | Advertise this block as the definition. Do it on two routers, with the same content |
+| ` metric-type delay` | IGP metric | Minimise the delay of the links |
+| ` metric-type te` (IS-IS), `te-metric` (OSPF) | | Minimise the traffic engineering metric |
+| ` priority N` | 128 | The definition with the highest priority wins, then the highest system or router ID |
+| ` affinity` / `exclude-any`, `include-any`, `include-all` / `name NAME` | no rule | Leave out links with one of the affinities; use only links with one, or all, of them |
+| ` srlg exclude-any N` | no rule | Leave out links of a shared risk link group |
+| ` prefix-metric` | off | Prefixes of other areas and levels need a metric of the algorithm (the M flag), see below |
+| `affinity-map NAME bit-position N` (same place as `flex-algo`) | none | The bit (0-255) of an affinity. It must be the same on all routers; the name is local |
+| `isis affinity flex-algo`, `ip ospf affinity flex-algo` / `name NAME` (interface) | none | Affinities of the link |
+| `isis te-metric flex-algo N`, `ip ospf te-metric flex-algo N` (interface) | none | Traffic engineering metric of the link |
+| `srlg gid N` (interface) | none | Shared risk link group of the link |
+| `performance-measurement` / `interface IF` / `delay-measurement` / `advertise-delay N` | none | Delay of the link in microseconds. It is the value typed here: nothing is measured |
+| `address-family ipv4\|ipv6 algorithm N` in `connected-prefix-sid-map` | none | Prefix SIDs of the algorithm. The indexes share the global block with all others: every index is used once |
+
+**What to expect**
+
+- **All routers must agree on the definition**, so each one elects it from what it
+  receives. A router's own block counts only when it is advertised. Only definitions of
+  reachable routers count, and when nobody advertises one any more the algorithm stops
+  everywhere: its labels are removed.
+- **A definition this router cannot follow** (an unknown metric type, or a rule from a later
+  standard) still wins the election. The router then leaves the algorithm, stops
+  announcing it, and `show isis flex-algo` gives the reason. The others route around it.
+- **A rule with an affinity that has no `affinity-map`** makes the block incomplete: the
+  definition is not advertised, and the reason is shown. An interface's affinity without
+  a map is listed by `show segment-routing mpls state`.
+- **A link without the metric is not used.** With `metric-type delay` or `te` every link of
+  the paths needs a value in both directions. Delay 0 is advertised as 1: a link without
+  cost could make a loop.
+- **There is no fallback.** A prefix the algorithm cannot reach has no label in it, even if
+  the ordinary path exists. A neighbor that takes part but advertises no label block is not
+  used as a next hop either.
+- **Traffic enters by label.** The router forwards packets that arrive with an algorithm's
+  label. Its own IP routes and VPN routes keep using the ordinary SIDs, as on IOS XE;
+  a policy has to choose an algorithm for them.
+- **Other areas and levels.** Border routers pass the algorithm's SIDs on with the prefix.
+  Without `prefix-metric` the path to a prefix of another area is the shortest to its
+  border router by the algorithm, plus the ordinary metric behind it. With `prefix-metric` the border
+  router also advertises the algorithm's own metric (FAPM) and prefixes without one are left
+  out: use it in networks with several areas, with border routers that all support it.
+  Between IS-IS levels a prefix is passed on only when the border router reaches it in the
+  algorithm.
+- **Equal-cost paths** are used as in the ordinary algorithm.
+
+`show isis flex-algo` and `show ip ospf flex-algo` show the elected definition, those that
+lost, and whether the algorithm runs; `... topology flex-algo N` the paths to the routers;
+`... rib flex-algo N` the prefixes. The labels are in `show mpls forwarding-table`, as
+`192.0.2.4/32 algo 128`.
+
 ## Conflicts
 
 Two prefixes with one SID, or two SIDs for one prefix, are configuration errors somewhere in
@@ -224,6 +321,9 @@ uses the SIDs: its neighbors send it labels that it drops.
 | `show segment-routing mpls connected-prefix-sid-map ipv4\|ipv6` | The configured SIDs, and all SIDs in use with their label and outgoing labels |
 | `show segment-routing mpls mapping-server ipv4\|ipv6` | Mapping server entries, configured and received |
 | `show isis segment-routing`, `show ip ospf segment-routing` | Nodes with their blocks, adjacency SIDs, prefix SIDs |
+| `show isis flex-algo [N]`, `show ip ospf flex-algo [N]` | [Flexible algorithms](#flexible-algorithms): definition, who advertises it, whether it runs and why not |
+| `show isis topology flex-algo N`, `show ip ospf topology flex-algo N` | Paths to the routers that take part |
+| `show isis rib flex-algo N`, `show ip ospf rib flex-algo N` | The algorithm's prefix SIDs with metric and paths |
 | `show mpls forwarding-table` | The label table; a label that ends here has no next hop |
 | `show mpls interfaces` | `Yes (SR)`: segment routing takes labels from the interface |
 
@@ -238,8 +338,13 @@ do not pop at the penultimate hop, `E` explicit null, `M` from a mapping server.
   and IPv6 in OSPF networks have no SIDs.
 - The default routing table only, not IGP instances in VRFs (`router ospf 2 vrf red`): a
   configuration with it is refused.
-- Algorithm 0 only: no Flex-Algo, SR policies or TI-LFA. Strict SPF SIDs (algorithm 1) and
-  SIDs advertised as an absolute label are read and not used.
+- No SR policies or TI-LFA. Strict SPF SIDs (algorithm 1) and SIDs advertised as an
+  absolute label are read and not used.
+- Flexible algorithms: no fast reroute in an algorithm (it converges with SPF); no mapping
+  server entries for one; no delay measurement; not over OSPF virtual or sham links. In
+  OSPF an external prefix is reached through the router that advertises it: the forwarding
+  address is not used, and a border router's reachability in an algorithm is not passed to
+  other areas (FAAM), so externals from an ASBR in another area have no path in it.
 - Of the IS-IS topologies only the standard one and IPv6 unicast (MT 2) carry SIDs here.
 
 ## Internals
@@ -254,6 +359,9 @@ do not pop at the penultimate hop, `E` explicit null, `M` from a mapping server.
 | [sr.go](../sr.go), [sr_unit.go](../sr_unit.go) | The manager (`SR`), its reconciler unit, the LDP hand-over, status |
 | [sr_rib.go](../sr_rib.go) | How the RIB combines LDP's labels and segment routing's |
 | [ios_sr.go](../ios_sr.go), [cli_sr.go](../cli_sr.go) | Grammar and show commands |
+| [flexalgo.go](../flexalgo.go) | Flexible algorithms, pure: definitions, election, link attributes and their codec, which links a definition allows, SPF |
+| [flexalgo_isis.go](../flexalgo_isis.go), [flexalgo_ospf.go](../flexalgo_ospf.go) | The same in each IGP: what is advertised, the graph from the database, prefixes; the result goes into `srView.Flex` |
+| [flexalgo_config.go](../flexalgo_config.go), [cli_flexalgo.go](../cli_flexalgo.go) | Model, validation and grammar; show commands |
 
 **Order of events.** After SPF an IGP calls `SR.publish` with its own lock held, then gives
 its routes to the RIB. The labels are therefore known when the RIB looks for them. `publish`
@@ -266,6 +374,16 @@ router's adjacency SIDs with next hop and interface. `SR.view(proto)` returns th
 it never changes once published. Another data plane adds its keyword in `srDataplaneNodes`
 and its IS-IS sub-TLVs in `capabilityTLVs`, `adjSubTLVs` and `prefixSubTLVs`
 ([sr_isis.go](../sr_isis.go)).
+
+**Flexible algorithms.** The attributes of a link are sent as application-specific ones for
+flexible algorithms (RFC 9479 in IS-IS, RFC 9492 in OSPF), never as the older traffic
+engineering attributes, so they do not mix with RSVP-TE's. SPF runs per algorithm and per
+level or area, right after the ordinary one and under the same lock. A prefix counts in an
+algorithm only through routers that advertise a SID of that algorithm for it. In OSPF an
+area's border routers must agree which area carries an AS-external prefix: it is the
+non-backbone area with the highest ID that reaches the ASBR, then the backbone.
+`TestFlex...` compares the paths with a brute-force search in random networks and follows
+packets label by label.
 
 **Cost for an old configuration:** none. Without `segment-routing mpls` no block is taken and
 the IGPs send the same bytes as before.
