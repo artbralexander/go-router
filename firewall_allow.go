@@ -325,6 +325,7 @@ func (a *allowList) protocols() {
 		a.add("vxlan", "%sudp dport 4789", a.notWAN())
 	}
 	a.cryptoMaps() // IPsec: crypto maps (cmap_config.go)
+	a.gkmAllow()   // GETVPN (gkm_config.go)
 	for _, ic := range c.Interfaces {
 		if w := ic.WireGuard; w != nil && w.ListenPort != 0 {
 			a.add("wireguard interface", "udp dport %d", w.ListenPort)

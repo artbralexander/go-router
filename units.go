@@ -41,7 +41,9 @@ type unitState struct {
 	vpdn         atomic.Pointer[vpdnRunner]  // L2TP version 2 (vpdn_run.go)
 	ppp          atomic.Pointer[pppAAA]      // AAA for PPP users (ppp_aaa_run.go)
 	cmapShield   atomic.Pointer[cmapShield]  // nftables behind crypto maps (cmap_shield.go)
-	ipsecProblem atomic.Value                // string: why there is none
+	gkm          atomic.Pointer[gkmRunner]   // GETVPN (gkm_run.go)
+	gkmShield    atomic.Pointer[gkmShield]
+	ipsecProblem atomic.Value // string: why there is none
 	// reinstall: VPP's mirrors were recreated, and the kernel dropped every route
 	// through them; the next applyIfaces programs all routes again
 	reinstall bool
@@ -143,6 +145,7 @@ func (r *Router) units(old, target *Config) []*unit {
 	// ---- kernel links
 
 	add(r.cmapShieldUnit()) // before anything is up that may have a crypto map (cmap_shield.go)
+	add(r.gkmShieldUnit())  // the same for GETVPN groups (gkm_run.go)
 
 	// Forwarding off means "leave it as the system has it", at boot and live:
 	// turning it off restores the values from before the router first turned
@@ -1431,6 +1434,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		start: r.startPKI})
 	pki.update = func(_, c *Config) error { return r.startPKI(c) }
 	add(r.ipsecUnit())              // IPsec: IKEv2 and the ESP SAs (ipsec_run.go)
+	add(r.gkmUnit())                // GETVPN (gkm_run.go)
 	add(r.vpdnUnit(vrfUnits))       // L2TP version 2 (vpdn_run.go)
 	r.systemUnits(old, target, add) // system area: clock, NTP, logging, banners, resolver (system_unit.go)
 	r.haUnits(old, target, add)     // multi-WAN and HA: further WAN clients, multi-wan, vrrp (ha.go)
