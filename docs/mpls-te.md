@@ -25,15 +25,22 @@ It is off by default.
 Its sub-TLVs come from one function, `adjSubTLVs`: traffic engineering adds its own there next
 to segment routing's adjacency SIDs, so the entry is written once. OSPFv2 has two different LSAs:
 the TE LSA (opaque type 1, RFC 3630) and the extended link LSA (opaque type 8, RFC 7684), which
-stays segment routing's. Neither carries what the other one has.
+stays segment routing's. Neither carries what the other one has. These classic TE attributes
+belong to RSVP-TE alone: segment routing and flexible algorithms have application-specific ones
+(RFC 9479, RFC 9492) and must not read these.
 
 **Tunnels in the RIB.** A route through a tunnel names the tunnel's interface; its next hop is
 the tail. The last step before the FIB replaces that by the LSP's neighbor, interface and
-label (`te_rib.go`). So the kernel, VPP, VRFs and EVPN get an ordinary labelled route, no packet
-ever passes through the tunnel's device (a dummy, for its address and `show`), and changing
-the LSP writes the routes again without a new route selection. A labelled packet
-(VPN, labeled unicast) uses a tunnel only when the tail owns the next hop, or gave a label for it
-over a targeted LDP session: otherwise the tail would not know the label under the tunnel's.
+label (`te_rib.go`). So the kernel, VPP, VRFs and EVPN get an ordinary labelled route. When
+the LSP moves, the routes are written again, each with one replace that changes label and neighbor
+together. When it goes down, the tunnel is not usable in the RIB, and routes fall back to
+the IGP's path at once. A labelled packet (VPN, labeled unicast) uses a tunnel only when the
+tail owns the next hop, or gave a label for it over a targeted LDP session: otherwise the tail
+would not know the label under the tunnel's.
+
+**No packet passes through the tunnel's device.** It is a dummy, for the address and `show`.
+tcpdump, access groups, NAT, QoS and interface counters on `TunnelN` see nothing: apply them to the
+physical interface. The router warns when one of them is configured on such a tunnel.
 
 **`autoroute announce`** works in SPF, as on IOS: the tail's vertex gets the tunnel as its next
 hop, and what lies behind it inherits it. The tunnel is not advertised as a link. RSVP follows
@@ -48,9 +55,9 @@ leave towards the explicit route's next hop. They go out on a packet socket with
 neighbor's MAC address. Everything else is unicast to the neighbor. Transit routers get them through
 `IP_ROUTER_ALERT` on the raw socket.
 
-**VPP** does not hand router-alert packets for other destinations to the host. A port with
-`mpls traffic-eng tunnels` is therefore a kernel-mode port, with that reason in
-`show dataplane`. Routes into tunnels work the same on both dataplanes.
+**VPP** punts IPv4 packets with options, so Path messages for other destinations reach the
+host through the port's mirror. A port with `mpls traffic-eng tunnels` is a kernel-mode port only
+when the MPLS forwarding backend is not `vpp`; `show dataplane` says so.
 
 **Soft state.** Refresh 30 s, lost after 157 s (RFC 2205 section 3.7). Message IDs,
 acknowledgements and summary refresh (RFC 2961) with neighbors that announce them.
@@ -62,6 +69,11 @@ is what lets a tunnel move without needing its bandwidth twice.
 **Fast reroute** (RFC 4090, facility backup) is a second LSP that the point of local repair
 already has: on link failure it writes the protected labels again with the backup tunnel's label on
 top. Only link protection.
+
+**Trust.** RSVP here has no authentication, so any host on a link could ask for bandwidth and
+labels. Messages are therefore taken only on interfaces with `mpls traffic-eng tunnels`; the
+number of sessions and of state blocks per neighbor is limited, and one neighbor cannot book more than
+the interfaces' `ip rsvp bandwidth`. Turn it on only towards routers you run.
 
 ## Not covered
 
