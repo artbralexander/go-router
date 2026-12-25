@@ -4,6 +4,7 @@
 # and the VM image with FRR, boots it under QEMU in a container and runs test.sh inside
 # it. Run it in the worktree's private Docker daemon: bash lab/evpn-mpls/run.sh [--keep] [--shell]
 #   --keep    reuse the image built by the previous run, with bgprouter built again
+#   --crash   only the section where the daemon of the forwarder dies or stands still
 #   --shell   boot the image with SSH on the container's port 22 instead, for debugging
 set -eu
 export MSYS_NO_PATHCONV=1
@@ -11,12 +12,13 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 command -v cygpath >/dev/null && { here=$(cygpath -m "$here"); root=$(cygpath -m "$root"); }
 work=$root/vm/stage/evpn-mpls
-mode=test keep=
+mode=test keep= only=
 while [ $# -gt 0 ]; do
   case $1 in
     --keep) keep=1 ;;
+    --crash) only=crash ;;
     --shell) mode=shell ;;
-    *) echo "usage: run.sh [--keep] [--shell]" >&2; exit 2 ;;
+    *) echo "usage: run.sh [--keep] [--crash] [--shell]" >&2; exit 2 ;;
   esac
   shift
 done
@@ -62,7 +64,7 @@ X
 fi
 cat > "$work/test.exp" <<X
 $login
-expect "# " { send "sh /mnt/test.sh\r" }
+expect "# " { send "sh /mnt/test.sh $only\r" }
 expect {
   -re {EVPN MPLS VM TEST DONE passed=\d+ failed=\d+\r} {}
   timeout { puts "\nTIMEOUT"; exit 2 }
