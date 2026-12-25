@@ -1274,13 +1274,20 @@ The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When i
 
 ## Segment routing lab
 
-Two parts, both in the private daemon, with the topology in `lab/sr/vm/test.sh`: two
+Three parts, all in the private daemon. The first and the last have the topology in `lab/sr/vm/test.sh`: two
 bgprouter and two FRR 10 routers in a square, a VRF at each end, once with IS-IS and once
 with OSPFv2.
 
 - `bash lab/sr/verify.sh` (`bash lab/test.sh interop:sr`), in a container: the control plane,
   and the traffic below too when the kernel has MPLS (Docker Desktop's has not).
   Each side reads the other's blocks, prefix SIDs and adjacency SIDs.
+- `bash lab/sr-forward/verify.sh [BACKEND...]` (`bash lab/test.sh interop:sr-forward`), in
+  containers, for the backends `linux`, `ebpf-xdp` and `ebpf-tc`, and `bash lab/vpp/verify.sh sr`
+  for VPP: a bgprouter between FRR routers swaps, pops and pushes SID labels, single and
+  stacked, its own SID and adjacency SIDs among them, IPv4 and IPv6; the backend's counters
+  must show that it forwarded. Then the link in use fails, by loss of carrier and silently,
+  and the lab counts the pings lost of packets the router labels and of packets that arrive
+  with a label. SKIP without MPLS in the kernel.
 - `bash lab/sr/run.sh` (`bash lab/test.sh vmkernel:sr-vm`; `--keep`, `--shell` as for the
   inter-AS lab), in the VM, with traffic: kernel labels over both paths, labels on the wire,
   a VPN whose only transport is segment routing, own and adjacency SIDs, explicit null, a

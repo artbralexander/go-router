@@ -124,6 +124,7 @@ $r"
 		echo "interface $I$2
  ip address $3 255.255.255.240
  ipv6 address 2001:db8:$4::1/64
+ mtu 1600
 $r
 $bfd"
 		if [ $1 = isis ]; then echo " isis network point-to-point
@@ -160,7 +161,7 @@ mine() { [ "$IGP" = isis ]; } # with IPv6
 # seen NS IF COMMAND...: what arrives there while the command runs, a line per packet
 seen() {
 	local n=$1 i=$2 c; shift 2
-	nsx $n timeout 30 tcpdump -p -l -n -i $i 'mpls or icmp or icmp6' >/tmp/cap 2>/dev/null & c=$!
+	nsx $n timeout 30 tcpdump -p -l -n -i $i 'icmp or icmp6 or mpls' >/tmp/cap 2>/dev/null & c=$!
 	sleep 1.5; "$@" >/dev/null 2>&1; sleep 0.7; pkill -P $c 2>/dev/null; kill $c 2>/dev/null; wait $c 2>/dev/null
 }
 has() { [ "$(grep -cE "$1" /tmp/cap)" -ge "${2:-3}" ]; }
@@ -170,6 +171,7 @@ export -f label_out cli p4 p6 nsx; export I
 
 forwarding() {
 	section "$IGP, $B: labels put on, swapped and taken off"
+	# (the filter names mpls last: it moves the offsets of everything after it)
 	# 100 packets of each kind; what a backend forwards itself it counts, or the kernel does not see
 	lsend 203.0.113.4 16004; lsend 203.0.113.2 16002; lsend 203.0.113.1 16001
 	seen e eth0 p4 10 203.0.113.4
