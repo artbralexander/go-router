@@ -144,6 +144,7 @@ var apiParams = map[string]string{
 	"inside":         "Inside address of a subscriber",
 	"global":         "Outside address of subscribers",
 	"inside-local":   "Inside address before translation",
+	"group":          "Name of a GETVPN group; without it all",
 	"interface":      "Interface, in the kernel's spelling (eth0)",
 	"kind":           "Kind of key or import",
 	"labels":         "1: with per-label counters",
