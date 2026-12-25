@@ -173,8 +173,18 @@ func (a *gkmAsm) verdicts() {
 // whether it is a later fragment on the stack. Other frames than IPv4 pass.
 func (a *gkmAsm) header() {
 	a.movX(r6, r1)
-	a.ldx(bpfW, r1, r6, skbProtocol)
-	a.jK(bpfJNE, r1, int32(htons16(0x0800)), "pass")
+	// Frames of a VLAN belong to its subinterface, those with VLAN 0 to this interface. A
+	// second tag behind VLAN 0 is taken off after this program: nobody sends that
+	a.ldx(bpfW, r2, r6, skbProtocol)
+	a.ldx(bpfW, r1, r6, skbVlanPresent)
+	a.jK(bpfJEQ, r1, 0, "untagged")
+	a.ldx(bpfW, r1, r6, skbVlanTCI)
+	a.andK(r1, 0xfff)
+	a.jK(bpfJNE, r1, 0, "pass")
+	a.jK(bpfJEQ, r2, int32(htons16(0x8100)), "shot")
+	a.jK(bpfJEQ, r2, int32(htons16(0x88a8)), "shot")
+	a.label("untagged")
+	a.jK(bpfJNE, r2, int32(htons16(0x0800)), "pass")
 	a.loadBytes(14, gkIP, 20, "shot")
 	a.ldx(bpfW, r7, rFP, gkIP+12)
 	a.ldx(bpfW, r8, rFP, gkIP+16)
