@@ -1260,7 +1260,7 @@ ip sla responder twamp-light test-session 1 local-ip 192.0.2.1 local-port 862 re
 ip sla responder twamp-light test-session 2 local-ip 192.0.2.1 local-port 5000 remote-ip 198.51.100.7 remote-port 6000 vrf blue
 ```
 
-`no` removes each block or line. JSON: `twamp` with `server` (`port`, `inactivity_timer_seconds`,
+`no` removes each block or line; `no ip sla responder` leaves the TWAMP lines alone. JSON: `twamp` with `server` (`port`, `inactivity_timer_seconds`,
 `access_group`, `vrf`, `vrfs`), `responder` (`timeout_seconds`) and the list `light` (`id`, `local_ip`,
 `local_port`, `remote_ip`, `remote_port`, `vrf`); the operations are types `twamp` and `twamp-light` of
 `ip_sla`, with `stateless`.

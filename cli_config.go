@@ -849,7 +849,7 @@ func (s *cfgSession) negate(line string) {
 	var keep []*cfgLine
 	removed, leftVRF := 0, ""
 	for _, l := range *list {
-		if tokensHavePrefix(l.text, canon) || aclEntryIs(s.mode(), l.text, text) {
+		if tokensHavePrefix(l.text, canon) && !twampOwnLine(canon, l.text) || aclEntryIs(s.mode(), l.text, text) {
 			removed++
 			if name, ok := strings.CutPrefix(l.text, "vrf forwarding "); ok && s.mode() == modeIf {
 				leftVRF = name

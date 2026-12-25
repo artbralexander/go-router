@@ -330,7 +330,7 @@ See [policy-routing.md](policy-routing.md).
 | `show ip sla twamp connection requests` | The [TWAMP](policy-routing.md#twamp-and-stamp) server: whether and where it listens (or what is missing), refused connections, and the control connections |
 | `show ip sla twamp connection detail` | Each control connection: client, VRF, mode, state, number of test requests, age |
 | `show ip sla twamp session` | Test sessions of the server's clients: addresses, ports, packets received and sent |
-| `show ip sla twamp session source-ip <A.B.C.D>`, `show ip sla twamp session source-ip <A.B.C.D> source-port <1-65535>` | Those of one sender, with DSCP and padding; an IPv6 address (`X:X::X`) works too |
+| `show ip sla twamp session source-ip A.B.C.D`, `show ip sla twamp session source-ip A.B.C.D source-port <1-65535>`, `show ip sla twamp session source-ip X:X::X`, `show ip sla twamp session source-ip X:X::X source-port <1-65535>` | Those of one sender, with DSCP and padding |
 | `show ip sla twamp-light session` | Sessions of `ip sla responder twamp-light`: status, addresses, packets, senders heard of |
 | `show ip sla summary` | One line per operation: type, target, VRF, RTT, return code, state |
 | `show track` | Every track object: what it watches, its state, changes and last change, delays and a pending delayed change, the operation's latest result, and the clients ("Tracked by") |

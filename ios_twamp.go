@@ -6,6 +6,7 @@ package main
 import (
 	"slices"
 	"strconv"
+	"strings"
 )
 
 const (
@@ -90,6 +91,12 @@ func twampResponderNodes() []*cliNode {
 			kw("test-session", "A session", param("<1-65535>", "Session number",
 				kw("local-ip", "Address of this router", local("A.B.C.D", "IPv4 address", "IPv4 address"), local("X:X::X", "IPv6 address", "IPv6 address"))))),
 	}
+}
+
+// twampOwnLine reports whether a line only looks like a part of what "no" removes: "no ip sla
+// responder" turns RFC 6812's responder off, and TWAMP's lines begin with the same words.
+func twampOwnLine(canon []string, line string) bool {
+	return slices.Equal(canon, []string{"ip", "sla", "responder"}) && strings.HasPrefix(line, "ip sla responder twamp")
 }
 
 func twampModes(g map[string]*cliNode) {
