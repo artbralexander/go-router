@@ -143,7 +143,8 @@ instead of using the backup.
 
 RSVP here has no authentication, so any host on a link could ask for bandwidth and labels. Messages are
 taken only on interfaces with `mpls traffic-eng tunnels`, only from previous hops on the link, up to
-5000 paths from one neighbor and 20000 in all, and no more bandwidth than `ip rsvp bandwidth`. Turn
+5000 paths from one neighbor and 20000 in all, and no more bandwidth than `ip rsvp bandwidth`
+(one neighbor may take all of it; its second number limits a single reservation). Turn
 it on only towards routers you run. The input firewall accepts RSVP (IP protocol 46) on
 these interfaces, and [control plane policing](qos.md) knows the neighbors. An interface without traffic
 engineering forwards RSVP messages like any other packet.
