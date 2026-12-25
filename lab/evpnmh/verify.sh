@@ -183,9 +183,10 @@ event() {
 # storm: an event during which h1 and the server also send 200 broadcasts a second each.
 # Every host but the sender gets each at most once, the sender none (one that came back
 # through the site or the tunnels), and no more are lost than belong to LIMIT-MS. Counted on
-# the server's cables, so a loop shows as thousands
+# the server's cables, so a loop shows as thousands. TURNS is how often the role changes
+# hands in the test, each time for LIMIT-MS at most
 storm() { # NAME LIMIT-MS SECONDS COMMAND...
-  local name=$1 limit=$2 secs=$3 d h t c r bad= counters=() n; d=$(mktemp -d); n=$((200 * (secs + 5)))
+  local name=$1 limit=$2 secs=$3 d h t c r bad= counters=() n; d=$(mktemp -d); n=$((200 * (secs + 5))); local most=$((limit / 5 * ${TURNS:-1}))
   for h in srv h1 h2; do : > "$d/$h"; x $h python3 /probe.py count "$(wire_of $h)" SA SB > "$d/$h" 2>&1 & counters+=($!); done
   ready "$d"/*
   x h1 python3 /probe.py send eth0 $BC SA $n 200 & local s1=$!
@@ -201,12 +202,12 @@ storm() { # NAME LIMIT-MS SECONDS COMMAND...
         [ "${r#* }" = 0 ] && [ "${r% *}" -le "${ECHO:-0}" ] || bad="$bad came back to srv: $c;" ;;
       h1SA) [ "$c" = "$t got=0 dup=0" ] || bad="$bad came back to $h: $c;" ;;
       *) measure "$name, broadcasts from $([ $t = SA ] && echo h1 || echo srv) at $h" "$(sed -E 's/.*got=([0-9]+) dup=([0-9]+)/\1 \2/' <<<"$c" | { read -r g u; echo "$((n - g)) lost, $u twice"; })" "of $n"
-        [[ "$c" =~ got=([0-9]+)\ dup=0$ ]] && [ $((n - BASH_REMATCH[1])) -le $((limit / 5)) ] || bad="$bad $h: $c;" ;;
+        [[ "$c" =~ got=([0-9]+)\ dup=0$ ]] && [ $((n - BASH_REMATCH[1])) -le $most ] || bad="$bad $h: $c;" ;;
     esac
   done; done
   rm -rf "$d"
-  if [ -z "$bad" ]; then ok "$name: of $n broadcasts from either side none twice, none back, at most $((limit / 5)) lost"
-  else echo "$bad" > "$_lab_cap"; _lab_failed "$name: of $n broadcasts from either side none twice, none back, at most $((limit / 5)) lost" 1 0 "" counted "$bad"; echo "        counted:$bad"; fi
+  if [ -z "$bad" ]; then ok "$name: of $n broadcasts from either side none twice, none back, at most $most lost"
+  else echo "$bad" > "$_lab_cap"; _lab_failed "$name: of $n broadcasts from either side none twice, none back, at most $most lost" 1 0 "" counted "$bad"; echo "        counted:$bad"; fi
 }
 rx() { x srv cat /sys/class/net/s-a/statistics/rx_packets /sys/class/net/s-b/statistics/rx_packets | tr '\n' ' '; }
 balance() { # FROM
@@ -444,13 +445,13 @@ run_crash() { # LIMIT-MS of a return
   [ "$SITE" = switch ] && check "no loop" quiet
   ECHO=$echoes storm "started again" "$back" 25 free_va
   wait_for 60 "va is the forwarder again" is_back
-  ECHO=$echoes storm "killed, started again after 1 s" "$back" 30 kill_for 1
+  TURNS=2 ECHO=$echoes storm "killed, started again after 1 s" "$back" 30 kill_for 1
   wait_for 60 "va is the forwarder again" is_back
-  ECHO=$echoes storm "killed, started again after 30 s" "$back" 60 kill_for 30
+  TURNS=2 ECHO=$echoes storm "killed, started again after 30 s" "$back" 60 kill_for 30
   wait_for 60 "va is the forwarder again" is_back
   storm "stands still for 5 s, less than the hold time" 100 10 stop_for 5
   check "va is still the forwarder" has va "10100 .*yes" "show evpn es-evi"
-  ECHO=$echoes storm "stands still for 30 s" "$back" 60 stop_for 30
+  TURNS=2 ECHO=$echoes storm "stands still for 30 s" "$back" 60 stop_for 30
   check "va noticed" sh -c 'docker logs emh-va 2>&1 | grep "this router stood still"'
   wait_for 60 "va is the forwarder again" is_back
   x core vtysh -c 'configure terminal' -c 'router bgp 65100' -c 'neighbor 10.100.1.2 bfd' >/dev/null
@@ -463,7 +464,7 @@ X
   wait_for 40 "BFD between va and the core" vty core "Status: up" "show bfd peers"
   wait_for 60 "va is the forwarder" is_back
   check "BFD is what counts now" has va "stop forwarding for the segments in [0-9.]+m?s .BFD" "show evpn es detail"
-  ECHO=$echoes storm "with BFD, stands still for 5 s" "$back" 40 stop_for 5
+  TURNS=2 ECHO=$echoes storm "with BFD, stands still for 5 s" "$back" 40 stop_for 5
   wait_for 60 "va is the forwarder again" is_back
   [ "$SITE" = switch ] && check "no loop" quiet
   bums "after all of it"

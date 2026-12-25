@@ -73,7 +73,7 @@ storm() {
   for f in site far; do for i in $(seq 50); do grep -q ready /tmp/st-$f && break; sleep 0.2; done; done
   ns $4 python3 $here/probe.py send eth0 ff:ff:ff:ff:ff:ff SA $num 200 & b1=$!
   ns $5 python3 $here/probe.py send $sdev ff:ff:ff:ff:ff:ff SB $num 200 & b2=$!
-  sname=$1 slimit=$2
+  sname=$1 smost=$(($2 / 5 * ${TURNS:-1}))
   flows "$1" $2 $3 $4 $5 $6 "$7"
   wait $b1 $b2; sleep 1; pkill -TERM -f "probe.py count .* SA SB"; wait $c1 $c2
   for x in "site SB" "far SA"; do
@@ -82,10 +82,10 @@ storm() {
   for x in "site SA" "far SB"; do
     r=$(grep "^${x#* } " /tmp/st-${x% *}); g=$(echo "$r" | sed -n 's/.*got=\([0-9]*\) .*/\1/p')
     echo "    $sname: broadcasts to the ${x% *}: $((num - ${g:-0})) of $num lost,${r##*dup=} twice"
-    { echo "$r" | grep -q 'dup=0$' && [ $((num - ${g:-0})) -le $((slimit / 5)) ]; } || sbad="$sbad ${x% *}: $r;"
+    { echo "$r" | grep -q 'dup=0$' && [ $((num - ${g:-0})) -le $smost ]; } || sbad="$sbad ${x% *}: $r;"
   done
-  if [ -z "$sbad" ]; then ok "$sname: broadcasts: none twice, none back, at most $((slimit / 5)) lost"
-  else bad "$sname: broadcasts: none twice, none back, at most $((slimit / 5)) lost"; echo "    $sbad"; fi
+  if [ -z "$sbad" ]; then ok "$sname: broadcasts: none twice, none back, at most $smost lost"
+  else bad "$sname: broadcasts: none twice, none back, at most $smost lost"; echo "    $sbad"; fi
 }
 pe1_kill() { pkill -KILL -f 'bgprouter -config /etc/pe1/'; }
 pe1_stop() { pkill -STOP -f 'bgprouter -config /etc/pe1/'; }
@@ -232,13 +232,13 @@ for kind in "single-active|h4 site 192.168.70.1|40" "all-active|h1 srv 192.168.1
   wait_for 1 "pe1 is dead" "! pgrep -f 'bgprouter -config /etc/pe1/'"
   storm "$k, pe1 started again" 1500 45 $w "start pe1"
   back $inst
-  storm "$k, pe1 killed, started again after 1 s" 1500 50 $w "pe1_kill; sleep 1; start pe1"
+  TURNS=2; storm "$k, pe1 killed, started again after 1 s" 1500 50 $w "pe1_kill; sleep 1; start pe1"; TURNS=1
   back $inst
-  storm "$k, pe1 killed, started again after 30 s" 1500 80 $w "pe1_kill; sleep 30; start pe1"
+  TURNS=2; storm "$k, pe1 killed, started again after 30 s" 1500 80 $w "pe1_kill; sleep 30; start pe1"; TURNS=1
   back $inst
   storm "$k, pe1 stands still for 5 s" 200 10 $w "pe1_stop; sleep 5; pe1_cont"
   wait_for 1 "pe1 is still the forwarder" "forwarder pe1 $inst"
-  storm "$k, pe1 stands still for 30 s" 1500 80 $w "pe1_stop; sleep 30; pe1_cont"
+  TURNS=2; storm "$k, pe1 stands still for 30 s" 1500 80 $w "pe1_stop; sleep 30; pe1_cont"; TURNS=1
   wait_for 1 "pe1 noticed" "grep -q 'this router stood still' /var/log/pe1.log"
   back $inst
 done

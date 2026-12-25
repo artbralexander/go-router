@@ -918,6 +918,7 @@ func (s *session) write(b []byte) error {
 	_, err := s.conn.Write(b)
 	if err == nil {
 		s.sent.set(at)
+		pokeLease()
 		s.peer.msgOut.Add(1)
 	}
 	return err

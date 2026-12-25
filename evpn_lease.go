@@ -262,6 +262,17 @@ func (l *LDP) leaseLast() (out []leaseLast) {
 
 // ---------------------------------------------------------------- renewing
 
+// leasePoke tells that a BGP message was sent. If the daemon stopped just after one, the
+// lease would otherwise end by the message before, a whole keepalive interval too early.
+var leasePoke = make(chan struct{}, 1)
+
+func pokeLease() {
+	select {
+	case leasePoke <- struct{}{}:
+	default:
+	}
+}
+
 // lease runs beside the engine, which may be busy for longer than BFD allows.
 func (m *evpnMH) lease(done <-chan struct{}) {
 	for {
@@ -269,6 +280,8 @@ func (m *evpnMH) lease(done <-chan struct{}) {
 		case <-done:
 			return
 		case <-time.After(m.renew(time.Now())):
+		case <-leasePoke:
+			time.Sleep(5 * time.Millisecond) // a table that is sent is many messages
 		}
 	}
 }
