@@ -185,7 +185,7 @@ event() {
 # the server's cables, so a loop shows as thousands
 storm() { # NAME LIMIT-MS SECONDS COMMAND...
   local name=$1 limit=$2 secs=$3 d h t c bad= counters=() n; d=$(mktemp -d); n=$((200 * (secs + 5)))
-  for h in srv h1 h2; do x $h python3 /probe.py count "$(wire_of $h)" SA SB > "$d/$h" 2>&1 & counters+=($!); done
+  for h in srv h1 h2; do : > "$d/$h"; x $h python3 /probe.py count "$(wire_of $h)" SA SB > "$d/$h" 2>&1 & counters+=($!); done
   ready "$d"/*
   x h1 python3 /probe.py send eth0 $BC SA $n 200 & local s1=$!
   x srv python3 /probe.py send bond0 $BC SB $n 200 & local s2=$!
