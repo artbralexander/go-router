@@ -69,6 +69,14 @@ func TestL2VPNVirtioPeer(t *testing.T) {
 		}
 	}
 	switch mode {
+	case "auto": // the router's own choice, with what it sets up for it
+		if err = dp.SetCore([]string{core}); err == nil {
+			hooks := dp.CoreHooks()
+			fmt.Printf("HOOKS %+v\n", hooks)
+			if len(hooks) != 1 || hooks[0].Hook != l2HookNative {
+				err = fmt.Errorf("the driver does not decapsulate: %+v", hooks)
+			}
+		}
 	case "native":
 		err = xdpSet(coreIdx, dp.dec, xdpFlagsDrv)
 	case "generic":

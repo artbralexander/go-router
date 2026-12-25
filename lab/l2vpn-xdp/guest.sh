@@ -19,12 +19,12 @@ run() { # mode gro
   exec 3> in.$$
   n=0; until grep -q "READY" out.$$; do sleep 0.2; n=$((n+1)); [ $n -gt 60 ] && { cat out.$$; echo "NOT READY"; break; }; done
 }
-stop() { [ $me = 1 ] || echo end >&3; wait $pid; exec 3>&-; grep -E '^\s*l2vpn|FAIL|panic|SENT' out.$$ | sed "s/^/$m /"; rm -f in.$$ out.$$; ip link set $core xdp off 2>/dev/null; }
+stop() { [ $me = 1 ] || echo end >&3; wait $pid; exec 3>&-; grep -E '^\s*l2vpn|FAIL|panic|SENT|HOOKS' out.$$ | sed "s/^/$m /"; rm -f in.$$ out.$$; ip link set $core xdp off 2>/dev/null; }
 [ -f /mnt/env ] && . /mnt/env
 udp() { ip netns exec ce awk '/^Udp: [0-9]/{print $3, $4+$8}' /proc/net/snmp; } # NoPorts, errors
 echo "=== GUEST $me on $core"
 for round in ${ROUNDS:-1 2 3}; do
-  for m in ${MODES:-none:off generic:off generic:on native:on tc:off tc:on}; do
+  for m in ${MODES:-none:off generic:off generic:on native:on auto:off tc:off tc:on}; do
     mode=${m%:*} gro=${m#*:}
     run $mode $gro
     ip netns exec ce iperf3 -s -D >/dev/null 2>&1
