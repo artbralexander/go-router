@@ -945,6 +945,11 @@ See [lisp.md](lisp.md).
 | `clear crypto session username WORD` | Disconnect a [VPN client](ipsec.md#remote-access) by its user name, or its IKE identity if it has none |
 | `clear crypto sa [interface WORD]` | Delete the ESP SAs only and negotiate new ones |
 | `clear crypto sa map WORD`, `clear crypto sa peer A.B.C.D\|X:X::X` | Delete the ESP SAs of a crypto map, or of one peer; traffic makes new ones |
+| `show crypto gkm` | [GETVPN](getvpn.md): the groups of this router as key server and as member: state, policy, SPIs and lifetimes of the keys (never the keys), interfaces with counters |
+| `show crypto gkm ks`, `show crypto gkm ks members` | The key server's groups; with each member, its last acknowledgment and whether it has the newest keys |
+| `show crypto gkm gm`, `show crypto gkm group WORD` | The member's side; one group |
+| `clear crypto gkm [group WORD]` | A member registers again; a key server removes its members, which register again and get new keys |
+| `crypto gkm ks rekey [group WORD]` | Key server: send new keys to all members now |
 | `clear crypto pki crls` | Forget revocation lists and OCSP answers; they are fetched again when a certificate is checked |
 | `show crypto key wireguard` | Stored WireGuard keys and their public keys |
 | `show crypto key mypubkey` | [PKI](pki.md) RSA and EC key pairs: type and size, SHA-256 fingerprint of the public key, the trustpoint that uses it, the public key in PEM; never the private key |
@@ -1320,6 +1325,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/nhrp/clear` | POST, `?interface=NAME` optional: `clear ip nhrp` |
 | `/api/crypto/ipsec` | IPsec tunnels with their IKE and ESP SAs, counters and last errors, as the `show crypto` commands; no keys |
 | `/api/crypto/ipsec/clear` | POST, `?interface=NAME` optional, `?what=sa` for the ESP SAs only, `?user=NAME` for one VPN client, `?map=NAME` and `?peer=ADDRESS` for crypto maps: `clear crypto` |
+| `/api/crypto/gkm` | GETVPN groups: `show crypto gkm`; no keys |
+| `/api/crypto/gkm/clear` | POST, `?group=NAME` optional, `?what=members` (default) or `?what=rekey`: `clear crypto gkm`, `crypto gkm ks rekey` |
 | `/api/crypto/map` | Crypto maps with their entries, peers and the state of each pair of networks: `show crypto map` |
 | `/api/wireguard/keys` | Stored keys without their secrets. `POST ?name=N&kind=wireguard\|preshared` generates (empty body) or imports (base64 body) and `DELETE ?name=N` removes; both only from the router itself |
 | `/api/firewall/acceleration` | Firewall acceleration state, as `show firewall acceleration`; `?disasm=1` adds the XDP disassembly |
