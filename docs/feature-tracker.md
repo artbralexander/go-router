@@ -69,7 +69,7 @@ unchanged. The change that finishes a feature updates its row here.
 | BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | done |
 | BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | done |
 | BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | done |
-| Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | in progress on branch `segment-routing`: IS-IS and OSPFv2 done, OSPFv3 and BGP prefix SIDs open |
+| Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | done for IS-IS and OSPFv2; OSPFv3 and BGP prefix SIDs are being built on branch `sr-more` |
 | SR policies, Flex-Algo | `segment-routing traffic-eng` | wave 3 |
 | SRv6 | `segment-routing srv6` | wave 3 |
 | BGP link state (RFC 9552) with the segment routing attributes for MPLS (RFC 9085) from IS-IS and OSPFv2; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | done |
@@ -89,7 +89,7 @@ unchanged. The change that finishes a feature updates its row here.
 | Dense mode with state refresh | `ip pim dense-mode` | no: obsolete |
 | MSDP: mesh groups, filters, limits, passwords, in VRFs | `ip msdp peer`, `mesh-group`, `sa-filter` | done |
 | IGMP and MLD proxy | `ip igmp proxy-service`, `mroute-proxy`, `ipv6 mld host-proxy` | done |
-| Bidirectional PIM, IPv4 and IPv6 | `ip pim bidir-enable`, `rp-address ... bidir` | testing |
+| Bidirectional PIM, IPv4 and IPv6 | `ip pim bidir-enable`, `rp-address ... bidir` | done |
 | EVPN over MPLS: types 1 to 5 with labels, segments, symmetric IRB | `l2vpn evpn instance N vlan-based` ([evpn-mpls.md](evpn-mpls.md)) | done; not tested with another PE implementation |
 | EVPN-VPWS (RFC 8214), single- and all-active | `l2vpn evpn instance N point-to-point`, `vpws context` | done; single-homed service tested with freeRtr |
 | Ethernet over MPLS forwarded in VPP: EVPN over MPLS, EVPN-VPWS, pseudowires and VPLS; what VPP cannot do (control word, Ethernet segments, anycast gateways) stays in the kernel per service, with its reason in `show dataplane` | `mpls forwarding backend vpp` ([vpp.md](vpp.md#ethernet-over-mpls)) | done |
@@ -130,12 +130,12 @@ unchanged. The change that finishes a feature updates its row here.
 | MACsec with MKA | `macsec`, `mka policy` | done: [macsec.md](macsec.md), pre-shared keys and keys from 802.1X logins (one host per port). Not possible in Linux: a confidentiality offset of 30 or 50 (it encrypts whole frames). Not in VPP (no plugin): the kernel forwards those ports. Without extended packet numbers and delay protection |
 | CRL and OCSP | `revocation-check` | done |
 | IPsec remote access (IKEv2 with EAP) | FlexVPN | done |
-| [MOBIKE for remote access clients](ipsec.md#clients-that-change-networks) (RFC 4555) | FlexVPN | merging |
+| [MOBIKE for remote access clients](ipsec.md#clients-that-change-networks) (RFC 4555) | FlexVPN | done |
 | Crypto maps (policy-based IPsec) | `crypto map` | done: [ipsec.md](ipsec.md#crypto-maps), static and dynamic maps with IKEv2; no IKEv1, inside and outside in the same VRF |
 | [Role-based CLI views](roles.md), `privilege exec level`, `enable secret` | `parser view` | done |
 | [L2TPv3 pseudowires](l2vpn.md#l2tpv3-pseudowires), signalled and manual | `l2tp-class`, `pseudowire-class`, `encapsulation l2tpv3` | done |
 | [L2TPv2](l2tp.md): LNS, and LAC for PPPoE sessions, also over IPsec (IKEv2) | `vpdn-group`, `virtual-template` | done; no client in the router, no IKEv1 |
-| [RADIUS for PPP users](aaa.md#ppp-users) of the PPPoE server and of L2TP: addresses, prefixes, routes, limits, accounting, CoA | `aaa authentication ppp`, `ppp authorization`, `ppp accounting` | merging; [speed](aaa.md#speed) per user by policy-map or rate, also by CoA; no Framed-Interface-Id, which pppd's plugin cannot pass on |
+| [RADIUS for PPP users](aaa.md#ppp-users) of the PPPoE server and of L2TP: addresses, prefixes, routes, limits, accounting, CoA | `aaa authentication ppp`, `ppp authorization`, `ppp accounting` | done; [speed](aaa.md#speed) per user by policy-map or rate, also by CoA; no Framed-Interface-Id, which pppd's plugin cannot pass on |
 | GETVPN | `crypto gkm` | done: [getvpn.md](getvpn.md), key server and member with G-IKEv2 (RFC 9838), unicast rekey, fail-close; no GDOI, no cooperative key servers, no anti-replay and no GCM; interoperability untested |
 | SSL VPN (AnyConnect) | `webvpn` | no: closed client protocol; WireGuard and IKEv2 cover remote access |
 | Intrusion detection, application recognition | Snort, NBAR | wave 5: needs signatures kept up to date; intrusion detection by connecting to Suricata, with no engine of our own |
@@ -330,11 +330,9 @@ of their wave:
 
 | Feature | Branch |
 |---|---|
-| MOBIKE (RFC 4555) | mobike |
-| Segment routing with MPLS: IS-IS, OSPFv2, OSPFv3, BGP | segment-routing |
+| Segment routing with MPLS: OSPFv3, BGP prefix SIDs, SR policies | sr-more |
 | SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
 | L2TPv2 remote access | l2tpv2 |
-| RADIUS for PPP users | ppp-radius |
 | Babel, then TWAMP | babel |
 | 802.1X: access lists by name, critical, guest and restricted VLAN | dot1x-more |
 | Ethernet CFM, Y.1731, link OAM, ERPS | ethernet-oam |
@@ -343,7 +341,7 @@ of their wave:
 | LISP | lisp |
 | RIPv2 and RIPng, EIGRP | rip, eigrp |
 | EVPN over MPLS in VPP; EVPN over VXLAN: what is missing | evpn-mpls-vpp, evpn-vxlan-2 |
-| Bidirectional PIM, then multicast VPN | multicast-bidir, mvpn |
+| Multicast VPN | mvpn |
 | OSPF and IS-IS react to a lost carrier at once | igp-link-down |
 
 These follow when what they build on is merged, in this order:
