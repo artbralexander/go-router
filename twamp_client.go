@@ -325,9 +325,11 @@ func twampProbe(ctx context.Context, c IPSLAConfig) slaResult {
 	}
 	if port != twampPort {
 		conn.Close()
-		if conn, err = slaDialUDP(ctx, cc, sport, netip.AddrPortFrom(dst, port)); err != nil {
+		next, err := slaDialUDP(ctx, cc, sport, netip.AddrPortFrom(dst, port))
+		if err != nil { // conn stays the closed one: it is closed again on the way out
 			return fail(err)
 		}
+		conn = next
 	}
 	if err := t.start(); err != nil {
 		return fail(err)

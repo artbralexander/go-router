@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -529,6 +531,24 @@ func TestTWAMPOperationFailures(t *testing.T) {
 		if res := slaRun(t, op); res.code != slaNoConnection || !strings.Contains(res.err, want) {
 			t.Errorf("%s: %+v", want, res)
 		}
+	}
+	// another port than asked for, and the socket for it cannot be opened (the operation
+	// was stopped meanwhile, or something took the source port)
+	op.Port = server(func(c net.Conn) {
+		b := append(twampGreeting{Modes: 1}.pack(), packTWAMPStart(0, 0)...)
+		_, _ = c.Write(append(b, twampAccept{Port: 5000}.pack()...))
+	})
+	dial := slaDialUDP
+	slaDialUDP = func(ctx context.Context, c IPSLAConfig, sport uint16, dst netip.AddrPort) (net.Conn, error) {
+		if dst.Port() == 5000 {
+			return nil, syscall.EADDRINUSE
+		}
+		return dial(ctx, c, sport, dst)
+	}
+	res := slaRun(t, op)
+	slaDialUDP = dial
+	if res.code != slaError || !strings.Contains(res.err, "in use") {
+		t.Errorf("no socket for the server's port: %+v", res)
 	}
 	op.Port = server(func(net.Conn) {})
 	if res := slaRun(t, op); res.code != slaTimeout {
