@@ -123,9 +123,16 @@ func xfrmSA(s espSA) ([]byte, error) {
 			mode = xfrmModeTransport
 		}
 		// the kernel checks what comes out against it: a peer cannot send for another
-		if s.Box.valid() { // a crypto map's (xfrm_cmap.go)
+		switch {
+		case s.Box.valid(): // a crypto map's (xfrm_cmap.go)
 			copy(b, s.Box.selector(s.In))
-		} else {
+		case s.Port != 0: // L2TP: our port, at the end that is us
+			dir, local, remote := uint8(xfrmPolicyOut), s.SelSrc, s.SelDst
+			if s.In {
+				dir, local, remote = xfrmPolicyIn, s.SelDst, s.SelSrc
+			}
+			copy(b, portSelector(local, remote, s.Port, dir))
+		default:
 			copy(b, greSelector(s.SelSrc, s.SelDst, nil))
 		}
 		flags &^= xfrmStateUnspec

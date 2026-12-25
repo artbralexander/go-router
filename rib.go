@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -56,11 +57,12 @@ type Route struct {
 	from   *Peer
 	repair bool // an IGP route under fast-reroute: paths over a failed link or neighbor are left out (igp_lfa.go)
 
-	via    []ribKey       // a route through another table: what it stands on there (rib_resolve.go)
-	wgPeer netip.Addr     // signed site owning this prefix on the WireGuard device
-	lu     bool           // a BGP labeled unicast route: a label switched path (label.go)
-	since  time.Time      // when this candidate last changed (not part of same())
-	ospf   *ospfRouteInfo // of an OSPF route of a PE, or a VPN route that was one (ospf_pe.go); never changed in place
+	via     []ribKey       // a route through another table: what it stands on there (rib_resolve.go)
+	wgPeer  netip.Addr     // signed site owning this prefix on the WireGuard device
+	overlay bool           // the next hop is a gateway in this VRF, which may be at another VTEP (evpn_gwip.go)
+	lu      bool           // a BGP labeled unicast route: a label switched path (label.go)
+	since   time.Time      // when this candidate last changed (not part of same())
+	ospf    *ospfRouteInfo // of an OSPF route of a PE, or a VPN route that was one (ospf_pe.go); never changed in place
 }
 
 // PathNH is one path of an equal-cost multipath route.
@@ -99,7 +101,7 @@ func (r *Route) same(o *Route) bool {
 		r.Proto == o.Proto && r.Distance == o.Distance && r.Metric == o.Metric &&
 		r.wgPeer == o.wgPeer && r.Encap == o.Encap && r.Onlink == o.Onlink && r.VNI == o.VNI && slices.Equal(r.Labels, o.Labels) &&
 		r.Type == o.Type && r.Weight == o.Weight && r.Tag == o.Tag && r.Name == o.Name && r.LeakFrom == o.LeakFrom &&
-		r.lu == o.lu && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
+		r.lu == o.lu && r.overlay == o.overlay && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
 		r.from == o.from && r.repair == o.repair && (r.Backup == nil) == (o.Backup == nil) && (r.Backup == nil || r.Backup.same(o.Backup)) &&
 		slices.EqualFunc(r.Alt, o.Alt, func(a, b PathNH) bool {
 			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight && a.from == b.from
@@ -170,6 +172,9 @@ type MainRIB struct {
 	deadNb map[PathKey]bool // IGP neighbors BFD reported gone (FailNeighbor)
 	reach  func(pe netip.Addr, mpls bool) bool
 
+	replaced  map[netip.Prefix][]*Route // see noteReplaced (fib_late.go)
+	nreplaced atomic.Int32              // its length, to be read without mu
+
 	fibTrack // bgp_fibpending.go
 }
 
@@ -188,7 +193,7 @@ type ribEntry struct {
 }
 
 func newMainRIB(fib FIB) *MainRIB {
-	return &MainRIB{
+	m := &MainRIB{
 		fib:     fib,
 		table:   map[netip.Prefix]*ribEntry{},
 		byProto: map[string]map[netip.Prefix]*Route{},
@@ -196,6 +201,10 @@ func newMainRIB(fib FIB) *MainRIB {
 
 		fibTrack: fibTrack{fibSig: make(chan struct{}, 1)},
 	}
+	if f, ok := fib.(lateTeller); ok {
+		f.onEnded(m.fibEnded) // fib_late.go
+	}
+	return m
 }
 
 // Subscribe returns a channel signalled (coalesced) whenever the selected set changes.
@@ -456,8 +465,8 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	if want == nil {
 		delete(m.failed, p)
 		m.fibAnswer(p, false)
-		if inst != nil {
-			if err := m.fib.Delete(inst); errors.Is(err, syscall.ESRCH) {
+		if err := m.deleteAll(p, inst); inst != nil { // fib_late.go
+			if errors.Is(err, syscall.ESRCH) {
 				// the kernel had dropped it already, with its interface
 				slog.Debug("fib delete: route already gone", "prefix", p)
 			} else if err != nil {
@@ -470,10 +479,10 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	// The kernel keys a route by table, prefix and metric, not by protocol: the replace
 	// swaps a route of another protocol in place, with no moment without a route.
 	if err := m.fib.Replace(want); err != nil {
-		if inst != nil && inst.Proto != want.Proto {
-			// the kernel still has the route of the protocol the RIB has left
-			_ = m.fib.Delete(inst)
+		if inst != nil && inst.Proto == want.Proto {
+			inst = nil
 		}
+		_ = m.deleteAll(p, inst) // the kernel still has the route of the protocol the RIB has left
 		if !m.quietFIB {
 			m.logFIB(p, want, err)
 		}
@@ -486,6 +495,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	}
 	delete(m.failed, p)
 	m.fibAnswer(p, false)
+	m.noteReplaced(p, inst, want) // fib_late.go
 	e.inst = want
 }
 
@@ -516,11 +526,11 @@ func (m *MainRIB) All() []RIBEntry {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []RIBEntry
-	for _, e := range m.table {
+	for p, e := range m.table {
 		for _, r := range e.cands {
 			re := RIBEntry{Route: *r, Since: r.since, Selected: e.sel != nil && e.sel.Proto == r.Proto}
 			// connected routes are owned by the kernel; others count once programmed
-			re.FIB = re.Selected && (r.Proto == "connected" || (e.inst != nil && e.inst.Proto == r.Proto))
+			re.FIB = re.Selected && (r.Proto == "connected" || (m.inKernel(p, e) && e.inst.Proto == r.Proto))
 			re.Unresolved = !m.usable(r)
 			re.BackupActive = re.Selected && r.Backup != nil && m.active(r) != r
 			if re.FIB && r.Encap == "" && e.inst != nil && !re.BackupActive {
@@ -631,22 +641,25 @@ func (m *MainRIB) scanConnected() {
 // Close removes everything we installed in the kernel.
 func (m *MainRIB) Close() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.fib == nil {
+	fib := m.fib
+	if fib == nil {
+		m.mu.Unlock()
 		return
 	}
-	for _, e := range m.table {
+	for p, e := range m.table {
 		if e.inst != nil {
-			_ = m.fib.Delete(e.inst)
+			_ = m.deleteAll(p, e.inst)
 			e.inst = nil
 		}
 	}
 	// The FIB may own a netlink socket (every VRF has its own), so let go of it, and
-	// stop using it: the descriptor number may be given out again.
-	if c, ok := m.fib.(io.Closer); ok {
+	// stop using it: the descriptor number may be given out again. Closing waits for the
+	// writes still under way, whose end takes the lock (fib_late.go).
+	m.fib = nil
+	m.mu.Unlock()
+	if c, ok := fib.(io.Closer); ok {
 		_ = c.Close()
 	}
-	m.fib = nil
 }
 
 func prefixLess(a, b netip.Prefix) bool {

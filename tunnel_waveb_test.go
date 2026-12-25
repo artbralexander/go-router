@@ -593,3 +593,33 @@ func TestShowNHRPAndDMVPN(t *testing.T) {
 		}
 	}
 }
+
+// Keepalives do not wait for a name server.
+func TestTunnelKeepaliveOutlivesStuckLookup(t *testing.T) {
+	k := newStall(t)
+	ops := &stuckTunnelOps{fakeTunnelOps: &fakeTunnelOps{echo: true, addr: netip.MustParseAddr("192.0.2.2")}, k: k}
+	g := GREConfig{Source: "192.0.2.1", Destination: "peer.example.net", Keepalive: &GREKeepalive{Period: 1, Retries: 3}}
+	m := newTunnelMonitor("Tunnel8", g, ops, func() bool { return false })
+	m.tick, m.resolveT = 20*time.Millisecond, 50*time.Millisecond
+	done := make(chan struct{})
+	go m.run(done)
+	defer close(done)
+	waitFor(t, 5*time.Second, "resolved", func() bool { rt, _ := tunnelRuntimeOf("Tunnel8"); return rt.LineProtocolUp })
+	k.stick()
+	waitFor(t, 5*time.Second, "a lookup", func() bool { return k.asked.Load() > 0 })
+	rt, _ := tunnelRuntimeOf("Tunnel8")
+	waitFor(t, 5*time.Second, "more keepalives", func() bool {
+		now, _ := tunnelRuntimeOf("Tunnel8")
+		return now.KeepaliveSent > rt.KeepaliveSent+5 && now.LineProtocolUp
+	})
+}
+
+type stuckTunnelOps struct {
+	*fakeTunnelOps
+	k *stall
+}
+
+func (o *stuckTunnelOps) resolve(h string, v6 bool) (netip.Addr, error) {
+	o.k.wait()
+	return o.fakeTunnelOps.resolve(h, v6)
+}

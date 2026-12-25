@@ -52,7 +52,7 @@ func settled(t *testing.T, g *modelRig, phase string) routerState {
 	if again := renderIOS(back); again != text {
 		t.Errorf("%s: the configuration does not read back unchanged:\n%s", phase, textDiff(text, again))
 	}
-	if d := st.diff(freshState(t, text, edgePorts...).keepTables(st)); d != "" {
+	if d := st.diff(freshState(t, text, edgePorts...)); d != "" {
 		t.Errorf("%s: a restart changes the router (- running, + restarted):\n%s", phase, d)
 	}
 	return st
@@ -135,7 +135,7 @@ func TestScenarioEdgeRouterLifecycle(t *testing.T) {
 		"neighbor 198.51.100.1 route-map TRANSIT-OUT out", "neighbor 198.51.100.1 route-map TRANSIT-IN in", "exit-address-family",
 		"address-family ipv4 vrf CUST", "redistribute connected", "exit-address-family", "end")
 	readded := settled(t, g, "re-add")
-	if d := modified.unordered().diff(readded.keepTables(modified).unordered()); d != "" {
+	if d := modified.unordered().diff(readded.unordered()); d != "" {
 		t.Errorf("removing and adding again gives another router (- before, + after):\n%s", d)
 	}
 
@@ -152,7 +152,7 @@ func TestScenarioEdgeRouterLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the saved configuration does not load: %v", err)
 	}
-	if d := readded.diff(freshState(t, renderIOS(saved), edgePorts...).keepTables(readded)); d != "" {
+	if d := readded.diff(freshState(t, renderIOS(saved), edgePorts...)); d != "" {
 		t.Errorf("a reload on the saved configuration changes the router:\n%s", d)
 	}
 }
@@ -203,7 +203,7 @@ func TestScenarioFailedApplyRollsBack(t *testing.T) {
 		}
 		if d := before.diff(g.state()); d != "" {
 			// a unit that is restarted instead of updated is a recovery, not a failure
-			if want.diff(g.state().keepTables(want)) == "" {
+			if want.diff(g.state()) == "" {
 				continue
 			}
 			t.Errorf("failing %q (action %d of %d) left the router neither as before nor as wanted:\n%s\n  actions: %v\n%s", fail, i+1, len(actions), d, log, out)
@@ -215,7 +215,7 @@ func TestScenarioFailedApplyRollsBack(t *testing.T) {
 		// the same change, now that nothing fails
 		g.e2eRig.session(t, "discard", "end")
 		g.e2eRig.session(t, change...)
-		if d := want.diff(g.state().keepTables(want)); d != "" {
+		if d := want.diff(g.state()); d != "" {
 			t.Errorf("after the failure of %q the change does not apply as on a sound router:\n%s", fail, d)
 		}
 	}

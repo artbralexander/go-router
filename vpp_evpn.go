@@ -73,6 +73,8 @@ type vppBDWant struct {
 	floods map[netip.Addr]bool    // L2: VTEPs that sent an IMET route
 	macs   map[[6]byte]netip.Addr // remote MACs (L2) or router MACs (L3) -> VTEP
 	nbrs   map[netip.Addr][6]byte // L3: VTEP -> its router MAC; MPLS: hosts behind other PEs
+	// L2: MACs configured on access ports (evpn_mobility.go)
+	statics map[[6]byte]string
 }
 
 // tunnels: every VTEP the domain needs a tunnel to.
@@ -101,11 +103,12 @@ type vppBDState struct {
 	joined  map[netip.Addr]bool
 	macs    map[[6]byte]netip.Addr // static entries written
 	nbrs    map[netip.Addr][6]byte // neighbours written
+	statics map[[6]byte]uint32     // static MACs of access ports written -> interface
 }
 
 func newVPPBDState(cfg vppBD) *vppBDState {
 	return &vppBDState{cfg: cfg, tuns: map[netip.Addr]uint32{}, joined: map[netip.Addr]bool{},
-		macs: map[[6]byte]netip.Addr{}, nbrs: map[netip.Addr][6]byte{}}
+		macs: map[[6]byte]netip.Addr{}, nbrs: map[netip.Addr][6]byte{}, statics: map[[6]byte]uint32{}}
 }
 
 // ---------------------------------------------------------------- config
@@ -214,7 +217,8 @@ func (d *vppDP) setBD(vni uint32, cfg *vppBD) error {
 	case cfg == nil:
 		delete(d.bds, vni)
 	case w == nil:
-		d.bds[vni] = &vppBDWant{cfg: *cfg, floods: map[netip.Addr]bool{}, macs: map[[6]byte]netip.Addr{}, nbrs: map[netip.Addr][6]byte{}}
+		d.bds[vni] = &vppBDWant{cfg: *cfg, floods: map[netip.Addr]bool{}, macs: map[[6]byte]netip.Addr{}, nbrs: map[netip.Addr][6]byte{},
+			statics: map[[6]byte]string{}}
 	default:
 		w.cfg = *cfg
 	}
@@ -303,6 +307,25 @@ func (d *vppDP) bdRMAC(vni uint32, vtep netip.Addr, mac net.HardwareAddr, on boo
 			delete(w.nbrs, vtep)
 		}
 	})
+}
+
+// bdStatic puts a static MAC on an access port, or removes it from there.
+func (d *vppDP) bdStatic(vni uint32, port string, mac net.HardwareAddr, on bool) {
+	var m [6]byte
+	copy(m[:], mac)
+	d.bdChange(vni, func(w *vppBDWant) {
+		if on {
+			w.statics[m] = port
+		} else if w.statics[m] == port {
+			delete(w.statics, m)
+		}
+	})
+}
+
+// bdPort is the interface of an access port that is in its domain. Caller holds mu.
+func (d *vppDP) bdPort(vni uint32, port string) (uint32, bool) {
+	h, ok := d.ifsHave[port]
+	return d.swIf[port], ok && h.Bridge == vni && !h.Down
 }
 
 // localMACs reads the MACs VPP learned on a VNI's access ports.
@@ -620,6 +643,31 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 				func(id uint16, c, ctx uint32) []byte { return vppL2FIBMsg(id, c, ctx, false, m, vni, sw) }), ignore)
 			delete(st.macs, m)
 		}
+		for _, m := range slices.SortedFunc(maps.Keys(st.statics), macOrder) {
+			sw := st.statics[m]
+			if now, ok := d.bdPort(vni, w.statics[m]); ok && now == sw {
+				continue
+			}
+			more = true
+			add(op(fmt.Sprintf("l2fib del %d %x", vni, m), vppMsgL2FIBAddDel, vppMsgL2FIBAddDelRply,
+				func(id uint16, c, ctx uint32) []byte { return vppL2FIBMsg(id, c, ctx, false, m, vni, sw) }), ignore)
+			delete(st.statics, m)
+		}
+		for _, m := range slices.SortedFunc(maps.Keys(w.statics), macOrder) {
+			sw, ok := d.bdPort(vni, w.statics[m])
+			if _, have := st.statics[m]; have || !ok {
+				continue // a port that joins later calls for another round (ifOps)
+			}
+			more = true
+			add(op(fmt.Sprintf("l2fib add %d %x %s", vni, m, w.statics[m]), vppMsgL2FIBAddDel, vppMsgL2FIBAddDelRply,
+				func(id uint16, c, ctx uint32) []byte { return vppL2FIBMsg(id, c, ctx, true, m, vni, sw) }), func(err error) {
+				if err != nil {
+					failed(vni, fmt.Sprintf("static mac %x", m))(err)
+					return
+				}
+				st.statics[m] = sw
+			})
+		}
 		for _, m := range slices.SortedFunc(maps.Keys(w.macs), macOrder) {
 			vtep := w.macs[m]
 			if _, ok := st.macs[m]; ok {
@@ -776,6 +824,25 @@ func (x *vppEVPNDataplane) AddFlood(v *evpnVNI, vtep netip.Addr) error {
 
 func (x *vppEVPNDataplane) DelFlood(v *evpnVNI, vtep netip.Addr) error {
 	x.d.bdFlood(v.vni, vtep, false)
+	return nil
+}
+
+// Static MACs (evpnStaticDataplane)
+
+func (x *vppEVPNDataplane) AccessPort(v *evpnVNI, port string) (int, bool) {
+	x.d.mu.Lock()
+	defer x.d.mu.Unlock()
+	sw, ok := x.d.bdPort(v.vni, port)
+	return int(sw), ok
+}
+
+func (x *vppEVPNDataplane) AddStaticMAC(v *evpnVNI, port string, mac net.HardwareAddr) error {
+	x.d.bdStatic(v.vni, port, mac, true)
+	return nil
+}
+
+func (x *vppEVPNDataplane) DelStaticMAC(v *evpnVNI, port string, mac net.HardwareAddr) error {
+	x.d.bdStatic(v.vni, port, mac, false)
 	return nil
 }
 

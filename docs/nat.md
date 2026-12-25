@@ -437,7 +437,9 @@ ip nat inside source static 192.168.1.20 203.0.113.20 vrf red
   to the inside subnet ([below](#an-uplink-in-a-vrf-of-its-own)). A VRF's own statements come
   first.
 - The VRF's table id must be 1-65535 (the default, 1001 and up, is): it is also the
-  conntrack zone.
+  conntrack zone. A VRF [keeps its table](vrf-vpn.md#table-numbers) when others are removed,
+  so its connections go on. When a VRF is removed or gets another table, the connections in
+  its old zone are deleted.
 
 ### An uplink in a VRF of its own
 

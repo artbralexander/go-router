@@ -31,7 +31,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -128,7 +127,7 @@ func (p IKEProfile) checkAccess() error {
 	if p.EAPList != "" && p.AuthRemote != ikeAuthEAP {
 		return errors.New("aaa authentication eap needs authentication remote eap")
 	}
-	return nil
+	return p.checkUserAccess()
 }
 
 // access resolves what the clients of a Virtual-Template get.
@@ -196,6 +195,9 @@ func (out *ikeConnConf) access(c *Config, ic InterfaceConf, k IKEProfile) error 
 				a.Reserve = append(a.Reserve, pfx.Addr())
 			}
 		}
+	}
+	if err := a.userAccess(c, ic, k, kind); err != nil {
+		return err
 	}
 	out.Access = a
 	out.V4, out.V6 = a.Pool4 != nil, a.Pool6.IsValid()
@@ -396,6 +398,7 @@ type accessRoutes struct {
 	mu   sync.Mutex
 	want []accessRoute
 	have map[accessRoute]accessInstalled
+	more []accessRoute // of clients whose address is outside of the pools
 	rib  func(vrf string) *MainRIB
 	// replaced in tests
 	ifindex func(name string) int
@@ -407,11 +410,8 @@ type accessInstalled struct {
 }
 
 func ifindexOf(name string) int {
-	i, err := net.InterfaceByName(name)
-	if err != nil {
-		return 0
-	}
-	return i.Index
+	i, _ := kernelIfIndex(name) // the engine asks with its lock held
+	return i
 }
 
 // set takes over a configuration; nil: none.
@@ -428,6 +428,17 @@ func (a *accessRoutes) set(c *Config, conns []ikeConnConf) {
 	}
 	a.mu.Lock()
 	a.want = want
+	if c == nil {
+		a.more = nil
+	}
+	a.mu.Unlock()
+	a.sync()
+}
+
+// setHosts takes over the clients whose address is outside of the pools.
+func (a *accessRoutes) setHosts(list []accessRoute) {
+	a.mu.Lock()
+	a.more = list
 	a.mu.Unlock()
 	a.sync()
 }
@@ -436,11 +447,11 @@ func (a *accessRoutes) set(c *Config, conns []ikeConnConf) {
 func (a *accessRoutes) sync() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.rib == nil || len(a.want)+len(a.have) == 0 {
+	if a.rib == nil || len(a.want)+len(a.more)+len(a.have) == 0 {
 		return
 	}
 	next := map[accessRoute]accessInstalled{}
-	for _, w := range a.want {
+	for _, w := range append(slices.Clone(a.want), a.more...) {
 		if m, i := a.rib(w.vrf), a.ifindex(w.iface); m != nil && i != 0 {
 			next[w] = accessInstalled{m, i}
 		}
@@ -481,7 +492,7 @@ func eapMethods(c *Config, e *aaaEngine, p eapPeer) ([]eapMethod, error) {
 		if m == "local" {
 			l := newEAPLocal(orStr(c.Hostname, "bgprouter"), func(user string) (string, bool) {
 				u, ok := ipsecFind(c.PPPUsers, user, func(u PPPUser) string { return u.Name })
-				return u.Password, ok
+				return u.Password, ok && u.Password != "" // without one it only has attributes
 			})
 			l.admits = e.eapAdmits
 			out = append(out, l)
@@ -553,12 +564,30 @@ func ikeAccessProfileNodes(prof func(func(p *IKEProfile, t []string)) func(*iosB
 		return kw(kind, help, kw("list", "Method list", kw("default", "The router's configuration",
 			param("WORD", "crypto ikev2 authorization policy name").set(prof(func(p *IKEProfile, t []string) { p.AuthorKind, p.AuthorPolicy = t[3], t[6] })).key(3))))
 	}
+	user := func(n *cliNode) *cliNode {
+		return n.set(prof(func(p *IKEProfile, t []string) { p.AuthorUser = t[3] })).key(3)
+	}
+	acct := func() *cliNode {
+		return param("WORD", "aaa accounting network list name").set(prof(func(p *IKEProfile, t []string) {
+			p.AcctKind, p.AcctList = "", t[len(t)-1]
+			if len(t) == 4 {
+				p.AcctKind = t[2]
+			}
+		})).key(2)
+	}
 	return []*cliNode{
 		kw("aaa", "Authentication, authorization and accounting",
 			kw("authentication", "Who may connect", kw("eap", "Clients that authenticate with EAP",
 				param("WORD", "aaa authentication login list name").set(prof(func(p *IKEProfile, t []string) { p.EAPList = t[3] })))),
 			kw("authorization", "What clients get", kw("group", "The same for all clients",
-				group("eap", "Clients that authenticate with EAP"), group("cert", "Clients that authenticate with a certificate"), group("psk", "Clients that authenticate with a pre-shared key")))),
+				group("eap", "Clients that authenticate with EAP"), group("cert", "Clients that authenticate with a certificate"), group("psk", "Clients that authenticate with a pre-shared key")),
+				kw("user", "What a single user gets instead",
+					kw("eap", "Clients that authenticate with EAP", user(kw("cached", "Attributes of the RADIUS answer, or of the local user"))),
+					kw("cert", "Clients that authenticate with a certificate", kw("list", "Method list", user(kw("default", "The local user with the name of the IKE identity")))),
+					kw("psk", "Clients that authenticate with a pre-shared key", kw("list", "Method list", user(kw("default", "The local user with the name of the IKE identity")))))),
+			kw("accounting", "Records of the sessions",
+				kw("eap", "Clients that authenticate with EAP", acct()), kw("cert", "Clients that authenticate with a certificate", acct()),
+				kw("psk", "Clients that authenticate with a pre-shared key", acct()), acct())),
 		kw("virtual-template", "Accept clients on interface Virtual-TemplateN", param("<1-9999>", "Number").set(prof(func(p *IKEProfile, t []string) { p.VirtualTemplate = atoi(t[1]) }))),
 	}
 }
@@ -570,6 +599,16 @@ func (p IKEProfile) accessLines() []string {
 	}
 	if p.AuthorPolicy != "" {
 		out = append(out, "aaa authorization group "+p.AuthorKind+" list default "+p.AuthorPolicy)
+	}
+	switch p.AuthorUser {
+	case "":
+	case "eap":
+		out = append(out, "aaa authorization user eap cached")
+	default:
+		out = append(out, "aaa authorization user "+p.AuthorUser+" list default")
+	}
+	if p.AcctList != "" {
+		out = append(out, strings.Join(strings.Fields("aaa accounting "+p.AcctKind+" "+p.AcctList), " "))
 	}
 	if p.VirtualTemplate != 0 {
 		out = append(out, "virtual-template "+strconv.Itoa(p.VirtualTemplate))

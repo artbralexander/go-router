@@ -150,7 +150,10 @@ The firewall accepts the sync messages (`udp dport 3780` on the sync interface) 
   `mark-mask 0x0800ffff` copies only NAT's bits).
 - **VRFs.** A connection's zone is copied as is: a VRF's zone is its table id, so both
   routers need the same `table` for each VRF with NAT statements (set `table N` in the
-  `vrf definition` on both). The sync link may be in a VRF of its own.
+  `vrf definition` on both). Without it each router chooses its own numbers
+  ([Table numbers](vrf-vpn.md#table-numbers)): two routers with the same configuration can
+  differ after VRFs were removed, and a connection would end up in the wrong VRF. The router
+  logs a warning that names such VRFs. The sync link may be in a VRF of its own.
 
 - **Carrier-grade NAT.** Port blocks are not synchronised. The router that takes over gives
   each subscriber the block that its connections use, and logs that; deterministic NAT needs
@@ -333,7 +336,7 @@ API: `GET /api/redundancy/config-sync`, `GET /api/redundancy/config-sync/diff?se
 | `users` | yes | `username` |
 | `interface-policy` | yes | On interfaces that both routers have configured under the same name: `ip access-group`, `ipv6 traffic-filter`, `mac access-group`, `ip nat`, `nat66`, `nat64`, `zone-member`, `firewall`, `service-policy`, `ip policy`, `ip verify`, `ip helper-address`, `ip tcp adjust-mss`, `ip dns` |
 | `aaa` | no | AAA, RADIUS, TACACS+ |
-| `automation` | no | Event manager applets, kron |
+| `automation` | no | Event manager applets, kron, CLI macros |
 | `bgp` | no | `router bgp`, without `bgp router-id` and `bgp cluster-id` |
 | `logging` | no | `logging`, `service timestamps` |
 | `management` | no | Lines, banners, login protection, `ip ssh` without its listen addresses and VRFs |

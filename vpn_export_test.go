@@ -87,8 +87,8 @@ func TestVPNExportAnyOrder(t *testing.T) {
 		}
 		start := func(name string, rts []string) {
 			slot := map[string]int{"red": 0, "blue": 1}[name]
-			vc := VRFConfig{Name: name, RD: fmt.Sprintf("65000:%d", 10+slot), RouteTargets: rts}
-			p, err := vc.params(slot, 65000, ip("1.1.1.1"))
+			vc := VRFConfig{Name: name, num: slot + 1, RD: fmt.Sprintf("65000:%d", 10+slot), RouteTargets: rts}
+			p, err := vc.params(65000, ip("1.1.1.1"))
 			if err != nil {
 				t.Fatal(err)
 			}

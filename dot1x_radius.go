@@ -445,11 +445,15 @@ type dot1xServer struct {
 
 // servers lists the RADIUS servers of a method list, those that did not answer lately
 // last.
-func (c *dot1xClient) servers(e *aaaEngine, lists []AAAList, use string) (out []dot1xServer) {
+func (c *dot1xClient) servers(e *aaaEngine, lists []AAAList, use string) []dot1xServer {
 	l, ok := findAAAList(lists, "default", 0)
 	if !ok {
 		return nil
 	}
+	return c.serversOf(e, l, use)
+}
+
+func (c *dot1xClient) serversOf(e *aaaEngine, l AAAList, use string) (out []dot1xServer) {
 	for _, m := range l.Methods {
 		n := strings.TrimPrefix(m, "group ")
 		g, ok := e.cfg.group(n)

@@ -41,10 +41,11 @@ func ospfCircuit(c OSPFIfaceConf) string {
 }
 
 func (o *OSPF) reconfigure(cfg *OSPFConfig) {
+	addrs := o.qol.scan() // asks the kernel: the hellos go on meanwhile
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.qol.user = cfg
-	o.reconfigureLocked(expandNetworks(cfg, o.qol.scan()))
+	o.reconfigureLocked(expandNetworks(cfg, addrs))
 }
 
 // reconfigureLocked applies cfg with its network statements expanded. Caller holds o.mu.
@@ -232,7 +233,7 @@ func isisCircuitFixed(c ISISIfaceConf) string {
 func (s *ISIS) closeCircuit(c *isisCircuit) {
 	c.stopped.Store(true)
 	if c.conn != nil {
-		c.conn.Close()
+		lateClose(c.conn)
 	}
 	for _, a := range slices.Clone(c.adjs) {
 		s.adjDown(c, a)

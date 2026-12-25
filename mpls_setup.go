@@ -70,7 +70,7 @@ func (r *Router) startMPLS(cfg *Config) (func(), error) {
 		if cfg.BGP != nil {
 			asn = cfg.BGP.ASN
 		}
-		p, err := cfg.VRFs[i].params(r.st.slot(cfg.VRFs[i].Name, i), asn, cfg.routerID)
+		p, err := cfg.VRFs[i].params(asn, cfg.routerID)
 		if err != nil {
 			return nil, fmt.Errorf("vrf %s: %w", cfg.VRFs[i].Name, err)
 		}

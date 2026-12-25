@@ -87,7 +87,8 @@ func newVRFRig(t *testing.T, vc VRFConfig, pc *PolicyConfig) *vrfRig {
 	vb, ce, _ := policyBGP(t, pc, NeighborConfig{})
 	vb.vrf = vc.Name
 	m := newVRFs(g, g.pol, nil, ip("10.255.0.1"))
-	p, err := vc.params(0, 65000, ip("1.1.1.1"))
+	vc.num = 1
+	p, err := vc.params(65000, ip("1.1.1.1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,8 +383,8 @@ func TestVRFConfigErrors(t *testing.T) {
 }
 
 func TestVRFParamsDefaults(t *testing.T) {
-	v := VRFConfig{Name: "x", VNI: 300}
-	p, err := v.params(2, 65000, ip("1.1.1.1"))
+	v := VRFConfig{Name: "x", VNI: 300, num: 3}
+	p, err := v.params(65000, ip("1.1.1.1"))
 	if err != nil {
 		t.Fatal(err)
 	}
