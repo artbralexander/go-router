@@ -332,6 +332,7 @@ func addIPsecGrammar(g map[string]*cliNode) {
 			}
 			return dpd(b, t)
 		}).key(1),
+		kw("mobike", "Let remote access clients change their address (MOBIKE)").set(prof(func(p *IKEProfile, _ []string) { p.Mobike = true })),
 		kw("nat", "NAT traversal", kw("force-encap", "Always put ESP in UDP, as if there were a NAT").set(prof(func(p *IKEProfile, _ []string) { p.ForceEncap = true }))))
 	g[modeIKEProfile].with(ikeAccessProfileNodes(prof)...)
 
@@ -501,6 +502,9 @@ func renderIPsec(c *IPsecConfig, w func(int, string, ...any), sep func()) {
 			w(1, "no dpd")
 		} else if p.DPD != 0 || p.DPDRetry != 0 || p.DPDOnDemand {
 			w(1, "dpd %d %d %s", orInt(p.DPD, 30), orInt(p.DPDRetry, 5), map[bool]string{true: "on-demand", false: "periodic"}[p.DPDOnDemand])
+		}
+		if p.Mobike {
+			w(1, "mobike")
 		}
 		if p.ForceEncap {
 			w(1, "nat force-encap")

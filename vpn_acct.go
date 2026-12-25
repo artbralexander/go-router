@@ -177,7 +177,7 @@ func (c *ikeConn) traffic(e *ikeEngine, exact bool) (u [2]espUsage) {
 	if exact {
 		for _, d := range e.doomed {
 			if d.conn == c {
-				u[b2i(d.out)].add(look(d.dst, d.spi, espUsage{}))
+				u[b2i(d.out())].add(look(d.dst, d.spi, espUsage{}))
 			}
 		}
 	}
