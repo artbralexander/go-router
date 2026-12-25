@@ -26,7 +26,7 @@ type PPPoEConfig struct {
 	Sessions     int    `json:"sessions,omitempty"`
 	// PPPoE server options and the client's own secret (pppoe_server.go)
 	Pool           string `json:"pool,omitempty"`                    // ip local pool instead of first and sessions
-	Auth           string `json:"authentication,omitempty"`          // chap (default), pap, "chap pap", "pap chap"
+	Auth           string `json:"authentication,omitempty"`          // chap (default), pap and ms-chap-v2, in order
 	MaxPerMAC      int    `json:"max_sessions_per_mac,omitempty"`    // pppoe-server -x
 	IdleTimeout    int    `json:"idle_timeout,omitempty"`            // seconds (pppd idle)
 	SessionTimeout int    `json:"session_timeout_minutes,omitempty"` // minutes (pppd maxconnect)
@@ -34,9 +34,12 @@ type PPPoEConfig struct {
 	ServiceName    string `json:"service_name,omitempty"`
 	Password       string `json:"password,omitempty"`   // client: ppp chap password
 	VPDNGroup      string `json:"vpdn_group,omitempty"` // sessions go to an L2TP network server (vpdn.go)
+	PPPLists              // aaa method lists (ppp_aaa.go)
 	poolAddrs      []netip.Addr
-	relay          string   // run time: the program that takes pppd's place (vpdn_run.go)
-	DNS            []string `json:"-"` // name servers for the clients (Virtual-Template)
+	aaa            bool         // the daemon admits the users, by its method lists (pppSessions, vpdnTemplate)
+	line           *pppLineConn // run time: how pppd asks it
+	relay          string       // run time: the program that takes pppd's place (vpdn_run.go)
+	DNS            []string     `json:"-"` // name servers for the clients (Virtual-Template)
 	// MTU is the session MTU, taken from the "mtu" of the dialer (client) or of the
 	// port (server) by pppSessions; 0 means 1492.
 	MTU int `json:"-"`
@@ -72,6 +75,7 @@ func (c *Config) pppSessions() ([]PPPoEConfig, error) {
 			if m := mtus[p.Interface]; m != 0 {
 				p.MTU = m - pppoeOverhead
 			}
+			p.aaa = p.VPDNGroup == "" && c.pppUsesAAA(p.PPPLists)
 			continue
 		}
 		p.MTU = mtus[p.Device]
@@ -115,7 +119,7 @@ func validatePPPoE(entries []PPPoEConfig) error {
 			defaults[p.VRF] = defaults[p.VRF] || p.DefaultRoute
 		case "server":
 			if p.VPDNGroup != "" {
-				if p.Local != "" || p.First != "" || p.Pool != "" || p.Sessions != 0 || p.IPv6Pool != "" || p.PDPool != "" || p.VRF != "" || p.Auth != "" || p.IdleTimeout != 0 || p.SessionTimeout != 0 {
+				if p.Local != "" || p.First != "" || p.Pool != "" || p.Sessions != 0 || p.IPv6Pool != "" || p.PDPool != "" || p.VRF != "" || p.Auth != "" || p.PPPLists != (PPPLists{}) || p.IdleTimeout != 0 || p.SessionTimeout != 0 {
 					return fmt.Errorf("pppoe server %s: with vpdn-group the network server at the other end of the tunnel has the addresses, users and timeouts", p.Interface)
 				}
 				continue

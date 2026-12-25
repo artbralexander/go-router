@@ -925,7 +925,7 @@ interface Tunnel1
 | `crypto ikev2 proposal NAME` | `encryption`, `integrity`, `prf`, `group`: algorithms of the IKE SA |
 | `crypto ikev2 policy NAME` | `match fvrf NAME\|any`, `match address local A`, `proposal NAME`: which proposals where |
 | `crypto ikev2 keyring NAME` | `peer NAME` with `address`, `identity`, `pre-shared-key [local\|remote] [hex] KEY` |
-| `crypto ikev2 profile NAME` | `match identity remote`, `identity local`, `authentication local\|remote`, `keyring local`, `pki trustpoint`, `lifetime`, `dpd`, `nat force-encap` |
+| `crypto ikev2 profile NAME` | `match identity remote`, `identity local`, `authentication local\|remote`, `keyring local`, `pki trustpoint`, `lifetime`, `dpd`, `nat force-encap`, `mobike` |
 | `crypto ikev2 authorization policy NAME` | what VPN clients get: `pool`, `ipv6 pool`, `dns`, `ipv6 dns`, `def-domain`, `split-dns`, `route set remote ipv4\|ipv6` ([below](#vpn-clients)) |
 | `crypto ikev2 nat keepalive N`, `fragmentation mtu N`, `cookie-challenge N` | for all tunnels |
 | `crypto ipsec transform-set NAME ...` | `esp-gcm` or `esp-aes` with an HMAC; `esn`, `mode tunnel`, `mode transport [require]` |
@@ -979,6 +979,47 @@ What a list permits never leaves that interface in clear. An entry without a pee
 drops its traffic until it is complete. Read [ipsec.md](ipsec.md#crypto-maps) about NAT,
 which comes before the map, and about routes that lead out of another interface. In JSON:
 `ipsec.crypto_maps`, `ipsec.crypto_dynamic_maps` and `ipsec.crypto_map_interfaces`.
+
+### GETVPN groups
+
+Sites of a private WAN that share keys from a key server ([getvpn.md](getvpn.md), read its
+first section before you use it):
+
+```
+crypto gkm group BRANCHES          ! on the key server
+ identity number 1234
+ server local
+  gikev2 MEMBERS
+  address ipv4 192.0.2.10
+  authorization address ipv4 SITES
+  sa ipsec 1
+   profile GETVPN
+   match address ipv4 PRIVATE
+!
+crypto gkm group BRANCHES          ! on a member
+ identity number 1234
+ server address ipv4 192.0.2.10
+ client protocol gikev2 KS
+!
+crypto map WAN gkm fail-close
+ match address MANAGEMENT
+!
+crypto map WAN 10 gkm
+ set group BRANCHES
+!
+interface eth0
+ crypto map WAN
+```
+
+| Command | Contains |
+|---|---|
+| `crypto gkm group NAME` | `identity number N\|address ipv4 A`; a member's `server address ipv4 A` (repeatable) and `client protocol gikev2 PROFILE`; or `server local` |
+| `server local` | `gikev2 PROFILE`, `address ipv4 A`, `authorization address ipv4 LIST`, `authorization identity address\|fqdn\|email\|key-id ...`, `client limit N`, `rekey transport unicast`, `rekey retransmit S [number N]`, `sa ipsec N` with `profile NAME` and `match address ipv4 LIST` |
+| `crypto map NAME SEQ gkm` | `set group NAME`, `match address LIST` (its `deny` lines stay in clear), `description` |
+| `crypto map NAME gkm fail-close` | `match address LIST`: what passes before the registration; `no activate`: everything does, in clear |
+
+The interface is closed until the router has registered, and stays closed when something is
+missing. In JSON: `ipsec.gkm_groups`, and `gkm`, `group` and `gkm_fail_close` in the crypto map.
 
 ### Protected GRE and DMVPN
 
@@ -1071,6 +1112,8 @@ aaa attribute list ALICE
  attribute type ipv6-dns-servers-addr 2001:db8:1::53
  attribute type timeout 28800            ! seconds
  attribute type idletime 1800
+ attribute type sub-qos-policy-in GOLD-UP       ! PPP users only: a policy-map for what the user sends
+ attribute type sub-qos-policy-out GOLD         ! and for what he gets
 username alice aaa attribute list ALICE
 crypto ikev2 profile CLIENTS
  aaa authorization user eap cached       ! or: cert|psk list default
@@ -4253,7 +4296,7 @@ username alice password 0 Replace-Me-1        ! PPP subscriber (CHAP and PAP), n
 ip local pool SUBS 10.20.0.10 10.20.0.73      ! FIRST [LAST]; repeat the line for more ranges
 ip local pool SUBS 10.20.1.10
 pppoe server eth1 10.20.0.1 pool SUBS ipv6 2001:db8:42::/56   ! instead of FIRST COUNT
-pppoe server eth1 ppp authentication chap pap ! chap (default), pap, chap pap, pap chap
+pppoe server eth1 ppp authentication chap pap ! chap (default), ms-chap-v2, pap, in the order you want
 pppoe server eth1 ppp timeout idle 900         ! seconds without traffic
 pppoe server eth1 ppp timeout absolute 1440    ! minutes per session
 pppoe server eth1 sessions per-mac limit 2
@@ -4292,8 +4335,33 @@ interface pppoe0
 - `pppoe server IF vpdn-group NAME` instead of the main line forwards the port's sessions to
   an L2TP server ([below](#l2tp-version-2)).
 
-RADIUS authentication and accounting for PPP are not available: pppd's RADIUS plugin
-(Alpine's `ppp-radius`) is not in the images. Use local users.
+Users can also come from RADIUS, with accounting and what each gets of his own
+([aaa.md](aaa.md#ppp-users)):
+
+```text
+aaa authentication ppp default|LIST group radius|group G|local|none ...
+aaa authorization network default|LIST group radius|group G|local|if-authenticated|none ...
+aaa accounting network default|LIST start-stop|stop-only group radius
+pppoe server eth1 ppp authentication chap ms-chap-v2 [default|LIST]
+pppoe server eth1 ppp authorization default|LIST
+pppoe server eth1 ppp accounting default|LIST
+```
+
+For example, RADIUS first and local users while it is down:
+
+```text
+aaa new-model
+aaa authentication ppp default group radius local
+aaa authorization network default group radius if-authenticated
+aaa accounting network SUBS start-stop group radius
+pppoe server eth1 ppp accounting SUBS
+```
+
+With a method list, `pppd` does not read its secrets files for this server, and the pool
+does not limit the number of sessions (4096 at most), because a user can have an address of his own.
+JSON: `"authentication_ppp"` and `"authorization_network"` in `"aaa"`, and
+`"authentication_list"`, `"authorization_list"`, `"accounting_list"` in a `pppoe` server entry
+or an interface's `"ppp"`.
 
 Omit the IPv6 settings for IPv4-only service. On a dual-stack client,
 `ppp default-route` requests both IPv4 and IPv6 default routes. The server's IPv6
@@ -4334,7 +4402,9 @@ interface Virtual-TemplateN             ! without "tunnel mode"
  mtu N                                  ! default 1460, with IPsec 1380
  peer default ip address pool NAME      ! ip local pool
  peer default ipv6 pool NAME            ! ipv6 local pool that gives out /64
- ppp authentication ms-chap-v2 chap pap ! one or more; default chap
+ ppp authentication ms-chap-v2 chap pap [default|LIST] ! one or more; default chap
+ ppp authorization default|LIST         ! method lists: aaa.md
+ ppp accounting default|LIST
  ppp timeout idle SECONDS
  ppp timeout absolute MINUTES
  ppp ipcp dns A.B.C.D [A.B.C.D]
@@ -4342,7 +4412,8 @@ interface Virtual-TemplateN             ! without "tunnel mode"
 pppoe server IF vpdn-group NAME         ! LAC: forward the PPPoE sessions of this port
 ```
 
-Users are `username NAME password [0] SECRET`, as for the PPPoE server. A group that lacks a
+Users are `username NAME password [0] SECRET`, as for the PPPoE server, or come from
+[RADIUS](aaa.md#ppp-users). A group that lacks a
 line is accepted and does not run; `show vpdn` says why. JSON: `"vpdn": {"enable", "groups":
 [{"name", "description", "dialin": "accept"|"request", "protocol": "l2tp",
 "virtual_template", "initiate_to", "terminate_from", "local_name", "source_ip", "vrf",

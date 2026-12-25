@@ -11,6 +11,7 @@ import (
 type lsOSPFDB struct {
 	rid  uint32
 	lsas []ospfLSA // current ones; the packet bytes are shared, an installed LSA never changes them
+	sr   *lsOSPFSR
 }
 
 // linkState copies the database. The lock is held for the copy only.
@@ -162,6 +163,7 @@ func (a *lsOSPFArea) owns(v lsOSPFVertex) bool {
 func (d *lsOSPFDB) objects(o lsOrigin) map[nlri][]byte {
 	c := newLSObjects(o)
 	areas := d.areas()
+	d.sr = d.segmentRouting()
 	for _, a := range areas {
 		for v := range a.reach {
 			local := a.desc(v, o.AS)
@@ -178,9 +180,10 @@ func (d *lsOSPFDB) objects(o lsOrigin) map[nlri][]byte {
 
 func (d *lsOSPFDB) router(c *lsObjects, a *lsOSPFArea, v lsOSPFVertex, local *lsNodeDesc) {
 	r := a.routers[v.rid]
-	c.node(local, ospfNodeTLVs(r.flags, a.te[v.rid]))
+	c.node(local, append(ospfNodeTLVs(r.flags, a.te[v.rid]), d.sr.nodeTLVs(a.id, v.rid)...))
 	for _, l := range r.links {
 		metric := uint32(l.Metric)
+		sids := d.sr.linkTLVs(a.id, v.rid, l)
 		switch l.Type {
 		case linkP2P:
 			peer := lsOSPFVertex{rid: l.ID}
@@ -201,15 +204,16 @@ func (d *lsOSPFDB) router(c *lsObjects, a *lsOSPFArea, v lsOSPFVertex, local *ls
 				}
 				desc = append(desc, lsIDs(l.Data, remote))
 			}
-			c.link(local, a.desc(peer, c.o.AS), desc, metric, ospfLinkTLVs(a, v.rid, l, metric))
+			c.link(local, a.desc(peer, c.o.AS), desc, metric, append(ospfLinkTLVs(a, v.rid, l, metric), sids...))
 		case linkTransit:
 			n, ok := a.drOf[l.ID]
 			if ok && a.reach[n] && a.lists(n, v.rid) {
-				c.link(local, a.desc(n, c.o.AS), []lsTLV{lsU32(lsTLVIf4, l.Data)}, metric, ospfLinkTLVs(a, v.rid, l, metric))
+				c.link(local, a.desc(n, c.o.AS), []lsTLV{lsU32(lsTLVIf4, l.Data)}, metric, append(ospfLinkTLVs(a, v.rid, l, metric), sids...))
 			}
 		case linkStub:
 			if p, ok := ospfPrefix(l.ID, l.Data); ok {
-				c.prefix(local, p, ospfRouteType(lsRouteIntra), metric, ospfPrefixTLVs(metric, 0, 0, 0))
+				c.prefix(local, p, ospfRouteType(lsRouteIntra), metric,
+					append(ospfPrefixTLVs(metric, 0, 0, 0), d.sr.prefixTLVs(ospfSRScope{area: a.id, adv: v.rid}, ospfRTIntra, p)...))
 			}
 		}
 	}
@@ -281,7 +285,8 @@ func (d *lsOSPFDB) prefixes(c *lsObjects, areas map[uint32]*lsOSPFArea) {
 			}
 			metric := binary.BigEndian.Uint32(b[4:]) & 0xffffff
 			if p, ok := ospfPrefix(l.ID, binary.BigEndian.Uint32(b)); ok && metric < lsInfinity {
-				c.prefix(a.desc(lsOSPFVertex{rid: l.Adv}, c.o.AS), p, ospfRouteType(lsRouteInter), metric, ospfPrefixTLVs(metric, 0, 0, 0))
+				c.prefix(a.desc(lsOSPFVertex{rid: l.Adv}, c.o.AS), p, ospfRouteType(lsRouteInter), metric,
+					append(ospfPrefixTLVs(metric, 0, 0, 0), d.sr.prefixTLVs(ospfSRScope{area: a.id, adv: l.Adv}, ospfRTInter, p)...))
 			}
 		case lsaExternal, lsaNSSA:
 			e, ok := decodeExternalLSA(b)
@@ -295,12 +300,14 @@ func (d *lsOSPFDB) prefixes(c *lsObjects, areas map[uint32]*lsOSPFArea) {
 			typ, flags := uint8(lsRouteExt1), uint8(0)
 			// flooded through the whole AS, so it belongs to no area (section 5.2.1.4)
 			node := &lsNodeDesc{AS: c.o.AS, ID: lsRouterID(l.Adv)}
+			sc, rt := ospfSRScope{as: true, adv: l.Adv}, uint8(ospfRTExt)
 			if l.Type == lsaNSSA {
 				a := areas[l.Area]
 				if a == nil || !a.reach[lsOSPFVertex{rid: l.Adv}] {
 					continue
 				}
 				typ, node = lsRouteNSSA1, a.desc(lsOSPFVertex{rid: l.Adv}, c.o.AS)
+				sc, rt = ospfSRScope{area: l.Area, adv: l.Adv}, ospfRTNSSA
 				if l.Options&optNP != 0 {
 					flags = lsPfxPropagate
 				}
@@ -310,9 +317,10 @@ func (d *lsOSPFDB) prefixes(c *lsObjects, areas map[uint32]*lsOSPFArea) {
 			if e.E2 {
 				typ++
 			}
-			c.prefix(node, p, ospfRouteType(typ), e.Metric, ospfPrefixTLVs(e.Metric, flags, e.Tag, e.FwdAddr))
+			c.prefix(node, p, ospfRouteType(typ), e.Metric, append(ospfPrefixTLVs(e.Metric, flags, e.Tag, e.FwdAddr), d.sr.prefixTLVs(sc, rt, p)...))
 		}
 	}
+	d.sr.mappings(c, areas, reachable)
 }
 
 const lsInfinity = 0xffffff // LSInfinity: the prefix is not reachable
@@ -383,7 +391,6 @@ func ospfNodeTLVs(flags uint8, te *lsOSPFTE) []lsTLV {
 		if te.addr != 0 {
 			out = append(out, lsU32(lsTLVLocalID4, te.addr))
 		}
-		// SR: SR capabilities and algorithms, from the router information LSA (te)
 	}
 	return out
 }
@@ -404,7 +411,6 @@ func ospfLinkTLVs(a *lsOSPFArea, rid uint32, l routerLink, metric uint32) []lsTL
 	if t := a.te[l.ID]; t != nil && l.Type == linkP2P && t.addr != 0 {
 		out = append(out, lsU32(lsTLVRemoteID4, t.addr))
 	}
-	// SR: adjacency SIDs, from the extended link LSA (RFC 8665)
 	return out
 }
 
@@ -419,7 +425,6 @@ func ospfPrefixTLVs(metric uint32, flags uint8, tag, fwd uint32) []lsTLV {
 	if fwd != 0 {
 		out = append(out, lsU32(lsTLVForwardAddr, fwd))
 	}
-	// SR: the prefix SID, from the extended prefix LSA (RFC 8665)
 	return out
 }
 

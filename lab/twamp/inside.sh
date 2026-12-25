@@ -147,7 +147,7 @@ wait_for 40 "r2 is up" r2 "show version" || { tail -20 /tmp/r2.log; exit 1; }
 useradd -r twamp 2>/dev/null
 mkdir -p /etc/twamp /var/tw && chown twamp /var/tw && printf "testports 18760-19960\n" >/etc/twamp/twamp-server.conf
 printf 'limit root with bandwidth=0, disk=0\nassign default root\n' >/etc/twamp/twamp-server.limits
-ip netns exec mid twampd -c /etc/twamp -R /var/tw -U twamp -G twamp -a O -v >/tmp/twampd.log 2>&1
+ip netns exec mid twampd -c /etc/twamp -R /var/tw -d /var/tw -U twamp -G twamp -a O -v >/tmp/twampd.log 2>&1
 
 echo "== operations toward bgprouter's server"
 wait_for 30 "twamp over IPv4" code 1 OK
