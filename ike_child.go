@@ -528,8 +528,22 @@ func (sa *ikeSA) later(t *ikeTask) bool {
 	return false
 }
 
+// unknown says that the peer asked for this SA but may not have our answer yet. It repeats
+// its request on the old SA for up to 86 seconds and knows nothing of this one, so requests
+// here wait: unanswered, they would end the SA with all that has moved to it. The peer has
+// the answer when it uses this SA or deletes the old one.
+func (sa *ikeSA) unknown() bool {
+	if old := sa.replaces; old != nil && old.state != saUp && old.state != saReplaced {
+		sa.replaces = nil
+	}
+	return sa.replaces != nil && sa.state == saUp
+}
+
 // pump starts the next request if none is outstanding.
 func (sa *ikeSA) pump(now time.Time) {
+	if sa.unknown() {
+		return
+	}
 	if sa.pending != nil || sa.state != saUp && sa.state != saReplaced && sa.state != saClosing {
 		return
 	}
@@ -1327,6 +1341,7 @@ func (sa *ikeSA) rekeyRequest(offer []ikeProposal, ps []ikePayload, reply func([
 		no(ikeNNoProposal, nil)
 		return
 	}
+	n.replaces = sa
 	reply([]ikePayload{{Type: ikePSA, Body: encodeIKESA([]ikeProposal{prop})}, {Type: ikePNonce, Body: nr},
 		{Type: ikePKE, Body: encodeIKEKE(g, dh.Public)}})
 	if sa.doing != nil && sa.doing.kind == taskRekeyIKE {

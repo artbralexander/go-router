@@ -611,6 +611,52 @@ func TestIKESimultaneousRekey(t *testing.T) {
 	}
 }
 
+// The answer to the rekeying of the IKE SA arrives only after one of the last tries. The end
+// that answered keeps the old SA until then, and asks nothing on the new one, which the
+// other does not know yet: the tunnel stays.
+func TestIKERekeyLateAnswer(t *testing.T) {
+	for _, late := range []time.Duration{8 * time.Second, 20 * time.Second, 35 * time.Second, 50 * time.Second} {
+		for asks := range 2 {
+			for _, child := range []bool{false, true} { // the other end wants to rekey the child meanwhile
+				n := newIKEPair(t, 1, func(i int, c *ikeConnConf) { c.Passive = i == 1 })
+				n.until(20*time.Second, "tunnel", n.settled)
+				name := fmt.Sprintf("%v late, end %d asks, child %v", late, asks, child)
+				old := n.ends[0].conn().sas[0].spiI
+				var first time.Time
+				n.drop = func(from int, p ikePacket) bool {
+					m, err := parseIKE(p.Data)
+					if err != nil || from == asks || m.SPIi != old || m.Exchange != ikeCreateChild || !m.response() {
+						return false
+					}
+					if first.IsZero() {
+						first = n.now
+					}
+					return n.now.Sub(first) < late
+				}
+				n.ends[asks].conn().sas[0].addTask(&ikeTask{kind: taskRekeyIKE})
+				n.until(10*time.Second, "the request", func() bool { return !first.IsZero() })
+				if child {
+					for _, sa := range n.ends[1-asks].conn().sas {
+						if len(sa.children) == 1 {
+							sa.addTask(&ikeTask{kind: taskRekeyChild, child: sa.children[0]})
+						}
+					}
+				}
+				for range 400 {
+					n.run(500 * time.Millisecond)
+					if !n.passes(0) || !n.passes(1) {
+						t.Fatalf("%s: interrupted after %v\n%s\n%s", name, n.now.Sub(first), n.ends[0].log, n.ends[1].log)
+					}
+				}
+				n.until(time.Minute, "one SA", n.settled)
+				if n.ends[0].conn().sas[0].spiI == old || n.ends[0].conn().upCount != 1 || n.ends[1].conn().upCount != 1 {
+					t.Errorf("%s: not rekeyed, or set up again\n%s\n%s", name, n.ends[0].log, n.ends[1].log)
+				}
+			}
+		}
+	}
+}
+
 func TestIKENAT(t *testing.T) {
 	for _, passive := range []int{1, -1} {
 		n := newIKEPair(t, 3, nil)
