@@ -130,6 +130,7 @@ type iosB struct {
 	telID    int          // management: current telemetry subscription (ios_telemetry.go)
 	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
 	lispst   iosLISP      // router lisp: current block (ios_lisp.go)
+	tePath   string       // current "ip explicit-path" (ios_te.go)
 	v3       iosV3        // router ospfv3: current process and address family (ios_ospfv3.go)
 }
 
@@ -1968,6 +1969,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
 	addLISPGrammar(g)        // router lisp (ios_lisp.go)
 	addSRGrammar(g)          // segment-routing (ios_sr.go)
+	addTEGrammar(g)          // mpls traffic-eng, ip rsvp, ip explicit-path (ios_te.go)
 	addOSPFv3Grammar(g)      // router ospfv3 and interface ospfv3, after every ipv6 router ospf command (ios_ospfv3.go)
 	addOSPFv3Redist(g)       // redistribute ospfv3 N, after every option of redistribute ospf6 (ospfv3_redist.go)
 	return g
@@ -2793,6 +2795,13 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			add(n, "no mpls ldp igp sync")
 		}
 	}
+	if c.TE != nil { // ios_te.go
+		for _, i := range c.TE.Interfaces {
+			for _, l := range i.lines() {
+				add(i.Name, l)
+			}
+		}
+	}
 	for _, n := range c.MPLSBGPForwarding { // mpls_bgp.go
 		add(n, "mpls bgp forwarding")
 	}
@@ -2825,6 +2834,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	renderMPLS(w, sep, c.MPLS)
 	renderSegmentRouting(w, sep, c.SegmentRouting) // ios_sr.go
+	renderTE(w, sep, c.TE)                         // ios_te.go
 	renderL2VPN(w, sep, c.L2VPN)
 	renderVRFDefs(w, sep, c.VRFs)
 	renderWGMesh(w, sep, c.WGMesh)
@@ -3150,8 +3160,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			if o.GRHelperDisable {
 				w(1, "graceful-restart helper disable")
 			}
-			renderIGPGR(w, "nsf ietf", o.GR)     // ios_igpgr.go
-			for _, l := range srIGPLines(o.SR) { // ios_sr.go
+			renderIGPGR(w, "nsf ietf", o.GR)                                  // ios_igpgr.go
+			for _, l := range append(srIGPLines(o.SR), teIGPLines(o.TE)...) { // ios_sr.go, ios_te.go
 				w(1, "%s", l)
 			}
 			if o.LDPSync { // ldp_igp_sync.go

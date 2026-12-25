@@ -241,7 +241,7 @@ func isisRouterLines(is *ISISConfig) []string {
 			l = append(l, f.line)
 		}
 	}
-	return append(append(append(l, isisOptLines(is)...), is.FastReroute.lines()...), srIGPLines(is.SR)...) // isis_opts.go, igp_frr.go, ios_sr.go
+	return append(append(append(l, isisOptLines(is)...), is.FastReroute.lines()...), append(srIGPLines(is.SR), teIGPLines(is.TE)...)...) // isis_opts.go, igp_frr.go, ios_sr.go, ios_te.go
 }
 
 // isisIfLines renders the "isis ..." interface commands (without ip router isis).

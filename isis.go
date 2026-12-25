@@ -177,6 +177,7 @@ type ISIS struct {
 	resolve  func(name, addr string) (*ifaceInfo, error)
 	links    lateIfaces[string, frameConn] // both, without waiting (late_iface.go)
 
+	te        *TE // traffic engineering (te_isis.go); nil in a VRF
 	sr        *SR // segment routing (sr_isis.go); nil in a VRF
 	bfd       *BFD
 	ctx       context.Context

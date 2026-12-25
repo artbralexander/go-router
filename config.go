@@ -46,6 +46,8 @@ type Config struct {
 	MPLS      *MPLSConfig `json:"mpls,omitempty"`
 	// SegmentRouting is "segment-routing ..." (sr_config.go)
 	SegmentRouting *SegmentRoutingConfig `json:"segment_routing,omitempty"`
+	// TE is "mpls traffic-eng", "ip rsvp" and "ip explicit-path" (te_config.go)
+	TE *TEConfig `json:"mpls_traffic_eng,omitempty"`
 	// MPLSBGPForwarding lists the interfaces with "mpls bgp forwarding": they
 	// accept labelled packets for BGP's labels without LDP. Interfaces toward
 	// directly connected BGP neighbors in a VPN family or with send-label get it
@@ -444,6 +446,8 @@ type OSPFConfig struct {
 	GRHelperDisable bool `json:"graceful_restart_helper_disable,omitempty"`
 	// SR is segment routing (sr_config.go).
 	SR *SRIGPConfig `json:"segment_routing,omitempty"`
+	// TE is traffic engineering (te_config.go).
+	TE *TEIGPConfig `json:"mpls_traffic_eng,omitempty"`
 	// LDPSync advertises the maximum metric on LDP links until LDP is up there (ldp_igp_sync.go).
 	LDPSync bool `json:"mpls_ldp_sync,omitempty"`
 
@@ -512,6 +516,8 @@ type ISISConfig struct {
 	Redistribute []string `json:"redistribute"`
 	// SR is segment routing (sr_config.go).
 	SR *SRIGPConfig `json:"segment_routing,omitempty"`
+	// TE is traffic engineering (te_config.go).
+	TE *TEIGPConfig `json:"mpls_traffic_eng,omitempty"`
 	// DefaultOriginate advertises 0.0.0.0/0 and ::/0 into the IS-IS domain.
 	DefaultOriginate bool `json:"default_originate,omitempty"`
 	// SetOverload sets the overload bit (other routers stop transiting us);
@@ -851,6 +857,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validateSR(); err != nil { // segment routing (sr_config.go)
+		return nil, err
+	}
+	if err := c.validateTE(); err != nil { // traffic engineering (te_config.go)
 		return nil, err
 	}
 	if err := c.validateVRFs(); err != nil {

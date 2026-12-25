@@ -25,8 +25,9 @@ func (s *ISIS) capabilityTLVs() [][]byte {
 // adjSubTLVs are the sub-TLVs of the extended IS reachability entry for adjs: the one
 // neighbor of a point-to-point circuit, or every neighbor on a LAN. mt is the topology the
 // entry belongs to: 0 (TLV 22) or mtIPv6 (TLV 222).
-func (s *ISIS) adjSubTLVs(c *isisCircuit, adjs []*isisAdj, mt uint16) [][]byte {
-	return s.srAdjSubTLVs(c, adjs, mt)
+func (s *ISIS) adjSubTLVs(level int, c *isisCircuit, adjs []*isisAdj, mt uint16) [][]byte {
+	// traffic engineering first: when the entry is split its attributes stay together (te_isis.go)
+	return append(s.teSubTLVs(level, c, adjs, mt), s.srAdjSubTLVs(c, adjs, mt)...)
 }
 
 // prefixSubTLVs are the sub-TLVs of a prefix we advertise at level lv.
