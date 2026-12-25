@@ -138,6 +138,7 @@ type l2pw struct {
 	Remote      PWState
 	plan        l2PWPlan
 	planned     bool
+	lost        time.Time // since when it has no path and keeps the last one (keepPath)
 	pushVLAN    uint16
 	l2tp        *l2pwL2TP // nil: MPLS (l2tp_run.go)
 }
@@ -732,10 +733,11 @@ func (l *L2VPN) sync() {
 			l.resolveL2TP(p, l2tpStates, l2tpErrs)
 		} else {
 			l.resolve(p, states, transport[p.Peer])
+			l.keepPath(p, old, now)
 		}
 		if p.Kind == "vfi" && p.Bridge != 0 {
 			why := gates[p.Bridge].why(p.Peer)
-			if p.Up || why != "" && p.RemoteLabel != 0 && p.outIdx != 0 {
+			if p.lost.IsZero() && (p.Up || why != "" && p.RemoteLabel != 0 && p.outIdx != 0) {
 				ready[p.Bridge]++
 			}
 			if why != "" {
@@ -903,7 +905,7 @@ func (l *L2VPN) resolve(p *l2pw, states map[string]PWState, paths []PathNH) {
 	}
 	if path == nil {
 		if p.Up {
-			p.Up, p.Reason = false, "no labelled path to the peer"
+			p.Up, p.Reason = false, pwNoPath
 		}
 		return
 	}
@@ -912,6 +914,32 @@ func (l *L2VPN) resolve(p *l2pw, states map[string]PWState, paths []PathNH) {
 	if p.Kind == "xconnect" && !l.acUp[p.Owner] && p.Up {
 		p.Up, p.Reason = false, "attachment circuit down"
 	}
+}
+
+const (
+	pwNoPath = "no labelled path to the peer"
+	// pwPathHold is how long a pseudowire that lost its path stays up. When a link fails, the
+	// routing protocol needs a moment for another path. What is sent meanwhile is lost either
+	// way, but a pseudowire that goes down costs more: the bridge forgets the MACs behind it,
+	// and a pw-ether interface loses its carrier.
+	pwPathHold = time.Second
+)
+
+// keepPath leaves a pseudowire that was up on its last path for pwPathHold. Caller holds mu.
+func (l *L2VPN) keepPath(p, old *l2pw, now time.Time) {
+	if p.Up || p.Reason != pwNoPath || old == nil || !old.Up || old.outIdx == 0 || p.Kind == "xconnect" && !l.acUp[p.Owner] {
+		return
+	}
+	since := old.lost
+	if since.IsZero() {
+		since = now
+		time.AfterFunc(pwPathHold, l.Kick)
+	}
+	if now.Sub(since) >= pwPathHold {
+		return
+	}
+	p.Up, p.Reason, p.lost = true, "", since
+	p.Transport, p.NextHop, p.OutIf, p.outIdx = old.Transport, old.NextHop, old.OutIf, old.outIdx
 }
 
 // ifnameOf names an interface index ("" if unknown).

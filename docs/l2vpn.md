@@ -360,7 +360,9 @@ learning, flooding, ageing and VLANs.
   removed. Devices without the alias are never touched.
 
 The transport labels come from the RIB: the labelled path to the peer's router ID. Without such a path the pseudowire stays down (`no labelled path to the
-peer`). Per-pseudowire counters (packets, bytes, drops, frames dropped for lack of a
+peer`). One that is up and loses its path goes down after a second: the routing protocol may
+have another path by then, and a pseudowire that goes down makes the bridge domain forget the
+MAC addresses behind it and takes the carrier from a `pw-ether` interface. Per-pseudowire counters (packets, bytes, drops, frames dropped for lack of a
 neighbor entry for the next hop) are kept in the eBPF maps and shown by
 `show l2vpn atom vc detail`.
 
