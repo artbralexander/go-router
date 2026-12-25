@@ -227,7 +227,7 @@ if want pppoe; then
   ns sub1 tcpdump -i p0 -s 400 -U -w /tmp/pd.pcap udp port 547 >/dev/null 2>&1 & tp=$!; sleep 1
   ns sub1 udhcpc6 -i p0 -r no -d -n -q -t 5 -T 2 -s /tmp/pd.sh >/tmp/x-pd.log 2>&1
   sleep 0.5; kill $tp
-  grep -q 2001:db8:7000: /tmp/pd.env && ok "Delegated-IPv6-Prefix over DHCPv6" || bad "Delegated-IPv6-Prefix over DHCPv6" "$(tail -5 /tmp/x-pd.log; tcpdump -r /tmp/pd.pcap -nn -vv -xx 2>/dev/null | head -60; grep -i ipv6 /tmp/pd.env)"
+  grep -qE "ipv6prefix=2001:0*db8:7000:[0:]*/48" /tmp/pd.env && ok "Delegated-IPv6-Prefix over DHCPv6" || bad "Delegated-IPv6-Prefix over DHCPv6" "$(tail -5 /tmp/x-pd.log; tcpdump -r /tmp/pd.pcap -nn -vv -xx 2>/dev/null | head -60; grep -i ipv6 /tmp/pd.env)"
   ip -n sub1 addr add 2001:db8:7000:5::1/64 dev lo
   check "the delegated prefix is routed to the user" ns srv ping -c1 -W1 2001:db8:7000:5::1
   wait_for 10 "a start record" rec dora Start "Framed-IP-Address = 10.70.0.5" "Class = 0x646f7261" "Acct-Session-Id" "NAS-Port-Type = PPPoEoE" 'NAS-Port-Id = "acc"' "Delegated-IPv6-Prefix = 2001:db8:7000::/48" "Framed-IPv6-Prefix = 2001:db8:70::/64" "Calling-Station-Id" "Acct-Authentic = RADIUS"
@@ -247,8 +247,8 @@ if want pppoe; then
   check "the protocol was MS-CHAPv2" sh -c "xs bras show ppp username wendy | grep -q ms-chap-v2"
   wait_for 25 "a prefix of the server's IPv6 pool" has sub2 2001:db8:42:
   dial sub3 alice alices-own-1
-  sleep 6
-  check "a local user whom the server refuses stays out" sh -c "! ip -n sub3 link show p0 2>/dev/null"
+  wait_for 20 "a local user whom the server refuses" sh -c "xs bras show ppp all | grep 'user alice' | grep -q 'refused by the RADIUS server RAD'"
+  wait_for 5 "... stays out" sh -c "! ip -n sub3 link show p0 2>/dev/null && ! xs bras show ppp all | grep '  alice'"
   hang sub3
 
   # the counters are the kernel's
