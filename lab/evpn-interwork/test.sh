@@ -6,7 +6,7 @@ export PATH=/mnt:$PATH # the bgprouter under test
 exec 2>&1
 : >/tmp/passes; : >/tmp/fails
 ok() { echo "PASS $1"; echo >>/tmp/passes; }
-bad() { echo "FAIL $1"; echo >>/tmp/fails; }
+bad() { echo "FAIL $1 ($(date +%H:%M:%S))"; echo >>/tmp/fails; }
 wait_for() {
   t=$1 name=$2 cmd=$3; end=$(($(date +%s) + t))
   while :; do
@@ -27,11 +27,11 @@ mac() { ns $1 cat /sys/class/net/eth0/address; }
 # gets every one once, the sender none, nobody else any
 all="hx hy h1 c3 h4 c4 a1 a2 b1 c1"
 bum() {
-  tag=T$(($(date +%s) % 1000))$3; bad=; out=
-  for h in $all; do ns $h python3 $here/probe.py count eth0 $tag >/tmp/c-$h 2>&1 & done
+  tag=T$(($(date +%s) % 1000))$3; bad=; out=; pids=
+  for h in $all; do : >/tmp/c-$h; ns $h python3 $here/probe.py count eth0 $tag >/tmp/c-$h 2>&1 & pids="$pids $!"; done
   for h in $all; do for i in $(seq 100); do grep -q ready /tmp/c-$h && break; sleep 0.2; done; done
   ns $3 python3 $here/probe.py send eth0 $4 $tag 200 200
-  sleep 1; pkill -TERM -f "probe.py count .* $tag"; sleep 1
+  sleep 1; pkill -TERM -f "probe.py count .* $tag"; wait $pids
   for h in $all; do
     c=$(grep "^$tag" /tmp/c-$h); out="$out $h: ${c#* };"
     want=0; case " $2 " in *" $h "*) [ $h = $3 ] || want=200 ;; esac
@@ -50,10 +50,10 @@ bums() {
 # silent for longer than the limit, none twice
 flows() {
   : >/tmp/sink
-  ns $5 python3 $here/probe.py sink 9100 >/tmp/sink 2>&1 &
+  ns $5 python3 $here/probe.py sink 9100 >/tmp/sink 2>&1 & sp=$!
   for i in $(seq 50); do grep -q ready /tmp/sink && break; sleep 0.2; done
   ns $4 python3 $here/probe.py flows $6 9100 8 50 $3 & fp=$!
-  sleep 2; eval "$7"; wait $fp; sleep 1; pkill -TERM -f "probe.py sink"; sleep 1
+  sleep 2; eval "$7"; wait $fp; sleep 1; pkill -TERM -f "probe.py sink"; wait $sp
   r=$(grep flows= /tmp/sink); gap=$(echo "$r" | sed -n 's/.*longest_gap_ms=\([0-9]*\).*/\1/p')
   echo "    $1: $r"
   if echo "$r" | grep -q 'flows=8 .*dup=0 ' && [ "${gap:-99999}" -le $2 ]; then ok "$1: no flow silent for more than $2 ms, none twice"
@@ -66,6 +66,12 @@ pings() { # NAME HOSTS NET: every pair
 }
 
 echo "=== INTERWORK VM TEST START $(uname -r)"
+# when nothing ran for a while, timers of a second or three expire: said next to failures
+python3 -c '
+import time
+while True:
+    t = time.monotonic(); time.sleep(0.05); d = time.monotonic() - t
+    if d > 0.35: print(time.strftime("%H:%M:%S"), "nothing ran for %d ms" % (d * 1000), flush=True)' >/tmp/stalls 2>&1 &
 sh $here/setup.sh
 # a router that does not start fails every check after it: say why, and stop
 for n in gw1 gw2 pe3 pe4; do
@@ -179,5 +185,6 @@ if [ -s /tmp/fails ]; then
   for n in gw1 gw2 pe3 pe4; do echo "---- $n"; grep -E 'WARN|ERROR|panic|multisite' /var/log/$n.log | cut -c1-260 | tail -25; cli $n show evpn multisite; cli $n show evpn multisite mac; cli $n show l2vpn; cli $n show l2vpn evpn evi detail; ns $n bridge fdb show | grep -v permanent | head -20; done
   for n in p vt; do echo "---- $n"; vtysh -N $n -c 'show bgp summary'; done
   vtysh -N vt -c 'show bgp l2vpn evpn' | head -80
+  echo "---- stalls of the machine"; tail -40 /tmp/stalls
 fi
 echo "INTERWORK VM TEST DONE passed=$(wc -l </tmp/passes) failed=$(wc -l </tmp/fails)"

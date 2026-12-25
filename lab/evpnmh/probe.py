@@ -71,8 +71,11 @@ def count(ifaces, tags):
         socks.append(s)
     print("ready", flush=True)
     seen = {t: collections.Counter() for t in tags}
-    while not stop:
-        for s in select.select(socks, [], [], 0.2)[0]:
+    while True:
+        ready = select.select(socks, [], [], 0 if stop else 0.2)[0]
+        if stop and not ready:
+            break  # what had arrived is read
+        for s in ready:
             try:
                 b, addr = s.recvfrom(2048)
             except OSError:  # the interface is down
@@ -111,10 +114,14 @@ def sink(port):
     s.settimeout(0.2)
     print("ready", flush=True)
     got, last, order, pps, sent = collections.defaultdict(collections.Counter), {}, 0, 1, 0
-    while not stop:
+    while True:
+        if stop:
+            s.settimeout(0)  # what has arrived is still read
         try:
             b = s.recv(2048)
-        except socket.timeout:
+        except (socket.timeout, BlockingIOError):
+            if stop:
+                break
             continue
         f, q, pps, sent = struct.unpack("!IIII", b[:16])
         got[f][q] += 1
