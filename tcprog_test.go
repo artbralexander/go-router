@@ -54,7 +54,7 @@ func (f *fakePorts) Load(maps []guardMapDef, progs []tcProg) error {
 	}
 	if f.defs == nil {
 		for i, d := range maps {
-			if d.typ == 2 {
+			if d.typ == 2 { // an array
 				f.vm.maps[f.base+i] = newVMArray(int(d.entries), int(d.value))
 				continue
 			}
@@ -124,8 +124,8 @@ func (f *fakePorts) Put(m int, key, val []byte) error {
 	return nil
 }
 func (f *fakePorts) Get(m int, key []byte) []byte {
-	if arr := f.vm.maps[f.base+m].arr; arr != nil {
-		return bytes.Clone(arr[binary.NativeEndian.Uint32(key)])
+	if h := f.vm.maps[f.base+m]; h.arr != nil {
+		return bytes.Clone(h.lookup(key))
 	}
 	return bytes.Clone(f.vm.maps[f.base+m].hash[string(key)])
 }

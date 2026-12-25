@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	subTCPrio  = 6 // after port access control, before mirroring
+	subTCPrio  = 9 // after port access control and GETVPN, before mirroring
 	subMaxSess = 16384
 	subMaxAddr = 4*subMaxSess + 1024
 

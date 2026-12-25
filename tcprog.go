@@ -11,13 +11,15 @@ import "time"
 //
 //	ingress  4      MACsec                         egress  4      MACsec: encrypted, leaves
 //	         5      port access control                    5      port access control
-//	         6      subscriber sessions                    6      subscriber sessions
-//	         0x0500 mirror                                 7      EVPN multihoming
+//	         6      GETVPN
+//	         9      subscriber sessions                    7      EVPN multihoming
+//	         0x0500 mirror                                 9      subscriber sessions
 //	         0x0580 mirror destination (drops)             0x4e50 NPTv6
 //	         0x0600 storm control                          0x8000 private VLANs
 //	         0x0700 CDP and UDLD frames                    0xf000 mirror
 //	         0x0800 private VLANs                          0xf100 mirror destination
-//	         0x0b67 LAN guard, then the others             0xf200 MACsec
+//	         0x0b67 LAN guard, then the others             0xf180 GETVPN
+//	                                                       0xf200 MACsec
 //
 // MACsec (macsec_bpf.go) is around all of them: they see what was decrypted, and what is
 // not encrypted yet. It is also the one exception to the last rule below: it ends the

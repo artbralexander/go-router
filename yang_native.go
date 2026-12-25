@@ -40,7 +40,7 @@ var yKeys = map[string][]string{
 	"NeighborConfig": {"address"}, "CHMailServer": {"address"}, "DDNSInterface": {"interface"}, "DHCPOptionConf": {"code"},
 	"DHCPArchBoot": {"arch"}, "DHCPRouteConf": {"prefix"}, "DNSNameList": {"number"}, "EEMAction": {"label"},
 	"EVPNSegment": {"id"}, "EVPNVNIConf": {"vni"}, "MACAccessGroup": {"interface"}, "NATSourceRule": {"rule"},
-	"HSRPTrack": {"track"}, "VRRPTrack": {"track"}, "HSRPInterface": {"interface"}, "IPSLAConfig": {"id"}, "KeyChainKey": {"id"},
+	"HSRPTrack": {"track"}, "VRRPTrack": {"track"}, "HSRPInterface": {"interface"}, "IPSLAConfig": {"id"}, "GKMSA": {"sequence"}, "KeyChainKey": {"id"},
 	"BridgeConf": {"id"}, "ChannelConf": {"id"}, "STPPortTree": {"id"}, "MSTInstance": {"id"}, "STPVLANConf": {"id"}, "VLANConf": {"id"},
 	"BridgeDomainConfig": {"id"}, "GuardPolicy": {"kind", "name"}, "GuardPort": {"interface"}, "MonitorSession": {"id"},
 	"LDPNeighbor": {"address"}, "OSPFAreaConf": {"id"}, "OSPF6AreaConf": {"id"}, "OSPFRange": {"prefix"}, "OSPFMD5Key": {"key_id"},

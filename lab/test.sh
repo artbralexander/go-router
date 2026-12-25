@@ -55,6 +55,7 @@ ipsec-vpn|4|vm|5400|IPsec: protected GRE and DMVPN (strongSwan, FRR nhrpd, NAT, 
 l2tp|4|vm|5400|L2TP version 2: LNS and LAC with xl2tpd, PPPoE sessions forwarded, over IPsec with strongSwan, NAT, VRFs, in the VM (lab/ipsec/l2tp.sh); l2tp:SECTION runs one
 ppp-radius|4|vm|3600|RADIUS for PPP users: the PPPoE server and the L2TP network server with FreeRADIUS, in the VM (lab/ipsec/ppp.sh); ppp-radius:SECTION runs one
 ipsec-maps|4|vm|5400|IPsec crypto maps against strongSwan and between two routers, in the VM (lab/ipsec/cmap.sh); ipsec-maps:SECTION runs one
+getvpn|4|vm|5400|GETVPN: a key server, a second one and three members with traffic over rekeys, restarts and the loss of the server, in the VM (lab/ipsec/gkm.sh); getvpn:SECTION runs one
 ipsec|4|vm|5400|IPsec against strongSwan and between two routers in the VM (lab/ipsec); ipsec:SECTION runs one
 languard-vm|4|vm|2400|the LAN guard lab (rogue DHCP, ARP and RA, address theft) on the VM kernel
 switching-vm|4|vm|2400|the switching lab (mirroring, storm control, private VLANs, CDP, UDLD) on the VM kernel
@@ -539,6 +540,7 @@ s_mpls() {
 }
 s_ipsec-vpn() { kvm_note; bash lab/ipsec/run.sh --vpn ${keep:+--keep} ${2:-}; }
 s_l2tp() { kvm_note; bash lab/ipsec/run.sh --l2tp ${keep:+--keep} ${2:-}; }
+s_getvpn() { kvm_note; bash lab/ipsec/run.sh --gkm ${keep:+--keep} ${2:-}; }
 s_ppp-radius() { kvm_note; bash lab/ipsec/run.sh --ppp ${keep:+--keep} ${2:-}; }
 s_ipsec-maps() { kvm_note; bash lab/ipsec/run.sh --maps ${keep:+--keep} ${2:-}; }
 s_ipsec() { kvm_note; bash lab/ipsec/run.sh ${keep:+--keep} ${2:-}; }
