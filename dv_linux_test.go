@@ -45,6 +45,7 @@ func TestDVKernelSockets(t *testing.T) {
 	lo := dvIface{Name: "lo9", Index: 99, MTU: 1500, Up: true, Loop: true}
 	const all = "0.0.0.0/0"
 	ribs := map[string]*MainRIB{}
+	rips := map[string][]*RIP{} // both ends, for the report of a failure
 	start := func(run func(context.Context) error) { go func() { _ = run(ctx) }() }
 	time.Sleep(2 * time.Second) // link-local addresses finish duplicate address detection
 	for k, l := range []string{"def", "red", "blue"} {
@@ -85,6 +86,7 @@ func TestDVKernelSockets(t *testing.T) {
 				inNetns(t, "kn-"+l, func() { c, err = openRIPSocket(d, v6) })
 				return c, err
 			}
+			rips[l] = append(rips[l], c, e)
 			start(c.Run)
 			start(e.Run)
 		}
@@ -106,6 +108,11 @@ func TestDVKernelSockets(t *testing.T) {
 			}
 			if !has(rib, x.proto, x.p) {
 				t.Errorf("%s: no %s route to %s", l, x.proto, x.p)
+				for _, r := range rips[l] {
+					if st := r.Status(); st.Protocol == x.proto {
+						t.Logf("%+v", st)
+					}
+				}
 			}
 		}
 	}

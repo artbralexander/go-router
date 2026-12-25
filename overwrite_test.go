@@ -328,6 +328,7 @@ var overwriteRules = []struct{ match, why string }{
 	{` / standby (\d+ )?preempt delay .* // .* / standby (\d+ )?preempt delay `, "one line"},
 	{` / standby (\d+ )?authentication .* // .* / standby (\d+ )?authentication `, "one authentication per group"},
 	{` / ip ospf (authentication|message-digest)\S* .* // .* / ip ospf (authentication|message-digest)`, "one type of authentication"},
+	{` / authentication priority .* // .* / authentication priority `, "one order of the methods"},
 	{` / ip(v6)? verify unicast .* // .* / ip(v6)? verify unicast `, "one mode"},
 	{`^interface \S+ / ip address \S+ \S+ // interface \S+ / ip address \S+ \S+$`, "one primary address"},
 }

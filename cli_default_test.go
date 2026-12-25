@@ -28,7 +28,7 @@ func TestCLIDefaultCommand(t *testing.T) {
 	}
 	// an abbreviation is still the command it was (in an interface "de" is delay, too)
 	e := newE2ERig(t, start)
-	e.mustApply(t, "event manager applet A", "de other", "end")
+	e.mustApply(t, "event manager applet A", "event none", "de other", "end")
 	if !strings.Contains(renderIOS(e.r.config()), "description other") {
 		t.Errorf("de other:\n%s", renderIOS(e.r.config()))
 	}
