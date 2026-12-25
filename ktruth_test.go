@@ -463,7 +463,7 @@ func (raw ktRaw) normalise() ktState {
 		return strings.Trim(string(b), `"`)
 	}
 	table := map[string]string{}
-	physical := map[string]bool{}
+	physical := map[string]bool{} // the MAC addresses of other devices are random
 	links := dec(raw.Links)
 	for _, l := range links {
 		info, _ := l["linkinfo"].(map[string]any)
@@ -471,7 +471,7 @@ func (raw ktRaw) normalise() ktState {
 			data, _ := info["info_data"].(map[string]any)
 			table[str(data["table"])] = "vrf:" + str(l["ifname"])
 		}
-		physical[str(l["ifname"])] = info == nil || info["info_kind"] == "veth"
+		physical[str(l["ifname"])] = slices.Contains(ktPorts, str(l["ifname"]))
 	}
 	tableName := func(v any) string {
 		if n, ok := table[str(v)]; ok {
@@ -594,6 +594,9 @@ func (raw ktRaw) normalise() ktState {
 		if q["kind"] == "noqueue" {
 			continue
 		}
+		if q["kind"] == "clsact" && raw.Filters[str(q["dev"])] == "" {
+			continue // the anchor many features share: nobody removes it, and empty it does nothing
+		}
 		add("tc", "qdisc %s dev %s handle %s parent %s root %v options %s", str(q["kind"]), str(q["dev"]), str(q["handle"]), str(q["parent"]), q["root"], str(q["options"]))
 	}
 	for dev, text := range raw.Filters {
@@ -632,8 +635,17 @@ func (raw ktRaw) normalise() ktState {
 		}
 		pol += numbered(strings.TrimSpace(l)) + " "
 	}
+	peer := map[string]string{} // tunnel IDs are random
+	for _, r := range dec(raw.L2TPTunnels) {
+		peer[str(r["tunnel_id"])] = "to " + str(r["peer"])
+	}
 	for kind, b := range map[string]json.RawMessage{"tunnel": raw.L2TPTunnels, "session": raw.L2TPSessions} {
 		for _, r := range dec(b) {
+			for _, k := range []string{"tunnel_id", "peer_tunnel_id", "peer_tunnel"} {
+				if n, ok := peer[str(r[k])]; ok {
+					r[k] = n
+				}
+			}
 			add("l2tp", "%s %s", kind, str(r))
 		}
 	}

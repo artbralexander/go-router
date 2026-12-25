@@ -171,3 +171,15 @@ func TestRoutedSubinterfaceMadeAgain(t *testing.T) {
 		t.Errorf("eth1 is shut: %+v", k.devs["eth1"])
 	}
 }
+
+// The interface that gets a subnet several have must not depend on the order they came in.
+func TestConnectedBefore(t *testing.T) {
+	order := []string{"eth1", "lan1", "wg0", "Loopback0", "Loopback7"}
+	for i, a := range order {
+		for j, b := range order {
+			if got := connectedBefore(a, b); got != (i < j) {
+				t.Errorf("connectedBefore(%s, %s) = %v", a, b, got)
+			}
+		}
+	}
+}
