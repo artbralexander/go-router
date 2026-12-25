@@ -843,7 +843,7 @@ func TestSubscriberSpeedAndList(t *testing.T) {
 
 func TestSubscriberLimits(t *testing.T) {
 	a, b := subMAC(1), subMAC(2)
-	r := newSubRig(t, nil, map[string]pppRadUser{dotMAC(a): subYes(subInt(radIdleTimeout, 60)), dotMAC(b): subYes(subInt(radSessionTimeout, 100), subInt(radAcctInterim, 60))})
+	r := newSubRig(t, nil, map[string]pppRadUser{dotMAC(a): subYes(subInt(radIdleTimeout, 60)), dotMAC(b): subYes(subInt(radSessionTimeout, 100), subInt(radInterimEvery, 60))})
 	r.in("eth0", subARP(a, "192.0.2.10", "192.0.2.1"))
 	r.in("eth0", subARP(b, "192.0.2.11", "192.0.2.1"))
 	r.wait()
