@@ -353,3 +353,24 @@ func TestWGDiscoveryBeforeTheMeshRuns(t *testing.T) {
 		t.Fatal("no route refresh after a change of the trust")
 	}
 }
+
+// TestWGExportOverIPv6Site: the overlay of an IPv6 site ID has no IPv4 address at all. VPN
+// routes of both families leave with the site as next hop.
+func TestWGExportOverIPv6Site(t *testing.T) {
+	r := newVRFRig(t, VRFConfig{Name: "red", RD: "65000:1", RouteTargets: []string{"65000:100"}, WG: &VRFWGConf{ListenPort: 51901}}, &PolicyConfig{})
+	site, peer := ip("fd00:255::1"), ip("fd00:255::2")
+	s := r.pe
+	s.peer.addr, s.peer.ibgp = peer, false
+	s.peer.cfg = NeighborConfig{RemoteAS: 65002, WGOverlay: true, WGVPN: []string{"ipv4-vpn", "ipv6-vpn"}}
+	s.local4, s.local6, s.local6LL = netip.Addr{}, site, netip.Addr{}
+	m := newWGMesh(&Config{WGMesh: &WGMeshConfig{SiteID: site.String()}}, r.global, r.m, nil)
+	m.view.Store(&wgView{control: map[netip.Addr]uint32{peer: 65002}})
+	r.global.mesh = m
+	for _, prefix := range []string{"10.44.0.0/24", "2001:db8:44::/48"} {
+		n := r.v.vpnNLRI(prefixNLRI(pfx(prefix)))
+		a := r.global.exportAttrs(s, &bgpPath{NLRI: n, Attrs: peAttrs("65000:100")})
+		if a == nil || a.NextHop != site {
+			t.Errorf("%s: sent with %+v, want next hop %v", prefix, a, site)
+		}
+	}
+}

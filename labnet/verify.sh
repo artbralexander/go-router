@@ -159,8 +159,9 @@ wait_for 90 "ISP1 session recovers after the freeze ends" established e1 10
 
 echo "== failure: ISP1 goes away (IPv4 and IPv6 reconverge on ISP2) =="
 docker stop n-isp1 >/dev/null
-timed "ISP1 prefixes withdrawn from the customer (v4)" 90 eq4 cust "$ISP1_4" 0
-timed "ISP1 prefixes withdrawn from the customer (v6)" 90 eq6 cust "$ISP1_6" 0
+# ISP1 has graceful restart: a planned stop keeps its routes for the restart time, 120 s
+timed "ISP1 prefixes withdrawn from the customer (v4)" 180 eq4 cust "$ISP1_4" 0
+timed "ISP1 prefixes withdrawn from the customer (v6)" 180 eq6 cust "$ISP1_6" 0
 wait_for 90 "c4: shared prefix now best via ISP2 (AS 65200)" best_via c4 203.0.113.0/24 65200
 wait_for 90 "c3: shared v6 prefix now best via ISP2 (AS 65200)" best_via c3 2001:db8:ffff::/48 65200
 check "customer still reaches ISP2 (v4)" ping4 cust 198.51.100.1 100.2.255.1
