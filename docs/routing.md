@@ -964,7 +964,12 @@ by default) or hold time (IS-IS, 30 s) ends. There is nothing to configure.
 - IS-IS: on a LAN the hello of each level lacks the neighbor's address, on a point-to-point
   circuit its three-way state is Down (RFC 5303). Its hold time is 1 s, for a neighbor
   that does not do the three-way handshake.
-- The hello is sent once. Where it is lost, the timers do their work as before.
+  Before that hello it purges its own LSPs (remaining lifetime 0). Without this, a LAN whose
+  designated router stops is worse off than after a crash: FRR (10.2) goes on announcing its
+  link to the pseudonode when no neighbor is left there, and all routers would compute paths
+  through the stopped one while its LSPs live, up to 20 minutes. After a restart the router
+  continues above the purges' sequence numbers, which its neighbors give back to it.
+- The goodbye is sent once. Where it is lost, the timers do their work as before.
 - With a planned [graceful restart](#igp-graceful-restart) of the instance, or of
   [BGP](#graceful-restart), whose next hops the IGP finds, no goodbye is sent: the neighbors
   are to keep their routes. A crash or a loss of power sends none either.

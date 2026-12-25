@@ -68,14 +68,18 @@ func (o *OSPF6) goodbyeAll() {
 	}
 }
 
-// goodbyeAll sends hellos without neighbors: on a point-to-point circuit that is the
-// three-way state Down. The caller holds s.mu.
+// goodbyeAll withdraws the router's LSPs, then sends hellos without neighbors: on a
+// point-to-point circuit that is the three-way state Down. The hellos alone are not enough
+// on a LAN whose designated router stops: FRR keeps announcing its link to the pseudonode
+// when no neighbor is left there, and the LSPs live on for up to 20 minutes, so that every
+// router would go on computing paths through this one. The caller holds s.mu.
 func (s *ISIS) goodbyeAll() {
 	if !s.gr.saysGoodbye() {
 		return
 	}
 	s.leaving = true
 	s.gr.restarting = false // a restart TLV would ask for help
+	s.eachLevel(s.purgeAll)
 	for _, c := range s.circuits {
 		if c.passive || len(c.adjs) == 0 {
 			continue
@@ -84,6 +88,22 @@ func (s *ISIS) goodbyeAll() {
 		c.adjs = nil
 		s.sendHellos(c)
 		c.adjs = adjs
+	}
+}
+
+// purgeAll sends a purge of each of the router's own LSPs to the neighbors of a level, at
+// once: there is no later for the flooding timers.
+func (s *ISIS) purgeAll(lv *isisLevel) {
+	for id, l := range lv.lsdb {
+		if sysOfLSP(id) != s.sys || l.remaining() == 0 {
+			continue
+		}
+		p := s.makeLSP(lv, id, max(l.seq, lv.seqs[id])+1, 0, 0, s.purgeTLVs())
+		for _, c := range s.circuits {
+			if !c.passive && c.hasLevel(lv.n) && len(c.upAdjs(lv.n)) > 0 {
+				s.send(c, lv.n, p.wire())
+			}
+		}
 	}
 }
 

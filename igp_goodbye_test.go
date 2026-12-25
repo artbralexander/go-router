@@ -95,6 +95,20 @@ func TestISISGoodbye(t *testing.T) {
 			stop()
 			within(t, goodbyeWithin, "the route is gone", func() bool { _, ok := r1.route("2.2.2.2/32"); return !ok })
 			within(t, 4*time.Second, "the adjacency is gone", func() bool { return len(r1.s.Status().Adjacency) == 0 })
+			r1.s.mu.Lock()
+			r1.s.eachLevel(func(lv *isisLevel) {
+				for id, l := range lv.lsdb {
+					if sysOfLSP(id) == (sysID{0, 0, 0, 0, 0, 2}) && l.remaining() > 0 {
+						t.Errorf("level %d: LSP %v of the stopped router lives on", lv.n, id)
+					}
+				}
+			})
+			r1.s.mu.Unlock()
+			// started again, it continues above the sequence numbers of its purges
+			again := n.router(mk("r2", "0000.0000.0002"), isisIf{"eth0", "l12", "10.0.12.2/24"}, isisIf{"lo", "", "2.2.2.2/32"})
+			go again.s.Run(n.ctx)
+			wantRoute(t, r1, "2.2.2.2/32", "10.0.12.2")
+			wantRoute(t, again, "1.1.1.1/32", "10.0.12.1")
 		})
 	}
 }
