@@ -8,6 +8,9 @@ ARG UBOX=e88d816d6e462180f0337565e04e36be58a63309 UBOX_SUM=1b20298600a77cf6ea39e
 RUN curl -fsSL -o /p.tgz https://codeload.github.com/Oryon/pimbd/tar.gz/$PIMBD && curl -fsSL -o /u.tgz https://codeload.github.com/openwrt/libubox/tar.gz/$UBOX && \
     echo "$PIMBD_SUM  /p.tgz" | sha256sum -c - && echo "$UBOX_SUM  /u.tgz" | sha256sum -c - && \
     mkdir -p /src/libubox && tar xzf /p.tgz -C /src --strip-components=1 && tar xzf /u.tgz -C /src/libubox --strip-components=1
+# pimbd drops a Hello with an option it does not know, and it does not know LAN Prune Delay, which
+# bgprouter sends as RFC 7761 says. The RFC wants unknown options skipped: so does this build.
+RUN sed -i '/PIM_DROP(i, src, "Unknown option %d"/d' /src/src/pim_neigh.c && ! grep -q 'Unknown option' /src/src/pim_neigh.c
 RUN cd /src && cmake . -DL_LEVEL=7 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_C_FLAGS="-fcommon -w -DJSONC -I/usr/include/json-c" >/dev/null && make && \
     mkdir -p /out/usr/sbin /out/usr/lib && cp pimbd /out/usr/sbin/ && cp generic/pimbc.sh /out/usr/sbin/pimbc && chmod +x /out/usr/sbin/pimbc && \
     ln -s pimbd /out/usr/sbin/pimb-ipc && cp -L /usr/lib/libjson-c.so.5 /out/usr/lib/

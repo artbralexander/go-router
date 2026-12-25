@@ -594,7 +594,8 @@ one copy on the shared LAN, a VRF with the same addresses and groups as the defa
 and joined groups with limits and filters, and the same for IPv6 against `pim6d` (names ending in
 `6`). `bidir` and `bidir6` run bidirectional PIM: streams in both directions, the first packets, a
 forwarder that loses its way and one that dies, a sparse group beside it, and for IPv6 mixed
-networks with `pimbd`, which is built from a fixed version (skipped without internet).
+networks with `pimbd`, which is built from a fixed version with one correction: it skips Hello options
+that it does not know instead of dropping the Hello (skipped without internet).
 When packets are missing or repeated, the check says which ones and which router sent them.
 
 `bash lab/igpvrf/verify.sh` (about 3 minutes, in your private Docker daemon after the lab

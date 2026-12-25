@@ -165,8 +165,9 @@ s_bidir6() {
 			for n in r1 r2 r3 r4; do
 				if [ "${kind[$n]}" = go ]; then
 					for c in "show ipv6 pim neighbor" "show ipv6 pim interface df" "show ipv6 mroute"; do echo "    [$n go] $c"; G $n "$c" | sed 's/^/      /'; done
+					BGPROUTER_API=/run/bgp-$n/api.sock bgprouter api get /api/pim6 2>/dev/null | grep -oE '"(name|df_election_[tr]x)":[^,}]*' | sed 's/^/      /'; grep 'proto=pim6' "/tmp/$n.log" | head -20 | sed 's/^/      /'
 				else
-					echo "    [$n pimbd]"; P $n rpa list | sed 's/^/      /'; P $n group list | sed 's/^/      /'; tail -20 "/tmp/$n.log" "/tmp/$n.err" | sed 's/^/      /'
+					echo "    [$n pimbd]"; P $n rpa list | sed 's/^/      /'; P $n group list | sed 's/^/      /'; grep -iE 'dfe|neigh|dropped|malformed' "/tmp/$n.log" | head -60 | sed 's/^/      /'
 				fi
 			done
 			seen=$fail
