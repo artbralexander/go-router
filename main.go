@@ -44,8 +44,9 @@ type Router struct {
 	bfd        *BFD
 	pims       pimRunning // multicast instances (pim_unit.go)
 	pppoe      []*pppoeWorker
-	portMap    *pmServer // NAT: port mapping, under svcMu (portmap_run.go)
-	pppWake    wakeSet   // wakes the PPPoE default routes on interface events (pppoe_route.go)
+	portMap    *pmServer   // NAT: port mapping, under svcMu (portmap_run.go)
+	lisp       *lispRunner // router lisp, under svcMu (lisp_run.go)
+	pppWake    wakeSet     // wakes the PPPoE default routes on interface events (pppoe_route.go)
 	lldp       *LLDP
 	tftp       atomic.Pointer[tftpServer]   // services: read-only TFTP server (tftp.go)
 	cliHandler atomic.Pointer[http.Handler] // what the API socket serves, for CLI sessions inside the daemon (cli_host.go)
@@ -429,6 +430,9 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	}
 	if cfg.LANGuard == nil {
 		guardCleanupStale() // languard_linux.go
+	}
+	if cfg.LISP == nil || cfg.LISP.Shutdown {
+		lispCleanupStale() // lisp_dp_linux.go
 	}
 	tcCleanupStale(cfg) // mirroring, storm control, private VLANs, CDP and UDLD (tcprog_linux.go)
 	if runtime.GOOS == "linux" {
@@ -942,6 +946,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.ospfv3API(mux)      // router ospfv3: every instance, clear (cli_ospfv3.go)
 	r.dhcpAPI(mux)        // DHCP area: leases, pools, conflicts, statistics, relay, clear
 	r.fwAPI(mux, js)      // firewall (fw_api.go)
+	r.lispAPI(mux, js)    // router lisp (lisp_run.go)
 	r.portMapAPI(mux, js) // NAT: ip nat port-mapping (portmap_run.go)
 	r.tftpAPI(mux, js)    // services: tftp-server (tftp.go)
 	// services: sysctl (sysctl.go), ip forward-protocol (udp_forward.go)

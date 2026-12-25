@@ -58,6 +58,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/firewall-acceleration.md](docs/firewall-acceleration.md) | Extended access lists (`ip access-group`), and the optional nftables flowtable and XDP backends: eligibility, security properties, `show firewall acceleration`, measured results |
 | [docs/nat.md](docs/nat.md) | NAT operator guide: overload, multi-WAN, exemptions, port forwards and ranges, hairpin, NAT66, connection tracking timeouts, show and clear commands, troubleshooting |
 | [docs/port-mapping.md](docs/port-mapping.md) | Port mapping: LAN hosts open ports themselves with UPnP IGD, NAT-PMP and PCP (off by default): policy, limits, security, troubleshooting |
+| [docs/lisp.md](docs/lisp.md) | LISP (RFC 9300, 9301): sites whose addresses do not depend on their providers; xTR, proxies, map server and resolver, commands, security, troubleshooting |
 | [docs/cgnat.md](docs/cgnat.md) | Carrier-grade NAT: address pairing, port blocks, deterministic NAT, limits per subscriber, endpoint-independent mapping, logging |
 | [docs/ipv4-over-ipv6.md](docs/ipv4-over-ipv6.md) | IPv4 through an IPv6-only provider: 464XLAT customer side (CLAT), DS-Lite (B4), MAP-E and MAP-T |
 | [docs/nat64.md](docs/nat64.md) | Stateful NAT64 for IPv6-only networks, in VRFs too: configuration, the eBPF kernel fast path, troubleshooting |

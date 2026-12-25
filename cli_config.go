@@ -126,7 +126,8 @@ func (s *cfgSession) root() *cliNode {
 	if isAFMode(s.mode()) {
 		ch = append(ch, kw("exit-address-family", "Return to router configuration"))
 	}
-	switch s.mode() { // bgp_template.go
+	ch = append(ch, lispExitNodes(s.mode())...) // ios_lisp.go
+	switch s.mode() {                           // bgp_template.go
 	case modeBGPSessTmpl:
 		ch = append(ch, kw("exit-peer-session", "Exit from template configuration mode"))
 	case modeBGPPolTmpl:
@@ -254,6 +255,9 @@ func (s *cfgSession) handle(line string) (bool, error) {
 	}
 	if m := s.mode(); (m == modeBGPSessTmpl && strings.EqualFold(first, "exit-peer-session")) || (m == modeBGPPolTmpl && strings.EqualFold(first, "exit-peer-policy")) {
 		first = "exit" // bgp_template.go
+	}
+	if isLISPExit(s.mode(), first) { // ios_lisp.go
+		first = "exit"
 	}
 	word := ""
 	for _, w := range []string{"exit", "end", "do", "no"} {

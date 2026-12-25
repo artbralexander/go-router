@@ -655,6 +655,16 @@ BIRD, NBMA with BIRD, a virtual link to BIRD through an FRR transit router, key 
 one neighbor, and that no change loses an adjacency. `HOLD=1` keeps the container
 (`qa-ospf6parity`).
 
+## LISP lab
+
+`bash lab/lisp/verify.sh` (about 12 minutes, in your private Docker daemon after the lab image is
+built; suite `interop:lisp`) puts two bgprouter sites, one of Open Overlay Router and one of
+lispers.net on one underlay, and makes bgprouter, Open Overlay Router and lispers.net the map
+server in turn: registrations, requests, answers in both directions, packets both ways for IPv4 and
+IPv6 EIDs, instances in a VRF, proxies, probing, SMR, withdrawals and wrong keys. `bash lab/lisp/verify.sh oor` runs one of the parts `freertr` (its LISP
+tunnel), `ours`, `vrf`, `vpp` (VPP's LISP plugin as a site), `oor`, `lispers`. All peers are built from pinned source, which the first run downloads. `HOLD=1` keeps the container
+(`qa-lisp`); the daemons' files and logs are in `/run/NAME`.
+
 ## OSPF areas lab
 
 `bash lab/ospfareas/verify.sh` (about 5 minutes, in your private Docker daemon after the lab
@@ -1762,6 +1772,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A port forward works from the internet but not from the LAN | Configure `ip nat hairpin`. |
 | Programs find no gateway, or UPnP, NAT-PMP or PCP requests are refused | `show ip nat port-mapping statistics` (is the interface *listening*, and if not, why; is the access list there) and the log lines `port mapping refused ... reason=`; the table is in [port-mapping.md](port-mapping.md#troubleshooting) |
 | A port that a host opened with UPnP does not answer from the internet | `show ip nat port-mapping`: a line starting with `%` says when the outside address is private, so that another NAT is in front. Then the `ip access-group in` of the outside interface, and the host's own firewall |
+| A LISP site does not reach another | `show lisp` (is the map server *registered*?), then `lig EID`, which asks the mapping system; [lisp.md](lisp.md#troubleshooting) goes through the rest |
 | New subscribers have no connection with `ip nat settings mode cgn` | `show ip nat cgn`; the pool has no address or port block left ([cgnat.md](cgnat.md#troubleshooting)) |
 | New connections fail; the kernel logs `nf_conntrack: table full` | `show conntrack statistics`; raise `ip nat translation max-entries` or shorten the timeouts. |
 | The router logs `conntrack: kernel refused setting` | `/proc/sys` is read-only (container) or the setting exists only in the host's namespace (`nf_conntrack_max`); `show conntrack statistics` shows which. |

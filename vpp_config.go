@@ -408,6 +408,14 @@ func vppModeReasons(c *Config) map[string]string {
 			set(name, "mpls bgp forwarding: mpls forwarding backend "+b)
 		}
 	}
+	// LISP (lisp_dp.go): the ports of its locators and of its EIDs
+	if ts := lispPortTables(c); len(ts) > 0 {
+		for _, p := range v.Ports {
+			if ts[c.vrfOf(p.Name)] {
+				set(p.Name, "LISP (tunnels in the kernel)")
+			}
+		}
+	}
 	return out
 }
 

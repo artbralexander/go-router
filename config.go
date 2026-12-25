@@ -112,6 +112,7 @@ type Config struct {
 	TFTPServer *TFTPServerConfig `json:"tftp_server,omitempty"`  // services: read-only TFTP server (tftp.go)
 	Sysctls    []SysctlSetting   `json:"sysctls,omitempty"`      // services: sysctl NAME VALUE (sysctl.go)
 	PortMap    *PortMapConfig    `json:"port_mapping,omitempty"` // NAT: ip nat port-mapping (portmap.go)
+	LISP       *LISPConfig       `json:"lisp,omitempty"`         // router lisp (lisp_config.go)
 	// services: ip forward-protocol udp PORT (udp_forward.go)
 	UDPForwardPorts []int `json:"ip_forward_protocol_udp,omitempty"`
 
@@ -1022,6 +1023,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.CallHome.validate(); err != nil { // monitoring: alerts (callhome.go)
+		return err
+	}
+	if err := c.LISP.validate(c); err != nil { // lisp_config.go
 		return err
 	}
 	if err := c.Netconf.validate(); err != nil { // management: NETCONF (netconf.go)

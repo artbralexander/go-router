@@ -55,6 +55,8 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^snmp-server user \S+ \S+ v3 auth (?:md5|sha|sha-224|sha-256|sha-384|sha-512) (\S+)(?: priv aes 128 (\S+))?$`),
 	regexp.MustCompile(`^snmp-server host \S+ (?:vrf \S+ )?(?:traps|informs) version 2c (\S+)(?: udp-port \d+)?$`),
 	regexp.MustCompile(`^conntrack sync key (\S+)$`),                                                 // HA (ctsync.go)
+	regexp.MustCompile(`^etr map-server \S+ key (?:0 )?(\S+)(?: hash-function \S+)?$`),               // router lisp (ios_lisp.go)
+	regexp.MustCompile(`^authentication-key (?:0 )?(\S+)(?: hash-function \S+)?$`),                   // router lisp: a site
 	regexp.MustCompile(`^config sync key (\S+)$`),                                                    // HA (cfgsync.go)
 	regexp.MustCompile(`^standby (?:\d+ )?authentication md5 key-string (\S+)(?: timeout \d+)?$`),    // HSRP (ios_hsrp.go)
 	regexp.MustCompile(`^ip nhrp authentication (\S+)$`),                                             // tunnels (nhrp.go)
@@ -115,6 +117,8 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(EnableSecret{}):     {"Secret"},                       // roles
 	reflect.TypeOf(ParserView{}):       {"Secret"},                       // roles
 	reflect.TypeOf(HSRPGroup{}):        {"AuthKey"},                      // HSRP (hsrp.go)
+	reflect.TypeOf(LISPMapServer{}):    {"Key"},                          // router lisp (lisp_config.go)
+	reflect.TypeOf(LISPSite{}):         {"Key"},                          // router lisp
 
 	reflect.TypeOf(RadiusDynAuthor{}): {"Key"}, // AAA: dot1x_coa.go
 	reflect.TypeOf(RadiusDynClient{}): {"Key"},

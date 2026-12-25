@@ -380,3 +380,7 @@ func monotonicNS() int64                { return time.Now().UnixNano() }
 func makeSVI(string) (bool, error)      { return false, errNotLinux }
 
 func establishedTCP() []coppTCP { return nil } // copp_linux.go
+
+func lispKernelAddrs(string) map[string][]lispIfAddr { return nil } // lisp_linux.go
+func lispCleanupStale()                              {}
+func newLISPOps() lispOps                            { return nil }

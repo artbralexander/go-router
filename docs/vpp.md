@@ -278,6 +278,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | Flow export (`ip flow monitor`, `ipv6 flow monitor`) | the monitored port (the parent of a subinterface) | flow export reads the kernel's connection tracking (monitoring.md); VPP's flowprobe plugin is not used. SNMP and `/metrics` report VPP's own counters for VPP ports (`show interface` in VPP) |
 | `mpls ip` with a backend other than `vpp` | that port | the label table it uses is not VPP's |
 | L2VPN and EVPN over MPLS: an `xconnect`, a `bridge-domain` member or the `member` of a `vpws context`, when VPP cannot forward that service | the attachment circuit's port (the parent of `PORT.N`) | the reason names what VPP lacks: L2TPv3 (the kernel's sessions carry it), `control-word`, an Ethernet segment, an anycast gateway, a subinterface ([Ethernet over MPLS](#ethernet-over-mpls)) |
+| LISP: an instance with an `eid-table` | the ports in the locator table and in the EID tables (reason `LISP (tunnels in the kernel)`) | the map cache is an eBPF map on kernel devices ([lisp.md](lisp.md#forwarding)); VPP's LISP plugin gives packets without a mapping only to its own control plane |
 | VRRP group (`vrrp N address-family ...`) | its interface | advertisements and virtual addresses use the kernel's interface ([vrrp.md](vrrp.md)) |
 | HSRP group (`standby N ...`) | its interface | the same: messages, virtual MAC and addresses use the kernel's interface ([hsrp.md](hsrp.md)) |
 | A further WAN DHCP client (multi-WAN) | its interface | the DHCP client runs on the kernel's interface |
