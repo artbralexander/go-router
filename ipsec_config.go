@@ -93,6 +93,9 @@ type IKEProfile struct {
 	AuthorKind      string `json:"aaa_authorization_group,omitempty"` // eap, cert, psk
 	AuthorPolicy    string `json:"authorization_policy,omitempty"`
 	VirtualTemplate int    `json:"virtual_template,omitempty"`
+	AuthorUser      string `json:"aaa_authorization_user,omitempty"` // eap, cert, psk (vpn_user.go)
+	AcctKind        string `json:"aaa_accounting_kind,omitempty"`
+	AcctList        string `json:"aaa_accounting,omitempty"` // aaa accounting network list
 }
 
 type TransformSet struct {
@@ -862,7 +865,7 @@ func ipsecWarnings(c *Config) []string {
 			}
 		}
 	}
-	return append(out, c.IPsec.cryptoMapWarnings()...)
+	return append(append(out, warnUserAccess(c)...), c.IPsec.cryptoMapWarnings()...)
 }
 
 // ipsecSourceIface says whether a tunnel source names an interface of the configuration

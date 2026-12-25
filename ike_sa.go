@@ -63,7 +63,11 @@ type ikeEnv struct {
 	Changed func(tunnel string)
 	// EAP begins a conversation with a client of a Virtual-Template (ike_access.go).
 	EAP func(eapPeer) eapSession
-	Log *slog.Logger
+	// Account takes an accounting record of a client, Hosts the clients' addresses that
+	// need routes (vpn_acct.go, vpn_user.go). Both are called with the engine's lock held.
+	Account func(vpnRecord)
+	Hosts   func([]accessRoute)
+	Log     *slog.Logger
 }
 
 // ikeIDMatch is one "match identity remote" line.
@@ -308,6 +312,8 @@ type ikeEngine struct {
 	mapsAt time.Time
 	mapErr string
 
+	hosts []accessRoute // told to env.Hosts
+
 	contactRecent time.Duration // see welcome; 0 in tests: a peer that obeys at once
 }
 
@@ -379,6 +385,7 @@ func connKey(c ikeConnConf) string {
 func (e *ikeEngine) Configure(list []ikeConnConf, g ikeGlobals) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	defer e.syncHosts()
 	e.glob = g
 	now := e.env.Now()
 	want := map[string]bool{}
@@ -388,6 +395,7 @@ func (e *ikeEngine) Configure(list []ikeConnConf, g ikeGlobals) {
 		old := e.conns[c.Name]
 		if old != nil && old.key == key {
 			old.conf.Access = c.Access // names of a Virtual-Template: for the next client
+			e.moveClients(old)
 			if old.conf.Life != c.Life {
 				old.conf = c
 				old.newLife()
@@ -404,11 +412,11 @@ func (e *ikeEngine) Configure(list []ikeConnConf, g ikeGlobals) {
 		if old != nil {
 			for name, o := range e.conns {
 				if o.tmpl == old {
-					e.dropConn(o, "configuration changed")
+					e.dropConn(o, ikeWhyReconfigured)
 					delete(e.conns, name)
 				}
 			}
-			e.dropConn(old, "configuration changed")
+			e.dropConn(old, ikeWhyReconfigured)
 			n.peers = old.peers
 		}
 		if c.GRE {
@@ -419,11 +427,11 @@ func (e *ikeEngine) Configure(list []ikeConnConf, g ikeGlobals) {
 	for name, c := range e.conns {
 		if c.tmpl != nil {
 			if !want[c.tmpl.conf.Name] || e.conns[c.tmpl.conf.Name] != c.tmpl && e.conns[c.tmpl.conf.Name] != nil {
-				e.dropConn(c, "tunnel removed")
+				e.dropConn(c, ikeWhyRemoved)
 				delete(e.conns, name)
 			}
 		} else if !want[name] {
-			e.dropConn(c, "tunnel removed")
+			e.dropConn(c, ikeWhyRemoved)
 			delete(e.conns, name)
 		}
 	}
@@ -466,7 +474,7 @@ func (e *ikeEngine) Shutdown() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for name, c := range e.conns {
-		e.dropConn(c, "router stopping")
+		e.dropConn(c, ikeWhyStopping)
 		delete(e.conns, name)
 	}
 	e.reap(func(doomedSA) bool { return true })
@@ -478,7 +486,7 @@ func (e *ikeEngine) reap(which func(doomedSA) bool) {
 		if !which(d) {
 			return false
 		}
-		_ = e.env.Kernel.DelSA(d.dst, d.spi)
+		e.delSA(d.conn, d.dst, d.spi, d.out)
 		return true
 	})
 }
@@ -501,7 +509,7 @@ func (e *ikeEngine) Clear(name string, childOnly bool) bool {
 					sa.closeChild(ch, "cleared")
 				}
 			} else if !childOnly {
-				sa.close("cleared")
+				sa.close(ikeWhyCleared)
 			}
 		}
 	}
@@ -527,6 +535,7 @@ func (e *ikeEngine) Tick() {
 		m.tick(now)
 	}
 	defer e.syncMaps(now, false)
+	defer e.syncHosts()
 	for name, c := range e.conns {
 		for _, sa := range slices.Clone(c.sas) {
 			sa.tick(now)
@@ -542,7 +551,7 @@ func (e *ikeEngine) tickConn(c *ikeConn, now time.Time) {
 	if c.conf.Disabled {
 		for _, sa := range slices.Clone(c.sas) {
 			sa.goodbye()
-			sa.kill("shutdown")
+			sa.kill(ikeWhyShut)
 		}
 		e.reap(func(d doomedSA) bool { return d.conn == c })
 		return
@@ -733,7 +742,7 @@ func (sa *ikeSA) unanswered() {
 			defer c.cmap.peerFailed(c)
 		}
 	}
-	sa.kill("no answer")
+	sa.kill(ikeWhyNoAnswer)
 }
 
 // ---------------------------------------------------------------- sending
@@ -835,6 +844,7 @@ func (sa *ikeSA) close(why string) {
 	}
 	sa.state = saClosing
 	sa.tasks = []*ikeTask{{kind: taskDeleteIKE}}
+	sa.e.clientDown(sa.conn, why)
 	sa.pump(sa.e.env.Now())
 }
 
@@ -862,6 +872,7 @@ func (sa *ikeSA) kill(why string) {
 	sa.in, sa.out = nil, nil
 	delete(sa.e.sas, sa.ourSPI())
 	sa.conn.sas = slices.DeleteFunc(sa.conn.sas, func(x *ikeSA) bool { return x == sa })
+	sa.e.clientDown(sa.conn, why)
 	sa.e.syncPolicies(sa.conn)
 }
 
@@ -1674,6 +1685,9 @@ func (sa *ikeSA) welcome(ps []ikePayload, ns ikeNotifies, out []ikePayload, repl
 		sa.installOut(child)
 	}
 	reply(append(out, cps...))
+	if c.client != nil {
+		sa.e.clientUp(c)
+	}
 	sa.settleDuplicates()
 }
 
@@ -1772,7 +1786,7 @@ func (sa *ikeSA) deletedByPeer() {
 		sa.successor = nil
 	}
 	up := sa.state == saUp && !sa.othersUp()
-	sa.kill("deleted by the peer")
+	sa.kill(ikeWhyDeleted)
 	if up {
 		c.lastErr, c.errAt = "the peer deleted the IKE SA", sa.e.env.Now()
 		// not at once: a peer that shuts down answers nothing, one that has just

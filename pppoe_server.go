@@ -38,6 +38,7 @@ import (
 type PPPUser struct {
 	Name     string `json:"name"`
 	Password string `json:"password"`
+	AttrList string `json:"aaa_attribute_list,omitempty"` // for VPN clients (vpn_user.go)
 }
 
 // IPPool is "ip local pool NAME FIRST [LAST]".
@@ -144,6 +145,9 @@ func validatePPPServer(c *Config) error {
 			return fmt.Errorf("username %q: invalid or duplicate PPP user", u.Name)
 		}
 		seen[u.Name] = true
+		if u.Password == "" && u.AttrList != "" {
+			continue // no login, only attributes
+		}
 		if !pppSecretRE.MatchString(u.Password) || u.Password == redacted {
 			return fmt.Errorf("username %s password: 1-128 printable characters without blanks, quotes or backslashes", u.Name)
 		}
@@ -219,6 +223,9 @@ func pppSecretsBlock(users []PPPUser) string {
 	var b strings.Builder
 	b.WriteString(pppSecretsBegin + "\n")
 	for _, u := range users {
+		if u.Password == "" {
+			continue
+		}
 		fmt.Fprintf(&b, "%s * \"%s\" *\n", u.Name, u.Password)
 	}
 	b.WriteString(pppSecretsEnd + "\n")
@@ -339,7 +346,7 @@ func addPPPServerGrammar(g map[string]*cliNode) {
 		}
 		u.children[0].children = append(u.children[0].children, kw("password", "PPP password (CHAP, PAP) for the PPPoE server; not a login",
 			kw("0", "The password follows unencrypted", param("WORD", "The password").set(set).key(2)),
-			param("WORD", "The password").set(set).key(2)))
+			param("WORD", "The password").set(set).key(2)), userAttrNode())
 	}
 	// ip local pool NAME FIRST [LAST]
 	for _, n := range g[modeGlobal].children {
@@ -404,7 +411,12 @@ func renderPPPServer(c *Config, w func(int, string, ...any), sep func()) {
 		}
 	}
 	for _, u := range c.PPPUsers {
-		w(0, "username %s password 0 %s", u.Name, u.Password)
+		if u.Password != "" {
+			w(0, "username %s password 0 %s", u.Name, u.Password)
+		}
+		if u.AttrList != "" {
+			w(0, "username %s aaa attribute list %s", u.Name, u.AttrList)
+		}
 	}
 	if len(c.IPLocalPools)+len(c.PPPUsers) > 0 {
 		sep()

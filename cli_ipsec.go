@@ -220,6 +220,12 @@ func (c *cliCtx) showCryptoSession() error {
 		if !t.Until.IsZero() {
 			fmt.Fprintf(c.out, "Session ends in: %s\n", c.span(t.Until))
 		}
+		if t.Idle != 0 {
+			fmt.Fprintf(c.out, "Idle timeout: %d s\n", t.Idle)
+		}
+		if t.Session != "" {
+			fmt.Fprintf(c.out, "Accounting session: %s\n", t.Session)
+		}
 		for _, s := range t.IKE {
 			if s.RemoteID != "" {
 				fmt.Fprintf(c.out, "  Phase1_id: %s\n", s.RemoteID)
@@ -234,6 +240,9 @@ func (c *cliCtx) showCryptoSession() error {
 			fmt.Fprintf(c.out, "  Last error: %s (%s ago)\n", t.Error, c.since(t.ErrorAt))
 		}
 		fmt.Fprintln(c.out)
+	}
+	if a := st.Accounting; a != nil {
+		fmt.Fprintf(c.out, "Accounting records: %d sent, %d waiting, %d lost\n", a.Sent, a.Waiting, a.Lost)
 	}
 	return nil
 }

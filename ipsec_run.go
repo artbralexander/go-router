@@ -452,6 +452,7 @@ type ipsecRunner struct {
 	info   map[string][2]string // profile, inside VRF
 	pools  accessRoutes         // to the clients of Virtual-Templates (ipsec_access.go)
 	wake   chan struct{}
+	acct   *vpnAcct // records of VPN clients (vpn_acct.go)
 	mtu    map[string]int
 	// guards that may go early (ipsec_guard.go)
 	tables   map[uint32]string // routing table -> VRF
@@ -467,6 +468,8 @@ func newIPsecRunner(k ipsecKernel, closeKernel func()) *ipsecRunner {
 		wake: make(chan struct{}, 1), pools: accessRoutes{ifindex: ifindexOf}}
 	x.engine = newIKEEngine(ikeEnv{Now: time.Now, Rand: rand.Reader, Send: x.send, Local: x.local, Kernel: k, Changed: nhrpWake,
 		Log: slog.With("proto", "ikev2")})
+	x.acct = newVPNAcct(func() *aaaEngine { return aaaRT.engine() })
+	x.engine.env.Account, x.engine.env.Hosts = x.acct.Account, x.pools.setHosts
 	return x
 }
 
@@ -741,6 +744,9 @@ func (x *ipsecRunner) loop(ctx context.Context) error {
 func (x *ipsecRunner) status() IPsecStatus {
 	st := IPsecStatus{}
 	st.Tunnels, st.Stats = x.engine.Status()
+	if a := x.acct.status(); a != (VPNAcctStatus{}) {
+		st.Accounting = &a
+	}
 	if x.binder != nil {
 		x.mu.Lock()
 		vrfs := x.vrfs
@@ -825,6 +831,7 @@ func (r *Router) ipsecUnit() *unit {
 		r.onStop("ipsec", func() {
 			r.st.ipsec.Store(nil)
 			x.engine.Shutdown()
+			x.acct.drain(vpnAcctDrain)
 			x.stopMaps()
 			if ipsecKept.Load() == nil { // else guards and interfaces stay
 				x.pools.set(nil, nil)
