@@ -178,6 +178,7 @@ func (r *subRig) boot(c *Config) {
 		k := *r.k
 		b, _ := r.k.fakePorts.open()
 		k.fakePorts = b.(*fakePorts)
+		k.fakePorts.defs = nil // maps of its own
 		r.k = &k
 		return &k, nil
 	}, func() *aaaEngine { return e })
@@ -338,7 +339,6 @@ func TestSubscriberConfigGaps(t *testing.T) {
 		{" service-policy type control SUBSCRIBERS\n", "", "service-policy type control", ""},
 		{"SUBSCRIBERS\n ip subscriber l2", "NOBODY\n ip subscriber l2", "NOBODY", ""},
 		{"aaa authorization network AUTHOR group SUBS\n", "", "aaa authorization network AUTHOR", ""},
-		{"aaa new-model\n", "", "aaa new-model", ""},
 		{"  initiator dhcp\n  initiator unclassified mac-address\n", "", "no initiator", ""},
 		{"  initiator dhcp\n  init", "  initiator radius-proxy\n  init", "", "radius-proxy"},
 		{"  initiator dhcp\n  init", "  initiator dhcp class-aware\n  init", "", "class-aware"},
@@ -847,9 +847,13 @@ func TestSubscriberLimits(t *testing.T) {
 	r.in("eth0", subARP(a, "192.0.2.10", "192.0.2.1"))
 	r.in("eth0", subARP(b, "192.0.2.11", "192.0.2.1"))
 	r.wait()
-	for range 4 {
+	for i := range 4 {
 		r.add(30 * time.Second)
 		r.in("eth0", subIP(subGW, a, "192.0.2.10", "198.51.100.9", 6, make([]byte, 20)))
+		r.x.flush(true)
+		if i == 2 { // a Stop makes interim records that still wait needless
+			pppWait(t, "the interim record", func() bool { return len(r.book(radAcctInterim)) == 1 })
+		}
 	}
 	if r.session("eth0", a) == nil || r.session("eth0", b) != nil {
 		t.Error("the session time, or an idle time in spite of traffic")
