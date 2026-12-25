@@ -857,6 +857,7 @@ type session struct {
 
 	writeMu sync.Mutex
 	sent    sentStamp // the last message that was written (evpn_lease.go)
+	heard   evHeard   // evpn_lease.go
 	qmu     sync.Mutex
 	queue   [][]byte
 	qbytes  int  // bytes in queue; guarded by qmu
@@ -1170,6 +1171,7 @@ func (s *session) run() error {
 		if err != nil {
 			return s.fail(err)
 		}
+		s.heard.any.Store(true)
 		switch typ {
 		case bgpKeepalive:
 		case bgpUpdate:

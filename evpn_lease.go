@@ -176,17 +176,30 @@ func (b *BGP) leaseLast() (out []leaseLast) {
 	return out
 }
 
-// speaksEVPN: a session that carries EVPN routes is up.
+// evHeard is what a session has received since it came up.
+type evHeard struct{ any, eor atomic.Bool }
+
+// speaksEVPN: sessions that carry EVPN routes are up, and have delivered them. That a session
+// is established proves little: right after a restart the kernel still has the routes of
+// before, TCP works for a moment, and the neighbor, whose IGP has dropped this router, never
+// says another word. So the End-of-RIB must have come, or from a neighbor that sends none,
+// or is itself restarting and holds it back, at least one message.
 func (b *BGP) speaksEVPN() bool {
+	up := false
 	for _, p := range b.peerMap() {
 		p.mu.Lock()
 		s := p.est
 		p.mu.Unlock()
-		if s != nil && s.families[famEVPN] {
-			return true
+		if s == nil || !s.families[famEVPN] {
+			continue
 		}
+		owes := s.grPeer && (s.grRecv == nil || !s.grRecv.GRRestarted)
+		if !s.heard.any.Load() || owes && !s.heard.eor.Load() {
+			return false
+		}
+		up = true
 	}
-	return false
+	return up
 }
 
 // Caller holds b.mu, as with all that follow.
@@ -330,7 +343,7 @@ func (m *evpnMH) lapsed(now time.Time, old *leaseEnd) {
 	// Also if no other VTEP is known now: BGP may have noticed first that its session is gone,
 	// and dropped the routes of the one that has taken over.
 	for _, s := range m.segs {
-		s.doubt = mhDoubt{max(s.Wait, 1), now, now.Add(doubtMax)}
+		s.doubt = mhDoubt{max(s.Wait, 1), now, now, now.Add(doubtMax)}
 		if !s.Single {
 			// The server spreads its frames over all VTEPs of the segment, also to one that
 			// has lost its sessions and with them its routes. As after a start, it gets the
@@ -341,13 +354,13 @@ func (m *evpnMH) lapsed(now time.Time, old *leaseEnd) {
 }
 
 // mhDoubt is a time in which this router does not know what the other VTEPs do: they may have
-// taken over while it stood still, or it has just started. A segment takes part again as if it had just come up, once BGP has been up for the
-// wait time: a session that is still there after it is one that the neighbor did not end,
+// taken over while it stood still, or it has just started. A segment takes part again as if it
+// had just come up, once BGP and the IGP have been up for the wait time (speaks): a session that is still there after it is one that the neighbor did not end,
 // or a new one with its routes. Two VTEPs that both stood still, on one hypervisor say, are not
 // kept waiting for long if there is no session.
 type mhDoubt struct {
-	wait      int // seconds
-	from, lim time.Time
+	wait             int // seconds
+	since, from, lim time.Time
 }
 
 // joinAfterBGP: the start-up delay is a guess of how long BGP takes. A segment that comes
@@ -358,14 +371,108 @@ func (m *evpnMH) joinAfterBGP(after time.Time) {
 	for _, s := range m.segs {
 		wait = max(wait, s.Wait)
 	}
-	m.still = mhDoubt{wait, m.e.now(), after.Add(doubtMax)}
+	now := m.e.now()
+	m.still = mhDoubt{wait, now, now, after.Add(doubtMax)}
+}
+
+// adjacent tells whether an IGP that has interfaces to speak on has a neighbor that it heard
+// after since. The kernel's routes of before a restart carry this router's BGP sessions, but
+// the others have no route back to its address until the IGP is up: they do not count it as a
+// VTEP, and would go on forwarding beside it. used: there is such an interface.
+func (o *OSPF) adjacent(since time.Time) (used, ok bool) {
+	for _, i := range o.ifaces {
+		if i.passive || i.sham != nil {
+			continue
+		}
+		used = true
+		for _, n := range i.nbrs {
+			ok = ok || n.state == nbrFull && n.last.After(since)
+		}
+	}
+	return used, ok
+}
+
+func (o *OSPF6) adjacent(since time.Time) (used, ok bool) {
+	for _, i := range o.ifaces {
+		if i.passive || i.virtual() {
+			continue
+		}
+		used = true
+		for _, n := range i.nbrs {
+			ok = ok || n.state == nbrFull && n.last.After(since)
+		}
+	}
+	return used, ok
+}
+
+func (s *ISIS) adjacent(since time.Time) (used, ok bool) {
+	for _, c := range s.circuits {
+		if c.passive {
+			continue
+		}
+		used = true
+		for _, a := range c.adjs {
+			ok = ok || a.state == adjUp && a.last.After(since)
+		}
+	}
+	return used, ok
+}
+
+// igpReady returns a function that tells whether one of the IGPs has a neighbor, or none is
+// in use. One that is busy has the answer of before.
+func (r *Router) igpReady() func(since time.Time) bool {
+	type answer struct{ used, ok bool }
+	last := map[string]answer{}
+	return func(since time.Time) bool {
+		ask := func(name string, mu interface {
+			TryLock() bool
+			Unlock()
+		}, f func(time.Time) (bool, bool)) {
+			if mu.TryLock() {
+				used, ok := f(since)
+				mu.Unlock()
+				last[name] = answer{used, ok}
+			}
+		}
+		if o := r.ospf; o != nil {
+			ask("ospf", &o.mu, o.adjacent)
+		} else {
+			delete(last, "ospf")
+		}
+		for name, o := range map[string]*OSPF6{"ospfv3": r.ospf6, "ospfv3 ipv4": r.ospf6v4} {
+			if o != nil {
+				ask(name, &o.mu, o.adjacent)
+			} else {
+				delete(last, name)
+			}
+		}
+		if s := r.isis; s != nil {
+			ask("isis", &s.mu, s.adjacent)
+		} else {
+			delete(last, "isis")
+		}
+		used := false
+		for _, a := range last {
+			if a.ok {
+				return true
+			}
+			used = used || a.used
+		}
+		return !used
+	}
+}
+
+// speaksVXLAN tells whether the other VTEPs and this one know of each other by now.
+func (r *Router) speaksVXLAN() func(since time.Time) bool {
+	igp := r.igpReady()
+	return func(since time.Time) bool { return r.bgp.speaksEVPN() && igp(since) }
 }
 
 // speaksMPLS: with labels it takes a label switched path too, and LDP comes up after the IGP.
 // An LDP that is busy has the answer of before.
-func (r *Router) speaksMPLS() func() bool {
-	last := false
-	return func() bool {
+func (r *Router) speaksMPLS() func(since time.Time) bool {
+	last, igp := false, r.igpReady()
+	return func(since time.Time) bool {
 		if l := r.ldp; l == nil {
 			last = true // the labels come from BGP
 		} else if l.mu.TryLock() {
@@ -375,7 +482,7 @@ func (r *Router) speaksMPLS() func() bool {
 			}
 			l.mu.Unlock()
 		}
-		return last && r.bgp.speaksEVPN()
+		return last && r.bgp.speaksEVPN() && igp(since)
 	}
 }
 
@@ -383,7 +490,7 @@ func (d *mhDoubt) waits(m *evpnMH, now time.Time, at func(time.Time)) bool {
 	if d.lim.IsZero() {
 		return false
 	}
-	if now.Before(d.lim) && !m.speaks() {
+	if now.Before(d.lim) && !m.speaks(d.since) {
 		d.from = now
 	}
 	end := d.from.Add(time.Duration(d.wait) * time.Second)

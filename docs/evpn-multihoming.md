@@ -168,9 +168,19 @@ it has routes, and the server would send into a hole. So the member links stay d
 left. When the daemon stops and another VTEP can serve the segment, it takes the links
 down first, before it closes its BGP sessions. This is also so when BGP restarts
 gracefully: the devices of EVPN do not outlive the daemon, unlike the kernel's routes. A
-short `delay-restore` speeds up the return. If it ends before a BGP session with EVPN has been up for
-`df-election wait-time` (over MPLS, an LDP session too), the links stay down until then, but
-at most a minute more: a VTEP without any session serves its site in the end. `delay-restore time 0` turns both off.
+short `delay-restore` speeds up the return. If it ends before the VTEPs can know of each other,
+the links stay down until that has been so for `df-election wait-time`, but at most a minute more: a
+VTEP without any session serves its site in the end. It takes:
+
+- a BGP session with EVPN, and on every such session the End-of-RIB, or at least one message from a
+  neighbor without graceful restart. An established session alone is no proof: after a restart it can
+  come up over routes that are still in the kernel while the neighbor cannot answer;
+- a neighbor of OSPF, OSPFv3 or IS-IS (one is enough), if one of them runs in the default table with
+  an interface that is not passive. Without it the others have no route to this VTEP, and do not count it;
+- over MPLS, an LDP session if LDP has interfaces.
+
+So a VTEP whose IGP has no neighbor at all, because it runs only towards hosts for example, waits the
+minute at each start: make such interfaces passive. `delay-restore time 0` turns all of this off.
 
 ### When the daemon dies or stands still
 
@@ -201,10 +211,10 @@ If this daemon stood still, its ports would stop forwarding for the segments in 
 
 After such a pause the ports are not simply opened again, because another VTEP may have the role by now.
 The log says `ethernet segments: this router stood still, its ports stopped forwarding for them`, and
-the router takes part in the election again as if it had just come up, once a BGP session that carries
-EVPN has been up for `df-election wait-time` (after a minute also without one, for VTEPs that all
+the router takes part in the election again as if it had just come up, once BGP and the IGP have been
+up for `df-election wait-time`, as after a start; the IGP's neighbor must have been heard again (after a minute also without one, for VTEPs that all
 stood still together). The links of an all-active segment are down until then, as after a start
-(`waiting until the BGP session with EVPN routes has been up` in `show evpn es`), because the server would send a part
+(`waiting until BGP with EVPN routes and the IGP have been up` in `show evpn es`), because the server would send a part
 of its frames to a router that has no routes.
 
 What follows from this:

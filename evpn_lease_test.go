@@ -83,9 +83,6 @@ func TestEVPNLeaseWatch(t *testing.T) {
 		}
 	}
 	near(75500*time.Millisecond, "BGP")
-	if !b.speaksEVPN() {
-		t.Error("the session carries EVPN")
-	}
 	o := w.r.ospf
 	i := &ospfIface{helloAt: now.Add(4 * time.Second), nbrs: map[netip.Addr]*ospfNbr{ip("192.0.2.9"): {}}}
 	i.ifc = &ifaceInfo{Name: "eth0"}
@@ -151,7 +148,7 @@ func TestEVPNSingleActiveFrozen(t *testing.T) {
 			b := r.nodes[vB]
 			sent, session := r.clock, true
 			b.e.mh.watch = func(time.Time) leaseEnd { return leaseEnd{sent.Add(c.hold * 19 / 20), "test"} }
-			b.e.mh.speaks = func() bool { return session }
+			b.e.mh.speaks = func(time.Time) bool { return session }
 			steps := func(d time.Duration) {
 				t.Helper()
 				for ; d > 0; d -= 50 * time.Millisecond {
@@ -199,13 +196,80 @@ func TestEVPNSingleActiveFrozen(t *testing.T) {
 	}
 }
 
+// A session that is established has not delivered anything yet: after a restart it can come up
+// over the routes that the kernel still has, while the neighbor cannot answer any more.
+func TestEVPNSpeaks(t *testing.T) {
+	b, se, _ := policyBGP(t, nil, NeighborConfig{})
+	b.peers = map[netip.Addr]*Peer{se.peer.addr: se.peer}
+	s := &session{peer: se.peer, hold: 90 * time.Second, families: map[afiSafi]bool{famEVPN: true}, grPeer: true, grRecv: &bgpOpenMsg{}}
+	want := func(step string, want bool) {
+		t.Helper()
+		if got := b.speaksEVPN(); got != want {
+			t.Errorf("%s: %v, want %v", step, got, want)
+		}
+	}
+	se.peer.est = nil
+	want("no session", false)
+	se.peer.est = s
+	want("established", false)
+	s.heard.any.Store(true)
+	want("a message, no End-of-RIB", false)
+	s.grRecv.GRRestarted = true
+	want("the neighbor is restarting too and holds it back", true)
+	s.grRecv.GRRestarted = false
+	b.mu.Lock()
+	b.grEOR(s, famIPv4)
+	b.mu.Unlock()
+	want("End-of-RIB of another family", false)
+	b.mu.Lock()
+	b.grEOR(s, famEVPN)
+	b.mu.Unlock()
+	want("End-of-RIB", true)
+	se.peer.est = &session{peer: se.peer, families: map[afiSafi]bool{famIPv4: true}}
+	want("no EVPN on it", false)
+
+	// the others need a way back to this router
+	now := time.Now()
+	o := &OSPF{cfg: &OSPFConfig{}}
+	r := &Router{bgp: b, ospf: o}
+	se.peer.est = s
+	n := &ospfNbr{state: nbrFull, last: now.Add(-time.Second)}
+	speaks := r.speaksVXLAN()
+	igp := func(step string, want bool) {
+		t.Helper()
+		if got := speaks(now); got != want {
+			t.Errorf("%s: %v, want %v", step, got, want)
+		}
+	}
+	igp("OSPF without interfaces", true)
+	o.ifaces = []*ospfIface{{passive: true}}
+	igp("a passive interface only", true)
+	i := &ospfIface{nbrs: map[netip.Addr]*ospfNbr{}}
+	o.ifaces = append(o.ifaces, i)
+	igp("no neighbor", false)
+	i.nbrs[ip("192.0.2.9")] = n
+	igp("a neighbor from before the daemon stood still", false)
+	n.last = now.Add(time.Second)
+	igp("its next hello", true)
+	n.state = nbrLoading
+	igp("still loading", false)
+	o.mu.Lock()
+	n.state = nbrFull
+	igp("busy", false)
+	o.mu.Unlock()
+	igp("full", true)
+	n.state = nbrLoading
+	r.isis = &ISIS{circuits: []*isisCircuit{{adjs: []*isisAdj{{state: adjUp, last: now.Add(time.Second)}}}}}
+	igp("IS-IS has a neighbor", true)
+}
+
 // Two VTEPs that stood still together, as on one hypervisor, serve the site again soon.
 func TestEVPNBothFrozen(t *testing.T) {
 	r := newMHRig(t, []string{vA, vB}, map[string]mhSegPlan{vA: oneSeg(100), vB: oneSeg(200)})
 	r.pass(4 * time.Second)
 	for _, n := range r.nodes {
 		n.e.mh.watch = func(now time.Time) leaseEnd { return leaseEnd{now.Add(855 * time.Millisecond), "test"} }
-		n.e.mh.speaks = func() bool { return true }
+		n.e.mh.speaks = func(time.Time) bool { return true }
 		n.e.mh.renew(r.clock)
 	}
 	r.clock = r.clock.Add(5 * time.Second)
@@ -233,7 +297,7 @@ func TestEVPNAllActiveFrozen(t *testing.T) {
 	}
 	b.e.mh.watch = func(now time.Time) leaseEnd { return leaseEnd{now.Add(time.Second), "test"} }
 	session := true
-	b.e.mh.speaks = func() bool { return session }
+	b.e.mh.speaks = func(time.Time) bool { return session }
 	b.e.mh.renew(r.clock)
 	r.clock = r.clock.Add(3 * time.Second)
 	b.e.mh.renew(r.clock)

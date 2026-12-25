@@ -157,7 +157,7 @@ type evpnMH struct {
 	blockErr string
 	// the lease (evpn_lease.go): watch says when the neighbors may give this router up
 	watch    func(time.Time) leaseEnd
-	speaks   func() bool // a BGP session with EVPN is up
+	speaks   func(since time.Time) bool // the routes of the others are here, and ours can be there
 	leaseEnd atomic.Pointer[leaseEnd]
 	leaseBad bool
 	hasSegs  atomic.Bool
@@ -185,7 +185,7 @@ func newEVPNMH(e *EVPN) *evpnMH {
 		dirty: map[esiID]bool{}, marks: map[netip.Addr]uint32{}, uplinks: map[string]bool{}, learnOff: map[uint32]bool{},
 		wake: make(chan struct{}, 1), member: &mhLinks, linkUp: sysLinkUp, lacpUp: sysLACPUp}
 	m.dp, _ = e.dp.(mhDataplane)
-	m.speaks = func() bool { return e.bgp.speaksEVPN() }
+	m.speaks = func(time.Time) bool { return e.bgp.speaksEVPN() }
 	m.plan = mhPlan{Delay: mhDelayDefault, Hold: mhHoldDefault, Aging: 300}
 	return m
 }
@@ -529,7 +529,7 @@ func (m *evpnMH) links() (next time.Duration) {
 		why = "start-up delay"
 		at(until)
 	case still:
-		why = "waiting until the BGP session with EVPN routes has been up for the wait time"
+		why = "waiting until BGP with EVPN routes and the IGP have been up for the wait time"
 	}
 	m.holdLinks(why)
 	for _, s := range m.segs {
