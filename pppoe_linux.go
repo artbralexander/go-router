@@ -23,6 +23,10 @@ func kernelPPPoE() string {
 }
 
 func (p PPPoEConfig) command(pppd, options string) []string {
+	if p.relay != "" { // sessions go to an L2TP network server; the addresses are never used
+		args := []string{"pppoe-server", "-F", "-k", "-g", "pppoe.so", "-q", p.relay, "-I", p.Interface, "-O", "/dev/null", "-L", "192.0.0.8", "-N", strconv.Itoa(pppPoolMax)}
+		return append(args, p.serverArgs(options)...)
+	}
 	if p.Role == "server" {
 		args := []string{"pppoe-server", "-F", "-k", "-g", "pppoe.so",
 			"-q", pppd, "-I", p.Interface, "-O", options,

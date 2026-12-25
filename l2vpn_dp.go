@@ -52,6 +52,7 @@ type l2Dataplane interface {
 
 // l2PWPlan is one pseudowire's forwarding state.
 type l2PWPlan struct {
+	VPP  bool   // VPP carries it (vpp_l2_dp.go)
 	Name string // l2pw<N>, or the pw-ether interface when Local
 	// Local: the pseudowire ends in the router. Name is a pw-ether interface, the
 	// inner end of a pair made by the pw-ether unit; Name+"o" is the outer end.
@@ -77,16 +78,28 @@ type l2PWPlan struct {
 }
 
 type l2BridgePlan struct {
+	VPP        bool // VPP has it
 	Routed     bool // the router has an interface on it (evpn_mpls_l3.go)
 	ID         int
 	Interfaces []string
-	Aging      int // seconds
+	Aging      int     // seconds
+	MAC        [6]byte // of the interface, unless it has one; zero: any
 }
 
 // l2PWCounters are a pseudowire's packet counters, from the eBPF maps.
 type l2PWCounters struct {
 	TxPackets, TxBytes, TxNoNeigh, TxDropped uint64
 	RxPackets, RxBytes, RxDropped            uint64
+	// NoTx: VPP forwards it, which does not count what it sends into a pseudowire
+	NoTx bool `json:"tx_not_counted,omitempty"`
+}
+
+// sent is a counter of what was sent, as text.
+func (c *l2PWCounters) sent(n uint64) string {
+	if c.NoTx {
+		return "(not counted by VPP)"
+	}
+	return fmt.Sprint(n)
 }
 
 // L2VPNMAC is a learned MAC address of a bridge domain.

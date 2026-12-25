@@ -91,7 +91,7 @@ func newAAAEngine(c *Config, mu *sync.Mutex, stats map[string]*aaaServerStats, f
 	e := &aaaEngine{cfg: c.AAA, full: c, nas: orStr(c.Hostname, "bgprouter"), now: time.Now, dial: aaaDial,
 		mu: mu, stats: stats, fails: fails}
 	e.localAuth = func(user, pass string) (int, bool, bool) {
-		w := c.Web
+		w := c.loginUsers()
 		if w == nil {
 			return 0, false, false
 		}

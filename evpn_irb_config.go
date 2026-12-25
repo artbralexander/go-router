@@ -128,7 +128,7 @@ func planIRB(c *Config) irbPlan {
 		}
 		if v.VRF != "" {
 			if j := slices.IndexFunc(c.VRFs, func(x VRFConfig) bool { return x.Name == v.VRF }); j >= 0 && c.VRFs[j].VNI != 0 {
-				if vp, err := c.VRFs[j].params(j, c.BGP.ASN, c.routerID); err == nil {
+				if vp, err := c.VRFs[j].params(c.BGP.ASN, c.routerID); err == nil {
 					v.L3VNI, v.L3RT = c.VRFs[j].VNI, vp.evpnExportRT
 				}
 			}
@@ -327,8 +327,9 @@ func wantSVIs(c *Config) (out []sviWant) {
 	if c.EVPN == nil || c.BGP == nil {
 		return nil
 	}
+	mirrors := vppL2Mirrors(c) // VPP makes them as well
 	for _, ic := range c.Interfaces {
-		if evi := c.eviOfBridge(ic.Name); evi != 0 {
+		if evi := c.eviOfBridge(ic.Name); evi != 0 && !slices.Contains(mirrors, ic.Name) {
 			gw, _ := c.anycastGateway(ic)
 			out = append(out, sviWant{evi, ic.Name, gw})
 		}

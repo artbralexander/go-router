@@ -411,7 +411,7 @@ func (r *Router) babelUnit(vrf string) *unit {
 			}
 			table := uint32(rtTableMain)
 			if vrf != "" {
-				table = r.vrfTable(c, vrf)
+				table = c.vrfTable(vrf)
 			}
 			babelDropLeftovers(table)
 			return newBabel(vrf, conf(c), rib), nil

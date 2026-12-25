@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -69,9 +70,10 @@ func (r *Router) ctSyncUnit(old, target *Config, add func(*unit) *unit, vrfDep f
 				return nil
 			}
 			return struct {
-				S   *CTSyncConfig
-				VRF string
-			}{s, c.interfaceVRF(s.Interface)}
+				S    *CTSyncConfig
+				VRF  string
+				Auto []string
+			}{s, c.interfaceVRF(s.Interface), ctsAutoZones(c)}
 		},
 		restart: func(o, n *Config) string {
 			a, b := cfgOf(o), cfgOf(n)
@@ -83,6 +85,7 @@ func (r *Router) ctSyncUnit(old, target *Config, add func(*unit) *unit, vrfDep f
 		},
 		start: func(c *Config) error {
 			cfg := cfgOf(c)
+			warnCTSZones(c)
 			be, err := newCTSKernel()
 			if err != nil {
 				return err
@@ -113,7 +116,10 @@ func (r *Router) ctSyncUnit(old, target *Config, add func(*unit) *unit, vrfDep f
 			r.launch("conntrack-sync", "conntrack-sync timer", s.run)
 			return nil
 		},
-		update: func(_, c *Config) error {
+		update: func(old, c *Config) error {
+			if !slices.Equal(ctsAutoZones(old), ctsAutoZones(c)) {
+				warnCTSZones(c)
+			}
 			s := r.haState().syncEngine()
 			if s == nil {
 				return fmt.Errorf("conntrack sync is not running")
@@ -288,5 +294,24 @@ func haVPPModes(c *Config, set func(name, why string)) {
 	}
 	if s := cfgSyncOf(c); s != nil && s.Interface != "" {
 		set(s.Interface, "config sync") // the TCP sockets are the kernel's (cfgsync_net.go)
+	}
+}
+
+// ctsAutoZones are the VRFs with NAT statements whose table, the zone of their
+// connections, the router chose itself: the peer may have chosen another one.
+func ctsAutoZones(c *Config) (out []string) {
+	tables := natVRFTables(c)
+	for i := range c.VRFs {
+		if v := &c.VRFs[i]; v.Table == 0 && slices.Contains(tables, v.tableID()) {
+			out = append(out, v.Name)
+		}
+	}
+	return out
+}
+
+func warnCTSZones(c *Config) {
+	if l := ctsAutoZones(c); len(l) > 0 {
+		slog.Warn("conntrack sync: give these VRFs the same \"table N\" on both routers: NAT connections are synchronised by table number, and each router chooses its own",
+			"vrfs", l)
 	}
 }

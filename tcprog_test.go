@@ -54,6 +54,9 @@ func (f *fakePorts) Load(maps []guardMapDef, progs []tcProg) error {
 	if f.defs == nil {
 		for i, d := range maps {
 			f.vm.maps[f.base+i] = newVMHash(int(d.key), int(d.value))
+			if d.typ == guardMapLPM {
+				f.vm.maps[f.base+i].typ = guardMapLPM
+			}
 		}
 		f.defs = maps
 	}

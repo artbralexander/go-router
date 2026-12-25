@@ -75,11 +75,12 @@ type evWirePlan struct {
 	Source, Target uint32
 	AC             string
 	MTU            int
+	VPP            bool // VPP has it (runPlanEVPNMPLS)
 }
 
 func (a evWirePlan) equal(b evWirePlan) bool {
 	return a.ID == b.ID && a.EVI == b.EVI && a.Name == b.Name && a.RD == b.RD && a.CW == b.CW && a.Source == b.Source && a.Target == b.Target &&
-		a.AC == b.AC && a.MTU == b.MTU && slices.Equal(a.Imp, b.Imp) && slices.Equal(a.Exp, b.Exp)
+		a.AC == b.AC && a.MTU == b.MTU && a.VPP == b.VPP && slices.Equal(a.Imp, b.Imp) && slices.Equal(a.Exp, b.Exp)
 }
 
 // planWires adds the services of a point-to-point instance.
@@ -573,7 +574,7 @@ func (m *evpnMPLS) syncWire(w *evWire) {
 		if h := m.nhs[k]; h.value != nil {
 			ids = append(ids, h.id)
 		} else {
-			why = fmt.Sprintf("%s: %s", k.pe, m.path(k.pe).why)
+			why = fmt.Sprintf("%s: %s", k.pe, orStr(m.path(k.pe).why, vppPeerCWEr))
 		}
 	}
 	switch {
@@ -595,7 +596,7 @@ func (m *evpnMPLS) syncWire(w *evWire) {
 		w.up, w.why = up, why
 		m.e.log.Info("evpn service", "evi", w.plan.EVI, "service", w.plan.Name, "up", up, "reason", why)
 	}
-	m.setPW(l2PWPlan{Name: w.dev, EV: evWirePort, EVI: w.plan.EVI, MTU: w.plan.MTU, Up: w.up, NHs: ids,
+	m.setPW(l2PWPlan{VPP: w.plan.VPP, Name: w.dev, EV: evWirePort, EVI: w.plan.EVI, MTU: w.plan.MTU, Up: w.up, NHs: ids,
 		RxLabel: w.label, Rx: pwRxValue{CW: w.plan.CW}})
 	if m.errs[w.dev] == "" && (!w.linked || w.fresh) {
 		err := m.dp.SetXconnect(w.plan.AC, w.dev)
@@ -668,7 +669,7 @@ func (c *cliCtx) showServices(l []EVIServiceStatus) {
 			fmt.Fprintf(c.out, "    PE %s, labels %s\n", pe, orStr(labelStack(s.Labels[i]), "none: no labelled path to the PE"))
 		}
 		k := s.Counters
-		fmt.Fprintf(c.out, "    Sent %d packets %d bytes, received %d packets %d bytes, dropped %d out %d in\n", k.TxPackets, k.TxBytes, k.RxPackets, k.RxBytes, k.TxDropped+k.TxNoNeigh, k.RxDropped)
+		fmt.Fprintf(c.out, "    Sent %s packets %s bytes, received %d packets %d bytes, dropped %d out %d in\n", k.sent(k.TxPackets), k.sent(k.TxBytes), k.RxPackets, k.RxBytes, k.TxDropped+k.TxNoNeigh, k.RxDropped)
 	}
 }
 

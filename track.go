@@ -453,6 +453,7 @@ type Tracker struct {
 	// what the objects watch; tests replace them
 	prober slaProber
 	link   func(name string) (exists, up bool)
+	links  late[string, bool] // its answers: a slow kernel holds up no other object (late.go)
 	rib    func(vrf string) *MainRIB
 	now    func() time.Time
 
@@ -770,10 +771,13 @@ func (t *Tracker) Evaluate() {
 	}
 	link := t.link
 	t.mu.Unlock()
+	t.links.forget(func(n string) bool { return slices.Contains(ifs, n) }, func(bool) {})
 	linkUp := map[string]bool{}
 	for _, n := range ifs {
-		_, up := link(n)
-		linkUp[n] = up
+		up, ok := t.links.ask(n, func() bool { _, up := link(n); return up })
+		if ok {
+			linkUp[n] = up
+		}
 	}
 	routeUp := map[int]bool{}
 	for _, c := range routes {
@@ -807,7 +811,10 @@ func (t *Tracker) Evaluate() {
 			}
 			raw = o.slaCode == slaOK || o.slaCode == slaOverThreshold && o.cfg.SLAMode != "state"
 		case "interface":
-			raw = linkUp[o.cfg.Interface]
+			known := false
+			if raw, known = linkUp[o.cfg.Interface]; !known {
+				raw = o.up // the kernel has not said yet
+			}
 		case "ip-route":
 			raw = routeUp[id]
 		case "list":

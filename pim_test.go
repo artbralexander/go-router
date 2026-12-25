@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 )
@@ -227,5 +229,109 @@ func TestPIMConfigValidation(t *testing.T) {
 	ok := PIMConfig{Interfaces: []PIMIfaceConf{{Name: "eth0", IGMPVersion: 2}}, RPs: []PIMRPConf{{Address: "10.0.0.1", PIMGroups: PIMGroups{Group: "239.0.0.0/8"}}}, SSMRange: "232.0.0.0/8"}
 	if err := ok.validate(); err != nil {
 		t.Error(err)
+	}
+}
+
+// PIM: a second interface comes while the kernel is stuck, and entries cannot be written.
+func TestPIMNeighborOutlivesStuckKernel(t *testing.T) {
+	t.Parallel()
+	k := newStall(t)
+	l := newPIMLab(t)
+	conn := func(p, nh, ifn string) pimRoute { return pimRoute{netip.MustParsePrefix(p), ip(nh), ifn} }
+	var mu sync.Mutex
+	noCarrier := true
+	l.prep = func(p *PIM) {
+		resolve, openPIM, own := p.resolve, p.openPIM, p.localAddrs
+		p.resolve = func(n, a string) (*ifaceInfo, error) {
+			k.wait()
+			mu.Lock()
+			defer mu.Unlock()
+			if n == "R1-c" && noCarrier {
+				return nil, errors.New("down")
+			}
+			return resolve(n, a)
+		}
+		p.openPIM = func(i *ifaceInfo) (pktConn, error) { k.wait(); return openPIM(i) }
+		p.localAddrs = func() map[netip.Addr]bool { k.wait(); return own() }
+	}
+	r1 := l.router("R1", "1.1.1.1", PIMConfig{}, []pimRoute{conn("10.3.0.0/24", "10.12.0.2", "R1-b")},
+		pimLabIf{seg: "src", addr: "10.1.0.1/24"}, pimLabIf{seg: "l12", addr: "10.12.0.1/24"}, pimLabIf{seg: "late", addr: "10.9.0.1/24"})
+	l.prep = nil
+	r2 := l.router("R2", "2.2.2.2", PIMConfig{}, []pimRoute{conn("10.1.0.0/24", "10.12.0.1", "R2-a")},
+		pimLabIf{seg: "l12", addr: "10.12.0.2/24"}, pimLabIf{seg: "rcv", addr: "10.3.0.3/24"})
+	l.host("src", "10.1.0.100")
+	rcv := l.host("rcv", "10.3.0.100")
+	nbr := func() *pimNbr {
+		r2.pim.mu.Lock()
+		defer r2.pim.mu.Unlock()
+		for _, i := range r2.pim.ifaces {
+			for _, n := range i.nbrs {
+				return n
+			}
+		}
+		return nil
+	}
+	waitFor(t, 10*time.Second, "neighbors", func() bool { return nbr() != nil && len(r1.status().Neighbors) == 1 })
+	before := nbr()
+	k.stick()
+	r1.mr.kernel.stick()
+	t.Cleanup(r1.mr.kernel.release)
+	mu.Lock()
+	noCarrier = false
+	mu.Unlock()
+	rcv.join("232.1.1.1", true, "10.1.0.100")
+	l.stream("src", "10.1.0.100", "232.1.1.1")
+	time.Sleep(lateHold)
+	if k.asked.Load() == 0 || r1.mr.kernel.asked.Load() == 0 {
+		t.Fatal("nobody asked the stuck kernel")
+	}
+	if nbr() != before {
+		t.Error("R2 lost its neighbor")
+	}
+	k.release()
+	r1.mr.kernel.release()
+	waitFor(t, 10*time.Second, "data at the receiver", func() bool { return rcv.got("10.1.0.100", "232.1.1.1") > 3 })
+	waitFor(t, 10*time.Second, "the new interface", func() bool { return len(r1.status().Interfaces) == 3 })
+	if nbr() != before {
+		t.Error("R2 lost its neighbor afterwards")
+	}
+}
+
+// refusingMR refuses an order after its caller has gone on.
+type refusingMR struct {
+	*fakeMR
+	mu  sync.Mutex
+	err error
+}
+
+func (m *refusingMR) SetMFC(s, g netip.Addr, iif int, oifs []int) error {
+	m.kernel.wait()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.err
+}
+
+func TestPIMLateRefusal(t *testing.T) {
+	t.Parallel()
+	dp := &refusingMR{fakeMR: &fakeMR{}, err: errors.New("no room")}
+	m := newLateMroute(dp, discardLogger())
+	k := sgKey{ip("10.1.0.1"), ip("239.1.1.1")}
+	if err := m.SetMFC(k.S, k.G, 0, nil); err == nil {
+		t.Error("a quick refusal was not reported")
+	}
+	dp.kernel.stick()
+	if err := m.SetMFC(k.S, k.G, 0, nil); err != nil {
+		t.Error(err)
+	}
+	p := &PIM{mr: m, mfc: map[sgKey]mfcEntry{k: {}}, regVif: -1, log: discardLogger()}
+	p.lateRefusals()
+	if len(p.mfc) != 1 {
+		t.Error("taken back too early")
+	}
+	dp.kernel.release()
+	m.w.flush()
+	p.lateRefusals()
+	if len(p.mfc) != 0 || !p.dirty {
+		t.Error("the entry is not written again")
 	}
 }

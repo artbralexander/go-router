@@ -20,6 +20,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -231,6 +232,7 @@ type logHub struct {
 	set     atomic.Pointer[logSettings]
 	base    slog.Level // from the command line (-debug)
 	console io.Writer
+	conq    lateLog // to the console
 	ring    *logRing
 
 	mu       sync.Mutex // one record at a time through the text handler
@@ -305,7 +307,7 @@ func (h *logHub) Write(p []byte) (int, error) {
 	lvl := h.curLevel
 	if lvl >= s.console {
 		h.counts.console++
-		_, _ = h.console.Write(p)
+		h.conq.write(p, func(p []byte) { _, _ = h.console.Write(p) })
 	}
 	if lvl >= s.buffered {
 		h.counts.buffered++
@@ -325,9 +327,60 @@ func (h *logHub) Write(p []byte) (int, error) {
 	}
 	if h.file != nil && lvl >= s.persist {
 		h.counts.persist++
-		h.file.write(p)
+		h.file.q.write(p, h.file.write)
 	}
 	return len(p), nil
+}
+
+// lateLog writes log lines to something that may stop taking them: a terminal on which
+// somebody pressed Ctrl-S, a pipe nobody reads, a disk that hangs. Every part of the router
+// logs, most with their lock held, so nobody waits for that (late.go).
+type lateLog struct {
+	w    lateWriter[struct{}]
+	lost int // lines there was no room for since the last one written. The hub's mu
+}
+
+const logQueue = 1000 // lines
+
+func (l *lateLog) write(p []byte, to func([]byte)) {
+	if l.w.behind(struct{}{}) >= logQueue {
+		l.lost++
+		return
+	}
+	var line []byte
+	if l.lost > 0 {
+		line = fmt.Appendf(nil, "level=WARN msg=\"log lines lost, the output was blocked\" lines=%d\n", l.lost)
+		l.lost = 0
+	}
+	line = append(line, p...)
+	_ = l.w.do(struct{}{}, false, func() error { to(line); return nil })
+}
+
+// logExitWait is how long the process stays for log lines on their way when it ends.
+const logExitWait = time.Second
+
+// flush waits until the console and the file have the lines written so far, or for limit: a
+// console that takes nothing must not keep the router from ending.
+func (h *logHub) flush(limit time.Duration) {
+	t := time.NewTimer(limit)
+	defer t.Stop()
+	qs := []<-chan struct{}{h.conq.w.flushed()}
+	if f := h.persistent(); f != nil {
+		qs = append(qs, f.q.w.flushed())
+	}
+	for _, q := range qs {
+		select {
+		case <-q:
+		case <-t.C:
+			return
+		}
+	}
+}
+
+// exit is os.Exit with the last lines, which say why.
+func (h *logHub) exit(code int) {
+	h.flush(logExitWait)
+	os.Exit(code)
 }
 
 type logHandler struct {
@@ -563,6 +616,8 @@ func (h *logHub) setRemotes(ctx context.Context, hosts []SyslogHost, source stri
 
 // rotFile is a log file that rotates at a size and keeps at most total bytes.
 type rotFile struct {
+	q              lateLog
+	mu             sync.Mutex // for what follows
 	dir            string
 	fileSize, size int
 	f              *os.File
@@ -586,12 +641,23 @@ func openRotFile(p *LogPersistent) (*rotFile, error) {
 	if fi != nil {
 		r.n = int(fi.Size())
 	}
+	r.catchCrash()
 	return r, nil
+}
+
+// catchCrash makes the Go runtime write a panic that ends the process to the file too, after
+// the lines before it. The console gets it in any case.
+func (r *rotFile) catchCrash() {
+	if err := debug.SetCrashOutput(r.f, debug.CrashOptions{}); err != nil {
+		r.err = err.Error()
+	}
 }
 
 func (r *rotFile) keep() int { return max(r.size/r.fileSize-1, 1) }
 
 func (r *rotFile) write(p []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.f == nil {
 		return
 	}
@@ -620,6 +686,7 @@ func (r *rotFile) rotate() {
 		return
 	}
 	r.f, r.n = f, 0
+	r.catchCrash()
 	// files beyond what is kept now (the size was lowered)
 	for i := keep + 1; ; i++ {
 		if os.Remove(fmt.Sprintf("%s.%d", base, i)) != nil {
@@ -629,14 +696,18 @@ func (r *rotFile) rotate() {
 }
 
 func (r *rotFile) close() {
+	r.q.w.flush()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.f != nil {
+		_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
 		r.f.Sync()
 		r.f.Close()
 		r.f = nil
 	}
 }
 
-// files lists the persistent files, newest first, with their sizes.
+// files lists the persistent files, newest first, with their sizes. Caller holds r.mu.
 func (r *rotFile) files() []LogFileStatus {
 	base := filepath.Join(r.dir, persistName)
 	var out []LogFileStatus
@@ -652,16 +723,30 @@ func (r *rotFile) files() []LogFileStatus {
 	return out
 }
 
-func (h *logHub) setPersistent(p *LogPersistent) error {
+// persistent is the file in use. What is done with it must not hold the hub's lock.
+func (h *logHub) persistent() *rotFile {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.file != nil && p != nil && h.file.dir == orStr(p.Path, defaultPersistDir) {
-		h.file.fileSize, h.file.size = orInt(p.FileSize, defaultPersistFile), orInt(p.Size, defaultPersistSize)
+	return h.file
+}
+
+func (h *logHub) setFile(f *rotFile) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.file = f
+}
+
+func (h *logHub) setPersistent(p *LogPersistent) error {
+	old := h.persistent()
+	if old != nil && p != nil && old.dir == orStr(p.Path, defaultPersistDir) {
+		old.mu.Lock()
+		defer old.mu.Unlock()
+		old.fileSize, old.size = orInt(p.FileSize, defaultPersistFile), orInt(p.Size, defaultPersistSize)
 		return nil
 	}
-	if h.file != nil {
-		h.file.close()
-		h.file = nil
+	if old != nil {
+		h.setFile(nil)
+		old.close()
 	}
 	if p == nil {
 		return nil
@@ -670,7 +755,7 @@ func (h *logHub) setPersistent(p *LogPersistent) error {
 	if err != nil {
 		return err
 	}
-	h.file = f
+	h.setFile(f)
 	return nil
 }
 
@@ -718,6 +803,17 @@ type LogFileStatus struct {
 }
 
 func (h *logHub) status() LoggingStatus {
+	st, f := h.statusLocked()
+	if f != nil {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		p := st.Persistent
+		p.Directory, p.Size, p.FileSize, p.Error, p.Files = f.dir, f.size, f.fileSize, f.err, f.files()
+	}
+	return st
+}
+
+func (h *logHub) statusLocked() (LoggingStatus, *rotFile) {
 	s := h.set.Load()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -742,10 +838,10 @@ func (h *logHub) status() LoggingStatus {
 		hs.Address, _ = r.addr.Load().(string)
 		st.Hosts = append(st.Hosts, hs)
 	}
-	if f := h.file; f != nil {
-		st.Persistent = &PersistentStatus{Directory: f.dir, Size: f.size, FileSize: f.fileSize, Logged: h.counts.persist, Error: f.err, Files: f.files()}
+	if h.file != nil {
+		st.Persistent = &PersistentStatus{Logged: h.counts.persist}
 	}
-	return st
+	return st, h.file
 }
 
 // clear empties the buffer ("clear logging").
@@ -755,16 +851,13 @@ var errNoPersistent = errors.New("persistent logging is not configured")
 
 // persistentLines returns the last n lines of the persistent files (all: n <= 0).
 func (h *logHub) persistentLines(n int) ([]string, error) {
-	h.mu.Lock()
-	f := h.file
-	var files []LogFileStatus
-	if f != nil {
-		files = f.files()
-	}
-	h.mu.Unlock()
+	f := h.persistent()
 	if f == nil {
 		return nil, errNoPersistent
 	}
+	f.mu.Lock()
+	files := f.files()
+	f.mu.Unlock()
 	var lines []string
 	for i := len(files) - 1; i >= 0; i-- { // oldest first
 		b, err := os.ReadFile(files[i].Path)

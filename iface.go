@@ -145,9 +145,13 @@ func connectedPrefixes(keep func(ifname string) bool) map[netip.Prefix]int {
 	if err != nil {
 		return out
 	}
+	users := map[int]bool{} // devices of L2TP users
 	for _, ifc := range ifs {
 		if ifc.Flags&net.FlagUp == 0 || keep != nil && !keep(ifc.Name) {
 			continue
+		}
+		if isVPDNDevice(ifc.Name) {
+			users[ifc.Index] = true
 		}
 		addrs, _ := ifc.Addrs()
 		for _, a := range addrs {
@@ -164,7 +168,18 @@ func connectedPrefixes(keep func(ifname string) bool) map[netip.Prefix]int {
 				continue
 			}
 			ones, _ := ipn.Mask.Size()
-			out[netip.PrefixFrom(ip, ones).Masked()] = ifc.Index
+			p := netip.PrefixFrom(ip, ones).Masked()
+			if _, have := out[p]; have && users[ifc.Index] { // our side, borrowed from another interface
+				continue
+			}
+			out[p] = ifc.Index
+		}
+	}
+	if len(users) > 0 {
+		for idx, peer := range pppPeers() {
+			if users[idx] {
+				out[netip.PrefixFrom(peer, 32)] = idx
+			}
 		}
 	}
 	return out

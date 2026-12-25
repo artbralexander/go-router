@@ -68,8 +68,12 @@ type vrfSpec struct {
 	ASN   uint32
 	ID    netip.Addr
 	Pol   *PolicyConfig
+	Table uint32 // also when the configuration does not say it
+	Label uint32
 	MPLS  []string // interfaces that accept labelled packets
 	Hosts bool     // vrfHostRoutes
+	GW    vrfGateways
+	Bord  borderPlan
 }
 
 func (r *Router) vrfSpecOf(c *Config, name string) *vrfSpec {
@@ -77,7 +81,8 @@ func (r *Router) vrfSpecOf(c *Config, name string) *vrfSpec {
 	if i < 0 {
 		return nil
 	}
-	s := &vrfSpec{V: c.VRFs[i], ID: c.routerID, Pol: c.Policy, Hosts: c.vrfHostRoutes(name)}
+	s := &vrfSpec{V: c.VRFs[i], ID: c.routerID, Pol: c.Policy, Hosts: c.vrfHostRoutes(name), GW: c.vrfGateways(name), Bord: c.borderPlan(),
+		Table: c.VRFs[i].tableID(), Label: c.VRFs[i].labelID()}
 	s.V.OSPF, s.V.OSPF6, s.V.ISIS = nil, nil, nil // their own units (igp_vrf.go)
 	s.V.Babel = nil                               // babel_config.go
 	if c.BGP != nil {
@@ -100,7 +105,7 @@ func (r *Router) identity(c *Config, name string) string {
 	if c.BGP != nil {
 		asn = c.BGP.ASN
 	}
-	p, err := v.params(r.st.slot(name, i), asn, c.routerID)
+	p, err := v.params(asn, c.routerID)
 	if err != nil {
 		return err.Error()
 	}
@@ -147,7 +152,7 @@ func (r *Router) vrfUnit(name string) *unit {
 		vc := c.VRFs[i]
 		p := v.p
 		if localTargetsOnly(&vc) {
-			np, err := vc.params(r.st.slot(name, i), 0, c.routerID)
+			np, err := vc.params(0, c.routerID)
 			if err != nil {
 				return err
 			}
@@ -156,7 +161,7 @@ func (r *Router) vrfUnit(name string) *unit {
 			r.vrfs.global.rtcVRF(v.p.importRT, -1)
 		}
 		r.vrfs.mu.Lock()
-		v.cfg, v.p, v.hostRoutes = &vc, p, c.vrfHostRoutes(name)
+		v.cfg, v.p, v.hostRoutes, v.gw, v.border = &vc, p, c.vrfHostRoutes(name), c.vrfGateways(name), c.borderPlan()
 		r.vrfs.mu.Unlock()
 		r.vrfStaticBFD(r.st.vrfStatic[name], c)
 		r.st.vrfStatic[name].set(vc.StaticRoutes)
@@ -186,7 +191,7 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 	if c.BGP != nil {
 		asn = c.BGP.ASN
 	}
-	p, err := vc.params(r.st.slot(name, i), asn, c.routerID)
+	p, err := vc.params(asn, c.routerID)
 	if err != nil {
 		return fmt.Errorf("vrf %s: %w", name, err)
 	}
@@ -197,7 +202,7 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 		}
 	}()
 	idx := r.st.vrfIdx[name]
-	v := &VRF{cfg: &vc, p: p, name: name, idx: idx, rmac: routerMAC(c.routerID), hostRoutes: c.vrfHostRoutes(name)}
+	v := &VRF{cfg: &vc, p: p, name: name, idx: idx, rmac: routerMAC(c.routerID), hostRoutes: c.vrfHostRoutes(name), gw: c.vrfGateways(name), border: c.borderPlan()}
 	if vc.VNI != 0 {
 		var vtep netip.Addr
 		if c.EVPN != nil {
@@ -218,7 +223,7 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 		if inner, err := newTableFIB(p.table); err != nil {
 			m.log.Warn("vrf route installation disabled", "vrf", name, "err", err)
 		} else {
-			fib = &vrfFIB{inner: r.vppTee(inner, p.table), global: r.mrib, on: &r.mplsOn, name: name}
+			fib = &vrfFIB{inner: r.vppTee(newLateFIB(inner), p.table), global: r.mrib, on: &r.mplsOn, name: name}
 		}
 	}
 	v.mrib = newMainRIB(fib)

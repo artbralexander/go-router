@@ -141,7 +141,7 @@ func (k *linuxXFRM) DelPolicies(p ipsecPolicies) error {
 	if p.GRE {
 		for _, key := range p.Keys {
 			for _, dir := range []uint8{xfrmPolicyOut, xfrmPolicyIn} {
-				errs = append(errs, k.delSelector(greDirSelector(p.Local, p.Host, key, dir), dir))
+				errs = append(errs, k.delSelector(greDirSelector(p.Local, p.Host, key, p.Port, dir), dir))
 			}
 		}
 		return errors.Join(errs...)

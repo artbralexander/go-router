@@ -1,0 +1,769 @@
+package main
+
+// The runtime of the vpdn-groups (docs/l2tp.md): sockets, the kernel's tunnels, a pppd
+// per session of an LNS group, the bridge to PPPoE of a LAC group, the unit "vpdn" and
+// the API. Everything the operating system does is behind vpdnKernel (vpdn_linux.go),
+// which the tests replace.
+//
+// Lock order: the engine's, then the runner's. The engine calls the runner with its lock
+// held; code that holds the runner's lock never calls the engine.
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// vpdnMaxPending is how many sessions of one address may be without an authenticated
+// user: each costs an address of the pool and a process.
+const (
+	vpdnMaxPending  = 8
+	vpdnPendingTime = 60 * time.Second
+
+	vpdnGoodbye = 2500 * time.Millisecond // for a stopping router's peers to acknowledge, with one repetition
+)
+
+type vpdnKernel interface {
+	// Listen opens the socket on port 1701 in a VRF; recv runs until it is closed.
+	Listen(vrf string, recv func(l2tp2Path, []byte), failed func(error)) (vpdnListener, error)
+	// Source is the address the router uses toward a peer.
+	Source(vrf string, to netip.Addr) (netip.Addr, error)
+	// Tunnel makes the kernel handle a tunnel's data packets. Its control messages
+	// arrive on a socket of its own from then on.
+	Tunnel(t l2tp2TunInfo, recv func(l2tp2Path, []byte)) (vpdnTunnel, error)
+	// Prepare writes pppd's options of a template to files that begin with base.
+	Prepare(p PPPoEConfig, base string) (options string, err error)
+	// IPv6 numbers the sessions of a template until the context ends.
+	IPv6(ctx context.Context, p PPPoEConfig)
+}
+
+type vpdnListener interface {
+	Send(l2tp2Path, []byte) error
+	Close()
+}
+
+type vpdnTunnel interface {
+	Send([]byte) error
+	// PPP starts pppd on a session. done is called when it has ended.
+	PPP(s l2tp2SessInfo, args []string, done func(error)) (stop func(), err error)
+	// Bridge joins a session with a PPPoE session.
+	Bridge(s l2tp2SessInfo, p vpdnCall) (stop func(), err error)
+	Close()
+}
+
+// vpdnCall is a PPPoE session to forward.
+type vpdnCall struct {
+	Iface string
+	SID   uint16
+	MAC   net.HardwareAddr
+	done  chan string // gets the reason of the end; has room for one
+}
+
+// isVPDNDevice reports the device of an LNS session: vtN-SLOT. The user's address on it
+// is a connected route: the kernel makes it, and VPP and "redistribute connected" need it.
+func isVPDNDevice(name string) bool {
+	t, slot, ok := strings.Cut(strings.TrimPrefix(name, "vt"), "-")
+	if !ok || !strings.HasPrefix(name, "vt") {
+		return false
+	}
+	_, e1 := strconv.ParseUint(t, 10, 16)
+	_, e2 := strconv.ParseUint(slot, 10, 32)
+	return e1 == nil && e2 == nil
+}
+
+func (v *vpdnCall) String() string { return fmt.Sprintf("%s session %d %s", v.Iface, v.SID, v.MAC) }
+
+// vpdnTmpl is a Virtual-Template in use by a group.
+type vpdnTmpl struct {
+	num     int
+	conf    PPPoEConfig
+	options string
+	dir     string // session records
+	stop    func()
+}
+
+type vpdnSess struct {
+	info    l2tp2SessInfo
+	device  string
+	address netip.Addr
+	tmpl    *vpdnTmpl
+	started time.Time
+	stop    func()
+	source  string
+	call    *vpdnCall
+}
+
+type vpdnRunner struct {
+	engine *l2tp2Engine
+	kernel vpdnKernel
+	binder *vrfBinder
+	dir    string
+	ctx    context.Context
+
+	mu       sync.Mutex
+	listen   map[string]vpdnListener // by VRF
+	tunnels  map[uint16]vpdnTunnel
+	paths    map[l2tp2Path]uint16
+	sess     map[l2tp2ID]*vpdnSess
+	tmpls    map[string]*vpdnTmpl // by group; groups may share one
+	used     map[string]bool      // devices and addresses ("VRF/ADDRESS") that a pppd has
+	idle     map[string]string    // groups that do not run, and why
+	names    []string             // all groups
+	shields  map[string]ipsecShield
+	tmplSeq  int
+	shutdown bool
+}
+
+func newVPDNRunner(ctx context.Context, k vpdnKernel, dir string) *vpdnRunner {
+	x := &vpdnRunner{kernel: k, ctx: ctx, dir: dir, listen: map[string]vpdnListener{}, tunnels: map[uint16]vpdnTunnel{}, paths: map[l2tp2Path]uint16{},
+		sess: map[l2tp2ID]*vpdnSess{}, tmpls: map[string]*vpdnTmpl{}, used: map[string]bool{}, shields: map[string]ipsecShield{}}
+	x.engine = newL2TP2Engine(x, slog.With("proto", "l2tp"))
+	x.binder = newVRFBinder("l2tp", nil, x.open)
+	x.binder.want = nil
+	return x
+}
+
+func (x *vpdnRunner) input(p l2tp2Path, b []byte) { x.engine.Input(p, b, time.Now()) }
+
+func (x *vpdnRunner) open(dev string, failed func(error)) (func(), error) {
+	l, err := x.kernel.Listen(dev, x.input, failed)
+	if err != nil {
+		return nil, err
+	}
+	x.mu.Lock()
+	x.listen[dev] = l
+	x.mu.Unlock()
+	return func() {
+		x.mu.Lock()
+		if x.listen[dev] == l {
+			delete(x.listen, dev)
+		}
+		x.mu.Unlock()
+		l.Close()
+	}, nil
+}
+
+// vpdnPlan is what the unit runs, and its spec.
+type vpdnPlan struct {
+	Groups  []l2tp2Group
+	Tmpls   map[string]vpdnTmplPlan // by group
+	Idle    map[string]string
+	Names   []string
+	Shields []ipsecShield
+	VRFs    []string // the VRF devices to listen on; "" is the global table
+}
+
+type vpdnTmplPlan struct {
+	Num   int
+	Conf  PPPoEConfig
+	Addrs []netip.Addr
+	MTU   int
+	DNS   []string
+}
+
+func planVPDN(c *Config) *vpdnPlan {
+	if c.VPDN == nil || len(c.VPDN.Groups) == 0 {
+		return nil
+	}
+	p := &vpdnPlan{Tmpls: map[string]vpdnTmplPlan{}, Idle: map[string]string{}}
+	for i := range c.VPDN.Groups {
+		g := &c.VPDN.Groups[i]
+		p.Names = append(p.Names, g.Name)
+		if why := c.vpdnProblem(g); why != "" {
+			p.Idle[g.Name] = why
+			continue
+		}
+		e := g.engineGroup(c.Hostname)
+		e.Key = g.CryptoProfile
+		if e.Accept {
+			t, _ := c.vpdnTemplate(g)
+			tp := vpdnTmplPlan{g.VirtualTemplate, t, t.poolAddrs, t.MTU, t.DNS}
+			p.Tmpls[g.Name] = tp
+			b, _ := json.Marshal(tp)
+			e.Key += string(b)
+		}
+		p.Groups = append(p.Groups, e)
+		p.VRFs = appendUnique(p.VRFs, g.VRF)
+	}
+	for _, ic := range c.vpdnProtected() {
+		s := ipsecShield{Port: l2tpPort}
+		s.Local, _ = netip.ParseAddr(ic.GRE.Source)
+		s.Remote, _ = netip.ParseAddr(ic.GRE.Destination)
+		p.Shields = append(p.Shields, s)
+	}
+	return p
+}
+
+// apply takes over a plan; nil ends everything.
+func (x *vpdnRunner) apply(p *vpdnPlan) error {
+	if p == nil {
+		p = &vpdnPlan{}
+	}
+	// the policies that refuse unprotected packets stand before anything listens
+	for _, s := range p.Shields {
+		if _, ok := x.shields[s.String()]; ok {
+			continue
+		}
+		if err := ipsecShieldOp(s, true); err != nil {
+			_ = ipsecShieldOp(s, false)
+			return fmt.Errorf("the policy that keeps unprotected L2TP out: %w", err)
+		}
+		x.shields[s.String()] = s
+	}
+	groups := p.Groups
+	next := map[string]*vpdnTmpl{}
+	var errs []error
+	x.mu.Lock()
+	old := x.tmpls
+	x.mu.Unlock()
+	for name, t := range p.Tmpls {
+		same := func(m map[string]*vpdnTmpl) *vpdnTmpl {
+			for _, o := range m {
+				if jsonEqual(o.plan(), t) {
+					return o
+				}
+			}
+			return nil
+		}
+		if o := same(next); o != nil {
+			next[name] = o
+			continue
+		}
+		if o := same(old); o != nil {
+			next[name] = o
+			continue
+		}
+		n, err := x.newTemplate(t)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("vpdn-group %s: %w", name, err))
+			groups = slices.DeleteFunc(slices.Clone(groups), func(g l2tp2Group) bool { return g.Name == name })
+			continue
+		}
+		next[name] = n
+	}
+	x.engine.SetGroups(groups, time.Now()) // ends the sessions of what changed
+	x.mu.Lock()
+	x.tmpls, x.idle, x.names = next, p.Idle, p.Names
+	x.mu.Unlock()
+	kept := map[*vpdnTmpl]bool{}
+	for _, o := range next {
+		kept[o] = true
+	}
+	for _, o := range old {
+		if !kept[o] {
+			kept[o] = true
+			o.stop()
+		}
+	}
+	// a socket for each VRF, also next to the global table's: no unbound one that hears
+	// VRFs no group is in; and none at all without a group, where svcVRFs means everywhere
+	x.binder.mu.Lock()
+	x.binder.want = p.VRFs
+	x.binder.mu.Unlock()
+	_ = x.binder.sync()
+	for k, s := range x.shields {
+		if !slices.ContainsFunc(p.Shields, func(o ipsecShield) bool { return o.String() == k }) {
+			if err := ipsecShieldOp(s, false); err != nil {
+				errs = append(errs, err)
+			}
+			delete(x.shields, k)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (t *vpdnTmpl) plan() vpdnTmplPlan {
+	return vpdnTmplPlan{t.num, t.conf, t.conf.poolAddrs, t.conf.MTU, t.conf.DNS}
+}
+
+func (x *vpdnRunner) newTemplate(p vpdnTmplPlan) (*vpdnTmpl, error) {
+	x.tmplSeq++
+	base := filepath.Join(x.dir, strconv.Itoa(x.tmplSeq))
+	t := &vpdnTmpl{num: p.Num, conf: p.Conf, dir: base + "-sessions"}
+	opts, err := x.kernel.Prepare(p.Conf, base)
+	if err != nil {
+		return nil, err
+	}
+	t.options, t.stop = opts, func() {}
+	if p.Conf.IPv6Pool != "" {
+		ctx, cancel := context.WithCancel(x.ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); x.kernel.IPv6(ctx, p.Conf) }()
+		t.stop = func() { cancel(); <-done }
+	}
+	return t, nil
+}
+
+func (x *vpdnRunner) run(ctx context.Context) error {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case now := <-tick.C:
+			x.engine.Tick(now)
+		}
+	}
+}
+
+// close ends all sessions, telling the peers, and waits a moment for pppd to go and
+// for the peers to have heard: the sockets that repeat a lost message go with us.
+func (x *vpdnRunner) close() {
+	x.mu.Lock()
+	x.shutdown = true
+	x.mu.Unlock()
+	x.engine.Stop(0, "the router stops", time.Now())
+	start := time.Now()
+	for time.Since(start) < 6*time.Second {
+		x.mu.Lock()
+		n := len(x.used)
+		x.mu.Unlock()
+		if n == 0 && (time.Since(start) > vpdnGoodbye || !x.engine.Unheard()) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+		x.engine.Tick(time.Now()) // run has ended already
+	}
+	x.binder.closeAll()
+	if err := x.apply(nil); err != nil {
+		slog.Warn("l2tp: not removed", "err", err)
+	}
+}
+
+// ---------------------------------------------------------------- what the engine calls
+
+func (x *vpdnRunner) Send(p l2tp2Path, b []byte) {
+	x.mu.Lock()
+	t := x.tunnels[x.paths[p]]
+	l := x.listen[p.VRF]
+	x.mu.Unlock()
+	var err error
+	switch {
+	case t != nil:
+		err = t.Send(b)
+	case l != nil:
+		err = l.Send(p, b)
+	default:
+		return
+	}
+	if err != nil { // no route, or IPsec is not up: it is sent again
+		slog.Debug("l2tp: not sent", "peer", p.Remote.String(), "err", err)
+	}
+}
+
+func (x *vpdnRunner) TunnelUp(t l2tp2TunInfo) error {
+	k, err := x.kernel.Tunnel(t, x.input)
+	if err != nil {
+		slog.Error("l2tp: the kernel has no tunnel", "peer", t.Path.Remote.String(), "err", err)
+		return err
+	}
+	x.mu.Lock()
+	x.tunnels[t.ID], x.paths[t.Path] = k, t.ID
+	x.mu.Unlock()
+	return nil
+}
+
+func (x *vpdnRunner) TunnelDown(id uint16) {
+	x.mu.Lock()
+	t := x.tunnels[id]
+	delete(x.tunnels, id)
+	for p, i := range x.paths {
+		if i == id {
+			delete(x.paths, p)
+		}
+	}
+	x.mu.Unlock()
+	if t != nil {
+		t.Close()
+	}
+}
+
+func (x *vpdnRunner) SessionUp(s l2tp2SessInfo) error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	t := x.tunnels[s.Tunnel]
+	if t == nil || x.shutdown {
+		return errors.New("no tunnel")
+	}
+	v := &vpdnSess{info: s, started: time.Now()}
+	if !s.Accept {
+		call, ok := s.Token.(*vpdnCall)
+		if !ok {
+			return errors.New("nothing to connect the call with")
+		}
+		stop, err := t.Bridge(s, *call)
+		if err != nil {
+			slog.Error("l2tp: PPPoE session not forwarded", "pppoe", call.String(), "err", err)
+			return err
+		}
+		v.stop, v.call, v.source = stop, call, call.String()
+		x.sess[s.l2tp2ID] = v
+		return nil
+	}
+	m := x.tmpls[s.Group]
+	if m == nil {
+		return errors.New("the group has no virtual-template")
+	}
+	pending := 0
+	for _, o := range x.sess {
+		if o.tmpl != nil && o.info.Path.Remote.Addr() == s.Path.Remote.Addr() && time.Since(o.started) < vpdnPendingTime {
+			if _, err := os.Stat(filepath.Join(o.tmpl.dir, o.device)); err != nil {
+				pending++
+			}
+		}
+	}
+	if pending >= vpdnMaxPending {
+		return errors.New("too many sessions of this address wait for authentication")
+	}
+	device := func(slot int) string { return fmt.Sprintf("vt%d-%d", m.num, slot) }
+	owns := func(a netip.Addr) string { return m.conf.VRF + "/" + a.String() }
+	slot := -1
+	for i, a := range m.conf.poolAddrs {
+		if !x.used[owns(a)] && !x.used[device(i)] {
+			slot = i
+			break
+		}
+	}
+	if slot < 0 {
+		return fmt.Errorf("ip local pool %s has no address left", m.conf.Pool)
+	}
+	v.tmpl, v.address, v.device = m, m.conf.poolAddrs[slot], device(slot)
+	args := []string{"ifname", v.device, "remotenumber", s.Path.Remote.Addr().String(), "file", m.options, m.conf.Local + ":" + v.address.String()}
+	id := s.l2tp2ID
+	stop, err := t.PPP(s, args, func(err error) {
+		x.mu.Lock()
+		delete(x.used, owns(v.address))
+		delete(x.used, v.device)
+		x.mu.Unlock()
+		why := "the PPP session ended"
+		if err != nil {
+			why += ": " + err.Error()
+		}
+		x.engine.Hangup(id, why, time.Now())
+	})
+	if err != nil {
+		slog.Error("l2tp: pppd not started", "err", err)
+		return err
+	}
+	x.used[owns(v.address)], x.used[v.device] = true, true
+	v.stop = stop
+	x.sess[id] = v
+	return nil
+}
+
+func (x *vpdnRunner) SessionDown(s l2tp2SessInfo, reason string) {
+	x.mu.Lock()
+	v := x.sess[s.l2tp2ID]
+	delete(x.sess, s.l2tp2ID)
+	x.mu.Unlock()
+	if v != nil {
+		v.stop()
+	}
+	if call, ok := s.Token.(*vpdnCall); ok {
+		select {
+		case call.done <- reason:
+		default:
+		}
+	}
+}
+
+// ---------------------------------------------------------------- PPPoE sessions to forward
+
+// forward carries one PPPoE session over the group's tunnel until either side ends.
+// gone is closed when the PPPoE session has ended.
+func (x *vpdnRunner) forward(group string, call *vpdnCall, gone <-chan struct{}) string {
+	call.done = make(chan string, 1)
+	id, err := x.engine.Open(group, call.MAC.String(), call, func(g l2tp2Group, to netip.Addr) (netip.Addr, error) {
+		if g.Source.IsValid() {
+			return g.Source, nil
+		}
+		return x.kernel.Source(g.VRF, to)
+	}, time.Now())
+	if err != nil {
+		return err.Error()
+	}
+	select {
+	case why := <-call.done:
+		return why
+	case <-gone:
+		x.engine.Hangup(id, "the PPPoE session ended", time.Now())
+		return "the PPPoE session ended"
+	}
+}
+
+// startVPDNRelay makes the program that pppoe-server starts in the place of pppd, and the
+// socket where it reports a session. It is "bgprouter pppoe-relay", and stays connected as
+// long as the session lives; when we close the connection it exits, and pppoe-server ends
+// the session.
+func (r *Router) startVPDNRelay(p PPPoEConfig) (program string, stop func(), err error) {
+	self, err := os.Executable()
+	if err != nil {
+		return "", nil, err
+	}
+	dir, err := os.MkdirTemp("", "bgprouter-relay-")
+	if err != nil {
+		return "", nil, err
+	}
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	sock := filepath.Join(dir, "sock")
+	program = filepath.Join(dir, "relay")
+	l, err := net.Listen("unix", sock)
+	if err == nil {
+		if err = os.WriteFile(program, []byte("#!/bin/sh\nexec "+quote(self)+" pppoe-relay "+quote(sock)+" \"$@\"\n"), 0o700); err != nil {
+			l.Close()
+		}
+	}
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return "", nil, err
+	}
+	go r.serveVPDNRelay(l, p)
+	return program, func() { l.Close(); _ = os.RemoveAll(dir) }, nil
+}
+
+func (r *Router) serveVPDNRelay(l net.Listener, p PPPoEConfig) {
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer conn.Close()
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			rd := bufio.NewReader(conn)
+			line, err := rd.ReadString('\n')
+			call, ok := parseRelayArgs(strings.Fields(line))
+			if err != nil || !ok {
+				slog.Warn("pppoe: a session to forward without its number", "interface", p.Interface)
+				return
+			}
+			call.Iface = p.Interface
+			_ = conn.SetReadDeadline(time.Time{})
+			gone := make(chan struct{})
+			go func() { defer close(gone); _, _ = rd.ReadByte() }()
+			x := r.st.vpdn.Load()
+			if x == nil {
+				slog.Warn("pppoe: session not forwarded: no vpdn-group runs", "pppoe", call.String())
+				return
+			}
+			slog.Info("pppoe: session forwarded", "pppoe", call.String(), "group", p.VPDNGroup)
+			why := x.forward(p.VPDNGroup, &call, gone)
+			slog.Info("pppoe: forwarded session ended", "pppoe", call.String(), "reason", why)
+		}()
+	}
+}
+
+// parseRelayArgs finds the session in pppd's arguments: "SID:aa:bb:cc:dd:ee:ff".
+func parseRelayArgs(args []string) (vpdnCall, bool) {
+	for _, a := range args {
+		sid, mac, ok := strings.Cut(a, ":")
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseUint(sid, 10, 16)
+		if err != nil || n == 0 {
+			continue
+		}
+		if hw, err := net.ParseMAC(mac); err == nil && len(hw) == 6 {
+			return vpdnCall{SID: uint16(n), MAC: hw}, true
+		}
+	}
+	return vpdnCall{}, false
+}
+
+// runPPPoERelay is "bgprouter pppoe-relay SOCKET ARGS...".
+func runPPPoERelay(args []string) error {
+	if len(args) < 2 {
+		return errors.New("usage: bgprouter pppoe-relay SOCKET PPPD-ARGUMENTS")
+	}
+	conn, err := net.Dial("unix", args[0])
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := fmt.Fprintln(conn, strings.Join(args[1:], " ")); err != nil {
+		return err
+	}
+	_, _ = conn.Read(make([]byte, 1)) // until the daemon closes it, or pppoe-server ends us
+	return nil
+}
+
+// ---------------------------------------------------------------- unit, status, API
+
+func (r *Router) vpdnUnit(deps []string) *unit {
+	u := &unit{name: "vpdn", class: classUpdate, deps: deps,
+		spec: func(c *Config) any {
+			if p := planVPDN(c); p != nil {
+				return p
+			}
+			return nil
+		}}
+	u.start = func(c *Config) error {
+		p := planVPDN(c)
+		for _, n := range p.Names {
+			if why := p.Idle[n]; why != "" && c.VPDN.Enable {
+				slog.Warn("vpdn-group does not run", "group", n, "reason", why)
+			}
+		}
+		if len(p.Tmpls) > 0 {
+			if err := ensurePPPSecretsFiles(); err != nil {
+				return r.optional("vpdn", err)
+			}
+		}
+		dir, err := os.MkdirTemp("", "bgprouter-vpdn-")
+		if err != nil {
+			return err
+		}
+		x := newVPDNRunner(r.ctx, newVPDNKernel(), dir)
+		if err := x.apply(p); err != nil {
+			x.close()
+			_ = os.RemoveAll(dir)
+			return r.optional("vpdn", err)
+		}
+		return r.runVPDN(x)
+	}
+	u.update = func(_, c *Config) error {
+		x := r.st.vpdn.Load()
+		if x == nil {
+			return u.start(c)
+		}
+		return x.apply(planVPDN(c))
+	}
+	return u
+}
+
+// runVPDN opens the sockets and starts a runner that has its plan. What is added last
+// stops first: the sockets close after the peers have been told.
+func (r *Router) runVPDN(x *vpdnRunner) error {
+	r.st.vpdn.Store(x)
+	err := r.startBinder("vpdn", x.binder)
+	r.onStop("vpdn", func() {
+		r.st.vpdn.Store(nil)
+		x.close()
+		_ = os.RemoveAll(x.dir)
+	})
+	if err != nil {
+		return err
+	}
+	r.launch("vpdn", "vpdn", x.run)
+	return nil
+}
+
+// VPDNStatus is /api/vpdn.
+type VPDNStatus struct {
+	Enabled bool             `json:"enabled"`
+	Groups  []VPDNGroupState `json:"groups"`
+	Tunnels []VPDNTunnel     `json:"tunnels"`
+	Listen  []SvcListener    `json:"listen,omitempty"`
+	Stats   L2TP2Stats       `json:"counters"`
+}
+
+type VPDNGroupState struct {
+	Name    string `json:"name"`
+	Problem string `json:"problem,omitempty"` // why it does not run
+}
+
+func (x *vpdnRunner) status() VPDNStatus {
+	var out VPDNStatus
+	out.Tunnels, out.Stats = x.engine.Status()
+	out.Groups = []VPDNGroupState{}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for _, n := range x.names {
+		out.Groups = append(out.Groups, VPDNGroupState{n, x.idle[n]})
+	}
+	for i := range out.Tunnels {
+		t := &out.Tunnels[i]
+		for j := range t.Sessions {
+			s := &t.Sessions[j]
+			v := x.sess[l2tp2ID{t.ID, s.ID}]
+			if v == nil {
+				continue
+			}
+			s.Device, s.Source = v.device, v.source
+			if v.tmpl == nil {
+				continue
+			}
+			s.State = "authenticating"
+			if b, err := os.ReadFile(filepath.Join(v.tmpl.dir, v.device)); err == nil { // written by ip-up
+				if f := strings.Split(string(b), "\n"); len(f) >= 2 {
+					s.State, s.User, s.Address = l2tp2Up.String(), f[0], f[1]
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (r *Router) registerVPDNAPI(mux *apiMux) {
+	mux.HandleFunc("GET /api/vpdn", func(w http.ResponseWriter, _ *http.Request) {
+		st := VPDNStatus{Groups: []VPDNGroupState{}, Tunnels: []VPDNTunnel{}}
+		if x := r.st.vpdn.Load(); x != nil {
+			st = x.status()
+			st.Enabled = true
+			st.Listen = x.listeners()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(st)
+	})
+	mux.HandleFunc("POST /api/vpdn/clear", func(w http.ResponseWriter, req *http.Request) {
+		q := req.URL.Query()
+		x := r.st.vpdn.Load()
+		n := 0
+		tunnel, _ := strconv.ParseUint(q.Get("tunnel"), 10, 16)
+		session, _ := strconv.ParseUint(q.Get("session"), 10, 16)
+		user := q.Get("user")
+		switch {
+		case x == nil:
+		case q.Get("all") == "1":
+			n = x.engine.Stop(0, "cleared by the operator", time.Now())
+		case user != "":
+			for _, t := range x.status().Tunnels {
+				for _, s := range t.Sessions {
+					if s.User == user && x.engine.Hangup(l2tp2ID{t.ID, s.ID}, "cleared by the operator", time.Now()) {
+						n++
+					}
+				}
+			}
+		case tunnel == 0:
+			http.Error(w, "give all, user, or tunnel with or without session", http.StatusBadRequest)
+			return
+		case session != 0:
+			if x.engine.Hangup(l2tp2ID{uint16(tunnel), uint16(session)}, "cleared by the operator", time.Now()) {
+				n = 1
+			}
+		default:
+			n = x.engine.Stop(uint16(tunnel), "cleared by the operator", time.Now())
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"cleared": n})
+	})
+}
+
+// listeners is where the runner listens, for the show command.
+func (x *vpdnRunner) listeners() (out []SvcListener) {
+	x.binder.mu.Lock()
+	defer x.binder.mu.Unlock()
+	for _, d := range x.binder.want {
+		l := SvcListener{VRF: orStr(d, svcVRFDefault), State: "not listening"}
+		if s := x.binder.socks[d]; s != nil {
+			l.State = orStr(s.err, "listening")
+		}
+		out = append(out, l)
+	}
+	return out
+}

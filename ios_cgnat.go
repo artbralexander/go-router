@@ -97,7 +97,14 @@ func cgnSettingsGrammar() *cliNode {
 			append([]*cliNode{kw("limit", "Subscribers per outside address (default 120)", numbers(cgnLimits, "subscribers", bpa)...)}, bpa()...)...)),
 		kw("support", "NAT behaviour", kw("mapping", "What a mapping depends on",
 			kw("outside", "Mappings depend on the outside host (default); \"no\" makes them endpoint-independent").negatable().set(func(b *iosB, t []string) error {
-				b.cgn().EndpointIndependent = t[0] == "no"
+				if t[0] != "no" {
+					// the default: naming it must not start a firewall
+					if f := b.c.Firewall; f != nil && f.CGN != nil {
+						f.CGN.EndpointIndependent = false
+					}
+					return nil
+				}
+				b.cgn().EndpointIndependent = true
 				return nil
 			}))))
 }

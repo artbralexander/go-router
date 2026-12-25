@@ -37,8 +37,12 @@ func ospfIfCost(configured int, ifname string, ref uint32) uint16 {
 	if ref == 0 {
 		return ospfDefaultCost
 	}
-	return ospfCostFor(ref, linkSpeedMbps(ifname))
+	speed, _ := lateSpeeds.ask(ifname, func() int { return linkSpeedMbps(ifname) })
+	return ospfCostFor(ref, speed)
 }
+
+// lateSpeeds remembers the speeds: the kernel may take long to tell one (late.go).
+var lateSpeeds late[string, int]
 
 // ospfCostFor is REFERENCE / SPEED in [1, 65535]; an unknown speed (0) is 10 Mbit/s.
 func ospfCostFor(ref uint32, speed int) uint16 {

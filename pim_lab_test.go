@@ -31,9 +31,11 @@ type fakeMR struct {
 	pkts   map[sgKey]uint64
 	ev     chan mrEvent
 	sets   int
+	kernel stall
 }
 
 func (m *fakeMR) AddVIF(v int, ifc *ifaceInfo, reg bool) error {
+	m.kernel.wait()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.vifs[v] = ifc
@@ -42,8 +44,15 @@ func (m *fakeMR) AddVIF(v int, ifc *ifaceInfo, reg bool) error {
 	}
 	return nil
 }
-func (m *fakeMR) DelVIF(v int) error { m.mu.Lock(); delete(m.vifs, v); m.mu.Unlock(); return nil }
+func (m *fakeMR) DelVIF(v int) error {
+	m.kernel.wait()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.vifs, v)
+	return nil
+}
 func (m *fakeMR) SetMFC(s, g netip.Addr, iif int, oifs []int) error {
+	m.kernel.wait()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.mfc[sgKey{s, g}] = mfcEntry{iif, append([]int(nil), oifs...)}
@@ -51,6 +60,7 @@ func (m *fakeMR) SetMFC(s, g netip.Addr, iif int, oifs []int) error {
 	return nil
 }
 func (m *fakeMR) DelMFC(s, g netip.Addr) error {
+	m.kernel.wait()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.mfc, sgKey{s, g})
@@ -147,7 +157,8 @@ type igmpSub struct {
 
 type pimLab struct {
 	t       *testing.T
-	v6      bool // PIM for IPv6 and MLD: interfaces get link-local addresses beside the global ones
+	v6      bool       // PIM for IPv6 and MLD: interfaces get link-local addresses beside the global ones
+	prep    func(*PIM) // before a router starts
 	ctx     context.Context
 	mu      sync.Mutex
 	segs    map[string]*pimSegment
@@ -163,6 +174,7 @@ func init() {
 	igmpQueryEvery, igmpMaxResp, pimOverrideDelay = 2*time.Second, 200*time.Millisecond, 300*time.Millisecond
 	igmpLastMember = 200 * time.Millisecond
 	pimPollEvery, pimScanEvery, pimHelloDelay = 200*time.Millisecond, 500*time.Millisecond, 500*time.Millisecond
+	pimDFOffer, pimDFBackoff = 40*time.Millisecond, 200*time.Millisecond
 	pimAssertTime, pimAssertOverride = 3*time.Second, 500*time.Millisecond
 	pimBSPeriod, pimBSTimeout, pimBSMinEvery = 600*time.Millisecond, 1500*time.Millisecond, 200*time.Millisecond
 	pimBSUnit, pimCRPEvery, autoRPEvery = 40*time.Millisecond, 400*time.Millisecond, 400*time.Millisecond
@@ -281,6 +293,9 @@ func (l *pimLab) router(name, rid string, cfg PIMConfig, routes []pimRoute, ifs 
 	l.mu.Lock()
 	l.routers[name] = r
 	l.mu.Unlock()
+	if l.prep != nil {
+		l.prep(p)
+	}
 	l.wg.Add(1)
 	go func() { defer l.wg.Done(); _ = p.Run(l.ctx, r.mr) }()
 	return r

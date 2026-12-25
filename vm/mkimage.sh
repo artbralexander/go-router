@@ -23,7 +23,7 @@ echo "https://dl-cdn.alpinelinux.org/alpine/v3.21/community" >> $R/etc/apk/repos
 # linux-lts, not linux-virt: the virt kernel has no PPPoE. linux-firmware-none keeps out
 # the firmware blobs a virtual machine never loads.
 apk add --root $R --initdb --no-scripts alpine-base linux-lts linux-firmware-none mkinitfs openrc \
-  iproute2 iputils tcpdump nftables ppp-pppoe rp-pppoe ca-certificates-bundle e2fsprogs dosfstools openssh-server openssh-keygen openssh-client-default syslinux mtools ${EXTRA_PKGS:-} >/dev/null
+  iproute2 iputils tcpdump nftables ppp-pppoe ppp-l2tp rp-pppoe ca-certificates-bundle e2fsprogs dosfstools openssh-server openssh-keygen openssh-client-default syslinux mtools ${EXTRA_PKGS:-} >/dev/null
 
 install -m 0755 /in/bgprouter $R/usr/local/bin/bgprouter
 install -m 0755 /in/routershell $R/usr/local/bin/routershell

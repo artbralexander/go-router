@@ -103,7 +103,7 @@ func (c *cliCtx) keyRequest(method, name, kind, body string, v any) error {
 	if kind != "" {
 		q.Set("kind", kind)
 	}
-	cl, base := c.client(5 * time.Second)
+	cl, base := c.client(cliTimeout)
 	req, err := http.NewRequest(method, base+"/api/wireguard/keys?"+q.Encode(), strings.NewReader(body))
 	if err != nil {
 		return err

@@ -167,6 +167,7 @@ func newFakeTracker(t *testing.T, rib *MainRIB) (*Tracker, *fakeTrackEnv) {
 		return nil
 	})
 	tr.mu.Lock()
+	tr.links.wait = time.Minute // the test has its own clock
 	tr.prober = func(_ context.Context, c IPSLAConfig) slaResult {
 		env.mu.Lock()
 		defer env.mu.Unlock()
@@ -505,5 +506,34 @@ func TestTrackConfigureTerminal(t *testing.T) {
 	got = e.session(t, "no ip sla 7", "end")
 	if len(e.r.config().IPSLA) != 1 || !strings.Contains(got, "ip sla 7 is not configured") {
 		t.Fatalf("removed an operation a track uses:\n%s", got)
+	}
+}
+
+// A link nobody can tell about holds up no other object, and does not count as down.
+func TestTrackerDoesNotWaitForKernel(t *testing.T) {
+	tr, env := newFakeTracker(t, newMainRIB(nil))
+	k := newStall(t)
+	env.links["eth1"] = true
+	tr.mu.Lock()
+	link := tr.link
+	tr.link = func(n string) (bool, bool) { k.wait(); return link(n) }
+	tr.links.wait = 0
+	tr.mu.Unlock()
+	tr.Configure([]IPSLAConfig{{ID: 1, Type: "icmp-echo", Target: "192.0.2.1"}},
+		[]TrackConfig{{ID: 1, Type: "ip-sla", SLA: 1}, {ID: 2, Type: "interface", Interface: "eth1"}})
+	waitFor(t, 5*time.Second, "eth1", func() bool { return tr.Up(2) })
+	k.stick()
+	tr.mu.Lock()
+	op := tr.slas[1]
+	tr.mu.Unlock()
+	done := make(chan struct{})
+	go func() { defer close(done); tr.record(op, tr.now(), slaResult{code: slaOK}) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the result of a probe waits for the kernel")
+	}
+	if !tr.Up(1) || !tr.Up(2) {
+		t.Error(tr.Up(1), tr.Up(2))
 	}
 }

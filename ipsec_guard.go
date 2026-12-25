@@ -29,8 +29,8 @@ func (m *MainRIB) widerRoute(p netip.Prefix) (netip.Prefix, []PathNH, bool) {
 			break
 		}
 		if e := m.table[w]; e != nil && e.sel != nil {
-			if e.inst == nil || e.inst.Type != "" {
-				return w, nil, false // connected, a discard route, or not in the kernel
+			if !m.inKernel(w, e) || e.inst.Type != "" {
+				return w, nil, false // connected, a discard route, or not in the kernel (yet)
 			}
 			return w, e.inst.paths(), true
 		}
@@ -102,13 +102,13 @@ func (x *ipsecRunner) spareGuards(now time.Time) {
 		return
 	}
 	x.mu.Lock()
-	tables, protected := x.tables, map[int]bool{}
-	for _, t := range x.tuns {
+	tables, tuns, protected := x.tables, x.tuns, map[int]bool{}
+	x.mu.Unlock() // sending needs it
+	for _, t := range tuns {
 		if i, err := net.InterfaceByName(t.Name); err == nil {
 			protected[i.Index] = true
 		}
 	}
-	x.mu.Unlock()
 	spare, instead := ipsecSpareGuards(list, func(table uint32) *MainRIB {
 		if vrf, ok := tables[table]; ok {
 			return x.guardRIB(vrf)
@@ -134,7 +134,7 @@ func (x *ipsecRunner) spareGuards(now time.Time) {
 func (r *Router) guardTables(c *Config) map[uint32]string {
 	out := map[uint32]string{254: ""}
 	for _, v := range c.VRFs {
-		if t := r.vrfTable(c, v.Name); t != 0 {
+		if t := c.vrfTable(v.Name); t != 0 {
 			out[t] = v.Name
 		}
 	}
