@@ -105,7 +105,7 @@ func (c *cliCtx) showTEBrief(st TEStatus) {
 			}
 			return ciscoName(s)
 		}
-		fmt.Fprintf(w, "%-32s %-16s %-14s %-14s up/%s\n", name, dst, dash(in), dash(out), upDown(up))
+		fmt.Fprintf(w, "%-32s %-16s %-14s %-14s up/%s\n", name, dst, dash(in), dash(out), strings.ToLower(upDown(up)))
 	}
 	n, up := 0, 0
 	for _, t := range st.Tunnels {
@@ -174,7 +174,7 @@ func (c *cliCtx) showTETunnels(st TEStatus, only string) {
 		} else if t.Pending != nil {
 			path, sig = "valid", "RSVP signalling proceeding"
 		}
-		fmt.Fprintf(w, "    Admin: up         Oper: %-6s Path: %-13s Signalling: %s\n", upDown(t.Up), path, sig)
+		fmt.Fprintf(w, "    Admin: up         Oper: %-6s Path: %-13s Signalling: %s\n", strings.ToLower(upDown(t.Up)), path, sig)
 		if t.Reason != "" {
 			fmt.Fprintf(w, "    Reason: %s\n", t.Reason)
 		}

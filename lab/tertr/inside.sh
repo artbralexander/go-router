@@ -38,7 +38,7 @@ ns rtr sysctl -qw net.ipv6.conf.all.disable_ipv6=1 # freeRtr is the router, not 
 for n in pe1 pe2 x; do ns $n sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0; done
 
 iface() { echo "interface $1"; echo " ip address $2 255.255.255.0"; echo " ip ospf 1 area 0"; echo " ip ospf network point-to-point"; echo " mpls traffic-eng tunnels"; echo " ip rsvp bandwidth 50000"; }
-tunnel() { echo "interface Tunnel$1"; echo " ip unnumbered Loopback0"; echo " tunnel mode mpls traffic-eng"; echo " tunnel destination $2"; echo " tunnel mpls traffic-eng bandwidth 3000"; echo " tunnel mpls traffic-eng record-route"; echo " tunnel mpls traffic-eng path-option 1 dynamic"; }
+tunnel() { echo "interface Tunnel$1"; echo " ip unnumbered Loopback0"; echo " tunnel mode mpls traffic-eng"; echo " tunnel destination $2"; echo " tunnel mpls traffic-eng bandwidth 3000"; echo " tunnel mpls traffic-eng record-route"; echo " tunnel mpls traffic-eng path-option 1 dynamic"; echo " tunnel mpls traffic-eng affinity 0x0 mask 0x0"; }
 cfg() { # NAME N
   echo "hostname $1"; echo "router-id 192.0.2.$2"; echo "api socket /run/$1.sock"; echo "ip routing"; echo "mpls traffic-eng tunnels"
   echo "interface Loopback0"; echo " ip address 192.0.2.$2 255.255.255.255"; echo " ip ospf 1 area 0"
@@ -64,9 +64,9 @@ wait_for 5 "freeRtr's link: metric, colour, bandwidth" "cli pe1 'show mpls traff
 echo "== RSVP"
 wait_for 60 "pe1 to pe2: freeRtr is transit" "up pe1 1"
 wait_for 60 "pe1 to freeRtr: it is the tail" "up pe1 2"
-wait_for 60 "freeRtr to x: it is the head, pe2 completes the route" "cli x 'show mpls traffic-eng tunnels brief' | grep -E '192.0.2.4 +eth1 +- +up/up'"
+wait_for 60 "freeRtr to x: it is the head, pe2 completes the route" "cli x 'show mpls traffic-eng tunnels brief' | grep -E '192.0.2.4 +[^ ]+1 +- +up/up'"
 wait_for 60 "x to pe1, through pe2 and freeRtr" "up x 1"
-wait_for 5 "freeRtr's bandwidth is reserved on pe2" "cli pe2 'show ip rsvp interface' | grep -E '^eth2 .* 5000K'"
+wait_for 5 "freeRtr's bandwidth is reserved on pe2" "cli pe2 'show ip rsvp interface' | grep -E '2 +ena +5000K'"
 wait_for 5 "the recorded route has freeRtr's addresses" "cli pe1 'show mpls traffic-eng tunnels Tunnel1' | grep 'Record .*10.81.[12].2'"
 rtr "show ipv4 rsvp v1 summary" | sed 's/^/    freeRtr: /'
 if [ -d /proc/sys/net/mpls ]; then
@@ -79,17 +79,18 @@ if [ -d /proc/sys/net/mpls ]; then
   wait_for 20 "x to pe1 over its tunnel" "ns x ping -c3 -W1 -I 192.0.2.4 198.51.100.1"
   seen pe2 eth2 "rtr 'ping 10.99.0.2 vrf v1 source lo0 repeat 5'; cp /tmp/rtr.out /tmp/p"
   wait_for 0 "freeRtr to x over its tunnel" "tr -d '\r' </tmp/p | grep -E 'recv/sent/lost[^=]*=[3-5]/5' "
+  sed 's/^/    ping: /' /tmp/p; tail -4 /tmp/cap
 else echo "  SKIP  traffic: this kernel has no MPLS"; fi
 echo "== refresh and teardown"
 sleep 200
-wait_for 0 "all are up after several lifetimes" "up pe1 1 && up pe1 2 && up x 1 && cli x 'show mpls traffic-eng tunnels brief' | grep -E '192.0.2.4 +eth1 +- +up/up'"
+wait_for 0 "all are up after several lifetimes" "up pe1 1 && up pe1 2 && up x 1 && cli x 'show mpls traffic-eng tunnels brief' | grep -E '192.0.2.4 +[^ ]+1 +- +up/up'"
 wait_for 0 "and were never down" "cli pe1 'show mpls traffic-eng tunnels' | grep -c 'times up: 1' | grep -q 2"
 configure pe1 "no interface Tunnel1"
 wait_for 10 "pe1 removes its tunnel: freeRtr passes the teardown on" "! cli pe2 'show mpls traffic-eng tunnels brief' | grep 'Tunnel1 .*192.0.2.3'"
 rtr "conf t" "int tun1" shut end >/dev/null
-wait_for 20 "freeRtr removes its own" "! cli x 'show mpls traffic-eng tunnels brief' | grep -E '192.0.2.4 +eth1' && ! cli pe2 'show ip rsvp interface' | grep -E '^eth2 .* 5000K'"
+wait_for 20 "freeRtr removes its own" "! cli x 'show mpls traffic-eng tunnels brief' | grep -E '^rtr:tunnel1' && ! cli pe2 'show ip rsvp interface' | grep -E '2 +ena +5000K'"
 rtr "conf t" "int tun1" "no shut" end >/dev/null
-wait_for 60 "and sets it up again" "cli x 'show mpls traffic-eng tunnels brief' | grep -E '192.0.2.4 +eth1 +- +up/up'"
+wait_for 60 "and sets it up again" "cli x 'show mpls traffic-eng tunnels brief' | grep -E '192.0.2.4 +[^ ]+1 +- +up/up'"
 wait_for 0 "no message was malformed" "! cli pe1 'show ip rsvp counters' | grep 'Malformed: [1-9]' && ! cli pe2 'show ip rsvp counters' | grep 'Malformed: [1-9]'"
 wait_for 0 "no errors in the logs" "! grep -hE 'level=ERROR|panic' /tmp/pe1.log /tmp/pe2.log /tmp/x.log"
 

@@ -546,7 +546,7 @@ func (e *rsvpEngine) triggerPath(now time.Time, l *rsvpLSP) {
 func (e *rsvpEngine) pathMsg(l *rsvpLSP, typ uint8) (*rsvpMsg, rsvpPacket) {
 	i := e.ifs[l.OutIface]
 	snd := l.Sender
-	m := &rsvpMsg{Type: typ, Session: l.Session, HasSession: true, Hop: &rsvpHop{i.addr(), uint32(i.Index)}, Sender: &snd, Rate: l.Rate, HasRate: true}
+	m := &rsvpMsg{Type: typ, Session: l.Session, HasSession: true, Hop: &rsvpHop{i.addr(), uint32(i.Index)}, Sender: &snd, Rate: l.Rate, HasRate: true, Ads: l.ads.through(i)} // freeRtr wants it in a PathTear too
 	return m, rsvpPacket{Src: snd.Addr, Dst: l.Session.Dst, Alert: true, Iface: i.Name, NextHop: l.Next, TTL: l.ttl}
 }
 
@@ -560,7 +560,6 @@ func (e *rsvpEngine) sendPath(l *rsvpLSP) {
 	m.RefreshMS, m.LabelReq, m.HasERO, m.ERO = uint32(e.conf.Refresh/time.Millisecond), rsvpEtherIPv4, true, l.EROOut
 	a := l.Attr
 	m.Attr, m.FastRR, m.Unknown, m.ID = &a, l.fastRR, l.unknown, l.pathOut.id
-	m.Ads = l.ads.through(i)
 	if l.record {
 		m.HasRRO = true
 		m.RRO = append([]rsvpRR{{Addr: i.addr()}}, l.rroIn...)

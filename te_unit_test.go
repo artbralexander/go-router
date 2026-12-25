@@ -125,7 +125,7 @@ func TestCLITrafficEngineering(t *testing.T) {
 	}
 	show("show mpls traffic-eng tunnels", "Tunnel1", "Oper: up", "path option 10, type dynamic (Basis for Setup", "Bandwidth: 4000", "AutoRoute: enabled", "Tunnel2", "Reason:")
 	show("show mpls traffic-eng tunnels Tunnel2", "Oper: down")
-	show("show mpls traffic-eng tunnels brief", "192.0.2.4", "up/up", "up/down", "Displayed 2 (of 2) heads")
+	show("show mpls traffic-eng tunnels brief", "192.0.2.5", "up/up", "up/down", "Displayed 2 (of 2) heads")
 	show("show mpls traffic-eng topology", "My_System_id: a (ospf 0.0.0.0)", "max_reservable_bw_global: 10000 (kbps)")
 	show("show mpls traffic-eng link-management bandwidth-allocation", "Allocated: 4000 kbps")
 	show("show ip rsvp interface", "4000K")

@@ -78,8 +78,12 @@ func TestTEIOSRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, text)
 	}
-	if !jsonEqual(c, again) {
-		t.Errorf("the configuration changes when it is saved and loaded:\n%s", text)
+	// the interfaces were typed in another order than they are saved in
+	if t2 := renderIOS(again); t2 != text {
+		t.Errorf("the configuration changes when it is saved and loaded:\n%s\nthen\n%s", text, t2)
+	}
+	if x := *c.TE; !jsonEqual(x.Paths, again.TE.Paths) || len(x.Interfaces) != len(again.TE.Interfaces) {
+		t.Errorf("traffic engineering: %+v, want %+v", again.TE, x)
 	}
 }
 

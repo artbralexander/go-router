@@ -881,7 +881,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show mpls ldp bindings A.B.C.D/M` | The bindings of one prefix, and when it has no local label, why: `BGP route: not eligible`, `denied by prefix-list NAME`, `not a host route`, `no route to exactly this prefix`, ... (API `/api/mpls?prefix=P/L`, JSON `explain`) |
 | `show mpls forwarding backend` | Configured and active forwarding backend, and per interface the backend, the hook in use (`xdp-native`, `xdp-generic`, `tc`, `linux`), the program ID and why it is not attached |
 | `show mpls forwarding statistics` | Per label: whether the fast path has it, packets, bytes, packets it handed to the kernel, and why a label is not in it |
-| `show mpls traffic-eng tunnels`, `show mpls traffic-eng tunnels TunnelN` | Traffic engineering tunnels that start here: state and the reason when down, path options, bandwidth, path with labels and backup, history; then the paths that pass or end here ([mpls-te.md](mpls-te.md#checking-it)) |
+| `show mpls traffic-eng tunnels`, `show mpls traffic-eng tunnels IFNAME` | Traffic engineering tunnels that start here: state and the reason when down, path options, bandwidth, path with labels and backup, history; then the paths that pass or end here ([mpls-te.md](mpls-te.md#checking-it)) |
 | `show mpls traffic-eng tunnels brief` | One line per tunnel and path |
 | `show mpls traffic-eng topology` | The traffic engineering database of each OSPF area and IS-IS level: links with metrics, attribute flags and free bandwidth per priority |
 | `show mpls traffic-eng link-management`, `show mpls traffic-eng link-management bandwidth-allocation` | This router's links: what can be reserved, what is, flags, weight, backup tunnel, and why a link is not used |

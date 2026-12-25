@@ -12,6 +12,7 @@ router ospf4 1
 int lo0
  vrf for v1
  ipv4 addr 192.0.2.2 255.255.255.255
+ mpls rsvp4
  router ospf4 1 enable
  router ospf4 1 area 0
  router ospf4 1 passive

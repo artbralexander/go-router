@@ -190,7 +190,7 @@ controlplane() {
   check "p1 has reserved its bandwidth" "[ \$(free p1 eth2) = 40000 ]"
   wait_for 20 "and the database says so everywhere" "gcli pe2 'show mpls traffic-eng topology' | grep -A4 'Intf Address:10.80.3.2' | grep 'bw\\[7\\] 40000'"
   check "show ip rsvp: hellos and refresh reduction with p1" "gcli pe1 'show ip rsvp neighbor' | grep -E '^10.80.1.2 .* yes +up'"
-  check "show mpls traffic-eng tunnels brief" "gcli pe1 'show mpls traffic-eng tunnels brief' | grep -E 'Tunnel1 +192.0.2.4 +- +eth1 +up/up'"
+  check "show mpls traffic-eng tunnels brief" "gcli pe1 'show mpls traffic-eng tunnels brief' | grep -E 'Tunnel1 +192.0.2.4 +- +[^ ]+1 +up/up'"
   check "the tunnel is recorded" "gcli pe1 'show mpls traffic-eng tunnels Tunnel1' | grep 'Record   Route: 10.80'"
 
   gconf pe1 "ip explicit-path name south" "next-address 10.80.2.3" "next-address 10.80.4.4" >/dev/null

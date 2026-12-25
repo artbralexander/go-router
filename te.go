@@ -41,6 +41,7 @@ type TE struct {
 	locals  map[netip.Addr]bool
 	lfib    map[uint32]lfibEntry
 	failed  map[uint32]string
+	untold  bool // the IGPs have to advertise the new parameters
 	booked  bool // what is free changed: advertise it
 	paramAt time.Time
 	polled  time.Time
@@ -217,7 +218,7 @@ func (t *TE) configure(now time.Time, c *teConf) {
 	t.polled = time.Time{}
 	t.pollLinks(now)
 	t.syncTunnels(now, pathsNew)
-	t.advertise(now, true)
+	t.untold = t.advertise(now, true) || t.untold
 	t.mu.Unlock()
 	t.kick()
 }
@@ -334,7 +335,8 @@ func (t *TE) step(now time.Time) (work func()) {
 	t.eng.Tick(now)
 	t.headTick(now)
 	t.syncBackups(now) // te_frr.go
-	adv := t.advertise(now, false)
+	adv := t.advertise(now, false) || t.untold
+	t.untold = false
 	routes, auto := t.publishForwarding()
 	var tell []func(bool)
 	if adv || auto {
