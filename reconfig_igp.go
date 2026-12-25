@@ -37,6 +37,7 @@ func ospfCircuit(c OSPFIfaceConf) string {
 	c.HelloInterval, c.DeadInterval, c.HelloMultiplier, c.RetransmitInterval, c.TransmitDelay, c.Auth = 0, 0, 0, 0, 0, nil
 	c.OSPF2IfaceOpts = OSPF2IfaceOpts{} // ospf2_opts.go
 	c.FRRIface = FRRIface{}             // read by SPF
+	c.FlexAlgoIface = FlexAlgoIface{}   // flexalgo_config.go
 	return marshal(c)
 }
 

@@ -304,6 +304,25 @@ func (c *Config) validateFlexAlgo() error {
 	return nil
 }
 
+// flexUnmapped lists the interfaces' affinities without a bit.
+func (c *Config) flexUnmapped() (out []string) {
+	if c.ISIS != nil {
+		ifs := map[string]*FlexAlgoIface{}
+		for i := range c.ISIS.Interfaces {
+			ifs["isis "+ifLabel(c.ISIS.Interfaces[i].Name, c.ISIS.Interfaces[i].Address)] = &c.ISIS.Interfaces[i].FlexAlgoIface
+		}
+		out = append(out, c.ISIS.problems(ifs)...)
+	}
+	if c.OSPF != nil {
+		ifs := map[string]*FlexAlgoIface{}
+		for i := range c.OSPF.Interfaces {
+			ifs["ospf "+ifLabel(c.OSPF.Interfaces[i].Name, c.OSPF.Interfaces[i].Address)] = &c.OSPF.Interfaces[i].FlexAlgoIface
+		}
+		out = append(out, c.OSPF.problems(ifs)...)
+	}
+	return out
+}
+
 // flexParams adds to the parameters of segment routing what flexible algorithms need: the
 // SIDs per algorithm and the attributes that are not an IGP's.
 func (c *Config) flexParams(p *srParams) {
@@ -323,6 +342,7 @@ func (c *Config) flexParams(p *srParams) {
 			}
 		}
 	}
+	p.Dropped = append(p.Dropped, c.flexUnmapped()...)
 	if c.PerfMeasure != nil {
 		for _, i := range c.PerfMeasure.Interfaces {
 			if i.Delay && i.AdvertiseDelay != nil {
@@ -339,6 +359,19 @@ func (c *Config) flexParams(p *srParams) {
 		}
 		p.SRLG[l.Interface] = l.Groups
 	}
+}
+
+// flexStatus lists the SIDs per algorithm, IPv4's before IPv6's.
+func (p *srParams) flexStatus() (out []SRFlexSIDs) {
+	for _, a := range slices.Sorted(maps.Keys(p.Flex)) {
+		for _, v6 := range []bool{false, true} {
+			ms := slices.DeleteFunc(slices.Clone(p.Flex[a]), func(m srMapping) bool { return m.Prefix.Addr().Is6() != v6 })
+			if len(ms) > 0 {
+				out = append(out, SRFlexSIDs{a, srMapEntries(ms)})
+			}
+		}
+	}
+	return out
 }
 
 // forAlgo returns the parameters with the SIDs of one flexible algorithm in the place of

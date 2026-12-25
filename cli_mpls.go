@@ -149,6 +149,9 @@ func (c *cliCtx) showMPLSForwarding() error {
 			if e.RD != "" {
 				fec = e.RD + ":" + fec // a BGP VPN route, as IOS shows it
 			}
+			if e.Algo != 0 {
+				fec += fmt.Sprintf(" algo %d", e.Algo) // a flexible algorithm's SID
+			}
 			if e.Reason != "" {
 				notes = append(notes, fmt.Sprintf("%d (%s): not installed: %s", e.Label, fec, e.Reason))
 			}

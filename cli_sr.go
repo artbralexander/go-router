@@ -115,6 +115,18 @@ func (c *cliCtx) showSRConnected(v6 bool) error {
 			}
 		}
 		w.Flush()
+		for _, f := range st.Flex { // flexalgo_config.go
+			if len(f.Connected) == 0 || f.Connected[0].Prefix.Addr().Is6() != v6 {
+				continue
+			}
+			fmt.Fprintf(c.out, "\n               PREFIX_SID_CONN_MAP_ALGO_%d\n\n", f.Algorithm)
+			w := c.tab()
+			fmt.Fprintln(w, "Prefix/masklen\tSID\tType\tRange\tSRGB")
+			for _, e := range f.Connected {
+				fmt.Fprintf(w, "%s\t%d\tIndx\t%d\tY\n", e.Prefix, e.Index, e.Range)
+			}
+			w.Flush()
+		}
 		fmt.Fprint(c.out, "\n               PREFIX_SID_PROTOCOL_ADV_MAP_ALGO_0\n\n")
 		c.srSIDTable(st, func(s srSIDStatus) bool { return s.Prefix.Addr().Is6() == v6 })
 		c.srProblems(st)
@@ -162,7 +174,11 @@ func (c *cliCtx) srSIDTable(st SRStatus, want func(srSIDStatus) bool) {
 		if s.Mapped {
 			src += " (mapping server)"
 		}
-		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\n", s.Prefix, s.Index, label, orDash(s.Flags), src, orDash(out))
+		pfx := s.Prefix.String()
+		if s.Algo != 0 {
+			pfx += fmt.Sprintf(" algo %d", s.Algo)
+		}
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\n", pfx, s.Index, label, orDash(s.Flags), src, orDash(out))
 	}
 	w.Flush()
 }

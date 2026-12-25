@@ -704,3 +704,71 @@ func TestFlexConfigErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestFlexShow(t *testing.T) {
+	c, err := parseIOS(flexConfigText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := &c.ISIS.FlexAlgoIGP
+	d, _ := conf.definition(&conf.FlexAlgos[0])
+	other := d
+	other.Priority, other.Metric = 100, flexMetricIGP
+	a := flexDecide(conf.FlexAlgos, []flexOffer{{d, "0000.0000.0001", 1}, {other, "0000.0000.0002", 2}})
+	r := a.algos[128]
+	way := []PathNH{{Addr: ip("10.0.0.2"), Ifindex: 7}}
+	r.nodes["0000.0000.0002"] = &flexReach{1500, way}
+	r.offer(pfx("192.0.2.2/32"), flexRoute{metric: 1500, paths: way, adverts: []srAdvert{{srPrefixSID{Index: 802, Node: true}, "0000.0000.0002", 1500}}})
+	r.offer(pfx("192.0.2.9/32"), flexRoute{metric: 1500, paths: way}) // without a SID
+	r.finish(8)
+	w := flexShown{proto: "isis", algo: 128, names: map[string]string{"0000.0000.0002": "r2"}, areas: a.status("level-2", "0000.0000.0001", conf)[:1]}
+	cl, _, _ := newVRFCLI(t)
+	var buf strings.Builder
+	cl.out = &buf
+	cl.showFlexAlgo(w)
+	cl.showFlexTopology(w)
+	cl.showFlexRIB(w)
+	w.algo, w.areas = 129, a.status("level-2", "0000.0000.0001", conf)[1:]
+	cl.showFlexAlgo(w)
+	for _, want := range []string{"Flex-Algo 128:", "Definition Priority: 200", "Definition Source: 0000.0000.0001, (Local)", "Definition Equal to Local: Yes",
+		"Definition Metric Type: Delay", "Prefix Metric: Yes", "Exclude-any Affinities: RED", "Include-all Affinities: BLUE", "SRLGs: 100", "Disabled: No",
+		"not used: r2, priority 100", "IS-IS Level-2", "192.0.2.2/32", "802", "10.0.0.2", "Disabled: Yes (no router advertises a definition)"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("%q is missing in\n%s", want, buf.String())
+		}
+	}
+	if strings.Contains(buf.String(), "192.0.2.9") {
+		t.Error("a prefix without a SID is listed")
+	}
+	t.Log("\n" + buf.String())
+}
+
+// TestFlexComputeLabels: SIDs of an algorithm swap labels but are never pushed by routes,
+// and need a neighbor with a label.
+func TestFlexComputeLabels(t *testing.T) {
+	v := srTestView()
+	p := pfx("192.0.2.3/32")
+	ad := srAd("r3", 803, 10)
+	ad.Algo = 128
+	v.Prefixes[p] = &srPrefix{Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r3", 3, 10)}}
+	v.Flex = map[uint8]map[netip.Prefix]*srPrefix{128: {p: {Paths: via("10.0.0.2"), Adverts: []srAdvert{ad}}},
+		129: {pfx("192.0.2.9/32"): {Paths: via("10.0.0.99"), Adverts: []srAdvert{srAd("r3", 909, 10)}}}}
+	res := srCompute(testSRParams(), []*srView{v}, func(netip.Prefix, netip.Addr) (uint32, bool) { return 77, true }, 1)
+	if e := res.lfib[16803]; e.Algo != 128 || e.FEC != p || len(e.Paths) != 1 {
+		t.Errorf("label of algorithm 128: %+v", e)
+	}
+	if e := res.lfib[16003]; e.Algo != 0 || len(e.Paths) != 1 {
+		t.Errorf("the ordinary label: %+v", e)
+	}
+	if e, ok := res.lfib[16909]; ok {
+		t.Errorf("a path through a neighbor without segment routing: %+v", e)
+	}
+	for nh, l := range res.labels[p] {
+		if l == 16803 {
+			t.Errorf("IP packets via %s get the algorithm's label", nh)
+		}
+	}
+	if len(res.conflicts) != 0 {
+		t.Errorf("a prefix with SIDs in two algorithms is a conflict: %v", res.conflicts)
+	}
+}

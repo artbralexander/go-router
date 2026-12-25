@@ -572,9 +572,16 @@ type flexReach struct {
 // flexRoute is the way to a prefix that has a SID of the algorithm.
 type flexRoute struct {
 	metric  uint32
-	rank    int // of the kind of advertisement: a lower one goes before any metric
+	rank    int    // of the kind of advertisement: a lower one goes before any metric
+	dist    uint32 // to the router, where metric is only the external one (OSPF type 2)
+	extRank int    // 1 for those
+	area    uint32 // of OSPF
 	paths   []PathNH
 	adverts []srAdvert
+}
+
+func (x *flexRoute) compare(o *flexRoute) int {
+	return cmp.Or(cmp.Compare(x.rank, o.rank), cmp.Compare(x.metric, o.metric), cmp.Compare(x.dist, o.dist))
 }
 
 // flexDecide elects the definition of each configured algorithm. offers are those of
@@ -627,14 +634,14 @@ func (r *flexResult) offer(p netip.Prefix, x flexRoute) {
 	}
 	o := r.routes[p]
 	switch {
-	case o == nil || cmp.Or(cmp.Compare(x.rank, o.rank), cmp.Compare(x.metric, o.metric)) < 0:
+	case o == nil || x.compare(o) < 0:
 		if o != nil {
 			x.adverts = append(x.adverts, o.adverts...)
 		}
 		r.routes[p] = &x
 	default:
 		o.adverts = append(o.adverts, x.adverts...)
-		if x.rank == o.rank && x.metric == o.metric {
+		if x.compare(o) == 0 {
 			for _, h := range x.paths {
 				if !slicesContainsPath(o.paths, h) {
 					o.paths = append(o.paths, h)
