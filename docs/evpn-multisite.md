@@ -14,7 +14,7 @@ The sides themselves are in [evpn.md](evpn.md), [evpn-mpls.md](evpn-mpls.md) and
 
 ```
 l2vpn evpn
- vtep source Loopback0
+ vtep source 10.0.0.1                     ! the address of Loopback0
  vni 10100                                ! no "member interface": the ports are in the bridge domain
   route-target both 65000:10100
 !

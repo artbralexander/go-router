@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -188,4 +190,50 @@ func TestMultisiteShow(t *testing.T) {
 		"Bridge-domain 10: vni 10100 - evpn-instance 10100", "Role: forwards", "MTU: vxlan 1450, mpls 1500", "% Warning: the sides have different MTUs", "idle: no router bgp")
 	text = cliRun(t, c, out, "show evpn multisite mac")
 	wantLines(t, text, "vxlan", "mpls", "local")
+}
+
+// The example of docs/evpn-multisite.md and the lab's routers load, and nothing in them is left out.
+func TestMultisiteExamples(t *testing.T) {
+	texts := map[string]string{}
+	doc, err := os.ReadFile("docs/evpn-multisite.md")
+	if err != nil && !os.IsNotExist(err) { // docs/ is not part of the Docker image build
+		t.Fatal(err)
+	}
+	if err == nil {
+		_, example, _ := strings.Cut(string(doc), "```\n")
+		example, _, _ = strings.Cut(example, "```")
+		base, _, _ := strings.Cut(msConfigText, "\nl2vpn evpn\n") // up to the BGP neighbor
+		texts["documentation"] = base + "\n" + regexp.MustCompile(` +! .*`).ReplaceAllString(example, "") + "end\n"
+	}
+	for _, f := range []string{"gw1", "gw2", "pe3", "pe4"} {
+		b, err := os.ReadFile("lab/evpn-interwork/" + f + ".cfg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		texts[f] = string(b)
+	}
+	for name, text := range texts {
+		c, err := parseIOS(text)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		joined := 0
+		for i := range c.L2VPN.BridgeDomains {
+			b := &c.L2VPN.BridgeDomains[i]
+			if b.VNI == 0 {
+				continue
+			}
+			joined++
+			if why := c.multisiteIdle(b); why != "" {
+				t.Errorf("%s: bridge-domain %d does not join its sides: %s", name, b.ID, why)
+			}
+		}
+		if want := map[string]int{"documentation": 1, "gw1": 2, "gw2": 2}[name]; joined != want || (want > 0) != (c.EVPN != nil && c.EVPN.Site == 100) {
+			t.Errorf("%s: %d bridge domains with a VNI, want %d; %+v", name, joined, want, c.EVPN)
+		}
+		if _, idle := planEVPNMPLS(c); len(idle) != 0 {
+			t.Errorf("%s: instances that do not run: %+v", name, idle)
+		}
+	}
 }

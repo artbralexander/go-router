@@ -66,6 +66,15 @@ pings() { # NAME HOSTS NET: every pair
 
 echo "=== INTERWORK VM TEST START $(uname -r)"
 sh $here/setup.sh
+# a router that does not start fails every check after it: say why, and stop
+for n in gw1 gw2 pe3 pe4; do
+  wait_for 60 "$n runs" "cli $n show version | grep -q ."
+done
+if [ -s /tmp/fails ]; then
+  for n in gw1 gw2 pe3 pe4; do echo "---- $n"; tail -5 /var/log/$n.log | cut -c1-400; done
+  echo "INTERWORK VM TEST DONE passed=$(wc -l </tmp/passes) failed=$(wc -l </tmp/fails)"
+  exit 1
+fi
 
 echo "== control plane"
 for pe in gw1 gw2 pe3; do
