@@ -283,6 +283,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/netconf":               {Sum: "NETCONF server: sessions, locks and counters", Out: NetconfStatus{}},
 	"POST /api/netconf/clear":        {Sum: "End a NETCONF session", Query: "session!", Out: apiOK{}},
 	"POST /api/netconf/session":      {Sum: "The NETCONF session behind the SSH server (an upgraded connection, local socket only)", Out: apiText{}},
+	"GET /api/gnmi":                  {Sum: "gNMI server: where it listens, counters and subscriptions", Out: GNMIStatus{}},
 	"GET /api/restconf":              {Sum: "Whether RESTCONF answers", Out: RESTCONFStatus{}},
 	"GET /api/sflow":                 {Sum: "sFlow agent", Out: SFlowStatus{}},
 	"GET /api/tftp-server":           {Sum: "TFTP server", Out: TFTPStats{}},

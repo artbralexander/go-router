@@ -351,6 +351,25 @@ netconf-yang feature candidate-datastore       ! changes go through a candidate 
 
 JSON: `netconf` with `enabled`, `ssh_port` (0: 830) and `candidate_datastore`.
 
+### gNMI
+
+[gnmi.md](gnmi.md) explains it. It needs `username NAME secret PASSWORD`, not a web server.
+
+```
+gnxi                                           ! on; answers only with one of the servers below
+gnxi secure-server                             ! with TLS, port 9339
+gnxi secure-port 9340                          ! another port
+gnxi secure-trustpoint GNMI                    ! its certificate; default: self-signed
+gnxi access-class 10                           ! source addresses that may connect
+gnxi access-class ipv6 MGMT6
+gnxi vrf mgmt                                  ! answer in this VRF only; repeat for more
+gnxi server                                    ! without TLS, on 127.0.0.1 and ::1 only
+gnxi port 50051                                ! its port, default 50052
+```
+
+JSON: `gnmi` with `enabled`, `server`, `port`, `secure_server`, `secure_port`, `secure_trustpoint`,
+`access_class`, `ipv6_access_class`, `vrf` and `vrfs`.
+
 ### Alerts by webhook and e-mail
 
 `call-home` sends a message when something goes wrong and when it is over

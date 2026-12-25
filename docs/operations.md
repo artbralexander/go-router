@@ -819,6 +819,13 @@ one, notifications), with OpenSSH's client on both ports, and with libyang for w
 `get-config` and the notifications hold. It also checks who may connect: VRF, access class, privilege levels and
 parser views. About 3 minutes; it builds the RESTCONF lab's image first.
 
+## gNMI lab
+
+`bash lab/test.sh management:gnmi` checks [gNMI](gnmi.md) with gnmic (OpenConfig's client; a fixed version,
+checked by its hash): TLS with the self-signed certificate and one from a trustpoint, logins, `Get`, `Set` and `Subscribe` in every mode
+and encoding, connections that never log in, access class and VRF, and that no password or value reaches the log or the
+tech-support archive. About 4 minutes; it builds the RESTCONF lab's image first.
+
 ## QA scenarios
 
 `lab/scenarios/` checks whole-router behaviour with real packets, as an operator would
@@ -1996,6 +2003,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `write memory` or a change is refused: locked by session `netconf-N` | A NETCONF client holds the lock. `show netconf-yang sessions`; `clear netconf-yang session N` ends it. |
 | `netconf: session refused` (WARN, with `user` and `reason`) | The user logged in but gets no NETCONF: it is off, the user has a parser view, or 16 sessions are open. The client only sees the connection close. |
 | `netconf: a client does not read its notifications, session ended` (WARN) | The client subscribed and stopped reading. It has to connect and subscribe again. |
+| gNMI clients cannot connect or log in | `show gnxi state` says what is missing: `gnxi secure-server`, a user with a `secret`. A firewall needs a rule for port 9339. More in [gnmi.md](gnmi.md#when-it-does-not-work). |
+| `gnmi: a call failed` (ERROR, with `method`, `panic` and `stack`) | A bug in the router; the call ended, the others go on. Report it with the line. |
 | `telemetry: receiver lost` (WARN, with `err`), `show telemetry ietf subscription N receiver` shows *Disconnected* | The collector cannot be reached, ended the call or refused the data. `gRPC status 12`: it does not have the service `gRPCMdtDialout`. `x509: ...`: `profile` must name a trustpoint with the CA, and the certificate must have the receiver's address. Another VRF needs `source-vrf`. The router tries again after at most a minute. |
 | A telemetry subscription is *Invalid* | The reason is in `show telemetry ietf subscription N detail`: no filter or update policy, or a path that is not in the models of [restconf.md](restconf.md#models). |
 | Telemetry messages are dropped | The receiver reads more slowly than the period sends: a longer period or a narrower filter. |

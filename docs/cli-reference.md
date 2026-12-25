@@ -1127,6 +1127,8 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 | `show netconf-yang statistics` | Counters over all NETCONF sessions |
 | `show netconf-yang datastores` | NETCONF's locks, and whether the candidate has changes |
 | `clear netconf-yang session N` | Ends a NETCONF session: its locks are free, its unconfirmed commit is undone |
+| `show gnxi state` | Whether gNMI answers, where, and what is missing ([gnmi.md](gnmi.md)) |
+| `show gnxi state detail` | gNMI counters per method, and the open subscriptions with user, address and paths |
 | `show telemetry ietf subscription` | Telemetry subscriptions: state, update policy, receivers, filter ([restconf.md](restconf.md#model-driven-telemetry)) |
 | `show telemetry ietf subscription all` | The same |
 | `show telemetry ietf subscription all detail` | Every subscription with the reason if it is invalid, counters, last error and receivers |
@@ -1494,6 +1496,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/snmp` | SNMP agent status and counters (`show snmp`), with `informs` (`sent`, `acknowledged`, `failed`, `retries`, `dropped`, `pending`) once one was sent; 404 when no community or user is configured |
 | `/api/sflow` | `show sflow`: `running`, `collector`, `vrf`, `port`, `agent_ip`, `sampling_rate`, `poll_interval`, `max_header`, `datagrams`, `flow_samples`, `counter_samples`, `send_errors`, `error`, `data_sources` (`interface`, `ifindex`, `samples`, `error`) |
 | `/api/restconf` | `show restconf`: `enabled`, `https`, `listen`, `yang_modules`, `open_streams`. RESTCONF itself is under `/restconf` ([restconf.md](restconf.md)) |
+| `/api/gnmi` | `show gnxi state`: `enabled`, servers with ports, `listeners`, `connections`, `methods` with counters, `subscribers` (paths without keys) |
 | `/api/netconf` | `show netconf-yang`: `enabled`, `ssh_port`, `ssh_server`, `candidate_datastore`, `candidate_modified`, `sessions`, `locks`, `counters`, `capabilities` |
 | `POST /api/netconf/clear?session=N` | `clear netconf-yang session` |
 | `POST /api/netconf/session` | The session behind the SSH server: an upgraded connection, on the local socket only |

@@ -119,6 +119,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"eap":                  {eapPacket{Code: eapResponse, ID: 1, Type: eapIdentity, Data: []byte("user")}.encode()},
 		"ikev2 cfg":            {{ikeCfgRequest, 0, 0, 0, 0, ikeCfgIP4, 0, 0, 0, ikeCfgIP4DNS, 0, 4, 10, 0, 0, 1}},
 		"lisp":                 lispSeeds(),
+		"gnmi":                 gnmiSeeds(),
 		"l2tp": {l2tpSeedMsg().encodeSigned([]L2TPDigest{{Secret: "x"}}, nil), l2tpHiddenSeed(), (&l2tpMsg{Ver: 2, ID: 1}).addU16(avpMessageType, true, l2tpHello).encode(),
 			l2tp2Msg(l2tpSCCRQ).add(avpHostName, true, []byte("lac")).addU16(avpAssignedTunnel, true, 7).addU16(avpRecvWindow, true, 4).add(avpChallenge, true, l2tpRandom(16)).encode()},
 		"port mapping nat-pmp": {mustHex("00020000005013880000003c"), {0, 0}},

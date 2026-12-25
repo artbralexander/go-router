@@ -1442,6 +1442,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(restconfUnit())   // management: RESTCONF, model-driven telemetry (telemetry_unit.go)
 	add(r.telemetryUnit(old, target))
 	add(r.netconfUnit()) // management: NETCONF over the SSH server (netconf_unit.go)
+	add(r.gnmiUnit())    // management: gNMI (gnmi_unit.go)
 
 	web := &unit{name: "web", class: classResource,
 		spec:  func(c *Config) any { return c.Web },
