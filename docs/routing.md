@@ -1006,6 +1006,9 @@ OSPFv3 ([ospf6_gr.go](../ospf6_gr.go), RFC 5187) share; the helper side is in
   deletes the listed kernel routes that were not written again. Without a copy of its router
   LSA it exits once every neighbor it forms an adjacency with is full, or after a dead
   interval with none.
+  An interface the kernel has not answered about yet (`interface not ready, will retry ...
+  waiting for the kernel`) counts as missing neighbors, so the restart goes on until it is
+  open; IS-IS does the same. An interface that does not exist is not waited for.
   Nobody finishes the restart of a protocol or address family that was removed from the
   configuration between the stop and the start: its kernel routes are deleted at the end of
   startup (log line `graceful restart: no longer configured`). OSPFv2 and OSPFv3's IPv4
@@ -1985,7 +1988,7 @@ to what was advertised is sent.
   such routers have the same description and appear as one link, with the lowest metric.
 
 **Passing on.** Routes from neighbors are kept as they are. NLRI types, TLVs and values this
-router does not know are sent on unchanged, segment routing among them. Between iBGP
+router does not know are sent on unchanged, those for SRv6 among them. Between iBGP
 neighbors the usual rules hold (route reflection, ADD-PATH when negotiated: useful for a consumer that wants
 the view of every producer). A next hop that this router sets is its address on the session.
 Route refresh, soft reconfiguration, graceful restart and long-lived graceful restart work as for
@@ -2003,13 +2006,32 @@ the IGPs have converged. A second producer of the same domain closes that gap.
 | The NLRI field cannot be split into NLRI | The family is ignored until the session is reset, and what came from the neighbor is removed. A session with no other family is reset |
 | A route is too large for a message after its AS path or communities grew | It is sent without the BGP-LS attribute. A consumer sees an object without properties and knows that something was lost |
 
-**Not there:** segment routing attributes (RFC 9085; those of others are passed on), link state in VPNs
-(SAFI 72) and of IGPs in VRFs, direct and static routes as a source, SRLGs from IS-IS,
+**Segment routing** (RFC 9085, with the MPLS data plane). What the IGPs say about SIDs goes into the
+attribute of the object it belongs to, with the flags of that protocol:
+
+| Attribute (name in `detail` and in the API) | TLV | OSPFv2 | IS-IS |
+|---|---|---|---|
+| Node: `sr_capabilities` (global block), `sr_algorithms`, `sr_local_block`, `srms_preference`, `node_msd` | 1034 to 1037, 266 | Router information LSA | Router capability TLV; of several the one in the lowest fragment |
+| Link: `adjacency_sid`, `lan_adjacency_sid`, `link_msd` | 1099, 1100, 267 | Extended link LSA | Sub-TLVs of the link. A link that takes several entries is one object with all SIDs |
+| Prefix: `prefix_sid`, one per algorithm; `prefix_attributes` (such as `N`, the prefix names a router); `source_router_id`, `source_ospf_router_id` | 1158, 1170, 1171, 1174 | Extended prefix LSA with the prefix's route type | Sub-TLVs of the prefix |
+| Prefix: `prefix_sid_range`, a mapping server's entry | 1159 | Extended prefix range TLV; the object has no route type | SID/label binding TLV |
+
+- They are there as soon as a router of the network runs segment routing. The router that distributes
+  need not run it.
+- A mapping server's entry for a prefix that the server does not reach itself is an object without a
+  `metric`: it says which SID the prefix has, not that it can be reached.
+- An OSPF LAN's prefix belongs to its pseudonode, so a SID that a router gives to such a prefix is not
+  reported. Give SIDs to loopbacks.
+- Not reported: SIDs of OSPFv3 and SRv6, members of layer 2 bundles.
+- FRR 10.7.1 reads and makes the global block (the first range) and one prefix SID per prefix, and ignores the
+  rest.
+
+**Not there:** link state in VPNs (SAFI 72) and of IGPs in VRFs, direct and static routes as a source, SRLGs from IS-IS,
 extended messages (RFC 8654), the BGP-LS identifier (deprecated, shown when others send it) and
 egress peer engineering (RFC 9086).
 
 **In the code:** [bgp_ls_msg.go](../bgp_ls_msg.go) has the wire format, [bgp_ls_db.go](../bgp_ls_db.go) the
-interface to the databases and where segment routing belongs, and [bgp_ls.go](../bgp_ls.go) the
+interface to the databases, [bgp_ls_sr.go](../bgp_ls_sr.go) segment routing, and [bgp_ls.go](../bgp_ls.go) the
 producer. An IGP's lock is held only while its database is copied, never while BGP is called.
 
 ### BGP Monitoring Protocol

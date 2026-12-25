@@ -202,6 +202,9 @@ func (s *ISIS) grTick(now time.Time) {
 		s.grExit("grace period expired")
 		return
 	}
+	if s.asking { // interfaces that are only not open yet are not gone, nor are their neighbors
+		return
+	}
 	done := true
 	s.eachLevel(func(lv *isisLevel) { done = done && s.grSynced(lv, now) })
 	if done {

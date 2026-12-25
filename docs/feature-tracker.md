@@ -15,7 +15,7 @@ starts a feature checks its row against the code first and corrects it.
 |---|---|
 | done | in `main`, documented and tested |
 | merging | finished on its branch, in the coordinator's test run |
-| done | written, its own tests or labs are not all passed |
+| testing | written, its own tests or labs are not all passed |
 | building | somebody works on it |
 | wave N | not started; waves are worked through in order. Waves 4 and 5 were scheduled on 2026-12-23: 4 has the protocols, 5 the features that need other software, hardware or a decision |
 | next | not started; the first new wave, after waves 1 and 2 are done and before wave 3 |
@@ -72,9 +72,9 @@ unchanged. The change that finishes a feature updates its row here.
 | Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | in progress on branch `segment-routing`: IS-IS and OSPFv2 done, OSPFv3 and BGP prefix SIDs open |
 | SR policies, Flex-Algo | `segment-routing traffic-eng` | wave 3 |
 | SRv6 | `segment-routing srv6` | wave 3 |
-| BGP link state (RFC 9552). Segment routing attributes (RFC 9085) come with segment routing; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | done |
+| BGP link state (RFC 9552) with the segment routing attributes for MPLS (RFC 9085) from IS-IS and OSPFv2; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | done |
 | MPLS traffic engineering with RSVP | `mpls traffic-eng` | wave 4, after segment routing, which covers most uses |
-| LISP ([lisp.md](lisp.md)): control plane, forwarding with eBPF in the kernel, proxies, instances in VRFs. Left out: LISP-DDT, LISP-SEC, publish/subscribe, NAT traversal | `router lisp` | building |
+| LISP ([lisp.md](lisp.md)): control plane, forwarding with eBPF in the kernel, proxies, instances in VRFs. Left out: LISP-DDT, LISP-SEC, publish/subscribe, NAT traversal | `router lisp` | done |
 | On-demand routing, IGRP | `router odr` | no: obsolete |
 
 ## Multicast
@@ -130,11 +130,13 @@ unchanged. The change that finishes a feature updates its row here.
 | MACsec with MKA | `macsec`, `mka policy` | done: [macsec.md](macsec.md), pre-shared keys and keys from 802.1X logins (one host per port). Not possible in Linux: a confidentiality offset of 30 or 50 (it encrypts whole frames). Not in VPP (no plugin): the kernel forwards those ports. Without extended packet numbers and delay protection |
 | CRL and OCSP | `revocation-check` | done |
 | IPsec remote access (IKEv2 with EAP) | FlexVPN | done |
+| [MOBIKE for remote access clients](ipsec.md#clients-that-change-networks) (RFC 4555) | FlexVPN | merging |
 | Crypto maps (policy-based IPsec) | `crypto map` | done: [ipsec.md](ipsec.md#crypto-maps), static and dynamic maps with IKEv2; no IKEv1, inside and outside in the same VRF |
 | [Role-based CLI views](roles.md), `privilege exec level`, `enable secret` | `parser view` | done |
 | [L2TPv3 pseudowires](l2vpn.md#l2tpv3-pseudowires), signalled and manual | `l2tp-class`, `pseudowire-class`, `encapsulation l2tpv3` | done |
-| [L2TPv2](l2tp.md): LNS, and LAC for PPPoE sessions, also over IPsec (IKEv2) | `vpdn-group`, `virtual-template` | merging; no client in the router, no IKEv1 |
-| GETVPN | `crypto gdoi` | wave 4 |
+| [L2TPv2](l2tp.md): LNS, and LAC for PPPoE sessions, also over IPsec (IKEv2) | `vpdn-group`, `virtual-template` | done; no client in the router, no IKEv1 |
+| [RADIUS for PPP users](aaa.md#ppp-users) of the PPPoE server and of L2TP: addresses, prefixes, routes, limits, accounting, CoA | `aaa authentication ppp`, `ppp authorization`, `ppp accounting` | merging; [speed](aaa.md#speed) per user by policy-map or rate, also by CoA; no Framed-Interface-Id, which pppd's plugin cannot pass on |
+| GETVPN | `crypto gkm` | done: [getvpn.md](getvpn.md), key server and member with G-IKEv2 (RFC 9838), unicast rekey, fail-close; no GDOI, no cooperative key servers, no anti-replay and no GCM; interoperability untested |
 | SSL VPN (AnyConnect) | `webvpn` | no: closed client protocol; WireGuard and IKEv2 cover remote access |
 | Intrusion detection, application recognition | Snort, NBAR | wave 5: needs signatures kept up to date; intrusion detection by connecting to Suricata, with no engine of our own |
 
@@ -156,7 +158,7 @@ unchanged. The change that finishes a feature updates its row here.
 |---|---|---|
 | RESTCONF with YANG models | `restconf` | done ([restconf.md](restconf.md)): `ietf-interfaces`, `ietf-ip`, `ietf-routing`, `ietf-system` with deviations, and the router's own models for everything. `openconfig-bgp` is left out: with what the router can fill in, most of it would be deviations |
 | NETCONF | `netconf-yang` | done ([netconf.md](netconf.md)): over SSH, candidate datastore, confirmed commit, locks, validate, notifications, `get-schema`. No XPath filters, no NACM |
-| gNMI | `gnxi` | next: Get, Set and Subscribe |
+| gNMI | `gnxi` | done ([gnmi.md](gnmi.md)): Capabilities, Get, Set, Subscribe (once, poll, sample, on change), JSON_IETF, JSON and PROTO. No extensions, `union_replace` or client certificates |
 | Model-driven telemetry | `telemetry ietf subscription` | done ([restconf.md](restconf.md#model-driven-telemetry)): periodic and on change, to gRPC dial-out and HTTP receivers and as RESTCONF event streams |
 | SNMP views, contexts for VRFs and write access | `snmp-server view`, `snmp-server group` | done |
 | [CLI macros](macros.md) | `macro name`, `macro apply` | done. Without the macros that IOS ships with |
@@ -243,7 +245,8 @@ is in [Security and VPN](#security-and-vpn)).
 - **Standard:** RADIUS (RFC 2865, 2866), changes to a running session (RFC 5176). IPoE has
   no protocol of its own: DHCP starts the session.
 - **Depends on:** the DHCP server and relay, the PPPoE server, QoS per session, RADIUS accounting
-  per subscriber, and RFC 5176. 802.1X in wave 2 brings both for switch ports.
+  per subscriber, and RFC 5176. 802.1X in wave 2 brings both for switch ports. [PPP users](aaa.md#ppp-users)
+  have both too, and a record per session (`/api/ppp/sessions`) that a policy can start from.
 - **Dataplanes:** both; on VPP the subscriber port runs in kernel mode at first, which
   limits the speed.
 - **Test against:** FreeRADIUS, and ordinary DHCP clients.
@@ -330,8 +333,8 @@ of their wave:
 | MOBIKE (RFC 4555) | mobike |
 | Segment routing with MPLS: IS-IS, OSPFv2, OSPFv3, BGP | segment-routing |
 | SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
-| gNMI | gnmi |
 | L2TPv2 remote access | l2tpv2 |
+| RADIUS for PPP users | ppp-radius |
 | Babel, then TWAMP | babel |
 | 802.1X: access lists by name, critical, guest and restricted VLAN | dot1x-more |
 | Ethernet CFM, Y.1731, link OAM, ERPS | ethernet-oam |
@@ -350,10 +353,10 @@ These follow when what they build on is merged, in this order:
 | TI-LFA, with MPLS labels and with SRv6 | L | `segment-routing`, `srv6`, fast reroute |
 | SR policies with colour and explicit paths, automatic steering of BGP routes, SR policies by BGP (RFC 9256, RFC 9830) | L | `segment-routing`, `srv6` |
 | Flex-Algo (RFC 9350), with both data planes | M | `segment-routing`, `srv6` |
-| Link-state attributes for segment routing in BGP (RFC 9085, RFC 9514) | S | `segment-routing`, `srv6`, `bgp-ls` |
+| Link-state attributes for segment routing in BGP: RFC 9085 is done; RFC 9514 (SRv6) and OSPFv3 are open | S | `segment-routing`, `srv6`, `bgp-ls` |
 | Multicast VPN | XL | multicast branch |
-| [802.1X extras](#8021x-extras) | M | merging |
-| VPN remote access: [accounting](ipsec.md#accounting) and [fixed addresses per user](ipsec.md#a-users-own-address) | S | merging |
+| [802.1X extras](#8021x-extras) | M | done |
+| VPN remote access: [accounting](ipsec.md#accounting) and [fixed addresses per user](ipsec.md#a-users-own-address) | S | done |
 
 ## Known defects next to these features
 
@@ -365,12 +368,12 @@ What [port access control](dot1x.md) does not have yet, and what of it is worth 
 
 | Feature | IOS | Status |
 |---|---|---|
-| Downloadable access lists by name: the server names a list, the router fetches it with a request of its own and keeps it while a host uses it | `ACS:CiscoSecure-Defined-ACL` (ISE sends every list this way) | merging: [dot1x.md](dot1x.md#downloadable-access-lists) |
-| An access list for hosts before they authenticate, which the server's list replaces (low-impact mode) | `ip access-group` with `authentication open` | merging: [dot1x.md](dot1x.md#access-before-the-login) |
-| Hosts that are in go to the critical VLAN too when the servers die | `authentication event server dead action reinitialize vlan` | merging |
-| Hosts leave the critical VLAN one after the other when a server is back, so that it is not flooded | `authentication critical recovery delay` | merging |
-| A host that spoke 802.1X once does not get into the guest VLAN, unless this is set | `dot1x guest-vlan supplicant` | merging: the router always kept such hosts out; the command that lets them in is new |
-| The router logs in at the switch it is connected to | `dot1x pae supplicant`, `dot1x credentials`, `eap profile` | merging: EAP-TLS and PEAP with MSCHAPv2, [dot1x.md](dot1x.md#the-router-logs-in-itself) |
+| Downloadable access lists by name: the server names a list, the router fetches it with a request of its own and keeps it while a host uses it | `ACS:CiscoSecure-Defined-ACL` (ISE sends every list this way) | done: [dot1x.md](dot1x.md#downloadable-access-lists) |
+| An access list for hosts before they authenticate, which the server's list replaces (low-impact mode) | `ip access-group` with `authentication open` | done: [dot1x.md](dot1x.md#access-before-the-login) |
+| Hosts that are in go to the critical VLAN too when the servers die | `authentication event server dead action reinitialize vlan` | done |
+| Hosts leave the critical VLAN one after the other when a server is back, so that it is not flooded | `authentication critical recovery delay` | done |
+| A host that spoke 802.1X once does not get into the guest VLAN, unless this is set | `dot1x guest-vlan supplicant` | done: the router always kept such hosts out; the command that lets them in is new |
+| The router logs in at the switch it is connected to | `dot1x pae supplicant`, `dot1x credentials`, `eap profile` | done: EAP-TLS and PEAP with MSCHAPv2, [dot1x.md](dot1x.md#the-router-logs-in-itself) |
 | MACsec toward the switch with the key of that login | `macsec` with `dot1x pae supplicant` | not planned: a pre-shared key does the same for a router, and few switches offer it to anything but PCs |
 
 Not planned, with the reason:

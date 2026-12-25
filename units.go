@@ -39,8 +39,11 @@ type unitState struct {
 	pdDown       map[string]bool             // WAN interfaces whose LAN prefixes are deprecated (mwan_pd.go)
 	ipsec        atomic.Pointer[ipsecRunner] // IKE and its SAs (ipsec_run.go)
 	vpdn         atomic.Pointer[vpdnRunner]  // L2TP version 2 (vpdn_run.go)
+	ppp          atomic.Pointer[pppAAA]      // AAA for PPP users (ppp_aaa_run.go)
 	cmapShield   atomic.Pointer[cmapShield]  // nftables behind crypto maps (cmap_shield.go)
-	ipsecProblem atomic.Value                // string: why there is none
+	gkm          atomic.Pointer[gkmRunner]   // GETVPN (gkm_run.go)
+	gkmShield    atomic.Pointer[gkmShield]
+	ipsecProblem atomic.Value // string: why there is none
 	// reinstall: VPP's mirrors were recreated, and the kernel dropped every route
 	// through them; the next applyIfaces programs all routes again
 	reinstall bool
@@ -142,6 +145,7 @@ func (r *Router) units(old, target *Config) []*unit {
 	// ---- kernel links
 
 	add(r.cmapShieldUnit()) // before anything is up that may have a crypto map (cmap_shield.go)
+	add(r.gkmShieldUnit())  // the same for GETVPN groups (gkm_run.go)
 
 	// Forwarding off means "leave it as the system has it", at boot and live:
 	// turning it off restores the values from before the router first turned
@@ -1122,6 +1126,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		}})
 	pppUsers.update = func(_, c *Config) error { return writePPPSecrets(c.PPPUsers) }
 
+	add(r.pppAAAUnit()) // method lists for PPP users (ppp_aaa_unit.go)
+
 	seen := map[string]bool{}
 	for _, c := range []*Config{old, target} {
 		if c == nil {
@@ -1151,12 +1157,14 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 					if p == nil {
 						return nil
 					}
+					p.PPPLists = PPPLists{} // other lists end no session (ppp_aaa_run.go)
 					// the session MTU is derived from "mtu" lines and not part of the JSON
 					return struct {
 						P     *PPPoEConfig
 						MTU   int
 						Addrs []netip.Addr // the pool's addresses (pppoe_server.go)
-					}{p, p.MTU, p.poolAddrs}
+						AAA   bool         `json:",omitempty"`
+					}{p, p.MTU, p.poolAddrs, p.aaa}
 				},
 				start: func(c *Config) error {
 					p := *find(c)
@@ -1168,9 +1176,18 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 							return r.optional("pppoe", err)
 						}
 					}
+					closeLine := func() {}
+					if p.aaa {
+						line, err := r.openPPPLine(p.Interface)
+						if err != nil {
+							return r.optional("pppoe", err)
+						}
+						p.line, closeLine = line, line.close
+					}
 					workers, stop, err := startPPPoE(r.ctx, []PPPoEConfig{p})
 					if err != nil {
 						unrelay()
+						closeLine()
 						return r.optional("pppoe", err)
 					}
 					r.setService(func() { r.st.pppoe[name] = workers; r.collectPPPoE() })
@@ -1179,6 +1196,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 						withdraw()
 						stop()
 						unrelay()
+						closeLine()
 						r.setService(func() { delete(r.st.pppoe, name); r.collectPPPoE() })
 					})
 					return nil
@@ -1416,6 +1434,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		start: r.startPKI})
 	pki.update = func(_, c *Config) error { return r.startPKI(c) }
 	add(r.ipsecUnit())              // IPsec: IKEv2 and the ESP SAs (ipsec_run.go)
+	add(r.gkmUnit())                // GETVPN (gkm_run.go)
 	add(r.vpdnUnit(vrfUnits))       // L2TP version 2 (vpdn_run.go)
 	r.systemUnits(old, target, add) // system area: clock, NTP, logging, banners, resolver (system_unit.go)
 	r.haUnits(old, target, add)     // multi-WAN and HA: further WAN clients, multi-wan, vrrp (ha.go)
@@ -1442,6 +1461,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(restconfUnit())   // management: RESTCONF, model-driven telemetry (telemetry_unit.go)
 	add(r.telemetryUnit(old, target))
 	add(r.netconfUnit()) // management: NETCONF over the SSH server (netconf_unit.go)
+	add(r.gnmiUnit())    // management: gNMI (gnmi_unit.go)
 
 	web := &unit{name: "web", class: classResource,
 		spec:  func(c *Config) any { return c.Web },

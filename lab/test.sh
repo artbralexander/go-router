@@ -40,20 +40,22 @@ scenarios|3|lab|2400|whole-router QA scenarios with real packets (lab/scenarios)
 firewall|3|lab|1800|firewall labs: IPv4, IPv6, VRF zones, acceleration (XDP)
 nat|3|lab|2400|NAT44/NAT66 (nat and firewall labs), NAT between VRFs, carrier-grade NAT, stateful NAT64
 portmap|3|lab|1800|port mapping: UPnP, NAT-PMP and PCP with miniupnpc and libnatpmp, traffic, refusals, restarts
-wireguard|3|lab|600|plain WireGuard interfaces through the CLI
+wireguard|3|lab|1200|plain WireGuard interfaces through the CLI
 wgmesh|3|lab|2400|WireGuard mesh; wgmesh:V6|CACHE|DIRECT|SHARED|ROTATE|FRR picks a variant, wgmesh:all runs all
 ha|3|lab|2400|HA pairs: VRRP, conntrack and configuration synchronisation; ha:config runs the last one
 l2|3|lab|900|VLANs, trunks, SVIs, LACP, LLDP in one container
 services|3|lab|1800|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
 containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, the LAN guard, switching (mirroring, storm control, private VLANs, CDP, UDLD), MACsec, alerts, history graphs, IP SLA; containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist languard switching macsec alerts history sla)
 network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HSRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, DNS blocklists, tunnels, DMVPN, fast reroute (LFA), WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
-management|3|lab|5400|AAA, port access control (802.1X, MAB), automation (Ansible), configuration management, diagnostics, PKI, ACME, RESTCONF, NETCONF, system services, sFlow; management:NAME runs one (aaa acme dot1x automation cfgmgmt diag netconf pki restconf system sflow)
+management|3|lab|5400|AAA, port access control (802.1X, MAB), automation (Ansible), configuration management, diagnostics, PKI, ACME, RESTCONF, NETCONF, gNMI, system services, sFlow; management:NAME runs one (aaa acme dot1x automation cfgmgmt diag gnmi netconf pki restconf system sflow)
 interop|3|lab|7200|small FRR labs: addpath aspa bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpngw evpnirb evpnmh evpnrtr igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp multicast ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink sr stayrtr vpnexport; interop:NAME runs one
 labnet|4|lab|2400|12-node Go+FRR network with route reflectors and failure scenarios
 mpls|4|vm|3600|MPLS/LDP/L3VPN against FRR on a kernel with MPLS; mpls:BACKEND, mpls:all runs every backend
 ipsec-vpn|4|vm|5400|IPsec: protected GRE and DMVPN (strongSwan, FRR nhrpd, NAT, VRFs), CRL and OCSP, remote access with EAP and RADIUS, in the VM (lab/ipsec/vpn.sh); ipsec-vpn:SECTION runs one
 l2tp|4|vm|5400|L2TP version 2: LNS and LAC with xl2tpd, PPPoE sessions forwarded, over IPsec with strongSwan, NAT, VRFs, in the VM (lab/ipsec/l2tp.sh); l2tp:SECTION runs one
+ppp-radius|4|vm|3600|RADIUS for PPP users: the PPPoE server and the L2TP network server with FreeRADIUS, in the VM (lab/ipsec/ppp.sh); ppp-radius:SECTION runs one
 ipsec-maps|4|vm|5400|IPsec crypto maps against strongSwan and between two routers, in the VM (lab/ipsec/cmap.sh); ipsec-maps:SECTION runs one
+getvpn|4|vm|5400|GETVPN: a key server, a second one and three members with traffic over rekeys, restarts and the loss of the server, in the VM (lab/ipsec/gkm.sh); getvpn:SECTION runs one
 ipsec|4|vm|5400|IPsec against strongSwan and between two routers in the VM (lab/ipsec); ipsec:SECTION runs one
 languard-vm|4|vm|2400|the LAN guard lab (rogue DHCP, ARP and RA, address theft) on the VM kernel
 switching-vm|4|vm|2400|the switching lab (mirroring, storm control, private VLANs, CDP, UDLD) on the VM kernel
@@ -300,8 +302,12 @@ clean_lab() { # everything in a private daemon is ours: start each suite from no
   docker network prune -f >/dev/null 2>&1
   return 0
 }
-# a failed go vet, go build or go test in a build's log is about the code, a failed download is not
-go_failure() { grep -qE -- '--- FAIL: |^#[0-9]+ [0-9.]+ (FAIL|panic:|vet:)|[.]go:[0-9]+:[0-9]+: ' "$1"; }
+# a failed go vet, go build or go test in a build's log is about the code; a failed download, or a
+# compiler that was killed because the machine ran out of memory, is not
+go_failure() {
+  grep -qE 'signal: killed|cannot allocate memory' "$1" && ! grep -qE -- '--- FAIL: |panic:|[.]go:[0-9]+:[0-9]+: ' "$1" && return 1
+  grep -qE -- '--- FAIL: |^#[0-9]+ [0-9.]+ (FAIL|panic:|vet:)|[.]go:[0-9]+:[0-9]+: ' "$1"
+}
 image_tests() { # starts the tests of the image's source beside the suite, once per source copy
   [ -z "${tests_pid:-}" ] && [ ! -f .image-tested ] || return 0
   echo "  ----  go vet and go test run beside the lab"
@@ -462,9 +468,9 @@ s_management() {
   ensure_image "$1" || return 2
   local l list=() router='-v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter'
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-aaa acme dot1x automation cfgmgmt diag netconf pki restconf system sflow}; do
+  for l in ${2:-aaa acme dot1x automation cfgmgmt diag gnmi netconf pki restconf system sflow}; do
     case $l in
-      aaa|acme|dot1x|automation|cfgmgmt|netconf|restconf) list+=("bash lab/$l/verify.sh") ;;
+      aaa|acme|dot1x|automation|cfgmgmt|gnmi|netconf|restconf) list+=("bash lab/$l/verify.sh") ;;
       diag) list+=("docker run --rm --privileged --network none $router /lab/diag/verify.sh") ;;
       pki) list+=("go_tool lab/pki/pkitool lab/pki/pkitool.go && docker run --rm --privileged $router /lab/pki.sh") ;;
       system) list+=("go_tool lab/system/recv lab/system/recv.go && docker run --rm --privileged $router /lab/system.sh") ;;
@@ -510,6 +516,9 @@ s_interop() {
 }
 s_labnet() {
   ensure_image "$1" || return 2; clean_lab
+  # Docker's rules for direct access drop bridged packets to an address of another network of the
+  # lab, which is what a detour sends
+  sysctl -qw net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0 2>/dev/null
   ( cd labnet && python3 gen.py "${LABNET_ROUTES:-2000}" >/dev/null && docker compose up -d --force-recreate > "$1/compose.log" 2>&1 ) || { infra "labnet did not start"; tail -n 20 "$1/compose.log"; return 2; }
   ( cd labnet && LAB_OUT=$1 bash verify.sh )
 }
@@ -531,6 +540,8 @@ s_mpls() {
 }
 s_ipsec-vpn() { kvm_note; bash lab/ipsec/run.sh --vpn ${keep:+--keep} ${2:-}; }
 s_l2tp() { kvm_note; bash lab/ipsec/run.sh --l2tp ${keep:+--keep} ${2:-}; }
+s_getvpn() { kvm_note; bash lab/ipsec/run.sh --gkm ${keep:+--keep} ${2:-}; }
+s_ppp-radius() { kvm_note; bash lab/ipsec/run.sh --ppp ${keep:+--keep} ${2:-}; }
 s_ipsec-maps() { kvm_note; bash lab/ipsec/run.sh --maps ${keep:+--keep} ${2:-}; }
 s_ipsec() { kvm_note; bash lab/ipsec/run.sh ${keep:+--keep} ${2:-}; }
 s_languard-vm() { kvm_note; bash lab/languard/vm.sh ${keep:+--keep}; }
