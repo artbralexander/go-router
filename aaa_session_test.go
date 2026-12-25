@@ -12,6 +12,10 @@ import (
 	"time"
 )
 
+// The sessions of the tests belong to processes that do not exist. The sweep that ends such
+// sessions every five seconds must not run beside a slow test: they call reapOnce themselves.
+func init() { aaaRT.reaper.Do(func() {}) }
+
 // aaaSocketRig is the daemon's API as the socket serves it, with every connection's
 // peer set to uid/pid (SO_PEERCRED in the real daemon).
 func aaaSocketRig(t *testing.T, c *Config, uid, pid *atomic.Int64) *httptest.Server {
