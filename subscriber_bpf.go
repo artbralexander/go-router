@@ -474,7 +474,7 @@ func subIngress(fds []int, seed uint64) *bpfAsm {
 	a.lookup(sbmAddr, ssAddr)
 	a.jK(bpfJEQ, r0, 0, "newaddr2")
 	a.ldx(bpfW, r1, r0, 0)
-	a.jX(bpfJNE, r1, r8, "drop") // of another session
+	a.jX(bpfJNE, r1, r8, "newaddr2") // of another session: the daemon notes who tried
 	a.label("admit")
 	a.account(0)
 

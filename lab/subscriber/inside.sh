@@ -18,7 +18,7 @@ ok() { echo "  PASS $1"; pass=$((pass + 1)); }
 bad() { echo "  FAIL $1"; failed=$((failed + 1)); evidence; }
 evidence() {
 	[ "$failed" -le 8 ] || return
-	{ grep subscribers /tmp/router.log | tail -${LOGLINES:-10}; tail -3 /tmp/rad/radius.log; cli "show subscriber session detail"; cli "show subscriber session"; } 2>&1 | grep -v '^$' | sed 's/^/     | /' | head -${EVIDENCE:-90}
+	{ grep subscribers /tmp/router.log | tail -${LOGLINES:-10}; tail -3 /tmp/rad/radius.log; nft list flowtables; cli "show subscriber session detail"; cli "show subscriber session"; } 2>&1 | grep -v '^$' | sed 's/^/     | /' | head -${EVIDENCE:-90}
 }
 check() { name=$1; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi; }
 check_not() { name=$1; shift; if "$@" >/dev/null 2>&1; then bad "$name"; else ok "$name"; fi; }
@@ -190,7 +190,8 @@ server default {
 	}
 }
 X
-radius() { on srv radiusd -f -d $R >>/tmp/radiusd.out 2>&1 & rad=$!; }
+# not with on(): $! must be the server, not a shell around it
+radius() { ip netns exec srv radiusd -f -d $R >>/tmp/radiusd.out 2>&1 & rad=$!; }
 radius
 sleep 2
 kill -0 $rad 2>/dev/null || { echo "INFRASTRUCTURE: FreeRADIUS does not start"; cat /tmp/radiusd.out radius.log; exit 2; }
@@ -240,9 +241,11 @@ firewall
  acceleration flowtable
 interface s0
  ip address 10.9.0.1 255.255.255.0
+ firewall acceleration flowtable
 interface p1
  ip address 10.20.0.1 255.255.255.0
  ipv6 address 2001:db8:20::1/64
+ firewall acceleration flowtable
  service-policy type control HOMES
  ip subscriber l2-connected
   initiator dhcp
@@ -344,7 +347,7 @@ ip -n u2 addr add 10.20.0.11/24 dev eth0
 on u2 ping -c2 -W1 -I 10.20.0.11 10.20.0.1 >/tmp/steal 2>&1
 check_not "another session does not get in with that address" grep -q "bytes from" /tmp/steal
 check "... the first one keeps it" ping1 u1 10.20.0.1
-check "... and the attempt shows" sh -c "bgprouter cli -c 'show subscriber session identifier mac-address 0200.0000.0012' | grep -q '10.20.0.11/32 belongs to the session of 0200.0000.0011'"
+wait_for 3 "... and the attempt shows" sh -c "bgprouter cli -c 'show subscriber session identifier mac-address 0200.0000.0012' | grep -q '10.20.0.11/32 belongs to the session of 0200.0000.0011'"
 ip -n u2 addr del 10.20.0.11/24 dev eth0
 
 echo "== DHCP =="
@@ -352,7 +355,7 @@ dhcp d1
 wait_for 20 "the host gets the address that the server says" grep -qx 10.20.0.77 /tmp/ip.eth0.d1
 wait_for 5 "... and gets through" ping1 d1 10.9.0.2
 check "... at the first try: one login" test "$(grep -c 'Login OK.*0200.0000.0001' $R/radius.log)" = 1
-check "Class is in the record" sh -c "awk -v RS= '/Status-Type = Start/ && /0200.0000.0001/' $R/acct/detail | grep -Eq 'Class = (0x686f6d6573|\"homes\")'"
+wait_for 5 "Class is in the record" sh -c "awk -v RS= '/Status-Type = Start/ && /0200.0000.0001/' $R/acct/detail | grep -Eq 'Class = (0x686f6d6573|\"homes\")'"
 check_not "where only DHCP begins a session a fixed address does not" ping1 u3 10.22.0.1
 dhcp d3
 wait_for 20 "... and a DHCP client does" ping1 d3 10.22.0.1

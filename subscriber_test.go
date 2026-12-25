@@ -443,6 +443,17 @@ func TestSubscriberUnclassified(t *testing.T) {
 	}
 	r.in("eth0", ping(b, "192.0.2.11"))
 	r.wait()
+	r.session("eth0", b).notes = nil // now with a session that is up
+	if r.in("eth0", ping(b, "192.0.2.10")) {
+		t.Error("a host with a session takes an address")
+	}
+	r.wait()
+	if s := r.session("eth0", b); len(s.notes) != 1 || !strings.Contains(s.notes[0], "192.0.2.10/32 belongs to the session of 0201.0000.0001") {
+		t.Errorf("the attempt does not show: %q", s.notes)
+	}
+	if !r.in("eth0", ping(a, "192.0.2.10")) {
+		t.Error("the older session lost its address")
+	}
 	if !r.in("eth0", ping(b, "192.0.2.11")) {
 		t.Error("a second address is not learned")
 	}

@@ -43,7 +43,9 @@ if mode == "flood":
     while time.time() < end:
         while n < (time.time() - t0) * per:
             mac = b"\x06" + os.urandom(5)
-            ip = bytes([10, 20, 0]) + os.urandom(1)
+            # not the gateway's: its neighbors on the switch would believe an ARP request
+            # from it, and what they send then never comes to the router
+            ip = bytes([10, 20, 0, 2 + os.urandom(1)[0] % 253])
             s.send(arp(mac, ip, bytes([10, 20, 0, 1])) if n % 2 else udp(b"\xff" * 6, mac, ip, bytes([10, 9, 0, 2]), 18))
             n += 1
         time.sleep(0.002)

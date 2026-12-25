@@ -232,6 +232,9 @@ that goes down ends nothing: the hosts are often behind a switch, and only the t
 
 A MAC address is no proof: whoever copies one, while its owner is away, is that customer. Where that matters,
 have the access switch bind addresses to ports, use option 82, or use [802.1X](dot1x.md).
+- What hosts of one switch send to each other never comes to the router. A host there can still answer for the
+  gateway's address and take its neighbors' traffic to itself: separate the hosts on the access switch (private
+  VLANs, port isolation), or let it inspect ARP ([lan-guard.md](lan-guard.md)).
 
 ## When the router stops or restarts
 
