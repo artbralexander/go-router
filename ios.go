@@ -69,6 +69,7 @@ type iosB struct {
 	groups    map[string]*NeighborConfig // BGP peer groups
 	tmpl      iosTmpl                    // BGP peer templates (bgp_template.go)
 	listenLim int                        // bgp listen limit
+	vrfAF     string                     // current "address-family" of a "vrf definition" (mvpn_config.go)
 	bgpAF     string                     // current address family (ipv4, ipv6, evpn)
 	pool      int                        // current "ip dhcp pool" index
 	mapst     iosMAP                     // current MAP domain (map_config.go)
@@ -1899,6 +1900,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeVLAN] = l2VLANMode()
 	g[modeMST] = mstMode() // ios_stp.go
 	addWGMeshGrammar(g)
+	addMVPNGrammar(g) // mvpn_config.go
 	addVPPGrammar(g)
 	addL2VPNGrammar(g)
 	addDHCPGrammar(g)
@@ -3483,6 +3485,7 @@ func renderVRFDefs(w func(depth int, f string, a ...any), sep func(), vrfs []VRF
 			w(1, "snmp context %s", v.SNMPContext)
 		}
 		renderVRFWG(w, v.WG)
+		renderVRFMVPN(w, &v) // mvpn_config.go
 		sep()
 	}
 }

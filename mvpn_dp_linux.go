@@ -158,6 +158,17 @@ func (d *linuxL2DP) SetVRF(p mvDevPlan) (inner int, err error) {
 	return dev.inner, nil
 }
 
+func (d *linuxL2DP) VRFReady(p mvDevPlan) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.mv == nil {
+		return false
+	}
+	in, err := ifIndex(mvInnerName(p.Table))
+	vrf, err2 := ifIndex(p.VRF)
+	return err == nil && err2 == nil && d.mv.devs[p.Table].inner == in && l2linkMaster(in) == vrf
+}
+
 // DelVRF removes a VRF's pair. Its labels and flows are taken away by the caller first.
 func (d *linuxL2DP) DelVRF(table uint32) error {
 	d.mu.Lock()

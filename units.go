@@ -891,6 +891,7 @@ func (r *Router) units(old, target *Config) []*unit {
 	for _, u := range r.pimUnits(append([]string{""}, vrfNames...)) { // multicast (pim_unit.go)
 		add(u)
 	}
+	add(r.mvpnUnit(vrfUnits)) // multicast VPNs (mvpn_unit.go)
 
 	// ---- services
 

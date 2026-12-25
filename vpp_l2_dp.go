@@ -287,6 +287,7 @@ type splitL2DP struct {
 	core    []string
 	coreVPP bool            // some core interface is VPP's
 	hand    map[uint32]bool // labels VPP hands to the kernel
+	mvpn    map[uint32]bool // those of multicast VPNs, which are always the kernel's (vpp_mvpn.go)
 }
 
 func newSplitL2DP(k l2Dataplane, d *vppDP, mac func() [6]byte) *splitL2DP {
@@ -337,6 +338,9 @@ func (s *splitL2DP) handOver() (changed bool) {
 			if !p.VPP && p.RxLabel != 0 {
 				want[p.RxLabel] = true
 			}
+		}
+		for l := range s.mvpn {
+			want[l] = true
 		}
 	}
 	for l := range s.hand {

@@ -26,18 +26,19 @@ type pimCoreView struct {
 	Joins   map[sgKey]bool // flows that other PEs want from here
 	Active  map[sgKey]bool // sources that other PEs announce as active
 	// Upstream is the PE behind which a unicast VPN route's prefix is.
-	Upstream func(netip.Prefix) (netip.Addr, bool)
+	Upstream func(netip.Prefix) (mvUpstream, bool)
 }
 
 // pimCoreDemand is what the instance wants of the multicast VPN.
 type pimCoreDemand struct {
-	Want   map[sgKey]netip.Addr      // flows wanted from the core, and the PE of the source
+	Want   map[sgKey]mvUpstream      // flows wanted from the core, and the PE of the source
 	Active map[sgKey]bool            // sources this router knows as RP, or by MSDP
 	Shared map[netip.Addr]netip.Addr // groups with receivers whose RP is behind the core
+	NoRP   bool                      // sparse mode groups are in use, and nothing tells this router their sources
 }
 
 func (d *pimCoreDemand) equal(o *pimCoreDemand) bool {
-	return maps.Equal(d.Want, o.Want) && maps.Equal(d.Active, o.Active) && maps.Equal(d.Shared, o.Shared)
+	return maps.Equal(d.Want, o.Want) && maps.Equal(d.Active, o.Active) && maps.Equal(d.Shared, o.Shared) && d.NoRP == o.NoRP
 }
 
 // SetCore attaches the instance to the core, or gives it what changed there; nil detaches
@@ -115,11 +116,11 @@ func (p *PIM) coreRPF(rt Route) (rpfInfo, bool) {
 	if p.core == nil || rt.Encap != "mpls" {
 		return rpfInfo{}, false
 	}
-	pe, ok := p.coreView.Upstream(rt.Prefix)
+	up, ok := p.coreView.Upstream(rt.Prefix)
 	if !ok {
 		return rpfInfo{}, false
 	}
-	return rpfInfo{ifc: p.core, nbr: pe, pref: uint32(rt.Distance), metric: rt.Metric}, true
+	return rpfInfo{ifc: p.core, nbr: up.PE, pref: uint32(rt.Distance), metric: rt.Metric}, true
 }
 
 // coreTrees keeps (S,G) state for the joins of other PEs, and for the active sources they
@@ -151,19 +152,41 @@ func (p *PIM) coreTrees(now time.Time) {
 	}
 }
 
+// sparseElsewhere: there are groups with a rendezvous point, and it is another router.
+func (p *PIM) sparseElsewhere() bool {
+	for g, s := range p.stars {
+		if s.isRP {
+			return false
+		}
+		if !s.bidir && !p.isSSM(g) {
+			return true
+		}
+	}
+	for _, sg := range p.sgs {
+		if sg.fhr {
+			return true
+		}
+	}
+	return false
+}
+
 // coreAsks takes what goes toward the core out of the joins for PIM neighbors.
 func (p *PIM) coreAsks(want map[jpEntry]rpfInfo, now time.Time) {
 	if p.core == nil {
 		return
 	}
-	d := &pimCoreDemand{Want: map[sgKey]netip.Addr{}, Active: map[sgKey]bool{}, Shared: map[netip.Addr]netip.Addr{}}
+	d := &pimCoreDemand{Want: map[sgKey]mvUpstream{}, Active: map[sgKey]bool{}, Shared: map[netip.Addr]netip.Addr{}}
 	for e, r := range want {
 		if r.ifc != p.core {
 			continue
 		}
 		switch e.kind {
 		case jpSG:
-			d.Want[sgKey{e.s, e.g}] = r.nbr
+			if rt, ok := p.lookup(e.s); ok {
+				if up, ok := p.coreView.Upstream(rt.Prefix); ok {
+					d.Want[sgKey{e.s, e.g}] = up
+				}
+			}
 		case jpStar:
 			d.Shared[e.g] = e.s
 		}
@@ -176,6 +199,7 @@ func (p *PIM) coreAsks(want map[jpEntry]rpfInfo, now time.Time) {
 			}
 		}
 	}
+	d.NoRP = len(p.msdp.peers) == 0 && p.sparseElsewhere()
 	for k := range p.msdp.cache {
 		if r, ok := p.rpfFor(k.S); ok && r.ifc != p.core { // the PE of the source announces it
 			d.Active[sgKey{k.S, k.G}] = true

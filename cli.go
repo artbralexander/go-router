@@ -516,6 +516,7 @@ func cliTree() *cliNode {
 			kw("mpls", "MPLS information", append(append(mplsShowNodes(), mplsFwdShowNodes()...), l2transportShowNode())...),
 			vppShowNode(),
 			l2vpnShowNode(),
+			mvpnShowNode(),                     // mvpn_unit.go
 			l2tpShowNode(), xconnectShowNode(), // cli_l2tp.go
 			vpdnShowNode(), // cli_vpdn.go
 			bridgeDomainShowNode(),

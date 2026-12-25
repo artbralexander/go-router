@@ -10,6 +10,9 @@ type mvDataplane interface {
 	// SetVRF makes the device of a VRF, and returns the end that is in its multicast table.
 	SetVRF(p mvDevPlan) (ifindex int, err error)
 	DelVRF(table uint32) error
+	// VRFReady reports whether the device is as SetVRF left it: a VRF that was made again
+	// has lost it.
+	VRFReady(p mvDevPlan) bool
 	// SetLabel lets packets with a label into the VRF, marked as the sender's.
 	SetLabel(label, table, sender uint32) error
 	DelLabel(label uint32)
