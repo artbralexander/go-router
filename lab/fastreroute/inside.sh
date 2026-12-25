@@ -163,6 +163,17 @@ dev6() { $S ip -6 route get 2001:db8:d::1 | grep -q "dev $1 "; }
 # answer through e until FRR's 5 s between two LSAs of a are over
 answers() { nsx d ip route get 198.51.100.10 | grep -q "dev eth1 " && nsx d ip -6 route get 2001:db8:1::10 | grep -q "dev eth1 "; }
 ready() { fib ${I}1 && answers && nsx h1 ping -c1 -W1 203.0.113.1 && nsx h1 ping -c1 -W1 2001:db8:d::1; }
+# s must know the link between a and d before the first failure: after a start each LSA of FRR
+# comes 5 s after the one before, and one that a router discards (less than MinLSArrival after
+# the last) comes again after 5 s more
+linked() { # router LSA of $1 in s's database names $2 as neighbor, in OSPFv2 and OSPFv3
+	local v
+	for v in ip ipv6; do
+		cli -c "show $v ospf database router" | awk -v r="$1" -v n="$2" \
+			'/Advertising Router:/ { on = $NF == r } on && /Neighbor(ing)? Router ID:/ && $NF == n { ok = 1 } END { exit !ok }' || return 1
+	done
+}
+converged() { [ "$1" != ospf_cfg ] || { linked 10.0.0.3 10.0.0.4 && linked 10.0.0.4 10.0.0.3; }; }
 repaired() { cli -c "show ip route repair-paths" | grep -q "Backup via 192.0.2.18, ${I}2" && cli -c "show ipv6 route repair-paths" | grep -q "Backup via .*, ${I}2"; }
 
 ms() { awk '{ printf "%d\n", $1 * 1000 }' /proc/uptime; } # BusyBox date has no milliseconds
@@ -236,6 +247,7 @@ run() { # NAME CONFIG, then the lines that enable BFD and fast-reroute
 	section "$name without fast-reroute"
 	start "$2"
 	wait_for 90 "routes to d through e, h1 reaches d" ready
+	wait_for 30 "s knows the link between a and d, which it needs after the failure" converged "$2"
 	check "no repair path" sh -c '! bgprouter cli -c "show ip route repair-paths" -c "show ipv6 route repair-paths" | grep -q Backup'
 	measure "carrier lost" carrier
 	# the protocol hears of the lost link itself; the dead interval is 8 s
