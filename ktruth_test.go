@@ -668,10 +668,10 @@ func (raw ktRaw) normalise() ktState {
 		add("bridge", "vlan %s", str(r))
 	}
 	for _, r := range dec(raw.FDB) {
-		// An IPv6 address joins its solicited-node group when it is set and leaves it when the
-		// interface goes down: on an interface that is down the group tells which came first.
-		solicited := down[str(r["ifname"])] && strings.HasPrefix(str(r["mac"]), "33:33:ff:")
-		if r["state"] == "permanent" && physical[str(r["ifname"])] && !solicited {
+		// The kernel joins IPv6's groups when an interface is made or gets an address, and
+		// leaves them when it goes down: on one that is down they tell which came first.
+		groups := down[str(r["ifname"])] && strings.HasPrefix(str(r["mac"]), "33:33:")
+		if r["state"] == "permanent" && physical[str(r["ifname"])] && !groups {
 			delete(r, "flags")
 			add("bridge", "fdb %s", str(r))
 		}
