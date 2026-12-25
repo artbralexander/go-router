@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -423,11 +424,12 @@ func TestMWANManager(t *testing.T) {
 	}
 	// so does a report that an interface or address changed
 	be.mu.Lock()
+	all := maps.Clone(be.routes)
 	clear(be.routes)
 	be.mu.Unlock()
 	m.lost.Store(true)
 	m.evaluate()
-	if len(be.routes) != 2 {
+	if len(all) == 0 || !maps.Equal(be.routes, all) {
 		t.Fatalf("lost routes not written again: %+v", be.routes)
 	}
 	// the periodic rewrite restores a route the kernel dropped without a link change
