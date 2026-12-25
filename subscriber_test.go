@@ -362,7 +362,7 @@ func TestSubscriberConfigGaps(t *testing.T) {
 		t.Errorf("%+v", l)
 	}
 	// VPP leaves these ports to the kernel
-	c = subParse(t, "dataplane vpp\n port eth0\n port eth1\n port eth3\n"+subTestText)
+	c = subParse(t, "dataplane vpp\n port eth0 af-packet v0\n port eth1 af-packet v1\n port eth3 af-packet v3\n"+subTestText)
 	if m := vppPortModes(c); !strings.Contains(m["eth0"], "subscriber sessions") || !strings.Contains(m["eth1"], "subscriber sessions") || m["eth3"] != "" {
 		t.Errorf("port modes %q", m)
 	}
