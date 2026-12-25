@@ -5,6 +5,7 @@ import (
 	"context"
 	crand "crypto/rand"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"maps"
 	"math"
@@ -188,6 +189,9 @@ type Babel struct {
 	quiet                bool // just started, see startQuiet
 	quietUntil, quietEnd time.Time
 	lastScan, nextCoarse time.Time
+	rescan               time.Time                 // before the next regular scan: the kernel has not answered yet
+	links                late[string, []babelLink] // babel_late.go
+	opens                late[babelOpenKey, babelOpened]
 	warned               map[string]bool
 	epoch                time.Time // of the timestamps
 
@@ -322,7 +326,7 @@ func (r *Babel) work() time.Time {
 	if !r.started {
 		return now.Add(babelCoarse)
 	}
-	if now.Sub(r.lastScan) >= babelScanEvery {
+	if now.Sub(r.lastScan) >= babelScanEvery || !r.rescan.IsZero() && !now.Before(r.rescan) {
 		r.watchIfaces()
 	}
 	if !now.Before(r.nextCoarse) {
@@ -330,6 +334,9 @@ func (r *Babel) work() time.Time {
 		r.coarse(now)
 	}
 	next := r.nextCoarse
+	if !r.rescan.IsZero() && r.rescan.Before(next) {
+		next = r.rescan
+	}
 	if r.quiet && !r.quietUntil.IsZero() {
 		if !now.Before(r.quietUntil) {
 			r.endQuiet()
@@ -380,6 +387,7 @@ func (r *Babel) goodbye() {
 		}
 		r.closeIf(i)
 	}
+	r.opens.forget(nil, babelOpened.drop)
 }
 
 // shutdown releases what a stopped instance still holds. The table goes too: a supervised
@@ -1220,10 +1228,10 @@ func (i *babelIf) deadline() time.Time {
 // watchIfaces follows the interfaces: which exist, are up and belong to the protocol.
 func (r *Babel) watchIfaces() {
 	now := r.now()
-	r.lastScan = now
+	r.lastScan, r.rescan = now, time.Time{}
 	seen := map[string]bool{}
 	changed := false
-	for _, d := range r.scan(slices.Sorted(maps.Keys(r.cfg.Ifaces))) {
+	for _, d := range r.lookIfaces() {
 		if !d.Up {
 			continue
 		}
@@ -1268,7 +1276,11 @@ func (r *Babel) watchIfaces() {
 		case !d.LL.IsValid():
 			i.why = "no IPv6 link-local address"
 		default:
-			c, err := r.open(&d)
+			c, err := r.openIface(d)
+			if errors.Is(err, errNotYet) {
+				i.why = "waiting for the kernel"
+				break
+			}
 			if err != nil {
 				i.why = err.Error()
 				if w := "open " + d.Name; !r.warned[w] {
@@ -1295,6 +1307,7 @@ func (r *Babel) watchIfaces() {
 			changed = true
 		}
 	}
+	r.lateIfaces(now)
 	if changed {
 		r.updateLocal()
 	}
@@ -1311,7 +1324,7 @@ func (i *babelIf) authKind() string {
 func (r *Babel) closeIf(i *babelIf) {
 	if i.conn != nil {
 		i.stopped.Store(true)
-		i.conn.Close()
+		lateClose(i.conn)
 		i.conn = nil
 	}
 	delete(r.ifs, i.Name)
@@ -1337,7 +1350,7 @@ func (r *Babel) recvLoop(i *babelIf, c babelConn) {
 				r.log.Warn("receive failed, reopening the socket", "if", i.Name, "err", err)
 				r.mu.Lock()
 				if i.conn == c {
-					c.Close()
+					lateClose(c)
 					i.conn = nil // watchIfaces opens another
 				}
 				r.mu.Unlock()
