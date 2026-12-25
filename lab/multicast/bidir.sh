@@ -119,8 +119,8 @@ pimbd6() { # NODE IF...
 	while read -r r; do [ -z "$r" ] || ip -n "$n" -6 route add ${r% *} via ${r#* }; done <<<"${routes[$n]//;/$'\n'}"
 	ip netns exec "$n" pimbd -s "/run/$n.sock" -l "/tmp/$n.log" -L 7 >"/tmp/$n.err" 2>&1 &
 	sleep 1
-	for i in "$@"; do P "$n" link set dev "$i" pim on mld on hello 5; done
-	P "$n" rpa add $BRP6 ff0e::/16
+	for i in "$@"; do check "$n: pimbd runs PIM on $i" P "$n" link set "$i" pim on mld on hello 5; done
+	check "$n: pimbd has the RP address" P "$n" rpa add $BRP6 ff0e::/16
 }
 lladdr() { ip -n "$1" -6 -o addr show dev "$2" scope link | awk '{sub("/.*", "", $4); print $4; exit}'; }
 agree6() { # IF GO PIMBD: both name the same forwarder on the link
