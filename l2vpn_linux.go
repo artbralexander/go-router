@@ -629,7 +629,7 @@ func (d *linuxL2DP) SetBridge(b l2BridgePlan) error {
 		return err
 	}
 	if b.Routed != d.routed[b.ID] { // evpn_mpls_linux.go
-		if err := routedBridge(d.nl, br, b.Routed); err != nil {
+		if err := routedBridge(d.nl, br, b.Routed, b.MAC); err != nil {
 			return fmt.Errorf("l2vpn: bridge-domain %d: %w", b.ID, err)
 		}
 		d.routed[b.ID] = b.Routed

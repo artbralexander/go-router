@@ -81,7 +81,7 @@ func grConfigured(c *Config) bool { return c.BGP != nil && c.BGP.GracefulRestart
 func grTables(c *Config) []uint32 {
 	t := []uint32{rtTableMain}
 	for i := range c.VRFs {
-		t = append(t, c.VRFs[i].tableID(i))
+		t = append(t, c.VRFs[i].tableID())
 	}
 	return t
 }
@@ -309,6 +309,48 @@ func (g *grRestart) status() *grStatus {
 // graceful stop keeps.
 func grFwdFamily(f afiSafi) bool {
 	return f == famIPv4 || f == famIPv6 || f == famVPNv4 || f == famVPNv6
+}
+
+// grDies: routes whose forwarding ends with the daemon, whatever the kernel keeps: the
+// VXLAN devices of layer 2 VNIs, the devices of EVPN instances over MPLS, point-to-point
+// services and VPLS pseudowires are removed at every stop. The IP prefixes of a VRF
+// (type 5) go on: its table and the devices of its L3VNI stay.
+func grDies(n nlri) bool {
+	return n.Fam == famVPLS || n.Fam == famEVPN && len(n.EVPN) > 0 && n.EVPN[0] != evpnIPPrefix
+}
+
+// grFlushMax bounds the wait for the last UPDATEs of a graceful stop.
+const grFlushMax = time.Second
+
+// grWithdrawDead withdraws this router's own routes that stop forwarding now. A session
+// that ends gracefully leaves them with the helpers as stale, and they would send to a
+// router that drops the frames until it is back. est are the sessions about to close.
+func (b *BGP) grWithdrawDead(est map[*session]bool) {
+	b.mu.Lock()
+	var dead []nlri
+	for n, d := range b.dests {
+		if grDies(n) && slices.ContainsFunc(d.paths, (*bgpPath).isLocal) {
+			dead = append(dead, n)
+		}
+	}
+	for _, n := range dead {
+		b.removePath(n, nil)
+	}
+	b.mu.Unlock()
+	if len(dead) == 0 {
+		return
+	}
+	b.log.Info("graceful stop: layer 2 routes withdrawn, their forwarding ends", "routes", len(dead))
+	for end := time.Now().Add(grFlushMax); time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
+		busy := false
+		for s := range est {
+			busy = busy || s.queued() > 0
+		}
+		if !busy {
+			return
+		}
+	}
+	b.log.Warn("graceful stop: a neighbor did not take the withdrawals in time", "waited", grFlushMax)
 }
 
 // --- per instance (methods on BGP; callers hold b.mu where noted) ---

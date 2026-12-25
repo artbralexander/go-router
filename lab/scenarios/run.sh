@@ -4,7 +4,7 @@
 # Docker daemon (AGENTS.md), after the lab image is built:
 #
 #   docker compose build gorouter
-#   bash lab/scenarios/run.sh [home|home-zones|vrf|branch|recovery|lifecycle|restart|mwan-pbr|pd-chain|fw-replace|dnssec-fwd|vrf-leak-bgp|vlan-vxlan|mgmt-aaa|equiv-home|equiv-vrf|equiv-branch|all]
+#   bash lab/scenarios/run.sh [home|home-zones|vrf|branch|recovery|lifecycle|restart|mwan-pbr|pd-chain|fw-replace|dnssec-fwd|vrf-leak-bgp|vrf-tables|vlan-vxlan|mgmt-aaa|equiv-home|equiv-vrf|equiv-branch|all]
 #
 # Each scenario prints PASS, FAIL or SKIP per check (SKIP names a feature the router
 # does not have yet) and a summary; the exit status is non-zero on any FAIL.
@@ -42,11 +42,12 @@ for s in "${@:-all}"; do
     mwan-pbr) inside qa-mwanpbr mwan-pbr.sh || rc=1 ;;
     pd-chain) inside qa-pdchain pd-chain.sh || rc=1 ;;
     fw-replace) inside qa-fwrepl fw-replace.sh || rc=1 ;;
+    vrf-tables) inside qa-vrftab vrf-tables.sh || rc=1 ;;
     vlan-vxlan) inside qa-vlanvx vlan-vxlan.sh || rc=1 ;;
     mgmt-aaa) docker build -q -t bgplab-qa-aaa -f "$dir/aaa.Dockerfile" "$dir" >/dev/null && image=bgplab-qa-aaa inside qa-mgmtaaa mgmt-aaa.sh || rc=1 ;;
     dnssec-fwd) docker build -q -t bgplab-dnssec "$dir/../dnssec" >/dev/null && image=bgplab-dnssec inside qa-dnsfwd dnssec-fwd.sh || rc=1 ;;
     vrf-leak-bgp) docker build -q -t bgplab-gr "$dir/../gr" >/dev/null && image=bgplab-gr inside qa-leak vrf-leak-bgp.sh || rc=1 ;;
-    all) "$0" home home-zones vrf branch recovery lifecycle restart mwan-pbr pd-chain fw-replace dnssec-fwd vrf-leak-bgp vlan-vxlan mgmt-aaa equiv-home equiv-vrf equiv-branch || rc=1 ;;
+    all) "$0" home home-zones vrf branch recovery lifecycle restart mwan-pbr pd-chain fw-replace dnssec-fwd vrf-leak-bgp vrf-tables vlan-vxlan mgmt-aaa equiv-home equiv-vrf equiv-branch || rc=1 ;;
     *) echo "unknown scenario $s"; exit 2 ;;
   esac
 done

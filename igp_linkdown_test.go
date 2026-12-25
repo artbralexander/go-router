@@ -13,6 +13,7 @@ import (
 type testLinks struct {
 	mu   sync.Mutex
 	down map[int]bool
+	slow *stall // a kernel that may not answer (late_test.go)
 }
 
 func (l *testLinks) set(index int, up bool) {
@@ -25,6 +26,9 @@ func (l *testLinks) set(index int, up bool) {
 }
 
 func (l *testLinks) up(index int) bool {
+	if l.slow != nil {
+		l.slow.wait()
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return !l.down[index]
@@ -195,6 +199,89 @@ func TestISISLinkDown(t *testing.T) {
 			wantRoute(t, r1, "2.2.2.2/32", "10.0.1.2")
 		})
 	}
+}
+
+// The kernel does not answer while the link goes, as when a container is taken down: the event
+// alone must be enough. The last answer about the interface, which had link, must not count.
+func TestIGPLinkDownStuckKernel(t *testing.T) {
+	t.Parallel()
+	event := func(t *testing.T, links *testLinks, index int, f func()) {
+		t.Helper()
+		links.slow.stick()
+		links.set(index, false)
+		start := time.Now()
+		f()
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("the event waited %v for the kernel", d)
+		}
+	}
+	t.Run("OSPF", func(t *testing.T) {
+		t.Parallel()
+		l := newOSPFLab(t)
+		links := &testLinks{slow: newStall(t)}
+		l.router("r2", "2.2.2.2", OSPFConfig{}, labIf{seg: "x", addr: "10.0.1.2/24", cost: 10},
+			labIf{seg: "y", addr: "10.0.2.2/24", cost: 50}, labIf{addr: "10.2.2.2/32", loop: true})
+		l.prep = func(o *OSPF) { o.followLinks(links.up) }
+		r1 := l.router("r1", "3.3.3.3", OSPFConfig{}, labIf{seg: "x", addr: "10.0.1.1/24", cost: 10},
+			labIf{seg: "y", addr: "10.0.2.1/24", cost: 50})
+		eventually(t, 20*time.Second, "both adjacencies", func() bool { return ospfFull(r1) == 2 })
+		ospfWantRoute(t, r1, "10.2.2.2/32", 10)
+		time.Sleep(2 * minLSInterval)
+		event(t, links, 10, func() { r1.linkEvent(10, "r1-a", false) })
+		if r, ok := r1.route("10.2.2.2/32"); !ok || r.NextHop != ip("10.0.2.2") || ospfFull(r1) != 1 {
+			t.Errorf("not over the other link at once: %+v, %d adjacencies", r, ospfFull(r1))
+		}
+		links.set(10, true)
+		links.slow.release()
+		r1.linkEvent(10, "r1-a", true)
+		ospfWantRoute(t, r1, "10.2.2.2/32", 10)
+	})
+	t.Run("OSPFv3", func(t *testing.T) {
+		t.Parallel()
+		l := newOSPF6Lab(t)
+		links := &testLinks{slow: newStall(t)}
+		l.router("r2", "2.2.2.2", OSPF6Config{}, labIf6{seg: "x", ll: "fe80::2:1", cost: 10},
+			labIf6{seg: "y", ll: "fe80::2:2", cost: 50}, labIf6{addr: "2001:db8::2/128", loop: true})
+		l.prep = func(o *OSPF6) { o.followLinks(links.up) }
+		r1 := l.router("r1", "3.3.3.3", OSPF6Config{}, labIf6{seg: "x", ll: "fe80::1:1", cost: 10},
+			labIf6{seg: "y", ll: "fe80::1:2", cost: 50})
+		eventually(t, 20*time.Second, "both adjacencies", func() bool { return ospf6Full(r1) == 2 })
+		ospf6WantRoute(t, r1, "2001:db8::2/128", 10)
+		time.Sleep(2 * minLSInterval)
+		event(t, links, 10, func() { r1.linkEvent(10, "", false) })
+		if r, ok := r1.route("2001:db8::2/128"); !ok || r.NextHop != ip("fe80::2:2") || ospf6Full(r1) != 1 {
+			t.Errorf("not over the other link at once: %+v, %d adjacencies", r, ospf6Full(r1))
+		}
+		links.set(10, true)
+		links.slow.release()
+		r1.linkEvent(10, "r1-a", true)
+		ospf6WantRoute(t, r1, "2001:db8::2/128", 10)
+	})
+	t.Run("IS-IS", func(t *testing.T) {
+		t.Parallel()
+		n := newISISNet(t)
+		links := &testLinks{slow: newStall(t)}
+		conf := func() []ISISIfaceConf {
+			a, b := fastIf("eth0"), fastIf("eth1")
+			a.Network, b.Network, b.Metric = "point-to-point", "point-to-point", 50
+			return []ISISIfaceConf{a, b, {Name: "lo"}}
+		}
+		r1 := n.router(isisCfg("r1", "0000.0000.0001", "", conf()...), isisIf{"eth0", "x", "10.0.1.1/24"}, isisIf{"eth1", "y", "10.0.2.1/24"}, isisIf{"lo", "", "1.1.1.1/32"})
+		n.router(isisCfg("r2", "0000.0000.0002", "", conf()...), isisIf{"eth0", "x", "10.0.1.2/24"}, isisIf{"eth1", "y", "10.0.2.2/24"}, isisIf{"lo", "", "2.2.2.2/32"})
+		r1.s.followLinks(links.up)
+		n.start()
+		eventually(t, 20*time.Second, "both adjacencies", func() bool { return len(r1.s.Status().Adjacency) == 2 })
+		wantRoute(t, r1, "2.2.2.2/32", "10.0.1.2")
+		time.Sleep(2 * time.Second) // the LSPs are older than the generation interval
+		event(t, links, 1, func() { r1.s.linkEvent(1, "eth0", false) })
+		if x, ok := r1.route("2.2.2.2/32"); !ok || x.NextHop != ip("10.0.2.2") {
+			t.Errorf("not over the other link at once: %+v", x)
+		}
+		links.set(1, true)
+		links.slow.release()
+		r1.s.linkEvent(1, "eth0", true)
+		wantRoute(t, r1, "2.2.2.2/32", "10.0.1.2")
+	})
 }
 
 // Without any report an instance finds out by itself, at the start and later.
@@ -564,7 +651,7 @@ func TestISISLinkEventsOneBackoff(t *testing.T) {
 			}
 			event(true)
 			s.mu.Lock()
-			due, own := s.lv[2].sched.spfDue, s.links.timer != nil
+			due, own := s.lv[2].sched.spfDue, s.carrier.timer != nil
 			if s.lv[2].spfRuns != before+1 {
 				t.Log("slow machine: the second event ran as well")
 			} else if x.name == "default" {

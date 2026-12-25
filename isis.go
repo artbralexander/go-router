@@ -126,6 +126,7 @@ type isisLevel struct {
 	tree     map[isisNode]*isisVertex
 	attached bool                  // L1: a reachable router has the ATT bit; L2: another area is reachable
 	down     map[netip.Prefix]bool // routes learned with the up/down bit set
+	sr       *isisSRLevel          // segment routing (sr_isis.go)
 	lfa      *lfaResult            // fast-reroute, of the last SPF run (igp_lfa_proto.go)
 
 	tree6     map[isisNode]*isisVertex // the IPv6 topology's, with multi-topology (isis_mt.go)
@@ -174,12 +175,14 @@ type ISIS struct {
 
 	openSock func(*ifaceInfo) (frameConn, error)
 	resolve  func(name, addr string) (*ifaceInfo, error)
+	links    lateIfaces[string, frameConn] // both, without waiting (late_iface.go)
 
+	sr        *SR // segment routing (sr_isis.go); nil in a VRF
 	bfd       *BFD
 	ctx       context.Context
 	pending   []pendingCircuit // interfaces that are missing and retried
 	lastWatch time.Time
-	links     igpLinks // igp_linkdown.go
+	carrier   igpLinks // igp_linkdown.go
 
 	sums [3]map[netip.Prefix]bool // active summaries per level (isis_summary.go)
 	wake chan struct{}            // an SPF run is due (isis_spfdelay.go)
@@ -420,16 +423,30 @@ func (c *isisCircuit) hasLevel(level int) bool { return c.levels&(1<<(level-1)) 
 
 // openCircuit resolves an interface and starts its circuit.
 func (s *ISIS) openCircuit(ctx context.Context, ic ISISIfaceConf, id byte) (*isisCircuit, error) {
-	info, err := s.resolve(ic.Name, ic.Address)
+	info, conn, err := s.links.open(isisKey(ic), func() (*ifaceInfo, error) { return s.resolve(ic.Name, ic.Address) },
+		func(info *ifaceInfo) (frameConn, error) {
+			if ic.Passive || info.Loop {
+				return nil, nil
+			}
+			return s.openSock(info)
+		})
 	if err != nil {
 		return nil, err
 	}
-	c := s.newCircuit(ic, info, id)
-	if !c.passive {
-		conn, err := s.openSock(info)
-		if err != nil {
-			return nil, err
+	if s.carrier.fails(info.Index) {
+		if conn != nil {
+			lateClose(conn)
 		}
+		return nil, noLink(info)
+	}
+	c := s.newCircuit(ic, info, id)
+	if c.passive != (conn == nil) { // that changed while the socket was being opened
+		if conn != nil {
+			lateClose(conn)
+		}
+		return nil, errNotYet
+	}
+	if !c.passive {
 		c.conn = conn
 		go s.recvLoop(ctx, c)
 	}
@@ -447,7 +464,10 @@ func (s *ISIS) watchIfaces() {
 	}
 	s.lastWatch = time.Now()
 	for _, c := range slices.Clone(s.circuits) {
-		info, err := s.resolve(c.cfg.Name, c.cfg.Address)
+		info, err := lookAttached(&s.carrier, c.ifc, &s.links, isisKey(c.cfg), func() (*ifaceInfo, error) { return s.resolve(c.cfg.Name, c.cfg.Address) })
+		if err == errNotYet {
+			continue
+		}
 		if err == nil && info.Index == c.ifc.Index && info.Prefix == c.ifc.Prefix && info.LL == c.ifc.LL {
 			// secondary and IPv6 addresses (which arrive after the rest on a recreated
 			// interface) only change what is advertised: the adjacencies stay
@@ -462,7 +482,7 @@ func (s *ISIS) watchIfaces() {
 		s.log.Log(context.Background(), missLevel(err), "interface changed or gone", "if", c.ifc.Name, "err", err)
 		c.stopped.Store(true)
 		if c.conn != nil {
-			c.conn.Close()
+			lateClose(c.conn)
 		}
 		for _, a := range slices.Clone(c.adjs) {
 			s.adjDown(c, a)
@@ -475,6 +495,9 @@ func (s *ISIS) watchIfaces() {
 	var still []pendingCircuit
 	for _, p := range s.pending {
 		if _, err := s.openCircuit(s.ctx, p.cfg, p.id); err != nil {
+			if err == errNotYet {
+				s.lastWatch = time.Time{} // see at the next tick
+			}
 			still = append(still, p)
 			continue
 		}
@@ -482,6 +505,9 @@ func (s *ISIS) watchIfaces() {
 		s.markSPF()
 	}
 	s.pending = still
+	s.links.keep(func(k string) bool {
+		return slices.ContainsFunc(still, func(p pendingCircuit) bool { return isisKey(p.cfg) == k })
+	})
 }
 
 func (s *ISIS) Run(ctx context.Context) error {
@@ -519,6 +545,7 @@ func (s *ISIS) Run(ctx context.Context) error {
 					c.conn.Close()
 				}
 			}
+			s.links.keep(nil)
 			s.gr.abandon()
 			s.stopSPFTimers()
 			s.mu.Unlock()
@@ -557,7 +584,7 @@ func (s *ISIS) markDirty() { s.eachLevel(func(lv *isisLevel) { lv.dirty = true }
 func (s *ISIS) markSPF()   { s.eachLevel(func(lv *isisLevel) { lv.spfDirty = true }) }
 
 func (s *ISIS) recvLoop(ctx context.Context, c *isisCircuit) {
-	buf := make([]byte, 9000)
+	buf := make([]byte, 16384) // a hello may be padded to a jumbo MTU
 	for {
 		pdu, src, err := c.conn.Recv(buf)
 		if err != nil {

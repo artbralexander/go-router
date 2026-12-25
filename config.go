@@ -44,6 +44,8 @@ type Config struct {
 	PIM6      *PIMConfig  `json:"pim6,omitempty"` // IPv6 multicast (ios_pim6.go)
 	EVPN      *EVPNConfig `json:"evpn"`
 	MPLS      *MPLSConfig `json:"mpls,omitempty"`
+	// SegmentRouting is "segment-routing ..." (sr_config.go)
+	SegmentRouting *SegmentRoutingConfig `json:"segment_routing,omitempty"`
 	// MPLSBGPForwarding lists the interfaces with "mpls bgp forwarding": they
 	// accept labelled packets for BGP's labels without LDP. Interfaces toward
 	// directly connected BGP neighbors in a VPN family or with send-label get it
@@ -102,9 +104,14 @@ type Config struct {
 	SNMP           *SNMPConfig     `json:"snmp,omitempty"`      // monitoring: snmp-server (snmp_config.go)
 	Flow           *FlowConfig     `json:"flow,omitempty"`      // monitoring: flow record/exporter/monitor (flow_config.go)
 	Users          []WebUser       `json:"users,omitempty"`     // web users without a web server (web_users.go)
+	SSHUsers       []SSHUser       `json:"ssh_users,omitempty"` // SSH users without an SSH server (ssh_users.go)
 	Metrics        *MetricsConfig  `json:"metrics,omitempty"`   // monitoring: ip http metrics (metrics.go)
 	Roles          *RolesConfig    `json:"roles,omitempty"`     // parser views, privilege levels of commands, enable secrets (roles.go)
 	AAA            *AAAConfig      `json:"aaa,omitempty"`       // AAA area: RADIUS, TACACS+, method lists (aaa_config.go)
+
+	// CLI macros: "macro name", "macro global description" (climacro.go)
+	Macros           []CLIMacro `json:"macros,omitempty"`
+	MacroDescription string     `json:"macro_description,omitempty"`
 
 	Redundancy *HAConfig  `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
 	KeyChains  []KeyChain `json:"key_chains,omitempty"` // protocols area: key chain (keychain.go)
@@ -112,16 +119,18 @@ type Config struct {
 	TFTPServer *TFTPServerConfig `json:"tftp_server,omitempty"`  // services: read-only TFTP server (tftp.go)
 	Sysctls    []SysctlSetting   `json:"sysctls,omitempty"`      // services: sysctl NAME VALUE (sysctl.go)
 	PortMap    *PortMapConfig    `json:"port_mapping,omitempty"` // NAT: ip nat port-mapping (portmap.go)
+	LISP       *LISPConfig       `json:"lisp,omitempty"`         // router lisp (lisp_config.go)
 	// services: ip forward-protocol udp PORT (udp_forward.go)
 	UDPForwardPorts []int `json:"ip_forward_protocol_udp,omitempty"`
 
 	// IPsec: crypto ikev2, crypto ipsec (ipsec_config.go)
 	IPsec *IPsecConfig `json:"ipsec,omitempty"`
 
-	PKI          *PKIConfig `json:"pki,omitempty"`            // PKI: crypto pki trustpoint, certificate chain (pki.go)
-	PPPUsers     []PPPUser  `json:"ppp_users,omitempty"`      // PPPoE server: username NAME password (pppoe_server.go)
-	IPLocalPools []IPPool   `json:"ip_local_pools,omitempty"` // PPPoE server: ip local pool (pppoe_server.go)
-	EventManager *EEMConfig `json:"event_manager,omitempty"`  // monitoring: event manager applets (eem.go)
+	PKI          *PKIConfig  `json:"pki,omitempty"`            // PKI: crypto pki trustpoint, certificate chain (pki.go)
+	PPPUsers     []PPPUser   `json:"ppp_users,omitempty"`      // PPPoE server: username NAME password (pppoe_server.go)
+	IPLocalPools []IPPool    `json:"ip_local_pools,omitempty"` // PPPoE server: ip local pool (pppoe_server.go)
+	VPDN         *VPDNConfig `json:"vpdn,omitempty"`           // L2TP version 2: vpdn-group (vpdn.go)
+	EventManager *EEMConfig  `json:"event_manager,omitempty"`  // monitoring: event manager applets (eem.go)
 
 	// layer 2: switchport port-security (portsec.go)
 	PortSecurity []PortSecurityConf `json:"port_security,omitempty"`
@@ -136,6 +145,8 @@ type Config struct {
 	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
 	// layer 2: port access control, 802.1X and MAB (dot1x_config.go)
 	Dot1x *Dot1xConfig `json:"dot1x,omitempty"`
+	// the router as an 802.1X supplicant (dot1x_supp_config.go)
+	Supplicant *SupplicantConfig `json:"supplicant,omitempty"`
 	// MACsec with MKA (macsec_config.go)
 	MACsec *MACsecConfig `json:"macsec,omitempty"`
 	// monitoring: sFlow agent (sflow.go)
@@ -150,6 +161,7 @@ type Config struct {
 	RESTCONF  bool           `json:"restconf,omitempty"`
 	Telemetry []TelemetrySub `json:"telemetry,omitempty"`
 	Netconf   *NetconfConfig `json:"netconf,omitempty"` // NETCONF over SSH (netconf.go)
+	GNMI      *GNMIConfig    `json:"gnmi,omitempty"`    // gNMI (gnmi.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -430,6 +442,8 @@ type OSPFConfig struct {
 	Areas []OSPFAreaConf `json:"areas,omitempty"`
 	// GRHelperDisable turns off graceful restart helper mode (RFC 3623), on by default.
 	GRHelperDisable bool `json:"graceful_restart_helper_disable,omitempty"`
+	// SR is segment routing (sr_config.go).
+	SR *SRIGPConfig `json:"segment_routing,omitempty"`
 	// LDPSync advertises the maximum metric on LDP links until LDP is up there (ldp_igp_sync.go).
 	LDPSync bool `json:"mpls_ldp_sync,omitempty"`
 
@@ -471,8 +485,11 @@ type OSPFIfaceConf struct {
 	// RetransmitInterval and TransmitDelay are seconds; 0 means 5 and 1 (ospf_ifopts.go).
 	RetransmitInterval int `json:"retransmit_interval,omitempty"`
 	TransmitDelay      int `json:"transmit_delay,omitempty"`
-	OSPF2IfaceOpts         // ospf2_opts.go
-	FRRIface               // igp_frr.go
+	// NoNodeSID ("ip ospf prefix-attributes n-flag-clear"): the SID of the interface's
+	// /32 names several routers, an anycast address (sr_ospf.go).
+	NoNodeSID      bool `json:"n_flag_clear,omitempty"`
+	OSPF2IfaceOpts      // ospf2_opts.go
+	FRRIface            // igp_frr.go
 }
 
 // ISISAuth is an IS-IS authentication key: cleartext (RFC 1195), HMAC-MD5
@@ -493,6 +510,8 @@ type ISISConfig struct {
 	// MetricStyle is wide (default), narrow or transition (both).
 	MetricStyle  string   `json:"metric_style,omitempty"`
 	Redistribute []string `json:"redistribute"`
+	// SR is segment routing (sr_config.go).
+	SR *SRIGPConfig `json:"segment_routing,omitempty"`
 	// DefaultOriginate advertises 0.0.0.0/0 and ::/0 into the IS-IS domain.
 	DefaultOriginate bool `json:"default_originate,omitempty"`
 	// SetOverload sets the overload bit (other routers stop transiting us);
@@ -548,6 +567,9 @@ type ISISIfaceConf struct {
 	PrefixSuppress bool     `json:"prefix_suppression,omitempty"`
 	Metric6        int      `json:"ipv6_metric,omitempty"`  // in the IPv6 topology; 0: Metric (isis_mt.go)
 	FRR            *ISISFRR `json:"fast_reroute,omitempty"` // igp_frr.go
+	// NoNodeSID ("isis prefix-attributes n-flag-clear"): the SIDs of the interface's host
+	// addresses name several routers, an anycast address (sr_isis.go).
+	NoNodeSID bool `json:"n_flag_clear,omitempty"`
 }
 
 // StaticRoute is a manually configured route (administrative distance 1 by default).
@@ -579,9 +601,11 @@ type StaticRoute struct {
 
 // InterfaceConf holds addresses the router assigns to an interface itself.
 type InterfaceConf struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	Addresses   []string `json:"addresses,omitempty"` // CIDR, IPv4 and IPv6
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	// MacroDescription names the macros applied to the interface (climacro.go).
+	MacroDescription string   `json:"macro_description,omitempty"`
+	Addresses        []string `json:"addresses,omitempty"` // CIDR, IPv4 and IPv6
 	// NoPrimary: every IPv4 address was given as a secondary (the primary was removed). The
 	// kernel uses the first one; the next "ip address" is the primary and replaces none.
 	NoPrimary bool   `json:"no_primary,omitempty"`
@@ -616,6 +640,8 @@ type InterfaceConf struct {
 	// tunnels area (tcp_mss.go): TCP MSS clamping of forwarded SYNs, 0 is off
 	TCPAdjustMSS  int `json:"tcp_adjust_mss,omitempty"`  // "ip tcp adjust-mss N"
 	TCPAdjustMSS6 int `json:"tcp_adjust_mss6,omitempty"` // "ipv6 tcp adjust-mss N"
+	// PPP is what a Virtual-Template gives PPP sessions (vpdn.go).
+	PPP *PPPTemplate `json:"ppp,omitempty"`
 	// "fabric forwarding mode anycast-gateway" on the bridge of a VNI (evpn_irb_config.go)
 	AnycastGateway bool `json:"anycast_gateway,omitempty"`
 }
@@ -666,7 +692,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("parse: %w", err)
 	}
-	c.settleUsers() // web_users.go
+	c.settleUsers()    // web_users.go
+	c.settleSSHUsers() // ssh_users.go
+	c.numberVRFs(nil)  // by position; the running router puts in its own (vrf_number.go)
 	var err error
 	c.routerID, err = netip.ParseAddr(c.RouterID)
 	if err != nil || !c.routerID.Is4() {
@@ -749,6 +777,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateIRB(); err != nil { // EVPN gateways (evpn_irb_config.go)
 		return nil, err
 	}
+	if err := c.validateMobility(); err != nil { // moving and static MACs (evpn_mobility.go)
+		return nil, err
+	}
 	if err := c.validateEVPNInstances(); err != nil { // EVPN over MPLS (evpn_mpls_config.go)
 		return nil, err
 	}
@@ -777,10 +808,13 @@ func parseConfig(data []byte) (*Config, error) {
 			return nil, fmt.Errorf("l2: %w", err)
 		}
 	}
+	if err := c.sshPasswordPolicy(); err != nil { // system area (login.go): before the secrets are hashed
+		return nil, err
+	}
+	if err := checkSSHUsers(c.SSHUsers); err != nil { // ssh_users.go
+		return nil, fmt.Errorf("ssh: %w", err)
+	}
 	if c.SSH != nil {
-		if err := c.sshPasswordPolicy(); err != nil { // system area (login.go): before the secrets are hashed
-			return nil, err
-		}
 		if err := c.SSH.validate(); err != nil {
 			return nil, fmt.Errorf("ssh: %w", err)
 		}
@@ -816,6 +850,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateServices(); err != nil {
 		return nil, err
 	}
+	if err := c.validateSR(); err != nil { // segment routing (sr_config.go)
+		return nil, err
+	}
 	if err := c.validateVRFs(); err != nil {
 		return nil, err
 	}
@@ -829,6 +866,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validatePolicy(); err != nil {
+		return nil, err
+	}
+	if err := validateMacros(&c); err != nil { // climacro.go
 		return nil, err
 	}
 	if err := c.validateSystem(); err != nil { // system area (system.go)
@@ -986,6 +1026,9 @@ func (c *Config) validateServices() error {
 	if err := validateDot1x(c); err != nil { // layer 2: port access control (dot1x_config.go)
 		return err
 	}
+	if err := validateSupplicant(c); err != nil { // dot1x_supp_config.go
+		return err
+	}
 	if err := validateMACsec(c); err != nil { // macsec_config.go
 		return err
 	}
@@ -1019,7 +1062,13 @@ func (c *Config) validateServices() error {
 	if err := c.CallHome.validate(); err != nil { // monitoring: alerts (callhome.go)
 		return err
 	}
+	if err := c.LISP.validate(c); err != nil { // lisp_config.go
+		return err
+	}
 	if err := c.Netconf.validate(); err != nil { // management: NETCONF (netconf.go)
+		return err
+	}
+	if err := c.validateGNMI(); err != nil { // management: gNMI (gnmi.go)
 		return err
 	}
 	settlePortMap(c) // ios_portmap.go
@@ -1042,6 +1091,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validatePPPServer(c); err != nil { // pppoe_server.go
+		return err
+	}
+	if err := validateVPDN(c); err != nil { // vpdn.go
 		return err
 	}
 	if err := validateUDPForward(c); err != nil { // udp_forward.go

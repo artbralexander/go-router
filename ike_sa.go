@@ -63,7 +63,11 @@ type ikeEnv struct {
 	Changed func(tunnel string)
 	// EAP begins a conversation with a client of a Virtual-Template (ike_access.go).
 	EAP func(eapPeer) eapSession
-	Log *slog.Logger
+	// Account takes an accounting record of a client, Hosts the clients' addresses that
+	// need routes (vpn_acct.go, vpn_user.go). Both are called with the engine's lock held.
+	Account func(vpnRecord)
+	Hosts   func([]accessRoute)
+	Log     *slog.Logger
 }
 
 // ikeIDMatch is one "match identity remote" line.
@@ -136,11 +140,13 @@ type ikeConnConf struct {
 	ESP        []ikePropConf
 	PFS        uint16
 	ForceEncap bool
+	Mobike     bool
 	Replay     int
 	ClearDF    bool
 
 	// a protected GRE tunnel (ike_gre.go)
 	GRE           bool
+	Port          uint16   // not GRE but UDP to this port of the LNS: L2TP (vpdn.go)
 	Transport     bool     // ask for and accept transport mode
 	NeedTransport bool     // and accept nothing else
 	Keys          []uint32 // GRE keys, one per tunnel
@@ -224,6 +230,9 @@ type ikeSA struct {
 	natLocal  bool // we are behind a NAT
 	natRemote bool // the peer is
 	frag      bool // the peer reassembles fragments
+	mobike    bool // the peer may change its address (ike_mobike.go)
+	trying    *ikePath
+	moves     int
 	sigHashes []uint16
 
 	offer     []ikeProposal
@@ -308,6 +317,9 @@ type ikeEngine struct {
 	mapsAt time.Time
 	mapErr string
 
+	hosts   []accessRoute // told to env.Hosts
+	leaving bool          // the router stops (ike_stop.go)
+
 	contactRecent time.Duration // see welcome; 0 in tests: a peer that obeys at once
 }
 
@@ -379,6 +391,7 @@ func connKey(c ikeConnConf) string {
 func (e *ikeEngine) Configure(list []ikeConnConf, g ikeGlobals) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	defer e.syncHosts()
 	e.glob = g
 	now := e.env.Now()
 	want := map[string]bool{}
@@ -388,6 +401,7 @@ func (e *ikeEngine) Configure(list []ikeConnConf, g ikeGlobals) {
 		old := e.conns[c.Name]
 		if old != nil && old.key == key {
 			old.conf.Access = c.Access // names of a Virtual-Template: for the next client
+			e.moveClients(old)
 			if old.conf.Life != c.Life {
 				old.conf = c
 				old.newLife()
@@ -404,11 +418,11 @@ func (e *ikeEngine) Configure(list []ikeConnConf, g ikeGlobals) {
 		if old != nil {
 			for name, o := range e.conns {
 				if o.tmpl == old {
-					e.dropConn(o, "configuration changed")
+					e.dropConn(o, ikeWhyReconfigured)
 					delete(e.conns, name)
 				}
 			}
-			e.dropConn(old, "configuration changed")
+			e.dropConn(old, ikeWhyReconfigured)
 			n.peers = old.peers
 		}
 		if c.GRE {
@@ -419,11 +433,11 @@ func (e *ikeEngine) Configure(list []ikeConnConf, g ikeGlobals) {
 	for name, c := range e.conns {
 		if c.tmpl != nil {
 			if !want[c.tmpl.conf.Name] || e.conns[c.tmpl.conf.Name] != c.tmpl && e.conns[c.tmpl.conf.Name] != nil {
-				e.dropConn(c, "tunnel removed")
+				e.dropConn(c, ikeWhyRemoved)
 				delete(e.conns, name)
 			}
 		} else if !want[name] {
-			e.dropConn(c, "tunnel removed")
+			e.dropConn(c, ikeWhyRemoved)
 			delete(e.conns, name)
 		}
 	}
@@ -466,7 +480,7 @@ func (e *ikeEngine) Shutdown() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for name, c := range e.conns {
-		e.dropConn(c, "router stopping")
+		e.dropConn(c, ikeWhyStopping)
 		delete(e.conns, name)
 	}
 	e.reap(func(doomedSA) bool { return true })
@@ -478,7 +492,7 @@ func (e *ikeEngine) reap(which func(doomedSA) bool) {
 		if !which(d) {
 			return false
 		}
-		_ = e.env.Kernel.DelSA(d.dst, d.spi)
+		e.delSA(d.conn, d.dst, d.spi, d.out())
 		return true
 	})
 }
@@ -501,7 +515,7 @@ func (e *ikeEngine) Clear(name string, childOnly bool) bool {
 					sa.closeChild(ch, "cleared")
 				}
 			} else if !childOnly {
-				sa.close("cleared")
+				sa.close(ikeWhyCleared)
 			}
 		}
 	}
@@ -514,6 +528,10 @@ func (e *ikeEngine) Tick() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := e.env.Now()
+	if e.leaving {
+		e.tickLeaving(now)
+		return
+	}
 	if now.Sub(e.secAt) > time.Minute {
 		e.secret[1] = e.secret[0]
 		copy(e.secret[0][:], e.random(32))
@@ -527,6 +545,7 @@ func (e *ikeEngine) Tick() {
 		m.tick(now)
 	}
 	defer e.syncMaps(now, false)
+	defer e.syncHosts()
 	for name, c := range e.conns {
 		for _, sa := range slices.Clone(c.sas) {
 			sa.tick(now)
@@ -542,14 +561,14 @@ func (e *ikeEngine) tickConn(c *ikeConn, now time.Time) {
 	if c.conf.Disabled {
 		for _, sa := range slices.Clone(c.sas) {
 			sa.goodbye()
-			sa.kill("shutdown")
+			sa.kill(ikeWhyShut)
 		}
 		e.reap(func(d doomedSA) bool { return d.conn == c })
 		return
 	}
 	if now.Sub(c.checked) >= 5*time.Second || !c.local.IsValid() || c.tmpl != nil {
 		c.checked = now
-		var a netip.Addr
+		a := c.local
 		var err error
 		if c.tmpl != nil {
 			a = c.tmpl.local
@@ -557,6 +576,8 @@ func (e *ikeEngine) tickConn(c *ikeConn, now time.Time) {
 			a, err = e.env.Local(&c.conf)
 		}
 		switch {
+		case errors.Is(err, errNotYet): // nothing is known to have changed: ask again at the next tick
+			a, c.checked = c.local, time.Time{}
 		case err != nil:
 			if c.localErr != err.Error() {
 				c.localErr = err.Error()
@@ -693,7 +714,7 @@ func (sa *ikeSA) tick(now time.Time) {
 	}
 	if sa.natLocal && sa.state == saUp && sa.e.glob.Keepalive > 0 && now.Sub(sa.sent) >= sa.e.glob.Keepalive {
 		sa.sent = now
-		sa.e.env.Send(ikePacket{VRF: sa.conn.conf.VRF, Local: sa.local, Remote: sa.remote, Keepalive: true})
+		sa.e.env.Send(ikePacket{VRF: sa.conn.conf.VRF, Local: sa.local, Remote: sa.peerAt(), Keepalive: true})
 	}
 	sa.pump(now)
 }
@@ -733,7 +754,7 @@ func (sa *ikeSA) unanswered() {
 			defer c.cmap.peerFailed(c)
 		}
 	}
-	sa.kill("no answer")
+	sa.kill(ikeWhyNoAnswer)
 }
 
 // ---------------------------------------------------------------- sending
@@ -756,10 +777,12 @@ func (sa *ikeSA) header(exchange uint8, id uint32, response bool) ikeHeader {
 	return h
 }
 
-func (sa *ikeSA) send(dgrams [][]byte) {
+func (sa *ikeSA) send(dgrams [][]byte) { sa.sendTo(sa.peerAt(), dgrams) }
+
+func (sa *ikeSA) sendTo(to netip.AddrPort, dgrams [][]byte) {
 	sa.sent = sa.e.env.Now()
 	for _, d := range dgrams {
-		sa.e.env.Send(ikePacket{VRF: sa.conn.conf.VRF, Local: sa.local, Remote: sa.remote, Data: d})
+		sa.e.env.Send(ikePacket{VRF: sa.conn.conf.VRF, Local: sa.local, Remote: to, Data: d})
 	}
 }
 
@@ -799,7 +822,7 @@ func (sa *ikeSA) transmit(r *ikeRequest, now time.Time) {
 	}
 	r.tries++
 	r.at = now.Add(wait)
-	sa.e.log(sa.conn).Debug("ikev2 request", "exchange", ikeExchangeNames[r.exchange], "id", r.id, "datagrams", len(r.dgrams), "try", r.tries, "to", sa.remote.String())
+	sa.e.log(sa.conn).Debug("ikev2 request", "exchange", ikeExchangeNames[r.exchange], "id", r.id, "datagrams", len(r.dgrams), "try", r.tries, "to", sa.peerAt().String())
 	sa.send(r.dgrams)
 }
 
@@ -835,6 +858,7 @@ func (sa *ikeSA) close(why string) {
 	}
 	sa.state = saClosing
 	sa.tasks = []*ikeTask{{kind: taskDeleteIKE}}
+	sa.e.clientDown(sa.conn, why)
 	sa.pump(sa.e.env.Now())
 }
 
@@ -862,6 +886,7 @@ func (sa *ikeSA) kill(why string) {
 	sa.in, sa.out = nil, nil
 	delete(sa.e.sas, sa.ourSPI())
 	sa.conn.sas = slices.DeleteFunc(sa.conn.sas, func(x *ikeSA) bool { return x == sa })
+	sa.e.clientDown(sa.conn, why)
 	sa.e.syncPolicies(sa.conn)
 }
 
@@ -892,7 +917,7 @@ func (e *ikeEngine) Input(p ikePacket) {
 		own = m.SPIr
 	}
 	sa := e.sas[own]
-	if sa == nil || sa.initiator == (m.Flags&ikeFlagInitiator != 0) || sa.conn.conf.VRF != p.VRF || sa.remote.Addr() != p.Remote.Addr() {
+	if sa == nil || sa.initiator == (m.Flags&ikeFlagInitiator != 0) || sa.conn.conf.VRF != p.VRF || !sa.mayComeFrom(p) {
 		return
 	}
 	if m.Exchange == ikeSAInit {
@@ -911,7 +936,12 @@ func (e *ikeEngine) Input(p ikePacket) {
 		}
 	} else if m.ID != sa.nextIn {
 		if m.ID+1 == sa.nextIn && sa.lastResp != nil && m.Sealed.Frag <= 1 {
-			sa.send(sa.lastResp) // the answer was lost
+			// the answer was lost
+			if !sa.mobike {
+				sa.send(sa.lastResp)
+			} else if _, err := sa.in.open(m.Sealed.AAD, m.Sealed.Body); err == nil {
+				sa.sendTo(p.Remote, sa.lastResp) // perhaps with the old address
+			}
 		}
 		return
 	}
@@ -934,7 +964,7 @@ func (e *ikeEngine) Input(p ikePacket) {
 	if sa.state != saAuthWait && sa.state != saAuthSent {
 		// authenticated: a peer behind a NAT may have a new port (RFC 7296 2.23)
 		sa.hear(now)
-		if sa.natRemote && !m.response() && p.Remote.Port() != sa.remote.Port() && p.Local.Port() == ikeNATTPort {
+		if sa.natRemote && !sa.mobike && !m.response() && p.Remote.Port() != sa.remote.Port() && p.Local.Port() == ikeNATTPort {
 			sa.moved(p.Remote)
 		}
 	}
@@ -954,7 +984,7 @@ func (e *ikeEngine) Input(p ikePacket) {
 		}
 		sa.nextIn++
 		sa.lastResp = nil
-		sa.serve(m, ps, err, now)
+		sa.serve(p, m, ps, err, now)
 	}
 	if sa.state != saDead {
 		sa.pump(now)
@@ -993,7 +1023,7 @@ func (sa *ikeSA) reassemble(m *ikeMessage, part []byte) ([]byte, uint8) {
 }
 
 // serve answers an authenticated request.
-func (sa *ikeSA) serve(m *ikeMessage, ps []ikePayload, err error, now time.Time) {
+func (sa *ikeSA) serve(p ikePacket, m *ikeMessage, ps []ikePayload, err error, now time.Time) {
 	exchange := m.Exchange
 	reply := func(out []ikePayload) {
 		if sa.out == nil {
@@ -1005,6 +1035,10 @@ func (sa *ikeSA) serve(m *ikeMessage, ps []ikePayload, err error, now time.Time)
 			return
 		}
 		sa.lastResp = d
+		if exchange != ikeAuth && sa.mobike {
+			sa.sendTo(p.Remote, d) // a request may test another path
+			return
+		}
 		sa.send(d)
 	}
 	var ns ikeNotifies
@@ -1030,6 +1064,10 @@ func (sa *ikeSA) serve(m *ikeMessage, ps []ikePayload, err error, now time.Time)
 		}
 		sa.authRequest(ps, ns, reply, now)
 	case exchange == ikeInfo:
+		if sa.mobike {
+			more, plain := sa.mobility(p, m.ikeHeader, ns), reply
+			reply = func(out []ikePayload) { plain(append(out, more...)) }
+		}
 		sa.infoRequest(ps, ns, reply)
 	case exchange == ikeCreateChild:
 		sa.createRequest(ps, ns, reply, now)
@@ -1101,14 +1139,14 @@ func (sa *ikeSA) newDH(group uint16) bool {
 	return true
 }
 
-func (sa *ikeSA) natNotifies(spiR ikeSPI) []ikePayload {
+func (sa *ikeSA) natNotifies(spiR ikeSPI, to netip.AddrPort) []ikePayload {
 	src := sa.local
 	if sa.conn.conf.ForceEncap {
 		src = netip.AddrPortFrom(src.Addr(), 0) // looks translated to the peer
 	}
 	return []ikePayload{
 		ikeNotify{Type: ikeNNATSource, Data: ikeNATHash(sa.spiI, spiR, src)}.payload(),
-		ikeNotify{Type: ikeNNATDest, Data: ikeNATHash(sa.spiI, spiR, sa.remote)}.payload(),
+		ikeNotify{Type: ikeNNATDest, Data: ikeNATHash(sa.spiI, spiR, to)}.payload(),
 	}
 }
 
@@ -1131,7 +1169,7 @@ func (sa *ikeSA) sendInit() {
 	ps = append(ps, ikePayload{Type: ikePSA, Body: encodeIKESA(sa.offer)},
 		ikePayload{Type: ikePKE, Body: encodeIKEKE(sa.dh.Group, sa.dh.Public)},
 		ikePayload{Type: ikePNonce, Body: sa.ni})
-	ps = append(ps, sa.natNotifies(ikeSPI{})...)
+	ps = append(ps, sa.natNotifies(ikeSPI{}, sa.remote)...)
 	ps = append(ps, sa.e.capabilities(sa.conn)...)
 	sa.initMsg = encodeIKEClear(sa.header(ikeSAInit, 0, false), ps)
 	sa.nextOut = 0
@@ -1256,6 +1294,11 @@ func (sa *ikeSA) capable(ns ikeNotifies) {
 // detectNAT compares the hashes with the addresses seen here; h is the header of the
 // message they came in, whose SPIs they cover.
 func (sa *ikeSA) detectNAT(h ikeHeader, ns ikeNotifies, p ikePacket) {
+	sa.natLocal, sa.natRemote = sa.natOnPath(h, ns, p)
+}
+
+func (sa *ikeSA) natOnPath(h ikeHeader, ns ikeNotifies, p ikePacket) (local, remote bool) {
+	local, remote = sa.natLocal, sa.natRemote
 	src, dst := false, false
 	seen := false
 	for _, n := range ns {
@@ -1268,11 +1311,9 @@ func (sa *ikeSA) detectNAT(h ikeHeader, ns ikeNotifies, p ikePacket) {
 		}
 	}
 	if seen {
-		sa.natRemote, sa.natLocal = !src, !dst
+		remote, local = !src, !dst
 	}
-	if sa.conn.conf.ForceEncap {
-		sa.natLocal = true
-	}
+	return local || sa.conn.conf.ForceEncap, remote
 }
 
 func (sa *ikeSA) derive(skeyseed []byte) bool {
@@ -1309,6 +1350,9 @@ func (e *ikeEngine) cookieFor(n int, p ikePacket, ni []byte, spi ikeSPI) []byte 
 // initRequest answers a new peer. Nothing is kept until the source address is one of a
 // configured tunnel, and under load until it has also returned a cookie.
 func (e *ikeEngine) initRequest(p ikePacket, m *ikeMessage, now time.Time) {
+	if e.leaving {
+		return
+	}
 	c := e.findConn(p)
 	if c == nil {
 		e.stats.Unknown++
@@ -1408,7 +1452,7 @@ func (e *ikeEngine) initRequest(p ikePacket, m *ikeMessage, now time.Time) {
 	sa.detectNAT(m.ikeHeader, ns, p)
 	ps := []ikePayload{{Type: ikePSA, Body: encodeIKESA([]ikeProposal{prop})},
 		{Type: ikePKE, Body: encodeIKEKE(g, dh.Public)}, {Type: ikePNonce, Body: sa.nr}}
-	ps = append(ps, sa.natNotifies(sa.spiR)...)
+	ps = append(ps, sa.natNotifies(sa.spiR, sa.remote)...)
 	if isCertAuth(c.conf.AuthRemote) {
 		if req := e.certs.request(c.conf.TrustPoint); req != nil {
 			ps = append(ps, ikePayload{Type: ikePCertReq, Body: req})
@@ -1646,9 +1690,14 @@ func (sa *ikeSA) welcome(ps []ikePayload, ns ikeNotifies, out []ikePayload, repl
 	c := sa.conn
 	if c.conf.Access != nil {
 		var ok bool
+		if natForbidden(ns, ikePacket{Local: sa.local, Remote: sa.remote}) {
+			sa.refusePeer(errors.New("the client accepts no NAT, and there is one"), []ikePayload{ikeNotify{Type: ikeNUnexpectedNAT}.payload()}, reply, now)
+			return
+		}
 		if out, ok = sa.welcomeClient(ps, ns, out, reply, now); !ok {
 			return
 		}
+		out = append(out, sa.agreeMobike(ns)...)
 	} else if _, ok := ns.get(ikeNInitialContact); ok {
 		// the peer has no other SA with us: what we still hold is from before it restarted
 		for _, o := range slices.Clone(c.sas) {
@@ -1674,6 +1723,9 @@ func (sa *ikeSA) welcome(ps []ikePayload, ns ikeNotifies, out []ikePayload, repl
 		sa.installOut(child)
 	}
 	reply(append(out, cps...))
+	if c.client != nil {
+		sa.e.clientUp(c)
+	}
 	sa.settleDuplicates()
 }
 
@@ -1772,7 +1824,7 @@ func (sa *ikeSA) deletedByPeer() {
 		sa.successor = nil
 	}
 	up := sa.state == saUp && !sa.othersUp()
-	sa.kill("deleted by the peer")
+	sa.kill(ikeWhyDeleted)
 	if up {
 		c.lastErr, c.errAt = "the peer deleted the IKE SA", sa.e.env.Now()
 		// not at once: a peer that shuts down answers nothing, one that has just

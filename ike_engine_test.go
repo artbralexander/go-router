@@ -95,11 +95,24 @@ func (k *fakeXFRM) UpdateSA(s espSA) error {
 	k.sas[id] = old
 	return nil
 }
+func (k *fakeXFRM) MoveSA(dst netip.Addr, spi uint32, s espSA) error {
+	id, to := xkey(dst, spi), xkey(s.Dst, s.SPI)
+	old, ok := k.sas[id]
+	if _, dup := k.sas[to]; !ok || dup && to != id || old.In != s.In || !bytes.Equal(old.Encr, s.Encr) || old.Reqid != s.Reqid {
+		k.t.Errorf("cannot move %s to %s", id, to)
+		return errors.New("cannot move")
+	}
+	use, born := k.use[id], k.born[id]
+	delete(k.sas, id)
+	k.sas[to], k.use[to], k.born[to] = s, use, born
+	return nil
+}
 func (k *fakeXFRM) DelSA(dst netip.Addr, spi uint32) error {
 	if _, ok := k.sas[xkey(dst, spi)]; !ok {
 		return errors.New("no such SA")
 	}
 	gone := k.sas[xkey(dst, spi)]
+	delete(k.use, xkey(dst, spi))
 	delete(k.sas, xkey(dst, spi))
 	if !gone.In {
 		others, next := 0, time.Time{} // the first that came after it
@@ -482,6 +495,40 @@ func TestIKEOldOutboundAfterReconnect(t *testing.T) {
 		if _, there := d.k.sas[xkey(ikeB, old)]; there || !n.works() {
 			t.Error("the old SA stayed, or the tunnel does not work")
 		}
+	}
+}
+
+// An SA that is older than the one that waits to be removed did not take over from it: when
+// the one that did has gone, the next one that comes gives the waiting one its second again.
+func TestIKEOldOutboundBesideOlder(t *testing.T) {
+	n := newIKEPair(t, 1, func(i int, c *ikeConnConf) { c.Passive = i == 0 })
+	n.until(20*time.Second, "tunnel", n.settled)
+	d := n.ends[0]
+	sa := d.conn().sas[0]
+	add := func(replaces *childSA) *childSA {
+		ch := sa.newChild(sa.children[0].suite, d.e.newSPI(), d.e.newSPI(), true, true, nil, d.e.random(32), d.e.random(32), false)
+		ch.replaces = replaces
+		if err := sa.addChild(ch); err != nil {
+			t.Fatal(err)
+		}
+		sa.installOut(ch)
+		return ch
+	}
+	waits := add(nil) // beside the first, which stays
+	heir := add(waits)
+	sa.removeChild(waits, true)
+	sa.removeChild(heir, false)
+	n.run(700 * time.Millisecond)
+	if _, there := d.k.sas[xkey(ikeB, waits.spiOut)]; !there || d.k.hasty != 0 {
+		t.Fatal("the test did not make its situation", there, d.k.hasty)
+	}
+	add(nil)
+	n.run(3 * time.Second)
+	if d.k.hasty != 0 {
+		t.Error("an outbound SA went right after a newer one came")
+	}
+	if _, there := d.k.sas[xkey(ikeB, waits.spiOut)]; there {
+		t.Error("the old SA stayed")
 	}
 }
 
@@ -889,4 +936,52 @@ func TestIKEModpOnlyWhenConfigured(t *testing.T) {
 	if g := n.ends[0].conn().sas[0].suite.Group; g != groupMODP2048 {
 		t.Errorf("group %d", g)
 	}
+}
+
+// The peer's DPD is answered, and the SAs stay, while nobody can tell whether the tunnel's
+// source address is still there.
+func TestIKETunnelOutlivesStuckKernel(t *testing.T) {
+	k := newStall(t)
+	was := ifaceOfAddr
+	defer func() { ifaceOfAddr = was }()
+	ifaceOfAddr = func(netip.Addr) string { k.wait(); return "eth0" }
+	n := newIKEPair(t, 1, func(i int, c *ikeConnConf) {
+		if i == 0 {
+			c.Source = ikeA.String()
+		}
+	})
+	x := newIPsecRunner(n.ends[0].k, func() {})
+	n.ends[0].e.env.Local = x.local
+	run := func(d time.Duration) { // in the network's time, which stands still when the engine hangs
+		t.Helper()
+		done := make(chan struct{})
+		go func() { defer close(done); n.run(d) }()
+		select {
+		case <-done:
+		case <-time.After(20 * time.Second):
+			t.Fatal("the engine waits for the kernel")
+		}
+	}
+	k.stick() // from the start: no address yet, and no reason to complain
+	run(10 * time.Second)
+	if s := n.ends[0].log.String(); strings.Contains(s, "no source address") {
+		t.Error(s)
+	}
+	k.release()
+	for end := time.Now().Add(10 * time.Second); !n.settled(); run(time.Second) {
+		if time.Now().After(end) {
+			t.Fatal("no tunnel: " + n.ends[0].state())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	a, b := n.ends[0].conn().sas[0], n.ends[1].conn().sas[0]
+	k.stick()
+	run(5 * time.Minute)
+	if k.asked.Load() == 0 {
+		t.Fatal("nobody asked the stuck kernel")
+	}
+	if !n.settled() || n.ends[0].conn().sas[0] != a || n.ends[1].conn().sas[0] != b {
+		t.Errorf("the tunnel was lost: %s / %s", n.ends[0].state(), n.ends[1].state())
+	}
+	k.release()
 }

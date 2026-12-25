@@ -136,6 +136,17 @@ a route, or a list of these.
 - **Changes.** Priority, preemption, the interval, tracking, description and sync group
   change in place: the group keeps its state. Addresses, `virtual-mac` and `shutdown`
   restart the group (a master resigns first).
+- **Taking over waits for the addresses.** A new master puts its addresses on the interface
+  before it sends its first advertisement: a router that says it is master and does not answer
+  is worse than one that says nothing. That takes the connections of
+  [conntrack synchronisation](ha.md), if there is any, and two short runs of `ip` for each
+  address, milliseconds in all. There is no upper limit of its own: while something else holds
+  the kernel's network lock (a container that starts, a driver that resets its card), the
+  group waits for as long as that lasts. It sends nothing meanwhile, so a further backup takes
+  over after three intervals and its skew time, as it would from a dead master, and the
+  election settles between the two when the first one is done. Every group has a goroutine of
+  its own: the other groups of the router, VRRP and HSRP, go on advertising. HSRP does the
+  same.
 - **Restart.** At start, and when it becomes backup, a group removes a copy of its
   addresses that an earlier run left on the interface; leftover macvlan devices with the
   `bgprouter:vrrp` alias are deleted when the VRRP unit starts.

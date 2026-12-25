@@ -25,6 +25,7 @@ const autoRPPort = 496
 type autoRPGroup struct {
 	Prefix netip.Prefix
 	Deny   bool
+	Bidir  bool
 }
 
 type autoRPEntry struct {
@@ -53,6 +54,9 @@ func (m *autoRPMsg) encode() []byte {
 			if g.Deny {
 				f = 1
 			}
+			if g.Bidir {
+				f |= 2
+			}
 			x := g.Prefix.Addr().As4()
 			b = append(append(b, f, byte(g.Prefix.Bits())), x[:]...)
 		}
@@ -80,7 +84,7 @@ func parseAutoRP(b []byte) (_ *autoRPMsg, err error) {
 		for ; k > 0; k-- {
 			g := addr4(b[2:6])
 			if b[1] >= 4 && b[1] <= 32 && g.IsMulticast() {
-				e.Groups = append(e.Groups, autoRPGroup{netip.PrefixFrom(g, int(b[1])).Masked(), b[0]&1 != 0})
+				e.Groups = append(e.Groups, autoRPGroup{netip.PrefixFrom(g, int(b[1])).Masked(), b[0]&1 != 0, b[0]&2 != 0})
 			}
 			b = b[6:]
 		}
@@ -145,14 +149,30 @@ func (p *PIM) denseEntry(sg *pimSG) (mfcEntry, bool) {
 	return e, true
 }
 
-func (p *PIM) autoRP(g netip.Addr) (netip.Addr, bool) {
-	best, n, deny := netip.Addr{}, -1, false
+func (p *PIM) autoRP(g netip.Addr) (rp netip.Addr, bidir, ok bool) {
+	n, deny := -1, false
 	for k, m := range p.auto.set {
-		if k.Prefix.Contains(g) && (k.Prefix.Bits() > n || k.Prefix.Bits() == n && k.Deny) {
-			best, n, deny = m.rp, k.Prefix.Bits(), k.Deny
+		if k.Bidir && !p.bidirOn() || !k.Prefix.Contains(g) {
+			continue
+		}
+		// equal ranges: a denied one, then a bidirectional one
+		if b := k.Prefix.Bits(); b > n || b == n && !deny && (k.Deny || k.Bidir) {
+			rp, n, deny, bidir = m.rp, b, k.Deny, k.Bidir
 		}
 	}
-	return best, n >= 0 && !deny
+	return rp, bidir, n >= 0 && !deny
+}
+
+// autoOpened is an answer about a socket for Auto-RP, see pim_late.go.
+type autoOpened struct {
+	c   autoRPConn
+	err error
+}
+
+func (o autoOpened) close() {
+	if o.err == nil {
+		_ = o.c.Close()
+	}
 }
 
 func (p *PIM) autoTimers(now time.Time) {
@@ -160,10 +180,11 @@ func (p *PIM) autoTimers(now time.Time) {
 	on := p.autoRPOn()
 	for i, c := range a.conns {
 		if !on || i.gone {
-			c.Close()
+			lateClose(c)
 			delete(a.conns, i)
 		}
 	}
+	p.autoOpens.forget(func(i *pimIface) bool { return on && !i.gone }, autoOpened.close)
 	if !on {
 		if len(a.set) > 0 {
 			a.set = map[autoRPGroup]*autoRPMap{}
@@ -175,7 +196,15 @@ func (p *PIM) autoTimers(now time.Time) {
 		if a.conns[i] != nil {
 			continue
 		}
-		c, err := p.openAuto(i.ifc)
+		info, open := *i.ifc, p.openAuto
+		o, ok := p.autoOpens.take(i, func() (o autoOpened) {
+			o.c, o.err = open(&info)
+			return o
+		})
+		if !ok {
+			continue // the next tick asks again
+		}
+		c, err := o.c, o.err
 		if err != nil {
 			if !a.failed {
 				p.log.Warn("auto-rp socket", "if", i.ifc.Name, "err", err)
@@ -220,7 +249,7 @@ func (p *PIM) autoTimers(now time.Time) {
 			}
 			m := &autoRPMsg{Holdtime: autoHold(every), RPs: []autoRPEntry{{RP: rp}}}
 			for _, r := range x.ranges(false) {
-				m.RPs[0].Groups = append(m.RPs[0].Groups, autoRPGroup{r.Prefix, r.Deny})
+				m.RPs[0].Groups = append(m.RPs[0].Groups, autoRPGroup{r.Prefix, r.Deny, x.Bidir})
 			}
 			p.autoSend(rp, autoRPAnnounce, x.TTL, m)
 			p.autoHeard(rp, m, now)

@@ -29,6 +29,8 @@ type fakeDot1x struct {
 	attached map[string]bool
 	vlans    map[string]int
 	acls     string
+	own      [2][]string
+	noOwn    error
 	noLoad   error
 	noAttach error
 	noVLAN   error
@@ -135,6 +137,14 @@ func (f *fakeDot1x) LoadACLs(s string) error {
 	f.log = append(f.log, "acl")
 	return nil
 }
+func (f *fakeDot1x) OwnLists(h [2][]string) error {
+	if f.noOwn != nil {
+		return f.noOwn
+	}
+	f.own = h
+	f.log = append(f.log, "own")
+	return nil
+}
 func (f *fakeDot1x) Close() {}
 
 type sentEAPOL struct {
@@ -144,6 +154,7 @@ type sentEAPOL struct {
 }
 
 type dot1xRig struct {
+	loads  int // downloadable lists asked for
 	t      testing.TB
 	d      *dot1xRuntime
 	f      *fakeDot1x
@@ -165,7 +176,15 @@ type dot1xRig struct {
 func (r *dot1xRig) Ask(q dot1xAsk, done func(dot1xAnswer)) {
 	r.asks = append(r.asks, func() { done(r.server(q)) })
 }
-func (r *dot1xRig) Authorizes() bool      { return r.nets }
+func (r *dot1xRig) Authorizes() bool { return r.nets }
+func (r *dot1xRig) Download(g *dot1xGrant) error {
+	r.loads++
+	if g.DACL[0] != "#ACSACL#-IP-WEB-1" {
+		return errors.New("the server does not have it")
+	}
+	g.ACL4 = []string{"remark web only", "permit tcp any any eq 443"}
+	return nil
+}
 func (r *dot1xRig) Account(x dot1xRecord) { r.acct = append(r.acct, x) }
 func (r *dot1xRig) Update() (int, bool)   { return r.upd, r.info }
 func (r *dot1xRig) setLink(p string, up bool) error {
@@ -653,6 +672,73 @@ func TestDot1xCritical(t *testing.T) {
 	r.wantOpen("eth1", h, true)
 	if r.f.vlans["eth1"] != 10 || slices.Contains(r.f.log, "close") {
 		t.Fatalf("%v %v", r.f.vlans, r.f.log)
+	}
+}
+
+// "action reinitialize": hosts that are in move as well, on every port that wants it, and
+// come back one after the other.
+func TestDot1xCriticalReinitialize(t *testing.T) {
+	port := func(n int, more string) string {
+		return strings.Replace(access1x, "eth1", fmt.Sprint("eth", n), 1) + " authentication periodic\n authentication event server alive action reinitialize\n" + more
+	}
+	re := " authentication event server dead action reinitialize vlan 30\n"
+	r := newDot1xRig(t, "authentication critical recovery delay 5000\n"+port(1, re+" authentication timer reauthenticate 100\n")+port(2, re)+port(3, ""))
+	good := r.server
+	for i, p := range []string{"eth1", "eth2", "eth3"} {
+		h := mac1x(byte(10 + i))
+		r.hosts[h] = &supplicant{user: "vlan10", pass: "pw"}
+		r.eapol(p, h, eapolStart)
+		r.wantOpen(p, h, true)
+	}
+	r.server = func(dot1xAsk) dot1xAnswer { return dot1xAnswer{Dead: true, Err: "timeout"} }
+	r.pass(105 * time.Second) // eth1's host is the one that finds out
+	for i, want := range []struct {
+		special string
+		vlan    int
+	}{{dot1xCritical, 30}, {dot1xCritical, 30}, {"", 10}} {
+		p, h := fmt.Sprint("eth", i+1), mac1x(byte(10+i))
+		r.wantOpen(p, h, true)
+		if s := r.session(p, h); s.special != want.special || r.f.vlans[p] != want.vlan {
+			t.Errorf("%s: %q in VLAN %d", p, s.special, r.f.vlans[p])
+		}
+	}
+	// a host that comes now is not in: "authorize" is another setting
+	r.server = good
+	back := func() (n int) {
+		for i := range 2 {
+			if r.session(fmt.Sprint("eth", i+1), mac1x(byte(10+i))).special == "" {
+				n++
+			}
+		}
+		return n
+	}
+	at := map[int]time.Time{}
+	for range 60 {
+		r.pass(time.Second)
+		if n := back(); at[n].IsZero() {
+			at[n] = r.now
+		}
+	}
+	if d := at[2].Sub(at[1]); at[1].IsZero() || at[2].IsZero() || d < 4*time.Second || d > 7*time.Second {
+		t.Errorf("back at %v", at)
+	}
+	if r.f.vlans["eth1"] != 10 || r.f.vlans["eth2"] != 10 {
+		t.Errorf("%v", r.f.vlans)
+	}
+}
+
+// "dot1x guest-vlan supplicant": the guest VLAN also for a host that began and went silent.
+func TestDot1xGuestSupplicant(t *testing.T) {
+	r := newDot1xRig(t, "dot1x guest-vlan supplicant\n"+access1x+" dot1x timeout tx-period 5\n dot1x timeout quiet-period 5\n authentication event no-response action authorize vlan 30\n")
+	h := mac1x(9)
+	r.hosts[h] = &supplicant{user: "good", pass: "wrong"}
+	r.eapol("eth1", h, eapolStart)
+	r.wantOpen("eth1", h, false)
+	r.hosts[h].mute = true
+	r.pass(time.Minute)
+	r.wantOpen("eth1", h, true)
+	if s := r.session("eth1", h); s.special != dot1xGuest || r.f.vlans["eth1"] != 30 {
+		t.Fatalf("%+v", s)
 	}
 }
 
@@ -1292,6 +1378,16 @@ func TestDot1xDynamicAuthor(t *testing.T) {
 		t.Fatal(c, e)
 	}
 	if c, e := do(43, mac, radiusAttr{radFilterID, []byte("NONE")}); c != 45 || e != radErrInvalidRequest || !strings.Contains(r.f.acls, "WEB") {
+		t.Fatal(c, e)
+	}
+	// a downloadable list, and one that cannot be had: the host keeps what it has
+	if c, e := do(43, mac, av("ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-WEB-1")); c != 44 || !strings.Contains(r.f.acls, "443") || strings.Contains(r.f.acls, "WEB implicit") {
+		t.Fatal(c, e, r.f.acls)
+	}
+	if js, _ := json.Marshal(r.d.status()); !strings.Contains(string(js), "#ACSACL#-IP-WEB-1 (downloaded)") {
+		t.Errorf("%s", js)
+	}
+	if c, e := do(43, mac, av("ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-GONE-1")); c != 45 || e != radErrInvalidValue || !strings.Contains(r.f.acls, "443") {
 		t.Fatal(c, e)
 	}
 	r.wantOpen("eth1", h, true)

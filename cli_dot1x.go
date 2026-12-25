@@ -45,6 +45,7 @@ func dot1xShowNodes() []*cliNode {
 			kw("interface", "One port", interfaceParam("Interface name",
 				kw("details", "Settings and sessions").do(port("details")),
 				kw("statistics", "EAPOL counters").do(port("statistics"))).do(port("ports"))),
+			kw("supplicant", "The router's own logins").do(func(c *cliCtx, _ []string) error { return c.showSupplicant() }),
 			kw("statistics", "EAPOL counters").do(port("statistics"))).do(port("")),
 	}
 }
@@ -75,6 +76,8 @@ func dot1xClearNode() *cliNode {
 
 func dot1xExecNode() *cliNode {
 	return kw("dot1x", "IEEE 802.1X",
+		kw("supplicant", "The router's own logins", kw("restart", "Log in again",
+			kw("interface", "On one port", interfaceParam("Interface name").do(dot1xPost("/api/dot1x/supplicant/restart", "interface")))).do(dot1xPost("/api/dot1x/supplicant/restart"))),
 		kw("re-authenticate", "Authenticate hosts again without closing the port",
 			kw("interface", "The hosts of one port", interfaceParam("Interface name").do(dot1xPost("/api/dot1x/reauthenticate", "interface")))))
 }

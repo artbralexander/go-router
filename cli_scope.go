@@ -20,7 +20,7 @@ var ethNameRE = regexp.MustCompile(`^eth[0-9]+$`)
 var (
 	l2Words = []string{"switchport", "bridge-group", "channel-group", "lacp", "spanning-tree", "lldp", "evpn",
 		"storm-control", "cdp", "udld", "authentication", "dot1x", "mab", "macsec", "mka"}
-	pppoeWords  = []string{"source", "ppp"}
+	pppoeWords  = []string{"source", "ppp", "peer"}
 	routedOnly  = slices.Concat(l2Words, pppoeWords, []string{"tunnel", "wireguard"}) // plus encapsulation
 	notLoopback = slices.Concat(routedOnly, []string{"encapsulation", "mpls", "mdns", "xconnect",
 		"ip nat", "nat66", "nat64", "ip igmp", "ipv6 dhcp", "ipv6 nd", "fabric", "crypto", "ipv6 crypto"})
@@ -29,12 +29,15 @@ var (
 		"port-channel": slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "channel-group", "lldp", "cdp", "udld", "authentication", "dot1x", "mab", "macsec", "mka", "fabric"}),
 		"subinterface": slices.DeleteFunc(slices.Concat(routedOnly, []string{"fabric"}), // a subinterface can be a bridge-group port, as on IOS
 			func(w string) bool { return w == "bridge-group" }),
-		"vlan":            slices.Concat(routedOnly, []string{"encapsulation", "xconnect", "fabric"}),
-		"bridge":          slices.Concat(routedOnly, []string{"encapsulation", "xconnect"}),
-		"tunnel":          slices.Concat(l2Words, pppoeWords, []string{"wireguard", "encapsulation", "xconnect", "fabric"}),
-		"WireGuard":       slices.Concat(l2Words, pppoeWords, []string{"tunnel", "encapsulation", "xconnect", "fabric"}),
-		"PPPoE":           slices.Concat(l2Words, []string{"tunnel", "wireguard", "encapsulation", "ip address", "xconnect", "fabric"}),
-		"virtual":         slices.Concat(routedOnly, []string{"encapsulation"}),
+		"vlan":      slices.Concat(routedOnly, []string{"encapsulation", "xconnect", "fabric"}),
+		"bridge":    slices.Concat(routedOnly, []string{"encapsulation", "xconnect"}),
+		"tunnel":    slices.Concat(l2Words, pppoeWords, []string{"wireguard", "encapsulation", "xconnect", "fabric"}),
+		"WireGuard": slices.Concat(l2Words, pppoeWords, []string{"tunnel", "encapsulation", "xconnect", "fabric"}),
+		"PPPoE": slices.Concat(l2Words, []string{"tunnel", "wireguard", "encapsulation", "ip address", "xconnect", "fabric", "peer",
+			"ppp authentication", "ppp authorization", "ppp accounting", "ppp timeout", "ppp ipcp"}),
+		"virtual": slices.Concat(routedOnly, []string{"encapsulation"}),
+		"PPP template": slices.Concat(l2Words, []string{"source", "ppp chap", "ppp ipv6", "ppp default-route", "ppp reject-dns", "wireguard", "encapsulation",
+			"xconnect", "fabric", "mpls", "mdns"}),
 		"loopback":        notLoopback,
 		"system loopback": slices.Concat(notLoopback, []string{"vrf"}),
 	}
@@ -80,7 +83,7 @@ func (s *cfgSession) interfaceKind(block *cfgLine) string {
 		return "port-channel"
 	case bgIfRE.MatchString(name):
 		return "bridge"
-	case dialDevice || pppNameRE.MatchString(name) || has("source interface ", "ppp "):
+	case dialDevice || pppNameRE.MatchString(name) || !isVTemplate(name) && has("source interface ", "ppp "):
 		return "PPPoE"
 	case wgIfNameRE.MatchString(name) || has("wireguard "):
 		return "WireGuard"
@@ -90,6 +93,8 @@ func (s *cfgSession) interfaceKind(block *cfgLine) string {
 		return "GENEVE"
 	case has("tunnel mode ethernet "):
 		return "Ethernet tunnel"
+	case isVTemplate(name) && !has("tunnel "): // it may still become one for IKEv2 clients
+		return "PPP template"
 	case tunnelNameRE.MatchString(name) || isVTemplate(name) || has("tunnel "):
 		return "tunnel"
 	case ethNameRE.MatchString(name) || port != nil && port.Physical || s.vppPort(name):
@@ -111,6 +116,9 @@ func (s *cfgSession) vppPort(name string) bool {
 	})
 }
 
+// borderOnly are the commands of a border gateway, which only the VPN families have.
+var borderOnly = []string{"import", "domain"}
+
 // notInFamily lists what "address-family ..." (the line that entered the mode) refuses.
 func notInFamily(line string) (string, []string) {
 	f := strings.Fields(line)
@@ -119,14 +127,25 @@ func notInFamily(line string) (string, []string) {
 	}
 	switch f[1] {
 	case "ipv4":
-		return "the IPv4 address family", []string{"network X:X::X/M"}
+		return "the IPv4 address family", append([]string{"network X:X::X/M", "enable-resolve-overlay-index"}, borderOnly...)
 	case "ipv6":
-		return "the IPv6 address family", []string{"network A.B.C.D", "network A.B.C.D/M"}
+		return "the IPv6 address family", append([]string{"network A.B.C.D", "network A.B.C.D/M", "enable-resolve-overlay-index"}, borderOnly...)
 	}
 	// VPN and EVPN families only choose neighbors; routes come from the VRFs
 	out := []string{"network", "redistribute", "table-map", "bgp dmzlink-bw"}
 	if f[1] != "vpnv4" && f[1] != "vpnv6" {
 		out = append(out, "bgp additional-paths") // bgp_afopts.go
+	}
+	if len(f) < 3 || f[1] != "l2vpn" || f[2] != "evpn" {
+		out = append(out, "enable-resolve-overlay-index") // evpn_gwip.go
+	}
+	switch { // evpn_border.go
+	case f[1] == "vpnv4" || f[1] == "vpnv6":
+		out = append(out, "import vpnv4", "import vpnv6")
+	case len(f) > 2 && f[1] == "l2vpn" && f[2] == "evpn":
+		out = append(out, "import l2vpn")
+	default:
+		out = append(out, borderOnly...)
 	}
 	return "the " + f[1] + " address family", out
 }

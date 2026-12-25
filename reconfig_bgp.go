@@ -62,6 +62,7 @@ func neighborPolicy(n NeighborConfig) NeighborConfig {
 	n.Description, n.V6Only = "", false
 	n.ShutdownMessage = ""                     // bgp_shutdown_msg.go: only sent when the neighbor goes down
 	n.InheritSession, n.InheritPolicy = "", "" // what they bring is compared (bgp_template.go)
+	n.setBFD(bfdSettings{})                    // changed on the running session (bgp_bfd.go)
 	n = neighborOutOnly(n, NeighborConfig{})
 	n.AFOptions = orfOnly(n.AFOptions) // bgp_afopts.go: only the filters are a capability
 	return n
@@ -111,6 +112,13 @@ func effectiveNeighbors(c *BGPConfig) map[netip.Addr]NeighborConfig {
 		}
 	}
 	return out
+}
+
+// groupButBFD is a peer group without the settings that change on a running session.
+func groupButBFD(c *BGPConfig, name string) NeighborConfig {
+	g := c.PeerGroups[name]
+	g.setBFD(bfdSettings{})
+	return g
 }
 
 func prefixSet(list []string) map[netip.Prefix]string {
@@ -205,10 +213,16 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 	}
 	// neighbors created from a listen range follow their peer group
 	for a, p := range b.peerMap() {
-		if p.dynamic != "" && (!reflect.DeepEqual(old.PeerGroups[p.cfg.PeerGroup], cfg.PeerGroups[p.cfg.PeerGroup]) ||
-			!slices.Equal(old.effective(NeighborConfig{PeerGroup: p.cfg.PeerGroup}).Families, cfg.effective(NeighborConfig{PeerGroup: p.cfg.PeerGroup}).Families)) {
-			b.removePeer(a)
+		if p.dynamic == "" {
+			continue
 		}
+		if !reflect.DeepEqual(groupButBFD(&old, p.cfg.PeerGroup), groupButBFD(cfg, p.cfg.PeerGroup)) ||
+			!slices.Equal(old.effective(NeighborConfig{PeerGroup: p.cfg.PeerGroup}).Families, cfg.effective(NeighborConfig{PeerGroup: p.cfg.PeerGroup}).Families) {
+			b.removePeer(a)
+			continue
+		}
+		g := cfg.effective(NeighborConfig{PeerGroup: p.cfg.PeerGroup})
+		p.changeBFD(g.bfdSettings())
 	}
 	for _, n := range add {
 		p, err := b.buildPeer(n)
@@ -403,12 +417,14 @@ func (b *BGP) removePeer(a netip.Addr) {
 	}
 }
 
-// updatePeer changes a neighbor's description and policy without touching the session.
+// updatePeer changes a neighbor's description, policy and BFD settings without touching
+// the session.
 func (b *BGP) updatePeer(a netip.Addr, n NeighborConfig, softReset bool) {
 	p := b.peerAt(a)
 	if p == nil {
 		return
 	}
+	p.changeBFD(n.bfdSettings())
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	p.mu.Lock()

@@ -118,7 +118,7 @@ func (c *Config) validateIfaceSettings() error {
 			vppPort = true
 		}
 		if ic.Shutdown && (ic.Name == "lo" || c.dialDevice(ic.Name)) {
-			return fail("shutdown does not apply here (the system loopback or a PPPoE dialer)")
+			return fail("shutdown does not apply here (the system loopback, a PPPoE dialer or a Virtual-Template for PPP sessions)")
 		}
 		if ic.MACAddress != "" {
 			if err := unicastMAC(ic.MACAddress); err != nil {

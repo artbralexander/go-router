@@ -5,8 +5,13 @@
 tdir=$(mktemp -d); trap 'rm -rf "$tdir"' EXIT
 bad=0
 is() { if [ "$2" = "$3" ]; then echo "  PASS  watch.sh: $1"; else echo "  FAIL  watch.sh: $1: got '$2', want '$3'"; bad=1; fi; }
-sleep() { :; }
+# starting: how many more seconds the daemons take to answer
+starting=0
+sleep() { starting=$((starting > 0 ? starting - 1 : 0)); }
 docker() {
+  case "$*" in
+    *vtysh*) [ "$starting" -gt 0 ] && return 1 ;;
+  esac
   case "$*" in
     *"show bgp neighbor"*) cat "$tdir/neighbor" ;;
     *"show bgp nexthop"*) cat "$tdir/nexthop" ;;
@@ -35,6 +40,8 @@ lost; : > "$tdir/nexthop"; is "a daemon that does not answer is another failure"
 
 lost; heals=1; frr_race_check frr-bgp 10.91.1.2 >/dev/null; is "a race lost once is repaired" $? 0
 is "the container is recreated once, alone" "$(cat "$tdir/recreated")" "compose --project-directory /lab -f /lab/docker-compose.yml up -d --no-deps --force-recreate frr-bgp"
+lost; heals=1; _frr_recreated=; starting=7; : > "$tdir/recreated"; frr_race_check frr-bgp 10.91.1.2 >/dev/null
+is "daemons that do not answer yet are waited for" "$(wc -l < "$tdir/recreated" | tr -d ' ')" 1
 lost; heals=; _frr_recreated=; : > "$tdir/recreated"; frr_race_check frr-bgp 10.91.1.2 > "$tdir/second"; is "a race lost twice stops the lab" $? 2
 is "with the reason, after one attempt" "$(grep -c 'INFRASTRUCTURE.*not recreated twice' "$tdir/second") $(wc -l < "$tdir/recreated" | tr -d ' ')" "1 1"
 

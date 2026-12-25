@@ -239,6 +239,7 @@ func (h *ldpTestHello) Close() error {
 }
 
 type ldpTestNet struct {
+	kernel    stall // late_igp_test.go
 	bus       *ldpTestBus
 	transport netip.Addr
 	ifaces    map[string]netip.Addr // interface name (also the link name) -> address
@@ -295,6 +296,7 @@ func (n *ldpTestNet) SetMD5(_ net.Listener, peer netip.Addr, pw string) error {
 }
 
 func (n *ldpTestNet) Interface(name string) (int, bool, []netip.Addr) {
+	n.kernel.wait()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	a, ok := n.ifaces[name]
@@ -305,6 +307,7 @@ func (n *ldpTestNet) Interface(name string) (int, bool, []netip.Addr) {
 }
 
 func (n *ldpTestNet) Addresses() []netip.Addr {
+	n.kernel.wait()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	out := []netip.Addr{n.transport}

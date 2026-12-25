@@ -311,6 +311,11 @@ func fhrpLinkCheck(dev *net.Interface, vrf string, local netip.Addr) error {
 	return nil
 }
 
+// fhrpLook answers the questions of fhrpWatch. Tests replace it.
+var fhrpLook = func(dev *net.Interface, vrf string, local netip.Addr) fhrpFacts {
+	return fhrpFacts{fhrpLinkCheck(dev, vrf, local), subnets4(dev)}
+}
+
 // fhrpSource is the address a group's packets come from: the interface's IPv4
 // address in the subnet of the first virtual address (without one yet: the first
 // address), or its first link-local address that is not a virtual one.
@@ -351,13 +356,13 @@ func fhrpSource(dev *net.Interface, virt []netip.Addr, v6 bool) (netip.Addr, err
 	return best, nil
 }
 
-// primary4OK accepts IPv4 advertisements from the interface's subnets only.
-func primary4OK(dev *net.Interface, src netip.Addr) bool {
+// subnets4 are the interface's IPv4 subnets.
+func subnets4(dev *net.Interface) (out []netip.Prefix) {
 	as, _ := dev.Addrs()
 	for _, x := range as {
-		if p, err := netip.ParsePrefix(x.String()); err == nil && p.Addr().Is4() && p.Bits() < 32 && p.Contains(src) {
-			return true
+		if p, err := netip.ParsePrefix(x.String()); err == nil && p.Addr().Is4() && p.Bits() < 32 {
+			out = append(out, p)
 		}
 	}
-	return false
+	return out
 }

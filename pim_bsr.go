@@ -52,7 +52,7 @@ func (m *bsmMsg) encode(noForward bool) []byte {
 	b := binary.BigEndian.AppendUint16(nil, m.Tag)
 	b = appendEncUnicast(append(b, m.HashLen, m.Priority), m.BSR)
 	for _, g := range m.Groups {
-		b = appendEncGroup(b, g.Prefix.Addr(), g.Prefix.Bits())
+		b = appendEncRange(b, g.Prefix, g.Bidir)
 		b = append(b, byte(g.RPCount), byte(len(g.RPs)), 0, 0)
 		for _, r := range g.RPs {
 			b = appendEncUnicast(b, r.Addr)
@@ -86,7 +86,7 @@ func parseBSM(b []byte) (_ *bsmMsg, err error) {
 		if len(r) < 4 {
 			return nil, errPIMShort
 		}
-		bg := bsmGroup{Prefix: g, Bidir: b[2]&0x80 != 0, RPCount: int(r[0])}
+		bg := bsmGroup{Prefix: g, Bidir: b[2]&pimEncBidir != 0, RPCount: int(r[0])}
 		n := int(r[1])
 		b = r[4:]
 		for ; n > 0; n-- {
@@ -118,18 +118,27 @@ func parseGroupRange(b []byte) (netip.Prefix, []byte, error) {
 	return netip.PrefixFrom(a, n).Masked(), r, nil
 }
 
+func appendEncRange(b []byte, g netip.Prefix, bidir bool) []byte {
+	n := len(b)
+	b = appendEncGroup(b, g.Addr(), g.Bits())
+	if bidir {
+		b[n+2] = pimEncBidir
+	}
+	return b
+}
+
 type crpAdv struct {
 	Holdtime uint16
 	Priority uint8
 	RP       netip.Addr
-	Groups   []netip.Prefix
+	Groups   []bsrRange
 }
 
 func (m *crpAdv) encode() []byte {
 	b := binary.BigEndian.AppendUint16([]byte{byte(len(m.Groups)), m.Priority}, m.Holdtime)
 	b = appendEncUnicast(b, m.RP)
 	for _, g := range m.Groups {
-		b = appendEncGroup(b, g.Addr(), g.Bits())
+		b = appendEncRange(b, g.Prefix, g.Bidir)
 	}
 	return pimMessage(pimCandRP, b)
 }
@@ -144,11 +153,12 @@ func parseCRPAdv(b []byte) (_ *crpAdv, err error) {
 		return nil, err
 	}
 	for ; n > 0; n-- {
-		var g netip.Prefix
-		if g, b, err = parseGroupRange(b); err != nil {
+		g, r, err := parseGroupRange(b)
+		if err != nil {
 			return nil, err
 		}
-		m.Groups = append(m.Groups, g)
+		m.Groups = append(m.Groups, bsrRange{g, b[2]&pimEncBidir != 0})
+		b = r
 	}
 	return m, nil
 }
@@ -162,16 +172,24 @@ type bsrRP struct {
 	hold  uint16
 }
 
-type bsrSet map[netip.Prefix]map[netip.Addr]*bsrRP
+// bsrRange is a group range of the RP-set; sparse and bidirectional RPs of a range are
+// apart.
+type bsrRange struct {
+	netip.Prefix
+	Bidir bool
+}
 
-// rp picks the RP of a group: the longest range, then the lowest priority value, the
-// highest hash and the highest address.
-func (s bsrSet) rp(g netip.Addr, hashLen int) (netip.Addr, bool) {
+type bsrSet map[bsrRange]map[netip.Addr]*bsrRP
+
+// pick chooses the RP of a group: the longest range (a bidirectional one before an equal
+// one that is not, and only if bidirOK), then the lowest priority value, the highest hash
+// and the highest address.
+func (s bsrSet) pick(g netip.Addr, hashLen int, bidirOK bool) (rp netip.Addr, bidir, ok bool) {
 	var set map[netip.Addr]*bsrRP
 	n := -1
 	for p, m := range s {
-		if len(m) > 0 && p.Bits() > n && p.Contains(g) {
-			set, n = m, p.Bits()
+		if len(m) > 0 && (bidirOK || !p.Bidir) && p.Contains(g) && (p.Bits() > n || p.Bits() == n && p.Bidir) {
+			set, n, bidir = m, p.Bits(), p.Bidir
 		}
 	}
 	var best netip.Addr
@@ -183,7 +201,7 @@ func (s bsrSet) rp(g netip.Addr, hashLen int) (netip.Addr, bool) {
 			best, bestPrio, bestHash = a, r.prio, h
 		}
 	}
-	return best, best.IsValid()
+	return best, bidir, best.IsValid()
 }
 
 // rpHash is Value(G,M,C) of RFC 7761 4.7.2; an IPv6 address counts as the XOR of its words.
@@ -217,7 +235,7 @@ type bsrState struct {
 	set      bsrSet
 	last     [][]byte // the bodies of the last Bootstrap message, for new neighbors
 	lastTag  uint16
-	partial  map[netip.Prefix][]bsmRP
+	partial  map[bsrRange][]bsmRP
 	started  time.Time
 	accepted bool
 
@@ -229,12 +247,12 @@ type bsrState struct {
 	sentAt  time.Time
 	nextCRP time.Time
 	crpTo   netip.Addr
-	crpSent map[netip.Addr][]netip.Prefix // our announcements at the BSR
+	crpSent map[netip.Addr][]bsrRange // our announcements at the BSR
 	rx, tx  uint64
 }
 
 func newBSRState() bsrState {
-	return bsrState{set: bsrSet{}, crp: bsrSet{}, dead: bsrSet{}, partial: map[netip.Prefix][]bsmRP{}, crpSent: map[netip.Addr][]netip.Prefix{}, started: time.Now()}
+	return bsrState{set: bsrSet{}, crp: bsrSet{}, dead: bsrSet{}, partial: map[bsrRange][]bsmRP{}, crpSent: map[netip.Addr][]bsrRange{}, started: time.Now()}
 }
 
 // candAddr is the address of a candidate given by interface or address; invalid while
@@ -249,7 +267,7 @@ func (p *PIM) candAddr(ifname, addr string) netip.Addr {
 	if i := p.byName[ifname]; i != nil && !p.v6 {
 		return i.addr()
 	}
-	info, err := p.resolve(ifname, "")
+	info, err := p.links.look(pimIfKey{name: ifname}, p.resolver(ifname, ""))
 	if err != nil {
 		return netip.Addr{}
 	}
@@ -432,7 +450,7 @@ func (p *PIM) followBSR(m *bsmMsg, body []byte, now time.Time) {
 		b.state = "candidate"
 	}
 	if b.lastTag != m.Tag || b.addr != m.BSR {
-		b.last, b.partial = nil, map[netip.Prefix][]bsmRP{}
+		b.last, b.partial = nil, map[bsrRange][]bsmRP{}
 	}
 	if len(b.last) < 64 {
 		b.last = append(b.last, slices.Clone(body))
@@ -440,26 +458,23 @@ func (p *PIM) followBSR(m *bsmMsg, body []byte, now time.Time) {
 	b.addr, b.prio, b.hash, b.lastTag, b.accepted = m.BSR, m.Priority, int(m.HashLen), m.Tag, true
 	b.timer = now.Add(pimBSTimeout)
 	for _, g := range m.Groups {
-		if g.Bidir {
-			continue // bidirectional PIM is not implemented
-		}
-		rps := g.RPs
+		k, rps := bsrRange{g.Prefix, g.Bidir}, g.RPs
 		if len(rps) < g.RPCount { // the rest is in other fragments
-			rps = append(b.partial[g.Prefix], rps...)
-			b.partial[g.Prefix] = rps
+			rps = append(b.partial[k], rps...)
+			b.partial[k] = rps
 			if len(rps) < g.RPCount {
 				continue
 			}
-			delete(b.partial, g.Prefix)
+			delete(b.partial, k)
 		}
-		b.storeRange(g.Prefix, rps, now)
+		b.storeRange(k, rps, now)
 	}
 	p.recompute()
 	p.candidateRPs(now)
 }
 
 // storeRange replaces the RPs of a group range.
-func (b *bsrState) storeRange(g netip.Prefix, rps []bsmRP, now time.Time) {
+func (b *bsrState) storeRange(g bsrRange, rps []bsmRP, now time.Time) {
 	old, set := b.set[g], map[netip.Addr]*bsrRP{}
 	for _, r := range rps {
 		if r.Holdtime == 0 || r.Addr.IsMulticast() || r.Addr.IsUnspecified() {
@@ -513,7 +528,7 @@ func (p *PIM) recvCRPAdv(m *crpAdv, now time.Time) {
 		return
 	}
 	if len(m.Groups) == 0 {
-		m.Groups = []netip.Prefix{p.cfg.allGroups(p.v6)}
+		m.Groups = []bsrRange{{Prefix: p.cfg.allGroups(p.v6)}}
 	}
 	changed := false
 	for _, g := range m.Groups {
@@ -561,7 +576,7 @@ func (p *PIM) originateBSM(now time.Time, stepDown bool) {
 		m.Priority = 0
 	}
 	minHold := uint16(pimBSPeriod.Seconds()*2.5 + 1)
-	ranges := map[netip.Prefix][]bsmRP{}
+	ranges := map[bsrRange][]bsmRP{}
 	for g, set := range b.crp {
 		for a, r := range set {
 			ranges[g] = append(ranges[g], bsmRP{a, max(r.hold, minHold), r.prio})
@@ -577,7 +592,7 @@ func (p *PIM) originateBSM(now time.Time, stepDown bool) {
 	b.dead = bsrSet{}
 	for g, rps := range ranges {
 		sort.Slice(rps, func(x, y int) bool { return rps[x].Addr.Less(rps[y].Addr) })
-		m.Groups = append(m.Groups, bsmGroup{Prefix: g, RPCount: len(rps), RPs: rps})
+		m.Groups = append(m.Groups, bsmGroup{Prefix: g.Prefix, Bidir: g.Bidir, RPCount: len(rps), RPs: rps})
 		b.storeRange(g, rps, now)
 	}
 	for g := range b.set {
@@ -585,7 +600,10 @@ func (p *PIM) originateBSM(now time.Time, stepDown bool) {
 			delete(b.set, g)
 		}
 	}
-	sort.Slice(m.Groups, func(x, y int) bool { return m.Groups[x].Prefix.String() < m.Groups[y].Prefix.String() })
+	sort.Slice(m.Groups, func(x, y int) bool {
+		a, b := m.Groups[x], m.Groups[y]
+		return a.Prefix.String() < b.Prefix.String() || a.Prefix == b.Prefix && a.Bidir && !b.Bidir
+	})
 	b.last, b.accepted = nil, true
 	for _, part := range m.fragments(1300) {
 		msg := part.encode(false)
@@ -611,7 +629,7 @@ func (m *bsmMsg) fragments(size int) []bsmMsg {
 				next()
 			}
 			n := min(len(rps), (size-used-perGroup)/perRP)
-			cur.Groups = append(cur.Groups, bsmGroup{Prefix: g.Prefix, RPCount: g.RPCount, RPs: rps[:n]})
+			cur.Groups = append(cur.Groups, bsmGroup{Prefix: g.Prefix, Bidir: g.Bidir, RPCount: g.RPCount, RPs: rps[:n]})
 			used += perGroup + n*perRP
 			rps = rps[n:]
 		}
@@ -632,7 +650,7 @@ func (p *PIM) candidateRPs(now time.Time) {
 	if !bsr.IsValid() {
 		return
 	}
-	want := map[netip.Addr][]netip.Prefix{}
+	want := map[netip.Addr][]bsrRange{}
 	prio := map[netip.Addr]uint8{}
 	every := pimCRPEvery
 	for _, c := range p.cfg.RPCandidates {
@@ -642,7 +660,7 @@ func (p *PIM) candidateRPs(now time.Time) {
 		}
 		for _, r := range c.ranges(p.v6) {
 			if !r.Deny {
-				want[a] = append(want[a], r.Prefix)
+				want[a] = append(want[a], bsrRange{r.Prefix, c.Bidir})
 			}
 		}
 		prio[a] = uint8(c.priority(p.v6))
@@ -651,7 +669,7 @@ func (p *PIM) candidateRPs(now time.Time) {
 		}
 	}
 	if b.crpTo != bsr {
-		b.crpTo, b.crpSent, b.nextCRP = bsr, map[netip.Addr][]netip.Prefix{}, now
+		b.crpTo, b.crpSent, b.nextCRP = bsr, map[netip.Addr][]bsrRange{}, now
 	}
 	same := len(want) == len(b.crpSent)
 	for a, gs := range want {
@@ -675,7 +693,7 @@ func (p *PIM) candidateRPs(now time.Time) {
 		}
 	}
 	for a, gs := range b.crpSent {
-		var gone []netip.Prefix
+		var gone []bsrRange
 		for _, g := range gs {
 			if !slices.Contains(want[a], g) {
 				gone = append(gone, g)

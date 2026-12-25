@@ -66,6 +66,7 @@ type evInstPlan struct {
 	Aging  int
 	MTU    int
 	Routed bool // an interface l2bdN
+	VPP    bool // VPP has it (runPlanEVPNMPLS)
 }
 
 // evMPLSPlan is what the EVPN instance over MPLS is given.
@@ -191,9 +192,9 @@ func planEVPNMPLS(c *Config) (*evMPLSPlan, []evIdle) {
 }
 
 // vxlanEVPN: the EVPN instance over VXLAN runs. "l2vpn evpn" with nothing but MPLS
-// instances needs no VTEP.
+// instances needs no VTEP, and neither does one whose last instance is gone.
 func (c *Config) vxlanEVPN() bool {
-	return c.EVPN != nil && (c.EVPN.VTEP != "" || len(c.EVPN.VNIs) > 0 || len(c.EVPN.Instances) == 0)
+	return c.EVPN != nil && (c.EVPN.VTEP != "" || len(c.EVPN.VNIs) > 0)
 }
 
 // evpnBridge: the bridge domain belongs to a running EVPN instance and not to the

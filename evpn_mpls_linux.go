@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
+	"strings"
 	"syscall"
 )
 
@@ -377,8 +379,9 @@ func (d *linuxL2DP) gatewayFilter(st *l2pwState, prog int) error {
 }
 
 // routedBridge gives the bridge of a bridge domain with an interface IPv6 and a MAC
-// address that does not follow its ports; without one, IPv6 goes.
-func routedBridge(nl *nlSock, idx int, on bool) error {
+// address that does not follow its ports: mac if there is one and nobody has set another
+// (NET_ADDR_SET); without an interface, IPv6 goes.
+func routedBridge(nl *nlSock, idx int, on bool, mac [6]byte) error {
 	ifc, err := net.InterfaceByIndex(idx)
 	if err != nil {
 		return err
@@ -387,10 +390,14 @@ func routedBridge(nl *nlSock, idx int, on bool) error {
 		l2NoIPv6(nl, idx)
 		return nil
 	}
+	addr := ifc.HardwareAddr
+	if b, err := os.ReadFile("/sys/class/net/" + ifc.Name + "/addr_assign_type"); mac != [6]byte{} && err == nil && strings.TrimSpace(string(b)) != "3" {
+		addr = mac[:]
+	}
 	_ = writeSysctl("net/ipv6/conf/"+ifc.Name+"/disable_ipv6", "0")
 	in6 := rtattr(nil, iflaInet6AddrGenMode, []byte{0})
 	_ = nl.request(syscall.RTM_NEWLINK, 0, rtattr(ifInfoMsg(idx, 0, 0), iflaAfSpec|nlaFNested, rtattr(nil, afINET6|nlaFNested, in6)))
-	return nl.request(syscall.RTM_NEWLINK, 0, rtattr(ifInfoMsg(idx, 0, 0), iflaAddress, ifc.HardwareAddr))
+	return nl.request(syscall.RTM_NEWLINK, 0, rtattr(ifInfoMsg(idx, 0, 0), iflaAddress, addr))
 }
 
 // ---------------------------------------------------------------- Ethernet segments
@@ -499,18 +506,28 @@ func (d *linuxL2DP) evClose() {
 // a segment's port, and the member links. The bridge and its core ports are linuxL2DP's.
 type evpnMPLSKernel struct {
 	*linuxEVPNDataplane
-	ev *evL2
+	ev  *evL2
+	vpp vppEVI
 }
 
-func newEVPNMPLSKernel(ev *evL2) (evpnDataplane, error) {
+func newEVPNMPLSKernel(ev *evL2, d *vppDP) (evpnDataplane, error) {
 	nl, err := newNLSock()
 	if err != nil {
 		return nil, err
 	}
-	return &evpnMPLSKernel{&linuxEVPNDataplane{nl: nl, ports: newPortWatch("EVPN attachment circuit")}, ev}, nil
+	return &evpnMPLSKernel{&linuxEVPNDataplane{nl: nl, ports: newPortWatch("EVPN attachment circuit")}, ev, vppEVI{d}}, nil
 }
 
+// EnsureVNI, for an instance in VPP, finds the mirror of its BVI, if the router has an
+// interface there.
 func (k *evpnMPLSKernel) EnsureVNI(v *evpnVNI, _ netip.Addr) (err error) {
+	if v.mpls.plan.VPP {
+		v.brIdx, v.vxIdx = 0, 0
+		if v.mpls.plan.Routed {
+			v.brIdx, err = ifIndex(v.bridge)
+		}
+		return err
+	}
 	if v.brIdx, err = ifIndex(v.bridge); err != nil {
 		return err
 	}
@@ -523,6 +540,55 @@ func (k *evpnMPLSKernel) EnsureVNI(v *evpnVNI, _ netip.Addr) (err error) {
 		}
 	}
 	return nil
+}
+
+func (k *evpnMPLSKernel) LocalFDB(v *evpnVNI) ([]localMAC, error) {
+	if v.mpls.plan.VPP {
+		return k.vpp.localFDB(v)
+	}
+	return k.linuxEVPNDataplane.LocalFDB(v)
+}
+
+func (k *evpnMPLSKernel) KeepPorts(vnis []*evpnVNI) {
+	k.linuxEVPNDataplane.KeepPorts(slices.DeleteFunc(slices.Clone(vnis), func(v *evpnVNI) bool { return v.mpls.plan.VPP }))
+}
+
+func (k *evpnMPLSKernel) Listen(v *evpnVNI, heard func(arpHeard)) func() {
+	if v.mpls.plan.VPP {
+		return k.vpp.listen(v, heard)
+	}
+	return k.linuxEVPNDataplane.Listen(v, heard)
+}
+
+// vppHost has VPP know (or ask for, mac nil) a host as the kernel does. The mirror may be
+// a new device since VPP started again.
+func (k *evpnMPLSKernel) vppHost(v *evpnVNI, a netip.Addr, mac net.HardwareAddr) {
+	if v.mpls.plan.VPP {
+		if idx, err := ifIndex(v.bridge); err == nil {
+			v.brIdx = idx
+		}
+		k.vpp.d.l2SetHost(k.vpp.domain(v), a, mac)
+	}
+}
+
+func (k *evpnMPLSKernel) AddHost(v *evpnVNI, a netip.Addr, mac net.HardwareAddr, router bool) error {
+	k.vppHost(v, a, mac)
+	return k.linuxEVPNDataplane.AddHost(v, a, mac, router)
+}
+
+func (k *evpnMPLSKernel) LearnHost(v *evpnVNI, a netip.Addr, mac net.HardwareAddr, router bool) error {
+	k.vppHost(v, a, nil)
+	return k.linuxEVPNDataplane.LearnHost(v, a, mac, router)
+}
+
+func (k *evpnMPLSKernel) ProbeHost(v *evpnVNI, a netip.Addr, mac net.HardwareAddr, router bool) error {
+	k.vppHost(v, a, nil)
+	return k.linuxEVPNDataplane.ProbeHost(v, a, mac, router)
+}
+
+func (k *evpnMPLSKernel) DelHost(v *evpnVNI, a netip.Addr) error {
+	k.vppHost(v, a, nil)
+	return k.linuxEVPNDataplane.DelHost(v, a)
 }
 
 func (k *evpnMPLSKernel) Gateway(v *evpnVNI, mac net.HardwareAddr, addrs []netip.Addr) error {

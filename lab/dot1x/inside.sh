@@ -8,6 +8,7 @@
 #   h1 --p1   802.1X (wpa_supplicant): EAP-TLS, PEAP, MD5
 #   h2 --p2   vlan 10, not controlled        h7 --p7   vlan 20, not controlled
 #   h3 --p3   MAB, guest and critical VLAN   h4 --p4   multi-auth, multi-domain; h4b behind it
+#   r9 --p9   a second bgprouter that logs in itself (dot1x pae supplicant)
 #   h5 --p5   a routed port, MAB             h6 --p6, h8 --p8   bridge group 3, p6 controlled
 # A host has an address in every VLAN: the gateway that answers tells where its port is.
 set -u
@@ -63,6 +64,7 @@ plug h5 p5 "$(mac 15)"
 plug h6 p6 "$(mac 16)"
 plug h7 p7 "$(mac 17)"
 plug h8 p8 "$(mac 18)"
+plug r9 p9 "$(mac 19)"
 ip link set p5 up # the router turns on only the ports it puts into a switch
 ip -n srv addr add 10.9.0.2/24 dev eth0
 for n in 1 2 3 4; do addrs h$n eth0 1$n; done
@@ -71,6 +73,7 @@ ip -n h5 route add default via 10.50.0.1
 ip -n h6 addr add 10.40.0.16/24 dev eth0
 ip -n h7 addr add 10.20.0.17/24 dev eth0
 ip -n h8 addr add 10.40.0.18/24 dev eth0
+ip -n h8 addr add 10.40.0.19/24 dev eth0
 ip netns add h4b
 ip -n h4 link add mv1 link eth0 type macvlan mode bridge
 ip -n h4 link set mv1 netns h4b
@@ -85,7 +88,7 @@ cp /etc/raddb/dictionary $R/ 2>/dev/null || : >$R/dictionary
 cd $R || exit 2
 {
 	openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=lab CA" -keyout ca.key -out ca.pem
-	for n in server laptop; do
+	for n in server laptop edge; do
 		openssl req -newkey rsa:2048 -nodes -subj "/CN=$n" -keyout $n.key -out $n.csr
 		openssl x509 -req -in $n.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 30 -out $n.pem
 	done
@@ -94,6 +97,9 @@ cat >users <<'X'
 alice	Cleartext-Password := "wonderland"
 	Tunnel-Type = VLAN, Tunnel-Medium-Type = IEEE-802, Tunnel-Private-Group-Id = "20"
 bob	Cleartext-Password := "builder"
+router9	Cleartext-Password := "up link"
+anonymous	User-Name == "anonymous"
+	Tunnel-Type = VLAN, Tunnel-Medium-Type = IEEE-802, Tunnel-Private-Group-Id = "20"
 carol	Cleartext-Password := "nowhere"
 	Tunnel-Type = VLAN, Tunnel-Medium-Type = IEEE-802, Tunnel-Private-Group-Id = "77"
 laptop	Cleartext-Password := "unused"
@@ -105,6 +111,11 @@ laptop	Cleartext-Password := "unused"
 020000000015	Cleartext-Password := "020000000015"
 	Filter-Id = "ICMPONLY"
 020000000016	Cleartext-Password := "020000000016"
+	Cisco-AVPair = "ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-NOT19-1"
+DEFAULT	User-Name == "#ACSACL#-IP-NOT19-1", Cisco-AVPair == "aaa:event=acl-download", Auth-Type := Accept
+	Cisco-AVPair = "ip:inacl#1=remark all but one", Cisco-AVPair += "ip:inacl#2=deny ip any host 10.40.0.19", Cisco-AVPair += "ip:inacl#3=permit ip any any"
+DEFAULT	User-Name == "#ACSACL#-IP-NOH7-1", Auth-Type := Accept
+	Cisco-AVPair = "ip:inacl#1=deny ip any host 10.20.0.17", Cisco-AVPair += "ip:inacl#2=permit ip any any"
 0200000000aa	Cleartext-Password := "0200000000aa"
 	Cisco-AVPair = "device-traffic-class=voice"
 X
@@ -165,7 +176,7 @@ modules {
 			certificate_file = /tmp/rad/server.pem
 			ca_file = /tmp/rad/ca.pem
 			tls_min_version = "1.2"
-			tls_max_version = "1.2"
+			tls_max_version = "1.3"
 			fragment_size = 1000
 		}
 		tls {
@@ -351,7 +362,7 @@ start() {
 	i=0
 	until cli "show version" >/dev/null 2>&1 || [ $i -gt 30 ]; do sleep 1; i=$((i + 1)); done
 }
-trap 'kill $pid $rad $sup 2>/dev/null; [ "$failed" = 0 ] || { echo "--- router log"; grep -E "WARN|ERROR" /tmp/router.log | tail -40; echo "--- supplicant"; tail -20 /tmp/sup.log; }' EXIT
+trap 'kill $pid $rad $sup ${r9:-} 2>/dev/null; [ "$failed" = 0 ] || { echo "--- router log"; grep -E "WARN|ERROR" /tmp/router.log | tail -40; echo "--- supplicant"; tail -20 /tmp/sup.log; }' EXIT
 # h4 and h4b say nothing before their section
 ip -n h4 link set eth0 down
 start
@@ -434,6 +445,23 @@ check "... which shows" has "show authentication sessions interface p3" "0200.00
 ip -n h3 link set eth0 down; ip -n h3 link set eth0 address "$(mac 13)"; ip -n h3 link set eth0 up
 wait_for 30 "the known one again" vlan_is h3 10
 
+echo "== an open port with an access list for hosts that are not logged in =="
+conf "ip access-list extended PRE" "permit icmp any host 10.10.0.12" "interface p3" "authentication open" "ip access-group PRE in"
+wait_for 40 "a host with a list from the server is held to that one only" vlan_is h3 10
+check_not "... which still stops what it names" ping1 h3 10.10.0.12
+conf "ip access-list extended OTHER" "permit ip any any"
+check "... also after the firewall is loaded again" vlan_is h3 10
+ip -n h3 link set eth0 down; ip -n h3 link set eth0 address "$(mac 73)"; ip -n h3 link set eth0 up
+wait_for 40 "a host without one is in the guest VLAN" has "show authentication sessions interface p3" "0200.0000.0073 .*Auth \(guest\)"
+check_not "... and held to the port's list" vlan_is h3 99
+check "... which counts it" sh -c "nft list table bridge bgprouter | grep 'bridge ip PRE implicit deny' | grep -Eq 'packets [1-9]'"
+conf "interface p3" "no ip access-group PRE in"
+wait_for 40 "without the list it gets through" vlan_is h3 99
+conf "interface p3" "no authentication open" "no ip access-list extended PRE" "no ip access-list extended OTHER"
+ip -n h3 link set eth0 down; ip -n h3 link set eth0 address "$(mac 13)"; ip -n h3 link set eth0 up
+wait_for 40 "a closed port again" vlan_is h3 10
+check_not "no set of hosts is left" sh -c "nft list ruleset | grep -q dot1x4"
+
 echo "== many hosts on a port, access list entries from the server =="
 ip -n h4 link set eth0 up
 wait_for 30 "the known host gets in" vlan_is h4 10
@@ -486,6 +514,8 @@ wait_for 60 "... but does on an open one" active Standby
 kill $r2; wait $r2 2>/dev/null
 conf "interface p5" "no standby 1" "no authentication violation" "authentication port-control auto"
 wait_for 20 "bridge group: the known host gets in" ping1 h6 10.40.0.18
+check_not "... with a downloadable access list, which refuses one address" ping1 h6 10.40.0.19
+check "... and is shown by its name" has "show authentication sessions interface p6 details" 'ACSACL#-IP-NOT19-1 .downloaded'
 ip -n h6 link set eth0 down; ip -n h6 link set eth0 address "$(mac 76)"; ip -n h6 link set eth0 up
 sleep 3
 check_not "an unknown one does not" ping1 h6 10.40.0.18
@@ -538,6 +568,16 @@ Tunnel-Medium-Type = IEEE-802
 Tunnel-Private-Group-Id = \"77\"")
 check "a VLAN that does not exist is refused" sh -c "echo '$out' | grep -q CoA-NAK"
 check "... and changes nothing" vlan_is h1 20
+check "before a new access list the host reaches h7" ping1 h1 10.20.0.17
+out=$(coa coa coakey "$h1id
+Cisco-AVPair = \"ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-NOH7-1\"")
+check "a downloadable access list is accepted" sh -c "echo '$out' | grep -q CoA-ACK"
+check_not "... and in force" ping1 h1 10.20.0.17
+check "... with the rest open" vlan_is h1 20
+out=$(coa coa coakey "$h1id
+Cisco-AVPair = \"ACS:CiscoSecure-Defined-ACL=#ACSACL#-IP-NONE-1\"")
+check "one that the server does not have is refused" sh -c "echo '$out' | grep -q CoA-NAK"
+check_not "... and the one before stays" ping1 h1 10.20.0.17
 out=$(coa disconnect coakey 'Calling-Station-Id = "02-00-00-00-00-99"')
 check "an unknown host: no session" sh -c "echo '$out' | grep -q 'Session-Context-Not-Found\|Error-Cause = 503'"
 out=$(coa disconnect wrongkey "$h1id")
@@ -682,6 +722,91 @@ wait_for 40 "the authorized one is back" ping1 h3 10.100.0.1
 conf "interface p3" "no switchport private-vlan host-association" "switchport mode access" "switchport access vlan 10" \
 	"interface p7" "no switchport private-vlan host-association" "switchport mode access" "switchport access vlan 20"
 wait_for 40 "an access port again: the host is in VLAN 10" vlan_is h3 10
+
+echo "== the router logs in itself =="
+cat ca.pem edge.pem edge.key >edge-bundle.pem
+conf "interface p9" "switchport mode access" "switchport access vlan 10" "dot1x pae authenticator" "dot1x timeout tx-period 5" \
+	"dot1x timeout quiet-period 5" "authentication timer restart 5" "authentication port-control auto"
+cat >/tmp/r9.conf <<'X'
+router-id 192.0.2.9
+api socket /tmp/r9.sock
+crypto pki trustpoint UPLINK
+ enrollment terminal
+dot1x credentials PEAP
+ username router9
+ password up link
+ anonymous-id anonymous
+dot1x credentials CERT
+ username edge
+eap profile PEAP
+ method peap
+ pki-trustpoint UPLINK
+eap profile CERT
+ method tls
+ pki-trustpoint UPLINK
+interface eth0
+ ip address 10.10.0.39 255.255.255.0
+ ip address 10.20.0.39 255.255.255.0 secondary
+ dot1x pae supplicant
+ dot1x credentials PEAP
+ dot1x supplicant eap profile PEAP
+ dot1x timeout start-period 3
+ dot1x timeout held-period 5
+X
+r9start() {
+	ip netns exec r9 unshare -m sh -c 'mount -t tmpfs t /run; mkdir -p /tmp/r9lib; mount --bind /tmp/r9lib /var/lib; exec bgprouter -config /tmp/r9.conf' >>/tmp/r9.log 2>&1 &
+	r9=$!
+	i=0
+	until bgprouter cli -a /tmp/r9.sock -c "show version" >/dev/null 2>&1 || [ $i -gt 30 ]; do sleep 1; i=$((i + 1)); done
+}
+r9conf() { { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | bgprouter cli -a /tmp/r9.sock >/tmp/conf.out 2>&1; if grep '^% ' /tmp/conf.out | grep -qv 'running configuration differs'; then bad "configuration: $*"; cat /tmp/conf.out; fi; }
+r9has() { bgprouter cli -a /tmp/r9.sock -c "show dot1x supplicant" | tr -s ' ' | grep -Eq -- "$1"; }
+: >/tmp/r9.log
+r9start
+wait_for 15 "without a CA it does not trust the server" r9has "Problem = trustpoint UPLINK has no CA"
+check "... and stays out" nowhere r9
+bgprouter cli -a /tmp/r9.sock -c "crypto pki import UPLINK pem url $R/edge-bundle.pem" -c "write memory" >/tmp/import.out 2>&1
+wait_for 30 "PEAP: it gets in, in the VLAN the server names" vlan_is r9 20
+check "... in no other" sh -c "! ip netns exec r9 ping -c1 -W1 10.10.0.1"
+check "show dot1x supplicant" r9has "State = authenticated"
+check "... with the server it talked to" r9has "Server certificate = CN=server"
+check "the switch side shows the name outside of the tunnel" has "show authentication sessions interface p9 details" "User-Name: (anonymous|router9)"
+check_not "the password is in no log and not in show running-config" sh -c "grep -q 'up link' /tmp/r9.log || bgprouter cli -a /tmp/r9.sock -c 'show running-config' | grep -q 'up link'"
+r9conf "interface eth0" "dot1x credentials CERT" "dot1x supplicant eap profile CERT"
+wait_for 30 "EAP-TLS with its certificate: the port's own VLAN" vlan_is r9 10
+check "... over TLS 1.3" r9has "TLS = TLS 1.3"
+bgprouter cli -a /tmp/r9.sock -c "write memory" >/dev/null 2>&1
+ip netns exec r9 ping -i 0.2 10.10.0.1 >/tmp/r9.ping 2>&1 & pg=$!
+kill -TERM $r9; wait $r9 2>/dev/null; r9start
+wait_for 20 "after a restart it logs in again" r9has "State = authenticated"
+kill -INT $pg; wait $pg 2>/dev/null
+check "the port stayed open while it restarted" has "show authentication sessions interface p9" "0200.0000.0019 dot1x DATA Auth"
+tail -3 /tmp/r9.ping | sed "s/^/  ---- /"
+ip link set p9 down; sleep 2; ip link set p9 up
+wait_for 40 "a new link: it logs in again" vlan_is r9 10
+r9conf "dot1x credentials PEAP" "password wrong" "interface eth0" "dot1x credentials PEAP" "dot1x supplicant eap profile PEAP"
+wait_for 40 "a wrong password: the reason shows" r9has "Problem = .*(wrong password|refused)"
+wait_for 10 "... and the port closes" nowhere r9
+r9conf "dot1x credentials PEAP" "password up link"
+wait_for 40 "the right one again" vlan_is r9 20
+r9conf "interface eth0" "no dot1x pae supplicant"
+wait_for 5 "without the command it logs off" nowhere r9
+check_not "no panic" grep -q panic /tmp/r9.log
+grep -E "WARN|ERROR" /tmp/r9.log | tail -8 | sed "s/^/  ---- /"
+kill $r9; wait $r9 2>/dev/null
+conf "interface p9" "no authentication port-control" "no dot1x pae authenticator"
+
+echo "== critical VLAN for hosts that are in =="
+conf "interface p1" "authentication event server dead action reinitialize vlan 99" "authentication event server dead action authorize vlan 99" "authentication event server alive action reinitialize" \
+	"authentication critical recovery delay 1500"
+wait_for 30 "the host is in" vlan_is h1 20
+kill $rad; wait $rad 2>/dev/null
+cli "dot1x re-authenticate interface p1" >/dev/null
+wait_for 40 "no server answers: it is moved to the critical VLAN" vlan_is h1 99
+radius
+wait_for 90 "a server is back: it logs in again" vlan_is h1 20
+conf "no authentication critical recovery delay" "interface p1" "no authentication event server dead action reinitialize vlan" "no authentication event server dead action authorize" "no authentication event server alive action reinitialize"
+wait_for 40 "as before" vlan_is h1 20
 
 echo "== err-disabled =="
 conf "interface p1" "no authentication violation"

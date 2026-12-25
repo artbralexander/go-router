@@ -112,43 +112,8 @@ func (c *SSHConfig) validate() error {
 			}
 		}
 	}
-	seen := map[string]bool{}
-	for i := range c.Users {
-		u := &c.Users[i]
-		if !sshNameRE.MatchString(u.Name) {
-			return fmt.Errorf("user name %q is not valid (lowercase letters, digits, - and _)", u.Name)
-		}
-		if seen[u.Name] {
-			return fmt.Errorf("user %q is defined twice", u.Name)
-		}
-		seen[u.Name] = true
-		if strings.ContainsAny(u.Secret, "\r\n") {
-			return fmt.Errorf("user %s: secret must be one line", u.Name)
-		}
-		if u.Secret != "" && !strings.HasPrefix(u.Secret, "$6$") {
-			h, err := hashSecret(u.Secret)
-			if err != nil {
-				return err
-			}
-			u.Secret = h
-		}
-		for _, k := range u.Keys {
-			if strings.ContainsAny(k, "\r\n") {
-				return fmt.Errorf("user %s: key must be one line", u.Name)
-			}
-			if err := checkSSHKey(k); err != nil {
-				return fmt.Errorf("user %s: %w", u.Name, err)
-			}
-		}
-		if u.Privilege < 0 || u.Privilege > privAdmin {
-			return fmt.Errorf("user %s: privilege must be 1-15", u.Name)
-		}
-		if u.Privilege == privAdmin {
-			u.Privilege = 0
-		}
-		if u.Secret == "" && len(u.Keys) == 0 {
-			return fmt.Errorf("user %s needs a secret or a public key", u.Name)
-		}
+	if err := checkSSHUsers(c.Users); err != nil { // ssh_users.go
+		return err
 	}
 	// no users is allowed: "ip ssh server" is accepted on its own, as on IOS, and nobody can
 	// log in until a user is defined (applySSH keeps sshd stopped meanwhile)

@@ -70,6 +70,9 @@ type PIMConfig struct {
 	RPCandidates []PIMRPCandConf  `json:"rp_candidates,omitempty"`
 	AutoRP       *PIMAutoRPConf   `json:"auto_rp,omitempty"`
 	AnycastRP    []PIMAnycastConf `json:"anycast_rp,omitempty"`
+	// BidirEnable turns on bidirectional PIM (pim_bidir.go). Without it, bidirectional RPs
+	// are ignored, configured and learned ones.
+	BidirEnable bool `json:"bidir_enable,omitempty"`
 
 	// AcceptRegister is the access list of sources that may register with this RP.
 	AcceptRegister string `json:"accept_register,omitempty"`
@@ -90,6 +93,7 @@ type PIMRPConf struct {
 	Address string `json:"address"`
 	PIMGroups
 	Override bool `json:"override,omitempty"`
+	Bidir    bool `json:"bidir,omitempty"` // the groups have a bidirectional tree
 }
 
 type PIMIfaceConf struct {
@@ -195,6 +199,7 @@ type pimNbr struct {
 	hasLAN     bool
 	lanDelay   uint16
 	overrideMS uint16
+	bidir      bool // it announced to be capable of bidirectional PIM
 	greeted    bool // it was sent a Hello since it came up: it accepts our Joins
 }
 
@@ -220,6 +225,8 @@ type pimIface struct {
 	jpRx     uint64
 	assertTx uint64
 	assertRx uint64
+	dfTx     uint64
+	dfRx     uint64
 	members  []sgKey             // static and joined groups
 	joined   map[sgKey]io.Closer // what the router itself is a member of
 	proxied  map[sgKey]io.Closer // joined for the hosts behind us (pim_proxy.go)
@@ -316,6 +323,11 @@ type PIM struct {
 	mr     mrouteDP
 	regVif int
 
+	// questions to the kernel that nothing waits for, see pim_late.go
+	links     lateIfaces[pimIfKey, pimSocks]
+	owns      late[struct{}, map[netip.Addr]bool]
+	autoOpens late[*pimIface, autoOpened]
+
 	// test hooks
 	resolve    func(name, addr string) (*ifaceInfo, error)
 	openPIM    func(*ifaceInfo) (pktConn, error)
@@ -339,11 +351,13 @@ type PIM struct {
 	asserts   map[asKey]*pimAssertState
 	sent      map[jpEntry]jpKey // the Joins and Prunes the upstream neighbors have
 	overrides map[jpEntry]jpOverride
+	df        map[netip.Addr]*dfRP // elections per bidirectional RP address
 	rawUni    pimUniConn
 	regTx     uint64
 	regRx     uint64
 
 	dirty    bool // settle() has work
+	bidirWas bool // what the last Hellos said
 	nextJP   time.Time
 	nextPoll time.Time
 	nextScan time.Time
@@ -368,6 +382,7 @@ func newPIMAF(v6 bool, cfg *PIMConfig, rid netip.Addr, mrib *MainRIB) (*PIM, err
 		openPIM: openPIMSocket, openIGMP: openIGMPSocket, joinGroup: openGroupMember,
 		stars: map[netip.Addr]*pimStar{}, sgs: map[sgKey]*pimSG{}, mfc: map[sgKey]mfcEntry{},
 		asserts: map[asKey]*pimAssertState{}, sent: map[jpEntry]jpKey{}, overrides: map[jpEntry]jpOverride{},
+		df:       map[netip.Addr]*dfRP{},
 		notReady: map[string]string{}, wake: time.NewTimer(time.Hour), wakes: map[int64]bool{},
 	}
 	p.bsr, p.auto, p.openAuto = newBSRState(), newAutoRPState(), openAutoRPSocket
@@ -547,7 +562,7 @@ func (p *PIM) woken(now time.Time) {
 func (p *PIM) Run(ctx context.Context, dp mrouteDP) error {
 	p.mu.Lock()
 	p.ctx = ctx
-	p.mr = dp
+	p.mr = newLateMroute(dp, p.log)
 	p.regVif = maxVIFs - 1
 	if err := p.mr.AddVIF(p.regVif, &ifaceInfo{Name: "pimreg"}, true); err != nil {
 		p.log.Warn("register vif", "err", err)
@@ -571,7 +586,7 @@ func (p *PIM) Run(ctx context.Context, dp mrouteDP) error {
 			p.bsrGoodbye(time.Now())
 			p.msdpStop()
 			for _, c := range p.auto.conns {
-				c.Close()
+				lateClose(c)
 			}
 			for len(p.ifaces) > 0 {
 				p.removeIface(p.ifaces[0], "stopped")
@@ -580,8 +595,11 @@ func (p *PIM) Run(ctx context.Context, dp mrouteDP) error {
 				p.rawUni.Close()
 				p.rawUni = nil
 			}
+			p.links.keep(nil)
+			p.autoOpens.forget(nil, autoOpened.close)
+			mr := p.mr
 			p.mu.Unlock()
-			dp.Close()
+			mr.Close()
 			return nil
 		case r := <-p.rx:
 			p.mu.Lock()
@@ -641,7 +659,10 @@ func (p *PIM) handle(r pimRx) {
 // back when it can run again.
 func (p *PIM) scanIfaces(now time.Time) {
 	p.nextScan = now.Add(pimScanEvery)
-	if own := p.localAddrs(); !maps.Equal(own, p.own) {
+	p.links.keep(func(k pimIfKey) bool {
+		return slices.ContainsFunc(p.cfg.Interfaces, func(ic PIMIfaceConf) bool { return ic.Name == k.name && ic.Address == k.addr })
+	})
+	if own, ok := p.owns.ask(struct{}{}, p.localAddrs); ok && !maps.Equal(own, p.own) {
 		p.own = own
 		p.recompute()
 	}
@@ -666,8 +687,13 @@ func (p *PIM) scanIfaces(now time.Time) {
 			}
 		}
 		label := ifLabel(ic.Name, ic.Address)
-		info, err := p.resolve(ic.Name, ic.Address)
+		key, resolve := pimIfKey{ic.Name, ic.Address}, p.resolver(ic.Name, ic.Address)
 		if cur != nil {
+			info, err := p.links.look(key, resolve)
+			if err == errNotYet {
+				p.setIfaceConf(cur, ic, now)
+				continue
+			}
 			if err == nil && info.Index == cur.ifc.Index && info.Addr == cur.ifc.Addr && (p.v6 || slices.Equal(p.netsOf(info), cur.nets)) {
 				if nets := p.netsOf(info); !slices.Equal(nets, cur.nets) || p.v6 && !slices.Equal(info.Addr6, cur.ifc.Addr6) {
 					cur.nets, cur.nextHel = nets, now // another global address
@@ -683,8 +709,13 @@ func (p *PIM) scanIfaces(now time.Time) {
 			}
 			p.removeIface(cur, why)
 		}
+		info, socks, err := p.links.open(key, resolve, p.openSocks())
+		if err == errNotYet {
+			p.nextScan = now // at the next tick
+			continue
+		}
 		if err == nil {
-			err = p.addIface(ic, info)
+			err = p.addIface(ic, info, socks)
 		}
 		switch {
 		case err == nil:
@@ -710,7 +741,13 @@ func (p *PIM) netsOf(info *ifaceInfo) []netip.Prefix {
 	return append([]netip.Prefix{info.Prefix}, info.secondaryNets()...)
 }
 
-func (p *PIM) addIface(ic PIMIfaceConf, info *ifaceInfo) error {
+// addIface starts an interface, which owns the sockets from then on.
+func (p *PIM) addIface(ic PIMIfaceConf, info *ifaceInfo, socks pimSocks) (err error) {
+	defer func() {
+		if err != nil {
+			lateClose(socks)
+		}
+	}()
 	if p.byName[info.Name] != nil {
 		return fmt.Errorf("%s runs already", info.Name)
 	}
@@ -721,21 +758,11 @@ func (p *PIM) addIface(ic PIMIfaceConf, info *ifaceInfo) error {
 	if vif >= maxVIFs-1 {
 		return fmt.Errorf("too many interfaces for the kernel (%d)", maxVIFs-1)
 	}
-	conn, err := p.openPIM(info)
-	if err != nil {
-		return err
-	}
-	iconn, err := p.openIGMP(info)
-	if err != nil {
-		conn.Close()
-		return err
-	}
+	conn, iconn := socks.pim, socks.igmp
 	i := &pimIface{cfg: ic, ifc: info, nets: p.netsOf(info), conn: conn, iconn: iconn, vif: vif,
 		genID: p.rnd.Uint32(), nbrs: map[netip.Addr]*pimNbr{}, dr: info.Addr, igmp: newIGMPIface(ic)}
 	i.drPrio, i.hello = ic.drPriority(), ic.helloEvery()
 	if err := p.mr.AddVIF(i.vif, info, false); err != nil {
-		conn.Close()
-		iconn.Close()
 		return fmt.Errorf("add vif: %w", err)
 	}
 	p.ifaces = append(p.ifaces, i)
@@ -794,13 +821,15 @@ func (p *PIM) removeIface(i *pimIface, why string) {
 	p.sendHello(i, 0) // goodbye: the neighbors elect a new DR at once
 	i.gone = true
 	i.stopped.Store(true)
-	i.conn.Close()
-	i.iconn.Close()
+	lateClose(pimSocks{i.conn, i.iconn})
 	i.leaveGroups()
 	_ = p.mr.DelVIF(i.vif)
 	p.ifaces = slices.DeleteFunc(p.ifaces, func(x *pimIface) bool { return x == i })
 	delete(p.byName, i.ifc.Name)
 	delete(p.byVif, i.vif)
+	for _, d := range p.df {
+		delete(d.ifs, i)
+	}
 	for _, s := range p.stars {
 		delete(s.down, i)
 		delete(s.oifUp, i)
@@ -855,6 +884,7 @@ func (p *PIM) sendHello(i *pimIface, hold uint16) {
 	}
 	h := &pimHelloMsg{Holdtime: hold, DRPriority: i.drPrio, HasDRPrio: true, GenID: i.genID, HasGenID: true,
 		HasLAN: true, LANDelay: uint16((pimPruneDelay - pimOverrideDelay) / time.Millisecond), OverrideMS: uint16(pimOverrideDelay / time.Millisecond)}
+	h.Bidir = p.bidirOn()
 	more := i.ifc.Secondary
 	if p.v6 {
 		more = i.ifc.Addr6 // next hops of routes may be any of them
@@ -914,6 +944,10 @@ func (p *PIM) receive(r pimRx) {
 		}
 	case pimBootstrap:
 		p.recvBSM(r.ifc, r.src, r.dst, r.data[1], body)
+	case pimDFElection:
+		if m, err := parsePIMDF(r.data[1], body); err == nil {
+			p.recvDF(r.ifc, r.src, m)
+		}
 	case pimAssert:
 		if m, err := parsePIMAssert(body); err == nil {
 			p.recvAssert(r.ifc, r.src, m)
@@ -956,6 +990,13 @@ func (p *PIM) recvHello(i *pimIface, src netip.Addr, h *pimHelloMsg) {
 		n.greeted = false
 		p.dropAsserts(i, src)
 		p.forgetSent(i, src) // it lost our Joins: send them again
+		p.dfNbrLost(i, src)
+	}
+	if h.Bidir != n.bidir || isNew {
+		n.bidir = h.Bidir
+		if !h.Bidir && len(p.df) > 0 {
+			p.log.Warn("neighbor without bidirectional PIM: it may lose or loop packets of bidirectional groups", "if", i.ifc.Name, "nbr", src)
+		}
 	}
 	if isNew || genChanged {
 		// answer promptly so that it learns about us (RFC 7761 4.3.1)
@@ -963,6 +1004,7 @@ func (p *PIM) recvHello(i *pimIface, src netip.Addr, h *pimHelloMsg) {
 			i.nextHel = at
 		}
 		p.primeNeighbor(i, n)
+		p.dfNbrNew(i)
 		p.recompute()
 	}
 	p.electDR(i)
@@ -982,6 +1024,7 @@ func (p *PIM) nbrDown(i *pimIface, n *pimNbr, why string) {
 	p.log.Info("neighbor down", "if", i.ifc.Name, "nbr", n.addr, "reason", why)
 	p.dropAsserts(i, n.addr)
 	p.forgetSent(i, n.addr)
+	p.dfNbrLost(i, n.addr)
 	p.electDR(i)
 	p.recompute()
 }
@@ -1034,8 +1077,15 @@ func (i *pimIface) nbrFor(a netip.Addr) *pimNbr {
 // ---------------------------------------------------------------- timers
 
 func (p *PIM) timers(now time.Time) {
+	p.lateRefusals()
 	if !now.Before(p.nextScan) {
 		p.scanIfaces(now)
+	}
+	if p.cfg.BidirEnable != p.bidirWas { // the neighbors learn it from a Hello
+		p.bidirWas = p.cfg.BidirEnable
+		for _, i := range p.ifaces {
+			i.nextHel = now
+		}
 	}
 	for _, i := range p.ifaces {
 		if now.After(i.nextHel) || now.Equal(i.nextHel) {
@@ -1075,6 +1125,7 @@ type PIMNeighborStatus struct {
 	Expires   string `json:"expires"`
 	DRPrio    uint32 `json:"dr_priority"`
 	GenID     uint32 `json:"generation_id"`
+	Bidir     bool   `json:"bidir_capable,omitempty"`
 }
 
 type PIMIfaceStatus struct {
@@ -1089,6 +1140,8 @@ type PIMIfaceStatus struct {
 	JoinPruneRx uint64 `json:"join_prune_rx"`
 	AssertTx    uint64 `json:"assert_tx,omitempty"`
 	AssertRx    uint64 `json:"assert_rx,omitempty"`
+	DFTx        uint64 `json:"df_election_tx,omitempty"`
+	DFRx        uint64 `json:"df_election_rx,omitempty"`
 	HelloEvery  int    `json:"hello_interval,omitempty"`
 	IGMPVersion int    `json:"igmp_version"`
 	Querier     string `json:"igmp_querier"`
@@ -1109,6 +1162,8 @@ type PIMStatus struct {
 	Groups     []IGMPGroupStatus   `json:"igmp_groups"`
 	Mroutes    []MrouteStatus      `json:"mroutes"`
 	Asserts    []PIMAssertStatus   `json:"asserts,omitempty"`
+	Bidir      bool                `json:"bidir_enabled,omitempty"`
+	Forwarders []PIMDFStatus       `json:"designated_forwarders,omitempty"`
 	BSR        *PIMBSRStatus       `json:"bsr,omitempty"`
 	NotReady   map[string]string   `json:"not_ready,omitempty"`
 	Static     []PIMMroute         `json:"static_mroutes,omitempty"`
@@ -1122,6 +1177,7 @@ func (p *PIM) Status() PIMStatus {
 	now := time.Now()
 	st := PIMStatus{SSMRange: p.ssm.String(), Asserts: p.assertStatus(now), RegisterTx: p.regTx, RegisterRx: p.regRx}
 	st.Static = p.cfg.sortedMroutes()
+	st.Bidir, st.Forwarders = p.bidirOn(), p.dfStatus(now)
 	if len(p.notReady) > 0 {
 		st.NotReady = maps.Clone(p.notReady)
 	}
@@ -1132,7 +1188,7 @@ func (p *PIM) Status() PIMStatus {
 	for _, i := range p.ifaces {
 		is := PIMIfaceStatus{Name: i.ifc.Name, Address: i.ifc.Addr.String(), DR: i.dr.String(), DRPriority: i.drPrio,
 			Neighbors: len(i.nbrs), HelloTx: i.helloTx, HelloRx: i.helloRx, JoinPruneTx: i.jpTx, JoinPruneRx: i.jpRx,
-			AssertTx: i.assertTx, AssertRx: i.assertRx, HelloEvery: int(i.hello.Seconds()),
+			AssertTx: i.assertTx, AssertRx: i.assertRx, DFTx: i.dfTx, DFRx: i.dfRx, HelloEvery: int(i.hello.Seconds()),
 			IGMPVersion: p.hostVersion(i.igmp.version), Querier: i.igmp.querierAddr(i.ifc.Addr).String(),
 			States: i.states(), GroupLimit: i.cfg.GroupLimit, Refused: i.refused}
 		p.proxyStatus(i, &is)
@@ -1140,7 +1196,7 @@ func (p *PIM) Status() PIMStatus {
 		for _, n := range i.nbrs {
 			st.Neighbors = append(st.Neighbors, PIMNeighborStatus{Interface: i.ifc.Name, Address: n.addr.String(),
 				Uptime: now.Sub(n.up).Round(time.Second).String(), Expires: n.expires.Sub(now).Round(time.Second).String(),
-				DRPrio: n.drPrio, GenID: n.genID})
+				DRPrio: n.drPrio, GenID: n.genID, Bidir: n.bidir})
 		}
 		for _, g := range i.igmp.status(i.ifc.Name, now) {
 			g.Version = p.hostVersion(g.Version)

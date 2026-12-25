@@ -164,8 +164,9 @@ func TestISISMultiTopologyFastReroute(t *testing.T) {
 			}
 			wantBackup(t, x.with, get(x.with), x.via)
 			wantRoute(t, r[0], x.without, map[string]string{v4: "10.0.12.2", v6: "fe80::2"}[x.without])
-			// (until r3's LSP has its link to r1, r3 looks as if it had no way back)
-			eventually(t, 10*time.Second, x.without+" would loop through "+x.loop, func() bool { y, ok := get(x.without)(); return ok && y.Backup == nil })
+			if y, _ := get(x.without)(); y.Backup != nil {
+				t.Errorf("%s would loop through %s: %+v", x.without, x.loop, *y.Backup)
+			}
 			seen := map[string]int{}
 			for _, st := range r[0].s.FRRStatus() {
 				for _, v := range st.Routes {
@@ -410,6 +411,7 @@ type grRig struct {
 	stop       context.CancelFunc
 	macs       map[string]net.HardwareAddr
 	network    string
+	prep       func(*isisRouter) // before a router starts
 }
 
 func (g *grRig) newR2(network string) *isisRouter {
@@ -427,10 +429,13 @@ func (g *grRig) newR2(network string) *isisRouter {
 		}
 		i.MAC = g.macs[name]
 	}
+	if g.prep != nil {
+		g.prep(r)
+	}
 	return r
 }
 
-func newGRRig(t *testing.T, network string, helper bool) *grRig {
+func newGRRig(t *testing.T, network string, helper bool, prep ...func(*isisRouter)) *grRig {
 	g := &grRig{n: newISISNet(t), macs: map[string]net.HardwareAddr{}, network: network}
 	conf := func(host, id string) ISISConfig {
 		a := fastIf("eth0")
@@ -441,6 +446,11 @@ func newGRRig(t *testing.T, network string, helper bool) *grRig {
 	}
 	g.r1 = g.n.router(conf("r1", "0001"), isisIf{"eth0", "l12", "10.0.12.1/24"}, isisIf{"lo", "", "1.1.1.1/32"})
 	g.r3 = g.n.router(conf("r3", "0003"), isisIf{"eth0", "l23", "10.0.23.3/24"}, isisIf{"lo", "", "3.3.3.3/32"})
+	for _, f := range prep {
+		g.prep = f
+		f(g.r1)
+		f(g.r3)
+	}
 	g.r2 = g.newR2(network)
 	ctx, stop := context.WithCancel(g.n.ctx)
 	g.stop = stop

@@ -24,6 +24,33 @@ func claimRoute(*Route, uint32) bool                       { return true }
 func kernelPPPoE() string                                  { return "" }
 func killPPPD(int) error                                   { return errNotLinux } // pppoe_server.go
 
+// ppp_aaa_linux.go
+type noPPP struct{}
+
+func newPPPKernel() pppKernel                             { return noPPP{} }
+func (noPPP) Listen() (net.PacketConn, error)             { return nil, errNotLinux }
+func (noPPP) PID(string) int                              { return 0 }
+func (noPPP) Alive(int) bool                              { return false }
+func (noPPP) Hangup(int) error                            { return errNotLinux }
+func (noPPP) Index(string) int                            { return 0 }
+func (noPPP) LowerMTU(string, int) error                  { return errNotLinux }
+func (noPPP) Counters(string) (in, out espUsage, ok bool) { return }
+
+// vpdn_linux.go: without a kernel for it, no vpdn-group runs
+type noVPDN struct{}
+
+func newVPDNKernel() vpdnKernel { return noVPDN{} }
+func (noVPDN) Listen(string, func(l2tp2Path, []byte), func(error)) (vpdnListener, error) {
+	return nil, errNotLinux
+}
+func (noVPDN) Source(string, netip.Addr) (netip.Addr, error) { return netip.Addr{}, errNotLinux }
+func (noVPDN) Tunnel(l2tp2TunInfo, func(l2tp2Path, []byte)) (vpdnTunnel, error) {
+	return nil, errNotLinux
+}
+func (noVPDN) Prepare(PPPoEConfig, string) (string, error) { return "", errNotLinux }
+func (noVPDN) IPv6(context.Context, PPPoEConfig)           {}
+func pppPeers() map[int]netip.Addr                         { return nil }
+
 // ipsec_linux.go
 func newIPsecKernel() (ipsecKernel, func(), error)                     { return nil, nil, errNotLinux }
 func listenIPsec(netip.AddrPort, string, bool) (net.PacketConn, error) { return nil, errNotLinux }
@@ -103,7 +130,9 @@ func newMPLSDataplane() (mplsDataplane, error) { return nil, errNotLinux }
 
 func newLDPNet() ldpNet { return nil }
 
-func startTTLResponder([]string, netip.Addr, func(uint32) (lfibEntry, bool), map[uint32]string, *atomic.Uint64) (func(), error) {
+func mplsKernelLabels(SRBlock) ([]uint32, error) { return nil, errNotLinux }
+
+func startTTLResponder(func(string) bool, netip.Addr, func(uint32) (lfibEntry, bool), map[uint32]string, *atomic.Uint64) (func(), error) {
 	return nil, errNotLinux
 }
 
@@ -211,8 +240,8 @@ func vppProcAttr() *syscall.SysProcAttr { return nil }
 
 func vppKillStale(string) error { return nil }
 
-func newL2Dataplane() (l2Dataplane, error)           { return nil, errNotLinux }
-func newEVPNMPLSKernel(*evL2) (evpnDataplane, error) { return nil, errNotLinux }
+func newL2Dataplane() (l2Dataplane, error)                   { return nil, errNotLinux }
+func newEVPNMPLSKernel(*evL2, *vppDP) (evpnDataplane, error) { return nil, errNotLinux }
 
 func openL2TPSocket(l2tpPath, func([]byte)) (l2tpSock, error) { return nil, errNotLinux }
 
@@ -369,6 +398,7 @@ func openGuardBackend() (guardBackend, error) { return nil, errNotLinux } // lan
 func guardCleanupStale()                      {}
 func openDot1xBackend() (dot1xBackend, error) { return nil, errNotLinux } // dot1x_linux.go
 func dot1xCleanupStale()                      {}
+func openSuppBackend() (suppBackend, error)   { return nil, errNotLinux } // dot1x_supp_linux.go
 
 func openMACsecBackend() (macsecBackend, error) { return nil, errNotLinux } // macsec_linux.go
 func macsecCleanupStale()                       {}
@@ -379,3 +409,11 @@ func monotonicNS() int64                { return time.Now().UnixNano() }
 func makeSVI(string) (bool, error)      { return false, errNotLinux }
 
 func establishedTCP() []coppTCP { return nil } // copp_linux.go
+
+func lispKernelAddrs(string) map[string][]lispIfAddr { return nil } // lisp_linux.go
+func lispCleanupStale()                              {}
+func newLISPOps() lispOps                            { return nil }
+func kernelIfName(int) (string, error)               { return "", errors.ErrUnsupported }
+func kernelIfIndex(string) (int, error)              { return 0, errors.ErrUnsupported }
+
+func vrfDeviceTables() map[string]uint32 { return nil } // vrf_number_linux.go

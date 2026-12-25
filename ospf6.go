@@ -66,7 +66,8 @@ type OSPF6 struct {
 	lastWatch time.Time
 	openSock  func(*ifaceInfo) (pktConn, error)
 	resolve   func(name string) (*ifaceInfo, error)
-	links     igpLinks // igp_linkdown.go
+	carrier   igpLinks                    // igp_linkdown.go
+	links     lateIfaces[string, pktConn] // resolve and openSock, without waiting (late_iface.go)
 }
 
 type ospf6Rx struct {
@@ -96,6 +97,7 @@ type ospf6Iface struct {
 	cfg     OSPF6IfaceConf
 	ifc     *ifaceInfo
 	conn    pktConn
+	groups  lateWriter[netip.Addr] // joining and leaving AllDRouters
 	area    uint32
 	ar      *ospf6Area
 	id      uint32      // interface id (the ifindex)
@@ -213,20 +215,40 @@ func (o *OSPF6) attach(i *ospf6Iface, aid uint32) {
 }
 
 func (o *OSPF6) initIface(ctx context.Context, ic OSPF6IfaceConf) (*ospf6Iface, error) {
-	info, err := o.resolve(ic.Name)
+	cfg := o.cfg
+	passive := func(info *ifaceInfo) bool { return ic.Passive || info.Loop || cfg.passiveByDefault(info.Name, ic.Name) }
+	info, conn, err := o.links.open(ic.Name, func() (*ifaceInfo, error) { return o.resolve(ic.Name) },
+		func(info *ifaceInfo) (pktConn, error) {
+			if passive(info) {
+				return nil, nil
+			}
+			return o.openSock(info)
+		})
 	if err != nil {
 		return nil, err
+	}
+	fail := func(err error) (*ospf6Iface, error) {
+		if conn != nil {
+			lateClose(conn)
+		}
+		return nil, err
+	}
+	if o.carrier.fails(info.Index) {
+		return fail(noLink(info))
+	}
+	if passive(info) != (conn == nil) {
+		return fail(errNotYet) // that changed while the socket was being opened
 	}
 	aid := o.area
 	if ic.Area != "" {
 		a, err := netip.ParseAddr(ic.Area)
 		if err != nil {
-			return nil, fmt.Errorf("bad area %q", ic.Area)
+			return fail(fmt.Errorf("bad area %q", ic.Area))
 		}
 		aid = addrToU32(a)
 	}
 	i := &ospf6Iface{cfg: ic, ifc: info, id: uint32(info.Index), inst: uint8(o.cfg.instanceOf(ic)), cost: 10, prio: 1, nbrs: map[uint32]*ospf6Nbr{}, authSeq: map[uint32]uint64{},
-		passive: ic.Passive || info.Loop || o.cfg.passiveByDefault(info.Name, ic.Name), area: aid}
+		passive: passive(info), area: aid}
 	i.setNetKind()                                              // ospf6_ifopts.go
 	i.cost = ospfIfCost(ic.Cost, info.Name, o.cfg.RefBandwidth) // ospf_autocost.go
 	if ic.Priority != nil {
@@ -244,17 +266,12 @@ func (o *OSPF6) initIface(ctx context.Context, ic OSPF6IfaceConf) (*ospf6Iface, 
 		i.waitEnd = time.Now().Add(o.deadFor(i))
 	}
 	if !i.passive {
-		c, err := o.openSock(info)
-		if err != nil {
-			return nil, err
-		}
-		if cs, ok := c.(interface{ DisableChecksum() error }); ok && ic.Auth != nil {
+		if cs, ok := conn.(interface{ DisableChecksum() error }); ok && ic.Auth != nil {
 			if err := cs.DisableChecksum(); err != nil {
-				c.Close()
-				return nil, fmt.Errorf("ospf6 %s: %w", info.Name, err)
+				return fail(fmt.Errorf("ospf6 %s: %w", info.Name, err))
 			}
 		}
-		i.conn = c
+		i.conn = conn
 		go o.recvLoop(ctx, i)
 	}
 	return i, nil
@@ -263,7 +280,7 @@ func (o *OSPF6) initIface(ctx context.Context, ic OSPF6IfaceConf) (*ospf6Iface, 
 func (o *OSPF6) detach(i *ospf6Iface) {
 	i.stopped.Store(true)
 	if i.conn != nil {
-		i.conn.Close()
+		lateClose(i.conn)
 	}
 	for _, n := range i.nbrs {
 		o.nbrDown(n)
@@ -289,7 +306,10 @@ func (o *OSPF6) watchIfaces() {
 		if i.virtual() {
 			continue
 		}
-		info, err := o.resolve(i.cfg.Name)
+		info, err := lookAttached(&o.carrier, i.ifc, &o.links, i.cfg.Name, func() (*ifaceInfo, error) { return o.resolve(i.cfg.Name) })
+		if err == errNotYet {
+			continue
+		}
 		if err == nil && info.Index == i.ifc.Index && info.LL == i.ifc.LL {
 			// the MTU can change under a running adjacency ("mtu" applied after OSPF
 			// started): database description packets carry it and check the
@@ -319,6 +339,9 @@ func (o *OSPF6) watchIfaces() {
 	for _, ic := range o.pending {
 		i, err := o.initIface(o.ctx, ic)
 		if err != nil {
+			if err == errNotYet {
+				o.lastWatch = time.Time{} // see at the next tick
+			}
 			still = append(still, ic)
 			continue
 		}
@@ -327,6 +350,9 @@ func (o *OSPF6) watchIfaces() {
 		o.log.Info("interface up", "if", i.ifc.Name, "state", i.state, "cost", i.cost, "area", u32ToAddr(i.area))
 	}
 	o.pending = still
+	o.links.keep(func(k string) bool {
+		return slices.ContainsFunc(still, func(ic OSPF6IfaceConf) bool { return ic.Name == k })
+	})
 }
 
 func (o *OSPF6) Run(ctx context.Context) error {
@@ -363,6 +389,7 @@ func (o *OSPF6) Run(ctx context.Context) error {
 					i.conn.Close()
 				}
 			}
+			o.links.keep(nil)
 			o.mu.Unlock()
 			return nil
 		case p := <-o.rx:
@@ -914,10 +941,11 @@ func (o *OSPF6) elect(i *ospf6Iface) {
 	}
 	want := i.state == "DR" || i.state == "Backup"
 	if want != i.isDRm && i.conn != nil {
+		conn, ifc := i.conn, *i.ifc
 		if want {
-			_ = i.conn.Join(i.ifc, allDR6Routers)
+			_ = i.groups.do(allDR6Routers, true, func() error { return conn.Join(&ifc, allDR6Routers) })
 		} else {
-			_ = i.conn.Leave(i.ifc, allDR6Routers)
+			_ = i.groups.do(allDR6Routers, false, func() error { return conn.Leave(&ifc, allDR6Routers) })
 		}
 		i.isDRm = want
 	}

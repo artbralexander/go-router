@@ -44,8 +44,7 @@ var grLinkWait = 10 * time.Second
 // igpLinks is what an instance knows about the links of its interfaces; guarded by the
 // instance's lock.
 type igpLinks struct {
-	up     func(index int) bool // nil: every interface has link
-	failed int                  // the interface whose link just went, during linkEvent
+	failed int // the interface whose link just went, during linkEvent
 	back   backoff
 	timer  *time.Timer          // runs the pending work when the back-off allows it
 	lost   map[uint32]time.Time // attached interfaces lost, by their link data in the router LSA
@@ -59,15 +58,30 @@ func missLevel(err error) slog.Level {
 	if errors.Is(err, errNoLink) {
 		return slog.LevelInfo
 	}
-	return slog.LevelWarn
+	return notReadyLevel(err) // late_iface.go
 }
 
-// check turns a found interface without link into a missing one.
-func (l *igpLinks) check(i *ifaceInfo, err error) (*ifaceInfo, error) {
-	if err == nil && i.Index > 0 && (i.Index == l.failed || l.up != nil && !l.up(i.Index)) {
-		return nil, fmt.Errorf("%s %w", i.Name, errNoLink)
+func noLink(i *ifaceInfo) error { return fmt.Errorf("%s %w", i.Name, errNoLink) }
+
+// withLink turns a found interface without link into a missing one. It runs where the lookup
+// runs: in a goroutine that does not have the instance's lock (late.go).
+func withLink(up func(index int) bool, i *ifaceInfo, err error) (*ifaceInfo, error) {
+	if err == nil && i.Index > 0 && !up(i.Index) {
+		return nil, noLink(i)
 	}
 	return i, err
+}
+
+// fails reports whether interface index is the one whose link just went.
+func (l *igpLinks) fails(index int) bool { return index > 0 && index == l.failed }
+
+// lookAttached looks at an interface that runs. The one whose link just went is gone without a
+// question: a kernel that takes its time would give the last answer, from before.
+func lookAttached[K comparable, C any](l *igpLinks, i *ifaceInfo, late *lateIfaces[K, C], k K, resolve func() (*ifaceInfo, error)) (*ifaceInfo, error) {
+	if l.fails(i.Index) {
+		return nil, noLink(i)
+	}
+	return late.look(k, resolve)
 }
 
 // ready reports whether SPF may run at once for a link event, and counts the run. If not,
@@ -100,24 +114,30 @@ func (o *OSPF) followLinks(up func(index int) bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	find := o.resolve
-	o.links.up = up
-	o.resolve = func(name, addr string) (*ifaceInfo, error) { return o.links.check(find(name, addr)) }
+	o.resolve = func(name, addr string) (*ifaceInfo, error) {
+		i, err := find(name, addr)
+		return withLink(up, i, err)
+	}
 }
 
 func (o *OSPF6) followLinks(up func(index int) bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	find := o.resolve
-	o.links.up = up
-	o.resolve = func(name string) (*ifaceInfo, error) { return o.links.check(find(name)) }
+	o.resolve = func(name string) (*ifaceInfo, error) {
+		i, err := find(name)
+		return withLink(up, i, err)
+	}
 }
 
 func (s *ISIS) followLinks(up func(index int) bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	find := s.resolve
-	s.links.up = up
-	s.resolve = func(name, addr string) (*ifaceInfo, error) { return s.links.check(find(name, addr)) }
+	s.resolve = func(name, addr string) (*ifaceInfo, error) {
+		i, err := find(name, addr)
+		return withLink(up, i, err)
+	}
 }
 
 // linkEvent handles a report about the link of interface index, called name.
@@ -133,7 +153,7 @@ func (o *OSPF) linkEvent(index int, name string, up bool) {
 				continue
 			}
 			hit = true
-			o.links.lose(i.linkData())
+			o.carrier.lose(i.linkData())
 			delete(o.ldps.since, i.ifc.Name) // the LDP holddown starts again with the link
 			for _, n := range i.nbrs {
 				o.exitHelper(n, "interface down")
@@ -145,19 +165,19 @@ func (o *OSPF) linkEvent(index int, name string, up bool) {
 	}
 	now := time.Now()
 	if !up {
-		o.links.failed = index // although the link may be back by now: the neighbors saw it go
-		o.spfDirty = true      // its routes go even while the router LSA is rate limited
+		o.carrier.failed = index // although the link may be back by now: the neighbors saw it go
+		o.spfDirty = true        // its routes go even while the router LSA is rate limited
 	}
 	o.lastWatch = time.Time{}
 	o.watchIfaces()
-	o.links.failed = 0
+	o.carrier.failed = 0
 	for _, i := range o.ifaces {
 		if !i.passive && i.helloAt.IsZero() {
 			o.helloTimers(i, now)
 		}
 	}
 	o.ldpSyncTick(now)
-	if o.cfg.SPFThrottle != nil || o.links.ready(now, o.linkWake) {
+	if o.cfg.SPFThrottle != nil || o.carrier.ready(now, o.linkWake) {
 		o.runPending()
 	}
 }
@@ -166,8 +186,8 @@ func (o *OSPF) linkEvent(index int, name string, up bool) {
 func (o *OSPF) linkWake() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.links.timer = nil
-	if now := time.Now(); o.ctx.Err() == nil && (o.dirty || o.spfDirty) && o.links.ready(now, o.linkWake) {
+	o.carrier.timer = nil
+	if now := time.Now(); o.ctx.Err() == nil && (o.dirty || o.spfDirty) && o.carrier.ready(now, o.linkWake) {
 		o.runPending()
 	}
 }
@@ -184,7 +204,7 @@ func (o *OSPF6) linkEvent(index int, name string, up bool) {
 				continue
 			}
 			hit = true
-			o.links.lose(i.id)
+			o.carrier.lose(i.id)
 			for _, n := range i.nbrs {
 				o.exitHelper6(n, "interface down")
 			}
@@ -195,19 +215,19 @@ func (o *OSPF6) linkEvent(index int, name string, up bool) {
 	}
 	now := time.Now()
 	if !up {
-		o.links.failed = index
+		o.carrier.failed = index
 		o.spfDirty = true
 	}
 	o.lastWatch = time.Time{}
 	o.watchIfaces()
-	o.links.failed = 0
+	o.carrier.failed = 0
 	for _, i := range o.ifaces {
 		if !i.passive && i.helloAt.IsZero() {
 			o.sendHello(i)
 			i.helloAt = now.Add(o.helloFor(i))
 		}
 	}
-	if o.cfg.SPFThrottle != nil || o.links.ready(now, o.linkWake) {
+	if o.cfg.SPFThrottle != nil || o.carrier.ready(now, o.linkWake) {
 		o.runPending()
 	}
 }
@@ -215,8 +235,8 @@ func (o *OSPF6) linkEvent(index int, name string, up bool) {
 func (o *OSPF6) linkWake() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.links.timer = nil
-	if now := time.Now(); o.ctx.Err() == nil && (o.dirty || o.spfDirty) && o.links.ready(now, o.linkWake) {
+	o.carrier.timer = nil
+	if now := time.Now(); o.ctx.Err() == nil && (o.dirty || o.spfDirty) && o.carrier.ready(now, o.linkWake) {
 		o.runPending()
 	}
 }
@@ -235,7 +255,7 @@ func (s *ISIS) linkEvent(index int, name string, up bool) {
 				continue
 			}
 			hit = true
-			s.links.lose(uint32(c.id))
+			s.carrier.lose(uint32(c.id))
 			delete(s.ldps.since, c.ifc.Name) // the LDP holddown starts again with the link
 			for _, a := range c.adjs {
 				if a.helping { // helper mode is part of the adjacency and ends with it
@@ -252,18 +272,18 @@ func (s *ISIS) linkEvent(index int, name string, up bool) {
 	}
 	now := time.Now()
 	if !up {
-		s.links.failed = index
+		s.carrier.failed = index
 	}
 	s.lastWatch = time.Time{}
 	s.watchIfaces()
-	s.links.failed = 0
+	s.carrier.failed = 0
 	for _, c := range s.circuits {
 		if !c.passive {
 			s.helloTimers(c, now) // sends only what is due: the first hello of a new circuit
 		}
 	}
 	s.ldpSyncTick(now)
-	if s.delaysSPF() || s.links.ready(now, s.linkWake) { // one back-off: the configured one, or linkBackoff
+	if s.delaysSPF() || s.carrier.ready(now, s.linkWake) { // one back-off: the configured one, or linkBackoff
 		s.runLinkEvent()
 	}
 }
@@ -276,10 +296,10 @@ func (s *ISIS) runLinkEvent() {
 func (s *ISIS) linkWake() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.links.timer = nil
+	s.carrier.timer = nil
 	pending := false
 	s.eachLevel(func(lv *isisLevel) { pending = pending || lv.dirty || lv.spfDirty })
-	if now := time.Now(); s.ctx.Err() == nil && pending && s.links.ready(now, s.linkWake) {
+	if now := time.Now(); s.ctx.Err() == nil && pending && s.carrier.ready(now, s.linkWake) {
 		s.runLinkEvent()
 	}
 }
@@ -308,21 +328,21 @@ func (o *OSPF) grLinkGone(data uint32, now time.Time) (lost, wait bool) {
 	if slices.ContainsFunc(o.ifaces, func(i *ospfIface) bool { return !i.virtual() && i.linkData() == data }) {
 		return false, false
 	}
-	return o.links.gone(data, now)
+	return o.carrier.gone(data, now)
 }
 
 func (o *OSPF6) grLinkGone(id uint32, now time.Time) (lost, wait bool) {
 	if o.ifaceByID(id) != nil {
 		return false, false
 	}
-	return o.links.gone(id, now)
+	return o.carrier.gone(id, now)
 }
 
 // grLinkLost tells a restarting router about circuits that it lost during the restart and
 // that are still away: wait means that one of them may return, lost that one will not.
 func (s *ISIS) grLinkLost(now time.Time) (lost, wait bool) {
 	for _, p := range s.pending {
-		l, w := s.links.gone(uint32(p.id), now)
+		l, w := s.carrier.gone(uint32(p.id), now)
 		lost, wait = lost || l && !w, wait || w
 	}
 	return lost, wait

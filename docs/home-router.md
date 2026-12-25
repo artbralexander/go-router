@@ -34,6 +34,7 @@ Use `ppp ipv6` for IPv6CP, `ppp default-route` for defaults and
 The simplest way to give credentials is in the configuration: `username NAME password
 SECRET` on the server, `ppp chap password SECRET` on the client's dial interface (see
 [PPPoE server: users, pools and limits](configuration.md#pppoe-server-users-pools-and-limits)).
+The server can ask RADIUS instead ([aaa.md](aaa.md#ppp-users)).
 The router writes its users into a marked block of `/etc/ppp/chap-secrets` and
 `pap-secrets` and keeps the rest of those files. Entries may also be written by hand:
 
@@ -129,6 +130,11 @@ prefix, expiry and numbered LANs. On the concentrator, verify
 the route through the subscriber device with `ip -6 route show vrf blue`
 for VRF `blue` or `ip -6 route` for the global table. The PPPoE lab tests two
 subscribers and hosts on their LANs before and after a server reload.
+
+### Sessions for an L2TP server
+
+`pppoe server eth1 vpdn-group ISP` forwards the port's PPPoE sessions to an L2TP network
+server instead of ending them here, and the router can be such a server: [l2tp.md](l2tp.md).
 
 ## WAN uplink ([wan.go](../wan.go))
 
@@ -409,6 +415,7 @@ ICMP, ICMPv6, loopback and replies are always accepted.
 | LDP (`mpls ip`) | TCP and UDP 646 on those interfaces |
 | BFD | UDP 3784, 3785 and 4784 from configured peers; for BFD under an IGP, from any interface except the WAN. With `echo-mode` in a profile or peer, also UDP 3785 with TTL 254 or 255 from anywhere: returned echo packets have the router's own source address |
 | DHCP server, DHCPv6 server | UDP 67, or link-local DHCPv6, on the served interfaces |
+| PPPoE server or LNS that delegates prefixes | link-local DHCPv6 on the sessions' devices (`ppp*`, `vtN-*`) |
 | DHCP network pools (relayed requests) | UDP 67 from source port 67, any interface |
 | DHCP relay, DHCPv6 relay | UDP 67, or link-local DHCPv6, on the relay interfaces; server replies to UDP 67 or 547 from the same port |
 | DHCP client, prefix delegation | UDP 68, 546 on the WAN |

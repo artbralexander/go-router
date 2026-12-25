@@ -31,7 +31,7 @@ func ospfKey(c OSPFIfaceConf) string { return c.Name + "|" + c.Address }
 
 // ospfCircuit is what an open interface cannot change without being reopened.
 func ospfCircuit(c OSPFIfaceConf) string {
-	c.Cost, c.Priority, c.BFD, c.MTUIgnore = 0, nil, false, false
+	c.Cost, c.Priority, c.BFD, c.MTUIgnore, c.NoNodeSID = 0, nil, false, false, false
 	// timers and keys are read per packet: a neighbor that does not follow is lost when its
 	// dead interval ends, one that does stays
 	c.HelloInterval, c.DeadInterval, c.HelloMultiplier, c.RetransmitInterval, c.TransmitDelay, c.Auth = 0, 0, 0, 0, 0, nil
@@ -41,10 +41,11 @@ func ospfCircuit(c OSPFIfaceConf) string {
 }
 
 func (o *OSPF) reconfigure(cfg *OSPFConfig) {
+	addrs := o.qol.scan() // asks the kernel: the hellos go on meanwhile
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.qol.user = cfg
-	o.reconfigureLocked(expandNetworks(cfg, o.qol.scan()))
+	o.reconfigureLocked(expandNetworks(cfg, addrs))
 }
 
 // reconfigureLocked applies cfg with its network statements expanded. Caller holds o.mu.
@@ -104,6 +105,7 @@ func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 	o.lastWatch = time.Time{}
 	o.dirty, o.spfDirty = true, true
 	o.syncFast() // ospf_ifopts.go
+	o.srAttach() // sr_ospf.go
 	o.updateRedist()
 	o.timers()
 }
@@ -114,7 +116,8 @@ func (o *OSPF) shutdown() {
 	for _, i := range slices.Clone(o.ifaces) {
 		o.detach(i)
 	}
-	o.grShutdown() // ospf_gr.go
+	o.grShutdown()      // ospf_gr.go
+	o.sr.detach("ospf") // sr.go
 	o.mu.Unlock()
 	o.mrib.Flush("ospf")
 }
@@ -225,14 +228,14 @@ func isisKey(c ISISIfaceConf) string { return c.Name + "|" + c.Address }
 
 func isisCircuitFixed(c ISISIfaceConf) string {
 	c.Metric, c.Priority, c.BFD, c.HelloInterval, c.HelloMultiplier, c.CSNPInterval = 0, nil, false, 0, 0, 0
-	c.HelloPadding, c.PrefixSuppress, c.Metric6, c.FRR = nil, false, 0, nil
+	c.HelloPadding, c.PrefixSuppress, c.NoNodeSID, c.Metric6, c.FRR = nil, false, false, 0, nil
 	return marshal(c)
 }
 
 func (s *ISIS) closeCircuit(c *isisCircuit) {
 	c.stopped.Store(true)
 	if c.conn != nil {
-		c.conn.Close()
+		lateClose(c.conn)
 	}
 	for _, a := range slices.Clone(c.adjs) {
 		s.adjDown(c, a)
@@ -283,6 +286,7 @@ func (s *ISIS) reconfigure(cfg *ISISConfig) {
 		s.pending = append(s.pending, pendingCircuit{ic, id})
 	}
 	s.lastWatch = time.Time{}
+	s.srAttach() // sr_isis.go
 	s.markDirty()
 	s.markSPF()
 	s.updateRedist()
@@ -295,6 +299,7 @@ func (s *ISIS) shutdown() {
 		s.closeCircuit(c)
 	}
 	s.mu.Unlock()
+	s.sr.detach("isis") // sr.go
 	s.mrib.Flush("isis")
 }
 
@@ -370,7 +375,12 @@ func (r *Router) ospfUnit() *unit {
 		func(c *Config) (*OSPF, error) {
 			warnDefaultIGPInVRF(c, "ospf", ospfIfaceRefs(c.OSPF))
 			warnPEInDefault("ospf", c.OSPF.PE, len(c.OSPF.shams()) > 0) // ospf_sham.go
-			return newOSPF(c.OSPF, c.routerID, r.mrib)
+			o, err := newOSPF(c.OSPF, c.routerID, r.mrib)
+			if err == nil {
+				o.sr = r.sr // segment routing (sr_ospf.go)
+				o.srAttach()
+			}
+			return o, err
 		},
 		func(o *OSPF, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
 		func(c *OSPFConfig) []string { return append(c.policyRefs(), ospfFilterLists(c)...) })
@@ -397,7 +407,12 @@ func (r *Router) isisUnit() *unit {
 	}, isisRestartReason,
 		func(c *Config) (*ISIS, error) {
 			warnDefaultIGPInVRF(c, "isis", isisIfaceRefs(c.ISIS))
-			return newISIS(c.ISIS, c.routerID, r.mrib)
+			s, err := newISIS(c.ISIS, c.routerID, r.mrib)
+			if err == nil {
+				s.sr = r.sr // segment routing (sr_isis.go)
+				s.srAttach()
+			}
+			return s, err
 		},
 		func(s *ISIS, b *BFD) { s.mu.Lock(); s.bfd = b; s.mu.Unlock() },
 		isisRouteMaps) // isis_redist.go
