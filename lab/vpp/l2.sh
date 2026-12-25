@@ -10,12 +10,15 @@
 #   v1     -- vpp5  /                       \ pe3: h3 .13, v3
 #   red    -- vpp6 /
 #   c1     -- vpp7
+#   g1     -- vpp8                          (g2 at pe2, g3 at pe3)
 #
 #   h*   EVPN instance 10, 192.168.10.0/24, with interface BDI10 in VRF red (r1 .1, pe2 .2)
 #   red  a routed host in VRF red, 192.168.30.10
 #   w*   EVPN-VPWS          x*  an xconnect signalled by LDP     v*  a VPLS (LDP)
 #   c*   EVPN instance 40 with "control-word", which VPP cannot add: the kernel has it, and
 #        VPP hands it the labels
+#   g*   bridge domain 80 of r1 joins EVPN instance 80 (g2) to VNI 10180 (g3: pe3 is a VTEP
+#        for it): the kernel has it too, and VPP hands it the VXLAN packets
 # Prints PASS/FAIL, or SKIP without MPLS in the kernel.
 check() { n=$1; shift; if "$@" >/tmp/check.out 2>&1; then echo "  PASS  $n"; else echo "  FAIL  $n"; failed=1; tail -8 /tmp/check.out | sed 's/^/    /'; fi; }
 wait_for() { s=$1 n=$2; shift 2; e=$((SECONDS + s)); while [ $SECONDS -lt $e ]; do "$@" >/dev/null 2>&1 && break; sleep 1; done; check "$n" "$@"; }
@@ -56,13 +59,13 @@ link() { # NS_A IF_A NS_B IF_B MTU ("-": the container's own namespace)
     else ip link set $1 netns $2 name $3; nsx $2 ip link set $3 up; nsx $2 ethtool -K $3 tx off >/dev/null; fi
   done
 }
-for n in p pe2 pe3 h1 h2 h3 w1 w2 x1 x2 v1 v2 v3 red c1 c2; do ip netns add $n; nsx $n ip link set lo up; done
+for n in p pe2 pe3 h1 h2 h3 w1 w2 x1 x2 v1 v2 v3 red c1 c2 g1 g2 g3; do ip netns add $n; nsx $n ip link set lo up; done
 for n in p pe2 pe3; do nsx $n sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0; done
 link - veth1 p to-r1 1600; link pe2 eth0 p to-pe2 1600; link pe3 eth0 p to-pe3 1600
 i=1; for s in to-r1 to-pe2 to-pe3; do nsx p ip addr add 10.1.$i.2/30 dev $s; i=$((i + 1)); done
-i=2; for h in h1 w1 x1 v1 red c1; do link - veth$i $h eth0 1500; i=$((i + 1)); done
-i=1; for h in h2 w2 x2 v2 c2; do link pe2 eth$i $h eth0 1500; i=$((i + 1)); done
-link pe3 eth1 h3 eth0 1500; link pe3 eth2 v3 eth0 1500
+i=2; for h in h1 w1 x1 v1 red c1 g1; do link - veth$i $h eth0 1500; i=$((i + 1)); done
+i=1; for h in h2 w2 x2 v2 c2 g2; do link pe2 eth$i $h eth0 1500; i=$((i + 1)); done
+link pe3 eth1 h3 eth0 1500; link pe3 eth2 v3 eth0 1500; link pe3 eth3 g3 eth0 1500
 host() { nsx $1 ip link set eth0 address $3; nsx $1 ip addr add $2/24 dev eth0; [ -z "$4" ] || nsx $1 ip route add default via $4; }
 host h1 192.168.10.11 02:aa:00:00:01:01 192.168.10.1
 host h2 192.168.10.12 02:aa:00:00:01:02 192.168.10.1
@@ -72,6 +75,7 @@ host w1 192.168.40.1 02:aa:00:00:04:01; host w2 192.168.40.2 02:aa:00:00:04:02
 host x1 192.168.50.1 02:aa:00:00:05:01; host x2 192.168.50.2 02:aa:00:00:05:02
 host v1 192.168.60.1 02:aa:00:00:06:01; host v2 192.168.60.2 02:aa:00:00:06:02; host v3 192.168.60.3 02:aa:00:00:06:03
 host c1 192.168.70.1 02:aa:00:00:07:01; host c2 192.168.70.2 02:aa:00:00:07:02
+host g1 192.168.80.1 02:aa:00:00:08:01; host g2 192.168.80.2 02:aa:00:00:08:02; host g3 192.168.80.3 02:aa:00:00:08:03
 
 nsx p ip addr add 10.255.0.10/32 dev lo
 nsx p sysctl -qw net.mpls.platform_labels=100000
@@ -139,10 +143,14 @@ wire() { # SOURCE TARGET IF
   printf 'l2vpn evpn instance 30 point-to-point\n encapsulation mpls\n route-target both 65000:30\n vpws context W\n  service target %s source %s\n  member %s\n!\n' $2 $1 $3
 }
 cwinst() { printf 'l2vpn evpn instance 40 vlan-based\n encapsulation mpls\n route-target both 65000:40\n control-word\n!\nbridge-domain 40\n member %s\n member evpn-instance 40\n!\n' $1; }
+inst80() { printf 'l2vpn evpn instance 80 vlan-based\n encapsulation mpls\n route-target both 65000:80\n!\nbridge-domain 80\n member %s\n member evpn-instance 80\n%s!\n' $1 "$2"; }
+vni80() { printf 'l2vpn evpn\n vtep source %s\n vni 10180\n  route-target both 65000:10180\n%s!\n' $1 "$2"; }
 bd() { printf 'bridge-domain 10\n member %s\n member evpn-instance 10\n!\nbridge-domain 60\n member %s\n member vfi CUST\n!\n' $1 $2; }
-{ echo "dataplane vpp"; for i in 1 2 3 4 5 6 7; do echo " port vpp$i af-packet veth$i"; done
+{ echo "dataplane vpp"; for i in 1 2 3 4 5 6 7 8; do echo " port vpp$i af-packet veth$i"; done
   echo "!"; echo "mpls forwarding backend vpp"
   base 1 vpp1; wire 1 2 vpp3; cwinst vpp7; bd vpp2 vpp5
+  vni80 10.255.0.1 ""; inst80 vpp8 " member vni 10180
+"
   cat <<'CFG'
 interface BDI10
  vrf forwarding red
@@ -157,9 +165,10 @@ interface vpp4
 !
 CFG
 } >/tmp/r1.cfg
-{ echo "api socket /run/pe2.sock"; base 2 eth0; wire 2 1 eth2; cwinst eth5; bd eth1 eth4
+{ echo "api socket /run/pe2.sock"; base 2 eth0; wire 2 1 eth2; cwinst eth5; bd eth1 eth4; inst80 eth6 ""
   printf 'interface BDI10\n vrf forwarding red\n ip address 192.168.10.2 255.255.255.0\n!\ninterface eth3\n xconnect 10.255.0.1 7 encapsulation mpls\n!\n'; } >/tmp/pe2.cfg
-{ echo "api socket /run/pe3.sock"; base 3 eth0; bd eth1 eth2; } >/tmp/pe3.cfg
+{ echo "api socket /run/pe3.sock"; base 3 eth0; bd eth1 eth2; vni80 10.255.0.3 "  member interface eth3
+"; } >/tmp/pe3.cfg
 for n in 2 3; do mkdir -p /etc/pe$n; cp /tmp/pe$n.cfg /etc/pe$n/pe.cfg; nsx pe$n bgprouter -config /etc/pe$n/pe.cfg >/tmp/pe$n.log 2>&1 & done
 mkdir -p /etc/r1; cp /tmp/r1.cfg /etc/r1/r.cfg
 bgprouter -config /etc/r1/r.cfg >/tmp/router.log 2>&1 &
@@ -186,7 +195,8 @@ check "vpp5 (VPLS) is in bridge-domain 60 in VPP" invpp vpp5 "bridge-domain 60"
 check "vpp7 is in the kernel, because of the control word" kmode vpp7 "a control word, which VPP can remove but not add"
 # l2bd10 is the mirror of VPP's interface BDI10; a device is a pair, NAMEi and NAMEo
 kdevs() { ip -o link | grep -oE '^[0-9]+: l2[a-z]+[0-9]+' | sed 's/.*: //; s/^l2et.*/l2et/; s/^l2pw.*/l2pw/' | sort -u | tr '\n' ' '; }
-check "the kernel of r1 has devices of instance 40 only" bash -c 'echo "devices: $1"; [ "$1" = "l2bd10 l2bd40 l2eb40 l2et l2ev40 " ]' - "$(kdevs)"
+check "vpp8 is in the kernel, because of the VNI" kmode vpp8 "vni 10180 is bridged with the other members"
+check "the kernel of r1 has devices of instances 40 and 80 only" bash -c 'echo "devices: $1"; [ "$1" = "l2bd10 l2bd40 l2bd80 l2eb40 l2eb80 l2et l2ev40 l2ev80 " ]' - "$(kdevs)"
 
 traffic() { # LABEL SECONDS: every service, both ways
   wait_for $2 "$1 EVPN: h1 -> h2" p2 h1 192.168.10.12
@@ -195,6 +205,7 @@ traffic() { # LABEL SECONDS: every service, both ways
   wait_for 60 "$1 xconnect: x1 -> x2 and back" bash -c 'p2 x1 192.168.50.2 && p2 x2 192.168.50.1'
   wait_for 60 "$1 VPLS: v1 -> v2, v3 -> v1" bash -c 'p2 v1 192.168.60.2 && p2 v3 192.168.60.1'
   wait_for 60 "$1 control word, through VPP and the kernel: c1 -> c2 and back" bash -c 'p2 c1 192.168.70.2 && p2 c2 192.168.70.1'
+  wait_for 60 "$1 VXLAN and EVPN over MPLS joined: g1, g2 (MPLS) and g3 (VXLAN) reach each other" bash -c 'p2 g1 192.168.80.2 && p2 g1 192.168.80.3 && p2 g2 192.168.80.3 && p2 g3 192.168.80.2'
 }
 echo "== Traffic =="
 traffic "" 60
@@ -225,6 +236,8 @@ flood "a broadcast of h2 reaches h3 once: r1 does not send it on" h2 192.168.10.
 flood "a broadcast of h2 reaches h1 once" h2 192.168.10.11
 flood "VPLS: a broadcast of v2 reaches v3 once" v2 192.168.60.3
 flood "VPLS: a broadcast of v1 reaches v2 once" v1 192.168.60.2
+flood "a broadcast of g3 (VXLAN) reaches g2 (MPLS) once" g3 192.168.80.2
+flood "a broadcast of g2 (MPLS) reaches g3 (VXLAN) once" g2 192.168.80.3
 
 echo "== MAC addresses =="
 m1=02:aa:00:00:01:01 m2=02:aa:00:00:01:02
@@ -282,7 +295,7 @@ wait_for 30 "after it, h2 -> red, routed by r1" p2 h2 192.168.30.10
 
 state
 echo "== Everything removed =="
-cfg "no bridge-domain 10" "no bridge-domain 40" "no bridge-domain 60" "no l2vpn vfi context CUST" "no l2vpn evpn instance 10" "no l2vpn evpn instance 30" "no l2vpn evpn instance 40" \
+cfg "no bridge-domain 10" "no bridge-domain 40" "no bridge-domain 60" "no bridge-domain 80" "no l2vpn evpn instance 80" "no l2vpn evpn" "no l2vpn vfi context CUST" "no l2vpn evpn instance 10" "no l2vpn evpn instance 30" "no l2vpn evpn instance 40" \
   "no interface BDI10" "interface vpp4" "no xconnect" >/tmp/removed
 wait_for 30 "VPP has no tunnel, no bridge domain and no address left" bash -c '! $V show mpls tunnel | grep -q mpls-tunnel && ! $V show bridge-domain | grep -qE "^ *16[0-9]{6}" && ! $V show l2fib all | grep -q 02:aa'
 wait_for 10 "the kernel has none of the devices" bash -c '! ip -o link | grep -qE "l2(ev|eb|bd|pw|et|es)[0-9]"'

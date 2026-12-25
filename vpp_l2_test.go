@@ -43,6 +43,10 @@ func TestVPPL2Homes(t *testing.T) {
 		{"interface with vrrp", fmt.Sprintf(evi, "") + "interface BDI5\n ip address 192.0.2.1/24\n vrrp 1 address-family ipv4\n  address 192.0.2.9 primary\n", map[string]string{"vpp1": "", "vpp2": "VRRP"}, nil},
 		{"subinterface", "interface vpp2.10\n encapsulation dot1q 10\nxconnect-none\n", nil, nil},
 		{"xconnect", "interface vpp4\n xconnect 10.0.0.2 7 encapsulation mpls\n", map[string]string{"vpp1": "", "vpp4": ""}, map[string]uint32{"vpp4": vppL2WireBase + 3}},
+		{"instance and vni", fmt.Sprintf(evi, "") + " member vni 10100\nl2vpn evpn\n vtep source 10.0.0.1\n vni 10100\n" + fmt.Sprintf(wire, ""),
+			map[string]string{"vpp1": "", "vpp2": "vni 10100 is bridged with the other members", "vpp3": ""}, map[string]uint32{"vpp3": vppL2WireBase + 2}},
+		{"instance and pseudowires", "l2vpn vfi context V\n vpn id 5\n member 10.0.0.2 encapsulation mpls\n" + fmt.Sprintf(evi, "") + " member vfi V\n",
+			map[string]string{"vpp1": "", "vpp2": "RFC 8560"}, nil},
 		{"kernel backend", "mpls forwarding backend linux\n" + fmt.Sprintf(evi, ""), map[string]string{"vpp1": "backend linux", "vpp2": "backend linux"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
