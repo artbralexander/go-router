@@ -244,6 +244,30 @@ func TestPIMBidirForwarderChanges(t *testing.T) {
 	}
 }
 
+// The kernel asks for an entry that it was given: it lost it, or a packet was on its way
+// while the entry came. It gets it again, in both kinds of trees.
+func TestPIMKernelAsksAgain(t *testing.T) {
+	t.Parallel()
+	const sparse = "238.1.1.1"
+	l, r := bidirNet(t, func() PIMConfig {
+		c := bidirConf()
+		c.RPs = append(c.RPs, PIMRPConf{Address: "10.34.0.3"})
+		return c
+	})
+	waitFor(t, 15*time.Second, "forwarders elected", bidirElected(r))
+	h4 := l.host("h4", "10.4.0.50")
+	for _, g := range []string{bidirGrp, sparse} {
+		h4.join(g, false)
+		l.stream("h1", "10.1.0.60", g)
+		waitFor(t, 15*time.Second, "traffic of "+g, func() bool { return h4.got("10.1.0.60", g) > 3 })
+		if err := r[4].mr.DelMFC(ip("10.1.0.60"), ip(g)); err != nil {
+			t.Fatal(err)
+		}
+		n := h4.got("10.1.0.60", g)
+		waitFor(t, 5*time.Second, "traffic again of "+g, func() bool { return h4.got("10.1.0.60", g) > n+3 })
+	}
+}
+
 // Switching bidirectional PIM on and off, with a sparse group beside it that never notices.
 func TestPIMBidirReconfigure(t *testing.T) {
 	t.Parallel()

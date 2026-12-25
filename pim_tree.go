@@ -58,6 +58,7 @@ type pimStar struct {
 // pimSG is (S,G) state. It also stands for a kernel forwarding entry that
 // follows the shared tree (spt false).
 type pimSG struct {
+	asked    bool // the kernel asked for an entry that we gave it already (syncMFC)
 	s, g     netip.Addr
 	down     map[*pimIface]*pimDown // (S,G) joins
 	rptPrune map[*pimIface]*pimDown // (S,G,rpt) prunes
@@ -477,8 +478,17 @@ func (p *PIM) syncMFC(now time.Time) {
 		e, ok := p.wantEntry(sg, now)
 		old, have := p.mfc[k]
 		switch {
-		case ok && have && old.equal(e):
+		case ok && have && old.equal(e) && !sg.asked:
 		case ok:
+			if have && sg.asked {
+				// The entry is gone, or it came while the kernel was putting a packet aside for
+				// want of it. Linux lets such packets go when an entry is added, not when one is
+				// replaced: remove it first.
+				p.log.Debug("mfc entry written again", "src", k.S, "group", k.G)
+				_ = p.mr.DelMFC(k.S, k.G)
+				sg.pkts = 0
+			}
+			sg.asked = false
 			if err := p.mr.SetMFC(k.S, k.G, e.iif, e.oifs); err != nil {
 				p.log.Warn("mfc set failed", "src", k.S, "group", k.G, "err", err)
 				continue
@@ -976,6 +986,7 @@ func (p *PIM) upcall(e mrEvent) {
 			return
 		}
 		sg.data = true
+		_, sg.asked = p.mfc[sgKey{e.Src, e.Grp}]
 		sg.keep = now.Add(p.keepalive())
 		if sg.bidir {
 			sg.inVif = e.Vif
