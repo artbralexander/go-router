@@ -78,6 +78,15 @@ type reconciler struct {
 	// check runs after a change to catch what start cannot report (a listener that
 	// fails once its goroutine runs).
 	check func(started []string) error
+	// settle waits until the kernel has done what the units ordered (Router.flushFIBs): the
+	// next step may remove the device a route leads to, or need one that a route leads to.
+	settle func()
+}
+
+func (r *reconciler) settled() {
+	if r.settle != nil {
+		r.settle()
+	}
 }
 
 func newReconciler(units func(old, new *Config) []*unit) *reconciler {
@@ -264,11 +273,15 @@ func (r *reconciler) run(target *Config, log bool) ([]unitChange, error) {
 			slog.Info("configuration change", "unit", c.Unit, "action", c.Action, "reason", c.Reason)
 		}
 	}
+	if len(changes) > 0 {
+		r.settled()
+	}
 	for i := len(units) - 1; i >= 0; i-- {
 		u := units[i]
 		if a := action[u.name].Action; a == "stop" || a == "restart" {
 			if k := r.known[u.name]; k.stop != nil {
 				k.stop()
+				r.settled()
 			}
 			delete(r.running, u.name)
 			delete(r.dirty, u.name)
@@ -291,9 +304,11 @@ func (r *reconciler) run(target *Config, log bool) ([]unitChange, error) {
 				// kernel objects): the rollback starts the unit again from nothing
 				if u.stop != nil {
 					u.stop()
+					r.settled()
 				}
 				return changes, fmt.Errorf("%s: %w", u.name, err)
 			}
+			r.settled()
 			started = append(started, u.name)
 		case "update", "resync":
 			if u.update != nil {
@@ -301,6 +316,7 @@ func (r *reconciler) run(target *Config, log bool) ([]unitChange, error) {
 					r.dirty[u.name] = true
 					return changes, fmt.Errorf("%s: %w", u.name, err)
 				}
+				r.settled()
 			}
 		case "stop":
 			continue
@@ -348,6 +364,7 @@ func (r *reconciler) stopLocked() {
 		}
 		if k := r.known[name]; k.stop != nil {
 			k.stop()
+			r.settled()
 		}
 		delete(r.running, name)
 		delete(r.known, name)

@@ -890,3 +890,51 @@ func TestIKEModpOnlyWhenConfigured(t *testing.T) {
 		t.Errorf("group %d", g)
 	}
 }
+
+// The peer's DPD is answered, and the SAs stay, while nobody can tell whether the tunnel's
+// source address is still there.
+func TestIKETunnelOutlivesStuckKernel(t *testing.T) {
+	k := newStall(t)
+	was := ifaceOfAddr
+	defer func() { ifaceOfAddr = was }()
+	ifaceOfAddr = func(netip.Addr) string { k.wait(); return "eth0" }
+	n := newIKEPair(t, 1, func(i int, c *ikeConnConf) {
+		if i == 0 {
+			c.Source = ikeA.String()
+		}
+	})
+	x := newIPsecRunner(n.ends[0].k, func() {})
+	n.ends[0].e.env.Local = x.local
+	run := func(d time.Duration) { // in the network's time, which stands still when the engine hangs
+		t.Helper()
+		done := make(chan struct{})
+		go func() { defer close(done); n.run(d) }()
+		select {
+		case <-done:
+		case <-time.After(20 * time.Second):
+			t.Fatal("the engine waits for the kernel")
+		}
+	}
+	k.stick() // from the start: no address yet, and no reason to complain
+	run(10 * time.Second)
+	if s := n.ends[0].log.String(); strings.Contains(s, "no source address") {
+		t.Error(s)
+	}
+	k.release()
+	for end := time.Now().Add(10 * time.Second); !n.settled(); run(time.Second) {
+		if time.Now().After(end) {
+			t.Fatal("no tunnel: " + n.ends[0].state())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	a, b := n.ends[0].conn().sas[0], n.ends[1].conn().sas[0]
+	k.stick()
+	run(5 * time.Minute)
+	if k.asked.Load() == 0 {
+		t.Fatal("nobody asked the stuck kernel")
+	}
+	if !n.settled() || n.ends[0].conn().sas[0] != a || n.ends[1].conn().sas[0] != b {
+		t.Errorf("the tunnel was lost: %s / %s", n.ends[0].state(), n.ends[1].state())
+	}
+	k.release()
+}

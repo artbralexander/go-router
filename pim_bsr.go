@@ -249,7 +249,7 @@ func (p *PIM) candAddr(ifname, addr string) netip.Addr {
 	if i := p.byName[ifname]; i != nil && !p.v6 {
 		return i.addr()
 	}
-	info, err := p.resolve(ifname, "")
+	info, err := p.links.look(pimIfKey{name: ifname}, p.resolver(ifname, ""))
 	if err != nil {
 		return netip.Addr{}
 	}

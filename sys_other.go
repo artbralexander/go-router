@@ -384,3 +384,5 @@ func establishedTCP() []coppTCP { return nil } // copp_linux.go
 func lispKernelAddrs(string) map[string][]lispIfAddr { return nil } // lisp_linux.go
 func lispCleanupStale()                              {}
 func newLISPOps() lispOps                            { return nil }
+func kernelIfName(int) (string, error)  { return "", errors.ErrUnsupported }
+func kernelIfIndex(string) (int, error) { return 0, errors.ErrUnsupported }

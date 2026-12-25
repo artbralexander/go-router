@@ -78,6 +78,7 @@ type macsecPortRT struct {
 	opened bool
 	askAt  time.Time // keys from 802.1X: when to ask for another login at the earliest
 	raised int       // the interface index it was brought up with
+	made   int       // counts the MACsec devices it had
 	// counters of devices that are gone: a new cipher suite needs a new one
 	past MACsecCounters
 }
@@ -110,6 +111,7 @@ type macsecRuntime struct {
 	table   tcTable
 	err     string
 	ip      *macsecIP // nil in tests that have no kernel
+	late    macsecLate
 	next    time.Time // of the slow part of a tick
 	stop    chan struct{}
 	done    chan struct{}
@@ -162,6 +164,7 @@ func (m *macsecRuntime) mayUp(name string, index int) bool {
 
 // configure takes a configuration over. Ports whose lines did not change keep their link.
 func (m *macsecRuntime) configure(c *Config) error {
+	defer m.late.ipw.flush() // routes that are written from here on have the MTU
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.cfg = c
@@ -227,7 +230,7 @@ func (m *macsecRuntime) load() error {
 		for i := range macsecProgs {
 			tc.Sweep(i, keep)
 		}
-		m.tc = tc
+		m.tc = lateTC{tc, &m.late.attached}
 	}
 	if m.be == nil {
 		be, err := m.open()
@@ -356,7 +359,11 @@ func (m *macsecRuntime) ipMTU() {
 			ports = append(ports, n)
 		}
 	}
-	m.ip.sync(ports, func(n string) int { return int(m.be.Link(n).Changes) })
+	be, ip := m.be, m.ip
+	_ = m.late.ipw.do(struct{}{}, true, func() error {
+		ip.sync(ports, func(n string) int { return int(be.Link(n).Changes) })
+		return nil
+	})
 }
 
 func (m *macsecRuntime) publish() {
@@ -396,12 +403,22 @@ type macsecPortSecY struct {
 }
 
 func (s macsecPortSecY) Suite(suite uint64, encrypt bool) error {
-	if st, ok := s.State(); ok {
+	if st, ok := s.macsecDev.State(); ok {
 		s.p.past = s.p.past.plus(st.Counters)
 	}
 	err := s.macsecDev.Suite(suite, encrypt)
+	s.p.made++
 	s.p.rt.sync()
 	return err
+}
+
+// PN is asked for every few seconds: the hellos do not wait for it.
+func (s macsecPortSecY) PN(an byte) (uint64, error) {
+	st, ok := s.p.state()
+	if !ok {
+		return 0, errNotYet
+	}
+	return st.pn(an), nil
 }
 
 func (s macsecPortSecY) Open(open bool) error {
@@ -436,7 +453,10 @@ func (m *macsecRuntime) follow(p *macsecPortRT) {
 		p.fail("port", errNoIface)
 		return
 	}
-	link := m.be.Link(p.name)
+	link, ok := m.late.links.ask(p.name, func() dot1xLink { return m.be.Link(p.name) })
+	if !ok {
+		return // the kernel has not said yet
+	}
 	if p.mka != nil && (link.MAC != p.mac || p.idx != idx || m.tc.Index(p.names.Outer) == 0) {
 		p.close() // another device, or another address: a new identity
 		p.ready = false
@@ -510,6 +530,7 @@ func (p *macsecPortRT) close() {
 	}
 	p.mka.setKeys(nil, p.rt.now())
 	p.mka, p.lis, p.dev, p.opened = nil, nil, nil, false
+	p.made++
 }
 
 // step is one pass over the ports; slow includes what needs to look at the kernel.
@@ -615,10 +636,13 @@ func (m *macsecRuntime) shutdown(keep bool) {
 		}
 	}
 	if m.ip != nil { // a port that stays closed needs none, and the next run sets it again
+		m.late.ipw.flush()
 		if keep { // the routes stay as they are
 			m.ip.changed = func(map[int]bool) {}
 		}
-		m.ip.sync(nil, nil)
+		ip := m.ip
+		_ = m.late.ipw.do(struct{}{}, true, func() error { ip.sync(nil, nil); return nil })
+		m.late.ipw.flush()
 	}
 	m.publish()
 	if m.be != nil {
@@ -726,7 +750,7 @@ func (p *macsecPortRT) status() MACsecStatus {
 	if l := k.latest; l != nil {
 		t := l.born
 		st.Cipher, st.AN, st.KeyID, st.KeyCreated = macsecSuiteName(l.suite), int(l.AN), fmt.Sprintf("%x", l.KI.bytes()), &t
-		if d, ok := p.dev.State(); ok {
+		if d, ok := p.state(); ok {
 			in, out := st.Counters.RefusedPlainIn, st.Counters.RefusedPlainOut
 			st.Counters = p.past.plus(d.Counters)
 			st.Counters.RefusedPlainIn, st.Counters.RefusedPlainOut = in, out
@@ -847,6 +871,7 @@ func (m *macsecRuntime) setRoutesChanged(fn func(map[int]bool)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.ip != nil {
+		m.late.ipw.flush()
 		m.ip.changed = fn
 	}
 }

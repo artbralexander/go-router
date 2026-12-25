@@ -549,7 +549,7 @@ func (e *ikeEngine) tickConn(c *ikeConn, now time.Time) {
 	}
 	if now.Sub(c.checked) >= 5*time.Second || !c.local.IsValid() || c.tmpl != nil {
 		c.checked = now
-		var a netip.Addr
+		a := c.local
 		var err error
 		if c.tmpl != nil {
 			a = c.tmpl.local
@@ -557,6 +557,8 @@ func (e *ikeEngine) tickConn(c *ikeConn, now time.Time) {
 			a, err = e.env.Local(&c.conf)
 		}
 		switch {
+		case errors.Is(err, errNotYet): // nothing is known to have changed: ask again at the next tick
+			a, c.checked = c.local, time.Time{}
 		case err != nil:
 			if c.localErr != err.Error() {
 				c.localErr = err.Error()

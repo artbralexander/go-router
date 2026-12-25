@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -170,6 +171,9 @@ type MainRIB struct {
 	deadNb map[PathKey]bool // IGP neighbors BFD reported gone (FailNeighbor)
 	reach  func(pe netip.Addr, mpls bool) bool
 
+	replaced  map[netip.Prefix][]*Route // see noteReplaced (fib_late.go)
+	nreplaced atomic.Int32              // its length, to be read without mu
+
 	fibTrack // bgp_fibpending.go
 }
 
@@ -188,7 +192,7 @@ type ribEntry struct {
 }
 
 func newMainRIB(fib FIB) *MainRIB {
-	return &MainRIB{
+	m := &MainRIB{
 		fib:     fib,
 		table:   map[netip.Prefix]*ribEntry{},
 		byProto: map[string]map[netip.Prefix]*Route{},
@@ -196,6 +200,10 @@ func newMainRIB(fib FIB) *MainRIB {
 
 		fibTrack: fibTrack{fibSig: make(chan struct{}, 1)},
 	}
+	if f, ok := fib.(lateTeller); ok {
+		f.onEnded(m.fibEnded) // fib_late.go
+	}
+	return m
 }
 
 // Subscribe returns a channel signalled (coalesced) whenever the selected set changes.
@@ -456,8 +464,8 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	if want == nil {
 		delete(m.failed, p)
 		m.fibAnswer(p, false)
-		if inst != nil {
-			if err := m.fib.Delete(inst); errors.Is(err, syscall.ESRCH) {
+		if err := m.deleteAll(p, inst); inst != nil { // fib_late.go
+			if errors.Is(err, syscall.ESRCH) {
 				// the kernel had dropped it already, with its interface
 				slog.Debug("fib delete: route already gone", "prefix", p)
 			} else if err != nil {
@@ -470,10 +478,10 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	// The kernel keys a route by table, prefix and metric, not by protocol: the replace
 	// swaps a route of another protocol in place, with no moment without a route.
 	if err := m.fib.Replace(want); err != nil {
-		if inst != nil && inst.Proto != want.Proto {
-			// the kernel still has the route of the protocol the RIB has left
-			_ = m.fib.Delete(inst)
+		if inst != nil && inst.Proto == want.Proto {
+			inst = nil
 		}
+		_ = m.deleteAll(p, inst) // the kernel still has the route of the protocol the RIB has left
 		if !m.quietFIB {
 			m.logFIB(p, want, err)
 		}
@@ -486,6 +494,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	}
 	delete(m.failed, p)
 	m.fibAnswer(p, false)
+	m.noteReplaced(p, inst, want) // fib_late.go
 	e.inst = want
 }
 
@@ -516,11 +525,11 @@ func (m *MainRIB) All() []RIBEntry {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []RIBEntry
-	for _, e := range m.table {
+	for p, e := range m.table {
 		for _, r := range e.cands {
 			re := RIBEntry{Route: *r, Since: r.since, Selected: e.sel != nil && e.sel.Proto == r.Proto}
 			// connected routes are owned by the kernel; others count once programmed
-			re.FIB = re.Selected && (r.Proto == "connected" || (e.inst != nil && e.inst.Proto == r.Proto))
+			re.FIB = re.Selected && (r.Proto == "connected" || (m.inKernel(p, e) && e.inst.Proto == r.Proto))
 			re.Unresolved = !m.usable(r)
 			re.BackupActive = re.Selected && r.Backup != nil && m.active(r) != r
 			if re.FIB && r.Encap == "" && e.inst != nil && !re.BackupActive {
@@ -631,22 +640,25 @@ func (m *MainRIB) scanConnected() {
 // Close removes everything we installed in the kernel.
 func (m *MainRIB) Close() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.fib == nil {
+	fib := m.fib
+	if fib == nil {
+		m.mu.Unlock()
 		return
 	}
-	for _, e := range m.table {
+	for p, e := range m.table {
 		if e.inst != nil {
-			_ = m.fib.Delete(e.inst)
+			_ = m.deleteAll(p, e.inst)
 			e.inst = nil
 		}
 	}
 	// The FIB may own a netlink socket (every VRF has its own), so let go of it, and
-	// stop using it: the descriptor number may be given out again.
-	if c, ok := m.fib.(io.Closer); ok {
+	// stop using it: the descriptor number may be given out again. Closing waits for the
+	// writes still under way, whose end takes the lock (fib_late.go).
+	m.fib = nil
+	m.mu.Unlock()
+	if c, ok := fib.(io.Closer); ok {
 		_ = c.Close()
 	}
-	m.fib = nil
 }
 
 func prefixLess(a, b netip.Prefix) bool {
