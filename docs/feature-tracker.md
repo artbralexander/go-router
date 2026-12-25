@@ -135,6 +135,7 @@ unchanged. The change that finishes a feature updates its row here.
 | [Role-based CLI views](roles.md), `privilege exec level`, `enable secret` | `parser view` | done |
 | [L2TPv3 pseudowires](l2vpn.md#l2tpv3-pseudowires), signalled and manual | `l2tp-class`, `pseudowire-class`, `encapsulation l2tpv3` | done |
 | [L2TPv2](l2tp.md): LNS, and LAC for PPPoE sessions, also over IPsec (IKEv2) | `vpdn-group`, `virtual-template` | done; no client in the router, no IKEv1 |
+| [RADIUS for PPP users](aaa.md#ppp-users) of the PPPoE server and of L2TP: addresses, prefixes, routes, limits, accounting, CoA | `aaa authentication ppp`, `ppp authorization`, `ppp accounting` | merging; no speed per user (it belongs to [subscriber sessions](#ipoe-subscriber-sessions-with-radius-policy)), and no Framed-Interface-Id, which pppd's plugin cannot pass on |
 | GETVPN | `crypto gdoi` | wave 4 |
 | SSL VPN (AnyConnect) | `webvpn` | no: closed client protocol; WireGuard and IKEv2 cover remote access |
 | Intrusion detection, application recognition | Snort, NBAR | wave 5: needs signatures kept up to date; intrusion detection by connecting to Suricata, with no engine of our own |
@@ -244,7 +245,8 @@ is in [Security and VPN](#security-and-vpn)).
 - **Standard:** RADIUS (RFC 2865, 2866), changes to a running session (RFC 5176). IPoE has
   no protocol of its own: DHCP starts the session.
 - **Depends on:** the DHCP server and relay, the PPPoE server, QoS per session, RADIUS accounting
-  per subscriber, and RFC 5176. 802.1X in wave 2 brings both for switch ports.
+  per subscriber, and RFC 5176. 802.1X in wave 2 brings both for switch ports. [PPP users](aaa.md#ppp-users)
+  have both too, and a record per session (`/api/ppp/sessions`) that a policy can start from.
 - **Dataplanes:** both; on VPP the subscriber port runs in kernel mode at first, which
   limits the speed.
 - **Test against:** FreeRADIUS, and ordinary DHCP clients.
@@ -332,6 +334,7 @@ of their wave:
 | Segment routing with MPLS: IS-IS, OSPFv2, OSPFv3, BGP | segment-routing |
 | SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
 | L2TPv2 remote access | l2tpv2 |
+| RADIUS for PPP users | ppp-radius |
 | Babel, then TWAMP | babel |
 | 802.1X: access lists by name, critical, guest and restricted VLAN | dot1x-more |
 | Ethernet CFM, Y.1731, link OAM, ERPS | ethernet-oam |

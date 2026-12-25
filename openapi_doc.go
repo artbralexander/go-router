@@ -432,6 +432,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/vpdn":                          {Sum: "L2TP version 2: groups, tunnels and sessions", Out: VPDNStatus{}},
 	"POST /api/vpdn/clear":                   {Sum: "Close L2TP tunnels or sessions", Query: "all user tunnel session", Out: apiCleared{}},
 	"GET /api/pppoe/sessions":                {Sum: "PPPoE server sessions", Out: []PPPSession{}},
+	"GET /api/ppp/sessions":                  {Sum: "PPP users that method lists admit: servers, sessions, refused logins", Out: PPPStatus{}},
 	"POST /api/pppoe/sessions/clear":         {Sum: "Hang PPPoE sessions up", Query: "all device user", Out: apiCleared{}},
 	"GET /api/dns":                           {Sum: "DNS forwarder", Out: DNSStatus{}},
 	"GET /api/dns/cache":                     {Sum: "DNS cache", Query: "name limit", Out: apiDNSCache{}},

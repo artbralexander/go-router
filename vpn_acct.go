@@ -91,6 +91,28 @@ type vpnRecord struct {
 	In, Out       espUsage // from and to the client
 	Cause         uint32
 	At            time.Time
+	PPP           *pppAcctInfo // of a PPP user (ppp_aaa_run.go)
+}
+
+// pppAcctInfo is what the records of a PPP user have beside those of a VPN client.
+type pppAcctInfo struct {
+	PortType        uint32
+	Port            int
+	Calling, Called string
+	Net6, PD        netip.Prefix
+}
+
+func (i *pppAcctInfo) add(p *radiusPacket) {
+	p.addInt(radNASPort, uint32(i.Port))
+	p.addInt(radFramedProtocol, radFramedPPP)
+	for _, x := range []struct {
+		t byte
+		p netip.Prefix
+	}{{radFramedPrefix6, i.Net6}, {radDelegatedPrefix, i.PD}} {
+		if x.p.IsValid() {
+			p.add(x.t, append([]byte{0, byte(x.p.Bits())}, x.p.Addr().AsSlice()[:(x.p.Bits()+7)/8]...))
+		}
+	}
 }
 
 func vpnAcctRequest(r vpnRecord, nas string, local netip.Addr, secret []byte, now time.Time) ([]byte, *radiusPacket, error) {
@@ -102,10 +124,15 @@ func vpnAcctRequest(r vpnRecord, nas string, local netip.Addr, secret []byte, no
 	p.addString(radAcctSessionID, r.ID)
 	p.addString(radUserName, r.User)
 	radiusNAS(p, nas, local)
-	p.addInt(radNASPortType, radPortVirtual)
+	portType, calling, called := uint32(radPortVirtual), r.Remote.String(), r.Local.String()
+	if i := r.PPP; i != nil {
+		portType, calling, called = i.PortType, i.Calling, i.Called
+		i.add(p)
+	}
+	p.addInt(radNASPortType, portType)
 	p.addString(radNASPortID, r.Iface)
-	p.addString(radCallingStation, r.Remote.String())
-	p.addString(radCalledStation, r.Local.String())
+	p.addString(radCallingStation, calling)
+	p.addString(radCalledStation, called)
 	p.addInt(radServiceType, radServiceFramed)
 	p.addInt(radAcctAuthentic, r.Authentic)
 	for _, h := range r.Hosts {
@@ -337,6 +364,11 @@ func (r *Router) dynRequest(p *radiusPacket) (byte, uint32) {
 			return code, cause
 		}
 	}
+	if x := r.st.ppp.Load(); x != nil {
+		if code, cause, mine := x.dynRequest(p); mine {
+			return code, cause
+		}
+	}
 	return dot1xRT.dynRequest(p)
 }
 
@@ -349,8 +381,9 @@ type VPNAcctStatus struct {
 	Lost    uint64 `json:"lost"`
 }
 
-// vpnAcct sends records. It knows the servers that did not answer lately (dot1xClient).
+// vpnAcct sends the records of VPN clients, or of PPP users. It knows the servers that did not answer lately (dot1xClient).
 type vpnAcct struct {
+	what   string // whose, in the log
 	client *dot1xClient
 	keep   time.Duration // a record that nobody takes is given up after it
 	retry  time.Duration
@@ -372,8 +405,8 @@ type vpnAcctQueue struct {
 	kick chan struct{}
 }
 
-func newVPNAcct(engine func() *aaaEngine) *vpnAcct {
-	return &vpnAcct{client: newDot1xClient(engine), keep: 10 * time.Minute, retry: 10 * time.Second, queues: map[string]*vpnAcctQueue{}}
+func newVPNAcct(what string, engine func() *aaaEngine) *vpnAcct {
+	return &vpnAcct{what: what, client: newDot1xClient(engine), keep: 10 * time.Minute, retry: 10 * time.Second, queues: map[string]*vpnAcctQueue{}}
 }
 
 // Account takes a record. It never waits: the caller has the engine's lock.
@@ -400,7 +433,7 @@ func (a *vpnAcct) Account(r vpnRecord) {
 			drop(func(vpnRecord) bool { return true })
 		}
 		if a.lost++; a.lost%1000 == 1 {
-			slog.Warn("ikev2 accounting: records are dropped, no server takes them", "list", r.List)
+			slog.Warn(a.what+" accounting: records are dropped, no server takes them", "list", r.List)
 		}
 	}
 	q.list = append(q.list, vpnAcctItem{r, a.client.engine()})
@@ -430,7 +463,7 @@ func (a *vpnAcct) run(q *vpnAcctQueue) {
 			a.sent++
 		} else {
 			a.lost++
-			slog.Warn("ikev2 accounting: record lost", "list", x.r.List, "user", x.r.User, "session", x.r.ID, "err", err)
+			slog.Warn(a.what+" accounting: record lost", "list", x.r.List, "user", x.r.User, "session", x.r.ID, "err", err)
 		}
 		q.list = q.list[1:]
 		done := len(q.list) == 0
@@ -502,7 +535,7 @@ func (a *vpnAcct) drain(d time.Duration) {
 	a.mu.Unlock()
 	for end := time.Now().Add(d); a.status().Waiting > 0; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(end) {
-			slog.Warn("ikev2 accounting: records not sent, no server answers", "records", a.status().Waiting)
+			slog.Warn(a.what+" accounting: records not sent, no server answers", "records", a.status().Waiting)
 			return
 		}
 	}

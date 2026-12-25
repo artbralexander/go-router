@@ -859,6 +859,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerIPsecAPI(mux)     // IPsec: SAs and "clear crypto" (ipsec_run.go)
 	r.registerPPPServerAPI(mux) // PPPoE server sessions (pppoe_server.go)
 	r.registerVPDNAPI(mux)      // L2TP version 2 (vpdn_run.go)
+	r.registerPPPAPI(mux)       // ppp_aaa_unit.go
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths
 		if r.bgp != nil && r.bgp.mesh != nil {

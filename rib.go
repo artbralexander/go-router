@@ -445,7 +445,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 		if want.Ifindex == 0 || m.wgIndex != want.Ifindex || !want.wgPeer.IsValid() || m.wgAllowed[p] != want.wgPeer {
 			want = nil
 		}
-	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && want.Type == "" && !((want.Proto == "static" || want.Proto == "leak" || want.Proto == "wan" || want.Proto == protoPPPoE || want.Proto == protoIKEv2 || want.Proto == protoAccess || want.Proto == protoLISP || want.Proto == ownProto) && want.Ifindex != 0)) {
+	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && want.Type == "" && !((want.Proto == "static" || want.Proto == "leak" || want.Proto == "wan" || want.Proto == protoPPPoE || want.Proto == protoIKEv2 || want.Proto == protoPPP || want.Proto == protoAccess || want.Proto == protoLISP || want.Proto == ownProto) && want.Ifindex != 0)) {
 		want = nil
 	}
 	overBGP := false
@@ -566,6 +566,13 @@ func (m *MainRIB) RedistSet(self string, protos []string) map[netip.Prefix]Route
 		}
 		for p, r := range m.selSet[proto] {
 			out[p] = *r
+		}
+		if proto == "static" { // a RADIUS server's Framed-Route is a static route, as on IOS
+			for p, r := range m.selSet[protoPPP] {
+				x := *r
+				x.Proto = "static"
+				out[p] = x
+			}
 		}
 	}
 	if self == "bgp" {
