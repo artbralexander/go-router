@@ -3238,7 +3238,11 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		sep()
 	}
 	if e := c.EVPN; e != nil {
-		w(0, "l2vpn evpn")
+		// instances and segments have blocks of their own: a header that says nothing is not
+		// shown beside them, or it would stay when the last of them is removed
+		if !e.onlyBlocks() {
+			w(0, "l2vpn evpn")
+		}
 		if e.VTEP != "" {
 			w(1, "vtep source %s", e.VTEP)
 		}

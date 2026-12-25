@@ -380,8 +380,15 @@ diagnostics of each suite. The exit status tells three things apart:
 | `LAB_SEED` | the random tests and suites | The seed; every failure prints the one to repeat it with |
 | `LAB_ITER`, `LAB_STEPS` | `stateful`, `kernel`, the parser mutations | How many sequences or messages, and how long |
 | `LAB_FULL=1` | `go test -run TestDiff` | Compares every configuration of the repository instead of a sixth of them |
-| `LAB_SWEEP=all` | `go test -run 'TestSweep\|TestCLITyped'` | Every configuration command instead of a sample |
+| `LAB_SWEEP=all` | `go test -run 'TestSweep\|TestCLITyped\|TestNoOverwrite'` | Every configuration command instead of a sample; `bash lab/test.sh sweep` sets it |
+| `LAB_SWEEP_JOBS` | the full sweep | How many processes share it (default: one per CPU, at most 6) |
 | `LAB_FUZZ=NAME` | `go test -run '^$' -fuzz '^FuzzWire$'` | Fuzzes the parser of that name in [wire_fuzz_test.go](../wire_fuzz_test.go) |
+
+`bash lab/test.sh sweep` types every configuration command, not a tenth of them as the unit
+suite does. Run it after a change to the grammar or the rendering. It reports only what no rule
+explains: a new finding is either a bug, or needs a line in `sweepKnown`, `keepKnown` or
+`overwriteRules` that says why it is meant to be so. A rule in `sweepKnown` that matches nothing
+any more fails too.
 
 The sweep of the configuration grammar knows two kinds of behaviour that IOS does not have.
 They are deliberate for now, and worth knowing at the keyboard:

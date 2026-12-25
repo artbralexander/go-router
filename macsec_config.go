@@ -470,7 +470,7 @@ func addMACsecGrammar(g map[string]*cliNode) {
 				kw(macsecMust, "Never passes (the default)").set(access), kw(macsecShould, "Passes while the link is not secured").set(access)),
 			kw("replay-protection", "Frames that arrive twice or late", kw("window-size", "How far frames may be out of order",
 				param("<0-1073741824>", "Frames (default 0)").set(func(b *iosB, t []string) error { b.macsecPort().Window = atoi(t[3]); return nil }))),
-		).set(func(b *iosB, _ []string) error { b.macsecPort().Enabled = true; return nil }),
+		).set(func(b *iosB, _ []string) error { b.macsecPort().Enabled = true; return nil }).many(), // beside its options, which are lines of their own
 		kw("mka", "MACsec Key Agreement",
 			kw("policy", "Use a policy", param("WORD", "Policy name").set(func(b *iosB, t []string) error { b.macsecPort().Policy = t[2]; return nil })),
 			kw("pre-shared-key", "Keys that both sides have configured", kw("key-chain", "From a \"key chain NAME macsec\"",
