@@ -657,6 +657,7 @@ var diffKnown = []struct{ match, has, why string }{
 	{`docs/configuration\.md#\d+.*: |lab/mpls-bgp/gw\.cfg.*: (block "interface loop0"|interface loop0 /|order of|typed in differs|configured, removed)`, "interface loop0", "the interface loop0 of the original Linux naming is made outside the router"},
 	{`docs/dhcp\.md#\d+.*: (block "ipv6 dhcp pool|order of|typed in differs)`, "link-address", "bug: a DHCPv6 pool with a link-address needs its range first"},
 	{`docs/interas\.md#\d+.*: (block "|order of|typed in differs)`, "vrf definition", "bug: \"vrf definition\" with an rd needs router bgp, and its address family needs the VRF: only one order works"},
+	{`(docs/mvpn\.md#\d+|lab/mvpnrtr/pe\.cfg)/.*: (block "|order of|typed in differs)`, "ip multicast-routing vrf", "\"ip pim\" on an interface of a VRF that has no instance yet turns the default one on (docs/routing.md, Multicast in VRFs), and \"rd\" needs router bgp: enter \"ip multicast-routing vrf\" and \"router bgp\" first"},
 	{`key chain \S+ / key \d+: removed and typed again`, "", "bug: a key used by an interface cannot be typed again line by line"},
 	{`/ vrrp \d+ address-family ipv[46]: removed and typed again`, "", "bug: a VRRP group is refused until it has its address, so lines before that are lost"},
 	{`interface \d+\.\d+\.\d+\.\d+ / `, "", "an interface named by its address, from old JSON files, cannot be typed (TestDiffAddressSelectorCannotBeCreated)"},

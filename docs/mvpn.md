@@ -24,6 +24,16 @@ interface eth0                            ! the core
 router ospf 1
 mpls ldp router-id 10.255.0.1
 !
+router bgp 65000
+ neighbor 10.255.0.10 remote-as 65000
+ neighbor 10.255.0.10 update-source Loopback0
+ address-family vpnv4
+  neighbor 10.255.0.10 activate
+ exit-address-family
+ address-family ipv4 mvpn
+  neighbor 10.255.0.10 activate
+ exit-address-family
+!
 vrf definition RED
  rd 65000:1                               ! another one on every PE
  route-target both 65000:100
@@ -33,21 +43,16 @@ vrf definition RED
   mdt overlay use-bgp spt-only
  exit-address-family
 !
-ip multicast-routing vrf RED
+ip multicast-routing vrf RED              ! before "ip pim" on the VRF's interfaces
 interface eth1                            ! the customer
  vrf forwarding RED
  ip address 192.168.1.1 255.255.255.0
  ip pim sparse-mode
 !
 router bgp 65000
- neighbor 10.255.0.10 remote-as 65000
- neighbor 10.255.0.10 update-source Loopback0
- address-family vpnv4
-  neighbor 10.255.0.10 activate
- address-family ipv4 mvpn
-  neighbor 10.255.0.10 activate
  address-family ipv4 vrf RED
   redistribute connected
+ exit-address-family
 ```
 
 For IPv6, `address-family ipv6` in the VRF with the same lines, `ipv6 multicast-routing vrf RED`,
@@ -62,8 +67,10 @@ and `vpnv6` and `ipv6 mvpn` in BGP. The core stays IPv4.
 | `mdt limit joins N` | 1000 | Flows that the VRF may join across the core, and as many that other PEs may join here |
 | `mdt limit sources N` | 1000 | Active sources that the VRF may announce, and as many that it takes from other PEs |
 
-All three `mdt` lines are needed. They can be typed in any order; until everything is there,
-`show mvpn` says what is missing. The PE address is the one of the other MPLS services: `l2vpn
+All three `mdt` lines are needed, in any order; until everything is there, `show mvpn` says what
+is missing. Enter `ip multicast-routing vrf NAME` before `ip pim` on an interface of the VRF: without
+it, that line turns multicast routing on in the default table
+([why](routing.md#multicast-in-vrfs)). The PE address is the one of the other MPLS services: `l2vpn
 router-id`, then the LDP router ID.
 
 **Use a different RD on every PE.** With the same one, a route reflector passes on only one PE's
