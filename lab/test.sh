@@ -61,7 +61,7 @@ languard-vm|4|vm|2400|the LAN guard lab (rogue DHCP, ARP and RA, address theft) 
 switching-vm|4|vm|2400|the switching lab (mirroring, storm control, private VLANs, CDP, UDLD) on the VM kernel
 rstp|4|vm|3600|spanning tree on a real kernel: RSTP (single VM and a pair), MSTP and Rapid PVST+ (a pair, and against mstpd)
 fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
-vmkernel|4|vm|7200|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, port access control, MACsec, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, OSPF sham links over MPLS, segment routing, L2TPv3 pseudowires; vmkernel:NAME runs one (qos qos-more nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls shamlink-vm sr-vm l2tp)
+vmkernel|4|vm|7200|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, port access control, MACsec, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, OSPF sham links over MPLS, segment routing, TI-LFA, L2TPv3 pseudowires; vmkernel:NAME runs one (qos qos-more nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls shamlink-vm sr-vm tilfa l2tp)
 vpp|4|lab|5400|the VPP dataplane lab, router services, Ethernet over MPLS, MAP and fast reroute on VPP (builds a VPP image)
 vmimage|4|vm|3600|builds the VM images and the ISO, boots the image, installs from the ISO
 upgrade|4|vm|5400|upgrades of the VM image (lab/upgrade): signed, refused and broken packages, going back; OLD_RAW=FILE starts from the image of an older release
@@ -484,7 +484,7 @@ s_vmkernel() {
   kvm_note; ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-qos qos-more nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls shamlink-vm sr-vm l2tp}; do
+  for l in ${2:-qos qos-more nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls shamlink-vm sr-vm tilfa l2tp}; do
     case $l in
       qos) list+=("bash lab/qos-vm.sh") ;;
       qos-more) list+=("SCRIPT=qos-more.sh bash lab/qos-vm.sh") ;;
@@ -497,6 +497,7 @@ s_vmkernel() {
       evpn-mpls) list+=("bash lab/evpn-mpls/run.sh") ;;
       shamlink-vm) list+=("bash lab/shamlink/vm.sh") ;;
       sr-vm) list+=("bash lab/sr/run.sh") ;;
+      tilfa) list+=("bash lab/tilfa/run.sh") ;;
       l2tp) list+=("bash lab/l2tp-decode.sh" "bash lab/l2tp-freertr.sh" "SCRIPT=l2tp.sh bash lab/qos-vm.sh") ;;
       *) echo "unknown VM lab: $l"; return 3 ;;
     esac

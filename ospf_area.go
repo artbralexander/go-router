@@ -788,6 +788,12 @@ func (o *OSPF) spf() {
 	o.discardRoutes(tbl, routes)                       // ospf_summary.go
 	o.cfg.distributeIn(routes, o.qol.pol, o.ifaceName) // ospf_redistopts.go
 	o.fastReroute(tbl, routes)                         // igp_lfa_proto.go
+	o.hold.keep(o.cfg.FastReroute.hold(), o.mrib.failures(), o.routes, routes, func(p netip.Prefix, _ *Route) uint32 {
+		if t := tbl[p]; t != nil {
+			return t.cost
+		}
+		return ^uint32(0)
+	}, time.Now()) // igp_microloop.go
 	o.routes = routes
 	o.table, o.asbrs = tbl, asbrs
 	moved := !maps.Equal(via, o.sham.via)

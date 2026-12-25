@@ -210,16 +210,6 @@ func TestLFATieBreak(t *testing.T) {
 	if r, ok := c.repair(ends, []int{0}, false); !ok || c.adjs[r.adj].ifindex != 3 || !r.node {
 		t.Errorf("candidate disable: %+v %v", r, ok)
 	}
-	// where the neighbors have nothing, another method may (TI-LFA)
-	c.adjs[2].noCand = true
-	c.beyond = func(*lfaCalc, []lfaEnd, []int) (lfaRepair, bool) {
-		return lfaRepair{adj: 2, labels: []uint32{16001}, metric: 60, iface: true}, true
-	}
-	r := &Route{Prefix: pfx("203.0.113.0/24"), Proto: "ospf", NextHop: c.adjs[0].v4, Ifindex: 1, Metric: 20}
-	v := c.protect(r, ends, func(i int) string { return fmt.Sprint("eth", i) }, nil)
-	if r.Backup == nil || !slices.Equal(r.Backup.Labels, []uint32{16001}) || r.Backup.Ifindex != 3 || v.Repair == nil || v.Repair.Iface != "eth3" {
-		t.Errorf("repair with labels: %+v, %+v", r.Backup, v)
-	}
 }
 
 // ---- the RIB
@@ -650,7 +640,8 @@ func TestFastRerouteLinkBackISIS(t *testing.T) {
 			}
 		}
 		lv.lfa = nil
-		s.spfTree(lv, nodes, 0)
+		res := s.spfTree(lv, nodes, 0)
+		s.fastReroute(lv, 0, res.nodes, res.tree, res.ends, res.routes)
 		var why []lfaView
 		for _, v := range lv.lfa.views {
 			if v.Prefix == "2.2.2.2/32" {

@@ -60,6 +60,7 @@ type resHop struct {
 	onlink bool         // the gateway is on no connected network of this table
 	bgp    bool         // a BGP route is part of the chain
 	vni    uint32       // the gateway is a VTEP, reached over this L3VNI (evpn_gwip.go)
+	segs   []uint32     // the segments of a TI-LFA repair for fec, which lead to PathNH.end
 }
 
 // resolved is the outcome of resolving one next hop.
@@ -255,6 +256,9 @@ func (x *resolver) hop(a netip.Addr, igp bool) resolved {
 func (x *resolver) path(out *resolved, a netip.Addr, r *Route, pa PathNH, igp bool) {
 	bgp := r.Proto == "bgp"
 	h := resHop{PathNH: PathNH{Addr: pa.Addr, Ifindex: pa.Ifindex}, fec: r.Prefix, under: pa.Labels, onlink: r.Onlink, bgp: bgp, vni: r.VNI}
+	if pa.end != "" {
+		h.end, h.segs, h.under = pa.end, pa.Labels, nil
+	}
 	switch {
 	case !pa.Addr.IsValid():
 		if pa.Ifindex == 0 {
@@ -265,7 +269,7 @@ func (x *resolver) path(out *resolved, a netip.Addr, r *Route, pa PathNH, igp bo
 			h.Addr = a // a destination routed to an interface is itself the neighbor there
 		}
 	case pa.Ifindex != 0 || pa.Addr.IsLinkLocalUnicast():
-		if bgp || len(pa.Labels) > 0 {
+		if bgp || len(pa.Labels) > 0 && pa.end == "" {
 			h.fec = netip.Prefix{} // the gateway is the BGP next hop, or the labels are complete
 		}
 	default:
@@ -294,7 +298,7 @@ func (x *resolver) path(out *resolved, a netip.Addr, r *Route, pa PathNH, igp bo
 			break
 		}
 		for _, s := range sub.hops {
-			if !bgp && !s.bgp {
+			if !bgp && !s.bgp && s.end == "" {
 				s.fec = r.Prefix
 			}
 			s.under = append(slices.Clone(s.under), pa.Labels...)
@@ -313,7 +317,12 @@ func (x *resolver) path(out *resolved, a netip.Addr, r *Route, pa PathNH, igp bo
 func (m *MainRIB) labelHop(x resHop) (PathNH, bool) {
 	hop := x.PathNH
 	bound := false
-	if m.labeler != nil && x.fec.IsValid() && hop.Addr.IsValid() {
+	if hop.end != "" { // TI-LFA (igp_tilfa.go)
+		hop.Labels = x.segs
+		if hop, bound = m.repairLabels(x.fec, hop); !bound && len(x.under) > 0 {
+			return hop, false
+		}
+	} else if m.labeler != nil && x.fec.IsValid() && hop.Addr.IsValid() {
 		var v uint32
 		if v, bound = m.labeler(x.fec, srNH(hop)); bound && v != ldpImplicitNull {
 			hop.Labels = []uint32{v}
@@ -323,9 +332,16 @@ func (m *MainRIB) labelHop(x resHop) (PathNH, bool) {
 		}
 	}
 	if len(x.under) > 0 {
-		hop.Labels = append(hop.Labels, x.under...)
+		hop.Labels = append(slices.Clone(hop.Labels), x.under...)
 	}
 	return hop, true
+}
+
+// repairWhole reports whether a repair is a label switched path to the next hop, so that a
+// label may go under it.
+func (m *MainRIB) repairWhole(x resHop) bool {
+	_, ok := m.repairLabels(x.fec, PathNH{end: x.end})
+	return ok
 }
 
 // resolveRoute returns the route to program for r: itself when its next hop
@@ -373,6 +389,9 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 					continue // a route goes to VTEPs or to hosts, not to both
 				}
 				vni, first = x.vni, false
+				if x.end != "" && len(h.Labels) > 0 && !m.repairWhole(x) {
+					continue
+				}
 				via.Weight = h.Weight
 				// A BGP-LU service label sits below the transport label.
 				if len(h.Labels) > 0 {
@@ -492,7 +511,7 @@ func (m *MainRIB) Gateways(a netip.Addr, origin ribKey) ([]PathNH, []ribKey) {
 	var out []PathNH
 	for _, x := range rs.hops {
 		p := x.PathNH
-		if x.bgp || len(x.under) > 0 {
+		if x.bgp || len(x.under) > 0 || x.end != "" {
 			// the routers on the way need not know what BGP told this one
 			var ok bool
 			if p, ok = m.labelHop(x); !ok {

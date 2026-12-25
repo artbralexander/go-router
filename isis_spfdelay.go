@@ -145,7 +145,7 @@ func (s *ISIS) runSPFs(now time.Time) {
 			}
 		})
 	})
-	if ran {
+	if ran || s.hold.due(now) {
 		s.installRoutes()
 	}
 }

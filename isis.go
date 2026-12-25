@@ -150,16 +150,18 @@ type isisVertex struct {
 }
 
 type ISIS struct {
-	cfg      *ISISConfig
-	sys      sysID
-	area     []byte
-	hostname string
-	routerID netip.Addr
-	mrib     *MainRIB
-	log      *slog.Logger
-	vrf      string // "" for the default instance (igp_vrf.go)
-	rmask    uint8  // levels this router runs: 1 = L1, 2 = L2
-	style    string
+	installed map[netip.Prefix]*Route // as last given to the RIB
+	hold      frrHold                 // igp_microloop.go
+	cfg       *ISISConfig
+	sys       sysID
+	area      []byte
+	hostname  string
+	routerID  netip.Addr
+	mrib      *MainRIB
+	log       *slog.Logger
+	vrf       string // "" for the default instance (igp_vrf.go)
+	rmask     uint8  // levels this router runs: 1 = L1, 2 = L2
+	style     string
 
 	mu       sync.Mutex
 	circuits []*isisCircuit

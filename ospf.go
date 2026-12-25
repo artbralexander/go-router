@@ -47,6 +47,7 @@ const (
 )
 
 type OSPF struct {
+	hold frrHold    // igp_microloop.go
 	lfa  *lfaResult // fast-reroute, of the last SPF run (igp_lfa_proto.go)
 	cfg  *OSPFConfig
 	rid  uint32

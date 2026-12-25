@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/binary"
+	"maps"
 	"math/bits"
 	"net/netip"
 	"sort"
+	"time"
 )
 
 type isisNodeInfo struct {
@@ -180,8 +182,9 @@ func (s *ISIS) spf(lv *isisLevel) {
 	nodes := s.parseNodes(lv)
 	res := s.spfTree(lv, s.topoView(nodes, 0), 0)
 	lv.tree6 = nil
+	var res6 isisSPFResult
 	if s.multiTopology() { // IPv6 has its own tree (isis_mt.go)
-		res6 := s.spfTree(lv, s.topoView(nodes, mtIPv6), mtIPv6)
+		res6 = s.spfTree(lv, s.topoView(nodes, mtIPv6), mtIPv6)
 		res.merge(res6)
 		lv.tree6 = res6.tree
 	}
@@ -203,12 +206,18 @@ func (s *ISIS) spf(lv *isisLevel) {
 			s.lv[1].dirty = true
 		}
 	}
-	s.srLevel(lv) // sr_isis.go
+	s.srLevel(lv)                                                   // sr_isis.go
+	s.fastReroute(lv, 0, res.nodes, res.tree, res.ends, res.routes) // igp_lfa_proto.go
+	if res6.tree != nil {
+		s.fastReroute(lv, mtIPv6, res6.nodes, res6.tree, res6.ends, res.routes)
+	}
 }
 
 // isisSPFResult is what one topology's shortest path tree gives.
 type isisSPFResult struct {
+	nodes    map[isisNode]*isisNodeInfo
 	tree     map[isisNode]*isisVertex
+	ends     map[netip.Prefix]lfaEnds
 	routes   map[netip.Prefix]*Route
 	down     map[netip.Prefix]bool
 	leak     map[netip.Prefix]uint32
@@ -407,7 +416,7 @@ func (s *ISIS) spfTree(lv *isisLevel, nodes map[isisNode]*isisNodeInfo, mt uint1
 			}
 		}
 	}
-	s.fastReroute(lv, mt, nodes, tree, ends, routes) // igp_lfa_proto.go
+	res.nodes, res.ends = nodes, ends
 	return res
 }
 
@@ -464,9 +473,12 @@ func (s *ISIS) installRoutes() {
 			merged[p] = r
 		}
 	}
-	s.srPublish(merged)       // before the RIB asks for labels (sr_isis.go)
-	s.summaryDiscards(merged) // isis_summary.go
-	s.mrib.Replace("isis", merged)
+	routes := maps.Clone(merged)
+	s.hold.keep(s.cfg.FastReroute.hold(), s.mrib.failures(), s.installed, routes, func(_ netip.Prefix, r *Route) uint32 { return r.Metric }, time.Now()) // igp_microloop.go
+	s.installed = maps.Clone(routes)
+	s.srPublish(merged, routes) // before the RIB asks for labels (sr_isis.go)
+	s.summaryDiscards(routes)   // isis_summary.go
+	s.mrib.Replace("isis", routes)
 }
 
 func sortedPrefixes(m map[netip.Prefix]*Route) []netip.Prefix {

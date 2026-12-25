@@ -23,6 +23,7 @@ package main
 // this is for; so they are not used. VPP gets the same writes, in batches.
 
 import (
+	"maps"
 	"net/netip"
 	"slices"
 )
@@ -35,6 +36,44 @@ func (r *Route) guarded() bool { return r.from != nil || r.repair }
 type PathKey struct {
 	Addr    netip.Addr
 	Ifindex int
+}
+
+// failedPaths are the links and IGP neighbors reported gone. It never changes.
+type failedPaths struct {
+	ifs map[int]bool
+	nbs map[PathKey]bool
+}
+
+func (f *failedPaths) has(a netip.Addr, ifindex int) bool {
+	return f.ifs[ifindex] || f.nbs[PathKey{a, ifindex}]
+}
+
+// OnFailure has f called, with the RIB locked, when a link or a neighbor fails or is back:
+// for labelled packets, which no route of the RIB forwards. f must not block.
+func (m *MainRIB) OnFailure(f func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onFail = f
+}
+
+// failures is what is down now, nil for nothing; it takes no lock.
+func (m *MainRIB) failures() *failedPaths {
+	if m == nil {
+		return nil
+	}
+	return m.gone.Load()
+}
+
+// failing publishes the failures and wakes who follows them. Caller holds mu.
+func (m *MainRIB) failing() {
+	var f *failedPaths
+	if len(m.deadIf)+len(m.deadNb) > 0 {
+		f = &failedPaths{maps.Clone(m.deadIf), maps.Clone(m.deadNb)}
+	}
+	m.gone.Store(f)
+	if m.onFail != nil {
+		m.onFail()
+	}
 }
 
 // FailNeighbor says that a neighbor of an IGP is gone, or back, and switches the routes
@@ -57,6 +96,7 @@ func (m *MainRIB) FailNeighbor(ifindex int, a netip.Addr, dead bool) int {
 	} else {
 		delete(m.deadNb, k)
 	}
+	m.failing()
 	return m.switchover()
 }
 
@@ -129,14 +169,14 @@ func (m *MainRIB) resolves(r *Route) bool {
 // fibRoute is r as the kernel gets it: without what only the RIB needs, so that a new
 // backup or another neighbor with the same next hop writes nothing.
 func (r *Route) fibRoute() *Route {
-	if r == nil || r.Backup == nil && !r.guarded() && !slices.ContainsFunc(r.Alt, func(h PathNH) bool { return h.from != nil }) {
+	if r == nil || r.Backup == nil && !r.guarded() && r.end == "" && !slices.ContainsFunc(r.Alt, func(h PathNH) bool { return h.from != nil }) {
 		return r
 	}
 	cp := *r
-	cp.Backup, cp.from, cp.repair = nil, nil, false
+	cp.Backup, cp.from, cp.repair, cp.end = nil, nil, false, ""
 	cp.Alt = slices.Clone(r.Alt)
 	for i := range cp.Alt {
-		cp.Alt[i].from = nil
+		cp.Alt[i].from, cp.Alt[i].end = nil, ""
 	}
 	return &cp
 }
@@ -158,7 +198,7 @@ func (m *MainRIB) livePaths(r *Route) *Route {
 		return r
 	}
 	cp := *r
-	cp.NextHop, cp.Ifindex, cp.Labels, cp.Weight, cp.from, cp.Alt = live[0].Addr, live[0].Ifindex, live[0].Labels, live[0].Weight, live[0].from, live[1:]
+	cp.NextHop, cp.Ifindex, cp.Labels, cp.Weight, cp.from, cp.end, cp.Alt = live[0].Addr, live[0].Ifindex, live[0].Labels, live[0].Weight, live[0].from, live[0].end, live[1:]
 	return &cp
 }
 
@@ -178,6 +218,7 @@ func (m *MainRIB) FailLink(ifindex int, down bool) int {
 	} else {
 		delete(m.deadIf, ifindex)
 	}
+	m.failing()
 	return m.switchover()
 }
 

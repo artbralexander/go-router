@@ -16,9 +16,8 @@ package main
 // one more cheaply, so the distance computed for the neighbor is an upper bound. In every
 // inequality that bound stands on the smaller side, so a chosen alternate is loop-free.
 //
-// Remote alternates and TI-LFA find a repair where no neighbor is one, by tunneling to a
-// node further away. lfaRepair has the label stack for that, and lfaCalc.beyond is asked
-// when the neighbors have nothing.
+// TI-LFA (igp_tilfa.go) is asked first where it is configured: it repairs along the path
+// after convergence, also where no neighbor is an alternate. Its repair has segments.
 
 import (
 	"cmp"
@@ -73,7 +72,7 @@ func (h *lfaHeap) Pop() any {
 }
 
 // distances runs SPF rooted at from. skip, when set, leaves out edges: the topology after
-// a failure, for repairs beyond the neighbors.
+// a failure, for TI-LFA.
 func (g *lfaGraph) distances(from int, skip func(from, to int) bool) []uint64 {
 	d := make([]uint64, len(g.out))
 	for i := range d {
@@ -115,6 +114,7 @@ type lfaAdj struct {
 	onlink  bool
 	noCand  bool // "candidate disable", or the neighbor asks for no transit traffic
 	noProt  bool // "protection disable"
+	noTI    bool // no TI-LFA for routes over it
 }
 
 func (a *lfaAdj) addr(v6 bool) netip.Addr {
@@ -127,7 +127,9 @@ func (a *lfaAdj) addr(v6 bool) netip.Addr {
 // lfaRepair is a repair path and what it protects against.
 type lfaRepair struct {
 	adj    int
-	labels []uint32 // pushed on the way to a node beyond the neighbor; none for a neighbor
+	labels []uint32 // the segments of TI-LFA; none for a neighbor
+	segs   []string // the same in words
+	end    string   // the router the segments lead to, as srView names it
 	metric uint64
 	iface  bool // leaves through another interface
 	lan    bool // avoids the LAN of the primary next hop too
@@ -178,16 +180,18 @@ func (r lfaRepair) has(attr string) bool {
 }
 
 type lfaCalc struct {
-	g      *lfaGraph
-	self   int
-	adjs   []lfaAdj
-	ties   []lfaTie
-	dself  []uint64
-	dnbr   map[int][]uint64 // SPF per neighbor
-	beyond func(c *lfaCalc, ends []lfaEnd, prim []int) (lfaRepair, bool)
+	g     *lfaGraph
+	self  int
+	adjs  []lfaAdj
+	ties  []lfaTie
+	dself []uint64
+	dnbr  map[int][]uint64 // SPF per neighbor
+	ti    *tiCalc          // nil without TI-LFA
+	asked []lfaTie         // the configured ties
 }
 
 func newLFACalc(g *lfaGraph, self int, adjs []lfaAdj, ties []lfaTie) *lfaCalc {
+	asked := ties
 	if len(ties) == 0 {
 		ties = lfaDefaultTies
 	}
@@ -202,7 +206,7 @@ func newLFACalc(g *lfaGraph, self int, adjs []lfaAdj, ties []lfaTie) *lfaCalc {
 			a.noCand = a.noCand || !g.linked(a.node, a.lan) || !g.linked(a.lan, self)
 		}
 	}
-	c := &lfaCalc{g: g, self: self, adjs: adjs, ties: ties, dself: g.distances(self, nil), dnbr: map[int][]uint64{}}
+	c := &lfaCalc{g: g, self: self, adjs: adjs, ties: ties, asked: asked, dself: g.distances(self, nil), dnbr: map[int][]uint64{}}
 	for _, a := range adjs {
 		if c.dnbr[a.node] == nil {
 			c.dnbr[a.node] = g.distances(a.node, nil)
@@ -227,6 +231,11 @@ func (c *lfaCalc) repair(ends []lfaEnd, prim []int, v6 bool) (lfaRepair, bool) {
 	ds := lfaDist(c.dself, ends)
 	if ds == lfaInf || len(prim) == 0 {
 		return lfaRepair{}, false
+	}
+	if c.ti != nil {
+		if r, ok := c.ti.repair(ends, prim, v6, c.asked); ok {
+			return r, true
+		}
 	}
 	var cands []lfaRepair
 	for i, a := range c.adjs {
@@ -271,9 +280,6 @@ func (c *lfaCalc) repair(ends []lfaEnd, prim []int, v6 bool) (lfaRepair, bool) {
 		}
 	}
 	if len(cands) == 0 {
-		if c.beyond != nil {
-			return c.beyond(c, ends, prim)
-		}
 		return lfaRepair{}, false
 	}
 	return slices.MinFunc(cands, func(a, b lfaRepair) int {
@@ -305,10 +311,12 @@ type lfaView struct {
 	Repair    *lfaHop  `json:"repair,omitempty"`
 	ECMP      bool     `json:"repaired_by_other_paths,omitempty"`
 	Labels    []uint32 `json:"repair_labels,omitempty"`
+	Segments  []string `json:"repair_segments,omitempty"` // TI-LFA: routers, and links as FROM-TO
 	RepairVia string   `json:"repair_router,omitempty"`
 	RMetric   uint64   `json:"repair_metric,omitempty"`
 	Attrs     []string `json:"attributes,omitempty"`
 	Why       string   `json:"unprotected,omitempty"` // why there is no repair path
+	end       string   // see PathNH.end
 }
 
 // protect gives route r its repair path and says what it did. ends attach the prefix; via
@@ -343,15 +351,19 @@ func (c *lfaCalc) protect(r *Route, ends []lfaEnd, name func(ifindex int) string
 		return v
 	}
 	a := &c.adjs[rp.adj]
-	h := PathNH{Addr: a.addr(v6), Ifindex: a.ifindex, Labels: rp.labels}
+	h := PathNH{Addr: a.addr(v6), Ifindex: a.ifindex}
+	if len(rp.labels) > 0 { // to a neighbor the packet goes with the label that neighbor expects
+		h.Labels, h.end = rp.labels, rp.end
+	}
 	if permits != nil && !permits(h) {
 		v.Why = "distribute-list"
 		return v
 	}
 	b := *r
-	b.NextHop, b.Ifindex, b.Labels, b.Alt, b.Onlink, b.Metric = h.Addr, h.Ifindex, h.Labels, nil, a.onlink, uint32(min(rp.metric, uint64(^uint32(0))))
+	b.NextHop, b.Ifindex, b.Labels, b.end, b.Alt, b.Onlink, b.Metric = h.Addr, h.Ifindex, h.Labels, h.end, nil, a.onlink, uint32(min(rp.metric, uint64(^uint32(0))))
 	r.Backup = &b
 	rh := hop(h)
 	v.Repair, v.RepairVia, v.RMetric, v.Labels, v.Attrs = &rh, c.g.names[a.node], rp.metric, rp.labels, rp.attrs()
+	v.Segments, v.end = rp.segs, h.end
 	return v
 }

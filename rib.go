@@ -55,7 +55,8 @@ type Route struct {
 	// neighbor that sent the route, set with "bgp additional-paths install" only.
 	Backup *Route `json:"backup,omitempty"`
 	from   *Peer
-	repair bool // an IGP route under fast-reroute: paths over a failed link or neighbor are left out (igp_lfa.go)
+	end    string // see PathNH.end
+	repair bool   // an IGP route under fast-reroute: paths over a failed link or neighbor are left out (igp_lfa.go)
 
 	via     []ribKey       // a route through another table: what it stands on there (rib_resolve.go)
 	wgPeer  netip.Addr     // signed site owning this prefix on the WireGuard device
@@ -73,11 +74,14 @@ type PathNH struct {
 	Labels  []uint32   `json:"labels,omitempty"`    // MPLS labels pushed on this path
 	Weight  uint8      `json:"weight,omitempty"`    // share of the traffic (1-255, 0 means 1)
 	from    *Peer      // see Route.from
+	// end: Labels are the segments of a TI-LFA repair, which lead to this router. The
+	// label it expects for the prefix goes under them when the path is used (repairLabels).
+	end string
 }
 
 // paths lists every path of the route, the primary first.
 func (r *Route) paths() []PathNH {
-	return append([]PathNH{{Addr: r.NextHop, Ifindex: r.Ifindex, Labels: r.Labels, Weight: r.Weight, from: r.from}}, r.Alt...)
+	return append([]PathNH{{Addr: r.NextHop, Ifindex: r.Ifindex, Labels: r.Labels, Weight: r.Weight, from: r.from, end: r.end}}, r.Alt...)
 }
 
 // RIBEntry is one candidate route as shown by "show ip route": every
@@ -102,9 +106,9 @@ func (r *Route) same(o *Route) bool {
 		r.wgPeer == o.wgPeer && r.Encap == o.Encap && r.Onlink == o.Onlink && r.VNI == o.VNI && slices.Equal(r.Labels, o.Labels) &&
 		r.Type == o.Type && r.Weight == o.Weight && r.Tag == o.Tag && r.Name == o.Name && r.LeakFrom == o.LeakFrom &&
 		r.lu == o.lu && r.overlay == o.overlay && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
-		r.from == o.from && r.repair == o.repair && (r.Backup == nil) == (o.Backup == nil) && (r.Backup == nil || r.Backup.same(o.Backup)) &&
+		r.from == o.from && r.end == o.end && r.repair == o.repair && (r.Backup == nil) == (o.Backup == nil) && (r.Backup == nil || r.Backup.same(o.Backup)) &&
 		slices.EqualFunc(r.Alt, o.Alt, func(a, b PathNH) bool {
-			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight && a.from == b.from
+			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight && a.from == b.from && a.end == b.end
 		})
 }
 
@@ -163,7 +167,8 @@ type MainRIB struct {
 	// labeler is LDP's answer to "which label does the neighbor at nexthop want
 	// for fec" (see label.go). It is called with mu held, so it must not lock.
 	labeler func(fec netip.Prefix, nexthop netip.Addr) (uint32, bool)
-	srl     srLabelers // LDP's and segment routing's, which labeler combines (sr_rib.go)
+	srEnd   func(p netip.Prefix, node string) (uint32, bool) // the label the router at the end of a repair wants for p
+	srl     srLabelers                                       // LDP's and segment routing's, which labeler combines (sr_rib.go)
 
 	// backup next hops (rib_pic.go): links known to be down, how many selected routes
 	// have a backup, and, in a VRF, whether the default table reaches a remote PE (it
@@ -171,6 +176,8 @@ type MainRIB struct {
 	deadIf map[int]bool
 	npic   int
 	deadNb map[PathKey]bool // IGP neighbors BFD reported gone (FailNeighbor)
+	gone   atomic.Pointer[failedPaths]
+	onFail func()
 	reach  func(pe netip.Addr, mpls bool) bool
 
 	replaced  map[netip.Prefix][]*Route // see noteReplaced (fib_late.go)
@@ -536,6 +543,11 @@ func (m *MainRIB) All() []RIBEntry {
 			re.BackupActive = re.Selected && r.Backup != nil && m.active(r) != r
 			if re.FIB && r.Encap == "" && e.inst != nil && !re.BackupActive {
 				re.Labels, re.Alt = pushedLabels(r, e.inst)
+			}
+			if r.Backup != nil && r.Backup.end != "" { // show the whole stack
+				b := *r.Backup
+				h, _ := m.repairLabels(p, b.paths()[0])
+				b.Labels, re.Backup = h.Labels, &b
 			}
 			out = append(out, re)
 		}

@@ -96,6 +96,18 @@ func (s *SR) label(fec netip.Prefix, nh netip.Addr) (uint32, bool) {
 	return v, ok
 }
 
+// pushes reports whether this router can put SIDs on packets.
+func (s *SR) pushes() bool { return s.current() != nil && !s.noPush.Load() }
+
+// endLabel is the label router node expects for a prefix; it takes no lock.
+func (s *SR) endLabel(p netip.Prefix, node string) (uint32, bool) {
+	u, ok := s.res.Load().used[p]
+	if !ok {
+		return 0, false
+	}
+	return u.v.outNode(p, u.pr, u.i, u.mapped, node)
+}
+
 // current returns the parameters in force, or nil while segment routing cannot run.
 // A nil *SR (an IGP in a VRF, or in a test) has none.
 func (s *SR) current() *srParams {
@@ -319,14 +331,16 @@ func (s *SR) Run(ctx context.Context) error {
 	known := map[string]bool{} // the clients that have seen toldParams
 	on := false
 	var prefer [2]bool
+	s.mrib.OnFailure(s.kick)
 	for {
+		dead := s.mrib.failures() // before s.mu: what fails later kicks again
 		s.mu.Lock()
 		if s.conf != nil && len(s.waiting)+len(s.waitLocal) > 0 && s.takeBlocks() {
 			s.recompute()
 		}
 		s.expireAdjs(time.Now())
 		res, ps := s.res.Load(), s.params.Load()
-		s.syncLFIB(res.lfib)
+		s.syncLFIB(res.repaired(dead))
 		var tell []func()
 		if ps != toldParams {
 			known, toldParams = map[string]bool{}, ps
@@ -352,9 +366,9 @@ func (s *SR) Run(ctx context.Context) error {
 		if active != on || active && want != prefer {
 			on, prefer = active, want
 			if on {
-				s.mrib.SetSRLabeler(s.label, prefer)
+				s.mrib.SetSRLabeler(s.label, s.endLabel, prefer)
 			} else {
-				s.mrib.SetSRLabeler(nil, prefer)
+				s.mrib.SetSRLabeler(nil, nil, prefer)
 			}
 			told = nil
 		}
@@ -400,7 +414,7 @@ func (s *SR) finish() {
 	}
 	s.syncLFIB(nil)
 	s.mu.Unlock()
-	s.mrib.SetSRLabeler(nil, [2]bool{})
+	s.mrib.SetSRLabeler(nil, nil, [2]bool{})
 	if !grExiting.Load() {
 		s.mrib.Relabel()
 	}

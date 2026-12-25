@@ -306,7 +306,7 @@ func (n *isisSRNode) read(t tlv, mt uint16) {
 			for _, x := range parseTLVs(v[11 : 11+int(v[10])]) {
 				if x.t == isisSubAdjSID || x.t == isisSubLANAdj {
 					if a, ok := decodeISISAdjSID(x.t, x.v); ok {
-						l.Labels = append(l.Labels, a.Label)
+						l.Labels, l.sids = append(l.Labels, a.Label), append(l.sids, a)
 					}
 				}
 			}
@@ -394,6 +394,56 @@ func (s *ISIS) srRead(n *isisSRNode, l *isisLSP) {
 	}
 }
 
+// tiTopo gives TI-LFA (igp_tilfa.go) the SIDs of a level's routers in one topology.
+func (s *ISIS) tiTopo(lv *isisLevel, a *lfaArea, mt uint16) *tiTopo {
+	if lv.sr == nil || !s.sr.pushes() {
+		return nil
+	}
+	t := newTITopo(len(a.idx))
+	byID := map[string]int{}
+	for k, i := range a.idx {
+		n := k.(isisNode)
+		t.ids[i], t.lan[i] = isisNodeName(n), n[6] != 0
+		byID[t.ids[i]] = i
+	}
+	sids := [2]*tiSIDs{newTISIDs(), newTISIDs()}
+	for k, i := range a.idx {
+		r := lv.sr.nodes[k.(isisNode).sys()]
+		if t.lan[i] || r == nil {
+			continue
+		}
+		t.srgb[i] = r.info.SRGB
+		for _, l := range r.links {
+			to, ok := byID[l.To]
+			if !ok || l.Topology != mt {
+				continue
+			}
+			for _, x := range l.sids {
+				ad := tiAdj{to: to, lan: -1, cost: l.Metric, label: x.Label, v6: x.V6, backup: x.Backup}
+				if t.lan[to] {
+					if ad.lan = to; !x.LAN {
+						continue
+					}
+					if ad.to, ok = byID[x.Nbr.String()]; !ok {
+						continue
+					}
+				}
+				t.adjs[i] = append(t.adjs[i], ad)
+			}
+		}
+		for p, l := range r.sids {
+			v6 := p.Addr().Is6()
+			if j := slices.IndexFunc(l, func(x srPrefixSID) bool { return x.Algo == 0 && !x.Absolute }); j >= 0 && v6 == (mt == mtIPv6) || j >= 0 && !s.multiTopology() {
+				sids[famIndex(v6)].add(i, p.String(), l[j].Index, l[j].Node && !l[j].Readv && p.IsSingleIP())
+			}
+		}
+	}
+	for f := range sids {
+		sids[f].into(t.sid[f])
+	}
+	return t
+}
+
 // srLevel reads the level's LSPs after an SPF run and picks the SID of each prefix. A
 // change of what is passed on to the other level originates that level's LSP again.
 func (s *ISIS) srLevel(lv *isisLevel) {
@@ -470,8 +520,9 @@ func (s *ISIS) srAdverts(lv *isisLevel, p netip.Prefix) []srAdvert {
 // ---------------------------------------------------------------- the view
 
 // srPublish hands the SR manager what this instance knows, before the routes go to the
-// RIB. merged are those routes.
-func (s *ISIS) srPublish(merged map[netip.Prefix]*Route) {
+// RIB: routes. merged are the same but for those that wait on their repair path
+// (igp_microloop.go); it tells the level a prefix belongs to.
+func (s *ISIS) srPublish(merged, routes map[netip.Prefix]*Route) {
 	if s.sr == nil {
 		return
 	}
@@ -553,7 +604,9 @@ func (s *ISIS) srPublish(merged map[netip.Prefix]*Route) {
 		if lv == nil || lv.sr == nil {
 			continue
 		}
+		r = routes[p]
 		pr := &srPrefix{Paths: r.paths(), Adverts: s.srAdverts(lv, p)}
+		pr.guard(r)
 		if len(v.Mapping) > 0 {
 			for id, n := range lv.sr.nodes {
 				if n.owns[p] {

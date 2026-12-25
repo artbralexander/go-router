@@ -348,6 +348,7 @@ func (o *OSPF) runPending() {
 		o.originateAll()
 		o.thr.origDone(o.cfg.LSAThrottle, o.dirty)
 	}
+	o.spfDirty = o.spfDirty || o.hold.due(now) // igp_microloop.go
 	if o.spfDirty && o.thr.spfReady(o.cfg.SPFThrottle, now) {
 		o.spfDirty = false
 		o.spf()
@@ -391,6 +392,7 @@ func (o *OSPF6) runPending() {
 		o.originateAll()
 		o.thr.origDone(o.cfg.LSAThrottle, o.dirty)
 	}
+	o.spfDirty = o.spfDirty || o.hold.due(now) // igp_microloop.go
 	if o.spfDirty && o.thr.spfReady(o.cfg.SPFThrottle, now) {
 		o.spfDirty = false
 		o.spf()

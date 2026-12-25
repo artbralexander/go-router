@@ -22,6 +22,7 @@ import (
 // ============================================================================
 
 type OSPF6 struct {
+	hold     frrHold          // igp_microloop.go
 	lfa      *lfaResult       // fast-reroute, of the last SPF run (igp_lfa_proto.go)
 	xlat     map[lsa6Key]bool // type 5 LSAs this router makes from type 7 ones
 	xlatASBR bool             // it translates something, so it is an ASBR

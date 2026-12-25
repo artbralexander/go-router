@@ -121,7 +121,7 @@ func lfaRun(as []*lfaArea, routes map[netip.Prefix]*Route, ends func(p netip.Pre
 // ---- OSPFv2
 
 func (o *OSPF) fastReroute(tbl map[netip.Prefix]*areaRoute, routes map[netip.Prefix]*Route) {
-	o.lfa = nil
+	o.lfa, o.srs.lfa = nil, nil
 	f := o.cfg.FastReroute
 	if f == nil || len(f.Areas) == 0 {
 		return
@@ -204,7 +204,7 @@ func (o *OSPF) lfaArea(a *ospfArea) *lfaArea {
 					continue
 				}
 				adjs = append(adjs, lfaAdj{node: m, cost: uint32(lk.Metric), ifindex: i.ifc.Index, lan: lan, v4: nb.addr,
-					onlink: nhOnlink([]ospfNH{{nb.addr, i}}), noCand: i.cfg.NoCandidate, noProt: i.cfg.NoProtection})
+					onlink: nhOnlink([]ospfNH{{nb.addr, i}}), noCand: i.cfg.NoCandidate, noProt: i.cfg.NoProtection, noTI: i.cfg.NoTILFA})
 			}
 		}
 		stub[n] = transit && all
@@ -213,6 +213,12 @@ func (o *OSPF) lfaArea(a *ospfArea) *lfaArea {
 		adjs[i].noCand = adjs[i].noCand || stub[adjs[i].node]
 	}
 	x.calc = newLFACalc(g, self, adjs, o.cfg.FastReroute.ties(""))
+	if o.cfg.FastReroute.tiArea(a.id) && o.srOn() != nil && o.sr.pushes() {
+		if o.srs.lfa == nil {
+			o.srs.lfa = o.srReadLSDB()
+		}
+		x.calc.useTI(o.tiTopo(a, x, o.srs.lfa), 0)
+	}
 	return x
 }
 
@@ -388,10 +394,13 @@ func (s *ISIS) fastReroute(lv *isisLevel, mt uint16, nodes map[isisNode]*isisNod
 			}
 			nh := s.nhVia(ad, c)
 			adjs = append(adjs, lfaAdj{node: i, cost: s.topoMetric(c, mt), ifindex: c.ifc.Index, lan: lan, v4: nh.v4, v6: nh.v6,
-				noCand: fr.NoCandidate || g.noTransit[i], noProt: fr.NoProtection})
+				noCand: fr.NoCandidate || g.noTransit[i], noProt: fr.NoProtection, noTI: fr.NoTILFA})
 		}
 	}
 	a.calc = newLFACalc(g, a.idx[root], adjs, f.ties(level))
+	if ti := f.TILFA[level]; ti != nil {
+		a.calc.useTI(s.tiTopo(lv, a, mt), uint64(ti.MaxMetric))
+	}
 	name := func(ifindex int) string {
 		for _, c := range s.circuits {
 			if c.ifc.Index == ifindex {

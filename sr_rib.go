@@ -34,11 +34,12 @@ func (l srLabelers) compose() rlabeler {
 	}
 }
 
-// SetSRLabeler installs segment routing's label lookup, or removes it (nil). As
+// SetSRLabeler installs segment routing's label lookup, or removes it (nil); end is the
+// lookup for the router at the end of a TI-LFA repair. As
 // SetLabeler's, it is called with the RIB locked and must not block.
-func (m *MainRIB) SetSRLabeler(f rlabeler, prefer [2]bool) {
+func (m *MainRIB) SetSRLabeler(f rlabeler, end func(netip.Prefix, string) (uint32, bool), prefer [2]bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.srl.sr, m.srl.prefer = f, prefer
+	m.srl.sr, m.srl.prefer, m.srEnd = f, prefer, end
 	m.labeler = m.srl.compose()
 }
