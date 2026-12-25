@@ -969,6 +969,9 @@ func TestCLIEVPNMultihoming(t *testing.T) {
 	r, r1 := r2, r
 	wantLines(t, cliRun(t, c, out, "show evpn es detail"), "Single-active: only", "algorithm lowest-preference, preference 9, non-revertive, access-driven; single-active",
 		"Warning: redundancy differs: 10.0.0.2 is all-active", "the port is blocked in both directions")
+	r.nodes[vA].e.mh.watch = func(now time.Time) leaseEnd { return leaseEnd{now.Add(time.Hour), "BGP hold time of 192.0.2.1"} }
+	r.nodes[vA].e.mh.renew(time.Now())
+	wantLines(t, cliRun(t, c, out, "show evpn es detail"), "If this daemon stood still, its ports would stop forwarding for the segments in 59m59.", "(BGP hold time of 192.0.2.1)")
 	r = r1
 	node = vC
 	wantLines(t, cliRun(t, c, out, "show evpn l2-nh"), vA+", "+vB, "per flow")
