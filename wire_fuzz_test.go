@@ -114,6 +114,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"acme chain":           {pemOf([]byte{0x30, 3, 2, 1, 0})},
 		"ip sla control":       {slaTestRequest().pack()},
 		"ip sla responder":     {slaTestRequest().pack(), packSLAMeasure(slaMeasure{Sent: 1, Seq: 1}, 124)},
+		"twamp":                twampSeeds(),
 		"ip sla measurement":   {packSLAMeasure(slaMeasure{Sent: 1, Seq: 1}, 124)},
 		"icmp timestamp reply": {append([]byte{14, 0}, icmpTimestamp(1, 2, 3)[2:]...)},
 		"eap":                  {eapPacket{Code: eapResponse, ID: 1, Type: eapIdentity, Data: []byte("user")}.encode()},

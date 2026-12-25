@@ -28,7 +28,10 @@ type SLAOptions struct {
 	RequestSize     int    `json:"request_data_size,omitempty"`
 	TOS             int    `json:"tos,omitempty"` // IPv4 TOS or IPv6 traffic class
 	VerifyData      bool   `json:"verify_data,omitempty"`
-	Tag             string `json:"tag,omitempty"`
+	// Stateless: a twamp-light reflector that returns the sender's sequence numbers, so
+	// that nothing is known about the direction of a loss
+	Stateless bool   `json:"stateless_reflector,omitempty"`
+	Tag       string `json:"tag,omitempty"`
 	// HoursKept is how many hours the aggregated statistics go back (0: 2)
 	HoursKept int `json:"hours_of_statistics_kept,omitempty"`
 	// LivesKept turns the history on (0: off); BucketsKept is its length (0: 15) and
@@ -86,8 +89,10 @@ const (
 	slaMaxPackets      = 60000
 )
 
-func (s IPSLAConfig) isJitter() bool { return s.Type == "udp-jitter" || s.Type == "icmp-jitter" }
-func (s IPSLAConfig) isUDP() bool    { return s.Type == "udp-jitter" || s.Type == "udp-echo" }
+func (s IPSLAConfig) isJitter() bool {
+	return s.Type == "udp-jitter" || s.Type == "icmp-jitter" || s.isTWAMP()
+}
+func (s IPSLAConfig) isUDP() bool { return s.Type == "udp-jitter" || s.Type == "udp-echo" }
 
 func (s IPSLAConfig) packets() int {
 	switch {
@@ -124,6 +129,12 @@ func (s IPSLAConfig) size() int {
 	if s.isUDP() {
 		n = max(n, slaMeasureMin)
 	}
+	switch s.Type { // the payload of the UDP packets (twamp_msg.go)
+	case "twamp":
+		n = max(n, stampLen)
+	case "twamp-light":
+		n = stampPad(n)
+	}
 	return n
 }
 
@@ -135,7 +146,7 @@ func (s IPSLAConfig) stream() time.Duration {
 // probeTime is the longest an operation may take: the control exchange, the packets, and
 // waiting for the last answer.
 func (s IPSLAConfig) probeTime() time.Duration {
-	if s.isUDP() && !s.NoControl {
+	if s.isUDP() && !s.NoControl || s.Type == "twamp" {
 		return s.stream() + 2*s.timeout()
 	}
 	return s.stream() + s.timeout()
@@ -156,7 +167,11 @@ func (o SLAOptions) buckets() int { return orInt(o.BucketsKept, slaDefaultBucket
 func (s IPSLAConfig) checkType(where string) (v6 bool, err error) {
 	family := s.Target
 	switch s.Type {
-	case "udp-echo", "udp-jitter":
+	case "twamp":
+		if s.Port < 0 || s.Port > 65535 {
+			return false, fmt.Errorf("%s: control-port must be 1-65535", where)
+		}
+	case "udp-echo", "udp-jitter", "twamp-light":
 		if s.Port < 1 || s.Port > 65535 {
 			return false, fmt.Errorf("%s: %s needs a port 1-65535", where, s.Type)
 		}
@@ -195,14 +210,15 @@ func (s IPSLAConfig) checkOptions(where string) error {
 	}
 	udp := []string{"udp-echo", "udp-jitter"}
 	for _, e := range []error{
-		only(s.SourcePort != 0, "source-port", "udp-echo", "udp-jitter", "dns"),
+		only(s.SourcePort != 0, "source-port", "udp-echo", "udp-jitter", "dns", "twamp", "twamp-light"),
+		only(s.Stateless, "reflector-mode stateless", "twamp-light"),
 		only(s.NoControl, "control disable", udp...),
-		only(s.NumPackets != 0 || s.Interval != 0, "num-packets and interval", "udp-jitter", "icmp-jitter"),
+		only(s.NumPackets != 0 || s.Interval != 0, "num-packets and interval", "udp-jitter", "icmp-jitter", "twamp", "twamp-light"),
 		only(s.Codec != "" || s.AdvantageFactor != 0, "codec", "udp-jitter"),
 		only(s.NameServer != "", "name-server", "dns"),
-		only(s.RequestSize != 0, "request-data-size", "icmp-echo", "udp-echo", "udp-jitter", "path-echo"),
+		only(s.RequestSize != 0, "request-data-size", "icmp-echo", "udp-echo", "udp-jitter", "path-echo", "twamp", "twamp-light"),
 		only(s.VerifyData, "verify-data", "icmp-echo", "udp-echo", "udp-jitter"),
-		only(s.TOS != 0, "tos", "icmp-echo", "udp-echo", "udp-jitter", "icmp-jitter", "path-echo", "tcp-connect"),
+		only(s.TOS != 0, "tos", "icmp-echo", "udp-echo", "udp-jitter", "icmp-jitter", "path-echo", "tcp-connect", "twamp", "twamp-light"),
 	} {
 		if e != nil {
 			return e

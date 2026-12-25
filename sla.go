@@ -47,6 +47,10 @@ func runSLAProbe(ctx context.Context, c IPSLAConfig) slaResult {
 		return pathEchoProbe(ctx, c)
 	case "dns":
 		return dnsProbe(ctx, c)
+	case "twamp": // twamp_client.go
+		return twampProbe(ctx, c)
+	case "twamp-light":
+		return twampLightProbe(ctx, c)
 	}
 	return slaResult{code: slaError, err: "unknown operation " + c.Type}
 }

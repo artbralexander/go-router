@@ -1224,6 +1224,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 
 	add(r.svcVRFUnit()) // before the services it guards (svc_vrf.go)
 	add(r.slaResponderUnit())
+	add(r.twampUnit())   // TWAMP server and reflector (twamp_unit.go)
 	add(r.lispUnit())    // router lisp (lisp_run.go)
 	add(r.portMapUnit()) // NAT: after the firewall, whose sets it fills (portmap_run.go)
 
