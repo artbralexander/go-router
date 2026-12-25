@@ -7,7 +7,7 @@
 # SCRIPT=portsec.sh runs another single-router lab of lab/ the same way (port security
 # needs the nftables bridge family, which the WSL2 kernel lacks too); so do qos-more.sh and
 # nat/outside-inside.sh, to test them with this kernel, l2tp.sh (L2TPv3) and
-# kernel/gotests.sh (the Go tests that need a kernel).
+# kernel/gotests.sh (the Go tests that need a kernel; RUN=PATTERN for some of them).
 set -eu
 export MSYS_NO_PATHCONV=1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -33,6 +33,7 @@ disk=16M
 if [ "$script" = kernel/gotests.sh ]; then
   docker run --rm -v "$root:/src:ro" -v "$work/files:/o" -w /src -e CGO_ENABLED=0 golang:1.24-alpine \
     go test -c -o /o/bgprouter.test .
+  echo "${RUN:-}" > "$work/files/run.txt"
   disk=160M
 fi
 cat > "$work/files/run.sh" <<'Y'
