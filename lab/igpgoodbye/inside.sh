@@ -58,7 +58,7 @@ router() { # LAB
       case $lab in
       ospf-*) echo " ip ospf 1 area 0.0.0.0"; echo " ip ospf network $net"; echo " ip ospf cost 10" ;;
       ospf6-*) echo " ipv6 ospf 1 area 0.0.0.0"; echo " ipv6 ospf network $net"; echo " ipv6 ospf cost 10" ;;
-      isis-*) echo " ip router isis"; [ $net = point-to-point ] && echo " isis network point-to-point" ;;
+      isis-*) echo " ip router isis"; echo " isis network $net" ;;
       esac
     done
     case $lab in
@@ -67,7 +67,7 @@ router() { # LAB
     isis-*) echo "router isis"; echo " net 49.0001.0000.0000.0003.00"; echo " is-type level-2-only" ;;
     esac
   } >"/tmp/$n.cfg"
-  h "$n" bgprouter -config "/tmp/$n.cfg" >"/tmp/$n.log" 2>&1 &
+  ip netns exec "$n" bgprouter -config "/tmp/$n.cfg" >"/tmp/$n.log" 2>&1 &
   echo $! >"/run/$n/pid"
 }
 
@@ -94,14 +94,14 @@ sleep 35 # the back-off timers of the first exchange, and FRR's lsp-gen-interval
 
 section "bgprouter stops"
 for l in $labs; do
-  h "$l-fa" ping -D -n -i 0.02 -W 1 -I "$(src $l)" "$(dst $l)" >"/tmp/$l.ping" 2>&1 &
+  ip netns exec "$l-fa" ping -D -n -i 0.02 -W 1 -I "$(src $l)" "$(dst $l)" >"/tmp/$l.ping" 2>&1 &
   echo $! >"/run/$l.ping"
 done
 sleep 2
 for l in $labs; do kill -TERM "$(cat "/run/$l-go/pid")"; done
 for l in $labs; do wait_for 70 "$l: the other way" bash -c "over $l eth1 && back $l eth1"; done
 sleep 2
-for l in $labs; do kill -INT "$(cat "/run/$l.ping")"; done
+for l in $labs; do kill -TERM "$(cat "/run/$l.ping")"; done
 sleep 1
 for l in $labs; do
   gap=$(sed -n 's/^\[\([0-9.]*\)\] .*bytes from.*/\1/p' "/tmp/$l.ping" | awk 'NR > 1 && $1 - p > g { g = $1 - p } { p = $1 } END { printf "%.2f", NR > 100 ? g : 999 }')
