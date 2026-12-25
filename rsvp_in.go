@@ -157,9 +157,8 @@ func (e *rsvpEngine) inPath(now time.Time, i *rsvpIface, m *rsvpMsg) {
 	l.Prev, l.PrevLIH, l.hasERO = m.Hop.Addr, m.Hop.LIH, m.HasERO
 	if !moved && l.upSender == nil {
 		l.InIface = i.Name
-		if l.eroIn = m.ERO; true {
-			l.Attr, l.Rate, l.rroIn, l.record, l.fastRR, l.unknown = attr, m.Rate, m.RRO, m.HasRRO, m.FastRR, m.Unknown
-		}
+		l.eroIn = m.ERO
+		l.Attr, l.Rate, l.rroIn, l.record, l.fastRR, l.unknown, l.ads = attr, m.Rate, m.RRO, m.HasRRO, m.FastRR, m.Unknown, m.Ads
 	} else {
 		ero, down = false, false // what follows is the same path
 		snd := *m.Sender

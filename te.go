@@ -74,6 +74,7 @@ type teLinkState struct {
 	Prefix netip.Prefix // the primary address with its length
 	Up     bool
 	Mbps   int // 0: not known
+	MTU    int
 }
 
 // teConf is the configuration as the manager needs it (compileTE).
@@ -240,7 +241,7 @@ func (t *TE) pollLinks(now time.Time) {
 			if !s.Prefix.IsValid() || !s.Prefix.Addr().Is4() || s.Prefix.IsSingleIP() {
 				continue // unnumbered: an explicit route cannot name it
 			}
-			ifs = append(ifs, rsvpIface{Name: i.Name, Index: s.Index, Prefix: s.Prefix, Up: s.Up, Bytes: i.reservable(s), FlowMax: uint64(i.FlowMax) * 125})
+			ifs = append(ifs, rsvpIface{Name: i.Name, Index: s.Index, Prefix: s.Prefix, Up: s.Up, Bytes: i.reservable(s), FlowMax: uint64(i.FlowMax) * 125, MTU: s.MTU})
 		}
 		for _, x := range t.conf.Tunnels {
 			links[x.Name] = t.link(x.Name)

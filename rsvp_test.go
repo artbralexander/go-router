@@ -744,7 +744,7 @@ func rsvpExamples() []*rsvpMsg {
 	hop := &rsvpHop{ip("10.0.0.1"), 5}
 	return []*rsvpMsg{{Type: rsvpPath, TTL: 64, Session: s, HasSession: true, Hop: hop, RefreshMS: 30000, LabelReq: 0x800, HasERO: true,
 		ERO: []rsvpERO{{Prefix: pfx("10.0.0.2/32")}, {Prefix: pfx("192.0.2.4/32"), Loose: true}}, HasRRO: true, RRO: []rsvpRR{{Addr: ip("10.0.0.1")}},
-		Attr: &rsvpAttr{Setup: 5, Hold: 4, Flags: rsvpAttrSE | rsvpAttrProtect, Name: "Tunnel7", HasAffinity: true, ExclAny: 1, InclAny: 2, InclAll: 4}, FastRR: true,
+		Attr: &rsvpAttr{Setup: 5, Hold: 4, Flags: rsvpAttrSE | rsvpAttrProtect, Name: "Tunnel7", HasAffinity: true, ExclAny: 1, InclAny: 2, InclAll: 4}, FastRR: true, Ads: &rsvpAds{3, 125000, 0, 9000},
 		Sender: &snd, Rate: 125000, HasRate: true, ID: &rsvpMsgID{1, 77, 9}, Unknown: [][]byte{{0, 8, 0xd0, 1, 1, 2, 3, 4}}},
 		{Type: rsvpResv, Session: s, HasSession: true, Hop: hop, RefreshMS: 30000, Style: rsvpStyleSE, Rate: 125000, HasRate: true,
 			Flows: []rsvpFlow{{Sender: snd, Label: 17, RRO: []rsvpRR{{Addr: ip("10.0.0.2"), Flags: 1}, {IsLab: true, Flags: 1, Label: 17}}}, {Sender: rsvpSender{snd.Addr, 4}, Label: 3}}},

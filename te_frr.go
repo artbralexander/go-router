@@ -116,6 +116,7 @@ func (e *rsvpEngine) sendRepairPath(l *rsvpLSP) {
 	a := l.Attr
 	m := &rsvpMsg{Type: rsvpPath, Session: l.Session, HasSession: true, RefreshMS: uint32(e.conf.Refresh / time.Millisecond), LabelReq: rsvpEtherIPv4,
 		HasERO: true, ERO: l.EROOut, Attr: &a, FastRR: l.fastRR, Rate: l.Rate, HasRate: true, Unknown: l.unknown}
+	m.Ads = l.ads.through(e.ifs[l.Backup.Iface])
 	if l.record {
 		m.HasRRO, m.RRO = true, append([]rsvpRR{{Addr: l.Backup.Src}}, l.rroIn...)
 	}

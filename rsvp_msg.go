@@ -157,6 +157,7 @@ type rsvpMsg struct {
 	Sender     *rsvpSender
 	Rate       uint64 // bytes per second: SENDER_TSPEC or FLOWSPEC
 	HasRate    bool
+	Ads        *rsvpAds
 	Flows      []rsvpFlow
 	ID         *rsvpMsgID
 	Acks       []rsvpMsgID // also NACKs: rsvpNack in Flags
@@ -164,6 +165,59 @@ type rsvpMsg struct {
 	Hello      *rsvpHelloObj
 	Unknown    [][]byte // whole objects to pass on (class 11xxxxxx)
 	BadClass   uint16   // an object that must be refused: class and type
+}
+
+// rsvpAds is the ADSPEC of a Path (RFC 2210 section 3.3): what the path offers, updated by
+// every router. Nothing here uses it, but some routers refuse a Path without one.
+type rsvpAds struct {
+	Hops    uint32
+	BW      uint64 // bytes per second, the least on the way
+	Latency uint32 // microseconds
+	MTU     uint32
+}
+
+// through is what goes out on an interface, for the first router (nil) and any other.
+func (a *rsvpAds) through(i *rsvpIface) *rsvpAds {
+	bw, mtu := uint64(0), uint32(1500)
+	if i != nil {
+		bw = i.Bytes
+		if i.MTU > 0 {
+			mtu = uint32(i.MTU)
+		}
+	}
+	if a == nil {
+		return &rsvpAds{1, bw, 0, mtu}
+	}
+	return &rsvpAds{a.Hops + 1, min(a.BW, bw), a.Latency, min(a.MTU, mtu)}
+}
+
+func (a *rsvpAds) encode() []byte {
+	b := []byte{0, 0, 0, 10, 1, 0, 0, 8, 4, 0, 0, 1} // general parameters: 8 words
+	b = append(append(b, be32(a.Hops)...), 6, 0, 0, 1)
+	b = append(append(b, be32(teFloat(a.BW))...), 8, 0, 0, 1)
+	b = append(append(b, be32(a.Latency)...), 10, 0, 0, 1)
+	return append(append(b, be32(a.MTU)...), 5, 0, 0, 0) // controlled load, nothing to say
+}
+
+func decodeRSVPAds(v []byte) *rsvpAds {
+	a := &rsvpAds{MTU: 1500}
+	if len(v) < 8 || v[4] != 1 {
+		return nil
+	}
+	for v = v[8:min(len(v), 8+4*int(binary.BigEndian.Uint16(v[6:])))]; len(v) >= 8 && v[3] == 1; v = v[8:] {
+		x := binary.BigEndian.Uint32(v[4:])
+		switch v[0] {
+		case 4:
+			a.Hops = min(x, 1<<16)
+		case 6:
+			a.BW = teUnfloat(v[4:])
+		case 8:
+			a.Latency = x
+		case 10:
+			a.MTU = x
+		}
+	}
+	return a
 }
 
 const rsvpNack = 0x80 // in Flags of an entry of Acks: not a bit of the wire
@@ -286,6 +340,9 @@ func (m *rsvpMsg) encode() []byte {
 		b = sender(b, 11, *m.Sender)
 		if m.HasRate {
 			b = rsvpObj(b, 12, 2, rsvpSpec(1, m.Rate))
+		}
+		if m.Ads != nil {
+			b = rsvpObj(b, 13, 2, m.Ads.encode())
 		}
 		if m.HasRRO {
 			b = rsvpObj(b, 21, 1, rsvpRoute(m.RRO))
@@ -526,9 +583,11 @@ func (m *rsvpMsg) object(o []byte) error {
 		}
 		a.Setup, a.Hold, a.Flags, a.Name = v[0], v[1], v[2], printable(string(v[4:4+int(v[3])]))
 		m.Attr = a
+	case 13<<8 | 2:
+		m.Ads = decodeRSVPAds(v)
 	default:
 		switch class {
-		case 4, 13, 14, 15: // integrity (none configured), ADSPEC, policy data, confirmation
+		case 4, 13, 14, 15: // integrity (none configured), another ADSPEC, policy data, confirmation
 			return nil
 		}
 		switch {

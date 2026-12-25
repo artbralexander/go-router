@@ -11,7 +11,7 @@ func teKernelLink(name string) teLinkState {
 	if err != nil {
 		return teLinkState{}
 	}
-	s := teLinkState{Index: i.Index, Up: i.Flags&net.FlagUp != 0 && i.Flags&net.FlagRunning != 0, Mbps: linkSpeed(name)}
+	s := teLinkState{Index: i.Index, Up: i.Flags&net.FlagUp != 0 && i.Flags&net.FlagRunning != 0, Mbps: linkSpeed(name), MTU: i.MTU}
 	as, _ := i.Addrs()
 	for _, a := range as {
 		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && !s.Prefix.IsValid() {

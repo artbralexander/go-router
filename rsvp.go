@@ -44,6 +44,7 @@ type rsvpIface struct {
 	Bytes   uint64       // that may be reserved
 	FlowMax uint64       // by one reservation; 0: no limit
 	Up      bool
+	MTU     int
 
 	booked map[rsvpSession]map[rsvpSender]rsvpBooking
 }
@@ -105,6 +106,7 @@ type rsvpLSP struct {
 	record   bool
 	fastRR   bool
 	unknown  [][]byte
+	ads      *rsvpAds
 	pathEnd  time.Time
 	pathIn   *rsvpMsgID
 	ttl      uint8
@@ -553,6 +555,7 @@ func (e *rsvpEngine) sendPath(l *rsvpLSP) {
 	m.RefreshMS, m.LabelReq, m.HasERO, m.ERO = uint32(e.conf.Refresh/time.Millisecond), rsvpEtherIPv4, true, l.EROOut
 	a := l.Attr
 	m.Attr, m.FastRR, m.Unknown, m.ID = &a, l.fastRR, l.unknown, l.pathOut.id
+	m.Ads = l.ads.through(i)
 	if l.record {
 		m.HasRRO = true
 		m.RRO = append([]rsvpRR{{Addr: i.addr()}}, l.rroIn...)
