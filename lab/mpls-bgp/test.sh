@@ -34,7 +34,8 @@ capture() {
 # frr6 NS VRF PREFIX LABELS GW DEV
 frr6() { ns $1 ip -6 route replace $3 vrf $2 encap mpls $4 via ::ffff:$5 dev $6 onlink; }
 # rlabel NS FAMILY PREFIX: the label FRR in NS received for PREFIX
-rlabel() { v $1 show bgp $2 $3 | sed -n 's/.*Remote label: \([0-9]*\).*/\1/p' | head -1; }
+# FRR 10.7 writes "Remote labels:", older ones "Remote label:"
+rlabel() { v $1 show bgp $2 $3 | sed -n 's/.*Remote labels*: \([0-9]*\).*/\1/p' | head -1; }
 # in_label PREFIX: GW's own label for PREFIX (show bgp ... labels, column In)
 in_label() { cli "$1" | awk -v p="$2" '$1 == p {split($3, a, "/"); print a[1]; exit}'; }
 
@@ -61,7 +62,7 @@ wait_for 60 "GW has PA's VPN route with label 1100" "cli 'show bgp vpnv4 unicast
 LB=$(in_label 'show bgp vpnv4 unicast all labels' 192.168.1.0/24)
 echo "    GW's label for 64500:1:192.168.1.0/24: $LB"
 wait_for 5 "GW allocated a label of its own" "[ -n \"$LB\" ] && [ \"$LB\" != 1100 ] && [ \"$LB\" != nolabel ]"
-wait_for 30 "PB learned 192.168.1.0/24 with GW's label" "v pb show bgp ipv4 vpn 192.168.1.0/24 | grep -q 'Remote label: $LB'"
+wait_for 30 "PB learned 192.168.1.0/24 with GW's label" "v pb show bgp ipv4 vpn 192.168.1.0/24 | grep -q 'Remote labels*: $LB'"
 wait_for 10 "kernel swaps $LB for 1100 toward PA" "ip -f mpls route show $LB | grep -q 'as to 1100 via inet 10.2.1.2'"
 wait_for 5 "show mpls forwarding-table lists the swap with its RD" "cli 'show mpls forwarding-table' | grep -E '^$LB ' | grep -q '64500:1:192.168.1.0/24'"
 wait_for 5 "show mpls label table: $LB belongs to bgp-vpn" "cli 'show mpls label table' | grep -E '^ *$LB ' | grep -q bgp-vpn"
@@ -79,7 +80,7 @@ done
 wait_for 60 "GW has PA's VPNv6 route with label 1101" "cli 'show bgp vpnv6 unicast all labels' | grep -E '^ *fd00:1::/64' | grep -q 1101"
 LB6=$(in_label 'show bgp vpnv6 unicast all labels' fd00:1::/64)
 echo "    GW's label for 64500:1:fd00:1::/64: $LB6"
-wait_for 30 "PB learned fd00:1::/64 with GW's label, next hop GW's IPv6 address" "v pb show bgp ipv6 vpn fd00:1::/64 | grep -q 'Remote label: $LB6' && v pb show bgp ipv6 vpn fd00:1::/64 | grep -q 'fd00:22::1'"
+wait_for 30 "PB learned fd00:1::/64 with GW's label, next hop GW's IPv6 address" "v pb show bgp ipv6 vpn fd00:1::/64 | grep -q 'Remote labels*: $LB6' && v pb show bgp ipv6 vpn fd00:1::/64 | grep -q 'fd00:22::1'"
 wait_for 10 "kernel swaps $LB6 for 1101 toward PA over IPv6" "ip -f mpls route show $LB6 | grep -q 'as to 1101 via inet6 fd00:21::2'"
 wait_for 30 "GW's vrf red: IPv6 routes from PA and PB with their VPN labels" "ip -6 route show vrf red fd00:1::/64 | grep -q 'encap mpls  1101' && ip -6 route show vrf red fd00:2::/64 | grep -q 'encap mpls  1201'"
 wait_for 60 "PB installed fd00:1::/64 with GW's label" "ns pb ip -6 route show vrf red fd00:1::/64 | grep -q 'encap mpls  $LB6 '"
@@ -115,7 +116,7 @@ wait_for 60 "GW learned PC1's and PC2's loopbacks with implicit null" "cli 'show
 L4=$(in_label 'show bgp ipv4 unicast labels' 10.255.1.4/32)
 L3=$(in_label 'show bgp ipv4 unicast labels' 10.255.1.3/32)
 echo "    GW's LU labels: 10.255.1.4/32 $L4, 10.255.1.3/32 $L3"
-wait_for 30 "PC1 learned PC2's loopback with GW's label $L4" "v pc1 show bgp ipv4 labeled-unicast 10.255.1.4/32 | grep -q 'Remote label: $L4'"
+wait_for 30 "PC1 learned PC2's loopback with GW's label $L4" "v pc1 show bgp ipv4 labeled-unicast 10.255.1.4/32 | grep -q 'Remote labels*: $L4'"
 wait_for 10 "GW pops $L4 toward PC2 (its implicit null)" "ip -f mpls route show $L4 | grep -q 'via inet 10.3.2.2' && ! ip -f mpls route show $L4 | grep -q ' as '"
 wait_for 5 "label $L4 belongs to bgp-lu" "cli 'show mpls label table' | grep -E '^ *$L4 ' | grep -q bgp-lu"
 wait_for 30 "PC1 reaches PC2's loopback through GW's label" "ns pc1 ping -c2 -W2 -I 10.255.1.3 10.255.1.4"
