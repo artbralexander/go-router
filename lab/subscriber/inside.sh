@@ -17,6 +17,7 @@ failed=0
 ok() { echo "  PASS $1"; pass=$((pass + 1)); }
 bad() { echo "  FAIL $1"; failed=$((failed + 1)); evidence; }
 evidence() {
+	[ "$failed" -le 8 ] || return
 	{ grep subscribers /tmp/router.log | tail -${LOGLINES:-10}; tail -3 /tmp/rad/radius.log; cli "show subscriber session detail"; cli "show subscriber session"; } 2>&1 | grep -v '^$' | sed 's/^/     | /' | head -${EVIDENCE:-90}
 }
 check() { name=$1; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi; }
@@ -64,18 +65,21 @@ speed() { # NAME LOW HIGH HOST [-R]
 for n in srv sw sw3 cpe r1 r2 many; do ip netns add $n; ip -n $n link set lo up; done
 port() { ip link add "$1" type veth peer name "$3" netns "$2"; ip -n "$2" link set "$3" up; } # PORT NS DEV
 port s0 srv eth0
-port p1 sw up
-port p3 sw3 up
+ip link set s0 up # the router turns on the ports that it closes
+port p1 sw uplink
+port p3 sw3 uplink
 port p2 cpe wan
 port p4 many eth0
+on many sysctl -qw net.ipv6.conf.eth0.disable_ipv6=1
 for n in sw sw3; do
-	ip -n $n link add br type bridge; ip -n $n link set br up; ip -n $n link set up master br
-	on $n sysctl -qw net.ipv6.conf.br.disable_ipv6=1
+	ip -n $n link add dev swbr type bridge
+	on $n sysctl -qw net.ipv6.conf.swbr.disable_ipv6=1
+	ip -n $n link set dev swbr up; ip -n $n link set dev uplink master swbr
 done
 host() { # NS SWITCH MAC [ADDRESS GATEWAY]
 	ip netns add "$1"; ip -n "$1" link set lo up
 	ip -n "$2" link add "$1" type veth peer name eth0 netns "$1"
-	ip -n "$2" link set "$1" up master br
+	ip -n "$2" link set dev "$1" up master swbr
 	ip -n "$1" link set eth0 address "02:00:00:00:00:$3" up
 	[ -z "${4:-}" ] || { ip -n "$1" addr add "$4/24" dev eth0; ip -n "$1" route add default via "$5"; }
 }
