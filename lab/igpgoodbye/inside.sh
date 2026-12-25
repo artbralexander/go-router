@@ -116,7 +116,7 @@ for l in $labs; do
   check "$l: less than 3 s, not the dead or hold time" awk "BEGIN { exit !($gap < 3) }"
 done
 check "no panic" bash -c '! grep -i panic /tmp/*-go.log'
-if [ "$fail" != 0 ]; then for l in $labs; do echo "-- $l"; tail -5 "/tmp/$l-go.log"; h "$l-fa" ip route
+if [ "$fail" != 0 ]; then for l in $labs; do echo "-- $l"; head -4 "/tmp/$l.ping"; tail -4 "/tmp/$l.ping"; tail -5 "/tmp/$l-go.log"; h "$l-fa" ip route
   case $l in isis-*) for n in fa fb; do echo "-- $l-$n"; v "$l-$n" "show isis neighbor detail"; v "$l-$n" "show isis database detail"; v "$l-$n" "show isis topology"; done ;; esac
 done; fi
 summary
