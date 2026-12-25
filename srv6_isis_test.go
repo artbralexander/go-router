@@ -308,6 +308,9 @@ func TestSRv6ISISGracefulRestart(t *testing.T) {
 	var r2s []*srv6Node
 	started, begin := make(chan int, 2), time.Now()
 	g := newGRRig(t, "", true, func(r *isisRouter) {
+		for i := range r.s.cfg.Interfaces { // no hold time matters here: a machine that stops for 5 s must not end one
+			r.s.cfg.Interfaces[i].HelloMultiplier = 100
+		}
 		host := r.s.cfg.Hostname
 		r.v6("eth0", "fe80::"+host[1:])
 		if host != "r2" {
