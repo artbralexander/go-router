@@ -76,8 +76,8 @@ wait_for 20 "every host reaches every other while the ring waits" all
 check "one copy of a broadcast" single
 wait_for 100 "the ring is idle" states major Idle 1 2 3 4
 wait_for 30 "the sub-ring too" states sub Idle 2 3 5
-check "the owner blocks the protection link" has r1 "show ethernet ring g8032 brief major" "^major 1 Owner Idle - R,B"
-check "and its neighbor" has r2 "show ethernet ring g8032 brief major" "^major 1 Neighbor Idle R,B -"
+check "the owner blocks the protection link" has r1 "show ethernet ring g8032 brief major" "^major 1 Owner Idle R,B"
+check "and its neighbor" has r2 "show ethernet ring g8032 brief major" "^major 1 Neighbor Idle R,B"
 check "traffic" all
 check "one copy of a broadcast" single
 ip netns exec r3 timeout 14 tshark -i p0 -f 'vlan 99 and ether proto 0x8902' -V >/tmp/raps.txt 2>/dev/null

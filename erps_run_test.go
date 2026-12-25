@@ -492,3 +492,20 @@ func TestERPSShow(t *testing.T) {
 		"	WTR interval: 1 minutes",
 		"Statistics for Ethernet ring R instance 1")
 }
+
+// "show spanning-tree" does not claim the ports of a ring.
+func TestERPSNotInSpanningTree(t *testing.T) {
+	cfg, err := parseIOS(statusIOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ERPS = &ERPSConfig{Rings: []ERPSRing{{Name: "R", Port0: ERPSPort{Interface: "eth2"}}}}
+	st := collectL2(cfg, statusSource())
+	var got []string
+	for _, p := range kernelInstance(&st, st.Bridges[0]).Ports {
+		got = append(got, p.Name)
+	}
+	if want := []string{"eth1", "po1"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

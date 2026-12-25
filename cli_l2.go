@@ -107,7 +107,7 @@ func (c *cliCtx) showSpanningTree(only string) error {
 			fmt.Fprintln(w, "Interface\tRole\tSts\tCost\tPrio.Nbr")
 		}
 		for _, p := range st.Ports {
-			if p.Bridge != b.Name {
+			if p.Bridge != b.Name || p.Ring {
 				continue
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d.%d", p.Name, roleName[p.Role], stateAbbrev[p.State], p.Cost, p.Priority, p.PortID)
