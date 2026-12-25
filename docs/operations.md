@@ -1272,6 +1272,23 @@ The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When i
   `bash lab/mpls/run.sh --equiv` runs the byte-level equivalence tests in the VM, and
   `--bench` adds the benchmark ([mpls-ebpf-bench.md](mpls-ebpf-bench.md)).
 
+## Segment routing lab
+
+Two parts, both in the private daemon, with the topology in `lab/sr/vm/test.sh`: two
+bgprouter and two FRR 10 routers in a square, a VRF at each end, once with IS-IS and once
+with OSPFv2.
+
+- `bash lab/sr/verify.sh` (`bash lab/test.sh interop:sr`), in a container: the control plane,
+  and the traffic below too when the kernel has MPLS (Docker Desktop's has not).
+  Each side reads the other's blocks, prefix SIDs and adjacency SIDs.
+- `bash lab/sr/run.sh` (`bash lab/test.sh vmkernel:sr-vm`; `--keep`, `--shell` as for the
+  inter-AS lab), in the VM, with traffic: kernel labels over both paths, labels on the wire,
+  a VPN whose only transport is segment routing, own and adjacency SIDs, explicit null, a
+  changed global block, a link failure, LDP next to it, an OSPF graceful restart without
+  loss, and removal without an adjacency reset.
+
+See [segment-routing.md](segment-routing.md).
+
 ## MPLS with BGP labels lab
 
 `bash lab/mpls-bgp/run.sh` (QEMU, in the private daemon; `--shell` boots the VM with SSH
@@ -1592,6 +1609,10 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | VPN routes from a neighbor are missing (`show bgp vpnv4 unicast all` empty) but the session is up | The route-target filter drops VPN routes no VRF imports. On an ASBR or a router without VRFs: `no bgp default route-target filter`. |
 | `show mpls forwarding-table` says the kernel forwards no MPLS, or BGP entries are `not installed` | The kernel lacks `mpls_router` (the Docker lab), or the next hop has no path (`no path to next hop`): check the route to it and its transport label. Log line: `VPN routes are not installed: ...` |
 | Labelled packets from a BGP neighbor are dropped | `show mpls interfaces`: the BGP column must say Yes on the incoming interface. A multihop neighbor needs `mpls bgp forwarding` on that interface. |
+| Segment routing is configured and `show segment-routing mpls state` says `WAITING` | Something holds labels of the global or local block; the command and the log (`proto=sr`) name it. Choose another `global-block`, set `mpls label range` outside it, or restart the router: segment routing takes its block first at boot. |
+| A prefix has no SID although its router is configured for one | `show isis segment-routing` or `show ip ospf segment-routing` on both: `segment-routing mpls` is needed globally and under the IGP, the prefix on an interface of the IGP, wide metrics in IS-IS. `show segment-routing mpls state` lists conflicts and indexes outside the block. |
+| Routes use LDP's label although a SID exists | Expected: LDP goes first, as on IOS. Set `sr-label-preferred` ([segment-routing.md](segment-routing.md#sr-ldp-and-bgp-labels-for-one-prefix)). |
+| With LDP next to segment routing, some VPN flows are lost and others pass | A neighbor announces implicit null by LDP for a router it is not (`show mpls ldp bindings`: `imp-null`), because LDP is missing on its next link. Run LDP on the whole path, or set `sr-label-preferred` ([segment-routing.md](segment-routing.md#configuration)). |
 | An option B neighbor's traffic is dropped at the ASBR | `show bgp vpnv4 unicast all labels`: routes passed on with next hop self need an In label, and `show mpls forwarding-table` the matching swap entry. |
 | A capture stays at 0 packets | Direction or filter family wrong, or the flow is offloaded (flowtable, XDP), which bypasses packet sockets. |
 | MPLS forwarding table empty with only eBGP and LDP (no IGP) | Expected: LDP binds connected, static and IGP routes, never iBGP or eBGP routes (as IOS XE and FRR), so across an AS boundary it has little to bind. `show mpls ldp bindings P/L` gives the reason per prefix (`BGP route: not eligible`). Carry inter-AS labels in BGP instead: labeled unicast (`neighbor X send-label`, Option C) or VPNv4/VPNv6 (Option B); see [interas.md](interas.md). The LDP session itself needs only IP reachability of the neighbor's transport address: `show mpls ldp neighbor` shows the route used (`Transport address route`). |

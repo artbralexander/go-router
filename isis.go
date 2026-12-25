@@ -126,6 +126,7 @@ type isisLevel struct {
 	tree     map[isisNode]*isisVertex
 	attached bool                  // L1: a reachable router has the ATT bit; L2: another area is reachable
 	down     map[netip.Prefix]bool // routes learned with the up/down bit set
+	sr       *isisSRLevel          // segment routing (sr_isis.go)
 	lfa      *lfaResult            // fast-reroute, of the last SPF run (igp_lfa_proto.go)
 
 	tree6     map[isisNode]*isisVertex // the IPv6 topology's, with multi-topology (isis_mt.go)
@@ -176,6 +177,7 @@ type ISIS struct {
 	resolve  func(name, addr string) (*ifaceInfo, error)
 	links    lateIfaces[string, frameConn] // both, without waiting (late_iface.go)
 
+	sr        *SR // segment routing (sr_isis.go); nil in a VRF
 	bfd       *BFD
 	ctx       context.Context
 	pending   []pendingCircuit // interfaces that are missing and retried
@@ -575,7 +577,7 @@ func (s *ISIS) markDirty() { s.eachLevel(func(lv *isisLevel) { lv.dirty = true }
 func (s *ISIS) markSPF()   { s.eachLevel(func(lv *isisLevel) { lv.spfDirty = true }) }
 
 func (s *ISIS) recvLoop(ctx context.Context, c *isisCircuit) {
-	buf := make([]byte, 9000)
+	buf := make([]byte, 16384) // a hello may be padded to a jumbo MTU
 	for {
 		pdu, src, err := c.conn.Recv(buf)
 		if err != nil {

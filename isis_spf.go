@@ -203,6 +203,7 @@ func (s *ISIS) spf(lv *isisLevel) {
 			s.lv[1].dirty = true
 		}
 	}
+	s.srLevel(lv) // sr_isis.go
 }
 
 // isisSPFResult is what one topology's shortest path tree gives.
@@ -463,6 +464,7 @@ func (s *ISIS) installRoutes() {
 			merged[p] = r
 		}
 	}
+	s.srPublish(merged)       // before the RIB asks for labels (sr_isis.go)
 	s.summaryDiscards(merged) // isis_summary.go
 	s.mrib.Replace("isis", merged)
 }

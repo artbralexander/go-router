@@ -1966,6 +1966,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
 	addLISPGrammar(g)        // router lisp (ios_lisp.go)
+	addSRGrammar(g)          // segment-routing (ios_sr.go)
 	addOSPFv3Grammar(g)      // router ospfv3 and interface ospfv3, after every ipv6 router ospf command (ios_ospfv3.go)
 	addOSPFv3Redist(g)       // redistribute ospfv3 N, after every option of redistribute ospf6 (ospfv3_redist.go)
 	return g
@@ -2658,6 +2659,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				if i.MTUIgnore {
 					add(ref, "ip ospf mtu-ignore")
 				}
+				if i.NoNodeSID { // ios_sr.go
+					add(ref, "ip ospf prefix-attributes n-flag-clear")
+				}
 				for _, l := range i.FRRIface.lines() { // igp_frr.go
 					add(ref, "ip ospf "+l)
 				}
@@ -2818,6 +2822,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		add(l[0], l[1])
 	}
 	renderMPLS(w, sep, c.MPLS)
+	renderSegmentRouting(w, sep, c.SegmentRouting) // ios_sr.go
 	renderL2VPN(w, sep, c.L2VPN)
 	renderVRFDefs(w, sep, c.VRFs)
 	renderWGMesh(w, sep, c.WGMesh)
@@ -3143,8 +3148,11 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			if o.GRHelperDisable {
 				w(1, "graceful-restart helper disable")
 			}
-			renderIGPGR(w, "nsf ietf", o.GR) // ios_igpgr.go
-			if o.LDPSync {                   // ldp_igp_sync.go
+			renderIGPGR(w, "nsf ietf", o.GR)     // ios_igpgr.go
+			for _, l := range srIGPLines(o.SR) { // ios_sr.go
+				w(1, "%s", l)
+			}
+			if o.LDPSync { // ldp_igp_sync.go
 				w(1, "mpls ldp sync")
 			}
 			if o.HelloInterval != 0 && o.HelloInterval != 10 {

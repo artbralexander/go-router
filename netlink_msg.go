@@ -231,7 +231,9 @@ func lfibMsg(label uint32, paths []lfibPath) []byte {
 		if p.NextHop.Is6() {
 			family = afINET6
 		}
-		b = rtattr(b, rtaVia, append(binary.NativeEndian.AppendUint16(nil, family), p.NextHop.AsSlice()...))
+		if p.NextHop.IsValid() { // without: pop, and into the device (an SR label that ends here)
+			b = rtattr(b, rtaVia, append(binary.NativeEndian.AppendUint16(nil, family), p.NextHop.AsSlice()...))
+		}
 		if len(p.Out) > 0 {
 			b = rtattr(b, rtaNewDst, mplsLabelStack(p.Out))
 		}
@@ -256,6 +258,19 @@ func lfibMsg(label uint32, paths []lfibPath) []byte {
 		body = rtattr(body, rtaMultipath, nhs)
 	}
 	return body
+}
+
+// parseLFIBRoute reads the label of an entry lfibMsg wrote, from a dump of the
+// kernel's label table.
+func parseLFIBRoute(b []byte) (uint32, bool) {
+	if len(b) < 12 || b[0] != afMPLS || b[5] != rtprotLDP {
+		return 0, false
+	}
+	d := parseAttrs(b[12:])[rtaDst]
+	if len(d) != 4 {
+		return 0, false
+	}
+	return binary.BigEndian.Uint32(d) >> 12, true
 }
 
 // parseAttrs splits a netlink attribute stream.

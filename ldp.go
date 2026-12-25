@@ -119,6 +119,7 @@ type LDP struct {
 	sessions  map[ldpID]*ldpSession
 	dials     map[ldpID]*ldpDial
 	local     map[netip.Prefix]*ldpLocal
+	sr        *SR                  // labels for neighbors without LDP (sr_unit.go); nil: none
 	labelsp   *labelSpace          // the router's shared label space (label_alloc.go)
 	lfib      map[uint32]lfibEntry // what is installed
 	lfibWant  map[uint32]lfibEntry
@@ -1053,7 +1054,7 @@ func (l *LDP) recompute() {
 		if loc.egress {
 			continue // the kernel already handles explicit null, and implicit null never arrives
 		}
-		e := lfibEntry{Label: loc.label, FEC: p, Paths: ldpFECPaths(p, want[p].Paths, labels)}
+		e := lfibEntry{Label: loc.label, FEC: p, Paths: l.srPaths(p, ldpFECPaths(p, want[p].Paths, labels))} // LDP to SR (sr_unit.go)
 		if len(e.Paths) > 0 {
 			lfib[loc.label] = e
 		}
@@ -1066,7 +1067,8 @@ func (l *LDP) recompute() {
 	}
 	l.mu.Unlock()
 	if !same {
-		l.mrib.Relabel() // without mu: the RIB must never wait on LDP
+		l.mrib.Relabel()  // without mu: the RIB must never wait on LDP
+		l.sr.ldpChanged() // SR to LDP (sr.go)
 	}
 }
 

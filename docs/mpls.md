@@ -128,7 +128,7 @@ when it stops. The labels of VRFs (`mpls label N`, default 1000 and up, see
 
 Not implemented: LDP over IPv6 (RFC 7552), downstream on demand, ordered control, loop
 detection by path vector, LDP graceful restart, LDP-IGP
-synchronisation for IS-IS and OSPFv3, RSVP-TE and segment routing. FRR's LDP capability TLVs are ignored.
+synchronisation for IS-IS and OSPFv3, and RSVP-TE. [Segment routing](segment-routing.md) is separate from LDP and can run next to it. FRR's LDP capability TLVs are ignored.
 
 - **LDP-IGP synchronization (RFC 5443).** With `mpls ldp sync` under `router ospf`, an
   `mpls ip` link carries the maximum OSPF metric until LDP is up across it (a link

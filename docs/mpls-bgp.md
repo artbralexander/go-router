@@ -71,8 +71,8 @@ LDP is described in [mpls.md](mpls.md), VRFs and VPN routes in [vrf-vpn.md](vrf-
 
 ## The label space
 
-LDP, BGP, the VRFs and L2VPN take labels from one space with an owner per label (`ldp`,
-`bgp-vpn`, `bgp-lu`, `vrf:NAME`, `l2vpn`), so they never collide. Dynamic labels come from
+LDP, BGP, the VRFs, L2VPN and [segment routing](segment-routing.md) take labels from one space with an owner per label (`ldp`,
+`bgp-vpn`, `bgp-lu`, `vrf:NAME`, `l2vpn`, `sr-global`, `sr-local`, `sr-adj`), so they never collide. Dynamic labels come from
 `mpls label range` (default 16-1048575); a VRF's label is the configured number.
 `show mpls label table` lists every label and its owner.
 

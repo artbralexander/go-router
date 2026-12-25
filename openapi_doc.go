@@ -403,6 +403,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/l2vpn":                  {Sum: "Pseudowires and VPLS", Query: "macs", Out: L2VPNStatus{}},
 	"GET /api/mpls":                   {Sum: "LDP and the label table", Query: "prefix", Out: MPLSStatus{}},
 	"GET /api/mpls/forwarding":        {Sum: "MPLS forwarding backend", Query: "labels", Out: MPLSAccelStatus{}},
+	"GET /api/segment-routing":        {Sum: "Segment routing: blocks, SIDs, topology and adjacency SIDs", Out: SRStatus{}},
 	"GET /api/dataplane":              {Sum: "VPP dataplane", Query: "show", Out: json.RawMessage{}},
 	"GET /api/ip/forward-protocol":    {Sum: "UDP broadcast forwarding", Out: UDPForwardStatus{}},
 	"GET /api/ip-sla/aggregated":      {Sum: "Statistics of the IP SLA operations by hour", Out: []SLAAggregated{}},
