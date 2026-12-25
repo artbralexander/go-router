@@ -282,7 +282,7 @@ func TestWireGuardPortsMove(t *testing.T) {
 	}
 	f := &wgPorts{ports: map[string]int{}}
 	for _, p := range [][2]int{{51820, 51821}, {51821, 51820}, {0, 51821}, {51821, 0}} {
-		_, err := startWireGuard(conf(p[0], p[1]), ks, func(...string) ([]byte, error) { return nil, nil },
+		_, err := startWireGuard(conf(p[0], p[1]), ks, func(...string) ([]byte, error) { return []byte("[]"), nil },
 			func() (wgDataplane, error) { return f, nil }, func() bool { return true }, noWGTable)
 		if err != nil {
 			t.Fatalf("%v: %v", p, err)
