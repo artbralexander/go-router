@@ -175,7 +175,7 @@ when the work starts. The other plans are proposals too, until then.
 | [UPnP IGD, NAT-PMP and PCP](#upnp-igd-nat-pmp-and-pcp) | done | L | - |
 | [464XLAT, customer side](#464xlat-customer-side-clat) | done | M | - |
 | [Captive portal](#captive-portal-for-guest-networks) | later | M | decision |
-| [IPoE subscriber sessions with RADIUS policy](#ipoe-subscriber-sessions-with-radius-policy) | wave 5 | XL | decision, third-party software |
+| [IPoE subscriber sessions with RADIUS policy](#ipoe-subscriber-sessions-with-radius-policy) | merging | XL | - |
 | [Y.1731 performance measurement](#y1731-performance-measurement) | wave 4, after Ethernet CFM | M | hardware, third-party software |
 | [TWAMP](#twamp) | wave 4 | S | third-party software, hardware for exact results |
 | [Babel](#babel) | wave 4 | M | - |
@@ -250,8 +250,12 @@ is in [Security and VPN](#security-and-vpn)).
 - **Dataplanes:** both; on VPP the subscriber port runs in kernel mode at first, which
   limits the speed.
 - **Test against:** FreeRADIUS, and ordinary DHCP clients.
-- **Decision:** how much of ISG is wanted (its control policies are a language of their
-  own), and the number of subscribers to design for.
+- **Decided:** of ISG's control policies the authorization of new sessions; at most 16384 sessions;
+  the interface is closed by default. What there is: [subscribers.md](subscribers.md).
+- **Left out:** the [captive portal](#captive-portal-for-guest-networks) and L4 redirect, services
+  activated by name and accounting per service, sessions shared by two routers (VRRP, HSRP), policies with
+  several classes per session, access lists sent by the server, DHCPv6 as the beginning of a
+  session, and sessions in VPP itself.
 
 ### Y.1731 performance measurement
 
@@ -335,6 +339,7 @@ of their wave:
 | SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
 | L2TPv2 remote access | l2tpv2 |
 | RADIUS for PPP users | ppp-radius |
+| IPoE subscriber sessions | subscriber |
 | Babel, then TWAMP | babel |
 | 802.1X: access lists by name, critical, guest and restricted VLAN | dot1x-more |
 | Ethernet CFM, Y.1731, link OAM, ERPS | ethernet-oam |
