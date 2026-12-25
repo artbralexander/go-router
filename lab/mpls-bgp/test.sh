@@ -137,7 +137,7 @@ wait_for 5 "show mpls forwarding-table lists the LU pop" "cli 'show mpls forward
 
 echo "== option C, VPNv6 (6VPE through labeled unicast)"
 wait_for 60 "GW's vrf blue: PC1's IPv6 route via the LU path, VPN label 1301" "ip -6 route show vrf blue fd00:5::/64 | grep -q 'encap mpls  1301' && ip -6 route show vrf blue fd00:5::/64 | grep -q '10.3.1.2'"
-wait_for 30 "PC1 learned GW's IPv6 route (IPv4-mapped next hop of GW's loopback, printed in hex)" "v pc1 show bgp ipv6 vpn fd00:4::/64 | grep -q '::ffff:aff:101' && [ -n \"\$(rlabel pc1 ipv6\ vpn fd00:4::/64)\" ]"
+wait_for 30 "PC1 learned GW's IPv6 route (IPv4-mapped next hop of GW's loopback; FRR 10.2 prints it in hex)" "v pc1 show bgp ipv6 vpn fd00:4::/64 | grep -qE '::ffff:(aff:101|10\.255\.1\.1)' && [ -n \"\$(rlabel pc1 ipv6\ vpn fd00:4::/64)\" ]"
 frr6 pc1 blue fd00:4::/64 $(rlabel pc1 "ipv6 vpn" fd00:4::/64) 10.3.1.1 to-gw
 wait_for 30 "h4 (GW vrf blue) -> h5 IPv6" "ns h4 ping -6 -c2 -W2 fd00:5::10"
 wait_for 30 "h5 -> h4 IPv6" "ns h5 ping -6 -c2 -W2 fd00:4::10"
