@@ -224,8 +224,10 @@ if want pppoe; then
   check "show ip route has it" sh -c "xs bras show ip route | grep '10.71.0.0/16' | grep -q '^U'"
   check "the user's address is a connected route" sh -c "for i in 1 2 3 4 5 6; do xs bras show ip route | grep -E '^C.*10.70.0.5/32' && exit; sleep 1; done; exit 1"
   printf '#!/bin/sh\nenv >>/tmp/pd.env\n' >/tmp/pd.sh; chmod +x /tmp/pd.sh; : >/tmp/pd.env
+  ns sub1 tcpdump -i p0 -s 400 -U -w /tmp/pd.pcap udp port 547 >/dev/null 2>&1 & tp=$!; sleep 1
   ns sub1 udhcpc6 -i p0 -d -n -q -t 5 -T 2 -s /tmp/pd.sh >/tmp/x-pd.log 2>&1
-  grep -q 2001:db8:7000: /tmp/pd.env && ok "Delegated-IPv6-Prefix over DHCPv6" || bad "Delegated-IPv6-Prefix over DHCPv6" "$(tail -5 /tmp/x-pd.log; grep -i ipv6 /tmp/pd.env)"
+  sleep 0.5; kill $tp
+  grep -q 2001:db8:7000: /tmp/pd.env && ok "Delegated-IPv6-Prefix over DHCPv6" || bad "Delegated-IPv6-Prefix over DHCPv6" "$(tail -5 /tmp/x-pd.log; tcpdump -r /tmp/pd.pcap -nn -vv -xx 2>/dev/null | head -60; grep -i ipv6 /tmp/pd.env)"
   ip -n sub1 addr add 2001:db8:7000:5::1/64 dev lo
   check "the delegated prefix is routed to the user" ns srv ping -c1 -W1 2001:db8:7000:5::1
   wait_for 10 "a start record" rec dora Start "Framed-IP-Address = 10.70.0.5" "Class = 0x646f7261" "Acct-Session-Id" "NAS-Port-Type = PPPoEoE" 'NAS-Port-Id = "acc"' "Delegated-IPv6-Prefix = 2001:db8:7000::/48" "Framed-IPv6-Prefix = 2001:db8:70::/64" "Calling-Station-Id" "Acct-Authentic = RADIUS"
