@@ -252,12 +252,19 @@ func wireParsers() map[string]func([]byte) {
 		"conntrack":   func(b []byte) { parseCTEntry(b) },
 		"snmp":        func(b []byte) { decodeSNMP(b) },  // monitoring
 		"radius":      func(b []byte) { parseRadius(b) }, // AAA area
-		"eapol":       func(b []byte) { parseEAPOL(b) },
-		"mka":         func(b []byte) { parseMKPDU(b) },
+		"ppp login": func(b []byte) {
+			if p, err := parseRadius(b); err == nil {
+				_, _ = parsePPPAsk(p, "s", "tok")
+			}
+		},
+		"framed route": func(b []byte) { _, _ = parseFramedRoute(string(b), len(b)%2 == 1) },
+		"eapol":        func(b []byte) { parseEAPOL(b) },
+		"mka":          func(b []byte) { parseMKPDU(b) },
 		"radius grant": func(b []byte) {
 			if p, err := parseRadius(b); err == nil {
 				dot1xReadAnswer(p)
 				vpnReadGrant(p)
+				pppReadGrant(p)
 				if g, err := dot1xParseGrant(p); err == nil {
 					_, _ = dot1xACLProgs(&Config{}, g)
 				}
@@ -290,8 +297,18 @@ func wireParsers() map[string]func([]byte) {
 			}
 		},
 		"ikev2 delete": func(b []byte) { parseIKEDelete(b) }, "ikev2 notify": func(b []byte) { parseIKENotify(b) },
-		"eap":             func(b []byte) { parseEAP(b) },
-		"xfrm acquire":    func(b []byte) { parseXfrmAcquire(b) },
+		"eap":          func(b []byte) { parseEAP(b) },
+		"xfrm acquire": func(b []byte) { parseXfrmAcquire(b) },
+		"gikev2 policy": func(b []byte) {
+			gkmFuzz(ikePayload{Type: ikePGSA, Body: b}, ikePayload{Type: ikePKD, Body: gkmSeed(ikePKD)})
+		},
+		"gikev2 keys": func(b []byte) {
+			gkmFuzz(ikePayload{Type: ikePGSA, Body: gkmSeed(ikePGSA)}, ikePayload{Type: ikePKD, Body: b})
+		},
+		"gikev2 exceptions": func(b []byte) {
+			p := testGKMPolicy()
+			p.steps(ikeNotifies{{Type: ikeNBgprouterExceptions, Data: b}})
+		},
 		"ikev2 cfg":       func(b []byte) { parseIKECfg(b) },
 		"radius mppe key": func(b []byte) { radiusMPPEKey(b, [16]byte{1}, []byte("secret")) },
 		"eap client": func(b []byte) { // fragments of a server; TLS itself (slow) is in TestEAPClientRandom

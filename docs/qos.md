@@ -229,6 +229,18 @@ eth0 receives -> tc redirect -> ifb-eth0 (the HTB or cake tree) -> routing as us
   bridge. What an eBPF or XDP fast path takes at the port (MPLS, NAT64 and XDP firewall
   acceleration) does not, and the flowtable is bypassed for that port.
 
+## Speed of single users
+
+RADIUS, or an `aaa attribute list`, can give a [PPP user](aaa.md#speed) a policy-map or a plain
+rate for the device of the session. Such a policy uses the same commands; a `service-policy` line
+is not needed.
+
+How it works ([qos_session.go](../qos_session.go)): the queues are the same HTB tree under the handle `4242:`,
+on the session's device. Classification, policing and marking are in a table per session,
+`netdev bgprouter_sq_DEVICE`, whose chains hang on the ingress and egress hooks of that device. So
+a packet meets the rules of its own session only, however many there are. Policies are compiled
+once, and one worker applies the changes of many sessions in one `nft` and one `tc` call.
+
 ## Control plane policing
 
 ```

@@ -109,6 +109,7 @@ type vpdnSess struct {
 type vpdnRunner struct {
 	engine *l2tp2Engine
 	kernel vpdnKernel
+	aaa    func(line string) (*pppLineConn, error) // for templates with method lists (ppp_aaa_run.go)
 	binder *vrfBinder
 	dir    string
 	ctx    context.Context
@@ -172,6 +173,13 @@ type vpdnTmplPlan struct {
 	Addrs []netip.Addr
 	MTU   int
 	DNS   []string
+	AAA   bool
+}
+
+// vpdnPlanOf leaves the names of the method lists out: other lists end no session.
+func vpdnPlanOf(num int, conf PPPoEConfig) vpdnTmplPlan {
+	conf.PPPLists = PPPLists{}
+	return vpdnTmplPlan{num, conf, conf.poolAddrs, conf.MTU, conf.DNS, conf.aaa}
 }
 
 func planVPDN(c *Config) *vpdnPlan {
@@ -190,7 +198,7 @@ func planVPDN(c *Config) *vpdnPlan {
 		e.Key = g.CryptoProfile
 		if e.Accept {
 			t, _ := c.vpdnTemplate(g)
-			tp := vpdnTmplPlan{g.VirtualTemplate, t, t.poolAddrs, t.MTU, t.DNS}
+			tp := vpdnPlanOf(g.VirtualTemplate, t)
 			p.Tmpls[g.Name] = tp
 			b, _ := json.Marshal(tp)
 			e.Key += string(b)
@@ -286,23 +294,35 @@ func (x *vpdnRunner) apply(p *vpdnPlan) error {
 }
 
 func (t *vpdnTmpl) plan() vpdnTmplPlan {
-	return vpdnTmplPlan{t.num, t.conf, t.conf.poolAddrs, t.conf.MTU, t.conf.DNS}
+	return vpdnPlanOf(t.num, t.conf)
 }
 
 func (x *vpdnRunner) newTemplate(p vpdnTmplPlan) (*vpdnTmpl, error) {
 	x.tmplSeq++
 	base := filepath.Join(x.dir, strconv.Itoa(x.tmplSeq))
+	closeLine := func() {}
+	if p.AAA {
+		if x.aaa == nil {
+			return nil, errors.New("the users need AAA, which does not run")
+		}
+		line, err := x.aaa(p.Conf.Interface)
+		if err != nil {
+			return nil, err
+		}
+		p.Conf.line, closeLine = line, line.close
+	}
 	t := &vpdnTmpl{num: p.Num, conf: p.Conf, dir: base + "-sessions"}
 	opts, err := x.kernel.Prepare(p.Conf, base)
 	if err != nil {
+		closeLine()
 		return nil, err
 	}
-	t.options, t.stop = opts, func() {}
+	t.options, t.stop = opts, closeLine
 	if p.Conf.IPv6Pool != "" {
 		ctx, cancel := context.WithCancel(x.ctx)
 		done := make(chan struct{})
 		go func() { defer close(done); x.kernel.IPv6(ctx, p.Conf) }()
-		t.stop = func() { cancel(); <-done }
+		t.stop = func() { cancel(); <-done; closeLine() }
 	}
 	return t, nil
 }
@@ -431,9 +451,13 @@ func (x *vpdnRunner) SessionUp(s l2tp2SessInfo) error {
 	}
 	device := func(slot int) string { return fmt.Sprintf("vt%d-%d", m.num, slot) }
 	owns := func(a netip.Addr) string { return m.conf.VRF + "/" + a.String() }
+	addrs := m.conf.poolAddrs
+	if m.conf.aaa { // the user gets his address when he logs in (ppp_aaa_run.go)
+		addrs = make([]netip.Addr, pppPoolMax)
+	}
 	slot := -1
-	for i, a := range m.conf.poolAddrs {
-		if !x.used[owns(a)] && !x.used[device(i)] {
+	for i, a := range addrs {
+		if !x.used[device(i)] && (m.conf.aaa || !x.used[owns(a)]) {
 			slot = i
 			break
 		}
@@ -441,12 +465,20 @@ func (x *vpdnRunner) SessionUp(s l2tp2SessInfo) error {
 	if slot < 0 {
 		return fmt.Errorf("ip local pool %s has no address left", m.conf.Pool)
 	}
-	v.tmpl, v.address, v.device = m, m.conf.poolAddrs[slot], device(slot)
-	args := []string{"ifname", v.device, "remotenumber", s.Path.Remote.Addr().String(), "file", m.options, m.conf.Local + ":" + v.address.String()}
+	v.tmpl, v.address, v.device = m, addrs[slot], device(slot)
+	args := []string{"ifname", v.device, "remotenumber", s.Path.Remote.Addr().String(), "file", m.options}
+	if m.conf.aaa {
+		args = append(args, pppPortArgs(v.device)...)
+		args = append(args, m.conf.Local+":")
+	} else {
+		args = append(args, m.conf.Local+":"+v.address.String())
+	}
 	id := s.l2tp2ID
 	stop, err := t.PPP(s, args, func(err error) {
 		x.mu.Lock()
-		delete(x.used, owns(v.address))
+		if v.address.IsValid() {
+			delete(x.used, owns(v.address))
+		}
 		delete(x.used, v.device)
 		x.mu.Unlock()
 		why := "the PPP session ended"
@@ -459,7 +491,10 @@ func (x *vpdnRunner) SessionUp(s l2tp2SessInfo) error {
 		slog.Error("l2tp: pppd not started", "err", err)
 		return err
 	}
-	x.used[owns(v.address)], x.used[v.device] = true, true
+	if v.address.IsValid() {
+		x.used[owns(v.address)] = true
+	}
+	x.used[v.device] = true
 	v.stop = stop
 	x.sess[id] = v
 	return nil
@@ -629,6 +664,7 @@ func (r *Router) vpdnUnit(deps []string) *unit {
 			return err
 		}
 		x := newVPDNRunner(r.ctx, newVPDNKernel(), dir)
+		x.aaa = r.openPPPLine
 		if err := x.apply(p); err != nil {
 			x.close()
 			_ = os.RemoveAll(dir)

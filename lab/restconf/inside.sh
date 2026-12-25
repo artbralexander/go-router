@@ -144,6 +144,7 @@ EOC
 # not m: $! has to be Telegraf itself, not a shell in front of it
 ip netns exec mgr telegraf --config /work/telegraf.conf >/tmp/telegraf.log 2>&1 &
 tg=$!
+wait_for 90 "Telegraf listens" sh -c 'ip netns exec mgr ss -ltnH | grep ":57000 " >/dev/null' # its start alone took 25 s on a busy machine
 conf "telemetry ietf subscription 101" "encoding encode-kvgpb" "filter xpath /ietf-interfaces:interfaces/interface/statistics" \
 	"update-policy periodic 100" "receiver ip address 10.8.0.2 57000 protocol grpc-tcp" >/dev/null
 wait_for 30 "Telegraf has the counters" grep -q '"name":"d0"' /tmp/telegraf.out
@@ -166,6 +167,7 @@ echo "subjectAltName=IP:10.8.0.2" >san; openssl x509 -req -in coll.csr -CA ca.cr
 sed 's/57000/57001/; s|/tmp/telegraf.out|/tmp/tls.out|; s|transport = "grpc"|transport = "grpc"\n  tls_cert = "/work/coll.crt"\n  tls_key = "/work/coll.key"|' telegraf.conf >tls.conf
 : >/tmp/tls.out
 m telegraf --config /work/tls.conf >/tmp/telegraf-tls.log 2>&1 &
+wait_for 90 "Telegraf listens with TLS" sh -c 'ip netns exec mgr ss -ltnH | grep ":57001 " >/dev/null'
 conf "telemetry ietf subscription 102" "filter xpath /ietf-system:system/hostname" "update-policy periodic 100" \
 	"receiver ip address 10.8.0.2 57001 protocol grpc-tls" >/dev/null
 wait_for 20 "an unknown CA is refused" shown "show telemetry ietf subscription 102 receiver" "certificate"

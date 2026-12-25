@@ -25,6 +25,18 @@ func kernelPPPoE() string                                  { return "" }
 func killPPPD(int) error                                   { return errNotLinux } // pppoe_server.go
 
 func openBabelSocket(*babelLink) (babelConn, error) { return nil, errNotLinux } // babel_linux.go
+// ppp_aaa_linux.go
+type noPPP struct{}
+
+func newPPPKernel() pppKernel                             { return noPPP{} }
+func (noPPP) Listen() (net.PacketConn, error)             { return nil, errNotLinux }
+func (noPPP) PID(string) int                              { return 0 }
+func (noPPP) Alive(int) bool                              { return false }
+func (noPPP) Hangup(int) error                            { return errNotLinux }
+func (noPPP) Index(string) int                            { return 0 }
+func (noPPP) LowerMTU(string, int) error                  { return errNotLinux }
+func (noPPP) Counters(string) (in, out espUsage, ok bool) { return }
+
 // vpdn_linux.go: without a kernel for it, no vpdn-group runs
 type noVPDN struct{}
 
@@ -408,3 +420,6 @@ func kernelIfName(int) (string, error)               { return "", errors.ErrUnsu
 func kernelIfIndex(string) (int, error)              { return 0, errors.ErrUnsupported }
 
 func vrfDeviceTables() map[string]uint32 { return nil } // vrf_number_linux.go
+
+func openGKMOps() (gkmOps, error) { return nil, errNotLinux } // gkm_linux.go
+func gkmCleanup(map[string]bool)  {}

@@ -10,11 +10,11 @@
 #
 # inet records everything it carries for the whole run: at the end the recording may hold
 # no GRE and no packet of the inner networks.
-#   sh vpn.sh [SECTION...]    SECTIONS: gre dmvpn dmvpn-nat frr revoke access radius
+#   sh vpn.sh [SECTION...]    SECTIONS: gre dmvpn dmvpn-nat frr revoke access mobike radius
 set -u
 M=$(cd "$(dirname "$0")" && pwd)
 [ $# -gt 0 ] || set -- $(cat $M/sections 2>/dev/null)
-[ $# -gt 0 ] || set -- gre dmvpn dmvpn-nat frr revoke access radius
+[ $# -gt 0 ] || set -- gre dmvpn dmvpn-nat frr revoke access mobike radius
 SECTIONS="$*"
 . $M/lib.sh
 R=hub # the router whose state a failure shows
@@ -87,7 +87,8 @@ X
   rm -f /var/run/charon.pid "$v"; : >$d/charon.log
   STRONGSWAN_CONF=$d/strongswan.conf ip netns exec $1 /usr/lib/strongswan/charon >/dev/null 2>&1 &
   echo $! >$d/pid
-  for i in $(seq 50); do [ -S $v ] && sw $1 --stats >/dev/null 2>&1 && return; sleep 0.1; done
+  # the first start reads all plugins from the disk: 3 s on an idle host, 0.1 s afterwards
+  for i in $(seq 300); do [ -S $v ] && sw $1 --stats >/dev/null 2>&1 && return; sleep 0.1; done
   bad "strongSwan starts in $1" "$(tail -5 $d/charon.log)"
 }
 ssstop() { [ -f /tmp/ss-$1/pid ] && kill -9 $(cat /tmp/ss-$1/pid) 2>/dev/null; sleep 0.2; ip -n $1 xfrm state flush; ip -n $1 xfrm policy flush; ip -n $1 route flush table 220 2>/dev/null; }
@@ -563,7 +564,8 @@ AS='eap-a { id = alice
     secret = wonder-land-1 }' BS='eap-b { id = bob
     secret = builder-22 }'
 
-if want access || want radius; then
+has() { case " $SECTIONS " in *" $1 "*) ;; *) return 1 ;; esac; }
+if has access || has mobike || has radius; then
   mkca; issue hub; issue phone
   ip -n hub link add other type dummy; ip -n hub link set other up
   ssstart pc1; ssstart pc2; for n in pc1 pc2; do cp $P/ca.pem /tmp/ss-$n/etc/x509ca/; done
@@ -654,6 +656,56 @@ if want access; then
   SECRET=$BS pc pc2 "$bob"
   if dial pc2 >/dev/null 2>&1; then bad "a password is not enough there"; else ok "a password is not enough there"; fi
   hang pc1; full hub; clean hub
+fi
+
+# ---------------------------------------------------------------- a client that changes networks
+if want mobike; then
+  # pc1 has two ways out: "wan", behind the NAT, and "cell", with a public address
+  ip -n pc1 link add cell type veth peer name pc1c netns inet; ip -n inet link set pc1c up; ip -n inet addr add 198.18.7.254/24 dev pc1c
+  ip -n pc1 link set cell up; ip -n pc1 addr add 198.18.7.2/24 dev cell; ip -n pc1 link set cell down
+  # strongSwan takes its routes (table 220) away for a moment when it moves: then the client itself
+  # would send in clear
+  ip -n pc1 route add unreachable 10.1.0.0/24
+  cell() { ip -n pc1 link set cell up; ip -n pc1 route replace default via 198.18.7.254 dev cell metric 500; }
+  wan() { ip -n pc1 link set wan up; ip -n pc1 route replace default via 192.168.8.254 dev wan; }
+  outside() { ip -n hub xfrm state | grep -c "$1"; }
+  spis() { ip -n hub xfrm state | grep -o 'spi 0x[0-9a-f]*' | sort | tr '\n' ' '; }
+  hubra "$EAP
+ mobike" | fresh hub; import hub
+  SECRET=$AS pc pc1 "$alice"; check "a client behind the NAT" dial pc1
+  A=$(vip pc1); S=$(spis)
+  check "MOBIKE is agreed" sh -c "xs hub show crypto ikev2 sa detailed | grep -q 'MOBIKE: in use, changes of address: 0'"
+  move() { # WHAT NEW-ADDRESS OLD-ADDRESS LEAVE-COMMAND...: under traffic both ways
+    w_=$1 n_a=$2 o_a=$3; shift 3
+    ns pc1 ping -q -i 0.05 -w 20 10.1.0.2 >/tmp/m1.out & p1=$!
+    ns srv ping -q -i 0.05 -w 20 $A >/tmp/m2.out & p2=$!
+    sleep 3; "$@"; wait $p1 $p2
+    for f in m1 m2; do l=$(awk '/packets transmitted/{print $1 - $4}' /tmp/$f.out)
+      [ "${l:-999}" -le 100 ] && ok "$w_: $l of 400 packets lost ($f)" || { bad "$w_: $f" "$(grep loss /tmp/$f.out)"; diag; }; done
+    [ $(outside "$n_a") = 2 ] && [ $(outside "$o_a") = 0 ] && ok "$w_: both SAs are at $n_a" || bad "$w_: both SAs are at $n_a" "$(ip -n hub xfrm state | grep src)"
+    [ "$(vip pc1)" = "$A" ] && [ "$(spis)" = "$S" ] && ok "$w_: the same address inside, the same SAs" || bad "$w_: the same session" "$(vip pc1), was $A; $(spis), was $S"; }
+  cell; move "to a network without NAT" 198.18.7.2 198.18.0.8 ip -n pc1 link set wan down
+  [ $(outside encap) = 0 ] && ok "no UDP there" || bad "no UDP there" "$(ip -n hub xfrm state | grep encap)"
+  wan; sleep 1; move "and back behind the NAT" 198.18.0.8 198.18.7.2 ip -n pc1 link set cell down
+  [ $(outside encap) = 2 ] && ok "UDP again" || bad "UDP again" "$(ip -n hub xfrm state)"
+  check "the changes are counted" sh -c "xs hub show crypto ikev2 sa detailed | grep -q 'changes of address: [2-9]'"
+  sw pc1 --rekey --child net >/dev/null 2>&1; sleep 2
+  [ "$(spis)" != "$S" ] && ns pc1 ping -c1 -W1 10.1.0.2 >/dev/null && ok "rekeyed afterwards" || bad "rekeyed afterwards" "$(spis), was $S"
+  sw pc1 --rekey --ike office >/dev/null 2>&1; sleep 2
+  two() { [ "$(ip -n hub xfrm state | grep -c 'proto esp')" = 2 ]; }
+  wait_for 10 "the replaced SAs are gone" two; S=$(spis)
+  cell; move "after a new IKE SA" 198.18.7.2 198.18.0.8 ip -n pc1 link set wan down
+  # both networks gone, long enough for the client to notice
+  ns srv ping -q -i 0.05 $A >/dev/null 2>&1 & p=$!
+  ip -n pc1 link set cell down; sleep 5; wan
+  wait_for 20 "after a while without any network" ns pc1 ping -c1 -W1 10.1.0.2
+  kill $p; quiet; hang pc1
+
+  # without the command such a client has to connect anew
+  hubra "$EAP" | fresh hub; import hub; hang pc1
+  check "without \"mobike\"" dial pc1
+  check "it is not agreed" sh -c "! xs hub show crypto ikev2 sa detailed | grep -q MOBIKE"
+  hang pc1; ip -n pc1 link del cell; ip -n pc1 route del unreachable 10.1.0.0/24; full hub; clean hub
 fi
 
 if want radius; then
