@@ -670,7 +670,8 @@ which breaks TCP MD5 on kernels that have MPTCP.
   timers allow; any other failure counts at once. An attempt makes its own routers, returns
   an error instead of calling `t.Error`, and releases a stuck kernel with `defer`, or a
   regression hangs in the cleanup. Where simulated time or a fixed order is possible, use
-  that. Try such a test with `kill -STOP` on the test binary for some seconds.
+  that. `eventually`, `waitFor` and `within` count their looks, not the time, so they need no
+  longer limit for a busy machine. Try such a test with `kill -STOP` on the test binary for some seconds.
 - **CLI tests** run commands against a fake HTTP API (`newFakeRouter`, `newVRFCLI`) and
   check the rendered output with `wantLines`.
 - **Kernel FIB** is replaced by `fakeFIB` in unit tests. Netlink message bytes are tested

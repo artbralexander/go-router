@@ -110,17 +110,31 @@ func steadyAgain(n int, still, slack time.Duration) (bool, string) {
 	return still > slack && n < steadyTries, why
 }
 
+// polls asks f every step, for d in all. It counts the steps, not the time: while the process
+// stands still, what it waits for does not go on either, and that is one step and not many.
+func polls(d, step time.Duration, f func() bool) bool {
+	for range max(1, int(d/step)) {
+		if f() {
+			return true
+		}
+		time.Sleep(step)
+	}
+	return f()
+}
+
 // within waits for f, like waitFor, for use in an attempt.
 func within(d time.Duration, what string, f func() bool) error {
-	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-		if f() {
-			return nil
-		}
+	if !polls(d, 50*time.Millisecond, f) {
+		return errors.New("timed out waiting for " + what)
 	}
-	return errors.New("timed out waiting for " + what)
+	return nil
 }
 
 func TestSteady(t *testing.T) {
+	calls := 0
+	if polls(20*time.Millisecond, 5*time.Millisecond, func() bool { calls++; time.Sleep(10 * time.Millisecond); return calls == 4 }); calls != 4 {
+		t.Errorf("a slow machine gets %d looks instead of 4", calls)
+	}
 	t0 := time.Now()
 	at := func(ms, late int) paceTick {
 		return paceTick{t0.Add(time.Duration(ms) * time.Millisecond), time.Duration(late) * time.Millisecond}
