@@ -526,7 +526,7 @@ func TestGNMIGet(t *testing.T) {
 	if _, code, _ := g.do("Get", grpcFrame(gGet(gnmiIETF, 0, "/interfaces/interface[name=nope]")), nil); code != grpcNotFound {
 		t.Errorf("no such entry: %d", code)
 	}
-	if n := g.get(gnmiIETF, 0, "/interfaces/interface[name=*]/ipv4/neighbor"); len(n) != 1 {
+	if n := g.get(gnmiIETF, 0, "/interfaces/interface[name=*]/ipv6/address"); len(n) != 1 {
 		t.Errorf("a wildcard that finds nothing: %+v", n)
 	}
 	// prefix: its elements are in the paths of the answer, target and origin come back
