@@ -53,8 +53,10 @@ diag() {
 }
 # seen NS IF FILTER COMMAND: the packets on an interface while COMMAND runs, one per line
 seen() {
-  timeout 60 ip netns exec $1 tcpdump -p -lnv -i $2 $3 > /tmp/cap 2>/dev/null & _c=$!
-  sleep 2; eval "$4" >/dev/null 2>&1; sleep 1; kill -TERM $_c 2>/dev/null; wait $_c 2>/dev/null
+  rm -f /tmp/cap.err; : > /tmp/cap.err
+  timeout 60 ip netns exec $1 tcpdump -p -lnv -i $2 $3 > /tmp/cap 2>/tmp/cap.err & _c=$!
+  _k=0; while ! grep -q "listening on" /tmp/cap.err && [ $_k -lt 100 ]; do sleep 0.2; _k=$((_k+1)); done
+  eval "$4" >/dev/null 2>&1; sleep 1; kill -TERM $_c 2>/dev/null; wait $_c 2>/dev/null
   awk '/^[0-9][0-9]:/ {if (l) print l; l=$0; next} {l=l " " $0} END {if (l) print l}' /tmp/cap
 }
 
@@ -179,23 +181,24 @@ unsend() { ns $1 ip rule del pref 10; ns $1 ip route flush table 99; }
 fping() { ns $1 ping -c${2:-3} -i0.2 -W1 -I 192.0.2.$(num $1) 192.0.2.4; }
 
 isis() {
+  # FRR sends a changed LSP up to 30 s after the last one (lsp-gen-interval): 30 s is too short here
   wait_for 90 "pe1 runs algorithm 129 with its own definition" "[ \"\$(flex pe1 129 '[.active, .definition.router] | join(\" \")')\" = 'true 0000.0000.0001' ]"
-  wait_for 30 "FRR elects bgprouter's definition and runs it" "vty p1 'show isis flex-algo 129' > /tmp/f && grep 'Source: 0000.0000.0001' /tmp/f && grep 'Local state: enabled' /tmp/f && grep -A3 'Exclude-any admin-group' /tmp/f | grep 'Bit positions: 0'"
-  wait_for 30 "pe1 to pe2 without the RED link: over p2 only" "[ \"\$(sid pe1 129 192.0.2.4/32)\" = '16904 eth2=16904' ]"
+  wait_for 60 "FRR elects bgprouter's definition and runs it" "vty p1 'show isis flex-algo 129' > /tmp/f && grep 'Source: 0000.0000.0001' /tmp/f && grep 'Local state: enabled' /tmp/f && grep -A3 'Exclude-any admin-group' /tmp/f | grep 'Bit positions: 0'"
+  wait_for 60 "pe1 to pe2 without the RED link: over p2 only" "[ \"\$(sid pe1 129 192.0.2.4/32)\" = '16904 eth2=16904' ]"
   check "the ordinary SID uses both ways" "[ \"\$(sid pe1 0 192.0.2.4/32)\" = '16004 eth1=16004 eth2=16004' ]"
-  wait_for 30 "IPv6 in the algorithm" "[ \"\$(sid pe1 129 2001:db8::4/128)\" = '17904 eth2=17904' ]"
-  wait_for 30 "FRR's p1 goes to pe2 through bgprouter" "vty p1 'show isis route algorithm 129' | grep '192.0.2.4/32' | grep '10.80.1.1'"
+  wait_for 60 "IPv6 in the algorithm" "[ \"\$(sid pe1 129 2001:db8::4/128)\" = '17904 eth2=17904' ]"
+  wait_for 60 "FRR's p1 goes to pe2 through bgprouter" "vty p1 'show isis route algorithm 129' | grep '192.0.2.4/32' | grep '10.80.1.1'"
   check "FRR reads bgprouter's delays and affinities" "vty p1 'show isis database detail p2.00-00' > /tmp/f && grep -i 'Applications: 0x10.*Flex-Algo' /tmp/f && grep 'Min/Max Link Delay: 5000 / 5000' /tmp/f"
   check "FRR reads the definitions as they were meant" "vty p1 'show isis database detail pe1.00-00' > /tmp/f && grep -A3 'Flex-Algo Definition: 128' /tmp/f | grep 'Metric-Type: 1' && grep -A3 'Flex-Algo Definition: 129' /tmp/f | grep 'Metric-Type: 0' && ! grep -i 'unsupported sub-TLV' /tmp/f"
   check "nothing in the log of FRR's IS-IS about our TLVs" "! grep -iE 'malformed|unsupported|TLV.*(length|size)' /tmp/frr-p1.log /tmp/frr-pe2.log"
-  wait_for 30 "algorithm 128: FRR's definition wins with priority 200" "[ \"\$(flex pe1 128 '[.definition.router, .definition.priority, .definition.metric_type] | map(tostring) | join(\" \")')\" = '0000.0000.0002 200 Delay' ]"
+  wait_for 60 "algorithm 128: FRR's definition wins with priority 200" "[ \"\$(flex pe1 128 '[.definition.router, .definition.priority, .definition.metric_type] | map(tostring) | join(\" \")')\" = '0000.0000.0002 200 Delay' ]"
   check "it runs between the bgprouters; FRR takes no part" "[ \"\$(sid pe1 128 192.0.2.3/32)\" = '16803 eth2=pop' ] && [ -z \"\$(sid pe1 128 192.0.2.4/32)\" ]"
   gcli pe1 "show isis flex-algo"; gcli pe1 "show isis topology flex-algo 129"; gcli pe1 "show isis rib flex-algo 129"
   if [ $TRAFFIC = 1 ]; then
     wait_for 20 "labels in the kernels" "labels pe1 16904 | grep 'as to 16904 via inet 10.80.2.3' && labels p2 16904 | grep 'via inet 10.80.4.4' && labels p1 16904 | grep 'as to 16904 via inet 10.80.1.1'"
     send p1 16904 10.80.1.1 eth1
     seen pe1 eth2 mpls "fping p1" > /tmp/s1
-    check "from FRR's p1 through both bgprouters to pe2" "fping p1 && grep -E 'label 16904.*192.0.2.2 > 192.0.2.4: ICMP echo request' /tmp/s1"
+    check "from FRR's p1 through both bgprouters to pe2" "fping p1 && grep -E 'label 16904.*192.0.2.2 > 192.0.2.4: ICMP echo request' /tmp/s1 || { echo captured:; cat /tmp/s1 /tmp/cap.err; false; }"
     unsend p1
     send pe1 16904 10.80.1.2 eth1
     seen pe1 eth1 mpls "fping pe1" > /tmp/s2
