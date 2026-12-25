@@ -176,11 +176,14 @@ type gnmiRig struct {
 
 const gnmiBase = "router-id 1.1.1.1\nhostname r1\ngnxi\ngnxi server\nusername ops secret ops-password\nusername viewer privilege 1 secret viewer-password\n"
 
-func newGNMIRig(t *testing.T, text string) *gnmiRig {
+func newGNMIRig(t *testing.T, text string) *gnmiRig { return newGNMIRigTime(t, text, 30*time.Second) }
+
+func newGNMIRigTime(t *testing.T, text string, login time.Duration) *gnmiRig {
 	g := &gnmiRig{modelRig: newModelRig(t, gnmiBase+text, "eth0", "eth1"), t: t, user: "ops", pass: "ops-password"}
 	c := g.r.config() // the model's units do not start
 	g.s = newGNMIServer(g.r, g.r.webMux(), c.loginUsers())
 	g.s.setUsers(c)
+	g.s.loginTime = login
 	g.r.gnmi.Store(g.s)
 	srv := g.s.http(nil)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -387,7 +390,7 @@ func TestGNMIPaths(t *testing.T) {
 		}
 	}
 	for _, p := range []string{"/interfaces/*", "/interfaces/...", "/interfaces/interface[name=*]"} {
-		if _, err := gnmiResolve(gp(p), false); err == nil && !strings.Contains(p, "=*") {
+		if _, err := gnmiResolve(gp(p), false); err == nil {
 			t.Errorf("%s can be changed", p)
 		}
 	}
@@ -882,8 +885,7 @@ func TestGNMIKeepsSecrets(t *testing.T) {
 }
 
 func TestGNMIConnectionLimits(t *testing.T) {
-	g := newGNMIRig(t, "")
-	g.s.loginTime = 300 * time.Millisecond
+	g := newGNMIRigTime(t, "", 300*time.Millisecond)
 	c, err := net.Dial("tcp", g.addr)
 	if err != nil {
 		t.Fatal(err)
@@ -900,12 +902,12 @@ func TestGNMIConnectionLimits(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	g.s.mu.Lock()
 	open := g.s.conns
-	g.s.loginTime = time.Minute
 	g.s.mu.Unlock()
 	if open != 1 {
 		t.Errorf("%d connections", open)
 	}
-	for range gnmiMaxConnsFrom + 5 {
+	g = newGNMIRig(t, "")
+	for range gnmiMaxConnsFrom + 6 {
 		c, err := net.Dial("tcp", g.addr)
 		if err != nil {
 			t.Fatal(err)

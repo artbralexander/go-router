@@ -174,7 +174,10 @@ func gnmiKeys(n *yNode, keys map[string]string, wild bool) ([]telPred, error) {
 		if n.Kind != yList || !slices.Contains(n.Keys, local) {
 			return nil, grpcErr(grpcInvalid, "%s has no key %.80q", n.path(), name)
 		}
-		if v == "*" && wild {
+		if v == "*" {
+			if !wild {
+				return nil, grpcErr(grpcInvalid, "a wildcard cannot say what to change")
+			}
 			continue
 		}
 		k := n.named(local)
