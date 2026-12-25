@@ -77,8 +77,9 @@ not come back. `show subscriber interface` says plainly which interfaces are clo
 | `ip subscriber routed`, `initiator unclassified ip-address` | an IPv4 address or an IPv6 /64 | the first IP packet. For hosts behind another router, whose MAC addresses this router does not see |
 
 - Both initiators of `l2-connected` may be given; a host gets in by whichever it does first.
-- **A host without a session hears nothing**: no ARP answer, no ICMP error, no reset. The same
-  goes for one that the server refused.
+- **A host without a session gets no answer**: no ARP reply, no ICMP error, no reset. The same
+  goes for one that the server refused. It only hears what goes to everybody on the link, such
+  as router advertisements and ARP requests.
 - ARP and neighbor discovery of an unknown host count as its first packet, for it cannot send
   anything else before it knows the gateway. When the server admits it, the router makes itself
   known to the host at once, so the host does not wait for its next try.
