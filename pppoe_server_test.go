@@ -45,7 +45,7 @@ func TestPPPServerIOS(t *testing.T) {
 		srv.ACName != "BRAS-1" || srv.ServiceName != "internet" || srv.IPv6Pool != "2001:db8:42::/56" || srv.Sessions != 0 {
 		t.Fatalf("%+v", srv)
 	}
-	if len(c.PPPUsers) != 2 || c.PPPUsers[1] != (PPPUser{"bob", "b0b!"}) || len(c.IPLocalPools[0].Ranges) != 2 {
+	if len(c.PPPUsers) != 2 || c.PPPUsers[1] != (PPPUser{Name: "bob", Password: "b0b!"}) || len(c.IPLocalPools[0].Ranges) != 2 {
 		t.Fatalf("%+v %+v", c.PPPUsers, c.IPLocalPools)
 	}
 	out := renderIOS(c)
@@ -159,7 +159,7 @@ func TestPPPSecretsFile(t *testing.T) {
 	if err := os.WriteFile(chap, []byte("# operator\nsubscriber bgprouter lab-only *\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	users := []PPPUser{{"alice", "x1"}, {"bob", "y2"}}
+	users := []PPPUser{{Name: "alice", Password: "x1"}, {Name: "bob", Password: "y2"}}
 	for i := 0; i < 2; i++ { // idempotent
 		if err := writePPPSecrets(users); err != nil {
 			t.Fatal(err)

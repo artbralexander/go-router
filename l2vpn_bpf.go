@@ -633,12 +633,12 @@ func pwDecTCProgram(rxMap, rx2Map int) *bpfAsm {
 	a.xadd(r9, pwRxPackets, r1)
 	a.xadd(r9, pwRxBytes, r7)
 	for i := int32(0); i < pwDecTCChunks; i++ {
-		a.jK(bpfJLT, r7, 1, "tail")
 		a.movX(r4, r7)
 		fits := a.unique("fits")
 		a.jK(bpfJLE, r4, pwDecTCChunk, fits)
 		a.movK(r4, pwDecTCChunk)
 		a.label(fits)
+		a.jK(bpfJLT, r4, 1, "tail") // checked last: Linux 7's verifier forgets it at the comparison above
 		a.stx(bpfDW, rFP, sLen, r4)
 		a.movX(r1, r6)
 		a.movX(r2, r8)

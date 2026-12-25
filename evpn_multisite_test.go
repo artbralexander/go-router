@@ -2,11 +2,15 @@ package main
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	gotoken "go/token"
 	"maps"
 	"math/rand"
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,9 +36,10 @@ const (
 )
 
 type msEntry struct {
-	port string
-	ext  bool
-	at   time.Time // last heard
+	port  string
+	ext   bool
+	at    time.Time // last heard
+	fixed bool      // static: no frame moves it
 }
 
 // msRouter is a router.
@@ -49,7 +54,8 @@ type msRouter struct {
 	gates *bdGates
 	rr    [2]bool // sessions to the reflectors of the two sides
 	alive bool
-	slow  bool // the pseudowire manager has not made its first pass
+	fixed []string // static MACs of its access port
+	slow  bool     // the pseudowire manager has not made its first pass
 
 	fdb    map[string]msEntry
 	vxfdb  map[string]netip.Addr
@@ -108,7 +114,7 @@ type msEVD struct {
 
 func (n *msRouter) local(skip string) (out []localMAC, _ error) {
 	for mac, e := range n.fdb {
-		if !e.ext && n.net.clock.Sub(e.at) >= 300*time.Second {
+		if !e.ext && !e.fixed && n.net.clock.Sub(e.at) >= 300*time.Second {
 			delete(n.fdb, mac)
 		}
 	}
@@ -127,9 +133,43 @@ func (n *msRouter) local(skip string) (out []localMAC, _ error) {
 func (d *msX) LocalFDB(*evpnVNI) ([]localMAC, error) { return d.n.local(msVX) }
 func (d *msM) LocalFDB(*evpnVNI) ([]localMAC, error) { return d.n.local(msEV) }
 func (d *msX) AddRemoteMAC(_ *evpnVNI, m net.HardwareAddr, a netip.Addr) error {
+	d.n.free(m.String())
 	d.n.vxfdb[m.String()], d.n.fdb[m.String()] = a, msEntry{port: msVX, ext: true}
 	return nil
 }
+
+// static entries: only one that is not there can be replaced
+func (n *msRouter) free(m string) {
+	if n.fdb[m].fixed {
+		n.net.fail("%s: the static entry of %s holds it on its port", n.name, m)
+	}
+}
+func (n *msRouter) hold(m string, on bool) error {
+	if on {
+		if n.fdb[m].ext {
+			n.net.fail("%s: a static entry of %s beside a remote one", n.name, m)
+		}
+		n.fdb[m] = msEntry{port: msAC, fixed: true}
+	} else if n.fdb[m].fixed {
+		delete(n.fdb, m)
+	}
+	return nil
+}
+func (d *msX) AccessPort(_ *evpnVNI, port string) (int, bool) { return 1, port == msAC }
+func (d *msM) AccessPort(_ *evpnVNI, port string) (int, bool) { return 1, port == msAC }
+func (d *msX) AddStaticMAC(_ *evpnVNI, _ string, m net.HardwareAddr) error {
+	return d.n.hold(m.String(), true)
+}
+func (d *msM) AddStaticMAC(_ *evpnVNI, _ string, m net.HardwareAddr) error {
+	return d.n.hold(m.String(), true)
+}
+func (d *msX) DelStaticMAC(_ *evpnVNI, _ string, m net.HardwareAddr) error {
+	return d.n.hold(m.String(), false)
+}
+func (d *msM) DelStaticMAC(_ *evpnVNI, _ string, m net.HardwareAddr) error {
+	return d.n.hold(m.String(), false)
+}
+
 func (d *msX) DelRemoteMAC(_ *evpnVNI, m net.HardwareAddr, _ netip.Addr) error {
 	delete(d.n.vxfdb, m.String())
 	if d.n.fdb[m.String()].port == msVX {
@@ -166,6 +206,7 @@ func (d *msX) SendProbe(_ *evpnVNI, frame func(uint8) []byte) {
 }
 
 func (d *msEVD) SetMAC(evi uint32, mac []byte, id uint32) error {
+	d.n.free(hwText(mac))
 	d.n.fdb[hwText(mac)] = msEntry{port: msEV, ext: true}
 	return d.evFake.SetMAC(evi, mac, id)
 }
@@ -266,8 +307,8 @@ func (w *msNet) send(host, dst string) map[string]int {
 		if hops++; hops > 200 {
 			return
 		}
-		if port == msAC || isPWPort(port) {
-			n.fdb[host] = msEntry{port, false, n.net.clock}
+		if (port == msAC || isPWPort(port)) && !n.fdb[host].fixed {
+			n.fdb[host] = msEntry{port: port, at: n.net.clock}
 		}
 		split := func(p string) bool { return p == msEV || isPWPort(p) }
 		give := func(p, mac string) {
@@ -429,8 +470,35 @@ func (w *msNet) boot(name string) {
 	for _, e := range n.engines() {
 		e.mh.start()
 	}
+	n.setMobility(nil)
 	w.connect(name, true)
 	w.run(name)
+}
+
+// setMobility configures the router's static MACs and the limit of moves (nil: the default).
+func (n *msRouter) setMobility(d *EVPNDuplication) {
+	p := mobilityPlan{MAC: d.plan(), IP: d.plan(), Static: map[uint32][]EVPNStaticMAC{}}
+	for _, m := range n.fixed {
+		p.Static[mhVNI] = append(p.Static[mhVNI], EVPNStaticMAC{m, msAC})
+	}
+	if n.x != nil {
+		n.x.SetMobility(p)
+		p = p.limits()
+	}
+	if n.m != nil {
+		n.m.SetMobility(p)
+	}
+}
+
+func (w *msNet) setStatic(at, mac string, on bool) {
+	n := w.nodes[at]
+	n.fixed = slices.DeleteFunc(n.fixed, func(m string) bool { return m == mac })
+	if on {
+		n.fixed = append(n.fixed, mac)
+	}
+	if n.alive {
+		n.setMobility(nil)
+	}
 }
 
 func (w *msNet) close() {
@@ -558,7 +626,7 @@ func (w *msNet) pump(from string) {
 	f.bgp.mu.Lock()
 	for n, d := range f.bgp.dests {
 		if n.Fam == famEVPN && d.best != nil {
-			now[n] = w.pin(from, n, d.best)
+			now[n] = d.best
 			sig[n] = fmt.Sprint(now[n].Attrs.ExtCommunities, d.best.Attrs.PMSI, d.best.extra)
 		}
 	}
@@ -586,21 +654,6 @@ func (w *msNet) pump(from string) {
 			}
 		}
 	}
-}
-
-// pin gives a router's own route for a static address the sticky flag, as other VTEPs do.
-func (w *msNet) pin(from string, n nlri, p *bgpPath) *bgpPath {
-	for mac, at := range w.pinned {
-		hw := hwaddr(mac)
-		if at != from || !strings.Contains(n.EVPN, string(hw)) {
-			continue
-		}
-		q, a := *p, *p.Attrs
-		a.ExtCommunities = append([]uint64{macMobilityEC(0, true)}, a.ExtCommunities...)
-		q.Attrs = &a
-		return &q
-	}
-	return p
 }
 
 // wantPinned: every router that hears of a sticky address hears that it is one.
@@ -937,6 +990,7 @@ func TestMultisiteSticky(t *testing.T) {
 		w.place()
 		mac := msHost(slices.Index(w.names, side) + 1)
 		w.pinned = map[string]string{mac: side}
+		w.setStatic(side, mac, true)
 		w.deliverAll()
 		w.pass(20 * time.Second)
 		w.announce()
@@ -965,6 +1019,279 @@ func TestMultisiteSticky(t *testing.T) {
 			w.wantPinned()
 		}
 		w.close()
+	}
+}
+
+// wantOneStatic: of the routers that have a static address, all routers follow one and the
+// same, and the others have given it up. It returns that one.
+func (w *msNet) wantOneStatic(mac string) (owner string) {
+	w.t.Helper()
+	var has []string
+	for _, a := range w.names {
+		if n := w.nodes[a]; n.alive && slices.Contains(n.fixed, mac) {
+			has = append(has, a)
+		}
+		if w.nodes[a].fdb[mac].fixed {
+			if owner != "" {
+				w.fail("%s and %s both hold the static address %s", owner, a, mac)
+			}
+			owner = a
+		}
+	}
+	if len(has) == 0 {
+		return ""
+	}
+	if !slices.Contains(has, owner) {
+		w.fail("%q holds the static address %s of %v", owner, mac, has)
+	}
+	for _, h := range w.hosts() {
+		if n := w.nodes[w.at[h]]; h == mac || !n.alive || n.name == owner {
+			continue
+		}
+		// a PE that has only the VPLS hears of no static address: it floods until it has heard it
+		if out := w.send(h, mac); out[owner] != 1 || len(out) != 1 && len(w.nodes[w.at[h]].engines()) > 0 {
+			w.fail("a frame of %s (at %s) to the static address %s arrives at %v, not at %s", h, w.at[h], mac, out, owner)
+		}
+	}
+	for _, a := range w.names {
+		for _, e := range w.nodes[a].engines() {
+			if r := e.bestRoute(e.vnis[mhVNI], mac); a != owner && r != nil && !r.sticky {
+				w.fail("%s does not know that %s is static", a, mac)
+			}
+		}
+	}
+	return owner
+}
+
+// msGateways is the network "mpls" with one gateway or two.
+func msGateways(n int) map[string]msMode {
+	m := msModes("mpls")
+	if n == 1 {
+		delete(m, gB)
+	}
+	return m
+}
+
+func (w *msNet) active() *evpnGW {
+	w.t.Helper()
+	o := w.opened()
+	if len(o) != 1 {
+		w.fail("%v forward", o)
+	}
+	return w.nodes[o[0]].x.gateways()[0]
+}
+
+// A static address wins over a learned one whichever side it is on, a gateway's own too, and
+// one that both sides have configured is at one router, the same for everybody.
+func TestMultisiteStaticBothSides(t *testing.T) {
+	const mac = "02:00:00:00:00:78"
+	settle := func(w *msNet) {
+		w.pass(8 * time.Second)
+		w.announce()
+		w.pass(6 * time.Second)
+	}
+	for gws := 1; gws <= 2; gws++ {
+		for _, x := range []struct {
+			at   []string // in this order
+			want string
+			once bool // all at the same moment
+		}{
+			{at: []string{xA}, want: xA}, {at: []string{pA}, want: pA}, {at: []string{gA}, want: gA},
+			// a router compares itself with the gateway, whose address is lower: the first one keeps it
+			{at: []string{xA, pA}, want: xA}, {at: []string{pA, xA}, want: pA},
+			// the gateway compares the routers: the lower address
+			{at: []string{xA, pA}, want: xA, once: true}, {at: []string{pA, xA}, want: xA, once: true},
+			{at: []string{pA, gA}, want: gA}, {at: []string{xA, gA}, want: gA}, {at: []string{gA, xA, pA}, want: gA},
+			{at: []string{pA, xA, gA}, want: gA, once: true},
+		} {
+			t.Run(fmt.Sprint(gws, x.at, x.once), func(t *testing.T) {
+				w := newMSNet(t, 5, msGateways(gws))
+				defer w.close()
+				w.place()
+				w.deliverAll()
+				w.pass(20 * time.Second)
+				for _, a := range x.at {
+					w.setStatic(a, mac, true)
+					if !x.once {
+						settle(w)
+					}
+				}
+				settle(w)
+				if o := w.wantOneStatic(mac); o != x.want {
+					w.fail("%s has it, want %s", o, x.want)
+				}
+				w.check("static")
+				if len(x.at) > 1 {
+					logged := 0
+					for _, a := range w.names {
+						for _, e := range w.nodes[a].engines() {
+							logged += int(b2i(e.vnis[mhVNI].claims[mac] == claimedTwice))
+						}
+					}
+					if logged == 0 {
+						w.fail("the conflict was not logged")
+					}
+				}
+				// somebody else sends with it, everywhere
+				for _, thief := range w.names {
+					if thief == x.want {
+						continue
+					}
+					w.at[mac] = thief
+					w.send(mac, bcast)
+					delete(w.at, mac)
+					settle(w)
+					if o := w.wantOneStatic(mac); o != x.want {
+						w.fail("after a frame from %s, %s has it, want %s", thief, o, x.want)
+					}
+				}
+				if m := w.active().xv.moves[mac]; m != nil {
+					w.fail("counted as a move: %+v", m)
+				}
+				if gws == 2 && x.want != gA {
+					// the other gateway comes to the same answer
+					w.nodes[gA].alive = false
+					w.connect(gA, false)
+					settle(w)
+					w.wantOpen("lost", gB)
+					if o := w.wantOneStatic(mac); o != x.want {
+						w.fail("behind the other gateway %s has it, want %s", o, x.want)
+					}
+				}
+				for _, a := range x.at {
+					w.setStatic(a, mac, false)
+				}
+				settle(w)
+				for _, a := range w.names {
+					if e, ok := w.nodes[a].fdb[mac]; ok && w.nodes[a].alive {
+						w.fail("%s still has %+v", a, e)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A move between the sides is one move, whoever repeats the routes; a frozen address is
+// frozen in both instances, and cleared in both.
+func TestMultisiteMovesCountOnce(t *testing.T) {
+	for gws := 1; gws <= 2; gws++ {
+		w := newMSNet(t, 6, msGateways(gws))
+		w.place()
+		w.deliverAll()
+		w.pass(20 * time.Second)
+		w.announce()
+		w.pass(4 * time.Second)
+		mac := msHost(slices.Index(w.names, xA) + 1)
+		limits := func(d *EVPNDuplication) {
+			for _, a := range w.names {
+				w.nodes[a].setMobility(d)
+			}
+		}
+		limits(&EVPNDuplication{Limit: 4, Time: 600, Freeze: -1})
+		g := w.active()
+		move := func(to string) {
+			w.at[mac] = to
+			w.send(mac, bcast)
+			w.pass(6 * time.Second)
+			w.announce()
+			w.pass(4 * time.Second)
+		}
+		for i, to := range []string{pA, xB, pB, gA} { // the last one onto the gateway itself
+			move(to)
+			w.check("moved to " + to)
+			if m := g.xv.moves[mac]; m == nil || len(m.at) != i+1 {
+				w.fail("%d moves counted as %+v", i+1, m)
+			}
+			w.pass(20 * time.Second)
+			if n := len(g.xv.moves[mac].at); n != i+1 {
+				w.fail("%d moves counted as %d after a while", i+1, n)
+			}
+		}
+		// away from the gateway is counted where it arrives, as between VTEPs
+		move(xA)
+		if n := len(g.xv.moves[mac].at); n != 4 {
+			w.fail("%d moves after it has left the gateway", n)
+		}
+		move(pA)
+		x, m := g.xv.moves[mac], g.mv.moves[mac]
+		if x == nil || m == nil || !w.clock.Before(x.frozen) || !w.clock.Before(m.frozen) {
+			w.fail("not frozen on both sides: %+v %+v", x, m)
+		}
+		for i, clear := range []*EVPN{g.x, g.m} {
+			if i == 1 {
+				g.xv.moves[mac] = &evpnMoves{frozen: w.clock.Add(time.Hour)}
+				w.pass(4 * time.Second)
+			}
+			// the move that was held is made now, and is the first one that counts
+			n := clear.ClearDuplicates(0, mac)
+			w.pass(2 * time.Second) // the instance over MPLS reads the bridge's table
+			x, m := g.xv.moves[mac], g.mv.moves[mac]
+			if n != 1 || x != m || x != nil && (w.clock.Before(x.frozen) || len(x.at) > 1) || g.held[mac] {
+				w.fail("clear %d does not release both sides: %d %+v %+v", i, n, x, m)
+			}
+		}
+		limits(nil)
+		w.at[mac] = pA
+		w.pass(310 * time.Second)
+		w.announce()
+		w.pass(6 * time.Second)
+		w.announce()
+		w.pass(4 * time.Second)
+		w.check("cleared")
+		w.close()
+	}
+}
+
+// Every entry of a MAC leaves EVPN's picture of the dataplane through setFDB or forgetFDB:
+// over MPLS an entry holds a reference to its next hop.
+func TestEVPNFDBOnlyThroughItsFunctions(t *testing.T) {
+	files, err := filepath.Glob("*evpn*.go")
+	if err != nil || len(files) < 20 {
+		t.Fatal(files, err)
+	}
+	fs := gotoken.NewFileSet()
+	found := 0
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fs, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		isFDB := func(e ast.Expr) bool {
+			if i, ok := e.(*ast.IndexExpr); ok {
+				e = i.X
+			}
+			s, ok := e.(*ast.SelectorExpr)
+			return ok && s.Sel.Name == "fdb"
+		}
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			ast.Inspect(fn, func(n ast.Node) bool {
+				hit := false
+				switch n := n.(type) {
+				case *ast.CallExpr:
+					id, ok := n.Fun.(*ast.Ident)
+					hit = ok && (id.Name == "delete" || id.Name == "clear") && isFDB(n.Args[0])
+				case *ast.AssignStmt:
+					hit = slices.ContainsFunc(n.Lhs, isFDB)
+				}
+				if hit {
+					if found++; fn.Name.Name != "setFDB" && fn.Name.Name != "forgetFDB" {
+						t.Errorf("%s: %s changes the table of MACs itself: use setFDB or forgetFDB", fs.Position(n.Pos()), fn.Name.Name)
+					}
+				}
+				return true
+			})
+		}
+	}
+	if found < 4 {
+		t.Errorf("only %d changes found: does this test still see them?", found)
 	}
 }
 
@@ -1006,10 +1333,21 @@ func testMultisiteRandom(t *testing.T, kind string, seed int64) {
 	if w.rnd.Intn(2) == 0 && kind != "vpls" && kind != "seamless" { // the PEs of a VPLS know of no such thing
 		if a := pick([]string{xA, pA}); w.nodes[a] != nil {
 			w.pinned[msHost(slices.Index(w.names, a)+1)] = a
+			w.setStatic(a, msHost(slices.Index(w.names, a)+1), true)
 		}
 	}
 	twinAt := []string{w.names[0], w.names[len(w.names)-1]}
 	useTwin := w.rnd.Intn(2) == 0
+	// a static address configured on both sides, or on two routers of one
+	fixed, fixedAt := "02:00:00:00:00:78", []string{}
+	for _, a := range w.names {
+		if n := w.nodes[a]; n.mode.vni || n.mode.evi {
+			fixedAt = append(fixedAt, a)
+		}
+	}
+	if w.rnd.Intn(2) == 0 || kind == "vpls" || kind == "seamless" {
+		fixedAt = nil
+	}
 	for round := 0; round < 3; round++ {
 		for i := 0; i < 250; i++ {
 			w.steps++
@@ -1041,6 +1379,10 @@ func testMultisiteRandom(t *testing.T, kind string, seed int64) {
 					w.send(mac, bcast)
 					w.at[mac] = at
 				}
+			case op < 78 && len(fixedAt) > 0 && w.rnd.Intn(3) == 0:
+				a, on := pick(fixedAt), w.rnd.Intn(3) > 0
+				w.note("%s static at %s: %v", fixed, a, on)
+				w.setStatic(a, fixed, on)
 			case op < 78 && len(gws) > 0:
 				g := w.nodes[pick(gws)]
 				switch {
@@ -1103,6 +1445,7 @@ func testMultisiteRandom(t *testing.T, kind string, seed int64) {
 		w.pass(4 * time.Second)
 		w.check(fmt.Sprintf("round %d", round), twin)
 		w.wantPinned()
+		w.wantOneStatic(fixed)
 		if o := w.opened(); len(gws) > 0 && len(o) != 1 {
 			w.fail("%v forward", o)
 		}

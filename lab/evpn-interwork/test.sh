@@ -128,6 +128,30 @@ for round in 1 2; do
 done
 ns m3 ip link set eth0 down; ns mx ip link set eth0 down
 
+echo "== static addresses on either side"
+# sticky N MAC GW: router N has the address behind GW, marked sticky
+sticky() { cli $1 show l2vpn evpn mac evi 10 | grep $2 | grep -q $3 && cli $1 show bgp l2vpn evpn | grep -A8 $2 | grep -q 'sticky MAC'; }
+speak() { ns $1 ip link set eth0 down; ns $1 ip link set eth0 address $2; ns $1 ip addr replace 192.168.10.98/24 dev eth0; ns $1 ip link set eth0 up; ns $1 arping -q -U -c3 -I eth0 192.168.10.98; }
+s1=02:00:00:00:00:98 s2=02:00:00:00:00:97
+ns vt bridge fdb replace $s1 dev p-hx master sticky static
+wait_for 20 "static at vt (FRR): pe3 has it behind gw1, sticky" "sticky pe3 $s1 10.255.0.1"
+speak m3 $s1
+wait_for 10 "a second host with it at pe3: the log says so" "grep 'static at another vtep was heard here' /var/log/pe3.log | grep -q $s1"
+wait_for 1 "and it stays where it is" "sticky pe3 $s1 10.255.0.1 && cli gw1 show evpn multisite mac | grep $s1 | grep vxlan | grep -q sticky"
+ns m3 ip link set eth0 down
+ns vt bridge fdb del $s1 dev p-hx master
+wait_for 20 "removed at vt: gone at pe3" "! sticky pe3 $s1 10.255.0.1"
+configure gw1 "l2vpn evpn" "vni 10100" "mac-address static 0200.0000.0097 interface eth2" >/dev/null
+wait_for 10 "static at gw1: in its bridge" "ns gw1 bridge fdb show dev eth2 | grep $s2 | grep sticky | grep -q static"
+wait_for 20 "pe3 has it, sticky" "sticky pe3 $s2 10.255.0.1"
+wait_for 20 "vt (FRR) has it, sticky" "vtysh -N vt -c 'show bgp l2vpn evpn route type macip' | grep -A4 $s2 | grep -qi 'sticky'"
+speak mx $s2; speak m3 $s2
+sleep 3
+wait_for 1 "heard at vt and at pe3: it stays at gw1" "ns gw1 bridge fdb show dev eth2 | grep $s2 | grep -q sticky && sticky pe3 $s2 10.255.0.1 && cli gw2 show evpn multisite mac | grep $s2 | grep -q 10.255.0.1"
+ns m3 ip link set eth0 down; ns mx ip link set eth0 down
+configure gw1 "l2vpn evpn" "vni 10100" "no mac-address static 0200.0000.0097 interface eth2" >/dev/null
+wait_for 20 "removed: gone from the bridge and from pe3" "! ns gw1 bridge fdb show | grep $s2 | grep -q sticky && ! sticky pe3 $s2 10.255.0.1"
+
 echo "== failures"
 flows "gw1 is killed, hx to h1" 6000 14 hx h1 192.168.10.3 "kill -9 \$(cat /tmp/gw1.pid); ns gw1 ip link set eth0 down; ns gw1 ip link set eth1 down"
 wait_for 30 "gw2 joins both" "role gw2 10 forwards && role gw2 11 forwards"

@@ -336,7 +336,7 @@ func (s ipsecGuardSets) gone(now ipsecGuardSets) (atOnce []ipsecGuard, later boo
 // that shuts the interface.
 func (r *Router) ipsecGuardUnit() *unit {
 	list := func(c *Config) ipsecGuardSets {
-		return ipsecGuardsOf(c, func(vrf string) uint32 { return r.vrfTable(c, vrf) })
+		return ipsecGuardsOf(c, c.vrfTable)
 	}
 	apply := func(now ipsecGuardSets) {
 		var old ipsecGuardSets
@@ -452,7 +452,11 @@ type ipsecRunner struct {
 	info   map[string][2]string // profile, inside VRF
 	pools  accessRoutes         // to the clients of Virtual-Templates (ipsec_access.go)
 	wake   chan struct{}
+	acct   *vpnAcct // records of VPN clients (vpn_acct.go)
 	mtu    map[string]int
+	// what the kernel is asked with the engine's lock held (late.go)
+	locals  late[ipsecLocalKey, ipsecLocal]
+	vrfIdxs late[string, int]
 	// guards that may go early (ipsec_guard.go)
 	tables   map[uint32]string // routing table -> VRF
 	guardRIB func(vrf string) *MainRIB
@@ -467,6 +471,8 @@ func newIPsecRunner(k ipsecKernel, closeKernel func()) *ipsecRunner {
 		wake: make(chan struct{}, 1), pools: accessRoutes{ifindex: ifindexOf}}
 	x.engine = newIKEEngine(ikeEnv{Now: time.Now, Rand: rand.Reader, Send: x.send, Local: x.local, Kernel: k, Changed: nhrpWake,
 		Log: slog.With("proto", "ikev2")})
+	x.acct = newVPNAcct("ikev2", func() *aaaEngine { return aaaRT.engine() })
+	x.engine.env.Account, x.engine.env.Hosts = x.acct.Account, x.pools.setHosts
 	return x
 }
 
@@ -482,7 +488,11 @@ func (x *ipsecRunner) configure(c *Config) error {
 	}
 	x.mu.Lock()
 	x.conns, x.tuns, x.info = conns, nil, map[string][2]string{}
+	old := x.vrfs
 	x.vrfs = ikeVRFs(c)
+	for _, ic := range c.vpdnProtected() {
+		x.info[ic.Name] = [2]string{ic.GRE.Protection, ""}
+	}
 	for _, ic := range c.Interfaces {
 		if ic.GRE.protected() {
 			t := ipsecTun{Name: ic.Name, Fixed: ipsecFixedMTU(ic)}
@@ -500,11 +510,10 @@ func (x *ipsecRunner) configure(c *Config) error {
 	}
 	vrfs := x.vrfs
 	x.mu.Unlock()
-	if x.binder != nil {
-		x.binder.set(vrfs)
-	}
-	x.engine.Configure(conns, ikeGlobals{}.of(c.IPsec))
-	x.engine.ConfigureMaps(maps)
+	x.moveSockets(old, vrfs, func() {
+		x.engine.Configure(conns, ikeGlobals{}.of(c.IPsec))
+		x.engine.ConfigureMaps(maps)
+	})
 	x.mapTick()
 	x.syncMTU()
 	x.pools.set(c, conns)
@@ -519,8 +528,34 @@ func (x *ipsecRunner) tickSoon() {
 	}
 }
 
-// local finds the address of a tunnel source now.
+// ipsecLocalKey is what the address of a tunnel source depends on.
+type ipsecLocalKey struct {
+	source string
+	v4     bool
+}
+
+type ipsecLocal struct {
+	a   netip.Addr
+	err error
+}
+
+// local finds the address of a tunnel source now. The engine asks with its lock held, and the
+// peers' DPD must be answered while the kernel is slow: then this is the last known address, or
+// errNotYet.
 func (x *ipsecRunner) local(c *ikeConnConf) (netip.Addr, error) {
+	k := ipsecLocalKey{c.Source, c.Dynamic && !c.Outer6 || c.Remote.Is4()}
+	conf := *c
+	l, ok := x.locals.ask(k, func() (l ipsecLocal) {
+		l.a, l.err = ipsecLocalNow(&conf)
+		return l
+	})
+	if !ok {
+		return netip.Addr{}, errNotYet
+	}
+	return l.a, l.err
+}
+
+func ipsecLocalNow(c *ikeConnConf) (netip.Addr, error) {
 	if a, err := netip.ParseAddr(c.Source); err == nil {
 		if ifaceOfAddr(a) == "" {
 			return netip.Addr{}, fmt.Errorf("%s is not an address of the router", a)
@@ -648,15 +683,17 @@ func (x *ipsecRunner) send(p ikePacket) {
 	to := &svcAddr{UDPAddr: net.UDPAddrFromAddrPort(p.Remote), local: p.Local.Addr(), vrf: p.VRF}
 	x.mu.Lock()
 	pc := x.socks[k]
-	if pc == nil { // the socket of all tables
+	all := pc == nil
+	if all { // the socket of all tables
 		k.dev = ""
-		if pc = x.socks[k]; pc != nil && p.VRF != "" {
-			if to.ifindex = vrfDeviceIndex(p.VRF); to.ifindex == 0 {
-				pc = nil
-			}
-		}
+		pc = x.socks[k]
 	}
 	x.mu.Unlock()
+	if all && pc != nil && p.VRF != "" {
+		if to.ifindex, _ = x.vrfIdxs.ask(p.VRF, func() int { return vrfDeviceIndex(p.VRF) }); to.ifindex == 0 {
+			pc = nil
+		}
+	}
 	if pc == nil {
 		slog.Debug("ipsec: no socket", "vrf", p.VRF, "port", p.Local.Port())
 		return
@@ -711,15 +748,28 @@ func (x *ipsecRunner) syncMTU() {
 func (x *ipsecRunner) loop(ctx context.Context) error {
 	t := time.NewTicker(ipsecTick)
 	defer t.Stop()
-	next, routes := time.Now().Add(ipsecMTUCheck), time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-x.wake:
-			x.engine.Tick()
+		case <-t.C:
+		}
+		x.engine.Tick()
+	}
+}
+
+// chores does what the engine does not wait for: routes, guards and MTUs, for which the kernel
+// may take its time.
+func (x *ipsecRunner) chores(ctx context.Context) error {
+	t := time.NewTicker(ipsecTick)
+	defer t.Stop()
+	next, routes := time.Now().Add(ipsecMTUCheck), time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
 		case now := <-t.C:
-			x.engine.Tick()
 			if now.Sub(routes) > time.Second {
 				routes = now
 				x.pools.sync()
@@ -741,6 +791,9 @@ func (x *ipsecRunner) loop(ctx context.Context) error {
 func (x *ipsecRunner) status() IPsecStatus {
 	st := IPsecStatus{}
 	st.Tunnels, st.Stats = x.engine.Status()
+	if a := x.acct.status(); a != (VPNAcctStatus{}) {
+		st.Accounting = &a
+	}
 	if x.binder != nil {
 		x.mu.Lock()
 		vrfs := x.vrfs
@@ -765,8 +818,9 @@ func (x *ipsecRunner) status() IPsecStatus {
 func (r *Router) ipsecUnit() *unit {
 	u := &unit{name: "ipsec", class: classUpdate,
 		spec: func(c *Config) any {
+			l2tp := c.vpdnProtected()
 			maps, conns, _ := cryptoMaps(c) // with what they take from access lists
-			if len(ipsecProtected(c)) == 0 && len(maps) == 0 {
+			if len(ipsecProtected(c)) == 0 && len(l2tp) == 0 && len(maps) == 0 {
 				return nil
 			}
 			ident := make([]string, len(conns))
@@ -796,9 +850,10 @@ func (r *Router) ipsecUnit() *unit {
 				IPsec   *IPsecConfig
 				Tunnels []tun
 				Access  any
+				L2TP    []InterfaceConf
 				Maps    []cmapConf
 				Peers   []string
-			}{c.IPsec, list, ipsecAccessSpec(c), maps, ident}
+			}{c.IPsec, list, ipsecAccessSpec(c), l2tp, maps, ident}
 		}}
 	u.start = func(c *Config) error {
 		for _, w := range ipsecWarnings(c) {
@@ -821,21 +876,11 @@ func (r *Router) ipsecUnit() *unit {
 			return err
 		}
 		r.st.ipsecProblem.Store("")
-		r.st.ipsec.Store(x)
-		r.onStop("ipsec", func() {
-			r.st.ipsec.Store(nil)
-			x.engine.Shutdown()
-			x.stopMaps()
-			if ipsecKept.Load() == nil { // else guards and interfaces stay
-				x.pools.set(nil, nil)
-			}
-			x.binder.closeAll()
-			closeKernel()
-		})
-		if err := r.startBinder("ipsec", x.binder); err != nil {
+		if err := r.openIPsec(x, closeKernel); err != nil {
 			return err
 		}
 		r.launch("ipsec", "ipsec", x.loop)
+		r.launch("ipsec", "ipsec-chores", x.chores)
 		r.launch("ipsec", "ipsec-acquire", func(ctx context.Context) error { return ipsecAcquires(ctx, x.engine.Acquire) })
 		return nil
 	}
@@ -901,7 +946,7 @@ func (r *Router) registerIPsecAPI(mux *apiMux) {
 
 // ikeVRFs are the front-door VRFs of the protected tunnels: where IKE listens.
 func ikeVRFs(c *Config) (vrfs svcVRFs) {
-	for _, ic := range c.Interfaces {
+	for _, ic := range c.protectedIfaces() {
 		if ic.GRE.protected() {
 			vrfs = appendUnique(vrfs, orStr(ic.GRE.VRF, svcVRFDefault))
 		}

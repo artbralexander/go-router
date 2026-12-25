@@ -27,9 +27,16 @@ import (
 // It carries the number of the original, so that a host that moves from one side to the other
 // takes the next number, whichever side it asks.
 //
-// Every change of side counts as a move. An address that keeps changing exists twice, or
-// there is a loop: it stays where it is for a while (evpnMaxMoves), and no number is raised,
-// so that two hosts with one address do not chase each other through the gateway.
+// Every change of side counts as a move, once: what this gateway or another one repeats of
+// the other side is no news (echo). An address that keeps changing exists twice, or there is
+// a loop: it stays where it is for a while ("mac duplication"), and no number is raised, so
+// that two hosts with one address do not chase each other through the gateway. Both instances
+// count in one table (pairGateways), so an address is frozen, and cleared, on both sides.
+//
+// A static address (evpn_mobility.go) wins over one that was learned, whichever side it is
+// on; it does not move and is not counted. If both sides have one, the higher number and then
+// the lower address of its router decide (evpnProg.beats), as within a side, on every gateway
+// alike. The side that loses hears of it with a higher number: its VTEP gives the address up.
 
 // evpnMirror is an address of the other side as this router advertises it.
 type evpnMirror struct {
@@ -130,6 +137,12 @@ func (g *evpnGW) pick(mac string, bx, bm *evpnProg) (side uint8, win *evpnProg) 
 			if bx.sticky {
 				side = gwSideX
 			}
+		case bx.sticky:
+			lost := bx
+			if side = gwSideM; bx.beats(bm.seq, true, bm.vtep) {
+				side, lost = gwSideX, bm
+			}
+			g.x.claimed(g.xv, mac, claimedTwice, lost.vtep)
 		case bx.seq > bm.seq:
 			side = gwSideX
 		case bx.seq < bm.seq || !known:
@@ -137,7 +150,9 @@ func (g *evpnGW) pick(mac string, bx, bm *evpnProg) (side uint8, win *evpnProg) 
 		default:
 			side = was
 		}
-		if known && side != was {
+		if bx.sticky || bm.sticky {
+			delete(g.held, mac)
+		} else if known && side != was {
 			if g.held[mac] || !g.x.moved(g.xv, mac) {
 				g.held[mac] = true
 				side = was
@@ -157,7 +172,17 @@ func (g *evpnGW) selectMAC(mac string) {
 	l, p := mv.local[mac], mv.pw[mac]
 	bx, bm := x.bestRoute(xv, mac), m.bestRoute(mv, mac)
 	loses := func(l *evpnLocal, b *evpnProg, me netip.Addr) bool {
-		return l != nil && b != nil && (b.sticky || b.seq > l.seq || b.seq == l.seq && b.vtep.Less(me))
+		if l == nil || b == nil {
+			return false
+		}
+		lost := b.beats(l.seq, l.static, me)
+		switch {
+		case l.static && b.sticky:
+			x.claimed(xv, mac, claimedTwice, b.vtep)
+		case l.static && b.seq > l.seq:
+			x.claimed(xv, mac, claimedThere, b.vtep)
+		}
+		return lost
 	}
 	if loses(l, bx, x.vtep) || loses(l, bm, m.vtep) {
 		x.log.Info("mac is not on this router any more", "bridge-domain", g.plan.BD, "mac", mac)
@@ -195,6 +220,7 @@ func (g *evpnGW) selectMAC(mac string) {
 		m.unmirror(mv, mac)
 	}
 	if l != nil {
+		l.sticky = l.static
 		m.advertiseMAC(mv, mac, l)
 	}
 	// addresses that leave this router withdraw routes that a mirror sets again
@@ -202,7 +228,7 @@ func (g *evpnGW) selectMAC(mac string) {
 	x.hostsOf(xv, mac)
 	switch {
 	case here != nil:
-		g.mirror(x, xv, mac, esiID{}, here.seq, false, nil, g.hostsAt(mac, m, mv))
+		g.mirror(x, xv, mac, esiID{}, here.seq, here.static, nil, g.hostsAt(mac, m, mv))
 	case win == nil:
 		x.unmirror(xv, mac)
 	case side == gwSideM:
@@ -216,7 +242,7 @@ func (g *evpnGW) selectMAC(mac string) {
 // mirror tells a side (e, v) of an address that is not there. loser is the route that side
 // has for it, or nil.
 func (g *evpnGW) mirror(e *EVPN, v *evpnVNI, mac string, esi esiID, seq uint32, sticky bool, loser *evpnProg, hosts map[netip.Addr]bool) {
-	if loser != nil && loser.sticky {
+	if loser != nil && loser.sticky && !sticky {
 		e.unmirror(v, mac) // it would not be believed
 		return
 	}
@@ -277,6 +303,7 @@ func isPWPort(n string) bool { return strings.HasPrefix(n, "l2pw") }
 func (g *evpnGW) learn(macs []localMAC) {
 	x, xv, m, mv := g.x, g.xv, g.m, g.mv
 	seen := map[string]bool{}
+	macs = x.withStatics(xv, macs)
 	for _, c := range macs {
 		k := c.MAC.String()
 		if c.Ext || isProbeMAC(k) || c.Port == "" {
@@ -288,13 +315,39 @@ func (g *evpnGW) learn(macs []localMAC) {
 		}
 		if l := mine[k]; l != nil {
 			seen[k] = true
-			l.dynamic, l.active, l.port = true, true, c.Port
+			l.dynamic, l.active, l.static, l.port = true, true, c.Static, c.Port
 			continue
 		}
 		bx, bm := x.bestRoute(xv, k), m.bestRoute(mv, k)
 		var seq uint32
 		if bx != nil || bm != nil {
-			if bx != nil && bx.sticky || bm != nil && bm.sticky || !x.moved(xv, k) {
+			there := bx
+			if bx == nil || bm != nil && bm.sticky && !bx.sticky {
+				there = bm
+			}
+			if c.Static {
+				lost := false
+				for _, b := range []struct {
+					r  *evpnProg
+					me netip.Addr
+				}{{bx, x.vtep}, {bm, m.vtep}} {
+					if b.r != nil && b.r.sticky && b.r.beats(0, true, b.me) {
+						x.claimed(xv, k, claimedTwice, b.r.vtep)
+						lost = true
+					}
+				}
+				if lost {
+					if c.heard { // the bridge has moved the entry
+						x.forgetFDB(xv, k)
+						m.forgetFDB(mv, k)
+					}
+					g.selectMAC(k)
+					continue
+				}
+			} else if there.sticky || !x.moved(xv, k) {
+				if there.sticky {
+					x.claimed(xv, k, claimedHere, there.vtep)
+				}
 				// the bridge has moved the entry: write it again
 				x.forgetFDB(xv, k)
 				m.forgetFDB(mv, k)
@@ -302,12 +355,12 @@ func (g *evpnGW) learn(macs []localMAC) {
 				continue
 			}
 			for _, b := range []*evpnProg{bx, bm} {
-				if b != nil {
+				if b != nil && !b.sticky {
 					seq = max(seq, b.seq+1)
 				}
 			}
 			for _, r := range []*evpnMirror{xv.mirror[k], mv.mirror[k]} {
-				if r != nil {
+				if r != nil && !r.sticky {
 					seq = max(seq, r.seq+1)
 				}
 			}
@@ -321,7 +374,7 @@ func (g *evpnGW) learn(macs []localMAC) {
 			}
 		}
 		seen[k] = true
-		mine[k] = &evpnLocal{port: c.Port, seq: seq, dynamic: true, active: true}
+		mine[k] = &evpnLocal{port: c.Port, seq: seq, dynamic: true, active: true, static: c.Static}
 		m.log.Info("local mac learned", "bridge-domain", g.plan.BD, "mac", k, "port", c.Port, "seq", seq)
 	}
 	for k := range mv.local {
@@ -337,6 +390,7 @@ func (g *evpnGW) learn(macs []localMAC) {
 		}
 		g.selectMAC(k)
 	}
+	x.placeStatics(mv, macs)
 	now := x.now()
 	for k := range g.held {
 		if d := xv.moves[k]; d == nil || !now.Before(d.frozen) {

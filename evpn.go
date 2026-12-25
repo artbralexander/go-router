@@ -28,6 +28,9 @@ type EVPNConfig struct {
 	Segments     []EVPNSegment `json:"ethernet_segments,omitempty"`
 	DelayRestore *int          `json:"es_delay_restore,omitempty"`
 	MACHold      *int          `json:"es_mac_holdtime,omitempty"`
+	// MAC mobility (evpn_mobility.go)
+	MACDuplication *EVPNDuplication `json:"mac_duplication,omitempty"`
+	IPDuplication  *EVPNDuplication `json:"ip_duplication,omitempty"`
 	// EVPN over MPLS (evpn_mpls_config.go)
 	RouterID  string         `json:"router_id,omitempty"` // PE address, or the interface that has it
 	Instances []EVPNInstance `json:"instances,omitempty"`
@@ -52,6 +55,8 @@ type EVPNVNIConf struct {
 	DefaultGateway bool   `json:"default_gateway_advertise,omitempty"`
 	// BD is the bridge domain it is a member of (evpnVNIs)
 	BD int `json:"-"`
+	// Hosts that never move (evpn_mobility.go)
+	StaticMACs []EVPNStaticMAC `json:"static_macs,omitempty"`
 }
 
 type IfaceRef struct {
@@ -87,6 +92,8 @@ type evpnVNI struct {
 	routes   map[string]map[nlri]*evpnProg // MAC -> type-2 routes of other VTEPs
 	fdb      map[string]evpnFDB            // MAC -> what is in the dataplane for it
 	moves    map[string]*evpnMoves
+	statics  map[string]evpnStatic         // static entries in the dataplane (evpn_mobility.go)
+	claims   map[string]string             // MAC -> the conflict that was logged
 	lately   map[esiID]map[string]mhLately // evpn_single.go
 	floods   map[netip.Addr]int
 	// addresses of hosts (evpn_host.go)
@@ -149,6 +156,7 @@ type EVPN struct {
 	ms    *evpnMS           // VXLAN: gateways to MPLS (evpn_multisite.go)
 	twin  *EVPN             // the instance of the other encapsulation, under the same lock
 	gates *bdGates          // bridge domains shared with pseudowires (evpn_multisite_gate.go)
+	mobil mobilityPlan      // limits of moves and static MACs (evpn_mobility.go)
 	id    netip.Addr
 	now   func() time.Time
 
@@ -161,7 +169,8 @@ type EVPN struct {
 
 func newEVPNEngine(cfg *EVPNConfig, b *BGP, vtep, id netip.Addr, dp evpnDataplane) *EVPN {
 	e := &EVPN{mu: &sync.Mutex{}, gates: newBDGates(), cfg: cfg, bgp: b, dp: dp, vtep: vtep, log: slog.With("proto", "evpn"),
-		vnis: map[uint32]*evpnVNI{}, progs: map[progKey]evpnProg{}, used: map[nlri][]uint32{}, qsig: make(chan struct{}, 1), id: id, now: time.Now}
+		vnis: map[uint32]*evpnVNI{}, progs: map[progKey]evpnProg{}, used: map[nlri][]uint32{}, qsig: make(chan struct{}, 1), id: id, now: time.Now,
+		mobil: mobilityPlan{MAC: cfg.MACDuplication.plan(), IP: cfg.IPDuplication.plan()}}
 	e.mh = newEVPNMH(e)
 	e.irb = newEVPNIRB(e)
 	e.ms = newEVPNMS(e)
@@ -170,7 +179,8 @@ func newEVPNEngine(cfg *EVPNConfig, b *BGP, vtep, id netip.Addr, dp evpnDataplan
 
 func newEVPNVNI(vni uint32) *evpnVNI {
 	return &evpnVNI{vni: vni, importRT: map[uint64]bool{}, local: map[string]*evpnLocal{}, routes: map[string]map[nlri]*evpnProg{},
-		mirror: map[string]*evpnMirror{}, pw: map[string]*evpnLocal{}, fdb: map[string]evpnFDB{}, moves: map[string]*evpnMoves{}, floods: map[netip.Addr]int{},
+		mirror: map[string]*evpnMirror{}, pw: map[string]*evpnLocal{}, fdb: map[string]evpnFDB{}, moves: map[string]*evpnMoves{},
+		statics: map[string]evpnStatic{}, claims: map[string]string{}, floods: map[netip.Addr]int{},
 		hosts: map[netip.Addr]*evpnHost{}, hroutes: map[netip.Addr]map[nlri]*evpnProg{}, neighs: map[netip.Addr]evpnNeigh{}, macIPs: map[string]map[netip.Addr]bool{}}
 }
 

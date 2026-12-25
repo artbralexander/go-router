@@ -299,6 +299,9 @@ func vppModeReasons(c *Config) map[string]string {
 	for _, p := range dot1xEnforced(c) { // the programs that close it are on the kernel's port (dot1x_bpf.go)
 		set(p, "port access control (802.1X, MAB)")
 	}
+	for _, p := range suppPorts(c) { // the login is spoken on the kernel's port (dot1x_supp.go)
+		set(p, "802.1X supplicant")
+	}
 	for _, p := range macsecPorts(c) { // VPP has no MACsec plugin (macsec.go)
 		set(p, "MACsec")
 	}
@@ -403,6 +406,14 @@ func vppModeReasons(c *Config) map[string]string {
 			set(name, "mpls bgp forwarding: mpls forwarding backend linux")
 		} else if b := c.MPLS.ifBackend(name); b != mplsBackendVPP && !slices.Contains(c.MPLS.Interfaces, name) {
 			set(name, "mpls bgp forwarding: mpls forwarding backend "+b)
+		}
+	}
+	// LISP (lisp_dp.go): the ports of its locators and of its EIDs
+	if ts := lispPortTables(c); len(ts) > 0 {
+		for _, p := range v.Ports {
+			if ts[c.vrfOf(p.Name)] {
+				set(p.Name, "LISP (tunnels in the kernel)")
+			}
 		}
 	}
 	return out

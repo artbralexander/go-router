@@ -13,7 +13,6 @@ import (
 	"log/slog"
 	"net/netip"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -99,6 +98,7 @@ type dot1xGrant struct {
 	Filter         string   `json:"filter,omitempty"`
 	ACL4           []string `json:"acl4,omitempty"` // entries of ip:inacl#N, in order
 	ACL6           []string `json:"acl6,omitempty"`
+	DACL           []string `json:"dacl,omitempty"` // downloadable lists, whose entries are in ACL4 and ACL6 (dot1x_dacl.go)
 	SessionTimeout int      `json:"session_timeout,omitempty"`
 	Reauth         bool     `json:"reauth,omitempty"` // Termination-Action RADIUS-Request
 	IdleTimeout    int      `json:"idle_timeout,omitempty"`
@@ -106,7 +106,12 @@ type dot1xGrant struct {
 }
 
 func (g *dot1xGrant) empty() bool {
-	return !g.Voice && g.VLAN == "" && g.Filter == "" && len(g.ACL4)+len(g.ACL6) == 0
+	return !g.Voice && g.VLAN == "" && !g.filtered()
+}
+
+// filtered tells whether the server gave the host an access list.
+func (g *dot1xGrant) filtered() bool {
+	return g.Filter != "" || len(g.ACL4)+len(g.ACL6)+len(g.DACL) > 0
 }
 
 func dot1xMACText(m [6]byte, sep string) string {
@@ -274,43 +279,34 @@ func dot1xParseGrant(p *radiusPacket) (g dot1xGrant, err error) {
 	if len(tags) > 0 && g.VLAN == "" {
 		return g, errors.New("tunnel attributes that do not name a VLAN (Tunnel-Type VLAN, Tunnel-Medium-Type 802, Tunnel-Private-Group-ID)")
 	}
-	type entry struct {
-		n    int
-		text string
-	}
-	var acl [2][]entry
+	var acl dot1xACLLines
 	for _, av := range ciscoAVPairs(p) {
 		k, v, _ := strings.Cut(av, "=")
+		l := strings.ToLower(k)
 		switch {
-		case strings.EqualFold(k, "device-traffic-class"):
+		case l == "device-traffic-class":
 			g.Voice = strings.EqualFold(v, "voice")
-		case strings.EqualFold(k, "ACS:CiscoSecure-Defined-ACL"):
-			return g, fmt.Errorf("the downloadable access list %s: only Filter-Id and ip:inacl entries are supported", v)
-		default:
-			for i, pre := range []string{"ip:inacl", "ipv6:inacl"} {
-				if rest, ok := strings.CutPrefix(strings.ToLower(k), pre); ok {
-					n, err := 0, error(nil)
-					if num, has := strings.CutPrefix(rest, "#"); has {
-						n, err = strconv.Atoi(num)
-					} else if rest != "" {
-						err = errors.New("no number")
-					}
-					if err != nil {
-						return g, fmt.Errorf("bad attribute-value pair %q", av)
-					}
-					acl[i] = append(acl[i], entry{n, v})
-				}
+		case strings.HasSuffix(l, dot1xDACLAttr):
+			if v == "" || len(v) > 253 {
+				return g, fmt.Errorf("bad attribute-value pair %q", av)
 			}
-			if l := strings.ToLower(k); strings.HasPrefix(l, "ip:outacl") || strings.HasPrefix(l, "ipv6:outacl") {
-				return g, fmt.Errorf("%s: port access lists filter only what the host sends", k)
+			if !slices.Contains(g.DACL, v) {
+				g.DACL = append(g.DACL, v)
+			}
+		case strings.HasPrefix(l, "ip:outacl") || strings.HasPrefix(l, "ipv6:outacl"):
+			return g, fmt.Errorf("%s: port access lists filter only what the host sends", k)
+		default:
+			if _, err := acl.read(av); err != nil {
+				return g, err
 			}
 		}
 	}
-	for i, dst := range []*[]string{&g.ACL4, &g.ACL6} {
-		slices.SortStableFunc(acl[i], func(a, b entry) int { return a.n - b.n })
-		for _, e := range acl[i] {
-			*dst = append(*dst, e.text)
-		}
+	g.ACL4, g.ACL6 = acl.sorted()
+	switch {
+	case len(g.DACL) > 0 && (g.Filter != "" || len(g.ACL4)+len(g.ACL6) > 0):
+		return g, fmt.Errorf("the downloadable access list %s together with Filter-Id or inacl entries", g.DACL[0])
+	case len(g.DACL) > 2:
+		return g, fmt.Errorf("%d downloadable access lists: one for IPv4 and one for IPv6 are possible", len(g.DACL))
 	}
 	return g, nil
 }
@@ -347,6 +343,8 @@ type dot1xAAA interface {
 	// Authorizes tells whether what the server grants applies ("aaa authorization
 	// network default group ...")
 	Authorizes() bool
+	// Download gets the entries of the downloadable lists a grant names; it may take seconds
+	Download(g *dot1xGrant) error
 	Account(r dot1xRecord)
 	// Update is "aaa accounting update": minutes between records (0: none), and whether
 	// new information is sent at once
@@ -412,6 +410,7 @@ type dot1xClient struct {
 	mu     sync.Mutex
 	dead   map[string]time.Time // servers that did not answer, asked last for a while
 	acct   chan dot1xRecord
+	lists  map[string]*dot1xDACL // downloaded (dot1x_dacl.go)
 }
 
 // dot1xDeadTime is how long a server that did not answer is asked after the others.
@@ -426,8 +425,9 @@ func (c *dot1xClient) Authorizes() bool {
 	if e == nil {
 		return false
 	}
-	_, ok := findAAAList(e.cfg.AuthorNetwork, "default", 0)
-	return ok
+	l, ok := findAAAList(e.cfg.AuthorNetwork, "default", 0)
+	// a list with the local methods only is for PPP users
+	return ok && slices.ContainsFunc(l.Methods, func(m string) bool { return strings.HasPrefix(m, "group ") })
 }
 
 func (c *dot1xClient) Update() (int, bool) {
@@ -446,11 +446,15 @@ type dot1xServer struct {
 
 // servers lists the RADIUS servers of a method list, those that did not answer lately
 // last.
-func (c *dot1xClient) servers(e *aaaEngine, lists []AAAList, use string) (out []dot1xServer) {
+func (c *dot1xClient) servers(e *aaaEngine, lists []AAAList, use string) []dot1xServer {
 	l, ok := findAAAList(lists, "default", 0)
 	if !ok {
 		return nil
 	}
+	return c.serversOf(e, l, use)
+}
+
+func (c *dot1xClient) serversOf(e *aaaEngine, l AAAList, use string) (out []dot1xServer) {
 	for _, m := range l.Methods {
 		n := strings.TrimPrefix(m, "group ")
 		g, ok := e.cfg.group(n)
@@ -468,6 +472,13 @@ func (c *dot1xClient) servers(e *aaaEngine, lists []AAAList, use string) (out []
 	late := func(x dot1xServer) int { return int(b2i(time.Since(c.dead[x.dead]) < dot1xDeadTime)) }
 	slices.SortStableFunc(out, func(a, b dot1xServer) int { return late(a) - late(b) })
 	return out
+}
+
+// isDead tells whether a server did not answer lately.
+func (c *dot1xClient) isDead(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Since(c.dead[key]) < dot1xDeadTime
 }
 
 func (c *dot1xClient) mark(key string, dead bool) {
@@ -526,6 +537,11 @@ func (c *dot1xClient) ask(q dot1xAsk) dot1xAnswer {
 		if q.Key && r.Code == radAccessAccept {
 			if r.MSK, r.KeyName, err = macsecReadKey(resp, auth, []byte(x.s.Key)); err != nil {
 				r.KeyErr = err.Error()
+			}
+		}
+		if r.Code == radAccessAccept && r.Err == "" && c.Authorizes() { // otherwise the lists are ignored
+			if err := c.fill(ctx, e, x, &r.Grant); err != nil {
+				r.Err = err.Error()
 			}
 		}
 		return r

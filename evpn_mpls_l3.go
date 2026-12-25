@@ -56,7 +56,7 @@ func planIRBMPLS(c *Config) irbPlan {
 			v.Neigh = v.Learn || v.Gateway
 		}
 		if j := slices.IndexFunc(c.VRFs, func(y VRFConfig) bool { return y.Name == v.VRF }); v.VRF != "" && j >= 0 {
-			switch vp, err := c.VRFs[j].params(j, c.BGP.ASN, c.routerID); {
+			switch vp, err := c.VRFs[j].params(c.BGP.ASN, c.routerID); {
 			case err != nil:
 			case c.VRFs[j].VNI != 0:
 				p.Idle = append(p.Idle, irbIdle{Interface: v.Bridge, VNI: x.ID, Why: "routing over MPLS: vrf " + v.VRF + " has a vni and routes over VXLAN"})

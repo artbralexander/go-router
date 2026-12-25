@@ -59,6 +59,7 @@ type msNode struct {
 	raised   []string
 	peer     *msNode
 	noSetup  error
+	kernel   stall
 }
 
 type msDev struct {
@@ -76,7 +77,7 @@ type msWorld struct {
 	cut   bool
 }
 
-func (n *msNode) Link(port string) dot1xLink { return *n.links[port] }
+func (n *msNode) Link(port string) dot1xLink { n.kernel.wait(); return *n.links[port] }
 func (n *msNode) Setup(x macsecNames) error {
 	if n.noSetup != nil {
 		return n.noSetup
@@ -139,6 +140,7 @@ func (d *msDev) Suite(suite uint64, encrypt bool) error {
 }
 func (d *msDev) SetWindow(n int) error { d.window = n; return nil }
 func (d *msDev) State() (macsecDevState, bool) {
+	d.n.kernel.wait()
 	st := macsecDevState{TX: map[byte]uint32{}}
 	for an, k := range d.tx {
 		st.TX[an] = uint32(k.pn)
@@ -156,6 +158,7 @@ func newMSWorld(t *testing.T, cfg ...string) (*msWorld, [2]*msNode) {
 		n.links = map[string]*dot1xLink{"eth1": {Up: true, MAC: n.mac}, "eth2": {Up: true, MAC: [6]byte{2, 0, 0, 0, 2, byte(i + 1)}}}
 		n.m = newMACsecRuntime(func() (macsecBackend, error) { return n, nil }, n.f.open)
 		n.m.now = func() time.Time { return w.now }
+		n.patience(time.Minute)
 		n.m.raise = func(p string) error { n.raised = append(n.raised, p); return nil }
 		ns[i] = n
 		if err := n.m.configure(msConfig(t, cfg[i%len(cfg)])); err != nil {
@@ -164,6 +167,13 @@ func newMSWorld(t *testing.T, cfg ...string) (*msWorld, [2]*msNode) {
 	}
 	ns[0].peer, ns[1].peer = ns[1], ns[0]
 	return w, ns
+}
+
+// patience is how long the runtime waits for the kernel's answers. The world has its own time, so
+// a busy machine must not make them late.
+func (n *msNode) patience(d time.Duration) {
+	l := &n.m.late
+	l.links.wait, l.attached.wait, l.states.wait, l.ipw.wait = d, d, d, d
 }
 
 func (w *msWorld) run(d time.Duration, ns [2]*msNode, each func()) {
@@ -791,5 +801,35 @@ func TestMACsecNetlink(t *testing.T) {
 	}
 	for i := range msg { // cut anywhere: an error or nothing, never a panic
 		macsecParseDump([][]byte{msg[:i]}, 9)
+	}
+}
+
+// The link stays secured while nobody can tell the state of the port and of its device.
+func TestMACsecOutlivesStuckKernel(t *testing.T) {
+	w, ns := newMSWorld(t, msPort)
+	w.run(8*time.Second, ns, nil)
+	w.both("start", ns)
+	a, b := ns[0], ns[1]
+	a.patience(0)
+	a.m.tc = lateTC{stuckTC{a.m.tc.(lateTC).tcBackend, &a.kernel}, &a.m.late.attached}
+	a.kernel.stick()
+	t.Cleanup(a.kernel.release)
+	done := make(chan struct{})
+	go func() { defer close(done); w.run(time.Minute, ns, nil) }()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the runtime waits for the kernel")
+	}
+	if a.kernel.asked.Load() < 3 {
+		t.Fatal("nobody asked the stuck kernel")
+	}
+	for _, n := range ns {
+		if st := n.m.status().Ports[0]; !st.Secured || st.Problem != "" {
+			t.Errorf("%+v", st)
+		}
+	}
+	if ok, clear := b.passes(msFrame{b: msData(0x0800, "data"), vlan: -1}); !ok || clear {
+		t.Error("data does not pass")
 	}
 }

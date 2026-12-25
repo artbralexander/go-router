@@ -241,9 +241,19 @@ func (t *tunnelMonitor) publish() {
 	tunnelRuntimes.Unlock()
 }
 
-// resolveOnce looks the host name up and moves the tunnel to a new address.
-func (t *tunnelMonitor) resolveOnce() {
-	a, err := t.ops.resolve(t.g.Destination, t.g.mode().outer6)
+// tunnelResolved is the answer to a lookup of the destination.
+type tunnelResolved struct {
+	a   netip.Addr
+	err error
+}
+
+func (t *tunnelMonitor) lookup() (r tunnelResolved) {
+	r.a, r.err = t.ops.resolve(t.g.Destination, t.g.mode().outer6)
+	return r
+}
+
+// resolved moves the tunnel to the address its host name has now.
+func (t *tunnelMonitor) resolved(a netip.Addr, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if err != nil {
@@ -273,8 +283,10 @@ func (t *tunnelMonitor) run(done <-chan struct{}) {
 		tunnelRuntimes.Unlock()
 	}()
 	var resolveC <-chan time.Time
+	answers, asking := make(chan tunnelResolved, 1), false // the keepalives do not wait for a name server
 	if t.g.hostDestination() {
-		t.resolveOnce()
+		r := t.lookup()
+		t.resolved(r.a, r.err)
 		rt := time.NewTicker(t.resolveT)
 		defer rt.Stop()
 		resolveC = rt.C
@@ -303,7 +315,13 @@ func (t *tunnelMonitor) run(done <-chan struct{}) {
 		case <-done:
 			return
 		case <-resolveC:
-			t.resolveOnce()
+			if !asking {
+				asking = true
+				go func() { answers <- t.lookup() }()
+			}
+		case r := <-answers:
+			asking = false
+			t.resolved(r.a, r.err)
 		case <-kaC:
 			t.mu.Lock()
 			if t.ka.tick() {

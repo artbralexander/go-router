@@ -850,7 +850,8 @@ func mergeLines(lines []string) []string {
 	var out []string
 	var blocks []int // indentation of the blocks entered
 	last := -1       // indentation of the previous line, which a deeper one enters
-	for _, raw := range lines {
+	for i := 0; i < len(lines); i++ {
+		raw := lines[i]
 		t := strings.TrimSpace(raw)
 		if t == "" || strings.HasPrefix(t, "!") || t == "end" {
 			continue
@@ -876,6 +877,11 @@ func mergeLines(lines []string) []string {
 		}
 		out = append(out, t)
 		last = ind
+		if strings.HasPrefix(t, macroHead) && len(blocks) == 0 { // its lines are text (climacro.go)
+			body, n := macroBlock(lines[i+1:], ind)
+			out = append(append(out, body...), macroEnd)
+			i += n
+		}
 	}
 	for range blocks {
 		out = append(out, "exit")

@@ -286,6 +286,13 @@ func pairGateways(x, m *EVPN) {
 		g.unpair()
 		if mv != nil {
 			g.m, g.mv, mv.gw = m, mv, g
+			// one count of moves for the bridge domain
+			for a, n := range mv.moves {
+				if g.xv.moves[a] == nil {
+					g.xv.moves[a] = n
+				}
+			}
+			mv.moves = g.xv.moves
 			g.born = x.now() // another gateway may start at the same moment
 			g.sync()
 		}
@@ -313,6 +320,13 @@ func (g *evpnGW) unpair() {
 	m, mv := g.m, g.mv
 	for mac := range mv.mirror {
 		m.unmirror(mv, mac)
+	}
+	for mac := range g.xv.statics {
+		g.x.dropStatic(g.xv, mac)
+	}
+	mv.moves = map[string]*evpnMoves{}
+	for a, n := range g.xv.moves {
+		mv.moves[a] = &evpnMoves{slices.Clone(n.at), n.frozen}
 	}
 	mv.gw, g.m, g.mv = nil, nil, nil
 	g.sync()
@@ -371,7 +385,9 @@ func (g *evpnGW) tick() {
 	g.err = ""
 	if fresh || !g.joined {
 		g.joined = true
-		clear(g.xv.fdb)
+		for mac := range g.xv.fdb {
+			g.x.forgetFDB(g.xv, mac)
+		}
 		for a := range g.xv.floods {
 			g.x.warn("flood add", g.x.dp.AddFlood(g.xv, a))
 		}

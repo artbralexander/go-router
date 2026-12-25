@@ -397,7 +397,9 @@ func TestGRMarkerFiles(t *testing.T) {
 	if !grFullStop(api) || grFullStop(api) {
 		t.Fatal("the full-stop request must be read once")
 	}
-	if got := grTables(&Config{VRFs: []VRFConfig{{Name: "a"}, {Name: "b", Table: 50}}}); !slices.Equal(got, []uint32{254, 1001, 50}) {
+	tc := &Config{VRFs: []VRFConfig{{Name: "a"}, {Name: "b", Table: 50}}}
+	tc.numberVRFs(nil)
+	if got := grTables(tc); !slices.Equal(got, []uint32{254, 1001, 50}) {
 		t.Fatalf("tables %v", got)
 	}
 }
