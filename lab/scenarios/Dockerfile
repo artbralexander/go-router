@@ -9,7 +9,7 @@ ARG TOOLS=tools
 FROM bgplab-gorouter AS router
 
 FROM alpine:3.21 AS tools
-RUN apk add --no-cache iproute2 iputils tcpdump nftables ppp-pppoe rp-pppoe openssh-client-default busybox-extras \
+RUN apk add --no-cache iproute2 iputils tcpdump nftables ppp-pppoe ppp-l2tp rp-pppoe openssh-client-default busybox-extras \
   bash dnsmasq kea-dhcp4 kea-dhcp6 socat bind-tools ndisc6 netcat-openbsd curl conntrack-tools jq net-snmp-tools
 
 FROM ${TOOLS}

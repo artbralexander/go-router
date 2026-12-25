@@ -76,6 +76,7 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^destination token (\S+)$`),
 	regexp.MustCompile(`^digest secret (\S+)(?: hash \S+)?$`),        // l2tp-class (ios_l2tp.go)
 	regexp.MustCompile(`^l2tp cookie (?:local|remote) [48] (\S.*)$`), // xconnect ... manual
+	regexp.MustCompile(`^l2tp tunnel password (?:0 )?(\S+)$`),        // vpdn-group (vpdn.go)
 	// AAA: radius dynamic-author (ios_dot1x.go)
 	regexp.MustCompile(`^client \S+ (?:vrf \S+ )?server-key (\S+)$`),
 	regexp.MustCompile(`^server-key (\S+)$`),
@@ -119,6 +120,7 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(HSRPGroup{}):        {"AuthKey"},                      // HSRP (hsrp.go)
 	reflect.TypeOf(LISPMapServer{}):    {"Key"},                          // router lisp (lisp_config.go)
 	reflect.TypeOf(LISPSite{}):         {"Key"},                          // router lisp
+	reflect.TypeOf(VPDNGroup{}):        {"Password"},                     // l2tp tunnel password (vpdn.go)
 
 	reflect.TypeOf(RadiusDynAuthor{}): {"Key"}, // AAA: dot1x_coa.go
 	reflect.TypeOf(RadiusDynClient{}): {"Key"},

@@ -442,7 +442,8 @@ session.
 
 The PPPoE server's users, `ip local pool`, authentication, timeouts and session limits
 work the same under VPP: they are pppd and pppoe-server settings on that kernel-mode
-port. [PKI](pki.md) trustpoints are control plane only (the web UI's HTTPS and TLS
+port. [L2TP version 2](l2tp.md#firewall-nat-and-vpp) needs no kernel-mode port: its packets are addressed to the
+router, and the users' addresses are written to VPP through the door. [PKI](pki.md) trustpoints are control plane only (the web UI's HTTPS and TLS
 syslog are the router's own connections) and need nothing from the dataplane.
 
 ### Restarts

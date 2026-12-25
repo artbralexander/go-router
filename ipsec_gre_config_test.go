@@ -264,13 +264,13 @@ func TestXfrmGREMessages(t *testing.T) {
 	p6 := ipsecPolicies{GRE: true, Reqid: p.Reqid, Local: a("2001:db8::1"), Remote: a("2001:db8::2"), Host: a("2001:db8::2"), V6: true}
 	at(xfrmGREPolicy(p6, xfrmPolicyIn, 7), 32, "0000000000000000")
 	at(xfrmGREPolicy(p6, xfrmPolicyOut, 7), 32, "0007ffff0000ffff")
-	s7, s8 := shieldSelector(ipsecShield{p6.Local, p6.Host, 7}, xfrmPolicyIn), shieldSelector(ipsecShield{p6.Local, p6.Host, 8}, xfrmPolicyIn)
+	s7, s8 := shieldSelector(ipsecShield{p6.Local, p6.Host, 7, 0}, xfrmPolicyIn), shieldSelector(ipsecShield{p6.Local, p6.Host, 8, 0}, xfrmPolicyIn)
 	at(s7, 32, "0000000000000000")
 	if bytes.Equal(s7, s8) {
 		t.Error("two tunnels with one shield")
 	}
 	// identical selectors would replace each other in the kernel
-	if bytes.Equal(shieldSelector(ipsecShield{p.Local, p.Host, 0}, xfrmPolicyIn), in[:xfrmSelectorLen]) {
+	if bytes.Equal(shieldSelector(ipsecShield{p.Local, p.Host, 0, 0}, xfrmPolicyIn), in[:xfrmSelectorLen]) {
 		t.Error("the shield and the protect policy have the same selector")
 	}
 	for _, b := range [][]byte{out, in, sh} {

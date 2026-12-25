@@ -314,6 +314,9 @@ A Linux peer needs no XFRM interface for this: strongSwan with `mode = transport
 `local_ts = dynamic[gre]`, `remote_ts = dynamic[gre]`, and an ordinary `ip tunnel add ...
 mode gre` device.
 
+The same machinery protects L2TP: `l2tp security crypto-profile` in a `vpdn-group`, which
+covers UDP port 1701 instead of GRE ([l2tp.md](l2tp.md#with-ipsec)).
+
 ## Crypto maps
 
 A crypto map is the older way to use IPsec: an access list on the outside interface says
@@ -486,8 +489,8 @@ the list permits and no peer has is dropped. Give it the highest sequence number
   the peers do not trust each other, write one entry with a narrow list and a profile for
   each, as far as their addresses are known, or use [tunnels](#gre-and-dmvpn).
 - All entries of the dynamic maps of an interface need the same IKEv2 profile, and only one
-  thing per local address can accept unknown peers: a dynamic map, a multipoint GRE tunnel
-  or a Virtual-Template.
+  thing per local address can accept unknown peers: a dynamic map, a multipoint GRE tunnel,
+  a Virtual-Template, or a `vpdn-group` with `l2tp security`.
 
 ### Transport mode
 
@@ -895,6 +898,8 @@ itself. Other vendors are untested.
 
 ## What is missing
 
+- IKEv1: the L2TP/IPsec clients built into phones and Windows need it. L2TP with an IKEv2
+  client is possible ([l2tp.md](l2tp.md#with-ipsec)).
 - Protection of the other tunnel modes (`ipip`, `ipv6ip`, `ethernet gre`, VXLAN), and of
   GRE over IPv6 as a multipoint tunnel.
 - For crypto maps: IKEv1, an inside in another VRF than the outside, IPv4 traffic over IPv6

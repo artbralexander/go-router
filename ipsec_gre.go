@@ -15,6 +15,9 @@ import (
 	"slices"
 )
 
+// modeL2TPUDP is the "tunnel mode" of a protected vpdn-group, which is no interface.
+const modeL2TPUDP = "l2tp-udp"
+
 const (
 	espTransport     = "transport"         // ask for it, take tunnel mode as well
 	espTransportOnly = "transport-require" // take nothing else
@@ -57,6 +60,10 @@ func (out *ikeConnConf) greTunnel(c *Config, ic InterfaceConf) error {
 	}
 	out.GRE, out.IfID, out.Source, out.Keys = true, 0, src, []uint32{g.keyValue()}
 	out.V4, out.V6 = !g.mode().outer6, g.mode().outer6
+	if g.Mode == modeL2TPUDP { // a vpdn-group: clients (LNS), or one server (LAC)
+		out.Port, out.Dynamic = l2tpPort, g.Destination == ""
+		return nil
+	}
 	if out.Dynamic = g.mode().multipoint; out.Dynamic {
 		out.Remote = netip.Addr{}
 	}
@@ -102,7 +109,7 @@ func mergeShared(list []ikeConnConf, profile map[string]string) []ikeConnConf {
 	var out []ikeConnConf
 	for _, x := range list {
 		i := slices.IndexFunc(out, func(o ikeConnConf) bool {
-			return x.GRE && o.GRE && o.VRF == x.VRF && o.Source == x.Source && o.Remote == x.Remote && profile[o.Name] == profile[x.Name]
+			return x.GRE && o.GRE && x.Port == o.Port && o.VRF == x.VRF && o.Source == x.Source && o.Remote == x.Remote && profile[o.Name] == profile[x.Name]
 		})
 		if i < 0 {
 			out = append(out, x)

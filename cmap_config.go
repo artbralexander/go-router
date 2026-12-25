@@ -486,6 +486,9 @@ func (x ikeConnConf) label() string {
 	if x.CMap != "" {
 		return "crypto map " + x.Name
 	}
+	if g, ok := strings.CutPrefix(x.Name, "vpdn:"); ok {
+		return "vpdn-group " + g
+	}
 	return "interface " + x.Name
 }
 

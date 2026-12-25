@@ -106,7 +106,7 @@ const ctQuery = "family proto address source destination port sport dport zone n
 
 // apiParams explains the query parameters.
 var apiParams = map[string]string{
-	"session":        "Number of a NETCONF session (show netconf-yang sessions)",
+	"session":        "Number of a NETCONF session (show netconf-yang sessions), or local ID of an L2TP session in its tunnel",
 	"remote":         "Address of the peer",
 	"address":        "Address",
 	"af":             "Address family: ipv4 or ipv6; without it both",
@@ -197,6 +197,7 @@ var apiParams = map[string]string{
 	"trustpoint":     "Trustpoint name",
 	"type":           "DNS record type",
 	"unverified":     "1: also without a trusted signature",
+	"tunnel":         "Local tunnel ID",
 	"map":            "Name of a crypto map",
 	"peer":           "Address of an IPsec peer",
 	"user":           "User name",
@@ -426,6 +427,8 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/multi-wan":                     {Sum: "Multi-WAN uplinks", Out: MWANStatus{}},
 	"GET /api/ra":                            {Sum: "Router advertisements", Out: []RAStatus{}},
 	"GET /api/pppoe":                         {Sum: "PPPoE clients and kernel sessions", Out: []pppoeView{}},
+	"GET /api/vpdn":                          {Sum: "L2TP version 2: groups, tunnels and sessions", Out: VPDNStatus{}},
+	"POST /api/vpdn/clear":                   {Sum: "Close L2TP tunnels or sessions", Query: "all user tunnel session", Out: apiCleared{}},
 	"GET /api/pppoe/sessions":                {Sum: "PPPoE server sessions", Out: []PPPSession{}},
 	"POST /api/pppoe/sessions/clear":         {Sum: "Hang PPPoE sessions up", Query: "all device user", Out: apiCleared{}},
 	"GET /api/dns":                           {Sum: "DNS forwarder", Out: DNSStatus{}},

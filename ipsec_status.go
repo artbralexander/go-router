@@ -122,6 +122,9 @@ func (e *ikeEngine) Status() ([]IPsecTunnelStatus, ikeStats) {
 		if c.conf.Dynamic {
 			s.Protects, s.Remote = "multipoint GRE", "any"
 		}
+		if c.conf.Port != 0 {
+			s.Protects = "L2TP"
+		}
 		if m := c.cmap; m != nil {
 			s.Name, s.Protects, s.Map, s.MapIfaces = m.conf.Name, "crypto map", m.conf.Map, m.conf.Ifaces
 			i := slices.IndexFunc(m.conf.Entries, func(x cmapEntryConf) bool {
@@ -224,6 +227,9 @@ func (sa *ikeSA) status() IKESAStatus {
 			x.LocalIdent, x.RemoteIdent, x.Entry = ch.box.side(true), ch.box.side(false), ch.flow.conf().Seq
 		case sa.conn.conf.GRE:
 			x.Carries = "GRE"
+			if sa.conn.conf.Port != 0 {
+				x.Carries = "L2TP"
+			}
 		case ch.v4 && ch.v6:
 			x.Carries = "IPv4 and IPv6"
 		case ch.v4:
