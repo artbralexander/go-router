@@ -164,7 +164,7 @@ seen() {
 	nsx $n timeout 30 tcpdump -p -l -n -i $i 'icmp or icmp6 or mpls' >/tmp/cap 2>/dev/null & c=$!
 	sleep 1.5; "$@" >/dev/null 2>&1; sleep 0.7; pkill -P $c 2>/dev/null; kill $c 2>/dev/null; wait $c 2>/dev/null
 }
-has() { [ "$(grep -cE "$1" /tmp/cap)" -ge "${2:-3}" ]; }
+has() { [ "$(grep -cE "$1" /tmp/cap)" -ge "${2:-3}" ] || { cp /tmp/cap /tmp/cap.bad; false; }; }
 hasnot() { ! grep -qE "$1" /tmp/cap; }
 label_out() { cli -c "show mpls forwarding-table" | awk -v l=$1 '$1 == l'; }
 export -f label_out cli p4 p6 nsx; export I
@@ -232,8 +232,11 @@ forwarding() {
 		check "100 transit pings (swap), none lost" sh -c "ip netns exec h1 ping -q -c 100 -i 0.02 -W 1 -I 198.51.100.11 203.0.113.4 | grep ' 100 received'"
 		check "100 pings to e (pop), none lost" sh -c "ip netns exec h1 ping -q -c 100 -i 0.02 -W 1 -I 198.51.100.11 203.0.113.2 | grep ' 100 received'"
 		check "100 pings s labels itself, none lost" sh -c "ip netns exec h1 ping -q -c 100 -i 0.02 -W 1 -I 198.51.100.10 203.0.113.4 | grep ' 100 received'"
+		lsend 203.0.113.4 16001/16004
+		check "100 pings under s's own SID and d's, none lost" sh -c "ip netns exec h1 ping -q -c 100 -i 0.02 -W 1 -I 198.51.100.11 203.0.113.4 | grep ' 100 received'"
+		lsend 203.0.113.4 16004
 		r1=$(($(rx vpp0) - r0))
-		check "VPP forwarded them: the kernel saw $r1 of 300" [ $r1 -lt 30 ]
+		check "VPP forwarded them: the kernel saw $r1 of 400" [ $r1 -lt 30 ]
 		check "no port is given to the kernel for segment routing" sh -c '! bgprouter cli -c "show dataplane" | grep -E "^vpp[012] .*kernel"'
 		;;
 	esac
@@ -303,7 +306,7 @@ for IGP in ${IGPS:-isis ospf}; do
 		cli -c "show mpls forwarding-table" -c "show ip route" -c "show segment-routing mpls state"; vtysh -N e -c "show mpls table"; tail -5 /tmp/router.log; } 2>&1 | sed 's/^/    | /'
 	f0=$fail
 	forwarding
-	[ $fail = $f0 ] || { cli -c "show mpls forwarding-table" -c "show mpls forwarding backend" -c "show dataplane"; [ "$B" = vpp ] && { V show mpls fib | head -150; V show errors; V show mpls interface; }; } 2>&1 | cut -c1-180 | sed 's/^/    | /'
+	[ $fail = $f0 ] || { echo "the last capture that lacked something:"; head -8 /tmp/cap.bad; cli -c "show mpls forwarding-table" -c "show mpls forwarding backend" -c "show dataplane"; [ "$B" = vpp ] && { V show mpls fib | head -150; V show errors; V show mpls interface; }; } 2>&1 | cut -c1-180 | sed 's/^/    | /'
 	reroute
 	kill $pid; wait $pid 2>/dev/null
 	check "$IGP: no labels left after the stop" sh -c '! ip netns exec s ip -f mpls route show | grep .'

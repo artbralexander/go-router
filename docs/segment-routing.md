@@ -197,7 +197,7 @@ Conflicts are logged once and listed by `show segment-routing mpls state` and th
 |---|---|---|
 | Linux kernel | yes | yes: the label is popped into the loopback |
 | [eBPF fast path](mpls-ebpf.md) | yes | handed to the kernel |
-| [VPP](vpp.md) | yes, in VPP's label table | handed to the kernel |
+| [VPP](vpp.md) | yes, in VPP's label table | with another label under it: VPP pops it and forwards by the next; otherwise handed to the kernel |
 
 The interfaces of the IGP take labelled packets without `mpls ip`. The router answers
 traceroute for them as it does with LDP.
