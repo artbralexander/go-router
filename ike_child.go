@@ -41,6 +41,7 @@ type espSA struct {
 	SelSrc, SelDst netip.Addr // the only addresses that GRE may have inside
 	Port           uint16     // L2TP instead of GRE
 	Box            cmapBox    // of a crypto map: the only traffic inside
+	Group          bool       // of a GETVPN group (gkm_dp.go)
 }
 
 // ipsecPolicies are a tunnel's policies: what leaves the tunnel interface is encrypted,

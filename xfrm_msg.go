@@ -182,6 +182,12 @@ func xfrmSA(s espSA) ([]byte, error) {
 	if s.IfID != 0 {
 		b = rtattr(b, xfrmaIfID, nlU32(s.IfID))
 	}
+	if s.Group {
+		if !s.In { // XFRMA_SA_EXTRA_FLAGS: the sequence number may start again
+			b = rtattr(b, 24, nlU32(2))
+		}
+		return b, nil // the packet keeps its mark
+	}
 	if !s.In {
 		// marks of the inner packet (policy routing, multi-WAN) must not route the outer
 		b = rtattr(b, xfrmaSetMark, nlU32(0))
