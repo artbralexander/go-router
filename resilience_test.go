@@ -264,6 +264,7 @@ func wireParsers() map[string]func([]byte) {
 				dot1xReadAnswer(p)
 				vpnReadGrant(p)
 				pppReadGrant(p)
+				subReadGrant(p)
 				if g, err := dot1xParseGrant(p); err == nil {
 					_, _ = dot1xACLProgs(&Config{}, g)
 				}

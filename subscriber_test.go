@@ -361,6 +361,11 @@ func TestSubscriberConfigGaps(t *testing.T) {
 	if l := planSubscribers(c).Lines["eth2"]; !strings.Contains(strings.Join(l.Notes, "\n"), "VRRP or HSRP") {
 		t.Errorf("%+v", l)
 	}
+	// VPP leaves these ports to the kernel
+	c = subParse(t, "dataplane vpp\n port eth0\n port eth1\n port eth3\n"+subTestText)
+	if m := vppPortModes(c); !strings.Contains(m["eth0"], "subscriber sessions") || !strings.Contains(m["eth1"], "subscriber sessions") || m["eth3"] != "" {
+		t.Errorf("port modes %q", m)
+	}
 }
 
 // ---------------------------------------------------------------- hosts of a link
