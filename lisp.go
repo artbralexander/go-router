@@ -978,8 +978,10 @@ func (e *lispEngine) solicit(k lispKey, eid lispEID, now time.Time) {
 	}
 }
 
+// smrTick sends each router one request per lispSMRGap. The prefixes take turns: what was
+// sent goes to the end, so that no prefix waits for all rounds of another.
 func (e *lispEngine) smrTick(now time.Time) {
-	var keep []lispSMRJob
+	var keep, sent []lispSMRJob
 	for _, j := range e.smr {
 		in := e.insts[j.key]
 		if in == nil {
@@ -998,10 +1000,10 @@ func (e *lispEngine) smrTick(now time.Time) {
 		m := &lispMapReq{SMR: true, Nonce: e.rand(), Source: lispHost(j.source.IID, j.source.Prefix.Addr()), EIDs: []lispEID{j.record}, ITRs: e.itrRLOCs(in, local)}
 		e.emit(local, j.to, lispControlPort, m.encode())
 		if j.rounds--; j.rounds > 0 {
-			keep = append(keep, j)
+			sent = append(sent, j)
 		}
 	}
-	e.smr = keep
+	e.smr = append(keep, sent...)
 	for a, t := range e.smrAt {
 		if now.Sub(t) > time.Minute {
 			delete(e.smrAt, a)

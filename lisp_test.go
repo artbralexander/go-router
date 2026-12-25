@@ -531,7 +531,9 @@ func TestLISPPrefixComesBack(t *testing.T) {
 	sent := b.stats.SMROut
 	b.configure(planLISP(lispCfg(lispXTRText(locs, "10.2.0.0/16", "2001:db8:b::/48", ""))))
 	n.deliver()
-	n.run(5 * time.Second)
+	// two prefixes changed (10.22.0.0/16 went): 2 s for the map servers, then one request each,
+	// lispSMRGap apart
+	n.run(2*time.Second + lispSMRGap + time.Second)
 	if x := a.testEntry(0, "10.2.3.4"); x == nil || len(x.Locs) != 1 {
 		t.Errorf("a does not know that it is back: %+v\n%v", x, n.log)
 	}
