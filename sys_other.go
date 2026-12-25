@@ -384,3 +384,5 @@ func establishedTCP() []coppTCP { return nil } // copp_linux.go
 func lispKernelAddrs(string) map[string][]lispIfAddr { return nil } // lisp_linux.go
 func lispCleanupStale()                              {}
 func newLISPOps() lispOps                            { return nil }
+
+func vrfDeviceTables() map[string]uint32 { return nil } // vrf_number_linux.go

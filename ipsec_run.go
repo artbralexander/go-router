@@ -336,7 +336,7 @@ func (s ipsecGuardSets) gone(now ipsecGuardSets) (atOnce []ipsecGuard, later boo
 // that shuts the interface.
 func (r *Router) ipsecGuardUnit() *unit {
 	list := func(c *Config) ipsecGuardSets {
-		return ipsecGuardsOf(c, func(vrf string) uint32 { return r.vrfTable(c, vrf) })
+		return ipsecGuardsOf(c, c.vrfTable)
 	}
 	apply := func(now ipsecGuardSets) {
 		var old ipsecGuardSets

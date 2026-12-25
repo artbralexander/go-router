@@ -68,6 +68,8 @@ type vrfSpec struct {
 	ASN   uint32
 	ID    netip.Addr
 	Pol   *PolicyConfig
+	Table uint32 // also when the configuration does not say it
+	Label uint32
 	MPLS  []string // interfaces that accept labelled packets
 	Hosts bool     // vrfHostRoutes
 }
@@ -77,7 +79,8 @@ func (r *Router) vrfSpecOf(c *Config, name string) *vrfSpec {
 	if i < 0 {
 		return nil
 	}
-	s := &vrfSpec{V: c.VRFs[i], ID: c.routerID, Pol: c.Policy, Hosts: c.vrfHostRoutes(name)}
+	s := &vrfSpec{V: c.VRFs[i], ID: c.routerID, Pol: c.Policy, Hosts: c.vrfHostRoutes(name),
+		Table: c.VRFs[i].tableID(), Label: c.VRFs[i].labelID()}
 	s.V.OSPF, s.V.OSPF6, s.V.ISIS = nil, nil, nil // their own units (igp_vrf.go)
 	if c.BGP != nil {
 		s.ASN, s.BGP = c.BGP.ASN, c.vrfBGPConfig(&c.VRFs[i])
@@ -99,7 +102,7 @@ func (r *Router) identity(c *Config, name string) string {
 	if c.BGP != nil {
 		asn = c.BGP.ASN
 	}
-	p, err := v.params(r.st.slot(name, i), asn, c.routerID)
+	p, err := v.params(asn, c.routerID)
 	if err != nil {
 		return err.Error()
 	}
@@ -146,7 +149,7 @@ func (r *Router) vrfUnit(name string) *unit {
 		vc := c.VRFs[i]
 		p := v.p
 		if localTargetsOnly(&vc) {
-			np, err := vc.params(r.st.slot(name, i), 0, c.routerID)
+			np, err := vc.params(0, c.routerID)
 			if err != nil {
 				return err
 			}
@@ -185,7 +188,7 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 	if c.BGP != nil {
 		asn = c.BGP.ASN
 	}
-	p, err := vc.params(r.st.slot(name, i), asn, c.routerID)
+	p, err := vc.params(asn, c.routerID)
 	if err != nil {
 		return fmt.Errorf("vrf %s: %w", name, err)
 	}

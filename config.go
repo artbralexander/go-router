@@ -669,7 +669,8 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("parse: %w", err)
 	}
-	c.settleUsers() // web_users.go
+	c.settleUsers()   // web_users.go
+	c.numberVRFs(nil) // by position; the running router puts in its own (vrf_number.go)
 	var err error
 	c.routerID, err = netip.ParseAddr(c.RouterID)
 	if err != nil || !c.routerID.Is4() {

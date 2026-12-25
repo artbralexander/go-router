@@ -23,7 +23,7 @@ import (
 type unitState struct {
 	stops        map[string]func() // how to stop each running unit
 	vrfIdx       map[string]int    // VRF devices
-	slots        map[string]int    // stable VRF number, for default tables and labels
+	vrfNums      map[string]int    // the numbers of the VRFs, also of those that are gone (vrf_number.go)
 	ifaces       map[string]appliedIface
 	member       memberOps         // VRF membership in the kernel (vrf_member.go)
 	keepAddr     map[string]string // keep_addr_on_down before the router set it
@@ -49,26 +49,10 @@ type unitState struct {
 }
 
 func newUnitState() *unitState {
-	return &unitState{stops: map[string]func(){}, vrfIdx: map[string]int{}, slots: map[string]int{},
+	return &unitState{stops: map[string]func(){}, vrfIdx: map[string]int{},
 		ifaces: map[string]appliedIface{}, member: kernelMember{}, keepAddr: map[string]string{}, dad: map[string]string{}, hosts: newLocalHosts(), vrfStatic: map[string]*staticLinks{},
 		pppoe: map[string][]*pppoeWorker{}, pd: map[string]func(){},
 		routed: newPortWatch("interface"), links: linkIndexes}
-}
-
-func (s *unitState) slot(name string, preferred int) int {
-	if n, ok := s.slots[name]; ok {
-		return n
-	}
-	used := map[int]bool{}
-	for _, n := range s.slots {
-		used[n] = true
-	}
-	n := preferred
-	for used[n] {
-		n++
-	}
-	s.slots[name] = n
-	return n
 }
 
 // launch runs a component under the supervisor as (part of) a unit.
@@ -274,7 +258,7 @@ func (r *Router) units(old, target *Config) []*unit {
 				if i < 0 {
 					return nil
 				}
-				return struct{ Table uint32 }{c.VRFs[i].tableID(r.st.slot(name, i))}
+				return struct{ Table uint32 }{c.VRFs[i].tableID()}
 			},
 			start: func(c *Config) error {
 				i := slices.IndexFunc(c.VRFs, func(v VRFConfig) bool { return v.Name == name })
@@ -282,7 +266,8 @@ func (r *Router) units(old, target *Config) []*unit {
 				if err != nil {
 					return err
 				}
-				idx, err := dp.EnsureVRF(name, c.VRFs[i].tableID(r.st.slot(name, i)))
+				table := c.VRFs[i].tableID()
+				idx, err := dp.EnsureVRF(name, table)
 				if err != nil {
 					return err
 				}
@@ -292,6 +277,7 @@ func (r *Router) units(old, target *Config) []*unit {
 					// device detaches its ports, and the kernel flushes their routes
 					if !grExiting.Load() && !ipsecHeld(name) { // or a protected tunnel in it (ipsec_run.go)
 						_ = dp.DeleteVRF(name)
+						r.forgetVRFZone(table)
 					}
 					delete(r.st.vrfIdx, name)
 				})
@@ -342,7 +328,7 @@ func (r *Router) units(old, target *Config) []*unit {
 				}
 				if c.VPP != nil && vppTunnelModes(c)[name] == "" {
 					// VPP carries it: what it gets, MTU included
-					return struct{ VPP *vppTunnel }{vppGRETunnel(c, *ic, func(vrf string) uint32 { return r.vrfTable(c, vrf) })}
+					return struct{ VPP *vppTunnel }{vppGRETunnel(c, *ic, c.vrfTable)}
 				}
 				g := ic.GRE.unitSpec() // ipsec_gre.go
 				if g.MTU == 0 {
@@ -366,7 +352,7 @@ func (r *Router) units(old, target *Config) []*unit {
 					return r.startIPsecLink(uname, c, ic)
 				}
 				if c.VPP != nil && vppTunnelModes(c)[name] == "" {
-					t := vppGRETunnel(c, *ic, func(vrf string) uint32 { return r.vrfTable(c, vrf) })
+					t := vppGRETunnel(c, *ic, c.vrfTable)
 					if err := r.vppdp.setTunnel(name, t); err != nil {
 						_ = r.vppdp.setTunnel(name, nil)
 						return fmt.Errorf("GRE: %w", err)
@@ -422,7 +408,7 @@ func (r *Router) units(old, target *Config) []*unit {
 						src, _ := vppWGSource(c, ic.WireGuard)
 						mode = "vpp " + src.String()
 					}
-					out = append(out, wg{ic.Name, ic.MTU, ic.WireGuard, mode, r.vrfTable(c, ic.WireGuard.VRF)})
+					out = append(out, wg{ic.Name, ic.MTU, ic.WireGuard, mode, c.vrfTable(ic.WireGuard.VRF)})
 				}
 			}
 			return out
@@ -445,7 +431,7 @@ func (r *Router) units(old, target *Config) []*unit {
 		kernel := slices.DeleteFunc(slices.Clone(c.Interfaces), inVPP)
 		stop, err := startWireGuard(kernel, keys, execRunner,
 			func() (wgDataplane, error) { return newWGKernelAs(wgIfAlias) }, restarting.Load,
-			func(vrf string) uint32 { return r.vrfTable(c, vrf) })
+			c.vrfTable)
 		if err != nil {
 			return fmt.Errorf("WireGuard: %w", err)
 		}
@@ -453,7 +439,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			if !inVPP(ic) {
 				continue
 			}
-			t, err := vppWGTunnel(c, ic, keys, func(vrf string) uint32 { return r.vrfTable(c, vrf) })
+			t, err := vppWGTunnel(c, ic, keys, c.vrfTable)
 			if err != nil {
 				slog.Warn("WireGuard interface left out", "if", ic.Name, "err", err)
 				continue
@@ -482,7 +468,7 @@ func (r *Router) units(old, target *Config) []*unit {
 		spec: func(c *Config) any {
 			var tables []uint32
 			for _, v := range wgUnderlayVRFs(c) {
-				tables = append(tables, r.vrfTable(c, v))
+				tables = append(tables, c.vrfTable(v))
 			}
 			if len(tables) == 0 {
 				return nil
@@ -492,7 +478,7 @@ func (r *Router) units(old, target *Config) []*unit {
 		start: func(c *Config) error {
 			var tables []uint32
 			for _, v := range wgUnderlayVRFs(c) {
-				tables = append(tables, r.vrfTable(c, v))
+				tables = append(tables, c.vrfTable(v))
 			}
 			delete(r.st.stops, "wg-underlay")
 			r.onStop("wg-underlay", func() {
@@ -589,7 +575,12 @@ func (r *Router) units(old, target *Config) []*unit {
 		deps: append(slices.Clone(tunnels), "layer2", "loopbacks", "pw-ether", "interfaces", "vpp"),
 		// always running, so that removing the last setting is an update that restores
 		// the devices, not a stop reported as disruptive
-		spec:  func(c *Config) any { return struct{ L map[string]linkWant }{wantLinks(c)} },
+		spec: func(c *Config) any {
+			return struct {
+				L     map[string]linkWant
+				Quiet map[string][]uint32 // the tables of shut interfaces' addresses
+			}{wantLinks(c), quietLinks(c, c.vrfTable)}
+		},
 		start: r.startLinks})
 	same(&unit{name: "neighbors", class: classResource, resync: true, deps: []string{"interfaces", "links", "vpp"},
 		spec:  func(c *Config) any { return wantNeighbors(c) },

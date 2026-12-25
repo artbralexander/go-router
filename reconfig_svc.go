@@ -239,8 +239,8 @@ func (r *Router) meshUnit() *unit {
 				return nil
 			}
 			var vrfs []meshVRF
-			for i, v := range c.VRFs {
-				vrfs = append(vrfs, meshVRF{v.Name, v.RD, append(slices.Clone(v.ImportRT), v.ExportRT...), v.WG, v.tableID(r.st.slot(v.Name, i))})
+			for _, v := range c.VRFs {
+				vrfs = append(vrfs, meshVRF{v.Name, v.RD, append(slices.Clone(v.ImportRT), v.ExportRT...), v.WG, v.tableID()})
 			}
 			return struct {
 				M    *WGMeshConfig
@@ -266,7 +266,7 @@ func (r *Router) meshUnit() *unit {
 			r.bgp.mu.Unlock()
 		}
 		m := newWGMesh(c, r.bgp, r.vrfs, keyStoreFor(r.cfgPath))
-		m.underlay.Store(wgUnderlayMark(r.vrfTable(c, c.WGMesh.VRF)))
+		m.underlay.Store(wgUnderlayMark(c.vrfTable(c.WGMesh.VRF)))
 		b := r.bgp
 		b.mu.Lock()
 		b.mesh = m
@@ -284,7 +284,7 @@ func (r *Router) meshUnit() *unit {
 		return nil
 	}
 	u.update = func(_, c *Config) error {
-		r.bgp.mesh.underlay.Store(wgUnderlayMark(r.vrfTable(c, c.WGMesh.VRF)))
+		r.bgp.mesh.underlay.Store(wgUnderlayMark(c.vrfTable(c.WGMesh.VRF)))
 		r.bgp.mesh.reconfigure(c, keyStoreFor(r.cfgPath))
 		return nil
 	}

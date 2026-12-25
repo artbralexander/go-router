@@ -63,7 +63,7 @@ func (r *Router) staticMapGuards(c *Config) (out []ipsecGuard) {
 		return nil
 	}
 	for _, v := range x.engine.MapRoutes() {
-		if t := r.vrfTable(c, v.VRF); v.Route.Static && (t != 0 || v.VRF == "") {
+		if t := c.vrfTable(v.VRF); v.Route.Static && (t != 0 || v.VRF == "") {
 			if v.VRF == "" {
 				t = 254
 			}

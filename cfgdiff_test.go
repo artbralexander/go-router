@@ -100,6 +100,10 @@ func stateOf(r *Router, m *unitModel) routerState {
 	r.rec.mu.Lock()
 	defer r.rec.mu.Unlock()
 	for name, cfg := range r.rec.running {
+		// VRFs have the numbers of this router's history (vrf_number.go): compare the units
+		// as if they were numbered by position
+		cfg = canonicalConfig(cfg)
+		cfg.numberVRFs(nil)
 		st.units[name], _ = specJSON(r.rec.known[name], cfg)
 	}
 	for name, n := range m.live {

@@ -134,7 +134,7 @@ func (x *ipsecRunner) spareGuards(now time.Time) {
 func (r *Router) guardTables(c *Config) map[uint32]string {
 	out := map[uint32]string{254: ""}
 	for _, v := range c.VRFs {
-		if t := r.vrfTable(c, v.Name); t != 0 {
+		if t := c.vrfTable(v.Name); t != 0 {
 			out[t] = v.Name
 		}
 	}

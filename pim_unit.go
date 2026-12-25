@@ -94,7 +94,7 @@ func (r *Router) pimUnit(v6 bool, vrf string) *unit {
 			if rib, err = r.vrfRIBFor(vrf); err != nil {
 				return err
 			}
-			table = r.vrfTable(c, vrf)
+			table = c.vrfTable(vrf)
 		}
 		pc, lists := c.pimResolved(c.pimConf(v6, vrf), v6)
 		pimListWarnings(vrf, lists)
