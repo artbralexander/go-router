@@ -485,6 +485,7 @@ func (x *ipsecRunner) configure(c *Config) error {
 	}
 	x.mu.Lock()
 	x.conns, x.tuns, x.info = conns, nil, map[string][2]string{}
+	old := x.vrfs
 	x.vrfs = ikeVRFs(c)
 	for _, ic := range c.vpdnProtected() {
 		x.info[ic.Name] = [2]string{ic.GRE.Protection, ""}
@@ -506,11 +507,10 @@ func (x *ipsecRunner) configure(c *Config) error {
 	}
 	vrfs := x.vrfs
 	x.mu.Unlock()
-	if x.binder != nil {
-		x.binder.set(vrfs)
-	}
-	x.engine.Configure(conns, ikeGlobals{}.of(c.IPsec))
-	x.engine.ConfigureMaps(maps)
+	x.moveSockets(old, vrfs, func() {
+		x.engine.Configure(conns, ikeGlobals{}.of(c.IPsec))
+		x.engine.ConfigureMaps(maps)
+	})
 	x.mapTick()
 	x.syncMTU()
 	x.pools.set(c, conns)
@@ -870,18 +870,7 @@ func (r *Router) ipsecUnit() *unit {
 			return err
 		}
 		r.st.ipsecProblem.Store("")
-		r.st.ipsec.Store(x)
-		r.onStop("ipsec", func() {
-			r.st.ipsec.Store(nil)
-			x.engine.Shutdown()
-			x.stopMaps()
-			if ipsecKept.Load() == nil { // else guards and interfaces stay
-				x.pools.set(nil, nil)
-			}
-			x.binder.closeAll()
-			closeKernel()
-		})
-		if err := r.startBinder("ipsec", x.binder); err != nil {
+		if err := r.openIPsec(x, closeKernel); err != nil {
 			return err
 		}
 		r.launch("ipsec", "ipsec", x.loop)

@@ -309,6 +309,8 @@ type ikeEngine struct {
 	mapsAt time.Time
 	mapErr string
 
+	leaving bool // the router stops (ike_stop.go)
+
 	contactRecent time.Duration // see welcome; 0 in tests: a peer that obeys at once
 }
 
@@ -515,6 +517,10 @@ func (e *ikeEngine) Tick() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := e.env.Now()
+	if e.leaving {
+		e.tickLeaving(now)
+		return
+	}
 	if now.Sub(e.secAt) > time.Minute {
 		e.secret[1] = e.secret[0]
 		copy(e.secret[0][:], e.random(32))
@@ -1312,6 +1318,9 @@ func (e *ikeEngine) cookieFor(n int, p ikePacket, ni []byte, spi ikeSPI) []byte 
 // initRequest answers a new peer. Nothing is kept until the source address is one of a
 // configured tunnel, and under load until it has also returned a cookie.
 func (e *ikeEngine) initRequest(p ikePacket, m *ikeMessage, now time.Time) {
+	if e.leaving {
+		return
+	}
 	c := e.findConn(p)
 	if c == nil {
 		e.stats.Unknown++
