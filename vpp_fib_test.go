@@ -1187,6 +1187,45 @@ func TestVPPFIBConnected(t *testing.T) {
 	}
 }
 
+// While a port has no link, its subnet is a protocol's route through another port. When that
+// route goes, the port's address is set again: VPP forgets the source of its ARP requests.
+func TestVPPFIBSubnetResetsAddress(t *testing.T) {
+	d, f, _ := vppRig(t)
+	p := netip.MustParsePrefix
+	d.setIfaces(map[string]vppIfWant{"eth1": {Addrs: []netip.Prefix{p("10.1.0.1/24"), p("10.1.9.1/24"), p("2001:db8:1::1/64")}}, "eth2": {Table: 1001, Addrs: []netip.Prefix{p("10.1.0.1/24")}}})
+	if err := d.connect(f); err != nil {
+		t.Fatal(err)
+	}
+	d.sync()
+	for _, c := range []struct{ net, addr string }{{"10.1.0.0/24", "10.1.0.1/24"}, {"2001:db8:1::/64", "2001:db8:1::1/64"}} {
+		k := vppKey{0, p(c.net)}
+		d.mu.Lock()
+		d.have[k] = &vppRouteWant{Paths: []vppPathWant{{Port: "eth1"}}}
+		ops, after := d.routeOps(k, nil, nil)
+		d.mu.Unlock()
+		var got []string
+		for _, o := range ops {
+			got = append(got, o.Desc)
+		}
+		if len(got) != 3 || len(after) != 3 || got[1] != "address reset eth1 "+c.addr+" add=false" || got[2] != "address reset eth1 "+c.addr+" add=true" {
+			t.Errorf("%s: %q", c.net, got)
+		}
+		d.mu.Lock()
+		delete(d.have, k)
+		d.mu.Unlock()
+	}
+	// any other route leaves the addresses alone
+	tee := &vppTeeFIB{inner: orderFIB{&[]string{}}, dp: d}
+	_ = tee.Replace(rt("10.30.0.0/16", "10.1.0.2", 5))
+	d.sync()
+	f.take()
+	_ = tee.Delete(rt("10.30.0.0/16", "10.1.0.2", 5))
+	d.sync()
+	if got := f.take(); slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "address") }) {
+		t.Errorf("addresses touched: %q", got)
+	}
+}
+
 // A subnet the RIB learned before VPP's ports were configured (a loopback's,
 // found while VPP was still starting) reaches VPP when the RIB reinstalls.
 func TestVPPFIBConnectedBeforeStart(t *testing.T) {

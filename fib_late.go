@@ -20,6 +20,7 @@ type lateFIB struct {
 	inner FIB
 	table uint32 // of the kernel; 0: not known
 	w     lateWriter[netip.Prefix]
+	used  bool // the next Replace is for a prefix that has a route (MainRIB.program); the RIB's lock guards it
 
 	mu      sync.Mutex
 	written func([]netip.Prefix)                               // onWritten
@@ -40,9 +41,15 @@ type lateTeller interface {
 }
 
 // Replace and Delete keep r: the RIB does not change a route that it has given away.
+//
+// While a new table is written, a link can fail: the routes that carry traffic now must not
+// wait behind thousands that carry none yet. So another route for a prefix that has one goes
+// first. A discard route does too: what it stops must not leave through a wider route that
+// changes after it. The end of a route keeps its place, because its packets may have to go to
+// a wider or to narrower routes that were ordered before.
 func (f *lateFIB) Replace(r *Route) error {
 	f.ordered(r.Prefix)
-	return f.w.do(r.Prefix, true, func() error { return f.inner.Replace(r) })
+	return f.w.order(r.Prefix, true, f.used || r.Type != "", func() error { return f.inner.Replace(r) })
 }
 
 func (f *lateFIB) Delete(r *Route) error { return f.deleteAfter(r, func() {}) }
@@ -115,7 +122,7 @@ func (f *lateFIB) unwritten(p netip.Prefix) bool {
 // never runs beside a write.
 func (f *lateFIB) refreshMapped() {
 	if in, ok := f.inner.(interface{ refreshMapped() }); ok {
-		_ = f.w.do(netip.Prefix{}, true, func() error { in.refreshMapped(); return nil })
+		_ = f.w.order(netip.Prefix{}, true, true, func() error { in.refreshMapped(); return nil })
 	}
 }
 
@@ -135,6 +142,32 @@ func (f *lateFIB) Close() error {
 		return c.Close()
 	}
 	return nil
+}
+
+// lateOf is the queue in front of the kernel's table, nil when there is none.
+func lateOf(f FIB) *lateFIB {
+	for {
+		switch x := f.(type) {
+		case *lateFIB:
+			return x
+		case *vppTeeFIB:
+			f = x.inner
+		case *vrfFIB:
+			f = x.inner
+		default:
+			return nil
+		}
+	}
+}
+
+// program orders a route for the prefix of e with write (the FIB's Replace or Refresh): ahead of
+// the prefixes that have none yet, when this one has one. Caller holds mu.
+func (m *MainRIB) program(e *ribEntry, r *Route, write func(*Route) error) error {
+	if l := lateOf(m.fib); l != nil && e.inst != nil {
+		l.used = true
+		defer func() { l.used = false }()
+	}
+	return write(r)
 }
 
 // fibEnded is what the FIB calls after a write that the RIB did not wait for. When the kernel

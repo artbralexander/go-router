@@ -48,6 +48,9 @@ type bfdTo struct {
 // bfdVRFTTL is how long an answer about a device is used before it is asked for again.
 const bfdVRFTTL = time.Second
 
+// bfdFactsMax is how many answers are kept before old ones are thrown away.
+const bfdFactsMax = 4096
+
 // bfdFacts are the answers about devices. The kernel may take a second or more for one:
 // a list of all links waits for whatever is changing links, in any network namespace. BFD
 // cannot wait that long, so the last answer is used until the new one is there.
@@ -81,8 +84,15 @@ func (f *bfdFacts) fact(q bfdQuestion, wait bool, ask func(last bfdFact) bfdFact
 	defer f.mu.Unlock()
 	e := f.m[q]
 	if e == nil {
-		if f.m == nil || len(f.m) > 4096 {
+		if f.m == nil {
 			f.m = map[bfdQuestion]*bfdFact{}
+		}
+		if len(f.m) >= bfdFactsMax { // only what nobody asks any more: without an answer packets are dropped
+			for k, o := range f.m {
+				if !o.asking && time.Since(o.at) > 10*bfdVRFTTL {
+					delete(f.m, k)
+				}
+			}
 		}
 		e = &bfdFact{ready: make(chan struct{})}
 		f.m[q] = e

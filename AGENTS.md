@@ -164,6 +164,22 @@ Describe what the feature does, when to use it, its defaults, and what can go wr
     `.expected` rendering): `TestOlderConfigurationsStillLoad` must keep passing for every older file.
   - Document the change and the translation in the area's document and in
     [docs/upgrades.md](docs/upgrades.md).
+- **A loop that keeps a neighbor never waits.** That is every loop that sends hellos, keepalives
+  or registrations, or answers within a time, and every lock such a loop takes. Meanwhile it must
+  not list links or addresses (`net.Interfaces`, `InterfaceByName`), read `carrier` or `speed`
+  from sysfs, open or close a socket with a multicast membership, run `ip`, `nft` or `tc`, write a
+  file, look up a name, or write to a client or a full channel. Each of these can take seconds.
+  - A question: `late.ask`, which gives the last known answer meanwhile. An error is not an empty
+    answer: keep what was known. Nor is no answer yet: decide nothing from it that cannot be
+    taken back (a graceful restart once ended because no interface was open yet). For something with one owner, such as a socket: `late.take`.
+  - An order whose result may come later: `lateWriter.do`, in order for each key. Read refusals in
+    `after`. `lateClose` closes a socket.
+  - An interface with its socket: `lateIfaces`. Routes: give them to the RIB, which does it.
+  - Not needed in a goroutine that does nothing else and holds no lock that a loop needs, nor for
+    maps of eBPF programs, sends on open sockets and route lookups (`connect` on UDP).
+  - If the next step is wrong without the result (a port must block before another opens), wait,
+    and say so in [docs/architecture.md](docs/architecture.md#nothing-that-keeps-a-neighbor-waits-for-the-kernel).
+  - Add a test with a stuck kernel (`newStall`) that hangs or loses the neighbor without this.
 - **Every new feature must work on both dataplanes: the Linux kernel and VPP
   (`dataplane vpp`, see [docs/vpp.md](docs/vpp.md)).** On VPP, forward in VPP where
   VPP can: program it over the binary API ([vppapi_msg.go](vppapi_msg.go),
@@ -404,6 +420,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [bgp_af.go](bgp_af.go), [bgp_af_test.go](bgp_af_test.go) | BGP address-family activation: per-family activated/deactivated/inherited state, `bgp default ipv4-unicast`, peer-group inheritance (`effective` resolves `Families`), and the one-time conversion of configurations from before (`migrateActivation`). `TestBGPAFOldConfigurationsNegotiateTheSame` compares the OPEN families of every lab and compatibility configuration with the old rule. |
 | [bgp_gr.go](bgp_gr.go), [bgp_grrestart.go](bgp_grrestart.go), [bgp_gr_linux.go](bgp_gr_linux.go), [cli_bgpgr.go](cli_bgpgr.go) | BGP graceful restart: helper (stale paths) and restarting speaker (graceful stop keeps kernel routes, `grExiting` freezes the FIB, marker file, R/F/N bits, End-of-RIB deferral, sweep of kernel routes not written again, Hard Reset); `show ip bgp neighbors` GR lines. See [docs/routing.md](docs/routing.md#graceful-restart). Labs: `lab/gr/verify.sh` (FRR helper, ping loss across restarts), `lab/scenarios/restart.sh`. |
 | [bgp_rtc.go](bgp_rtc.go), [bgp_rtc_test.go](bgp_rtc_test.go) | Route Target Constraints (RFC 4684), membership and VPN export filtering. |
+| [igp_linkdown.go](igp_linkdown.go), [igp_linkdown_test.go](igp_linkdown_test.go) | OSPF, OSPFv3 and IS-IS act on a lost link at once, see [docs/routing.md](docs/routing.md#a-link-that-goes-down): `followLinks` makes `resolve` fail for an interface without link, so the instance's `watchIfaces` takes it down and brings it back; `linkEvent`, called by `portLinkChanged` ([bgp_fallover.go](bgp_fallover.go)) after the RIB, makes it look at once; the back-off for SPF; what a restarting router waits for (`grLinkGone`). Do not add a second way to take an interface down. Lab: `lab/fastreroute`. |
 | [igp_lfa.go](igp_lfa.go), [igp_lfa_proto.go](igp_lfa_proto.go), [igp_frr.go](igp_frr.go), [igp_frr_show.go](igp_frr_show.go) | Fast reroute (LFA, RFC 5286) of OSPFv2, OSPFv3 and IS-IS, see [docs/routing.md](docs/routing.md#fast-reroute): the computation on a plain graph (`lfaCalc`; `beyond` and `lfaRepair.labels` are for TI-LFA), checked against what every router would do in random networks (`TestLFALoopFree`); what each protocol hands to it after SPF (`lfaEnds`: the vertices that attach a prefix, to be passed on wherever a route is derived from another); configuration and grammar; show commands and `/api/fast-reroute`. The switch is in [rib_pic.go](rib_pic.go) (`FailLink`, `FailNeighbor`). Lab with measured loss: [lab/fastreroute](lab/fastreroute/verify.sh), on VPP `lab/vpp/verify.sh lfa`. |
 | [vpp_link.go](vpp_link.go) | Link state of VPP's ports: VPP's interface events and the kernel devices behind AF_PACKET ports, told to `linkChanged` for the mirror. |
 | [bgp_afopts.go](bgp_afopts.go), [bgp_pic.go](bgp_pic.go), [rib_pic.go](rib_pic.go), [bgp_bestext.go](bgp_bestext.go), [bgp_orf.go](bgp_orf.go), [bgp_ribpolicy.go](bgp_ribpolicy.go), [bgp_aigp.go](bgp_aigp.go), [bgp_slowpeer.go](bgp_slowpeer.go), [bgp_fibpending.go](bgp_fibpending.go), [bgp_linkbw.go](bgp_linkbw.go) | BGP options per address family, see [docs/routing.md](docs/routing.md#backup-paths-pic): grammar, rendering and in-place changes (`extrasChanged`); backup paths (BGP's choice; the RIB's switch on link, next hop, BFD or LSP loss); best external; outbound route filtering (RFC 5291/5292); `table-map`, `backdoor`, `unsuppress-map`; AIGP (RFC 7311); slow peers; `suppress-fib-pending` (`fibTrack` has its own lock: the VPP writer reports to it and must never take the RIB's); link bandwidth and weights. FRR lab with loss measurement: [lab/bgpextras](lab/bgpextras/verify.sh). |
@@ -596,6 +613,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [snmp_msg.go](snmp_msg.go), [snmp_config.go](snmp_config.go), [ios_snmp.go](ios_snmp.go), [snmp_mib.go](snmp_mib.go), [snmp_agent.go](snmp_agent.go), [flow_config.go](flow_config.go), [ios_flow.go](ios_flow.go), [flow_msg.go](flow_msg.go), [flow.go](flow.go), [flow_linux.go](flow_linux.go), [metrics.go](metrics.go), [metrics_config.go](metrics_config.go), [mon_unit.go](mon_unit.go), [mon_vpp.go](mon_vpp.go), [cli_monitoring.go](cli_monitoring.go) | Monitoring, see [docs/monitoring.md](docs/monitoring.md): BER and SNMP v1/v2c/v3 USM codec (RFC 3414 vectors), configuration and grammar, the MIB snapshot (IF-MIB, IP-MIB, BGP4-MIB, OSPF-MIB, host resources), the agent and its traps (link hook in iface_stats.go); flow export from conntrack events with interface labels (`inet bgprouter_flow`), NetFlow v9/IPFIX encoder and test collector; the Prometheus exposition (`ip http metrics`); units, API, VPP port counters via `show interface`, show commands. Lab: `lab/monitoring.sh`. |
 | [snmp_vacm.go](snmp_vacm.go), [snmp_set.go](snmp_set.go), [api_lowpriv.go](api_lowpriv.go) | SNMP access control, see [docs/monitoring.md](docs/monitoring.md): views, groups, contexts of VRFs, access lists, the VACM MIB; the few writable objects, which change the configuration through `changeConfig`. `api_lowpriv.go`: what the API keeps from sessions below privilege 15 (secrets, files): a new endpoint that returns either must be covered there. |
 
+| [steady_test.go](steady_test.go) | `steady`: a test on real timers that knows when its own process stood still, see [Testing patterns](#testing-patterns). |
 | [cfgdiff_test.go](cfgdiff_test.go), [cfgsweep_test.go](cfgsweep_test.go), [cfgstateful_test.go](cfgstateful_test.go), [cfgcover_test.go](cfgcover_test.go), [clikeep_test.go](clikeep_test.go), [overwrite_test.go](overwrite_test.go), [cli_regress_test.go](cli_regress_test.go), [testsupport_test.go](testsupport_test.go) | General configuration tests on a model of the router whose units are recorded instead of started (`newModelRig`, `freshState`); see [above](#general-tests-that-find-new-bugs-by-themselves). |
 | [ktruth_test.go](ktruth_test.go), [ktruth_linux_test.go](ktruth_linux_test.go), [lab/kernel](lab/kernel/run.sh) | Kernel truth: operations and their text form, random sequences, reduction and the comparable kernel state (portable); the routers in namespaces and the snapshots (Linux, root). |
 | [lab/test.sh](lab/test.sh), [lab/gotest.sh](lab/gotest.sh) (`go test`, in a container on Windows), [lab/lib.sh](lab/lib.sh), [lab/slot.sh](lab/slot.sh), [lab/watch.sh](lab/watch.sh) (machine stalls next to failures, the FRR startup race; tested by `lab/watch-test.sh`), [lab/images.sh](lab/images.sh), [lab_images_test.go](lab_images_test.go), [.github/workflows/test.yml](.github/workflows/test.yml) | The suite runner, the helpers of the lab scripts (sections, evidence of failures), the queue for the machine's slots, the kept images, and a CI workflow that only runs by hand. |
@@ -627,9 +645,8 @@ which breaks TCP MD5 on kernels that have MPTCP.
   - BGP calls its hooks (`onBest`, `onVPN`, `onEVPN`) with `b.mu` held.
   - A hook may queue work, but must never call back into a BGP instance.
   - The EVPN and VRF leakers process their queues in their own goroutines.
-  - A loop that sends hellos or keepalives, and every lock it takes, never waits for the
-    kernel's list of links, `ip`/`nft`/`tc`, sysfs, a file, a name server or a client: ask
-    through `late` or `lateWriter` ([late.go](late.go)), and add a test with a stuck kernel.
+  - A loop that keeps a neighbor, and every lock it takes, never waits for the kernel: see the
+    [hard rule](#hard-rules).
 - **Not programming a route on purpose.** A FIB returns an error wrapping
   `errFIBSkipped`; it is logged at debug level, not as a failure. The VRF FIB does this
   for MPLS routes when the kernel lacks MPLS.
@@ -647,6 +664,15 @@ which breaks TCP MD5 on kernels that have MPTCP.
   VRF instance and a leaker with no dataplane. Call `m.drain()` to process the leak
   queue synchronously.
 - **Live tests** ([live_test.go](live_test.go)) run real TCP sessions in-process.
+- **Sessions that must stay up on real timers** (or a rate, or which of two timers was first):
+  put the attempt into `steady` ([steady_test.go](steady_test.go)). On a loaded machine the
+  whole test binary stands still for seconds, and a session ends, rightly. `steady` measures
+  that and repeats a failed attempt only when the process stood still for longer than the
+  timers allow; any other failure counts at once. An attempt makes its own routers, returns
+  an error instead of calling `t.Error`, and releases a stuck kernel with `defer`, or a
+  regression hangs in the cleanup. Where simulated time or a fixed order is possible, use
+  that. `eventually`, `waitFor` and `within` count their looks, not the time, so they need no
+  longer limit for a busy machine. Try such a test with `kill -STOP` on the test binary for some seconds.
 - **CLI tests** run commands against a fake HTTP API (`newFakeRouter`, `newVRFCLI`) and
   check the rendered output with `wantLines`.
 - **Kernel FIB** is replaced by `fakeFIB` in unit tests. Netlink message bytes are tested

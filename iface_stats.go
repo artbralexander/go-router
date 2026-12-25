@@ -64,6 +64,7 @@ type linkHistory struct {
 	admin      bool
 	known      bool
 	lastChange time.Time
+	eventAt    time.Time // the last link notification: newer than a sample begun before it
 	flaps      int
 }
 
@@ -145,7 +146,10 @@ func (s *ifStatsStore) clear(views []ifaceView, name string) int {
 }
 
 // sample records the raw counters for the rates.
-func (s *ifStatsStore) sample(views []ifaceView) {
+func (s *ifStatsStore) sample(views []ifaceView) { s.sampleSince(views, s.now()) }
+
+// sampleSince is sample for views that were read from began on.
+func (s *ifStatsStore) sampleSince(views []ifaceView, began time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
@@ -161,7 +165,9 @@ func (s *ifStatsStore) sample(views []ifaceView) {
 			l = l[1:]
 		}
 		s.samples[v.Name] = l
-		s.observeLocked(v.Name, v.Index, v.Up, operUp(v.Oper), false)
+		if h := s.links[v.Name]; h == nil || h.index != v.Index || h.eventAt.Before(began) {
+			s.observeLocked(v.Name, v.Index, v.Up, operUp(v.Oper), false)
+		}
 	}
 	for n := range s.samples {
 		if !seen[n] {
@@ -185,6 +191,9 @@ func (s *ifStatsStore) observeLocked(name string, index int, admin, up, event bo
 	if h == nil || h.index != index {
 		h = &linkHistory{index: index}
 		s.links[name] = h
+	}
+	if event {
+		h.eventAt = s.now()
 	}
 	up = up && admin
 	if !h.known {
@@ -216,7 +225,6 @@ func (s *ifStatsStore) observeLocked(name string, index int, admin, up, event bo
 	if f := snmpLinkHook.Load(); f != nil { // monitoring: linkUp/linkDown traps (snmp_agent.go)
 		(*f)(name, index, admin, up)
 	}
-	_ = event
 }
 
 func (s *ifStatsStore) forget(name string) {
@@ -259,7 +267,8 @@ func (s *ifStatsStore) decorate(views []ifaceView) {
 
 // runIfStats samples the counters and follows the kernel's link notifications.
 // onLink, when set, hears whether the interface of each notification is up (backup paths
-// and BGP fast-external-fallover, bgp_fallover.go).
+// and BGP fast-external-fallover, bgp_fallover.go). Reading the counters of all interfaces
+// can take a second on a loaded machine, so notifications do not wait for it.
 func runIfStats(ctx context.Context, views func() ([]ifaceView, error), onLink func(index int, up bool)) {
 	events := make(chan linkEvent, 64)
 	go func() {
@@ -267,14 +276,29 @@ func runIfStats(ctx context.Context, views func() ([]ifaceView, error), onLink f
 			slog.Debug("link monitor: no link notifications, sampling only", "err", err)
 		}
 	}()
+	followIfStats(ctx, ifStats, events, views, onLink)
+}
+
+func followIfStats(ctx context.Context, st *ifStatsStore, events <-chan linkEvent, views func() ([]ifaceView, error), onLink func(index int, up bool)) {
 	tick := time.NewTicker(rateInterval)
 	defer tick.Stop()
-	take := func() {
-		if vs, err := views(); err == nil {
-			ifStats.sample(vs)
+	var sampler sync.WaitGroup
+	defer sampler.Wait()
+	sampler.Add(1)
+	go func() {
+		defer sampler.Done()
+		for {
+			began := st.now()
+			if vs, err := views(); err == nil {
+				st.sampleSince(vs, began)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
 		}
-	}
-	take()
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -284,12 +308,10 @@ func runIfStats(ctx context.Context, views func() ([]ifaceView, error), onLink f
 				onLink(ev.index, !ev.gone && ev.admin && ev.up)
 			}
 			if ev.gone {
-				ifStats.forget(ev.name)
+				st.forget(ev.name)
 				continue
 			}
-			ifStats.observe(ev.name, ev.index, ev.admin, ev.up)
-		case <-tick.C:
-			take()
+			st.observe(ev.name, ev.index, ev.admin, ev.up)
 		}
 	}
 }

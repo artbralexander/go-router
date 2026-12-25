@@ -9,7 +9,8 @@
 # s forwards to d through e and has a as loop-free alternate. d answers through a, so only
 # s's part of the path fails. br1 stands for a switch: taking its port to s down is a loss
 # of carrier on s; when it stops forwarding between its ports, both sides keep their
-# carrier and only BFD (or the dead interval) notices. h1 pings d every 10 ms meanwhile.
+# carrier and only BFD (or the dead interval) notices. h1 pings d every 10 ms meanwhile. At the
+# end an FRR router takes the place of s (kernel only), for comparison.
 . /lib.sh
 DP=${1:-kernel} I=eth
 S="ip netns exec s"
@@ -158,42 +159,109 @@ fib() { # DEV: the route to d is through DEV, in the kernel's table, and in VPP'
 }
 dev4() { $S ip route get 203.0.113.1 | grep -q "dev $1 "; }
 dev6() { $S ip -6 route get 2001:db8:d::1 | grep -q "dev $1 "; }
-# replies come back through a: d's routes to h1 are there, and the pings work
-ready() { fib ${I}1 && nsx h1 ping -c1 -W1 203.0.113.1 && nsx h1 ping -c1 -W1 2001:db8:d::1; }
+# replies must come back through a, or the failure cuts both directions: after a start d may
+# answer through e until FRR's 5 s between two LSAs of a are over
+answers() { nsx d ip route get 198.51.100.10 | grep -q "dev eth1 " && nsx d ip -6 route get 2001:db8:1::10 | grep -q "dev eth1 "; }
+ready() { fib ${I}1 && answers && nsx h1 ping -c1 -W1 203.0.113.1 && nsx h1 ping -c1 -W1 2001:db8:d::1; }
+# s must know the link between a and d before the first failure: after a start each LSA of FRR
+# comes 5 s after the one before, and one that a router discards (less than MinLSArrival after
+# the last) comes again after 5 s more
+linked() { # router LSA of $1 in s's database names $2 as neighbor, in OSPFv2 and OSPFv3
+	local v
+	for v in "ip ospf database router" "ipv6 ospf database detail"; do
+		cli -c "show $v" | awk -v r="$1" -v n="$2" \
+			'/Advertising Router:/ { on = $NF == r } on && /Neighbor(ing)? Router ID:/ && $NF == n { ok = 1 } END { exit !ok }' || return 1
+	done
+}
+converged() { [ "$1" != ospf_cfg ] || { linked 10.0.0.3 10.0.0.4 && linked 10.0.0.4 10.0.0.3; }; }
 repaired() { cli -c "show ip route repair-paths" | grep -q "Backup via 192.0.2.18, ${I}2" && cli -c "show ipv6 route repair-paths" | grep -q "Backup via .*, ${I}2"; }
 
+ms() { awk '{ printf "%d\n", $1 * 1000 }' /proc/uptime; } # BusyBox date has no milliseconds
 silent() { for x in s e; do ip link set br1-$x type bridge_slave isolated $1; done; }
 
-# measure NAME carrier|silent: h1 pings while br1 fails that way; sets l4 and l6, the pings lost.
+# measure NAME carrier|silent|shut: h1 pings while br1 fails that way, or s shuts its port; sets l4 and l6, the pings lost.
 # 1600 pings 10 ms apart: the dead interval of 8 s fits in
 measure() {
 	nsx h1 ping -i 0.01 -c 1600 -W 1 203.0.113.1 >/tmp/p4 2>&1 & local p4=$!
 	nsx h1 ping -i 0.01 -c 1600 -W 1 2001:db8:d::1 >/tmp/p6 2>&1 & local p6=$!
-	sleep 2
-	if [ "$2" = silent ]; then silent on; else ip link set br1-s down; fi
-	sleep 0.3
-	cli -c "show ip route 203.0.113.1" > /tmp/route.after
+	local via; via="$(nsx a ip route get 203.0.113.1 | head -n 1); $(nsx a ip -6 route get 2001:db8:d::1 | head -n 1)"
+	switched=$(switches); local log=$(wc -l </tmp/router.log) at
+	sleep 2; at=$(date +%T)
+	case $2 in
+	silent) silent on ;;
+	shut) cfg "interface ${I}1" "shutdown" >/dev/null ;;
+	*) ip link set br1-s down ;;
+	esac
 	wait $p4 $p6
 	l4=$(lost /tmp/p4); l6=$(lost /tmp/p6)
 	echo "    $1: $l4 IPv4 and $l6 IPv6 pings of 1600 lost, about $((l4 * 10)) and $((l6 * 10)) ms"
+	[ "$2" = silent ] || [ -z "$pid" ] || less 50 || { echo "    failed at $at; a had: $via; the router's log since:"; tail -n +$((log + 1)) /tmp/router.log | cut -c1-240 | head -n 40 | sed 's/^/    | /'; }
 }
+switches() { grep -c 'backup paths: forwarding changed.* up=false' /tmp/router.log; }
 lost() { sed -nE 's/^([0-9]+) packets transmitted, ([0-9]+) .*received.*/\1 \2/p' "$1" | { read -r t r; echo $((t - r)); }; }
 heal() {
 	ip link set br1-s up; silent off
-	wait_for 60 "$1: the link is used again" ready
+	wait_for 60 "$1: the link is used again" ready || state
+}
+state() { # what is wrong when the link is not used again
+	{
+		cli -c "show ip route 203.0.113.1" -c "show ipv6 route 2001:db8:d::1" -c "show isis neighbors" -c "show isis interface" -c "show ip ospf neighbor"
+		$S ip route get 203.0.113.1; $S ip -6 route get 2001:db8:d::1; $S ip neigh; $S ip -6 neigh
+		if [ "$DP" = vpp ]; then
+			V show ip fib 203.0.113.1/32; V show ip6 fib 2001:db8:d::1/128; V show ip neighbors; V show interface
+		fi
+		nsx h1 ping -c2 -W1 203.0.113.1; nsx h1 ping -c2 -W1 2001:db8:d::1
+	} 2>&1 | sed 's/^/    | /'
 }
 less() { [ "$l4" -le "$1" ] && [ "$l6" -le "$1" ]; }
-more() { [ "$l4" -ge "$1" ] && [ "$l6" -ge "$1" ]; }
+
+shows_down() { # CONFIG
+	if [ "$1" = isis_cfg ]; then
+		cli -c "show isis interface" | grep -qE "^${I}1 .*Down"
+	else
+		cli -c "show ip ospf interface" | grep -q "^${I}1 is down" && cli -c "show ipv6 ospf interface" | grep -q "^${I}1 is down"
+	fi
+}
+spf_runs() { # CONFIG: runs so far, of all levels and both versions
+	if [ "$1" = isis_cfg ]; then
+		cli -c "show isis summary" | sed -nE 's/.* ([0-9]+) SPF runs.*/\1/p'
+	else
+		cli -c "api get /api/ospf" | grep -oE '"spf_runs": ?[0-9]+' | grep -oE '[0-9]+$'
+	fi | awk '{ n += $1 } END { print n + 0 }'
+}
+# The link flaps for 10 s: SPF runs are spaced by the back-off and the protocol's own tick
+# (once a second, IS-IS twice), whatever the number of flaps
+flap() {
+	sleep 11 # the back-off starts over
+	local a=$(spf_runs "$1") n=0 end=$(($(date +%s) + 10)) b
+	while [ $(date +%s) -lt $end ]; do
+		ip link set br1-s down; sleep 0.05; ip link set br1-s up; sleep 0.05; n=$((n + 1))
+	done
+	b=$(($(spf_runs "$1") - a))
+	echo "    $n flaps in 10 s: $b SPF runs"
+	check "a flapping link: SPF ran, and at most 30 times" sh -c "[ $n -gt 40 ] && [ $b -ge 1 ] && [ $b -le 30 ]"
+}
 
 run() { # NAME CONFIG, then the lines that enable BFD and fast-reroute
 	local name=$1; eval "local bfd=($3) on=($4) off=($5)"
 	section "$name without fast-reroute"
 	start "$2"
 	wait_for 90 "routes to d through e, h1 reaches d" ready
+	wait_for 30 "s knows the link between a and d, which it needs after the failure" converged "$2"
 	check "no repair path" sh -c '! bgprouter cli -c "show ip route repair-paths" -c "show ipv6 route repair-paths" | grep -q Backup'
 	measure "carrier lost" carrier
-	check "the traffic waits for the dead interval (precondition: more than 1 s)" more 100
+	# the protocol hears of the lost link itself; the dead interval is 8 s
+	check "at most 1 s of traffic lost: nothing waits for the dead interval" less 100
+	check "the protocol shows the interface down" shows_down "$2"
+	local t0=$(ms)
 	heal "$name"
+	echo "    the link is used again $(($(ms) - t0)) ms after it returned"
+	measure "shutdown" shut
+	check "shutdown: at most 1 s of traffic lost" less 100
+	cfg "interface ${I}1" "no shutdown" >/dev/null
+	heal "$name after no shutdown"
+	flap "$2"
+	heal "$name after the flaps"
 	cfg "${bfd[@]}" >/dev/null
 	sleep 5
 	measure "failure behind a switch, BFD" silent
@@ -206,7 +274,7 @@ run() { # NAME CONFIG, then the lines that enable BFD and fast-reroute
 	sleep 5
 	measure "carrier lost" carrier
 	check "at most 0.2 s of traffic lost" less 20
-	check "the backup was in use before the protocol converged" grep -q "in use" /tmp/route.after
+	check "the repair paths were switched to" sh -c "[ $(switches) -gt $switched ]"
 	wait_for 20 "the protocol converged to the same path" sh -c '! bgprouter cli -c "show ip route 203.0.113.1" | grep -q Backup'
 	check "forwarded through a" fib ${I}2
 	heal "$name"
@@ -237,6 +305,21 @@ run "IS-IS" isis_cfg \
 	'"interface ${I}1" "isis bfd" "interface ${I}2" "isis bfd"' \
 	'"router isis" "fast-reroute per-prefix level-2 all"' \
 	'"router isis" "no fast-reroute per-prefix level-2 all"'
+
+if [ "$DP" = kernel ]; then
+	section "FRR in the place of bgprouter, for comparison"
+	kill $pid; wait $pid 2>/dev/null; pid=
+	frr_router s 10.0.0.1 0001 eth0 198.51.100.1/24 2001:db8:1::1/64 10 eth1 192.0.2.1/28 2001:db8:12::1/64 10 \
+		eth2 192.0.2.17/28 2001:db8:13::1/64 10 2>/dev/null
+	wait_for 90 "FRR: routes to d through e, h1 reaches d" ready
+	measure "FRR, OSPFv2 and OSPFv3, carrier lost" carrier
+	heal "FRR, OSPF"
+	vtysh -N s -c "configure terminal" -c "no router ospf" -c "no router ospf6" >/dev/null 2>&1
+	wait_for 60 "FRR: IS-IS routes" sh -c 'ip -n s route show 203.0.113.1 | grep -q "proto isis" && ip -n s -6 route show 2001:db8:d::1 | grep -q "proto isis"'
+	wait_for 60 "FRR: through e" ready
+	measure "FRR, IS-IS, carrier lost" carrier
+	heal "FRR, IS-IS"
+fi
 
 [ "$fail" = 0 ] || { echo "-- router log"; tail -n 60 /tmp/router.log; }
 summary

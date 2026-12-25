@@ -813,3 +813,15 @@ order of their definitions.
   Now the other VRF moves. An older release still refuses such a configuration when it is started.
 - With conntrack synchronisation, type the same `table N` on both routers for VRFs with NAT, as
   [ha.md](ha.md) already asked. Two routers with the same text can have different numbers now.
+
+### IKEv2: rekeys of the IKE SA on a bad network
+
+**Changed after 0.3.0.** Nothing is translated and no command changed. It concerns every IKEv2
+tunnel, crypto map, remote access session and GETVPN membership.
+
+- When the answer to the rekey of an IKE SA got lost for more than 30 seconds, the router that had answered
+  deleted the old SA and the tunnel went down until it was negotiated again. It keeps the old SA for up to
+  two minutes now, so two SAs to one peer are normal for that long. Meanwhile it sends no liveness check to that peer.
+- When both ends rekeyed at once and the delete of the old SA got lost, the tunnel went down about 90 seconds
+  later. Now the new SA takes over.
+- Each end protects its peer only: upgrade both to be rid of both faults.
