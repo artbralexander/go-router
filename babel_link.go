@@ -90,6 +90,7 @@ type babelNbr struct {
 	stamped      bool
 	rtt          time.Duration
 	hasRTT       bool
+	rtts         int // samples taken, up to babelRTTFirst
 	penalty      int // what the round-trip time adds to the cost now
 
 	q       babelQueue
@@ -194,14 +195,27 @@ func (r *Babel) ihuFrom(n *babelNbr, u, hello *babelTLV, at uint32) {
 	if len(u.Stamps) >= 2 && hello != nil && len(hello.Stamps) > 0 {
 		here, there := at-u.Stamps[0], hello.Stamps[0]-u.Stamps[1]
 		if here < babelStampMax && there <= here {
-			d := time.Duration(here-there) * time.Microsecond
-			if n.hasRTT {
-				d = (n.rtt*836 + d*164) / 1000
-			}
-			n.rtt, n.hasRTT = d, true
+			n.sampleRTT(time.Duration(here-there) * time.Microsecond)
 		}
 	}
 	r.setCost(n)
+}
+
+// The first packets on a link can wait for seconds, for the handshake of a WireGuard tunnel
+// for example. In an average that begins with such a time it would count for a minute, so
+// the lowest of the first samples is taken, and the average begins there.
+const babelRTTFirst = 8
+
+func (n *babelNbr) sampleRTT(d time.Duration) {
+	switch {
+	case n.rtts == 0:
+		n.rtt = d
+	case n.rtts < babelRTTFirst:
+		n.rtt = min(n.rtt, d)
+	default:
+		n.rtt = (n.rtt*836 + d*164) / 1000 // RFC 9616 section 4.1
+	}
+	n.hasRTT, n.rtts = true, min(n.rtts+1, babelRTTFirst)
 }
 
 // rttPenalty maps the round-trip time to a cost (RFC 9616 section 3.3). Small changes are

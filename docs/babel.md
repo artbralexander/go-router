@@ -71,7 +71,9 @@ route is taken only when it stays better for some seconds.
 The round-trip time needs the timestamps of both routers. bgprouter always sends them;
 babeld and BIRD send them on interfaces of type tunnel. The time spent waiting in the other
 router is taken out, but both are taken in software, so expect errors of well under a
-millisecond on an idle router and more on a busy one.
+millisecond on an idle router and more on a busy one. The lowest of the first eight samples
+counts, because the first packets often wait for a tunnel's handshake; then a moving average
+follows changes.
 
 ## IPv4 without IPv4 addresses
 

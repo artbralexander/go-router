@@ -54,6 +54,7 @@ views() {
   done
   bd d1 | grep neighbour
 }
+cli_nbrs() { cli "show babel neighbors"; bd d3 | grep neighbour; }
 WHY=views
 
 sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
@@ -276,11 +277,14 @@ check "and nothing else" is 'r4 198.18.9.0/24 | grep -q via'
 ip route del 198.18.9.0/24 proto 99
 routes "after kill -9"
 kill $gopid; wait $gopid 2>/dev/null
-check "a stop retracts: gone at b1 and d1 within a second" is 'sleep 1; ! h b1 ip route show 192.0.2.0/24 | grep -q via && ! h d1 ip route show 192.0.2.0/24 | grep -q "via"'
-# FRR ignores a retraction without a router-id, and BIRD sends such ones: f may still go through
-# b1 until that route expires. Ours it must obey.
+check "a stop retracts: within a second b1 and d1 do not come to us any more" is 'sleep 1; for n in b1 d1; do ! h $n ip route show 192.0.2.0/24 | grep -q "via 10.88.1.9" || exit 1; done'
+# They may still have a way through each other: d1 has told b1 of one through d2 when we were
+# killed, and babeld does not retract it on the LAN where its new route comes from (split horizon).
+# f may go through b1: FRR ignores a retraction without a router-id, and BIRD sends such ones.
+# Ours it must obey.
 wait_for 5 "and f (FRR) does not come to us any more" is '! h f ip route show 192.0.2.0/24 | grep -q "via 10.88.1.9"'
 check "and our kernel routes are gone" is '! r4 10.88.101.1 | grep -q via'
+wait_for 35 "what b1 and d1 told each other expires" is '! h b1 ip route show 192.0.2.0/24 | grep -q via && ! h d1 ip route show 192.0.2.0/24 | grep -q via'
 go_up
 routes "after a restart"
 
@@ -324,8 +328,10 @@ if [ -n "$wg_kernel" ]; then
   wait_for 20 "its IPv4 loopback through the tunnel" is 'r4 10.88.106.1 | grep -q "via inet6 fe80::3 dev wg0"'
   wait_for 20 "traffic b1 -> d3" h b1 ping -c2 -W1 -I 10.88.101.1 10.88.106.1
   if h d3 tc qdisc show dev eth0 | grep -q netem; then
+    WHY='cli_nbrs'
     wait_for 60 "round-trip time measured (60 ms) and paid for" is 'cli "show babel neighbors" | grep "^fe80::3 " | grep -qE "(5[89]|6[0-9])\.[0-9]+ ms" && [ "$(cli "show babel neighbors" | grep "^fe80::3 " | awk "{print \$8}")" -gt 120 ]'
     wait_for 60 "babeld measures the same" is 'bd d3 | grep "neighbour" | grep -oE "rtt [0-9.]+" | awk "{exit !(\$2 > 55 && \$2 < 75)}"'
+    WHY=views
   else
     echo "-- SKIP round-trip time: this kernel has no netem"
   fi

@@ -914,6 +914,33 @@ func TestBabelAuthentication(t *testing.T) {
 	}
 }
 
+// TestBabelRTTSamples: a first packet that waited for a tunnel's handshake does not spoil the
+// round-trip time, a later one counts little, and a real change is followed.
+func TestBabelRTTSamples(t *testing.T) {
+	ms := func(n *babelNbr) int { return int(n.rtt.Round(time.Millisecond).Milliseconds()) }
+	n := &babelNbr{}
+	n.sampleRTT(5 * time.Second)
+	if ms(n) != 5000 {
+		t.Error("the only sample is not used:", n.rtt)
+	}
+	for range 9 {
+		n.sampleRTT(60 * time.Millisecond)
+	}
+	if ms(n) != 60 {
+		t.Error("the first sample still counts:", n.rtt)
+	}
+	n.sampleRTT(160 * time.Millisecond)
+	if ms(n) != 76 {
+		t.Error("one slow answer:", n.rtt)
+	}
+	for range 40 {
+		n.sampleRTT(100 * time.Millisecond)
+	}
+	if ms(n) != 100 {
+		t.Error("a slower link:", n.rtt)
+	}
+}
+
 func TestBabelRTTCost(t *testing.T) {
 	w := newBabelNet(t, 13)
 	a, b := w.node(), w.node()
