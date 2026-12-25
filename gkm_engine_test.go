@@ -649,11 +649,14 @@ func gkmIKEGroup(t testing.TB, seed int64) (*gkmSim, *gkmNode, []*gkmNode) {
 // whose five tries are all lost does end an SA, which with this much loss happens every few
 // hours: TestGKMMemberLosesIKESA has that.)
 func TestGKMIKERekey(t *testing.T) {
-	seeds := int64(4)
+	seeds := []int64{0, 1, 2, 3, 61} // 61: both ends rekey at once and the delete is lost
 	if os.Getenv("LAB_FULL") != "" {
-		seeds = 200
+		seeds = nil
+		for seed := range int64(200) {
+			seeds = append(seeds, seed)
+		}
 	}
-	for seed := range seeds {
+	for _, seed := range seeds {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
 			n, ks, ms := gkmIKEGroup(t, seed)

@@ -824,4 +824,5 @@ tunnel, crypto map, remote access session and GETVPN membership.
   two minutes now, so two SAs to one peer are normal for that long. Meanwhile it sends no liveness check to that peer.
 - When both ends rekeyed at once and the delete of the old SA got lost, the tunnel went down about 90 seconds
   later. Now the new SA takes over.
-- Each end protects its peer only: upgrade both to be rid of both faults.
+- The first fix works on the router that answers a rekey, the second on the one whose own request stays
+  unanswered. Either can be either end: upgrade both.
