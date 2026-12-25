@@ -447,6 +447,8 @@ var (
 	ktExpires = regexp.MustCompile(` expires [0-9a-z.]+`)
 	ktZone    = regexp.MustCompile(`\bzone (set )?\d+`)
 	ktMark    = regexp.MustCompile(`0x[0-9a-f]+`)
+	ktMask    = regexp.MustCompile(`& 0xffff[0-9a-f]{4} \|`) // nft adds the bits it sets to the mask
+	ktReqid   = regexp.MustCompile(`reqid \d+`)
 	ktFilter  = regexp.MustCompile(` (id \d+|tag [0-9a-f]+|jited|not_in_hw|run_ctx \S+)`)
 )
 
@@ -491,6 +493,13 @@ func (raw ktRaw) normalise() ktState {
 		l = ktZone.ReplaceAllStringFunc(l, func(m string) string {
 			i := strings.LastIndexByte(m, ' ') + 1
 			return m[:i] + tableName(m[i:])
+		})
+		l = ktMask.ReplaceAllStringFunc(l, func(m string) string {
+			v, _ := strconv.ParseUint(m[8:12], 16, 32)
+			if n, ok := table[strconv.FormatUint(v, 10)]; ok {
+				return "& 0xffff0000+" + n + " |"
+			}
+			return m
 		})
 		l = ktMark.ReplaceAllStringFunc(l, func(m string) string {
 			v, err := strconv.ParseUint(m[2:], 16, 32)
@@ -625,11 +634,13 @@ func (raw ktRaw) normalise() ktState {
 		}
 	}
 	for _, l := range strings.Split(raw.Sockets, "\n") {
-		if f := strings.Fields(l); len(f) >= 5 {
+		// L2TPv3's sockets are connected to their peer: one is opened only while there is a
+		// route to it, and stays without harm when the route goes.
+		if f := strings.Fields(l); len(f) >= 5 && !strings.HasSuffix(f[4], ":115") {
 			add("sockets", "%s %s", f[0], f[4])
 		}
 	}
-	pol := ""
+	pol := "" // the numbers that tie policies to their SAs are random
 	for _, l := range append(strings.Split(raw.XfrmPolicies, "\n"), "src") {
 		if strings.HasPrefix(l, "src") {
 			if pol = strings.TrimSpace(pol); pol != "" && !strings.Contains(pol, " socket ") { // IKE's own sockets
@@ -637,7 +648,7 @@ func (raw ktRaw) normalise() ktState {
 			}
 			pol = ""
 		}
-		pol += numbered(strings.TrimSpace(l)) + " "
+		pol += ktReqid.ReplaceAllString(numbered(strings.TrimSpace(l)), "reqid N") + " "
 	}
 	peer := map[string]string{} // tunnel IDs are random
 	for _, r := range dec(raw.L2TPTunnels) {
@@ -778,7 +789,7 @@ func TestKernelTruthVRFNumbers(t *testing.T) {
 		return ktRaw{
 			Links:     json.RawMessage(`[{"ifname":"red","linkinfo":{"info_kind":"vrf","info_data":{"table":` + table + `}}}]`),
 			Rules4:    json.RawMessage(`[{"priority":990,"src":"all","fwmark":"0x8` + mark + `","fwmask":"0xfffffff","table":"` + table + `"}]`),
-			NFT:       map[string]string{"inet t": "table inet t {\n\tchain b {\n\t\tct original zone set " + zone + "\n\t\tmeta mark set 0x08" + mark + "\n\t}\n}"},
+			NFT:       map[string]string{"inet t": "table inet t {\n\tchain b {\n\t\tct original zone set " + zone + "\n\t\tmeta mark set 0x08" + mark + "\n\t\tmeta mark set meta mark & 0xffff" + mark[2:] + " | 0x08" + mark + "\n\t}\n}"},
 			WireGuard: map[string]string{"wg0": "mark 0x10" + mark},
 		}.normalise()
 	}
