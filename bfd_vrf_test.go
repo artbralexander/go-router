@@ -242,7 +242,7 @@ func TestBGPNeighborBFDInVRF(t *testing.T) {
 	defer func() { interfaceAddrs = old }()
 	b := newVRFBFD(t, nil)
 	p := &Peer{bgp: &BGP{bfd: b.BFD, vrf: "red", log: discardLogger()}, addr: ip("192.0.2.2"), cfg: NeighborConfig{BFD: true, LocalAddress: "eth1"}}
-	stop := p.watchBFD()
+	p.startBFD()
 	has := func(local string, multi bool) {
 		t.Helper()
 		if len(b.sessions) != 1 || b.sessions[bfdKey{p.addr, ip(local), "red", multi}] == nil {
@@ -250,19 +250,19 @@ func TestBGPNeighborBFDInVRF(t *testing.T) {
 		}
 	}
 	has("192.0.2.1", false)
-	stop = p.followBFD(stop)
+	p.syncBFD()
 	has("192.0.2.1", false)
 	addrs = nil // the interface is gone: the session waits for it
-	stop = p.followBFD(stop)
+	p.syncBFD()
 	has("192.0.2.1", false)
 	addrs = []netip.Addr{ip("192.0.2.9")}
-	stop = p.followBFD(stop)
+	p.syncBFD()
 	has("192.0.2.9", false)
-	stop()
+	p.endBFD()
 	p.cfg.EBGPMultihop = 4
-	stop = p.watchBFD()
+	p.startBFD()
 	has("192.0.2.9", true)
-	if stop(); len(b.sessions) != 0 {
+	if p.endBFD(); len(b.sessions) != 0 {
 		t.Error("sessions left behind")
 	}
 }

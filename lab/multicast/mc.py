@@ -130,11 +130,15 @@ def show(rows):
         label, n = r.rsplit(" ", 1)
         by[label].append(int(n))
     total = lost = dup = 0
-    for v in by.values():
+    missing = []
+    for label, v in by.items():
         total += len(v)
         dup += len(v) - len(set(v))
-        lost += max(v) - min(v) + 1 - len(set(v))
-    print("packets=%d lost=%d dup=%d from=%s" % (total, lost, dup, ",".join(sorted(k.replace(" ", ":") for k in by))))
+        gone = sorted(set(range(min(v), max(v) + 1)) - set(v))
+        lost += len(gone)
+        missing += ["%s-%d/%d" % (label, n, max(v)) for n in gone[:5]]
+    print("packets=%d lost=%d dup=%d from=%s%s" % (total, lost, dup, ",".join(sorted(k.replace(" ", ":") for k in by)),
+          " missing=" + ",".join(missing) if missing else ""))
 
 
 def report(path, skip="0"):

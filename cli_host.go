@@ -297,11 +297,14 @@ func (h *hostedCLI) feed(l CLIHostLine) error {
 func (h *hostedCLI) follow(gone <-chan struct{}, emit func(CLIHostEvent)) {
 	stop := make(chan struct{})
 	defer close(stop)
+	ended := false // under h.mu
 	go func() {
 		select {
 		case <-gone:
 			h.mu.Lock()
-			if !h.waiting && !h.done {
+			// A request's context ends with the request too: then the running command is the
+			// next one, which has a reader of its own.
+			if !ended && !h.waiting && !h.done {
 				h.deaf = true
 				h.out = nil
 				h.cancel()
@@ -320,7 +323,7 @@ func (h *hostedCLI) follow(gone <-chan struct{}, emit func(CLIHostEvent)) {
 		}
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	defer func() { ended = true; h.mu.Unlock() }()
 	for {
 		for len(h.out) == 0 && !(h.waiting && h.line == nil) && !h.done && !h.closed && !left() {
 			h.cond.Wait()
@@ -461,6 +464,9 @@ func (h *hostedCLI) configTree(s *cfgSession, line string) *cliNode {
 	}
 	first, rest, _ := strings.Cut(strings.TrimLeft(line, " "), " ")
 	session := map[string]bool{"exit": true, "end": true, "exit-address-family": true, "exit-peer-session": true, "exit-peer-policy": true}
+	for _, w := range lispExit[mode] { // ios_lisp.go
+		session[w] = true
+	}
 	if s.deferred {
 		for _, n := range commitNodes() {
 			session[n.word] = true

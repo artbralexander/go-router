@@ -478,7 +478,7 @@ func (r *Router) syncVPPIfaces(c *Config) {
 	if c.VPP == nil || r.vppdp == nil {
 		return
 	}
-	r.vppdp.setIfaces(vppIfWants(c, func(vrf string) uint32 { return r.vrfTable(c, vrf) }))
+	r.vppdp.setIfaces(vppIfWants(c, c.vrfTable))
 }
 
 // vppPrepDoor readies a door's mirror for the traffic VPP hands the kernel:
@@ -567,15 +567,6 @@ func vppIfWants(c *Config, table func(vrf string) uint32) map[string]vppIfWant {
 		}
 	}
 	return ifs
-}
-
-// vrfTable is the kernel table of a VRF in c.
-func (r *Router) vrfTable(c *Config, vrf string) uint32 {
-	i := slices.IndexFunc(c.VRFs, func(v VRFConfig) bool { return v.Name == vrf })
-	if i < 0 {
-		return 0
-	}
-	return c.VRFs[i].tableID(r.st.slot(vrf, i))
 }
 
 // afterVPPRestart puts back what the kernel dropped with the old mirrors: VLAN

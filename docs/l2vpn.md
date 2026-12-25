@@ -402,7 +402,9 @@ l2vpn xdp-mode auto|native|generic        ! default auto
 
 **What it brings**, measured with `lab/l2vpn-xdp/run.sh`: a pseudowire between two virtual
 machines on one host (virtio, 4 queues and CPUs), on a shared machine, so the numbers vary by
-tens of percent from run to run. **No physical card was measured.** Medians of three rounds at
+tens of percent from run to run. **No physical card was measured.** If a
+card does worse with its driver's hook, or its driver misbehaves, turn the choice off with
+`l2vpn xdp-mode generic`: that is what every release before had. Medians of three rounds at
 the receiver, from one run:
 
 | Traffic | `generic` | `native` |

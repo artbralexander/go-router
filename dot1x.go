@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -76,6 +77,7 @@ type dot1xBackend interface {
 	Send(port string, dst [6]byte, pdu []byte) error
 	SetVLAN(port string, vlan, voice int) error // the port's untagged and voice VLAN
 	LoadACLs(script string) error               // "" removes the table
+	OwnLists(hosts [2][]string) error           // the hosts a port's own list leaves out (dot1x_preauth.go)
 	Close()
 }
 
@@ -121,8 +123,9 @@ type dot1xSession struct {
 	interim  time.Time
 	probe    time.Time // critical: the next question
 	probing  bool
-	keys     []mkaCA // for MACsec, the newest first (macsec_eap.go)
-	keyWhy   string  // why the login gave none
+	again    time.Time // critical: its turn to authenticate again
+	keys     []mkaCA   // for MACsec, the newest first (macsec_eap.go)
+	keyWhy   string    // why the login gave none
 }
 
 func (s *dot1xSession) macText() string { return guardMACText(s.mac) }
@@ -202,13 +205,15 @@ type dot1xRuntime struct {
 	cfg    *Config
 	system bool
 	ports  map[string]*dot1xPortRT
-	acls   string // the loaded access list script
+	acls   string      // the loaded access list script
+	own    [2][]string // hosts the ports' own lists leave out, per family (dot1x_preauth.go)
 	err    string
 	fresh  bool // the saved sessions have been read
 	dirty  bool
 	renew  time.Time
 	ticks  int
 	gen    int
+	turn   time.Time // when the next critical host may authenticate again
 	view   atomic.Pointer[dot1xView]
 
 	running    bool // between start and halt
@@ -344,6 +349,7 @@ func (d *dot1xRuntime) sorted(p *dot1xPortRT) []*dot1xSession {
 func (d *dot1xRuntime) begin(s *dot1xSession, i int) {
 	d.gen++
 	s.gen, s.mi, s.radius, s.server, s.req, s.n, s.probing = d.gen, i, nil, "", nil, 0, false
+	s.again = time.Time{}
 	switch s.current() {
 	case dot1xMethod:
 		s.state, s.next = dsConnect, d.now()
@@ -627,7 +633,7 @@ func (d *dot1xRuntime) exhausted(s *dot1xSession, why string) {
 		return
 	}
 	d.deauth(s, radTermReauthFail)
-	if p.conf.GuestVLAN != 0 && !p.eapol && d.fallback(s, dot1xGuest, p.conf.GuestVLAN) {
+	if p.conf.GuestVLAN != 0 && (!p.eapol || d.cfg.Dot1x.GuestSupplicant) && d.fallback(s, dot1xGuest, p.conf.GuestVLAN) {
 		return
 	}
 	d.hold(s, orInt(p.conf.Restart, dot1xRestart), why, false)
@@ -654,6 +660,11 @@ func (d *dot1xRuntime) serverDead(s *dot1xSession, why string) {
 	p := s.p
 	slog.Warn("dot1x: no RADIUS server answered", "interface", p.name, "mac", s.macText(), "err", why)
 	s.status[s.current()] = "Server Dead"
+	if was := s.special; was != dot1xCritical {
+		if d.criticalAll(); s.special != was {
+			return // it was moved with the others
+		}
+	}
 	if p.conf.Critical {
 		if s.authz { // it stays as it is until the servers are back
 			d.gen++
@@ -675,6 +686,27 @@ func (d *dot1xRuntime) serverDead(s *dot1xSession, why string) {
 	d.hold(s, orInt(p.conf.Restart, dot1xRestart), "no RADIUS server answered", false)
 }
 
+// criticalAll moves the hosts that are in to the critical VLAN, on the ports that want it.
+func (d *dot1xRuntime) criticalAll() {
+	for _, n := range slices.Sorted(maps.Keys(d.ports)) {
+		p := d.ports[n]
+		if p.conf.CriticalReinit == 0 {
+			continue
+		}
+		for _, s := range d.sorted(p) {
+			if !s.authz || s.special != "" || s.domain != dot1xData {
+				continue
+			}
+			d.deauth(s, radTermReauthFail)
+			if !d.fallback(s, dot1xCritical, p.conf.CriticalReinit) {
+				d.hold(s, orInt(p.conf.Restart, dot1xRestart), "no RADIUS server answered", false)
+				continue
+			}
+			s.probe = d.now().Add(dot1xProbe)
+		}
+	}
+}
+
 // alive looks at the answer to a critical host's question whether a server is back.
 func (d *dot1xRuntime) alive(s *dot1xSession, a dot1xAnswer) {
 	s.state = dsAuthorized
@@ -685,7 +717,17 @@ func (d *dot1xRuntime) alive(s *dot1xSession, a dot1xAnswer) {
 	s.probe = time.Time{}
 	slog.Info("dot1x: the RADIUS servers answer again", "interface", s.p.name, "mac", s.macText(), "server", a.Server)
 	if s.p.conf.AliveReinit || s.special == "" { // "": it was only due for re-authentication
-		d.begin(s, 0)
+		delay := time.Duration(d.cfg.Dot1x.RecoveryDelay) * time.Millisecond
+		if delay == 0 {
+			d.begin(s, 0)
+			return
+		}
+		// one after the other, or all of them ask the server that has just come back
+		s.again = d.now()
+		if d.turn.After(s.again) {
+			s.again = d.turn
+		}
+		d.turn = s.again.Add(delay)
 	}
 }
 
@@ -701,7 +743,7 @@ func (d *dot1xRuntime) authorize(s *dot1xSession, g dot1xGrant, special string) 
 			p.warned = d.now()
 			slog.Warn("dot1x: the server's VLAN and access list are ignored without \"aaa authorization network default group radius\"", "interface", p.name)
 		}
-		g.VLAN, g.Filter, g.ACL4, g.ACL6, g.Voice = "", "", nil, nil, false
+		g.VLAN, g.Filter, g.ACL4, g.ACL6, g.DACL, g.Voice = "", "", nil, nil, nil, false
 	}
 	domain := dot1xData
 	if g.Voice && (mode == dot1xMultiDomain || mode == dot1xMultiAuth) {
@@ -756,7 +798,7 @@ func (d *dot1xRuntime) authorize(s *dot1xSession, g dot1xGrant, special string) 
 		d.publish()
 		return why
 	}
-	if g.Filter != "" || len(g.ACL4)+len(g.ACL6) > 0 {
+	if g.filtered() {
 		if _, err := dot1xACLProgs(d.cfg, g); err != nil {
 			return undo(err.Error())
 		}
@@ -850,7 +892,7 @@ func (d *dot1xRuntime) deauth(s *dot1xSession, cause uint32) {
 	slog.Info("dot1x: host no longer authorized", "interface", p.name, "mac", s.macText(), "user", s.user, "cause", cause)
 	s.grant, s.special, s.vlan, s.method = dot1xGrant{}, "", 0, ""
 	s.keys, s.keyWhy = nil, ""
-	s.reauthAt, s.probe = time.Time{}, time.Time{}
+	s.reauthAt, s.probe, s.again = time.Time{}, time.Time{}, time.Time{}
 	if s.domain == dot1xData && p.others(s, dot1xData) == 0 {
 		if err := d.moveVLAN(p, 0); err != nil {
 			slog.Warn("dot1x: VLAN", "interface", p.name, "err", err)
@@ -971,6 +1013,10 @@ func (d *dot1xRuntime) stepHost(s *dot1xSession, now time.Time) {
 	case dsAuthorized:
 		update, _ := d.aaa.Update()
 		switch {
+		case !s.again.IsZero():
+			if !now.Before(s.again) {
+				d.begin(s, 0)
+			}
 		case d.macsecKeyless(s):
 			d.reauthenticate(s)
 		case !s.reauthAt.IsZero() && !now.Before(s.reauthAt):
@@ -985,6 +1031,9 @@ func (d *dot1xRuntime) stepHost(s *dot1xSession, now time.Time) {
 		case !s.probe.IsZero() && !now.Before(s.probe):
 			s.probe = time.Time{}
 			s.radius, s.server = nil, "" // any server will do
+			if s.ask.User == "" {        // a session from before a restart
+				s.ask.User = strings.ToLower(dot1xMACText(s.mac, ""))
+			}
 			d.question(s, s.ask)
 			s.probing = true
 		case s.acct != "" && update > 0 && now.Sub(s.interim) >= time.Duration(update)*time.Minute:

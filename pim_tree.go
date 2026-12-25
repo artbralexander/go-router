@@ -48,6 +48,7 @@ func (d *pimDown) pruned(now time.Time) bool {
 type pimStar struct {
 	g, rp   netip.Addr // rp is invalid while no RP is known for the group
 	isRP    bool       // we are the RP
+	bidir   bool       // the tree is bidirectional: rpf is the forwarder toward the RP
 	down    map[*pimIface]*pimDown
 	rpf     rpfInfo // toward the RP: RPF'(*,G)
 	created time.Time
@@ -57,6 +58,7 @@ type pimStar struct {
 // pimSG is (S,G) state. It also stands for a kernel forwarding entry that
 // follows the shared tree (spt false).
 type pimSG struct {
+	asked    bool // the kernel asked for an entry that we gave it already (syncMFC)
 	s, g     netip.Addr
 	down     map[*pimIface]*pimDown // (S,G) joins
 	rptPrune map[*pimIface]*pimDown // (S,G,rpt) prunes
@@ -67,6 +69,8 @@ type pimSG struct {
 	data     bool // packets of the source reached this router
 	refused  bool // accept-register keeps it out of the shared tree
 	dense    bool // an Auto-RP group, flooded to every PIM neighbor (pim_autorp.go)
+	bidir    bool // follows the group's bidirectional tree (pim_bidir.go)
+	inVif    int  // bidir: where its packets arrive
 	rpf      rpfInfo
 	keep     time.Time
 	created  time.Time
@@ -186,6 +190,9 @@ func (p *PIM) includeSG(sg *pimSG, i *pimIface) bool {
 // starOif: i is in immediate_olist(*,G).
 func (p *PIM) starOif(g netip.Addr, i *pimIface, now time.Time) bool {
 	s := p.stars[g]
+	if s != nil && s.bidir {
+		return p.bidirOif(s.rp, g, i, now)
+	}
 	if s != nil && s.down[i].joined(now) || p.includeStar(g, i) {
 		return !p.lostStar(g, i)
 	}
@@ -205,7 +212,7 @@ func (p *PIM) rptWants(sg *pimSG, i *pimIface, now time.Time) bool {
 }
 
 func (p *PIM) immediateOif(sg *pimSG, i *pimIface, now time.Time) bool {
-	return (sg.down[i].joined(now) || p.includeSG(sg, i)) && !p.lostSG(sg, i)
+	return !sg.bidir && (sg.down[i].joined(now) || p.includeSG(sg, i)) && !p.lostSG(sg, i)
 }
 
 func (p *PIM) inheritedOif(sg *pimSG, i *pimIface, now time.Time) bool {
@@ -236,7 +243,7 @@ func (p *PIM) inheritedOlist(sg *pimSG, now time.Time) []*pimIface {
 
 // joinDesired is JoinDesired(S,G): the state this router keeps toward the source.
 func (p *PIM) joinDesired(sg *pimSG, now time.Time) bool {
-	if sg.dense {
+	if sg.dense || sg.bidir {
 		return false
 	}
 	return len(p.immediateOlist(sg, now)) > 0 ||
@@ -269,7 +276,7 @@ func (p *PIM) getStar(g netip.Addr) *pimStar {
 	if s == nil {
 		s = &pimStar{g: g, down: map[*pimIface]*pimDown{}, created: time.Now(), oifUp: map[*pimIface]time.Time{}}
 		if rp, ok := p.rpFor(g); ok {
-			s.rp, s.isRP = rp, p.isLocal(rp)
+			s.rp, s.isRP, s.bidir = rp, p.isLocal(rp), p.isBidir(g)
 		}
 		p.stars[g] = s
 	}
@@ -291,7 +298,7 @@ func (p *PIM) getSG(s, g netip.Addr) *pimSG {
 		sg = &pimSG{s: s, g: g, down: map[*pimIface]*pimDown{}, rptPrune: map[*pimIface]*pimDown{}, created: time.Now(),
 			oifUp: map[*pimIface]time.Time{}}
 		sg.keep = sg.created.Add(p.keepalive())
-		sg.dense = p.isDense(g)
+		sg.dense, sg.bidir, sg.inVif = p.isDense(g), p.isBidir(g), -1
 		p.sgs[k] = sg
 	}
 	return sg
@@ -311,6 +318,7 @@ func (p *PIM) settle() {
 		return
 	}
 	now := time.Now()
+	p.syncDF()
 	p.localState()
 	for n := 0; n < 4; n++ {
 		p.derive(now)
@@ -327,17 +335,17 @@ func (p *PIM) settle() {
 func (p *PIM) localState() {
 	for _, i := range p.ifaces {
 		for _, m := range i.members {
-			if m.S.IsValid() {
+			if m.S.IsValid() && !p.isBidir(m.G) {
 				p.getSG(m.S, m.G)
 			} else if !p.isSSM(m.G) && !p.isDense(m.G) {
 				p.getStar(m.G)
 			}
 		}
 		for g, grp := range i.igmp.groups {
-			if grp.exclude && !p.isSSM(g) && !p.isDense(g) {
+			if (grp.exclude || len(grp.srcs) > 0 && p.isBidir(g)) && !p.isSSM(g) && !p.isDense(g) {
 				p.getStar(g)
 			}
-			if grp.exclude {
+			if grp.exclude || p.isBidir(g) {
 				continue
 			}
 			for s := range grp.srcs {
@@ -357,9 +365,11 @@ func (p *PIM) derive(now time.Time) {
 			p.log.Info("rendezvous point changed", "group", s.g, "rp", rp, "was", s.rp)
 			s.rp = rp
 		}
-		s.isRP = ok && p.isLocal(rp)
+		s.isRP, s.bidir = ok && p.isLocal(rp), p.isBidir(s.g)
 		s.rpf = rpfInfo{}
-		if ok && !s.isRP {
+		if s.bidir {
+			s.rpf = p.bidirRPF(rp)
+		} else if ok && !s.isRP {
 			if r, ok := p.rpfFor(rp); ok {
 				s.rpf = p.assertedRPF(r, netip.Addr{}, s.g)
 			}
@@ -367,7 +377,18 @@ func (p *PIM) derive(now time.Time) {
 		p.noteOifs(s.oifUp, now, func(i *pimIface) bool { return p.starOif(s.g, i, now) })
 	}
 	p.msdpTrees(now)
-	for _, sg := range p.sgs {
+	for k, sg := range p.sgs {
+		if b := p.isBidir(sg.g); b != sg.bidir {
+			delete(p.sgs, k) // starts again in the other mode
+			p.dirty = true
+			continue
+		}
+		if sg.bidir {
+			rp, _ := p.rpFor(sg.g)
+			sg.rpf = p.bidirRPF(rp)
+			p.noteOifs(sg.oifUp, now, func(i *pimIface) bool { return sg.rpf.ifc == i || p.bidirOif(rp, sg.g, i, now) })
+			continue
+		}
 		sg.rpf, sg.local = rpfInfo{}, false
 		if r, ok := p.rpfFor(sg.s); ok {
 			sg.local = r.connected
@@ -426,6 +447,9 @@ func (p *PIM) wantEntry(sg *pimSG, now time.Time) (mfcEntry, bool) {
 	if sg.dense {
 		return p.denseEntry(sg)
 	}
+	if sg.bidir {
+		return p.bidirEntry(sg, now)
+	}
 	if !sg.data && !sg.spt && !sg.refused && len(sg.rptPrune) == 0 && len(p.immediateOlist(sg, now)) == 0 {
 		return mfcEntry{}, false
 	}
@@ -454,8 +478,17 @@ func (p *PIM) syncMFC(now time.Time) {
 		e, ok := p.wantEntry(sg, now)
 		old, have := p.mfc[k]
 		switch {
-		case ok && have && old.equal(e):
+		case ok && have && old.equal(e) && !sg.asked:
 		case ok:
+			if have && sg.asked {
+				// The entry is gone, or it came while the kernel was putting a packet aside for
+				// want of it. Linux lets such packets go when an entry is added, not when one is
+				// replaced: remove it first.
+				p.log.Debug("mfc entry written again", "src", k.S, "group", k.G)
+				_ = p.mr.DelMFC(k.S, k.G)
+				sg.pkts = 0
+			}
+			sg.asked = false
 			if err := p.mr.SetMFC(k.S, k.G, e.iif, e.oifs); err != nil {
 				p.log.Warn("mfc set failed", "src", k.S, "group", k.G, "err", err)
 				continue
@@ -503,7 +536,7 @@ func (p *PIM) upstreamWanted(now time.Time) map[jpEntry]rpfInfo {
 		}
 	}
 	for _, sg := range p.sgs {
-		if sg.dense {
+		if sg.dense || sg.bidir {
 			continue
 		}
 		if !sg.local && sg.rpf.nbr.IsValid() && p.joinDesired(sg, now) {
@@ -641,6 +674,7 @@ func (p *PIM) sendBatch(b jpBatch) {
 			msg.Groups, count = nil, 0
 		}
 		for _, g := range gs {
+			m[g].Bidir = p.isBidir(g)
 			for _, jg := range splitJPGroup(*m[g]) {
 				n := len(jg.Joins) + len(jg.Prunes) + 1
 				if count > 0 && count+n > pimJPMax || len(msg.Groups) == 255 {
@@ -664,9 +698,9 @@ func splitJPGroup(jg pimJPGroup) []pimJPGroup {
 	sort.SliceStable(jg.Joins, func(a, b int) bool { return jg.Joins[a].Wildcard && !jg.Joins[b].Wildcard })
 	sort.SliceStable(jg.Prunes, func(a, b int) bool { return jg.Prunes[a].RPT && !jg.Prunes[b].RPT })
 	var out []pimJPGroup
-	cur := pimJPGroup{Group: jg.Group}
+	cur := pimJPGroup{Group: jg.Group, Bidir: jg.Bidir}
 	room := func() bool { return len(cur.Joins)+len(cur.Prunes) < pimJPMax-1 }
-	next := func() { out, cur = append(out, cur), pimJPGroup{Group: jg.Group} }
+	next := func() { out, cur = append(out, cur), pimJPGroup{Group: jg.Group, Bidir: jg.Bidir} }
 	if len(jg.Joins) > 0 && jg.Joins[0].Wildcard {
 		cur.Joins, jg.Joins = append(cur.Joins, jg.Joins[0]), jg.Joins[1:]
 	}
@@ -725,7 +759,7 @@ func (p *PIM) recvJoinPrune(i *pimIface, src netip.Addr, m *pimJoinPruneMsg) {
 		if !g.Group.IsMulticast() || g.Group.IsLinkLocalMulticast() {
 			continue
 		}
-		ssm := p.isSSM(g.Group)
+		ssm, bidir := p.isSSM(g.Group), p.isBidir(g.Group)
 		starJoin := false
 		for _, s := range g.Joins {
 			switch {
@@ -741,6 +775,7 @@ func (p *PIM) recvJoinPrune(i *pimIface, src netip.Addr, m *pimJoinPruneMsg) {
 				if sg := p.sgs[sgKey{s.Addr, g.Group}]; sg != nil {
 					delete(sg.rptPrune, i)
 				}
+			case bidir: // no source trees
 			default:
 				if sg := p.getSG(s.Addr, g.Group); sg != nil {
 					join(sg.down)
@@ -763,7 +798,7 @@ func (p *PIM) recvJoinPrune(i *pimIface, src netip.Addr, m *pimJoinPruneMsg) {
 					prune(st.down)
 				}
 			case s.RPT:
-				if ssm {
+				if ssm || bidir {
 					continue
 				}
 				if sg := p.getSG(s.Addr, g.Group); sg != nil {
@@ -848,6 +883,7 @@ func (p *PIM) overrideCheck(i *pimIface, m *pimJoinPruneMsg, now time.Time) {
 // ---------------------------------------------------------------- timers
 
 func (p *PIM) treeTimers(now time.Time) {
+	p.dfTimers(now)
 	expire := func(down map[*pimIface]*pimDown, rpt bool) {
 		for i, d := range down {
 			switch {
@@ -917,7 +953,7 @@ func (p *PIM) treeTimers(now time.Time) {
 // starWanted: (*,G) state stays while a local receiver exists.
 func (p *PIM) starWanted(g netip.Addr) bool {
 	for _, i := range p.ifaces {
-		if i.localStar(g) {
+		if i.localStar(g) || i.anySource(g) && p.isBidir(g) {
 			return true
 		}
 	}
@@ -950,7 +986,13 @@ func (p *PIM) upcall(e mrEvent) {
 			return
 		}
 		sg.data = true
+		_, sg.asked = p.mfc[sgKey{e.Src, e.Grp}]
 		sg.keep = now.Add(p.keepalive())
+		if sg.bidir {
+			sg.inVif = e.Vif
+			p.recompute()
+			return
+		}
 		p.derive(now)
 		if i != nil {
 			p.dataArrived(sg, i, now)
@@ -960,6 +1002,14 @@ func (p *PIM) upcall(e mrEvent) {
 		sg := p.sgs[sgKey{e.Src, e.Grp}]
 		i := p.byVif[e.Vif]
 		if sg == nil || i == nil || sg.dense {
+			return
+		}
+		if sg.bidir {
+			// the source is on another branch than it seemed: follow it
+			if e.Vif != sg.inVif && p.bidirTakes(sg.g, e.Vif) {
+				sg.inVif = e.Vif
+				p.recompute()
+			}
 			return
 		}
 		if sg.rpf.ifc == i {
@@ -1112,7 +1162,7 @@ func (p *PIM) recvRegister(src, dst netip.Addr, m *pimRegisterMsg) {
 		peers, own := p.anycastPeers(rp)
 		ok = dst == own && slices.Contains(peers, src)
 	}
-	if !ok || !p.isLocal(rp) {
+	if !ok || !p.isLocal(rp) || p.isBidir(g) {
 		p.sendStop(dst, src, g, s) // not the RP: tell the first-hop router to stop
 		return
 	}
@@ -1168,6 +1218,7 @@ type MrouteStatus struct {
 	Packets  uint64      `json:"packets"`
 	RP       string      `json:"rp,omitempty"`
 	Upstream string      `json:"upstream,omitempty"`
+	Bidir    bool        `json:"bidir,omitempty"` // Incoming is the interface toward the RP, and also outgoing
 	Age      string      `json:"age"`
 	Expires  string      `json:"expires,omitempty"`
 }
@@ -1209,9 +1260,12 @@ func (p *PIM) mrouteStatus(now time.Time) []MrouteStatus {
 				m.Upstream = s.rpf.nbr.String()
 			}
 		}
+		if s.bidir {
+			m.Flags, m.Bidir = "B", true
+		}
 		if p.starWanted(g) {
 			m.Flags += "C"
-			if !p.sptNever(g) {
+			if !p.sptNever(g) && !s.bidir {
 				m.Flags += "J"
 			}
 		}
@@ -1228,6 +1282,9 @@ func (p *PIM) mrouteStatus(now time.Time) []MrouteStatus {
 		}
 		if len(m.Outgoing) == 0 {
 			m.Flags += "P"
+		} else if s.bidir && s.rpf.ifc != nil {
+			m.Outgoing = append(m.Outgoing, m.Incoming)
+			m.OIFs = append(m.OIFs, MrouteOIF{Interface: m.Incoming, State: "Bidir-Upstream", Uptime: m.Age})
 		}
 		out = append(out, m)
 	}
@@ -1247,7 +1304,9 @@ func (p *PIM) mrouteStatus(now time.Time) []MrouteStatus {
 				break
 			}
 		}
-		if !sg.sptBit && star != nil {
+		if sg.bidir {
+			m.Flags, m.Bidir = "B", true
+		} else if !sg.sptBit && star != nil {
 			m.Flags += "R"
 		}
 		if sg.fhr {
@@ -1275,6 +1334,10 @@ func (p *PIM) mrouteStatus(now time.Time) []MrouteStatus {
 			m.Flags += "P"
 		}
 		switch r := sg.rpf; {
+		case sg.bidir:
+			if r.nbr.IsValid() && r.ifc.ifc.Name == m.Incoming {
+				m.Upstream = r.nbr.String()
+			}
 		case !sg.sptBit && star != nil:
 			if star.rpf.nbr.IsValid() {
 				m.Upstream = star.rpf.nbr.String()

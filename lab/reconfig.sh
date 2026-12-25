@@ -286,6 +286,37 @@ after=$(snapshot)
 check "the changed session was reset" sh -c '[ "$1" != "$2" ]' _ "$(line 'bgp frr-evpn' "$before")" "$(line 'bgp frr-evpn' "$after")"
 scoped "nothing else was reset" "$before" "$after" "bgp frr-evpn"
 
+# BFD comes, changes and goes while the session stays up, on both sides
+stall_mark; before=$(snapshot); monitor_start; traffic_start
+evpn_bfd() { docker exec go-router bgprouter cli -c "show bfd peers brief" | grep "10\.91\.4\.3 " | grep -cw "$1"; }
+change "BFD with strict mode on a neighbor that has none" "router bgp 65001" "neighbor 10.91.4.3 bfd strict-mode"
+sleep 3
+check "its BFD session waits for the neighbor" test "$(evpn_bfd up)" = 0
+change "BFD removed before it was ever up" "router bgp 65001" "no neighbor 10.91.4.3 bfd"
+change "and added again" "router bgp 65001" "neighbor 10.91.4.3 bfd strict-mode"
+docker exec frr-evpn vtysh -c "configure terminal" -c "router bgp 65004" -c "neighbor 10.91.4.2 bfd" >/dev/null 2>&1
+wait_for 30 "the BFD session comes up once FRR has it too" sh -c '[ "$(docker exec go-router bgprouter cli -c "show bfd peers brief" | grep "10\.91\.4\.3 " | grep -cw up)" = 1 ]'
+change "BFD profile on the neighbor" "router bgp 65001" "neighbor 10.91.4.3 bfd strict-mode profile lab"
+wait_for 10 "FRR sees the profile's interval" sh -c 'docker exec frr-evpn vtysh -c "show bfd peers json" | tr -d " " | grep -q "\"remote-transmit-interval\":200"'
+check "the BFD session is still up" sh -c '[ "$(docker exec go-router bgprouter cli -c "show bfd peers brief" | grep "10\.91\.4\.3 " | grep -cw up)" = 1 ]'
+traffic_stop $flows
+monitor_stop
+after=$(snapshot)
+scoped "no session was reset by BFD coming, changing and going" "$before" "$after"
+same "no BGP TCP connection was opened or closed (capture)" "" "$(docker exec go-router cat /tmp/mon.tcp | grep -v '10\.91\.1\.50')"
+# Removing BFD that is up. FRR 10.2.1 takes the AdminDown we send for a failure, against RFC
+# 5882 section 4.2, and resets the session; when it removes its own it says Down, which is
+# what a failure looks like. So what is checked is that the end does not come from us.
+mark=$(logmark)
+change "BFD removed from the neighbor while it is up" "router bgp 65001" "no neighbor 10.91.4.3 bfd"
+docker exec frr-evpn vtysh -c "configure terminal" -c "router bgp 65004" -c "no neighbor 10.91.4.2 bfd" >/dev/null 2>&1
+sleep 3
+check "the BFD session is gone" sh -c '! docker exec go-router bgprouter cli -c "show bfd peers brief" | grep -q "10\.91\.4\.3 "'
+ends=$(docker logs go-router 2>&1 | tail -n +$((mark + 1)) | grep 'session down.*peer=10.91.4.3' | grep -v 'received NOTIFICATION: Cease (subcode 9)')
+same "we did not end the BGP session (FRR does)" "" "$ends"
+wait_for 90 "the EVPN session is up" sh -c 'docker exec frr-evpn vtysh -c "show bgp neighbor 10.91.4.2 json" | grep -q "\"bgpState\":\"Established\""'
+sleep 5
+
 stall_mark; before=$(snapshot); traffic_start
 change "OSPF interface made passive" "router ospf 1" "passive-interface 10.91.6.2"
 sleep 3

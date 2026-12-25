@@ -63,11 +63,23 @@ needs a `stitching` route target.
   Addresses learned on a pseudowire are advertised to the VTEPs. IP addresses of hosts and the
   router flag go with the MAC address.
 - **Moves.** The mobility number is kept, so a host that moves from one side to the other takes the
-  next one and both sides agree. A sticky address (static on its VTEP) keeps its flag and does not
-  move.
-- **Duplicates.** An address that keeps changing sides (5 times in 180 seconds, as between
-  VTEPs) exists twice or there is a loop. The gateway leaves it where it is for 180 seconds, does
-  not raise its number any more, and `show evpn multisite mac` shows `duplicate`.
+  next one and both sides agree. A change of side is one move: what the gateways repeat of it does
+  not count again.
+- **Static addresses.** A [static MAC](evpn.md#static-mac-addresses) wins over a learned one, whichever
+  side it is on, and does not move. The gateway passes it on with the sticky mark, so the routers of the
+  other side obey it too. If both sides have the address as static, only one
+  router has it, the same for everybody: every router compares the route it hears, and that of the
+  other side has the gateway's address. So one that is configured later gives way, unless its own address is
+  lower than the gateway's; the gateway compares the numbers and then the addresses of the two routers;
+  the log says `a static mac is
+  configured at two vteps`. A gateway can have static addresses itself: `mac-address static` in the `vni`
+  block, with an interface of the bridge domain. Nothing that another router has learned removes that
+  entry; only a static one that wins does.
+- **Duplicates.** An address that keeps changing sides exists twice or there is a loop. After more moves
+  than `mac duplication limit` allows (5 in 180 seconds, [the same limits](evpn.md) as in a
+  VNI) the gateway leaves it where it is, does not raise its number any more, and `show evpn multisite
+  mac` shows `duplicate`. The limit is per address and bridge domain: the address is frozen on
+  both sides, and `clear evpn dup-addr` releases both.
 - **MTU.** The two sides usually differ: a VXLAN device has 1450 bytes over an Ethernet of 1500, a
   bridge domain over MPLS 1500. A longer frame is dropped at the gateway, without a message to the host,
   because a bridge has no address to send one from. `show evpn multisite` shows both and warns. Give the hosts of the

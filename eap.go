@@ -101,6 +101,7 @@ type eapResult struct {
 	MSK    secretBytes
 	User   string
 	Limit  time.Duration // of the session, 0: none
+	Grant  *vpnGrant     // what the RADIUS server gives the user; nil: a local user
 	Err    error         // why not OK
 }
 

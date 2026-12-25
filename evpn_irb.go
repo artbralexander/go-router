@@ -377,6 +377,9 @@ type IRBDuplicate struct {
 	Address string `json:"address"` // a MAC or IP address
 	Moves   int    `json:"moves"`
 	Frozen  int    `json:"frozen_seconds,omitempty"`
+	Held    bool   `json:"until_cleared,omitempty"` // "freeze permanent"
+	Limit   int    `json:"limit"`                   // more moves than this
+	Window  int    `json:"window_seconds"`          // in this time make a duplicate
 }
 
 type IRBVNIStatus struct {
@@ -434,9 +437,13 @@ func (e *EVPN) IRBStatus() IRBStatus {
 			}
 		}
 		for k, m := range v.moves {
-			d := IRBDuplicate{Address: k, Moves: len(m.at)}
+			lim := e.mobil.limitOf(k)
+			d := IRBDuplicate{Address: k, Moves: len(m.at), Limit: lim.Limit, Window: int(lim.Window.Seconds())}
 			if now.Before(m.frozen) {
-				d.Frozen, d.Moves = int(m.frozen.Sub(now).Seconds())+1, evpnMaxMoves
+				d.Moves = lim.Limit
+				if d.Held = m.frozen.Sub(now) > evpnNeverThaws/2; !d.Held {
+					d.Frozen = int(m.frozen.Sub(now).Seconds()) + 1
+				}
 			}
 			s.Duplicates = append(s.Duplicates, d)
 		}

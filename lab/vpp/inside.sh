@@ -731,6 +731,26 @@ check "the kernel's L3VNI did not (l3vx5000 tx +$(( $(cat /sys/class/net/l3vx500
 wait_for 60 "type-5 IPv6: via the VTEP's IPv4-mapped address (::ffff:10.91.6.10) on the BVI" sh -c "$V show ip6 fib table 1001 2001:db8:98::/64 | grep -q '::ffff:a5b:60a bvi'"
 wait_for 30 "type-5 IPv6: host4 (VRF red) reaches host9" ip netns exec host4 ping -6 -c 3 -W 2 2001:db8:98::10
 check "show dataplane: both VNIs ready" sh -c 'o=$(bgprouter cli -c "show dataplane"); echo "$o" | grep -E "^5000 +L3 +1001" | grep -q ready && echo "$o" | grep -E "^10100 +L2" | grep -q ready'
+# a static MAC (evpn_mobility.go): in VPP's table before the host speaks, sticky for FRR
+printf 'configure terminal\nl2vpn evpn\nvni 10100\nmac-address static 02aa.0000.0017 interface vpp7\nend\n' | bgprouter cli >/dev/null
+wait_for 30 "a static MAC is a static entry on the port in VPP" sh -c "$V show l2fib all | grep 02:aa:00:00:00:17 | grep ' \* ' | grep -q host-veth7"
+wait_for 30 "FRR: its route is sticky" sh -c "$FV -c 'show bgp l2vpn evpn route type macip' | grep -A4 02:aa:00:00:00:17 | grep -qi sticky"
+printf 'configure terminal\nl2vpn evpn\nvni 10100\nno mac-address static 02aa.0000.0017 interface vpp7\nend\n' | bgprouter cli >/dev/null
+wait_for 30 "removed from VPP" sh -c "! $V show l2fib all | grep -q 02:aa:00:00:00:17"
+# a network behind host9, whose type-5 route names host9 as its gateway (evpn_gwip.go)
+ip netns exec host9 ip addr add 198.18.5.1/32 dev lo
+ip netns exec vtep ip route add 198.18.5.0/24 via 10.98.0.10 vrf red
+$FV -c "configure terminal" -c "router bgp 65004 vrf red" -c "address-family ipv4 unicast" -c "redistribute kernel" -c "exit-address-family" \
+  -c "address-family l2vpn evpn" -c "no advertise ipv4 unicast" -c "advertise ipv4 unicast gateway-ip" >/dev/null
+printf 'configure terminal\nrouter bgp 65001\naddress-family l2vpn evpn\nenable-resolve-overlay-index\nend\n' | bgprouter cli >/dev/null
+wait_for 30 "type-5 with a gateway: resolved in the VRF" sh -c 'bgprouter cli -c "show bgp l2vpn evpn" | grep "198.18.5.0" | grep -q "GW:10.98.0.10" && bgprouter cli -c "show ip bgp vrf red 198.18.5.0/24" | grep -q "10.98.0.10"'
+wait_for 30 "in VPP it leads to the gateway's VTEP" sh -c "$V show ip fib table 1001 198.18.5.0/24 | grep -q '10.91.6.10 bvi'"
+wait_for 30 "host3 reaches the network behind host9" ip netns exec host3 ping -c 2 -W 2 198.18.5.1
+printf 'configure terminal\nrouter bgp 65001\naddress-family l2vpn evpn\nno enable-resolve-overlay-index\nend\n' | bgprouter cli >/dev/null
+$FV -c "configure terminal" -c "router bgp 65004 vrf red" -c "address-family ipv4 unicast" -c "no redistribute kernel" -c "exit-address-family" \
+  -c "address-family l2vpn evpn" -c "no advertise ipv4 unicast" -c "advertise ipv4 unicast" >/dev/null
+ip netns exec vtep ip route del 198.18.5.0/24 vrf red
+wait_for 30 "type-5: host3 reaches host9 as before" ip netns exec host3 ping -c 2 -W 2 10.98.0.10
 
 echo "== BGP unnumbered on a VPP port =="
 wait_for 90 "session with FRR by interface (router advertisements punted)" sh -c 'bgprouter cli -c "show bgp neighbors vpp8" | grep -q "BGP state = Established"'
@@ -1126,6 +1146,24 @@ wait_for 30 "without the client the address is gone from the mirror and from VPP
 ip netns exec host1 ip -6 addr del "$LANH/64" dev eth0
 wait_for 30 "vpp12 is a port of VPP again" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp12 " | grep -qv kernel'
 wait_for 60 "and forwards" ip netns exec host1 ping -c 2 -W 2 10.99.0.1
+
+echo "== LISP beside VPP =="
+# the kernel encapsulates and decapsulates (lisp_dp.go): the ports of the EIDs and of the
+# locators go to it. host1's network is the site here, 10.77.0.0/24 the one of prov
+ip netns exec prov ip route del 10.91.1.0/24 # the way back of DS-Lite: a specific route goes before LISP
+lispsite() { # LOCATOR SITE OTHER-SITE OTHER-LOCATOR
+  printf '%s\n' "configure terminal" "router lisp" "locator-set L" "$1 priority 1 weight 1" exit "instance-id 0" "service ipv4" "eid-table default" itr etr \
+    "database-mapping $2 locator-set L" "map-cache $3 $4 priority 1 weight 1" end
+}
+printf '%s\n' "configure terminal" "interface Loopback7" "ip address 10.77.0.1 255.255.255.0" end | BGPROUTER_API=/run/prov.sock bgprouter cli
+lispsite 10.91.12.10 10.77.0.0/24 10.91.1.0/24 10.91.12.1 | BGPROUTER_API=/run/prov.sock bgprouter cli
+lispsite 10.91.12.1 10.91.1.0/24 10.77.0.0/24 10.91.12.10 | bgprouter cli
+wait_for 30 "the ports go to kernel mode, with the reason" kmode "LISP (tunnels in the kernel)"
+wait_for 60 "host1 reaches the other site" ip netns exec host1 ping -c 2 -W 2 10.77.0.1
+wait_for 20 "through the tunnel" sh -c "bgprouter cli -c 'show ip lisp map-cache' | grep -A9 '^10.77.0.0/24' | grep -q 'Encapsulated: [1-9]'"
+printf '%s\n' "configure terminal" "no router lisp" end | bgprouter cli
+wait_for 60 "without LISP vpp1 and vpp12 are ports of VPP again" sh -c 'o=$(bgprouter cli -c "show dataplane"); echo "$o" | grep "^vpp1 " | grep -qv kernel && echo "$o" | grep "^vpp12 " | grep -qv kernel'
+wait_for 60 "and VPP forwards" ip netns exec host1 ping -c 2 -W 2 10.99.0.1
 
 echo "== API against VPP 26.10 =="
 out=$(VPP_API_SOCK=/run/bgprouter/vpp/api.sock VPP_CLI_SOCK=/run/bgprouter/vpp/cli.sock VPP_LIVE_ROUTES=100000 \

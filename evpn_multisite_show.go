@@ -103,7 +103,7 @@ func (g *evpnGW) macStatus() (out []MultisiteMAC) {
 			m.Side, m.Via, m.Seq, m.Sticky = side, r.vtep.String(), r.seq, r.sticky
 		}
 		if l := g.mv.local[mac]; l != nil {
-			m.Side, m.Via, m.Seq = "local", l.port, l.seq
+			m.Side, m.Via, m.Seq, m.Sticky = "local", l.port, l.seq, l.static
 		} else if p := g.mv.pw[mac]; p != nil {
 			m.Side, m.Via, m.Seq = "pseudowire", p.port, p.seq
 		} else if side, ok := g.side[mac]; !ok {

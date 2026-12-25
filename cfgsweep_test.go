@@ -215,7 +215,7 @@ func sweepOne(t *testing.T, g *modelRig, before routerState, c sweepCmd) (findin
 	if err != nil {
 		return "DOES-NOT-LOAD " + err.Error(), true
 	}
-	if d := after.diff(fresh.keepTables(after)); d != "" {
+	if d := after.diff(fresh); d != "" {
 		return "RESTART-DIFFERS " + firstLine(d), true
 	}
 	out = g.session(t, append(append([]string{}, c.enter...), negated(c.line), "end")...)
@@ -384,9 +384,10 @@ var sweepKnown = []struct{ match, why string }{
 	{`^ACCEPTED-INVISIBLE config-ip-sla[a-zA-Z-]*: history (filter none|lives-kept <0-2>)`, "the default (the sample is 0)"},
 	{`^ACCEPTED-INVISIBLE config-router-ospf: (ospf abr-type cisco|compatible rfc1583)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: ip dhcp relay information check`, "the default"},
+	{`^ACCEPTED-INVISIBLE config: ip nat settings support mapping outside`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-if: lldp (transmit|receive)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: (api listen|dataplane vpp)`, "takes effect at the next restart, which the unit model does not run"},
 	// a setting of a service that is off (open question, docs/operations.md)
 	{`^ACCEPTED-INVISIBLE config: (snmp-server inform|ntp update-clock)`, "says nothing without a community, or a server"},
-	{`^ACCEPTED-INVISIBLE config: (ip ssh |username WORD ssh )`, "documented: without \"ip ssh server\" the SSH lines do nothing"},
+	{`^ACCEPTED-INVISIBLE config: ip ssh `, "documented: without \"ip ssh server\" the SSH lines do nothing"},
 }

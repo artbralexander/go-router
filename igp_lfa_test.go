@@ -521,3 +521,145 @@ func TestFastRerouteShow(t *testing.T) {
 		t.Error(v, rest)
 	}
 }
+
+// A neighbor whose LSA or LSP does not have its link to this router yet is no alternate: its
+// way back through this router does not show.
+func TestLFANeedsTheLinkBack(t *testing.T) {
+	for _, lan := range []bool{false, true} {
+		for _, cut := range []string{"", "neighbor", "lan"} {
+			if cut == "lan" && !lan {
+				continue
+			}
+			// s-d 10, s-n 10, d-n 50: n goes to d through s
+			g := &lfaGraph{}
+			s, d, n, l := g.node("s"), g.node("d"), g.node("n"), -1
+			both := func(x, y int, a, b uint32) { g.edge(x, y, a); g.edge(y, x, b) }
+			both(s, d, 10, 10)
+			both(d, n, 5, 50)
+			if lan {
+				l = g.node("lan")
+				g.edge(s, l, 10)
+				g.edge(l, n, 0)
+				if cut != "neighbor" {
+					g.edge(n, l, 10)
+				}
+				if cut != "lan" {
+					g.edge(l, s, 0)
+				}
+			} else {
+				g.edge(s, n, 10)
+				if cut == "" {
+					g.edge(n, s, 10)
+				}
+			}
+			adjs := []lfaAdj{{node: d, cost: 10, ifindex: 1, lan: -1, v4: ip("10.0.1.2")}, {node: n, cost: 10, ifindex: 2, lan: l, v4: ip("10.0.2.2")}}
+			if rp, ok := newLFACalc(g, s, adjs, nil).repair([]lfaEnd{{d, 0}}, []int{0}, false); ok {
+				t.Errorf("lan %v, no link from %q: %+v", lan, cut, rp)
+			}
+		}
+	}
+}
+
+// The same with each protocol's database: r3's LSA or LSP loses its link to r1.
+func TestFastRerouteLinkBackOSPF(t *testing.T) {
+	t.Parallel()
+	for _, bcast := range []bool{false, true} {
+		l := newOSPFLab(t)
+		cfg := OSPFConfig{}
+		cfg.FastReroute = frrLow()
+		r1 := l.router("r1", "1.1.1.1", cfg, labIf{seg: "s12", addr: "10.0.12.1/24", cost: 10}, labIf{seg: "s13", addr: "10.0.13.1/24", cost: 10, bcast: bcast})
+		l.router("r2", "2.2.2.2", OSPFConfig{}, labIf{seg: "s12", addr: "10.0.12.2/24", cost: 10}, labIf{seg: "s23", addr: "10.0.23.2/24", cost: 10}, labIf{addr: "10.2.2.2/32", loop: true})
+		l.router("r3", "3.3.3.3", OSPFConfig{}, labIf{seg: "s13", addr: "10.0.13.3/24", cost: 10, bcast: bcast}, labIf{seg: "s23", addr: "10.0.23.3/24", cost: 10})
+		get := func() (*Route, bool) { return r1.route("10.2.2.2/32") }
+		wantBackup(t, "r2", get, "10.0.13.3")
+		r1.mu.Lock()
+		k := lsaKey{lsaRouter, addrToU32(ip("3.3.3.3")), addrToU32(ip("3.3.3.3")), 0}
+		old := r1.lsdb[k]
+		fl, links := decodeRouterLSA(old.body())
+		links = slices.DeleteFunc(links, func(x routerLink) bool { return x.Data == addrToU32(ip("10.0.13.3")) && x.Type != linkStub })
+		r1.lsdb[k] = buildLSA(k, old.Options, old.Seq, encodeRouterLSA(fl, links))
+		r1.spf()
+		var why []lfaView
+		for _, v := range r1.lfa.views {
+			if v.Prefix == "10.2.2.2/32" {
+				why = append(why, v)
+			}
+		}
+		r1.lsdb[k] = old
+		r1.mu.Unlock()
+		if len(why) != 1 || why[0].Repair != nil {
+			t.Errorf("broadcast %v: %+v", bcast, why)
+		}
+	}
+}
+
+func TestFastRerouteLinkBackOSPF6(t *testing.T) {
+	t.Parallel()
+	for _, bcast := range []bool{false, true} {
+		l := newOSPF6Lab(t)
+		cfg := OSPF6Config{}
+		cfg.FastReroute = frrLow()
+		r1 := l.router("r1", "1.1.1.1", cfg, labIf6{seg: "s12", ll: "fe80::1:2", cost: 10}, labIf6{seg: "s13", ll: "fe80::1:3", cost: 10, bcast: bcast})
+		l.router("r2", "2.2.2.2", OSPF6Config{}, labIf6{seg: "s12", ll: "fe80::2:1", cost: 10}, labIf6{seg: "s23", ll: "fe80::2:3", cost: 10}, labIf6{addr: "2001:db8:2::2/128", loop: true})
+		l.router("r3", "3.3.3.3", OSPF6Config{}, labIf6{seg: "s13", ll: "fe80::3:1", cost: 10, bcast: bcast}, labIf6{seg: "s23", ll: "fe80::3:2", cost: 10})
+		wantBackup(t, "r2", func() (*Route, bool) { return r1.route("2001:db8:2::2/128") }, "fe80::3:1")
+		r1.mu.Lock()
+		cut := 0
+		for k, old := range r1.lsdb {
+			if k.Type != lsa6Router || k.Adv != addrToU32(ip("3.3.3.3")) {
+				continue
+			}
+			fl, opts, links := decodeRouter6LSA(old.body())
+			n := len(links)
+			links = slices.DeleteFunc(links, func(x router6Link) bool { return x.NbrRouterID != addrToU32(ip("2.2.2.2")) })
+			cut += n - len(links)
+			r1.lsdb[k] = buildLSA6(k, old.Seq, encodeRouter6LSA(fl, opts, links))
+			defer func() { r1.mu.Lock(); r1.lsdb[k] = old; r1.mu.Unlock() }()
+		}
+		r1.spf()
+		var why []lfaView
+		for _, v := range r1.lfa.views {
+			if v.Prefix == "2001:db8:2::2/128" {
+				why = append(why, v)
+			}
+		}
+		r1.mu.Unlock()
+		if cut != 1 || len(why) != 1 || why[0].Repair != nil {
+			t.Errorf("broadcast %v: %d links cut, %+v", bcast, cut, why)
+		}
+	}
+}
+
+func TestFastRerouteLinkBackISIS(t *testing.T) {
+	t.Parallel()
+	for _, network := range []string{"", "broadcast"} {
+		n, r := mtTriangle(t, network, "", "", "")
+		s := r[0].s
+		s.cfg.FastReroute = &FRRConfig{Levels: map[string]string{"level-2": "all"}}
+		n.start()
+		wantBackup(t, "r2", func() (*Route, bool) { x, ok := r[0].route("2.2.2.2/32"); return &x, ok }, "10.0.13.3")
+		s.mu.Lock()
+		lv := s.lv[2]
+		nodes := s.parseNodes(lv)
+		r3 := nodes[nodeOf(r[2].s.sys, 0)]
+		for nb := range r3.nbrs {
+			for _, c := range s.circuits {
+				if nb == nodeOf(s.sys, 0) || c.lan && nb == isisNode(c.ls[2].lanID) {
+					delete(r3.nbrs, nb)
+				}
+			}
+		}
+		lv.lfa = nil
+		s.spfTree(lv, nodes, 0)
+		var why []lfaView
+		for _, v := range lv.lfa.views {
+			if v.Prefix == "2.2.2.2/32" {
+				why = append(why, v)
+			}
+		}
+		s.mu.Unlock()
+		if len(why) != 1 || why[0].Repair != nil {
+			t.Errorf("%q: %+v", network, why)
+		}
+	}
+}

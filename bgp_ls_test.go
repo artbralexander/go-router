@@ -821,7 +821,7 @@ func lsFuzzDBs(b []byte) {
 	o := lsOSPFTestDB(1, buildLSA(lsaKey{lsaRouter, 1, 1, 0}, 0, initialSeq, encodeRouterLSA(0, []routerLink{{ID: 2, Data: 9, Type: linkP2P}})))
 	o6 := &OSPF6{rid: 1, lsdb: map[lsa6Key]*lsa6{}}
 	for _, typ := range []uint8{lsaRouter, lsaNetwork, lsaSummary, lsaASBRSum, lsaExternal, lsaNSSA, lsaOpaqueArea, lsaOpaqueAS} {
-		for _, id := range []uint32{2, 1<<24 | 2, 4<<24 | 2} {
+		for _, id := range []uint32{2, 1<<24 | 2, 4<<24 | 2, 7<<24 | 2, 8<<24 | 2} {
 			l := buildLSA(lsaKey{typ, id, 1 + id&1, 0}, 0, initialSeq, b)
 			l.at = time.Now()
 			o.lsdb[l.lsaKey] = l
@@ -863,6 +863,8 @@ func lsFuzzShow(b []byte) {
 	for t := range lsFieldNames {
 		lsValue(t, b, true)
 		lsValue(t, b, false)
+		lsSRValue(lsProtoISIS2, t, b)
+		lsSRValue(lsProtoOSPF, t, b)
 	}
 }
 

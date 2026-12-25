@@ -138,6 +138,8 @@ type ikeSuite struct {
 	PRF   uint16
 	Group uint16
 	ESN   bool
+
+	KeyWrap uint16 // of a group's keys (gkm_msg.go)
 }
 
 var ikeSHAName = map[uint16]string{prfSHA256: "sha256", prfSHA384: "sha384", prfSHA512: "sha512",

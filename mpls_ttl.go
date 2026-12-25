@@ -109,11 +109,17 @@ func routeTTLReply(stack []byte, lfib func(uint32) (lfibEntry, bool), vrfs map[u
 		return ttlRoute{vrf: vrf}, true
 	}
 	e, ok := lfib(top)
+	if ok && e.VRF != "" {
+		return ttlRoute{vrf: e.VRF}, true
+	}
 	if !ok || len(e.Paths) == 0 {
 		return ttlRoute{}, false
 	}
 	path := e.Paths[0]
 	rest := stack[4:]
+	if !path.NextHop.IsValid() { // the label ends here: what is under it decides
+		return routeTTLReply(rest, lfib, vrfs)
+	}
 	var out []byte
 	for i, l := range path.Out { // swap: fresh TTL, bottom of stack only if nothing follows
 		v := l<<12 | 64

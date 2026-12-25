@@ -27,6 +27,8 @@ const (
 	xfrmaAEAD      = 18
 	xfrmaAuthTrunc = 20
 	xfrmaReplayESN = 23
+	xfrmaLifeCur   = 9
+	xfrmaReplayVal = 10
 	xfrmaSetMark   = 29
 	xfrmaSetMarkM  = 30
 	xfrmaIfID      = 31
@@ -123,9 +125,16 @@ func xfrmSA(s espSA) ([]byte, error) {
 			mode = xfrmModeTransport
 		}
 		// the kernel checks what comes out against it: a peer cannot send for another
-		if s.Box.valid() { // a crypto map's (xfrm_cmap.go)
+		switch {
+		case s.Box.valid(): // a crypto map's (xfrm_cmap.go)
 			copy(b, s.Box.selector(s.In))
-		} else {
+		case s.Port != 0: // L2TP: our port, at the end that is us
+			dir, local, remote := uint8(xfrmPolicyOut), s.SelSrc, s.SelDst
+			if s.In {
+				dir, local, remote = xfrmPolicyIn, s.SelDst, s.SelSrc
+			}
+			copy(b, portSelector(local, remote, s.Port, dir))
+		default:
 			copy(b, greSelector(s.SelSrc, s.SelDst, nil))
 		}
 		flags &^= xfrmStateUnspec
@@ -156,7 +165,10 @@ func xfrmSA(s espSA) ([]byte, error) {
 			window = 32 // unused, but the kernel wants one
 		}
 	}
-	if window > 0 {
+	if s.carry != nil {
+		b = rtattr(b, s.carry.replayType, s.carry.replay)
+		b = rtattr(b, xfrmaLifeCur, s.carry.used)
+	} else if window > 0 {
 		words := (window + 31) / 32
 		r := make([]byte, 24+4*words)
 		binary.NativeEndian.PutUint32(r[0:], uint32(words))
@@ -174,6 +186,16 @@ func xfrmSA(s espSA) ([]byte, error) {
 	}
 	if s.IfID != 0 {
 		b = rtattr(b, xfrmaIfID, nlU32(s.IfID))
+	}
+	if s.Group {
+		if !s.In { // XFRMA_SA_EXTRA_FLAGS: the sequence number may start again
+			b = rtattr(b, 24, nlU32(2))
+			// The ESP packet keeps its mark, which must be said: otherwise the kernel looks
+			// for its route without one. The lower half is not touched
+			b = rtattr(b, xfrmaSetMark, nlU32(gkmMark|s.Reqid&(gkmMaxPorts-1)<<16))
+			b = rtattr(b, xfrmaSetMarkM, nlU32(0xffff0000))
+		}
+		return b, nil
 	}
 	if !s.In {
 		// marks of the inner packet (policy routing, multi-WAN) must not route the outer
