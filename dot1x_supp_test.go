@@ -398,7 +398,7 @@ func TestSupplicantPort(t *testing.T) {
 	f := &fakeSupp{idx: 5, link: dot1xLink{Up: true, Changes: 1}}
 	now := suppNow
 	d := newSuppRuntime(func() (suppBackend, error) { return f, nil })
-	d.now = func() time.Time { return now }
+	d.now, d.patience = func() time.Time { return now }, time.Minute
 	c := mustIOS(t, suppText)
 	if err := d.configure(c); err != nil {
 		t.Fatal(err)
@@ -504,6 +504,53 @@ func TestSupplicantPort(t *testing.T) {
 	_ = d.configure(mustIOS(t, strings.Replace(suppText, " dot1x pae supplicant\n", "", 1)))
 	if len(f.sent) != 1 || f.sent[0].Type != eapolLogoff || f.fn != nil || len(d.ports) != 0 {
 		t.Fatalf("%v", f.sent)
+	}
+}
+
+// stuckSupp does not tell the state of the link while the kernel is busy.
+type stuckSupp struct {
+	*fakeSupp
+	*stall
+}
+
+func (f stuckSupp) Link(p string) dot1xLink { f.wait(); return f.fakeSupp.Link(p) }
+
+// The switch asks for a login while the kernel is busy, and gets its answers.
+func TestSupplicantAnswersWithStuckKernel(t *testing.T) {
+	f := stuckSupp{&fakeSupp{idx: 5, link: dot1xLink{Up: true, Changes: 1}}, newStall(t)}
+	d := newSuppRuntime(func() (suppBackend, error) { return f, nil })
+	d.patience = time.Minute // the first look
+	if err := d.configure(mustIOS(t, suppText)); err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	k := d.be.(*lateSupp)
+	k.links.mu.Lock()
+	k.links.wait = 0
+	k.links.mu.Unlock()
+	f.fakeSupp.sent = nil
+	d.mu.Unlock()
+	f.stick()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 5; i++ {
+			d.mu.Lock()
+			_ = d.step()
+			d.mu.Unlock()
+		}
+		f.fn(paeGroup, [6]byte{2}, eapolFrame{eapolVersion, eapolEAP, eapPacket{Code: eapRequest, ID: 1, Type: eapIdentity}.encode()}.marshal())
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the supplicant waits for the kernel")
+	}
+	if len(f.fakeSupp.sent) != 1 || f.fakeSupp.sent[0].Type != eapolEAP {
+		t.Errorf("sent %+v", f.fakeSupp.sent)
+	}
+	if s := d.status()[0]; s.State != suppRunning {
+		t.Errorf("state %s", s.State)
 	}
 }
 
