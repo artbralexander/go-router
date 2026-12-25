@@ -78,6 +78,14 @@ func (g *evGateMaps) close() {
 	g.lease, g.progs = 0, 0
 }
 
+// The engine finds out at run time what its dataplane can do; a method that is missing would
+// only turn a feature off.
+var (
+	_ evOps       = (*linuxL2DP)(nil)
+	_ mhDataplane = (*linuxEVPNDataplane)(nil)
+	_ mhDataplane = (*evpnMPLSKernel)(nil)
+)
+
 func (d *linuxEVPNDataplane) SetLease(until time.Time) error { return d.gate.set(until) }
 
 func (k *evpnMPLSKernel) SetLease(until time.Time) error {
