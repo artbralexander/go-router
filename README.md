@@ -15,6 +15,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/automation.md](docs/automation.md) | Managing the router from tools: merging lines with check mode and differences, the OpenAPI description, the Ansible collection, `api get/post` over SSH |
 | [docs/restconf.md](docs/restconf.md) | RESTCONF (RFC 8040) with YANG models, model-driven telemetry over gRPC, HTTP and event streams |
 | [docs/netconf.md](docs/netconf.md) | NETCONF over SSH (RFC 6241): candidate, confirmed commit, locks, notifications, on the same YANG models |
+| [docs/gnmi.md](docs/gnmi.md) | gNMI over gRPC and TLS: Get, Set and Subscribe on the same YANG models |
 | [docs/interfaces.md](docs/interfaces.md) | Interface settings: shutdown, MAC address, speed/duplex, unnumbered, QinQ, proxy ARP/ND, static ARP/ND, counters and link monitoring |
 | [docs/layer2.md](docs/layer2.md) | VLANs, trunks, bridging, spanning tree, port-channels, LLDP |
 | [docs/switching.md](docs/switching.md) | Port mirroring and ERSPAN, storm control, err-disable recovery, private VLANs, CDP, UDLD, voice VLAN |
@@ -32,6 +33,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/ha.md](docs/ha.md) | HA pairs of stateful firewall/NAT routers: conntrack and configuration synchronisation, split brain, VRRP delays, `show redundancy` |
 | [docs/wireguard.md](docs/wireguard.md) | WireGuard interfaces (`interface wgN`): keys, peers, routes and checks |
 | [docs/ipsec.md](docs/ipsec.md) | IPsec with IKEv2 for tunnels to other vendors and clouds, for GRE and DMVPN, and crypto maps: configuration, certificates, NAT, VRFs, what is and is not protected |
+| [docs/getvpn.md](docs/getvpn.md) | GETVPN: sites of a private WAN share keys from a key server (G-IKEv2, `crypto gkm`), packets keep their addresses; what it does not protect against |
 | [docs/qos.md](docs/qos.md) | Quality of service (IOS MQC): class-maps, policy-maps, shaping, priority and bandwidth classes, policing, DSCP marking, fq_codel and cake, shaping of received traffic, control plane policing, `show policy-map interface` |
 | [docs/tunnels.md](docs/tunnels.md) | IP tunnels (`interface TunnelN`): GRE over IPv4 and IPv6, IPIP, 6in4, IPv6 tunnels, tunnel options, TCP MSS clamping; Ethernet over GRE, standalone VXLAN and GENEVE as bridge ports; GRE keepalives and host-name destinations |
 | [docs/dmvpn.md](docs/dmvpn.md) | DMVPN: multipoint GRE and NHRP (phases 1 to 3), hubs and spokes, interoperability with IOS and FRR nhrpd |

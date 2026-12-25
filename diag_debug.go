@@ -39,6 +39,7 @@ var debugTopics = []debugTopic{
 	{"spanning-tree bpdu", "Spanning tree BPDUs sent and received", []string{"stp-bpdu"}},
 	{"crypto ikev2", "IKEv2 messages: exchange, payload types and notifications, never contents or keys", []string{"ikev2"}},
 	{"crypto ipsec", "IPsec SAs and policies given to the kernel (SPIs and algorithms, never keys)", []string{"ipsec"}},
+	{"crypto gkm", "G-IKEv2 messages of GETVPN groups: exchange, payload types and notifications, never contents or keys", []string{"gkm"}},
 	{"lldp", "LLDP sockets", []string{"lldp"}},
 	{"cdp", "CDP and UDLD sockets", []string{"cdp"}},
 	{"udld", "UDLD neighbors and decisions", []string{"udld"}},

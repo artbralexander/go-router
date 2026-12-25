@@ -83,11 +83,23 @@ func (r *MAPRuleConf) startPort() int {
 	return *r.StartPort
 }
 
+// mapIncomplete is what a rule lacks whose other lines are there already. Lines are typed
+// one by one, so it is no error of the configuration: the rule is inactive until then.
+// Lines that contradict each other are one.
+type mapIncomplete string
+
+func (e mapIncomplete) Error() string { return string(e) }
+
+func isMAPIncomplete(err error) bool {
+	var e mapIncomplete
+	return errors.As(err, &e)
+}
+
 // rule is the rule the lines describe.
 func (r *MAPRuleConf) rule() (mapRule, error) {
 	var m mapRule
 	if r.IPv6 == "" || r.IPv4 == "" {
-		return m, errors.New("needs an ipv6-prefix and an ipv4-prefix")
+		return m, mapIncomplete("needs an ipv6-prefix and an ipv4-prefix")
 	}
 	var err1, err2 error
 	m.V6, err1 = netip.ParsePrefix(r.IPv6)
@@ -120,7 +132,10 @@ func (r *MAPRuleConf) rule() (mapRule, error) {
 		if r.PSID != nil {
 			m.PSID = uint16(*r.PSID)
 		} else if k > 0 {
-			return m, fmt.Errorf("ea-bits 0 and share-ratio %d need a psid", ratio)
+			return m, mapIncomplete(fmt.Sprintf("ea-bits 0 and share-ratio %d need a psid", ratio))
+		}
+		if m.PSID != 0 && r.ShareRatio == 0 {
+			return m, mapIncomplete(fmt.Sprintf("psid %d needs port-parameters", m.PSID))
 		}
 		if m.V4.Bits() != 32 && k > 0 {
 			return m, errors.New("ea-bits 0 with shared ports needs an ipv4-prefix of length 32")
@@ -129,6 +144,9 @@ func (r *MAPRuleConf) rule() (mapRule, error) {
 		return m, errors.New("psid is for a rule without embedded address bits: the IPv6 prefix says it otherwise")
 	}
 	out, err := newMapRule(m)
+	if err == nil && out.PSIDLen != k && r.ShareRatio == 0 {
+		return out, mapIncomplete(fmt.Sprintf("ea-bits %d and the ipv4-prefix need port-parameters share-ratio %d", m.EA, 1<<out.PSIDLen))
+	}
 	if err == nil && out.PSIDLen != k {
 		err = fmt.Errorf("ea-bits %d and the ipv4-prefix leave %d bits for the port set, share-ratio %d needs %d", m.EA, out.PSIDLen, ratio, k)
 	}
@@ -170,15 +188,11 @@ func validateMAPDomains(c *Config) error {
 				return fmt.Errorf("%s: border-relay %s: need a global IPv6 address, for MAP-E", d.name(), d.BorderRelay)
 			}
 		}
-		// an incomplete rule is no error: its lines are typed one by one
 		check := func(what string, r *MAPRuleConf) error {
 			if r.PSID != nil && (*r.PSID < 0 || *r.PSID > 0xffff) {
 				return fmt.Errorf("%s: %s: psid must be 0-65535", d.name(), what)
 			}
-			if r.IPv6 == "" || r.IPv4 == "" {
-				return nil
-			}
-			if _, err := r.rule(); err != nil {
+			if _, err := r.rule(); err != nil && !isMAPIncomplete(err) {
 				return fmt.Errorf("%s: %s: %w", d.name(), what, err)
 			}
 			return nil
@@ -203,6 +217,29 @@ func validateMAPDomains(c *Config) error {
 	return nil
 }
 
+// mapInactive is a rule that lacks something, for GET /api/nat64/map.
+type mapInactive struct {
+	Mode   string `json:"mode"`
+	Domain int    `json:"domain"`
+	Rule   int    `json:"rule"` // 0: the basic-mapping-rule
+	Reason string `json:"reason"`
+}
+
+func (d *MAPDomain) inactive() (out []mapInactive) {
+	add := func(id int, r *MAPRuleConf) {
+		if _, err := r.rule(); err != nil {
+			out = append(out, mapInactive{d.Mode, d.ID, id, err.Error()})
+		}
+	}
+	if d.Basic != nil {
+		add(0, d.Basic)
+	}
+	for i := range d.Forward {
+		add(d.Forward[i].ID, &d.Forward[i])
+	}
+	return out
+}
+
 // params is a domain as the tunnels use it.
 func (d *MAPDomain) params() (mapParams, error) {
 	p := mapParams{Encap: d.Mode == modeMAPE}
@@ -216,6 +253,9 @@ func (d *MAPDomain) params() (mapParams, error) {
 	p.Basic = []mapRule{r}
 	for i := range d.Forward {
 		f, err := d.Forward[i].rule()
+		if isMAPIncomplete(err) {
+			continue // its customers are reached through the border relay
+		}
 		if err != nil {
 			return p, fmt.Errorf("forwarding-mapping-rule %d: %w", d.Forward[i].ID, err)
 		}
@@ -495,7 +535,7 @@ func (c *cliCtx) showMAPDomains(mode string, id int) error {
 			fmt.Fprintf(c.out, "   %s\n      Ip-v6-prefix %s\n      Ip-v4-prefix %s\n", title, orStr(r.IPv6, "-"), orStr(r.IPv4, "-"))
 			m, err := r.rule()
 			if err != nil {
-				fmt.Fprintf(c.out, "      Not usable: %v\n", err)
+				fmt.Fprintf(c.out, "      Inactive: %v\n", err)
 				return
 			}
 			fmt.Fprintf(c.out, "      Port-parameters\n         Share-ratio %d   Contiguous-ports %d   Start-port %d\n", 1<<m.PSIDLen, 1<<(16-m.Offset-m.PSIDLen), (1<<(16-m.Offset))&0xffff)

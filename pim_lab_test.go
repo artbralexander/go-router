@@ -174,6 +174,7 @@ func init() {
 	igmpQueryEvery, igmpMaxResp, pimOverrideDelay = 2*time.Second, 200*time.Millisecond, 300*time.Millisecond
 	igmpLastMember = 200 * time.Millisecond
 	pimPollEvery, pimScanEvery, pimHelloDelay = 200*time.Millisecond, 500*time.Millisecond, 500*time.Millisecond
+	pimDFOffer, pimDFBackoff = 40*time.Millisecond, 200*time.Millisecond
 	pimAssertTime, pimAssertOverride = 3*time.Second, 500*time.Millisecond
 	pimBSPeriod, pimBSTimeout, pimBSMinEvery = 600*time.Millisecond, 1500*time.Millisecond, 200*time.Millisecond
 	pimBSUnit, pimCRPEvery, autoRPEvery = 40*time.Millisecond, 400*time.Millisecond, 400*time.Millisecond

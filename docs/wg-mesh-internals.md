@@ -474,6 +474,11 @@ inherits an existing peer's handshake **without** its AllowedIPs: the peer exist
 traffic is authorised until the signed advertisement for that site is seen again. After that, any
 peer without a verified advertisement is removed.
 
+BGP starts before the mesh, and a neighbor may send its advertisements in between. They are
+dropped, so the mesh asks every discovery neighbor for them again when it starts
+(`BGP.attachMesh`), and also when the trusted roots, the revoked serials or the shared secret
+change. It uses route refresh; a neighbor without it gets a new session.
+
 ## 13. Security properties
 
 | Threat | Defence |

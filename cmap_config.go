@@ -6,6 +6,7 @@ package main
 // (ike_cmap.go) and the kernel (xfrm_cmap.go) need. Only IKEv2 exists here.
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -20,6 +21,7 @@ type CryptoMap struct {
 	IPv6         bool             `json:"ipv6,omitempty"`
 	LocalAddress string           `json:"local_address,omitempty"` // interface
 	Entries      []CryptoMapEntry `json:"entries,omitempty"`
+	FailClose    *GKMFailClose    `json:"gkm_fail_close,omitempty"` // of a map for a GETVPN group
 }
 
 type CryptoMapEntry struct {
@@ -35,6 +37,9 @@ type CryptoMapEntry struct {
 	RouteTag      int    `json:"reverse_route_tag,omitempty"`
 	RouteDistance int    `json:"reverse_route_distance,omitempty"` // 0: 1
 	RouteGateway  string `json:"reverse_route_gateway,omitempty"`  // "": the peer
+
+	GKM   bool   `json:"gkm,omitempty"` // the traffic of a GETVPN group (gkm_config.go)
+	Group string `json:"gkm_group,omitempty"`
 }
 
 // CryptoMapBinding is "[ipv6] crypto map NAME" on an interface.
@@ -58,7 +63,7 @@ func noIKEv1(before []string, tok string) error {
 // it is in use too: as long as an entry is incomplete, what its list permits is dropped.
 func (e CryptoMapEntry) incomplete(dynamic bool) string {
 	switch {
-	case e.Dynamic != "":
+	case e.Dynamic != "" || e.GKM:
 		return ""
 	case e.List == "":
 		return "match address is missing: it protects nothing"
@@ -154,8 +159,11 @@ func (c *IPsecConfig) checkMaps(name func(kind, s string) error) error {
 				return fmt.Errorf("%s is there twice", who)
 			}
 			seqs[e.Seq] = true
-			if err := e.check(who, m.IPv6, dynamic); err != nil {
+			if err := cmp.Or(e.checkGKM(who, m.IPv6, dynamic), e.check(who, m.IPv6, dynamic)); err != nil {
 				return err
+			}
+			if e.GKM != m.Entries[0].GKM || m.FailClose != nil && !e.GKM {
+				return fmt.Errorf("%s: a crypto map is for a group (gkm) or for peers (ipsec-isakmp), not both", who)
 			}
 		}
 		return nil
@@ -328,7 +336,13 @@ func cryptoMaps(c *Config) (maps []cmapConf, conns []ikeConnConf, err error) {
 		}
 		m := c.IPsec.cryptoMap(b.Map, b.IPv6)
 		if m == nil || len(m.Entries) == 0 {
+			if m != nil && m.gkm() {
+				continue // planGKM says what it lacks
+			}
 			return fail(errors.New("there is no such map, or it has no entries"))
+		}
+		if m.gkm() {
+			continue // gkm_config.go
 		}
 		src := orStr(m.LocalAddress, b.Interface)
 		vrf := c.vrfOf(b.Interface)

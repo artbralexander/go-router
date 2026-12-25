@@ -309,3 +309,68 @@ func TestWGDiscoveryNextHopFamily(t *testing.T) {
 		t.Errorf("no address: %v", got)
 	}
 }
+
+// A discovery neighbor may send its sites before the mesh runs: they are asked for again.
+func TestWGDiscoveryBeforeTheMeshRuns(t *testing.T) {
+	m, s, site, a, _ := discoveryRig(t)
+	b := m.b
+	b.mesh = nil
+	s.refresh = true
+	n := prefixNLRI(netip.MustParsePrefix(wgHost(site.SiteID)))
+	b.addPath(s, n, a, nil)
+	if len(s.wgIn) != 0 || len(s.queue) != 0 {
+		t.Fatal("a site was taken without a mesh")
+	}
+	refreshes := func() (k int) {
+		for _, q := range s.queue {
+			if q[bgpHeaderLen-1] == 5 { // ROUTE-REFRESH
+				k++
+			}
+		}
+		s.queue = nil
+		return k
+	}
+	b.attachMesh(m)
+	if k := refreshes(); k != len(s.families) {
+		t.Fatalf("%d route refreshes for %d families when the mesh started", k, len(s.families))
+	}
+	b.addPath(s, n, a, nil)
+	if len(s.wgIn) != 1 {
+		t.Fatal("the site sent again was not taken")
+	}
+	// a change that leaves the trust alone asks for nothing; another trust does
+	m.vrfs = &VRFs{}
+	m.next.Store(&wgNext{m.cfg, m.trust})
+	m.takeConfig(nil)
+	if k := refreshes(); k != 0 {
+		t.Fatalf("%d route refreshes without a change of the trust", k)
+	}
+	trust := m.trust
+	trust.Revoked = map[uint64]bool{4711: true}
+	m.next.Store(&wgNext{m.cfg, trust})
+	m.takeConfig(nil)
+	if refreshes() != len(s.families) {
+		t.Fatal("no route refresh after a change of the trust")
+	}
+}
+
+// TestWGExportOverIPv6Site: the overlay of an IPv6 site ID has no IPv4 address at all. VPN
+// routes of both families leave with the site as next hop.
+func TestWGExportOverIPv6Site(t *testing.T) {
+	r := newVRFRig(t, VRFConfig{Name: "red", RD: "65000:1", RouteTargets: []string{"65000:100"}, WG: &VRFWGConf{ListenPort: 51901}}, &PolicyConfig{})
+	site, peer := ip("fd00:255::1"), ip("fd00:255::2")
+	s := r.pe
+	s.peer.addr, s.peer.ibgp = peer, false
+	s.peer.cfg = NeighborConfig{RemoteAS: 65002, WGOverlay: true, WGVPN: []string{"ipv4-vpn", "ipv6-vpn"}}
+	s.local4, s.local6, s.local6LL = netip.Addr{}, site, netip.Addr{}
+	m := newWGMesh(&Config{WGMesh: &WGMeshConfig{SiteID: site.String()}}, r.global, r.m, nil)
+	m.view.Store(&wgView{control: map[netip.Addr]uint32{peer: 65002}})
+	r.global.mesh = m
+	for _, prefix := range []string{"10.44.0.0/24", "2001:db8:44::/48"} {
+		n := r.v.vpnNLRI(prefixNLRI(pfx(prefix)))
+		a := r.global.exportAttrs(s, &bgpPath{NLRI: n, Attrs: peAttrs("65000:100")})
+		if a == nil || a.NextHop != site {
+			t.Errorf("%s: sent with %+v, want next hop %v", prefix, a, site)
+		}
+	}
+}

@@ -91,6 +91,7 @@ type OSPF struct {
 	bfd       *BFD
 	ctx       context.Context
 	pending   []OSPFIfaceConf // interfaces that are missing and retried
+	asking    bool            // the kernel has not answered yet about one of them
 	lastWatch time.Time
 	openSock  func(*ifaceInfo) (pktConn, error)
 	resolve   func(name, addr string) (*ifaceInfo, error)
@@ -324,10 +325,12 @@ func (o *OSPF) watchIfaces() {
 		o.pending = append(o.pending, i.cfg)
 	}
 	var still []OSPFIfaceConf
+	o.asking = false
 	for _, ic := range o.pending {
 		i, err := o.initIface(o.ctx, ic)
 		if err != nil {
 			if err == errNotYet {
+				o.asking = true
 				o.lastWatch = time.Time{} // see at the next tick
 			}
 			still = append(still, ic)
@@ -353,6 +356,7 @@ func (o *OSPF) Run(ctx context.Context) error {
 		if err != nil {
 			o.log.Log(context.Background(), notReadyLevel(err), "interface not ready, will retry", "if", ifLabel(ic.Name, ic.Address), "err", err)
 			o.pending = append(o.pending, ic)
+			o.asking = o.asking || err == errNotYet
 			continue
 		}
 		o.attach(i, i.area)

@@ -172,7 +172,7 @@ func validatePPPServer(c *Config) error {
 			if p.Password != "" && (!pppSecretRE.MatchString(p.Password) || p.Password == redacted) {
 				return fmt.Errorf("interface %s: ppp chap password: 1-128 printable characters without blanks, quotes or backslashes", p.Device)
 			}
-			if p.Auth != "" || p.Pool != "" || p.MaxPerMAC != 0 || p.IdleTimeout != 0 || p.SessionTimeout != 0 || p.ACName != "" || p.ServiceName != "" {
+			if p.Auth != "" || p.PPPLists != (PPPLists{}) || p.Pool != "" || p.MaxPerMAC != 0 || p.IdleTimeout != 0 || p.SessionTimeout != 0 || p.ACName != "" || p.ServiceName != "" {
 				return fmt.Errorf("pppoe client %s: server options on a client", p.Interface)
 			}
 			continue
@@ -180,10 +180,11 @@ func validatePPPServer(c *Config) error {
 		if p.Password != "" {
 			return fmt.Errorf("pppoe server %s: a password is a client setting", p.Interface)
 		}
-		switch p.Auth {
-		case "", "chap", "pap", "chap pap", "pap chap":
-		default:
-			return fmt.Errorf("pppoe server %s: ppp authentication is chap, pap, chap pap or pap chap", p.Interface)
+		if err := validPPPAuth(p.Auth); err != nil {
+			return fmt.Errorf("pppoe server %s: %w", p.Interface, err)
+		}
+		if err := p.PPPLists.validate(); err != nil {
+			return fmt.Errorf("pppoe server %s: %w", p.Interface, err)
 		}
 		if p.MaxPerMAC < 0 || p.MaxPerMAC > pppPoolMax || p.IdleTimeout < 0 || p.IdleTimeout > 86400*7 || p.SessionTimeout < 0 || p.SessionTimeout > 60*24*365 {
 			return fmt.Errorf("pppoe server %s: limits out of range", p.Interface)
@@ -280,21 +281,16 @@ func pppServerOptionNodes() []*cliNode {
 	opt := func(f func(p *PPPoEConfig, t []string)) func(b *iosB, t []string) error {
 		return func(b *iosB, t []string) error { f(b.pppServer(t[2]), t); return nil }
 	}
-	auth := func(words ...string) *cliNode {
-		return kw(words[len(words)-1], strings.ToUpper(words[len(words)-1])).set(opt(func(p *PPPoEConfig, t []string) {
-			p.Auth = strings.Join(t[5:], " ")
-		})).key(5)
-	}
 	return []*cliNode{
-		kw("ppp", "PPP options of the sessions",
-			kw("authentication", "Authentication protocols, in order (default chap)",
-				kw("chap", "CHAP", auth("chap", "pap")).set(opt(func(p *PPPoEConfig, _ []string) { p.Auth = "chap" })).key(5),
-				kw("pap", "PAP: the password crosses the link readable", auth("pap", "chap")).set(opt(func(p *PPPoEConfig, _ []string) { p.Auth = "pap" })).key(5)),
+		kw("ppp", "PPP options of the sessions", append(pppListNodes(4, func(b *iosB, t []string) (*string, *PPPLists) {
+			p := b.pppServer(t[2])
+			return &p.Auth, &p.PPPLists
+		}),
 			kw("timeout", "Session timeouts",
 				kw("idle", "Hang up a session idle this long",
 					param("<1-604800>", "Seconds").set(opt(func(p *PPPoEConfig, t []string) { p.IdleTimeout = atoi(t[6]) })).key(6)),
 				kw("absolute", "Hang up a session after this long",
-					param("<1-525600>", "Minutes").set(opt(func(p *PPPoEConfig, t []string) { p.SessionTimeout = atoi(t[6]) })).key(6)))),
+					param("<1-525600>", "Minutes").set(opt(func(p *PPPoEConfig, t []string) { p.SessionTimeout = atoi(t[6]) })).key(6))))...),
 		kw("sessions", "Session limits",
 			kw("per-mac", "Sessions from one MAC address",
 				kw("limit", "Maximum",
@@ -314,8 +310,8 @@ func (p PPPoEConfig) serverOptionLines() []string {
 	if p.VPDNGroup != "" { // vpdn.go
 		out = append(out, pre+"vpdn-group "+p.VPDNGroup)
 	}
-	if p.Auth != "" {
-		out = append(out, pre+"ppp authentication "+p.Auth)
+	for _, l := range p.PPPLists.lines(p.Auth) {
+		out = append(out, pre+l)
 	}
 	if p.IdleTimeout != 0 {
 		out = append(out, pre+"ppp timeout idle "+strconv.Itoa(p.IdleTimeout))
@@ -449,6 +445,9 @@ func (p PPPoEConfig) serverOptions() string {
 	for _, a := range p.DNS {
 		s += "ms-dns " + a + "\n"
 	}
+	if p.aaa { // the daemon looks after them: the RADIUS server can change them
+		return s
+	}
 	if p.IdleTimeout > 0 {
 		s += fmt.Sprintf("idle %d\n", p.IdleTimeout)
 	}
@@ -458,10 +457,19 @@ func (p PPPoEConfig) serverOptions() string {
 	return s
 }
 
+// maxSessions: with method lists the pool does not limit the sessions, for a user can have
+// an address of his own.
+func (p PPPoEConfig) maxSessions() int {
+	if p.aaa && p.Pool != "" {
+		return pppPoolMax
+	}
+	return p.Sessions
+}
+
 // serverArgs are pppoe-server's arguments after the local address and session count.
 func (p PPPoEConfig) serverArgs(options string) []string {
 	var args []string
-	if p.VPDNGroup != "" {
+	if p.VPDNGroup != "" || p.aaa && p.Pool != "" { // the daemon gives the addresses
 	} else if p.Pool != "" {
 		args = append(args, "-p", options+"-pool")
 	} else {

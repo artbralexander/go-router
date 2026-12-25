@@ -688,9 +688,11 @@ func TestSRISISMultiTopology(t *testing.T) {
 				ps, ok := net[0].lfib.get(16102)
 				return ok && len(ps) == 1 && ps[0].NextHop == ip("fe80::3") && slices.Equal(ps[0].Out, []uint32{16102})
 			})
-			if ps, _ := net[0].lfib.get(16002); len(ps) != 1 || ps[0].NextHop != ip("10.0.12.2") || len(ps[0].Out) != 0 {
-				t.Errorf("2.2.2.2 goes straight to r2, has %+v", ps)
-			}
+			// over r3 while the link's adjacency is newer than the other two
+			eventually(t, 10*time.Second, "2.2.2.2 straight to r2", func() bool {
+				ps, _ := net[0].lfib.get(16002)
+				return len(ps) == 1 && ps[0].NextHop == ip("10.0.12.2") && len(ps[0].Out) == 0
+			})
 			// r1's links: two in the standard topology, one in the IPv6 one, a SID each
 			eventually(t, 10*time.Second, "r3's view of r1's links in both topologies", func() bool {
 				v := net[2].sr.view("isis")
