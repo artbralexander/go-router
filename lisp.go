@@ -404,7 +404,7 @@ func (in *lispInst) records(only func(lispMapping) bool) (out []lispRecord) {
 func lispLocsEqual(a, b []lispLocator) bool { return slices.Equal(a, b) }
 
 // mappingsChanged registers what changed at once, withdraws what is gone, and solicits
-// new requests from those who may still send by the old mapping.
+// new requests from those who may still go by the old mapping, or by there being none.
 func (e *lispEngine) mappingsChanged(k lispKey, o, in *lispInst, now time.Time) {
 	if o == nil {
 		return
@@ -428,6 +428,14 @@ func (e *lispEngine) mappingsChanged(k lispKey, o, in *lispInst, now time.Time) 
 		}
 	}
 	if o.plan.S.ETR {
+		// who asked before a prefix was there still has the answer that nobody has it
+		for _, m := range in.mappings {
+			if eid := (lispEID{k.IID, m.Prefix}); len(m.Locs) > 0 {
+				if _, ok := o.db.get(eid); !ok {
+					changed = append(changed, eid)
+				}
+			}
+		}
 		for _, eid := range changed {
 			e.solicit(k, eid, now)
 		}

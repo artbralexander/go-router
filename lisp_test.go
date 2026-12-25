@@ -515,6 +515,32 @@ func TestLISPMappingChange(t *testing.T) {
 	}
 }
 
+// A prefix goes and comes back. The other side asks in between and is told that nobody has
+// it; it must hear of the return at once, not when that answer ends.
+func TestLISPPrefixComesBack(t *testing.T) {
+	n, a, b, _ := lispThree(t)
+	n.ask(a, 0, "10.2.3.4")
+	b.heard(ip("192.0.2.1"), lispKey{0, false}, ip("10.1.0.7"))
+	const locs = "  192.0.2.2 priority 10 weight 100\n"
+	b.configure(planLISP(lispCfg(lispXTRText(locs, "10.22.0.0/16", "2001:db8:b::/48", ""))))
+	n.deliver()
+	n.run(12 * time.Second)
+	if x := a.testEntry(0, "10.2.3.4"); x == nil || len(x.Locs) != 0 {
+		t.Fatalf("the prefix is gone, a has %+v", x)
+	}
+	sent := b.stats.SMROut
+	b.configure(planLISP(lispCfg(lispXTRText(locs, "10.2.0.0/16", "2001:db8:b::/48", ""))))
+	n.deliver()
+	n.run(5 * time.Second)
+	if x := a.testEntry(0, "10.2.3.4"); x == nil || len(x.Locs) != 1 {
+		t.Errorf("a does not know that it is back: %+v\n%v", x, n.log)
+	}
+	n.run(20 * time.Second)
+	if got := b.stats.SMROut - sent; got > 2*lispSMRRounds {
+		t.Errorf("%d solicitations", got)
+	}
+}
+
 func TestLISPProbing(t *testing.T) {
 	n := newLISPNet(t)
 	n.router("ms", lispMSText, "192.0.2.100")
