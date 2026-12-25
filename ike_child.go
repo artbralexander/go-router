@@ -42,6 +42,8 @@ type espSA struct {
 	Port           uint16     // L2TP instead of GRE
 	Box            cmapBox    // of a crypto map: the only traffic inside
 	Group          bool       // of a GETVPN group (gkm_dp.go)
+
+	carry *espCarry // of an SA that takes over from one with other addresses
 }
 
 // ipsecPolicies are a tunnel's policies: what leaves the tunnel interface is encrypted,
@@ -77,6 +79,8 @@ type espUsage struct{ Packets, Bytes uint64 }
 type ipsecKernel interface {
 	AddSA(espSA) error
 	UpdateSA(espSA) error // new UDP ports
+	// MoveSA replaces an SA by one with other addresses that goes on where it was
+	MoveSA(dst netip.Addr, spi uint32, to espSA) error
 	DelSA(dst netip.Addr, spi uint32) error
 	Usage(dst netip.Addr, spi uint32) (espUsage, error)
 	SetPolicies(ipsecPolicies) error
@@ -85,13 +89,15 @@ type ipsecKernel interface {
 }
 
 type doomedSA struct {
-	conn *ikeConn
-	dst  netip.Addr
-	spi  uint32
-	at   time.Time
-	out  bool
-	flow *cmapFlow // of a crypto map
+	conn  *ikeConn
+	dst   netip.Addr
+	spi   uint32
+	at    time.Time
+	outNo uint64    // of an outbound SA, its place in the order
+	flow  *cmapFlow // of a crypto map
 }
+
+func (d doomedSA) out() bool { return d.outNo != 0 }
 
 const (
 	ikeMaxChildren = 8
@@ -221,14 +227,18 @@ func (sa *ikeSA) installOut(ch *childSA) {
 	// An older one that waits to be removed stays its moment after this one if this one takes
 	// over from it: the IKE SA may have ended meanwhile, and with it the SA that had replaced
 	// the older one. While that one is there nothing changes for the older: with a rekeying
-	// every second it would otherwise never go.
-	if !slices.ContainsFunc(sa.conn.sas, func(s *ikeSA) bool {
-		return slices.ContainsFunc(s.children, func(x *childSA) bool { return x != ch && x.hasOut && !x.closing && ch.covers(x) })
-	}) {
-		for i := range sa.e.doomed {
-			if d := &sa.e.doomed[i]; d.out && d.conn == sa.conn && d.flow == ch.flow {
-				d.at = sa.e.env.Now().Add(ikeOldOutbound)
-			}
+	// every second it would otherwise never go. One that is older still never took over.
+	for i := range sa.e.doomed {
+		d := &sa.e.doomed[i]
+		if d.outNo == 0 || d.conn != sa.conn || d.flow != ch.flow {
+			continue
+		}
+		if !slices.ContainsFunc(sa.conn.sas, func(s *ikeSA) bool {
+			return slices.ContainsFunc(s.children, func(x *childSA) bool {
+				return x != ch && x.hasOut && !x.closing && x.outNo > d.outNo && ch.covers(x)
+			})
+		}) {
+			d.at = sa.e.env.Now().Add(ikeOldOutbound)
 		}
 	}
 	defer sa.e.changed(sa.conn)
@@ -256,7 +266,7 @@ func (ch *childSA) dropOut() {
 	for _, sa := range ch.sa.conn.sas {
 		for _, x := range sa.children {
 			if x.hasOut && !x.closing && x.outNo > ch.outNo && x.covers(ch) {
-				e.doomed = append(e.doomed, doomedSA{ch.sa.conn, dst, ch.spiOut, e.env.Now().Add(ikeOldOutbound), true, ch.flow})
+				e.doomed = append(e.doomed, doomedSA{ch.sa.conn, dst, ch.spiOut, e.env.Now().Add(ikeOldOutbound), ch.outNo, ch.flow})
 				return
 			}
 		}
@@ -276,7 +286,7 @@ func (sa *ikeSA) removeChild(ch *childSA, late bool) {
 	ch.dropOut()
 	if ch.hasIn {
 		ch.hasIn = false
-		d := doomedSA{sa.conn, sa.local.Addr(), ch.spiIn, sa.e.env.Now().Add(ikeOldInbound), false, ch.flow}
+		d := doomedSA{sa.conn, sa.local.Addr(), ch.spiIn, sa.e.env.Now().Add(ikeOldInbound), 0, ch.flow}
 		if late {
 			sa.e.doomed = append(sa.e.doomed, d)
 		} else {
@@ -479,6 +489,7 @@ const (
 	taskDeleteChild
 	taskGroup      // gkm.go
 	taskLeaveGroup // gkm_gm.go
+	taskPath       // ike_mobike.go
 )
 
 // ikeTask is a request waiting for its turn: only one may be outstanding.
@@ -581,6 +592,8 @@ func (sa *ikeSA) run(t *ikeTask) {
 		sa.runGKM(t, ask)
 	case taskLeaveGroup:
 		sa.runLeave(t, ask)
+	case taskPath:
+		sa.runPath(ask)
 	}
 }
 
@@ -1114,7 +1127,7 @@ func (sa *ikeSA) answerChild(ps []ikePayload, ns ikeNotifies, first bool, old *c
 // heir is the SA that replaces sa, with the same peer, addresses and capabilities.
 func (sa *ikeSA) heir(initiator bool, spiI, spiR ikeSPI, suite ikeSuite, ni, nr, shared []byte) *ikeSA {
 	n := &ikeSA{e: sa.e, conn: sa.conn, initiator: initiator, spiI: spiI, spiR: spiR, suite: suite, ni: ni, nr: nr,
-		local: sa.local, remote: sa.remote, natLocal: sa.natLocal, natRemote: sa.natRemote, frag: sa.frag,
+		local: sa.local, remote: sa.remote, natLocal: sa.natLocal, natRemote: sa.natRemote, frag: sa.frag, mobike: sa.mobike,
 		sigHashes: sa.sigHashes, peerID: sa.peerID, peerAuth: sa.peerAuth, recheck: sa.recheck, recheckAt: sa.recheckAt}
 	seed := ikePRF(sa.suite.PRF, sa.keys.D, shared, ni, nr)
 	clear(shared)
@@ -1145,6 +1158,12 @@ func (sa *ikeSA) moveTo(n *ikeSA) {
 		}
 	}
 	n.gkm, sa.gkm = sa.gkm, nil
+	if sa.mobike { // it may have moved since n was made
+		n.remote, n.natLocal, n.natRemote, n.moves = sa.remote, sa.natLocal, sa.natRemote, sa.moves
+		if n.trying = sa.trying; n.trying != nil {
+			n.testPath()
+		}
+	}
 	sa.children, sa.tasks = nil, nil
 	sa.state = saReplaced
 	sa.heard = sa.e.env.Now()

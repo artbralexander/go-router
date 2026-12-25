@@ -750,7 +750,7 @@ aaa accounting network STOPS stop-only group G
 	}
 	var mu sync.Mutex
 	e := newAAAEngine(c, &mu, map[string]*aaaServerStats{}, map[string]*localFail{})
-	x := newVPNAcct(func() *aaaEngine { mu.Lock(); defer mu.Unlock(); return e })
+	x := newVPNAcct("ikev2", func() *aaaEngine { mu.Lock(); defer mu.Unlock(); return e })
 	x.retry = 50 * time.Millisecond
 	rec := func(list, id string, status uint32) vpnRecord {
 		return vpnRecord{Status: status, List: list, ID: id, User: "u", Remote: ip("198.51.100.1"), Local: ip("192.0.2.1"), At: time.Now()}
@@ -836,7 +836,7 @@ aaa accounting network STOPS stop-only group G
 }
 
 func TestVPNAcctQueueLimit(t *testing.T) {
-	x := newVPNAcct(func() *aaaEngine { return nil })
+	x := newVPNAcct("ikev2", func() *aaaEngine { return nil })
 	stuck := vpnAcctItem{r: vpnRecord{ID: "first"}}
 	q := &vpnAcctQueue{kick: make(chan struct{}, 1), list: []vpnAcctItem{stuck}} // one that is being sent for ever
 	x.queues["L"] = q

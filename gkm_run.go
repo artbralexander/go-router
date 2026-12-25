@@ -31,12 +31,13 @@ type gkmNoKernel struct{}
 
 var errGKMNoKernel = errors.New("no IPsec tunnels here")
 
-func (gkmNoKernel) AddSA(espSA) error               { return errGKMNoKernel }
-func (gkmNoKernel) UpdateSA(espSA) error            { return errGKMNoKernel }
-func (gkmNoKernel) DelSA(netip.Addr, uint32) error  { return nil }
-func (gkmNoKernel) SetPolicies(ipsecPolicies) error { return errGKMNoKernel }
-func (gkmNoKernel) DelPolicies(ipsecPolicies) error { return nil }
-func (gkmNoKernel) SetCryptoMaps([]cmapTable) error { return nil }
+func (gkmNoKernel) AddSA(espSA) error                      { return errGKMNoKernel }
+func (gkmNoKernel) UpdateSA(espSA) error                   { return errGKMNoKernel }
+func (gkmNoKernel) DelSA(netip.Addr, uint32) error         { return nil }
+func (gkmNoKernel) MoveSA(netip.Addr, uint32, espSA) error { return errGKMNoKernel }
+func (gkmNoKernel) SetPolicies(ipsecPolicies) error        { return errGKMNoKernel }
+func (gkmNoKernel) DelPolicies(ipsecPolicies) error        { return nil }
+func (gkmNoKernel) SetCryptoMaps([]cmapTable) error        { return nil }
 func (gkmNoKernel) Usage(netip.Addr, uint32) (espUsage, error) {
 	return espUsage{}, errGKMNoKernel
 }

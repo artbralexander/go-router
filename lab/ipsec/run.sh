@@ -6,6 +6,7 @@
 # fast): bash lab/ipsec/run.sh [options] [SECTION...]     sections: see the scripts
 #   --vpn      vpn.sh instead: protected GRE and DMVPN, revocation, remote access
 #   --l2tp     l2tp.sh instead: L2TP version 2, with and without IPsec (xl2tpd, PPPoE)
+#   --ppp      ppp.sh instead: RADIUS for the users of the PPPoE server and of L2TP
 #   --maps     cmap.sh instead: crypto maps
 #   --gkm      gkm.sh instead: GETVPN, a key server and three members
 #   --keep     reuse the image of the previous run (the binary is always built)
@@ -23,9 +24,10 @@ while [ $# -gt 0 ]; do
     --shell) mode=shell ;;
     --vpn) script=vpn.sh ;;
     --l2tp) script=l2tp.sh ;;
+    --ppp) script=ppp.sh ;;
     --maps) script=cmap.sh ;;
     --gkm) script=gkm.sh ;;
-    -*) echo "usage: run.sh [--vpn|--maps|--gkm|--l2tp] [--keep] [--shell] [SECTION...]" >&2; exit 2 ;;
+    -*) echo "usage: run.sh [--vpn|--maps|--gkm|--l2tp|--ppp] [--keep] [--shell] [SECTION...]" >&2; exit 2 ;;
     *) sections="$sections $1" ;;
   esac
   shift
@@ -41,7 +43,7 @@ if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
     -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh >/dev/null
 fi
 rm -rf "$work/files"; mkdir -p "$work/files"
-cp "$here/lib.sh" "$here/test.sh" "$here/vpn.sh" "$here/cmap.sh" "$here/gkm.sh" "$here/l2tp.sh" "$work/in/bgprouter" "$work/files/"
+cp "$here/lib.sh" "$here/test.sh" "$here/vpn.sh" "$here/cmap.sh" "$here/gkm.sh" "$here/l2tp.sh" "$here/ppp.sh" "$work/in/bgprouter" "$work/files/"
 echo "$sections" > "$work/files/sections"
 # A subscriber with a newer pppd: that of Alpine up to 3.23 dies when it has to refuse an
 # LCP option after the MRU, as every PPPoE client refuses the asyncmap of an LNS (docs/l2tp.md).

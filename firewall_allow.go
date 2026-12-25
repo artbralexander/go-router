@@ -345,6 +345,29 @@ func (a *allowList) protocols() {
 		}
 	}
 	a.vpdn()
+	a.pppPD()
+}
+
+// pppPD lets the subscribers of the PPPoE server and of an LNS ask for their delegated
+// prefix. Requests go to a multicast group: the kernel names the session's device as
+// input, in a VRF too.
+func (a *allowList) pppPD() {
+	entries, _ := a.c.pppSessions()
+	if slices.ContainsFunc(entries, func(p PPPoEConfig) bool {
+		return p.Role == "server" && p.VPDNGroup == "" && (p.PDPool != "" || p.aaa && p.IPv6Pool != "")
+	}) {
+		a.add("dhcpv6 server, pppoe sessions", "iifname \"ppp*\" ip6 saddr fe80::/10 udp sport 546 udp dport 547")
+	}
+	if a.c.VPDN == nil {
+		return
+	}
+	for i := range a.c.VPDN.Groups {
+		if g := &a.c.VPDN.Groups[i]; g.Dialin == vpdnAccept && a.c.vpdnProblem(g) == "" {
+			if p, err := a.c.vpdnTemplate(g); err == nil && p.aaa && p.IPv6Pool != "" {
+				a.add("dhcpv6 server, l2tp sessions", "iifname \"vt%d-*\" ip6 saddr fe80::/10 udp sport 546 udp dport 547", g.VirtualTemplate)
+			}
+		}
+	}
 }
 
 // vpdn opens L2TP's port (vpdn.go). For a protected group the kernel's policies refuse
