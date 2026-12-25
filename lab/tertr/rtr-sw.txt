@@ -1,0 +1,51 @@
+hostname rtr
+vrf def v1
+ rd 65000:1
+ exit
+router ospf4 1
+ vrf v1
+ router 192.0.2.2
+ traffeng-id 192.0.2.2
+ area 0 enable
+ area 0 traffeng
+ exit
+int lo0
+ vrf for v1
+ ipv4 addr 192.0.2.2 255.255.255.255
+ router ospf4 1 enable
+ router ospf4 1 area 0
+ router ospf4 1 passive
+ exit
+int eth1
+ vrf for v1
+ ipv4 addr 10.81.1.2 255.255.255.0
+ mpls enable
+ mpls rsvp4
+ router ospf4 1 enable
+ router ospf4 1 area 0
+ router ospf4 1 network point2point
+ router ospf4 1 traffeng bandwidth 100000000
+ router ospf4 1 traffeng metric 77
+ router ospf4 1 traffeng affinity 5
+ no shut
+ exit
+int eth2
+ vrf for v1
+ ipv4 addr 10.81.2.2 255.255.255.0
+ mpls enable
+ mpls rsvp4
+ router ospf4 1 enable
+ router ospf4 1 area 0
+ router ospf4 1 network point2point
+ router ospf4 1 traffeng bandwidth 100000000
+ no shut
+ exit
+int tun1
+ bandwidth 5000
+ tun sou eth2
+ tun dest 192.0.2.4
+ tun vrf v1
+ tun mod p2pte
+ vrf for v1
+ ipv4 addr 10.99.0.1 255.255.255.252
+ exit
