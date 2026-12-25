@@ -1314,7 +1314,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
 | `/api/qos` | QoS class-maps, policy-maps and, per attached policy, the class counters and queue statistics and the control plane's policy (`show policy-map`, `show class-map`, `show policy-map interface`, `show policy-map control-plane`) |
 | `/api/tunnels` | Tunnel interfaces as configured and their device state, and the TCP MSS clamping counters (`show tunnel`) |
-| `/api/nat64/map` | MAP domains, and the state of the `map-e` and `nat64 map-t` interfaces (`show nat64 map-e`, `show nat64 map-t`) |
+| `/api/nat64/map` | MAP domains, and the state of the `map-e` and `nat64 map-t` interfaces (`show nat64 map-e`, `show nat64 map-t`); `inactive`: rules that lack a line, with `mode`, `domain`, `rule` (0: the basic rule) and `reason` |
 | `/api/nhrp` | NHRP per tunnel: role, mappings and shortcuts, the hubs' registration state, packet counters per type, authentication failures (`show ip nhrp`, `show dmvpn`) |
 | `/api/l2tp/clear` | POST, `?remote=A.B.C.D` optional: `clear l2tp` |
 | `/api/nhrp/clear` | POST, `?interface=NAME` optional: `clear ip nhrp` |

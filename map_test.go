@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"math/rand"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"slices"
 	"strings"
@@ -536,6 +539,56 @@ func TestMAPValidation(t *testing.T) {
 	}
 	mustIOS(t, tun+" tunnel mode map-e\n!\n") // incomplete, which the interface says
 	mustIOS(t, dom+" basic-mapping-rule\n  ipv6-prefix 2001:db8::/40\n!\n")
+}
+
+// TestMAPRuleTypedInAnyOrder: a rule's lines come one by one, in any order. What is not
+// complete yet is inactive and says why, and takes nothing else down.
+func TestMAPRuleTypedInAnyOrder(t *testing.T) {
+	head := "router-id 192.0.2.1\nnat64 map-e domain 1\n border-relay 2001:db8:ffff::1\n basic-mapping-rule\n  ipv6-prefix 2001:db8::/40\n  ipv4-prefix 192.0.2.0/24\n  port-parameters share-ratio 256\n forwarding-mapping-rule 2\n"
+	for _, lines := range [][]string{
+		{"ipv6-prefix 2001:db8:4000::/56", "ipv4-prefix 198.51.100.7/32", "port-parameters share-ratio 4 start-port 0", "ea-bits 0", "psid 3"},
+		{"ipv6-prefix 2001:db8:4000::/40", "ipv4-prefix 198.51.100.0/24", "port-parameters share-ratio 256", "ea-bits 16"},
+	} {
+		full := mustIOS(t, head+"  "+strings.Join(lines, "\n  ")+"\n!\n")
+		var walk func(done, left []string)
+		walk = func(done, left []string) {
+			c, err := parseIOS(head + "  " + strings.Join(done, "\n  ") + "\n!\n")
+			if err != nil {
+				t.Errorf("%q: %v", done, err)
+				return
+			}
+			d := c.mapDomain(modeMAPE, 1)
+			p, err := d.params()
+			idle := mapStatus(c).Inactive
+			if err != nil || len(p.Basic) != 1 || len(p.Forward)+len(idle) != 1 {
+				t.Errorf("%q: %+v %v, inactive %+v", done, p, err, idle)
+			}
+			if renderIOS(mustIOS(t, renderIOS(c))) != renderIOS(c) {
+				t.Errorf("%q: not stable", done)
+			}
+			if len(left) == 0 && (len(idle) != 0 || renderIOS(c) != renderIOS(full)) {
+				t.Errorf("%q: not the complete rule: %+v", done, idle)
+			}
+			for i := range left {
+				walk(append(slices.Clone(done), left[i]), slices.Delete(slices.Clone(left), i, i+1))
+			}
+		}
+		walk(nil, lines)
+	}
+	c := mustIOS(t, head+"  ipv6-prefix 2001:db8:4000::/56\n  ipv4-prefix 198.51.100.7/32\n  port-parameters share-ratio 4\n  ea-bits 0\n!\n")
+	want := mapInactive{modeMAPE, 1, 2, "ea-bits 0 and share-ratio 4 need a psid"}
+	if got := mapStatus(c).Inactive; len(got) != 1 || got[0] != want {
+		t.Errorf("%+v", got)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(mapStatus(c)) }))
+	defer srv.Close()
+	var out strings.Builder
+	wantLines(t, cliRun(t, &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: &out}, &out, "show nat64 map-e"), "Forwarding-mapping-rule 2", "Inactive: ea-bits 0 and share-ratio 4 need a psid")
+	// a basic rule that is not complete keeps the interface down, with the reason
+	c = mustIOS(t, "router-id 192.0.2.1\nnat64 map-e domain 1\n border-relay 2001:db8:ffff::1\n basic-mapping-rule\n  ipv6-prefix 2001:db8::/56\n  ipv4-prefix 192.0.2.7/32\n  port-parameters share-ratio 4\n  ea-bits 0\n!\n")
+	if _, err := c.mapDomain(modeMAPE, 1).params(); err == nil || !strings.Contains(err.Error(), "need a psid") {
+		t.Errorf("%v", err)
+	}
 }
 
 func newMAPRig(t *testing.T, conf string, g GREConfig) (*v6accRig, *Config) {
