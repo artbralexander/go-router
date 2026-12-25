@@ -68,14 +68,20 @@ func pim6Global() *cliNode {
 func pim6GlobalLines(skip int) []*cliNode {
 	rp := pim6Cmd(func(c *PIMConfig, t []string) error {
 		r := PIMRPConf{Address: netip.MustParseAddr(t[1]).String()}
-		if len(t) > 2 {
-			r.PIMGroups.set(t[2])
+		for _, w := range t[2:] {
+			if w == "bidir" {
+				r.Bidir = true
+			} else {
+				r.PIMGroups.set(w)
+			}
 		}
-		if !slices.ContainsFunc(c.RPs, func(x PIMRPConf) bool {
-			return x.Address == r.Address && x.Group == r.Group && x.List == r.List
-		}) {
-			c.RPs = append(c.RPs, r)
+		for i, x := range c.RPs {
+			if x.Address == r.Address && x.Group == r.Group && x.List == r.List {
+				c.RPs[i] = r
+				return nil
+			}
 		}
+		c.RPs = append(c.RPs, r)
 		return nil
 	})
 	bsr := pim6Cmd(func(c *PIMConfig, t []string) error {
@@ -105,14 +111,15 @@ func pim6GlobalLines(skip int) []*cliNode {
 		acceptRegister(pim6Cmd),
 		kw("rp-address", "Configure static RP address for multicast groups",
 			param("X:X::X", "IPv6 address of the RP",
-				param("WORD", "Groups it serves: a prefix (X:X::X/M) or an IPv6 access list").set(rp).many()).set(rp).many()),
+				param("WORD", "Groups it serves: a prefix (X:X::X/M) or an IPv6 access list", bidirNode(rp)).set(rp).many(), bidirNode(rp)).set(rp).many()),
 		kw("rp", "RP options", kw("embedded", "Follow RPs embedded in group addresses (RFC 3956; on by default)").negatable().
 			set(pim6Cmd(func(c *PIMConfig, t []string) error { c.NoEmbeddedRP = t[0] == "no"; return nil }))),
 		kw("bsr", "Bootstrap router", kw("candidate", "Be a candidate",
 			kw("bsr", "Candidate bootstrap router", param("X:X::X", "Address of this router that identifies it",
 				param("<0-128>", "Hash mask length (default 126)", bsrPrio()).set(bsr).key(skip+5), bsrPrio()).set(bsr).key(skip+5)),
 			kw("rp", "Candidate RP, announced to the bootstrap router", param("X:X::X", "Address of this router that is the RP",
-				pimCandOptions(crp, skip+6, "group-list", "priority", "interval")...).set(crp).many().key(skip+6)))),
+				pimCandOptions(crp, skip+6, "group-list", "priority", "interval", "bidir")...).set(crp).many().key(skip+6)))),
+		kw("bidir-enable", "Enable bidirectional PIM (RFC 5015)").set(pim6Cmd(func(c *PIMConfig, _ []string) error { c.BidirEnable = true; return nil })),
 		kw("anycast-rp", "Routers that share an RP address (RFC 4610)", param("X:X::X", "The shared RP address",
 			param("X:X::X", "Own address of a member, this router included").set(pim6Cmd(func(c *PIMConfig, t []string) error {
 				x := PIMAnycastConf{netip.MustParseAddr(t[1]).String(), netip.MustParseAddr(t[2]).String()}
@@ -334,10 +341,16 @@ func renderPIM6Global(c *Config, w func(string, ...any)) (any bool) {
 		if pc.Enabled {
 			line("ipv6 multicast-routing%s", vrf)
 		}
+		if pc.BidirEnable {
+			line("%s bidir-enable", head)
+		}
 		for _, r := range pc.RPs {
 			s := head + " rp-address " + r.Address
 			if g := r.text(); g != "" {
 				s += " " + g
+			}
+			if r.Bidir {
+				s += " bidir"
 			}
 			line("%s", s)
 		}

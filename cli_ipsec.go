@@ -87,6 +87,13 @@ func (c *cliCtx) showIKESAs(detail bool) error {
 				fmt.Fprintf(c.out, "  Remote identity: %s, authenticated by: %s\n  Local authentication: %s\n", s.RemoteID, orStr(s.RemoteAuth, "-"), orStr(s.LocalAuth, "-"))
 			}
 			fmt.Fprintf(c.out, "  NAT: %s, fragmentation: %s\n", orStr(s.NAT, "none detected"), yesNo(s.Fragments))
+			if s.Mobike {
+				testing := ""
+				if s.Testing != "" {
+					testing = ", testing " + s.Testing
+				}
+				fmt.Fprintf(c.out, "  MOBIKE: in use, changes of address: %d%s\n", s.Moves, testing)
+			}
 			fmt.Fprintf(c.out, "  Age: %s, rekey in: %s, expires in: %s, peer last heard: %s ago\n", c.since(s.Created), c.span(s.Rekey), c.span(s.Expires), c.since(s.Heard))
 		}
 	}
@@ -276,7 +283,7 @@ func ipsecClearNode() *cliNode {
 	one := func(what string) *cliNode {
 		return kw("interface", "Of one tunnel", interfaceParam("Tunnel interface").do(do(what)))
 	}
-	return kw("crypto", "IPsec sessions",
+	return kw("crypto", "IPsec sessions", gkmClearNode(), // cli_gkm.go
 		kw("pki", "Public Key Infrastructure", kw("crls", "Forget CRLs and OCSP answers; they are fetched again when needed").do(func(c *cliCtx, _ []string) error {
 			return c.post("/api/pki/crls/clear")
 		})),
@@ -292,7 +299,7 @@ func ipsecClearNode() *cliNode {
 // notifications, never contents.
 func ikeDescribe(ps []ikePayload) string {
 	names := map[uint8]string{ikePSA: "SA", ikePKE: "KE", ikePIDi: "IDi", ikePIDr: "IDr", ikePCert: "CERT", ikePCertReq: "CERTREQ", ikePAuth: "AUTH",
-		ikePNonce: "NONCE", ikePDelete: "DELETE", ikePVendor: "VENDOR", ikePTSi: "TSi", ikePTSr: "TSr", ikePCP: "CP", ikePEAP: "EAP"}
+		ikePNonce: "NONCE", ikePIDg: "IDg", ikePGSA: "GSA", ikePKD: "KD", ikePDelete: "DELETE", ikePVendor: "VENDOR", ikePTSi: "TSi", ikePTSr: "TSr", ikePCP: "CP", ikePEAP: "EAP"}
 	var out []string
 	for _, p := range ps {
 		n := names[p.Type]

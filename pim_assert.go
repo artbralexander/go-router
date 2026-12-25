@@ -110,7 +110,7 @@ func (p *PIM) sptMetric(sg *pimSG, i *pimIface) assertMetric {
 
 // couldSG is CouldAssert(S,G,I): this router forwards the source tree onto the link.
 func (p *PIM) couldSG(sg *pimSG, i *pimIface, now time.Time) bool {
-	if sg == nil || !sg.sptBit || sg.dense || sg.rpf.ifc == nil || sg.rpf.ifc == i {
+	if sg == nil || !sg.sptBit || sg.dense || sg.bidir || sg.rpf.ifc == nil || sg.rpf.ifc == i {
 		return false
 	}
 	return p.rptWants(sg, i, now) && !p.lostStar(sg.g, i) || sg.down[i].joined(now) || p.includeSG(sg, i)
@@ -119,7 +119,7 @@ func (p *PIM) couldSG(sg *pimSG, i *pimIface, now time.Time) bool {
 // couldStar is CouldAssert(*,G,I).
 func (p *PIM) couldStar(g netip.Addr, i *pimIface, now time.Time) bool {
 	s := p.stars[g]
-	if s == nil || !s.rp.IsValid() || !s.isRP && (s.rpf.ifc == nil || s.rpf.ifc == i) {
+	if s == nil || s.bidir || !s.rp.IsValid() || !s.isRP && (s.rpf.ifc == nil || s.rpf.ifc == i) {
 		return false
 	}
 	return s.down[i].joined(now) || p.includeStar(g, i)

@@ -69,6 +69,8 @@ func pimGlobalLines(skip int) []*cliNode {
 			switch t[0] {
 			case "override":
 				r.Override = true
+			case "bidir":
+				r.Bidir = true
 			case "group-list":
 			default:
 				r.PIMGroups.set(t[0])
@@ -84,7 +86,7 @@ func pimGlobalLines(skip int) []*cliNode {
 		return nil
 	})
 	override := func() *cliNode {
-		return kw("override", "Prefer this RP over a learned one (always the case here)").set(rp).many()
+		return kw("override", "Prefer this RP over a learned one (always the case here)", bidirNode(rp)).set(rp).many()
 	}
 	list := func(help string, set func(*iosB, []string) error, next ...*cliNode) []*cliNode {
 		return []*cliNode{param("WORD", help, next...).set(set).many()}
@@ -146,22 +148,23 @@ func pimGlobalLines(skip int) []*cliNode {
 		acceptRegister(pimCmd),
 		kw("rp-address", "Configure static RP address for multicast groups",
 			param("A.B.C.D", "IP address of the RP",
-				append(list("Group prefix (A.B.C.D/M) or standard access list", rp, override()),
-					kw("group-list", "Group range this RP serves", list("Group prefix (A.B.C.D/M) or standard access list", rp, override())...), override())...).set(rp).many()),
+				append(list("Group prefix (A.B.C.D/M) or standard access list", rp, override(), bidirNode(rp)),
+					kw("group-list", "Group range this RP serves", list("Group prefix (A.B.C.D/M) or standard access list", rp, override(), bidirNode(rp))...), override(), bidirNode(rp))...).set(rp).many()),
 		kw("bsr-candidate", "Candidate bootstrap router",
 			interfaceParam("Interface whose address identifies the router",
 				param("<0-32>", "Hash mask length (default 0)",
 					param("<0-255>", "Priority; the highest wins (default 0)").set(bsr).key(skip+3)).set(bsr).key(skip+3)).set(bsr).key(skip+3)),
 		kw("rp-candidate", "Candidate RP, announced to the bootstrap router",
-			interfaceParam("Interface whose address is the RP", pimCandOptions(crp, skip+4, "group-list", "interval", "priority")...).set(crp).many().key(skip+4)),
+			interfaceParam("Interface whose address is the RP", pimCandOptions(crp, skip+4, "group-list", "interval", "priority", "bidir")...).set(crp).many().key(skip+4)),
 		kw("send-rp-announce", "Auto-RP: announce this router as an RP",
 			interfaceParam("Interface whose address is the RP", kw("scope", "RP announcement scope",
-				param("<1-255>", "Time to live", pimCandOptions(ann, skip+4, "group-list", "interval")...).set(ann).many().key(skip+4)))),
+				param("<1-255>", "Time to live", pimCandOptions(ann, skip+4, "group-list", "interval", "bidir")...).set(ann).many().key(skip+4)))),
 		kw("send-rp-discovery", "Auto-RP: be a mapping agent", scope(), interfaceParam("Interface whose address identifies the agent", scope())),
 		kw("autorp", "Configure Auto-RP", kw("listener", "Learn RPs from Auto-RP and flood its groups").set(pimCmd(func(c *PIMConfig, _ []string) error {
 			auto(c).Listener = true
 			return nil
 		}))),
+		kw("bidir-enable", "Enable bidirectional PIM (RFC 5015)").set(pimCmd(func(c *PIMConfig, _ []string) error { c.BidirEnable = true; return nil })),
 		kw("anycast-rp", "Routers that share an RP address (RFC 4610)", param("A.B.C.D", "The shared RP address",
 			param("A.B.C.D", "Own address of a member, this router included").set(pimCmd(func(c *PIMConfig, t []string) error {
 				if x := (PIMAnycastConf{t[1], t[2]}); !slices.Contains(c.AnycastRP, x) {
@@ -185,6 +188,11 @@ func pimGlobalLines(skip int) []*cliNode {
 	}
 }
 
+// bidirNode ends an "rp-address" line whose groups have a bidirectional tree.
+func bidirNode(rp func(*iosB, []string) error) *cliNode {
+	return kw("bidir", "The groups use bidirectional PIM (needs bidir-enable)").set(rp).many()
+}
+
 func (g *PIMGroups) set(s string) {
 	if strings.Contains(s, "/") {
 		g.Group = s
@@ -195,7 +203,12 @@ func (g *PIMGroups) set(s string) {
 
 // options reads "group-list X", "interval N" and "priority N" in any order.
 func (x *PIMRPCandConf) options(t []string) {
-	for ; len(t) >= 2; t = t[2:] {
+	for ; len(t) > 0; t = t[2:] {
+		if t[0] == "bidir" {
+			x.Bidir = true
+			t = append([]string{""}, t...)
+			continue
+		}
 		switch t[0] {
 		case "group-list":
 			x.PIMGroups.set(t[1])
@@ -215,6 +228,8 @@ func pimCandOptions(set func(*iosB, []string) error, key int, left ...string) []
 		rest := pimCandOptions(set, key, slices.Delete(slices.Clone(left), i, i+1)...)
 		end := func(word, help string) *cliNode { return param(word, help, rest...).set(set).many().key(key) }
 		switch o {
+		case "bidir":
+			out = append(out, kw(o, "The groups use bidirectional PIM (needs bidir-enable)", rest...).set(set).many().key(key))
 		case "group-list":
 			out = append(out, kw(o, "Groups the RP serves", end("WORD", "Group prefix (A.B.C.D/M) or standard access list")))
 		case "interval":
@@ -335,6 +350,9 @@ func (x *PIMRPCandConf) optionText() string {
 	if x.Priority != nil {
 		s += fmt.Sprintf(" priority %d", *x.Priority)
 	}
+	if x.Bidir {
+		s += " bidir"
+	}
 	return s
 }
 
@@ -348,6 +366,9 @@ func renderPIMGlobal(c *Config, w func(string, ...any)) bool {
 		} else {
 			w("ip multicast-routing")
 		}
+		if pc.BidirEnable {
+			w("%s bidir-enable", head)
+		}
 		for _, r := range pc.RPs {
 			s := head + " rp-address " + r.Address
 			switch {
@@ -358,6 +379,9 @@ func renderPIMGlobal(c *Config, w func(string, ...any)) bool {
 			}
 			if r.Override {
 				s += " override"
+			}
+			if r.Bidir {
+				s += " bidir"
 			}
 			w("%s", s)
 		}

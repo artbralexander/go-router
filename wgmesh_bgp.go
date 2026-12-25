@@ -191,6 +191,29 @@ func (m *wgMesh) verifyAdvert(id, peerAddr netip.Addr, peerAS uint32, a *pathAtt
 	return site, cert, v, ""
 }
 
+// attachMesh gives the speaker its mesh. BGP runs before the mesh does: what a discovery
+// session brought until now was dropped, and nobody would send it again.
+func (b *BGP) attachMesh(m *wgMesh) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.mesh = m
+	b.askDiscovery()
+}
+
+// askDiscovery asks every discovery neighbor for its advertisements again. One that supports
+// no route refresh gets a new session. Caller holds mu.
+func (b *BGP) askDiscovery() {
+	for s := range b.sessions {
+		if !s.peer.cfg.discovery() {
+			continue
+		}
+		if err := b.softIn(s); err != nil {
+			b.log.Warn("wireguard mesh: new session with a discovery neighbor to get its sites again", "peer", s.peer.name(), "err", err)
+			go s.abort(notif(6, 6)) // Cease / Other Configuration Change
+		}
+	}
+}
+
 // Discovery never enters the unicast RIB. A rejected replacement withdraws
 // only the candidate from this session, preserving other anchors' copies.
 func (m *wgMesh) receive(s *session, n nlri, a *pathAttrs, now time.Time) {

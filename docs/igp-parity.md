@@ -44,6 +44,7 @@ have unit tests only.
 | IS-IS | The up/down bit of narrow prefixes was ignored; metrics above the RFC 5305 limits were used | Honoured; such links and prefixes are not used |
 | IS-IS | `no ip router isis` did nothing on an interface with another `isis ...` line | Stops IS-IS there and removes those lines |
 | IS-IS | CSNP ranges left gaps, and CSNPs and PSNPs did not fit links with an MTU below 1500 | Contiguous ranges, sized to the circuit |
+| IS-IS (`lab/sr`) | No adjacency on a link with an MTU above 1500 with a neighbor that pads its hellos to the MTU (FRR): long LLC frames (type 0x8870) were dropped | They are received, and sent for a PDU that needs one |
 
 ## OSPFv2
 
@@ -87,9 +88,9 @@ have unit tests only.
 | Graceful restart helper | `helper enable [R]`, `strict-lsa-checking`, `supported-grace-time`, `planned-only` | the same; on by default, `disable` | yes |
 | BFD | `ip ospf bfd [profile]` | `ip ospf bfd` | partial: no profile per interface |
 | LDP synchronization | `mpls ldp-sync` | `mpls ldp sync` | yes |
-| Opaque LSAs | `capability opaque` | stored and flooded; only the grace LSA is originated | partial |
+| Opaque LSAs | `capability opaque` | stored and flooded; the grace LSA and those of segment routing are originated | partial |
 | Traffic engineering, router information, PCE | `mpls-te`, `router-info`, `pce` | - | no |
-| Segment routing (MPLS) | `segment-routing ...` | - | no |
+| Segment routing (MPLS) | `segment-routing ...` | [`segment-routing mpls`](segment-routing.md) | yes, with adjacency SIDs, a mapping server and LDP interworking |
 | Fast reroute | `fast-reroute ti-lfa [node-protection]` | `fast-reroute per-prefix ...` (LFA, RFC 5286), OSPFv2 and OSPFv3 | partial: no TI-LFA, which needs segment routing. FRR has no LFA for OSPF |
 | Restarting neighbors by hand | `clear ip ospf process\|neighbor` | `clear ip ospf process\|neighbor` | yes |
 | Logging adjacency changes | `log-adjacency-changes [detail]` | the same; every change without the line | yes |
@@ -164,7 +165,8 @@ have unit tests only.
 | Graceful restart (RFC 8706) | not implemented | `nsf ietf`, helper on by default | yes, but for the SA bit |
 | Fast reroute | LFA, remote LFA, TI-LFA | `fast-reroute per-prefix ...` (LFA) | partial: no remote LFA (it needs targeted LDP sessions set up on demand), no TI-LFA |
 | Traffic engineering | `mpls-te` | - | no |
-| Segment routing, SRv6, Flex-Algo | yes | - | no |
+| Segment routing (MPLS) | `segment-routing ...` | [`segment-routing mpls`](segment-routing.md) | yes |
+| SRv6, Flex-Algo | yes | - | no |
 | Clearing | `clear isis neighbor` | `clear isis *`, `clear isis neighbors [WHO]` | yes |
 | Show | `show isis ...` | the same | partial: no database of one LSP, no `vrf all`; JSON through `/api/isis` |
 | Debugging | 14 topics | `debug isis` | partial: one topic |

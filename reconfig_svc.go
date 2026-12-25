@@ -271,9 +271,7 @@ func (r *Router) meshUnit() *unit {
 		m := newWGMesh(c, r.bgp, r.vrfs, keyStoreFor(r.cfgPath))
 		m.underlay.Store(wgUnderlayMark(c.vrfTable(c.WGMesh.VRF)))
 		b := r.bgp
-		b.mu.Lock()
-		b.mesh = m
-		b.mu.Unlock()
+		b.attachMesh(m)
 		ctx, cancel := context.WithCancel(r.ctx)
 		done := make(chan struct{})
 		go m.run(ctx, done)

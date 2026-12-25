@@ -34,7 +34,7 @@ var (
 		"tunnel":    slices.Concat(l2Words, pppoeWords, []string{"wireguard", "encapsulation", "xconnect", "fabric"}),
 		"WireGuard": slices.Concat(l2Words, pppoeWords, []string{"tunnel", "encapsulation", "xconnect", "fabric"}),
 		"PPPoE": slices.Concat(l2Words, []string{"tunnel", "wireguard", "encapsulation", "ip address", "xconnect", "fabric", "peer",
-			"ppp authentication", "ppp timeout", "ppp ipcp"}),
+			"ppp authentication", "ppp authorization", "ppp accounting", "ppp timeout", "ppp ipcp"}),
 		"virtual": slices.Concat(routedOnly, []string{"encapsulation"}),
 		"PPP template": slices.Concat(l2Words, []string{"source", "ppp chap", "ppp ipv6", "ppp default-route", "ppp reject-dns", "wireguard", "encapsulation",
 			"xconnect", "fabric", "mpls", "mdns"}),

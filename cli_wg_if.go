@@ -153,7 +153,7 @@ func cryptoNode() *cliNode {
 	imported := func(kind string) *cliNode {
 		return param("WORD", "Key name", param("WORD", "Base64 key").do(func(c *cliCtx, a []string) error { return c.addKey(kind, a[0], a[1]) }))
 	}
-	return kw("crypto", "Encryption keys",
+	return kw("crypto", "Encryption keys", gkmExecNode(), // cli_gkm.go
 		kw("key", "Keys in the key store",
 			kw("generate", "Create a new key",
 				append(pkiKeyGenerateNodes(), // PKI: rsa, ec (cli_pki.go)

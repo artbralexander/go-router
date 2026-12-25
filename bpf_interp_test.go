@@ -129,6 +129,7 @@ type vmRun struct {
 	l3          uint16 // skb->protocol of a frame without an Ethernet header, as the kernel keeps it
 	noClone     bool   // bpf_clone_redirect fails
 	hash        uint32 // bpf_get_hash_recalc
+	xfrm        []byte // bpf_skb_get_xfrm_state: struct bpf_xfrm_state, nil if IPsec did not see it
 }
 
 // vmClone is a copy bpf_clone_redirect sent.
@@ -481,6 +482,22 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 						return res, fmt.Errorf("pc %d: no fib", pc)
 					}
 					clobber(vmVal{n: uint64(vm.fib(p.mem.b[p.off:p.off+64], int64(r[4].n)))})
+					continue
+				case fnGetCPU:
+					clobber(vmVal{n: 1})
+					continue
+				case fnGetXfrmState: // (skb, index, state, size, flags)
+					p, n := r[3], int64(r[4].n)
+					if !in.tc || r[1].mem != ctx || r[2].n != 0 || p.mem != stack || p.off < 0 || p.off+n > 512 {
+						return res, fmt.Errorf("pc %d: bpf_skb_get_xfrm_state", pc)
+					}
+					v := uint64(1<<64 - 22) // -EINVAL
+					clear(p.mem.b[p.off : p.off+n])
+					if in.xfrm != nil {
+						copy(p.mem.b[p.off:p.off+n], in.xfrm)
+						v = 0
+					}
+					clobber(vmVal{n: v})
 					continue
 				case fnRedirect:
 					res.redirect, res.ingress = int(r[1].n), in.tc && r[2].n&bpfFIngress != 0

@@ -1931,6 +1931,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addHistoryGrammar(g)                                                   // monitoring: history graphs (ios_history.go)
 	addTelemetryGrammar(g)                                                 // management: restconf, telemetry ietf subscription (ios_telemetry.go)
 	addNetconfGrammar(g)                                                   // management: netconf-yang (ios_netconf.go)
+	addGNMIGrammar(g)                                                      // management: gnxi (gnmi_unit.go)
 	addNATRuleGrammar(g)                                                   // NAT: VyOS-style nat source rule (nat_rule.go)
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
@@ -1966,6 +1967,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
 	addLISPGrammar(g)        // router lisp (ios_lisp.go)
+	addSRGrammar(g)          // segment-routing (ios_sr.go)
 	addOSPFv3Grammar(g)      // router ospfv3 and interface ospfv3, after every ipv6 router ospf command (ios_ospfv3.go)
 	addOSPFv3Redist(g)       // redistribute ospfv3 N, after every option of redistribute ospf6 (ospfv3_redist.go)
 	return g
@@ -2439,6 +2441,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderHistory(w, sep, c)
 	renderTelemetry(w, sep, c) // management: restconf, telemetry (ios_telemetry.go)
 	renderNetconf(w, sep, c)   // management: netconf-yang (ios_netconf.go)
+	renderGNMI(w, sep, c)      // management: gnxi (gnmi_unit.go)
 
 	renderL2Global(w, sep, c.L2)
 	renderMonitor(w, sep, c) // layer 2: port mirroring (ios_span.go)
@@ -2658,6 +2661,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				if i.MTUIgnore {
 					add(ref, "ip ospf mtu-ignore")
 				}
+				if i.NoNodeSID { // ios_sr.go
+					add(ref, "ip ospf prefix-attributes n-flag-clear")
+				}
 				for _, l := range i.FRRIface.lines() { // igp_frr.go
 					add(ref, "ip ospf "+l)
 				}
@@ -2818,6 +2824,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		add(l[0], l[1])
 	}
 	renderMPLS(w, sep, c.MPLS)
+	renderSegmentRouting(w, sep, c.SegmentRouting) // ios_sr.go
 	renderL2VPN(w, sep, c.L2VPN)
 	renderVRFDefs(w, sep, c.VRFs)
 	renderWGMesh(w, sep, c.WGMesh)
@@ -3143,8 +3150,11 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			if o.GRHelperDisable {
 				w(1, "graceful-restart helper disable")
 			}
-			renderIGPGR(w, "nsf ietf", o.GR) // ios_igpgr.go
-			if o.LDPSync {                   // ldp_igp_sync.go
+			renderIGPGR(w, "nsf ietf", o.GR)     // ios_igpgr.go
+			for _, l := range srIGPLines(o.SR) { // ios_sr.go
+				w(1, "%s", l)
+			}
+			if o.LDPSync { // ldp_igp_sync.go
 				w(1, "mpls ldp sync")
 			}
 			if o.HelloInterval != 0 && o.HelloInterval != 10 {
