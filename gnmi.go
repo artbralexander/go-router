@@ -292,6 +292,11 @@ func (s *gnmiServer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			defer cancel()
 		}
 		call.ctx = ctx
+		defer func() { // runs before cancel, after which every error would look canceled
+			if e := call.dead(); err != nil && e != nil {
+				err = e
+			}
+		}()
 		if err := call.login(req); err != nil {
 			return err
 		}
@@ -309,11 +314,6 @@ func (s *gnmiServer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		return f(call)
 	}()
-	if err != nil {
-		if e := call.dead(); e != nil {
-			err = e
-		}
-	}
 	if c := s.count[name]; known && c != nil {
 		s.mu.Lock()
 		c.calls++

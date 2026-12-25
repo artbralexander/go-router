@@ -431,6 +431,8 @@ func TestGNMICalls(t *testing.T) {
 		{"gzip announced, not used", "Get", grpcFrame(host), gz, grpcOK},
 		{"gzip not announced", "Get", zip(host), nil, grpcInternal},
 		{"a small message that unpacks to a large one", "Get", zip(make([]byte, 64<<20)), gz, grpcExhausted},
+		{"an error within its timeout", "Get", grpcFrame(gGet(gnmiIETF, 0, "/nope")), http.Header{"Grpc-Timeout": {"10S"}}, grpcInvalid},
+		{"no login, with a timeout", "Get", grpcFrame(host), http.Header{"Username": nil, "Password": nil, "Grpc-Timeout": {"10S"}}, grpcUnauthenticated},
 		{"another compression", "Get", grpcFrame(host), http.Header{"Grpc-Encoding": {"zstd"}}, grpcUnimpl},
 		{"not gzip", "Get", append([]byte{1, 0, 0, 0, 3}, "abc"...), gz, grpcInternal},
 		{"too long", "Get", []byte{0, 0xff, 0xff, 0xff, 0xff, 1}, nil, grpcExhausted},
