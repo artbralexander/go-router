@@ -172,6 +172,14 @@ func (m *MainRIB) Transport(nexthop netip.Addr) []PathNH {
 	return m.transport(nexthop.Unmap(), 0)
 }
 
+// LiveTransport is Transport without the paths over links that are down. The IGP keeps those
+// until its neighbor's dead interval ends. It is for those who ask again after each change.
+func (m *MainRIB) LiveTransport(nexthop netip.Addr) []PathNH {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.DeleteFunc(m.transport(nexthop.Unmap(), 0), func(p PathNH) bool { return m.deadIf[p.Ifindex] })
+}
+
 // lookupAny is the longest match among the selected routes of every protocol.
 func (m *MainRIB) lookupAny(a netip.Addr) (*Route, bool) {
 	fam, maxBits := 0, 32

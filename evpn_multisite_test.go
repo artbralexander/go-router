@@ -49,6 +49,7 @@ type msRouter struct {
 	gates *bdGates
 	rr    [2]bool // sessions to the reflectors of the two sides
 	alive bool
+	slow  bool // the pseudowire manager has not made its first pass
 
 	fdb    map[string]msEntry
 	vxfdb  map[string]netip.Addr
@@ -444,6 +445,9 @@ func (w *msNet) close() {
 
 // manage is the pseudowire manager's pass.
 func (n *msRouter) manage() {
+	if n.slow {
+		return
+	}
 	v := n.gates.view()
 	ready := map[int]int{}
 	for _, p := range n.mode.pws {
@@ -856,9 +860,13 @@ func TestMultisiteFailover(t *testing.T) {
 			w.pass(4 * time.Second)
 			w.check("lost")
 
+			w.nodes[gA].slow = true
 			w.boot(gA)
 			w.deliverAll()
 			w.wantOpen("back, but it listens first", gB)
+			w.pass(2 * time.Second)
+			w.wantOpen("back, its pseudowires are not ready", gB)
+			w.nodes[gA].slow = false
 			for range 30 {
 				w.announce()
 				w.pass(500 * time.Millisecond)
@@ -885,6 +893,39 @@ func TestMultisiteFailover(t *testing.T) {
 			w.announce()
 			w.pass(4 * time.Second)
 			w.check("sessions back")
+		})
+	}
+}
+
+// A gateway cut off from one side gives the role up and does not come back for it, although
+// it goes on hearing of the other gateway.
+func TestMultisiteOneSide(t *testing.T) {
+	for _, x := range []struct {
+		kind string
+		side int
+	}{{"mpls", 0}, {"mpls", 1}, {"all", 0}} {
+		t.Run(fmt.Sprint(x.kind, x.side), func(t *testing.T) {
+			w := newMSNet(t, 4, msModes(x.kind))
+			defer w.close()
+			w.place()
+			w.deliverAll()
+			w.pass(20 * time.Second)
+			w.wantOpen("start", gA)
+			w.nodes[gA].rr[x.side] = false
+			w.relink()
+			w.deliverAll()
+			w.pass(6 * time.Second)
+			for range 80 {
+				w.wantOpen("one side lost", gB)
+				w.pass(500 * time.Millisecond)
+			}
+			w.connect(gA, true)
+			w.deliverAll()
+			w.pass(20 * time.Second)
+			w.wantOpen("back", gA)
+			w.announce()
+			w.pass(4 * time.Second)
+			w.check("back")
 		})
 	}
 }

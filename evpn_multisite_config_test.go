@@ -263,3 +263,24 @@ func TestADRouteWithoutLabel(t *testing.T) {
 		}
 	}
 }
+
+// A label path over a link that is down is none, and whoever follows the paths hears of it.
+func TestLiveTransport(t *testing.T) {
+	m := newMainRIB(&fakeFIB{})
+	m.Set(&Route{Prefix: pfx("10.0.0.0/24"), Proto: "connected", Ifindex: 7})
+	ch := m.Subscribe()
+	a := ip("10.0.0.9")
+	for _, down := range []bool{false, true, false} {
+		m.FailLink(7, down)
+		if got := len(m.LiveTransport(a)); got != int(b2i(!down)) || len(m.Transport(a)) != 1 {
+			t.Errorf("link down %v: %d live paths, %d paths", down, got, len(m.Transport(a)))
+		}
+		if down {
+			select {
+			case <-ch:
+			default:
+				t.Error("nobody hears of the link")
+			}
+		}
+	}
+}

@@ -397,6 +397,9 @@ func (e *EVPN) setFDB(v *evpnVNI, mac string, want evpnFDB) {
 	if have == want {
 		return
 	}
+	if v.gw != nil && v == v.gw.xv && !v.gw.hasDevice() {
+		return // tick selects them all when the device is there
+	}
 	m, _ := net.ParseMAC(mac)
 	if e.mpls != nil {
 		e.mpls.setFDB(v, mac, m, have, want)

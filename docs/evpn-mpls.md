@@ -301,7 +301,8 @@ How it is built is in [vpp.md](vpp.md#ethernet-over-mpls).
 ## Limits
 
 - PE addresses are IPv4. Hosts and VRFs have IPv4 and IPv6.
-- Transport uses one of several equal paths, and at most two labels.
+- Transport uses one of several equal paths, and at most two labels. A path over a link that goes
+  down is given up at once, for pseudowires too, without waiting for the IGP's dead interval.
 - No multicast routes (types 6 to 8): multicast is flooded.
 - FRR has no EVPN with MPLS labels. It works as P router and as route reflector, which the lab
   checks, but not as a PE.

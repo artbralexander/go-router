@@ -149,7 +149,7 @@ func newL2VPN(cfg *Config, ldp *LDP, bgp *BGP, rib *MainRIB, dp l2Dataplane, log
 		errs: map[string]string{}, remote: map[nlri]*vplsRemote{}, kick: make(chan struct{}, 1), localAddr: localIPv4, gates: newBDGates()}
 	l.l2tp = newL2TPRunner(log, l.Kick)
 	if rib != nil {
-		l.transport = rib.Transport
+		l.transport = rib.LiveTransport
 	}
 	if ldp != nil {
 		l.alloc = ldp

@@ -73,7 +73,7 @@ func (r *Router) evpnMPLSUnit() *unit {
 			}
 			p := runPlanEVPNMPLS(c)
 			e := newEVPNMPLS(p, r.bgp, dp, ev, r.labels.For(labelOwnerEVPN))
-			e.mpls.transport = r.mrib.Transport
+			e.mpls.transport = r.mrib.LiveTransport
 			e.mpls.subscribe = func() (<-chan struct{}, func()) {
 				ch := r.mrib.Subscribe()
 				return ch, func() { r.mrib.Unsubscribe(ch) }

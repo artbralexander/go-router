@@ -94,7 +94,9 @@ the other side is a VPLS, an ordinary VTEP that blocks its pseudowires (LDP stat
   starts when it has heard it. When a gateway fails, the other one starts when BGP
   has withdrawn its routes and nothing was heard of it on the sides (below) for a second. Use
   [BFD](routing.md) on the sessions.
-- **A lost side.** A gateway that sees no VTEP, or no PE, for 3 seconds gives the role up. It is a
+- **A lost side.** A gateway that sees no VTEP, or no PE, for 3 seconds gives the role up. The other gateway does
+  not count as either. A PE counts while there is a labelled path to it: that ends at once
+  when the link to the MPLS core goes down, otherwise with the IGP's or LDP's timers. It is a
   candidate again when the side was back for 10 seconds. If that is true for all gateways, the
   elected one stays: nothing would be gained.
 

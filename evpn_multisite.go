@@ -342,7 +342,7 @@ func (g *evpnGW) joint() bool { return g.mv != nil && g.xon }
 
 // forwards: frames can still pass between the sides.
 func (g *evpnGW) forwards() bool {
-	return g.open || g.plan.EVI == 0 && g.plan.PWs && !g.x.gates.confirmed(g.plan.BD)
+	return g.open || g.xon && g.plan.EVI == 0 && g.plan.PWs && !g.x.gates.confirmed(g.plan.BD)
 }
 
 // skips: the bridge's table is read by the instance over MPLS, or is not this side's yet.
@@ -701,14 +701,35 @@ func (g *evpnGW) someone() bool {
 	return len(g.xv.floods) > 0 || g.mv != nil && len(g.mv.mpls.tx) > 0
 }
 
-// mplsAlive: there is a PE behind a working path or pseudowire.
+// vxlanAlive: there is a VTEP. Another gateway is none: it has a route for the VNI just
+// because it took the role, and says nothing about the fabric.
+func (g *evpnGW) vxlanAlive() bool {
+	for a := range g.xv.floods {
+		if !g.x.ms.peers[a] {
+			return true
+		}
+	}
+	return false
+}
+
+// isGateway: a PE that is another gateway of the site.
+func (s *evpnMS) isGateway(m *EVPN, pe netip.Addr) bool {
+	for n := range m.mh.index[s.esi] {
+		if r := m.mh.routes[n]; r.typ == evpnEthAD && r.vtep == pe {
+			return true
+		}
+	}
+	return false
+}
+
+// mplsAlive: there is a PE, not a gateway, behind a working path or pseudowire.
 func (g *evpnGW) mplsAlive() bool {
 	if g.plan.PWs && g.x.gates.canForward(g.plan.BD) || g.plan.EVI == 0 && !g.plan.PWs {
 		return true
 	}
 	if g.mv != nil {
-		for _, t := range g.mv.mpls.tx {
-			if t.up {
+		for pe, t := range g.mv.mpls.tx {
+			if t.up && !(g.x.ms.site != 0 && g.x.ms.isGateway(g.m, pe)) {
 				return true
 			}
 		}
@@ -728,7 +749,7 @@ func (s *evpnMS) elect(g *evpnGW, cands []dfCandidate, waiting bool, now time.Ti
 		return false, false, "waiting to hear of the other gateways"
 	}
 	lost := ""
-	if !g.xside.see(len(g.xv.floods) > 0, now, soon) {
+	if !g.xside.see(g.vxlanAlive(), now, soon) {
 		lost = "no other VTEP"
 	}
 	if !g.mside.see(g.mplsAlive(), now, soon) {

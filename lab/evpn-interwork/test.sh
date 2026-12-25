@@ -49,6 +49,7 @@ bums() {
 # flows NAME LIMIT-MS SECONDS FROM TO-NS TO-IP COMMAND: 8 flows while COMMAND runs; none
 # silent for longer than the limit, none twice
 flows() {
+  : >/tmp/sink
   ns $5 python3 $here/probe.py sink 9100 >/tmp/sink 2>&1 &
   for i in $(seq 50); do grep -q ready /tmp/sink && break; sleep 0.2; done
   ns $4 python3 $here/probe.py flows $6 9100 8 50 $3 & fp=$!
@@ -91,7 +92,7 @@ cli gw2 show evpn multisite | sed 's/^/    /'
 wait_for 30 "vt (FRR) floods VNI 10100 to gw1 only" "[ \"\$(ns vt bridge fdb show dev vxlan10100 | grep '^00:00:00:00:00:00' | grep -oE 'dst [0-9.]+' | sort -u)\" = 'dst 10.255.0.1' ]"
 wait_for 60 "p (FRR, LDP) has labels for the pseudowires from both gateways" "[ \$(vtysh -N p -c 'show l2vpn atom binding' | grep -c 'Remote Label: *[0-9]') = 2 ]"
 vtysh -N p -c 'show l2vpn atom binding' | sed 's/^/    /'
-wait_for 30 "gw1's pseudowires of the VPLS are blocked, with the reason" "has gw1 'another gateway joins' show l2vpn vc detail || has gw1 'another gateway joins' show l2vpn"
+wait_for 30 "gw1's pseudowires of the VPLS are blocked, with the reason" "has gw1 'Down reason: another gateway joins' show l2vpn atom vc detail"
 
 echo "== layer 2"
 pings "VXLAN and EVPN over MPLS" "$d10"
