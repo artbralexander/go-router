@@ -225,7 +225,7 @@ if want pppoe; then
   check "the user's address is a connected route" sh -c "for i in 1 2 3 4 5 6; do xs bras show ip route | grep -E '^C.*10.70.0.5/32' && exit; sleep 1; done; exit 1"
   printf '#!/bin/sh\nenv >>/tmp/pd.env\n' >/tmp/pd.sh; chmod +x /tmp/pd.sh; : >/tmp/pd.env
   ns sub1 tcpdump -i p0 -s 400 -U -w /tmp/pd.pcap udp port 547 >/dev/null 2>&1 & tp=$!; sleep 1
-  ns sub1 udhcpc6 -i p0 -d -n -q -t 5 -T 2 -s /tmp/pd.sh >/tmp/x-pd.log 2>&1
+  ns sub1 udhcpc6 -i p0 -r no -d -n -q -t 5 -T 2 -s /tmp/pd.sh >/tmp/x-pd.log 2>&1
   sleep 0.5; kill $tp
   grep -q 2001:db8:7000: /tmp/pd.env && ok "Delegated-IPv6-Prefix over DHCPv6" || bad "Delegated-IPv6-Prefix over DHCPv6" "$(tail -5 /tmp/x-pd.log; tcpdump -r /tmp/pd.pcap -nn -vv -xx 2>/dev/null | head -60; grep -i ipv6 /tmp/pd.env)"
   ip -n sub1 addr add 2001:db8:7000:5::1/64 dev lo
