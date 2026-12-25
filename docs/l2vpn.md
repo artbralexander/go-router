@@ -119,6 +119,13 @@ subinterface, or a BDI in a bridge domain, works as the peer.
 - A device named `pw-etherN` that the router did not make (no alias) is never touched:
   the unit fails with an error that names it.
 
+## Attachment circuits that disappear and come back
+
+A port or subinterface of an `xconnect` or a bridge domain can be deleted and made again, by
+its driver, a hypervisor or a container runtime. Within three seconds the router attaches the
+pseudowire or the bridge domain to the new device; the log says `the attachment circuit is a
+new device`.
+
 ## L2TPv3 pseudowires
 
 With `encapsulation l2tpv3` a pseudowire runs over plain IPv4 instead of MPLS (RFC 3931,

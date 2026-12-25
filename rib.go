@@ -60,6 +60,7 @@ type Route struct {
 	via     []ribKey       // a route through another table: what it stands on there (rib_resolve.go)
 	wgPeer  netip.Addr     // signed site owning this prefix on the WireGuard device
 	overlay bool           // the next hop is a gateway in this VRF, which may be at another VTEP (evpn_gwip.go)
+	shared  bool           // connected: other interfaces have the subnet too (iface.go)
 	lu      bool           // a BGP labeled unicast route: a label switched path (label.go)
 	since   time.Time      // when this candidate last changed (not part of same())
 	ospf    *ospfRouteInfo // of an OSPF route of a PE, or a VPN route that was one (ospf_pe.go); never changed in place
@@ -101,7 +102,7 @@ func (r *Route) same(o *Route) bool {
 		r.Proto == o.Proto && r.Distance == o.Distance && r.Metric == o.Metric &&
 		r.wgPeer == o.wgPeer && r.Encap == o.Encap && r.Onlink == o.Onlink && r.VNI == o.VNI && slices.Equal(r.Labels, o.Labels) &&
 		r.Type == o.Type && r.Weight == o.Weight && r.Tag == o.Tag && r.Name == o.Name && r.LeakFrom == o.LeakFrom &&
-		r.lu == o.lu && r.overlay == o.overlay && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
+		r.lu == o.lu && r.shared == o.shared && r.overlay == o.overlay && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
 		r.from == o.from && r.repair == o.repair && (r.Backup == nil) == (o.Backup == nil) && (r.Backup == nil || r.Backup.same(o.Backup)) &&
 		slices.EqualFunc(r.Alt, o.Alt, func(a, b PathNH) bool {
 			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight && a.from == b.from
@@ -627,8 +628,9 @@ func (m *MainRIB) scanConnected() {
 	keep := m.connected
 	m.mu.Unlock()
 	set := map[netip.Prefix]*Route{}
-	for p, idx := range connectedPrefixes(keep) {
-		set[p] = &Route{Prefix: p, Proto: "connected", Ifindex: idx, Distance: distConnected}
+	conn, shared := connectedShared(keep)
+	for p, idx := range conn {
+		set[p] = &Route{Prefix: p, Proto: "connected", Ifindex: idx, Distance: distConnected, shared: shared[p]}
 	}
 	m.Replace("connected", set)
 	m.mu.Lock()

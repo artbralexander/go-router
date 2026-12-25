@@ -340,3 +340,31 @@ func (l *L2VPN) setTransport(f func(netip.Addr) []PathNH) {
 	l.transport = f
 	l.syncMu.Unlock()
 }
+
+// A port that is deleted and made again is a new device: what was attached to the old one, a
+// cross-connect or the membership in a bridge domain, is set again.
+func TestL2VPNPortRecreated(t *testing.T) {
+	t.Parallel()
+	dp := newFakeL2DP()
+	dp.index = map[string]int{"eth1": 5, "eth2": 6}
+	cfg := &Config{L2VPN: &L2VPNConfig{Xconnects: []XconnectConfig{{Interface: "eth1", Peer: "192.0.2.2", VCID: 100}},
+		BridgeDomains: []BridgeDomainConfig{{ID: 10, Interfaces: []string{"eth2"}}}}}
+	l := newL2VPN(cfg, nil, nil, nil, dp, slog.New(slog.DiscardHandler))
+	set := func(what string, want bool) {
+		t.Helper()
+		l.sync()
+		_, xc := dp.xc["eth1"]
+		if _, bd := dp.bridges[10]; xc != want || bd != want {
+			t.Errorf("%s: cross-connect set %v, bridge domain set %v, want %v", what, xc, bd, want)
+		}
+		clear(dp.xc)
+		clear(dp.bridges)
+	}
+	set("at the start", true)
+	set("nothing changed", false)
+	dp.index = map[string]int{} // both ports are gone
+	set("without the ports", false)
+	dp.index = map[string]int{"eth1": 15, "eth2": 16}
+	set("the ports are back", true)
+	set("nothing changed again", false)
+}

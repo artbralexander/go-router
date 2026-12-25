@@ -141,11 +141,17 @@ func ifaceMaster(name string) string {
 // link-local) of the interfaces accepted by keep (nil: all). When several have a subnet, the
 // one connectedBefore names first gets it.
 func connectedPrefixes(keep func(ifname string) bool) map[netip.Prefix]int {
-	out := map[netip.Prefix]int{}
+	out, _ := connectedShared(keep)
+	return out
+}
+
+// connectedShared is connectedPrefixes, and tells which subnets several interfaces have.
+func connectedShared(keep func(ifname string) bool) (out map[netip.Prefix]int, shared map[netip.Prefix]bool) {
+	out, shared = map[netip.Prefix]int{}, map[netip.Prefix]bool{}
 	owner := map[netip.Prefix]string{}
 	ifs, err := net.Interfaces()
 	if err != nil {
-		return out
+		return out, shared
 	}
 	users := map[int]bool{} // devices of L2TP users
 	for _, ifc := range ifs {
@@ -171,8 +177,11 @@ func connectedPrefixes(keep func(ifname string) bool) map[netip.Prefix]int {
 			}
 			ones, _ := ipn.Mask.Size()
 			p := netip.PrefixFrom(ip, ones).Masked()
-			if had, ok := owner[p]; ok && !connectedBefore(ifc.Name, had) {
-				continue
+			if had, ok := owner[p]; ok {
+				shared[p] = shared[p] || had != ifc.Name
+				if !connectedBefore(ifc.Name, had) {
+					continue
+				}
 			}
 			out[p], owner[p] = ifc.Index, ifc.Name
 		}
@@ -184,7 +193,7 @@ func connectedPrefixes(keep func(ifname string) bool) map[netip.Prefix]int {
 			}
 		}
 	}
-	return out
+	return out, shared
 }
 
 // connectedBefore orders interfaces that have the same subnet. Routes through it must not
