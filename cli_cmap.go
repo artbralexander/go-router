@@ -113,7 +113,9 @@ func (c *cliCtx) showCryptoMap(m CryptoMapStatus) {
 		for _, i := range m.Interfaces {
 			p("                %s", displayName(i, c.cisco))
 		}
-		p("        Local address: %s (%s)", orStr(m.Local, "none, the protected traffic is dropped"), displayName(m.LocalIface, c.cisco))
+		if !slices.ContainsFunc(m.Entries, func(e CryptoMapEntryStatus) bool { return e.Group != "" }) {
+			p("        Local address: %s (%s)", orStr(m.Local, "none, the protected traffic is dropped"), displayName(m.LocalIface, c.cisco))
+		}
 	}
 	if m.Problem != "" {
 		p("        Problem: %s", m.Problem)
