@@ -309,3 +309,47 @@ func TestWGDiscoveryNextHopFamily(t *testing.T) {
 		t.Errorf("no address: %v", got)
 	}
 }
+
+// A discovery neighbor may send its sites before the mesh runs: they are asked for again.
+func TestWGDiscoveryBeforeTheMeshRuns(t *testing.T) {
+	m, s, site, a, _ := discoveryRig(t)
+	b := m.b
+	b.mesh = nil
+	s.refresh = true
+	n := prefixNLRI(netip.MustParsePrefix(wgHost(site.SiteID)))
+	b.addPath(s, n, a, nil)
+	if len(s.wgIn) != 0 || len(s.queue) != 0 {
+		t.Fatal("a site was taken without a mesh")
+	}
+	refreshes := func() (k int) {
+		for _, q := range s.queue {
+			if q[bgpHeaderLen-1] == 5 { // ROUTE-REFRESH
+				k++
+			}
+		}
+		s.queue = nil
+		return k
+	}
+	b.attachMesh(m)
+	if k := refreshes(); k != len(s.families) {
+		t.Fatalf("%d route refreshes for %d families when the mesh started", k, len(s.families))
+	}
+	b.addPath(s, n, a, nil)
+	if len(s.wgIn) != 1 {
+		t.Fatal("the site sent again was not taken")
+	}
+	// a change that leaves the trust alone asks for nothing; another trust does
+	m.vrfs = &VRFs{}
+	m.next.Store(&wgNext{m.cfg, m.trust})
+	m.takeConfig(nil)
+	if k := refreshes(); k != 0 {
+		t.Fatalf("%d route refreshes without a change of the trust", k)
+	}
+	trust := m.trust
+	trust.Revoked = map[uint64]bool{4711: true}
+	m.next.Store(&wgNext{m.cfg, trust})
+	m.takeConfig(nil)
+	if refreshes() != len(s.families) {
+		t.Fatal("no route refresh after a change of the trust")
+	}
+}
