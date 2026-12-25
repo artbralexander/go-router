@@ -735,7 +735,7 @@ has no `ipv6 pool`.
 | Somebody got it from the pool before that | That client is disconnected ("its address belongs to another user") and gets another address when it dials again |
 | The user is already connected with it, from another device or before a crash | The new session wins, the older one ends ("the user connected again"). Two devices that both dial by themselves throw each other out for ever: give each a user name |
 | Another user who has the same address of his own is connected | The newcomer is refused. For local users the router warns about it when it reads the configuration |
-| The address is outside of the pool | It works. While the session lasts the router has a host route to it (`U` in `show ip route`), also for addresses of a pool that only some users have. Without a session its traffic follows the other routes, a default route perhaps, and there in clear. Inside of the policy's pool it would be dropped: prefer that. Other routers need a route here in both cases |
+| The address is outside of the pool | It works. While the session lasts the router has a host route to it (`U` in `show ip route`), also for addresses of a pool that only some users have. Without a session its traffic follows the other routes, a default route perhaps, and there in clear. Inside of the policy's pool it would be dropped: prefer that. Other routers need a route here in both cases. An address of a LAN does not work well: the hosts there look for it on the LAN |
 | It is the router's own address, or in the pool of another Virtual-Template of the same VRF or of a PPPoE server | Refused |
 | The named pool is missing or full | Refused; the policy's pool is no substitute |
 
