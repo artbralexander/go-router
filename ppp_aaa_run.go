@@ -111,9 +111,19 @@ type pppSess struct {
 	Out    espUsage
 	why    string // of the end that the router decided
 	killed time.Time
+	had    [3]netip.Prefix // what it had when another session took it
 }
 
 func (s *pppSess) claims() []pppClaim { return []pppClaim{s.Addr, s.Net6, s.PD} }
+
+// addrs are the address and the prefixes for the records: also those that another session
+// has by now.
+func (s *pppSess) addrs() [3]netip.Prefix {
+	if s.had != [3]netip.Prefix{} {
+		return s.had
+	}
+	return [3]netip.Prefix{s.Addr.P, s.Net6.P, s.PD.P}
+}
 
 // PPPFailure is a login that was refused.
 type PPPFailure struct {
@@ -447,7 +457,9 @@ func (x *pppAAA) login(l *pppLine, plan *pppPlan, q pppAsk) (pppVerdict, error) 
 		}
 		steps = append(steps, s)
 	}
+	x.mu.Lock()
 	end := time.Now().Add(x.total)
+	x.mu.Unlock()
 	last := errors.New("the list " + l.Auth.Name + " has no RADIUS server with address and key")
 	for i, st := range steps {
 		switch st.method {
@@ -592,6 +604,7 @@ func pppEntitle(l *pppLine, plan *pppPlan, q pppAsk, v pppVerdict) (g pppGrant, 
 		g = pppReadGrant(v.Reply)
 	}
 	bare := pppGrant{vpnGrant: vpnGrant{Class: g.Class, Interim: g.Interim}} // the server's records want these
+	unknown := false
 	if l.Author == nil {
 		return bare, nil
 	}
@@ -602,8 +615,9 @@ func pppEntitle(l *pppLine, plan *pppPlan, q pppAsk, v pppVerdict) (g pppGrant, 
 		case "local":
 			user := q.localName()
 			own, has := plan.Grants[user]
-			if _, known := plan.Users[user]; !known && !has {
-				return g, fmt.Errorf("aaa authorization network %s: no local user of this name", l.Author.Name)
+			if _, known := plan.Users[user]; !known && !has { // nothing to say about him: the next method
+				unknown = true
+				continue
 			}
 			own.Class, own.Interim = g.Class, g.Interim
 			own.Addr6, own.Pool6 = netip.Addr{}, "" // single addresses, for VPN clients
@@ -617,6 +631,9 @@ func pppEntitle(l *pppLine, plan *pppPlan, q pppAsk, v pppVerdict) (g pppGrant, 
 			}
 			return g, nil
 		}
+	}
+	if unknown {
+		return g, fmt.Errorf("aaa authorization network %s: no local user of this name, and no if-authenticated after local", l.Author.Name)
 	}
 	return g, fmt.Errorf("aaa authorization network %s has no method for a user whom method %s admitted (add local or if-authenticated)", l.Author.Name, v.Method)
 }
@@ -673,6 +690,7 @@ func (x *pppAAA) admit(l *pppLine, plan *pppPlan, q pppAsk, v pppVerdict, g pppG
 		if o.User == s.User {
 			why = vpnWhyAgain
 		}
+		o.had = o.addrs()
 		o.Addr, o.Net6, o.PD = pppClaim{}, pppClaim{}, pppClaim{}
 		x.end(o, why)
 	}
@@ -936,10 +954,10 @@ func (x *pppAAA) look(s *pppSess) {
 }
 
 func (x *pppAAA) record(s *pppSess, status, cause uint32) {
-	now := x.now()
+	now, had := x.now(), s.addrs()
 	r := vpnRecord{Status: status, List: s.Acct.List, ID: s.Acct.ID, User: s.User, Iface: s.Line.Name, Class: s.Grant.Class, Authentic: radAuthenticLocal, Cause: cause, At: now,
-		PPP: &pppAcctInfo{PortType: s.Line.portType(), Port: s.Port, Calling: s.Calling, Called: s.Line.Local.String(), Net6: s.Net6.P, PD: s.PD.P}}
-	if a := s.Addr.P; a.IsValid() {
+		PPP: &pppAcctInfo{PortType: s.Line.portType(), Port: s.Port, Calling: s.Calling, Called: s.Line.Local.String(), Net6: had[1], PD: had[2]}}
+	if a := had[0]; a.IsValid() {
 		r.Hosts = []netip.Addr{a.Addr()}
 	}
 	if s.Radius {

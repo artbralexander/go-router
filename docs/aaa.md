@@ -221,7 +221,7 @@ with `aaa authorization network default` for switch ports keeps its PPP users as
 | List | Methods |
 |---|---|
 | `aaa authentication ppp` | `group G` (RADIUS), `local` (`username NAME password`), `none` (PAP and CHAP only: over MS-CHAPv2 the client wants proof that the server knows its password) |
-| `aaa authorization network` | `group G`: what the server sent with its yes. `local`: the user's `aaa attribute list`. `if-authenticated`, `none`: nothing of his own |
+| `aaa authorization network` | `group G`: what the server sent with its yes. `local`: the user's `aaa attribute list`; a user the router does not know goes on to the next method. `if-authenticated`, `none`: nothing of his own |
 | `aaa accounting network` | as for [VPN clients](ipsec.md#accounting) |
 
 The next method has its turn only when no server of the one before answers. A user whom the

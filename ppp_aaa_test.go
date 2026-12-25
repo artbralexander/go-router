@@ -41,6 +41,7 @@ username alice aaa attribute list ALICE
 username bob password 0 b0b-secret
 ip local pool SUBS 10.8.0.10 10.8.0.12
 ip local pool STAFF 10.8.1.10 10.8.1.11
+ip local pool VPNS 10.8.2.10 10.8.2.12
 ipv6 local pool P6 2001:db8:77::/56 64
 ipv6 local pool PD6 2001:db8:4000::/40 56
 interface Loopback0
@@ -49,7 +50,7 @@ interface eth2
  ip address 10.55.0.1 255.255.255.0
 interface Virtual-Template2
  ip unnumbered Loopback0
- peer default ip address pool SUBS
+ peer default ip address pool VPNS
  ppp authentication ms-chap-v2 chap default
  ppp authorization default
  ppp accounting ACCT
@@ -105,6 +106,10 @@ func TestPPPAAAConfig(t *testing.T) {
 	}
 	if w := p.warnings(); len(w) != 0 {
 		t.Error(w)
+	}
+	// with method lists one place gives out the addresses: servers may share a pool
+	if q := planPPP(pppAAAParse(t, strings.Replace(pppAAAText, "address pool VPNS\n", "address pool SUBS\n", 1))); q.Lines["vtemplate2"] == nil || len(q.Lines["vtemplate2"].Pool) != 3 {
+		t.Errorf("%+v", q)
 	}
 	// pppd's options: nothing that the daemon does itself
 	entries, _ := c.pppSessions()
@@ -162,7 +167,7 @@ func TestPPPWithoutAAA(t *testing.T) {
 // there can be one.
 func TestPPPFirewallAllowsPD(t *testing.T) {
 	const p, v = `iifname "ppp*" ip6 saddr fe80::/10 udp sport 546 udp dport 547`, `iifname "vt2-*" ip6 saddr`
-	six := strings.Replace(pppAAAText, "address pool SUBS\n", "address pool SUBS\n peer default ipv6 pool P6\n", 1)
+	six := strings.Replace(pppAAAText, "address pool VPNS\n", "address pool VPNS\n peer default ipv6 pool P6\n", 1)
 	for _, tc := range []struct {
 		text     string
 		ppp, vpn bool
@@ -280,7 +285,7 @@ func newPPPRadius(t testing.TB, key string) *pppRadius {
 			}
 			p, err := parseRadius(slices.Clone(buf[:n]))
 			s.mu.Lock()
-			if err != nil || s.mute {
+			if err != nil || s.mute && p.Code == radAccessRequest {
 				s.mu.Unlock()
 				continue
 			}
@@ -356,7 +361,8 @@ type pppPlug struct {
 	secret, token string
 }
 
-func (r *pppUserRig) add(d time.Duration) { r.mu.Lock(); r.t = r.t.Add(d); r.mu.Unlock() }
+func (r *pppUserRig) total(d time.Duration) { r.x.mu.Lock(); r.x.total = d; r.x.mu.Unlock() }
+func (r *pppUserRig) add(d time.Duration)   { r.mu.Lock(); r.t = r.t.Add(d); r.mu.Unlock() }
 
 func newPPPUserRig(t testing.TB, text string, users map[string]pppRadUser) *pppUserRig {
 	s := newPPPRadius(t, "radius-secret-1")
@@ -696,7 +702,7 @@ func TestPPPLocalUsers(t *testing.T) {
 	r.s.mu.Lock()
 	r.s.mute = true
 	r.s.mu.Unlock()
-	r.x.total = 1500 * time.Millisecond
+	r.total(1500 * time.Millisecond)
 	for i, kind := range []string{"pap", "chap", "ms-chap-v2"} {
 		dev := fmt.Sprintf("ppp%d", i)
 		u := r.user("eth1", dev, "bob", "b0b-secret", kind).up()
@@ -739,7 +745,7 @@ func TestPPPDeadServerAndSlowUser(t *testing.T) {
 	text := strings.Replace(pppAAAText, "default group G local\n", "default group G\n", 1)
 	text = strings.Replace(text, " timeout 1\n retransmit 0\n", " timeout 5\n retransmit 3\n", 1)
 	r := newPPPUserRig(t, text, map[string]pppRadUser{"dora": {pw: "d"}, "slow": {pw: "s", slow: 1500 * time.Millisecond}})
-	r.x.total = 3 * time.Second
+	r.total(3 * time.Second)
 	var wg sync.WaitGroup
 	slow := make([]*pppUser, 20)
 	for i := range slow {
@@ -768,13 +774,17 @@ func TestPPPDeadServerAndSlowUser(t *testing.T) {
 		t.Errorf("refused after %v", d)
 	}
 	// "none" after the dead server
-	r.x.total = 2 * time.Second
+	r.total(2 * time.Second)
 	if !r.user("eth3", "ppp3", "dora", "?", "pap").login() {
 		t.Error(r.why())
 	}
 	// too many at a time are refused at once
-	r.x.asking = make(chan struct{}, 1)
-	r.x.asking <- struct{}{}
+	for len(r.x.asking) > 0 {
+		time.Sleep(time.Millisecond)
+	}
+	for range cap(r.x.asking) {
+		r.x.asking <- struct{}{}
+	}
 	r.refused(r.user("eth1", "ppp4", "dora", "d", "chap"), "too many")
 }
 
@@ -795,9 +805,9 @@ func TestPPPGrants(t *testing.T) {
 		"deft":  {pw: "p", attrs: []radiusAttr{{radFramedRoute, []byte("0.0.0.0/0")}}},
 		"half":  {pw: "p", attrs: []radiusAttr{pppPfx(radFramedPrefix6, "2001:db8:70::/60")}},
 	})
-	d := r.user("eth1", "ppp1", "dora", "p", "chap").up()
+	d := r.user("eth1", "ppp71", "dora", "p", "chap").up()
 	s := d.sess()
-	if d.addr() != "10.70.0.5" || s.Net6.P.String() != "2001:db8:70::/64" || s.PD.P.String() != "2001:db8:7000::/48" || s.MTU != 1400 || r.k.mtu["ppp1"] != 1400 ||
+	if d.addr() != "10.70.0.5" || s.Net6.P.String() != "2001:db8:70::/64" || s.PD.P.String() != "2001:db8:7000::/48" || s.MTU != 1400 || r.k.mtu["ppp71"] != 1400 ||
 		s.Limit != time.Hour || s.Idle != time.Minute || s.Acct.Every != 5*time.Minute {
 		t.Errorf("%+v", s)
 	}
@@ -813,7 +823,7 @@ func TestPPPGrants(t *testing.T) {
 			t.Errorf("%s: %+v", p, x)
 		}
 	}
-	if v := d.r.line["eth1"].conn.ipv6()["ppp1"]; v.Net6 != s.Net6.P || v.PD != s.PD.P || v.MTU != 1400 {
+	if v := d.r.line["eth1"].conn.ipv6()["ppp71"]; v.Net6 != s.Net6.P || v.PD != s.PD.P || v.MTU != 1400 {
 		t.Errorf("%+v", v)
 	}
 	if set := r.x.rib("").RedistSet("ospf", []string{"static"}); set[netip.MustParsePrefix("10.71.0.0/16")].Proto != "static" {
@@ -827,7 +837,7 @@ func TestPPPGrants(t *testing.T) {
 		}
 	}
 	pd, _ := a.get(radDelegatedPrefix)
-	if class != 2 || !bytes.Equal(pd, append([]byte{0, 48}, ip("2001:db8:7000::").AsSlice()[:6]...)) || radiusAttrUint(a, radAcctAuthentic) != radAuthenticRADIUS || radiusAttrUint(a, radNASPort) != 1 {
+	if class != 2 || !bytes.Equal(pd, append([]byte{0, 48}, ip("2001:db8:7000::").AsSlice()[:6]...)) || radiusAttrUint(a, radAcctAuthentic) != radAuthenticRADIUS || radiusAttrUint(a, radNASPort) != 71 {
 		t.Errorf("%+v", a)
 	}
 	if st := r.x.status(); len(st.Sessions) != 1 || !slices.Contains(st.Sessions[0].Ignored, "ip:sub-qos-policy-in") || st.Sessions[0].State != "up" || st.Sessions[0].Left != 3600 {
@@ -838,7 +848,7 @@ func TestPPPGrants(t *testing.T) {
 	r.refused(r.user("eth1", "ppp2", "mine", "p", "pap"), "the router's own")
 	r.refused(r.user("eth1", "ppp2", "deft", "p", "pap"), "default route")
 	r.refused(r.user("eth1", "ppp2", "half", "p", "pap"), "/64")
-	p := r.user("eth1", "ppp3", "pool", "p", "pap").up()
+	p := r.user("eth1", "ppp73", "pool", "p", "pap").up()
 	s = p.sess()
 	if p.addr() != "10.8.1.10" || s.Net6.P.String() != "2001:db8:77::/64" || s.PD.P.String() != "2001:db8:4000::/56" {
 		t.Errorf("%s %+v", p.addr(), s)
@@ -861,7 +871,7 @@ func TestPPPGrants(t *testing.T) {
 	for range 5 {
 		r.x.tick()
 	}
-	if d.sess() != nil || isPPPUserDevice("ppp1") || !isPPPUserDevice("ppp3") {
+	if d.sess() != nil || isPPPUserDevice("ppp71") || !isPPPUserDevice("ppp73") {
 		t.Error("the session stays")
 	}
 	if !r.user("eth1", "ppp2", "twice", "p", "pap").login() {
@@ -882,8 +892,11 @@ func TestPPPSameUserAgain(t *testing.T) {
 	if d.addr() != "10.8.0.11" || r.k.Alive(e[1].pid) || !r.k.Alive(e[0].pid) {
 		t.Errorf("%s", d.addr())
 	}
-	if c := radiusAttrUint(r.record("eve", radAcctStop), radAcctTermCause); c == 0 {
-		t.Log("cause", c)
+	r.x.tick() // that pppd went without a word
+	if a := r.record("eve", radAcctStop); radiusAttrUint(a, radAcctTermCause) != vpnCause(vpnWhyTaken) || !slices.ContainsFunc(a.Attrs, func(x radiusAttr) bool {
+		return x.Type == radFramedIP && bytes.Equal(x.Value, ip("10.8.0.11").AsSlice())
+	}) {
+		t.Errorf("%+v", a)
 	}
 	again := r.user("eth1", "ppp4", "dora", "p", "pap").up()
 	if again.addr() != "10.8.0.11" || r.k.Alive(d.pid) {
@@ -1262,7 +1275,7 @@ func TestVPDNRunnerAAA(t *testing.T) {
 		t.Errorf("pppd %s", line)
 	}
 	// other lists do not end the sessions, and the line stays
-	if err := x.apply(planVPDN(vpdnParse(t, text+"aaa accounting network A none\ninterface Virtual-Template2\n ppp authorization OTHER\n"))); err != nil {
+	if err := x.apply(planVPDN(vpdnParse(t, text+"aaa accounting network A start-stop group radius\ninterface Virtual-Template2\n ppp authorization OTHER\n"))); err != nil {
 		t.Log(err)
 	}
 	if _, p, _ := f.count(); p != 4 || opened != 1 || closed != 0 {
