@@ -471,7 +471,7 @@ func (raw ktRaw) normalise() ktState {
 			data, _ := info["info_data"].(map[string]any)
 			table[str(data["table"])] = "vrf:" + str(l["ifname"])
 		}
-		physical[str(l["ifname"])] = slices.Contains(ktPorts, str(l["ifname"]))
+		physical[str(l["ifname"])] = slices.Contains(ktPorts, strings.TrimSuffix(str(l["ifname"]), ".100"))
 	}
 	tableName := func(v any) string {
 		if n, ok := table[str(v)]; ok {

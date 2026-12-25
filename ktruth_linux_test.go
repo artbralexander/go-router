@@ -50,7 +50,7 @@ func ktReadKernel() ktRaw {
 		Routes4: js("-j", "-4", "route", "show", "table", "all"), Routes6: js("-j", "-6", "route", "show", "table", "all"),
 		Neigh: js("-j", "neigh", "show"), Proxy: js("-j", "neigh", "show", "proxy"),
 		Filters: map[string]string{}, NFT: map[string]string{}, Sysctls: map[string]string{},
-		Sockets: string(run("ss", "-H", "-n", "-l", "-t", "-u", "-w")),
+		Sockets: string(run("ss", "-H", "-n", "-l", "-t", "-u", "-w")) + string(run("ss", "-H", "-n", "-a", "-0")),
 	}
 	raw.XfrmPolicies = string(run("ip", "xfrm", "policy", "show"))
 	raw.L2TPTunnels, raw.L2TPSessions = js("-j", "l2tp", "show", "tunnel"), js("-j", "l2tp", "show", "session")
@@ -101,6 +101,11 @@ func ktReadKernel() ktRaw {
 	for _, root := range []string{"/proc/sys/net/ipv4", "/proc/sys/net/ipv6", "/proc/sys/net/netfilter", "/proc/sys/net/mpls"} {
 		_ = filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
 			if err != nil || fi.IsDir() || fi.Mode()&0o400 == 0 {
+				return nil
+			}
+			if p == "/proc/sys/net/ipv4/conf/all/send_redirects" {
+				// the kernel's WireGuard driver turns it off with the first device and leaves it;
+				// the value of each interface decides as before
 				return nil
 			}
 			switch filepath.Base(p) {

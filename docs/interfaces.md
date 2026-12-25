@@ -105,7 +105,8 @@ default. Typical use: an ISP that binds the service to the MAC of the previous r
 
 The IPv6 link-local address follows, unless it was set by hand: `0200.5e10.0001` gives
 `fe80::5eff:fe10:1`. Neighbors that name the old one (a BGP session, a static route) must be
-changed with it.
+changed with it. Subinterfaces of the port take the new address too, except one with a
+`mac-address` of its own.
 
 Not on loopbacks, tunnels or PPPoE dialers (they have no Ethernet address), not on a
 port-channel member (set it on `interface poN`; the bond gives its members its own

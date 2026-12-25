@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
 	"log/slog"
 	"math/rand"
+	"net"
 	"net/netip"
 	"slices"
 	"sort"
@@ -205,13 +207,14 @@ type RADaemon struct {
 	openSock func(*ifaceInfo) (icmp6Conn, error)
 	resolve  func(name string) (*ifaceInfo, error)
 	retry    time.Duration
+	stale    func(*ifaceInfo) bool // the socket's device or address is not there any more
 
 	OnDNSChange func() // DNSAddrs changed (a delegated prefix came or went)
 }
 
 func newRADaemon(cfg *RAConfig) (*RADaemon, error) {
 	d := &RADaemon{log: slog.With("svc", "ra"), openSock: openICMPv6Socket, now: time.Now,
-		resolve: resolveIface6, retry: 500 * time.Millisecond}
+		resolve: resolveIface6, retry: 500 * time.Millisecond, stale: raStale}
 	for _, c := range cfg.Interfaces {
 		info, err := resolveIface(c.Name, c.Address)
 		// A LAN numbered by PD may have only a link-local address at startup.
@@ -278,10 +281,10 @@ func (d *RADaemon) Run(ctx context.Context) error {
 }
 
 // open makes the socket for one interface, looking the interface up again if it had no
-// link-local address before.
-func (d *RADaemon) open(r *raIface) (icmp6Conn, error) {
+// link-local address before, or again is set.
+func (d *RADaemon) open(r *raIface, again bool) (icmp6Conn, error) {
 	info := r.ifc
-	if !info.LL.IsValid() {
+	if again || !info.LL.IsValid() {
 		var err error
 		if info, err = d.resolve(r.name); err != nil {
 			return nil, err
@@ -297,10 +300,50 @@ func (d *RADaemon) open(r *raIface) (icmp6Conn, error) {
 // failing: a link-local address cannot be bound while the kernel still checks it for
 // duplicates, and a port without a cable has none.
 func (d *RADaemon) serve(ctx context.Context, r *raIface) {
+	for again := false; ctx.Err() == nil; again = true {
+		d.serveOnce(ctx, r, again)
+	}
+}
+
+// raStale reports whether an interface was made again since info was read, or lost the
+// link-local address the socket sends from ("mac-address" moves it).
+func raStale(info *ifaceInfo) bool {
+	i, err := net.InterfaceByName(info.Name)
+	if err != nil {
+		return false // it may come back
+	}
+	return i.Index != info.Index || !bytes.Equal(i.HardwareAddr, info.MAC) || !slices.ContainsFunc(linkLocalAddrs(info.Name), func(p netip.Prefix) bool { return p.Addr() == info.LL.WithZone("") })
+}
+
+// watch ends ctx when the socket has to be made again.
+func (d *RADaemon) watch(ctx context.Context, end func(), r *raIface) {
+	if d.stale == nil {
+		return
+	}
+	t := time.NewTicker(4 * d.retry)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if d.stale(r.ifc) {
+			d.log.Info("the interface is a new one or has another address", "if", r.name)
+			end()
+			return
+		}
+	}
+}
+
+// serveOnce is serve until the interface is another one.
+func (d *RADaemon) serveOnce(ctx context.Context, r *raIface, again bool) {
+	ctx, end := context.WithCancel(ctx)
+	defer end()
 	var conn icmp6Conn
 	for waiting := false; ; waiting = true {
 		var err error
-		if conn, err = d.open(r); err == nil {
+		if conn, err = d.open(r, again); err == nil {
 			break
 		}
 		if !waiting {
@@ -314,6 +357,7 @@ func (d *RADaemon) serve(ctx context.Context, r *raIface) {
 	}
 	d.log.Info("advertising", "if", r.name, "prefixes", r.prefixes, "interval", r.interval)
 	go d.listen(conn, r)
+	go d.watch(ctx, end, r)
 	d.periodic(ctx, conn, r)
 	// No final advertisement with lifetime 0: the unit restarts on any change of its
 	// settings, and hosts would drop their default route each time.
@@ -326,7 +370,7 @@ func (d *RADaemon) periodic(ctx context.Context, conn icmp6Conn, r *raIface) {
 	for {
 		if r.cfg.Suppress == "" {
 			if err := conn.Send(allNodes, r.buildRA()); err != nil {
-				d.log.Warn("send", "if", r.ifc.Name, "err", err)
+				d.log.Warn("send", "if", r.name, "err", err)
 			}
 		}
 		wait := r.nextWait(rand.Int63n)
@@ -357,9 +401,9 @@ func (d *RADaemon) listen(conn icmp6Conn, r *raIface) {
 		if src.IsValid() && !src.IsUnspecified() {
 			dst = src
 		}
-		d.log.Info("router solicitation", "if", r.ifc.Name, "from", src)
+		d.log.Info("router solicitation", "if", r.name, "from", src)
 		if err := conn.Send(dst, r.buildRA()); err != nil {
-			d.log.Warn("send", "if", r.ifc.Name, "err", err)
+			d.log.Warn("send", "if", r.name, "err", err)
 		}
 	}
 }
