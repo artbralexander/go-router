@@ -681,6 +681,7 @@ func parseConfig(data []byte) (*Config, error) {
 	}
 	c.settleUsers()    // web_users.go
 	c.settleSSHUsers() // ssh_users.go
+	c.numberVRFs(nil)  // by position; the running router puts in its own (vrf_number.go)
 	var err error
 	c.routerID, err = netip.ParseAddr(c.RouterID)
 	if err != nil || !c.routerID.Is4() {

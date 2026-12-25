@@ -1879,7 +1879,7 @@ vrf definition NAME
  route-target both|import|export ASN:NN
  vni N                             ! EVPN L3VNI: type-5 routes (needs "l2vpn evpn" with a vtep)
  evpn host-routes                  ! install the host routes of other VTEPs (evpn-irb.md)
- table N                           ! kernel table (default 1001, 1002, ...)
+ table N                           ! kernel table (default 1001, 1002, ...: vrf-vpn.md, Table numbers)
  mpls label N                      ! per-VRF VPN label (default 1000, 1001, ...)
  import map ROUTE-MAP
  export map ROUTE-MAP

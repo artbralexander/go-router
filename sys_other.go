@@ -401,3 +401,5 @@ func lispCleanupStale()                              {}
 func newLISPOps() lispOps                            { return nil }
 func kernelIfName(int) (string, error)               { return "", errors.ErrUnsupported }
 func kernelIfIndex(string) (int, error)              { return 0, errors.ErrUnsupported }
+
+func vrfDeviceTables() map[string]uint32 { return nil } // vrf_number_linux.go

@@ -57,10 +57,39 @@ Each `vrf definition NAME` gets:
 
 | Setting | Default |
 |---|---|
-| `table` | 1001, 1002, … (in definition order) |
-| `mpls label` | 1000, 1001, … (one label per VRF) |
+| `table` | 1001, 1002, … ([below](#table-numbers)) |
+| `mpls label` | 1000, 1001, … (one label per VRF, [below](#table-numbers)) |
 | EVPN RD | `router-id:VNI` |
 | EVPN route targets (when none are configured) | `ASN:VNI` (FRR's "auto") |
+
+### Table numbers
+
+A VRF without `table N` and `mpls label N` gets both from the router: table 1001 and label
+1000, 1002 and 1001, and so on. The table is more than the place of the VRF's routes. It is
+also the conntrack zone and part of the packet mark of [NAT](nat.md#inside-hosts-in-vrfs),
+and what policy routing (`set vrf`), multi-WAN, LISP and the WireGuard mesh look up. All of
+them read one number, which belongs to the VRF and not to its place in the configuration:
+
+- When the router starts from nothing, VRFs are numbered in the order of their definitions.
+- **A VRF keeps its number while the router runs**, whatever happens to the VRFs before it:
+  removal, another order, `configure replace`, a rollback. So `show running-config` and the
+  position do not tell the table. `show vrf detail` and `ip -d link show type vrf` do.
+- A new VRF gets a number that no other VRF has had since the router booted. Otherwise it would take over
+  the conntrack zone of a VRF that is gone. A VRF that is defined again gets its old number.
+- **`table N` and `mpls label N` win.** When N is what the router had chosen for another VRF,
+  that VRF moves to a free number. It is restarted for that: its device is made again, and its
+  sessions and NAT connections start anew.
+- The numbers survive a restart, a crash and an upgrade of the daemon, in
+  `/run/bgprouter/api.sock.vrfs` (next to the API socket; the file counts only for the same
+  boot and network namespace). Without it the router reads the tables of the VRF devices in the
+  kernel. After a reboot of the machine the numbering starts again in the order of the
+  definitions.
+
+Type `table N` where something outside the router depends on the number: your own `ip rule`,
+a script, or the other router of a pair with
+[conntrack synchronisation](ha.md), which must use the same tables.
+
+How it works is described in [vrf_number.go](../vrf_number.go).
 
 ### Joining and leaving a VRF
 
