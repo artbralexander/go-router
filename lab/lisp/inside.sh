@@ -523,7 +523,10 @@ lisp-site {
     proxy-reply = true
 }
 X
-  [ -d /run/o ] || oorxtr | oor o
+  # OOR's site starts afresh: the map servers of the parts before had no registrations yet when
+  # they started, and OOR keeps such an answer (1 minute) for the TTL of the mapping before (a day)
+  ip netns pids o | xargs -r kill 2>/dev/null; sleep 1; ip netns pids o | xargs -r kill -9 2>/dev/null
+  oorxtr | oor o
   for n in a b; do for f in 4 6; do conf $n "router lisp" "service ipv$f" "etr map-server 192.0.2.100 key labkey hash-function sha1" >/dev/null; done; done
   c a "clear lisp map-cache" >/dev/null
   wait_for 90 "a registers with OOR, which acknowledges" sh -c "sleep 5; BGPROUTER_API=/run/a/api.sock bgprouter cli -c 'show lisp' | grep -E '192.0.2.100, registered, last acknowledged 00:0[01]'"
