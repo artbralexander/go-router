@@ -226,8 +226,8 @@ ip sla responder twamp-light test-session 2 local-ip 2001:db8::1 local-port 5000
 ```
 
 Each line answers one sender: `remote-ip`, and only its `remote-port` when there is one. Up to 100
-sessions; several may share a local port, also with the server's port 862. A session whose
-address is not on the router yet starts when it is.
+sessions; several may share a local port, also with the server's port 862. The
+address or the VRF may come later.
 
 The reflector is **stateful**: it numbers its answers by itself, per sender port and STAMP session
 identifier (SSID), which is what tells a sender the direction in which a packet was lost. A number
@@ -481,7 +481,7 @@ the TWAMP server and reflectors are reached the same way: the port stays forward
 | `No connection`, `the port is in use on the responder` | Another service has that UDP port there: choose another one |
 | A `twamp` operation: `No connection` | `Latest error` has the server's reason. `connection refused`: no server on that port (`control-port`), or, on bgprouter, one of the two blocks is missing or it runs in another VRF. `the TWAMP server closed the connection` at once: its access list refuses this router. `does not offer unauthenticated mode`: it wants keys, which bgprouter does not have |
 | A `twamp` operation connects but ends with `Timeout` | The test packets are dropped: UDP to the port that the server chose must pass, not only TCP 862 |
-| A `twamp-light` operation: `Timeout` or `No connection` | The reflector has no session for this router's address (set `source-ip`) or port (`source-port`). On bgprouter `Test packets dropped` in `show ip sla twamp-light session` counts such packets, and `Status` says whether the session's address exists |
+| A `twamp-light` operation: `Timeout` or `No connection` | The reflector has no session for this router's address (set `source-ip`) or port (`source-port`). On bgprouter `Test packets dropped` in `show ip sla twamp-light session` counts such packets, and `Status` says whether its port is open (a VRF may be missing) |
 | All loss of a `twamp-light` operation is `Destination to Source` | The reflector copies the sender's numbers: use `reflector-mode stateless` |
 | `twping` or another client is refused | Its packets have less than 27 octets of padding, it sends for another host, or from a port below 1024 |
 | No one-way delay | `show ntp status` on both routers: both clocks must be synchronised. A negative delay, which means that a clock is off, is not shown |

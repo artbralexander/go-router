@@ -9,6 +9,7 @@ package main
 // refused with a Server-Start that says so.
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"io"
@@ -45,6 +46,7 @@ type twampCtl struct {
 	active   bool // between Start-Sessions and Stop-Sessions
 	last     time.Time
 	requests uint32
+	refused  bool // a request was, and the log says so
 	sessions []*twampSession
 }
 
@@ -250,7 +252,12 @@ func (e *twampEngine) command(c *twampCtl, b []byte) ([]byte, error) {
 		}
 		a, why := e.request(c, r, now)
 		if why != "" {
-			slog.Info("twamp: test session refused", "client", c.peer, "vrf", c.vrf, "why", why)
+			level := slog.LevelInfo
+			if c.refused { // once per connection: a client must not fill the log
+				level = slog.LevelDebug
+			}
+			c.refused = true
+			slog.Log(context.Background(), level, "twamp: test session refused", "client", c.peer, "vrf", c.vrf, "why", why)
 		}
 		return a.pack(), nil
 	case twampCmdStart:
