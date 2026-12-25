@@ -726,6 +726,14 @@ func addrDelete(ifname string, p netip.Prefix) error {
 		return err
 	}
 	defer nl.Close()
+	if ifc.Flags&net.FlagRunning != 0 { // without a carrier the check does not go on
+		for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			b, _ := os.ReadFile("/proc/net/if_inet6")
+			if !anycastAtRisk(string(b), ifname, p) {
+				break
+			}
+		}
+	}
 	return nl.request(syscall.RTM_DELADDR, 0, addrMsg(ifc.Index, p, 0, 0))
 }
 

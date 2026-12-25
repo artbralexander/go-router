@@ -7,7 +7,8 @@
 #   bash lab/kernel/run.sh --sequence NAME       one of them
 #   bash lab/kernel/run.sh --iter 20 [--seed N]  random sequences, seeds N, N+1, ...
 #        --steps N       operations in a random sequence (default 15)
-#        --areas a,b     address, vrf, route, service, protocol (default: vrf and another)
+#        --areas a,b     address, vrf, route, service, protocol, vrfsvc, tunnel, overlay,
+#                        crypto (default: vrf and another)
 #        --parallel N    routers at a time (default 4)
 #
 #   KTRUTH_SRC=DIR takes the router from another source tree (a branch), the checks from here.
@@ -29,7 +30,7 @@ while [ $# -gt 0 ]; do
     --areas) areas=$2; shift ;;
     --sequence) seq=$2; shift ;;
     --parallel) parallel=$2; shift ;;
-    *) sed -n '2,19p' "${BASH_SOURCE[0]}"; exit 3 ;;
+    *) sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 3 ;;
   esac
   shift
 done

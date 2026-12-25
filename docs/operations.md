@@ -419,6 +419,18 @@ fails until the line is deleted.
 | `rollback:` | `rollback configuration last 1` |
 | `back N:` | `configure replace` with the configuration of N steps before |
 | `flap IF:` | The link goes down and comes back |
+| `recreate IF:` | The port is deleted and made again |
+| `order:` | The last VRF becomes the first (`configure replace`) |
+
+A random sequence draws from the VRF changes and one more area: `address`, `route`,
+`service`, `protocol`, `vrfsvc` (NAT, policy routing, leaks and typed table numbers of VRFs),
+`tunnel` (GRE and WireGuard, inside and outside in VRFs), `overlay` (LISP, EVPN gateways,
+L2TPv3) or `crypto` (MACsec, crypto maps, IPsec tunnels). `--areas a,b` chooses others. The
+number of a VRF's table depends on what the router went through, so the comparison puts the
+VRF's name in its place: in routes, ip rules, NAT zones, and the marks of NAT and WireGuard.
+A number that does not belong to the VRF stays a difference. The kernel modules `l2tp_eth`,
+`macsec` and `wireguard` must be loaded; without one, the router reports it on both sides of
+the comparison, and nothing of that feature is tested.
 
 ## MTU lab
 
@@ -1718,7 +1730,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `route selection does not settle` (ERROR) | The next hops of some routes lie in each other in a chain longer than the router follows (32 routes). It stopped re-selecting the named prefix. Look at its next hop and the routes that cover it (`show ip route A.B.C.D`), and give the next hop a direct route. |
 | A `nexthop-vrf` static route is not in `show ip route vrf NAME` | `show ip static route vrf NAME` gives the reason. `next hop unreachable in vrf default` means the table it names has no usable route to the next hop: check there with `show ip route A.B.C.D`. The route's own VRF is never used for this. |
 | A static route is configured but another protocol's route for the prefix is used | The static route's gateway is unreachable, so the route is passed over ([routing](routing.md#rib-and-fib)). `/api/rib` shows it with `"unresolved": true`. It takes over when the gateway's subnet is up. |
-| The log says `a route was removed from the kernel by something else; installed again` | Something other than the router deleted a route the router installed: a manual `ip route del` or `flush`, or another routing daemon or DHCP client writing the same table. The router puts the route back each time, so find and stop the other writer; two daemons that both insist will fight. |
+| The log says `a route was removed from the kernel by something else; installed again` | Something other than the router deleted a route the router installed: a manual `ip route del` or `flush`, or another routing daemon or DHCP client writing the same table. (Deletions of a removed VRF whose table number another VRF got are not reported.) The router puts the route back each time, so find and stop the other writer; two daemons that both insist will fight. |
 | `show interfaces IF` says `Not in effect: link settings ...` | The driver refused `speed`/`duplex`/`no negotiation auto` (virtual NICs often have no settable speed, and some drivers need autonegotiation for 1G and above). The rest of the configuration is applied; remove the setting or pick one the NIC supports. |
 | A port-channel with `link-monitor arp` keeps all members down | No `arp-target` answers ARP through the channel: the targets must be on the channel's subnet and reachable. `show etherchannel detail` shows the link failure count per member; switch to `link-monitor mii` to confirm the links themselves are up. |
 | A multicast group is not forwarded | From the receiver back: `show ip igmp groups` (the membership; none: the host or a snooping switch), `show ip pim rp-hash GROUP` (an RP; it must be the same on every router), `show ip mroute GROUP`: an incoming interface `Null` means that there is no unicast route to the RP or source, an RPF neighbor `0.0.0.0` on a remote source that the next hop is no PIM neighbor (`show ip pim neighbor`). Flag `P` is normal without receivers. |

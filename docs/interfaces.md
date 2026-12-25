@@ -50,6 +50,11 @@ The same holds when the link goes down by itself (a cable pulled, the peer gone)
 would flush the interface's IPv6 addresses and not restore them, so the router sets
 `net.ipv6.conf.IF.keep_addr_on_down` to 1 on every interface it gives an IPv6 address (and
 puts the old value back when the last one is removed).
+
+Removing an IPv6 address within two seconds after it was set, for example with `configure
+revert`, can take that long: while Linux still checks the address for duplicates, removing it
+would also remove the anycast address of its subnet, which the other addresses there need.
+
 `no shutdown` brings it back up. An interface that is not configured `shutdown` is brought
 up by the router only when it changes it: removing `shutdown` sets the link up again, and
 devices the router creates (subinterfaces, bridges, port-channels, loopbacks, tunnels) are
