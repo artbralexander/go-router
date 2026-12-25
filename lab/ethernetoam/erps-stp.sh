@@ -50,8 +50,6 @@ access='interface c1
 } >/tmp/r1.conf
 { printf 'hostname r2\nrouter-id 10.255.0.2\napi socket /run/r2.sock\nvlan 10\nvlan 99\n'; trunk p0; trunk p1; ringconf p0 p1 "rpl port0 neighbor"; } >/tmp/r2.conf
 { printf 'hostname r3\nrouter-id 10.255.0.3\napi socket /run/r3.sock\nvlan 10\nvlan 99\n%s\n' "$access"; trunk p0; trunk p1; ringconf p0 p1 ""; } >/tmp/r3.conf
-bgprouter -config /tmp/r1.conf >/tmp/r1.log 2>&1 </dev/null &
-for r in r2 r3; do ip netns exec $r bgprouter -config /tmp/$r.conf >/tmp/$r.log 2>&1 </dev/null & done
 ping_() { ip netns exec h1 ping -c3 -i0.2 -W1 10.10.0.3; }
 idle() { has r1 "show ethernet ring g8032 brief" "^R 1 Owner Idle R,B"; }
 state() { [ "$(cat /sys/class/net/$1/brport/state)" = "$2" ]; }
@@ -66,6 +64,11 @@ one() { # of the two ports to the plain bridge forwards VLAN 10
 	[ $n = 1 ]
 }
 
+# r2 and r3 run no spanning tree and take /sbin/bridge-stp away at their start, which all three
+# share here: r1, which needs it, comes after them
+for r in r2 r3; do ip netns exec $r bgprouter -config /tmp/$r.conf >/tmp/$r.log 2>&1 </dev/null & done
+for r in r2 r3; do wait_for 60 "$r runs its ring" has $r "show ethernet ring g8032 brief" "^R 1 (Neighbor|Normal) (Pending|Idle|Protection)"; done
+bgprouter -config /tmp/r1.conf >/tmp/r1.log 2>&1 </dev/null &
 wait_for 30 "r1 runs" has r1 "show version" bgprouter
 check "spanning tree is in user space" grep -q 2 /sys/class/net/sw0/bridge/stp_state
 wait_for 100 "the ring is idle" idle

@@ -180,14 +180,14 @@ from the `linux` shell:
 | `show udld WORD` | One port |
 | `show udld neighbors` | Neighbors of every port |
 | `udld reset` | Bring the ports up again that UDLD shut down |
-| `show ethernet cfm maintenance-points local`, `... local detail` | MEPs and MIPs of this router, their defects, or why one does not run ([ethernet-oam.md](ethernet-oam.md)) |
-| `show ethernet cfm maintenance-points remote`, `... remote detail`, `... remote detail mpid <1-8191>` | Remote MEPs: address, port and interface state, RDI, age |
+| `show ethernet cfm maintenance-points local`, `show ethernet cfm maintenance-points local detail` | MEPs and MIPs of this router, their defects, or why one does not run ([ethernet-oam.md](ethernet-oam.md)) |
+| `show ethernet cfm maintenance-points remote`, `show ethernet cfm maintenance-points remote detail`, `show ethernet cfm maintenance-points remote detail mpid <1-8191>` | Remote MEPs: address, port and interface state, RDI, age |
 | `show ethernet cfm domain` | Domains and their services |
 | `show ethernet cfm errors` | Lost, wrong and cross-connected continuity checks |
 | `show ethernet cfm statistics` | Frames per maintenance point |
 | `show ethernet cfm traceroute-cache` | Results of earlier traceroutes |
 | `show ethernet oam summary` | Link OAM (802.3ah): the other end of each link, its abilities, the state ([ethernet-oam.md](ethernet-oam.md#link-oam)) |
-| `show ethernet oam discovery\|statistics\|status [interface IF]` | Both ends of a link; OAMPDU counters and events; settings and thresholds |
+| `show ethernet oam discovery`, `show ethernet oam discovery interface WORD`, `show ethernet oam statistics`, `show ethernet oam statistics interface WORD`, `show ethernet oam status`, `show ethernet oam status interface WORD` | Both ends of a link; OAMPDU counters and events; settings and thresholds |
 | `ethernet oam remote-loopback start\|stop interface IF` | Let the other end of the link send everything back: **the link carries no traffic until `stop`** |
 | `ethernet oam remote-loopback test interface IF [count <1-10000> [size <60-1514>]]` | Frames that come back during the loopback |
 | `clear ethernet oam statistics [interface IF]` | Counters and events of link OAM |

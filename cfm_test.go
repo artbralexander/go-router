@@ -419,7 +419,7 @@ func TestCFMInterfaceStatusAndRDI(t *testing.T) {
 	if r := a.remote(2); !r.Up || r.Iface != "Down" || r.Port != "Up" && r.Port != "Blocked" {
 		t.Fatalf("%+v", r)
 	}
-	if p := a.point(1); !slices.Contains(p.Defects, "MACstatus") || p.Alarm != "MACstatus" {
+	if p := a.point(1); !slices.Contains(p.Defects, "MACstatus") || p.Alarm != "MACstatus" || !p.RDI {
 		t.Errorf("%+v", p)
 	}
 	if r := c.remote(1); !r.Up {
@@ -431,8 +431,8 @@ func TestCFMInterfaceStatusAndRDI(t *testing.T) {
 		t.Errorf("lost right after the port came back: %+v", r)
 	}
 	n.advance(2 * time.Second)
-	if r := c.remote(1); !r.Up || !r.RDI {
-		t.Errorf("a's MEP had a defect a moment ago and must have said so: %+v", r)
+	if r := c.remote(1); !r.Up || r.RDI {
+		t.Errorf("a's MEP has no defect any more: %+v", r)
 	}
 	n.advance(15 * time.Second)
 	if p := a.point(1); len(p.Defects) != 0 || p.Alarm != "" {
@@ -704,7 +704,7 @@ func TestCFMConfigErrors(t *testing.T) {
 	for _, x := range []struct{ text, want string }{
 		{" service a vlan 10\n service b vlan 10\n", "is on vlan 10 already"},
 		{" service 70000 vlan 10\n", "0-65535"},
-		{" service vl vlan 10\n", "keyword"},
+		{" service vl vlan 10\n", "Invalid input"},
 		{" service icc ABCDEF 12345678 vlan 10\n", "at most 13"},
 		{" service a vlan 10\n service b vlan 20\ninterface eth1\n ethernet cfm mep domain D mpid 1 vlan 10\n ethernet cfm mep domain D mpid 2 vlan 10\n", "twice"},
 		{" service a vlan 10\ninterface eth1\n ethernet cfm mep domain D mpid 1 vlan 10\ninterface eth2\n ethernet cfm mep domain D mpid 1 vlan 10\n", "in use on interface eth1"},
@@ -748,7 +748,8 @@ func TestParseFDBGet(t *testing.T) {
 }
 
 func TestCFMVPPModes(t *testing.T) {
-	c := mustIOS(t, `dataplane vpp
+	c := mustIOS(t, `router-id 1.1.1.1
+dataplane vpp
  port eth1 af-packet v1
  port eth2 af-packet v2
  port eth3 af-packet v3

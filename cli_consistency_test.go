@@ -207,7 +207,7 @@ end
 // are lower case (IOS spells a few in capitals, which are listed).
 func TestGrammarHelpAndKeywords(t *testing.T) {
 	upper := map[string]bool{"Null0": true, "DDNS": true, "HTTP": true, "engineID": true,
-		"overThreshold": true, "xOfy": true, "trapOnly": true, "triggerOnly": true, "trapAndTrigger": true}
+		"overThreshold": true, "xOfy": true, "trapOnly": true, "triggerOnly": true, "trapAndTrigger": true, "DMM": true, "SLM": true}
 	for el := range slaElements { // ip sla reaction-configuration ... react jitterAvg
 		upper[el] = true
 	}
