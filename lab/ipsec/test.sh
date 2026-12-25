@@ -291,6 +291,7 @@ if want nat; then
   wait_for 5 "tunnel up" up
   check "traffic both ways" ping1 10.2.0.1
   check "the peer's NAT is detected" sh -c "ip netns exec r1 bgprouter cli -a /run/bgprouter-r1/api.sock -c 'show crypto ikev2 sa detailed' | grep -q 'NAT: the peer'"
+  halt # while the address it says goodbye to is there
   ns inet nft flush ruleset; ip -n inet addr del 192.0.2.99/24 dev r1; ip -n inet addr del 198.51.100.77/24 dev ss
   RID= LID=
 fi
