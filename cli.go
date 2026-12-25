@@ -186,6 +186,9 @@ func paramValid(word, tok string) bool {
 	case "ASN:NN":
 		_, err := parseRouteTarget(tok)
 		return err == nil
+	case "DOMAIN-ID": // evpn_border.go
+		_, err := parseDomainID(tok)
+		return err == nil
 	case "RD":
 		_, err := parseRD(tok)
 		return err == nil
@@ -373,7 +376,9 @@ func cliTree() *cliNode {
 				kw("detail", "Display detailed information").do(func(c *cliCtx, _ []string) error { return c.showClock(true) }),
 			).do(func(c *cliCtx, _ []string) error { return c.showClock(false) }), // system area (cli_system.go)
 			kw("arp", "ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
+			lispShowNode(), // cli_lisp.go
 			kw("ip", "IP information",
+				lispIPShowNode("ipv4"),
 				ddnsShowNode(),
 				nhrpShowNode(),   // tunnels area (cli_nhrp.go)
 				dnssecShowNode(), // dns_dnssec_api.go
@@ -415,6 +420,7 @@ func cliTree() *cliNode {
 					param("WORD", "Peer address").do(func(c *cliCtx, t []string) error { return c.showBFDPeers(t[len(t)-1]) })),
 			),
 			kw("ipv6", "IPv6 information",
+				lispIPShowNode("ipv6"),
 				pim6ShowNodes(vrfNode)[0], pim6ShowNodes(vrfNode)[1], pim6ShowNodes(vrfNode)[2], pim6ShowNodes(vrfNode)[3], // cli_pim6.go
 				dhcp6ShowNode(),     // DHCP area: bindings, statistics, relay (cli_dhcp6pd.go)
 				localPoolShowNode(), // DHCP area: ipv6 local pool
@@ -510,6 +516,7 @@ func cliTree() *cliNode {
 			vppShowNode(),
 			l2vpnShowNode(),
 			l2tpShowNode(), xconnectShowNode(), // cli_l2tp.go
+			vpdnShowNode(), // cli_vpdn.go
 			bridgeDomainShowNode(),
 			fabricShowNode(), // cli_evpn_irb.go
 			kw("evpn", "EVPN information",
@@ -556,17 +563,20 @@ func cliTree() *cliNode {
 			evpnClearNode(),  // cli_evpn_irb.go
 			isisClearNode(),  // isis_opts.go
 			l2tpClearNode(),  // cli_l2tp.go
+			vpdnClearNode(),  // cli_vpdn.go
 			kw("ip", "IP",
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),
 				natClearNode(),
 				nhrpClearNode(), // tunnels area (cli_nhrp.go)
 				ospfClearNode(), // ospf_show.go
+				lispClearCacheNode("ipv4"),
 				msdpClearNode(),
 			),
-			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode(), clearIPv6OSPFNode()), // firewall (cli_fw.go), DHCP area
+			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode(), clearIPv6OSPFNode(), lispClearCacheNode("ipv6")), // firewall (cli_fw.go), DHCP area
 			clearACLNodes()[0], clearACLNodes()[1],
 			ospfv3ClearNode(), // cli_ospfv3.go
+			lispClearNode(),   // cli_lisp.go
 			dnsClearNode(),
 			nat66ClearNode(),
 			objectGroupClearNode(),
@@ -578,6 +588,7 @@ func cliTree() *cliNode {
 		clockExecNode(),
 		ciscoTop()[0], ciscoTop()[1],
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
+		ligNode(), // cli_lisp.go
 		apiNode(), // tools over SSH (cli_api.go)
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
@@ -1024,7 +1035,7 @@ func (c *cliCtx) exec(root *cliNode, line string) error {
 }
 
 func (c *cliCtx) get(path string, v any) error {
-	cl, base := c.client(5 * time.Second)
+	cl, base := c.client(cliTimeout)
 	resp, err := cl.Get(base + c.apiPath(path))
 	if err != nil {
 		return apiUnreachable(c.api, err)
@@ -1045,7 +1056,7 @@ func (c *cliCtx) get(path string, v any) error {
 }
 
 func (c *cliCtx) post(path string) error {
-	cl, base := c.client(5 * time.Second)
+	cl, base := c.client(cliTimeout)
 	req, err := http.NewRequest(http.MethodPost, base+c.apiPath(path), nil)
 	if err != nil {
 		return err

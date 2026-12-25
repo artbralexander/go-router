@@ -1039,6 +1039,31 @@ of the pool. It has no `tunnel destination`; `interface Virtual-Template 1 type 
 IOS writes it, is accepted. The kernel's name of it is `vtemplateN`. Everything else is in
 [ipsec.md](ipsec.md#remote-access).
 
+A user's own address, DNS servers and time limits, from RADIUS or from an attribute list, and
+accounting:
+
+```
+aaa accounting network VPN start-stop|stop-only group radius
+aaa accounting update periodic 15        ! minutes
+aaa attribute list ALICE
+ attribute type addr 10.9.0.50           ! or: addr-pool POOL
+ attribute type addrv6 2001:db8:9::50    ! or: ipv6-addr-pool POOL
+ attribute type dns-servers 10.1.0.53 10.1.0.54
+ attribute type ipv6-dns-servers-addr 2001:db8:1::53
+ attribute type timeout 28800            ! seconds
+ attribute type idletime 1800
+username alice aaa attribute list ALICE
+crypto ikev2 profile CLIENTS
+ aaa authorization user eap cached       ! or: cert|psk list default
+ aaa accounting eap VPN                  ! or: cert|psk VPN, or just VPN
+```
+
+Without `aaa authorization user` nobody gets anything of his own. See
+[ipsec.md](ipsec.md#a-users-own-address), also for addresses that are taken.
+JSON: `"attribute_lists"` and `"accounting_network"` in `"aaa"`, `"aaa_attribute_list"` in a
+`"ppp_users"` entry, `"aaa_authorization_user"`, `"aaa_accounting"` and
+`"aaa_accounting_kind"` in an IKEv2 profile.
+
 ## Static routes
 
 ```
@@ -1480,6 +1505,17 @@ router bgp 65001
   network ...
   redistribute connected|static [route-map NAME]
   advertise l2vpn evpn                  ! exchange type 5 routes with MPLS labels (evpn-mpls.md)
+  export-gateway-ip                     ! name the route's next hop in its type 5 route (vrf-vpn.md)
+ exit-address-family
+ !
+ address-family l2vpn evpn
+  enable-resolve-overlay-index          ! route to the gateway named in type 5 routes (vrf-vpn.md)
+  neighbor 192.0.2.2 peer-type fabric-external ! a neighbor in another fabric (border gateway, vrf-vpn.md)
+  import vpnv4 unicast re-originate     ! send the VRFs' MPLS VPN routes into the fabric (vpnv6: IPv6)
+  domain identifier 65001:1             ! our fabric in D-PATH; "... remote": the other fabrics
+ address-family vpnv4
+  import l2vpn evpn re-originate        ! send the VRFs' EVPN routes into the MPLS VPN (also in vpnv6)
+  domain identifier 65001:3             ! the MPLS VPN in D-PATH
  exit-address-family
 ```
 
@@ -1843,7 +1879,7 @@ vrf definition NAME
  route-target both|import|export ASN:NN
  vni N                             ! EVPN L3VNI: type-5 routes (needs "l2vpn evpn" with a vtep)
  evpn host-routes                  ! install the host routes of other VTEPs (evpn-irb.md)
- table N                           ! kernel table (default 1001, 1002, ...)
+ table N                           ! kernel table (default 1001, 1002, ...: vrf-vpn.md, Table numbers)
  mpls label N                      ! per-VRF VPN label (default 1000, 1001, ...)
  import map ROUTE-MAP
  export map ROUTE-MAP
@@ -3636,6 +3672,60 @@ JSON: `confederation_id` and `confederation_peers` under `bgp`. `bgp dampening [
 [REUSE SUPPRESS MAX]]` enables route flap dampening (`dampening` object in JSON). See
 [routing.md](routing.md#confederations).
 
+## LISP
+
+`router lisp` maps the addresses of a site (EIDs) to the locators it is reached through, with
+a map server that knows all sites. Nothing is on by default. All commands, the roles and the
+security limits are in [lisp.md](lisp.md).
+
+```
+router lisp
+ locator-table default                                   ! or: locator-table vrf NAME
+ loc-reach-algorithm rloc-probing                        ! ask the locators in the map cache regularly
+ locator-set WAN
+  192.0.2.1 priority 1 weight 100                        ! lowest priority first, equal ones share by weight
+  IPv6-interface eth1 priority 2 weight 100              ! the address of an interface; also IPv4-interface
+ exit-locator-set
+ service ipv4                                            ! for all instances
+  itr map-resolver 192.0.2.100
+  itr
+  etr map-server 192.0.2.100 key s3cret hash-function sha2   ! sha1, sha2 (default) or hkdf
+  etr map-server 192.0.2.100 proxy-reply                 ! the map server answers for us
+  etr map-cache-ttl 1440
+  etr
+  map-cache-limit 1000
+  use-petr 192.0.2.200                                   ! what is in no LISP site goes there
+ exit-service-ipv4
+ instance-id 0
+  service ipv4
+   eid-table default                                     ! or: eid-table vrf NAME
+   database-mapping 10.1.0.0/16 locator-set WAN
+   map-cache 10.0.0.0/8 map-request                      ! or native-forward, drop, or a locator with priority and weight
+  exit-service-ipv4
+ exit-instance-id
+exit-router-lisp
+```
+
+Proxies and the mapping system:
+
+```
+router lisp
+ service ipv4
+  proxy-itr 192.0.2.200                                  ! our locator; a second one for IPv6
+  proxy-etr
+  map-server
+  map-resolver
+ exit-service-ipv4
+ site BRANCH1
+  description First branch
+  authentication-key s3cret
+  eid-record 10.1.0.0/16 accept-more-specifics
+  eid-record instance-id 7 10.1.0.0/16
+  nonce-check strict                                     ! only when all routers of the site increase their nonces
+ exit-site
+exit-router-lisp
+```
+
 ## Multicast (PIM, IGMP and MLD)
 
 ```
@@ -3770,6 +3860,16 @@ l2vpn evpn
   suppress-arp                       ! answer ARP and ND for remote hosts here
   advertise-svi-ip                   ! advertise this router's own address in the VNI
   default-gateway advertise          ! the same, as the gateway of VTEPs that only bridge
+```
+
+Addresses that move, and one that never does ([evpn.md](evpn.md#mac-moves)):
+
+```
+l2vpn evpn
+ mac duplication limit 5 time 180 [freeze 180|permanent]   ! the defaults
+ ip duplication limit 5 time 180 [freeze 180|permanent]
+ vni 10100
+  mac-address static 0200.0000.00aa interface eth1         ! sticky in its type 2 route
 ```
 
 JSON: `fabric.anycast_gateway_mac`; `anycast_gateway` on the interface; `rd`,
@@ -4089,7 +4189,8 @@ interface pppoe0
   outside the block are the operator's and stay), and removes the block when the last
   user goes. A change applies to the next authentication, without dropping sessions.
   These users are not logins: the web UI and SSH use `username NAME secret`, and a name
-  cannot be both. The secret is 1-128 printable characters without blanks, quotes or
+  cannot be both (`username NAME aaa attribute list LIST` is for
+  [VPN clients](#vpn-clients), and works without a password). The secret is 1-128 printable characters without blanks, quotes or
   backslashes; `show running-config` prints it as `********`.
 - `ip local pool NAME FIRST [LAST]` (IOS) defines IPv4 addresses; several lines with
   the same name add ranges, up to 4096 addresses. `pppoe server IF LOCAL pool NAME`
@@ -4106,6 +4207,9 @@ interface pppoe0
   `"idle_timeout"`, `"session_timeout_minutes"`, `"max_sessions_per_mac"`, `"ac_name"`,
   `"service_name"`; `"password"` in a client entry.
 
+- `pppoe server IF vpdn-group NAME` instead of the main line forwards the port's sessions to
+  an L2TP server ([below](#l2tp-version-2)).
+
 RADIUS authentication and accounting for PPP are not available: pppd's RADIUS plugin
 (Alpine's `ppp-radius`) is not in the images. Use local users.
 
@@ -4114,6 +4218,56 @@ Omit the IPv6 settings for IPv4-only service. On a dual-stack client,
 pool must be a canonical unicast network with at least one /64 per session.
 For example, a /56 can serve 256 simultaneous sessions. Route the pool to the
 server upstream. Use a prefix assigned to your network in production.
+
+### L2TP version 2
+
+[l2tp.md](l2tp.md) explains it: a server for L2TP clients (LNS), and PPPoE sessions
+forwarded to somebody's server (LAC). Off until `vpdn enable`.
+
+```text
+vpdn enable
+vpdn-group NAME
+ description TEXT
+ accept-dialin                          ! this router is the LNS
+  protocol l2tp
+  virtual-template N                    ! 1-200: interface Virtual-TemplateN
+ request-dialin                         ! or: this router is the LAC
+  protocol l2tp
+ initiate-to ip A.B.C.D                 ! LAC: the LNS; repeat for more, tried in turn
+ terminate-from hostname NAME           ! LNS: only the client that calls itself so
+ local name NAME                        ! our name; default: the host name
+ source-ip A.B.C.D                      ! our address; default: any
+ vpn vrf NAME                           ! the tunnel's own packets are in this VRF
+ session-limit N                        ! 1-4096
+ l2tp tunnel password [0] SECRET
+ no l2tp tunnel authentication          ! do without a password
+ l2tp tunnel hello SECONDS              ! 5-1000, default 60
+ l2tp tunnel receive-window N           ! 1-1024, default 64
+ l2tp hidden                            ! hide values in the messages with the password
+ l2tp security crypto-profile NAME      ! a "crypto ipsec profile"; needs source-ip
+!
+interface Virtual-TemplateN             ! without "tunnel mode"
+ ip unnumbered IF | ip address A.B.C.D MASK
+ vrf forwarding NAME                    ! the users' VRF
+ mtu N                                  ! default 1460, with IPsec 1380
+ peer default ip address pool NAME      ! ip local pool
+ peer default ipv6 pool NAME            ! ipv6 local pool that gives out /64
+ ppp authentication ms-chap-v2 chap pap ! one or more; default chap
+ ppp timeout idle SECONDS
+ ppp timeout absolute MINUTES
+ ppp ipcp dns A.B.C.D [A.B.C.D]
+!
+pppoe server IF vpdn-group NAME         ! LAC: forward the PPPoE sessions of this port
+```
+
+Users are `username NAME password [0] SECRET`, as for the PPPoE server. A group that lacks a
+line is accepted and does not run; `show vpdn` says why. JSON: `"vpdn": {"enable", "groups":
+[{"name", "description", "dialin": "accept"|"request", "protocol": "l2tp",
+"virtual_template", "initiate_to", "terminate_from", "local_name", "source_ip", "vrf",
+"session_limit", "password", "no_authentication", "hidden", "hello", "receive_window",
+"crypto_profile"}]}`; in an interface `"ppp": {"pool", "ipv6_pool", "authentication",
+"idle_timeout", "session_timeout_minutes", "dns"}`; in a `pppoe` server entry
+`"vpdn_group"`.
 
 ### DHCPv6 prefix delegation over PPPoE
 
@@ -5045,6 +5199,23 @@ shows what runs; `show startup-config` shows what is saved. The web UI and the H
 to the one it was running, and to the saved one if that fails too; `configure terminal`
 reports the reason as `% Configuration rejected:`.
 
+## CLI macros
+
+Configuration lines under a name, entered with `macro apply`: see [macros.md](macros.md).
+
+```
+macro name desk
+ switchport mode access
+ switchport access vlan $VLAN
+ @
+macro global description TEXT              ! which macros were applied to the router
+interface eth3
+ macro description desk                    ! which macros were applied here
+```
+
+`macro apply NAME [KEYWORD VALUE]...`, `macro trace`, `macro global apply` and `macro global trace` are
+actions of `configure terminal` and never part of the configuration.
+
 ## Role-based CLI
 
 Views, superviews and the privilege levels of commands are explained in
@@ -5083,7 +5254,7 @@ installed. bgprouter writes `sshd_config`, creates one Linux account per `userna
 line with the router CLI as its login shell, and restarts the service.
 
 ```
-ip ssh server                       ! enables SSH (without it the lines below do nothing)
+ip ssh server                       ! enables SSH (without it the other "ip ssh" lines do nothing)
 ip ssh port 2222                    ! default 22
 ip ssh listen-address 10.0.0.1      ! repeatable; default all addresses
 ip ssh authentication-retries 3     ! 1-6
@@ -5095,7 +5266,11 @@ username admin ssh public-key ssh-ed25519 AAAA... comment
 
 `show ip ssh` shows the state. At least one user is required. The accounts are members of
 the group `bgprouter`, which is what lets their CLI use the daemon's API socket. Root cannot log in over SSH;
-`no ip ssh server` stops the service and removes the accounts bgprouter created. The
+`no ip ssh server` stops the service and removes the accounts bgprouter created. The users
+stay in the configuration (JSON: `ssh_users`), and users may be typed before `ip ssh server`:
+nobody can log in with them until the server is there. A user that is not valid (no secret or
+key, a bad name or key, a parser view that does not exist, a secret that is too short) is not
+kept without the server; `configure terminal` warns, and the log says so when a file is loaded. The
 existing `username NAME secret PASSWORD` (no `ssh`) is the web UI login and is unchanged.
 
 `ip ssh server vrf NAME` runs sshd only in a VRF (the management VRF): it listens on that
@@ -5151,6 +5326,7 @@ aaa authorization exec default group TACS if-authenticated
 aaa authorization commands 15 default group TACS none
 aaa accounting exec default start-stop group RADS
 aaa accounting commands 15 default stop-only group TACS
+aaa accounting network VPN start-stop group RADS     ! VPN clients, see "VPN clients"
 aaa local authentication attempts max-fail 5
 ip http authentication aaa [login-authentication LIST | exec-authorization LIST]
 line vty 0 4
@@ -5259,6 +5435,7 @@ interface eth2
 ```
 
 Port access control ([dot1x.md](dot1x.md)): `dot1x system-auth-control`, `dot1x critical eapol`,
+`dot1x guest-vlan supplicant`, `authentication critical recovery delay MS`,
 `aaa authentication dot1x default group G`, `aaa authorization network default group G`,
 `aaa accounting dot1x default start-stop|stop-only group G`,
 `aaa accounting update [newinfo] [periodic MINUTES]`, and
@@ -5274,9 +5451,15 @@ Port access control ([dot1x.md](dot1x.md)): `dot1x system-auth-control`, `dot1x 
 `authentication event fail [retry N] action authorize vlan ID|next-method`,
 `authentication event no-response action authorize vlan ID`,
 `authentication event server dead action authorize [vlan ID|voice]`,
+`authentication event server dead action reinitialize vlan ID`,
 `authentication event server alive action reinitialize`, `mab`, `dot1x pae authenticator`,
 `dot1x timeout tx-period|quiet-period|supp-timeout|server-timeout SECONDS`, `dot1x max-req N`,
-`dot1x max-reauth-req N`. Phones use [`switchport voice vlan`](switching.md#voice-vlan):
+`dot1x max-reauth-req N`. The router can also
+[log in at its switch itself](dot1x.md#the-router-logs-in-itself): `dot1x credentials NAME` with
+`username`, `password` and `anonymous-id`, `eap profile NAME` with `method tls|peap`,
+`pki-trustpoint` and `server-name`; on the interface `dot1x pae supplicant`,
+`dot1x credentials NAME`, `dot1x supplicant eap profile NAME`,
+`dot1x timeout start-period|held-period|auth-period SECONDS` and `dot1x max-start N`. Phones use [`switchport voice vlan`](switching.md#voice-vlan):
 
 ```
 aaa new-model

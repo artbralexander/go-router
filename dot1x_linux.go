@@ -264,6 +264,8 @@ func (k *dot1xKernel) LoadACLs(script string) error {
 	return applyFirewall(script)
 }
 
+func (k *dot1xKernel) OwnLists(hosts [2][]string) error { return dot1xOwn.set(hosts) }
+
 func (k *dot1xKernel) Close() {
 	for _, fd := range append(k.fds[:], k.prog[:]...) {
 		if fd >= 0 {

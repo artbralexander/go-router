@@ -270,15 +270,14 @@ func (c *Config) validateRoles() error {
 			c.Users[i].Privilege = 0
 		}
 	}
-	if c.SSH != nil {
-		for i := range c.SSH.Users {
-			u := &c.SSH.Users[i]
-			if err := need("username "+u.Name+" ssh", u.View); err != nil {
-				return err
-			}
-			if u.View != "" {
-				u.Privilege = 0
-			}
+	ssh := c.sshUsers()
+	for i := range ssh {
+		u := &ssh[i]
+		if err := need("username "+u.Name+" ssh", u.View); err != nil {
+			return err
+		}
+		if u.View != "" {
+			u.Privilege = 0
 		}
 	}
 	return nil
@@ -398,7 +397,7 @@ func alwaysAllowed(t []roleTok) bool {
 	case "exit", "quit", "logout", "enable", "disable":
 		return true
 	case "show":
-		return len(t) == 2 && t[1].word == "privilege" || len(t) >= 2 && len(t) <= 3 && t[1].word == "parser"
+		return len(t) == 2 && t[1].word == "privilege" || len(t) == 3 && t[1].word == "parser" && t[2].word == "view"
 	}
 	return false
 }

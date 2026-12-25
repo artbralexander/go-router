@@ -93,6 +93,9 @@ type IKEProfile struct {
 	AuthorKind      string `json:"aaa_authorization_group,omitempty"` // eap, cert, psk
 	AuthorPolicy    string `json:"authorization_policy,omitempty"`
 	VirtualTemplate int    `json:"virtual_template,omitempty"`
+	AuthorUser      string `json:"aaa_authorization_user,omitempty"` // eap, cert, psk (vpn_user.go)
+	AcctKind        string `json:"aaa_accounting_kind,omitempty"`
+	AcctList        string `json:"aaa_accounting,omitempty"` // aaa accounting network list
 }
 
 type TransformSet struct {
@@ -353,7 +356,7 @@ func ipsecConn(c *Config, ic InterfaceConf, ifID uint32) (ikeConnConf, error) {
 	}
 	var err error
 	template := isVTemplate(ic.Name)
-	if out.Remote, err = netip.ParseAddr(g.Destination); err != nil && !g.mode().multipoint && !template {
+	if out.Remote, err = netip.ParseAddr(g.Destination); err != nil && !g.mode().multipoint && !template && (g.Mode != modeL2TPUDP || g.Destination != "") {
 		return out, errors.New("an IPsec tunnel needs an address as tunnel destination, not a host name")
 	}
 	for _, s := range ic.Addresses {
@@ -573,7 +576,7 @@ func ipsecConns(c *Config) ([]ikeConnConf, error) {
 	ids := ipsecIfIDs(c)
 	var out []ikeConnConf
 	profile := map[string]string{}
-	for _, ic := range c.Interfaces {
+	for _, ic := range c.protectedIfaces() {
 		if !ic.GRE.protected() {
 			continue
 		}
@@ -618,7 +621,7 @@ func validateIPsec(c *Config) error {
 	c.IPsec.sortMaps()
 	type path struct{ vrf, src, dst string }
 	seen := map[path]InterfaceConf{}
-	for _, ic := range c.Interfaces {
+	for _, ic := range c.protectedIfaces() {
 		g := ic.GRE
 		if g == nil {
 			continue
@@ -626,7 +629,7 @@ func validateIPsec(c *Config) error {
 		if !g.protected() {
 			continue
 		}
-		if g.greProtected() {
+		if g.greProtected() && g.Mode != modeL2TPUDP {
 			if err := validateGREProtection(c, ic); err != nil {
 				return err
 			}
@@ -651,7 +654,7 @@ func validateIPsec(c *Config) error {
 		}
 		id := path{g.VRF, src, g.Destination}
 		if o, ok := seen[id]; ok {
-			if !g.greProtected() || !o.GRE.greProtected() {
+			if !g.greProtected() || !o.GRE.greProtected() || (g.Mode == modeL2TPUDP) != (o.GRE.Mode == modeL2TPUDP) {
 				return fmt.Errorf("interfaces %s and %s are IPsec tunnels between the same addresses", o.Name, ic.Name)
 			}
 			if !g.ProtectionShared || !o.GRE.ProtectionShared || g.Protection != o.GRE.Protection {
@@ -862,7 +865,7 @@ func ipsecWarnings(c *Config) []string {
 			}
 		}
 	}
-	return append(out, c.IPsec.cryptoMapWarnings()...)
+	return append(append(out, warnUserAccess(c)...), c.IPsec.cryptoMapWarnings()...)
 }
 
 // ipsecSourceIface says whether a tunnel source names an interface of the configuration

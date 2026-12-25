@@ -852,6 +852,13 @@ func pkiStatus(c *Config, keys *keyStore, now time.Time) []PKITrustPointStatus {
 				}
 			}
 		}
+		if c.Supplicant != nil {
+			for _, p := range c.Supplicant.Profiles {
+				if p.TrustPoint == tp.Name {
+					st.UsedBy = append(st.UsedBy, "eap profile "+p.Name)
+				}
+			}
+		}
 		if c.usesTelemetryProfile(tp.Name) {
 			st.UsedBy = append(st.UsedBy, "telemetry")
 		}

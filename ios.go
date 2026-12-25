@@ -79,7 +79,7 @@ type iosB struct {
 	pdLAN     []PDLANConf
 
 	nameServers []string
-	sshOn       bool      // "ip ssh server" present: SSH settings without it are ignored
+	sshOn       bool      // "ip ssh server" present: without it only the users are kept
 	dnsb        *dnsBuild // DNS and dynamic DNS lines (ios_dns.go)
 
 	vlan    int // current "vlan N"
@@ -104,6 +104,7 @@ type iosB struct {
 	pwClass   string // current "pseudowire-class"
 	l2vfi     string // current "l2vpn vfi context"
 	l2tpClass string // current "l2tp-class" (ios_l2tp.go)
+	vpdnName  string // current "vpdn-group" (vpdn.go)
 	bdomain   int    // current "bridge-domain"
 
 	fwst     fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
@@ -112,6 +113,7 @@ type iosB struct {
 	ha       iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
 	qosst    iosQoS       // QoS area: current class-map, policy-map, class (ios_qos.go)
 	kc       iosKC        // protocols area: current key chain and key (keychain.go)
+	supp     iosSupp      // 802.1X supplicant: current credentials and EAP profile (dot1x_supp_config.go)
 	ms       iosMS        // MACsec: current policy, key chain and key (macsec_config.go)
 	mon      iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
 	aaast    iosAAA       // AAA area: current server and server group (ios_aaa.go)
@@ -127,6 +129,7 @@ type iosB struct {
 	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
 	telID    int          // management: current telemetry subscription (ios_telemetry.go)
 	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
+	lispst   iosLISP      // router lisp: current block (ios_lisp.go)
 	v3       iosV3        // router ospfv3: current process and address family (ios_ospfv3.go)
 }
 
@@ -1831,6 +1834,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			})),
 	)
 	g[modeEVPN].with(evpnSegmentGlobals(), evpnRouterIDNode())
+	g[modeEVPN].with(duplicationNodes()...)
 	g[modeEVPNES] = evpnSegmentMode()
 	g[modeVNI] = kw("", "",
 		kw("route-target", "Route target",
@@ -1900,6 +1904,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addDNSGrammar(g)
 	addObjGroupGrammar(g) // firewall: object groups
 	g[modeVNI].with(evpnVNINodes()...)
+	g[modeVNI].with(staticMACNode())
 	g[modeIf].with(fabricInterfaceNode())
 	addAddrListGrammar(g) // firewall: address lists from URLs (ios_addrlist.go)
 	addIfaceGrammar(g)    // interfaces area (ios_iface.go)
@@ -1911,6 +1916,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	haGrammar(g)                                                                 // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
 	addCfgMgmtGrammar(g)                                                         // configuration management (ios_cfgmgmt.go)
 	addSystemGrammar(g)                                                          // system area: clock, NTP, logging, lines, banners (ios_system.go)
+	addMacroGrammar(g)                                                           // CLI macros (climacro.go)
 	addSystem2Grammar(g)                                                         // system area, wave B: watchdog, kron, password policy (ios_system2.go)
 	addPortSecGrammar(g)                                                         // layer 2: switchport port-security (ios_portsec.go)
 	addPVLANGrammar(g)                                                           // layer 2: private VLANs (pvlan.go)
@@ -1936,6 +1942,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addIPsecGrammar(g)                                                     // IPsec: crypto ikev2, crypto ipsec (ios_ipsec.go)
 	addRoleGrammar(g)                                                      // parser views, privilege levels (ios_roles.go)
 	addPPPServerGrammar(g)                                                 // PPPoE server: username password, ip local pool (pppoe_server.go)
+	addVPDNGrammar(g)                                                      // L2TP version 2: vpdn-group, PPP Virtual-Template (vpdn.go)
 
 	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
 	// services: sysctl (sysctl.go)
@@ -1952,11 +1959,13 @@ func buildIOSGrammar() map[string]*cliNode {
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
 	addDot1xGrammar(g)       // layer 2: port access control (ios_dot1x.go)
+	addSupplicantGrammar(g)  // the router logs in itself (dot1x_supp_config.go)
 	addMACsecGrammar(g)      // MACsec, after the key chains (macsec_config.go)
 	addLANGuardGrammar(g)    // layer 2: DHCP snooping, ARP inspection, IPv6 guards (ios_languard.go)
 	bgpAFOptionsGrammar(g)   // bgp_afopts.go
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
+	addLISPGrammar(g)        // router lisp (ios_lisp.go)
 	addOSPFv3Grammar(g)      // router ospfv3 and interface ospfv3, after every ipv6 router ospf command (ios_ospfv3.go)
 	addOSPFv3Redist(g)       // redistribute ospfv3 N, after every option of redistribute ospf6 (ospfv3_redist.go)
 	return g
@@ -2077,12 +2086,14 @@ func parseCfgTree(text string) []*cfgLine {
 		list   *[]*cfgLine
 	}
 	stack := []frame{{-1, &root}}
-	for i, raw := range strings.Split(strings.ReplaceAll(text, "\r", ""), "\n") {
+	lines := strings.Split(strings.ReplaceAll(text, "\r", ""), "\n")
+	for i := 0; i < len(lines); i++ {
+		raw := lines[i]
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" || strings.HasPrefix(trimmed, "!") || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if trimmed == "end" || trimmed == "exit" || trimmed == "exit-address-family" || trimmed == "exit-vni" || trimmed == "exit-peer-session" || trimmed == "exit-peer-policy" {
+		if trimmed == "end" || trimmed == "exit" || trimmed == "exit-address-family" || trimmed == "exit-vni" || trimmed == "exit-peer-session" || trimmed == "exit-peer-policy" || isLISPExitLine(trimmed) {
 			continue
 		}
 		indent := len(raw) - len(strings.TrimLeft(raw, " \t"))
@@ -2092,6 +2103,15 @@ func parseCfgTree(text string) []*cfgLine {
 		l := &cfgLine{text: trimmed, lineNo: i + 1}
 		top := stack[len(stack)-1]
 		*top.list = append(*top.list, l)
+		if len(stack) == 1 && strings.HasPrefix(trimmed, macroHead) { // its lines are text (climacro.go)
+			body, n := macroBlock(lines[i+1:], indent)
+			for _, t := range body {
+				l.children = append(l.children, &cfgLine{text: t, lineNo: i + 1})
+			}
+			l.children = append(l.children, &cfgLine{text: macroEnd, lineNo: i + 1})
+			i += n
+			continue
+		}
 		stack = append(stack, frame{indent, &l.children})
 	}
 	return root
@@ -2180,6 +2200,10 @@ func iosToConfig(text string) (*Config, error) {
 			}
 			if err := n.apply(b, canon); err != nil {
 				return &iosError{l.lineNo, l.text, err.Error()}
+			}
+			if n.mode == modeMacro {
+				b.macroLines(l.children) // climacro.go
+				continue
 			}
 			if len(l.children) > 0 {
 				if n.mode == "" {
@@ -2270,7 +2294,7 @@ func (b *iosB) finish() error {
 		sort.SliceStable(c.L2.Ports, func(i, j int) bool { return ifaceLess(c.L2.Ports[i].Name, c.L2.Ports[j].Name) })
 	}
 	if !b.sshOn {
-		c.SSH = nil // the other ssh lines are accepted and do nothing: docs/configuration.md
+		b.idleSSHUsers() // ssh_users.go
 	}
 	if err := b.finishDNS(); err != nil {
 		return err
@@ -2392,17 +2416,18 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if s.NoPassword {
 			w(0, "no ip ssh password-authentication")
 		}
-		for _, u := range s.Users {
-			if u.Secret != "" {
-				w(0, "username %s ssh secret %s", u.Name, u.Secret)
-			}
-			for _, k := range u.Keys {
-				w(0, "username %s ssh public-key %s", u.Name, k)
-			}
+	}
+	for _, u := range c.sshUsers() {
+		if u.Secret != "" {
+			w(0, "username %s ssh secret %s", u.Name, u.Secret)
+		}
+		for _, k := range u.Keys {
+			w(0, "username %s ssh public-key %s", u.Name, k)
 		}
 	}
 	renderSystem(w, c)  // system area (ios_system.go)
 	renderSystem2(w, c) // system area, wave B (ios_system2.go)
+	renderMacros(w, c)  // CLI macros (climacro.go)
 	renderEEM(w, c)     // monitoring: event manager applets (ios_eem.go)
 	renderAAA(w, c)     // AAA area (ios_aaa.go)
 	sep()
@@ -2424,7 +2449,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)
 	for _, p := range c.PPPoE {
 		if p.Role == "server" {
-			w(0, "%s", p.serverLine())
+			if p.VPDNGroup == "" { // else there is nothing on it (vpdn.go)
+				w(0, "%s", p.serverLine())
+			}
 			for _, l := range p.serverOptionLines() { // pppoe_server.go
 				w(0, "%s", l)
 			}
@@ -2468,6 +2495,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				add(ic.Name, line)
 			}
 		}
+		for _, line := range ic.PPP.lines() { // vpdn.go
+			add(ic.Name, line)
+		}
 		if ic.WireGuard != nil {
 			for _, line := range ic.WireGuard.lines() {
 				add(ic.Name, line)
@@ -2487,6 +2517,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 		if ic.Description != "" {
 			add(ic.Name, "description "+ic.Description)
+		}
+		if ic.MacroDescription != "" {
+			add(ic.Name, "macro description "+ic.MacroDescription) // climacro.go
 		}
 		if ic.MTU != 0 {
 			add(ic.Name, fmt.Sprintf("mtu %d", ic.MTU))
@@ -2767,6 +2800,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	dhcpInterfaceLines(c.DHCPRelay, add)
 	portSecInterfaceLines(c, add)     // layer 2: port security (ios_portsec.go)
 	dot1xInterfaceLines(c.Dot1x, add) // layer 2: port access control (ios_dot1x.go)
+	supplicantInterfaceLines(c.Supplicant, add)
 	macsecInterfaceLines(c.MACsec, add)
 	stormInterfaceLines(c, add)
 	cdpInterfaceLines(c, add)
@@ -2777,6 +2811,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 	}
 	renderDot1x(w, sep, c.Dot1x)
+	renderSupplicant(c.Supplicant, w, sep)
 	guardInterfaceLines(c.LANGuard, add)
 	renderLANGuard(w, sep, c.LANGuard) // ios_languard.go
 	for _, l := range dnsInterfaceLines(c) {
@@ -3098,6 +3133,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 	}
 	renderOSPFv3(w, sep, c.OSPFv3) // ios_ospfv3.go
+	renderLISP(w, sep, c.LISP)     // ios_lisp.go
 	for _, in := range c.igpInstances() {
 		if o := in.OSPF; o != nil {
 			w(0, "%s", in.routerLine("router ospf"))
@@ -3259,6 +3295,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			for _, p := range v.Ports {
 				w(2, "member interface %s", ifLabel(p.Name, p.Address))
 			}
+			for _, l := range staticMACLines(v) { // evpn_mobility.go
+				w(2, "%s", l)
+			}
 		}
 		sep()
 		renderEVPNSegments(w, sep, e)
@@ -3353,6 +3392,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderPKI(c, w, sep)                 // PKI (ios_pki.go)
 	renderIPsec(c.IPsec, w, sep)         // IPsec (ios_ipsec.go)
 	renderPPPServer(c, w, sep)           // PPPoE server: users and pools (pppoe_server.go)
+	renderVPDN(c.VPDN, w, sep)           // L2TP version 2 (vpdn.go)
 	w(0, "end")
 	return b.String()
 }

@@ -236,8 +236,9 @@ func (r *Router) haUnits(old, target *Config, add func(*unit) *unit) {
 				VRF     string
 				Exclude []string
 				Tables  []VRFConfig
+				Main    uint32
 			}
-			return spec{c.MultiWAN, c.mwanVRF(), mwanExclude(c), c.VRFs}
+			return spec{c.MultiWAN, c.mwanVRF(), mwanExclude(c), c.VRFs, pbrVRFTable(c, c.mwanVRF())}
 		},
 		start: func(c *Config) error {
 			m := newMWANManager(newMWANBackend())

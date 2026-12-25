@@ -342,6 +342,8 @@ type mhBridge struct {
 	known  map[string]bool
 	links  map[string]bool
 	noNH   bool
+	static map[string]string // MAC -> port (evpn_mobility_test.go)
+	up     map[string]bool   // carriers
 
 	blocked   map[string]bool
 	announced []string
@@ -366,10 +368,12 @@ func (d *mhBridge) LocalFDB(v *evpnVNI) (out []localMAC, _ error) {
 	return out, nil
 }
 func (d *mhBridge) AddRemoteMAC(v *evpnVNI, m net.HardwareAddr, a netip.Addr) error {
+	d.free(m)
 	delete(d.table[v.vni], m.String())
 	return d.fakeDP.AddRemoteMAC(v, m, a)
 }
 func (d *mhBridge) AddSegmentMAC(v *evpnVNI, port string, m net.HardwareAddr) error {
+	d.free(m)
 	d.table[v.vni][m.String()] = localMAC{MAC: m, Port: port, Ext: true}
 	d.born[m.String()] = d.now()
 	return nil
@@ -395,6 +399,7 @@ func (d *mhBridge) DelGroup(id uint32) error {
 	return nil
 }
 func (d *mhBridge) AddGroupMAC(v *evpnVNI, m net.HardwareAddr, id uint32) error {
+	d.free(m)
 	if d.groups[id] == nil {
 		panic("entry with a group that does not exist")
 	}
@@ -476,7 +481,7 @@ func newMHRig(t *testing.T, vteps []string, on map[string]mhSegPlan) *mhRig {
 		b, _, _ := policyBGP(t, nil, NeighborConfig{})
 		n := &mhNode{up: map[string]bool{"po1": true, "s1": true}, seen: map[string]map[nlri]string{}}
 		n.dp = &mhBridge{fakeDP: newFakeDP(), table: map[uint32]map[string]localMAC{mhVNI: {}}, born: map[string]time.Time{}, groups: map[uint32][]netip.Addr{},
-			byNH: map[string]uint32{}, known: map[string]bool{}, links: map[string]bool{}, now: now}
+			byNH: map[string]uint32{}, known: map[string]bool{}, links: map[string]bool{}, now: now, static: map[string]string{}, up: n.up}
 		e, err := newEVPN(&EVPNConfig{VTEP: a, VNIs: []EVPNVNIConf{{VNI: mhVNI, RouteTarget: "65000:10100", Ports: []IfaceRef{{Name: "po1"}, {Name: "s1"}}}}}, b, rigID(a), n.dp)
 		if err != nil {
 			t.Fatal(err)
@@ -583,6 +588,9 @@ func (r *mhRig) poll(d time.Duration) {
 // hear is a frame of a host arriving on a port.
 func (r *mhRig) hear(vtep, port, mac string) {
 	d := r.nodes[vtep].dp
+	if d.static[mac] != "" {
+		return // the bridge does not move it
+	}
 	if l, ok := d.table[mhVNI][mac]; !ok || l.Port != port {
 		d.table[mhVNI][mac] = localMAC{MAC: hwaddr(mac), Port: port}
 	}
@@ -610,6 +618,9 @@ func (r *mhRig) link(vtep, port string, up bool) {
 func (r *mhRig) where(vtep, mac string) string {
 	d := r.nodes[vtep].dp
 	var out []string
+	if p, ok := d.static[mac]; ok {
+		out = append(out, p+" (static)")
+	}
 	if l, ok := d.table[mhVNI][mac]; ok {
 		s := l.Port
 		if l.Ext {

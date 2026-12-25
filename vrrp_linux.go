@@ -36,7 +36,8 @@ func cleanVRRP() error {
 	return nil
 }
 
-func vrrpIP(args ...string) error {
+// vrrpIP runs ip. Tests replace it.
+var vrrpIP = func(args ...string) error {
 	out, err := execRunner(append([]string{"ip"}, args...)...)
 	if err != nil {
 		return fmt.Errorf("ip %s: %w %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
@@ -61,7 +62,8 @@ func vrrpServe(ctx context.Context, r *vrrpRun) error {
 	if err := r.hold(ctx); err != nil { // vrrp delay minimum|reload (vrrp_ha.go)
 		return err
 	}
-	if err := fhrpLinkCheck(dev, r.vrf, local); err != nil {
+	watch := &fhrpWatch{look: func() fhrpFacts { return fhrpLook(dev, r.vrf, local) }}
+	if err := watch.begin(); err != nil {
 		return err
 	}
 	etherType, offset := uint32(0x800), uint32(23)
@@ -179,7 +181,7 @@ func vrrpServe(ctx context.Context, r *vrrpRun) error {
 			} else {
 				a, ok = decodeVRRP4(buf[14:n], g.ID)
 			}
-			if ok && a.source != local && (g.v6() || primary4OK(dev, a.source)) {
+			if ok && a.source != local && (g.v6() || watch.onLink(a.source)) {
 				rcvd++
 				wasMaster := e.master
 				if e.receive(now, a) {
@@ -199,6 +201,7 @@ func vrrpServe(ctx context.Context, r *vrrpRun) error {
 			if err := l.claim(); err != nil {
 				return err
 			}
+			watch.took()
 		}
 		if send {
 			if err := advertise(e.prio); err != nil {
@@ -211,14 +214,14 @@ func vrrpServe(ctx context.Context, r *vrrpRun) error {
 		}
 		if !now.Before(check) {
 			check = now.Add(time.Second)
-			if err := fhrpLinkCheck(dev, r.vrf, local); err != nil {
+			if err := watch.check(); err != nil {
 				return err
 			}
-			if e.master && g.VirtualMAC {
-				cur, err := net.InterfaceByIndex(l.index)
-				if err != nil || cur.Name != l.name {
-					return fmt.Errorf("%s vanished", l.name)
-				}
+			if index, name := l.index, l.name; e.master && g.VirtualMAC && watch.lost(func() bool {
+				cur, err := net.InterfaceByIndex(index)
+				return err == nil && cur.Name == name
+			}) {
+				return fmt.Errorf("%s vanished", l.name)
 			}
 		}
 		state, master := "Backup", ""

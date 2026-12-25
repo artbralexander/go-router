@@ -51,6 +51,8 @@ type cfgSession struct {
 	source    string   // how its changes are recorded ("" = cli or commit; merge)
 	typed     []string // commit mode: lines entered since the last commit, to replay on a conflict
 	typedFrom cfgSnap  // where they were entered
+
+	macroDepth int // macros being applied (climacro.go)
 }
 
 // cfgSnap is a restorable editing state: the tree as text plus where in it we are.
@@ -87,7 +89,7 @@ func (s *cfgSession) restore(sn cfgSnap) {
 
 // pendingInput reports whether more lines are already waiting (a paste or a script).
 func (s *cfgSession) pendingInput() bool {
-	return !s.force && s.c.pending != nil && s.c.pending()
+	return s.macroDepth > 0 || !s.force && s.c.pending != nil && s.c.pending() // a macro is one change
 }
 
 func (s *cfgSession) mode() string { return s.modes[len(s.modes)-1] }
@@ -126,7 +128,8 @@ func (s *cfgSession) root() *cliNode {
 	if isAFMode(s.mode()) {
 		ch = append(ch, kw("exit-address-family", "Return to router configuration"))
 	}
-	switch s.mode() { // bgp_template.go
+	ch = append(ch, lispExitNodes(s.mode())...) // ios_lisp.go
+	switch s.mode() {                           // bgp_template.go
 	case modeBGPSessTmpl:
 		ch = append(ch, kw("exit-peer-session", "Exit from template configuration mode"))
 	case modeBGPPolTmpl:
@@ -180,10 +183,11 @@ func (c *cliCtx) configureAs(source string) error {
 			}
 			continue
 		}
-		if !c.aaaConfigLine(line) { // AAA area: command authorization (cli_aaa.go)
+		inMacro := s.mode() == modeMacro        // its lines are text: they are authorized when it is applied
+		if !inMacro && !c.aaaConfigLine(line) { // AAA area: command authorization (cli_aaa.go)
 			continue
 		}
-		if s.deferred {
+		if s.deferred && !inMacro {
 			if handled, done := s.commitCommand(line); handled {
 				if done {
 					return nil
@@ -208,6 +212,9 @@ func (c *cliCtx) configureAs(source string) error {
 // Hold incomplete virtual links until the operator supplies both endpoints
 // (GRE) or the source and identity (PPPoE), or leaves the block.
 func (s *cfgSession) incompleteInterface() bool {
+	if s.mode() == modeMacro {
+		return true // until "@"
+	}
 	if s.mode() == modeWGMesh {
 		// a key rotation is two lines that are only valid together
 		var key, cert bool
@@ -247,6 +254,17 @@ func (s *cfgSession) handle(line string) (bool, error) {
 	if line == "" || strings.HasPrefix(line, "!") {
 		return false, nil
 	}
+	if s.mode() == modeMacro {
+		over := strings.EqualFold(line, "end") // also Ctrl-Z and the end of the input
+		if over {
+			line = macroEnd
+		}
+		s.record(line)
+		s.macroInput(line)
+		s.after()
+		s.settle()
+		return over && s.leave(), nil
+	}
 	first, rest, _ := strings.Cut(line, " ")
 	rest = strings.TrimSpace(rest)
 	if isAFMode(s.mode()) && strings.EqualFold(first, "exit-address-family") {
@@ -254,6 +272,9 @@ func (s *cfgSession) handle(line string) (bool, error) {
 	}
 	if m := s.mode(); (m == modeBGPSessTmpl && strings.EqualFold(first, "exit-peer-session")) || (m == modeBGPPolTmpl && strings.EqualFold(first, "exit-peer-policy")) {
 		first = "exit" // bgp_template.go
+	}
+	if isLISPExit(s.mode(), first) { // ios_lisp.go
+		first = "exit"
 	}
 	word := ""
 	for _, w := range []string{"exit", "end", "do", "no"} {
@@ -294,17 +315,20 @@ func (s *cfgSession) handle(line string) (bool, error) {
 		return errors.Is(err, errExit), nil
 	case "no":
 		s.record(line)
-		notes := svcVRFNotes(s.tree)
+		notes := sessionNotes(s.tree)
 		s.negate(s.c.nameLine(rest))
-		s.svcVRFNote(notes)
+		s.sessionNote(notes)
 	case "default":
 		s.record(line)
 		s.setDefault(s.c.nameLine(rest))
 	default:
+		if s.macroCommand(line) {
+			break
+		}
 		s.record(line)
-		notes := svcVRFNotes(s.tree)
+		notes := sessionNotes(s.tree)
 		s.set(s.c.nameLine(line))
-		s.svcVRFNote(notes)
+		s.sessionNote(notes)
 	}
 	s.after()
 	s.settle()
@@ -650,6 +674,9 @@ func (s *cfgSession) set(line string) {
 	list := s.container()
 	root := iosGrammar()[s.mode()]
 	if n.mode != "" {
+		if n.mode == modeMacro { // typed again: the new lines replace the old ones
+			*list = slices.DeleteFunc(*list, func(l *cfgLine) bool { return l.text == text })
+		}
 		for _, l := range *list {
 			if l.text == text {
 				s.stack = append(s.stack, l)

@@ -14,7 +14,7 @@ import (
 // past the first length field; a valid message with a few bytes changed reaches the code
 // behind it.
 func wireSeeds(t testing.TB) map[string][][]byte {
-	a := &pathAttrs{NextHop: ip("10.0.0.1"), AIGP: 1000, HasAIGP: true, OTC: 65001, HasOTC: true, ASPath: []asSegment{{Type: 2, ASNs: []uint32{65001, 65002}}}, HasLocalPref: true, LocalPref: 100, HasMED: true, MED: 5}
+	a := &pathAttrs{NextHop: ip("10.0.0.1"), AIGP: 1000, HasAIGP: true, OTC: 65001, HasOTC: true, DPath: []byte{1, 0, 0, 0, 1, 0, 1, 70}, ASPath: []asSegment{{Type: 2, ASNs: []uint32{65001, 65002}}}, HasLocalPref: true, LocalPref: 100, HasMED: true, MED: 5}
 	v4, v6 := []netip.Prefix{pfx("10.1.0.0/16"), pfx("10.2.3.0/24")}, []nlri{prefixNLRI(pfx("2001:db8:1::/48")), prefixNLRI(pfx("2001:db8:2::/64"))}
 	a6 := *a
 	a6.NextHop = ip("2001:db8::1")
@@ -88,7 +88,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"radius":               {radius},
 		"eapol":                {eapolFrame{2, eapolEAP, eapPacket{eapResponse, 1, eapIdentity, []byte("user")}.encode()}.marshal()},
 		"mka":                  {mkaSeedPDU()},
-		"radius grant":         {dot1xSeedAccept()},
+		"radius grant":         {dot1xSeedAccept(), vpnSeedAccept()},
 		"tacacs+ authen reply": {encodeTacAuthenReply(tacAuthenReply{Status: tacAuthenGetPass, Msg: "Password: "})},
 		"tacacs+ author":       {encodeTacAuthorResponse(tacAuthorResponse{Status: tacAuthorPassAdd, Args: []string{"priv-lvl=15"}})},
 		"conntrack sync":       {cts[:len(cts)-ctsMACLen][len(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate})):]},
@@ -114,7 +114,9 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"icmp timestamp reply": {append([]byte{14, 0}, icmpTimestamp(1, 2, 3)[2:]...)},
 		"eap":                  {eapPacket{Code: eapResponse, ID: 1, Type: eapIdentity, Data: []byte("user")}.encode()},
 		"ikev2 cfg":            {{ikeCfgRequest, 0, 0, 0, 0, ikeCfgIP4, 0, 0, 0, ikeCfgIP4DNS, 0, 4, 10, 0, 0, 1}},
-		"l2tp":                 {l2tpSeedMsg().encodeSigned([]L2TPDigest{{Secret: "x"}}, nil), l2tpHiddenSeed(), (&l2tpMsg{Ver: 2, ID: 1}).addU16(avpMessageType, true, l2tpHello).encode()},
+		"lisp":                 lispSeeds(),
+		"l2tp": {l2tpSeedMsg().encodeSigned([]L2TPDigest{{Secret: "x"}}, nil), l2tpHiddenSeed(), (&l2tpMsg{Ver: 2, ID: 1}).addU16(avpMessageType, true, l2tpHello).encode(),
+			l2tp2Msg(l2tpSCCRQ).add(avpHostName, true, []byte("lac")).addU16(avpAssignedTunnel, true, 7).addU16(avpRecvWindow, true, 4).add(avpChallenge, true, l2tpRandom(16)).encode()},
 		"port mapping nat-pmp": {mustHex("00020000005013880000003c"), {0, 0}},
 		"port mapping pcp":     {append(pcpMapReq("10.0.0.5", "aaaaaaaaaaaa", 6, 80, 5000, 600), pcpOptPreferFailure, 0, 0, 0)},
 		"port mapping soap":    {soapReq(igdIPConn, "AddPortMapping", "NewExternalPort", "5000", "NewProtocol", "TCP")},
@@ -125,7 +127,10 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"map-e rules":          {appendDH6Opts(nil, []dh6Opt{{o6S46ContMAPE, s46MAPE("2001:db8:ffff::1", s46Rule(mapRule{V6: netip.MustParsePrefix("2001:db8::/40"), V4: netip.MustParsePrefix("192.0.2.0/24"), EA: 16, Offset: 6}, true))}})},
 		"map-t rules":          {appendDH6Opts(nil, []dh6Opt{{o6S46ContMAPT, s46MAPT("2001:db8:ff::/64", s46Rule(mapRule{V6: netip.MustParsePrefix("2001:db8::/40"), V4: netip.MustParsePrefix("192.0.2.0/24"), EA: 16, Offset: 6}, true))}})},
 		"6rd option":           {opt212(8, 32, "2001:db8::", "10.0.0.1")},
-		"eap mschapv2":         {append(append([]byte{mschapResponse, 1, 0, 58, 49}, make([]byte, 49)...), "user"...)},
+		"eap client": {eapPacket{Code: eapRequest, ID: 1, Type: eapPEAP, Data: []byte{0, 22, 3, 3, 0, 1, 0}}.encode(),
+			eapPacket{Code: eapRequest, ID: 2, Type: eapPEAP, Data: []byte{eapTLSLength | eapTLSMore, 0, 0, 1, 0, 22, 3, 3}}.encode()},
+		"eap client inside": {append([]byte{mschapChallenge, 1, 0, 21, 16}, make([]byte, 16)...), {0x80, 3, 0, 2, 0, 1}, []byte("\x04\x01\x00\x20E=691 R=1 C=00 V=3 M=no")},
+		"eap mschapv2":      {append(append([]byte{mschapResponse, 1, 0, 58, 49}, make([]byte, 49)...), "user"...)},
 	}
 }
 

@@ -337,14 +337,15 @@ func (p *l2pw) statusL2TP(s *L2VPNPWStatus) {
 // l2vpnSpec is what the "l2vpn" unit depends on: its section, and what it takes from the
 // interfaces and the host name.
 type l2vpnSpec struct {
-	L    *L2VPNConfig
-	Host string
-	VRF  map[string]string // of the local interfaces
-	MTU  map[string]int    // of the pw-ether interfaces
+	L     *L2VPNConfig
+	Host  string
+	VRF   map[string]string // of the local interfaces
+	MTU   map[string]int    // of the pw-ether interfaces
+	Homes *vppL2Homes       // what VPP has (vpp_l2_dp.go)
 }
 
 func l2vpnSpecOf(c *Config) l2vpnSpec {
-	s := l2vpnSpec{L: c.pseudowires(), VRF: map[string]string{}, MTU: map[string]int{}}
+	s := l2vpnSpec{L: c.pseudowires(), VRF: map[string]string{}, MTU: map[string]int{}, Homes: c.vppL2Homes()}
 	if c.L2VPN.usesL2TP() {
 		s.Host = c.Hostname
 	}

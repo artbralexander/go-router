@@ -43,6 +43,7 @@ func consistencyCorpus(t *testing.T) map[string]*Config {
 		"historyIOS":   historyIOS,                               // history graphs (history_test.go)
 		"bgpExtrasIOS": bgpExtrasIOS,                             // BGP options per address family (bgp_extras_test.go)
 		"dot1xIOS":     "router-id 192.0.2.254\n" + dot1xIOSText, // port access control (dot1x_config_test.go)
+		"vpnUsers":     vpnUserConfig,                            // attributes and accounting of VPN users (vpn_user_test.go)
 	} {
 		if cfg, err := parseIOS(text); err == nil {
 			out[name] = cfg
@@ -207,7 +208,8 @@ end
 // are lower case (IOS spells a few in capitals, which are listed).
 func TestGrammarHelpAndKeywords(t *testing.T) {
 	upper := map[string]bool{"Null0": true, "DDNS": true, "HTTP": true, "engineID": true,
-		"overThreshold": true, "xOfy": true, "trapOnly": true, "triggerOnly": true, "trapAndTrigger": true}
+		"overThreshold": true, "xOfy": true, "trapOnly": true, "triggerOnly": true, "trapAndTrigger": true,
+		"IPv4-interface": true, "IPv6-interface": true}
 	for el := range slaElements { // ip sla reaction-configuration ... react jitterAvg
 		upper[el] = true
 	}

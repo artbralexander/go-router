@@ -36,6 +36,8 @@ type vppClient interface {
 	WGPeers() ([]vppWGPeerState, error)
 	// L2FIB lists a bridge domain's MACs (EVPN: those VPP learned).
 	L2FIB(bd uint32) ([]vppL2FIBEntry, error)
+	// Neighbors lists the IPv4 and IPv6 neighbours on an interface.
+	Neighbors(sw uint32) ([]vppNeigh, error)
 	Close() error
 }
 
@@ -307,6 +309,28 @@ func (a *vppAPI) L2FIB(bd uint32) ([]vppL2FIBEntry, error) {
 		return err
 	})
 	return out, err
+}
+
+func (a *vppAPI) Neighbors(sw uint32) ([]vppNeigh, error) {
+	if a.ids[vppMsgNeighborDump] == 0 {
+		return nil, fmt.Errorf("VPP lacks message %s", vppMsgNeighborDump)
+	}
+	var out []vppNeigh
+	for _, v6 := range []bool{false, true} {
+		a.mu.Lock()
+		msg := vppNeighborDumpMsg(a.ids[vppMsgNeighborDump], a.client, a.next(), sw, v6)
+		a.mu.Unlock()
+		if err := a.dump(msg, vppMsgNeighborDetails, func(rest []byte) error {
+			n, err := vppParseNeighbor(rest)
+			if err == nil {
+				out = append(out, n)
+			}
+			return err
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (a *vppAPI) Close() error {

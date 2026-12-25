@@ -36,7 +36,7 @@ kernel.
 Use it to forward more packets per second than the kernel can on the same hardware, on
 NICs that DPDK supports. Every feature works with it, but some run at the kernel's speed:
 the firewall and NAT put every port in kernel mode, and PPPoE, VLAN subinterfaces,
-bridges, PIM and L2VPN pseudowires put their port in kernel mode ([parity](#parity-with-the-kernel-dataplane)).
+bridges and PIM put their port in kernel mode ([parity](#parity-with-the-kernel-dataplane)).
 A home router behind NAT therefore gains nothing. Leave it off when the kernel is fast
 enough: it adds a second dataplane to run and debug.
 
@@ -158,7 +158,8 @@ operation that needs one fails): `lcp_osi_proto_enable`, `lcp_itf_pair_add_del_v
 `wireguard_peer_add_v2`/`remove`, `wireguard_peers_v2_dump`; for EVPN,
 `vxlan_add_del_tunnel_v3`, `bridge_domain_add_del_v2`, `sw_interface_set_l2_bridge`,
 `l2fib_add_del`, `l2_fib_table_dump`, `l2_interface_feat_flags_set`, `bvi_create`,
-`bvi_delete`, `sw_interface_ip4_enable_disable`.
+`bvi_delete`, `sw_interface_ip4_enable_disable`; for [Ethernet over MPLS](#ethernet-over-mpls),
+`mpls_tunnel_add_del`, `l2fib_flush_int`, `ip_neighbor_dump`.
 
 VPP 26.10's `sw_interface_ip4_enable_disable` turns IPv4 on with `enable=0` (see
 [EVPN](#layer-3-vnis-type-5)).
@@ -262,6 +263,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | `ip conntrack exclude` alone, `tftp-server` | none | conntrack exclusions only matter where the kernel tracks: traffic VPP forwards is not tracked anyway, and traffic to the router (the TFTP server too) reaches the kernel through the mirror. Dynamic object groups (`add-to-group`) are used by access lists, which already put the ports in kernel mode; [address lists from URLs](firewall.md#address-lists-from-urls) likewise |
 | VLAN subinterface `PORT.N` or `vlan` | the parent port | VPP would not tag or untag for Linux's VLAN devices |
 | `switchport`, `bridge-group`, `channel-group` | that port | Linux bridges and bonds need the frames; port security and the [LAN guard](lan-guard.md) apply there unchanged |
+| `dot1x pae supplicant` | that port (reason `802.1X supplicant`) | the login uses packet sockets on the kernel's port ([dot1x.md](dot1x.md#the-router-logs-in-itself)) |
 | `authentication port-control auto` or `force-unauthorized` | that port, routed ones too (reason `port access control (802.1X, MAB)`) | the programs that open the port per MAC address are tc classifiers of the kernel, and the port must stay closed when the router is not running ([dot1x.md](dot1x.md)). With `auto` but neither `dot1x system-auth-control` nor `mab` nothing is closed, and VPP forwards |
 | `macsec` | that port, routed ones too (reason `MACsec`) | VPP has no MACsec plugin; the kernel encrypts, and `tc` classifiers lead the traffic through it ([macsec.md](macsec.md)) |
 | Port mirroring, storm control, `udld port`, an explicit `cdp enable` | sources and destinations of a session; the port | tc classifiers and packet sockets on the kernel's interface ([switching.md](switching.md)). `cdp run` alone moves no port: VPP's ports announce the router and hear nobody |
@@ -275,8 +277,8 @@ ports' modes and re-applies them to VPP, as a restart would.
 | BGP FlowSpec filtering (`flowspec interface`) | all | the filter is a tc classifier |
 | Flow export (`ip flow monitor`, `ipv6 flow monitor`) | the monitored port (the parent of a subinterface) | flow export reads the kernel's connection tracking (monitoring.md); VPP's flowprobe plugin is not used. SNMP and `/metrics` report VPP's own counters for VPP ports (`show interface` in VPP) |
 | `mpls ip` with a backend other than `vpp` | that port | the label table it uses is not VPP's |
-| L2VPN: an `xconnect` or a `bridge-domain` member, when an xconnect or VFI is configured | the attachment circuit's port (the parent of `PORT.N`) | pseudowires are eBPF programs on the kernel's devices, or the kernel's L2TPv3 sessions ([l2vpn.md](l2vpn.md)) |
-| EVPN over MPLS: a member of a `bridge-domain` with an `evpn-instance`, and the core interfaces | those ports | labels are put on and taken off by eBPF programs on the kernel's devices ([evpn-mpls.md](evpn-mpls.md#with-the-vpp-dataplane)) |
+| L2VPN and EVPN over MPLS: an `xconnect`, a `bridge-domain` member or the `member` of a `vpws context`, when VPP cannot forward that service | the attachment circuit's port (the parent of `PORT.N`) | the reason names what VPP lacks: L2TPv3 (the kernel's sessions carry it), `control-word`, an Ethernet segment, an anycast gateway, a subinterface ([Ethernet over MPLS](#ethernet-over-mpls)) |
+| LISP: an instance with an `eid-table` | the ports in the locator table and in the EID tables (reason `LISP (tunnels in the kernel)`) | the map cache is an eBPF map on kernel devices ([lisp.md](lisp.md#forwarding)); VPP's LISP plugin gives packets without a mapping only to its own control plane |
 | VRRP group (`vrrp N address-family ...`) | its interface | advertisements and virtual addresses use the kernel's interface ([vrrp.md](vrrp.md)) |
 | HSRP group (`standby N ...`) | its interface | the same: messages, virtual MAC and addresses use the kernel's interface ([hsrp.md](hsrp.md)) |
 | A further WAN DHCP client (multi-WAN) | its interface | the DHCP client runs on the kernel's interface |
@@ -285,7 +287,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | `service-policy input` or `output` | that port (reason `service-policy (QoS)`) | classification, policing and marking are nftables rules and the queues are the kernel's tc ([qos.md](qos.md)); VPP's policer is not programmed |
 | `control-plane` with `service-policy input` | nothing | VPP hands packets for the router to Linux, where the policy meets them; VPP's punt policer has one rate for all of them ([qos.md](qos.md#control-plane-policing)) |
 | A tunnel the kernel carries because of its mode (`gre ipv6`, `ipip`, `ipv6ip`, `ipv6`, `ethernet gre`, `gre multipoint`, `nat64 clat`, `ds-lite`, `map-e`, `nat64 map-t`, `ipv6ip 6rd`), `keepalive`, `ip nhrp`, a host name as `tunnel destination`, or `tcp adjust-mss`; a VXLAN or GENEVE interface (`interface vxlanN`, `geneveN`: the kernel bridges them, see [tunnels.md](tunnels.md#layer-2-tunnels)) | the port whose address is its `tunnel source` | VPP would take the tunnel's packets for itself, or drop them in its `gre` plugin |
-| L2VPN with an xconnect or VFI over MPLS | every `mpls ip` port | the pseudowire decapsulation runs on the kernel's core interfaces; VPP would drop the pseudowire labels it does not know |
+| L2VPN and EVPN over MPLS, when some core interface is not VPP's or the backend is not `vpp` | every core interface | VPP cannot take part of the labels: the kernel's programs decapsulate all of them |
 
 `shutdown` on a VPP port sets both VPP's interface and its Linux mirror administratively
 down. `mac-address`, `speed`, `duplex` and `no negotiation auto` are refused on a VPP
@@ -440,7 +442,8 @@ session.
 
 The PPPoE server's users, `ip local pool`, authentication, timeouts and session limits
 work the same under VPP: they are pppd and pppoe-server settings on that kernel-mode
-port. [PKI](pki.md) trustpoints are control plane only (the web UI's HTTPS and TLS
+port. [L2TP version 2](l2tp.md#firewall-nat-and-vpp) needs no kernel-mode port: its packets are addressed to the
+router, and the users' addresses are written to VPP through the door. [PKI](pki.md) trustpoints are control plane only (the web UI's HTTPS and TLS
 syslog are the router's own connections) and need nothing from the dataplane.
 
 ### Restarts
@@ -557,6 +560,51 @@ writes each label to the kernel first and then to VPP, and removes it from VPP f
   hop is not through a VPP-forwarded port. This needs `CONFIG_MPLS_ROUTING`.
 - A label whose door changes later keeps its old entry until the label itself changes.
 
+## Ethernet over MPLS
+
+With `mpls forwarding backend vpp`, VPP forwards pseudowires and VPLS ([l2vpn.md](l2vpn.md)),
+EVPN over MPLS and EVPN-VPWS ([evpn-mpls.md](evpn-mpls.md#with-the-vpp-dataplane)). The
+code is in [vpp_l2.go](../vpp_l2.go) (what VPP should have, and the writer) and
+[vpp_l2_dp.go](../vpp_l2_dp.go) (which service runs where, and the dataplane that the protocol engines see).
+
+**In VPP or in the kernel** is decided per service, from the configuration alone (`vppL2Homes`):
+
+- All core interfaces must be ports that VPP forwards for, in the default VRF, with this
+  backend, and no VNI may have a number of 16700000 or more (the numbers of the bridge domains
+  below). Otherwise the kernel has all services and the core is in kernel mode.
+- A service that needs a control word, an Ethernet segment, an anycast gateway, a VLAN
+  subinterface or a port in kernel mode stays in the kernel. Only its attachment circuits
+  are in kernel mode for it. The core stays in VPP, whose entry for the service's label hands the packet, label
+  included, to the kernel through the main table's door. The kernel's decapsulation program is
+  attached to that mirror, and what it sends goes out through the mirror of the core port.
+
+**What VPP gets:**
+
+| Object | For |
+|---|---|
+| A layer 2 MPLS tunnel per PE and label (`mpls_tunnel_add_del`) | sending: its paths carry the transport labels and the service label. New paths are added before old ones are removed. VPP 26.10 knows a path by its next hop only: of two PEs behind the same next hop (an Ethernet segment, seen from a PE with one link into the core) the tunnel sends to the first, and a path whose labels change goes before it returns, which takes a moment in which that tunnel drops |
+| An entry in the MPLS FIB for the label at the end of the stack, with a path of type `INTERFACE_RX` | receiving: the frame goes on as if that interface had received it, without its control word if there is one |
+| Two tunnels per EVPN instance that are down | the interfaces that the unicast and the flood label name. They only receive: a tunnel that is down sends nothing |
+| Bridge domain 16700000 + the `bridge-domain` number | attachment circuits, the receiving tunnels and the tunnels that are flooded to; everything toward the core is in split-horizon group 1. Core interfaces of an EVPN instance do not learn, those of a VPLS do |
+| Bridge domain 16720000 + the port's place in `dataplane vpp` | a point-to-point service: two members, no learning |
+| Bridge domain 16730000 | the tunnels for known unicast, which MAC entries name. No frame gets into this domain itself |
+| Entries in the L2 FIB | MAC addresses behind other PEs. They are not static ones: VPP drops the frames of a host whose static entry names another interface, so a host could not move here |
+| A BVI with the mirror `l2bdN` | `interface BDIN` |
+
+A tunnel that has no path to its PE gets a path that drops. VPP crashes over a tunnel path without a
+label, so each path has one.
+
+**What VPP cannot do** (26.10): nothing puts a control word on (`POP_PW_CW` only takes it
+off); a second label below the service label cannot decide which ports get a frame (the split
+horizon of Ethernet segments), and there is no designated forwarder.
+
+**Counters** of received frames come from `show interface`, read at most once a second. VPP does not count
+what a layer 2 MPLS tunnel sends, so the show commands say `(not counted by VPP)` (the API: `tx_not_counted`).
+The counters of the attachment circuit and of the core port include those frames.
+
+**After a VPP restart** everything is written again from the wanted state. Hosts on VPP's
+ports are learned again when they send.
+
 ## EVPN
 
 When every EVPN VNI can run in VPP, VPP forwards EVPN: the VXLAN tunnels, one bridge
@@ -609,6 +657,8 @@ The vxlan plugin is loaded only when EVPN runs in VPP.
   gets a tunnel in the bridge domain, which floods to every member.
 - **Type-2 routes become static L2 FIB entries**, MAC to the tunnel of the route's VTEP.
   A tunnel exists for every VTEP that a type-2 or a type-3 route names.
+- **Static MACs** (`mac-address static`) are static L2 FIB entries on the access port, written once the
+  port is in the domain. VPP does not tell of a lost carrier: only `shutdown` withdraws them.
 - **Local learning comes from VPP.** VPP learns source MACs on the access ports. Every 2
   seconds EVPN reads the learned entries of each bridge domain (`l2_fib_table_dump`),
   in place of the kernel's FDB, and advertises them as type-2 routes, as it does with
@@ -695,6 +745,8 @@ there yet).
 
 ## Limits
 
+- **Ethernet over MPLS with a control word** or with an Ethernet segment runs at the kernel's
+  speed ([why](#ethernet-over-mpls)).
 - **What the kernel forwards runs at the kernel's speed**: kernel-mode ports, the door,
   PPPoE, EVPN when it cannot run in VPP, tunnels VPP does not carry. The door is one port's tap per table, which
   limits what VPP can hand the kernel to that tap's rate.
@@ -729,6 +781,8 @@ there yet).
 | `TestVPPFIBOnLinkLeak` | Subnets leaked on-link to another table, both ways and both families: lookups in the port's table, prefixes outside the port's subnets to the kernel, rewritten when the port's addresses change. |
 | `TestVPPUnits`, `TestVPPProcess*`, `TestVPPVhostCheck`, `TestVPPIfWants` | Unit dependencies; the child process: waiting for the mirrors, bringing them up at MTU 1500 on every start, restarts, failures at start; the `/dev/vhost-net` check; each port's table, addresses and MTU (default 1500). |
 | `TestVPPEVPNModes`, `TestVPPEVPNL2`, `TestVPPEVPNType5`, `TestVPPEVPNRemovedUnderPort`, `TestVPPEVPNFailure`, `TestVPPEVPNShowDataplane`, `TestVPPAPIEVPNMessages` | When EVPN runs in VPP and why not (VTEP not on a VPP port, an access port in kernel mode); the vxlan plugin; bridge domains, BVIs, tunnels and their mirrors created in stages; type-3 and type-2 routes driving tunnels, flooding and static MACs; learned MACs read back from VPP; type-5 routes via the BVI with the router-MAC neighbours; restart recovery; removal (also with a port still in the bridge domain); failures; `show dataplane`; the messages' layout. |
+| `TestVPPL2Homes`, `TestVPPL2Instance`, `TestVPPL2KernelBeside`, `TestVPPL2PathInKernelMode`, `TestVPPL2Refused`, `TestVPPL2Random`, `TestVPPL2Counters`, `TestVPPL2Heard`, `TestVPPL2PathSteps`, `TestVPPL2OtherLabels`, `TestVPPL2KernelKeepsMAC` | Ethernet over MPLS: which service VPP has and why not; an EVPN instance, point-to-point services and what is in VPP for them; make before break for paths; a host that moves; a service in the kernel beside one in VPP, and services changing place; a path through a kernel-mode port; refusals; random changes with VPP restarts, after which nothing is left over; the counters. |
+| `TestVPPL2Live` | The same objects written to a real VPP and read back (run by `lab/vpp/l2.sh`). |
 | `TestVPPLearnedAddress`, `TestLearnedAddressRestoreAndExpiry` | Addresses from a delegated or general prefix: given to VPP on a port it forwards, not on one in kernel mode, kept over a configuration change, there when the port moves to VPP, withdrawn; put back with the rest of their lifetimes after a VPP restart; expiry. |
 | `TestVPPAPILive` | The client against a real VPP (run by the lab): 100000 labelled routes written, dumped and read back, deleted; an MPLS entry; the rate against `vppctl`. |
 | `bash lab/vpp/verify.sh` | Real VPP 26.10, AF_PACKET ports, linux-nl not loaded, dual stack: mirrors and pairs, port addresses (IPv4 and IPv6) and a VRF port's table set over the API, OSPF and OSPFv3 with FRR through the punt path, the OSPF and OSPFv3 routes (link-local next hop) and IPv4 and IPv6 VRF static routes written to VPP, OSPFv3 for IPv4 with BIRD (its route in the kernel and in VPP, the peer's pings to it forwarded by VPP), IPv4 and IPv6 pings forwarded by VPP (VPP's counters, not the kernel's) in the default table and in the VRF, VRF isolation for both families, two rounds of 2000 IPv4 routes and one of 1000 IPv6 routes of churn, the traffic history recording a flow from VPP's counters (which the kernel does not see) and showing no spike after VPP restarts, recovery after `kill -9` of VPP (OSPF, OSPFv3, IPv4 and IPv6 forwarding in both tables, the route count matching the RIB), no router errors other than the forced restart, `TestVPPAPILive`. Parity: static `nexthop-vrf` route leaking between the main table and a VRF (IPv4 and IPv6, through VPP; also with the route removed and added again while its neighbour is unresolved, without a VPP crash), the router's own address in a leaked VRF subnet (both families), a host behind a kernel interface reached through the door (both families), a kernel-mode port carrying a VLAN subinterface, BFD with FRR (UDP punt), also single-hop and multihop in VRF `red`, a GRE tunnel (key, OSPF across it, TCP whose SYN-ACKs have IP ID 0) and a WireGuard tunnel to kernel peers, both encapsulating in VPP, and all of it again after VPP is killed. EVPN in VPP against FRR with kernel VXLAN (a second VTEP behind `vpp6`): the bridge domains, BVIs and tunnels (split horizon), L2 pings across VNI 10100 with VPP's tunnel counters moving both ways, MAC learning both ways (VPP learns the access host and the router advertises it; FRR's MAC is a static L2 FIB entry), no learning through the tunnel, IRB on the BVI's mirror (IPv4 and IPv6, local and across the VNI), type-5 in both directions between VRF `red` and FRR's VRF (IPv4 and IPv6, the remote router MAC as a neighbour on the BVI, VPP's counters moving and the kernel's L3VNI not), and all of it after VPP is killed. BGP unnumbered with FRR on a port without addresses, IPv4 and IPv6 forwarded by VPP, also after VPP is killed. A BGP backup path: the outage in VPP when BFD reports the neighbor, and `suppress-fib-pending`. TCP MD5 per VRF: a neighbor with one address in the main table and in VRF `red` with different keys, opened by FRR and by the router, another table's key and no key refused, and the sessions back after VPP is killed. Only VPP answers ARP for a port's address, and the ports keep their MACs across the restart. A failed check in the forwarding and restart parts prints the state at that moment (neighbour tables, port MACs, VPP's routes and errors, both ends' OSPF databases, the log; lines with `|`). A general prefix (6rd) and a delegated prefix (DHCPv6-PD from a second bgprouter) on a LAN port that VPP goes on forwarding, the router answering at that address, traffic into the prefix without the kernel, the address back after a VPP restart and gone with the client. `HOLD=1` keeps the lab up for debugging. About 270 checks, 20 minutes. |
@@ -736,6 +790,7 @@ there yet).
 | `bash lab/vpp/verify.sh lfa` | Fast reroute of OSPFv2, OSPFv3 and IS-IS on VPP, with the packets lost at a loss of link and at a failure only BFD notices, with and without it (`lab/fastreroute/inside.sh`, FRR neighbors) |
 | `bash lab/vpp/verify.sh map` | VPP's `map` plugin and 6rd as the **provider's** border relay for a router with the kernel dataplane (`lab/vpp/map.sh`): MAP-T, MAP-E and 6rd against an implementation that shares no code with bgprouter |
 | `bash lab/vpp/verify.sh services` | Router services on real VPP with real traffic (`lab/vpp/services.sh`), a second bgprouter (kernel dataplane) as VRRP peer: `show dataplane` naming VRRP and DHCP relay ports; VRRP master on a VPP port, the virtual address answering with the master's MAC, failover to the peer (MAC moves) and preemption back; a DHCPv4 lease through `ip helper-address` on a VPP port from a server behind another; the `line vty` access class on a VPP-forwarded port (one source permitted, one refused), then `ip ssh server vrf mgmt` live (SSH through a VPP port in VRF `mgmt`, the access class there too, none through the default VRF); VRF isolation in VPP both ways and in VPP's table, a port moved out of its VRF and back live; `firewall` input rules (TCP and ICMP to the router) on a VPP port that stays in VPP; an interface ACL added live (every port to the kernel, reason named), enforced, removed (ports back in VPP, the router reachable through the mirror again); NAT overload, a port forward and [port mapping](port-mapping.md) (NAT-PMP, discovery) added live and removed; multi-WAN refused with its message; configuration synchronisation with the kernel-dataplane peer in both directions ([ha.md](ha.md#configuration-synchronisation)), the VPP ports staying in VPP; ACME `http01` with Pebble behind two VPP ports, one of them in a VRF, with the input closed ([pki.md](pki.md#dataplanes)); L2TPv3 pseudowires from a kernel-mode port over a VPP-forwarded and over a kernel-mode core port, with full-size frames; one daemon PID throughout. About 5 minutes. |
+| `bash lab/vpp/verify.sh l2` | Ethernet over MPLS on real VPP (`lab/vpp/l2.sh`) against two bgprouter PEs on the kernel dataplane, with FRR as the P router (OSPF and LDP): EVPN with its `BDI`, EVPN-VPWS, an LDP xconnect and VPLS forwarded by VPP both ways (VPP's tunnel counters move, the kernel's mirrors do not); full-size frames; broadcasts that arrive once at each PE; MAC addresses and hosts that move; an instance with a control word forwarded by the kernel, which gets its labels from VPP; an instance that moves to the kernel and back; all of it after VPP is killed; nothing left after removal; `TestVPPL2Live`. Needs a kernel with MPLS, and is skipped without. About 6 minutes. |
 | `bash lab/vpp/parity.sh` | The main lab (`lab/verify.sh`, FRR for BGP, OSPF, OSPFv3, IS-IS, BFD, EVPN, VRFs, PIM) against go-router running `dataplane vpp`, every lab network an AF_PACKET port. |
 
 MPLS forwarding in VPP is checked against real VPP only at the API level (an entry

@@ -130,6 +130,11 @@ the route through the subscriber device with `ip -6 route show vrf blue`
 for VRF `blue` or `ip -6 route` for the global table. The PPPoE lab tests two
 subscribers and hosts on their LANs before and after a server reload.
 
+### Sessions for an L2TP server
+
+`pppoe server eth1 vpdn-group ISP` forwards the port's PPPoE sessions to an L2TP network
+server instead of ending them here, and the router can be such a server: [l2tp.md](l2tp.md).
+
 ## WAN uplink ([wan.go](../wan.go))
 
 - **DHCPv4 client** (`ip address dhcp [hostname NAME]`): the full RFC 2131 state machine

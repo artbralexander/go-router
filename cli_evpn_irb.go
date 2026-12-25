@@ -155,8 +155,11 @@ func (c *cliCtx) showEVPNDuplicates() error {
 			if n++; n == 1 {
 				fmt.Fprintln(w, "VNI\tAddress\tMoves\tState")
 			}
-			state := fmt.Sprintf("followed (a duplicate after %d moves in %s)", evpnMaxMoves, evpnMoveWindow)
-			if d.Frozen > 0 {
+			state := fmt.Sprintf("followed (a duplicate after more than %d moves in %s)", d.Limit, time.Duration(d.Window)*time.Second)
+			switch {
+			case d.Held:
+				state = "duplicate: not followed until cleared"
+			case d.Frozen > 0:
 				state = "duplicate: not followed for " + (time.Duration(d.Frozen) * time.Second).String()
 			}
 			fmt.Fprintf(w, "%d\t%s\t%d\t%s\n", v.VNI, d.Address, d.Moves, state)

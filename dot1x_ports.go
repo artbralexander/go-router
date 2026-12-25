@@ -180,14 +180,20 @@ func (d *dot1xRuntime) readCounters(s *dot1xSession) {
 // syncACLs loads the access lists of the authorized hosts when they changed.
 func (d *dot1xRuntime) syncACLs() error {
 	var hosts []dot1xACLHost
+	var own [2][]string
 	for _, p := range d.ports {
 		for _, s := range p.hosts {
-			if g := &s.grant; s.authz && p.idx != 0 && (g.Filter != "" || len(g.ACL4)+len(g.ACL6) > 0) {
+			if g := &s.grant; s.authz && p.idx != 0 && g.filtered() {
 				progs, err := dot1xACLProgs(d.cfg, *g)
 				if err != nil {
 					return err
 				}
 				hosts = append(hosts, dot1xACLHost{p.name, s.mac, progs})
+				for i := range progs {
+					if progs[i] != nil && p.conf.Open {
+						own[i] = append(own[i], dot1xOwnElement(p.name, s.mac))
+					}
+				}
 			}
 		}
 	}
@@ -196,14 +202,10 @@ func (d *dot1xRuntime) syncACLs() error {
 		groups = d.cfg.Firewall.objGroups()
 	}
 	script := dot1xACLScript(hosts, groups)
-	if script == d.acls || d.be == nil {
+	if d.be == nil {
 		return nil
 	}
-	if err := d.be.LoadACLs(script); err != nil {
-		return err
-	}
-	d.acls = script
-	return nil
+	return d.loadACLs(script, own)
 }
 
 // moveVLAN gives the port the VLAN of its hosts; 0 returns it to the configured one.
@@ -309,7 +311,7 @@ func (d *dot1xRuntime) configure(c *Config) error {
 	d.err = ""
 	for _, p := range d.ports {
 		for _, s := range d.sorted(p) {
-			if g := &s.grant; s.authz && (g.Filter != "" || len(g.ACL4)+len(g.ACL6) > 0) {
+			if g := &s.grant; s.authz && g.filtered() {
 				if _, err := dot1xACLProgs(c, *g); err != nil {
 					slog.Warn("dot1x: a host's access list is gone", "interface", p.name, "mac", s.macText(), "err", err)
 					d.end(s, radTermAdminReset)
@@ -465,6 +467,9 @@ func (d *dot1xRuntime) clearKernel() {
 	}
 	d.publish()
 	if d.be != nil {
+		if err := d.be.OwnLists([2][]string{}); err != nil {
+			slog.Warn("dot1x: access lists", "err", err)
+		}
 		if d.acls != "" {
 			if err := d.be.LoadACLs(""); err != nil {
 				slog.Warn("dot1x: access lists", "err", err)
@@ -472,7 +477,7 @@ func (d *dot1xRuntime) clearKernel() {
 		}
 		d.be.Close()
 	}
-	d.be, d.acls, d.fresh = nil, "", false
+	d.be, d.acls, d.own, d.fresh = nil, "", [2][]string{}, false
 	_ = os.Remove(d.file)
 }
 
@@ -1060,6 +1065,9 @@ func (d *dot1xRuntime) status() Dot1xStatus {
 				InPackets: s.count.InPackets, InBytes: s.count.InBytes, OutPackets: s.count.OutPackets, OutBytes: s.count.OutBytes}
 			if len(s.grant.ACL4)+len(s.grant.ACL6) > 0 {
 				x.ACL = "from the server"
+			}
+			if len(s.grant.DACL) > 0 {
+				x.ACL = chPrintable(strings.Join(s.grant.DACL, ", ")) + " (downloaded)"
 			}
 			switch {
 			case s.authz:

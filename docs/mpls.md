@@ -96,8 +96,8 @@ eligible", "denied by prefix-list ...", "not a host route", "no route ...").
 Labels come from the router's one label space ([label_alloc.go](../label_alloc.go)),
 shared with BGP, the VRFs and L2VPN, so a label is never given to two owners. LDP's
 labels are owner `ldp`; VPLS label blocks are owner `l2vpn`. LDP gives every label back
-when it stops. The labels of VRFs (`mpls label N`, default 1000 + position) are never
-given out by LDP.
+when it stops. The labels of VRFs (`mpls label N`, default 1000 and up, see
+[Table numbers](vrf-vpn.md#table-numbers)) are never given out by LDP.
 
 ## Protocol behaviour
 

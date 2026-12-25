@@ -106,7 +106,7 @@ const ctQuery = "family proto address source destination port sport dport zone n
 
 // apiParams explains the query parameters.
 var apiParams = map[string]string{
-	"session":        "Number of a NETCONF session (show netconf-yang sessions)",
+	"session":        "Number of a NETCONF session (show netconf-yang sessions), or local ID of an L2TP session in its tunnel",
 	"remote":         "Address of the peer",
 	"address":        "Address",
 	"af":             "Address family: ipv4 or ipv6; without it both",
@@ -197,6 +197,7 @@ var apiParams = map[string]string{
 	"trustpoint":     "Trustpoint name",
 	"type":           "DNS record type",
 	"unverified":     "1: also without a trusted signature",
+	"tunnel":         "Local tunnel ID",
 	"map":            "Name of a crypto map",
 	"peer":           "Address of an IPsec peer",
 	"user":           "User name",
@@ -318,6 +319,7 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/cli/help":           {Sum: "What ? shows in that CLI", Body: "json", In: CLIHostLine{}, Out: CLIHostHelp{}},
 	"POST /api/cli/complete":       {Sum: "What Tab does in that CLI", Body: "json", In: CLIHostLine{}, Out: CLIHostHelp{}},
 	"POST /api/cli/run":            {Sum: "Run CLI lines with the rights of the caller and return the output", Body: "json", In: CLIRun{}, Out: CLIRunResult{}},
+	"GET /api/macros":              {Sum: "CLI macros and where they were applied", Out: MacroStatus{}},
 	"GET /api/roles":               {Sum: "Parser views, privilege levels of commands, levels with an enable secret", Out: RolesStatus{}},
 
 	// interfaces and layer 2
@@ -425,6 +427,8 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/multi-wan":                     {Sum: "Multi-WAN uplinks", Out: MWANStatus{}},
 	"GET /api/ra":                            {Sum: "Router advertisements", Out: []RAStatus{}},
 	"GET /api/pppoe":                         {Sum: "PPPoE clients and kernel sessions", Out: []pppoeView{}},
+	"GET /api/vpdn":                          {Sum: "L2TP version 2: groups, tunnels and sessions", Out: VPDNStatus{}},
+	"POST /api/vpdn/clear":                   {Sum: "Close L2TP tunnels or sessions", Query: "all user tunnel session", Out: apiCleared{}},
 	"GET /api/pppoe/sessions":                {Sum: "PPPoE server sessions", Out: []PPPSession{}},
 	"POST /api/pppoe/sessions/clear":         {Sum: "Hang PPPoE sessions up", Query: "all device user", Out: apiCleared{}},
 	"GET /api/dns":                           {Sum: "DNS forwarder", Out: DNSStatus{}},
@@ -467,6 +471,12 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/nat/clear":                  {Sum: "Delete translations", Query: "all " + ctQuery, Out: ctClearResult{}},
 	"GET /api/nat/port-mapping":            {Sum: "Port mapping: interfaces, outside addresses, mappings and counters", Out: PortMapStatus{}},
 	"POST /api/nat/port-mapping/clear":     {Sum: "Delete port mappings and their connections", Query: "all host proto=tcp_or_udp port=Outside_port vrf", Out: ctClearResult{}},
+	"GET /api/lisp":                        {Sum: "LISP: settings, own prefixes, map servers, probed locators and counters", Out: LISPStatus{}},
+	"GET /api/lisp/map-cache":              {Sum: "LISP mappings of other sites, per instance and family", Out: []LISPCacheTable{}},
+	"GET /api/lisp/sites":                  {Sum: "Sites of the LISP map server and what they registered", Out: []LISPSiteStatus{}},
+	"POST /api/lisp/map-cache/clear":       {Sum: "Forget learned LISP mappings", Query: "instance=LISP_instance_ID family=ipv4_or_ipv6 prefix", Out: ctClearResult{}},
+	"POST /api/lisp/sites/clear":           {Sum: "Forget LISP registrations", Query: "site=LISP_site_name", Out: ctClearResult{}},
+	"POST /api/lisp/lig":                   {Sum: "Ask the LISP mapping system about an EID (local socket only)", Query: "eid=Address_to_ask_about self=1:_one_of_our_own_prefixes instance=LISP_instance_ID family=ipv4_or_ipv6 resolver=Map_resolver_to_ask", Out: LISPLigResult{}},
 	"GET /api/nat64/map":                   {Sum: "MAP-E and MAP-T: configured domains, and what each interface got from them", Out: mapReport{}},
 	"GET /api/nat/cgn":                     {Sum: "Carrier-grade NAT: pools, limits and log", Out: CGNStatus{}},
 	"GET /api/nat/port-blocks":             {Sum: "Which subscriber has which outside address and ports", Query: "inside global port vrf", Out: []CGNPortBlock{}},
@@ -486,6 +496,8 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/macsec":                      {Sum: "MACsec ports, their keys, key agreement sessions and counters", Out: MACsecReport{}},
 	"POST /api/macsec/clear":               {Sum: "Start the key agreement again", Query: "interface", Out: apiCleared{}},
 	"GET /api/dot1x":                       {Sum: "Port access control: 802.1X, MAB, sessions, dynamic authorization", Out: Dot1xStatus{}},
+	"GET /api/dot1x/supplicant":            {Sum: "The router's own 802.1X logins", Out: []SupplicantStatus{}},
+	"POST /api/dot1x/supplicant/restart":   {Sum: "Start the router's own 802.1X logins again", Query: "interface", Out: apiCleared{}},
 	"POST /api/dot1x/clear":                {Sum: "End port access control sessions and recover err-disabled ports", Query: "interface mac", Out: apiCleared{}},
 	"POST /api/dot1x/reauthenticate":       {Sum: "Authenticate hosts again", Query: "interface mac", Out: apiCleared{}},
 	"POST /api/lan-guard/clear":            {Sum: "Clear LAN guard bindings or counters", Query: "what! family address interface", Out: apiCleared{}},

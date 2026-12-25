@@ -64,7 +64,7 @@ func (p *PIM) syncProxy(now time.Time) {
 			if up.proxied[k] != nil {
 				continue
 			}
-			c, err := p.joinGroup(up.ifc, k.G, k.S)
+			c, err := p.joinLate(up.ifc, k.G, k.S)
 			if err != nil {
 				p.log.Warn("proxy: cannot join", "if", up.ifc.Name, "group", k.G, "err", err)
 				c = noProxyJoin{}
@@ -87,7 +87,7 @@ func (p *PIM) proxyStatus(i *pimIface, st *PIMIfaceStatus) {
 		if k.S.IsValid() {
 			s = fmt.Sprintf("(%s, %s)", k.S, k.G)
 		}
-		if c == (noProxyJoin{}) {
+		if m, ok := c.(*lateMember); c == (noProxyJoin{}) || ok && m.refused() {
 			s += " (refused by the kernel)"
 		}
 		st.Proxied = append(st.Proxied, s)

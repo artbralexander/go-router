@@ -68,7 +68,7 @@ func bindNATVRFs(c *Config) {
 	m := map[string]natVRF{}
 	for i := range c.VRFs {
 		v := &c.VRFs[i]
-		nv := natVRF{table: v.tableID(i)}
+		nv := natVRF{table: v.tableID()}
 		for _, n := range c.Firewall.LAN {
 			if c.vrfOf(n) == v.Name {
 				nv.inside = append(nv.inside, n)
@@ -249,7 +249,7 @@ func natVRFRuleArgs(verb string, table uint32) []string {
 func natVRFZones(c *Config) map[uint16]string {
 	m := map[uint16]string{}
 	for i := range c.VRFs {
-		if t := c.VRFs[i].tableID(i); t > 0 && t <= 0xffff {
+		if t := c.VRFs[i].tableID(); t > 0 && t <= 0xffff {
 			m[uint16(t)] = c.VRFs[i].Name
 		}
 	}

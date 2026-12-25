@@ -44,8 +44,9 @@ type Router struct {
 	bfd        *BFD
 	pims       pimRunning // multicast instances (pim_unit.go)
 	pppoe      []*pppoeWorker
-	portMap    *pmServer // NAT: port mapping, under svcMu (portmap_run.go)
-	pppWake    wakeSet   // wakes the PPPoE default routes on interface events (pppoe_route.go)
+	portMap    *pmServer   // NAT: port mapping, under svcMu (portmap_run.go)
+	lisp       *lispRunner // router lisp, under svcMu (lisp_run.go)
+	pppWake    wakeSet     // wakes the PPPoE default routes on interface events (pppoe_route.go)
 	lldp       *LLDP
 	tftp       atomic.Pointer[tftpServer]   // services: read-only TFTP server (tftp.go)
 	cliHandler atomic.Pointer[http.Handler] // what the API socket serves, for CLI sessions inside the daemon (cli_host.go)
@@ -140,6 +141,12 @@ func main() {
 			return
 		case "cli":
 			os.Exit(runCLI(os.Args[2:]))
+		case "pppoe-relay": // started by pppoe-server (vpdn_run.go)
+			if err := runPPPoERelay(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
 		case "api":
 			os.Exit(runAPITool(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 		}
@@ -153,6 +160,7 @@ func main() {
 	}
 	// console, buffer, syslog servers and the persistent file (syslog.go)
 	slog.SetDefault(slog.New(logs.handler(level)))
+	defer logs.flush(logExitWait)
 
 	rolledBack := false
 	cfgMgr(*cfgPath).checkUnconfirmed() // a confirmed commit on trial when the router stopped
@@ -168,7 +176,7 @@ func main() {
 			var err error
 			if cfg, err = loadStartup(*cfgPath); err != nil {
 				slog.Error("config", "err", err)
-				os.Exit(1)
+				logs.exit(1)
 			}
 		}
 		reload, err := run(cfg, *cfgPath, strict)
@@ -192,7 +200,7 @@ func main() {
 				}
 			}
 			slog.Error("fatal", "err", err)
-			os.Exit(1)
+			logs.exit(1)
 		}
 		if !reload {
 			return
@@ -353,6 +361,9 @@ loop:
 		}
 		r.igpGracefulStop(c, cfg.API, reload) // grace LSAs (igp_gr.go)
 		grKeep(c)
+		for _, m := range r.ribs() { // from here on nothing is written any more
+			m.flushFIB()
+		}
 		grExiting.Store(true)
 		if grConfigured(c) {
 			slog.Info("graceful stop: BGP routes stay in the kernel, sessions close without a NOTIFICATION")
@@ -367,6 +378,8 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	// a graceful restart: what the previous process left (bgp_grrestart.go)
 	grExiting.Store(false)
 	var gr *grRestart
+	// before anything looks at a VRF's table: the numbers of the previous process
+	vrfNums := cfg.numberVRFs(loadVRFNumbers(cfg.API, cfg))
 	if runtime.GOOS == "linux" && *cfg.InstallRoutes && cfg.BGP != nil {
 		marker := grTakeMarker(cfg.API)
 		_ = os.Remove(grFullStopPath(cfg.API)) // a stop request older than this start
@@ -392,13 +405,22 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 			slog.Warn("kernel route installation disabled", "err", err)
 		} else {
 			// the kernel first, then VPP for routes through its ports (vpp_fib.go)
-			fib = &vppTeeFIB{inner: f, dp: vppdp}
+			fib = &vppTeeFIB{inner: newLateFIB(f), dp: vppdp}
 		}
 	}
 	r := &Router{gr: gr, vppdp: vppdp, cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
 		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd(), labels: newLabelSpace(),
 		bgpLabelKick: make(chan struct{}, 1)}
+	r.st.vrfNums = vrfNums
+	saveVRFNumbers(cfg.API, vrfNums)
 	vppdp.mirrorAdded = r.vppMirrorAdded
+	r.l2share.open1 = func() (l2Dataplane, error) { // VPP next to the kernel (vpp_l2_dp.go)
+		k, err := newL2Dataplane()
+		if err != nil {
+			return nil, err
+		}
+		return newSplitL2DP(k, vppdp, func() [6]byte { return vppL2BVIMAC(r.config().routerID) }), nil
+	}
 	r.learned = newLearnedAddrs(vppdp)
 	var cancel context.CancelFunc
 	// not cancelled by the signal itself: a graceful stop still sends its grace LSAs
@@ -423,6 +445,9 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	if cfg.LANGuard == nil {
 		guardCleanupStale() // languard_linux.go
 	}
+	if cfg.LISP == nil || cfg.LISP.Shutdown {
+		lispCleanupStale() // lisp_dp_linux.go
+	}
 	tcCleanupStale(cfg) // mirroring, storm control, private VLANs, CDP and UDLD (tcprog_linux.go)
 	if runtime.GOOS == "linux" {
 		ipsecStartup(cfg) // SAs, tunnels and guard routes of an earlier run (ipsec_run.go)
@@ -443,6 +468,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	}
 	r.rec = newReconciler(r.units)
 	r.rec.check = r.checkStarted
+	r.rec.settle = r.flushFIBs
 	r.target = cfg
 	if _, err := r.rec.apply(nil, canonicalConfig(cfg)); err != nil {
 		cancel()
@@ -463,6 +489,17 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		r.stopIfMon = r.super.start(r.ctx, "interface-keeper", r.keepIfaces)
 	}
 	return r, nil
+}
+
+// flushFIBs waits until the kernel has every route the RIBs gave it (fib_late.go). It takes no
+// lock that a change of the configuration holds.
+func (r *Router) flushFIBs() {
+	r.mrib.flushFIB()
+	for _, v := range r.vrfs.list() {
+		if v.mrib != nil {
+			v.mrib.flushFIB()
+		}
+	}
 }
 
 func (r *Router) stop() {
@@ -523,6 +560,7 @@ func (r *Router) applyConfig(cfg *Config) (applyResult, error) {
 	old := r.config()
 	// compare both as their IOS text reads back, so that a default spelled out in one
 	// of them is not mistaken for a change
+	vrfNums := r.numberVRFs(cfg)
 	was, now := canonicalConfig(old), canonicalConfig(cfg)
 	r.target = now
 	r.mrib.SetConnected(vrfConnectedFilter(now))
@@ -535,6 +573,10 @@ func (r *Router) applyConfig(cfg *Config) (applyResult, error) {
 		r.target = was
 		r.mrib.SetConnected(vrfConnectedFilter(was))
 		return applyResult{changes}, err
+	}
+	if r.st != nil {
+		r.st.vrfNums = vrfNums
+		saveVRFNumbers(cfg.API, vrfNums)
 	}
 	r.cfgMu.Lock()
 	r.cfg = cfg
@@ -552,6 +594,7 @@ func (r *Router) planConfig(cfg *Config) []unitChange {
 	if r.rec == nil {
 		return nil
 	}
+	r.numberVRFs(cfg)
 	return r.rec.plan(canonicalConfig(cfg))
 }
 
@@ -790,6 +833,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerSystemAPI(mux) // system area: clock, NTP, logging, resources, reload schedule (system_unit.go)
 	registerMACsecAPI(mux)   // macsec.go
 	registerDot1xAPI(mux)    // layer 2: port access control (dot1x_unit.go)
+	registerSupplicantAPI(mux)
 	registerLANGuardAPI(mux) // layer 2: DHCP snooping, ARP inspection, IPv6 first hop security (languard.go)
 	registerPortSecAPI(mux)  // layer 2: port security (portsec.go)
 	registerErrDisableAPI(mux)
@@ -811,6 +855,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerCryptoMapAPI(mux) // crypto maps (cmap_run.go)
 	r.registerIPsecAPI(mux)     // IPsec: SAs and "clear crypto" (ipsec_run.go)
 	r.registerPPPServerAPI(mux) // PPPoE server sessions (pppoe_server.go)
+	r.registerVPDNAPI(mux)      // L2TP version 2 (vpdn_run.go)
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths
 		if r.bgp != nil && r.bgp.mesh != nil {
@@ -934,6 +979,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.ospfv3API(mux)      // router ospfv3: every instance, clear (cli_ospfv3.go)
 	r.dhcpAPI(mux)        // DHCP area: leases, pools, conflicts, statistics, relay, clear
 	r.fwAPI(mux, js)      // firewall (fw_api.go)
+	r.lispAPI(mux, js)    // router lisp (lisp_run.go)
 	r.portMapAPI(mux, js) // NAT: ip nat port-mapping (portmap_run.go)
 	r.tftpAPI(mux, js)    // services: tftp-server (tftp.go)
 	// services: sysctl (sysctl.go), ip forward-protocol (udp_forward.go)

@@ -379,6 +379,9 @@ func (b *BGP) Shutdown() {
 		p.mu.Unlock()
 	}
 	graceful := grExiting.Load() && b.cfg.GracefulRestart
+	if graceful {
+		b.grWithdrawDead(est)
+	}
 	for s := range est {
 		if graceful && s.grPeer {
 			s.close() // no NOTIFICATION: the helper keeps our routes (RFC 4724)
@@ -442,8 +445,8 @@ type Peer struct {
 	nh6      netip.Addr
 	kick     chan struct{}
 
+	bfdw       peerBFD // the neighbor's BFD sessions (bgp_bfd.go)
 	mu         sync.Mutex
-	bfdKeys    []bfdKey
 	state      string
 	sessions   map[*session]struct{}
 	est        *session
@@ -483,171 +486,12 @@ func (p *Peer) remoteAS() uint32 {
 	return p.learnedAS.Load()
 }
 
-// bfdReset is told of the neighbor's BFD state; Down resets the session.
-func (p *Peer) bfdReset(up bool) {
-	p.peerDead(!up) // bgp_pic.go
-	if up {
-		return
-	}
-	p.mu.Lock()
-	s := p.est
-	if s != nil {
-		s.bfdFailed.Store(true)
-	}
-	p.mu.Unlock()
-	if s != nil {
-		p.bgp.log.Warn("bfd down, resetting session", "peer", p.name())
-		// Do not block BFD receive while writing the Cease.
-		if s.done == nil {
-			s.conn.Close()
-			return
-		}
-		go s.abort(notif(6, 10))
-		time.AfterFunc(50*time.Millisecond, s.close)
-	}
-}
-
-// bfdWant lists the BFD sessions the neighbor needs now. They are in the neighbor's
-// VRF: a session with no interface names the VRF device (bfd_vrf.go).
-func (p *Peer) bfdWant() []bfdKey {
-	b := p.bgp.bfd
-	vrf := p.bgp.vrf
-	local, _ := sourceAddr(p.cfg.LocalAddress, p.addr)
-	// FRR uses multihop BFD with GTSM, even on a directly attached link.
-	multi := p.ibgp || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity > 0
-	if p.cfg.BFDMode != "" {
-		multi = p.cfg.BFDMode == "multi-hop"
-	}
-	if multi && !local.IsValid() && b.srcFor != nil {
-		local = b.srcFor(p.addr, vrf)
-	}
-	keys := []bfdKey{{p.addr, local, vrf, multi}}
-	if p.cfg.BFDMode != "" || p.ibgp || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity != 1 {
-		return keys
-	}
-	// IOS XE uses single-hop BFD for directly connected eBGP even with
-	// TTL security. Use the same key as OSPF so both clients share the
-	// discriminator. Only a session that reached Up can trigger a reset.
-	if !local.IsValid() && b.srcFor != nil {
-		local = b.srcFor(p.addr, vrf)
-	}
-	name := vrf
-	if local.IsValid() {
-		if n := interfaceOwning(local, vrf); n != "" {
-			name = n
-		}
-	}
-	return append(keys, bfdKey{p.addr, local, name, false})
-}
-
-// watchBFD registers the neighbor with BFD; a Down report resets the session.
-func (p *Peer) watchBFD() func() {
-	b := p.bgp.bfd
-	if b == nil || !p.cfg.BFD || p.unnum != nil { // an interface neighbor's: unnumBFD
-		return nil
-	}
-	keys := p.bfdWant()
-	if local, _ := sourceAddr(p.cfg.LocalAddress, p.addr); keys[0].multi && !local.IsValid() {
-		p.bgp.log.Warn("bfd multihop needs local-address; session uses the route's source", "peer", p.name())
-	}
-	return p.watchBFDKeys(b, keys)
-}
-
-// followBFD moves the BFD sessions of a neighbor that is not connected when its source
-// address or interface changed, for example because the interface returned with another
-// address. It returns what stops them, stop when nothing changed.
-func (p *Peer) followBFD(stop func()) func() {
-	b := p.bgp.bfd
-	if b == nil || !p.cfg.BFD || p.unnum != nil {
-		return stop
-	}
-	keys := p.bfdWant()
-	p.mu.Lock()
-	same := slices.Equal(keys, p.bfdKeys)
-	p.mu.Unlock()
-	if same || !keys[0].local.IsValid() && stop != nil {
-		return stop // an address that is missing for a while is no reason to move
-	}
-	next := p.watchBFDKeys(b, keys)
-	if stop != nil {
-		stop()
-	}
-	return next
-}
-
-func (p *Peer) watchBFDKeys(b *BFD, keys []bfdKey) func() {
-	var cancels []func()
-	for _, k := range keys {
-		cancels = append(cancels, b.Watch(k.peer, k.local, k.iface, k.multi, p.cfg.BFDProfile, p.bfdReset))
-	}
-	p.mu.Lock()
-	p.bfdKeys = keys
-	p.mu.Unlock()
-	return func() {
-		for _, c := range cancels {
-			c()
-		}
-	}
-}
-
-// Called with p.mu held. Query actual state, including sessions already
-// Up when BGP joined an existing BFD watcher.
-func (p *Peer) bfdReady() bool {
-	if !p.cfg.BFDStrict {
-		return true
-	}
-	for _, k := range p.bfdKeys {
-		if p.bgp.bfd.IsUp(k.peer, k.local, k.iface, k.multi) {
-			return true
-		}
-	}
-	return false
-}
-
-// Local strict mode also covers peers that predate capability 74.
-// Allow both speakers to exchange OPEN before waiting for BFD.
-func (s *session) waitBFD() error {
-	p := s.peer
-	if !p.cfg.BFDStrict {
-		return nil
-	}
-	wait := s.hold
-	if wait == 0 || wait > 30*time.Second {
-		wait = 30 * time.Second
-	}
-	timeout := time.NewTimer(wait)
-	defer timeout.Stop()
-	tick := time.NewTicker(20 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		p.mu.Lock()
-		ready := p.bfdReady()
-		p.mu.Unlock()
-		if ready {
-			return nil
-		}
-		select {
-		case <-s.done:
-			return net.ErrClosed
-		case <-timeout.C:
-			return s.fail(notif(6, 10))
-		case <-tick.C:
-		}
-	}
-}
-
 func (p *Peer) run(ctx context.Context) {
-	stopBFD := p.watchBFD()
-	defer func() {
-		if stopBFD != nil {
-			stopBFD()
-		}
-	}()
+	p.startBFD()
+	defer p.endBFD()
 	if p.unnum != nil {
 		go p.discover(ctx)
 	}
-	var bfd unnumBFD
-	defer bfd.stop()
 	p.bgp.pmu.RLock() // a live change may be writing the timers
 	retry := time.Duration(p.bgp.cfg.ConnectRetry) * time.Second
 	p.bgp.pmu.RUnlock()
@@ -662,13 +506,11 @@ func (p *Peer) run(ctx context.Context) {
 			p.state = "Active"
 		}
 		p.mu.Unlock()
-		if idle {
-			stopBFD = p.followBFD(stopBFD)
-		}
+		p.syncBFD()
 		target, device := p.addr, p.bgp.vrf
 		if p.unnum != nil {
 			var found bool
-			if target, device, found = p.unnumTarget(&bfd, idle); !found {
+			if target, device, found = p.unnumTarget(idle); !found {
 				idle = false // nobody to call yet; discovery kicks
 			}
 		}
@@ -1167,7 +1009,7 @@ func (s *session) fail(err error) error {
 func (s *session) run() error {
 	b := s.peer.bgp
 	s.setState("OpenSent")
-	open := &bgpOpenMsg{BFDStrict: s.peer.cfg.BFDStrict, ASN: b.openAS(s.peer), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families, AddPath: s.peer.addPathCaps()}
+	open := &bgpOpenMsg{BFDStrict: s.peer.bfdSettings().strict, ASN: b.openAS(s.peer), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families, AddPath: s.peer.addPathCaps()}
 	open.MDNS = b.mdns.Load().enabled(s.peer)
 	open.ExtNextHop = s.peer.cfg.ExtendedNextHop
 	meshCode := uint8(0)

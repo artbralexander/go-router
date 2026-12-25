@@ -31,6 +31,11 @@ type accessRig struct {
 	inbox map[netip.AddrPort][]ikePacket
 	limit time.Duration
 	slow  int // polls until the EAP server has its answer
+
+	// single users (vpn_user_test.go)
+	grants  map[string]vpnGrant // of the RADIUS server
+	records []vpnRecord
+	hosts   []accessRoute
 }
 
 type rigCerts struct{ key crypto.Signer }
@@ -50,6 +55,7 @@ type slowEAP struct {
 	eapSession
 	n, left int
 	limit   time.Duration
+	grants  map[string]vpnGrant
 }
 
 func (s *slowEAP) Step(b []byte) { s.left = s.n; s.eapSession.Step(b) }
@@ -60,6 +66,9 @@ func (s *slowEAP) Poll() (eapResult, bool) {
 	}
 	r, ok := s.eapSession.Poll()
 	r.Limit = s.limit
+	if g, is := s.grants[r.User]; is && r.OK {
+		r.Grant = &g
+	}
 	return r, ok
 }
 
@@ -97,9 +106,11 @@ func newAccessRig(t testing.TB, edit func(*ikeConnConf)) *accessRig {
 				m := newEAPLocal("vpn", func(u string) (string, bool) { p, ok := rigUsers[u]; return p, ok })
 				return []eapMethod{m}, nil
 			}, func(f func()) { f() }, func() {})
-			return &slowEAP{eapSession: c, n: r.slow, limit: r.limit}
+			return &slowEAP{eapSession: c, n: r.slow, limit: r.limit, grants: r.grants}
 		},
-		Log: slog.New(slog.NewTextHandler(r.log, nil))})
+		Account: func(x vpnRecord) { r.records = append(r.records, x) },
+		Hosts:   func(l []accessRoute) { r.hosts = l },
+		Log:     slog.New(slog.NewTextHandler(r.log, nil))})
 	r.e.certs = rigCerts{r.key}
 	r.configure(edit)
 	return r

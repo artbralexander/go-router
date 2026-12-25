@@ -32,6 +32,8 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show privilege` | `Current privilege level is N`: the level of this session, as the daemon sees it (local socket: the SSH user's level; 15 without one) |
 | `show parser view` | The [parser view](roles.md) of this session: `Current view is 'NAME'`, `root` without one |
 | `show parser view all` | Every view: superview or not, whether it has a secret, its users, its lines, and those that match no command of this release. Unrestricted sessions only |
+| `show parser macro`, `show parser macro brief`, `show parser macro name WORD` | The [CLI macros](macros.md): all with their lines, only the names, one |
+| `show parser macro description`, `show parser macro description interface WORD` | Which macros were applied to the router and to its interfaces |
 | `show ip vrf`, `show ip vrf detail` | The older IOS spelling of `show vrf` and `show vrf detail` |
 | `show vrf leaks`, `show vrf leaks WORD`, `show ip vrf leaks`, `show ip vrf leaks WORD` | Local route leaking between VRFs ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)): each direction (source, importing VRF, shared route targets, export and import map), then every leaked route of all importing VRFs or of VRF WORD: prefix, source VRF and protocol, next hop and interface in the source VRF, metric, tag, whether the importing VRF's BGP got it (`BGP yes`) and its AS path. `show ip route vrf X` marks leaked routes `V` with `(vrf SOURCE)` after the interface; `show bgp vrf X` writes their next hop as `NEXTHOP@SOURCE` and `show bgp vrf X PREFIX` says `Imported from vrf SOURCE` |
 | `show ntp associations` | NTP servers: state (`*` system peer, `+` candidate, `x` falseticker), ref ID, stratum, when, poll, reach, delay, offset, jitter |
@@ -135,8 +137,11 @@ from the `linux` shell:
 | `show dot1x interface WORD` | One port: mode, state, VLAN in effect, violations, timers |
 | `show dot1x interface WORD details` | The same with its hosts |
 | `show dot1x interface WORD statistics` | Its EAPOL counters |
+| `show dot1x supplicant` | The router's own logins at its switches: state, method, the server's certificate, why it failed ([dot1x.md](dot1x.md#the-router-logs-in-itself)) |
 | `show dot1x statistics` | The same as `show dot1x all statistics` |
 | `clear authentication sessions [interface WORD\|mac H.H.H]` | End sessions; except with `mac` this also brings back up ports that port access control err-disabled |
+| `dot1x supplicant restart` | The router logs in again on every port with `dot1x pae supplicant` |
+| `dot1x supplicant restart interface WORD` | The same on one port |
 | `dot1x re-authenticate interface WORD` | Authenticate the hosts of a port again; they keep their access meanwhile |
 | `show macsec` | Ports with MACsec: secured or why not, cipher, traffic key, peers, counters ([macsec.md](macsec.md#show-and-clear)) |
 | `show macsec interface WORD` | One port |
@@ -818,7 +823,7 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show evpn arp-cache` | IP addresses of the hosts of every VNI: MAC, port or VTEP, sequence number ([evpn-irb.md](evpn-irb.md)) |
 | `show evpn arp-cache vni <1-16777215>` | The same for one VNI |
 | `show evpn arp-cache vni all` | The same as `show evpn arp-cache` |
-| `show evpn duplicate` | MAC and IP addresses that keep moving, and those not followed for a while |
+| `show evpn duplicate` | MAC and IP addresses that keep moving, with the limits in force, and those not followed for a while or until cleared |
 | `show fabric forwarding anycast-gateway` | Gateway MAC; per VNI its interface, VRF, L3VNI, anycast gateway, address learning, ARP suppression and host counts; lines without effect, with the reason |
 | `clear evpn dup-addr vni all`, `clear evpn dup-addr vni <1-16777215> [mac H.H.H \| ip ADDR]` | Follows addresses found to be duplicates again |
 | `show l2vpn evpn ethernet-segment` | The same as `show evpn es` |
@@ -870,7 +875,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show mpls ldp bindings A.B.C.D/M` | The bindings of one prefix, and when it has no local label, why: `BGP route: not eligible`, `denied by prefix-list NAME`, `not a host route`, `no route to exactly this prefix`, ... (API `/api/mpls?prefix=P/L`, JSON `explain`) |
 | `show mpls forwarding backend` | Configured and active forwarding backend, and per interface the backend, the hook in use (`xdp-native`, `xdp-generic`, `tc`, `linux`), the program ID and why it is not attached |
 | `show mpls forwarding statistics` | Per label: whether the fast path has it, packets, bytes, packets it handed to the kernel, and why a label is not in it |
-| `show dataplane` | The VPP dataplane: VPP's process, version, starts and last error, files; per port the driver, device, VPP interface, mirror (ifindex, up), VRF table and forwarding mode (`VPP`, `VPP, door`, `kernel (reason)`); per GRE and WireGuard tunnel the dataplane that carries it and its VPP interface; EVPN: `VPP` or `kernel (reason)`, and per VNI in VPP its kind (L2 or L3), VRF table, BVI, state (`pending`, `ready`, `failed: ...`), remote VTEPs, flood list and static MAC count. An access port in VPP reads `VPP, VNI N bridge domain` |
+| `show dataplane` | The VPP dataplane: VPP's process, version, starts and last error, files; per port the driver, device, VPP interface, mirror (ifindex, up), VRF table and forwarding mode (`VPP`, `VPP, door`, `kernel (reason)`); per GRE and WireGuard tunnel the dataplane that carries it and its VPP interface; EVPN: `VPP` or `kernel (reason)`, and per VNI in VPP its kind (L2 or L3), VRF table, BVI, state (`pending`, `ready`, `failed: ...`), remote VTEPs, flood list and static MAC count. An access port in VPP reads `VPP, VNI N bridge domain`, an attachment circuit `VPP, bridge-domain N` or `VPP, point-to-point service`. Ethernet over MPLS: the tunnels, labels and MAC addresses in VPP, the labels handed to the kernel, and what VPP refused |
 | `show dataplane vpp fib` | Routes the RIBs installed: forwarded by VPP, handed to the kernel, subnets of VPP ports (VPP's own); routes in VPP, pending and failed writes, API writes and errors, the last error and the last reconcile (unchanged, added, removed) |
 | `show dataplane vpp interfaces` | VPP: `show interface` (counters per VPP interface) |
 | `show dataplane vpp hardware` | VPP: `show hardware-interfaces` (NIC, driver, queues) |
@@ -895,6 +900,23 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show mpls acceleration` | The eBPF fast path: TTL mode, VPN pop, table use and capacity, map memory, programs and their size, per-reason counters, egress devices |
 | `show mpls acceleration errors` | Why the fast path, an interface or a label is not accelerated; forwarding errors; recent events |
 
+## LISP
+
+See [lisp.md](lisp.md).
+
+| Command | Description |
+|---|---|
+| `show lisp`, `show lisp instance-id <0-16777215>` | Locator table, roles of each instance, map resolvers, map servers with the state of the registration, probed locators |
+| `show lisp service ipv4`, `show lisp service ipv6`, `show lisp instance-id <0-16777215> ipv4`, `show lisp instance-id <0-16777215> ipv6`, `show ip lisp`, `show ipv6 lisp` | The same for one address family, or one instance |
+| `show ip lisp database`, `show ipv6 lisp database`, `show ip lisp database instance-id <0-16777215>`, `show ipv6 lisp database instance-id <0-16777215>`, `show lisp service ipv4 database`, `show lisp instance-id <0-16777215> ipv4 database`, `show lisp service ipv6 database`, `show lisp instance-id <0-16777215> ipv6 database` | Our EID prefixes, their locator set and the state of each locator |
+| `show ip lisp map-cache`, `show ipv6 lisp map-cache`, `show ip lisp map-cache instance-id <0-16777215>`, `show ipv6 lisp map-cache instance-id <0-16777215>`, `show lisp service ipv4 map-cache`, `show lisp instance-id <0-16777215> ipv4 map-cache`, `show lisp service ipv6 map-cache`, `show lisp instance-id <0-16777215> ipv6 map-cache` | Mappings of other sites: age, expiry, origin, locators or the action of a negative entry |
+| `show lisp statistics`, `show ip lisp statistics`, `show ipv6 lisp statistics`, `show lisp service ipv4 statistics`, `show lisp instance-id <0-16777215> ipv4 statistics`, `show lisp service ipv6 statistics`, `show lisp instance-id <0-16777215> ipv6 statistics` | Counters of the control messages, errors and rate limits |
+| `show lisp site` | Map server: each configured or registered prefix, its last registration and who sent it |
+| `show lisp site WORD`, `show lisp site detail` | One site, or all, with every registration: ETR, xTR-ID, algorithm, expiry, locators |
+| `lig A.B.C.D [instance-id N] [to RESOLVER]`, `lig X:X::X`, `lig self ipv4`, `lig self ipv6` | Ask the mapping system where an EID is, and print the answer; the map cache stays as it is |
+| `clear ip lisp map-cache [instance-id N]`, `clear ipv6 lisp map-cache`, `clear lisp map-cache` | Forget learned mappings (instance 0 without a number; every instance with `clear lisp`) |
+| `clear lisp site WORD`, `clear lisp site *` | Map server: forget registrations. The ETRs repeat them within a minute |
+
 ## WireGuard mesh and PPPoE
 
 | Command | Shows |
@@ -908,7 +930,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show crypto map` | [Crypto maps](ipsec.md#crypto-maps): each entry's list, peers and settings, the peer in use, and per pair of networks the state, SAs and packets |
 | `show crypto map interface WORD` | Those on one interface |
 | `show crypto map tag WORD` | One map |
-| `show crypto session` | State of every protected tunnel and VPN client (with user and assigned addresses), the peer's identity, and the last error with its age |
+| `show crypto session` | State of every protected tunnel and VPN client (with user, assigned addresses, time limits and accounting session), the peer's identity, and the last error with its age; at the end how many accounting records were sent, wait or were lost |
 | `clear crypto session [interface WORD]` | Delete the IKE SAs with their ESP SAs, here and at the peer; they are negotiated again (`clear crypto ikev2 sa` is the same) |
 | `clear crypto session username WORD` | Disconnect a [VPN client](ipsec.md#remote-access) by its user name, or its IKE identity if it has none |
 | `clear crypto sa [interface WORD]` | Delete the ESP SAs only and negotiate new ones |
@@ -938,6 +960,10 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show pppoe` | Helper state, session IDs and peer MACs grouped by source Ethernet or VLAN port |
 | `show pppoe server sessions` | [PPPoE server](configuration.md#pppoe-server-users-pools-and-limits) subscriber sessions: PPP device, server port, user, address, peer MAC (when pppd's plugin exports it, else `-`) and uptime, from records the sessions' ip-up scripts write |
 | `clear pppoe session all\|device pppN\|username NAME` | Hangs up PPPoE server sessions (SIGTERM to their pppd, which sends LCP terminate and PADT); `POST /api/pppoe/sessions/clear?all=1\|device=pppN\|user=NAME` |
+| `show vpdn` | [L2TP version 2](l2tp.md): the groups, with the reason of one that does not run, refused tunnels, then tunnels and sessions |
+| `show vpdn tunnel` | Tunnels: IDs, the peer's name and address, our role (`LNS`, `LAC`), state, VRF, sessions, up time, group |
+| `show vpdn session` | Sessions: IDs, user and address (LNS), device or PPPoE session, state (`authenticating` until the user is accepted), up time |
+| `clear vpdn all`, `clear vpdn tunnel <1-65535>`, `clear vpdn tunnel <1-65535> session <1-65535>`, `clear vpdn username WORD` | Closes L2TP tunnels or sessions; `POST /api/vpdn/clear` |
 | `show tunnel` | [Tunnel interfaces](tunnels.md) (`interface TunnelN`, every `tunnel mode`): mode, resolved source, destination, transport VRF, key, TTL (`inherit`), TOS, path MTU discovery, the device's MTU and state, and the dataplane that carries it (`kernel` or `vpp`, with the reason under VPP); `missing` when the kernel has no such device. Then the `ip`/`ipv6 tcp adjust-mss` rules: interface, family, direction, MSS and the SYNs clamped so far. For [`nat64 clat`, `ds-lite`, `map-e`, `nat64 map-t`](ipv4-over-ipv6.md#watching-it-work) and [`ipv6ip 6rd`](tunnels.md#6rd): both ends and where they were learned, or why the interface is down, and the translation counters |
 | `show tunnel 6rd`, `show tunnel 6rd WORD` | [6rd](tunnels.md#6rd) tunnels: source, 6rd prefix, common IPv4 bits, border relays and the prefix of this customer |
 | `show tunnel 6rd destination X:X::X/M`, `show tunnel 6rd destination X:X::X/M WORD`, `show tunnel 6rd prefix A.B.C.D`, `show tunnel 6rd prefix A.B.C.D WORD` | The IPv4 address packets for an IPv6 address go to; the IPv6 prefix of the customer with an IPv4 address; of one tunnel or of all |
@@ -1266,6 +1292,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/private-vlan` | `show vlan private-vlan`: `vlans`, `ports`, `svis` |
 | `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
 | `/api/dot1x` | Port access control: `system_auth_control`, `warnings`, `error`, `ports` (state, VLAN in effect, violations, `config`, `sessions` with user, method, grant, timers and counters), `dynamic_author`; POST `/api/dot1x/clear[?interface=IF\|mac=H.H.H]` and POST `/api/dot1x/reauthenticate?interface=IF` (local socket only) are the exec commands |
+| `/api/dot1x/supplicant` | `show dot1x supplicant`: per port `state`, `open`, `method`, `tls`, `server_certificate`, `error`, `logins`, `failures`; no password. POST `/api/dot1x/supplicant/restart[?interface=]` logs in again (local socket) |
 | `/api/macsec` | MACsec: `ports` (`secured`, `access_control`, `cipher`, `key_id`, `problem`, `counters`, `mka_counters`, `sessions` with their peers), `error`; no keys. POST `/api/macsec/clear[?interface=IF]` (local socket only) is `clear mka sessions` |
 | `/api/lan-guard` | DHCP snooping, ARP inspection, source guard and IPv6 guards: `ports` (guards, `active`, `monitor`, `counters` by reason), `bindings`, `violations`, `config`, `error`; POST `/api/lan-guard/clear?what=bindings\|counters[&family=4\|6][&address=A][&interface=IF]` (local socket only) is the clear commands |
 | `/api/routes` | Routing table (all protocols) |
@@ -1347,6 +1374,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dhcp/relay` | DHCPv4 and DHCPv6 relay agents and their counters, and (`pd`) the prefixes delegated through the DHCPv6 relay agent (404 when no relay is configured) |
 | `/api/dhcp6/leases` | DHCPv6 address leases and delegated prefixes (`prefix`, `pool`, `via`, `vrf` set for a delegation) |
 | `/api/pppoe` | PPPoE workers and kernel sessions by source port |
+| `/api/vpdn` | L2TP version 2: `groups` (`problem`: why one does not run), `tunnels` with their `sessions`, `listen`, `counters` |
+| `/api/vpdn/clear` | `POST ?all=1`, `?tunnel=ID`, `?tunnel=ID&session=ID` or `?user=NAME`: closes them, answers `{"cleared": N}` |
 | `/api/pppoe/sessions` | PPPoE server sessions: `interface`, `device`, `user`, `address`, `mac`, `pid`, `since`, `uptime_seconds` |
 | `/api/pppoe/sessions/clear` | `POST ?all=1`, `?device=pppN` or `?user=NAME`: hangs the sessions up, answers `{"cleared": N}` |
 | `/api/pki/trustpoints` | Trustpoints with enrollment, key pair state, users and each certificate's subject, issuer, serial, dates, `days_left`, `status`, alternative names, key and fingerprint |
@@ -1392,6 +1421,12 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/nat/cgn` | Carrier-grade NAT: pools, deterministic statements, limits, drops, log |
 | `/api/nat/port-blocks` | Port blocks of subscribers: `?inside=A`, `?global=A[&port=N]`, `?vrf=NAME` |
 | `/api/nat/statistics/clear` | POST: reset the per-statement counters |
+| `/api/lisp` | LISP: roles, own prefixes, map servers, probed locators, counters ([lisp.md](lisp.md)) |
+| `/api/lisp/map-cache` | Mappings of other sites, per instance and family |
+| `/api/lisp/sites` | Sites of the map server and their registrations |
+| `/api/lisp/map-cache/clear` | POST: forget learned mappings: all, or `?instance=N&family=ipv4` (or `ipv6`), `&prefix=P` |
+| `/api/lisp/sites/clear` | POST: forget registrations: all, or `?site=NAME` |
+| `/api/lisp/lig` | POST, local socket only: ask the mapping system: `?eid=A` or `?self=1&family=ipv4`, `&instance=N`, `&resolver=A` |
 | `/api/nat/port-mapping` | Port mapping: policy, interfaces, outside addresses, mappings with host, protocol and expiry, counters ([port-mapping.md](port-mapping.md)) |
 | `/api/nat/port-mapping/clear` | POST: close mappings and their connections: `?all=1`, or any of `host`, `proto` (tcp, udp), `port` (outside) and `vrf`; answers `{"deleted": N}` |
 | `/api/conntrack` | Connection table entries. Filters: `family`, `proto`, `address`, `source`, `destination`, `port`, `sport`, `dport`, `zone`, `nat` (`nat`, `snat`, `dnat`), `inside-local`, `inside-global`, `outside` (local or global), `outside-global`, `vrf` (the zone of a VRF's NAT statements; `default`: zone 0); an unknown filter is an error. Entries carry `zone` and `reply_zone` (directional zones) and `vrf` |
@@ -1468,6 +1503,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/cli/open` | POST, local socket only: opens the CLI session of a restricted user inside the daemon; `/api/cli/line` (POST `{"id","line"}`) runs one line and streams its output, `/api/cli/interrupt`, `/api/cli/help` and `/api/cli/complete` are Ctrl-C, `?` and Tab. A session answers only the user and process that opened it ([roles.md](roles.md#how-it-works)) |
 | `/api/cli/run` | POST `{"lines":[...]}`: runs CLI lines with the caller's view and level; `{"output","failed"}` ([roles.md](roles.md#automation-and-the-web-ui)) |
 | `/api/roles` | `show parser view all`: `views`, `privileges` and the levels with an enable secret (never the secrets); privilege 15 |
+| `/api/macros` | `show parser macro`: `macros` (`name`, `lines`), `global` (the description of the router) and `interfaces` (`name`, `description`) |
 | `/api/aaa/sessions` | Management sessions (`show users`) |
 | `/api/aaa/clear` | POST `?line=vty+N` or `?user=NAME`: end sessions (`clear line`, `clear users`) |
 | `/api/aaa/servers` | RADIUS and TACACS+ server counters (`show aaa servers`) |

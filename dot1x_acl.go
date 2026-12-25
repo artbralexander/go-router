@@ -64,6 +64,9 @@ func dot1xInlineACL(g dot1xGrant) (_ *FirewallConfig, err error) {
 		b.WriteString([]string{"ip access-list extended RADIUS\n", "ipv6 access-list RADIUS\n"}[i])
 		for _, e := range list {
 			w := strings.Fields(e)
+			if len(w) > 0 && w[0] == "remark" { // servers send the comments of a list too
+				continue
+			}
 			if strings.ContainsFunc(e, func(r rune) bool { return r < ' ' || r > '~' }) || len(w) == 0 || w[0] != "permit" && w[0] != "deny" {
 				return nil, fmt.Errorf("inacl entry %q: permit or deny expected", e)
 			}

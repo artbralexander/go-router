@@ -244,3 +244,39 @@ func TestMACWithdrawWire(t *testing.T) {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
 }
+
+// One side stops using the control word while the other withdraws the mapping that offered
+// it: the peer releases that label twice, once because it refuses the control word and once
+// as the answer to the withdraw. The second is not about the mapping that replaced it.
+func TestLDPPseudowireControlWordCrossing(t *testing.T) {
+	t.Parallel()
+	a, b, aID, bID := pwTestPair(t, "127.0.8.")
+	k := "128/100"
+	a.l.SetPseudowires(map[string]PWSpec{k: pw128(bID, 100, 1500, pwCWExclude)})
+	b.l.SetPseudowires(map[string]PWSpec{k: pw128(aID, 100, 1500, pwCWAuto)})
+	up := func() bool { return pwState(a, k).Up && pwState(b, k).Up && !pwState(b, k).CW }
+	ldpWait(t, "up without the control word", up)
+
+	release := func(cw bool, code uint32) {
+		b.l.mu.Lock()
+		defer b.l.mu.Unlock()
+		for _, p := range b.l.pws {
+			m := ldpPWLabelMsg(ldpMsgLabelRelease, 1, p.fecOut(cw), int64(p.label), code)
+			b.l.pwLabelRelease(p.session, &m, p.fecOut(cw), int64(p.label))
+		}
+	}
+	b.l.mu.Lock()
+	for _, p := range b.l.pws {
+		p.acks = 1
+	}
+	b.l.mu.Unlock()
+	release(true, ldpStatusWrongCBit)
+	release(true, 0)
+	if !up() {
+		t.Fatalf("after the late releases: %+v", pwState(b, k))
+	}
+	release(false, 0) // of the mapping in use: this one counts
+	if st := pwState(b, k); st.Up || !strings.Contains(st.Reason+st.Released, "released") {
+		t.Errorf("after a release: %+v", st)
+	}
+}

@@ -301,6 +301,21 @@ func (d *linuxEVPNDataplane) deleteLink(name string) error {
 }
 
 func (d *linuxEVPNDataplane) EnsureVRF(name string, table uint32) (int, error) {
+	if idx, err := ifIndex(name); err == nil {
+		// a device of an earlier process with another table: the kernel does not change it
+		b, err := d.nl.query(syscall.RTM_GETLINK, ifinfomsg(idx, 0, 0))
+		if err == nil && len(b) >= syscall.SizeofIfInfomsg {
+			if t, ok := linkVRFTable(b[syscall.SizeofIfInfomsg:]); ok && t != table {
+				slog.Info("vrf device made again: its table changed", "vrf", name, "was", t, "table", table)
+				for _, v6 := range []bool{false, true} { // its unreachable defaults
+					_ = d.nl.request(syscall.RTM_DELROUTE, 0, vrfUnreachableMsg(rtmDelRoute, t, v6))
+				}
+				if err := d.deleteLink(name); err != nil {
+					return 0, fmt.Errorf("replace vrf %s: %w", name, err)
+				}
+			}
+		}
+	}
 	if _, err := ifIndex(name); err != nil {
 		if err := d.createLinkAttrs(name, "vrf", rtattr(nil, iflaVrfTable, nlU32(table)), nil); err != nil {
 			return 0, fmt.Errorf("create vrf %s: %w", name, err)
@@ -394,6 +409,12 @@ func (d *linuxEVPNDataplane) EnsureL3VNI(vrfIdx int, _, vni uint32, vtep netip.A
 	}
 	if err := d.setMasterUp(vxIdx, brIdx); err != nil {
 		return 0, 0, fmt.Errorf("enslave %s: %w", vx, err)
+	}
+	// The bridge has no address, and there even the loose reverse path filter drops what
+	// another interface leads back to: the answers of a host behind a gateway in a VNI, for
+	// example. The interface's value is not enough when "all" is set.
+	if err := writeSysctl("net/ipv4/conf/"+br+"/rp_filter", "0"); err != nil {
+		slog.Warn("cannot turn the reverse path filter off: packets that return another way are dropped", "proto", "evpn", "interface", br, "err", err)
 	}
 	return brIdx, vxIdx, nil
 }

@@ -810,7 +810,7 @@ func TestBFDGTSMInterop(t *testing.T) {
 			defer conn.Close()
 			defer other.Close()
 			p := &Peer{bgp: &BGP{bfd: b, log: discardLogger()}, addr: ip("192.0.2.2"), cfg: NeighborConfig{TTLSecurity: tc.hops, BFD: true}, ibgp: tc.ibgp, est: &session{conn: conn}}
-			cancel := p.watchBFD()
+			p.startBFD()
 			if len(b.sessions) != tc.count {
 				t.Fatalf("got %d sessions", len(b.sessions))
 			}
@@ -832,7 +832,7 @@ func TestBFDGTSMInterop(t *testing.T) {
 			if err := conn.SetDeadline(now); err == nil {
 				t.Fatal("BGP connection survived BFD failure")
 			}
-			cancel()
+			p.endBFD()
 			if len(b.sessions) != 0 {
 				t.Fatal("orphaned BFD sessions")
 			}
