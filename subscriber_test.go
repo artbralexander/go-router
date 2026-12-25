@@ -158,7 +158,9 @@ func subParse(t testing.TB, text string) *Config {
 
 func newSubRig(t testing.TB, edit func(string) string, users map[string]pppRadUser) *subRig {
 	s := newPPPRadius(t, "radius-secret-1")
+	s.mu.Lock()
 	s.users = users
+	s.mu.Unlock()
 	text := strings.Replace(subTestText, "auth-port 1812 acct-port 1813", fmt.Sprintf("auth-port %d acct-port %[1]d", s.conn.LocalAddr().(*net.UDPAddr).Port), 1)
 	if edit != nil {
 		text = edit(text)
@@ -274,6 +276,15 @@ func (r *subRig) session(port string, mac [6]byte) *subSess {
 	defer r.x.mu.Unlock()
 	return r.x.sess[subKey{Port: port, MAC: mac}]
 }
+
+// logins are the requests that the server has seen, and what was wrong with them.
+func (r *subRig) logins() ([]*radiusPacket, []string) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	return slices.Clone(r.s.logins), slices.Clone(r.s.bad)
+}
+
+func (r *subRig) asked() int { l, _ := r.logins(); return len(l) }
 
 func (r *subRig) book(status uint32) (out []*radiusPacket) {
 	r.s.mu.Lock()
@@ -394,8 +405,9 @@ func TestSubscriberUnclassified(t *testing.T) {
 	if _, ok := r.out("eth0", subIP(a, subGW, "198.51.100.9", "192.0.2.10", 1, nil), "eth1"); !ok {
 		t.Error("nothing comes back")
 	}
-	if u, _ := r.s.logins[0].get(radUserName); string(u) != "0201.0000.0001" || radiusAttrUint(r.s.logins[0], radServiceType) != 5 || len(r.s.bad) > 0 {
-		t.Errorf("login %q %q", u, r.s.bad)
+	l, wrong := r.logins()
+	if u, _ := l[0].get(radUserName); string(u) != "0201.0000.0001" || radiusAttrUint(l[0], radServiceType) != 5 || len(wrong) > 0 {
+		t.Errorf("login %q %q", u, wrong)
 	}
 
 	// what is not his
@@ -440,7 +452,7 @@ func TestSubscriberUnclassified(t *testing.T) {
 		r.in("eth0", subARP(z, "192.0.2.12", "192.0.2.1"))
 		r.wait()
 	}
-	if n := len(r.s.logins); n != 3 {
+	if n := r.asked(); n != 3 {
 		t.Errorf("%d logins", n)
 	}
 	if f := r.x.status().Failures; len(f) != 1 || !strings.Contains(f[0].Reason, "refused by the RADIUS server R1") {
@@ -535,9 +547,10 @@ func TestSubscriberDHCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got []*dhcpPacket
+	again := make(chan *dhcpPacket, 16)
 	var serve func(req *dhcpPacket)
 	serve = func(req *dhcpPacket) { // what DHCPServer.receive does
-		if !r.x.gate("eth2", req, func() { serve(req) }) {
+		if !r.x.gate("eth2", req, func() { again <- req }) {
 			return
 		}
 		rep := pool.handle(req)
@@ -548,6 +561,15 @@ func TestSubscriberDHCP(t *testing.T) {
 			return
 		}
 		got = append(got, rep)
+	}
+	admitted := func() { // the request comes again when the host is let in
+		t.Helper()
+		select {
+		case req := <-again:
+			serve(req)
+		case <-time.After(20 * time.Second):
+			t.Fatalf("not admitted: %+v", r.x.status().Failures)
+		}
 	}
 	frame := func(m [6]byte, p *dhcpPacket) []byte {
 		return subIP([6]byte{255, 255, 255, 255, 255, 255}, m, "0.0.0.0", "255.255.255.255", 17, subUDP(68, 67, p.encode()))
@@ -562,6 +584,7 @@ func TestSubscriberDHCP(t *testing.T) {
 		t.Fatal("answered before the login")
 	}
 	r.wait()
+	admitted()
 	if len(got) != 1 || got[0].YIAddr != netip.MustParseAddr("203.0.113.50") {
 		t.Fatalf("%+v %+v", got, r.x.status().Failures)
 	}
@@ -585,11 +608,12 @@ func TestSubscriberDHCP(t *testing.T) {
 		serve(subDHCP(dhcpDiscover, z, nil))
 		r.wait()
 	}
-	if len(got) != 2 || r.session("eth2", z) != nil {
+	if len(got) != 2 || len(again) != 0 || r.session("eth2", z) != nil {
 		t.Error("a refused host is served")
 	}
 	serve(subDHCP(dhcpDiscover, b, nil))
 	r.wait()
+	admitted()
 	if len(got) != 3 || got[2].YIAddr != netip.MustParseAddr("203.0.113.10") {
 		t.Fatalf("%+v", got)
 	}
@@ -685,7 +709,6 @@ func TestSubscriberFlood(t *testing.T) {
 		users[dotMAC(subMAC(1<<16+i))] = subYes()
 	}
 	r := newSubRig(t, nil, users)
-	r.s.users = users
 	n, second := 0, uint64(1<<30)
 	asked := 0
 	for s := range 12 { // each second 3000 invented hosts, and the real ones try once
@@ -707,7 +730,7 @@ func TestSubscriberFlood(t *testing.T) {
 		r.mu.Unlock()
 		r.x.tick()
 		if s == 2 {
-			asked = len(r.s.logins)
+			asked = r.asked()
 		}
 	}
 	for i := range 20 {
@@ -715,8 +738,8 @@ func TestSubscriberFlood(t *testing.T) {
 			t.Errorf("host %d was pushed out by the flood", i)
 		}
 	}
-	t.Logf("%d invented hosts: %d logins, %d in the first 3 s", n, len(r.s.logins), asked)
-	if len(r.s.logins) > 12*(subNewPerSec+subRepPerSec) {
+	t.Logf("%d invented hosts: %d logins, %d in the first 3 s", n, r.asked(), asked)
+	if r.asked() > 12*(subNewPerSec+subRepPerSec) {
 		t.Error("the flood reaches the server")
 	}
 	if len(r.x.failures) > subFailMax || r.x.logged > 2000 {
@@ -909,7 +932,7 @@ func TestSubscriberRestart(t *testing.T) {
 	r.boot(c)
 	r.x.shape()
 	s := r.session("eth0", a)
-	if s == nil || s.ID != id || !ping(a, "192.0.2.10") || !ping(b, "192.0.2.11") || len(r.s.logins) != 2 {
+	if s == nil || s.ID != id || !ping(a, "192.0.2.10") || !ping(b, "192.0.2.11") || r.asked() != 2 {
 		t.Fatalf("sessions are lost: %+v", r.x.status())
 	}
 	r.x.mu.Lock()
