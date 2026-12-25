@@ -164,6 +164,21 @@ Describe what the feature does, when to use it, its defaults, and what can go wr
     `.expected` rendering): `TestOlderConfigurationsStillLoad` must keep passing for every older file.
   - Document the change and the translation in the area's document and in
     [docs/upgrades.md](docs/upgrades.md).
+- **A loop that keeps a neighbor never waits.** That is every loop that sends hellos, keepalives
+  or registrations, or answers within a time, and every lock such a loop takes. Meanwhile it must
+  not list links or addresses (`net.Interfaces`, `InterfaceByName`), read `carrier` or `speed`
+  from sysfs, open or close a socket with a multicast membership, run `ip`, `nft` or `tc`, write a
+  file, look up a name, or write to a client or a full channel. Each of these can take seconds.
+  - A question: `late.ask`, which gives the last known answer meanwhile. An error is not an empty
+    answer: keep what was known. For something with one owner, such as a socket: `late.take`.
+  - An order whose result may come later: `lateWriter.do`, in order for each key. Read refusals in
+    `after`. `lateClose` closes a socket.
+  - An interface with its socket: `lateIfaces`. Routes: give them to the RIB, which does it.
+  - Not needed in a goroutine that does nothing else and holds no lock that a loop needs, nor for
+    maps of eBPF programs, sends on open sockets and route lookups (`connect` on UDP).
+  - If the next step is wrong without the result (a port must block before another opens), wait,
+    and say so in [docs/architecture.md](docs/architecture.md#nothing-that-keeps-a-neighbor-waits-for-the-kernel).
+  - Add a test with a stuck kernel (`newStall`) that hangs or loses the neighbor without this.
 - **Every new feature must work on both dataplanes: the Linux kernel and VPP
   (`dataplane vpp`, see [docs/vpp.md](docs/vpp.md)).** On VPP, forward in VPP where
   VPP can: program it over the binary API ([vppapi_msg.go](vppapi_msg.go),
@@ -615,9 +630,8 @@ which breaks TCP MD5 on kernels that have MPTCP.
   - BGP calls its hooks (`onBest`, `onVPN`, `onEVPN`) with `b.mu` held.
   - A hook may queue work, but must never call back into a BGP instance.
   - The EVPN and VRF leakers process their queues in their own goroutines.
-  - A loop that sends hellos or keepalives, and every lock it takes, never waits for the
-    kernel's list of links, `ip`/`nft`/`tc`, sysfs, a file, a name server or a client: ask
-    through `late` or `lateWriter` ([late.go](late.go)), and add a test with a stuck kernel.
+  - A loop that keeps a neighbor, and every lock it takes, never waits for the kernel: see the
+    [hard rule](#hard-rules).
 - **Not programming a route on purpose.** A FIB returns an error wrapping
   `errFIBSkipped`; it is logged at debug level, not as a failure. The VRF FIB does this
   for MPLS routes when the kernel lacks MPLS.
