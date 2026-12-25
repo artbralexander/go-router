@@ -21,8 +21,8 @@ expect {
 send "poweroff\r"
 sleep 2
 X
-docker run --rm -v "$work:/work" alpine:3.21 sh -c 'apk add -q e2fsprogs >/dev/null && truncate -s 16M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img'
-docker run --rm -v "$work:/work" -v "$img:/vm/bgprouter.raw:ro" alpine:3.21 sh -c "apk add -q qemu-system-x86_64 expect >/dev/null && expect /work/expect.exp" > "$work/out.txt" 2>&1 || true
+docker run --rm -v "$work:/work" alpine:3.25 sh -c 'apk add -q e2fsprogs >/dev/null && truncate -s 16M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img'
+docker run --rm -v "$work:/work" -v "$img:/vm/bgprouter.raw:ro" alpine:3.25 sh -c "apk add -q qemu-system-x86_64 expect >/dev/null && expect /work/expect.exp" > "$work/out.txt" 2>&1 || true
 tr -d '\r' < "$work/out.txt" | sed -n '/=== WG VM TEST START/,$p' | tee "$work/result.txt"
 rm_work() { rm -rf "$work"; }
 grep -q 'RESULT PASS' "$work/result.txt" && { rm_work; exit 0; }

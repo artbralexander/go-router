@@ -12,6 +12,6 @@ export MSYS_NO_PATHCONV=1
 here=$(cd "$(dirname "$0")" && pwd)
 old=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 new=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
-docker run --rm -v "$here/vm.py:/vm.py:ro" -v "$here/signing.py:/signing.py:ro" -v "$old:/in/bgprouter.raw:ro" -v "$new:/in/new.upg:ro" alpine:3.21 sh -c '
+docker run --rm -v "$here/vm.py:/vm.py:ro" -v "$here/signing.py:/signing.py:ro" -v "$old:/in/bgprouter.raw:ro" -v "$new:/in/new.upg:ro" alpine:3.25 sh -c '
   apk add -q qemu-system-x86_64 python3 py3-pexpect e2fsprogs openssl >/dev/null
   mkdir -p /work && python3 /vm.py || { rc=$?; echo "--- console"; tail -60 /work/console.txt; exit $rc; }'

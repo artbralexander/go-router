@@ -13,8 +13,8 @@ FROM fedora:latest
 RUN cd /tmp && dnf -q -y install cpio kmod >/dev/null && dnf -q -y download kernel-core kernel-modules-core >/dev/null && \
     mkdir /k && for f in *.rpm; do rpm2archive - <$f | tar xz -C /k; done && rm -f *.rpm
 D
-docker run --rm -v "$w:/w" alpine:3.21 sh -ec '
-  mkdir /r; apk add -q --initdb --root /r -X https://dl-cdn.alpinelinux.org/alpine/v3.21/main --keys-dir /etc/apk/keys busybox iproute2 musl
+docker run --rm -v "$w:/w" alpine:3.25 sh -ec '
+  mkdir /r; apk add -q --initdb --root /r --repositories-file /etc/apk/repositories --keys-dir /etc/apk/keys busybox iproute2 musl
   /r/bin/busybox --install -s /r/bin 2>/dev/null || true
   tar cf /w/root.tar -C /r .'
 cat >"$w/init" <<'I'
@@ -37,6 +37,6 @@ docker run --rm -v "$w:/w" bky-aokernel sh -ec '
   cp /w/bgp.test /r/; install -m755 /w/init /r/init
   cp /k/lib/modules/$v/vmlinuz /w/; cd /r; find . | cpio -o -H newc --quiet | gzip -1 >/w/initrd'
 kvm=; [ -e /dev/kvm ] && kvm="-enable-kvm -cpu host"
-docker run --rm --privileged -v "$w:/w" alpine:3.21 sh -c "apk add -q qemu-system-x86_64 >/dev/null && timeout 1500 qemu-system-x86_64 $kvm -m 2048 -smp 2 -nographic -no-reboot \
+docker run --rm --privileged -v "$w:/w" alpine:3.25 sh -c "apk add -q qemu-system-x86_64 >/dev/null && timeout 1500 qemu-system-x86_64 $kvm -m 2048 -smp 2 -nographic -no-reboot \
   -kernel /w/vmlinuz -initrd /w/initrd -append 'console=ttyS0 quiet panic=1'" | tr -d '\r' | tee "$w/log"
 grep -q "TESTS EXIT 0" "$w/log"

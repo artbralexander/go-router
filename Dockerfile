@@ -27,7 +27,7 @@ FROM build AS binary
 COPY --from=checked /src/go.mod /checked
 
 # ---- runtime ----
-FROM alpine:3.21 AS runtime
+FROM alpine:3.25 AS runtime
 RUN apk add --no-cache iproute2 iputils tcpdump nftables ppp-pppoe ppp-l2tp rp-pppoe openssh-client-default busybox-extras
 
 FROM ${RUNTIME}

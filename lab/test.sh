@@ -176,7 +176,7 @@ ensure_dind() { # creates the private daemon and copies the source; sets $src
   # the images kept on this host, then those its daemon has: saves downloads
   bash lab/images.sh load "$dind" || return 2
   local img miss=
-  for img in quay.io/frrouting/frr:10.2.1 golang:1.24-alpine alpine:3.21 golang:1.24; do
+  for img in quay.io/frrouting/frr:10.2.1 golang:1.24-alpine alpine:3.25 golang:1.24; do
     docker exec "$dind" docker image inspect "$img" >/dev/null 2>&1 && continue
     docker image inspect "$img" >/dev/null 2>&1 && miss="$miss $img"
   done

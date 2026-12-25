@@ -208,7 +208,7 @@ do not survive a restart.
 | No tunnel and no counter moves | UDP 1701 does not arrive; with IPsec, `show crypto session`: packets in clear are dropped |
 | The session stays `authenticating`, then goes | pppd's messages in the system log: a wrong user password, or the client offers no method of `ppp authentication` |
 | `ip local pool X has no address left` | All addresses are in use: `show vpdn session` |
-| A PPPoE client behind a LAC hangs up at once and dials again, without a user name in the log | pppd 2.5.1 or 2.5.2 of Alpine as the client, a bgprouter VM image's too: it dies when it refuses the `asyncmap` that our pppd offers after the MRU ([operations.md](operations.md)). Other clients refuse it and go on. `mtu 1500` in the template leaves the MRU out |
+| A PPPoE client behind a LAC hangs up at once and dials again, without a user name in the log | pppd 2.5.1 or 2.5.2 of Alpine as the client, that of older bgprouter VM images (Alpine 3.21) too: it dies when it refuses the `asyncmap` that our pppd offers after the MRU ([operations.md](operations.md)). Other clients refuse it and go on. `mtu 1500` in the template leaves the MRU out |
 | Small packets pass, large ones do not | `mtu` of the template (default 1460, with IPsec 1380), or `ip tcp adjust-mss` on the LAN |
 | `the kernel has no PPP over L2TP` | Module `l2tp_ppp`; the VM image has it. The router also needs pppd's `pppol2tp.so` (Alpine: `ppp-l2tp`) |
 | `bridging PPP channels needs Linux 5.11 or later` | The LAC's kernel is too old |
