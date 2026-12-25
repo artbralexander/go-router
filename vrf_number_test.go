@@ -251,7 +251,13 @@ func TestVRFTablesOnTheRunningRouter(t *testing.T) {
 
 	// a change that fails half way
 	g.m.failOn = "start vrf d"
-	g.session(t, "vrf definition d", "exit", "no ip nat inside source list 1 interface wan0 vrf c overload", "end")
+	failing, err := parseIOS(strings.Replace(renderIOS(g.r.config()), "vrf definition b\n", "vrf definition d\nvrf definition b\n", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.r.applyConfig(failing); err == nil {
+		t.Fatal("the change did not fail")
+	}
 	vrfTablesAgree(t, "after a failed change", g.r.config(), map[string]uint32{"b": 1002, "c": 1003})
 	vrfTablesAgree(t, "after a failed change, what the units run with", g.r.target, map[string]uint32{"b": 1002, "c": 1003})
 	if _, ok := g.r.st.vrfNums["d"]; ok {
