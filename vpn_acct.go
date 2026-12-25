@@ -91,11 +91,13 @@ type vpnRecord struct {
 	In, Out       espUsage // from and to the client
 	Cause         uint32
 	At            time.Time
-	PPP           *pppAcctInfo // of a PPP user (ppp_aaa_run.go)
+	PPP           *pppAcctInfo // of a PPP user (ppp_aaa_run.go) or a subscriber (subscriber.go)
+	Done          func()       `json:"-"` // a server has it, or it was given up
 }
 
 // pppAcctInfo is what the records of a PPP user have beside those of a VPN client.
 type pppAcctInfo struct {
+	IPoE            bool // no PPP: a subscriber on Ethernet
 	PortType        uint32
 	Port            int
 	Calling, Called string
@@ -103,8 +105,10 @@ type pppAcctInfo struct {
 }
 
 func (i *pppAcctInfo) add(p *radiusPacket) {
-	p.addInt(radNASPort, uint32(i.Port))
-	p.addInt(radFramedProtocol, radFramedPPP)
+	if !i.IPoE {
+		p.addInt(radNASPort, uint32(i.Port))
+		p.addInt(radFramedProtocol, radFramedPPP)
+	}
 	for _, x := range []struct {
 		t byte
 		p netip.Prefix
@@ -132,7 +136,9 @@ func vpnAcctRequest(r vpnRecord, nas string, local netip.Addr, secret []byte, no
 	p.addInt(radNASPortType, portType)
 	p.addString(radNASPortID, r.Iface)
 	p.addString(radCallingStation, calling)
-	p.addString(radCalledStation, called)
+	if called != "" {
+		p.addString(radCalledStation, called)
+	}
 	p.addInt(radServiceType, radServiceFramed)
 	p.addInt(radAcctAuthentic, r.Authentic)
 	for _, h := range r.Hosts {
@@ -369,6 +375,9 @@ func (r *Router) dynRequest(p *radiusPacket) (byte, uint32) {
 			return code, cause
 		}
 	}
+	if code, cause, mine := subscriberRT.dynRequest(p); mine {
+		return code, cause
+	}
 	return dot1xRT.dynRequest(p)
 }
 
@@ -422,6 +431,9 @@ func (a *vpnAcct) Account(r vpnRecord) {
 	first := min(len(q.list), 1)
 	drop := func(match func(vpnRecord) bool) bool {
 		if i := slices.IndexFunc(q.list[first:], func(x vpnAcctItem) bool { return match(x.r) }); i >= 0 {
+			if f := q.list[first+i].r.Done; f != nil {
+				go f()
+			}
 			q.list = slices.Delete(q.list, first+i, first+i+1)
 			return true
 		}
@@ -444,6 +456,7 @@ func (a *vpnAcct) Account(r vpnRecord) {
 
 // run sends the records of one list and ends when there are none left.
 func (a *vpnAcct) run(q *vpnAcctQueue) {
+	acctWait() // the servers hear first that the router has booted (subscriber_state.go)
 	for {
 		a.mu.Lock()
 		x := q.list[0]
@@ -470,7 +483,11 @@ func (a *vpnAcct) run(q *vpnAcctQueue) {
 		if done {
 			q.list = nil
 		}
+		given := x.r.Done != nil && (err == nil || !a.stopping) // otherwise the next run sends it
 		a.mu.Unlock()
+		if given {
+			x.r.Done()
+		}
 		if done {
 			return
 		}

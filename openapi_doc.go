@@ -498,6 +498,8 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/lan-guard":                   {Sum: "DHCP snooping, ARP inspection, IP source guard and RA guard", Out: LANGuardStatus{}},
 	"GET /api/macsec":                      {Sum: "MACsec ports, their keys, key agreement sessions and counters", Out: MACsecReport{}},
 	"POST /api/macsec/clear":               {Sum: "Start the key agreement again", Query: "interface", Out: apiCleared{}},
+	"GET /api/subscribers":                 {Sum: "Subscriber sessions (ip subscriber), their interfaces and refused hosts", Out: SubscriberStatus{}},
+	"POST /api/subscribers/clear":          {Sum: "End subscriber sessions", Query: "interface host id user", Out: apiCleared{}},
 	"GET /api/dot1x":                       {Sum: "Port access control: 802.1X, MAB, sessions, dynamic authorization", Out: Dot1xStatus{}},
 	"GET /api/dot1x/supplicant":            {Sum: "The router's own 802.1X logins", Out: []SupplicantStatus{}},
 	"POST /api/dot1x/supplicant/restart":   {Sum: "Start the router's own 802.1X logins again", Query: "interface", Out: apiCleared{}},

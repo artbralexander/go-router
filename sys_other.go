@@ -403,6 +403,9 @@ func openSuppBackend() (suppBackend, error)   { return nil, errNotLinux } // dot
 func openMACsecBackend() (macsecBackend, error) { return nil, errNotLinux } // macsec_linux.go
 func macsecCleanupStale()                       {}
 
+func openSubKernel() (subKernel, error) { return nil, errNotLinux } // subscriber_linux.go
+func subCleanupStale()                  {}
+
 func openTCBackend() (tcBackend, error) { return nil, errNotLinux } // tcprog_linux.go
 func tcCleanupStale(*Config)            {}
 func monotonicNS() int64                { return time.Now().UnixNano() }
