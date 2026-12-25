@@ -84,12 +84,13 @@ restart() {
       "$R ip route show 192.168.92.0/24 | grep -q 10.92.0.3 && $R ip -6 route show 2001:db8:92::/64 | grep -q fd00:92::3 && $R ip route show vrf red 192.168.92.0/24 | grep -q 10.93.0.3"
     check "$kind, while down: FRR keeps our routes as stale" sh -c \
       "vtysh -c 'show bgp ipv4 unicast 10.20.0.0/24' | grep -qi stale"
+    # Only printed: FRR drops all EVPN routes with the session, after a crash too, so it
+    # cannot show that the router withdrew those of the L2 VNI. TestGRGracefulStopWithdrawsLayer2
+    # does, with a neighbor that keeps them.
     echo "    $kind, while down: EVPN routes FRR holds: $(vty 'show bgp l2vpn evpn' | grep -oE '\[[1-5]\]:[^ ]*' | tr '\n' ' ')"
     if [ "$kind" = planned ]; then
       check "$kind, while down: the devices of the L3VNI stay, that of the L2 VNI is gone" sh -c \
         "$R ip link show l3vx5000 && $R ip link show l3br5000 && ! $R ip -o link show type vxlan | grep -v l3vx5000 | grep ."
-      check "$kind, while down: FRR has no route of the L2 VNI" sh -c \
-        "o=\$(vtysh -c 'show bgp l2vpn evpn'); [ -n \"\$o\" ] && ! echo \"\$o\" | grep '\[3\]:'"
     fi
   else
     check "$kind, while down: the routes are gone from the kernel" sh -c "! $R ip route show 192.168.92.0/24 | grep -q ."
