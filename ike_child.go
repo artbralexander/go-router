@@ -477,6 +477,8 @@ const (
 	taskNewChild
 	taskRekeyChild
 	taskDeleteChild
+	taskGroup      // gkm.go
+	taskLeaveGroup // gkm_gm.go
 )
 
 // ikeTask is a request waiting for its turn: only one may be outstanding.
@@ -489,6 +491,7 @@ type ikeTask struct {
 	spiIn  uint32 // taskDeleteChild without child: an SA that was never installed
 	report bool
 	flow   *cmapFlow // taskNewChild of a crypto map
+	gkm    string    // taskGroup, taskLeaveGroup: the group
 }
 
 func (sa *ikeSA) busyWith(kind int, ch *childSA) bool {
@@ -574,6 +577,10 @@ func (sa *ikeSA) run(t *ikeTask) {
 		sa.runChild(t, ask)
 	case taskRekeyIKE:
 		sa.runRekey(t, ask)
+	case taskGroup:
+		sa.runGKM(t, ask)
+	case taskLeaveGroup:
+		sa.runLeave(t, ask)
 	}
 }
 
@@ -1133,10 +1140,11 @@ func (sa *ikeSA) moveTo(n *ikeSA) {
 	n.children = append(n.children, sa.children...)
 	n.childNext, n.childFails = sa.childNext, sa.childFails
 	for _, t := range sa.tasks { // work on the children goes along
-		if t.kind == taskDeleteChild || t.kind == taskRekeyChild || t.kind == taskNewChild {
+		if t.kind == taskDeleteChild || t.kind == taskRekeyChild || t.kind == taskNewChild || t.gkm != "" {
 			n.tasks = append(n.tasks, t)
 		}
 	}
+	n.gkm, sa.gkm = sa.gkm, nil
 	sa.children, sa.tasks = nil, nil
 	sa.state = saReplaced
 	sa.heard = sa.e.env.Now()

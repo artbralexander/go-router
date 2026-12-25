@@ -156,6 +156,8 @@ type ikeConnConf struct {
 	Access *ikeAccess // a Virtual-Template: Dynamic, for remote access (ike_access.go)
 	Outer6 bool       // of a Virtual-Template or a dynamic crypto map: peers come over IPv6
 
+	GKM gkmConn // a GETVPN key server's, or a member's (gkm.go)
+
 	CMap string // the crypto map (cmapConf.Name) whose peer this is (ike_cmap.go)
 
 	Life ikeLife
@@ -270,6 +272,7 @@ type ikeSA struct {
 	sentBefore uint64
 	successor  *ikeSA    // made by the peer's rekey while our own is outstanding
 	unusedAt   time.Time // lost against our own rekey: when to delete it ourselves
+	gkm        *gkmSA    // groups the peer is a member of (gkm_ks.go)
 	minNonce   []byte    // lower nonce of the exchange that made this SA
 }
 
@@ -312,6 +315,8 @@ type ikeEngine struct {
 	mapped bool // the kernel may have policies of maps
 	mapsAt time.Time
 	mapErr string
+
+	gkm gkmState // GETVPN (gkm.go)
 
 	hosts   []accessRoute // told to env.Hosts
 	leaving bool          // the router stops (ike_stop.go)
@@ -542,6 +547,7 @@ func (e *ikeEngine) Tick() {
 	}
 	defer e.syncMaps(now, false)
 	defer e.syncHosts()
+	e.tickGKM(now)
 	for name, c := range e.conns {
 		for _, sa := range slices.Clone(c.sas) {
 			sa.tick(now)
@@ -612,6 +618,7 @@ func (c *ikeConn) retry(e *ikeEngine, why string) {
 	if c.cmap != nil {
 		c.cmap.peerFailed(c)
 	}
+	e.gkmFailed(c)
 }
 
 // rekeyMargin is how long before the end of a lifetime the rekeying starts at the latest:
@@ -749,6 +756,7 @@ func (sa *ikeSA) unanswered() {
 		if c.cmap != nil {
 			defer c.cmap.peerFailed(c)
 		}
+		sa.e.gkmFailed(c)
 	}
 	sa.kill(ikeWhyNoAnswer)
 }
@@ -1043,7 +1051,7 @@ func (sa *ikeSA) serve(m *ikeMessage, ps []ikePayload, err error, now time.Time)
 	}
 	switch {
 	case sa.state == saAuthWait:
-		if exchange != ikeAuth || sa.parked != nil {
+		if exchange != sa.conn.conf.authExchange() || sa.parked != nil {
 			sa.nextIn-- // ignored: IKE_AUTH must come first, and its answer
 			return
 		}
@@ -1052,6 +1060,8 @@ func (sa *ikeSA) serve(m *ikeMessage, ps []ikePayload, err error, now time.Time)
 		sa.infoRequest(ps, ns, reply)
 	case exchange == ikeCreateChild:
 		sa.createRequest(ps, ns, reply, now)
+	case sa.conn.conf.GKM.on():
+		sa.gkmRequest(exchange, ps, ns, reply, now)
 	default:
 		reply([]ikePayload{ikeNotify{Type: ikeNInvalidSyntax}.payload()})
 	}
@@ -1094,7 +1104,7 @@ func (e *ikeEngine) newSA(c *ikeConn, initiator bool, now time.Time) *ikeSA {
 func (e *ikeEngine) initiate(c *ikeConn, now time.Time) {
 	sa := e.newSA(c, true, now)
 	sa.state = saInitSent
-	sa.local, sa.remote = netip.AddrPortFrom(c.local, ikePort), netip.AddrPortFrom(c.conf.Remote, ikePort)
+	sa.local, sa.remote = netip.AddrPortFrom(c.local, c.conf.port()), netip.AddrPortFrom(c.conf.Remote, c.conf.port())
 	if err := sa.chooseKey(nil); err != nil {
 		c.retry(e, err.Error())
 		sa.kill("no key")
@@ -1155,7 +1165,7 @@ func (sa *ikeSA) sendInit() {
 	sa.initMsg = encodeIKEClear(sa.header(ikeSAInit, 0, false), ps)
 	sa.nextOut = 0
 	sa.start(ikeSAInit, [][]byte{sa.initMsg}, nil)
-	if m := sa.conn.cmap; m != nil && m.alternatives(sa.conn) {
+	if m := sa.conn.cmap; m != nil && m.alternatives(sa.conn) || len(sa.conn.conf.GKM.Servers) > 1 {
 		sa.pending.max = cmapInitTries
 	}
 }
@@ -1213,7 +1223,7 @@ func (sa *ikeSA) initResponse(p ikePacket, m *ikeMessage, now time.Time) {
 		return
 	}
 	clear(shared)
-	if sa.natLocal || sa.natRemote {
+	if (sa.natLocal || sa.natRemote) && !c.conf.GKM.on() {
 		sa.local = netip.AddrPortFrom(sa.local.Addr(), ikeNATTPort)
 		sa.remote = netip.AddrPortFrom(sa.remote.Addr(), ikeNATTPort)
 	}
@@ -1579,6 +1589,15 @@ func (sa *ikeSA) sendAuth(c *ikeConn, now time.Time) {
 			ps = append(ps, ikePayload{Type: ikePCertReq, Body: req})
 		}
 	}
+	if c.conf.GKM.on() {
+		if g, ok := sa.gkmAuth(); ok {
+			sa.nextOut = 1
+			sa.request(gsaAuth, append(ps, g...), func(ps []ikePayload) { sa.authResponse(ps, nil) })
+		} else {
+			sa.kill("the group was removed")
+		}
+		return
+	}
 	if sa.firstContact() {
 		ps = append(ps, ikeNotify{Type: ikeNInitialContact}.payload())
 	}
@@ -1625,6 +1644,10 @@ func (sa *ikeSA) authResponse(ps []ikePayload, x *childOffer) {
 		return
 	}
 	sa.established()
+	if x == nil {
+		sa.gkmRegistered(ps, ns, sa.e.env.Now())
+		return
+	}
 	if err := x.accept(sa, ps, ns); err != nil {
 		sa.childFailed(err)
 	}
@@ -1666,6 +1689,11 @@ func (sa *ikeSA) authRequest(ps []ikePayload, ns ikeNotifies, reply func([]ikePa
 // welcome brings up an SA whose peer has authenticated: out are our payloads so far.
 func (sa *ikeSA) welcome(ps []ikePayload, ns ikeNotifies, out []ikePayload, reply func([]ikePayload), now time.Time) {
 	c := sa.conn
+	if c.conf.GKM.on() {
+		sa.established()
+		sa.gkmRegister(ps, ns, out, reply, now)
+		return
+	}
 	if c.conf.Access != nil {
 		var ok bool
 		if out, ok = sa.welcomeClient(ps, ns, out, reply, now); !ok {
