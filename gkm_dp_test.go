@@ -612,9 +612,14 @@ func TestGKMPolicyMessages(t *testing.T) {
 	c := gkmRigConf(r, 1, 1)
 	c.Flows = append([]gkmFlow{{cmapBox{Local: any4, Remote: any4, Proto: protoTCP, RPort: 443}, 7}}, c.Flows...)
 	p := &gkmPort{n: 3, dev: "gkm3", conf: c, outside: 5, index: 6}
-	var out, block, frag int
+	var out, block, frag, in int
 	for _, b := range p.policyBodies() {
 		if b[160] != xfrmPolicyOut {
+			// the kernel compares the interface with the one a packet leaves by, and a policy
+			// for all addresses would replace that of the crypto maps
+			if in++; binary.NativeEndian.Uint32(b[48:]) != 0 || b[42] != 1 && b[43] != 1 {
+				t.Errorf("inbound policy with selector %x", b[:xfrmSelectorLen])
+			}
 			continue
 		}
 		out++
@@ -628,7 +633,12 @@ func TestGKMPolicyMessages(t *testing.T) {
 			t.Fatal("a policy is deleted without its mark")
 		}
 	}
-	if out != 4 || block != 1 || frag != 1 {
-		t.Fatalf("%d outbound policies, %d block, %d for later fragments", out, block, frag)
+	if out != 4 || block != 1 || frag != 1 || in != 4 {
+		t.Fatalf("%d outbound policies, %d block, %d for later fragments, %d inbound", out, block, frag, in)
+	}
+	// without a mark of its SA, an ESP packet is routed as if it had none, past the device
+	b, err := xfrmSA(p.sa(c.Keys[0], false, r.now))
+	if m := rtattr(rtattr(nil, xfrmaSetMark, nlU32(gkmMark|3<<16)), xfrmaSetMarkM, nlU32(0xffff0000)); err != nil || !bytes.Contains(b, m) {
+		t.Errorf("the SA has no mark: %v", err)
 	}
 }

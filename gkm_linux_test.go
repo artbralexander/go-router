@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -332,7 +333,7 @@ link add wan netns gk-m2 type veth peer name w2 netns gk-net
 		t.Log(out)
 	}
 	clean("with a key")
-	if out := must("ttl", "gk-h1", "-c", "1", "-t", "4", "10.2.0.2"); !strings.Contains(out, "ttl=61") {
+	if out := must("ttl", "gk-h1", "-c", "1", "-t", "3", "10.2.0.2"); !strings.Contains(out, "ttl=62") {
 		t.Errorf("the group device counts as a router: %s", out)
 	}
 
@@ -351,6 +352,15 @@ link add wan netns gk-m2 type veth peer name w2 netns gk-net
 	if n := espFrags.Load(); n > 0 {
 		t.Errorf("%d ESP packets in fragments", n)
 	}
+	// a router on the way that has to fragment ESP: only the first fragment has the SPI
+	ipCmds(t, "-n gk-net route replace 10.2.0.0/24 via 192.0.2.5 mtu lock 1000")
+	must("ESP fragmented on the way", "gk-h1", "-c", "3", "-i", "0.1", "-W", "1", "-s", "1200", "-M", "dont", "10.2.0.2")
+	if out, err := exec.Command("ip", "netns", "exec", "gk-net", "sh", "-c", "grep ^Ip: /proc/net/snmp").Output(); err != nil {
+		t.Error(err)
+	} else if l := strings.Split(string(out), "\n"); strings.Fields(l[1])[slices.Index(strings.Fields(l[0]), "FragCreates")] == "0" {
+		t.Error("ESP was not fragmented")
+	}
+	ipCmds(t, "-n gk-net route replace 10.2.0.0/24 via 192.0.2.5")
 
 	// a key change under traffic: nothing lost, nothing in clear
 	flood := exec.Command("ip", "netns", "exec", "gk-h1", "ping", "-c", "2000", "-i", "0.005", "-W", "2", "-q", "10.2.0.2")

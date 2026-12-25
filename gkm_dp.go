@@ -265,7 +265,9 @@ func (d *gkmDP) device(name string, p *gkmPort) error {
 		in, gw := gkmAddrs(p.n)
 		for _, s := range [][2]string{
 			{"net/ipv6/conf/" + p.dev + "/disable_ipv6", "1"},
-			{"net/ipv4/conf/" + p.dev + "/rp_filter", "0"},
+			// loose, not off: the kernel takes the larger of this and conf/all, and a strict
+			// check refuses the router's own addresses
+			{"net/ipv4/conf/" + p.dev + "/rp_filter", "2"},
 			{"net/ipv4/conf/" + p.dev + "/src_valid_mark", "1"}, // for conf/all/rp_filter
 			{"net/ipv4/conf/" + p.dev + "/accept_local", "1"},   // the router's own packets
 			{"net/ipv4/conf/" + p.dev + "/send_redirects", "0"},

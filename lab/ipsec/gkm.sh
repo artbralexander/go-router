@@ -184,9 +184,9 @@ if want size; then
   r=$(ns h1 iperf3 -c 10.2.0.2 -t 3 -f m 2>&1 | awk '/receiver/{print $7}'); [ "${r%.*}" -gt 10 ] 2>/dev/null && ok "TCP: $r Mbit/s" || bad "TCP" "$r"
   o=$(ns inet tcpdump -r /tmp/wan.pcap -nn 'ip proto 50 and ip[6:2] & 0x3fff != 0' 2>/dev/null | head -3)
   [ -z "$o" ] && ok "no ESP packet was fragmented" || bad "no ESP packet was fragmented" "$o"
-  ip -n inet link set m2 mtu 1000 # a smaller link on the way: the provider fragments ESP
+  ip -n inet route replace 10.2.0.0/24 via 203.0.113.1 mtu lock 1000 # the provider fragments ESP
   check "ESP that is fragmented on the way" ns h1 ping -M dont -c5 -i0.2 -W1 -s 1200 10.2.0.2
-  ip -n inet link set m2 mtu 1500
+  ip -n inet route replace 10.2.0.0/24 via 203.0.113.1
 fi
 
 if want rekey; then
