@@ -54,6 +54,7 @@ interface Loopback0
 router isis
  net 49.0001.0000.0000.000$2.00
  is-type level-2-only
+ hostname $1
 X
 }
 core() { cat <<X
@@ -365,7 +366,7 @@ refute "the border: x at r1 to FRR's red SID" seen a2 10.66.6.6 shoot x 10.2.0.2
 
 section "graceful restart of r1 (IS-IS and BGP)"
 for r in r1 r3; do conf $r "router bgp 65000" "bgp graceful-restart" >/dev/null 2>&1; done
-conf r1 "router isis" "nsf ietf" > /tmp/c 2>&1; cat /tmp/c
+conf r1 "router isis" "nsf ietf" >/dev/null 2>&1; G r1 "write memory"
 G r1 "clear ip bgp *" >/dev/null 2>&1; G r3 "clear ip bgp *" >/dev/null 2>&1; sleep 5
 wait_for 60 "traffic before it" is a1 10.3.0.2 a3
 X1=$(sid r1 End.X); S1=$(sid r1 End.DT46 "vrf red"); S3=$(sid r3 uDT46 "vrf red"); [ -n "$S3" ] || S3=$(sid r3 End.DT46 "vrf red")
