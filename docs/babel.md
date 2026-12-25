@@ -200,6 +200,7 @@ babel neighbors [IF]` forgets the neighbors and finds them again.
 |---|---|
 | Interface `down` in `show babel interface` | The reason is next to it: no link-local address (WireGuard, or IPv6 disabled), device missing |
 | No neighbor | UDP 6696 blocked at the other end? "ignored" counts refused packets, `debug babel` says why: `wrong key`, `not authenticated` |
+| `malformed TLVs` grows in `show babel interface` | A neighbor sends something that breaks RFC 8966; only that TLV is left out. `debug babel` shows the first one of each packet in hex |
 | Neighbor `down`, Txcost `-` | The other side does not hear this router: one-way link, or its firewall |
 | Neighbor up, IPv4 routes missing | The neighbor or this router has no IPv4 address on the link and the other does not know RFC 9229 |
 | A route is known but not used | `show babel topology`: no `f` means not feasible; "sequence number requested" should go in a second. If it stays, the origin is not reached by the requests or its clock went back |

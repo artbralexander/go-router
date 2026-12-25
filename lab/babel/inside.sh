@@ -194,6 +194,8 @@ interface eth2
 interface eth3
  ip address 10.88.4.9 255.255.255.0
 !
+logging console debugging
+logging level babel debugging
 ip route 192.0.2.0 255.255.255.0 Null0
 ip route vrf red 203.0.113.0 255.255.255.0 Null0
 ip prefix-list NOSTATIC seq 5 deny 192.0.2.0/24
@@ -239,6 +241,7 @@ check "VRF red: b3's loopback in its table only" is 'r4 vrf red 10.88.105.1 | gr
 check "b3 has the VRF's static and nothing of the default table" is 'h b3 ip route show 203.0.113.0/24 | grep -q "via 10.88.3.9" && ! h b3 ip route show 10.88.109.1 | grep -q via'
 check "ping b3 in VRF red" ip vrf exec red ping -c2 -W1 10.88.105.1
 check "every peer finds our packets well formed" is '[ -s /run/babeld-d1.log ] && [ -s /run/babeld-d2.log ] && ! grep -iE "malformed|truncated|invalid|bad " /run/babeld-*.log /run/b1.log /run/b3.log | grep -v "^$" | grep .'
+[ -n "$(cli "show babel interface" | grep "ignored" | grep -v "malformed TLVs 0")" ] && { cli "show babel interface"; grep "malformed TLVs" /run/go.log; }
 check "we find theirs well formed" is '! cli "show babel interface" | grep "ignored" | grep -v "malformed TLVs 0"'
 check "tcpdump decodes them" is 'tcpdump -r /run/lan.pcap -nn -v 2>/dev/null | grep -q "babel 2" && ! tcpdump -r /run/lan.pcap -nn -v 2>/dev/null | grep -qi "malformed\|truncated"'
 

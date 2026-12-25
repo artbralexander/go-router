@@ -100,6 +100,13 @@ type babelMsg struct {
 	MACs [][]byte
 	Body []byte // the packet without its trailer: what a MAC covers
 	Bad  int    // TLVs left out because they are malformed
+	Odd  []byte // the first of them, for the log
+}
+
+func (m *babelMsg) odd(tlv []byte) {
+	if m.Bad++; m.Bad == 1 {
+		m.Odd = tlv
+	}
 }
 
 // babelAddr reads an address or prefix of the encoding ae. omitted octets come from dflt.
@@ -211,16 +218,16 @@ func parseBabel(b []byte, src netip.Addr) (m *babelMsg, err error) {
 			continue
 		}
 		if len(b) < 2 || len(b) < 2+int(b[1]) {
-			m.Bad++
+			m.odd(b)
 			break
 		}
-		t, p := babelTLV{Type: b[0]}, b[2:2+int(b[1])]
+		t, p, all := babelTLV{Type: b[0]}, b[2:2+int(b[1])], b[:2+int(b[1])]
 		b = b[2+len(p):]
 		u16 := func(at int) uint16 { return binary.BigEndian.Uint16(p[at:]) }
 		need := map[byte]int{babelAckReq: 6, babelAck: 2, babelHello: 6, babelIHU: 6, babelRouterID: 10, babelNextHop: 2,
 			babelUpdate: 10, babelRouteReq: 2, babelSeqnoReq: 14, babelPC: 4}[t.Type]
 		if len(p) < need {
-			m.Bad++
+			m.odd(all)
 			continue
 		}
 		subs := p
@@ -251,7 +258,7 @@ func parseBabel(b []byte, src netip.Addr) (m *babelMsg, err error) {
 					nh6 = a
 				}
 			} else {
-				m.Bad++
+				m.odd(all)
 			}
 			continue
 		case babelUpdate:
@@ -320,7 +327,7 @@ func parseBabel(b []byte, src netip.Addr) (m *babelMsg, err error) {
 			continue
 		}
 		if bad {
-			m.Bad++
+			m.odd(all)
 			continue
 		}
 		stamps, ok := babelSubs(subs)

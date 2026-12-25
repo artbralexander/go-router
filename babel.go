@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	crand "crypto/rand"
+	"encoding/hex"
 	"log/slog"
 	"maps"
 	"math"
@@ -980,7 +981,7 @@ func (r *Babel) receive(p babelRx) {
 	i.rxPackets++
 	if m.Bad > 0 {
 		i.rxBadTLVs += uint64(m.Bad)
-		r.log.Debug("malformed TLVs left out", "if", i.Name, "from", from, "count", m.Bad)
+		r.log.Debug("malformed TLVs left out", "if", i.Name, "from", from, "count", m.Bad, "first", hex.EncodeToString(m.Odd))
 	}
 	hello := m.find(babelHello)
 	n := i.nbrs[from]
