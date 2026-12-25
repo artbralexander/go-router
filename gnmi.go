@@ -300,6 +300,9 @@ func (s *gnmiServer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if err := call.login(req); err != nil {
 			return err
 		}
+		if err := call.dead(); err != nil { // its time is over: do not begin
+			return err
+		}
 		if !known || f == nil {
 			return grpcErr(grpcUnimpl, "there is no such method: the service is gnmi.gNMI with Capabilities, Get, Set and Subscribe")
 		}
