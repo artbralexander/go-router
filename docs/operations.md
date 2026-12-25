@@ -420,6 +420,15 @@ fails until the line is deleted.
 | `back N:` | `configure replace` with the configuration of N steps before |
 | `flap IF:` | The link goes down and comes back |
 
+### The kernel of the image
+
+`bash lab/test.sh vmkernel:go` (about 15 minutes) runs the Go tests that need root and a kernel, netlink,
+nftables and above all every eBPF program, on the kernel of the VM image ([lab/kernel/gotests.sh](../lab/kernel/gotests.sh)). Run
+it after a change of an eBPF program, and whenever the image moves to another Alpine release: each
+kernel's verifier accepts and refuses other programs, and the kernel of the machine that runs
+Docker says nothing about it. (Linux 7 refused the decapsulation of Ethernet over MPLS that Linux
+6.12 took.)
+
 ## MTU lab
 
 ## PKI and PPPoE server labs

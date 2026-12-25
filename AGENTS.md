@@ -266,6 +266,7 @@ feature although its name says nothing of it.
 | `TestAPIStalledClientBlocksNobody` ([api_block_test.go](api_block_test.go)) | No endpoint keeps the state lock while it waits for its client |
 | `TestParsersReject...`, `FuzzWire` ([wire_fuzz_test.go](wire_fuzz_test.go)) | No message makes a parser panic. Add a new parser to `wireParsers` and a valid message to `wireSeeds` |
 | `bash lab/test.sh kernel` ([lab/kernel](lab/kernel/run.sh)) | After changes, reverts and rollbacks the kernel equals a fresh boot. Run it when a unit's `start`, `stop` or `update` changes |
+| `bash lab/test.sh vmkernel:go` ([lab/kernel/gotests.sh](lab/kernel/gotests.sh)) | The tests that need a kernel pass on the VM image's kernel: every eBPF program passes its verifier. Run it when a program changes or the image gets another Alpine release |
 
 Bugs that are known and not fixed yet are listed next to these tests with the reason. A
 rule whose bug is gone fails the test: delete the rule in the change that fixes the bug.
