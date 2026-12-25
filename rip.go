@@ -967,9 +967,9 @@ func (r *RIP) sendTo(i *ripIf, src netip.Addr, dst netip.AddrPort, b []byte) {
 	if i.conn == nil {
 		return
 	}
-	if r.cfg.NG {
-		dst = netip.AddrPortFrom(dst.Addr().WithZone(i.Name), dst.Port())
-	}
+	// No zone: the socket is bound to the interface. Go would look a zone's name up in a
+	// cache that lasts a minute, and an interface that was made again has another index.
+	dst = netip.AddrPortFrom(dst.Addr().WithZone(""), dst.Port())
 	if err := i.conn.Send(src, dst, b); err != nil {
 		r.log.Debug("send failed", "if", i.Name, "to", dst, "err", err)
 	}
