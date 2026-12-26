@@ -44,8 +44,9 @@ var grLinkWait = 10 * time.Second
 // igpLinks is what an instance knows about the links of its interfaces; guarded by the
 // instance's lock.
 type igpLinks struct {
-	away   map[string]bool // interfaces, by their key in lateIfaces, known to have no link
-	failed int             // the interface whose link just went, during linkEvent
+	away   map[string]bool   // interfaces, by their key in lateIfaces, known to have no link
+	names  map[string]string // interfaces that ran, by the same key
+	failed int               // the interface whose link just went, during linkEvent
 	back   backoff
 	timer  *time.Timer          // runs the pending work when the back-off allows it
 	lost   map[uint32]time.Time // attached interfaces lost, by their link data in the router LSA
@@ -98,6 +99,10 @@ func (l *igpLinks) setAway(k string) {
 // question: a kernel that takes its time would give the last answer, from before.
 func lookAttached[C any](l *igpLinks, i *ifaceInfo, late *lateIfaces[string, C], k string, resolve func() (*ifaceInfo, error)) (*ifaceInfo, error) {
 	delete(l.away, k) // it runs
+	if l.names == nil {
+		l.names = map[string]string{}
+	}
+	l.names[k] = i.Name
 	var err error
 	if l.fails(i.Index) {
 		i, err = nil, noLink(i)

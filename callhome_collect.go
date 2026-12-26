@@ -86,8 +86,9 @@ type igpAdj struct {
 	OK                                  bool
 }
 
-// adjStates lists the interfaces the instance runs on and its neighbors. Two routers
-// that are not the designated ones stay in 2-Way: that is their good state.
+// adjStates lists the interfaces the instance runs on, with those that lost their link, and
+// its neighbors. Two routers that are not the designated ones stay in 2-Way: that is their
+// good state.
 func (o *OSPF) adjStates() (ifaces []string, out []igpAdj) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -97,6 +98,9 @@ func (o *OSPF) adjStates() (ifaces []string, out []igpAdj) {
 			out = append(out, igpAdj{u32ToAddr(n.rid).String(), n.addr.String(), i.ifc.Name, nbrStateNames[n.state],
 				n.state == nbrFull || n.state == nbrTwoWay && !i.noDR()})
 		}
+	}
+	for _, ic := range o.pending {
+		ifaces = o.carrier.ran(ifaces, ospfKey(ic))
 	}
 	return
 }
@@ -110,6 +114,9 @@ func (o *OSPF6) adjStates() (ifaces []string, out []igpAdj) {
 			out = append(out, igpAdj{u32ToAddr(n.rid).String(), n.addr.String(), i.ifc.Name, nbrStateNames[n.state],
 				n.state == nbrFull || n.state == nbrTwoWay && !i.p2p})
 		}
+	}
+	for _, ic := range o.pending {
+		ifaces = o.carrier.ran(ifaces, ic.Name)
 	}
 	return
 }
@@ -127,7 +134,20 @@ func (s *ISIS) adjStates() (ifaces []string, out []igpAdj) {
 			out = append(out, igpAdj{name, s.name(a.sys), c.ifc.Name, adjStateNm[a.state], a.state == adjUp})
 		}
 	}
+	for _, p := range s.pending {
+		ifaces = s.carrier.ran(ifaces, isisKey(p.cfg))
+	}
 	return
+}
+
+// ran adds the interface with key k to ifaces if the instance has run on it: without link it
+// is not there for the protocol, but its neighbors are lost, not taken out of the
+// configuration.
+func (l *igpLinks) ran(ifaces []string, k string) []string {
+	if n := l.names[k]; n != "" {
+		ifaces = append(ifaces, n)
+	}
+	return ifaces
 }
 
 // linkState is an interface as the link monitor knows it.
@@ -285,9 +305,15 @@ func chBGPConds(ps []bgpPeerState, vrf, scope string) []chCond {
 }
 
 func (k *chCollector) igp(s *chSnapshot, c *Config) {
+	shut := map[string]bool{}
+	for _, i := range c.Interfaces {
+		shut[i.Name] = i.Shutdown
+	}
 	add := func(proto, vrf string, ifaces []string, as []igpAdj) {
 		for _, i := range ifaces {
-			s.Scopes[proto+" "+vrf+" "+i] = true
+			if !shut[i] { // "shutdown" is no problem
+				s.Scopes[proto+" "+vrf+" "+i] = true
+			}
 		}
 		s.Conds = append(s.Conds, chIGPConds(proto, vrf, as)...)
 	}

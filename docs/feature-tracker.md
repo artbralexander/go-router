@@ -315,7 +315,7 @@ of their wave:
 |---|---|
 | Segment routing with MPLS: OSPFv3, BGP prefix SIDs, SR policies | sr-more |
 | SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
-| Babel | babel |
+| Multichassis port-channel (vPC) without EVPN | mlag |
 | Ethernet CFM, Y.1731, link OAM, ERPS | ethernet-oam |
 | VPLS and EVPN interworking; EVPN over VXLAN and MPLS stitched at layer 2 | evpn-interwork |
 | RIPv2 and RIPng, EIGRP | rip, eigrp |

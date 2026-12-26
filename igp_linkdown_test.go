@@ -201,6 +201,16 @@ func TestISISLinkDown(t *testing.T) {
 	}
 }
 
+// wantWatched: alerts still know the interface that lost its link, so that its neighbor is
+// lost and not taken for removed from the configuration (callhome_collect.go).
+func wantWatched(t *testing.T, name string, states func() ([]string, []igpAdj)) {
+	t.Helper()
+	ifs, as := states()
+	if !slices.Contains(ifs, name) || slices.ContainsFunc(as, func(a igpAdj) bool { return a.Interface == name }) {
+		t.Errorf("%s without link: interfaces %v, neighbors %+v", name, ifs, as)
+	}
+}
+
 // wantAsking checks what a graceful restart waits for without a limit (grTick): interfaces
 // the kernel does not tell about, but not those that are known to have lost their link.
 func wantAsking(t *testing.T, mu sync.Locker, asking *bool, want bool, what string) {
@@ -242,6 +252,7 @@ func TestIGPLinkDownStuckKernel(t *testing.T) {
 		if r, ok := r1.route("10.2.2.2/32"); !ok || r.NextHop != ip("10.0.2.2") || ospfFull(r1) != 1 {
 			t.Errorf("not over the other link at once: %+v, %d adjacencies", r, ospfFull(r1))
 		}
+		wantWatched(t, "r1-a", r1.adjStates)
 		wantAsking(t, &r1.mu, &r1.asking, false, "a lost link")
 		links.set(10, true)
 		r1.linkEvent(10, "r1-a", true)
@@ -266,6 +277,7 @@ func TestIGPLinkDownStuckKernel(t *testing.T) {
 			t.Errorf("not over the other link at once: %+v, %d adjacencies", r, ospf6Full(r1))
 		}
 		wantAsking(t, &r1.mu, &r1.asking, false, "a lost link")
+		wantWatched(t, "r1-a", r1.adjStates)
 		links.set(10, true)
 		r1.linkEvent(10, "r1-a", true)
 		wantAsking(t, &r1.mu, &r1.asking, true, "a link that is back")
@@ -293,6 +305,7 @@ func TestIGPLinkDownStuckKernel(t *testing.T) {
 			t.Errorf("not over the other link at once: %+v", x)
 		}
 		wantAsking(t, &r1.s.mu, &r1.s.asking, false, "a lost link")
+		wantWatched(t, "eth0", r1.s.adjStates)
 		links.set(1, true)
 		r1.s.linkEvent(1, "eth0", true)
 		wantAsking(t, &r1.s.mu, &r1.s.asking, true, "a link that is back")

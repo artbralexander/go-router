@@ -55,6 +55,7 @@ func TestLogDoesNotWaitForConsole(t *testing.T) {
 	con.release()
 	h.conq.w.flush()
 	log.Info("last")
+	h.conq.w.flush() // Info does not wait for ever, and this machine may be slow
 	con.mu.Lock()
 	defer con.mu.Unlock()
 	out := con.b.String()
