@@ -300,7 +300,8 @@ session gets queues of its own. The policies need no `service-policy` line.
 - If the kernel refuses the queues, the session goes on **without a limit**. The log warns,
   `Speed problem` has the reason, and the router tries again every 30 seconds.
 - `show policy-map interface` lists only `service-policy` lines. The counters of a session are in
-  `nft list table netdev bgprouter_sq_DEVICE` and `tc -s class show dev DEVICE`.
+  `nft list table netdev bgprouter_sq_DEVICE` (what the user sends), `nft list chain inet bgprouter_sqout
+  s_DEVICE` and the chains it names (what he gets), and `tc -s class show dev DEVICE`.
 
 **Addresses that are taken.** An address, prefix or delegated prefix is in one session at a
 time. A user who dials in again takes his own address over, and his old session ends. If the pool

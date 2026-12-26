@@ -406,17 +406,18 @@ Cisco-AVPair = \"ip:sub-qos-policy-out=NONE\"" >/tmp/coa.out; check "CoA with an
   printf 'interface lan\n no service-policy output GOLD\n' | conf bras >/dev/null; sleep 2
   o=$(ip netns exec bras tc qdisc show | grep -c 'qdisc htb 4242:'); [ "$o" = 2 ] && ok "a service-policy elsewhere, and its end, leave the sessions alone" || bad "$o trees" "$(ip netns exec bras tc qdisc show)"
   hang sub1; hang sub2
-  wait_for 15 "nothing is left" sh -c "! ip netns exec bras nft list tables | grep bgprouter_sq_"
+  wait_for 15 "nothing is left" sh -c "! ip netns exec bras nft list tables | grep bgprouter_sq"
   xl rita ritas-own-10; wait_for 25 "L2TP: the same user" has c1 "10.9.3.1[0-3]" l2tp0
   ip netns exec bras nft list tables | grep -q "bgprouter_sq_vt1-" && ip netns exec bras tc qdisc show | grep -q 'htb 4242: dev vt1-' && ok "has her speed there too" || bad "L2TP speed" "$(ip netns exec bras nft list tables; ip netns exec bras tc qdisc show)"
   xstop
 fi
 
 # ---------------------------------------------------------------- a session behind a port with input queues
-# udp NAMESPACE ADDRESS LOW HIGH NAME: kbit/s that arrive of 4 Mbit/s from port 5002, over 5 s
+# udp NAMESPACE ADDRESS LOW HIGH NAME [SERVER]: kbit/s that arrive of 4 Mbit/s from port 5002, over
+# 5 s after 2 s in which a burst passes
 udp() {
-  ip netns exec srv iperf3 -s -1 -p 5002 >/dev/null 2>&1 & sp=$!; sleep 1
-  k_=$(ip netns exec $1 timeout 20 iperf3 -c $2 -p 5002 -u -R -b 4M -l 1000 -t 5 -f k 2>&1 | tee /tmp/udp.out | awk '/receiver/ {for (i = 2; i <= NF; i++) if ($i == "Kbits/sec") print int($(i-1))}')
+  ip netns exec ${6:-srv} iperf3 -s -1 -p 5002 >/dev/null 2>&1 & sp=$!; sleep 1
+  k_=$(ip netns exec $1 timeout 20 iperf3 -c $2 -p 5002 -u -R -b 4M -l 1000 -O 2 -t 5 -f k 2>&1 | tee /tmp/udp.out | awk '/receiver/ {for (i = 2; i <= NF; i++) if ($i == "Kbits/sec") print int($(i-1))}')
   kill $sp 2>/dev/null; wait $sp 2>/dev/null
   [ -n "$k_" ] && [ $k_ -ge $3 ] && [ $k_ -le $4 ] && ok "$5: $k_ kbit/s" || bad "$5: ${k_:-no} kbit/s, not $3-$4" "$(cat /tmp/udp.out; xs bras show ppp all)"
 }
@@ -426,7 +427,7 @@ rules() { # WHEN: what the two sessions' policies do, both families
     set -- "$1" $f_
     udp sub2 $3 700 1100 "$1, $4: the queue of a class, 1 Mbit/s"
     m_=$(marked sub1 $2)
-    udp sub1 $3 700 1150 "$1, $4: police in a class, 1 Mbit/s"
+    udp sub1 $3 700 1100 "$1, $4: police in a class, 1 Mbit/s"
     m_=$(($(marked sub1 $2) - m_)); [ $m_ -gt 300 ] && ok "$1, $4: set dscp ($m_ packets)" || bad "$1, $4: set dscp: $m_ packets have it"
   done
 }
@@ -444,8 +445,18 @@ if want queued; then
   printf 'interface lan\n service-policy input LANIN\n' | conf bras >/dev/null
   wait_for 15 "the uplink has queues for what it receives" sh -c "ip netns exec bras tc class show dev ifb-lan | grep -q 4246:"
   rules "behind input queues"
-  printf 'interface lan\n no service-policy input LANIN\n' | conf bras >/dev/null
+  printf 'policy-map CUT\n class BULK\n  police 2000000\n' | conf bras >/dev/null; sleep 2
+  udp sub1 10.20.0.2 1500 2200 "the session follows its policy, 2 Mbit/s"
   hang sub1; hang sub2
+  printf 'interface lan\n no service-policy input LANIN\n' | conf bras >/dev/null
+  wait_for 15 "nothing is left" sh -c "! ip netns exec bras nft list tables | grep bgprouter_sq"
+  printf 'interface cust\n service-policy input LANIN\n' | conf bras >/dev/null
+  xl pete petes-own-13; wait_for 25 "L2TP into a VRF: the same user" has c1 "10.9.3.1[0-3]" l2tp0
+  ip -n c1 route replace 203.0.113.0/24 dev l2tp0
+  wait_for 15 "the VRF's port has queues for what it receives" sh -c "ip netns exec bras tc class show dev ifb-cust | grep -q 4246:"
+  udp c1 203.0.113.2 1500 2200 "behind them, in the VRF: police in a class, 2 Mbit/s" v1
+  xstop
+  printf 'interface cust\n no service-policy input LANIN\n' | conf bras >/dev/null
 fi
 
 # ---------------------------------------------------------------- the server does not answer
