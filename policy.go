@@ -273,6 +273,8 @@ type RouteMapMatch struct {
 	IPv6Address string   `json:"ipv6_address,omitempty"` // match ipv6 address ACL
 	LengthMin   int      `json:"length_min,omitempty"`   // match length MIN MAX
 	LengthMax   int      `json:"length_max,omitempty"`
+	// match protocol APPLICATION...: policy routing only (nbar_config.go)
+	Protocol []string `json:"protocol,omitempty"`
 	// match interface NAME...: the packet's output interface (NAT route-maps);
 	// policy routing and BGP reject it
 	Interface []string `json:"interface,omitempty"`

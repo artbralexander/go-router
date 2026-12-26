@@ -822,6 +822,9 @@ func (d *DNSServer) Resolve(ctx context.Context, req []byte, cl dnsClient) []byt
 		}
 		v.filter = d.filterFor(p, cl, v, q.QName)
 		res, how = d.answer(ctx, p, v, q.QName, q.QType, q.QClass, do, q.flag(dnsFlagCD), 0)
+		if f := nbarDNS.Load(); f != nil {
+			(*f)(cl.Addr, q, res) // policy routing by application (nbar_unit.go); never waits
+		}
 		if p.cfg.Logging {
 			defer func() {
 				d.log.Info("query", "client", cl.Addr, "view", v.key, "name", q.qkey(), "type", dnsTypeString(q.QType),

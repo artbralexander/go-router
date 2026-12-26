@@ -411,6 +411,13 @@ func vppModeReasons(c *Config) map[string]string {
 			set(name, "mpls bgp forwarding: mpls forwarding backend "+b)
 		}
 	}
+	for _, name := range c.teIfaces() { // label switched paths of RSVP-TE (te_unit.go)
+		if c.MPLS == nil {
+			set(name, "mpls traffic-eng tunnels: mpls forwarding backend linux")
+		} else if b := c.MPLS.ifBackend(name); b != mplsBackendVPP {
+			set(name, "mpls traffic-eng tunnels: mpls forwarding backend "+b)
+		}
+	}
 	// LISP (lisp_dp.go): the ports of its locators and of its EIDs
 	if ts := lispPortTables(c); len(ts) > 0 {
 		for _, p := range v.Ports {

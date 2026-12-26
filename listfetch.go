@@ -507,6 +507,7 @@ type listState struct {
 	// the schedule
 	next       time.Time
 	force      bool
+	asked      int // counts refresh calls
 	fails      int
 	lastTry    time.Time
 	lastOK     time.Time // the server gave or confirmed the list in use
@@ -738,7 +739,8 @@ func listBackoff(n int, src ListSource) time.Duration {
 // fetch gets one list and puts it into use if it may replace the one there.
 func (e *listEngine) fetch(ctx context.Context, s *listState) {
 	e.mu.Lock()
-	j, gen, force := s.job, s.gen, s.force
+	j, gen, force, asked := s.job, s.gen, s.force, s.asked
+	s.force = false
 	etag, modified := s.etag, s.modified
 	s.lastTry = e.now()
 	e.mu.Unlock()
@@ -763,11 +765,18 @@ func (e *listEngine) fetch(ctx context.Context, s *listState) {
 	defer e.use.Unlock()
 	e.mu.Lock()
 	if s.gen != gen || e.st[j.Name] != s { // changed meanwhile: configure has planned the next fetch
+		s.force = s.force || force
 		e.mu.Unlock()
 		return
 	}
 	now := e.now()
-	s.force = false
+	// somebody asked for the list while this fetch was running: its document may be from
+	// before what they want to have, and it was not forced if they force. Once more at once.
+	again := func() {
+		if s.asked != asked {
+			s.next = now
+		}
+	}
 	if refused == "" && err == nil && !doc.NotModified && !force {
 		refused = shrinkCheck(s, c, j.Src.shrink(), s.loaded && !s.meta.Moved)
 	}
@@ -778,6 +787,7 @@ func (e *listEngine) fetch(ctx context.Context, s *listState) {
 			wait = max(wait, he.RetryAfter)
 		}
 		e.failed(s, err.Error(), now.Add(wait))
+		again()
 		e.mu.Unlock()
 		return
 	}
@@ -790,6 +800,7 @@ func (e *listEngine) fetch(ctx context.Context, s *listState) {
 		}
 		s.refused = refused
 		e.failed(s, "refused: "+refused, now.Add(max(listRefusedWait, listBackoff(s.fails+1, j.Src))))
+		again()
 		e.mu.Unlock()
 		return
 	}
@@ -798,6 +809,7 @@ func (e *listEngine) fetch(ctx context.Context, s *listState) {
 	s.refused, s.err, s.fails, s.lastOK, s.from = "", "", 0, now, "server"
 	d := j.Src.refresh()
 	s.next = now.Add(d - d/10 + time.Duration(rand.Int64N(int64(d/5)+1)))
+	again()
 	if doc.NotModified || s.loaded && sum == s.meta.Sum && s.key == j.Key && !s.meta.Moved {
 		if !doc.NotModified {
 			s.etag, s.modified = doc.ETag, doc.LastModified
@@ -873,6 +885,7 @@ func (e *listEngine) refresh(name string, force bool) (int, error) {
 			continue
 		}
 		s.next, s.force, s.fails = e.now(), s.force || force, 0
+		s.asked++
 		n++
 	}
 	if n == 0 {

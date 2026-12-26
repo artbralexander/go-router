@@ -176,7 +176,7 @@ func (c *cliCtx) runAttached(cmds []string) int {
 	fmt.Fprint(c.out, "\nbgprouter CLI. Type '?' for help, Tab to complete.\n\n")
 	c.idle, c.restore = c.startSession(), restore
 	var last atomic.Int64
-	last.Store(time.Now().UnixNano())
+	last.Store(sinceStart(time.Now()))
 	idleWatch(&last, c.idle, c.out, c.restore)
 	ed := newLineEditor(activityReader{os.Stdin, &last}, c.out)
 	ed.raw = func() (func(), error) { return makeRaw(fd) }

@@ -400,7 +400,7 @@ func rpkiShowNode() *cliNode {
 				last = "never"
 			}
 			fmt.Fprintf(c.out, "%-28s %4d %-12s %-5s %10d %8d  %s\n", s.Address, s.Preference, s.State, use, s.Serial, s.Records, last)
-			if st.ASPAEnabled && s.LastSync != "" {
+			if st.ASPAEnabled && s.LastSync != "" && s.State != "expired" { // without data there is no version
 				fmt.Fprintf(c.out, "  RTR version %d, %d ASPA records", s.Version, s.ASPA)
 				if s.Version < 2 {
 					fmt.Fprint(c.out, " (ASPA needs version 2)")

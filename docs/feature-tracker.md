@@ -56,8 +56,9 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| RIPv2 and RIPng | `router rip`, `ipv6 router rip` | wave 1 |
-| EIGRP (RFC 7868), classic and named mode | `router eigrp` | wave 1 |
+| RIPv2 and RIPng ([rip.md](rip.md)); not RFC 2091 demand circuits | `router rip`, `ipv6 router rip` | done |
+| Babel ([babel.md](babel.md)); not RFC 9079, source-specific routing: the routing table and VPP's are keyed by destination alone | `router babel`, `babel enable` (no Cisco equivalent) | done |
+| EIGRP (RFC 7868), classic and named mode ([eigrp.md](eigrp.md)); not nonstop forwarding, leak maps, several processes per table | `router eigrp` | done |
 | Remaining OSPFv3 options: `summary-prefix`, `default-metric`, `distribute-list`, `filter-list`, NSSA options, virtual links, point-to-multipoint and NBMA, prefix suppression, timers, PE settings and sham links in address families | `router ospfv3` | done |
 | OSPFv3 demand circuits and flood reduction (DoNotAge LSAs), `manet` networks, IPsec authentication (RFC 4552) | `ospfv3 demand-circuit`, `flood-reduction`, `authentication ipsec` | not planned: IPsec on the link does the last |
 | Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, TTL security, `max-lsa`, `redistribute maximum-prefix`, `max-metric` options, `database-filter`, `shutdown`, key chains on virtual links | `router ospf` | done (ospf2-parity) |
@@ -71,12 +72,12 @@ unchanged. The change that finishes a feature updates its row here.
 | BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | done |
 | BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | done |
 | BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | done |
-| Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | done for IS-IS and OSPFv2; OSPFv3 and BGP prefix SIDs are being built on branch `sr-more` |
+| Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | done for IS-IS, OSPFv2 and OSPFv3 (RFC 8666, with extended LSAs beside the others or alone; left out: flexible algorithms and BGP link state for OSPFv3); BGP prefix SIDs are being built on branch `sr-more` |
 | Flexible algorithms (RFC 9350) in IS-IS and OSPFv2 with MPLS: definitions, election, delay, TE and IGP metric, affinities, SRLG, prefix metric between areas. Left out: SRv6 locators, fast reroute per algorithm, measured delay, ASBR metric (FAAM), BGP link state (RFC 9351) | `flex-algo N` | done |
 | SR policies | `segment-routing traffic-eng` | wave 3 |
 | SRv6 | `segment-routing srv6` | wave 3 |
 | BGP link state (RFC 9552) with the segment routing attributes for MPLS (RFC 9085) from IS-IS and OSPFv2; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | done |
-| MPLS traffic engineering with RSVP | `mpls traffic-eng` | wave 4, after segment routing, which covers most uses |
+| MPLS traffic engineering with RSVP ([mpls-te.md](mpls-te.md)): TE database in OSPFv2 and IS-IS, RSVP-TE, `autoroute announce`, link protection. Left out: inter-area tunnels, node protection, RSVP authentication, tunnels in VRFs, graceful restart | `mpls traffic-eng` | done |
 | LISP ([lisp.md](lisp.md)): control plane, forwarding with eBPF in the kernel, proxies, instances in VRFs. Left out: LISP-DDT, LISP-SEC, publish/subscribe, NAT traversal | `router lisp` | done |
 | On-demand routing, IGRP | `router odr` | no: obsolete |
 
@@ -142,7 +143,8 @@ unchanged. The change that finishes a feature updates its row here.
 | [RADIUS for PPP users](aaa.md#ppp-users) of the PPPoE server and of L2TP: addresses, prefixes, routes, limits, accounting, CoA | `aaa authentication ppp`, `ppp authorization`, `ppp accounting` | done; [speed](aaa.md#speed) per user by policy-map or rate, also by CoA; no Framed-Interface-Id, which pppd's plugin cannot pass on |
 | GETVPN | `crypto gkm` | done: [getvpn.md](getvpn.md), key server and member with G-IKEv2 (RFC 9838), unicast rekey, fail-close; no GDOI, no cooperative key servers, no anti-replay and no GCM; interoperability untested |
 | SSL VPN (AnyConnect) | `webvpn` | no: closed client protocol; WireGuard and IKEv2 cover remote access |
-| Intrusion detection, application recognition | Snort, NBAR | wave 5: needs signatures kept up to date; intrusion detection by connecting to Suricata, with no engine of our own |
+| Application recognition | NBAR: `ip nbar protocol-discovery`, `ip nbar custom`, `match protocol` | done: [nbar.md](nbar.md), an own recogniser (server names in TLS, QUIC and HTTP, openings, ports) for statistics, QoS and policy routing; no NBAR2 protocol packs or attributes |
+| Intrusion detection | Snort | wave 5: needs signatures kept up to date; by connecting to Suricata, with no engine of our own |
 
 ## Services, QoS and NAT
 
@@ -154,7 +156,7 @@ unchanged. The change that finishes a feature updates its row here.
 | QoS: two-rate policer, match input interface, VLAN and 802.1p, shaping of received traffic | `police cir pir`, `match cos` | done |
 | Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | done ([cgnat.md](cgnat.md)): pairing, port blocks, deterministic NAT, limits, log. Not possible with the Linux kernel: `step-size` above 1, endpoint-independent filtering in VRFs |
 | IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | done ([ipv4-over-ipv6.md](ipv4-over-ipv6.md), [6rd](tunnels.md#6rd)). Not possible with Linux: 6rd with `suffix-len`. Not done: `nat64 provisioning` (rules from a provider's HTTP server), an eBPF fast path for MAP border relays, the AFTR side of DS-Lite |
-| Precision time (PTP) | `ptp` | wave 5: exact time needs a network card with hardware time stamps |
+| Precision time (PTP, IEEE 1588-2019) | `ptp clock`, `clock-port` | done ([ptp.md](ptp.md)): ordinary and boundary clock over UDP and Ethernet, both delay mechanisms, G.8275.1, hardware and software time stamps, the system clock shared with NTP. Left out with reasons: G.8275.2 and unicast negotiation, 802.1AS, transparent clocks, authentication |
 | WCCP | `ip wccp` | no: obsolete |
 
 ## Management
@@ -182,7 +184,6 @@ when the work starts. The other plans are proposals too, until then.
 | [Captive portal](#captive-portal-for-guest-networks) | later | M | decision |
 | [IPoE subscriber sessions with RADIUS policy](#ipoe-subscriber-sessions-with-radius-policy) | done | XL | - |
 | [Y.1731 performance measurement](#y1731-performance-measurement) | wave 4, after Ethernet CFM | M | hardware, third-party software |
-| [Babel](#babel) | wave 4 | M | - |
 | [Application hosting](#application-hosting) | wave 5 | L | decision, third-party software |
 
 Size: S is one protocol message exchange or a few commands; M a feature like VRRP; L one
@@ -276,18 +277,6 @@ fault detection it builds on (CFM) is in [Switching](#switching).
 - **Hardware:** exact delays need a network card with hardware time stamps. In software the
   results include the delay of the kernel.
 
-### Babel
-
-A distance-vector routing protocol that copes with lossy and wireless links, used in mesh
-networks.
-
-- **IOS XE:** none. Commands in the style of `router rip`.
-- **Standard:** RFC 8966; authentication (RFC 8967); IPv4 routes over IPv6 next hops
-  (RFC 9229).
-- **Depends on:** the RIB and redistribution only.
-- **Dataplanes:** both: routes go through the RIB, and hellos reach the router as those of
-  OSPFv3 do.
-- **Test against:** `babeld` in the FRR image that the labs use, and BIRD 2.
 
 ### Application hosting
 
@@ -327,12 +316,10 @@ of their wave:
 |---|---|
 | Segment routing with MPLS: OSPFv3, BGP prefix SIDs, SR policies | sr-more |
 | SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
-| Babel | babel |
+| Multichassis port-channel (vPC) without EVPN | mlag |
 | Ethernet CFM, Y.1731, link OAM, ERPS | ethernet-oam |
 | VPLS and EVPN interworking; EVPN over VXLAN and MPLS stitched at layer 2 | evpn-interwork |
-| RIPv2 and RIPng, EIGRP | rip, eigrp |
 | Fast reroute with segment routing (TI-LFA) | ti-lfa |
-| MPLS traffic engineering with RSVP | rsvp-te |
 | Multicast in the EVPN overlay | evpn-mcast |
 
 These follow when what they build on is merged, in this order:

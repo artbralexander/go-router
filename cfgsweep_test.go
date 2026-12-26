@@ -96,6 +96,9 @@ func sampleParam(n *cliNode) string {
 	if strings.Contains(help, "process id") {
 		return "1" // one OSPF process, shown as 1 whatever number was typed
 	}
+	if lo, hi, ok := signedRange(n.word); ok {
+		return strconv.FormatInt(lo+(hi-lo)/3, 10)
+	}
 	if strings.HasPrefix(n.word, "<") && strings.HasSuffix(n.word, ">") {
 		lo, hi, ok := strings.Cut(n.word[1:len(n.word)-1], "-")
 		l, e1 := strconv.ParseUint(lo, 10, 64)
@@ -376,7 +379,7 @@ var sweepKnown = []struct{ match, why string }{
 	{`^NO-REFUSED config-if: vrrp \S+ ip`, "shown as the block of the group; \"no vrrp N\" removes it"},
 	{`^NO-REFUSED config-line: `, "the sample line vty 5 is shown as line vty 0 4: the VTY lines share their settings"},
 	{`^NO-LEAVES config-if: zone-member security`, "creates the zone it names"},
-	{`^NO-LEAVES config-router-ospf(v3|v3-af)?: passive-interface`, "\"no passive-interface\" is a setting of its own"},
+	{`^NO-LEAVES config-router-(babel|ospf(v3|v3-af)?|rip[a-z-]*|eigrp[a-z-]*): passive-interface|^NO-LEAVES config-rtr-eigrp: passive-interface`, "\"no passive-interface\" is a setting of its own"},
 	{`^NO-LEAVES config-(router-ospf|rtr|router-ospfv3|router-ospfv3-af): log-adjacency-changes`, "\"no log-adjacency-changes\" is a setting of its own"},
 	{`^NO-LEAVES config: ip ssh server vrf`, "bug: it replaces \"ip ssh server\" (area of branch svc-vrf)"},
 	{`^ACCEPTED-INVISIBLE config-vrf-wg: `, "the default of an overlay that the entry created"},
@@ -387,6 +390,8 @@ var sweepKnown = []struct{ match, why string }{
 	{`^ACCEPTED-INVISIBLE config: ip dhcp relay information check`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: ip nat settings support mapping outside`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-if: lldp (transmit|receive)`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-(if|rtr-rip|router-rip(-af)?): (ip split-horizon$|split-horizon|validate-update-source)`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-(if: ip(v6)?|router-eigrp-af-if:) (split-horizon|next-hop-self)( eigrp|$)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: (api listen|dataplane vpp)`, "takes effect at the next restart, which the unit model does not run"},
 	// a setting of a service that is off (open question, docs/operations.md)
 	{`^ACCEPTED-INVISIBLE config: (snmp-server inform|ntp update-clock)`, "says nothing without a community, or a server"},

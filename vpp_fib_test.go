@@ -271,6 +271,13 @@ func (f *fakeVPP) apply(msg string, b []byte) error {
 		typ := d.u32()
 		v6, proto, port := d.u8(), d.u8(), d.u16()
 		f.punts = append(f.punts, fmt.Sprintf("type %d v6 %d proto %d port %d", typ, v6, proto, port))
+	case vppMsgPuntRedirect:
+		add, rx, af, n := d.u8() == 1, d.u32(), d.u8(), d.u32()
+		p := d.path()
+		if !add || af != 0 || n != 1 || p.Type != vppPathDVR {
+			return fmt.Errorf("punt redirect: %v %d %d %+v", add, af, n, p)
+		}
+		f.punts = append(f.punts, fmt.Sprintf("options from %d to %d", rx, p.SwIfIndex))
 	case vppMsgLCPOSIProto:
 		f.punts = append(f.punts, fmt.Sprintf("osi %#02x", d.u8()))
 	case vppMsgLCPEthertype:
@@ -927,9 +934,9 @@ func TestVPPFIBInterfaces(t *testing.T) {
 	}
 	slices.Sort(got)
 	want := []string{
-		"0 224.0.0.0/24 accept 1", "0 224.0.0.0/24 local 4294967295", "0 ff02::/16 accept 1", "0 ff02::/16 local 4294967295",
-		"1001 224.0.0.0/24 local 4294967295", "1001 ff02::/16 local 4294967295",
-		"1002 224.0.0.0/24 accept 2", "1002 224.0.0.0/24 local 4294967295", "1002 ff02::/16 accept 2", "1002 ff02::/16 local 4294967295",
+		"0 224.0.0.0/24 accept 1", "0 224.0.0.0/24 local 4294967295", "0 224.0.1.129/32 accept 1", "0 224.0.1.129/32 local 4294967295", "0 ff02::/16 accept 1", "0 ff02::/16 local 4294967295", "0 ff0e::181/128 accept 1", "0 ff0e::181/128 local 4294967295",
+		"1001 224.0.0.0/24 local 4294967295", "1001 224.0.1.129/32 local 4294967295", "1001 ff02::/16 local 4294967295", "1001 ff0e::181/128 local 4294967295",
+		"1002 224.0.0.0/24 accept 2", "1002 224.0.0.0/24 local 4294967295", "1002 224.0.1.129/32 accept 2", "1002 224.0.1.129/32 local 4294967295", "1002 ff02::/16 accept 2", "1002 ff02::/16 local 4294967295", "1002 ff0e::181/128 accept 2", "1002 ff0e::181/128 local 4294967295",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("mfib %q", got)
@@ -953,6 +960,10 @@ func TestVPPLabelRoutes(t *testing.T) {
 	}
 	// the kernel pops VPN labels (one label for IPv4 and IPv6) and forwards
 	// what is not through a VPP port
+	lo := func(int) (string, bool) { return "lo", false }
+	if ws, _ = vppLabelRoutes(&mplsFwdEntry{Label: 16001, Paths: []lfibPath{{Ifindex: 1}}}, lo); !reflect.DeepEqual(ws, vppOwnLabel) {
+		t.Errorf("the router's own SID: %+v", ws)
+	}
 	ws, _ = vppLabelRoutes(&mplsFwdEntry{Label: 1000, VRF: "red", VRFTable: 1001}, port)
 	if !reflect.DeepEqual(ws, vppKernelLabel) {
 		t.Errorf("vpn %+v", ws)
@@ -1064,8 +1075,9 @@ func TestVPPFIBKernelMode(t *testing.T) {
 	if st := d.Status(); st.Modes["eth2"] != "NAT" || st.ToKernel != 1 || st.Wanted != 1 {
 		t.Errorf("status %+v", st)
 	}
-	// UDP, BFD's ports and IPv4 ICMP are punted, LLDP and LACP too; VPP's RAs are off
-	for _, want := range []string{"type 0 v6 0 proto 17 port 65535", "type 0 v6 1 proto 17 port 65535", "type 0 v6 0 proto 17 port 3784", "ethertype 0x88cc", "ethertype 0x8809", "osi 0x83"} {
+	// UDP, BFD's ports and IPv4 ICMP are punted, LLDP and LACP too; VPP's RAs are off; packets
+	// with IP options from the mirror leave through the port
+	for _, want := range []string{"type 0 v6 0 proto 17 port 65535", "type 0 v6 1 proto 17 port 65535", "type 0 v6 0 proto 17 port 3784", "ethertype 0x88cc", "ethertype 0x8809", "osi 0x83", "options from 11 to 1"} {
 		if !slices.Contains(f.punts, want) {
 			t.Errorf("punts %q lack %q", f.punts, want)
 		}

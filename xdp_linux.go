@@ -472,13 +472,10 @@ func xdpDetachStale(keep map[string]bool) {
 	}
 }
 
-// ftSetup turns on connection accounting, so offloaded flows have counters.
+// ftSetup turns on connection accounting, so offloaded flows have counters. It stays on.
 func ftSetup() {
-	const p = "/proc/sys/net/netfilter/nf_conntrack_acct"
-	if b, err := os.ReadFile(p); err == nil && strings.TrimSpace(string(b)) == "0" {
-		if err := os.WriteFile(p, []byte("1"), 0o644); err != nil {
-			slog.Debug("flowtable: cannot enable conntrack accounting", "err", err)
-		}
+	if err := ctAcct.hold("flowtable"); err != nil {
+		slog.Debug("flowtable: cannot enable conntrack accounting", "err", err)
 	}
 }
 

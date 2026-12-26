@@ -123,6 +123,19 @@ func addOSPF6OptsGrammar(g map[string]*cliNode) {
 			return nil
 		}))
 
+	root.children = append(root.children,
+		kw("extended-lsa", "Extended LSAs (RFC 8362)", kw("only", "Use them instead of the others, on every router of the network").set(func(b *iosB, _ []string) error {
+			b.ospf6().ExtendedOnly = true
+			return nil
+		})),
+		kw("segment-routing", "Segment routing", srIGPNodes(func(b *iosB) *SRIGPConfig { // ios_sr.go
+			o := b.ospf6()
+			if o.SR == nil {
+				o.SR = &SRIGPConfig{}
+			}
+			return o.SR
+		})...))
+
 	ospf := childNamed(childNamed(g[modeIf], "ipv6"), "ospf")
 	ospf.children = append(ospf.children, ospf6IfOptNodes(2, func(b *iosB, _ []string) *OSPF6IfaceOpts { return &b.ospf6If(b.iface).OSPF6IfaceOpts })...)
 	net := childNamed(ospf, "network")
@@ -163,6 +176,12 @@ func renderOSPF6Options(w func(depth int, f string, a ...any), o *OSPF6Options) 
 	renderDiscard(w, o.Discard) // ospf_summary.go
 	if o.PrefixSuppression {
 		w(1, "prefix-suppression")
+	}
+	if o.ExtendedOnly {
+		w(1, "extended-lsa only")
+	}
+	for _, l := range srIGPLines(o.SR) { // ios_sr.go
+		w(1, "%s", l)
 	}
 }
 

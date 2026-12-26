@@ -14,7 +14,9 @@ echo "== BGP conditional advertisement (vs FRR) =="
 wait_for 120 "go-router: both sessions Established" sh -c '[ "$(docker exec ca-go bgprouter cli -c "show bgp summary" | grep -cE "[0-9]+:[0-9]{2}:[0-9]{2}")" = 2 ]'
 wait_for 60 "go-router learned the condition route 10.60.0.0/24" sh -c 'docker exec ca-go bgprouter cli -c "show ip bgp 10.60.0.0/24" | grep -q "from 10.97.0.11"'
 wait_for 30 "FRR client received the unconditional 10.51.0.0/24" sh -c 'docker exec ca-c vtysh -c "show ip bgp 10.51.0.0/24" | grep -q "65001"'
-check "FRR client did not receive 10.50.0.0/24 (condition route present)" sh -c '! docker exec ca-c vtysh -c "show ip bgp 10.50.0.0/24" | grep -q "65001"'
+# the session to the client may be up before the condition route is known: the route goes
+# out then, and is taken back
+wait_for 15 "FRR client did not receive 10.50.0.0/24 (condition route present)" sh -c '! docker exec ca-c vtysh -c "show ip bgp 10.50.0.0/24" | grep -q "65001"'
 check "show running-config keeps the advertise-map line" sh -c 'docker exec ca-go bgprouter cli -c "show running-config" | grep -q "neighbor 10.97.0.30 advertise-map ADV non-exist-map COND"'
 # condition route goes away: the conditional route is advertised
 docker exec ca-src vtysh -c "conf t" -c "router bgp 65002" -c "address-family ipv4 unicast" -c "no network 10.60.0.0/24" >/dev/null

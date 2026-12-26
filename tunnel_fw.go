@@ -15,6 +15,7 @@ func (a *allowList) tunnelsWaveB(ic InterfaceConf) {
 	g := ic.GRE
 	m := g.mode()
 	switch {
+	case g.Mode == modeMPLSTE: // RSVP is let in per interface (firewall_allow.go)
 	case g.access():
 		a.accessTunnel(ic) // v6access.go
 	case m.multipoint:

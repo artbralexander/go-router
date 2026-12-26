@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -117,7 +118,12 @@ type gkmNode struct {
 	changed int
 }
 
+// gkmSeed0 is added to every seed: LAB_SEED=N runs the tests with other timings. With the
+// seeds as they are, a test repeated a hundred times is the same run a hundred times.
+var gkmSeed0, _ = strconv.ParseInt(os.Getenv("LAB_SEED"), 10, 64)
+
 func newGKMSim(t testing.TB, seed int64) *gkmSim {
+	seed += gkmSeed0 * 1000
 	return &gkmSim{t: t, seed: seed, now: time.Unix(1800000000, 0), rnd: mrand.New(mrand.NewSource(seed)), delay: 40 * time.Millisecond}
 }
 
@@ -469,7 +475,9 @@ func TestGKMServerRestart(t *testing.T) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
 			n, ks, ms := newGKMGroup(t, seed, 5, testGKMServer(time.Hour))
-			n.loss = 0.1
+			// a member whose liveness check loses every try is away for a moment, which may be
+			// when the members are counted
+			n.loss, n.fair = 0.1, map[gkmHead]int{}
 			n.run(time.Duration(n.rnd.Intn(3500))*time.Second, n.agree(ms, 0))
 			old := ms[0].sends()
 			ks.boot()
@@ -529,7 +537,8 @@ func TestGKMAuthorization(t *testing.T) {
 			t.Errorf("%s does not say why", m.name)
 		}
 	}
-	if st := ks.srv().status(n.now); st.Refused < 2 || len(st.Members) != 1 || !strings.Contains(st.LastError, "not authorized") {
+	// each asks at 0, 1, 3, 7, 15, 31, 63 seconds and then once a minute, up to a fifth earlier
+	if st := ks.srv().status(n.now); st.Refused < 2 || st.Refused > 2*10 || len(st.Members) != 1 || !strings.Contains(st.LastError, "not authorized") {
 		t.Errorf("%+v", st)
 	}
 }
@@ -852,22 +861,72 @@ func TestGKMSimRepeats(t *testing.T) {
 	}
 }
 
+// A member that cannot use the policy leaves, and asks again less and less often. The key
+// server cannot know before the member has told it: until then it lists it.
 func TestGKMUnusablePolicy(t *testing.T) {
-	conf := testGKMServer(time.Hour)
-	conf.Suite = ikeSuite{Encr: ikeEncr{encrAESGCM, 256}}
+	for seed := range int64(10) {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			t.Parallel()
+			conf := testGKMServer(time.Hour)
+			conf.Suite = ikeSuite{Encr: ikeEncr{encrAESGCM, 256}}
+			n := newGKMSim(t, seed)
+			ks, m := n.add("ks", "192.0.2.100"), n.add("m1", "192.0.2.1")
+			ks.serve(conf)
+			m.join(ks)
+			told := 0
+			check := func() {
+				if m.sends() != 0 || len(m.mem().gens) != 0 {
+					t.Fatal("a member took AES-GCM")
+				}
+				if len(n.queue) > 0 {
+					return // what it says may be on the way
+				}
+				st := ks.srv().status(n.now)
+				if len(st.Members) != 0 {
+					t.Fatalf("%v: still a member: %+v\n%s", n.now.Sub(time.Unix(1800000000, 0)), st, n.logs())
+				}
+				if st.Registrations > 0 {
+					told++
+					if _, ms := m.e.GKMStatus(); !strings.Contains(ms[0].LastError, "AES-GCM") || !strings.Contains(st.LastError, "left") {
+						t.Fatalf("%+v %+v", ms, st)
+					}
+				}
+			}
+			// at 0, 1, 3, 7, 15, 31 and 63 seconds and then once a minute, up to a fifth earlier
+			n.run(time.Minute, check)
+			if r := ks.srv().stats.registrations; r < 6 || r > 7 {
+				t.Errorf("it registered %d times in the first minute", r)
+			}
+			n.run(29*time.Minute, check)
+			if r := ks.srv().stats.registrations; r < 30 || r > 45 || told == 0 {
+				t.Errorf("it registered %d times in half an hour, looked at %d times", r, told)
+			}
+			// it is not given up: a policy that it can use reaches it within a minute of the time
+			// it is in force
+			ks.serve(testGKMServer(time.Hour))
+			n.until(conf.atd()+65*time.Second, "a key", func() bool { return m.sends() != 0 })
+			n.run(time.Second)
+			if _, st := m.e.GKMStatus(); st[0].State != "registered" || st[0].LastError != "" || len(ks.srv().status(n.now).Members) != 1 {
+				t.Errorf("%+v", st)
+			}
+		})
+	}
+}
+
+// Two key servers that both refuse are asked in turn, and no more often than one.
+func TestGKMServersRefuse(t *testing.T) {
 	n := newGKMSim(t, 1)
-	ks, m := n.add("ks", "192.0.2.100"), n.add("m1", "192.0.2.1")
-	ks.serve(conf)
-	m.join(ks)
-	n.run(time.Minute)
-	if m.sends() != 0 || len(m.mem().gens) != 0 {
-		t.Fatal("a member took AES-GCM")
-	}
-	if _, st := m.e.GKMStatus(); !strings.Contains(st[0].LastError, "AES-GCM") {
-		t.Errorf("%+v", st)
-	}
-	if st := ks.srv().status(n.now); len(st.Members) != 0 || !strings.Contains(st.LastError, "left") {
-		t.Errorf("%+v", st)
+	k1, k2, m := n.add("ks1", "192.0.2.100"), n.add("ks2", "192.0.2.101"), n.add("m1", "192.0.2.1")
+	conf := testGKMServer(time.Hour)
+	conf.Nets = []gkmNetRule{{false, any4}}
+	k1.serve(conf)
+	k2.serve(conf)
+	m.join(k1, k2)
+	n.run(30 * time.Minute)
+	for _, k := range []*gkmNode{k1, k2} {
+		if r := k.srv().stats.refused; r < 25 || r > 45 {
+			t.Errorf("%s was asked %d times in half an hour", k.name, r)
+		}
 	}
 }
 

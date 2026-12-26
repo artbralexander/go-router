@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -81,6 +82,8 @@ def check(name, ok, detail=""):
 class VM:
     def __init__(self, args):
         self.log = open("/work/console.txt", "w")
+        if os.path.exists("/dev/kvm"):
+            args = ["-enable-kvm", "-cpu", "host"] + args
         self.p = pexpect.spawn("qemu-system-x86_64", args, encoding="utf-8", codec_errors="replace", timeout=600)
         self.p.logfile_read = self.log
 
