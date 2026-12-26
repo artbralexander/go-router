@@ -691,7 +691,7 @@ func (w *msNet) shuffled(m map[nlri]string) []nlri {
 // pump queues what a router has changed, for each of the others.
 func (w *msNet) pump(from string) {
 	f := w.nodes[from]
-	if f.bgp == nil || !f.frozen.IsZero() {
+	if f.bgp == nil { // the reflectors have the routes of one that stands still
 		return // not started yet
 	}
 	now := map[nlri]*bgpPath{}

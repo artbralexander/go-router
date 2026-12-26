@@ -155,6 +155,10 @@ joining the sides until the daemon is back.
 
 ### What remains
 
+If one gateway starts while the other stands still, it learns about that one only from a route reflector. With nothing but
+direct sessions in a full mesh it would take the role, and both would forward until the first BGP timer of the other one ends:
+give two gateways a common route reflector.
+
 Back to gateways that do not hear each other: until the first frame arrives, both can forward, for about 300 ms.
 If the
 frames are lost too (a VTEP or PE that drops them, or the gateways do not have each other as
