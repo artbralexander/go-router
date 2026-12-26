@@ -450,6 +450,42 @@ func TestHostedLateEndOfRequest(t *testing.T) {
 	}
 }
 
+// The client hears that the session waits, sends its next line and hangs up before the
+// request that told it has returned: the next command still runs, and its output arrives.
+func TestHostedNextLineBeforeRequestReturns(t *testing.T) {
+	h := newHostedCLI(nil, "u", 1, "")
+	defer h.close()
+	var cut atomic.Bool
+	go func() {
+		for {
+			l, err := h.readLine("> ")
+			if err != nil {
+				return
+			}
+			select {
+			case <-h.context().Done():
+				cut.Store(true)
+			case <-time.After(50 * time.Millisecond):
+			}
+			fmt.Fprintln(h, l)
+		}
+	}()
+	ctx, hangUp := context.WithCancel(context.Background())
+	defer hangUp()
+	h.follow(ctx.Done(), func(e CLIHostEvent) {
+		if err := h.feed(CLIHostLine{Line: "next"}); err != nil {
+			t.Error(err)
+		}
+		hangUp()
+		time.Sleep(20 * time.Millisecond)
+	})
+	var out strings.Builder
+	h.follow(nil, func(e CLIHostEvent) { out.WriteString(e.Out) })
+	if out.String() != "next\n" || cut.Load() {
+		t.Errorf("output %q, interrupted %v", out.String(), cut.Load())
+	}
+}
+
 // The CLI program of a view's user, and the same user going around it.
 func TestViewUserOnTheSocket(t *testing.T) {
 	g := roleRig(t)
